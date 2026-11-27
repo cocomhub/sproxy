@@ -16,7 +16,7 @@ import (
 //
 // 判定一律用 volume.BucketOf 的**结构解析**结果比对（该函数把桶名归一小写），
 // 不靠 `^meta/` 这类字符串前缀——真实键空间是 `<owner>/<bucket>/...`，前缀匹配会漏判。
-// meta/trash/version/chunk/archive/audit-archive 等其余桶（以及无桶段键）一律 nocache。
+// meta/trash/version/chunk/archive 等其余内部桶（含审计归档桶）以及无桶段键一律 nocache。
 const cacheableBucket = "user"
 
 // Action 是缓存策略对单个条目的处置。

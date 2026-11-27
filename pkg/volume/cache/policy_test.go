@@ -265,6 +265,44 @@ func TestPolicy_InvalidConfig(t *testing.T) {
 	}
 }
 
+// TestPolicy_PrivateNotOverridableByRule 锁定 AllowPrivate=false 时私密条目恒 nocache：
+// 即使用户规则显式写 action=cache 也不能让私密内容复活（内置规则先于用户规则）。
+func TestPolicy_PrivateNotOverridableByRule(t *testing.T) {
+	t.Parallel()
+	p, err := cache.NewPolicy(cache.PolicyConfig{
+		DefaultAction: cache.ActionCache,
+		Rules:         []cache.PolicyRule{{Match: ".", Action: cache.ActionCache, Priority: 100}},
+	}, cache.BuiltinContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Decide("alice/user/a.mp4", 1, cache.EntryContext{Private: true}).Action; got != cache.ActionNoCache {
+		t.Fatalf("private overridden by rule: got %v want nocache", got)
+	}
+}
+
+// TestPolicy_NilPolicyFailsClosed 锁定 nil *Policy 的 Decide 走 fail-closed（nocache），
+// 避免未装配策略时误把内容当作可缓存。
+func TestPolicy_NilPolicyFailsClosed(t *testing.T) {
+	t.Parallel()
+	var p *cache.Policy
+	if got := p.Decide("alice/user/a.mp4", 1, cache.EntryContext{}).Action; got != cache.ActionNoCache {
+		t.Fatalf("nil policy: got %v want nocache", got)
+	}
+}
+
+// TestPolicy_EmptyPathFailsClosed 锁定空 rel（无功能桶段）fail-closed 为 nocache。
+func TestPolicy_EmptyPathFailsClosed(t *testing.T) {
+	t.Parallel()
+	p, err := cache.NewPolicy(cache.PolicyConfig{DefaultAction: cache.ActionCache}, cache.BuiltinContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Decide("", 1, cache.EntryContext{}).Action; got != cache.ActionNoCache {
+		t.Fatalf("empty rel: got %v want nocache", got)
+	}
+}
+
 // TestPolicy_ConcurrentDecide 锁定只读策略可被多 goroutine 并发使用（配合 -race）。
 func TestPolicy_ConcurrentDecide(t *testing.T) {
 	t.Parallel()
