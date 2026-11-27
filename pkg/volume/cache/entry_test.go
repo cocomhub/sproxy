@@ -4,6 +4,7 @@
 package cache_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -17,7 +18,7 @@ func TestEntryRef_LocalName(t *testing.T) {
 	}
 	part := whole
 	part.Part = &cache.Part{Window: 3, Off: 4 << 20, End: 5 << 20}
-	if got := part.LocalName(); got != "alice/user/docs/a.txt.sproxy-part.3.W4194304-5242880" {
+	if got := part.LocalName(); got != ".sproxy-parts/alice/user/docs/a.txt.W3.4194304-5242880" {
 		t.Fatalf("part name = %q", got)
 	}
 }
@@ -41,7 +42,8 @@ func TestEntryRef_Validate_AcceptsLegalPaths(t *testing.T) {
 		"o/user/docs/nested/a.txt",
 		"o/user/.hidden",
 		"o/user/a b.txt",
-		"o/user/a.sproxy-part.3.W4194304-5242880",
+		// 保留前缀只在段首生效：普通文件名中包含 ".sproxy-" 中缀不受影响。
+		"o/user/a.sproxy-part.bin",
 	}
 	for _, p := range good {
 		if err := (cache.EntryRef{Owner: "o", Volume: "v", Path: p}).Validate(); err != nil {
@@ -93,44 +95,22 @@ func TestEntryRef_Validate_RejectsBadPart(t *testing.T) {
 func TestEntryRef_Validate_RejectsUnsafePathSegments(t *testing.T) {
 	t.Parallel()
 	bad := []string{
-		"o//user/a",      // 空段
-		"o/user/a/",      // 尾随分隔符 ⇒ 空段
-		"o/user/CON.txt", // Windows 保留名（基名判定）
-		"o/user/a.",      // 尾随点
-		"o/user/a ",      // 尾随空格
-		"o/user/a\x00b",  // 控制字符
+		"o//user/a",                          // 空段
+		"o/user/a/",                          // 尾随分隔符 ⇒ 空段
+		"o/user/CON.txt",                     // Windows 保留名（基名判定）
+		"o/user/a.",                          // 尾随点
+		"o/user/a ",                          // 尾随空格
+		"o/user/a\x00b",                      // 控制字符
+		"o/user/" + strings.Repeat("x", 256), // 段长度 > 255
+		".sproxy-parts/o/user/a",             // 保留命名空间（部分条目根目录）
+		".sproxy-staging/o/user/a",           // 保留命名空间（staging）
+		".sproxy-part.x/o/user/a",            // 保留前缀的其它形态
+		"o/.sproxy-parts/a",                  // 非首段同样拒绝
+		".SPROXY-PARTS/o/user/a",             // 大小写不敏感别名
 	}
 	for _, p := range bad {
 		if err := (cache.EntryRef{Owner: "o", Volume: "v", Path: p}).Validate(); err == nil {
 			t.Errorf("path %q should be rejected", p)
-		}
-	}
-}
-
-func TestSafeSegment(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		seg string
-		ok  bool
-	}{
-		{"a.txt", true},
-		{".hidden", true},
-		{"a b", true},
-		{"CON.txt", false},
-		{"lpt9", false},
-		{"COM10", true}, // 仅 COM1-9 保留
-		{"..", false},
-		{"a/b", false},
-		{"a\\b", false},
-		{"a:b", false},
-		{"", false},
-		{"a.", false},
-		{"a ", false},
-		{".__x", false},
-	}
-	for _, tc := range cases {
-		if got := cache.SafeSegment(tc.seg); got != tc.ok {
-			t.Errorf("SafeSegment(%q) = %v, want %v", tc.seg, got, tc.ok)
 		}
 	}
 }

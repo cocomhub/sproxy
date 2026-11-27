@@ -33,6 +33,9 @@ var Managed = map[string]bool{
 	// 路径正则 + 体积区间 + 优先级的匹配内核（2026-11-27 缓存卷）：被分块规则引擎
 	// （shardseal/policy，L1）与缓存策略共用；纯标准库、零 pkg/* 依赖 ⇒ G0。
 	"github.com/cocomhub/sproxy/pkg/matchrule": true,
+	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
+	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/volume/cache": true,
 	// secretdata 分块规则引擎（2026-11-26）：Rule/Policy 用户面形状 + Compiled 预编译快照。
 	// 只依赖 shardseal(L0) + units/sizex(L0) + matchrule(L0) ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": true,
@@ -152,6 +155,9 @@ var Levels = map[string]int{
 	// 路径正则 + 体积区间 + 优先级匹配内核（2026-11-27 缓存卷）：仅标准库、零 pkg/* 内部依赖 ⇒ G0；
 	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
 	"github.com/cocomhub/sproxy/pkg/matchrule": 0,
+	// 远程卷本地缓存池（2026-11-27 缓存卷）：当前唯一 pkg/* 依赖是 pkg/storage(G0)；
+	// 设计规定仅消费 pkg/sync/units/sizex/waitq（均 G0）⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/volume/cache": 0,
 	// 分块加密算法包（实测只依赖 pkg/plugin ⇒ G0）；分块规则引擎在其上 ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal":        0,
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": 1,

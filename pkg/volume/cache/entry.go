@@ -5,8 +5,9 @@
 // 远程卷开启后读写自动加速（设计见 docs/designs/2026-11-27-remote-cache-volume.md）。
 //
 // 本文件定义条目身份与物理名（EntryRef/Part/Entry/State）以及落盘前的路径安全校验。
-// 物理名不变量：完整条目的物理名**严格等于**远端相对路径（满足「完整文件名与远端一致」），
-// 部分条目在完整名后追加对齐窗口位点后缀。
+// 物理名不变量：完整条目的物理名**严格等于**远端相对路径（满足「完整文件名与远端一致」）；
+// 部分条目落在缓存根下的保留命名空间 `.sproxy-parts/` 内（保留完整文件名 + 窗口位点后缀），
+// 与完整条目隔离，避免远端同名文件互相覆盖。
 package cache
 
 import (
@@ -17,9 +18,14 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
-// partNameMarker 是部分条目物理名的固定中缀。完整条目名 = Path，
-// 部分条目名 = Path + partNameMarker + "<W>.W<Off>-<End>"。
-const partNameMarker = ".sproxy-part."
+// 部分条目放在缓存根下的**保留命名空间** partsNamespace 中，与完整条目（物理名严格等于
+// 远端相对路径）隔离，避免远端真实存在的同名文件与部分条目互相覆盖（缓存投毒/别名）。
+// reservedNamePrefix 是该命名空间及 staging 等内部目录的保留前缀：远端 Path 的任一
+// 路径段以它开头即拒绝缓存（nocache），保证保留目录不会被远端路径穿透或别名。
+const (
+	partsNamespace     = ".sproxy-parts"
+	reservedNamePrefix = ".sproxy-"
+)
 
 // Part 标识一个完整条目内的**对齐窗口**位点（缓存池的部分条目）。
 //
@@ -74,28 +80,33 @@ type Entry struct {
 
 // LocalName 返回条目在本地存储中的相对物理名。
 //
-// 完整条目（Part == nil）严格返回 Path；部分条目追加
-// ".sproxy-part.<W>.W<Off>-<End>"（End 为开区间）。
+// 完整条目（Part == nil）严格返回 Path；部分条目返回
+// ".sproxy-parts/<Path>.W<Window>.<Off>-<End>"（End 为开区间），落在保留命名空间内，
+// 与完整条目物理名永不重叠。
 func (r EntryRef) LocalName() string {
 	if r.Part == nil {
 		return r.Path
 	}
-	return r.Path + partNameMarker +
-		strconv.Itoa(r.Part.Window) +
-		".W" + strconv.FormatInt(r.Part.Off, 10) +
+	return partsNamespace + "/" + r.Path +
+		".W" + strconv.Itoa(r.Part.Window) +
+		"." + strconv.FormatInt(r.Part.Off, 10) +
 		"-" + strconv.FormatInt(r.Part.End, 10)
 }
 
 // Validate 校验条目身份可安全落盘：Owner/Volume/Path 的每个路径段都必须是安全段名，
 // Path 非空且不以 "/" 开头。
 //
+// 段名判据沿用 pkg/storage.ValidSegmentName（全仓段名校验单一权威）：拒绝空串、"."/".."、
+// 含路径分隔符、Windows 非法字符与控制字符、".__" 魔法前缀、Windows 保留设备名
+// （CON/NUL/PRN/AUX/COM1-9/LPT1-9，含 CON.txt 形式）、尾随点/空格、长度 > 255。
+//
 // 校验通过只是**必要条件**（如大小写不敏感冲突需在落盘前另用
 // ConflictsCaseInsensitive 检测）；不通过的条目不得写入缓存，调用方可 fail-open 直连远端。
 func (r EntryRef) Validate() error {
-	if !SafeSegment(r.Owner) {
+	if !storage.ValidSegmentName(r.Owner) {
 		return fmt.Errorf("cache: 非法 owner %q", r.Owner)
 	}
-	if !SafeSegment(r.Volume) {
+	if !storage.ValidSegmentName(r.Volume) {
 		return fmt.Errorf("cache: 非法 volume %q", r.Volume)
 	}
 	if r.Path == "" {
@@ -105,8 +116,14 @@ func (r EntryRef) Validate() error {
 		return fmt.Errorf("cache: path %q 不得以 / 开头", r.Path)
 	}
 	for _, seg := range strings.Split(r.Path, "/") {
-		if !SafeSegment(seg) {
+		if !storage.ValidSegmentName(seg) {
 			return fmt.Errorf("cache: 非法路径段 %q（path=%q）", seg, r.Path)
+		}
+		// 保留命名空间（.sproxy-parts/、.sproxy-staging/ 等）：大小写不敏感地拒绝，
+		// 否则 Windows/macOS 上 `.SPROXY-PARTS` 会别名到内部目录（缓存投毒）。
+		if hasReservedPrefix(seg) {
+			return fmt.Errorf("cache: 路径段 %q 命中缓存保留前缀 %q（path=%q）",
+				seg, reservedNamePrefix, r.Path)
 		}
 	}
 	if r.Part != nil {
@@ -120,21 +137,20 @@ func (r EntryRef) Validate() error {
 	return nil
 }
 
-// SafeSegment 报告 s 是否可作为缓存条目物理路径的单个段。
-//
-// 判据沿用 pkg/storage.ValidSegmentName（全仓段名校验单一权威）：拒绝空串、"."/".."、
-// 含路径分隔符、Windows 非法字符与控制字符、".__" 魔法前缀、Windows 保留设备名
-// （CON/NUL/PRN/AUX/COM1-9/LPT1-9，含 CON.txt 形式）、尾随点/空格、长度 > 255。
-// 这里不重写规则，避免与租户路径校验出现第二份保留名/非法字符表。
-func SafeSegment(s string) bool {
-	return storage.ValidSegmentName(s)
+// hasReservedPrefix 报告段名是否以缓存保留前缀开头（大小写不敏感：Windows/macOS 会把
+// `.SPROXY-PARTS` 与 `.sproxy-parts` 视作同一目录项）。
+func hasReservedPrefix(seg string) bool {
+	return len(seg) >= len(reservedNamePrefix) &&
+		strings.EqualFold(seg[:len(reservedNamePrefix)], reservedNamePrefix)
 }
 
 // ConflictsCaseInsensitive 在 names 中查找首个「仅在大小写上不同」的重名，返回导致冲突的
 // 那个名字与 true；无冲突返回 ("", false)。
 //
-// 用于落盘前检测：Windows/macOS 等大小写不敏感文件系统会把仅大小写不同的两个物理名映射到
-// 同一目录项，从而互相覆盖。完全相同的一对名字同样视为冲突。
+// 这是落盘前的**内存预检辅助，不是唯一防线**：归一键只做 Unicode 简单小写（strings.ToLower），
+// 不覆盖文件系统的完整 case folding 与 NFD/NFC 归一化。最终判定必须以真实文件系统的
+// os.Lstat 探测为准（由 Pool.BeginWrite 在写盘前执行）；本函数用于尽早把明显冲突的批次
+// 降级为 nocache（fail-open），避免先写后覆盖。完全相同的一对名字同样视为冲突。
 func ConflictsCaseInsensitive(names []string) (string, bool) {
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
