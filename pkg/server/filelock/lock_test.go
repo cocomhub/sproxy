@@ -4,6 +4,7 @@
 package filelock
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,4 +64,45 @@ func TestLock_ClosedFileErrorPath(t *testing.T) {
 	if lockErr == nil {
 		t.Fatal("Unix 上对已关闭文件加锁必须返回错误（fd 无效）")
 	}
+}
+
+// TestLockNonBlocking_BusyOrNoop 非阻塞加锁：无跨进程锁的平台（Windows）恒成功；Unix 下第二把
+// （不同 fd）命中已持有的文件 ⇒ 立即返回 ErrBusy（**不阻塞**——这正是缓存池启动互斥
+// 需要的语义：被占用就禁用该池，绝不能把启动挂死）。
+func TestLockNonBlocking_BusyOrNoop(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(testutil.MkdirTemp(t, "filelock-nb-"), "count")
+	first, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatalf("打开计数文件: %v", err)
+	}
+	defer first.Close()
+	if lerr := LockNonBlocking(first); lerr != nil {
+		t.Fatalf("首次非阻塞加锁: %v", lerr)
+	}
+	defer func() { _ = Unlock(first) }()
+
+	second, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatalf("打开第二个句柄: %v", err)
+	}
+	defer second.Close()
+	lockErr := LockNonBlocking(second)
+	if !CrossProcessLocking {
+		if lockErr != nil {
+			t.Fatalf("本平台无跨进程锁（空操作）应恒成功, got %v", lockErr)
+		}
+		return
+	}
+	if !errors.Is(lockErr, ErrBusy) {
+		t.Fatalf("已持有锁时非阻塞加锁应返回 ErrBusy（不阻塞）, got %v", lockErr)
+	}
+	// 释放后可再次获取。
+	if uerr := Unlock(first); uerr != nil {
+		t.Fatalf("解锁: %v", uerr)
+	}
+	if lerr := LockNonBlocking(second); lerr != nil {
+		t.Fatalf("解锁后非阻塞加锁应成功: %v", lerr)
+	}
+	_ = Unlock(second)
 }

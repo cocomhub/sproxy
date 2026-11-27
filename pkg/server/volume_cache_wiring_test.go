@@ -13,6 +13,7 @@ package server
 //   - 未配置 cache_pools ⇒ install 为空操作（不触碰进程级装饰器）。
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/server/filelock"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -246,4 +248,154 @@ func TestWiring_ConfigVolumeGetsCachedFS(t *testing.T) {
 		fsys = next
 	}
 	t.Fatalf("配置卷 ext 的 VolumeView 链内未找到 *cache.CachedFS（链尾 %T）", fsys)
+}
+
+// TestWiring_DiskBusyDisablesPool 非阻塞加锁命中 EWOULDBLOCK（他进程持有同一 cache 盘）：
+// **禁用该池并继续启动**（不阻塞、不无锁共用），装配整体成功。
+func TestWiring_DiskBusyDisablesPool(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := Default()
+	cfg.StorageRoot = root
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: root}}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	w, err := buildCachePoolsWith(t.Context(), cfg, cfg.StorageRoot, testLogger(),
+		func(*os.File) error { return filelock.ErrBusy })
+	if err != nil {
+		t.Fatalf("磁盘被占用时装配应继续（缓存可选），got error: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	if w.pool(cacheWiringTestPool) != nil {
+		t.Fatal("磁盘被其它进程占用时该池应被禁用")
+	}
+	// 禁用的池不得留下半开资源：worker 未启动、锁未持有。
+	w.mu.Lock()
+	workers, locks := len(w.workers), len(w.locks)
+	w.mu.Unlock()
+	if workers != 0 || locks != 0 {
+		t.Fatalf("禁用池后不应残留 worker/lock：workers=%d locks=%d", workers, locks)
+	}
+}
+
+// TestWiring_DeleteVolumeInvalidatesCache 卷删除（同名重建前）必须整卷失效缓存条目：
+// 否则新卷会命中上一卷的内容（错误数据 + 隐私面）。
+func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("缓存池未打开")
+	}
+	ref := cache.EntryRef{Owner: "alice", Volume: "uv1", Path: "alice/user/a.bin"}
+	handle, err := pool.BeginWrite(ref, 4)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, err := handle.Write([]byte("data")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := handle.Commit(4, cache.StateClean); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if _, ok := pool.Lookup(ref); !ok {
+		t.Fatal("前置：条目应已落缓存")
+	}
+	w.invalidateVolume("uv1")
+	if _, ok := pool.Lookup(ref); ok {
+		t.Fatal("卷删除后旧条目仍可命中（同名重建会读到上一卷内容）")
+	}
+}
+
+// TestWiring_SecretdataTargetAutoCacheable secretdata 的内容目标卷（extra.target 指向）
+// 自动视为「密文可缓存」：无需 persist_private 即装饰；非目标私密卷仍须 persist_private。
+func TestWiring_SecretdataTargetAutoCacheable(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		// base 是非直链外部卷（volumePrivate=true）、开了 extra.cache 但**没有**
+		// persist_private；它被 secretdata 的 target 引用 ⇒ 只存密文 ⇒ 自动允许缓存。
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
+			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+				"target": "base/enc",
+				// 包装层声明 extra.cache 不生效（数据面是解密视图）⇒ 必须仍返回 raw 并告警。
+				"cache": map[string]any{"enabled": true, "persist_private": true, "pool": cacheWiringTestPool},
+			}},
+		)
+	})
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("base", raw).(*cache.CachedFS); !ok {
+		t.Fatal("secretdata 的内容目标卷应在无 persist_private 时也允许缓存（密文可缓存）")
+	}
+	if got := w.decorate("sd", raw); got != raw {
+		t.Errorf("secretdata 卷自身（解密视图）不应被缓存装饰（got %T）", got)
+	}
+}
+
+// TestCacheTargetsOf_SecretURLAndTargets 密文目标卷推导：secretdata 的 target/targets、
+// secret_url 引用的具名 secrets 卷；本地 target 与 per-owner 默认桶不产生卷名引用。
+func TestCacheTargetsOf_SecretURLAndTargets(t *testing.T) {
+	t.Parallel()
+	got := cipherTargetsOf(volume.Volume{
+		Name: "sd", Type: volume.TypeSecretdata,
+		Extra: map[string]any{
+			"target":     "base/enc",
+			"targets":    []any{"/mnt/replica1", "local"},
+			"secret_url": "secrets://keys/default",
+		},
+	})
+	want := map[string]bool{"base": true, "keys": true}
+	if len(got) != len(want) {
+		t.Fatalf("cipherTargetsOf = %v, want %v", got, want)
+	}
+	for _, name := range got {
+		if !want[name] {
+			t.Errorf("cipherTargetsOf 多出 %q（%v）", name, got)
+		}
+	}
+	// local / 空 target / per-owner 默认桶 ⇒ 无引用。
+	if refs := cipherTargetsOf(volume.Volume{
+		Type: volume.TypeSecretdata,
+		Extra: map[string]any{
+			"target":     "local",
+			"secret_url": "secrets://default-secrets/k",
+		},
+	}); len(refs) != 0 {
+		t.Fatalf("本地 target/默认 secrets 桶不应产生卷名引用：%v", refs)
+	}
+}
+
+// TestUserVolumeStore_IndexedVolumeKeepsExtraAndOwner 按名索引：加密配置下仍保留明文
+// Extra（否则缓存装饰看不到 extra.cache）；跨 owner 同名 ⇒ 无法唯一归属（查不到）。
+func TestUserVolumeStore_IndexedVolumeKeepsExtraAndOwner(t *testing.T) {
+	t.Parallel()
+	store := NewUserVolumeStore(t.TempDir(), bytes.Repeat([]byte{7}, 32))
+	if err := store.Create("alice", UserVolume{
+		Name: "uvx", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	uv, ok := store.IndexedVolume("uvx")
+	if !ok || uv == nil {
+		t.Fatal("索引应命中新建卷")
+	}
+	if uv.Extra == nil {
+		t.Fatal("加密落盘不应清空索引里的明文 Extra（缓存装饰按它解析 extra.cache）")
+	}
+	// 另一个 owner 删除同名卷不得摘掉 alice 的索引条目。
+	store.forgetIndexedVolume("bob", "uvx")
+	if _, ok := store.IndexedVolume("uvx"); !ok {
+		t.Fatal("删除其它 owner 的同名卷不应移除本 owner 的索引条目")
+	}
+	// 跨 owner 同名 ⇒ nil 哨兵 ⇒ 查不到（无法唯一归属）。
+	if err := store.Create("bob", UserVolume{
+		Name: "uvx", Owner: "bob", Type: "webdav", Extra: cacheWiringExtra(true),
+	}); err != nil {
+		t.Fatalf("Create bob: %v", err)
+	}
+	if _, ok := store.IndexedVolume("uvx"); ok {
+		t.Fatal("跨 owner 同名用户卷无法唯一归属，应查不到")
+	}
 }

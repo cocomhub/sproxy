@@ -303,12 +303,14 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 继承的上限抹掉。
 	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if err := h.userVolumes.Create(owner, uv); err != nil {
+		h.cacheForgetVolume(req.Name)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
 	}
 	// Set 注册（失败回滚 store.Delete——保持一致）。
 	if err := h.volSet.AddExternalVolume(v, be); err != nil {
 		_ = h.userVolumes.Delete(owner, req.Name)
+		h.cacheForgetVolume(req.Name)
 		sendJSONResponse(w, map[string]string{"error": "register failed: " + err.Error()}, http.StatusInternalServerError)
 		return
 	}
@@ -502,6 +504,9 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 卷设置（分块规则）随卷一起回收：持久化键只按卷名，残留会让**同名重建**的卷静默
 	// 继承旧规则（安全审查 MEDIUM）。放在摘除之后、审计之前。
 	h.forgetVolumeSettings(r.Context(), name)
+	// 缓存条目同样只按 (卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
+	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 整卷失效。
+	h.cacheInvalidateVolume(name)
 	// 审计：用户卷删除成功（破坏性操作必须可追溯）。
 	h.RecordAudit(r.Context(), AuditEvent{
 		Action: "user_volume_delete", ObjectType: "volume", Object: name, Result: AuditResultSuccess,
@@ -540,5 +545,24 @@ func (h *Handlers) SetUserVolumeStore(s *UserVolumeStore) {
 func (h *Handlers) cacheNoteVolume(v volume.Volume) {
 	if h.cacheWiring != nil {
 		h.cacheWiring.noteVolume(v)
+	}
+}
+
+// cacheForgetVolume 清除缓存的卷事实（建卷失败回滚时调用；未装配缓存时为空操作）。
+//
+// 建卷路径在 WrapStorageVolume 之前登记卷事实（装饰器此刻还查不到 store/卷集合），
+// 因此任何失败分支都必须撤销登记——否则同名重试/后续解析会命中「从未成功创建」的卷。
+func (h *Handlers) cacheForgetVolume(name string) {
+	if h.cacheWiring != nil {
+		h.cacheWiring.forgetVolume(name)
+	}
+}
+
+// cacheInvalidateVolume 失效某卷的全部缓存条目（卷删除成功后调用；未装配缓存时为空操作）。
+//
+// 幂等重建的风险：同名重建可能指向不同远端，旧条目若保留会被当成新卷的缓存命中。
+func (h *Handlers) cacheInvalidateVolume(name string) {
+	if h.cacheWiring != nil {
+		h.cacheWiring.invalidateVolume(name)
 	}
 }

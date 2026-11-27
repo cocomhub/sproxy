@@ -15,8 +15,15 @@ import (
 	"os"
 )
 
+// CrossProcessLocking 报告当前平台是否提供真正的跨进程文件锁（Windows = false：
+// 无 flock 等价实现，Lock/LockNonBlocking 均为空操作）。
+const CrossProcessLocking = false
+
 // Lock 在 Windows 上为空操作（无跨进程文件锁；进程内互斥由调用方承担）。
 func Lock(f *os.File) error { return nil }
+
+// LockNonBlocking 在 Windows 上为空操作（无跨进程互斥可言，恒视为加锁成功）。
+func LockNonBlocking(f *os.File) error { return nil }
 
 // Unlock 在 Windows 上为空操作。
 func Unlock(f *os.File) error { return nil }

@@ -1,7 +1,8 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package filelock 提供跨进程互斥的文件锁原语（Lock/Unlock）。
+// Package filelock 提供跨进程互斥的文件锁原语（Lock/Unlock；可选资源的启动互斥用
+// LockNonBlocking——被占用时返回 ErrBusy，绝不阻塞挂死启动）。
 //
 // **不是选主语义**：多节点写面唯一化走 pkg/leader 的 LeaderElector 抽象
 // （含租约/续租/ErrLeaseLost/WriteGuard）。本包只负责「多进程对同一共享

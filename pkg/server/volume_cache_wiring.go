@@ -5,19 +5,25 @@
 // docs/designs/2026-11-27-remote-cache-volume.md §4.2/§5）：
 //
 //  1. 按 `cache_pools` 构造缓存池：`cache.Open → Rebuild → 启动后台淘汰 worker`，
-//     池状态库落 `<storage_root>/meta/cache/<pool>.json`；每块 cache 盘尽力加
-//     `pkg/server/filelock` 跨进程互斥（不可用时告警降级）。
+//     池状态库落 `<storage_root>/meta/cache/<pool>.json`；每块 cache 盘用
+//     `pkg/server/filelock` **非阻塞**加跨进程互斥——已被其它进程占用 ⇒ 禁用该池并继续
+//     启动（绝不阻塞、绝不无锁共用）；Windows 无 flock 等价 ⇒ 启动日志显式声明无互斥。
 //  2. 把 `capacity.SetFSDecorator` 注入**整卷唯一入口** `capacity.WrapStorageVolume`
 //     （任务 9 的进程级 setter），使配置卷 / 用户卷 / secretdata / 恢复卷 4 个装配入口
 //     零改动自动继承，且卷 FS 仍只取一次（R27 预算不上调）。
 //  3. 生命周期：池完成 Open+Rebuild 之后才安装 decorator（`WrapStorageVolume` 在装配
-//     过程中**取到 raw 就立即**调用装饰器——晚装会让本轮装配的卷漏接）；关闭时先停止
-//     worker、关闭池（Flush 状态库）、释放文件锁，最后 `SetFSDecorator(nil)` 清除。
+//     过程中**取到 raw 就立即**调用装饰器——晚装会让本轮装配的卷漏接）；关闭时**首先**
+//     `SetFSDecorator(nil)`（此后新请求不再进缓存层），再 cancel ctx、停 worker、关闭池
+//     （Flush 状态库）、最后释放文件锁。
 //
 // 装饰语义（设计 §5.2）：
 //   - 卷未声明 `extra.cache` 或 `enabled: false` ⇒ 返回 raw（纯透传，零回归）；
 //   - 私密卷（`volumePrivate`：secretdata 或非直链外部卷）默认不缓存内容，
-//     `extra.cache.persist_private: true` 才允许；
+//     `extra.cache.persist_private: true` 才允许；**密文目标卷**（secretdata 的
+//     `target`/`targets`、`secret_url` 引用的具名卷）由装配自动标记「密文可缓存」
+//     ——内容在底层只以密文存在，故无需 `persist_private`（仍受内置规则约束）；
+//   - 卷参与缓存链路但本侧不可见 `extra.cache`（配置声明在引用方/包装层）⇒ 记一次性
+//     Warn 说明「该卷不会被缓存」及其原因。
 //   - 池的 `Volumes` 声明（`cache.Config.Volumes`，来自 `cache_pools` 与卷 `extra.cache.pool`
 //     的交叉引用）是重建期条目归属的权威：池已声明卷集合但**不含**当前卷 ⇒ 不装饰
 //     （否则重启重建会把 A 卷的物理文件归属给 B 卷）；空声明（用户卷专用池）允许装饰，
@@ -34,11 +40,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
 	"github.com/cocomhub/sproxy/pkg/server/filelock"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -46,6 +54,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/capacity"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secrets"
 )
 
 const (
@@ -102,6 +111,16 @@ type cacheWiring struct {
 	// cfgVolumes 是配置声明卷的事实（装配期构造，之后只读）。
 	cfgVolumes map[string]volumeCacheInfo
 
+	// locker 是 cache 盘加锁原语（nil = filelock.LockNonBlocking）。仅供测试注入
+	// 竞争/错误分支，生产恒 nil。
+	locker func(*os.File) error
+
+	// cipherSources 是「secretdata 内容目标卷」集合（这些卷只存密文，装配自动允许缓存，
+	// 无需 persist_private）。装配期由配置声明扫描填充；运行期新增 secretdata 卷补登。
+	cipherSources sync.Map // map[string]struct{}
+	// warned 记录已告警过的一次性诊断（避免每个请求/每条路径刷屏）。
+	warned sync.Map // map[string]struct{}
+
 	// infos 缓存运行期解析到的卷事实（用户卷 store 扫描较贵；卷配置运行期不可变）。
 	infos sync.Map // map[string]volumeCacheInfo
 	// policies 缓存「(池, allowPrivate) → 编译后策略」。
@@ -122,6 +141,12 @@ type cacheWiring struct {
 //   - 单池 `Rebuild` 失败 ⇒ 记 Error 并**禁用该池**（缓存是加速层，不阻断启动）；
 //   - 文件锁不可用 ⇒ 记 Warn 降级（`pkg/server/filelock` 在 Windows 恒为空操作）。
 func buildCachePools(ctx context.Context, cfg *Config, storageRoot string, log *slog.Logger) (*cacheWiring, error) {
+	return buildCachePoolsWith(ctx, cfg, storageRoot, log, nil)
+}
+
+// buildCachePoolsWith 是 buildCachePools 的可注入变体（locker 仅供测试注入加锁竞争/错误
+// 分支；生产恒 nil ⇒ filelock.LockNonBlocking）。
+func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, log *slog.Logger, locker func(*os.File) error) (*cacheWiring, error) {
 	log = slogutil.Default(log)
 	w := &cacheWiring{
 		cfg:        cfg,
@@ -130,6 +155,7 @@ func buildCachePools(ctx context.Context, cfg *Config, storageRoot string, log *
 		declared:   map[string]map[string]struct{}{},
 		volList:    map[string][]string{},
 		cfgVolumes: map[string]volumeCacheInfo{},
+		locker:     locker,
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return w, nil
@@ -143,6 +169,9 @@ func buildCachePools(ctx context.Context, cfg *Config, storageRoot string, log *
 			enclosure:  isEnclosureDecl(vc.Type, vc.Extra),
 		}
 	}
+	// 密文目标卷（secretdata 的 target/targets、secret_url 引用的具名卷）：装配期一次
+	// 扫描登记 ⇒ 这些卷无需 persist_private 即允许缓存（内容只以密文存在）。
+	w.markCipherSourcesFromConfig()
 	for i := range cfg.CachePools {
 		name := cfg.CachePools[i].Name
 		names := cfg.CachePoolVolumes(name)
@@ -214,7 +243,11 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 	if err != nil {
 		return nil, fmt.Errorf("缓存池 %q 打开: %w", name, err)
 	}
-	w.lockPoolDisks(name, cc.Storages)
+	if lerr := w.lockPoolDisks(name, cc.Storages); lerr != nil {
+		_ = pool.Close()
+		w.unlockDisksForPool(name)
+		return nil, nil
+	}
 	if err := pool.Rebuild(); err != nil {
 		// 状态库落盘失败等硬错误：禁用本池（fail-open），不阻断启动。
 		w.log.Error("缓存池启动重建失败，本池已禁用（缓存是加速层，不阻断启动）",
@@ -233,8 +266,18 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 	return pool, nil
 }
 
-// lockPoolDisks 尽力为每块 cache 盘加跨进程文件锁（失败只告警降级，见任务 12a 义务）。
-func (w *cacheWiring) lockPoolDisks(poolName string, storages []cache.Storage) {
+// lockPoolDisks 为每块 cache 盘加跨进程互斥（**非阻塞**）。
+//
+// 平台/竞争语义：
+//   - Windows（`filelock.CrossProcessLocking == false`）：锁原语是空操作，**没有**
+//     跨进程互斥——启动日志显式声明（绝不假装已互斥）；
+//   - Unix：`LockNonBlocking` 已被另一进程持有（EWOULDBLOCK）⇒ 返回 `filelock.ErrBusy`，
+//     调用方**禁用该池**并继续启动。绝不能阻塞：第二实例指向同一 cache 盘时阻塞版
+//     `LOCK_EX` 会把 RegisterRoutes 无限期挂死，而缓存是可选加速层，放弃使用代价为零；
+//     更不能「Warn 后照常共用」——条目物理名不含卷名，两进程卷映射不同时会把对方的
+//     缓存文件登记成本卷条目（可读到错误内容）。
+//   - 其它打开/加锁错误（权限等）⇒ Warn 降级为该盘无锁（缓存内容仍正确，仅失去互斥）。
+func (w *cacheWiring) lockPoolDisks(poolName string, storages []cache.Storage) error {
 	for _, s := range storages {
 		if err := os.MkdirAll(s.Root, 0o700); err != nil {
 			w.log.Warn("缓存盘目录不可创建，跳过文件锁", "pool", poolName, "root", s.Root, "error", err)
@@ -245,15 +288,33 @@ func (w *cacheWiring) lockPoolDisks(poolName string, storages []cache.Storage) {
 			w.log.Warn("缓存锁文件不可打开，降级为无跨进程互斥", "pool", poolName, "root", s.Root, "error", err)
 			continue
 		}
-		if err := filelock.Lock(f); err != nil {
-			w.log.Warn("缓存盘文件锁获取失败，降级为无跨进程互斥", "pool", poolName, "root", s.Root, "error", err)
+		if err := w.tryLock(f); err != nil {
 			_ = f.Close()
+			if errors.Is(err, filelock.ErrBusy) {
+				w.log.Warn("缓存盘已被其它进程占用，本池禁用（缓存是可选加速层，不阻塞启动）",
+					"pool", poolName, "root", s.Root, "error", err)
+				return err
+			}
+			w.log.Warn("缓存盘文件锁获取失败，降级为无跨进程互斥", "pool", poolName, "root", s.Root, "error", err)
 			continue
 		}
 		w.mu.Lock()
 		w.locks = append(w.locks, cacheDiskLock{pool: poolName, f: f})
 		w.mu.Unlock()
 	}
+	if !filelock.CrossProcessLocking {
+		w.log.Warn("当前平台无跨进程文件锁实现（filelock 降级为空操作）：多个实例指向同一缓存盘时无互斥保护",
+			"pool", poolName)
+	}
+	return nil
+}
+
+// tryLock 用注入的加锁原语（测试可替换）对 cache 盘加锁。
+func (w *cacheWiring) tryLock(f *os.File) error {
+	if w.locker != nil {
+		return w.locker(f)
+	}
+	return filelock.LockNonBlocking(f)
 }
 
 // closeResources 回收构造失败路径上已打开的池、worker 与文件锁（Close 之外的清理口）。
@@ -337,9 +398,24 @@ func (w *cacheWiring) bindVolumeSet(set *registry.Set) {
 }
 
 // bindUserVolumeStore 迟绑定用户卷 store（重启恢复与运行期建卷的卷事实来源）。
+//
+// 绑定时机在生产是「用户卷恢复之前」（cmd/sproxy 先 SetUserVolumeStore 再
+// restoreUserVolumes）⇒ 这里先扫一遍已持久化声明，把密文目标卷登记好，使**恢复期**
+// 包装目标卷时即按「密文可缓存」判定（否则目标卷先被包装、secretdata 后登记就晚了）。
 func (w *cacheWiring) bindUserVolumeStore(store *UserVolumeStore) {
-	if w != nil {
-		w.uvStore.Store(store)
+	if w == nil {
+		return
+	}
+	w.uvStore.Store(store)
+	if store == nil {
+		return
+	}
+	uvs, err := store.ScanRestore()
+	if err != nil {
+		return
+	}
+	for i := range uvs {
+		w.markCipherSourcesFromVolume(volume.Volume{Name: uvs[i].Name, Type: uvs[i].Type, Extra: uvs[i].Extra})
 	}
 }
 
@@ -419,9 +495,15 @@ func (w *cacheWiring) decorate(name string, raw syncpkg.FS) syncpkg.FS {
 		return raw
 	}
 	info, ok := w.volumeInfo(name)
-	// 未知卷/本地卷/封装声明卷：本地 I/O 无需缓存（设计「本地卷零拷贝」），封装卷不
-	// 承载真实字节（数据面由源卷提供）。
-	if !ok || info.typ == "" || info.typ == volume.TypeLocal || info.enclosure {
+	// 未知卷/本地卷：本地 I/O 无需缓存（设计「本地卷零拷贝」）。
+	if !ok || info.typ == "" || info.typ == volume.TypeLocal {
+		return raw
+	}
+	// 封装声明卷与密钥/加密包装卷（enclosure / secretdata / secrets）不承载可缓存的
+	// 用户字节：secretdata 对外是**解密视图**（缓存它会落明文），内容加速作用于其
+	// 密文目标卷；secrets 存的是密钥材料。若在包装层配了 extra.cache，明确告警不要静默。
+	if info.enclosure || isCacheWrapperType(info.typ) {
+		w.warnCacheDeclaredOnWrapperOnce(name, info)
 		return raw
 	}
 	if fsys, wrapped := w.decorateRemote(name, info, raw); wrapped {
@@ -445,6 +527,10 @@ func (w *cacheWiring) decorateRemote(name string, info volumeCacheInfo, raw sync
 		return nil, false
 	}
 	if !configured || !ex.Enabled {
+		// 缓存卷引用的「目标卷」（secretdata 内容目标 / secret_url 引用的 secrets 卷）
+		// 其 extra.cache 常声明在**引用方**（wrapper/嵌套/secret_url 侧），本卷 side 不可见。
+		// 静默不缓存会让运维以为配置生效 ⇒ 记一次告警说明真实原因。
+		w.warnCacheExtraInvisibleOnce(name, info)
 		return nil, false
 	}
 	if !w.poolDeclaresVolume(name, ex.Pool) {
@@ -478,7 +564,12 @@ func (w *cacheWiring) poolDeclaresVolume(name, poolName string) bool {
 // buildCachedFS 构造缓存装饰器：私密卷门控 → 取池 → 构造策略 → 包装。
 func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config.VolumeCacheExtra, raw syncpkg.FS) (syncpkg.FS, bool) {
 	private := volumeTypePrivate(info.typ, info.directLink)
-	if private && !ex.PersistPrivate {
+	// 密文目标卷（secretdata 内容目标 / 被 secretdata 的 secret_url 引用的卷）：对象在
+	// 底层只以密文存在 ⇒ 装配自动允许缓存（设计 §1「secretdata 的源卷由装配自动标记
+	// 密文可缓存」），无需 persist_private；仍受内置规则（user 桶 / 非 .meta / 非预留前缀）
+	// 约束，私密性不降低。
+	cipherSource := private && w.isCipherSource(name)
+	if private && !ex.PersistPrivate && !cipherSource {
 		return nil, false // 私密卷默认不落明文缓存（安全默认）
 	}
 	pool := w.pool(ex.Pool)
@@ -486,7 +577,7 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 		w.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
 		return nil, false
 	}
-	policy, err := w.policyFor(ex.Pool, ex.PersistPrivate)
+	policy, err := w.policyFor(ex.Pool, ex.PersistPrivate || cipherSource)
 	if err != nil {
 		w.log.Warn("缓存策略不可用，跳过缓存", "volume", name, "pool", ex.Pool, "error", err)
 		return nil, false
@@ -548,6 +639,148 @@ func (w *cacheWiring) userVolumeInfoFromStore(store *UserVolumeStore, name strin
 	return volumeCacheInfo{typ: uv.Type, extra: uv.Extra}, true
 }
 
+// secretsVolumeType 是 secrets 后端类型字面量（密钥材料卷，数据面不承载用户内容）。
+const secretsVolumeType = "secrets"
+
+// isCacheWrapperType 报告该卷类型是「包装/密钥卷」：其数据面不是可直接缓存的内容。
+func isCacheWrapperType(typ string) bool {
+	return typ == volume.TypeSecretdata || typ == secretsVolumeType
+}
+
+// warnCacheDeclaredOnWrapperOnce 对「在包装/密钥卷上声明 extra.cache」记一次性告警。
+//
+// 为什么必须告警：这类卷的 extra.cache 不会生效（内容缓存作用于源/目标卷），静默会让
+// 运维以为已开启缓存。只在确实声明了缓存配置时告警（无配置是常态，不打扰）。
+func (w *cacheWiring) warnCacheDeclaredOnWrapperOnce(name string, info volumeCacheInfo) {
+	ex, configured, err := volumeCacheExtra(name, info.extra)
+	if err != nil || !configured {
+		return
+	}
+	if !ex.Enabled && strings.TrimSpace(ex.Pool) == "" {
+		return
+	}
+	if _, loaded := w.warned.LoadOrStore("cache-wrapper:"+name, struct{}{}); loaded {
+		return
+	}
+	w.log.Warn("extra.cache 声明在封装/密钥卷上不会生效：内容缓存作用于其源卷（密文目标卷），"+
+		"请把 extra.cache 配置到源卷", "volume", name, "type", info.typ)
+}
+
+// isCipherSource 报告该卷是否为「密文内容目标卷」（只存密文 ⇒ 装配自动允许缓存）。
+func (w *cacheWiring) isCipherSource(name string) bool {
+	_, ok := w.cipherSources.Load(name)
+	return ok
+}
+
+// markCipherSourcesFromVolume 从单条卷声明推导密文目标卷并登记。
+func (w *cacheWiring) markCipherSourcesFromVolume(v volume.Volume) {
+	for _, target := range cipherTargetsOf(v) {
+		w.cipherSources.Store(target, struct{}{})
+	}
+}
+
+// markCipherSourcesFromConfig 扫描全部配置声明卷，登记密文目标卷（装配期一次）。
+func (w *cacheWiring) markCipherSourcesFromConfig() {
+	if w.cfg == nil {
+		return
+	}
+	for i := range w.cfg.Volumes {
+		vc := &w.cfg.Volumes[i]
+		w.markCipherSourcesFromVolume(volume.Volume{Name: vc.Name, Type: vc.Type, Extra: vc.Extra})
+	}
+}
+
+// cipherTargetsOf 返回该卷声明使其**内容只可能是密文**的目标卷名：
+//
+//   - `type: secretdata` 的 `extra.target: <卷>/<子目录>`（嵌套声明）：源卷只存
+//     secretdata 的加密容器与 blob（`extra.targets` 是**本地 root** 列表，不产生卷名引用）；
+//   - `extra.secret_url: secrets://<卷>/<名>`：被引用的 secrets 卷存的是**密钥材料**
+//     （不是用户内容；缓存它只会把密钥明文复制到缓存盘）⇒ 同样登记为密文来源，
+//     内置策略对非 user 桶恒 nocache，实际不会落盘，登记只用于「自动允许」判定的语义完整。
+//
+// 说明：`target: local` / 空（本地默认卷根）不产生卷名引用；`secrets://default-secrets/...`
+// 指向 per-owner 默认桶（非具名卷）⇒ 不登记。
+func cipherTargetsOf(v volume.Volume) []string {
+	out := secretdataTargetVolumesOf(v)
+	if urlStr := strings.TrimSpace(vcExtraStr(v.Extra, "secret_url")); urlStr != "" {
+		if !secrets.IsDefaultVolumeRef(urlStr) {
+			if vol, err := secrets.VolumeFromURL(urlStr); err == nil && vol != "" {
+				out = append(out, vol)
+			}
+		}
+	}
+	return out
+}
+
+// secretdataTargetVolumesOf 返回 `type: secretdata` 卷的内容目标卷名（target / targets）；
+// 非 secretdata 卷恒空。`local`/空（本地默认卷根）不产生卷名引用。
+func secretdataTargetVolumesOf(v volume.Volume) []string {
+	if v.Type != volume.TypeSecretdata {
+		return nil
+	}
+	// 仅嵌套形态 `target: "<卷>/<子目录>"` 指向具名卷；`local`/空（本地根）与
+	// `targets`（本地 root 列表）都不涉及卷名。
+	base, _, ok := serverenclosure.ParseNestedTarget(vcExtraStr(v.Extra, "target"))
+	if !ok {
+		return nil
+	}
+	return []string{base}
+}
+
+// warnCacheExtraInvisibleOnce 对「缓存相关卷未声明 extra.cache」记一次性告警。
+//
+// 只在**值得解释**的情形告警：本卷是密文目标卷，或本卷自身的 `extra.secret_url`/
+// `extra.target` 指向了具名卷（说明它参与了缓存链路）。普通卷无缓存配置是常态，不打扰。
+func (w *cacheWiring) warnCacheExtraInvisibleOnce(name string, info volumeCacheInfo) {
+	if !w.isCipherSource(name) && len(cipherTargetsOf(volume.Volume{Name: name, Type: info.typ, Extra: info.extra})) == 0 {
+		return
+	}
+	key := "cache-extra:" + name
+	if _, loaded := w.warned.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	w.log.Warn("卷参与缓存链路但本侧不可见 extra.cache（配置可能声明在引用方：目标卷/secret_url 侧或封装包装层），"+
+		"该卷不会被缓存；如需缓存请在**本卷**声明 extra.cache",
+		"volume", name, "type", info.typ)
+}
+
+// forgetVolume 清除某卷的缓存事实（建卷失败回滚；不影响已落盘条目）。
+func (w *cacheWiring) forgetVolume(name string) {
+	if w == nil {
+		return
+	}
+	w.infos.Delete(name)
+	w.cipherSources.Delete(name)
+}
+
+// invalidateVolume 失效某卷在**全部池**中的缓存条目（卷删除/同名重建前的安全收口）。
+//
+// 为什么必须做：卷删除后同名重建可能指向不同远端，旧条目仍是 clean/unverified 且可读
+// ⇒ 会命中上一卷的内容（错误数据 + 隐私面），并长期占盘。条目的卷名是身份的一部分，
+// 因此按卷名整卷失效即可覆盖该卷的全部路径与窗口条目。
+//
+// 失败（池已关闭/正在重建）只告警：重建本身会把盘上与状态库不一致的条目清理掉。
+func (w *cacheWiring) invalidateVolume(name string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	pools := make([]*cache.Pool, 0, len(w.pools))
+	for _, p := range w.pools {
+		pools = append(pools, p)
+	}
+	w.mu.Unlock()
+	for _, pool := range pools {
+		if err := pool.InvalidatePrefix(name, ""); err != nil {
+			w.log.Warn("卷缓存失效失败（缓存条目可能残留到下次重建）", "volume", name, "error", err)
+		}
+	}
+}
+
 // noteVolume 登记一个运行期新增卷的缓存事实（建卷路径在 WrapStorageVolume 之前调用）。
 //
 // 为什么需要显式登记：运行期建卷时 `capacity.WrapStorageVolume` 早于 store 落盘与
@@ -557,6 +790,7 @@ func (w *cacheWiring) noteVolume(v volume.Volume) {
 	if w == nil {
 		return
 	}
+	w.markCipherSourcesFromVolume(v)
 	w.infos.Store(v.Name, volumeCacheInfo{
 		typ:        v.Type,
 		directLink: v.DirectLink,
