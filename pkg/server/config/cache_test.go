@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
@@ -533,5 +534,76 @@ func TestCachePool_CacheConfigIgnoresLocalVolumes(t *testing.T) {
 	}
 	if vols := cfg.CachePoolVolumes("p1"); len(vols) != 0 {
 		t.Fatalf("本地卷不得登记为池的服务卷, got %v", vols)
+	}
+}
+
+// TestCachePools_NoPoolsSkipsFSProbe 锁定「未配置任何缓存池」时的校验口径：没有任何缓存盘
+// 需要归一，故跳过 cacheRootRefs 的文件系统探测（EvalSymlinks），但卷级 extra.cache 的
+// 引用校验照常执行（悬空引用仍 fail-closed）。
+func TestCachePools_NoPoolsSkipsFSProbe(t *testing.T) {
+	t.Parallel()
+	base := func(t *testing.T, typ string, extra map[string]any) *Config {
+		t.Helper()
+		cfg := cacheTestCfg(t)
+		vol := VolumeConfig{Name: "cloud", Type: typ, Extra: extra}
+		if typ == volume.TypeLocal || typ == "" {
+			vol.Root = t.TempDir()
+		}
+		cfg.Volumes = []VolumeConfig{vol}
+		return cfg
+	}
+	remoteExtra := func(pool string) map[string]any {
+		return map[string]any{"url": "https://example.com/dav", "username": "u", "password": "p",
+			"cache": map[string]any{"enabled": true, "pool": pool}}
+	}
+
+	t.Run("无池且无缓存段", func(t *testing.T) {
+		t.Parallel()
+		extra := map[string]any{"url": "https://example.com/dav", "username": "u", "password": "p"}
+		if err := base(t, "webdav", extra).Validate(); err != nil {
+			t.Fatalf("无池时普通配置必须通过: %v", err)
+		}
+	})
+	t.Run("无池时卷级引用仍校验", func(t *testing.T) {
+		t.Parallel()
+		err := base(t, "webdav", remoteExtra("missing")).Validate()
+		if err == nil || !strings.Contains(err.Error(), "不存在") {
+			t.Fatalf("无池时悬空池引用必须被拒绝, got %v", err)
+		}
+	})
+	t.Run("无池时 enabled 缺 pool 仍校验", func(t *testing.T) {
+		t.Parallel()
+		extra := map[string]any{"url": "https://example.com/dav",
+			"cache": map[string]any{"enabled": true}}
+		err := base(t, "webdav", extra).Validate()
+		if err == nil || !strings.Contains(err.Error(), "pool") {
+			t.Fatalf("无池时 enabled 缺 pool 必须被拒绝, got %v", err)
+		}
+	})
+	t.Run("本地卷忽略卷级缓存段", func(t *testing.T) {
+		t.Parallel()
+		if err := base(t, "", map[string]any{"cache": map[string]any{"enabled": true, "pool": "missing"}}).Validate(); err != nil {
+			t.Fatalf("本地卷的 extra.cache 恒被忽略: %v", err)
+		}
+	})
+}
+
+// TestCaseInsensitiveFS 锁定大小写折叠的平台口径（纯函数，跨平台可验证）：Windows 与
+// macOS（APFS/HFS+ 默认）按大小写不敏感处理，其它平台保持原样。
+func TestCaseInsensitiveFS(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		goos string
+		want bool
+	}{
+		{"windows", true},
+		{"darwin", true},
+		{"linux", false},
+		{"freebsd", false},
+		{"", false},
+	} {
+		if got := caseInsensitiveFS(tc.goos); got != tc.want {
+			t.Fatalf("caseInsensitiveFS(%q) = %v，期望 %v", tc.goos, got, tc.want)
+		}
 	}
 }

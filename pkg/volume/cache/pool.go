@@ -130,6 +130,9 @@ type Pool struct {
 	// rebuildHook 在重建开始（rebuilding 已置位、尚未扫盘）时被调用，供测试注入确定性
 	// 观察点（生产恒为 nil）。实例字段而非包级变量，并行用例互不影响。
 	rebuildHook func()
+	// verify 是后台新鲜度核对 worker（生命周期见 verify.go 的 StartVerify/StopVerify）。
+	// 受 mu 保护：启停只在锁内改指针，轮次内部自行加池锁、在锁外做远端 IO。
+	verify *VerifyWorker
 }
 
 // Open 校验配置并构造缓存池（不做文件系统 IO）。
@@ -462,6 +465,7 @@ func removeEntryFile(roots map[int]string, e Entry) error {
 
 // Close 停止接受新写入并落盘状态库（幂等）。在途写句柄由调用方负责 Abort/Commit。
 // pin 表在关闭时整体清空（兜底：引用计数泄漏不得让条目在池关闭后仍被钉住）。
+// 后台核对 worker（若在运行）在关闭时一并停止并等待其退出（不让 goroutine 泄漏到进程退出）。
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -470,7 +474,12 @@ func (p *Pool) Close() error {
 	}
 	p.closed = true
 	p.pins = nil
+	verify := p.verify
+	p.verify = nil
 	p.mu.Unlock()
+	if verify != nil {
+		verify.Stop()
+	}
 	return p.store.Flush()
 }
 

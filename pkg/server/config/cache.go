@@ -376,6 +376,12 @@ type cachePathRef struct {
 // 调用点：Config.Validate（紧随 validateCore 之后——此时 volumes 已归一/校验，卷根集合可用）。
 func (c *Config) validateCachePools() error {
 	c.normalizeCacheDefaults()
+	// 未配置任何池时没有任何缓存盘路径需要归一/比对：跳过 cacheRootRefs 的**文件系统
+	// 探测**（comparableCachePath 会 EvalSymlinks 各卷根与 storage_root），保持「默认不启用
+	// 缓存」这条主路径零 IO。卷级 extra.cache 的引用校验照常执行（悬空引用仍 fail-closed）。
+	if len(c.CachePools) == 0 {
+		return c.validateVolumeCacheExtras()
+	}
 	roots, err := cacheRootRefs(c)
 	if err != nil {
 		return err
@@ -580,7 +586,7 @@ func cacheRootRefs(c *Config) ([]cacheRootRef, error) {
 }
 
 // comparableCachePath 把路径归一为比较键：绝对路径 + 符号链接解析（不存在时解析最近的
-// 已存在上级）+ Windows 大小写折叠（同一目录的大小写变体必须视为同一处）。
+// 已存在上级）+ 大小写不敏感文件系统上的大小写折叠（同一目录的大小写变体必须视为同一处）。
 func comparableCachePath(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -593,10 +599,17 @@ func comparableCachePath(p string) (string, error) {
 	} else if parent, perr := filepath.EvalSymlinks(filepath.Dir(abs)); perr == nil {
 		resolved = filepath.Join(parent, filepath.Base(abs))
 	}
-	if runtime.GOOS == "windows" {
+	if caseInsensitiveFS(runtime.GOOS) {
 		resolved = strings.ToLower(resolved)
 	}
 	return resolved, nil
+}
+
+// caseInsensitiveFS 报告该平台的文件系统是否按大小写不敏感处理路径名：Windows 与 macOS
+// （APFS/HFS+ 默认卷）都是——同一目录的大小写变体在那里是同一处，若不折叠，「缓存盘与卷根
+// 重叠」的 fail-closed 校验会被 `C:\Data` / `c:\data` 这样的写法绕过。
+func caseInsensitiveFS(goos string) bool {
+	return goos == "windows" || goos == "darwin"
 }
 
 // pathsOverlap 判定两条归一路径是否「相同 / 一方在另一方之内」（按路径段边界）。
