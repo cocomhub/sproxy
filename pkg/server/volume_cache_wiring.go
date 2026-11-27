@@ -138,6 +138,8 @@ type cacheWiring struct {
 	settings atomic.Pointer[registry.SettingsStore]
 	// verifyPools 是已启动核对 worker 的池（生命周期观测/停止；Close 时 StopVerify）。
 	verifyPools map[string]*cache.Pool
+	// verifyVolume 是「池名 → worker 绑定的卷」（重估时判断绑定是否失效）。
+	verifyVolume map[string]string
 	// verifyViews 是核对接线的卷视图来源（bindVolumeSet 时注入；运行期新建卷复用）。
 	verifyViews cacheVerifyViews
 	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 diskStats）；仅测试注入。
@@ -672,7 +674,7 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	w.applyRuntimeFor(name, cfs)
 	// 刷新核对接线：用户卷专用池（声明集合为空）与重启恢复的用户卷都晚于 bindVolumeSet
 	// 才被装饰 ⇒ 在此之前该池没有核对 worker（unverified 永不收敛）。此处幂等重试；
-	// 若该池已有 worker 或仍是多卷同池，startVerifyPool 内部自行跳过。
+	// reconcileVerifyPool 会按池重估：单卷启动、多卷停掉已运行的 worker 并告警。
 	w.tryStartVerifyVolume(name)
 	return cfs, true
 }
@@ -1009,9 +1011,18 @@ func cacheExplicitlyDisabled(extra map[string]any) bool {
 }
 
 // forgetVolume 清除某卷的缓存事实（建卷失败回滚 / 卷删除）；不影响已落盘条目。
+//
+// 清除后必须按池**重估核对接线**：删除的卷可能正是 worker 的绑定视图（不重估会继续用
+// 旧卷 FS Stat 新卷路径 ⇒ 误删条目），也可能让池从「单卷」变成「零卷」。重估同时覆盖
+// 「同池卷删除 + 同名重建」：新卷装饰时绑定卷名相同但 FS 视图已换，reconcile 会停旧启新。
 func (w *cacheWiring) forgetVolume(name string) {
 	if w == nil {
 		return
+	}
+	// 先取池名（下面会删除卷事实，之后 cacheBaseline 查不到）。
+	poolName := ""
+	if ex, ok := w.cacheBaseline(name); ok {
+		poolName = ex.Pool
 	}
 	w.infos.Delete(name)
 	w.cipherMu.Lock()
@@ -1019,7 +1030,11 @@ func (w *cacheWiring) forgetVolume(name string) {
 	w.cipherMu.Unlock()
 	w.mu.Lock()
 	delete(w.liveCFS, name)
+	views := w.verifyViews
 	w.mu.Unlock()
+	if poolName != "" && views != nil {
+		w.reconcileVerifyPool(poolName, views)
+	}
 }
 
 // invalidateVolume 失效某卷在**全部池**中的缓存条目，并清除其卷事实与密文源登记

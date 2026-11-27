@@ -579,6 +579,101 @@ func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
 	}
 }
 
+// TestWiring_VerifyStopsWhenSecondVolumeJoins 晚加入同池的第二个卷必须**停掉**已运行的
+// worker（它的 StatFunc 固化了第一个卷的视图；继续跑会把 B 的 rel 打到 A 后端 ⇒ ErrNotExist
+// 误删 B 的缓存条目）。
+func TestWiring_VerifyStopsWhenSecondVolumeJoins(t *testing.T) {
+	t.Parallel()
+	store := NewUserVolumeStore(t.TempDir())
+	for _, name := range []string{"uv-a", "uv-b"} {
+		if err := store.Create("alice", UserVolume{
+			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
+		}); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	w := newCacheWiringFixture(t, nil)
+	w.bindUserVolumeStore(store)
+	views := &stubVerifyViews{byVolume: map[string]*extFS{
+		"uv-a": {files: map[string]string{}},
+		"uv-b": {files: map[string]string{}},
+	}}
+	w.startVerify(views) // 绑定视图（此刻无装饰卷）
+
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("uv-a", raw).(*cache.CachedFS); !ok {
+		t.Fatal("uv-a 应被装饰")
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
+		t.Fatalf("前置：worker 应绑定 uv-a（bound=%q running=%v）", bound, running)
+	}
+
+	// 第二个同池卷晚加入 ⇒ 必须停 worker + 注销 + 一次性 Warn。
+	if _, ok := w.decorate("uv-b", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		t.Fatal("uv-b 应被装饰")
+	}
+	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
+		t.Fatal("同池出现第二个被装饰卷后，核对 worker 必须停止（继续用 A 的视图会误删 B 条目）")
+	}
+	if _, ok := w.warned.Load("verify:multi:" + cacheWiringTestPool); !ok {
+		t.Fatal("多卷共池应输出一次性告警")
+	}
+}
+
+// TestWiring_VerifyReevaluatesAfterForgetVolume 卷删除（含同名重建）后必须按池重估：
+// 0 卷停、1 卷按当前 FS 视图（重新）绑定启动、>1 停。
+func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
+	t.Parallel()
+	store := NewUserVolumeStore(t.TempDir())
+	for _, name := range []string{"uv-a", "uv-b"} {
+		if err := store.Create("alice", UserVolume{
+			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
+		}); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	w := newCacheWiringFixture(t, nil)
+	w.bindUserVolumeStore(store)
+	views := &stubVerifyViews{byVolume: map[string]*extFS{
+		"uv-a": {files: map[string]string{}},
+		"uv-b": {files: map[string]string{}},
+	}}
+	w.startVerify(views)
+
+	if _, ok := w.decorate("uv-a", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		t.Fatal("uv-a 应被装饰")
+	}
+	if _, running, _ := w.verifyBinding(cacheWiringTestPool); !running {
+		t.Fatal("前置：单卷应已启动 worker")
+	}
+
+	// ① 删除唯一装饰卷 ⇒ 0 卷，worker 停止。
+	w.forgetVolume("uv-a")
+	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
+		t.Fatal("0 个装饰卷时 worker 必须停止")
+	}
+
+	// ② 同名重建 ⇒ 1 卷，按新视图重新绑定启动。
+	if _, ok := w.decorate("uv-a", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		t.Fatal("重建 uv-a 应被装饰")
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
+		t.Fatalf("重建后应重新启动并绑定 uv-a（bound=%q running=%v）", bound, running)
+	}
+
+	// ③ 同池加入 uv-b（automatically 停）→ 删除 uv-b ⇒ 1 卷，按 uv-a 重新启动。
+	if _, ok := w.decorate("uv-b", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		t.Fatal("uv-b 应被装饰")
+	}
+	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
+		t.Fatal("2 卷时应停止 worker")
+	}
+	w.forgetVolume("uv-b")
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
+		t.Fatalf("删掉 uv-b 后应回到单卷并重新绑定 uv-a（bound=%q running=%v）", bound, running)
+	}
+}
+
 // TestCacheVerifyStat_NoStableMTime 核对回调：mtime 恒 0、不存在 ⇒ fs.ErrNotExist。
 func TestCacheVerifyStat_NoStableMTime(t *testing.T) {
 	t.Parallel()
@@ -759,9 +854,15 @@ func (conflictSettingsStore) Save(context.Context, string, json.RawMessage, int6
 func (conflictSettingsStore) Delete(context.Context, string) error { return nil }
 
 // stubVerifyViews 是 cacheVerifyViews 的替身（固定返回同一卷视图）。
-type stubVerifyViews struct{ view *extFS }
+type stubVerifyViews struct {
+	view     *extFS
+	byVolume map[string]*extFS
+}
 
-func (s *stubVerifyViews) VolumeView(string, registry.ViewUse) (syncpkg.FS, bool) {
+func (s *stubVerifyViews) VolumeView(name string, _ registry.ViewUse) (syncpkg.FS, bool) {
+	if fs := s.byVolume[name]; fs != nil {
+		return fs, true
+	}
 	if s.view == nil {
 		return nil, false
 	}

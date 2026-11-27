@@ -173,24 +173,51 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 	if !ok {
 		return
 	}
-	w.startVerifyPool(ex.Pool, views)
+	w.reconcileVerifyPool(ex.Pool, views)
 }
 
-// startVerifyPool 为单个池接线核对 worker：仅在**恰好一个实际被装饰卷**时启动。
-func (w *cacheWiring) startVerifyPool(poolName string, views cacheVerifyViews) {
+// reconcileVerifyPool 按池**重估**核对接线（唯一判定入口，幂等）。
+//
+// 判定必须与「worker 是否已运行」无关地先看当前实际被装饰卷集合：
+//   - 0 卷：无可核对对象（已运行则停掉，避免 worker 持着已被移除卷的 FS 视图空转）；
+//   - 1 卷：该卷就是唯一远端 → 启动（已运行且卷未变则空操作）；
+//   - >1 卷：StatFunc 无卷维度，无法路由 ⇒ **停掉已运行的 worker** 并一次性告警
+//     （继续跑会把 B 卷的 rel 打到 A 的后端，ErrNotExist 会误删 B 的缓存条目）。
+//
+// 为什么必须「先判多卷、再判是否已运行」：晚加入同池的卷（用户卷专用池 declared==0 +
+// 运行期/恢复新建）不会重新过装配期，只有本函数在装饰登记/卷删除时重估才能拦住它。
+func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
+	if w == nil || views == nil {
+		return
+	}
 	pool := w.pool(poolName)
-	if pool == nil || !w.verifySlotFree(poolName) {
+	if pool == nil {
 		return
 	}
 	vols := w.decoratedVolumesForPool(poolName)
-	if len(vols) == 0 {
-		return // 没有已装饰卷：无可核对对象（空池告警在 startVerify 收口）
-	}
 	if len(vols) > 1 {
+		if w.unregisterVerifyPool(poolName) {
+			pool.StopVerify()
+		}
 		w.warnVerifyOnce("multi:"+poolName,
-			"缓存池有多个实际被装饰卷，新鲜度核对不启动（StatFunc 无卷维度，无法路由到正确卷）",
+			"缓存池有多个实际被装饰卷，新鲜度核对已停止（StatFunc 无卷维度，继续核对会误删其它卷的缓存条目）",
 			"pool", poolName, "volumes", vols)
 		return
+	}
+	if len(vols) == 0 {
+		if w.unregisterVerifyPool(poolName) {
+			pool.StopVerify()
+		}
+		return
+	}
+	// 单卷：仅当「已运行的 worker 正好绑定的就是该卷」才保留；绑定卷已删除/同名重建换了
+	// FS 视图（旧 worker 持旧视图 Stat 新卷路径会误删条目）⇒ 停旧启新。
+	if bound, running, ok := w.verifyBinding(poolName); running {
+		if ok && bound == vols[0] {
+			return
+		}
+		w.unregisterVerifyPool(poolName)
+		pool.StopVerify()
 	}
 	view, ok := views.VolumeView(vols[0], registry.ViewUser)
 	if !ok || view == nil {
@@ -199,18 +226,28 @@ func (w *cacheWiring) startVerifyPool(poolName string, views cacheVerifyViews) {
 	}
 	interval, budget := w.verifySchedule(poolName)
 	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(view))
-	w.registerVerifyPool(poolName, pool)
+	w.registerVerifyPool(poolName, pool, vols[0])
 }
 
-// verifySlotFree 报告该池是否还没有核对 worker（已关闭 ⇒ false）。
-func (w *cacheWiring) verifySlotFree(poolName string) bool {
+// verifyBinding 返回某池当前登记的 worker 绑定卷与是否在运行。
+func (w *cacheWiring) verifyBinding(poolName string) (volName string, running, known bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
+	_, running = w.verifyPools[poolName]
+	volName, known = w.verifyVolume[poolName]
+	return volName, running, known
+}
+
+// unregisterVerifyPool 注销某池的核对登记；返回此前是否登记过。
+func (w *cacheWiring) unregisterVerifyPool(poolName string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, running := w.verifyPools[poolName]; !running {
 		return false
 	}
-	_, running := w.verifyPools[poolName]
-	return !running
+	delete(w.verifyPools, poolName)
+	delete(w.verifyVolume, poolName)
+	return true
 }
 
 // verifySchedule 返回池的核对周期与预算（`ttl_verify<=0` 用缺省周期；budget 0 = 自动）。
@@ -228,8 +265,8 @@ func (w *cacheWiring) verifySchedule(poolName string) (time.Duration, int) {
 	return interval, budget
 }
 
-// registerVerifyPool 登记已启动的核对池（已关闭则不登记）。
-func (w *cacheWiring) registerVerifyPool(poolName string, pool *cache.Pool) {
+// registerVerifyPool 登记已启动的核对池与它绑定的卷（已关闭则不登记）。
+func (w *cacheWiring) registerVerifyPool(poolName string, pool *cache.Pool, volName string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -238,7 +275,11 @@ func (w *cacheWiring) registerVerifyPool(poolName string, pool *cache.Pool) {
 	if w.verifyPools == nil {
 		w.verifyPools = map[string]*cache.Pool{}
 	}
+	if w.verifyVolume == nil {
+		w.verifyVolume = map[string]string{}
+	}
 	w.verifyPools[poolName] = pool
+	w.verifyVolume[poolName] = volName
 }
 
 // decoratedVolumesForPool 返回「当前实际被缓存装饰且引用该池」的卷名快照（排序稳定）。
@@ -275,6 +316,7 @@ func (w *cacheWiring) stopVerify() {
 	w.mu.Lock()
 	pools := w.verifyPools
 	w.verifyPools = nil
+	w.verifyVolume = nil
 	w.verifyViews = nil
 	w.mu.Unlock()
 	for _, pool := range pools {
