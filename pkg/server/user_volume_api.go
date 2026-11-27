@@ -286,6 +286,9 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		opts = append(opts, capacity.WithLedgerDirIfLocal(
 			filepath.Join(h.userVolumes.Root(), owner, "meta", "quota", req.Name)))
 	}
+	// 缓存装饰的卷事实登记：必须在 WrapStorageVolume 之前——运行期建卷此刻尚未落盘/
+	// 注册进卷集合，装饰器查不到卷事实就不会缓存（配置了 extra.cache 却无声不生效）。
+	h.cacheNoteVolume(v)
 	be = capacity.WrapStorageVolume(req.Name, be, nil, nil, limit, baselineUsed, opts...)
 	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
 		h.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
@@ -528,4 +531,14 @@ func (h *Handlers) enclosureRefsOf(name string) []string {
 // SetUserVolumeStore 注入用户卷 store（装配层 new 后调用；nil 清除，路由返回 400）。
 func (h *Handlers) SetUserVolumeStore(s *UserVolumeStore) {
 	h.userVolumes = s
+	if h.cacheWiring != nil {
+		h.cacheWiring.bindUserVolumeStore(s)
+	}
+}
+
+// cacheNoteVolume 把运行期新增卷的缓存事实登记给缓存装配（未装配缓存时为空操作）。
+func (h *Handlers) cacheNoteVolume(v volume.Volume) {
+	if h.cacheWiring != nil {
+		h.cacheWiring.noteVolume(v)
+	}
 }

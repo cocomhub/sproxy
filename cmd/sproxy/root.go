@@ -1555,10 +1555,13 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 		}
 	}
 	uvStore := server.NewUserVolumeStore(cfg.StorageRoot, uvMasterKey)
+	// store 必须在**恢复之前**注入 Handlers：缓存装饰器在 WrapStorageVolume 内部按卷名
+	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
+	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
+	h.SetUserVolumeStore(uvStore)
 	if rErr := restoreUserVolumes(h.Volumes(), uvStore, logger.With("component", "user_volumes")); rErr != nil {
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
-	h.SetUserVolumeStore(uvStore)
 	return uvStore
 }
 

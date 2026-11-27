@@ -274,6 +274,10 @@ type volumeDeps struct {
 	// 相关 /api/volumes/user 路由返回 400）。**它是运行时用户卷的唯一事实源**（重启由
 	// ScanRestore 恢复；历史 `configWriter` YAML 写回机制已随阶段 2 迁移移除）。
 	userVolumes *UserVolumeStore
+	// cacheWiring 是远程卷本地缓存池与整卷 FS 装饰器的生命周期持有者（nil = 未配置
+	// cache_pools / 旧装配路径）。装配期在 assembleVolumes 之前安装 decorator；Close 时
+	// 停止 worker、关闭池并清除装饰器（见 volume_cache_wiring.go）。
+	cacheWiring *cacheWiring
 }
 
 // cloudDeps 是云下载域（任务管理器/URL 解析）域依赖。

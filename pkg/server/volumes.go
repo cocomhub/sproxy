@@ -372,10 +372,16 @@ func vcExtraBool(extra map[string]any, key string) bool {
 //     direct_link: true 才允许下载 302 跳到后端直链（流量不经服务端）。
 //   - 本地卷恒走本地服务端路径（无直链概念），返回 true 亦无直链可跳（fail-closed）。
 func volumePrivate(v volume.Volume) bool {
-	if v.Type == volume.TypeSecretdata {
+	return volumeTypePrivate(v.Type, v.DirectLink)
+}
+
+// volumeTypePrivate 是 volumePrivate 的**字段级投影**：装配期装饰决策（如缓存池）
+// 只需卷类型与直链开关，无需为一次布尔判定构造完整 volume.Volume。判据保持单一实现。
+func volumeTypePrivate(typ string, directLink bool) bool {
+	if typ == volume.TypeSecretdata {
 		return true
 	}
-	return !v.DirectLink
+	return !directLink
 }
 
 // vcExtraStr 读取 vc.Extra 的字符串键（缺省空）。

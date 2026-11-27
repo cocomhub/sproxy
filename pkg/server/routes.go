@@ -184,11 +184,23 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 到 ./storage（单卷零回归红线）。失败（目录无法打开 / 布局版本不匹配）是致命装配
 	// 错误：记 Error 并 panic 拒绝启动，绝不静默继续（否则文件服务会在错误的存储根上运行）。
 	warnIfVerifySkipped(cfg, log)
+	// 远程卷本地缓存池（设计 §4.2/任务 12）：池必须完成 Open+Rebuild 后才能安装整卷 FS
+	// 装饰器——`WrapStorageVolume` 在 assembleVolumes 内取到 raw 就立即调用装饰器，
+	// 晚于本步安装会让本轮装配的配置卷漏接（装配顺序硬约束，见 volume_cache_wiring.go）。
+	// 未配置 cache_pools ⇒ install 为空操作（不触碰进程级全局，零回归）。
+	cachePools, cacheErr := buildCachePools(ctx, cfg, cfg.StorageRoot, log)
+	if cacheErr != nil {
+		log.Error("缓存池装配失败", "error", cacheErr)
+		panic("缓存池装配失败: " + cacheErr.Error())
+	}
+	cachePools.install()
 	vs, err := assembleVolumes(cfg, log)
 	if err != nil {
+		cachePools.Disable()
 		log.Error("卷集合装配失败", "error", err)
 		panic("卷集合装配失败: " + err.Error())
 	}
+	cachePools.bindVolumeSet(vs)
 	// 卷集合就绪 ⇒ 冷段归档装配（单一入口：解析目的地 + 配置校验 + 启动期归档一次）。
 	coldVolSet = vs
 	wireAuditColdArchive(cfg, vs, auditJournal, log)
@@ -241,6 +253,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		quotaWaitTimeout:      opts.QuotaWaitTimeout,
 		volSet:                vs,
 		stateCache:            stateCache,
+		cacheWiring:           cachePools,
 		xferMetrics:           opts.XferMetrics,
 		writeGuard:            opts.WriteGuard,
 		urlResolver:           opts.URLResolver,
