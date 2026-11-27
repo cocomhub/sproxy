@@ -90,6 +90,10 @@ func (w *cacheWiring) probeDynamicOnce(ctx context.Context) {
 		if pool == nil {
 			continue
 		}
+		if pool.Root(t.index) == "" {
+			// 该盘启动时根目录不可打开（已从池中排除）：探测结果无处可记，跳过以免周期告警。
+			continue
+		}
 		available, err := w.probeAvailable(ctx, t.root)
 		if err != nil {
 			// 失败保持「未知」（-1）：绝不用 0 把「探测不到」误判为「已满」。

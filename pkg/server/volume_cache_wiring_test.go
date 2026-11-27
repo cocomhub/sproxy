@@ -650,3 +650,48 @@ func TestWiring_InvisibleCacheWarnNotForExplicitDisable(t *testing.T) {
 		t.Fatalf("显式 enabled:false 不应告警，log=%q", out)
 	}
 }
+
+// TestWiring_AllCacheDisksUnopenableStillServes 锁定 I1 的装配面：缓存盘根全部不可打开时
+// `buildCachePools` **不得**返回错误（否则 routes.go 会 panic 拒绝启动）——缓存是加速层，
+// 此时降级为「池存在但无可用盘」：卷装饰器照常挂载（写路径 fail-open 直连远端），服务可启动。
+func TestWiring_AllCacheDisksUnopenableStillServes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := Default()
+	cfg.StorageRoot = root
+	cfg.Volumes = []VolumeConfig{
+		{Name: "main", Root: root},
+		{Name: "ext", Type: "webdav", Extra: cacheWiringExtra(true)},
+	}
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	blocked2 := filepath.Join(t.TempDir(), "blocked2")
+	for _, b := range []string{blocked, blocked2} {
+		if err := os.MkdirAll(filepath.Dir(b), 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(b, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", b, err)
+		}
+	}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name: cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{
+			{Path: blocked, MaxBytes: 1 << 20},
+			{Path: blocked2, MaxBytes: 1 << 20},
+		},
+	}}
+
+	w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot, testLogger())
+	if err != nil {
+		t.Fatalf("全盘不可打开不得使装配失败（否则启动 panic）: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	if got := w.pool(cacheWiringTestPool); got == nil {
+		t.Fatal("降级池仍应登记（供装饰器/统计复用）")
+	}
+	// 装饰器照常挂载；写入路径由池内部 ErrNoStorage fail-open，不影响业务读写。
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("ext", raw).(*cache.CachedFS); !ok {
+		t.Errorf("降级后卷仍应得到 CachedFS 装饰（内部 fail-open）")
+	}
+}

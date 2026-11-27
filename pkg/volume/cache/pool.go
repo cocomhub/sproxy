@@ -108,8 +108,8 @@ type reservation struct {
 // 的任何分量都不会经符号链接逃逸出根。
 //
 // path 只用于诊断/错误信息与 Pool.Root 回显，**不得**用于条目 IO（那正是本类型要消除的
-// path-based 逃逸面）。句柄必须显式 Close：os.Root 没有 finalizer，Windows 上不关会让
-// TempDir 清理失败（先例见 pkg/files/dirs_test.go）。
+// path-based 逃逸面）。句柄必须显式 Close：不依赖 os.Root 的 GC 最终化时机——目录 fd 的
+// 回收时机不确定，测试/装配（尤其 Windows 的 t.TempDir 清理）需要确定性关闭。
 type cacheRoot struct {
 	path string
 	h    *os.Root
@@ -124,6 +124,17 @@ func (r *cacheRoot) abs(rel string) string {
 		return r.path
 	}
 	return filepath.Join(r.path, filepath.FromSlash(rel))
+}
+
+// closeCacheRoots 关闭给定的盘根句柄（逐个汇总错误）。构造失败的清理路径与 Pool.Close 共用。
+func closeCacheRoots(roots map[int]*cacheRoot) error {
+	var errs []error
+	for _, root := range roots {
+		if cerr := root.h.Close(); cerr != nil {
+			errs = append(errs, fmt.Errorf("cache: 关闭盘根句柄 %q: %w", root.path, cerr))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Pool 是缓存池门面：条目状态、选盘记账与写入事务的唯一入口，并发安全。
@@ -172,9 +183,13 @@ type Pool struct {
 //
 // 文件系统 IO 只有一项：为每块盘 `os.OpenRoot` 打开并**持有**根目录句柄（此后全部条目
 // IO 相对该句柄执行，见 cacheRoot）。盘根目录尚不存在时先创建（保持既有「懒建缓存目录」
-// 语义）；创建/打开失败（路径被普通文件占用、无权限、未挂载等）**不使 Open 失败**：该盘
-// 被排除出池并标记选盘器不可用，其状态库记录原样保留（缓存是加速层，启动不因个别盘异常
-// 而失败；与 Rebuild 的盘级容错同口径）。仅当所有盘都打不开时才返回错误。
+// 语义）；创建/打开失败（路径被普通文件占用、无权限属主变更、未挂载等）**不使 Open 失败**：
+// 该盘被排除出池并标记选盘器不可用，其状态库记录原样保留（缓存是加速层，不得阻断启动；
+// 与 Rebuild 的盘级容错同口径）。
+//
+// **全盘都不可打开时同样不返回错误**：返回「零根池（全盘 Unavailable）」，此后 BeginWrite
+// 自然以 ErrNoStorage fail-open、Rebuild 经 retainUnjudgeable 原样保留记录。只有纯配置错误
+// （无状态库/无盘/负上限）才返回 error——装配层无须为此把启动降级成 fail-closed panic。
 //
 // 已用字节（驱动水位选盘）以状态库条目为权威重建：遍历快照累加各盘条目大小，
 // 因此 Config.Storages[].Used 会被覆盖（它只是调用方给出的初始快照）。这样
@@ -187,6 +202,10 @@ func Open(cfg Config) (*Pool, error) {
 	roots, storages, err := openStorages(cfg.Storages)
 	if err != nil {
 		return nil, err
+	}
+	if len(roots) == 0 {
+		slog.Warn("缓存池所有存储盘根目录都不可打开：本池降级为无缓存能力（缓存是加速层，继续启动）",
+			"state_path", cfg.Store.path, "storages", len(storages))
 	}
 	p := &Pool{
 		cfg:       cfg,
@@ -224,7 +243,8 @@ func validateOpenConfig(cfg Config) error {
 
 // openStorages 规范化盘列表并为每块盘打开根句柄：返回「盘索引 → 已打开根」与去重后的盘
 // 描述（含被标记不可用者，供选盘器跳过）。重复 Index 只认首次出现者（与选盘器一致）。
-// 盘根打开失败只标记该盘不可用；全部盘都不可用才返回错误。
+// 盘根打开失败只标记该盘不可用；全部盘都不可用**不是错误**（返回零根表，由 Open 降级）。
+// 配置错误（空根/重复根）返回 error 前关闭已打开的句柄（不泄漏目录 fd）。
 func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
 	roots := make(map[int]*cacheRoot, len(in))
 	seenIndex := make(map[int]struct{}, len(in))
@@ -232,7 +252,7 @@ func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
 	storages := make([]Storage, 0, len(in))
 	for _, st := range in {
 		if strings.TrimSpace(st.Root) == "" {
-			return nil, nil, fmt.Errorf("cache: 存储盘 %d 的根目录为空", st.Index)
+			return nil, nil, errors.Join(fmt.Errorf("cache: 存储盘 %d 的根目录为空", st.Index), closeCacheRoots(roots))
 		}
 		if _, dup := seenIndex[st.Index]; dup {
 			continue
@@ -240,7 +260,7 @@ func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
 		seenIndex[st.Index] = struct{}{}
 		clean := filepath.Clean(st.Root)
 		if _, dup := seenRoots[clean]; dup {
-			return nil, nil, fmt.Errorf("cache: 存储盘根目录重复: %q", st.Root)
+			return nil, nil, errors.Join(fmt.Errorf("cache: 存储盘根目录重复: %q", st.Root), closeCacheRoots(roots))
 		}
 		seenRoots[clean] = struct{}{}
 		st.Root = clean
@@ -255,9 +275,6 @@ func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
 		}
 		roots[st.Index] = &cacheRoot{path: clean, h: root}
 		storages = append(storages, st)
-	}
-	if len(roots) == 0 {
-		return nil, nil, errors.New("cache: 所有存储盘的根目录都不可打开")
 	}
 	return roots, storages, nil
 }
@@ -288,7 +305,8 @@ func openCacheRoot(path string) (*os.Root, error) {
 		return root, nil
 	}
 	if mkErr := os.MkdirAll(path, 0o700); mkErr != nil {
-		return nil, err
+		// 保留两侧根因：OpenRoot 的失败说明「现在打不开」，MkdirAll 的失败说明「也建不出来」。
+		return nil, errors.Join(err, fmt.Errorf("cache: 创建盘根目录 %q: %w", path, mkErr))
 	}
 	return os.OpenRoot(path)
 }
@@ -298,17 +316,6 @@ func (p *Pool) isClosed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.closed
-}
-
-// closeRoots 关闭全部盘根句柄（Close 使用；逐个汇总错误）。
-func (p *Pool) closeRoots() error {
-	var errs []error
-	for _, root := range p.roots {
-		if cerr := root.h.Close(); cerr != nil {
-			errs = append(errs, fmt.Errorf("cache: 关闭盘根句柄 %q: %w", root.path, cerr))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // seedAccounting 以状态库快照重建各盘已用字节（点向未知盘的条目不计入）。
@@ -600,8 +607,9 @@ func removeEntryFile(roots map[int]*cacheRoot, e Entry) error {
 // Abort/Commit。pin 表在关闭时整体清空（兜底：引用计数泄漏不得让条目在池关闭后仍被钉住）。
 // 后台核对 worker（若在运行）在关闭时一并停止并等待其退出（不让 goroutine 泄漏到进程退出）。
 //
-// 句柄必须关闭：os.Root 没有 finalizer，Windows 上残留的目录句柄会让 TempDir 清理失败
-// （参考 pkg/files/dirs_test.go）。关闭后经句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
+// 句柄必须关闭：不依赖 os.Root 的 GC 最终化时机（回收时机不确定），残留的目录 fd 会让
+// Windows 的 t.TempDir 清理失败（参考 pkg/files/dirs_test.go 的踩坑记录）。
+// 关闭后经句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -620,7 +628,7 @@ func (p *Pool) Close() error {
 	if ferr := p.store.Flush(); ferr != nil {
 		errs = append(errs, ferr)
 	}
-	errs = append(errs, p.closeRoots())
+	errs = append(errs, closeCacheRoots(p.roots))
 	return errors.Join(errs...)
 }
 

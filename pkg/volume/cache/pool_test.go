@@ -84,6 +84,62 @@ func readLocal(t *testing.T, p *cache.Pool, ref cache.EntryRef) (string, error) 
 	return string(b), err
 }
 
+// TestOpen_AllDisksUnopenableDegradesInsteadOfFailing 锁定 I1：全盘根都打不开（属主/权限变更、
+// 路径被普通文件占用等）**不得**让 Open 失败——缓存是加速层，不得阻断服务启动。降级语义：
+// 零根池 + 全盘 Unavailable ⇒ 任何写入以 ErrNoStorage fail-open，Rebuild 原样保留既有记录。
+func TestOpen_AllDisksUnopenableDegradesInsteadOfFailing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := cache.OpenStore(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if perr := store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/kept", Size: 7, State: cache.StateLocalOnly, Storage: 0,
+	}); perr != nil {
+		t.Fatalf("Put: %v", perr)
+	}
+	blocker := filepath.Join(dir, "blocked")
+	blocker2 := filepath.Join(dir, "blocked-2")
+	for _, b := range []string{blocker, blocker2} {
+		if werr := os.WriteFile(b, []byte("not a directory"), 0o600); werr != nil {
+			t.Fatalf("WriteFile(%s): %v", b, werr)
+		}
+	}
+	p, err := cache.Open(cache.Config{
+		Storages: []cache.Storage{
+			{Index: 0, Root: blocker, MaxBytes: testDiskMaxBytes},
+			{Index: 1, Root: blocker2, MaxBytes: testDiskMaxBytes},
+		},
+		Store:         store,
+		Watermark:     1,
+		MaxEntryBytes: testEntryMaxBytes,
+		Volumes:       []string{"v"},
+	})
+	if err != nil {
+		t.Fatalf("Open 在全盘不可打开时必须降级而不是失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := p.Close(); cerr != nil {
+			t.Errorf("Close: %v", cerr)
+		}
+	})
+	for _, idx := range []int{0, 1} {
+		if got := p.Root(idx); got != "" {
+			t.Fatalf("不可用的盘不得注册根目录，Root(%d) = %q", idx, got)
+		}
+	}
+	if _, werr := p.BeginWrite(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/new"}, 1); !errors.Is(werr, cache.ErrNoStorage) {
+		t.Fatalf("零根池写入必须 fail-open（ErrNoStorage），got %v", werr)
+	}
+	if rerr := p.Rebuild(); rerr != nil {
+		t.Fatalf("Rebuild 在零根池上不得失败: %v", rerr)
+	}
+	if _, ok := store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/kept"}); !ok {
+		t.Fatal("不可判定真伪的记录必须原样保留（绝不因盘不可用而清除）")
+	}
+}
+
 func TestPool_WriteCommitLookup(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)

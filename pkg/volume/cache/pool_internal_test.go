@@ -164,9 +164,9 @@ func TestWriteHandle_CommitKeepsFileWhenPoolClosed(t *testing.T) {
 	}
 }
 
-// TestPool_CloseClosesRootHandles 锁定 Pool.Close 关闭全部盘根句柄：os.Root 持目录 fd 且无
-// finalizer，不关会让 Windows 上 TempDir 清理失败（参考 pkg/files/dirs_test.go）。关闭后经
-// 句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
+// TestPool_CloseClosesRootHandles 锁定 Pool.Close 关闭全部盘根句柄：不依赖 os.Root 的 GC 最终化
+// 时机（回收不确定），不关会让 Windows 上 TempDir 清理失败（参考 pkg/files/dirs_test.go）。
+// 关闭后经句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
 func TestPool_CloseClosesRootHandles(t *testing.T) {
 	t.Parallel()
 	p, _, _, _ := newInternalRebuildPool(t, "v")

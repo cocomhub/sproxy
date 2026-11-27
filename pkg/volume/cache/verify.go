@@ -497,7 +497,10 @@ const (
 func (p *Pool) salvageLocked(e Entry) salvageStatus {
 	root, known := p.roots[e.Storage]
 	if !known {
-		return salvageGone
+		// 盘不在池中（启动时根打不开 ⇒ 被排除）：无法确证物理文件状态，按「查不清」处理，
+		// 记录原样保留（绝不因盘不可用而删掉可能是唯一副本的数据）。实际上不可达：
+		// 调用方 detachVerifyGroupLocked → verifiableGroupLocked 已要求成员所在盘在池中。
+		return salvageFailed
 	}
 	rel := filepath.FromSlash(e.ref().LocalName())
 	info, err := root.h.Lstat(rel)
