@@ -672,3 +672,23 @@ func TestRebuild_MTimeMismatchDowngradesToUnverified(t *testing.T) {
 		t.Fatalf("mtime must be refreshed from disk, got %d want %d", e.MTime, info.ModTime().UnixNano())
 	}
 }
+
+// TestRebuild_RetainsRecordOnUnknownStorage 覆盖记录指向池外盘索引：无法判定真伪 ⇒ 原样保留
+// （不得因「盘不在池中」而静默删除用户数据线索）。
+func TestRebuild_RetainsRecordOnUnknownStorage(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	ghost := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/elsewhere"}
+	if err := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: ghost.Path, Size: 10, State: cache.StateClean, Storage: 7,
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if _, ok := env.store.Get(ghost); !ok {
+		t.Fatal("record on an unknown storage index must be retained")
+	}
+}
