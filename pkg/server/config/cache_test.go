@@ -537,10 +537,14 @@ func TestCachePool_CacheConfigIgnoresLocalVolumes(t *testing.T) {
 	}
 }
 
-// TestCachePools_NoPoolsSkipsFSProbe 锁定「未配置任何缓存池」时的校验口径：没有任何缓存盘
-// 需要归一，故跳过 cacheRootRefs 的文件系统探测（EvalSymlinks），但卷级 extra.cache 的
-// 引用校验照常执行（悬空引用仍 fail-closed）。
-func TestCachePools_NoPoolsSkipsFSProbe(t *testing.T) {
+// TestCachePools_NoPoolsStillValidatesVolumeExtras 锁定「未配置任何缓存池」时的校验口径：
+// 卷级 extra.cache 的引用校验照常执行（悬空引用仍 fail-closed），本地卷的缓存段仍被忽略。
+//
+// 该路径同时跳过了 cacheRootRefs 的文件系统探测（EvalSymlinks）——这是**结构性**保证
+// （无池时没有任何缓存盘需要归一），不可由 Validate 的返回值观测：EvalSymlinks 的失败在
+// comparableCachePath 里本就降级为绝对路径，只有 filepath.Abs 失败（工作目录不可用）才会
+// 冒泡，那无法在并行用例里稳定构造，故此处不做假断言。
+func TestCachePools_NoPoolsStillValidatesVolumeExtras(t *testing.T) {
 	t.Parallel()
 	base := func(t *testing.T, typ string, extra map[string]any) *Config {
 		t.Helper()

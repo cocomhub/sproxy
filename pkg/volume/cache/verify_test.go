@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,21 +39,26 @@ func recordingStat(t *testing.T, replies map[string]verifyRemote) (cache.StatFun
 	}, &calls
 }
 
-// stampVerify 把条目的 LastVerifyAt 写进状态库（模拟「上一轮已核对过」）。
+// stampVerify 把条目的核对水位写进状态库（模拟「上一轮已核对过」）：lastVerifyAt 是轮转用的
+// 核对时间（Unix 秒），remoteMTime 是上次记录的**远端 mtime 基线**（UnixNano，0 = 尚无基线）。
 //
-// LastVerifyAt 不参与记账，故直接经 Store.Put 改写不会破坏池的 accounted（大小不变）。
-func stampVerify(t *testing.T, env evictEnv, ref cache.EntryRef, at int64) cache.Entry {
+// 这两个字段都不参与记账，故直接经 Store.Put 改写不会破坏池的 accounted（大小不变）。
+func stampVerify(t *testing.T, env evictEnv, ref cache.EntryRef, lastVerifyAt, remoteMTime int64) cache.Entry {
 	t.Helper()
 	rec, ok := env.store.Get(ref)
 	if !ok {
 		t.Fatalf("前置：条目 %s 必须存在", ref.LocalName())
 	}
-	rec.LastVerifyAt = at
+	rec.LastVerifyAt = lastVerifyAt
+	rec.RemoteMTime = remoteMTime
 	if err := env.store.Put(rec); err != nil {
 		t.Fatalf("Put(%s): %v", ref.LocalName(), err)
 	}
 	return rec
 }
+
+// verifyRemoteMTime 是测试里模拟的远端对象 mtime（UnixNano）。
+const verifyRemoteMTime = int64(1_700_000_000) * int64(time.Second)
 
 // TestVerify_UnverifiedBecomesCleanWhenRemoteMatches 锁定核心收敛路径：重建产出的
 // unverified 条目在与远端一致时升为 clean（此后才可被 LRU 淘汰）。
@@ -87,6 +93,9 @@ func TestVerify_UnverifiedBecomesCleanWhenRemoteMatches(t *testing.T) {
 	if got.LastVerifyAt == 0 {
 		t.Fatal("升 clean 必须记录核对时间（LastVerifyAt）")
 	}
+	if got.RemoteMTime != rec.MTime {
+		t.Fatalf("首轮核对必须把远端 mtime 记为基线：RemoteMTime = %d，期望 %d", got.RemoteMTime, rec.MTime)
+	}
 	// 记账/删除复核依据不得被远端值覆盖：Size/Storage/MTime 保持记录原值。
 	if got.Size != rec.Size || got.Storage != rec.Storage || got.MTime != rec.MTime {
 		t.Fatalf("Size/Storage/MTime 被改写：%+v → %+v", rec, got)
@@ -95,7 +104,7 @@ func TestVerify_UnverifiedBecomesCleanWhenRemoteMatches(t *testing.T) {
 }
 
 // TestVerify_RemovesEntryWhenRemoteDiffersOrMissing 锁定删条目语义：远端大小不一致、
-// 远端不存在、以及「上次核对之后远端又被改过」（mtime 晚于 LastVerifyAt）都必须清出，
+// 远端不存在（非重建保护对象）、以及「远端 mtime 偏离基线」（同尺寸覆盖）都必须清出，
 // 且物理文件一并删除。
 func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) {
 	t.Parallel()
@@ -106,15 +115,17 @@ func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) {
 		reply func(rec cache.Entry) verifyRemote
 	}{
 		{"远端大小不一致", func(_ *testing.T, env evictEnv, ref cache.EntryRef) cache.Entry {
-			return stampVerify(t, env, ref, lastVerify)
-		}, func(rec cache.Entry) verifyRemote { return verifyRemote{size: rec.Size + 1, mtime: rec.MTime} }},
-		{"远端不存在", func(_ *testing.T, env evictEnv, ref cache.EntryRef) cache.Entry {
-			return stampVerify(t, env, ref, lastVerify)
-		}, func(cache.Entry) verifyRemote { return verifyRemote{err: fs.ErrNotExist} }},
-		{"核对之后远端被修改（mtime 晚于 LastVerifyAt）", func(_ *testing.T, env evictEnv, ref cache.EntryRef) cache.Entry {
-			return stampVerify(t, env, ref, lastVerify)
+			return stampVerify(t, env, ref, lastVerify, verifyRemoteMTime)
 		}, func(rec cache.Entry) verifyRemote {
-			return verifyRemote{size: rec.Size, mtime: (lastVerify + 60) * int64(time.Second)}
+			return verifyRemote{size: rec.Size + 1, mtime: verifyRemoteMTime}
+		}},
+		{"远端不存在（非重建条目）", func(_ *testing.T, env evictEnv, ref cache.EntryRef) cache.Entry {
+			return stampVerify(t, env, ref, lastVerify, verifyRemoteMTime)
+		}, func(cache.Entry) verifyRemote { return verifyRemote{err: fs.ErrNotExist} }},
+		{"同尺寸覆盖：远端 mtime 偏离基线", func(_ *testing.T, env evictEnv, ref cache.EntryRef) cache.Entry {
+			return stampVerify(t, env, ref, lastVerify, verifyRemoteMTime)
+		}, func(rec cache.Entry) verifyRemote {
+			return verifyRemote{size: rec.Size, mtime: verifyRemoteMTime + int64(time.Second)}
 		}},
 	}
 	for _, tc := range cases {
@@ -131,8 +142,8 @@ func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("VerifyOnce: %v", err)
 			}
-			if stats.Removed != 1 || stats.Promoted != 0 {
-				t.Fatalf("stats = %+v，期望 removed=1 promoted=0", stats)
+			if stats.Removed != 1 || stats.Promoted != 0 || stats.Preserved != 0 {
+				t.Fatalf("stats = %+v，期望 removed=1 promoted=0 preserved=0", stats)
 			}
 			mustNotRecorded(t, env, ref)
 			mustFileGone(t, env.pool, ref)
@@ -140,20 +151,65 @@ func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) {
 	}
 }
 
-// TestVerify_KeepsEntryWhenMTimeNotNewer 锁定 mtime 证据的方向：远端 mtime 早于上次
-// 核对、或后端不报 mtime（0 = 未知）都不构成陈旧证据（size 一致即可）。
+// TestVerify_RemoteBaselineAcrossRounds 锁定两轮语义：**首轮只记录远端基线**（即便远端 mtime
+// 与本地副本的落盘时刻毫无关系也不删），次轮「同尺寸但 mtime 偏离基线」才判定陈旧。
+func TestVerify_RemoteBaselineAcrossRounds(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 5)
+	rec, ok := env.store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	remoteMTime := rec.MTime + 7*int64(time.Second) // 与本地落盘时刻刻意不同源
+	first, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: remoteMTime}})
+	if _, err := env.pool.VerifyOnce(context.Background(), 10, first); err != nil {
+		t.Fatalf("首轮 VerifyOnce: %v", err)
+	}
+	afterFirst, ok := env.store.Get(ref)
+	if !ok || afterFirst.State != cache.StateClean {
+		t.Fatalf("首轮应与远端一致 ⇒ clean：%+v ok=%v", afterFirst, ok)
+	}
+	if afterFirst.RemoteMTime != remoteMTime {
+		t.Fatalf("首轮必须记录远端基线：RemoteMTime = %d，期望 %d", afterFirst.RemoteMTime, remoteMTime)
+	}
+
+	// 次轮：同尺寸、mtime 相同 ⇒ 保留；mtime 偏离 ⇒ 清出。
+	same, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: remoteMTime}})
+	stats, err := env.pool.VerifyOnce(context.Background(), 10, same)
+	if err != nil {
+		t.Fatalf("次轮 VerifyOnce: %v", err)
+	}
+	if stats.Removed != 0 {
+		t.Fatalf("基线未变不得删除：%+v", stats)
+	}
+	changed, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: remoteMTime + int64(time.Second)}})
+	stats, err = env.pool.VerifyOnce(context.Background(), 10, changed)
+	if err != nil {
+		t.Fatalf("第三轮 VerifyOnce: %v", err)
+	}
+	if stats.Removed != 1 {
+		t.Fatalf("同尺寸覆盖（mtime 偏离基线）必须清出：%+v", stats)
+	}
+	mustFileGone(t, env.pool, ref)
+}
+
+// TestVerify_KeepsEntryWhenNoRemoteBaseline 锁定 mtime 证据的**方向**：远端不报 mtime
+// （0）或尚无远端基线时，mtime 不构成陈旧证据（size 一致即保留并记录基线）。
 //
-// 记录里的 Entry.MTime 是**本地副本落盘时刻**，与远端对象 mtime 无同源关系；若按「等值」
-// 比对，第一次核对就会删掉全部读缓存条目。故只把「远端在上次核对之后被修改」当证据。
-func TestVerify_KeepsEntryWhenMTimeNotNewer(t *testing.T) {
+// 记录里的 Entry.MTime 是**本地副本落盘时刻**，与远端对象 mtime 无同源关系；若按等值比对，
+// 第一次核对就会删掉全部读缓存条目。
+func TestVerify_KeepsEntryWhenNoRemoteBaseline(t *testing.T) {
 	t.Parallel()
 	const lastVerify = int64(1_700_000_000)
 	cases := []struct {
-		name  string
-		mtime func(rec cache.Entry) int64
+		name     string
+		baseline int64
+		mtime    int64
 	}{
-		{"远端 mtime 更早", func(cache.Entry) int64 { return (lastVerify - 60) * int64(time.Second) }},
-		{"远端不报 mtime", func(cache.Entry) int64 { return 0 }},
+		{"尚无远端基线（首轮不复用本地时刻）", 0, verifyRemoteMTime},
+		{"远端不报 mtime", verifyRemoteMTime, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,15 +217,15 @@ func TestVerify_KeepsEntryWhenMTimeNotNewer(t *testing.T) {
 			env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 			ref := evictRef("o/user/a")
 			storeUnverified(t, env.pool, ref, 5)
-			rec := stampVerify(t, env, ref, lastVerify)
-			stat, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: tc.mtime(rec)}})
+			rec := stampVerify(t, env, ref, lastVerify, tc.baseline)
+			stat, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: tc.mtime}})
 
 			stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 			if err != nil {
 				t.Fatalf("VerifyOnce: %v", err)
 			}
 			if stats.Removed != 0 || stats.Promoted != 1 {
-				t.Fatalf("stats = %+v，期望 removed=0 promoted=1", stats)
+				t.Fatalf("stats = %+v，期望 removed=0（mtime 不作证据）promoted=1", stats)
 			}
 			mustExist(t, env.pool, ref)
 		})
@@ -227,15 +283,16 @@ func TestVerify_RespectsBudget(t *testing.T) {
 	if stats.Checked != 2 || stats.Promoted != 2 {
 		t.Fatalf("stats = %+v，期望 checked=2 promoted=2", stats)
 	}
-	// 预算内条目的核对时间被刷新 ⇒ 下一轮优先核对未核对的其余条目（轮转）。
-	promoted := 0
+	// 预算内条目的核对时间被刷新、并记录远端 mtime 基线 ⇒ 下一轮优先核对未核对的其余条目
+	// （LastVerifyAt 只用于轮转，不参与新鲜度判定）。
+	verified := 0
 	for _, e := range env.store.Snapshot() {
-		if e.LastVerifyAt != 0 {
-			promoted++
+		if e.LastVerifyAt != 0 && e.RemoteMTime != 0 {
+			verified++
 		}
 	}
-	if promoted != 2 {
-		t.Fatalf("本轮核对过的条目数 = %d，期望 2", promoted)
+	if verified != 2 {
+		t.Fatalf("本轮核对过的条目数 = %d，期望 2（同时记录 LastVerifyAt 与远端基线）", verified)
 	}
 }
 
@@ -279,16 +336,16 @@ func TestVerify_RemovesWholeGroupWhenOneEntryStale(t *testing.T) {
 		t.Fatal("前置：完整条目必须存在")
 	}
 	stat, _ := recordingStat(t, map[string]verifyRemote{
-		rec.Path:   {size: rec.Size + 1, mtime: rec.MTime}, // 远端已变
-		other.Path: {},                                     // 未登记 ⇒ fs.ErrNotExist
+		rec.Path:   {size: rec.Size + 1, mtime: verifyRemoteMTime}, // 远端已变
+		other.Path: {},                                             // 未登记 ⇒ fs.ErrNotExist
 	})
 
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
-	if stats.Removed != 3 {
-		t.Fatalf("stats.Removed = %d，期望 3（组 2 条 + 远端缺失 1 条）", stats.Removed)
+	if stats.Removed != 3 || stats.Preserved != 0 {
+		t.Fatalf("stats = %+v，期望 removed=3（组 2 条 + 远端缺失 1 条）、preserved=0", stats)
 	}
 	mustNotRecorded(t, env, whole)
 	mustNotRecorded(t, env, part)
@@ -296,6 +353,85 @@ func TestVerify_RemovesWholeGroupWhenOneEntryStale(t *testing.T) {
 	mustFileGone(t, env.pool, part)
 	mustNotRecorded(t, env, other)
 	mustFileGone(t, env.pool, other)
+}
+
+// TestVerify_RemoteMissingSalvagesRebuiltWholeEntry 锁定设计 §7 的数据保护：**重建产出**且
+// 从未核对过的完整条目在远端不存在时改写为 local_only（它是唯一本地副本，可能是写成功、
+// 上传失败的数据），而不是删除；窗口碎片（Part!=nil）与已核对过/非重建条目仍照删。
+func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		entry     cache.Entry
+		wantLocal bool
+	}{
+		{"重建完整条目 ⇒ 转 local_only", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
+			Size: 4, State: cache.StateUnverified, Storage: 0, Rebuilt: true}, true},
+		{"重建部分条目（窗口碎片不可补传）⇒ 删除", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
+			Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}, Size: 4, State: cache.StateUnverified,
+			Storage: 0, Rebuilt: true}, false},
+		{"重建但已核对过 ⇒ 删除", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
+			Size: 4, State: cache.StateClean, Storage: 0, Rebuilt: true, LastVerifyAt: 1_700_000_000}, false},
+		{"非重建的普通缓存 ⇒ 删除", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
+			Size: 4, State: cache.StateUnverified, Storage: 0}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+			// 物理文件必须真实存在（Lookup/删除都要探测它）。
+			writePlainFile(t, env.pool.Root(0), tc.entry.Path, int(tc.entry.Size))
+			if err := env.pool.Commit(tc.entry); err != nil {
+				t.Fatalf("Commit: %v", err)
+			}
+			ref := evictRef(tc.entry.Path)
+			ref.Part = tc.entry.Part
+			stat, _ := recordingStat(t, nil) // 未登记 ⇒ fs.ErrNotExist
+
+			stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
+			if err != nil {
+				t.Fatalf("VerifyOnce: %v", err)
+			}
+			e, ok := env.store.Get(ref)
+			if tc.wantLocal {
+				if stats.Preserved != 1 || stats.Removed != 0 {
+					t.Fatalf("stats = %+v，期望 preserved=1 removed=0", stats)
+				}
+				if !ok || e.State != cache.StateLocalOnly {
+					t.Fatalf("重建条目必须转为 local_only：%+v ok=%v", e, ok)
+				}
+				mustFileExist(t, env.pool, ref) // 唯一本地副本必须保留
+				return
+			}
+			if stats.Removed != 1 || stats.Preserved != 0 {
+				t.Fatalf("stats = %+v，期望 removed=1 preserved=0", stats)
+			}
+			if ok {
+				t.Fatalf("条目必须被清出，got %+v", e)
+			}
+			mustFileGone(t, env.pool, ref)
+		})
+	}
+}
+
+// TestVerify_NegativeRemoteSizeKeepsEntry 锁定非法远端元信息（负 size）按真错误处理：
+// 保留条目并计 Failed——不可信的读数不得成为删除依据。
+func TestVerify_NegativeRemoteSizeKeepsEntry(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 4)
+	stat, _ := recordingStat(t, map[string]verifyRemote{ref.Path: {size: -1, mtime: verifyRemoteMTime}})
+
+	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Failed != 1 || stats.Removed != 0 || stats.Preserved != 0 {
+		t.Fatalf("stats = %+v，期望 failed=1 且不删除", stats)
+	}
+	mustRecorded(t, env, ref)
+	mustFileExist(t, env.pool, ref)
 }
 
 // TestVerify_ProtectedGroupSurvives 锁定成组保护：组内出现 local_only（尚未上传的数据）
@@ -342,7 +478,7 @@ func TestVerify_PartWindowBytes(t *testing.T) {
 		{"末窗口按远端尾部截断匹配", cache.Part{Window: 3, Off: 3072, End: 4096}, 512, 3584, true},
 		{"远端变短导致末窗口不足", cache.Part{Window: 3, Off: 3072, End: 4096}, 512, 3200, false},
 		{"远端已短于窗口起点", cache.Part{Window: 1, Off: 1024, End: 2048}, 1024, 1024, false},
-		{"非末窗口远端变长但窗口内容已不可信", cache.Part{Window: 0, Off: 0, End: 512}, 512, 4096, true},
+		{"非末窗口：远端变大时窗口字节数仍相容（内容新鲜度靠 mtime 基线）", cache.Part{Window: 0, Off: 0, End: 512}, 512, 4096, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -566,4 +702,105 @@ func TestVerify_PinnedGroupSkips(t *testing.T) {
 	}
 	mustNotRecorded(t, env, ref)
 	mustFileGone(t, env.pool, ref)
+}
+
+// TestVerify_UnknownRootMemberProtectsGroup 锁定「未知盘成员 ⇒ 整组不动」：缺盘根时
+// filepath.Join 会退化成相对路径，交给 Lstat/Remove 就可能误删进程工作目录下的同名文件；
+// 因此与淘汰的 groupEvictableLocked 同口径——物理文件不可控的组一律跳过。
+//
+// 组由「完整条目在盘 0 + 同文件的部分条目在池外盘 9」构造（状态库按身份键存，同身份只能
+// 有一条记录，故组内差异必须由 Part 体现）。
+func TestVerify_UnknownRootMemberProtectsGroup(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 4)
+	part := &cache.Part{Window: 0, Off: 0, End: 4 << 20}
+	if err := env.store.Put(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part, Size: 2,
+		State: cache.StateUnverified, Storage: 9}); err != nil {
+		t.Fatalf("Put(unknown root): %v", err)
+	}
+	stat, _ := recordingStat(t, map[string]verifyRemote{ref.Path: {size: 5}}) // 陈旧
+
+	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Removed != 0 {
+		t.Fatalf("未知盘成员必须让整组跳过，got %+v", stats)
+	}
+	mustRecorded(t, env, ref)
+	mustFileExist(t, env.pool, ref)
+	partRef := evictRef("o/user/a")
+	partRef.Part = part
+	if _, ok := env.store.Get(partRef); !ok {
+		t.Fatal("未知盘成员的记录也不得被删除")
+	}
+}
+
+// TestVerify_GroupRecheckAfterSnapshot 锁定成组原子性：候选快照之后、判定之前并发写入的
+// 待补传条目必须参与保护判定（锁内按 key 重取全组），不得被连带删除。
+func TestVerify_GroupRecheckAfterSnapshot(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 4)
+	part := &cache.Part{Window: 0, Off: 0, End: 4 << 20}
+	// stat 在池锁外执行：此刻向同一文件写入一条 local_only 部分条目（模拟并发补传数据）。
+	stat := func(context.Context, string) (int64, int64, error) {
+		if err := env.pool.Commit(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part,
+			Size: 2, State: cache.StateLocalOnly, Storage: 0}); err != nil {
+			return 0, 0, err
+		}
+		return 5, 0, nil // 远端大小不符 ⇒ 本来是「陈旧」
+	}
+
+	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Removed != 0 {
+		t.Fatalf("组内新增的 local_only 必须使整组跳过，got %+v", stats)
+	}
+	mustRecorded(t, env, ref)
+	mustFileExist(t, env.pool, ref)
+	localOnly := evictRef("o/user/a")
+	localOnly.Part = part
+	if e, ok := env.store.Get(localOnly); !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("待补传条目必须原样保留：%+v ok=%v", e, ok)
+	}
+}
+
+// TestVerifyWorker_ConcurrentStartKeepsSingleLoop 锁定并发 StartVerify 只拉起一个循环：
+// running 的判空与置位在同一临界区（p.mu）内完成。做法是让首轮的远端 Stat 阻塞，等全部
+// StartVerify 返回后再放行——多个循环会各自发起一次 Stat，调用次数即可区分。
+func TestVerifyWorker_ConcurrentStartKeepsSingleLoop(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 4)
+	release := make(chan struct{})
+	var calls atomic.Int64
+	stat := func(context.Context, string) (int64, int64, error) {
+		calls.Add(1)
+		<-release // 卡住首轮，让所有并发的 StartVerify 先返回
+		return 4, verifyRemoteMTime, nil
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); env.pool.StartVerify(context.Background(), time.Hour, 10, stat) }()
+	}
+	wg.Wait()
+	close(release)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		e, ok := env.store.Get(ref)
+		return ok && e.State == cache.StateClean
+	}, "并发 Start 后仍必须有一轮核对把条目升 clean")
+	env.pool.StopVerify()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("并发 Start 只能拉起一个循环，远端调用应为 1 次，got %d", got)
+	}
 }

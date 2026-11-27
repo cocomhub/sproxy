@@ -6,6 +6,8 @@ package cache
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -132,5 +134,50 @@ func TestVerify_SkipsDuringRebuild(t *testing.T) {
 	close(release)
 	if rerr := <-done; rerr != nil {
 		t.Fatalf("Rebuild: %v", rerr)
+	}
+}
+
+// TestVerify_DetachRecheckAfterClose 锁定摘除阶段的锁内复核（M-3）：候选快照之后池被关闭时，
+// 摘除入口必须再次检查 closed/rebuilding，不得改动状态库与物理文件。
+func TestVerify_DetachRecheckAfterClose(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	if cerr := p.Close(); cerr != nil {
+		t.Fatalf("Close: %v", cerr)
+	}
+	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
+	p.mu.Lock()
+	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	p.mu.Unlock()
+	if done || len(doomed) != 0 || preserved != 0 {
+		t.Fatalf("关闭后不得摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	}
+	if _, ok := store.Get(ref); !ok {
+		t.Fatal("关闭后记录必须保留")
+	}
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); err != nil {
+		t.Fatalf("关闭后物理文件必须保留: %v", err)
+	}
+}
+
+// TestVerify_DetachRecheckDuringRebuild 锁定同一复核对 rebuilding 生效（与 evict 同语义）。
+func TestVerify_DetachRecheckDuringRebuild(t *testing.T) {
+	t.Parallel()
+	p, store, _, _ := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	p.rebuilding.Store(true)
+	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
+	p.mu.Lock()
+	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	p.mu.Unlock()
+	p.rebuilding.Store(false)
+	if done || len(doomed) != 0 || preserved != 0 {
+		t.Fatalf("重建期间不得摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	}
+	if _, ok := store.Get(ref); !ok {
+		t.Fatal("重建期间记录必须保留")
 	}
 }

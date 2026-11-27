@@ -70,12 +70,18 @@ type Entry struct {
 	Part                *Part `json:",omitempty"`
 	Size, MTime         int64
 	ETag                string `json:",omitempty"`
-	LocalHash           string
-	State               State
-	Storage             int
-	AccessAt            int64
-	LastVerifyAt        int64
-	Rebuilt             bool
+	// RemoteMTime 是**远端对象**的 mtime（UnixNano；0 = 尚未记录基线/后端不提供）。
+	//
+	// 与 MTime 的区别：MTime 是本地副本的落盘时刻（见 WriteHandle.Commit），RemoteMTime
+	// 是远端对象的修改时间，由后台核对在**首轮通过时记录为基线**，此后「远端 mtime 变了」
+	// 即判陈旧（见 verify.go）。两者不同源，不可互相替代。
+	RemoteMTime  int64 `json:",omitempty"`
+	LocalHash    string
+	State        State
+	Storage      int
+	AccessAt     int64
+	LastVerifyAt int64
+	Rebuilt      bool
 }
 
 // LocalName 返回条目在本地存储中的相对物理名。

@@ -49,7 +49,7 @@ const (
 
 // CachePoolConfig 是一个缓存池（`cache_pools[]` 元素）：多块本地盘 + 统一水位/淘汰/策略。
 //
-// 池本身不承载用户文件；条目物理布局与远端路��� 1:1（见 pkg/volume/cache）。
+// 池本身不承载用户文件；条目物理布局与远端路径 1:1（见 pkg/volume/cache）。
 // 池是**静态配置**：增删改需重启进程（装配期构造 cache.Pool，运行期只读）。
 type CachePoolConfig struct {
 	// Name 是池唯一标识，同时是状态库文件名（`<storage_root>/meta/cache/<name>.json`），

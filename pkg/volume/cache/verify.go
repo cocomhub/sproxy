@@ -20,8 +20,18 @@
 //     路径 `accounted` + `syncUsageLocked`），物理删除在锁外（复用淘汰的删除前复核）。
 //
 // 大小判据：完整条目按整体 Size；部分条目按「远端大小截断到 [Off, End) 后的应有字节数」。
-// mtime 判据：条目记录的 MTime 是**本地副本落盘时刻**，与远端对象 mtime 无同源关系，故只
-// 把「远端 mtime 晚于 LastVerifyAt」当作陈旧证据（远端不报 mtime 时只看大小）。
+//
+// mtime 判据（远端基线模型）：**首轮核对只记录基线** `Entry.RemoteMTime`（不与任何本地时间
+// 比对——`Entry.MTime` 是本地副本落盘时刻，不同源），此后「远端 mtime ≠ 基线」即判陈旧。
+// `LastVerifyAt` 只用于轮转顺序（最久未核对的先核对），不再参与新鲜度判定。
+//
+// 已知残留盲区（接受，方向安全或落在设计 §12 的最终一致边界内）：
+//   - **首次核对无法发现同尺寸覆盖**：尚无远端基线，只按大小判定 ⇒ 最坏一个 `ttl_verify`
+//     窗口内可能读到旧副本（与设计「读命中不回源、后台抽样核对」的前提一致）。
+//   - **后端不报 mtime**（回调恒返回 0）：永远只有大小判据，同尺寸覆盖检测不到。
+//   - **mtime 粒度粗**（FAT 2s、部分网盘只给秒级）：一个粒度内的覆盖可能同 mtime ⇒ 漏判。
+//   - **mtime 变但内容未变**（touch / 重传同字节 / 元数据刷新）：误判陈旧 ⇒ 删缓存后回源一次，
+//     只损失命中率，不丢数据。
 package cache
 
 import (
@@ -63,15 +73,20 @@ type VerifyStats struct {
 	Promoted int
 	// Removed 是因陈旧/远端不存在而被清出的条目数（成组清出时按实际条目数计）。
 	Removed int
-	// Failed 是远端 Stat 返回真错误的条目数。
+	// Preserved 是远端不存在但**保留为 local_only** 的条目数（重建条目的唯一本地副本，
+	// 见 handleRemoteMissing；这些条目随后由补传流程收口）。
+	Preserved int
+	// Failed 是远端 Stat 返回真错误（含非法 size）的条目数。
 	Failed int
 }
 
 // VerifyOnce 核对一轮：按 budget 抽样 clean/unverified 条目，与远端 Stat 比对大小
-// （及 mtime 新鲜度证据）。
+// （及远端 mtime 基线证据）。
 //
-// 规则：一致 ⇒ clean（刷新 LastVerifyAt）；不一致或远端不存在 ⇒ **成组**删条目
-// （local_only 不参与；组内受保护成员使整组跳过）；远端 Stat 真错误 ⇒ 保留条目并计数。
+// 规则：一致 ⇒ clean（记录远端 mtime 基线、刷新 LastVerifyAt）；不一致 ⇒ **成组**删条目；
+// 远端不存在 ⇒ 成组处理，其中「重建产出且从未核对过的完整条目」改写为 **local_only**
+// （可能是唯一的本地副本，设计 §7），其余删除；远端 Stat 真错误（含非法 size 与负 size）
+// ⇒ 保留条目并计数。local_only 不参与；组内受保护成员使整组跳过。
 // 连续 Stat 错误达到 verifyFailureBackoff 时提前结束本轮（失败退避）。
 //
 // budget<=0 表示不设上限（核对全部候选）；后台 worker 会把配置的「0 = 自动」换算成具体
@@ -103,11 +118,11 @@ func (p *Pool) VerifyOnce(ctx context.Context, budget int, stat StatFunc) (Verif
 			break
 		}
 	}
-	if stats.Promoted > 0 {
-		// 升 clean 的状态迁移必须落盘，否则重启后又退回 unverified（只多一次核对，但会让
-		// 「已核对」信息随进程消失）。
+	if stats.Promoted > 0 || stats.Preserved > 0 || stats.Removed > 0 {
+		// 状态迁移必须落盘：升 clean 不落盘会在重启后回落 unverified（只多一次核对）；
+		// local_only 不落盘则补传依据随进程消失。删除路径内部已各自 Flush，这里幂等。
 		if ferr := p.store.Flush(); ferr != nil {
-			slog.Warn("缓存核对升级落盘失败", "error", ferr)
+			slog.Warn("缓存核对状态落盘失败", "error", ferr)
 		}
 	}
 	return stats, nil
@@ -118,15 +133,17 @@ func (s *VerifyStats) add(r verifyResult) {
 	s.Checked += r.checked
 	s.Promoted += r.promoted
 	s.Removed += r.removed
+	s.Preserved += r.preserved
 	s.Failed += r.failed
 }
 
 // verifyResult 是单条候选的判定结果。
 type verifyResult struct {
-	checked  int
-	promoted int
-	removed  int
-	failed   int
+	checked   int
+	promoted  int
+	removed   int
+	preserved int
+	failed    int
 }
 
 // verifyTarget 是一条待核对条目：成组的代表条目（远端坐标与条目 Path 相同）。
@@ -230,14 +247,18 @@ func sortVerifiableGroups(groups []verifiableGroup) {
 	sort.Slice(groups, func(i, j int) bool { return lessVerifyOrder(groups[i].head, groups[j].head) })
 }
 
-// verifyCandidate 核对一条候选：远端 Stat（池锁外）→ 锁内复核并分类 → 升级或摘除。
+// verifyCandidate 核对一条候选：远端 Stat（池锁外）→ 锁内复核并分类 → 升级/改写/摘除。
 func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFunc) verifyResult {
 	size, mtime, err := stat(ctx, c.remoteRel)
 	switch {
+	case err == nil && size < 0:
+		// 非法元信息按真错误处理（保留 + 计数）：据此删除条目是不可信的判定依据。
+		slog.Warn("缓存核对收到非法远端大小（条目保留）", "path", c.remoteRel, "size", size)
+		return verifyResult{checked: 1, failed: 1}
 	case err == nil:
 		return p.applyVerifyResult(c, size, mtime)
 	case errors.Is(err, fs.ErrNotExist):
-		return p.dropStaleGroup(c, "远端不存在")
+		return p.handleRemoteMissing(c)
 	default:
 		// 真错误：不降级、不删除（缓存是加速层，远端抖动不得导致缓存数据被删）。
 		slog.Warn("缓存核对远端查询失败（条目保留）", "path", c.remoteRel, "error", err)
@@ -245,66 +266,90 @@ func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFun
 	}
 }
 
-// applyVerifyResult 用远端事实判定组：一致 ⇒ 升 clean 并刷新核对时间；陈旧 ⇒ 成组删。
+// applyVerifyResult 用远端事实判定组：一致 ⇒ 升 clean 并记录基线；陈旧 ⇒ 成组删。
 func (p *Pool) applyVerifyResult(c verifyTarget, size, mtime int64) verifyResult {
 	stale, promoted, done := p.classifyGroupLocked(c, size, mtime)
 	if !done {
 		// 组在锁外 IO 期间被并发改写/移除（或出现受保护成员/被 pin）：本轮不改动。
 		return verifyResult{checked: 1}
 	}
-	if len(stale) > 0 {
-		return p.removeStaleEntries(stale, "远端内容已变化")
+	if stale {
+		return p.removeStaleGroup(c, "远端内容已变化")
 	}
 	return verifyResult{checked: 1, promoted: promoted}
 }
 
-// classifyGroupLocked 在锁内复核组状态并分类：返回需摘除的条目（陈旧）或升级条目数。
+// classifyGroupLocked 在锁内复核组状态：一致 ⇒ 升 clean、记录远端 mtime 基线、刷新核对时间；
+// 陈旧 ⇒ 返回 stale=true（摘除由 handle 在锁内重取全组后完成，保证成组原子性）。
 //
-// done=false 表示组已被并发改写（成员状态/大小变化）、被 pin，或出现 local_only 等受保护
-// 成员 ⇒ 调用方本轮不做任何改动（下一轮重新核对）。
-func (p *Pool) classifyGroupLocked(c verifyTarget, size, mtime int64) (stale []Entry, promoted int, done bool) {
+// done=false 表示组已被并发改写（成员消失）、被 pin，或出现受保护成员（非 clean/unverified、
+// 所在盘不在池中）⇒ 调用方本轮不做任何改动（下一轮重新核对）。
+func (p *Pool) classifyGroupLocked(c verifyTarget, size, mtime int64) (stale bool, promoted int, done bool) {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.rebuilding.Load() {
-		return nil, 0, false
+	group, ok := p.verifiableGroupLocked(key, now)
+	if !ok {
+		return false, 0, false
 	}
-	if p.pinnedLocked(key, now) {
-		return nil, 0, false
+	if groupStale(group, size, mtime) {
+		return true, 0, true
+	}
+	return false, p.promoteGroupLocked(group, mtime, now.Unix()), true
+}
+
+// verifiableGroupLocked 在锁内取组并复核整体可核对性：组非空、未被 pin、成员全部是
+// clean/unverified 且落在池内已知盘上。任何一条不满足都返回 ok=false（本轮不动）。
+func (p *Pool) verifiableGroupLocked(key affinityKey, now time.Time) ([]Entry, bool) {
+	if p.closed || p.rebuilding.Load() || p.pinnedLocked(key, now) {
+		return nil, false
 	}
 	group := p.groupEntriesLocked(key)
 	if len(group) == 0 {
-		return nil, 0, false
+		return nil, false
 	}
-	staleNow := false
-	for i := range group {
-		e := group[i]
-		switch {
-		case e.State != StateClean && e.State != StateUnverified:
-			return nil, 0, false // local_only 等受保护成员：整组不动
-		case !entryBytesMatch(e, size):
-			staleNow = true
-		case mtimeIsNewer(mtime, e.LastVerifyAt):
-			staleNow = true
+	for _, e := range group {
+		if e.State != StateClean && e.State != StateUnverified {
+			return nil, false // local_only 等受保护成员：整组不动
+		}
+		if !rootKnown(p.roots, e.Storage) {
+			return nil, false // 所在盘不在池中：物理文件不可控（与淘汰同口径）
 		}
 	}
-	if staleNow {
-		return group, 0, true
+	return group, true
+}
+
+// groupStale 报告组内是否有成员与远端事实不符（大小或远端 mtime 基线）。
+func groupStale(group []Entry, size, mtime int64) bool {
+	for _, e := range group {
+		if !entryBytesMatch(e, size) || mtimeChanged(mtime, e.RemoteMTime) {
+			return true
+		}
 	}
-	nowUnix := now.Unix()
+	return false
+}
+
+// promoteGroupLocked 把整组升为 clean、记录远端 mtime 基线并刷新核对时间，返回新升的条目数。
+// 写状态库失败时返回 0（本轮不计入 promoted，条目保持原状由下一轮重试）。调用方须持有 p.mu。
+func (p *Pool) promoteGroupLocked(group []Entry, mtime, nowUnix int64) int {
+	promoted := 0
 	for i := range group {
 		if group[i].State != StateClean {
 			promoted++
 		}
 		group[i].State = StateClean
 		group[i].LastVerifyAt = nowUnix
+		if mtime > 0 {
+			// 记录远端基线：下一轮「远端 mtime 变了」即判陈旧。远端不报 mtime 时保留旧基线。
+			group[i].RemoteMTime = mtime
+		}
 		if perr := p.store.Put(group[i]); perr != nil {
 			slog.Warn("缓存核对升级写入状态库失败", "path", group[i].Path, "error", perr)
-			return nil, 0, false
+			return 0
 		}
 	}
-	return nil, promoted, true
+	return promoted
 }
 
 // groupEntriesLocked 返回同一文件级键下的全部条目副本。
@@ -318,74 +363,121 @@ func (p *Pool) groupEntriesLocked(key affinityKey) []Entry {
 	return out
 }
 
-// dropStaleGroup 在远端明确不存在时成组删条目。
-func (p *Pool) dropStaleGroup(c verifyTarget, reason string) verifyResult {
-	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
-	now := time.Now()
-	p.mu.Lock()
-	if p.closed || p.rebuilding.Load() || p.pinnedLocked(key, now) {
-		p.mu.Unlock()
-		return verifyResult{checked: 1}
-	}
-	group := p.groupEntriesLocked(key)
-	p.mu.Unlock()
-	for _, e := range group {
-		if e.State != StateClean && e.State != StateUnverified {
-			return verifyResult{checked: 1} // 组内有受保护成员：整组不动
-		}
-	}
-	if len(group) == 0 {
-		return verifyResult{checked: 1}
-	}
-	return p.removeStaleEntries(group, reason)
+// rootKnown 报告盘索引在池中是否有对应根目录。
+func rootKnown(roots map[int]string, idx int) bool {
+	_, ok := roots[idx]
+	return ok
 }
 
-// removeStaleEntries 摘除一组陈旧条目：锁内删记录 + 回填记账（与 EvictTo 同一路径），
-// 锁外删除物理文件（先复核大小/mtime，尽力避免误删并发写入刚转正的新文件），最后落盘快照。
-func (p *Pool) removeStaleEntries(entries []Entry, reason string) verifyResult {
+// handleRemoteMissing 处理「远端明确不存在」：成组处理，其中重建产出且从未核对过的完整
+// 条目改写为 local_only 待补传（设计 §7），其余删除。
+//
+// 为什么保留：本地写成功、远端失败时缓存条目是 local_only；若状态库落盘失败/丢失，重启后
+// 该物理文件会被重建登记为 `unverified + Rebuilt`。核对时远端不存在 ⇒ 若一律删除，**唯一的
+// 本地副本就被永久删除**（数据丢失）。窗口碎片（Part!=nil）不保留：分片不可补传。
+func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
+	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
-	doomed := make([]Entry, 0, len(entries))
-	touched := make(map[int]struct{}, len(entries))
-	for _, e := range entries {
-		cur, ok := p.store.Get(e.ref())
-		if !ok || cur.State != e.State || cur.Size != e.Size || cur.Storage != e.Storage {
-			continue // 已被并发改写/移除：跳过（下一轮重新判定）
+	doomed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	p.mu.Unlock()
+	if !done {
+		return verifyResult{checked: 1}
+	}
+	return p.deleteDetached(doomed, "远端不存在", preserved)
+}
+
+// removeStaleGroup 处理「远端内容与本地不一致」：成组摘除（组内无补传保护对象）。
+func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
+	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
+	p.mu.Lock()
+	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	p.mu.Unlock()
+	if !done {
+		return verifyResult{checked: 1}
+	}
+	return p.deleteDetached(doomed, reason, preserved)
+}
+
+// detachVerifyGroupLocked 在池锁内按 key **重新取全组**复核并摘除记录，返回待删条目与被改写为
+// local_only 的条目数（成组原子性：候选快照之后新增的成员同样参与保护判定）。
+//
+// done=false 表示本轮不得改动：池已关闭 / 正在重建（锁内复核，兜住「检查后摘除前」的窗口）、
+// 组被 pin、组内出现受保护成员（非 clean/unverified），或成员所在盘不在池中（物理文件不可控；
+// 也避免空根拼出相对路径，让删除/Lstat 落到进程工作目录）。
+//
+// salvageRemoteMissing=true 时（远端明确不存在），把组内「Rebuilt && LastVerifyAt==0 &&
+// Part==nil」的成员改写为 local_only（唯一本地副本，见 handleRemoteMissing），其余照删。
+func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool) (doomed []Entry, preserved int, done bool) {
+	group, ok := p.verifiableGroupLocked(key, time.Now())
+	if !ok {
+		return nil, 0, false
+	}
+	touched := make(map[int]struct{}, len(group))
+	for _, e := range group {
+		if salvageRemoteMissing && salvageableAsLocalOnly(e) {
+			if p.salvageLocked(e) {
+				preserved++
+			}
+			continue
 		}
-		if cur.State == StateLocalOnly {
-			continue // 纵深防御：受保护条目永不因核对删除
-		}
-		p.store.Delete(cur.ref())
-		if _, known := p.roots[cur.Storage]; known {
-			p.accounted[cur.Storage] -= nonNegative(cur.Size)
-			touched[cur.Storage] = struct{}{}
-		}
-		doomed = append(doomed, cur)
+		p.store.Delete(e.ref())
+		p.accounted[e.Storage] -= nonNegative(e.Size)
+		touched[e.Storage] = struct{}{}
+		doomed = append(doomed, e)
 	}
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
-	p.mu.Unlock()
+	return doomed, preserved, true
+}
 
-	if len(doomed) == 0 {
-		return verifyResult{checked: 1}
+// salvageableAsLocalOnly 报告条目是否是「重建产出、从未核对过的完整条目」：远端不存在时它是
+// 唯一的本地副本（可能是写成功但上传失败的数据），必须转为待补传而不是删除。窗口碎片
+// （Part!=nil）不可补传，不予保留。
+func salvageableAsLocalOnly(e Entry) bool {
+	return e.Rebuilt && e.LastVerifyAt == 0 && e.Part == nil
+}
+
+// salvageLocked 把条目改写为 local_only 并落状态库（失败时记录保持原状，返回 false）。
+// 不改变大小与盘归属，故无需调整记账。调用方须持有 p.mu。
+func (p *Pool) salvageLocked(e Entry) bool {
+	e.State = StateLocalOnly
+	if perr := p.store.Put(e); perr != nil {
+		slog.Warn("缓存核对转待补传写入状态库失败（记录保持原状）", "path", e.Path, "error", perr)
+		return false
 	}
-	files := make([]evictedFile, 0, len(doomed))
-	for _, e := range doomed {
-		files = append(files, evictedFile{
-			path:  filepath.Join(p.roots[e.Storage], filepath.FromSlash(e.ref().LocalName())),
-			size:  nonNegative(e.Size),
-			mtime: e.MTime,
-		})
+	slog.Warn("远端已不存在，重建条目转为待补传（local_only）", "path", e.Path, "bytes", nonNegative(e.Size))
+	return true
+}
+
+// deleteDetached 在池锁外删除已被摘除条目的物理文件并落盘（复用淘汰的删除前复核），
+// 汇总本轮计数。
+func (p *Pool) deleteDetached(doomed []Entry, reason string, preserved int) verifyResult {
+	if len(doomed) > 0 {
+		files := make([]evictedFile, 0, len(doomed))
+		for _, e := range doomed {
+			root, known := p.roots[e.Storage]
+			if !known {
+				continue // 纵深防御：未知盘不得拼相对路径（M-1）
+			}
+			files = append(files, evictedFile{
+				path:  filepath.Join(root, filepath.FromSlash(e.ref().LocalName())),
+				size:  nonNegative(e.Size),
+				mtime: e.MTime,
+			})
+		}
+		// 物理删除在池锁外执行（复用淘汰的删除前复核，语义一致）。
+		if derr := removeEvictedFiles(files); derr != nil {
+			slog.Warn("缓存核对删除物理文件失败", "reason", reason, "error", derr)
+		}
+		slog.Info("缓存核对清出条目", "reason", reason, "entries", len(doomed))
 	}
-	// 物理删除在池锁外执行（复用淘汰的删除前复核，语义一致）。
-	if derr := removeEvictedFiles(files); derr != nil {
-		slog.Warn("缓存核对删除物理文件失败", "reason", reason, "error", derr)
+	if len(doomed) > 0 || preserved > 0 {
+		if ferr := p.store.Flush(); ferr != nil {
+			slog.Warn("缓存核对落盘状态库失败", "error", ferr)
+		}
 	}
-	if ferr := p.store.Flush(); ferr != nil {
-		slog.Warn("缓存核对落盘状态库失败", "error", ferr)
-	}
-	slog.Info("缓存核对清出条目", "reason", reason, "entries", len(doomed))
-	return verifyResult{checked: 1, removed: len(doomed)}
+	return verifyResult{checked: 1, removed: len(doomed), preserved: preserved}
 }
 
 // entryBytesMatch 报告条目的本地字节数与远端大小是否相容。
@@ -406,19 +498,16 @@ func entryBytesMatch(e Entry, remoteSize int64) bool {
 	return nonNegative(e.Size) == want
 }
 
-// mtimeIsNewer 报告远端 mtime 是否构成「内容在上次核对之后被修改」的证据。
+// mtimeChanged 报告远端 mtime 是否偏离了上次记录的**远端基线**。
 //
-// 远端不报 mtime（<=0）或该条目从未核对过（lastVerifyAt<=0）时没有证据，返回 false。
+// 远端不报 mtime（<=0）或尚无基线（RemoteMTime<=0）时无法判定，返回 false（首轮只记录基线）。
 // 记录侧 MTime 是**本地副本落盘时刻**，与远端对象 mtime 不同源，故这里刻意不与它比对
 // （按等值比对会在第一次核对时删掉全部读缓存条目）。
-func mtimeIsNewer(remoteMTime, lastVerifyAt int64) bool {
-	if remoteMTime <= 0 || lastVerifyAt <= 0 {
+func mtimeChanged(remoteMTime, baseline int64) bool {
+	if remoteMTime <= 0 || baseline <= 0 {
 		return false
 	}
-	if lastVerifyAt > math.MaxInt64/int64(time.Second) {
-		return false // 快照被注入异常值：不作证据（避免乘法溢出反转判断）
-	}
-	return remoteMTime > lastVerifyAt*int64(time.Second)
+	return remoteMTime != baseline
 }
 
 // autoVerifyBudget 把「budget<=0 = 按条目数自动」换算为每轮条目数：以 24h 覆盖条目集一遍
@@ -497,7 +586,8 @@ type VerifyWorker struct {
 // 或 StopVerify 时退出。interval<=0 ⇒ DefaultVerifyInterval；budget<=0 ⇒ 按条目数自动；
 // stat 为 nil ⇒ 不启动并告警（缺回调是装配错误，不得静默变成「永不核对」）。
 //
-// 重复 StartVerify 为空操作；已停止后可再次 StartVerify。
+// 重复 StartVerify 为空操作；已停止后可再次 StartVerify。running 置位在 p.mu 临界区里完成，
+// 并发 StartVerify 不会拉起两个循环。
 func (p *Pool) StartVerify(ctx context.Context, interval time.Duration, budget int, stat StatFunc) {
 	if stat == nil {
 		slog.Warn("缓存核对未提供远端 Stat 回调，worker 不启动", "state_path", p.store.path)
@@ -512,15 +602,19 @@ func (p *Pool) StartVerify(ctx context.Context, interval time.Duration, budget i
 		slog.Warn("缓存池已关闭，核对 worker 不启动", "state_path", p.store.path)
 		return
 	}
-	running := p.verify != nil && p.verify.isRunning()
-	if !running {
-		p.verify = &VerifyWorker{pool: p, interval: interval, budget: budget, stat: stat}
-	}
 	w := p.verify
-	p.mu.Unlock()
-	if !running {
-		w.Start(ctx)
+	if w == nil {
+		w = &VerifyWorker{pool: p}
+		p.verify = w
 	}
+	if w.beginRun() {
+		p.mu.Unlock()
+		return // 已在运行：空操作
+	}
+	w.interval, w.budget, w.stat = interval, budget, stat
+	runCtx, done := w.armRunLocked(ctx)
+	p.mu.Unlock()
+	go w.loop(runCtx, done)
 }
 
 // StopVerify 停止后台核对循环并等待其 goroutine 退出（幂等；未启动时为空操作）。
@@ -534,26 +628,24 @@ func (p *Pool) StopVerify() {
 	}
 }
 
-// isRunning 报告 worker 是否在运行。
-func (w *VerifyWorker) isRunning() bool {
+// beginRun 在 worker 未运行时原子地置位 running（判空与置位在同一临界区，调用方须持有 p.mu，
+// 因此并发 StartVerify 只有一个能把 running 从 false 翻到 true）。返回 true 表示**此前已在运行**。
+func (w *VerifyWorker) beginRun() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.running
+	if w.running {
+		return true
+	}
+	w.running = true
+	return false
 }
 
-// Start 启动后台核对循环（非阻塞）：先立即执行一轮，之后按周期巡检，ctx 取消或 Stop
-// 时退出。重复 Start 为空操作。
-func (w *VerifyWorker) Start(ctx context.Context) {
-	w.mu.Lock()
-	if w.running {
-		w.mu.Unlock()
-		return
-	}
+// armRunLocked 为一次运行准备 cancel/done 句柄（调用方须持有 p.mu 且已通过 beginRun 置位）。
+func (w *VerifyWorker) armRunLocked(ctx context.Context) (context.Context, chan struct{}) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	w.running, w.cancel, w.done = true, cancel, done
-	w.mu.Unlock()
-	go w.loop(runCtx, done)
+	w.cancel, w.done = cancel, done
+	return runCtx, done
 }
 
 // Stop 停止后台循环并等待其 goroutine 退出（幂等；未启动时为空操作）。
