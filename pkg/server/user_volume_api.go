@@ -573,3 +573,12 @@ func (h *Handlers) cacheInvalidateVolume(name string) {
 		h.cacheWiring.invalidateVolume(name)
 	}
 }
+
+// cacheInvalidatePath 失效某卷内单个路径前缀（presign 直传完成后调用；未装配缓存时空操作）。
+//
+// 直传内容绕过 FS 装饰器写进对象存储 ⇒ 缓存层看不到该次写，必须按同一坐标显式失效。
+func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
+	if h.cacheWiring != nil {
+		h.cacheWiring.invalidatePath(name, fsPath)
+	}
+}

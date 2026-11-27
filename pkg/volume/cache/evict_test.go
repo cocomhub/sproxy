@@ -760,7 +760,7 @@ func TestEvictWorker_LeavesReserveSlack(t *testing.T) {
 		cache.Config{Watermark: 1, ReserveMin: reserve})
 	p := env.pool
 	// 16 × 64 KiB = 恰好等于水位容量 1 MiB。
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		e := cache.Entry{
 			Owner: "o", Volume: "v", Path: fmt.Sprintf("o/user/x/f%02d", i),
 			Size: reserve, State: cache.StateClean, Storage: 0, AccessAt: int64(100 + i),

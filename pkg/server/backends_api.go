@@ -259,6 +259,10 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 			Action: "backend_presign_complete", ObjectType: "backend", Object: typ, Result: AuditResultSuccess,
 			Detail: "直传对象已登记",
 		})
+		// 直传内容由客户端**绕过一切 FS 装饰器**写进对象存储（设计 §8.5）：本进程的缓存
+		// 层看不到那次写 ⇒ 必须显式失效该路径，否则覆盖直传后最长一个 ttl_verify 窗口内
+		// 仍读到旧副本。`path` 已是卷根相对键（`<owner>/user/<rel>`，与读路径同一坐标）。
+		h.cacheInvalidatePath(vol.Name, path)
 		sendJSONResponse(w, map[string]string{"ok": "registered"}, http.StatusOK)
 		return
 	}

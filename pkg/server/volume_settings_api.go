@@ -160,7 +160,7 @@ func (h *Handlers) volumeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	usage, state := h.volumeStatusMeta(acc.vol, normalizeOwner(ownerFromRequest(r)))
 	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷的惰性补注入
 	caps := []string{}
-	settings, ok, serr := h.collectVolumeSettings(r.Context(), acc.be)
+	settings, ok, serr := h.collectAllVolumeSettings(r.Context(), name, acc.be)
 	if serr != nil {
 		// 读取失败与「没有可调配置」必须可区分：把服务端故障显示成「暂无可调配置」会让
 		// 运维以为卷型不支持，从而彻底放弃排查。
@@ -191,7 +191,7 @@ func (h *Handlers) volumeSettingsGetHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.ensureSettingsStoreInjected(name, acc.be)
-	settings, _, serr := h.collectVolumeSettings(r.Context(), acc.be)
+	settings, _, serr := h.collectAllVolumeSettings(r.Context(), name, acc.be)
 	if serr != nil {
 		slog.Warn("volume settings: 读取设置分区失败", "volume", name, "error", serr)
 		httpjson.Send(w, http.StatusInternalServerError,
@@ -233,6 +233,11 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷：首次保存前补注入
+	if section == cacheSettingsSection {
+		// 缓存开关是**装配层**分区（策略/池/装饰器都在缓存装配里），不分派给后端。
+		h.handleCacheSettingsPut(w, r, name, section)
+		return
+	}
 	sw, ok := acc.be.(registry.SettingsWriter)
 	if !ok {
 		h.auditSettings(r.Context(), name, section, auditResultDenied, "卷不支持设置写入")
@@ -263,7 +268,7 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 	}
 	h.auditSettings(r.Context(), name, section, auditResultSuccess, settingsSummary(payload))
 	// 回显新版本（从后端重新读，保证与持久化一致）。
-	sections, _, _ := h.collectVolumeSettings(r.Context(), acc.be)
+	sections, _, _ := h.collectAllVolumeSettings(r.Context(), name, acc.be)
 	version := int64(0)
 	for _, s := range sections {
 		if s.Key != section {
@@ -332,6 +337,11 @@ func AttachVolumeSettingsStores(h *Handlers) {
 		}
 		h.ensureSettingsStoreInjected(v.Name, be)
 	}
+	// 缓存开关（装配层分区）同样需要持久化后端：此刻 StateStore/本地兜底已就绪，
+	// 绑定后立即把持久化的运行期开关应用到已装配的缓存装饰器（启动收敛）。
+	if h.cacheWiring != nil {
+		h.cacheWiring.bindSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore()))
+	}
 }
 
 // volumeSettingsStateDir 返回卷设置本地兜底存储目录（`<存储根>/state/volume-settings`）。
@@ -365,6 +375,12 @@ func (h *Handlers) forgetVolumeSettings(ctx context.Context, name string) {
 	if store := registry.NewStateSettingsStore(h.settingsStateStore()); store != nil {
 		if err := store.Delete(ctx, name); err != nil {
 			slog.Warn("volume settings: 删除卷设置失败（同名重建可能继承旧规则）", "volume", name, "error", err)
+		}
+		// 缓存开关的持久化键独立命名空间（`cache/<卷名>`）：不同卷型的分区载荷形状不同，
+		// 不能与 `volume_policy/<卷名>` 混存。它同样是**按卷名**的身份残留 ⇒ 卷删除必须
+		// 一并清掉（否则同名重建会继承旧的「已关闭缓存」开关）。
+		if err := store.Delete(ctx, cacheSettingsStoreKey(name)); err != nil {
+			slog.Warn("volume settings: 删除缓存开关失败（同名重建可能继承旧开关）", "volume", name, "error", err)
 		}
 	}
 	// 注入缓存按「卷名+后端实例」为键：逐条清掉该卷名下的全部条目。

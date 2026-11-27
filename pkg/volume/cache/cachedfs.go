@@ -76,6 +76,10 @@ type CachedFS struct {
 	inner syncpkg.FS
 	pool  *Pool
 	opts  FSOptions
+	// enabled 是**运行期开关**（设计 §5.2）：关闭时全部读写透传底层，不命中、不回填、
+	// 不写穿；**不删除已落盘条目**（重新开启即可复用）。默认 true（构造即可用）。
+	// 独立于策略：策略决定「哪些路径可缓存」，本开关决定「缓存功能是否启用」。
+	enabled atomic.Bool
 	// flights 是读 miss 的单飞表（per 条目、进程内）。
 	flights *flights
 }
@@ -95,7 +99,24 @@ func NewCachedFS(inner syncpkg.FS, pool *Pool, opts FSOptions) (*CachedFS, error
 	if opts.Policy == nil {
 		opts.Policy = fallbackPolicy()
 	}
-	return &CachedFS{inner: inner, pool: pool, opts: opts, flights: newFlights()}, nil
+	c := &CachedFS{inner: inner, pool: pool, opts: opts, flights: newFlights()}
+	// 默认开启：构造即可用（装配层随后按声明式基线/运行期覆盖修正）。
+	c.enabled.Store(true)
+	return c, nil
+}
+
+// SetEnabled 设置运行期开关（关闭 ⇒ 纯透传：不命中、不回填、不写穿；**不删除**已落盘条目）。
+//
+// 装配层经卷设置分区调用（`PUT /api/volumes/{name}/settings/cache`）。关闭后再开启无需
+// 重建装饰器，既有条目重新可用；`local_only` 补传不受影响（本开关只管缓存读写）。
+func (c *CachedFS) SetEnabled(on bool) { c.enabled.Store(on) }
+
+// Enabled 返回当前运行期开关状态（默认 true）。
+func (c *CachedFS) Enabled() bool { return c.enabled.Load() }
+
+// cacheUsable 报告缓存读写路径是否可用（池存在且开关开启）。
+func (c *CachedFS) cacheUsable() bool {
+	return c.pool != nil && c.enabled.Load()
 }
 
 // fallbackPolicy 返回未注入策略时的**安全默认**：默认允许缓存，但内置排除（非法路径 /
@@ -133,8 +154,9 @@ func (c *CachedFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
 }
 
 // localOnlyEntry 返回 p 对应的 local_only 条目（不存在/非 local_only 返回 false）。
+// 运行期开关关闭时不做本地合成（纯透传，由底层表达远端事实）。
 func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
-	if c.pool == nil {
+	if !c.cacheUsable() {
 		return Entry{}, false
 	}
 	ref := c.wholeRef(p)
@@ -153,7 +175,11 @@ func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
 // 只有读到 **EOF** 才提交条目；调用方提前 Close 视为放弃本次缓存（Abort 中间文件）。
 // 回源读取失败/缓存不可用一律降级为直连 inner（fail-open），不改变 inner 的 not-exist
 // 语义（Stat 返回空 ⇒ 直接透传 inner.OpenRead，由底层表达「不存在」）。
+// **运行期开关关闭时纯透传**（不查、不落盘）。
 func (c *CachedFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
+	if !c.cacheUsable() {
+		return c.inner.OpenRead(ctx, p)
+	}
 	ref, ok := c.cacheableRef(p, -1)
 	if !ok {
 		return c.inner.OpenRead(ctx, p)
@@ -167,6 +193,9 @@ func (c *CachedFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error
 // openRemoteWhole 未命中时回源：先取远端大小（策略体积规则 + 写事务预留都用它），
 // 再在单飞名额内二次查本地（可能与前一读者刚提交的条目竞争）。
 func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) (io.ReadCloser, error) {
+	if !c.cacheUsable() {
+		return c.inner.OpenRead(ctx, p)
+	}
 	remoteSize, ok := c.remoteFileSize(ctx, p)
 	if !ok {
 		return c.inner.OpenRead(ctx, p)
@@ -246,6 +275,10 @@ func (c *CachedFS) OpenRangeRead(ctx context.Context, p string, offset, size int
 	}
 	if offset > math.MaxInt64-size {
 		return nil, fmt.Errorf("cache: 区间溢出 offset=%d size=%d", offset, size)
+	}
+	if !c.cacheUsable() {
+		// 运行期开关关闭：不查本地、不落盘，直接透传 inner 的区间能力（无该能力则整文件读截取）。
+		return c.passThroughRange(ctx, p, offset, size)
 	}
 	end := offset + size
 	if fileSize, ok := c.localRangeBound(p, offset, end); ok {
@@ -492,16 +525,26 @@ func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// Delete 透传删除；成功后才失效本地条目。
+// Delete 透传删除；远端确认删除（或远端本就不存在）后失效本地条目。
 //
-// 顺序不可颠倒（数据安全）：远端删除失败时必须保留本地副本（尤其 `local_only`
+// 顺序不可颠倒（数据安全）：远端删除**失败**时必须保留本地副本（尤其 `local_only`
 // 尚未上传的数据），否则会出现「远端没有、本地也删了」的丢失。
+//
+// 幂等（任务 12b）：inner 返回 `fs.ErrNotExist` 视为**成功**——远端对象已被带外删除时，
+// 本地 `local_only`/`clean` 条目正是需要清理的残留（用户显式删除优先于 local_only 保护，
+// 设计 §7/§8.5）；不看这条分支，残留条目会在缓存里永久占位直到核对/重建。
 func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	err := c.inner.Delete(ctx, p)
 	if err == nil {
 		c.invalidate(p)
+		return nil
 	}
-	return err
+	if !errors.Is(err, stdfs.ErrNotExist) {
+		return err
+	}
+	// 远端本就不存在 ⇒ 删除目标状态已满足，清掉本地残留后按成功返回。
+	c.invalidate(p)
+	return nil
 }
 
 // invalidate 失效 p 的前缀（完整条目 + 全部部分条目）的缓存（best-effort，失败仅告警）。

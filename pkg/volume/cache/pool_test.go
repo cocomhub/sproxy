@@ -723,7 +723,7 @@ func TestPool_ConcurrentBeginWriteNoOversell(t *testing.T) {
 		start   = make(chan struct{})
 		results = make(chan *cache.WriteHandle, workers)
 	)
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

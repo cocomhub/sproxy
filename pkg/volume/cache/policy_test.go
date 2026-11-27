@@ -314,10 +314,10 @@ func TestPolicy_ConcurrentDecide(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			for j := 0; j < 100; j++ {
+			for range 100 {
 				if p.Decide("alice/user/a.mp4", 1, cache.EntryContext{}).Action != cache.ActionNoCache {
 					t.Error("concurrent decision changed")
 					return
@@ -325,7 +325,7 @@ func TestPolicy_ConcurrentDecide(t *testing.T) {
 			}
 		}()
 	}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		<-done
 	}
 }

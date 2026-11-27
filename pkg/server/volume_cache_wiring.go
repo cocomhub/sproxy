@@ -45,10 +45,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -72,7 +74,22 @@ const (
 	// （rebuild.go 的 validRebuiltPath），因此锁文件不会被误登记为条目（只会计一次
 	// skipped_invalid 诊断计数）。
 	cacheLockFileName = ".sproxy-cache.lock"
+	// cacheSettingsSection 是本卷暴露的设置分区标识（URL 段 `cache`）。
+	cacheSettingsSection = "cache"
+	// cacheProbeInterval 是动态盘可用空间的探测周期。
+	//
+	// 动态盘（`max_bytes<=0`）的选盘依赖物理可用量：探测不到 ⇒ 选盘器按「未知」把它
+	// 排在任何已知盘之后（不误判为已满，也不参与剩余比较）。周期不宜过密（Statfs 代价低
+	// 但会打盘），也不宜过疏（盘满后长时间仍被选中 ⇒ ENOSPC 由真实写入兜底）。
+	cacheProbeInterval = time.Minute
 )
+
+// cacheProbeTarget 是一块需周期探测可用量的动态缓存盘。
+type cacheProbeTarget struct {
+	pool  string
+	index int
+	root  string
+}
 
 // cacheDiskLock 是一条已获取的 cache 盘跨进程锁（pool 用于重建失败时按池回收）。
 type cacheDiskLock struct {
@@ -109,6 +126,24 @@ type cacheWiring struct {
 	cancel    context.CancelFunc
 	closed    bool
 	installed bool
+
+	// probeCancel 取消动态盘探测循环（Close 调用；不持有 context.Context 字段 ——
+	// 循环在 startDiskProbe 内部派生自己的 ctx）。
+	probeCancel context.CancelFunc
+	// liveCFS 是「卷名 → 已装配的缓存装饰器」。运行期开关（settings 分区）只改这里的
+	// 实例（`SetEnabled`），不重建装饰链；卷删除/同名重建时随 forgetVolume 摘除。
+	liveCFS map[string]*cache.CachedFS
+	// settings 是卷设置持久化后端（`AttachVolumeSettingsStores` 装配完成后绑定；
+	// nil = 未绑定/无持久化 ⇒ 设置分区只读）。
+	settings atomic.Pointer[registry.SettingsStore]
+	// verifyPools 是已启动核对 worker 的池（生命周期观测/停止；Close 时 StopVerify）。
+	verifyPools   map[string]*cache.Pool
+	verifyStarted bool
+	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 diskStats）；仅测试注入。
+	probeFn func(context.Context, string) (int64, error)
+	// probeTargets 是需周期探测的动态盘（`max_bytes<=0`，装配期一次计算、之后只读）。
+	probeTargets []cacheProbeTarget
+	probeStarted bool
 
 	// declared 是「池名 → 该池声明的卷名集合」（装配期构造，之后只读）。
 	declared map[string]map[string]struct{}
@@ -166,6 +201,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		volList:       map[string][]string{},
 		cfgVolumes:    map[string]volumeCacheInfo{},
 		cipherSources: map[string][]string{},
+		liveCFS:       map[string]*cache.CachedFS{},
 		locker:        locker,
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
@@ -204,6 +240,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	w.cancel = cancel
+	w.probeTargets = w.dynamicProbeTargets()
 	for i := range cfg.CachePools {
 		name := cfg.CachePools[i].Name
 		pool, err := w.openCachePool(runCtx, name, storeDir)
@@ -385,6 +422,9 @@ func (w *cacheWiring) install() {
 	w.installed = true
 	w.mu.Unlock()
 	capacity.SetFSDecorator(w.decorate)
+	// 后台运维接线（任务 12b）：动态盘可用量探测立即开始（选盘依赖它）；核对 worker 需要
+	// 卷视图（`bindVolumeSet` 之后）⇒ 由 `startVerify` 另行触发。
+	w.startDiskProbe()
 }
 
 // Disable 清除进程级装饰器（装配失败路径；Close 也会做）。
@@ -402,10 +442,15 @@ func (w *cacheWiring) Disable() {
 }
 
 // bindVolumeSet 迟绑定运行时卷集合（供装饰器解析运行时用户卷的 extra）。
+//
+// 绑定后即可启动新鲜度核对 worker：`StatFunc` 需要 `VolumeView`（唯一取卷入口），
+// 而它只在卷集合装配完成后可用；此处属于装配期（assembleVolumes 之后、对外服务之前）。
 func (w *cacheWiring) bindVolumeSet(set *registry.Set) {
-	if w != nil {
-		w.volSet.Store(set)
+	if w == nil {
+		return
 	}
+	w.volSet.Store(set)
+	w.startVerify(set)
 }
 
 // bindUserVolumeStore 迟绑定用户卷 store（重启恢复与运行期建卷的卷事实来源）。
@@ -446,21 +491,31 @@ func (w *cacheWiring) Close() error {
 	installed := w.installed
 	w.installed = false
 	cancel := w.cancel
+	probeCancel := w.probeCancel
 	workers := w.workers
 	pools := make([]*cache.Pool, 0, len(w.pools))
 	for _, p := range w.pools {
 		pools = append(pools, p)
 	}
 	locks := w.locks
-	w.cancel, w.workers, w.locks = nil, nil, nil
+	verifyPools := w.verifyPools
+	w.cancel, w.probeCancel, w.workers, w.locks = nil, nil, nil, nil
 	w.pools = map[string]*cache.Pool{}
+	w.verifyPools = nil
 	w.mu.Unlock()
 
 	if installed {
 		capacity.SetFSDecorator(nil)
 	}
+	if probeCancel != nil {
+		probeCancel()
+	}
 	if cancel != nil {
 		cancel()
+	}
+	// 核对 worker 先停（不依赖池 Close 的内部停法：个别池可能未走 Close 的既有分支）。
+	for _, pool := range verifyPools {
+		pool.StopVerify()
 	}
 	for _, worker := range workers {
 		worker.Stop()
@@ -539,7 +594,7 @@ func (w *cacheWiring) decorateRemote(name string, info volumeCacheInfo, raw sync
 		w.log.Warn("卷 extra.cache 解析失败，跳过缓存", "volume", name, "error", err)
 		return nil, false
 	}
-	if !configured || !ex.Enabled {
+	if !configured || strings.TrimSpace(ex.Pool) == "" {
 		// 缓存卷引用的「目标卷」（secretdata 内容目标 / secret_url 引用的 secrets 卷）
 		// 其 extra.cache 常声明在**引用方**（wrapper/嵌套/secret_url 侧），本卷 side 不可见。
 		// 静默不缓存会让运维以为配置生效 ⇒ 记一次告警说明真实原因。
@@ -605,7 +660,38 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 		w.log.Warn("缓存装饰器构造失败，跳过缓存", "volume", name, "error", err)
 		return nil, false
 	}
+	// 运行期开关的初始值 = 声明式基线；`enabled` 缺省按「声明即开启」解释
+	// （显式 `enabled:false` 才是纯透传）。运行期覆盖在 `applyRuntimeSettings` 里经
+	// settings store 修正。装饰器**恒存在**（开关只控命中/回填/写穿），因此关闭时无需
+	// 重建装配链。
+	cfs.SetEnabled(!ex.EnabledSet || ex.Enabled)
+	w.rememberCachedFS(name, cfs)
+	// 运行期新建卷（settings store 已绑定）：立即应用其持久化覆盖，而不是等到下次
+	// settings 读写或重启（否则「已经关闭」的卷会短暂开始缓存）。
+	w.applyRuntimeFor(name, cfs)
 	return cfs, true
+}
+
+// rememberCachedFS 登记某卷当前生效的装饰器实例（供运行期开关直接下发）。
+func (w *cacheWiring) rememberCachedFS(name string, cfs *cache.CachedFS) {
+	w.mu.Lock()
+	if !w.closed {
+		w.liveCFS[name] = cfs
+	}
+	w.mu.Unlock()
+}
+
+// cachedFS 返回某卷当前登记的装饰器（未装配/已关闭 ⇒ nil）。
+func (w *cacheWiring) cachedFS(name string) *cache.CachedFS {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	return w.liveCFS[name]
 }
 
 // volumeInfo 解析卷事实：配置卷（装配期即用）→ 运行时卷集合 → 用户卷 store。
@@ -704,10 +790,8 @@ func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
 	if w.cipherSources == nil {
 		w.cipherSources = map[string][]string{}
 	}
-	for _, existing := range w.cipherSources[volumeName] {
-		if existing == prefix {
-			return
-		}
+	if slices.Contains(w.cipherSources[volumeName], prefix) {
+		return
 	}
 	w.cipherSources[volumeName] = append(w.cipherSources[volumeName], prefix)
 }
@@ -928,6 +1012,9 @@ func (w *cacheWiring) forgetVolume(name string) {
 	w.cipherMu.Lock()
 	delete(w.cipherSources, name)
 	w.cipherMu.Unlock()
+	w.mu.Lock()
+	delete(w.liveCFS, name)
+	w.mu.Unlock()
 }
 
 // invalidateVolume 失效某卷在**全部池**中的缓存条目，并清除其卷事实与密文源登记
@@ -956,6 +1043,32 @@ func (w *cacheWiring) invalidateVolume(name string) {
 	for _, pool := range pools {
 		if err := pool.InvalidatePrefix(name, ""); err != nil {
 			w.log.Warn("卷缓存失效失败（缓存条目可能残留到下次重建）", "volume", name, "error", err)
+		}
+	}
+}
+
+// invalidatePath 失效某卷内**单个路径前缀**的缓存条目（presign 直传完成后调用）。
+//
+// 与 `invalidateVolume` 同纪律：对所有池尽力失效（条目只按 (卷, 路径) 归属，路径前缀
+// 精确命中该文件与其窗口条目）；失败只告警——缓存是可丢弃的加速层，下一次重建会兜底。
+func (w *cacheWiring) invalidatePath(name, fsPath string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	pools := make([]*cache.Pool, 0, len(w.pools))
+	for _, p := range w.pools {
+		pools = append(pools, p)
+	}
+	w.mu.Unlock()
+	for _, pool := range pools {
+		if err := pool.InvalidatePrefix(name, fsPath); err != nil {
+			w.log.Warn("直传后缓存失效失败（条目可能残留到下次核对/重建）",
+				"volume", name, "path", fsPath, "error", err)
 		}
 	}
 }

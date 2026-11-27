@@ -443,7 +443,7 @@ func TestRebuild_BatchesAndPause(t *testing.T) {
 			})
 			// 超过实现的分批大小（见 rebuild.go 的 rebuildBatchSize），确保跨批边界。
 			const files = 300
-			for i := 0; i < files; i++ {
+			for i := range files {
 				writeDisk(t, root, fmt.Sprintf("o/user/f%03d", i), "x")
 			}
 			if rerr := p.Rebuild(); rerr != nil {

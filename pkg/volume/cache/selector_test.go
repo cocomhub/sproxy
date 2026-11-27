@@ -509,11 +509,11 @@ func TestSelector_Concurrent(t *testing.T) {
 		{Owner: "p", Volume: "v", Path: "p/user/c"},
 	}
 	var wg sync.WaitGroup
-	for w := 0; w < 4; w++ {
+	for w := range 4 {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
-			for i := 0; i < 200; i++ {
+			for i := range 200 {
 				ref := refs[(w+i)%len(refs)]
 				if _, err := sel.Pick(1 << 10); err != nil && !errors.Is(err, cache.ErrNoStorage) {
 					t.Errorf("Pick: %v", err)

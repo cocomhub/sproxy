@@ -110,8 +110,15 @@ type CachePolicyConfig struct {
 
 // VolumeCacheExtra 是卷 `extra.cache` 的解析结果（装配层据此决定是否缓存与用哪个池）。
 type VolumeCacheExtra struct {
-	// Enabled 是否对该卷启用缓存（缺省 false = 不缓存）。
+	// Enabled 是 `extra.cache.enabled` 的**显式值**（未写时为零值 false；未写 ≠ 关闭，
+	// 见 EnabledSet 与 CacheExtra 的「声明即开启」语义）。
 	Enabled bool
+	// EnabledSet 标记 `enabled` 键是否**显式**出现。
+	//
+	// 用途：区分「`enabled: false` 的明确关闭」与「只写了 pool/persist_private 的声明式
+	// 基线」——后者按「声明即开启」解释（见 CacheExtra）。装配层据此决定装饰器的初始
+	// 开关（显式关闭 ⇒ 纯透传；未写 ⇒ 开启）。
+	EnabledSet bool
 	// Pool 是引用的缓存池名（必须已由 cache_pools 声明）。
 	Pool string
 	// PersistPrivate 允许**私密卷**（加密/非直链外部卷）内容落本地明文缓存。缺省 false
@@ -138,6 +145,7 @@ func (v VolumeConfig) CacheExtra() (VolumeCacheExtra, bool, error) {
 	if out.Enabled, err = extraBoolField(m, "enabled"); err != nil {
 		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
 	}
+	_, out.EnabledSet = m["enabled"]
 	if out.Pool, err = extraStringField(m, "pool"); err != nil {
 		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
 	}
