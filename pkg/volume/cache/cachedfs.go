@@ -30,9 +30,7 @@ import (
 	stdfs "io/fs"
 	"log/slog"
 	"math"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -246,7 +244,7 @@ func (c *CachedFS) openLocalWhole(ref EntryRef) (io.ReadCloser, bool) {
 		c.pool.Unpin(ref)
 		return nil, false
 	}
-	f, err := os.Open(c.entryPath(e))
+	f, err := c.pool.openEntry(e)
 	if err != nil {
 		c.pool.Unpin(ref)
 		return nil, false
@@ -429,7 +427,7 @@ func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) ([]byte
 		return nil, false
 	}
 	defer c.pool.Unpin(ref)
-	f, err := os.Open(c.entryPath(e))
+	f, err := c.pool.openEntry(e)
 	if err != nil {
 		return nil, false
 	}
@@ -600,11 +598,6 @@ func (c *CachedFS) cacheable(ref EntryRef, size int64) bool {
 // decide 调用缓存策略（构造期已把 nil 归一为内置默认策略，见 fallbackPolicy）。
 func (c *CachedFS) decide(rel string, size int64) Decision {
 	return c.opts.Policy.Decide(rel, size, c.opts.Entry)
-}
-
-// entryPath 返回条目在本地物理盘上的绝对路径。
-func (c *CachedFS) entryPath(e Entry) string {
-	return filepath.Join(c.pool.Root(e.Storage), filepath.FromSlash(e.ref().LocalName()))
 }
 
 // flightKey 是单飞键：卷 + 本地物理名（含窗口位点）即可唯一定位一条缓存条目。

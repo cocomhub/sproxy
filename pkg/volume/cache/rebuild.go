@@ -96,9 +96,9 @@ type diskEntry struct {
 //   - 最后按状态库（已与盘对齐）重算每盘 Used（含在途预留），并回填选盘器（available
 //     沿用最近探测值，未知传 -1）。
 //
-// 盘级问题（根目录缺失/不是目录/是符号链接/单目录不可读）不视为致命：该盘整体跳过
-// （**不**因此清除它上面的记录），缓存是加速层，启动不因个别盘异常而失败。只有状态库
-// 持久化失败等硬错误才返回，调用方据此告警即可。
+// 盘级问题（根目录启动时不可打开 ⇒ 该盘已在 Open 被排除出池；打开后根目录被移走/句柄不可
+// 用 ⇒ 本轮整体跳过）不视为致命：该盘整体跳过（**不**因此清除它上面的记录），缓存是加速层，
+// 启动不因个别盘异常而失败。只有状态库持久化失败等硬错误才返回，调用方据此告警即可。
 func (p *Pool) Rebuild() error {
 	p.rebuildMu.Lock()
 	defer p.rebuildMu.Unlock()
@@ -154,50 +154,68 @@ func (p *Pool) Rebuild() error {
 
 // scanDisk 遍历一张盘，返回 false 表示该盘被整体跳过（根目录不可用）。
 //
-// 遍历不跟随符号链接（filepath.WalkDir 的语义），因此盘内被放入的符号链接既不会被
-// 当成条目，也不会被当作中间文件删除。
+// 遍历自己实现（不经 fs.FS 视图）：读目录、下探都经盘根句柄的 Open/ReadDir 完成，
+// 所有路径相对句柄，根目录在启动后被替换成符号链接也不会让扫描读到根外（也不会把根外内容
+// 登记成条目）。除根自身外**逐级 Lstat**祖先段，末段非普通文件或末段是符号链接一律不登记
+// ——不跟随任何被放入的链接，也不把它们当中间文件删除。
 func (p *Pool) scanDisk(idx int, seen map[string]diskEntry, resolver volumeResolver, st *rebuildStats) bool {
-	root := p.roots[idx]
-	info, err := os.Lstat(root)
-	if err != nil {
-		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建跳过存储盘 %d（%q 不可访问）: %w", idx, root, err))
+	root, ok := p.roots[idx]
+	if !ok {
+		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建跳过存储盘 %d（根目录未打开）", idx))
 		return false
 	}
-	if !info.IsDir() {
-		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建跳过存储盘 %d（%q 不是目录）", idx, root))
-		return false
-	}
-
-	processed := 0
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			st.walkErrors++
-			st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建遍历 %q: %w", path, walkErr))
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		processed++
-		if processed%rebuildBatchSize == 0 {
-			p.pauseRebuild()
-		}
-		rel, ok := slashRel(root, path)
-		if !ok {
-			st.skippedInvalid++
-			return nil
-		}
-		p.classifyRebuildFile(idx, rel, d, resolver, seen, st)
-		return nil
-	})
-	if walkErr != nil {
-		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建遍历存储盘 %d 失败: %w", idx, walkErr))
+	w := &rebuildWalker{pool: p, root: root, idx: idx, seen: seen, resolver: resolver, st: st}
+	if err := w.walkDir("."); err != nil {
+		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建遍历存储盘 %d 失败: %w", idx, err))
 		return false
 	}
 	return true
+}
+
+// rebuildWalker 是一次盘遍历的游标（逐目录读取，不构造第二份目录视图）。
+type rebuildWalker struct {
+	pool     *Pool
+	root     *cacheRoot
+	idx      int
+	seen     map[string]diskEntry
+	resolver volumeResolver
+	st       *rebuildStats
+	// processed 是已处理的非目录项计数（分批让出调度用）。
+	processed int
+}
+
+// walkDir 读取并处理一个目录（rel 为 root 相对名，根为 "."）。
+//
+// 只有根目录读取失败才返回错误（整盘跳过）；单个子目录不可读只计 walkErrors 并跳过该子树
+// （缓存是加速层，不因个别目录异常整体失败）。
+func (w *rebuildWalker) walkDir(rel string) error {
+	entries, err := readRootDir(w.root.h, rel)
+	if err != nil {
+		if rel == "." {
+			return err
+		}
+		w.st.walkErrors++
+		w.st.softErrs = append(w.st.softErrs, fmt.Errorf("cache: 重建遍历 %q: %w", w.root.abs(rel), err))
+		return nil
+	}
+	for _, d := range entries {
+		child := joinRootRel(rel, d.Name())
+		if d.IsDir() && !w.isLink(d) {
+			_ = w.walkDir(child) // 子目录错误已在内部计数（见上），不会向外传播
+			continue
+		}
+		w.processed++
+		if w.processed%rebuildBatchSize == 0 {
+			w.pool.pauseRebuild()
+		}
+		w.pool.classifyRebuildFile(w.idx, filepath.ToSlash(child), w.resolver, w.seen, w.st)
+	}
+	return nil
+}
+
+// isLink 报告目录项是否为符号链接（目录链接不下探：不跟随被放入的链接）。
+func (w *rebuildWalker) isLink(d fs.DirEntry) bool {
+	return d.Type()&fs.ModeSymlink != 0
 }
 
 // pauseRebuild 在批间让出调度；配置了 RebuildPause 时停顿该时长（启动限速）。
@@ -209,9 +227,28 @@ func (p *Pool) pauseRebuild() {
 	runtime.Gosched()
 }
 
+// ancestorsRegular 复核 rel 的全部祖先段（末段除外）都是**真实目录**（经盘根句柄 Lstat，
+// 不跟随符号链接）。纵深防御：遍历本身只下探真实目录，这里兜住「读到目录项后、复核末段前
+// 祖先段被换成符号链接」的窗口——绝不把经链接到达的内容登记成缓存条目。
+func (p *Pool) ancestorsRegular(idx int, segs []string) bool {
+	root, ok := p.roots[idx]
+	if !ok {
+		return false
+	}
+	cur := "."
+	for _, seg := range segs[:len(segs)-1] {
+		cur = joinRootRel(cur, seg)
+		info, err := root.h.Lstat(cur)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 // classifyRebuildFile 把单个物理文件分流为：中间文件（删除）、部分条目、完整条目、
-// 或跳过并计数。
-func (p *Pool) classifyRebuildFile(idx int, rel string, d fs.DirEntry, resolver volumeResolver, seen map[string]diskEntry, st *rebuildStats) {
+// 或跳过并计数。rel 是相对盘根的 "/" 分隔路径（来自盘根句柄的遍历）。
+func (p *Pool) classifyRebuildFile(idx int, rel string, resolver volumeResolver, seen map[string]diskEntry, st *rebuildStats) {
 	segs := strings.Split(rel, "/")
 	if len(segs) > 1 && strings.EqualFold(segs[0], stagingNamespace) {
 		p.removeStagingLeftover(idx, rel, st)
@@ -232,7 +269,12 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, d fs.DirEntry, resolver 
 		st.skippedInvalid++
 		return
 	}
-	info, err := d.Info()
+	if !p.ancestorsRegular(idx, segs) {
+		st.skippedInvalid++
+		return
+	}
+	// 末段是否为普通文件由盘根句柄 Lstat 确认（不跟随符号链接，也不经 path 解析）。
+	info, err := p.roots[idx].h.Lstat(filepath.FromSlash(rel))
 	if err != nil || !info.Mode().IsRegular() {
 		st.skippedInvalid++
 		return
@@ -261,7 +303,7 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, d fs.DirEntry, resolver 
 // removeStagingLeftover 删除缓存自有的 write-transaction 中间文件。
 //
 // 判据就是实现所做的三件事：文件位于 `.sproxy-staging/` 保留命名空间内；文件名**含**
-// `.sproxy-staging.` 片段且以 `.tmp` 结尾；且经 os.Lstat 确认是普通文件（符号链接、
+// `.sproxy-staging.` 片段且以 `.tmp` 结尾；且经盘根句柄 Lstat 确认是普通文件（符号链接、
 // 目录等一律不删）。nonce 段**不校验**（只要求片段与后缀存在）——重建只关心「它不是
 // 完整条目」，多删一个半成品不会造成数据损失。不满足上述判据的内容留在原处并计数。
 func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
@@ -270,11 +312,14 @@ func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
 		st.skippedUnparsed++
 		return
 	}
-	full := filepath.Join(p.roots[idx], filepath.FromSlash(rel))
-	info, err := os.Lstat(full)
+	root, ok := p.roots[idx]
+	if !ok {
+		return
+	}
+	info, err := root.h.Lstat(filepath.FromSlash(rel))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建检查中间文件 %q: %w", full, err))
+			st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建检查中间文件 %q: %w", root.abs(rel), err))
 		}
 		return
 	}
@@ -282,8 +327,8 @@ func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
 		// 符号链接/目录等一律不删（它们不是本层创建的中间文件）。
 		return
 	}
-	if rerr := os.Remove(full); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建删除中间文件 %q: %w", full, rerr))
+	if rerr := root.h.Remove(filepath.FromSlash(rel)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建删除中间文件 %q: %w", root.abs(rel), rerr))
 		return
 	}
 	st.stagingRemoved++
@@ -587,14 +632,8 @@ func ownerOf(path string) string {
 	return path
 }
 
-// slashRel 返回 path 相对 root 的 "/" 分隔路径；path 不在 root 下时返回 false。
-func slashRel(root, path string) (string, bool) {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return "", false
-	}
-	return filepath.ToSlash(rel), true
-}
+// slashRel 已移除：重建遍历改用盘根句柄逐目录读取，无需再做「绝对路径 → 相对路径」
+// 的字符串裁剪（那正是根目录被替换后可能落到根外路径解析的入口）。
 
 // cleanStateTemps 删除**本池**状态库的临时文件残留（stateTempPrefix(path) 精确前缀 +
 // stateTempSuffix 后缀），返回删除数。

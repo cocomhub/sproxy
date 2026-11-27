@@ -40,7 +40,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -364,8 +363,8 @@ func (p *Pool) groupEntriesLocked(key affinityKey) []Entry {
 	return out
 }
 
-// rootKnown 报告盘索引在池中是否有对应根目录。
-func rootKnown(roots map[int]string, idx int) bool {
+// rootKnown 报告盘索引在池中是否有对应根句柄。
+func rootKnown(roots map[int]*cacheRoot, idx int) bool {
 	_, ok := roots[idx]
 	return ok
 }
@@ -379,40 +378,46 @@ func rootKnown(roots map[int]string, idx int) bool {
 func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
-	doomed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true)
 	p.mu.Unlock()
 	if !done {
 		return verifyResult{checked: 1}
 	}
-	return p.deleteDetached(doomed, "远端不存在", preserved)
+	return p.deleteDetached(doomed, removed, "远端不存在", preserved)
 }
 
 // removeStaleGroup 处理「远端内容与本地不一致」：成组摘除（组内无补传保护对象）。
 func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
-	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
 	p.mu.Unlock()
 	if !done {
 		return verifyResult{checked: 1}
 	}
-	return p.deleteDetached(doomed, reason, preserved)
+	return p.deleteDetached(doomed, removed, reason, preserved)
 }
 
-// detachVerifyGroupLocked 在池锁内按 key **重新取全组**复核并摘除记录，返回待删条目与被改写为
-// local_only 的条目数（成组原子性：候选快照之后新增的成员同样参与保护判定）。
+// detachVerifyGroupLocked 在池锁内按 key **重新取全组**复核并摘除记录，返回待物理删除的
+// 条目、已摘除记录数与被改写为 local_only 的条目数（成组原子性：候选快照之后新增的成员同样
+// 参与保护判定）。
 //
 // done=false 表示本轮不得改动：池已关闭 / 正在重建（锁内复核，兜住「检查后摘除前」的窗口）、
 // 组被 pin、组内出现受保护成员（非 clean/unverified），或成员所在盘不在池中（物理文件不可控；
 // 也避免空根拼出相对路径，让删除/Lstat 落到进程工作目录）。
 //
 // salvageRemoteMissing=true 时（远端明确不存在），把组内「Rebuilt && LastVerifyAt==0 &&
-// Part==nil」且**物理文件仍在**的成员改写为 local_only（唯一本地副本，见 handleRemoteMissing），
-// 其余照删（物理文件已不在的条目转 local_only 只会造出无数据的幽灵记录）。
-func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool) (doomed []Entry, preserved int, done bool) {
+// Part==nil」的成员按物理事实分流：
+//   - 物理文件仍在且是普通文件 ⇒ 改写为 local_only（唯一本地副本，见 handleRemoteMissing）；
+//   - 无法确证（瞬时 Lstat 错误）⇒ 记录原样保留（本轮不动，下一轮重试）；
+//   - 确证不存在 / 存在但非普通文件 ⇒ 只摘记录，**不**进物理删除队列（前者已无文件可删；
+//     后者不是本层写的副本，删除无数据依据）。
+//
+// 其余成员照删并进入物理删除队列（删除前另有大小/mtime 复核）。
+func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool) (doomed []Entry, removed, preserved int, done bool) {
 	group, ok := p.verifiableGroupLocked(key, time.Now())
 	if !ok {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	touched := make(map[int]struct{}, len(group))
 	for _, e := range group {
@@ -422,19 +427,31 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 				preserved++
 				continue
 			case salvageFailed:
-				continue // 状态库写入失败：记录原样保留，本轮不删数据（下一轮重试）
+				continue // 瞬时错误/状态库写失败：记录原样保留，本轮不删数据（下一轮重试）
+			case salvageNotRegular, salvageGone:
+				// 确证物理文件不可删（非普通文件 / 已不存在）⇒ 只摘记录，不入物理删除队列。
+				p.dropRecordLocked(e)
+				touched[e.Storage] = struct{}{}
+				removed++
+				continue
 			}
-			// salvageUnavailable：物理文件已不存在 ⇒ 按普通条目删除记录（否则留下幽灵）。
 		}
 		p.store.Delete(e.ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}
+		removed++
 		doomed = append(doomed, e)
 	}
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
-	return doomed, preserved, true
+	return doomed, removed, preserved, true
+}
+
+// dropRecordLocked 只从状态库移除记录并释放记账（不做物理删除）。调用方须持有 p.mu。
+func (p *Pool) dropRecordLocked(e Entry) {
+	p.store.Delete(e.ref())
+	p.accounted[e.Storage] -= nonNegative(e.Size)
 }
 
 // salvageableAsLocalOnly 报告条目是否是「重建产出、从未核对过的完整条目」：远端不存在时它是
@@ -450,33 +467,53 @@ type salvageStatus int
 const (
 	// salvageDone 表示条目已成功改写为 local_only。
 	salvageDone salvageStatus = iota
-	// salvageUnavailable 表示物理文件已不在（或盘不在池中）：记录不应保留为待补传。
-	salvageUnavailable
-	// salvageFailed 表示状态库写入失败：记录原样保留（不降级、不删除）。
+	// salvageGone 表示**确证**物理文件已不在（fs.ErrNotExist）：记录不应保留为待补传
+	// （留下「有记录无数据」的幽灵），但也没有任何物理文件可删（不进入删除队列）。
+	salvageGone
+	// salvageNotRegular 表示路径存在但不是普通文件（符号链接/目录/设备等）：记录按普通
+	// 条目移除，但**不得**把它放进物理删除队列——它不是本层写的副本，删除没有数据依据，
+	// 且可能与「临时错误」竞态（宁可留下异类对象，也不误删唯一副本）。
+	salvageNotRegular
+	// salvageFailed 表示无法确证物理文件的状态（Lstat 返回瞬时错误，如超时/EACCES/IO 错误）
+	// 或状态库写入失败：记录原样保留，本轮不删数据（下一轮重试）。
 	//
-	// 这是安全网而非可达分支：Store.Put 只在条目身份非法时失败，而组内条目都来自状态库
-	// （载入与写入都经过身份校验）⇒ 实际不会走到这里。保留它的目的是让「写不进去」绝不被
-	// 误判成「文件不存在」而删掉待补传数据。
+	// 瞬时错误绝不能被当成「不存在」：那会把唯一的本地副本（重建登记、尚未上传远端的数据）
+	// 连记录一起删掉。只有 errors.Is(err, fs.ErrNotExist) 才允许走「确证不存在」路径。
 	salvageFailed
 )
 
 // salvageLocked 把条目改写为 local_only 并落状态库。
 //
-// 改写前先确认**物理文件仍在**：记录存在但文件已被带外删除时，转 local_only 只会造出
-// 「有记录无数据」的幽灵——它永久占记账且不可淘汰（补传也没有内容可传）。此时返回
-// salvageUnavailable，由调用方按普通条目删除记录。写状态库失败返回 salvageFailed
-// （记录原样保留，本轮不删数据）。
+// 改写前先经盘根句柄 Lstat 确认**物理文件仍在且是普通文件**：记录存在但文件已被带外删除时，
+// 转 local_only 只会造出「有记录无数据」的幽灵——它永久占记账且不可淘汰（补传也没有内容
+// 可传）。此时返回 salvageGone，由调用方按普通条目删除记录。
+//
+// 结局严格区分（安全审查义务）：
+//   - `fs.ErrNotExist` ⇒ salvageGone（确证不存在，允许摘记录；无文件可删）；
+//   - 存在但不是普通文件（符号链接/目录）⇒ salvageNotRegular（摘记录，但**不得**物理删除）；
+//   - 其它错误（瞬时 IO/权限）⇒ salvageFailed：保留记录，本轮不删任何东西。
+//
+// 写状态库失败同样返回 salvageFailed（记录原样保留，本轮不删数据）。
 func (p *Pool) salvageLocked(e Entry) salvageStatus {
 	root, known := p.roots[e.Storage]
 	if !known {
-		return salvageUnavailable
+		return salvageGone
 	}
-	full := filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))
-	info, err := os.Lstat(full)
-	if err != nil || !info.Mode().IsRegular() {
-		slog.Warn("重建条目转待补传前发现本地文件已不存在，按普通条目处理",
+	rel := filepath.FromSlash(e.ref().LocalName())
+	info, err := root.h.Lstat(rel)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		slog.Warn("重建条目转待补传前确证本地文件已不存在，按普通条目处理",
 			"path", e.Path, "error", err)
-		return salvageUnavailable
+		return salvageGone
+	case err != nil:
+		slog.Warn("重建条目转待补传前检查本地文件失败（瞬时错误，记录保留待下轮重试）",
+			"path", e.Path, "error", err)
+		return salvageFailed
+	case !info.Mode().IsRegular():
+		slog.Warn("重建条目转待补传前发现本地路径不是普通文件（记录按普通条目处理，不物理删除）",
+			"path", e.Path)
+		return salvageNotRegular
 	}
 	e.State = StateLocalOnly
 	if perr := p.store.Put(e); perr != nil {
@@ -488,8 +525,9 @@ func (p *Pool) salvageLocked(e Entry) salvageStatus {
 }
 
 // deleteDetached 在池锁外删除已被摘除条目的物理文件并落盘（复用淘汰的删除前复核），
-// 汇总本轮计数。
-func (p *Pool) deleteDetached(doomed []Entry, reason string, preserved int) verifyResult {
+// 汇总本轮计数：removed 是**本轮摘除的条目数**（含未进入物理删除队列的记录，如确证不存在/
+// 非普通文件），doomed 是其中待物理删除的部分。
+func (p *Pool) deleteDetached(doomed []Entry, removed int, reason string, preserved int) verifyResult {
 	if len(doomed) > 0 {
 		files := make([]evictedFile, 0, len(doomed))
 		for _, e := range doomed {
@@ -498,7 +536,8 @@ func (p *Pool) deleteDetached(doomed []Entry, reason string, preserved int) veri
 				continue // 纵深防御：未知盘不得拼相对路径（M-1）
 			}
 			files = append(files, evictedFile{
-				path:  filepath.Join(root, filepath.FromSlash(e.ref().LocalName())),
+				root:  root,
+				rel:   e.ref().LocalName(),
 				size:  nonNegative(e.Size),
 				mtime: e.MTime,
 			})
@@ -507,14 +546,16 @@ func (p *Pool) deleteDetached(doomed []Entry, reason string, preserved int) veri
 		if derr := removeEvictedFiles(files); derr != nil {
 			slog.Warn("缓存核对删除物理文件失败", "reason", reason, "error", derr)
 		}
-		slog.Info("缓存核对清出条目", "reason", reason, "entries", len(doomed))
 	}
-	if len(doomed) > 0 || preserved > 0 {
+	if removed > 0 {
+		slog.Info("缓存核对清出条目", "reason", reason, "entries", removed)
+	}
+	if removed > 0 || preserved > 0 {
 		if ferr := p.store.Flush(); ferr != nil {
 			slog.Warn("缓存核对落盘状态库失败", "error", ferr)
 		}
 	}
-	return verifyResult{checked: 1, removed: len(doomed), preserved: preserved}
+	return verifyResult{checked: 1, removed: removed, preserved: preserved}
 }
 
 // entryBytesMatch 报告条目的本地字节数与远端大小是否相容。

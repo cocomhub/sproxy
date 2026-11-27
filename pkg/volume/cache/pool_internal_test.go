@@ -121,8 +121,9 @@ func TestWriteHandle_CommitFailsWhenStagingFileUnusable(t *testing.T) {
 	t.Cleanup(h2.Abort)
 }
 
-// TestWriteHandle_CommitKeepsFileWhenPoolClosed 覆盖 commitEntry 返回错误的路径：
-// rename 已成功（数据已转正）而状态落盘被池关闭拒绝时，文件必须保留、不得回滚。
+// TestWriteHandle_CommitKeepsFileWhenPoolClosed 覆盖「池已关闭时提交」的语义：Close 会关闭
+// 盘根句柄，本次写入无法再落盘/转正 ⇒ Commit 明确返回 ErrPoolClosed、不产生条目记录，
+// 已写内容留在中间文件里（由下次启动重建清理，绝不当成完整条目登记）。
 func TestWriteHandle_CommitKeepsFileWhenPoolClosed(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -153,10 +154,34 @@ func TestWriteHandle_CommitKeepsFileWhenPoolClosed(t *testing.T) {
 	if cerr := h.Commit(3, StateClean); !errors.Is(cerr, ErrPoolClosed) {
 		t.Fatalf("commit after close must report ErrPoolClosed, got %v", cerr)
 	}
-	// 数据已 rename 转正 ⇒ 必须保留（不得因记账失败而丢失）。
+	// 不得转正为完整条目：最终路径不存在，状态库也没有记录。
 	final := filepath.Join(dir, "disk", filepath.FromSlash(ref.LocalName()))
-	if b, rerr := os.ReadFile(final); rerr != nil || string(b) != "abc" {
-		t.Fatalf("finalized file must survive accounting failure: b=%q err=%v", b, rerr)
+	if _, rerr := os.Lstat(final); !errors.Is(rerr, os.ErrNotExist) {
+		t.Fatalf("提交失败不得留下完整条目文件: %v", rerr)
+	}
+	if _, ok := store.Get(ref); ok {
+		t.Fatal("提交失败不得登记条目")
+	}
+}
+
+// TestPool_CloseClosesRootHandles 锁定 Pool.Close 关闭全部盘根句柄：os.Root 持目录 fd 且无
+// finalizer，不关会让 Windows 上 TempDir 清理失败（参考 pkg/files/dirs_test.go）。关闭后经
+// 句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
+func TestPool_CloseClosesRootHandles(t *testing.T) {
+	t.Parallel()
+	p, _, _, _ := newInternalRebuildPool(t, "v")
+	root, ok := p.roots[0]
+	if !ok {
+		t.Fatal("前置：盘 0 必须已打开根句柄")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, lerr := root.h.Lstat("."); !errors.Is(lerr, os.ErrClosed) {
+		t.Fatalf("Close 必须关闭根句柄：Lstat err = %v，期望 os.ErrClosed", lerr)
+	}
+	if _, lerr := p.roots[0].h.Lstat("."); !errors.Is(lerr, os.ErrClosed) {
+		t.Fatalf("第二次探测同样应为 ErrClosed: %v", lerr)
 	}
 }
 

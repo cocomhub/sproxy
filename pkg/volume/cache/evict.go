@@ -9,7 +9,7 @@
 //  2. **成组淘汰**：淘汰单元是同一 (Owner, Volume, Path) 的全部条目（完整条目 + 全部部分
 //     条目）。组内任一条目不可淘汰（非 clean 或被 pin）⇒ 整组跳过，绝不删一半。
 //  3. **物理删除在池锁外执行**：锁内只摘状态库记录并回填记账（Selector.SetUsage，
-//     available 回传最近探测值），物理路径交给锁外的 os.Remove；删除前复核大小/mtime，
+//     available 回传最近探测值），物理删除交给锁外经盘根句柄的 Remove；删除前复核大小/mtime，
 //     **尽力**避免误删并发写入刚转正的新文件（大小与 mtime 都完全一致时无法区分；
 //     最坏情况只丢一份缓存，远端仍是真相源）。
 //
@@ -26,8 +26,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -75,11 +73,18 @@ type evictionGroup struct {
 }
 
 // evictedFile 是待删的物理文件及其删除前复核依据。
+//
+// root/rel 保留盘根句柄 + root 相对名：删除与复核都经句柄执行，根目录被替换为符号链接时
+// 不会删到根外（也不受「路径拼接 + 通配」的逃逸面影响）。
 type evictedFile struct {
-	path  string
+	root  *cacheRoot
+	rel   string
 	size  int64
 	mtime int64
 }
+
+// path 返回绝对路径（仅用于结果回显/日志，不用于 IO）。
+func (f evictedFile) path() string { return f.root.abs(f.rel) }
 
 // evictionBatch 是锁内完成的摘除结果（物理删除由调用方在锁外执行）。
 type evictionBatch struct {
@@ -192,7 +197,7 @@ func (p *Pool) evictTo(fromStorage int, targetBytes int64) (EvictionResult, erro
 	}
 	res := EvictionResult{Groups: batch.groups, Entries: batch.entries, Bytes: batch.bytes}
 	for _, f := range batch.files {
-		res.Paths = append(res.Paths, f.path)
+		res.Paths = append(res.Paths, f.path())
 	}
 	// 物理删除必须在池锁外执行（detachForEviction 返回时已释放 p.mu）。
 	derr := removeEvictedFiles(batch.files)
@@ -321,7 +326,8 @@ func (p *Pool) detachGroupLocked(g evictionGroup, batch *evictionBatch, touched 
 		batch.entries++
 		batch.bytes += nonNegative(e.Size)
 		batch.files = append(batch.files, evictedFile{
-			path:  filepath.Join(p.roots[e.Storage], filepath.FromSlash(e.ref().LocalName())),
+			root:  p.roots[e.Storage],
+			rel:   e.ref().LocalName(),
 			size:  nonNegative(e.Size),
 			mtime: e.MTime,
 		})
@@ -384,19 +390,20 @@ func removeEvictedFiles(files []evictedFile) error {
 	return errors.Join(errs...)
 }
 
-// removeEvictedFile 删除一条物理文件；删除前复核，**尽力**避免误删并发写入刚转正的新文件。
+// removeEvictedFile 删除一条物理文件（经盘根句柄）；删除前复核，**尽力**避免误删并发写入
+// 刚转正的新文件。
 //
 // 复核判据：仍是普通文件；大小等于被摘除条目的大小；条目的 mtime 已知时还要求纳秒级
 // mtime 一致（mtime 为 0 的旧记录只按大小判定）。任一不符 ⇒ 文件已被重新写入/替换，
 // 保留它（其记录已摘除，随后由读路径的缺失自愈或启动重建重新登记）。
 // 大小与 mtime 同时相同的替换无法识别——此时误删只损失缓存内容，远端仍是真相源。
 func removeEvictedFile(f evictedFile) error {
-	info, err := os.Lstat(f.path)
+	info, err := f.root.h.Lstat(f.rel)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("cache: 淘汰检查 %q: %w", f.path, err)
+		return fmt.Errorf("cache: 淘汰检查 %q: %w", f.path(), err)
 	}
 	if !info.Mode().IsRegular() || info.Size() != f.size {
 		return nil
@@ -404,8 +411,8 @@ func removeEvictedFile(f evictedFile) error {
 	if f.mtime != 0 && info.ModTime().UnixNano() != f.mtime {
 		return nil
 	}
-	if rerr := os.Remove(f.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 淘汰删除 %q: %w", f.path, rerr)
+	if rerr := f.root.h.Remove(f.rel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return fmt.Errorf("cache: 淘汰删除 %q: %w", f.path(), rerr)
 	}
 	return nil
 }

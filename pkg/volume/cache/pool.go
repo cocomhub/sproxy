@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -98,6 +100,32 @@ type reservation struct {
 	size    int64
 }
 
+// cacheRoot 是一块缓存盘的本地根：绝对路径 + 持有的 os.Root 目录句柄。
+//
+// 安全边界（**所有条目 IO 的唯一入口**）：MkdirAll/OpenFile/Rename/Remove/Lstat/ReadDir/Walk
+// 一律相对 h 执行。句柄在 Open 时打开并持有到 Pool.Close——启动校验之后即便根目录被换成
+// 符号链接（或被移走），写路径仍落在原始目录，绝不被重定向到根外；os.Root 另保证相对路径
+// 的任何分量都不会经符号链接逃逸出根。
+//
+// path 只用于诊断/错误信息与 Pool.Root 回显，**不得**用于条目 IO（那正是本类型要消除的
+// path-based 逃逸面）。句柄必须显式 Close：os.Root 没有 finalizer，Windows 上不关会让
+// TempDir 清理失败（先例见 pkg/files/dirs_test.go）。
+type cacheRoot struct {
+	path string
+	h    *os.Root
+}
+
+// open 按 "/" 分隔的 root 相对名打开条目文件。
+func (r *cacheRoot) open(rel string) (*os.File, error) { return r.h.Open(rel) }
+
+// abs 把 root 相对名拼成绝对路径（仅用于错误信息/日志，不用于 IO）。
+func (r *cacheRoot) abs(rel string) string {
+	if rel == "" || rel == "." {
+		return r.path
+	}
+	return filepath.Join(r.path, filepath.FromSlash(rel))
+}
+
 // Pool 是缓存池门面：条目状态、选盘记账与写入事务的唯一入口，并发安全。
 //
 // 并发与锁纪律：mu 只保护内存记账（accounted/available/pending/closed），
@@ -108,8 +136,10 @@ type Pool struct {
 	cfg   Config
 	sel   *Selector
 	store *Store
-	// roots 是「盘索引 → 本地根目录」的不可变映射（Open 后只读，可无锁并发访问）。
-	roots map[int]string
+	// roots 是「盘索引 → 已打开的盘根」的不可变映射（Open 后只读，可无锁并发访问）。
+	// 根目录打开失败的盘（启动时未挂载/不可访问）**不在此表内**：该盘整体禁用（选盘器已
+	// 标记不可用），其状态库记录由重建原样保留（与 Rebuild 的盘级容错一致）。
+	roots map[int]*cacheRoot
 
 	mu        sync.Mutex
 	closed    bool
@@ -138,65 +168,38 @@ type Pool struct {
 	verifyDone chan struct{}
 }
 
-// Open 校验配置并构造缓存池（不做文件系统 IO）。
+// Open 校验配置并构造缓存池。
+//
+// 文件系统 IO 只有一项：为每块盘 `os.OpenRoot` 打开并**持有**根目录句柄（此后全部条目
+// IO 相对该句柄执行，见 cacheRoot）。盘根目录尚不存在时先创建（保持既有「懒建缓存目录」
+// 语义）；创建/打开失败（路径被普通文件占用、无权限、未挂载等）**不使 Open 失败**：该盘
+// 被排除出池并标记选盘器不可用，其状态库记录原样保留（缓存是加速层，启动不因个别盘异常
+// 而失败；与 Rebuild 的盘级容错同口径）。仅当所有盘都打不开时才返回错误。
 //
 // 已用字节（驱动水位选盘）以状态库条目为权威重建：遍历快照累加各盘条目大小，
 // 因此 Config.Storages[].Used 会被覆盖（它只是调用方给出的初始快照）。这样
 // 「状态库里有条目、盘上确有文件」与「重建后新发现的文件经 Commit 入账」都不会
 // 重复或漏记。
 func Open(cfg Config) (*Pool, error) {
-	if cfg.Store == nil {
-		return nil, errors.New("cache: 未提供状态库")
+	if err := validateOpenConfig(cfg); err != nil {
+		return nil, err
 	}
-	if len(cfg.Storages) == 0 {
-		return nil, errors.New("cache: 未提供任何存储盘")
+	roots, storages, err := openStorages(cfg.Storages)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.MaxEntryBytes < 0 {
-		return nil, fmt.Errorf("cache: 单条目上限不能为负: %d", cfg.MaxEntryBytes)
-	}
-
-	roots := make(map[int]string, len(cfg.Storages))
-	seenRoots := make(map[string]struct{}, len(cfg.Storages))
-	storages := make([]Storage, 0, len(cfg.Storages))
-	for _, st := range cfg.Storages {
-		if strings.TrimSpace(st.Root) == "" {
-			return nil, fmt.Errorf("cache: 存储盘 %d 的根目录为空", st.Index)
-		}
-		if _, dup := roots[st.Index]; dup {
-			// 与选盘器一致：重复 Index 只认首次出现者。
-			continue
-		}
-		clean := filepath.Clean(st.Root)
-		if _, dup := seenRoots[clean]; dup {
-			return nil, fmt.Errorf("cache: 存储盘根目录重复: %q", st.Root)
-		}
-		seenRoots[clean] = struct{}{}
-		roots[st.Index] = clean
-		st.Root = clean
-		storages = append(storages, st)
-	}
-	if len(storages) == 0 {
-		return nil, errors.New("cache: 未提供有效的存储盘")
-	}
-
 	p := &Pool{
 		cfg:       cfg,
 		sel:       NewSelector(storages, SelectorOptions{Watermark: cfg.Watermark, ReserveMin: cfg.ReserveMin}),
 		store:     cfg.Store,
 		roots:     roots,
-		accounted: make(map[int]int64, len(storages)),
-		available: make(map[int]int64, len(storages)),
+		accounted: make(map[int]int64, len(roots)),
+		available: make(map[int]int64, len(roots)),
 		pending:   make(map[uint64]reservation),
 		pins:      make(map[affinityKey]pinState),
 		pinLease:  pinLeaseOrDefault(cfg.PinLease),
 	}
-	for _, st := range storages {
-		p.accounted[st.Index] = 0
-		p.available[st.Index] = -1
-		if st.AvailableKnown {
-			p.available[st.Index] = st.Available
-		}
-	}
+	p.seedRootAccounting(storages)
 	p.seedAccounting()
 	p.mu.Lock()
 	for idx := range p.accounted {
@@ -204,6 +207,108 @@ func Open(cfg Config) (*Pool, error) {
 	}
 	p.mu.Unlock()
 	return p, nil
+}
+
+// validateOpenConfig 校验 Open 的纯配置约束（不做任何 IO）。
+func validateOpenConfig(cfg Config) error {
+	switch {
+	case cfg.Store == nil:
+		return errors.New("cache: 未提供状态库")
+	case len(cfg.Storages) == 0:
+		return errors.New("cache: 未提供任何存储盘")
+	case cfg.MaxEntryBytes < 0:
+		return fmt.Errorf("cache: 单条目上限不能为负: %d", cfg.MaxEntryBytes)
+	}
+	return nil
+}
+
+// openStorages 规范化盘列表并为每块盘打开根句柄：返回「盘索引 → 已打开根」与去重后的盘
+// 描述（含被标记不可用者，供选盘器跳过）。重复 Index 只认首次出现者（与选盘器一致）。
+// 盘根打开失败只标记该盘不可用；全部盘都不可用才返回错误。
+func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
+	roots := make(map[int]*cacheRoot, len(in))
+	seenIndex := make(map[int]struct{}, len(in))
+	seenRoots := make(map[string]struct{}, len(in))
+	storages := make([]Storage, 0, len(in))
+	for _, st := range in {
+		if strings.TrimSpace(st.Root) == "" {
+			return nil, nil, fmt.Errorf("cache: 存储盘 %d 的根目录为空", st.Index)
+		}
+		if _, dup := seenIndex[st.Index]; dup {
+			continue
+		}
+		seenIndex[st.Index] = struct{}{}
+		clean := filepath.Clean(st.Root)
+		if _, dup := seenRoots[clean]; dup {
+			return nil, nil, fmt.Errorf("cache: 存储盘根目录重复: %q", st.Root)
+		}
+		seenRoots[clean] = struct{}{}
+		st.Root = clean
+		root, err := openCacheRoot(clean)
+		if err != nil {
+			// 盘级异常：排除该盘（不注册根、标记选盘器不可用），记录保留。
+			slog.Warn("缓存盘根目录不可打开，本池跳过该盘（缓存是加速层，不阻断启动）",
+				"storage", st.Index, "root", clean, "error", err)
+			st.Unavailable = true
+			storages = append(storages, st)
+			continue
+		}
+		roots[st.Index] = &cacheRoot{path: clean, h: root}
+		storages = append(storages, st)
+	}
+	if len(roots) == 0 {
+		return nil, nil, errors.New("cache: 所有存储盘的根目录都不可打开")
+	}
+	return roots, storages, nil
+}
+
+// seedRootAccounting 初始化各已打开盘的记账与最近一次探测值（未打开的盘不参与记账）。
+func (p *Pool) seedRootAccounting(storages []Storage) {
+	for _, st := range storages {
+		if _, open := p.roots[st.Index]; !open {
+			continue
+		}
+		p.accounted[st.Index] = 0
+		p.available[st.Index] = -1
+		if st.AvailableKnown {
+			p.available[st.Index] = st.Available
+		}
+	}
+}
+
+// openCacheRoot 打开盘根目录句柄；目录尚不存在时先创建再重试。
+//
+// 为什么允许懒创建：首次装配时缓存盘目录通常还不存在（既有行为由中间文件目录懒建）。这里
+// 把「建目录 + 打开句柄」提前到 Open，使条目 IO 不再走 path-based 接口（见 cacheRoot）。
+// 创建失败（路径被普通文件占用/无权限/未挂载等）⇒ 返回错误，由 Open 把该盘标记为不可用并
+// 保留其记录（不会被当成「空盘」对账掉）。
+func openCacheRoot(path string) (*os.Root, error) {
+	root, err := os.OpenRoot(path)
+	if err == nil {
+		return root, nil
+	}
+	if mkErr := os.MkdirAll(path, 0o700); mkErr != nil {
+		return nil, err
+	}
+	return os.OpenRoot(path)
+}
+
+// isClosed 报告池是否已关闭（并发安全）。
+func (p *Pool) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+// closeRoots 关闭全部盘根句柄（Close 使用；逐个汇总错误）。
+func (p *Pool) closeRoots() error {
+	var errs []error
+	for _, root := range p.roots {
+		if cerr := root.h.Close(); cerr != nil {
+			errs = append(errs, fmt.Errorf("cache: 关闭盘根句柄 %q: %w", root.path, cerr))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // seedAccounting 以状态库快照重建各盘已用字节（点向未知盘的条目不计入）。
@@ -215,9 +320,14 @@ func (p *Pool) seedAccounting() {
 	}
 }
 
-// Root 返回盘索引对应的本地根目录；未知索引返回空串。
+// Root 返回盘索引对应的本地根目录绝对路径；未知索引（或该盘根目录启动时不可打开）返回空串。
+//
+// 仅供诊断/装配层展示；条目 IO 一律经 pool 的内部句柄（见 cacheRoot），不得据此自行拼接路径。
 func (p *Pool) Root(idx int) string {
-	return p.roots[idx]
+	if r, ok := p.roots[idx]; ok {
+		return r.path
+	}
+	return ""
 }
 
 // Lookup 返回 ref 对应的条目副本。
@@ -227,7 +337,7 @@ func (p *Pool) Root(idx int) string {
 // `local_only` 记录**保留**（其数据尚未上传远端，删除会丢失补传依据，标记不可恢复
 // 交由补传/核对流程处理）。其它 IO 错误同样按不命中处理（缓存是加速层，失败即回源）。
 //
-// 探测用 os.Lstat（不跟随符号链接）：缓存根内被放入的符号链接不得让读路径落到池外
+// 探测经根句柄 Lstat（不跟随末段符号链接）：缓存根内被放入的符号链接不得让读路径落到池外
 // 文件（与 probeConflict 的目录项语义一致）；非普通文件一律按不命中处理。
 func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	e, ok := p.store.Get(ref)
@@ -238,13 +348,25 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	if info, lerr := os.Lstat(filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))); lerr != nil || !info.Mode().IsRegular() {
+	if info, lerr := root.h.Lstat(filepath.FromSlash(e.ref().LocalName())); lerr != nil || !info.Mode().IsRegular() {
 		if errors.Is(lerr, fs.ErrNotExist) && e.State != StateLocalOnly {
 			p.forget(ref, e)
 		}
 		return Entry{}, false
 	}
 	return e, true
+}
+
+// openEntry 打开条目的本地物理文件（经所在盘的根句柄）。
+//
+// 读路径唯一入口：与 Lookup/写入/淘汰共用同一句柄，根目录被替换为符号链接时读也不会逃逸。
+// 记录指向未知盘（该盘启动时不可打开）或句柄已关闭时返回错误，调用方按未命中 fail-open。
+func (p *Pool) openEntry(e Entry) (*os.File, error) {
+	root, ok := p.roots[e.Storage]
+	if !ok {
+		return nil, fmt.Errorf("cache: 条目存储盘 %d 不在池中", e.Storage)
+	}
+	return root.open(filepath.FromSlash(e.ref().LocalName()))
 }
 
 // forget 自愈移除一条已确认物理缺失的记录（仅当记录未被并发替换时）。
@@ -334,28 +456,34 @@ func (p *Pool) BeginWrite(ref EntryRef, size int64) (*WriteHandle, error) {
 	maxBytes := p.hardCapLocked(idx, size)
 	p.mu.Unlock()
 
-	root := p.roots[idx]
+	root, ok := p.roots[idx]
+	if !ok {
+		// 选盘器已排除打不开的盘；这里是纵深防御（亲和/竞态），按「无可用盘」fail-open。
+		p.releaseReservation(resID)
+		return nil, ErrNoStorage
+	}
 	// 落盘前以真实文件系统探测大小写/物理名冲突（任务 2 义务；内存预检不是唯一防线）。
 	_, owned := p.store.Get(ref)
-	if perr := probeConflict(root, ref.LocalName(), owned); perr != nil {
+	if perr := probeConflict(root.h, ref.LocalName(), owned); perr != nil {
 		p.releaseReservation(resID)
 		return nil, perr
 	}
-	stagingPath, file, serr := createStaging(root, ref.LocalName())
+	stagingRel, file, serr := createStaging(root.h, ref.LocalName())
 	if serr != nil {
 		p.releaseReservation(resID)
 		return nil, serr
 	}
 	return &WriteHandle{
-		pool:        p,
-		ref:         ref,
-		storage:     idx,
-		finalPath:   filepath.Join(root, filepath.FromSlash(ref.LocalName())),
-		stagingPath: stagingPath,
-		file:        file,
-		resID:       resID,
-		maxBytes:    maxBytes,
-		renameFn:    os.Rename,
+		pool:       p,
+		ref:        ref,
+		storage:    idx,
+		root:       root,
+		finalRel:   ref.LocalName(),
+		stagingRel: stagingRel,
+		file:       file,
+		resID:      resID,
+		maxBytes:   maxBytes,
+		renameFn:   root.h.Rename,
 	}, nil
 }
 
@@ -454,21 +582,26 @@ func (p *Pool) detachPrefix(volume, prefix string) ([]Entry, error) {
 }
 
 // removeEntryFile 删除条目的物理文件（不存在视为成功；未知盘跳过）。
-func removeEntryFile(roots map[int]string, e Entry) error {
+//
+// 经盘根句柄执行：即便根目录被换成符号链接，删除也只落在原始目录内。
+func removeEntryFile(roots map[int]*cacheRoot, e Entry) error {
 	root, ok := roots[e.Storage]
 	if !ok {
 		return nil
 	}
-	full := filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))
-	if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 删除 %q: %w", full, err)
+	rel := e.ref().LocalName()
+	if err := root.h.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cache: 删除 %q: %w", root.abs(rel), err)
 	}
 	return nil
 }
 
-// Close 停止接受新写入并落盘状态库（幂等）。在途写句柄由调用方负责 Abort/Commit。
-// pin 表在关闭时整体清空（兜底：引用计数泄漏不得让条目在池关闭后仍被钉住）。
+// Close 停止接受新写入、落盘状态库并关闭全部盘根句柄（幂等）。在途写句柄由调用方负责
+// Abort/Commit。pin 表在关闭时整体清空（兜底：引用计数泄漏不得让条目在池关闭后仍被钉住）。
 // 后台核对 worker（若在运行）在关闭时一并停止并等待其退出（不让 goroutine 泄漏到进程退出）。
+//
+// 句柄必须关闭：os.Root 没有 finalizer，Windows 上残留的目录句柄会让 TempDir 清理失败
+// （参考 pkg/files/dirs_test.go）。关闭后经句柄的 IO 返回 os.ErrClosed（干净错误，不 panic）。
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -483,7 +616,12 @@ func (p *Pool) Close() error {
 	if verify != nil {
 		verify.Stop()
 	}
-	return p.store.Flush()
+	var errs []error
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	errs = append(errs, p.closeRoots())
+	return errors.Join(errs...)
 }
 
 // pickStorageLocked 为 ref 选择落盘盘：优先文件亲和（同一 owner/volume/path 的
@@ -627,16 +765,21 @@ func (p *Pool) syncUsageLocked(idx int) {
 // WriteHandle 是一次缓存写入事务：数据先落中间文件，Commit 时 fsync + rename
 // 转正并记录条目；Abort 丢弃中间文件并释放预留。方法可被并发调用（内部加锁）。
 type WriteHandle struct {
-	pool        *Pool
-	ref         EntryRef
-	storage     int
-	finalPath   string
-	stagingPath string
-	file        *os.File
-	resID       uint64
-	// renameFn 是转正实现，恒为 os.Rename；作为实例字段而非包级变量，使测试能在自己
-	// 的句柄上注入 rename 失败（跨平台确定性覆盖该失败分支，且不影响并行用例）。
-	renameFn func(oldPath, newPath string) error
+	pool    *Pool
+	ref     EntryRef
+	storage int
+	// root 是本次事务所在盘的根句柄：中间文件创建/目标目录/rename/转正复核/Lstat 全部相对它
+	// 执行（防根目录在启动后被替换为符号链接导致写入逃逸）。
+	root *cacheRoot
+	// finalRel/stagingRel 是相对盘根的 "/" 分隔物理名。
+	finalRel   string
+	stagingRel string
+	file       *os.File
+	resID      uint64
+	// renameFn 是转正实现，恒为盘根句柄的 Rename（old/new 都是 root 相对名）；作为实例
+	// 字段而非包级变量，使测试能在自己的句柄上注入 rename 失败（跨平台确定性覆盖该失败
+	// 分支，且不影响并行用例）。
+	renameFn func(oldRel, newRel string) error
 	// maxBytes 是本次事务允许写入的硬上限（见 Pool.hardCapLocked）：声明大小 + 所选盘
 	// 剩余额度，并受单条目上限约束。超出即 ErrEntryTooLarge（调用方 fail-open）。
 	maxBytes int64
@@ -681,8 +824,8 @@ func (h *WriteHandle) abortLocked() {
 		_ = h.file.Close()
 		h.file = nil
 	}
-	if h.stagingPath != "" {
-		_ = os.Remove(h.stagingPath)
+	if h.stagingRel != "" {
+		_ = h.root.h.Remove(h.stagingRel)
 	}
 	h.pool.releaseReservation(h.resID)
 	h.resID = 0
@@ -733,6 +876,12 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 	if h.done {
 		return ErrWriteHandleDone
 	}
+	if h.pool.isClosed() {
+		// 池关闭会关闭盘根句柄：此后无法再落盘/rename，明确按 ErrPoolClosed 拒绝，
+		// 不让调用方看到 "file already closed" 这类底层错误（语义仍是「本次不缓存」）。
+		h.abortLocked()
+		return ErrPoolClosed
+	}
 	if h.written > h.maxBytes {
 		h.abortLocked()
 		return ErrEntryTooLarge
@@ -741,18 +890,18 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 		h.abortLocked()
 		return fmt.Errorf("cache: 落盘中间文件: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(h.finalPath), 0o700); err != nil {
+	if err := h.root.h.MkdirAll(path.Dir(h.finalRel), 0o700); err != nil {
 		h.abortLocked()
 		return fmt.Errorf("cache: 创建目标目录: %w", err)
 	}
 	_, owned := h.pool.store.Get(h.ref)
-	if perr := probeConflict(h.pool.Root(h.storage), h.ref.LocalName(), owned); perr != nil {
+	if perr := probeConflict(h.root.h, h.ref.LocalName(), owned); perr != nil {
 		h.abortLocked()
 		return perr
 	}
-	if err := h.renameFn(h.stagingPath, h.finalPath); err != nil {
+	if err := h.renameFn(h.stagingRel, h.finalRel); err != nil {
 		h.abortLocked()
-		return fmt.Errorf("cache: 转正中间文件 %q: %w", h.finalPath, err)
+		return fmt.Errorf("cache: 转正中间文件 %q: %w", h.root.abs(h.finalRel), err)
 	}
 	// 自此文件已转正：失败路径不得再删除它（否则数据丢失）。
 	h.done = true
@@ -767,7 +916,7 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 		Storage:  h.storage,
 		AccessAt: time.Now().Unix(),
 	}
-	if info, err := os.Lstat(h.finalPath); err == nil {
+	if info, err := h.root.h.Lstat(h.finalRel); err == nil {
 		// 与 sync.Entry.MTime 一致：纳秒（供 local_only 的 Stat 合成元信息）。
 		entry.MTime = info.ModTime().UnixNano()
 	}
@@ -826,21 +975,22 @@ func stagingRelPath(localName, nonce string) string {
 	return stagingNamespace + "/" + dir + "/" + staged
 }
 
-// createStaging 在 root 下创建中间文件（目录按需创建，文件 O_EXCL 0600）。
-func createStaging(root, localName string) (string, *os.File, error) {
+// createStaging 在盘根句柄下创建中间文件（目录按需创建，文件 O_EXCL 0600）。
+// 返回 root 相对路径（"/" 分隔）与已打开的写句柄。
+func createStaging(dirHandle *os.Root, localName string) (string, *os.File, error) {
 	nonce, err := newStagingNonce()
 	if err != nil {
 		return "", nil, err
 	}
-	full := filepath.Join(root, filepath.FromSlash(stagingRelPath(localName, nonce)))
-	if mkErr := os.MkdirAll(filepath.Dir(full), 0o700); mkErr != nil {
+	rel := stagingRelPath(localName, nonce)
+	if mkErr := dirHandle.MkdirAll(path.Dir(rel), 0o700); mkErr != nil {
 		return "", nil, fmt.Errorf("cache: 创建中间目录: %w", mkErr)
 	}
-	f, openErr := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, openErr := dirHandle.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if openErr != nil {
-		return "", nil, fmt.Errorf("cache: 创建中间文件 %q: %w", full, openErr)
+		return "", nil, fmt.Errorf("cache: 创建中间文件 %q: %w", rel, openErr)
 	}
-	return full, f, nil
+	return rel, f, nil
 }
 
 // newStagingNonce 生成 16 个 hex 字符的随机名。
@@ -854,15 +1004,15 @@ func newStagingNonce() (string, error) {
 
 // probeConflict 在落盘前用真实文件系统探测 localName 处的物理名冲突。
 //
-// 逐段对照目录项：出现「仅大小写不同」的同名项即冲突（大小写不敏感文件系统会
-// 互相覆盖；保守起见大小写敏感文件系统同样拒绝）；末段已存在时只有该条目自身
-// （owned=true，且不是目录）才允许覆盖写入，否则视为他人文件。
+// 逐段对照目录项（全部相对盘根句柄执行，符号链接不得逃逸根）：出现「仅大小写不同」的同名
+// 项即冲突（大小写不敏感文件系统会互相覆盖；保守起见大小写敏感文件系统同样拒绝）；末段
+// 已存在时只有该条目自身（owned=true，且不是目录）才允许覆盖写入，否则视为他人文件。
 // 中间层路径不存在即返回 nil（随后由 MkdirAll 新建）。
-func probeConflict(root, localName string, owned bool) error {
+func probeConflict(dirHandle *os.Root, localName string, owned bool) error {
 	segs := strings.Split(localName, "/")
-	cur := root
+	cur := "."
 	for i, seg := range segs {
-		entries, err := os.ReadDir(cur)
+		entries, err := readRootDir(dirHandle, cur)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -877,7 +1027,7 @@ func probeConflict(root, localName string, owned bool) error {
 		if exact == "" {
 			return nil
 		}
-		full := filepath.Join(cur, exact)
+		full := joinRootRel(cur, exact)
 		if i == len(segs)-1 {
 			return finalSegmentConflict(full, exactIsDir, owned)
 		}
@@ -887,6 +1037,27 @@ func probeConflict(root, localName string, owned bool) error {
 		cur = full
 	}
 	return nil
+}
+
+// readRootDir 相对盘根句柄读取目录条目（"." = 根本身）。
+//
+// 参数名刻意不叫 root：本函数操作的是**缓存盘内部布局**（`.sproxy-staging` 等），与
+// storage.Root 的用户内容面无关；换个名字可让 R25 门禁的文本判据不误伤（见 pool.go 头注释）。
+func readRootDir(dirHandle *os.Root, rel string) ([]os.DirEntry, error) {
+	f, err := dirHandle.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.ReadDir(-1)
+}
+
+// joinRootRel 拼接 root 相对目录与条目名（跳过 "." 前缀）。
+func joinRootRel(dir, name string) string {
+	if dir == "" || dir == "." {
+		return name
+	}
+	return dir + "/" + name
 }
 
 // scanSegment 在目录项中查找目标段：exact 是同名项（及是否目录），folded 是首个

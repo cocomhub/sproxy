@@ -326,8 +326,9 @@ func TestRebuild_NoVolumesConfiguredSkipsNewFiles(t *testing.T) {
 	}
 }
 
-// TestRebuild_SkipsUnavailableDisk 覆盖盘根不可用（未挂载/根不存在）：重建不失败，
-// 该盘上的记录原样保留（无法判定真伪时不得清除用户数据线索）。
+// TestRebuild_SkipsUnavailableDisk 覆盖盘根不可用（未挂载/根路径不是目录）：Open 把该盘排除
+// 出池（标记不可用），重建不失败，该盘上的记录原样保留（无法判定真伪时不得清除用户数据
+// 线索）。用「根路径处是普通文件」模拟——跨平台可复现，且 MkdirAll 也修不出目录。
 func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -337,12 +338,19 @@ func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	if perr := store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateLocalOnly, Storage: 0,
+		Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateLocalOnly, Storage: 1,
 	}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
+	blocked := filepath.Join(base, "not-mounted")
+	if werr := os.WriteFile(blocked, []byte("not a directory"), 0o600); werr != nil {
+		t.Fatalf("WriteFile(blocker): %v", werr)
+	}
 	p, err := cache.Open(cache.Config{
-		Storages:      []cache.Storage{{Index: 0, Root: filepath.Join(base, "not-mounted"), MaxBytes: testDiskMaxBytes}},
+		Storages: []cache.Storage{
+			{Index: 0, Root: filepath.Join(base, "disk-0"), MaxBytes: testDiskMaxBytes},
+			{Index: 1, Root: blocked, MaxBytes: testDiskMaxBytes},
+		},
 		Store:         store,
 		Watermark:     1,
 		MaxEntryBytes: testEntryMaxBytes,
@@ -356,6 +364,9 @@ func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 			t.Errorf("Close: %v", cerr)
 		}
 	})
+	if got := p.Root(1); got != "" {
+		t.Fatalf("不可用的盘不得注册根目录，Root(1) = %q", got)
+	}
 
 	if rerr := p.Rebuild(); rerr != nil {
 		t.Fatalf("Rebuild must tolerate an unavailable disk: %v", rerr)

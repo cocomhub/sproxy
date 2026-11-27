@@ -150,10 +150,10 @@ func TestVerify_DetachRecheckAfterClose(t *testing.T) {
 	}
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
 	p.mu.Unlock()
-	if done || len(doomed) != 0 || preserved != 0 {
-		t.Fatalf("关闭后不得摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
+		t.Fatalf("关闭后不得摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
 	}
 	if _, ok := store.Get(ref); !ok {
 		t.Fatal("关闭后记录必须保留")
@@ -172,11 +172,11 @@ func TestVerify_DetachRecheckDuringRebuild(t *testing.T) {
 	p.rebuilding.Store(true)
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
 	p.mu.Unlock()
 	p.rebuilding.Store(false)
-	if done || len(doomed) != 0 || preserved != 0 {
-		t.Fatalf("重建期间不得摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
+		t.Fatalf("重建期间不得摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
 	}
 	if _, ok := store.Get(ref); !ok {
 		t.Fatal("重建期间记录必须保留")
@@ -213,10 +213,11 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	}
 
 	p.mu.Lock()
-	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
 	p.mu.Unlock()
-	if done || len(doomed) != 0 || preserved != 0 {
-		t.Fatalf("detach 必须在锁内重取全组并跳过：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
+		t.Fatalf("detach 必须在锁内重取全组并跳过：done=%v doomed=%d removed=%d preserved=%d",
+			done, len(doomed), removed, preserved)
 	}
 	if _, still := store.Get(ref); !still {
 		t.Fatal("受保护的组不得删除任何记录")
@@ -229,10 +230,10 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	partRef := EntryRef{Owner: "o", Volume: "v", Path: ref.Path, Part: part}
 	store.Delete(partRef)
 	p.mu.Lock()
-	doomed, preserved, done = p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done = p.detachVerifyGroupLocked(key, false)
 	p.mu.Unlock()
-	if !done || len(doomed) != 1 || preserved != 0 {
-		t.Fatalf("保护解除后应摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	if !done || len(doomed) != 1 || removed != 1 || preserved != 0 {
+		t.Fatalf("保护解除后应摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
 	}
 	if _, still := store.Get(ref); still {
 		t.Fatal("记录应已被摘除")
@@ -271,5 +272,113 @@ func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
 	}
 	if _, still := store.Get(ref); still {
 		t.Fatal("物理文件不存在时不得保留 local_only 幽灵记录")
+	}
+}
+
+// markRebuiltUnverified 把条目改写为「重建产出、从未核对过的完整条目」（salvage 候选）。
+func markRebuiltUnverified(t *testing.T, store *Store, ref EntryRef) {
+	t.Helper()
+	rec, ok := store.Get(ref)
+	if !ok {
+		t.Fatalf("前置：条目 %s 必须存在", ref.LocalName())
+	}
+	rec.State = StateUnverified
+	rec.Rebuilt = true
+	rec.LastVerifyAt = 0
+	if err := store.Put(rec); err != nil {
+		t.Fatalf("Put(%s): %v", ref.LocalName(), err)
+	}
+}
+
+// TestSalvage_TransientLstatErrorKeepsRecord 锁定安全审查义务：salvage 的物理存在性检查只有
+// `fs.ErrNotExist` 才算「不存在」；其它（瞬时）错误必须保留记录，绝不能把「查不清」当成
+// 「没有」而删掉唯一本地副本。
+//
+// 注入方式：关闭盘根句柄 ⇒ 后续 Lstat 返回 os.ErrClosed（真实的非 NotExist 错误），
+// 无需 test-only hook。
+func TestSalvage_TransientLstatErrorKeepsRecord(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	markRebuiltUnverified(t, store, ref)
+	// 关闭句柄：物理文件仍在，但本轮的 Lstat 一定失败（非 NotExist）。
+	if err := p.roots[0].h.Close(); err != nil {
+		t.Fatalf("close root handle: %v", err)
+	}
+
+	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Removed != 0 || stats.Preserved != 0 || stats.Failed != 0 {
+		t.Fatalf("stats = %+v，期望既不删也不改（记录原样保留）", stats)
+	}
+	if rec, ok := store.Get(ref); !ok || rec.State != StateUnverified {
+		t.Fatalf("瞬时错误必须保留记录且不降级：%+v ok=%v", rec, ok)
+	}
+	if _, lerr := os.Lstat(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); lerr != nil {
+		t.Fatalf("物理文件不得被删除: %v", lerr)
+	}
+}
+
+// TestSalvage_NotExistDoesNotEnqueueRemoval 锁定「仅确证 fs.ErrNotExist 才摘除记录，且没有文件
+// 可删 ⇒ 不进入物理删除队列」：确认不存在的条目只删记录（避免留下永久占记账的幽灵），
+// 删除队列必须为空。
+func TestSalvage_NotExistDoesNotEnqueueRemoval(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	markRebuiltUnverified(t, store, ref)
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); err != nil {
+		t.Fatalf("带外删除物理文件: %v", err)
+	}
+	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
+
+	p.mu.Lock()
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	p.mu.Unlock()
+	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
+		t.Fatalf("确证不存在应只摘记录：done=%v doomed=%d removed=%d preserved=%d",
+			done, len(doomed), removed, preserved)
+	}
+	if _, still := store.Get(ref); still {
+		t.Fatal("确证不存在时必须摘除记录（不留幽灵）")
+	}
+}
+
+// TestSalvage_NonRegularFileDoesNotEnqueueRemoval 锁定「存在但非普通文件」的处置：摘除记录但
+// **不得**把该路径放进物理删除队列——它不是本层写的副本（可能是被外部换成目录/链接），
+// 删除没有数据依据。队列为空，且该目录本身原样保留。
+func TestSalvage_NonRegularFileDoesNotEnqueueRemoval(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	markRebuiltUnverified(t, store, ref)
+	full := filepath.Join(root, filepath.FromSlash(ref.LocalName()))
+	if err := os.Remove(full); err != nil {
+		t.Fatalf("remove cached file: %v", err)
+	}
+	if err := os.Mkdir(full, 0o700); err != nil {
+		t.Fatalf("replace with dir: %v", err)
+	}
+	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
+
+	p.mu.Lock()
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	p.mu.Unlock()
+	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
+		t.Fatalf("非普通文件应只摘记录：done=%v doomed=%d removed=%d preserved=%d",
+			done, len(doomed), removed, preserved)
+	}
+	if _, still := store.Get(ref); still {
+		t.Fatal("非普通文件的记录必须摘除（不可淘汰的幽灵）")
+	}
+	if info, serr := os.Lstat(full); serr != nil || !info.IsDir() {
+		t.Fatalf("非普通文件本身不得被删除: info=%v err=%v", info, serr)
 	}
 }
