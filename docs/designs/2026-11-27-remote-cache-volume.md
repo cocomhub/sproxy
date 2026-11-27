@@ -87,7 +87,7 @@ SPDX-License-Identifier: Apache-2.0
 
 | 包 | 内容 | 依赖 |
 |---|---|---|
-| `pkg/sync/cache` | `Pool`（选盘/水位/LRU/淘汰/状态库）、`Entry`/`EntryRef`、`CachedFS`（FS 装饰器）、`StagingProvider` 实现 | `pkg/sync`、`pkg/units/sizex`、`pkg/recovery`（可选） |
+| `pkg/sync/cache` | `Pool`（选盘/水位/LRU/淘汰/状态库）、`Entry`/`EntryRef`、`CachedFS`（FS 装饰器）、`StagingProvider` 实现 | `pkg/sync`、`pkg/units/sizex`；恢复经**窄接口**注入（见 §7.1），**不**直接 import `pkg/recovery`——后者经 `pkg/audit` 反向依赖 `pkg/sync`，直接依赖会把 G0 缓存核心拖进审计栈 |
 | `pkg/sync/cache/policy` | 缓存规则编译/匹配内核（`Compile`/`Resolve`/`MatchString`） | 纯 stdlib |
 | `pkg/volume/cache` | `CachedBackend`（包装 `registry.ExternalBackend`，逐项转发后端可选能力） | `pkg/volume/registry`、`pkg/sync/cache` |
 | `pkg/server` | 仅装配与 HTTP/UI 接线（不承载缓存逻辑） | 以上 |
@@ -137,8 +137,9 @@ cache_pools:
         max_bytes: 0
     max_bytes: 0                 # 池总上限；0 = 各盘之和
     watermark: 0.9               # 单盘使用率水位
+    reserve_min: 1GiB            # 单盘最小保留可用空间（ByteSize）
     ttl_verify: 24h              # 后台新鲜度核对周期；0 = 关闭
-    policy_extra:                # 可选：用户自定义规则（内置规则恒先匹配）
+    policy:                      # 可选：用户自定义规则（内置规则恒先匹配，见 §10）
       - match: "^[^/]+/user/media/"
         min_bytes: 4MiB
         action: cache
@@ -195,7 +196,7 @@ volumes:
 
 ### 6.2 选盘：水位优先 + 文件亲和
 
-- 分配时枚举各盘：可用空间 `> 需求 + 预留` 且已用/上限 `< watermark`；取可用最多者。
+- 分配时枚举各盘：可用空间 `> 需求 + reserve_min`（默认 1 GiB，可配）且已用/上限 `< watermark`；取可用最多者。
 - **文件亲和**：同一 `(owner, volume, path)` 的完整条目与全部部分条目固定在首次分配的盘
   （状态库记录 `storage`），保证成组淘汰、避免半文件散落。
 - 选盘失败（全部盘不满足）⇒ 本次不缓存（fail-open），写路径继续直连远端。
@@ -204,9 +205,10 @@ volumes:
 ## 7. 状态机与删除白名单（核心）
 
 ```
-filling ──完整写完──▶ local_only ──上传成功──▶ clean ──LRU/清空──▶ evicting ──▶ 物理删除
-   │                     │
-   │                     └──上传失败/崩溃──▶ 保留 local_only，入恢复队列，指数退避续传
+filling ──完整写完──▶ local_only ──补传租约──▶ uploading ──成功──▶ clean ──LRU/清空──▶ evicting ──▶ 物理删除
+   │                     │                          │
+   │                     │                          └──失败/崩溃──▶ 回退 local_only（指数退避）
+   │                     └──同步写穿路径：直接上传成功──▶ clean
    └──启动残留(半成品)──▶ 允许删除
 
 损坏（落盘 checksum 不符）──▶ 删除并回源
@@ -236,8 +238,9 @@ filling ──完整写完──▶ local_only ──上传成功──▶ clean
 
 - 位置：`<storage_root>/meta/cache/pool-<name>/`（节点本地，与 `meta/quota`、`meta/state` 同约定；
   **不进卷、不进远端、不被 `du/stats` 计入用户文件**）。
-- 结构：追加日志（WAL）+ 周期快照，`pkg/recovery` 作用域覆盖；条目记录：
-  `(owner, volume, path, part?, size, mtime, etag?, state, storage, localPath, accessAt, lastVerifyAt)`。
+- 结构：追加日志（WAL）+ 周期快照；恢复**经窄接口注入**（`type Resumer interface{ Register(name string, fn func(ctx context.Context) error) }`），
+  生产装配传入 `pkg/recovery` 的协调器，`pkg/sync/cache` 不直接依赖 `pkg/recovery`/`pkg/audit`（依赖倒置）。
+- 条目记录：`(owner, volume, path, part?, size, mtime, etag?, state, storage, localPath, accessAt, lastVerifyAt)`。
 - 可重建：删除状态库后，启动扫描物理目录——完整条目按路径重建为 `clean`（标记 `rebuilt=true`，
   首次读校验 size/mtime）；部分条目解析位点后缀重建；无法解析的 `.tmp` 一律清理。
 - 并发：条目级锁（读共享/写独占）；淘汰时对在读者 `pin`（引用计数），`pin` 期间跳过淘汰。
@@ -407,7 +410,7 @@ type Compiled interface {
 | R26 `NewLocalFS` 白名单 | 缓存池构造点登记白名单，理由：节点本地缓存根，非用户可见内容 |
 | R27 `.FS()` 直连预算 | `CachedBackend` 在装配层持一次 `be.FS()`，按需登记预算 |
 | R40 list 缓存唯一提供方 | 缓存层不透传 list 缓存；状态库需在 `list_cache_types.tsv` 说明为「内容条目索引」或经评审修订 |
-| R37 恢复 | `local_only` 续传走 `pkg/recovery` 作用域 |
+| R37 恢复 | `local_only` 续传经窄接口注入 `pkg/recovery` 协调器（作用域在装配层开） |
 | R38 路由数据化 | 新 API 用 `router.Routes()` 声明 |
 | R54 JSON 响应 | 统一 `internal/httpjson` |
 | R18 测试并行 | 新测试默认 `t.Parallel()`；需串行的登记棘轮 |
