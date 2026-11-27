@@ -61,6 +61,11 @@ func (c *Config) Validate() error {
 	if err != nil {
 		return err
 	}
+	// cache_pools 与卷级 extra.cache 校验（2026-11-27 缓存卷）：见 pkg/server/config/cache.go。
+	// 放在卷归一/校验之后——池盘路径要与已归一的卷根比对重叠。
+	if err := c.validateCachePools(); err != nil {
+		return err
+	}
 	// 跨节点只读/写面 + 双侧 mesh 角色（fail-closed 同构）。
 	if err := c.validateRemoteRead(); err != nil {
 		return err
