@@ -252,6 +252,10 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 			Owner: owner, RemotePath: rel, Volume: vol.Name, Size: size, SHA256: sha,
 			MTime: files.ParseUploadMTime(r.Header.Get("X-File-MTime")), MetaExtra: metaExtra,
 		}); rerr != nil {
+			// 登记失败（size 不符 409 / 配额 507 等）≠ 直传没发生：客户端已经**真实覆盖**了
+			// 对象存储里的内容 ⇒ 本地缓存同样是旧副本，必须一并失效，否则拒绝登记后仍读到
+			// 上一版本（与成功路径同一坐标）。
+			h.cacheInvalidatePresignTarget(vol.Name, owner, path)
 			h.presignRegisterError(w, rerr)
 			return
 		}
@@ -262,7 +266,7 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 		// 直传内容由客户端**绕过一切 FS 装饰器**写进对象存储（设计 §8.5）：本进程的缓存
 		// 层看不到那次写 ⇒ 必须显式失效该路径，否则覆盖直传后最长一个 ttl_verify 窗口内
 		// 仍读到旧副本。`path` 已是卷根相对键（`<owner>/user/<rel>`，与读路径同一坐标）。
-		h.cacheInvalidatePath(vol.Name, path)
+		h.cacheInvalidatePresignTarget(vol.Name, owner, path)
 		sendJSONResponse(w, map[string]string{"ok": "registered"}, http.StatusOK)
 		return
 	}

@@ -121,7 +121,7 @@ func (r EntryRef) Validate() error {
 	if strings.HasPrefix(r.Path, "/") {
 		return fmt.Errorf("cache: path %q 不得以 / 开头", r.Path)
 	}
-	for _, seg := range strings.Split(r.Path, "/") {
+	for seg := range strings.SplitSeq(r.Path, "/") {
 		if !storage.ValidSegmentName(seg) {
 			return fmt.Errorf("cache: 非法路径段 %q（path=%q）", seg, r.Path)
 		}

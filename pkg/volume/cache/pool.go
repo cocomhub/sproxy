@@ -617,10 +617,7 @@ func (p *Pool) syncUsageLocked(idx int) {
 	if _, known := p.roots[idx]; !known {
 		return
 	}
-	used := p.accounted[idx]
-	if used < 0 {
-		used = 0
-	}
+	used := max(p.accounted[idx], 0)
 	_ = p.sel.SetUsage(idx, used, p.available[idx])
 }
 

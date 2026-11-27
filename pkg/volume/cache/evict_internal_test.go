@@ -92,7 +92,7 @@ func TestEvictWorker_TickerRounds(t *testing.T) {
 	}
 	w.Start(context.Background())
 	// 首轮立即执行 + 至少一轮 ticker 巡检。
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case <-fires:
 		case <-time.After(5 * time.Second):

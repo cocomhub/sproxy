@@ -74,20 +74,25 @@ func newCacheWiringFixture(t *testing.T, mutate func(*Config)) *cacheWiring {
 	return w
 }
 
-// TestWiring_BackendNotEnabledStaysRaw 未声明 extra.cache / enabled=false / 本地卷 / 未知卷
-// 一律返回原始 FS（缓存零回归）。
-func TestWiring_BackendNotEnabledStaysRaw(t *testing.T) {
+// TestWiring_UndeclaredOrUnresolvableStaysRaw 未声明 extra.cache / 本地卷 / 未知卷
+// 一律返回原始 FS（缓存零回归，装饰器不挂）。
+//
+// 注：`extra.cache` 声明了 pool 的**公开**卷即使显式 `enabled: false` 也会得到装饰器
+// （初始关闭、纯透传）——开关必须恒存在才能运行期热开启，见
+// TestWiring_ExplicitDisabledDecoratorStaysPresent。
+func TestWiring_UndeclaredOrUnresolvableStaysRaw(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.Volumes = append(cfg.Volumes,
 			VolumeConfig{Name: "nocache", Type: "webdav"},
-			VolumeConfig{Name: "disabled", Type: "webdav", Extra: map[string]any{
-				"cache": map[string]any{"enabled": false, "pool": cacheWiringTestPool},
+			// 声明了 cache 但 pool 指向未声明的池 ⇒ 无法构造策略 ⇒ raw。
+			VolumeConfig{Name: "dangling-pool", Type: "webdav", DirectLink: true, Extra: map[string]any{
+				"cache": map[string]any{"enabled": true, "pool": "no-such-pool"},
 			}},
 		)
 	})
 	raw := &extFS{files: map[string]string{}}
-	for _, name := range []string{"nocache", "disabled", "main", "unknown-volume"} {
+	for _, name := range []string{"nocache", "dangling-pool", "main", "unknown-volume"} {
 		if got := w.decorate(name, raw); got != raw {
 			t.Errorf("卷 %q 不应被缓存装饰（got %T）", name, got)
 		}

@@ -581,8 +581,8 @@ func validRebuiltPath(path string) bool {
 
 // ownerOf 返回路径首段（owner 归属的唯一来源，见设计 §6.1：不从路径解析 AK）。
 func ownerOf(path string) string {
-	if i := strings.Index(path, "/"); i >= 0 {
-		return path[:i]
+	if before, _, ok := strings.Cut(path, "/"); ok {
+		return before
 	}
 	return path
 }

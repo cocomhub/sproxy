@@ -216,7 +216,7 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	if strings.HasSuffix(rel, ".meta") {
 		return true
 	}
-	for _, seg := range strings.Split(rel, "/") {
+	for seg := range strings.SplitSeq(rel, "/") {
 		if hasReservedPrefix(seg) {
 			return true
 		}

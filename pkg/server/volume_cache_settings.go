@@ -68,11 +68,11 @@ type cacheSettingsView struct {
 	Version         int64                 `json:"version"`
 }
 
-// cacheBaseline 返回某卷的声明式缓存基线（未声明/不可装饰/未引用池 ⇒ false）。
+// cacheBaseline 返回某卷的声明式缓存基线（未声明/不可装饰/未引用**可用池** ⇒ false）。
 //
 // 判据与装饰决策同源（`decorateRemote`/`buildCachedFS`）：只有「确实会被缓存装饰」的
 // 远程卷才暴露 `cache` 分区——否则分区可写却无对象可控制（私密卷未 persist_private、
-// 池未声明/被禁用、包装卷等），会让运维以为开关生效。
+// 包装卷、池未声明/被禁用等），会让运维以为开关生效。
 func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool) {
 	if w == nil {
 		return config.VolumeCacheExtra{}, false
@@ -88,26 +88,23 @@ func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool)
 	if err != nil || !configured || ex.Pool == "" {
 		return config.VolumeCacheExtra{}, false
 	}
-	if !w.volumeInPool(name, ex.Pool) {
+	// 池必须**已打开且未关闭**（重建失败/被其它进程占用而禁用的池：开关没有对象可控制）。
+	if w.pool(ex.Pool) == nil {
 		return config.VolumeCacheExtra{}, false
+	}
+	declared, ok := w.poolVolumeSet(ex.Pool)
+	if !ok {
+		return config.VolumeCacheExtra{}, false
+	}
+	if len(declared) > 0 {
+		if _, in := declared[name]; !in {
+			return config.VolumeCacheExtra{}, false
+		}
 	}
 	if volumeTypePrivate(info.typ, info.directLink) && !ex.PersistPrivate && !w.isCipherSource(name) {
 		return config.VolumeCacheExtra{}, false
 	}
 	return ex, true
-}
-
-// volumeInPool 静默校验「池已声明且（若声明了卷集合）包含本卷」（不产生诊断日志）。
-func (w *cacheWiring) volumeInPool(name, poolName string) bool {
-	declared, ok := w.poolVolumeSet(poolName)
-	if !ok {
-		return false
-	}
-	if len(declared) == 0 {
-		return true
-	}
-	_, in := declared[name]
-	return in
 }
 
 // baselineEnabled 返回声明式基线的初始开关（`enabled` 缺省 = 开启）。
@@ -239,6 +236,11 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 	store := w.settingsStore()
 	if store == nil {
 		return 0, fmt.Errorf("%w: 本卷未装配设置持久化后端（需要 state_store）", registry.ErrSettingsPayloadInvalid)
+	}
+	// 没有装饰器就写开关会「保存成功但永不生效」⇒ 先按「该分区不适用」拒绝（405）。
+	if w.cachedFS(name) == nil {
+		return 0, fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
+			registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
 	var o cacheRuntimeOverride
 	dec := json.NewDecoder(bytes.NewReader(payload))

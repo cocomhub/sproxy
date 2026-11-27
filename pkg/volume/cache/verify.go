@@ -557,14 +557,8 @@ func autoVerifyBudget(entries int, interval time.Duration) int {
 	if interval <= 0 {
 		interval = DefaultVerifyInterval
 	}
-	base := int64(verifyAutoBaseline / interval)
-	if base < 1 {
-		base = 1
-	}
-	budget := (int64(entries) + base - 1) / base
-	if budget < 1 {
-		budget = 1
-	}
+	base := max(int64(verifyAutoBaseline/interval), 1)
+	budget := max((int64(entries)+base-1)/base, 1)
 	if cap := rateBudget(interval); budget > cap {
 		budget = cap
 	}

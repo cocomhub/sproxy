@@ -113,7 +113,8 @@ type VolumeCacheExtra struct {
 	// Enabled 是 `extra.cache.enabled` 的**显式值**（未写时为零值 false；未写 ≠ 关闭，
 	// 见 EnabledSet 与 CacheExtra 的「声明即开启」语义）。
 	Enabled bool
-	// EnabledSet 标记 `enabled` 键是否**显式**出现。
+	// EnabledSet 标记 `enabled` 键是否**显式给出布尔值**（`enabled: null` 视为未写，
+	// 与 YAML 空值的通用约定一致；见 CacheExtra）。
 	//
 	// 用途：区分「`enabled: false` 的明确关闭」与「只写了 pool/persist_private 的声明式
 	// 基线」——后者按「声明即开启」解释（见 CacheExtra）。装配层据此决定装饰器的初始
@@ -131,6 +132,9 @@ type VolumeCacheExtra struct {
 // CacheExtra 解析卷的 `extra.cache`。第二个返回值表示该段是否已声明（未声明/为 null 时
 // 返回 (zero, false, nil)）；键类型不符时返回错误（fail-closed：`enabled: "true"` 这类
 // 字符串不会被静默当成 false）。未知键按仓库既有 extra 风格忽略（不报错）。
+//
+// `enabled: null` 视为**未写**（声明式基线 = 开启），与 YAML 空值语义一致；只有显式布尔
+// `false` 才是关闭。
 func (v VolumeConfig) CacheExtra() (VolumeCacheExtra, bool, error) {
 	raw, ok := v.Extra["cache"]
 	if !ok || raw == nil {
@@ -145,7 +149,9 @@ func (v VolumeConfig) CacheExtra() (VolumeCacheExtra, bool, error) {
 	if out.Enabled, err = extraBoolField(m, "enabled"); err != nil {
 		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
 	}
-	_, out.EnabledSet = m["enabled"]
+	if raw, ok := m["enabled"]; ok && raw != nil {
+		out.EnabledSet = true
+	}
 	if out.Pool, err = extraStringField(m, "pool"); err != nil {
 		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
 	}

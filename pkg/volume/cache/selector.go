@@ -187,10 +187,7 @@ func (s *Selector) capacity(st Storage, size int64) (remaining int64, known, ok 
 	reserve := s.reserveMin
 	if st.MaxBytes > 0 {
 		limit := s.watermarkBytes(st.MaxBytes)
-		used := st.Used
-		if used < 0 {
-			used = 0
-		}
+		used := max(st.Used, 0)
 		if limit <= 0 {
 			return 0, true, false
 		}
@@ -345,10 +342,7 @@ func (s *Selector) FreeAfter(idx int, size int64) int64 {
 	}
 	st := s.storages[pos]
 	if st.MaxBytes > 0 {
-		used := st.Used
-		if used < 0 {
-			used = 0
-		}
+		used := max(st.Used, 0)
 		free := s.watermarkBytes(st.MaxBytes) - used
 		if free < 0 {
 			return 0

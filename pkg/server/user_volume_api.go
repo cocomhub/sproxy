@@ -582,3 +582,32 @@ func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
 		h.cacheWiring.invalidatePath(name, fsPath)
 	}
 }
+
+// presignInvalidateTarget 把 presign complete 的输入收敛为**缓存失效目标**（卷根相对键）。
+//
+// 契约：`path` 必须是 `presignPathFor` 产出的完整键 `<owner>/user/<rel>`——缓存条目的路径
+// 就是这个键空间（`externalUploadSink.ownerKey`/读路径同源）。传入 `user/<rel>`、裸 `rel`
+// 或跨 owner 的键一律报错：键空间漂移会让失效落空（旧副本继续被命中），必须显式暴露。
+func presignInvalidateTarget(owner, path string) (string, error) {
+	owner = normalizeOwner(owner)
+	prefix := owner + "/user/"
+	rel, ok := strings.CutPrefix(path, prefix)
+	if !ok || strings.TrimSpace(rel) == "" {
+		return "", fmt.Errorf("presign 缓存失效目标非法: %q（需要 %q 前缀的卷根相对键）", path, prefix)
+	}
+	return prefix + rel, nil
+}
+
+// cacheInvalidatePresignTarget 是 presign 直传后的失效入口（校验键空间后委托装饰器）。
+//
+// 目标非法只告警：登记/直传本身已发生，缓存失效是加速层收口，不应让错误目标升级为请求失败。
+func (h *Handlers) cacheInvalidatePresignTarget(name, owner, path string) {
+	target, err := presignInvalidateTarget(owner, path)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Warn("presign 缓存失效目标非法，跳过失效", "volume", name, "path", path, "error", err)
+		}
+		return
+	}
+	h.cacheInvalidatePath(name, target)
+}

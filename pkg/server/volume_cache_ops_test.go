@@ -15,11 +15,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -235,6 +239,155 @@ func TestPresignCompleteInvalidatesCachePath(t *testing.T) {
 	}
 }
 
+// TestPresignInvalidateTarget_KeySpace 锁定失效目标的键空间：必须是 `<owner>/user/<rel>`
+// （与缓存条目路径/读路径同源）。传入 `user/<rel>`、裸 `rel` 或跨 owner 键必须报错——
+// 否则失效落空、旧副本继续被命中（改坏调用点的 `path` → `rel` 会在这里被抓到）。
+func TestPresignInvalidateTarget_KeySpace(t *testing.T) {
+	t.Parallel()
+	good, err := presignInvalidateTarget("alice", "alice/user/dir/a.bin")
+	if err != nil || good != "alice/user/dir/a.bin" {
+		t.Fatalf("合法目标 = (%q, %v)", good, err)
+	}
+	for _, bad := range []string{
+		"user/dir/a.bin",        // 少 owner 段（presignRemoteRel 的形态）
+		"dir/a.bin",             // 裸 rel
+		"bob/user/dir/a.bin",    // 跨 owner
+		"alice/user/",           // 空 rel
+		"alice/user",            // 无尾部分隔
+		"alice/userX/dir/a.bin", // 前缀近似但不是段边界
+	} {
+		if _, berr := presignInvalidateTarget("alice", bad); berr == nil {
+			t.Errorf("非法目标 %q 应报错（键空间漂移会让失效落空）", bad)
+		}
+	}
+}
+
+// TestPresignComplete_RealChainInvalidates 经**真实装饰链**驱动 presign complete：
+// 登记成功后，同一路径的缓存条目必须失效（改坏调用点必红：见上一条对键空间的锁定）。
+func TestPresignComplete_RealChainInvalidates(t *testing.T) {
+	t.Parallel()
+	// unique backend type：注册闭包的 fs 由本用例独占（直传对象在 anonymous/user/dir/a.bin）。
+	typ := fmt.Sprintf("cache-presign-chain-%d", time.Now().UnixNano())
+	shared := &fakeUserVolBackend{}
+	registry.RegisterBackend(typ, func(_ context.Context, _ volume.Volume) (registry.ExternalBackend, error) {
+		return shared, nil
+	})
+	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
+
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{
+		{Name: "main", Root: cfg.StorageRoot},
+		{Name: "ext", Type: typ, DirectLink: true, Extra: cacheWiringExtra(true)},
+	}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	t.Cleanup(func() { _ = w.Close() })
+
+	const rel = "dir/a.bin"
+	fsPath := "anonymous/user/" + rel
+	// 直传对象已存在（presign complete 的存在性 + size 校验）。
+	shared.FS().(*extFS).files[fsPath] = "new!"
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("池未打开")
+	}
+	ref := cache.EntryRef{Owner: "anonymous", Volume: "ext", Path: fsPath}
+	handle, err := pool.BeginWrite(ref, 4)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, werr := handle.Write([]byte("old!")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := handle.Commit(4, cache.StateClean); cerr != nil {
+		t.Fatalf("Commit: %v", cerr)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	sha := strings.Repeat("a", 64)
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/backends/"+typ+"/presign/complete?path="+rel+"&size=4&sha256="+sha, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := pool.Lookup(ref); ok {
+		t.Fatal("presign complete 后同路径缓存条目必须失效（真实调用点）")
+	}
+}
+
+// TestPresignComplete_409StillInvalidates 登记失败（size 与实测不符 ⇒ 409）时同样失效：
+// 客户端已真实覆盖对象存储内容，本地缓存同样是旧副本（M4）。
+func TestPresignComplete_409StillInvalidates(t *testing.T) {
+	t.Parallel()
+	typ := fmt.Sprintf("cache-presign-409-%d", time.Now().UnixNano())
+	shared := &fakeUserVolBackend{}
+	registry.RegisterBackend(typ, func(_ context.Context, _ volume.Volume) (registry.ExternalBackend, error) {
+		return shared, nil
+	})
+	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
+
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{
+		{Name: "main", Root: cfg.StorageRoot},
+		{Name: "ext", Type: typ, DirectLink: true, Extra: cacheWiringExtra(true)},
+	}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	t.Cleanup(func() { _ = w.Close() })
+
+	const rel = "dir/a.bin"
+	fsPath := "anonymous/user/" + rel
+	shared.FS().(*extFS).files[fsPath] = "new!" // 实测 4 字节
+	pool := w.pool(cacheWiringTestPool)
+	ref := cache.EntryRef{Owner: "anonymous", Volume: "ext", Path: fsPath}
+	handle, err := pool.BeginWrite(ref, 4)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, werr := handle.Write([]byte("old!")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := handle.Commit(4, cache.StateClean); cerr != nil {
+		t.Fatalf("Commit: %v", cerr)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	sha := strings.Repeat("a", 64)
+	// 声明 size=9（与实测 4 不符）⇒ 409，但缓存仍必须失效。
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/backends/"+typ+"/presign/complete?path="+rel+"&size=9&sha256="+sha, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("size 不符应 409, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := pool.Lookup(ref); ok {
+		t.Fatal("登记失败（409）时同样必须失效缓存（直传已真实覆盖远端内容）")
+	}
+}
+
 // TestWiring_StartsAndStopsVerify 核对 worker 生命周期：单卷池启动、Close 停止。
 func TestWiring_StartsAndStopsVerify(t *testing.T) {
 	t.Parallel()
@@ -282,26 +435,68 @@ func TestWiring_ExplicitDisabledDecoratorStaysPresent(t *testing.T) {
 	}
 }
 
-// TestWiring_DeclarativeBaselineDefaultsOn 只写 pool（不写 enabled）＝声明式基线开启。
+// TestWiring_DeclarativeBaselineDefaultsOn 只写 pool（不写 enabled）或 `enabled: null`
+// ＝声明式基线开启（null 与 YAML 空值同义，不得当成关闭）。
 func TestWiring_DeclarativeBaselineDefaultsOn(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
-		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
-			Name: "on", Type: "webdav", DirectLink: true,
-			Extra: map[string]any{"cache": map[string]any{"pool": cacheWiringTestPool}},
-		})
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{
+				Name: "on", Type: "webdav", DirectLink: true,
+				Extra: map[string]any{"cache": map[string]any{"pool": cacheWiringTestPool}},
+			},
+			VolumeConfig{
+				Name: "null-enabled", Type: "webdav", DirectLink: true,
+				Extra: map[string]any{"cache": map[string]any{"pool": cacheWiringTestPool, "enabled": nil}},
+			},
+		)
 	})
-	raw := &extFS{files: map[string]string{}}
-	cfs, ok := w.decorate("on", raw).(*cache.CachedFS)
-	if !ok {
-		t.Fatal("只写 pool 的声明式基线应被装饰")
-	}
-	if !cfs.Enabled() {
-		t.Fatal("enabled 缺省按「声明即开启」解释")
+	for _, name := range []string{"on", "null-enabled"} {
+		raw := &extFS{files: map[string]string{}}
+		cfs, ok := w.decorate(name, raw).(*cache.CachedFS)
+		if !ok {
+			t.Fatalf("%s：只写 pool 的声明式基线应被装饰", name)
+		}
+		if !cfs.Enabled() {
+			t.Fatalf("%s：enabled 缺省/null 按「声明即开启」解释", name)
+		}
 	}
 }
 
-// TestWiring_VerifySkippedForMultiVolumePool 多卷共池不启动核对（StatFunc 无卷维度）。
+// TestCacheSettings_DisabledPoolHasNoSection 池不可用（已关闭/重建失败/他进程占用）时，
+// 该卷没有可控制的缓存对象 ⇒ 不暴露 cache 分区，PUT 映射 405（而非伪成功）。
+func TestCacheSettings_DisabledPoolHasNoSection(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	h := newCacheOpsHandlers(t, w)
+	ctx := settingsCtx("boss", string(accesskey.RoleAdmin))
+	mux := settingsRoutes(h)
+
+	rr := doSettingsReq(t, mux, ctx, http.MethodGet, "/api/volumes/ext/settings", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var got struct {
+		Settings []registry.VolumeSettings `json:"settings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析: %v", err)
+	}
+	for _, s := range got.Settings {
+		if s.Key == cacheSettingsSection {
+			t.Fatalf("池不可用时不应暴露 cache 分区：%+v", s)
+		}
+	}
+	if rr = doSettingsReq(t, mux, ctx, http.MethodPut, "/api/volumes/ext/settings/cache", []byte(`{"enabled":true}`)); rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("池不可用时 PUT = %d, want 405", rr.Code)
+	}
+}
+
+// TestWiring_VerifySkippedForMultiVolumePool 多个**实际被装饰**卷共池不启动核对
+// （StatFunc 无卷维度，无法路由到正确卷）。
 func TestWiring_VerifySkippedForMultiVolumePool(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
@@ -310,6 +505,13 @@ func TestWiring_VerifySkippedForMultiVolumePool(t *testing.T) {
 			VolumeConfig{Name: "e2", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
 		)
 	})
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("e1", raw).(*cache.CachedFS); !ok {
+		t.Fatal("e1 应被装饰")
+	}
+	if _, ok := w.decorate("e2", raw).(*cache.CachedFS); !ok {
+		t.Fatal("e2 应被装饰")
+	}
 	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
 	w.startVerify(views)
 	w.mu.Lock()
@@ -317,6 +519,63 @@ func TestWiring_VerifySkippedForMultiVolumePool(t *testing.T) {
 	w.mu.Unlock()
 	if started != 0 {
 		t.Fatalf("多卷共池不应启动核对 worker，got %d", started)
+	}
+}
+
+// TestWiring_VerifyUsesDecoratedSet 判据是「实际被装饰卷」而非声明集合：同池声明了
+// 私密卷（未 persist_private，不装饰）+ 可缓存卷 ⇒ 仍应启动核对。
+func TestWiring_VerifyUsesDecoratedSet(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{Name: "ext1", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
+			// 私密卷同池（默认不缓存，不装饰）。
+			VolumeConfig{Name: "priv1", Type: "webdav", Extra: cacheWiringExtra(false)},
+		)
+	})
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("ext1", raw).(*cache.CachedFS); !ok {
+		t.Fatal("ext1 应被装饰")
+	}
+	if got := w.decorate("priv1", &extFS{files: map[string]string{}}); got != raw && got != nil {
+		// 私密卷返回自己的 raw（不是 CachedFS）。仅为防御：断言类型。
+		if _, isCached := got.(*cache.CachedFS); isCached {
+			t.Fatal("未 persist_private 的私密卷不应被装饰")
+		}
+	}
+	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
+	w.startVerify(views)
+	w.mu.Lock()
+	_, started := w.verifyPools[cacheWiringTestPool]
+	w.mu.Unlock()
+	if !started {
+		t.Fatal("同池存在未装饰私密卷时，唯一实际被装饰卷仍应启动核对")
+	}
+}
+
+// TestWiring_VerifyUserPoolStartsOnDecorate 用户卷专用池（declared==0）在卷被装饰后
+// 经 tryStartVerifyVolume 启动核对（重启恢复/运行期新建路径）。
+func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
+	t.Parallel()
+	store := NewUserVolumeStore(t.TempDir())
+	if err := store.Create("alice", UserVolume{
+		Name: "uv-verify", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	w := newCacheWiringFixture(t, nil) // 声明集合为空（只有本地卷，不计入池）
+	w.bindUserVolumeStore(store)
+	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
+	w.startVerify(views) // 绑定视图（此刻无装饰卷）
+	raw := &extFS{files: map[string]string{}}
+	if _, ok := w.decorate("uv-verify", raw).(*cache.CachedFS); !ok {
+		t.Fatal("用户卷应被装饰")
+	}
+	w.mu.Lock()
+	_, started := w.verifyPools[cacheWiringTestPool]
+	w.mu.Unlock()
+	if !started {
+		t.Fatal("用户卷专用池应在卷被装饰后启动核对（unverified 才能收敛）")
 	}
 }
 

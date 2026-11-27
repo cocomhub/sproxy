@@ -137,8 +137,9 @@ type cacheWiring struct {
 	// nil = 未绑定/无持久化 ⇒ 设置分区只读）。
 	settings atomic.Pointer[registry.SettingsStore]
 	// verifyPools 是已启动核对 worker 的池（生命周期观测/停止；Close 时 StopVerify）。
-	verifyPools   map[string]*cache.Pool
-	verifyStarted bool
+	verifyPools map[string]*cache.Pool
+	// verifyViews 是核对接线的卷视图来源（bindVolumeSet 时注入；运行期新建卷复用）。
+	verifyViews cacheVerifyViews
 	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 diskStats）；仅测试注入。
 	probeFn func(context.Context, string) (int64, error)
 	// probeTargets 是需周期探测的动态盘（`max_bytes<=0`，装配期一次计算、之后只读）。
@@ -669,6 +670,10 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 运行期新建卷（settings store 已绑定）：立即应用其持久化覆盖，而不是等到下次
 	// settings 读写或重启（否则「已经关闭」的卷会短暂开始缓存）。
 	w.applyRuntimeFor(name, cfs)
+	// 刷新核对接线：用户卷专用池（声明集合为空）与重启恢复的用户卷都晚于 bindVolumeSet
+	// 才被装饰 ⇒ 在此之前该池没有核对 worker（unverified 永不收敛）。此处幂等重试；
+	// 若该池已有 worker 或仍是多卷同池，startVerifyPool 内部自行跳过。
+	w.tryStartVerifyVolume(name)
 	return cfs, true
 }
 
@@ -1049,27 +1054,31 @@ func (w *cacheWiring) invalidateVolume(name string) {
 
 // invalidatePath 失效某卷内**单个路径前缀**的缓存条目（presign 直传完成后调用）。
 //
-// 与 `invalidateVolume` 同纪律：对所有池尽力失效（条目只按 (卷, 路径) 归属，路径前缀
-// 精确命中该文件与其窗口条目）；失败只告警——缓存是可丢弃的加速层，下一次重建会兜底。
+// 优先走该卷已装配装饰器的 `CachedFS.Invalidate`（强一致入口，并已是「路径前缀失效」的
+// 唯一实现）；装饰器尚未登记（如装配期之外的时间窗）时回落到该卷所在池的直接失效。
+// 失败只告警——缓存是可丢弃的加速层，下一次重建会兜底。
 func (w *cacheWiring) invalidatePath(name, fsPath string) {
 	if w == nil {
 		return
 	}
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return
-	}
-	pools := make([]*cache.Pool, 0, len(w.pools))
-	for _, p := range w.pools {
-		pools = append(pools, p)
-	}
-	w.mu.Unlock()
-	for _, pool := range pools {
-		if err := pool.InvalidatePrefix(name, fsPath); err != nil {
+	if cfs := w.cachedFS(name); cfs != nil {
+		if err := cfs.Invalidate(fsPath); err != nil {
 			w.log.Warn("直传后缓存失效失败（条目可能残留到下次核对/重建）",
 				"volume", name, "path", fsPath, "error", err)
 		}
+		return
+	}
+	poolName := ""
+	if ex, ok := w.cacheBaseline(name); ok {
+		poolName = ex.Pool
+	}
+	pool := w.pool(poolName)
+	if pool == nil {
+		return
+	}
+	if err := pool.InvalidatePrefix(name, fsPath); err != nil {
+		w.log.Warn("直传后缓存失效失败（条目可能残留到下次核对/重建）",
+			"volume", name, "path", fsPath, "error", err)
 	}
 }
 
