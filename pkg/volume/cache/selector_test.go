@@ -5,6 +5,7 @@ package cache_test
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"testing"
 
@@ -147,8 +148,8 @@ func TestSelector_AllUnavailable(t *testing.T) {
 func TestSelector_DynamicUsesAvailable(t *testing.T) {
 	t.Parallel()
 	sel := cache.NewSelector([]cache.Storage{
-		{Index: 0, Root: "/a", MaxBytes: 0, Available: 50},
-		{Index: 1, Root: "/b", MaxBytes: 0, Available: 500},
+		{Index: 0, Root: "/a", MaxBytes: 0, Available: 50, AvailableKnown: true},
+		{Index: 1, Root: "/b", MaxBytes: 0, Available: 500, AvailableKnown: true},
 	}, cache.SelectorOptions{Watermark: 0.9})
 	if st, err := sel.Pick(100); err != nil || st.Index != 1 {
 		t.Fatalf("超过盘 0 可用空间应落到盘 1: st=%+v err=%v", st, err)
@@ -159,7 +160,7 @@ func TestSelector_DynamicUsesAvailable(t *testing.T) {
 
 	// 边界：require size+reserve <= Available。
 	only := cache.NewSelector([]cache.Storage{
-		{Index: 0, Root: "/a", MaxBytes: 0, Available: 50},
+		{Index: 0, Root: "/a", MaxBytes: 0, Available: 50, AvailableKnown: true},
 	}, cache.SelectorOptions{Watermark: 0.9, ReserveMin: 5})
 	if _, err := only.Pick(46); !errors.Is(err, cache.ErrNoStorage) {
 		t.Fatalf("46+5 > 50 应拒绝: err=%v", err)
@@ -169,8 +170,8 @@ func TestSelector_DynamicUsesAvailable(t *testing.T) {
 	}
 }
 
-// TestSelector_DynamicUnlimitedWithoutAvailable 锁定动态盘且未探测到可用空间时
-// 视为不限；并列时按索引最小者取（结果确定性）。
+// TestSelector_DynamicUnlimitedWithoutAvailable 锁定未探测容量的盘仍可作为候选
+// （不预检空间，交给真实写入兜底）；并列时按索引最小者取（结果确定性）。
 func TestSelector_DynamicUnlimitedWithoutAvailable(t *testing.T) {
 	t.Parallel()
 	sel := cache.NewSelector([]cache.Storage{
@@ -179,7 +180,7 @@ func TestSelector_DynamicUnlimitedWithoutAvailable(t *testing.T) {
 	}, cache.SelectorOptions{Watermark: 0.9})
 	st, err := sel.Pick(1 << 40)
 	if err != nil || st.Index != 0 {
-		t.Fatalf("未探测可用空间应视为不限并取索引最小者: st=%+v err=%v", st, err)
+		t.Fatalf("未探测可用空间仍可作为候选并取索引最小者: st=%+v err=%v", st, err)
 	}
 }
 
@@ -315,14 +316,192 @@ func TestSelector_AffinityUnavailableStillReturned(t *testing.T) {
 	}
 }
 
-// TestSelector_Concurrent 在 -race 下运行，锁定 Pick/Bind/Affinity/MarkUnavailable
-// 并发调用无数据竞争。
+// TestSelector_SetUsageChangesPick 锁定运行期用量更新（I1）：SetUsage 抬高盘 0 的
+// 已用字节后，Pick 必须改选盘 1；若 SetUsage 不真正写回用量，本用例红。
+func TestSelector_SetUsageChangesPick(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 10},
+		{Index: 1, Root: "/b", MaxBytes: 100, Used: 50},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if st, err := sel.Pick(10); err != nil || st.Index != 0 {
+		t.Fatalf("初始应选剩余最多的盘 0: st=%+v err=%v", st, err)
+	}
+	if err := sel.SetUsage(0, 90, -1); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := sel.Pick(10); err != nil || st.Index != 1 {
+		t.Fatalf("SetUsage 后应改选盘 1: st=%+v err=%v", st, err)
+	}
+}
+
+// TestSelector_SetUsageUpdatesAvailable 锁定动态盘可用空间的运行期更新，以及
+// 「负值 = 未探测」约定：未知时不再预检，回落为候选。
+func TestSelector_SetUsageUpdatesAvailable(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 0, Available: 10, AvailableKnown: true},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if _, err := sel.Pick(5); err != nil {
+		t.Fatal(err)
+	}
+	if err := sel.SetUsage(0, 0, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sel.Pick(5); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("可用空间缩到 3 后应拒绝 5: err=%v", err)
+	}
+	if err := sel.SetUsage(0, 0, -1); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := sel.Pick(5); err != nil || st.Index != 0 {
+		t.Fatalf("未知可用空间应回落为候选: st=%+v err=%v", st, err)
+	}
+}
+
+// TestSelector_SetUsageRejectsBadInput 锁定 SetUsage 的输入校验：未知索引 / 负 used
+// 报错且不修改该盘。
+func TestSelector_SetUsageRejectsBadInput(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 10},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if err := sel.SetUsage(7, 0, 0); err == nil {
+		t.Fatal("未知索引应报错")
+	}
+	if err := sel.SetUsage(0, -1, 0); err == nil {
+		t.Fatal("负 used 应报错")
+	}
+	if st, err := sel.Pick(1); err != nil || st.Used != 10 {
+		t.Fatalf("失败的 SetUsage 不得修改用量: st=%+v err=%v", st, err)
+	}
+}
+
+// TestSelector_UnknownCapacityRanksLast 锁定 I2：未探测容量的动态盘不参与「剩余最多」
+// 比较、排在任何已知可用盘之后；只有已知盘都不满足时才作为候选；「已知为 0」与
+// 「未探测」必须区分。
+func TestSelector_UnknownCapacityRanksLast(t *testing.T) {
+	t.Parallel()
+	// 已探测固定盘 vs 未探测动态盘：优先固定盘（未探测不再以 MaxInt64 恒胜）。
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 10}, // 剩余 80
+		{Index: 1, Root: "/b", MaxBytes: 0},             // 未探测
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if st, err := sel.Pick(10); err != nil || st.Index != 0 {
+		t.Fatalf("应优先已知容量的固定盘: st=%+v err=%v", st, err)
+	}
+
+	// 已探测动态盘正常参与剩余比较：500 > 80 ⇒ 选动态盘。
+	known := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 10},
+		{Index: 1, Root: "/b", MaxBytes: 0, Available: 500, AvailableKnown: true},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if st, err := known.Pick(10); err != nil || st.Index != 1 {
+		t.Fatalf("已知动态盘应参与剩余比较: st=%+v err=%v", st, err)
+	}
+
+	// 已知盘都放不下时才回落到未探测盘；已知为 0 的盘不等于未探测。
+	fallback := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 99},
+		{Index: 1, Root: "/b", MaxBytes: 0, Available: 0, AvailableKnown: true},
+		{Index: 2, Root: "/c", MaxBytes: 0},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if st, err := fallback.Pick(10); err != nil || st.Index != 2 {
+		t.Fatalf("应回落到未探测盘 2: st=%+v err=%v", st, err)
+	}
+
+	// 只有已知为 0 的动态盘：拒绝（未探测与已知 0 必须区分）。
+	zero := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 0, Available: 0, AvailableKnown: true},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if _, err := zero.Pick(1); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("已知 0 可用空间应拒绝: err=%v", err)
+	}
+}
+
+// TestSelector_OverflowBoundary 锁定 M1：接近 int64 上限时比较不得因
+// size+ReserveMin / Used+need 回绕而误接受。
+func TestSelector_OverflowBoundary(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: math.MaxInt64, Used: math.MaxInt64 - 10},
+	}, cache.SelectorOptions{Watermark: 1})
+	if _, err := sel.Pick(11); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("只剩 10 字节时 11 字节应拒绝: err=%v", err)
+	}
+	if st, err := sel.Pick(10); err != nil || st.Index != 0 {
+		t.Fatalf("恰好 10 字节应接受: st=%+v err=%v", st, err)
+	}
+
+	withReserve := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: math.MaxInt64},
+	}, cache.SelectorOptions{Watermark: 1, ReserveMin: 5})
+	if _, err := withReserve.Pick(math.MaxInt64 - 4); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("size+reserve 越界应拒绝: err=%v", err)
+	}
+	if st, err := withReserve.Pick(math.MaxInt64 - 5); err != nil || st.Index != 0 {
+		t.Fatalf("size+reserve 恰好到上限应接受: st=%+v err=%v", st, err)
+	}
+}
+
+// TestSelector_NegativeSize 锁定 M2：负 size 返回明确哨兵错误，而不是静默按 0 处理。
+func TestSelector_NegativeSize(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	st, err := sel.Pick(-1)
+	if !errors.Is(err, cache.ErrInvalidSize) || st != nil {
+		t.Fatalf("负 size 应返回 ErrInvalidSize 且不选盘: st=%+v err=%v", st, err)
+	}
+}
+
+// TestSelector_DuplicateIndexFirstWins 锁定 M3：重复 Index 时 NewSelector 按首次出现
+// 建立规范映射，Pick / MarkUnavailable / Affinity 三者统一。
+func TestSelector_DuplicateIndexFirstWins(t *testing.T) {
+	t.Parallel()
+	sel := cache.NewSelector([]cache.Storage{
+		{Index: 0, Root: "/a", MaxBytes: 100, Used: 10},   // 规范位置（首次出现）
+		{Index: 0, Root: "/dup", MaxBytes: 100, Used: 50}, // 重复项，应被忽略
+		{Index: 1, Root: "/b", MaxBytes: 100, Used: 80},
+	}, cache.SelectorOptions{Watermark: 0.9})
+	if st, err := sel.Pick(1); err != nil || st.Index != 0 || st.Root != "/a" || st.Used != 10 {
+		t.Fatalf("重复 Index 应只认首次出现者: st=%+v err=%v", st, err)
+	}
+	sel.MarkUnavailable(0, true)
+	if st, err := sel.Pick(1); err != nil || st.Index != 1 {
+		t.Fatalf("标记不可用后重复项不得再被选中: st=%+v err=%v", st, err)
+	}
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	if err := sel.Bind(ref, 0); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := sel.Affinity(ref); !ok || st.Root != "/a" || st.Used != 10 {
+		t.Fatalf("Affinity 应与 Pick 使用同一规范位置: st=%+v ok=%v", st, ok)
+	}
+}
+
+// TestSelector_NonFiniteWatermark 锁定 M5：NaN/Inf 水位在 selector 内 fail-closed。
+func TestSelector_NonFiniteWatermark(t *testing.T) {
+	t.Parallel()
+	for _, wm := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		sel := cache.NewSelector([]cache.Storage{
+			{Index: 0, Root: "/a", MaxBytes: 100},
+		}, cache.SelectorOptions{Watermark: wm})
+		if _, err := sel.Pick(1); !errors.Is(err, cache.ErrNoStorage) {
+			t.Errorf("watermark=%v 应 fail-closed: err=%v", wm, err)
+		}
+	}
+}
+
+// TestSelector_Concurrent 在 -race 下运行，锁定 Pick/Bind/Affinity/MarkUnavailable/
+// SetUsage 并发调用无数据竞争。
 func TestSelector_Concurrent(t *testing.T) {
 	t.Parallel()
 	sel := cache.NewSelector([]cache.Storage{
 		{Index: 0, Root: "/a", MaxBytes: 1 << 20, Used: 1 << 10},
 		{Index: 1, Root: "/b", MaxBytes: 1 << 20, Used: 2 << 10},
-		{Index: 2, Root: "/c", MaxBytes: 0, Available: 1 << 20},
+		{Index: 2, Root: "/c", MaxBytes: 0, Available: 1 << 20, AvailableKnown: true},
 	}, cache.SelectorOptions{Watermark: 0.9, ReserveMin: 64})
 	refs := []cache.EntryRef{
 		{Owner: "o", Volume: "v", Path: "o/user/a"},
@@ -346,6 +525,10 @@ func TestSelector_Concurrent(t *testing.T) {
 				}
 				_, _ = sel.Affinity(ref)
 				sel.MarkUnavailable(i%3, i%2 == 0)
+				if err := sel.SetUsage(i%3, int64(i)<<10, int64(i)<<12); err != nil {
+					t.Errorf("SetUsage: %v", err)
+					return
+				}
 			}
 		}(w)
 	}
