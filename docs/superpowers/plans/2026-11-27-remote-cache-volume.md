@@ -818,12 +818,69 @@ git commit -m "feat(config): 缓存池与卷级缓存配置" \
   -m "新增 cache_pools 静态段与 extra.cache 校验；字节字段统一 ByteSize，非法路径/水位/动作 fail-closed。"
 ```
 
+### 任务 11.5：新鲜度核对 worker（计划缺口补入，2026-11-27 裁决）
+
+> 来源：任务 11 审查发现 `ttl_verify`/`verify_budget` 无消费方、任务 7 重建产出的 `unverified` 永不升 `clean`
+> （淘汰只接受 `clean` ⇒ 缓存容量只增不减）。本任务补齐设计 §12 的核对能力。
+
+**文件：**
+- 创建：`pkg/volume/cache/verify.go`
+- 创建：`pkg/volume/cache/verify_test.go`
+- 修改：`pkg/volume/cache/pool.go`（新增 `VerifyEntry`/状态迁移入口）
+- 修改：`pkg/server/config/cache.go`（无池时零 FS 探测；darwin 大小写折叠）
+
+- [ ] **步骤 1：编写失败的测试**
+
+```go
+func TestVerify_UnverifiedBecomesCleanWhenRemoteMatches(t *testing.T) {
+	t.Parallel()
+	// 构造 unverified 条目；fake inner Stat 返回同 size/mtime
+	// 调用 VerifyOnce；断言状态变 clean
+}
+func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) { /* 不一致/不存在 ⇒ 删条目 */ }
+func TestVerify_NeverPromotesLocalOnly(t *testing.T) { /* local_only 保持不变 */ }
+func TestVerify_RespectsBudget(t *testing.T) { /* 每轮最多 verify_budget 次 Stat */ }
+```
+
+- [ ] **步骤 2：运行测试验证失败**
+
+运行：`go test -count=1 -race ./pkg/volume/cache/ -run 'TestVerify'`
+预期：FAIL（undefined）
+
+- [ ] **步骤 3：实现 `verify.go`**
+
+```go
+type VerifyStats struct{ Checked, Promoted, Removed, Failed int }
+// VerifyOnce 按 budget 抽样核对 clean/unverified；与远端 Stat 比对 size/mtime。
+// 规则：一致 ⇒ clean；不一致或远端不存在 ⇒ 删条目（local_only 不参与）；
+// 远端 Stat 真错误 ⇒ 保留条目并计数（不降级、不删除）。
+func (p *Pool) VerifyOnce(ctx context.Context, budget int, stat func(ctx context.Context, rel string) (size, mtime int64, err error)) (VerifyStats, error)
+// StartVerify(ctx, interval, budget, stat) / StopVerify()（与淘汰 worker 同生命周期模式）
+```
+- 与 `rebuilding`、`evict` 的锁纪律一致（IO 在池锁外）。
+- 失败退避：连续 Stat 错误时本轮提前结束并计数。
+
+- [ ] **步骤 4：运行测试 + 门禁**
+
+运行：`go test -count=1 -race ./pkg/volume/cache/ ./pkg/server/config/`
+`go test -count=1 ./internal/archcheck/`
+预期：PASS
+
+- [ ] **步骤 5：Commit**
+
+```bash
+git add pkg/volume/cache pkg/server/config
+git commit -m "feat(cache): 新鲜度核对 worker" \
+  -m "按 ttl_verify/verify_budget 抽样核对条目：一致升 clean、不一致删除、local_only 不参与；补上重建 unverified 的收敛路径；无池时配置校验零文件系统探测。"
+```
+
 ### 任务 12：装配接线与私密卷策略
 
 **文件：**
 - 创建：`pkg/server/volume_cache_wiring.go`
 - 修改：`pkg/server/volumes.go`（装配期注入 decorator）
 - 创建：`pkg/server/volume_cache_wiring_test.go`
+- 修改：`pkg/volume/cache/pool.go`（`os.Root` 符号链接围栏，安全审查义务）
 
 - [ ] **步骤 1：编写失败的测试**
 
@@ -848,6 +905,7 @@ func TestWiring_AllFourEntriesGetDecorator(t *testing.T) {
 - [ ] **步骤 3：实现 wiring**
 
 - 构造各池 `cache.Pool`（Open + Rebuild + evict worker Start）。
+- **核对 worker 接线**：按池配置调用 `StartVerify(ctx, TTLVerify, VerifyBudget, statFn)`，`statFn` 走 `VolumeView(ViewUser).Stat`（与用户读共用远端预算，必要时用 `pkg/waitq`/`ratelimit` 包裹）；关闭时 `StopVerify`。
 - `capacity.SetFSDecorator(func(name string, raw sync.FS) sync.FS { ... })`：
   查卷配置与 `extra.cache`；私密卷（`volumePrivate`）且未 `persist_private` ⇒ 返回 raw；
   否则返回 `cache.NewCachedFS(raw, pool, opts)`。
