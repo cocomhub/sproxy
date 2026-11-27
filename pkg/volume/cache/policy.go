@@ -103,6 +103,9 @@ type BuiltinContext struct {
 	// 随机/hash 命名容器 + blob」，容器内**不含** `<owner>/<bucket>/...` 段（见
 	// pkg/volume/secretdata 的布局与 shardseal.DirNameFor），按后缀判定会恒失败 ⇒ 永不命中。
 	// `.meta` 后缀与 `.sproxy-` 预留段的检查仍按**原始相对路径**（不得因前缀放行而放过 sidecar）。
+	//
+	// **空前缀不在此放行**：整卷足迹（`<卷>:` / 裸卷名）不经形态校验，无法证明「整卷密文专用」，
+	// 自动推导只接受 user 桶子路径前缀；需要整卷缓存时必须由用户显式 `extra.cache.persist_private`。
 	AllowPrivatePrefixes []string
 }
 
@@ -204,6 +207,7 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	}
 	// 密文容器前缀：按**前缀自身**的桶归属决定是否放行；命中后整棵密文子树可缓存
 	// （容器内是随机/hash 目录 + blob，没有 `<owner>/<bucket>` 段，按后缀判定会恒失败）。
+	// 空前缀**不自动放行**（整卷足迹未经形态校验），整卷缓存须显式 persist_private。
 	cipherSubtree := ctx.Private && p.builtin.privatePrefixAllows(rel)
 	if ctx.Private && !p.builtin.AllowPrivate && !cipherSubtree {
 		return true
@@ -226,14 +230,15 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 
 // privatePrefixAllows 报告 rel 是否命中某个「可缓存密文前缀」。
 //
-// 判据：rel 等于前缀或以 `前缀/` 开头；前缀为空 ⇒ 整卷允许（封装足迹校验保证该卷是密文专用）；
-// 非空前缀必须**自身**属于 user 桶（`volume.BucketOf(prefix)`）——owner 限定嵌套
-// `target: main/alice/user/docs` ⇒ 前缀桶 = user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。
+// 判据：rel 等于前缀或以 `前缀/` 开头；前缀必须**非空且自身**属于 user 桶
+// （`volume.BucketOf(prefix)`）——owner 限定嵌套 `target: main/alice/user/docs` ⇒ 前缀桶 =
+// user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。空前缀**恒不放行**：整卷足迹（`<卷>:`）
+// 不做形态校验，不能据此宣称整卷密文专用；整卷缓存须显式 `persist_private`。
 func (b BuiltinContext) privatePrefixAllows(rel string) bool {
 	for _, pre := range b.AllowPrivatePrefixes {
 		pre = strings.Trim(pre, "/")
 		if pre == "" {
-			return true
+			continue
 		}
 		if rel != pre && !strings.HasPrefix(rel, pre+"/") {
 			continue

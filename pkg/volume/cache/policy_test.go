@@ -366,14 +366,31 @@ func TestPolicy_PrivatePrefixScoped(t *testing.T) {
 	if got := metaPrefix.Decide("alice/meta/docs/x/blob", 10, ctx).Action; got != cache.ActionNoCache {
 		t.Fatalf("meta 前缀不应放行私密缓存, got %v", got)
 	}
-	// 空前缀（整卷 target）⇒ 整卷允许。
+	// 空前缀**不自动放行**（整卷足迹未经形态校验）：user 与非 user 桶都 nocache；
+	// 整卷缓存只能由显式 persist_private（AllowPrivate）开启。
 	whole, err := cache.NewPolicy(cache.PolicyConfig{DefaultAction: cache.ActionCache},
 		cache.BuiltinContext{AllowPrivatePrefixes: []string{""}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := whole.Decide("alice/user/a.bin", 10, ctx).Action; got != cache.ActionCache {
-		t.Fatalf("整卷前缀应全卷允许, got %v", got)
+	for _, rel := range []string{"alice/user/a.bin", "alice/meta/x", "alice/chunk/c"} {
+		if got := whole.Decide(rel, 10, ctx).Action; got != cache.ActionNoCache {
+			t.Errorf("空前缀不应自动放行 %q, got %v", rel, got)
+		}
+	}
+	// 显式 persist_private（AllowPrivate=true）⇒ 私密放行，但内置桶规则仍生效。
+	persist, err := cache.NewPolicy(cache.PolicyConfig{DefaultAction: cache.ActionCache},
+		cache.BuiltinContext{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := persist.Decide("alice/user/a.bin", 10, ctx).Action; got != cache.ActionCache {
+		t.Errorf("persist_private 应允许 user 桶, got %v", got)
+	}
+	for _, rel := range []string{"alice/meta/x", "alice/chunk/c"} {
+		if got := persist.Decide(rel, 10, ctx).Action; got != cache.ActionNoCache {
+			t.Errorf("persist_private 不应放过非 user 桶 %q, got %v", rel, got)
+		}
 	}
 	// 非私密条目不受前缀配置影响（前缀只用于私密放行）。
 	if got := scoped.Decide("alice/user/a.bin", 10, cache.EntryContext{}).Action; got != cache.ActionCache {

@@ -20,9 +20,10 @@
 //   - 卷未声明 `extra.cache` 或 `enabled: false` ⇒ 返回 raw（纯透传，零回归）；
 //   - 私密卷（`volumePrivate`：secretdata 或非直链外部卷）默认不缓存内容，
 //     `extra.cache.persist_private: true` 才允许；**密文容器前缀**（`type: secretdata`
-//     的 `extra.target: <卷>/<owner>/<桶>/<子路径>`）由装配自动标记「密文可缓存」——
-//     前缀自身必须是 user 桶，命中后整棵密文子树放行（容器内是 hash 目录 + blob，无
-//     `<owner>/<桶>` 段）；`""`（整卷 target）才全卷放行，其余路径仍按明文私密卷处理；
+//     的 `extra.target: <卷>/<owner>/<桶>/<子路径>`，或装配词汇 `extra.source: "<卷>:<子路径>"`）
+//     由装配自动标记「密文可缓存」——前缀自身必须是 user 桶，命中后整棵密文子树放行
+//     （容器内是 hash 目录 + blob，无 `<owner>/<桶>` 段）。**整卷形态不自动放行**（封装足迹
+//     对整卷跳过形态校验），需要整卷缓存时由用户显式 `extra.cache.persist_private: true`；
 //   - 卷参与缓存链路但本侧未启用 `extra.cache`（含显式 `enabled:false` 之外的情形）⇒
 //     记一次性 Warn 说明「该卷不会被缓存」及其原因；`extra.secret_url` 只做
 //     scheme/归属校验（密钥材料不算内容来源），非法引用一次性 Warn。
@@ -42,6 +43,7 @@ import (
 	"log/slog"
 	neturl "net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -119,7 +121,7 @@ type cacheWiring struct {
 	// 竞争/错误分支，生产恒 nil。
 	locker func(*os.File) error
 
-	// cipherSources 是「密文内容目标卷 → 允许缓存的前缀」映射（"" = 整卷）。
+	// cipherSources 是「密文内容目标卷 → 允许缓存的 user 桶前缀」映射（永不登记空前缀）。
 	//
 	// 这些卷上**只有登记前缀之下**的对象是密文（secretdata 容器）；卷的其余路径（如
 	// `<owner>/user/...`）仍是普通明文 ⇒ 不得因卷被登记而整卷绕过 persist_private。
@@ -694,7 +696,7 @@ func (w *cacheWiring) isCipherSource(volumeName string) bool {
 	return len(w.cipherPrefixes(volumeName)) > 0
 }
 
-// markCipherSource 登记「卷 + 允许前缀」（prefix 已归一：去空白/首尾 "/"；"" = 整卷）。
+// markCipherSource 登记「卷 + 允许前缀」（prefix 已归一：去空白/首尾 "/"；调用方保证非空）。
 func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	w.cipherMu.Lock()
@@ -710,19 +712,20 @@ func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
 	w.cipherSources[volumeName] = append(w.cipherSources[volumeName], prefix)
 }
 
-// addCipherSources 从单条卷声明推导密文内容目标（**仅** `type: secretdata` 的 target），
+// addCipherSources 从单条卷声明推导密文内容目标（**仅** `type: secretdata`），
 // 校验目标卷存在且同 owner/显式服务级声明后登记前缀。
 //
-// 安全边界（审查 Important-1/2）：
-//   - 只解析 `type == secretdata` 的 `extra.target`；任意其它类型（尤其普通 user 卷）在
-//     `extra.secret_url` 或其它键里写别的卷名都不能产生密文放行；
+// 安全边界（审查 Important-1/2/4）：
+//   - 只解析 `type == secretdata` 的 `extra.target` / `extra.source`；任意其它类型（尤其普通
+//     user 卷）在 `extra.secret_url` 或其它键里写别的卷名都不能产生密文放行；
 //   - 目标卷必须存在且归属同一 owner（配置声明卷 = 服务级显式共享语义）；
-//   - 只登记 **target 子路径前缀**（`target: base/<子路径>`）；整卷 `target: base` 才登记空前缀。
+//   - 只登记 **user 桶子路径前缀**（`base/<owner>/user/<子路径>`）；**整卷形态不自动放行**
+//     （封装足迹对整卷跳过形态校验），需目标卷显式 `persist_private`（见 persistPrivateFor）。
 //
 // `extra.secret_url` 指向的是**密钥材料**（secrets 卷），不是内容 ⇒ 永不登记为密文来源，
 // 只做 scheme/归属校验并告警（见 validateSecretURL）。
 func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
-	base, prefix, ok := secretdataTarget(v)
+	base, prefix, whole, ok := cipherContainer(v)
 	if !ok {
 		return
 	}
@@ -732,7 +735,43 @@ func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
 			"volume", v.Name, "target", base, "owner", owner)
 		return
 	}
+	if whole {
+		// 整卷足迹（`target: <卷>` / `source: "<卷>:"`）**不自动放行**：封装足迹对整卷跳过
+		// 形态校验，无法证明整卷密文专用；自动放行会把 meta/chunk/version 等非 user 桶一并
+		// 纳入。整卷缓存必须由用户对目标卷显式 `extra.cache.persist_private: true`。
+		if !w.persistPrivateFor(base, owner) {
+			w.warnOnce("whole-cipher:"+v.Name,
+				"整卷密文目标不自动放行缓存：如需整卷缓存请对目标卷显式 extra.cache.persist_private: true",
+				"volume", v.Name, "target", base, "owner", owner)
+		}
+		return
+	}
+	// 自动推导只放行 **user 桶子路径**前缀（policy 侧同一判据是最终强制；此处提前诊断）。
+	if bucket, _, bok := volume.BucketOf(prefix); !bok || !strings.EqualFold(bucket, "user") {
+		w.warnOnce("cipher-prefix:"+v.Name,
+			"secretdata 的内容目标子路径不是 user 桶，自动密文缓存不生效（需 <owner>/user/... 前缀）",
+			"volume", v.Name, "target", base, "prefix", prefix)
+		return
+	}
 	w.markCipherSource(base, prefix)
+}
+
+// persistPrivateFor 报告目标卷是否显式启用了 `extra.cache.persist_private`。
+func (w *cacheWiring) persistPrivateFor(base, owner string) bool {
+	if info, ok := w.cfgVolumes[base]; ok {
+		ex, configured, err := volumeCacheExtra(base, info.extra)
+		return err == nil && configured && ex.PersistPrivate
+	}
+	if owner == "" {
+		return false
+	}
+	if store := w.uvStore.Load(); store != nil {
+		if uv, err := store.Get(owner, base); err == nil && uv != nil {
+			ex, configured, cerr := volumeCacheExtra(base, uv.Extra)
+			return cerr == nil && configured && ex.PersistPrivate
+		}
+	}
+	return false
 }
 
 // volumeExistsForOwner 校验卷存在且归属同 owner：配置声明卷视为服务级共享；用户卷必须
@@ -752,27 +791,55 @@ func (w *cacheWiring) volumeExistsForOwner(name, owner string) bool {
 	return false
 }
 
-// secretdataTarget 解析 secretdata 卷的内容目标：返回 (目标卷, 允许前缀, ok)。
+// cipherContainer 解析 secretdata 卷的内容容器：返回 (目标卷, 前缀, 是否整卷, ok)。
 //
-// 形态：
-//   - `target: "<卷>/<子路径>"` ⇒ (卷, 子路径)；
-//   - `target: "<卷>"`（无分隔符，整卷）⇒ (卷, "")；
-//   - `local`/空/本地路径/`targets`（本地 root 列表）⇒ ok=false（不产生卷名引用）。
-func secretdataTarget(v volume.Volume) (base, prefix string, ok bool) {
+// 同时识别两种声明词汇（避免 config.example.yaml 推荐的 `extra.source` 形态不登记）：
+//   - 用户面 `extra.target: "<卷>/<子路径>"`（嵌套）或 `"<卷>"`（整卷）；
+//   - 装配词汇 `extra.source: "<卷>:<子路径>"`（`"<卷>:"` = 整卷）。
+//
+// `local`/空/绝对本地路径/`targets`（本地 root 列表）不产生卷名引用（ok=false）。
+func cipherContainer(v volume.Volume) (base, prefix string, whole, ok bool) {
 	if v.Type != volume.TypeSecretdata {
-		return "", "", false
+		return "", "", false, false
 	}
 	t := strings.TrimSpace(vcExtraStr(v.Extra, "target"))
-	if t == "" || t == "local" {
-		return "", "", false
+	if t != "" && t != "local" && !filepath.IsAbs(t) {
+		if base, sub, nested := serverenclosure.ParseNestedTarget(t); nested {
+			return base, strings.Trim(sub, "/"), false, true
+		}
+		if !strings.ContainsAny(t, `/\\:`) {
+			return strings.Trim(t, "/"), "", true, true
+		}
 	}
-	if base, sub, nested := serverenclosure.ParseNestedTarget(t); nested {
-		return base, strings.Trim(sub, "/"), true
+	if raw := strings.TrimSpace(vcExtraStr(v.Extra, "source")); raw != "" {
+		return parseEnclosureSource(raw)
 	}
-	if strings.ContainsAny(t, `/\\`) || filepath.IsAbs(t) {
-		return "", "", false // 本地/绝对路径或其它形态：不是具名卷引用
+	return "", "", false, false
+}
+
+// parseEnclosureSource 解析装配词汇 `extra.source: "<卷>:<子路径>"`（`"<卷>:"` = 整卷）。
+//
+// 与 enclosure 包的 splitSource 同形态；此处只做安全解析（首冒号分段、拒绝 `..` 逃逸），
+// 真正的声明合法性仍由 enclosure.Parse 在装配期 fail-closed 校验。
+func parseEnclosureSource(raw string) (base, prefix string, whole, ok bool) {
+	i := strings.IndexByte(raw, ':')
+	if i <= 0 {
+		return "", "", false, false
 	}
-	return t, "", true
+	base = strings.TrimSpace(raw[:i])
+	if base == "" {
+		return "", "", false, false
+	}
+	p := strings.ReplaceAll(strings.TrimSpace(raw[i+1:]), `\`, "/")
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return base, "", true, true
+	}
+	clean := path.Clean(p)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", "", false, false
+	}
+	return base, clean, false, true
 }
 
 // validateSecretURL 校验 secretdata 的 `extra.secret_url`：scheme 必须是 secrets，具名目标卷
@@ -918,8 +985,9 @@ func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
 
 // policyFor 构造（并缓存）某池的逐卷策略：allowPrivate 或密文前缀决定内置规则是否放行私密卷。
 //
-// 密文前缀是**路径级**放行（`BuiltinContext.AllowPrivatePrefixes`），绝不整卷放行：目标卷
-// 的其余路径（如 `<owner>/user/...`）仍是明文，必须继续 nocache。
+// 密文前缀是**路径级**放行（`BuiltinContext.AllowPrivatePrefixes`）：只有显式登记且自身属于
+// user 桶的子路径前缀才放行整棵密文子树；**空前缀（整卷）不自动放行**——整卷缓存只能由用户
+// 显式 `persist_private`（allowPrivate）开启，目标卷其余明文路径与非 user 桶继续 nocache。
 func (w *cacheWiring) policyFor(poolName string, allowPrivate bool, cipherPrefixes []string) (*cache.Policy, error) {
 	prefixes := append([]string(nil), cipherPrefixes...)
 	sort.Strings(prefixes)
