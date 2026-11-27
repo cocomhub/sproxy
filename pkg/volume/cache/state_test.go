@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -268,6 +270,81 @@ func TestStore_FlushWithoutChangesDoesNotCreateFile(t *testing.T) {
 	mustFlush(t, mustOpen(t, p))
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatalf("unchanged store should not write snapshot, stat err=%v", err)
+	}
+}
+
+// TestStore_ConcurrentPutFlushKeepsNewestSnapshot 是多 goroutine 的 -race 用例：
+// 每轮 Put 后立即 Flush，全部结束后**不再额外 Flush**，直接重新打开比对盘上快照——
+// 用于命中「并发 Flush 乱序 rename 使旧快照覆盖新快照、dirty 被误清」的缺陷。
+func TestStore_ConcurrentPutFlushKeepsNewestSnapshot(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	const workers, rounds = 12, 20
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := range rounds {
+				path := "o/user/" + strconv.Itoa(w) + "-" + strconv.Itoa(i)
+				ref := cache.EntryRef{Owner: "o", Volume: "v", Path: path}
+				err := s.Put(cache.Entry{Owner: "o", Volume: "v", Path: path, Size: int64(w*rounds + i), State: cache.StateClean})
+				if err != nil {
+					t.Errorf("Put(%q): %v", path, err)
+					return
+				}
+				if ferr := s.Flush(); ferr != nil {
+					t.Errorf("Flush after Put(%q): %v", path, ferr)
+					return
+				}
+				if _, ok := s.Get(ref); !ok {
+					t.Errorf("Get(%q) after Put: missing", path)
+					return
+				}
+				_ = s.Snapshot()
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	mem := s.Snapshot()
+	if len(mem) != workers*rounds {
+		t.Fatalf("memory len=%d, want %d", len(mem), workers*rounds)
+	}
+	disk := mustOpen(t, p) // 刻意不再 Flush：盘上快照必须已包含全部已完成的 Put
+	if disk.Len() != len(mem) {
+		t.Fatalf("disk len=%d, memory len=%d（并发 Flush 乱序丢失更新）", disk.Len(), len(mem))
+	}
+	for _, want := range mem {
+		got, ok := disk.Get(cache.EntryRef{Owner: want.Owner, Volume: want.Volume, Path: want.Path})
+		if !ok || got.Size != want.Size {
+			t.Fatalf("disk snapshot stale: %s/%s/%s got=%+v ok=%v, want size=%d",
+				want.Owner, want.Volume, want.Path, got, ok, want.Size)
+		}
+	}
+}
+
+// TestStore_LoadSkipsInvalidEntries 锁定载入时过滤非法身份（本地快照被篡改的纵深防御）。
+func TestStore_LoadSkipsInvalidEntries(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	data := `{"version":1,"entries":[` +
+		`{"Owner":"o","Volume":"v","Path":"o/user/a","Size":1,"State":"clean"},` +
+		`{"Owner":"o","Volume":"v","Path":"../escape","Size":2,"State":"clean"},` +
+		`{"Owner":"o","Volume":"v","Path":".sproxy-parts/o/user/a","Size":3,"State":"clean"}]}`
+	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := mustOpen(t, p)
+	if s.Len() != 1 {
+		t.Fatalf("len=%d, want 1 (invalid entries dropped)", s.Len())
+	}
+	if _, ok := s.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}); !ok {
+		t.Fatal("valid entry missing")
+	}
+	if _, ok := s.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "../escape"}); ok {
+		t.Fatal("invalid entry should be dropped")
 	}
 }
 

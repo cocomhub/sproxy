@@ -42,8 +42,12 @@ type snapshotFile struct {
 // 部分条目（以及不同窗口的部分条目）互不覆盖。写盘只发生在 Flush：同目录临时文件 +
 // rename 原子替换（0600），不引入 WAL——快照丢失/损坏可由重建流程恢复。
 type Store struct {
-	path    string
-	log     *slog.Logger
+	path string
+	log  *slog.Logger
+	// flushMu 串行化**物理写盘**（与 mu 分离）：Flush 在 mu 下取快照、释放 mu 后做 I/O，
+	// 若不串行化，两个 Flush 可能乱序 rename——后启动者以旧快照覆盖新快照，且内存 rev
+	// 已前进、dirty 被错误清除 ⇒ 更新的 Put 永不落盘。锁序恒为 flushMu → mu。
+	flushMu sync.Mutex
 	mu      sync.RWMutex
 	entries map[string]Entry
 	dirty   bool
@@ -95,8 +99,18 @@ func (s *Store) load() error {
 		s.warn("缓存状态库版本不兼容，以空库启动", "version", snap.Version)
 		return nil
 	}
+	var dropped int
 	for _, e := range snap.Entries {
-		s.entries[e.ref().key()] = cloneEntry(e)
+		ref := e.ref()
+		// 纵深防御：本地快照可能被篡改，非法身份不得进入状态库（否则 LocalName 可穿越）。
+		if err := ref.Validate(); err != nil {
+			dropped++
+			continue
+		}
+		s.entries[ref.key()] = cloneEntry(e)
+	}
+	if dropped > 0 {
+		s.warn("缓存状态库含非法条目，已跳过", "dropped", dropped)
 	}
 	return nil
 }
@@ -181,9 +195,14 @@ func (s *Store) Len() int {
 
 // Flush 把内存状态原子落盘（同目录 tmp + rename，0600）。无变更时为空操作。
 //
-// 写入失败时返回错误并保留 dirty 标记（调用方可稍后重试）；已存在的旧快照仍然可用，
-// 但其语义是「重建来源」，不能冒充最新状态。
+// 并发契约：Flush 可被多个 goroutine 并发调用；物理写入由内部 flushMu 串行化，保证
+// **最后落盘的快照不早于任何已完成的 Put/Delete/UpdateAccess**（旧快照绝不会覆盖新
+// 快照）。写盘期间 Get/Put/Snapshot 仍可并发进行；写盘期间发生的新变更会保留 dirty，
+// 由下一次 Flush 落盘。写入失败时返回错误并保留 dirty 标记（调用方可稍后重试）。
 func (s *Store) Flush() error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.RLock()
 	if !s.dirty {
 		s.mu.RUnlock()
