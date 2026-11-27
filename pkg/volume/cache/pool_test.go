@@ -619,11 +619,14 @@ func TestPool_WriteHandleCommitFailures(t *testing.T) {
 		}
 	})
 
-	// 失败必须释放预留：盘能被同等大小的下一次写入复用（每次 500 KiB，上限 1 MiB）。
+	// 失败必须释放预留：盘能被同等大小的下一次写入复用（每次 700 KiB，上限 1 MiB）。
+	// 句柄必须关闭，否则 TempDir 清理在 Windows 上会因子句柄占用而失败。
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/after"}
-	if _, err := p.BeginWrite(ref, 700<<10); err != nil {
-		t.Fatalf("reservation must be released after failures: %v", err)
+	hAfter := beginWrite(t, p, ref, 700<<10)
+	if _, ok := p.Lookup(ref); ok {
+		t.Fatal("reservation-only write must not record an entry")
 	}
+	hAfter.Abort()
 }
 
 // assertNoStaging 断言某条目的中间文件已被清理。

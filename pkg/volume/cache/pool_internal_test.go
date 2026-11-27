@@ -53,9 +53,13 @@ func TestWriteHandle_CommitFailsWhenRenameFails(t *testing.T) {
 	if _, ok := p.Lookup(ref); ok {
 		t.Fatal("no entry must be recorded")
 	}
-	if _, berr := p.BeginWrite(ref, 3); berr != nil {
+	// 预留必须已释放：同一盘可再次容纳等量写入。句柄必须关闭，否则 TempDir 清理在
+	// Windows 上会因子句柄占用而失败（Abort 幂等，可安全重复调用）。
+	h2, berr := p.BeginWrite(ref, 3)
+	if berr != nil {
 		t.Fatalf("reservation must be released: %v", berr)
 	}
+	t.Cleanup(h2.Abort)
 }
 
 // TestWriteHandle_CommitFailsWhenStagingFileUnusable 覆盖 Commit 的 I/O 失败分支：
@@ -108,10 +112,13 @@ func TestWriteHandle_CommitFailsWhenStagingFileUnusable(t *testing.T) {
 	if _, ok := p.Lookup(ref); ok {
 		t.Fatal("no entry must be recorded")
 	}
-	// 预留必须已释放：同一盘可再次容纳等量写入。
-	if _, berr := p.BeginWrite(ref, 3); berr != nil {
+	// 预留必须已释放：同一盘可再次容纳等量写入。句柄必须关闭，否则 TempDir 清理在
+	// Windows 上会因子句柄占用而失败（Abort 幂等，可安全重复调用）。
+	h2, berr := p.BeginWrite(ref, 3)
+	if berr != nil {
 		t.Fatalf("reservation must be released: %v", berr)
 	}
+	t.Cleanup(h2.Abort)
 }
 
 // TestWriteHandle_CommitKeepsFileWhenPoolClosed 覆盖 commitEntry 返回错误的路径：
