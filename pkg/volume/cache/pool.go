@@ -63,12 +63,20 @@ const stagingOverhead = len(stagingInfix) + stagingNonceHex + len(stagingSuffix)
 // 状态库条目为准重建记账（见 Open）。Policy 由装配层填充**仅供其自身取用**：
 // 按裁决，策略判定发生在消费层 CachedFS，Pool 不在写入路径重复判定。
 type Config struct {
-	Storages      []Storage
-	Store         *Store
-	Policy        *Policy
-	Watermark     float64
-	ReserveMin    int64
+	Storages   []Storage
+	Store      *Store
+	Policy     *Policy
+	Watermark  float64
+	ReserveMin int64
+	// MaxEntryBytes 是单条目字节上限（<=0 表示不限制）。
 	MaxEntryBytes int64
+	// Volumes 是本池服务的卷名集合（装配层据配置给出，用于启动重建时把盘上的物理文件
+	// 归属回条目身份）。物理名不含卷名，因此多卷共池时只能按「状态库中同 owner 的既有
+	// 记录」推断归属；推断不出的一律不登记（宁可漏登记，也不把 A 卷的内容当作 B 卷的缓存）。
+	Volumes []string
+	// RebuildPause 是启动重建每处理一批文件后的停顿（0 = 只让出调度、不停顿）。
+	// 用于大池启动时避免长时间独占磁盘/CPU。
+	RebuildPause time.Duration
 }
 
 // reservation 是一条在途预留：BeginWrite 选盘后立即记账，Commit/Abort 时释放。
@@ -96,6 +104,10 @@ type Pool struct {
 	available map[int]int64 // 每块盘最近一次探测到的可用字节（<0 = 未知）
 	pending   map[uint64]reservation
 	nextResID uint64
+
+	// rebuildMu 串行化启动重建：重建会整体改写状态库与记账，两次并发会互相覆盖；
+	// 独立于 mu，使重建期间 Lookup/BeginWrite 不必等整盘扫描（盘级扫描在 mu 外进行）。
+	rebuildMu sync.Mutex
 }
 
 // Open 校验配置并构造缓存池（不做文件系统 IO）。
