@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -44,6 +45,38 @@ import (
 
 // ErrVolumeFull 是卷容量超限哨兵（fail-closed：调用方 errors.Is 识别并映射 507）。
 var ErrVolumeFull = errors.New("volume capacity exceeded")
+
+// FSDecorator 是**整卷数据面**的 FS 装饰器：把 `WrapStorageVolume` 内**一次取得**的原始卷 FS
+// 包成装饰后视图（如「远程卷本地缓存卷」的 cache FS）。
+//
+// 设计要点（避免新增卷 FS 直连点）：装饰在 `WrapStorageVolume` **唯一入口内部**应用 ⇒
+// 全部 4 个装配入口零改动自动继承，且卷 FS 仍只取一次；R27 门禁预算不上调。
+//
+// `raw` 是未装饰的原始卷 FS；返回 nil 视为「不装饰」（按原始 FS 处理）。
+type FSDecorator func(volumeName string, raw syncpkg.FS) syncpkg.FS
+
+// 进程级 FS 装饰器（装配期一次性设置；并发安全）。局部注入走 `WithFSDecorator`，优先于此处。
+var (
+	fsDecoratorMu sync.RWMutex
+	fsDecorator   FSDecorator
+)
+
+// SetFSDecorator 设置**进程级** FS 装饰器（装配期一次性；传 nil 清除），并发安全。
+//
+// 4 个装配入口经 `WrapStorageVolume` 自动继承，无需逐个改动。测试应优先用
+// `WithFSDecorator` 做局部注入（避免全局状态污染，可 `t.Parallel`）。
+func SetFSDecorator(fn FSDecorator) {
+	fsDecoratorMu.Lock()
+	fsDecorator = fn
+	fsDecoratorMu.Unlock()
+}
+
+// currentFSDecorator 读取当前进程级装饰器（并发安全）。
+func currentFSDecorator() FSDecorator {
+	fsDecoratorMu.RLock()
+	defer fsDecoratorMu.RUnlock()
+	return fsDecorator
+}
 
 // Counter 是卷级容量记账抽象。
 //
@@ -132,6 +165,19 @@ func WrapStorageVolume(name string, be registry.ExternalBackend, scopes registry
 	var counter *LedgerCounter
 	// `be.FS()` 只取一次（同一实例），既作数据面也（默认）作账本底座 ⇒ **不新增直连调用**。
 	raw := be.FS()
+	// **数据面**可套 FS 装饰器（缓存等横切装饰的唯一应用点）：局部 option 优先于进程级。
+	// **账本底座**始终用未装饰的 `raw`（见下）⇒ 账本自身不自记账、不被装饰层改写。
+	data := raw
+	decorator := cfg.fsDecorator
+	if decorator == nil {
+		decorator = currentFSDecorator()
+	}
+	if decorator != nil {
+		// 装饰器返回 nil 视为「不装饰」（防御：nil 内层会让后续 FS 调用 panic）。
+		if decorated := decorator(name, raw); decorated != nil {
+			data = decorated
+		}
+	}
 	switch {
 	case cfg.ledgerDir != "":
 		counter = newVolumeLedgerCounterLocal(cfg.ledgerDir, maxBytes, pool, baselineUsed)
@@ -150,9 +196,10 @@ func WrapStorageVolume(name string, be registry.ExternalBackend, scopes registry
 	// （`HealthProbe` / `Presigner` / `URLResolver` / `VolumeStatsProvider` / `StagingQuota*`）——
 	// 若内嵌 `qv`（只有 Name/Kind/FS/Close ✗），这些能力会**静默丢失** ✗（实测：外部卷探针由
 	// healthy/degraded 退化为 unknown ✗，`volumes_probe_test.go` 当场拦下 ✓）。
-	// ⇒ **数据面**取配额层视图（`qv.FS()`，与 `be.FS()` 同一实例 ✓）、**能力面**取原后端 ✓。
+	// ⇒ **数据面**取装饰后的 FS（无装饰器时即 `raw`/`qv.FS()` 同一实例 ✓）、**能力面**取原后端 ✓。
 	// `quota` 字段暴露配额层（统一查询面 ✓），与 `fs` 的 counter 共享同一实例 ✓（单账本）。
-	return &Backend{ExternalBackend: be, fs: Wrap(raw, counter), quota: qv}
+	// `fs` 包**装饰后**的数据面 `data`；账本底座 `counter` 建在未装饰的 `raw` 上。
+	return &Backend{ExternalBackend: be, fs: Wrap(data, counter), quota: qv}
 }
 
 // WrapOption 定制 WrapStorageVolume 的装配行为。
@@ -164,6 +211,8 @@ type wrapConfig struct {
 	// ledgerDirIfLocal 非空 ⇒ 账本落**节点本地**明文目录——**仅当卷 FS 自述本地**
 	// （单实例专用）时；非本地（共享底层）⇒ 账本留卷 FS。
 	ledgerDirIfLocal string
+	// fsDecorator 非 nil ⇒ 数据面套该 FS 装饰器（局部注入，优先于进程级 SetFSDecorator）。
+	fsDecorator FSDecorator
 }
 
 // WithLedgerDir 指定账本的**节点本地**落点（明文目录）。
@@ -188,6 +237,14 @@ func WithLedgerDir(dir string) WrapOption {
 // 卷 FS 直连（R27 门禁：`internal/archcheck/external_fs_calls.tsv` 无新增登记）。
 func WithLedgerDirIfLocal(dir string) WrapOption {
 	return func(c *wrapConfig) { c.ledgerDirIfLocal = dir }
+}
+
+// WithFSDecorator **局部注入**数据面 FS 装饰器（优先于进程级 `SetFSDecorator`）。
+//
+// 装配期生产路径用进程级 setter（一次设置、4 入口自动继承）；测试用本 option 局部注入
+// ⇒ 不触碰全局状态、可 `t.Parallel`。语义同 `FSDecorator`：返回 nil 视为不装饰。
+func WithFSDecorator(fn FSDecorator) WrapOption {
+	return func(c *wrapConfig) { c.fsDecorator = fn }
 }
 
 // storageVolumeOf 把「外部后端 + 已知卷名」提升为**统一存储卷视图**。
