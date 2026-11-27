@@ -1,0 +1,822 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 写入事务的哨兵错误。除 ErrNoStorage/ErrInvalidSize（定义于 selector.go）外，
+// 这些错误都是**可识别的降级信号**：调用方（CachedFS）据此在尚未消费输入流时
+// fail-open 直连远端，而不是把缓存层的局部失败升级为用户可见错误。
+var (
+	// ErrPoolClosed 表示缓存池已关闭，不再接受写入与度量更新。
+	ErrPoolClosed = errors.New("cache: 缓存池已关闭")
+	// ErrInvalidRef 表示条目身份不可安全落盘（见 EntryRef.Validate）。
+	ErrInvalidRef = errors.New("cache: 非法缓存条目身份")
+	// ErrEntryTooLarge 表示条目超过单条目字节上限（Config.MaxEntryBytes）。
+	ErrEntryTooLarge = errors.New("cache: 条目超过单条目大小上限")
+	// ErrLocalNameTooLong 表示本地物理名（含中间文件后缀）超过文件系统段名上限。
+	ErrLocalNameTooLong = errors.New("cache: 本地物理名过长")
+	// ErrPathConflict 表示目标物理路径已存在且不属于本条目，或存在仅大小写不同的
+	// 同名项（大小写不敏感文件系统上会互相覆盖）。
+	ErrPathConflict = errors.New("cache: 目标路径存在物理名冲突")
+	// ErrWriteHandleDone 表示写句柄已提交或已中止，不能再写。
+	ErrWriteHandleDone = errors.New("cache: 写句柄已结束")
+	// ErrInvalidState 表示条目状态非法（只允许 clean/local_only/unverified）。
+	ErrInvalidState = errors.New("cache: 非法条目状态")
+)
+
+const (
+	// stagingNamespace 是中间文件的专属目录（保留前缀 .sproxy-，远端路径不可能命中）。
+	// 中间文件与目标文件同盘，保证 rename 不跨文件系统。
+	stagingNamespace = ".sproxy-staging"
+	// stagingInfix 是中间文件名中的标记段：<basename>.sproxy-staging.<nonce>.tmp。
+	stagingInfix = ".sproxy-staging."
+	// stagingSuffix 是中间文件后缀。
+	stagingSuffix = ".tmp"
+	// stagingNonceHex 是随机名长度（8 字节 → 16 个 hex 字符）。
+	stagingNonceHex = 16
+	// maxSegmentBytes 是文件系统单个路径段的字节上限（与 storage.ValidSegmentName 一致）。
+	maxSegmentBytes = 255
+)
+
+// stagingOverhead 是中间文件在目标段名之上追加的字节数（.sproxy-staging.<nonce>.tmp）。
+const stagingOverhead = len(stagingInfix) + stagingNonceHex + len(stagingSuffix)
+
+// Config 是缓存池的构造参数。
+//
+// MaxEntryBytes <= 0 表示不限制单条目大小；Watermark/ReserveMin 直接交给选盘器
+// （见 SelectorOptions）。Storages 的 Used 字段只作选盘器的初始快照，Open 后以
+// 状态库条目为准重建记账（见 Open）。Policy 由装配层填充**仅供其自身取用**：
+// 按裁决，策略判定发生在消费层 CachedFS，Pool 不在写入路径重复判定。
+type Config struct {
+	Storages      []Storage
+	Store         *Store
+	Policy        *Policy
+	Watermark     float64
+	ReserveMin    int64
+	MaxEntryBytes int64
+}
+
+// reservation 是一条在途预留：BeginWrite 选盘后立即记账，Commit/Abort 时释放。
+type reservation struct {
+	storage int
+	size    int64
+}
+
+// Pool 是缓存池门面：条目状态、选盘记账与写入事务的唯一入口，并发安全。
+//
+// 并发与锁纪律：mu 只保护内存记账（accounted/available/pending/closed），
+// Store 与 Selector 各自持有自己的锁，锁序恒为 mu → Store.mu/Selector.mu。
+// **文件 IO（探测、建中间文件、fsync、rename、删除）一律在 mu 之外执行**，
+// 与 BudgetLRU「返回待删列表、由调用方在锁外删除」的模式一致。
+type Pool struct {
+	cfg   Config
+	sel   *Selector
+	store *Store
+	// roots 是「盘索引 → 本地根目录」的不可变映射（Open 后只读，可无锁并发访问）。
+	roots map[int]string
+
+	mu        sync.Mutex
+	closed    bool
+	accounted map[int]int64 // 每块盘已记账字节（含在途预留）
+	available map[int]int64 // 每块盘最近一次探测到的可用字节（<0 = 未知）
+	pending   map[uint64]reservation
+	nextResID uint64
+}
+
+// Open 校验配置并构造缓存池（不做文件系统 IO）。
+//
+// 已用字节（驱动水位选盘）以状态库条目为权威重建：遍历快照累加各盘条目大小，
+// 因此 Config.Storages[].Used 会被覆盖（它只是调用方给出的初始快照）。这样
+// 「状态库里有条目、盘上确有文件」与「重建后新发现的文件经 Commit 入账」都不会
+// 重复或漏记。
+func Open(cfg Config) (*Pool, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("cache: 未提供状态库")
+	}
+	if len(cfg.Storages) == 0 {
+		return nil, errors.New("cache: 未提供任何存储盘")
+	}
+	if cfg.MaxEntryBytes < 0 {
+		return nil, fmt.Errorf("cache: 单条目上限不能为负: %d", cfg.MaxEntryBytes)
+	}
+
+	roots := make(map[int]string, len(cfg.Storages))
+	seenRoots := make(map[string]struct{}, len(cfg.Storages))
+	storages := make([]Storage, 0, len(cfg.Storages))
+	for _, st := range cfg.Storages {
+		if strings.TrimSpace(st.Root) == "" {
+			return nil, fmt.Errorf("cache: 存储盘 %d 的根目录为空", st.Index)
+		}
+		if _, dup := roots[st.Index]; dup {
+			// 与选盘器一致：重复 Index 只认首次出现者。
+			continue
+		}
+		clean := filepath.Clean(st.Root)
+		if _, dup := seenRoots[clean]; dup {
+			return nil, fmt.Errorf("cache: 存储盘根目录重复: %q", st.Root)
+		}
+		seenRoots[clean] = struct{}{}
+		roots[st.Index] = clean
+		st.Root = clean
+		storages = append(storages, st)
+	}
+	if len(storages) == 0 {
+		return nil, errors.New("cache: 未提供有效的存储盘")
+	}
+
+	p := &Pool{
+		cfg:       cfg,
+		sel:       NewSelector(storages, SelectorOptions{Watermark: cfg.Watermark, ReserveMin: cfg.ReserveMin}),
+		store:     cfg.Store,
+		roots:     roots,
+		accounted: make(map[int]int64, len(storages)),
+		available: make(map[int]int64, len(storages)),
+		pending:   make(map[uint64]reservation),
+	}
+	for _, st := range storages {
+		p.accounted[st.Index] = 0
+		p.available[st.Index] = -1
+		if st.AvailableKnown {
+			p.available[st.Index] = st.Available
+		}
+	}
+	p.seedAccounting()
+	p.mu.Lock()
+	for idx := range p.accounted {
+		p.syncUsageLocked(idx)
+	}
+	p.mu.Unlock()
+	return p, nil
+}
+
+// seedAccounting 以状态库快照重建各盘已用字节（点向未知盘的条目不计入）。
+func (p *Pool) seedAccounting() {
+	for _, e := range p.store.Snapshot() {
+		if _, ok := p.roots[e.Storage]; ok {
+			p.accounted[e.Storage] += nonNegative(e.Size)
+		}
+	}
+}
+
+// Root 返回盘索引对应的本地根目录；未知索引返回空串。
+func (p *Pool) Root(idx int) string {
+	return p.roots[idx]
+}
+
+// Lookup 返回 ref 对应的条目副本。
+//
+// 元数据存在但物理文件缺失时视为不命中并**自愈**：`clean`/`unverified` 记录被移除
+// 并释放记账（对齐设计「evicting = clean 记录 + 物理文件缺失的自愈态」）；
+// `local_only` 记录**保留**（其数据尚未上传远端，删除会丢失补传依据，标记不可恢复
+// 交由补传/核对流程处理）。其它 IO 错误同样按不命中处理（缓存是加速层，失败即回源）。
+func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
+	e, ok := p.store.Get(ref)
+	if !ok {
+		return Entry{}, false
+	}
+	root, ok := p.roots[e.Storage]
+	if !ok {
+		return Entry{}, false
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))); err != nil {
+		if errors.Is(err, fs.ErrNotExist) && e.State != StateLocalOnly {
+			p.forget(ref, e)
+		}
+		return Entry{}, false
+	}
+	return e, true
+}
+
+// forget 自愈移除一条已确认物理缺失的记录（仅当记录未被并发替换时）。
+func (p *Pool) forget(ref EntryRef, stale Entry) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur, ok := p.store.Get(ref)
+	if !ok || cur.State != stale.State || cur.Storage != stale.Storage || cur.Size != stale.Size {
+		return
+	}
+	p.store.Delete(ref)
+	if _, known := p.roots[cur.Storage]; known {
+		p.accounted[cur.Storage] -= nonNegative(cur.Size)
+		p.syncUsageLocked(cur.Storage)
+	}
+}
+
+// Reserve 做一次**非变更**的容量预检：当前记账下是否存在能容纳 size 字节的盘。
+//
+// 它不占位（BeginWrite 才做原子预留），用于调用方在消费输入流前判断「值不值得
+// 进入缓存写路径」。size 为负 ⇒ ErrInvalidSize；超过单条目上限 ⇒ ErrEntryTooLarge。
+func (p *Pool) Reserve(size int64) error {
+	if size < 0 {
+		return ErrInvalidSize
+	}
+	if p.cfg.MaxEntryBytes > 0 && size > p.cfg.MaxEntryBytes {
+		return ErrEntryTooLarge
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrPoolClosed
+	}
+	_, err := p.sel.Pick(size)
+	return err
+}
+
+// SetAvailable 回填某块盘最近一次探测到的可用字节（<0 表示探测失效/未知）。
+//
+// 度量回传义务：选盘器在每次 SetUsage 时都需要**最近一次探测值**，传 0 会把
+// 「未知」误判为「已满」。池内部保留该值并在 Commit/预留/失效时一并回传，
+// 装配层的周期性探测结果经本方法更新。
+func (p *Pool) SetAvailable(idx int, available int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrPoolClosed
+	}
+	if _, ok := p.roots[idx]; !ok {
+		return fmt.Errorf("cache: 存储盘 %d 不在池中", idx)
+	}
+	p.available[idx] = available
+	p.syncUsageLocked(idx)
+	return nil
+}
+
+// BeginWrite 为 ref 开启一次写入事务：校验身份/上限/物理名，选盘并预留字节，
+// 最后在锁外创建中间文件（.sproxy-staging/<LocalName>.sproxy-staging.<nonce>.tmp）。
+//
+// 不判定缓存策略（裁决：策略在消费层 CachedFS）。任何返回错误都意味着**本次不缓存**，
+// 调用方可在尚未消费输入流时 fail-open 直连远端。
+func (p *Pool) BeginWrite(ref EntryRef, size int64) (*WriteHandle, error) {
+	if err := validateWriteRequest(p.cfg.MaxEntryBytes, ref, size); err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, ErrPoolClosed
+	}
+	idx, err := p.pickStorageLocked(ref, size)
+	if err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	p.nextResID++
+	resID := p.nextResID
+	p.pending[resID] = reservation{storage: idx, size: size}
+	p.accounted[idx] += size
+	p.syncUsageLocked(idx)
+	p.mu.Unlock()
+
+	root := p.roots[idx]
+	// 落盘前以真实文件系统探测大小写/物理名冲突（任务 2 义务；内存预检不是唯一防线）。
+	_, owned := p.store.Get(ref)
+	if perr := probeConflict(root, ref.LocalName(), owned); perr != nil {
+		p.releaseReservation(resID)
+		return nil, perr
+	}
+	stagingPath, file, serr := createStaging(root, ref.LocalName())
+	if serr != nil {
+		p.releaseReservation(resID)
+		return nil, serr
+	}
+	return &WriteHandle{
+		pool:          p,
+		ref:           ref,
+		storage:       idx,
+		finalPath:     filepath.Join(root, filepath.FromSlash(ref.LocalName())),
+		stagingPath:   stagingPath,
+		file:          file,
+		resID:         resID,
+		maxEntryBytes: p.cfg.MaxEntryBytes,
+	}, nil
+}
+
+// Commit 写入（或更新）一条条目记录并原子落盘快照（用于重建、状态迁移等不由
+// WriteHandle 产生的记录；写事务请走 WriteHandle.Commit）。
+//
+// 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
+// 会先被抵扣）。
+func (p *Pool) Commit(e Entry) error {
+	if !validState(e.State) {
+		return fmt.Errorf("%w: %q", ErrInvalidState, e.State)
+	}
+	if err := e.ref().Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRef, err)
+	}
+	return p.commitEntry(e, 0)
+}
+
+// InvalidatePrefix 失效某卷内路径前缀命中的**全部条目**（完整条目与所有部分条目）。
+//
+// 前缀匹配按路径段边界（path == prefix 或 path 以 prefix+"/" 开头），避免
+// `o/user/a` 误伤 `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
+// 释放记账，物理删除与快照落盘在锁外执行。
+func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
+	doomed, err := p.detachPrefix(volume, strings.Trim(pathPrefix, "/"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range doomed {
+		if rerr := removeEntryFile(p.roots, e); rerr != nil {
+			errs = append(errs, rerr)
+		}
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	return errors.Join(errs...)
+}
+
+// detachPrefix 在锁内移除命中前缀的记录并释放记账，返回被移除的条目。
+// 物理删除与快照落盘由调用方在锁外完成。
+func (p *Pool) detachPrefix(volume, prefix string) ([]Entry, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
+	doomed := make([]Entry, 0)
+	for _, e := range p.store.Snapshot() {
+		if e.Volume != volume || !pathHasPrefix(e.Path, prefix) {
+			continue
+		}
+		p.store.Delete(e.ref())
+		if _, known := p.roots[e.Storage]; known {
+			p.accounted[e.Storage] -= nonNegative(e.Size)
+		}
+		doomed = append(doomed, e)
+	}
+	for idx := range p.roots {
+		p.syncUsageLocked(idx)
+	}
+	return doomed, nil
+}
+
+// removeEntryFile 删除条目的物理文件（不存在视为成功；未知盘跳过）。
+func removeEntryFile(roots map[int]string, e Entry) error {
+	root, ok := roots[e.Storage]
+	if !ok {
+		return nil
+	}
+	full := filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))
+	if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cache: 删除 %q: %w", full, err)
+	}
+	return nil
+}
+
+// Close 停止接受新写入并落盘状态库（幂等）。在途写句柄由调用方负责 Abort/Commit。
+func (p *Pool) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	p.mu.Unlock()
+	return p.store.Flush()
+}
+
+// pickStorageLocked 为 ref 选择落盘盘：优先文件亲和（同一 owner/volume/path 的
+// 完整与部分条目固定在首次分配的盘），其次该 ref 或同文件既有条目所在盘，最后
+// 才走选盘器分配并绑定亲和。调用方须持有 p.mu。
+func (p *Pool) pickStorageLocked(ref EntryRef, size int64) (int, error) {
+	idx, ok, err := p.boundStorageLocked(ref)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		return idx, nil
+	}
+	picked, err := p.sel.Pick(size)
+	if err != nil {
+		return 0, err
+	}
+	if berr := p.sel.Bind(ref, picked.Index); berr != nil {
+		return 0, berr
+	}
+	return picked.Index, nil
+}
+
+// boundStorageLocked 返回已绑定的盘（文件亲和），或同 ref / 同文件既有条目所在盘。
+// 返回 ok=false 表示需要走选盘器分配。
+func (p *Pool) boundStorageLocked(ref EntryRef) (idx int, ok bool, err error) {
+	if affinity, bound := p.sel.Affinity(ref); bound {
+		if affinity.Unavailable {
+			// 已绑定盘不可用：本次不缓存（fail-open），不静默漂移到别的盘
+			// （否则破坏成组淘汰/成组失效的前提）。
+			return 0, true, ErrNoStorage
+		}
+		if _, known := p.roots[affinity.Index]; known {
+			return affinity.Index, true, nil
+		}
+	}
+	if idx, known := p.knownStorageOf(ref); known {
+		_ = p.sel.Bind(ref, idx)
+		return idx, true, nil
+	}
+	if ref.Part != nil {
+		if idx, known := p.knownStorageOf(wholeRef(ref)); known {
+			_ = p.sel.Bind(ref, idx)
+			return idx, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// knownStorageOf 返回 ref 已有记录所在的、池内仍存在的盘索引。
+func (p *Pool) knownStorageOf(ref EntryRef) (int, bool) {
+	prev, ok := p.store.Get(ref)
+	if !ok {
+		return 0, false
+	}
+	if _, known := p.roots[prev.Storage]; !known {
+		return 0, false
+	}
+	return prev.Storage, true
+}
+
+// wholeRef 返回同一文件的完整条目身份。
+func wholeRef(ref EntryRef) EntryRef {
+	return EntryRef{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path}
+}
+
+// releaseReservation 释放在途预留（幂等；未知 ID 为空操作）。
+func (p *Pool) releaseReservation(resID uint64) {
+	if resID == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	res, ok := p.pending[resID]
+	if !ok {
+		return
+	}
+	delete(p.pending, resID)
+	p.accounted[res.storage] -= res.size
+	p.syncUsageLocked(res.storage)
+}
+
+// commitEntry 把条目写入状态库并更新记账，最后在锁外落盘快照。
+//
+// resID 非零表示该条目来自一次 BeginWrite 预留：先释放预留再按新大小入账；
+// 无论成功与否都消费该预留，避免 Abort/Commit 竞态导致重复释放。
+func (p *Pool) commitEntry(e Entry, resID uint64) error {
+	ref := e.ref()
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		p.releaseReservation(resID)
+		return ErrPoolClosed
+	}
+	if _, known := p.roots[e.Storage]; !known {
+		p.mu.Unlock()
+		p.releaseReservation(resID)
+		return fmt.Errorf("cache: 条目存储盘 %d 不在池中", e.Storage)
+	}
+	if resID != 0 {
+		if res, ok := p.pending[resID]; ok {
+			delete(p.pending, resID)
+			p.accounted[res.storage] -= res.size
+			p.syncUsageLocked(res.storage)
+		}
+	}
+	touched := map[int]struct{}{e.Storage: {}}
+	if prev, ok := p.store.Get(ref); ok {
+		if _, known := p.roots[prev.Storage]; known {
+			p.accounted[prev.Storage] -= nonNegative(prev.Size)
+			touched[prev.Storage] = struct{}{}
+		}
+	}
+	p.accounted[e.Storage] += nonNegative(e.Size)
+	if err := p.store.Put(e); err != nil {
+		p.mu.Unlock()
+		return fmt.Errorf("cache: 写入状态库: %w", err)
+	}
+	for idx := range touched {
+		p.syncUsageLocked(idx)
+	}
+	p.mu.Unlock()
+	return p.store.Flush()
+}
+
+// syncUsageLocked 把某盘当前记账与实际可用字节回填给选盘器。调用方须持有 p.mu。
+func (p *Pool) syncUsageLocked(idx int) {
+	if _, known := p.roots[idx]; !known {
+		return
+	}
+	used := p.accounted[idx]
+	if used < 0 {
+		used = 0
+	}
+	_ = p.sel.SetUsage(idx, used, p.available[idx])
+}
+
+// WriteHandle 是一次缓存写入事务：数据先落中间文件，Commit 时 fsync + rename
+// 转正并记录条目；Abort 丢弃中间文件并释放预留。方法可被并发调用（内部加锁）。
+type WriteHandle struct {
+	pool          *Pool
+	ref           EntryRef
+	storage       int
+	finalPath     string
+	stagingPath   string
+	file          *os.File
+	resID         uint64
+	maxEntryBytes int64
+
+	mu      sync.Mutex
+	written int64
+	done    bool
+}
+
+// Write 把 p 写入中间文件并累计字节数（超过单条目上限返回 ErrEntryTooLarge）。
+func (h *WriteHandle) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done {
+		return 0, ErrWriteHandleDone
+	}
+	if h.maxEntryBytes > 0 && h.written+int64(len(p)) > h.maxEntryBytes {
+		return 0, ErrEntryTooLarge
+	}
+	n, err := h.file.Write(p)
+	h.written += int64(n)
+	return n, err
+}
+
+// Abort 放弃本次写入：关闭并删除中间文件、释放预留。幂等；Commit 之后为 no-op。
+func (h *WriteHandle) Abort() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.abortLocked()
+}
+
+// abortLocked 执行 Abort 的实际清理（调用方须持有 h.mu）。成功后设置 done，
+// 保证不会二次释放预留或误删已转正的文件。
+func (h *WriteHandle) abortLocked() {
+	if h.done {
+		return
+	}
+	h.done = true
+	if h.file != nil {
+		_ = h.file.Close()
+		h.file = nil
+	}
+	if h.stagingPath != "" {
+		_ = os.Remove(h.stagingPath)
+	}
+	h.pool.releaseReservation(h.resID)
+	h.resID = 0
+}
+
+// Commit 结束写入事务：fsync → rename 为完整物理名 → 记录条目（默认 clean）。
+//
+// state 为空串时按 StateClean 处理；写穿远端失败等场景由调用方显式传
+// StateLocalOnly。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
+// 字节数为准**（声明的 size 用于选盘预留估计，流式写入可能与之不同）。
+//
+// rename 成功但状态落盘失败时返回错误并保留已转正的文件（启动重建会以
+// unverified 兜底），不会回滚数据。
+func (h *WriteHandle) Commit(size int64, state State) error {
+	if size < 0 {
+		return ErrInvalidSize
+	}
+	if state == "" {
+		state = StateClean
+	}
+	if !validState(state) {
+		return fmt.Errorf("%w: %q", ErrInvalidState, state)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done {
+		return ErrWriteHandleDone
+	}
+	if h.maxEntryBytes > 0 && h.written > h.maxEntryBytes {
+		h.abortLocked()
+		return ErrEntryTooLarge
+	}
+	if err := h.file.Sync(); err != nil {
+		h.abortLocked()
+		return fmt.Errorf("cache: 同步中间文件: %w", err)
+	}
+	if err := h.file.Close(); err != nil {
+		h.file = nil
+		h.abortLocked()
+		return fmt.Errorf("cache: 关闭中间文件: %w", err)
+	}
+	h.file = nil
+	if err := os.MkdirAll(filepath.Dir(h.finalPath), 0o700); err != nil {
+		h.abortLocked()
+		return fmt.Errorf("cache: 创建目标目录: %w", err)
+	}
+	if err := os.Rename(h.stagingPath, h.finalPath); err != nil {
+		h.abortLocked()
+		return fmt.Errorf("cache: 转正中间文件 %q: %w", h.finalPath, err)
+	}
+	// 自此文件已转正：失败路径不得再删除它（否则数据丢失）。
+	h.done = true
+
+	entry := Entry{
+		Owner:    h.ref.Owner,
+		Volume:   h.ref.Volume,
+		Path:     h.ref.Path,
+		Part:     clonePart(h.ref.Part),
+		Size:     h.written,
+		State:    state,
+		Storage:  h.storage,
+		AccessAt: time.Now().Unix(),
+	}
+	if info, err := os.Stat(h.finalPath); err == nil {
+		// 与 sync.Entry.MTime 一致：纳秒（供 local_only 的 Stat 合成元信息）。
+		entry.MTime = info.ModTime().UnixNano()
+	}
+	if err := h.pool.commitEntry(entry, h.resID); err != nil {
+		h.resID = 0
+		return err
+	}
+	h.resID = 0
+	return nil
+}
+
+// validateWriteRequest 是 BeginWrite 的纯校验部分（不做 IO）。
+func validateWriteRequest(maxEntryBytes int64, ref EntryRef, size int64) error {
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRef, err)
+	}
+	if size < 0 {
+		return ErrInvalidSize
+	}
+	if maxEntryBytes > 0 && size > maxEntryBytes {
+		return ErrEntryTooLarge
+	}
+	if localNameTooLong(ref.LocalName()) {
+		return fmt.Errorf("%w: %q", ErrLocalNameTooLong, ref.LocalName())
+	}
+	return nil
+}
+
+// localNameTooLong 报告本地物理名（含中间文件后缀）是否超过段名上限。
+//
+// 部分条目的末段 = 远端末段 + 窗口位点后缀，可能超过 255；中间文件还会再追加
+// .sproxy-staging.<nonce>.tmp。两者任一超限都在落盘前拒绝（fail-open）。
+func localNameTooLong(localName string) bool {
+	_, base := splitLocalName(localName)
+	if len(base) > maxSegmentBytes {
+		return true
+	}
+	return len(base)+stagingOverhead > maxSegmentBytes
+}
+
+// splitLocalName 按最后一个 "/" 拆分目录前缀与末段。
+func splitLocalName(name string) (dir, base string) {
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		return name[:i], name[i+1:]
+	}
+	return "", name
+}
+
+// stagingRelPath 返回中间文件的相对路径：.sproxy-staging/<dir>/<base>.sproxy-staging.<nonce>.tmp。
+func stagingRelPath(localName, nonce string) string {
+	dir, base := splitLocalName(localName)
+	staged := base + stagingInfix + nonce + stagingSuffix
+	if dir == "" {
+		return stagingNamespace + "/" + staged
+	}
+	return stagingNamespace + "/" + dir + "/" + staged
+}
+
+// createStaging 在 root 下创建中间文件（目录按需创建，文件 O_EXCL 0600）。
+func createStaging(root, localName string) (string, *os.File, error) {
+	nonce, err := newStagingNonce()
+	if err != nil {
+		return "", nil, err
+	}
+	full := filepath.Join(root, filepath.FromSlash(stagingRelPath(localName, nonce)))
+	if mkErr := os.MkdirAll(filepath.Dir(full), 0o700); mkErr != nil {
+		return "", nil, fmt.Errorf("cache: 创建中间目录: %w", mkErr)
+	}
+	f, openErr := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if openErr != nil {
+		return "", nil, fmt.Errorf("cache: 创建中间文件 %q: %w", full, openErr)
+	}
+	return full, f, nil
+}
+
+// newStagingNonce 生成 16 个 hex 字符的随机名。
+func newStagingNonce() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("cache: 生成中间文件随机名: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// probeConflict 在落盘前用真实文件系统探测 localName 处的物理名冲突。
+//
+// 逐段对照目录项：出现「仅大小写不同」的同名项即冲突（大小写不敏感文件系统会
+// 互相覆盖；保守起见大小写敏感文件系统同样拒绝）；末段已存在时只有该条目自身
+// （owned=true，且不是目录）才允许覆盖写入，否则视为他人文件。
+// 中间层路径不存在即返回 nil（随后由 MkdirAll 新建）。
+func probeConflict(root, localName string, owned bool) error {
+	segs := strings.Split(localName, "/")
+	cur := root
+	for i, seg := range segs {
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("cache: 探测目标目录 %q: %w", cur, err)
+		}
+		exact, exactIsDir, folded := scanSegment(entries, seg)
+		if folded != "" {
+			return fmt.Errorf("%w: 目录 %q 内已存在仅大小写不同的 %q（目标 %q）",
+				ErrPathConflict, cur, folded, seg)
+		}
+		if exact == "" {
+			return nil
+		}
+		full := filepath.Join(cur, exact)
+		if i == len(segs)-1 {
+			return finalSegmentConflict(full, exactIsDir, owned)
+		}
+		if !exactIsDir {
+			return fmt.Errorf("%w: 中间路径 %q 不是目录", ErrPathConflict, full)
+		}
+		cur = full
+	}
+	return nil
+}
+
+// scanSegment 在目录项中查找目标段：exact 是同名项（及是否目录），folded 是首个
+// 仅大小写不同的同名项。
+func scanSegment(entries []os.DirEntry, seg string) (exact string, isDir bool, folded string) {
+	for _, d := range entries {
+		name := d.Name()
+		switch {
+		case name == seg:
+			exact, isDir = name, d.IsDir()
+		case folded == "" && strings.EqualFold(name, seg):
+			folded = name
+		}
+	}
+	return exact, isDir, folded
+}
+
+// finalSegmentConflict 判定末段的既有项能否被本条目覆盖写入。
+func finalSegmentConflict(full string, isDir, owned bool) error {
+	if isDir {
+		return fmt.Errorf("%w: 目标 %q 是目录", ErrPathConflict, full)
+	}
+	if !owned {
+		return fmt.Errorf("%w: 目标 %q 已存在且不属于本条目", ErrPathConflict, full)
+	}
+	return nil
+}
+
+// pathHasPrefix 判定 path 是否命中路径段边界前缀（prefix 为空表示全部命中）。
+func pathHasPrefix(path, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// validState 报告 s 是否为已知持久状态。
+func validState(s State) bool {
+	return s == StateClean || s == StateLocalOnly || s == StateUnverified
+}
+
+// nonNegative 把负值（损坏快照/外部写入）归零，避免记账被逆向放大。
+func nonNegative(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// clonePart 深拷贝位点，避免条目与句柄共享可变指针。
+func clonePart(p *Part) *Part {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
