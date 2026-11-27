@@ -538,13 +538,34 @@ func (p *Pool) Commit(e Entry) error {
 // `o/user/a` 误伤 `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
 // 释放记账，物理删除与快照落盘在锁外执行。重建进行中返回 ErrRebuilding（不得与
 // 整盘扫描的删除/对账并发）。
+//
+// 与 InvalidateCleanPrefix 的分工：本方法连 `local_only` 一并清（整卷删除/显式清空等
+// **放弃本地副本**的场景），`CachedFS.Delete` 用 InvalidateCleanPrefix 保护待补传数据。
 func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
+	_, err := p.invalidatePrefix(volume, pathPrefix, false)
+	return err
+}
+
+// InvalidateCleanPrefix 失效前缀命中的 clean/unverified 条目，**保留 local_only**，
+// 返回被移除的条目数。
+//
+// 为什么保留 local_only：它的数据尚未上传远端，是**唯一的本地副本**；调用方（如
+// pkg/transfer 的写失败自清）会把 `Delete` 当作失败清理手段，若在这里连带删除 local_only，
+// 唯一副本就被抹掉（数据丢失）。local_only 只能由补传成功（转 clean）或用户显式
+// force purge（InvalidatePrefix / 整卷删除）处置。
+func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
+	return p.invalidatePrefix(volume, pathPrefix, true)
+}
+
+// invalidatePrefix 是 InvalidatePrefix / InvalidateCleanPrefix 的共同实现；
+// keepLocalOnly=true 时跳过 local_only 条目。
+func (p *Pool) invalidatePrefix(volume, pathPrefix string, keepLocalOnly bool) (int, error) {
 	if p.rebuilding.Load() {
-		return ErrRebuilding
+		return 0, ErrRebuilding
 	}
-	doomed, err := p.detachPrefix(volume, strings.Trim(pathPrefix, "/"))
+	doomed, err := p.detachPrefix(volume, strings.Trim(pathPrefix, "/"), keepLocalOnly)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var errs []error
 	for _, e := range doomed {
@@ -555,12 +576,12 @@ func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 	if ferr := p.store.Flush(); ferr != nil {
 		errs = append(errs, ferr)
 	}
-	return errors.Join(errs...)
+	return len(doomed), errors.Join(errs...)
 }
 
 // detachPrefix 在锁内移除命中前缀的记录并释放记账，返回被移除的条目。
-// 物理删除与快照落盘由调用方在锁外完成。
-func (p *Pool) detachPrefix(volume, prefix string) ([]Entry, error) {
+// 物理删除与快照落盘由调用方在锁外完成。keepLocalOnly=true 时跳过 local_only 记录。
+func (p *Pool) detachPrefix(volume, prefix string, keepLocalOnly bool) ([]Entry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -575,6 +596,9 @@ func (p *Pool) detachPrefix(volume, prefix string) ([]Entry, error) {
 	for _, e := range p.store.Snapshot() {
 		if e.Volume != volume || !pathHasPrefix(e.Path, prefix) {
 			continue
+		}
+		if keepLocalOnly && e.State == StateLocalOnly {
+			continue // 待补传的唯一本地副本：删除路径不得清除
 		}
 		p.store.Delete(e.ref())
 		if _, known := p.roots[e.Storage]; known {

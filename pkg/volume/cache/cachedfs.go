@@ -521,39 +521,62 @@ func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// Delete 透传删除；远端确认删除（或远端本就不存在）后失效本地条目。
+// Delete 透传删除；远端确认删除（或远端本就不存在）后失效本地 **clean/unverified** 条目。
 //
 // 顺序不可颠倒（数据安全）：远端删除**失败**时必须保留本地副本（尤其 `local_only`
 // 尚未上传的数据），否则会出现「远端没有、本地也删了」的丢失。
 //
 // 幂等（任务 12b）：inner 返回 `fs.ErrNotExist` 视为**成功**——远端对象已被带外删除时，
-// 本地 `local_only`/`clean` 条目正是需要清理的残留（用户显式删除优先于 local_only 保护，
-// 设计 §7/§8.5）；不看这条分支，残留条目会在缓存里永久占位直到核对/重建。
+// 本地 `clean` 条目正是需要清理的残留，不看这条分支会在缓存里永久占位直到核对/重建。
+//
+// **`local_only` 不被删除路径清除**（任务 13-I2 闭口）：它是尚未上传的**唯一本地副本**，
+// 而调用方（如 `pkg/transfer.writeUnique` 的写失败自清）会把 `Delete` 当作失败清理手段——
+// 若这里连带删除 local_only，唯一副本就被抹掉（数据丢失）。local_only 只能由补传成功
+// （转 clean）或用户显式 force purge（`Invalidate` / 整卷删除，走 `InvalidatePrefix`）处置。
 func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	err := c.inner.Delete(ctx, p)
 	if err == nil {
-		c.invalidate(p)
+		c.invalidateClean(p)
 		return nil
 	}
 	if !errors.Is(err, stdfs.ErrNotExist) {
 		return err
 	}
-	// 远端本就不存在 ⇒ 删除目标状态已满足，清掉本地残留后按成功返回。
-	c.invalidate(p)
+	// 远端本就不存在 ⇒ 删除目标状态已满足，清掉本地 clean 残留后按成功返回。
+	c.invalidateClean(p)
 	return nil
 }
 
-// invalidate 失效 p 的前缀（完整条目 + 全部部分条目）的缓存（best-effort，失败仅告警）。
+// invalidate 失效 p 的前缀（完整条目 + 全部部分条目，**含 local_only**）的缓存
+// （best-effort，失败仅告警）。
+//
+// 用途限定：**内容已被替换**的场景（写穿成功后转正前清旧副本、改名/复制/移动的目标前缀）。
+// 这些场景下旧 local_only 副本描述的正是被替换掉的旧内容，保留它只会让本节点读到陈旧
+// 数据；这正是设计 §7「用户显式写优先于 local_only 保护」的落地形态。
 func (c *CachedFS) invalidate(p string) {
 	if err := c.Invalidate(p); err != nil {
 		slog.Warn("缓存前缀失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
 	}
 }
 
-// Invalidate 显式失效 p 前缀的缓存并返回错误（**强一致入口**）。
+// invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 local_only**（best-effort）。
+//
+// 用于删除类路径（`Delete`）：删除请求只作用于可丢弃的缓存副本，待补传的唯一副本
+// 由补传流程或显式 force purge 处置。
+func (c *CachedFS) invalidateClean(p string) {
+	if c.pool == nil {
+		return
+	}
+	if _, err := c.pool.InvalidateCleanPrefix(c.opts.Volume, strings.Trim(p, "/")); err != nil {
+		slog.Warn("缓存 clean 前缀失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
+	}
+}
+
+// Invalidate 显式失效 p 前缀的缓存并返回错误（**强一致入口 / force purge**）。
 //
 // 供装配层在「内容已被本层不可见的方式替换」时使用（如 presign 直传完成后 settle），
 // 与内部 best-effort 失效共用同一实现；缓存未启用（pool==nil）时为空操作。
+// **含 local_only**：这是用户显式清理入口，其在设计 §7 中优先于 local_only 保护。
 func (c *CachedFS) Invalidate(p string) error {
 	if c.pool == nil {
 		return nil

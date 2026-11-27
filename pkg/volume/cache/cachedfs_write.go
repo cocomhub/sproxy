@@ -6,20 +6,29 @@
 // 三条不可协商的语义：
 //  1. **流水线双写**：源流经容错 tee 同时喂给远端 inner 与本地缓存中间文件——绝不
 //     「先整份写本地再读回上传」（整文件二次拷贝 / 2× 磁盘峰值）。本地与远端消费同一份字节。
-//  2. **本地失败不中断远端**：本地盘 ENOSPC/EIO/超过单条目上限只放弃本地副本（容错 tee
-//     不把本地错误返回给源消费方），远端照常收到完整内容。
+//  2. **本地失败不中断远端**：本地盘写失败（EIO/ENOSPC 等）或超过单条目上限时，只放弃本地
+//     副本（容错 tee 不把本地错误返回给源消费方），远端照常收到完整内容。
 //  3. **已消费输入后绝不回退直传**：fail-open 直连 inner 只在「尚未消费任何字节」时成立
 //     （池不可用 / 策略 nocache / 容量预检或选盘失败）。一旦把 tee 交给 inner，回退只会把
 //     已被读走的流再次交出去——那正是截断型缺陷的形态。
 //
 // 条目收敛（远端写结束后，见 settleTeeWrite）：
 //   - 远端成功 + 本地完整 ⇒ fsync + rename 转 `clean`（写穿正常路径不需要 local_only）；
-//   - 远端失败 + 本地完整 ⇒ `local_only`（唯一的本地副本；补传流程按状态库扫描收口，
-//     见任务 14），原样返回远端错误；
-//   - 其余 ⇒ Abort 中间文件（本地不完整时不留下半份缓存），原样返回远端错误。
+//   - 远端失败（**瞬时/传输类**）+ 本地完整 ⇒ `local_only`（唯一的本地副本；补传流程按
+//     状态库扫描收口，见任务 14），原样返回远端错误；
+//   - 其余（本地不完整 / ctx 取消 / 权限等永久拒绝 / 无法识别的错误）⇒ Abort 中间文件
+//     （不留半份缓存、不留永不可补传的幽灵条目），原样返回远端错误。
 //
 // 覆盖写：进入写穿事务后先失效同路径旧条目（完整条目 + 全部窗口部分条目），避免写穿成功后
 // 仍命中旧副本。失效放在 BeginWrite 之后：预检/选盘失败时旧条目保持可用。
+//
+// **取舍（M2）**：写穿成功只做**前置**失效，没有「后置失效」。原因是本层写入期间可能有并发
+// 读者按旧条目回源并把 content 回填为 clean——它的回填内容来自远端**旧**对象（本次写入尚未
+// 完成），写成功后该 clean 条目即陈旧。当前接受这一窗口（最长到下一次 `ttl_verify` 核对）：
+// 前后双失效的收益是收窄该窗口，代价是每次写多一次前缀扫描；与 Rename/Move 的「前置 + 后置」
+// 不同，写穿的目标路径正是本事务自己转正的对象，后置失效会把自己刚转正的条目也删掉（需要
+// 带「保留本事务条目」的例外语义），复杂度不成比例。若任务 17/19 判定窗口不可接受，应改为
+// 「后置失效 + 按 (storage, LocalName) 排除本事务条目」的实现。
 package cache
 
 import (
@@ -28,8 +37,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"sync"
+	"syscall"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -60,9 +71,11 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 // **不消费 reader**——调用方（pkg/transfer、pkg/cloud）据此回落 `Stat + WriteFile`；
 // 若这里先消费再报「未实现」，回落分支只会拿到已耗尽的流（静默写空文件）。
 //
-// inner 返回 (false, nil)（目标已存在）时，本地完整副本仍标 `clean`：调用方语义是
-// 「本节点判定目标不存在才调用」，返回已存在即判定为幂等命中（目标内容即本次内容），
-// 本地副本因此可继续参与读加速（设计 §8.3.3「以远端为准」）。
+// **`(false, nil)`（目标已存在）不转正本地副本**（任务 13-C1）：远端内容不由本次字节决定，
+// 把本地副本标 `clean` 会让后续读（尤其 `pkg/cloud` 的 `idempotentMatch` 读回目标卷）命中
+// 「调用方这次要写的字节」⇒ 必然与本地一致 ⇒ 把真实冲突误判为已交付成功（W1/W3 覆写保护被
+// 绕过）。因此这里丢弃中间文件并失效可能存在的旧条目，只返回 `(false, nil)`。若将来要保留
+// 本地副本，必须先证明其与远端相等（Stat size + checksum/ETag），而不是假定。
 func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size, mtime int64) (bool, error) {
 	w, ok := c.inner.(syncpkg.WriteIfAbsent)
 	if !ok {
@@ -78,6 +91,13 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	}
 	tee := &writethroughTee{src: r, h: h}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
+	if err == nil && !written {
+		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。旧条目也可能对应
+		// 另一个远端内容，一并失效后交给下一次读回源。
+		h.Abort()
+		c.invalidate(p)
+		return false, nil
+	}
 	c.settleTeeWrite(h, tee, size, err)
 	return written, err
 }
@@ -198,6 +218,10 @@ func (t *writethroughTee) bytesWritten() int64 {
 }
 
 // settleTeeWrite 在远端写结束后收敛 tee 对应的本地条目（h 为 nil 时为空操作）。
+//
+// 只有**可重试的瞬时/传输失败**才把完整本地副本留成 local_only；ctx 取消、权限/只读/配额
+// 等永久拒绝与无法识别的错误一律 Abort（fail-closed）——否则会留下 Stat/OpenRead 可见、
+// 却永不可补传也永不淘汰的幽灵条目（任务 13-I1）。
 func (c *CachedFS) settleTeeWrite(h *WriteHandle, t *writethroughTee, declared int64, remoteErr error) {
 	if h == nil {
 		return
@@ -210,35 +234,77 @@ func (c *CachedFS) settleTeeWrite(h *WriteHandle, t *writethroughTee, declared i
 			// 远端已成功：缓存转正失败只影响命中率，绝不能升级为业务错误。
 			slog.Warn("缓存写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
-	case remoteErr != nil && complete:
-		// 远端失败但本地完整：唯一的本地副本转待补传（补传流程按状态库扫描 local_only）。
+	case remoteErr != nil && complete && isTransientRemoteWriteErr(remoteErr):
+		// 远端瞬时失败但本地完整：唯一的本地副本转待补传（补传流程按状态库扫描 local_only）。
 		if err := h.Commit(written, StateLocalOnly); err != nil {
 			slog.Warn("缓存写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}
-		slog.Warn("写穿远端失败，本地副本转为待补传（local_only）", "volume", c.opts.Volume)
+		slog.Warn("写穿远端失败，本地副本转为待补传（local_only）", "volume", c.opts.Volume, "error", remoteErr)
 	default:
-		// 本地未完整（本地盘失败 / 源被中断 / tee 未被读到底）：丢弃中间文件，不留半份缓存。
+		// 本地副本未达完整（本地盘失败 / 源未读到 EOF 且未写满声明大小），或远端失败不可重试
+		// （ctx 取消 / 永久拒绝 / 无法识别）：丢弃中间文件，不留半份缓存与不可补传的幽灵条目。
 		h.Abort()
 	}
 }
 
-// settleStagedWrite 收敛 staged 写穿的本地副本（语义同 settleTeeWrite）。
+// settleStagedWrite 收敛 staged 写穿的本地副本（语义与失败分类同 settleTeeWrite）。
 func (c *CachedFS) settleStagedWrite(h *WriteHandle, written int64, complete bool, remoteErr error) {
 	switch {
 	case remoteErr == nil && complete:
 		if err := h.Commit(written, StateClean); err != nil {
 			slog.Warn("缓存 staged 写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
-	case remoteErr != nil && complete:
+	case remoteErr != nil && complete && isTransientRemoteWriteErr(remoteErr):
 		if err := h.Commit(written, StateLocalOnly); err != nil {
 			slog.Warn("缓存 staged 写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}
-		slog.Warn("staged 写穿远端失败，本地副本转为待补传（local_only）", "volume", c.opts.Volume)
+		slog.Warn("staged 写穿远端失败，本地副本转为待补传（local_only）", "volume", c.opts.Volume, "error", remoteErr)
 	default:
 		h.Abort()
 	}
+}
+
+// isTransientRemoteWriteErr 报告远端写错误是否属于**可重试的瞬时/传输失败**——只有这类错误
+// 才值得把完整的本地副本留成 local_only 等补传。
+//
+// 判定刻意保守（fail-closed）：
+//   - `context.Canceled` / `context.DeadlineExceeded` 是**调用方**的意图，不是远端故障 ⇒
+//     不保留（否则用户取消会留下幽灵文件）；
+//   - 明确的永久拒绝（权限 / 只读 / 配额 / 非法路径等）没有统一的哨兵错误，一律按「无法识别」
+//     ⇒ 不保留；
+//   - 只有可识别的传输瞬时错误才保留：`net.Error` 超时、连接被重置/中止/拒绝、管道断开、
+//     传输提前 EOF（`io.ErrUnexpectedEOF` / `fs.ErrUnexpectedEOF`）。
+//
+// stale 数据方向安全：识别错误（把永久错误当瞬时）会留下不可补传的幽灵条目，因此这里宁可
+// 少认（多丢一份本地副本，只损失补传机会）也不扩大 local_only 的产生面。
+func isTransientRemoteWriteErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	for _, sentinel := range []error{
+		io.ErrUnexpectedEOF,
+		io.ErrClosedPipe,
+		net.ErrClosed,
+		syscall.ECONNRESET,
+		syscall.ECONNREFUSED,
+		syscall.ECONNABORTED,
+		syscall.ETIMEDOUT,
+		syscall.EPIPE,
+	} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 // stagedDeclaredSize 解析 staging 文件的声明大小：优先调用方给出的 size（>0），否则以文件

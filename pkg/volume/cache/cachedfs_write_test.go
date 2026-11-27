@@ -20,12 +20,15 @@ package cache_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	stdfs "io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -76,9 +79,17 @@ type absentCapableFS struct {
 	am        sync.Mutex
 	absentHit int
 	exists    bool
+	// noConsume 为真时**不读输入流**就返回已存在（模拟目标检查在消费前完成的实现）。
+	noConsume bool
 }
 
 func (f *absentCapableFS) WriteIfAbsent(_ context.Context, p string, r io.Reader, _, _ int64) (bool, error) {
+	if f.noConsume {
+		f.am.Lock()
+		f.absentHit++
+		f.am.Unlock()
+		return false, nil
+	}
 	data, rerr := io.ReadAll(r)
 	f.am.Lock()
 	f.absentHit++
@@ -107,6 +118,7 @@ type stagedCapableFS struct {
 	stagedPath     string
 	stagedReadable bool
 	writeErr       error
+	received       string
 }
 
 func (f *stagedCapableFS) WriteFromStagedPath(_ context.Context, relPath, stagedPath string, _, _ int64) error {
@@ -119,6 +131,7 @@ func (f *stagedCapableFS) WriteFromStagedPath(_ context.Context, relPath, staged
 	f.mu.Unlock()
 	f.stagedPath = stagedPath
 	f.stagedReadable = true
+	f.received = string(data)
 	return f.writeErr
 }
 
@@ -126,6 +139,53 @@ func (f *stagedCapableFS) WriteFromStagedPath(_ context.Context, relPath, staged
 func entriesOf(t *testing.T, pool *cache.Pool, p string) (cache.Entry, bool) {
 	t.Helper()
 	return pool.Lookup(wholeRef(p))
+}
+
+// storeEntry 直接在一次写事务里落一条指定状态的完整条目（构造 local_only 等前置状态）。
+func storeEntry(t *testing.T, pool *cache.Pool, p string, data []byte, state cache.State) {
+	t.Helper()
+	storeEntryRef(t, pool, wholeRef(p), data, state)
+}
+
+// storeEntryRef 是 storeEntry 的任意身份版本（部分条目前置状态用）。
+func storeEntryRef(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte, state cache.State) {
+	t.Helper()
+	h, err := pool.BeginWrite(ref, int64(len(data)))
+	if err != nil {
+		t.Fatalf("BeginWrite(%q): %v", ref.LocalName(), err)
+	}
+	if _, werr := h.Write(data); werr != nil {
+		t.Fatalf("Write(%q): %v", ref.LocalName(), werr)
+	}
+	if cerr := h.Commit(int64(len(data)), state); cerr != nil {
+		t.Fatalf("Commit(%q): %v", ref.LocalName(), cerr)
+	}
+}
+
+// assertNoStagingFiles 断言盘根下没有残留的 write-transaction 中间文件
+// （`.sproxy-staging/` 目录本身可能留下，但其中不得再有 `.sproxy-staging.<nonce>.tmp`）。
+func assertNoStagingFiles(t *testing.T, pool *cache.Pool) {
+	t.Helper()
+	root := pool.Root(0)
+	if root == "" {
+		t.Fatal("测试池缺少盘 0")
+	}
+	var leftovers []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil // 目录被并发清理：忽略
+		}
+		if !d.IsDir() && strings.Contains(d.Name(), ".sproxy-staging.") {
+			leftovers = append(leftovers, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历缓存盘 %q: %v", root, err)
+	}
+	if len(leftovers) > 0 {
+		t.Fatalf("staging 中间文件残留: %v", leftovers)
+	}
 }
 
 // TestWriteFile_TeeProducesCleanEntry 锁定正常写穿：远端与本地同时消费同一输入，成功后转 clean。
@@ -183,12 +243,15 @@ func TestWriteFile_LocalFails_RemoteStillCompletes(t *testing.T) {
 func TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
-	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: errRemoteWriteFailed}
+	inner := &writeRecordingFS{
+		fakeFS:   newFakeFS(map[string][]byte{}),
+		writeErr: fmt.Errorf("传输中断: %w", syscall.ECONNRESET),
+	}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
-	if !errors.Is(err, errRemoteWriteFailed) {
+	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
@@ -323,9 +386,10 @@ func TestWriteIfAbsent_TeeProducesCleanEntry(t *testing.T) {
 	}
 }
 
-// TestWriteIfAbsent_ExistsMarksClean 锁定 (false,nil) 分支：目标已存在 ⇒ 本地完整副本以远端
-// 为准转 clean（幂等命中，不报错、不删本地副本）。
-func TestWriteIfAbsent_ExistsMarksClean(t *testing.T) {
+// TestWriteIfAbsent_ExistsDoesNotPoisonCache 锁定 C1 缓存投毒闭口：inner 返回 (false,nil)
+// （目标已存在）时**不得**把「调用方本次要写的字节」转正为本地 clean——`pkg/cloud` 的
+// `idempotentMatch` 会读回目标卷，命中该条目就会把真实冲突误判为已交付成功（W1/W3 保护绕过）。
+func TestWriteIfAbsent_ExistsDoesNotPoisonCache(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &absentCapableFS{
@@ -339,13 +403,34 @@ func TestWriteIfAbsent_ExistsMarksClean(t *testing.T) {
 	if err != nil || written {
 		t.Fatalf("已存在应返回 (false,nil)，got (%v,%v)", written, err)
 	}
-	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateClean {
-		t.Fatalf("已存在时本地副本应以远端为准转 clean：%+v ok=%v", e, ok)
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("目标已存在时不得转正本地副本（缓存投毒）：%+v", e)
 	}
 }
 
-// TestWriteIfAbsent_UnsupportedFailOpenDoesNotInvalidate 锁定：未实现能力时即使调用方传了
+// TestWriteIfAbsent_ExistsNoConsumeClearsStaging 锁定 C1 另一形态：inner 未消费输入就返回
+// 已存在 ⇒ 不留条目、不留 staging 中间文件。
+func TestWriteIfAbsent_ExistsNoConsumeClearsStaging(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &absentCapableFS{
+		writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})},
+		noConsume:        true,
+	}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0)
+	if err != nil || written {
+		t.Fatalf("WriteIfAbsent = (%v,%v)", written, err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("不得留下条目：%+v", e)
+	}
+	assertNoStagingFiles(t, pool)
+}
+
+// TestWriteIfAbsent_UnsupportedKeepsExistingEntry 锁定：未实现能力时即使调用方传了
 // reader，缓存也不被改动（不得因探测失败而失效既有条目）。
 func TestWriteIfAbsent_UnsupportedKeepsExistingEntry(t *testing.T) {
 	t.Parallel()
@@ -392,6 +477,126 @@ func TestWriteFromStagedPath_TeeCopiesAndCleans(t *testing.T) {
 	}
 }
 
+// TestWriteFile_ContextCanceledAborts 锁定 I1：ctx 取消不是远端故障 ⇒ 不落 local_only。
+func TestWriteFile_ContextCanceledAborts(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: context.Canceled}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("应返回 ctx 取消，got %v", err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("ctx 取消不得留下 local_only 幽灵条目：%+v", e)
+	}
+	assertNoStagingFiles(t, pool)
+}
+
+// TestWriteFile_PermanentErrorAborts 锁定 I1：权限/配额等永久拒绝不得转 local_only。
+func TestWriteFile_PermanentErrorAborts(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"permission", stdfs.ErrPermission},
+		{"quota", errors.New("quota exceeded")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			const p = "alice/user/docs/a.txt"
+			inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: c.err}
+			pool := newCachePool(t, 1<<20)
+			f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+			if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); !errors.Is(err, c.err) {
+				t.Fatalf("应原样返回错误，got %v", err)
+			}
+			if e, ok := entriesOf(t, pool, p); ok {
+				t.Fatalf("永久错误不得留下 local_only 幽灵条目：%+v", e)
+			}
+			assertNoStagingFiles(t, pool)
+		})
+	}
+}
+
+// TestWriteFile_TransientNetworkErrorKeepsLocalOnly 锁定 I1 的正向分支：可识别的传输瞬时
+// 错误（连接重置）才保留 local_only。
+func TestWriteFile_TransientNetworkErrorKeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{
+		fakeFS:   newFakeFS(map[string][]byte{}),
+		writeErr: fmt.Errorf("上传中断: %w", syscall.ECONNRESET),
+	}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err == nil {
+		t.Fatal("应返回错误")
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("传输瞬时失败且本地完整应交待补传：%+v ok=%v", e, ok)
+	}
+}
+
+// TestDelete_KeepsLocalOnly 锁定 I2：删除路径不得抹掉待补传的唯一本地副本。
+func TestDelete_KeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/local.bin"
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, newFakeFS(map[string][]byte{}), pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("data"), cache.StateLocalOnly)
+
+	if err := f.Delete(t.Context(), p); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("删除路径不得清除 local_only 唯一副本：%+v ok=%v", e, ok)
+	}
+}
+
+// TestDelete_ClearsCleanEntry 对照：删除路径照常清除 clean 缓存副本。
+func TestDelete_ClearsCleanEntry(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.bin"
+	inner := newFakeFS(map[string][]byte{p: []byte("data")})
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	if got := readAll(t, f, p); got != "data" {
+		t.Fatalf("前置读取 = %q", got)
+	}
+	if err := f.Delete(t.Context(), p); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("删除成功后应清除 clean 缓存副本")
+	}
+}
+
+// TestInvalidate_ForcePurgesLocalOnly 锁定 force purge 语义：显式 Invalidate 仍清 local_only
+// （用户显式清理优先于补传保护）。
+func TestInvalidate_ForcePurgesLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/local.bin"
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, newFakeFS(map[string][]byte{}), pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("data"), cache.StateLocalOnly)
+
+	if err := f.Invalidate(p); err != nil {
+		t.Fatalf("Invalidate: %v", err)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("显式 Invalidate 应清除 local_only（force purge）")
+	}
+}
+
 // TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly 锁定 staged 写穿的失败分支：远端失败但
 // 本地副本完整 ⇒ 转 local_only（不丢唯一本地副本），原样返回错误。
 func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
@@ -401,12 +606,12 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
 		t.Fatalf("写 staging: %v", err)
 	}
-	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: errRemoteWriteFailed}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: fmt.Errorf("传输中断: %w", syscall.ECONNRESET)}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0)
-	if !errors.Is(err, errRemoteWriteFailed) {
+	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
@@ -417,6 +622,11 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 
 // TestWriteFile_OverwriteInvalidatesOldEntry 锁定覆盖写：成功后同一路径读到新内容；同路径
 // 的旧**窗口部分条目**也被失效（否则新文件变小后，Range 读会命中旧窗口的陈旧字节）。
+//
+// 注意（M3）：覆盖写的前置失效按**路径前缀**工作，因此同路径上尚未补传的 local_only 副本
+// 也会被一并清掉——设计 §7（local_only 不可删）与 §8.3.6（覆盖写先失效旧条目）在此冲突；
+// 当前取舍是「用户显式写优先于补传保护」（新内容已成功写穿远端，旧 local_only 描述的是被
+// 替换掉的旧内容，保留只会让本节点读到陈旧字节）。该矛盾留任务 19 在权威文档中统一订正。
 func TestWriteFile_OverwriteInvalidatesOldEntry(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
@@ -432,16 +642,7 @@ func TestWriteFile_OverwriteInvalidatesOldEntry(t *testing.T) {
 		Owner: "alice", Volume: "v", Path: p,
 		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
 	}
-	ph, err := pool.BeginWrite(partRef, 3)
-	if err != nil {
-		t.Fatalf("BeginWrite(part): %v", err)
-	}
-	if _, werr := ph.Write([]byte("old")); werr != nil {
-		t.Fatalf("Write(part): %v", werr)
-	}
-	if cerr := ph.Commit(3, cache.StateClean); cerr != nil {
-		t.Fatalf("Commit(part): %v", cerr)
-	}
+	storeEntryRef(t, pool, partRef, []byte("old"), cache.StateClean)
 
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
