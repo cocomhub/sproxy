@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -561,5 +563,337 @@ func TestOpen_RejectsInvalidConfig(t *testing.T) {
 	}
 	if _, err := cache.Open(cache.Config{Store: store, Storages: []cache.Storage{{Index: 0, Root: "  "}}}); err == nil {
 		t.Fatal("empty root must be rejected")
+	}
+}
+
+// TestPool_WriteHandleCommitFailures 覆盖 Commit 在 rename 之前/之处的失败分支：目标父
+// 目录不可创建、目标被换成目录（重探拒绝）两类，都必须**删掉中间文件**并释放预留，
+// 不得留下脏 staging 或泄漏记账。
+func TestPool_WriteHandleCommitFailures(t *testing.T) {
+	t.Parallel()
+	p := openTestPool(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes})
+
+	t.Run("mkdir fails", func(t *testing.T) {
+		t.Parallel()
+		ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/deep/a"}
+		h := beginWrite(t, p, ref, 5)
+		if _, err := h.Write([]byte("hello")); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		// BeginWrite 之后把中间目录换成普通文件 ⇒ MkdirAll 必失败（跨平台一致）。
+		parent := filepath.Join(p.Root(0), "o", "user")
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			t.Fatalf("mkdir parent: %v", err)
+		}
+		blocker := filepath.Join(parent, "deep")
+		if err := os.WriteFile(blocker, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("place blocker file: %v", err)
+		}
+		if err := h.Commit(5, cache.StateClean); err == nil {
+			t.Fatal("commit must fail when target dir cannot be created")
+		}
+		assertNoStaging(t, p, "o/user/deep")
+		if _, ok := p.Lookup(ref); ok {
+			t.Fatal("no entry must be recorded on failed commit")
+		}
+	})
+
+	t.Run("target becomes directory", func(t *testing.T) {
+		t.Parallel()
+		ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/dirtarget"}
+		h := beginWrite(t, p, ref, 5)
+		if _, err := h.Write([]byte("hello")); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		// 目标路径在探测后被外部建成目录 ⇒ rename 前重探必须拒绝（否则 rename 行为平台相关）。
+		full := filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
+		if err := os.MkdirAll(full, 0o700); err != nil {
+			t.Fatalf("mkdir target: %v", err)
+		}
+		if err := h.Commit(5, cache.StateClean); !errors.Is(err, cache.ErrPathConflict) {
+			t.Fatalf("commit must reject directory target, err=%v", err)
+		}
+		assertNoStaging(t, p, "o/user/dirtarget")
+		if _, ok := p.Lookup(ref); ok {
+			t.Fatal("no entry must be recorded on failed commit")
+		}
+	})
+
+	// 失败必须释放预留：盘能被同等大小的下一次写入复用（每次 500 KiB，上限 1 MiB）。
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/after"}
+	if _, err := p.BeginWrite(ref, 700<<10); err != nil {
+		t.Fatalf("reservation must be released after failures: %v", err)
+	}
+}
+
+// assertNoStaging 断言某条目的中间文件已被清理。
+func assertNoStaging(t *testing.T, p *cache.Pool, relDir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(p.Root(0), ".sproxy-staging", filepath.FromSlash(relDir), "*.tmp"))
+	if err != nil {
+		t.Fatalf("glob staging: %v", err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("staging files must be removed on failure, left=%v", left)
+	}
+}
+
+// TestPool_WriteHandleCommitRetainsFinalAfterSuccess 锁定「rename 成功后失败路径不得删
+// 已转正文件」：Commit 成功后再 Abort 必须保留物理文件与状态记录。
+func TestPool_WriteHandleCommitRetainsFinalAfterSuccess(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	h := beginWrite(t, p, ref, 5)
+	if _, err := h.Write([]byte("hello")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := h.Commit(5, ""); err != nil {
+		t.Fatalf("Commit(empty state): %v", err)
+	}
+	h.Abort()
+	if b, err := readLocal(t, p, ref); err != nil || b != "hello" {
+		t.Fatalf("finalized file must survive later Abort: b=%q err=%v", b, err)
+	}
+	if _, ok := p.Lookup(ref); !ok {
+		t.Fatal("entry must remain after later Abort")
+	}
+}
+
+// TestPool_CommitDefaultsToClean 锁定 state=="" → StateClean 的映射（调用方不传状态即
+// 正常写穿路径）。其余用例都显式传了状态，这一映射必须有独立断言。
+func TestPool_CommitDefaultsToClean(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/default"}
+	h := beginWrite(t, p, ref, 2)
+	if _, err := h.Write([]byte("ok")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := h.Commit(2, ""); err != nil {
+		t.Fatalf("Commit with empty state: %v", err)
+	}
+	e, ok := p.Lookup(ref)
+	if !ok {
+		t.Fatal("entry must exist")
+	}
+	if e.State != cache.StateClean {
+		t.Fatalf("empty state must default to clean, got %q", e.State)
+	}
+}
+
+// TestPool_LookupRejectsNonRegularFile 锁定 Lookup 只接受**普通文件**：条目物理路径被换成
+// 目录（或其它非常规文件）时按不命中处理，不当作缓存命中（跨平台可验证的分支）。
+func TestPool_LookupRejectsNonRegularFile(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/swap"}
+	writeEntry(t, p, ref, "payload")
+	full := filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
+	if err := os.Remove(full); err != nil {
+		t.Fatalf("remove cached file: %v", err)
+	}
+	if err := os.Mkdir(full, 0o700); err != nil {
+		t.Fatalf("replace with dir: %v", err)
+	}
+	if _, ok := p.Lookup(ref); ok {
+		t.Fatal("a directory at the entry path must not be treated as a cache hit")
+	}
+}
+
+// TestPool_ConcurrentBeginWriteNoOversell 在 -race 下并发 BeginWrite 同一池：
+// 每次预留都必须落账，成功数不得超过容量允许的条数（绝不超卖）。
+func TestPool_ConcurrentBeginWriteNoOversell(t *testing.T) {
+	t.Parallel()
+	const (
+		diskBytes = int64(10)
+		each      = int64(1)
+		workers   = 32
+	)
+	p := openTestPool(t, cache.Storage{Index: 0, MaxBytes: diskBytes})
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		got     []*cache.WriteHandle
+		fails   int
+		start   = make(chan struct{})
+		results = make(chan *cache.WriteHandle, workers)
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/f" + strconv.Itoa(i)}
+			h, err := p.BeginWrite(ref, each)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if !errors.Is(err, cache.ErrNoStorage) {
+					t.Errorf("unexpected error: %v", err)
+				}
+				fails++
+				return
+			}
+			results <- h
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	for h := range results {
+		got = append(got, h)
+	}
+	for _, h := range got {
+		h.Abort()
+	}
+	if len(got) > int(diskBytes/each) {
+		t.Fatalf("oversold: %d reservations for capacity %d", len(got), diskBytes/each)
+	}
+	if len(got)+fails != workers {
+		t.Fatalf("bookkeeping mismatch: got=%d fails=%d workers=%d", len(got), fails, workers)
+	}
+	if fails == 0 {
+		t.Fatalf("expected some reservations to be rejected, got %d successes", len(got))
+	}
+}
+
+// TestPool_WriteRejectsBeyondDiskBudget 锁定安全预算：声明大小很小、实际写入远超它
+// 时，Write 必须按「声明 + 所选盘剩余额度」拒绝（ErrEntryTooLarge），不得写盘。
+func TestPool_WriteRejectsBeyondDiskBudget(t *testing.T) {
+	t.Parallel()
+	p := openTestPool(t, cache.Storage{Index: 0, MaxBytes: 100})
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/small"}
+	h := beginWrite(t, p, ref, 1) // 声明 1 字节，盘 100 ⇒ 上限 100
+	if _, err := h.Write(make([]byte, 101)); !errors.Is(err, cache.ErrEntryTooLarge) {
+		t.Fatalf("write far beyond declared size must be rejected, err=%v", err)
+	}
+	h.Abort() // 释放预留，下面的合法写入才能拿到完整额度
+	// 合法区间仍可写：1（声明）+ 99（盘剩余）= 100。
+	h2 := beginWrite(t, p, ref, 1)
+	if _, err := h2.Write(make([]byte, 100)); err != nil {
+		t.Fatalf("write within declared+headroom must succeed: %v", err)
+	}
+	if err := h2.Commit(1, cache.StateClean); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+}
+
+// TestPool_WriteHardCapWithoutMaxEntryBytes 锁定 MaxEntryBytes<=0 时的上界：不再无限制，
+// 而是以所选盘容量为硬上界。
+func TestPool_WriteHardCapWithoutMaxEntryBytes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := cache.OpenStore(filepath.Join(dir, "snapshot.json"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	p, err := cache.Open(cache.Config{
+		Storages:  []cache.Storage{{Index: 0, Root: filepath.Join(dir, "disk"), MaxBytes: 50}},
+		Store:     store,
+		Watermark: 1,
+		// MaxEntryBytes 故意留 0：盘容量是唯一上界。
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	h := beginWrite(t, p, ref, 1)
+	if _, werr := h.Write(make([]byte, 51)); !errors.Is(werr, cache.ErrEntryTooLarge) {
+		t.Fatalf("write beyond disk capacity must be rejected when MaxEntryBytes<=0, err=%v", werr)
+	}
+}
+
+// TestPool_CommitRejectsLateConflict 锁定 TOCTOU 防线：BeginWrite 探测通过后，外部进程
+// 在目标路径放下外来文件 ⇒ Commit 的 rename 前重探必须拒绝转正（删 staging、不记条目）。
+func TestPool_CommitRejectsLateConflict(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/late"}
+	h := beginWrite(t, p, ref, 5)
+	if _, err := h.Write([]byte("hello")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	full := filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(full, []byte("foreign"), 0o600); err != nil {
+		t.Fatalf("plant foreign file: %v", err)
+	}
+	if err := h.Commit(5, cache.StateClean); !errors.Is(err, cache.ErrPathConflict) {
+		t.Fatalf("late conflict must abort commit, err=%v", err)
+	}
+	b, err := os.ReadFile(full)
+	if err != nil || string(b) != "foreign" {
+		t.Fatalf("foreign file must be untouched: b=%q err=%v", b, err)
+	}
+	if _, ok := p.Lookup(ref); ok {
+		t.Fatal("no entry must be recorded when commit is rejected")
+	}
+	left, _ := filepath.Glob(filepath.Join(p.Root(0), ".sproxy-staging", "o", "user", "late*"))
+	if len(left) != 0 {
+		t.Fatalf("staging must be removed on conflict, left=%v", left)
+	}
+}
+
+// TestPool_CommitEntryReplacesAndAdds 覆盖 Pool.Commit 的记账：新增条目累加、
+// 同 ref 覆盖按「新-旧」抵扣。
+func TestPool_CommitEntryReplacesAndAdds(t *testing.T) {
+	t.Parallel()
+	p := openTestPool(t, cache.Storage{Index: 0, MaxBytes: 100})
+	writePlainFile(t, p.Root(0), "o/user/a", 30)
+	writePlainFile(t, p.Root(0), "o/user/b", 20)
+	refA := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	refB := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/b"}
+
+	if err := p.Commit(cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 30, State: cache.StateClean, Storage: 0}); err != nil {
+		t.Fatalf("commit add: %v", err)
+	}
+	if err := p.Reserve(70); err != nil {
+		t.Fatalf("after 30 used, 70 must fit: %v", err)
+	}
+	if err := p.Reserve(71); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("oversize must be rejected, err=%v", err)
+	}
+	// 覆盖为 10 字节：占用 30→10。
+	if err := p.Commit(cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateClean, Storage: 0}); err != nil {
+		t.Fatalf("commit replace: %v", err)
+	}
+	if e, ok := p.Lookup(refA); !ok || e.Size != 10 {
+		t.Fatalf("replaced entry = %+v ok=%v", e, ok)
+	}
+	if err := p.Reserve(90); err != nil {
+		t.Fatalf("after replacement used must be 10: %v", err)
+	}
+	if err := p.Reserve(91); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("used must be 10, 91 must not fit: %v", err)
+	}
+	// 第二条条目入账后 10+20=30 ⇒ 70 可放、71 不可。
+	if err := p.Commit(cache.Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 20, State: cache.StateClean, Storage: 0}); err != nil {
+		t.Fatalf("commit second: %v", err)
+	}
+	if err := p.Reserve(70); err != nil {
+		t.Fatalf("10+20 used, 70 must fit: %v", err)
+	}
+	if err := p.Reserve(71); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("10+20 used, 71 must not fit: %v", err)
+	}
+	if _, ok := p.Lookup(refB); !ok {
+		t.Fatal("second entry must exist")
+	}
+}
+
+// writePlainFile 在盘根下按相对路径写入内容（构造重建/外部写入场景的物理文件）。
+func writePlainFile(t *testing.T, root, rel string, size int) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(full, make([]byte, size), 0o600); err != nil {
+		t.Fatalf("write %q: %v", full, err)
 	}
 }

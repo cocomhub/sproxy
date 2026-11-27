@@ -299,3 +299,41 @@ func (s *Selector) SetUsage(idx int, used, available int64) error {
 	s.storages[pos].AvailableKnown = true
 	return nil
 }
+
+// FreeAfter 返回在为 size 字节预留之后，该盘还能容纳的**额外**字节数（>=0）。
+//
+// 用于写入事务的硬预算：BeginWrite 按声明大小预留，但流式源可能写入更多；调用方
+// 以「声明大小 + FreeAfter」为上限拒绝超额写入，避免用远超声明的数据把盘写满。
+// 调用方只应在 size 已被 Pick（或等价预检）判定可容纳之后使用。
+//
+// 固定盘（MaxBytes>0）按水位内的剩余额度计算（Used 已含本次预留）；动态盘以物理
+// Available 为准（Available 不含本次预留，故扣除 size 与 ReserveMin）；容量未知的
+// 动态盘没有可信上界 ⇒ 返回 0（只允许写入声明大小）。未知索引返回 0。
+func (s *Selector) FreeAfter(idx int, size int64) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pos, ok := s.posByIndex[idx]
+	if !ok {
+		return 0
+	}
+	st := s.storages[pos]
+	if st.MaxBytes > 0 {
+		used := st.Used
+		if used < 0 {
+			used = 0
+		}
+		free := s.watermarkBytes(st.MaxBytes) - used
+		if free < 0 {
+			return 0
+		}
+		return free
+	}
+	if !st.AvailableKnown || st.Available < 0 {
+		return 0
+	}
+	free := st.Available - size - s.reserveMin
+	if free < 0 {
+		return 0
+	}
+	return free
+}

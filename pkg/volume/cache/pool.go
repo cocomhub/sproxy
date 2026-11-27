@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,9 @@ var (
 	ErrPoolClosed = errors.New("cache: 缓存池已关闭")
 	// ErrInvalidRef 表示条目身份不可安全落盘（见 EntryRef.Validate）。
 	ErrInvalidRef = errors.New("cache: 非法缓存条目身份")
-	// ErrEntryTooLarge 表示条目超过单条目字节上限（Config.MaxEntryBytes）。
-	ErrEntryTooLarge = errors.New("cache: 条目超过单条目大小上限")
+	// ErrEntryTooLarge 表示本次写入超过单条目字节上限（Config.MaxEntryBytes）或
+	// 所选存储盘的可用预算（声明大小 + 盘剩余额度）。
+	ErrEntryTooLarge = errors.New("cache: 条目超过单条目/存储盘允许的大小上限")
 	// ErrLocalNameTooLong 表示本地物理名（含中间文件后缀）超过文件系统段名上限。
 	ErrLocalNameTooLong = errors.New("cache: 本地物理名过长")
 	// ErrPathConflict 表示目标物理路径已存在且不属于本条目，或存在仅大小写不同的
@@ -182,6 +184,9 @@ func (p *Pool) Root(idx int) string {
 // 并释放记账（对齐设计「evicting = clean 记录 + 物理文件缺失的自愈态」）；
 // `local_only` 记录**保留**（其数据尚未上传远端，删除会丢失补传依据，标记不可恢复
 // 交由补传/核对流程处理）。其它 IO 错误同样按不命中处理（缓存是加速层，失败即回源）。
+//
+// 探测用 os.Lstat（不跟随符号链接）：缓存根内被放入的符号链接不得让读路径落到池外
+// 文件（与 probeConflict 的目录项语义一致）；非普通文件一律按不命中处理。
 func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	e, ok := p.store.Get(ref)
 	if !ok {
@@ -191,8 +196,8 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))); err != nil {
-		if errors.Is(err, fs.ErrNotExist) && e.State != StateLocalOnly {
+	if info, lerr := os.Lstat(filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))); lerr != nil || !info.Mode().IsRegular() {
+		if errors.Is(lerr, fs.ErrNotExist) && e.State != StateLocalOnly {
 			p.forget(ref, e)
 		}
 		return Entry{}, false
@@ -279,6 +284,9 @@ func (p *Pool) BeginWrite(ref EntryRef, size int64) (*WriteHandle, error) {
 	p.pending[resID] = reservation{storage: idx, size: size}
 	p.accounted[idx] += size
 	p.syncUsageLocked(idx)
+	// 硬预算：声明大小 + 该盘此刻的剩余额度。流式源可能写入远超声明的字节，
+	// 不设此上限就能用「小声明 + 大写入」绕过磁盘预算。
+	maxBytes := p.hardCapLocked(idx, size)
 	p.mu.Unlock()
 
 	root := p.roots[idx]
@@ -294,15 +302,36 @@ func (p *Pool) BeginWrite(ref EntryRef, size int64) (*WriteHandle, error) {
 		return nil, serr
 	}
 	return &WriteHandle{
-		pool:          p,
-		ref:           ref,
-		storage:       idx,
-		finalPath:     filepath.Join(root, filepath.FromSlash(ref.LocalName())),
-		stagingPath:   stagingPath,
-		file:          file,
-		resID:         resID,
-		maxEntryBytes: p.cfg.MaxEntryBytes,
+		pool:        p,
+		ref:         ref,
+		storage:     idx,
+		finalPath:   filepath.Join(root, filepath.FromSlash(ref.LocalName())),
+		stagingPath: stagingPath,
+		file:        file,
+		resID:       resID,
+		maxBytes:    maxBytes,
+		renameFn:    os.Rename,
 	}, nil
+}
+
+// hardCapLocked 计算一次写入事务允许写入的硬上限（调用方须持有 p.mu）。
+//
+// 取「声明大小 + 所选盘剩余额度」与单条目上限中的较小者：声明大小保证源至少能写满
+// 它声明的内容；剩余额度保证超额写入不会挤占其它条目/把盘写满。MaxEntryBytes<=0
+// 时逐盘容量就是唯一硬上界（动态盘容量未知 ⇒ 退化为声明大小）。
+func (p *Pool) hardCapLocked(idx int, size int64) int64 {
+	cap := size
+	if free := p.sel.FreeAfter(idx, size); free > 0 {
+		if free > math.MaxInt64-cap {
+			cap = math.MaxInt64
+		} else {
+			cap += free
+		}
+	}
+	if p.cfg.MaxEntryBytes > 0 && cap > p.cfg.MaxEntryBytes {
+		cap = p.cfg.MaxEntryBytes
+	}
+	return cap
 }
 
 // Commit 写入（或更新）一条条目记录并原子落盘快照（用于重建、状态迁移等不由
@@ -530,29 +559,36 @@ func (p *Pool) syncUsageLocked(idx int) {
 // WriteHandle 是一次缓存写入事务：数据先落中间文件，Commit 时 fsync + rename
 // 转正并记录条目；Abort 丢弃中间文件并释放预留。方法可被并发调用（内部加锁）。
 type WriteHandle struct {
-	pool          *Pool
-	ref           EntryRef
-	storage       int
-	finalPath     string
-	stagingPath   string
-	file          *os.File
-	resID         uint64
-	maxEntryBytes int64
+	pool        *Pool
+	ref         EntryRef
+	storage     int
+	finalPath   string
+	stagingPath string
+	file        *os.File
+	resID       uint64
+	// renameFn 是转正实现，恒为 os.Rename；作为实例字段而非包级变量，使测试能在自己
+	// 的句柄上注入 rename 失败（跨平台确定性覆盖该失败分支，且不影响并行用例）。
+	renameFn func(oldPath, newPath string) error
+	// maxBytes 是本次事务允许写入的硬上限（见 Pool.hardCapLocked）：声明大小 + 所选盘
+	// 剩余额度，并受单条目上限约束。超出即 ErrEntryTooLarge（调用方 fail-open）。
+	maxBytes int64
 
 	mu      sync.Mutex
 	written int64
 	done    bool
 }
 
-// Write 把 p 写入中间文件并累计字节数（超过单条目上限返回 ErrEntryTooLarge）。
+// Write 把 p 写入中间文件并累计字节数（超过硬上限返回 ErrEntryTooLarge，
+// 不写入任何字节）。硬上限同时约束单条目大小与所选盘可用预算（见 maxBytes）。
 func (h *WriteHandle) Write(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.done {
 		return 0, ErrWriteHandleDone
 	}
-	if h.maxEntryBytes > 0 && h.written+int64(len(p)) > h.maxEntryBytes {
-		return 0, ErrEntryTooLarge
+	if int64(len(p)) > h.maxBytes-h.written {
+		return 0, fmt.Errorf("%w: 已写 %d 字节、本次再写 %d 会超过上限 %d",
+			ErrEntryTooLarge, h.written, len(p), h.maxBytes)
 	}
 	n, err := h.file.Write(p)
 	h.written += int64(n)
@@ -584,11 +620,25 @@ func (h *WriteHandle) abortLocked() {
 	h.resID = 0
 }
 
-// Commit 结束写入事务：fsync → rename 为完整物理名 → 记录条目（默认 clean）。
+// finishFile 同步并关闭中间文件；两个错误合并返回（先 Sync 再 Close，关闭总是执行），
+// 句柄置空以便后续清理路径不再重复关闭。调用方须持有 h.mu。
+func (h *WriteHandle) finishFile() error {
+	serr := h.file.Sync()
+	cerr := h.file.Close()
+	h.file = nil
+	return errors.Join(serr, cerr)
+}
+
+// Commit 结束写入事务：fsync → 冲突重探 → rename 为完整物理名 → 记录条目（默认 clean）。
 //
 // state 为空串时按 StateClean 处理；写穿远端失败等场景由调用方显式传
 // StateLocalOnly。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
 // 字节数为准**（声明的 size 用于选盘预留估计，流式写入可能与之不同）。
+//
+// 防 TOCTOU：BeginWrite 的探测到这里的 rename 之间可能有外部进程在目标路径放下
+// 外来文件；rename 前在句柄锁内**重跑一次冲突探测**，目标已存在且不属于本条目
+// （状态库无该 ref 记录）⇒ 删中间文件并返回 ErrPathConflict，绝不覆盖。本进程内的
+// 并发写入由句柄/池锁隔离，**多进程**互斥由装配层的启动期 filelock 保证（任务 12）。
 //
 // rename 成功但状态落盘失败时返回错误并保留已转正的文件（启动重建会以
 // unverified 兜底），不会回滚数据。
@@ -608,25 +658,24 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 	if h.done {
 		return ErrWriteHandleDone
 	}
-	if h.maxEntryBytes > 0 && h.written > h.maxEntryBytes {
+	if h.written > h.maxBytes {
 		h.abortLocked()
 		return ErrEntryTooLarge
 	}
-	if err := h.file.Sync(); err != nil {
+	if err := h.finishFile(); err != nil {
 		h.abortLocked()
-		return fmt.Errorf("cache: 同步中间文件: %w", err)
+		return fmt.Errorf("cache: 落盘中间文件: %w", err)
 	}
-	if err := h.file.Close(); err != nil {
-		h.file = nil
-		h.abortLocked()
-		return fmt.Errorf("cache: 关闭中间文件: %w", err)
-	}
-	h.file = nil
 	if err := os.MkdirAll(filepath.Dir(h.finalPath), 0o700); err != nil {
 		h.abortLocked()
 		return fmt.Errorf("cache: 创建目标目录: %w", err)
 	}
-	if err := os.Rename(h.stagingPath, h.finalPath); err != nil {
+	_, owned := h.pool.store.Get(h.ref)
+	if perr := probeConflict(h.pool.Root(h.storage), h.ref.LocalName(), owned); perr != nil {
+		h.abortLocked()
+		return perr
+	}
+	if err := h.renameFn(h.stagingPath, h.finalPath); err != nil {
 		h.abortLocked()
 		return fmt.Errorf("cache: 转正中间文件 %q: %w", h.finalPath, err)
 	}
@@ -637,13 +686,13 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 		Owner:    h.ref.Owner,
 		Volume:   h.ref.Volume,
 		Path:     h.ref.Path,
-		Part:     clonePart(h.ref.Part),
+		Part:     h.ref.Part, // Entry.Part 是共享身份的一部分，不可变；Store.Put 内部深拷贝
 		Size:     h.written,
 		State:    state,
 		Storage:  h.storage,
 		AccessAt: time.Now().Unix(),
 	}
-	if info, err := os.Stat(h.finalPath); err == nil {
+	if info, err := os.Lstat(h.finalPath); err == nil {
 		// 与 sync.Entry.MTime 一致：纳秒（供 local_only 的 Stat 合成元信息）。
 		entry.MTime = info.ModTime().UnixNano()
 	}
@@ -810,13 +859,4 @@ func nonNegative(v int64) int64 {
 		return 0
 	}
 	return v
-}
-
-// clonePart 深拷贝位点，避免条目与句柄共享可变指针。
-func clonePart(p *Part) *Part {
-	if p == nil {
-		return nil
-	}
-	cp := *p
-	return &cp
 }

@@ -534,3 +534,40 @@ func TestSelector_Concurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestSelector_FreeAfter 锁定写入事务的硬预算口径：固定盘按水位内剩余额度、
+// 动态盘按物理 Available 扣除预留与 reserve、容量未知的动态盘返回 0（只允许声明大小）。
+func TestSelector_FreeAfter(t *testing.T) {
+	t.Parallel()
+	// 固定盘：水位 1，MaxBytes=100，Used=30（含本次预留 10）⇒ 还能再写 70。
+	fixed := cache.NewSelector([]cache.Storage{{Index: 0, MaxBytes: 100, Used: 30}},
+		cache.SelectorOptions{Watermark: 1})
+	if got := fixed.FreeAfter(0, 10); got != 70 {
+		t.Fatalf("fixed FreeAfter = %d, want 70", got)
+	}
+	// 水位 0.5：水位内上限 50，Used=30 ⇒ 20。
+	half := cache.NewSelector([]cache.Storage{{Index: 0, MaxBytes: 100, Used: 30}},
+		cache.SelectorOptions{Watermark: 0.5})
+	if got := half.FreeAfter(0, 10); got != 20 {
+		t.Fatalf("half FreeAfter = %d, want 20", got)
+	}
+	// 动态盘：Available=100，本次预留 20，reserve=5 ⇒ 75。
+	dyn := cache.NewSelector([]cache.Storage{{Index: 1, MaxBytes: 0, Available: 100, AvailableKnown: true}},
+		cache.SelectorOptions{Watermark: 1, ReserveMin: 5})
+	if got := dyn.FreeAfter(1, 20); got != 75 {
+		t.Fatalf("dynamic FreeAfter = %d, want 75", got)
+	}
+	// 容量未知的动态盘与未知索引 ⇒ 0（无可信上界）。
+	unknown := cache.NewSelector([]cache.Storage{{Index: 2, MaxBytes: 0}}, cache.SelectorOptions{Watermark: 1})
+	if got := unknown.FreeAfter(2, 0); got != 0 {
+		t.Fatalf("unknown FreeAfter = %d, want 0", got)
+	}
+	if got := dyn.FreeAfter(9, 0); got != 0 {
+		t.Fatalf("missing index FreeAfter = %d, want 0", got)
+	}
+	// 预留已超出剩余额度 ⇒ 下限 0（不得为负）。
+	tight := cache.NewSelector([]cache.Storage{{Index: 0, MaxBytes: 10, Used: 10}}, cache.SelectorOptions{Watermark: 1})
+	if got := tight.FreeAfter(0, 10); got != 0 {
+		t.Fatalf("tight FreeAfter = %d, want 0", got)
+	}
+}
