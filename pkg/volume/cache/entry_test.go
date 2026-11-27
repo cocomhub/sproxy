@@ -1,0 +1,161 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache_test
+
+import (
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+)
+
+func TestEntryRef_LocalName(t *testing.T) {
+	t.Parallel()
+	whole := cache.EntryRef{Owner: "alice", Volume: "cloud", Path: "alice/user/docs/a.txt"}
+	if got := whole.LocalName(); got != "alice/user/docs/a.txt" {
+		t.Fatalf("whole name = %q", got)
+	}
+	part := whole
+	part.Part = &cache.Part{Window: 3, Off: 4 << 20, End: 5 << 20}
+	if got := part.LocalName(); got != "alice/user/docs/a.txt.sproxy-part.3.W4194304-5242880" {
+		t.Fatalf("part name = %q", got)
+	}
+}
+
+func TestEntryRef_Validate(t *testing.T) {
+	t.Parallel()
+	bad := []string{"../x", "/abs", "a/../../b", "a:b", "CON", "a/ ", ""}
+	for _, p := range bad {
+		if err := (cache.EntryRef{Owner: "o", Volume: "v", Path: p}).Validate(); err == nil {
+			t.Errorf("path %q should be rejected", p)
+		}
+	}
+}
+
+// TestEntryRef_Validate_AcceptsLegalPaths 锁定合法路径不被误拒——否则「恒返回错误」的
+// Validate 也能通过上面的拒绝用例（变异命中验证）。
+func TestEntryRef_Validate_AcceptsLegalPaths(t *testing.T) {
+	t.Parallel()
+	good := []string{
+		"o/user/a.txt",
+		"o/user/docs/nested/a.txt",
+		"o/user/.hidden",
+		"o/user/a b.txt",
+		"o/user/a.sproxy-part.3.W4194304-5242880",
+	}
+	for _, p := range good {
+		if err := (cache.EntryRef{Owner: "o", Volume: "v", Path: p}).Validate(); err != nil {
+			t.Errorf("path %q should be accepted, got %v", p, err)
+		}
+	}
+}
+
+// TestEntryRef_Validate_RejectsEmptyOrUnsafeOwnerVolume 锁定 Owner/Volume 也是单段安全名。
+func TestEntryRef_Validate_RejectsEmptyOrUnsafeOwnerVolume(t *testing.T) {
+	t.Parallel()
+	cases := []cache.EntryRef{
+		{Owner: "", Volume: "v", Path: "o/user/a"},
+		{Owner: "..", Volume: "v", Path: "o/user/a"},
+		{Owner: "o", Volume: "", Path: "o/user/a"},
+		{Owner: "o", Volume: "a/b", Path: "o/user/a"},
+		{Owner: "o", Volume: "NUL", Path: "o/user/a"},
+	}
+	for _, ref := range cases {
+		if err := ref.Validate(); err == nil {
+			t.Errorf("ref %+v should be rejected", ref)
+		}
+	}
+}
+
+// TestEntryRef_Validate_RejectsBadPart 锁定部分条目的位点必须非负且 End>Off（End 为开区间）。
+func TestEntryRef_Validate_RejectsBadPart(t *testing.T) {
+	t.Parallel()
+	base := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	for _, part := range []*cache.Part{
+		{Window: -1, Off: 0, End: 1},
+		{Window: 0, Off: -1, End: 1},
+		{Window: 0, Off: 1, End: 1},
+		{Window: 0, Off: 2, End: 1},
+	} {
+		ref := base
+		ref.Part = part
+		if err := ref.Validate(); err == nil {
+			t.Errorf("part %+v should be rejected", *part)
+		}
+	}
+	ok := base
+	ok.Part = &cache.Part{Window: 0, Off: 0, End: 1}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("legal part rejected: %v", err)
+	}
+}
+
+func TestEntryRef_Validate_RejectsUnsafePathSegments(t *testing.T) {
+	t.Parallel()
+	bad := []string{
+		"o//user/a",      // 空段
+		"o/user/a/",      // 尾随分隔符 ⇒ 空段
+		"o/user/CON.txt", // Windows 保留名（基名判定）
+		"o/user/a.",      // 尾随点
+		"o/user/a ",      // 尾随空格
+		"o/user/a\x00b",  // 控制字符
+	}
+	for _, p := range bad {
+		if err := (cache.EntryRef{Owner: "o", Volume: "v", Path: p}).Validate(); err == nil {
+			t.Errorf("path %q should be rejected", p)
+		}
+	}
+}
+
+func TestSafeSegment(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		seg string
+		ok  bool
+	}{
+		{"a.txt", true},
+		{".hidden", true},
+		{"a b", true},
+		{"CON.txt", false},
+		{"lpt9", false},
+		{"COM10", true}, // 仅 COM1-9 保留
+		{"..", false},
+		{"a/b", false},
+		{"a\\b", false},
+		{"a:b", false},
+		{"", false},
+		{"a.", false},
+		{"a ", false},
+		{".__x", false},
+	}
+	for _, tc := range cases {
+		if got := cache.SafeSegment(tc.seg); got != tc.ok {
+			t.Errorf("SafeSegment(%q) = %v, want %v", tc.seg, got, tc.ok)
+		}
+	}
+}
+
+func TestConflictsCaseInsensitive(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		names []string
+		want  string
+		hit   bool
+	}{
+		{"空列表", nil, "", false},
+		{"无冲突", []string{"a.txt", "b.txt", "dir/c.txt"}, "", false},
+		{"大小写冲突", []string{"a.txt", "B.txt", "A.TXT"}, "A.TXT", true},
+		{"完全相同也算冲突", []string{"a.txt", "a.txt"}, "a.txt", true},
+		{"目录段同样适用", []string{"alice/user/a", "Alice/user/a"}, "Alice/user/a", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, hit := cache.ConflictsCaseInsensitive(tc.names)
+			if got != tc.want || hit != tc.hit {
+				t.Errorf("ConflictsCaseInsensitive(%v) = (%q,%v), want (%q,%v)", tc.names, got, hit, tc.want, tc.hit)
+			}
+		})
+	}
+}
