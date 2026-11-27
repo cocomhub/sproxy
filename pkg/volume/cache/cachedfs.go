@@ -472,16 +472,22 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 	return err
 }
 
-// Rename 透传改名；**目标前缀先失效**（设计 §8.5「to 旧条目先失效」），源前缀在成功后失效。
+// Rename 透传改名，采用**前置 + 后置双失效**作用于目标前缀，源前缀在成功后失效。
 //
-// 先失效 to 是安全的：任何成功改名都会让 to 的旧缓存失效，提前丢弃只可能多一次回源；
-// 失败时保留 from 缓存（from 内容未变）。不可反过来「先失效 from」——那会在改名失败时
-// 白白丢掉仍然有效的缓存，且 local_only 数据会失去可见性。
+// 为什么目标要失效两次（TOCTOU 闭合）：前置失效（设计 §8.5「to 旧条目先失效」）只覆盖
+// 「改名开始前已存在的 to 旧缓存」；而前置失效与底层改名完成之间，并发读者可能按**旧 to**
+// 回源并把内容重新回填为 clean 条目 ⇒ 改名成功后仍会命中陈旧 to。因此成功分支必须再失效
+// 一次 to，把这段窗口内被回填的条目一并清掉。失败时不再失效 to 之外的东西：此时 to 内容
+// 未变（改名未发生），多清一次只多一次回源，代价可忽略。
+//
+// 不可反过来「先失效 from」——那会在改名失败时白白丢掉仍然有效的缓存，且 local_only
+// 数据会失去可见性。
 func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
 	c.invalidate(to)
 	if err := c.inner.Rename(ctx, from, to); err != nil {
 		return err
 	}
+	c.invalidate(to) // 后置：清掉改名完成前被并发回填的 to 缓存（见上方 TOCTOU 说明）
 	c.invalidate(from)
 	return nil
 }
@@ -848,7 +854,8 @@ func (c *CachedFS) IsLocalVolume() bool {
 	return ok && lv.IsLocalVolume()
 }
 
-// Move 转发同卷移动；目标前缀先失效、源前缀成功后失效；底层未实现 ⇒ ErrUnsupported。
+// Move 转发同卷移动；目标前缀前置 + 后置双失效（TOCTOU 与 Rename 同因），源前缀成功后失效；
+// 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 	m, ok := c.inner.(syncpkg.Mover)
 	if !ok {
@@ -858,11 +865,13 @@ func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 	if err := m.Move(ctx, from, to); err != nil {
 		return err
 	}
+	c.invalidate(to) // 后置：清掉移动完成前被并发回填的 to 缓存
 	c.invalidate(from)
 	return nil
 }
 
-// Copy 转发同卷复制；目标前缀先失效（复制会替换目标内容）；底层未实现 ⇒ ErrUnsupported。
+// Copy 转发同卷复制；目标前缀为写入目标，故与 Rename/Move 同口径做**前置 + 后置双失效**
+// （成功路径不再残留「复制完成前被并发回填的 to 旧内容」）；底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
 	cp, ok := c.inner.(syncpkg.Copier)
 	if !ok {
@@ -876,7 +885,7 @@ func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// Link 转发硬链接；目标前缀先失效（新名字可能覆盖旧缓存）；底层未实现 ⇒ ErrUnsupported。
+// Link 转发硬链接；目标前缀同 Copy 做**前置 + 后置双失效**；底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Link(ctx context.Context, from, to string) error {
 	l, ok := c.inner.(syncpkg.Linker)
 	if !ok {

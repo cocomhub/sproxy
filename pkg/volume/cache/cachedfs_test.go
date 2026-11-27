@@ -1062,3 +1062,75 @@ func TestNewCachedFS_ValidatesOptions(t *testing.T) {
 		t.Fatalf("未启用缓存（pool=nil）应允许构造：%v", err)
 	}
 }
+
+// refillFS 在 Rename/Move **内部**（前置失效之后、调用返回之前）回调注入一次缓存回填，
+// 复现「并发读者把旧 to 内容重新写回 clean 条目」的 TOCTOU 序列。
+type refillFS struct {
+	*fakeFS
+	onChange func()
+}
+
+func (f *refillFS) Rename(ctx context.Context, from, to string) error {
+	if err := f.fakeFS.Rename(ctx, from, to); err != nil {
+		return err
+	}
+	if f.onChange != nil {
+		f.onChange()
+	}
+	return nil
+}
+
+func (f *refillFS) Move(ctx context.Context, from, to string) error { return f.Rename(ctx, from, to) }
+
+// TestRenameMovePostInvalidateClosesRefillWindow 锁定安全审查 MEDIUM：前置失效后、底层改名
+// 完成前被并发回填的 to 缓存，必须在成功分支被**后置失效**清掉；否则改名后仍命中陈旧内容。
+func TestRenameMovePostInvalidateClosesRefillWindow(t *testing.T) {
+	t.Parallel()
+	const from = "alice/user/docs/a.txt"
+	const to = "alice/user/docs/b.txt"
+
+	cases := []struct {
+		name string
+		op   func(ctx context.Context, f *cache.CachedFS, from, to string) error
+	}{
+		{name: "Rename", op: func(ctx context.Context, f *cache.CachedFS, from, to string) error {
+			return f.Rename(ctx, from, to)
+		}},
+		{name: "Move", op: func(ctx context.Context, f *cache.CachedFS, from, to string) error {
+			return f.Move(ctx, from, to)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := newCachePool(t, 1<<20)
+			inner := &refillFS{fakeFS: newFakeFS(map[string][]byte{from: []byte("old-a"), to: []byte("old-b")})}
+			// 在底层变更内部回填 to 的旧内容（模拟前置失效后、改名完成前的并发读者）。
+			inner.onChange = func() {
+				h, err := pool.BeginWrite(wholeRef(to), 5)
+				if err != nil {
+					t.Errorf("回填 BeginWrite: %v", err)
+					return
+				}
+				if _, werr := h.Write([]byte("stale")); werr != nil {
+					t.Errorf("回填 Write: %v", werr)
+				}
+				if cerr := h.Commit(5, cache.StateClean); cerr != nil {
+					t.Errorf("回填 Commit: %v", cerr)
+				}
+			}
+			f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+			if err := tc.op(ctx, f, from, to); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if e, ok := pool.Lookup(wholeRef(to)); ok {
+				t.Fatalf("%s 成功后 to 仍残留回填条目：%+v", tc.name, e)
+			}
+			if got := readAll(t, f, to); got != "old-a" {
+				t.Fatalf("%s 后读取 to = %q，期望改名后的新内容（陈旧内容未被清除）", tc.name, got)
+			}
+		})
+	}
+}
