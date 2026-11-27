@@ -40,6 +40,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -406,7 +407,8 @@ func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 // 也避免空根拼出相对路径，让删除/Lstat 落到进程工作目录）。
 //
 // salvageRemoteMissing=true 时（远端明确不存在），把组内「Rebuilt && LastVerifyAt==0 &&
-// Part==nil」的成员改写为 local_only（唯一本地副本，见 handleRemoteMissing），其余照删。
+// Part==nil」且**物理文件仍在**的成员改写为 local_only（唯一本地副本，见 handleRemoteMissing），
+// 其余照删（物理文件已不在的条目转 local_only 只会造出无数据的幽灵记录）。
 func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool) (doomed []Entry, preserved int, done bool) {
 	group, ok := p.verifiableGroupLocked(key, time.Now())
 	if !ok {
@@ -415,10 +417,14 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 	touched := make(map[int]struct{}, len(group))
 	for _, e := range group {
 		if salvageRemoteMissing && salvageableAsLocalOnly(e) {
-			if p.salvageLocked(e) {
+			switch p.salvageLocked(e) {
+			case salvageDone:
 				preserved++
+				continue
+			case salvageFailed:
+				continue // 状态库写入失败：记录原样保留，本轮不删数据（下一轮重试）
 			}
-			continue
+			// salvageUnavailable：物理文件已不存在 ⇒ 按普通条目删除记录（否则留下幽灵）。
 		}
 		p.store.Delete(e.ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
@@ -438,16 +444,47 @@ func salvageableAsLocalOnly(e Entry) bool {
 	return e.Rebuilt && e.LastVerifyAt == 0 && e.Part == nil
 }
 
-// salvageLocked 把条目改写为 local_only 并落状态库（失败时记录保持原状，返回 false）。
-// 不改变大小与盘归属，故无需调整记账。调用方须持有 p.mu。
-func (p *Pool) salvageLocked(e Entry) bool {
+// salvageStatus 是 salvageLocked 的三种结局。
+type salvageStatus int
+
+const (
+	// salvageDone 表示条目已成功改写为 local_only。
+	salvageDone salvageStatus = iota
+	// salvageUnavailable 表示物理文件已不在（或盘不在池中）：记录不应保留为待补传。
+	salvageUnavailable
+	// salvageFailed 表示状态库写入失败：记录原样保留（不降级、不删除）。
+	//
+	// 这是安全网而非可达分支：Store.Put 只在条目身份非法时失败，而组内条目都来自状态库
+	// （载入与写入都经过身份校验）⇒ 实际不会走到这里。保留它的目的是让「写不进去」绝不被
+	// 误判成「文件不存在」而删掉待补传数据。
+	salvageFailed
+)
+
+// salvageLocked 把条目改写为 local_only 并落状态库。
+//
+// 改写前先确认**物理文件仍在**：记录存在但文件已被带外删除时，转 local_only 只会造出
+// 「有记录无数据」的幽灵——它永久占记账且不可淘汰（补传也没有内容可传）。此时返回
+// salvageUnavailable，由调用方按普通条目删除记录。写状态库失败返回 salvageFailed
+// （记录原样保留，本轮不删数据）。
+func (p *Pool) salvageLocked(e Entry) salvageStatus {
+	root, known := p.roots[e.Storage]
+	if !known {
+		return salvageUnavailable
+	}
+	full := filepath.Join(root, filepath.FromSlash(e.ref().LocalName()))
+	info, err := os.Lstat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		slog.Warn("重建条目转待补传前发现本地文件已不存在，按普通条目处理",
+			"path", e.Path, "error", err)
+		return salvageUnavailable
+	}
 	e.State = StateLocalOnly
 	if perr := p.store.Put(e); perr != nil {
 		slog.Warn("缓存核对转待补传写入状态库失败（记录保持原状）", "path", e.Path, "error", perr)
-		return false
+		return salvageFailed
 	}
 	slog.Warn("远端已不存在，重建条目转为待补传（local_only）", "path", e.Path, "bytes", nonNegative(e.Size))
-	return true
+	return salvageDone
 }
 
 // deleteDetached 在池锁外删除已被摘除条目的物理文件并落盘（复用淘汰的删除前复核），
@@ -704,6 +741,6 @@ func (w *VerifyWorker) round(ctx context.Context) {
 	}
 	if stats.Checked > 0 {
 		slog.Info("缓存核对完成", "checked", stats.Checked, "promoted", stats.Promoted,
-			"removed", stats.Removed, "failed", stats.Failed)
+			"removed", stats.Removed, "preserved", stats.Preserved, "failed", stats.Failed)
 	}
 }

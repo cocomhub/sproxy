@@ -6,6 +6,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -179,5 +180,96 @@ func TestVerify_DetachRecheckDuringRebuild(t *testing.T) {
 	}
 	if _, ok := store.Get(ref); !ok {
 		t.Fatal("重建期间记录必须保留")
+	}
+}
+
+// TestVerify_DetachRereadsGroupBeforeRemoval 锁定**删除阶段**的锁内重取全组（M-2）：classify
+// 判定陈旧之后、detach 之前并发写入的待补传成员必须参与保护判定。
+//
+// 用顺序调用两个内部阶段确定性复现「两阶段之间插入写入」的时序：生产里 stat 回调发生在
+// classify 之前，覆盖不到这一段（外层用例只能锁到 classify 阶段）。
+func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	rec, ok := store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
+
+	// 阶段一：按远端大小不符判定陈旧（此刻组内只有 clean 成员）。
+	stale, _, done := p.classifyGroupLocked(verifyTarget{entry: rec, remoteRel: ref.Path}, rec.Size+1, 0)
+	if !done || !stale {
+		t.Fatalf("前置：classify 应判定陈旧（stale=%v done=%v）", stale, done)
+	}
+
+	// 阶段二：classify 与 detach 之间，同文件被写入一条待补传（local_only）部分条目。
+	part := &Part{Window: 0, Off: 0, End: 4 << 20}
+	if err := p.Commit(Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part, Size: 2,
+		State: StateLocalOnly, Storage: 0}); err != nil {
+		t.Fatalf("并发写入待补传条目: %v", err)
+	}
+
+	p.mu.Lock()
+	doomed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	p.mu.Unlock()
+	if done || len(doomed) != 0 || preserved != 0 {
+		t.Fatalf("detach 必须在锁内重取全组并跳过：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	}
+	if _, still := store.Get(ref); !still {
+		t.Fatal("受保护的组不得删除任何记录")
+	}
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); err != nil {
+		t.Fatalf("受保护的组不得删除物理文件: %v", err)
+	}
+
+	// 阶段三：待补传成员消失后，同一次 detach 才真正摘除（证明上面确实是被保护挡住）。
+	partRef := EntryRef{Owner: "o", Volume: "v", Path: ref.Path, Part: part}
+	store.Delete(partRef)
+	p.mu.Lock()
+	doomed, preserved, done = p.detachVerifyGroupLocked(key, false)
+	p.mu.Unlock()
+	if !done || len(doomed) != 1 || preserved != 0 {
+		t.Fatalf("保护解除后应摘除：done=%v doomed=%d preserved=%d", done, len(doomed), preserved)
+	}
+	if _, still := store.Get(ref); still {
+		t.Fatal("记录应已被摘除")
+	}
+}
+
+// TestVerify_SalvageRequiresPhysicalFile 锁定 M-1（第 2 轮）：物理文件已被带外删除时，
+// 重建条目**不得**转为 local_only（否则留下永久占记账、不可淘汰的幽灵），应删除记录。
+func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	rec, ok := store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	rec.State = StateUnverified
+	rec.Rebuilt = true
+	rec.LastVerifyAt = 0
+	if err := store.Put(rec); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); err != nil {
+		t.Fatalf("带外删除物理文件: %v", err)
+	}
+
+	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Preserved != 0 || stats.Removed != 1 {
+		t.Fatalf("stats = %+v，期望 preserved=0 removed=1（不留无数据的幽灵）", stats)
+	}
+	if _, still := store.Get(ref); still {
+		t.Fatal("物理文件不存在时不得保留 local_only 幽灵记录")
 	}
 }
