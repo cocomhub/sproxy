@@ -592,8 +592,9 @@ func TestWriteDeleteInvalidate(t *testing.T) {
 	if err := f.WriteFile(context.Background(), syncpkg.LogicalKey{}, p, strings.NewReader("new"), 3, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if _, ok := pool.Lookup(wholeRef(p)); ok {
-		t.Fatal("覆盖写成功后应失效旧条目")
+	// 写穿：覆盖写成功后本地条目更新为**新内容**（旧条目先失效，再由写穿事务转正）。
+	if e, ok := pool.Lookup(wholeRef(p)); !ok || e.State != cache.StateClean || e.Size != 3 {
+		t.Fatalf("覆盖写成功后条目应为新内容：%+v ok=%v", e, ok)
 	}
 	if got := readAll(t, f, p); got != "new" {
 		t.Fatalf("写后读取 = %q", got)

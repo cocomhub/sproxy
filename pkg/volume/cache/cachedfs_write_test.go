@@ -1,0 +1,495 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache_test
+
+// cachedfs_write_test.go 钉住同步写穿（tee 双写）与 `WriteIfAbsent` 的对外语义（设计 §8.3/§8.4）：
+//
+//  1. 成功路径：上传与本地落盘同时消费输入，远端成功且本地完整 ⇒ 本地转正为 clean 条目；
+//  2. 本地侧失败（写满单条目上限即 ENOSPC 的等价形态）：**不中断**远端流，远端成功即返回
+//     nil，不产生缓存条目；
+//  3. 远端失败但本地已完整 ⇒ 保留 local_only（可读、供补传），原样返回远端错误；
+//  4. 一旦开始消费输入，失败后**绝不**回退直传（内层只被调用一次）；
+//  5. 内层「只读一部分就返回成功」的异常实现不得把截断内容落成缓存条目；
+//  6. fail-open 只发生在尚未消费输入时（策略 nocache / 容量预检失败）；
+//  7. `WriteIfAbsent` 先探测能力：底层未实现 ⇒ ErrUnsupported 且**不消费 reader**；
+//     已存在 ⇒ (false, nil) 且本地副本以远端为准转 clean；
+//  8. `WriteFromStagedPath` 复制已暂存文件并写穿，维持 staging 文件只读契约；
+//  9. 覆盖写成功后同一路径读到新内容（旧条目已失效）。
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+)
+
+// writeRecordingFS 在 fakeFS 之上记录写调用次数与最后一次收到的完整内容；writeErr 非空时
+// 在**读完全部输入之后**返回该错误（模拟「远端收完才失败」）。
+type writeRecordingFS struct {
+	*fakeFS
+	wmu      sync.Mutex
+	calls    int
+	last     []byte
+	writeErr error
+}
+
+func (f *writeRecordingFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, p string, r io.Reader, _, _ int64) error {
+	data, rerr := io.ReadAll(r)
+	f.wmu.Lock()
+	f.calls++
+	f.last = data
+	f.wmu.Unlock()
+	if rerr != nil {
+		return rerr
+	}
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.mu.Lock()
+	f.files[p] = data
+	f.mu.Unlock()
+	return nil
+}
+
+// snapshot 返回写调用次数与最后一次收到的内容（字符串便于断言）。
+func (f *writeRecordingFS) snapshot() (int, string) {
+	f.wmu.Lock()
+	defer f.wmu.Unlock()
+	return f.calls, string(f.last)
+}
+
+// errRemoteWriteFailed 是测试用的远端写失败哨兵（inner 返回它，断言错误原样透传）。
+var errRemoteWriteFailed = errors.New("远端写失败")
+
+// absentCapableFS 在 fakeFS 之上实现 sync.WriteIfAbsent（记录调用与内容，可配置已存在）。
+type absentCapableFS struct {
+	*writeRecordingFS
+	am        sync.Mutex
+	absentHit int
+	exists    bool
+}
+
+func (f *absentCapableFS) WriteIfAbsent(_ context.Context, p string, r io.Reader, _, _ int64) (bool, error) {
+	data, rerr := io.ReadAll(r)
+	f.am.Lock()
+	f.absentHit++
+	f.am.Unlock()
+	if rerr != nil {
+		return false, rerr
+	}
+	if f.exists {
+		return false, nil
+	}
+	f.mu.Lock()
+	f.files[p] = data
+	f.mu.Unlock()
+	return true, nil
+}
+
+func (f *absentCapableFS) absentCalls() int {
+	f.am.Lock()
+	defer f.am.Unlock()
+	return f.absentHit
+}
+
+// stagedCapableFS 在 fakeFS 之上实现 sync.StagedPathReuse（记录 stagedPath 是否保持可读）。
+type stagedCapableFS struct {
+	*fakeFS
+	stagedPath     string
+	stagedReadable bool
+	writeErr       error
+}
+
+func (f *stagedCapableFS) WriteFromStagedPath(_ context.Context, relPath, stagedPath string, _, _ int64) error {
+	data, err := os.ReadFile(stagedPath)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.files[relPath] = data
+	f.mu.Unlock()
+	f.stagedPath = stagedPath
+	f.stagedReadable = true
+	return f.writeErr
+}
+
+// entriesOf 取 pool 中某路径的完整条目（ok=false 表示不存在）。
+func entriesOf(t *testing.T, pool *cache.Pool, p string) (cache.Entry, bool) {
+	t.Helper()
+	return pool.Lookup(wholeRef(p))
+}
+
+// TestWriteFile_TeeProducesCleanEntry 锁定正常写穿：远端与本地同时消费同一输入，成功后转 clean。
+func TestWriteFile_TeeProducesCleanEntry(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	calls, got := inner.snapshot()
+	if calls != 1 || got != "payload" {
+		t.Fatalf("inner 收到 calls=%d data=%q", calls, got)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateClean || e.Size != 7 {
+		t.Fatalf("写穿成功后应落 clean 条目：%+v ok=%v", e, ok)
+	}
+	// 远端内容与缓存一致：读命中本地（不再回源）。
+	if s := readAll(t, f, p); s != "payload" {
+		t.Fatalf("读 = %q", s)
+	}
+}
+
+// TestWriteFile_LocalFails_RemoteStillCompletes 锁定容错 tee：本地写失败（这里用超单条目上限
+// 触发 ENOSPC 等价的本地拒绝）不中断远端，返回值 nil，且不产生缓存条目。
+func TestWriteFile_LocalFails_RemoteStillCompletes(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	body := strings.Repeat("x", 64)
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	// 派生的声明大小恰好通过预检，但实际写入量超过「声明大小 + 盘剩余额度」的硬上限 ⇒
+	// WriteHandle.Write 中途返回 ErrEntryTooLarge（本地盘拒绝，与 ENOSPC 同一失败形态）。
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader(body), 4, 0)
+	if err != nil {
+		t.Fatalf("本地失败不得中断远端，got %v", err)
+	}
+	calls, got := inner.snapshot()
+	if calls != 1 || got != body {
+		t.Fatalf("远端应收到完整内容：calls=%d len=%d", calls, len(got))
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("本地未完整时不得留下缓存条目")
+	}
+}
+
+// TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly 锁定：远端失败但本地完整 ⇒
+// local_only（可读、供补传），原样返回远端错误。
+func TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: errRemoteWriteFailed}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
+	if !errors.Is(err, errRemoteWriteFailed) {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("远端失败且本地完整应交待补传：%+v ok=%v", e, ok)
+	}
+	// 本节点仍需可见（Stat 合成），且读得到本地副本。
+	if s := readAll(t, f, p); s != "payload" {
+		t.Fatalf("local_only 应可读，got %q", s)
+	}
+}
+
+// TestWriteFile_NoFallbackAfterConsumed 锁定：远端中途失败后**不得**把已消费的 reader 再交给
+// inner（回退只会写出截断内容），且本地不完整时不留下条目。
+func TestWriteFile_NoFallbackAfterConsumed(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &partialReadFailFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
+	if !errors.Is(err, errRemoteWriteFailed) {
+		t.Fatalf("应返回远端错误，got %v", err)
+	}
+	if n := inner.writeCalls(); n != 1 {
+		t.Fatalf("已消费输入后不得回退直传：inner.WriteFile 调用次数 = %d", n)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("本地未完整（源仅被部分消费）时不得留下条目")
+	}
+}
+
+// partialReadFailFS 只读一小段源就返回错误（模拟远端中途失败）。
+type partialReadFailFS struct {
+	*fakeFS
+	n atomic.Int64
+}
+
+func (f *partialReadFailFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, _ string, r io.Reader, _, _ int64) error {
+	f.n.Add(1)
+	if _, err := io.ReadFull(r, make([]byte, 2)); err != nil {
+		return err
+	}
+	return errRemoteWriteFailed
+}
+
+func (f *partialReadFailFS) writeCalls() int { return int(f.n.Load()) }
+
+// TestWriteFile_ShortReaderDoesNotCommit 锁定：inner 只读一部分就返回成功（异常实现）时，
+// 不得把截断内容落成 clean 条目（本地未读到 EOF / 未写满声明大小 ⇒ 不完整）。
+func TestWriteFile_ShortReaderDoesNotCommit(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &shortConsumeFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("源未被读到底时不得提交缓存条目（防截断内容被当作完整副本）")
+	}
+}
+
+// shortConsumeFS 只读 2 字节即返回成功（远端失责），用于验证本地完整性判据。
+type shortConsumeFS struct{ *fakeFS }
+
+func (f *shortConsumeFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, _ string, r io.Reader, _, _ int64) error {
+	_, _ = io.ReadFull(r, make([]byte, 2))
+	return nil
+}
+
+// TestWriteFile_PolicyNoCachePassesThrough 锁定 fail-open：策略 nocache 时不进入写穿（不消费
+// 本地），直传 inner 且不产生条目。
+func TestWriteFile_PolicyNoCachePassesThrough(t *testing.T) {
+	t.Parallel()
+	const p = "alice/meta/docs/a.txt" // 非 user 桶 ⇒ 内置规则排除
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if calls, got := inner.snapshot(); calls != 1 || got != "payload" {
+		t.Fatalf("nocache 应直传：calls=%d data=%q", calls, got)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("nocache 路径不得产生缓存条目")
+	}
+}
+
+// TestWriteIfAbsent_Unsupported_DoesNotConsumeReader 锁定能力探测顺序：底层未实现时立即
+// 返回 ErrUnsupported，且不得消费 reader（否则回落分支拿到已耗尽的流）。
+func TestWriteIfAbsent_Unsupported_DoesNotConsumeReader(t *testing.T) {
+	t.Parallel()
+	inner := newFakeFS(nil) // 未实现 WriteIfAbsent
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	pr := &probeReader{}
+	written, err := f.WriteIfAbsent(t.Context(), "alice/user/a", pr, 3, 0)
+	if !errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Fatalf("应返回 ErrUnsupported，got %v", err)
+	}
+	if written {
+		t.Fatal("未实现时不得报告已写入")
+	}
+	if pr.read {
+		t.Fatal("未实现 WriteIfAbsent 时不得消费 reader")
+	}
+}
+
+// TestWriteIfAbsent_TeeProducesCleanEntry 锁定已实现能力的写穿：内层喂完整内容，本地转 clean。
+func TestWriteIfAbsent_TeeProducesCleanEntry(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &absentCapableFS{writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0)
+	if err != nil || !written {
+		t.Fatalf("WriteIfAbsent = (%v,%v)", written, err)
+	}
+	if inner.absentCalls() != 1 {
+		t.Fatalf("内层 WriteIfAbsent 应被调用一次：%d", inner.absentCalls())
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateClean || e.Size != 7 {
+		t.Fatalf("应落 clean 条目：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteIfAbsent_ExistsMarksClean 锁定 (false,nil) 分支：目标已存在 ⇒ 本地完整副本以远端
+// 为准转 clean（幂等命中，不报错、不删本地副本）。
+func TestWriteIfAbsent_ExistsMarksClean(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &absentCapableFS{
+		writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})},
+		exists:           true,
+	}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0)
+	if err != nil || written {
+		t.Fatalf("已存在应返回 (false,nil)，got (%v,%v)", written, err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateClean {
+		t.Fatalf("已存在时本地副本应以远端为准转 clean：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteIfAbsent_UnsupportedFailOpenDoesNotInvalidate 锁定：未实现能力时即使调用方传了
+// reader，缓存也不被改动（不得因探测失败而失效既有条目）。
+func TestWriteIfAbsent_UnsupportedKeepsExistingEntry(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := newFakeFS(map[string][]byte{p: []byte("old")})
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	if got := readAll(t, f, p); got != "old" {
+		t.Fatalf("前置读取 = %q", got)
+	}
+	if _, err := f.WriteIfAbsent(t.Context(), p, &probeReader{}, 1, 0); !errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Fatalf("应返回 ErrUnsupported，got %v", err)
+	}
+	if _, ok := entriesOf(t, pool, p); !ok {
+		t.Fatal("能力探测失败不得失效既有缓存条目")
+	}
+}
+
+// TestWriteFromStagedPath_TeeCopiesAndCleans 锁定 staged 写穿：复制 staged 文件进缓存并写穿，
+// 远端成功转 clean，且 staging 文件保持可读（只读契约）。
+func TestWriteFromStagedPath_TeeCopiesAndCleans(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0); err != nil {
+		t.Fatalf("WriteFromStagedPath: %v", err)
+	}
+	if !inner.stagedReadable || inner.stagedPath != stagedPath {
+		t.Fatalf("inner 应收到同一 stagedPath：%q", inner.stagedPath)
+	}
+	if _, err := os.Stat(stagedPath); err != nil {
+		t.Fatalf("staging 文件应仍然存在（只读契约）：%v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateClean || e.Size != 7 {
+		t.Fatalf("staged 写穿成功后应落 clean 条目：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly 锁定 staged 写穿的失败分支：远端失败但
+// 本地副本完整 ⇒ 转 local_only（不丢唯一本地副本），原样返回错误。
+func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: errRemoteWriteFailed}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0)
+	if !errors.Is(err, errRemoteWriteFailed) {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("远端失败且本地完整应交待补传：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteFile_OverwriteInvalidatesOldEntry 锁定覆盖写：成功后同一路径读到新内容；同路径
+// 的旧**窗口部分条目**也被失效（否则新文件变小后，Range 读会命中旧窗口的陈旧字节）。
+func TestWriteFile_OverwriteInvalidatesOldEntry(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{p: []byte("old")})}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if got := readAll(t, f, p); got != "old" {
+		t.Fatalf("首次读取 = %q", got)
+	}
+	// 造一条同路径的窗口部分条目（等价于先前 Range 读回填的旧窗口）。
+	partRef := cache.EntryRef{
+		Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
+	}
+	ph, err := pool.BeginWrite(partRef, 3)
+	if err != nil {
+		t.Fatalf("BeginWrite(part): %v", err)
+	}
+	if _, werr := ph.Write([]byte("old")); werr != nil {
+		t.Fatalf("Write(part): %v", werr)
+	}
+	if cerr := ph.Commit(3, cache.StateClean); cerr != nil {
+		t.Fatalf("Commit(part): %v", cerr)
+	}
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.Size != 4 {
+		t.Fatalf("覆盖写后条目应以新内容为准：%+v ok=%v", e, ok)
+	}
+	if _, stale := pool.Lookup(partRef); stale {
+		t.Fatal("覆盖写后同路径的旧窗口部分条目必须失效")
+	}
+	if got := readAll(t, f, p); got != "new!" {
+		t.Fatalf("覆盖写后读取 = %q", got)
+	}
+}
+
+// TestWriteFile_InvalidPathPassesThrough 锁定 fail-open：不可安全落盘的路径（含缓存保留前缀）
+// 不进入写穿，直传 inner 且不产生条目。
+func TestWriteFile_InvalidPathPassesThrough(t *testing.T) {
+	t.Parallel()
+	const p = "alice/.sproxy-parts/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if calls, got := inner.snapshot(); calls != 1 || got != "payload" {
+		t.Fatalf("非法路径应直传：calls=%d data=%q", calls, got)
+	}
+}
+
+// TestWriteFile_ReserveFailurePassesThrough 锁定 fail-open：容量预检失败（超过池单条目上限）
+// 时尚未消费输入，直传 inner 且不产生条目。
+func TestWriteFile_ReserveFailurePassesThrough(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 32, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if calls, got := inner.snapshot(); calls != 1 || got != "payload" {
+		t.Fatalf("预检失败应直传：calls=%d data=%q", calls, got)
+	}
+	if _, ok := entriesOf(t, pool, p); ok {
+		t.Fatal("预检失败不得产生条目")
+	}
+}

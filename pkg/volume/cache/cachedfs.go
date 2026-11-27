@@ -1,7 +1,8 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// cachedfs.go 是远程卷的**本地缓存读路径 + 能力全量转发**装饰器（设计 §8.1/§8.2/§8.6）。
+// cachedfs.go 是远程卷的**本地缓存读路径 + 写穿接线 + 能力全量转发**装饰器（设计
+// §8.1/§8.2/§8.3/§8.6）。
 //
 // 装配位置：整卷唯一入口 `WrapStorageVolume` 内部（`capacity` 装饰之内、远程 FS 之上），
 // 因此配置卷 / 用户卷 / secretdata / 恢复卷自动继承，且卷 FS 仍只取一次（R27 预算不变）。
@@ -13,6 +14,8 @@
 //     Range 读按 **4 MiB 对齐窗口**查/落部分条目；`OpenRangeRead` 自行实现（不透传）。
 //   - **结构面**：`ListDir`/`Stat`/`MakeDir` 透传——缓存层**不制造第二套目录视图**（R40）；
 //     `Stat` 的唯一合成例外是 `local_only`（远端还没有该对象，需本节点可见）。
+//   - **写**：同步**写穿**（`cachedfs_write.go`）——源流经容错 tee 同时喂给远端与本地，
+//     远端成功转 clean、远端失败但本地完整转 local_only（待补传）。
 //   - **能力面**：实现 `sync.DecoratorCapabilities` 全量转发（R21/R24），底层未实现的能力
 //     一律返回 `sync.ErrUnsupported`，避免装饰链上层断言恒 false ⇒ 静默降级。
 //
@@ -494,14 +497,9 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 	_ = h.Commit(int64(len(data)), StateClean)
 }
 
-// WriteFile 透传写入；成功后失效该路径的缓存（覆盖写先失效旧条目，防读到旧副本）。
-func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, size, mtime int64) error {
-	err := c.inner.WriteFile(ctx, key, p, r, size, mtime)
-	if err == nil {
-		c.invalidate(p)
-	}
-	return err
-}
+// 写路径（WriteFile / WriteIfAbsent / WriteFromStagedPath）是**同步写穿**，见
+// cachedfs_write.go：源流经容错 tee 同时喂给远端与本地，远端成功转 clean、远端失败但
+// 本地完整转 local_only（待补传）。
 
 // Rename 透传改名，采用**前置 + 后置双失效**作用于目标前缀，源前缀在成功后失效。
 //
@@ -858,23 +856,8 @@ func (f *flights) dropLocked(key string, r *flightResource) {
 // false ⇒ **静默降级**。底层未实现 ⇒ 返回 `sync.ErrUnsupported`，由调用方按「未实现」
 // 处置（而不是让断言失败）。
 
-// WriteIfAbsent 转发原子唯一写；底层未实现 ⇒ ErrUnsupported（**不得消费 reader**：
-// 调用方会把「未实现」误读成「已存在」而静默丢写，所以绝不返回 (false, nil)）。
-func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size, mtime int64) (bool, error) {
-	w, ok := c.inner.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("CachedFS: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
-	if err != nil {
-		return false, err
-	}
-	if written {
-		c.invalidate(p)
-	}
-	return written, nil
-}
-
+// WriteIfAbsent 与 WriteFromStagedPath 是**写穿**实现（非纯转发），见 cachedfs_write.go。
+//
 // ReserveSpace 转发卷容量预检；底层未实现 ⇒ ErrUnsupported（调用方跳过卷配额检查）。
 func (c *CachedFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
 	rs, ok := c.inner.(syncpkg.ReserveSpace)
@@ -935,18 +918,7 @@ func (c *CachedFS) Link(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// WriteFromStagedPath 转发 staging 路径复用；底层未实现 ⇒ ErrUnsupported。
-func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := c.inner.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	if err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime); err != nil {
-		return err
-	}
-	c.invalidate(relPath)
-	return nil
-}
+// WriteFromStagedPath 是 staging 路径复用的**写穿**实现（复制进缓存 + inner），见 cachedfs_write.go。
 
 // ListDirNames 转发轻量列举（底层未实现时回落 ListDir）。
 func (c *CachedFS) ListDirNames(ctx context.Context, relPath string) ([]syncpkg.Entry, error) {
