@@ -33,10 +33,6 @@ const (
 	// rebuildBatchSize 是启动重建每处理多少个目录项后让出一次调度（或按 RebuildPause 停顿）。
 	// 大池启动时全量扫描会长时间独占磁盘与 CPU；分批让出使启动不至于长时间卡顿。
 	rebuildBatchSize = 256
-	// stateTempPrefix / stateTempSuffix 是状态库原子替换所生成临时文件的精确形状
-	// （见 writeSnapshotAtomic 的 os.CreateTemp(dir, ".cache-state-*.tmp")）。
-	stateTempPrefix = ".cache-state-"
-	stateTempSuffix = ".tmp"
 )
 
 // partSuffixRe 匹配部分条目的窗口位点后缀（形如 `.W<window>.<off>-<end>`，锚定行尾）。
@@ -59,8 +55,12 @@ type rebuildStats struct {
 	lostLocalOnly     int
 	skippedUnparsed   int
 	skippedInvalid    int
-	duplicates        int
-	softErrs          []error
+	// skippedNoVolume 是「物理文件本身合法但无法归属到任何已声明卷」的条数
+	// （装配未配置 Volumes，或多卷共池时无法唯一推断）。与物理名非法分开计数：
+	// 前者是装配/配置问题，后者是数据问题。
+	skippedNoVolume int
+	duplicates      int
+	softErrs        []error
 }
 
 // diskEntry 是盘上确认为**普通文件**的一条条目物理事实。
@@ -73,19 +73,26 @@ type diskEntry struct {
 	mtime   int64
 }
 
-// Rebuild 扫描各盘并重建状态库与记账，是池投入使用前的对账入口（可重复调用，幂等）。
+// Rebuild 扫描各盘并重建状态库与记账。
+//
+// **调用时机是硬约束**：只允许在池对外暴露写入之前调用一次（启动重建）。重建期间
+// `rebuilding` 置位，BeginWrite/Commit/InvalidatePrefix 一律返回 ErrRebuilding；重复
+// 调用本身按当前盘内容重新对账（幂等），但必须等前一次返回（rebuildMu 串行化）。
+// 装配层应保证「Open → Rebuild → 启动对外服务」的顺序（任务 12）。
 //
 // 行为：
-//   - 各盘下 `.sproxy-staging/` 内的中间文件与状态库同目录的 `.cache-state-*.tmp` 被删除；
-//   - 盘上普通文件若已由状态库记录且大小一致 ⇒ 保留原记录（clean 仍是 clean，不降级）；
-//     记录与物理不一致（大小不符/换了盘）⇒ 以物理为准改写为 unverified；
+//   - 各盘下 `.sproxy-staging/` 内的 write-transaction 中间文件与**本池**状态库的
+//     临时残留（stateTempPrefix 精确前缀）被删除；
+//   - 盘上普通文件若已由状态库记录且盘索引/大小/mtime 一致 ⇒ 保留原记录（clean 仍是
+//     clean，不降级）；任一不符 ⇒ 以物理为准改写为 unverified；
 //   - 盘上存在但状态库无记录 ⇒ 新建 unverified 条目（Rebuilt=true），**绝不置 clean**；
 //   - 状态库记录存在而盘上已无对应普通文件 ⇒ 移除记录（clean/unverified 为自愈；
 //     local_only 的数据已不在，补传无从谈起，移除并单列告警计数）；
 //   - 部分条目从 `.sproxy-parts/<Path>.W<Window>.<Off>-<End>` 还原 Part；
-//   - 无法解析/不安全/无法归属卷的物理名一律跳过并计数（不猜测、不登记）；
-//   - 最后按状态库（已与盘对齐）重算每盘 Used，并回填选盘器（available 沿用最近探测值，
-//     未知传 -1）。
+//   - 物理名无法解析/不安全 ⇒ 跳过并计入 skippedInvalid；无法归属到已声明卷 ⇒ 计入
+//     skippedNoVolume（装配问题，单列计数并在未声明 Volumes 时告警）；
+//   - 最后按状态库（已与盘对齐）重算每盘 Used（含在途预留），并回填选盘器（available
+//     沿用最近探测值，未知传 -1）。
 //
 // 盘级问题（根目录缺失/不是目录/是符号链接/单目录不可读）不视为致命：该盘整体跳过
 // （**不**因此清除它上面的记录），缓存是加速层，启动不因个别盘异常而失败。只有状态库
@@ -106,7 +113,17 @@ func (p *Pool) Rebuild() error {
 	}
 	sort.Ints(indexes)
 
+	p.rebuilding.Store(true)
+	defer p.rebuilding.Store(false)
+	if p.rebuildHook != nil {
+		p.rebuildHook()
+	}
+
 	st := &rebuildStats{disks: len(indexes)}
+	if len(p.cfg.Volumes) == 0 {
+		slog.Warn("缓存池未声明 Volumes：重建不会登记任何新发现的文件（仅对账既有记录）",
+			"state_path", p.store.path, "disks", indexes)
+	}
 	seen := make(map[string]diskEntry)
 	resolver := p.newVolumeResolver()
 	scanned := make(map[int]bool, len(indexes))
@@ -221,7 +238,9 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, d fs.DirEntry, resolver 
 	ref.Owner = ownerOf(ref.Path)
 	volume, ok := resolver.resolve(ref.Path, ref.Owner)
 	if !ok {
-		st.skippedInvalid++
+		// 物理文件本身合法，只是无法归属到已声明卷（装配未配置 Volumes，或多卷共池时
+		// 无法唯一推断）——与「物理名非法」分开计数，便于装配问题定位。
+		st.skippedNoVolume++
 		return
 	}
 	ref.Volume = volume
@@ -239,9 +258,10 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, d fs.DirEntry, resolver 
 
 // removeStagingLeftover 删除缓存自有的 write-transaction 中间文件。
 //
-// 只删除名字命中 `<name>.sproxy-staging.<nonce>.tmp` 的**普通文件**：保留命名空间
-// `.sproxy-staging/` 是缓存独占的（远端路径不可能落进来），但仍要求形状匹配，避免把
-// 未来该命名空间下的其它产物（或外部误放的文件）一并删掉。
+// 判据就是实现所做的三件事：文件位于 `.sproxy-staging/` 保留命名空间内；文件名**含**
+// `.sproxy-staging.` 片段且以 `.tmp` 结尾；且经 os.Lstat 确认是普通文件（符号链接、
+// 目录等一律不删）。nonce 段**不校验**（只要求片段与后缀存在）——重建只关心「它不是
+// 完整条目」，多删一个半成品不会造成数据损失。不满足上述判据的内容留在原处并计数。
 func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
 	_, base := splitLocalName(rel)
 	if !strings.Contains(base, stagingInfix) || !strings.HasSuffix(base, stagingSuffix) {
@@ -382,10 +402,12 @@ func rebuiltEntry(found diskEntry, now int64) Entry {
 	return e
 }
 
-// recountUsage 用与盘对齐后的状态库重算每盘已用字节，并回填选盘器。
+// recountUsage 用与盘对齐后的状态库重算每盘已用字节（**加上在途预留**），并回填选盘器。
 //
 // 这是任务 6 记账种子的修正口：种子按「状态库记录」累加，记录存在而文件缺失时会高估；
 // 重建已把幽灵记录移除、把新文件登记入账，因此此处按最终记录汇总即为物理真值。
+// `accounted` 的语义含在途预留，故重算必须把 `pending` 一并加回——否则重建期间存在的
+// 预留会被抹掉，选盘器看到的 Used 偏小，随后同一块盘被超卖。
 func (p *Pool) recountUsage() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -395,6 +417,11 @@ func (p *Pool) recountUsage() {
 	for _, e := range p.store.Snapshot() {
 		if _, ok := p.roots[e.Storage]; ok {
 			p.accounted[e.Storage] += nonNegative(e.Size)
+		}
+	}
+	for _, res := range p.pending {
+		if _, ok := p.roots[res.storage]; ok {
+			p.accounted[res.storage] += nonNegative(res.size)
 		}
 	}
 	for idx := range p.roots {
@@ -409,7 +436,8 @@ func (p *Pool) logRebuild(st *rebuildStats) {
 		"staging_removed", st.stagingRemoved, "state_temps_removed", st.stateTempsRemoved,
 		"retained", st.retained, "added", st.added, "replaced", st.replaced, "removed", st.removed,
 		"lost_local_only", st.lostLocalOnly, "skipped_unparsed", st.skippedUnparsed,
-		"skipped_invalid", st.skippedInvalid, "duplicates", st.duplicates,
+		"skipped_invalid", st.skippedInvalid, "skipped_no_volume", st.skippedNoVolume,
+		"duplicates", st.duplicates,
 		"walk_errors", st.walkErrors, "soft_errors", len(st.softErrs),
 		"state_path", p.store.path)
 	if len(st.softErrs) == 0 {
@@ -424,29 +452,44 @@ func (p *Pool) logRebuild(st *rebuildStats) {
 // 状态库快照（扫描可能很长，逐文件取快照是 O(n²)）。
 //
 // 物理名不含卷名，因此：单卷池直接归属；多卷池只接受**唯一**可推断的归属（同路径的既有
-// 记录，或同 owner 的既有记录只剩一个卷），否则不归属（跳过登记，绝不猜）。池未配置任何
-// 卷（装配遗漏）时同样不归属——宁可少登记，也不把 A 卷的内容记成 B 卷的缓存。
+// 记录，或同 owner 的既有记录只剩一个卷），否则不归属（跳过登记，绝不猜）。推断只看
+// **Config.Volumes 已声明的卷**——池配置变更后遗留的旧卷记录可能仍在状态库/盘上，绝不能
+// 把内容归属到已下线、本池不再服务的卷。池未配置任何卷（装配遗漏）时同样不归属——宁可
+// 少登记，也不把 A 卷的内容记成 B 卷的缓存。
 type volumeResolver struct {
 	volumes []string
-	byPath  map[string]map[string]struct{}
-	byOwner map[string]map[string]struct{}
+	// declared 是已声明卷集合（多卷归属推断的过滤条件；单卷/零卷时不构建）。
+	declared map[string]struct{}
+	byPath   map[string]map[string]struct{}
+	byOwner  map[string]map[string]struct{}
 }
 
 // newVolumeResolver 构造扫描期的归属解析器（在 mu 外取一次快照）。
 func (p *Pool) newVolumeResolver() volumeResolver {
-	r := volumeResolver{
-		volumes: p.cfg.Volumes,
-		byPath:  make(map[string]map[string]struct{}),
-		byOwner: make(map[string]map[string]struct{}),
-	}
+	r := volumeResolver{volumes: p.cfg.Volumes}
 	if len(r.volumes) <= 1 {
 		return r
 	}
+	r.declared = make(map[string]struct{}, len(r.volumes))
+	for _, v := range r.volumes {
+		r.declared[v] = struct{}{}
+	}
+	r.byPath = make(map[string]map[string]struct{})
+	r.byOwner = make(map[string]map[string]struct{})
 	for _, e := range p.store.Snapshot() {
+		if !r.isDeclared(e.Volume) {
+			continue
+		}
 		addSet(r.byPath, e.Path, e.Volume)
 		addSet(r.byOwner, e.Owner, e.Volume)
 	}
 	return r
+}
+
+// isDeclared 报告 volume 是否属于本池声明的卷集合。
+func (r volumeResolver) isDeclared(volume string) bool {
+	_, ok := r.declared[volume]
+	return ok
 }
 
 // resolve 返回路径应归属的卷。
@@ -551,11 +594,12 @@ func slashRel(root, path string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
-// cleanStateTemps 删除状态库所在目录下由 writeSnapshotAtomic 生成的临时文件
-// （精确前缀 `.cache-state-` + 后缀 `.tmp`）。
+// cleanStateTemps 删除**本池**状态库的临时文件残留（stateTempPrefix(path) 精确前缀 +
+// stateTempSuffix 后缀），返回删除数。
 //
-// 只在本快照自己的目录内按**精确形状**匹配，绝不扫别的目录、也不删别的 `.tmp`
-// （该目录可能同时存放同池的其它元数据）。
+// 同一目录可能存放多个池的快照（`<storage_root>/meta/cache/<pool>.json`），前缀里嵌入了
+// 本池标识，因此另一个池正在写入的临时文件不会被误删（删掉会让它的 rename 以 ENOENT
+// 失败、丢失一次快照落盘）。也绝不扫别的目录、不删别的 `.tmp`。
 func cleanStateTemps(statePath string) (int, error) {
 	dir := filepath.Dir(statePath)
 	entries, err := os.ReadDir(dir)
@@ -565,6 +609,7 @@ func cleanStateTemps(statePath string) (int, error) {
 		}
 		return 0, fmt.Errorf("cache: 重建读取状态库目录 %q: %w", dir, err)
 	}
+	prefix := stateTempPrefix(statePath)
 	removed := 0
 	var errs []error
 	for _, e := range entries {
@@ -572,7 +617,7 @@ func cleanStateTemps(statePath string) (int, error) {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, stateTempPrefix) || !strings.HasSuffix(name, stateTempSuffix) {
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, stateTempSuffix) {
 			continue
 		}
 		full := filepath.Join(dir, name)

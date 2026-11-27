@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,11 @@ var (
 	ErrWriteHandleDone = errors.New("cache: 写句柄已结束")
 	// ErrInvalidState 表示条目状态非法（只允许 clean/local_only/unverified）。
 	ErrInvalidState = errors.New("cache: 非法条目状态")
+	// ErrRebuilding 表示启动重建正在进行，池暂不接受任何写入/变更。
+	//
+	// 这是**可识别的降级信号**：重建只在池对外暴露之前执行，因此正常装配下不会出现；
+	// 若出现（装配顺序错误或并发调用），调用方应 fail-open 直连远端，不要把它当致命错误。
+	ErrRebuilding = errors.New("cache: 缓存池正在启动重建")
 )
 
 const (
@@ -71,8 +77,12 @@ type Config struct {
 	// MaxEntryBytes 是单条目字节上限（<=0 表示不限制）。
 	MaxEntryBytes int64
 	// Volumes 是本池服务的卷名集合（装配层据配置给出，用于启动重建时把盘上的物理文件
-	// 归属回条目身份）。物理名不含卷名，因此多卷共池时只能按「状态库中同 owner 的既有
-	// 记录」推断归属；推断不出的一律不登记（宁可漏登记，也不把 A 卷的内容当作 B 卷的缓存）。
+	// 归属回条目身份）。**必须完整声明**：物理名不含卷名，归属完全依赖此声明——
+	//   - 空集合 ⇒ 重建只对账既有记录，不登记任何新发现的文件（并打 Warn）；
+	//   - 单卷 ⇒ 盘上文件直接归属该卷；
+	//   - 多卷共池 ⇒ 只按「状态库中已声明卷的既有记录（同路径，或同 owner 唯一）」推断，
+	//     推断不出的一律不登记（宁可漏登记，也不把 A 卷的内容当作 B 卷的缓存）。
+	// 状态库丢失 + 多卷共池时，盘上文件将全部无法归属、不被登记（也不记账）。
 	Volumes []string
 	// RebuildPause 是启动重建每处理一批文件后的停顿（0 = 只让出调度、不停顿）。
 	// 用于大池启动时避免长时间独占磁盘/CPU。
@@ -108,6 +118,11 @@ type Pool struct {
 	// rebuildMu 串行化启动重建：重建会整体改写状态库与记账，两次并发会互相覆盖；
 	// 独立于 mu，使重建期间 Lookup/BeginWrite 不必等整盘扫描（盘级扫描在 mu 外进行）。
 	rebuildMu sync.Mutex
+	// rebuilding 标记重建进行中（原子读，供写入入口在 mu 之外快速拒绝）。
+	rebuilding atomic.Bool
+	// rebuildHook 在重建开始（rebuilding 已置位、尚未扫盘）时被调用，供测试注入确定性
+	// 观察点（生产恒为 nil）。实例字段而非包级变量，并行用例互不影响。
+	rebuildHook func()
 }
 
 // Open 校验配置并构造缓存池（不做文件系统 IO）。
@@ -275,8 +290,11 @@ func (p *Pool) SetAvailable(idx int, available int64) error {
 // 最后在锁外创建中间文件（.sproxy-staging/<LocalName>.sproxy-staging.<nonce>.tmp）。
 //
 // 不判定缓存策略（裁决：策略在消费层 CachedFS）。任何返回错误都意味着**本次不缓存**，
-// 调用方可在尚未消费输入流时 fail-open 直连远端。
+// 调用方可在尚未消费输入流时 fail-open 直连远端。重建进行中返回 ErrRebuilding。
 func (p *Pool) BeginWrite(ref EntryRef, size int64) (*WriteHandle, error) {
+	if p.rebuilding.Load() {
+		return nil, ErrRebuilding
+	}
 	if err := validateWriteRequest(p.cfg.MaxEntryBytes, ref, size); err != nil {
 		return nil, err
 	}
@@ -352,6 +370,9 @@ func (p *Pool) hardCapLocked(idx int, size int64) int64 {
 // 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
 // 会先被抵扣）。
 func (p *Pool) Commit(e Entry) error {
+	if p.rebuilding.Load() {
+		return ErrRebuilding
+	}
 	if !validState(e.State) {
 		return fmt.Errorf("%w: %q", ErrInvalidState, e.State)
 	}
@@ -365,8 +386,12 @@ func (p *Pool) Commit(e Entry) error {
 //
 // 前缀匹配按路径段边界（path == prefix 或 path 以 prefix+"/" 开头），避免
 // `o/user/a` 误伤 `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
-// 释放记账，物理删除与快照落盘在锁外执行。
+// 释放记账，物理删除与快照落盘在锁外执行。重建进行中返回 ErrRebuilding（不得与
+// 整盘扫描的删除/对账并发）。
 func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
+	if p.rebuilding.Load() {
+		return ErrRebuilding
+	}
 	doomed, err := p.detachPrefix(volume, strings.Trim(pathPrefix, "/"))
 	if err != nil {
 		return err
@@ -525,6 +550,12 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 		p.releaseReservation(resID)
 		return ErrPoolClosed
 	}
+	if p.rebuilding.Load() {
+		// 纵深防御：调用方已在入口拒绝，这里兜住「检查后、入账前刚好开始重建」的窗口。
+		p.mu.Unlock()
+		p.releaseReservation(resID)
+		return ErrRebuilding
+	}
 	if _, known := p.roots[e.Storage]; !known {
 		p.mu.Unlock()
 		p.releaseReservation(resID)
@@ -654,6 +685,9 @@ func (h *WriteHandle) finishFile() error {
 //
 // rename 成功但状态落盘失败时返回错误并保留已转正的文件（启动重建会以
 // unverified 兜底），不会回滚数据。
+//
+// 重建进行中返回 ErrRebuilding（此时不消费句柄：调用方须 Abort，中间文件与预留由
+// Abort 释放；若已在重建开始前完成 rename，则文件保留、由重建登记为 unverified）。
 func (h *WriteHandle) Commit(size int64, state State) error {
 	if size < 0 {
 		return ErrInvalidSize
@@ -663,6 +697,9 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 	}
 	if !validState(state) {
 		return fmt.Errorf("%w: %q", ErrInvalidState, state)
+	}
+	if h.pool.rebuilding.Load() {
+		return ErrRebuilding
 	}
 
 	h.mu.Lock()

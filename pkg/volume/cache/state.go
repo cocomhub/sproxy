@@ -4,6 +4,8 @@
 package cache
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,15 @@ const (
 	stateSnapshotVersion = 1
 	// maxSnapshotBytes 是快照读取上限（防被注入超大 JSON 的 OOM：快照可由重建流程再生）。
 	maxSnapshotBytes = 64 << 20
+	// stateTempBase 是快照临时文件名的公共前缀；临时文件名还要嵌入**本池标识**
+	// （见 stateTempPrefix），使重建清理只命中自己的残留，不波及同目录其它池的临时文件。
+	stateTempBase = ".cache-state-"
+	// stateTempSuffix 是快照临时文件后缀。
+	stateTempSuffix = ".tmp"
+	// stateTempTagMaxLen 限制嵌入文件名的池标识长度（连同前后缀与随机段后仍远小于段名上限）。
+	stateTempTagMaxLen = 32
+	// stateTempTagHashLen 是池标识退化为哈希时的 hex 字符数（4 字节）。
+	stateTempTagHashLen = 8
 )
 
 // snapshotFile 是状态库的落盘 JSON 形态。
@@ -247,13 +258,47 @@ func (s *Store) markDirtyLocked() {
 	s.rev++
 }
 
+// stateTempPrefix 返回 path 这个状态库**专属**的临时文件前缀（`.cache-state-<tag>-`）。
+//
+// tag 取文件名去扩展名（如 `default.json` → `default`）；名字过长或含非安全字符时退化为
+// 文件名的短哈希，保证临时文件名不超过文件系统段名上限且不引入通配/分隔歧义。
+func stateTempPrefix(path string) string {
+	return stateTempBase + stateTempTag(filepath.Base(path)) + "-"
+}
+
+// stateTempTag 由状态库文件名导出临时文件名里的池标识。
+func stateTempTag(base string) string {
+	tag := strings.TrimSuffix(base, filepath.Ext(base))
+	if tag != "" && len(tag) <= stateTempTagMaxLen && safeStateTempTag(tag) {
+		return tag
+	}
+	sum := sha256.Sum256([]byte(base))
+	return hex.EncodeToString(sum[:])[:stateTempTagHashLen]
+}
+
+// safeStateTempTag 报告 tag 只含文件名安全字符（字母/数字/`-_.`），可原样嵌入临时文件名。
+func safeStateTempTag(tag string) bool {
+	for _, r := range tag {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // writeSnapshotAtomic 以「同目录临时文件 + rename」原子替换 path，权限 0600。
+//
+// 临时文件名嵌入**本池标识**（stateTempPrefix），因此同目录可能有多个池的快照：
+// 重建清理时只按本池前缀匹配，绝不会删掉另一个池正在写入的临时文件（删掉会让它的
+// rename 以 ENOENT 失败、丢失一次快照落盘）。
 func writeSnapshotAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("cache: 创建状态库目录 %q: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".cache-state-*.tmp")
+	tmp, err := os.CreateTemp(dir, stateTempPrefix(path)+"*"+stateTempSuffix)
 	if err != nil {
 		return fmt.Errorf("cache: 创建状态库临时文件: %w", err)
 	}

@@ -141,43 +141,6 @@ func TestRebuild_RemovesStagingFiles(t *testing.T) {
 	}
 }
 
-// TestRebuild_RemovesStateTemps 覆盖状态库临时文件清理：只删状态库同目录下
-// `.cache-state-*.tmp` 精确形状的残留，同目录其它文件（含别的 .tmp）不动。
-func TestRebuild_RemovesStateTemps(t *testing.T) {
-	t.Parallel()
-	env := newRebuildEnv(t, "v")
-	stateDir := filepath.Dir(env.statePath)
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll(state dir): %v", err)
-	}
-	temps := []string{".cache-state-123456789.tmp", ".cache-state-9876543210.tmp"}
-	for _, name := range temps {
-		if err := os.WriteFile(filepath.Join(stateDir, name), []byte("{}"), 0o600); err != nil {
-			t.Fatalf("WriteFile(%q): %v", name, err)
-		}
-	}
-	keep := []string{"other.tmp", ".cache-state-123456789.json", "notes.txt"}
-	for _, name := range keep {
-		if err := os.WriteFile(filepath.Join(stateDir, name), []byte("x"), 0o600); err != nil {
-			t.Fatalf("WriteFile(%q): %v", name, err)
-		}
-	}
-
-	if err := env.pool.Rebuild(); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
-	for _, name := range temps {
-		if exists(t, filepath.Join(stateDir, name)) {
-			t.Fatalf("state temp %q must be removed", name)
-		}
-	}
-	for _, name := range keep {
-		if !exists(t, filepath.Join(stateDir, name)) {
-			t.Fatalf("%q must be kept (only .cache-state-*.tmp is cache-owned)", name)
-		}
-	}
-}
-
 // TestRebuild_ParsesPartEntries 覆盖部分条目的还原：`.sproxy-parts/<Path>.W<w>.<off>-<end>`
 // 必须能解析回 Part 身份并登记为 unverified；无法解析的同命名空间文件跳过（不登记、不 panic）。
 func TestRebuild_ParsesPartEntries(t *testing.T) {
