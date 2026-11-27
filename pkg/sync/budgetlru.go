@@ -29,7 +29,7 @@ type BudgetLRU[V any] struct {
 	sizeOf func(V) int64
 }
 
-// NewBudgetLRU 创建预算 LRU；budget<=0 时用 def（def<=0 ⇒ 返回 nil，表示缓存关闭）。
+// NewBudgetLRU 创建预算 LRU；budget==0 时用 def（def<=0 ⇒ 返回 nil，表示缓存关闭）；
 // budget<0 显式关闭（返回 nil）。返回的 nil 指针各方法安全（恒 miss / 无操作）。
 func NewBudgetLRU[V any](budget, def int64, sizeOf func(V) int64) *BudgetLRU[V] {
 	if budget < 0 {

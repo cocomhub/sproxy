@@ -22,7 +22,11 @@ import syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 // defaultWindowBlobCacheBytes 是窗口密文内存缓存默认预算（256MiB）。
 const defaultWindowBlobCacheBytes = 256 << 20
 
-// windowBlobCache 是窗口密文的字节预算 LRU 缓存（并发安全，nil 安全）。
+// windowBlobCache 是窗口密文的字节预算 LRU 缓存（并发安全）。
+//
+// nil 语义：本类型是 `syncpkg.BudgetLRU` 的纯嵌入，没有额外包装方法，而
+// `newWindowBlobCache` 在预算为负时返回 nil（缓存关闭）⇒ **调用方须先判 nil** 再调用任何
+// 提升方法（与 blockletCache/metaEntryCache 一致；生产调用点均已判空）。
 type windowBlobCache struct {
 	*syncpkg.BudgetLRU[[]byte]
 }
