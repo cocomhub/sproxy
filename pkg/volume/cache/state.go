@@ -261,7 +261,9 @@ func (s *Store) markDirtyLocked() {
 // stateTempPrefix 返回 path 这个状态库**专属**的临时文件前缀（`.cache-state-<tag>-`）。
 //
 // tag 取文件名去扩展名（如 `default.json` → `default`）；名字过长或含非安全字符时退化为
-// 文件名的短哈希，保证临时文件名不超过文件系统段名上限且不引入通配/分隔歧义。
+// 文件名的定长短哈希，保证临时文件名不超过文件系统段名上限且不引入通配/分隔歧义。
+// **tag 禁止含 `-`**：前缀以 `-` 收尾，若 tag 自身可含 `-`，池名成前缀关系时（`cache` 与
+// `cache-2`）两者前缀会互相包含，清理一个池会误删另一个池的临时文件。
 func stateTempPrefix(path string) string {
 	return stateTempBase + stateTempTag(filepath.Base(path)) + "-"
 }
@@ -276,11 +278,17 @@ func stateTempTag(base string) string {
 	return hex.EncodeToString(sum[:])[:stateTempTagHashLen]
 }
 
-// safeStateTempTag 报告 tag 只含文件名安全字符（字母/数字/`-_.`），可原样嵌入临时文件名。
+// safeStateTempTag 报告 tag 只含文件名安全字符（字母/数字/`_`/`.`），可原样嵌入临时文件名。
+//
+// 刻意**不接受 `-`**：它是前缀的终止符，允许它会让「标签 A 是标签 B 前缀」成为可能，
+// 从而破坏「本池前缀不覆盖其它池临时文件」的边界（hit 即退化哈希，代价只是可读性）。
 func safeStateTempTag(tag string) bool {
+	if strings.ContainsRune(tag, '-') {
+		return false
+	}
 	for _, r := range tag {
 		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-', r == '_', r == '.':
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '_', r == '.':
 		default:
 			return false
 		}

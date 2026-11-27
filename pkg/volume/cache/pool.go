@@ -416,6 +416,11 @@ func (p *Pool) detachPrefix(volume, prefix string) ([]Entry, error) {
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
+	if p.rebuilding.Load() {
+		// 纵深防御：InvalidatePrefix 已在入口拒绝，这里兜住「检查后、摘除前刚好开始重建」
+		// 的窗口——否则会与整盘扫描/对账并发摘除记录、删物理文件。
+		return nil, ErrRebuilding
+	}
 	doomed := make([]Entry, 0)
 	for _, e := range p.store.Snapshot() {
 		if e.Volume != volume || !pathHasPrefix(e.Path, prefix) {
@@ -687,7 +692,8 @@ func (h *WriteHandle) finishFile() error {
 // unverified 兜底），不会回滚数据。
 //
 // 重建进行中返回 ErrRebuilding（此时不消费句柄：调用方须 Abort，中间文件与预留由
-// Abort 释放；若已在重建开始前完成 rename，则文件保留、由重建登记为 unverified）。
+// Abort 释放；重建可能已清掉本句柄的中间文件，Abort 对「文件已不存在」幂等；若已在
+// 重建开始前完成 rename，则文件保留、由重建登记为 unverified）。
 func (h *WriteHandle) Commit(size int64, state State) error {
 	if size < 0 {
 		return ErrInvalidSize

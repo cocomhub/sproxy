@@ -243,3 +243,107 @@ func TestStateTempPrefixScopesByPool(t *testing.T) {
 		t.Fatal("hash fallback must be deterministic")
 	}
 }
+
+// TestRebuild_PrefixRelationDoesNotCrossDelete 锁定清理边界的**前缀关系**情形：池名成前缀
+// 关系（`cache` 与 `cache-2`）时，一个池的 Rebuild 不得删掉另一个池的临时文件。
+// 保证来自 tag 禁止含 `-`（命中即退化哈希），因此两个前缀永不互相包含。
+func TestRebuild_PrefixRelationDoesNotCrossDelete(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	mk := func(name string) (*Pool, string) {
+		root := filepath.Join(base, name, "disk")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", root, err)
+		}
+		statePath := filepath.Join(base, "meta", name+".json")
+		store, err := OpenStore(statePath)
+		if err != nil {
+			t.Fatalf("OpenStore(%q): %v", name, err)
+		}
+		p, err := Open(Config{
+			Storages:      []Storage{{Index: 0, Root: root, MaxBytes: 1 << 20}},
+			Store:         store,
+			Watermark:     1,
+			MaxEntryBytes: 1 << 20,
+			Volumes:       []string{name},
+		})
+		if err != nil {
+			t.Fatalf("Open(%q): %v", name, err)
+		}
+		t.Cleanup(func() {
+			if cerr := p.Close(); cerr != nil {
+				t.Errorf("Close(%q): %v", name, cerr)
+			}
+		})
+		return p, statePath
+	}
+	short, shortState := mk("cache")
+	_, longState := mk("cache-2")
+
+	metaDir := filepath.Dir(shortState)
+	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(meta): %v", err)
+	}
+	shortPrefix := stateTempPrefix(shortState)
+	longPrefix := stateTempPrefix(longState)
+	if strings.HasPrefix(longPrefix, shortPrefix) || strings.HasPrefix(shortPrefix, longPrefix) {
+		t.Fatalf("pool prefixes must not contain each other: %q vs %q", shortPrefix, longPrefix)
+	}
+	shortTemp := filepath.Join(filepath.Dir(shortState), shortPrefix+"aaaaaaaaaa"+stateTempSuffix)
+	longTemp := filepath.Join(filepath.Dir(longState), longPrefix+"bbbbbbbbbb"+stateTempSuffix)
+	for _, f := range []string{shortTemp, longTemp} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%q): %v", f, err)
+		}
+	}
+
+	if err := short.Rebuild(); err != nil {
+		t.Fatalf("Rebuild(cache): %v", err)
+	}
+	if _, err := os.Lstat(shortTemp); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("own temp must be removed, err=%v", err)
+	}
+	if _, err := os.Lstat(longTemp); err != nil {
+		t.Fatalf("the other pool's temp must survive a prefix-related pool's rebuild: %v", err)
+	}
+}
+
+// TestRebuild_RejectsWriteHandleCommit 锁定 WriteHandle.Commit 在重建期的拒绝：句柄在重建
+// 开始前创建（BeginWrite 已成功），重建进行中提交必须返回 ErrRebuilding 且不消费句柄
+// （中间文件与预留仍由 Abort 释放）。
+func TestRebuild_RejectsWriteHandleCommit(t *testing.T) {
+	t.Parallel()
+	p, _, _, _ := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	h, err := p.BeginWrite(ref, 4)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	t.Cleanup(h.Abort)
+	if _, werr := h.Write([]byte("data")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	p.rebuildHook = func() {
+		close(entered)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.Rebuild() }()
+	<-entered
+
+	if cerr := h.Commit(4, StateClean); !errors.Is(cerr, ErrRebuilding) {
+		t.Fatalf("WriteHandle.Commit during rebuild = %v, want ErrRebuilding", cerr)
+	}
+	close(release)
+	if rerr := <-done; rerr != nil {
+		t.Fatalf("Rebuild: %v", rerr)
+	}
+	// 句柄未被消费：仍在写盘阶段，Abort 必须能正常清理（Cleanup 会再兜底一次）。
+	h.Abort()
+	if _, ok := p.Lookup(ref); ok {
+		t.Fatal("an aborted handle must not leave an entry")
+	}
+}

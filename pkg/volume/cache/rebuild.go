@@ -8,10 +8,12 @@
 //     unverified（与远端 Stat 一致后才由后台核对升 clean）；否则「本地有、远端没有」
 //     的内容会被当成 clean 参与淘汰，数据随之丢失。
 //  2. **只清理缓存自有的中间产物**，且只在缓存自有目录内精确匹配：各盘下保留命名空间
-//     `.sproxy-staging/` 中的 `<name>.sproxy-staging.<nonce>.tmp`，以及状态库同目录下
-//     由 writeSnapshotAtomic 生成的 `.cache-state-*.tmp`。绝不对共享目录做通配删除。
+//     `.sproxy-staging/` 中的 `<name>.sproxy-staging.<nonce>.tmp`，以及**本池**状态库的
+//     临时残留（stateTempPrefix 给出的 `.cache-state-<本池标识>-*.tmp`）。绝不对共享目录
+//     做通配删除，也不会波及同目录其它池的临时文件。
 //  3. **重算每盘已用字节**。状态库记录存在但物理文件缺失（外部删除/盘被抹）会让种子
-//     记账高估；重建按「盘上真实存在且仍是条目」的文件重新汇总，并回填选盘器。
+//     记账高估；重建按「盘上真实存在且仍是条目」的文件重新汇总（并计入在途预留），
+//     回填选盘器。
 package cache
 
 import (
@@ -598,8 +600,9 @@ func slashRel(root, path string) (string, bool) {
 // stateTempSuffix 后缀），返回删除数。
 //
 // 同一目录可能存放多个池的快照（`<storage_root>/meta/cache/<pool>.json`），前缀里嵌入了
-// 本池标识，因此另一个池正在写入的临时文件不会被误删（删掉会让它的 rename 以 ENOENT
-// 失败、丢失一次快照落盘）。也绝不扫别的目录、不删别的 `.tmp`。
+// 本池标识，且该标识**不含 `-`**（见 safeStateTempTag），因此任意两个池的前缀都不会互相
+// 包含——另一个池正在写入的临时文件不会被误删（删掉会让它的 rename 以 ENOENT 失败、
+// 丢失一次快照落盘）。也绝不扫别的目录、不删别的 `.tmp`。
 func cleanStateTemps(statePath string) (int, error) {
 	dir := filepath.Dir(statePath)
 	entries, err := os.ReadDir(dir)
