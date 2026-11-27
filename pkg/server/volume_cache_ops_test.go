@@ -873,6 +873,182 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 	}
 }
 
+// TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting 跨 owner 同名卷：B 已登记且核对
+// 在跑，A 的同名建卷请求必须 409 且不得动 B 的事实/装饰器/worker（安全审查 HIGH：
+// 缓存登记是全局 name 维度，store 是 (owner,name) 维度）。
+func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
+	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）+ 建卷 handler，无法并行。
+	registerUserVolTestBackend()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	h.SetUserVolumeStore(NewUserVolumeStore(cfg.StorageRoot))
+	t.Cleanup(func() {
+		capacity.SetFSDecorator(nil)
+		_ = w.Close()
+	})
+	w.install()
+	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
+
+	create := func(actor, name string) *httptest.ResponseRecorder {
+		mux := userVolWrap(h, actor)
+		body := `{"name":"` + name + `","type":"` + userVolumeTestType + `","extra":{"cache":{"pool":"` +
+			cacheWiringTestPool + `","persist_private":true}}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := create("bob", "shared-vol"); rec.Code != http.StatusOK {
+		t.Fatalf("bob 建卷 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	before := w.cachedFS("shared-vol")
+	pool := w.pool(cacheWiringTestPool)
+	if before == nil || pool == nil || !pool.VerifyRunning() {
+		t.Fatal("前置：B 的装饰器与核对 worker 应就绪")
+	}
+
+	if rec := create("alice", "shared-vol"); rec.Code != http.StatusConflict {
+		t.Fatalf("alice 同名建卷 = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if got := w.cachedFS("shared-vol"); got != before {
+		t.Fatal("跨 owner 同名失败不得替换 B 的缓存装饰器")
+	}
+	if _, ok := w.volumeInfo("shared-vol"); !ok {
+		t.Fatal("跨 owner 同名失败不得清除 B 的缓存事实")
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("跨 owner 同名失败不得停掉 B 的核对 worker")
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "shared-vol" {
+		t.Fatalf("B 的 worker 绑定应保持（bound=%q running=%v）", bound, running)
+	}
+}
+
+// TestWiring_SnapshotRestoreKeepsExistingVolume 直接锁定快照/恢复机制：失败尝试覆盖
+// 卷事实/装饰器后，按快照恢复必须还原既有卷（extra/装饰器/核对绑定）。
+func TestWiring_SnapshotRestoreKeepsExistingVolume(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, nil)
+	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
+	w.startVerify(views)
+
+	w.noteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
+	before := w.decorate("shared", &extFS{files: map[string]string{}}).(*cache.CachedFS)
+	if before == nil {
+		t.Fatal("前置：既有卷应被装饰")
+	}
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil || !pool.VerifyRunning() {
+		t.Fatal("前置：既有卷核对 worker 应运行")
+	}
+	snap := w.snapshotVolume("shared")
+	if snap == nil {
+		t.Fatal("既有登记应产生非空快照")
+	}
+
+	// 模拟失败尝试：覆盖卷事实并换一个装饰器实例（liveCFS 被替换）。
+	w.noteVolume("alice", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(false)})
+	if got := w.decorate("shared", &extFS{files: map[string]string{}}); got == syncpkg.FS(before) {
+		t.Fatal("前置：失败尝试应替换装饰器实例")
+	}
+
+	// 回滚：恢复既有事实/装饰器，并保留 worker。
+	w.restoreVolume("shared", snap)
+	if got := w.cachedFS("shared"); got != before {
+		t.Fatal("恢复后装饰器必须是既有实例")
+	}
+	info, ok := w.volumeInfo("shared")
+	if !ok {
+		t.Fatal("恢复后既有卷事实必须存在")
+	}
+	ex, configured, err := volumeCacheExtra("shared", info.extra)
+	if err != nil || !configured || !ex.PersistPrivate {
+		t.Fatalf("恢复后应为既有卷的 extra（persist_private=true），got %+v err=%v", ex, err)
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("恢复后既有卷的核对 worker 必须仍在运行")
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "shared" {
+		t.Fatalf("恢复后 worker 绑定应保持（bound=%q running=%v）", bound, running)
+	}
+}
+
+// TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts 失败尝试确实进入装饰后
+// 才失败（并发窗口的等价构造）：既有 B 卷缓存登记必须按快照原样恢复，不得被 A 的失败
+// 尝试清掉（全局 name 维度 vs store (owner,name) 维度的键空间修复）。
+func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
+	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）+ 建卷 handler，无法并行。
+	registerUserVolTestBackend()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	store := NewUserVolumeStore(cfg.StorageRoot)
+	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	h.SetUserVolumeStore(store)
+	t.Cleanup(func() {
+		capacity.SetFSDecorator(nil)
+		_ = w.Close()
+	})
+	w.install()
+	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
+
+	// B 的缓存登记（不落 store/卷集，等价于并发窗口里「登记已完成、注册尚未完成」）。
+	w.noteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
+	before := w.decorate("shared", &extFS{files: map[string]string{}}).(*cache.CachedFS)
+	pool := w.pool(cacheWiringTestPool)
+	if before == nil || pool == nil || !pool.VerifyRunning() {
+		t.Fatal("前置：B 的装饰器与核对应就绪")
+	}
+
+	// A 的同名建卷进入装饰后才失败（存储注入失败）。
+	store.createFailHook = func(_, name string) error {
+		if name == "shared" {
+			return errors.New("注入的存储写入失败")
+		}
+		return nil
+	}
+	mux := userVolWrap(h, "alice")
+	body := `{"name":"shared","type":"` + userVolumeTestType + `","extra":{"cache":{"pool":"` +
+		cacheWiringTestPool + `","persist_private":true}}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("A 同名建卷 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := w.cachedFS("shared"); got != before {
+		t.Fatal("失败尝试后必须恢复 B 的装饰器实例")
+	}
+	info, ok := w.volumeInfo("shared")
+	if !ok {
+		t.Fatal("失败尝试后必须恢复 B 的卷事实")
+	}
+	ex, configured, err := volumeCacheExtra("shared", info.extra)
+	if err != nil || !configured || !ex.PersistPrivate {
+		t.Fatalf("恢复的应为 B 的 extra（persist_private=true），got %+v", ex)
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("失败尝试后 B 的核对 worker 必须仍在运行")
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "shared" {
+		t.Fatalf("恢复后 worker 绑定应保持（bound=%q running=%v）", bound, running)
+	}
+}
+
 // TestCacheVerifyStat_NoStableMTime 核对回调：mtime 恒 0、不存在 ⇒ fs.ErrNotExist。
 func TestCacheVerifyStat_NoStableMTime(t *testing.T) {
 	t.Parallel()

@@ -217,6 +217,15 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]string{"error": "用户卷已存在: " + req.Name}, http.StatusConflict)
 		return
 	}
+	// **全局卷名占用前置拒绝**（安全审查 HIGH）：卷集合的名字空间是全局的（缓存登记
+	// `infos`/`liveCFS` 同样按 name 维度），跨 owner 同名卷即使 store 允许也不可注册。
+	// 在装饰之前拒绝，避免本次失败尝试覆盖既有同名卷的缓存事实/装饰器。
+	if h.volSet != nil {
+		if _, taken := h.volSet.ByName(req.Name); taken {
+			sendJSONResponse(w, map[string]string{"error": "卷名已被占用: " + req.Name}, http.StatusConflict)
+			return
+		}
+	}
 	// 封装卷校验（防成环，fail-closed）：schema 中 volume-select 必填字段逐一校验
 	// Extra 非空 + 底层卷存在 + AllowWrapper=false 目标非 wrapper + 沿 target 链防环。
 	// 不落盘、不注册 Set，失败在 NewBackend 前返回。
@@ -303,6 +312,12 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	}
 	// 缓存装饰的卷事实登记：必须在 WrapStorageVolume 之前——运行期建卷此刻尚未落盘/
 	// 注册进卷集合，装饰器查不到卷事实就不会缓存（配置了 extra.cache 却无声不生效）。
+	//
+	// **先快照既有事实**（安全审查 HIGH）：`infos`/`liveCFS`/`cipherSources` 是**全局 name
+	// 维度**，而 store 是 (owner,name) 维度 ⇒ 跨 owner 同名卷时不能用 owner 维度判定回滚
+	// 范围。失败时按快照恢复（既有同名卷的事实/装饰器/核对 worker 原样保留），只有快照
+	// 为空（本次尝试才是登记的来源）才整卷撤销。
+	facts := h.cacheSnapshotVolume(req.Name)
 	h.cacheNoteVolume(owner, v)
 	be = capacity.WrapStorageVolume(req.Name, be, nil, nil, limit, baselineUsed, opts...)
 	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
@@ -318,18 +333,19 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 继承的上限抹掉。
 	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if err := h.userVolumes.Create(owner, uv); err != nil {
-		// 回滚要**分因**（审查第 4 轮）：只有「确认该卷不存在」时撤销装饰期登记的卷事实；
-		// 并发重名（既有卷仍存活）绝不能清掉既有卷的 liveCFS/卷事实（会停掉它的核对 worker
-		// 且无重启路径）。非重名失败（MkdirAll/Marshal/原子写/磁盘满）则必须撤销，否则留下
-		// 幻影卷事实，把同池从 1 卷算成 2 卷并停掉合法卷的核对。
-		h.cacheForgetVolumeIfAbsent(owner, req.Name)
+		// 回滚要**分因 + 按全局 name 键空间**（审查第 4/5 轮）：只有 `!existed`（本次尝试
+		// 才登记的事实）才撤销；既有同名卷（任何 owner，含并发重名）的事实/liveCFS/核对
+		// worker 一律保留。非重名失败（MkdirAll/Marshal/原子写/磁盘满）撤销幻影事实，
+		// 否则同池会把 1 卷算成 2 卷并停掉合法卷的核对。
+		h.cacheRestoreVolume(req.Name, facts)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
 	}
-	// Set 注册（失败回滚 store.Delete——保持一致）。
+	// Set 注册（失败回滚 store.Delete——保持一致）。缓存回滚同 Create 分支：仅撤销本次
+	// 新建的登记（AddExternalVolume 失败同样可能因并发/跨 owner 同名冲突）。
 	if err := h.volSet.AddExternalVolume(v, be); err != nil {
 		_ = h.userVolumes.Delete(owner, req.Name)
-		h.cacheForgetVolume(req.Name)
+		h.cacheRestoreVolume(req.Name, facts)
 		sendJSONResponse(w, map[string]string{"error": "register failed: " + err.Error()}, http.StatusInternalServerError)
 		return
 	}
@@ -570,31 +586,43 @@ func (h *Handlers) cacheNoteVolume(owner string, v volume.Volume) {
 	}
 }
 
+// cacheSnapshotVolume 快照某卷名当前的缓存登记（建卷失败回滚用）。
+//
+// 为什么是「快照 + 恢复」而不是「按 owner 判存在与否」（安全审查 HIGH）：`infos`/
+// `liveCFS`/`cipherSources` 是**全局 name 维度**，store 是 (owner,name) 维度。跨 owner
+// 同名卷场景下，仅凭本次请求的 owner 无法判断要撤销的登记是否属于既有卷 ⇒ 直接全撤销
+// 会误伤 A 失败尝试之外的 B 卷事实与核对 worker。
+func (h *Handlers) cacheSnapshotVolume(name string) *volumeCacheSnapshot {
+	if h.cacheWiring == nil {
+		return nil
+	}
+	return h.cacheWiring.snapshotVolume(name)
+}
+
+// cacheRestoreVolume 把卷名的缓存登记恢复到建卷尝试前的快照。
+//
+// 快照为空（本次尝试才是登记来源）⇒ 整卷撤销（清理幻影事实，防同池多算一卷）；快照非空
+// （既有同名卷，任何 owner）⇒ 原样恢复事实/装饰器/密文前缀并按池重估（保持其核对 worker）。
+func (h *Handlers) cacheRestoreVolume(name string, snap *volumeCacheSnapshot) {
+	if h.cacheWiring == nil {
+		return
+	}
+	if snap == nil {
+		h.cacheWiring.forgetVolume(name)
+		return
+	}
+	h.cacheWiring.restoreVolume(name, snap)
+}
+
 // cacheForgetVolume 清除缓存的卷事实（建卷失败回滚 / 卷删除时调用；未装配缓存时为空操作）。
 //
 // 建卷路径在 WrapStorageVolume 之前登记卷事实（装饰器此刻还查不到 store/卷集合）。
-// 撤销登记要**分因**：失败分支只在**确认卷不存在**时才撤销（见 `cacheForgetVolumeIfAbsent`）
-// ——并发重名时既有卷仍存活，清掉它的卷事实会误停其核对 worker 且无重启路径。
+// **失败回滚不要直接调本函数**：登记是全局 name 维度而 store 是 (owner,name) 维度，
+// 跨 owner 同名卷会误伤——改用 `cacheSnapshotVolume` + `cacheRestoreVolume`。
 func (h *Handlers) cacheForgetVolume(name string) {
 	if h.cacheWiring != nil {
 		h.cacheWiring.forgetVolume(name)
 	}
-}
-
-// cacheForgetVolumeIfAbsent 在 store 中确认该卷**不存在**时撤销装饰期登记的卷事实。
-//
-// 用途：建卷失败回滚。并发重名（存在同名卷）⇒ 保留（那份卷事实属于仍在服务的既有卷）；
-// 非重名失败（MkdirAll/Marshal/原子写/磁盘满）⇒ 撤销（否则幻影卷事实会让同池计数 +1，
-// 停掉合法卷的核对 worker）。读取 store 失败时按「无法确认」处理并保留，交由后续重试收敛。
-func (h *Handlers) cacheForgetVolumeIfAbsent(owner, name string) {
-	if h.userVolumes == nil {
-		return
-	}
-	v, err := h.userVolumes.Get(owner, name)
-	if err != nil || v != nil {
-		return
-	}
-	h.cacheForgetVolume(name)
 }
 
 // cacheInvalidateVolume 失效某卷的全部缓存条目（卷删除成功后调用；未装配缓存时为空操作）。

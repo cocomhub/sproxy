@@ -1101,6 +1101,81 @@ func (w *cacheWiring) invalidatePath(name, fsPath string) {
 	}
 }
 
+// volumeCacheSnapshot 是某卷名缓存登记的快照（建卷失败回滚用）。
+//
+// 为什么按 name 快照：`infos`/`liveCFS`/`cipherSources` 是全局 name 维度，而建卷 store 是
+// (owner,name) 维度；跨 owner 同名卷时不能按请求 owner 判断「该不该撤销」。
+type volumeCacheSnapshot struct {
+	info    volumeCacheInfo
+	hasInfo bool
+	cfs     *cache.CachedFS
+	cipher  []string
+}
+
+// snapshotVolume 快照某卷名当前的缓存登记（无任何登记 ⇒ 返回 nil）。
+func (w *cacheWiring) snapshotVolume(name string) *volumeCacheSnapshot {
+	if w == nil {
+		return nil
+	}
+	info, hasInfo := w.volumeInfo(name)
+	cipher := w.cipherPrefixes(name)
+	w.mu.Lock()
+	cfs := w.liveCFS[name]
+	w.mu.Unlock()
+	if !hasInfo && cfs == nil && len(cipher) == 0 {
+		return nil
+	}
+	return &volumeCacheSnapshot{info: info, hasInfo: hasInfo, cfs: cfs, cipher: cipher}
+}
+
+// restoreVolume 把卷名的缓存登记恢复到快照（建卷失败回滚）。
+//
+// 恢复后按**全部池**重估核对接线：本次失败尝试可能把卷指向了别的池（noteVolume 覆盖了
+// extra/pool），恢复旧事实后需要让旧池保留 worker、新池撤掉可能被错误启动的 worker。
+func (w *cacheWiring) restoreVolume(name string, snap *volumeCacheSnapshot) {
+	if w == nil {
+		return
+	}
+	if snap == nil {
+		w.forgetVolume(name)
+		return
+	}
+	if snap.hasInfo {
+		w.infos.Store(name, snap.info)
+	} else {
+		w.infos.Delete(name)
+	}
+	w.cipherMu.Lock()
+	if len(snap.cipher) == 0 {
+		delete(w.cipherSources, name)
+	} else {
+		w.cipherSources[name] = append([]string(nil), snap.cipher...)
+	}
+	w.cipherMu.Unlock()
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	if snap.cfs != nil {
+		w.liveCFS[name] = snap.cfs
+	} else {
+		delete(w.liveCFS, name)
+	}
+	views := w.verifyViews
+	pools := make([]string, 0, len(w.pools))
+	for poolName := range w.pools {
+		pools = append(pools, poolName)
+	}
+	w.mu.Unlock()
+	if views == nil {
+		return
+	}
+	for _, poolName := range pools {
+		w.reconcileVerifyPool(poolName, views)
+	}
+}
+
 // noteVolume 登记一个运行期新增卷的缓存事实（建卷路径在 WrapStorageVolume 之前调用）。
 //
 // 为什么需要显式登记：运行期建卷时 `capacity.WrapStorageVolume` 早于 store 落盘与
