@@ -639,3 +639,36 @@ func TestRebuild_PartLocalNameRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestRebuild_MTimeMismatchDowngradesToUnverified 覆盖「大小相同但 mtime 变了」：文件被外部
+// 替换成同样大小的另一份内容时，旧 clean 不可信 ⇒ 降为 unverified（mtime 是唯一可得证据）。
+func TestRebuild_MTimeMismatchDowngradesToUnverified(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	writeDisk(t, env.root, "o/user/a", "data")
+	info, err := os.Stat(filepath.Join(env.root, filepath.FromSlash("o/user/a")))
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if perr := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/a", Size: 4,
+		MTime: info.ModTime().UnixNano() - 1_000_000_000, // 一秒前的 mtime
+		State: cache.StateClean, Storage: 0,
+	}); perr != nil {
+		t.Fatalf("Put: %v", perr)
+	}
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	e, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"})
+	if !ok {
+		t.Fatal("record must survive")
+	}
+	if e.State != cache.StateUnverified {
+		t.Fatalf("state=%v, want unverified (mtime changed)", e.State)
+	}
+	if e.MTime != info.ModTime().UnixNano() {
+		t.Fatalf("mtime must be refreshed from disk, got %d want %d", e.MTime, info.ModTime().UnixNano())
+	}
+}

@@ -313,7 +313,7 @@ func (p *Pool) reconcileRecordsLocked(seen map[string]diskEntry, scanned map[int
 			continue
 		}
 		delete(seen, key)
-		if e.Storage == found.storage && nonNegative(e.Size) == found.size {
+		if recordMatchesDisk(e, found) {
 			st.retained++
 			continue
 		}
@@ -325,6 +325,19 @@ func (p *Pool) reconcileRecordsLocked(seen map[string]diskEntry, scanned map[int
 		}
 	}
 	return putErrs
+}
+
+// recordMatchesDisk 报告既有记录与盘上事实是否一致到「可以信任原状态」的程度。
+//
+// 判据是**盘上物理事实**（盘索引、大小、mtime 纳秒）：任一不符都说明文件被外部改动或
+// 换过盘，原 clean 已不可信 ⇒ 调用方改写为 unverified。记录缺 mtime（旧快照/外部写入 0）
+// 时只按大小与盘判定——那已足以排除「文件被替换成另一个完整文件」的常见情形吗？不能，
+// 但缺 mtime 的记录没有任何更强证据可用，只能保守地接受；有 mtime 时一律参与比对。
+func recordMatchesDisk(e Entry, found diskEntry) bool {
+	if e.Storage != found.storage || nonNegative(e.Size) != found.size {
+		return false
+	}
+	return e.MTime == 0 || e.MTime == found.mtime
 }
 
 // retainUnjudgeableLocked 报告该记录是否属于「无法判定真伪、必须原样保留」：所在盘不在
