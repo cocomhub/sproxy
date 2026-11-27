@@ -644,6 +644,7 @@ func (p *Pool) StartVerify(ctx context.Context, interval time.Duration, budget i
 	}
 	w.interval, w.budget, w.stat = interval, budget, stat
 	runCtx, done := w.armRunLocked(ctx)
+	p.verifyDone = done
 	p.mu.Unlock()
 	go w.loop(runCtx, done)
 }
@@ -659,21 +660,35 @@ func (p *Pool) StopVerify() {
 	}
 }
 
-// VerifyRunning 报告后台核对循环当前是否真的在运行（只读、并发安全）。
+// VerifyRunning 报告后台核对循环当前是否在运行（只读、并发安全）。
 //
-// 供运维观测与测试断言「StopVerify 后 worker 已退出」：只查登记表（`p.verify != nil`）
-// 无法区分「已注销但 goroutine 仍在跑」——那正是装配层重估逻辑要消除的错配
-// （worker 会继续用旧卷视图 Stat 池内其它卷的 rel ⇒ 误删条目）。
+// 判据分两级：
+//   - 已登记 worker：以它的 `running` 标记为准（循环是否仍在干活）；
+//   - **未登记但最近一次运行的 goroutine 尚未退出**：经 `verifyDone` 通道非阻塞探测检出。
+//
+// 只查登记表（`p.verify != nil`）无法区分「已注销但 goroutine 仍在跑」——这是装配层重估
+// 要消除的错配（worker 会继续用旧卷视图 Stat 池内其它卷的 rel ⇒ 误删条目），故用 done
+// 通道兜住这段窗口。`StopVerify` 正常返回时 goroutine 已 join，探测结果为 false。
 func (p *Pool) VerifyRunning() bool {
 	p.mu.Lock()
 	w := p.verify
+	done := p.verifyDone
 	p.mu.Unlock()
-	if w == nil {
+	if w != nil {
+		w.mu.Lock()
+		running := w.running
+		w.mu.Unlock()
+		return running
+	}
+	if done == nil {
 		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.running
+	select {
+	case <-done:
+		return false // 最近一次运行的 goroutine 已退出
+	default:
+		return true // 已注销但仍在退出途中（或 Stop 未等待 join）
+	}
 }
 
 // beginRun 在 worker 未运行时原子地置位 running（判空与置位在同一临界区，调用方须持有 p.mu，

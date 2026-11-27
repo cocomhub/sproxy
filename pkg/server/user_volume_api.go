@@ -318,10 +318,11 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 继承的上限抹掉。
 	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if err := h.userVolumes.Create(owner, uv); err != nil {
-		// **不调 cacheForgetVolume**（审查 I-1）：Create 失败只说明本次未登记成功，不代表
-		// 「卷不存在」——常见原因是并发重名（既有卷仍存活），清掉它的 liveCFS/卷事实会让
-		// 既有卷的核对 worker 被重估停掉且无重启路径。装饰期登记的卷事实对本卷**有效**
-		// （同名的既有卷与本次尝试同名同 owner），保留即可。
+		// 回滚要**分因**（审查第 4 轮）：只有「确认该卷不存在」时撤销装饰期登记的卷事实；
+		// 并发重名（既有卷仍存活）绝不能清掉既有卷的 liveCFS/卷事实（会停掉它的核对 worker
+		// 且无重启路径）。非重名失败（MkdirAll/Marshal/原子写/磁盘满）则必须撤销，否则留下
+		// 幻影卷事实，把同池从 1 卷算成 2 卷并停掉合法卷的核对。
+		h.cacheForgetVolumeIfAbsent(owner, req.Name)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
 	}
@@ -569,14 +570,31 @@ func (h *Handlers) cacheNoteVolume(owner string, v volume.Volume) {
 	}
 }
 
-// cacheForgetVolume 清除缓存的卷事实（建卷失败回滚时调用；未装配缓存时为空操作）。
+// cacheForgetVolume 清除缓存的卷事实（建卷失败回滚 / 卷删除时调用；未装配缓存时为空操作）。
 //
-// 建卷路径在 WrapStorageVolume 之前登记卷事实（装饰器此刻还查不到 store/卷集合），
-// 因此任何失败分支都必须撤销登记——否则同名重试/后续解析会命中「从未成功创建」的卷。
+// 建卷路径在 WrapStorageVolume 之前登记卷事实（装饰器此刻还查不到 store/卷集合）。
+// 撤销登记要**分因**：失败分支只在**确认卷不存在**时才撤销（见 `cacheForgetVolumeIfAbsent`）
+// ——并发重名时既有卷仍存活，清掉它的卷事实会误停其核对 worker 且无重启路径。
 func (h *Handlers) cacheForgetVolume(name string) {
 	if h.cacheWiring != nil {
 		h.cacheWiring.forgetVolume(name)
 	}
+}
+
+// cacheForgetVolumeIfAbsent 在 store 中确认该卷**不存在**时撤销装饰期登记的卷事实。
+//
+// 用途：建卷失败回滚。并发重名（存在同名卷）⇒ 保留（那份卷事实属于仍在服务的既有卷）；
+// 非重名失败（MkdirAll/Marshal/原子写/磁盘满）⇒ 撤销（否则幻影卷事实会让同池计数 +1，
+// 停掉合法卷的核对 worker）。读取 store 失败时按「无法确认」处理并保留，交由后续重试收敛。
+func (h *Handlers) cacheForgetVolumeIfAbsent(owner, name string) {
+	if h.userVolumes == nil {
+		return
+	}
+	v, err := h.userVolumes.Get(owner, name)
+	if err != nil || v != nil {
+		return
+	}
+	h.cacheForgetVolume(name)
 }
 
 // cacheInvalidateVolume 失效某卷的全部缓存条目（卷删除成功后调用；未装配缓存时为空操作）。

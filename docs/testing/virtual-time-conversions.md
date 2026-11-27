@@ -282,3 +282,12 @@ R18 并发化批次 1–9 把全仓串行 Test 从 **1825** 合法收敛到 **86
 - 阈值：`serialScanMinTotal` 1000 → **780**（批次 8 时为 900，批次 9 因继续收敛再下调）；`serialScanMinFiles` 保持 200（实测 254）。
 - 仍保留判别力：若扫描面被改窄到「只扫到 internal/archcheck 自身」之类，数字会远低于 900 ⇒ 仍红。
 - 逐子树下限（`serialScanSubtreeFloors`）未动：实测 cmd/=123、pkg/=1234 等均远高于各自下限。
+
+## pkg/server/volume_cache_ops_test.go（2 例 `sproxy:serial:`，2026-11-28）
+
+`TestUserVolumeCreate_DuplicateKeepsVerifyWorker` 与 `TestUserVolumeCreate_NonDuplicateFailureRollsBack`
+经 `cacheWiring.install()` 设置**进程级** `capacity.SetFSDecorator`（整卷唯一入口的全局 setter），
+再走真实建卷 handler 验证「装饰 → store 失败 → 缓存登记回滚」链路。**不可并行的理由**：
+装饰器是进程级可变状态，并行用例会互相覆盖/漏接（与 `TestWiring_ConfigVolumeGetsCachedFS`
+同一原因，见该文件内已有 `sproxy:serial:` 标记）。两例均在函数体内标记并按本表登记；
+未新增 `serial_budgets.tsv` 行（有标记的用例不计入串行棘轮）。

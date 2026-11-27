@@ -86,6 +86,10 @@ type UserVolumeStore struct {
 	indexOnce sync.Once
 	// byName 的值是**卷事实副本**（含 owner）：nil = 卷名冲突（无法唯一归属）。
 	byName map[string]*indexedVolume
+	// createFailHook 是测试注入的 Create 失败点（生产恒 nil；参数 owner/name）。
+	// 用于覆盖「非重名失败必须撤销缓存登记」的分支（MkdirAll/原子写等真实失败难以
+	// 跨平台稳定构造）。
+	createFailHook func(owner, name string) error
 }
 
 // indexedVolume 是按名索引条目：卷事实 + 所属 owner。
@@ -158,6 +162,11 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	lock := s.lockFor(owner)
 	lock.Lock()
 	defer lock.Unlock()
+	if s.createFailHook != nil {
+		if herr := s.createFailHook(owner, v.Name); herr != nil {
+			return herr
+		}
+	}
 	if err := os.MkdirAll(s.dirFor(owner), 0o755); err != nil {
 		return fmt.Errorf("用户卷 store: 创建目录失败: %w", err)
 	}

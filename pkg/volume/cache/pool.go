@@ -133,6 +133,9 @@ type Pool struct {
 	// verify 是后台新鲜度核对 worker（生命周期见 verify.go 的 StartVerify/StopVerify）。
 	// 受 mu 保护：启停只在锁内改指针，轮次内部自行加池锁、在锁外做远端 IO。
 	verify *VerifyWorker
+	// verifyDone 是最近一次运行的 done 通道（注销后仍保留，供 VerifyRunning 探测
+	// 「已注销但 goroutine 尚未退出」的窗口）。受 mu 保护。
+	verifyDone chan struct{}
 }
 
 // Open 校验配置并构造缓存池（不做文件系统 IO）。

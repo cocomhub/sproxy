@@ -808,6 +808,71 @@ func TestWiring_VerifyReconcileIsSerializedPerPool(t *testing.T) {
 	}
 }
 
+// TestUserVolumeCreate_NonDuplicateFailureRollsBack 非重名失败（如磁盘/序列化错误）
+// 必须撤销装饰期登记的卷事实：否则幻影卷会让同池从 1 卷算成 2 卷并停掉合法卷的核对
+// （审查第 4 轮：回滚不能对所有错误都跳过）。
+func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
+	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）+ 建卷 handler，无法并行。
+	registerUserVolTestBackend()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	store := NewUserVolumeStore(cfg.StorageRoot)
+	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	h.SetUserVolumeStore(store)
+	t.Cleanup(func() {
+		capacity.SetFSDecorator(nil)
+		_ = w.Close()
+	})
+	w.install()
+	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
+
+	mux := userVolWrap(h, "alice")
+	bodyFor := func(name string) string {
+		return `{"name":"` + name + `","type":"` + userVolumeTestType + `","extra":{"cache":{"pool":"` +
+			cacheWiringTestPool + `","persist_private":true}}}`
+	}
+	post := func(name string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(bodyFor(name)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post("uv-ok"); rec.Code != http.StatusOK {
+		t.Fatalf("建 uv-ok = %d body=%s", rec.Code, rec.Body.String())
+	}
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil || !pool.VerifyRunning() {
+		t.Fatal("前置：uv-ok 的核对 worker 应已启动")
+	}
+
+	// 注入「非重名」存储失败（MkdirAll/Marshal 失败的等价替身）。
+	store.createFailHook = func(_, name string) error {
+		if name == "uv-bad" {
+			return errors.New("注入的存储写入失败")
+		}
+		return nil
+	}
+	if rec := post("uv-bad"); rec.Code != http.StatusConflict {
+		t.Fatalf("注错建卷 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := w.volumeInfo("uv-bad"); ok {
+		t.Fatal("非重名失败必须撤销幻影卷事实（否则同池多算一卷）")
+	}
+	if w.cachedFS("uv-bad") != nil {
+		t.Fatal("非重名失败必须撤销幻影装饰器（liveCFS）")
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("非重名失败回滚后，合法卷 uv-ok 的核对 worker 必须仍在运行")
+	}
+}
+
 // TestCacheVerifyStat_NoStableMTime 核对回调：mtime 恒 0、不存在 ⇒ fs.ErrNotExist。
 func TestCacheVerifyStat_NoStableMTime(t *testing.T) {
 	t.Parallel()
