@@ -1,0 +1,284 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache_test
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+)
+
+// mustOpen 打开状态库，失败即终止（t.Helper() 便于定位调用点）。
+func mustOpen(t *testing.T, path string) *cache.Store {
+	t.Helper()
+	s, err := cache.OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore(%q): %v", path, err)
+	}
+	return s
+}
+
+// mustPut 写入条目，失败即终止。
+func mustPut(t *testing.T, s *cache.Store, e cache.Entry) {
+	t.Helper()
+	if err := s.Put(e); err != nil {
+		t.Fatalf("Put(%+v): %v", e, err)
+	}
+}
+
+// mustFlush 落盘，失败即终止。
+func mustFlush(t *testing.T, s *cache.Store) {
+	t.Helper()
+	if err := s.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+}
+
+// mustGet 读取条目，不存在即终止。
+func mustGet(t *testing.T, s *cache.Store, ref cache.EntryRef) cache.Entry {
+	t.Helper()
+	e, ok := s.Get(ref)
+	if !ok {
+		t.Fatalf("Get(%+v): missing", ref)
+	}
+	return e
+}
+
+// TestStore_SaveLoadAndMergeAccess 锁定「Put → Flush → 重新打开 → Get」的最小往返。
+func TestStore_SaveLoadAndMergeAccess(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateClean, AccessAt: 100})
+	mustFlush(t, s)
+
+	s2 := mustOpen(t, p)
+	e, ok := s2.Get(ref)
+	if !ok || e.Size != 10 || e.State != cache.StateClean {
+		t.Fatalf("got %+v ok=%v", e, ok)
+	}
+}
+
+// TestStore_CorruptFileStartsEmpty 锁定损坏快照 ⇒ 空库 + 无错误（调用方走重建语义）。
+func TestStore_CorruptFileStartsEmpty(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(p, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := mustOpen(t, p)
+	if s.Len() != 0 {
+		t.Fatalf("len=%d", s.Len())
+	}
+}
+
+// TestStore_MissingFileStartsEmpty 锁定缺失快照 ⇒ 空库 + 无错误（首次启动）。
+func TestStore_MissingFileStartsEmpty(t *testing.T) {
+	t.Parallel()
+	s := mustOpen(t, filepath.Join(t.TempDir(), "nope", "state.json"))
+	if s.Len() != 0 {
+		t.Fatalf("len=%d", s.Len())
+	}
+}
+
+// TestStore_CompleteAndPartDoNotOverwrite 锁定键包含 Part 位点：完整条目与部分条目
+// （以及不同窗口的部分条目）是不同身份，互不覆盖（含 Flush 后的重新载入）。
+func TestStore_CompleteAndPartDoNotOverwrite(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	whole := cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 10}
+	part1 := cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 4, Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}}
+	part2 := cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 5, Part: &cache.Part{Window: 1, Off: 4 << 20, End: 9 << 20}}
+	for _, e := range []cache.Entry{whole, part1, part2} {
+		mustPut(t, s, e)
+	}
+	mustFlush(t, s)
+
+	s2 := mustOpen(t, p)
+	if s2.Len() != 3 {
+		t.Fatalf("len=%d, want 3", s2.Len())
+	}
+	for _, want := range []cache.Entry{whole, part1, part2} {
+		got := mustGet(t, s2, cache.EntryRef{Owner: want.Owner, Volume: want.Volume, Path: want.Path, Part: want.Part})
+		if got.Size != want.Size {
+			t.Fatalf("entry %+v size = %d, want %d", want, got.Size, want.Size)
+		}
+	}
+}
+
+// TestStore_UpdateAccessIsMemoryOnlyUntilFlush 锁定 UpdateAccess 仅改内存、Flush 后
+// 才落盘（对应设计「accessAt 内存聚合、周期合并落盘」）。
+func TestStore_UpdateAccessIsMemoryOnlyUntilFlush(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 1, State: cache.StateClean, AccessAt: 100})
+	mustFlush(t, s)
+
+	s.UpdateAccess(ref, 200)
+	if got := mustGet(t, s, ref); got.AccessAt != 200 {
+		t.Fatalf("in-memory accessAt = %d, want 200", got.AccessAt)
+	}
+
+	// 未 Flush 前重新打开仍读到旧值。
+	if got := mustGet(t, mustOpen(t, p), ref); got.AccessAt != 100 {
+		t.Fatalf("on-disk accessAt = %d, want 100 before flush", got.AccessAt)
+	}
+
+	mustFlush(t, s)
+	if got := mustGet(t, mustOpen(t, p), ref); got.AccessAt != 200 {
+		t.Fatalf("on-disk accessAt = %d, want 200 after flush", got.AccessAt)
+	}
+}
+
+// TestStore_UpdateAccessMissingRefIsNoop 锁定更新不存在的条目不会凭空创建记录。
+func TestStore_UpdateAccessMissingRefIsNoop(t *testing.T) {
+	t.Parallel()
+	s := mustOpen(t, filepath.Join(t.TempDir(), "state.json"))
+	s.UpdateAccess(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}, 1)
+	if s.Len() != 0 {
+		t.Fatalf("len=%d, want 0", s.Len())
+	}
+}
+
+// TestStore_Delete 锁定删除（内存 + Flush 后重新载入不复活）。
+func TestStore_Delete(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 1, State: cache.StateClean})
+	s.Delete(ref)
+	if _, ok := s.Get(ref); ok {
+		t.Fatal("entry should be deleted from memory")
+	}
+	if s.Len() != 0 {
+		t.Fatalf("len=%d, want 0", s.Len())
+	}
+	mustFlush(t, s)
+	if _, ok := mustOpen(t, p).Get(ref); ok {
+		t.Fatal("entry resurrected after reopen")
+	}
+}
+
+// TestStore_SnapshotReturnsIndependentCopies 锁定快照与 Get 不暴露内部 Part 指针
+// （调用方改写不应污染状态库）。
+func TestStore_SnapshotReturnsIndependentCopies(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a", Part: &cache.Part{Window: 2, Off: 8, End: 16}}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Part: &cache.Part{Window: 2, Off: 8, End: 16}, Size: 8, State: cache.StateUnverified})
+
+	// 改写返回的 Part：状态库内部不应被污染。
+	e := mustGet(t, s, ref)
+	e.Part.End = 999
+	if got := mustGet(t, s, ref); got.Part.End != 16 {
+		t.Fatalf("stored Part mutated through returned copy: end=%d", got.Part.End)
+	}
+
+	snap := s.Snapshot()
+	if len(snap) != 1 {
+		t.Fatalf("snapshot len=%d, want 1", len(snap))
+	}
+	snap[0].Part.Window = 7
+	if got := mustGet(t, s, ref); got.Part.Window != 2 {
+		t.Fatalf("snapshot leaked internal Part: window=%d", got.Part.Window)
+	}
+}
+
+// TestStore_PutRejectsUnsafeRef 锁定 Put 校验条目身份（不安全路径不入库）。
+func TestStore_PutRejectsUnsafeRef(t *testing.T) {
+	t.Parallel()
+	s := mustOpen(t, filepath.Join(t.TempDir(), "state.json"))
+	for _, ref := range []cache.EntryRef{
+		{Owner: "o", Volume: "v", Path: "../escape"},
+		{Owner: "o", Volume: "v", Path: ""},
+		{Owner: "", Volume: "v", Path: "o/user/a"},
+	} {
+		if err := s.Put(cache.Entry{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Part: ref.Part}); err == nil {
+			t.Errorf("Put(%+v) should fail validation", ref)
+		}
+	}
+	if s.Len() != 0 {
+		t.Fatalf("len=%d, want 0", s.Len())
+	}
+}
+
+// TestStore_FlushWritesAtomicFile 锁定 Flush 的落盘契约：同目录原子替换、0600、
+// 不残留临时文件。
+func TestStore_FlushWritesAtomicFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "state.json")
+	s := mustOpen(t, p)
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 1, State: cache.StateClean})
+	mustFlush(t, s)
+
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("state file missing after flush: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("state file perm = %o, want 600", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "state.json" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("directory contains leftover files: %v", names)
+	}
+}
+
+// TestStore_CorruptFileIsReplacedByFlush 锁定损坏快照以空库启动后，后续写入可正常
+// 覆盖损坏文件（重建路径可用）。
+func TestStore_CorruptFileIsReplacedByFlush(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(p, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := mustOpen(t, p)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 3, State: cache.StateUnverified})
+	mustFlush(t, s)
+
+	got := mustGet(t, mustOpen(t, p), ref)
+	if got.Size != 3 || got.State != cache.StateUnverified {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestStore_FlushWithoutChangesDoesNotCreateFile 锁定无脏状态时 Flush 不落盘。
+func TestStore_FlushWithoutChangesDoesNotCreateFile(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	mustFlush(t, mustOpen(t, p))
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("unchanged store should not write snapshot, stat err=%v", err)
+	}
+}
+
+// TestStore_InvalidSnapshotFile 锁定结构合法但版本不符的快照也按损坏处理（空库）。
+func TestStore_InvalidSnapshotFile(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(p, []byte(`{"version":99,"entries":[{"Owner":"o","Volume":"v","Path":"o/user/a"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := mustOpen(t, p); s.Len() != 0 {
+		t.Fatalf("len=%d, want 0 for incompatible version", s.Len())
+	}
+}

@@ -1,0 +1,286 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// 状态库是**单文件快照**（无 WAL）：全部条目状态以 JSON 数组整体原子替换落盘。
+// 缺失/损坏时以空库启动且不报错，随后由重建流程把完整条目建为 unverified。
+const (
+	// stateSnapshotVersion 是快照 schema 版本；仅同版本快照被接受，其余按损坏处理。
+	stateSnapshotVersion = 1
+	// maxSnapshotBytes 是快照读取上限（防被注入超大 JSON 的 OOM：快照可由重建流程再生）。
+	maxSnapshotBytes = 64 << 20
+)
+
+// snapshotFile 是状态库的落盘 JSON 形态。
+//
+// Entries 用切片而非「键 → 条目」map：条目的稳定键含 NUL 分隔符，切片 + 稳定排序
+// 让快照对人类与 diff 友好，也避免 JSON 键转义带来的读噪声。
+type snapshotFile struct {
+	Version int     `json:"version"`
+	Entries []Entry `json:"entries"`
+}
+
+// Store 是缓存条目状态的单文件快照库（并发安全）。
+//
+// 键是 EntryRef 的稳定字符串（Owner/Volume/Path + 可选 Part 位点），因此完整条目与
+// 部分条目（以及不同窗口的部分条目）互不覆盖。写盘只发生在 Flush：同目录临时文件 +
+// rename 原子替换（0600），不引入 WAL——快照丢失/损坏可由重建流程恢复。
+type Store struct {
+	path    string
+	log     *slog.Logger
+	mu      sync.RWMutex
+	entries map[string]Entry
+	dirty   bool
+	rev     uint64
+}
+
+// OpenStore 打开（或惰性创建）path 处的状态库快照。
+//
+// 文件缺失或损坏（读失败/超限/JSON 非法/版本不符）⇒ 返回**空库且不报错**，调用方
+// 随后按重建流程处理。仅当路径为空或出现「不存在」以外的系统错误（如权限）时才返回
+// 错误——那意味着状态无法被可靠加载，不应静默吞掉。
+func OpenStore(path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("cache: 状态库路径为空")
+	}
+	s := &Store{path: path, log: slog.Default(), entries: make(map[string]Entry)}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// load 载入快照；损坏一律降级为空库（仅告警）。
+func (s *Store) load() error {
+	f, err := os.Open(s.path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("cache: 打开状态库 %q: %w", s.path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, rerr := io.ReadAll(io.LimitReader(f, maxSnapshotBytes+1))
+	if rerr != nil {
+		s.warn("缓存状态库读取失败，以空库启动", "error", rerr)
+		return nil
+	}
+	if len(data) > maxSnapshotBytes {
+		s.warn("缓存状态库超过大小上限，以空库启动", "limit", maxSnapshotBytes)
+		return nil
+	}
+	var snap snapshotFile
+	if jerr := json.Unmarshal(data, &snap); jerr != nil {
+		s.warn("缓存状态库 JSON 非法，以空库启动", "error", jerr)
+		return nil
+	}
+	if snap.Version != stateSnapshotVersion {
+		s.warn("缓存状态库版本不兼容，以空库启动", "version", snap.Version)
+		return nil
+	}
+	for _, e := range snap.Entries {
+		s.entries[e.ref().key()] = cloneEntry(e)
+	}
+	return nil
+}
+
+// warn 输出状态库告警（快照是加速层，损坏只降级不影响正确性）。
+func (s *Store) warn(msg string, args ...any) {
+	logger := s.log
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn(msg, append([]any{"path", s.path}, args...)...)
+}
+
+// Get 返回 ref 对应条目的独立副本。不存在返回零值与 false。
+func (s *Store) Get(ref EntryRef) (Entry, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.entries[ref.key()]
+	if !ok {
+		return Entry{}, false
+	}
+	return cloneEntry(e), true
+}
+
+// Put 写入（或覆盖）条目并标记为待落盘（Flush 时才写盘）。
+//
+// 条目身份先经 EntryRef.Validate 校验：不安全路径/位点一律拒绝，避免把不可落盘的
+// 身份写进状态库。
+func (s *Store) Put(e Entry) error {
+	ref := e.ref()
+	if err := ref.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[ref.key()] = cloneEntry(e)
+	s.markDirtyLocked()
+	return nil
+}
+
+// UpdateAccess 只更新内存中的 accessAt（LRU 访问聚合），实际落盘由后续 Flush 合并。
+//
+// 条目不存在时为空操作（不会凭空创建记录）。
+func (s *Store) UpdateAccess(ref EntryRef, at int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := ref.key()
+	e, ok := s.entries[key]
+	if !ok {
+		return
+	}
+	e.AccessAt = at
+	s.entries[key] = e
+	s.markDirtyLocked()
+}
+
+// Delete 从状态库移除条目（仅内存；Flush 后持久化）。条目不存在时为空操作。
+func (s *Store) Delete(ref EntryRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := ref.key()
+	if _, ok := s.entries[key]; !ok {
+		return
+	}
+	delete(s.entries, key)
+	s.markDirtyLocked()
+}
+
+// Snapshot 返回全部条目的独立副本，按稳定键排序（落盘输出确定、便于测试对比）。
+func (s *Store) Snapshot() []Entry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snapshotLocked()
+}
+
+// Len 返回条目数。
+func (s *Store) Len() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.entries)
+}
+
+// Flush 把内存状态原子落盘（同目录 tmp + rename，0600）。无变更时为空操作。
+//
+// 写入失败时返回错误并保留 dirty 标记（调用方可稍后重试）；已存在的旧快照仍然可用，
+// 但其语义是「重建来源」，不能冒充最新状态。
+func (s *Store) Flush() error {
+	s.mu.RLock()
+	if !s.dirty {
+		s.mu.RUnlock()
+		return nil
+	}
+	rev := s.rev
+	entries := s.snapshotLocked()
+	s.mu.RUnlock()
+
+	data, err := json.Marshal(snapshotFile{Version: stateSnapshotVersion, Entries: entries})
+	if err != nil {
+		return fmt.Errorf("cache: 序列化状态库: %w", err)
+	}
+	if werr := writeSnapshotAtomic(s.path, data); werr != nil {
+		return werr
+	}
+
+	s.mu.Lock()
+	// 仅当写盘期间没有新变更时才清掉 dirty，避免把并发 Put 的脏状态误标为已落盘。
+	if s.rev == rev {
+		s.dirty = false
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// snapshotLocked 返回排序后的条目副本（调用方须持有读锁或写锁）。
+func (s *Store) snapshotLocked() []Entry {
+	out := make([]Entry, 0, len(s.entries))
+	for _, e := range s.entries {
+		out = append(out, cloneEntry(e))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ref().key() < out[j].ref().key()
+	})
+	return out
+}
+
+// markDirtyLocked 标记内存状态与磁盘不一致（调用方须持有写锁）。
+func (s *Store) markDirtyLocked() {
+	s.dirty = true
+	s.rev++
+}
+
+// writeSnapshotAtomic 以「同目录临时文件 + rename」原子替换 path，权限 0600。
+func writeSnapshotAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("cache: 创建状态库目录 %q: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".cache-state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("cache: 创建状态库临时文件: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // rename 成功后为 no-op；失败时清理残留
+	if _, werr := tmp.Write(data); werr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("cache: 写状态库临时文件: %w", werr)
+	}
+	if serr := tmp.Sync(); serr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("cache: 同步状态库临时文件: %w", serr)
+	}
+	if cerr := tmp.Close(); cerr != nil {
+		return fmt.Errorf("cache: 关闭状态库临时文件: %w", cerr)
+	}
+	if rerr := os.Rename(tmpName, path); rerr != nil {
+		return fmt.Errorf("cache: 替换状态库 %q: %w", path, rerr)
+	}
+	return nil
+}
+
+// ref 提取条目的身份（Entry 是 EntryRef 的超集）。
+func (e Entry) ref() EntryRef {
+	return EntryRef{Owner: e.Owner, Volume: e.Volume, Path: e.Path, Part: e.Part}
+}
+
+// key 返回 EntryRef 的稳定字符串键。
+//
+// Owner/Volume/Path 由 EntryRef.Validate 保证不含 NUL，故 NUL 作分隔符不会歧义；
+// 前缀 F/P 区分「完整条目」与「部分条目」，并编码窗口位点，两类身份永不互覆。
+func (r EntryRef) key() string {
+	if r.Part == nil {
+		return "F\x00" + r.Owner + "\x00" + r.Volume + "\x00" + r.Path
+	}
+	return "P\x00" + r.Owner + "\x00" + r.Volume + "\x00" + r.Path +
+		"\x00" + strconv.Itoa(r.Part.Window) +
+		"\x00" + strconv.FormatInt(r.Part.Off, 10) +
+		"\x00" + strconv.FormatInt(r.Part.End, 10)
+}
+
+// cloneEntry 深拷贝条目的可变字段（Part 指针），避免调用方与状态库互相污染。
+func cloneEntry(e Entry) Entry {
+	if e.Part != nil {
+		part := *e.Part
+		e.Part = &part
+	}
+	return e
+}
