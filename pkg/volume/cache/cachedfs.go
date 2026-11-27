@@ -1,0 +1,985 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// cachedfs.go 是远程卷的**本地缓存读路径 + 能力全量转发**装饰器（设计 §8.1/§8.2/§8.6）。
+//
+// 装配位置：整卷唯一入口 `WrapStorageVolume` 内部（`capacity` 装饰之内、远程 FS 之上），
+// 因此配置卷 / 用户卷 / secretdata / 恢复卷自动继承，且卷 FS 仍只取一次（R27 预算不变）。
+// 装饰后链：`... → CapacityFS → CachedFS → 远程 FS`。
+//
+// 职责刻意收窄：
+//   - **读**：命中 clean/local_only/unverified 直接读本地（local_only 仅本节点可见）；
+//     未命中回源，整文件读边读边落盘（**读到 EOF 才 Commit**，调用方提前 Close ⇒ Abort）；
+//     Range 读按 **4 MiB 对齐窗口**查/落部分条目；`OpenRangeRead` 自行实现（不透传）。
+//   - **结构面**：`ListDir`/`Stat`/`MakeDir` 透传——缓存层**不制造第二套目录视图**（R40）；
+//     `Stat` 的唯一合成例外是 `local_only`（远端还没有该对象，需本节点可见）。
+//   - **能力面**：实现 `sync.DecoratorCapabilities` 全量转发（R21/R24），底层未实现的能力
+//     一律返回 `sync.ErrUnsupported`，避免装饰链上层断言恒 false ⇒ 静默降级。
+//
+// 失败一律 **fail-open**：缓存读/写失败只影响「这次有没有加速」，绝不中断业务读写；本地
+// 文件读写错误（含淘汰/自愈）直接视为未命中回源。回源去重（single-flight）按
+// `(volume, path, part)` 用 `pkg/waitq` 串行化，避免同一窗口被并发重复下载。
+package cache
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	stdfs "io/fs"
+	"math"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/cocomhub/sproxy/pkg/files/meta"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/waitq"
+)
+
+// windowSize 是部分条目的**对齐窗口**大小（4 MiB）。
+//
+// 取值与分块上传 / 秒传对账的块粒度（sync.BlockMD5Size）一致：窗口是缓存的物理落盘单位，
+// 一次未命中最多回源一个窗口，命中则可直接按偏移读本地。
+const windowSize int64 = 4 << 20
+
+// FSOptions 是 CachedFS 的构造参数（由装配层按卷给出）。
+type FSOptions struct {
+	// Volume 是卷名（条目身份的一部分；本地物理名不含卷名，归属依赖装配声明）。
+	Volume string
+	// Policy 是缓存策略；nil 表示使用**内置默认策略**（允许缓存，但保留内置排除：
+	// 非法路径 / 私密卷（未显式允许）/ 非 user 桶 / `.meta` 与 `.sproxy-` 前缀）。
+	// 装配层应显式提供策略以启用用户规则。
+	Policy *Policy
+	// Entry 是卷级条目上下文（Private 由装配层按卷私密性注入；IllegalPath 由本层按
+	// 路径安全校验逐条补齐——校验不通过的路径不可安全落盘，按 nocache 处理）。
+	Entry EntryContext
+}
+
+// CachedFS 是远程卷的本地缓存读装饰器（并发安全）。
+type CachedFS struct {
+	inner syncpkg.FS
+	pool  *Pool
+	opts  FSOptions
+	// flights 是读 miss 的单飞表（per 条目、进程内）。
+	flights *flights
+}
+
+// NewCachedFS 用底层远程 FS 与缓存池构造读缓存装饰器。
+//
+// pool 为 nil 时退化为纯透传（装配层未启用缓存）；inner 为 nil 属于装配错误，调用方
+// 必须避免（本构造函数不做断言，避免在构造点 panic 影响启动诊断）。
+func NewCachedFS(inner syncpkg.FS, pool *Pool, opts FSOptions) *CachedFS {
+	if opts.Policy == nil {
+		opts.Policy = fallbackPolicy()
+	}
+	return &CachedFS{inner: inner, pool: pool, opts: opts, flights: newFlights()}
+}
+
+// fallbackPolicy 返回未注入策略时的**安全默认**：默认允许缓存，但内置排除（非法路径 /
+// 私密卷 / 非 user 桶 / `.meta` 与 `.sproxy-` 前缀）恒先生效——nil 策略绝不等于
+// 「什么都缓存」（否则漏传策略的装配点会把 sidecar/内部桶也落盘）。
+func fallbackPolicy() *Policy {
+	p, err := NewPolicy(PolicyConfig{DefaultAction: ActionCache}, BuiltinContext{})
+	if err != nil {
+		// 常量配置（无用户规则、合法默认动作）构造失败即编程错误。
+		panic("cache: 内置默认策略构造失败: " + err.Error())
+	}
+	return p
+}
+
+// Inner 透明暴露被包装 FS（`sync.Innermost` 据 `Inner() FS` 逐层下探到原始卷）。
+func (c *CachedFS) Inner() syncpkg.FS { return c.inner }
+
+// ListDir 透传目录列举（缓存层不持有目录视图，R40）。
+func (c *CachedFS) ListDir(ctx context.Context, dir string) ([]syncpkg.Entry, error) {
+	return c.inner.ListDir(ctx, dir)
+}
+
+// MakeDir 透传建目录（与列表同口径：结构面不缓存）。
+func (c *CachedFS) MakeDir(ctx context.Context, dir string) error {
+	return c.inner.MakeDir(ctx, dir)
+}
+
+// Stat 透传远端元信息；**唯一例外**是 `local_only` 条目——远端尚无该对象（写穿失败
+// 或尚未补传），但本节点必须能看见它，故以本地大小/mtime 合成元信息。
+func (c *CachedFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if e, ok := c.localOnlyEntry(p); ok {
+		return &syncpkg.Entry{Name: path.Base(p), Path: p, Size: e.Size, MTime: e.MTime}, nil
+	}
+	return c.inner.Stat(ctx, p)
+}
+
+// localOnlyEntry 返回 p 对应的 local_only 条目（不存在/非 local_only 返回 false）。
+func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
+	if c.pool == nil {
+		return Entry{}, false
+	}
+	ref := c.wholeRef(p)
+	if err := ref.Validate(); err != nil {
+		return Entry{}, false
+	}
+	e, ok := c.pool.Lookup(ref)
+	if !ok || e.State != StateLocalOnly {
+		return Entry{}, false
+	}
+	return e, true
+}
+
+// OpenRead 打开整文件读：命中本地直接读；未命中回源并以「边读边落盘」方式缓存。
+//
+// 只有读到 **EOF** 才提交条目；调用方提前 Close 视为放弃本次缓存（Abort 中间文件）。
+// 回源读取失败/缓存不可用一律降级为直连 inner（fail-open），不改变 inner 的 not-exist
+// 语义（Stat 返回空 ⇒ 直接透传 inner.OpenRead，由底层表达「不存在」）。
+func (c *CachedFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
+	ref, ok := c.cacheableRef(p, -1)
+	if !ok {
+		return c.inner.OpenRead(ctx, p)
+	}
+	if rc, hit := c.openLocalWhole(ref); hit {
+		return rc, nil
+	}
+	return c.openRemoteWhole(ctx, p, ref)
+}
+
+// openRemoteWhole 未命中时回源：先取远端大小（策略体积规则 + 写事务预留都用它），
+// 再在单飞名额内二次查本地（可能与前一读者刚提交的条目竞争）。
+func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) (io.ReadCloser, error) {
+	remoteSize, ok := c.remoteFileSize(ctx, p)
+	if !ok {
+		return c.inner.OpenRead(ctx, p)
+	}
+	if !c.cacheable(ref, remoteSize) {
+		return c.inner.OpenRead(ctx, p)
+	}
+	// 单飞：同一文件同一时刻只有一个读者回源，其余排队后重新查本地（命中即用）。
+	unlock := c.flights.enter(ctx, c.flightKey(ref))
+	if rc, hit := c.openLocalWhole(ref); hit {
+		unlock()
+		return rc, nil
+	}
+	h, err := c.pool.BeginWrite(ref, remoteSize)
+	if err != nil {
+		unlock()
+		return c.inner.OpenRead(ctx, p)
+	}
+	src, err := c.inner.OpenRead(ctx, p)
+	if err != nil {
+		h.Abort()
+		unlock()
+		return nil, err
+	}
+	return &teeReadCloser{src: src, handle: h, unlock: unlock}, nil
+}
+
+// remoteFileSize 返回远端文件大小；不可判定（不存在/目录/错误）返回 ok=false。
+//
+// Stat 出错不升级为业务错误：调用方据此直接透传 inner，保持 fail-open。
+func (c *CachedFS) remoteFileSize(ctx context.Context, p string) (int64, bool) {
+	e, err := c.inner.Stat(ctx, p)
+	if err != nil || e == nil || e.IsDir {
+		return 0, false
+	}
+	return e.Size, true
+}
+
+// openLocalWhole 在本地打开整文件条目；未命中/本地不可读返回 false（调用方回源）。
+//
+// Pin 在 Lookup 与打开文件之间：淘汰 worker 只在整组未 pin 时删物理文件，先 pin 即
+// 消除「查到了但打开前被删」的窗口；打开失败按未命中处理并立即 Unpin。
+func (c *CachedFS) openLocalWhole(ref EntryRef) (io.ReadCloser, bool) {
+	e, ok := c.pool.Lookup(ref)
+	if !ok {
+		return nil, false
+	}
+	c.pool.Pin(ref)
+	f, err := os.Open(c.entryPath(e))
+	if err != nil {
+		c.pool.Unpin(ref)
+		return nil, false
+	}
+	return &pinnedReadCloser{rc: f, release: func() { c.pool.Unpin(ref) }}, true
+}
+
+// OpenRangeRead 实现区间定点读（**不得**透传 inner，否则窗口读完全绕过缓存）。
+//
+// 契约（sync.RangeReader）：size==0 ⇒ 空流成功；offset/size 为负、或 offset+size 越出
+// 文件大小 ⇒ 错误；size>0 时必须恰好可读 size 字节（提前 EOF 由 RangeExactReader 转错误）。
+//
+// 命中判定顺序：整文件条目覆盖请求区间 ⇒ 直接读本地；否则按 4 MiB 对齐窗口查部分条目，
+// 未命中回源该窗口并落盘（fail-open：落盘失败仍正常返回本次数据）。
+func (c *CachedFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
+	if offset < 0 || size < 0 {
+		return nil, fmt.Errorf("cache: 非法区间 offset=%d size=%d", offset, size)
+	}
+	if size == 0 {
+		return syncpkg.EmptyRangeReader(), nil
+	}
+	if offset > math.MaxInt64-size {
+		return nil, fmt.Errorf("cache: 区间溢出 offset=%d size=%d", offset, size)
+	}
+	end := offset + size
+	fileSize, err := c.rangeFileSize(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if end > fileSize {
+		return nil, fmt.Errorf("cache: 区间 [%d,+%d) 越出文件大小 %d（%q）", offset, size, fileSize, p)
+	}
+	ref, ok := c.cacheableRef(p, fileSize)
+	if !ok {
+		return c.passThroughRange(ctx, p, offset, size)
+	}
+	stream := &rangeStream{
+		fileSize: fileSize,
+		pos:      offset,
+		end:      end,
+		load: func(start, wantEnd int64) ([]byte, error) {
+			return c.loadRangeChunk(ctx, p, ref, start, wantEnd, fileSize)
+		},
+	}
+	return syncpkg.ExactRangeReader(stream, size), nil
+}
+
+// rangeFileSize 返回范围读所需的文件大小：优先远端 Stat；远端不可达/不存在但本地有
+// 可读条目（local_only 等）时用本地大小（该内容仅本节点可见，不应因远端缺失而不可读）。
+func (c *CachedFS) rangeFileSize(ctx context.Context, p string) (int64, error) {
+	if e, ok := c.remoteFileSize(ctx, p); ok {
+		return e, nil
+	}
+	if c.pool != nil {
+		ref := c.wholeRef(p)
+		if err := ref.Validate(); err == nil {
+			if e, hit := c.pool.Lookup(ref); hit {
+				return e.Size, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("cache: 范围读 %q: %w", p, stdfs.ErrNotExist)
+}
+
+// passThroughRange 是不缓存路径的区间读：inner 实现 RangeReader 则直接用它（流式转发，
+// 长度契约由 inner 承诺），否则整文件读并跳过前缀（按精确长度组装）。
+func (c *CachedFS) passThroughRange(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
+	if rr := syncpkg.AssertRangeReader(c.inner); rr != nil {
+		return rr.OpenRangeRead(ctx, p, offset, size)
+	}
+	buf, err := c.fetchSegment(ctx, p, offset, size)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(buf)), nil
+}
+
+// loadRangeChunk 返回 [start, wantEnd) 的字节：先整文件条目、再窗口部分条目，都没有
+// 则回源该对齐窗口并落盘。单飞粒度是**窗口**（同一窗口的并发读者只回源一次）。
+func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, start, wantEnd, fileSize int64) ([]byte, error) {
+	if buf, ok := c.readLocalAt(ref, 0, start, wantEnd); ok {
+		return buf, nil
+	}
+	win := windowFor(start)
+	winEnd := min(win.End, fileSize)
+	if winEnd <= win.Off {
+		// 窗口下界溢出/非法（极端超大偏移）：不缓存，按需精确回源。
+		return c.fetchSegment(ctx, p, start, wantEnd-start)
+	}
+	partRef := refWithPart(ref, win)
+	unlock := c.flights.enter(ctx, c.flightKey(partRef))
+	defer unlock()
+	if buf, ok := c.readLocalAt(ref, 0, start, wantEnd); ok {
+		return buf, nil
+	}
+	if buf, ok := c.readLocalAt(partRef, win.Off, start, wantEnd); ok {
+		return buf, nil
+	}
+	data, err := c.fetchSegment(ctx, p, win.Off, winEnd-win.Off)
+	if err != nil {
+		return nil, err
+	}
+	if start < win.Off || wantEnd <= start || wantEnd > win.Off+int64(len(data)) {
+		// 窗口不变量（win.Off <= start < wantEnd <= winEnd）被破坏：不缓存，按需精确回源，
+		// 绝不越界切片（读路径不 panic 是 fail-open 的底线）。
+		return c.fetchSegment(ctx, p, start, wantEnd-start)
+	}
+	c.storePart(partRef, data)
+	buf := data[start-win.Off : wantEnd-win.Off]
+	return buf, nil
+}
+
+// readLocalAt 从本地条目 ref 读取 [start, wantEnd)（base 是该条目在远端坐标中的起点：
+// 整文件条目为 0，部分条目为窗口起点）。
+//
+// 覆盖不足（条目大小不足以覆盖请求区间，例如文件在缓存后增长）⇒ 视为未命中，由调用方
+// 回源刷新该窗口。本地读错误同样是未命中（fail-open）。
+func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) ([]byte, bool) {
+	e, ok := c.pool.Lookup(ref)
+	if !ok || e.Size < wantEnd-base {
+		return nil, false
+	}
+	c.pool.Pin(ref)
+	defer c.pool.Unpin(ref)
+	f, err := os.Open(c.entryPath(e))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, wantEnd-start)
+	if _, rerr := f.ReadAt(buf, start-base); rerr != nil {
+		return nil, false
+	}
+	return buf, true
+}
+
+// fetchSegment 从 inner 取 [off, off+n)：优先窗口级 RangeReader，未实现则整文件读并跳过前缀。
+func (c *CachedFS) fetchSegment(ctx context.Context, p string, off, n int64) ([]byte, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	if rr := syncpkg.AssertRangeReader(c.inner); rr != nil {
+		return readExactly(func() (io.ReadCloser, error) {
+			return rr.OpenRangeRead(ctx, p, off, n)
+		}, n, p)
+	}
+	rc, err := c.inner.OpenRead(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	if off > 0 {
+		if _, cerr := io.CopyN(io.Discard, rc, off); cerr != nil {
+			return nil, fmt.Errorf("cache: 跳过前缀 %d 字节（%q）: %w", off, p, cerr)
+		}
+	}
+	buf := make([]byte, n)
+	if _, rerr := io.ReadFull(rc, buf); rerr != nil {
+		return nil, fmt.Errorf("cache: 读取区间 [%d,+%d)（%q）: %w", off, n, p, rerr)
+	}
+	return buf, nil
+}
+
+// readExactly 从 open 打开的流读取恰好 n 字节（不足即错误，防静默短读）。
+func readExactly(open func() (io.ReadCloser, error), n int64, p string) ([]byte, error) {
+	rc, err := open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	buf := make([]byte, n)
+	if _, rerr := io.ReadFull(rc, buf); rerr != nil {
+		return nil, fmt.Errorf("cache: 区间读 %q 未读满 %d 字节: %w", p, n, rerr)
+	}
+	return buf, nil
+}
+
+// storePart 把对齐窗口数据落为部分条目（fail-open：任何失败只放弃缓存）。
+func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
+	h, err := c.pool.BeginWrite(partRef, int64(len(data)))
+	if err != nil {
+		return
+	}
+	if _, werr := h.Write(data); werr != nil {
+		h.Abort()
+		return
+	}
+	// Commit 失败时数据可能已转正（由启动重建兜底），Abort 幂等。
+	_ = h.Commit(int64(len(data)), StateClean)
+}
+
+// WriteFile 透传写入；成功后失效该路径的缓存（覆盖写先失效旧条目，防读到旧副本）。
+func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, size, mtime int64) error {
+	err := c.inner.WriteFile(ctx, key, p, r, size, mtime)
+	if err == nil {
+		c.invalidate(p)
+	}
+	return err
+}
+
+// Rename 透传改名；成功后失效源与目标前缀的缓存（任一侧旧条目都会变成幽灵）。
+func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
+	err := c.inner.Rename(ctx, from, to)
+	if err == nil {
+		c.invalidate(from)
+		c.invalidate(to)
+	}
+	return err
+}
+
+// Delete 透传删除；成功后才失效本地条目。
+//
+// 顺序不可颠倒（数据安全）：远端删除失败时必须保留本地副本（尤其 `local_only`
+// 尚未上传的数据），否则会出现「远端没有、本地也删了」的丢失。
+func (c *CachedFS) Delete(ctx context.Context, p string) error {
+	err := c.inner.Delete(ctx, p)
+	if err == nil {
+		c.invalidate(p)
+	}
+	return err
+}
+
+// invalidate 失效 p 的前缀（完整条目 + 全部部分条目）的缓存（best-effort）。
+func (c *CachedFS) invalidate(p string) {
+	if c.pool == nil {
+		return
+	}
+	_ = c.pool.InvalidatePrefix(c.opts.Volume, strings.Trim(p, "/"))
+}
+
+// ---- 条目身份与策略 ----
+
+// wholeRef 返回 p 的完整条目身份（Owner = 路径首段：外部卷键空间 `<owner>/<bucket>/...`）。
+func (c *CachedFS) wholeRef(p string) EntryRef {
+	return EntryRef{Owner: ownerOf(p), Volume: c.opts.Volume, Path: p}
+}
+
+// refWithPart 返回 p 的窗口部分条目身份。
+func refWithPart(ref EntryRef, win Part) EntryRef {
+	return EntryRef{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Part: &win}
+}
+
+// cacheableRef 构造并校验 p 的完整条目身份；不可安全落盘或策略拒绝 ⇒ ok=false。
+func (c *CachedFS) cacheableRef(p string, size int64) (EntryRef, bool) {
+	if c.pool == nil || c.inner == nil {
+		return EntryRef{}, false
+	}
+	ref := c.wholeRef(p)
+	if err := ref.Validate(); err != nil {
+		return EntryRef{}, false
+	}
+	if !c.cacheable(ref, size) {
+		return EntryRef{}, false
+	}
+	return ref, true
+}
+
+// cacheable 判定策略是否允许缓存该条目（非法路径由 Validate 在上游提前排除）。
+func (c *CachedFS) cacheable(ref EntryRef, size int64) bool {
+	return c.decide(ref.Path, size).Action == ActionCache
+}
+
+// decide 调用缓存策略（构造期已把 nil 归一为内置默认策略，见 fallbackPolicy）。
+func (c *CachedFS) decide(rel string, size int64) Decision {
+	return c.opts.Policy.Decide(rel, size, c.opts.Entry)
+}
+
+// entryPath 返回条目在本地物理盘上的绝对路径。
+func (c *CachedFS) entryPath(e Entry) string {
+	return filepath.Join(c.pool.Root(e.Storage), filepath.FromSlash(e.ref().LocalName()))
+}
+
+// flightKey 是单飞键：卷 + 本地物理名（含窗口位点）即可唯一定位一条缓存条目。
+func (c *CachedFS) flightKey(ref EntryRef) string {
+	return ref.Volume + "\x00" + ref.LocalName()
+}
+
+// ownerOf 返回键空间首段作为 owner；无 "/" 时整段即 owner（随后策略按非 user 桶拒绝）。
+// windowFor 返回 offset 所在的对齐窗口（[n*4MiB, (n+1)*4MiB)，End 为开区间）。
+func windowFor(offset int64) Part {
+	index := offset / windowSize
+	return Part{Window: int(index), Off: index * windowSize, End: (index + 1) * windowSize}
+}
+
+// ---- 读句柄 ----
+
+// pinnedReadCloser 是带读保护 pin 的本地文件句柄：Close 时释放 pin（幂等）。
+type pinnedReadCloser struct {
+	rc      io.ReadCloser
+	release func()
+	once    sync.Once
+}
+
+func (p *pinnedReadCloser) Read(b []byte) (int, error) { return p.rc.Read(b) }
+
+func (p *pinnedReadCloser) Close() error {
+	err := p.rc.Close()
+	p.once.Do(p.release)
+	return err
+}
+
+// teeReadCloser 把 inner 读取的字节同时写入缓存中间文件（**容错 tee**）。
+//
+// 语义：
+//   - 读到 **EOF** 才 Commit（提交条目并释放单飞名额）；调用方提前 Close 或源中途出错 ⇒ Abort；
+//   - 本地写失败（ENOSPC/EIO/超上限）只放弃本地副本，**不中断**业务读（仍返回源字节）；
+//   - Commit 失败同样是 fail-open（数据已完整交给业务；缓存缺失只影响下次是否命中）。
+type teeReadCloser struct {
+	src    io.ReadCloser
+	handle *WriteHandle
+	unlock func()
+
+	mu          sync.Mutex
+	written     int64
+	localFailed bool
+	done        bool
+}
+
+func (t *teeReadCloser) Read(p []byte) (int, error) {
+	n, err := t.src.Read(p)
+	t.mu.Lock()
+	if n > 0 && !t.localFailed {
+		if _, werr := t.handle.Write(p[:n]); werr != nil {
+			t.localFailed = true // 容错 tee：只放弃本地副本
+		} else {
+			t.written += int64(n)
+		}
+	}
+	t.mu.Unlock()
+	if err != nil {
+		t.finish(errors.Is(err, io.EOF))
+	}
+	return n, err
+}
+
+func (t *teeReadCloser) Close() error {
+	err := t.src.Close()
+	t.finish(false)
+	return err
+}
+
+// finish 结束本次缓存写入（只执行一次；Commit 与 Abort 由 commit 参数决定）。
+func (t *teeReadCloser) finish(commit bool) {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return
+	}
+	t.done = true
+	written, failed := t.written, t.localFailed
+	t.mu.Unlock()
+	if commit && !failed {
+		_ = t.handle.Commit(written, StateClean)
+	} else {
+		t.handle.Abort()
+	}
+	if t.unlock != nil {
+		t.unlock()
+	}
+}
+
+// rangeStream 是区间读的惰性逐窗口读流：每次 Read 最多产出一个窗口内的连续字节。
+//
+// ctx 经 load 闭包捕获（结构体不持 context.Context 字段——containedctx）。
+type rangeStream struct {
+	fileSize int64
+	pos      int64
+	end      int64
+	load     func(start, wantEnd int64) ([]byte, error)
+
+	buf      []byte
+	bufStart int64
+	err      error
+}
+
+func (r *rangeStream) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.pos >= r.end {
+		return 0, io.EOF
+	}
+	cur := r.pos
+	if !r.buffered(cur) {
+		wantEnd := min(r.end, min(windowFor(cur).End, r.fileSize))
+		buf, err := r.load(cur, wantEnd)
+		if err != nil {
+			r.err = err
+			return 0, err
+		}
+		if len(buf) == 0 {
+			r.err = fmt.Errorf("cache: 区间读在 %d 处无数据（请求终点 %d）: %w", cur, r.end, io.ErrUnexpectedEOF)
+			return 0, r.err
+		}
+		r.buf, r.bufStart = buf, cur
+	}
+	n := copy(p, r.buf[cur-r.bufStart:])
+	r.pos += int64(n)
+	return n, nil
+}
+
+// buffered 报告 cur 是否落在当前缓冲区覆盖的区间内。
+func (r *rangeStream) buffered(cur int64) bool {
+	return len(r.buf) > 0 && cur >= r.bufStart && cur < r.bufStart+int64(len(r.buf))
+}
+
+// Close 释放读流（缓冲在内存中，无持久句柄）。
+func (r *rangeStream) Close() error { return nil }
+
+// ---- 单飞去重（pkg/waitq） ----
+
+// flights 是读 miss 的单飞表：同一缓存条目同时只允许一个读者回源，其余读者经
+// `pkg/waitq` 排队（FIFO / ctx 取消 / 定向唤醒），醒来后重新查本地——命中即用，
+// 未命中（前一读者中止）则自己成为新的回源者。
+//
+// 不引入第二套等待原语（不自造 sync.Cond）：等待语义复用通用能力包。
+//
+// mu 同时承担两个职责：保护 res 引用表，并作为 waitq.AcquireUnder 的**协作锁**——
+// 释放侧「改状态（Release）+ 唤醒（Notify）」与等待侧「查状态 + 入队」在同一把锁下，
+// 结构性消除丢唤醒窗口（否则 DefaultWait=0 的等待者可能永远睡下去）。
+type flights struct {
+	q   *waitq.Queue
+	mu  sync.Mutex
+	res map[string]*flightResource
+}
+
+// flightResource 是一条条目的单飞名额（容量 1）。
+type flightResource struct {
+	name string
+	held atomic.Bool
+	// refs 是引用计数（受 flights.mu 保护）：归零时从表中移除，避免 map 无限增长。
+	refs int
+}
+
+func newFlights() *flights {
+	return &flights{q: waitq.New(waitq.Options{}), res: make(map[string]*flightResource)}
+}
+
+// Name 实现 waitq.Resource（键唯一）。
+func (r *flightResource) Name() string { return r.name }
+
+// Capacity 实现 waitq.Resource（单飞 = 容量 1）。
+func (r *flightResource) Capacity() int64 { return 1 }
+
+// Used 实现 waitq.Resource。
+func (r *flightResource) Used() int64 {
+	if r.held.Load() {
+		return 1
+	}
+	return 0
+}
+
+// TryAcquire 实现 waitq.Resource（非阻塞占用）。
+func (r *flightResource) TryAcquire(int64) error {
+	if !r.held.CompareAndSwap(false, true) {
+		return waitq.ErrInsufficient
+	}
+	return nil
+}
+
+// Release 实现 waitq.Resource（唤醒由调用方经 Queue.Notify 完成）。
+func (r *flightResource) Release(int64) { r.held.Store(false) }
+
+// enter 获取 key 的单飞名额，返回释放函数。
+//
+// 获取失败（队列关闭/ctx 取消）时**不阻塞业务**：返回空的释放函数，调用方照常回源
+// （去重是优化，不是正确性前提）。获取与释放共用 f.mu 与 waitq 协作（见类型注释）。
+func (f *flights) enter(ctx context.Context, key string) func() {
+	r := f.resource(key)
+	lease, err := f.q.AcquireUnder(ctx, waitq.Request{Group: []waitq.Resource{r}, N: 1, Label: "cache-read"}, &f.mu)
+	if err != nil {
+		f.drop(key, r)
+		return func() {}
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		lease.Release()
+		f.q.Notify(r)
+		f.dropLocked(key, r)
+	}
+}
+
+// resource 取（或创建）key 的名额并增加引用。
+func (f *flights) resource(key string) *flightResource {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.res[key]
+	if r == nil {
+		r = &flightResource{name: key}
+		f.res[key] = r
+	}
+	r.refs++
+	return r
+}
+
+// drop 减少引用；归零时移除表项（仅当表项仍是同一指针）。
+func (f *flights) drop(key string, r *flightResource) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropLocked(key, r)
+}
+
+// dropLocked 是 drop 的持锁版本（调用方须持有 f.mu）。
+func (f *flights) dropLocked(key string, r *flightResource) {
+	r.refs--
+	if r.refs <= 0 && f.res[key] == r {
+		delete(f.res, key)
+	}
+}
+
+// ---- 能力全量转发（R21/R24）----
+//
+// 透明装饰器必须实现全部可选能力接口：漏转发时编译仍通过，但上层 `fs.(能力)` 断言恒
+// false ⇒ **静默降级**。底层未实现 ⇒ 返回 `sync.ErrUnsupported`，由调用方按「未实现」
+// 处置（而不是让断言失败）。
+
+// WriteIfAbsent 转发原子唯一写；底层未实现 ⇒ ErrUnsupported（**不得消费 reader**：
+// 调用方会把「未实现」误读成「已存在」而静默丢写，所以绝不返回 (false, nil)）。
+func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size, mtime int64) (bool, error) {
+	w, ok := c.inner.(syncpkg.WriteIfAbsent)
+	if !ok {
+		return false, fmt.Errorf("CachedFS: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
+	}
+	written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
+	if err != nil {
+		return false, err
+	}
+	if written {
+		c.invalidate(p)
+	}
+	return written, nil
+}
+
+// ReserveSpace 转发卷容量预检；底层未实现 ⇒ ErrUnsupported（调用方跳过卷配额检查）。
+func (c *CachedFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
+	rs, ok := c.inner.(syncpkg.ReserveSpace)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
+	}
+	return rs.ReserveSpace(ctx, relPath, size)
+}
+
+// IsLocalVolume 转发本地性自述（未实现 = 外部卷，全仓「未实现默认外部」）。
+func (c *CachedFS) IsLocalVolume() bool {
+	lv, ok := c.inner.(syncpkg.LocalVolume)
+	return ok && lv.IsLocalVolume()
+}
+
+// Move 转发同卷移动；成功后失效源/目标前缀缓存；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) Move(ctx context.Context, from, to string) error {
+	m, ok := c.inner.(syncpkg.Mover)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
+	}
+	if err := m.Move(ctx, from, to); err != nil {
+		return err
+	}
+	c.invalidate(from)
+	c.invalidate(to)
+	return nil
+}
+
+// Copy 转发同卷复制；成功后失效目标前缀缓存；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
+	cp, ok := c.inner.(syncpkg.Copier)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
+	}
+	if err := cp.Copy(ctx, from, to); err != nil {
+		return err
+	}
+	c.invalidate(to)
+	return nil
+}
+
+// Link 转发硬链接；成功后失效目标前缀缓存；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) Link(ctx context.Context, from, to string) error {
+	l, ok := c.inner.(syncpkg.Linker)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
+	}
+	if err := l.Link(ctx, from, to); err != nil {
+		return err
+	}
+	c.invalidate(to)
+	return nil
+}
+
+// WriteFromStagedPath 转发 staging 路径复用；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
+	sp, ok := c.inner.(syncpkg.StagedPathReuse)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
+	}
+	if err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime); err != nil {
+		return err
+	}
+	c.invalidate(relPath)
+	return nil
+}
+
+// ListDirNames 转发轻量列举（底层未实现时回落 ListDir）。
+func (c *CachedFS) ListDirNames(ctx context.Context, relPath string) ([]syncpkg.Entry, error) {
+	if nl, ok := syncpkg.AssertNameLister(c.inner); ok {
+		return nl.ListDirNames(ctx, relPath)
+	}
+	return c.inner.ListDir(ctx, relPath)
+}
+
+// DirectURL 转发直链；`local_only` 时拒绝直链（远端还没有该对象，签发的直链会 404）
+// 并回落本地服务（ok=false）。
+func (c *CachedFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
+	d, ok := c.inner.(syncpkg.DirectURLProvider)
+	if !ok {
+		return "", false, fmt.Errorf("CachedFS: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
+	}
+	if _, local := c.localOnlyEntry(relPath); local {
+		return "", false, nil
+	}
+	return d.DirectURL(ctx, relPath)
+}
+
+// UpdateMetaExtra 转发 sidecar Extra 更新（不改变内容，无需失效缓存）。
+func (c *CachedFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
+	u, ok := c.inner.(syncpkg.MetaExtraUpdater)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
+	}
+	return u.UpdateMetaExtra(ctx, rel, extra)
+}
+
+// RegisterMeta 转发 presign 直传的 meta 登记；成功后失效该路径缓存（直传内容已替换
+// 旧副本，缓存必须让位）。
+func (c *CachedFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
+	r, ok := c.inner.(syncpkg.MetaRegistrar)
+	if !ok {
+		return fmt.Errorf("CachedFS: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
+	}
+	if err := r.RegisterMeta(ctx, rel, size, sha256, mtime, extra); err != nil {
+		return err
+	}
+	c.invalidate(rel)
+	return nil
+}
+
+// VerifyMany 转发批量校验；底层未实现 ⇒ nil（调用方按「无法判定」跳过，不得伪装成全 mismatch）。
+func (c *CachedFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
+	bv, ok := c.inner.(syncpkg.BatchVerifier)
+	if !ok {
+		return nil
+	}
+	return bv.VerifyMany(ctx, items)
+}
+
+// RapidRefresh 转发秒传刷新；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+func (c *CachedFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
+	rr, ok := c.inner.(syncpkg.RapidRefresher)
+	if !ok {
+		return false, fmt.Errorf("CachedFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
+	}
+	return rr.RapidRefresh(ctx, item)
+}
+
+// FileMeta 转发 sidecar 读取；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
+	pv, ok := c.inner.(meta.Provider)
+	if !ok {
+		return nil, fmt.Errorf("CachedFS: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
+	}
+	return pv.FileMeta(ctx, rel)
+}
+
+// ChecksumAndSize 转发轻量校验路径；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
+	cp, ok := c.inner.(meta.ChecksumProvider)
+	if !ok {
+		return "", 0, fmt.Errorf("CachedFS: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
+	}
+	return cp.ChecksumAndSize(ctx, rel)
+}
+
+// LookupByChecksum 转发「按内容反查」（只读）；底层未实现 ⇒ nil。
+func (c *CachedFS) LookupByChecksum(checksum string) []string {
+	cl, ok := c.inner.(syncpkg.ContentLocator)
+	if !ok {
+		return nil
+	}
+	return cl.LookupByChecksum(checksum)
+}
+
+// Trace 转发存储审查（只读）；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
+	if f, ok := any(c.inner).(syncpkg.StorageInspector); ok {
+		return f.Trace(ctx, rel, mode)
+	}
+	return nil, fmt.Errorf("CachedFS: 底层未实现存储审查: %w", syncpkg.ErrUnsupported)
+}
+
+// Explain 转发真实路径解释（只读）；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
+	if f, ok := any(c.inner).(syncpkg.StorageInspector); ok {
+		return f.Explain(ctx, realRel, mode)
+	}
+	return nil, fmt.Errorf("CachedFS: 底层未实现存储审查: %w", syncpkg.ErrUnsupported)
+}
+
+// TraceTree 转发递归树审查（只读）；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
+	if f, ok := any(c.inner).(syncpkg.TreeInspector); ok {
+		return f.TraceTree(ctx, rel, depth, mode)
+	}
+	return nil, fmt.Errorf("CachedFS: 底层未实现树审查: %w", syncpkg.ErrUnsupported)
+}
+
+// CleanupStaleDirMeta 转发目录 meta 清理；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
+	if d, ok := any(c.inner).(syncpkg.DirMetaCleaner); ok {
+		return d.CleanupStaleDirMeta(ctx, container)
+	}
+	return 0, fmt.Errorf("CachedFS: 底层未实现目录 meta 清理: %w", syncpkg.ErrUnsupported)
+}
+
+// OrphanChunks 转发孤儿审计（只读）；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
+	if a, ok := c.inner.(syncpkg.OrphanAuditor); ok {
+		return a.OrphanChunks(ctx)
+	}
+	return syncpkg.OrphanReport{}, fmt.Errorf("CachedFS: 底层未实现孤儿审计: %w", syncpkg.ErrUnsupported)
+}
+
+// AuditMeta 转发元数据审计（只读）；底层未实现 ⇒ ErrUnsupported。
+func (c *CachedFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
+	if a, ok := c.inner.(syncpkg.MetaAuditor); ok {
+		return a.AuditMeta(ctx)
+	}
+	return syncpkg.MetaAuditReport{}, fmt.Errorf("CachedFS: 底层未实现元数据审计: %w", syncpkg.ErrUnsupported)
+}
+
+// WithStagingQuota 转发 staging 配额句柄（最内层自管卷需要它）。
+func (c *CachedFS) WithStagingQuota(q syncpkg.StagingQuotaTracker) {
+	if sc, ok := c.inner.(syncpkg.StagingQuotaCapable); ok {
+		sc.WithStagingQuota(q)
+	}
+}
+
+// ExemptStagingQuota 转发 staging 豁免自述（未实现 = 不豁免，默认强制 gate）。
+func (c *CachedFS) ExemptStagingQuota() bool {
+	ex, ok := c.inner.(syncpkg.StagingQuotaExempt)
+	return ok && ex.ExemptStagingQuota()
+}
+
+// ---- 编译期能力断言（R21/R24）----
+
+var (
+	_ syncpkg.FS                    = (*CachedFS)(nil)
+	_ syncpkg.DecoratorCapabilities = (*CachedFS)(nil)
+	_ syncpkg.WriteIfAbsent         = (*CachedFS)(nil)
+	_ syncpkg.ReserveSpace          = (*CachedFS)(nil)
+	_ syncpkg.LocalVolume           = (*CachedFS)(nil)
+	_ syncpkg.RangeReader           = (*CachedFS)(nil)
+	_ syncpkg.MetaExtraUpdater      = (*CachedFS)(nil)
+	_ syncpkg.MetaRegistrar         = (*CachedFS)(nil)
+	_ syncpkg.NameLister            = (*CachedFS)(nil)
+	_ syncpkg.DirectURLProvider     = (*CachedFS)(nil)
+	_ syncpkg.BatchVerifier         = (*CachedFS)(nil)
+	_ syncpkg.RapidRefresher        = (*CachedFS)(nil)
+	_ syncpkg.DirMetaCleaner        = (*CachedFS)(nil)
+	_ syncpkg.StorageInspector      = (*CachedFS)(nil)
+	_ syncpkg.TreeInspector         = (*CachedFS)(nil)
+	_ syncpkg.StagedPathReuse       = (*CachedFS)(nil)
+	_ syncpkg.Mover                 = (*CachedFS)(nil)
+	_ syncpkg.Copier                = (*CachedFS)(nil)
+	_ syncpkg.Linker                = (*CachedFS)(nil)
+	_ syncpkg.StagingQuotaCapable   = (*CachedFS)(nil)
+	_ syncpkg.StagingQuotaExempt    = (*CachedFS)(nil)
+	_ syncpkg.ContentLocator        = (*CachedFS)(nil)
+	_ syncpkg.OrphanAuditor         = (*CachedFS)(nil)
+	_ syncpkg.MetaAuditor           = (*CachedFS)(nil)
+	_ meta.Provider                 = (*CachedFS)(nil)
+	_ meta.ChecksumProvider         = (*CachedFS)(nil)
+)

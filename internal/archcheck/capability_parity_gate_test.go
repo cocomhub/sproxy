@@ -291,5 +291,9 @@ func decoratorsForGate() []decoratorSpec {
 		// 写（WriteFile/Delete/Rename/MakeDir/WriteIfAbsent/Move/Copy/Link）成功后自动失效。
 		// 能力全量转发（转存/校验/容量/staging/直链等断言不得在此层丢失）。
 		{typeName: "CacheFS", pkgDir: "pkg/volumestate", exempt: blockExempt},
+		// 远程卷本地缓存读装饰器（设计 docs/designs/2026-11-27-remote-cache-volume.md）：
+		// ListDir/Stat/MakeDir 透传（不造第二套目录视图），读 miss 回源 + Range 按 4MiB 窗口缓存；
+		// 能力全量转发（缺一层断言就会让上层转存/校验/直链等能力静默降级）。
+		{typeName: "CachedFS", pkgDir: "pkg/volume/cache", exempt: blockExempt},
 	}
 }
