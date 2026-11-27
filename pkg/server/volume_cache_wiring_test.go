@@ -16,9 +16,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -280,16 +284,53 @@ func TestWiring_DiskBusyDisablesPool(t *testing.T) {
 	}
 }
 
-// TestWiring_DeleteVolumeInvalidatesCache 卷删除（同名重建前）必须整卷失效缓存条目：
-// 否则新卷会命中上一卷的内容（错误数据 + 隐私面）。
+// TestWiring_DeleteVolumeInvalidatesCache 卷删除（同名重建前）必须经**真实删除 handler**
+// 整卷失效缓存条目，并清除卷事实与密文源登记：否则新卷会命中上一卷的内容（错误数据 + 隐私面）。
 func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, nil)
+	registerUserVolTestBackend()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	store := NewUserVolumeStore(cfg.StorageRoot)
+	h.SetUserVolumeStore(store)
+
+	// 装配缓存池 + 装饰器（真实 wiring）。
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	t.Cleanup(func() { _ = w.Close() })
+
+	const volName = "uvdel"
+	// 建卷（走真实 handler，使 store/Set/缓存事实齐全）。
+	mux := userVolWrap(h, "alice")
+	body := `{"name":"` + volName + `","type":"` + userVolumeTestType + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("建卷状态 = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	// 前置：卷事实 & 密文源登记就位（noteVolume 生效）。
+	if _, ok := w.volumeInfo(volName); !ok {
+		t.Fatal("前置：建卷后应有卷事实")
+	}
+	w.markCipherSource(volName, "alice") // 模拟密文源登记，断言删除时被清除
+
+	// 写一条 clean 缓存条目。
 	pool := w.pool(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
-	ref := cache.EntryRef{Owner: "alice", Volume: "uv1", Path: "alice/user/a.bin"}
+	ref := cache.EntryRef{Owner: "alice", Volume: volName, Path: "alice/user/a.bin"}
 	handle, err := pool.BeginWrite(ref, 4)
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
@@ -303,67 +344,128 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	if _, ok := pool.Lookup(ref); !ok {
 		t.Fatal("前置：条目应已落缓存")
 	}
-	w.invalidateVolume("uv1")
+
+	// 真实删除链路。
+	req = httptest.NewRequest(http.MethodDelete, "/api/volumes/user?name="+volName, nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("删卷状态 = %d, body=%s", rec.Code, rec.Body.String())
+	}
 	if _, ok := pool.Lookup(ref); ok {
-		t.Fatal("卷删除后旧条目仍可命中（同名重建会读到上一卷内容）")
+		t.Fatal("删卷后旧条目仍可命中（同名重建会读到上一卷内容）")
+	}
+	if _, ok := w.volumeInfo(volName); ok {
+		t.Error("删卷后卷事实应被清除（w.infos）")
+	}
+	if len(w.cipherPrefixes(volName)) != 0 {
+		t.Error("删卷后密文源前缀应被清除（w.cipherSources）")
 	}
 }
 
-// TestWiring_SecretdataTargetAutoCacheable secretdata 的内容目标卷（extra.target 指向）
-// 自动视为「密文可缓存」：无需 persist_private 即装饰；非目标私密卷仍须 persist_private。
-func TestWiring_SecretdataTargetAutoCacheable(t *testing.T) {
+// TestWiring_SecretdataTargetPrefixScoped 密文放行是**前缀级**：target 子路径内允许，
+// base 卷其余 user 路径仍 nocache；整卷 target（`target: base`）才全卷允许。
+func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
-		// base 是非直链外部卷（volumePrivate=true）、开了 extra.cache 但**没有**
-		// persist_private；它被 secretdata 的 target 引用 ⇒ 只存密文 ⇒ 自动允许缓存。
 		cfg.Volumes = append(cfg.Volumes,
+			// base 是非直链外部卷、开了 extra.cache 但**没有** persist_private。
 			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
-			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
-				"target": "base/enc",
-				// 包装层声明 extra.cache 不生效（数据面是解密视图）⇒ 必须仍返回 raw 并告警。
-				"cache": map[string]any{"enabled": true, "persist_private": true, "pool": cacheWiringTestPool},
-			}},
+			VolumeConfig{Name: "whole", Type: "webdav", Extra: cacheWiringExtra(false)},
+			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{"target": "base/enc"}},
+			VolumeConfig{Name: "sdw", Type: volume.TypeSecretdata, Extra: map[string]any{"target": "whole"}},
 		)
 	})
+	defaultDecide := func(name string) *cache.Policy {
+		t.Helper()
+		policy, err := w.policyFor(cacheWiringTestPool, false, w.cipherPrefixes(name))
+		if err != nil {
+			t.Fatalf("policyFor(%s): %v", name, err)
+		}
+		return policy
+	}
+	entry := cache.EntryContext{Private: true}
+	// 前缀内（容器内键空间镜像 <owner>/user/...）⇒ 允许。
+	if d := defaultDecide("base").Decide("enc/alice/user/a.bin", 10, entry); d.Action != cache.ActionCache {
+		t.Errorf("target 子路径内应允许缓存，got %v", d.Action)
+	}
+	// base 其余 user 路径 ⇒ 仍 nocache（明文私密卷不被整卷放行）。
+	if d := defaultDecide("base").Decide("alice/user/a.bin", 10, entry); d.Action != cache.ActionNoCache {
+		t.Errorf("base 其余 user 路径不应缓存，got %v", d.Action)
+	}
+	// 前缀内镜像到非 user 桶 ⇒ 仍 nocache（内置桶规则照常生效）。
+	if d := defaultDecide("base").Decide("enc/alice/meta/x", 10, entry); d.Action != cache.ActionNoCache {
+		t.Errorf("前缀内非 user 桶仍应 nocache，got %v", d.Action)
+	}
+	// 整卷 target ⇒ 全卷允许。
+	if d := defaultDecide("whole").Decide("alice/user/a.bin", 10, entry); d.Action != cache.ActionCache {
+		t.Errorf("整卷 target 应全卷允许，got %v", d.Action)
+	}
+	// decorative 侧：base 有密文前缀 ⇒ 装饰成功；sd 自身（解密视图）仍 raw。
 	raw := &extFS{files: map[string]string{}}
 	if _, ok := w.decorate("base", raw).(*cache.CachedFS); !ok {
-		t.Fatal("secretdata 的内容目标卷应在无 persist_private 时也允许缓存（密文可缓存）")
+		t.Fatal("密文目标卷应在无 persist_private 时也允许缓存")
 	}
 	if got := w.decorate("sd", raw); got != raw {
 		t.Errorf("secretdata 卷自身（解密视图）不应被缓存装饰（got %T）", got)
 	}
 }
 
-// TestCacheTargetsOf_SecretURLAndTargets 密文目标卷推导：secretdata 的 target/targets、
-// secret_url 引用的具名 secrets 卷；本地 target 与 per-owner 默认桶不产生卷名引用。
-func TestCacheTargetsOf_SecretURLAndTargets(t *testing.T) {
+// TestWiring_SecretURLCannotGrantCipherCache 非 secretdata 卷在 extra.secret_url 里写别人
+// 的卷名**不能**产生密文放行（审查 Important-1）；secretdata 的 secret_url 永不登记为内容源。
+func TestWiring_SecretURLCannotGrantCipherCache(t *testing.T) {
 	t.Parallel()
-	got := cipherTargetsOf(volume.Volume{
-		Name: "sd", Type: volume.TypeSecretdata,
-		Extra: map[string]any{
-			"target":     "base/enc",
-			"targets":    []any{"/mnt/replica1", "local"},
-			"secret_url": "secrets://keys/default",
-		},
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{Name: "victim", Type: "webdav", Extra: cacheWiringExtra(false)},
+			// 普通（非 secretdata）卷伪造 secret_url 指向 victim。
+			VolumeConfig{Name: "evil", Type: "webdav", Extra: func() map[string]any {
+				ex := cacheWiringExtra(false)
+				ex["secret_url"] = "secrets://victim/x"
+				return ex
+			}()},
+			// secretdata 卷的 secret_url 指向 victim：密钥材料，不是内容来源。
+			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+				"target": "local", "secret_url": "secrets://victim/x",
+			}},
+		)
 	})
-	want := map[string]bool{"base": true, "keys": true}
-	if len(got) != len(want) {
-		t.Fatalf("cipherTargetsOf = %v, want %v", got, want)
+	if len(w.cipherPrefixes("victim")) != 0 {
+		t.Fatalf("extra.secret_url 不得把任意卷标记为密文内容源：%v", w.cipherPrefixes("victim"))
 	}
-	for _, name := range got {
-		if !want[name] {
-			t.Errorf("cipherTargetsOf 多出 %q（%v）", name, got)
+	raw := &extFS{files: map[string]string{}}
+	if got := w.decorate("victim", raw); got != raw {
+		t.Errorf("victim（非直链私密卷、无 persist_private）不应被缓存装饰（got %T）", got)
+	}
+}
+
+// TestSecretdataTarget 解析 target 形态：嵌套带前缀、整卷空前缀、本地/绝对路径不产生引用。
+func TestSecretdataTarget(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		target   any
+		wantBase string
+		wantPre  string
+		wantOK   bool
+	}{
+		{"base/enc", "base", "enc", true},
+		{"base/enc/sub", "base", "enc/sub", true},
+		{"base", "base", "", true},
+		{"/mnt/local-root", "", "", false},
+		{"local", "", "", false},
+		{"", "", "", false},
+	}
+	for _, c := range cases {
+		base, pre, ok := secretdataTarget(volume.Volume{
+			Type: volume.TypeSecretdata, Extra: map[string]any{"target": c.target},
+		})
+		if base != c.wantBase || pre != c.wantPre || ok != c.wantOK {
+			t.Errorf("target=%v → (%q,%q,%v), want (%q,%q,%v)", c.target, base, pre, ok, c.wantBase, c.wantPre, c.wantOK)
 		}
 	}
-	// local / 空 target / per-owner 默认桶 ⇒ 无引用。
-	if refs := cipherTargetsOf(volume.Volume{
-		Type: volume.TypeSecretdata,
-		Extra: map[string]any{
-			"target":     "local",
-			"secret_url": "secrets://default-secrets/k",
-		},
-	}); len(refs) != 0 {
-		t.Fatalf("本地 target/默认 secrets 桶不应产生卷名引用：%v", refs)
+	// 非 secretdata 类型恒不产生引用。
+	if _, _, ok := secretdataTarget(volume.Volume{Type: "webdav", Extra: map[string]any{"target": "base/enc"}}); ok {
+		t.Error("非 secretdata 卷的 target 不应被解析为密文源")
 	}
 }
 
@@ -397,5 +499,43 @@ func TestUserVolumeStore_IndexedVolumeKeepsExtraAndOwner(t *testing.T) {
 	}
 	if _, ok := store.IndexedVolume("uvx"); ok {
 		t.Fatal("跨 owner 同名用户卷无法唯一归属，应查不到")
+	}
+}
+
+// TestWiring_InvisibleCacheWarnNotForExplicitDisable 密文目标卷未启用 extra.cache 时告警，
+// 但显式 `enabled: false` 是用户明确选择 ⇒ 不告警（避免噪声）。
+func TestWiring_InvisibleCacheWarnNotForExplicitDisable(t *testing.T) {
+	t.Parallel()
+	build := func(baseExtra map[string]any) string {
+		t.Helper()
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		root := t.TempDir()
+		cfg := Default()
+		cfg.StorageRoot = root
+		cfg.Volumes = []VolumeConfig{
+			{Name: "main", Root: root},
+			{Name: "base", Type: "webdav", Extra: baseExtra},
+			{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{"target": "base/enc"}},
+		}
+		cfg.CachePools = []config.CachePoolConfig{{
+			Name:     cacheWiringTestPool,
+			Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+		}}
+		w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot, log)
+		if err != nil {
+			t.Fatalf("buildCachePools: %v", err)
+		}
+		t.Cleanup(func() { _ = w.Close() })
+		raw := &extFS{files: map[string]string{}}
+		_ = w.decorate("base", raw)
+		return buf.String()
+	}
+	if out := build(nil); !strings.Contains(out, "未启用 extra.cache") {
+		t.Fatalf("未配置 extra.cache 的密文目标卷应告警一次，log=%q", out)
+	}
+	explicitOff := map[string]any{"cache": map[string]any{"enabled": false, "pool": cacheWiringTestPool}}
+	if out := build(explicitOff); strings.Contains(out, "未启用 extra.cache") {
+		t.Fatalf("显式 enabled:false 不应告警，log=%q", out)
 	}
 }

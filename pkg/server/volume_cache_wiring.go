@@ -19,11 +19,12 @@
 // 装饰语义（设计 §5.2）：
 //   - 卷未声明 `extra.cache` 或 `enabled: false` ⇒ 返回 raw（纯透传，零回归）；
 //   - 私密卷（`volumePrivate`：secretdata 或非直链外部卷）默认不缓存内容，
-//     `extra.cache.persist_private: true` 才允许；**密文目标卷**（secretdata 的
-//     `target`/`targets`、`secret_url` 引用的具名卷）由装配自动标记「密文可缓存」
-//     ——内容在底层只以密文存在，故无需 `persist_private`（仍受内置规则约束）；
-//   - 卷参与缓存链路但本侧不可见 `extra.cache`（配置声明在引用方/包装层）⇒ 记一次性
-//     Warn 说明「该卷不会被缓存」及其原因。
+//     `extra.cache.persist_private: true` 才允许；**密文容器前缀**（`type: secretdata`
+//     的 `extra.target` 指向的目标卷及其子路径）由装配自动标记「密文可缓存」——只放行
+//     该**前缀**下的对象（`""` = 整卷），目标卷其余路径仍按明文私密卷处理，绝不整卷放行；
+//   - 卷参与缓存链路但本侧未启用 `extra.cache`（含显式 `enabled:false` 之外的情形）⇒
+//     记一次性 Warn 说明「该卷不会被缓存」及其原因；`extra.secret_url` 只做
+//     scheme/归属校验（密钥材料不算内容来源），非法引用一次性 Warn。
 //   - 池的 `Volumes` 声明（`cache.Config.Volumes`，来自 `cache_pools` 与卷 `extra.cache.pool`
 //     的交叉引用）是重建期条目归属的权威：池已声明卷集合但**不含**当前卷 ⇒ 不装饰
 //     （否则重启重建会把 A 卷的物理文件归属给 B 卷）；空声明（用户卷专用池）允许装饰，
@@ -38,8 +39,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	neturl "net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,9 +118,13 @@ type cacheWiring struct {
 	// 竞争/错误分支，生产恒 nil。
 	locker func(*os.File) error
 
-	// cipherSources 是「secretdata 内容目标卷」集合（这些卷只存密文，装配自动允许缓存，
-	// 无需 persist_private）。装配期由配置声明扫描填充；运行期新增 secretdata 卷补登。
-	cipherSources sync.Map // map[string]struct{}
+	// cipherSources 是「密文内容目标卷 → 允许缓存的前缀」映射（"" = 整卷）。
+	//
+	// 这些卷上**只有登记前缀之下**的对象是密文（secretdata 容器）；卷的其余路径（如
+	// `<owner>/user/...`）仍是普通明文 ⇒ 不得因卷被登记而整卷绕过 persist_private。
+	// 装配期由配置声明扫描填充；运行期新增 secretdata 卷补登。cipherMu 保护。
+	cipherMu      sync.Mutex
+	cipherSources map[string][]string
 	// warned 记录已告警过的一次性诊断（避免每个请求/每条路径刷屏）。
 	warned sync.Map // map[string]struct{}
 
@@ -149,13 +156,14 @@ func buildCachePools(ctx context.Context, cfg *Config, storageRoot string, log *
 func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, log *slog.Logger, locker func(*os.File) error) (*cacheWiring, error) {
 	log = slogutil.Default(log)
 	w := &cacheWiring{
-		cfg:        cfg,
-		log:        log,
-		pools:      map[string]*cache.Pool{},
-		declared:   map[string]map[string]struct{}{},
-		volList:    map[string][]string{},
-		cfgVolumes: map[string]volumeCacheInfo{},
-		locker:     locker,
+		cfg:           cfg,
+		log:           log,
+		pools:         map[string]*cache.Pool{},
+		declared:      map[string]map[string]struct{}{},
+		volList:       map[string][]string{},
+		cfgVolumes:    map[string]volumeCacheInfo{},
+		cipherSources: map[string][]string{},
+		locker:        locker,
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return w, nil
@@ -415,7 +423,9 @@ func (w *cacheWiring) bindUserVolumeStore(store *UserVolumeStore) {
 		return
 	}
 	for i := range uvs {
-		w.markCipherSourcesFromVolume(volume.Volume{Name: uvs[i].Name, Type: uvs[i].Type, Extra: uvs[i].Extra})
+		v := volume.Volume{Name: uvs[i].Name, Type: uvs[i].Type, Extra: uvs[i].Extra}
+		w.addCipherSources(v, uvs[i].Owner)
+		w.validateSecretURL(v, uvs[i].Owner)
 	}
 }
 
@@ -568,7 +578,8 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 底层只以密文存在 ⇒ 装配自动允许缓存（设计 §1「secretdata 的源卷由装配自动标记
 	// 密文可缓存」），无需 persist_private；仍受内置规则（user 桶 / 非 .meta / 非预留前缀）
 	// 约束，私密性不降低。
-	cipherSource := private && w.isCipherSource(name)
+	cipherPrefixes := w.cipherPrefixes(name)
+	cipherSource := private && len(cipherPrefixes) > 0
 	if private && !ex.PersistPrivate && !cipherSource {
 		return nil, false // 私密卷默认不落明文缓存（安全默认）
 	}
@@ -577,7 +588,7 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 		w.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
 		return nil, false
 	}
-	policy, err := w.policyFor(ex.Pool, ex.PersistPrivate || cipherSource)
+	policy, err := w.policyFor(ex.Pool, ex.PersistPrivate, cipherPrefixes)
 	if err != nil {
 		w.log.Warn("缓存策略不可用，跳过缓存", "volume", name, "pool", ex.Pool, "error", err)
 		return nil, false
@@ -666,94 +677,193 @@ func (w *cacheWiring) warnCacheDeclaredOnWrapperOnce(name string, info volumeCac
 		"请把 extra.cache 配置到源卷", "volume", name, "type", info.typ)
 }
 
-// isCipherSource 报告该卷是否为「密文内容目标卷」（只存密文 ⇒ 装配自动允许缓存）。
-func (w *cacheWiring) isCipherSource(name string) bool {
-	_, ok := w.cipherSources.Load(name)
-	return ok
+// cipherPrefixes 返回某卷允许「密文可缓存」的前缀（副本；nil = 未登记）。
+func (w *cacheWiring) cipherPrefixes(volumeName string) []string {
+	w.cipherMu.Lock()
+	defer w.cipherMu.Unlock()
+	prefixes := w.cipherSources[volumeName]
+	if len(prefixes) == 0 {
+		return nil
+	}
+	return append([]string(nil), prefixes...)
 }
 
-// markCipherSourcesFromVolume 从单条卷声明推导密文目标卷并登记。
-func (w *cacheWiring) markCipherSourcesFromVolume(v volume.Volume) {
-	for _, target := range cipherTargetsOf(v) {
-		w.cipherSources.Store(target, struct{}{})
+// isCipherSource 报告该卷是否有任何密文前缀登记。
+func (w *cacheWiring) isCipherSource(volumeName string) bool {
+	return len(w.cipherPrefixes(volumeName)) > 0
+}
+
+// markCipherSource 登记「卷 + 允许前缀」（prefix 已归一：去空白/首尾 "/"；"" = 整卷）。
+func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	w.cipherMu.Lock()
+	defer w.cipherMu.Unlock()
+	if w.cipherSources == nil {
+		w.cipherSources = map[string][]string{}
+	}
+	for _, existing := range w.cipherSources[volumeName] {
+		if existing == prefix {
+			return
+		}
+	}
+	w.cipherSources[volumeName] = append(w.cipherSources[volumeName], prefix)
+}
+
+// addCipherSources 从单条卷声明推导密文内容目标（**仅** `type: secretdata` 的 target），
+// 校验目标卷存在且同 owner/显式服务级声明后登记前缀。
+//
+// 安全边界（审查 Important-1/2）：
+//   - 只解析 `type == secretdata` 的 `extra.target`；任意其它类型（尤其普通 user 卷）在
+//     `extra.secret_url` 或其它键里写别的卷名都不能产生密文放行；
+//   - 目标卷必须存在且归属同一 owner（配置声明卷 = 服务级显式共享语义）；
+//   - 只登记 **target 子路径前缀**（`target: base/<子路径>`）；整卷 `target: base` 才登记空前缀。
+//
+// `extra.secret_url` 指向的是**密钥材料**（secrets 卷），不是内容 ⇒ 永不登记为密文来源，
+// 只做 scheme/归属校验并告警（见 validateSecretURL）。
+func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
+	base, prefix, ok := secretdataTarget(v)
+	if !ok {
+		return
+	}
+	if !w.volumeExistsForOwner(base, owner) {
+		w.warnOnce("cipher-target:"+v.Name,
+			"secretdata 卷的内容目标卷不存在或跨 owner，忽略密文缓存标记（fail-closed）",
+			"volume", v.Name, "target", base, "owner", owner)
+		return
+	}
+	w.markCipherSource(base, prefix)
+}
+
+// volumeExistsForOwner 校验卷存在且归属同 owner：配置声明卷视为服务级共享；用户卷必须
+// 同 owner 存在于 store。
+func (w *cacheWiring) volumeExistsForOwner(name, owner string) bool {
+	if _, ok := w.cfgVolumes[name]; ok {
+		return true
+	}
+	if owner == "" {
+		return false
+	}
+	if store := w.uvStore.Load(); store != nil {
+		if uv, err := store.Get(owner, name); err == nil && uv != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// secretdataTarget 解析 secretdata 卷的内容目标：返回 (目标卷, 允许前缀, ok)。
+//
+// 形态：
+//   - `target: "<卷>/<子路径>"` ⇒ (卷, 子路径)；
+//   - `target: "<卷>"`（无分隔符，整卷）⇒ (卷, "")；
+//   - `local`/空/本地路径/`targets`（本地 root 列表）⇒ ok=false（不产生卷名引用）。
+func secretdataTarget(v volume.Volume) (base, prefix string, ok bool) {
+	if v.Type != volume.TypeSecretdata {
+		return "", "", false
+	}
+	t := strings.TrimSpace(vcExtraStr(v.Extra, "target"))
+	if t == "" || t == "local" {
+		return "", "", false
+	}
+	if base, sub, nested := serverenclosure.ParseNestedTarget(t); nested {
+		return base, strings.Trim(sub, "/"), true
+	}
+	if strings.ContainsAny(t, `/\\`) || filepath.IsAbs(t) {
+		return "", "", false // 本地/绝对路径或其它形态：不是具名卷引用
+	}
+	return t, "", true
+}
+
+// validateSecretURL 校验 secretdata 的 `extra.secret_url`：scheme 必须是 secrets，具名目标卷
+// 必须存在且同 owner（per-owner 默认 secrets 桶除外）。**不登记为密文内容来源**——那里存的是
+// 密钥材料；本函数只为「配置指向了不可见的他人/未声明卷」提供一次性告警。
+func (w *cacheWiring) validateSecretURL(v volume.Volume, owner string) {
+	if v.Type != volume.TypeSecretdata {
+		return
+	}
+	raw := strings.TrimSpace(vcExtraStr(v.Extra, "secret_url"))
+	if raw == "" {
+		return
+	}
+	if u, err := neturl.Parse(raw); err != nil || !strings.EqualFold(u.Scheme, "secrets") {
+		w.warnOnce("secret-url-scheme:"+v.Name,
+			"secretdata 卷的 extra.secret_url 非法（必须 secrets://<卷名>/<名>），忽略",
+			"volume", v.Name)
+		return
+	}
+	target, err := secrets.VolumeFromURL(raw)
+	if err != nil || target == "" {
+		w.warnOnce("secret-url-target:"+v.Name,
+			"secretdata 卷的 extra.secret_url 无法解析目标卷，忽略", "volume", v.Name)
+		return
+	}
+	if secrets.IsDefaultVolumeRef(raw) {
+		return // per-owner 默认 secrets 桶：无具名卷可校验
+	}
+	if !w.volumeExistsForOwner(target, owner) {
+		w.warnOnce("secret-url-scope:"+v.Name,
+			"secretdata 卷的 extra.secret_url 指向不存在或跨 owner 的 secrets 卷（忽略，fail-closed）",
+			"volume", v.Name, "target", target, "owner", owner)
 	}
 }
 
-// markCipherSourcesFromConfig 扫描全部配置声明卷，登记密文目标卷（装配期一次）。
+// markCipherSourcesFromConfig 扫描全部配置声明卷（装配期一次）。
 func (w *cacheWiring) markCipherSourcesFromConfig() {
 	if w.cfg == nil {
 		return
 	}
 	for i := range w.cfg.Volumes {
 		vc := &w.cfg.Volumes[i]
-		w.markCipherSourcesFromVolume(volume.Volume{Name: vc.Name, Type: vc.Type, Extra: vc.Extra})
+		v := volume.Volume{Name: vc.Name, Type: vc.Type, Extra: vc.Extra}
+		w.addCipherSources(v, "")
+		w.validateSecretURL(v, "")
 	}
 }
 
-// cipherTargetsOf 返回该卷声明使其**内容只可能是密文**的目标卷名：
-//
-//   - `type: secretdata` 的 `extra.target: <卷>/<子目录>`（嵌套声明）：源卷只存
-//     secretdata 的加密容器与 blob（`extra.targets` 是**本地 root** 列表，不产生卷名引用）；
-//   - `extra.secret_url: secrets://<卷>/<名>`：被引用的 secrets 卷存的是**密钥材料**
-//     （不是用户内容；缓存它只会把密钥明文复制到缓存盘）⇒ 同样登记为密文来源，
-//     内置策略对非 user 桶恒 nocache，实际不会落盘，登记只用于「自动允许」判定的语义完整。
-//
-// 说明：`target: local` / 空（本地默认卷根）不产生卷名引用；`secrets://default-secrets/...`
-// 指向 per-owner 默认桶（非具名卷）⇒ 不登记。
-func cipherTargetsOf(v volume.Volume) []string {
-	out := secretdataTargetVolumesOf(v)
-	if urlStr := strings.TrimSpace(vcExtraStr(v.Extra, "secret_url")); urlStr != "" {
-		if !secrets.IsDefaultVolumeRef(urlStr) {
-			if vol, err := secrets.VolumeFromURL(urlStr); err == nil && vol != "" {
-				out = append(out, vol)
-			}
-		}
-	}
-	return out
-}
-
-// secretdataTargetVolumesOf 返回 `type: secretdata` 卷的内容目标卷名（target / targets）；
-// 非 secretdata 卷恒空。`local`/空（本地默认卷根）不产生卷名引用。
-func secretdataTargetVolumesOf(v volume.Volume) []string {
-	if v.Type != volume.TypeSecretdata {
-		return nil
-	}
-	// 仅嵌套形态 `target: "<卷>/<子目录>"` 指向具名卷；`local`/空（本地根）与
-	// `targets`（本地 root 列表）都不涉及卷名。
-	base, _, ok := serverenclosure.ParseNestedTarget(vcExtraStr(v.Extra, "target"))
-	if !ok {
-		return nil
-	}
-	return []string{base}
-}
-
-// warnCacheExtraInvisibleOnce 对「缓存相关卷未声明 extra.cache」记一次性告警。
-//
-// 只在**值得解释**的情形告警：本卷是密文目标卷，或本卷自身的 `extra.secret_url`/
-// `extra.target` 指向了具名卷（说明它参与了缓存链路）。普通卷无缓存配置是常态，不打扰。
-func (w *cacheWiring) warnCacheExtraInvisibleOnce(name string, info volumeCacheInfo) {
-	if !w.isCipherSource(name) && len(cipherTargetsOf(volume.Volume{Name: name, Type: info.typ, Extra: info.extra})) == 0 {
-		return
-	}
-	key := "cache-extra:" + name
+// warnOnce 一次性告警（诊断去重）。
+func (w *cacheWiring) warnOnce(key, msg string, args ...any) {
 	if _, loaded := w.warned.LoadOrStore(key, struct{}{}); loaded {
 		return
 	}
-	w.log.Warn("卷参与缓存链路但本侧不可见 extra.cache（配置可能声明在引用方：目标卷/secret_url 侧或封装包装层），"+
-		"该卷不会被缓存；如需缓存请在**本卷**声明 extra.cache",
+	w.log.Warn(msg, args...)
+}
+
+// warnCacheExtraInvisibleOnce 对「缓存相关卷未启用 extra.cache」记一次性告警。
+//
+// 只在值得解释的情形告警：本卷有密文前缀登记（参与了 secretdata 缓存链路）且本侧没有
+// 可用的 extra.cache；显式 `enabled: false` 是用户的明确选择，不告警。
+func (w *cacheWiring) warnCacheExtraInvisibleOnce(name string, info volumeCacheInfo) {
+	if !w.isCipherSource(name) || cacheExplicitlyDisabled(info.extra) {
+		return
+	}
+	w.warnOnce("cache-extra:"+name,
+		"卷是 secretdata 的密文内容目标但本侧未启用 extra.cache（enabled:true + pool），该卷不会被缓存",
 		"volume", name, "type", info.typ)
 }
 
-// forgetVolume 清除某卷的缓存事实（建卷失败回滚；不影响已落盘条目）。
+// cacheExplicitlyDisabled 报告 extra.cache 是否显式写了 `enabled: false`（用户明确关闭）。
+func cacheExplicitlyDisabled(extra map[string]any) bool {
+	m, ok := extra["cache"].(map[string]any)
+	if !ok {
+		return false
+	}
+	enabled, ok := m["enabled"].(bool)
+	return ok && !enabled
+}
+
+// forgetVolume 清除某卷的缓存事实（建卷失败回滚 / 卷删除）；不影响已落盘条目。
 func (w *cacheWiring) forgetVolume(name string) {
 	if w == nil {
 		return
 	}
 	w.infos.Delete(name)
-	w.cipherSources.Delete(name)
+	w.cipherMu.Lock()
+	delete(w.cipherSources, name)
+	w.cipherMu.Unlock()
 }
 
-// invalidateVolume 失效某卷在**全部池**中的缓存条目（卷删除/同名重建前的安全收口）。
+// invalidateVolume 失效某卷在**全部池**中的缓存条目，并清除其卷事实与密文源登记
+// （卷删除/同名重建前的安全收口）。
 //
 // 为什么必须做：卷删除后同名重建可能指向不同远端，旧条目仍是 clean/unverified 且可读
 // ⇒ 会命中上一卷的内容（错误数据 + 隐私面），并长期占盘。条目的卷名是身份的一部分，
@@ -764,6 +874,7 @@ func (w *cacheWiring) invalidateVolume(name string) {
 	if w == nil {
 		return
 	}
+	w.forgetVolume(name)
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -786,22 +897,32 @@ func (w *cacheWiring) invalidateVolume(name string) {
 // 为什么需要显式登记：运行期建卷时 `capacity.WrapStorageVolume` 早于 store 落盘与
 // `Set` 注册 ⇒ 装饰器此刻既查不到卷集合也查不到 store；不登记会让新卷在**本进程内**
 // 到重启前都不缓存（配置了 `extra.cache` 却无声不生效）。
-func (w *cacheWiring) noteVolume(v volume.Volume) {
+func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
 	if w == nil {
 		return
 	}
-	w.markCipherSourcesFromVolume(v)
+	translated := v
+	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
+		translated = tv
+	}
 	w.infos.Store(v.Name, volumeCacheInfo{
 		typ:        v.Type,
 		directLink: v.DirectLink,
 		extra:      v.Extra,
-		enclosure:  enclosure.IsDeclared(v),
+		enclosure:  enclosure.IsDeclared(translated),
 	})
+	w.addCipherSources(v, owner)
+	w.validateSecretURL(v, owner)
 }
 
-// policyFor 构造（并缓存）某池的逐卷策略：`persist_private` 决定内置规则是否允许私密卷。
-func (w *cacheWiring) policyFor(poolName string, allowPrivate bool) (*cache.Policy, error) {
-	key := poolName + "\x00" + boolKey(allowPrivate)
+// policyFor 构造（并缓存）某池的逐卷策略：allowPrivate 或密文前缀决定内置规则是否放行私密卷。
+//
+// 密文前缀是**路径级**放行（`BuiltinContext.AllowPrivatePrefixes`），绝不整卷放行：目标卷
+// 的其余路径（如 `<owner>/user/...`）仍是明文，必须继续 nocache。
+func (w *cacheWiring) policyFor(poolName string, allowPrivate bool, cipherPrefixes []string) (*cache.Policy, error) {
+	prefixes := append([]string(nil), cipherPrefixes...)
+	sort.Strings(prefixes)
+	key := poolName + "\x00" + boolKey(allowPrivate) + "\x00" + strings.Join(prefixes, "\x00")
 	if v, ok := w.policies.Load(key); ok {
 		if policy, ok := v.(*cache.Policy); ok {
 			return policy, nil
@@ -815,7 +936,10 @@ func (w *cacheWiring) policyFor(poolName string, allowPrivate bool) (*cache.Poli
 	if err != nil {
 		return nil, err
 	}
-	policy, err := cache.NewPolicy(pc, cache.BuiltinContext{AllowPrivate: allowPrivate})
+	policy, err := cache.NewPolicy(pc, cache.BuiltinContext{
+		AllowPrivate:         allowPrivate,
+		AllowPrivatePrefixes: prefixes,
+	})
 	if err != nil {
 		return nil, err
 	}

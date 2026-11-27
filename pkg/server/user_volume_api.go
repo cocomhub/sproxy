@@ -242,6 +242,10 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 			sendJSONResponse(w, map[string]string{"error": "装配失败: " + aerr.Error()}, http.StatusBadRequest)
 			return
 		}
+		// 缓存事实登记（传**用户面原形态**：noteVolume 内部自行翻译出封装判据，并保留
+		// `target` 以登记密文容器前缀）——不登记会让本进程内该卷到重启前都不缓存；
+		// 失败分支已在上方还原 store，无需额外清理。
+		h.cacheNoteVolume(owner, v)
 		h.RecordAudit(r.Context(), AuditEvent{
 			Action: "user_volume_create", ObjectType: "volume", Object: req.Name, Result: AuditResultSuccess,
 			Detail: "type=" + req.Type,
@@ -288,7 +292,7 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	}
 	// 缓存装饰的卷事实登记：必须在 WrapStorageVolume 之前——运行期建卷此刻尚未落盘/
 	// 注册进卷集合，装饰器查不到卷事实就不会缓存（配置了 extra.cache 却无声不生效）。
-	h.cacheNoteVolume(v)
+	h.cacheNoteVolume(owner, v)
 	be = capacity.WrapStorageVolume(req.Name, be, nil, nil, limit, baselineUsed, opts...)
 	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
 		h.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
@@ -505,7 +509,8 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 继承旧规则（安全审查 MEDIUM）。放在摘除之后、审计之前。
 	h.forgetVolumeSettings(r.Context(), name)
 	// 缓存条目同样只按 (卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
-	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 整卷失效。
+	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 清卷事实 + 整卷失效。
+	h.cacheForgetVolume(name)
 	h.cacheInvalidateVolume(name)
 	// 审计：用户卷删除成功（破坏性操作必须可追溯）。
 	h.RecordAudit(r.Context(), AuditEvent{
@@ -542,9 +547,11 @@ func (h *Handlers) SetUserVolumeStore(s *UserVolumeStore) {
 }
 
 // cacheNoteVolume 把运行期新增卷的缓存事实登记给缓存装配（未装配缓存时为空操作）。
-func (h *Handlers) cacheNoteVolume(v volume.Volume) {
+//
+// owner 用于密文目标/secret_url 的归属校验（只允许同 owner 的卷互相标记）。
+func (h *Handlers) cacheNoteVolume(owner string, v volume.Volume) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.noteVolume(v)
+		h.cacheWiring.noteVolume(owner, v)
 	}
 }
 

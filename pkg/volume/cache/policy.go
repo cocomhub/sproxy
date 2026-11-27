@@ -95,6 +95,13 @@ type BuiltinContext struct {
 	// AllowPrivate 对应卷状态 persist_private：true 时才允许私密卷内容按正常规则落盘。
 	// 默认 false（安全默认：私密卷一律 nocache）。
 	AllowPrivate bool
+	// AllowPrivatePrefixes 是**路径级**私密放行（与 AllowPrivate 正交）：仅当条目相对路径
+	// 命中任一前缀（路径段边界；"" = 整卷）时才视为可缓存。用于「密文容器」场景——同一卷
+	// 上只有容器子路径存密文，其余路径仍是明文，绝不能整卷放行。
+	//
+	// 命中前缀后，**桶判定**以剥掉该前缀后的相对路径为准（容器内部镜像 `<owner>/<bucket>/...`
+	// 键空间）；`.meta` 后缀与 `.sproxy-` 预留段的检查仍按原始相对路径。
+	AllowPrivatePrefixes []string
 }
 
 // Policy 是编译后的只读缓存策略，构造后不再变化，可被多 goroutine 并发使用。
@@ -193,8 +200,15 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	if ctx.IllegalPath {
 		return true
 	}
+	effective := rel
 	if ctx.Private && !p.builtin.AllowPrivate {
-		return true
+		suffix, ok := p.builtin.privatePrefixSuffix(rel)
+		if !ok {
+			return true
+		}
+		if suffix != "" {
+			effective = suffix // 容器内键空间镜像 <owner>/<bucket>/...，桶判定按剥前缀后的路径
+		}
 	}
 	if strings.HasSuffix(rel, ".meta") {
 		return true
@@ -204,8 +218,26 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 			return true
 		}
 	}
-	bucket, _, ok := volume.BucketOf(rel)
+	bucket, _, ok := volume.BucketOf(effective)
 	return !ok || bucket != cacheableBucket
+}
+
+// privatePrefixSuffix 返回 rel 命中的**密文前缀**及其后的相对路径；未命中返回 ok=false。
+// 空前缀表示整卷放行（返回 suffix=""，调用方沿用原 rel 做桶判定）。
+func (b BuiltinContext) privatePrefixSuffix(rel string) (suffix string, ok bool) {
+	for _, pre := range b.AllowPrivatePrefixes {
+		pre = strings.Trim(pre, "/")
+		if pre == "" {
+			return "", true
+		}
+		if rel == pre {
+			return "", true
+		}
+		if strings.HasPrefix(rel, pre+"/") {
+			return strings.TrimPrefix(rel, pre+"/"), true
+		}
+	}
+	return "", false
 }
 
 // validAction 报告 a 是否为已知动作。

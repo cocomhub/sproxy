@@ -329,3 +329,42 @@ func TestPolicy_ConcurrentDecide(t *testing.T) {
 		<-done
 	}
 }
+
+// TestPolicy_PrivatePrefixScoped 路径级私密放行：只放行密文容器前缀之下、且剥前缀后仍是
+// user 桶的对象；同一卷其余路径（明文区）与容器内非 user 桶继续 nocache。
+func TestPolicy_PrivatePrefixScoped(t *testing.T) {
+	t.Parallel()
+	ctx := cache.EntryContext{Private: true}
+	scoped, err := cache.NewPolicy(cache.PolicyConfig{DefaultAction: cache.ActionCache},
+		cache.BuiltinContext{AllowPrivatePrefixes: []string{"enc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		rel  string
+		want cache.Action
+	}{
+		{"enc/alice/user/a.bin", cache.ActionCache},    // 容器内 user 桶：允许
+		{"alice/user/a.bin", cache.ActionNoCache},      // 容器外明文区：仍私密
+		{"enc2/alice/user/a.bin", cache.ActionNoCache}, // 段边界：不是 enc 前缀
+		{"enc/alice/meta/x", cache.ActionNoCache},      // 容器内非 user 桶：内置规则照常
+		{"enc/alice/user/a.meta", cache.ActionNoCache}, // .meta sidecar：内置规则照常
+	}
+	for _, c := range cases {
+		if got := scoped.Decide(c.rel, 10, ctx).Action; got != c.want {
+			t.Errorf("Decide(%q) = %v, want %v", c.rel, got, c.want)
+		}
+	}
+	whole, err := cache.NewPolicy(cache.PolicyConfig{DefaultAction: cache.ActionCache},
+		cache.BuiltinContext{AllowPrivatePrefixes: []string{""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := whole.Decide("alice/user/a.bin", 10, ctx).Action; got != cache.ActionCache {
+		t.Fatalf("整卷前缀应全卷允许, got %v", got)
+	}
+	// 非私密条目不受前缀配置影响（前缀只用于私密放行）。
+	if got := scoped.Decide("alice/user/a.bin", 10, cache.EntryContext{}).Action; got != cache.ActionCache {
+		t.Fatalf("非私密条目不应受影响, got %v", got)
+	}
+}
