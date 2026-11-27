@@ -1,0 +1,205 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package cache
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/matchrule"
+	"github.com/cocomhub/sproxy/pkg/volume"
+)
+
+// cacheableBucket 是唯一允许进入缓存的内部功能桶名。
+//
+// 判定一律用 volume.BucketOf 的**结构解析**结果比对（该函数把桶名归一小写），
+// 不靠 `^meta/` 这类字符串前缀——真实键空间是 `<owner>/<bucket>/...`，前缀匹配会漏判。
+// meta/trash/version/chunk/archive/audit-archive 等其余桶（以及无桶段键）一律 nocache。
+const cacheableBucket = "user"
+
+// Action 是缓存策略对单个条目的处置。
+type Action int
+
+const (
+	// ActionCache 表示允许落本地缓存。
+	ActionCache Action = iota
+	// ActionNoCache 表示跳过缓存、直连远端（fail-open 降级，不影响正确性）。
+	ActionNoCache
+)
+
+// PartMode 是条目的缓存粒度。
+type PartMode int
+
+const (
+	// PartWindow 表示按对齐窗口缓存部分条目（默认）。
+	PartWindow PartMode = iota
+	// PartWhole 表示只能缓存完整条目。
+	PartWhole
+)
+
+// PolicyRule 是一条**用户规则**：在 pkg/matchrule 的路径正则 + 体积区间 + 优先级之上，
+// 追加缓存动作、分块模式与 TTL。
+//
+// 语义沿用 matchrule：Match 为 RE2 子串匹配（需要整串语义时自行写 `^...$`），
+// MinBytes/MaxBytes 为闭区间（0 = 该侧不限），Priority 大者先、同优先级按声明顺序。
+type PolicyRule struct {
+	// Match 是 RE2 表达式（子串匹配）。
+	Match string
+	// MinBytes 是体积下界（闭区间，字节）；0 = 不限，负值非法。
+	MinBytes int64
+	// MaxBytes 是体积上界（闭区间，字节）；0 = 不限，负值非法。
+	MaxBytes int64
+	// Action 是命中后的处置。
+	Action Action
+	// Part 是命中后的缓存粒度。
+	Part PartMode
+	// Priority 是匹配排序键（大者先）。
+	Priority int
+	// TTL 是命中条目的存活期；0 = 不额外限制。
+	TTL time.Duration
+}
+
+// PolicyConfig 是策略的**用户可配置**部分。
+type PolicyConfig struct {
+	// DefaultAction 是未命中任何用户规则时的默认处置。
+	DefaultAction Action
+	// Rules 是用户规则集（与内置规则相比恒处于次要地位）。
+	Rules []PolicyRule
+}
+
+// EntryContext 是单次判定的**条目级**上下文。
+//
+// Private 标记私密卷（secretdata / 非直链外部卷），IllegalPath 标记上游路径安全校验
+// （Windows 非法字符/保留名/超长/大小写冲突等）已判定不可安全落盘的信号。
+type EntryContext struct {
+	// Private 表示该条目所属卷为私密卷（明文不得默认落盘）。
+	Private bool
+	// IllegalPath 表示路径不能安全落盘（由上游安全校验给出）。
+	IllegalPath bool
+}
+
+// Decision 是一次策略判定的结果。
+type Decision struct {
+	// Action 是最终处置。
+	Action Action
+	// Part 是缓存粒度（仅 ActionCache 时有意义）。
+	Part PartMode
+	// TTL 是条目存活期（0 = 不额外限制）。
+	TTL time.Duration
+}
+
+// BuiltinContext 是策略的**卷级内置上下文**（构造期注入，运行期不变）。
+type BuiltinContext struct {
+	// AllowPrivate 对应卷状态 persist_private：true 时才允许私密卷内容按正常规则落盘。
+	// 默认 false（安全默认：私密卷一律 nocache）。
+	AllowPrivate bool
+}
+
+// Policy 是编译后的只读缓存策略，构造后不再变化，可被多 goroutine 并发使用。
+//
+// 判定顺序：内置规则（恒先生效且用户不可覆盖）→ 用户规则（matchrule，Priority 降序
+// + 声明顺序）→ 默认动作。内置规则覆盖：非法路径、私密卷（未显式允许）、非 user 桶、
+// `.meta` sidecar 后缀、`.sproxy-` 预留路径段。
+type Policy struct {
+	defaultAction Action
+	rules         []PolicyRule
+	// compiled 是用户规则的预编译快照（写路径只做 MatchString）。
+	compiled *matchrule.Compiled
+	builtin  BuiltinContext
+}
+
+// NewPolicy 校验并编译缓存策略。
+//
+// 校验在构造期一次完成：默认动作、每条规则的动作/分块模式/体积区间必须合法，
+// 正则可编译（委托 matchrule.Compile，错误带规则下标）。任何不合法都返回错误且不
+// 返回部分构造的 Policy——策略错误不应静默退化为「全部缓存」。
+func NewPolicy(cfg PolicyConfig, b BuiltinContext) (*Policy, error) {
+	if !validAction(cfg.DefaultAction) {
+		return nil, fmt.Errorf("cache: 非法默认动作 %d", cfg.DefaultAction)
+	}
+	mr := make([]matchrule.Rule, len(cfg.Rules))
+	for i, r := range cfg.Rules {
+		if !validAction(r.Action) {
+			return nil, fmt.Errorf("cache: 规则 %d 动作非法 %d", i, r.Action)
+		}
+		if !validPart(r.Part) {
+			return nil, fmt.Errorf("cache: 规则 %d 分块模式非法 %d", i, r.Part)
+		}
+		if r.MinBytes < 0 || r.MaxBytes < 0 {
+			return nil, fmt.Errorf("cache: 规则 %d 体积区间非法 [%d,%d]", i, r.MinBytes, r.MaxBytes)
+		}
+		if r.MinBytes > 0 && r.MaxBytes > 0 && r.MinBytes > r.MaxBytes {
+			return nil, fmt.Errorf("cache: 规则 %d 体积区间倒置 [%d,%d]", i, r.MinBytes, r.MaxBytes)
+		}
+		mr[i] = matchrule.Rule{
+			Match:    r.Match,
+			MinBytes: r.MinBytes,
+			MaxBytes: r.MaxBytes,
+			Priority: r.Priority,
+		}
+	}
+	compiled, err := matchrule.Compile(mr)
+	if err != nil {
+		return nil, fmt.Errorf("cache: 编译用户规则: %w", err)
+	}
+	return &Policy{
+		defaultAction: cfg.DefaultAction,
+		rules:         append([]PolicyRule(nil), cfg.Rules...),
+		compiled:      compiled,
+		builtin:       b,
+	}, nil
+}
+
+// Decide 对卷内相对路径 rel（含 owner 首段，"/" 分隔）与该条目大小 size 给出处置。
+//
+// 内置规则先于用户规则且用户不可覆盖；用户规则按 matchrule 语义首命中即停；
+// 全部未命中返回默认动作（默认粒度 PartWindow、无 TTL）。size<0（未知长度）时
+// 忽略用户规则的体积约束、只按路径匹配。
+func (p *Policy) Decide(rel string, size int64, ctx EntryContext) Decision {
+	if p == nil {
+		return Decision{Action: ActionNoCache}
+	}
+	if p.builtinExcludes(rel, ctx) {
+		return Decision{Action: ActionNoCache}
+	}
+	if idx, ok := p.compiled.ResolveIndex(rel, size); ok {
+		r := p.rules[idx]
+		return Decision{Action: r.Action, Part: r.Part, TTL: r.TTL}
+	}
+	return Decision{Action: p.defaultAction}
+}
+
+// builtinExcludes 报告内置规则是否把该条目排除在缓存之外（任一命中即 nocache）。
+//
+// 判据（全部先于用户规则）：非法路径；私密卷且未显式允许；`.meta` sidecar 后缀；
+// 任一 `.sproxy-` 预留路径段；非 user 桶（含无桶段键，靠 volume.BucketOf 结构判定）。
+func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
+	if ctx.IllegalPath {
+		return true
+	}
+	if ctx.Private && !p.builtin.AllowPrivate {
+		return true
+	}
+	if strings.HasSuffix(rel, ".meta") {
+		return true
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if hasReservedPrefix(seg) {
+			return true
+		}
+	}
+	bucket, _, ok := volume.BucketOf(rel)
+	return !ok || bucket != cacheableBucket
+}
+
+// validAction 报告 a 是否为已知动作。
+func validAction(a Action) bool {
+	return a == ActionCache || a == ActionNoCache
+}
+
+// validPart 报告 m 是否为已知分块模式。
+func validPart(m PartMode) bool {
+	return m == PartWindow || m == PartWhole
+}
