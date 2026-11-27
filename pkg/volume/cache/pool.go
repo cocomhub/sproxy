@@ -87,6 +87,9 @@ type Config struct {
 	// RebuildPause 是启动重建每处理一批文件后的停顿（0 = 只让出调度、不停顿）。
 	// 用于大池启动时避免长时间独占磁盘/CPU。
 	RebuildPause time.Duration
+	// PinLease 是单次 Pin 的读保护租约（<=0 使用 DefaultPinLease）。
+	// 租约到期后 pin 自动失效（见 evict.go），防止调用方忘记 Unpin 的引用计数把条目永久钉死。
+	PinLease time.Duration
 }
 
 // reservation 是一条在途预留：BeginWrite 选盘后立即记账，Commit/Abort 时释放。
@@ -114,6 +117,10 @@ type Pool struct {
 	available map[int]int64 // 每块盘最近一次探测到的可用字节（<0 = 未知）
 	pending   map[uint64]reservation
 	nextResID uint64
+	// pins 是文件级读保护（键与 Selector 的文件亲和键相同：(owner, volume, path)）。
+	// 条目被任一读者 pin 期间整组不可淘汰；租约到期自动失效（见 evict.go）。
+	pins     map[affinityKey]pinState
+	pinLease time.Duration
 
 	// rebuildMu 串行化启动重建：重建会整体改写状态库与记账，两次并发会互相覆盖；
 	// 独立于 mu，使重建期间 Lookup/BeginWrite 不必等整盘扫描（盘级扫描在 mu 外进行）。
@@ -174,6 +181,8 @@ func Open(cfg Config) (*Pool, error) {
 		accounted: make(map[int]int64, len(storages)),
 		available: make(map[int]int64, len(storages)),
 		pending:   make(map[uint64]reservation),
+		pins:      make(map[affinityKey]pinState),
+		pinLease:  pinLeaseOrDefault(cfg.PinLease),
 	}
 	for _, st := range storages {
 		p.accounted[st.Index] = 0
@@ -452,6 +461,7 @@ func removeEntryFile(roots map[int]string, e Entry) error {
 }
 
 // Close 停止接受新写入并落盘状态库（幂等）。在途写句柄由调用方负责 Abort/Commit。
+// pin 表在关闭时整体清空（兜底：引用计数泄漏不得让条目在池关闭后仍被钉住）。
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -459,6 +469,7 @@ func (p *Pool) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.pins = nil
 	p.mu.Unlock()
 	return p.store.Flush()
 }

@@ -300,6 +300,25 @@ func (s *Selector) SetUsage(idx int, used, available int64) error {
 	return nil
 }
 
+// SoftCap 返回该盘「按用量预算」允许的已用字节上限（仅固定盘有意义）。
+//
+// 固定盘（MaxBytes>0）= floor(MaxBytes*Watermark)，与 Pick 判定的容量是同一口径；
+// 动态盘（MaxBytes<=0）只有物理可用量约束、没有按用量的预算，不可用盘与未知索引同理，
+// 三者均返回 known=false（不参与后台淘汰的触发）。淘汰 worker 用它判断某盘是否超预算。
+func (s *Selector) SoftCap(idx int) (cap int64, known bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pos, ok := s.posByIndex[idx]
+	if !ok {
+		return 0, false
+	}
+	st := s.storages[pos]
+	if st.Unavailable || st.MaxBytes <= 0 {
+		return 0, false
+	}
+	return s.watermarkBytes(st.MaxBytes), true
+}
+
 // FreeAfter 返回在为 size 字节预留之后，该盘还能容纳的**额外**字节数（>=0）。
 //
 // 用于写入事务的硬预算：BeginWrite 按声明大小预留，但流式源可能写入更多；调用方

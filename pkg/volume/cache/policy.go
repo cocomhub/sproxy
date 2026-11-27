@@ -171,6 +171,20 @@ func (p *Policy) Decide(rel string, size int64, ctx EntryContext) Decision {
 	return Decision{Action: p.defaultAction}
 }
 
+// priorityOf 返回 rel 命中的**用户规则**的 Priority（未命中返回 0）；仅供淘汰排序使用。
+//
+// 体积传 -1（未知）：淘汰按文件路径给整组定优先级，体积区间规则在组粒度上无法唯一取值，
+// 因此只按路径匹配。内置排除规则不参与优先级（能进入缓存的条目已通过策略判定）。
+func (p *Policy) priorityOf(rel string) int {
+	if p == nil {
+		return 0
+	}
+	if idx, ok := p.compiled.ResolveIndex(rel, -1); ok {
+		return p.rules[idx].Priority
+	}
+	return 0
+}
+
 // builtinExcludes 报告内置规则是否把该条目排除在缓存之外（任一命中即 nocache）。
 //
 // 判据（全部先于用户规则）：非法路径；私密卷且未显式允许；`.meta` sidecar 后缀；
