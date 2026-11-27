@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
+	"github.com/cocomhub/sproxy/pkg/volume/capacity"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -404,12 +406,18 @@ func TestWiring_StartsAndStopsVerify(t *testing.T) {
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
+	if !pool.VerifyRunning() {
+		t.Fatal("启动后核对 worker 应真正运行")
+	}
 	w.stopVerify()
 	w.mu.Lock()
 	after := len(w.verifyPools)
 	w.mu.Unlock()
 	if after != 0 {
 		t.Fatalf("stopVerify 后不应残留池登记，got %d", after)
+	}
+	if pool.VerifyRunning() {
+		t.Fatal("stopVerify 后 worker 必须真正退出")
 	}
 	// 幂等：重复 stop 不 panic。
 	w.stopVerify()
@@ -613,7 +621,14 @@ func TestWiring_VerifyStopsWhenSecondVolumeJoins(t *testing.T) {
 		t.Fatal("uv-b 应被装饰")
 	}
 	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
-		t.Fatal("同池出现第二个被装饰卷后，核对 worker 必须停止（继续用 A 的视图会误删 B 条目）")
+		t.Fatal("同池出现第二个被装饰卷后，核对登记必须注销")
+	}
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("池未打开")
+	}
+	if pool.VerifyRunning() {
+		t.Fatal("同池出现第二个被装饰卷后 worker 必须真正退出（只注销登记仍会继续误删 B 条目）")
 	}
 	if _, ok := w.warned.Load("verify:multi:" + cacheWiringTestPool); !ok {
 		t.Fatal("多卷共池应输出一次性告警")
@@ -650,7 +665,10 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	// ① 删除唯一装饰卷 ⇒ 0 卷，worker 停止。
 	w.forgetVolume("uv-a")
 	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
-		t.Fatal("0 个装饰卷时 worker 必须停止")
+		t.Fatal("0 个装饰卷时核对登记必须注销")
+	}
+	if pool := w.pool(cacheWiringTestPool); pool == nil || pool.VerifyRunning() {
+		t.Fatal("0 个装饰卷时 worker 必须真正退出")
 	}
 
 	// ② 同名重建 ⇒ 1 卷，按新视图重新绑定启动。
@@ -660,17 +678,133 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
 		t.Fatalf("重建后应重新启动并绑定 uv-a（bound=%q running=%v）", bound, running)
 	}
+	if pool := w.pool(cacheWiringTestPool); pool == nil || !pool.VerifyRunning() {
+		t.Fatal("重建后 worker 必须真正运行")
+	}
 
 	// ③ 同池加入 uv-b（automatically 停）→ 删除 uv-b ⇒ 1 卷，按 uv-a 重新启动。
 	if _, ok := w.decorate("uv-b", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
 		t.Fatal("uv-b 应被装饰")
 	}
 	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
-		t.Fatal("2 卷时应停止 worker")
+		t.Fatal("2 卷时应注销核对登记")
+	}
+	if pool := w.pool(cacheWiringTestPool); pool == nil || pool.VerifyRunning() {
+		t.Fatal("2 卷时 worker 必须真正退出")
 	}
 	w.forgetVolume("uv-b")
 	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
 		t.Fatalf("删掉 uv-b 后应回到单卷并重新绑定 uv-a（bound=%q running=%v）", bound, running)
+	}
+}
+
+// TestUserVolumeCreate_DuplicateKeepsVerifyWorker 重名建卷（409）不得停掉既有卷的核对
+// worker（审查 I-1）：旧链路装饰→store.Create 失败→cacheForgetVolume→重估见 0 卷而停，
+// 但既有卷仍存活且无重启路径 ⇒ unverified 永不收敛。
+func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
+	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）验证建卷链路，无法并行。
+	registerUserVolTestBackend()
+	cfg := Default()
+	cfg.StorageRoot = t.TempDir()
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate: %v", err)
+	}
+	h := buildVolSetHandlers(t, cfg)
+	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
+	h.cacheWiring = w
+	h.SetUserVolumeStore(NewUserVolumeStore(cfg.StorageRoot))
+	t.Cleanup(func() {
+		capacity.SetFSDecorator(nil)
+		_ = w.Close()
+	})
+	w.install() // 建卷链路经 capacity.WrapStorageVolume 才会真正装饰
+	// 用户卷专用池（声明集合为空）：装饰后即应启动核对。
+	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
+
+	mux := userVolWrap(h, "alice")
+	body := `{"name":"uvdup","type":"` + userVolumeTestType + `","extra":{"cache":{"pool":"` +
+		cacheWiringTestPool + `","persist_private":true}}}`
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(); rec.Code != http.StatusOK {
+		t.Fatalf("首次建卷 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil || !pool.VerifyRunning() {
+		t.Fatal("前置：建卷后核对 worker 应已启动")
+	}
+	before := w.cachedFS("uvdup")
+	if before == nil {
+		t.Fatal("前置：建卷后应有缓存装饰器")
+	}
+
+	// 重名建卷 ⇒ 409，且既有卷的 worker/装饰器不得被替换或停掉。
+	if rec := post(); rec.Code != http.StatusConflict {
+		t.Fatalf("重名建卷 = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("重名建卷失败后既有卷的核对 worker 必须仍在运行（否则 unverified 永不收敛）")
+	}
+	if got := w.cachedFS("uvdup"); got != before {
+		t.Fatal("重名建卷失败不得替换既有卷的缓存装饰器（liveCFS）")
+	}
+	if _, ok := w.volumeInfo("uvdup"); !ok {
+		t.Fatal("重名建卷失败不得清掉既有卷的缓存事实")
+	}
+}
+
+// TestWiring_VerifyReconcileIsSerializedPerPool 并发重估不得交错快照/登记：
+// 多 goroutine 同时装饰同池卷后，最终态必须自洽（>1 卷 ⇒ 无 worker / 不残留登记）。
+//
+// 这是对 per-pool 互斥的**结构**锁定：去掉锁后本用例在多数调度下仍可能自洽，故只作为
+// 回归护栏（TOCTOU 的确定性复现依赖调度，已在任务报告里记录为审查发现而非可稳定复现用例）。
+func TestWiring_VerifyReconcileIsSerializedPerPool(t *testing.T) {
+	t.Parallel()
+	store := NewUserVolumeStore(t.TempDir())
+	names := []string{"uv-1", "uv-2", "uv-3", "uv-4"}
+	for _, name := range names {
+		if err := store.Create("alice", UserVolume{
+			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
+		}); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	w := newCacheWiringFixture(t, nil)
+	w.bindUserVolumeStore(store)
+	views := &stubVerifyViews{byVolume: map[string]*extFS{}}
+	for _, name := range names {
+		views.byVolume[name] = &extFS{files: map[string]string{}}
+	}
+	w.startVerify(views)
+
+	var wg sync.WaitGroup
+	for _, name := range names {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			_, _ = w.decorate(n, &extFS{files: map[string]string{}}).(*cache.CachedFS)
+		}(name)
+	}
+	wg.Wait()
+
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("池未打开")
+	}
+	if len(w.decoratedVolumesForPool(cacheWiringTestPool)) != len(names) {
+		t.Fatalf("前置：4 个卷都应被装饰")
+	}
+	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
+		t.Fatal("多卷共池最终态不得残留核对登记")
+	}
+	if pool.VerifyRunning() {
+		t.Fatal("多卷共池最终态 worker 必须已退出")
 	}
 }
 

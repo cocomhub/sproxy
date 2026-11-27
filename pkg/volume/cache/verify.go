@@ -659,6 +659,23 @@ func (p *Pool) StopVerify() {
 	}
 }
 
+// VerifyRunning 报告后台核对循环当前是否真的在运行（只读、并发安全）。
+//
+// 供运维观测与测试断言「StopVerify 后 worker 已退出」：只查登记表（`p.verify != nil`）
+// 无法区分「已注销但 goroutine 仍在跑」——那正是装配层重估逻辑要消除的错配
+// （worker 会继续用旧卷视图 Stat 池内其它卷的 rel ⇒ 误删条目）。
+func (p *Pool) VerifyRunning() bool {
+	p.mu.Lock()
+	w := p.verify
+	p.mu.Unlock()
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running
+}
+
 // beginRun 在 worker 未运行时原子地置位 running（判空与置位在同一临界区，调用方须持有 p.mu，
 // 因此并发 StartVerify 只有一个能把 running 从 false 翻到 true）。返回 true 表示**此前已在运行**。
 func (w *VerifyWorker) beginRun() bool {

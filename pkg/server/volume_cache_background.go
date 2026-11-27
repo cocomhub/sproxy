@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io/fs"
 	"sort"
+	"sync"
 	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -176,7 +177,7 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 	w.reconcileVerifyPool(ex.Pool, views)
 }
 
-// reconcileVerifyPool 按池**重估**核对接线（唯一判定入口，幂等）。
+// reconcileVerifyPool 按池**重估**核对接线（唯一判定入口，幂等、按池串行）。
 //
 // 判定必须与「worker 是否已运行」无关地先看当前实际被装饰卷集合：
 //   - 0 卷：无可核对对象（已运行则停掉，避免 worker 持着已被移除卷的 FS 视图空转）；
@@ -186,6 +187,11 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 //
 // 为什么必须「先判多卷、再判是否已运行」：晚加入同池的卷（用户卷专用池 declared==0 +
 // 运行期/恢复新建）不会重新过装配期，只有本函数在装饰登记/卷删除时重估才能拦住它。
+//
+// **按池互斥（审查 TOCTOU）**：`快照 → 决策 → Start/Stop → 登记` 全在同一把 per-pool 锁内。
+// 否则两次并发重估会各自看到旧快照（一个看到 1 卷启动、另一个看到 2 卷却因「已登记」早退）
+// 或互相把对方刚启动的 worker 停掉。锁序：poolVerifyMu → w.mu（持有验证锁时仍可安全取
+// 卷事实/登记，`cacheBaseline`/`decoratedVolumesForPool` 内部再取 w.mu 不构成反向）。
 func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
 	if w == nil || views == nil {
 		return
@@ -194,6 +200,9 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 	if pool == nil {
 		return
 	}
+	mu := w.verifyPoolLock(poolName)
+	mu.Lock()
+	defer mu.Unlock()
 	vols := w.decoratedVolumesForPool(poolName)
 	if len(vols) > 1 {
 		if w.unregisterVerifyPool(poolName) {
@@ -227,6 +236,21 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 	interval, budget := w.verifySchedule(poolName)
 	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(view))
 	w.registerVerifyPool(poolName, pool, vols[0])
+}
+
+// verifyPoolLock 返回某池的核对接线互斥锁（懒建，按池名分片）。
+func (w *cacheWiring) verifyPoolLock(poolName string) *sync.Mutex {
+	w.verifyMu.Lock()
+	defer w.verifyMu.Unlock()
+	if w.verifyPoolMu == nil {
+		w.verifyPoolMu = map[string]*sync.Mutex{}
+	}
+	mu := w.verifyPoolMu[poolName]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		w.verifyPoolMu[poolName] = mu
+	}
+	return mu
 }
 
 // verifyBinding 返回某池当前登记的 worker 绑定卷与是否在运行。

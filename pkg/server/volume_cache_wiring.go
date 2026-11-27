@@ -140,6 +140,9 @@ type cacheWiring struct {
 	verifyPools map[string]*cache.Pool
 	// verifyVolume 是「池名 → worker 绑定的卷」（重估时判断绑定是否失效）。
 	verifyVolume map[string]string
+	// verifyMu/verifyPoolMu 是按池分片的重估互斥（快照→决策→Start/Stop→登记需原子）。
+	verifyMu     sync.Mutex
+	verifyPoolMu map[string]*sync.Mutex
 	// verifyViews 是核对接线的卷视图来源（bindVolumeSet 时注入；运行期新建卷复用）。
 	verifyViews cacheVerifyViews
 	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 diskStats）；仅测试注入。
@@ -505,6 +508,7 @@ func (w *cacheWiring) Close() error {
 	w.cancel, w.probeCancel, w.workers, w.locks = nil, nil, nil, nil
 	w.pools = map[string]*cache.Pool{}
 	w.verifyPools = nil
+	w.verifyVolume = nil
 	w.mu.Unlock()
 
 	if installed {

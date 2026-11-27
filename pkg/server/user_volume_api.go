@@ -206,6 +206,17 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]string{"error": "卷名非法"}, http.StatusBadRequest)
 		return
 	}
+	// **重名前置拒绝**（审查 I-1）：重名时不得进入下方 `cacheNoteVolume` / `WrapStorageVolume`
+	// ——装饰会把既有卷的 `liveCFS` 换成本次失败尝试的装饰器，失败回滚 `cacheForgetVolume`
+	// 再让核对重估看到「0 卷」而停掉**仍然存活**的卷的 worker（无重启路径 ⇒ unverified 永不
+	// 收敛）。store.Create 仍会拒重名（并发建卷的最终防线），此处只是把常见路径挡在装饰之前。
+	if existing, gerr := h.userVolumes.Get(owner, req.Name); gerr != nil {
+		sendJSONResponse(w, map[string]string{"error": "读取用户卷失败: " + gerr.Error()}, http.StatusInternalServerError)
+		return
+	} else if existing != nil {
+		sendJSONResponse(w, map[string]string{"error": "用户卷已存在: " + req.Name}, http.StatusConflict)
+		return
+	}
 	// 封装卷校验（防成环，fail-closed）：schema 中 volume-select 必填字段逐一校验
 	// Extra 非空 + 底层卷存在 + AllowWrapper=false 目标非 wrapper + 沿 target 链防环。
 	// 不落盘、不注册 Set，失败在 NewBackend 前返回。
@@ -307,7 +318,10 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 继承的上限抹掉。
 	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if err := h.userVolumes.Create(owner, uv); err != nil {
-		h.cacheForgetVolume(req.Name)
+		// **不调 cacheForgetVolume**（审查 I-1）：Create 失败只说明本次未登记成功，不代表
+		// 「卷不存在」——常见原因是并发重名（既有卷仍存活），清掉它的 liveCFS/卷事实会让
+		// 既有卷的核对 worker 被重估停掉且无重启路径。装饰期登记的卷事实对本卷**有效**
+		// （同名的既有卷与本次尝试同名同 owner），保留即可。
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
 	}
