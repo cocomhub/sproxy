@@ -238,15 +238,15 @@ func (s *SecretdataFS) readChunkRangeBytes(ctx context.Context, e *metaEntry, ke
 		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
 	}
 	key := s.chunkPlainCacheKey(e, ci)
-	if plain, ok := s.blockCache.get(key); ok {
+	if plain, ok := s.blockCache.Get(key); ok {
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
-	if ci.OrigSize <= s.blockCache.budget {
+	if ci.OrigSize <= s.blockCache.Budget() {
 		plain, rerr := s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, ci.Offset, ci.Offset+ci.OrigSize)
 		if rerr != nil {
 			return nil, rerr
 		}
-		s.blockCache.put(key, plain)
+		s.blockCache.Put(key, plain)
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
 	return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
@@ -289,7 +289,7 @@ func (s *SecretdataFS) invalidateBlockletCache(e *metaEntry) {
 	}
 	prefix := e.dirSeg + "|" + e.metaName + "|"
 	if s.blockCache != nil {
-		s.blockCache.invalidatePrefix(prefix)
+		s.blockCache.InvalidatePrefix(prefix)
 	}
 	if s.spanCache != nil {
 		s.spanCache.invalidatePrefix(prefix)
@@ -544,7 +544,7 @@ func (s *SecretdataFS) readBlockSalt(ctx context.Context, rr syncpkg.RangeReader
 	saltOff := shardseal.BlockSaltOffset()
 	key := s.saltCacheKey(o.e, o.ci)
 	if s.blockCache != nil {
-		if v, ok := s.blockCache.get(key); ok {
+		if v, ok := s.blockCache.Get(key); ok {
 			return v, nil
 		}
 	}
@@ -574,7 +574,7 @@ func (s *SecretdataFS) readBlockSalt(ctx context.Context, rr syncpkg.RangeReader
 // putSaltInMemory 把 salt 回填内存缓存（nil 安全）。
 func (s *SecretdataFS) putSaltInMemory(key string, salt []byte) {
 	if s.blockCache != nil {
-		s.blockCache.put(key, salt)
+		s.blockCache.Put(key, salt)
 	}
 }
 

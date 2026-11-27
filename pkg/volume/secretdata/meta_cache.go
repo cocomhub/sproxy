@@ -242,7 +242,7 @@ func (s *SecretdataFS) ensureEntryMeta(ctx context.Context, e *metaEntry) error 
 		return nil
 	}
 	// L1b 命中（键 = 逻辑 rel）⇒ 直接挂共享实例：零远端调用 + 零反序列化。
-	if m, ok := s.metaCache.get(rel); ok && rel != "" {
+	if m, ok := s.metaCache.Get(rel); ok && rel != "" {
 		s.mu.Lock()
 		e.meta = m
 		s.mu.Unlock()
@@ -265,7 +265,7 @@ func (s *SecretdataFS) ensureEntryMeta(ctx context.Context, e *metaEntry) error 
 		s.mu.Unlock()
 		return nil
 	}
-	evicted := s.metaCache.put(rel, m)
+	evicted := s.metaCache.Put(rel, m)
 	s.mu.Lock()
 	e.meta = m
 	s.clearEvictedMetaLocked(evicted, e)

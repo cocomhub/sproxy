@@ -43,7 +43,7 @@ func TestNewFS_MetaCacheBytesHonored(t *testing.T) {
 				}
 				return
 			}
-			if fs.metaCache == nil || fs.metaCache.budget != tc.want {
+			if fs.metaCache == nil || fs.metaCache.Budget() != tc.want {
 				t.Fatalf("L1b 预算应为 %d，得到 %+v", tc.want, fs.metaCache)
 			}
 		})

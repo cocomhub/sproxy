@@ -50,7 +50,7 @@ func newP5FS(t *testing.T, rel string) *SecretdataFS {
 	}
 	e.meta = nil
 	fs.mu.Unlock()
-	fs.metaCache.clear()
+	fs.metaCache.Clear()
 	return fs
 }
 

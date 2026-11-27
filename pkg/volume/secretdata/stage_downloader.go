@@ -207,7 +207,7 @@ func (d *stageDL) readWindows(ctx context.Context, o chunkRangeOpts, offset, end
 // + checksum 校验后回填内存（2026-10-25 性能修复）。校验失败删除缓存文件回源。
 func (d *stageDL) readWindowData(key string, w *cacheWindow) ([]byte, bool) {
 	if d.blobCache != nil {
-		if seg, ok := d.blobCache.get(key); ok {
+		if seg, ok := d.blobCache.Get(key); ok {
 			return seg, true
 		}
 	}
@@ -223,7 +223,7 @@ func (d *stageDL) readWindowData(key string, w *cacheWindow) ([]byte, bool) {
 		return nil, false
 	}
 	if d.blobCache != nil {
-		d.blobCache.put(key, seg)
+		d.blobCache.Put(key, seg)
 	}
 	return seg, true
 }
@@ -503,7 +503,7 @@ func (d *stageDL) invalidate(e *metaEntry) {
 	}
 	// 内存窗口密文缓存按 key 前缀失效（与磁盘同纪律）。
 	if d.blobCache != nil {
-		d.blobCache.invalidatePrefix(prefix)
+		d.blobCache.InvalidatePrefix(prefix)
 	}
 }
 
@@ -524,7 +524,7 @@ func (d *stageDL) invalidateAll() {
 		_ = os.Remove(d.stageWinPath(k))
 	}
 	if d.blobCache != nil {
-		d.blobCache.clear()
+		d.blobCache.Clear()
 	}
 }
 

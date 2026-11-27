@@ -115,7 +115,7 @@ func (s *SecretdataFS) reindexLocked(ctx context.Context) error {
 // 下同名可能读旧 blob；由 spanCache/stageDL 的 checksum 校验自愈兜底）。
 func (s *SecretdataFS) invalidateAllBlockCachesLocked() {
 	if s.blockCache != nil {
-		s.blockCache.clear()
+		s.blockCache.Clear()
 	}
 	if s.spanCache != nil {
 		s.spanCache.clearAll()

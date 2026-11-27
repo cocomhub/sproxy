@@ -4246,7 +4246,7 @@ func (s *SecretdataFS) registerLoadedEntryLocked(rel, container, metaName string
 	// 交给 L1b（解密后的内容 = 最快缓存）；因预算被淘汰的条目回清其 meta 引用。
 	// 调用方已持 s.mu，且 L1b 的 put 内部**不回调外部** ⇒ 不存在「L1b 锁 → s.mu」
 	// 的反向获取，锁顺序单向安全。
-	s.clearEvictedMetaLocked(s.metaCache.put(rel, mm), e)
+	s.clearEvictedMetaLocked(s.metaCache.Put(rel, mm), e)
 	addDirKeysLocked(s.dirs, rel)
 	s.usage += mm.Original.Size
 	if prev != nil {
