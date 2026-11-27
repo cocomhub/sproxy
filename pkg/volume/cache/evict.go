@@ -410,10 +410,11 @@ func removeEvictedFile(f evictedFile) error {
 	return nil
 }
 
-// budgetSnapshot 返回每块盘的后台巡检快照（已记账字节 + 软上限）。
+// budgetSnapshot 返回每块盘的后台巡检快照（已记账字节 + 淘汰目标）。
 //
 // 先持 p.mu 复制记账、再释放锁逐盘查询 Selector（锁序恒为 p.mu → Selector.mu）。
-// capped=false 的盘（动态盘/不可用盘）没有按用量的预算，不参与淘汰触发。
+// capped=false 的盘（动态盘/不可用盘）没有按用量的预算，不参与淘汰触发；目标的
+// ReserveMin slack 见 Selector.EvictTarget。
 func (p *Pool) budgetSnapshot() []diskBudget {
 	p.mu.Lock()
 	indexes := make([]int, 0, len(p.roots))
@@ -426,8 +427,8 @@ func (p *Pool) budgetSnapshot() []diskBudget {
 	sort.Ints(indexes)
 	out := make([]diskBudget, 0, len(indexes))
 	for _, idx := range indexes {
-		limit, capped := p.sel.SoftCap(idx)
-		out = append(out, diskBudget{index: idx, used: used[idx], limit: limit, capped: capped})
+		target, known := p.sel.EvictTarget(idx)
+		out = append(out, diskBudget{index: idx, used: used[idx], limit: target, capped: known})
 	}
 	return out
 }

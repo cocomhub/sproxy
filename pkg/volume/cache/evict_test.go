@@ -6,8 +6,10 @@ package cache_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,18 +25,26 @@ type evictEnv struct {
 	statePath string
 }
 
-// newEvictEnv 构造淘汰测试环境；cfg 未显式给出的关键项补测试默认值
-// （Watermark=1、MaxEntryBytes=1 MiB，与 newTestPool 对齐）。
+// newEvictEnv 构造单盘淘汰测试环境。
 func newEvictEnv(t *testing.T, st cache.Storage, cfg cache.Config) evictEnv {
 	t.Helper()
+	return newEvictEnvDisks(t, []cache.Storage{st}, cfg)
+}
+
+// newEvictEnvDisks 构造多盘淘汰测试环境；cfg 未显式给出的关键项补测试默认值
+// （Watermark=1、MaxEntryBytes=1 MiB，与 newTestPool 对齐）。
+func newEvictEnvDisks(t *testing.T, disks []cache.Storage, cfg cache.Config) evictEnv {
+	t.Helper()
 	dir := t.TempDir()
-	st.Root = filepath.Join(dir, "disk")
+	for i := range disks {
+		disks[i].Root = filepath.Join(dir, "disk"+strconv.Itoa(disks[i].Index))
+	}
 	statePath := filepath.Join(dir, "snapshot.json")
 	store, err := cache.OpenStore(statePath)
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	cfg.Storages = []cache.Storage{st}
+	cfg.Storages = disks
 	cfg.Store = store
 	if cfg.Watermark == 0 {
 		cfg.Watermark = 1
@@ -93,9 +103,14 @@ func storeUnverified(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64
 	storeState(t, p, ref, size, cache.StateUnverified)
 }
 
+// diskPath 返回条目在指定盘上的物理路径。
+func diskPath(p *cache.Pool, storage int, ref cache.EntryRef) string {
+	return filepath.Join(p.Root(storage), filepath.FromSlash(ref.LocalName()))
+}
+
 // localPath 返回条目在盘 0 上的物理路径。
 func localPath(p *cache.Pool, ref cache.EntryRef) string {
-	return filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
+	return diskPath(p, 0, ref)
 }
 
 // mustExist / mustGone 断言条目记录仍在/已不在（Lookup 同时校验记录与物理文件）。
@@ -480,6 +495,44 @@ func TestEvict_PersistsSnapshot(t *testing.T) {
 	}
 }
 
+// TestEvict_ReleasesAccounting 锁定淘汰的记账回填：摘除条目必须同步扣减该盘已用字节
+// （`accounted` → `Selector.SetUsage`），否则选盘器会把该盘算得过满。用 Reserve 的容量
+// 边界双向反证：淘汰前最多容纳 cap-已用，淘汰后必须多出被释放的字节。
+func TestEvict_ReleasesAccounting(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	p := env.pool
+	a := evictRef("o/user/a")
+	b := evictRef("o/user/b")
+	storeClean(t, p, a, 4)
+	storeClean(t, p, b, 3)
+
+	const used = int64(7)
+	const capBytes = int64(testDiskMaxBytes)
+	// 淘汰前：已用 7 ⇒ 最多还能腾出 cap-7（多 1 字节即无盘可容纳）。
+	if err := p.Reserve(capBytes - used); err != nil {
+		t.Fatalf("淘汰前 Reserve(cap-7) 应成功: %v", err)
+	}
+	if err := p.Reserve(capBytes - used + 1); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("淘汰前 Reserve(cap-6) 应失败，err=%v", err)
+	}
+
+	res, err := p.EvictTo(used - 4) // 只需释放组 a 的 4 字节
+	if err != nil {
+		t.Fatalf("EvictTo: %v", err)
+	}
+	if res.Bytes != 4 {
+		t.Fatalf("res.Bytes = %d，期望 4", res.Bytes)
+	}
+	// 淘汰后：已用 3 ⇒ 最多还能腾出 cap-3；记账未扣减时这两个断言都会失败。
+	if err := p.Reserve(capBytes - (used - 4)); err != nil {
+		t.Fatalf("淘汰后 Reserve(cap-3) 应成功（记账必须已回填）: %v", err)
+	}
+	if err := p.Reserve(capBytes - (used - 4) + 1); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("淘汰后 Reserve(cap-2) 应失败，err=%v", err)
+	}
+}
+
 // TestEvict_ClosedPool 锁定关闭后返回 ErrPoolClosed（不再改动状态库/物理文件）。
 func TestEvict_ClosedPool(t *testing.T) {
 	t.Parallel()
@@ -598,6 +651,143 @@ func TestEvictWorker_KeepsLocalOnly(t *testing.T) {
 	w.Stop()
 
 	mustRecorded(t, env, evictRef("o/user/a"))
+}
+
+// TestPin_ClosedAndIdempotent 锁定 pin 的边界：未 Pin 直接 Unpin、重复 Unpin 均幂等
+// （计数归零后条目必须可淘汰，不留幽灵引用）；池关闭后 Pin/Unpin 为空操作、不 panic。
+func TestPin_ClosedAndIdempotent(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	p := env.pool
+	ref := evictRef("o/user/a")
+	storeClean(t, p, ref, 1)
+
+	p.Unpin(ref) // 未 Pin 直接 Unpin：空操作
+	p.Pin(ref)
+	p.Unpin(ref)
+	p.Unpin(ref) // 重复 Unpin：不得让计数/条目残留
+	if _, err := p.EvictTo(0); err != nil {
+		t.Fatalf("EvictTo: %v", err)
+	}
+	mustGone(t, p, ref)
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	p.Pin(ref) // 关闭后为空操作
+	p.Unpin(ref)
+	p.Unpin(ref)
+}
+
+// TestEvictWorker_PerDiskOnlyTouchesOverBudgetDisk 锁定 worker 的单盘口径：只有超预算的
+// 盘被淘汰到目标，其它盘（即使有存量）不受影响。
+func TestEvictWorker_PerDiskOnlyTouchesOverBudgetDisk(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnvDisks(t, []cache.Storage{
+		{Index: 0, MaxBytes: 1 << 20},
+		{Index: 1, MaxBytes: 1 << 20},
+	}, cache.Config{Watermark: 0.5}) // 每盘目标 512 KiB
+	p := env.pool
+	// 盘 0 超预算（600K > 512K），且其条目比盘 1 的**更新**；盘 1 未超预算（300K）。
+	// 若误用全池总量做目标，会先淘汰盘 1 更旧的条目 ⇒ 本用例的「盘 1 不动」断言失败。
+	over := cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/a", Size: 600 << 10,
+		State: cache.StateClean, Storage: 0, AccessAt: 300,
+	}
+	under := cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/b", Size: 300 << 10,
+		State: cache.StateClean, Storage: 1, AccessAt: 100,
+	}
+	for _, e := range []cache.Entry{over, under} {
+		if err := p.Commit(e); err != nil {
+			t.Fatalf("Commit(%s): %v", e.Path, err)
+		}
+	}
+
+	w := p.NewEvictWorker(time.Hour)
+	w.Start(context.Background())
+	w.Stop()
+
+	mustNotRecorded(t, env, evictRef("o/user/a")) // 盘 0 超预算 ⇒ 被压回目标
+	mustRecorded(t, env, evictRef("o/user/b"))    // 盘 1 未超预算 ⇒ 不动
+}
+
+// TestEvictWorker_SkipsCrossDiskGroup 锁定单盘淘汰对「跨盘组」的处理：同一
+// (Owner,Volume,Path) 的条目列表跨盘（正常路径由文件亲和阻止，这里直接改状态库构造
+// 异常）⇒ 该组整组跳过，绝不在单盘淘汰里拆半。
+func TestEvictWorker_SkipsCrossDiskGroup(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnvDisks(t, []cache.Storage{
+		{Index: 0, MaxBytes: 1 << 20},
+		{Index: 1, MaxBytes: 1 << 20},
+	}, cache.Config{Watermark: 0.5})
+	p := env.pool
+	part := &cache.Part{Window: 0, Off: 0, End: 4 << 20}
+	entries := []cache.Entry{
+		{Owner: "o", Volume: "v", Path: "o/user/x", Size: 400 << 10,
+			State: cache.StateClean, Storage: 0, AccessAt: 100}, // 组的完整条目在盘 0
+		{Owner: "o", Volume: "v", Path: "o/user/x", Part: part, Size: 1,
+			State: cache.StateClean, Storage: 1, AccessAt: 200}, // 组的部分条目在盘 1（异常）
+		{Owner: "o", Volume: "v", Path: "o/user/y", Size: 400 << 10,
+			State: cache.StateClean, Storage: 0, AccessAt: 300}, // 盘 0 上的正常可淘汰组
+	}
+	for _, e := range entries {
+		if err := p.Commit(e); err != nil {
+			t.Fatalf("Commit(%s): %v", e.Path, err)
+		}
+	}
+
+	w := p.NewEvictWorker(time.Hour) // 盘 0 已用 800 KiB > 512 KiB ⇒ 一轮淘汰
+	w.Start(context.Background())
+	w.Stop()
+
+	whole := evictRef("o/user/x")
+	partial := evictRef("o/user/x")
+	partial.Part = part
+	mustRecorded(t, env, whole)                   // 跨盘组整组跳过（盘 0 的完整条目也不得单独删）
+	mustRecorded(t, env, partial)                 // 盘 1 的部分条目同样保留
+	mustNotRecorded(t, env, evictRef("o/user/y")) // 只能淘汰盘 0 上的正常组
+}
+
+// TestEvictWorker_LeavesReserveSlack 锁定 worker 目标为「水位容量 - ReserveMin」：
+// 若压到恰好水位容量，Pick 会因 Used+size+ReserveMin > 容量 而连 0 字节预检都失败
+// （该盘停在不可缓存态）；留出 slack 后必须恢复这段余量。
+func TestEvictWorker_LeavesReserveSlack(t *testing.T) {
+	t.Parallel()
+	const capBytes = int64(1 << 20)
+	const reserve = int64(64 << 10)
+	env := newEvictEnvDisks(t, []cache.Storage{{Index: 0, MaxBytes: capBytes}},
+		cache.Config{Watermark: 1, ReserveMin: reserve})
+	p := env.pool
+	// 16 × 64 KiB = 恰好等于水位容量 1 MiB。
+	for i := 0; i < 16; i++ {
+		e := cache.Entry{
+			Owner: "o", Volume: "v", Path: fmt.Sprintf("o/user/x/f%02d", i),
+			Size: reserve, State: cache.StateClean, Storage: 0, AccessAt: int64(100 + i),
+		}
+		if err := p.Commit(e); err != nil {
+			t.Fatalf("Commit(%d): %v", i, err)
+		}
+	}
+	// 淘汰前：已用 == 水位容量 ⇒ 余量为 0，连 0 字节预检也失败。
+	if err := p.Reserve(0); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("淘汰前 Reserve(0) 应失败（无 ReserveMin 余量），err=%v", err)
+	}
+
+	w := p.NewEvictWorker(time.Hour)
+	w.Start(context.Background())
+	w.Stop()
+
+	// 目标 = 1 MiB - 64 KiB = 960 KiB ⇒ 恰好淘汰最旧的一组 64 KiB。
+	if got := env.store.Len(); got != 15 {
+		t.Fatalf("应恰好淘汰 1 组，剩余条目 = %d", got)
+	}
+	if err := p.Reserve(0); err != nil {
+		t.Fatalf("淘汰后必须恢复 ReserveMin 余量（Reserve(0) 应成功）: %v", err)
+	}
+	if err := p.Reserve(1); !errors.Is(err, cache.ErrNoStorage) {
+		t.Fatalf("已用恰为 水位容量-ReserveMin，Reserve(1) 应无余量，err=%v", err)
+	}
 }
 
 // TestEvictWorker_StopWithoutStart 锁定未启动时 Stop 为空操作（不 panic、不阻塞）。

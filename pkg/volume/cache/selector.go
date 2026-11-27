@@ -300,12 +300,16 @@ func (s *Selector) SetUsage(idx int, used, available int64) error {
 	return nil
 }
 
-// SoftCap 返回该盘「按用量预算」允许的已用字节上限（仅固定盘有意义）。
+// EvictTarget 返回该盘后台淘汰的目标已用字节上限（仅固定盘有意义）。
 //
-// 固定盘（MaxBytes>0）= floor(MaxBytes*Watermark)，与 Pick 判定的容量是同一口径；
-// 动态盘（MaxBytes<=0）只有物理可用量约束、没有按用量的预算，不可用盘与未知索引同理，
-// 三者均返回 known=false（不参与后台淘汰的触发）。淘汰 worker 用它判断某盘是否超预算。
-func (s *Selector) SoftCap(idx int) (cap int64, known bool) {
+// 固定盘 = max(floor(MaxBytes*Watermark) - ReserveMin, 0)：Pick 的判据是
+// Used+size+ReserveMin <= 水位容量，若淘汰到恰好水位容量，连 ReserveMin 的余量都不剩，
+// 该盘会停在「无法再分配任何字节」的状态；预留这段 slack 后至少恢复水位内的预留余量，
+// 且整组淘汰通常远超 reserve，实际会留出更大的写入空间。
+//
+// 动态盘（MaxBytes<=0）只有物理可用量约束、没有按用量的预算；不可用盘与未知索引同理，
+// 三者均返回 known=false（不参与后台淘汰的触发）。
+func (s *Selector) EvictTarget(idx int) (target int64, known bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	pos, ok := s.posByIndex[idx]
@@ -316,7 +320,11 @@ func (s *Selector) SoftCap(idx int) (cap int64, known bool) {
 	if st.Unavailable || st.MaxBytes <= 0 {
 		return 0, false
 	}
-	return s.watermarkBytes(st.MaxBytes), true
+	limit := s.watermarkBytes(st.MaxBytes)
+	if limit > s.reserveMin {
+		return limit - s.reserveMin, true
+	}
+	return 0, true
 }
 
 // FreeAfter 返回在为 size 字节预留之后，该盘还能容纳的**额外**字节数（>=0）。
