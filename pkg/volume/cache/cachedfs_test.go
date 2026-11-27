@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -22,24 +23,47 @@ import (
 // testWindow 是部分条目的对齐窗口（与实现常量一致，测试用于构造期望的 Part 身份）。
 const testWindow int64 = 4 << 20
 
-// fakeFS 是内存 FS：可统计 OpenRead/Stat 次数，用于断言「命中本地后不再回源」。
+// fakeFS 是内存 FS：可统计 OpenRead/Stat/ListDir/MakeDir 次数，用于断言「命中本地后不再回源」。
 type fakeFS struct {
 	mu        sync.Mutex
 	files     map[string][]byte
 	openCount int
 	statCount int
+	listCount int
+	dirCount  int
+	statErr   error
 }
 
 func newFakeFS(files map[string][]byte) *fakeFS {
 	return &fakeFS{files: files}
 }
 
-func (f *fakeFS) ListDir(context.Context, string) ([]syncpkg.Entry, error) { return nil, nil }
+func (f *fakeFS) ListDir(_ context.Context, dir string) ([]syncpkg.Entry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listCount++
+	prefix := dir + "/"
+	var out []syncpkg.Entry
+	for p, data := range f.files {
+		if dir == "" {
+			if strings.Contains(p, "/") {
+				continue
+			}
+		} else if !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		out = append(out, syncpkg.Entry{Name: filepath.Base(p), Path: p, Size: int64(len(data)), MTime: 1})
+	}
+	return out, nil
+}
 
 func (f *fakeFS) Stat(_ context.Context, p string) (*syncpkg.Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statCount++
+	if f.statErr != nil {
+		return nil, f.statErr
+	}
 	data, ok := f.files[p]
 	if !ok {
 		return nil, nil
@@ -88,7 +112,24 @@ func (f *fakeFS) Delete(_ context.Context, p string) error {
 	return nil
 }
 
-func (f *fakeFS) MakeDir(context.Context, string) error { return nil }
+func (f *fakeFS) MakeDir(_ context.Context, _ string) error {
+	f.mu.Lock()
+	f.dirCount++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeFS) counts() (opens, stats, lists, dirs int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.openCount, f.statCount, f.listCount, f.dirCount
+}
+
+func (f *fakeFS) setStatErr(err error) {
+	f.mu.Lock()
+	f.statErr = err
+	f.mu.Unlock()
+}
 
 func (f *fakeFS) opens() int {
 	f.mu.Lock()
@@ -152,6 +193,16 @@ func newCachePool(t *testing.T, maxBytes int64) *cache.Pool {
 	return p
 }
 
+// mustCachedFS 构造被测装饰器（构造失败直接终止用例）。
+func mustCachedFS(t *testing.T, inner syncpkg.FS, pool *cache.Pool, opts cache.FSOptions) *cache.CachedFS {
+	t.Helper()
+	f, err := cache.NewCachedFS(inner, pool, opts)
+	if err != nil {
+		t.Fatalf("NewCachedFS: %v", err)
+	}
+	return f
+}
+
 // readAll 经 OpenRead 读完整文件（读到 EOF 触发缓存提交）。
 func readAll(t *testing.T, f syncpkg.FS, p string) string {
 	t.Helper()
@@ -195,7 +246,7 @@ func TestOpenRead_MissThenHit(t *testing.T) {
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	if got := readAll(t, f, p); got != "payload" {
 		t.Fatalf("首次读取 = %q", got)
@@ -220,7 +271,7 @@ func TestOpenRead_EarlyCloseAborts(t *testing.T) {
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	rc, err := f.OpenRead(context.Background(), p)
 	if err != nil {
@@ -248,7 +299,7 @@ func TestOpenRead_LocalFileMissingFallsBack(t *testing.T) {
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	if got := readAll(t, f, p); got != "payload" {
 		t.Fatalf("首次读取 = %q", got)
@@ -267,7 +318,7 @@ func TestOpenRead_LocalFileMissingFallsBack(t *testing.T) {
 
 func TestOpenRead_NotExistPropagates(t *testing.T) {
 	t.Parallel()
-	f := cache.NewCachedFS(newFakeFS(nil), newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, newFakeFS(nil), newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
 	_, err := f.OpenRead(context.Background(), "alice/user/docs/missing.txt")
 	if !errors.Is(err, stdfs.ErrNotExist) {
 		t.Fatalf("not-exist 语义应透传 inner：%v", err)
@@ -314,7 +365,7 @@ func TestOpenRead_PolicyExcludes(t *testing.T) {
 			t.Parallel()
 			inner := newFakeFS(map[string][]byte{tc.path: []byte("payload")})
 			pool := newCachePool(t, 1<<20)
-			f := cache.NewCachedFS(inner, pool, tc.opts(t))
+			f := mustCachedFS(t, inner, pool, tc.opts(t))
 			if got := readAll(t, f, tc.path); got != "payload" {
 				t.Fatalf("读取 = %q", got)
 			}
@@ -348,7 +399,7 @@ func TestOpenRead_FallbackPolicyKeepsBuiltinExclusions(t *testing.T) {
 			t.Parallel()
 			inner := newFakeFS(map[string][]byte{tc.path: []byte("payload")})
 			pool := newCachePool(t, 1<<20)
-			f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v", Entry: tc.entry})
+			f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v", Entry: tc.entry})
 			readAll(t, f, tc.path)
 			readAll(t, f, tc.path)
 			if n := inner.opens(); n != 2 {
@@ -378,7 +429,7 @@ func TestOpenRangeRead_AlignsToWindow(t *testing.T) {
 	data := bytes.Repeat([]byte{0xAB}, int(testWindow)+200)
 	inner := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p: data})}
 	pool := newCachePool(t, 2*testWindow)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	off, size := testWindow+50, int64(100)
 	got := readRange(t, f, p, off, size)
@@ -406,7 +457,7 @@ func TestOpenRangeRead_FirstWindowIsZeroAligned(t *testing.T) {
 	data := []byte("0123456789abcdef")
 	inner := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p: data})}
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	got := readRange(t, f, p, 5, 4)
 	if string(got) != "5678" {
@@ -428,7 +479,7 @@ func TestOpenRangeRead_HitSkipsInner(t *testing.T) {
 	data := bytes.Repeat([]byte{0x5A}, int(testWindow)+100)
 	inner := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p: data})}
 	pool := newCachePool(t, 2*testWindow)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	first := readRange(t, f, p, testWindow+10, 40)
 	second := readRange(t, f, p, testWindow+20, 20)
@@ -450,7 +501,7 @@ func TestOpenRangeRead_WholeReadFallback(t *testing.T) {
 	// fakeFS 未实现 RangeReader ⇒ 整文件读该段。
 	inner := newFakeFS(map[string][]byte{p: data})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	got := readRange(t, f, p, 3, 4)
 	if string(got) != "3456" {
@@ -469,7 +520,7 @@ func TestOpenRangeRead_EmptyAndInvalid(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("0123456789")})
-	f := cache.NewCachedFS(inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
 	ctx := context.Background()
 
 	rc, err := f.OpenRangeRead(ctx, p, 5, 0)
@@ -503,7 +554,7 @@ func TestStat_LocalOnlySynthesized(t *testing.T) {
 	const p = "alice/user/docs/local.txt"
 	inner := newFakeFS(nil) // 远端没有该对象
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	h, err := pool.BeginWrite(wholeRef(p), 9)
 	if err != nil {
@@ -533,7 +584,7 @@ func TestWriteDeleteInvalidate(t *testing.T) {
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("old")})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	if got := readAll(t, f, p); got != "old" {
 		t.Fatalf("首次读取 = %q", got)
@@ -558,7 +609,7 @@ func TestWriteDeleteInvalidate(t *testing.T) {
 func TestInner_DelegatesToRaw(t *testing.T) {
 	t.Parallel()
 	inner := newFakeFS(nil)
-	f := cache.NewCachedFS(inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
 	if got := f.Inner(); got != syncpkg.FS(inner) {
 		t.Fatalf("Inner() = %T", got)
 	}
@@ -578,7 +629,7 @@ func (p *probeReader) Read(b []byte) (int, error) {
 func TestCachedFS_UnsupportedCapabilities(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := cache.NewCachedFS(newFakeFS(nil), newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, newFakeFS(nil), newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
 	const p = "alice/user/docs/a.txt"
 
 	pr := &probeReader{}
@@ -659,7 +710,7 @@ func TestCachedFS_ForwardsSupportedCapabilities(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	inner := &capFakeFS{fakeFS: newFakeFS(nil)}
-	f := cache.NewCachedFS(inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
 	const p = "alice/user/docs/a.txt"
 
 	if err := f.ReserveSpace(ctx, p, 42); err != nil {
@@ -679,7 +730,7 @@ func TestOpenRead_ConcurrentMissSingleFlight(t *testing.T) {
 	const p = "alice/user/docs/a.txt"
 	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
 	pool := newCachePool(t, 1<<20)
-	f := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "v"})
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	const n = 5
 	var wg sync.WaitGroup
@@ -709,5 +760,305 @@ func TestOpenRead_ConcurrentMissSingleFlight(t *testing.T) {
 	}
 	if got := inner.opens(); got != 1 {
 		t.Fatalf("并发 miss 应只回源一次：opens=%d", got)
+	}
+}
+
+// shortFS 的 Stat 声明的远端大小大于实际可读字节（模拟后端不校验长度的截断源）。
+type shortFS struct {
+	*fakeFS
+	declared int64
+}
+
+func (s *shortFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	e, err := s.fakeFS.Stat(ctx, p)
+	if err == nil && e != nil {
+		e.Size = s.declared
+	}
+	return e, err
+}
+
+// TestOpenRead_ShortSourceDoesNotCommitTruncated 锁定 I2：源提前 EOF（实际字节 < 声明大小）
+// 时不得把截断内容持久化为 clean，重读仍回源。
+func TestOpenRead_ShortSourceDoesNotCommitTruncated(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/short.txt"
+	inner := &shortFS{fakeFS: newFakeFS(map[string][]byte{p: []byte("abcd")}), declared: 10}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if got := readAll(t, f, p); got != "abcd" {
+		t.Fatalf("首次读取 = %q", got)
+	}
+	if _, ok := pool.Lookup(wholeRef(p)); ok {
+		t.Fatal("短流不得提交 clean 条目（截断内容会污染后续命中）")
+	}
+	if got := readAll(t, f, p); got != "abcd" {
+		t.Fatalf("重读 = %q", got)
+	}
+	if opens, _, _, _ := inner.counts(); opens != 2 {
+		t.Fatalf("短流后重读应重新回源：opens=%d", opens)
+	}
+}
+
+// TestOpenRangeRead_LocalHitAvoidsRemoteStat 锁定 I1：本地缓存已覆盖请求区间时不得调远端
+// Stat，且远端 Stat 瞬时失败不影响命中读取。
+func TestOpenRangeRead_LocalHitAvoidsRemoteStat(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	data := []byte("0123456789")
+	inner := newFakeFS(map[string][]byte{p: data})
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	// 整文件命中：先缓存，再让 Stat 报错并清零计数，区间读应完全走本地。
+	readAll(t, f, p)
+	inner.setStatErr(errors.New("远端 Stat 瞬时失败"))
+	inner.mu.Lock()
+	inner.statCount = 0
+	inner.mu.Unlock()
+	if got := readRange(t, f, p, 2, 4); string(got) != "2345" {
+		t.Fatalf("整文件命中区间内容 = %q", got)
+	}
+	if _, statsAfter, _, _ := inner.counts(); statsAfter != 0 {
+		t.Fatalf("本地命中不应新增远端 Stat：stats=%d", statsAfter)
+	}
+
+	// 部分窗口命中：只有窗口条目（无整文件条目）时，同窗口读取同样不应触远端 Stat。
+	const p2 = "alice/user/docs/b.txt"
+	inner2 := newFakeFS(map[string][]byte{p2: data})
+	f2 := mustCachedFS(t, inner2, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+	if got := readRange(t, f2, p2, 1, 2); string(got) != "12" {
+		t.Fatalf("窗口填充区间内容 = %q", got)
+	}
+	inner2.setStatErr(errors.New("远端 Stat 瞬时失败"))
+	inner2.mu.Lock()
+	inner2.statCount = 0
+	inner2.mu.Unlock()
+	if got := readRange(t, f2, p2, 3, 3); string(got) != "345" {
+		t.Fatalf("窗口命中区间内容 = %q（Stat 失败不应影响本地命中）", got)
+	}
+	if _, statsAfter, _, _ := inner2.counts(); statsAfter != 0 {
+		t.Fatalf("窗口命中不应新增远端 Stat：stats=%d", statsAfter)
+	}
+}
+
+// TestOpenRangeRead_StatErrorNotFakedAsNotExist 锁定 I1：非「不存在」的 Stat 错误必须原样
+// 透传（不得伪装成 os.ErrNotExist）；真正的缺失仍表达为 ErrNotExist。
+func TestOpenRangeRead_StatErrorNotFakedAsNotExist(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := newFakeFS(map[string][]byte{p: []byte("0123456789")})
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+
+	boom := errors.New("网络中断")
+	inner.setStatErr(boom)
+	_, err := f.OpenRangeRead(context.Background(), p, 0, 1)
+	if err == nil {
+		t.Fatal("Stat 错误必须透传")
+	}
+	if errors.Is(err, stdfs.ErrNotExist) {
+		t.Fatalf("真错误被伪装成不存在：%v", err)
+	}
+	if !errors.Is(err, boom) {
+		t.Fatalf("应保留原始错误：%v", err)
+	}
+
+	inner.setStatErr(nil)
+	if _, err := f.OpenRangeRead(context.Background(), "alice/user/docs/missing.txt", 0, 1); !errors.Is(err, stdfs.ErrNotExist) {
+		t.Fatalf("缺失文件应表达为 ErrNotExist：%v", err)
+	}
+}
+
+// TestOpenRead_FlightLeaderAbortFollowerTakesOver 锁定 I3：leader 放弃（提前 Close）后，
+// 排队中的 follower 必须成为新的回源者并提交缓存（不会永久阻塞）。
+func TestOpenRead_FlightLeaderAbortFollowerTakesOver(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	leader, err := f.OpenRead(context.Background(), p)
+	if err != nil {
+		t.Fatalf("leader OpenRead: %v", err)
+	}
+	if _, rerr := io.ReadFull(leader, make([]byte, 2)); rerr != nil {
+		t.Fatalf("leader 部分读取: %v", rerr)
+	}
+	done := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		rc, oerr := f.OpenRead(context.Background(), p)
+		if oerr != nil {
+			errCh <- oerr
+			return
+		}
+		defer func() { _ = rc.Close() }()
+		b, rerr := io.ReadAll(rc)
+		if rerr != nil {
+			errCh <- rerr
+			return
+		}
+		done <- string(b)
+	}()
+	if cerr := leader.Close(); cerr != nil { // leader 放弃 ⇒ 释放单飞名额
+		t.Fatalf("leader Close: %v", cerr)
+	}
+	select {
+	case got := <-done:
+		if got != "payload" {
+			t.Fatalf("follower 读取 = %q", got)
+		}
+	case ferr := <-errCh:
+		t.Fatalf("follower 失败: %v", ferr)
+	case <-time.After(10 * time.Second):
+		t.Fatal("leader 放弃后 follower 未接管（单飞阻塞）")
+	}
+	if opens, _, _, _ := inner.counts(); opens != 2 {
+		t.Fatalf("leader 放弃后 follower 应重新回源：opens=%d", opens)
+	}
+	if e, ok := pool.Lookup(wholeRef(p)); !ok || e.State != cache.StateClean {
+		t.Fatalf("follower 应提交 clean 条目：%+v ok=%v", e, ok)
+	}
+}
+
+// TestCachedFS_StructurePassthrough 锁定 ListDir/Stat(非 local_only)/MakeDir 透传。
+func TestCachedFS_StructurePassthrough(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const p = "alice/user/docs/a.txt"
+	inner := newFakeFS(map[string][]byte{p: []byte("payload")})
+	f := mustCachedFS(t, inner, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
+
+	if entries, err := f.ListDir(ctx, "alice/user/docs"); err != nil || len(entries) != 1 || entries[0].Path != p {
+		t.Fatalf("ListDir = %+v, %v", entries, err)
+	}
+	if e, err := f.Stat(ctx, p); err != nil || e == nil || e.Size != 7 {
+		t.Fatalf("Stat = %+v, %v", e, err)
+	}
+	if err := f.MakeDir(ctx, "alice/user/newdir"); err != nil {
+		t.Fatalf("MakeDir: %v", err)
+	}
+	_, stats, lists, dirs := inner.counts()
+	if stats != 1 || lists != 1 || dirs != 1 {
+		t.Fatalf("结构面未透传：stats=%d lists=%d dirs=%d", stats, lists, dirs)
+	}
+}
+
+// TestRenameInvalidates 锁定改名失效：目标前缀先失效、源前缀成功后失效。
+func TestRenameInvalidates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const from = "alice/user/docs/a.txt"
+	const to = "alice/user/docs/b.txt"
+	inner := newFakeFS(map[string][]byte{from: []byte("old-a"), to: []byte("old-b")})
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	readAll(t, f, from)
+	readAll(t, f, to)
+	if err := f.Rename(ctx, from, to); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if _, ok := pool.Lookup(wholeRef(from)); ok {
+		t.Fatal("改名成功后源前缀应失效")
+	}
+	if _, ok := pool.Lookup(wholeRef(to)); ok {
+		t.Fatal("改名目标前缀应失效（先失效 + 成功后复核）")
+	}
+	if got := readAll(t, f, to); got != "old-a" {
+		t.Fatalf("改名后读取 = %q，期望新内容", got)
+	}
+}
+
+// TestDirectURL_LocalOnlyRejected 锁定 local_only 时拒绝直链（ok=false 回落本地服务）。
+func TestDirectURL_LocalOnlyRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const p = "alice/user/docs/local.txt"
+	inner := &capFakeFS{fakeFS: newFakeFS(nil)}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	h, err := pool.BeginWrite(wholeRef(p), 4)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, werr := h.Write([]byte("data")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := h.Commit(4, cache.StateLocalOnly); cerr != nil {
+		t.Fatalf("Commit: %v", cerr)
+	}
+	if url, ok, derr := f.DirectURL(ctx, p); derr != nil || ok || url != "" {
+		t.Fatalf("local_only 应拒绝直链：url=%q ok=%v err=%v", url, ok, derr)
+	}
+	if _, ok, derr := f.DirectURL(ctx, "alice/user/docs/remote.txt"); derr != nil || !ok {
+		t.Fatalf("普通路径应转发直链：ok=%v err=%v", ok, derr)
+	}
+}
+
+// TestOpenRangeRead_CrossWindow 锁定跨窗口区间读：逐窗口回源并落盘，内容连续正确。
+func TestOpenRangeRead_CrossWindow(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/videos/a.bin"
+	data := bytes.Repeat([]byte{0x3C}, int(testWindow)+100)
+	inner := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p: data})}
+	f := mustCachedFS(t, inner, newCachePool(t, 2*testWindow), cache.FSOptions{Volume: "v"})
+
+	off, size := testWindow-5, int64(10)
+	got := readRange(t, f, p, off, size)
+	if !bytes.Equal(got, data[off:off+size]) {
+		t.Fatal("跨窗口区间内容与源不一致")
+	}
+	calls := inner.rangeCalls()
+	if len(calls) != 2 {
+		t.Fatalf("跨窗口应回源两个窗口：%+v", calls)
+	}
+	if calls[0].off != 0 || calls[0].size != testWindow || calls[1].off != testWindow || calls[1].size != 100 {
+		t.Fatalf("窗口回源参数 = %+v", calls)
+	}
+}
+
+// TestOpenRead_BeginWriteFailsOpen 锁定缓存池拒绝（超单条目上限）时直连 inner（fail-open）。
+func TestOpenRead_BeginWriteFailsOpen(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := newFakeFS(map[string][]byte{p: []byte("0123456789")})
+	pool := newCachePool(t, 4) // 单条目/盘上限 4 字节 ⇒ 10 字节文件不可缓存
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	if got := readAll(t, f, p); got != "0123456789" {
+		t.Fatalf("读取 = %q", got)
+	}
+	if _, ok := pool.Lookup(wholeRef(p)); ok {
+		t.Fatal("超上限不得产生缓存条目")
+	}
+	if got := readRange(t, f, p, 2, 6); string(got) != "234567" {
+		t.Fatalf("区间读取 = %q", got)
+	}
+	if _, ok := pool.Lookup(cache.EntryRef{Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 0, Off: 0, End: testWindow}}); ok {
+		t.Fatal("超上限不得产生部分条目")
+	}
+}
+
+// TestNewCachedFS_ValidatesOptions 锁定构造期 fail-closed（M12）。
+func TestNewCachedFS_ValidatesOptions(t *testing.T) {
+	t.Parallel()
+	inner := newFakeFS(nil)
+	pool := newCachePool(t, 1<<20)
+	if _, err := cache.NewCachedFS(nil, pool, cache.FSOptions{Volume: "v"}); err == nil {
+		t.Fatal("nil inner 必须报错")
+	}
+	if _, err := cache.NewCachedFS(inner, pool, cache.FSOptions{}); err == nil {
+		t.Fatal("空卷名必须报错")
+	}
+	if _, err := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "../x"}); err == nil {
+		t.Fatal("非法卷名必须报错")
+	}
+	f, err := cache.NewCachedFS(inner, nil, cache.FSOptions{Volume: "v"})
+	if err != nil || f == nil {
+		t.Fatalf("未启用缓存（pool=nil）应允许构造：%v", err)
 	}
 }
