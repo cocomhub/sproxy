@@ -692,3 +692,26 @@ func TestRebuild_RetainsRecordOnUnknownStorage(t *testing.T) {
 		t.Fatal("record on an unknown storage index must be retained")
 	}
 }
+
+// TestRebuild_PersistsSnapshot 校验重建结果**落到盘上**：重启后从同一快照重新打开，
+// 仍能看到 unverified 条目与 Rebuilt 标记（否则重建只是内存假象，重启会再次全扫或丢条目）。
+func TestRebuild_PersistsSnapshot(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	writeDisk(t, env.root, "o/user/a", "data")
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	reopened, err := cache.OpenStore(env.statePath)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen): %v", err)
+	}
+	e, ok := reopened.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"})
+	if !ok {
+		t.Fatal("rebuilt entry must be persisted to the snapshot file")
+	}
+	if e.State != cache.StateUnverified || !e.Rebuilt || e.Size != 4 {
+		t.Fatalf("persisted entry = %+v, want unverified/rebuilt/size 4", e)
+	}
+}
