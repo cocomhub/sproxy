@@ -363,8 +363,9 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	}
 }
 
-// TestWiring_SecretdataTargetPrefixScoped 密文放行是**前缀级**：target 子路径内允许，
-// base 卷其余 user 路径仍 nocache；整卷 target（`target: base`）才全卷允许。
+// TestWiring_SecretdataTargetPrefixScoped 密文放行是**前缀级**且按前缀桶归属判定：
+// owner 限定嵌套（`target: base/alice/user/docs`）⇒ 该子树内的真实容器路径（hash 目录 +
+// blob）可缓存；base 其余 user 路径仍 nocache；整卷 target（`target: base`）才全卷允许。
 func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
@@ -372,7 +373,9 @@ func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 			// base 是非直链外部卷、开了 extra.cache 但**没有** persist_private。
 			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
 			VolumeConfig{Name: "whole", Type: "webdav", Extra: cacheWiringExtra(false)},
-			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{"target": "base/enc"}},
+			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+				"target": "base/alice/user/docs",
+			}},
 			VolumeConfig{Name: "sdw", Type: volume.TypeSecretdata, Extra: map[string]any{"target": "whole"}},
 		)
 	})
@@ -385,17 +388,17 @@ func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 		return policy
 	}
 	entry := cache.EntryContext{Private: true}
-	// 前缀内（容器内键空间镜像 <owner>/user/...）⇒ 允许。
-	if d := defaultDecide("base").Decide("enc/alice/user/a.bin", 10, entry); d.Action != cache.ActionCache {
-		t.Errorf("target 子路径内应允许缓存，got %v", d.Action)
+	// 真实容器形态：前缀下 hash 目录 + blob（无 <owner>/<bucket> 段）⇒ 允许。
+	if d := defaultDecide("base").Decide("alice/user/docs/dirhash/blobhash", 10, entry); d.Action != cache.ActionCache {
+		t.Errorf("owner 限定嵌套的容器内对象应允许缓存，got %v", d.Action)
 	}
-	// base 其余 user 路径 ⇒ 仍 nocache（明文私密卷不被整卷放行）。
-	if d := defaultDecide("base").Decide("alice/user/a.bin", 10, entry); d.Action != cache.ActionNoCache {
+	// base 其余明文 user 路径 ⇒ 仍 nocache（不整卷放行）。
+	if d := defaultDecide("base").Decide("alice/user/other/a.bin", 10, entry); d.Action != cache.ActionNoCache {
 		t.Errorf("base 其余 user 路径不应缓存，got %v", d.Action)
 	}
-	// 前缀内镜像到非 user 桶 ⇒ 仍 nocache（内置桶规则照常生效）。
-	if d := defaultDecide("base").Decide("enc/alice/meta/x", 10, entry); d.Action != cache.ActionNoCache {
-		t.Errorf("前缀内非 user 桶仍应 nocache，got %v", d.Action)
+	// 前缀下 sidecar ⇒ 仍 nocache（内置排除按原始路径）。
+	if d := defaultDecide("base").Decide("alice/user/docs/dirhash/blob.meta", 10, entry); d.Action != cache.ActionNoCache {
+		t.Errorf("前缀下 sidecar 仍应 nocache，got %v", d.Action)
 	}
 	// 整卷 target ⇒ 全卷允许。
 	if d := defaultDecide("whole").Decide("alice/user/a.bin", 10, entry); d.Action != cache.ActionCache {
@@ -408,6 +411,10 @@ func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 	}
 	if got := w.decorate("sd", raw); got != raw {
 		t.Errorf("secretdata 卷自身（解密视图）不应被缓存装饰（got %T）", got)
+	}
+	// 登记的是子路径前缀（不是整卷）。
+	if got := w.cipherPrefixes("base"); len(got) != 1 || got[0] != "alice/user/docs" {
+		t.Fatalf("cipherPrefixes(base) = %v, want [alice/user/docs]", got)
 	}
 }
 

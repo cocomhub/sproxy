@@ -96,11 +96,13 @@ type BuiltinContext struct {
 	// 默认 false（安全默认：私密卷一律 nocache）。
 	AllowPrivate bool
 	// AllowPrivatePrefixes 是**路径级**私密放行（与 AllowPrivate 正交）：仅当条目相对路径
-	// 命中任一前缀（路径段边界；"" = 整卷）时才视为可缓存。用于「密文容器」场景——同一卷
-	// 上只有容器子路径存密文，其余路径仍是明文，绝不能整卷放行。
+	// 命中任一前缀（路径段边界；"" = 整卷）且**前缀自身**属于 user 桶时才视为可缓存。
+	// 用于「密文容器」场景——同一卷上只有容器子路径存密文，其余路径仍是明文，绝不能整卷放行。
 	//
-	// 命中前缀后，**桶判定**以剥掉该前缀后的相对路径为准（容器内部镜像 `<owner>/<bucket>/...`
-	// 键空间）；`.meta` 后缀与 `.sproxy-` 预留段的检查仍按原始相对路径。
+	// 命中后**整棵密文子树放行**（不再对后缀做桶判定）：secretdata 的真实底层是「逻辑目录 =
+	// 随机/hash 命名容器 + blob」，容器内**不含** `<owner>/<bucket>/...` 段（见
+	// pkg/volume/secretdata 的布局与 shardseal.DirNameFor），按后缀判定会恒失败 ⇒ 永不命中。
+	// `.meta` 后缀与 `.sproxy-` 预留段的检查仍按**原始相对路径**（不得因前缀放行而放过 sidecar）。
 	AllowPrivatePrefixes []string
 }
 
@@ -200,16 +202,13 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	if ctx.IllegalPath {
 		return true
 	}
-	effective := rel
-	if ctx.Private && !p.builtin.AllowPrivate {
-		suffix, ok := p.builtin.privatePrefixSuffix(rel)
-		if !ok {
-			return true
-		}
-		if suffix != "" {
-			effective = suffix // 容器内键空间镜像 <owner>/<bucket>/...，桶判定按剥前缀后的路径
-		}
+	// 密文容器前缀：按**前缀自身**的桶归属决定是否放行；命中后整棵密文子树可缓存
+	// （容器内是随机/hash 目录 + blob，没有 `<owner>/<bucket>` 段，按后缀判定会恒失败）。
+	cipherSubtree := ctx.Private && p.builtin.privatePrefixAllows(rel)
+	if ctx.Private && !p.builtin.AllowPrivate && !cipherSubtree {
+		return true
 	}
+	// 内置排除恒按**原始路径**判定：前缀放行不得放过 sidecar/预留命名空间。
 	if strings.HasSuffix(rel, ".meta") {
 		return true
 	}
@@ -218,26 +217,31 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 			return true
 		}
 	}
-	bucket, _, ok := volume.BucketOf(effective)
+	if cipherSubtree {
+		return false
+	}
+	bucket, _, ok := volume.BucketOf(rel)
 	return !ok || bucket != cacheableBucket
 }
 
-// privatePrefixSuffix 返回 rel 命中的**密文前缀**及其后的相对路径；未命中返回 ok=false。
-// 空前缀表示整卷放行（返回 suffix=""，调用方沿用原 rel 做桶判定）。
-func (b BuiltinContext) privatePrefixSuffix(rel string) (suffix string, ok bool) {
+// privatePrefixAllows 报告 rel 是否命中某个「可缓存密文前缀」。
+//
+// 判据：rel 等于前缀或以 `前缀/` 开头；前缀为空 ⇒ 整卷允许（封装足迹校验保证该卷是密文专用）；
+// 非空前缀必须**自身**属于 user 桶（`volume.BucketOf(prefix)`）——owner 限定嵌套
+// `target: main/alice/user/docs` ⇒ 前缀桶 = user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。
+func (b BuiltinContext) privatePrefixAllows(rel string) bool {
 	for _, pre := range b.AllowPrivatePrefixes {
 		pre = strings.Trim(pre, "/")
 		if pre == "" {
-			return "", true
+			return true
 		}
-		if rel == pre {
-			return "", true
+		if rel != pre && !strings.HasPrefix(rel, pre+"/") {
+			continue
 		}
-		if strings.HasPrefix(rel, pre+"/") {
-			return strings.TrimPrefix(rel, pre+"/"), true
-		}
+		bucket, _, ok := volume.BucketOf(pre)
+		return ok && bucket == cacheableBucket
 	}
-	return "", false
+	return false
 }
 
 // validAction 报告 a 是否为已知动作。

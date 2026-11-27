@@ -20,8 +20,9 @@
 //   - 卷未声明 `extra.cache` 或 `enabled: false` ⇒ 返回 raw（纯透传，零回归）；
 //   - 私密卷（`volumePrivate`：secretdata 或非直链外部卷）默认不缓存内容，
 //     `extra.cache.persist_private: true` 才允许；**密文容器前缀**（`type: secretdata`
-//     的 `extra.target` 指向的目标卷及其子路径）由装配自动标记「密文可缓存」——只放行
-//     该**前缀**下的对象（`""` = 整卷），目标卷其余路径仍按明文私密卷处理，绝不整卷放行；
+//     的 `extra.target: <卷>/<owner>/<桶>/<子路径>`）由装配自动标记「密文可缓存」——
+//     前缀自身必须是 user 桶，命中后整棵密文子树放行（容器内是 hash 目录 + blob，无
+//     `<owner>/<桶>` 段）；`""`（整卷 target）才全卷放行，其余路径仍按明文私密卷处理；
 //   - 卷参与缓存链路但本侧未启用 `extra.cache`（含显式 `enabled:false` 之外的情形）⇒
 //     记一次性 Warn 说明「该卷不会被缓存」及其原因；`extra.secret_url` 只做
 //     scheme/归属校验（密钥材料不算内容来源），非法引用一次性 Warn。
