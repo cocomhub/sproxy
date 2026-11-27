@@ -1249,3 +1249,89 @@ var _ cacheVerifyViews = (*stubVerifyViews)(nil)
 
 // errProbeFailed 是动态盘探测失败的注入错误。
 var errProbeFailed = errors.New("探测失败")
+
+// storeCacheLocalOnly 在给定池里落一条 local_only 条目（构造「待补传的唯一本地副本」）。
+func storeCacheLocalOnly(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte) {
+	t.Helper()
+	h, err := pool.BeginWrite(ref, int64(len(data)))
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, werr := h.Write(data); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := h.Commit(int64(len(data)), cache.StateLocalOnly); cerr != nil {
+		t.Fatalf("Commit: %v", cerr)
+	}
+}
+
+// TestExternalDelete_PurgesLocalOnlyCache 锁定任务 13 第 2 轮 I2：**用户显式删除**（外部卷硬删
+// 接缝）成功后必须对同一坐标 force purge——否则 `local_only` 仍被 Stat 合成/OpenRead 命中
+// （用户以为删了却仍可读），补传还会把已删除对象回写（删除后复活）。
+//
+// 对照（同一接缝）：远端删除**失败**时不得清本地副本（唯一副本不能丢）。
+// 「调用方写失败自清」走的是裸 FS `Delete`（pkg/transfer / pkg/cloud），不经本接缝——
+// 其保留 local_only 的语义由 cache 包 `TestDelete_KeepsLocalOnly` 锁定。
+func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// ① 用户删除成功 ⇒ local_only 清除。
+	fs := newOpsFS()
+	h, _ := newOpsEnv(t, fs)
+	w, _ := newCacheOpsFixture(t, nil)
+	h.cacheWiring = w
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("缓存池未打开")
+	}
+	const key = "alice/user/f.bin"
+	fs.put(key, "hello")
+	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key}
+	storeCacheLocalOnly(t, pool, ref, []byte("hello"))
+
+	ops := externalVolumeOps{h: h}
+	if ok, err := ops.ExternalDelete(ctx, "alice", "ext", "f.bin", ""); !ok || err != nil {
+		t.Fatalf("ExternalDelete=(%v,%v)", ok, err)
+	}
+	if fs.has(key) {
+		t.Fatal("远端对象应已删除")
+	}
+	if _, ok := pool.Lookup(ref); ok {
+		t.Fatal("用户显式删除成功后必须清除 local_only（否则可读并会被补传复活）")
+	}
+	// 「不可再读」：删除后既不得合成存在性，也不得再从缓存打开该路径。
+	cfs := w.cachedFS("ext")
+	if cfs == nil {
+		t.Fatal("fixture 应装配缓存装饰器")
+	}
+	if e, serr := cfs.Stat(ctx, key); serr != nil || e != nil {
+		t.Fatalf("删除后不得再合成该文件的存在性：%+v err=%v", e, serr)
+	}
+	if rc, rerr := cfs.OpenRead(ctx, key); rerr == nil {
+		_ = rc.Close()
+		t.Fatal("用户删除后不得再从缓存读到本地副本")
+	}
+
+	// ② 远端删除失败 ⇒ 保留 local_only。
+	fs2 := newOpsFS()
+	h2, _ := newOpsEnv(t, fs2)
+	w2, _ := newCacheOpsFixture(t, nil)
+	h2.cacheWiring = w2
+	pool2 := w2.pool(cacheWiringTestPool)
+	if pool2 == nil {
+		t.Fatal("缓存池未打开")
+	}
+	const key2 = "alice/user/g.bin"
+	fs2.put(key2, "hello")
+	fs2.deleteErr[key2] = errors.New("远端 IO 失败")
+	ref2 := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key2}
+	storeCacheLocalOnly(t, pool2, ref2, []byte("hello"))
+
+	if ok, err := (externalVolumeOps{h: h2}).ExternalDelete(ctx, "alice", "ext", "g.bin", ""); ok || err == nil {
+		t.Fatalf("远端删除失败应返回错误，got (%v,%v)", ok, err)
+	}
+	if _, ok := pool2.Lookup(ref2); !ok {
+		t.Fatal("远端删除失败时必须保留 local_only（唯一本地副本）")
+	}
+}

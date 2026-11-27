@@ -19,8 +19,10 @@
 //   - 其余（本地不完整 / ctx 取消 / 权限等永久拒绝 / 无法识别的错误）⇒ Abort 中间文件
 //     （不留半份缓存、不留永不可补传的幽灵条目），原样返回远端错误。
 //
-// 覆盖写：进入写穿事务后先失效同路径旧条目（完整条目 + 全部窗口部分条目），避免写穿成功后
-// 仍命中旧副本。失效放在 BeginWrite 之后：预检/选盘失败时旧条目保持可用。
+// 覆盖写：进入写穿事务后先失效同路径的 **clean/unverified** 旧条目（完整条目 + 全部窗口
+// 部分条目），避免写穿成功后仍命中旧副本；同路径的 `local_only` 保留（成功时由同一 ref 的
+// Commit 原地替换，失败时是要保住的唯一副本）。失效放在 BeginWrite 之后：预检/选盘失败时
+// 旧条目保持可用。
 //
 // **取舍（M2）**：写穿成功只做**前置**失效，没有「后置失效」。原因是本层写入期间可能有并发
 // 读者按旧条目回源并把 content 回填为 clean——它的回填内容来自远端**旧**对象（本次写入尚未
@@ -61,7 +63,7 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 	}
 	tee := &writethroughTee{src: r, h: h}
 	err := c.inner.WriteFile(ctx, key, p, tee, size, mtime)
-	c.settleTeeWrite(h, tee, size, err)
+	c.settleTeeWrite(ctx, h, tee, size, err)
 	return err
 }
 
@@ -92,13 +94,14 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	tee := &writethroughTee{src: r, h: h}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
 	if err == nil && !written {
-		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。旧条目也可能对应
-		// 另一个远端内容，一并失效后交给下一次读回源。
+		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。旧 clean/unverified 条目
+		// 也可能对应另一个远端内容，失效后交给下一次读回源；但**不得**删掉同路径的
+		// `local_only`（待补传的唯一本地副本，任务 13-I2 裁决）。
 		h.Abort()
-		c.invalidate(p)
+		c.invalidateClean(p)
 		return false, nil
 	}
-	c.settleTeeWrite(h, tee, size, err)
+	c.settleTeeWrite(ctx, h, tee, size, err)
 	return written, err
 }
 
@@ -127,7 +130,7 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 		return err
 	}
 	complete := copiedOK && (declared <= 0 || copied == declared)
-	c.settleStagedWrite(h, copied, complete, err)
+	c.settleStagedWrite(ctx, h, copied, complete, err)
 	return err
 }
 
@@ -155,9 +158,14 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 	if err != nil {
 		return nil, false
 	}
-	// 覆盖写：旧条目在写入前失效（否则写穿成功后仍可能命中旧副本）。放在 BeginWrite 之后：
-	// 预检/选盘失败时旧条目保持可用（fail-open 只放弃本次缓存，不牺牲既有副本）。
-	c.invalidate(p)
+	// 覆盖写：旧 clean/unverified 条目在写入前失效（否则写穿成功后仍可能命中旧副本）。
+	// 放在 BeginWrite 之后：预检/选盘失败时旧条目保持可用（fail-open 只放弃本次缓存，
+	// 不牺牲既有副本）。
+	//
+	// **保留 local_only**（任务 13 第 2 轮）：同路径的待补传副本要么在本次写穿成功时被
+	// 同一 ref 的 Commit 原地替换（不会留下陈旧内容），要么在本次失败时正是要保住的数据——
+	// 反过来按前缀连它一起删，会让一次失败的覆盖写销毁唯一本地副本（数据丢失）。
+	c.invalidateClean(p)
 	return h, true
 }
 
@@ -222,7 +230,7 @@ func (t *writethroughTee) bytesWritten() int64 {
 // 只有**可重试的瞬时/传输失败**才把完整本地副本留成 local_only；ctx 取消、权限/只读/配额
 // 等永久拒绝与无法识别的错误一律 Abort（fail-closed）——否则会留下 Stat/OpenRead 可见、
 // 却永不可补传也永不淘汰的幽灵条目（任务 13-I1）。
-func (c *CachedFS) settleTeeWrite(h *WriteHandle, t *writethroughTee, declared int64, remoteErr error) {
+func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writethroughTee, declared int64, remoteErr error) {
 	if h == nil {
 		return
 	}
@@ -234,7 +242,7 @@ func (c *CachedFS) settleTeeWrite(h *WriteHandle, t *writethroughTee, declared i
 			// 远端已成功：缓存转正失败只影响命中率，绝不能升级为业务错误。
 			slog.Warn("缓存写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
-	case remoteErr != nil && complete && isTransientRemoteWriteErr(remoteErr):
+	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		// 远端瞬时失败但本地完整：唯一的本地副本转待补传（补传流程按状态库扫描 local_only）。
 		if err := h.Commit(written, StateLocalOnly); err != nil {
 			slog.Warn("缓存写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
@@ -249,13 +257,13 @@ func (c *CachedFS) settleTeeWrite(h *WriteHandle, t *writethroughTee, declared i
 }
 
 // settleStagedWrite 收敛 staged 写穿的本地副本（语义与失败分类同 settleTeeWrite）。
-func (c *CachedFS) settleStagedWrite(h *WriteHandle, written int64, complete bool, remoteErr error) {
+func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, written int64, complete bool, remoteErr error) {
 	switch {
 	case remoteErr == nil && complete:
 		if err := h.Commit(written, StateClean); err != nil {
 			slog.Warn("缓存 staged 写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
-	case remoteErr != nil && complete && isTransientRemoteWriteErr(remoteErr):
+	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		if err := h.Commit(written, StateLocalOnly); err != nil {
 			slog.Warn("缓存 staged 写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
@@ -267,18 +275,25 @@ func (c *CachedFS) settleStagedWrite(h *WriteHandle, written int64, complete boo
 }
 
 // isTransientRemoteWriteErr 报告远端写错误是否属于**可重试的瞬时/传输失败**——只有这类错误
-// 才值得把完整的本地副本留成 local_only 等补传。
+// 才值得把完整的本地副本留成 local_only 等补传。调用方还须先确认 `ctx.Err() == nil`：
+// 请求取消/超时引发的连接关闭（`net.ErrClosed`/`io.ErrClosedPipe`）不是远端故障。
 //
 // 判定刻意保守（fail-closed）：
 //   - `context.Canceled` / `context.DeadlineExceeded` 是**调用方**的意图，不是远端故障 ⇒
 //     不保留（否则用户取消会留下幽灵文件）；
 //   - 明确的永久拒绝（权限 / 只读 / 配额 / 非法路径等）没有统一的哨兵错误，一律按「无法识别」
 //     ⇒ 不保留；
-//   - 只有可识别的传输瞬时错误才保留：`net.Error` 超时、连接被重置/中止/拒绝、管道断开、
-//     传输提前 EOF（`io.ErrUnexpectedEOF` / `fs.ErrUnexpectedEOF`）。
+//   - 可识别的传输瞬时错误才保留：`net.Error` 超时、管道断开/关闭、传输提前 EOF，
+//     以及**平台相关的 errno**（Windows 是 WSA* = 10053/10054/10060/10061…；Unix 是
+//     ECONNRESET/ECONNREFUSED/ECONNABORTED/ETIMEDOUT/EPIPE 等，见 transient_errno_*.go）。
 //
-// stale 数据方向安全：识别错误（把永久错误当瞬时）会留下不可补传的幽灵条目，因此这里宁可
-// 少认（多丢一份本地副本，只损失补传机会）也不扩大 local_only 的产生面。
+// 为什么 errno 必须按平台判定：Windows 的 Go syscall 包把 `ECONNRESET` 映射成一个伪值
+// （536870935），而真实 RST 的 errno 是 `WSAECONNRESET`=10054 —— `errors.Is(err,
+// syscall.ECONNRESET)` 对真实错误恒 false（实测），这里若用常量白名单，Windows 上「上传
+// 收完被 RST」会被判永久而丢唯一副本，补传在最常见的瞬时失败上失效。
+//
+// 方向安全：识别错（把永久错误当瞬时）会留下不可补传的幽灵条目，因此这里宁可少认
+// （多丢一份本地副本，只损失补传机会）也不扩大 local_only 的产生面。
 func isTransientRemoteWriteErr(err error) bool {
 	if err == nil {
 		return false
@@ -290,19 +305,13 @@ func isTransientRemoteWriteErr(err error) bool {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true
 	}
-	for _, sentinel := range []error{
-		io.ErrUnexpectedEOF,
-		io.ErrClosedPipe,
-		net.ErrClosed,
-		syscall.ECONNRESET,
-		syscall.ECONNREFUSED,
-		syscall.ECONNABORTED,
-		syscall.ETIMEDOUT,
-		syscall.EPIPE,
-	} {
+	for _, sentinel := range []error{io.ErrUnexpectedEOF, io.ErrClosedPipe, net.ErrClosed} {
 		if errors.Is(err, sentinel) {
 			return true
 		}
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return isTransientErrno(errno)
 	}
 	return false
 }

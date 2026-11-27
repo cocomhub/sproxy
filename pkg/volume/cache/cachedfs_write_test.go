@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	stdfs "io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -141,6 +143,66 @@ func entriesOf(t *testing.T, pool *cache.Pool, p string) (cache.Entry, bool) {
 	return pool.Lookup(wholeRef(p))
 }
 
+// loopbackRSTError 在 127.0.0.1 上制造一次**真实 TCP RST**，返回客户端观察到的错误。
+//
+// 为什么必须用真实 socket 错误做测试输入：Windows 的 Go syscall 把 `ECONNRESET` 映射成伪值
+// （536870935），真实 RST 的 errno 是 `WSAECONNRESET`=10054 —— 「包裹 syscall.ECONNRESET」
+// 的测试在 Windows 上是**假绿**（分类函数按平台真实 errno 判定）。本助手在 Windows/Linux
+// 都产生平台真实错误（服务端 `SetLinger(0)` 后 close ⇒ 内核发 RST）。
+//
+// 返回的错误必须是 errno（而非超时）：否则用例会走 `net.Error.Timeout()` 分支，测不到平台
+// errno 判定。若某平台无法在限定轮次内观察到 RST，用例失败并提示平台局限（不静默跳过）。
+func loopbackRSTError(t *testing.T) error {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("监听 loopback: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		c, aerr := ln.Accept()
+		if aerr != nil {
+			return
+		}
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0) // close 时发 RST 而不是 FIN
+		}
+		_ = c.Close()
+	}()
+	conn, derr := net.Dial("tcp", ln.Addr().String())
+	if derr != nil {
+		t.Fatalf("dial loopback: %v", derr)
+	}
+	defer func() { _ = conn.Close() }()
+	<-accepted
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	for range 64 {
+		if _, werr := conn.Write([]byte("x")); werr != nil {
+			return assertRSTError(t, werr)
+		}
+		if _, rerr := conn.Read(make([]byte, 1)); rerr != nil {
+			return assertRSTError(t, rerr)
+		}
+	}
+	t.Fatal("未能在限定轮次内观察到 loopback RST（平台局限：请确认该平台会对 SetLinger(0)+close 发 RST）")
+	return nil
+}
+
+// assertRSTError 断言 err 是平台真实的「连接重置」errno（而非超时/取消），并返回它。
+func assertRSTError(t *testing.T, err error) error {
+	t.Helper()
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("观察到的是超时而非 RST（测不到平台 errno 判定）：%v", err)
+	}
+	if _, ok := errors.AsType[syscall.Errno](err); !ok {
+		t.Fatalf("loopback RST 错误不含 errno（无法验证平台判定）：%v", err)
+	}
+	return err
+}
+
 // storeEntry 直接在一次写事务里落一条指定状态的完整条目（构造 local_only 等前置状态）。
 func storeEntry(t *testing.T, pool *cache.Pool, p string, data []byte, state cache.State) {
 	t.Helper()
@@ -239,19 +301,21 @@ func TestWriteFile_LocalFails_RemoteStillCompletes(t *testing.T) {
 }
 
 // TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly 锁定：远端失败但本地完整 ⇒
-// local_only（可读、供补传），原样返回远端错误。
+// local_only（可读、供补传），原样返回远端错误。远端错误用**真实 loopback RST**（不是包裹
+// 同一 errno 常量），确保平台判定链（Windows WSAECONNRESET / Unix ECONNRESET）真的被走到。
 func TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
+	rst := loopbackRSTError(t)
 	inner := &writeRecordingFS{
 		fakeFS:   newFakeFS(map[string][]byte{}),
-		writeErr: fmt.Errorf("传输中断: %w", syscall.ECONNRESET),
+		writeErr: rst,
 	}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
 	err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
-	if !errors.Is(err, syscall.ECONNRESET) {
+	if err != rst {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
@@ -524,14 +588,15 @@ func TestWriteFile_PermanentErrorAborts(t *testing.T) {
 	}
 }
 
-// TestWriteFile_TransientNetworkErrorKeepsLocalOnly 锁定 I1 的正向分支：可识别的传输瞬时
-// 错误（连接重置）才保留 local_only。
+// TestWriteFile_TransientNetworkErrorKeepsLocalOnly 锁定 I1 的正向分支的**包装形态**：
+// 真实 loopback RST 被上层 `fmt.Errorf` 包装后仍应被识别为瞬时（`errors.As` 链穿透包装），
+// 完整本地副本保留为 local_only。
 func TestWriteFile_TransientNetworkErrorKeepsLocalOnly(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &writeRecordingFS{
 		fakeFS:   newFakeFS(map[string][]byte{}),
-		writeErr: fmt.Errorf("上传中断: %w", syscall.ECONNRESET),
+		writeErr: fmt.Errorf("远端库写入失败: %w", loopbackRSTError(t)),
 	}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
@@ -542,6 +607,107 @@ func TestWriteFile_TransientNetworkErrorKeepsLocalOnly(t *testing.T) {
 	e, ok := entriesOf(t, pool, p)
 	if !ok || e.State != cache.StateLocalOnly {
 		t.Fatalf("传输瞬时失败且本地完整应交待补传：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteFile_CanceledAfterTransientErrAborts 锁定第 2 轮 Minor：即使观察到的错误本身是
+// 瞬时 errno，只要请求的 ctx 已取消（取消引发的连接关闭不是远端故障），就不得保留 local_only
+// ——否则用户取消会留下幽灵文件。
+func TestWriteFile_CanceledAfterTransientErrAborts(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	rst := loopbackRSTError(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	interrupted := make(chan struct{})
+	inner := &cancelThenFailFS{fakeFS: newFakeFS(map[string][]byte{}), cancel: cancel, rst: rst, fired: interrupted}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	err := f.WriteFile(ctx, syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0)
+	<-interrupted
+	if err == nil {
+		t.Fatal("应返回远端错误")
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("ctx 取消后不得保留 local_only：%+v", e)
+	}
+	assertNoStagingFiles(t, pool)
+}
+
+// cancelThenFailFS 读完全部输入后取消请求 ctx 并返回（平台真实的）RST 错误。
+type cancelThenFailFS struct {
+	*fakeFS
+	cancel func()
+	rst    error
+	fired  chan struct{}
+}
+
+func (f *cancelThenFailFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, _ string, r io.Reader, _, _ int64) error {
+	if _, err := io.ReadAll(r); err != nil {
+		return err
+	}
+	f.cancel()
+	close(f.fired)
+	return f.rst
+}
+
+// TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess 锁定（第 2 轮 Minor/M3 修订）：覆盖写**成功**
+// 时，同路径的旧 local_only 被同一 ref 的新 clean 条目原地替换——留下的是完整新内容，不是陈旧副本。
+func TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateClean || e.Size != 4 {
+		t.Fatalf("覆盖写成功后旧 local_only 应被新 clean 条目替换：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteFile_OverwriteKeepsLocalOnlyOnPermanentFailure 锁定（第 2 轮 Minor/M3 修订）：覆盖写
+// **失败**（永久错误）时不得销毁同路径既有的 local_only——它是补传的唯一副本，同路径被覆盖并
+// 不意味着旧副本已失效（本次写入没成功）。
+func TestWriteFile_OverwriteKeepsLocalOnlyOnPermanentFailure(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: stdfs.ErrPermission}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); !errors.Is(err, stdfs.ErrPermission) {
+		t.Fatalf("应原样返回永久错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly || e.Size != 3 {
+		t.Fatalf("失败覆盖写不得销毁既有 local_only：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteIfAbsent_ExistsKeepsLocalOnly 锁定 C1 分支改用 invalidateClean：目标已存在时不得
+// 连带清掉同路径的 local_only（待补传的唯一副本）。
+func TestWriteIfAbsent_ExistsKeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &absentCapableFS{
+		writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})},
+		exists:           true,
+	}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0); err != nil || written {
+		t.Fatalf("WriteIfAbsent = (%v,%v)", written, err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("目标已存在不得清除同路径 local_only：%+v ok=%v", e, ok)
 	}
 }
 
@@ -606,13 +772,12 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
 		t.Fatalf("写 staging: %v", err)
 	}
-	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: fmt.Errorf("传输中断: %w", syscall.ECONNRESET)}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: loopbackRSTError(t)}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
 
-	err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0)
-	if !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("应原样返回远端错误，got %v", err)
+	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0); err == nil {
+		t.Fatal("应返回远端错误")
 	}
 	e, ok := entriesOf(t, pool, p)
 	if !ok || e.State != cache.StateLocalOnly {
@@ -623,10 +788,10 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 // TestWriteFile_OverwriteInvalidatesOldEntry 锁定覆盖写：成功后同一路径读到新内容；同路径
 // 的旧**窗口部分条目**也被失效（否则新文件变小后，Range 读会命中旧窗口的陈旧字节）。
 //
-// 注意（M3）：覆盖写的前置失效按**路径前缀**工作，因此同路径上尚未补传的 local_only 副本
-// 也会被一并清掉——设计 §7（local_only 不可删）与 §8.3.6（覆盖写先失效旧条目）在此冲突；
-// 当前取舍是「用户显式写优先于补传保护」（新内容已成功写穿远端，旧 local_only 描述的是被
-// 替换掉的旧内容，保留只会让本节点读到陈旧字节）。该矛盾留任务 19 在权威文档中统一订正。
+// 关于 local_only（第 2 轮修订）：覆盖写的前置失效只清 clean/unverified，**保留**同路径的
+// `local_only`——成功时它被同一 ref 的新 clean 条目原地替换（不会留下陈旧内容），失败时它正是
+// 要保住的唯一副本（见 TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess /
+// ...KeepsLocalOnlyOnPermanentFailure）。
 func TestWriteFile_OverwriteInvalidatesOldEntry(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
