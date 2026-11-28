@@ -477,14 +477,14 @@ func TestCipherContainer(t *testing.T) {
 		{map[string]any{}, "", "", false, false},
 	}
 	for _, c := range cases {
-		base, pre, whole, ok := cipherContainer(volume.Volume{Type: volume.TypeSecretdata, Extra: c.extra})
+		base, pre, whole, ok := SecretdataCipherTarget(volume.Volume{Type: volume.TypeSecretdata, Extra: c.extra})
 		if base != c.wantBase || pre != c.wantPre || whole != c.wantWhole || ok != c.wantOK {
 			t.Errorf("extra=%v → (%q,%q,%v,%v), want (%q,%q,%v,%v)",
 				c.extra, base, pre, whole, ok, c.wantBase, c.wantPre, c.wantWhole, c.wantOK)
 		}
 	}
 	// 非 secretdata 类型恒不产生引用。
-	if _, _, _, ok := cipherContainer(volume.Volume{Type: "webdav", Extra: map[string]any{"target": "base/enc"}}); ok {
+	if _, _, _, ok := SecretdataCipherTarget(volume.Volume{Type: "webdav", Extra: map[string]any{"target": "base/enc"}}); ok {
 		t.Error("非 secretdata 卷不应被解析为密文源")
 	}
 }
@@ -693,5 +693,32 @@ func TestWiring_AllCacheDisksUnopenableStillServes(t *testing.T) {
 	raw := &extFS{files: map[string]string{}}
 	if _, ok := w.decorate("ext", raw).(*cache.CachedFS); !ok {
 		t.Errorf("降级后卷仍应得到 CachedFS 装饰（内部 fail-open）")
+	}
+}
+
+// TestWiring_LegacySpanCacheMappedTargetIsDecorated 锁定「旧 span_cache_dir 迁移」的装配效果：
+// 迁移只做两件事（写目标卷 extra.cache + 声明派生池）；本用例证明这两件事合起来确实让
+// 密文目标卷被 CachedFS 装饰（升级后旧配置仍被加速），而未写 extra.cache 时不会。
+func TestWiring_LegacySpanCacheMappedTargetIsDecorated(t *testing.T) {
+	t.Parallel()
+	legacyExtra := map[string]any{"cache": map[string]any{"enabled": true, "pool": cacheWiringTestPool}}
+	raw := &extFS{files: map[string]string{}}
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{Name: "base", Type: "webdav", Extra: legacyExtra},
+			VolumeConfig{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+				"target": "base/alice/user/docs",
+			}},
+			VolumeConfig{Name: "plain", Type: "webdav"},
+			VolumeConfig{Name: "sd2", Type: volume.TypeSecretdata, Extra: map[string]any{
+				"target": "plain/alice/user/docs",
+			}},
+		)
+	})
+	if _, ok := w.decorate("base", raw).(*cache.CachedFS); !ok {
+		t.Fatalf("旧 span 配置映射出的目标卷应被 CachedFS 装饰（got %T）", w.decorate("base", raw))
+	}
+	if got := w.decorate("plain", raw); got != raw {
+		t.Fatalf("未写 extra.cache 的目标卷不应被装饰（got %T）", got)
 	}
 }

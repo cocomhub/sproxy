@@ -357,7 +357,7 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	if info, lerr := root.h.Lstat(filepath.FromSlash(e.ref().LocalName())); lerr != nil || !info.Mode().IsRegular() {
+	if info, lerr := root.h.Lstat(filepath.FromSlash(e.Ref().LocalName())); lerr != nil || !info.Mode().IsRegular() {
 		if errors.Is(lerr, fs.ErrNotExist) && e.State != StateLocalOnly {
 			p.forget(ref, e)
 		}
@@ -375,7 +375,41 @@ func (p *Pool) openEntry(e Entry) (*os.File, error) {
 	if !ok {
 		return nil, fmt.Errorf("cache: 条目存储盘 %d 不在池中", e.Storage)
 	}
-	return root.open(filepath.FromSlash(e.ref().LocalName()))
+	return root.open(filepath.FromSlash(e.Ref().LocalName()))
+}
+
+// Entries 返回本池**全部条目的快照**（独立副本，按稳定键排序）。
+//
+// **仅供诊断与测试观测**：消费层的读写路径仍走 Lookup/OpenEntry/BeginWrite（不据此拼接
+// 物理路径——条目 IO 一律经池内句柄）；secretdata 测试用它断言「某 blob 的窗口条目数」。
+func (p *Pool) Entries() []Entry {
+	if p == nil {
+		return nil
+	}
+	return p.store.Snapshot()
+}
+
+// OpenEntry 打开一条本地条目的只读句柄（带读保护 pin：Close 时释放）。
+//
+// 供**消费层**（如 secretdata 的窗口密文缓存）按条目身份直接读部分条目；语义与
+// `CachedFS` 的本地读一致（Pin 先于 Lookup，打开失败/未命中返回 false 由调用方回源）。
+// 缓存是加速层：任何本地错误都只表达「本次未命中」，绝不升级为业务错误。
+func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
+	if p == nil {
+		return nil, false
+	}
+	p.Pin(ref)
+	e, ok := p.Lookup(ref)
+	if !ok {
+		p.Unpin(ref)
+		return nil, false
+	}
+	f, err := p.openEntry(e)
+	if err != nil {
+		p.Unpin(ref)
+		return nil, false
+	}
+	return &pinnedReadCloser{rc: f, release: func() { p.Unpin(ref) }}, true
 }
 
 // forget 自愈移除一条已确认物理缺失的记录（仅当记录未被并发替换时）。
@@ -541,7 +575,7 @@ func (p *Pool) Commit(e Entry) error {
 	if !validState(e.State) {
 		return fmt.Errorf("%w: %q", ErrInvalidState, e.State)
 	}
-	if err := e.ref().Validate(); err != nil {
+	if err := e.Ref().Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRef, err)
 	}
 	return p.commitEntry(e, 0)
@@ -632,7 +666,7 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 		if keepLocalOnly && e.State == StateLocalOnly {
 			continue // 待补传的唯一本地副本：删除路径不得清除
 		}
-		p.store.Delete(e.ref())
+		p.store.Delete(e.Ref())
 		if _, known := p.roots[e.Storage]; known {
 			p.accounted[e.Storage] -= nonNegative(e.Size)
 		}
@@ -652,7 +686,7 @@ func removeEntryFile(roots map[int]*cacheRoot, e Entry) error {
 	if !ok {
 		return nil
 	}
-	rel := e.ref().LocalName()
+	rel := e.Ref().LocalName()
 	if err := root.h.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cache: 删除 %q: %w", root.abs(rel), err)
 	}
@@ -773,7 +807,7 @@ func (p *Pool) releaseReservation(resID uint64) {
 // resID 非零表示该条目来自一次 BeginWrite 预留：先释放预留再按新大小入账；
 // 无论成功与否都消费该预留，避免 Abort/Commit 竞态导致重复释放。
 func (p *Pool) commitEntry(e Entry, resID uint64) error {
-	ref := e.ref()
+	ref := e.Ref()
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()

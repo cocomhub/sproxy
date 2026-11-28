@@ -602,6 +602,17 @@ func (w *cacheWiring) injectStagingProvider(volumeName string, cfs *cache.Cached
 	}
 }
 
+// CachePool 按名返回已装配的缓存池（未配置/未装配/已关闭 ⇒ nil）。
+//
+// 供**消费层**（如 secretdata 的窗口缓存）在装配期取共享池：池的生命周期仍由本
+// wiring 独占（Open → Rebuild → 淘汰 worker → Close），消费层只借引用，**不得**关闭。
+func (h *Handlers) CachePool(name string) *cache.Pool {
+	if h == nil || h.cacheWiring == nil {
+		return nil
+	}
+	return h.cacheWiring.pool(name)
+}
+
 // decorate 是 `capacity.FSDecorator` 的实现：按卷事实与 `extra.cache` 决定是否包装。
 //
 // 恒 fail-open：任何「无法确定/无法构造」的情况都返回 raw（缓存是加速层）。
@@ -870,7 +881,7 @@ func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
 // `extra.secret_url` 指向的是**密钥材料**（secrets 卷），不是内容 ⇒ 永不登记为密文来源，
 // 只做 scheme/归属校验并告警（见 validateSecretURL）。
 func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
-	base, prefix, whole, ok := cipherContainer(v)
+	base, prefix, whole, ok := SecretdataCipherTarget(v)
 	if !ok {
 		return
 	}
@@ -936,14 +947,16 @@ func (w *cacheWiring) volumeExistsForOwner(name, owner string) bool {
 	return false
 }
 
-// cipherContainer 解析 secretdata 卷的内容容器：返回 (目标卷, 前缀, 是否整卷, ok)。
+// SecretdataCipherTarget 解析 secretdata 卷的内容容器：返回 (目标卷, 前缀, 是否整卷, ok)。
+//
+// 导出形态供装配/迁移翻译复用（同一解析实现，避免两处口径漂移）。
 //
 // 同时识别两种声明词汇（避免 config.example.yaml 推荐的 `extra.source` 形态不登记）：
 //   - 用户面 `extra.target: "<卷>/<子路径>"`（嵌套）或 `"<卷>"`（整卷）；
 //   - 装配词汇 `extra.source: "<卷>:<子路径>"`（`"<卷>:"` = 整卷）。
 //
 // `local`/空/绝对本地路径/`targets`（本地 root 列表）不产生卷名引用（ok=false）。
-func cipherContainer(v volume.Volume) (base, prefix string, whole, ok bool) {
+func SecretdataCipherTarget(v volume.Volume) (base, prefix string, whole, ok bool) {
 	if v.Type != volume.TypeSecretdata {
 		return "", "", false, false
 	}

@@ -320,14 +320,14 @@ func (p *Pool) detachGroupsLocked(groups []evictionGroup, overage int64) evictio
 func (p *Pool) detachGroupLocked(g evictionGroup, batch *evictionBatch, touched map[int]struct{}) {
 	batch.groups++
 	for _, e := range g.entries {
-		p.store.Delete(e.ref())
+		p.store.Delete(e.Ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}
 		batch.entries++
 		batch.bytes += nonNegative(e.Size)
 		batch.files = append(batch.files, evictedFile{
 			root:  p.roots[e.Storage],
-			rel:   e.ref().LocalName(),
+			rel:   e.Ref().LocalName(),
 			size:  nonNegative(e.Size),
 			mtime: e.MTime,
 		})

@@ -112,7 +112,7 @@ func (s *Store) load() error {
 	}
 	var dropped int
 	for _, e := range snap.Entries {
-		ref := e.ref()
+		ref := e.Ref()
 		// 纵深防御：本地快照可能被篡改，非法身份不得进入状态库（否则 LocalName 可穿越）。
 		if err := ref.Validate(); err != nil {
 			dropped++
@@ -151,7 +151,7 @@ func (s *Store) Get(ref EntryRef) (Entry, bool) {
 // 条目身份先经 EntryRef.Validate 校验：不安全路径/位点一律拒绝，避免把不可落盘的
 // 身份写进状态库。
 func (s *Store) Put(e Entry) error {
-	ref := e.ref()
+	ref := e.Ref()
 	if err := ref.Validate(); err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func (s *Store) snapshotLocked() []Entry {
 		out = append(out, cloneEntry(e))
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].ref().key() < out[j].ref().key()
+		return out[i].Ref().key() < out[j].Ref().key()
 	})
 	return out
 }
@@ -329,8 +329,10 @@ func writeSnapshotAtomic(path string, data []byte) error {
 	return nil
 }
 
-// ref 提取条目的身份（Entry 是 EntryRef 的超集）。
-func (e Entry) ref() EntryRef {
+// Ref 提取条目的身份（Entry 是 EntryRef 的超集）。
+//
+// 唯一导出真身：状态库键、条目 IO 定位与消费层按身份查询都走它（不留同义薄封装）。
+func (e Entry) Ref() EntryRef {
 	return EntryRef{Owner: e.Owner, Volume: e.Volume, Path: e.Path, Part: e.Part}
 }
 

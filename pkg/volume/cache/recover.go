@@ -169,7 +169,7 @@ func (m *RecoverManager) recoverWhere(ctx context.Context, volume string) (int, 
 // 返回 (是否收口为 clean, error)。nil error 的非收口分支都是**预期内跳过**（幽灵保护 /
 // 远端冲突 / 本地损坏），已各自告警，不计入恢复失败。
 func (m *RecoverManager) recoverOne(ctx context.Context, e Entry) (bool, error) {
-	ref := e.ref()
+	ref := e.Ref()
 	if err := ref.Validate(); err != nil {
 		return false, fmt.Errorf("cache: 补传跳过非法条目身份: %w", err)
 	}
@@ -256,7 +256,7 @@ func (m *RecoverManager) remoteConverged(ctx context.Context, e Entry, localHash
 					"volume", e.Volume, "path", e.Path, "local_hash", localHash, "remote_hash", remoteHash)
 				return cur, true, false, nil
 			}
-			promoted, perr := m.pool.promoteLocalOnly(e.ref(), localHash, mtime)
+			promoted, perr := m.pool.promoteLocalOnly(e.Ref(), localHash, mtime)
 			return cur, true, promoted, perr
 		case errors.Is(err, fs.ErrNotExist):
 			return cur, false, false, nil
@@ -309,7 +309,7 @@ func (p *Pool) pendingUploads(volume string) ([]Entry, error) {
 		}
 		out = append(out, e)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ref().key() < out[j].ref().key() })
+	sort.Slice(out, func(i, j int) bool { return out[i].Ref().key() < out[j].Ref().key() })
 	return out, nil
 }
 
@@ -411,7 +411,7 @@ func (p *Pool) uploadLocalPath(e Entry) string {
 	if !ok {
 		return ""
 	}
-	return root.abs(e.ref().LocalName())
+	return root.abs(e.Ref().LocalName())
 }
 
 // promoteLocalOnly 把仍是 local_only 的条目标记为 clean。

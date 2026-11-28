@@ -239,7 +239,7 @@ func lessVerifyOrder(a, b Entry) bool {
 	if a.AccessAt != b.AccessAt {
 		return a.AccessAt < b.AccessAt
 	}
-	return a.ref().key() < b.ref().key()
+	return a.Ref().key() < b.Ref().key()
 }
 
 // sortVerifiableGroups 按组代表条目的核对顺序排序（结果确定性）。
@@ -436,7 +436,7 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 				continue
 			}
 		}
-		p.store.Delete(e.ref())
+		p.store.Delete(e.Ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}
 		removed++
@@ -450,7 +450,7 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 
 // dropRecordLocked 只从状态库移除记录并释放记账（不做物理删除）。调用方须持有 p.mu。
 func (p *Pool) dropRecordLocked(e Entry) {
-	p.store.Delete(e.ref())
+	p.store.Delete(e.Ref())
 	p.accounted[e.Storage] -= nonNegative(e.Size)
 }
 
@@ -502,7 +502,7 @@ func (p *Pool) salvageLocked(e Entry) salvageStatus {
 		// 调用方 detachVerifyGroupLocked → verifiableGroupLocked 已要求成员所在盘在池中。
 		return salvageFailed
 	}
-	rel := filepath.FromSlash(e.ref().LocalName())
+	rel := filepath.FromSlash(e.Ref().LocalName())
 	info, err := root.h.Lstat(rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -540,7 +540,7 @@ func (p *Pool) deleteDetached(doomed []Entry, removed int, reason string, preser
 			}
 			files = append(files, evictedFile{
 				root:  root,
-				rel:   e.ref().LocalName(),
+				rel:   e.Ref().LocalName(),
 				size:  nonNegative(e.Size),
 				mtime: e.MTime,
 			})

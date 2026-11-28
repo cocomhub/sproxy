@@ -364,14 +364,14 @@ func (p *Pool) reconcileRebuild(seen map[string]diskEntry, scanned map[int]bool,
 func (p *Pool) reconcileRecordsLocked(seen map[string]diskEntry, scanned map[int]bool, now int64, st *rebuildStats) []error {
 	var putErrs []error
 	for _, e := range p.store.Snapshot() {
-		key := e.ref().key()
+		key := e.Ref().key()
 		found, ok := seen[key]
 		if !ok {
 			if p.retainUnjudgeableLocked(e, scanned) {
 				st.retained++
 				continue
 			}
-			p.store.Delete(e.ref())
+			p.store.Delete(e.Ref())
 			st.removed++
 			if e.State == StateLocalOnly {
 				st.lostLocalOnly++

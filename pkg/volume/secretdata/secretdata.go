@@ -54,6 +54,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/tempclean"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -121,7 +122,9 @@ type Options struct {
 	IssueReporter IssueReporter
 
 	// VolumeName 是本卷名（装配层从卷声明注入）。上报存储问题时随带上，
-	// 便于人工在多卷部署下**按卷定位**（"哪个卷残留"是第一信息）。
+	// 便于人工在多卷部署下**按卷定位**（"哪个卷残留"是第一信息）；同时是
+	// `Options.CachePool` 条目身份的一部分（物理名不含卷名 ⇒ 归属依赖它；空值 + 池非空
+	// ⇒ 窗口缓存不装配，fail-open 直连远端）。
 	VolumeName string
 
 	// Erasure 是否启用 XOR 奇偶纠错（k-of-k+1，纯 XOR、纯 stdlib）。**实验性**：k-of-k+1
@@ -159,12 +162,13 @@ type Options struct {
 	// 内容错位）。缓存把「窗口读」与「网络读」解耦（同一 blocklet 只取一次、只解一次）。
 	BlockletCacheBytes sizex.ByteSize
 
-	// SpanCacheDir 是块密文**本机磁盘**缓存目录（2026-10-22，见 span_disk_cache.go）。
-	// 空 = 关闭（**默认关闭零回归**——用户明确启用才落盘）。内层为 staging 目录风格：
-	// 落 `<SpanCacheDir>/<卷桶>` 下，受 `SpanCacheBytes` 预算 + 定期清理 + 空间不足降级管束。
-	SpanCacheDir string
-	// SpanCacheBytes 是磁盘缓存字节预算（0 = 默认 512MiB；仅 `SpanCacheDir` 非空时生效）。
-	SpanCacheBytes sizex.ByteSize
+	// CachePool 是**共享缓存池**（`pkg/volume/cache`）：窗口密文条目的唯一落盘/淘汰/恢复
+	// 实现（2026-11-27 设计 §13，取代此前的 span 磁盘 + stage 磁盘两套私有缓存）。
+	// nil = 不缓存（**默认关闭零回归**）。
+	//
+	// 与旧键 `span_cache_dir`/`span_cache_bytes` 的关系：后者已**删除**（release-please
+	// `remove(secretdata)`），装配层把它们映射成池配置（见 cmd/sproxy/secret_register.go）。
+	CachePool *cache.Pool
 
 	// IndexSnapshotPath 是装配期索引快照的加密落盘路径（空 = 禁用，默认零回归）。
 	// 装配层按 `<storage_root>/meta/secretdata-index/<volume>.idx` 设置：快照命中时
@@ -410,12 +414,10 @@ type SecretdataFS struct {
 	// metaCacheWrites 是精简缓存（L1a）的写计数：**低频**触发磁盘配额检查用
 	// （每次写都全扫目录不划算）。
 	metaCacheWrites atomic.Int64
-	// spanCache 是本机**磁盘**块密文跨度缓存（2026-10-22，见 span_disk_cache.go）：staging
-	// 目录 + 字节预算 + 定期清理 + 空间不足自动降级。nil = 未装配（默认关闭零回归）。
-	spanCache *spanDiskCache
-	// stageDL 是**窗口级缓存下载器**（2026-10-25 v2，见 stage_downloader.go）：块 blob 的
-	// blocklet 按密文边界聚合为 ≤4MiB 窗口，每窗独立 Range 下载 + 独立缓存；读只下目标窗。
-	// nil = 未装配（SpanCacheDir 为空/预算 0，默认关闭零回归）。
+	// stageDL 是**窗口级缓存下载器**（2026-10-25 v2；2026-11-27 落盘迁移到缓存池，见
+	// stage_downloader.go）：块 blob 的 blocklet 按密文边界聚合为 ≤4MiB 窗口，每窗独立
+	// Range 下载 + 一条池 Part 条目；读只下目标窗。
+	// nil = 未装配（`Options.CachePool`/`VolumeName` 缺失或底层是本地卷，默认关闭零回归）。
 	stageDL *stageDL
 
 	mu      sync.RWMutex
@@ -491,39 +493,19 @@ type SecretdataFS struct {
 	uploads uploadTracker
 }
 
-// attachStageDownloader 装配整块 staging 下载器（SpanCacheDir 非空时；失败仅告警）。
-// 目录落 `<SpanCacheDir>/stage`，单块上限复用 SpanCacheBytes（0 = 默认 512MiB）。
-// **只在外部/网盘卷有意义**：本地卷底层 OpenRead 已是本地读，整块 staging 无收益。
+// attachStageDownloader 装配窗口级缓存下载器（CachePool + VolumeName 齐备时；
+// 缺失任一 ⇒ 不装配，读路径直连远端，零回归）。
+//
+// 落盘由池承担（Part 条目）；本层只管窗口规划 / 前瞻调度 / 进程内 L1。
+// **只在外部/网盘卷有意义**：本地卷底层 OpenRead 已是本地读，窗口缓存无收益。
 func attachStageDownloader(fs *SecretdataFS, opts Options) {
-	if opts.SpanCacheDir == "" {
+	if opts.CachePool == nil || opts.VolumeName == "" {
 		return
 	}
 	if lv, ok := fs.inner.(syncpkg.LocalVolume); ok && lv.IsLocalVolume() {
-		return // 本地卷无需 staging（避免多一份磁盘占用）
+		return // 本地卷无需窗口缓存（避免多一份磁盘占用）
 	}
-	budget := opts.SpanCacheBytes.Bytes()
-	if budget == 0 {
-		budget = defaultSpanCacheBytes
-	}
-	fs.stageDL = newStageDL(filepath.Join(opts.SpanCacheDir, "stage"), budget, fs)
-}
-
-// attachSpanDiskCache 装配本机磁盘缓存（SpanCacheDir 非空时；失败仅告警不阻断读路径）。
-func attachSpanDiskCache(fs *SecretdataFS, opts Options) {
-	if opts.SpanCacheDir == "" {
-		return
-	}
-	budget := opts.SpanCacheBytes.Bytes()
-	if budget == 0 {
-		budget = defaultSpanCacheBytes
-	}
-	cache, cerr := newSpanDiskCache(filepath.Join(opts.SpanCacheDir, "secretdata"), budget)
-	if cerr != nil {
-		fmt.Fprintf(os.Stderr, "secretdata: 磁盘缓存装配失败（继续直连远端）: %v\n", cerr)
-		return
-	}
-	fs.spanCache = cache
-	cache.startSweeper(context.Background(), defaultSpanCacheSweepInterval)
+	fs.stageDL = newStageDL(opts.CachePool, opts.VolumeName, fs)
 }
 
 // prepareTempDir 解析并创建临时目录：未配置时用 os.MkdirTemp（随机名 + 0700，避免
@@ -599,9 +581,7 @@ func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
 	// effectivePolicy() 在快照为 nil 时回落基线。若把基线也塞进快照，回显会误报
 	// 「来源 = runtime」，且「清空运行期规则」与「用基线」两种状态无法区分。
 	fs.basePolicy = opts.Policy
-	// 本机磁盘缓存（可选；目录非空才装配，失败仅告警不阻断——缓存是尽力而为设施）。
-	attachSpanDiskCache(fs, opts)
-	// 整块 staging 下载器（同开关；SpanCacheDir 非空才启用）。
+	// 窗口级缓存下载器（可选；装配层注入池 + 卷名才启用，缺失即直连远端）。
 	attachStageDownloader(fs, opts)
 	if err := fs.loadIndex(context.Background()); err != nil {
 		return nil, err
@@ -896,10 +876,7 @@ func (b *backend) Close() error {
 		b.fs.gcCancel() // 停止后台 GC goroutine
 	}
 	if b.fs.stageDL != nil {
-		_ = b.fs.stageDL.close() // 窗口级缓存下载器（保留缓存文件，由清理纪律管）
-	}
-	if b.fs.spanCache != nil {
-		b.fs.spanCache.close() // 停止磁盘缓存 sweeper 并落盘索引
+		_ = b.fs.stageDL.close() // 窗口级缓存下载器（池由装配层所有，本层不关闭）
 	}
 	// 仅清理 NewFS 自建的随机临时目录；显式配置的 TempDir 归调用方所有，不碰。
 	if b.fs.ownedTemp {

@@ -292,21 +292,10 @@ func (c *CachedFS) remoteFileSize(ctx context.Context, p string) (int64, bool) {
 
 // openLocalWhole 在本地打开整文件条目；未命中/本地不可读返回 false（调用方回源）。
 //
-// Pin 先于 Lookup：淘汰 worker 只删「整组未 pin」的文件，先 pin 即关闭「Lookup 后、打开前
-// 被淘汰」的窗口；Lookup 未命中或打开失败立即 Unpin（pin 过期租约亦是兜底）。
+// 复用 `Pool.OpenEntry`（Pin 先于 Lookup，关闭「Lookup 后、打开前被淘汰」的窗口；
+// 同一条目读取入口供 CachedFS 与其它消费层共用一份实现）。
 func (c *CachedFS) openLocalWhole(ref EntryRef) (io.ReadCloser, bool) {
-	c.pool.Pin(ref)
-	e, ok := c.pool.Lookup(ref)
-	if !ok {
-		c.pool.Unpin(ref)
-		return nil, false
-	}
-	f, err := c.pool.openEntry(e)
-	if err != nil {
-		c.pool.Unpin(ref)
-		return nil, false
-	}
-	return &pinnedReadCloser{rc: f, release: func() { c.pool.Unpin(ref) }}, true
+	return c.pool.OpenEntry(ref)
 }
 
 // OpenRangeRead 实现区间定点读（**不得**透传 inner，否则窗口读完全绕过缓存）。
