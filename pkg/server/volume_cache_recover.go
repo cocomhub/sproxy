@@ -9,8 +9,9 @@
 //
 // 两条硬约束（设计 §7「崩溃恢复」审查 P0-2/P1-4）：
 //  1. **补传经完整装饰链**：uploader 走 `volSet.VolumeView(vol, ViewUser).WriteFile(...)`，
-//     保证 capacity 记账 / trusted sidecar / checksum 台账 / volumestate 失效全部生效——
-//     绝不拿原始卷 FS 直写（否则账本/sidecar 与真实内容脱节）。
+//     保证 capacity 账本 / trusted sidecar / volumestate 失效齐全——绝不拿原始卷 FS 直写
+//     （否则账本/sidecar 与真实内容脱节）。**边界**：补传不经 `pkg/files` 域 ⇒ checksum
+//     台账与审计事件不由本路径产生（台账由后续读路径/巡检回填，审计不登记）。
 //  2. **幂等 Stat 不得走缓存视图**：`CachedFS.Stat` 会为 local_only 合成「本地大小」，
 //     用它做补传前判定会恒「一致」⇒ 永不真正上传。故 Stat 经 `sync.Innermost(view)` 下探
 //     到原始远端（那是远端事实的唯一来源）。
@@ -34,7 +35,9 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/recovery"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -62,11 +65,13 @@ func cacheRecoverStat(view syncpkg.FS) cache.RecoverStatFunc {
 }
 
 // cacheRecoverUploader 构造补传上传回调：只读打开本地缓存副本，经**完整用户视图**写回远端
-// （容量记账 / 可信 sidecar / checksum 台账 / volumestate 失效齐全）。
+// （capacity 账本 / trusted sidecar / volumestate 失效齐全；checksum 台账与审计不由本路径
+// 产生，见文件头的边界说明）。
 //
-// ref.Path 已含 owner 首段（外部卷键空间 `<owner>/<bucket>/...`），与用户视图的 `rel`
-// 同口径。LogicalKey 由 ref.Owner + ref.Path 组装：容量/台账按 owner 归属，零值 key 会被
-// 当作「未声明归属」而不记账（补传必须显式声明）。
+// ref.Path 是**卷内相对路径**（外部卷键空间 `<owner>/<bucket>/...`），与用户视图的 `rel`
+// **同口径**（WriteFile 的参数保持 ref.Path）。LogicalKey 另按 storage 契约给出 Rel =
+// 去掉 owner 首段后的 `bucket/...`（owner 由 Owner 字段承载，配额作用域按 Rel 前缀解析）；
+// 零值 key 会被当作「未声明归属」而不记账（补传必须显式声明）。
 func cacheRecoverUploader(views cacheVerifyViews) cache.UploadFunc {
 	return func(ctx context.Context, ref cache.EntryRef, localPath string) error {
 		view, ok := views.VolumeView(ref.Volume, registry.ViewUser)
@@ -84,7 +89,9 @@ func cacheRecoverUploader(views cacheVerifyViews) cache.UploadFunc {
 		}
 		src := &closeAtSizeReader{f: f, remaining: info.Size()}
 		defer src.Close() // 兜底：inner 未读到声明大小就返回时也必须释放句柄
-		key := syncpkg.LogicalKey{Owner: ref.Owner, Rel: ref.Path}
+		// storage.LogicalKey 契约：Rel 是**用户可见相对路径**（含功能桶前缀，如 `user/dir/f`），
+		// 不含 owner 首段（owner 由 Owner 字段承载，配额作用域按 Rel 最长前缀解析）。
+		key := syncpkg.LogicalKey{Owner: ref.Owner, Rel: bucketRelOf(ref.Path)}
 		if werr := view.WriteFile(ctx, key, ref.Path, src, info.Size(), info.ModTime().UnixNano()); werr != nil {
 			return fmt.Errorf("cache: 补传写入远端 %q: %w", ref.Path, werr)
 		}
@@ -151,10 +158,12 @@ func (w *cacheWiring) cacheRecoverLegacies(views cacheVerifyViews) []recovery.Le
 	}
 	upload := cacheRecoverUploader(views)
 	stat := cacheRecoverStatFor(views)
+	hash := cacheRemoteHashFor(views)
 	managers := make([]*cache.RecoverManager, 0, len(names))
 	for _, name := range names {
 		mgr := cache.NewRecoverManager(pools[name], upload)
 		mgr.SetStatFunc(stat)
+		mgr.SetRemoteHashFunc(hash)
 		managers = append(managers, mgr)
 	}
 	return []recovery.Legacy{{
@@ -195,6 +204,14 @@ func cacheRecoverStatFor(views cacheVerifyViews) cache.RecoverStatFunc {
 	}
 }
 
+// bucketRelOf 去掉路径首段（owner），返回用户视图 rel（storage.LogicalKey.Rel 口径）。
+func bucketRelOf(path string) string {
+	if _, rest, ok := strings.Cut(path, "/"); ok {
+		return rest
+	}
+	return path
+}
+
 // runCacheRecover 顺序执行各池补传并汇总（单池失败不阻断其余池）。
 func runCacheRecover(ctx context.Context, managers []*cache.RecoverManager) (int, error) {
 	total := 0
@@ -207,4 +224,112 @@ func runCacheRecover(ctx context.Context, managers []*cache.RecoverManager) (int
 		}
 	}
 	return total, errors.Join(errs...)
+}
+
+// tryRecoverVolume 在某个卷被缓存装饰后触发一次**按卷**补传（幂等、单飞、异步）。
+//
+// 为什么需要再触发（审查 Important-1）：启动恢复协调器在 `RegisterRoutes` 内**同步**执行，
+// 而 secretdata / 封装 / 运行期用户卷在此之后才装配（`storeSecretDataSet` / `AttachAll` /
+// `restoreUserVolumes`）。这些卷在启动恢复时视图不可用 ⇒ 其 `local_only` 恒失败且永不重试。
+// 与核对 worker 的 `tryStartVerifyVolume` 同构：装饰完成后按卷补一次（失败只 Warn，缓存是
+// 加速层，补传问题不得影响卷可用性）。
+//
+// 单飞：同一卷同时只跑一轮（`recoverInflight`），重复触发直接跳过——两轮内容相同、互相
+// 幂等，重叠只白跑远端写。
+func (w *cacheWiring) tryRecoverVolume(name string) {
+	if w == nil || name == "" {
+		return
+	}
+	w.mu.Lock()
+	views := w.verifyViews
+	closed := w.closed
+	ctx := w.runCtx
+	w.mu.Unlock()
+	if closed || views == nil || ctx == nil {
+		return
+	}
+	ex, ok := w.cacheBaseline(name)
+	if !ok {
+		return
+	}
+	pool := w.pool(ex.Pool)
+	if pool == nil {
+		return
+	}
+	if !w.beginRecover(name) {
+		return
+	}
+	// WaitGroup 的 Add 受 w.mu 串行化并与 closed 复检绑定：Close 在同一把锁内置 closed 后才
+	// Wait ⇒ 这里若仍 closed==false，则 Add 必发生在 Wait 之前（不存在「Wait 之后 Add」）。
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		w.endRecover(name)
+		return
+	}
+	w.recoverWG.Add(1)
+	w.mu.Unlock()
+	mgr := cache.NewRecoverManager(pool, cacheRecoverUploader(views))
+	mgr.SetStatFunc(cacheRecoverStatFor(views))
+	mgr.SetRemoteHashFunc(cacheRemoteHashFor(views))
+	go func() {
+		defer w.recoverWG.Done()
+		defer w.endRecover(name)
+		n, err := mgr.RecoverVolume(ctx, name)
+		if err != nil {
+			w.log.Warn("缓存 local_only 补传失败（条目保留，下次启动/装饰重试）",
+				"volume", name, "pool", ex.Pool, "error", err)
+			return
+		}
+		if n > 0 {
+			w.log.Info("缓存 local_only 补传完成", "volume", name, "pool", ex.Pool, "recovered", n)
+		}
+	}()
+}
+
+// beginRecover 尝试登记某卷的补传单飞名额；返回 false 表示已在跑（本次跳过）。
+func (w *cacheWiring) beginRecover(name string) bool {
+	w.recoverMu.Lock()
+	defer w.recoverMu.Unlock()
+	if w.recoverInflight == nil {
+		w.recoverInflight = map[string]struct{}{}
+	}
+	if _, running := w.recoverInflight[name]; running {
+		return false
+	}
+	w.recoverInflight[name] = struct{}{}
+	return true
+}
+
+// endRecover 释放某卷的补传单飞名额。
+func (w *cacheWiring) endRecover(name string) {
+	w.recoverMu.Lock()
+	delete(w.recoverInflight, name)
+	w.recoverMu.Unlock()
+}
+
+// cacheRemoteHashFor 返回按卷路由的远端内容 hash 回调（补传的内容一致性校验）。
+//
+// 取值优先级：`meta.ChecksumProvider`（远端自带的整文件 checksum，多为 sha256）→ 空串
+// （无法判定 ⇒ 补传不 promote，见 cache.RecoverManager 的语义）。守卫/容量/状态缓存的
+// 装饰器都会透传该能力，`sync.Innermost` 下探保证拿到的是原始远端实现。
+func cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
+	return func(ctx context.Context, volume, rel string) (string, error) {
+		view, ok := views.VolumeView(volume, registry.ViewUser)
+		if !ok || view == nil {
+			return "", fmt.Errorf("cache: 补传查询卷 %q 视图不可用", volume)
+		}
+		cp, ok := syncpkg.Innermost(view).(meta.ChecksumProvider)
+		if !ok {
+			return "", nil // 后端不提供 → 无法判定（不 promote）
+		}
+		hash, _, err := cp.ChecksumAndSize(ctx, rel)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", nil
+			}
+			return "", err
+		}
+		return hash, nil
+	}
 }

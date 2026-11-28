@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdfs "io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -258,7 +259,10 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 		c.invalidateObject(h.ref.Path)
 	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		// 远端瞬时失败但本地完整：唯一的本地副本转待补传（补传流程按状态库扫描 local_only）。
-		if err := h.Commit(written, StateLocalOnly); err != nil {
+		// 收口时记录「远端是否已存在该对象」（幽灵保护，见 Entry.RemoteExisted）；LocalHash 由
+		// Commit 读中间文件补算（描述本次转正的内容）。
+		meta := CommitMeta{RemoteExisted: c.remoteObjectExisted(ctx, h.ref.Path)}
+		if err := h.Commit(written, StateLocalOnly, meta); err != nil {
 			slog.Warn("缓存写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}
@@ -281,7 +285,8 @@ func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, writte
 		h.Abort()
 		c.invalidateObject(h.ref.Path)
 	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
-		if err := h.Commit(written, StateLocalOnly); err != nil {
+		meta := CommitMeta{RemoteExisted: c.remoteObjectExisted(ctx, h.ref.Path)}
+		if err := h.Commit(written, StateLocalOnly, meta); err != nil {
 			slog.Warn("缓存 staged 写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}
@@ -289,6 +294,20 @@ func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, writte
 	default:
 		h.Abort()
 	}
+}
+
+// remoteObjectExisted 报告写穿收口时刻远端是否**已存在**该对象（幽灵保护判据）。
+//
+// 语义刻意保守（fail-closed）：只有「明确不存在」（Stat 返回 nil，或错误链含
+// fs.ErrNotExist）才返回 false；其它任何回应（Stat 成功 / 其它错误 / 底层不支持）都返回
+// true —— 本地副本因此不被视为「远端从未有过的新对象」，补传在远端缺失时不回写，宁可不补传
+// 也不复活用户已带外删除的数据。Stat 本身只作为一次性事实查询，不参与缓存决策。
+func (c *CachedFS) remoteObjectExisted(ctx context.Context, p string) bool {
+	e, err := c.inner.Stat(ctx, p)
+	if err == nil {
+		return e != nil
+	}
+	return !errors.Is(err, stdfs.ErrNotExist)
 }
 
 // isTransientRemoteWriteErr 报告远端写错误是否属于**可重试的瞬时/传输失败**——只有这类错误

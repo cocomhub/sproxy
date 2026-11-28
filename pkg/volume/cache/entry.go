@@ -82,6 +82,15 @@ type Entry struct {
 	AccessAt     int64
 	LastVerifyAt int64
 	Rebuilt      bool
+	// RemoteExisted 记录「写穿失败转 local_only 时，远端是否已存在该对象」。
+	//
+	// 为什么需要它（不得用「本进程是否写过」代替）：写穿失败后本地留下的副本无法自证
+	// 「远端曾有过这个对象」。若远端当时就有（他人已写入 v1，本次 v2 失败）而事后被用户
+	// 带外删除，重启补传会把它**复活**。判定只在补传的「远端 ErrNotExist」分支使用：
+	// 仅当 RemoteExisted=false 且 !Rebuilt 才允许上传（真正的首次写入失败重试）。
+	// 语义保守：写穿收口时远端 Stat 返回**任何非「明确不存在」**的回应（含错误）都记 true
+	// ——「无法证明不存在」一律按「可能已存在」处理，宁可不补传也不复活。
+	RemoteExisted bool `json:",omitempty"`
 }
 
 // LocalName 返回条目在本地存储中的相对物理名。

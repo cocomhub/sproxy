@@ -19,6 +19,8 @@ package cache_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -135,6 +137,12 @@ func (f *stagedCapableFS) WriteFromStagedPath(_ context.Context, relPath, staged
 	f.stagedReadable = true
 	f.received = string(data)
 	return f.writeErr
+}
+
+// sha256HexStr 返回字符串的 sha256 hex（与实现同口径，供 hash 断言）。
+func sha256HexStr(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // entriesOf 取 pool 中某路径的完整条目（ok=false 表示不存在）。
@@ -932,5 +940,89 @@ func TestWriteFile_ReserveFailurePassesThrough(t *testing.T) {
 	}
 	if _, ok := entriesOf(t, pool, p); ok {
 		t.Fatal("预检失败不得产生条目")
+	}
+}
+
+// TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted 锁定任务 14 修复：写穿转 local_only 时
+// 必须记录内容 hash（供补传内容校验）与「远端是否已存在」（幽灵保护判据）。
+func TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	rst := loopbackRSTError(t)
+	// 远端 Stat 明确不存在 ⇒ RemoteExisted=false。
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: rst}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != rst {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("应为 local_only：%+v ok=%v", e, ok)
+	}
+	if e.LocalHash != sha256HexStr("payload") {
+		t.Fatalf("LocalHash = %q，want %q", e.LocalHash, sha256HexStr("payload"))
+	}
+	if e.RemoteExisted {
+		t.Fatal("远端 Stat 明确不存在时 RemoteExisted 必须为 false")
+	}
+
+	// 远端已存在同名对象（Stat 成功）⇒ RemoteExisted=true。
+	inner2 := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{p: []byte("old")}), writeErr: rst}
+	pool2 := newCachePool(t, 1<<20)
+	f2 := mustCachedFS(t, inner2, pool2, cache.FSOptions{Volume: "v"})
+	if err := f2.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != rst {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e2, ok := entriesOf(t, pool2, p)
+	if !ok || e2.State != cache.StateLocalOnly || !e2.RemoteExisted {
+		t.Fatalf("远端已存在时 RemoteExisted 必须为 true：%+v ok=%v", e2, ok)
+	}
+}
+
+// TestWriteFile_LocalOnlyStatErrorCountsAsRemoteExisted 远端 Stat 真错误（无法证明不存在）⇒
+// 按「可能已存在」保守记录，补传在远端缺失时不回写。
+func TestWriteFile_LocalOnlyStatErrorCountsAsRemoteExisted(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	rst := loopbackRSTError(t)
+	fake := newFakeFS(map[string][]byte{})
+	fake.statErr = errors.New("stat 不可用")
+	inner := &writeRecordingFS{fakeFS: fake, writeErr: rst}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("payload"), 7, 0); err != rst {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly || !e.RemoteExisted {
+		t.Fatalf("Stat 错误时应保守记 RemoteExisted=true：%+v ok=%v", e, ok)
+	}
+}
+
+// TestWriteFromStagedPath_LocalOnlyRecordsMetadata staged 写穿失败同样记录 hash/RemoteExisted。
+func TestWriteFromStagedPath_LocalOnlyRecordsMetadata(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	rst := loopbackRSTError(t)
+	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: rst}
+	pool := newCachePool(t, 1<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 7, 0); !errors.Is(err, rst) {
+		t.Fatalf("应原样返回远端错误，got %v", err)
+	}
+	e, ok := entriesOf(t, pool, p)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("应为 local_only：%+v ok=%v", e, ok)
+	}
+	if e.LocalHash != sha256HexStr("payload") {
+		t.Fatalf("LocalHash = %q，want %q", e.LocalHash, sha256HexStr("payload"))
+	}
+	if !e.RemoteExisted {
+		t.Fatal("远端写失败后对象已存在（staged 实现先写后报错）⇒ RemoteExisted 必须为 true")
 	}
 }

@@ -8,12 +8,15 @@ package cache_test
 // 语义锚点（设计 §7「崩溃恢复」+ 任务 11.5 裁决、任务 13 义务）：
 //   - local_only 是**唯一的本地副本**，恢复时经注入的 uploader 反向上传远端，成功后转 clean；
 //   - 上传前先远端 Stat 做幂等去重：一致 ⇒ 直接 clean（**不写**）；不一致 ⇒ 不覆盖；
-//   - salvage 产生的 local_only（`Rebuilt`）无法证明远端曾存在该对象，**保守跳过**——
-//     否则会把用户带外删除的数据复活（幽灵回写）；
+//   - 「一致」必须同时满足大小相等 **且** 远端 hash 可算且与本地 hash 相等（否则保留 local_only）；
+//   - salvage 产生的 local_only（`Rebuilt`）与写穿时远端已存在过的副本（`RemoteExisted`）
+//     在远端缺失时**保守跳过**——否则会把用户带外删除的数据复活（幽灵回写）；
 //   - 单条失败不中断其它条目；ctx 取消即停；池关闭/重建中拒绝。
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -23,6 +26,25 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
+
+// sha256Hex 返回测试数据的 sha256 hex（与实现同口径：小写）。
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// setEntry 读出条目、用 mutate 改写后回写（构造 RemoteExisted / LocalHash 等前置状态）。
+func setEntry(t *testing.T, store *cache.Store, ref cache.EntryRef, mutate func(*cache.Entry)) {
+	t.Helper()
+	e, ok := store.Get(ref)
+	if !ok {
+		t.Fatalf("条目应存在: %+v", ref)
+	}
+	mutate(&e)
+	if perr := store.Put(e); perr != nil {
+		t.Fatalf("Put: %v", perr)
+	}
+}
 
 // openRecoverPool 构造带独立状态库句柄的测试池（保留 store 以注入 `Rebuilt` 等前置状态）。
 func openRecoverPool(t *testing.T) (*cache.Pool, *cache.Store) {
@@ -57,7 +79,14 @@ func recoverRef(path string) cache.EntryRef {
 // commitLocalOnly 经写入事务落一条 local_only 条目（补传的输入形态）。
 func commitLocalOnly(t *testing.T, p *cache.Pool, path, data string) cache.EntryRef {
 	t.Helper()
+	return commitLocalOnlyVolume(t, p, "v", path, data)
+}
+
+// commitLocalOnlyVolume 是带卷名的变体（跨卷补传路由用例）。
+func commitLocalOnlyVolume(t *testing.T, p *cache.Pool, volume, path, data string) cache.EntryRef {
+	t.Helper()
 	ref := recoverRef(path)
+	ref.Volume = volume
 	h, err := p.BeginWrite(ref, int64(len(data)))
 	if err != nil {
 		t.Fatalf("BeginWrite(%s): %v", path, err)
@@ -143,6 +172,9 @@ func TestRecover_RemoteAlreadyInSyncPromotesWithoutWrite(t *testing.T) {
 			t.Fatalf("Stat 路由错误 volume=%q rel=%q", volume, rel)
 		}
 		return int64(len(data)), remoteMTime, nil
+	})
+	mgr.SetRemoteHashFunc(func(_ context.Context, volume, rel string) (string, error) {
+		return sha256Hex(data), nil
 	})
 	ref := commitLocalOnly(t, pool, "o/user/a", data)
 	n, err := mgr.Recover(t.Context())
@@ -411,6 +443,9 @@ func TestRecover_RebuiltButRemoteInSyncPromotes(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return int64(len("payload")), 0, nil
 	})
+	mgr.SetRemoteHashFunc(func(context.Context, string, string) (string, error) {
+		return sha256Hex("payload"), nil
+	})
 	ref := commitLocalOnly(t, pool, "o/user/ghost", "payload")
 	e, _ := store.Get(ref)
 	e.Rebuilt = true
@@ -443,5 +478,177 @@ func TestRecover_NoStatFuncUploadsDirectly(t *testing.T) {
 	}
 	if st, ok := lookupState(pool, ref); !ok || st != cache.StateClean {
 		t.Fatalf("应转 clean，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecover_RemoteExistedNotResurrected 锁定 Important-3：写穿时远端**已存在过**该对象
+// （`RemoteExisted`）而此刻远端缺失 ⇒ 不得补传（用户可能已带外删除，回写等于复活）。
+func TestRecover_RemoteExistedNotResurrected(t *testing.T) {
+	t.Parallel()
+	pool, store := openRecoverPool(t)
+	var uploads int
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		uploads++
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	setEntry(t, store, ref, func(e *cache.Entry) { e.RemoteExisted = true })
+	n, err := mgr.Recover(t.Context())
+	if err != nil || n != 0 || uploads != 0 {
+		t.Fatalf("n=%d uploads=%d err=%v（RemoteExisted 副本不得复活）", n, uploads, err)
+	}
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
+		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecover_NeverExistedUploads 反证：`RemoteExisted=false` 且非重建来源 ⇒ 远端缺失时
+// 正常补传（这是写穿首次失败的重试路径，必须保持可用）。
+func TestRecover_NeverExistedUploads(t *testing.T) {
+	t.Parallel()
+	pool, _ := openRecoverPool(t)
+	var uploads int
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		uploads++
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	n, err := mgr.Recover(t.Context())
+	if err != nil || n != 1 || uploads != 1 {
+		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
+	}
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateClean {
+		t.Fatalf("应转 clean，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecover_RemoteInSyncWithoutHashKeepsLocalOnly 锁定 Important-2：大小一致但**无法取得
+// 远端 hash** ⇒ 不 promote（不得把旧内容标 clean）。
+func TestRecover_RemoteInSyncWithoutHashKeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	pool, _ := openRecoverPool(t)
+	var uploads int
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		uploads++
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return int64(len("payload")), 0, nil
+	})
+	// 未注入 RemoteHashFunc ⇒ 无法判定内容。
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	n, err := mgr.Recover(t.Context())
+	if err != nil || n != 0 || uploads != 0 {
+		t.Fatalf("n=%d uploads=%d err=%v（hash 不可得时不得 promote）", n, uploads, err)
+	}
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
+		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecover_RemoteHashMismatchKeepsLocalOnly 远端大小一致但内容 hash 不同 ⇒ 不 promote。
+func TestRecover_RemoteHashMismatchKeepsLocalOnly(t *testing.T) {
+	t.Parallel()
+	pool, _ := openRecoverPool(t)
+	var uploads int
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		uploads++
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return int64(len("payload")), 0, nil
+	})
+	mgr.SetRemoteHashFunc(func(context.Context, string, string) (string, error) {
+		return sha256Hex("other!!"), nil
+	})
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	n, err := mgr.Recover(t.Context())
+	if err != nil || n != 0 || uploads != 0 {
+		t.Fatalf("n=%d uploads=%d err=%v（hash 不同不得 promote）", n, uploads, err)
+	}
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
+		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecover_FillsLocalHashOnUpload 旧记录缺 LocalHash（历史 local_only）⇒ 补传时计算并
+// 填充（成功后条目带正确 hash）。
+func TestRecover_FillsLocalHashOnUpload(t *testing.T) {
+	t.Parallel()
+	pool, store := openRecoverPool(t)
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	setEntry(t, store, ref, func(e *cache.Entry) { e.LocalHash = "" }) // 模拟历史记录
+	if _, err := mgr.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	e, ok := store.Get(ref)
+	if !ok || e.State != cache.StateClean {
+		t.Fatalf("应转 clean，got ok=%v state=%q", ok, e.State)
+	}
+	if e.LocalHash != sha256Hex("payload") {
+		t.Fatalf("LocalHash = %q，want %q", e.LocalHash, sha256Hex("payload"))
+	}
+}
+
+// TestRecover_CorruptLocalHashSkips 记录 hash 与本地内容不符（外部篡改/损坏）⇒ 不补传、不转正。
+func TestRecover_CorruptLocalHashSkips(t *testing.T) {
+	t.Parallel()
+	pool, store := openRecoverPool(t)
+	var uploads int
+	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
+		uploads++
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	setEntry(t, store, ref, func(e *cache.Entry) { e.LocalHash = sha256Hex("tampered") })
+	n, err := mgr.Recover(t.Context())
+	if err != nil || n != 0 || uploads != 0 {
+		t.Fatalf("n=%d uploads=%d err=%v（内容 hash 不符不得补传）", n, uploads, err)
+	}
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
+		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	}
+}
+
+// TestRecoverVolume_OnlyTargetVolume 卷维度触发只处理目标卷（晚装配卷补传入口）。
+func TestRecoverVolume_OnlyTargetVolume(t *testing.T) {
+	t.Parallel()
+	pool, _ := openRecoverPool(t)
+	var uploaded []string
+	mgr := cache.NewRecoverManager(pool, func(_ context.Context, ref cache.EntryRef, _ string) error {
+		uploaded = append(uploaded, ref.Path)
+		return nil
+	})
+	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
+		return 0, 0, fs.ErrNotExist
+	})
+	refA := commitLocalOnlyVolume(t, pool, "v", "o/user/a", "payload")
+	refB := commitLocalOnlyVolume(t, pool, "other", "o/user/b", "payload")
+	if n, err := mgr.RecoverVolume(t.Context(), "v"); err != nil || n != 1 || len(uploaded) != 1 || uploaded[0] != "o/user/a" {
+		t.Fatalf("n=%d uploaded=%v err=%v", n, uploaded, err)
+	}
+	if st, ok := lookupState(pool, refA); !ok || st != cache.StateClean {
+		t.Fatalf("目标卷条目应转 clean，got state=%q ok=%v", st, ok)
+	}
+	if st, ok := lookupState(pool, refB); !ok || st != cache.StateLocalOnly {
+		t.Fatalf("非目标卷条目应保持不变，got state=%q ok=%v", st, ok)
+	}
+	if _, err := mgr.RecoverVolume(t.Context(), ""); err == nil {
+		t.Fatal("空卷名应报错")
 	}
 }

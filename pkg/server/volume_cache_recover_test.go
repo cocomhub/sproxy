@@ -10,14 +10,19 @@ package server
 //     （否则判定恒「远端一致」⇒ 永不真正上传）。
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -33,6 +38,62 @@ func (s recoverViewsStub) VolumeView(string, registry.ViewUse) (syncpkg.FS, bool
 }
 
 var _ cacheVerifyViews = recoverViewsStub{}
+
+// lockedRecoverFS 是并发安全的极简远端 FS（补传在后台 goroutine 写、测试在主 goroutine 读，
+// extFS 无锁 ⇒ 会触发 race）。
+type lockedRecoverFS struct {
+	mu    sync.Mutex
+	files map[string]string
+}
+
+func newLockedRecoverFS() *lockedRecoverFS {
+	return &lockedRecoverFS{files: map[string]string{}}
+}
+
+func (f *lockedRecoverFS) ListDir(context.Context, string) ([]syncpkg.Entry, error) { return nil, nil }
+
+func (f *lockedRecoverFS) Stat(_ context.Context, p string) (*syncpkg.Entry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[p]
+	if !ok {
+		return nil, nil
+	}
+	return &syncpkg.Entry{Name: filepath.Base(p), Path: p, Size: int64(len(data))}, nil
+}
+
+func (f *lockedRecoverFS) OpenRead(_ context.Context, p string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[p]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return io.NopCloser(strings.NewReader(data)), nil
+}
+
+func (f *lockedRecoverFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, p string, r io.Reader, _, _ int64) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.files[p] = string(data)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *lockedRecoverFS) Rename(context.Context, string, string) error { return nil }
+func (f *lockedRecoverFS) Delete(context.Context, string) error         { return nil }
+func (f *lockedRecoverFS) MakeDir(context.Context, string) error        { return nil }
+
+func (f *lockedRecoverFS) get(p string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.files[p]
+}
+
+var _ syncpkg.FS = (*lockedRecoverFS)(nil)
 
 // TestCacheRecoverLegacies_NilSafe 无池/无视图 ⇒ nil（装配层不注册空恢复入口）。
 func TestCacheRecoverLegacies_NilSafe(t *testing.T) {
@@ -176,5 +237,99 @@ func TestCloseAtSizeReader_EmptyFileEOFsWithoutSpin(t *testing.T) {
 	}
 	if !r.closed {
 		t.Fatal("空文件读后应关闭句柄")
+	}
+}
+
+// TestTryRecoverVolume_LateDecoratedVolume 锁定 Important-1：启动恢复时视图不可用的晚装配卷，
+// 在**装饰完成**后被按卷触发补传（这里用 stub 视图直接调用触发入口，断言上传与转 clean）。
+func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
+			Name: "ext", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true),
+		})
+	})
+	// bindVolumeSet 之前视图不可用 ⇒ 触发是安全 no-op（启动恢复阶段即此形态）。
+	w.tryRecoverVolume("ext")
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("缓存池未打开")
+	}
+	const path = "alice/user/late.bin"
+	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: path}
+	storeCacheLocalOnly(t, pool, ref, []byte("payload"))
+
+	raw := newLockedRecoverFS()
+	w.mu.Lock()
+	w.verifyViews = recoverViewsStub{fs: raw}
+	w.mu.Unlock()
+	// 关键：经**装饰入口**触发（buildCachedFS 末尾调用 tryRecoverVolume），不直接调触发函数
+	// ——否则测试无法证明「晚装配卷被装饰后自动补传」这条接线。
+	if got := w.decorate("ext", raw); got == nil {
+		t.Fatal("ext 应被缓存装饰")
+	}
+
+	testutil.WaitFor(t, 10*time.Second, func() bool { return raw.get(path) == "payload" },
+		"晚装配卷被装饰后应触发补传（远端应收到内容）")
+	if e, ok := pool.Lookup(ref); !ok || e.State != cache.StateClean {
+		t.Fatalf("补传成功后应转 clean，got state=%q ok=%v", e.State, ok)
+	}
+}
+
+// TestTryRecoverVolume_SingleFlight 同一卷并发触发只跑一轮（单飞；不重复远端写）。
+func TestTryRecoverVolume_SingleFlight(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
+			Name: "ext", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true),
+		})
+	})
+	w.mu.Lock()
+	w.verifyViews = recoverViewsStub{fs: newLockedRecoverFS()}
+	w.mu.Unlock()
+	if !w.beginRecover("ext") {
+		t.Fatal("首次应取得单飞名额")
+	}
+	if w.beginRecover("ext") {
+		t.Fatal("同一卷重复触发必须被单飞拦住")
+	}
+	w.endRecover("ext")
+	if !w.beginRecover("ext") {
+		t.Fatal("释放后应可再次取得名额")
+	}
+	w.endRecover("ext")
+}
+
+// TestCacheRecoverStatFor_UnavailableViewIsError 视图不可用时 Stat 返回错误（条目保留，不上传）。
+func TestCacheRecoverStatFor_UnavailableViewIsError(t *testing.T) {
+	t.Parallel()
+	stat := cacheRecoverStatFor(recoverViewsStub{})
+	if _, _, err := stat(t.Context(), "ext", "alice/user/a"); err == nil {
+		t.Fatal("视图不可用应返回错误（条目保留）")
+	}
+}
+
+// TestCacheRemoteHashFor_NoProviderIsEmpty 底层无 ChecksumProvider ⇒ 空串（补传不 promote）。
+func TestCacheRemoteHashFor_NoProviderIsEmpty(t *testing.T) {
+	t.Parallel()
+	hash := cacheRemoteHashFor(recoverViewsStub{fs: &extFS{files: map[string]string{}}})
+	got, err := hash(t.Context(), "ext", "alice/user/a")
+	if err != nil || got != "" {
+		t.Fatalf("无 checksum 能力应返回空串（无法判定），got %q err=%v", got, err)
+	}
+}
+
+// TestBucketRelOf 锁定 LogicalKey.Rel 口径（去掉 owner 首段）。
+func TestBucketRelOf(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"alice/user/a.bin": "user/a.bin",
+		"alice":            "alice",
+		"":                 "",
+	}
+	for in, want := range cases {
+		if got := bucketRelOf(in); got != want {
+			t.Errorf("bucketRelOf(%q) = %q，want %q", in, got, want)
+		}
 	}
 }

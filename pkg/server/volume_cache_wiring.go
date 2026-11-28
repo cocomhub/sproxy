@@ -179,6 +179,18 @@ type cacheWiring struct {
 
 	volSet  atomic.Pointer[registry.Set]
 	uvStore atomic.Pointer[UserVolumeStore]
+
+	// recoverMu/recoverInflight 是「按卷补传」的单飞表（键 = 卷名）：晚装配卷被装饰后触发
+	// 的补传与启动期整体补传可能重叠，单飞避免同一卷被两轮并发扫描（两轮都幂等，重叠只是
+	// 白跑远端写）。受 recoverMu 保护。
+	recoverMu       sync.Mutex
+	recoverInflight map[string]struct{}
+	// recoverWG 跟踪按卷补传的 goroutine；Close 取消 runCtx 后 join，确保池/卷视图关闭时
+	// 不再有补传在跑（否则可能对已关闭的盘根句柄/后端发出 IO）。
+	recoverWG sync.WaitGroup
+	// runCtx 是后台运维（含晚装配卷补传）的生命周期根 ctx：Close 取消以中断在途远端 IO。
+	//nolint:containedctx // S8242 已评估：与 wiring 同生命周期的装配根（Close 取消/join），非请求作用域——与下行 NOSONAR 双抑制
+	runCtx context.Context // NOSONAR: S8242 — 同理由：生命周期根 ctx，非请求侧驻留
 }
 
 // buildCachePools 按 `cfg.CachePools` 构造并打开全部缓存池。
@@ -246,6 +258,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	w.cancel = cancel
+	w.runCtx = runCtx
 	w.probeTargets = w.dynamicProbeTargets()
 	for i := range cfg.CachePools {
 		name := cfg.CachePools[i].Name
@@ -520,6 +533,8 @@ func (w *cacheWiring) Close() error {
 	if cancel != nil {
 		cancel()
 	}
+	// 先取消再 join 按卷补传（其远端 IO 依赖 runCtx）：池/卷视图关闭时不得有补传在跑。
+	w.recoverWG.Wait()
 	// 核对 worker 先停（不依赖池 Close 的内部停法：个别池可能未走 Close 的既有分支）。
 	for _, pool := range verifyPools {
 		pool.StopVerify()
@@ -680,6 +695,10 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 才被装饰 ⇒ 在此之前该池没有核对 worker（unverified 永不收敛）。此处幂等重试；
 	// reconcileVerifyPool 会按池重估：单卷启动、多卷停掉已运行的 worker 并告警。
 	w.tryStartVerifyVolume(name)
+	// 晚装配卷的 local_only 补传：启动恢复协调器在 RegisterRoutes 内同步执行，此刻
+	// secretdata/enclosure/用户卷可能尚未装配（视图不可用 ⇒ 恒失败且不会自愈）。卷被
+	// 装饰后按卷再触发一次补传（幂等、单飞、异步；失败只 Warn），与核对 worker 同构。
+	w.tryRecoverVolume(name)
 	return cfs, true
 }
 

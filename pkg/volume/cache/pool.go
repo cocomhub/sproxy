@@ -5,9 +5,11 @@ package cache
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -514,6 +516,19 @@ func (p *Pool) hardCapLocked(idx int, size int64) int64 {
 	return cap
 }
 
+// CommitMeta 是 Commit 的附加元信息（写穿 local_only 与补传共用）。
+//
+// 两个字段都只在 idx.state == StateLocalOnly 时写入条目：
+//   - LocalHash 是**本地中间文件内容的** sha256 hex（补传前的内容一致性判据）；
+//   - RemoteExisted 记录写穿失败收口时「远端是否已存在该对象」（幽灵保护判据，见 Entry）。
+//
+// 为什么不放 WriteHandle 字段：h.mu 只保护写句柄状态，元信息由调用方在 Commit 时刻确定，
+// 作为参数传入与 size/state 同源，避免「先设字段再 Commit」的竞态窗口。
+type CommitMeta struct {
+	LocalHash     string
+	RemoteExisted bool
+}
+
 // Commit 写入（或更新）一条条目记录并原子落盘快照（用于重建、状态迁移等不由
 // WriteHandle 产生的记录；写事务请走 WriteHandle.Commit）。
 //
@@ -895,6 +910,10 @@ func (h *WriteHandle) finishFile() error {
 // StateLocalOnly。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
 // 字节数为准**（声明的 size 用于选盘预留估计，流式写入可能与之不同）。
 //
+// meta 是可选附加元信息（仅 StateLocalOnly 有意义）：未提供 LocalHash 时本方法在读得
+// 中间文件后自动计算（sha256 hex），供后续补传的内容一致性判定；RemoteExisted 由调用方
+// 按「远端是否已存在该对象」给出（幽灵保护判据）。
+//
 // 防 TOCTOU：BeginWrite 的探测到这里的 rename 之间可能有外部进程在目标路径放下
 // 外来文件；rename 前在句柄锁内**重跑一次冲突探测**，目标已存在且不属于本条目
 // （状态库无该 ref 记录）⇒ 删中间文件并返回 ErrPathConflict，绝不覆盖。本进程内的
@@ -906,7 +925,15 @@ func (h *WriteHandle) finishFile() error {
 // 重建进行中返回 ErrRebuilding（此时不消费句柄：调用方须 Abort，中间文件与预留由
 // Abort 释放；重建可能已清掉本句柄的中间文件，Abort 对「文件已不存在」幂等；若已在
 // 重建开始前完成 rename，则文件保留、由重建登记为 unverified）。
-func (h *WriteHandle) Commit(size int64, state State) error {
+// Commit 结束写入事务：fsync → 冲突重探 → rename 为完整物理名 → 记录条目（默认 clean）。
+//
+// meta 可选（最多一个，见 CommitMeta）：仅 StateLocalOnly 有意义；LocalHash 由调用方给出
+// 时按给出值记录，未给出时在读中间文件时补算（成本 = 一次本地顺序读，仅发生在待补传条目上）。
+func (h *WriteHandle) Commit(size int64, state State, meta ...CommitMeta) error {
+	var m CommitMeta
+	if len(meta) > 0 {
+		m = meta[0]
+	}
 	if size < 0 {
 		return ErrInvalidSize
 	}
@@ -939,6 +966,21 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 		h.abortLocked()
 		return fmt.Errorf("cache: 落盘中间文件: %w", err)
 	}
+	if err := h.finalizeLocked(state, &m); err != nil {
+		return err
+	}
+	return h.pool.commitEntry(h.buildEntry(state, m), h.takeResID())
+}
+
+// finalizeLocked 是 Commit 的重命名前/后物理阶段（调用方须持有 h.mu）：
+// 补算 local_only 的 LocalHash、建目标目录、冲突重探、rename 转正。
+func (h *WriteHandle) finalizeLocked(state State, m *CommitMeta) error {
+	// local_only 的 LocalHash：调用方未给出时在中间文件仍在原位（rename 之前）时补算，
+	// 保证 hash 描述的是本次转正的内容。补算失败不阻断（hash 为空 ⇒ 补传时按「无法
+	// 证明一致」保守保留 local_only，方向安全）。
+	if state == StateLocalOnly && m.LocalHash == "" {
+		m.LocalHash = hashStagingFile(h.root, h.stagingRel)
+	}
 	if err := h.root.h.MkdirAll(path.Dir(h.finalRel), 0o700); err != nil {
 		h.abortLocked()
 		return fmt.Errorf("cache: 创建目标目录: %w", err)
@@ -954,7 +996,11 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 	}
 	// 自此文件已转正：失败路径不得再删除它（否则数据丢失）。
 	h.done = true
+	return nil
+}
 
+// buildEntry 由写句柄与元信息构造待入库条目。调用方须持有 h.mu（读 written）。
+func (h *WriteHandle) buildEntry(state State, m CommitMeta) Entry {
 	entry := Entry{
 		Owner:    h.ref.Owner,
 		Volume:   h.ref.Volume,
@@ -965,16 +1011,23 @@ func (h *WriteHandle) Commit(size int64, state State) error {
 		Storage:  h.storage,
 		AccessAt: time.Now().Unix(),
 	}
+	if state == StateLocalOnly {
+		entry.LocalHash = m.LocalHash
+		entry.RemoteExisted = m.RemoteExisted
+	}
 	if info, err := h.root.h.Lstat(h.finalRel); err == nil {
 		// 与 sync.Entry.MTime 一致：纳秒（供 local_only 的 Stat 合成元信息）。
 		entry.MTime = info.ModTime().UnixNano()
 	}
-	if err := h.pool.commitEntry(entry, h.resID); err != nil {
-		h.resID = 0
-		return err
-	}
+	return entry
+}
+
+// takeResID 取出并清空预留 ID（无论入库成功与否都消费该预留，避免 Abort/Commit 竞态
+// 导致重复释放）。调用方须持有 h.mu。
+func (h *WriteHandle) takeResID() uint64 {
+	resID := h.resID
 	h.resID = 0
-	return nil
+	return resID
 }
 
 // validateWriteRequest 是 BeginWrite 的纯校验部分（不做 IO）。
@@ -1051,6 +1104,27 @@ func newStagingNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// hashStagingFile 返回盘根内 rel 文件内容的 sha256 hex；失败返回空串（只告警）。
+//
+// 经盘根句柄读取（不跟随根外路径/符号链接逃逸）。仅用于 local_only 的内容一致性判据：
+// 留空即「无法证明与远端一致」，补传会保守保留 local_only，方向安全。
+func hashStagingFile(root *cacheRoot, rel string) string {
+	f, err := root.open(rel)
+	if err != nil {
+		slog.Warn("缓存 local_only 内容 hash 读取失败（留空，补传按保守判定）",
+			"path", root.abs(rel), "error", err)
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, cerr := io.Copy(h, f); cerr != nil {
+		slog.Warn("缓存 local_only 内容 hash 计算失败（留空，补传按保守判定）",
+			"path", root.abs(rel), "error", cerr)
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // probeConflict 在落盘前用真实文件系统探测 localName 处的物理名冲突。
 //
 // 逐段对照目录项（全部相对盘根句柄执行，符号链接不得逃逸根）：出现「仅大小写不同」的同名
@@ -1088,8 +1162,7 @@ func probeConflict(dirHandle *os.Root, localName string, owned bool) error {
 	return nil
 }
 
-// readRootDir 相对盘根句柄读取目录条目（"." = 根本身）。
-//
+// readRootDir 相对盘根句柄读取目录条目（"." = 根本身）。//
 // 参数名刻意不叫 root：本函数操作的是**缓存盘内部布局**（`.sproxy-staging` 等），与
 // storage.Root 的用户内容面无关；换个名字可让 R25 门禁的文本判据不误伤（见 pool.go 头注释）。
 func readRootDir(dirHandle *os.Root, rel string) ([]os.DirEntry, error) {
