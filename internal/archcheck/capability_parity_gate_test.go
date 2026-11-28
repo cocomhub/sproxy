@@ -36,6 +36,12 @@ var capabilityExcluded = map[string]bool{
 	"FS":                  true, // 基础接口（装饰器必实现，另有单独断言）
 	"StagingQuotaTracker": true, // 配额钩子**参数**接口，非 FS 能力
 	"innerFS":             true, // 未导出（透明下探标记）
+	// 本地 staging 提供者（路径分配/转正/放弃）与它的装配注入点：**不是 FS 能力**。
+	// 装饰器不持有它（透明转发无意义——路径属于具体后端实现），消费方经装配层注入到
+	// 「最内层实现」（`sync.Innermost`）后直接调用；装饰器转发的 `StagedPathReuse`
+	// 另行由本门禁按常规能力把关。
+	"StagingProvider":         true,
+	"StagingProviderSettable": true,
 }
 
 // capabilitySentinel 是必须出现在枚举结果中的哨兵能力——防解析失效后门禁静默通过。

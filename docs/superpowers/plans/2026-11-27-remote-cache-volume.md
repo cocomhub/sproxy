@@ -1061,6 +1061,15 @@ func TestStagingProvider_PathAndCommit(t *testing.T) {
 `pkg/volume/cache/staging.go`：实现，路径 `<storage>/.sproxy-staging/<rel>.<nonce>.tmp`。
 baidupcs 与 chunked upload 在未配置本地目录时优先取 `StagingProvider`；未开缓存卷回退现状。
 
+> **实施订正（2026-11-28，实现时落定）**：
+> 1. 分块上传的 complete 转存**不**落 provider 目录，也**不**经 ctx 透传路径——改为对写面
+>    断言 `sync.StagedPathReuse` 并调 `WriteFromStagedPath`（可信卷据此生成 sidecar、secretdata
+>    据此加密；ctx 会被内层原样继承，把明文误当 sidecar/密文内容）。
+> 2. 分块上传的**在途整文件**仍落默认卷租户（其删除安全闸门依赖 `.inflight-*` 形态 + 租户根
+>    相对解析），未接入 provider。
+> 3. **推迟（未覆盖，勿当作已完成）**：cloud 转存、备份、归档转存、分块在途文件均仍用各自
+>    既有本地临时目录；接入需与各自的重试/续传/清理语义一并设计。
+
 - [ ] **步骤 4：运行测试**
 
 运行：`go test -count=1 -race ./pkg/volume/cache/ ./pkg/volume/ext/baidupcs/ ./pkg/files/`
@@ -1225,6 +1234,13 @@ git commit -m "feat(ui): 远程卷本地缓存配置与池管理" \
 - [ ] **步骤 1：逐文档改写并自检**
 
 按 `.pi/skills/sproxy-docs-lifecycle/SKILL.md`，把设计结论收敛进权威文档；设计文档保留为历史设计（或按惯例归档），过程计划不留在 master。
+
+**任务 15 移交的文档边界（必须一并写进 `docs/architecture.md` / `docs/config.md`）**：已开缓存卷上，
+外层 `CachedFS` 写穿 tee 与内层 baidupcs 的 `StagingProvider` **各写一份完整中间文件到同一池**
+（瞬时 2× 池占用与写放大）；缓存回填由外层 tee 负责，provider 只负责「未配置本地目录时不落
+系统临时目录」。消除双写需 CachedFS 与 provider 复用同一 staging（未排期）⇒ 文档按现状描述
+容量口径（瞬时峰值可能达条目大小的 2 倍）。另：cloud 转存/备份/归档转存/分块在途文件**未**接入
+provider（仍用各自本地临时目录），勿在文档中宣称已全覆盖。
 
 - [ ] **步骤 2：验证**
 

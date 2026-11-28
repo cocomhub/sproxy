@@ -547,6 +547,11 @@ func TestWriteFromStagedPath_TeeCopiesAndCleans(t *testing.T) {
 	if !ok || e.State != cache.StateClean || e.Size != 7 {
 		t.Fatalf("staged 写穿成功后应落 clean 条目：%+v ok=%v", e, ok)
 	}
+	// I1（任务 15 审查）：staged 通道必须把内容**回填进缓存**（不只是登记记录）——
+	// 读侧命中时拿到的就是这次写入的字节。
+	if got, rerr := readLocal(t, pool, cache.EntryRef{Owner: "alice", Volume: "v", Path: p}); rerr != nil || got != "payload" {
+		t.Fatalf("staged 写穿必须回填缓存内容：got=%q err=%v", got, rerr)
+	}
 }
 
 // TestWriteFile_ContextCanceledAborts 锁定 I1：ctx 取消不是远端故障 ⇒ 不落 local_only。

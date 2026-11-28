@@ -250,7 +250,7 @@ func (p *Pool) ancestorsRegular(idx int, segs []string) bool {
 // 或跳过并计数。rel 是相对盘根的 "/" 分隔路径（来自盘根句柄的遍历）。
 func (p *Pool) classifyRebuildFile(idx int, rel string, resolver volumeResolver, seen map[string]diskEntry, st *rebuildStats) {
 	segs := strings.Split(rel, "/")
-	if len(segs) > 1 && strings.EqualFold(segs[0], stagingNamespace) {
+	if isStagingNamespaceRel(rel) {
 		p.removeStagingLeftover(idx, rel, st)
 		return
 	}
@@ -302,13 +302,12 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, resolver volumeResolver,
 
 // removeStagingLeftover 删除缓存自有的 write-transaction 中间文件。
 //
-// 判据就是实现所做的三件事：文件位于 `.sproxy-staging/` 保留命名空间内；文件名**含**
-// `.sproxy-staging.` 片段且以 `.tmp` 结尾；且经盘根句柄 Lstat 确认是普通文件（符号链接、
-// 目录等一律不删）。nonce 段**不校验**（只要求片段与后缀存在）——重建只关心「它不是
-// 完整条目」，多删一个半成品不会造成数据损失。不满足上述判据的内容留在原处并计数。
+// 判据见 `isStagingLocalName`（与 staging 提供者的路径形态**同一实现**）；此处再经盘根
+// 句柄 Lstat 确认是普通文件后删除（符号链接、目录等一律不删）。nonce 段**不校验**——
+// 重建只关心「它不是完整条目」，多删一个半成品不会造成数据损失。不满足判据的内容留在
+// 原处并计数。
 func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
-	_, base := splitLocalName(rel)
-	if !strings.Contains(base, stagingInfix) || !strings.HasSuffix(base, stagingSuffix) {
+	if !isStagingLocalName(rel) {
 		st.skippedUnparsed++
 		return
 	}

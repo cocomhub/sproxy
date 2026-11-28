@@ -44,3 +44,18 @@ func StagedLocalPathFrom(ctx context.Context) (string, bool) {
 	p, ok := ctx.Value(stagedPathKey{}).(string)
 	return p, ok && p != ""
 }
+
+// WithoutStagedLocalPath 返回**清除**已暂存路径的 ctx（不改变其余值）。
+//
+// 用途（安全边界）：处理层（如 secretdata）自身的写路径会嵌套调用内层并复用同一 ctx；
+// 若该 ctx 仍带着调用方的 staged 路径，内层会把它误当成本层产物的内容（明文进入密文位置）。
+// 处理层在进入自己的写内核前用本函数剥离该键——路径只经**能力接口参数**传递，不经 ctx
+// 穿透处理层语义。
+func WithoutStagedLocalPath(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(stagedPathKey{}).(string); !ok {
+		return ctx
+	}
+	// context 无「删除键」能力 ⇒ 用带 nil 值的同类型键遮蔽（StagedLocalPathFrom 的
+	// `ok && p != ""` 判据把 nil/空视为未携带）。
+	return context.WithValue(ctx, stagedPathKey{}, nil)
+}

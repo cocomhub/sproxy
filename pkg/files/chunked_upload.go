@@ -1650,16 +1650,18 @@ func (s *Service) waitBeforeRetry(ctx context.Context, w http.ResponseWriter, si
 
 // attemptExternalTransfer 执行一次转存尝试：整流写 + 写后大小复核（不符即删产物）。
 // 返回 error = 本次未成功（调用方按重试预算继续）。
+//
+// 中间态收敛（C1 修复，任务 15 审查）：转存源就是本地已校验的整文件，**经写面的
+// `sync.StagedPathReuse` 能力**（`WriteFromStagedPath`）交付——这是各处理层（trusted
+// 的 sidecar、secretdata 的加密）语义正确的通道。**绝不**把路径放进 ctx
+// （`WithStagedLocalPath`）：ctx 会被内层写面原样继承（`trusted` 写 `.meta` sidecar、
+// `secretdata` 上传密文块都用同一 ctx）⇒ 会把明文 staging 文件误当作它们的内容。
+// 写面未实现该能力 ⇒ 回落 `WriteFile`（读流），并且**不带**任何 staged ctx。
 func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedUploadSession, rel, abs string, sink UploadSink) error {
-	f, ferr := os.Open(abs)
-	if ferr != nil {
-		return ferr
-	}
-	defer func() { _ = f.Close() }()
 	// 片 3（2026-10-26）：外部卷转存把 init 携带的 meta_extra 经 ctx 透传给写面
 	// （trusted/secretdata 写 meta 时合并），修「外部卷分块上传丢 extra」。未携带 = 零回归。
 	ctx = syncpkg.WithUploadMetaExtra(ctx, session.MetaExtra)
-	if werr := sink.WriteFile(ctx, rel, f, session.TotalSize, session.FileModTime); werr != nil {
+	if werr := s.writeExternalSource(ctx, rel, abs, sink, session); werr != nil {
 		return werr
 	}
 	sz, exists, serr := sink.Stat(ctx, rel)
@@ -1668,6 +1670,30 @@ func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedU
 		return fmt.Errorf("写后大小复核失败：want=%d got=%d exists=%v err=%v", session.TotalSize, sz, exists, serr)
 	}
 	return nil
+}
+
+// writeExternalSource 把已校验的 staging 整文件交付给外部卷写面：
+//   - 写面实现 `sync.StagedPathReuse` ⇒ 直接以该路径为源（零额外拷贝）；
+//   - 否则读流经 `WriteFile`（**不**携带 staged ctx）。
+//
+// stagedPath 只读，生命周期归本会话（清理时删除）。
+func (s *Service) writeExternalSource(ctx context.Context, rel, stagedPath string, sink UploadSink, session *ChunkedUploadSession) error {
+	if sp, ok := sink.(syncpkg.StagedPathReuse); ok {
+		err := sp.WriteFromStagedPath(ctx, rel, stagedPath, session.TotalSize, session.FileModTime)
+		if err == nil {
+			return nil
+		}
+		// 写面自述不支持（如底层 FS 无该能力）⇒ 回落流式；其余错误按本次失败（重试预算）。
+		if !errors.Is(err, syncpkg.ErrUnsupported) {
+			return err
+		}
+	}
+	f, ferr := os.Open(stagedPath)
+	if ferr != nil {
+		return ferr
+	}
+	defer func() { _ = f.Close() }()
+	return sink.WriteFile(ctx, rel, f, session.TotalSize, session.FileModTime)
 }
 
 // externalSinkForSession 按会话目标卷解析外部卷写面（UploadSink）。

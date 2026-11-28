@@ -444,13 +444,55 @@ func newVolumeLedgerCounterLocal(dir string, maxBytes int64, pool *quota.Pool, b
 	return NewLedgerCounter(led, maxBytes).WithPool(pool)
 }
 
-// WriteFromStagedPath 转发 staging 路径复用能力（未实现 → ErrUnsupported）。
+// WriteFromStagedPath staging 路径复用 + **卷级记账**（与 WriteFile 同一预留/结算内核）。
+//
+// 为什么不能只转发（审查 Important A）：下层 `WriteFromStagedPath` 不经 reader，若本层直接
+// 委托则主文件**不进卷账本**——`vol_capacity` 的 fail-closed `TryAdd` 对该路径失效、池 usage
+// 偏低且无兜底（基线走 WriteFile 是记账的 ⇒ 行为回归）。
+//
+// 口径与 WriteFile 一致：覆盖写先取 prev（物理占用），声明长度已知则按 physBound 预留、
+// 写失败走 `settleAfterWriteError` 复核（远端可能已提交），成功后以**实测物理占用**结算，
+// 实测不可用时回落「声明大小 / staged 文件大小」。未知长度（size<=0）不预留、写后按实测
+// 结算（超限则删除对象并返回错误）。
 func (f *CapacityFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	sp, ok := f.inner.(syncpkg.StagedPathReuse)
 	if !ok {
 		return fmt.Errorf("capacity: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
 	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	prev := f.physSize(ctx, relPath)
+	reserved := int64(0)
+	if size > 0 {
+		if d := f.physBound(size) - prev; d > 0 {
+			if err := f.counter.TryAdd(d); err != nil {
+				return err
+			}
+			reserved = d
+		}
+	}
+	if err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime); err != nil {
+		f.settleAfterWriteError(ctx, relPath, prev, reserved, size)
+		return err
+	}
+	effective := f.physSize(ctx, relPath)
+	if effective <= 0 {
+		effective = stagedLogicalSize(stagedPath, size)
+	}
+	if effective <= 0 && size > 0 {
+		effective = size
+	}
+	return f.settle(ctx, relPath, prev, reserved, effective, size)
+}
+
+// stagedLogicalSize 返回 staged 文件的逻辑大小（物理占用不可得时的记账回落）。
+// 声明 size>0 优先采信调用方（与 WriteFile 的 size 口径一致）；否则 stat 暂存文件。
+func stagedLogicalSize(stagedPath string, size int64) int64 {
+	if size > 0 {
+		return size
+	}
+	if fi, err := os.Stat(stagedPath); err == nil && fi.Mode().IsRegular() {
+		return fi.Size()
+	}
+	return 0
 }
 
 // Inner 返回被包装的底层 FS（透明装饰器下探标记——trusted.Wrap 据此区分「转发层」

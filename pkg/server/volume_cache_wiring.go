@@ -577,6 +577,31 @@ func (w *cacheWiring) pool(name string) *cache.Pool {
 	return w.pools[name]
 }
 
+// injectStagingProvider 把某卷缓存装饰器的 staging 提供者注入到**最内层实现**。
+//
+// 为什么不注入装饰器：staging 路径属于具体后端实现（如 baidupcs 的上传中间文件），
+// 装饰器透明转发无意义（`StagingProvider` 已登记为非 FS 能力，见 R21 排除表）。用
+// `sync.Innermost` 下探到原始 FS 后做能力断言，未实现该注入点（本地卷/其它后端）即忽略。
+//
+// 用 `cfs.StagingProvider()`（而非池级实例）：它把本卷运行期开关纳入判定，关闭后消费方
+// 立即回退既有本地临时目录，与「关闭 = 纯透传」的卷语义一致。
+//
+// **已知回退面（M7）**：secretdata 的**密文目标卷**常把 `extra.cache` 声明在 wrapper/引用方
+// 一侧，目标卷自身看不到该声明 ⇒ 不装饰、不注入 ⇒ 目标卷写面（密文 blob）恒走各自本地
+// 临时目录。这是**保守正确**的回退（不缓存也不出错），待密文目标卷的缓存声明收敛后再接入。
+func (w *cacheWiring) injectStagingProvider(volumeName string, cfs *cache.CachedFS, raw syncpkg.FS) {
+	if w == nil || cfs == nil || raw == nil {
+		return
+	}
+	impl, ok := syncpkg.AssertStagingProviderSettable(syncpkg.Innermost(raw))
+	if !ok {
+		return
+	}
+	if sp := cfs.StagingProvider(); sp != nil {
+		impl.SetStagingProvider(volumeName, sp)
+	}
+}
+
 // decorate 是 `capacity.FSDecorator` 的实现：按卷事实与 `extra.cache` 决定是否包装。
 //
 // 恒 fail-open：任何「无法确定/无法构造」的情况都返回 raw（缓存是加速层）。
@@ -687,6 +712,12 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// settings store 修正。装饰器**恒存在**（开关只控命中/回填/写穿），因此关闭时无需
 	// 重建装配链。
 	cfs.SetEnabled(!ex.EnabledSet || ex.Enabled)
+	// 中间态收敛（设计 §9，任务 15）：本卷开启缓存 ⇒ 把**受本卷运行期开关约束**的 staging
+	// 提供者注入到最内层实现（如 baidupcs 的 StorageFS）。此后其「未配置本地目录」的上传
+	// 中间文件落本池 staging 命名空间，远端写成功后转正为本地缓存副本（中间态与缓存共用
+	// 一份数据）；运行期关闭开关即停止分配/转正，与「关闭 = 纯透传」一致。
+	// 未开缓存的卷不注入 ⇒ 维持各自既有本地临时目录（零退化）。注入是幂等的装配期动作。
+	w.injectStagingProvider(name, cfs, raw)
 	w.rememberCachedFS(name, cfs)
 	// 运行期新建卷（settings store 已绑定）：立即应用其持久化覆盖，而不是等到下次
 	// settings 读写或重启（否则「已经关闭」的卷会短暂开始缓存）。

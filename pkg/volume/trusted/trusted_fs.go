@@ -15,10 +15,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -647,6 +649,11 @@ func (t *TrustedVolumeFS) chunkSizeFor(size int64) int64 {
 	return meta.ResolveChunkSize(t.opts.ChunkSize, size)
 }
 
+// newMetaCalculator 按声明大小构造分块 meta 计算器（chunkSize 已按配置/下界收敛）。
+func (t *TrustedVolumeFS) newMetaCalculator(size int64) (*meta.Calculator, error) {
+	return meta.NewCalculator(size, t.chunkSizeFor(size))
+}
+
 // WriteFile 写入 + 计算并落 .meta（若启用）。meta 大小计入底层配额（WriteFile 经
 // 底层 CapacityFS/账本时自然计入——meta 也经 WriteFile 写）。
 // sidecar 统一独立 meta 桶后：用户写 `x.meta` 落 user 桶、sidecar 落 meta 桶不冲突，
@@ -656,10 +663,49 @@ func (t *TrustedVolumeFS) chunkSizeFor(size int64) int64 {
 // minMetaChunkSize（1MiB）保 chunk 数上限；同时按 size 自适应的上限天然（ChunkSizeForSize
 // 最大 32MiB）不设额外上限。
 func (t *TrustedVolumeFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, rel string, r io.Reader, size, mtime int64) error {
+	return t.writeWithMeta(ctx, key, rel, r, size, mtime, "")
+}
+
+// writeMain 把主文件交给 inner：staged 交付走**能力接口** `WriteFromStagedPath`（绝不
+// 塞进 ctx），普通流式写走 `WriteFile`。
+//
+// 回退语义（Minor 订正）：inner 未实现 `StagedPathReuse`，或自称实现却返回 `ErrUnsupported`
+// （能力探测与实际不一致）⇒ 都回落流式 `WriteFile`，**无需**「源必须可重读」的前提：
+//   - 可 seek 源：`feedMetaRewindable` 已把内容喂给 meta 计算器并回绕，`src` 从头可读；
+//   - 不可 seek 源：`feedMetaRewindable` 返回的是**尚未被消费**的 `io.TeeReader(src, calc)`，
+//     回落时由 `WriteFile` 正常读全，meta 计算器同时收到字节。
+//
+// 两条路径都不会丢内容或漏算 meta（此前注释声称「不可 seek 必须报错」不准确）。
+func (t *TrustedVolumeFS) writeMain(ctx context.Context, key syncpkg.LogicalKey, rel string, src io.Reader, size, mtime int64, innerStaged string) error {
+	if innerStaged == "" {
+		return t.inner.WriteFile(ctx, key, rel, src, size, mtime)
+	}
+	sp, ok := t.inner.(syncpkg.StagedPathReuse)
+	if !ok {
+		return t.inner.WriteFile(ctx, key, rel, src, size, mtime)
+	}
+	if err := sp.WriteFromStagedPath(ctx, rel, innerStaged, size, mtime); err == nil || !errors.Is(err, syncpkg.ErrUnsupported) {
+		return err
+	}
+	return t.inner.WriteFile(ctx, key, rel, src, size, mtime)
+}
+
+// writeWithMeta 是流式写与 staging 复用写的**共同写内核**：读源算 meta → 交 inner 写主文件
+// → 落 sidecar → 写后交叉校验。
+//
+// innerStaged 非空表示**调用方以 staged 路径交付**（本层已算完 meta）：主文件写改走
+// `inner.WriteFromStagedPath`（**能力接口**），绝不把路径塞进 `inner.WriteFile` 的 ctx——
+// 「实现 StagedPathReuse」的语义是「我能在 WriteFromStagedPath 里消费它」，不是「我的
+// WriteFile 会消费 ctx」。后者在真实链上会造成两类回归（第 2 轮复审 Important）：
+//   - trusted→capacity→CachedFS→baidupcs：CachedFS 进入 tee 但内层见 ctx 直接放回 ⇒ tee
+//     本地不完整 ⇒ Abort + invalidateObject（不回填还删旧条目）；
+//   - trusted→secretdata→…：secretdata 的 WriteFile 保留 ctx ⇒ 明文进入密文位置。
+//
+// 走能力接口后：CachedFS 会 `copyStagedInto` 回填、secretdata 会自剥离并加密。
+func (t *TrustedVolumeFS) writeWithMeta(ctx context.Context, key syncpkg.LogicalKey, rel string, r io.Reader, size, mtime int64, innerStaged string) error {
 	// 计算 meta：读一遍流（同时喂给 inner 写）。meta 恒生成（用户裁定：只关校验不关
 	// meta——桶隔离/凭据保护不随校验开关变化）。
-	chunkSize := t.chunkSizeFor(size)
-	calc, err := meta.NewCalculator(size, chunkSize)
+	calc, err := t.newMetaCalculator(size)
 	if err != nil {
 		return err
 	}
@@ -675,7 +721,7 @@ func (t *TrustedVolumeFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey,
 	if ferr != nil {
 		return ferr
 	}
-	if err := t.inner.WriteFile(ctx, key, rel, writeSrc, size, mtime); err != nil {
+	if err := t.writeMain(ctx, key, rel, writeSrc, size, mtime, innerStaged); err != nil {
 		return err
 	}
 	// 尾块已由 Finish 收尾（Write 路径不足 chunkSize 的尾块 Finish 内 flush）。
@@ -835,13 +881,41 @@ func (t *TrustedVolumeFS) RegisterMeta(ctx context.Context, rel string, size int
 	return nil
 }
 
-// WriteFromStagedPath 转发 staging 路径复用能力（透传契约：能力探测不得因装饰层而恒 false）。
+// WriteFromStagedPath 实现 staging 路径复用：卷写面直接以调用方已暂存的本地文件为源写入
+// （零额外拷贝），并**据同一份内容生成 `.meta` sidecar**——meta 是「该 rel 内容的可信证据」，
+// 复用路径与流式路径必须产出等价 sidecar，否则复用会悄悄降级为「主文件无 meta」（读侧
+// 不校验 = 可信卷失效）。
+//
+// 为什么不直接委托 inner 的 WriteFromStagedPath（C1 修复，任务 15 审查）：inner 只写主文件，
+// 不产 meta；且状态缓存装饰器（volumestate）需要按「主文件写成功」联动失效。
+//
+// 实现：以 stagedPath 为源**走与 WriteFile 相同的写内核**（`io.Reader` 交付，可 seek 源
+// 只多一遍本地读，不额外落盘）⇒ meta 生成、`applyUploadCtxExtra`、sidecar 落盘与交叉校验
+// 全部同一份实现。若 inner 自身支持 staged 复用，写内核**只在主文件写那一段**把路径放进
+// ctx（sidecar 写不携带）⇒ inner 也零拷贝，且不会把 staging 文件误当成 sidecar 内容。
 func (t *TrustedVolumeFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := t.inner.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("trusted: 底层卷未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
+	if strings.TrimSpace(stagedPath) == "" {
+		return fmt.Errorf("trusted: WriteFromStagedPath 需要已暂存的本地路径")
 	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	// 剥离**继承**来的 staged ctx（Important-1）：处理层不得透明继承可选能力坐标——本层
+	// 的源只经参数进入。**只在本入口剥离**：`WriteFile` 不能剥离，secretdata 等内层正靠
+	// ctx 把**密文** staging 交给下层做零拷贝。
+	ctx = syncpkg.WithoutStagedLocalPath(ctx)
+	f, err := os.Open(stagedPath) // 只读打开：stagedPath 生命周期归调用方（契约）
+	if err != nil {
+		return fmt.Errorf("trusted: 打开已暂存文件: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if size <= 0 {
+		if fi, serr := f.Stat(); serr == nil {
+			size = fi.Size()
+		}
+	}
+	innerStaged := ""
+	if _, ok := t.inner.(syncpkg.StagedPathReuse); ok {
+		innerStaged = stagedPath
+	}
+	return t.writeWithMeta(ctx, syncpkg.LogicalKey{}, relPath, f, size, mtime, innerStaged)
 }
 
 // isLocal 报告底层卷自述为本地/内部卷（未实现 LocalVolume 的按外部卷处理——与全仓

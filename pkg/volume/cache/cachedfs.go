@@ -81,6 +81,9 @@ type CachedFS struct {
 	// 不写穿；**不删除已落盘条目**（重新开启即可复用）。默认 true（构造即可用）。
 	// 独立于策略：策略决定「哪些路径可缓存」，本开关决定「缓存功能是否启用」。
 	enabled atomic.Bool
+	// staging/stagingOnce 是惰性构造的 staging 提供者（每卷实例；见 StagingProvider）。
+	staging     syncpkg.StagingProvider
+	stagingOnce sync.Once
 	// flights 是读 miss 的单飞表（per 条目、进程内）。
 	flights *flights
 }
@@ -114,6 +117,57 @@ func (c *CachedFS) SetEnabled(on bool) { c.enabled.Store(on) }
 
 // Enabled 返回当前运行期开关状态（默认 true）。
 func (c *CachedFS) Enabled() bool { return c.enabled.Load() }
+
+// StagingProvider 返回本卷的 staging 提供者（装配层注入到具体后端实现，如 baidupcs
+// 的上传中间文件）。pool 为 nil ⇒ 返回 nil（未开缓存的卷不注入，零退化）。
+//
+// 与 `NewStagingProvider(pool)` 的差别（安全 M2）：provider 使用**本卷真实策略与条目
+// 上下文**（`c.opts.Policy` / `c.opts.Entry`）——`StagingPath`/`CommitStaging` 与
+// `cacheableRef` 同一判据，不会为 cipher-prefix / private / nocache 路径分配 staging 或
+// 登记缓存条目。同时尊重运行期开关：关闭时分配返回 ErrStagingDisabled、转正改为放弃。
+func (c *CachedFS) StagingProvider() syncpkg.StagingProvider {
+	if c.pool == nil {
+		return nil
+	}
+	c.stagingOnce.Do(func() {
+		c.staging = &gatedStagingProvider{
+			inner: newStagingProvider(c.pool, c.opts.Policy, c.opts.Entry),
+			owner: c,
+		}
+	})
+	return c.staging
+}
+
+// gatedStagingProvider 是受 CachedFS 运行期开关约束的 staging 提供者包装。
+type gatedStagingProvider struct {
+	inner syncpkg.StagingProvider
+	owner *CachedFS
+}
+
+// StagingPath 在开关关闭时拒绝分配（调用方回退既有本地临时目录）。
+func (g *gatedStagingProvider) StagingPath(ctx context.Context, ref syncpkg.StagingRef) (string, error) {
+	if !g.owner.cacheUsable() {
+		return "", ErrStagingDisabled
+	}
+	return g.inner.StagingPath(ctx, ref)
+}
+
+// CommitStaging 在开关关闭时**放弃**中间文件（不转成缓存条目，但清理磁盘），并返回
+// ErrStagingDisabled；调用方按「本次未缓存」处理。
+func (g *gatedStagingProvider) CommitStaging(ctx context.Context, ref syncpkg.StagingRef, stagedPath string) error {
+	if !g.owner.cacheUsable() {
+		_ = g.inner.AbortStaging(context.WithoutCancel(ctx), ref, stagedPath)
+		return ErrStagingDisabled
+	}
+	return g.inner.CommitStaging(ctx, ref, stagedPath)
+}
+
+// AbortStaging 恒委托（放弃是清理动作，不受开关影响）。
+func (g *gatedStagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingRef, stagedPath string) error {
+	return g.inner.AbortStaging(ctx, ref, stagedPath)
+}
+
+var _ syncpkg.StagingProvider = (*gatedStagingProvider)(nil)
 
 // cacheUsable 报告缓存读写路径是否可用（池存在且开关开启）。
 func (c *CachedFS) cacheUsable() bool {

@@ -15,6 +15,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -280,5 +281,100 @@ func TestCapacityFS_WriteIfAbsent(t *testing.T) {
 	}
 	if c.Used() != 180 {
 		t.Fatalf("WriteIfAbsent 新建后 Used=%d, want 180", c.Used())
+	}
+}
+
+// stagedMapFS 在 mapFS 之上实现 `sync.StagedPathReuse`（记录调用：验证本层确实走了
+// staged 通道而非退回 WriteFile）。
+type stagedMapFS struct {
+	*mapFS
+	stagedCalls int
+}
+
+func (s *stagedMapFS) WriteFromStagedPath(_ context.Context, relPath, stagedPath string, _, _ int64) error {
+	s.stagedCalls++
+	b, err := os.ReadFile(stagedPath)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files[relPath] = string(b)
+	return nil
+}
+
+// TestCapacityFS_WriteFromStagedPathAccounts 锁定 Important A：`WriteFromStagedPath` 必须
+// 与 `WriteFile` 同一记账内核（新建计入全部字节；覆盖写只计差值；staged 通道被真正使用）。
+func TestCapacityFS_WriteFromStagedPathAccounts(t *testing.T) {
+	t.Parallel()
+	led, err := OpenLedger(t.TempDir(), "acct-staged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewLedgerCounter(led, 1000)
+	inner := &stagedMapFS{mapFS: &mapFS{files: map[string]string{}}}
+	fs := Wrap(inner, c)
+
+	staged := filepath.Join(t.TempDir(), "staged.bin")
+	if werr := os.WriteFile(staged, []byte(strings.Repeat("x", 100)), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if werr := fs.WriteFromStagedPath(context.Background(), "a.bin", staged, 100, 0); werr != nil {
+		t.Fatalf("WriteFromStagedPath: %v", werr)
+	}
+	if inner.stagedCalls != 1 {
+		t.Fatalf("必须走内层 staged 通道（stagedCalls=%d）", inner.stagedCalls)
+	}
+	if got := c.Used(); got != 100 {
+		t.Fatalf("新建写入必须计入卷账本：Used=%d want 100", got)
+	}
+
+	// 覆盖写变大 ⇒ 只计差值。
+	if werr := os.WriteFile(staged, []byte(strings.Repeat("y", 250)), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if werr := fs.WriteFromStagedPath(context.Background(), "a.bin", staged, 250, 0); werr != nil {
+		t.Fatalf("覆盖写: %v", werr)
+	}
+	if got := c.Used(); got != 250 {
+		t.Fatalf("覆盖写变大应只计差值：Used=%d want 250", got)
+	}
+
+	// 覆盖写变小 ⇒ 释放差值。
+	if werr := os.WriteFile(staged, []byte(strings.Repeat("z", 40)), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if werr := fs.WriteFromStagedPath(context.Background(), "a.bin", staged, 40, 0); werr != nil {
+		t.Fatalf("覆盖写变小: %v", werr)
+	}
+	if got := c.Used(); got != 40 {
+		t.Fatalf("覆盖写变小应释放差值：Used=%d want 40", got)
+	}
+}
+
+// TestCapacityFS_WriteFromStagedPathOverLimitRejected 锁定 fail-closed：声明大小超出卷限额
+// ⇒ staged 通道未被调用、used 不变。
+func TestCapacityFS_WriteFromStagedPathOverLimitRejected(t *testing.T) {
+	t.Parallel()
+	led, err := OpenLedger(t.TempDir(), "acct-staged-limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewLedgerCounter(led, 50)
+	inner := &stagedMapFS{mapFS: &mapFS{files: map[string]string{}}}
+	fs := Wrap(inner, c)
+
+	staged := filepath.Join(t.TempDir(), "staged.bin")
+	if werr := os.WriteFile(staged, []byte(strings.Repeat("x", 100)), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if werr := fs.WriteFromStagedPath(context.Background(), "big.bin", staged, 100, 0); werr == nil {
+		t.Fatal("超限的 staged 写必须 fail-closed 拒绝")
+	}
+	if inner.stagedCalls != 0 {
+		t.Fatalf("被拒绝的写不得下传：stagedCalls=%d", inner.stagedCalls)
+	}
+	if got := c.Used(); got != 0 {
+		t.Fatalf("被拒绝的写不得改变 used：%d", got)
 	}
 }

@@ -30,6 +30,18 @@ func (s *SecretdataFS) WriteFromStagedPath(ctx context.Context, relPath, stagedP
 	if stagedPath == "" {
 		return fmt.Errorf("secretdata: WriteFromStagedPath 需要已暂存的本地路径")
 	}
+	return s.writeFileFromStagedPath(ctx, strings.TrimPrefix(relPath, "/"), stagedPath, size, mtime)
+}
+
+// writeFileFromStagedPath 以本地暂存文件为源加密写入（WriteFromStagedPath 的实现内核）。
+//
+// 为什么先清掉继承来的 staged ctx（C1 修复，任务 15 审查）：本卷的写路径会**嵌套调用**内层
+// 并复用同一 ctx（分块/密文 blob 上传里大量使用 `syncpkg.WithStagedLocalPath` 把**密文**
+// 临时文件交给内层）。若调用方这一层也带了 `WithStagedLocalPath`（明文源），内层会把它误当
+// 成要上传的内容 ⇒ **密文块位置收到明文**（明文进入远端）。因此：
+//   - 明文源**只经本函数参数**进入（不经 ctx 下传）；
+//   - 嵌套写路径重新设置的 staged ctx 是内层自己的密文文件 ⇒ 语义正确。
+func (s *SecretdataFS) writeFileFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	f, err := os.Open(stagedPath) // 只读打开（不碰调用方的文件）
 	if err != nil {
 		return fmt.Errorf("secretdata: 打开已暂存文件 %s 失败: %w", stagedPath, err)
@@ -42,5 +54,5 @@ func (s *SecretdataFS) WriteFromStagedPath(ctx context.Context, relPath, stagedP
 	}
 	// 以可 seek 的 *os.File 为源 ⇒ 写路径走**流式加密**（内存峰值 O(单块上限)），
 	// 而不是把整份内容读进内存。
-	return s.writeFileOpt(ctx, strings.TrimPrefix(relPath, "/"), f, size, mtime, -1, false)
+	return s.writeFileOpt(syncpkg.WithoutStagedLocalPath(ctx), relPath, f, size, mtime, -1, false)
 }
