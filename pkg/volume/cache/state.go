@@ -204,6 +204,16 @@ func (s *Store) Len() int {
 	return len(s.entries)
 }
 
+// Generation 返回状态库的变更代数：每次 Put/Delete/UpdateAccess 递增（受 RLock 保护）。
+//
+// 供读面（运维 API / `/metrics`）判断「条目集是否变化」以复用聚合快照——避免在每次
+// 抓取时对百万级条目重建 map。代数只增不减；进程重启归零（缓存随之重建）。
+func (s *Store) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rev
+}
+
 // Flush 把内存状态原子落盘（同目录 tmp + rename，0600）。无变更时为空操作。
 //
 // 并发契约：Flush 可被多个 goroutine 并发调用；物理写入由内部 flushMu 串行化，保证

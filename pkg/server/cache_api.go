@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -123,35 +124,66 @@ type cachePurgeResponse struct {
 }
 
 // cachePoolsHandler 处理 GET /api/cache/pools（只读运维面）。
-func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, _ *http.Request) {
+//
+// 盘根绝对路径属于服务端拓扑信息：只对 admin 回显（`storages[].root`），其他角色
+// 一律脱敏为空串（字段仍存在，形状稳定）。路由分类是 reader，不做角色门 → 脱敏在 handler 内。
+func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, r *http.Request) {
+	showRoots := roleOfRequest(r) == string(accesskey.RoleAdmin)
 	resp := cachePoolsResponse{Pools: []cachePoolView{}}
 	for _, hp := range h.cacheWiring.poolHandles() {
-		resp.Pools = append(resp.Pools, h.cachePoolView(hp))
+		resp.Pools = append(resp.Pools, h.cachePoolView(hp, showRoots))
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
 }
 
-// cachePoolView 汇总单个池的用量与条目数。
-func (h *Handlers) cachePoolView(hp cachePoolHandle) cachePoolView {
-	v := cachePoolView{Name: hp.name, Storages: []cacheStorageView{}}
-	for _, st := range hp.pool.StorageUsage() {
-		v.Used += st.Used
+// cachePoolUsage 是单个池的用量聚合（一次快照，供 HTTP 响应与 `/metrics` 共用）。
+type cachePoolUsage struct {
+	storages  []cache.StorageUsage
+	volumes   []cache.VolumeStats
+	used      int64
+	capacity  int64
+	entries   int
+	localOnly int
+}
+
+// aggregatePoolUsage 取**一次**盘/卷快照并聚合（避免多份手写累加 + 重复调 StorageUsage）。
+func aggregatePoolUsage(pool *cache.Pool) cachePoolUsage {
+	u := cachePoolUsage{storages: pool.StorageUsage(), volumes: pool.VolumeStats()}
+	for _, st := range u.storages {
+		u.used += st.Used
 		if st.MaxBytes > 0 {
-			v.Capacity += st.MaxBytes
+			u.capacity += st.MaxBytes
+		}
+	}
+	for _, vs := range u.volumes {
+		u.entries += vs.Entries
+		u.localOnly += vs.LocalOnly
+	}
+	return u
+}
+
+// cachePoolView 把聚合结果投影为 JSON 视图。
+func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolView {
+	u := aggregatePoolUsage(hp.pool)
+	v := cachePoolView{
+		Name: hp.name, Used: u.used, Capacity: u.capacity,
+		Entries: u.entries, LocalOnly: u.localOnly,
+		Storages: make([]cacheStorageView, 0, len(u.storages)),
+	}
+	for _, st := range u.storages {
+		root := st.Root
+		if !showRoots {
+			root = ""
 		}
 		v.Storages = append(v.Storages, cacheStorageView{
 			Index:          st.Index,
-			Root:           st.Root,
+			Root:           root,
 			Used:           st.Used,
 			MaxBytes:       st.MaxBytes,
 			Available:      st.Available,
 			AvailableKnown: st.AvailableKnown,
 			Unavailable:    st.Unavailable,
 		})
-	}
-	for _, vs := range hp.pool.VolumeStats() {
-		v.Entries += vs.Entries
-		v.LocalOnly += vs.LocalOnly
 	}
 	return v
 }
@@ -164,7 +196,8 @@ func (h *Handlers) cacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	poolName, pool := h.cachePoolForVolume(name)
 	if pool == nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "该卷未启用缓存"}, http.StatusNotFound)
+		// 未启用/池不可用：404 且不伪造空统计（形状与 purge 的错误统一为 success=false + message）。
+		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
 	sendJSONResponse(w, composeCacheVolumeView(name, poolName, pool), http.StatusOK)
@@ -229,6 +262,17 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
+	// **授权**（安全 C1）：`local_only` 是尚未上传远端的唯一副本，`force=true` 删除即永久丢数据。
+	// 路由分类 `ClassUser` 只保证「已认证且非 reader」，不足以保证「这是调用者自己的卷」——
+	// 必须再按 **卷 ACL 归属**（`volumeAllowedFor`）或 admin 放行。拒绝一律 403 且不透露卷是否存在
+	// （卷不存在/无权/locale 池未装配都走同一文案）。**不**把路由分类改成 ClassAdmin：
+	// `routeWrapper` 未注册 ClassAdmin/ClassNode 的包装策略（会 panic）。
+	owner := normalizeOwner(ownerFromRequest(r))
+	if roleOfRequest(r) != string(accesskey.RoleAdmin) && !h.volumeAllowedFor(owner, req.Volume) {
+		h.auditCachePurgeDenied(r, req.Volume, "forbidden: not owner or admin")
+		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "无权清空该卷的缓存"}, http.StatusForbidden)
+		return
+	}
 	prefix := strings.Trim(strings.TrimSpace(req.Path), "/")
 	targets := cachePurgeTargetEntries(pool, req.Volume, prefix)
 	if targets.localOnly > 0 && !req.Force {
@@ -290,8 +334,8 @@ type purgeTargets struct {
 // 前缀匹配与 `Pool.InvalidatePrefix` 的路径段边界语义一致（`a` 与 `a/b` 是不同对象）。
 func cachePurgeTargetEntries(pool *cache.Pool, volume, prefix string) purgeTargets {
 	var t purgeTargets
-	for _, e := range pool.Entries() {
-		if e.Volume != volume || !cachePathHasPrefix(e.Path, prefix) {
+	for _, e := range pool.EntriesSnapshot() {
+		if e.Volume != volume || !cache.PathHasPrefix(e.Path, prefix) {
 			continue
 		}
 		size := max(e.Size, 0)
@@ -302,17 +346,6 @@ func cachePurgeTargetEntries(pool *cache.Pool, volume, prefix string) purgeTarge
 		}
 	}
 	return t
-}
-
-// cachePathHasPrefix 判定 path 是否命中路径段边界前缀（prefix 为空表示全部命中）。
-//
-// 与 `pkg/volume/cache` 内部谓词同语义：对象存储里 `a` 与 `a/b` 是两个不同对象，
-// 字符串前缀匹配会把后者误当成前者。
-func cachePathHasPrefix(path, prefix string) bool {
-	if prefix == "" {
-		return true
-	}
-	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
 // auditCachePurgeDenied 记录一次清空被拒绝（主体/原因可追溯）。
@@ -344,7 +377,7 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 	var totalUsed, totalCapacity, entries, localOnly, latencyCount int64
 	var latencyBuckets []int64
 	var latencySum int64
-	var poolUsed, storageUsed, storageCap []metrics.LabeledSample
+	var poolUsed, poolCap, storageUsed, storageCap []metrics.LabeledSample
 	var entrySamples, byteSamples, localOnlySamples []metrics.LabeledSample
 	for _, hp := range handles {
 		st := hp.pool.Stats()
@@ -359,11 +392,9 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		latencyCount += st.HitLatencyCount
 		latencyBuckets, latencySum = mergeHitLatency(latencyBuckets, latencySum, st)
 
-		var used, capacity int64
-		for _, u := range hp.pool.StorageUsage() {
-			used += u.Used
+		usage := aggregatePoolUsage(hp.pool)
+		for _, u := range usage.storages {
 			if u.MaxBytes > 0 {
-				capacity += u.MaxBytes
 				storageCap = append(storageCap, metrics.LabeledSample{
 					Labels: fmt.Sprintf(`pool="%s",storage="%d"`, metrics.EscapeLabel(hp.name), u.Index),
 					Value:  u.MaxBytes,
@@ -374,12 +405,15 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 				Value:  u.Used,
 			})
 		}
-		totalUsed += used
-		totalCapacity += capacity
+		totalUsed += usage.used
+		totalCapacity += usage.capacity
 		poolUsed = append(poolUsed, metrics.LabeledSample{
-			Labels: fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name)), Value: used,
+			Labels: fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name)), Value: usage.used,
 		})
-		for _, vs := range hp.pool.VolumeStats() {
+		poolCap = append(poolCap, metrics.LabeledSample{
+			Labels: fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name)), Value: usage.capacity,
+		})
+		for _, vs := range usage.volumes {
 			entries += int64(vs.Entries)
 			localOnly += int64(vs.LocalOnly)
 			appendVolumeStateSamples(&entrySamples, &byteSamples, hp.name, vs)
@@ -414,7 +448,7 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_used_bytes",
 		"Bytes accounted to the remote-volume local cache per pool", poolUsed)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_capacity_bytes",
-		"Configured capacity per cache pool (sum of fixed-size storages)", poolCapacities(handles))
+		"Configured capacity per cache pool (sum of fixed-size storages)", poolCap)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_storage_used_bytes",
 		"Cache bytes accounted per storage directory", storageUsed)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_storage_capacity_bytes",
@@ -444,23 +478,6 @@ func mergeHitLatency(buckets []int64, sum int64, st cache.StatsSnapshot) ([]int6
 		buckets[i] += v
 	}
 	return buckets, sum + st.HitLatencySumNanos
-}
-
-// poolCapacities 返回各池固定盘容量合计样本（动态盘无上限，不参与合计）。
-func poolCapacities(handles []cachePoolHandle) []metrics.LabeledSample {
-	out := make([]metrics.LabeledSample, 0, len(handles))
-	for _, hp := range handles {
-		var capacity int64
-		for _, u := range hp.pool.StorageUsage() {
-			if u.MaxBytes > 0 {
-				capacity += u.MaxBytes
-			}
-		}
-		out = append(out, metrics.LabeledSample{
-			Labels: fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name)), Value: capacity,
-		})
-	}
-	return out
 }
 
 // appendVolumeStateSamples 追加某卷三种状态的条目数与字节样本（只输出非零序列，

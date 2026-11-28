@@ -13,7 +13,9 @@
 package cache
 
 import (
+	"maps"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -88,6 +90,14 @@ type cacheStats struct {
 
 	teeFail  atomic.Int64
 	degraded atomic.Int64
+
+	// renderMu 串行化 VolumeStats 的**全量快照构建**（`/metrics` 与运维 API 读面）：
+	// 两者都要求「同一次快照内的各计数互相一致」，且都不希望在百万条目的池上反复重建 map。
+	// 锁粒度只覆盖一次完整快照的拷贝（不覆盖其后的渲染/JSON 编码）。
+	renderMu sync.Mutex
+	// volumeCache 是上一次构建的「池维度的按卷统计」（与 volumeGen 同代才有效）。
+	volumeCache []VolumeStats
+	volumeGen   uint64
 }
 
 // StatsSnapshot 是缓存池指标的一次性快照（供 `/metrics` 渲染）。
@@ -161,11 +171,14 @@ const (
 	LocalOnlyReasonMissingHash LocalOnlyReason = "missing_local_hash"
 )
 
-// LocalOnlyReason 返回该条目作为 `local_only` 时尚未收敛的原因（按优先级取首个阻塞项）。
+// BlockingReason 返回该条目作为 `local_only` 时尚未收敛的原因（按优先级取首个阻塞项）。
 //
 // 优先级：remote_existed > rebuilt > missing_local_hash > pending_upload。前两者是
 // 补传的幽灵保护条件（远端缺失时**不会**回写），后两者只是「尚未完成」。
-func (e Entry) LocalOnlyReason() LocalOnlyReason {
+//
+// 命名刻意避开类型 `LocalOnlyReason`（方法同名类型会让 `e.LocalOnlyReason()` 与包级
+// `cache.LocalOnlyReason` 在不同作用域下语义混淆）。
+func (e Entry) BlockingReason() LocalOnlyReason {
 	switch {
 	case e.RemoteExisted:
 		return LocalOnlyReasonRemoteExisted
@@ -286,14 +299,23 @@ type VolumeStats struct {
 }
 
 // VolumeStats 返回池内各卷的条目统计（按卷名排序；无条目返回空切片）。
+//
+// 口径（供 `/metrics` 与运维 API 共用）：**条目数/字节/分桶都来自状态库的入口快照**
+// （完整条目 + 区间窗口部分条目），与池记账（`StorageUsage` 的在途预留）不是同一口径。
+// 百万级池上该调用是 O(条目数)：结果按状态库 generation 缓存，条目集未变时直接复用
+// （`/metrics` 默认 15s 抓取不会重复建 map）；写路径的 Put/Delete 递增 generation ⇒
+// 下一次读自动重建。
 func (p *Pool) VolumeStats() []VolumeStats {
 	if p == nil {
 		return nil
 	}
-	p.mu.Lock()
+	p.stats.renderMu.Lock()
+	defer p.stats.renderMu.Unlock()
+	gen := p.store.Generation()
+	if p.stats.volumeCache != nil && p.stats.volumeGen == gen {
+		return cloneVolumeStats(p.stats.volumeCache)
+	}
 	entries := p.store.Snapshot()
-	p.mu.Unlock()
-
 	byVolume := make(map[string]*VolumeStats)
 	for _, e := range entries {
 		vs := byVolume[e.Volume]
@@ -311,7 +333,7 @@ func (p *Pool) VolumeStats() []VolumeStats {
 		case StateLocalOnly:
 			vs.LocalOnly++
 			vs.LocalOnlyBytes += size
-			vs.LocalOnlyByReason[e.LocalOnlyReason()]++
+			vs.LocalOnlyByReason[e.BlockingReason()]++
 		case StateUnverified:
 			vs.Unverified++
 			vs.UnverifiedBytes += size
@@ -322,6 +344,38 @@ func (p *Pool) VolumeStats() []VolumeStats {
 		out = append(out, *vs)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Volume < out[j].Volume })
+	p.stats.volumeCache = out
+	p.stats.volumeGen = gen
+	return cloneVolumeStats(out)
+}
+
+// EntriesSnapshot 返回条目快照（只读副本，O(条目数)）。
+//
+// 与 `VolumeStats()` 的缓存共享同一把构建锁，但两次调用之间条目集可能变化；需要
+// 「计数与明细同代」的调用方应在同一构建锁内取（当前无此类消费方）。只应用于运维诊断面。
+func (p *Pool) EntriesSnapshot() []Entry {
+	if p == nil {
+		return nil
+	}
+	p.stats.renderMu.Lock()
+	defer p.stats.renderMu.Unlock()
+	return p.store.Snapshot()
+}
+
+// cloneVolumeStats 深拷贝卷统计（含 LocalOnlyByReason map），避免调用方改动缓存。
+func cloneVolumeStats(in []VolumeStats) []VolumeStats {
+	if in == nil {
+		return nil
+	}
+	out := make([]VolumeStats, len(in))
+	for i := range in {
+		out[i] = in[i]
+		if in[i].LocalOnlyByReason != nil {
+			reasons := make(map[LocalOnlyReason]int, len(in[i].LocalOnlyByReason))
+			maps.Copy(reasons, in[i].LocalOnlyByReason)
+			out[i].LocalOnlyByReason = reasons
+		}
+	}
 	return out
 }
 

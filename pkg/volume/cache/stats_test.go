@@ -82,6 +82,26 @@ func TestPool_VolumeStatsClassifiesLocalOnlyReasons(t *testing.T) {
 			t.Fatalf("reason %s = %d, want %d (%+v)", reason, vs.LocalOnlyByReason[reason], n, vs.LocalOnlyByReason)
 		}
 	}
+
+	// 聚合结果按状态库 generation 缓存：新增条目必须让下一次读到新值（不能返回陈旧缓存）。
+	if err := pool.Commit(cache.Entry{
+		Owner: "alice", Volume: "vol", Path: "alice/user/late.bin", Size: 6, State: cache.StateClean,
+	}); err != nil {
+		t.Fatalf("Commit(late): %v", err)
+	}
+	vs2, _ := pool.VolumeStatsOf("vol")
+	if vs2.Entries != 6 || vs2.Bytes != 21 || vs2.Clean != 2 || vs2.CleanBytes != 7 {
+		t.Fatalf("新增条目后 stats = %+v, want entries=6 bytes=21 clean=2", vs2)
+	}
+	// 上次返回的切片是独立副本：调用方改动不得污染缓存。
+	first := pool.VolumeStats()
+	if len(first) != 1 {
+		t.Fatalf("VolumeStats len = %d", len(first))
+	}
+	first[0].Volume = "mutated"
+	if got, _ := pool.VolumeStatsOf("vol"); got.Volume != "vol" {
+		t.Fatalf("缓存被调用方改动污染：%q", got.Volume)
+	}
 }
 
 // TestPool_StorageUsageReportsAccounting 锁定盘用量快照与记账一致。

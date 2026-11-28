@@ -1433,6 +1433,12 @@ sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="rem
 
 - 未装配任何缓存池 ⇒ 整段不输出（不伪造 0）；
 - 指标是进程内累计，重启归零；命中延迟只统计命中（未命中的远端 RTT 会淹没信号）；
+- **命中率口径**：`hits_total`/`misses_total` 按**读调用**计——整文件读每次 `OpenRead` 记一次；
+  区间读按 **4 MiB 对齐窗口**计（每个窗口的本地命中或回源各记一次）；被策略判定为 `nocache`
+  的读**不进入**命中率统计（它不是「缓存失效」，而是「不缓存」）；
+- **条目口径**：`entries`/`bytes` 来自状态库快照（完整条目 + 区间窗口部分条目）；`*_used_bytes`
+  是池记账（含在途预留），两者不是同一口径。按卷聚合结果按状态库 generation 缓存，
+  条目集不变时抓取**不重建** map（百万级池不会每 15s 重复分配/锁争用）；
 - `local_only_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
   （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）。
 
@@ -1671,7 +1677,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `local_only` = 已落本地、尚未上传远端的**唯一副本**：不可淘汰，只能补传成功或**显式强制清空**；
 - 清空默认**拒绝**丢弃 `local_only`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
   这是「写穿时 `RemoteExisted` 保守记 true / 远端后端无 checksum 能力 ⇒ 条目永不收敛」的唯一出口；
-- 三个端点均为运维面（按卷名操作，不做 per-owner 过滤）；集群只读副本由写面门禁拒绝清空。
+- **清空授权**：调用者必须是 **admin** 或该卷在**卷 ACL 中归属调用者**（`volumeAllowedFor`）；
+  不满足 ⇒ `403`（不透露卷是否存在）。写面分类 `user` 只保证「已认证且非 reader」，不足以
+  保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面门禁拒绝清空。
 
 ### GET /api/cache/pools
 
@@ -1688,7 +1696,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
 - `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
-- `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）。
+- `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
+- `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）。
 
 ### GET /api/cache/volumes/{name}
 
@@ -1722,20 +1731,27 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配（对象存储里 `a` 与 `a/b`
   是不同对象，`a` 不会误伤 `a/b`）；`force` 见下；
 - `force=false` 且命中范围内存在 `local_only` ⇒ `409`，响应含 `pending`（待补传条数），
-  **不删除任何条目**；
+  **不删除任何条目**；此时成功响应**不会出现**（请求先被 409 拒绝）；
 - `force=true` 才连同 `local_only` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
 
-成功响应：
+成功响应（无 `local_only` 可丢时 `pending=0`）：
 
 ```json
 {"success": true, "removed": 7, "bytes": 20480, "pending": 0}
 ```
 
+带 `local_only` 且 `force=true` 的成功响应（`pending` 是**被一并丢弃**的待补传条数）：
+
+```json
+{"success": true, "removed": 9, "bytes": 24576, "pending": 2}
+```
+
 - `removed` 是失效范围内快照到的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的本地字节数
   （并发写入可能让实际移除量略有差异，运维口径以池用量 `GET /api/cache/pools` 的回落为准）；
-- `pending` 是本次操作前命中的 `local_only` 条数（`force=false` 时为 0）；
-- 错误：`400` 缺 `volume`/请求体非法；`404` 该卷未启用缓存；`409` 存在 `local_only`
-  （body 含 `pending`）或池正在重建/已关闭；`500` 其他失效失败。
+- `pending` 是本次命中范围内 `local_only` 的条数：**成功响应仅可能在 `force=true` 时 >0**
+  （`force=false` 且有 `local_only` 时请求已是 409，不会走成功分支）；
+- 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin；`404` 该卷未启用缓存；
+  `409` 存在 `local_only`（body 含 `pending`）或池正在重建/已关闭；`500` 其他失效失败。
 
 ## 卷运维（move / rebalance / copy / export / import / backup）
 

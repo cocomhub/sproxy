@@ -624,7 +624,7 @@ func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 // prefixMatcher 返回「path 命中路径段边界前缀 prefix」的谓词（prefix 为空表示全部命中）。
 func prefixMatcher(prefix string) func(Entry) bool {
 	prefix = strings.Trim(prefix, "/")
-	return func(e Entry) bool { return pathHasPrefix(e.Path, prefix) }
+	return func(e Entry) bool { return PathHasPrefix(e.Path, prefix) }
 }
 
 // invalidateWhere 是全部失效入口的共同实现：按谓词在锁内摘除记录并释放记账，锁外删除
@@ -1246,8 +1246,12 @@ func finalSegmentConflict(full string, isDir, owned bool) error {
 	return nil
 }
 
-// pathHasPrefix 判定 path 是否命中路径段边界前缀（prefix 为空表示全部命中）。
-func pathHasPrefix(path, prefix string) bool {
+// PathHasPrefix 判定 path 是否命中路径段边界前缀（prefix 为空表示全部命中）。
+//
+// **唯一实现**：缓存失效（Pool.InvalidatePrefix / InvalidateObject 的谓词）与运维清空的
+// pending 预判（`GET/POST /api/cache/*`）必须同源——两份实现一旦漂移，预判会与实际失效
+// 范围不一致（对象存储里 `a` 与 `a/b` 是两个不同对象）。
+func PathHasPrefix(path, prefix string) bool {
 	if prefix == "" {
 		return true
 	}

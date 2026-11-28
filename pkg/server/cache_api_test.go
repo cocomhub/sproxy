@@ -20,12 +20,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// cacheAPIRoutes 只注册本任务的三条 handler（不走角色门，聚焦响应契约；R38 数据表由
-// archcheck 静态解析 routes_files.go）。
+// cacheAPIRoutes 只注册本任务的三条 handler（裸 mux，**不经过角色/包装器链**，聚焦响应
+// 契约）。路由分类、双 mux 注册与 R35-b 审计登记由 R38/R35-b 门禁静态解析
+// routes_files.go + TSV 兜底；本文件不重复验证包装器。
 func cacheAPIRoutes(h *Handlers) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/cache/pools", h.cachePoolsHandler)
@@ -81,6 +86,21 @@ func TestCachePoolsAPI_ReportsStorageUsage(t *testing.T) {
 	}
 	if p.Storages[0].MaxBytes <= 0 || p.Capacity != p.Storages[0].MaxBytes {
 		t.Fatalf("capacity = %d / storage max = %d", p.Capacity, p.Storages[0].MaxBytes)
+	}
+	if p.Storages[0].Root != "" {
+		t.Fatalf("非 admin 不应看到盘根绝对路径：%q", p.Storages[0].Root)
+	}
+
+	// admin 可见盘根（排障需要物理落点）。
+	rr = httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(settingsCtx("boss", string(accesskey.RoleAdmin)),
+		http.MethodGet, "/api/cache/pools", nil)
+	cacheAPIRoutes(h).ServeHTTP(rr, req)
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Pools) != 1 {
+		t.Fatalf("admin pools decode: %v body=%s", err, rr.Body.String())
+	}
+	if resp.Pools[0].Storages[0].Root == "" {
+		t.Fatal("admin 应看到盘根绝对路径")
 	}
 }
 
@@ -192,6 +212,56 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	}
 }
 
+// TestCachePurge_RequiresOwnerOrAdmin 锁定安全 C1：非卷归属者且非 admin 的 force 清空
+// 必须 403 且**不删除** local_only 唯一副本；owner/admin 才允许。
+func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitLocalOnly := func() {
+		commitCacheEntry(t, pool, cache.Entry{
+			Volume: "ext", Path: "alice/user/secret.bin", Size: 11,
+			State: cache.StateLocalOnly, RemoteExisted: true,
+		})
+	}
+	commitLocalOnly()
+	// 卷 ext 的 ACL 只放行 alice（模拟「用户自建卷」的归属边界）。
+	vs := registry.NewSet([]volume.Volume{
+		{Name: "main"},
+		{Name: "ext", Type: "webdav", DirectLink: true,
+			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}},
+	}, map[string]*storage.Root{}, nil, nil, "main")
+	t.Cleanup(func() { _ = vs.Close() })
+	h := &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+	mux := cacheAPIRoutes(h)
+	body := []byte(`{"volume":"ext","force":true}`)
+
+	rr := doSettingsReq(t, mux, settingsCtx("bob", string(accesskey.RoleUser)), http.MethodPost, "/api/cache/purge", body)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("非归属者 purge = %d body=%s, want 403", rr.Code, rr.Body.String())
+	}
+	if got := len(pool.Entries()); got != 1 {
+		t.Fatalf("403 后 local_only 条目不得被删：entries=%d", got)
+	}
+
+	rr = doSettingsReq(t, mux, settingsCtx("alice", string(accesskey.RoleUser)), http.MethodPost, "/api/cache/purge", body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("owner purge = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := len(pool.Entries()); got != 0 {
+		t.Fatalf("owner purge 后 entries=%d, want 0", got)
+	}
+
+	commitLocalOnly()
+	rr = doSettingsReq(t, mux, settingsCtx("boss", string(accesskey.RoleAdmin)), http.MethodPost, "/api/cache/purge", body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin purge = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := len(pool.Entries()); got != 0 {
+		t.Fatalf("admin purge 后 entries=%d, want 0", got)
+	}
+}
+
 // TestCachePurge_PathPrefixIsObjectPrecise 锁定清空的前缀语义：`a` 不误伤 `a/b`。
 func TestCachePurge_PathPrefixIsObjectPrecise(t *testing.T) {
 	t.Parallel()
@@ -281,5 +351,13 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 	}
 	if strings.Contains(body, "sproxy_volume_cache_hits_total") {
 		t.Fatal("未装配卷状态缓存时不应输出 sproxy_volume_cache_*（零回归）")
+	}
+
+	// 未装配任何缓存池 ⇒ 整段不输出（不伪造 0，M6 断言）。
+	h2 := &Handlers{logger: testLogger(), auditLogger: testLogger(), metrics: metrics.NewMetrics()}
+	rr = httptest.NewRecorder()
+	h2.MetricsHandler(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if strings.Contains(rr.Body.String(), "sproxy_remote_cache_") {
+		t.Fatalf("未装配缓存池时不应输出 sproxy_remote_cache_*：\n%s", rr.Body.String())
 	}
 }
