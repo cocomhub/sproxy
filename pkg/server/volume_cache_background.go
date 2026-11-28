@@ -372,9 +372,14 @@ func (w *cacheWiring) stopVerify() {
 //   - mtime 恒返回 0：后端普遍不提供**稳定** mtime（有的按请求时间生成），把抖动值当
 //     基线会让条目被反复判陈旧并删除（任务 11.5 审查 I-2）；
 //   - size 原样返回（负值由核对层按真错误保留条目）。
+//
+// **下探 `sync.Innermost`**（与补传 `cacheRecoverStat` 同口径）：核对要的是**远端事实**，
+// 装饰器的 Stat 可能合成/改写语义（`CachedFS.Stat` 对 `local_only` 就合成本地元信息）。
+// 当前核对候选已排除 `local_only` 使其等价，但语义扩展后「等价」会静默失效并误删缓存
+// ⇒ 结构上直取最内层。
 func cacheVerifyStat(view syncpkg.FS) cache.StatFunc {
 	return func(ctx context.Context, rel string) (int64, int64, error) {
-		e, err := view.Stat(ctx, rel)
+		e, err := syncpkg.Innermost(view).Stat(ctx, rel)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return 0, 0, fs.ErrNotExist

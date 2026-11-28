@@ -1063,6 +1063,30 @@ func TestCacheVerifyStat_NoStableMTime(t *testing.T) {
 	}
 }
 
+// innerStatFS 包装一个 FS，自身 Stat 返回与被包装内层**不同**的合成值。
+//
+// 用途：锁定核对 Stat 必须下探 `sync.Innermost`——`CachedFS.Stat` 对 `local_only` 会
+// 合成元信息，直接 `view.Stat` 在「核候选排除 local_only」之外没有结构性保证；未来
+// 语义扩展时会把合成值当远端事实并误删缓存。
+type innerStatFS struct {
+	syncpkg.FS
+	inner syncpkg.FS
+}
+
+func (f *innerStatFS) Inner() syncpkg.FS { return f.inner }
+
+// TestCacheVerifyStat_BypassesDecorators 核对 Stat 取最内层原始远端，不读装饰器合成值。
+func TestCacheVerifyStat_BypassesDecorators(t *testing.T) {
+	t.Parallel()
+	remote := &extFS{files: map[string]string{"alice/user/a.bin": "hello"}}
+	synthetic := &extFS{files: map[string]string{"alice/user/a.bin": "a synthetic size from the decorator"}}
+	view := &innerStatFS{FS: synthetic, inner: remote}
+	size, mtime, err := cacheVerifyStat(view)(t.Context(), "alice/user/a.bin")
+	if err != nil || size != 5 || mtime != 0 {
+		t.Fatalf("核对 Stat 必须下探最内层远端：got (%d,%d,%v), want (5,0,nil)", size, mtime, err)
+	}
+}
+
 // TestSetAvailable_UpdatesSelector 动态盘探测回填选盘器；探测失败保持未知。
 func TestSetAvailable_UpdatesSelector(t *testing.T) {
 	t.Parallel()

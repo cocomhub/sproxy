@@ -577,7 +577,8 @@ VolumeView(name, ViewUser)
 - **封印在 capacity 之外**：源卷被封装后，`be.FS()` 的全部调用者继承封印装饰器；缓存位于
   capacity 之内 ⇒ 不会泄露被封数据，也不改变封印语义。
 - 缓存层实现 `sync.FS` 全量 + `Inner()` + `sync.DecoratorCapabilities`（R21/R24），
-  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图），`OpenRangeRead` 自行实现
+  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `local_only`
+  合成本地元信息），`OpenRangeRead` 自行实现
   （4 MiB 对齐窗口，避免窗口读绕过缓存）。
 - 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
   远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
@@ -597,9 +598,11 @@ VolumeView(name, ViewUser)
 ### 核对与恢复 worker
 
 - 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
-  之后、对外服务之前），`StopVerify` 在 `Close` 首步；`Stat` 走 `VolumeView(ViewUser)` 的
-  **原始远端**（`sync.Innermost`，并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删）。
-  **多卷共池不启动核对**（`StatFunc` 只接收 `(ctx, rel)`，不含卷名 ⇒ 无法路由正确卷，
+  之后、对外服务之前），`close` 时先清装饰器 → 取消 ctx → `recoverWG.Wait()`（等按卷补传退出）
+  → `StopVerify` → 停淘汰 worker → 关池 → 释放盘锁。核对 `Stat` 经 `sync.Innermost(view)`
+  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `local_only` 会合成元信息，不能当远端事实），
+  并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删。
+  **同池实际被装饰卷 >1 时不启动核对**（`StatFunc` 只接收 `(ctx, rel)`，不含卷名 ⇒ 无法路由正确卷，
   猜给任一卷会误删他人缓存）：推荐一池一卷；覆盖多卷共池需扩展 `cache.StatFunc` 携带
   `EntryRef`（含 Volume），属后续独立任务。
 - `local_only` 补传：注册为统一恢复协调器的 `Legacy{Kind:"cache"}`（R37 唯一编排），启动期全池
@@ -607,7 +610,8 @@ VolumeView(name, ViewUser)
   volumestate 失效齐全，但**不产生 files 域 checksum 台账 / 审计事件**。幽灵保护：重建来源
   （`rebuilt`）或写穿时远端已存在（`RemoteExisted` 保守记 true）的条目在远端缺失时**不复活**；
   远端后端普遍无 checksum 能力 ⇒ 这类 `local_only` 可能永久滞留且不可淘汰，运维出口是
-  `POST /api/cache/purge?force=true`（原因见 `GET /api/cache/volumes/{name}`）。
+  `POST /api/cache/purge`（body `{"volume": "<卷名>", "force": true}`；`force` 只从 JSON body 读，
+  query 参数不被解析）确认远端内容后显式放弃本地副本。
 - 库内不拉起裸 goroutine+ticker：worker 全部由装配层显式 `Start/Stop`（与 `pkg/recovery`、
   `pkg/server/scheduler` 同一纪律）。
 

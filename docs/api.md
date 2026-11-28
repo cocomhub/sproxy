@@ -1664,9 +1664,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   回落到配置文件基线、`volume_default` 表示未配置任何规则
 - **多实例收敛**：`POST /api/volumes/refresh?volume=<卷>` 在重建索引之外会**顺带重载本卷设置**
   （响应与审计按实际结果描述；重载失败会在 message/detail 中显式给出）
-- 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；未装配 StateStore 时分区
-  为 `read_only`、写入返回明确错误。**多实例**：默认单机用本地兜底 StateStore（CAS 仅进程内），
-  多实例须配 `state_store: mongo`，并用 refresh 重载
+- 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；默认单机部署**惰性绑定本地
+  兜底 StateStore**（CAS 仅进程内），只有设置持久化后端不可用（装配异常）时分区才 `read_only`。
+  **多实例**须配 `state_store: mongo`，并用 refresh 重载
 
 ### 缓存分区（`cache`）
 
@@ -1691,7 +1691,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   `local_only` 补传不受开关影响。`pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
 - 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、私密卷未 `persist_private`、
   池未声明/被禁用/未含本卷 ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。
-- 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；未装配 StateStore 时只读。CAS 冲突 `409`。
+- 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；首次读写时**惰性绑定本地兜底 StateStore**
+  （默认单机部署即可持久化），只有缓存装配本身不存在时才无该分区。CAS 冲突 `409`。
 - 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。
 
 ## 远程卷本地缓存池（`/api/cache`）
@@ -1750,7 +1751,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   - `missing_local_hash`：旧快照条目尚无本地内容 hash（下次补传会补算）；
   - `pending_upload`：无阻塞证据，下次补传会尝试上传；
 - 「远端后端是否提供 checksum 能力」需远端调用，不在本响应内；长期停留在 `remote_existed`
-  且容量吃紧时，确认远端内容后用 `POST /api/cache/purge` + `force=true` 显式放弃本地副本。
+  且容量吃紧时，确认远端内容后在 **JSON body** 用 `force=true` 调 `POST /api/cache/purge` 显式放弃本地副本。
 
 ### POST /api/cache/purge
 

@@ -286,8 +286,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   足迹对整卷跳过形态校验，无法证明该卷密文专用 ⇒ 需要整卷缓存时对该目标卷显式
   `extra.cache.persist_private: true`（否则装配期一次性 Warn 并忽略）。
 - **多卷共池**：推荐**一池一卷**。池的状态库与淘汰/核对都以「卷集合」登记；当前后台新鲜度核对
-  回调只接收 `(ctx, rel)`、不含卷名 ⇒ 多卷共池时**核对不启动**（一次性 Warn，重启后 `unverified`
-  不会自动收敛）。多卷共池的核对需要 `cache.StatFunc` 携带 `EntryRef`（含 Volume），属后续独立任务。
+  回调只接收 `(ctx, rel)`、不含卷名 ⇒ **同池实际被装饰卷 >1 时核对不启动**（声明集合里只有 1 个
+  可缓存卷、其余是私密/关闭卷时不触发；一次性 Warn，重启后 `unverified` 不会自动收敛）。
+  多卷共池的核对需要 `cache.StatFunc` 携带 `EntryRef`（含 Volume），属后续独立任务。
 - **池不可用语义**：池重建失败、或缓存盘被其它进程占用（Unix 非阻塞 `flock` 命中即**禁用整池**）
   ⇒ 引用该池的卷继续**直连远端**（fail-open）；此时该卷不暴露 `cache` 设置分区，写分区返回 `405`。
   缓存盘全部打不开时池降级为「零可用盘」，服务照常启动。Windows 无跨进程文件锁实现（启动日志
@@ -301,8 +302,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   `effective_source`（`runtime` / `baseline`）与 `baseline{enabled,pool,persist_private,purge_on_disable}`。
 - `PUT /api/volumes/{name}/settings/cache` **只接受 `enabled`**（body `{"enabled": true|false}`）；
   `pool` / `persist_private` 是**声明式基线**——它们在构造装饰链时固化，热改需重建装饰链 ⇒
-  以只读基线条目展示，修改需改配置并**重启**。持久化键 `cache/<卷名>`（与 `volume_policy/` 分离），
-  未装配 StateStore 时分区只读。CAS 冲突返回 `409`。
+  以只读基线条目展示，修改需改配置并**重启**。持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；
+  首次读写设置时会**惰性绑定本地兜底 StateStore**（默认单机部署即可持久化），只有缓存装配本身
+  不存在时该分区才不暴露。CAS 冲突返回 `409`。
 - 详见 [api.md](./api.md)「卷详情与设置分区」与「远程卷本地缓存池（`/api/cache`）」。
 
 **状态与恢复**：
@@ -310,15 +312,17 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 - 状态库为单文件快照 `<storage_root>/meta/cache/<pool>.json`（节点本地；`tmp`+rename 原子写；
   可丢弃、启动重建）。持久状态只有 `clean`（与远端一致，可淘汰）/ `unverified`（重建后未核对，
   **不可淘汰**）/ `local_only`（已落本地、远端未成功，**不可淘汰、必须补传**）。
-- 启动重建：完整条目一律先建为 `unverified`（绝不假定 `clean`），中间文件（`.sproxy-staging/`）
-  清理；快照丢失时按远端 `Stat` 收敛。
+- 启动重建：状态库记录与物理事实一致（索引 + size + mtime）时**保留原状态**（含 `clean`）；
+  快照丢失/损坏、记录与物理不一致、或盘上有文件而库中无记录时才建为 `unverified`（**绝不假定
+  `clean`**）。中间文件（`.sproxy-staging/`）在重建时清理；`unverified` 由后台核对收敛。
 - `local_only` 补传经**完整装饰链**的卷视图反向上传：容量账本、可信卷 sidecar、volumestate 失效齐全；
   **不产生 files 域 checksum 台账 / 审计事件**（补传不经 `pkg/files`；台账由后续读路径/巡检回填）。
 - **已知边界：部分 `local_only` 可能永久滞留**。写穿收口时 `RemoteExisted` **保守记 true**（远端
   `Stat` 错误一律按「可能存在」），且多数远端后端不提供 checksum 能力 ⇒ 这类条目既不会收敛为
   `clean`、也不可被淘汰。运维出口：`GET /api/cache/volumes/{name}` 看 `local_only` 条数与**原因**
   （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`），确认远端内容正确后
-  用 `POST /api/cache/purge` + `force=true` 显式丢弃本地副本。
+  调 `POST /api/cache/purge`，**JSON body** 写 `{"volume": "<卷名>", "force": true}` 显式丢弃本地副本
+  （`force` 只从 body 解码，query 参数不被解析）。
 - **staging 与瞬时占用**：`StagingProvider`（中间文件落缓存池 `.sproxy-staging/`）当前只在
   `baidupcs` 且其 `extra.local_root` **未配置**时注入；同时外层写穿 tee 也会回填缓存 ⇒ 外部上传
   场景存在**瞬时 2× 池占用与写放大**（已知取舍，消除需后续把 provider 与 CachedFS 收口到同一
@@ -510,7 +514,9 @@ mesh / relay / p2p 的中继与传输配置：
 
 其他字段（`addr`、`storage_root`、`owner_quotas`、`bucket_limits`、`rate_limit`、
 `server_timeouts`、`max_header_bytes`、`tls.enabled`、`cache_pools`、`volumes[].extra.cache`）需要
-**重启进程**。SIGHUP 时会打印警告说明哪些字段未生效。
+**重启进程**。SIGHUP 会对其中的 `addr`/`storage_root`/`owner_quotas`/`bucket_limits`/`rate_limit`/
+`server_timeouts`/`max_header_bytes`/`tls.enabled` 打印警告；`cache_pools` 与 `volumes[].extra.cache`
+**不热载也不告警**（改动被静默忽略，务必改配置后重启进程）。
 
 远程卷缓存的**运行期**部分不受重启约束：`PUT /api/volumes/{name}/settings/cache`（只接受
 `enabled`）即时生效；`pool` / `persist_private` 属声明式基线，改配置后仍需重启（见

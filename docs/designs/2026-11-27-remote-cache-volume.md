@@ -171,7 +171,7 @@ cache_pools:
     reserve_min: 1GiB
     max_entry_bytes: 16GiB       # 单条目上限，0 = 池的 1/4；超限 nocache
     ttl_verify: 24h
-    verify_budget: 2000          # 每周期最多核对请求数；0 = 按条目数自动（N/86400 上限 8/s）
+    verify_budget: 2000          # 每轮最多核对的条目数；0 = 按条目数自动（以 24h 覆盖全量、速率上限 8/s）
     default_action: cache        # 未命中任何规则时的动作
     policy:                      # 用户规则（内置规则恒先匹配）
       - match: "^[^/]+/user/media/"
@@ -187,7 +187,8 @@ cache_pools:
 - `cache_pools` 为静态配置；在 `docs/config.md` 的重启限制段说明。
 - **零值语义（任务 11）**：`watermark` 与 `ttl_verify` 的显式 `0` 无法与「未配置」区分（viper
   零值歧义）⇒ 一律归一到缺省（0.9 / 24h），**没有「ttl_verify=0 关闭核对」的语义**。
-- **池级 `max_bytes` 不是硬闸（任务 11 裁决）**：只用于展示与 `max_entry_bytes` 缺省推导，
+- **池级 `max_bytes` 不是硬闸（任务 11 裁决）**：**仅用于 `max_entry_bytes` 缺省推导**（池容量 1/4），
+  不进选盘、也不参与用量展示（`/api/cache/pools` 的 `capacity` 按各盘 `max_bytes` 累加）；
   选盘硬约束按每盘 `max_bytes`；需要池总量上限时把额度分摊到各盘。
 
 ### 5.2 卷级开关（复用通用卷设置分区）
@@ -201,7 +202,7 @@ volumes:
         enabled: true
         pool: default
         persist_private: false    # 私密卷默认 false；显式 true 才允许明文落盘
-        purge_on_disable: false
+        purge_on_disable: false    # 当前仅回显（关闭缓存不删条目，清空走 /api/cache/purge）
 ```
 
 - **不新增** `PATCH /api/volumes/{name}/cache`。复用既有
@@ -209,7 +210,9 @@ volumes:
 - 配置模型对齐 `secretdata` 的 block_policy 先例：**声明式基线**（`extra.cache`）+ **运行期覆盖**
   （settings store）+ **`effective_source` 回显**；UI 展示实际生效来源。
 - 关闭语义：立即停止命中与回填（读透传）；已存在的 `local_only` 继续补传。
-- `purge=true` 只删 `clean`；存在 `local_only` 时拒绝并返回待补传数量，`force=true` 才丢弃（UI 二次确认 + 展示字节数）。
+- 按卷（可选路径前缀）清空：命中范围内无 `local_only` 时删除**命中范围内全部条目**（含 `clean` 与
+  `unverified`）；存在 `local_only` 时默认拒绝并返回待补传数量（**不删任何条目**），`force=true`
+  才连同 `local_only` 一起丢弃（UI 二次确认 + 展示字节数）。
 
 ### 5.3 Web UI
 
@@ -294,7 +297,8 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
   **订正（任务 14）**：补传不经 `pkg/files` 域 ⇒ **不产生 files 域 checksum 台账与审计事件**
   （台账由后续读路径/巡检回填）。幽灵保护：重建来源（`rebuilt`）或写穿时 `RemoteExisted`
   保守记 true 的条目，远端缺失时**不回写**；远端后端普遍无 checksum 能力 ⇒ 部分 `local_only`
-  可能永不收敛且不可淘汰，运维出口为 `POST /api/cache/purge?force=true`（原因见
+  可能永不收敛且不可淘汰，运维出口为 `POST /api/cache/purge`（**JSON body** `{"volume": ..., "force": true}`；
+  `force` 只从 body 解码）（原因见
   `GET /api/cache/volumes/{name}`）。
 - 状态库损坏/丢失时 `local_only` 无法重建 ⇒ 明确「接受补传丢失」并在启动告警（不冒充 `clean`）。
 
@@ -550,7 +554,8 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
    （`unverified` 不冒充 `clean`）、路径安全（非法/保留名/大小写冲突/超长）。
 2. **集成**：`CachedFS` over fake FS —— 读命中/未命中、tee 双写、Range 对齐窗口、`WriteIfAbsent`
    先探测（未消费 reader）、删除/改名失效、fail-open 未消费边界、`Inner()` 链。
-3. **崩溃恢复**：`local_only` 补传经完整装饰链（账本/sidecar/台账/volumestate 均校验）；中间文件清理；
+3. **崩溃恢复**：`local_only` 补传经完整装饰链（容量账本/sidecar/volumestate 失效齐全；**不产生
+   files 域 checksum 台账与审计**，见 §7 订正）；中间文件清理；
    状态库删除后的重建语义；用户显式删除优先。
 4. **回归**：`secretdata` 全量（`-race`）、`volumestate`、staging 配额、封印、转存/归档、cloud、
    分块上传（无双份全量副本）。
