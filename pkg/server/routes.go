@@ -301,10 +301,12 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// （legacy 恢复需要看到已就绪的 manager；此处仍属单线程装配期 ⇒ 无数据竞争）。
 	// 顺序：legacy 先（子系统资源就绪）→ 再 WAL 作用域重放。
 	// legacy 集合 = 云任务 + 容量账本（本地热账本启动重建，2026-10-22）+ 上传内核续传（G1：只登记
-	// 待续传会话，不触发网络请求 —— 真正续传在下次上传同一文件时由 uploadcore.ResumeScope 完成）。
+	// 待续传会话，不触发网络请求 —— 真正续传在下次上传同一文件时由 uploadcore.ResumeScope 完成）
+	// + 缓存 local_only 补传（任务 14：补传经完整卷视图，uploader/Stat 由装配层注入）。
 	uploadSink := newUploadResumeSink(log)
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)
+	legacies = append(legacies, cachePools.cacheRecoverLegacies(cachePools.verifyViewsSnapshot())...)
 	if coord := setupRecovery(auditSvc, log, nil, legacies); coord != nil {
 		// **同步**执行：与「云任务构造期恢复」的既有语义一致（恢复完成再对外服务），
 		// 且不留下跨生命周期的后台 goroutine（否则 Close 后仍可能持有存储文件句柄 ✗——

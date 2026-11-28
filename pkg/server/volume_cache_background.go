@@ -33,6 +33,19 @@ type cacheVerifyViews interface {
 	VolumeView(name string, use registry.ViewUse) (syncpkg.FS, bool)
 }
 
+// verifyViewsSnapshot 返回已绑定的卷视图来源（未绑定/已关闭 ⇒ nil）。
+//
+// 供装配层在构造启动恢复入口（local_only 补传）时取同一视图句柄：补传的 Stat 与
+// WriteFile 必须与用户读路径同源，避免两套视图漂移。
+func (w *cacheWiring) verifyViewsSnapshot() cacheVerifyViews {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.verifyViews
+}
+
 // dynamicProbeTargets 汇总需周期探测的动态盘（装配期一次计算，之后只读）。
 func (w *cacheWiring) dynamicProbeTargets() []cacheProbeTarget {
 	if w == nil || w.cfg == nil {
