@@ -126,6 +126,9 @@
     "没有已注册节点": "No registered nodes",
     "没有用户卷": "No user volumes",
     "缓存池": "Cache pools",
+    "没有缓存池": "No cache pools",
+    "池": "Pool",
+    "盘": "Disk",
     "条目": "Entries",
     "待补传": "Pending upload",
   };

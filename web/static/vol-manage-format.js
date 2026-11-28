@@ -166,15 +166,10 @@ function volManageListHtml(opts) {
 }
 
 // cacheSummaryText(v) → 「缓存」列文案：extra.cache 的开关/池摘要（无声明 → '-'）。
-// 格式化**唯一实现**在 cache-pools.js（cacheExtraText）；此处只在模块未加载时回落到 '-'，
-// 不重复实现同一语义（两份实现必然漂移）。浏览器保证 cache-pools.js 先于本文件加载；
-// node --test 走下方 require 分支取同一 CJS 实现。
+// 格式化**唯一实现**在 cache-pools.js（cacheExtraText）；解析只认全局 `cachePools`
+// （本文件末尾同样在 CJS 下 require 一次发布它）——不重复实现同一语义。
 function cacheSummaryText(v) {
   var fn = typeof cachePools !== 'undefined' && cachePools ? cachePools.cacheExtraText : null;
-  if (!fn && typeof module !== 'undefined' && module.exports) {
-    // node --test：cache-pools.js 以 CJS 形态提供同一实现（无全局注入）。
-    fn = require('./cache-pools.js').cacheExtraText;
-  }
   if (!fn) return '-';
   return fn(v && v.extra);
 }
@@ -191,6 +186,8 @@ function volOccupiedText(v) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
+  // CJS/Node：先发布 cache-pools.js 的全局 cachePools（唯一发布点），cacheSummaryText 只读它。
+  require('./cache-pools.js');
   module.exports = {
     volManageFormHtml: volManageFormHtml,
     volManageListHtml: volManageListHtml,

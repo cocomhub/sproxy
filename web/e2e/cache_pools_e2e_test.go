@@ -165,6 +165,24 @@ func TestCachePools_EmptyState(t *testing.T) {
 	}
 }
 
+// cacheE2EOpenVolumeDrawer 进入控制台「卷」分区并打开指定卷详情抽屉。
+func cacheE2EOpenVolumeDrawer(t *testing.T, page playwright.Page, baseURL, volume string) {
+	t.Helper()
+	cacheE2EOpenConsoleSection(t, page, baseURL, "volumes")
+	detailBtn := page.Locator(`#v2-vl-body button[data-volume="` + volume + `"]`)
+	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+	}); err != nil {
+		t.Fatalf("等待详情按钮: %v", err)
+	}
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击详情: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("抽屉未打开: %v", err)
+	}
+}
+
 // TestCacheVolumeCard_ToggleAndPurge 钉住卷详情「本地缓存」卡片的开关 + 清空闭环。
 func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
@@ -226,19 +244,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 		t.Fatalf("Route purge: %v", err)
 	}
 
-	cacheE2EOpenConsoleSection(t, page, baseURL, "volumes")
-	detailBtn := page.Locator(`#v2-vl-body button[data-volume="ext"]`)
-	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
-	}); err != nil {
-		t.Fatalf("等待详情按钮: %v", err)
-	}
-	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
-		t.Fatalf("点击详情: %v", err)
-	}
-	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		t.Fatalf("抽屉未打开: %v", err)
-	}
+	cacheE2EOpenVolumeDrawer(t, page, baseURL, "ext")
 
 	// ① 卡片渲染：开关勾选 / 池 / 生效来源 / 统计（条目 + 待补传原因）。
 	cb := page.Locator("#v2-vd-cache-enabled")
@@ -266,12 +272,11 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	if err := cb.Uncheck(); err != nil {
 		t.Fatalf("取消勾选: %v", err)
 	}
-	if err := page.Locator("#v2-vd-cache-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
-		t.Fatalf("点击保存开关: %v", err)
-	}
-	if _, err := page.WaitForFunction(
-		"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(1500)}); err != nil {
-		t.Fatalf("等待保存请求: %v", err)
+	// 用 ExpectRequest 等真实的 PUT 信号（而不是空等待 + 轮询全局计数）。
+	if _, err := page.ExpectRequest("**/api/volumes/ext/settings/cache", func() error {
+		return page.Locator("#v2-vd-cache-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)})
+	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("保存开关未触发 PUT settings/cache: %v", err)
 	}
 	if putHits.Load() != 1 {
 		t.Fatalf("应发 1 次 PUT settings/cache，got %d", putHits.Load())
@@ -334,5 +339,69 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	}
 	if forced, _ := purgeForce.Load().(bool); !forced {
 		t.Fatal("第二次清空载荷应为 force=true")
+	}
+}
+
+// TestCachePurge_NonLocalOnly409ShowsMessage 锁定 409 的**多义**处理：重建中 / 池关闭的
+// 409 没有 pending，**不得**弹「强制丢弃 N 条」确认（那会误导且 force=true 仍被拒），
+// 必须显示后端 message 并结束请求。
+func TestCachePurge_NonLocalOnly409ShowsMessage(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cacheE2EJSONRoute(t, page, "**/api/volumes", `{"volumes":[{"name":"ext","type":"webdav","mode":"","capacity":0,"usage":0,"state":"healthy"}]}`)
+	cacheE2EJSONRoute(t, page, "**/api/volumes/ext/detail**", cacheE2EDetailBody)
+	cacheE2EJSONRoute(t, page, "**/api/cache/volumes/ext", cacheE2EVolumeStatsBody)
+
+	var purgeCalls atomic.Int64
+	if err := page.Route("**/api/cache/purge", func(route playwright.Route) {
+		purgeCalls.Add(1)
+		// 后端 ErrRebuilding：409 但**无** pending 字段（与 local_only 的 409 同状态码不同语义）。
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusConflict),
+			Body:    playwright.String(`{"success":false,"message":"清空缓存失败（池正在重建）"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route purge: %v", err)
+	}
+
+	cacheE2EOpenVolumeDrawer(t, page, baseURL, "ext")
+	if err := waitLoc(page, "#v2-vd-cache-purge", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("清空按钮未渲染: %v", err)
+	}
+
+	// 普通确认 → 409（无 pending）⇒ 只显示 message，不再弹强制确认。
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击清空: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("首次确认框未打开: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("确认清空: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const b = document.querySelector('#v2-vd-cache-state'); return b && !b.hidden && b.textContent.includes('池正在重建'); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		msg, _ := page.Locator("#v2-vd-cache-state").TextContent()
+		t.Fatalf("非 local_only 的 409 应显示后端 message（%v）: %q", err, msg)
+	}
+	if purgeCalls.Load() != 1 {
+		t.Fatalf("非 local_only 409 后不应再发 POST（共 %d 次）", purgeCalls.Load())
+	}
+	// 不得弹出强制确认（#v2-confirm 应保持隐藏）。
+	if open, _ := page.Locator("#v2-confirm").IsVisible(); open {
+		msg, _ := page.Locator("#v2-confirm-msg").TextContent()
+		t.Fatalf("非 local_only 的 409 不得弹强制确认框: %q", msg)
+	}
+	// 按钮释放，可再次操作（防连点禁用不应永久卡住）。
+	enabled, _ := page.Locator("#v2-vd-cache-purge").IsEnabled()
+	if !enabled {
+		t.Fatal("请求结束后清空按钮应恢复可用")
 	}
 }

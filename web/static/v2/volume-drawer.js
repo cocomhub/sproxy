@@ -249,7 +249,7 @@
     src.id = 'v2-vd-cache-source';
     src.textContent = '缓存池：' + (v.pool || '—') + ' · 生效来源：' +
       (C ? C.cacheSourceLabel(v.effective_source) : (v.effective_source || '—')) +
-      ' · 基线：' + cacheBaselineText(base);
+      ' · 基线：' + (C ? C.cacheBaselineText(base) : '—');
     card.appendChild(src);
 
     if (sec.read_only) {
@@ -307,6 +307,7 @@
     purge.className = 'btn btn-danger btn-sm';
     purge.id = 'v2-vd-cache-purge';
     purge.textContent = '清空缓存';
+    purge.disabled = purgeBusy;
     purge.addEventListener('click', purgeCache);
     bar.appendChild(purge);
     card.appendChild(bar);
@@ -319,16 +320,6 @@
 
     box.appendChild(card);
     loadCacheStats(state.name);
-  }
-
-  /** cacheBaselineText：声明式基线摘要（enabled/pool/persist_private/purge_on_disable）。 */
-  function cacheBaselineText(base) {
-    if (!base || typeof base !== 'object') { return '—'; }
-    var enabled = base.enabled === false ? '关闭' : '开启';
-    var text = enabled + ' · 池 ' + (base.pool || '—');
-    if (base.persist_private) { text += ' · 私密卷落盘'; }
-    if (base.purge_on_disable) { text += ' · 关闭时清空'; }
-    return text;
   }
 
   /** 读取单卷缓存统计（404 = 未启用缓存，显式提示；其它错误展示原因）。 */
@@ -379,10 +370,19 @@
     });
   }
 
-  /** 清空缓存：先普通清空；命中 local_only（409）时二次确认后 force=true。 */
+  /** 清空请求进行中：禁用按钮并阻断重复入口（防连点弹出多个确认框）。 */
+  var purgeBusy = false;
+
+  function setPurgeBusy(busy) {
+    purgeBusy = !!busy;
+    var btn = el('v2-vd-cache-purge');
+    if (btn) { btn.disabled = purgeBusy; }
+  }
+
+  /** 清空缓存：先普通清空；**仅当** 409 且 pending>0（local_only）时二次确认后 force=true。 */
   function purgeCache() {
     var C = pools();
-    if (!window.v2confirm) { return; }
+    if (purgeBusy || !window.v2confirm) { return; }
     var msg = C ? C.cachePurgeConfirmMessage(state.name, state.cacheStats)
       : ('清空卷 ' + state.name + ' 的本地缓存？远端数据不受影响。');
     window.v2confirm({ title: '清空本地缓存', message: msg, okText: '清空', danger: true },
@@ -391,6 +391,7 @@
 
   function postPurge(force) {
     if (!api) { return Promise.resolve(); }
+    setPurgeBusy(true);
     var payload = { volume: state.name };
     if (force) { payload.force = true; }
     return api.request('POST', '/api/cache/purge', {
@@ -400,18 +401,23 @@
       return resp.text().then(function (txt) {
         var body = {};
         if (txt) { try { body = JSON.parse(txt); } catch (e) { body = {}; } }
-        if (resp.status === 409 && !force) {
+        // 409 是**多义**状态：只有 local_only 待补传（pending>0）才允许强制丢弃；
+        // ErrRebuilding / ErrPoolClosed 的 409 没有 pending，此时弹「强制丢弃 N 条」会误导且
+        // force=true 仍会被拒——必须显示后端 message 并结束。
+        if (resp.status === 409 && !force && Number(body.pending) > 0) {
           var C = pools();
-          var pending = Number(body.pending) ||
-            (state.cacheStats && state.cacheStats.local_only && state.cacheStats.local_only.count) || 0;
+          var pending = Number(body.pending);
           var msg = C ? C.cachePurgeForceConfirmMessage(state.name, pending)
             : ('强制丢弃 ' + pending + ' 条尚未补传远端的本地副本？不可恢复。');
+          // 二次确认期间由 modal 遮罩阻断页面点击；先释放 busy，确保用户取消后按钮可用。
+          setPurgeBusy(false);
           if (window.v2confirm) {
             window.v2confirm({ title: '存在待补传副本', message: msg, okText: '强制丢弃', danger: true },
               function () { postPurge(true); });
           }
           return;
         }
+        setPurgeBusy(false);
         if (!resp.ok) {
           cacheBanner('清空失败：' + (body.message || ('HTTP ' + resp.status)), 'warn');
           return;
@@ -423,6 +429,7 @@
         return loadCacheStats(state.name);
       });
     }).catch(function (e) {
+      setPurgeBusy(false);
       cacheBanner('清空失败：' + (e && e.message ? e.message : e), 'warn');
     });
   }

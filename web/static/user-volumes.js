@@ -35,12 +35,11 @@
   // ---- 用户卷表格（GET /api/volumes/user → 列表渲染） ----
   // 列：卷名 / 类型 / 容量 / 已用 / 缓存 / 操作（删除）。owner 由服务端按认证派生，客户端不显示。
   // 「缓存」列复用 cache-pools.js 的 cacheExtraText（extra.cache 摘要，格式化唯一实现）。
+  // 解析只认全局 `cachePools`（cache-pools.js 是唯一发布点）；CJS/Node 下由首次 require 发布。
+  if (typeof module === 'object' && module.exports) { require('./cache-pools.js'); }
+
   function cacheExtraSummary(extra) {
-    var p = (typeof cachePools !== 'undefined' && cachePools) ? cachePools : null;
-    if (!p && typeof module === 'object' && module.exports) {
-      // node --test：cache-pools.js 以 CJS 形态提供同一实现（无全局注入）。
-      try { p = require('./cache-pools.js'); } catch (e) { p = null; }
-    }
+    var p = typeof cachePools !== 'undefined' ? cachePools : null;
     return p && p.cacheExtraText ? p.cacheExtraText(extra) : '-';
   }
 

@@ -6,12 +6,12 @@
 // 覆盖（设计 §5.3）：
 //   - 用量/命中率格式化（formatCacheUsage：字节 + 百分比，单一实现）；
 //   - 池视图归一化（服务端 snake_case → 前端 camelCase，含每盘明细）；
-//   - 单卷统计文案（条目/字节/local_only 原因分解）；
+//   - 单卷统计文案（条目/字节/local_only 原因分解）与基线/来源文案；
 //   - 清空确认文案（普通清空 / local_only 强制丢弃两种）；
 //   - 旧版卷列表的 extra.cache 摘要列。
 //
-// 实现用 ESM `import`（与本任务简报一致）；cache-pools.js 自身是 UMD：浏览器以经典脚本
-// 加载（挂 window.v2cachePools），Node 侧经 CJS 命名导出被 import 静态识别。
+// 实现用 ESM `import`（与本任务简报一致）；cache-pools.js 自身是 classic script + CJS：
+// 浏览器以 `<script>` 加载（挂全局 `cachePools`），Node 侧经 CJS 命名导出被 import 静态识别。
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +28,7 @@ import {
   formatCacheVolumeStats,
   localOnlyReasonText,
   cacheSourceLabel,
+  cacheBaselineText,
   cacheExtraText,
   cachePurgeConfirmMessage,
   cachePurgeForceConfirmMessage,
@@ -137,6 +138,19 @@ test('cacheSourceLabel：运行期覆盖 / 配置文件基线 / 未知', () => {
   assert.equal(cacheSourceLabel('baseline'), '配置文件基线');
   assert.equal(cacheSourceLabel(''), '—');
   assert.equal(cacheSourceLabel('other'), '—');
+});
+
+test('cacheBaselineText：声明式基线摘要（enabled/pool/persist_private/purge_on_disable）', () => {
+  assert.equal(cacheBaselineText({ enabled: true, pool: 'default' }), '开启 · 池 default');
+  assert.equal(cacheBaselineText({ enabled: false, pool: 'p1' }), '关闭 · 池 p1');
+  assert.equal(
+    cacheBaselineText({ enabled: true, pool: 'p1', persist_private: true, purge_on_disable: true }),
+    '开启 · 池 p1 · 私密卷落盘 · 关闭时清空',
+  );
+  // 缺池/非法输入：显式占位，不抛错。
+  assert.equal(cacheBaselineText({ enabled: true }), '开启 · 池 —');
+  assert.equal(cacheBaselineText(null), '—');
+  assert.equal(cacheBaselineText('x'), '—');
 });
 
 test('cacheExtraText：extra.cache → 开关/池摘要（旧版卷列表列）', () => {

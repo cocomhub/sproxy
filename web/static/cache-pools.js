@@ -10,11 +10,16 @@
 //   PUT  /api/volumes/{name}/settings/cache  卷级开关（复用通用卷设置分区）
 //
 // 设计约定（与 web/static 根下既有纯函数模块一致）：
-//   - 本文件是 classic script（无 import/export）：浏览器挂 window.v2cachePools，Node 经
-//     module.exports 供 `node --test`（测试用 ESM 命名导入，靠 CJS 静态命名导出识别）。
+//   - 本文件是 classic script（无 import/export）：浏览器挂全局 `cachePools`，Node 侧同时写入
+//     `globalThis.cachePools` 并经 `module.exports` 供 `node --test`（测试用 ESM 命名导入）。
+//     消费脚本只读全局 `cachePools` 即可——**不要**再各自写 `typeof cachePools/require(...)`
+//     的解析胶水（本文件是唯一发布点）。
 //   - 文本格式化/归一化全部是纯函数（无 DOM、无网络），DOM 装配集中在 init/load/render。
 //   - 中文文案；命中率只在服务端给出 hits/misses 时渲染，**不伪造**（当前 HTTP 面未暴露，
 //     百分比恒来自 /metrics；UI 显示「—」并指向 /metrics）。
+//   - `formatCacheBytes`（二进制 KiB 档）与旧模块的 `formatSize`（十进制 GB 档）**用途不同、
+//     不可混用**：前者用于缓存池/条目等运维数值（与 /metrics 的字节口径一致），后者用于卷容量
+//     等旧页面展示；同一页面内混用会出现「1 GiB」与「1.07 GB」并存。新增缓存相关展示一律用本文件。
 
 'use strict';
 
@@ -26,7 +31,8 @@
     return isFinite(n) && n > 0 ? n : 0;
   }
 
-  /** 字节 → 人类可读（二进制单位，>=1 KiB 保留 1 位小数；非法/负数 → "0 B"）。 */
+  /** 字节 → 人类可读（**二进制 KiB 档**，>=1 KiB 保留 1 位小数；非法/负数 → "0 B"）。
+   *  与旧模块的 `formatSize`（十进制 GB 档）用途不同、不可混用，见文件头注释。 */
   function formatCacheBytes(n) {
     var v = Number(n);
     if (!isFinite(v) || v <= 0) { return '0 B'; }
@@ -158,6 +164,16 @@
     return '—';
   }
 
+  /** 声明式基线摘要（enabled/pool/persist_private/purge_on_disable）；缺失 → "—"。 */
+  function cacheBaselineText(base) {
+    if (!base || typeof base !== 'object') { return '—'; }
+    var enabled = base.enabled === false ? '关闭' : '开启';
+    var text = enabled + ' · 池 ' + (base.pool || '—');
+    if (base.persist_private) { text += ' · 私密卷落盘'; }
+    if (base.purge_on_disable) { text += ' · 关闭时清空'; }
+    return text;
+  }
+
   /** extra.cache → 摘要（旧版「我的卷」列表的缓存列）：无声明 → "-"。 */
   function cacheExtraText(extra) {
     var c = extra && typeof extra === 'object' ? extra.cache : null;
@@ -201,6 +217,7 @@
     localOnlyReasonText: localOnlyReasonText,
     formatCacheVolumeStats: formatCacheVolumeStats,
     cacheSourceLabel: cacheSourceLabel,
+    cacheBaselineText: cacheBaselineText,
     cacheExtraText: cacheExtraText,
     cachePurgeConfirmMessage: cachePurgeConfirmMessage,
     cachePurgeForceConfirmMessage: cachePurgeForceConfirmMessage,
@@ -279,7 +296,8 @@
     return a.json('GET', '/api/cache/pools')
       .then(function (body) { render(normalizePools(body)); })
       .catch(function (e) {
-        render([]);
+        // 失败只显 banner：不 render([])，否则刷新失败会把已渲染的池表清空并显示「没有缓存池」
+        // （把服务端故障伪装成「未配置」）。
         banner('缓存池列表读取失败：' + (e && e.message ? e.message : e), 'warn');
       });
   }
@@ -307,7 +325,8 @@
     return load();
   }
 
-  if (typeof window !== 'undefined') { window.cachePools = API; }
+  // 唯一发布点：浏览器/Node 都用全局 `cachePools`（其他脚本只读它，不做 module 解析胶水）。
+  if (typeof globalThis !== 'undefined') { globalThis.cachePools = API; }
   // CJS 静态命名导出：`node --test` 里可 `import { formatCacheUsage } from './cache-pools.js'`。
   // 注意：web/static 根下的经典脚本必须走 `module.exports`，不能用 ESM `export` —— 浏览器以
   // `<script>`（非 type=module）加载，且其他脚本按全局标识符引用它。`node --test` 的 ESM 入口
@@ -325,6 +344,7 @@
     module.exports.localOnlyReasonText = localOnlyReasonText;
     module.exports.formatCacheVolumeStats = formatCacheVolumeStats;
     module.exports.cacheSourceLabel = cacheSourceLabel;
+    module.exports.cacheBaselineText = cacheBaselineText;
     module.exports.cacheExtraText = cacheExtraText;
     module.exports.cachePurgeConfirmMessage = cachePurgeConfirmMessage;
     module.exports.cachePurgeForceConfirmMessage = cachePurgeForceConfirmMessage;
