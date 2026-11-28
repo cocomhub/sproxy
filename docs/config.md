@@ -241,7 +241,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 
 远程卷（webdav / sftp / ftp / s3 / baidupcs / federated 等）开启后，文件读写经本地缓存池加速：
 完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目；本地空间不足按 LRU 淘汰。
-**缓存是加速器、不是真相源**：故障/未命中/损坏一律回源（fail-open），不得中断业务。
+**缓存是加速器、不是真相源**：打开/写盘失败、容量不足、淘汰中、策略拒绝等一律回源或直传
+（fail-open），不中断业务；后台核对按远端大小（及可得的 mtime）清出陈旧条目。**本地副本不做
+内容级校验**（读命中不重算摘要）——字节级损坏靠远端核对/`pkg/files` 巡检发现，属已知边界。
 
 **静态池配置**（`cache_pools`，改动需**重启进程**）：
 
@@ -258,7 +260,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `cache_pools[].verify_budget` | int | `0` | 每轮最多核对的条目数；`0` = 按条目数自动（以 24h 覆盖全量、速率上限 8/s），负值非法 |
 | `cache_pools[].default_action` | string | `cache` | 未命中任何用户规则时的动作：`cache` / `nocache` |
 | `cache_pools[].policy[]` | []object | (空) | 用户规则（内置规则**恒先生效且不可覆盖**：非 `user` 桶（meta/trash/version/chunk/…）、`.meta` sidecar、配额账本、`.sproxy-` 预留前缀一律 `nocache`）。字段见下 |
-| `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`） |
+| `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`）。**空串当前不报错**：空正则匹配一切路径（等价 catch-all 规则，优先级按 `priority`）——校验只要求可编译，空串的拒绝由后续收紧（`pkg/volume/cache` 侧） |
 | `policy[].min_bytes` / `.max_bytes` | ByteSize | `0` | 体积**闭区间**（0 = 该侧不限；负值非法） |
 | `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
 | `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**当前 `whole` 仅解析校验，尚未改变落盘粒度**（读路径固定 4 MiB 对齐窗口，`whole` 为预留；粒度的运行期归属见设计 §10） |
@@ -274,21 +276,38 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 |---|---|---|---|
 | `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
 | `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
-| `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷不被装饰（读透传） |
-| `extra.cache.purge_on_disable` | bool | `false` | **当前仅作声明式基线回显**（UI/设置分区展示）；关闭缓存**不会**删除已落盘条目（重新开启即复用）。需要删条目请用 `POST /api/cache/purge` |
+| `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
+| `extra.cache.purge_on_disable` | bool | `false` | **当前仅作声明式基线回显**（UI/设置分区展示；见下方「未接线声明」）；关闭缓存**不会**删除已落盘条目（重新开启即复用）。需要删条目请用 `POST /api/cache/purge` |
 
+- **未接线声明**（与实现一致，避免按文档误判行为）：`purge_on_disable`、`policy[].part: whole`
+  与 `policy[].ttl` 目前**只解析校验、不改变运行行为**——关闭开关不删条目；落盘粒度恒为
+  4 MiB 对齐窗口（`whole` 为预留）；淘汰恒按 LRU + `ttl_verify` 核对（TTL 过期淘汰未接线）。
+- **`extra.cache.pool` 缺省**：段存在但没写 `pool` 且没写 `enabled: true` 时**启动不报错**，
+  但该卷不会被装饰（引用不到池 ⇒ 不缓存）；`enabled: true` 缺 `pool` 则启动 fail-closed 拒绝。
 - 本地卷忽略 `extra.cache`（本身已是本地 I/O，无收益）；未知卷 / 包装卷（`secretdata` / `secrets`
   等封装卷自身）不装饰——封装卷对外是解密视图，缓存会落明文；请把 `extra.cache` 配到其**源卷**。
-- **secretdata 源卷的密文放行**：装配期从 `type: secretdata` 的 `extra.target`（`<卷>/<子路径>`）
+- **secretdata 源卷的密文放行**：从 `type: secretdata` 的 `extra.target`（`<卷>/<子路径>`）
   与 `extra.source`（`<卷>:<子路径>`）自动推导「密文可缓存」的前缀，**无需 `persist_private`**，
   但**只接受非空且自身属于 `user` 桶的路径前缀**；`extra.secret_url` 指向的密钥卷**永不**登记
-  （那里是密钥材料，缓存它=复制密钥明文）。**整卷 target / `source: "<卷>:"` 不自动放行**——封装
+  （那里是密钥材料，缓存它=复制密钥明文）。登记是**请求期实时判据**（不固化在装饰时刻），
+  运行期新建 secretdata 立即生效、删除 wrapper 立即撤销该前缀（同一前缀被多个 wrapper 引用时
+  按引用计数，删光最后一个才撤销）。用户面（用户卷）声明的前缀**首段必须等于调用者 owner**，
+  跨租户前缀 fail-closed（一次性 Warn + 不登记）。**整卷 target / `source: "<卷>:"` 不自动放行**——封装
   足迹对整卷跳过形态校验，无法证明该卷密文专用 ⇒ 需要整卷缓存时对该目标卷显式
   `extra.cache.persist_private: true`（否则装配期一次性 Warn 并忽略）。
-- **多卷共池**：推荐**一池一卷**。池的状态库与淘汰/核对都以「卷集合」登记；当前后台新鲜度核对
-  回调只接收 `(ctx, rel)`、不含卷名 ⇒ **同池实际被装饰卷 >1 时核对不启动**（声明集合里只有 1 个
-  可缓存卷、其余是私密/关闭卷时不触发；一次性 Warn，重启后 `unverified` 不会自动收敛）。
-  多卷共池的核对需要 `cache.StatFunc` 携带 `EntryRef`（含 Volume），属后续独立任务。
+- **多卷共池：静态配置 fail-closed 拒绝**（2026-11-28）。缓存条目的物理名**不含卷名**（由
+  owner/路径/窗口派生）⇒ 两个远程卷在同一池写同一相对路径会**共用同一个物理文件**（A 卷回填的
+  字节被 B 卷当成本卷缓存命中，删除/失效互相误伤）。因此 `cache_pools` 的启动校验要求**一池
+  一卷**：同一池被 >1 个**远程内容卷**的 `extra.cache.pool` 引用即拒绝启动（`enabled: false`
+  的引用同样计数，因为重启重建仍要与该池的条目归属对齐）。包装/密钥卷（`secretdata` / `secrets`）
+  自身不产生缓存条目（其 `extra.cache` 装配期被忽略并 Warn），与目标卷共池**不**触发该拒绝。
+  **运行期新建的用户卷不在本校验面内**（静态配置段不可见）：运行期同池第二卷仍会被装饰，
+  物理名碰撞风险需运维按「一池一卷」约束规避（此时后台核对 worker 会按多卷规则停用）。
+- **核对 worker 的条件**：后台新鲜度核对回调只接收 `(ctx, rel)`、不含卷名 ⇒ **同池实际被装饰
+  卷 >1 时核对不启动**（一次性 Warn，重启后 `unverified` 不会自动收敛；声明集合里只有 1 个可
+  缓存卷、其余未开缓存时不触发）。运行期同池第二卷加入会**停掉**已运行的 worker（防把 B 的
+  rel 打到 A 的后端误删条目）。多卷共池的核对需要 `cache.StatFunc` 携带 `EntryRef`（含 Volume），
+  属后续独立任务。
 - **池不可用语义**：池重建失败、或缓存盘被其它进程占用（Unix 非阻塞 `flock` 命中即**禁用整池**）
   ⇒ 引用该池的卷继续**直连远端**（fail-open）；此时该卷不暴露 `cache` 设置分区，写分区返回 `405`。
   缓存盘全部打不开时池降级为「零可用盘」，服务照常启动。Windows 无跨进程文件锁实现（启动日志

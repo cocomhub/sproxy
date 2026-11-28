@@ -145,7 +145,7 @@ test('cacheBaselineText：声明式基线摘要（enabled/pool/persist_private/p
   assert.equal(cacheBaselineText({ enabled: false, pool: 'p1' }), '关闭 · 池 p1');
   assert.equal(
     cacheBaselineText({ enabled: true, pool: 'p1', persist_private: true, purge_on_disable: true }),
-    '开启 · 池 p1 · 私密卷落盘 · 关闭时清空',
+    '开启 · 池 p1 · 私密卷落盘 · 声明关闭时清空（当前未接线）',
   );
   // 缺池/非法输入：显式占位，不抛错。
   assert.equal(cacheBaselineText({ enabled: true }), '开启 · 池 —');

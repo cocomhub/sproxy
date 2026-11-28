@@ -309,3 +309,40 @@ func TestNewVolumeBackend_ImplicitTempFlag(t *testing.T) {
 		t.Fatal("未配置 LocalRoot 时 tempImplicit 必须为 true")
 	}
 }
+
+// TestStorageFS_WriteFile_UnknownSizeSkipsProviderStaging 锁定 Important-5：未知声明大小
+// （size<=0）的写**不进入** provider staging——provider 中间文件的写入上限校验/配额记账
+// 都依赖声明大小，未知大小只能「写满再说」，盘满或声明不符时会把缓存池的中间态优化升级成
+// 上传业务错误。未知大小退回既有本地临时目录，上传仍须成功。
+func TestStorageFS_WriteFile_UnknownSizeSkipsProviderStaging(t *testing.T) {
+	t.Parallel()
+	st := newFakeStorage()
+	fs, err := NewStorageFS(st, "") // temp 未配置 ⇒ 允许 provider 接管
+	if err != nil {
+		t.Fatalf("NewStorageFS: %v", err)
+	}
+	prov := &fakeStagingProvider{dir: t.TempDir(), label: "p"}
+	fs.SetStagingProvider("v", prov)
+
+	content := "unknown-size-content"
+	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{Owner: "o"}, "o/user/u.bin",
+		strings.NewReader(content), -1, 0); werr != nil {
+		t.Fatalf("WriteFile(-1): %v", werr)
+	}
+	if n := prov.attemptsCount(); n != 0 {
+		t.Fatalf("未知大小不应尝试 provider staging（attempts=%d）", n)
+	}
+	got, ok := st.files["o/user/u.bin"]
+	if !ok || string(got.data) != content {
+		t.Fatalf("未知大小写应经本地临时目录成功上传: ok=%v got=%q", ok, got.data)
+	}
+
+	// 对照：声明大小已知时仍走 provider（能力不退化）。
+	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{Owner: "o"}, "o/user/k.bin",
+		strings.NewReader(content), int64(len(content)), 0); werr != nil {
+		t.Fatalf("WriteFile(size): %v", werr)
+	}
+	if alloc, commits, _ := prov.counts(); alloc != 1 || commits != 1 {
+		t.Fatalf("已知大小应走 provider staging: alloc=%d commit=%d", alloc, commits)
+	}
+}

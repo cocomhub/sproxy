@@ -395,7 +395,7 @@ func (s *SecretdataFS) uploadBlobStagedDeferred(ctx context.Context, rel, contai
 		Path:          tmp,
 		DeferVerify:   true,
 	})
-	return s.inner.WriteFile(wctx, storagepkg.LogicalKey{}, path.Join(container, name), f, int64(len(data)), mt)
+	return deliverStaged(wctx, s.inner, path.Join(container, name), tmp, f, int64(len(data)), mt)
 }
 
 // uploadBlob 上传数据/元数据字节到底层（mtime 打散由调用方给定 mt）。

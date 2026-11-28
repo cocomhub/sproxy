@@ -531,25 +531,26 @@ func TestWiring_VerifySkippedForMultiVolumePool(t *testing.T) {
 }
 
 // TestWiring_VerifyUsesDecoratedSet 判据是「实际被装饰卷」而非声明集合：同池声明了
-// 私密卷（未 persist_private，不装饰）+ 可缓存卷 ⇒ 仍应启动核对。
+// **未开启缓存**的卷（无 extra.cache，不装饰）+ 可缓存卷 ⇒ 仍应启动核对。
+//
+// 注：私密卷只要声明了 extra.cache 就会被装饰（Important-2：密文前缀请求期判定），因此
+// 这里用「未声明缓存」的卷表达「声明了但不装饰」的情形。
 func TestWiring_VerifyUsesDecoratedSet(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.Volumes = append(cfg.Volumes,
 			VolumeConfig{Name: "ext1", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
-			// 私密卷同池（默认不缓存，不装饰）。
-			VolumeConfig{Name: "priv1", Type: "webdav", Extra: cacheWiringExtra(false)},
+			// 同池声明但未开缓存（无 extra.cache）⇒ 不装饰。
+			VolumeConfig{Name: "nocache1", Type: "webdav"},
 		)
 	})
 	raw := &extFS{files: map[string]string{}}
 	if _, ok := w.decorate("ext1", raw).(*cache.CachedFS); !ok {
 		t.Fatal("ext1 应被装饰")
 	}
-	if got := w.decorate("priv1", &extFS{files: map[string]string{}}); got != raw && got != nil {
-		// 私密卷返回自己的 raw（不是 CachedFS）。仅为防御：断言类型。
-		if _, isCached := got.(*cache.CachedFS); isCached {
-			t.Fatal("未 persist_private 的私密卷不应被装饰")
-		}
+	other := &extFS{files: map[string]string{}}
+	if got := w.decorate("nocache1", other); got != other {
+		t.Fatalf("未声明 extra.cache 的卷不应被装饰（got %T）", got)
 	}
 	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
 	w.startVerify(views)
@@ -1163,9 +1164,11 @@ func TestCacheSettings_LazyBindLocalFallback(t *testing.T) {
 	}
 }
 
-// TestCacheSettings_PrivateVolumeWithoutPersistHasNoSection 私密卷未 persist_private 时
-// 不会被缓存装饰 ⇒ 不暴露 cache 分区（否则分区可写却无对象可控制）。
-func TestCacheSettings_PrivateVolumeWithoutPersistHasNoSection(t *testing.T) {
+// TestCacheSettings_PrivateVolumeWithoutPersistExposesSectionButDeniesContent 私密卷未
+// persist_private 时**仍暴露 cache 分区**（装饰器恒存在，密文前缀在请求期实时判定，
+// Important-2）——但分区可用不等於内容会被缓存：策略对私有上下文的明文路径恒 nocache，
+// 只有显式 persist_private 或运行期登记的密文前缀子树才放行。
+func TestCacheSettings_PrivateVolumeWithoutPersistExposesSectionButDeniesContent(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
@@ -1185,16 +1188,16 @@ func TestCacheSettings_PrivateVolumeWithoutPersistHasNoSection(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET = %d body=%s", rr.Code, rr.Body.String())
 	}
-	var got struct {
-		Settings []registry.VolumeSettings `json:"settings"`
+	view := findCacheSection(t, rr.Body.Bytes())
+	if !view.Enabled || view.Baseline.PersistPrivate {
+		t.Fatalf("私密卷基线回显不符: %+v", view)
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
-		t.Fatalf("解析: %v", err)
+	policy, err := w.policyFor(cacheWiringTestPool, "priv", false, w.cipherPrefixesProvider("priv"))
+	if err != nil {
+		t.Fatalf("policyFor: %v", err)
 	}
-	for _, s := range got.Settings {
-		if s.Key == cacheSettingsSection {
-			t.Fatalf("未 persist_private 的私密卷不应暴露 cache 分区：%+v", s)
-		}
+	if d := policy.Decide("alice/user/plain.bin", 10, cache.EntryContext{Private: true}); d.Action != cache.ActionNoCache {
+		t.Errorf("未 persist_private 的私密卷不得缓存明文，got %v", d.Action)
 	}
 }
 
@@ -1410,5 +1413,57 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 	}
 	if _, ok := pool.Lookup(outside); !ok {
 		t.Fatal("前缀边界（dirish.txt）不得被误伤")
+	}
+}
+
+// TestWiring_DisableRecyclesResources 锁定 P3-1：装配失败路径必须走完整 Close（回收池/
+// worker/文件锁），不能只摘进程级装饰器——泄漏的池句柄与 cache 盘锁会挡住下一次启动。
+func TestWiring_DisableRecyclesResources(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, nil)
+	if w.pool(cacheWiringTestPool) == nil {
+		t.Fatal("前置：池应已打开")
+	}
+	w.Disable()
+	if w.pool(cacheWiringTestPool) != nil {
+		t.Fatal("Disable 后池应已关闭并从 wiring 摘除")
+	}
+	w.mu.Lock()
+	closed := w.closed
+	locks := len(w.locks)
+	w.mu.Unlock()
+	if !closed || locks != 0 {
+		t.Fatalf("Disable 应完成关闭：closed=%v locks=%d", closed, locks)
+	}
+}
+
+// TestWiring_CloseStopsVerifyAndClearsViews 锁定 P3-3：Close 必须走 `stopVerify` 的单一
+// 实现（注销登记 + StopVerify + 清卷视图）——留着 `verifyViews` 会让关闭后的 forgetVolume
+// 仍尝试重估核对接线（对已关闭池发 Stat）。
+func TestWiring_CloseStopsVerifyAndClearsViews(t *testing.T) {
+	t.Parallel()
+	w2, _ := newCacheOpsFixture(t, nil)
+	vs := registry.NewSet(
+		[]volume.Volume{{Name: "main"}, {Name: "ext", Type: "webdav", DirectLink: true}},
+		nil, nil, nil, "main",
+	)
+	t.Cleanup(func() { _ = vs.Close() })
+	w2.bindVolumeSet(vs)
+	w2.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
+	w2.mu.Lock()
+	_, started := w2.verifyPools[cacheWiringTestPool]
+	w2.mu.Unlock()
+	if !started {
+		t.Fatal("前置：单卷池应已启动核对")
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	w2.mu.Lock()
+	views := w2.verifyViews
+	pools := len(w2.verifyPools)
+	w2.mu.Unlock()
+	if views != nil || pools != 0 {
+		t.Fatalf("Close 必须清空核对接线：views=%v pools=%d", views != nil, pools)
 	}
 }

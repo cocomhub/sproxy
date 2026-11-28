@@ -5,10 +5,13 @@ package secretdata
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
+	storagepkg "github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -55,4 +58,36 @@ func (s *SecretdataFS) writeFileFromStagedPath(ctx context.Context, relPath, sta
 	// 以可 seek 的 *os.File 为源 ⇒ 写路径走**流式加密**（内存峰值 O(单块上限)），
 	// 而不是把整份内容读进内存。
 	return s.writeFileOpt(syncpkg.WithoutStagedLocalPath(ctx), relPath, f, size, mtime, -1, false)
+}
+
+// deliverStaged 把**本卷产出的密文本地文件**交给内层写入 dst（写穿的唯一交付拨杆）。
+//
+// 为什么必须优先走能力接口（Important-1，两路审查独立确认）：内层若是 `CachedFS`，它的
+// `sync.StagedPathReuse` 实现会把 staged 文件 `copyStagedInto` 回填到本地缓存条目；而它的
+// `WriteFile` 只是「把 tee 交给更内层」——更内层（如 baidupcs `StorageFS.WriteFile`）见 ctx
+// 带 staged 路径会**直接 PutFromStagedPath、不读 tee** ⇒ 写穿回填永不发生，且 settle 把
+// 「本地不完整」判为 Abort 并强清该对象的旧条目（每次写多一次强清）。
+//
+// 直接调 `WriteFromStagedPath` 后，CachedFS 先把内容复制进缓存中间文件再委托更内层，
+// baidupcs 与缓存层都消费同一份路径 ⇒ 回填与远端写都成立。
+//
+// ctx **必须剥离**继承来的 staged 路径：本层交给内层的「内容」是**密文本地产物**，只经
+// 参数表达；若 ctx 仍带着调用方的明文源路径，内层会把它当成要上传的内容（明文进入密文
+// 位置）。`WriteFromStagedPath` 的双方契约也正是 `stagedPath` 只读、生命周期归调用方。
+//
+// 内层未实现 `StagedPathReuse` ⇒ 保持既有 ctx 通道（`WriteFile` + ctx 里的本层密文暂存
+// 路径）：那些内层（自定义包装/测试替身）只认 ctx，剥离会让它们二次拷贝。
+func deliverStaged(ctx context.Context, inner syncpkg.FS, dst, stagedPath string, f *os.File, size, mtime int64) error {
+	sp, ok := inner.(syncpkg.StagedPathReuse)
+	if !ok {
+		return inner.WriteFile(ctx, storagepkg.LogicalKey{}, dst, f, size, mtime)
+	}
+	if err := sp.WriteFromStagedPath(syncpkg.WithoutStagedLocalPath(ctx), dst, stagedPath, size, mtime); err == nil ||
+		!errors.Is(err, syncpkg.ErrUnsupported) {
+		return err
+	}
+	if _, serr := f.Seek(0, io.SeekStart); serr != nil {
+		return fmt.Errorf("secretdata: 回退流式写前回绕源失败: %w", serr)
+	}
+	return inner.WriteFile(ctx, storagepkg.LogicalKey{}, dst, f, size, mtime)
 }

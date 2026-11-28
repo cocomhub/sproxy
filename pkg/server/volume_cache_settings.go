@@ -71,8 +71,12 @@ type cacheSettingsView struct {
 // cacheBaseline 返回某卷的声明式缓存基线（未声明/不可装饰/未引用**可用池** ⇒ false）。
 //
 // 判据与装饰决策同源（`decorateRemote`/`buildCachedFS`）：只有「确实会被缓存装饰」的
-// 远程卷才暴露 `cache` 分区——否则分区可写却无对象可控制（私密卷未 persist_private、
-// 包装卷、池未声明/被禁用等），会让运维以为开关生效。
+// 远程卷才暴露 `cache` 分区——否则分区可写却无对象可控制（包装卷、池未声明/被禁用等），
+// 会让运维以为开关生效。
+//
+// **私密卷必须同样返回 true**（Important-2）：装饰链对私密卷恒存在（策略默认 nocache，
+// 密文前缀在请求期实时判定），若这里因「未 persist_private / 暂无密文前缀」返回 false，
+// 就会出现 GET 不列出分区而 PUT 405、与「装饰器实际存在」自相矛盾的情形。
 func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool) {
 	if w == nil {
 		return config.VolumeCacheExtra{}, false
@@ -100,9 +104,6 @@ func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool)
 		if _, in := declared[name]; !in {
 			return config.VolumeCacheExtra{}, false
 		}
-	}
-	if volumeTypePrivate(info.typ, info.directLink) && !ex.PersistPrivate && !w.isCipherSource(name) {
-		return config.VolumeCacheExtra{}, false
 	}
 	return ex, true
 }

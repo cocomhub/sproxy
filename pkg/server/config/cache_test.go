@@ -611,3 +611,69 @@ func TestCaseInsensitiveFS(t *testing.T) {
 		}
 	}
 }
+
+// TestCachePools_RejectsMultiVolumePool 锁定 Important-4 的启动 fail-closed：同一池被多个
+// 远程内容卷引用时拒绝（缓存物理名不含卷名 ⇒ 多卷共池会让同相对路径共用同一份物理文件
+// ⇒ 串卷读到错误内容）。包装/密钥卷（自身不承载可缓存内容）不计入。
+func TestCachePools_RejectsMultiVolumePool(t *testing.T) {
+	t.Parallel()
+	remote := func(name string, extra map[string]any) VolumeConfig {
+		return VolumeConfig{Name: name, Type: "webdav", Extra: extra}
+	}
+	cacheExtra := func(pool string) map[string]any {
+		return map[string]any{"url": "https://example.com/dav", "username": "u", "password": "p",
+			"cache": map[string]any{"enabled": true, "pool": pool}}
+	}
+	cases := []struct {
+		name    string
+		volumes []VolumeConfig
+		wantErr string
+	}{
+		{
+			name:    "同池两卷 ⇒ 拒绝",
+			volumes: []VolumeConfig{remote("a", cacheExtra("p1")), remote("b", cacheExtra("p1"))},
+			wantErr: "被多个远程卷引用",
+		},
+		{
+			name:    "两卷分池 ⇒ 通过",
+			volumes: []VolumeConfig{remote("a", cacheExtra("p1")), remote("b", cacheExtra("p2"))},
+		},
+		{
+			name: "目标卷 + secretdata 包装卷共用同池 ⇒ 通过（包装卷不产生条目）",
+			volumes: []VolumeConfig{
+				remote("base", cacheExtra("p1")),
+				{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+					"target": "base",
+					"cache":  map[string]any{"enabled": true, "pool": "p1"},
+				}},
+			},
+		},
+		{
+			name: "第二卷显式 enabled:false 仍计入 ⇒ 拒绝",
+			volumes: []VolumeConfig{
+				remote("a", cacheExtra("p1")),
+				remote("b", map[string]any{"url": "https://example.com/dav", "username": "u", "password": "p",
+					"cache": map[string]any{"enabled": false, "pool": "p1"}}),
+			},
+			wantErr: "被多个远程卷引用",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := cacheTestCfg(t)
+			cfg.CachePools = []CachePoolConfig{cacheTestPool(t, "p1"), cacheTestPool(t, "p2")}
+			cfg.Volumes = tc.volumes
+			err := cfg.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("应通过, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("应拒绝且错误含 %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}

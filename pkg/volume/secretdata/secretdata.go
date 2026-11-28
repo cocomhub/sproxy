@@ -49,7 +49,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy"
-	storagepkg "github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/tempclean"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
@@ -2632,7 +2631,7 @@ func (s *SecretdataFS) uploadLocalChunk(ctx context.Context, container, name, lo
 	if uploaded != nil { // 并发 worker 不传回滚集合（sink 已先登记）⇒ 允许 nil
 		*uploaded = append(*uploaded, dst)
 	}
-	werr := s.inner.WriteFile(wctx, syncpkg.LogicalKey{}, dst, f, size, mt)
+	werr := deliverStaged(wctx, s.inner, dst, local, f, size, mt)
 	f.Close()
 	if werr != nil {
 		return fmt.Errorf("secretdata: 上传分块 %s 失败: %w", name, werr)
@@ -4931,7 +4930,7 @@ func (s *SecretdataFS) copyBlob(ctx context.Context, src, dst string, mtime int6
 			CRC32:         hashes.crc32,
 		})
 	}
-	if werr := s.inner.WriteFile(wctx, storagepkg.LogicalKey{}, dst, src2, size, mt); werr != nil {
+	if werr := deliverStaged(wctx, s.inner, dst, tmpPath, src2, size, mt); werr != nil {
 		return fmt.Errorf("secretdata: 写入目标 blob %s 失败: %w", dst, werr)
 	}
 	return nil

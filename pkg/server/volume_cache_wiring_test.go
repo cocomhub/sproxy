@@ -110,17 +110,17 @@ func TestWiring_PrivateVolumeNotCached(t *testing.T) {
 			Name: "private", Type: "webdav", Extra: cacheWiringExtra(false),
 		})
 	})
-	if got := w.decorate("private", raw); got != raw {
-		t.Errorf("私密卷默认不应缓存（got %T）", got)
+	if !privateCachedButDenied(t, w, "private", raw) {
+		t.Error("私密卷应保留装饰器但策略默认 nocache（运行期密文前缀可放行）")
 	}
-	// (b) secretdata 恒私密（即使未配 persist）⇒ raw。
+	// (b) secretdata 恒私密（即使未配 persist）⇒ 策略 nocache（包装/解密视图自身不承载内容）。
 	wSecret := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
 			Name: "secret", Type: volume.TypeSecretdata, Extra: cacheWiringExtra(false),
 		})
 	})
 	if got := wSecret.decorate("secret", raw); got != raw {
-		t.Errorf("secretdata 卷默认不应缓存（got %T）", got)
+		t.Errorf("secretdata 卷自身（解密视图）不应被装饰（got %T）", got)
 	}
 	// (c) persist_private=true ⇒ 私密卷允许落缓存（此时应装饰为 CachedFS）。
 	wPersist := newCacheWiringFixture(t, func(cfg *Config) {
@@ -149,15 +149,15 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 	if _, ok := w.decorate("uv1", raw).(*cache.CachedFS); !ok {
 		t.Fatal("用户卷（persist_private=true）应被缓存装饰")
 	}
-	// 未声明 persist_private 的用户卷（私密默认）⇒ raw。
+	// 未声明 persist_private 的用户卷（私密默认）⇒ 装饰器保留、策略 nocache。
 	if err := store.Create("alice", UserVolume{
 		Name: "uv2", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(false),
 	}); err != nil {
 		t.Fatalf("Create uv2: %v", err)
 	}
 	raw2 := &extFS{files: map[string]string{}}
-	if got := w.decorate("uv2", raw2); got != raw2 {
-		t.Errorf("未 persist_private 的用户卷不应缓存（got %T）", got)
+	if !privateCachedButDenied(t, w, "uv2", raw2) {
+		t.Error("未 persist_private 的用户卷应保留装饰器但策略 nocache")
 	}
 }
 
@@ -328,7 +328,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	if _, ok := w.volumeInfo(volName); !ok {
 		t.Fatal("前置：建卷后应有卷事实")
 	}
-	w.markCipherSource(volName, "alice") // 模拟密文源登记，断言删除时被清除
+	w.markCipherSource(volName, volName, "alice/user") // 模拟密文源登记（wrapper=卷自身），断言删除时被清除
 
 	// 写一条 clean 缓存条目。
 	pool := w.pool(cacheWiringTestPool)
@@ -363,8 +363,8 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	if _, ok := w.volumeInfo(volName); ok {
 		t.Error("删卷后卷事实应被清除（w.infos）")
 	}
-	if len(w.cipherPrefixes(volName)) != 0 {
-		t.Error("删卷后密文源前缀应被清除（w.cipherSources）")
+	if got := w.cipherPrefixes(volName); len(got) != 0 {
+		t.Errorf("删卷后密文源前缀应被清除（w.cipherSources），got %v", got)
 	}
 }
 
@@ -386,7 +386,7 @@ func TestWiring_SecretdataTargetPrefixScoped(t *testing.T) {
 	})
 	defaultDecide := func(name string) *cache.Policy {
 		t.Helper()
-		policy, err := w.policyFor(cacheWiringTestPool, false, w.cipherPrefixes(name))
+		policy, err := w.policyFor(cacheWiringTestPool, name, false, w.cipherPrefixesProvider(name))
 		if err != nil {
 			t.Fatalf("policyFor(%s): %v", name, err)
 		}
@@ -451,8 +451,8 @@ func TestWiring_SecretURLCannotGrantCipherCache(t *testing.T) {
 		t.Fatalf("extra.secret_url 不得把任意卷标记为密文内容源：%v", w.cipherPrefixes("victim"))
 	}
 	raw := &extFS{files: map[string]string{}}
-	if got := w.decorate("victim", raw); got != raw {
-		t.Errorf("victim（非直链私密卷、无 persist_private）不应被缓存装饰（got %T）", got)
+	if !privateCachedButDenied(t, w, "victim", raw) {
+		t.Error("victim 应保留装饰器但策略 nocache（secret_url 不得产生密文放行）")
 	}
 }
 
@@ -525,8 +525,8 @@ func TestWiring_WholeCipherTargetRequiresPersistPrivate(t *testing.T) {
 		t.Fatalf("整卷 target 不应登记前缀，got %v", got)
 	}
 	raw := &extFS{files: map[string]string{}}
-	if got := w.decorate("base", raw); got != raw {
-		t.Errorf("整卷 target 未 persist_private 不应装饰（got %T）", got)
+	if !privateCachedButDenied(t, w, "base", raw) {
+		t.Error("整卷 target 未 persist_private 时应保留装饰器但策略 nocache")
 	}
 	// (b) 显式 persist_private：装饰成功、user 桶允许、非 user 桶仍 nocache。
 	w2, _ := build(cacheWiringExtra(true))
@@ -534,7 +534,7 @@ func TestWiring_WholeCipherTargetRequiresPersistPrivate(t *testing.T) {
 	if _, ok := w2.decorate("base", raw2).(*cache.CachedFS); !ok {
 		t.Fatal("persist_private 的整卷 target 应允许装饰")
 	}
-	policy, err := w2.policyFor(cacheWiringTestPool, true, nil)
+	policy, err := w2.policyFor(cacheWiringTestPool, "base", true, w2.cipherPrefixesProvider("base"))
 	if err != nil {
 		t.Fatalf("policyFor: %v", err)
 	}
@@ -547,6 +547,20 @@ func TestWiring_WholeCipherTargetRequiresPersistPrivate(t *testing.T) {
 			t.Errorf("persist_private 不应放过非 user 桶 %q, got %v", rel, d.Action)
 		}
 	}
+}
+
+// privateCachedButDenied 断言私密卷**保留了装饰器**（运行期密文前缀可生效），但私有上下文
+// 的明文路径策略恒 nocache（Important-2：装饰不再依赖装饰时刻的密文前缀快照）。
+func privateCachedButDenied(t *testing.T, w *cacheWiring, name string, raw syncpkg.FS) bool {
+	t.Helper()
+	if _, ok := w.decorate(name, raw).(*cache.CachedFS); !ok {
+		return false
+	}
+	policy, err := w.policyFor(cacheWiringTestPool, name, false, w.cipherPrefixesProvider(name))
+	if err != nil {
+		t.Fatalf("policyFor(%s): %v", name, err)
+	}
+	return policy.Decide("alice/user/plain.bin", 10, cache.EntryContext{Private: true}).Action == cache.ActionNoCache
 }
 
 // TestWiring_SourceFormRegistersPrefix 装配词汇 `extra.source: "<卷>:<子路径>"` 与 target
@@ -567,7 +581,7 @@ func TestWiring_SourceFormRegistersPrefix(t *testing.T) {
 	if got := w.cipherPrefixes("base"); len(got) != 1 || got[0] != "alice/user/docs" {
 		t.Fatalf("cipherPrefixes(base) = %v, want [alice/user/docs]", got)
 	}
-	policy, err := w.policyFor(cacheWiringTestPool, false, w.cipherPrefixes("base"))
+	policy, err := w.policyFor(cacheWiringTestPool, "base", false, w.cipherPrefixesProvider("base"))
 	if err != nil {
 		t.Fatalf("policyFor: %v", err)
 	}

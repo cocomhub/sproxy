@@ -1689,10 +1689,15 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），**不删除**已落盘条目；
   `local_only` 补传不受开关影响。`pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
-- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、私密卷未 `persist_private`、
-  池未声明/被禁用/未含本卷 ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。
+- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、池未声明/被禁用/未含本卷
+  ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。私密卷（加密/非直链外部卷）**仍会装饰**
+  （密文前缀在请求期实时判定，运行期新建 secretdata 立即生效）⇒ 有该分区；但未
+  `persist_private` 且无密文前缀命中时策略对明文路径恒 `nocache`，分区里的 `enabled: true`
+  只表示「开关打开」，不表示当前有内容会被缓存。
 - 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；首次读写时**惰性绑定本地兜底 StateStore**
   （默认单机部署即可持久化），只有缓存装配本身不存在时才无该分区。CAS 冲突 `409`。
+- `cache` 分区与装饰器的**存在性判据一致**（含私密卷）：`GET` 列出 ⇔ 装饰器存在 ⇔ 该池
+  可用于本卷。私有上下文下策略仍可能对明文路径 nocache（见上条），`enabled` 只表示开关。
 - 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。
 
 ## 远程卷本地缓存池（`/api/cache`）
@@ -1705,8 +1710,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 清空默认**拒绝**丢弃 `local_only`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
   这是「写穿时 `RemoteExisted` 保守记 true / 远端后端无 checksum 能力 ⇒ 条目永不收敛」的唯一出口；
 - **清空授权**：调用者必须是 **admin** 或该卷在**卷 ACL 中归属调用者**（`volumeAllowedFor`）；
-  不满足 ⇒ `403`（不透露卷是否存在）。写面分类 `user` 只保证「已认证且非 reader」，不足以
-  保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面门禁拒绝清空。
+  不满足 ⇒ `403`。**存在性边界（如实标注）**：`404` 表示「该卷未启用缓存或池不可用」；`403`
+  只可能出现在「卷已启用缓存但调用者既非归属者也非 admin」⇒ **`403` 透露了「该卷存在且已启用
+  缓存」这一事实**（不透露具体内容/统计）。写面分类 `user` 只保证「已认证且非 reader」，
+  不足以保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面
+  门禁拒绝清空。
 - **已知边界（卷级 ACL，非 per-owner 前缀）**：配置声明的共享卷（ACL 为 deny/零值 = 默认开放）
   上，任何已认证 user 都能通过卷 ACL，从而 force 清空该卷内**他人 owner 前缀**的缓存副本。
   影响面是「他人的缓存副本/待补传副本」，远端源数据不受影响（缓存可重新回源）。需要按 owner
@@ -1773,6 +1781,20 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 {"success": true, "removed": 7, "bytes": 20480, "pending": 0}
 ```
 
+**部分失败语义**（2026-11-28）：条目摘除（状态库 + 记账）在同一临界区内原子完成；若之后的
+**物理文件删除或状态快照落盘**有失败，请求目标已经达成（这些条目不会再被命中/统计）⇒ 仍返回
+`200` + `success: true`，并带固定类别告警：
+
+```json
+{"success": true, "removed": 7, "bytes": 20480, "pending": 0,
+ "warning": "entries_detached_residual_files"}
+```
+
+- `warning` 当前只有 `entries_detached_residual_files` 一个取值（表示「已摘除、磁盘/快照有残留」，
+  残留由下次启动重建收敛）；审计仍记 `success` 并在 `detail` 附 `warn=` 类别；
+- 与之相对，**未执行**（`local_only` 守卫、池重建中、池已关闭）不会改变任何状态 ⇒ `409`
+  （缺参/非法体 `400`、未启用缓存 `404`、其它未执行故障 `500`），审计记 `denied`。
+
 带 `local_only` 且 `force=true` 的成功响应（`pending` 是**被一并丢弃**的待补传条数）：
 
 ```json
@@ -1784,8 +1806,10 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   却被删」）；快照之外并发新增的条目不在本次范围；
 - `pending` 是本次命中范围内 `local_only` 的条数：**成功响应仅可能在 `force=true` 时 >0**
   （`force=false` 且有 `local_only` 时请求已是 409，不会走成功分支）；
-- 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin；`404` 该卷未启用缓存；
-  `409` 存在 `local_only`（body 含 `pending`）或池正在重建/已关闭；`500` 其他失效失败。
+- 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin（仅当卷已启用缓存）；
+  `404` 该卷未启用缓存/池不可用；`409` 存在 `local_only`（body 含 `pending`）或池正在
+  重建/已关闭（以上均**未执行**）；`500` 其它未执行的失效失败。已执行但有磁盘/快照残留
+  ⇒ `200` + `warning`（见上）。
 
 ## 卷运维（move / rebalance / copy / export / import / backup）
 

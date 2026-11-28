@@ -116,13 +116,23 @@ type cachePurgeRequest struct {
 }
 
 // cachePurgeResponse 是清空结果；409 时 Success=false 且 Pending>0。
+//
+// Warning 只在「逻辑清空已执行、物理清理有残留」时出现（固定类别，见
+// `cachePurgeResidualWarning`）：条目已从状态库摘除（不会再被命中/统计），但个别缓存文件
+// 删除失败或状态快照落盘失败——这些残留由下次启动重建收敛。此时响应仍是 200/success
+// （请求目标已达成），用 Warning 如实标注退化，区别于「未执行」的 409/500。
 type cachePurgeResponse struct {
 	Success bool   `json:"success"`
 	Removed int    `json:"removed"`
 	Bytes   int64  `json:"bytes"`
 	Pending int    `json:"pending"`
+	Warning string `json:"warning,omitempty"`
 	Message string `json:"message,omitempty"`
 }
+
+// cachePurgeResidualWarning 是「已摘除但物理残留」的固定告警类别（不携带原始错误文本：
+// 错误链可能含绝对路径/后端细节）。
+const cachePurgeResidualWarning = "entries_detached_residual_files"
 
 // cachePoolsHandler 处理 GET /api/cache/pools（只读运维面）。
 //
@@ -279,37 +289,63 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	// **单个临界区**完成「统计 + local_only 守卫 + 摘除」：避免检查与失效之间的并发写穿
 	// 提交新的 local_only（预检看不到却会被删）。removed/bytes/pending 来自同一快照。
 	removed, bytes, pending, err := pool.PurgePrefix(req.Volume, prefix, req.Force)
+	warn := ""
 	if err != nil {
-		h.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
-		h.logCachePurgeError(req.Volume, err)
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, cache.ErrLocalOnlyPending):
-			status = http.StatusConflict
-			sendJSONResponse(w, cachePurgeResponse{
-				Success: false,
-				Pending: pending,
-				Message: "存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃",
-			}, status)
+		// **未执行**（请求被前置拒绝，状态未改变）：409/500 + 审计记 denied。
+		if status, ok := cachePurgeRejectedStatus(err); ok {
+			h.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
+			if errors.Is(err, cache.ErrLocalOnlyPending) {
+				sendJSONResponse(w, cachePurgeResponse{
+					Success: false,
+					Pending: pending,
+					Message: "存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃",
+				}, status)
+				return
+			}
+			sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "清空缓存失败"}, status)
 			return
-		case errors.Is(err, cache.ErrRebuilding), errors.Is(err, cache.ErrPoolClosed):
-			status = http.StatusConflict
 		}
-		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "清空缓存失败"}, status)
-		return
+		// **已执行、物理残留**（P3-4）：PurgePrefix 的条目摘除（状态库 + 记账）在锁内原子完成，
+		// 其余错误只可能来自物理删除或状态快照落盘。此时逻辑清空已生效（条目不会再被命中/
+		// 统计），请求目标已达成 ⇒ 200 + 固定类别 warning（残留由下次启动重建收敛），
+		// 审计记 **success**（状态确实改变了，记 denied 会误导排障）。
+		warn = cachePurgeResidualWarning
+		h.logCachePurgeError(req.Volume, err)
 	}
 	h.RecordAudit(r.Context(), AuditEvent{
 		Action: auditActionCachePurge, ObjectType: "volume", Object: req.Volume,
 		Volume: req.Volume, Result: AuditResultSuccess,
 		Detail: "pool=" + poolName + " forced=" + strconv.FormatBool(req.Force) +
-			" removed=" + strconv.Itoa(removed) + " bytes=" + strconv.FormatInt(bytes, 10),
+			" removed=" + strconv.Itoa(removed) + " bytes=" + strconv.FormatInt(bytes, 10) +
+			cachePurgeWarnDetail(warn),
 	})
 	sendJSONResponse(w, cachePurgeResponse{
 		Success: true,
 		Removed: removed,
 		Bytes:   bytes,
 		Pending: pending,
+		Warning: warn,
 	}, http.StatusOK)
+}
+
+// cachePurgeRejectedStatus 返回「请求未执行」的错误对应的状态码（ok=false = 已执行但有残留）。
+//
+// PurgePrefix 的**前置**拒绝面只有这三个哨兵（池已关闭 / 重建中 / local_only 守卫，都在摘除
+// 之前返回）；其余错误均来自摘除之后的物理删除或状态快照落盘。
+func cachePurgeRejectedStatus(err error) (int, bool) {
+	if errors.Is(err, cache.ErrLocalOnlyPending) || errors.Is(err, cache.ErrRebuilding) ||
+		errors.Is(err, cache.ErrPoolClosed) {
+		return http.StatusConflict, true
+	}
+	return 0, false
+}
+
+// cachePurgeWarnDetail 把部分失败类别并入审计 Detail（空 = 无残留）。
+func cachePurgeWarnDetail(warn string) string {
+	if warn == "" {
+		return ""
+	}
+	return " warn=" + warn
 }
 
 // cachePurgeErrorCategory 把清空失败映射为**固定类别**（审计 Detail 不写原始错误文本：

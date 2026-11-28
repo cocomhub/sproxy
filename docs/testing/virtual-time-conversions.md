@@ -283,6 +283,17 @@ R18 并发化批次 1–9 把全仓串行 Test 从 **1825** 合法收敛到 **86
 - 仍保留判别力：若扫描面被改窄到「只扫到 internal/archcheck 自身」之类，数字会远低于 900 ⇒ 仍红。
 - 逐子树下限（`serialScanSubtreeFloors`）未动：实测 cmd/=123、pkg/=1234 等均远高于各自下限。
 
+## pkg/server/volume_cache_staging_test.go（2 例 `sproxy:serial:`）与 pkg/volume/capacity/fsdecorator_test.go（1 例，2026-11-28）
+
+两处依赖**进程级** `capacity.SetFSDecorator`（整卷唯一入口的全局 setter）：
+
+- `volume_cache_staging_test.go` 的两例走**真实装配**（`install` 设置进程级装饰器 + 建卷/装饰链路），
+  并行用例会互相覆盖/漏接；
+- `pkg/volume/capacity/fsdecorator_test.go` 的 setter 语义用例直接读写同一全局。
+
+三例均在函数体内标记 `// sproxy:serial: <理由>`；有标记的用例不计入串行棘轮，故未新增
+`serial_budgets.tsv` 行。
+
 ## pkg/server/volume_cache_ops_test.go（4 例 `sproxy:serial:`，2026-11-28）
 
 `TestUserVolumeCreate_DuplicateKeepsVerifyWorker`、`TestUserVolumeCreate_NonDuplicateFailureRollsBack`、

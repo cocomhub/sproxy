@@ -77,8 +77,12 @@ func (w *cacheWiring) startDiskProbe() {
 	w.probeStarted = true
 	ctx, cancel := context.WithCancel(context.Background())
 	w.probeCancel = cancel
+	w.probeWG.Add(1)
 	w.mu.Unlock()
-	go w.probeLoop(ctx)
+	go func() {
+		defer w.probeWG.Done()
+		w.probeLoop(ctx)
+	}()
 }
 
 // probeLoop 立即探测一轮，之后按 cacheProbeInterval 周期探测，ctx 取消即退出。
@@ -349,7 +353,10 @@ func (w *cacheWiring) warnVerifyOnce(key, msg string, args ...any) {
 	w.log.Warn(msg, args...)
 }
 
-// stopVerify 停止全部核对 worker（幂等；Close 调用）。
+// stopVerify 停止全部核对 worker（幂等；Close 与 reconcile 前的收口共用这一实现）。
+//
+// 注销登记、停 worker、清卷视图三件事必须一起做：只停 worker 而留着 `verifyViews` 会让
+// 后续 `cacheBaseline`/重估分支误以为接线仍在（P3-3：Close 此前有第二份「只 StopVerify」循环）。
 func (w *cacheWiring) stopVerify() {
 	if w == nil {
 		return

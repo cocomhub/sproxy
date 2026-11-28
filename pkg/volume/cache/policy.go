@@ -107,6 +107,16 @@ type BuiltinContext struct {
 	// **空前缀不在此放行**：整卷足迹（`<卷>:` / 裸卷名）不经形态校验，无法证明「整卷密文专用」，
 	// 自动推导只接受 user 桶子路径前缀；需要整卷缓存时必须由用户显式 `extra.cache.persist_private`。
 	AllowPrivatePrefixes []string
+	// PrivatePrefixProvider 是 AllowPrivatePrefixes 的**请求期实时来源**（可选）。
+	//
+	// 非 nil 时每次 `Decide` 调用一次，结果与 AllowPrivatePrefixes 合并生效。用于装配层把
+	// 「密文目标卷前缀」做成**运行期可变**的登记：装饰链在卷装配时构造一次、运行期不重建，
+	// 若前缀在构造期固化，之后才登记（运行期新建 secretdata 卷）的前缀永远不生效
+	// （Important-2）。未登记时返回 nil ⇒ 天然全 `nocache`（无明文落盘风险）。
+	//
+	// 返回的前缀语义与 AllowPrivatePrefixes 完全一致（去首尾 `/`；空前缀不放行；前缀自身
+	// 必须是 user 桶）。
+	PrivatePrefixProvider func() []string
 }
 
 // Policy 是编译后的只读缓存策略，构造后不再变化，可被多 goroutine 并发使用。
@@ -235,7 +245,10 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 // user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。空前缀**恒不放行**：整卷足迹（`<卷>:`）
 // 不做形态校验，不能据此宣称整卷密文专用；整卷缓存须显式 `persist_private`。
 func (b BuiltinContext) privatePrefixAllows(rel string) bool {
-	for _, pre := range b.AllowPrivatePrefixes {
+	if len(b.AllowPrivatePrefixes) == 0 && b.PrivatePrefixProvider == nil {
+		return false
+	}
+	for _, pre := range b.privatePrefixes() {
 		pre = strings.Trim(pre, "/")
 		if pre == "" {
 			continue
@@ -247,6 +260,21 @@ func (b BuiltinContext) privatePrefixAllows(rel string) bool {
 		return ok && bucket == cacheableBucket
 	}
 	return false
+}
+
+// privatePrefixes 返回本次判定生效的前缀集合：静态声明 + 运行期实时来源（非 nil 时）。
+//
+// 实时来源每判定一次即调用一次（装配层据此让运行期新建的密文目标卷立即生效）；返回副本
+// 以避免调用方共享切片被并发改写。
+func (b BuiltinContext) privatePrefixes() []string {
+	out := b.AllowPrivatePrefixes
+	if b.PrivatePrefixProvider != nil {
+		live := b.PrivatePrefixProvider()
+		if len(live) > 0 {
+			out = append(append([]string(nil), out...), live...)
+		}
+	}
+	return out
 }
 
 // validAction 报告 a 是否为已知动作。

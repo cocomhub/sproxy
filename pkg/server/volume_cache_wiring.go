@@ -46,7 +46,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,6 +129,9 @@ type cacheWiring struct {
 	// probeCancel 取消动态盘探测循环（Close 调用；不持有 context.Context 字段 ——
 	// 循环在 startDiskProbe 内部派生自己的 ctx）。
 	probeCancel context.CancelFunc
+	// probeWG 跟踪动态盘探测 goroutine：Close 取消后 join，确保池/盘根关闭后不再有探测
+	// 在跑（否则会对已关闭的盘根发出 Statfs/句柄 IO，且在测试中泄漏到进程退出）。
+	probeWG sync.WaitGroup
 	// liveCFS 是「卷名 → 已装配的缓存装饰器」。运行期开关（settings 分区）只改这里的
 	// 实例（`SetEnabled`），不重建装饰链；卷删除/同名重建时随 forgetVolume 摘除。
 	liveCFS map[string]*cache.CachedFS
@@ -169,6 +171,11 @@ type cacheWiring struct {
 	// 装配期由配置声明扫描填充；运行期新增 secretdata 卷补登。cipherMu 保护。
 	cipherMu      sync.Mutex
 	cipherSources map[string][]string
+	// cipherWrappers 是「wrapper 卷名 → 该 wrapper 贡献的前缀键」，删除 wrapper 时按此撤销
+	// （Important-3：同一目标前缀可能被多个 wrapper 引用 ⇒ 必须按引用计数决定是否真的撤销）。
+	cipherWrappers map[string][]cipherSourceKey
+	// cipherRefs 是「(目标卷, 前缀) → 引用计数」；归零才从 cipherSources 摘除。cipherMu 保护。
+	cipherRefs map[cipherSourceKey]int
 	// warned 记录已告警过的一次性诊断（避免每个请求/每条路径刷屏）。
 	warned sync.Map // map[string]struct{}
 
@@ -446,17 +453,17 @@ func (w *cacheWiring) install() {
 	w.startDiskProbe()
 }
 
-// Disable 清除进程级装饰器（装配失败路径；Close 也会做）。
+// Disable 清除进程级装饰器并回收本 wiring 的全部资源（装配失败路径）。
+//
+// **必须走完整 Close 而非只摘装饰器**（P3-1）：装配失败时池、淘汰 worker、探测协程与 cache
+// 盘跨进程锁都已持有；只 `SetFSDecorator(nil)` 会把这些资源泄漏到进程退出（尤其文件锁会
+// 挡住下一次启动的同盘加锁）。Close 幂等，且额外摘除装饰器（`installed` 分支）。
 func (w *cacheWiring) Disable() {
 	if w == nil {
 		return
 	}
-	w.mu.Lock()
-	installed := w.installed
-	w.installed = false
-	w.mu.Unlock()
-	if installed {
-		capacity.SetFSDecorator(nil)
+	if err := w.Close(); err != nil {
+		w.log.Warn("缓存装配失败路径回收池资源时出错（继续退出）", "error", err)
 	}
 }
 
@@ -517,7 +524,6 @@ func (w *cacheWiring) Close() error {
 		pools = append(pools, p)
 	}
 	locks := w.locks
-	verifyPools := w.verifyPools
 	w.cancel, w.probeCancel, w.workers, w.locks = nil, nil, nil, nil
 	w.pools = map[string]*cache.Pool{}
 	w.verifyPools = nil
@@ -535,10 +541,11 @@ func (w *cacheWiring) Close() error {
 	}
 	// 先取消再 join 按卷补传（其远端 IO 依赖 runCtx）：池/卷视图关闭时不得有补传在跑。
 	w.recoverWG.Wait()
-	// 核对 worker 先停（不依赖池 Close 的内部停法：个别池可能未走 Close 的既有分支）。
-	for _, pool := range verifyPools {
-		pool.StopVerify()
-	}
+	// 探测协程同样 join：它会对盘根发 Statfs/句柄 IO，必须在池 Close 之前退出。
+	w.probeWG.Wait()
+	// 核对 worker 停止统一走 stopVerify（单一实现：注销登记 + StopVerify + 清卷视图），
+	// 不再在 Close 里重复一份循环（P3-3：两处分支易漂移）。
+	w.stopVerify()
 	for _, worker := range workers {
 		worker.Stop()
 	}
@@ -687,24 +694,31 @@ func (w *cacheWiring) poolDeclaresVolume(name, poolName string) bool {
 	return false
 }
 
-// buildCachedFS 构造缓存装饰器：私密卷门控 → 取池 → 构造策略 → 包装。
+// buildCachedFS 构造缓存装饰器：取池 → 构造策略 → 包装。
+//
+// **密文前缀是请求期实时判据**（Important-2）：策略里的密文放行前缀由
+// `cipherPrefixesProvider(name)` 闭包提供，每次 `Decide` 现查 wiring 的实时登记——装饰
+// 时刻的快照会让「装饰之后才登记的密文目标卷」永久 nocache（运行期新建 secretdata /
+// 新建目标卷的次序无法由装配期决定）。
+//
+// **私密卷恒装饰（策略默认 nocache）**：运行期新建的目标卷在装饰时通常还没有任何
+// secretdata 指向它（前缀随后登记）；若此时返回 raw，装饰链无法回溯 ⇒ 该卷永久 nocache，
+// 且 GET settings（`cacheBaseline` 同一实时判据）说可用而 PUT 405，自相矛盾。装饰器保留、
+// 判定留到请求期：无 `persist_private` 且无密文前缀命中时内置规则恒 `nocache`，不落任何
+// 明文，安全性不降低。
 func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config.VolumeCacheExtra, raw syncpkg.FS) (syncpkg.FS, bool) {
 	private := volumeTypePrivate(info.typ, info.directLink)
 	// 密文目标卷（secretdata 内容目标 / 被 secretdata 的 secret_url 引用的卷）：对象在
 	// 底层只以密文存在 ⇒ 装配自动允许缓存（设计 §1「secretdata 的源卷由装配自动标记
 	// 密文可缓存」），无需 persist_private；仍受内置规则（user 桶 / 非 .meta / 非预留前缀）
 	// 约束，私密性不降低。
-	cipherPrefixes := w.cipherPrefixes(name)
-	cipherSource := private && len(cipherPrefixes) > 0
-	if private && !ex.PersistPrivate && !cipherSource {
-		return nil, false // 私密卷默认不落明文缓存（安全默认）
-	}
+	provider := w.cipherPrefixesProvider(name)
 	pool := w.pool(ex.Pool)
 	if pool == nil {
 		w.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
 		return nil, false
 	}
-	policy, err := w.policyFor(ex.Pool, ex.PersistPrivate, cipherPrefixes)
+	policy, err := w.policyFor(ex.Pool, name, ex.PersistPrivate, provider)
 	if err != nil {
 		w.log.Warn("缓存策略不可用，跳过缓存", "volume", name, "pool", ex.Pool, "error", err)
 		return nil, false
@@ -849,34 +863,120 @@ func (w *cacheWiring) cipherPrefixes(volumeName string) []string {
 	return append([]string(nil), prefixes...)
 }
 
+// cipherPrefixesProvider 返回某卷密文可缓存前缀的**实时查询闭包**。
+//
+// 策略在装饰期构造、装饰链运行期不重建，因此密文前缀只能是「每次判定现查」而不是构造期
+// 快照（Important-2：运行期新建/删除 secretdata 卷后立即生效，未登记时天然全 nocache）。
+func (w *cacheWiring) cipherPrefixesProvider(volumeName string) func() []string {
+	return func() []string { return w.cipherPrefixes(volumeName) }
+}
+
 // isCipherSource 报告该卷是否有任何密文前缀登记。
 func (w *cacheWiring) isCipherSource(volumeName string) bool {
 	return len(w.cipherPrefixes(volumeName)) > 0
 }
 
-// markCipherSource 登记「卷 + 允许前缀」（prefix 已归一：去空白/首尾 "/"；调用方保证非空）。
-func (w *cacheWiring) markCipherSource(volumeName, prefix string) {
+// markCipherSource 登记「wrapper 卷 → 目标卷 + 允许前缀」并**引用计数**（prefix 已归一：
+// 去空白/首尾 "/"；调用方保证非空）。
+//
+// 为什么必须按 wrapper 记来源（Important-3）：同一 (目标卷, 前缀) 可能被多个 secretdata 卷
+// 引用，删除其中一个 wrapper 不能直接撤销前缀（另一个仍在用）；反过来只按目标卷存前缀
+// 集合时，删 wrapper 又无从知道该撤销哪些。因此：
+//   - `cipherWrappers[wrapper]` 记录该 wrapper 贡献的前缀键（同一 wrapper 重复登记幂等）；
+//   - `cipherRefs[key]` 是引用计数，归零才从 `cipherSources[target]` 摘除；
+//   - `forgetVolume(wrapper)` 按记录逐键递减（见 `revokeCipherWrapperLocked`）。
+func (w *cacheWiring) markCipherSource(wrapper, volumeName, prefix string) {
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	if prefix == "" {
+		return
+	}
 	w.cipherMu.Lock()
 	defer w.cipherMu.Unlock()
+	w.markCipherSourceLocked(wrapper, volumeName, prefix)
+}
+
+// markCipherSourceLocked 是 markCipherSource 的持锁版本（装配扫描/回滚共用）。调用方持 cipherMu。
+func (w *cacheWiring) markCipherSourceLocked(wrapper, volumeName, prefix string) {
 	if w.cipherSources == nil {
 		w.cipherSources = map[string][]string{}
 	}
-	if slices.Contains(w.cipherSources[volumeName], prefix) {
-		return
+	if w.cipherWrappers == nil {
+		w.cipherWrappers = map[string][]cipherSourceKey{}
 	}
-	w.cipherSources[volumeName] = append(w.cipherSources[volumeName], prefix)
+	if w.cipherRefs == nil {
+		w.cipherRefs = map[cipherSourceKey]int{}
+	}
+	key := cipherSourceKey{target: volumeName, prefix: prefix}
+	if wrapper != "" && slices.Contains(w.cipherWrappers[wrapper], key) {
+		return // 同一 wrapper 重复登记（恢复扫描/重试）不得抬高计数
+	}
+	if wrapper != "" {
+		w.cipherWrappers[wrapper] = append(w.cipherWrappers[wrapper], key)
+	}
+	w.cipherRefs[key]++
+	if !slices.Contains(w.cipherSources[volumeName], prefix) {
+		w.cipherSources[volumeName] = append(w.cipherSources[volumeName], prefix)
+	}
+}
+
+// cipherSourceKey 是一条密文前缀登记的身份（目标卷 + 前缀）。
+type cipherSourceKey struct {
+	target string
+	prefix string
+}
+
+// revokeCipherWrapperLocked 撤销某 wrapper 的全部前缀贡献（引用计数归零才真正移除）。
+//
+// 返回是否真的移除了至少一个前缀（供调用方决定是否记日志）。调用方持 cipherMu。
+func (w *cacheWiring) revokeCipherWrapperLocked(wrapper string) bool {
+	keys, ok := w.cipherWrappers[wrapper]
+	if !ok {
+		return false
+	}
+	delete(w.cipherWrappers, wrapper)
+	removed := false
+	for _, key := range keys {
+		w.cipherRefs[key]--
+		if w.cipherRefs[key] > 0 {
+			continue
+		}
+		delete(w.cipherRefs, key)
+		if p, found := removeOnce(w.cipherSources[key.target], key.prefix); found {
+			w.cipherSources[key.target] = p
+			removed = true
+			if len(p) == 0 {
+				delete(w.cipherSources, key.target)
+			}
+		}
+	}
+	return removed
+}
+
+// removeOnce 返回删掉首个 v 之后的切片（found=false 表示 v 不在 s 中；删空时返回 nil 切片）。
+func removeOnce(s []string, v string) ([]string, bool) {
+	for i, cur := range s {
+		if cur != v {
+			continue
+		}
+		out := append(append(make([]string, 0, len(s)-1), s[:i]...), s[i+1:]...)
+		return out, true
+	}
+	return s, false
 }
 
 // addCipherSources 从单条卷声明推导密文内容目标（**仅** `type: secretdata`），
 // 校验目标卷存在且同 owner/显式服务级声明后登记前缀。
 //
-// 安全边界（审查 Important-1/2/4）：
+// 安全边界（审查 Important-1/2/3/4）：
 //   - 只解析 `type == secretdata` 的 `extra.target` / `extra.source`；任意其它类型（尤其普通
 //     user 卷）在 `extra.secret_url` 或其它键里写别的卷名都不能产生密文放行；
 //   - 目标卷必须存在且归属同一 owner（配置声明卷 = 服务级显式共享语义）；
+//   - **owner 非空时前缀首段必须等于 owner**（Important-3）：用户面 `target: base/<子路径>`
+//     的子路径是「owner 键空间内的相对路径」，首段不是本 owner 的前缀意味着跨租户目录，
+//     一律 Warn + fail-closed（不登记）；
 //   - 只登记 **user 桶子路径前缀**（`base/<owner>/user/<子路径>`）；**整卷形态不自动放行**
-//     （封装足迹对整卷跳过形态校验），需目标卷显式 `persist_private`（见 persistPrivateFor）。
+//     （封装足迹对整卷跳过形态校验），需目标卷显式 `persist_private`（见 persistPrivateFor）；
+//   - 登记按 wrapper 卷名索引并引用计数，删除 wrapper 时自动撤销（见 revokeCipherWrapperLocked）。
 //
 // `extra.secret_url` 指向的是**密钥材料**（secrets 卷），不是内容 ⇒ 永不登记为密文来源，
 // 只做 scheme/归属校验并告警（见 validateSecretURL）。
@@ -902,6 +1002,12 @@ func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
 		}
 		return
 	}
+	if !cipherPrefixInOwnerScope(prefix, owner) {
+		w.warnOnce("cipher-owner:"+v.Name,
+			"secretdata 的内容目标子路径首段不是调用者 owner，忽略密文缓存标记（fail-closed：防跨租户放行）",
+			"volume", v.Name, "target", base, "prefix", prefix, "owner", owner)
+		return
+	}
 	// 自动推导只放行 **user 桶子路径**前缀（policy 侧同一判据是最终强制；此处提前诊断）。
 	if bucket, _, bok := volume.BucketOf(prefix); !bok || !strings.EqualFold(bucket, "user") {
 		w.warnOnce("cipher-prefix:"+v.Name,
@@ -909,7 +1015,17 @@ func (w *cacheWiring) addCipherSources(v volume.Volume, owner string) {
 			"volume", v.Name, "target", base, "prefix", prefix)
 		return
 	}
-	w.markCipherSource(base, prefix)
+	w.markCipherSource(v.Name, base, prefix)
+}
+
+// cipherPrefixInOwnerScope 报告前缀首段是否属于 owner 键空间（owner 为空 = 配置声明卷的
+// 服务级语义，不限制）。
+func cipherPrefixInOwnerScope(prefix, owner string) bool {
+	if owner == "" {
+		return true
+	}
+	first, _, _ := strings.Cut(strings.Trim(prefix, "/"), "/")
+	return strings.EqualFold(first, owner)
 }
 
 // persistPrivateFor 报告目标卷是否显式启用了 `extra.cache.persist_private`。
@@ -1082,6 +1198,9 @@ func cacheExplicitlyDisabled(extra map[string]any) bool {
 // 清除后必须按池**重估核对接线**：删除的卷可能正是 worker 的绑定视图（不重估会继续用
 // 旧卷 FS Stat 新卷路径 ⇒ 误删条目），也可能让池从「单卷」变成「零卷」。重估同时覆盖
 // 「同池卷删除 + 同名重建」：新卷装饰时绑定卷名相同但 FS 视图已换，reconcile 会停旧启新。
+//
+// **密文前缀按 wrapper 撤销**（Important-3）：被删卷可能正是某目标卷前缀的引用方；删除后
+// 目标卷必须回到 nocache（引用计数归零时真正摘除前缀）。
 func (w *cacheWiring) forgetVolume(name string) {
 	if w == nil {
 		return
@@ -1093,7 +1212,7 @@ func (w *cacheWiring) forgetVolume(name string) {
 	}
 	w.infos.Delete(name)
 	w.cipherMu.Lock()
-	delete(w.cipherSources, name)
+	w.revokeCipherWrapperLocked(name)
 	w.cipherMu.Unlock()
 	w.mu.Lock()
 	delete(w.liveCFS, name)
@@ -1206,6 +1325,8 @@ type volumeCacheSnapshot struct {
 	hasInfo bool
 	cfs     *cache.CachedFS
 	cipher  []string
+	// cipherKeys 是该卷**以 wrapper 身份**贡献过的前缀键（引用计数恢复用）。
+	cipherKeys []cipherSourceKey
 }
 
 // snapshotVolume 快照某卷名当前的缓存登记（无任何登记 ⇒ 返回 nil）。
@@ -1215,13 +1336,16 @@ func (w *cacheWiring) snapshotVolume(name string) *volumeCacheSnapshot {
 	}
 	info, hasInfo := w.volumeInfo(name)
 	cipher := w.cipherPrefixes(name)
+	w.cipherMu.Lock()
+	keys := append([]cipherSourceKey(nil), w.cipherWrappers[name]...)
+	w.cipherMu.Unlock()
 	w.mu.Lock()
 	cfs := w.liveCFS[name]
 	w.mu.Unlock()
-	if !hasInfo && cfs == nil && len(cipher) == 0 {
+	if !hasInfo && cfs == nil && len(cipher) == 0 && len(keys) == 0 {
 		return nil
 	}
-	return &volumeCacheSnapshot{info: info, hasInfo: hasInfo, cfs: cfs, cipher: cipher}
+	return &volumeCacheSnapshot{info: info, hasInfo: hasInfo, cfs: cfs, cipher: cipher, cipherKeys: keys}
 }
 
 // restoreVolume 把卷名的缓存登记恢复到快照（建卷失败回滚）。
@@ -1241,11 +1365,12 @@ func (w *cacheWiring) restoreVolume(name string, snap *volumeCacheSnapshot) {
 	} else {
 		w.infos.Delete(name)
 	}
+	// 密文登记按「wrapper → 前缀键」恢复：先撤销本次尝试可能新增的贡献（含引用计数），
+	// 再把快照中的键重新登记一次 ⇒ 计数与快照一致，不会把已有 wrapper 的共享计数清掉。
 	w.cipherMu.Lock()
-	if len(snap.cipher) == 0 {
-		delete(w.cipherSources, name)
-	} else {
-		w.cipherSources[name] = append([]string(nil), snap.cipher...)
+	w.revokeCipherWrapperLocked(name)
+	for _, key := range snap.cipherKeys {
+		w.markCipherSourceLocked(name, key.target, key.prefix)
 	}
 	w.cipherMu.Unlock()
 	w.mu.Lock()
@@ -1295,15 +1420,17 @@ func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
 	w.validateSecretURL(v, owner)
 }
 
-// policyFor 构造（并缓存）某池的逐卷策略：allowPrivate 或密文前缀决定内置规则是否放行私密卷。
+// policyFor 构造（并缓存）某池的逐卷策略：allowPrivate 决定内置规则是否放行私密卷，
+// 密文前缀由 `prefixProvider` 在**每次判定时实时查询**（见 `cipherPrefixesProvider`）。
 //
-// 密文前缀是**路径级**放行（`BuiltinContext.AllowPrivatePrefixes`）：只有显式登记且自身属于
-// user 桶的子路径前缀才放行整棵密文子树；**空前缀（整卷）不自动放行**——整卷缓存只能由用户
-// 显式 `persist_private`（allowPrivate）开启，目标卷其余明文路径与非 user 桶继续 nocache。
-func (w *cacheWiring) policyFor(poolName string, allowPrivate bool, cipherPrefixes []string) (*cache.Policy, error) {
-	prefixes := append([]string(nil), cipherPrefixes...)
-	sort.Strings(prefixes)
-	key := poolName + "\x00" + boolKey(allowPrivate) + "\x00" + strings.Join(prefixes, "\x00")
+// 密文前缀是**路径级**放行：只有显式登记且自身属于 user 桶的子路径前缀才放行整棵密文子树；
+// 空前缀（整卷）不自动放行——整卷缓存只能由用户显式 `persist_private`（allowPrivate）开启，
+// 目标卷其余明文路径与非 user 桶继续 nocache。
+//
+// 缓存键按 (池, 卷, allowPrivate)：provider 是按卷的身份，不能跨卷复用同一 Policy（否则
+// 两个卷会共用一份前缀闭包）。
+func (w *cacheWiring) policyFor(poolName, volumeName string, allowPrivate bool, prefixProvider func() []string) (*cache.Policy, error) {
+	key := poolName + "\x00" + volumeName + "\x00" + boolKey(allowPrivate)
 	if v, ok := w.policies.Load(key); ok {
 		if policy, ok := v.(*cache.Policy); ok {
 			return policy, nil
@@ -1318,8 +1445,8 @@ func (w *cacheWiring) policyFor(poolName string, allowPrivate bool, cipherPrefix
 		return nil, err
 	}
 	policy, err := cache.NewPolicy(pc, cache.BuiltinContext{
-		AllowPrivate:         allowPrivate,
-		AllowPrivatePrefixes: prefixes,
+		AllowPrivate:          allowPrivate,
+		PrivatePrefixProvider: prefixProvider,
 	})
 	if err != nil {
 		return nil, err

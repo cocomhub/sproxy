@@ -57,9 +57,10 @@ type CachePoolConfig struct {
 	Name string `yaml:"name" mapstructure:"name"`
 	// Storages 是池内的本地存储目录（至少一块）。
 	Storages []CacheStorageConfig `yaml:"storages" mapstructure:"storages"`
-	// MaxBytes 是**池级总量**（0 = 各盘之和）：用于缺省 max_entry_bytes 推导（池容量 1/4）
-	// 与用量展示；选盘的硬约束按**每盘** `storages[].max_bytes` 执行（cache.Pool 按盘
-	// 记账，没有池级总量闸）——需要池总量硬约束时请把额度分摊到各盘 max_bytes。
+	// MaxBytes 是**池级总量口径**（0 = 各固定盘之和）：**仅**用于缺省 `max_entry_bytes`
+	// 推导（池容量 1/4）。选盘硬约束按**每盘** `storages[].max_bytes` 执行（cache.Pool 按盘
+	// 记账，没有池级总量闸），`GET /api/cache/pools` 的 capacity 也按各盘累加 ⇒ 本字段
+	// **不进选盘、不参与用量展示**；需要池总量硬约束时请把额度分摊到各盘 max_bytes。
 	MaxBytes sizex.ByteSize `yaml:"max_bytes" mapstructure:"max_bytes"`
 	// Watermark 是每块固定盘的水位比例（已用/上限），必须 ∈ (0,1)；0/缺省 = 0.9。
 	// 动态盘（max_bytes<=0）以物理可用量为准，watermark 不适用。
@@ -125,7 +126,9 @@ type VolumeCacheExtra struct {
 	// PersistPrivate 允许**私密卷**（加密/非直链外部卷）内容落本地明文缓存。缺省 false
 	// 是安全默认（对齐 volume_state.persist_private）。
 	PersistPrivate bool
-	// PurgeOnDisable 关闭缓存时是否删除已缓存内容（只删 clean；local_only 必须补传）。
+	// PurgeOnDisable 是**未接线**的声明式字段：当前仅作基线回显（设置分区/UI），关闭缓存时
+	// **不会**删除任何已落盘条目（重新开启即复用）。需要删条目请用 `POST /api/cache/purge`
+	// （默认拒绝丢弃 local_only；force 才显式放弃待补传副本）。
 	PurgeOnDisable bool
 }
 
@@ -394,7 +397,10 @@ func (c *Config) validateCachePools() error {
 	// 探测**（comparableCachePath 会 EvalSymlinks 各卷根与 storage_root），保持「默认不启用
 	// 缓存」这条主路径零 IO。卷级 extra.cache 的引用校验照常执行（悬空引用仍 fail-closed）。
 	if len(c.CachePools) == 0 {
-		return c.validateVolumeCacheExtras()
+		if err := c.validateVolumeCacheExtras(); err != nil {
+			return err
+		}
+		return c.validateOneVolumePerCachePool()
 	}
 	roots, err := cacheRootRefs(c)
 	if err != nil {
@@ -409,7 +415,55 @@ func (c *Config) validateCachePools() error {
 			return err
 		}
 	}
-	return c.validateVolumeCacheExtras()
+	if err := c.validateVolumeCacheExtras(); err != nil {
+		return err
+	}
+	return c.validateOneVolumePerCachePool()
+}
+
+// validateOneVolumePerCachePool 拒绝「同一池被多个远程卷引用」（Important-4，fail-closed）。
+//
+// 为什么必须拒绝：缓存条目的**物理名不含卷名**（`EntryRef.LocalName()` 只由 owner/路径/窗口
+// 决定），两个卷在同一池内写入同一相对路径会**共用同一个物理文件**——A 卷回填的字节会被 B
+// 卷当成自己的缓存命中（错误数据），删除/失效也会互相误伤。池的多卷共池能力没有安全的
+// 归属方案（启动重建的归属推断只是按状态库记录回填），因此装配期直接拒绝，要求一池一卷。
+//
+// 作用对象：声明了 `extra.cache.pool` 的**远程内容卷**。本地卷忽略 extra.cache（不参与），
+// 包装/密钥卷（secretdata/secrets）自身不承载可缓存内容、其 extra.cache 不生效
+// （装配层一次性告警），不参与计数——目标卷与它的 secretdata wrapper 可以共用同一池。
+//
+// 运行期新建的用户卷不在本校验面内（配置静态段不可见）：其装饰路径由 `buildCachedFS`
+// 所在池的多卷语义兜底（新鲜度核对按「实际被装饰卷 >1」停用），这里只保证静态配置不失配。
+func (c *Config) validateOneVolumePerCachePool() error {
+	refs := make(map[string][]string, len(c.CachePools))
+	for i := range c.Volumes {
+		v := &c.Volumes[i]
+		if v.Type == "" || v.Type == volume.TypeLocal || cacheWrapperVolumeType(v.Type) {
+			continue
+		}
+		ex, ok, err := v.CacheExtra()
+		if err != nil || !ok || ex.Pool == "" {
+			continue
+		}
+		refs[ex.Pool] = append(refs[ex.Pool], v.Name)
+	}
+	for pool, vols := range refs {
+		if len(vols) > 1 {
+			return fmt.Errorf("cache_pools 池 %q 被多个远程卷引用（%s）：缓存物理名不含卷名，"+
+				"多卷共池会让不同卷的同相对路径共用同一份缓存文件（串卷读到错误内容）；"+
+				"请为每个卷分配独立池（一池一卷）", pool, strings.Join(vols, ", "))
+		}
+	}
+	return nil
+}
+
+// cacheWrapperVolumeType 报告该卷类型是「包装/密钥卷」（自身不承载可缓存内容）。
+//
+// 与 pkg/server 的 `isCacheWrapperType` 同口径（配置包不能反向 import 装配层）。这里只为
+// 「多卷共池」计数排除它们：这类卷的 extra.cache 在装配期被忽略（一次性告警），不产生缓存
+// 条目，因此与目标卷共池不会造成物理名碰撞。
+func cacheWrapperVolumeType(typ string) bool {
+	return typ == volume.TypeSecretdata || typ == "secrets"
 }
 
 // validateCachePool 校验单池：身份/容量参数/各盘路径/规则。

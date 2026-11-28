@@ -169,7 +169,9 @@ storage_root: "./storage"
 # 远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）开启 extra.cache 后读写经本地缓存加速：
 # 完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目，空间不足按 LRU 淘汰。
 # 缓存是加速器（故障/未命中 fail-open 回源），不是真相源；list/元数据缓存仍由 volume_state 负责。
-# 推荐**一池一卷**（多卷共池时后台新鲜度核对不启动，unverified 不会自动收敛）。
+# **必须一池一卷**：同一池被 >1 个远程内容卷引用时启动 fail-closed 拒绝（缓存物理名不含卷名，
+# 多卷共池会让同相对路径共用同一份文件 ⇒ 串卷读到错误内容）。包装卷（secretdata/secrets）不计入。
+# 同池实际被装饰卷 >1 时后台新鲜度核对亦不启动（unverified 不会自动收敛）。
 # cache_pools:
 #   - name: "default"              # 池名 = 状态库文件名 <storage_root>/meta/cache/<name>.json（须为合法段名）
 #     storages:
@@ -186,12 +188,12 @@ storage_root: "./storage"
 #     # verify_budget: 2000          # 每轮核对上限；0 = 按条目数自动（覆盖 24h，≤8/s）
 #     # default_action: "cache"      # 未命中用户规则：cache | nocache
 #     # policy:                      # 用户规则（内置规则恒先生效：非 user 桶 / .meta sidecar / 预留前缀 nocache）
-#     #   - match: "^[^/]+/user/media/"   # RE2 子串匹配（整串语义请自行写 ^...$）
+#     #   - match: "^[^/]+/user/media/"   # RE2 子串匹配（整串语义请自行写 ^...$）；空串 = catch-all（当前不报错）
 #     #     min_bytes: "4MiB"             # 体积闭区间（0 = 该侧不限）
 #     #     action: "cache"               # cache | nocache（空 = 继承 default_action）
-#     #     part: "window"                # window（4 MiB 对齐）| whole
+#     #     part: "window"                # window（4 MiB 对齐）| whole（**未接线**：仍按 4 MiB 窗口落盘）
 #     #     priority: 10                  # 降序；同值按声明序；首命中生效
-#     #     # ttl: "0"                    # 命中条目存活期（0 = 不额外限制）
+#     #     # ttl: "0"                    # 命中条目存活期（**未接线**：淘汰仍按 LRU + ttl_verify；0 = 不额外限制）
 #
 # 卷级开关：在远程卷的 extra 下声明（本地卷忽略；封装卷自身不装饰——请配到源卷）。
 # enabled 未写（或 null）= **声明即开启**；显式 false = 初始纯透传（可运行期再开启）。
@@ -203,7 +205,7 @@ storage_root: "./storage"
 #       persist_private: false     # 私密卷（加密/非直链外部卷）落明文缓存需显式 true
 #       # secretdata 源卷只自动放行 user 桶前缀（无需 persist_private）；
 #       # 整卷 target 不自动放行，需对该目标卷显式 persist_private: true。
-#       # purge_on_disable 当前仅作基线回显，关闭缓存不删条目（清空请用 POST /api/cache/purge）。
+#       # purge_on_disable 当前**未接线**：仅作基线回显，关闭缓存不删条目（清空请用 POST /api/cache/purge）。
 # 运行期：PUT /api/volumes/{name}/settings/cache 只接受 {"enabled": bool}（即时生效）；
 # pool/persist_private 属声明式基线，改动需重启。观测见 docs/api.md 的 /api/cache 与
 # sproxy_remote_cache_* 指标（与 sproxy_volume_cache_* 是不同子系统）。

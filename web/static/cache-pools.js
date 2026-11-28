@@ -170,7 +170,7 @@
     var enabled = base.enabled === false ? '关闭' : '开启';
     var text = enabled + ' · 池 ' + (base.pool || '—');
     if (base.persist_private) { text += ' · 私密卷落盘'; }
-    if (base.purge_on_disable) { text += ' · 关闭时清空'; }
+    if (base.purge_on_disable) { text += ' · 声明关闭时清空（当前未接线）'; }
     return text;
   }
 

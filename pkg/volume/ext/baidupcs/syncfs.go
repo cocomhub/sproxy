@@ -134,10 +134,18 @@ var (
 
 // WriteFromStagedPath 实现 syncpkg.StagedPathReuse：把调用方已暂存的本地文件直接上传
 // （**零额外落盘**；契约：只读 stagedPath，生命周期由调用方负责）。
+//
+// **延迟校验同口径**（Important-1）：与 `WriteFile` 的 ctx-staged 分支一样，调用方要求
+// `UploadHints.DeferVerify` 时必须走「只上传、稍后批量校验」——否则能力接口会把
+// secretdata 的批量上传退化为逐块即时 ETag 复核（新目录树 Stat 延迟 5–10 分钟 ⇒ 逐块复核
+// 必然失败，功能直接损坏）。两条入口共用同一 `putDeferredIfRequested` 判据。
 func (f *StorageFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	clean, err := f.validatePath(relPath)
 	if err != nil {
 		return err
+	}
+	if done, derr := f.putDeferredIfRequested(ctx, clean, stagedPath, size); done {
+		return derr
 	}
 	// 通用上传提示映射（与 WriteFile 同口径）：RandomContent ⇒ RandomBlob；
 	// MD5/CRC32/Size 填充 ⇒ 整块免重扫。
@@ -248,14 +256,11 @@ func (f *StorageFS) validatePath(relPath string) (string, error) {
 }
 
 // putDeferredIfRequested 在调用方要求延迟校验（UploadHints.DeferVerify + 已暂存路径）时
-// 只上传不校验；返回 (是否已处理, error)。
-func (f *StorageFS) putDeferredIfRequested(ctx context.Context, clean string, size int64) (bool, error) {
+// 只上传不校验；返回 (是否已处理, error)。staged 为已暂存的本地文件路径（写面两条入口
+// 各自给出：ctx 通道或能力接口参数）。
+func (f *StorageFS) putDeferredIfRequested(ctx context.Context, clean, staged string, size int64) (bool, error) {
 	uh, ok := syncpkg.UploadHintsFrom(ctx)
-	if !ok || !uh.DeferVerify {
-		return false, nil
-	}
-	staged, sok := syncpkg.StagedLocalPathFrom(ctx)
-	if !sok {
+	if !ok || !uh.DeferVerify || staged == "" {
 		return false, nil
 	}
 	// **双断言**：底层必须同时支持「延迟上传」与「批量校验」，否则延迟等于放弃校验。
@@ -284,10 +289,10 @@ func (f *StorageFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPa
 	// 1×size，与配额 1× 预留口径一致）；否则本函数落一份 staging 后同样以「路径复用」入口
 	// 上传（不再由 Storage 内部拷第二份）。
 	// **延迟校验路径**（2026-11-04 用户设计）：批量上传时先全部写、后统一校验。
-	if done, derr := f.putDeferredIfRequested(ctx, clean, size); done {
-		return derr
-	}
 	if staged, ok := syncpkg.StagedLocalPathFrom(ctx); ok {
+		if done, derr := f.putDeferredIfRequested(ctx, clean, staged, size); done {
+			return derr
+		}
 		// **上传提示映射同样适用于 staged 分支**（2026-10-21 修正）：调用方已暂存 + 已算
 		// md5/crc32（secretdata 交错路径）→ 经 UploadHints 免整块重扫 + 跳 pre-Stat。
 		// 此前只传 nil ⇒ RandomContent/MD5 提示在此分支被丢弃（绕过了免整块重扫收益）。
@@ -344,10 +349,15 @@ func (f *StorageFS) providerBinding() *stagingBinding {
 
 // beginProviderStaging 尝试经注入的 staging 提供者分配中间文件路径。
 //
-// 只在「temp 未配置」（用户没显式给本地目录）且绑定已注入时生效；分配失败返回 ok=false，
-// 调用方回退既有本地临时目录（fail-open：缓存是加速层，不得阻断上传）。
+// 只在「temp 未配置」（用户没显式给本地目录）且**声明大小已知（size>0）**时生效；分配失败
+// 返回 ok=false，调用方回退既有本地临时目录（fail-open：缓存是加速层，不得阻断上传）。
+//
+// **未知大小（size<=0）不进 provider staging**（Important-5）：`writeStreamToStagedFile` 的
+// 写入上限校验与配额记账都依赖声明大小，未知大小只能「写满再说」——盘满/声明不符时它会返回
+// 业务错误，把「缓存池的中间态优化」升级成上传 500。声明大小未知的写退回既有本地临时目录，
+// 由上游（secretdata/transfer）自身的临时目录与配额路径处理。
 func (f *StorageFS) beginProviderStaging(ctx context.Context, b *stagingBinding, key syncpkg.LogicalKey, clean string, size int64) (string, syncpkg.StagingRef, bool) {
-	if b == nil {
+	if b == nil || size <= 0 {
 		return "", syncpkg.StagingRef{}, false
 	}
 	ref := syncpkg.StagingRef{Owner: key.Owner, Volume: b.volume, Path: clean, Size: size}
