@@ -11,6 +11,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,8 +33,14 @@ func TestCachePurge_PartialFailureReturns200WithWarning(t *testing.T) {
 		Volume: "ext", Path: "alice/user/gone.bin", Size: 5, State: cache.StateClean,
 	})
 	// 让 PurgePrefix 末尾的 store.Flush 必然失败：状态库正式路径变成目录。
-	statePath := filepath.Join(w.cfg.StorageRoot, "meta", cacheStateDirName, cacheWiringTestPool+".json")
-	if err := os.Remove(statePath); err != nil {
+	// Commit 只标脏、由合并 flusher 周期落盘 ⇒ 此刻状态库文件（及其父目录）可能尚未创建，
+	// 「不存在」是正常态；目录占位保证 rename(tmp, 目录) 在两个平台都失败。
+	stateDir := filepath.Join(w.cfg.StorageRoot, "meta", cacheStateDirName)
+	statePath := filepath.Join(stateDir, cacheWiringTestPool+".json")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatalf("创建状态库目录: %v", err)
+	}
+	if err := os.Remove(statePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("移除状态库: %v", err)
 	}
 	if err := os.Mkdir(statePath, 0o700); err != nil {
