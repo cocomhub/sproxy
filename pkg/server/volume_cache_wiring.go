@@ -1090,16 +1090,23 @@ func (w *cacheWiring) invalidateObject(name, fsPath string) {
 	w.invalidate(name, fsPath, true)
 }
 
-// invalidate 是失效入口的共同实现；object=true 走对象精确语义（含 local_only），
+// invalidate 是失效入口的共同实现；object=true 走**对象精确**语义（含 local_only），
 // 否则走路径前缀语义。
+//
+// ⚠️ 两个分支必须**互斥**（任务 13 第 4 轮 Important）：此前先无条件跑 `cfs.Invalidate`
+// （= `pool.InvalidatePrefix`，含 local_only）再跑 `InvalidateObject`，使得生产热路径
+// （装饰器存在）下「对象精确」实际退化回前缀语义——删除对象 `a` 会连带清掉 `a/b` 的条目
+// 并销毁其 local_only 唯一副本（对象存储里 `a` 与 `a/b` 可以是两个不同对象）。
 func (w *cacheWiring) invalidate(name, fsPath string, object bool) {
 	if w == nil {
 		return
 	}
 	if cfs := w.cachedFS(name); cfs != nil {
-		err := cfs.Invalidate(fsPath)
+		var err error
 		if object {
 			err = cfs.InvalidateObject(fsPath)
+		} else {
+			err = cfs.Invalidate(fsPath)
 		}
 		if err != nil {
 			w.log.Warn("缓存失效失败（条目可能残留到下次核对/重建）",

@@ -1253,6 +1253,12 @@ var errProbeFailed = errors.New("探测失败")
 // storeCacheLocalOnly 在给定池里落一条 local_only 条目（构造「待补传的唯一本地副本」）。
 func storeCacheLocalOnly(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte) {
 	t.Helper()
+	storeCacheEntry(t, pool, ref, data, cache.StateLocalOnly)
+}
+
+// storeCacheEntry 在给定池里按任意身份落一条指定状态的条目（构造窗口部分条目等前置状态）。
+func storeCacheEntry(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte, state cache.State) {
+	t.Helper()
 	h, err := pool.BeginWrite(ref, int64(len(data)))
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
@@ -1260,7 +1266,7 @@ func storeCacheLocalOnly(t *testing.T, pool *cache.Pool, ref cache.EntryRef, dat
 	if _, werr := h.Write(data); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(int64(len(data)), cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(int64(len(data)), state); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 }
@@ -1288,9 +1294,15 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 	const key = "alice/user/f.bin"
 	fs.put(key, "hello")
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key}
-	sibling := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key + "-sibling"}
+	// 前缀边界：对象存储里 `f.bin` 与 `f.bin/child` 可以是两个不同对象。缓存里整文件条目
+	// （`alice/user/f.bin`）与子路径的**窗口部分条目**（`.sproxy-parts/alice/user/f.bin/child…`）
+	// 可以共存（物理布局不冲突），因此这条前置能真正区分前缀语义与对象精确语义。
+	sibling := cache.EntryRef{
+		Owner: "alice", Volume: "ext", Path: key + "/child",
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
+	}
 	storeCacheLocalOnly(t, pool, ref, []byte("hello"))
-	storeCacheLocalOnly(t, pool, sibling, []byte("sib"))
+	storeCacheEntry(t, pool, sibling, []byte("sib"), cache.StateClean)
 
 	ops := externalVolumeOps{h: h}
 	if ok, err := ops.ExternalDelete(ctx, "alice", "ext", "f.bin", ""); !ok || err != nil {
@@ -1303,7 +1315,7 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 		t.Fatal("用户显式删除成功后必须清除 local_only（否则可读并会被补传复活）")
 	}
 	if _, ok := pool.Lookup(sibling); !ok {
-		t.Fatal("对象精确失效不得误伤前缀相近的其它对象（f.bin-sibling）")
+		t.Fatal("对象精确失效不得误伤同前缀的其它对象（f.bin/child）")
 	}
 	// 「不可再读」：删除后既不得合成存在性，也不得再从缓存打开该路径。
 	cfs := w.cachedFS("ext")
