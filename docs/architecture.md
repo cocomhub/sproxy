@@ -614,7 +614,11 @@ VolumeView(name, ViewUser)
   `POST /api/cache/purge`（body `{"volume": "<卷名>", "force": true}`；`force` 只从 JSON body 读，
   query 参数不被解析）确认远端内容后显式放弃本地副本。
 - 库内不拉起裸 goroutine+ticker：worker 全部由装配层显式 `Start/Stop`（与 `pkg/recovery`、
-  `pkg/server/scheduler` 同一纪律）。
+  `pkg/server/scheduler` 同一纪律）。**唯一例外：缓存池状态库的合并落盘 flusher 与池同生命周期**
+  （`Pool.Open` 自动启动 30s ticker，`Pool.Close` 先停 flusher 再同步收尾并 join）——因为
+  `--ui-only` / 晚启动路径未必跑到装配层的 worker 接线，而状态库（尤其 `local_only` 记录）落盘
+  不能依赖装配层是否执行到某一行；`StartFlusher`/`StopFlusher` 仅留给测试与特殊生命周期。
+  `local_only` 提交另在 `commitEntry` 内**同步落盘**（唯一本地副本，不等 30s 合并窗口）。
 
 ## 可信卷（Trusted Volume：完整性 sidecar + 元信息隔离 + 卷级容量）
 

@@ -289,7 +289,10 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
 - **快照丢失重建**：完整条目一律建为 `unverified`（绝不假定 `clean`）；与远端 `Stat` 一致才升 `clean`；
   远端不存在且本地有完整文件 ⇒ `local_only`（待补传，但无法得知原 mtime/checksum，标记 `rebuilt` 并告警）；
   无法判断 ⇒ 保留 `unverified`（不可淘汰）。
-- 顺序：写中间文件 → fsync（仅 `local_only` 业务数据）→ rename → 落状态。状态写失败时按远端
+- 顺序：写中间文件 → fsync 中间文件（`WriteHandle.finishFile` 对每次提交都 `Sync()`，非仅
+  `local_only`）→ rename → 落状态。**状态库落盘按状态分流**：`local_only` **同步 Flush**（唯一
+  本地副本，崩溃窗口内也不能丢；否则重启重建登记为 `unverified(Rebuilt)`、salvage 后仍受幽灵保护
+  而不补传），其余状态合并落盘（标脏 → 30s flusher；退出/运维入口同步）。状态写失败时按远端
   `Stat` 复核并重放，保证幂等。
 - 补传**必须经完整装饰链**（capacity + trusted）：由装配层注入
   `upload func(ctx, ref, localPath) error`，内部走 `VolumeView(ViewUser).WriteFile`，
@@ -309,7 +312,9 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
   先例登记白名单并写明「节点本地、可丢弃、可重建」。
 - 条目字段：`(owner, volume, path, part?, size, mtime, etag?, localHash, state, storage, accessAt, lastVerifyAt, rebuilt)`。
   `localHash` 用于损坏检测（F10 窗口 checksum 的等价物）。
-- 读命中不写盘；`accessAt` 内存聚合、周期合并落盘。
+- 读命中不写盘；`accessAt` 内存聚合、**全部变更周期合并落盘**（30s flusher），`local_only`
+  提交**同步落盘**（唯一本地副本，不等合并窗口）；退出/运维入口（Close / purge / rebuild /
+  核对与补传的状态迁移）同步收尾。
 - 条目级锁（读共享/写独占）；`os.Remove` 等 IO 一律在池锁外执行（对齐 `budget_lru` 的返回淘汰列表模式）。
 
 ## 8. 读写路径

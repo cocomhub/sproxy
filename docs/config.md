@@ -260,7 +260,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `cache_pools[].verify_budget` | int | `0` | 每轮最多核对的条目数；`0` = 按条目数自动（以 24h 覆盖全量、速率上限 8/s），负值非法 |
 | `cache_pools[].default_action` | string | `cache` | 未命中任何用户规则时的动作：`cache` / `nocache` |
 | `cache_pools[].policy[]` | []object | (空) | 用户规则（内置规则**恒先生效且不可覆盖**：非 `user` 桶（meta/trash/version/chunk/…）、`.meta` sidecar、配额账本、`.sproxy-` 预留前缀一律 `nocache`）。字段见下 |
-| `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`）。**空串当前不报错**：空正则匹配一切路径（等价 catch-all 规则，优先级按 `priority`）——校验只要求可编译，空串的拒绝由后续收紧（`pkg/volume/cache` 侧） |
+| `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`）。**空串当前不报错**：空正则匹配一切路径（等价 catch-all 规则，优先级按 `priority`）——校验只要求可编译，**当前不收紧**（空正则匹配全部路径；`pkg/volume/cache` 侧同样不拒绝） |
 | `policy[].min_bytes` / `.max_bytes` | ByteSize | `0` | 体积**闭区间**（0 = 该侧不限；负值非法） |
 | `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
 | `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**当前 `whole` 仅解析校验，尚未改变落盘粒度**（读路径固定 4 MiB 对齐窗口，`whole` 为预留；粒度的运行期归属见设计 §10） |
@@ -334,6 +334,11 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 - 启动重建：状态库记录与物理事实一致（索引 + size + mtime）时**保留原状态**（含 `clean`）；
   快照丢失/损坏、记录与物理不一致、或盘上有文件而库中无记录时才建为 `unverified`（**绝不假定
   `clean`**）。中间文件（`.sproxy-staging/`）在重建时清理；`unverified` 由后台核对收敛。
+- **落盘节奏**：变更默认**合并落盘**（标脏 → 30s flusher 一份快照），但 `local_only` 提交
+  **同步落盘**——它是唯一本地副本，若等合并窗口，进程在窗口内崩溃会使快照缺该记录，重启重建把
+  物理文件登记为 `unverified(Rebuilt)`，核对 salvage 后仍受幽灵保护 ⇒ 永不补传。`local_only`
+  是低频路径（仅远端写入失败时），热路径（读回填 / 写穿成功 / accessAt 刷新）收益不受影响。
+  退出与运维入口（`Pool.Close`、`PurgePrefix`、`Rebuild`、核对/补传的状态迁移）一律同步收尾。
 - `local_only` 补传经**完整装饰链**的卷视图反向上传：容量账本、可信卷 sidecar、volumestate 失效齐全；
   **不产生 files 域 checksum 台账 / 审计事件**（补传不经 `pkg/files`；台账由后续读路径/巡检回填）。
 - **已知边界：部分 `local_only` 可能永久滞留**。写穿收口时 `RemoteExisted` **保守记 true**（远端

@@ -614,7 +614,7 @@ func TestVerifyWorker_VerifiesThenStops(t *testing.T) {
 	// budget=0 ⇒ 按条目数自动（24h 周期下每轮覆盖全部条目）。
 	env.pool.StartVerify(context.Background(), 24*time.Hour, 0, stat)
 	env.pool.StartVerify(context.Background(), 24*time.Hour, 0, stat) // 运行中重复 Start：空操作
-	testutil.WaitFor(t, 5*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
 		for _, p := range []string{"o/user/a", "o/user/b"} {
 			if e, ok := env.store.Get(evictRef(p)); !ok || e.State != cache.StateClean {
 				return false
@@ -668,7 +668,7 @@ func TestVerifyWorker_ContextCancelStops(t *testing.T) {
 		e, ok := env.store.Get(ref)
 		return ok && e.State == cache.StateClean
 	}
-	testutil.WaitFor(t, 5*time.Second, mustBecomeClean, "worker 首轮必须完成核对")
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), mustBecomeClean, "worker 首轮必须完成核对")
 	cancel()
 	env.pool.StopVerify()
 }
@@ -793,7 +793,7 @@ func TestVerifyWorker_ConcurrentStartKeepsSingleLoop(t *testing.T) {
 	}
 	wg.Wait()
 	close(release)
-	testutil.WaitFor(t, 5*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
 		e, ok := env.store.Get(ref)
 		return ok && e.State == cache.StateClean
 	}, "并发 Start 后仍必须有一轮核对把条目升 clean")

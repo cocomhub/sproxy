@@ -348,7 +348,7 @@ func TestEvict_PinLeaseExpires(t *testing.T) {
 	storeClean(t, p, ref, 1)
 	p.Pin(ref) // 故意不 Unpin
 
-	testutil.WaitFor(t, 5*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
 		if _, err := p.EvictTo(0); err != nil {
 			t.Fatalf("EvictTo: %v", err)
 		}

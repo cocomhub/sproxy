@@ -102,6 +102,17 @@ func windowEntries(t *testing.T, pool *cache.Pool, fs *SecretdataFS) int {
 	return n
 }
 
+// poolWindowEntries 统计池中**任意**窗口条目数（不限定 blob：用于「其它窗口已落池」的状态）。
+func poolWindowEntries(pool *cache.Pool) int {
+	n := 0
+	for _, ent := range pool.Entries() {
+		if ent.Volume == "sd-test" && ent.Part != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // readWindow 读 [off, off+size) 并断言内容正确。
 func readWindow(t *testing.T, fs *SecretdataFS, content []byte, off, size int64) {
 	t.Helper()
@@ -116,6 +127,55 @@ func readWindow(t *testing.T, fs *SecretdataFS, content []byte, off, size int64)
 	}
 	if !bytes.Equal(b, content[off:off+size]) {
 		t.Fatalf("窗口 %d 内容错误", off)
+	}
+}
+
+// TestWindowCacheReadinessIsNotEntryCount 是 master 上
+// `TestWindowCacheReadinessIsNotFileNameCount` 的**等价确定性回归锁**（2026-11-28 rebase
+// 重写时被删，按现有「缓存池 Part 条目」实现补回）：
+//
+// 旧判据「缓存目录里有任意文件 / 池里有任意窗口条目」与「读路径所需的目标窗口可读」
+// **没有蕴含关系**：并发下载下先落盘的是别的窗口、或本窗口尚未完成，都能让计数判据为真
+// 而 `windowReadyProbe` 仍为假 ⇒ 二轮读回源一次 ⇒ 「二轮零远端」偶发失败。
+//
+// 本用例构造出「池里已有窗口条目、但首窗口仍未就绪」这一确定状态：8MiB 夹具（≥2 窗口），
+// 先读**后一窗口**使其落池，断言计数 >0 而首窗口就绪判据为 false。若有人把就绪判据改成
+// 「池里有条目即可」（回归旧 bug），本用例变红。
+func TestWindowCacheReadinessIsNotEntryCount(t *testing.T) {
+	t.Parallel()
+	fs, _, _, pool := newStageEnv(t)
+
+	// 夹具：8MiB（块 2MiB ⇒ ≥2 个窗口）；覆盖写入以固定本用例的内容/分块形状。
+	big := data(8 << 20)
+	if err := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "big.bin",
+		bytes.NewReader(big), int64(len(big)), 0); err != nil {
+		t.Fatalf("写入 8MiB 夹具: %v", err)
+	}
+	fs.mu.RLock()
+	e := fs.index["big.bin"]
+	fs.mu.RUnlock()
+	if e == nil || e.meta == nil {
+		t.Fatal("条目缺失")
+	}
+	windows := 0
+	for _, ci := range e.meta.Chunks {
+		windows += len(fs.stageDL.planFor(e, ci))
+	}
+	if windows < 2 {
+		t.Fatalf("夹具必须至少 2 个窗口（实际 %d）：本用例以「先读后一窗口」构造部分就绪", windows)
+	}
+
+	// 前置：首窗口此刻既未下载也不应就绪。
+	if windowReadyProbe(fs, "big.bin", 0, 4096)() {
+		t.Fatal("前置失败：未读之前首窗口不应就绪")
+	}
+
+	// 读**后一窗口**（文件后半，与首窗口不同）⇒ 只有它落池。
+	readWindow(t, fs, big, 4<<20, 4096)
+	waitWindows(t, func() bool { return poolWindowEntries(pool) > 0 }, "后一窗口条目落池")
+
+	if windowReadyProbe(fs, "big.bin", 0, 4096)() {
+		t.Fatal("池中存在其它窗口条目时，首窗口就绪判据不得为真（判据退化为条目计数，旧 bug 回归）")
 	}
 }
 

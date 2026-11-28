@@ -570,6 +570,9 @@
   /** Esc 关闭抽屉（仅当抽屉打开时接管，避免影响命令面板/预览等其它 Esc 语义）。 */
   function onKeydown(e) {
     if (e.key !== 'Escape') { return; }
+    // 抽屉内的确认框（v2confirm）自己也监听 document 级 Esc（document 上两个监听器都会收到
+    // 同一次按键）⇒ 用户按 Esc **取消确认**时不得连带关掉抽屉。确认框打开时把 Esc 交给它。
+    if (window.v2confirm && window.v2confirm.isOpen && window.v2confirm.isOpen()) { return; }
     var d = el('v2-vdrawer');
     if (!d || !d.classList.contains('show')) { return; }
     e.preventDefault();

@@ -32,6 +32,7 @@
 | 卷侧容量预检 | `pkg/sync` | 可选 `ReserveSpace` | 转存前预检（fail-closed） |
 | 目录/对象扩展元数据 | `pkg/sync` | 可选 `MetaExtraUpdater` + `AssertMetaExtraUpdater` | 可信卷 sidecar |
 | 直传 URL（presign 类） | `pkg/sync` | 可选 `DirectURLProvider` + `AssertDirectURL` | |
+| 中间文件落点（staging 路径） | `pkg/sync` | `StagingProvider`（`StagingPath`/`CommitStaging`/`AbortStaging`）+ `StagingProviderSettable`（装配注入 `SetStagingProvider`）+ `AssertStagingProviderSettable`（类型断言查询） | **非 FS 能力**（不参与 `DecoratorCapabilities` 转发：staging 路径属具体后端实现，注入目标是 `Innermost`）；实现方在 `pkg/volume/ext/baidupcs`（`StorageFS`），缓存池侧实现是 `pkg/volume/cache.NewStagingProvider`；**不要**另造同形 staging 接口 ✗ |
 | 用户可见文件写/读（锁 + 双账本 + sidecar + 台账） | `pkg/files` | `Service.WriteTarget` / `WriteFile` / `OpenPath` / `StatPath` | **用户内容必须走这里**；不要直连 `storage.Root`/裸 FS ✗（R25/R26） |
 | 卷解析与归属 | `pkg/volume` + `registry` | `Volume.FS()`、`ResolveUserLocation`、`QuotaVolume`（`UserUsage`/`WaitStats`） | 外部/加密/封装卷都走同一层 |
 | 配额记账与等待 | `pkg/quota` | `Scope/Pool.WaitReserve`、`ProbeReserve`、`Pool.WaitStats` | 排队能力由 `pkg/waitq` 提供 |

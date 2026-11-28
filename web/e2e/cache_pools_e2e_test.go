@@ -342,6 +342,60 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	}
 }
 
+// TestCacheVolumeCard_EscClosesConfirmNotDrawer 锁定抽屉内确认框的 Esc 语义（2026-11-28 修复
+// P3-3）：抽屉与确认框都在 **document** 级监听 Esc（同一按键两个监听器都会收到）。用户按
+// Esc **取消确认**时，只能关闭确认框，不得连带关掉背后的抽屉。
+func TestCacheVolumeCard_EscClosesConfirmNotDrawer(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cacheE2EJSONRoute(t, page, "**/api/volumes", `{"volumes":[{"name":"ext","type":"webdav","mode":"","capacity":0,"usage":0,"state":"healthy"}]}`)
+	cacheE2EJSONRoute(t, page, "**/api/volumes/ext/detail**", cacheE2EDetailBody)
+	cacheE2EJSONRoute(t, page, "**/api/cache/volumes/ext", cacheE2EVolumeStatsBody)
+	// Esc 取消 ⇒ 不得发 POST；仍注册路由以在误发时给出可诊断的失败信号。
+	var purgeCalls atomic.Int64
+	if err := page.Route("**/api/cache/purge", func(route playwright.Route) {
+		purgeCalls.Add(1)
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusOK),
+			Body:    playwright.String(`{"success":true,"removed":0,"bytes":0}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route purge: %v", err)
+	}
+
+	cacheE2EOpenVolumeDrawer(t, page, baseURL, "ext")
+	if err := waitLoc(page, "#v2-vd-cache-purge", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("清空按钮未渲染: %v", err)
+	}
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击清空: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("清空确认框未打开: %v", err)
+	}
+
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	// 确认框必须关闭。
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateHidden, 5000); err != nil {
+		t.Fatalf("Esc 后确认框必须关闭: %v", err)
+	}
+	// 抽屉必须仍打开（Esc 被确认框消费，不得穿透到抽屉的 document 级监听）。
+	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 2000); err != nil {
+		t.Fatalf("Esc 取消确认时不得连带关闭抽屉: %v", err)
+	}
+	if purgeCalls.Load() != 0 {
+		t.Fatalf("Esc 取消后不得发出清空请求，got %d", purgeCalls.Load())
+	}
+}
+
 // TestCachePurge_NonLocalOnly409ShowsMessage 锁定 409 的**多义**处理：重建中 / 池关闭的
 // 409 没有 pending，**不得**弹「强制丢弃 N 条」确认（那会误导且 force=true 仍被拒），
 // 必须显示后端 message 并结束请求。

@@ -50,6 +50,57 @@ func TestFlush_CommitsAreMergedIntoOneSnapshot(t *testing.T) {
 	}
 }
 
+// TestFlush_LocalOnlyCommitIsSynchronouslyPersisted 钉住 local_only 的**同步落盘**语义
+// （2026-11-28 修复 P2-2）：local_only 是远端写入失败后的**唯一本地副本**，若只标脏等
+// 30s 合并落盘，进程在窗口内崩溃 ⇒ 快照无该记录 ⇒ 重启重建把物理文件登记为
+// unverified(Rebuilt) ⇒ 核对 salvage 成 local_only 但仍带 Rebuilt ⇒ 幽灵保护跳过 ⇒
+// 唯一副本**永不补传**。因此 local_only 提交必须当场落盘（低频路径，热路径不受影响）。
+func TestFlush_LocalOnlyCommitIsSynchronouslyPersisted(t *testing.T) {
+	t.Parallel()
+	p, store, statePath, _ := newInternalRebuildPool(t, "v")
+	p.StopFlusher() // 排除后台 tick 干扰：同步落盘必须是 Commit 自己做的
+	e := Entry{Owner: "o", Volume: "v", Path: "o/user/lo", Size: 1,
+		State: StateLocalOnly, Storage: 0, AccessAt: 100}
+	before := store.FlushCount()
+	if err := p.Commit(e); err != nil {
+		t.Fatalf("Commit(local_only): %v", err)
+	}
+	if got := store.FlushCount(); got != before+1 {
+		t.Fatalf("local_only 提交必须同步落盘一次：FlushCount=%d→%d", before, got)
+	}
+	if store.Dirty() {
+		t.Fatal("同步落盘后不应仍有未落盘变更")
+	}
+	// 直接重开状态库必须能读到该条目（崩溃窗口内也不丢失唯一副本的补传依据）。
+	reopened, err := OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen): %v", err)
+	}
+	rec, ok := reopened.Get(e.Ref())
+	if !ok || rec.State != StateLocalOnly {
+		t.Fatalf("重开状态库必须读到 local_only 记录：%+v ok=%v", rec, ok)
+	}
+}
+
+// TestFlush_CleanCommitStaysDeferred 锁定同步落盘的**边界**：只有 local_only 同步写盘，
+// 其余状态（clean 等热路径）仍只标脏、由合并 worker 落盘。
+func TestFlush_CleanCommitStaysDeferred(t *testing.T) {
+	t.Parallel()
+	p, store, _, _ := newInternalRebuildPool(t, "v")
+	p.StopFlusher()
+	e := Entry{Owner: "o", Volume: "v", Path: "o/user/c", Size: 1,
+		State: StateClean, Storage: 0, AccessAt: 100}
+	if err := p.Commit(e); err != nil {
+		t.Fatalf("Commit(clean): %v", err)
+	}
+	if got := store.FlushCount(); got != 0 {
+		t.Fatalf("clean 提交不得同步落盘（仍走合并落盘）：FlushCount=%d", got)
+	}
+	if !store.Dirty() {
+		t.Fatal("clean 提交必须标脏交给合并落盘")
+	}
+}
+
 // TestFlush_ClosePersistsAllDeferredCommits 锁定收尾语义：进程退出点（Close）同步落盘，
 // 重启后能把合并落盘期间未写盘的变更全部读回。
 func TestFlush_ClosePersistsAllDeferredCommits(t *testing.T) {

@@ -659,7 +659,8 @@ type CommitMeta struct {
 // 写事务请走 WriteHandle.Commit）。
 //
 // 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
-// 会先被抵扣）。落盘为**合并写**（标脏后由 flusher 周期落盘），需要立即持久化的调用方
+// 会先被抵扣）。落盘：`StateLocalOnly` **同步落盘**（唯一本地副本，崩溃窗口不得丢），
+// 其余状态为**合并写**（标脏后由 flusher 周期落盘）；需要立即持久化其它状态的调用方
 // 自行调用 `p.store.Flush()`。
 func (p *Pool) Commit(e Entry) error {
 	if p.rebuilding.Load() {
@@ -1002,9 +1003,13 @@ func (p *Pool) releaseReservation(resID uint64) {
 	p.syncUsageLocked(res.storage)
 }
 
-// commitEntry 把条目写入状态库并更新记账。**不在这里同步落盘**：变更只标脏，由 flusher
-// 周期合并落盘（同一 tick 内的多次变更合并为一次整库写）；进程退出点由 Pool.Close、
-// 运维入口由 PurgePrefix 等自行同步 Flush。
+// commitEntry 把条目写入状态库并更新记账。落盘按状态分流：
+//   - `local_only` **同步落盘**：它是远端写入失败后的唯一本地副本，若只标脏等合并 worker，
+//     进程在合并周期（30s）内崩溃 ⇒ 快照无该记录 ⇒ 重启重建登记为 `unverified(Rebuilt)` ⇒
+//     核对 salvage 后仍带 `Rebuilt` ⇒ 幽灵保护跳过 ⇒ 唯一副本永不补传。该路径低频
+//     （仅远端失败时），不影响读回填/写穿成功的热路径收益；
+//   - 其余状态仍只标脏，由 flusher 周期合并落盘（同一 tick 内的多次变更合并为一次整库写）；
+//     进程退出点由 Pool.Close、运维入口由 PurgePrefix 等自行同步 Flush。
 //
 // resID 非零表示该条目来自一次 BeginWrite 预留：先释放预留再按新大小入账；
 // 无论成功与否都消费该预留，避免 Abort/Commit 竞态导致重复释放。
@@ -1049,7 +1054,14 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
+	flushNow := e.State == StateLocalOnly
 	p.mu.Unlock()
+	// 锁外做物理 I/O（见 doc：local_only 是唯一本地副本，不能等合并 worker）。
+	if flushNow {
+		if ferr := p.store.Flush(); ferr != nil {
+			return fmt.Errorf("cache: 落盘 local_only 状态: %w", ferr)
+		}
+	}
 	return nil
 }
 
@@ -1166,7 +1178,8 @@ func (h *WriteHandle) finishFile() error {
 // 一致由后台核对（ttl_verify）与远端语义最终收敛。**多进程**互斥由装配层的启动期
 // filelock 保证（任务 12），本层不提供跨进程写锁。
 //
-// 状态落盘：Commit 只把记录标脏（合并落盘由 flusher 周期执行，见 flush.go）；rename
+// 状态落盘：`local_only` 提交**同步落盘**（唯一本地副本，崩溃窗口内也不能丢）；
+// `clean` 等状态只把记录标脏（合并落盘由 flusher 周期执行，见 flush.go）；rename
 // 成功而记录写入失败时返回错误并保留已转正的文件（启动重建会以 unverified 兜底），
 // 不会回滚数据。
 //

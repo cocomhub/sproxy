@@ -95,7 +95,7 @@ func TestEvictWorker_TickerRounds(t *testing.T) {
 	for i := range 2 {
 		select {
 		case <-fires:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 			t.Fatalf("worker 未在周期内巡检（第 %d 轮）", i+1)
 		}
 	}
@@ -125,7 +125,7 @@ func TestEvictWorker_CtxCancelStops(t *testing.T) {
 	w.Start(ctx)
 	select {
 	case <-fires:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatal("worker 未执行首轮巡检")
 	}
 	cancel()
@@ -134,6 +134,6 @@ func TestEvictWorker_CtxCancelStops(t *testing.T) {
 		defer w.mu.Unlock()
 		return w.running
 	}
-	testutil.WaitFor(t, 5*time.Second, func() bool { return !isRunning() }, "ctx 取消后 worker 必须退出")
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool { return !isRunning() }, "ctx 取消后 worker 必须退出")
 	w.Stop()
 }
