@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -264,8 +265,9 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// **授权**（安全 C1）：`local_only` 是尚未上传远端的唯一副本，`force=true` 删除即永久丢数据。
 	// 路由分类 `ClassUser` 只保证「已认证且非 reader」，不足以保证「这是调用者自己的卷」——
-	// 必须再按 **卷 ACL 归属**（`volumeAllowedFor`）或 admin 放行。拒绝一律 403 且不透露卷是否存在
-	// （卷不存在/无权/locale 池未装配都走同一文案）。**不**把路由分类改成 ClassAdmin：
+	// 必须再按 **卷 ACL 归属**（`volumeAllowedFor`）或 admin 放行。池未装配/卷未启用缓存时
+	// 已在上面返回 404（不进入授权判定）；池可用但调用者非归属者且非 admin ⇒ 403（同一文案，
+	// 不区分「卷存在但无权」与其它拒绝原因）。**不**把路由分类改成 ClassAdmin：
 	// `routeWrapper` 未注册 ClassAdmin/ClassNode 的包装策略（会 panic）。
 	owner := normalizeOwner(ownerFromRequest(r))
 	if roleOfRequest(r) != string(accesskey.RoleAdmin) && !h.volumeAllowedFor(owner, req.Volume) {
@@ -274,20 +276,23 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := strings.Trim(strings.TrimSpace(req.Path), "/")
-	targets := cachePurgeTargetEntries(pool, req.Volume, prefix)
-	if targets.localOnly > 0 && !req.Force {
-		h.auditCachePurgeDenied(r, req.Volume, "local_only pending="+strconv.Itoa(targets.localOnly))
-		sendJSONResponse(w, cachePurgeResponse{
-			Success: false,
-			Pending: targets.localOnly,
-			Message: "存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃",
-		}, http.StatusConflict)
-		return
-	}
-	if err := pool.InvalidatePrefix(req.Volume, prefix); err != nil {
-		h.auditCachePurgeDenied(r, req.Volume, err.Error())
+	// **单个临界区**完成「统计 + local_only 守卫 + 摘除」：避免检查与失效之间的并发写穿
+	// 提交新的 local_only（预检看不到却会被删）。removed/bytes/pending 来自同一快照。
+	removed, bytes, pending, err := pool.PurgePrefix(req.Volume, prefix, req.Force)
+	if err != nil {
+		h.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
+		h.logCachePurgeError(req.Volume, err)
 		status := http.StatusInternalServerError
-		if errors.Is(err, cache.ErrRebuilding) || errors.Is(err, cache.ErrPoolClosed) {
+		switch {
+		case errors.Is(err, cache.ErrLocalOnlyPending):
+			status = http.StatusConflict
+			sendJSONResponse(w, cachePurgeResponse{
+				Success: false,
+				Pending: pending,
+				Message: "存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃",
+			}, status)
+			return
+		case errors.Is(err, cache.ErrRebuilding), errors.Is(err, cache.ErrPoolClosed):
 			status = http.StatusConflict
 		}
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "清空缓存失败"}, status)
@@ -297,14 +302,38 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		Action: auditActionCachePurge, ObjectType: "volume", Object: req.Volume,
 		Volume: req.Volume, Result: AuditResultSuccess,
 		Detail: "pool=" + poolName + " forced=" + strconv.FormatBool(req.Force) +
-			" removed=" + strconv.Itoa(targets.entries) + " bytes=" + strconv.FormatInt(targets.bytes, 10),
+			" removed=" + strconv.Itoa(removed) + " bytes=" + strconv.FormatInt(bytes, 10),
 	})
 	sendJSONResponse(w, cachePurgeResponse{
 		Success: true,
-		Removed: targets.entries,
-		Bytes:   targets.bytes,
-		Pending: targets.localOnly,
+		Removed: removed,
+		Bytes:   bytes,
+		Pending: pending,
 	}, http.StatusOK)
+}
+
+// cachePurgeErrorCategory 把清空失败映射为**固定类别**（审计 Detail 不写原始错误文本：
+// 错误链可能内嵌绝对路径/后端细节，审计面不应携带）。
+func cachePurgeErrorCategory(err error) string {
+	switch {
+	case errors.Is(err, cache.ErrLocalOnlyPending):
+		return "local_only_pending"
+	case errors.Is(err, cache.ErrRebuilding):
+		return "rebuilding"
+	case errors.Is(err, cache.ErrPoolClosed):
+		return "pool_closed"
+	default:
+		return "purge_failed"
+	}
+}
+
+// logCachePurgeError 把清空的完整错误写入服务日志（审计只留固定类别）。
+func (h *Handlers) logCachePurgeError(volume string, err error) {
+	log := h.logger
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Warn("缓存清空失败", "volume", volume, "error", err)
 }
 
 // decodeCachePurgeRequest 解析并限额读取请求体；失败时已写出 400。
@@ -316,36 +345,6 @@ func decodeCachePurgeRequest(w http.ResponseWriter, r *http.Request) (cachePurge
 		return cachePurgeRequest{}, false
 	}
 	return req, true
-}
-
-// purgeTargets 是「将被清空」的条目**快照**统计（local_only 单列，供默认拒绝分支使用）。
-//
-// entries/bytes 取失效前快照：Pool.InvalidatePrefix 只返回 error（不暴露移除计数），
-// 并发写入会让实际移除量与该快照略有差异——运维口径以池用量的回落为准（文档已说明）。
-type purgeTargets struct {
-	entries   int
-	bytes     int64
-	localOnly int
-}
-
-// cachePurgeTargetEntries 统计 volume+prefix 命中的条目：总条数/字节与 local_only 条数。
-//
-// 直接用 `Pool.Entries()` 快照做诊断（该 API 正是为此而生：只读、不拼物理路径）；
-// 前缀匹配与 `Pool.InvalidatePrefix` 的路径段边界语义一致（`a` 与 `a/b` 是不同对象）。
-func cachePurgeTargetEntries(pool *cache.Pool, volume, prefix string) purgeTargets {
-	var t purgeTargets
-	for _, e := range pool.EntriesSnapshot() {
-		if e.Volume != volume || !cache.PathHasPrefix(e.Path, prefix) {
-			continue
-		}
-		size := max(e.Size, 0)
-		t.entries++
-		t.bytes += size
-		if e.State == cache.StateLocalOnly {
-			t.localOnly++
-		}
-	}
-	return t
 }
 
 // auditCachePurgeDenied 记录一次清空被拒绝（主体/原因可追溯）。

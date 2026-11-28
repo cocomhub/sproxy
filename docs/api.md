@@ -1680,6 +1680,12 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - **清空授权**：调用者必须是 **admin** 或该卷在**卷 ACL 中归属调用者**（`volumeAllowedFor`）；
   不满足 ⇒ `403`（不透露卷是否存在）。写面分类 `user` 只保证「已认证且非 reader」，不足以
   保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面门禁拒绝清空。
+- **已知边界（卷级 ACL，非 per-owner 前缀）**：配置声明的共享卷（ACL 为 deny/零值 = 默认开放）
+  上，任何已认证 user 都能通过卷 ACL，从而 force 清空该卷内**他人 owner 前缀**的缓存副本。
+  影响面是「他人的缓存副本/待补传副本」，远端源数据不受影响（缓存可重新回源）。需要按 owner
+  隔离时请使用 per-owner 用户卷（其 ACL 只放行创建者）。
+- **读面无 ACL 过滤**：两个 GET 端点按 `reader` 授权、不按 owner 过滤（池名/卷名/用量对
+  reader 可见）；`storages[].root` 已对非 admin 脱敏。
 
 ### GET /api/cache/pools
 
@@ -1746,8 +1752,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 {"success": true, "removed": 9, "bytes": 24576, "pending": 2}
 ```
 
-- `removed` 是失效范围内快照到的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的本地字节数
-  （并发写入可能让实际移除量略有差异，运维口径以池用量 `GET /api/cache/pools` 的回落为准）；
+- `removed` 是本次**原子**清空实际摘除的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的
+  本地字节数。统计、`local_only` 守卫与摘除在**同一临界区**完成（并发写穿不会造成「检查看不到
+  却被删」）；快照之外并发新增的条目不在本次范围；
 - `pending` 是本次命中范围内 `local_only` 的条数：**成功响应仅可能在 `force=true` 时 >0**
   （`force=false` 且有 `local_only` 时请求已是 409，不会走成功分支）；
 - 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin；`404` 该卷未启用缓存；

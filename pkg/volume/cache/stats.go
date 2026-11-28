@@ -91,7 +91,7 @@ type cacheStats struct {
 	teeFail  atomic.Int64
 	degraded atomic.Int64
 
-	// renderMu 串行化 VolumeStats 的**全量快照构建**（`/metrics` 与运维 API 读面）：
+	// renderMu 串行化 VolumeStats 的**全量快照构建**（`/metrics` 读面）：
 	// 两者都要求「同一次快照内的各计数互相一致」，且都不希望在百万条目的池上反复重建 map。
 	// 锁粒度只覆盖一次完整快照的拷贝（不覆盖其后的渲染/JSON 编码）。
 	renderMu sync.Mutex
@@ -347,19 +347,6 @@ func (p *Pool) VolumeStats() []VolumeStats {
 	p.stats.volumeCache = out
 	p.stats.volumeGen = gen
 	return cloneVolumeStats(out)
-}
-
-// EntriesSnapshot 返回条目快照（只读副本，O(条目数)）。
-//
-// 与 `VolumeStats()` 的缓存共享同一把构建锁，但两次调用之间条目集可能变化；需要
-// 「计数与明细同代」的调用方应在同一构建锁内取（当前无此类消费方）。只应用于运维诊断面。
-func (p *Pool) EntriesSnapshot() []Entry {
-	if p == nil {
-		return nil
-	}
-	p.stats.renderMu.Lock()
-	defer p.stats.renderMu.Unlock()
-	return p.store.Snapshot()
 }
 
 // cloneVolumeStats 深拷贝卷统计（含 LocalOnlyByReason map），避免调用方改动缓存。

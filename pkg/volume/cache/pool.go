@@ -47,6 +47,9 @@ var (
 	// 这是**可识别的降级信号**：重建只在池对外暴露之前执行，因此正常装配下不会出现；
 	// 若出现（装配顺序错误或并发调用），调用方应 fail-open 直连远端，不要把它当致命错误。
 	ErrRebuilding = errors.New("cache: 缓存池正在启动重建")
+	// ErrLocalOnlyPending 表示清空请求命中尚未补传的 local_only 条目，且调用方未要求
+	// force 丢弃。调用方据此返回「待补传条数」（Pending 计数随错误返回），**不删除任何条目**。
+	ErrLocalOnlyPending = errors.New("cache: 存在待补传的 local_only 条目")
 )
 
 const (
@@ -583,6 +586,102 @@ func (p *Pool) Commit(e Entry) error {
 		return fmt.Errorf("%w: %v", ErrInvalidRef, err)
 	}
 	return p.commitEntry(e, 0)
+}
+
+// PurgePrefix 在**单个 p.mu 临界区**内完成「统计匹配项 → local_only 守卫 → 摘除记录」
+// （运维清空的原子实现）。
+//
+// 为什么必须原子：`local_only` 的检查与摘除若分属两个临界区，并发写穿可在其间提交新的
+// `local_only` —— 预检看不到它，却会被随后的摘除删掉（`force=false` 静默丢弃唯一副本）。
+//
+// 语义：
+//   - 池已关闭 ⇒ ErrPoolClosed；重建进行中 ⇒ ErrRebuilding（与其它变更入口一致）；
+//   - 按**路径段边界前缀**匹配（`a` 不误伤 `a/b`；prefix 为空 = 整卷）；
+//   - 命中范围内存在 local_only 且 force=false ⇒ 返回 ErrLocalOnlyPending + localOnly，
+//     **不删除任何条目**（removed/bytes 均为 0）；
+//   - 否则连同 local_only 一起摘除（force=true 的唯一入口），removed/bytes/localOnly 都是
+//     **同一快照**的统计（不存在「预检与实际移除不一致」）。
+//
+// 记账与物理删除：记录在锁内摘除并释放记账（`accounted` + `syncUsageLocked`），物理文件
+// 删除与状态库落盘在锁外执行（与 InvalidatePrefix 同口径）；删除失败汇总返回，但记录已摘除。
+func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, bytes int64, localOnly int, err error) {
+	if p == nil {
+		return 0, 0, 0, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		return 0, 0, 0, ErrRebuilding
+	}
+	match := prefixMatcher(prefix)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, 0, 0, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		// 纵深防御：兜住「入口检查后、摘除前刚好开始重建」的窗口。
+		p.mu.Unlock()
+		return 0, 0, 0, ErrRebuilding
+	}
+	matched, localOnly := purgeMatchesLocked(p.store.Snapshot(), volume, match)
+	if localOnly > 0 && !force {
+		// **同一临界区内**判定：期间没有写入能提交新的 local_only（否则预热看不到却会被删）。
+		p.mu.Unlock()
+		return 0, 0, localOnly, ErrLocalOnlyPending
+	}
+	removed, bytes = p.detachPurgedLocked(matched)
+	p.mu.Unlock()
+
+	var errs []error
+	for _, e := range matched {
+		if rerr := removeEntryFile(p.roots, e); rerr != nil {
+			errs = append(errs, rerr)
+		}
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	return removed, bytes, localOnly, errors.Join(errs...)
+}
+
+// purgeMatchesLocked 从入口快照筛出 volume+prefix 命中的条目并统计 local_only 条数。
+// 调用方须持有 p.mu（与守卫/摘除同临界区）。
+func purgeMatchesLocked(entries []Entry, volume string, match func(Entry) bool) ([]Entry, int) {
+	matched := make([]Entry, 0)
+	localOnly := 0
+	for _, e := range entries {
+		if e.Volume != volume || !match(e) {
+			continue
+		}
+		matched = append(matched, e)
+		if e.State == StateLocalOnly {
+			localOnly++
+		}
+	}
+	return matched, localOnly
+}
+
+// detachPurgedLocked 在锁内摘除快照条目并释放记账，返回摘除条数与字节数。
+//
+// 以**调用方在同一临界区取得的快照**为准（只删快照内条目）：快照之后被并发写穿替换/新增的
+// 同路径条目不在其中。物理删除由调用方在锁外执行。调用方须持有 p.mu。
+func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
+	var removed int
+	var bytes int64
+	touched := make(map[int]struct{}, len(p.roots))
+	for _, e := range matched {
+		p.store.Delete(e.Ref())
+		size := nonNegative(e.Size)
+		bytes += size
+		removed++
+		if _, known := p.roots[e.Storage]; known {
+			p.accounted[e.Storage] -= size
+			touched[e.Storage] = struct{}{}
+		}
+	}
+	for idx := range touched {
+		p.syncUsageLocked(idx)
+	}
+	return removed, bytes
 }
 
 // InvalidatePrefix 失效某卷内路径前缀命中的**全部条目**（完整条目与所有部分条目）。

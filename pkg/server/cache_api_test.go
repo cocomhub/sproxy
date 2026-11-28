@@ -160,7 +160,8 @@ func TestCacheVolumeAPI_ReportsLocalOnlyReasons(t *testing.T) {
 	}
 }
 
-// TestCachePurge_RejectsWhenLocalOnly 锁定 Ruling：默认拒绝 + 409 含 pending 数，force 才清。
+// TestCachePurge_RejectsWhenLocalOnly 锁定 Ruling：默认拒绝 + 409 含 pending 数，force 才清；
+// removed/bytes/pending 必须来自**同一临界区快照**（Atomic PurgePrefix，不是预检估算）。
 func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
@@ -168,6 +169,9 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/pending.bin", Size: 7,
 		State: cache.StateLocalOnly, RemoteExisted: true,
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/clean.bin", Size: 3, State: cache.StateClean,
 	})
 	h := newCacheOpsHandlers(t, w)
 	var buf bytes.Buffer
@@ -185,8 +189,8 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	if deny.Success || deny.Pending != 1 {
 		t.Fatalf("409 body = %+v, want success=false pending=1", deny)
 	}
-	if got := len(pool.Entries()); got != 1 {
-		t.Fatalf("local_only entry removed by rejected purge: entries=%d", got)
+	if got := len(pool.Entries()); got != 2 {
+		t.Fatalf("拒绝清空不得删除任何条目：entries=%d, want 2", got)
 	}
 
 	rr = doSettingsReq(t, mux, context.Background(), http.MethodPost, "/api/cache/purge", []byte(`{"volume":"ext","force":true}`))
@@ -197,8 +201,9 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &ok); err != nil {
 		t.Fatalf("decode ok: %v", err)
 	}
-	if !ok.Success || ok.Removed != 1 || ok.Bytes != 7 {
-		t.Fatalf("forced purge body = %+v, want success removed=1 bytes=7", ok)
+	// removed/bytes/pending 均为同一次临界区统计：2 条（clean 3B + local_only 7B）、pending=1。
+	if !ok.Success || ok.Removed != 2 || ok.Bytes != 10 || ok.Pending != 1 {
+		t.Fatalf("forced purge body = %+v, want success removed=2 bytes=10 pending=1", ok)
 	}
 	if got := len(pool.Entries()); got != 0 {
 		t.Fatalf("entries after forced purge = %d, want 0", got)
