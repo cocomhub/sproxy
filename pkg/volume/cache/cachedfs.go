@@ -253,6 +253,7 @@ func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) 
 	}
 	remoteSize, ok := c.remoteFileSize(ctx, p)
 	if !ok {
+		c.recordMiss()
 		return c.inner.OpenRead(ctx, p)
 	}
 	if !c.cacheable(ref, remoteSize) {
@@ -266,6 +267,8 @@ func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) 
 	}
 	h, err := c.pool.BeginWrite(ref, remoteSize)
 	if err != nil {
+		c.recordMiss()
+		c.recordDegraded()
 		unlock()
 		return c.inner.OpenRead(ctx, p)
 	}
@@ -275,6 +278,7 @@ func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) 
 		unlock()
 		return nil, err
 	}
+	c.recordMiss()
 	return &teeReadCloser{src: src, handle: h, expected: remoteSize, unlock: unlock}, nil
 }
 
@@ -294,8 +298,16 @@ func (c *CachedFS) remoteFileSize(ctx context.Context, p string) (int64, bool) {
 //
 // 复用 `Pool.OpenEntry`（Pin 先于 Lookup，关闭「Lookup 后、打开前被淘汰」的窗口；
 // 同一条目读取入口供 CachedFS 与其它消费层共用一份实现）。
+//
+// 命中与命中延迟在此计数；未命中不在此计（同一文件在单飞内会被探测两次，见 openRemoteWhole）。
 func (c *CachedFS) openLocalWhole(ref EntryRef) (io.ReadCloser, bool) {
-	return c.pool.OpenEntry(ref)
+	start := time.Now()
+	rc, ok := c.pool.OpenEntry(ref)
+	if ok {
+		c.recordHit(time.Since(start))
+		return rc, true
+	}
+	return nil, false
 }
 
 // OpenRangeRead 实现区间定点读（**不得**透传 inner，否则窗口读完全绕过缓存）。
@@ -435,6 +447,7 @@ func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, s
 	winEnd := min(win.End, fileSize)
 	if winEnd <= win.Off {
 		// 窗口下界溢出/非法（极端超大偏移）：不缓存，按需精确回源。
+		c.recordMiss()
 		return c.fetchSegment(ctx, p, start, wantEnd-start)
 	}
 	partRef := refWithPart(ref, win)
@@ -446,6 +459,7 @@ func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, s
 	if buf, ok := c.readLocalAt(partRef, win.Off, start, wantEnd); ok {
 		return buf, nil
 	}
+	c.recordMiss()
 	data, err := c.fetchSegment(ctx, p, win.Off, winEnd-win.Off)
 	if err != nil {
 		return nil, err
@@ -465,7 +479,10 @@ func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, s
 //
 // 覆盖不足（条目大小不足以覆盖请求区间，例如文件在缓存后增长）⇒ 视为未命中，由调用方
 // 回源刷新该窗口。本地读错误同样是未命中（fail-open）。Pin 先于 Lookup（见 openLocalWhole）。
+// 命中与命中延迟在此计数；未命中在真正回源处计一次（`loadRangeChunk`），避免一个窗口内
+// 「整文件条目 → 部分条目」两次尝试把分母重复放大。
 func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) ([]byte, bool) {
+	begin := time.Now()
 	c.pool.Pin(ref)
 	e, ok := c.pool.Lookup(ref)
 	if !ok || e.Size < wantEnd-base {
@@ -482,6 +499,7 @@ func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) ([]byte
 	if _, rerr := f.ReadAt(buf, start-base); rerr != nil {
 		return nil, false
 	}
+	c.recordHit(time.Since(begin))
 	return buf, true
 }
 

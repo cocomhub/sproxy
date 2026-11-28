@@ -299,3 +299,9 @@ srvMux	GET /api/ui/prefs	auth	pkg/server/routes_ops.go
 srvMux	PUT /api/ui/prefs	auth	pkg/server/routes_ops.go
 localMux	GET /api/ui/prefs	tunnel	pkg/server/routes_ops.go
 localMux	PUT /api/ui/prefs	tunnel	pkg/server/routes_ops.go
+srvMux	GET /api/cache/pools	reader	pkg/server/routes_files.go
+localMux	GET /api/cache/pools	tunnel	pkg/server/routes_files.go
+srvMux	GET /api/cache/volumes/{name}	reader	pkg/server/routes_files.go
+localMux	GET /api/cache/volumes/{name}	tunnel	pkg/server/routes_files.go
+srvMux	POST /api/cache/purge	user	pkg/server/routes_files.go
+localMux	POST /api/cache/purge	tunnel	pkg/server/routes_files.go

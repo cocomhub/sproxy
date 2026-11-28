@@ -1,0 +1,336 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// stats.go 是缓存池的**进程内累计指标**（设计 §15）：命中/未命中、命中延迟、
+// 淘汰量、核对结果、写穿本地失败与 fail-open 降级次数。
+//
+// 为什么计数放在能力包而不是服务端：命中与未命中只能由读写路径（CachedFS）判定，
+// 淘汰/核对只能由 Pool 判定；把它们留在发生地点、以原子计数暴露快照，装配层只做渲染
+// （`/metrics` 的 HTTP 面留在 pkg/server，R6 作用域约束）。
+//
+// 指标是**进程内累计**：重启归零（与仓库其它 metrics 语义一致）。池被禁用/未装配时
+// 快照全零，渲染层据此跳过该池（不伪造 0，见 docs/api.md）。
+package cache
+
+import (
+	"sort"
+	"sync/atomic"
+	"time"
+)
+
+// HitLatencyNanosThresholds 是命中延迟直方图的桶上界（纳秒）。
+//
+// 值域覆盖「本地文件打开 + 元数据探测」的常见耗时：亚毫秒到秒级。与
+// `pkg/server/metrics.WriteHistogram` 的 `le` 口径一致（累计桶，`+Inf` 兜底）。
+var HitLatencyNanosThresholds = []time.Duration{
+	100 * time.Microsecond,
+	500 * time.Microsecond,
+	time.Millisecond,
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
+// latencyHistogram 是手写无锁桶直方图（与 pkg/server/metrics 的同名实现同构，
+// 刻意不互相 import：能力包不得反向依赖服务端作用域，R6）。
+type latencyHistogram struct {
+	buckets []atomic.Int64
+	sum     atomic.Int64
+	count   atomic.Int64
+}
+
+// newLatencyHistogram 构造一个与 HitLatencyNanosThresholds 对齐的直方图。
+func newLatencyHistogram() latencyHistogram {
+	return latencyHistogram{buckets: make([]atomic.Int64, len(HitLatencyNanosThresholds)+1)}
+}
+
+// observe 记录一次观测：Prometheus 语义的 `le` 桶为累计计数。
+func (h *latencyHistogram) observe(d time.Duration) {
+	if h == nil || len(h.buckets) == 0 {
+		return
+	}
+	n := int64(d)
+	i := sort.Search(len(HitLatencyNanosThresholds), func(i int) bool { return n <= int64(HitLatencyNanosThresholds[i]) })
+	for j := i; j < len(h.buckets); j++ {
+		h.buckets[j].Add(1)
+	}
+	h.sum.Add(n)
+	h.count.Add(1)
+}
+
+// snapshot 复制桶计数并返回累计和与样本数。
+func (h *latencyHistogram) snapshot() ([]int64, int64, int64) {
+	if h == nil || len(h.buckets) == 0 {
+		return nil, 0, 0
+	}
+	out := make([]int64, len(h.buckets))
+	for i := range h.buckets {
+		out[i] = h.buckets[i].Load()
+	}
+	return out, h.sum.Load(), h.count.Load()
+}
+
+// cacheStats 是 Pool 内部的全部原子计数（值字段；Pool 恒以指针使用，不会被复制）。
+type cacheStats struct {
+	hits   atomic.Int64
+	misses atomic.Int64
+	// hitLatency 只统计**命中**时的本地打开耗时；未命中不计入（远端 RTT 会淹没信号）。
+	hitLatency latencyHistogram
+
+	evictedEntries atomic.Int64
+	evictedBytes   atomic.Int64
+
+	verifyChecked  atomic.Int64
+	verifyMismatch atomic.Int64
+
+	teeFail  atomic.Int64
+	degraded atomic.Int64
+}
+
+// StatsSnapshot 是缓存池指标的一次性快照（供 `/metrics` 渲染）。
+type StatsSnapshot struct {
+	Hits   int64
+	Misses int64
+	// HitLatencyBuckets 与 HitLatencyNanosThresholds 对齐（长度为 len(阈值)+1，末桶 = +Inf）。
+	HitLatencyBuckets  []int64
+	HitLatencySumNanos int64
+	HitLatencyCount    int64
+
+	EvictedEntries int64
+	EvictedBytes   int64
+
+	VerifyChecked  int64
+	VerifyMismatch int64
+
+	// TeeFail 是写穿容错 tee 的本地落盘失败次数（只放弃本地副本，远端照常成功）。
+	TeeFail int64
+	// Degraded 是「本可缓存却因池不可用/无空间而 fail-open 直连」的次数。
+	Degraded int64
+}
+
+// snapshot 取当前累计值。
+func (s *cacheStats) snapshot() StatsSnapshot {
+	buckets, sum, count := s.hitLatency.snapshot()
+	return StatsSnapshot{
+		Hits:               s.hits.Load(),
+		Misses:             s.misses.Load(),
+		HitLatencyBuckets:  buckets,
+		HitLatencySumNanos: sum,
+		HitLatencyCount:    count,
+		EvictedEntries:     s.evictedEntries.Load(),
+		EvictedBytes:       s.evictedBytes.Load(),
+		VerifyChecked:      s.verifyChecked.Load(),
+		VerifyMismatch:     s.verifyMismatch.Load(),
+		TeeFail:            s.teeFail.Load(),
+		Degraded:           s.degraded.Load(),
+	}
+}
+
+// Stats 返回本池累计指标的当前快照（nil 接收者安全：返回全零）。
+func (p *Pool) Stats() StatsSnapshot {
+	if p == nil {
+		return StatsSnapshot{}
+	}
+	return p.stats.snapshot()
+}
+
+// LocalOnlyReason 是 `local_only` 条目「为何尚未收敛为 clean」的**本地可判定**分类。
+//
+// 它不能回答「远端后端是否提供 checksum 能力」（需远端调用），但能把本地证据可区分的
+// 几类阻塞原因暴露给运维——补传日志里的原因往往只出现一次，积压时要靠这里回答
+// 「这些条目为什么一直占着容量」（任务 14 审查 Ruling：运维出口必须暴露条数与原因）。
+//
+// 处置通道统一是 `POST /api/cache/purge` 的 `force=true`：带外确认远端已有正确内容后
+// 丢弃本地副本（`local_only` 的唯一删除途径）。
+type LocalOnlyReason string
+
+const (
+	// LocalOnlyReasonPending 表示没有任何阻塞证据：下次补传会尝试上传。
+	LocalOnlyReasonPending LocalOnlyReason = "pending_upload"
+	// LocalOnlyReasonRemoteExisted 表示写穿收口时远端已存在该对象——补传在远端缺失时
+	// 不会回写（避免复活已被带外删除的数据）；远端仍存在时需内容 hash 一致才能收敛，
+	// 而后端普遍不提供 checksum 能力，故这类条目可能长期驻留。
+	LocalOnlyReasonRemoteExisted LocalOnlyReason = "remote_existed"
+	// LocalOnlyReasonRebuilt 表示条目来自启动重建（来源不可信），同样受幽灵保护约束。
+	LocalOnlyReasonRebuilt LocalOnlyReason = "rebuilt"
+	// LocalOnlyReasonMissingHash 表示本地内容 hash 尚未记录（旧快照条目）：
+	// 下次补传会补算，但在此之前无法做内容一致性判定。
+	LocalOnlyReasonMissingHash LocalOnlyReason = "missing_local_hash"
+)
+
+// LocalOnlyReason 返回该条目作为 `local_only` 时尚未收敛的原因（按优先级取首个阻塞项）。
+//
+// 优先级：remote_existed > rebuilt > missing_local_hash > pending_upload。前两者是
+// 补传的幽灵保护条件（远端缺失时**不会**回写），后两者只是「尚未完成」。
+func (e Entry) LocalOnlyReason() LocalOnlyReason {
+	switch {
+	case e.RemoteExisted:
+		return LocalOnlyReasonRemoteExisted
+	case e.Rebuilt:
+		return LocalOnlyReasonRebuilt
+	case e.LocalHash == "":
+		return LocalOnlyReasonMissingHash
+	default:
+		return LocalOnlyReasonPending
+	}
+}
+
+// ---- CachedFS 侧计数（写入发生地点，避免在公共入口重复计数）----
+
+// recordHit 记一次本地命中并观测打开耗时。
+func (c *CachedFS) recordHit(d time.Duration) {
+	if c == nil || c.pool == nil {
+		return
+	}
+	c.pool.stats.hits.Add(1)
+	c.pool.stats.hitLatency.observe(d)
+}
+
+// recordMiss 记一次缓存未命中（回源）。
+func (c *CachedFS) recordMiss() {
+	if c == nil || c.pool == nil {
+		return
+	}
+	c.pool.stats.misses.Add(1)
+}
+
+// recordDegraded 记一次「本可缓存却 fail-open 直连」（池不可用/无空间/单条目超限）。
+func (c *CachedFS) recordDegraded() {
+	if c == nil || c.pool == nil {
+		return
+	}
+	c.pool.stats.degraded.Add(1)
+}
+
+// recordTeeFail 记一次写穿本地落盘失败（远端不受影响）。
+func (c *CachedFS) recordTeeFail() {
+	if c == nil || c.pool == nil {
+		return
+	}
+	c.pool.stats.teeFail.Add(1)
+}
+
+// ---- 池状态快照（运维 API 用，只读且不加写锁）----
+
+// StorageUsage 是一块缓存盘的用量快照。
+type StorageUsage struct {
+	Index int
+	// Root 是盘的本地根目录（启动时不可打开的盘为空串）。
+	Root string
+	// Used 是本池对它记账的字节数（含在途预留）。
+	Used int64
+	// MaxBytes 是配置的盘上限（0 = 动态盘，按物理可用量选盘）。
+	MaxBytes int64
+	// Available 是最近一次探测到的物理可用字节；AvailableKnown=false 时无意义。
+	Available      int64
+	AvailableKnown bool
+	// Unavailable 表示该盘启动时根目录不可打开（整盘禁用，其记录原样保留）。
+	Unavailable bool
+}
+
+// StorageUsage 返回各盘用量快照（按配置声明顺序，含被禁用盘）。
+//
+// 只读：先复制记账（p.mu），再取选盘器快照（Selector.mu）——与
+// 「mu → Selector.mu」的既有锁序一致，不构成反向加锁。
+func (p *Pool) StorageUsage() []StorageUsage {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	used := make(map[int]int64, len(p.accounted))
+	for idx, v := range p.accounted {
+		used[idx] = nonNegative(v)
+	}
+	roots := make(map[int]string, len(p.roots))
+	for idx, r := range p.roots {
+		roots[idx] = r.path
+	}
+	p.mu.Unlock()
+
+	storages := p.sel.Snapshot()
+	out := make([]StorageUsage, 0, len(storages))
+	for _, st := range storages {
+		out = append(out, StorageUsage{
+			Index:          st.Index,
+			Root:           roots[st.Index],
+			Used:           used[st.Index],
+			MaxBytes:       st.MaxBytes,
+			Available:      st.Available,
+			AvailableKnown: st.AvailableKnown,
+			Unavailable:    st.Unavailable,
+		})
+	}
+	return out
+}
+
+// VolumeStats 是某卷在池内的条目统计（按状态分桶）。
+type VolumeStats struct {
+	Volume string
+	// Entries 是该卷全部条目数（完整条目 + 窗口部分条目）。
+	Entries int
+	// Bytes 是该卷全部条目占用的本地字节数。
+	Bytes int64
+	// 按状态分桶（三者之和 = Entries；字节同理合计 = Bytes）。
+	Clean           int
+	CleanBytes      int64
+	LocalOnly       int
+	LocalOnlyBytes  int64
+	Unverified      int
+	UnverifiedBytes int64
+	// LocalOnlyByReason 是 local_only 按**可判定原因**分桶（见 LocalOnlyReason）：
+	// 回答「这些条目为什么一直占着容量」（任务 14 审查 Ruling 的运维出口）。
+	LocalOnlyByReason map[LocalOnlyReason]int
+}
+
+// VolumeStats 返回池内各卷的条目统计（按卷名排序；无条目返回空切片）。
+func (p *Pool) VolumeStats() []VolumeStats {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	entries := p.store.Snapshot()
+	p.mu.Unlock()
+
+	byVolume := make(map[string]*VolumeStats)
+	for _, e := range entries {
+		vs := byVolume[e.Volume]
+		if vs == nil {
+			vs = &VolumeStats{Volume: e.Volume, LocalOnlyByReason: map[LocalOnlyReason]int{}}
+			byVolume[e.Volume] = vs
+		}
+		size := nonNegative(e.Size)
+		vs.Entries++
+		vs.Bytes += size
+		switch e.State {
+		case StateClean:
+			vs.Clean++
+			vs.CleanBytes += size
+		case StateLocalOnly:
+			vs.LocalOnly++
+			vs.LocalOnlyBytes += size
+			vs.LocalOnlyByReason[e.LocalOnlyReason()]++
+		case StateUnverified:
+			vs.Unverified++
+			vs.UnverifiedBytes += size
+		}
+	}
+	out := make([]VolumeStats, 0, len(byVolume))
+	for _, vs := range byVolume {
+		out = append(out, *vs)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Volume < out[j].Volume })
+	return out
+}
+
+// VolumeStatsOf 返回指定卷的条目统计（不存在 ⇒ 零值 + false）。
+func (p *Pool) VolumeStatsOf(volume string) (VolumeStats, bool) {
+	for _, vs := range p.VolumeStats() {
+		if vs.Volume == volume {
+			return vs, true
+		}
+	}
+	return VolumeStats{}, false
+}

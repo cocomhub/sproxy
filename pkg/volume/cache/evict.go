@@ -199,6 +199,8 @@ func (p *Pool) evictTo(fromStorage int, targetBytes int64) (EvictionResult, erro
 	for _, f := range batch.files {
 		res.Paths = append(res.Paths, f.path())
 	}
+	p.stats.evictedEntries.Add(int64(res.Entries))
+	p.stats.evictedBytes.Add(res.Bytes)
 	// 物理删除必须在池锁外执行（detachForEviction 返回时已释放 p.mu）。
 	derr := removeEvictedFiles(batch.files)
 	if ferr := p.store.Flush(); ferr != nil {

@@ -161,8 +161,8 @@ func TestEscapeLabel(t *testing.T) {
 		"line1\nline2": `line1\nline2`,
 	}
 	for in, want := range cases {
-		if got := escapeLabel(in); got != want {
-			t.Errorf("escapeLabel(%q) = %q, want %q", in, got, want)
+		if got := EscapeLabel(in); got != want {
+			t.Errorf("EscapeLabel(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -179,6 +179,9 @@ type Pool struct {
 	// verifyDone 是最近一次运行的 done 通道（注销后仍保留，供 VerifyRunning 探测
 	// 「已注销但 goroutine 尚未退出」的窗口）。受 mu 保护。
 	verifyDone chan struct{}
+	// stats 是本池的进程内累计指标（原子计数，见 stats.go）。字段为值、恒以 *Pool
+	// 访问，不复制，故内含的原子类型与直方图切片不会被拷贝破坏。
+	stats cacheStats
 }
 
 // Open 校验配置并构造缓存池。
@@ -220,6 +223,7 @@ func Open(cfg Config) (*Pool, error) {
 		pins:      make(map[affinityKey]pinState),
 		pinLease:  pinLeaseOrDefault(cfg.PinLease),
 	}
+	p.stats.hitLatency = newLatencyHistogram()
 	p.seedRootAccounting(storages)
 	p.seedAccounting()
 	p.mu.Lock()

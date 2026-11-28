@@ -263,6 +263,11 @@ func (h *Handlers) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 	// 命中率判断缓存是否生效/被进程外改动打穿；索引规模与重建次数判断内存与陈旧。
 	h.renderIndexCacheMetrics(&b, m)
 
+	// 远程卷本地缓存池（设计 §15）：命中率/淘汰/核对/降级与逐池用量。
+	// 与上方 `sproxy_volume_cache_*`（卷状态**内存**缓存，同为 "cache" 但另一子系统）
+	// 前缀刻意不同（`sproxy_remote_cache_*`），避免面板上两个语义混在一起。
+	h.renderRemoteCacheMetrics(&b)
+
 	// 配额账本（**唯一实现**）的健康面：分片损坏与「降级 ⇒ 拒写」都必须可告警
 	// （「限额被静默放宽」是本项目认定的最危险形态）。
 	metrics.WriteMetric(&b, "sproxy_quota_ledger_corrupt_total", "counter",

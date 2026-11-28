@@ -358,3 +358,14 @@ func (s *Selector) FreeAfter(idx int, size int64) int64 {
 	}
 	return free
 }
+
+// Snapshot 返回各盘当前状态的独立副本（按配置声明顺序；供运维展示与测试观测）。
+//
+// 只读快照、不改任何状态；Storage 是纯值结构，复制不共享内部引用。
+func (s *Selector) Snapshot() []Storage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Storage, len(s.storages))
+	copy(out, s.storages)
+	return out
+}

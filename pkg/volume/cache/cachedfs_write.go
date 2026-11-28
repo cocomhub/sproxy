@@ -62,7 +62,7 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 		}
 		return err
 	}
-	tee := &writethroughTee{src: r, h: h}
+	tee := &writethroughTee{src: r, h: h, pool: c.pool}
 	err := c.inner.WriteFile(ctx, key, p, tee, size, mtime)
 	c.settleTeeWrite(ctx, h, tee, size, err)
 	return err
@@ -92,7 +92,7 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 		}
 		return written, err
 	}
-	tee := &writethroughTee{src: r, h: h}
+	tee := &writethroughTee{src: r, h: h, pool: c.pool}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
 	if err == nil && !written {
 		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。该路径上的**任何**旧条目
@@ -135,6 +135,9 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 		return err
 	}
 	complete := copiedOK && (declared <= 0 || copied == declared)
+	if cacheable && !complete {
+		c.recordTeeFail()
+	}
 	c.settleStagedWrite(ctx, h, copied, complete, err)
 	return err
 }
@@ -157,10 +160,14 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 	// 容量预检：不占位，只判断「值不值得进入缓存写路径」（单条目上限 / 水位 / 盘空间）。
 	// 负 size（未知）预检必然失败 ⇒ 直传，不在这里猜实际大小。
 	if err := c.pool.Reserve(size); err != nil {
+		if size >= 0 {
+			c.recordDegraded()
+		}
 		return nil, false
 	}
 	h, err := c.pool.BeginWrite(ref, size)
 	if err != nil {
+		c.recordDegraded()
 		return nil, false
 	}
 	// 覆盖写：旧 clean/unverified 条目在写入前失效（否则写穿成功后仍可能命中旧副本）。
@@ -184,8 +191,9 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 // 并发：inner 实现可能在自己的 goroutine 里读源（分片上传 / 进度协程），故状态由 mu 保护。
 // tee 不实现 Close：生命周期由 settleTeeWrite 负责（Commit/Abort）。
 type writethroughTee struct {
-	src io.Reader
-	h   *WriteHandle
+	src  io.Reader
+	h    *WriteHandle
+	pool *Pool
 
 	mu          sync.Mutex
 	written     int64
@@ -200,6 +208,9 @@ func (t *writethroughTee) Read(p []byte) (int, error) {
 	if n > 0 && !t.localFailed {
 		if _, werr := t.h.Write(p[:n]); werr != nil {
 			t.localFailed = true // 本地盘失败：只放弃本地副本，不中断远端流
+			if t.pool != nil {
+				t.pool.stats.teeFail.Add(1)
+			}
 		} else {
 			t.written += int64(n)
 		}

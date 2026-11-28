@@ -104,6 +104,8 @@ func (p *Pool) VerifyOnce(ctx context.Context, budget int, stat StatFunc) (Verif
 	var consecutive int
 	for _, c := range cands {
 		if ctx.Err() != nil {
+			p.stats.verifyChecked.Add(int64(stats.Checked))
+			p.stats.verifyMismatch.Add(int64(stats.Removed))
 			return stats, ctx.Err()
 		}
 		res := p.verifyCandidate(ctx, c, stat)
@@ -125,6 +127,8 @@ func (p *Pool) VerifyOnce(ctx context.Context, budget int, stat StatFunc) (Verif
 			slog.Warn("缓存核对状态落盘失败", "error", ferr)
 		}
 	}
+	p.stats.verifyChecked.Add(int64(stats.Checked))
+	p.stats.verifyMismatch.Add(int64(stats.Removed))
 	return stats, nil
 }
 

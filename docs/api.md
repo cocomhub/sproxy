@@ -1397,6 +1397,45 @@ sproxy_gc_cycles 42
 `debug_pprof_enabled: true` 显式开启（默认关 = 404），且必须经 SproxySig/APIKey 认证（未认证 401）。
 启用状态启动日志可观测（安全开关铁律）。
 
+### 远程卷本地缓存池指标（`GET /metrics`，2026-11-27）
+
+远程卷本地缓存池（`cache_pools`）的命中率、淘汰量、核对结果与逐池用量。
+**前缀刻意用 `sproxy_remote_cache_*`**：与上方 `sproxy_volume_cache_*`（卷状态**内存**缓存，
+list 数据源）是**不同子系统**，近名会让面板把两个语义混在一起。
+
+```
+sproxy_remote_cache_hits_total            # 命中（读由本地缓存提供）
+sproxy_remote_cache_misses_total          # 未命中（回源到远端卷）
+sproxy_remote_cache_hit_latency_seconds   # 命中服务延迟直方图（本地打开 + 读）
+sproxy_remote_cache_evicted_entries_total # 后台 LRU 淘汰的条目数
+sproxy_remote_cache_evicted_bytes_total   # 淘汰释放的字节
+sproxy_remote_cache_verify_checked_total  # 与远端核对过的条目数
+sproxy_remote_cache_verify_mismatch_total # 核对发现陈旧/远端缺失并被清出的条目数
+sproxy_remote_cache_tee_fail_total        # 写穿本地副本落盘失败（远端写不受影响）
+sproxy_remote_cache_degraded_total        # 本可缓存但因缓存不可用而直连远端
+sproxy_remote_cache_total_entries         # 全部池的条目数（完整 + 窗口部分条目）
+sproxy_remote_cache_total_local_only      # 全部池的 local_only 条数（不可淘汰，待补传）
+sproxy_remote_cache_total_used_bytes      # 全部池的记账字节
+sproxy_remote_cache_total_capacity_bytes  # 全部固定上限盘的容量合计
+```
+
+带标签序列（`pool` / `volume` / `state` / `storage` / `reason`）：
+
+```
+sproxy_remote_cache_used_bytes{pool="default"}
+sproxy_remote_cache_capacity_bytes{pool="default"}
+sproxy_remote_cache_storage_used_bytes{pool="default",storage="0"}
+sproxy_remote_cache_storage_capacity_bytes{pool="default",storage="0"}
+sproxy_remote_cache_entries{pool="default",volume="media",state="clean"}
+sproxy_remote_cache_bytes{pool="default",volume="media",state="local_only"}
+sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="remote_existed"}
+```
+
+- 未装配任何缓存池 ⇒ 整段不输出（不伪造 0）；
+- 指标是进程内累计，重启归零；命中延迟只统计命中（未命中的远端 RTT 会淹没信号）；
+- `local_only_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
+  （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）。
+
 ### SLO 指标（`GET /metrics`，roadmap 11.10-H3）
 
 请求处理延迟直方图 + Apdex 评分（标准库手写无锁实现，无 prometheus client 依赖）——支撑
@@ -1622,6 +1661,81 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；未装配 StateStore 时分区
   为 `read_only`、写入返回明确错误。**多实例**：默认单机用本地兜底 StateStore（CAS 仅进程内），
   多实例须配 `state_store: mongo`，并用 refresh 重载
+
+## 远程卷本地缓存池（`/api/cache`）
+
+远程卷开启 `extra.cache` 后，读写经本地缓存池加速（设计 `docs/designs/2026-11-27-remote-cache-volume.md`）。
+本节三个端点只服务**运维/诊断**：池与卷的实时用量、`local_only` 积压原因、以及按卷清空。
+鉴权：主 mux `reader`（GET）/`user`（POST），隧道内层 `tunnel`；所有响应经 `internal/httpjson`（R54）。
+
+- `local_only` = 已落本地、尚未上传远端的**唯一副本**：不可淘汰，只能补传成功或**显式强制清空**；
+- 清空默认**拒绝**丢弃 `local_only`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
+  这是「写穿时 `RemoteExisted` 保守记 true / 远端后端无 checksum 能力 ⇒ 条目永不收敛」的唯一出口；
+- 三个端点均为运维面（按卷名操作，不做 per-owner 过滤）；集群只读副本由写面门禁拒绝清空。
+
+### GET /api/cache/pools
+
+返回各缓存池的用量与条目数（未装配任何池 ⇒ `{"pools": []}`）。
+
+```json
+{"pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
+  "entries": 12, "local_only": 2,
+  "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
+    "max_bytes": 1073741824, "available": 536870912, "available_known": true,
+    "unavailable": false}]}]}
+```
+
+- `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
+  （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
+- `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
+- `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）。
+
+### GET /api/cache/volumes/{name}
+
+返回单个卷的缓存统计（该卷未启用缓存 / 池不可用 ⇒ `404`，不伪造空结果）。
+
+```json
+{"volume": "media", "pool": "default", "entries": 5, "bytes": 10240,
+  "states": {"clean": {"entries": 3, "bytes": 6144},
+    "local_only": {"entries": 2, "bytes": 4096},
+    "unverified": {"entries": 0, "bytes": 0}},
+  "local_only": {"count": 2, "bytes": 4096,
+    "reasons": {"remote_existed": 1, "pending_upload": 1}}}
+```
+
+- `reasons` 是**本地可判定**的阻碍原因（按优先级取首个）：
+  - `remote_existed`：写穿收口时远端已存在该对象，补传在远端缺失时**不回写**（防复活）；
+  - `rebuilt`：条目来自启动重建（来源不可信），同样受幽灵保护约束；
+  - `missing_local_hash`：旧快照条目尚无本地内容 hash（下次补传会补算）；
+  - `pending_upload`：无阻塞证据，下次补传会尝试上传；
+- 「远端后端是否提供 checksum 能力」需远端调用，不在本响应内；长期停留在 `remote_existed`
+  且容量吃紧时，确认远端内容后用 `POST /api/cache/purge` + `force=true` 显式放弃本地副本。
+
+### POST /api/cache/purge
+
+按卷（可选路径前缀）清空缓存。**变更型**：成功与拒绝均写业务审计 `action=cache_purge`。
+
+```json
+{"volume": "media", "path": "alice/user/archive", "force": false}
+```
+
+- `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配（对象存储里 `a` 与 `a/b`
+  是不同对象，`a` 不会误伤 `a/b`）；`force` 见下；
+- `force=false` 且命中范围内存在 `local_only` ⇒ `409`，响应含 `pending`（待补传条数），
+  **不删除任何条目**；
+- `force=true` 才连同 `local_only` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
+
+成功响应：
+
+```json
+{"success": true, "removed": 7, "bytes": 20480, "pending": 0}
+```
+
+- `removed` 是失效范围内快照到的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的本地字节数
+  （并发写入可能让实际移除量略有差异，运维口径以池用量 `GET /api/cache/pools` 的回落为准）；
+- `pending` 是本次操作前命中的 `local_only` 条数（`force=false` 时为 0）；
+- 错误：`400` 缺 `volume`/请求体非法；`404` 该卷未启用缓存；`409` 存在 `local_only`
+  （body 含 `pending`）或池正在重建/已关闭；`500` 其他失效失败。
 
 ## 卷运维（move / rebalance / copy / export / import / backup）
 

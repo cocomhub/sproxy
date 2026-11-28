@@ -189,7 +189,7 @@ func (p *RebalanceProgress) Samples() []LabeledSample {
 			percent = min(done*100/t, 100)
 		}
 		out = append(out, LabeledSample{
-			Labels: fmt.Sprintf(`from_volume="%s",to_volume="%s"`, escapeLabel(k.from), escapeLabel(k.to)),
+			Labels: fmt.Sprintf(`from_volume="%s",to_volume="%s"`, EscapeLabel(k.from), EscapeLabel(k.to)),
 			Value:  percent,
 		})
 	}
@@ -324,47 +324,47 @@ func (g *labeledGauges[K]) samples() []LabeledSample {
 func NewMetrics() *Metrics {
 	m := &Metrics{
 		auditRotate: newLabeledCounters(func(k string) string {
-			return fmt.Sprintf(`reason="%s"`, escapeLabel(k))
+			return fmt.Sprintf(`reason="%s"`, EscapeLabel(k))
 		}),
 		cloudFailedByClass: newLabeledCounters(func(k string) string {
-			return fmt.Sprintf(`reason="%s"`, escapeLabel(k))
+			return fmt.Sprintf(`reason="%s"`, EscapeLabel(k))
 		}),
 		meshDial: newLabeledCounters(func(k meshDialKey) string {
 			return fmt.Sprintf(`carrier="%s",node="%s",service="%s",path="%s",e2e="%t"`,
-				escapeLabel(k.carrier), escapeLabel(k.node), escapeLabel(k.service), escapeLabel(k.path), k.e2e)
+				EscapeLabel(k.carrier), EscapeLabel(k.node), EscapeLabel(k.service), EscapeLabel(k.path), k.e2e)
 		}),
 		meshDialFallback: newLabeledCounters(func(k meshFallbackKey) string {
-			return fmt.Sprintf(`node="%s",service="%s"`, escapeLabel(k.node), escapeLabel(k.service))
+			return fmt.Sprintf(`node="%s",service="%s"`, EscapeLabel(k.node), EscapeLabel(k.service))
 		}),
 		remoteWriteDenied: newLabeledCounters(func(k remoteWriteDeniedKey) string {
-			return fmt.Sprintf(`node="%s",reason="%s"`, escapeLabel(k.node), escapeLabel(k.reason))
+			return fmt.Sprintf(`node="%s",reason="%s"`, EscapeLabel(k.node), EscapeLabel(k.reason))
 		}),
 		volumeIO: newLabeledCounters(func(k volumeIOKey) string {
-			return fmt.Sprintf(`volume="%s",op="%s"`, escapeLabel(k.volume), escapeLabel(k.op))
+			return fmt.Sprintf(`volume="%s",op="%s"`, EscapeLabel(k.volume), EscapeLabel(k.op))
 		}),
 		usageUpload: newLabeledCounters(func(k ownerKey) string {
-			return fmt.Sprintf(`owner="%s"`, escapeLabel(k.owner))
+			return fmt.Sprintf(`owner="%s"`, EscapeLabel(k.owner))
 		}),
 		usageDownload: newLabeledCounters(func(k ownerKey) string {
-			return fmt.Sprintf(`owner="%s"`, escapeLabel(k.owner))
+			return fmt.Sprintf(`owner="%s"`, EscapeLabel(k.owner))
 		}),
 		volumeIOFailures: newLabeledCounters(func(k volumeIOKey) string {
-			return fmt.Sprintf(`volume="%s",op="%s"`, escapeLabel(k.volume), escapeLabel(k.op))
+			return fmt.Sprintf(`volume="%s",op="%s"`, EscapeLabel(k.volume), EscapeLabel(k.op))
 		}),
 		volumeIOLatency: newLabeledCounters(func(k volumeIOKey) string {
-			return fmt.Sprintf(`volume="%s",op="%s"`, escapeLabel(k.volume), escapeLabel(k.op))
+			return fmt.Sprintf(`volume="%s",op="%s"`, EscapeLabel(k.volume), EscapeLabel(k.op))
 		}),
 		volumeUploadCore: newLabeledGauges(func(k UploadCoreKey) string {
-			return fmt.Sprintf(`volume="%s",mode="%s"`, escapeLabel(k.volume), k.mode)
+			return fmt.Sprintf(`volume="%s",mode="%s"`, EscapeLabel(k.volume), k.mode)
 		}),
 		volumeUsage: newLabeledGauges(func(k VolumeKey) string {
-			return fmt.Sprintf(`volume="%s"`, escapeLabel(k.volume))
+			return fmt.Sprintf(`volume="%s"`, EscapeLabel(k.volume))
 		}),
 		volumeCap: newLabeledGauges(func(k VolumeKey) string {
-			return fmt.Sprintf(`volume="%s"`, escapeLabel(k.volume))
+			return fmt.Sprintf(`volume="%s"`, EscapeLabel(k.volume))
 		}),
 		rateLimitRejected: newLabeledCounters(func(k rateLimitRejectedKey) string {
-			return fmt.Sprintf(`scope="%s",endpoint="%s"`, escapeLabel(k.scope), escapeLabel(k.endpoint))
+			return fmt.Sprintf(`scope="%s",endpoint="%s"`, EscapeLabel(k.scope), EscapeLabel(k.endpoint))
 		}),
 		requestDuration: NewDurationHistogram([]time.Duration{
 			5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond,
@@ -604,9 +604,9 @@ func WriteLabeledCounter(b *strings.Builder, name, help string, samples []Labele
 	b.WriteString("\n")
 }
 
-// escapeLabel 按 Prometheus 文本格式转义标签值（反斜杠、双引号、换行）。
+// EscapeLabel 按 Prometheus 文本格式转义标签值（反斜杠、双引号、换行）。
 // 不转义的话，一个含引号的节点名就能产出畸形文本、让整次抓取失败。
-func escapeLabel(s string) string {
+func EscapeLabel(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
 }
 
