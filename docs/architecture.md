@@ -563,9 +563,12 @@ L0-L2 分层仍归该卷（见 [secret-volume.md](./secret-volume.md) §3.11）�
 
 ```
 VolumeView(name, ViewUser)
-  → volumestate.CacheFS( trusted.Guard( trusted.Wrap( CapacityFS( CachedFS(raw) ) ) ) )
-                                                         ↑ 缓存装饰（本层）
+  → volumestate.Wrap( trusted.Guard( trusted.Wrap( CapacityFS( CachedFS(raw) ) ) ) )
+                                                          ↑ 缓存装饰（本层）
 ```
+
+（`CachedFS` 由 `capacity.SetFSDecorator` 在 `WrapStorageVolume` 内套在 `be.FS()` 之上；
+`CapacityFS`/`trusted`/`volumestate` 三段在外层，由既有装配分别提供，缓存不改变它们的语义。）
 
 - **4 个卷装配入口零改动自动继承**（配置卷 / 用户卷 / secretdata / 恢复卷）：装饰发生在唯一
   构造入口内部，与「节点标识内部自算 ⇒ 不可能漏接」同一先例。
