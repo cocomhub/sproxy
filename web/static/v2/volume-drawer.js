@@ -570,8 +570,14 @@
   /** Esc 关闭抽屉（仅当抽屉打开时接管，避免影响命令面板/预览等其它 Esc 语义）。 */
   function onKeydown(e) {
     if (e.key !== 'Escape') { return; }
-    // 抽屉内的确认框（v2confirm）自己也监听 document 级 Esc（document 上两个监听器都会收到
-    // 同一次按键）⇒ 用户按 Esc **取消确认**时不得连带关掉抽屉。确认框打开时把 Esc 交给它。
+    // 抽屉内的确认框（v2confirm）也在 document 级监听 Esc ⇒ 一次按键会触发两个监听器，
+    // **执行顺序 = 注册顺序**，且 confirm 的监听器在首次使用确认框时才懒注册。两道守卫分别
+    // 覆盖一种顺序，缺一不可：
+    //   ① `defaultPrevented`：confirm 先执行（用户此前在控制台用过确认框 ⇒ 其监听器先注册），
+    //      它已 `preventDefault()` 并关闭确认框；此时抽屉不得再关（isOpen 已为 false，②失效）。
+    //   ② `isOpen()`：抽屉先执行（进「卷」分区前从未用过确认框 ⇒ 抽屉监听器先注册），
+    //      确认框仍开着 ⇒ 把 Esc 让给它（它随后自行 preventDefault + close）。
+    if (e.defaultPrevented) { return; }
     if (window.v2confirm && window.v2confirm.isOpen && window.v2confirm.isOpen()) { return; }
     var d = el('v2-vdrawer');
     if (!d || !d.classList.contains('show')) { return; }

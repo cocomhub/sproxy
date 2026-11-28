@@ -3,8 +3,13 @@
 
 package cache
 
-// flush_internal_test.go 钉住 Important-2：Commit/失效只标脏，落盘由合并 worker 的 ticker
+// flush_internal_test.go 钉住 Important-2：Commit/失效默认只标脏，落盘由合并 worker 的 ticker
 // 完成（同一 tick 内的多次变更合并为一次整库写），Close 仍做最终同步落盘。
+//
+// **local_only 例外**（P2-2，2026-11-28）：`StateLocalOnly` 提交在 `commitEntry` 内**同步落盘**
+// ——它是远端写入失败后的唯一本地副本，崩溃窗口内丢记录会导致永不补传（见
+// TestFlush_LocalOnlyCommitIsSynchronouslyPersisted；边界由
+// TestFlush_CleanCommitStaysDeferred 锁定）。
 
 import (
 	"path/filepath"

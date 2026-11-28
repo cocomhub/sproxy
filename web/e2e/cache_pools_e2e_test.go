@@ -396,6 +396,101 @@ func TestCacheVolumeCard_EscClosesConfirmNotDrawer(t *testing.T) {
 	}
 }
 
+// TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer 锁定 Esc 守卫的**逆注册序**路径
+// （2026-11-28 复审 Important）：`confirm.js` 的 document 级 keydown 在**首次使用任何确认框**
+// 时才懒注册，而抽屉的监听器在进「卷」分区时注册。用户若先在控制台用过确认框，则确认框的
+// 监听器**先**注册 ⇒ Esc 先被它 `preventDefault` + 关闭。此时「确认框是否仍打开」已为 false，
+// 只靠 `isOpen()` 守卫会把 Esc 继续传给抽屉（连带关闭）；必须另有 `defaultPrevented` 守卫。
+func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cacheE2EJSONRoute(t, page, "**/api/volumes", `{"volumes":[{"name":"ext","type":"webdav","mode":"","capacity":0,"usage":0,"state":"healthy"}]}`)
+	cacheE2EJSONRoute(t, page, "**/api/volumes/ext/detail**", cacheE2EDetailBody)
+	cacheE2EJSONRoute(t, page, "**/api/cache/volumes/ext", cacheE2EVolumeStatsBody)
+	var purgeCalls atomic.Int64
+	if err := page.Route("**/api/cache/purge", func(route playwright.Route) {
+		purgeCalls.Add(1)
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusOK),
+			Body:    playwright.String(`{"success":true,"removed":0,"bytes":0}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route purge: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+
+	// ① 先「用过一次确认框」：直接调 v2confirm（不 await，promise 挂到 window 上）⇒ 触发
+	//    confirm.js 的懒 build，其 document keydown 监听器**此刻注册**（早于抽屉的监听器）。
+	if _, err := page.Evaluate(`() => { window.__earlierConfirm = window.v2confirm({ title: '占位', message: '占位' }); }`, nil); err != nil {
+		t.Fatalf("触发一次 v2confirm: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("前置确认框未打开: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("关闭前置确认框: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateHidden, 5000); err != nil {
+		t.Fatalf("前置确认框未被 Esc 关闭: %v", err)
+	}
+
+	// ② **不重新导航**（Goto 会刷新页面、丢掉确认框监听器，退化成顺序路径）：点导航 +
+	//    分区按钮进「卷」分区 ⇒ 抽屉 init 在此刻才注册监听器（晚于确认框）。
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("进入控制台: %v", err)
+	}
+	if err := waitLoc(page, `button[data-cs="volumes"]`, playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待卷分区按钮: %v", err)
+	}
+	if err := page.Locator(`button[data-cs="volumes"]`).First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("切换到卷分区: %v", err)
+	}
+	detailBtn := page.Locator(`#v2-vl-body button[data-volume="ext"]`)
+	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+	}); err != nil {
+		t.Fatalf("等待详情按钮: %v", err)
+	}
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击详情: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("抽屉未打开: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vd-cache-purge", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("清空按钮未渲染: %v", err)
+	}
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击清空: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("清空确认框未打开: %v", err)
+	}
+
+	// ③ Esc：确认框先处理（preventDefault + 关闭）⇒ 抽屉必须看到 defaultPrevented 而放弃关闭。
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateHidden, 5000); err != nil {
+		t.Fatalf("Esc 后确认框必须关闭: %v", err)
+	}
+	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 2000); err != nil {
+		t.Fatalf("确认框先注册时，Esc 取消确认不得连带关闭抽屉: %v", err)
+	}
+	if purgeCalls.Load() != 0 {
+		t.Fatalf("Esc 取消后不得发出清空请求，got %d", purgeCalls.Load())
+	}
+}
+
 // TestCachePurge_NonLocalOnly409ShowsMessage 锁定 409 的**多义**处理：重建中 / 池关闭的
 // 409 没有 pending，**不得**弹「强制丢弃 N 条」确认（那会误导且 force=true 仍被拒），
 // 必须显示后端 message 并结束请求。
