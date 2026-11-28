@@ -123,10 +123,11 @@ function fieldWrapHtml(labelTxt, star, control) {
     (star ? appRender.escHtml(star) : '') + '</label>' + control + '</div>';
 }
 
-// volManageListHtml(opts) → 「我的卷」列表表格（名称 / 类型 / category / 占用 / 容量 / 操作-删除）。
+// volManageListHtml(opts) → 「我的卷」列表表格（名称 / 类型 / category / 占用 / 容量 / 缓存 / 操作-删除）。
 // opts.volumes: [{name, type, category, capacity, usage, extra}]。category 缺失时回落 type。
 // 「占用」列显示嵌套封装 target（如 `main/videos` = 底层卷 main + 子目录 videos，占用只读）；
 // 无 target 显示 `-`。删除按钮 data-delete-volume=<name>（app.js 事件委托；409 → toast「有任务引用」）。
+// 「缓存」列显示 extra.cache 的开关/池摘要（格式化唯一实现在 cache-pools.js 的 cacheExtraText）。
 function volManageListHtml(opts) {
   const o = opts || {};
   const vols = o.volumes || [];
@@ -140,6 +141,7 @@ function volManageListHtml(opts) {
   h += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">category</th>';
   h += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">占用</th>';
   h += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">容量</th>';
+  h += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">缓存</th>';
   h += '<th style="padding:6px 8px;text-align:center;border-bottom:1px solid var(--border-color);">操作</th>';
   h += '</tr></thead><tbody>';
   vols.forEach(function (v) {
@@ -153,12 +155,28 @@ function volManageListHtml(opts) {
     h += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;">' + appRender.escHtml(cat) + '</td>';
     h += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-muted);">' + appRender.escHtml(occTxt) + '</td>';
     h += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);">' + capTxt + '</td>';
+    h += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-muted);">' +
+      appRender.escHtml(cacheSummaryText(v)) + '</td>';
     h += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);text-align:center;">' +
       '<button type="button" class="btn btn-sm btn-danger" data-delete-volume="' + appRender.escHtml(v.name) + '" style="padding:2px 8px;font-size:12px;">删除</button></td>';
     h += '</tr>';
   });
   h += '</tbody></table>';
   return h;
+}
+
+// cacheSummaryText(v) → 「缓存」列文案：extra.cache 的开关/池摘要（无声明 → '-'）。
+// 格式化**唯一实现**在 cache-pools.js（cacheExtraText）；此处只在模块未加载时回落到 '-'，
+// 不重复实现同一语义（两份实现必然漂移）。浏览器保证 cache-pools.js 先于本文件加载；
+// node --test 走下方 require 分支取同一 CJS 实现。
+function cacheSummaryText(v) {
+  var fn = typeof cachePools !== 'undefined' && cachePools ? cachePools.cacheExtraText : null;
+  if (!fn && typeof module !== 'undefined' && module.exports) {
+    // node --test：cache-pools.js 以 CJS 形态提供同一实现（无全局注入）。
+    fn = require('./cache-pools.js').cacheExtraText;
+  }
+  if (!fn) return '-';
+  return fn(v && v.extra);
 }
 
 // volOccupiedText(v) → 卷的占用显示文案：extra.target 为嵌套封装形态（`<卷>/<子目录>`，含
@@ -177,6 +195,7 @@ if (typeof module !== 'undefined' && module.exports) {
     volManageFormHtml: volManageFormHtml,
     volManageListHtml: volManageListHtml,
     volOccupiedText: volOccupiedText,
+    cacheSummaryText: cacheSummaryText,
     composeNestedTarget: composeNestedTarget,
     composeCapacityText: composeCapacityText,
     capacityInputHtml: capacityInputHtml,

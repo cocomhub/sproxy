@@ -38,6 +38,17 @@ test('userVolumesTableHtml 无限容量显示不限', () => {
   assert.ok(html.includes('不限'));
 });
 
+test('userVolumesTableHtml 缓存列展示 extra.cache 摘要（复用 cache-pools 纯函数）', () => {
+  const html = r.userVolumesTableHtml([
+    { name: 'cloud', type: 'webdav', capacity: 0, extra: { cache: { enabled: true, pool: 'default' } } },
+    { name: 'off', type: 'webdav', capacity: 0, extra: { cache: { enabled: false, pool: 'p1' } } },
+    { name: 'plain', type: 'webdav', capacity: 0 },
+  ]);
+  assert.ok(html.includes('缓存</th>'), '用户卷表应有「缓存」列头');
+  assert.ok(html.includes('已开启（default）'));
+  assert.ok(html.includes('已关闭（p1）'));
+});
+
 test('userVolumesTableHtml 卷名 HTML 转义（防注入）', () => {
   const html = r.userVolumesTableHtml([{ name: '<script>x</script>', type: 'baidupcs', capacity: 0 }]);
   assert.ok(!html.includes('<script>'));

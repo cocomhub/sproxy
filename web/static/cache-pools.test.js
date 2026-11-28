@@ -1,0 +1,173 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// cache-pools.test.js —— 「远程卷本地缓存」Web UI 纯函数单测（node --test）。
+//
+// 覆盖（设计 §5.3）：
+//   - 用量/命中率格式化（formatCacheUsage：字节 + 百分比，单一实现）；
+//   - 池视图归一化（服务端 snake_case → 前端 camelCase，含每盘明细）；
+//   - 单卷统计文案（条目/字节/local_only 原因分解）；
+//   - 清空确认文案（普通清空 / local_only 强制丢弃两种）；
+//   - 旧版卷列表的 extra.cache 摘要列。
+//
+// 实现用 ESM `import`（与本任务简报一致）；cache-pools.js 自身是 UMD：浏览器以经典脚本
+// 加载（挂 window.v2cachePools），Node 侧经 CJS 命名导出被 import 静态识别。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  formatCacheBytes,
+  formatCacheUsage,
+  formatCacheHitRate,
+  normalizePools,
+  poolUsagePct,
+  formatStorageText,
+  parseRemoteCacheCounters,
+  formatRemoteCacheHitLine,
+  formatCacheVolumeStats,
+  localOnlyReasonText,
+  cacheSourceLabel,
+  cacheExtraText,
+  cachePurgeConfirmMessage,
+  cachePurgeForceConfirmMessage,
+} from './cache-pools.js';
+
+test('formatCacheUsage renders bytes and hit rate', () => {
+  assert.equal(formatCacheUsage({ used: 1024, max: 4096, hits: 4, misses: 4 }), '1.0 KiB / 4.0 KiB · 50.0%');
+});
+
+test('formatCacheUsage：无上限/无命中样本时不伪造', () => {
+  assert.equal(formatCacheUsage({ used: 1024, max: 0 }), '1.0 KiB / 不限');
+  assert.equal(formatCacheUsage({ used: 0, max: 0 }), '0 B / 不限');
+  assert.equal(formatCacheUsage({}), '0 B / 不限');
+  assert.equal(formatCacheUsage(null), '0 B / 不限');
+  // 命中样本存在但总量为 0 时也不显示百分比（避免 0/0 的 NaN%）。
+  assert.equal(formatCacheUsage({ used: 8, max: 16, hits: 0, misses: 0 }), '8 B / 16 B');
+});
+
+test('formatCacheBytes：二进制单位、1 位小数、非法值归零', () => {
+  assert.equal(formatCacheBytes(512), '512 B');
+  assert.equal(formatCacheBytes(1024), '1.0 KiB');
+  assert.equal(formatCacheBytes(1536), '1.5 KiB');
+  assert.equal(formatCacheBytes(1024 * 1024), '1.0 MiB');
+  assert.equal(formatCacheBytes(null), '0 B');
+  assert.equal(formatCacheBytes(-1), '0 B');
+  assert.equal(formatCacheBytes('abc'), '0 B');
+});
+
+test('formatCacheHitRate：hits/(hits+misses)，无样本 → —', () => {
+  assert.equal(formatCacheHitRate(4, 4), '50.0%');
+  assert.equal(formatCacheHitRate(3, 1), '75.0%');
+  assert.equal(formatCacheHitRate(0, 0), '—');
+  assert.equal(formatCacheHitRate(null, null), '—');
+});
+
+test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
+  const pools = normalizePools({
+    pools: [{
+      name: 'default', used: 5, capacity: 100, entries: 2, local_only: 1,
+      storages: [{ index: 0, root: '/cache/a', used: 5, max_bytes: 100, available: 95, available_known: true, unavailable: false }],
+    }, null],
+  });
+  assert.equal(pools.length, 1);
+  assert.deepEqual(pools[0], {
+    name: 'default', used: 5, capacity: 100, entries: 2, localOnly: 1,
+    storages: [{ index: 0, root: '/cache/a', used: 5, maxBytes: 100, available: 95, availableKnown: true, unavailable: false }],
+  });
+  assert.deepEqual(normalizePools(null), []);
+  assert.deepEqual(normalizePools({}), []);
+});
+
+test('poolUsagePct：容量 0/缺省 → null（不限），否则取整并截顶 100', () => {
+  assert.equal(poolUsagePct({ used: 1, capacity: 4 }), 25);
+  assert.equal(poolUsagePct({ used: 5, capacity: 4 }), 100);
+  assert.equal(poolUsagePct({ used: 1, capacity: 0 }), null);
+  assert.equal(poolUsagePct(null), null);
+});
+
+test('formatStorageText：盘序号/用量/绝对路径/不可用标注', () => {
+  assert.equal(
+    formatStorageText({ index: 0, used: 3072, maxBytes: 4096, root: '/cache/a', unavailable: false }),
+    '#0 · 3.0 KiB / 4.0 KiB · /cache/a',
+  );
+  assert.equal(formatStorageText({ index: 2, used: 1, maxBytes: 0, unavailable: true }), '#2 · 1 B / 不限（不可用）');
+});
+
+test('parseRemoteCacheCounters：只认 sproxy_remote_cache_{hits,misses}_total', () => {
+  const text = [
+    '# HELP sproxy_remote_cache_hits_total x',
+    'sproxy_remote_cache_hits_total 7',
+    'sproxy_remote_cache_misses_total 3',
+    'sproxy_remote_cache_evicted_entries_total 99', // 非目标指标不得误取
+    'sproxy_volume_cache_hits_total 5',             // 另一子系统（卷状态内存缓存）不得混入
+  ].join('\n');
+  assert.deepEqual(parseRemoteCacheCounters(text), { hits: 7, misses: 3 });
+  assert.deepEqual(parseRemoteCacheCounters(''), { hits: 0, misses: 0 });
+  assert.deepEqual(parseRemoteCacheCounters(null), { hits: 0, misses: 0 });
+});
+
+test('formatRemoteCacheHitLine：无样本 → 明确文案，不显示 0%', () => {
+  assert.equal(formatRemoteCacheHitLine({ hits: 7, misses: 3 }), '全局命中率 70.0%（hits 7 / misses 3）');
+  assert.match(formatRemoteCacheHitLine(null), /^命中率 —/);
+});
+
+test('formatCacheVolumeStats：条目/字节 + local_only 原因分解', () => {
+  assert.equal(
+    formatCacheVolumeStats({
+      entries: 3, bytes: 3072,
+      local_only: { count: 1, bytes: 1024, reasons: { remote_existed: 1 } },
+    }),
+    '条目 3 · 3.0 KiB · 待补传 1（remote_existed 1）',
+  );
+  // 无待补传时不追加尾段。
+  assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072, local_only: { count: 0 } }), '条目 3 · 3.0 KiB');
+  // 未启用/不可读 → 明确文案，不伪装成 0。
+  assert.equal(formatCacheVolumeStats(null), '统计不可用（该卷未启用缓存或池不可用）');
+});
+
+test('localOnlyReasonText：按 key 排序、空原因 → 空串', () => {
+  assert.equal(localOnlyReasonText({ pending_upload: 2, remote_existed: 1 }), 'pending_upload 2、remote_existed 1');
+  assert.equal(localOnlyReasonText({}), '');
+  assert.equal(localOnlyReasonText(null), '');
+});
+
+test('cacheSourceLabel：运行期覆盖 / 配置文件基线 / 未知', () => {
+  assert.equal(cacheSourceLabel('runtime'), '运行期覆盖');
+  assert.equal(cacheSourceLabel('baseline'), '配置文件基线');
+  assert.equal(cacheSourceLabel(''), '—');
+  assert.equal(cacheSourceLabel('other'), '—');
+});
+
+test('cacheExtraText：extra.cache → 开关/池摘要（旧版卷列表列）', () => {
+  assert.equal(cacheExtraText({ cache: { enabled: true, pool: 'default' } }), '已开启（default）');
+  assert.equal(cacheExtraText({ cache: { enabled: false, pool: 'p1' } }), '已关闭（p1）');
+  // enabled 缺省 = 默认开启（与后端 baselineEnabled 一致）。
+  assert.equal(cacheExtraText({ cache: { pool: 'p1' } }), '已开启（p1）');
+  assert.equal(cacheExtraText({ cache: { enabled: true } }), '已开启');
+  assert.equal(cacheExtraText({}), '-');
+  assert.equal(cacheExtraText(null), '-');
+});
+
+test('cachePurgeConfirmMessage：含卷名/条数/字节 + local_only 警示', () => {
+  const msg = cachePurgeConfirmMessage('ext', {
+    entries: 3, bytes: 3072, local_only: { count: 1, bytes: 1024 },
+  });
+  assert.match(msg, /清空卷 "ext" 的本地缓存/);
+  assert.match(msg, /3 条/);
+  assert.match(msg, /3\.0 KiB/);
+  assert.match(msg, /1 条尚未补传远端/);
+  assert.match(msg, /强制丢弃/);
+  // 纯 clean 统计：不出现 local_only 警示。
+  const clean = cachePurgeConfirmMessage('ext', { entries: 2, bytes: 2048, local_only: { count: 0 } });
+  assert.doesNotMatch(clean, /local_only|强制/);
+});
+
+test('cachePurgeForceConfirmMessage：明确丢弃条数与不可恢复', () => {
+  const msg = cachePurgeForceConfirmMessage('ext', 2);
+  assert.match(msg, /2 条/);
+  assert.match(msg, /强制丢弃/);
+  assert.match(msg, /不可恢复/);
+  // 待补传数为 0/非法时按 1 条下限描述，避免「丢弃 0 条」的误导文案。
+  assert.match(cachePurgeForceConfirmMessage('ext', 0), /1 条/);
+});

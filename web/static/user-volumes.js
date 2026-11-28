@@ -33,7 +33,17 @@
   }
 
   // ---- 用户卷表格（GET /api/volumes/user → 列表渲染） ----
-  // 列：卷名 / 类型 / 容量 / 操作（删除）。owner 由服务端按认证派生，客户端不显示。
+  // 列：卷名 / 类型 / 容量 / 已用 / 缓存 / 操作（删除）。owner 由服务端按认证派生，客户端不显示。
+  // 「缓存」列复用 cache-pools.js 的 cacheExtraText（extra.cache 摘要，格式化唯一实现）。
+  function cacheExtraSummary(extra) {
+    var p = (typeof cachePools !== 'undefined' && cachePools) ? cachePools : null;
+    if (!p && typeof module === 'object' && module.exports) {
+      // node --test：cache-pools.js 以 CJS 形态提供同一实现（无全局注入）。
+      try { p = require('./cache-pools.js'); } catch (e) { p = null; }
+    }
+    return p && p.cacheExtraText ? p.cacheExtraText(extra) : '-';
+  }
+
   function userVolumesTableHtml(vols) {
     if (!vols || vols.length === 0) {
       return '<div class="empty-msg">暂无用户卷，点击上方「创建用户卷」添加。</div>';
@@ -44,6 +54,7 @@
     html += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">类型</th>';
     html += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">容量</th>';
     html += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">已用</th>';
+    html += '<th style="padding:6px 8px;text-align:left;border-bottom:1px solid var(--border-color);">缓存</th>';
     html += '<th style="padding:6px 8px;text-align:center;border-bottom:1px solid var(--border-color);">操作</th>';
     html += '</tr></thead><tbody>';
     for (const v of vols || []) {
@@ -54,6 +65,7 @@
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-secondary);">' + escHtml(v.type || '-') + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);">' + capTxt + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-secondary);">' + usageTxt + '</td>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-muted);">' + escHtml(cacheExtraSummary(v.extra)) + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);text-align:center;">';
       html += '<button type="button" class="btn btn-danger btn-sm" data-action="delete-user-volume" data-name="' + escHtml(v.name) + '" style="padding:2px 8px;font-size:12px;">删除</button>';
       html += '</td>';
