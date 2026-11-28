@@ -166,6 +166,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `max_chunk_size` | int64 | `0` | 仅客户端配置，服务端忽略 |
 | `max_chunk_upload_bytes` | int64 | `8388608` (8 MiB) | 单块请求体最大限制 |
 | `upload_session_ttl` | duration | `24h` | 未完成会话保留时间 |
+| **cache_pools** | []object | (空) | 远程卷本地**内容**缓存池（静态配置，改动需重启）：池 = 一组本地目录 + 统一水位/淘汰/策略。未声明 = 不启用缓存（零回归）。卷级经 `volumes[].extra.cache` 引用，见「远程卷本地缓存池（cache_pools / extra.cache）」 |
 
 ### 多卷存储（volumes / placement）
 
@@ -230,6 +231,111 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 版本在每次写路径清理（`SaveVersion`/restore 顺带执行）时删除；`versioning.gc_interval`
 （周期 GC 间隔）可额外启动一个周期任务，按保留期扫描整仓版本目录（两者默认 0 = 关闭，
 零行为变化）。
+
+### 远程卷本地缓存池（cache_pools / extra.cache）
+
+> 2026-11-27 落地。设计：`docs/designs/2026-11-27-remote-cache-volume.md`（历史设计；本文是现行事实源）。
+> 与 `volume_state`（list 目录视图 / checksum 派生值缓存）是**两个不同子系统**：本节的缓存是
+> **文件内容**副本，`volume_state` 是**元数据/目录视图**缓存。指标前缀也刻意区分
+> （`sproxy_remote_cache_*` vs `sproxy_volume_cache_*`，见 [api.md](./api.md)）。
+
+远程卷（webdav / sftp / ftp / s3 / baidupcs / federated 等）开启后，文件读写经本地缓存池加速：
+完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目；本地空间不足按 LRU 淘汰。
+**缓存是加速器、不是真相源**：故障/未命中/损坏一律回源（fail-open），不得中断业务。
+
+**静态池配置**（`cache_pools`，改动需**重启进程**）：
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `cache_pools[].name` | string | (必填) | 池唯一标识，同时是状态库文件名（`<storage_root>/meta/cache/<name>.json`）⇒ 必须是合法路径段名（拒绝空/分隔符/Windows 保留名/`..`） |
+| `cache_pools[].storages[].path` | string | (必填) | 本地缓存盘**绝对路径**：必须是真实目录（符号链接拒绝）；不存在时要求最近的已存在上级是目录（可创建）。**不得与 `storage_root` 或任何卷根重叠**（防缓存文件落进卷命名空间被当成用户内容）；同一物理目录不得被两块盘/两个池共用或互相嵌套（启动校验 fail-closed） |
+| `cache_pools[].storages[].max_bytes` | ByteSize | `0` | 该盘缓存占用硬上限；`0` = **动态盘**（按物理可用量选盘，`watermark` 不适用；每 1m 探测一次可用量，探测失败按「未知」处理而非「已满」） |
+| `cache_pools[].max_bytes` | ByteSize | `0` | **池级总量口径**（0 = 各固定盘之和）：**仅用于 `max_entry_bytes` 的缺省推导**（池容量 1/4），**不进选盘、也不参与用量展示**——`GET /api/cache/pools` 的 `capacity` 按各盘 `max_bytes` 累加。需要池总量硬约束时请把额度分摊到各盘 |
+| `cache_pools[].watermark` | float | `0.9` | 每块**固定盘**水位（已用/上限）：选盘要求 `< watermark`，淘汰目标 = `floor(max_bytes × watermark) − reserve_min`。必须 ∈ (0,1)（显式 `0` 与「未配置」不可区分 ⇒ 归一为 0.9） |
+| `cache_pools[].reserve_min` | ByteSize | `0` | 每次分配额外保留字节（非负）。每块固定盘还要求 `reserve_min < floor(max_bytes × watermark)`（否则淘汰目标为 0 = 会清空该盘，启动 fail-closed） |
+| `cache_pools[].max_entry_bytes` | ByteSize | `0` | 单条目上限；`0` = 池容量 1/4（池容量为 0 = 全动态盘 ⇒ 不限）。超限条目**直传不缓存** |
+| `cache_pools[].ttl_verify` | duration | `24h` | 后台抽样核对周期；`0`/缺省 = 24h，负值非法。**没有「关闭核对」的零值语义**（显式 0 无法与缺省区分） |
+| `cache_pools[].verify_budget` | int | `0` | 每轮最多核对的条目数；`0` = 按条目数自动（以 24h 覆盖全量、速率上限 8/s），负值非法 |
+| `cache_pools[].default_action` | string | `cache` | 未命中任何用户规则时的动作：`cache` / `nocache` |
+| `cache_pools[].policy[]` | []object | (空) | 用户规则（内置规则**恒先生效且不可覆盖**：非 `user` 桶（meta/trash/version/chunk/…）、`.meta` sidecar、配额账本、`.sproxy-` 预留前缀一律 `nocache`）。字段见下 |
+| `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`） |
+| `policy[].min_bytes` / `.max_bytes` | ByteSize | `0` | 体积**闭区间**（0 = 该侧不限；负值非法） |
+| `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
+| `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**当前 `whole` 仅解析校验，尚未改变落盘粒度**（读路径固定 4 MiB 对齐窗口，`whole` 为预留；粒度的运行期归属见设计 §10） |
+| `policy[].priority` | int | `0` | 降序排序键；同值按声明顺序；首命中即停 |
+| `policy[].ttl` | duration | `0` | 命中条目存活期声明（0 = 不额外限制；负值非法）。**当前仅解析、未参与淘汰**——淘汰仍按 LRU + `ttl_verify` 核对（TTL 过期淘汰未接线，预留） |
+
+路径/水位/规则校验全部 **fail-closed**（非法配置拒绝启动，不静默归一）：缓存目录落到卷根或
+`storage_root` 内、淘汰目标退化为 0 等错误配置的后果分别是「用户可见污染」与「清空整盘」。
+
+**卷级开关 `volumes[].extra.cache`**：
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
+| `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
+| `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷不被装饰（读透传） |
+| `extra.cache.purge_on_disable` | bool | `false` | **当前仅作声明式基线回显**（UI/设置分区展示）；关闭缓存**不会**删除已落盘条目（重新开启即复用）。需要删条目请用 `POST /api/cache/purge` |
+
+- 本地卷忽略 `extra.cache`（本身已是本地 I/O，无收益）；未知卷 / 包装卷（`secretdata` / `secrets`
+  等封装卷自身）不装饰——封装卷对外是解密视图，缓存会落明文；请把 `extra.cache` 配到其**源卷**。
+- **secretdata 源卷的密文放行**：装配期从 `type: secretdata` 的 `extra.target`（`<卷>/<子路径>`）
+  与 `extra.source`（`<卷>:<子路径>`）自动推导「密文可缓存」的前缀，**无需 `persist_private`**，
+  但**只接受非空且自身属于 `user` 桶的路径前缀**；`extra.secret_url` 指向的密钥卷**永不**登记
+  （那里是密钥材料，缓存它=复制密钥明文）。**整卷 target / `source: "<卷>:"` 不自动放行**——封装
+  足迹对整卷跳过形态校验，无法证明该卷密文专用 ⇒ 需要整卷缓存时对该目标卷显式
+  `extra.cache.persist_private: true`（否则装配期一次性 Warn 并忽略）。
+- **多卷共池**：推荐**一池一卷**。池的状态库与淘汰/核对都以「卷集合」登记；当前后台新鲜度核对
+  回调只接收 `(ctx, rel)`、不含卷名 ⇒ 多卷共池时**核对不启动**（一次性 Warn，重启后 `unverified`
+  不会自动收敛）。多卷共池的核对需要 `cache.StatFunc` 携带 `EntryRef`（含 Volume），属后续独立任务。
+- **池不可用语义**：池重建失败、或缓存盘被其它进程占用（Unix 非阻塞 `flock` 命中即**禁用整池**）
+  ⇒ 引用该池的卷继续**直连远端**（fail-open）；此时该卷不暴露 `cache` 设置分区，写分区返回 `405`。
+  缓存盘全部打不开时池降级为「零可用盘」，服务照常启动。Windows 无跨进程文件锁实现（启动日志
+  显式 Warn，仅进程内互斥）。
+- **关闭语义**：`enabled: false` 立即停止命中/回填/写穿（读透传）；已落盘条目**不删除**，
+  `local_only` 补传不受开关影响。
+
+**运行期开关（通用卷设置分区）**：
+
+- `GET /api/volumes/{name}/settings` 的 `cache` 分区回显 `enabled`（实际生效值）、`pool`、
+  `effective_source`（`runtime` / `baseline`）与 `baseline{enabled,pool,persist_private,purge_on_disable}`。
+- `PUT /api/volumes/{name}/settings/cache` **只接受 `enabled`**（body `{"enabled": true|false}`）；
+  `pool` / `persist_private` 是**声明式基线**——它们在构造装饰链时固化，热改需重建装饰链 ⇒
+  以只读基线条目展示，修改需改配置并**重启**。持久化键 `cache/<卷名>`（与 `volume_policy/` 分离），
+  未装配 StateStore 时分区只读。CAS 冲突返回 `409`。
+- 详见 [api.md](./api.md)「卷详情与设置分区」与「远程卷本地缓存池（`/api/cache`）」。
+
+**状态与恢复**：
+
+- 状态库为单文件快照 `<storage_root>/meta/cache/<pool>.json`（节点本地；`tmp`+rename 原子写；
+  可丢弃、启动重建）。持久状态只有 `clean`（与远端一致，可淘汰）/ `unverified`（重建后未核对，
+  **不可淘汰**）/ `local_only`（已落本地、远端未成功，**不可淘汰、必须补传**）。
+- 启动重建：完整条目一律先建为 `unverified`（绝不假定 `clean`），中间文件（`.sproxy-staging/`）
+  清理；快照丢失时按远端 `Stat` 收敛。
+- `local_only` 补传经**完整装饰链**的卷视图反向上传：容量账本、可信卷 sidecar、volumestate 失效齐全；
+  **不产生 files 域 checksum 台账 / 审计事件**（补传不经 `pkg/files`；台账由后续读路径/巡检回填）。
+- **已知边界：部分 `local_only` 可能永久滞留**。写穿收口时 `RemoteExisted` **保守记 true**（远端
+  `Stat` 错误一律按「可能存在」），且多数远端后端不提供 checksum 能力 ⇒ 这类条目既不会收敛为
+  `clean`、也不可被淘汰。运维出口：`GET /api/cache/volumes/{name}` 看 `local_only` 条数与**原因**
+  （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`），确认远端内容正确后
+  用 `POST /api/cache/purge` + `force=true` 显式丢弃本地副本。
+- **staging 与瞬时占用**：`StagingProvider`（中间文件落缓存池 `.sproxy-staging/`）当前只在
+  `baidupcs` 且其 `extra.local_root` **未配置**时注入；同时外层写穿 tee 也会回填缓存 ⇒ 外部上传
+  场景存在**瞬时 2× 池占用与写放大**（已知取舍，消除需后续把 provider 与 CachedFS 收口到同一
+  staging，未排期）。cloud 转存 / 备份 / 归档转存 / 分块上传在途文件**未接入**该 provider（仍用
+  各自既有临时目录）。`CommitStaging` 的语义前提是**远端写入已成功**（与写穿一致）。
+- **新鲜度边界**：读命中不回源校验；后台按 `ttl_verify` 抽样 `Stat` 比对（不一致删条目）。
+  跨节点/外部工具修改在 TTL 窗口内可能读到旧副本。presign/直传完成后由装配层显式失效对应前缀
+  （避免直传覆盖后读到旧副本，最长 `ttl_verify`）。
+- **`span_cache_dir` 迁移**：secretdata 旧键 `span_cache_dir` / `span_cache_bytes` 已从库 API 删除
+  （BREAKING）；启动期仅在**内存**映射为专用池 `legacy-<密文目标卷>`（单盘 = 旧目录，预算缺省
+  512 MiB，与旧实现同值）并为目标卷派生 `extra.cache{enabled:true,pool:"legacy-…"}`（不写回配置）。
+  目标卷已有显式 `extra.cache` ⇒ 新配置优先；整卷密文目标**不自动开启**（安全默认，需显式
+  `persist_private`）。旧目录内容**不迁移、不删除**，仅作为新池盘位；旧格式条目在重建时跳过。
+- 观测：`/metrics` 的 `sproxy_remote_cache_*`（与 `sproxy_volume_cache_*` 不同子系统）、
+  `GET /api/cache/pools`、`GET /api/cache/volumes/{name}`、`POST /api/cache/purge`，见
+  [api.md](./api.md)。`cache_pools` 与 `extra.cache` 均**不随 SIGHUP 热载**（需重启；
+  运行期仅 `enabled` 可经设置分区切换）。
 
 ### 统一任务调度器（`scheduler`）
 
@@ -401,7 +507,12 @@ mesh / relay / p2p 的中继与传输配置：
   渠道实例不重建——渠道配置变更与 `alerts.enabled` 翻转需重启进程）
 
 其他字段（`addr`、`storage_root`、`owner_quotas`、`bucket_limits`、`rate_limit`、
-`server_timeouts`、`max_header_bytes`、`tls.enabled`）需要**重启进程**。SIGHUP 时会打印警告说明哪些字段未生效。
+`server_timeouts`、`max_header_bytes`、`tls.enabled`、`cache_pools`、`volumes[].extra.cache`）需要
+**重启进程**。SIGHUP 时会打印警告说明哪些字段未生效。
+
+远程卷缓存的**运行期**部分不受重启约束：`PUT /api/volumes/{name}/settings/cache`（只接受
+`enabled`）即时生效；`pool` / `persist_private` 属声明式基线，改配置后仍需重启（见
+「远程卷本地缓存池」）。
 
 凭据已 store 化（`<storage_root>/<owner>/meta/credentials.json`），不再经配置文件——
 SIGHUP 与凭据无关；轮换/管理凭据请用 `sclient trust renew` / `/api/credentials`。

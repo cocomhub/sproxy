@@ -1567,9 +1567,9 @@ POST /api/volumes/refresh?volume=<卷名>   # 只清该卷状态缓存（本地�
 
 ## 卷详情与设置分区
 
-通用容器：卷详情列出一个卷的**可调配置分区**，每个分区自带字段 schema 与当前值。首个（也是当前唯一）
-分区是 secretdata 卷的 `block_policy`（分块规则）；后续卷型新增配置只需实现后端能力，**路由与前端
-形态不变**。
+通用容器：卷详情列出一个卷的**可调配置分区**，每个分区自带字段 schema 与当前值。当前分区：
+secretdata 卷的 `block_policy`（分块规则）、开启缓存池的远程卷的 `cache`（本地缓存开关）。
+后续卷型新增配置只需实现后端能力，**路由与前端形态不变**。
 
 ### GET /api/volumes/{name}/detail
 
@@ -1627,7 +1627,7 @@ POST /api/volumes/refresh?volume=<卷名>   # 只清该卷状态缓存（本地�
 
 ### PUT /api/volumes/{name}/settings/{section}
 
-写一个设置分区（当前仅 `block_policy`）。
+写一个设置分区（当前 `block_policy` 或 `cache`）。
 
 - 权限：**卷所有者（用户卷）或 admin（系统/共享卷）**；他人私有卷 `404`（防枚举），
   系统卷非 admin `403`
@@ -1667,6 +1667,32 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；未装配 StateStore 时分区
   为 `read_only`、写入返回明确错误。**多实例**：默认单机用本地兜底 StateStore（CAS 仅进程内），
   多实例须配 `state_store: mongo`，并用 refresh 重载
+
+### 缓存分区（`cache`）
+
+开启缓存池的远程卷多出一个 `cache` 分区（schema 为 `enabled` 单字段；`pool` / `persist_private` /
+`purge_on_disable` 属声明式基线，在 `value.baseline` 里**只读回显**）：
+
+```json
+{
+  "key": "cache", "label": "本地缓存", "read_only": false,
+  "fields": [{"key": "enabled", "label": "启用本地缓存", "type": "bool", "required": false}],
+  "value": {
+    "enabled": true,
+    "pool": "default",
+    "effective_source": "baseline",
+    "baseline": {"enabled": true, "pool": "default", "persist_private": false, "purge_on_disable": false},
+    "version": 0
+  }
+}
+```
+
+- 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），**不删除**已落盘条目；
+  `local_only` 补传不受开关影响。`pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
+- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、私密卷未 `persist_private`、
+  池未声明/被禁用/未含本卷 ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。
+- 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；未装配 StateStore 时只读。CAS 冲突 `409`。
+- 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。
 
 ## 远程卷本地缓存池（`/api/cache`）
 

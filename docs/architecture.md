@@ -544,6 +544,70 @@ StateStore 全量拉回 + 反序列化；`SetStateStore` 切换后端时两者�
 保证「有派生状态的实现能被缓存层探测到变化」。
 **范围**：本期仅非本地卷（外部/封装）；本地卷沿用既有实现（门禁 R46 登记为只减不增）。
 
+## 远程卷本地缓存（Cache Volume / Cache Pool，2026-11-27）
+
+远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）的**内容**本地缓存：以一组本地目录组成缓存池，
+按远端相对路径 1:1 落盘；读命中直接读本地，未命中回源并回填；写为**同步写穿**（远端成功 ⇒
+本地副本随即成为普通缓存条目）。设计：[docs/designs/2026-11-27-remote-cache-volume.md](./designs/2026-11-27-remote-cache-volume.md)
+（历史设计；现行配置/行为以 [config.md](./config.md) 与 [api.md](./api.md) 为准）。
+
+**与既有「缓存」的边界**：本层只缓存**文件内容**；`pkg/volumestate` 仍是 list/目录视图与
+checksum 派生值的**唯一**缓存提供方（R40），secretdata 的 blocklet 明文/窗口密文/元数据
+L0-L2 分层仍归该卷（见 [secret-volume.md](./secret-volume.md) §3.11）。指标前缀
+`sproxy_remote_cache_*` 与卷状态缓存的 `sproxy_volume_cache_*` 刻意区分（[api.md](./api.md)）。
+
+### 装饰位置与装配
+
+缓存是 `capacity.WrapStorageVolume` **内部**（取到 `raw := be.FS()` 之后、构造 `CapacityFS`
+之前）应用的一个 FS 装饰器，经进程级 `capacity.SetFSDecorator` 一次性设置：
+
+```
+VolumeView(name, ViewUser)
+  → volumestate.CacheFS( trusted.Guard( trusted.Wrap( CapacityFS( CachedFS(raw) ) ) ) )
+                                                         ↑ 缓存装饰（本层）
+```
+
+- **4 个卷装配入口零改动自动继承**（配置卷 / 用户卷 / secretdata / 恢复卷）：装饰发生在唯一
+  构造入口内部，与「节点标识内部自算 ⇒ 不可能漏接」同一先例。
+- **`be.FS()` 次数不变** ⇒ R27 预算不变；不新增第二个 `ExternalBackend` 包装器（不触发
+  R29/R61 的成倍维护）。账本底座始终用**未装饰的 `raw`** ⇒ 容量记账不受缓存影响。
+- **封印在 capacity 之外**：源卷被封装后，`be.FS()` 的全部调用者继承封印装饰器；缓存位于
+  capacity 之内 ⇒ 不会泄露被封数据，也不改变封印语义。
+- 缓存层实现 `sync.FS` 全量 + `Inner()` + `sync.DecoratorCapabilities`（R21/R24），
+  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图），`OpenRangeRead` 自行实现
+  （4 MiB 对齐窗口，避免窗口读绕过缓存）。
+- 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
+  远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
+  单文件快照（非 WAL）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
+  Windows 降级为仅进程内互斥）；缓存故障一律 fail-open，不阻断启动与业务。
+
+### staging provider
+
+`pkg/sync.StagingProvider`（能力接口，与 `StagedPathReuse` 同域）的唯一实现在
+`pkg/volume/cache`：中间文件落 `<缓存盘>/.sproxy-staging/<rel>.<nonce>.tmp`，`CommitStaging`
+把中间文件转正为 `clean` 条目——语义前提是**调用方已成功写入远端**（与写穿一致）。
+装配层经 `sync.Innermost` 注入到外部上传后端（当前为 `baidupcs` 且其 `extra.local_root`
+**未配置**时）；分配失败 fail-open 回退既有临时目录。已知边界：cloud 转存 / 备份 / 归档转存 /
+分块上传在途文件**未接入**；外部上传同时经写穿 tee 回填 ⇒ 存在**瞬时 2× 池占用与写放大**
+（已知取舍，消除需后续让 provider 与 CachedFS 共用同一 staging，未排期）。
+
+### 核对与恢复 worker
+
+- 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
+  之后、对外服务之前），`StopVerify` 在 `Close` 首步；`Stat` 走 `VolumeView(ViewUser)` 的
+  **原始远端**（`sync.Innermost`，并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删）。
+  **多卷共池不启动核对**（`StatFunc` 只接收 `(ctx, rel)`，不含卷名 ⇒ 无法路由正确卷，
+  猜给任一卷会误删他人缓存）：推荐一池一卷；覆盖多卷共池需扩展 `cache.StatFunc` 携带
+  `EntryRef`（含 Volume），属后续独立任务。
+- `local_only` 补传：注册为统一恢复协调器的 `Legacy{Kind:"cache"}`（R37 唯一编排），启动期全池
+  扫描、运行期晚装配卷按卷触发；经完整装饰链的卷视图反向上传 ⇒ 容量账本 / 可信 sidecar /
+  volumestate 失效齐全，但**不产生 files 域 checksum 台账 / 审计事件**。幽灵保护：重建来源
+  （`rebuilt`）或写穿时远端已存在（`RemoteExisted` 保守记 true）的条目在远端缺失时**不复活**；
+  远端后端普遍无 checksum 能力 ⇒ 这类 `local_only` 可能永久滞留且不可淘汰，运维出口是
+  `POST /api/cache/purge?force=true`（原因见 `GET /api/cache/volumes/{name}`）。
+- 库内不拉起裸 goroutine+ticker：worker 全部由装配层显式 `Start/Stop`（与 `pkg/recovery`、
+  `pkg/server/scheduler` 同一纪律）。
+
 ## 可信卷（Trusted Volume：完整性 sidecar + 元信息隔离 + 卷级容量）
 
 「可信卷」把「读回内容 == 写入内容」从**约定**升级为**结构性不变量**：服务端为每个文件维护一份

@@ -149,6 +149,24 @@ ARCHCHECK_WRITE_BASELINE=1 go test ./internal/archcheck/ -run '<门禁测试名>
 | `cloud_task_snapshot_gate_test.go` | R62 | **云任务快照必须深拷贝**（2026-11-27）：`pkg/cloud` 里凡返回值含 `*CloudTask` 的函数，函数体不得用 `x := *y` 浅拷贝返回（`deepCopyTask`/`snapshotTask` 自身除外）；必须经 `deepCopyTask`。判据**锚在返回值类型**上而非「所有 `c := *t`」——值拷贝本身合法（如 `cloneTransferSpec` 拷贝的 `TransferSpec` 顶层无指针）。背景：同类缺陷已犯两次（#1327/#1329 改了 SnapshotTask/SnapshotTasks 却漏 `ListTasks`；本轮又在 `findByURL` 发现同样问题，而它的快照被 `CreateTask` **直接返回给调用方**）。`CloudTask` 含**被原地改写**的切片/指针（`Chunks` 底层数组、`*Diagnostics`、`Progress`、`MetaExtra`）⇒ 值拷贝 + 返回指针 = 共享可变状态⇒ 快照逃逸后必竞态；这类缺陷**不会红**（无内容断言能发现，-race 也只在特定逃逸形态命中），只能机械化。双侧护栏（源码文件 ≥10 / 判定函数 ≥6 / 深拷贝点 ≥3）。|
 | `task_snapshot_shared_gate_test.go` | R62-b | **含可变引用字段的任务快照必须深拷贝（泛化）**（2026-11-27）：覆盖 `pkg/cloud` + `pkg/syncmgr`：返回值含指针型结构的函数，函数体不得「只值拷贝 `x := *y` 后 return `&x`」——必须调本包 `deepCopy*`/`snapshot*`/`clone*` 助手，或有**字段级**容器复制（`X.Field = append([]T(nil), ...)`）。构造函数（`New*`）与深拷贝助手自身豁免。背景：R62 只覆盖 `*CloudTask`，同族缺陷在 `pkg/syncmgr` 复现（`CreateTask` 去重复用把 `&c` 直接返回给调用方，而 `SyncTask.Results` 会被 `backfillRetryResults` 在写锁内原地改写；`Carriers` map 执行结束回填）。**判据必须精确到字段级**：首版把任意 `append/copy` 当深拷贝信号 ⇒ 变异（改回浅拷贝）**漏报不红**（大函数里随便一个 append 就放行），改为「LHS 是 X.Field + RHS 是容器复制」后才命中。双侧护栏（源码文件 ≥20 / 判定函数 ≥10 / 通过数 ≥8）。|
 
+### 远程卷本地缓存（2026-11-27）的登记与「不新增门禁」说明
+
+缓存层（`pkg/volume/cache`）**没有新增门禁**，只把新实现登记进既有门禁：
+
+| 门禁 | 登记/结论 |
+| --- | --- |
+| R21 / R24 | `CachedFS` 进 `decoratorsForGate()` + 全量 `sync.DecoratorCapabilities` 断言；`StagingProvider` / `StagingProviderSettable` **显式列为非 FS 能力**并写明理由（staging 路径属具体后端实现，注入目标是 `Innermost`，装饰器转发无意义） |
+| R26（`NewLocalFS` 白名单） | **无新增条目**：缓存池不调用 `sync.NewLocalFS`——它直接 `os.OpenRoot` 自己的缓存盘根（不在任何卷根内，也不承载用户可见内容），R26 的扫描面是 `NewLocalFS` 调用点 |
+| R27（`be.FS()` 预算） | **不上调**：缓存装饰在 `capacity.WrapStorageVolume` 内部、`be.FS()` 只取一次之后应用；账本底座仍用未装饰的 `raw` |
+| R42（派生状态） | `CachedFS` 登记 `fs_derived_state.tsv`：`ListDir` 透传、无进程内派生状态 |
+| R40（list 缓存唯一提供方） | 缓存层不做 list 缓存（`ListDir` 透传）；`volumestate` 仍是唯一提供方 |
+| R37（统一恢复） | `cacheRecoverLegacies` 登记 `recovery_handlers.tsv`（`legacy` / kind `cache`），不新建协调器、不自造 WAL |
+| R38（路由数据化） | 三条 `cache` 路由进 `route_classes.tsv`（双 mux），只经 `routes_files.go` 单一字面量表 |
+| R54 / R55 / R58 | 响应统一 `internal/httpjson`；新端点/JSON 字段已写入 `docs/api.md` |
+| R35-b（变更型路由审计） | `POST /api/cache/purge` 登记 `mutating_route_audit.tsv`（`action=cache_purge`，成功/拒绝均审计），`audit_calls.tsv` 增 2 处 |
+| R18（测试并发） | 新增测试默认 `t.Parallel()`；少数依赖进程级 `capacity.SetFSDecorator` 的用例用函数体 `// sproxy:serial:` 豁免并登记 `docs/testing/virtual-time-conversions.md`，未上调棘轮 |
+| R51（别名棘轮） | 未新增别名文件/行 |
+
 ## 5. 棘轮削减路线图（2026-11-11）
 
 棘轮类门禁（TSV 登记 / 白名单）**只减不增**；削减分三类：**可重构消除** / **计数噪音**（文本计数把注释算进去） / **设计保留**（不动）。

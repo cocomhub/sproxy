@@ -5,7 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # 远程卷本地缓存卷（Cache Volume / Cache Pool）设计
 
-> 状态：**设计待审 v2**（2026-11-27，含三路独立审查修订）。决策人：用户。
+> 状态：**已实现（2026-11-28 收敛）**。本文件保留为历史设计；现行配置/行为以
+> `docs/config.md`、`docs/architecture.md`、`docs/api.md`、`docs/secret-volume.md` 为准。
+> 实现与设计原文的差异已就地订正（指标名、Rename/Delete 时序、secretdata 整卷放行、
+> 补传台账边界、staging 覆盖面、布局物理名、门禁 R26）。
+> 决策人：用户。
 > 关联：`pkg/sync`（FS 抽象与装饰器）、`pkg/volume/registry`（外部后端）、`pkg/volume/capacity`（容量记账）、
 > `pkg/volume/secretdata`（块缓存现状）、`pkg/volumestate`（目录视图缓存）、`pkg/server`（装配与 HTTP 面）、
 > `web/static`（卷控制台）。
@@ -41,7 +45,10 @@ SPDX-License-Identifier: Apache-2.0
 **安全与性能边界（审查新增）**：
 
 - 私密卷（`secretdata` / 非直链外部卷）**默认不缓存内容**（对齐 `volume_state.persist_private`）；
-  显式 `extra.cache.persist_private: true` 才允许。`secretdata` 的源卷由装配自动标记「密文可缓存」。
+  显式 `extra.cache.persist_private: true` 才允许。`secretdata` 的源卷由装配按 `extra.target`
+  / `extra.source` **子路径前缀**自动标记「密文可缓存」；**整卷 target（空子路径）不自动放行**
+  （封装足迹对整卷跳过形态校验，无法证明密文专用）⇒ 需对该目标卷显式 `persist_private`；
+  `extra.secret_url` 指向的密钥卷永不登记（密钥材料不得落缓存）。
 - 写穿必须**流水线化**（tee 双写），不得把上传拆成「写本地 → 再上传」的串行三段。
 - 缓存失效时必须**fail-open**，但 fail-open 只在「尚未消费输入流」时成立（§8.4）。
 
@@ -174,9 +181,14 @@ cache_pools:
         priority: 10
 ```
 
-- 路径校验（fail-closed）：必须为目录、非符号链接、不得与用户卷根/`storage_root` 重叠。
+- 路径校验（fail-closed）：必须为目录、非符号链接、不得与用户卷根/`storage_root` 重叠；
+  同一物理目录不得被两块盘/两个池共用或嵌套。
 - 字节字段一律 `sizex.ByteSize`（硬规则 19）。
 - `cache_pools` 为静态配置；在 `docs/config.md` 的重启限制段说明。
+- **零值语义（任务 11）**：`watermark` 与 `ttl_verify` 的显式 `0` 无法与「未配置」区分（viper
+  零值歧义）⇒ 一律归一到缺省（0.9 / 24h），**没有「ttl_verify=0 关闭核对」的语义**。
+- **池级 `max_bytes` 不是硬闸（任务 11 裁决）**：只用于展示与 `max_entry_bytes` 缺省推导，
+  选盘硬约束按每盘 `max_bytes`；需要池总量上限时把额度分摊到各盘。
 
 ### 5.2 卷级开关（复用通用卷设置分区）
 
@@ -210,10 +222,13 @@ volumes:
 ### 6.1 路径拼接
 
 ```
-<localStorage>/<relPath>                                  # 完整条目（relPath = FS 相对路径，含 owner 段）
-<localStorage>/<relPath>.sproxy-part.<win>.W<off>-<end>    # 部分条目（4 MiB 对齐窗口）
-<localStorage>/.sproxy-staging/<relPath>.<nonce>.tmp       # 中间文件
+<localStorage>/<relPath>                                       # 完整条目（relPath = FS 相对路径，含 owner 段）
+<localStorage>/.sproxy-parts/<relPath>.W<win>.<off>-<end>       # 部分条目（4 MiB 对齐窗口，保留命名空间）
+<localStorage>/.sproxy-staging/<relPath>.<nonce>.tmp            # 中间文件
 ```
+
+> 实现订正（任务 2）：部分条目落在保留命名空间 `.sproxy-parts/` 内（而非与完整条目同级），
+> 避免远端真实文件名恰为 `*.sproxy-part.*` 时物理覆盖；状态库仍是类型判定的权威。
 
 - 完整条目物理名**严格等于**远端相对路径（满足「完整文件名一定和远端一致」）。
 - **不使用 `owner-ak`**：`sync.FS` 读路径不带凭据，写路径 `LogicalKey` 常为零值；owner 归属以
@@ -223,8 +238,8 @@ volumes:
 - 大小写不敏感文件系统（Windows/macOS）：建条目时检测同目录同物理名冲突，冲突路径走内置 `nocache`；
   不做原名 → 哈希名映射（保持完整文件名约束）。
 - Windows 非法字符/保留名（`CON`/`NUL`/`AUX`…）/尾随点空格/超长：走内置 `nocache` 并计数。
-- 物理名冲突（远端真实存在 `*.sproxy-part.*`）不影响类型判定（状态库权威），但物理文件可能被覆盖；
-  通过「部分条目统一落 `.sproxy-parts/` 同级命名空间」消除（见 §6.4）。
+- 物理名冲突（远端真实存在 `*.sproxy-part.*`）不影响类型判定（状态库权威）；为避免物理覆盖，
+  实现把部分条目统一放 `.sproxy-parts/` 保留命名空间（见 §6.1 的实现订正）。
 
 ### 6.2 选盘：水位优先 + 文件亲和
 
@@ -232,7 +247,8 @@ volumes:
 - **文件亲和**：同一 `(owner, volume, path)` 的完整条目与全部部分条目固定在首次分配的盘（状态库记录 `storage`）。
 - 选盘失败 ⇒ 本次不缓存（fail-open），写路径继续直连远端。
 - 盘不可用（ENOSPC/EACCES/掉盘/挂起超时）⇒ 标记不可用、移除候选、后台复查恢复；存量条目批量失效。
-- 多进程共用同一池目录：启动期用 `pkg/server/filelock` 强互斥（不只告警）。
+- 多进程共用同一池目录：**不支持**；启动期用 `pkg/server/filelock` **非阻塞**互斥——命中占用即
+  禁用整池（fail-open，不阻断启动），Windows 无跨进程锁实现（见 §19）。
 
 ## 7. 状态机与删除白名单
 
@@ -274,7 +290,12 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
   `Stat` 复核并重放，保证幂等。
 - 补传**必须经完整装饰链**（capacity + trusted）：由装配层注入
   `upload func(ctx, ref, localPath) error`，内部走 `VolumeView(ViewUser).WriteFile`，
-  保证账本、sidecar、checksum 台账、审计事件、volumestate 失效齐全（审查 P0-2/P1-4）。
+  保证**容量账本、可信卷 sidecar、volumestate 失效**齐全。
+  **订正（任务 14）**：补传不经 `pkg/files` 域 ⇒ **不产生 files 域 checksum 台账与审计事件**
+  （台账由后续读路径/巡检回填）。幽灵保护：重建来源（`rebuilt`）或写穿时 `RemoteExisted`
+  保守记 true 的条目，远端缺失时**不回写**；远端后端普遍无 checksum 能力 ⇒ 部分 `local_only`
+  可能永不收敛且不可淘汰，运维出口为 `POST /api/cache/purge?force=true`（原因见
+  `GET /api/cache/volumes/{name}`）。
 - 状态库损坏/丢失时 `local_only` 无法重建 ⇒ 明确「接受补传丢失」并在启动告警（不冒充 `clean`）。
 
 ### 7.1 状态库
@@ -332,8 +353,19 @@ span/stage 后能力净丢失）。实现：命中本地窗口 → 读本地；�
 
 ### 8.5 删除 / 改名 / 失效
 
-- `Delete`：先失效本地条目（含部分条目），再调 inner。用户显式删除优先于 `local_only` 保护（§7）。
-- `Rename`：失效 `from` 前缀；`to` 旧条目先失效。
+> **实现时序订正（与任务 10/12 落地一致）**：
+> - `Delete`：**先删远端成功，再删本地条目**（含部分条目）。远端失败 ⇒ **保留** `local_only`
+>   本地副本并返回错误（防止「远端没删掉、本地唯一副本先丢」）。唯一例外是用户显式删除意图
+>   下远端返回「不存在」⇒ 按幂等成功并清本地（任务 13）。
+> - `Rename` / `Move`：**目标前缀先失效 → 底层改名 → 成功后再次失效目标前缀**，源前缀在成功后
+>   失效。后置失效是为了**收窄**「前置失效后、改名完成前并发读者按旧目标回填」的 TOCTOU 窗口
+>   ——是收窄而非数学闭合。失败路径不额外失效（改名未发生，目标内容未变）。
+> - `Copy` / `Link`：目标前缀前置失效 + 成功后复核，同口径。
+> - 缓存失效全部 **best-effort**（失败只可能多一次回源，不阻断业务）；需要强一致的点
+>   （presign 直传 settle）显式走 `CachedFS.Invalidate`（返回错误）。
+
+- `Delete`：见上——远端成功后才失效本地条目。
+- `Rename`：见上——目标前缀双失效（前置 + 成功后），源前缀成功后失效。
 - **presign 直传完成**（`ContentPresent` settle）：装配层显式调用缓存失效入口（按 `(owner,vol,path)` 前缀），
   否则直传覆盖后会读到旧副本（最长 `ttl_verify`）。
 - `DirectURL`：`local_only` 时拒绝直链并回落本地服务（远端不存在，签发的直链会 404）。
@@ -350,7 +382,7 @@ span/stage 后能力净丢失）。实现：命中本地窗口 → 读本地；�
 - 能力声明在 `pkg/sync`（与 `StagedPathReuse` 同域），实现放 `pkg/volume/cache`：
 
 ```go
-type StagingRef struct{ Owner, Volume, Path string }
+type StagingRef struct{ Owner, Volume, Path string; Size int64 } // Size 声明大小（<=0 未知）
 type StagingProvider interface {
     StagingPath(ctx context.Context, ref StagingRef) (string, error)
     CommitStaging(ctx context.Context, ref StagingRef, path string) error
@@ -358,7 +390,14 @@ type StagingProvider interface {
 }
 ```
 
-- 使用方：缓存写穿、baidupcs 上传、**分块上传**（`StagingVolume`）、cloud 转存、备份、归档转存。
+> 实现订正（任务 15）：`StagingRef` 增加 `Size`（按声明大小做事前容量预留 / 写入限界）。
+> `CommitStaging` 的语义前提是**调用方已成功写入远端**（与写穿一致）；越界/形态不符一律
+> 拒绝且不删除任何文件（禁止对共享目录做通配 `.tmp` 清理）。
+
+- 使用方：**已接入** `baidupcs`（仅当其 `extra.local_root` 未配置）与缓存写穿；
+  **未接入**：cloud 转存、备份、归档转存、分块上传的在途整文件（仍用各自既有临时目录，
+  接入需与重试/续传/清理语义一并设计）。已开缓存卷上 provider 与 CachedFS tee 会产生
+  **瞬时 2× 池占用与写放大**（已知取舍，消除需让两者共用同一 staging，未排期）。
 - 中间文件恒带 `.sproxy-staging.<nonce>.tmp`；`CommitStaging` 成功后才出现完整文件名。
 - 启动清理**只按缓存自有状态记录/专属前缀**清理；禁止对共享 staging 目录做通配 `.tmp` 清理
   （避免删掉 baidupcs/cloud/备份正在续跑的中间文件）。
@@ -375,9 +414,18 @@ type StagingProvider interface {
     只缓存 `user` 桶（或显式白名单）。
   - `*.meta` sidecar、配额账本路径、`.sproxy-staging/` 前缀。
   - 私密卷且 `persist_private=false` ⇒ `nocache`（装配注入卷级标记）。
+    **例外（任务 12a 裁决）**：`secretdata` 源卷按 `extra.target` / `extra.source` 推导出的
+    **非空、且自身属于 `user` 桶**的路径前缀自动放行（内容只以密文存在）；命中后按密文子树整体
+    放行（底层是无桶结构的随机容器）。**空前缀（整卷）不自动放行**——只能经显式 `persist_private`，
+    否则装配期 Warn 并忽略；`extra.secret_url` 指向的密钥卷永不登记。
   - Windows 非法/保留名/超长/大小写冲突 ⇒ `nocache`。
 - 默认动作 `cache`，`part=window`（可被池级 `default_action` 调整）。
 - 匹配维度可扩展（内容类型、访问频次）只加字段与分支，不改引擎接口。
+- **字段归属与未接线项（任务 10/11 M11 说明）**：`Decision.Part` / `Decision.TTL` 是策略判定
+  的输出，但当前**未被消费**——读路径固定 4 MiB 对齐窗口（`whole` 不改变落盘粒度），淘汰只按
+  `accessAt` LRU 与 `ttl_verify` 核对，TTL 过期淘汰未接线（配置可写，仅解析/校验/回显）。
+  `Entry.LocalHash` 不属于策略层：它由写路径收口时计算并随条目持久化，供读路径损坏检测
+  （缺失/不符 ⇒ 回源）与补传 promote 前的内容一致性校验，归属状态库而非 `Decision`。
 
 ## 11. 淘汰与容量
 
@@ -416,8 +464,11 @@ type StagingProvider interface {
 | `pkg/volume/secretdata/budget_lru.go` | **明确上移**到 `pkg/sync`（通用字节/条目预算 LRU），secretdata 与缓存池共用；不留「若需要则上移」 |
 | `pkg/cryptox/shardseal/policy` | 改为基于 `pkg/matchrule`，不新建第二套匹配实现 |
 
-S4 迁移：旧 `span_cache_dir` 非空 ⇒ 自动映射到专池并为 secretdata 的目标远端卷启用缓存；
-启动时迁移或清理旧目录；升级后旧配置仍被加速（e2e 锁定）。删除行为按 release-please 标 `remove(...)`。
+S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映射为专用池 `legacy-<目标卷>`（单盘 =
+旧目录，预算 `span_cache_bytes` 缺省 512MiB）并为目标卷派生 `extra.cache`（不写回配置）；旧目录内容
+**不迁移、不删除**（仅作新池盘位；旧格式条目重建时跳过）。目标卷已有显式 `extra.cache` ⇒ 新配置优先；
+整卷密文目标不自动开启（需显式 `persist_private`）。库 API 删除按 release-please 标 `remove(...)` +
+`BREAKING CHANGE`。
 
 ## 14. 能力不退化对照表（逐项测试锁定）
 
@@ -425,7 +476,7 @@ S4 迁移：旧 `span_cache_dir` 非空 ⇒ 自动映射到专池并为 secretda
 |---|---|---|
 | span 磁盘 512 MiB 预算 | 池/盘 `max_bytes` + 水位 | 超预算淘汰单测 |
 | `index.json` + `blk-<sha256>` | 快照状态库 + Part 条目 | 删状态库重建测试（`unverified`） |
-| atime LRU + TTL sweeper | `accessAt` LRU + 后台 sweeper | 定时淘汰测试 |
+| atime LRU + TTL sweeper | `accessAt` LRU + 后台核对（`ttl_verify`，按 `Stat` 新鲜度删条目） | 定时淘汰/核对测试。**注意**：旧 span TTL 过期淘汰由 LRU + 新鲜度核对替代，策略 `TTL` 字段尚未接线（见 §10） |
 | ENOSPC 降级 | 盘排除 + 后台淘汰 + 重试一次 | 注入 ENOSPC 测试 |
 | stage 窗口落盘 + 前缀失效 | 对齐窗口 Part 条目 + 前缀失效 | 失效回归 |
 | 窗口 checksum 校验 | 条目 `localHash` | 损坏回源测试 |
@@ -439,19 +490,35 @@ S4 迁移：旧 `span_cache_dir` 非空 ⇒ 自动映射到专池并为 secretda
 | 未开缓存卷回退 | 直连远端 | 回退 e2e |
 | 封印区间 | 缓存位于封印之内 | 封印回归 |
 | presign 直传 | 明确绕过 + 完成后失效 | 失效 e2e |
-| 分块上传 staging | 纳入 `StagingProvider` | 双份副本断言 |
+| 分块上传 staging | **未纳入** `StagingProvider`（在途整文件仍落默认卷 `user/.inflight-*.part`）；complete 边界改为经 `StagedPathReuse` 把已校验整文件路径下传，写面零额外拷贝复用 | 既有分块上传回归 + 外部卷 staged 通道断言 |
 
 已修正的覆盖面（审查）：DAV/S3 面读的是租户本地根，**不经过外部卷缓存**；联邦中继（HTTP 转发）
 不经 `be.FS()`，均不计入缓存覆盖；`secretdata` 源卷由其目标卷的缓存提供密文加速。
 
 ## 15. 观测与运维
 
-- Metrics：`sproxy_cache_hits_total`、`misses_total`、`bytes{state}`、`evictions_total`、
-  `storages_used_bytes{storage}`、`entries{volume,state}`、`verify_mismatch_total`、`degraded_total`、
-  `hit_latency` 直方图、`tee_fail_total`。
+- Metrics（**指标名订正（任务 17）**：实现统一为 `sproxy_remote_cache_*`，原文的
+  `sproxy_cache_*` 不再使用）：
+  `sproxy_remote_cache_hits_total`、`_misses_total`、
+  `sproxy_remote_cache_entries{pool,volume,state}` / `_bytes{…}`、
+  `sproxy_remote_cache_evicted_entries_total` / `_evicted_bytes_total`、
+  `sproxy_remote_cache_storage_used_bytes{pool,storage}` / `_storage_capacity_bytes` /
+  `_used_bytes{pool}` / `_capacity_bytes{pool}`、
+  `sproxy_remote_cache_verify_checked_total` / `_verify_mismatch_total`、
+  `sproxy_remote_cache_tee_fail_total`、`sproxy_remote_cache_degraded_total`、
+  `sproxy_remote_cache_hit_latency_seconds` 直方图、
+  `sproxy_remote_cache_local_only_entries{pool,volume,reason}` 与
+  `sproxy_remote_cache_total_entries` / `_total_local_only` / `_total_used_bytes` /
+  `_total_capacity_bytes`。
+  **与既有 `sproxy_volume_cache_*` 是不同子系统**（后者是卷状态**内存**缓存 / list 数据源）——
+  近名会让面板把两个语义混在一起，故刻意加 `remote_` 前缀。全量清单见 `docs/api.md`。
 - API（路由表数据化，R38；JSON 统一 `internal/httpjson`，R54）：
   - `GET /api/cache/pools`、`GET /api/cache/volumes/{name}`
   - `PUT /api/volumes/{name}/settings/cache`（复用通用分区）、`POST /api/cache/purge`
+  - 授权边界：`purge` 是 **admin 或卷级 ACL 归属者**（`volumeAllowedFor`），**不是 per-owner
+    前缀过滤**——配置声明的共享卷上，任意已认证 user 可 force 清该卷内他人 owner 前缀的缓存
+    副本（影响面是缓存副本/待补传副本，远端源数据不受影响）；两个 GET 是 `reader` 且**不按
+    owner 过滤**（`storages[].root` 仅对 admin 回显）。需要按 owner 隔离时请用 per-owner 用户卷。
 - 生命周期：sweeper/核对 worker 由装配层显式 `Start/Stop`（复用 `pkg/server/scheduler` 或注入 ctx），
   禁止库内裸 goroutine+ticker。
 - 盘不可用、核对失败率突增、`local_only` 积压走 `notify`。
@@ -464,7 +531,7 @@ S4 迁移：旧 `span_cache_dir` 非空 ⇒ 自动映射到专池并为 secretda
 | R21 包装型 FS 自动发现 | `CachedFS` 自动纳入（无需 R23；原设计 R23 编号有误） |
 | `Inner()` 链 | `CachedFS.Inner()` 必须实现；补「Innermost 可达原始卷」测试 |
 | R25 用户内容经 Root | 缓存目录是服务端内部数据，不经 Root；注释写明 |
-| R26 `NewLocalFS` 白名单 | 缓存池构造点登记，理由：节点本地缓存根，非用户可见内容 |
+| R26 `NewLocalFS` 白名单 | **实现指出**：缓存池不调 `sync.NewLocalFS`（直接 `os.OpenRoot` 自有缓存盘根，不在任何卷根内、不承载用户可见内容）⇒ R26 无新增条目（R26 扫描面是 `NewLocalFS` 调用点） |
 | R27 `.FS()` 预算 | **不上调**：装饰在 `WrapStorageVolume` 内部应用，`.FS()` 次数不变 |
 | R29 整卷包装唯一入口 | 不新增 `WrapBackend` 调用点；装饰走 `SetFSDecorator` |
 | R61 后端能力转发 | 不新增 backend 包装器 ⇒ 无新增转发面 |
@@ -512,4 +579,5 @@ S4 迁移：旧 `span_cache_dir` 非空 ⇒ 自动映射到专池并为 secretda
 - `StateGeneration` 的卷实现（仅用于结构视图，不用于内容新鲜度）。
 - 跨池迁移/预热（本轮不做）。
 - 读命中仍付 `trusted.Wrap` 逐块校验 CPU（缓存不省校验开销，文档明示）。
-- 多进程共享同一缓存目录：不支持（节点本地），启动期强互斥。
+- 多进程共享同一缓存目录：**不支持**（节点本地）；Unix 启动期非阻塞 `flock`，被占用即**禁用该池**
+  （缓存是加速层，不阻断启动）；Windows 无跨进程锁实现（仅进程内互斥，启动日志 Warn）。
