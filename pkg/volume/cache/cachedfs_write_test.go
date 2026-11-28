@@ -689,25 +689,100 @@ func TestWriteFile_OverwriteKeepsLocalOnlyOnPermanentFailure(t *testing.T) {
 	}
 }
 
-// TestWriteIfAbsent_ExistsKeepsLocalOnly 锁定 C1 分支改用 invalidateClean：目标已存在时不得
-// 连带清掉同路径的 local_only（待补传的唯一副本）。
-func TestWriteIfAbsent_ExistsKeepsLocalOnly(t *testing.T) {
+// TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly 锁定第 3 轮 Important：
+// 「远端成功 + 本地不完整」时远端已被本次写入替换 ⇒ 该对象的旧 local_only 必须强清。
+// 否则 ①读侧返回旧内容；②补传扫描会把远端的最新成功写入静默回滚。
+func TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
+	body := strings.Repeat("n", 64)
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader(body), 4, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if calls, got := inner.snapshot(); calls != 1 || got != body {
+		t.Fatalf("远端应已换成新内容：calls=%d len=%d", calls, len(got))
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("远端成功但本地不完整时必须清除旧 local_only：%+v", e)
+	}
+	// 读侧必须反映远端新内容（不是旧副本）。
+	if got := readAll(t, f, p); got != body {
+		t.Fatalf("读侧应反映远端新内容，got len=%d", len(got))
+	}
+}
+
+// TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly 同上，锁定
+// staged 写穿的同一分支。
+func TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	body := strings.Repeat("s", 64)
+	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(stagedPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 4, 0); err != nil {
+		t.Fatalf("WriteFromStagedPath: %v", err)
+	}
+	if inner.received != body {
+		t.Fatalf("远端应收到完整 staged 内容，got len=%d", len(inner.received))
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("远端成功但本地不完整时必须清除旧 local_only：%+v", e)
+	}
+	if got := readAll(t, f, p); got != body {
+		t.Fatalf("读侧应反映远端新内容，got len=%d", len(got))
+	}
+}
+
+// TestWriteIfAbsent_ExistsClearsSameRefLocalOnly 锁定第 3 轮安全 MEDIUM：`(false,nil)` 时
+// 同 ref 的 local_only（及其窗口部分条目）描述的是**被远端拒绝的本次字节**，必须强清——否则
+// `pkg/cloud` 的 idempotentMatch 读回会命中它 ⇒ 真实冲突仍被误判为已交付。
+//
+// 对象精确语义的边界：同前缀但**不同路径段**的条目（`a.txt-sibling`）不得被误伤。
+func TestWriteIfAbsent_ExistsClearsSameRefLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	const sibling = p + "-sibling.txt"
 	inner := &absentCapableFS{
-		writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})},
+		writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{p: []byte("remote!")})},
 		exists:           true,
 	}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	partRef := cache.EntryRef{
+		Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
+	}
 	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntryRef(t, pool, partRef, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, sibling, []byte("sib"), cache.StateClean)
 
 	if written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0); err != nil || written {
 		t.Fatalf("WriteIfAbsent = (%v,%v)", written, err)
 	}
-	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("目标已存在不得清除同路径 local_only：%+v ok=%v", e, ok)
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("目标已存在时同 ref 的 local_only 必须清除（否则冲突保护被绕过）：%+v", e)
+	}
+	if _, ok := pool.Lookup(partRef); ok {
+		t.Fatal("同 ref 的窗口部分条目也必须一并清除")
+	}
+	if _, ok := entriesOf(t, pool, sibling); !ok {
+		t.Fatal("精确失效不得误伤同前缀但不同路径段的条目")
+	}
+	// 读回走远端（而不是「本次被拒绝的字节」）。
+	if got := readAll(t, f, p); got != "remote!" {
+		t.Fatalf("读回应来自远端，got %q", got)
 	}
 }
 

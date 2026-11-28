@@ -94,11 +94,15 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	tee := &writethroughTee{src: r, h: h}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
 	if err == nil && !written {
-		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。旧 clean/unverified 条目
-		// 也可能对应另一个远端内容，失效后交给下一次读回源；但**不得**删掉同路径的
-		// `local_only`（待补传的唯一本地副本，任务 13-I2 裁决）。
+		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。该路径上的**任何**旧条目
+		// （clean/unverified/**local_only**）都描述的是远端另一份内容，必须强清：留着 local_only
+		// 会让 `pkg/cloud` 的 `idempotentMatch` 读回命中「本次被远端拒绝的字节」⇒ 冲突保护仍被
+		// 绕过（第 3 轮安全 MEDIUM）。
+		//
+		// 用**对象精确**语义务必是这个：`a` 与 `a/b` 在对象存储里可以是两个不同文件（前缀语义
+		// 会误伤后者）；窗口部分条目的 Path 同样等于 `p`，随之一起清。
 		h.Abort()
-		c.invalidateClean(p)
+		c.invalidateObject(p)
 		return false, nil
 	}
 	c.settleTeeWrite(ctx, h, tee, size, err)
@@ -164,7 +168,8 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 	//
 	// **保留 local_only**（任务 13 第 2 轮）：同路径的待补传副本要么在本次写穿成功时被
 	// 同一 ref 的 Commit 原地替换（不会留下陈旧内容），要么在本次失败时正是要保住的数据——
-	// 反过来按前缀连它一起删，会让一次失败的覆盖写销毁唯一本地副本（数据丢失）。
+	// 反过来连它一起删，会让一次失败的覆盖写销毁唯一本地副本（数据丢失）。远端成功而本地
+	// 不完整的分支由 settle* 补做对象级强清（第 3 轮 Important）。
 	c.invalidateClean(p)
 	return h, true
 }
@@ -227,9 +232,13 @@ func (t *writethroughTee) bytesWritten() int64 {
 
 // settleTeeWrite 在远端写结束后收敛 tee 对应的本地条目（h 为 nil 时为空操作）。
 //
-// 只有**可重试的瞬时/传输失败**才把完整本地副本留成 local_only；ctx 取消、权限/只读/配额
-// 等永久拒绝与无法识别的错误一律 Abort（fail-closed）——否则会留下 Stat/OpenRead 可见、
-// 却永不可补传也永不淘汰的幽灵条目（任务 13-I1）。
+// 按**远端结果**与本地完整性分三路：
+//   - 远端成功 + 本地完整 ⇒ clean（正常写穿）；
+//   - 远端成功 + 本地不完整 ⇒ Abort 中间文件并**强清该对象的既有条目**（含 local_only）。
+//     远端此刻已是本次新内容，本层任何旧副本都已与远端不一致：留着会让读侧返回旧内容，
+//     还会让补传把远端的最新成功写入静默回滚（第 3 轮 Important）。
+//   - 远端失败 + 本地完整（且非取消、可重试）⇒ local_only；其余失败一律 Abort，**保留**
+//     既有 local_only（失败不代表旧副本失效，它是待补传的唯一副本）。
 func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writethroughTee, declared int64, remoteErr error) {
 	if h == nil {
 		return
@@ -242,6 +251,11 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 			// 远端已成功：缓存转正失败只影响命中率，绝不能升级为业务错误。
 			slog.Warn("缓存写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
+	case remoteErr == nil:
+		// 远端成功但本地副本不完整：远端已被本次写入替换 ⇒ 该对象的旧条目（含 local_only）
+		// 必须强清（对象精确语义：不误伤 `a/b` 这类同前缀的其它对象）。
+		h.Abort()
+		c.invalidateObject(h.ref.Path)
 	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		// 远端瞬时失败但本地完整：唯一的本地副本转待补传（补传流程按状态库扫描 local_only）。
 		if err := h.Commit(written, StateLocalOnly); err != nil {
@@ -250,19 +264,22 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 		}
 		slog.Warn("写穿远端失败，本地副本转为待补传（local_only）", "volume", c.opts.Volume, "error", remoteErr)
 	default:
-		// 本地副本未达完整（本地盘失败 / 源未读到 EOF 且未写满声明大小），或远端失败不可重试
-		// （ctx 取消 / 永久拒绝 / 无法识别）：丢弃中间文件，不留半份缓存与不可补传的幽灵条目。
+		// 本地副本未达完整且远端失败，或远端失败不可重试（ctx 取消 / 永久拒绝 / 无法识别）：
+		// 丢弃中间文件；既有条目保持原状（远端未变，旧 local_only 仍是待补传的唯一副本）。
 		h.Abort()
 	}
 }
 
-// settleStagedWrite 收敛 staged 写穿的本地副本（语义与失败分类同 settleTeeWrite）。
+// settleStagedWrite 收敛 staged 写穿的本地副本（三路语义同 settleTeeWrite）。
 func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, written int64, complete bool, remoteErr error) {
 	switch {
 	case remoteErr == nil && complete:
 		if err := h.Commit(written, StateClean); err != nil {
 			slog.Warn("缓存 staged 写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
+	case remoteErr == nil:
+		h.Abort()
+		c.invalidateObject(h.ref.Path)
 	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		if err := h.Commit(written, StateLocalOnly); err != nil {
 			slog.Warn("缓存 staged 写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)

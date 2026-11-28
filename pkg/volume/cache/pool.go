@@ -542,7 +542,7 @@ func (p *Pool) Commit(e Entry) error {
 // 与 InvalidateCleanPrefix 的分工：本方法连 `local_only` 一并清（整卷删除/显式清空等
 // **放弃本地副本**的场景），`CachedFS.Delete` 用 InvalidateCleanPrefix 保护待补传数据。
 func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
-	_, err := p.invalidatePrefix(volume, pathPrefix, false)
+	_, err := p.invalidateWhere(volume, prefixMatcher(pathPrefix), false)
 	return err
 }
 
@@ -554,16 +554,33 @@ func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 // 唯一副本就被抹掉（数据丢失）。local_only 只能由补传成功（转 clean）或用户显式
 // force purge（InvalidatePrefix / 整卷删除）处置。
 func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
-	return p.invalidatePrefix(volume, pathPrefix, true)
+	return p.invalidateWhere(volume, prefixMatcher(pathPrefix), true)
 }
 
-// invalidatePrefix 是 InvalidatePrefix / InvalidateCleanPrefix 的共同实现；
-// keepLocalOnly=true 时跳过 local_only 条目。
-func (p *Pool) invalidatePrefix(volume, pathPrefix string, keepLocalOnly bool) (int, error) {
+// InvalidateObject 精确失效某卷内**单个远端对象**的全部条目（整文件 + 全部窗口部分条目，
+// **含 local_only**），不影响同前缀下的其它路径（`o/user/a` 与 `o/user/a/b` 是不同对象），
+// 返回被移除的条目数。
+//
+// 用于「远端内容已不由本层写入决定/已被替换」且必须连 `local_only` 一起清的场合：
+// `WriteIfAbsent` 返回「已存在」（本次字节被远端拒绝）与写穿远端成功但本地不完整。
+func (p *Pool) InvalidateObject(volume, path string) (int, error) {
+	target := strings.Trim(path, "/")
+	return p.invalidateWhere(volume, func(e Entry) bool { return e.Path == target }, false)
+}
+
+// prefixMatcher 返回「path 命中路径段边界前缀 prefix」的谓词（prefix 为空表示全部命中）。
+func prefixMatcher(prefix string) func(Entry) bool {
+	prefix = strings.Trim(prefix, "/")
+	return func(e Entry) bool { return pathHasPrefix(e.Path, prefix) }
+}
+
+// invalidateWhere 是全部失效入口的共同实现：按谓词在锁内摘除记录并释放记账，锁外删除
+// 物理文件并落盘。keepLocalOnly=true 时跳过 local_only 条目。
+func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepLocalOnly bool) (int, error) {
 	if p.rebuilding.Load() {
 		return 0, ErrRebuilding
 	}
-	doomed, err := p.detachPrefix(volume, strings.Trim(pathPrefix, "/"), keepLocalOnly)
+	doomed, err := p.detachWhere(volume, match, keepLocalOnly)
 	if err != nil {
 		return 0, err
 	}
@@ -579,22 +596,22 @@ func (p *Pool) invalidatePrefix(volume, pathPrefix string, keepLocalOnly bool) (
 	return len(doomed), errors.Join(errs...)
 }
 
-// detachPrefix 在锁内移除命中前缀的记录并释放记账，返回被移除的条目。
+// detachWhere 在锁内移除匹配的记录并释放记账，返回被移除的条目。
 // 物理删除与快照落盘由调用方在锁外完成。keepLocalOnly=true 时跳过 local_only 记录。
-func (p *Pool) detachPrefix(volume, prefix string, keepLocalOnly bool) ([]Entry, error) {
+func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly bool) ([]Entry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
 	if p.rebuilding.Load() {
-		// 纵深防御：InvalidatePrefix 已在入口拒绝，这里兜住「检查后、摘除前刚好开始重建」
-		// 的窗口——否则会与整盘扫描/对账并发摘除记录、删物理文件。
+		// 纵深防御：失效入口已在锁外拒绝，这里兜住「检查后、摘除前刚好开始重建」的窗口
+		// ——否则会与整盘扫描/对账并发摘除记录、删物理文件。
 		return nil, ErrRebuilding
 	}
 	doomed := make([]Entry, 0)
 	for _, e := range p.store.Snapshot() {
-		if e.Volume != volume || !pathHasPrefix(e.Path, prefix) {
+		if e.Volume != volume || !match(e) {
 			continue
 		}
 		if keepLocalOnly && e.State == StateLocalOnly {

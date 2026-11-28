@@ -584,6 +584,27 @@ func (c *CachedFS) Invalidate(p string) error {
 	return c.pool.InvalidatePrefix(c.opts.Volume, strings.Trim(p, "/"))
 }
 
+// InvalidateObject 精确失效 p 这个**远端对象**的全部缓存条目（整文件 + 全部窗口部分条目，
+// **含 local_only**），不影响同前缀下的其它路径（对象存储里 `a` 与 `a/b` 可同时是不同对象）。
+//
+// 用于「该对象在远端的内容已不由本层写入决定」的场景：`WriteIfAbsent` 返回「已存在」
+// （本次字节被远端拒绝）时，同 ref 的 local_only 描述的是被拒绝的字节，必须清掉，否则
+// 幂等读回会命中它而把真实冲突当成已交付。
+func (c *CachedFS) InvalidateObject(p string) error {
+	if c.pool == nil {
+		return nil
+	}
+	_, err := c.pool.InvalidateObject(c.opts.Volume, strings.Trim(p, "/"))
+	return err
+}
+
+// invalidateObject 是 InvalidateObject 的 best-effort 版本（失败仅告警）。
+func (c *CachedFS) invalidateObject(p string) {
+	if err := c.InvalidateObject(p); err != nil {
+		slog.Warn("缓存对象失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
+	}
+}
+
 // ---- 条目身份与策略 ----
 
 // wholeRef 返回 p 的完整条目身份（Owner = 路径首段：外部卷键空间 `<owner>/<bucket>/...`）。

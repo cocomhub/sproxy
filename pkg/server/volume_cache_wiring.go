@@ -1077,13 +1077,33 @@ func (w *cacheWiring) invalidateVolume(name string) {
 // 唯一实现）；装饰器尚未登记（如装配期之外的时间窗）时回落到该卷所在池的直接失效。
 // 失败只告警——缓存是可丢弃的加速层，下一次重建会兜底。
 func (w *cacheWiring) invalidatePath(name, fsPath string) {
+	w.invalidate(name, fsPath, false)
+}
+
+// invalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 `local_only`），不影响同前缀
+// 的其它对象（对象存储里 `a` 与 `a/b` 可以是两个不同文件）。
+//
+// 用于「该对象的远端内容已由本层之外的写入决定」：presign 直传完成、以及**用户显式删除**
+// （delete / rmdir 成功后该对象在用户视图已不存在——其 `local_only` 副本必须一并清掉，否则
+// 仍可被 Stat 合成/OpenRead 命中，补传还会把它回写 = 删除后复活）。
+func (w *cacheWiring) invalidateObject(name, fsPath string) {
+	w.invalidate(name, fsPath, true)
+}
+
+// invalidate 是失效入口的共同实现；object=true 走对象精确语义（含 local_only），
+// 否则走路径前缀语义。
+func (w *cacheWiring) invalidate(name, fsPath string, object bool) {
 	if w == nil {
 		return
 	}
 	if cfs := w.cachedFS(name); cfs != nil {
-		if err := cfs.Invalidate(fsPath); err != nil {
-			w.log.Warn("直传后缓存失效失败（条目可能残留到下次核对/重建）",
-				"volume", name, "path", fsPath, "error", err)
+		err := cfs.Invalidate(fsPath)
+		if object {
+			err = cfs.InvalidateObject(fsPath)
+		}
+		if err != nil {
+			w.log.Warn("缓存失效失败（条目可能残留到下次核对/重建）",
+				"volume", name, "path", fsPath, "object", object, "error", err)
 		}
 		return
 	}
@@ -1095,9 +1115,15 @@ func (w *cacheWiring) invalidatePath(name, fsPath string) {
 	if pool == nil {
 		return
 	}
-	if err := pool.InvalidatePrefix(name, fsPath); err != nil {
-		w.log.Warn("直传后缓存失效失败（条目可能残留到下次核对/重建）",
-			"volume", name, "path", fsPath, "error", err)
+	var err error
+	if object {
+		_, err = pool.InvalidateObject(name, fsPath)
+	} else {
+		err = pool.InvalidatePrefix(name, fsPath)
+	}
+	if err != nil {
+		w.log.Warn("缓存失效失败（条目可能残留到下次核对/重建）",
+			"volume", name, "path", fsPath, "object", object, "error", err)
 	}
 }
 

@@ -1288,7 +1288,9 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 	const key = "alice/user/f.bin"
 	fs.put(key, "hello")
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key}
+	sibling := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key + "-sibling"}
 	storeCacheLocalOnly(t, pool, ref, []byte("hello"))
+	storeCacheLocalOnly(t, pool, sibling, []byte("sib"))
 
 	ops := externalVolumeOps{h: h}
 	if ok, err := ops.ExternalDelete(ctx, "alice", "ext", "f.bin", ""); !ok || err != nil {
@@ -1299,6 +1301,9 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 	}
 	if _, ok := pool.Lookup(ref); ok {
 		t.Fatal("用户显式删除成功后必须清除 local_only（否则可读并会被补传复活）")
+	}
+	if _, ok := pool.Lookup(sibling); !ok {
+		t.Fatal("对象精确失效不得误伤前缀相近的其它对象（f.bin-sibling）")
 	}
 	// 「不可再读」：删除后既不得合成存在性，也不得再从缓存打开该路径。
 	cfs := w.cachedFS("ext")
@@ -1333,5 +1338,41 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 	}
 	if _, ok := pool2.Lookup(ref2); !ok {
 		t.Fatal("远端删除失败时必须保留 local_only（唯一本地副本）")
+	}
+}
+
+// TestExternalRemoveDir_PurgesDirectoryCache 锁定任务 13 第 3 轮：用户显式 `rmdir force=true`
+// 成功后，目录前缀下的缓存条目（含 local_only）必须强清——否则子对象仍可被 Stat/OpenRead 命中，
+// 补传还会把已删除内容回写。前缀边界（`dir` 与 `dirish`）不得误伤。
+func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := newOpsFS()
+	fs.mkdir("alice/user/dir")
+	fs.put("alice/user/dir/a.bin", "a")
+	h, _ := newOpsEnv(t, fs)
+	w, _ := newCacheOpsFixture(t, nil)
+	h.cacheWiring = w
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("缓存池未打开")
+	}
+	inside := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/dir/a.bin"}
+	outside := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/dirish.txt"}
+	storeCacheLocalOnly(t, pool, inside, []byte("a"))
+	storeCacheLocalOnly(t, pool, outside, []byte("z"))
+
+	ok, err := (externalVolumeOps{h: h}).ExternalRemoveDir(ctx, "alice", "ext", "dir", true)
+	if !ok || err != nil {
+		t.Fatalf("ExternalRemoveDir=(%v,%v)", ok, err)
+	}
+	if fs.has("alice/user/dir/a.bin") {
+		t.Fatal("目录及子对象应已删除")
+	}
+	if _, ok := pool.Lookup(inside); ok {
+		t.Fatal("用户显式删目录后其下 local_only 必须清除（否则可读并会被补传复活）")
+	}
+	if _, ok := pool.Lookup(outside); !ok {
+		t.Fatal("前缀边界（dirish.txt）不得被误伤")
 	}
 }

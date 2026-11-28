@@ -643,6 +643,15 @@ func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
 	}
 }
 
+// cacheInvalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 local_only，不影响
+// 同前缀的其它对象）。用于「该对象的远端内容已确定，且它在用户视图已不存在/已被替换」的
+// 用户显式动作（delete / rmdir），防 local_only 残留可读与补传复活。
+func (h *Handlers) cacheInvalidateObject(name, fsPath string) {
+	if h.cacheWiring != nil {
+		h.cacheWiring.invalidateObject(name, fsPath)
+	}
+}
+
 // presignInvalidateTarget 把 presign complete 的输入收敛为**缓存失效目标**（卷根相对键）。
 //
 // 契约：`path` 必须是 `presignPathFor` 产出的完整键 `<owner>/user/<rel>`——缓存条目的路径
