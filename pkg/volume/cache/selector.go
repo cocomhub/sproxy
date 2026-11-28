@@ -297,15 +297,19 @@ func (s *Selector) SetUsage(idx int, used, available int64) error {
 	return nil
 }
 
-// EvictTarget 返回该盘后台淘汰的目标已用字节上限（仅固定盘有意义）。
+// EvictTarget 返回该盘后台淘汰的目标已用字节上限。
 //
 // 固定盘 = max(floor(MaxBytes*Watermark) - ReserveMin, 0)：Pick 的判据是
 // Used+size+ReserveMin <= 水位容量，若淘汰到恰好水位容量，连 ReserveMin 的余量都不剩，
 // 该盘会停在「无法再分配任何字节」的状态；预留这段 slack 后至少恢复水位内的预留余量，
 // 且整组淘汰通常远超 reserve，实际会留出更大的写入空间。
 //
-// 动态盘（MaxBytes<=0）只有物理可用量约束、没有按用量的预算；不可用盘与未知索引同理，
-// 三者均返回 known=false（不参与后台淘汰的触发）。
+// 动态盘（MaxBytes<=0）没有按用量的预算，但有**物理余量**约束：当最近一次探测的
+// Available 跌破 ReserveMin 时，按 `ReserveMin - Available` 的缺口超额淘汰，目标为
+// `Used - 缺口`（即淘汰出足以恢复 ReserveMin 物理余量的字节）；余量充足时返回
+// known=false（不触发）。探测未知（AvailableKnown=false）同样不触发（没有可信依据）。
+//
+// 不可用盘与未知索引返回 known=false（不参与后台淘汰的触发）。
 func (s *Selector) EvictTarget(idx int) (target int64, known bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -314,14 +318,28 @@ func (s *Selector) EvictTarget(idx int) (target int64, known bool) {
 		return 0, false
 	}
 	st := s.storages[pos]
-	if st.Unavailable || st.MaxBytes <= 0 {
+	if st.Unavailable {
 		return 0, false
 	}
-	limit := s.watermarkBytes(st.MaxBytes)
-	if limit > s.reserveMin {
-		return limit - s.reserveMin, true
+	if st.MaxBytes > 0 {
+		limit := s.watermarkBytes(st.MaxBytes)
+		if limit > s.reserveMin {
+			return limit - s.reserveMin, true
+		}
+		return 0, true
 	}
-	return 0, true
+	return dynamicEvictTarget(st, s.reserveMin)
+}
+
+// dynamicEvictTarget 计算动态盘的派生淘汰目标：只有物理可用量跌破 ReserveMin 时才触发，
+// 目标让「已用 + ReserveMin <= 已用 + Available - 缺口 ⇒ Available 恢复 ReserveMin」。
+func dynamicEvictTarget(st Storage, reserveMin int64) (int64, bool) {
+	if !st.AvailableKnown || st.Available < 0 || st.Available >= reserveMin {
+		return 0, false
+	}
+	need := reserveMin - st.Available
+	target := max(st.Used, 0) - need
+	return max(target, 0), true
 }
 
 // FreeAfter 返回在为 size 字节预留之后，该盘还能容纳的**额外**字节数（>=0）。

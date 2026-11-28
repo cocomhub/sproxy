@@ -58,11 +58,13 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 		err := c.inner.WriteFile(ctx, key, p, r, size, mtime)
 		if err == nil {
 			// 直传成功同样要让旧缓存让位：否则最长 ttl_verify 内会读到旧副本。
-			c.invalidate(p)
+			// 只清 clean/unverified：同路径的 local_only 是待补传的唯一副本，直传成功只说明
+			// 这次没进缓存写穿路径（池不可用/策略拒绝），不构成「旧 local_only 已被替换」的证据。
+			c.invalidateClean(p)
 		}
 		return err
 	}
-	tee := &writethroughTee{src: r, h: h, pool: c.pool}
+	tee := &writethroughTee{src: r, h: h, pool: c.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
 	err := c.inner.WriteFile(ctx, key, p, tee, size, mtime)
 	c.settleTeeWrite(ctx, h, tee, size, err)
 	return err
@@ -88,11 +90,13 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	if !cacheable {
 		written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
 		if err == nil && written {
-			c.invalidate(p)
+			// 直传成功但本次未进缓存写穿路径：旧 clean 让位，local_only 保留（唯一副本，
+			// 没有「已被本次写入替换」的证据）。
+			c.invalidateClean(p)
 		}
 		return written, err
 	}
-	tee := &writethroughTee{src: r, h: h, pool: c.pool}
+	tee := &writethroughTee{src: r, h: h, pool: c.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
 	written, err := w.WriteIfAbsent(ctx, p, tee, size, mtime)
 	if err == nil && !written {
 		// 目标已存在：本次字节不是远端内容，不得转正（见函数头）。该路径上的**任何**旧条目
@@ -120,17 +124,23 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 	if !ok {
 		return fmt.Errorf("CachedFS: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
 	}
+	// stagedPath 必须可读：不可读时**不消费**任何输入（inner 会自己读它），直接透传其错误，
+	// 避免「缓存判定失败后仍把同一个有毒路径交给 inner」的两套语义分叉。
+	if _, serr := os.Stat(stagedPath); serr != nil {
+		return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	}
 	declared := stagedDeclaredSize(stagedPath, size)
 	h, cacheable := c.beginTeeWrite(relPath, declared)
 	var copied int64
 	copiedOK := false
 	if cacheable {
-		copied, copiedOK = copyStagedInto(stagedPath, h)
+		copied, copiedOK = copyStagedInto(stagedPath, h, func(err error) { c.markLocalFailure(h, err) })
 	}
 	err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
 	if !cacheable {
 		if err == nil {
-			c.invalidate(relPath)
+			// 直传成功但本次未进缓存写穿路径：旧 clean 让位，local_only 保留（唯一副本）。
+			c.invalidateClean(relPath)
 		}
 		return err
 	}
@@ -194,6 +204,9 @@ type writethroughTee struct {
 	src  io.Reader
 	h    *WriteHandle
 	pool *Pool
+	// localErr 在**首次**本地写失败时被调用（可空）：用于计数并把磁盘级错误
+	// （ENOSPC/EIO 等）回标为「该盘不可用」，避免后续写入继续撞同一块坏盘。
+	localErr func(error)
 
 	mu          sync.Mutex
 	written     int64
@@ -204,9 +217,10 @@ type writethroughTee struct {
 // Read 实现 io.Reader：源的字节原样返回，本地写入错误只标记不传播。
 func (t *writethroughTee) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
+	var werr error
 	t.mu.Lock()
 	if n > 0 && !t.localFailed {
-		if _, werr := t.h.Write(p[:n]); werr != nil {
+		if _, werr = t.h.Write(p[:n]); werr != nil {
 			t.localFailed = true // 本地盘失败：只放弃本地副本，不中断远端流
 			if t.pool != nil {
 				t.pool.stats.teeFail.Add(1)
@@ -219,6 +233,9 @@ func (t *writethroughTee) Read(p []byte) (int, error) {
 		t.sawEOF = true
 	}
 	t.mu.Unlock()
+	if werr != nil && t.localErr != nil {
+		t.localErr(werr) // 锁外回调：记账/标记盘态，不持 tee 锁
+	}
 	return n, err
 }
 
@@ -363,6 +380,24 @@ func isTransientRemoteWriteErr(err error) bool {
 	return false
 }
 
+// markLocalFailure 把**磁盘级**本地写错误回标到选盘器：该盘标记不可用（选盘器跳过），
+// 后续写入走其它盘或 fail-open 直传；恢复依赖下一次成功的容量探测（`Pool.SetAvailable`）。
+//
+// 只对磁盘级错误（ENOSPC/EDQUOT/EROFS/EIO，见 storage_errno_*.go）生效：超单条目上限
+// （ErrEntryTooLarge）之类是「本条目不可缓存」的局部信号，不代表整盘不可用。
+func (c *CachedFS) markLocalFailure(h *WriteHandle, err error) {
+	if c == nil || c.pool == nil || h == nil || err == nil || !isStorageUnavailableErr(err) {
+		return
+	}
+	if merr := c.pool.MarkStorageUnavailable(h.storage); merr != nil {
+		slog.Warn("缓存盘不可用标记失败（不阻断业务）", "volume", c.opts.Volume,
+			"storage", h.storage, "error", merr)
+		return
+	}
+	slog.Warn("缓存盘写入遇磁盘级错误，已标记不可用（等待容量探测恢复）",
+		"volume", c.opts.Volume, "storage", h.storage, "error", err)
+}
+
 // stagedDeclaredSize 解析 staging 文件的声明大小：优先调用方给出的 size（>0），否则以文件
 // 实测量为准（size<=0 = 未知）。stat 失败时原样返回（随后容量预检失败 ⇒ 直传）。
 func stagedDeclaredSize(stagedPath string, size int64) int64 {
@@ -378,15 +413,22 @@ func stagedDeclaredSize(stagedPath string, size int64) int64 {
 
 // copyStagedInto 把 staging 文件复制进缓存中间文件，返回已复制字节数与是否成功。
 //
-// stagedPath 只读打开（实现方不得移动/删除/改写它）。
-func copyStagedInto(stagedPath string, h *WriteHandle) (int64, bool) {
+// stagedPath 只读打开（实现方不得移动/删除/改写它）。onErr 在本地复制失败时被调用
+// （可空）：用于把磁盘级错误回标为「该盘不可用」（与写穿 tee 同一处置）。
+func copyStagedInto(stagedPath string, h *WriteHandle, onErr func(error)) (int64, bool) {
 	f, err := os.Open(stagedPath)
 	if err != nil {
+		if onErr != nil {
+			onErr(err)
+		}
 		return 0, false
 	}
 	defer func() { _ = f.Close() }()
 	n, cerr := io.Copy(h, f)
 	if cerr != nil {
+		if onErr != nil {
+			onErr(cerr)
+		}
 		return n, false
 	}
 	return n, true

@@ -428,8 +428,9 @@ type StagingProvider interface {
 - **字段归属与未接线项（任务 10/11 M11 说明）**：`Decision.Part` / `Decision.TTL` 是策略判定
   的输出，但当前**未被消费**——读路径固定 4 MiB 对齐窗口（`whole` 不改变落盘粒度），淘汰只按
   `accessAt` LRU 与 `ttl_verify` 核对，TTL 过期淘汰未接线（配置可写，仅解析/校验/回显）。
-  `Entry.LocalHash` 不属于策略层：它由写路径收口时计算并随条目持久化，供读路径损坏检测
-  （缺失/不符 ⇒ 回源）与补传 promote 前的内容一致性校验，归属状态库而非 `Decision`。
+  `Entry.LocalHash` 不属于策略层：它由写路径收口为 `local_only` 时计算并随条目持久化，
+  **仅用于补传前的内容一致性校验**（本地实算 hash 不符 ⇒ 不补传、不转正）；读路径**不做**
+  hash 校验（命中即读，本地内容被带外篡改由后台核对按远端基线收敛）。归属状态库而非 `Decision`。
 
 ## 11. 淘汰与容量
 

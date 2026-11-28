@@ -1761,8 +1761,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 {"volume": "media", "path": "alice/user/archive", "force": false}
 ```
 
-- `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配（对象存储里 `a` 与 `a/b`
-  是不同对象，`a` 不会误伤 `a/b`）；`force` 见下；
+- `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配：命中该对象本身**及其整棵
+  子树**（`a` 命中 `a` 与 `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；`force` 见下；
 - `force=false` 且命中范围内存在 `local_only` ⇒ `409`，响应含 `pending`（待补传条数），
   **不删除任何条目**；此时成功响应**不会出现**（请求先被 409 拒绝）；
 - `force=true` 才连同 `local_only` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。

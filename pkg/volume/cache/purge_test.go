@@ -48,30 +48,47 @@ func TestPool_PurgePrefix_RejectsLocalOnlyAtomically(t *testing.T) {
 	}
 }
 
-// TestPool_PurgePrefix_ReturnsCountsFromOneSnapshot 锁定：force=true 时 removed/bytes 与
-// 实际摘除是**同一快照**（不是预检估算），且前缀语义为路径段边界（`alice/user` 命中子目录
-// 但 `alice/userX` 不命中）。
-func TestPool_PurgePrefix_ReturnsCountsFromOneSnapshot(t *testing.T) {
+// TestPool_PurgePrefix_PathPrefixRespectsSegmentBoundary 锁定前缀语义为**路径段边界**：
+// 命中前缀对象本身与整棵子树（`alice/user/a` 命中 `alice/user/a` 与 `alice/user/a/b`），
+// 但不误伤同级相似名（`alice/user/ab` 不命中）。同时锁定 removed/bytes 与实际摘除是
+// **同一快照**（不是预检估算）。
+func TestPool_PurgePrefix_PathPrefixRespectsSegmentBoundary(t *testing.T) {
 	t.Parallel()
-	pool := seedPurgePool(t)
-	removed, bytes, pending, err := pool.PurgePrefix("vol", "alice/user", true)
+	pool := newTestPool(t)
+	for _, e := range []cache.Entry{
+		{Owner: "alice", Volume: "vol", Path: "alice/user/a", Size: 7, State: cache.StateClean},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/a/b", Size: 8, State: cache.StateClean},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/ab", Size: 9, State: cache.StateClean},
+	} {
+		if err := pool.Commit(e); err != nil {
+			t.Fatalf("Commit(%s): %v", e.Path, err)
+		}
+	}
+	removed, bytes, pending, err := pool.PurgePrefix("vol", "alice/user/a", true)
 	if err != nil {
 		t.Fatalf("PurgePrefix: %v", err)
 	}
-	if removed != 4 || bytes != 18 || pending != 1 {
-		t.Fatalf("force 分支 = (removed=%d bytes=%d pending=%d), want (4,18,1)", removed, bytes, pending)
+	if removed != 2 || bytes != 15 || pending != 0 {
+		t.Fatalf("段边界子树 = (removed=%d bytes=%d pending=%d), want (2,15,0)", removed, bytes, pending)
 	}
-	if got := pool.Entries(); len(got) != 0 {
-		t.Fatalf("force 后残留条目 = %+v", got)
+	left := pool.Entries()
+	if len(left) != 1 || left[0].Path != "alice/user/ab" {
+		t.Fatalf("剩余条目 = %+v，只应保留同级相似名 `alice/user/ab`", left)
 	}
-	// 同池其它卷/其它前缀不受影响。
+}
+
+// TestPool_PurgePrefix_DoesNotHitSiblingPrefix 锁定 `alice/user` 不误伤 `alice/userX`
+// （同类名的段边界判定）。
+func TestPool_PurgePrefix_DoesNotHitSiblingPrefix(t *testing.T) {
+	t.Parallel()
+	pool := newTestPool(t)
 	if err := pool.Commit(cache.Entry{
 		Owner: "alice", Volume: "vol", Path: "alice/userX/keep.bin", Size: 2, State: cache.StateClean,
 	}); err != nil {
 		t.Fatalf("Commit(keep): %v", err)
 	}
 	if _, _, _, perr := pool.PurgePrefix("vol", "alice/user", true); perr != nil {
-		t.Fatalf("PurgePrefix(keep scope): %v", perr)
+		t.Fatalf("PurgePrefix: %v", perr)
 	}
 	if got := len(pool.Entries()); got != 1 {
 		t.Fatalf("前缀 `alice/user` 误伤 `alice/userX`：entries=%d, want 1", got)

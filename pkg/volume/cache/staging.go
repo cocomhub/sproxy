@@ -332,11 +332,13 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// 预留/pending 必须先于任何早退登记释放（ref 非法等早退同样要归还容量）。
+	// 预留/pending 必须先于任何早退登记释放（ref 非法等早退同样要归还容量，并清掉
+	// 进程内分配记录——否则该路径的 pending 永久残留，同路径后续分配会看到陈旧记录）。
 	alloc, _ := s.allocation(stagedPath)
 	if s.pool != nil {
 		defer s.pool.releaseReservation(alloc.resID)
 	}
+	defer s.forgetPending(stagedPath)
 	eref, err := stagingEntryRef(ref)
 	if err != nil {
 		return err
@@ -358,8 +360,7 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 	info, lerr := root.h.Lstat(stagingRel)
 	if lerr != nil {
 		if errors.Is(lerr, fs.ErrNotExist) {
-			s.forgetPending(stagedPath)
-			return nil
+			return nil // pending 由入口 defer 统一清理
 		}
 		return fmt.Errorf("cache: 检查 staging 文件 %q: %w", root.abs(stagingRel), lerr)
 	}
@@ -369,7 +370,6 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 	if rerr := root.h.Remove(stagingRel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 		return fmt.Errorf("cache: 删除 staging 文件 %q: %w", root.abs(stagingRel), rerr)
 	}
-	s.forgetPending(stagedPath)
 	return nil
 }
 

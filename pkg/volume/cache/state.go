@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // 状态库是**单文件快照**（无 WAL）：全部条目状态以 JSON 数组整体原子替换落盘。
@@ -63,6 +64,9 @@ type Store struct {
 	entries map[string]Entry
 	dirty   bool
 	rev     uint64
+	// flushes 是实际写盘次数（合并落盘的观测点：供测试断言「多次变更 ≤ 1 次落盘」；
+	// 生产诊断亦可读）。原子计数，不参与锁序。
+	flushes atomic.Uint64
 }
 
 // OpenStore 打开（或惰性创建）path 处的状态库快照。
@@ -162,7 +166,10 @@ func (s *Store) Put(e Entry) error {
 	return nil
 }
 
-// UpdateAccess 只更新内存中的 accessAt（LRU 访问聚合），实际落盘由后续 Flush 合并。
+// UpdateAccess 只更新内存中的 accessAt（LRU 访问聚合），实际落盘由周期性合并落盘完成。
+//
+// 秒级节流：同一秒内的重复命中不重复更新（也不标脏）——热门条目每个请求都改一次会
+// 在热路径上放大写锁竞争与快照 dirty，而 LRU 只需要秒级精度。at 应传 Unix 秒。
 //
 // 条目不存在时为空操作（不会凭空创建记录）。
 func (s *Store) UpdateAccess(ref EntryRef, at int64) {
@@ -171,6 +178,9 @@ func (s *Store) UpdateAccess(ref EntryRef, at int64) {
 	key := ref.key()
 	e, ok := s.entries[key]
 	if !ok {
+		return
+	}
+	if e.AccessAt >= at {
 		return
 	}
 	e.AccessAt = at
@@ -214,6 +224,18 @@ func (s *Store) Generation() uint64 {
 	return s.rev
 }
 
+// Dirty 报告内存状态是否有尚未落盘的变更（合并落盘 worker 据此跳过空转写盘）。
+func (s *Store) Dirty() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dirty
+}
+
+// FlushCount 返回本 Store 实例实际写盘的次数（合并落盘观测/诊断点）。
+func (s *Store) FlushCount() uint64 {
+	return s.flushes.Load()
+}
+
 // Flush 把内存状态原子落盘（同目录 tmp + rename，0600）。无变更时为空操作。
 //
 // 并发契约：Flush 可被多个 goroutine 并发调用；物理写入由内部 flushMu 串行化，保证
@@ -240,6 +262,7 @@ func (s *Store) Flush() error {
 	if werr := writeSnapshotAtomic(s.path, data); werr != nil {
 		return werr
 	}
+	s.flushes.Add(1)
 
 	s.mu.Lock()
 	// 仅当写盘期间没有新变更时才清掉 dirty，避免把并发 Put 的脏状态误标为已落盘。

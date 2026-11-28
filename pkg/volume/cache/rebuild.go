@@ -59,8 +59,11 @@ type rebuildStats struct {
 	skippedInvalid    int
 	// skippedNoVolume 是「物理文件本身合法但无法归属到任何已声明卷」的条数
 	// （装配未配置 Volumes，或多卷共池时无法唯一推断）。与物理名非法分开计数：
-	// 前者是装配/配置问题，后者是数据问题。
+	// 前者是装配/配置问题，后者是数据问题。这些文件**会被删除**（缓存盘根是专有目录，
+	// 无法归属的普通文件既不可读也不可补传，留着只会永久占盘）。
 	skippedNoVolume int
+	// noVolumeRemoved 是其中实际被删除的文件数（删除失败/末段非普通文件不进这里）。
+	noVolumeRemoved int
 	duplicates      int
 	softErrs        []error
 }
@@ -78,9 +81,11 @@ type diskEntry struct {
 // Rebuild 扫描各盘并重建状态库与记账。
 //
 // **调用时机是硬约束**：只允许在池对外暴露写入之前调用一次（启动重建）。重建期间
-// `rebuilding` 置位，BeginWrite/Commit/InvalidatePrefix 一律返回 ErrRebuilding；重复
-// 调用本身按当前盘内容重新对账（幂等），但必须等前一次返回（rebuildMu 串行化）。
-// 装配层应保证「Open → Rebuild → 启动对外服务」的顺序（任务 12）。
+// `rebuilding` 置位，BeginWrite/Commit/InvalidatePrefix 一律返回 ErrRebuilding。
+//
+// **一次性**：运行期重复调用会删除在途 staging 中间文件（它们属于正在进行的写事务），
+// 因此重建完成后再次调用返回 `ErrAlreadyBuilt`（调用方据此判定装配错误）。需要重新对账
+// 请重建进程（启动重建是唯一正当入口）。
 //
 // 行为：
 //   - 各盘下 `.sproxy-staging/` 内的 write-transaction 中间文件与**本池**状态库的
@@ -105,6 +110,7 @@ func (p *Pool) Rebuild() error {
 
 	p.mu.Lock()
 	closed := p.closed
+	built := p.built
 	indexes := make([]int, 0, len(p.roots))
 	for idx := range p.roots {
 		indexes = append(indexes, idx)
@@ -112,6 +118,9 @@ func (p *Pool) Rebuild() error {
 	p.mu.Unlock()
 	if closed {
 		return ErrPoolClosed
+	}
+	if built {
+		return ErrAlreadyBuilt
 	}
 	sort.Ints(indexes)
 
@@ -123,7 +132,7 @@ func (p *Pool) Rebuild() error {
 
 	st := &rebuildStats{disks: len(indexes)}
 	if len(p.cfg.Volumes) == 0 {
-		slog.Warn("缓存池未声明 Volumes：重建不会登记任何新发现的文件（仅对账既有记录）",
+		slog.Warn("缓存池未声明 Volumes：重建不会登记新发现的文件，且会删除盘上无法归属的孤儿文件",
 			"state_path", p.store.path, "disks", indexes)
 	}
 	seen := make(map[string]diskEntry)
@@ -148,8 +157,16 @@ func (p *Pool) Rebuild() error {
 	}
 
 	p.recountUsage()
+	p.markBuilt()
 	p.logRebuild(st)
 	return nil
+}
+
+// markBuilt 记录「启动重建已完成」（后续 Rebuild 调用返回 ErrAlreadyBuilt）。
+func (p *Pool) markBuilt() {
+	p.mu.Lock()
+	p.built = true
+	p.mu.Unlock()
 }
 
 // scanDisk 遍历一张盘，返回 false 表示该盘被整体跳过（根目录不可用）。
@@ -283,8 +300,11 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, resolver volumeResolver,
 	volume, ok := resolver.resolve(ref.Path, ref.Owner)
 	if !ok {
 		// 物理文件本身合法，只是无法归属到已声明卷（装配未配置 Volumes，或多卷共池时
-		// 无法唯一推断）——与「物理名非法」分开计数，便于装配问题定位。
+		// 无法唯一推断）。缓存盘根是**配置校验过的专有目录**（只为缓存服务），无法归属的
+		// 普通文件既不会被登记、也不会被补传/淘汰引用 ⇒ 留着只会永久占盘（孤儿）。
+		// 因此显式计数并删除；这是唯一让「盘上残留」收敛的通道（否则每次启动都只剩告警）。
 		st.skippedNoVolume++
+		p.removeUnattributable(idx, rel, st)
 		return
 	}
 	ref.Volume = volume
@@ -298,6 +318,33 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, resolver volumeResolver,
 		return
 	}
 	seen[key] = diskEntry{ref: ref, storage: idx, size: info.Size(), mtime: info.ModTime().UnixNano()}
+}
+
+// removeUnattributable 删除「名字合法但无法归属到任何已声明卷」的普通文件（孤儿清理）。
+//
+// 调用方已确认：路径合法（validRebuiltPath + ancestorsRegular）、末段是普通文件、
+// 不在 staging/parts 命名空间内。删除前再经盘根句柄 Lstat 复核一次「仍是普通文件」
+// （非普通文件/瞬时错误一律保留并计数告警，方向安全）。删除失败汇总进 softErrs。
+func (p *Pool) removeUnattributable(idx int, rel string, st *rebuildStats) {
+	root, ok := p.roots[idx]
+	if !ok {
+		return
+	}
+	info, err := root.h.Lstat(filepath.FromSlash(rel))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建检查孤儿文件 %q: %w", root.abs(rel), err))
+		}
+		return
+	}
+	if !info.Mode().IsRegular() {
+		return
+	}
+	if rerr := root.h.Remove(filepath.FromSlash(rel)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建删除孤儿文件 %q: %w", root.abs(rel), rerr))
+		return
+	}
+	st.noVolumeRemoved++
 }
 
 // removeStagingLeftover 删除缓存自有的 write-transaction 中间文件。
@@ -483,9 +530,15 @@ func (p *Pool) logRebuild(st *rebuildStats) {
 		"retained", st.retained, "added", st.added, "replaced", st.replaced, "removed", st.removed,
 		"lost_local_only", st.lostLocalOnly, "skipped_unparsed", st.skippedUnparsed,
 		"skipped_invalid", st.skippedInvalid, "skipped_no_volume", st.skippedNoVolume,
+		"no_volume_removed", st.noVolumeRemoved,
 		"duplicates", st.duplicates,
 		"walk_errors", st.walkErrors, "soft_errors", len(st.softErrs),
 		"state_path", p.store.path)
+	if st.noVolumeRemoved > 0 {
+		slog.Warn("缓存重建删除了无法归属到任何已声明卷的孤儿文件（缓存盘根是专有目录）",
+			"removed", st.noVolumeRemoved, "declared_volumes", len(p.cfg.Volumes),
+			"state_path", p.store.path)
+	}
 	if len(st.softErrs) == 0 {
 		return
 	}

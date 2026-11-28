@@ -302,7 +302,7 @@ func (c *CachedFS) remoteFileSize(ctx context.Context, p string) (int64, bool) {
 // 命中与命中延迟在此计数；未命中不在此计（同一文件在单飞内会被探测两次，见 openRemoteWhole）。
 func (c *CachedFS) openLocalWhole(ref EntryRef) (io.ReadCloser, bool) {
 	start := time.Now()
-	rc, ok := c.pool.OpenEntry(ref)
+	rc, ok := c.pool.OpenEntry(ref) // OpenEntry 命中时内部推进 accessAt（LRU）
 	if ok {
 		c.recordHit(time.Since(start))
 		return rc, true
@@ -499,6 +499,7 @@ func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) ([]byte
 	if _, rerr := f.ReadAt(buf, start-base); rerr != nil {
 		return nil, false
 	}
+	c.pool.TouchEntry(ref) // 读命中推进 accessAt（LRU 依据，秒级节流）
 	c.recordHit(time.Since(begin))
 	return buf, true
 }
@@ -551,6 +552,9 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 		return
 	}
 	if _, werr := h.Write(data); werr != nil {
+		if isStorageUnavailableErr(werr) {
+			_ = c.pool.MarkStorageUnavailable(h.storage)
+		}
 		h.Abort()
 		return
 	}
@@ -570,15 +574,22 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 // 一次 to，把这段窗口内被回填的条目一并清掉。失败时不再失效 to 之外的东西：此时 to 内容
 // 未变（改名未发生），多清一次只多一次回源，代价可忽略。
 //
+// **local_only 语义（Critical-1）**：前后两次前缀失效都只清 clean/unverified
+// （`invalidateClean`）——底层操作**失败**时不能销毁目标路径上待补传的唯一本地副本。
+// 只有底层**成功**后才追加一次**对象精确**的 `invalidateObject(to)`：此时远端 to 的内容
+// 已被本次改名替换，旧的 local_only 描述的正是被替换掉的旧内容，必须清掉（否则本节点读到
+// 陈旧数据）；而 `a` 与 `a/b` 是不同对象，对象精确语义不会误伤同前缀的其它路径。
+//
 // 不可反过来「先失效 from」——那会在改名失败时白白丢掉仍然有效的缓存，且 local_only
 // 数据会失去可见性。
 func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
-	c.invalidate(to)
+	c.invalidateClean(to)
 	if err := c.inner.Rename(ctx, from, to); err != nil {
 		return err
 	}
-	c.invalidate(to) // 后置：清掉改名完成前被并发回填的 to 缓存（见上方 TOCTOU 说明）
-	c.invalidate(from)
+	c.invalidateClean(to)   // 后置：清掉改名完成前被并发回填的 to 缓存（见上方 TOCTOU 说明）
+	c.invalidateObject(to)  // 对象精确：远端 to 已被本次改名替换，旧 local_only 必须让位
+	c.invalidateClean(from) // 保留源路径上仍待补传的 local_only
 	return nil
 }
 
@@ -608,22 +619,11 @@ func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	return nil
 }
 
-// invalidate 失效 p 的前缀（完整条目 + 全部部分条目，**含 local_only**）的缓存
-// （best-effort，失败仅告警）。
-//
-// 用途限定：**内容已被替换**的场景（写穿成功后转正前清旧副本、改名/复制/移动的目标前缀）。
-// 这些场景下旧 local_only 副本描述的正是被替换掉的旧内容，保留它只会让本节点读到陈旧
-// 数据；这正是设计 §7「用户显式写优先于 local_only 保护」的落地形态。
-func (c *CachedFS) invalidate(p string) {
-	if err := c.Invalidate(p); err != nil {
-		slog.Warn("缓存前缀失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
-	}
-}
-
 // invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 local_only**（best-effort）。
 //
 // 用于删除类路径（`Delete`）：删除请求只作用于可丢弃的缓存副本，待补传的唯一副本
-// 由补传流程或显式 force purge 处置。
+// 由补传流程或显式 force purge 处置。也是写面**前置失效**的统一形态（覆盖写、改名/复制/
+// 移动的目标、RegisterMeta 前）：底层操作可能失败，失败时不得销毁目标路径上的唯一副本。
 func (c *CachedFS) invalidateClean(p string) {
 	if c.pool == nil {
 		return
@@ -754,15 +754,24 @@ type teeReadCloser struct {
 
 func (t *teeReadCloser) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
+	var werr error
 	t.mu.Lock()
 	if n > 0 && !t.localFailed {
-		if _, werr := t.handle.Write(p[:n]); werr != nil {
+		if _, werr = t.handle.Write(p[:n]); werr != nil {
 			t.localFailed = true // 容错 tee：只放弃本地副本
 		} else {
 			t.written += int64(n)
 		}
 	}
 	t.mu.Unlock()
+	if werr != nil && t.handle.pool != nil {
+		// 读回填的本地写失败必须计入 teeFail（与写穿 tee 同口径）：否则「读路径磁盘
+		// 故障」在指标上完全不可见（Minor 修复：此前只有写路径计数）。
+		t.handle.pool.stats.teeFail.Add(1)
+		if isStorageUnavailableErr(werr) {
+			_ = t.handle.pool.MarkStorageUnavailable(t.handle.storage)
+		}
+	}
 	if err != nil {
 		t.finish(errors.Is(err, io.EOF))
 	}
@@ -978,48 +987,54 @@ func (c *CachedFS) IsLocalVolume() bool {
 	return ok && lv.IsLocalVolume()
 }
 
-// Move 转发同卷移动；目标前缀前置 + 后置双失效（TOCTOU 与 Rename 同因），源前缀成功后失效；
+// Move 转发同卷移动；目标前缀前置 + 后置双失效（TOCTOU 与 Rename 同因），成功后再做一次
+// **对象精确**失效清掉被替换的旧 local_only，源前缀成功后只清 clean（保留待补传副本）；
 // 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 	m, ok := c.inner.(syncpkg.Mover)
 	if !ok {
 		return fmt.Errorf("CachedFS: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
 	}
-	c.invalidate(to)
+	c.invalidateClean(to)
 	if err := m.Move(ctx, from, to); err != nil {
 		return err
 	}
-	c.invalidate(to) // 后置：清掉移动完成前被并发回填的 to 缓存
-	c.invalidate(from)
+	c.invalidateClean(to)   // 后置：清掉移动完成前被并发回填的 to 缓存
+	c.invalidateObject(to)  // 对象精确：旧 local_only 描述的是被替换掉的远端内容
+	c.invalidateClean(from) // 保留源路径的 local_only
 	return nil
 }
 
 // Copy 转发同卷复制；目标前缀为写入目标，故与 Rename/Move 同口径做**前置 + 后置双失效**
-// （成功路径不再残留「复制完成前被并发回填的 to 旧内容」）；底层未实现 ⇒ ErrUnsupported。
+// （成功路径不再残留「复制完成前被并发回填的 to 旧内容」），成功后追加对象精确失效清掉
+// 被替换的旧 local_only；底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
 	cp, ok := c.inner.(syncpkg.Copier)
 	if !ok {
 		return fmt.Errorf("CachedFS: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
 	}
-	c.invalidate(to)
+	c.invalidateClean(to)
 	if err := cp.Copy(ctx, from, to); err != nil {
 		return err
 	}
-	c.invalidate(to)
+	c.invalidateClean(to)
+	c.invalidateObject(to)
 	return nil
 }
 
-// Link 转发硬链接；目标前缀同 Copy 做**前置 + 后置双失效**；底层未实现 ⇒ ErrUnsupported。
+// Link 转发硬链接；目标前缀同 Copy 做**前置 + 后置双失效**，成功后追加对象精确失效；
+// 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Link(ctx context.Context, from, to string) error {
 	l, ok := c.inner.(syncpkg.Linker)
 	if !ok {
 		return fmt.Errorf("CachedFS: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
 	}
-	c.invalidate(to)
+	c.invalidateClean(to)
 	if err := l.Link(ctx, from, to); err != nil {
 		return err
 	}
-	c.invalidate(to)
+	c.invalidateClean(to)
+	c.invalidateObject(to)
 	return nil
 }
 
@@ -1057,6 +1072,11 @@ func (c *CachedFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[st
 
 // RegisterMeta 转发 presign 直传的 meta 登记；成功后失效该路径缓存（直传内容已替换
 // 旧副本，缓存必须让位）。
+//
+// **local_only 语义（Critical-1）**：登记失败时不动任何条目；成功后先清该路径前缀的
+// clean/unverified（前置失效不区分成败的旧行为已废弃），再用**对象精确**失效清掉旧
+// local_only——直传已把远端该对象替换成新内容，旧 local_only 正是被替换掉的那份。
+// 对象精确语义不会误伤 `a/b` 这类同前缀的其它对象。
 func (c *CachedFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
 	r, ok := c.inner.(syncpkg.MetaRegistrar)
 	if !ok {
@@ -1065,7 +1085,8 @@ func (c *CachedFS) RegisterMeta(ctx context.Context, rel string, size int64, sha
 	if err := r.RegisterMeta(ctx, rel, size, sha256, mtime, extra); err != nil {
 		return err
 	}
-	c.invalidate(rel)
+	c.invalidateClean(rel)
+	c.invalidateObject(rel)
 	return nil
 }
 

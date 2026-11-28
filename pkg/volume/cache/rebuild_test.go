@@ -306,9 +306,10 @@ func TestRebuild_MultiVolumeAttributesOnlyUnambiguous(t *testing.T) {
 	}
 }
 
-// TestRebuild_NoVolumesConfiguredSkipsNewFiles 覆盖装配遗漏（未配置 Volumes）：发现的新文件
-// 一律不登记（宁可漏登记也不猜归属），已有记录照常对账。
-func TestRebuild_NoVolumesConfiguredSkipsNewFiles(t *testing.T) {
+// TestRebuild_NoVolumesDeletesUnattributableFiles 覆盖装配遗漏（未配置 Volumes）：发现的新文件
+// 一律不登记（宁可漏登记也不猜归属），且**显式删除**——缓存盘根是专有目录，无法归属的普通
+// 文件既不可读也不可补传，留着只会永久占盘（Important-5）。已有幽灵记录照常对账清理。
+func TestRebuild_NoVolumesDeletesUnattributableFiles(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t) // 未给 Volumes
 	writeDisk(t, env.root, "o/user/a", "data")
@@ -323,6 +324,27 @@ func TestRebuild_NoVolumesConfiguredSkipsNewFiles(t *testing.T) {
 	}
 	if n := env.store.Len(); n != 0 {
 		t.Fatalf("store len=%d, want 0 (new file unregistered, ghost pruned)", n)
+	}
+	if exists(t, filepath.Join(env.root, "o", "user", "a")) {
+		t.Fatal("无法归属的普通文件必须被删除（否则成为永久占盘孤儿）")
+	}
+}
+
+// TestRebuild_DeletesAmbiguousMultiVolumeFiles 覆盖多卷共池时无法唯一推断归属的文件同样被
+// 显式删除（与零卷口径一致：缓存盘根是专有目录，孤儿不留）。
+func TestRebuild_DeletesAmbiguousMultiVolumeFiles(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v1", "v2")
+	writeDisk(t, env.root, "zzz/user/ambiguous", "data")
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if n := env.store.Len(); n != 0 {
+		t.Fatalf("store len=%d, want 0（无法归属 ⇒ 不登记）", n)
+	}
+	if exists(t, filepath.Join(env.root, "zzz", "user", "ambiguous")) {
+		t.Fatal("无法唯一归属的普通文件必须被删除（不留永久孤儿）")
 	}
 }
 
@@ -376,7 +398,8 @@ func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 	}
 }
 
-// TestRebuild_Idempotent 覆盖重复调用：第二次重建不再新增/改写，状态保持 unverified。
+// TestRebuild_Idempotent 覆盖重复调用：启动重建只允许一次，第二次返回 ErrAlreadyBuilt
+// （否则会删除运行期中在途的 staging 中间文件），首次结果保持不变。
 func TestRebuild_Idempotent(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
@@ -386,8 +409,8 @@ func TestRebuild_Idempotent(t *testing.T) {
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("first Rebuild: %v", err)
 	}
-	if err := env.pool.Rebuild(); err != nil {
-		t.Fatalf("second Rebuild: %v", err)
+	if err := env.pool.Rebuild(); !errors.Is(err, cache.ErrAlreadyBuilt) {
+		t.Fatalf("second Rebuild = %v, want ErrAlreadyBuilt（运行期二次重建会删在途 staging）", err)
 	}
 	if n := env.store.Len(); n != 2 {
 		t.Fatalf("store len=%d, want 2", n)

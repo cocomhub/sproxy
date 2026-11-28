@@ -150,7 +150,7 @@ func TestVerify_DetachRecheckAfterClose(t *testing.T) {
 	}
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
 	p.mu.Unlock()
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
 		t.Fatalf("关闭后不得摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
@@ -172,7 +172,7 @@ func TestVerify_DetachRecheckDuringRebuild(t *testing.T) {
 	p.rebuilding.Store(true)
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
 	p.mu.Unlock()
 	p.rebuilding.Store(false)
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
@@ -213,7 +213,7 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	}
 
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
 	p.mu.Unlock()
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
 		t.Fatalf("detach 必须在锁内重取全组并跳过：done=%v doomed=%d removed=%d preserved=%d",
@@ -230,7 +230,7 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	partRef := EntryRef{Owner: "o", Volume: "v", Path: ref.Path, Part: part}
 	store.Delete(partRef)
 	p.mu.Lock()
-	doomed, removed, preserved, done = p.detachVerifyGroupLocked(key, false)
+	doomed, removed, preserved, done = p.detachVerifyGroupLocked(key, false, nil)
 	p.mu.Unlock()
 	if !done || len(doomed) != 1 || removed != 1 || preserved != 0 {
 		t.Fatalf("保护解除后应摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
@@ -338,8 +338,9 @@ func TestSalvage_NotExistDoesNotEnqueueRemoval(t *testing.T) {
 	}
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 
+	probes := probeGroup(p, key) // 锁外探测（与 handleRemoteMissing 同序）
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes)
 	p.mu.Unlock()
 	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
 		t.Fatalf("确证不存在应只摘记录：done=%v doomed=%d removed=%d preserved=%d",
@@ -368,8 +369,9 @@ func TestSalvage_NonRegularFileDoesNotEnqueueRemoval(t *testing.T) {
 	}
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 
+	probes := probeGroup(p, key) // 锁外探测（与 handleRemoteMissing 同序）
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes)
 	p.mu.Unlock()
 	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
 		t.Fatalf("非普通文件应只摘记录：done=%v doomed=%d removed=%d preserved=%d",
@@ -381,4 +383,10 @@ func TestSalvage_NonRegularFileDoesNotEnqueueRemoval(t *testing.T) {
 	if info, serr := os.Lstat(full); serr != nil || !info.IsDir() {
 		t.Fatalf("非普通文件本身不得被删除: info=%v err=%v", info, serr)
 	}
+}
+
+// probeGroup 是测试侧的「锁内取组 + 锁外盘面探测」组合，语义等同生产的
+// handleRemoteMissing 前置步骤（probeSalvageGroup），供内部用例直接驱动 detach。
+func probeGroup(p *Pool, key affinityKey) map[string]salvageStatus {
+	return p.probeSalvageGroup(key)
 }

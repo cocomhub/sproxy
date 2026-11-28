@@ -75,7 +75,13 @@ type Entry struct {
 	// 与 MTime 的区别：MTime 是本地副本的落盘时刻（见 WriteHandle.Commit），RemoteMTime
 	// 是远端对象的修改时间，由后台核对在**首轮通过时记录为基线**，此后「远端 mtime 变了」
 	// 即判陈旧（见 verify.go）。两者不同源，不可互相替代。
-	RemoteMTime  int64 `json:",omitempty"`
+	RemoteMTime int64 `json:",omitempty"`
+	// LocalHash 是**本地副本内容的** sha256 hex，写穿收口为 local_only 时计算。
+	//
+	// 用途**仅限补传前的内容一致性校验**（recover.go：本地文件实算 hash 必须等于它，
+	// 否则视为内容已被外部替换/损坏 ⇒ 不补传、不转正）。**不做读路径损坏检测**：读路径
+	// 命中不回源、也不校验内容 hash（成本高且会抵消缓存收益）；本地内容被带外篡改时的
+	// 收敛通道是后台核对（`ttl_verify` 按远端大小/mtime 基线判陈旧）。
 	LocalHash    string
 	State        State
 	Storage      int

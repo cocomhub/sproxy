@@ -50,6 +50,9 @@ var (
 	// ErrLocalOnlyPending 表示清空请求命中尚未补传的 local_only 条目，且调用方未要求
 	// force 丢弃。调用方据此返回「待补传条数」（Pending 计数随错误返回），**不删除任何条目**。
 	ErrLocalOnlyPending = errors.New("cache: 存在待补传的 local_only 条目")
+	// ErrAlreadyBuilt 表示启动重建已完成，运行期再次调用被拒绝（二次重建会删除在途
+	// staging 中间文件，破坏正在进行的写事务）。
+	ErrAlreadyBuilt = errors.New("cache: 启动重建已执行过（只允许一次）")
 )
 
 const (
@@ -171,6 +174,9 @@ type Pool struct {
 	// rebuildMu 串行化启动重建：重建会整体改写状态库与记账，两次并发会互相覆盖；
 	// 独立于 mu，使重建期间 Lookup/BeginWrite 不必等整盘扫描（盘级扫描在 mu 外进行）。
 	rebuildMu sync.Mutex
+	// built 标记启动重建已完成（受 mu 保护）：运行期二次 Rebuild 会删在途 staging，
+	// 因此只允许一次（见 Rebuild / ErrAlreadyBuilt）。
+	built bool
 	// rebuilding 标记重建进行中（原子读，供写入入口在 mu 之外快速拒绝）。
 	rebuilding atomic.Bool
 	// rebuildHook 在重建开始（rebuilding 已置位、尚未扫盘）时被调用，供测试注入确定性
@@ -182,6 +188,12 @@ type Pool struct {
 	// verifyDone 是最近一次运行的 done 通道（注销后仍保留，供 VerifyRunning 探测
 	// 「已注销但 goroutine 尚未退出」的窗口）。受 mu 保护。
 	verifyDone chan struct{}
+	// flusher 是状态库合并落盘 worker（与池同生命周期：Open 启动、Close 停止）。
+	// 受 mu 保护。
+	flusher *flusherWorker
+	// accessSeen 是某条目最近一次已写进状态库的 accessAt（Unix 秒；0 = 未知）。
+	// 读命中据此做秒级节流，避免热路径上每个请求都去改状态库。受 mu 保护。
+	accessSeen map[affinityKey]int64
 	// stats 是本池的进程内累计指标（原子计数，见 stats.go）。字段为值、恒以 *Pool
 	// 访问，不复制，故内含的原子类型与直方图切片不会被拷贝破坏。
 	stats cacheStats
@@ -234,6 +246,7 @@ func Open(cfg Config) (*Pool, error) {
 		p.syncUsageLocked(idx)
 	}
 	p.mu.Unlock()
+	p.StartFlusher(DefaultFlushInterval)
 	return p, nil
 }
 
@@ -401,6 +414,7 @@ func (p *Pool) Entries() []Entry {
 // 供**消费层**（如 secretdata 的窗口密文缓存）按条目身份直接读部分条目；语义与
 // `CachedFS` 的本地读一致（Pin 先于 Lookup，打开失败/未命中返回 false 由调用方回源）。
 // 缓存是加速层：任何本地错误都只表达「本次未命中」，绝不升级为业务错误。
+// 命中时推进 accessAt（LRU 依据，见 TouchEntry）。
 func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 	if p == nil {
 		return nil, false
@@ -416,15 +430,73 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 		p.Unpin(ref)
 		return nil, false
 	}
+	p.TouchEntry(ref)
 	return &pinnedReadCloser{rc: f, release: func() { p.Unpin(ref) }}, true
 }
 
-// forget 自愈移除一条已确认物理缺失的记录（仅当记录未被并发替换时）。
+// TouchEntry 记录一次读命中：把条目的 accessAt 推进到当前秒（LRU 淘汰依据）。
+//
+// 这是命中路径刷新访问时间的**唯一入口**（CachedFS 的整文件/区间命中与 Pool.OpenEntry
+// 共用）。秒级节流分两层：本方法的 accessSeen 表避免同一秒内重复进状态库，
+// `Store.UpdateAccess` 再做一次「不前进就不标脏」的兜底——热门条目因此不会把每个读请求
+// 都变成一次状态库写锁 + 一次快照 dirty。
+//
+// 不阻塞命中路径：状态库更新在锁外（Store 自持锁），池关闭后为空操作。
+func (p *Pool) TouchEntry(ref EntryRef) {
+	if p == nil || p.store == nil {
+		return
+	}
+	now := time.Now().Unix()
+	key := pinKey(ref)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	if seen, ok := p.accessSeen[key]; ok && seen >= now {
+		p.mu.Unlock()
+		return
+	}
+	if p.accessSeen == nil {
+		p.accessSeen = make(map[affinityKey]int64)
+	}
+	if len(p.accessSeen) > 2*p.store.Len()+1024 {
+		// 已删除条目的键会留在节流表里：超过「两倍条目数 + 余量」时整体清空重建
+		// （最坏代价是下一轮命中各多一次状态库更新），避免长期运行后表无界增长。
+		p.accessSeen = make(map[affinityKey]int64, p.store.Len())
+	}
+	p.accessSeen[key] = now
+	p.mu.Unlock()
+	p.store.UpdateAccess(ref, now)
+}
+
+// MarkStorageUnavailable 把某块盘标记为不可用（写路径遇到 ENOSPC/EIO 等磁盘级错误时调用），
+// 选盘器随即跳过它，存量条目保留（补传/核对仍可处理）。
+//
+// 恢复由下一次成功的容量探测完成：`SetAvailable(idx, available>=0)` 会清除该标记。
+// 未知索引返回错误（装配错误，调用方只告警）。
+func (p *Pool) MarkStorageUnavailable(idx int) error {
+	if p == nil {
+		return ErrPoolClosed
+	}
+	if _, ok := p.roots[idx]; !ok {
+		return fmt.Errorf("cache: 存储盘 %d 不在池中", idx)
+	}
+	p.sel.MarkUnavailable(idx, true)
+	return nil
+}
+
+// forget 自愈移除一条已确认物理缺失的记录（仅当记录**未被并发替换**时）。
+//
+// 判据必须覆盖「同一 ref 被并发重新写入」的窗口：只比 State/Storage/Size 时，一个
+// 大小相同、状态相同的新记录（re-commit / clean 回填）会被当成同一条而被误删。因此
+// 额外比较 MTime 与 AccessAt（Store 快照里都有）：任一变化都视为「记录已被替换」，
+// 保留新记录。
 func (p *Pool) forget(ref EntryRef, stale Entry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur, ok := p.store.Get(ref)
-	if !ok || cur.State != stale.State || cur.Storage != stale.Storage || cur.Size != stale.Size {
+	if !ok || !sameEntryRecord(cur, stale) {
 		return
 	}
 	p.store.Delete(ref)
@@ -432,6 +504,12 @@ func (p *Pool) forget(ref EntryRef, stale Entry) {
 		p.accounted[cur.Storage] -= nonNegative(cur.Size)
 		p.syncUsageLocked(cur.Storage)
 	}
+}
+
+// sameEntryRecord 报告当前记录与观察到的那份是否仍是同一条（用于「观察后删除」的幂等自愈）。
+func sameEntryRecord(cur, seen Entry) bool {
+	return cur.State == seen.State && cur.Storage == seen.Storage &&
+		cur.Size == seen.Size && cur.MTime == seen.MTime && cur.AccessAt == seen.AccessAt
 }
 
 // Reserve 做一次**非变更**的容量预检：当前记账下是否存在能容纳 size 字节的盘。
@@ -459,6 +537,9 @@ func (p *Pool) Reserve(size int64) error {
 // 度量回传义务：选盘器在每次 SetUsage 时都需要**最近一次探测值**，传 0 会把
 // 「未知」误判为「已满」。池内部保留该值并在 Commit/预留/失效时一并回传，
 // 装配层的周期性探测结果经本方法更新。
+//
+// **恢复语义**：available >= 0 表示探测成功 ⇒ 同时清除该盘的不可用标记（写路径遇
+// ENOSPC 等错误时由 MarkStorageUnavailable 置位）。available < 0 表示探测失效，不做恢复。
 func (p *Pool) SetAvailable(idx int, available int64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -469,6 +550,10 @@ func (p *Pool) SetAvailable(idx int, available int64) error {
 		return fmt.Errorf("cache: 存储盘 %d 不在池中", idx)
 	}
 	p.available[idx] = available
+	if available >= 0 {
+		// 成功的容量探测是「盘恢复」的证据：清掉写路径留下的不可用标记（见 MarkStorageUnavailable）。
+		p.sel.MarkUnavailable(idx, false)
+	}
 	p.syncUsageLocked(idx)
 	return nil
 }
@@ -570,11 +655,12 @@ type CommitMeta struct {
 	RemoteExisted bool
 }
 
-// Commit 写入（或更新）一条条目记录并原子落盘快照（用于重建、状态迁移等不由
-// WriteHandle 产生的记录；写事务请走 WriteHandle.Commit）。
+// Commit 写入（或更新）一条条目记录（用于重建、状态迁移等不由 WriteHandle 产生的记录；
+// 写事务请走 WriteHandle.Commit）。
 //
 // 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
-// 会先被抵扣）。
+// 会先被抵扣）。落盘为**合并写**（标脏后由 flusher 周期落盘），需要立即持久化的调用方
+// 自行调用 `p.store.Flush()`。
 func (p *Pool) Commit(e Entry) error {
 	if p.rebuilding.Load() {
 		return ErrRebuilding
@@ -596,7 +682,8 @@ func (p *Pool) Commit(e Entry) error {
 //
 // 语义：
 //   - 池已关闭 ⇒ ErrPoolClosed；重建进行中 ⇒ ErrRebuilding（与其它变更入口一致）；
-//   - 按**路径段边界前缀**匹配（`a` 不误伤 `a/b`；prefix 为空 = 整卷）；
+//   - 按**路径段边界前缀**匹配：命中 `prefix` 本身**及其整棵子树**（`a` 命中 `a` 与
+//     `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；prefix 为空 = 整卷；
 //   - 命中范围内存在 local_only 且 force=false ⇒ 返回 ErrLocalOnlyPending + localOnly，
 //     **不删除任何条目**（removed/bytes 均为 0）；
 //   - 否则连同 local_only 一起摘除（force=true 的唯一入口），removed/bytes/localOnly 都是
@@ -633,7 +720,7 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 
 	var errs []error
 	for _, e := range matched {
-		if rerr := removeEntryFile(p.roots, e); rerr != nil {
+		if rerr := p.removeEntryFile(e); rerr != nil {
 			errs = append(errs, rerr)
 		}
 	}
@@ -686,8 +773,9 @@ func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
 
 // InvalidatePrefix 失效某卷内路径前缀命中的**全部条目**（完整条目与所有部分条目）。
 //
-// 前缀匹配按路径段边界（path == prefix 或 path 以 prefix+"/" 开头），避免
-// `o/user/a` 误伤 `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
+// 前缀匹配按**路径段边界**（path == prefix 或以 prefix+"/" 开头）：命中该对象本身与
+// 其整棵子树（`o/user/a` 命中 `o/user/a` 与 `o/user/a/b`），但不误伤同级相似名
+// `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
 // 释放记账，物理删除与快照落盘在锁外执行。重建进行中返回 ErrRebuilding（不得与
 // 整盘扫描的删除/对账并发）。
 //
@@ -738,7 +826,7 @@ func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepLocalO
 	}
 	var errs []error
 	for _, e := range doomed {
-		if rerr := removeEntryFile(p.roots, e); rerr != nil {
+		if rerr := p.removeEntryFile(e); rerr != nil {
 			errs = append(errs, rerr)
 		}
 	}
@@ -783,17 +871,21 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 
 // removeEntryFile 删除条目的物理文件（不存在视为成功；未知盘跳过）。
 //
-// 经盘根句柄执行：即便根目录被换成符号链接，删除也只落在原始目录内。
-func removeEntryFile(roots map[int]*cacheRoot, e Entry) error {
-	root, ok := roots[e.Storage]
+// **复用淘汰路径的删除前复核**（`removeEvictedFile`：普通文件 + size + mtime 三段）：
+// 清空/失效是「先摘记录、再删文件」的两段式，期间并发写穿可能已把同路径 transcode 成
+// 新文件；无条件 Remove 会删掉刚转正的新副本（记录已不在，等于永久丢一份内容）。复核
+// 不符即跳过（新副本随后由读路径/重建重新登记）。
+func (p *Pool) removeEntryFile(e Entry) error {
+	root, ok := p.roots[e.Storage]
 	if !ok {
 		return nil
 	}
-	rel := e.Ref().LocalName()
-	if err := root.h.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 删除 %q: %w", root.abs(rel), err)
-	}
-	return nil
+	return removeEvictedFile(evictedFile{
+		root:  root,
+		rel:   e.Ref().LocalName(),
+		size:  nonNegative(e.Size),
+		mtime: e.MTime,
+	})
 }
 
 // Close 停止接受新写入、落盘状态库并关闭全部盘根句柄（幂等）。在途写句柄由调用方负责
@@ -813,9 +905,14 @@ func (p *Pool) Close() error {
 	p.pins = nil
 	verify := p.verify
 	p.verify = nil
+	flusher := p.flusher
+	p.flusher = nil
 	p.mu.Unlock()
 	if verify != nil {
 		verify.Stop()
+	}
+	if flusher != nil {
+		flusher.stop()
 	}
 	var errs []error
 	if ferr := p.store.Flush(); ferr != nil {
@@ -905,7 +1002,9 @@ func (p *Pool) releaseReservation(resID uint64) {
 	p.syncUsageLocked(res.storage)
 }
 
-// commitEntry 把条目写入状态库并更新记账，最后在锁外落盘快照。
+// commitEntry 把条目写入状态库并更新记账。**不在这里同步落盘**：变更只标脏，由 flusher
+// 周期合并落盘（同一 tick 内的多次变更合并为一次整库写）；进程退出点由 Pool.Close、
+// 运维入口由 PurgePrefix 等自行同步 Flush。
 //
 // resID 非零表示该条目来自一次 BeginWrite 预留：先释放预留再按新大小入账；
 // 无论成功与否都消费该预留，避免 Abort/Commit 竞态导致重复释放。
@@ -951,7 +1050,7 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 		p.syncUsageLocked(idx)
 	}
 	p.mu.Unlock()
-	return p.store.Flush()
+	return nil
 }
 
 // syncUsageLocked 把某盘当前记账与实际可用字节回填给选盘器。调用方须持有 p.mu。
@@ -984,6 +1083,10 @@ type WriteHandle struct {
 	// maxBytes 是本次事务允许写入的硬上限（见 Pool.hardCapLocked）：声明大小 + 所选盘
 	// 剩余额度，并受单条目上限约束。超出即 ErrEntryTooLarge（调用方 fail-open）。
 	maxBytes int64
+	// writeFn 覆盖中间文件写入实现（生产恒为 nil = 直接写 os.File）；仅测试用来注入
+	// 本地盘错误（如 ENOSPC），以跨平台确定性覆盖「写失败 ⇒ 放弃本地副本」分支。
+	// 与 renameFn 同一模式：实例字段而非包级变量，并行用例互不影响。
+	writeFn func([]byte) (int, error)
 
 	mu      sync.Mutex
 	written int64
@@ -1003,6 +1106,9 @@ func (h *WriteHandle) Write(p []byte) (int, error) {
 			ErrEntryTooLarge, h.written, len(p), h.maxBytes)
 	}
 	n, err := h.file.Write(p)
+	if h.writeFn != nil {
+		n, err = h.writeFn(p)
+	}
 	h.written += int64(n)
 	return n, err
 }
@@ -1047,25 +1153,26 @@ func (h *WriteHandle) finishFile() error {
 // StateLocalOnly。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
 // 字节数为准**（声明的 size 用于选盘预留估计，流式写入可能与之不同）。
 //
-// meta 是可选附加元信息（仅 StateLocalOnly 有意义）：未提供 LocalHash 时本方法在读得
-// 中间文件后自动计算（sha256 hex），供后续补传的内容一致性判定；RemoteExisted 由调用方
-// 按「远端是否已存在该对象」给出（幽灵保护判据）。
+// meta 是可选附加元信息（最多一个，见 CommitMeta），仅 StateLocalOnly 有意义：LocalHash
+// 由调用方给出时按给出值记录，未给出时在读中间文件时补算（成本 = 一次本地顺序读，仅发生在
+// 待补传条目上）；RemoteExisted 由调用方按「远端是否已存在该对象」给出（幽灵保护判据）。
 //
 // 防 TOCTOU：BeginWrite 的探测到这里的 rename 之间可能有外部进程在目标路径放下
 // 外来文件；rename 前在句柄锁内**重跑一次冲突探测**，目标已存在且不属于本条目
-// （状态库无该 ref 记录）⇒ 删中间文件并返回 ErrPathConflict，绝不覆盖。本进程内的
-// 并发写入由句柄/池锁隔离，**多进程**互斥由装配层的启动期 filelock 保证（任务 12）。
+// （状态库无该 ref 记录）⇒ 删中间文件并返回 ErrPathConflict，绝不覆盖。
 //
-// rename 成功但状态落盘失败时返回错误并保留已转正的文件（启动重建会以
-// unverified 兜底），不会回滚数据。
+// 并发语义（勿夸大）：**同一 ref 的并发写不串行化**——两次 Commit 谁最后 rename 谁生效
+// （文件系统 rename 的原子替换），状态库记录也随之收敛到最后一次；读取内容与记录是否
+// 一致由后台核对（ttl_verify）与远端语义最终收敛。**多进程**互斥由装配层的启动期
+// filelock 保证（任务 12），本层不提供跨进程写锁。
+//
+// 状态落盘：Commit 只把记录标脏（合并落盘由 flusher 周期执行，见 flush.go）；rename
+// 成功而记录写入失败时返回错误并保留已转正的文件（启动重建会以 unverified 兜底），
+// 不会回滚数据。
 //
 // 重建进行中返回 ErrRebuilding（此时不消费句柄：调用方须 Abort，中间文件与预留由
 // Abort 释放；重建可能已清掉本句柄的中间文件，Abort 对「文件已不存在」幂等；若已在
 // 重建开始前完成 rename，则文件保留、由重建登记为 unverified）。
-// Commit 结束写入事务：fsync → 冲突重探 → rename 为完整物理名 → 记录条目（默认 clean）。
-//
-// meta 可选（最多一个，见 CommitMeta）：仅 StateLocalOnly 有意义；LocalHash 由调用方给出
-// 时按给出值记录，未给出时在读中间文件时补算（成本 = 一次本地顺序读，仅发生在待补传条目上）。
 func (h *WriteHandle) Commit(size int64, state State, meta ...CommitMeta) error {
 	var m CommitMeta
 	if len(meta) > 0 {
