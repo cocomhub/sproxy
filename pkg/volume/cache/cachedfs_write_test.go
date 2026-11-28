@@ -160,6 +160,10 @@ func entriesOf(t *testing.T, pool *cache.Pool, p string) (cache.Entry, bool) {
 //
 // 返回的错误必须是 errno（而非超时）：否则用例会走 `net.Error.Timeout()` 分支，测不到平台
 // errno 判定。若某平台无法在限定轮次内观察到 RST，用例失败并提示平台局限（不静默跳过）。
+//
+// 平台差异：Linux 上服务端 Accept 后立即 `SetLinger(0)`+`Close`，可能在三次握手刚完成时就发出
+// RST，导致**客户端 `net.Dial` 本身**即失败（`connection reset by peer`）。该错误仍携带平台
+// errno，正是被测的瞬时网络错误输入，按正常路径返回；并非环境故障（只有监听失败才是环境问题）。
 func loopbackRSTError(t *testing.T) error {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -181,7 +185,11 @@ func loopbackRSTError(t *testing.T) error {
 	}()
 	conn, derr := net.Dial("tcp", ln.Addr().String())
 	if derr != nil {
-		t.Fatalf("dial loopback: %v", derr)
+		// Linux 上 dial 本身可能拿到 RST（见函数注释）：该 errno 同样是平台真实的瞬时网络
+		// 错误，正是被测输入。先关监听解除 Accept 阻塞、等 goroutine 收尾，再交给统一断言。
+		_ = ln.Close()
+		<-accepted
+		return assertRSTError(t, derr)
 	}
 	defer func() { _ = conn.Close() }()
 	<-accepted
