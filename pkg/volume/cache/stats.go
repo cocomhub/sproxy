@@ -91,6 +91,16 @@ type cacheStats struct {
 	teeFail  atomic.Int64
 	degraded atomic.Int64
 
+	// 落盘/淘汰/核对的**耗时与轮次**观测（可观测性要求：Flush 耗时、evictTo 每轮时长、
+	// VerifyOnce 单轮时长）。状态库自身的快照/落盘计数经 Store.Metrics 读取。
+	evictRounds    atomic.Int64
+	evictNanos     atomic.Int64
+	evictMaxNanos  atomic.Int64
+	evictRoundEnts atomic.Int64
+	verifyRounds   atomic.Int64
+	verifyNanos    atomic.Int64
+	verifyMaxNanos atomic.Int64
+
 	// renderMu 串行化 VolumeStats 的**全量快照构建**（`/metrics` 读面）：
 	// 两者都要求「同一次快照内的各计数互相一致」，且都不希望在百万条目的池上反复重建 map。
 	// 锁粒度只覆盖一次完整快照的拷贝（不覆盖其后的渲染/JSON 编码）。
@@ -119,6 +129,25 @@ type StatsSnapshot struct {
 	TeeFail int64
 	// Degraded 是「本可缓存却因池不可用/无空间而 fail-open 直连」的次数。
 	Degraded int64
+
+	// 淘汰轮次与耗时（纳秒）：EvictRounds 是执行的轮次数，EvictEntries 是累计摘除条目数，
+	// EvictNanos/EvictMaxNanos 是累计与单轮峰值耗时。
+	EvictRounds   int64
+	EvictEntries  int64
+	EvictNanos    int64
+	EvictMaxNanos int64
+	// 核对轮次与耗时（纳秒）。
+	VerifyRounds   int64
+	VerifyNanos    int64
+	VerifyMaxNanos int64
+	// 状态库快照/落盘观测（主快照与 access 侧文件分开计数）。
+	Flushes          uint64
+	AccessFlushes    uint64
+	FlushNanos       int64
+	FlushMaxNanos    int64
+	SnapshotCalls    uint64
+	SnapshotNanos    int64
+	SnapshotMaxNanos int64
 }
 
 // snapshot 取当前累计值。
@@ -136,15 +165,36 @@ func (s *cacheStats) snapshot() StatsSnapshot {
 		VerifyMismatch:     s.verifyMismatch.Load(),
 		TeeFail:            s.teeFail.Load(),
 		Degraded:           s.degraded.Load(),
+		EvictRounds:        s.evictRounds.Load(),
+		EvictEntries:       s.evictRoundEnts.Load(),
+		EvictNanos:         s.evictNanos.Load(),
+		EvictMaxNanos:      s.evictMaxNanos.Load(),
+		VerifyRounds:       s.verifyRounds.Load(),
+		VerifyNanos:        s.verifyNanos.Load(),
+		VerifyMaxNanos:     s.verifyMaxNanos.Load(),
 	}
 }
 
 // Stats 返回本池累计指标的当前快照（nil 接收者安全：返回全零）。
+//
+// 状态库的落盘/快照观测（Flushes/AccessFlushes/FlushNanos/...）从 Store 合并进来：
+// 它们是「纯读是否仍在重写整库」「锁内快照是否仍被热路径调用」的直接证据。
 func (p *Pool) Stats() StatsSnapshot {
 	if p == nil {
 		return StatsSnapshot{}
 	}
-	return p.stats.snapshot()
+	snap := p.stats.snapshot()
+	if p.store != nil {
+		m := p.store.Metrics()
+		snap.Flushes = m.Flushes
+		snap.AccessFlushes = m.AccessFlushes
+		snap.FlushNanos = m.FlushNanos
+		snap.FlushMaxNanos = m.FlushMaxNanos
+		snap.SnapshotCalls = m.SnapshotCalls
+		snap.SnapshotNanos = m.SnapshotNanos
+		snap.SnapshotMaxNanos = m.SnapshotMaxNanos
+	}
+	return snap
 }
 
 // LocalOnlyReason 是 `local_only` 条目「为何尚未收敛为 clean」的**本地可判定**分类。
@@ -374,4 +424,19 @@ func (p *Pool) VolumeStatsOf(volume string) (VolumeStats, bool) {
 		}
 	}
 	return VolumeStats{}, false
+}
+
+// observeEvict 记录一轮淘汰的轮次与耗时（res 为空也记账：轮次本身是观测对象）。
+func (p *Pool) observeEvict(res EvictionResult, d time.Duration) {
+	p.stats.evictRounds.Add(1)
+	p.stats.evictRoundEnts.Add(int64(res.Entries))
+	p.stats.evictNanos.Add(d.Nanoseconds())
+	atomicMax(&p.stats.evictMaxNanos, d.Nanoseconds())
+}
+
+// observeVerify 记录一轮核对的轮次与耗时。
+func (p *Pool) observeVerify(d time.Duration) {
+	p.stats.verifyRounds.Add(1)
+	p.stats.verifyNanos.Add(d.Nanoseconds())
+	atomicMax(&p.stats.verifyMaxNanos, d.Nanoseconds())
 }

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,6 +180,13 @@ type Pool struct {
 	built bool
 	// rebuilding 标记重建进行中（原子读，供写入入口在 mu 之外快速拒绝）。
 	rebuilding atomic.Bool
+	// rebuildEpoch 在每次重建**开始时**递增。淘汰的「锁外收集 → 锁内摘除」窗口用它在
+	// 锁内比对：若窗口内发生过重建（哪怕已结束、rebuilding 已复位），本批候选作废
+	// （重建可能已改写状态库/记账，按旧候选摘除会误删）。
+	rebuildEpoch atomic.Uint64
+	// evictWindowHook 在淘汰的锁外收集阶段之后、重新上锁之前被调用（生产恒为 nil）：
+	// 只供测试注入「窗口内 Close/Rebuild/换卷」等确定性竞态。
+	evictWindowHook func()
 	// rebuildHook 在重建开始（rebuilding 已置位、尚未扫盘）时被调用，供测试注入确定性
 	// 观察点（生产恒为 nil）。实例字段而非包级变量，并行用例互不影响。
 	rebuildHook func()
@@ -710,7 +718,7 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 		p.mu.Unlock()
 		return 0, 0, 0, ErrRebuilding
 	}
-	matched, localOnly := purgeMatchesLocked(p.store.Snapshot(), volume, match)
+	matched, localOnly := p.purgeMatchesLocked(volume, match)
 	if localOnly > 0 && !force {
 		// **同一临界区内**判定：期间没有写入能提交新的 local_only（否则预热看不到却会被删）。
 		p.mu.Unlock()
@@ -731,20 +739,25 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 	return removed, bytes, localOnly, errors.Join(errs...)
 }
 
-// purgeMatchesLocked 从入口快照筛出 volume+prefix 命中的条目并统计 local_only 条数。
+// purgeMatchesLocked 从状态库筛出 volume+prefix 命中的条目并统计 local_only 条数。
 // 调用方须持有 p.mu（与守卫/摘除同临界区）。
-func purgeMatchesLocked(entries []Entry, volume string, match func(Entry) bool) ([]Entry, int) {
+//
+// 用 Store.Range（不排序、不构造键）而不是 Snapshot：它是「运维清空」的入口，热路径
+// 不应为一次清空付出全表克隆 + 排序的锁内代价（P0-2）。
+func (p *Pool) purgeMatchesLocked(volume string, match func(Entry) bool) ([]Entry, int) {
 	matched := make([]Entry, 0)
 	localOnly := 0
-	for _, e := range entries {
+	p.store.Range(func(e Entry) bool {
 		if e.Volume != volume || !match(e) {
-			continue
+			return true
 		}
 		matched = append(matched, e)
 		if e.State == StateLocalOnly {
 			localOnly++
 		}
-	}
+		return true
+	})
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Ref().key() < matched[j].Ref().key() })
 	return matched, localOnly
 }
 
@@ -850,19 +863,23 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 		// ——否则会与整盘扫描/对账并发摘除记录、删物理文件。
 		return nil, ErrRebuilding
 	}
+	// 先收集（Range 持读锁，期间不得改状态库），再在锁内统一摘除。
 	doomed := make([]Entry, 0)
-	for _, e := range p.store.Snapshot() {
+	p.store.Range(func(e Entry) bool {
 		if e.Volume != volume || !match(e) {
-			continue
+			return true
 		}
 		if keepLocalOnly && e.State == StateLocalOnly {
-			continue // 待补传的唯一本地副本：删除路径不得清除
+			return true // 待补传的唯一本地副本：删除路径不得清除
 		}
+		doomed = append(doomed, e)
+		return true
+	})
+	for _, e := range doomed {
 		p.store.Delete(e.Ref())
 		if _, known := p.roots[e.Storage]; known {
 			p.accounted[e.Storage] -= nonNegative(e.Size)
 		}
-		doomed = append(doomed, e)
 	}
 	for idx := range p.roots {
 		p.syncUsageLocked(idx)

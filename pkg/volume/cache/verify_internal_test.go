@@ -79,7 +79,7 @@ func TestVerify_StopsAfterConsecutiveFailures(t *testing.T) {
 		writeInternalClean(t, p, EntryRef{Owner: "o", Volume: "v", Path: rel}, string(rune('a'+i)))
 	}
 	calls := 0
-	stat := func(context.Context, string) (int64, int64, error) {
+	stat := func(context.Context, EntryRef) (int64, int64, error) {
 		calls++
 		return 0, 0, errors.New("远端不可达")
 	}
@@ -117,7 +117,7 @@ func TestVerify_SkipsDuringRebuild(t *testing.T) {
 	<-started
 
 	calls := 0
-	stat := func(context.Context, string) (int64, int64, error) {
+	stat := func(context.Context, EntryRef) (int64, int64, error) {
 		calls++
 		return 0, 0, nil
 	}
@@ -261,7 +261,7 @@ func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
 		t.Fatalf("带外删除物理文件: %v", err)
 	}
 
-	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, string) (int64, int64, error) {
+	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, EntryRef) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
 	if err != nil {
@@ -307,7 +307,7 @@ func TestSalvage_TransientLstatErrorKeepsRecord(t *testing.T) {
 		t.Fatalf("close root handle: %v", err)
 	}
 
-	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, string) (int64, int64, error) {
+	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, EntryRef) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
 	if err != nil {

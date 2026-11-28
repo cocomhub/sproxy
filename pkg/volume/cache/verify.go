@@ -61,9 +61,12 @@ const (
 // StatFunc 返回远端对象的 size（字节）与 mtime（**UnixNano**，与 sync.Entry.MTime 同口径；
 // 0 = 后端不提供）。
 //
+// 以 **EntryRef** 为参数（含 Owner/Volume/Path）：同一缓存池可能服务多个卷，远端相对路径
+// 不含卷名，实现必须按 ref.Volume 解析对应卷视图。多卷共池才能安全核对（I2）。
+//
 // 远端对象不存在必须以 fs.ErrNotExist 表达（经 errors.Is 识别）；其它错误视为「本轮无法
-// 判定」，条目原样保留。rel 是远端卷内相对路径（含 owner 首段）。
-type StatFunc func(ctx context.Context, rel string) (size, mtime int64, err error)
+// 判定」，条目原样保留。
+type StatFunc func(ctx context.Context, ref EntryRef) (size, mtime int64, err error)
 
 // VerifyStats 是一轮核对的计数（供调用方记录日志 / metrics）。
 type VerifyStats struct {
@@ -93,6 +96,14 @@ type VerifyStats struct {
 // 数值（见 autoVerifyBudget）后传入。重建进行中本轮直接跳过（返回零结果、nil error）；
 // 池已关闭返回 ErrPoolClosed；stat 为 nil 返回错误（装配错误不得静默变成「永不核对」）。
 func (p *Pool) VerifyOnce(ctx context.Context, budget int, stat StatFunc) (VerifyStats, error) {
+	start := time.Now()
+	stats, err := p.verifyOnce(ctx, budget, stat)
+	p.observeVerify(time.Since(start))
+	return stats, err
+}
+
+// verifyOnce 是 VerifyOnce 的实现主体（单轮耗时观测包在外层）。
+func (p *Pool) verifyOnce(ctx context.Context, budget int, stat StatFunc) (VerifyStats, error) {
 	if stat == nil {
 		return VerifyStats{}, errors.New("cache: 核对缺少远端 Stat 回调")
 	}
@@ -151,6 +162,9 @@ type verifyResult struct {
 }
 
 // verifyTarget 是一条待核对条目：成组的代表条目（远端坐标与条目 Path 相同）。
+//
+// 只携带身份与远端坐标：组内容**不得**随候选带出并用于授权删除——远端 Stat 期间组可能
+// 变化，判定必须由 classifyGroupLocked 在锁内重取当前组后给出（MEDIUM-3）。
 type verifyTarget struct {
 	entry Entry
 	// remoteRel 是远端卷内相对路径（与 Entry.Path 相同；显式命名以强调这是远端坐标）。
@@ -161,25 +175,38 @@ type verifyTarget struct {
 type verifiableGroup struct {
 	entries []Entry
 	head    Entry
+	// orderKey 是组代表的稳定键（排序预计算，避免比较函数里反复构造键）。
+	orderKey string
 }
 
-// verifyCandidates 在池锁内按预算挑出本轮待核对的组代表。
+// verifyCandidates 挑出本轮待核对的组代表。
 //
-// 排序键恒为 `(LastVerifyAt↑, AccessAt↑, 身份键↑)`：最久未核对者优先，其次最久未访问者
-// （冷数据最可能在远端已被替换），身份键兜底保证结果确定（不依赖 map 顺序）。
+// 锁纪律（P1-3）：候选汇总（成型 + 排序）在池锁外完成，**不按候选重新遍历全表**——
+// 旧实现在每个候选处理时都会在 p.mu 内 Snapshot 一次全表，使单候选成本 ∝ N（40k 条目
+// 每候选约 108ms）。现在组内容随候选带出，单候选成本只与**组大小**有关。
 func (p *Pool) verifyCandidates(ctx context.Context, budget int) ([]verifyTarget, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil, ErrPoolClosed
-	}
-	if p.rebuilding.Load() {
-		return nil, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	groups := p.verifiableGroupsLocked()
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return nil, nil
+	}
+	now := time.Now()
+	p.purgeExpiredPinsLocked(now)
+	pinned := make(map[affinityKey]struct{}, len(p.pins))
+	for key := range p.pins {
+		pinned[key] = struct{}{}
+	}
+	roots := p.roots
+	p.mu.Unlock()
+
+	groups := p.verifiableGroups(roots, pinned)
 	sortVerifiableGroups(groups)
 	limit := budget
 	if limit <= 0 || limit > len(groups) {
@@ -192,34 +219,28 @@ func (p *Pool) verifyCandidates(ctx context.Context, budget int) ([]verifyTarget
 	return out, nil
 }
 
-// verifiableGroupsLocked 汇总可核对的组：组内全部条目必须是 clean/unverified 且落在池内
-// 已知盘上，且整组未被 pin（读者正在使用，本轮跳过；租约到期后自然恢复）。
-// 调用方须持有 p.mu。
-func (p *Pool) verifiableGroupsLocked() []verifiableGroup {
-	now := time.Now()
-	p.purgeExpiredPinsLocked(now)
-	byKey := make(map[affinityKey]*[]Entry)
-	for _, e := range p.store.Snapshot() {
+// verifiableGroups 汇总可核对的组（池锁外，经 Store.Range 一次遍历）：组内全部条目必须是
+// clean/unverified 且落在池内已知盘上，且整组未被 pin（读者正在使用，本轮跳过）。
+func (p *Pool) verifiableGroups(roots map[int]*cacheRoot, pinned map[affinityKey]struct{}) []verifiableGroup {
+	buckets := make(map[affinityKey][]Entry)
+	p.store.Range(func(e Entry) bool {
 		if e.State != StateClean && e.State != StateUnverified {
-			continue // local_only 不参与；未知状态同样跳过
+			return true // local_only 不参与；未知状态同样跳过
 		}
-		if _, known := p.roots[e.Storage]; !known {
-			continue
+		if !rootKnown(roots, e.Storage) {
+			return true
 		}
 		key := affinityKey{owner: e.Owner, volume: e.Volume, path: e.Path}
-		if p.pinnedLocked(key, now) {
-			continue
+		if _, isPinned := pinned[key]; isPinned {
+			return true
 		}
-		slice, ok := byKey[key]
-		if !ok {
-			slice = &[]Entry{}
-			byKey[key] = slice
-		}
-		*slice = append(*slice, e)
-	}
-	out := make([]verifiableGroup, 0, len(byKey))
-	for _, entries := range byKey {
-		out = append(out, verifiableGroup{entries: *entries, head: oldestVerified(*entries)})
+		buckets[key] = append(buckets[key], e)
+		return true
+	})
+	out := make([]verifiableGroup, 0, len(buckets))
+	for _, entries := range buckets {
+		head := oldestVerified(entries)
+		out = append(out, verifiableGroup{entries: entries, head: head, orderKey: head.Ref().key()})
 	}
 	return out
 }
@@ -246,14 +267,24 @@ func lessVerifyOrder(a, b Entry) bool {
 	return a.Ref().key() < b.Ref().key()
 }
 
-// sortVerifiableGroups 按组代表条目的核对顺序排序（结果确定性）。
+// sortVerifiableGroups 按组代表条目的核对顺序排序（结果确定性）。排序键预先算好，比较
+// 函数内不再构造 EntryRef.key（旧实现每次比较新建两个字符串）。
 func sortVerifiableGroups(groups []verifiableGroup) {
-	sort.Slice(groups, func(i, j int) bool { return lessVerifyOrder(groups[i].head, groups[j].head) })
+	sort.Slice(groups, func(i, j int) bool {
+		a, b := groups[i], groups[j]
+		if a.head.LastVerifyAt != b.head.LastVerifyAt {
+			return a.head.LastVerifyAt < b.head.LastVerifyAt
+		}
+		if a.head.AccessAt != b.head.AccessAt {
+			return a.head.AccessAt < b.head.AccessAt
+		}
+		return a.orderKey < b.orderKey
+	})
 }
 
 // verifyCandidate 核对一条候选：远端 Stat（池锁外）→ 锁内复核并分类 → 升级/改写/摘除。
 func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFunc) verifyResult {
-	size, mtime, err := stat(ctx, c.remoteRel)
+	size, mtime, err := stat(ctx, c.entry.Ref())
 	switch {
 	case err == nil && size < 0:
 		// 非法元信息按真错误处理（保留 + 计数）：据此删除条目是不可信的判定依据。
@@ -271,6 +302,10 @@ func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFun
 }
 
 // applyVerifyResult 用远端事实判定组：一致 ⇒ 升 clean 并记录基线；陈旧 ⇒ 成组删。
+//
+// **判定必须基于锁内重取的当前组**：远端 Stat 是网络调用（可能耗时数秒），期间组内可能
+// 新增/改写成员；拿请求前的候选快照做「陈旧 ⇒ 删组」授权会误删新成员（MEDIUM-3 安全
+// 审查）。classifyGroupLocked 在锁内重取整组并复核可核对性，统一由它给出判定。
 func (p *Pool) applyVerifyResult(c verifyTarget, size, mtime int64) verifyResult {
 	stale, promoted, done := p.classifyGroupLocked(c, size, mtime)
 	if !done {
@@ -357,10 +392,14 @@ func (p *Pool) promoteGroupLocked(group []Entry, mtime, nowUnix int64) int {
 }
 
 // groupEntriesLocked 返回同一文件级键下的全部条目副本。
+//
+// 经状态库的**文件级索引**按组取数（KeysForFile + getByKey）：成本只与组大小有关，
+// 不再为每个候选在池锁内做一次全表 Snapshot（P1-3）。
 func (p *Pool) groupEntriesLocked(key affinityKey) []Entry {
-	var out []Entry
-	for _, e := range p.store.Snapshot() {
-		if e.Owner == key.owner && e.Volume == key.volume && e.Path == key.path {
+	keys := p.store.KeysForFile(key.owner, key.volume, key.path)
+	out := make([]Entry, 0, len(keys))
+	for _, k := range keys {
+		if e, ok := p.store.getByKey(k); ok {
 			out = append(out, e)
 		}
 	}
@@ -414,9 +453,7 @@ func (p *Pool) probeSalvageGroup(key affinityKey) map[string]salvageStatus {
 		out[e.Ref().key()] = probeSalvageable(e, root)
 	}
 	return out
-}
-
-// removeStaleGroup 处理「远端内容与本地不一致」：成组摘除（组内无补传保护对象）。
+} // removeStaleGroup 处理「远端内容与本地不一致」：成组摘除（组内无补传保护对象）。
 func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
@@ -678,17 +715,19 @@ func rateBudget(interval time.Duration) int64 {
 // verifiableCount 返回当前可核对的条目数（clean/unverified 且落在池内已知盘上）。
 func (p *Pool) verifiableCount() int {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	roots := p.roots
+	p.mu.Unlock()
 	n := 0
-	for _, e := range p.store.Snapshot() {
+	p.store.Range(func(e Entry) bool {
 		if e.State != StateClean && e.State != StateUnverified {
-			continue
+			return true
 		}
-		if _, known := p.roots[e.Storage]; !known {
-			continue
+		if !rootKnown(roots, e.Storage) {
+			return true
 		}
 		n++
-	}
+		return true
+	})
 	return n
 }
 

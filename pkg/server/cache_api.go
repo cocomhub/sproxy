@@ -82,6 +82,24 @@ type cachePoolView struct {
 	Entries   int                `json:"entries"`
 	LocalOnly int                `json:"local_only"`
 	Storages  []cacheStorageView `json:"storages"`
+	// Ops 是状态库/淘汰/核对的性能观测（Flush 次数与耗时、Snapshot 调用与耗时、
+	// 淘汰每轮耗时与条数、核对单轮时长），便于定位「命中读抖动 / 纯读重写整库」回归。
+	Ops cachePoolOpsView `json:"ops"`
+}
+
+// cachePoolOpsView 是池的性能观测投影（与 /metrics 的 sproxy_remote_cache_* 同源）。
+type cachePoolOpsView struct {
+	Flushes          uint64 `json:"flushes"`
+	AccessFlushes    uint64 `json:"access_flushes"`
+	FlushNanosTotal  int64  `json:"flush_nanos_total"`
+	FlushNanosMax    int64  `json:"flush_nanos_max"`
+	SnapshotCalls    uint64 `json:"snapshot_calls"`
+	SnapshotNanosMax int64  `json:"snapshot_nanos_max"`
+	EvictRounds      int64  `json:"evict_rounds"`
+	EvictEntries     int64  `json:"evict_entries"`
+	EvictNanosMax    int64  `json:"evict_nanos_max"`
+	VerifyRounds     int64  `json:"verify_rounds"`
+	VerifyNanosMax   int64  `json:"verify_nanos_max"`
 }
 
 type cachePoolsResponse struct {
@@ -176,10 +194,24 @@ func aggregatePoolUsage(pool *cache.Pool) cachePoolUsage {
 // cachePoolView 把聚合结果投影为 JSON 视图。
 func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolView {
 	u := aggregatePoolUsage(hp.pool)
+	st := hp.pool.Stats()
 	v := cachePoolView{
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, LocalOnly: u.localOnly,
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
+		Ops: cachePoolOpsView{
+			Flushes:          st.Flushes,
+			AccessFlushes:    st.AccessFlushes,
+			FlushNanosTotal:  st.FlushNanos,
+			FlushNanosMax:    st.FlushMaxNanos,
+			SnapshotCalls:    st.SnapshotCalls,
+			SnapshotNanosMax: st.SnapshotMaxNanos,
+			EvictRounds:      st.EvictRounds,
+			EvictEntries:     st.EvictEntries,
+			EvictNanosMax:    st.EvictMaxNanos,
+			VerifyRounds:     st.VerifyRounds,
+			VerifyNanosMax:   st.VerifyMaxNanos,
+		},
 	}
 	for _, st := range u.storages {
 		root := st.Root
@@ -414,6 +446,9 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 	var latencySum int64
 	var poolUsed, poolCap, storageUsed, storageCap []metrics.LabeledSample
 	var entrySamples, byteSamples, localOnlySamples []metrics.LabeledSample
+	var flushSamples, accessFlushSamples, flushMaxSamples []metrics.LabeledSample
+	var snapCallSamples, snapMaxSamples, evictRoundSamples, evictMaxSamples []metrics.LabeledSample
+	var verifyRoundSamples, verifyMaxSamples []metrics.LabeledSample
 	for _, hp := range handles {
 		st := hp.pool.Stats()
 		hits += st.Hits
@@ -448,6 +483,16 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		poolCap = append(poolCap, metrics.LabeledSample{
 			Labels: fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name)), Value: usage.capacity,
 		})
+		labels := fmt.Sprintf(`pool="%s"`, metrics.EscapeLabel(hp.name))
+		flushSamples = append(flushSamples, metrics.LabeledSample{Labels: labels, Value: int64(st.Flushes)})
+		accessFlushSamples = append(accessFlushSamples, metrics.LabeledSample{Labels: labels, Value: int64(st.AccessFlushes)})
+		flushMaxSamples = append(flushMaxSamples, metrics.LabeledSample{Labels: labels, Value: st.FlushMaxNanos})
+		snapCallSamples = append(snapCallSamples, metrics.LabeledSample{Labels: labels, Value: int64(st.SnapshotCalls)})
+		snapMaxSamples = append(snapMaxSamples, metrics.LabeledSample{Labels: labels, Value: st.SnapshotMaxNanos})
+		evictRoundSamples = append(evictRoundSamples, metrics.LabeledSample{Labels: labels, Value: st.EvictRounds})
+		evictMaxSamples = append(evictMaxSamples, metrics.LabeledSample{Labels: labels, Value: st.EvictMaxNanos})
+		verifyRoundSamples = append(verifyRoundSamples, metrics.LabeledSample{Labels: labels, Value: st.VerifyRounds})
+		verifyMaxSamples = append(verifyMaxSamples, metrics.LabeledSample{Labels: labels, Value: st.VerifyMaxNanos})
 		for _, vs := range usage.volumes {
 			entries += int64(vs.Entries)
 			localOnly += int64(vs.LocalOnly)
@@ -494,6 +539,24 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		"Cache bytes recorded per volume and state", byteSamples)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_local_only_entries",
 		"local_only entries per volume and identifiable blocking reason", localOnlySamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_flushes_total",
+		"Main state-snapshot writes per pool (merged flush)", flushSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_access_flushes_total",
+		"accessAt side-file writes per pool (pure-read LRU updates; never rewrites the main snapshot)", accessFlushSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_flush_max_nanos",
+		"Max duration of a single state flush per pool (snapshot construction happens under a read lock)", flushMaxSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_snapshot_calls_total",
+		"Full-store Snapshot() calls per pool (diagnostics/aggregation only; flush and eviction candidate scans do not use it)", snapCallSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_snapshot_max_nanos",
+		"Max duration of a single full-store Snapshot() per pool", snapMaxSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_evict_rounds_total",
+		"Eviction rounds per pool", evictRoundSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_evict_max_nanos",
+		"Max duration of a single eviction round per pool", evictMaxSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_verify_rounds_total",
+		"Freshness verify rounds per pool", verifyRoundSamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_verify_max_nanos",
+		"Max duration of a single verify round per pool", verifyMaxSamples)
 	metrics.WriteMetric(b, "sproxy_remote_cache_total_entries", "gauge",
 		"Cache entries currently recorded across all pools", entries)
 	metrics.WriteMetric(b, "sproxy_remote_cache_total_local_only", "gauge",

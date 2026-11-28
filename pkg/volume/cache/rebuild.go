@@ -125,6 +125,7 @@ func (p *Pool) Rebuild() error {
 	sort.Ints(indexes)
 
 	p.rebuilding.Store(true)
+	p.rebuildEpoch.Add(1)
 	defer p.rebuilding.Store(false)
 	if p.rebuildHook != nil {
 		p.rebuildHook()
@@ -693,9 +694,28 @@ func ownerOf(path string) string {
 // 同一目录可能存放多个池的快照（`<storage_root>/meta/cache/<pool>.json`），前缀里嵌入了
 // 本池标识，且该标识**不含 `-`**（见 safeStateTempTag），因此任意两个池的前缀都不会互相
 // 包含——另一个池正在写入的临时文件不会被误删（删掉会让它的 rename 以 ENOENT 失败、
-// 丢失一次快照落盘）。也绝不扫别的目录、不删别的 `.tmp`。
+// 丢失一次快照落盘）。只扫描状态库目录与 `<base>.d/` 分片子目录，且只删本池前缀的
+// `.tmp`——不删其它池的临时文件，也不删其它用途的文件。
 func cleanStateTemps(statePath string) (int, error) {
-	dir := filepath.Dir(statePath)
+	prefix := stateTempPrefix(statePath)
+	// 临时文件可能出现在两处：状态库目录本身（清单/local_only/access）与**分片子目录**
+	// `<base>.d/`（分片按盘写在该目录内）。只按本池前缀匹配，绝不删别的目录/别的池的
+	// 临时文件（本池前缀不含 `-`，任意两池前缀不会互相包含）。
+	dirs := []string{filepath.Dir(statePath), filepath.Join(filepath.Dir(statePath), filepath.Base(stateBasePath(statePath))+shardDirSuffix)}
+	var removed int
+	var errs []error
+	for _, dir := range dirs {
+		n, derr := removeTempsInDir(dir, prefix)
+		removed += n
+		if derr != nil {
+			errs = append(errs, derr)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+// removeTempsInDir 删除 dir 内由本池前缀产生的临时文件（目录不存在视为无残留）。
+func removeTempsInDir(dir, prefix string) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -703,7 +723,6 @@ func cleanStateTemps(statePath string) (int, error) {
 		}
 		return 0, fmt.Errorf("cache: 重建读取状态库目录 %q: %w", dir, err)
 	}
-	prefix := stateTempPrefix(statePath)
 	removed := 0
 	var errs []error
 	for _, e := range entries {

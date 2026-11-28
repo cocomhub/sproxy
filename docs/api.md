@@ -1429,6 +1429,15 @@ sproxy_remote_cache_storage_capacity_bytes{pool="default",storage="0"}
 sproxy_remote_cache_entries{pool="default",volume="media",state="clean"}
 sproxy_remote_cache_bytes{pool="default",volume="media",state="local_only"}
 sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="remote_existed"}
+sproxy_remote_cache_flushes_total{pool="default"}          # 主状态快照落盘次数（合并落盘）
+sproxy_remote_cache_access_flushes_total{pool="default"}   # accessAt 侧文件落盘次数（纯读也只动这里）
+sproxy_remote_cache_flush_max_nanos{pool="default"}        # 单次落盘峰值耗时
+sproxy_remote_cache_snapshot_calls_total{pool="default"}   # 全表 Snapshot() 调用次数
+sproxy_remote_cache_snapshot_max_nanos{pool="default"}     # 单次全表快照峰值耗时
+sproxy_remote_cache_evict_rounds_total{pool="default"}     # 淘汰轮次
+sproxy_remote_cache_evict_max_nanos{pool="default"}        # 单轮淘汰峰值耗时
+sproxy_remote_cache_verify_rounds_total{pool="default"}    # 核对轮次
+sproxy_remote_cache_verify_max_nanos{pool="default"}       # 单轮核对峰值耗时
 ```
 
 - 未装配任何缓存池 ⇒ 整段不输出（不伪造 0）；
@@ -1440,7 +1449,12 @@ sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="rem
   是池记账（含在途预留），两者不是同一口径。按卷聚合结果按状态库 generation 缓存，
   条目集不变时抓取**不重建** map（百万级池不会每 15s 重复分配/锁争用）；
 - `local_only_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
-  （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）。
+  （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）；
+- **性能观测族**（`flushes_total`/`access_flushes_total`/`*_max_nanos`/`evict_*`/`verify_*`）
+  用于定位「纯读重写整库」「淘汰/核对在池锁内做全表工作」一类回归：`access_flushes_total`
+  增长而 `flushes_total` 不动是正常（纯读只推进 LRU 精度）；`snapshot_calls_total` 在读写
+  路径上应基本平稳（淘汰/核对候选走不排序遍历与按盘/按文件索引）。这些值也从
+  `GET /api/cache/pools` 的 `ops` 分区原样暴露。
 
 ### SLO 指标（`GET /metrics`，roadmap 11.10-H3）
 
@@ -1731,14 +1745,24 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   "entries": 12, "local_only": 2,
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
-    "unavailable": false}]}]}
+    "unavailable": false}],
+  "ops": {"flushes": 3, "access_flushes": 41, "flush_nanos_total": 8123400,
+    "flush_nanos_max": 4100200, "snapshot_calls": 6, "snapshot_nanos_max": 1800300,
+    "evict_rounds": 5, "evict_entries": 17, "evict_nanos_max": 2044000,
+    "verify_rounds": 2, "verify_nanos_max": 1500000}}]}
 ```
 
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
 - `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
-- `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）。
+- `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
+- `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源）：`flushes`/`access_flushes`
+  是主快照与 `accessAt` 侧文件的落盘次数（**纯读只推进后者，不重写主快照**）；
+  `flush_nanos_max`/`snapshot_nanos_max` 是单次落盘/全表快照的峰值耗时（`snapshot_calls`
+  在正常读写路径上应保持平稳——淘汰/核对候选走不排序的遍历与索引，不做全表快照）；
+  `evict_rounds`/`evict_entries`/`evict_nanos_max` 与 `verify_rounds`/`verify_nanos_max`
+  是后台淘汰与新鲜度核对的轮次数、累计摘除条数与单轮峰值耗时（纳秒）。
 
 ### GET /api/cache/volumes/{name}
 

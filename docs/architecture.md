@@ -582,7 +582,10 @@ VolumeView(name, ViewUser)
   （4 MiB 对齐窗口，避免窗口读绕过缓存）。
 - 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
   远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
-  单文件快照（非 WAL）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
+  （清单：代数/`locals_complete`/分片名单）+ `<pool>.d/<N>.json`（按盘索引分片，独立子目录）
+  + `<pool>.localonly.json`（该代完整 `local_only` 键集）+ `<pool>.access.json`（`accessAt`
+  侧文件）的多文件快照（非 WAL；纯读不重写主快照；写序 local_only→分片→清单，代数不匹配时
+  保守合并，绝不丢唯一副本）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
   Windows 降级为仅进程内互斥）；缓存故障一律 fail-open，不阻断启动与业务。
 
 ### staging provider

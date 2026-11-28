@@ -4,10 +4,12 @@
 package cache_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -214,8 +216,8 @@ func TestStore_PutRejectsUnsafeRef(t *testing.T) {
 	}
 }
 
-// TestStore_FlushWritesAtomicFile 锁定 Flush 的落盘契约：同目录原子替换、0600、
-// 不残留临时文件。
+// TestStore_FlushWritesAtomicFile 锁定 Flush 的落盘契约：清单（提交点）+ 分片 + local_only
+// 侧文件均为同目录原子替换、0600，且不残留临时文件。
 func TestStore_FlushWritesAtomicFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -224,23 +226,23 @@ func TestStore_FlushWritesAtomicFile(t *testing.T) {
 	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 1, State: cache.StateClean})
 	mustFlush(t, s)
 
-	info, err := os.Stat(p)
-	if err != nil {
-		t.Fatalf("state file missing after flush: %v", err)
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Fatalf("state file perm = %o, want 600", info.Mode().Perm())
+	for _, name := range []string{"state.json", "state.d/0.json", "state.localonly.json"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("flush 后缺少状态文件 %s: %v", name, err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s perm = %o, want 600", name, info.Mode().Perm())
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "state.json" {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			names = append(names, e.Name())
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("flush 不应残留临时文件: %v", e.Name())
 		}
-		t.Fatalf("directory contains leftover files: %v", names)
 	}
 }
 
@@ -357,5 +359,43 @@ func TestStore_InvalidSnapshotFile(t *testing.T) {
 	}
 	if s := mustOpen(t, p); s.Len() != 0 {
 		t.Fatalf("len=%d, want 0 for incompatible version", s.Len())
+	}
+}
+
+// TestStore_LegacyV1SnapshotIsMigrated 锁定旧版单文件快照（version:1，条目直接内联）的
+// 兼容读取：首次启动照常载入，随后 Flush 写出 v2 分片结构。
+func TestStore_LegacyV1SnapshotIsMigrated(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "state.json")
+	data := `{"version":1,"entries":[` +
+		`{"Owner":"o","Volume":"v","Path":"o/user/a","Size":7,"State":"clean","Storage":0},` +
+		`{"Owner":"o","Volume":"v","Path":"o/user/b","Size":8,"State":"local_only","Storage":0}]}`
+	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := mustOpen(t, p)
+	if s.Len() != 2 {
+		t.Fatalf("旧版快照必须完整载入：Len=%d, want 2", s.Len())
+	}
+	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/c", Size: 9, State: cache.StateClean})
+	mustFlush(t, s)
+	var man struct {
+		Version int      `json:"version"`
+		Shards  []string `json:"shards"`
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &man); err != nil {
+		t.Fatalf("v2 清单解析: %v (body=%s)", err, raw)
+	}
+	if man.Version != 3 || len(man.Shards) != 1 ||
+		man.Shards[0] != "state.d/0.json" {
+		t.Fatalf("迁移后应写当前版本清单并含分片子目录：%+v", man)
+	}
+	if s2 := mustOpen(t, p); s2.Len() != 3 {
+		t.Fatalf("迁移后重新载入：Len=%d, want 3", s2.Len())
 	}
 }

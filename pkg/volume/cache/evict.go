@@ -181,6 +181,14 @@ func (p *Pool) EvictTo(targetBytes int64) (EvictionResult, error) {
 // fromStorage < 0 表示全部盘（目标为全池已记账字节）；否则只淘汰该盘上的成组条目、
 // 目标为该盘已记账字节（跨盘成组的条目一律跳过，保证成组原子性）。
 func (p *Pool) evictTo(fromStorage int, targetBytes int64) (EvictionResult, error) {
+	start := time.Now()
+	res, err := p.evictToLocked(fromStorage, targetBytes)
+	p.observeEvict(res, time.Since(start))
+	return res, err
+}
+
+// evictToLocked 是 evictTo 的实现主体（耗时观测包在 evictTo 外层）。
+func (p *Pool) evictToLocked(fromStorage int, targetBytes int64) (EvictionResult, error) {
 	if targetBytes < 0 {
 		targetBytes = 0
 	}
@@ -209,20 +217,26 @@ func (p *Pool) evictTo(fromStorage int, targetBytes int64) (EvictionResult, erro
 	return res, derr
 }
 
-// detachForEviction 在池锁内筛选并摘除待淘汰的成组条目、释放记账，返回待删路径。
+// detachForEviction 汇总并摘除待淘汰的成组条目、释放记账，返回待删路径。
+//
+// 锁纪律（P0-2）：候选汇总（按盘过滤 → 成型 → 排序）**全在池锁外**完成——Store.Range
+// 只持状态库读锁且不排序、不构造键，因此命中读不会被全表克隆/排序阻塞；摘除阶段回到
+// 池锁内按 key **重新取整组并复核**（期间新增成员同样参与判定，保持成组原子性）。
 // 物理删除与快照落盘由调用方在锁外完成。
 func (p *Pool) detachForEviction(fromStorage int, targetBytes int64) (evictionBatch, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return evictionBatch{}, ErrPoolClosed
 	}
 	if p.rebuilding.Load() {
 		// 纵深防御：兜住「入口检查后、摘除前刚好开始重建」的窗口。
+		p.mu.Unlock()
 		return evictionBatch{}, nil
 	}
 	if fromStorage >= 0 {
 		if _, known := p.roots[fromStorage]; !known {
+			p.mu.Unlock()
 			return evictionBatch{}, fmt.Errorf("cache: 淘汰存储盘 %d 不在池中", fromStorage)
 		}
 	}
@@ -230,11 +244,40 @@ func (p *Pool) detachForEviction(fromStorage int, targetBytes int64) (evictionBa
 	p.purgeExpiredPinsLocked(now)
 	used := p.usedLocked(fromStorage)
 	if used <= targetBytes {
+		p.mu.Unlock()
 		return evictionBatch{}, nil
 	}
-	groups := p.evictableGroupsLocked(fromStorage, now)
+	// pins 与 roots 都是只读快照（roots Open 后不可变），可在锁外使用。
+	pinned := make(map[affinityKey]struct{}, len(p.pins))
+	for key := range p.pins {
+		pinned[key] = struct{}{}
+	}
+	roots := p.roots
+	epoch := p.rebuildEpoch.Load()
+	p.mu.Unlock()
+
+	groups := p.collectEvictableGroups(roots, fromStorage, pinned)
 	sortEvictionGroups(groups)
-	return p.detachGroupsLocked(groups, used-targetBytes), nil
+	if p.evictWindowHook != nil {
+		// 窗口注入点：候选已汇总、尚未重新上锁（供测试制造「收集后组发生变化」的竞态）。
+		p.evictWindowHook()
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return evictionBatch{}, ErrPoolClosed
+	}
+	// 锁外收集期间可能进入/完成了一次重建：旧候选已不可信（状态库/记账可能被整体改写），
+	// 本批作废（与 verifiableGroupLocked 同口径的守卫）。
+	if p.rebuilding.Load() || p.rebuildEpoch.Load() != epoch {
+		p.mu.Unlock()
+		return evictionBatch{}, nil
+	}
+	p.mu.Unlock()
+	// 逐组在**各自**的短临界区里摘除（P0-2 目标：淘汰期间命中读峰值不再等于整轮耗时）：
+	// 组间释放池锁，读路径可以在两组之间立即穿插；每组摘除前仍在锁内按 key 重取复核。
+	return p.detachGroups(groups, used-targetBytes, fromStorage, epoch), nil
 }
 
 // usedLocked 返回淘汰目标的比较基准：指定盘或全池（已知盘）的已记账字节。
@@ -249,11 +292,14 @@ func (p *Pool) usedLocked(fromStorage int) int64 {
 	return total
 }
 
-// evictableGroupsLocked 汇总可淘汰的成组条目：组内全部条目 clean、未被 pin、全部落在
-// 池内已知盘上；指定盘淘汰时还要求整组都在该盘。调用方须持有 p.mu。
-func (p *Pool) evictableGroupsLocked(fromStorage int, now time.Time) []evictionGroup {
+// collectEvictableGroups 在池锁外汇总可淘汰的成组条目：组内全部条目 clean、未被 pin、
+// 全部落在池内已知盘上；指定盘淘汰时还要求整组都在该盘。
+//
+// 用 Store.Range（未排序、不构造键）而非 Snapshot：候选汇总不再把 O(n log n) 的键构造与
+// 排序压进池锁，命中读的抖动随之消失（P0-2）。
+func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int, pinned map[affinityKey]struct{}) []evictionGroup {
 	byKey := make(map[affinityKey]*evictionGroup)
-	for _, e := range p.store.Snapshot() {
+	p.store.Range(func(e Entry) bool {
 		key := affinityKey{owner: e.Owner, volume: e.Volume, path: e.Path}
 		g, ok := byKey[key]
 		if !ok {
@@ -262,10 +308,14 @@ func (p *Pool) evictableGroupsLocked(fromStorage int, now time.Time) []evictionG
 		}
 		g.entries = append(g.entries, e)
 		g.storages[e.Storage] = struct{}{}
-	}
+		return true
+	})
 	groups := make([]evictionGroup, 0, len(byKey))
 	for key, g := range byKey {
-		if !p.groupEvictableLocked(g, fromStorage, now) {
+		if _, isPinned := pinned[key]; isPinned {
+			continue
+		}
+		if !evictGroupEligible(g.entries, g.storages, roots, fromStorage) {
 			continue
 		}
 		g.priority = p.cfg.Policy.priorityOf(key.path)
@@ -276,21 +326,18 @@ func (p *Pool) evictableGroupsLocked(fromStorage int, now time.Time) []evictionG
 	return groups
 }
 
-// groupEvictableLocked 判定整组是否可淘汰。调用方须持有 p.mu。
-func (p *Pool) groupEvictableLocked(g *evictionGroup, fromStorage int, now time.Time) bool {
-	if p.pinnedLocked(g.key, now) {
-		return false
-	}
+// evictGroupEligible 判定整组是否可淘汰（纯函数，可在池锁外调用）。
+func evictGroupEligible(entries []Entry, storages map[int]struct{}, roots map[int]*cacheRoot, fromStorage int) bool {
 	if fromStorage >= 0 {
-		if len(g.storages) != 1 {
+		if len(storages) != 1 {
 			return false // 跨盘组不参与单盘淘汰（保持成组原子性）
 		}
-		if _, ok := g.storages[fromStorage]; !ok {
+		if _, ok := storages[fromStorage]; !ok {
 			return false
 		}
 	}
-	for _, e := range g.entries {
-		if _, known := p.roots[e.Storage]; !known {
+	for _, e := range entries {
+		if _, known := roots[e.Storage]; !known {
 			return false // 指向池外盘的记录：物理文件不可控，不淘汰
 		}
 		if e.State != StateClean {
@@ -300,28 +347,95 @@ func (p *Pool) groupEvictableLocked(g *evictionGroup, fromStorage int, now time.
 	return true
 }
 
-// detachGroupsLocked 按排序依次摘除成组条目，直到释放字节数达到 overage 或候选耗尽。
-// 每摘一组都会同步回填受影响盘的用量（available 沿用最近探测值）。调用方须持有 p.mu。
-func (p *Pool) detachGroupsLocked(groups []evictionGroup, overage int64) evictionBatch {
+// evictLockBudget 是单次持锁摘除的时间片上限。
+//
+// 折中：逐组独立加锁会让 20 万组的锁获取/释放开销抵消收益；整轮一把锁又会让命中读等待
+// 整轮耗时（旧实现在 200k 条目实测 700ms+）。按时间片持锁（约 1ms）后释放，使**读路径
+// 峰值 ≈ 时间片 + 单组成本**，与条目总数无关，同时把锁开销摊薄到每片数十组。
+const evictLockBudget = time.Millisecond
+
+// detachGroups 按排序逐组摘除，直到释放字节数达到 overage 或候选耗尽。
+//
+// 持锁按时间片（evictLockBudget）分段：段间释放 p.mu，命中读不必等整轮淘汰结束
+// （P0-2 的核心收益；旧实现把全表快照 + 全部摘除压在同一个临界区）。每组摘除前仍在
+// 锁内按 key 重新取整组并复核（MEDIUM-1：沿用本次淘汰范围 fromStorage；组内出现另一盘
+// 成员即拒绝），并比对重建代际 epoch（窗口内重建过 ⇒ 剩余批次作废）。
+func (p *Pool) detachGroups(groups []evictionGroup, overage int64, fromStorage int, epoch uint64) evictionBatch {
 	var batch evictionBatch
-	touched := make(map[int]struct{})
-	for _, g := range groups {
-		if batch.bytes >= overage {
-			break
+	i := 0
+	for i < len(groups) && batch.bytes < overage {
+		done, ok := p.detachGroupSlice(groups[i:], overage, fromStorage, epoch, &batch)
+		if !ok {
+			break // 池关闭/重建代际变化：剩余候选一律作废
 		}
-		p.detachGroupLocked(g, &batch, touched)
-	}
-	for idx := range touched {
-		p.syncUsageLocked(idx)
+		if done == 0 {
+			break // 防御：空片不得导致原地循环
+		}
+		i += done
 	}
 	return batch
 }
 
-// detachGroupLocked 摘除一组的全部记录并释放记账，追加待删物理路径。
-// 调用方须持有 p.mu（组已通过 evictable 判定，条目所在盘均在池内）。
-func (p *Pool) detachGroupLocked(g evictionGroup, batch *evictionBatch, touched map[int]struct{}) {
+// detachGroupSlice 在**一个**持锁片内连续摘除若干组（累计字节达到 overage 即停），返回
+// 本片处理的组数与池状态是否仍有效。
+func (p *Pool) detachGroupSlice(groups []evictionGroup, overage int64, fromStorage int, epoch uint64, batch *evictionBatch) (int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.rebuilding.Load() || p.rebuildEpoch.Load() != epoch {
+		return 0, false
+	}
+	deadline := time.Now().Add(evictLockBudget)
+	now := time.Now()
+	p.purgeExpiredPinsLocked(now)
+	touched := make(map[int]struct{})
+	done := 0
+	for _, g := range groups {
+		if batch.bytes >= overage || time.Now().After(deadline) {
+			break
+		}
+		done++
+		entries, ok := p.revalidateEvictGroupLocked(g.key, now, fromStorage)
+		if !ok {
+			continue
+		}
+		p.detachGroupEntriesLocked(entries, batch, touched)
+	}
+	for idx := range touched {
+		p.syncUsageLocked(idx)
+	}
+	return done, true
+}
+
+// revalidateEvictGroupLocked 在池锁内按文件级键重取整组并复核可淘汰性。调用方须持有 p.mu。
+func (p *Pool) revalidateEvictGroupLocked(key affinityKey, now time.Time, fromStorage int) ([]Entry, bool) {
+	if p.pinnedLocked(key, now) {
+		return nil, false
+	}
+	keys := p.store.KeysForFile(key.owner, key.volume, key.path)
+	if len(keys) == 0 {
+		return nil, false
+	}
+	entries := make([]Entry, 0, len(keys))
+	storages := make(map[int]struct{}, len(keys))
+	for _, k := range keys {
+		e, ok := p.store.getByKey(k)
+		if !ok {
+			return nil, false // 组在复核期间变化：本轮跳过（下一轮重新汇总）
+		}
+		entries = append(entries, e)
+		storages[e.Storage] = struct{}{}
+	}
+	if !evictGroupEligible(entries, storages, p.roots, fromStorage) {
+		return nil, false
+	}
+	return entries, true
+}
+
+// detachGroupEntriesLocked 摘除一组的全部记录并释放记账，追加待删物理路径。
+// 调用方须持有 p.mu（组已通过可淘汰判定，条目所在盘均在池内）。
+func (p *Pool) detachGroupEntriesLocked(entries []Entry, batch *evictionBatch, touched map[int]struct{}) {
 	batch.groups++
-	for _, e := range g.entries {
+	for _, e := range entries {
 		p.store.Delete(e.Ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}

@@ -16,8 +16,11 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -139,14 +142,14 @@ func (w *cacheWiring) probeAvailable(ctx context.Context, root string) (int64, e
 
 // startVerify 按池 `ttl_verify`/`verify_budget` 启动新鲜度核对 worker（幂等）。
 //
-// 卷路由约束（**为什么只对「实际被装饰的单卷池」启动**）：`cache.StatFunc` 只接收
-// `(ctx, rel)`——远端相对路径不含卷名，多卷共池 / 用户卷共池时无法判定该 Stat 属于哪个卷。
-// 把 rel 猜给任一卷会把 A 卷的大小当成 B 卷的事实 ⇒ 误删缓存。
+// 卷路由：`cache.StatFunc` 以 **EntryRef**（含 Volume）为参数，实现按 `ref.Volume` 动态取
+// `VolumeView` 路由（I2）——因此**多卷共池同样可核对**，单卷/多卷只在启动时判断「是否有
+// 至少一个实际被装饰的卷」。
 //
 // 判据用 **`liveCFS`（实际被装饰的卷）**而不是 `volList`（声明集合）：声明了但未装饰的卷
 // （私密卷未 persist_private、池被禁用等）没有缓存条目，把它们计入会让同池的另一个可缓存
-// 卷被误判为「多卷」而永不核对。运行期新建/恢复的用户卷在装饰登记时经
-// `tryStartVerifyVolume` 再次尝试（`declared==0` 的用户卷专用池因此也能收敛）。
+// 卷被误判为「多卷」。运行期新建/恢复的用户卷在装饰登记时经 `tryStartVerifyVolume` 再次
+// 尝试（`declared==0` 的用户卷专用池因此也能收敛）。
 func (w *cacheWiring) startVerify(views cacheVerifyViews) {
 	if w == nil || views == nil {
 		return
@@ -155,6 +158,14 @@ func (w *cacheWiring) startVerify(views cacheVerifyViews) {
 	if w.closed {
 		w.mu.Unlock()
 		return
+	}
+	// 视图对象被替换（重绑卷集合）⇒ 已运行 worker 的 Stat 绑定旧对象，必须停掉重估。
+	restart := w.verifyViews != nil && !sameVerifyViews(w.verifyViews, views)
+	var stopPools map[string]*cache.Pool
+	if restart {
+		stopPools = w.verifyPools
+		w.verifyPools = nil
+		w.verifyVolume = nil
 	}
 	w.verifyViews = views
 	names := make([]string, 0, len(w.liveCFS))
@@ -166,6 +177,9 @@ func (w *cacheWiring) startVerify(views cacheVerifyViews) {
 		pools[name] = struct{}{}
 	}
 	w.mu.Unlock()
+	for _, pool := range stopPools {
+		pool.StopVerify()
+	}
 	for _, name := range names {
 		w.tryStartVerifyVolume(name)
 	}
@@ -178,6 +192,19 @@ func (w *cacheWiring) startVerify(views cacheVerifyViews) {
 				"pool", poolName)
 		}
 	}
+}
+
+// sameVerifyViews 报告两个视图来源是否是同一对象（接口不可比较时的兜底走「视为不同」，
+// 宁可多重启一次 worker，也不让它在旧视图上继续 Stat）。
+func sameVerifyViews(a, b cacheVerifyViews) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Kind() != reflect.Pointer || vb.Kind() != reflect.Pointer || va.Type() != vb.Type() {
+		return false
+	}
+	return va.Pointer() == vb.Pointer()
 }
 
 // tryStartVerifyVolume 在某个卷被缓存装饰后尝试为它所在的池启动核对（幂等）。
@@ -202,17 +229,15 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 //
 // 判定必须与「worker 是否已运行」无关地先看当前实际被装饰卷集合：
 //   - 0 卷：无可核对对象（已运行则停掉，避免 worker 持着已被移除卷的 FS 视图空转）；
-//   - 1 卷：该卷就是唯一远端 → 启动（已运行且卷未变则空操作）；
-//   - >1 卷：StatFunc 无卷维度，无法路由 ⇒ **停掉已运行的 worker** 并一次性告警
-//     （继续跑会把 B 卷的 rel 打到 A 的后端，ErrNotExist 会误删 B 的缓存条目）。
+//   - ≥1 卷：启动/保留（StatFunc 以 EntryRef 为参数，按 ref.Volume 路由 ⇒ 多卷共池安全）。
 //
-// 为什么必须「先判多卷、再判是否已运行」：晚加入同池的卷（用户卷专用池 declared==0 +
-// 运行期/恢复新建）不会重新过装配期，只有本函数在装饰登记/卷删除时重估才能拦住它。
+// 启动后 worker 绑定的是**视图来源对象**而非单个卷：`VolumeView` 在每次 Stat 时按条目所属
+// 卷解析，因此运行期新增/删除卷无需重启 worker（多卷池的 unverified 也能收敛，I2）。
 //
 // **按池互斥（审查 TOCTOU）**：`快照 → 决策 → Start/Stop → 登记` 全在同一把 per-pool 锁内。
-// 否则两次并发重估会各自看到旧快照（一个看到 1 卷启动、另一个看到 2 卷却因「已登记」早退）
-// 或互相把对方刚启动的 worker 停掉。锁序：poolVerifyMu → w.mu（持有验证锁时仍可安全取
-// 卷事实/登记，`cacheBaseline`/`decoratedVolumesForPool` 内部再取 w.mu 不构成反向）。
+// 否则两次并发重估会各自看到旧快照或互相把对方刚启动的 worker 停掉。锁序：
+// poolVerifyMu → w.mu（持有验证锁时仍可安全取卷事实/登记，`cacheBaseline`/
+// `decoratedVolumesForPool` 内部再取 w.mu 不构成反向）。
 func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
 	if w == nil || views == nil {
 		return
@@ -225,38 +250,25 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 	mu.Lock()
 	defer mu.Unlock()
 	vols := w.decoratedVolumesForPool(poolName)
-	if len(vols) > 1 {
-		if w.unregisterVerifyPool(poolName) {
-			pool.StopVerify()
-		}
-		w.warnVerifyOnce("multi:"+poolName,
-			"缓存池有多个实际被装饰卷，新鲜度核对已停止（StatFunc 无卷维度，继续核对会误删其它卷的缓存条目）",
-			"pool", poolName, "volumes", vols)
-		return
-	}
 	if len(vols) == 0 {
 		if w.unregisterVerifyPool(poolName) {
 			pool.StopVerify()
 		}
 		return
 	}
-	// 单卷：仅当「已运行的 worker 正好绑定的就是该卷」才保留；绑定卷已删除/同名重建换了
-	// FS 视图（旧 worker 持旧视图 Stat 新卷路径会误删条目）⇒ 停旧启新。
+	// 已运行的 worker 绑定的是同一组实际被装饰卷 ⇒ 保持不变；卷集合变化（晚加入/删除/
+	// 同名重建换了 FS 视图）⇒ 停旧启新（旧 worker 可能持旧视图 Stat 新卷路径而误删条目）。
+	boundVols := strings.Join(vols, ",")
 	if bound, running, ok := w.verifyBinding(poolName); running {
-		if ok && bound == vols[0] {
+		if ok && bound == boundVols {
 			return
 		}
 		w.unregisterVerifyPool(poolName)
 		pool.StopVerify()
 	}
-	view, ok := views.VolumeView(vols[0], registry.ViewUser)
-	if !ok || view == nil {
-		w.log.Warn("卷视图不可用，新鲜度核对不启动", "pool", poolName, "volume", vols[0])
-		return
-	}
 	interval, budget := w.verifySchedule(poolName)
-	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(view))
-	w.registerVerifyPool(poolName, pool, vols[0])
+	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views))
+	w.registerVerifyPool(poolName, pool, boundVols)
 }
 
 // verifyPoolLock 返回某池的核对接线互斥锁（懒建，按池名分片）。
@@ -374,19 +386,26 @@ func (w *cacheWiring) stopVerify() {
 
 // cacheVerifyStat 构造核对用的远端 Stat 回调。
 //
-// 契约（与 cache.StatFunc 对齐）：
+// 契约（与 cache.StatFunc 对齐：参数是含 Volume 的 EntryRef）：
+//   - 按 `ref.Volume` 经 `views.VolumeView` 解析对应卷视图（多卷共池正确路由，I2）；
 //   - 远端不存在（Stat 返回 nil）⇒ `fs.ErrNotExist`（其他错误原样返回 ⇒ 条目保留）；
 //   - mtime 恒返回 0：后端普遍不提供**稳定** mtime（有的按请求时间生成），把抖动值当
 //     基线会让条目被反复判陈旧并删除（任务 11.5 审查 I-2）；
 //   - size 原样返回（负值由核对层按真错误保留条目）。
 //
+// 卷视图不可用时返回错误（本轮不判定、条目保留）：绝不能拿别的卷的远端事实去判它。
+//
 // **下探 `sync.Innermost`**（与补传 `cacheRecoverStat` 同口径）：核对要的是**远端事实**，
 // 装饰器的 Stat 可能合成/改写语义（`CachedFS.Stat` 对 `local_only` 就合成本地元信息）。
 // 当前核对候选已排除 `local_only` 使其等价，但语义扩展后「等价」会静默失效并误删缓存
 // ⇒ 结构上直取最内层。
-func cacheVerifyStat(view syncpkg.FS) cache.StatFunc {
-	return func(ctx context.Context, rel string) (int64, int64, error) {
-		e, err := syncpkg.Innermost(view).Stat(ctx, rel)
+func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
+	return func(ctx context.Context, ref cache.EntryRef) (int64, int64, error) {
+		view, ok := views.VolumeView(ref.Volume, registry.ViewUser)
+		if !ok || view == nil {
+			return 0, 0, fmt.Errorf("cache: 核对取不到卷 %q 的视图", ref.Volume)
+		}
+		e, err := syncpkg.Innermost(view).Stat(ctx, ref.Path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return 0, 0, fs.ErrNotExist

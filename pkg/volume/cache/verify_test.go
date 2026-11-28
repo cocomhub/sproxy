@@ -24,14 +24,14 @@ type verifyRemote struct {
 	err         error
 }
 
-// recordingStat 返回一个记录调用次数的 fake Stat：每个 rel 按应答表返回，未登记的
-// rel 视为「远端不存在」。调用次数经原子计数（worker 轮次在独立 goroutine 里执行）。
+// recordingStat 返回一个记录调用次数的 fake Stat：每个 ref.Path 按应答表返回，未登记的
+// 路径视为「远端不存在」。调用次数经原子计数（worker 轮次在独立 goroutine 里执行）。
 func recordingStat(t *testing.T, replies map[string]verifyRemote) (cache.StatFunc, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
-	return func(_ context.Context, rel string) (int64, int64, error) {
+	return func(_ context.Context, ref cache.EntryRef) (int64, int64, error) {
 		calls.Add(1)
-		r, ok := replies[rel]
+		r, ok := replies[ref.Path]
 		if !ok {
 			return 0, 0, fs.ErrNotExist
 		}
@@ -747,7 +747,7 @@ func TestVerify_GroupRecheckAfterSnapshot(t *testing.T) {
 	storeUnverified(t, env.pool, ref, 4)
 	part := &cache.Part{Window: 0, Off: 0, End: 4 << 20}
 	// stat 在池锁外执行：此刻向同一文件写入一条 local_only 部分条目（模拟并发补传数据）。
-	stat := func(context.Context, string) (int64, int64, error) {
+	stat := func(context.Context, cache.EntryRef) (int64, int64, error) {
 		if err := env.pool.Commit(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part,
 			Size: 2, State: cache.StateLocalOnly, Storage: 0}); err != nil {
 			return 0, 0, err
@@ -781,7 +781,7 @@ func TestVerifyWorker_ConcurrentStartKeepsSingleLoop(t *testing.T) {
 	storeUnverified(t, env.pool, ref, 4)
 	release := make(chan struct{})
 	var calls atomic.Int64
-	stat := func(context.Context, string) (int64, int64, error) {
+	stat := func(context.Context, cache.EntryRef) (int64, int64, error) {
 		calls.Add(1)
 		<-release // 卡住首轮，让所有并发的 StartVerify 先返回
 		return 4, verifyRemoteMTime, nil
