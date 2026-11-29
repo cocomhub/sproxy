@@ -101,11 +101,13 @@ type CachePolicyConfig struct {
 	MaxBytes sizex.ByteSize `yaml:"max_bytes" mapstructure:"max_bytes"`
 	// Action 是命中后的动作：cache|nocache（空 = 继承池 default_action）。
 	Action string `yaml:"action" mapstructure:"action"`
-	// Part 是缓存粒度：window（缺省，4 MiB 对齐窗口）| whole。
+	// Part 是缓存粒度：window（缺省，4 MiB 对齐窗口）| whole（只缓存完整条目；Range 读不新建
+	// 窗口条目、miss 直读区间；既有 Part 仍可命中）。
 	Part string `yaml:"part" mapstructure:"part"`
 	// Priority 是匹配排序键（大者先；同优先级按声明顺序）。
 	Priority int `yaml:"priority" mapstructure:"priority"`
-	// TTL 是命中条目的存活期（0 = 不额外限制；负值非法）。
+	// TTL 是条目级核对到期时间（0 = 按池 ttl_verify；负值非法）。到期前跳过核对、到期后
+	// 优先核对；**不是硬删除定时器**。
 	TTL time.Duration `yaml:"ttl" mapstructure:"ttl"`
 }
 

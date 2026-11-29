@@ -209,6 +209,9 @@ type Pool struct {
 	// verifyDone 是最近一次运行的 done 通道（注销后仍保留，供 VerifyRunning 探测
 	// 「已注销但 goroutine 尚未退出」的窗口）。受 mu 保护。
 	verifyDone chan struct{}
+	// verifyInterval 是后台核对的当前周期（来自 `ttl_verify`；受 mu 保护）。
+	// 条目级 TTL=0 时按它折算「到期时间」——即历史行为：每个池周期核对一遍。
+	verifyInterval time.Duration
 	// flusher 是状态库合并落盘 worker（与池同生命周期：Open 启动、Close 停止）。
 	// 受 mu 保护。
 	flusher *flusherWorker

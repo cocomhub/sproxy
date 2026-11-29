@@ -257,16 +257,16 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `cache_pools[].watermark` | float | `0.9` | 每块**固定盘**水位（已用/上限）：选盘要求 `< watermark`，淘汰目标 = `floor(max_bytes × watermark) − reserve_min`。必须 ∈ (0,1)（显式 `0` 与「未配置」不可区分 ⇒ 归一为 0.9） |
 | `cache_pools[].reserve_min` | ByteSize | `0` | 每次分配额外保留字节（非负）。每块固定盘还要求 `reserve_min < floor(max_bytes × watermark)`（否则淘汰目标为 0 = 会清空该盘，启动 fail-closed） |
 | `cache_pools[].max_entry_bytes` | ByteSize | `0` | 单条目上限；`0` = 池容量 1/4（池容量为 0 = 全动态盘 ⇒ 不限）。超限条目**直传不缓存** |
-| `cache_pools[].ttl_verify` | duration | `24h` | 后台抽样核对周期；`0`/缺省 = 24h，负值非法。**没有「关闭核对」的零值语义**（显式 0 无法与缺省区分） |
+| `cache_pools[].ttl_verify` | duration | `24h` | 后台抽样核对周期（worker ticker）；`0`/缺省 = 24h，负值非法。**没有「关闭核对」的零值语义**（显式 0 无法与缺省区分）。条目级 `policy[].ttl` 只改变「该条目何时到期核对」，worker 仍按本周期巡检 ⇒ **短 TTL（< `ttl_verify`）最多晚一个周期**才被核对 |
 | `cache_pools[].verify_budget` | int | `0` | 每轮最多核对的条目数；`0` = 按条目数自动（以 24h 覆盖全量、速率上限 8/s），负值非法 |
 | `cache_pools[].default_action` | string | `cache` | 未命中任何用户规则时的动作：`cache` / `nocache` |
 | `cache_pools[].policy[]` | []object | (空) | 用户规则（内置规则**恒先生效且不可覆盖**：非 `user` 桶（meta/trash/version/chunk/…）、`.meta` sidecar、配额账本、`.sproxy-` 预留前缀一律 `nocache`）。字段见下 |
 | `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`）。**空串当前不报错**：空正则匹配一切路径（等价 catch-all 规则，优先级按 `priority`）——校验只要求可编译，**当前不收紧**（空正则匹配全部路径；`pkg/volume/cache` 侧同样不拒绝） |
 | `policy[].min_bytes` / `.max_bytes` | ByteSize | `0` | 体积**闭区间**（0 = 该侧不限；负值非法） |
 | `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
-| `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**当前 `whole` 仅解析校验，尚未改变落盘粒度**（读路径固定 4 MiB 对齐窗口，`whole` 为预留；粒度的运行期归属见设计 §10） |
+| `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**`whole` = 只缓存完整条目**：整文件 `OpenRead` 仍缓存完整条目；Range 读**不再新建**窗口 Part 条目，miss 时**直读请求区间**（不整文件回填、不落盘）。**已存在的 Part 条目仍可命中**（历史 `window` 写入或 secretdata 窗口直写的内容有效）——`whole` 只停新建、不废读。密文源（secretdata 目标卷）建议保持 `window`（`whole` 会让窗口级缓存退化为直读，装配期一次性 Warn） |
 | `policy[].priority` | int | `0` | 降序排序键；同值按声明顺序；首命中即停 |
-| `policy[].ttl` | duration | `0` | 命中条目存活期声明（0 = 不额外限制；负值非法）。**当前仅解析、未参与淘汰**——淘汰仍按 LRU + `ttl_verify` 核对（TTL 过期淘汰未接线，预留） |
+| `policy[].ttl` | duration | `0` | **条目级核对到期时间**（0 = 不额外限制，按池 `ttl_verify`；负值非法）。语义：条目在 `LastVerifyAt + ttl` 之前**跳过**后台核对，到期后进入候选并按**到期时间**优先核对（`verify_budget` 截断时先核最早到期者）。核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置。**TTL 不是硬删除定时器**——删条目仍只由核对不一致 / LRU / 显式 purge 触发；`local_only` 豁免 |
 
 路径/水位/规则校验全部 **fail-closed**（非法配置拒绝启动，不静默归一）：缓存目录落到卷根或
 `storage_root` 内、淘汰目标退化为 0 等错误配置的后果分别是「用户可见污染」与「清空整盘」。
@@ -280,9 +280,8 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
 | `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
 
-- **未接线声明**（与实现一致，避免按文档误判行为）：`policy[].part: whole`
-  与 `policy[].ttl` 目前**只解析校验、不改变运行行为**——落盘粒度恒为
-  4 MiB 对齐窗口（`whole` 为预留）；淘汰恒按 LRU + `ttl_verify` 核对（TTL 过期淘汰未接线）。
+- **未接线声明**：无。`purge_on_disable`、`policy[].part` 与 `policy[].ttl` 均已接线
+  （语义见上表；关闭开关的清理行为与 PartWhole / TTL 的运行时语义以表格为准）。
 - **`extra.cache.pool` 缺省**：段存在但没写 `pool` 且没写 `enabled: true` 时**启动不报错**，
   但该卷不会被装饰（引用不到池 ⇒ 不缓存）；`enabled: true` 缺 `pool` 则启动 fail-closed 拒绝。
 - 本地卷忽略 `extra.cache`（本身已是本地 I/O，无收益）；未知卷 / 包装卷（`secretdata` / `secrets`

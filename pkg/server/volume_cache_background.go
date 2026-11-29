@@ -25,6 +25,7 @@ import (
 	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -267,8 +268,40 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 		pool.StopVerify()
 	}
 	interval, budget := w.verifySchedule(poolName)
-	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views))
+	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views), w.cacheTTLFunc())
 	w.registerVerifyPool(poolName, pool, boundVols)
+}
+
+// cacheTTLFunc 构造核对用的**条目级到期周期**回调（`policy[].ttl` 的接线点）。
+//
+// 每次判定现算（不把 TTL 固化到 worker 启动时刻）：`policyFor` 按 (池, 卷, allowPrivate)
+// 缓存编译后的 Policy，命中判定是常量级热路径。未声明缓存 / 未知卷 / 本地卷 / 封装卷 /
+// 策略不可用 ⇒ 0（退回池核对周期，零回归）。
+func (w *cacheWiring) cacheTTLFunc() cache.TTLFunc {
+	return func(ref cache.EntryRef, size int64) time.Duration {
+		return w.policyTTL(ref.Volume, ref.Path, size)
+	}
+}
+
+// policyTTL 返回某卷条目在缓存策略层的 TTL（0 = 不额外限制，按池 `ttl_verify`）。
+func (w *cacheWiring) policyTTL(volumeName, rel string, size int64) time.Duration {
+	if w == nil {
+		return 0
+	}
+	info, ok := w.volumeInfo(volumeName)
+	if !ok || info.typ == "" || info.typ == volume.TypeLocal || info.enclosure || isCacheWrapperType(info.typ) {
+		return 0
+	}
+	ex, configured, err := volumeCacheExtra(volumeName, info.extra)
+	if err != nil || !configured || strings.TrimSpace(ex.Pool) == "" {
+		return 0
+	}
+	policy, perr := w.policyFor(ex.Pool, volumeName, ex.PersistPrivate, w.cipherPrefixesProvider(volumeName))
+	if perr != nil {
+		return 0
+	}
+	ctx := cache.EntryContext{Private: volumeTypePrivate(info.typ, info.directLink)}
+	return policy.Decide(rel, size, ctx).TTL
 }
 
 // verifyPoolLock 返回某池的核对接线互斥锁（懒建，按池名分片）。
