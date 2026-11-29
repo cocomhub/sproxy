@@ -150,13 +150,19 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 		t.Fatal("用户卷（persist_private=true）应被缓存装饰")
 	}
 	// 未声明 persist_private 的用户卷（私密默认）⇒ 装饰器保留、策略 nocache。
-	if err := store.Create("alice", UserVolume{
+	//
+	// 用**独立 wiring**：同一池已被 uv1 占用时，多卷止血守卫会让 uv2 返回 raw（见
+	// TestWiring_SecondVolumeSamePoolSkipped），本用例只验证私密卷的装饰/策略语义。
+	store2 := NewUserVolumeStore(t.TempDir())
+	if err := store2.Create("alice", UserVolume{
 		Name: "uv2", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(false),
 	}); err != nil {
 		t.Fatalf("Create uv2: %v", err)
 	}
+	w2 := newCacheWiringFixture(t, nil)
+	w2.bindUserVolumeStore(store2)
 	raw2 := &extFS{files: map[string]string{}}
-	if !privateCachedButDenied(t, w, "uv2", raw2) {
+	if !privateCachedButDenied(t, w2, "uv2", raw2) {
 		t.Error("未 persist_private 的用户卷应保留装饰器但策略 nocache")
 	}
 }

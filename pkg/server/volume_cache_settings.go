@@ -78,7 +78,27 @@ type cacheSettingsView struct {
 // **私密卷必须同样返回 true**（Important-2）：装饰链对私密卷恒存在（策略默认 nocache，
 // 密文前缀在请求期实时判定），若这里因「未 persist_private / 暂无密文前缀」返回 false，
 // 就会出现 GET 不列出分区而 PUT 405、与「装饰器实际存在」自相矛盾的情形。
+//
+// 在 shape 判定的基础上再叠「多卷止血守卫」：用户卷专用池（declared==0）已被其它启用卷
+// 占用时，本卷实际未装饰 ⇒ 分区不可见（`buildCachedFS` 返回 raw）。
 func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool) {
+	ex, ok := w.cacheBaselineShape(name)
+	if !ok {
+		return config.VolumeCacheExtra{}, false
+	}
+	if declared, _ := w.poolVolumeSet(ex.Pool); len(declared) == 0 {
+		if _, occupied := w.poolOccupiedByOtherVolume(ex.Pool, name); occupied {
+			return config.VolumeCacheExtra{}, false
+		}
+	}
+	return ex, true
+}
+
+// cacheBaselineShape 是 cacheBaseline 的「不含多卷守卫」部分（声明式基线的形状判定）。
+//
+// 供 `decoratedVolumesForPool` 等内部枚举使用：守卫本身依赖该枚举，这里若再查守卫会
+// 相互递归（declared==0 的池上无限下探）。
+func (w *cacheWiring) cacheBaselineShape(name string) (config.VolumeCacheExtra, bool) {
 	if w == nil {
 		return config.VolumeCacheExtra{}, false
 	}
