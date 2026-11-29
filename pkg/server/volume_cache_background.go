@@ -349,7 +349,8 @@ func (w *cacheWiring) decoratedVolumesForPool(poolName string) []string {
 	w.mu.Unlock()
 	out := make([]string, 0, len(names))
 	for _, name := range names {
-		if ex, ok := w.cacheBaseline(name); ok && ex.Pool == poolName {
+		// 用 shape 判定（不含多卷守卫）：守卫自身依赖本枚举，查守卫会无限递归。
+		if ex, ok := w.cacheBaselineShape(name); ok && ex.Pool == poolName {
 			out = append(out, name)
 		}
 	}
