@@ -32,11 +32,9 @@ import (
 // 窗口缓存已就绪时，`segmentSpanFetch` 必须报告「命中」，且返回内容与直接解密一致。
 func TestSegmentSpanFetch_WindowHitReturnsPlaintext(t *testing.T) {
 	t.Parallel()
-	fs, _, content := newCacheEnv(t, -1)
-	stageDir := t.TempDir()
-	fs.stageDL = newStageDL(stageDir, 64<<20, fs)
+	fs, _, content, pool := newStageEnv(t)
 
-	// 首读：触发窗口下载并落盘（之后 ready-only 查询必然命中）。
+	// 首读：触发窗口下载并落池（之后 ready-only 查询必然命中）。
 	rc, err := fs.OpenRangeRead(context.Background(), "big.bin", 0, 256<<10)
 	if err != nil {
 		t.Fatalf("OpenRangeRead: %v", err)
@@ -45,7 +43,7 @@ func TestSegmentSpanFetch_WindowHitReturnsPlaintext(t *testing.T) {
 		t.Fatalf("ReadAll: %v", rerr)
 	}
 	_ = rc.Close()
-	waitWindows(t, func() bool { return countCacheFiles(stageDir) > 0 }, "窗口缓存落盘")
+	waitWindows(t, func() bool { return windowEntries(t, pool, fs) > 0 }, "窗口缓存落池")
 
 	// 构造与整流路径相同的入参（blocklet 段读的 o/targets）。
 	o, targets := rangeOptsFor(t, fs, "big.bin", 0, 256<<10)
@@ -74,9 +72,7 @@ func TestSegmentSpanFetch_WindowHitReturnsPlaintext(t *testing.T) {
 // 命中时必须给 plain 而非 span（见上一个用例）。本用例补充「内容对得上」的用户视角断言。
 func TestReadChunkRange_WindowReadyNotDoubleDecrypted(t *testing.T) {
 	t.Parallel()
-	fs, _, content := newCacheEnv(t, -1)
-	stageDir := t.TempDir()
-	fs.stageDL = newStageDL(stageDir, 64<<20, fs)
+	fs, _, content, pool := newStageEnv(t)
 
 	rc, err := fs.OpenRangeRead(context.Background(), "big.bin", 0, 64<<10)
 	if err != nil {
@@ -86,7 +82,7 @@ func TestReadChunkRange_WindowReadyNotDoubleDecrypted(t *testing.T) {
 		t.Fatalf("ReadAll: %v", rerr)
 	}
 	_ = rc.Close()
-	waitWindows(t, func() bool { return countCacheFiles(stageDir) > 0 }, "窗口缓存落盘")
+	waitWindows(t, func() bool { return windowEntries(t, pool, fs) > 0 }, "窗口缓存落池")
 
 	// 二轮读（窗口全就绪）：内容必须仍然正确。
 	rc2, err := fs.OpenRangeRead(context.Background(), "big.bin", 0, 64<<10)
@@ -131,9 +127,7 @@ func rangeOptsFor(t *testing.T, fs *SecretdataFS, rel string, offset, end int64)
 // 「blocklet 段 0 越出合并区间（rel=262 enc=262172 span=262144）」（CI 偶发）。
 func TestSegmentSpanFetch_WindowHit_NotFedToCiphertextPath(t *testing.T) {
 	t.Parallel()
-	fs, _, content := newCacheEnv(t, -1)
-	stageDir := t.TempDir()
-	fs.stageDL = newStageDL(stageDir, 64<<20, fs)
+	fs, _, content, pool := newStageEnv(t)
 
 	const off, size = int64(0), int64(256 << 10)
 	rc, err := fs.OpenRangeRead(context.Background(), "big.bin", off, size)
@@ -144,7 +138,7 @@ func TestSegmentSpanFetch_WindowHit_NotFedToCiphertextPath(t *testing.T) {
 		t.Fatalf("ReadAll: %v", rerr)
 	}
 	_ = rc.Close()
-	waitWindows(t, func() bool { return countCacheFiles(stageDir) > 0 }, "窗口缓存落盘")
+	waitWindows(t, func() bool { return windowEntries(t, pool, fs) > 0 }, "窗口缓存落池")
 
 	o, targets := rangeOptsFor(t, fs, "big.bin", off, off+size)
 	rr := syncpkg.AssertRangeReader(fs.inner)

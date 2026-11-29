@@ -113,6 +113,14 @@ func (h *Handlers) stopTenantUploadStores() {
 
 // stopRemainingServices 停止存储/云下载/分享等后台服务与 relay 转发。
 func (h *Handlers) stopRemainingServices() {
+	// 远程卷本地缓存：先停 worker 并关闭池（Flush 状态库），再清除整卷装饰器。
+	// 必须在 closeStorageRoots（关闭外部后端）之前——池关闭不依赖后端 FS，但装饰器
+	// 若在卷关闭后才清除，停服窗口内的迟到请求仍可能经装饰链触达已关闭的池。
+	if h.cacheWiring != nil {
+		if err := h.cacheWiring.Close(); err != nil {
+			h.logger.Warn("停服：缓存池状态落盘失败（缓存条目可由重建恢复）", "error", err)
+		}
+	}
 	if h.storageMgr != nil {
 		h.storageMgr.Stop()
 	}

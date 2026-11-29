@@ -258,10 +258,10 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 		PreserveMTime:      vcExtraBool(v, "preserve_mtime"),
 		GCInterval:         vcExtraDuration(v, "gc_interval"),
 		BlockletCacheBytes: vcExtraByteSize(v, "blocklet_cache_bytes"),
-		SpanCacheDir:       vcExtraStr(v, "span_cache_dir"),
-		SpanCacheBytes:     vcExtraByteSize(v, "span_cache_bytes"),
-		IndexSnapshotPath:  vcExtraStr(v, "index_snapshot_path"),
-		MetaCacheDir:       vcExtraStr(v, "meta_cache_dir"),
+		// span_cache_dir / span_cache_bytes 已废除：装配期映射为缓存池（见
+		// secret_cache_pool.go），此处不再解析（避免两套落点并存）。
+		IndexSnapshotPath: vcExtraStr(v, "index_snapshot_path"),
+		MetaCacheDir:      vcExtraStr(v, "meta_cache_dir"),
 		// meta_cache_bytes：L1b（**内存**缓存）字节上限（零值 ⇒ 默认 256 MiB；负值 ⇒ 关闭缓存）。
 		MetaCacheBytes: vcExtraByteSize(v, "meta_cache_bytes"),
 		// meta_cache_quota_bytes：L1a（**磁盘**精简缓存）配额（零值 ⇒ 默认 2 GiB；负值 ⇒ 不限制）。
@@ -316,6 +316,7 @@ func registerSecretdataBackendWithFS(typ string, resolveSecret func(ctx context.
 			return nil, oerr
 		}
 		opts.Secret = secret
+		opts.CachePool = secretdataWindowPool(v)
 		// 本地 target（LocalFS）→ 关闭快照/meta 缓存：本地列举与读取是微秒级，缓存无收益，
 		// 只会多占磁盘（快照曾达 401MB）并引入失效管理成本。外部卷才需要。
 		if _, isLocal := targetFS.(*syncpkg.LocalFS); isLocal {
@@ -648,6 +649,7 @@ func (w secretdataWrapper) Build(ctx context.Context, v volume.Volume, src syncp
 		return nil, oerr
 	}
 	opts.Secret = secret
+	opts.CachePool = secretdataWindowPool(v)
 	// 多副本（extra.targets：多本地根）与 `type: secretdata` 同语义：主底层 = 封装卷源视图，
 	// 副本为独立本地根（写复制、读主失败回退副本）。
 	replicas, err := resolveReplicaTargets(ctx, v)

@@ -31,13 +31,15 @@ const decoratorCapsFile = "pkg/sync/decorator_capabilities.go"
 
 // decoratorCapsExcluded 是**不纳入**聚合接口的能力接口（每条必须写明理由）。
 var decoratorCapsExcluded = map[string]string{
-	"FS":                    "基础接口（装饰器必实现，另有断言）",
-	"StagingQuotaTracker":   "配额钩子的**参数**接口，非 FS 能力",
-	"innerFS":               "未导出（透明下探标记）",
-	"BlockAccessor":         "**非共同**能力：并非所有装饰器都转发（实测 PrefixFS/StagingQuotaGateFS 未实现）⇒ 由 R21 按「登记 + 豁免」逐项把关；若将来所有装饰器都支持，应移入聚合接口",
-	"MetaRegistrar":         "**非共同**能力：presign 直传登记专用；仅 trusted/CacheFS/capacity/Prefix/Guard 等需要转发，其余装饰器可按不支持返回 ErrUnsupported ⇒ 由 R21 逐项断言把关",
-	"DecoratorCapabilities": "本聚合接口**自身**（不是待转发的能力）",
-	"RangeVerifier":         "作用于 **ReadSeeker**（读流对象）而非 FS ⇒ 不属于 FS 可选能力，装饰器无转发语义",
+	"FS":                      "基础接口（装饰器必实现，另有断言）",
+	"StagingQuotaTracker":     "配额钩子的**参数**接口，非 FS 能力",
+	"innerFS":                 "未导出（透明下探标记）",
+	"BlockAccessor":           "**非共同**能力：并非所有装饰器都转发（实测 PrefixFS/StagingQuotaGateFS 未实现）⇒ 由 R21 按「登记 + 豁免」逐项把关；若将来所有装饰器都支持，应移入聚合接口",
+	"MetaRegistrar":           "**非共同**能力：presign 直传登记专用；仅 trusted/CacheFS/capacity/Prefix/Guard 等需要转发，其余装饰器可按不支持返回 ErrUnsupported ⇒ 由 R21 逐项断言把关",
+	"DecoratorCapabilities":   "本聚合接口**自身**（不是待转发的能力）",
+	"RangeVerifier":           "作用于 **ReadSeeker**（读流对象）而非 FS ⇒ 不属于 FS 可选能力，装饰器无转发语义",
+	"StagingProvider":         "**非共同**能力：本地 staging 路径提供者是注入到具体后端实现的**服务句柄**（缓存池/分块上传），装饰器不持有也不需要转发；消费方按「未注入 ⇒ 回退既有本地临时目录」处置",
+	"StagingProviderSettable": "**注入点**而非能力：装配层（pkg/server）经它向最内层实现注入 `StagingProvider`（不 import 具体后端模块）；装饰器不是注入目标，无转发语义",
 }
 
 // capabilityDeclRe 匹配能力接口声明 `type X interface`（含注释尾）。

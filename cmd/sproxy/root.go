@@ -355,6 +355,14 @@ func buildServerConfig(cmd *cobra.Command) (*server.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("配置解析失败: %w", err)
 	}
+	// secretdata 旧磁盘缓存键（span_cache_dir/span_cache_bytes）→ 缓存池 + 目标卷 extra.cache
+	// 的**内存翻译**（须在 server 侧池构造/卷装配之前；不写回持久化配置）。翻译可能新增
+	// cache_pools/extra.cache ⇒ 重新跑一次配置校验（fail-closed，悬空池/非法路径照旧拒绝）。
+	if migrateLegacySpanCache(cfg, nil) {
+		if verr := cfg.Validate(); verr != nil {
+			return nil, fmt.Errorf("secretdata 旧缓存配置映射后校验失败: %w", verr)
+		}
+	}
 
 	// --no-tls flag 覆盖 tls.enabled 配置
 	if noTLS, _ := cmd.Flags().GetBool(flagNoTLS); noTLS {
@@ -1195,6 +1203,10 @@ func (rt *runServerRuntime) setupServerCore() error {
 		URLResolver: downloader.DefaultRegistry,
 	})
 	rt.h = h
+	// secretdata 窗口缓存池解析器：池已由 RegisterRoutes 装配完毕（Open → Rebuild →
+	// 淘汰 worker）；后端工厂/封装 wrapper 在**卷补装**期（本行之后）按名取池。
+	// 决策在装配层（legacyWindowPoolName）：密文目标卷已开缓存 ⇒ 不单独缓存（避免双份落盘）。
+	setSecretdataCachePoolResolver(secretdataPoolResolverFor(cfg, h))
 	// secret 加密卷装配（无条件，与 sync 开关解耦——Imp-1）。**四步装配序**（2026-10-15 修复
 	// 声明顺序限制，详见 cmd/sproxy/secret_register.go 文件内「装配序」注释）：
 	//   ① Store 已装配卷集（供 secretdata 工厂与封装 wrapper 懒解析密钥）；
@@ -1555,10 +1567,13 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 		}
 	}
 	uvStore := server.NewUserVolumeStore(cfg.StorageRoot, uvMasterKey)
+	// store 必须在**恢复之前**注入 Handlers：缓存装饰器在 WrapStorageVolume 内部按卷名
+	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
+	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
+	h.SetUserVolumeStore(uvStore)
 	if rErr := restoreUserVolumes(h.Volumes(), uvStore, logger.With("component", "user_volumes")); rErr != nil {
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
-	h.SetUserVolumeStore(uvStore)
 	return uvStore
 }
 

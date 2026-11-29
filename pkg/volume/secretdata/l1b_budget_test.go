@@ -34,12 +34,12 @@ func TestL1B_BudgetDeterminesBatchHitRate(t *testing.T) {
 	c := newMetaEntryCache(budget)
 	// 第一轮：模拟「批量读 meta」（全部加载 ⇒ 超出预算的部分被淘汰）。
 	for i := range n {
-		c.put(fmt.Sprintf("d/f%d.mp4", i), mkMeta(perMetaBlocklets))
+		c.Put(fmt.Sprintf("d/f%d.mp4", i), mkMeta(perMetaBlocklets))
 	}
 	// 第二轮：统计命中（不 put ⇒ 不再产生淘汰）。
 	hit := 0
 	for i := range n {
-		if _, ok := c.get(fmt.Sprintf("d/f%d.mp4", i)); ok {
+		if _, ok := c.Get(fmt.Sprintf("d/f%d.mp4", i)); ok {
 			hit++
 		}
 	}
@@ -55,19 +55,19 @@ func TestL1B_BudgetDeterminesBatchHitRate(t *testing.T) {
 }
 
 // TestL1B_SingleOversizeEvictsOthers 锁定**危险边界**：单条超过预算时，
-// `budgetLRU` 拒收（不挤掉其它条目）⇒ 该文件每轮都要重新加载（命中率 0）。
+// `sync.BudgetLRU` 拒收（不挤掉其它条目）⇒ 该文件每轮都要重新加载（命中率 0）。
 // 这正是「把预算调到小于最大单文件」时的真实后果，必须先知道。
 func TestL1B_SingleOversizeEvictsOthers(t *testing.T) {
 	t.Parallel()
 	small := metaSizeBytes(mkMeta(1000))
 	c := newMetaEntryCache(small*2 + 1) // 预算 = 2 条小 meta
-	c.put("small", mkMeta(1000))
+	c.Put("small", mkMeta(1000))
 	// 塞一个远超预算的大 meta（模拟真实 78 MB 单文件 vs 小预算）
-	c.put("huge", mkMeta(100000))
-	if _, ok := c.get("huge"); ok {
+	c.Put("huge", mkMeta(100000))
+	if _, ok := c.Get("huge"); ok {
 		t.Fatal("单条超预算必须被拒收（否则会把预算内其它条目全挤掉）")
 	}
-	if _, ok := c.get("small"); !ok {
+	if _, ok := c.Get("small"); !ok {
 		t.Fatal("拒收超预算条目时不应影响既有条目")
 	}
 }

@@ -265,6 +265,7 @@
             <button type="button" data-cs="issues" data-i18n="cs.issues">待处理事项</button>
             <button type="button" data-cs="audit" data-i18n="cs.audit">审计</button>
             <button type="button" data-cs="volumes" data-i18n="cs.volumes">卷</button>
+            <button type="button" data-cs="cache" data-i18n="cs.cache">缓存池</button>
             <button type="button" data-cs="config" data-i18n="cs.config">配置</button>
             <button type="button" data-cs="notify" data-i18n="cs.notify">通知</button>
             <button type="button" data-cs="verify" data-i18n="cs.verify">巡检</button>
@@ -404,6 +405,29 @@
                 </table>
                 <div class="empty" id="v2-sec-empty" hidden><b>没有 secret</b>
                   <div class="muted">未装配 secrets 卷时该能力不可用。</div></div>
+              </div>
+            </div>
+
+            <div data-cspane="cache" hidden>
+              <div class="toolbar" style="margin-bottom:10px">
+                <b data-i18n="cs.cache">缓存池</b><span class="muted" style="font-size:12px">远程卷本地缓存：池/盘水位、条目统计、待补传积压</span>
+                <span style="flex:1"></span>
+                <button class="btn" id="v2-cp-refresh" type="button">刷新</button>
+              </div>
+              <div id="v2-cp-state" class="banner" hidden role="status"></div>
+              <div class="card">
+                <table class="table cards-narrow">
+                  <thead><tr><th style="width:130px">池</th><th style="width:220px">用量</th>
+                    <th style="width:80px" class="r">条目</th><th style="width:90px" class="r">待补传</th>
+                    <th>盘</th></tr></thead>
+                  <tbody id="v2-cp-body"></tbody>
+                </table>
+                <div class="empty" id="v2-cp-empty" hidden><b>没有缓存池</b>
+                  <div class="muted">未配置 cache_pools 时该能力不可用（静态配置，改动需重启）。</div></div>
+                <div class="muted" style="font-size:11px;margin-top:6px">
+                  卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）。
+                </div>
+                <div id="v2-cp-hit" class="muted" style="font-size:11.5px;margin-top:2px">命中率读取中…</div>
               </div>
             </div>
 
@@ -869,6 +893,7 @@
 <script src="notify-console.js"></script>
 <script src="verify-console.js"></script>
 <script src="access-console.js"></script>
+<script src="../cache-pools.js"></script>
 <script src="volume-settings.js"></script>
 <script src="volume-drawer.js"></script>
 <script src="volumes-console.js"></script>

@@ -508,6 +508,13 @@ func (o externalVolumeOps) ExternalDelete(ctx context.Context, owner, volName, r
 		h.logger.ErrorContext(ctx, "外部卷删除失败", "volume", volName, "path", remotePath, "error", derr.Error())
 		return false, &files.HTTPError{Status: http.StatusInternalServerError, Message: "删除失败"}
 	}
+	// **用户显式删除的收口**（任务 13 第 2 轮 I2）：本接缝只服务用户可见删除（delete 链路 +
+	// 跨卷 move 的删源），与「调用方写失败自清」（pkg/transfer / pkg/cloud 的 `dest.Delete`）
+	// 是两种不同的意图——后者必须保留 `local_only`（补传的唯一本地副本），前者必须把它一并
+	// 清掉：否则删除成功后 `Stat` 仍合成出该文件、`OpenRead` 命中本地副本（用户以为删了却仍
+	// 可读），补传还会把它回写远端（删除后复活）。`CachedFS.Delete` 本身只清 clean/unverified，
+	// 这里按用户意图对同一坐标做 **force purge**（含 local_only），与 presign 直传后的失效同法。
+	h.cacheInvalidateObject(volName, key)
 	// 配额释放（owner 全局账本 + 委托卷容量池）**不在本层**：域侧 `deleteExternalVolume` 在
 	// `ExternalDelete` 成功返回后统一调 `releaseExternalDeleteQuota`（删除前实测记账字节，
 	// 与写入侧 `settleSize` 同口径）——这是委派池的**唯一**域层释放点。此前本层另有一次
@@ -724,6 +731,11 @@ func (o externalVolumeOps) ExternalRemoveDir(ctx context.Context, owner, volName
 	if derr := h.deleteExternalTree(ctx, fsys, key, 0); derr != nil {
 		return true, derr
 	}
+	// **用户显式删目录的收口**（任务 13 第 3 轮）：整棵子树在用户视图已不存在 ⇒ 该**前缀**下
+	// 的全部缓存条目（含 `local_only`）必须强清，否则残留条目仍可被 Stat 合成/OpenRead 命中，
+	// 补传还会把已删除的内容回写（删除后复活）。这里用**前缀**语义是正确的：目录子树就是
+	// 「同前缀的一组对象」，与单文件删除的对象精确语义互补。
+	h.cacheInvalidatePath(volName, key)
 	return true, nil
 }
 

@@ -29,6 +29,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -43,6 +44,19 @@ import (
 type StorageFS struct {
 	s    StorageAPI
 	temp string // 本地中间态目录（staging/下载缓存），用户硬约束：只依赖本地 FS
+	// binding 是可选的 staging 绑定（装配层注入的「卷名 + 提供者」，nil ⇒ 既有本地临时
+	// 目录行为）。用 atomic.Pointer 持有：装配期写入、请求期读取，`WriteFile` 入口快照
+	// **一次**后全程使用该快照（分配/上传/转正/放弃不会看到两个不同绑定，也杜绝 nil 竞争）。
+	binding atomic.Pointer[stagingBinding]
+	// tempImplicit 记录 temp 是否为**未配置**（构造时传空 ⇒ 由实现给默认目录）。
+	// 只有未配置时才优先取 staging 提供者；用户显式配置本地目录时以用户配置为准。
+	tempImplicit bool
+}
+
+// stagingBinding 是一次注入的不可变快照（卷名 + 提供者）。
+type stagingBinding struct {
+	volume   string
+	provider syncpkg.StagingProvider
 }
 
 // StorageAPI 是 StorageFS 消费的最小接口（P3 只依赖公开方法，与 P2 内部解耦）。
@@ -77,29 +91,61 @@ type batchVerifier interface {
 	VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult
 }
 
-// NewStorageFS 构造 StorageFS 适配层。temp 为本地中间态目录（默认 os.TempDir()）。
+// NewStorageFS 构造 StorageFS 适配层。temp 为本地中间态目录（空 = os.TempDir()）。
+//
+// temp 为空表示**未配置本地目录**：装配层注入 `sync.StagingProvider` 后优先落缓存池的
+// staging 命名空间（中间态收敛），未注入则维持 os.TempDir()（零回归）。
 func NewStorageFS(s StorageAPI, temp string) (*StorageFS, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: storage is nil", ErrInvalidParam)
 	}
-	if temp == "" {
+	implicit := strings.TrimSpace(temp) == ""
+	if implicit {
 		temp = os.TempDir()
 	}
 	if mkErr := os.MkdirAll(temp, 0o755); mkErr != nil {
 		return nil, mkErr
 	}
-	return &StorageFS{s: s, temp: temp}, nil
+	return &StorageFS{s: s, temp: temp, tempImplicit: implicit}, nil
 }
 
-var _ syncpkg.FS = (*StorageFS)(nil)
-var _ syncpkg.StagedPathReuse = (*StorageFS)(nil)
+// SetStagingProvider 注入本地 staging 提供者（`sync.StagingProviderSettable`）。
+//
+// 只在 temp **未配置**（构造时传空）时生效：用户显式配置的本地目录优先，注入不覆盖它。
+// **单次注入契约**：重复注入（非首次）与 nil 提供者一律忽略——装配期只调用一次，重复
+// 意味着装配顺序错误，静默覆盖会让在途写入换 provider（跨池 pending/记账错乱）。
+// 并发契约：经 atomic.Pointer 发布，请求期读到的是某次完整快照（不会看到半更新状态）。
+func (f *StorageFS) SetStagingProvider(volume string, sp syncpkg.StagingProvider) {
+	if sp == nil || volume == "" {
+		return
+	}
+	b := &stagingBinding{volume: volume, provider: sp}
+	if !f.binding.CompareAndSwap(nil, b) {
+		return // 已注入过：忽略（单次注入契约）
+	}
+}
+
+var (
+	_ syncpkg.FS              = (*StorageFS)(nil)
+	_ syncpkg.StagedPathReuse = (*StorageFS)(nil)
+	// 装配注入点（pkg/server 经 `sync.Innermost` 探测后注入，不 import 本模块）。
+	_ syncpkg.StagingProviderSettable = (*StorageFS)(nil)
+)
 
 // WriteFromStagedPath 实现 syncpkg.StagedPathReuse：把调用方已暂存的本地文件直接上传
 // （**零额外落盘**；契约：只读 stagedPath，生命周期由调用方负责）。
+//
+// **延迟校验同口径**（Important-1）：与 `WriteFile` 的 ctx-staged 分支一样，调用方要求
+// `UploadHints.DeferVerify` 时必须走「只上传、稍后批量校验」——否则能力接口会把
+// secretdata 的批量上传退化为逐块即时 ETag 复核（新目录树 Stat 延迟 5–10 分钟 ⇒ 逐块复核
+// 必然失败，功能直接损坏）。两条入口共用同一 `putDeferredIfRequested` 判据。
 func (f *StorageFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	clean, err := f.validatePath(relPath)
 	if err != nil {
 		return err
+	}
+	if done, derr := f.putDeferredIfRequested(ctx, clean, stagedPath, size); done {
+		return derr
 	}
 	// 通用上传提示映射（与 WriteFile 同口径）：RandomContent ⇒ RandomBlob；
 	// MD5/CRC32/Size 填充 ⇒ 整块免重扫。
@@ -210,14 +256,11 @@ func (f *StorageFS) validatePath(relPath string) (string, error) {
 }
 
 // putDeferredIfRequested 在调用方要求延迟校验（UploadHints.DeferVerify + 已暂存路径）时
-// 只上传不校验；返回 (是否已处理, error)。
-func (f *StorageFS) putDeferredIfRequested(ctx context.Context, clean string, size int64) (bool, error) {
+// 只上传不校验；返回 (是否已处理, error)。staged 为已暂存的本地文件路径（写面两条入口
+// 各自给出：ctx 通道或能力接口参数）。
+func (f *StorageFS) putDeferredIfRequested(ctx context.Context, clean, staged string, size int64) (bool, error) {
 	uh, ok := syncpkg.UploadHintsFrom(ctx)
-	if !ok || !uh.DeferVerify {
-		return false, nil
-	}
-	staged, sok := syncpkg.StagedLocalPathFrom(ctx)
-	if !sok {
+	if !ok || !uh.DeferVerify || staged == "" {
 		return false, nil
 	}
 	// **双断言**：底层必须同时支持「延迟上传」与「批量校验」，否则延迟等于放弃校验。
@@ -246,17 +289,25 @@ func (f *StorageFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPa
 	// 1×size，与配额 1× 预留口径一致）；否则本函数落一份 staging 后同样以「路径复用」入口
 	// 上传（不再由 Storage 内部拷第二份）。
 	// **延迟校验路径**（2026-11-04 用户设计）：批量上传时先全部写、后统一校验。
-	if done, derr := f.putDeferredIfRequested(ctx, clean, size); done {
-		return derr
-	}
 	if staged, ok := syncpkg.StagedLocalPathFrom(ctx); ok {
+		if done, derr := f.putDeferredIfRequested(ctx, clean, staged, size); done {
+			return derr
+		}
 		// **上传提示映射同样适用于 staged 分支**（2026-10-21 修正）：调用方已暂存 + 已算
 		// md5/crc32（secretdata 交错路径）→ 经 UploadHints 免整块重扫 + 跳 pre-Stat。
-		// 此前只传 nil ⇒ RandomContent/MD5 提示在此分支被丢弃（绕过了免重扫收益）。
+		// 此前只传 nil ⇒ RandomContent/MD5 提示在此分支被丢弃（绕过了免整块重扫收益）。
 		if _, perr := f.s.PutFromStagedPath(ctx, clean, staged, size, uploadHintsToPutHints(ctx)); perr != nil {
 			return mapPCSError(perr)
 		}
 		return nil
+	}
+	// **未配置本地目录 + 已注入 staging 提供者**（装配层给缓存卷注入）⇒ 中间文件落缓存池
+	// staging 命名空间，上传成功后转正为本地缓存副本（中间态收敛）。分配失败（池不可用/
+	// 重建中）⇒ 继续走下面的既有本地临时目录（缓存是加速层，fail-open）。
+	if b := f.providerBinding(); b != nil {
+		if stagedPath, ref, ok := f.beginProviderStaging(ctx, b, key, clean, size); ok {
+			return f.uploadViaProviderStaged(ctx, b, clean, stagedPath, ref, r, size)
+		}
 	}
 	// 1. 落本地 staging（受 ctx 约束的流式拷贝）。
 	tmp, err := os.CreateTemp(f.temp, "staging-*")
@@ -285,6 +336,97 @@ func (f *StorageFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPa
 	// 3. mtime 保留：百度 API 无直接 Chtimes，交由 Storage 层后续扩展（当前记录在元数据）。
 	_ = mtime
 	return nil
+}
+
+// providerBinding 返回本层可用的 staging 绑定（未注入或 temp 已显式配置 ⇒ nil）。
+// `WriteFile` 入口调用一次并全程复用该快照。
+func (f *StorageFS) providerBinding() *stagingBinding {
+	if !f.tempImplicit {
+		return nil
+	}
+	return f.binding.Load()
+}
+
+// beginProviderStaging 尝试经注入的 staging 提供者分配中间文件路径。
+//
+// 只在「temp 未配置」（用户没显式给本地目录）且**声明大小已知（size>0）**时生效；分配失败
+// 返回 ok=false，调用方回退既有本地临时目录（fail-open：缓存是加速层，不得阻断上传）。
+//
+// **未知大小（size<=0）不进 provider staging**（Important-5）：`writeStreamToStagedFile` 的
+// 写入上限校验与配额记账都依赖声明大小，未知大小只能「写满再说」——盘满/声明不符时它会返回
+// 业务错误，把「缓存池的中间态优化」升级成上传 500。声明大小未知的写退回既有本地临时目录，
+// 由上游（secretdata/transfer）自身的临时目录与配额路径处理。
+func (f *StorageFS) beginProviderStaging(ctx context.Context, b *stagingBinding, key syncpkg.LogicalKey, clean string, size int64) (string, syncpkg.StagingRef, bool) {
+	if b == nil || size <= 0 {
+		return "", syncpkg.StagingRef{}, false
+	}
+	ref := syncpkg.StagingRef{Owner: key.Owner, Volume: b.volume, Path: clean, Size: size}
+	p, err := b.provider.StagingPath(ctx, ref)
+	if err != nil {
+		return "", syncpkg.StagingRef{}, false
+	}
+	return p, ref, true
+}
+
+// uploadViaProviderStaged 把输入流写入 provider 分配的中间文件后上传；上传成功则转正
+// 本地副本（best-effort），上传失败则放弃中间文件（清理）。
+//
+// 收口（Commit/Abort）用 `WithoutCancel`：业务写已结束，收口不应被请求取消跳过——否则
+// 中间文件要等下次启动重建才被清（缓存是加速层，收口失败也不影响业务结果）。
+func (f *StorageFS) uploadViaProviderStaged(ctx context.Context, b *stagingBinding, clean, stagedPath string, ref syncpkg.StagingRef, r io.Reader, size int64) error {
+	if err := writeStreamToStagedFile(stagedPath, r, size); err != nil {
+		f.abortProviderStaging(ctx, b, ref, stagedPath)
+		return err
+	}
+	if _, perr := f.s.PutFromStagedPath(ctx, clean, stagedPath, size, uploadHintsToPutHints(ctx)); perr != nil {
+		f.abortProviderStaging(ctx, b, ref, stagedPath)
+		return mapPCSError(perr)
+	}
+	// 远端已成功：转正本地缓存副本失败只损失一次命中率，绝不升级为业务错误。
+	_ = b.provider.CommitStaging(context.WithoutCancel(ctx), ref, stagedPath)
+	return nil
+}
+
+// abortProviderStaging 放弃 provider 分配的中间文件（清理，best-effort）。
+func (f *StorageFS) abortProviderStaging(ctx context.Context, b *stagingBinding, ref syncpkg.StagingRef, stagedPath string) {
+	_ = b.provider.AbortStaging(context.WithoutCancel(ctx), ref, stagedPath)
+}
+
+// writeStreamToStagedFile 把 r 写入 provider 已创建的空文件（截断覆盖）；失败由调用方
+// Abort。stagedPath 生命周期归调用方（本函数不自删）。
+//
+// **信任边界**：stagedPath 是**缓存池自己返回的绝对路径**（进程内可信句柄，不是用户输入），
+// 因此这里直接用 os.OpenFile 而不经 os.Root——os.Root 的逃逸防护面向「用户可控相对路径」，
+// 对 provider 命名空间内的受信绝对路径没有额外收益；路径形态与越界由 provider 在
+// Commit/Abort 时另行校验（`resolveStagingPath`）。
+//
+// **写入上限（安全 MEDIUM-1）**：声明 size>0 时最多写 size 字节（CopyN）；源给出更长
+// 内容 ⇒ 只保留前 size 字节（多余字节随文件截断丢弃，转正时按声明/实测上限再校验）。
+func writeStreamToStagedFile(stagedPath string, r io.Reader, size int64) error {
+	fp, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	var cerr error
+	if size > 0 {
+		_, cerr = io.CopyN(fp, r, size)
+		if errors.Is(cerr, io.EOF) {
+			cerr = nil // 源短于声明：按实测大小继续（上传侧以实测为准），不是写错误
+		}
+		if cerr == nil {
+			// 声明大小是上限：源还有多余字节 ⇒ 声明失真，拒绝本次写入（调用方 Abort）。
+			if extra, _ := io.CopyN(io.Discard, r, 1); extra > 0 {
+				cerr = fmt.Errorf("%w: 源数据超过声明大小 %d", ErrInvalidParam, size)
+			}
+		}
+	} else {
+		_, cerr = io.Copy(fp, r)
+	}
+	if cerr != nil {
+		_ = fp.Close()
+		return cerr
+	}
+	return fp.Close()
 }
 
 // Rename 重命名/移动：服务端 Move（源移除、零流量）；服务端不可用回退 Copy+Delete。

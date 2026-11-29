@@ -50,13 +50,18 @@ func NewVolumeBackend(ctx context.Context, cfg VolumeBackendConfig) (*VolumeBack
 		return nil, fmt.Errorf("%w: storage is nil", ErrInvalidParam)
 	}
 	local := cfg.LocalRoot
-	if local == "" {
+	// 未配置本地目录（LocalRoot 空）⇒ 用 <os.TempDir()>/baidupcs/<Name> 作默认落点，
+	// 同时把这个「未配置」事实传给 StorageFS：注入 staging 提供者后由缓存池接管中间态，
+	// 用户显式配置 local_root 时仍以用户目录为准（不覆盖用户选择）。
+	implicitTemp := local == ""
+	if implicitTemp {
 		local = filepath.Join(os.TempDir(), "baidupcs", cfg.Name)
 	}
 	fs, err := NewStorageFS(cfg.Storage, local)
 	if err != nil {
 		return nil, err
 	}
+	fs.tempImplicit = implicitTemp
 	return &VolumeBackend{Name: cfg.Name, FS: fs, RootDir: local}, nil
 }
 

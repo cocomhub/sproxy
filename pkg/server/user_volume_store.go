@@ -76,6 +76,29 @@ type UserVolumeStore struct {
 	// ownerLocks 是 owner → 该 owner 的写锁（每 owner 独立串行化原子写，
 	// 防 Windows 并发 rename 到同文件 Access denied；跨 owner 不互斥）。
 	ownerLocks map[string]*sync.Mutex
+	// indexOnce/byName 是**按卷名的惰性索引**（首查时 ScanRestore 一次，之后由 Create/
+	// Delete 增量维护）。
+	//
+	// 为什么需要它：缓存装饰器在 `capacity.WrapStorageVolume` 内部按**卷名**解析卷
+	// `extra`（拿不到 owner），且建卷/恢复时序早于 `Set` 注册 ⇒ 需要一份按名的卷事实
+	// 来源。全部 owner 之间的扁平命名空间无法区分重名 ⇒ 重名按 nil 哨兵处理（查不到，
+	// 消费方 fail-open 不缓存）。
+	indexOnce sync.Once
+	// byName 的值是**卷事实副本**（含 owner）：nil = 卷名冲突（无法唯一归属）。
+	byName map[string]*indexedVolume
+	// createFailHook 是测试注入的 Create 失败点（生产恒 nil；参数 owner/name）。
+	// 用于覆盖「非重名失败必须撤销缓存登记」的分支（MkdirAll/原子写等真实失败难以
+	// 跨平台稳定构造）。
+	createFailHook func(owner, name string) error
+}
+
+// indexedVolume 是按名索引条目：卷事实 + 所属 owner。
+//
+// 为什么额外记 owner：删除只需要摘掉**同一 owner** 的条目——不同 owner 的同名卷是
+// 两条独立记录，按名字删除会把别人的卷从索引里抹掉。
+type indexedVolume struct {
+	owner string
+	vol   UserVolume
 }
 
 // NewUserVolumeStore 创建绑定到存储根（storage_root）的 store。owner 目录在
@@ -139,6 +162,11 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	lock := s.lockFor(owner)
 	lock.Lock()
 	defer lock.Unlock()
+	if s.createFailHook != nil {
+		if herr := s.createFailHook(owner, v.Name); herr != nil {
+			return herr
+		}
+	}
 	if err := os.MkdirAll(s.dirFor(owner), 0o755); err != nil {
 		return fmt.Errorf("用户卷 store: 创建目录失败: %w", err)
 	}
@@ -148,6 +176,10 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	}
 	// 敏感 Extra 加密（审查 P2）：masterKey 非 nil 时把 Extra JSON 封进 extra_enc，
 	// 落盘不含明文 Extra（对齐凭据 store EncryptWithKey）。nil 时明文兼容（旧装配）。
+	// 索引副本在加密**之前**取：加密时 v.Extra 被置 nil（落盘只留 extra_enc），
+	// 索引必须保留明文 Extra，否则缓存装饰按名解析时看不到 extra.cache。
+	indexed := UserVolume{Name: v.Name, Type: v.Type, Owner: v.Owner, Capacity: v.Capacity,
+		Extra: v.Extra, ACL: v.ACL}
 	if s.masterKey != nil && len(v.Extra) > 0 {
 		if enc, err := s.encryptExtra(v.Extra); err != nil {
 			return fmt.Errorf("用户卷 store: 加密 Extra 失败: %w", err)
@@ -160,7 +192,69 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	if err != nil {
 		return fmt.Errorf("用户卷 store: 序列化失败: %w", err)
 	}
-	return s.writeFileAtomic(path, data)
+	if werr := s.writeFileAtomic(path, data); werr != nil {
+		return werr
+	}
+	// 缓存装饰按卷名解析 extra：新建卷立即进入索引（否则本进程内到重启前都不缓存）。
+	s.indexVolume(owner, indexed)
+	return nil
+}
+
+// indexVolume 把卷登记进按名索引（索引尚未建立时先建立；建立失败则跳过）。
+//
+// 同名（不同 owner）已存在 ⇒ 置 nil 哨兵（查不到），与 buildIndex 的重名口径一致。
+func (s *UserVolumeStore) indexVolume(owner string, v UserVolume) {
+	s.indexOnce.Do(s.buildIndex)
+	s.muMu.Lock()
+	defer s.muMu.Unlock()
+	if s.byName == nil {
+		return
+	}
+	if prev, dup := s.byName[v.Name]; dup && (prev == nil || prev.owner != owner) {
+		s.byName[v.Name] = nil // 重名：无法唯一归属（含既有 nil 哨兵）
+		return
+	}
+	s.byName[v.Name] = &indexedVolume{owner: owner, vol: v}
+}
+
+// IndexedVolume 按**卷名**返回用户卷（进程内只读索引，首次调用时建立）。
+//
+// 与 `Get(owner,name)` 的差异：寻址键是卷名而非 (owner,name)——缓存装饰发生在
+// `capacity.WrapStorageVolume` 内部，拿不到 owner。重名（不同 owner 建了同名卷）无法
+// 唯一归属 ⇒ 返回 (nil, false)（消费方 fail-open，不做猜测）。
+//
+// 索引只在首次调用时扫描一次（`ScanRestore`），之后只读；运行期新建卷由 `Create` 补登。
+// 索引建立失败 ⇒ 返回 (nil, false)（缓存是加速层，绝不因索引问题阻断业务）。
+func (s *UserVolumeStore) IndexedVolume(name string) (*UserVolume, bool) {
+	s.indexOnce.Do(s.buildIndex)
+	s.muMu.Lock()
+	entry, ok := s.byName[name]
+	s.muMu.Unlock()
+	if !ok || entry == nil {
+		return nil, false
+	}
+	uv := entry.vol
+	return &uv, true
+}
+
+// buildIndex 扫描全部用户卷并建立「卷名 → 卷事实」索引（重名记为 nil 哨兵 ⇒ 查不到）。
+func (s *UserVolumeStore) buildIndex() {
+	uvs, err := s.ScanRestore()
+	if err != nil {
+		return // 索引不可用：IndexedVolume 恒 miss（fail-open）
+	}
+	idx := make(map[string]*indexedVolume, len(uvs))
+	for i := range uvs {
+		uv := uvs[i]
+		if _, dup := idx[uv.Name]; dup {
+			idx[uv.Name] = nil // 重名：无法唯一归属（查不到）
+			continue
+		}
+		idx[uv.Name] = &indexedVolume{owner: uv.Owner, vol: uv}
+	}
+	s.muMu.Lock()
+	s.byName = idx
+	s.muMu.Unlock()
 }
 
 // Get 读取指定卷；不存在返回 (nil, nil)。
@@ -275,7 +369,21 @@ func (s *UserVolumeStore) Delete(owner, name string) error {
 	if err := os.Remove(path); err != nil { // NOSONAR
 		return fmt.Errorf("用户卷 store: 删除 %s 失败: %w", path, err)
 	}
+	s.forgetIndexedVolume(owner, name)
 	return nil
+}
+
+// forgetIndexedVolume 把**本 owner** 的卷从按名索引中移除（删除成功后调用；索引未建立
+// 时为空操作）。不同 owner 的同名卷不受影响；若该名字此前是重名哨兵，删除后已无从得知
+// 剩余唯一 owner ⇒ 保持 nil（下次重建索引时恢复）。
+func (s *UserVolumeStore) forgetIndexedVolume(owner, name string) {
+	s.muMu.Lock()
+	defer s.muMu.Unlock()
+	entry, ok := s.byName[name]
+	if !ok || entry == nil || entry.owner != owner {
+		return
+	}
+	delete(s.byName, name)
 }
 
 // ScanRestore 扫描全部 owner 的 meta/volume/，返回全部用户卷（重启装配恢复用）。

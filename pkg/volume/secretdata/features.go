@@ -51,7 +51,7 @@ func (s *SecretdataFS) CurrentVersion() int64 {
 //
 // 实现：在**全新空白镜像**上重跑 loadIndex 的扫描/解密（锁外），成功后一次换入
 // （s.index/dirs/dirSegs/dirIDs/dirParents/dirMTime/usage/volVersion/dedupPool/dirPhysTotal）。
-// 换入前清空块级派生缓存（块/窗口/磁盘 span/stage）——旧索引的 key 在新索引下可能指向
+// 换入前清空块级派生缓存（块明文 L1 / 窗口密文 L1 / 缓存池窗口条目）——旧索引的 key 在新索引下可能指向
 // 已删除/改名的对象，缓存与索引必须同批失效（删除三段式 ③）。失败则**保持旧索引不动**
 // （fail-closed：瞬时底层故障不能把 vol 变成空视图，否则 GC 会把全部 meta 当孤儿清扫）。
 func (s *SecretdataFS) RefreshIndex(ctx context.Context) error {
@@ -110,15 +110,12 @@ func (s *SecretdataFS) reindexLocked(ctx context.Context) error {
 	return nil
 }
 
-// invalidateAllBlockCachesLocked 清空全部块/窗口/磁盘派生缓存（RefreshIndex 前调用；持锁）。
-// 注意仅做**内存侧失效**——磁盘 span/stage 缓存是尽力而为设施（key 带内容寻址段，新索引
-// 下同名可能读旧 blob；由 spanCache/stageDL 的 checksum 校验自愈兜底）。
+// invalidateAllBlockCachesLocked 清空全部内存派生缓存 + 本卷在缓存池中的窗口条目
+// （RefreshIndex 前调用；持锁）。旧索引的 key 在新索引下可能指向已删除/改名的对象
+// ⇒ 内存 L1、池条目、在途回填（代际号）必须同批失效。
 func (s *SecretdataFS) invalidateAllBlockCachesLocked() {
 	if s.blockCache != nil {
-		s.blockCache.clear()
-	}
-	if s.spanCache != nil {
-		s.spanCache.clearAll()
+		s.blockCache.Clear()
 	}
 	if s.stageDL != nil {
 		s.stageDL.invalidateAll()
@@ -398,7 +395,7 @@ func (s *SecretdataFS) uploadBlobStagedDeferred(ctx context.Context, rel, contai
 		Path:          tmp,
 		DeferVerify:   true,
 	})
-	return s.inner.WriteFile(wctx, storagepkg.LogicalKey{}, path.Join(container, name), f, int64(len(data)), mt)
+	return deliverStaged(wctx, s.inner, path.Join(container, name), tmp, f, int64(len(data)), mt)
 }
 
 // uploadBlob 上传数据/元数据字节到底层（mtime 打散由调用方给定 mt）。

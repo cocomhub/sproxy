@@ -18,6 +18,7 @@
       'cs.overview': '概览', 'cs.tasks': '云端任务', 'cs.issues': '待处理事项',
       'cs.audit': '审计', 'cs.config': '配置', 'cs.notify': '通知', 'cs.verify': '巡检',
       'cs.access': '接入', 'cs.volumes': '卷', 'cs.mesh': 'Mesh', 'cs.hub': 'Hub', 'cs.shares': '分享',
+      'cs.cache': '缓存池',
       'title.files': '文件', 'title.transfer': '传输', 'title.trash': '回收站', 'title.console': '控制台',
       'subtitle.files': '/ 全部卷', 'subtitle.transfer': '/ 云端任务与任务组',
       'subtitle.trash': '/ 可恢复已删除文件', 'subtitle.console': '/ 概览',
@@ -45,6 +46,7 @@
       'cs.overview': 'Overview', 'cs.tasks': 'Cloud tasks', 'cs.issues': 'Issues',
       'cs.audit': 'Audit', 'cs.config': 'Config', 'cs.notify': 'Notify', 'cs.verify': 'Verify',
       'cs.access': 'Access', 'cs.volumes': 'Volumes', 'cs.mesh': 'Mesh', 'cs.hub': 'Hub', 'cs.shares': 'Shares',
+      'cs.cache': 'Cache pools',
       'title.files': 'Files', 'title.transfer': 'Transfer', 'title.trash': 'Trash', 'title.console': 'Console',
       'subtitle.files': '/ All volumes', 'subtitle.transfer': '/ Cloud tasks and groups',
       'subtitle.trash': '/ Recoverable deleted files', 'subtitle.console': '/ Overview',
@@ -123,6 +125,12 @@
     "没有可用卷": "No available volumes",
     "没有已注册节点": "No registered nodes",
     "没有用户卷": "No user volumes",
+    "缓存池": "Cache pools",
+    "没有缓存池": "No cache pools",
+    "池": "Pool",
+    "盘": "Disk",
+    "条目": "Entries",
+    "待补传": "Pending upload",
   };
 
   /**

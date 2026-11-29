@@ -238,15 +238,15 @@ func (s *SecretdataFS) readChunkRangeBytes(ctx context.Context, e *metaEntry, ke
 		return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
 	}
 	key := s.chunkPlainCacheKey(e, ci)
-	if plain, ok := s.blockCache.get(key); ok {
+	if plain, ok := s.blockCache.Get(key); ok {
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
-	if ci.OrigSize <= s.blockCache.budget {
+	if ci.OrigSize <= s.blockCache.Budget() {
 		plain, rerr := s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, ci.Offset, ci.Offset+ci.OrigSize)
 		if rerr != nil {
 			return nil, rerr
 		}
-		s.blockCache.put(key, plain)
+		s.blockCache.Put(key, plain)
 		return sliceChunkPlain(plain, ci, offset, end)
 	}
 	return s.readChunkRangeBytesUncached(ctx, e, keyBytes, salt, ci, rel, offset, end)
@@ -289,13 +289,10 @@ func (s *SecretdataFS) invalidateBlockletCache(e *metaEntry) {
 	}
 	prefix := e.dirSeg + "|" + e.metaName + "|"
 	if s.blockCache != nil {
-		s.blockCache.invalidatePrefix(prefix)
-	}
-	if s.spanCache != nil {
-		s.spanCache.invalidatePrefix(prefix)
+		s.blockCache.InvalidatePrefix(prefix)
 	}
 	if s.stageDL != nil {
-		s.stageDL.invalidate(e)
+		s.stageDL.invalidate(e) // 池内该文件全部 blob 的窗口条目（精确按对象失效）
 	}
 }
 
@@ -356,10 +353,9 @@ type chunkRangeOpts struct {
 // 支持 Range 却失败应暴露）；底层不实现 RangeReader 时调用方已前置断言，此处恒 ok=true。
 func (s *SecretdataFS) readChunkRangeBySegments(ctx context.Context, rr syncpkg.RangeReader, o chunkRangeOpts, offset, end int64) ([]byte, bool, error) {
 	segPath := path.Join(s.dataSeg(o.e), o.ci.FileName)
-	// **整块 staging 快路径（2026-10-23）**：stageDL 已把该块 blob 整块下到本地（底层
-	// OpenRead：baidupcs 库 Downloader，Range 并行 + 断点，实测 2.13MB/s）——直接
-	// 从本地密文解密，零远端 Range 请求（对比逐窗 Range 整流 0.55MB/s 快 4 倍）。未装配/
-	// 未就绪/下载失败 → 回源走既有 blocklet 段读路径（fail-open 不阻塞）。
+	// **窗口缓存快路径（2026-10-23；2026-11-27 落盘改缓存池 Part 条目）**：stageDL 已把
+	// 目标窗口（按 blocklet 聚合、≤4MiB）下到池里——直接从本地密文解密，零远端 Range 请求。
+	// 未装配/未就绪/下载失败 → 回源走既有 blocklet 段读路径（fail-open 不阻塞）。
 	if out, ok := s.stageChunkRead(ctx, o, offset, end); ok {
 		return out, true, nil
 	}
@@ -397,7 +393,7 @@ func (s *SecretdataFS) readChunkRangeBySegments(ctx context.Context, rr syncpkg.
 // 4MiB 对齐 + 分段拉取，降 gocognit）。
 //
 // **2026-10-25 统一缓存口**：整流回源前**先查窗口缓存**（windowCacheRead）——命中即
-// 免远端；未命中再走远端并**同时回填窗口缓存 + spanCache**（双写，保证两路径下次命中）。
+// 免远端；未命中再走远端（窗口回填由 stageDL 的后台下载/同步补下负责）。
 // 消除「窗口缓存命中但整流仍拉远端」的双轨浪费（实测纯热 160/268 chunk 仍整流）。
 // spanFetchResult 是 segmentSpanFetch 的返回：**必须区分「已解密明文」与「密文区间」**。
 //
@@ -435,14 +431,10 @@ func (s *SecretdataFS) segmentSpanFetch(ctx context.Context, rr syncpkg.RangeRea
 	if spanEnd <= spanOff {
 		return spanFetchResult{}, false, fmt.Errorf("secretdata: blocklet 段区间非法（off=%d end=%d）", spanOff, spanEnd)
 	}
-	// **跨度对齐（2026-10-23 实测补丁）**：磁盘缓存 key 含 (off,end) 精确区间 ⇒ 相邻窗口
-	// 请求的 span（= blocklet 密文起点 ± 随机间隙）微差 ⇒ 逐窗不命中、重复拉取（实测
-	// 100MiB 块 4MiB 窗重复拉 24/25 次、放大 3.9x）。对齐到 maxRangeSpan 边界后相邻窗口
-	// 区间一致 ⇒ 磁盘缓存整段命中（只多拉间隙字节，不越界）。未配磁盘缓存时不改区间。
-	if s.spanCache != nil {
-		spanOff, spanEnd = alignSpanToWindow(spanOff, spanEnd, o)
-	}
-	span, ok, err := s.readChunkRangeSpan(ctx, rr, segPath, o, offset, end, spanOff, spanEnd)
+	// 窗口命中由 stageDL 的池条目承担（读侧窗口对齐在 planCacheWindows 内完成）；
+	// 未命中时这里只拉目标 blocklet 的合并密文区间，不再做 4MiB 区间对齐（对齐只为
+	// 旧 span 磁盘缓存服务，已删除）。
+	span, ok, err := s.readChunkRangeSpan(ctx, rr, segPath, spanOff, spanEnd)
 	return spanFetchResult{span: span, spanOff: spanOff}, ok, err
 }
 
@@ -544,13 +536,7 @@ func (s *SecretdataFS) readBlockSalt(ctx context.Context, rr syncpkg.RangeReader
 	saltOff := shardseal.BlockSaltOffset()
 	key := s.saltCacheKey(o.e, o.ci)
 	if s.blockCache != nil {
-		if v, ok := s.blockCache.get(key); ok {
-			return v, nil
-		}
-	}
-	if s.spanCache != nil {
-		if v, ok := s.spanCache.get(key); ok {
-			s.putSaltInMemory(key, v)
+		if v, ok := s.blockCache.Get(key); ok {
 			return v, nil
 		}
 	}
@@ -565,16 +551,13 @@ func (s *SecretdataFS) readBlockSalt(ctx context.Context, rr syncpkg.RangeReader
 		return nil, fmt.Errorf("secretdata: salt 读取长度 %d 应为 %d", len(raw), shardseal.SaltLen)
 	}
 	s.putSaltInMemory(key, raw)
-	if s.spanCache != nil {
-		s.spanCache.put(key, raw)
-	}
 	return raw, nil
 }
 
 // putSaltInMemory 把 salt 回填内存缓存（nil 安全）。
 func (s *SecretdataFS) putSaltInMemory(key string, salt []byte) {
 	if s.blockCache != nil {
-		s.blockCache.put(key, salt)
+		s.blockCache.Put(key, salt)
 	}
 }
 
@@ -587,37 +570,14 @@ func (s *SecretdataFS) saltCacheKey(e *metaEntry, ci shardseal.ChunkInfo) string
 // Range GET > 4MiB 返回 403 sign error；4MiB 与 256KiB 均正常）。
 const maxRangeSpan = 4 << 20
 
-// alignSpanToWindow 把跨度 [spanOff, spanEnd) 对齐到 maxRangeSpan 边界（磁盘缓存命中关键，
-// 2026-10-23 实测补丁）：起点向下、终点向上取整到 4MiB；对齐后终点钳制回块 blob 实际大小
-// （EncSize，避免 416/长度校验失败）。未配磁盘缓存时不调用（零回归）。
-func alignSpanToWindow(spanOff, spanEnd int64, o chunkRangeOpts) (int64, int64) {
-	if r := spanOff % maxRangeSpan; r != 0 {
-		spanOff -= r
-	}
-	if r := spanEnd % maxRangeSpan; r != 0 {
-		spanEnd += maxRangeSpan - r
-	}
-	if spanEnd > o.ci.EncSize {
-		spanEnd = o.ci.EncSize
-	}
-	return spanOff, spanEnd
-}
-
 // readChunkRangeSpan 拉取 [spanOff, spanEnd) 的密文（含 salt + 目标 blocklet 段），
 // 超 maxRangeSpan 时按窗口分段（每段 ≤ maxRangeSpan）再拼接。每段从各自起点拉取
 // （段间可能有 blocklet 间隙，但都在窗口内）；salt 校验由调用方对拼接后的区间做。
-// **磁盘缓存接线（2026-10-22）**：配置了 `SpanCacheDir` 时区间密文落本机 staging，
-// 重读/顺序读命中即零远端流量（见 span_disk_cache.go）。
-func (s *SecretdataFS) readChunkRangeSpan(ctx context.Context, rr syncpkg.RangeReader, segPath string,
-	o chunkRangeOpts, offset, end, spanOff, spanEnd int64) ([]byte, bool, error) {
-	var raw []byte
-	var err error
-	if s.spanCache != nil {
-		key := s.spanDiskCacheKey(o.e, o.ci, spanOff, spanEnd)
-		raw, err = s.readSpanCached(ctx, rr, segPath, key, spanOff, spanEnd)
-	} else {
-		raw, err = s.rangeReadSpanRaw(ctx, rr, segPath, spanOff, spanEnd)
-	}
+//
+// 磁盘缓存在 v3 已收敛到缓存池（stageDL 的窗口 Part 条目）：本函数只服务「窗口未就绪/
+// 等待超时」的回源整流，恒直连底层 Range。
+func (s *SecretdataFS) readChunkRangeSpan(ctx context.Context, rr syncpkg.RangeReader, segPath string, spanOff, spanEnd int64) ([]byte, bool, error) {
+	raw, err := s.rangeReadSpanRaw(ctx, rr, segPath, spanOff, spanEnd)
 	if err != nil {
 		return nil, true, err
 	}

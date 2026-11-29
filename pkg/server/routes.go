@@ -184,11 +184,23 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 到 ./storage（单卷零回归红线）。失败（目录无法打开 / 布局版本不匹配）是致命装配
 	// 错误：记 Error 并 panic 拒绝启动，绝不静默继续（否则文件服务会在错误的存储根上运行）。
 	warnIfVerifySkipped(cfg, log)
+	// 远程卷本地缓存池（设计 §4.2/任务 12）：池必须完成 Open+Rebuild 后才能安装整卷 FS
+	// 装饰器——`WrapStorageVolume` 在 assembleVolumes 内取到 raw 就立即调用装饰器，
+	// 晚于本步安装会让本轮装配的配置卷漏接（装配顺序硬约束，见 volume_cache_wiring.go）。
+	// 未配置 cache_pools ⇒ install 为空操作（不触碰进程级全局，零回归）。
+	cachePools, cacheErr := buildCachePools(ctx, cfg, cfg.StorageRoot, log)
+	if cacheErr != nil {
+		log.Error("缓存池装配失败", "error", cacheErr)
+		panic("缓存池装配失败: " + cacheErr.Error())
+	}
+	cachePools.install()
 	vs, err := assembleVolumes(cfg, log)
 	if err != nil {
+		cachePools.Disable()
 		log.Error("卷集合装配失败", "error", err)
 		panic("卷集合装配失败: " + err.Error())
 	}
+	cachePools.bindVolumeSet(vs)
 	// 卷集合就绪 ⇒ 冷段归档装配（单一入口：解析目的地 + 配置校验 + 启动期归档一次）。
 	coldVolSet = vs
 	wireAuditColdArchive(cfg, vs, auditJournal, log)
@@ -241,6 +253,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		quotaWaitTimeout:      opts.QuotaWaitTimeout,
 		volSet:                vs,
 		stateCache:            stateCache,
+		cacheWiring:           cachePools,
 		xferMetrics:           opts.XferMetrics,
 		writeGuard:            opts.WriteGuard,
 		urlResolver:           opts.URLResolver,
@@ -288,10 +301,12 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// （legacy 恢复需要看到已就绪的 manager；此处仍属单线程装配期 ⇒ 无数据竞争）。
 	// 顺序：legacy 先（子系统资源就绪）→ 再 WAL 作用域重放。
 	// legacy 集合 = 云任务 + 容量账本（本地热账本启动重建，2026-10-22）+ 上传内核续传（G1：只登记
-	// 待续传会话，不触发网络请求 —— 真正续传在下次上传同一文件时由 uploadcore.ResumeScope 完成）。
+	// 待续传会话，不触发网络请求 —— 真正续传在下次上传同一文件时由 uploadcore.ResumeScope 完成）
+	// + 缓存 local_only 补传（任务 14：补传经完整卷视图，uploader/Stat 由装配层注入）。
 	uploadSink := newUploadResumeSink(log)
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)
+	legacies = append(legacies, cachePools.cacheRecoverLegacies(cachePools.verifyViewsSnapshot())...)
 	if coord := setupRecovery(auditSvc, log, nil, legacies); coord != nil {
 		// **同步**执行：与「云任务构造期恢复」的既有语义一致（恢复完成再对外服务），
 		// 且不留下跨生命周期的后台 goroutine（否则 Close 后仍可能持有存储文件句柄 ✗——

@@ -1,0 +1,185 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cache 实现远程卷的本地缓存池：以本地存储目录按远端相对路径 1:1 落盘，
+// 远程卷开启后读写自动加速（设计见 docs/designs/2026-11-27-remote-cache-volume.md）。
+//
+// 本文件定义条目身份与物理名（EntryRef/Part/Entry/State）以及落盘前的路径安全校验。
+// 物理名不变量：完整条目的物理名**严格等于**远端相对路径（满足「完整文件名与远端一致」）；
+// 部分条目落在缓存根下的保留命名空间 `.sproxy-parts/` 内（保留完整文件名 + 窗口位点后缀），
+// 与完整条目隔离，避免远端同名文件互相覆盖。
+package cache
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
+
+// 部分条目放在缓存根下的**保留命名空间** partsNamespace 中，与完整条目（物理名严格等于
+// 远端相对路径）隔离，避免远端真实存在的同名文件与部分条目互相覆盖（缓存投毒/别名）。
+// reservedNamePrefix 是该命名空间及 staging 等内部目录的保留前缀：远端 Path 的任一
+// 路径段以它开头即拒绝缓存（nocache），保证保留目录不会被远端路径穿透或别名。
+const (
+	partsNamespace     = ".sproxy-parts"
+	reservedNamePrefix = ".sproxy-"
+)
+
+// Part 标识一个完整条目内的**对齐窗口**位点（缓存池的部分条目）。
+//
+// End 为开区间（End exclusive），即区间为 [Off, End)。
+type Part struct {
+	Window int
+	Off    int64
+	End    int64
+}
+
+// EntryRef 是缓存条目的身份：卷内路径 + 可选的部分位点。
+//
+// Path 是远端卷内相对路径（含 owner 首段），以 "/" 分隔；Part 为 nil 表示完整条目。
+// Owner/Volume 与 Path 一起构成条目的稳定身份（状态库以四元组为键）。
+type EntryRef struct {
+	Owner  string
+	Volume string
+	Path   string
+	Part   *Part
+}
+
+// State 是条目在本地缓存中的持久状态。
+//
+// 只有以下三种持久状态；「写入中」（staging 中间文件）由物理后缀派生，不入状态库。
+type State string
+
+const (
+	// StateClean 表示本地内容已与远端一致，可参与 LRU 淘汰与显式清空。
+	StateClean State = "clean"
+	// StateLocalOnly 表示数据已落本地但尚未成功上传远端：可读、**不可淘汰**，必须补传。
+	StateLocalOnly State = "local_only"
+	// StateUnverified 表示重建后尚未与远端核对：可读、**不可淘汰**，核对后才可转 clean。
+	StateUnverified State = "unverified"
+)
+
+// Entry 是状态库中一条缓存记录的持久形态（JSON 快照）。
+//
+// 字段与物理布局的对应关系：LocalName 由 Owner/Volume/Path/Part 派生，Storage 是所落
+// 本地盘的索引，AccessAt/LastVerifyAt 是 LRU 与核对的时间戳（Unix 秒）。
+type Entry struct {
+	Owner, Volume, Path string
+	Part                *Part `json:",omitempty"`
+	Size, MTime         int64
+	ETag                string `json:",omitempty"`
+	// RemoteMTime 是**远端对象**的 mtime（UnixNano；0 = 尚未记录基线/后端不提供）。
+	//
+	// 与 MTime 的区别：MTime 是本地副本的落盘时刻（见 WriteHandle.Commit），RemoteMTime
+	// 是远端对象的修改时间，由后台核对在**首轮通过时记录为基线**，此后「远端 mtime 变了」
+	// 即判陈旧（见 verify.go）。两者不同源，不可互相替代。
+	RemoteMTime int64 `json:",omitempty"`
+	// LocalHash 是**本地副本内容的** sha256 hex，写穿收口为 local_only 时计算。
+	//
+	// 用途**仅限补传前的内容一致性校验**（recover.go：本地文件实算 hash 必须等于它，
+	// 否则视为内容已被外部替换/损坏 ⇒ 不补传、不转正）。**不做读路径损坏检测**：读路径
+	// 命中不回源、也不校验内容 hash（成本高且会抵消缓存收益）；本地内容被带外篡改时的
+	// 收敛通道是后台核对（`ttl_verify` 按远端大小/mtime 基线判陈旧）。
+	LocalHash    string
+	State        State
+	Storage      int
+	AccessAt     int64
+	LastVerifyAt int64
+	Rebuilt      bool
+	// RemoteExisted 记录「写穿失败转 local_only 时，远端是否已存在该对象」。
+	//
+	// 为什么需要它（不得用「本进程是否写过」代替）：写穿失败后本地留下的副本无法自证
+	// 「远端曾有过这个对象」。若远端当时就有（他人已写入 v1，本次 v2 失败）而事后被用户
+	// 带外删除，重启补传会把它**复活**。判定只在补传的「远端 ErrNotExist」分支使用：
+	// 仅当 RemoteExisted=false 且 !Rebuilt 才允许上传（真正的首次写入失败重试）。
+	// 语义保守：写穿收口时远端 Stat 返回**任何非「明确不存在」**的回应（含错误）都记 true
+	// ——「无法证明不存在」一律按「可能已存在」处理，宁可不补传也不复活。
+	RemoteExisted bool `json:",omitempty"`
+}
+
+// LocalName 返回条目在本地存储中的相对物理名。
+//
+// 完整条目（Part == nil）严格返回 Path；部分条目返回
+// ".sproxy-parts/<Path>.W<Window>.<Off>-<End>"（End 为开区间），落在保留命名空间内，
+// 与完整条目物理名永不重叠。
+func (r EntryRef) LocalName() string {
+	if r.Part == nil {
+		return r.Path
+	}
+	return partsNamespace + "/" + r.Path +
+		".W" + strconv.Itoa(r.Part.Window) +
+		"." + strconv.FormatInt(r.Part.Off, 10) +
+		"-" + strconv.FormatInt(r.Part.End, 10)
+}
+
+// Validate 校验条目身份可安全落盘：Owner/Volume/Path 的每个路径段都必须是安全段名，
+// Path 非空且不以 "/" 开头。
+//
+// 段名判据沿用 pkg/storage.ValidSegmentName（全仓段名校验单一权威）：拒绝空串、"."/".."、
+// 含路径分隔符、Windows 非法字符与控制字符、".__" 魔法前缀、Windows 保留设备名
+// （CON/NUL/PRN/AUX/COM1-9/LPT1-9，含 CON.txt 形式）、尾随点/空格、长度 > 255。
+//
+// 校验通过只是**必要条件**（如大小写不敏感冲突需在落盘前另用
+// ConflictsCaseInsensitive 检测）；不通过的条目不得写入缓存，调用方可 fail-open 直连远端。
+func (r EntryRef) Validate() error {
+	if !storage.ValidSegmentName(r.Owner) {
+		return fmt.Errorf("cache: 非法 owner %q", r.Owner)
+	}
+	if !storage.ValidSegmentName(r.Volume) {
+		return fmt.Errorf("cache: 非法 volume %q", r.Volume)
+	}
+	if r.Path == "" {
+		return fmt.Errorf("cache: path 为空")
+	}
+	if strings.HasPrefix(r.Path, "/") {
+		return fmt.Errorf("cache: path %q 不得以 / 开头", r.Path)
+	}
+	for seg := range strings.SplitSeq(r.Path, "/") {
+		if !storage.ValidSegmentName(seg) {
+			return fmt.Errorf("cache: 非法路径段 %q（path=%q）", seg, r.Path)
+		}
+		// 保留命名空间（.sproxy-parts/、.sproxy-staging/ 等）：大小写不敏感地拒绝，
+		// 否则 Windows/macOS 上 `.SPROXY-PARTS` 会别名到内部目录（缓存投毒）。
+		if hasReservedPrefix(seg) {
+			return fmt.Errorf("cache: 路径段 %q 命中缓存保留前缀 %q（path=%q）",
+				seg, reservedNamePrefix, r.Path)
+		}
+	}
+	if r.Part != nil {
+		if r.Part.Window < 0 {
+			return fmt.Errorf("cache: 非法窗口号 %d", r.Part.Window)
+		}
+		if r.Part.Off < 0 || r.Part.End <= r.Part.Off {
+			return fmt.Errorf("cache: 非法位点 [%d,%d)（须 0<=Off<End）", r.Part.Off, r.Part.End)
+		}
+	}
+	return nil
+}
+
+// hasReservedPrefix 报告段名是否以缓存保留前缀开头（大小写不敏感：Windows/macOS 会把
+// `.SPROXY-PARTS` 与 `.sproxy-parts` 视作同一目录项）。
+func hasReservedPrefix(seg string) bool {
+	return len(seg) >= len(reservedNamePrefix) &&
+		strings.EqualFold(seg[:len(reservedNamePrefix)], reservedNamePrefix)
+}
+
+// ConflictsCaseInsensitive 在 names 中查找首个「仅在大小写上不同」的重名，返回导致冲突的
+// 那个名字与 true；无冲突返回 ("", false)。
+//
+// 这是落盘前的**内存预检辅助，不是唯一防线**：归一键只做 Unicode 简单小写（strings.ToLower），
+// 不覆盖文件系统的完整 case folding 与 NFD/NFC 归一化。最终判定必须以真实文件系统的
+// os.Lstat 探测为准（由 Pool.BeginWrite 在写盘前执行）；本函数用于尽早把明显冲突的批次
+// 降级为 nocache（fail-open），避免先写后覆盖。完全相同的一对名字同样视为冲突。
+func ConflictsCaseInsensitive(names []string) (string, bool) {
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			return name, true
+		}
+		seen[key] = struct{}{}
+	}
+	return "", false
+}

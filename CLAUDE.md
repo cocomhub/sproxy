@@ -31,6 +31,7 @@
 | 卷侧容量预检 | `pkg/sync` | 可选 `ReserveSpace` | 转存前预检（fail-closed） |
 | 目录/对象扩展元数据 | `pkg/sync` | 可选 `MetaExtraUpdater` + `AssertMetaExtraUpdater` | 可信卷 sidecar |
 | 直传 URL（presign 类） | `pkg/sync` | 可选 `DirectURLProvider` + `AssertDirectURL` | |
+| 中间文件落点（staging 路径） | `pkg/sync` | `StagingProvider`（`StagingPath`/`CommitStaging`/`AbortStaging`）+ `StagingProviderSettable`（装配注入 `SetStagingProvider`）+ `AssertStagingProviderSettable`（类型断言查询） | **非 FS 能力**（不参与 `DecoratorCapabilities` 转发：staging 路径属具体后端实现，注入目标是 `Innermost`）；实现方在 `pkg/volume/ext/baidupcs`（`StorageFS`），缓存池侧实现是 `pkg/volume/cache.NewStagingProvider`；**不要**另造同形 staging 接口 ✗ |
 | 用户可见文件写/读（锁 + 双账本 + sidecar + 台账） | `pkg/files` | `Service.WriteTarget` / `WriteFile` / `OpenPath` / `StatPath` | **用户内容必须走这里**；不要直连 `storage.Root`/裸 FS ✗（R25/R26） |
 | 卷解析与归属 | `pkg/volume` + `registry` | `Volume.FS()`、`ResolveUserLocation`、`QuotaVolume`（`UserUsage`/`WaitStats`） | 外部/加密/封装卷都走同一层 |
 | 配额记账与等待 | `pkg/quota` | `Scope/Pool.WaitReserve`、`ProbeReserve`、`Pool.WaitStats` | 排队能力由 `pkg/waitq` 提供 |
@@ -72,6 +73,7 @@
 | 服务端配置 schema / 校验 / 默认值 | `pkg/server/config` | `Config` / `Default` / `SetDefaults` / `Validate` / `LoadFromProvider` | **server 作用域**（仅 sproxy 服务端）；`pkg/server/config_alias.go` 是迁移期兼容层（新代码直接 import 本包） |
 | 分块规则引擎（路径正则 + 体积 → 整文件单块） | `pkg/cryptox/shardseal/policy` | `Rule`/`Policy`/`Compiled`、`Compile`、`Resolve`、`HardMaxSingleBytes` | **服务端+客户端通用**；`Compile` 是校验与预编译**唯一实现**（静态配置/运行期写入/装配载入共用），写路径只做 `MatchString`。卷维度接入在 `pkg/volume/secretdata`（`blockletPolicyFor` 前缀规则选型）；HTTP 面经 `registry.SettingsProvider/Writer`（通用「卷设置分区」容器，后续卷型新增配置不改路由/前端） |
 | 凭据存储与主密钥解析 | `pkg/server/credentials` | `BootstrapServerCredentials` / `ResolveCredentialMasterKey` / `BestCredential` / `BestFirstCredential` | **server 作用域**；边界＝**快照 store（StateStore 后端/双读单写/静态加密包装）+ 主密钥与 Vault token 来源解析 + Ring 凭据选取**。启动编排（`bootstrapCredentials`/`SelfCredential`/凭据轮换循环）仍留装配层；不反向依赖 `pkg/server`（R6） |
+| 远程卷本地内容缓存（缓存池 + 写穿 + local_only 补传 + staging provider） | `pkg/volume/cache` | `Open`/`Pool`、`NewCachedFS`、`PurgePrefix`、`RecoverManager`、`NewStagingProvider`、`Pool.StartVerify` | **Global 能力包（无服务端依赖；当前由服务端装配消费，sclient/sproxy-mcp 尚未导入；作用域例外的显式理由：池/窗口/条目内存状态与 `pkg/sync` 的 FS 装饰器契约紧耦合，且不含任何服务端装配态，故留在 `pkg/` 而非 `pkg/server/`）**；池 = 多块本地目录 + 水位/LRU/状态快照（`<storage_root>/meta/cache/<pool>.json`，非 WAL）；`CachedFS` 是 `sync.FS` 装饰器，装配点在 `capacity.WrapStorageVolume` **内部**（`SetFSDecorator`），4 个卷入口零改动继承；缓存只加速内容（list/元数据缓存仍归 `pkg/volumestate`，R40）；故障 fail-open，`local_only` 永不淘汰、只能补传或 force purge。配置/API/迁移见 `docs/config.md`、`docs/api.md`、`docs/secret-volume.md` §3.11 |
 
 ### 收敛原则（必须遵守）
 

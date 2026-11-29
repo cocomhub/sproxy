@@ -6,3 +6,4 @@
 # 列：file|symbol|form|kind|note
 pkg/server/recovery_wiring.go|runStartupRecovery|orchestration|-|统一恢复唯一编排入口（setupRecovery + Coordinator.Run）
 pkg/server/recovery_wiring.go|cloudLegacies|legacy|cloud|云下载任务恢复（触发点已从构造函数收敛到统一协调器；RecoverAll 幂等）
+pkg/server/volume_cache_recover.go|cacheRecoverLegacies|legacy|cache|缓存 local_only 补传（写穿远端失败/崩溃后反向上传；Stat 幂等去重、重建来源保守不复活）

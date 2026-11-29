@@ -197,6 +197,20 @@ test('volOccupiedText 纯函数：嵌套 target → 底层文案；非嵌套/无
   assert.equal(volOccupiedText(null), '');
 });
 
+test('volManageListHtml 缓存列展示 extra.cache 开关/池（复用 cache-pools 纯函数）', () => {
+  const html = volManageListHtml({
+    volumes: [
+      { name: 'cloud', type: 'webdav', category: 'linked', capacity: 0, extra: { cache: { enabled: true, pool: 'default' } } },
+      { name: 'off', type: 'webdav', category: 'linked', capacity: 0, extra: { cache: { enabled: false, pool: 'p1' } } },
+      { name: 'plain', type: 'webdav', category: 'linked', capacity: 0 },
+    ],
+  });
+  assert.match(html, /缓存<\/th>/, '列表应有「缓存」列头');
+  assert.ok(html.includes('已开启（default）'), '启用缓存应显示池名');
+  assert.ok(html.includes('已关闭（p1）'), '关闭缓存仍应显示池名');
+  assert.ok(html.includes('>-</td>'), '未声明缓存应显示 -');
+});
+
 // ---- 容量单位下拉（方案B 前端，2026-10-06）----
 
 test('volManageFormHtml 容量字段含单位下拉（MB/GB/TB/MiB/GiB/TiB）', () => {

@@ -165,6 +165,52 @@ storage_root: "./storage"
 # 客户端显式深入：sclient volumes / upload --volume disk2 / list --volume / mv --to-volume；
 # 文件列表项带 volume 字段（WebUI 卷 badge 与监控弹窗「卷」仪表）；GET /api/volumes per-owner 可见。
 
+# ---- 远程卷本地内容缓存池（cache_pools；可选，静态配置 ⇒ 改动需重启进程）----
+# 远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）开启 extra.cache 后读写经本地缓存加速：
+# 完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目，空间不足按 LRU 淘汰。
+# 缓存是加速器（故障/未命中 fail-open 回源），不是真相源；list/元数据缓存仍由 volume_state 负责。
+# **必须一池一卷**：同一池被 >1 个远程内容卷引用时启动 fail-closed 拒绝（缓存物理名不含卷名，
+# 多卷共池会让同相对路径共用同一份文件 ⇒ 串卷读到错误内容）。包装卷（secretdata/secrets）不计入。
+# 同池实际被装饰卷 >1 时后台新鲜度核对亦不启动（unverified 不会自动收敛）。
+# cache_pools:
+#   - name: "default"              # 池名 = 状态库文件名 <storage_root>/meta/cache/<name>.json（须为合法段名）
+#     storages:
+#       - path: "/var/lib/sproxy/cache1"   # 绝对路径；须为真实目录（非符号链接）；不得与 storage_root/任何卷根重叠
+#         max_bytes: "200GiB"              # 该盘硬上限；0 = 动态盘（按物理可用量，每分钟探测）
+#       - path: "/var/lib/sproxy/cache2"
+#         max_bytes: "200GiB"
+#     # max_bytes: 0                 # 池级总量口径（0 = 各固定盘之和）：仅用于推导单条目上限（1/4）；
+#     #                              #   **不进选盘、不参与 /api/cache/pools 的 capacity 展示**
+#     # watermark: 0.9               # 每块固定盘水位（0/缺省 = 0.9；显式 0 与未配置不可区分）
+#     # reserve_min: "1GiB"          # 每次分配额外保留；固定盘须 < floor(max_bytes×watermark)，否则启动拒绝
+#     # max_entry_bytes: "16GiB"     # 单条目上限；0 = 池容量 1/4，超限条目直传不缓存
+#     # ttl_verify: "24h"            # 后台抽样核对周期；0/缺省 = 24h（无「关闭核对」零值）
+#     # verify_budget: 2000          # 每轮核对上限；0 = 按条目数自动（覆盖 24h，≤8/s）
+#     # default_action: "cache"      # 未命中用户规则：cache | nocache
+#     # policy:                      # 用户规则（内置规则恒先生效：非 user 桶 / .meta sidecar / 预留前缀 nocache）
+#     #   - match: "^[^/]+/user/media/"   # RE2 子串匹配（整串语义请自行写 ^...$）；空串 = catch-all（当前不报错）
+#     #     min_bytes: "4MiB"             # 体积闭区间（0 = 该侧不限）
+#     #     action: "cache"               # cache | nocache（空 = 继承 default_action）
+#     #     part: "window"                # window（4 MiB 对齐）| whole（**未接线**：仍按 4 MiB 窗口落盘）
+#     #     priority: 10                  # 降序；同值按声明序；首命中生效
+#     #     # ttl: "0"                    # 命中条目存活期（**未接线**：淘汰仍按 LRU + ttl_verify；0 = 不额外限制）
+#
+# 卷级开关：在远程卷的 extra 下声明（本地卷忽略；封装卷自身不装饰——请配到源卷）。
+# enabled 未写（或 null）= **声明即开启**；显式 false = 初始纯透传（可运行期再开启）。
+# 示例（合并进上面的 volumes[].extra）：
+#   extra:
+#     cache:
+#       enabled: true
+#       pool: "default"
+#       persist_private: false     # 私密卷（加密/非直链外部卷）落明文缓存需显式 true
+#       # secretdata 源卷只自动放行 user 桶前缀（无需 persist_private）；
+#       # 整卷 target 不自动放行，需对该目标卷显式 persist_private: true。
+#       # purge_on_disable 当前**未接线**：仅作基线回显，关闭缓存不删条目（清空请用 POST /api/cache/purge）。
+# 运行期：PUT /api/volumes/{name}/settings/cache 只接受 {"enabled": bool}（即时生效）；
+# pool/persist_private 属声明式基线，改动需重启。观测见 docs/api.md 的 /api/cache 与
+# sproxy_remote_cache_* 指标（与 sproxy_volume_cache_* 是不同子系统）。
+# secretdata 旧键 span_cache_dir/span_cache_bytes 已删除，启动期仅内存映射为 legacy-<目标卷> 池。
+
 # 单次普通上传（非分块）最大字节数，超过返回 413。0 或不填使用默认 1 GiB。
 # max_upload_bytes: 1073741824
 # max_file_meta_bytes: 10485760  # 文件自定义 meta 完整 JSON 上限（默认 10 MiB）

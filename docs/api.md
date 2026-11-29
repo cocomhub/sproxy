@@ -1397,6 +1397,66 @@ sproxy_gc_cycles 42
 `debug_pprof_enabled: true` 显式开启（默认关 = 404），且必须经 SproxySig/APIKey 认证（未认证 401）。
 启用状态启动日志可观测（安全开关铁律）。
 
+### 远程卷本地缓存池指标（`GET /metrics`，2026-11-27）
+
+远程卷本地缓存池（`cache_pools`）的命中率、淘汰量、核对结果与逐池用量。
+**前缀刻意用 `sproxy_remote_cache_*`**：与上方 `sproxy_volume_cache_*`（卷状态**内存**缓存，
+list 数据源）是**不同子系统**，近名会让面板把两个语义混在一起。
+
+```
+sproxy_remote_cache_hits_total            # 命中（读由本地缓存提供）
+sproxy_remote_cache_misses_total          # 未命中（回源到远端卷）
+sproxy_remote_cache_hit_latency_seconds   # 命中服务延迟直方图（本地打开 + 读）
+sproxy_remote_cache_evicted_entries_total # 后台 LRU 淘汰的条目数
+sproxy_remote_cache_evicted_bytes_total   # 淘汰释放的字节
+sproxy_remote_cache_verify_checked_total  # 与远端核对过的条目数
+sproxy_remote_cache_verify_mismatch_total # 核对发现陈旧/远端缺失并被清出的条目数
+sproxy_remote_cache_tee_fail_total        # 写穿本地副本落盘失败（远端写不受影响）
+sproxy_remote_cache_degraded_total        # 本可缓存但因缓存不可用（无盘/盘满/水位）而直连远端
+sproxy_remote_cache_panic_recovered_total # 缓存层 panic 被 recover 并 fail-open 的次数（代码缺陷信号，非容量）
+sproxy_remote_cache_total_entries         # 全部池的条目数（完整 + 窗口部分条目）
+sproxy_remote_cache_total_local_only      # 全部池的 local_only 条数（不可淘汰，待补传）
+sproxy_remote_cache_total_used_bytes      # 全部池的记账字节
+sproxy_remote_cache_total_capacity_bytes  # 全部固定上限盘的容量合计
+```
+
+带标签序列（`pool` / `volume` / `state` / `storage` / `reason`）：
+
+```
+sproxy_remote_cache_used_bytes{pool="default"}
+sproxy_remote_cache_capacity_bytes{pool="default"}
+sproxy_remote_cache_storage_used_bytes{pool="default",storage="0"}
+sproxy_remote_cache_storage_capacity_bytes{pool="default",storage="0"}
+sproxy_remote_cache_entries{pool="default",volume="media",state="clean"}
+sproxy_remote_cache_bytes{pool="default",volume="media",state="local_only"}
+sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="remote_existed"}
+sproxy_remote_cache_flushes_total{pool="default"}          # 主状态快照落盘次数（合并落盘）
+sproxy_remote_cache_access_flushes_total{pool="default"}   # accessAt 侧文件落盘次数（纯读也只动这里）
+sproxy_remote_cache_flush_max_nanos{pool="default"}        # 单次落盘峰值耗时
+sproxy_remote_cache_snapshot_calls_total{pool="default"}   # 全表 Snapshot() 调用次数
+sproxy_remote_cache_snapshot_max_nanos{pool="default"}     # 单次全表快照峰值耗时
+sproxy_remote_cache_evict_rounds_total{pool="default"}     # 淘汰轮次
+sproxy_remote_cache_evict_max_nanos{pool="default"}        # 单轮淘汰峰值耗时
+sproxy_remote_cache_verify_rounds_total{pool="default"}    # 核对轮次
+sproxy_remote_cache_verify_max_nanos{pool="default"}       # 单轮核对峰值耗时
+```
+
+- 未装配任何缓存池 ⇒ 整段不输出（不伪造 0）；
+- 指标是进程内累计，重启归零；命中延迟只统计命中（未命中的远端 RTT 会淹没信号）；
+- **命中率口径**：`hits_total`/`misses_total` 按**读调用**计——整文件读每次 `OpenRead` 记一次；
+  区间读按 **4 MiB 对齐窗口**计（每个窗口的本地命中或回源各记一次）；被策略判定为 `nocache`
+  的读**不进入**命中率统计（它不是「缓存失效」，而是「不缓存」）；
+- **条目口径**：`entries`/`bytes` 来自状态库快照（完整条目 + 区间窗口部分条目）；`*_used_bytes`
+  是池记账（含在途预留），两者不是同一口径。按卷聚合结果按状态库 generation 缓存，
+  条目集不变时抓取**不重建** map（百万级池不会每 15s 重复分配/锁争用）；
+- `local_only_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
+  （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）；
+- **性能观测族**（`flushes_total`/`access_flushes_total`/`*_max_nanos`/`evict_*`/`verify_*`）
+  用于定位「纯读重写整库」「淘汰/核对在池锁内做全表工作」一类回归：`access_flushes_total`
+  增长而 `flushes_total` 不动是正常（纯读只推进 LRU 精度）；`snapshot_calls_total` 在读写
+  路径上应基本平稳（淘汰/核对候选走不排序遍历与按盘/按文件索引）。这些值也从
+  `GET /api/cache/pools` 的 `ops` 分区原样暴露。
+
 ### SLO 指标（`GET /metrics`，roadmap 11.10-H3）
 
 请求处理延迟直方图 + Apdex 评分（标准库手写无锁实现，无 prometheus client 依赖）——支撑
@@ -1522,9 +1582,9 @@ POST /api/volumes/refresh?volume=<卷名>   # 只清该卷状态缓存（本地�
 
 ## 卷详情与设置分区
 
-通用容器：卷详情列出一个卷的**可调配置分区**，每个分区自带字段 schema 与当前值。首个（也是当前唯一）
-分区是 secretdata 卷的 `block_policy`（分块规则）；后续卷型新增配置只需实现后端能力，**路由与前端
-形态不变**。
+通用容器：卷详情列出一个卷的**可调配置分区**，每个分区自带字段 schema 与当前值。当前分区：
+secretdata 卷的 `block_policy`（分块规则）、开启缓存池的远程卷的 `cache`（本地缓存开关）。
+后续卷型新增配置只需实现后端能力，**路由与前端形态不变**。
 
 ### GET /api/volumes/{name}/detail
 
@@ -1582,7 +1642,7 @@ POST /api/volumes/refresh?volume=<卷名>   # 只清该卷状态缓存（本地�
 
 ### PUT /api/volumes/{name}/settings/{section}
 
-写一个设置分区（当前仅 `block_policy`）。
+写一个设置分区（当前 `block_policy` 或 `cache`）。
 
 - 权限：**卷所有者（用户卷）或 admin（系统/共享卷）**；他人私有卷 `404`（防枚举），
   系统卷非 admin `403`
@@ -1619,9 +1679,162 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   回落到配置文件基线、`volume_default` 表示未配置任何规则
 - **多实例收敛**：`POST /api/volumes/refresh?volume=<卷>` 在重建索引之外会**顺带重载本卷设置**
   （响应与审计按实际结果描述；重载失败会在 message/detail 中显式给出）
-- 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；未装配 StateStore 时分区
-  为 `read_only`、写入返回明确错误。**多实例**：默认单机用本地兜底 StateStore（CAS 仅进程内），
-  多实例须配 `state_store: mongo`，并用 refresh 重载
+- 持久化：`state_store` 后端（键 `volume_policy/<卷名>`，CAS 版本）；默认单机部署**惰性绑定本地
+  兜底 StateStore**（CAS 仅进程内），只有设置持久化后端不可用（装配异常）时分区才 `read_only`。
+  **多实例**须配 `state_store: mongo`，并用 refresh 重载
+
+### 缓存分区（`cache`）
+
+开启缓存池的远程卷多出一个 `cache` 分区（schema 为 `enabled` 单字段；`pool` / `persist_private` /
+`purge_on_disable` 属声明式基线，在 `value.baseline` 里**只读回显**）：
+
+```json
+{
+  "key": "cache", "label": "本地缓存", "read_only": false,
+  "fields": [{"key": "enabled", "label": "启用本地缓存", "type": "bool", "required": false}],
+  "value": {
+    "enabled": true,
+    "pool": "default",
+    "effective_source": "baseline",
+    "baseline": {"enabled": true, "pool": "default", "persist_private": false, "purge_on_disable": false},
+    "version": 0
+  }
+}
+```
+
+- 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），**不删除**已落盘条目；
+  `local_only` 补传不受开关影响。`pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
+- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、池未声明/被禁用/未含本卷
+  ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。私密卷（加密/非直链外部卷）**仍会装饰**
+  （密文前缀在请求期实时判定，运行期新建 secretdata 立即生效）⇒ 有该分区；但未
+  `persist_private` 且无密文前缀命中时策略对明文路径恒 `nocache`，分区里的 `enabled: true`
+  只表示「开关打开」，不表示当前有内容会被缓存。
+- 持久化键 `cache/<卷名>`（与 `volume_policy/` 分离）；首次读写时**惰性绑定本地兜底 StateStore**
+  （默认单机部署即可持久化），只有缓存装配本身不存在时才无该分区。CAS 冲突 `409`。
+- `cache` 分区与装饰器的**存在性判据一致**（含私密卷）：`GET` 列出 ⇔ 装饰器存在 ⇔ 该池
+  可用于本卷。私有上下文下策略仍可能对明文路径 nocache（见上条），`enabled` 只表示开关。
+- 运营指标与池级视图见下节 `/api/cache` 与 [config.md](./config.md)「远程卷本地缓存池」。
+
+## 远程卷本地缓存池（`/api/cache`）
+
+远程卷开启 `extra.cache` 后，读写经本地缓存池加速（设计 `docs/designs/2026-11-27-remote-cache-volume.md`）。
+本节三个端点只服务**运维/诊断**：池与卷的实时用量、`local_only` 积压原因、以及按卷清空。
+鉴权：主 mux `reader`（GET）/`user`（POST），隧道内层 `tunnel`；所有响应经 `internal/httpjson`（R54）。
+
+- `local_only` = 已落本地、尚未上传远端的**唯一副本**：不可淘汰，只能补传成功或**显式强制清空**；
+- 清空默认**拒绝**丢弃 `local_only`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
+  这是「写穿时 `RemoteExisted` 保守记 true / 远端后端无 checksum 能力 ⇒ 条目永不收敛」的唯一出口；
+- **清空授权**：调用者必须是 **admin** 或该卷在**卷 ACL 中归属调用者**（`volumeAllowedFor`）；
+  不满足 ⇒ `403`。**存在性边界（如实标注）**：`404` 表示「该卷未启用缓存或池不可用」；`403`
+  只可能出现在「卷已启用缓存但调用者既非归属者也非 admin」⇒ **`403` 透露了「该卷存在且已启用
+  缓存」这一事实**（不透露具体内容/统计）。写面分类 `user` 只保证「已认证且非 reader」，
+  不足以保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面
+  门禁拒绝清空。
+- **已知边界（卷级 ACL，非 per-owner 前缀）**：配置声明的共享卷（ACL 为 deny/零值 = 默认开放）
+  上，任何已认证 user 都能通过卷 ACL，从而 force 清空该卷内**他人 owner 前缀**的缓存副本。
+  影响面是「他人的缓存副本/待补传副本」，远端源数据不受影响（缓存可重新回源）。需要按 owner
+  隔离时请使用 per-owner 用户卷（其 ACL 只放行创建者）。
+- **读面无 ACL 过滤**：两个 GET 端点按 `reader` 授权、不按 owner 过滤（池名/卷名/用量对
+  reader 可见）；`storages[].root` 已对非 admin 脱敏。
+
+### GET /api/cache/pools
+
+返回各缓存池的用量与条目数（未装配任何池 ⇒ `{"pools": []}`）。
+
+```json
+{"pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
+  "entries": 12, "local_only": 2,
+  "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
+    "max_bytes": 1073741824, "available": 536870912, "available_known": true,
+    "unavailable": false}],
+  "ops": {"flushes": 3, "access_flushes": 41, "flush_nanos_total": 8123400,
+    "flush_nanos_max": 4100200, "snapshot_calls": 6, "snapshot_nanos_max": 1800300,
+    "evict_rounds": 5, "evict_entries": 17, "evict_nanos_max": 2044000,
+    "verify_rounds": 2, "verify_nanos_max": 1500000}}]}
+```
+
+- `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
+  （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
+- `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
+- `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
+- `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
+- `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源）：`flushes`/`access_flushes`
+  是主快照与 `accessAt` 侧文件的落盘次数（**纯读只推进后者，不重写主快照**）；
+  `flush_nanos_max`/`snapshot_nanos_max` 是单次落盘/全表快照的峰值耗时（`snapshot_calls`
+  在正常读写路径上应保持平稳——淘汰/核对候选走不排序的遍历与索引，不做全表快照）；
+  `evict_rounds`/`evict_entries`/`evict_nanos_max` 与 `verify_rounds`/`verify_nanos_max`
+  是后台淘汰与新鲜度核对的轮次数、累计摘除条数与单轮峰值耗时（纳秒）。
+
+### GET /api/cache/volumes/{name}
+
+返回单个卷的缓存统计（该卷未启用缓存 / 池不可用 ⇒ `404`，不伪造空结果）。
+
+```json
+{"volume": "media", "pool": "default", "entries": 5, "bytes": 10240,
+  "states": {"clean": {"entries": 3, "bytes": 6144},
+    "local_only": {"entries": 2, "bytes": 4096},
+    "unverified": {"entries": 0, "bytes": 0}},
+  "local_only": {"count": 2, "bytes": 4096,
+    "reasons": {"remote_existed": 1, "pending_upload": 1}}}
+```
+
+- `reasons` 是**本地可判定**的阻碍原因（按优先级取首个）：
+  - `remote_existed`：写穿收口时远端已存在该对象，补传在远端缺失时**不回写**（防复活）；
+  - `rebuilt`：条目来自启动重建（来源不可信），同样受幽灵保护约束；
+  - `missing_local_hash`：旧快照条目尚无本地内容 hash（下次补传会补算）；
+  - `pending_upload`：无阻塞证据，下次补传会尝试上传；
+- 「远端后端是否提供 checksum 能力」需远端调用，不在本响应内；长期停留在 `remote_existed`
+  且容量吃紧时，确认远端内容后在 **JSON body** 用 `force=true` 调 `POST /api/cache/purge` 显式放弃本地副本。
+
+### POST /api/cache/purge
+
+按卷（可选路径前缀）清空缓存。**变更型**：成功与拒绝均写业务审计 `action=cache_purge`。
+
+```json
+{"volume": "media", "path": "alice/user/archive", "force": false}
+```
+
+- `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配：命中该对象本身**及其整棵
+  子树**（`a` 命中 `a` 与 `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；`force` 见下；
+- `force=false` 且命中范围内存在 `local_only` ⇒ `409`，响应含 `pending`（待补传条数），
+  **不删除任何条目**；此时成功响应**不会出现**（请求先被 409 拒绝）；
+- `force=true` 才连同 `local_only` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
+
+成功响应（无 `local_only` 可丢时 `pending=0`）：
+
+```json
+{"success": true, "removed": 7, "bytes": 20480, "pending": 0}
+```
+
+**部分失败语义**（2026-11-28）：条目摘除（状态库 + 记账）在同一临界区内原子完成；若之后的
+**物理文件删除或状态快照落盘**有失败，请求目标已经达成（这些条目不会再被命中/统计）⇒ 仍返回
+`200` + `success: true`，并带固定类别告警：
+
+```json
+{"success": true, "removed": 7, "bytes": 20480, "pending": 0,
+ "warning": "entries_detached_residual_files"}
+```
+
+- `warning` 当前只有 `entries_detached_residual_files` 一个取值（表示「已摘除、磁盘/快照有残留」，
+  残留由下次启动重建收敛）；审计仍记 `success` 并在 `detail` 附 `warn=` 类别；
+- 与之相对，**未执行**（`local_only` 守卫、池重建中、池已关闭）不会改变任何状态 ⇒ `409`
+  （缺参/非法体 `400`、未启用缓存 `404`、其它未执行故障 `500`），审计记 `denied`。
+
+带 `local_only` 且 `force=true` 的成功响应（`pending` 是**被一并丢弃**的待补传条数）：
+
+```json
+{"success": true, "removed": 9, "bytes": 24576, "pending": 2}
+```
+
+- `removed` 是本次**原子**清空实际摘除的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的
+  本地字节数。统计、`local_only` 守卫与摘除在**同一临界区**完成（并发写穿不会造成「检查看不到
+  却被删」）；快照之外并发新增的条目不在本次范围；
+- `pending` 是本次命中范围内 `local_only` 的条数：**成功响应仅可能在 `force=true` 时 >0**
+  （`force=false` 且有 `local_only` 时请求已是 409，不会走成功分支）；
+- 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin（仅当卷已启用缓存）；
+  `404` 该卷未启用缓存/池不可用；`409` 存在 `local_only`（body 含 `pending`）或池正在
+  重建/已关闭（以上均**未执行**）；`500` 其它未执行的失效失败。已执行但有磁盘/快照残留
+  ⇒ `200` + `warning`（见上）。
 
 ## 卷运维（move / rebalance / copy / export / import / backup）
 

@@ -544,6 +544,117 @@ StateStore 全量拉回 + 反序列化；`SetStateStore` 切换后端时两者�
 保证「有派生状态的实现能被缓存层探测到变化」。
 **范围**：本期仅非本地卷（外部/封装）；本地卷沿用既有实现（门禁 R46 登记为只减不增）。
 
+## 远程卷本地缓存（Cache Volume / Cache Pool，2026-11-27）
+
+远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）的**内容**本地缓存：以一组本地目录组成缓存池，
+按远端相对路径 1:1 落盘；读命中直接读本地，未命中回源并回填；写为**同步写穿**（远端成功 ⇒
+本地副本随即成为普通缓存条目）。设计：[docs/designs/2026-11-27-remote-cache-volume.md](./designs/2026-11-27-remote-cache-volume.md)
+（历史设计；现行配置/行为以 [config.md](./config.md) 与 [api.md](./api.md) 为准）。
+
+**与既有「缓存」的边界**：本层只缓存**文件内容**；`pkg/volumestate` 仍是 list/目录视图与
+checksum 派生值的**唯一**缓存提供方（R40），secretdata 的 blocklet 明文/窗口密文/元数据
+L0-L2 分层仍归该卷（见 [secret-volume.md](./secret-volume.md) §3.11）。指标前缀
+`sproxy_remote_cache_*` 与卷状态缓存的 `sproxy_volume_cache_*` 刻意区分（[api.md](./api.md)）。
+
+### 装饰位置与装配
+
+缓存是 `capacity.WrapStorageVolume` **内部**（取到 `raw := be.FS()` 之后、构造 `CapacityFS`
+之前）应用的一个 FS 装饰器，经进程级 `capacity.SetFSDecorator` 一次性设置：
+
+```
+VolumeView(name, ViewUser)
+  → volumestate.Wrap( trusted.Guard( trusted.Wrap( CapacityFS( CachedFS(raw) ) ) ) )
+                                                          ↑ 缓存装饰（本层）
+```
+
+（`CachedFS` 由 `capacity.SetFSDecorator` 在 `WrapStorageVolume` 内套在 `be.FS()` 之上；
+`CapacityFS`/`trusted`/`volumestate` 三段在外层，由既有装配分别提供，缓存不改变它们的语义。）
+
+- **4 个卷装配入口零改动自动继承**（配置卷 / 用户卷 / secretdata / 恢复卷）：装饰发生在唯一
+  构造入口内部，与「节点标识内部自算 ⇒ 不可能漏接」同一先例。
+- **`be.FS()` 次数不变** ⇒ R27 预算不变；不新增第二个 `ExternalBackend` 包装器（不触发
+  R29/R61 的成倍维护）。账本底座始终用**未装饰的 `raw`** ⇒ 容量记账不受缓存影响。
+- **封印在 capacity 之外**：源卷被封装后，`be.FS()` 的全部调用者继承封印装饰器；缓存位于
+  capacity 之内 ⇒ 不会泄露被封数据，也不改变封印语义。
+- 缓存层实现 `sync.FS` 全量 + `Inner()` + `sync.DecoratorCapabilities`（R21/R24），
+  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `local_only`
+  与 `unverified && Rebuilt` 合成本地元信息——两者远端证据未确认；**非 `Rebuilt` 的
+  `unverified`（代数回滚降级）Stat 仍透传远端**，与 OpenRead 可读本地的差异依赖后台核对
+  收敛，这是安全优先的已知边界：Stat 被存在性门消费，合成本地存在性会误判远端有文件），
+  `OpenRangeRead` 自行实现
+  （4 MiB 对齐窗口，避免窗口读绕过缓存）。
+- **区间读的已知边界**（本波登记，暂不修改）：
+  - **远端大小短 TTL 缓存**（`FSOptions.SizeCacheTTL`，默认 2s，可设为负值关闭）：满窗部分
+    条目命中需要一次远端大小确认，缓存避免 1 GB 顺序读（256 个 4 MiB 窗口）打 256 次 Stat；
+    写/删/改名/显式失效按路径精确清掉。带外变更最坏在 TTL 内不可见（与 `ttl_verify` 同域）。
+  - **条目窗口的外截短**：文件在缓存后被**带外截短**时，尾部窗口的部分条目仍会按旧长度
+    被 `serveRange` 读到（大小确认只拦「请求终点越出远端大小」，不逐窗口复核内容长度）；
+    收敛依赖 `ttl_verify`。整文件条目同理（其 Size 是填充时观测值）。
+  - **读路径符号链接**（P2-2，安全根治）：条目打开一律**拒绝**路径上的符号链接，与旧
+    `Pool.Lookup` 的 `Lstat` 同口径——缓存根内被放入的链接不得让读路径读到另一份缓存文件
+    的字节。**不能依赖 `Root.OpenFile(..., O_NOFOLLOW)`**：Go 的 `os.Root` 在两平台都会把
+    末段 `ELOOP` 交给 `checkSymlink` ⇒ 沿**根内**目标重新解析并跟随，只拒绝越根链接
+    （WSL 实测：`link.bin -> target.bin` 相对链接能读到 target 字节）。实现按平台：
+    - **Linux**：`openat2(RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS)`
+      （内核 <5.6 回落逐段 `openat`）；**其他 Unix**：逐段 `openat(O_NOFOLLOW|O_DIRECTORY)`。
+      判定与打开是同一次系统调用 ⇒ **无 TOCTOU 窗口**；路径上任一链接（含中间段）即未命中。
+    - **Windows / js**：无 openat 等价物 ⇒ `Lstat` 判非链接 + `Open`（两次解析），
+      存在「检查后换成链接」的窗口（最坏读到根内另一份缓存文件，`os.Root` 保证不越根）。
+      该窗口由**启动期独占校验**兜底：盘根必须仅服务账号可写（Unix 校验 mode 无
+      group/other 写；Windows 校验 DACL 未向宽派主体——World/Users/Authenticated Users/
+      INTERACTIVE/LOCAL/任意域 Domain Users·Domain Computers——授予写类访问；sproxy
+      **自建**目录时写入 protected DACL 阻断父目录继承，避免被继承的可写 ACE 误伤），
+      校验失败 ⇒ 该盘不可用（缓存是加速层，不阻断启动）。Windows junction/重解析点不表现为
+      `ModeSymlink`，但打开后 `IsRegular` 判定兜住（非普通文件 ⇒ 按未命中回源）。
+      部署前提（见 `docs/config.md`）：盘根**及其父目录**均由服务账号独占（父目录可写可整体
+      替换根，绕过本校验）；本校验只覆盖盘根自身 ACL。
+  - **亲和与并发 `BeginWrite`**：文件亲和随「该文件全部条目已摘除」回收（淘汰/失效/自愈）；
+    并发 `BeginWrite` 在回收后的同一瞬间可能重新 `Bind`，两者并发安全（`Bind` 首次绑定优先），
+    无数据面影响。
+- 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
+  远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
+  （清单：代数/`locals_complete`/分片名单）+ `<pool>.d/<N>.json`（按盘索引分片，独立子目录）
+  + `<pool>.localonly.json`（该代完整 `local_only` 键集）+ `<pool>.access.json`（`accessAt`
+  侧文件）的多文件快照（非 WAL；纯读不重写主快照；写序 local_only→分片→清单，代数不匹配时
+  保守合并，绝不丢唯一副本）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
+  Windows 降级为仅进程内互斥）；缓存故障一律 fail-open，不阻断启动与业务。
+
+### staging provider
+
+`pkg/sync.StagingProvider`（能力接口，与 `StagedPathReuse` 同域）的唯一实现在
+`pkg/volume/cache`：中间文件落 `<缓存盘>/.sproxy-staging/<rel>.<nonce>.tmp`，`CommitStaging`
+把中间文件转正为 `clean` 条目——语义前提是**调用方已成功写入远端**（与写穿一致）。
+装配层经 `sync.Innermost` 注入到外部上传后端（当前为 `baidupcs` 且其 `extra.local_root`
+**未配置**时）；分配失败 fail-open 回退既有临时目录。已知边界：cloud 转存 / 备份 / 归档转存 /
+分块上传在途文件**未接入**；外部上传同时经写穿 tee 回填 ⇒ 存在**瞬时 2× 池占用与写放大**
+（已知取舍，消除需后续让 provider 与 CachedFS 共用同一 staging，未排期）。
+
+### 核对与恢复 worker
+
+- 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
+  之后、对外服务之前），`close` 时先清装饰器 → 取消 ctx → `recoverWG.Wait()`（等按卷补传退出）
+  → `StopVerify` → 停淘汰 worker → 关池 → 释放盘锁。核对 `Stat` 经 `sync.Innermost(view)`
+  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `local_only` 与 `unverified && Rebuilt`
+  会合成元信息，不能当远端事实），
+  并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删。
+  **同池实际被装饰卷 >1 时不启动核对**（`StatFunc` 只接收 `(ctx, rel)`，不含卷名 ⇒ 无法路由正确卷，
+  猜给任一卷会误删他人缓存）。静态配置层面进一步由启动校验要求**一池一卷**（同一池被 >1 个远程
+  内容卷引用即拒绝：缓存物理名不含卷名，多卷共池会让同相对路径共用同一份文件）；覆盖多卷共池需
+  同时扩展 `cache.StatFunc` 携带 `EntryRef`（含 Volume）与物理名卷维度，属后续独立任务。
+- `local_only` 补传：注册为统一恢复协调器的 `Legacy{Kind:"cache"}`（R37 唯一编排），启动期全池
+  扫描、运行期晚装配卷按卷触发；经完整装饰链的卷视图反向上传 ⇒ 容量账本 / 可信 sidecar /
+  volumestate 失效齐全，但**不产生 files 域 checksum 台账 / 审计事件**。幽灵保护：重建来源
+  （`rebuilt`）或写穿时远端已存在（`RemoteExisted` 保守记 true）的条目在远端缺失时**不复活**；
+  远端后端普遍无 checksum 能力 ⇒ 这类 `local_only` 可能永久滞留且不可淘汰，运维出口是
+  `POST /api/cache/purge`（body `{"volume": "<卷名>", "force": true}`；`force` 只从 JSON body 读，
+  query 参数不被解析）确认远端内容后显式放弃本地副本。
+- 库内不拉起裸 goroutine+ticker：worker 全部由装配层显式 `Start/Stop`（与 `pkg/recovery`、
+  `pkg/server/scheduler` 同一纪律）。**唯一例外：缓存池状态库的合并落盘 flusher 与池同生命周期**
+  （`Pool.Open` 自动启动 30s ticker，`Pool.Close` 先停 flusher 再同步收尾并 join）——因为
+  `--ui-only` / 晚启动路径未必跑到装配层的 worker 接线，而状态库（尤其 `local_only` 记录）落盘
+  不能依赖装配层是否执行到某一行；`StartFlusher`/`StopFlusher` 仅留给测试与特殊生命周期。
+  `local_only` 提交另在 `commitEntry` 内**同步落盘**（唯一本地副本，不等 30s 合并窗口）。
+
 ## 可信卷（Trusted Volume：完整性 sidecar + 元信息隔离 + 卷级容量）
 
 「可信卷」把「读回内容 == 写入内容」从**约定**升级为**结构性不变量**：服务端为每个文件维护一份

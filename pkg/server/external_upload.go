@@ -72,6 +72,27 @@ func (s *externalUploadSink) WriteFile(ctx context.Context, path string, r io.Re
 	return s.fs.WriteFile(ctx, syncpkg.LogicalKey{}, key, r, size, mtime)
 }
 
+// WriteFromStagedPath 实现 `sync.StagedPathReuse`：把调用方已落盘的本地文件直接交给卷
+// 写面（零额外拷贝），键映射与 WriteFile 同一份 `ownerKey`（单一实现，不另写键算法）。
+//
+// 为什么走能力接口而不是把路径塞进 ctx（C1 修复）：ctx 会被内层写面原样继承——trusted
+// 写 `.meta` sidecar、secretdata 上传密文块都用同一 ctx ⇒ 会误把明文 staging 文件当作
+// 各自内容（sidecar 变整份明文、密文上传传明文）。能力接口让每个处理层按自己的语义消费
+// 同一路径（trusted 据它算分块哈希、secretdata 据它加密）。
+//
+// 底层 FS 未实现该能力 ⇒ 返回 ErrUnsupported（调用方回退流式 WriteFile）。
+func (s *externalUploadSink) WriteFromStagedPath(ctx context.Context, path, stagedPath string, size, mtime int64) error {
+	sp, ok := s.fs.(syncpkg.StagedPathReuse)
+	if !ok {
+		return fmt.Errorf("外部卷未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
+	}
+	key, err := s.ownerKey(path)
+	if err != nil {
+		return err
+	}
+	return sp.WriteFromStagedPath(ctx, key, stagedPath, size, mtime)
+}
+
 // RegisterMeta 实现 syncpkg.MetaRegistrar：presign 直传登记时把内容大小/整文件 sha256
 // 交给卷写面生成 sidecar（不重读直传内容）。
 func (s *externalUploadSink) RegisterMeta(ctx context.Context, path string, size int64, sha256 string, mtime int64, extra map[string]any) error {
@@ -114,6 +135,7 @@ func (s *externalUploadSink) Remove(ctx context.Context, path string) error {
 	return s.fs.Delete(ctx, key)
 }
 
-// 编译期断言：externalUploadSink 实现 files.UploadSink。
+// 编译期断言：externalUploadSink 实现 files.UploadSink（+ 可选 staging 路径复用能力）。
 var _ files.UploadSink = (*externalUploadSink)(nil)
 var _ syncpkg.MetaRegistrar = (*externalUploadSink)(nil)
+var _ syncpkg.StagedPathReuse = (*externalUploadSink)(nil)

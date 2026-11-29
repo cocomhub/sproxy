@@ -209,6 +209,12 @@
     if (name === 'verify' && window.v2verify) { window.v2verify.init(); }
     if (name === 'access' && window.v2access) { window.v2access.init(); }
     if (name === 'volumes' && window.v2volumes) { window.v2volumes.init(); }
+    if (name === 'cache' && window.cachePools) { window.cachePools.init(); }
+    if (name === 'cache' && !window.cachePools) {
+      // 缓存池分区在 cache-pools.js 缺失时不能静默空白：显式提示（排障入口）。
+      var cpEmpty = el('v2-cp-empty');
+      if (cpEmpty) { cpEmpty.hidden = false; }
+    }
     if (name === 'shares' && window.v2shares) { window.v2shares.init(); }
     if (name === 'mesh' && window.v2mesh) { window.v2mesh.initMesh(); }
     if (name === 'hub' && window.v2mesh) { window.v2mesh.initHub(); }
@@ -231,7 +237,7 @@
     if (!r) { return true; }
     return size >= r[0] && size < r[1];
   }
-  var CS_ORDER = ['overview', 'tasks', 'issues', 'audit', 'config', 'notify', 'verify', 'access', 'volumes', 'mesh', 'hub', 'shares'];
+  var CS_ORDER = ['overview', 'tasks', 'issues', 'audit', 'config', 'notify', 'verify', 'access', 'volumes', 'cache', 'mesh', 'hub', 'shares'];
 
   function taskVolume(t) { return (t.transfer && t.transfer.volume) || ''; }
 

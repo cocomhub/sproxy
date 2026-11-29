@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // defaultMetaCacheBytes 是元数据内存缓存 L1b 的默认字节预算（256 MiB）。
@@ -38,17 +39,18 @@ func metaSizeBytes(m *shardseal.Meta) int64 {
 
 // metaEntryCache 是元数据的内存 LRU 缓存（L1b），键为**逻辑相对路径 rel**
 // （与 `s.index` 同键 ⇒ 淘汰时可直接回查并清空 `metaEntry.meta`）。
+// 淘汰语义复用能力包 `pkg/sync.BudgetLRU`（全仓唯一实现）。
 type metaEntryCache struct {
-	*budgetLRU[*shardseal.Meta]
+	*syncpkg.BudgetLRU[*shardseal.Meta]
 }
 
 // newMetaEntryCache 构造 L1b；budget<0 关闭（返回 nil，各方法对 nil 接收者安全）。
 func newMetaEntryCache(budget int64) *metaEntryCache {
-	inner := newBudgetLRU[*shardseal.Meta](budget, defaultMetaCacheBytes, metaSizeBytes)
+	inner := syncpkg.NewBudgetLRU[*shardseal.Meta](budget, defaultMetaCacheBytes, metaSizeBytes)
 	if inner == nil {
 		return nil
 	}
-	return &metaEntryCache{budgetLRU: inner}
+	return &metaEntryCache{BudgetLRU: inner}
 }
 
 // metaLoadConcurrency 返回「同时加载 meta」的安全并发上限。

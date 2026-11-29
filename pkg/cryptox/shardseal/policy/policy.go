@@ -11,14 +11,16 @@
 //
 // 校验与编译是**同一份实现**（Compile）：静态配置、运行期写入、装配载入三处共用，
 // 不存在「一处严一处松」的漂移。所有拒因都带规则下标，便于 UI 精确定位。
+//
+// 「路径正则 + 体积区间 + 优先级」的匹配内核在 pkg/matchrule（与缓存策略共用同一份实现），
+// 本包只补充 Mode/Note 等分块领域字段与相应的领域校验。
 package policy
 
 import (
 	"fmt"
-	"regexp"
-	"sort"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	"github.com/cocomhub/sproxy/pkg/matchrule"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 )
 
@@ -44,7 +46,8 @@ const (
 type Rule struct {
 	// PathRegex 匹配**用户可见相对路径**（`<owner>/user/<rel>` 剥离后的 `<rel>`）。
 	//
-	// **匹配语义 = 子串匹配（非整串）**：直接用 regexp.MatchString，不加 `^`/`$` 包装。
+	// **匹配语义 = 子串匹配（非整串）**：由 pkg/matchrule 以 regexp.MatchString 实现，不加
+	// `^`/`$` 包装。
 	// 因此 `\.jpg$` 命中 `photos/a.jpg`、`^archive/` 命中 `archive/x.zip`、`^photos/` 命中
 	// `photos/2026/a.png`——这些正是用户会写的形态。若改成整串匹配，`\.jpg$` 就只等于
 	// 「文件名叫 .jpg」，规则形同废纸（设计文档 §3.1 早先写「整串匹配」已按实测订正）。
@@ -67,16 +70,13 @@ type Policy struct {
 	Version int64  `json:"version"`
 }
 
-// compiledRule 是 Rule 的运行期形态（正则已编译）。
-type compiledRule struct {
-	rule Rule
-	re   *regexp.Regexp
-}
-
 // Compiled 是编译后的只读规则快照：可被多 goroutine 并发使用（构造后不再变）。
 // nil *Compiled 表示「无规则」⇒ 调用方回落卷默认策略。
 type Compiled struct {
-	rules   []compiledRule
+	// inner 承载路径正则/体积区间/优先级的编译与匹配（pkg/matchrule 单一实现）。
+	inner *matchrule.Compiled
+	// rules 保持**声明顺序**（与 inner 的声明下标一一对应）。
+	rules   []Rule
 	version int64
 }
 
@@ -85,49 +85,50 @@ type Compiled struct {
 // volumeBlockMax 是卷级 block_policy.max（≤0 = 未知，跳过该条比较）：规则允许的块大小
 // 不得超过卷级上界——因为配额上界（PhysBound）按卷级 max 折算，规则块超出会让物理上界
 // 被低估。校验失败返回 error（含规则下标）。
+//
+// 正则编译委托 pkg/matchrule（与缓存策略共用同一实现），本包只做分块领域校验。
 func Compile(p Policy, volumeBlockMax int64) (*Compiled, error) {
 	if len(p.Rules) > MaxRules {
 		return nil, fmt.Errorf("policy: 规则条数 %d 超过上限 %d", len(p.Rules), MaxRules)
 	}
-	out := &Compiled{rules: make([]compiledRule, 0, len(p.Rules)), version: p.Version}
+	rules := make([]Rule, len(p.Rules))
+	matchRules := make([]matchrule.Rule, len(p.Rules))
 	for i, r := range p.Rules {
-		re, err := compileRule(i, r, volumeBlockMax)
-		if err != nil {
+		if err := validateRule(i, r, volumeBlockMax); err != nil {
 			return nil, err
 		}
-		out.rules = append(out.rules, compiledRule{rule: r, re: re})
+		rules[i] = r
+		matchRules[i] = matchrule.Rule{
+			Match:    r.PathRegex,
+			MinBytes: int64(r.MinSize),
+			MaxBytes: int64(r.MaxSize),
+			Priority: r.Priority,
+		}
 	}
-	// priority 降序 + 声明序稳定（SliceStable 保证同 priority 保持输入顺序）。
-	sort.SliceStable(out.rules, func(a, b int) bool {
-		return out.rules[a].rule.Priority > out.rules[b].rule.Priority
-	})
-	return out, nil
+	inner, err := matchrule.Compile(matchRules)
+	if err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	return &Compiled{inner: inner, rules: rules, version: p.Version}, nil
 }
 
-// compileRule 校验单条规则并编译其正则（错误统一带规则下标）。
-func compileRule(idx int, r Rule, volumeBlockMax int64) (*regexp.Regexp, error) {
+// validateRule 校验单条规则的分块领域约束（错误统一带规则下标）。
+func validateRule(idx int, r Rule, volumeBlockMax int64) error {
 	switch {
 	case r.PathRegex == "":
-		return nil, fmt.Errorf("policy: 规则 %d 的 path_regex 不能为空", idx)
+		return fmt.Errorf("policy: 规则 %d 的 path_regex 不能为空", idx)
 	case len(r.PathRegex) > MaxRegexLen:
-		return nil, fmt.Errorf("policy: 规则 %d 的 path_regex 长度 %d 超过上限 %d", idx, len(r.PathRegex), MaxRegexLen)
+		return fmt.Errorf("policy: 规则 %d 的 path_regex 长度 %d 超过上限 %d", idx, len(r.PathRegex), MaxRegexLen)
 	case r.Mode != shardseal.BlockModeSingle && r.Mode != shardseal.BlockModeRandom:
-		return nil, fmt.Errorf("policy: 规则 %d 的 mode %q 非法（须为 %q 或 %q）",
+		return fmt.Errorf("policy: 规则 %d 的 mode %q 非法（须为 %q 或 %q）",
 			idx, r.Mode, shardseal.BlockModeSingle, shardseal.BlockModeRandom)
 	case r.MinSize > 0 && r.MaxSize > 0 && r.MinSize > r.MaxSize:
-		return nil, fmt.Errorf("policy: 规则 %d 的 min_size(%d) 大于 max_size(%d)", idx, int64(r.MinSize), int64(r.MaxSize))
+		return fmt.Errorf("policy: 规则 %d 的 min_size(%d) 大于 max_size(%d)", idx, int64(r.MinSize), int64(r.MaxSize))
 	}
-	if err := validateSingleSize(idx, r, volumeBlockMax); err != nil {
-		return nil, err
-	}
-	re, err := regexp.Compile(r.PathRegex)
-	if err != nil {
-		return nil, fmt.Errorf("policy: 规则 %d 的 path_regex 无法编译: %w", idx, err)
-	}
-	return re, nil
+	return validateSingleSize(idx, r, volumeBlockMax)
 }
 
-// validateSingleSize 校验 single 模式的体积上限约束（拆出以控制 compileRule 的认知复杂度）。
+// validateSingleSize 校验 single 模式的体积上限约束（拆出以控制 validateRule 的认知复杂度）。
 func validateSingleSize(idx int, r Rule, volumeBlockMax int64) error {
 	if r.Mode != shardseal.BlockModeSingle {
 		return nil
@@ -148,35 +149,17 @@ func validateSingleSize(idx int, r Rule, volumeBlockMax int64) error {
 // Resolve 返回命中的规则副本（调用方不可改内部状态）。首命中即停（已按 priority 降序）。
 //
 // size < 0（未知长度）时**忽略体积约束**、只按路径匹配——防御未来调用方（当前两条写路径
-// 都保证 size ≥ 0，见设计 §5.1）。
+// 都保证 size ≥ 0，见设计 §5.1）。匹配与体积判定委托 pkg/matchrule，本包只把命中下标
+// 回映为带 Mode/Note 的完整规则。
 func (c *Compiled) Resolve(userRel string, size int64) (Rule, bool) {
 	if c == nil {
 		return Rule{}, false
 	}
-	for _, cr := range c.rules {
-		if !cr.re.MatchString(userRel) {
-			continue
-		}
-		if !sizeInRange(cr.rule, size) {
-			continue
-		}
-		return cloneRule(cr.rule), true
+	idx, ok := c.inner.ResolveIndex(userRel, size)
+	if !ok {
+		return Rule{}, false
 	}
-	return Rule{}, false
-}
-
-// sizeInRange 判定 size 是否落在规则的体积闭区间内（size<0 视作不参与约束）。
-func sizeInRange(r Rule, size int64) bool {
-	if size < 0 {
-		return true
-	}
-	if r.MinSize > 0 && size < int64(r.MinSize) {
-		return false
-	}
-	if r.MaxSize > 0 && size > int64(r.MaxSize) {
-		return false
-	}
-	return true
+	return cloneRule(c.rules[idx]), true
 }
 
 // HasRules 报告是否至少有一条规则（**零分配**，供写路径热路径判空用）。
@@ -184,20 +167,19 @@ func sizeInRange(r Rule, size int64) bool {
 // 为什么不能直接用 len(Rules())>0：Rules() 每次都 make 新切片并逐条 clone，而该判空在
 // 每次文件写入时都会执行（secretdata 写路径）⇒ 给热路径平白增加 O(规则数) 分配。
 func (c *Compiled) HasRules() bool {
-	if c == nil {
-		return false
-	}
-	return len(c.rules) > 0
+	return c != nil && c.inner.Len() > 0
 }
 
-// Rules 返回规则副本（API 回显用；调用方可自由修改）。
+// Rules 返回规则副本（API 回显用；调用方可自由修改）。顺序与匹配顺序一致
+// （priority 降序 + 同 priority 声明序）——UI 文案「按 priority 降序，首命中生效」依赖此顺序。
 func (c *Compiled) Rules() []Rule {
 	if c == nil {
 		return nil
 	}
-	out := make([]Rule, 0, len(c.rules))
-	for _, cr := range c.rules {
-		out = append(out, cloneRule(cr.rule))
+	order := c.inner.Order()
+	out := make([]Rule, 0, len(order))
+	for _, idx := range order {
+		out = append(out, cloneRule(c.rules[idx]))
 	}
 	return out
 }

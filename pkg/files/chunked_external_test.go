@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -23,6 +24,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -73,6 +75,14 @@ type fakeExternalSink struct {
 	truncateWrite bool
 	// writeCount 记录 WriteFile 实际调用次数（重试次数断言用）。
 	writeCount int
+	// stagedPath 是写面经 `WriteFromStagedPath` 收到的已暂存路径（空 = 未走该通道）。
+	stagedPath string
+	// ctxStaged 是流式通道在 ctx 里看到的 staged 路径（必须恒空）。
+	ctxStaged string
+	// stagedAttempts 是 WriteFromStagedPath 调用次数（回退分支断言）。
+	stagedAttempts int
+	// disableStaged=true 时 WriteFromStagedPath 返回 ErrUnsupported（强制回退）。
+	disableStaged bool
 	// onWrite 非 nil 时在每次真实写入前调用（模拟远端/加密卷在**写入期**经 ctx 上报阶段
 	// 进度）。默认 nil = 既有用例零变化。
 	onWrite func(ctx context.Context)
@@ -89,7 +99,30 @@ func (f *fakeExternalSink) MakeDir(_ context.Context, path string) error {
 	return nil
 }
 
-func (f *fakeExternalSink) WriteFile(ctx context.Context, path string, r io.Reader, _ /*size*/, _ /*mtime*/ int64) error {
+func (f *fakeExternalSink) WriteFile(ctx context.Context, path string, r io.Reader, size, mtime int64) error {
+	return f.write(ctx, path, r, size, mtime, "")
+}
+
+// WriteFromStagedPath 实现 `sync.StagedPathReuse`（写面直接消费调用方已落盘文件）。
+// disableStaged=true 时按「底层未实现」返回 ErrUnsupported（覆盖回退分支）。
+func (f *fakeExternalSink) WriteFromStagedPath(ctx context.Context, path, stagedPath string, size, mtime int64) error {
+	f.mu.Lock()
+	f.stagedAttempts++
+	disabled := f.disableStaged
+	f.mu.Unlock()
+	if disabled {
+		return fmt.Errorf("fake sink 未实现: %w", syncpkg.ErrUnsupported)
+	}
+	fp, err := os.Open(stagedPath)
+	if err != nil {
+		return err
+	}
+	defer fp.Close()
+	return f.write(ctx, path, fp, size, mtime, stagedPath)
+}
+
+// write 是两种写通道的共同实现（重试/截断/进度注入等测试钩子只在同一处）。
+func (f *fakeExternalSink) write(ctx context.Context, path string, r io.Reader, _ /*size*/, _ /*mtime*/ int64, stagedPath string) error {
 	f.mu.Lock()
 	f.writeCount++
 	failing := f.failWrite != nil && (f.failWriteTimes < 0 || f.failWriteTimes > 0)
@@ -97,6 +130,14 @@ func (f *fakeExternalSink) WriteFile(ctx context.Context, path string, r io.Read
 		f.failWriteTimes--
 	}
 	onWrite := f.onWrite
+	if stagedPath != "" {
+		f.stagedPath = stagedPath
+	}
+	// 记录**流式通道**收到的 ctx staged 路径：完成路径绝不应再经 ctx 透传（C1 修复的
+	// 回归断言）；非空即证明有人又把路径塞回了 ctx。
+	if staged, ok := syncpkg.StagedLocalPathFrom(ctx); ok {
+		f.ctxStaged = staged
+	}
 	f.mu.Unlock()
 	if failing {
 		return f.failWrite
@@ -115,6 +156,20 @@ func (f *fakeExternalSink) WriteFile(ctx context.Context, path string, r io.Read
 	}
 	f.files[path] = b
 	return nil
+}
+
+// stagedPathOf 返回写面经 `WriteFromStagedPath` 通道收到的已暂存路径（空 = 未走该通道）。
+func (f *fakeExternalSink) stagedPathOf() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stagedPath
+}
+
+// ctxStagedOf 返回流式通道在 ctx 里看到的 staged 路径（必须恒空——C1 回归）。
+func (f *fakeExternalSink) ctxStagedOf() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ctxStaged
 }
 
 // writeAttempts 返回 WriteFile 累计调用次数（重试次数断言）。
@@ -460,6 +515,44 @@ func TestChunkedUpload_ExternalVolume_StagingThenTransfer(t *testing.T) {
 	// 避免与其它卷的同名文件互相覆盖。
 	if cs, ok := env.cs.GetInVolume("v-ext", "user/"+filename); !ok || cs != sha256Hex(content) {
 		t.Fatalf("checksum 台账未登记或值不符: %q ok=%v", cs, ok)
+	}
+	// 5) 中间态收敛（任务 15 / C1）：转存源经写面 `WriteFromStagedPath` 通道交付（零额外
+	// 拷贝）；**绝不**经 ctx 透传（会污染 sidecar/密文上传的语义）。
+	staged := env.sink.stagedPathOf()
+	if staged == "" {
+		t.Fatal("complete 转存必须经 WriteFromStagedPath 通道交付 staging 整文件路径")
+	}
+	if got := env.sink.ctxStagedOf(); got != "" {
+		t.Fatalf("转存绝不把路径塞进 ctx（C1）：%q", got)
+	}
+	if fi, serr := os.Stat(staged); serr != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("下传的已暂存路径必须是本地已有的普通文件: %q err=%v", staged, serr)
+	}
+	if b, rerr := os.ReadFile(staged); rerr != nil || !bytes.Equal(b, content) {
+		t.Fatalf("下传的已暂存路径内容必须等于本次上传内容: err=%v", rerr)
+	}
+}
+
+// TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx 锁定 C1 的回退分支：写面不支持
+// `WriteFromStagedPath`（ErrUnsupported）⇒ 回落流式 `WriteFile`，且**不带**任何 staged ctx。
+func TestChunkedUpload_ExternalVolume_FallsBackWithoutStagedCtx(t *testing.T) {
+	t.Parallel()
+	env := newExternalChunkEnv(t)
+	env.sink.disableStaged = true
+	h := env.handlers(4)
+	content := []byte("fallback-content")
+	out := env.uploadToExternal(t, h, "ext-fallback-1", "dir/fb.bin", content, 4)
+	if out.Code != http.StatusOK {
+		t.Fatalf("complete 状态=%d body=%s", out.Code, out.Body.String())
+	}
+	if env.sink.stagedAttempts == 0 {
+		t.Fatal("不支持的写面也必须先尝试 WriteFromStagedPath（能力探测）")
+	}
+	if got := env.sink.ctxStagedOf(); got != "" {
+		t.Fatalf("回退流式写不得携带 staged ctx（会污染内层 sidecar/密文语义）：%q", got)
+	}
+	if got, ok := env.sink.content("user/dir/fb.bin"); !ok || !bytes.Equal(got, content) {
+		t.Fatalf("回退流式写内容不符: %q ok=%v", got, ok)
 	}
 }
 

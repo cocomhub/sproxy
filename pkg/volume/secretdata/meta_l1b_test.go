@@ -40,15 +40,15 @@ func TestMetaEntryCache_EvictsOnBudget(t *testing.T) {
 	// 预算刚好容纳 1000 个 blocklet 的 meta（1000*191+4096 = 195096）。
 	c := newMetaEntryCache(195096 + 10)
 	m1, m2 := mkMeta(1000), mkMeta(1000)
-	c.put("a", m1)
-	evicted := c.put("b", m2)
+	c.Put("a", m1)
+	evicted := c.Put("b", m2)
 	if len(evicted) != 1 || evicted[0] != "a" {
 		t.Fatalf("应淘汰 a，得到 %v", evicted)
 	}
-	if _, ok := c.get("b"); !ok {
+	if _, ok := c.Get("b"); !ok {
 		t.Fatal("b 应在缓存内")
 	}
-	if _, ok := c.get("a"); ok {
+	if _, ok := c.Get("a"); ok {
 		t.Fatal("a 应已被淘汰")
 	}
 }
@@ -57,11 +57,11 @@ func TestMetaEntryCache_EvictsOnBudget(t *testing.T) {
 func TestMetaEntryCache_SingleOversizeRejected(t *testing.T) {
 	t.Parallel()
 	c := newMetaEntryCache(195096) // 只够一条
-	c.put("keep", mkMeta(1000))
-	if ev := c.put("huge", mkMeta(100000)); ev != nil {
+	c.Put("keep", mkMeta(1000))
+	if ev := c.Put("huge", mkMeta(100000)); ev != nil {
 		t.Fatalf("超预算条目不应挤掉其它条目，却淘汰了 %v", ev)
 	}
-	if _, ok := c.get("keep"); !ok {
+	if _, ok := c.Get("keep"); !ok {
 		t.Fatal("原条目应保持不动")
 	}
 }

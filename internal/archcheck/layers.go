@@ -30,8 +30,14 @@ var Managed = map[string]bool{
 	// pkg/sync 消费；零 pkg/* 内部依赖除 storage/volume（G0）⇒ G0。
 	// 同时承载 FileMeta.Extra 的字段 schema/校验（extra.go：白名单+类型+长度）。
 	"github.com/cocomhub/sproxy/pkg/files/meta": true,
+	// 路径正则 + 体积区间 + 优先级的匹配内核（2026-11-27 缓存卷）：被分块规则引擎
+	// （shardseal/policy，L1）与缓存策略共用；纯标准库、零 pkg/* 依赖 ⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/matchrule": true,
+	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
+	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/volume/cache": true,
 	// secretdata 分块规则引擎（2026-11-26）：Rule/Policy 用户面形状 + Compiled 预编译快照。
-	// 只依赖 shardseal(L0) + units/sizex(L0) ⇒ L1。
+	// 只依赖 shardseal(L0) + units/sizex(L0) + matchrule(L0) ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": true,
 	"github.com/cocomhub/sproxy/pkg/syncmgr":                  true,
 	"github.com/cocomhub/sproxy/pkg/downloader":               true,
@@ -146,6 +152,12 @@ var Levels = map[string]int{
 	// sizex 后 R3 才暴露（2026-10-07 登记）。
 	"github.com/cocomhub/sproxy/pkg/units/sizex": 0,
 	"github.com/cocomhub/sproxy/pkg/volume":      0,
+	// 路径正则 + 体积区间 + 优先级匹配内核（2026-11-27 缓存卷）：仅标准库、零 pkg/* 内部依赖 ⇒ G0；
+	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
+	"github.com/cocomhub/sproxy/pkg/matchrule": 0,
+	// 远程卷本地缓存池（2026-11-27 缓存卷）：pkg/* 依赖为 pkg/storage、pkg/volume、
+	// pkg/matchrule（均 G0）⇒ G0；设计规定仅消费 pkg/sync/units/sizex/waitq 等高/低层 G0 能力。
+	"github.com/cocomhub/sproxy/pkg/volume/cache": 0,
 	// 分块加密算法包（实测只依赖 pkg/plugin ⇒ G0）；分块规则引擎在其上 ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal":        0,
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": 1,

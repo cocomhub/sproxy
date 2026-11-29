@@ -32,6 +32,8 @@ type fakeStorage struct {
 	files     map[string]fakeFile // key → 内容
 	dirs      map[string]struct{} // 目录标记
 	dlinkBase string              // 直链 base（httptest.Server 地址）；空 = 无会话
+	// putErr 非 nil 时 Put/PutFromStagedPath 返回该错误（覆盖上传失败收口路径）。
+	putErr error
 }
 
 type fakeFile struct {
@@ -95,6 +97,12 @@ func (f *fakeStorage) VerifyMany(_ context.Context, items []syncpkg.VerifyItem) 
 }
 
 func (f *fakeStorage) PutFromStagedPath(_ context.Context, key, stagedPath string, size int64, hints *PutHints) (*ObjectMeta, error) {
+	f.mu.Lock()
+	putErr := f.putErr
+	f.mu.Unlock()
+	if putErr != nil {
+		return nil, putErr
+	}
 	data, err := os.ReadFile(stagedPath)
 	if err != nil {
 		return nil, err

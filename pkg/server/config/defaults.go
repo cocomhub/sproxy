@@ -180,6 +180,9 @@ func (c *Config) SetDefaults() {
 	c.applyDefaultCredentials()
 	c.applyDefaultSync()
 	c.applyDefaultHub()
+	// cache_pools 池级缺省值（watermark 0.9 / default_action cache / ttl_verify 24h）。
+	// 无池时为空操作（缺省不启用缓存，零回归）。
+	c.normalizeCacheDefaults()
 }
 
 // applyDefaultBasics 兜底基础字段：监听地址 / Apdex 阈值 / 存储根 / 上传上限 /

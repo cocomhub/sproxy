@@ -86,6 +86,7 @@
     if (empty) { empty.hidden = state.sections.length > 0; }
     state.sections.forEach(function (sec) {
       if (sec && sec.key === 'block_policy') { renderBlockPolicy(sec, box); return; }
+      if (sec && sec.key === 'cache') { renderCacheSection(sec, box); return; }
       box.appendChild(readOnlyCard(sec || {}));
     });
   }
@@ -197,6 +198,240 @@
     card.appendChild(errs);
 
     box.appendChild(card);
+  }
+
+  // ---- 「本地缓存」分区（卷级开关 + 池统计 + 清空）----
+  //
+  // 分区由后端 settings[] 驱动（key=cache，value 为 cacheSettingsView）；纯格式化在
+  // cache-pools.js（window.cachePools）。统计来自 GET /api/cache/volumes/{name}（未启用缓存
+  // 的卷返回 404 —— 必须显式提示，不能伪装成 0 条目）。
+  //
+  // 清空语义（POST /api/cache/purge）：force=false 且存在 local_only ⇒ 409 + pending；
+  // UI 用二次确认（v2confirm）后才发 force=true。**不新增 PATCH 路由**：开关走通用
+  // PUT /api/volumes/{name}/settings/cache。
+
+  function pools() { return typeof window === 'undefined' ? null : window.cachePools; }
+  function enc(s) { return encodeURIComponent(s); }
+
+  function cacheBanner(text, kind) {
+    var box = el('v2-vd-cache-state');
+    if (!box) { return; }
+    box.hidden = !text;
+    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.textContent = text || '';
+  }
+
+  function renderCacheSection(sec, box) {
+    var C = pools();
+    var v = sec.value && typeof sec.value === 'object' ? sec.value : {};
+    var base = v.baseline && typeof v.baseline === 'object' ? v.baseline : {};
+    state.cacheStats = null;
+
+    var card = document.createElement('div');
+    card.className = 'card';
+    card.style.marginTop = '12px';
+
+    var title = document.createElement('div');
+    title.className = 'card-title';
+    title.textContent = sec.label || '本地缓存';
+    card.appendChild(title);
+
+    var note = document.createElement('div');
+    note.className = 'muted';
+    note.style.fontSize = '11.5px';
+    note.textContent = sec.description ||
+      '远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传），已缓存内容保留在本地。';
+    card.appendChild(note);
+
+    var src = document.createElement('div');
+    src.className = 'muted';
+    src.style.fontSize = '11.5px';
+    src.id = 'v2-vd-cache-source';
+    src.textContent = '缓存池：' + (v.pool || '—') + ' · 生效来源：' +
+      (C ? C.cacheSourceLabel(v.effective_source) : (v.effective_source || '—')) +
+      ' · 基线：' + (C ? C.cacheBaselineText(base) : '—');
+    card.appendChild(src);
+
+    if (sec.read_only) {
+      var ro = document.createElement('div');
+      ro.className = 'banner banner-warn';
+      ro.textContent = '该卷未装配设置持久化后端（state_store），开关只读。';
+      card.appendChild(ro);
+    }
+
+    var line = document.createElement('label');
+    line.style.display = 'flex';
+    line.style.alignItems = 'center';
+    line.style.gap = '8px';
+    line.style.marginTop = '8px';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.id = 'v2-vd-cache-enabled';
+    cb.checked = !!v.enabled;
+    cb.disabled = !!sec.read_only;
+    line.appendChild(cb);
+    var cbText = document.createElement('span');
+    cbText.textContent = '启用本地缓存';
+    line.appendChild(cbText);
+    card.appendChild(line);
+
+    var stats = document.createElement('div');
+    stats.id = 'v2-vd-cache-stats';
+    stats.className = 'muted';
+    stats.style.fontSize = '12px';
+    stats.style.marginTop = '6px';
+    stats.textContent = '统计读取中…';
+    card.appendChild(stats);
+
+    var hint = document.createElement('div');
+    hint.className = 'muted';
+    hint.style.fontSize = '11px';
+    hint.textContent = '命中率见服务端 /metrics（sproxy_remote_cache_hits_total / misses_total）。';
+    card.appendChild(hint);
+
+    var bar = document.createElement('div');
+    bar.className = 'toolbar';
+    bar.style.marginTop = '8px';
+
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn-primary btn-sm';
+    save.id = 'v2-vd-cache-save';
+    save.textContent = '保存开关';
+    save.disabled = !!sec.read_only;
+    save.addEventListener('click', function () { saveCache(cb); });
+    bar.appendChild(save);
+
+    var purge = document.createElement('button');
+    purge.type = 'button';
+    purge.className = 'btn btn-danger btn-sm';
+    purge.id = 'v2-vd-cache-purge';
+    purge.textContent = '清空缓存';
+    purge.disabled = purgeBusy;
+    purge.addEventListener('click', purgeCache);
+    bar.appendChild(purge);
+    card.appendChild(bar);
+
+    var errs = document.createElement('div');
+    errs.className = 'banner banner-warn';
+    errs.id = 'v2-vd-cache-state';
+    errs.hidden = true;
+    card.appendChild(errs);
+
+    box.appendChild(card);
+    loadCacheStats(state.name);
+  }
+
+  /** 读取单卷缓存统计（404 = 未启用缓存，显式提示；其它错误展示原因）。 */
+  function loadCacheStats(name) {
+    var statsEl = el('v2-vd-cache-stats');
+    if (!api || !name) { return Promise.resolve(); }
+    return api.request('GET', '/api/cache/volumes/' + enc(name)).then(function (resp) {
+      return resp.text().then(function (txt) {
+        var body = {};
+        if (txt) { try { body = JSON.parse(txt); } catch (e) { body = {}; } }
+        if (resp.status === 404) {
+          state.cacheStats = null;
+          if (statsEl) { statsEl.textContent = '该卷当前未启用缓存（统计不可用）'; }
+          return;
+        }
+        if (!resp.ok) {
+          state.cacheStats = null;
+          if (statsEl) { statsEl.textContent = '统计读取失败：' + (body.message || ('HTTP ' + resp.status)); }
+          return;
+        }
+        state.cacheStats = body;
+        var C = pools();
+        if (statsEl) { statsEl.textContent = C ? C.formatCacheVolumeStats(body) : ''; }
+      });
+    }).catch(function (e) {
+      state.cacheStats = null;
+      if (statsEl) { statsEl.textContent = '统计读取失败：' + (e && e.message ? e.message : e); }
+    });
+  }
+
+  /** 保存卷级开关（唯一可热更字段 enabled；pool/persist_private 属装配期配置）。 */
+  function saveCache(checkbox) {
+    if (!api) { return Promise.resolve(); }
+    var payload = new TextEncoder().encode(JSON.stringify({ enabled: !!checkbox.checked }));
+    return api.json('PUT', '/api/volumes/' + enc(state.name) + '/settings/cache', {
+      body: payload, contentType: 'application/json'
+    }).then(function () {
+      cacheBanner('');
+      if (window.v2toast) { window.v2toast('ok', '缓存开关已保存'); }
+      return openDetail(state.name);
+    }).catch(function (e) {
+      var msg = (e && e.message) || String(e);
+      if (/版本冲突/.test(msg)) {
+        cacheBanner('开关已被他人修改，已重新加载最新版本，请确认后再次保存', 'warn');
+        return openDetail(state.name);
+      }
+      cacheBanner('保存失败：' + msg, 'warn');
+    });
+  }
+
+  /** 清空请求进行中：禁用按钮并阻断重复入口（防连点弹出多个确认框）。 */
+  var purgeBusy = false;
+
+  function setPurgeBusy(busy) {
+    purgeBusy = !!busy;
+    var btn = el('v2-vd-cache-purge');
+    if (btn) { btn.disabled = purgeBusy; }
+  }
+
+  /** 清空缓存：先普通清空；**仅当** 409 且 pending>0（local_only）时二次确认后 force=true。 */
+  function purgeCache() {
+    var C = pools();
+    if (purgeBusy || !window.v2confirm) { return; }
+    var msg = C ? C.cachePurgeConfirmMessage(state.name, state.cacheStats)
+      : ('清空卷 ' + state.name + ' 的本地缓存？远端数据不受影响。');
+    window.v2confirm({ title: '清空本地缓存', message: msg, okText: '清空', danger: true },
+      function () { postPurge(false); });
+  }
+
+  function postPurge(force) {
+    if (!api) { return Promise.resolve(); }
+    setPurgeBusy(true);
+    var payload = { volume: state.name };
+    if (force) { payload.force = true; }
+    return api.request('POST', '/api/cache/purge', {
+      body: new TextEncoder().encode(JSON.stringify(payload)),
+      contentType: 'application/json'
+    }).then(function (resp) {
+      return resp.text().then(function (txt) {
+        var body = {};
+        if (txt) { try { body = JSON.parse(txt); } catch (e) { body = {}; } }
+        // 409 是**多义**状态：只有 local_only 待补传（pending>0）才允许强制丢弃；
+        // ErrRebuilding / ErrPoolClosed 的 409 没有 pending，此时弹「强制丢弃 N 条」会误导且
+        // force=true 仍会被拒——必须显示后端 message 并结束。
+        if (resp.status === 409 && !force && Number(body.pending) > 0) {
+          var C = pools();
+          var pending = Number(body.pending);
+          var msg = C ? C.cachePurgeForceConfirmMessage(state.name, pending)
+            : ('强制丢弃 ' + pending + ' 条尚未补传远端的本地副本？不可恢复。');
+          // 二次确认期间由 modal 遮罩阻断页面点击；先释放 busy，确保用户取消后按钮可用。
+          setPurgeBusy(false);
+          if (window.v2confirm) {
+            window.v2confirm({ title: '存在待补传副本', message: msg, okText: '强制丢弃', danger: true },
+              function () { postPurge(true); });
+          }
+          return;
+        }
+        setPurgeBusy(false);
+        if (!resp.ok) {
+          cacheBanner('清空失败：' + (body.message || ('HTTP ' + resp.status)), 'warn');
+          return;
+        }
+        var C2 = pools();
+        var bytes = C2 ? C2.formatCacheBytes(body.bytes) : String(body.bytes || 0);
+        cacheBanner('');
+        if (window.v2toast) { window.v2toast('ok', '已清空 ' + (body.removed || 0) + ' 条（' + bytes + '）'); }
+        return loadCacheStats(state.name);
+      });
+    }).catch(function (e) {
+      setPurgeBusy(false);
+      cacheBanner('清空失败：' + (e && e.message ? e.message : e), 'warn');
+    });
   }
 
   /** sourceLabel 把 effective_source 翻译成可读文案（排障入口：先看这一行）。 */
@@ -335,6 +570,15 @@
   /** Esc 关闭抽屉（仅当抽屉打开时接管，避免影响命令面板/预览等其它 Esc 语义）。 */
   function onKeydown(e) {
     if (e.key !== 'Escape') { return; }
+    // 抽屉内的确认框（v2confirm）也在 document 级监听 Esc ⇒ 一次按键会触发两个监听器，
+    // **执行顺序 = 注册顺序**，且 confirm 的监听器在首次使用确认框时才懒注册。两道守卫分别
+    // 覆盖一种顺序，缺一不可：
+    //   ① `defaultPrevented`：confirm 先执行（用户此前在控制台用过确认框 ⇒ 其监听器先注册），
+    //      它已 `preventDefault()` 并关闭确认框；此时抽屉不得再关（isOpen 已为 false，②失效）。
+    //   ② `isOpen()`：抽屉先执行（进「卷」分区前从未用过确认框 ⇒ 抽屉监听器先注册），
+    //      确认框仍开着 ⇒ 把 Esc 让给它（它随后自行 preventDefault + close）。
+    if (e.defaultPrevented) { return; }
+    if (window.v2confirm && window.v2confirm.isOpen && window.v2confirm.isOpen()) { return; }
     var d = el('v2-vdrawer');
     if (!d || !d.classList.contains('show')) { return; }
     e.preventDefault();
@@ -353,7 +597,9 @@
     init: init, open: openDetail, close: closeDrawer,
     renderDetail: renderDetail, renderSections: renderSections,
     renderBlockPolicy: renderBlockPolicy, fillRuleRows: fillRuleRows,
-    saveBlockPolicy: saveBlockPolicy
+    saveBlockPolicy: saveBlockPolicy,
+    renderCacheSection: renderCacheSection, loadCacheStats: loadCacheStats,
+    saveCache: saveCache, purgeCache: purgeCache, postPurge: postPurge
   };
   if (typeof window !== 'undefined') { window.v2volumeDrawer = mod; }
 })();

@@ -962,8 +962,8 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := waitLoc(page, "#v2-cs-refresh", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("控制台未渲染: %v", err)
 	}
-	if n, _ := page.Locator(".cs-nav button").Count(); n != 12 {
-		t.Fatalf("控制台分区 = %d，期望 12", n)
+	if n, _ := page.Locator(".cs-nav button").Count(); n != 13 {
+		t.Fatalf("控制台分区 = %d，期望 13", n)
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-cs-kpis').children.length > 0 || !document.querySelector('#v2-cs-state').hidden",

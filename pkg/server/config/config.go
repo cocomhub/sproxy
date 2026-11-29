@@ -929,6 +929,11 @@ type Config struct {
 	// Volumes 卷列表；缺省（nil/空）由 Normalize/Default 合成单默认卷
 	// （name=default, root=StorageRoot），YAML 未配 volumes 时行为与单根布局一致。
 	Volumes []VolumeConfig `yaml:"volumes" mapstructure:"volumes"`
+	// CachePools 是**远程卷本地缓存池**（cache_pools 段，2026-11-27 缓存卷）：
+	// 每个池 = 一组本地存储目录 + 统一水位/淘汰/策略；远程卷经 `extra.cache.pool`
+	// 引用池并开启缓存。缺省空 = 不启用缓存（零回归）。池是静态配置——增删改需重启
+	// 进程（装配期构造 cache.Pool，运行期只读）。字段语义见 pkg/server/config/cache.go。
+	CachePools []CachePoolConfig `yaml:"cache_pools" mapstructure:"cache_pools"`
 	// MirrorInterval 是卷镜像周期任务间隔（volumes[].mirror_to 非空时启用；0 = 关闭，
 	// 零回归）。与 versioning.gc_interval 同构（ticker + stop channel + WaitGroup）。
 	MirrorInterval time.Duration `yaml:"mirror_interval" mapstructure:"mirror_interval"`

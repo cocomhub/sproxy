@@ -308,6 +308,33 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
   重叠）；按目录聚合清单缓存（热字段提升到 L0 后已无必要）。
 - 设计全文：`docs/archive/2026-11-12-secretdata-index-lazy-meta-and-cache-layers.md`。
 
+### 3.11 内容缓存迁移：span/stage 磁盘层 → 缓存池（2026-11-27）
+
+secretdata 原有的两套**内容**磁盘缓存已删除，读加速改由通用「远程卷本地缓存池」承担
+（[config.md](./config.md)「远程卷本地缓存池」/ [architecture.md](./architecture.md)「远程卷本地缓存」）：
+
+| 旧实现 | 现状 |
+|---|---|
+| `span_disk_cache.go`（span 密文磁盘缓存，默认 512 MiB） | **删除**；由缓存池的 4 MiB 对齐窗口部分条目承担。旧配置 `span_cache_dir` / `span_cache_bytes` 启动期**仅内存**映射为专用池 `legacy-<密文目标卷>` + 目标卷 `extra.cache`（不写回配置、不删除旧目录、不迁移旧格式条目） |
+| `stage_downloader.go` 的磁盘落盘 + 清扫 | **删除磁盘部分**；内存 `windowBlobCache`（256 MiB 窗口密文）与前瞻 `lookAheadTracker` 保留 |
+| `blocklet_cache.go`（64 MiB 明文内存） | **保留**（进程内 L1） |
+| 元数据 L0/L1a/L1b/预热/并发闸 | **保留**（§3.10；元数据层与内容缓存是两回事，不并入） |
+
+**窗口对齐与 4 MiB 边界**：缓存池的部分条目按缓存自己的 **4 MiB 对齐窗口**落盘（避免精确区间键
+导致的远端放大；`alignSpanToWindow` 已随旧 span 磁盘层删除，语义由池的窗口对齐承担——池是
+窗口的唯一提供方）；blocklet 边界可与 4 MiB 不等。跨 4 MiB 边界的读只会多**一次** Range 往返
+（对齐窗口尾已裁到文件末尾，**字节不放大**；实测 4 MiB 恰好 1 次、4 MiB+168B 为 2 次且字节等于
+请求量），该放大已接受并有测试锁定。
+
+**salt 不再持久化**：旧 span 磁盘缓存会把每块 32B salt 落盘，重启后首读零远端；现在 salt 只进
+内存 L1 ⇒ **每进程每块首次读多一次 ~28–32B Range**。属实现收敛的既有副作用（旧实现也仅在配置了
+`span_cache_dir` 时才避免），本版接受。
+
+**装配决策（避免双份落盘）**：密文目标卷已声明 `extra.cache` ⇒ 由目标卷的 `CachedFS` 承担加速，
+secretdata **不再**单独缓存；否则回落旧键派生池 / 同名 `default` 池（存在才生效），无池 = 不缓存
+（零回归）。缓存内容**只存密文**：读侧 GCM + 写侧窗口 checksum 双保险，篡改 ⇒ 校验失败 ⇒ 失效该
+对象回源。
+
 ## 4. 寻址
 
 ```
