@@ -151,7 +151,8 @@ return &Backend{ExternalBackend: be, fs: Wrap(data, counter), quota: qv}
   `StagedPathReuse`、`NameLister`、`DirectURLProvider`、`MetaExtraUpdater`、
   `BatchVerifier/RapidRefresher`、`StorageInspector/TreeInspector`、`DirMetaCleaner`、`ContentLocator`、
   `OrphanAuditor/MetaAuditor`。
-- `ListDir`/`Stat`/`MakeDir` **透传**；`Stat` 对 `local_only` 合成元信息（§8.3）。
+- `ListDir`/`Stat`/`MakeDir` **透传**；`Stat` 对 `local_only` 与 `unverified && Rebuilt` 合成元信息（§8.3）。
+  非 `Rebuilt` 的 `unverified`（代数回滚降级）仍透传远端，与 OpenRead 的差异依赖核对收敛（安全优先的已知边界）。
 - `Close` 委托 inner。
 - 后端级能力由 `Backend.ExternalBackend`（原 `be`）继续提供，不经缓存层。
 
@@ -350,7 +351,10 @@ span/stage 后能力净丢失）。实现：命中本地窗口 → 读本地；�
 3. `WriteIfAbsent`：**先探测** `inner.(WriteIfAbsent)`，未实现立即返回 `ErrUnsupported`（**不得消费 reader**）；
    实现则 tee 写穿；inner 返回 `(false,nil)` ⇒ 本地条目标 `clean`（以远端为准）。
 4. `WriteFromStagedPath`（`StagedPathReuse`）：实现为「复制到缓存 + 调 inner」，远端成功转 `clean`。
-5. `Stat`：恒透传远端；**唯一例外**：`local_only` 合成本地元信息（size/mtime），不改变其余语义。
+5. `Stat`：恒透传远端；**唯一例外**：`local_only` 与 `unverified && Rebuilt` 合成本地元信息（size/mtime），
+   不改变其余语义。非 `Rebuilt` 的 `unverified`（side/清单代数不一致的回滚降级态）不合成——它们通常
+   「远端从未有该内容」，合成会让 presign complete / 配额 prev-size / 备份预检等存在性门误判远端有文件；
+   与 OpenRead 的差异由后台核对（`ttl_verify`）收敛。
 6. 覆盖写：同路径先失效旧条目，再走 1-5。
 
 ### 8.4 fail-open 的精确边界

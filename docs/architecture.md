@@ -578,7 +578,10 @@ VolumeView(name, ViewUser)
   capacity 之内 ⇒ 不会泄露被封数据，也不改变封印语义。
 - 缓存层实现 `sync.FS` 全量 + `Inner()` + `sync.DecoratorCapabilities`（R21/R24），
   `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `local_only`
-  合成本地元信息），`OpenRangeRead` 自行实现
+  与 `unverified && Rebuilt` 合成本地元信息——两者远端证据未确认；**非 `Rebuilt` 的
+  `unverified`（代数回滚降级）Stat 仍透传远端**，与 OpenRead 可读本地的差异依赖后台核对
+  收敛，这是安全优先的已知边界：Stat 被存在性门消费，合成本地存在性会误判远端有文件），
+  `OpenRangeRead` 自行实现
   （4 MiB 对齐窗口，避免窗口读绕过缓存）。
 - **区间读的已知边界**（本波登记，暂不修改）：
   - **远端大小短 TTL 缓存**（`FSOptions.SizeCacheTTL`，默认 2s，可设为负值关闭）：满窗部分
@@ -631,7 +634,8 @@ VolumeView(name, ViewUser)
 - 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
   之后、对外服务之前），`close` 时先清装饰器 → 取消 ctx → `recoverWG.Wait()`（等按卷补传退出）
   → `StopVerify` → 停淘汰 worker → 关池 → 释放盘锁。核对 `Stat` 经 `sync.Innermost(view)`
-  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `local_only` 会合成元信息，不能当远端事实），
+  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `local_only` 与 `unverified && Rebuilt`
+  会合成元信息，不能当远端事实），
   并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删。
   **同池实际被装饰卷 >1 时不启动核对**（`StatFunc` 只接收 `(ctx, rel)`，不含卷名 ⇒ 无法路由正确卷，
   猜给任一卷会误删他人缓存）。静态配置层面进一步由启动校验要求**一池一卷**（同一池被 >1 个远程

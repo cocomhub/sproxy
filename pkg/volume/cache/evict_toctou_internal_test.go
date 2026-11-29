@@ -145,9 +145,12 @@ func TestEvict_ReportsClosedIfClosedInsideWindow(t *testing.T) {
 	}
 }
 
-// TestVerify_DoesNotDeleteNewMemberAddedDuringStat 锁定 MEDIUM-3：远端 Stat（锁外）期间
-// 组内新增一个「远端不存在」语义会命中删除的成员时，判定必须基于锁内当前组——新增成员
-// 若使组不再陈旧，则整组不得删除。
+// TestVerify_DoesNotDeleteNewMemberAddedDuringStat 锁定 MEDIUM-3 与 C-1.5：远端 Stat（锁外）
+// 期间组被改写时，绝不能用采样前的旧快照授权删除。
+//
+// 现行契约为「整组本轮跳过」（采样指纹不符，见 groupFingerprint）：既**不删**（MEDIUM-3 的
+// 原始诉求），也不按陈旧采样升 clean（升 clean 必须以当前组与远端事实同时可比为前提）。
+// 下一轮以新形态重新采样即收敛——用例随后验证收敛确实发生。
 func TestVerify_DoesNotDeleteNewMemberAddedDuringStat(t *testing.T) {
 	t.Parallel()
 	p := newTwoDiskPool(t)
@@ -163,7 +166,7 @@ func TestVerify_DoesNotDeleteNewMemberAddedDuringStat(t *testing.T) {
 
 	// 远端大小是 5；候选快照里条目大小是 4（看起来陈旧）。stat 期间并发把该条目**改写为
 	// 与远端一致（size=5）**。若删除授权基于请求前的旧快照，就会把这份已经一致的记录删掉；
-	// 基于锁内当前组的判定则应升 clean。
+	// 基于采样指纹则整组跳过（本轮不动），下一轮再按新形态判定。
 	stat := func(_ context.Context, got EntryRef) (int64, int64, error) {
 		cur, ok := p.store.Get(got)
 		if !ok {
@@ -179,10 +182,23 @@ func TestVerify_DoesNotDeleteNewMemberAddedDuringStat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
-	if stats.Removed != 0 || stats.Promoted != 1 {
-		t.Fatalf("判定必须基于锁内当前组（已与远端一致 ⇒ 升 clean）：%+v", stats)
+	if stats.Removed != 0 || stats.Promoted != 0 {
+		t.Fatalf("采样后组被改写 ⇒ 本轮不得改动（既不删也不升）：%+v", stats)
 	}
 	if _, ok := p.store.Get(ref); !ok {
 		t.Fatal("与远端一致的记录不得被删除")
+	}
+
+	// 下一轮：形态已稳定（size=5 与远端一致）⇒ 正常升 clean，证明跳过不是永久停滞。
+	again := func(context.Context, EntryRef) (int64, int64, error) { return 5, 0, nil }
+	stats, err = p.VerifyOnce(context.Background(), 0, again)
+	if err != nil {
+		t.Fatalf("第二轮 VerifyOnce: %v", err)
+	}
+	if stats.Promoted != 1 || stats.Removed != 0 {
+		t.Fatalf("稳定后应按锁内当前组升 clean：%+v", stats)
+	}
+	if got, ok := p.store.Get(ref); !ok || got.State != StateClean {
+		t.Fatalf("条目应升 clean：%+v ok=%v", got, ok)
 	}
 }

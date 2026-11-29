@@ -218,14 +218,30 @@ func (c *CachedFS) MakeDir(ctx context.Context, dir string) error {
 	return c.inner.MakeDir(ctx, dir)
 }
 
-// Stat 透传远端元信息；**唯一例外**是 `local_only` 条目——远端尚无该对象（写穿失败
-// 或尚未补传），但本节点必须能看见它，故以本地大小/mtime 合成元信息。
+// Stat 透传远端元信息；**唯一例外**是 `local_only` 与 `unverified && Rebuilt`——两者都
+// 属于「本地有数据、远端证据尚未确认」：`local_only` 的远端写入失败/尚未补传；`Rebuilt`
+// 是启动重建登记、尚未与远端核对。此时远端**通常不存在**该对象（典型来源是写穿**失败**
+// 留下的 local_only 在状态库丢失后被重建为 unverified；其次是远端对象被带外删除）。
+// 若 Stat 报不存在而 OpenRead 又能读到内容，用户视图会自相矛盾（“Stat 不存在但能读到”），
+// 直到核对 salvage 才收敛。
+//
+// **与 OpenRead 的一致性只覆盖上述「远端证据未确认」子集**：`clean` 已由核对证明与远端
+// 一致，Stat 必须透传远端（不能把缓存元信息伪装成远端事实——Stat 被存在性门消费，如
+// presign complete / 配额 prev-size / 备份预检，合成会误判「远端有文件」）。
+//
+// 已知边界（裁定：安全优先）：**非 `Rebuilt` 的 unverified**（side/清单代数不一致时的
+// 回滚降级态）也读得到本地，但 Stat 仍透传远端。它们通常「远端从未有该内容」，若合成
+// 存在性会让上述存在性门误判远端有文件（数据面错误）；矛盾只影响极罕见的代数回滚降级态，
+// 且会被后台核对收敛（`ttl_verify` 按远端 Stat 判定并清出/降级），故接受。
+//
+// 选择「Stat 合成」而不是「OpenRead 回源」：回源会让重建后的每个 unverified 读都先付一次
+// 远端往返（正是缓存要消除的成本），而 Stat 合成不改变读路径的命中语义。
 //
 // 缓存侧逻辑 panic 一律 recover（P1-8）：记 degraded + Error（含 stack）后透传 inner。
 func (c *CachedFS) Stat(ctx context.Context, p string) (e *syncpkg.Entry, err error) {
 	defer c.recoverCachePanic("Stat", p, func() { e, err = c.inner.Stat(ctx, p) })
 	c.maybePanic("Stat")
-	if e, ok := c.localOnlyEntry(p); ok {
+	if e, ok := c.lookupLocalState(p); ok {
 		return &syncpkg.Entry{Name: path.Base(p), Path: p, Size: e.Size, MTime: e.MTime}, nil
 	}
 	return c.inner.Stat(ctx, p)
@@ -250,9 +266,29 @@ func (c *CachedFS) recoverCachePanic(op, p string, fallback func()) {
 	fallback()
 }
 
-// localOnlyEntry 返回 p 对应的 local_only 条目（不存在/非 local_only 返回 false）。
-// 运行期开关关闭时不做本地合成（纯透传，由底层表达远端事实）。
-func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
+// lookupLocalState 返回 p 对应的本地条目，且该条目属于「远端证据未确认」的**可合成**
+// 状态：`local_only` 与 `unverified && Rebuilt`（见 Stat 的注释）。仅当策略**仍允许**
+// 缓存该路径时才返回 true——否则 Stat 会报告本层已不再服务的本地副本，令存在性门误判
+// 远端有文件（安全 MEDIUM）。
+//
+// 运行期开关关闭 / 路径不可缓存 / 记录不存在 / 策略已排除 ⇒ ok=false（纯透传）。
+func (c *CachedFS) lookupLocalState(p string) (Entry, bool) {
+	e, ok := c.lookupLocalEntry(p)
+	if !ok {
+		return Entry{}, false
+	}
+	if e.State != StateLocalOnly && (e.State != StateUnverified || !e.Rebuilt) {
+		return Entry{}, false
+	}
+	if !c.cacheable(c.wholeRef(p), e.Size) {
+		return Entry{}, false
+	}
+	return e, true
+}
+
+// lookupLocalEntry 按路径取本地条目记录（Validate → Lookup），不判状态、不套策略。
+// 供状态判定与 DirectURL 的 local_only 拒直链共用。
+func (c *CachedFS) lookupLocalEntry(p string) (Entry, bool) {
 	if !c.cacheUsable() {
 		return Entry{}, false
 	}
@@ -260,7 +296,15 @@ func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
 	if err := ref.Validate(); err != nil {
 		return Entry{}, false
 	}
-	e, ok := c.pool.Lookup(ref)
+	return c.pool.Lookup(ref)
+}
+
+// localOnlyEntry 返回 p 对应的 local_only 条目（不存在/非 local_only 返回 false）。
+// **不套策略门**：DirectURL 依据它拒绝签发直链——local_only 的远端尚无对象，签出的直链
+// 必然 404；策略后来排除该路径不改变「远端仍无此对象」这一事实。
+// 运行期开关关闭时不做本地合成（纯透传，由底层表达远端事实）。
+func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
+	e, ok := c.lookupLocalEntry(p)
 	if !ok || e.State != StateLocalOnly {
 		return Entry{}, false
 	}

@@ -137,3 +137,19 @@ func TestEvictWorker_CtxCancelStops(t *testing.T) {
 	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool { return !isRunning() }, "ctx 取消后 worker 必须退出")
 	w.Stop()
 }
+
+// writeInternalState 经完整写入事务落一条指定状态的条目（包内辅助，供状态组合用例使用）。
+func writeInternalState(t *testing.T, p *Pool, ref EntryRef, data string, state State) {
+	t.Helper()
+	h, err := p.BeginWrite(ref, int64(len(data)))
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	t.Cleanup(h.Abort)
+	if _, werr := h.Write([]byte(data)); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := h.Commit(int64(len(data)), state); cerr != nil {
+		t.Fatalf("Commit(%s): %v", state, cerr)
+	}
+}

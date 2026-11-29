@@ -448,11 +448,15 @@ func TestVerify_ProtectedGroupSurvives(t *testing.T) {
 	if !ok {
 		t.Fatal("前置：部分条目必须存在")
 	}
-	stat, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size + 1}})
+	stat, calls := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size + 1}})
 
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
+	}
+	// 先证明核对确实选中了该组（否则「未删除」可能只是「没跑」）。
+	if calls.Load() != 1 || stats.Checked != 1 {
+		t.Fatalf("核对必须选中该组：calls=%d stats=%+v", calls.Load(), stats)
 	}
 	if stats.Removed != 0 {
 		t.Fatalf("组内有 local_only ⇒ 不得删除任何条目，got %+v", stats)
@@ -673,6 +677,51 @@ func TestVerifyWorker_ContextCancelStops(t *testing.T) {
 	env.pool.StopVerify()
 }
 
+// TestVerify_MultiVolumePoolPromotesPerVolume 锁定 C-1.6：多卷共池时核对按卷路由——Stat
+// 回调收到的 ref 必须带正确 Volume，且两卷各自的 unverified 都能被升 clean（此前单卷视图
+// 会让另一卷的条目永远停在 unverified，永不收敛）。
+func TestVerify_MultiVolumePoolPromotesPerVolume(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes},
+		cache.Config{Volumes: []string{"v", "w"}})
+	refV := evictRef("o/user/a")
+	refW := cache.EntryRef{Owner: "o", Volume: "w", Path: "o/user/b"}
+	storeUnverified(t, env.pool, refV, 4)
+	storeUnverified(t, env.pool, refW, 6)
+
+	seenVolumes := make(map[string]int)
+	var mu sync.Mutex
+	stat := func(_ context.Context, ref cache.EntryRef) (int64, int64, error) {
+		mu.Lock()
+		seenVolumes[ref.Volume]++
+		mu.Unlock()
+		rec, ok := env.store.Get(ref)
+		if !ok {
+			return 0, 0, fs.ErrNotExist
+		}
+		return rec.Size, 0, nil
+	}
+
+	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Promoted != 2 || stats.Removed != 0 {
+		t.Fatalf("两卷的 unverified 都应升 clean：%+v", stats)
+	}
+	for _, ref := range []cache.EntryRef{refV, refW} {
+		e, ok := env.store.Get(ref)
+		if !ok || e.State != cache.StateClean {
+			t.Fatalf("卷 %q 的条目应升 clean：%+v ok=%v", ref.Volume, e, ok)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seenVolumes["v"] != 1 || seenVolumes["w"] != 1 {
+		t.Fatalf("Stat 回调必须按卷路由：%v", seenVolumes)
+	}
+}
+
 // TestVerify_PinnedGroupSkips 锁定 pin 保护：被读者 pin 的组长本轮不核对（既不删也不升），
 // Unpin 后下一轮照常收敛（与淘汰的 pin 语义一致，避免删掉正在被读的物理文件）。
 func TestVerify_PinnedGroupSkips(t *testing.T) {
@@ -720,11 +769,14 @@ func TestVerify_UnknownRootMemberProtectsGroup(t *testing.T) {
 		State: cache.StateUnverified, Storage: 9}); err != nil {
 		t.Fatalf("Put(unknown root): %v", err)
 	}
-	stat, _ := recordingStat(t, map[string]verifyRemote{ref.Path: {size: 5}}) // 陈旧
+	stat, calls := recordingStat(t, map[string]verifyRemote{ref.Path: {size: 5}}) // 陈旧
 
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if calls.Load() != 1 || stats.Checked != 1 {
+		t.Fatalf("核对必须选中该组：calls=%d stats=%+v", calls.Load(), stats)
 	}
 	if stats.Removed != 0 {
 		t.Fatalf("未知盘成员必须让整组跳过，got %+v", stats)
@@ -758,6 +810,9 @@ func TestVerify_GroupRecheckAfterSnapshot(t *testing.T) {
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if stats.Checked != 1 {
+		t.Fatalf("核对必须选中该组（否则跳过证明不成立）：%+v", stats)
 	}
 	if stats.Removed != 0 {
 		t.Fatalf("组内新增的 local_only 必须使整组跳过，got %+v", stats)

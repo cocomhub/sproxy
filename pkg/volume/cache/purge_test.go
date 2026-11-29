@@ -90,8 +90,38 @@ func TestPool_PurgePrefix_DoesNotHitSiblingPrefix(t *testing.T) {
 	if _, _, _, perr := pool.PurgePrefix("vol", "alice/user", true); perr != nil {
 		t.Fatalf("PurgePrefix: %v", perr)
 	}
-	if got := len(pool.Entries()); got != 1 {
-		t.Fatalf("前缀 `alice/user` 误伤 `alice/userX`：entries=%d, want 1", got)
+	left := pool.Entries()
+	if len(left) != 1 || left[0].Path != "alice/userX/keep.bin" {
+		t.Fatalf("前缀 `alice/user` 误伤 `alice/userX`：entries=%+v，只应保留 `alice/userX/keep.bin`", left)
+	}
+}
+
+// TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutLocalOnly 锁定 C-1.3：前缀内只有
+// clean + unverified、**没有** local_only 时，force=false 必须正常清空（不得误报
+// ErrLocalOnlyPending / 409），且 removed/bytes 精确等于实际摘除的同一快照。
+func TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutLocalOnly(t *testing.T) {
+	t.Parallel()
+	pool := newTestPool(t)
+	for _, e := range []cache.Entry{
+		{Owner: "alice", Volume: "vol", Path: "alice/user/a.bin", Size: 3, State: cache.StateClean},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/b.bin", Size: 5, State: cache.StateUnverified},
+		{Owner: "alice", Volume: "vol", Path: "alice/user2/c.bin", Size: 7, State: cache.StateClean},
+	} {
+		if err := pool.Commit(e); err != nil {
+			t.Fatalf("Commit(%s): %v", e.Path, err)
+		}
+	}
+
+	removed, bytes, pending, err := pool.PurgePrefix("vol", "alice/user", false)
+	if err != nil {
+		t.Fatalf("无 local_only 的 clean+unverified 前缀不得报错：%v", err)
+	}
+	if removed != 2 || bytes != 8 || pending != 0 {
+		t.Fatalf("PurgePrefix = (removed=%d bytes=%d pending=%d), want (2,8,0)", removed, bytes, pending)
+	}
+	left := pool.Entries()
+	if len(left) != 1 || left[0].Path != "alice/user2/c.bin" {
+		t.Fatalf("剩余条目 = %+v，只应保留前缀外的 `alice/user2/c.bin`", left)
 	}
 }
 

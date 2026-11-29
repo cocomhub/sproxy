@@ -42,6 +42,8 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -163,12 +165,16 @@ type verifyResult struct {
 
 // verifyTarget 是一条待核对条目：成组的代表条目（远端坐标与条目 Path 相同）。
 //
-// 只携带身份与远端坐标：组内容**不得**随候选带出并用于授权删除——远端 Stat 期间组可能
-// 变化，判定必须由 classifyGroupLocked 在锁内重取当前组后给出（MEDIUM-3）。
+// 只携带身份、远端坐标与**形态指纹**：组内容**不得**随候选带出并用于授权删除——远端 Stat
+// 期间组可能变化，判定必须由 classifyGroupLocked 在锁内重取当前组后给出（MEDIUM-3）。
+// fingerprint 只做「组是否在采样后被改写」的变更检测：不匹配即整组本轮跳过（下一轮以新
+// 形态重新采样远端），避免用陈旧采样结论误删并发写入的新条目（C-1.5）。
 type verifyTarget struct {
 	entry Entry
 	// remoteRel 是远端卷内相对路径（与 Entry.Path 相同；显式命名以强调这是远端坐标）。
 	remoteRel string
+	// fingerprint 是候选组在**远端 Stat 之前**的形态指纹（见 groupFingerprint）。
+	fingerprint string
 }
 
 // verifiableGroup 是一个可核对的成组单元。
@@ -214,9 +220,46 @@ func (p *Pool) verifyCandidates(ctx context.Context, budget int) ([]verifyTarget
 	}
 	out := make([]verifyTarget, 0, limit)
 	for _, g := range groups[:limit] {
-		out = append(out, verifyTarget{entry: g.head, remoteRel: g.head.Path})
+		out = append(out, verifyTarget{
+			entry:       g.head,
+			remoteRel:   g.head.Path,
+			fingerprint: groupFingerprint(g.entries),
+		})
 	}
 	return out, nil
+}
+
+// groupFingerprint 返回一组条目的形态指纹（顺序无关的确定性串）：身份之外还覆盖核对/写穿
+// 会**改变远端比对结论**的字段（State/Size/MTime/Rebuilt/LocalHash/LastVerifyAt/RemoteMTime）。
+//
+// **刻意不含 AccessAt**：它只是 LRU 依据，每次读命中都会推进；若纳入，持续被读的热条目会在
+// 每轮都被判「已改写」而永远跳过核对——那会让 unverified 热条目永不收敛为 clean（C-1.6 的
+// 反面）。不含它不影响安全性（陈旧采样误删的风险来自「成员/大小/状态变了」）。
+//
+// 用途：远端 Stat 是网络调用（可能耗时数秒），期间组可能被并发改写（例如刚提交的 clean
+// 新条目、核对升 clean、补传回填）。classifyGroupLocked 在锁内重取当前组后比对指纹；
+// 不匹配 ⇒ 本轮整组跳过——远端 Stat 反映的是**采样时刻**的远端，与改写后的组不再可比，
+// 继续用陈旧结论会误删新记录（C-1.5）。下一轮以新形态重新采样，最终一致。
+//
+// 上界：**持续被写的组每轮都会跳过**（每次写入都改变指纹），写停止后下一轮即恢复核对；
+// 外部带外改写（不改变本地记录）不影响指纹，照常核对。
+func groupFingerprint(entries []Entry) string {
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		parts = append(parts, strings.Join([]string{
+			e.Ref().key(),
+			string(e.State),
+			strconv.Itoa(e.Storage),
+			strconv.FormatInt(e.Size, 10),
+			strconv.FormatInt(e.MTime, 10),
+			strconv.FormatInt(e.LastVerifyAt, 10),
+			strconv.FormatInt(e.RemoteMTime, 10),
+			strconv.FormatBool(e.Rebuilt),
+			e.LocalHash,
+		}, "\x1f"))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\x1e")
 }
 
 // verifiableGroups 汇总可核对的组（池锁外，经 Store.Range 一次遍历）：组内全部条目必须是
@@ -321,8 +364,8 @@ func (p *Pool) applyVerifyResult(c verifyTarget, size, mtime int64) verifyResult
 // classifyGroupLocked 在锁内复核组状态：一致 ⇒ 升 clean、记录远端 mtime 基线、刷新核对时间；
 // 陈旧 ⇒ 返回 stale=true（摘除由 handle 在锁内重取全组后完成，保证成组原子性）。
 //
-// done=false 表示组已被并发改写（成员消失）、被 pin，或出现受保护成员（非 clean/unverified、
-// 所在盘不在池中）⇒ 调用方本轮不做任何改动（下一轮重新核对）。
+// done=false 表示组已被并发改写（形态指纹不符或成员消失）、被 pin，或出现受保护成员
+// （非 clean/unverified、所在盘不在池中）⇒ 调用方本轮不做任何改动（下一轮重新核对）。
 func (p *Pool) classifyGroupLocked(c verifyTarget, size, mtime int64) (stale bool, promoted int, done bool) {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	now := time.Now()
@@ -330,6 +373,10 @@ func (p *Pool) classifyGroupLocked(c verifyTarget, size, mtime int64) (stale boo
 	defer p.mu.Unlock()
 	group, ok := p.verifiableGroupLocked(key, now)
 	if !ok {
+		return false, 0, false
+	}
+	if c.fingerprint != "" && groupFingerprint(group) != c.fingerprint {
+		// 远端 Stat 采样的组形态已不是当前组（例如刚提交了新 clean 条目）：本轮不动。
 		return false, 0, false
 	}
 	if groupStale(group, size, mtime) {
@@ -423,7 +470,7 @@ func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
 	// Lstat 在**池锁外**完成（见 probeSalvageGroup）：锁内只做状态复核与改写。
 	probes := p.probeSalvageGroup(key)
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes, c.fingerprint)
 	p.mu.Unlock()
 	if !done {
 		return verifyResult{checked: 1}
@@ -457,7 +504,7 @@ func (p *Pool) probeSalvageGroup(key affinityKey) map[string]salvageStatus {
 func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil, c.fingerprint)
 	p.mu.Unlock()
 	if !done {
 		return verifyResult{checked: 1}
@@ -471,7 +518,9 @@ func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 //
 // done=false 表示本轮不得改动：池已关闭 / 正在重建（锁内复核，兜住「检查后摘除前」的窗口）、
 // 组被 pin、组内出现受保护成员（非 clean/unverified），或成员所在盘不在池中（物理文件不可控；
-// 也避免空根拼出相对路径，让删除/Lstat 落到进程工作目录）。
+// 也避免空根拼出相对路径，让删除/Lstat 落到进程工作目录）。fingerprint 非空时还要求组形态
+// 与远端 Stat 采样时一致——不符即整组跳过（见 groupFingerprint；classify 与 detach 两段
+// 之间同样可能有并发写入）。
 //
 // salvageRemoteMissing=true 时（远端明确不存在），把组内「Rebuilt && LastVerifyAt==0 &&
 // Part==nil」的成员按**锁外探测结果**分流（probes 由 probeSalvageGroup 给出）：
@@ -481,9 +530,12 @@ func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 //     后者不是本层写的副本，删除无数据依据）。
 //
 // 其余成员照删并进入物理删除队列（删除前另有大小/mtime 复核）。
-func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool, probes map[string]salvageStatus) (doomed []Entry, removed, preserved int, done bool) {
+func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing bool, probes map[string]salvageStatus, fingerprint string) (doomed []Entry, removed, preserved int, done bool) {
 	group, ok := p.verifiableGroupLocked(key, time.Now())
 	if !ok {
+		return nil, 0, 0, false
+	}
+	if fingerprint != "" && groupFingerprint(group) != fingerprint {
 		return nil, 0, 0, false
 	}
 	touched := make(map[int]struct{}, len(group))

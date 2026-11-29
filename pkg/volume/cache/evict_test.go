@@ -4,6 +4,7 @@
 package cache_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -185,11 +186,14 @@ func TestEvict_NeverEvictsUnverified(t *testing.T) {
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	p := env.pool
 	unverified := evictRef("o/user/a")
+	clean := evictRef("o/user/b")
 	storeUnverified(t, p, unverified, 1)
+	storeClean(t, p, clean, 1) // 对照：同一轮里 clean 必须真的被淘汰（否则「保留」可能只是没跑）
 
 	if _, err := p.EvictTo(0); err != nil {
 		t.Fatalf("EvictTo: %v", err)
 	}
+	mustGone(t, p, clean)
 	mustExist(t, p, unverified)
 	mustFileExist(t, p, unverified)
 }
@@ -572,8 +576,11 @@ func TestEvict_EvictedFileRewrittenIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvictTo: %v", err)
 	}
-	if len(res.Paths) != 1 {
-		t.Fatalf("应尝试删除 1 个路径，got %v", res.Paths)
+	if res.Entries != 1 || len(res.Paths) != 1 {
+		t.Fatalf("应摘除 1 条记录并尝试删除 1 个路径，got %+v", res)
+	}
+	if _, ok := env.store.Get(ref); ok {
+		t.Fatal("淘汰必须先摘除记录（否则本用例无法区分「跳过删除」与「未执行淘汰」）")
 	}
 	if info, serr := os.Lstat(path); serr != nil || !info.Mode().IsRegular() {
 		t.Fatalf("被重新写入的文件必须保留: %v", serr)
@@ -600,8 +607,15 @@ func TestEvict_EvictedFileReplacedSameSizeIsKept(t *testing.T) {
 		t.Fatalf("Chtimes: %v", cerr)
 	}
 
-	if _, err := env.pool.EvictTo(0); err != nil {
+	res, err := env.pool.EvictTo(0)
+	if err != nil {
 		t.Fatalf("EvictTo: %v", err)
+	}
+	if res.Entries != 1 {
+		t.Fatalf("应摘除 1 条记录，got %+v", res)
+	}
+	if _, ok := env.store.Get(ref); ok {
+		t.Fatal("淘汰必须先摘除记录（否则本用例无法区分「跳过删除」与「未执行淘汰」）")
 	}
 	if info, serr := os.Lstat(path); serr != nil || !info.Mode().IsRegular() {
 		t.Fatalf("被替换的文件必须保留: %v", serr)
@@ -646,8 +660,17 @@ func TestEvictWorker_KeepsLocalOnly(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
+	clean := cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/b", Size: 900 << 10,
+		State: cache.StateClean, Storage: 0, AccessAt: 100,
+	}
+	if err := p.Commit(clean); err != nil {
+		t.Fatalf("Commit(clean): %v", err)
+	}
+
 	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
 
+	mustNotRecorded(t, env, evictRef("o/user/b")) // 对照：clean 必须真的被淘汰
 	mustRecorded(t, env, evictRef("o/user/a"))
 }
 
@@ -741,6 +764,77 @@ func TestEvictWorker_SkipsCrossDiskGroup(t *testing.T) {
 	mustRecorded(t, env, whole)                   // 跨盘组整组跳过（盘 0 的完整条目也不得单独删）
 	mustRecorded(t, env, partial)                 // 盘 1 的部分条目同样保留
 	mustNotRecorded(t, env, evictRef("o/user/y")) // 只能淘汰盘 0 上的正常组
+}
+
+// TestEvict_CrossDiskGroupAnomalyAfterRebuild 锁定 C-1.4：配置变更后重启可能出现「整文件
+// 条目在盘 0、Part 条目在盘 1」的跨盘异常组（文件亲和只能阻止正常路径，不能约束物理布局）。
+//
+// 判据：
+//   - **单盘淘汰**（worker 按盘压水位）必须整组跳过——不得在单盘淘汰里拆半删除；
+//   - **全池淘汰**（EvictTo）应把该组原子清出：记录与两个物理文件一起删除（成组原子性）。
+//
+// 构造走真实 Rebuild：盘上各放一个物理文件、状态库为空，重建按物理位置登记为 unverified；
+// 再升 clean 后触发淘汰（比直接 Commit 更贴近「配置变更后重启」的实际形态）。
+func TestEvict_CrossDiskGroupAnomalyAfterRebuild(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnvDisks(t, []cache.Storage{
+		{Index: 0, MaxBytes: 1 << 20},
+		{Index: 1, MaxBytes: 1 << 20},
+	}, cache.Config{Watermark: 0.5, Volumes: []string{"v"}})
+	p := env.pool
+	whole := evictRef("o/user/x")
+	part := evictRef("o/user/x")
+	part.Part = &cache.Part{Window: 0, Off: 0, End: testWindow}
+	// 盘 0：完整条目 600 KiB（超过该盘 512 KiB 水位目标，足以触发单盘淘汰）。
+	writePhysical(t, diskPath(p, 0, whole), bytes.Repeat([]byte{'w'}, 600<<10))
+	// 盘 1：同 ref 的部分条目（异常跨盘布局）。
+	writePhysical(t, diskPath(p, 1, part), []byte{'p'})
+
+	if err := p.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	refs := []cache.EntryRef{whole, part}
+	storages := make(map[string]int, len(refs))
+	for _, ref := range refs {
+		rec, ok := env.store.Get(ref)
+		if !ok || rec.State != cache.StateUnverified {
+			t.Fatalf("重建后 %s 应为 unverified：%+v ok=%v", ref.LocalName(), rec, ok)
+		}
+		storages[ref.LocalName()] = rec.Storage
+		rec.State = cache.StateClean // 提升为可淘汰状态（大小不变，记账无需调整）
+		if err := env.store.Put(rec); err != nil {
+			t.Fatalf("Put(%s): %v", ref.LocalName(), err)
+		}
+	}
+
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
+	for _, ref := range refs {
+		mustRecorded(t, env, ref)
+		if _, err := os.Lstat(diskPath(p, storages[ref.LocalName()], ref)); err != nil {
+			t.Fatalf("单盘淘汰必须跳过跨盘组，%s 物理文件应保留: %v", ref.LocalName(), err)
+		}
+	}
+
+	if _, err := p.EvictTo(0); err != nil {
+		t.Fatalf("EvictTo: %v", err)
+	}
+	for _, ref := range refs {
+		mustNotRecorded(t, env, ref)
+		if _, err := os.Lstat(diskPath(p, storages[ref.LocalName()], ref)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("全池淘汰应成组删除 %s 的物理文件: %v", ref.LocalName(), err)
+		}
+	}
+}
+
+// writePhysical 在给定绝对路径写入一个物理条目文件（自动建中间目录）。
+func writePhysical(t *testing.T, full string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(full), err)
+	}
+	if err := os.WriteFile(full, data, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", full, err)
+	}
 }
 
 // TestEvictWorker_LeavesReserveSlack 锁定 worker 目标为「水位容量 - ReserveMin」：

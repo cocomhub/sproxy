@@ -70,6 +70,94 @@ func TestVerify_EntryBytesMatch(t *testing.T) {
 	}
 }
 
+// TestVerify_SkipsWhenGroupChangedSinceSampling 锁定 C-1.5：采样指纹不匹配时整组跳过。
+//
+// 远端 Stat 是网络调用，期间组可能被并发改写（新 clean 成员、核对升 clean、补传回填）。
+// 陈旧采样的结论不得作用于改写后的组（否则可能误删新条目），下一轮以新形态重新采样。
+//
+// 覆盖两段：
+//   - classify 段（applyVerifyResult 入口）——采样后组形态已变；
+//   - detach 段（removeStaleGroup 入口）——classify 通过后才被改写（两段之间的窗口）。
+func TestVerify_SkipsWhenGroupChangedSinceSampling(t *testing.T) {
+	t.Parallel()
+	p, store, _, root := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	rec, ok := store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	rec.State = StateUnverified
+	if err := store.Put(rec); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	cands, err := p.verifyCandidates(context.Background(), 10)
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("候选应有 1 条：%v err=%v", cands, err)
+	}
+	target := cands[0]
+
+	// 采样之后组形态被改写：同文件新增 clean 部分条目。
+	part := &Part{Window: 0, Off: 0, End: 4 << 20}
+	partRef := EntryRef{Owner: "o", Volume: "v", Path: ref.Path, Part: part}
+	if cerr := p.Commit(Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part,
+		Size: 2, State: StateClean, Storage: 0}); cerr != nil {
+		t.Fatalf("并发写入新成员: %v", cerr)
+	}
+
+	stale, promoted, done := p.classifyGroupLocked(target, rec.Size+1, 0) // 大小不符 ⇒ 本应判陈旧
+	if done || stale || promoted != 0 {
+		t.Fatalf("形态指纹不符 ⇒ 不得改动：stale=%v promoted=%d done=%v", stale, promoted, done)
+	}
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(
+		affinityKey{owner: "o", volume: "v", path: ref.Path}, false, nil, target.fingerprint)
+	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
+		t.Fatalf("detach 段同样必须拒绝陈旧采样：done=%v doomed=%d removed=%d preserved=%d",
+			done, len(doomed), removed, preserved)
+	}
+	if _, ok := store.Get(ref); !ok {
+		t.Fatal("原始记录必须保留")
+	}
+	if e, ok := store.Get(partRef); !ok || e.State != StateClean {
+		t.Fatalf("并发写入的新成员必须保留：%+v ok=%v", e, ok)
+	}
+	if _, lerr := os.Lstat(filepath.Join(root, filepath.FromSlash(ref.LocalName()))); lerr != nil {
+		t.Fatalf("物理文件必须保留: %v", lerr)
+	}
+}
+
+// TestVerify_HotAccessDoesNotBlockPromotion 锁定 C-1.5 指纹的**刻意排除项**：AccessAt 只是
+// LRU 依据，持续被读的热条目每轮都会推进它；若纳入采样指纹，热条目会永远被判「已改写」而
+// 跳过核对 ⇒ unverified 永不收敛为 clean（容量只增不减）。
+func TestVerify_HotAccessDoesNotBlockPromotion(t *testing.T) {
+	t.Parallel()
+	p, store, _, _ := newInternalRebuildPool(t, "v")
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	writeInternalClean(t, p, ref, "data")
+	rec, ok := store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	rec.State = StateUnverified
+	if err := store.Put(rec); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	cands, err := p.verifyCandidates(context.Background(), 10)
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("候选应有 1 条：%v err=%v", cands, err)
+	}
+	// 采样之后该条目被读命中（accessAt 前进，但远端事实与条目内容不变）。
+	store.UpdateAccess(ref, rec.AccessAt+10)
+
+	stale, promoted, done := p.classifyGroupLocked(cands[0], rec.Size, 0)
+	if !done || stale || promoted != 1 {
+		t.Fatalf("AccessAt 不应使采样失效：stale=%v promoted=%d done=%v", stale, promoted, done)
+	}
+	if got, ok := store.Get(ref); !ok || got.State != StateClean {
+		t.Fatalf("热条目必须能升 clean：%+v ok=%v", got, ok)
+	}
+}
+
 // TestVerify_StopsAfterConsecutiveFailures 锁定失败退避：远端整体不可用时不得把整轮
 // 预算打光（只会加剧拥塞），连续 Stat 错误达到阈值即结束本轮。
 func TestVerify_StopsAfterConsecutiveFailures(t *testing.T) {
@@ -150,7 +238,7 @@ func TestVerify_DetachRecheckAfterClose(t *testing.T) {
 	}
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil, "")
 	p.mu.Unlock()
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
 		t.Fatalf("关闭后不得摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
@@ -172,7 +260,7 @@ func TestVerify_DetachRecheckDuringRebuild(t *testing.T) {
 	p.rebuilding.Store(true)
 	key := affinityKey{owner: "o", volume: "v", path: ref.Path}
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil, "")
 	p.mu.Unlock()
 	p.rebuilding.Store(false)
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
@@ -213,7 +301,7 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	}
 
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, false, nil, "")
 	p.mu.Unlock()
 	if done || len(doomed) != 0 || removed != 0 || preserved != 0 {
 		t.Fatalf("detach 必须在锁内重取全组并跳过：done=%v doomed=%d removed=%d preserved=%d",
@@ -230,7 +318,7 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 	partRef := EntryRef{Owner: "o", Volume: "v", Path: ref.Path, Part: part}
 	store.Delete(partRef)
 	p.mu.Lock()
-	doomed, removed, preserved, done = p.detachVerifyGroupLocked(key, false, nil)
+	doomed, removed, preserved, done = p.detachVerifyGroupLocked(key, false, nil, "")
 	p.mu.Unlock()
 	if !done || len(doomed) != 1 || removed != 1 || preserved != 0 {
 		t.Fatalf("保护解除后应摘除：done=%v doomed=%d removed=%d preserved=%d", done, len(doomed), removed, preserved)
@@ -340,7 +428,7 @@ func TestSalvage_NotExistDoesNotEnqueueRemoval(t *testing.T) {
 
 	probes := probeGroup(p, key) // 锁外探测（与 handleRemoteMissing 同序）
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes, "")
 	p.mu.Unlock()
 	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
 		t.Fatalf("确证不存在应只摘记录：done=%v doomed=%d removed=%d preserved=%d",
@@ -371,7 +459,7 @@ func TestSalvage_NonRegularFileDoesNotEnqueueRemoval(t *testing.T) {
 
 	probes := probeGroup(p, key) // 锁外探测（与 handleRemoteMissing 同序）
 	p.mu.Lock()
-	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes)
+	doomed, removed, preserved, done := p.detachVerifyGroupLocked(key, true, probes, "")
 	p.mu.Unlock()
 	if !done || len(doomed) != 0 || removed != 1 || preserved != 0 {
 		t.Fatalf("非普通文件应只摘记录：done=%v doomed=%d removed=%d preserved=%d",

@@ -112,7 +112,7 @@ func TestCachedFS_WriteFileRecoversFromSettlePanic(t *testing.T) {
 		t.Fatalf("远端写入应已完成：%v", oerr)
 	}
 	defer func() { _ = rc.Close() }()
-	if b, _ := io.ReadAll(rc); string(b) != "payload" {
+	if b, rerr := io.ReadAll(rc); rerr != nil || string(b) != "payload" {
 		t.Fatalf("远端内容 = %q", b)
 	}
 }
@@ -154,7 +154,7 @@ func TestCachedFS_BeginTeeWritePanicFailsOpen(t *testing.T) {
 		t.Fatalf("直传内容缺失：%v", oerr)
 	}
 	defer func() { _ = rc.Close() }()
-	if b, _ := io.ReadAll(rc); string(b) != "payload" {
+	if b, rerr := io.ReadAll(rc); rerr != nil || string(b) != "payload" {
 		t.Fatalf("远端内容 = %q", b)
 	}
 	assertPanicRecovered(t, pool)

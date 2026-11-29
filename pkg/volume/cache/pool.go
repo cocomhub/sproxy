@@ -395,10 +395,12 @@ func (p *Pool) Root(idx int) string {
 
 // Lookup 返回 ref 对应的条目副本。
 //
-// 元数据存在但物理文件缺失时视为不命中并**自愈**：`clean`/`unverified` 记录被移除
-// 并释放记账（对齐设计「evicting = clean 记录 + 物理文件缺失的自愈态」）；
-// `local_only` 记录**保留**（其数据尚未上传远端，删除会丢失补传依据，标记不可恢复
-// 交由补传/核对流程处理）。其它 IO 错误同样按不命中处理（缓存是加速层，失败即回源）。
+// 元数据存在但物理文件缺失时视为不命中，并按状态做**分级自愈**（见 mayForgetMissing）：
+// `local_only` 记录**永不**因单次 ErrNotExist 被移除（其数据尚未上传远端，删除会丢失
+// 补传依据）；`unverified` 只在「重建已完成且盘健康」时才允许自愈删除（重建期/盘抖动
+// 的 ErrNotExist 不足以证明文件真的不在了，删掉会连 salvage 线索一起丢）；`clean` 记录
+// 直接移除并释放记账（对齐设计「evicting = clean 记录 + 物理文件缺失的自愈态」）。
+// 其它 IO 错误同样按不命中处理（缓存是加速层，失败即回源）。
 //
 // 探测经根句柄 Lstat（不跟随末段符号链接）：缓存根内被放入的符号链接不得让读路径落到池外
 // 文件（与 probeConflict 的目录项语义一致）；非普通文件一律按不命中处理。
@@ -412,7 +414,7 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 		return Entry{}, false
 	}
 	if info, lerr := root.h.Lstat(filepath.FromSlash(e.Ref().LocalName())); lerr != nil || !info.Mode().IsRegular() {
-		if errors.Is(lerr, fs.ErrNotExist) && e.State != StateLocalOnly {
+		if errors.Is(lerr, fs.ErrNotExist) && p.mayForgetMissing(e) {
 			p.forget(ref, e)
 		}
 		return Entry{}, false
@@ -464,8 +466,9 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 //
 // 读路径唯一入口：不再「Lookup 的 Lstat → openEntry 的 Open」两步（P1-4），改为
 // `openNoFollow` 打开后以 `fstat`（`(*os.File).Stat`）判定普通文件；不存在/非普通文件/
-// 打开失败一律返回未命中（调用方回源）。物理文件缺失时对 clean/unverified 记录做自愈
-// （与 Lookup 同口径；local_only 记录保留——那是待补传的唯一副本）。
+// 打开失败一律返回未命中（调用方回源）。物理文件缺失时按与 Lookup 相同的分级自愈规则
+// （见 mayForgetMissing：clean 直接移除；unverified 需重建完成；local_only 永不移除——
+// 那是待补传的唯一副本）。
 //
 // **解析次数按平台不同**（P1-4 的单次解析只在 Unix 成立）：
 //   - Linux：`openat2(RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH)` 一次系统调用（内核 <5.6 回落
@@ -496,7 +499,7 @@ func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
 	// 窗口），Windows/js 走 Lstat+Open（窗口由启动期独占校验兜底）。
 	f, err := root.openNoFollow(filepath.FromSlash(e.Ref().LocalName()))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) && e.State != StateLocalOnly {
+		if errors.Is(err, fs.ErrNotExist) && p.mayForgetMissing(e) {
 			p.forget(ref, e)
 		}
 		p.Unpin(ref)
@@ -563,12 +566,39 @@ func (p *Pool) MarkStorageUnavailable(idx int) error {
 	return nil
 }
 
+// mayForgetMissing 报告「物理文件 ErrNotExist」是否足以自愈删除该记录（C-4）。
+//
+// 分级判据（方向安全：宁可不删，也不误删可恢复的记录）：
+//   - `local_only` ⇒ false：数据尚未上传远端，删除会丢补传依据（永不自愈删除）。
+//   - `unverified` ⇒ 仅当**启动重建已完成且盘健康**时为 true：重建期/盘抖动期的
+//     ErrNotExist 不足以证明文件真的不在了（盘被临时摘除也可能表现为不存在），删掉会连
+//     salvage 线索（Rebuilt + 本地文件）一起丢掉。重建完成 + 盘在池中时，物理缺失就是
+//     确定的本地缺失，删除与 clean 同口径安全（远端是真相源，读路径会回源）。
+//   - `clean`（及其它状态）⇒ true：可丢弃的缓存副本，物理缺失即自愈移除。
+//
+// 盘健康以「该盘根句柄在池中」为准：`Open` 阶段打不开的盘已不在 p.roots，其记录本就被
+// 保留（与 Rebuild 的盘级容错一致），读路径也不会命中它。
+func (p *Pool) mayForgetMissing(e Entry) bool {
+	switch e.State {
+	case StateLocalOnly:
+		return false
+	case StateUnverified:
+		p.mu.Lock()
+		built := p.built
+		p.mu.Unlock()
+		return built
+	default:
+		return true
+	}
+}
+
 // forget 自愈移除一条已确认物理缺失的记录（仅当记录**未被并发替换**时）。
 //
 // 判据必须覆盖「同一 ref 被并发重新写入」的窗口：只比 State/Storage/Size 时，一个
 // 大小相同、状态相同的新记录（re-commit / clean 回填）会被当成同一条而被误删。因此
-// 额外比较 MTime 与 AccessAt（Store 快照里都有）：任一变化都视为「记录已被替换」，
-// 保留新记录。
+// 额外比较 MTime/AccessAt（Store 快照里都有）以及 Rebuilt/LocalHash（核对升 clean 会
+// 改写 LastVerifyAt/RemoteMTime 但保留 Rebuilt；补传回填会写 LocalHash）——任一变化都
+// 视为「记录已被替换」，保留新记录。
 func (p *Pool) forget(ref EntryRef, stale Entry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -605,9 +635,15 @@ func (p *Pool) unbindGoneFilesLocked(removed []Entry) {
 }
 
 // sameEntryRecord 报告当前记录与观察到的那份是否仍是同一条（用于「观察后删除」的幂等自愈）。
+//
+// 比较范围必须覆盖所有**核对/补传会改写**的字段：State/Storage/Size 只描述「物理条目」，
+// 但「刚被核对升 clean 的同 size/mtime/accessAt 记录」仍可能与观察到的那份违反同一性
+// （Rebuilt 保留、LocalHash 由补传回填）。比较它们成本为 O(1) 字符串/布尔，能封住该理论窗口。
 func sameEntryRecord(cur, seen Entry) bool {
 	return cur.State == seen.State && cur.Storage == seen.Storage &&
-		cur.Size == seen.Size && cur.MTime == seen.MTime && cur.AccessAt == seen.AccessAt
+		cur.Size == seen.Size && cur.MTime == seen.MTime && cur.AccessAt == seen.AccessAt &&
+		cur.Rebuilt == seen.Rebuilt && cur.LocalHash == seen.LocalHash &&
+		cur.LastVerifyAt == seen.LastVerifyAt && cur.RemoteMTime == seen.RemoteMTime
 }
 
 // Reserve 做一次**非变更**的容量预检：当前记账下是否存在能容纳 size 字节的盘。
@@ -753,8 +789,14 @@ type CommitMeta struct {
 	RemoteExisted bool
 }
 
-// Commit 写入（或更新）一条条目记录（用于重建、状态迁移等不由 WriteHandle 产生的记录；
-// 写事务请走 WriteHandle.Commit）。
+// Commit 登记（或更新）一条**记录级**条目，供外部装配与测试构造不由 WriteHandle 产生的
+// 状态（本池生产装配当前无调用方：重建与补传的状态迁移直接经 Store.Put 完成）。
+//
+// 与 WriteHandle.Commit 的分工不可混用：本方法**只写状态库与记账**，不触碰物理文件；
+// 它存在的唯一理由是让**其它包**（`pkg/server` 的运维读面/状态迁移测试）能登记一条
+// 没有物理文件的记录——那条路径无法调用未导出的 commitEntry，而改用写事务会强制真实
+// 落盘（改变被测语义）。因此它是记录级登记的**唯一导出入口**，不得删除；任何“生产路径
+// 写缓存”必须走 WriteHandle.Commit（含转正/冲突探测/预留释放）。
 //
 // 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
 // 会先被抵扣）。落盘：`StateLocalOnly` **同步落盘**（唯一本地副本，崩溃窗口不得丢），
@@ -921,6 +963,12 @@ func prefixMatcher(prefix string) func(Entry) bool {
 
 // invalidateWhere 是全部失效入口的共同实现：按谓词在锁内摘除记录并释放记账，锁外删除
 // 物理文件并落盘。keepLocalOnly=true 时跳过 local_only 条目。
+//
+// **Flush 失败的边界（C-6）**：落盘失败只返回错误（记录已摘、物理可能已删），**不回滚**
+// 内存摘除——把记录塞回内存会与刚完成的物理删除自相矛盾（读路径随即又会自愈删除它）。
+// 崩溃后磁盘快照可能仍含旧记录，重启重建按**物理事实**收敛：物理已删的 clean 记录成为
+// 幽灵并被清掉（自愈）；物理仍在的 local_only 记录原样保留（重建只按盘上文件对账，不会
+// 因快照陈旧而删除，见 state_flush_failure_internal_test.go）。
 func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepLocalOnly bool) (int, error) {
 	if p.rebuilding.Load() {
 		return 0, ErrRebuilding
