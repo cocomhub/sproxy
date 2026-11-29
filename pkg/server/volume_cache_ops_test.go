@@ -948,13 +948,15 @@ func TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency(t *testing.T) {
 	}
 }
 
-// TestWiring_VerifyReconcileSerializedPerPool 并发驱动同一池的核对重估：装饰期守卫使
+// TestWiring_VerifyReconcileConvergesUnderConcurrency 并发驱动同一池的核对重估：装饰期守卫使
 // 「同池多卷」在正常流程不可达（第二个卷返回 raw），本用例直接注入 liveCFS 模拟历史态/
-// 直接装配，验证 per-pool 互斥下最终态自洽（worker 运行且绑定完整卷集合，只有一个 worker）。
+// 直接装配。
 //
-// 这是对 verifyPoolLock 的**结构**锁定：去掉锁后并发「快照→决策→Start/Stop→登记」可能
-// 交错出双 worker 或错误绑定（确定性复现依赖调度，故作为回归护栏）。
-func TestWiring_VerifyReconcileSerializedPerPool(t *testing.T) {
+// 本用例只作**最终态自洽的回归护栏**（worker 运行且绑定完整卷集合）：注入后卷集合稳定、
+// `StartVerify` 幂等且 `registerVerifyPool` 由 `w.mu` 串行，去掉 `verifyPoolLock` 后
+// 本用例在多数调度下仍会通过 ⇒ **不覆盖该锁的必要性**（该锁防的是「快照后卷集合变化」的
+// 交错，确定性复现需在临界区内注入变更，当前未做）。
+func TestWiring_VerifyReconcileConvergesUnderConcurrency(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.Volumes = append(cfg.Volumes,
