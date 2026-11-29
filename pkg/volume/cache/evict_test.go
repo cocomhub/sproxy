@@ -625,9 +625,9 @@ func TestEvictWorker_EvictsAboveWatermark(t *testing.T) {
 		}
 	}
 
-	w := p.NewEvictWorker(time.Hour) // 只靠 Start 的立即一轮，不依赖周期
-	w.Start(context.Background())
-	w.Stop() // Stop 等待 goroutine 退出 ⇒ 首轮必定已完成
+	// 直接跑一轮巡检（Start+Stop 立即取消的竞态与「首轮是否已开始」无关：本用例只验证
+	// 单轮的淘汰口径；取消语义由 TestEvict_StopsOnCanceledContext 单独锁定）。
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
 
 	mustNotRecorded(t, env, evictRef("o/user/a")) // 更旧的一组先被淘汰，直到压回 512 KiB
 	mustRecorded(t, env, evictRef("o/user/b"))    // 剩余 400 KiB <= 512 KiB
@@ -646,9 +646,7 @@ func TestEvictWorker_KeepsLocalOnly(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
-	w := p.NewEvictWorker(time.Hour)
-	w.Start(context.Background())
-	w.Stop()
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
 
 	mustRecorded(t, env, evictRef("o/user/a"))
 }
@@ -704,9 +702,7 @@ func TestEvictWorker_PerDiskOnlyTouchesOverBudgetDisk(t *testing.T) {
 		}
 	}
 
-	w := p.NewEvictWorker(time.Hour)
-	w.Start(context.Background())
-	w.Stop()
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
 
 	mustNotRecorded(t, env, evictRef("o/user/a")) // 盘 0 超预算 ⇒ 被压回目标
 	mustRecorded(t, env, evictRef("o/user/b"))    // 盘 1 未超预算 ⇒ 不动
@@ -737,9 +733,7 @@ func TestEvictWorker_SkipsCrossDiskGroup(t *testing.T) {
 		}
 	}
 
-	w := p.NewEvictWorker(time.Hour) // 盘 0 已用 800 KiB > 512 KiB ⇒ 一轮淘汰
-	w.Start(context.Background())
-	w.Stop()
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background()) // 盘 0 已用 800 KiB > 512 KiB ⇒ 一轮淘汰
 
 	whole := evictRef("o/user/x")
 	partial := evictRef("o/user/x")
@@ -774,9 +768,7 @@ func TestEvictWorker_LeavesReserveSlack(t *testing.T) {
 		t.Fatalf("淘汰前 Reserve(0) 应失败（无 ReserveMin 余量），err=%v", err)
 	}
 
-	w := p.NewEvictWorker(time.Hour)
-	w.Start(context.Background())
-	w.Stop()
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
 
 	// 目标 = 1 MiB - 64 KiB = 960 KiB ⇒ 恰好淘汰最旧的一组 64 KiB。
 	if got := env.store.Len(); got != 15 {

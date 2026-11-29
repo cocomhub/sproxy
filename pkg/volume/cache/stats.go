@@ -90,6 +90,10 @@ type cacheStats struct {
 
 	teeFail  atomic.Int64
 	degraded atomic.Int64
+	// panicRecovered 是缓存侧 panic 被 recover 并 fail-open 的次数（P2-3）。
+	// 与 degraded 分开：degraded 表达「盘满/无盘」这类**容量/健康**降级，panic 表达
+	// **代码缺陷**，运维处置完全不同（前者扩盘，后者修 bug）。
+	panicRecovered atomic.Int64
 
 	// 落盘/淘汰/核对的**耗时与轮次**观测（可观测性要求：Flush 耗时、evictTo 每轮时长、
 	// VerifyOnce 单轮时长）。状态库自身的快照/落盘计数经 Store.Metrics 读取。
@@ -129,6 +133,8 @@ type StatsSnapshot struct {
 	TeeFail int64
 	// Degraded 是「本可缓存却因池不可用/无空间而 fail-open 直连」的次数。
 	Degraded int64
+	// PanicRecovered 是缓存层 panic 被 recover 并 fail-open 继续服务的次数（代码缺陷信号）。
+	PanicRecovered int64
 
 	// 淘汰轮次与耗时（纳秒）：EvictRounds 是执行的轮次数，EvictEntries 是累计摘除条目数，
 	// EvictNanos/EvictMaxNanos 是累计与单轮峰值耗时。
@@ -165,6 +171,7 @@ func (s *cacheStats) snapshot() StatsSnapshot {
 		VerifyMismatch:     s.verifyMismatch.Load(),
 		TeeFail:            s.teeFail.Load(),
 		Degraded:           s.degraded.Load(),
+		PanicRecovered:     s.panicRecovered.Load(),
 		EvictRounds:        s.evictRounds.Load(),
 		EvictEntries:       s.evictRoundEnts.Load(),
 		EvictNanos:         s.evictNanos.Load(),
@@ -266,6 +273,14 @@ func (c *CachedFS) recordDegraded() {
 		return
 	}
 	c.pool.stats.degraded.Add(1)
+}
+
+// recordPanicRecovered 记一次缓存层 panic 被 recover（独立于 degraded，见 cacheStats）。
+func (c *CachedFS) recordPanicRecovered() {
+	if c == nil || c.pool == nil {
+		return
+	}
+	c.pool.stats.panicRecovered.Add(1)
 }
 
 // recordTeeFail 记一次写穿本地落盘失败（远端不受影响）。

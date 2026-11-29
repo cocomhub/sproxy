@@ -122,10 +122,18 @@ type reservation struct {
 type cacheRoot struct {
 	path string
 	h    *os.Root
+	// dir 是同一盘根的**原始目录句柄**：Unix 读路径用它的 fd 做 openat2/逐段 openat
+	// （判定与打开同一次系统调用，不存在 Lstat→Open 的 TOCTOU 窗口）。与 h 同时打开、
+	// 同时关闭；上层写/改名/淘汰仍走 h（os.Root 的路径围栏）。
+	dir *os.File
 }
 
 // open 按 "/" 分隔的 root 相对名打开条目文件。
 func (r *cacheRoot) open(rel string) (*os.File, error) { return r.h.Open(rel) }
+
+// openNoFollow 打开读路径条目文件并拒绝符号链接（实现见 root_open_*.go：
+// Linux=openat2、其他 Unix=逐段 openat、Windows/js=Lstat+Open）。
+func (r *cacheRoot) openNoFollow(rel string) (*os.File, error) { return r.openNoFollowPlatform(rel) }
 
 // abs 把 root 相对名拼成绝对路径（仅用于错误信息/日志，不用于 IO）。
 func (r *cacheRoot) abs(rel string) string {
@@ -139,6 +147,11 @@ func (r *cacheRoot) abs(rel string) string {
 func closeCacheRoots(roots map[int]*cacheRoot) error {
 	var errs []error
 	for _, root := range roots {
+		if root.dir != nil {
+			if cerr := root.dir.Close(); cerr != nil {
+				errs = append(errs, fmt.Errorf("cache: 关闭盘根目录句柄 %q: %w", root.path, cerr))
+			}
+		}
 		if cerr := root.h.Close(); cerr != nil {
 			errs = append(errs, fmt.Errorf("cache: 关闭盘根句柄 %q: %w", root.path, cerr))
 		}
@@ -205,6 +218,10 @@ type Pool struct {
 	// stats 是本池的进程内累计指标（原子计数，见 stats.go）。字段为值、恒以 *Pool
 	// 访问，不复制，故内含的原子类型与直方图切片不会被拷贝破坏。
 	stats cacheStats
+	// commitPutFn 覆盖 commitEntry 的状态库写入（生产恒 nil = p.store.Put）。仅测试用来
+	// 注入 Put 失败，锁定「先 Put 成功、后调整记账」的顺序（I4：先记账再 Put 失败会让
+	// 账本与状态库长期漂移）。实例字段而非包级变量，并行用例互不影响。
+	commitPutFn func(Entry) error
 }
 
 // Open 校验配置并构造缓存池。
@@ -303,7 +320,7 @@ func openStorages(in []Storage) (map[int]*cacheRoot, []Storage, error) {
 			storages = append(storages, st)
 			continue
 		}
-		roots[st.Index] = &cacheRoot{path: clean, h: root}
+		roots[st.Index] = root
 		storages = append(storages, st)
 	}
 	return roots, storages, nil
@@ -329,16 +346,25 @@ func (p *Pool) seedRootAccounting(storages []Storage) {
 // 把「建目录 + 打开句柄」提前到 Open，使条目 IO 不再走 path-based 接口（见 cacheRoot）。
 // 创建失败（路径被普通文件占用/无权限/未挂载等）⇒ 返回错误，由 Open 把该盘标记为不可用并
 // 保留其记录（不会被当成「空盘」对账掉）。
-func openCacheRoot(path string) (*os.Root, error) {
+func openCacheRoot(path string) (*cacheRoot, error) {
+	// 目录尚不存在时先创建（保持既有「懒建缓存目录」语义）并落实**独占**（Unix 0700 /
+	// Windows 保护 DACL），随后做**启动期独占校验**：读路径在无 openat 的平台（Windows/js）
+	// 退化为 Lstat→Open，其 TOCTOU 窗口由「盘根只允许服务账号写」兜底。校验失败 ⇒ 该盘
+	// 不可用（缓存是加速层，不阻断启动，与其它盘级异常同口径）。父目录的可写性不由本函数
+	// 校验，部署前提见 docs/config.md（盘根的父目录同样必须独占）。
+	if err := ensureRootDir(path); err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(path)
-	if err == nil {
-		return root, nil
+	if err != nil {
+		return nil, err
 	}
-	if mkErr := os.MkdirAll(path, 0o700); mkErr != nil {
-		// 保留两侧根因：OpenRoot 的失败说明「现在打不开」，MkdirAll 的失败说明「也建不出来」。
-		return nil, errors.Join(err, fmt.Errorf("cache: 创建盘根目录 %q: %w", path, mkErr))
+	dir, derr := os.Open(path)
+	if derr != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("cache: 打开盘根目录句柄 %q: %w", path, derr)
 	}
-	return os.OpenRoot(path)
+	return &cacheRoot{path: path, h: root, dir: dir}, nil
 }
 
 // isClosed 报告池是否已关闭（并发安全）。
@@ -394,18 +420,6 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	return e, true
 }
 
-// openEntry 打开条目的本地物理文件（经所在盘的根句柄）。
-//
-// 读路径唯一入口：与 Lookup/写入/淘汰共用同一句柄，根目录被替换为符号链接时读也不会逃逸。
-// 记录指向未知盘（该盘启动时不可打开）或句柄已关闭时返回错误，调用方按未命中 fail-open。
-func (p *Pool) openEntry(e Entry) (*os.File, error) {
-	root, ok := p.roots[e.Storage]
-	if !ok {
-		return nil, fmt.Errorf("cache: 条目存储盘 %d 不在池中", e.Storage)
-	}
-	return root.open(filepath.FromSlash(e.Ref().LocalName()))
-}
-
 // Entries 返回本池**全部条目的快照**（独立副本，按稳定键排序）。
 //
 // **仅供诊断与测试观测**：消费层的读写路径仍走 Lookup/OpenEntry/BeginWrite（不据此拼接
@@ -417,29 +431,84 @@ func (p *Pool) Entries() []Entry {
 	return p.store.Snapshot()
 }
 
+// Entry 返回 ref 对应条目的**状态库记录副本**，不探测物理文件（不存在返回 false）。
+//
+// 供读路径取「已记录的大小/状态」做边界判定（P1-4：命中路径不再先 Lookup 再 Open，
+// 本方法只读内存索引）。需要确认物理文件存在/是普通文件时用 Lookup 或 OpenEntry。
+func (p *Pool) Entry(ref EntryRef) (Entry, bool) {
+	if p == nil || p.store == nil {
+		return Entry{}, false
+	}
+	return p.store.Get(ref)
+}
+
 // OpenEntry 打开一条本地条目的只读句柄（带读保护 pin：Close 时释放）。
 //
 // 供**消费层**（如 secretdata 的窗口密文缓存）按条目身份直接读部分条目；语义与
-// `CachedFS` 的本地读一致（Pin 先于 Lookup，打开失败/未命中返回 false 由调用方回源）。
+// `CachedFS` 的本地读一致（Pin 先于打开，打开失败/未命中返回 false 由调用方回源）。
 // 缓存是加速层：任何本地错误都只表达「本次未命中」，绝不升级为业务错误。
 // 命中时推进 accessAt（LRU 依据，见 TouchEntry）。
 func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 	if p == nil {
 		return nil, false
 	}
-	p.Pin(ref)
-	e, ok := p.Lookup(ref)
+	f, _, ok := p.openPinnedEntry(ref)
 	if !ok {
-		p.Unpin(ref)
-		return nil, false
-	}
-	f, err := p.openEntry(e)
-	if err != nil {
-		p.Unpin(ref)
 		return nil, false
 	}
 	p.TouchEntry(ref)
 	return &pinnedReadCloser{rc: f, release: func() { p.Unpin(ref) }}, true
+}
+
+// openPinnedEntry 打开 ref 的物理文件并持有读保护 pin，返回句柄与**物理大小**。
+//
+// 读路径唯一入口：不再「Lookup 的 Lstat → openEntry 的 Open」两步（P1-4），改为
+// `openNoFollow` 打开后以 `fstat`（`(*os.File).Stat`）判定普通文件；不存在/非普通文件/
+// 打开失败一律返回未命中（调用方回源）。物理文件缺失时对 clean/unverified 记录做自愈
+// （与 Lookup 同口径；local_only 记录保留——那是待补传的唯一副本）。
+//
+// **解析次数按平台不同**（P1-4 的单次解析只在 Unix 成立）：
+//   - Linux：`openat2(RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH)` 一次系统调用（内核 <5.6 回落
+//     逐段 openat）；其他 Unix：逐段 `openat(O_NOFOLLOW)` —— 判定与打开同一次调用，
+//     无 TOCTOU 窗口；
+//   - Windows / js：无 openat 等价物 ⇒ `Lstat` 判非链接 + `Open` **两次**解析，
+//     其检查-打开窗口由 `openCacheRoot` 的**启动期独占校验**兜底（盘根仅服务账号可写）。
+//     Windows 的 junction/重解析点不表现为 ModeSymlink，但打开后 `fstat` 非普通文件 ⇒
+//     同样按未命中回源。
+//
+// 句柄必须由调用方关闭，并在满足条件时 Unpin（成功返回时 pin 已持有；false 时已释放）。
+// 另外，任何并发 `BeginWrite` 仍可能在 Unbind 之后重新 Bind 同一文件的亲和（首次绑定
+// 优先，均并发安全，不影响数据面），见 affinity 回收的注释。
+func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
+	p.Pin(ref)
+	e, ok := p.store.Get(ref)
+	if !ok {
+		p.Unpin(ref)
+		return nil, 0, false
+	}
+	root, ok := p.roots[e.Storage]
+	if !ok {
+		p.Unpin(ref)
+		return nil, 0, false
+	}
+	// **拒绝符号链接**（P2-2）：保留旧 Lookup（Lstat 拒链接）的语义——缓存根内被放入的
+	// 链接不得让读路径读到另一份缓存文件的字节。Unix 走 openat2/逐段 openat（无 TOCTOU
+	// 窗口），Windows/js 走 Lstat+Open（窗口由启动期独占校验兜底）。
+	f, err := root.openNoFollow(filepath.FromSlash(e.Ref().LocalName()))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && e.State != StateLocalOnly {
+			p.forget(ref, e)
+		}
+		p.Unpin(ref)
+		return nil, 0, false
+	}
+	info, serr := f.Stat()
+	if serr != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		p.Unpin(ref)
+		return nil, 0, false
+	}
+	return f, info.Size(), true
 }
 
 // TouchEntry 记录一次读命中：把条目的 accessAt 推进到当前秒（LRU 淘汰依据）。
@@ -511,6 +580,27 @@ func (p *Pool) forget(ref EntryRef, stale Entry) {
 	if _, known := p.roots[cur.Storage]; known {
 		p.accounted[cur.Storage] -= nonNegative(cur.Size)
 		p.syncUsageLocked(cur.Storage)
+	}
+	p.unbindGoneFilesLocked([]Entry{cur})
+}
+
+// unbindGoneFilesLocked 释放「文件已无任何缓存条目」的亲和绑定（P2-9）。
+//
+// 亲和只在 Bind 时写入；若不在条目全部摘除时回收，历史路径会单调堆积（百万路径量级
+// 达到百 MB 级）。部分条目与完整条目共享同一文件键，故必须查 `KeysForFile` 确认整组
+// 条目都已摘除（例如失效 clean 时同路径的 local_only 仍保留，亲和不释放）。
+// 调用方须持有 p.mu；Store 查询在 mu → Store.mu 的既有锁序内。
+func (p *Pool) unbindGoneFilesLocked(removed []Entry) {
+	seen := make(map[affinityKey]struct{}, len(removed))
+	for _, e := range removed {
+		key := pinKey(e.Ref())
+		if _, done := seen[key]; done {
+			continue
+		}
+		seen[key] = struct{}{}
+		if len(p.store.KeysForFile(key.owner, key.volume, key.path)) == 0 {
+			p.sel.Unbind(e.Ref())
+		}
 	}
 }
 
@@ -782,6 +872,7 @@ func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
+	p.unbindGoneFilesLocked(matched)
 	return removed, bytes
 }
 
@@ -884,6 +975,7 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 	for idx := range p.roots {
 		p.syncUsageLocked(idx)
 	}
+	p.unbindGoneFilesLocked(doomed)
 	return doomed, nil
 }
 
@@ -1056,18 +1148,23 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 			p.syncUsageLocked(res.storage)
 		}
 	}
+	// **先写状态库、成功后再调整记账**（I4）：旧实现先 `accounted += e.Size` 再 Put，Put
+	// 失败时记账已含该条目而状态库没有 ⇒ 选盘水位被永久虚高占用、`accounted` 之和与快照
+	// 之和长期不一致（直到重启重建）。这里按「新大小 - 旧大小」增量更新，Put 失败直接返回
+	// 且不动 accounted（预留已在上面释放，无需回滚）。
+	prev, hadPrev := p.store.Get(ref)
+	if err := p.putEntryLocked(e); err != nil {
+		p.mu.Unlock()
+		return fmt.Errorf("cache: 写入状态库: %w", err)
+	}
 	touched := map[int]struct{}{e.Storage: {}}
-	if prev, ok := p.store.Get(ref); ok {
+	if hadPrev {
 		if _, known := p.roots[prev.Storage]; known {
 			p.accounted[prev.Storage] -= nonNegative(prev.Size)
 			touched[prev.Storage] = struct{}{}
 		}
 	}
 	p.accounted[e.Storage] += nonNegative(e.Size)
-	if err := p.store.Put(e); err != nil {
-		p.mu.Unlock()
-		return fmt.Errorf("cache: 写入状态库: %w", err)
-	}
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
@@ -1080,6 +1177,14 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 		}
 	}
 	return nil
+}
+
+// putEntryLocked 经注入点写状态库（生产恒为 store.Put）。调用方须持有 p.mu。
+func (p *Pool) putEntryLocked(e Entry) error {
+	if p.commitPutFn != nil {
+		return p.commitPutFn(e)
+	}
+	return p.store.Put(e)
 }
 
 // syncUsageLocked 把某盘当前记账与实际可用字节回填给选盘器。调用方须持有 p.mu。

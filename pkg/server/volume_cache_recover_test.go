@@ -12,6 +12,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -330,6 +331,27 @@ func TestBucketRelOf(t *testing.T) {
 	for in, want := range cases {
 		if got := bucketRelOf(in); got != want {
 			t.Errorf("bucketRelOf(%q) = %q，want %q", in, got, want)
+		}
+	}
+}
+
+// TestIsRecoverShutdownErr 锁定 P3：关闭/取消类补传错误只降 Debug，不当作远端故障。
+func TestIsRecoverShutdownErr(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"canceled", context.Canceled, true},
+		{"deadline", context.DeadlineExceeded, true},
+		{"os_closed", os.ErrClosed, true},
+		{"wrapped_canceled", fmt.Errorf("补传: %w", context.Canceled), true},
+		{"remote", errors.New("远端 502"), false},
+	}
+	for _, tc := range cases {
+		if got := isRecoverShutdownErr(tc.err); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
 	}
 }

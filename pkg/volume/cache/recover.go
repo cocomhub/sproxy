@@ -83,7 +83,16 @@ type RecoverManager struct {
 	upload UploadFunc
 	stat   RecoverStatFunc
 	hash   RecoverHashFunc
+	// uploadTimeout 是**单条**补传上传的 deadline（<=0 使用 DefaultRecoverUploadTimeout）。
+	// P1-7：补传在关闭/取消时需要可中断，且单条远端写不应无限期挂着。
+	uploadTimeout time.Duration
 }
+
+// DefaultRecoverUploadTimeout 是单条补传上传的默认 deadline。
+//
+// 取值远大于正常上传耗时（高延迟网盘上的大文件），只为兜住「对端不响应」的悬挂：
+// 超时后该条保留 local_only，下一轮启动重试。
+const DefaultRecoverUploadTimeout = 10 * time.Minute
 
 // NewRecoverManager 构造补传管理器。upload 为 nil 时 `Recover` 返回装配错误（不得静默
 // 变成「永不补传」）；stat 可选（`SetStatFunc`），未设置时跳过幂等预检直接补传（仅对
@@ -118,6 +127,14 @@ func (m *RecoverManager) Recover(ctx context.Context) (int, error) {
 	return m.recoverWhere(ctx, "")
 }
 
+// uploadDeadline 返回单条补传上传的 deadline（配置值 <=0 用默认）。
+func (m *RecoverManager) uploadDeadline() time.Duration {
+	if m.uploadTimeout > 0 {
+		return m.uploadTimeout
+	}
+	return DefaultRecoverUploadTimeout
+}
+
 // RecoverVolume 只处理**指定卷**的 local_only 条目（晚装配卷在装饰完成后触发的补传，
 // 与 `VerifyWorker` 的按卷启动同构；幂等，可安全重复调用）。
 func (m *RecoverManager) RecoverVolume(ctx context.Context, volume string) (int, error) {
@@ -145,6 +162,8 @@ func (m *RecoverManager) recoverWhere(ctx context.Context, volume string) (int, 
 	)
 	for _, e := range entries {
 		if cerr := ctx.Err(); cerr != nil {
+			// 关闭/取消是正常收尾，不是远端故障：Debug 记录即可（P3：避免刷 Warn）。
+			slog.Debug("缓存补传被取消（关闭/超时），条目保留待下次重试", "volume", volume, "error", cerr)
 			errs = append(errs, cerr)
 			break
 		}
@@ -223,8 +242,12 @@ func (m *RecoverManager) recoverOne(ctx context.Context, e Entry) (bool, error) 
 		return false, nil
 	}
 	localPath := m.pool.uploadLocalPath(src2)
-	if err := m.upload(ctx, ref, localPath); err != nil {
-		return false, fmt.Errorf("cache: 补传 %s/%s: %w", e.Volume, e.Path, err)
+	// 单条上传带 deadline（P1-7）：与调用方 ctx 取更早者；超时只影响本条（保留 local_only）。
+	uploadCtx, cancel := context.WithTimeout(ctx, m.uploadDeadline())
+	uerr := m.upload(uploadCtx, ref, localPath)
+	cancel()
+	if uerr != nil {
+		return false, fmt.Errorf("cache: 补传 %s/%s: %w", e.Volume, e.Path, uerr)
 	}
 	return m.pool.promoteLocalOnly(ref, localHash, 0)
 }

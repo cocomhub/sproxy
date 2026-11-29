@@ -52,7 +52,7 @@ import (
 //
 // 失败语义见文件头；返回的错误恒为 inner 的原始错误（本地缓存问题从不升级为业务错误）。
 func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, size, mtime int64) error {
-	h, ok := c.beginTeeWrite(p, size)
+	h, ok := c.beginTeeWriteSafe(p, size)
 	if !ok {
 		// 尚未消费任何输入 ⇒ 允许 fail-open 直传（§8.4 唯一允许的降级点）。
 		err := c.inner.WriteFile(ctx, key, p, r, size, mtime)
@@ -66,7 +66,7 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 	}
 	tee := &writethroughTee{src: r, h: h, pool: c.pool, localErr: func(err error) { c.markLocalFailure(h, err) }}
 	err := c.inner.WriteFile(ctx, key, p, tee, size, mtime)
-	c.settleTeeWrite(ctx, h, tee, size, err)
+	c.settleTeeWriteSafe(ctx, h, tee, size, err, p)
 	return err
 }
 
@@ -86,7 +86,7 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	if !ok {
 		return false, fmt.Errorf("CachedFS: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
 	}
-	h, cacheable := c.beginTeeWrite(p, size)
+	h, cacheable := c.beginTeeWriteSafe(p, size)
 	if !cacheable {
 		written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
 		if err == nil && written {
@@ -110,7 +110,7 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 		c.invalidateObject(p)
 		return false, nil
 	}
-	c.settleTeeWrite(ctx, h, tee, size, err)
+	c.settleTeeWriteSafe(ctx, h, tee, size, err, p)
 	return written, err
 }
 
@@ -130,7 +130,7 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 		return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
 	}
 	declared := stagedDeclaredSize(stagedPath, size)
-	h, cacheable := c.beginTeeWrite(relPath, declared)
+	h, cacheable := c.beginTeeWriteSafe(relPath, declared)
 	var copied int64
 	copiedOK := false
 	if cacheable {
@@ -148,8 +148,39 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 	if cacheable && !complete {
 		c.recordTeeFail()
 	}
-	c.settleStagedWrite(ctx, h, copied, complete, err)
+	c.settleStagedWriteSafe(ctx, h, copied, complete, err, relPath)
 	return err
+}
+
+// beginTeeWriteSafe 是 beginTeeWrite 的 panic 兜底版（P1-8）：缓存侧判定 panic 时放弃本次
+// 缓存（返回 false）。**尚未消费输入**是 fail-open 直传的前提，beginTeeWrite 在消费前返回，
+// 因此这里的 fallback 与「缓存不可用」完全同口径。
+func (c *CachedFS) beginTeeWriteSafe(p string, size int64) (h *WriteHandle, ok bool) {
+	defer c.recoverCachePanic("beginTeeWrite", p, func() { h, ok = nil, false })
+	c.maybePanic("beginTeeWrite")
+	return c.beginTeeWrite(p, size)
+}
+
+// settleTeeWriteSafe 是 settleTeeWrite 的 panic 兜底版（P1-8）：panic 时输入已被内层消费、
+// 远端结果已确定，只能放弃本地副本（Abort 幂等）并保留业务返回的远端错误/成功。
+func (c *CachedFS) settleTeeWriteSafe(ctx context.Context, h *WriteHandle, t *writethroughTee, declared int64, remoteErr error, p string) {
+	defer c.recoverCachePanic("settleTeeWrite", p, func() { c.abortWriteHandle(h) })
+	c.maybePanic("settleTeeWrite")
+	c.settleTeeWrite(ctx, h, t, declared, remoteErr)
+}
+
+// settleStagedWriteSafe 是 settleStagedWrite 的 panic 兜底版（语义同上）。
+func (c *CachedFS) settleStagedWriteSafe(ctx context.Context, h *WriteHandle, written int64, complete bool, remoteErr error, p string) {
+	defer c.recoverCachePanic("settleStagedWrite", p, func() { c.abortWriteHandle(h) })
+	c.maybePanic("settleStagedWrite")
+	c.settleStagedWrite(ctx, h, written, complete, remoteErr)
+}
+
+// abortWriteHandle 在 panic 兜底路径上放弃写事务（幂等；转正后是 no-op）。
+func (c *CachedFS) abortWriteHandle(h *WriteHandle) {
+	if h != nil {
+		h.Abort()
+	}
 }
 
 // beginTeeWrite 尝试开启一次缓存写穿事务（**不消费任何输入流**）。
@@ -272,12 +303,17 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 	if h == nil {
 		return
 	}
+	// 远端写入已结束（无论成败）⇒ 该对象大小可能已变：丢掉区间读的大小缓存（P2-1）。
+	c.sizeCache.invalidatePath(h.ref.Path)
 	complete := t.localComplete(declared)
 	written := t.bytesWritten()
 	switch {
 	case remoteErr == nil && complete:
 		if err := h.Commit(written, StateClean); err != nil {
-			// 远端已成功：缓存转正失败只影响命中率，绝不能升级为业务错误。
+			// 远端已成功：缓存转正失败只影响命中率，绝不能升级为业务错误。Commit 的早退
+			// 分支（池关闭/重建中/句柄已结束）不消费句柄 ⇒ 必须 Abort 释放中间文件、文件
+			// 句柄与在途预留；Abort 幂等，已在 rename 后转正的句柄上是 no-op。
+			h.Abort()
 			slog.Warn("缓存写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
 	case remoteErr == nil:
@@ -291,6 +327,7 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 		// Commit 读中间文件补算（描述本次转正的内容）。
 		meta := CommitMeta{RemoteExisted: c.remoteObjectExisted(ctx, h.ref.Path)}
 		if err := h.Commit(written, StateLocalOnly, meta); err != nil {
+			h.Abort()
 			slog.Warn("缓存写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}
@@ -304,9 +341,11 @@ func (c *CachedFS) settleTeeWrite(ctx context.Context, h *WriteHandle, t *writet
 
 // settleStagedWrite 收敛 staged 写穿的本地副本（三路语义同 settleTeeWrite）。
 func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, written int64, complete bool, remoteErr error) {
+	c.sizeCache.invalidatePath(h.ref.Path)
 	switch {
 	case remoteErr == nil && complete:
 		if err := h.Commit(written, StateClean); err != nil {
+			h.Abort() // 早退分支不消费句柄，必须释放中间文件/句柄/预留（幂等）
 			slog.Warn("缓存 staged 写穿转正失败（远端已成功，不影响业务）", "volume", c.opts.Volume, "error", err)
 		}
 	case remoteErr == nil:
@@ -315,6 +354,7 @@ func (c *CachedFS) settleStagedWrite(ctx context.Context, h *WriteHandle, writte
 	case remoteErr != nil && complete && ctx.Err() == nil && isTransientRemoteWriteErr(remoteErr):
 		meta := CommitMeta{RemoteExisted: c.remoteObjectExisted(ctx, h.ref.Path)}
 		if err := h.Commit(written, StateLocalOnly, meta); err != nil {
+			h.Abort()
 			slog.Warn("缓存 staged 写穿本地副本转待补传失败", "volume", c.opts.Volume, "error", err)
 			return
 		}

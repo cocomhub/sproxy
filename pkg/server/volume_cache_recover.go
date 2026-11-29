@@ -276,15 +276,33 @@ func (w *cacheWiring) tryRecoverVolume(name string) {
 		defer w.recoverWG.Done()
 		defer w.endRecover(name)
 		n, err := mgr.RecoverVolume(ctx, name)
-		if err != nil {
-			w.log.Warn("缓存 local_only 补传失败（条目保留，下次启动/装饰重试）",
-				"volume", name, "pool", ex.Pool, "error", err)
-			return
-		}
-		if n > 0 {
-			w.log.Info("缓存 local_only 补传完成", "volume", name, "pool", ex.Pool, "recovered", n)
-		}
+		w.logRecoverResult(name, ex.Pool, n, err)
 	}()
+}
+
+// logRecoverResult 统一按卷补传的结果日志：关闭/取消类错误降为 Debug（P3），
+// 避免把正常收尾误报成远端错误；其余错误 Warn（条目保留，下次启动/装饰重试）。
+func (w *cacheWiring) logRecoverResult(name, poolName string, recovered int, err error) {
+	switch {
+	case err == nil && recovered > 0:
+		w.log.Info("缓存 local_only 补传完成", "volume", name, "pool", poolName, "recovered", recovered)
+	case err == nil:
+	case isRecoverShutdownErr(err):
+		w.log.Debug("缓存补传被取消（关闭/超时，条目保留待下次重试）",
+			"volume", name, "pool", poolName, "error", err)
+	default:
+		w.log.Warn("缓存 local_only 补传失败（条目保留，下次启动/装饰重试）",
+			"volume", name, "pool", poolName, "error", err)
+	}
+}
+
+// isRecoverShutdownErr 报告补传错误是否只是「关闭/取消」的收尾信号（非远端故障）。
+//
+// `os.ErrClosed` 是关闭期盘根句柄已关的正常竞态；`context.Canceled/DeadlineExceeded` 是
+// 生命周期取消或单条上传 deadline 到点（条目保留，下一轮重试）。
+func isRecoverShutdownErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrClosed)
 }
 
 // beginRecover 尝试登记某卷的补传单飞名额；返回 false 表示已在跑（本次跳过）。

@@ -801,8 +801,11 @@ func TestOpenRead_ShortSourceDoesNotCommitTruncated(t *testing.T) {
 	}
 }
 
-// TestOpenRangeRead_LocalHitAvoidsRemoteStat 锁定 I1：本地缓存已覆盖请求区间时不得调远端
-// Stat，且远端 Stat 瞬时失败不影响命中读取。
+// TestOpenRangeRead_LocalHitAvoidsRemoteStat 锁定 I1：
+//   - 整文件条目覆盖请求区间时**不**调远端 Stat（记录的 Size 就是文件大小上界）；
+//   - 只有窗口部分条目时，满窗条目不能证明文件当前仍有那么大（I1：文件可能被外部截短），
+//     故区间读需要**一次**远端大小确认；该确认失败（瞬时错误）时按本地已完整覆盖
+//     fail-open，读取仍成功——元信息探测失败不得把可读的本地数据变成读失败。
 func TestOpenRangeRead_LocalHitAvoidsRemoteStat(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
@@ -821,10 +824,10 @@ func TestOpenRangeRead_LocalHitAvoidsRemoteStat(t *testing.T) {
 		t.Fatalf("整文件命中区间内容 = %q", got)
 	}
 	if _, statsAfter, _, _ := inner.counts(); statsAfter != 0 {
-		t.Fatalf("本地命中不应新增远端 Stat：stats=%d", statsAfter)
+		t.Fatalf("整文件命中不应新增远端 Stat：stats=%d", statsAfter)
 	}
 
-	// 部分窗口命中：只有窗口条目（无整文件条目）时，同窗口读取同样不应触远端 Stat。
+	// 部分窗口命中（**末端窗口**）：size 由文件尾裁剪而来 ⇒ 它就是文件上界，无需远端 Stat。
 	const p2 = "alice/user/docs/b.txt"
 	inner2 := newFakeFS(map[string][]byte{p2: data})
 	f2 := mustCachedFS(t, inner2, newCachePool(t, 1<<20), cache.FSOptions{Volume: "v"})
@@ -839,7 +842,29 @@ func TestOpenRangeRead_LocalHitAvoidsRemoteStat(t *testing.T) {
 		t.Fatalf("窗口命中区间内容 = %q（Stat 失败不应影响本地命中）", got)
 	}
 	if _, statsAfter, _, _ := inner2.counts(); statsAfter != 0 {
-		t.Fatalf("窗口命中不应新增远端 Stat：stats=%d", statsAfter)
+		t.Fatalf("末端窗口命中不应触远端 Stat：stats=%d", statsAfter)
+	}
+
+	// 部分窗口命中（**满窗**）：满窗条目只证明下界，必须一次远端大小确认（I1 的陈旧
+	// 截短反例），确认失败时 fail-open 用本地数据仍可读。
+	const p3 = "alice/user/videos/c.bin"
+	bigData := bytes.Repeat([]byte{0x11}, int(testWindow)+300)
+	inner3 := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p3: bigData})}
+	// 关闭大小 TTL 缓存：本段要逐次观测远端确认（缓存语义由专门用例锁定）。
+	f3 := mustCachedFS(t, inner3, newCachePool(t, 2*testWindow),
+		cache.FSOptions{Volume: "v", SizeCacheTTL: -1})
+	if got := readRange(t, f3, p3, 0, 10); !bytes.Equal(got, bigData[:10]) {
+		t.Fatalf("满窗填充区间内容不符")
+	}
+	inner3.setStatErr(errors.New("远端 Stat 瞬时失败"))
+	inner3.mu.Lock()
+	inner3.statCount = 0
+	inner3.mu.Unlock()
+	if got := readRange(t, f3, p3, 5, 4); !bytes.Equal(got, bigData[5:9]) {
+		t.Fatalf("满窗命中区间内容不符（Stat 失败应 fail-open）")
+	}
+	if _, statsAfter, _, _ := inner3.counts(); statsAfter != 1 {
+		t.Fatalf("满窗命中应恰好一次远端大小确认：stats=%d", statsAfter)
 	}
 }
 
@@ -1018,6 +1043,39 @@ func TestOpenRangeRead_CrossWindow(t *testing.T) {
 	}
 	if calls[0].off != 0 || calls[0].size != testWindow || calls[1].off != testWindow || calls[1].size != 100 {
 		t.Fatalf("窗口回源参数 = %+v", calls)
+	}
+}
+
+// TestOpenRangeRead_StaleTailPartBeyondNewEOFRejected 锁定 I1：窗口部分条目只能证明某段
+// 前缀曾被缓存，**不能**证明文件当前仍有那么大。文件被外部截短后，请求落在已不存在的
+// 尾部区间必须按远端大小拒绝（`end > fileSize`），而不是把陈旧的窗口字节当成功返回。
+func TestOpenRangeRead_StaleTailPartBeyondNewEOFRejected(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/videos/tail.bin"
+	data := bytes.Repeat([]byte{0x7E}, int(2*testWindow)) // 8 MiB = 两个对齐窗口
+	inner := &rangeFakeFS{fakeFS: newFakeFS(map[string][]byte{p: data})}
+	pool := newCachePool(t, 3*testWindow)
+	// 关闭远端大小短 TTL 缓存：本用例必须逐次观测到远端真实大小（缓存的 TTL 语义由
+	// cachedfs_sizes_internal_test.go 单独锁定）。
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v", SizeCacheTTL: -1})
+
+	// 预热：尾部窗口（W1）落成部分条目。
+	if got := readRange(t, f, p, testWindow, testWindow); !bytes.Equal(got, data[testWindow:2*testWindow]) {
+		t.Fatal("预热区间内容与源不一致")
+	}
+	partRef := cache.EntryRef{Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 1, Off: testWindow, End: 2 * testWindow}}
+	if _, ok := pool.Lookup(partRef); !ok {
+		t.Fatal("前置：尾部窗口部分条目应已落盘")
+	}
+
+	// 远端被外部截短到 2 MiB（缓存条目仍是旧的 8 MiB 视图）。
+	inner.mu.Lock()
+	inner.files[p] = append([]byte(nil), data[:2<<20]...)
+	inner.mu.Unlock()
+
+	if _, err := f.OpenRangeRead(context.Background(), p, testWindow, testWindow); err == nil {
+		t.Fatal("文件截短后读取旧尾部区间必须报越界错误，而不是返回陈旧字节")
 	}
 }
 

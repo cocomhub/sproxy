@@ -540,12 +540,12 @@ func (w *cacheWiring) Close() error {
 		cancel()
 	}
 	// 先取消再 join 按卷补传（其远端 IO 依赖 runCtx）：池/卷视图关闭时不得有补传在跑。
-	w.recoverWG.Wait()
+	w.waitGroupBounded("按卷补传", &w.recoverWG)
 	// 探测协程同样 join：它会对盘根发 Statfs/句柄 IO，必须在池 Close 之前退出。
-	w.probeWG.Wait()
+	w.waitGroupBounded("动态盘探测", &w.probeWG)
 	// 核对 worker 停止统一走 stopVerify（单一实现：注销登记 + StopVerify + 清卷视图），
 	// 不再在 Close 里重复一份循环（P3-3：两处分支易漂移）。
-	w.stopVerify()
+	w.stopVerifyBounded()
 	for _, worker := range workers {
 		worker.Stop()
 	}
@@ -560,6 +560,48 @@ func (w *cacheWiring) Close() error {
 		_ = l.f.Close()
 	}
 	return errors.Join(errs...)
+}
+
+// cacheCloseWait 是 Close 等待后台 goroutine 退出的**上限**（P1-7）。
+//
+// 取消之后正常应在毫秒级退出（补传/探测都是 ctx 感知的短任务）；这里只兜住「外部阻塞
+// 无法中断」的极端情况（对端不响应的远端 IO 等）：超时记 Warn 并继续关闭池句柄，
+// 不让进程退出被一个卡住的协程无限期拖住。缓存是加速层，放弃一次调查即可。
+var cacheCloseWait = 30 * time.Second
+
+// waitGroupBounded 在限定时间内等待 wg 归零；超时只记 Warn（不让 Close 挂死）。
+func (w *cacheWiring) waitGroupBounded(what string, wg *sync.WaitGroup) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(cacheCloseWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		w.log.Warn("缓存关闭等待超时，继续关闭（缓存是加速层，放弃在途任务）", "task", what, "timeout", cacheCloseWait)
+	}
+}
+
+// stopVerifyBounded 在限定时间内等待核对 worker 退出（同 waitGroupBounded 的口径）。
+func (w *cacheWiring) stopVerifyBounded() {
+	if w == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		w.stopVerify()
+		close(done)
+	}()
+	timer := time.NewTimer(cacheCloseWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		w.log.Warn("缓存核对 worker 停止超时，继续关闭", "timeout", cacheCloseWait)
+	}
 }
 
 // poolVolumeSet 返回池声明的卷名集合（未知池返回 false）。

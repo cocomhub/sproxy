@@ -440,7 +440,7 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		return
 	}
 	var hits, misses, evictedEntries, evictedBytes int64
-	var verifyChecked, verifyMismatch, teeFail, degraded int64
+	var verifyChecked, verifyMismatch, teeFail, degraded, panicRecovered int64
 	var totalUsed, totalCapacity, entries, localOnly, latencyCount int64
 	var latencyBuckets []int64
 	var latencySum int64
@@ -459,6 +459,7 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		verifyMismatch += st.VerifyMismatch
 		teeFail += st.TeeFail
 		degraded += st.Degraded
+		panicRecovered += st.PanicRecovered
 		latencyCount += st.HitLatencyCount
 		latencyBuckets, latencySum = mergeHitLatency(latencyBuckets, latencySum, st)
 
@@ -522,6 +523,8 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		"Write-through local copies dropped due to local store failures (remote write unaffected)", teeFail)
 	metrics.WriteMetric(b, "sproxy_remote_cache_degraded_total", "counter",
 		"Cacheable requests served straight from the remote because the cache was unavailable", degraded)
+	metrics.WriteMetric(b, "sproxy_remote_cache_panic_recovered_total", "counter",
+		"Cache-layer panics recovered and served fail-open (code defect signal, not capacity)", panicRecovered)
 	metrics.WriteHistogram(b, "sproxy_remote_cache_hit_latency_seconds",
 		"Latency of serving a cache hit (local open + read) across all pools",
 		cache.HitLatencyNanosThresholds, latencyBuckets, latencySum, latencyCount)

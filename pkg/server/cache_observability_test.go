@@ -86,6 +86,9 @@ func TestMetricsHandler_RemoteCacheObservability(t *testing.T) {
 		`sproxy_remote_cache_evict_max_nanos{pool="pool1"}`,
 		`sproxy_remote_cache_verify_rounds_total{pool="pool1"}`,
 		`sproxy_remote_cache_verify_max_nanos{pool="pool1"}`,
+		// P2-3：panic 与「容量不足」分开计数，运维据此区分扩盘与修 bug。
+		`sproxy_remote_cache_degraded_total`,
+		`sproxy_remote_cache_panic_recovered_total`,
 	} {
 		if !strings.Contains(body, name) {
 			t.Fatalf("/metrics 缺少 %q：\n%s", name, body)

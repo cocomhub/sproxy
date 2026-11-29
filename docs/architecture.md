@@ -580,6 +580,34 @@ VolumeView(name, ViewUser)
   `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `local_only`
   合成本地元信息），`OpenRangeRead` 自行实现
   （4 MiB 对齐窗口，避免窗口读绕过缓存）。
+- **区间读的已知边界**（本波登记，暂不修改）：
+  - **远端大小短 TTL 缓存**（`FSOptions.SizeCacheTTL`，默认 2s，可设为负值关闭）：满窗部分
+    条目命中需要一次远端大小确认，缓存避免 1 GB 顺序读（256 个 4 MiB 窗口）打 256 次 Stat；
+    写/删/改名/显式失效按路径精确清掉。带外变更最坏在 TTL 内不可见（与 `ttl_verify` 同域）。
+  - **条目窗口的外截短**：文件在缓存后被**带外截短**时，尾部窗口的部分条目仍会按旧长度
+    被 `serveRange` 读到（大小确认只拦「请求终点越出远端大小」，不逐窗口复核内容长度）；
+    收敛依赖 `ttl_verify`。整文件条目同理（其 Size 是填充时观测值）。
+  - **读路径符号链接**（P2-2，安全根治）：条目打开一律**拒绝**路径上的符号链接，与旧
+    `Pool.Lookup` 的 `Lstat` 同口径——缓存根内被放入的链接不得让读路径读到另一份缓存文件
+    的字节。**不能依赖 `Root.OpenFile(..., O_NOFOLLOW)`**：Go 的 `os.Root` 在两平台都会把
+    末段 `ELOOP` 交给 `checkSymlink` ⇒ 沿**根内**目标重新解析并跟随，只拒绝越根链接
+    （WSL 实测：`link.bin -> target.bin` 相对链接能读到 target 字节）。实现按平台：
+    - **Linux**：`openat2(RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS)`
+      （内核 <5.6 回落逐段 `openat`）；**其他 Unix**：逐段 `openat(O_NOFOLLOW|O_DIRECTORY)`。
+      判定与打开是同一次系统调用 ⇒ **无 TOCTOU 窗口**；路径上任一链接（含中间段）即未命中。
+    - **Windows / js**：无 openat 等价物 ⇒ `Lstat` 判非链接 + `Open`（两次解析），
+      存在「检查后换成链接」的窗口（最坏读到根内另一份缓存文件，`os.Root` 保证不越根）。
+      该窗口由**启动期独占校验**兜底：盘根必须仅服务账号可写（Unix 校验 mode 无
+      group/other 写；Windows 校验 DACL 未向宽派主体——World/Users/Authenticated Users/
+      INTERACTIVE/LOCAL/任意域 Domain Users·Domain Computers——授予写类访问；sproxy
+      **自建**目录时写入 protected DACL 阻断父目录继承，避免被继承的可写 ACE 误伤），
+      校验失败 ⇒ 该盘不可用（缓存是加速层，不阻断启动）。Windows junction/重解析点不表现为
+      `ModeSymlink`，但打开后 `IsRegular` 判定兜住（非普通文件 ⇒ 按未命中回源）。
+      部署前提（见 `docs/config.md`）：盘根**及其父目录**均由服务账号独占（父目录可写可整体
+      替换根，绕过本校验）；本校验只覆盖盘根自身 ACL。
+  - **亲和与并发 `BeginWrite`**：文件亲和随「该文件全部条目已摘除」回收（淘汰/失效/自愈）；
+    并发 `BeginWrite` 在回收后的同一瞬间可能重新 `Bind`，两者并发安全（`Bind` 首次绑定优先），
+    无数据面影响。
 - 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
   远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
   （清单：代数/`locals_complete`/分片名单）+ `<pool>.d/<N>.json`（按盘索引分片，独立子目录）

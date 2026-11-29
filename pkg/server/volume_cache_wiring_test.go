@@ -736,3 +736,29 @@ func TestWiring_LegacySpanCacheMappedTargetIsDecorated(t *testing.T) {
 		t.Fatalf("未写 extra.cache 的目标卷不应被装饰（got %T）", got)
 	}
 }
+
+// TestWiring_CloseBoundedWhenRecoverStuck 锁定 P1-7：Close 不得被卡住的后台任务无限期拖住。
+//
+// 用一个永久阻塞的「按卷补传」占位 goroutine 模拟无法中断的远端 IO：Close 必须在
+// cacheCloseWait 后的限定时间内返回（而不是等它退出），并继续完成池关闭。
+func TestWiring_CloseBoundedWhenRecoverStuck(t *testing.T) {
+	t.Parallel()
+	old := cacheCloseWait
+	cacheCloseWait = 100 * time.Millisecond
+	t.Cleanup(func() { cacheCloseWait = old })
+
+	w := newCacheWiringFixture(t, nil)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	w.recoverWG.Go(func() {
+		<-release // 永久阻塞（模拟不可中断的远端 IO）
+	})
+
+	start := time.Now()
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Close 必须在限定时间内返回（实际 %v）", elapsed)
+	}
+}

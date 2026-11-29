@@ -8,6 +8,7 @@ package cache
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -85,7 +86,7 @@ func TestEvictWorker_DynamicDiskTriggersOnLowAvailable(t *testing.T) {
 		t.Fatalf("动态盘淘汰目标 = (%d, %v), want (410, true)", target, known)
 	}
 	w := p.NewEvictWorker(time.Hour)
-	w.round()
+	w.RunOnce(context.Background())
 	if got := len(p.Entries()); got != 4 {
 		t.Fatalf("动态盘应触发一轮超额淘汰（500→400）：entries=%d, want 4", got)
 	}

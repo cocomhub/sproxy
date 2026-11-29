@@ -146,6 +146,9 @@ type Store struct {
 	access      map[string]int64
 	accessDirty bool
 	accessRev   uint64
+	// keysForFileCalls 是 `KeysForFile` 的调用计数（进程内）。仅供测试做结构性断言：
+	// 淘汰路径不得按条目调用它（否则 20 万条目淘汰会因建索引/排序而退化）。
+	keysForFileCalls atomic.Uint64
 
 	// byStorage/byFile 是候选索引（值集合；顺序不承诺，取用方按需排序）。
 	byStorage map[int]map[string]struct{}
@@ -681,7 +684,19 @@ func (s *Store) sortedKeysCopy(idx int) []string {
 
 // KeysForFile 返回同一 (owner, volume, path) 下全部条目的稳定键（完整条目 + 全部窗口部分
 // 条目）。组大小通常是个位数，核对/失效按组取数因此与总条目数**解耦**（P1-3）。
+// KeyCountForFile 返回同一 (owner, volume, path) 下的条目数（O(1)，不构造键集）。
+//
+// 供淘汰复核做「组在锁外收集后是否新增成员」的判定：键唯一 ⇒ 「计数相同且旧键全在」
+// 即无新成员。调用方不得据此替代 KeyForFile 的取数语义。
+func (s *Store) KeyCountForFile(owner, volume, path string) int {
+	key := affinityKey{owner: owner, volume: volume, path: path}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.byFile[key])
+}
+
 func (s *Store) KeysForFile(owner, volume, path string) []string {
+	s.keysForFileCalls.Add(1)
 	key := affinityKey{owner: owner, volume: volume, path: path}
 	s.mu.RLock()
 	set := s.byFile[key]

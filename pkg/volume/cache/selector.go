@@ -257,6 +257,18 @@ func (s *Selector) Affinity(ref EntryRef) (Storage, bool) {
 	return s.storages[pos], true
 }
 
+// Unbind 释放 ref 所属文件的亲和绑定（幂等）。
+//
+// 由池在「该文件的全部缓存条目都已摘除」后调用（淘汰 / 失效 / 清空 / 物理缺失自愈）；
+// 亲和只对仍有条目的文件有意义，留着会让历史路径无限堆积（P2-9）。Part 不参与键，
+// 因此任一窗口条目调用都能释放同一文件的绑定。
+func (s *Selector) Unbind(ref EntryRef) {
+	key := affinityKey{owner: ref.Owner, volume: ref.Volume, path: ref.Path}
+	s.mu.Lock()
+	delete(s.affinity, key)
+	s.mu.Unlock()
+}
+
 // MarkUnavailable 设置某个盘的不可用标记。未知索引为无操作。
 func (s *Selector) MarkUnavailable(idx int, unavailable bool) {
 	s.mu.Lock()

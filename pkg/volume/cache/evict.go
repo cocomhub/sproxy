@@ -181,22 +181,28 @@ func (p *Pool) EvictTo(targetBytes int64) (EvictionResult, error) {
 // fromStorage < 0 表示全部盘（目标为全池已记账字节）；否则只淘汰该盘上的成组条目、
 // 目标为该盘已记账字节（跨盘成组的条目一律跳过，保证成组原子性）。
 func (p *Pool) evictTo(fromStorage int, targetBytes int64) (EvictionResult, error) {
+	return p.evictToCtx(context.Background(), fromStorage, targetBytes)
+}
+
+// evictToCtx 是带 ctx 的淘汰入口：ctx 取消（进程关闭/worker 停止）时在**下一批之前**返回，
+// 而不是把整轮（可能几十万条）跑完（P1-7：Close 不得被在途淘汰无限期拖住）。
+func (p *Pool) evictToCtx(ctx context.Context, fromStorage int, targetBytes int64) (EvictionResult, error) {
 	start := time.Now()
-	res, err := p.evictToLocked(fromStorage, targetBytes)
+	res, err := p.evictToLocked(ctx, fromStorage, targetBytes)
 	p.observeEvict(res, time.Since(start))
 	return res, err
 }
 
 // evictToLocked 是 evictTo 的实现主体（耗时观测包在 evictTo 外层）。
-func (p *Pool) evictToLocked(fromStorage int, targetBytes int64) (EvictionResult, error) {
+func (p *Pool) evictToLocked(ctx context.Context, fromStorage int, targetBytes int64) (EvictionResult, error) {
 	if targetBytes < 0 {
 		targetBytes = 0
 	}
 	// 快速路径：重建期间不碰状态库/物理文件（与写入入口共用同一标志）。
-	if p.rebuilding.Load() {
+	if p.rebuilding.Load() || ctx.Err() != nil {
 		return EvictionResult{}, nil
 	}
-	batch, err := p.detachForEviction(fromStorage, targetBytes)
+	batch, err := p.detachForEviction(ctx, fromStorage, targetBytes)
 	if err != nil {
 		return EvictionResult{}, err
 	}
@@ -223,7 +229,10 @@ func (p *Pool) evictToLocked(fromStorage int, targetBytes int64) (EvictionResult
 // 只持状态库读锁且不排序、不构造键，因此命中读不会被全表克隆/排序阻塞；摘除阶段回到
 // 池锁内按 key **重新取整组并复核**（期间新增成员同样参与判定，保持成组原子性）。
 // 物理删除与快照落盘由调用方在锁外完成。
-func (p *Pool) detachForEviction(fromStorage int, targetBytes int64) (evictionBatch, error) {
+func (p *Pool) detachForEviction(ctx context.Context, fromStorage int, targetBytes int64) (evictionBatch, error) {
+	if ctx.Err() != nil {
+		return evictionBatch{}, nil
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -277,7 +286,7 @@ func (p *Pool) detachForEviction(fromStorage int, targetBytes int64) (evictionBa
 	p.mu.Unlock()
 	// 逐组在**各自**的短临界区里摘除（P0-2 目标：淘汰期间命中读峰值不再等于整轮耗时）：
 	// 组间释放池锁，读路径可以在两组之间立即穿插；每组摘除前仍在锁内按 key 重取复核。
-	return p.detachGroups(groups, used-targetBytes, fromStorage, epoch), nil
+	return p.detachGroups(ctx, groups, used-targetBytes, fromStorage, epoch), nil
 }
 
 // usedLocked 返回淘汰目标的比较基准：指定盘或全池（已知盘）的已记账字节。
@@ -360,11 +369,14 @@ const evictLockBudget = time.Millisecond
 // （P0-2 的核心收益；旧实现把全表快照 + 全部摘除压在同一个临界区）。每组摘除前仍在
 // 锁内按 key 重新取整组并复核（MEDIUM-1：沿用本次淘汰范围 fromStorage；组内出现另一盘
 // 成员即拒绝），并比对重建代际 epoch（窗口内重建过 ⇒ 剩余批次作废）。
-func (p *Pool) detachGroups(groups []evictionGroup, overage int64, fromStorage int, epoch uint64) evictionBatch {
+func (p *Pool) detachGroups(ctx context.Context, groups []evictionGroup, overage int64, fromStorage int, epoch uint64) evictionBatch {
 	var batch evictionBatch
 	i := 0
 	for i < len(groups) && batch.bytes < overage {
-		done, ok := p.detachGroupSlice(groups[i:], overage, fromStorage, epoch, &batch)
+		if ctx.Err() != nil {
+			break // 关闭/取消：已摘除的条目照常删除，剩余候选留待下次
+		}
+		done, ok := p.detachGroupSlice(ctx, groups[i:], overage, fromStorage, epoch, &batch)
 		if !ok {
 			break // 池关闭/重建代际变化：剩余候选一律作废
 		}
@@ -378,7 +390,10 @@ func (p *Pool) detachGroups(groups []evictionGroup, overage int64, fromStorage i
 
 // detachGroupSlice 在**一个**持锁片内连续摘除若干组（累计字节达到 overage 即停），返回
 // 本片处理的组数与池状态是否仍有效。
-func (p *Pool) detachGroupSlice(groups []evictionGroup, overage int64, fromStorage int, epoch uint64, batch *evictionBatch) (int, bool) {
+func (p *Pool) detachGroupSlice(ctx context.Context, groups []evictionGroup, overage int64, fromStorage int, epoch uint64, batch *evictionBatch) (int, bool) {
+	if ctx.Err() != nil {
+		return 0, true // 正常结束（不是池状态失效）：由调用方按「本片无进展」收尾
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || p.rebuilding.Load() || p.rebuildEpoch.Load() != epoch {
@@ -388,37 +403,54 @@ func (p *Pool) detachGroupSlice(groups []evictionGroup, overage int64, fromStora
 	now := time.Now()
 	p.purgeExpiredPinsLocked(now)
 	touched := make(map[int]struct{})
+	// evictedFiles 只累计**本时间片**被整组摘除的文件键：淘汰路径上 `evictGroupEligible`
+	// 已要求整组全部 clean，摘除后该文件必然已无任何条目 ⇒ 直接 Unbind，无需查
+	// `KeysForFile`（P1：旧实现每片拿累积批次重建切片并逐条建索引/排序，20 万条目淘汰
+	// 从 2.1s 退化到 9.5s，pprof 占比 44.8%）。
+	evictedFiles := make(map[affinityKey]struct{})
 	done := 0
 	for _, g := range groups {
 		if batch.bytes >= overage || time.Now().After(deadline) {
 			break
 		}
 		done++
-		entries, ok := p.revalidateEvictGroupLocked(g.key, now, fromStorage)
+		entries, ok := p.revalidateEvictGroupLocked(g, now, fromStorage)
 		if !ok {
 			continue
 		}
 		p.detachGroupEntriesLocked(entries, batch, touched)
+		evictedFiles[g.key] = struct{}{}
 	}
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
+	for key := range evictedFiles {
+		p.sel.Unbind(EntryRef{Owner: key.owner, Volume: key.volume, Path: key.path})
+	}
 	return done, true
 }
 
-// revalidateEvictGroupLocked 在池锁内按文件级键重取整组并复核可淘汰性。调用方须持有 p.mu。
-func (p *Pool) revalidateEvictGroupLocked(key affinityKey, now time.Time, fromStorage int) ([]Entry, bool) {
-	if p.pinnedLocked(key, now) {
+// revalidateEvictGroupLocked 在池锁内按候选组的条目快照重取整组并复核可淘汰性。
+//
+// 组变化判据（等价于旧的 `KeysForFile + 逐键 getByKey`，但成本与组大小而非总条目数相关）：
+// 先比较文件级条目**计数**（`Store.KeyCountForFile`，O(1)），再逐键取当前记录——键唯一，
+// 因此「计数相同且旧键全在」⇒ 没有新成员；任一步不符即本轮跳过该组（下一轮重新汇总）。
+// 调用方须持有 p.mu。
+func (p *Pool) revalidateEvictGroupLocked(candidate evictionGroup, now time.Time, fromStorage int) ([]Entry, bool) {
+	if p.pinnedLocked(candidate.key, now) {
 		return nil, false
 	}
-	keys := p.store.KeysForFile(key.owner, key.volume, key.path)
-	if len(keys) == 0 {
+	if len(candidate.entries) == 0 {
 		return nil, false
 	}
-	entries := make([]Entry, 0, len(keys))
-	storages := make(map[int]struct{}, len(keys))
-	for _, k := range keys {
-		e, ok := p.store.getByKey(k)
+	if got, want := p.store.KeyCountForFile(candidate.key.owner, candidate.key.volume, candidate.key.path),
+		len(candidate.entries); got != want {
+		return nil, false
+	}
+	entries := make([]Entry, 0, len(candidate.entries))
+	storages := make(map[int]struct{}, len(candidate.entries))
+	for _, want := range candidate.entries {
+		e, ok := p.store.getByKey(want.Ref().key())
 		if !ok {
 			return nil, false // 组在复核期间变化：本轮跳过（下一轮重新汇总）
 		}
@@ -616,7 +648,7 @@ func (w *EvictWorker) Stop() {
 func (w *EvictWorker) loop(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	defer w.clearRun(done)
-	w.round()
+	w.RunOnce(ctx)
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	for {
@@ -624,7 +656,7 @@ func (w *EvictWorker) loop(ctx context.Context, done chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.round()
+			w.RunOnce(ctx)
 		}
 	}
 }
@@ -638,19 +670,25 @@ func (w *EvictWorker) clearRun(done chan struct{}) {
 	w.mu.Unlock()
 }
 
-// round 执行一轮淘汰：逐盘比较已记账字节与软上限，超限则把该盘淘汰到上限。
+// RunOnce 执行一轮淘汰巡检：逐盘比较已记账字节与软上限，超限则把该盘淘汰到上限。
 //
 // 重建期间 evictTo 内部直接跳过（与写入入口共用 rebuilding 标志），不会碰 staging 或
-// 物理文件。单盘淘汰失败只告警，不中断其它盘。
-func (w *EvictWorker) round() {
+// 物理文件。单盘淘汰失败只告警，不中断其它盘；ctx 取消后在**下一块盘之前**收手
+// （P1-7：Close/Stop 不被在途淘汰拖住）。
+//
+// 后台循环与运维手动触发共用这一个实现（`Start` 立即执行一轮，之后按周期调用）。
+func (w *EvictWorker) RunOnce(ctx context.Context) {
 	if w.roundHook != nil {
 		defer w.roundHook()
 	}
 	for _, d := range w.pool.budgetSnapshot() {
+		if ctx.Err() != nil {
+			return // 取消：不再开新一轮磁盘淘汰（P1-7）
+		}
 		if !d.capped || d.used <= d.limit {
 			continue
 		}
-		res, err := w.pool.evictTo(d.index, d.limit)
+		res, err := w.pool.evictToCtx(ctx, d.index, d.limit)
 		if err != nil {
 			slog.Warn("缓存淘汰失败", "storage", d.index, "error", err)
 			continue

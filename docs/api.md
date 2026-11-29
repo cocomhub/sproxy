@@ -1412,7 +1412,8 @@ sproxy_remote_cache_evicted_bytes_total   # 淘汰释放的字节
 sproxy_remote_cache_verify_checked_total  # 与远端核对过的条目数
 sproxy_remote_cache_verify_mismatch_total # 核对发现陈旧/远端缺失并被清出的条目数
 sproxy_remote_cache_tee_fail_total        # 写穿本地副本落盘失败（远端写不受影响）
-sproxy_remote_cache_degraded_total        # 本可缓存但因缓存不可用而直连远端
+sproxy_remote_cache_degraded_total        # 本可缓存但因缓存不可用（无盘/盘满/水位）而直连远端
+sproxy_remote_cache_panic_recovered_total # 缓存层 panic 被 recover 并 fail-open 的次数（代码缺陷信号，非容量）
 sproxy_remote_cache_total_entries         # 全部池的条目数（完整 + 窗口部分条目）
 sproxy_remote_cache_total_local_only      # 全部池的 local_only 条数（不可淘汰，待补传）
 sproxy_remote_cache_total_used_bytes      # 全部池的记账字节
