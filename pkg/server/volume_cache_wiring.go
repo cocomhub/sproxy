@@ -810,6 +810,9 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 未开缓存的卷不注入 ⇒ 维持各自既有本地临时目录（零退化）。注入是幂等的装配期动作。
 	w.injectStagingProvider(name, cfs, raw)
 	w.rememberCachedFS(name, cfs)
+	// 密文源（secretdata 目标卷）若策略判为 part=whole：一次性提示窗口缓存将退化为直读
+	// （正确性不受影响；登记可能早于本装饰，故在此再检查一次）。
+	w.warnWholePartForCipher(name)
 	// 运行期新建卷（settings store 已绑定）：立即应用其持久化覆盖，而不是等到下次
 	// settings 读写或重启（否则「已经关闭」的卷会短暂开始缓存）。
 	w.applyRuntimeFor(name, cfs)
@@ -979,8 +982,49 @@ func (w *cacheWiring) markCipherSource(wrapper, volumeName, prefix string) {
 		return
 	}
 	w.cipherMu.Lock()
-	defer w.cipherMu.Unlock()
 	w.markCipherSourceLocked(wrapper, volumeName, prefix)
+	w.cipherMu.Unlock()
+	// 告警检查放在解锁后：它会经 policyFor 解析卷配置与策略缓存（持有 cipherMu 时做这些
+	// 会让登记路径与读路径的密文前缀查询互相拖慢）。
+	w.warnWholePartForCipher(volumeName)
+}
+
+// warnWholePartForCipher 检查某卷当前生效策略是否把密文前缀判为 `part=whole`；是则一次性
+// 提示「密文源建议 window 粒度」——PartWhole 不再新建窗口条目，secretdata 依赖的窗口级
+// 缓存（stage_downloader 预取/命中）会退化为逐段直读（正确性不变，只是失去窗口复用）。
+//
+// 只在密文前缀登记时与卷装饰时检查（两者覆盖「先登记后装饰」与「先装饰后登记」）。
+func (w *cacheWiring) warnWholePartForCipher(volumeName string) {
+	if w == nil || volumeName == "" {
+		return
+	}
+	prefixes := w.cipherPrefixes(volumeName)
+	if len(prefixes) == 0 {
+		return
+	}
+	info, ok := w.volumeInfo(volumeName)
+	if !ok || info.typ == "" || info.typ == volume.TypeLocal || info.enclosure || isCacheWrapperType(info.typ) {
+		return
+	}
+	ex, configured, err := volumeCacheExtra(volumeName, info.extra)
+	if err != nil || !configured || strings.TrimSpace(ex.Pool) == "" {
+		return
+	}
+	policy, perr := w.policyFor(ex.Pool, volumeName, ex.PersistPrivate, w.cipherPrefixesProvider(volumeName))
+	if perr != nil {
+		return
+	}
+	ctx := cache.EntryContext{Private: volumeTypePrivate(info.typ, info.directLink)}
+	for _, pre := range prefixes {
+		if policy.Decide(pre+"/whole-part-probe", -1, ctx).Part != cache.PartWhole {
+			continue
+		}
+		if _, loaded := w.warned.LoadOrStore("whole-part-cipher:"+volumeName, struct{}{}); !loaded {
+			w.log.Warn("密文源建议 part=window：PartWhole 不新建窗口条目，secretdata 的窗口级缓存将退化为直读",
+				"volume", volumeName, "prefix", pre)
+		}
+		return
+	}
 }
 
 // markCipherSourceLocked 是 markCipherSource 的持锁版本（装配扫描/回滚共用）。调用方持 cipherMu。

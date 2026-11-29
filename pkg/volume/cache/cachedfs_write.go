@@ -194,7 +194,7 @@ func (c *CachedFS) beginTeeWrite(p string, size int64) (*WriteHandle, bool) {
 	if !c.cacheUsable() {
 		return nil, false
 	}
-	ref, ok := c.cacheableRef(p, size)
+	ref, _, ok := c.cacheableRef(p, size)
 	if !ok {
 		return nil, false
 	}

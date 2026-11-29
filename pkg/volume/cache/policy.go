@@ -29,13 +29,15 @@ const (
 	ActionNoCache
 )
 
-// PartMode 是条目的缓存粒度。
+// PartMode 是条目的缓存粒度（`Decision.Part`，由 CachedFS 读路径消费）。
 type PartMode int
 
 const (
-	// PartWindow 表示按对齐窗口缓存部分条目（默认）。
+	// PartWindow 表示按对齐窗口缓存部分条目（默认）：Range 读未命中按 4 MiB 对齐窗口回源并
+	// 落 Part 条目。
 	PartWindow PartMode = iota
-	// PartWhole 表示只能缓存完整条目。
+	// PartWhole 表示只缓存完整条目：Range 读**不新建** Part 条目（miss 直读请求区间、不落盘），
+	// 整文件 OpenRead 仍缓存完整条目；**既有 Part 条目仍可命中**（只停新建、不废读）。
 	PartWhole
 )
 
@@ -57,7 +59,8 @@ type PolicyRule struct {
 	Part PartMode
 	// Priority 是匹配排序键（大者先）。
 	Priority int
-	// TTL 是命中条目的存活期；0 = 不额外限制。
+	// TTL 是命中条目的**核对到期周期**；0 = 不额外限制（按池 `ttl_verify`）。
+	// 条目在 `LastVerifyAt + TTL` 之前跳过核对，到期后进入候选；**不是硬删除定时器**。
 	TTL time.Duration
 }
 
@@ -86,7 +89,8 @@ type Decision struct {
 	Action Action
 	// Part 是缓存粒度（仅 ActionCache 时有意义）。
 	Part PartMode
-	// TTL 是条目存活期（0 = 不额外限制）。
+	// TTL 是条目级**核对到期周期**（0 = 不额外限制，按池 `ttl_verify`）。由 `Pool` 的核对
+	// 侧经 `TTLFunc` 消费；**不直接删条目**（删除只由核对不一致 / LRU / 显式 purge 触发）。
 	TTL time.Duration
 }
 
