@@ -771,10 +771,11 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 多卷共池**运行期止血**（过渡方案）：缓存条目的物理名不含卷名，同池两卷写同一相对
 	// 路径会共用同一物理文件（串卷读写/误删）。静态配置已由
 	// `validateOneVolumePerCachePool` fail-closed；但 `declared==0` 的「用户卷专用池」不在
-	// 静态校验面内（运行期用户卷对配置不可见），因此这里在装饰前再拦一次：池已被**当前
-	// 启用缓存**的其它卷占用 ⇒ 本卷不装饰（返回 raw，纯透传），一次性 Warn。
+	// 静态校验面内（运行期用户卷对配置不可见），因此这里在装饰前再拦一次：池已被**其它
+	// 已装饰卷**占用 ⇒ 本卷不装饰（返回 raw，纯透传），一次性 Warn。
 	//
-	// 排除：当前卷自身（幂等重装饰）；运行期已关闭（纯透传、不产生条目）的卷。
+	// 排除：仅当前卷自身（幂等重装饰）。关闭态卷**仍占名额**（与静态校验同口径，且避免
+	// 「关闭 → 第二卷进来 → 重新开启」造出两卷启用态）。
 	// 后续收敛方案是「物理路径含卷名」，届时可移除本守卫（并同步 docs/config.md）。
 	if other, occupied := w.poolOccupiedByOtherVolume(ex.Pool, name); occupied {
 		w.warnOnce("cache-pool-multivol:"+name,
@@ -822,22 +823,21 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	return cfs, true
 }
 
-// poolOccupiedByOtherVolume 报告该池是否已被**当前启用缓存**的其它卷占用，并返回那个卷名。
+// poolOccupiedByOtherVolume 报告该池是否已被**其它已装饰卷**占用，并返回那个卷名。
 //
-// 用于 `buildCachedFS` 的多卷共池运行期止血（见调用点）：物理名不含卷名 ⇒ 同池多卷不安全。
-// 排除当前卷自身（幂等重装饰不得被自己挡住）与运行期已关闭的卷（纯透传、不产生条目，
-// 不会造成物理名碰撞）。
-//
-// 已知残余风险：被排除的「关闭态」卷若随后被运行期重新开启，同池会出现两个启用卷
-// （静态校验看不见运行期用户卷）——该场景需运维按「一池一卷」约束规避，收敛方案是
-// 物理路径含卷名的后续改动。
+// 用于多卷共池的运行期止血（见 `buildCachedFS` 与 `updateCacheSettings`）：物理名不含卷名
+// ⇒ 同池多卷不安全。**关闭态卷同样占名额**（与静态校验「`enabled:false` 的引用同样计数」
+// 同口径）：关闭只是开关，装饰器与其名下已有条目仍在，若允许第二卷进入，重新开启即无窗口地
+// 回到两卷启用态；因此不按启用状态放开，宁可让新卷提前拿到 raw/409。排除当前卷自身
+// （幂等重装饰/重复开关不得被自己挡住）。
 func (w *cacheWiring) poolOccupiedByOtherVolume(poolName, self string) (string, bool) {
 	for _, other := range w.decoratedVolumesForPool(poolName) {
 		if other == self {
 			continue
 		}
-		cfs := w.cachedFS(other)
-		if cfs == nil || !cfs.Enabled() {
+		// liveCFS 枚举理论上恒非 nil；与 forgetVolume 并发时可能刚被摘除 ⇒ 视为未占用
+		// （它已不再装饰，不构成物理名竞争）。
+		if w.cachedFS(other) == nil {
 			continue
 		}
 		return other, true

@@ -948,6 +948,56 @@ func TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency(t *testing.T) {
 	}
 }
 
+// TestWiring_VerifyReconcileSerializedPerPool 并发驱动同一池的核对重估：装饰期守卫使
+// 「同池多卷」在正常流程不可达（第二个卷返回 raw），本用例直接注入 liveCFS 模拟历史态/
+// 直接装配，验证 per-pool 互斥下最终态自洽（worker 运行且绑定完整卷集合，只有一个 worker）。
+//
+// 这是对 verifyPoolLock 的**结构**锁定：去掉锁后并发「快照→决策→Start/Stop→登记」可能
+// 交错出双 worker 或错误绑定（确定性复现依赖调度，故作为回归护栏）。
+func TestWiring_VerifyReconcileSerializedPerPool(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.Volumes = append(cfg.Volumes,
+			VolumeConfig{Name: "v1", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
+			VolumeConfig{Name: "v2", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
+		)
+	})
+	pool := w.pool(cacheWiringTestPool)
+	if pool == nil {
+		t.Fatal("池未打开")
+	}
+	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
+	w.startVerify(views)
+	// 绕过装饰守卫，直接注入两个已装饰卷（正常装配流程不会产生该状态）。
+	for _, name := range []string{"v1", "v2"} {
+		cfs, err := cache.NewCachedFS(&extFS{files: map[string]string{}}, pool, cache.FSOptions{
+			Volume: name,
+			Policy: mustCachePolicy(t, w, name),
+			Entry:  cache.EntryContext{Private: true},
+		})
+		if err != nil {
+			t.Fatalf("NewCachedFS(%s): %v", name, err)
+		}
+		w.rememberCachedFS(name, cfs)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			w.reconcileVerifyPool(cacheWiringTestPool, views)
+		})
+	}
+	wg.Wait()
+	if got := w.decoratedVolumesForPool(cacheWiringTestPool); len(got) != 2 {
+		t.Fatalf("注入的两个卷都应被枚举，got %v", got)
+	}
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "v1,v2" {
+		t.Fatalf("并发重估最终态应登记完整卷集合（bound=%q running=%v）", bound, running)
+	}
+	if !pool.VerifyRunning() {
+		t.Fatal("并发重估最终态 worker 必须运行")
+	}
+}
+
 // TestUserVolumeCreate_NonDuplicateFailureRollsBack 非重名失败（如磁盘/序列化错误）
 // 必须撤销装饰期登记的卷事实：否则幻影卷会让同池从 1 卷算成 2 卷并停掉合法卷的核对
 // （审查第 4 轮：回滚不能对所有错误都跳过）。

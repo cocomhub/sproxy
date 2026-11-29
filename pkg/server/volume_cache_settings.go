@@ -79,15 +79,16 @@ type cacheSettingsView struct {
 // 密文前缀在请求期实时判定），若这里因「未 persist_private / 暂无密文前缀」返回 false，
 // 就会出现 GET 不列出分区而 PUT 405、与「装饰器实际存在」自相矛盾的情形。
 //
-// 在 shape 判定的基础上再叠「多卷止血守卫」：用户卷专用池（declared==0）已被其它启用卷
-// 占用时，本卷实际未装饰 ⇒ 分区不可见（`buildCachedFS` 返回 raw）。
+// 用户卷专用池（declared==0）没有静态声明可证明「本卷会被装饰」，因此追加
+// `cachedFS != nil`：只有**确实已装配装饰器**的卷才暴露分区。否则守卫跳过的卷会
+// 「GET 列出可写分区、PUT 却 405」——违反 GET 列出 ⇔ 装饰器存在的不变式。
 func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool) {
 	ex, ok := w.cacheBaselineShape(name)
 	if !ok {
 		return config.VolumeCacheExtra{}, false
 	}
 	if declared, _ := w.poolVolumeSet(ex.Pool); len(declared) == 0 {
-		if _, occupied := w.poolOccupiedByOtherVolume(ex.Pool, name); occupied {
+		if w.cachedFS(name) == nil {
 			return config.VolumeCacheExtra{}, false
 		}
 	}
@@ -258,7 +259,7 @@ func (w *cacheWiring) setCacheEnabled(name string, enabled bool) bool {
 func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
 	ex, ok := w.cacheBaseline(name)
 	if !ok {
-		return 0, "", fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
+		return 0, "", w.cacheSectionUnsupportedErr(name)
 	}
 	store := w.settingsStore()
 	if store == nil {
@@ -269,17 +270,19 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 		return 0, "", fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
 			registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
-	var o cacheRuntimeOverride
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&o); err != nil {
-		return 0, "", fmt.Errorf("%w: 缓存开关载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
+	o, err := decodeCacheRuntimeOverride(payload)
+	if err != nil {
+		return 0, "", err
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return 0, "", fmt.Errorf("%w: 缓存开关载荷含多余内容", registry.ErrSettingsPayloadInvalid)
-	}
-	if o.Enabled == nil {
-		return 0, "", fmt.Errorf("%w: 必须提供 enabled（布尔）", registry.ErrSettingsPayloadInvalid)
+	// 开启路径的**同池互斥**（P1）：关闭态卷仍占名额（见 poolOccupiedByOtherVolume），
+	// 因此正常流程下占用卷重开启不会触发这里；但「关闭态卷关闭期间另一卷已进入（历史状态/
+	// 手工置灰）」必须 fail-closed，否则会无窗口地造出两卷启用态（串卷读到错误数据）。
+	// 在**落盘前**拒绝：不留下「已持久化但未生效」的开关。
+	if *o.Enabled {
+		if other, busy := w.poolOccupiedByOtherVolume(ex.Pool, name); busy {
+			return 0, "", fmt.Errorf("%w: 池 %q 已被卷 %q 使用（一池一卷），本卷无法开启缓存",
+				errCachePoolOccupied, ex.Pool, other)
+		}
 	}
 	_, curVer, lerr := store.Load(ctx, cacheSettingsStoreKey(name))
 	if lerr != nil {
@@ -296,6 +299,37 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 		return newVer, w.purgeOnDisableIfConfigured(ctx, name, ex), nil
 	}
 	return newVer, "", nil
+}
+
+// cacheSectionUnsupportedErr 生成「本卷无 cache 分区」的 405 错误，并在**被多卷守卫
+// 跳过**时点名占用卷（避免运维误以为是「没配缓存」而反复重试）。
+func (w *cacheWiring) cacheSectionUnsupportedErr(name string) error {
+	if shape, ok := w.cacheBaselineShape(name); ok && w.cachedFS(name) == nil {
+		if declared, _ := w.poolVolumeSet(shape.Pool); len(declared) == 0 {
+			if other, busy := w.poolOccupiedByOtherVolume(shape.Pool, name); busy {
+				return fmt.Errorf("%w: %q（缓存池 %q 已被卷 %q 使用，一池一卷；本卷未被装饰）",
+					registry.ErrSettingsSectionUnsupported, cacheSettingsSection, shape.Pool, other)
+			}
+		}
+	}
+	return fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
+}
+
+// decodeCacheRuntimeOverride 严格解码缓存开关载荷（拒绝未知字段与尾部多余内容）。
+func decodeCacheRuntimeOverride(payload []byte) (cacheRuntimeOverride, error) {
+	var o cacheRuntimeOverride
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: 缓存开关载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return o, fmt.Errorf("%w: 缓存开关载荷含多余内容", registry.ErrSettingsPayloadInvalid)
+	}
+	if o.Enabled == nil {
+		return o, fmt.Errorf("%w: 必须提供 enabled（布尔）", registry.ErrSettingsPayloadInvalid)
+	}
+	return o, nil
 }
 
 // purgeOnDisableIfConfigured 按声明式基线清理该卷 `clean`/`unverified` 条目，**保留
@@ -338,6 +372,11 @@ func cachePurgeErrorClass(err error) string {
 		return "failed"
 	}
 }
+
+// errCachePoolOccupied 是「开启缓存时同池已有其它卷」的哨兵（装配层映射 409）。
+//
+// 不用 ErrSettingsVersionConflict：那不是版本竞争，而是池的物理名安全约束（一池一卷）。
+var errCachePoolOccupied = errors.New("缓存池已被其它卷占用（一池一卷）")
 
 // ---- 装配层 HTTP 粘合 ----
 

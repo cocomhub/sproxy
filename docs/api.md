@@ -1704,11 +1704,14 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），默认**不删除**
   已落盘条目；`local_only` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，
-  经本接口**显式关闭**时额外清理该卷 `clean`/`unverified` 条目（**保留 `local_only`**）；启动
-  绑定/重启收敛不触发；清理失败不使本请求失败（审计 `detail` 带 `purge=error:<类别>`，成功
-  带 `purge=clean:<n>`）。`pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
-- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、池未声明/被禁用/未含本卷
-  ⇒ **无该分区**（GET 不列出、PUT 返回 `405`）。私密卷（加密/非直链外部卷）**仍会装饰**
+  经本接口**显式 `enabled=false`**（不区分前值）时额外**同步**清理该卷 `clean`/`unverified`
+  条目（**保留 `local_only`**；条目多时本请求耗时更长）；启动绑定/重启收敛不触发；清理失败
+  不使本请求失败（审计 `detail` 带 `purge=error:<类别>`，成功带 `purge=clean:<n>`）。
+  `enabled=true` 时若该池已被**其它卷**占用（一池一卷），返回 `409` 并点名占用卷。
+  `pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
+- 只有「确实会被缓存装饰」的卷才暴露本分区：本地卷、封装卷自身、池未声明/被禁用/未含本卷、
+  或被多卷守卫跳过（池已被其它装饰卷占用）⇒ **无该分区**（GET 不列出、PUT 返回 `405`，
+  并点名占用卷）。私密卷（加密/非直链外部卷）**仍会装饰**
   （密文前缀在请求期实时判定，运行期新建 secretdata 立即生效）⇒ 有该分区；但未
   `persist_private` 且无密文前缀命中时策略对明文路径恒 `nocache`，分区里的 `enabled: true`
   只表示「开关打开」，不表示当前有内容会被缓存。

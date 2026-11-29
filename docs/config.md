@@ -278,7 +278,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
 | `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
-| `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式关闭**时清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
+| `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
 
 - **未接线声明**（与实现一致，避免按文档误判行为）：`policy[].part: whole`
   与 `policy[].ttl` 目前**只解析校验、不改变运行行为**——落盘粒度恒为
@@ -304,11 +304,14 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
     的条目归属对齐）。包装/密钥卷（`secretdata` / `secrets`）自身不产生缓存条目（其 `extra.cache`
     装配期被忽略并 Warn），与目标卷共池**不**触发该拒绝。
   - **运行期止血**（过渡方案）：运行期新建的用户卷不在静态校验面内（配置段不可见），
-    因此装配层在**装饰前**再拦一次——该池已被**其它当前启用缓存**的卷占用时，本卷**不装饰**
+    因此装配层在**装饰前**再拦一次——该池已被**其它已装饰卷**占用时，本卷**不装饰**
     （返回 raw，纯透传），一次性 Warn「同一个缓存池已被卷 X 使用，卷 Y 跳过缓存」。同卷幂等
-    重装饰不被自己挡住；运行期已关闭（纯透传、不产生条目）的卷不占用池名额。被跳过的卷
-    不暴露 `cache` 设置分区（PUT `405`）。**残余风险**：关闭态卷随后被重新开启时同池会出现两个
-    启用卷，需运维按「一池一卷」规避。后续收敛方案是**物理路径含卷名**，届时移除本守卫。
+    重装饰不被自己挡住；**关闭态卷仍占名额**（与静态校验「`enabled:false` 的引用同样计数」
+    同口径，避免「关闭→第二卷进入→重开」造出两卷启用态）。开启路径另做**同池互斥**校验：
+    `PUT enabled=true` 时若池已被其它卷占用 ⇒ `409`（「池已被卷 X 使用（一池一卷）」），
+    落盘前拒绝。被跳过的卷**不暴露** `cache` 设置分区（GET 不列出、PUT `405` 并点名占用卷），
+    且名额释放**不会**让它自动恢复可见——需重新装饰（重启/重建卷）后才生效。后续收敛方案是
+    **物理路径含卷名**，届时移除本守卫。
 - **核对 worker 的条件**：后台新鲜度核对回调以 `cache.EntryRef`（含 Owner/Volume/Path）为参数，
   实现按 `ref.Volume` 经 `VolumeView` 解析对应卷视图 ⇒ **同池实际被装饰卷 ≥1 即启动**，多卷共池
   （含运行期用户卷）同样能收敛 `unverified → clean`（旧实现回调只有 rel，多卷只能停核对、容量
@@ -319,9 +322,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   显式 Warn，仅进程内互斥）。
 - **关闭语义**：`enabled: false` 立即停止命中/回填/写穿（读透传）；默认**不删除**已落盘
   条目，`local_only` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，经
-  `PUT .../settings/cache` **显式关闭**时额外清理该卷 `clean`/`unverified` 条目（保留
-  `local_only`）；启动绑定/重启收敛不触发清理，清理失败不影响设置生效（告警 + 审计
-  `purge=error:<类别>`）。
+  `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值）时额外**同步**清理该卷
+  `clean`/`unverified` 条目（保留 `local_only`，条目多时请求会较慢）；启动绑定/重启收敛
+  不触发清理，清理失败不影响设置生效（告警 + 审计 `purge=error:<类别>`）。
 
 **运行期开关（通用卷设置分区）**：
 

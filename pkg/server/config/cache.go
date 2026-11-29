@@ -126,12 +126,13 @@ type VolumeCacheExtra struct {
 	// PersistPrivate 允许**私密卷**（加密/非直链外部卷）内容落本地明文缓存。缺省 false
 	// 是安全默认（对齐 volume_state.persist_private）。
 	PersistPrivate bool
-	// PurgeOnDisable 表示运行期把本卷缓存**从开启改为关闭**时清理该卷 `clean`/`unverified`
-	// 条目（`local_only` 永远保留——它是尚未补传的唯一本地副本）。
+	// PurgeOnDisable 表示运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分
+	// 之前的开关状态，重复关闭同样触发）时清理该卷 `clean`/`unverified` 条目
+	// （`local_only` 永远保留——它是尚未补传的唯一本地副本）。
 	//
-	// 只在「PUT .../settings/cache 显式 enabled=false」时生效：启动绑定/重启收敛不触发
-	// （否则每次重启都会清空缓存）。清理失败不影响设置生效（只告警 + 审计标注类别）；
-	// 需要无条件整卷清除时用 `POST /api/cache/purge`（force 才放弃 local_only）。
+	// 启动绑定/重启收敛不触发（否则每次重启都会清空缓存）。清理失败不影响设置生效
+	// （只告警 + 审计标注类别）；需要无条件整卷清除时用 `POST /api/cache/purge`
+	// （force 才放弃 local_only）。
 	PurgeOnDisable bool
 }
 
