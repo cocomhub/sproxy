@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -226,45 +227,96 @@ func (w *cacheWiring) setCacheEnabled(name string, enabled bool) bool {
 	return true
 }
 
-// updateCacheSettings 持久化运行期开关（CAS）并热生效，返回新版本。
+// updateCacheSettings 持久化运行期开关（CAS）并热生效，返回新版本与清除摘要。
 //
 // 顺序与 secretdata 一致：**先落盘后生效**（返回成功即已持久化；反过来会「内存生效但
 // 重启丢失」）。分区/载荷非法返回 registry 哨兵（装配层映射 405/400）。
-func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, error) {
-	if _, ok := w.cacheBaseline(name); !ok {
-		return 0, fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
+//
+// `purge` 是「关闭后的 clean/unverified 清理」审计摘要片段（`clean:<n>` / `error:<类别>`；
+// 未配置 `purge_on_disable` 或本次为开启 ⇒ 空串）。清理失败**不影响**本次写入结果——设置
+// 已经生效，条目残留只是缓存卫生问题（下一次重建/核对兜底）。
+func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
+	ex, ok := w.cacheBaseline(name)
+	if !ok {
+		return 0, "", fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
 	store := w.settingsStore()
 	if store == nil {
-		return 0, fmt.Errorf("%w: 本卷未装配设置持久化后端（需要 state_store）", registry.ErrSettingsPayloadInvalid)
+		return 0, "", fmt.Errorf("%w: 本卷未装配设置持久化后端（需要 state_store）", registry.ErrSettingsPayloadInvalid)
 	}
 	// 没有装饰器就写开关会「保存成功但永不生效」⇒ 先按「该分区不适用」拒绝（405）。
 	if w.cachedFS(name) == nil {
-		return 0, fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
+		return 0, "", fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
 			registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
 	var o cacheRuntimeOverride
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&o); err != nil {
-		return 0, fmt.Errorf("%w: 缓存开关载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
+		return 0, "", fmt.Errorf("%w: 缓存开关载荷非法: %w", registry.ErrSettingsPayloadInvalid, err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return 0, fmt.Errorf("%w: 缓存开关载荷含多余内容", registry.ErrSettingsPayloadInvalid)
+		return 0, "", fmt.Errorf("%w: 缓存开关载荷含多余内容", registry.ErrSettingsPayloadInvalid)
 	}
 	if o.Enabled == nil {
-		return 0, fmt.Errorf("%w: 必须提供 enabled（布尔）", registry.ErrSettingsPayloadInvalid)
+		return 0, "", fmt.Errorf("%w: 必须提供 enabled（布尔）", registry.ErrSettingsPayloadInvalid)
 	}
 	_, curVer, lerr := store.Load(ctx, cacheSettingsStoreKey(name))
 	if lerr != nil {
-		return 0, fmt.Errorf("读取当前缓存开关版本: %w", lerr)
+		return 0, "", fmt.Errorf("读取当前缓存开关版本: %w", lerr)
 	}
 	newVer, serr := store.Save(ctx, cacheSettingsStoreKey(name), payload, curVer)
 	if serr != nil {
-		return 0, serr // ErrSettingsVersionConflict 由装配层映射 409
+		return 0, "", serr // ErrSettingsVersionConflict 由装配层映射 409
 	}
 	w.setCacheEnabled(name, *o.Enabled)
-	return newVer, nil
+	// 只在**本次 PUT 显式关闭**时清理：`applyRuntimeFor`/启动绑定走 `setCacheEnabled`
+	// 的等价路径，绝不调用这里（否则每次重启都会清掉已落盘条目）。
+	if !*o.Enabled {
+		return newVer, w.purgeOnDisableIfConfigured(ctx, name, ex), nil
+	}
+	return newVer, "", nil
+}
+
+// purgeOnDisableIfConfigured 按声明式基线清理该卷 `clean`/`unverified` 条目，**保留
+// `local_only`**（唯一本地副本，只能补传或显式 force purge 处置）。
+//
+// 返回审计摘要片段：未配置 ⇒ 空串；成功 ⇒ `clean:<n>`；失败 ⇒ `error:<类别>`（固定类别，
+// 不把原始错误写进审计）。失败只记 Warn，不向上传播——调用方已落盘并生效开关。
+//
+// 只允许从「PUT 显式关闭」路径调用（见 updateCacheSettings）。
+func (w *cacheWiring) purgeOnDisableIfConfigured(ctx context.Context, name string, ex config.VolumeCacheExtra) string {
+	if !ex.PurgeOnDisable {
+		return ""
+	}
+	pool := w.pool(ex.Pool)
+	if pool == nil {
+		w.log.WarnContext(ctx, "关闭缓存时清理本地条目失败：缓存池不可用（设置已生效）",
+			"volume", name, "pool", ex.Pool)
+		return "error:" + cachePurgeErrorClass(cache.ErrPoolClosed)
+	}
+	removed, err := pool.InvalidateCleanPrefix(name, "")
+	if err != nil {
+		// 原始错误只进服务端日志；审计只留固定类别（错误文本可能含物理路径）。
+		w.log.WarnContext(ctx, "关闭缓存时清理本地条目失败（设置已生效，条目可能残留到下次重建/核对）",
+			"volume", name, "pool", ex.Pool, "error", err)
+		return "error:" + cachePurgeErrorClass(err)
+	}
+	w.log.InfoContext(ctx, "关闭缓存时已清理本地缓存条目（保留 local_only）",
+		"volume", name, "pool", ex.Pool, "removed", removed)
+	return fmt.Sprintf("clean:%d", removed)
+}
+
+// cachePurgeErrorClass 把清理失败归为固定类别（审计用；不泄露原始错误/物理路径）。
+func cachePurgeErrorClass(err error) string {
+	switch {
+	case errors.Is(err, cache.ErrRebuilding):
+		return "rebuilding"
+	case errors.Is(err, cache.ErrPoolClosed):
+		return "closed"
+	default:
+		return "failed"
+	}
 }
 
 // ---- 装配层 HTTP 粘合 ----
@@ -309,8 +361,10 @@ func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) 
 	return registry.VolumeSettings{
 		Key:   cacheSettingsSection,
 		Label: "本地缓存",
-		Description: "远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传），" +
-			"已缓存的内容保留在本地，重新开启即可复用；池与私密策略由卷配置 extra.cache 决定。",
+		Description: "远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传）；" +
+			"默认保留已缓存内容，重新开启即可复用（卷声明 extra.cache.purge_on_disable: true 时，" +
+			"关闭会清理 clean/unverified 条目，仅保留待补传的 local_only）。" +
+			"池与私密策略由卷配置 extra.cache 决定。",
 		Fields:   []registry.FieldSchema{{Key: "enabled", Label: "启用本地缓存", Type: "bool"}},
 		Value:    raw,
 		ReadOnly: h.cacheWiring.settingsStore() == nil,
@@ -353,7 +407,7 @@ func (h *Handlers) handleCacheSettingsPut(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.ensureCacheSettingsStore()
-	version, uerr := h.cacheWiring.updateCacheSettings(r.Context(), name, payload)
+	version, purge, uerr := h.cacheWiring.updateCacheSettings(r.Context(), name, payload)
 	if uerr != nil {
 		code := settingsErrorStatus(uerr)
 		h.auditSettings(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
@@ -365,15 +419,22 @@ func (h *Handlers) handleCacheSettingsPut(w http.ResponseWriter, r *http.Request
 		httpjson.Send(w, code, map[string]any{"success": false, "message": msg})
 		return
 	}
-	h.auditSettings(r.Context(), name, section, auditResultSuccess, cacheSettingsSummary(payload))
+	h.auditSettings(r.Context(), name, section, auditResultSuccess, cacheSettingsSummary(payload, purge))
 	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "version": version})
 }
 
 // cacheSettingsSummary 生成缓存开关载荷的审计摘要（不含原始载荷全文）。
-func cacheSettingsSummary(payload []byte) string {
+//
+// `purge` 是关闭时的清理结果片段（空串 = 未配置/本次为开启）：附在摘要尾部，让审计能
+// 回答「这次关闭有没有清条目、清了几条、是不是失败了」。
+func cacheSettingsSummary(payload []byte, purge string) string {
 	var o cacheRuntimeOverride
 	if err := json.Unmarshal(payload, &o); err != nil || o.Enabled == nil {
 		return "载荷非法"
 	}
-	return fmt.Sprintf("enabled=%t", *o.Enabled)
+	summary := fmt.Sprintf("enabled=%t", *o.Enabled)
+	if purge != "" {
+		summary += " purge=" + purge
+	}
+	return summary
 }

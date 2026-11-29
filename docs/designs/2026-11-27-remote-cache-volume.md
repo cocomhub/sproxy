@@ -203,7 +203,7 @@ volumes:
         enabled: true
         pool: default
         persist_private: false    # 私密卷默认 false；显式 true 才允许明文落盘
-        purge_on_disable: false    # 当前仅回显（关闭缓存不删条目，清空走 /api/cache/purge）
+        purge_on_disable: false    # 运行期经 PUT 显式关闭时清理 clean/unverified 条目（保留 local_only；2026-11-30 接线）
 ```
 
 - **不新增** `PATCH /api/volumes/{name}/cache`。复用既有

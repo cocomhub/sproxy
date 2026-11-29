@@ -278,10 +278,10 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
 | `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
-| `extra.cache.purge_on_disable` | bool | `false` | **当前仅作声明式基线回显**（UI/设置分区展示；见下方「未接线声明」）；关闭缓存**不会**删除已落盘条目（重新开启即复用）。需要删条目请用 `POST /api/cache/purge` |
+| `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式关闭**时清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
 
-- **未接线声明**（与实现一致，避免按文档误判行为）：`purge_on_disable`、`policy[].part: whole`
-  与 `policy[].ttl` 目前**只解析校验、不改变运行行为**——关闭开关不删条目；落盘粒度恒为
+- **未接线声明**（与实现一致，避免按文档误判行为）：`policy[].part: whole`
+  与 `policy[].ttl` 目前**只解析校验、不改变运行行为**——落盘粒度恒为
   4 MiB 对齐窗口（`whole` 为预留）；淘汰恒按 LRU + `ttl_verify` 核对（TTL 过期淘汰未接线）。
 - **`extra.cache.pool` 缺省**：段存在但没写 `pool` 且没写 `enabled: true` 时**启动不报错**，
   但该卷不会被装饰（引用不到池 ⇒ 不缓存）；`enabled: true` 缺 `pool` 则启动 fail-closed 拒绝。
@@ -312,8 +312,11 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   ⇒ 引用该池的卷继续**直连远端**（fail-open）；此时该卷不暴露 `cache` 设置分区，写分区返回 `405`。
   缓存盘全部打不开时池降级为「零可用盘」，服务照常启动。Windows 无跨进程文件锁实现（启动日志
   显式 Warn，仅进程内互斥）。
-- **关闭语义**：`enabled: false` 立即停止命中/回填/写穿（读透传）；已落盘条目**不删除**，
-  `local_only` 补传不受开关影响。
+- **关闭语义**：`enabled: false` 立即停止命中/回填/写穿（读透传）；默认**不删除**已落盘
+  条目，`local_only` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，经
+  `PUT .../settings/cache` **显式关闭**时额外清理该卷 `clean`/`unverified` 条目（保留
+  `local_only`）；启动绑定/重启收敛不触发清理，清理失败不影响设置生效（告警 + 审计
+  `purge=error:<类别>`）。
 
 **运行期开关（通用卷设置分区）**：
 
