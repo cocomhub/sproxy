@@ -82,7 +82,7 @@
 |---|---|---|
 | **P1** | A2 文案分层（用户语言 / 技术细节放 title） | ✅ **已交付**：`TestV2Console_NoInternalJargonInUISurface`（用户面不含内部词 **且** 技术口径 title 仍在） |
 | **P2** | A1 概览「下一步」（按状态推荐 ≤3 条可执行动作） | ✅ **已交付**：`TestV2Overview_HasActionableNextSteps`（≥3 个真按钮 + 点击真导航）；纯函数 `overview-next.js` 7 例单测 |
-| **P3** | A3 失败直连动作（事项 / 云任务） | e2e：失败项卡片含「重试」并可点（复用既有 plan 动作），点击后发出正确请求 |
+| **P3** | A3 失败直连动作（事项卡片按服务端判据给动作） | ✅ **已交付**：`TestV2Issues_HasActionablePerItem`（retryable=false 不给重试 / 无 task id 不给打包预览 / 复制诊断+标记解决恒在）；纯函数 `issue-actions.js` 9 例单测 |
 | **P4** | A4 移动端（导航渐隐提示、批量操作折叠、粗指针 32px 目标） | ✅ **已交付**：`TestV2Mobile_NoOverflowAndCompactToolbar`（无横向溢出 / 工具栏 <110px / 折叠菜单可展开 / 可滚动导航有视觉提示） |
 
 **排序理由**：P1 先做是因为它**成本最低且立刻改变"产品感"**；P2 紧随（首屏无入口是最大痛点）；

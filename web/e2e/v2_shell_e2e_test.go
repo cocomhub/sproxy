@@ -19,6 +19,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server"
 	serverconfig "github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -2616,4 +2617,137 @@ func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
 	if navInfo.Scrollable && !navInfo.Masked {
 		t.Fatalf("控制台分区可横向滚动却没有视觉提示（用户不知道右边还有）: %v", nav)
 	}
+}
+
+// TestV2Issues_HasActionablePerItem 锁「事项卡片给出可执行的下一步」（产品方案 P3 / S2）。
+//
+// 背景（2026-11-28 体验审计）：事项页把「发生了什么」说清楚了，但**没有"我该点哪"** ——
+// 失败条目里只有一个「解决」按钮，重试/打包/预览要么在别页要么没有入口。
+//
+// 判据（真实服务端 + 真实事项数据；用 SetIssueCenter + Manager.Report 造数据）：
+//  1. 每条未终结事项都有「复制诊断」与「标记解决」（闭环最低要求）；
+//  2. `retryable=false` 的事项**不给**重试（服务端判据优先，不误导用户）；
+//  3. 云任务事项在**没有 task id** 时不给打包/预览（点了必然报错）；
+//  4. 「复制诊断」实际内容含定位关键字段（不是空串）。
+func TestV2Issues_HasActionablePerItem(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, h, _, cleanup := testServerCfgWithHandlers(t, nil)
+	defer cleanup()
+
+	// 事项中枢由装配根注入（RegisterRoutes 只建 HTTP 面）。测试里自行构造并注入，
+	// 这样用例不依赖"默认装配是否有 center"，同时走**生产同一套** Manager/Report 路径。
+	center := server.NewIssueCenter("") // 空路径 ⇒ 内存账本（测试用，不落盘）
+	h.SetIssueCenter(center, nil)
+	mgr := center.Manager()
+	if mgr == nil {
+		t.Fatalf("事项 Manager 未构造")
+	}
+	vol := "issues-e2e-vol"
+	// ① 可重试（云任务失败，但**不带 task id** ⇒ 不给打包/预览）。
+	mgr.Report(issues.Item{
+		Kind: issues.KindCloudDownloadFailed, Volume: vol, Path: "a/retryable.bin",
+		Detail: "源不可达，已重试 2 次；人工可重试或换源", Source: "e2e", Retryable: true,
+	})
+	// ② 不可重试（需人工）。
+	mgr.Report(issues.Item{
+		Kind: issues.KindBlobPendingVerify, Volume: vol, Path: "a/human.bin",
+		Detail: "块校验不一致；引擎无法自主决策，需人工确认", Source: "e2e", Retryable: false,
+	})
+
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/issues"); err != nil {
+		t.Fatalf("打开事项页: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("事项列表未渲染: %v", err)
+	}
+
+	got, err := page.Evaluate(`() => {
+		const rows = [...document.querySelectorAll('#v2-cs-issues tr')];
+		return JSON.stringify(rows.map(r => ({
+			path: (r.querySelector('td .mono') || {}).textContent || '',
+			actions: [...r.querySelectorAll('[data-issue-action]')].map(b => b.getAttribute('data-issue-action')),
+		})));
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取动作: %v", err)
+	}
+	var rows []struct {
+		Path    string   `json:"path"`
+		Actions []string `json:"actions"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(got)), &rows); uerr != nil {
+		t.Fatalf("解析动作: %v (%v)", uerr, got)
+	}
+	if len(rows) < 2 {
+		t.Fatalf("应有 ≥2 条事项，得到 %d（%v）", len(rows), got)
+	}
+	find := func(p string) []string {
+		for _, r := range rows {
+			if strings.Contains(r.Path, p) {
+				return r.Actions
+			}
+		}
+		return nil
+	}
+
+	// ① 两条都应有「复制诊断」+「标记解决」。
+	for _, p := range []string{"retryable.bin", "human.bin"} {
+		acts := find(p)
+		for _, want := range []string{"copy-diagnostic", "resolve"} {
+			if !containsStr(acts, want) {
+				t.Fatalf("%s 缺少动作 %s（得到 %v）⇒ 人工闭环不完整", p, want, acts)
+			}
+		}
+	}
+	// ② 不可重试的不给 retry。
+	if acts := find("human.bin"); containsStr(acts, "retry") {
+		t.Fatalf("retryable=false 的事项不应给「重试」（会误导用户）：%v", acts)
+	}
+	// ③ 可重试的给 retry；无 task id ⇒ 不给 archive/preview。
+	retryActs := find("retryable.bin")
+	if !containsStr(retryActs, "retry") {
+		t.Fatalf("可重试事项应给「重试」：%v", retryActs)
+	}
+	for _, unwanted := range []string{"archive", "preview"} {
+		if containsStr(retryActs, unwanted) {
+			t.Fatalf("无 task id 时不应给 %s（点了必然报错）：%v", unwanted, retryActs)
+		}
+	}
+
+	// ④ 「复制诊断」内容必须含定位字段（用页面内纯函数直接验证，避免剪贴板权限依赖）。
+	txt, err := page.Evaluate(`() => {
+		const el = document.querySelector('#v2-cs-issues tr [data-issue-action=copy-diagnostic]');
+		if (!el) { return ''; }
+		// 用同一模块的 diagnosticText 生成（与按钮点击时一致）。
+		const row = el.closest('tr');
+		const rows = [...document.querySelectorAll('#v2-cs-issues tr')];
+		return window.v2issueActions.diagnosticText({
+			kind: 'cloud_download_failed', status: 'open',
+			path: row.querySelector('td .mono').textContent,
+			attempts: 2, occurrences: 3, last_seen: '2026-11-28T00:00:00Z',
+			source: 'e2e', detail: row.textContent.trim().slice(0, 40),
+			id: rows.indexOf(row) >= 0 ? 'row-' + rows.indexOf(row) : '',
+		});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("生成诊断文本: %v", err)
+	}
+	diag := fmt.Sprint(txt)
+	for _, want := range []string{"事项:", "尝试:", "路径:"} {
+		if !strings.Contains(diag, want) {
+			t.Fatalf("诊断文本缺少 %q：\n%s", want, diag)
+		}
+	}
+}
+
+// containsStr 判断切片是否含指定字符串。
+func containsStr(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

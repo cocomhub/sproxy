@@ -627,18 +627,31 @@
 
       var act = document.createElement('td');
       act.className = 'r actions';
-      // 云端下载失败：行内三动作（重试下载 / 打包已完成 / 预览已完成），见方案 §4。
-      if (it.kind === 'cloud_download_failed' && it.status !== 'resolved') {
-        act.appendChild(issueBtn('重试下载', function () { retryCloudIssue(it); }));
-        act.appendChild(issueBtn('打包已完成', function () { archiveCloudIssue(it); }));
-        act.appendChild(issueBtn('预览已完成', function () { previewCloudIssue(it); }));
-      }
-      if (it.status !== 'resolved' && it.status !== 'ignored') {
+      // **动作清单由纯函数决定**（issue-actions.js）：服务端判据优先
+      // （retryable=false 不给重试）、无 task id 不给打包/预览（点了必然报错）、
+      // 已解决/已忽略不给任何动作。此处只负责把 id 映射到 handler。
+      var IA = window.v2issueActions;
+      var actions = IA ? IA.actionsFor(it) : [];
+      actions.forEach(function (a) {
         var btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'btn btn-sm btn-ghost'; btn.textContent = '解决';
-        btn.addEventListener('click', function () { askResolve(it, act); });
+        btn.type = 'button';
+        btn.className = 'btn btn-sm ' + (a.danger ? 'btn-ghost' : '');
+        btn.textContent = a.label;
+        btn.title = a.hint || '';
+        btn.setAttribute('data-issue-action', a.id);
+        btn.addEventListener('click', function () {
+          if (a.id === 'retry') { retryCloudIssue(it); return; }
+          if (a.id === 'archive') { archiveCloudIssue(it); return; }
+          if (a.id === 'preview') { previewCloudIssue(it); return; }
+          if (a.id === 'copy-diagnostic') {
+            var txt = IA ? IA.diagnosticText(it) : '';
+            copyText(txt, '已复制诊断信息');
+            return;
+          }
+          if (a.id === 'resolve') { askResolve(it, act); }
+        });
         act.appendChild(btn);
-      }
+      });
       tr.appendChild(act);
       tbody.appendChild(tr);
     });
@@ -654,6 +667,25 @@
   }
 
   /** 从事项 detail 里取 task=<id>（服务端登记格式：`task=xxx 类别=…`）。 */
+  /**
+   * copyText 复制文本并提示（统一走 clipboard API，失败回落到选区内提示）。
+   *
+   * 为什么单独抽：事项「复制诊断」是人工把上下文带给同事/工单的唯一途径，
+   * 三处重复实现会各自漂移（本仓既有 shares/inspector 两处各写一份）。
+   */
+  function copyText(text, okMsg) {
+    if (!text) { return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        if (window.v2toast) { window.v2toast('ok', okMsg || '已复制'); }
+      }, function () {
+        if (window.v2toast) { window.v2toast('warn', '复制失败，请手动选择文本'); }
+      });
+      return;
+    }
+    if (window.v2toast) { window.v2toast('warn', '当前浏览器不支持剪贴板，请手动选择文本'); }
+  }
+
   function issueTaskID(it) {
     var m = /task=([^\s；]+)/.exec(String(it.detail || ''));
     return m ? m[1] : '';
