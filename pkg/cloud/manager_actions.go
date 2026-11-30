@@ -143,6 +143,10 @@ func actionResumeOptions(req TaskActionRequest, t *CloudTask) (resumeOptions, er
 // disk_full 清理或人工删除。缺失时必须明确报错——否则 executeDownload 会静默回落整份下载，
 // 与用户「只重做转存」的意图不符（且慢源代价高）。
 func (m *CloudDownloadManager) verifyActionPreconditions(action TaskAction, t *CloudTask) error {
+	// 产物已按保留策略清理（2026-12-01）：除 `retry_from_url` 外，一切动作都以产物/断点存在为前提。
+	if t.ArtifactsRemoved && action != TaskActionRetryFromURL {
+		return fmt.Errorf("产物已按保留策略清理（任务记录保留），%s 不可用；请用 retry_from_url 提供新链接重新下载", action)
+	}
 	if action != TaskActionRetryTransfer && action != TaskActionRetryTransferOverwrite {
 		return nil
 	}
@@ -192,6 +196,15 @@ func retryDownloadHint(t *CloudTask) string {
 func PlanTaskActions(t *CloudTask) []TaskActionPlan {
 	if t == nil {
 		return nil
+	}
+	// **产物已按保留策略清理**（记录仍在，2026-12-01）：只有「换 URL 重下」可用——本地/云端
+	// 产物都不在了，续传/仅重做转存/换源都以产物存在为前提，必须显式禁掉并说明原因。
+	if t.ArtifactsRemoved {
+		return []TaskActionPlan{{
+			Action: TaskActionRetryFromURL,
+			Label:  "换链接重下",
+			Hint:   "产物已按保留策略清理（记录保留）；需提供新的下载链接重新下载",
+		}}
 	}
 	// completed+damaged 走「定点修复优先」的续传动作（2026-11-26）：damaged 是"警告继续"
 	// 放行后的完成态，用户需要一键修复入口。

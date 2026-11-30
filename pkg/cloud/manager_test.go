@@ -909,13 +909,19 @@ func TestCloudCleanupExpiredOnce_ClearsCompleted(t *testing.T) {
 
 	cleaned := mgr.cleanupExpiredOnce()
 	if cleaned == 0 {
-		t.Error("expected 1 task to be cleaned up")
+		t.Error("expected 1 task's artifacts to be cleaned up")
 	}
+	// 2026-12-01 用户裁定：记录与产物保留期分离 —— 产物到期只删文件，
+	// **记录保留**（标记 artifacts_removed，长期可查）；记录本身按 RecordTTL 另行过期。
 	mgr.mu.Lock()
-	_, exists := mgr.tasks[task.ID]
+	cur, exists := mgr.tasks[task.ID]
+	removed := cur != nil && cur.ArtifactsRemoved
 	mgr.mu.Unlock()
-	if exists {
-		t.Error("expected completed task to be cleaned up after TTL")
+	if !exists {
+		t.Fatal("产物过期后任务记录必须保留")
+	}
+	if !removed {
+		t.Fatal("记录应标记 artifacts_removed")
 	}
 }
 
