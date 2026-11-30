@@ -4,6 +4,7 @@
 package pikpak
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -469,5 +470,192 @@ func TestMarkChunkDone_JournalFailureFallsBackToManifest(t *testing.T) {
 	}
 	if !dc.journalDegraded {
 		t.Fatal("应标记 journalDegraded")
+	}
+}
+
+// TestMarkStreamedSubBlocks_MarksOnlyCompleteBlocks 锁定流式子块打点：
+// 只标记**完全写完**的 1MiB 子块（未写满/跨段边界的不标记，交给 run 结束时的 markSub）。
+func TestMarkStreamedSubBlocks_MarksOnlyCompleteBlocks(t *testing.T) {
+	t.Parallel()
+	dest := filepath.Join(t.TempDir(), "stream.bin")
+	hd := &HybridDownloader{}
+	const chunkSize = 4 << 20
+	dc := &downloadCtx{
+		currentTotal: 8 << 20, chunkSize: chunkSize, destPath: dest,
+		shareID: "EXAMPLE-STREAM", target: &ShareFile{ID: "fs", Size: 8 << 20, Hash: "H"},
+		journal: &fakeJournal{},
+	}
+	// 对齐段：写了 3MiB ⇒ 标记子块 0/1/2（不标记 3，因为第 4 块未写满）
+	hd.markStreamedSubBlocks(dc, chunk{offset: 0, length: chunkSize}, 3<<20)
+	var want uint64 = 0b111
+	if got := dc.masks[0]; got != want {
+		t.Fatalf("对齐段位图 = %04b, want %04b", got, want)
+	}
+	// 未对齐段：起点 512KiB、写了 1.5MiB（终点 2MiB）⇒ 只有 [1MiB,2MiB) 完整 ⇒ 标记子块 1
+	dc2 := &downloadCtx{
+		currentTotal: 8 << 20, chunkSize: chunkSize, destPath: dest,
+		shareID: "EXAMPLE-STREAM", target: &ShareFile{ID: "fs", Size: 8 << 20, Hash: "H"},
+		journal: &fakeJournal{},
+	}
+	hd.markStreamedSubBlocks(dc2, chunk{offset: 512 << 10, length: chunkSize}, 1<<20+512<<10)
+	if got := dc2.masks[0]; got != 0b010 {
+		t.Fatalf("未对齐段位图 = %04b, want 0b010", got)
+	}
+	// 未写满的尾部：起点 512KiB、写了 1MiB（终点 1.5MiB）⇒ 没有任何子块被完整覆盖
+	dcPart := &downloadCtx{
+		currentTotal: 8 << 20, chunkSize: chunkSize, destPath: dest,
+		shareID: "EXAMPLE-STREAM", target: &ShareFile{ID: "fs", Size: 8 << 20, Hash: "H"},
+		journal: &fakeJournal{},
+	}
+	hd.markStreamedSubBlocks(dcPart, chunk{offset: 512 << 10, length: chunkSize}, 1<<20)
+	if got := dcPart.masks[0]; got != 0 {
+		t.Fatalf("未写满的子块不应被标记，got %04b", got)
+	}
+	// 第二块（chunk 偏移 4MiB）的位图归到 4MiB 键下
+	dc3 := &downloadCtx{
+		currentTotal: 8 << 20, chunkSize: chunkSize, destPath: dest,
+		shareID: "EXAMPLE-STREAM", target: &ShareFile{ID: "fs", Size: 8 << 20, Hash: "H"},
+		journal: &fakeJournal{},
+	}
+	hd.markStreamedSubBlocks(dc3, chunk{offset: chunkSize, length: chunkSize}, 2<<20)
+	if got := dc3.masks[chunkSize]; got != 0b11 {
+		t.Fatalf("第二 chunk 位图 = %04b, want 0b11（键应是 chunk 偏移）", got)
+	}
+}
+
+// TestMarkStreamedSubBlocks_Idempotent 重复回调不得重复记日志/重复写盘。
+func TestMarkStreamedSubBlocks_Idempotent(t *testing.T) {
+	t.Parallel()
+	dest := filepath.Join(t.TempDir(), "stream2.bin")
+	fj := &fakeJournal{}
+	hd := &HybridDownloader{}
+	const chunkSize = 2 << 20
+	dc := &downloadCtx{
+		currentTotal: 2 << 20, chunkSize: chunkSize, destPath: dest,
+		shareID: "EXAMPLE-IDEM", target: &ShareFile{ID: "fi", Size: 2 << 20, Hash: "H"}, journal: fj,
+	}
+	seg := chunk{offset: 0, length: chunkSize}
+	hd.markStreamedSubBlocks(dc, seg, 2<<20)
+	writes := dc.journalWrites
+	hd.markStreamedSubBlocks(dc, seg, 2<<20) // 重复回调
+	if dc.journalWrites != writes {
+		t.Fatalf("重复回调不应新增 WAL 记录：%d -> %d", writes, dc.journalWrites)
+	}
+	if got := dc.masks[0]; got != 0b11 {
+		t.Fatalf("位图 = %04b, want 0b11", got)
+	}
+}
+
+// TestWriteChunkBody_StreamsSubBlockMarks 锁定**接线**：写盘回调必须触发流式位图打点
+// （去掉 writeChunkBody 里的 markStreamedSubBlocks 调用即红）。
+func TestWriteChunkBody_StreamsSubBlockMarks(t *testing.T) {
+	t.Parallel()
+	const chunkSize = 4 << 20
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "w.bin")
+	working := WorkingPath(dest)
+	data := make([]byte, chunkSize)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	if err := os.WriteFile(working, make([]byte, chunkSize), 0o600); err != nil {
+		t.Fatalf("预建工作文件: %v", err)
+	}
+	fj := &fakeJournal{}
+	dc := &downloadCtx{
+		currentTotal: chunkSize, chunkSize: chunkSize, destPath: dest, working: working,
+		shareID: "EXAMPLE-WIRE", target: &ShareFile{ID: "fw", Size: chunkSize, Hash: "H"}, journal: fj,
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusPartialContent,
+		Header: http.Header{"Content-Range": []string{
+			fmt.Sprintf("bytes 0-%d/%d", chunkSize-1, chunkSize),
+		}},
+		Body: io.NopCloser(bytes.NewReader(data)),
+	}
+	hd := &HybridDownloader{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := hd.writeChunkBody(resp, chunk{offset: 0, length: chunkSize}, dc); err != nil {
+		t.Fatalf("writeChunkBody: %v", err)
+	}
+	const allBlocks uint64 = 0b1111 // 4MiB / 1MiB = 4 个子块全部写完
+	if got := dc.masks[0]; got != allBlocks {
+		t.Fatalf("流式打点未生效：位图 = %04b, want %04b", got, allBlocks)
+	}
+}
+
+// TestDropZeroTailBlocks_ClearsUnflushedBlocks 锁定「位图标记完成但数据为零 ⇒ 剔除重下」：
+// 流式打点会在写入后立即标记，崩溃/断电时这些块可能仍是预分配的零洞。
+func TestDropZeroTailBlocks_ClearsUnflushedBlocks(t *testing.T) {
+	t.Parallel()
+	const chunkSize = 4 << 20
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "z.bin")
+	data := make([]byte, chunkSize)
+	for i := range 1 << 20 { // 子块 0 有数据
+		data[i] = byte(i%251 + 1)
+	}
+	// 子块 1/2 保持全零（模拟未 flush 的预分配零洞），子块 3 有数据
+	for i := 3 << 20; i < chunkSize; i++ {
+		data[i] = byte(i%97 + 1)
+	}
+	if err := os.WriteFile(WorkingPath(dest), data, 0o600); err != nil {
+		t.Fatalf("预建工作文件: %v", err)
+	}
+	dc := &downloadCtx{currentTotal: chunkSize, chunkSize: chunkSize, destPath: dest}
+	manifest := &hybridManifest{
+		Total:  chunkSize,
+		Chunks: map[int64]int64{},
+		Blocks: map[int64]uint64{0: 0b1111}, // 声称 4 块都完成
+	}
+	dc.masks = map[int64]uint64{0: 0b1111}
+	hd := &HybridDownloader{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cleared := hd.dropZeroTailBlocks(dc, manifest)
+	if cleared != 2 {
+		t.Fatalf("应剔除 2 个零洞子块，got %d", cleared)
+	}
+	if got := manifest.Blocks[0]; got != 0b1001 {
+		t.Fatalf("位图应为 0b1001，got %04b", got)
+	}
+	if got := dc.masks[0]; got != 0b1001 {
+		t.Fatalf("内存位图应为 0b1001，got %04b", got)
+	}
+}
+
+// TestRecoverFromJournal_ClearsZeroBlocks 锁定**接线**：WAL 恢复合并位图后必须做零尾剔除
+// （去掉 recoverFromJournal 里的 dropZeroTailBlocks 调用即红）。
+func TestRecoverFromJournal_ClearsZeroBlocks(t *testing.T) {
+	t.Parallel()
+	const chunkSize = 4 << 20
+	dest := filepath.Join(t.TempDir(), "rw.bin")
+	working := WorkingPath(dest)
+	data := make([]byte, chunkSize)
+	for i := range 1 << 20 {
+		data[i] = byte(i%251 + 1) // 子块 0 有数据
+	}
+	// 子块 1 全零（模拟未 flush），子块 2 有数据
+	for i := 2 << 20; i < chunkSize; i++ {
+		data[i] = byte(i%97 + 1)
+	}
+	if err := os.WriteFile(working, data, 0o600); err != nil {
+		t.Fatalf("预建工作文件: %v", err)
+	}
+	hd := &HybridDownloader{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	dc := &downloadCtx{
+		currentTotal: chunkSize, chunkSize: chunkSize, destPath: dest, working: working,
+		shareID: "EXAMPLE-ZW", target: &ShareFile{ID: "fz", Size: chunkSize, Hash: "H"},
+		masks: map[int64]uint64{},
+	}
+	manifest := &hybridManifest{Total: chunkSize, Chunks: map[int64]int64{}, Blocks: map[int64]uint64{}, ChunkSize: chunkSize}
+	j := &fakeJournal{st: ProgressState{
+		Total: chunkSize, ChunkSize: chunkSize, FileID: "fz",
+		Done:  map[int64]int64{},
+		Masks: map[int64]uint64{0: 0b0111}, // WAL 声称子块 0/1/2 完成
+	}}
+	hd.recoverFromJournal(t.Context(), dc, manifest, j)
+	if got := manifest.Blocks[0]; got != 0b0101 {
+		t.Fatalf("零洞子块应被剔除：位图 = %04b, want 0b0101", got)
+	}
+	if got := dc.masks[0]; got != 0b0101 {
+		t.Fatalf("内存位图应为 0b0101, got %04b", got)
 	}
 }
