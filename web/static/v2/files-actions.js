@@ -649,6 +649,38 @@
     var mk = el('v2-mkdir');
     if (mk) { mk.addEventListener('click', mkdir); }
 
+    // 「更多」批量操作：窄屏折叠菜单（宽屏 .more-menu 用 display:contents 直接平铺）。
+    // 不用 <details>：闭合的 details 内容不渲染，`display: contents` 覆盖不了浏览器内部隐藏。
+    var moreWrap = el('v2-more-actions');
+    var moreToggle = el('v2-more-toggle');
+    if (moreToggle && moreWrap) {
+      moreToggle.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var open = moreWrap.classList.toggle('open');
+        moreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+      // 点菜单项后收起（否则菜单挡住表格）。
+      moreWrap.addEventListener('click', function (e) {
+        var t = e.target;
+        if (t && t.tagName === 'BUTTON' && t.id !== 'v2-more-toggle') {
+          moreWrap.classList.remove('open');
+          moreToggle.setAttribute('aria-expanded', 'false');
+        }
+      });
+      // 点外部 / Esc 收起。
+      document.addEventListener('click', function (e) {
+        if (!moreWrap.classList.contains('open')) { return; }
+        if (moreWrap.contains(e.target)) { return; }
+        moreWrap.classList.remove('open');
+        moreToggle.setAttribute('aria-expanded', 'false');
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || !moreWrap.classList.contains('open')) { return; }
+        moreWrap.classList.remove('open');
+        moreToggle.setAttribute('aria-expanded', 'false');
+        moreToggle.focus();
+      });
+    }
     var br = el('v2-batch-rename'); if (br) { br.addEventListener('click', batchRenameSelected); }
     var ba = el('v2-batch-archive'); if (ba) { ba.addEventListener('click', archiveSelected); }
     var batch = el('v2-batch-delete');

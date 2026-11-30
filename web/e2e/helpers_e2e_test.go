@@ -372,3 +372,24 @@ func seedUploadWithMeta(t *testing.T, baseURL, filename string, content []byte, 
 	}
 	return resp.StatusCode, string(body)
 }
+
+// clickBatchAction 点击文件页的批量操作按钮。
+//
+// 窄屏（≤760px）下这些按钮收在 `#v2-more-actions` 折叠菜单里（首屏高度优化，体验审计 A4）；
+// 宽屏直接平铺。助手自动按当前布局决定是否先展开菜单——用例只关心「点到了动作」。
+func clickBatchAction(page playwright.Page, selector string) error {
+	if err := waitLoc(page, selector, playwright.WaitForSelectorStateAttached, 10000); err != nil {
+		return err
+	}
+	visible, err := page.Locator(selector).IsVisible()
+	if err == nil && !visible {
+		// 收起状态：展开「更多」菜单（窄屏折叠）。
+		if cerr := page.Locator("#v2-more-toggle").Click(); cerr != nil {
+			return cerr
+		}
+		if werr := waitLoc(page, selector, playwright.WaitForSelectorStateVisible, 5000); werr != nil {
+			return werr
+		}
+	}
+	return page.Locator(selector).Click()
+}

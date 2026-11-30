@@ -283,7 +283,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-file-body tr[data-name=uifolder] .cb").Check(); err != nil {
 		t.Fatalf("勾选新目录: %v", err)
 	}
-	if err := page.Locator("#v2-batch-delete").Click(); err != nil {
+	if err := clickBatchAction(page, "#v2-batch-delete"); err != nil {
 		t.Fatalf("点批量删除: %v", err)
 	}
 	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
@@ -2509,5 +2509,111 @@ func TestV2Overview_HasActionableNextSteps(t *testing.T) {
 		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
 		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
 		t.Fatalf("点击建议后未导航（仍停在 %v）⇒ 建议不可执行", before)
+	}
+}
+
+// TestV2Mobile_NoOverflowAndCompactToolbar 锁移动端可用性（产品方案 P4 / A4）。
+//
+// 背景（2026-11-28 体验审计实测，390×844）：
+//   - 控制台 13 个分区靠横向滚动，**无任何提示**（只可见 10 项）；
+//   - 文件页 6 个按钮挤成 **127px** 三行，吃掉首屏；
+//   - 桌面 8/29 个可点击元素高度 <32px。
+//
+// 判据（窄屏 + 真实布局）：
+//  1. 页面**无横向溢出**（整页 scrollWidth <= clientWidth）；
+//  2. 文件工具栏高度有界（≤ 2 行，即 < 90px）——批量操作已收进「更多」；
+//  3. 「更多」按钮可见且**展开后菜单可见**（收起的功能必须能找到）。
+func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if verr := page.SetViewportSize(390, 844); verr != nil {
+		t.Fatalf("设置移动视口: %v", verr)
+	}
+	if _, gerr := page.Goto(baseURL + "/ui/v2/#/files"); gerr != nil {
+		t.Fatalf("打开文件页: %v", gerr)
+	}
+	if lerr := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); lerr != nil {
+		t.Fatalf("文件页未就绪: %v", lerr)
+	}
+
+	// ① 无横向溢出。
+	over, err := page.Evaluate(`() => {
+		const de = document.documentElement;
+		return JSON.stringify({docW: de.scrollWidth, clientW: de.clientWidth});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取尺寸: %v", err)
+	}
+	var dim struct {
+		DocW    int `json:"docW"`
+		ClientW int `json:"clientW"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(over)), &dim); uerr != nil {
+		t.Fatalf("解析尺寸: %v (%v)", uerr, over)
+	}
+	if dim.DocW > dim.ClientW+2 {
+		t.Fatalf("移动端页面横向溢出（%d > %d）⇒ 用户要左右拖动才能看全", dim.DocW, dim.ClientW)
+	}
+
+	// ② 工具栏高度有界（批量操作已折叠）。
+	tb, err := page.Evaluate(`() => {
+		const tb = document.querySelector('[data-panel=files] .card-tools');
+		return tb ? Math.round(tb.getBoundingClientRect().height) : -1;
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取工具栏: %v", err)
+	}
+	var h int
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(tb)), &h); uerr != nil {
+		t.Fatalf("解析工具栏高度: %v (%v)", uerr, tb)
+	}
+	if h <= 0 {
+		t.Fatalf("找不到文件工具栏")
+	}
+	// 阈值 110：改前 3 行 = 127px，改后 2 行 = 89px。留字体差异余量，仍能抓住"没折叠"。
+	if h >= 110 {
+		names, _ := page.Evaluate(`() => [...document.querySelectorAll('[data-panel=files] .card-tools button')].map(b => (b.id||b.textContent||'').trim() + ':' + Math.round(b.getBoundingClientRect().height)).join(',')`, nil)
+		t.Fatalf("移动端工具栏高度 %dpx（≥110）⇒ 批量操作没折叠，首屏被吃掉；buttons=%v", h, names)
+	}
+
+	// ③ 「更多」可见，展开后菜单项可见（折叠不等于隐藏功能）。
+	if merr := waitLoc(page, "#v2-more-toggle", playwright.WaitForSelectorStateVisible, 5000); merr != nil {
+		t.Fatalf("移动端「更多」按钮不可见: %v", merr)
+	}
+	if cerr := page.Locator("#v2-more-toggle").Click(); cerr != nil {
+		t.Fatalf("展开「更多」: %v", cerr)
+	}
+	if werr := waitLoc(page, "#v2-batch-delete", playwright.WaitForSelectorStateVisible, 5000); werr != nil {
+		t.Fatalf("展开后「删除所选」仍不可见 ⇒ 功能被藏没了: %v", werr)
+	}
+
+	// ④ 控制台 13 个分区在窄屏需横向滚动 ⇒ 必须有"还有内容"的视觉提示（mask 渐隐）。
+	if _, cerr2 := page.Goto(baseURL + "/ui/v2/#/console/overview"); cerr2 != nil {
+		t.Fatalf("打开控制台: %v", cerr2)
+	}
+	if nerr := waitLoc(page, ".cs-nav", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
+		t.Fatalf("控制台导航未就绪: %v", nerr)
+	}
+	nav, err := page.Evaluate(`() => {
+		const n = document.querySelector('.cs-nav');
+		const cs = getComputedStyle(n);
+		const mask = cs.maskImage || cs.webkitMaskImage || 'none';
+		return JSON.stringify({scrollable: n.scrollWidth > n.clientWidth, masked: mask !== 'none' && mask !== ''});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取导航: %v", err)
+	}
+	var navInfo struct {
+		Scrollable bool `json:"scrollable"`
+		Masked     bool `json:"masked"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(nav)), &navInfo); uerr != nil {
+		t.Fatalf("解析导航: %v (%v)", uerr, nav)
+	}
+	if navInfo.Scrollable && !navInfo.Masked {
+		t.Fatalf("控制台分区可横向滚动却没有视觉提示（用户不知道右边还有）: %v", nav)
 	}
 }
