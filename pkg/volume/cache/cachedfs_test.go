@@ -305,7 +305,7 @@ func TestOpenRead_LocalFileMissingFallsBack(t *testing.T) {
 		t.Fatalf("首次读取 = %q", got)
 	}
 	// 模拟物理文件被外部清理：Lookup 自愈为未命中，读路径必须回源（fail-open）。
-	if err := os.Remove(filepath.Join(pool.Root(0), filepath.FromSlash(p))); err != nil {
+	if err := os.Remove(filepath.Join(pool.Root(0), "v", filepath.FromSlash(p))); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if got := readAll(t, f, p); got != "payload" {

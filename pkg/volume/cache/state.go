@@ -83,10 +83,16 @@ type snapshotFile struct {
 // （`<base>.d/<N>.json`），使状态目录整体搬迁后仍可用。清单只对「分片名集合」构成提交点：
 // manifest rename 成功即代表该版本全部分片已落盘。LocalsComplete 表示同代的 local_only 侧
 // 文件是**完整键集**（缺席 = 非 local_only），供载入判定权威来源。
+//
+// Layout 是缓存条目的**物理布局版本**：0（缺省）= 旧布局（物理名不含卷名段），1 = 布局 v1
+// （`<卷名>/<路径>`，部分条目 `.sproxy-parts/<卷名>/...`）。它不 bump schema 版本——旧快照
+// 缺该字段即按 0 读入，启动重建据此执行一次性迁移（见 rebuild.go 的 migrateLayout）。
+// `decodeField` 对未知字段一律跳过，因此旧版本程序读到带 layout 的新快照也只会忽略它。
 type stateManifest struct {
 	Version        int      `json:"version"`
 	Gen            uint64   `json:"gen,omitempty"`
 	LocalsComplete bool     `json:"locals_complete,omitempty"`
+	Layout         int      `json:"layout,omitempty"`
 	Shards         []string `json:"shards"`
 }
 
@@ -110,8 +116,10 @@ type stateFileData struct {
 	version        int
 	gen            uint64
 	localsComplete bool
-	entries        []Entry
-	shards         []string
+	// layout 是清单声明的物理布局版本（0=旧布局，1=卷名段布局）。只对清单有意义。
+	layout  int
+	entries []Entry
+	shards  []string
 	// shardsSeen 表示文件里出现过 `shards` 字段（清单），用于把「清单」与「分片」区分开
 	// ——二者文件名可能因池名含 `.` 而相同（p.s0.json 既是 p 的 v2 分片 0，也是池 p.s0 的
 	// 主清单），删除前必须靠内容判断归属。
@@ -162,6 +170,11 @@ type Store struct {
 	// 载入时取各文件最大值，写盘成功后前进。用于判定 local_only 侧文件是否比清单更新
 	// （写序 localonly → 分片 → 清单；崩溃时旧侧文件不得覆盖新分片）。
 	gen uint64
+	// layout 是条目的物理布局版本（0=旧布局，1=卷名段布局），持久化在清单里（见 stateManifest）。
+	// layoutKnown 为 false 表示清单缺失/损坏、无法判定物理布局——此时启动迁移不得依据启发式
+	// 删除盘上文件（安全侧：只做可证明的归属迁移）。
+	layout      int
+	layoutKnown bool
 	// flushSnapshotHook 在 Flush 完成「读锁下取快照」之后、物理写盘之前被调用（生产恒为
 	// nil）：供测试证明快照构造不需要写锁（读者持 RLock 时仍能完成）。
 	flushSnapshotHook func()
@@ -319,6 +332,9 @@ func (s *Store) loadMain() (mainSnapshotInfo, error) {
 	f, err := os.Open(s.path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			// 无状态库：物理布局**不可判定**（可能是全新池，也可能是状态库丢失而盘上仍
+			// 有旧布局文件）。交由启动重建做探测：盘上无旧布局候选 ⇒ 认定新布局；
+			// 有候选 ⇒ 保持 layout=0，下次以可判定的状态重试（绝不按启发式误搬/误删）。
 			return mainSnapshotInfo{}, nil
 		}
 		return mainSnapshotInfo{}, fmt.Errorf("cache: 打开状态库 %q: %w", s.path, err)
@@ -339,6 +355,8 @@ func (s *Store) loadMain() (mainSnapshotInfo, error) {
 		return mainSnapshotInfo{}, nil
 	case data.version == stateSnapshotVersion:
 		s.noteGen(data.gen)
+		s.layout = data.layout
+		s.layoutKnown = true
 		s.loadShards(data.shards)
 		return mainSnapshotInfo{gen: data.gen, localsComplete: data.localsComplete, healthy: true}, nil
 	case data.version == stateLegacyVersion:
@@ -724,6 +742,36 @@ func (s *Store) Generation() uint64 {
 	return s.rev
 }
 
+// Layout 返回条目物理布局版本（0=旧布局，1=卷名段布局）。
+//
+// known=false 表示清单缺失/损坏、布局无法判定（调用方不得据此做启发式删除）。
+func (s *Store) Layout() (layout int, known bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.layout, s.layoutKnown
+}
+
+// SetLayout 记录物理布局版本并标记主快照待落盘（下一次 Flush 写入清单）。
+//
+// 由启动重建在一次性迁移完成后调用；`layoutKnown` 同步置 true（此后布局已确定）。
+func (s *Store) SetLayout(layout int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.layout == layout && s.layoutKnown {
+		return
+	}
+	s.layout = layout
+	s.layoutKnown = true
+	s.markDirtyLocked()
+}
+
+// currentLayout 返回写入清单的布局版本（调用方须持有读锁或处于写盘临界区）。
+func (s *Store) currentLayout() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.layout
+}
+
 // Dirty 报告是否存在尚未落盘的变更（主快照或 access 侧文件）。
 func (s *Store) Dirty() bool {
 	s.mu.RLock()
@@ -869,7 +917,7 @@ func (s *Store) writeMainSnapshot(gen uint64, byStorage map[int][]Entry, locals 
 		shards = append(shards, name)
 	}
 	manifest, err := json.Marshal(stateManifest{
-		Version: stateSnapshotVersion, Gen: gen, LocalsComplete: true, Shards: shards,
+		Version: stateSnapshotVersion, Gen: gen, LocalsComplete: true, Layout: s.currentLayout(), Shards: shards,
 	})
 	if err != nil {
 		return fmt.Errorf("cache: 序列化状态清单: %w", err)
@@ -1209,6 +1257,8 @@ func decodeField(dec *json.Decoder, key string, limit int, out *stateFileData) (
 		return false, dec.Decode(&out.shards)
 	case "locals_complete":
 		return false, dec.Decode(&out.localsComplete)
+	case "layout":
+		return false, dec.Decode(&out.layout)
 	default:
 		var skip json.RawMessage
 		return false, dec.Decode(&skip)

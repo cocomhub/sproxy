@@ -350,7 +350,7 @@ func TestTrustedCachedChain_StagedWriteBackfillsAndKeepsOldEntry(t *testing.T) {
 	if !ok || e.State != cache.StateClean {
 		t.Fatalf("staged 写穿必须回填 clean 条目（旧条目不得被误删）：%+v ok=%v", e, ok)
 	}
-	got, rerr := os.ReadFile(filepath.Join(pool.Root(0), filepath.FromSlash(key)))
+	got, rerr := os.ReadFile(filepath.Join(pool.Root(0), "v", filepath.FromSlash(key)))
 	if rerr != nil || !bytes.Equal(got, content) {
 		t.Fatalf("缓存内容不符: %q err=%v", got, rerr)
 	}

@@ -700,14 +700,30 @@ const (
 	salvageFailed
 )
 
+// lstatEntryNames 按序 Lstat 条目可能存在的物理名（新布局在前，见 entryLocalNames），
+// 返回首个成功探测的项。双路径兜底时**任一名失败都继续试下一个**（新路径父目录可能被
+// 占位成普通文件而返回 ENOTDIR，不代表旧路径不可读）；全部失败时返回首个错误。
+func lstatEntryNames(root *cacheRoot, names []string) (fs.FileInfo, error) {
+	var firstErr error
+	for _, rel := range names {
+		info, err := root.h.Lstat(filepath.FromSlash(rel))
+		if err == nil {
+			return info, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
+}
+
 // probeSalvageable 在**池锁外**对候选做盘面探测，返回其结局（salvageDone 之外的三种
 // 结局可直接用于分流；salvageDone 表示「确证是普通文件、可以改写」）。
 //
 // 为什么分两段：Lstat 是文件系统 IO，在 p.mu 内做会把整池的 Lookup/Commit/淘汰都堵住。
 // 先锁外探测、再锁内按 ref 重取并复核「仍是可转候选」后才改写，改动窗口极小且不持 IO。
 func probeSalvageable(e Entry, root *cacheRoot) salvageStatus {
-	rel := filepath.FromSlash(e.Ref().LocalName())
-	info, err := root.h.Lstat(rel)
+	info, err := lstatEntryNames(root, entryLocalNames(e))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		slog.Warn("重建条目转待补传前确证本地文件已不存在，按普通条目处理",
@@ -764,12 +780,7 @@ func (p *Pool) deleteDetached(doomed []Entry, removed int, reason string, preser
 			if !known {
 				continue // 纵深防御：未知盘不得拼相对路径（M-1）
 			}
-			files = append(files, evictedFile{
-				root:  root,
-				rel:   e.Ref().LocalName(),
-				size:  nonNegative(e.Size),
-				mtime: e.MTime,
-			})
+			files = append(files, evictedFileFromEntry(root, e))
 		}
 		// 物理删除在池锁外执行（复用淘汰的删除前复核，语义一致）。
 		if derr := removeEvictedFiles(files); derr != nil {

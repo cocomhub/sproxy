@@ -226,15 +226,21 @@ volumes:
 ### 6.1 路径拼接
 
 ```
-<localStorage>/<relPath>                                       # 完整条目（relPath = FS 相对路径，含 owner 段）
-<localStorage>/.sproxy-parts/<relPath>.W<win>.<off>-<end>       # 部分条目（4 MiB 对齐窗口，保留命名空间）
-<localStorage>/.sproxy-staging/<relPath>.<nonce>.tmp            # 中间文件
+<localStorage>/<volume>/<relPath>                               # 完整条目（布局 v1：卷名段 + FS 相对路径）
+<localStorage>/.sproxy-parts/<volume>/<relPath>.W<w>.<off>-<end> # 部分条目（4 MiB 对齐窗口，保留命名空间）
+<localStorage>/.sproxy-staging/<volume>/<relPath>.<nonce>.tmp    # 中间文件
 ```
 
 > 实现订正（任务 2）：部分条目落在保留命名空间 `.sproxy-parts/` 内（而非与完整条目同级），
 > 避免远端真实文件名恰为 `*.sproxy-part.*` 时物理覆盖；状态库仍是类型判定的权威。
+>
+> 布局 v1 订正（多卷共池）：物理名首段为**卷名**，使同一池内多卷写同一相对路径互不覆盖，
+> 且重建可仅凭物理名确定性归属卷。旧布局（不含卷名段）由启动重建一次性迁移（`layout` 清单
+> 字段）；`local_only` 迁移失败时保留旧文件（`Entry.LegacyPath`，读/补传双路径兜底）。
+> 卷名不得命中保留前缀 `.sproxy-`（`EntryRef.Validate` 拒绝）。
 
-- 完整条目物理名**严格等于**远端相对路径（满足「完整文件名一定和远端一致」）。
+- 完整条目物理名 = 卷名段 + 远端相对路径（保留「完整文件名与远端一致」的可读语义，
+  卷名段用于多卷隔离与确定性归属）。
 - **不使用 `owner-ak`**：`sync.FS` 读路径不带凭据，写路径 `LogicalKey` 常为零值；owner 归属以
   `relPath` 首段（owner 名）为准，**不从路径解析 AK**（审查修正）。
 - 部分条目位点 = **4 MiB 对齐窗口**（`alignSpanToWindow` 语义）。不得用请求的精确 `offset-size`

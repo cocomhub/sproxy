@@ -63,7 +63,7 @@ const defaultFlightWait = time.Minute
 
 // FSOptions 是 CachedFS 的构造参数（由装配层按卷给出）。
 type FSOptions struct {
-	// Volume 是卷名（条目身份的一部分；本地物理名不含卷名，归属依赖装配声明）。
+	// Volume 是卷名（条目身份的一部分；布局 v1 本地物理名以卷名为首段）。
 	Volume string
 	// Policy 是缓存策略；nil 表示使用**内置默认策略**（允许缓存，但保留内置排除：
 	// 非法路径 / 私密卷（未显式允许）/ 非 user 桶 / `.meta` 与 `.sproxy-` 前缀）。

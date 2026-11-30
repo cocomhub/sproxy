@@ -172,8 +172,8 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 func TestWiring_PoolVolumesDeclared(t *testing.T) {
 	t.Parallel()
 	cacheRoot := t.TempDir()
-	// 预置一条盘上物理文件：重建应把它登记为 unverified（归属依据 = 声明卷集合）。
-	filePath := filepath.Join(cacheRoot, "alice", "user", "a.bin")
+	// 预置一条盘上物理文件（布局 v1：首段为卷名）：重建应把它登记为 unverified。
+	filePath := filepath.Join(cacheRoot, "ext", "alice", "user", "a.bin")
 	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}

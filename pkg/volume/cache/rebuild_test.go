@@ -87,7 +87,7 @@ func exists(t *testing.T, path string) bool {
 func TestRebuild_MarksUnverifiedNotClean(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
-	writeDisk(t, env.root, "o/user/a", "data")
+	writeDisk(t, env.root, "v/o/user/a", "data")
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -121,8 +121,8 @@ func TestRebuild_RemovesStagingFiles(t *testing.T) {
 	writeDisk(t, env.root, leftover, "half-written")
 	// 共享/无关文件：形状不符的保留命名空间文件、普通 .tmp、以及完整条目。
 	writeDisk(t, env.root, ".sproxy-staging/o/user/notes.txt", "keep")
-	writeDisk(t, env.root, "o/user/keep.tmp", "keep")
-	writeDisk(t, env.root, "o/user/a", "data")
+	writeDisk(t, env.root, "v/o/user/keep.tmp", "keep")
+	writeDisk(t, env.root, "v/o/user/a", "data")
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -130,7 +130,7 @@ func TestRebuild_RemovesStagingFiles(t *testing.T) {
 	if exists(t, filepath.Join(env.root, filepath.FromSlash(leftover))) {
 		t.Fatal("staging leftover must be removed")
 	}
-	for _, keep := range []string{".sproxy-staging/o/user/notes.txt", "o/user/keep.tmp", "o/user/a"} {
+	for _, keep := range []string{".sproxy-staging/o/user/notes.txt", "v/o/user/keep.tmp", "v/o/user/a"} {
 		if !exists(t, filepath.Join(env.root, filepath.FromSlash(keep))) {
 			t.Fatalf("%q must be kept (only cache-owned staging files are removed)", keep)
 		}
@@ -193,7 +193,7 @@ func TestRebuild_PrunesGhostRecords(t *testing.T) {
 		}
 	}
 	// 盘上有一条真实的、状态库未记录的完整文件。
-	writeDisk(t, env.root, "o/user/live", strings.Repeat("x", 100<<10))
+	writeDisk(t, env.root, "v/o/user/live", strings.Repeat("x", 100<<10))
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -223,7 +223,7 @@ func TestRebuild_ReplacedRecordBecomesUnverified(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	writeDisk(t, env.root, "o/user/a", "data")
+	writeDisk(t, env.root, "v/o/user/a", "data")
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -252,8 +252,8 @@ func TestRebuild_ReplacedRecordBecomesUnverified(t *testing.T) {
 func TestRebuild_RetainsConsistentRecord(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
-	writeDisk(t, env.root, "o/user/a", "data")
-	info, err := os.Stat(filepath.Join(env.root, filepath.FromSlash("o/user/a")))
+	writeDisk(t, env.root, "v/o/user/a", "data")
+	info, err := os.Stat(filepath.Join(env.root, filepath.FromSlash("v/o/user/a")))
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -276,42 +276,37 @@ func TestRebuild_RetainsConsistentRecord(t *testing.T) {
 	}
 }
 
-// TestRebuild_MultiVolumeAttributesOnlyUnambiguous 覆盖多卷共池时的归属：物理名不含卷名，
-// 只有可唯一推断的路径才登记，含糊的一律跳过（绝不把 A 卷内容记成 B 卷的缓存）。
-func TestRebuild_MultiVolumeAttributesOnlyUnambiguous(t *testing.T) {
+// TestRebuild_MultiVolumeNewLayoutDeterministic 覆盖布局 v1 的多卷归属：物理名首段即卷名，
+// 同池两卷写同一相对路径互不覆盖、各自登记（无需启发式推断）。
+func TestRebuild_MultiVolumeNewLayoutDeterministic(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v1", "v2")
-	// 有既有记录（v1）且物理大小不符 ⇒ 归属 v1，改写为 unverified。
-	if err := env.store.Put(cache.Entry{
-		Owner: "o", Volume: "v1", Path: "o/user/c", Size: 1, State: cache.StateClean, Storage: 0,
-	}); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	writeDisk(t, env.root, "o/user/c", "seven77")
-	// 既无同路径记录、同 owner 也无唯一卷 ⇒ 无法归属，跳过。
-	writeDisk(t, env.root, "zzz/user/ambiguous", "data")
+	writeDisk(t, env.root, "v1/o/user/c", "seven77")
+	writeDisk(t, env.root, "v2/o/user/c", "niner9999")
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	e, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v1", Path: "o/user/c"})
-	if !ok || e.State != cache.StateUnverified || e.Size != 7 {
-		t.Fatalf("unambiguous path must be attributed to v1 as unverified, got %+v ok=%v", e, ok)
+	e1, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v1", Path: "o/user/c"})
+	if !ok || e1.State != cache.StateUnverified || e1.Size != 7 {
+		t.Fatalf("v1 entry = %+v ok=%v, want unverified size 7", e1, ok)
 	}
-	if _, dup := env.store.Get(cache.EntryRef{Owner: "zzz", Volume: "v2", Path: "zzz/user/ambiguous"}); dup {
-		t.Fatal("ambiguous path must not be attributed to v2")
+	e2, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v2", Path: "o/user/c"})
+	if !ok || e2.State != cache.StateUnverified || e2.Size != 9 {
+		t.Fatalf("v2 entry = %+v ok=%v, want unverified size 9", e2, ok)
 	}
-	if n := env.store.Len(); n != 1 {
-		t.Fatalf("store len=%d, want 1", n)
+	if n := env.store.Len(); n != 2 {
+		t.Fatalf("store len=%d, want 2 (同路径两卷互不覆盖)", n)
 	}
 }
 
-// TestRebuild_NoVolumesDeletesUnattributableFiles 覆盖装配遗漏（未配置 Volumes）：发现的新文件
-// 一律不登记（宁可漏登记也不猜归属），且**显式删除**——缓存盘根是专有目录，无法归属的普通
-// 文件既不可读也不可补传，留着只会永久占盘（Important-5）。已有幽灵记录照常对账清理。
+// TestRebuild_NoVolumesDeletesUnattributableFiles 覆盖装配遗漏（未配置 Volumes）：旧布局
+// 文件无法归属（首段不是任何已知卷名）时一律不登记且**显式删除**——缓存盘根是专有目录，
+// 无法归属的普通文件既不可读也不可补传，留着只会永久占盘（Important-5）。幽灵记录照常清理。
 func TestRebuild_NoVolumesDeletesUnattributableFiles(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t) // 未给 Volumes
+	env.store.SetLayout(0)
 	writeDisk(t, env.root, "o/user/a", "data")
 	if err := env.store.Put(cache.Entry{
 		Owner: "o", Volume: "v", Path: "o/user/ghost", Size: 10, State: cache.StateClean, Storage: 0,
@@ -330,11 +325,12 @@ func TestRebuild_NoVolumesDeletesUnattributableFiles(t *testing.T) {
 	}
 }
 
-// TestRebuild_DeletesAmbiguousMultiVolumeFiles 覆盖多卷共池时无法唯一推断归属的文件同样被
-// 显式删除（与零卷口径一致：缓存盘根是专有目录，孤儿不留）。
-func TestRebuild_DeletesAmbiguousMultiVolumeFiles(t *testing.T) {
+// TestRebuild_DeletesUnknownVolumePrefix 覆盖新布局下首段不是任何已知卷名的文件（旧布局
+// 残留/未知卷）：按孤儿显式删除（与零卷口径一致：缓存盘根是专有目录，孤儿不留）。
+func TestRebuild_DeletesUnknownVolumePrefix(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v1", "v2")
+	env.store.SetLayout(0)
 	writeDisk(t, env.root, "zzz/user/ambiguous", "data")
 
 	if err := env.pool.Rebuild(); err != nil {
@@ -344,7 +340,7 @@ func TestRebuild_DeletesAmbiguousMultiVolumeFiles(t *testing.T) {
 		t.Fatalf("store len=%d, want 0（无法归属 ⇒ 不登记）", n)
 	}
 	if exists(t, filepath.Join(env.root, "zzz", "user", "ambiguous")) {
-		t.Fatal("无法唯一归属的普通文件必须被删除（不留永久孤儿）")
+		t.Fatal("未知卷前缀的普通文件必须被删除（不留永久孤儿）")
 	}
 }
 
@@ -403,8 +399,8 @@ func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 func TestRebuild_Idempotent(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
-	writeDisk(t, env.root, "o/user/a", strings.Repeat("x", 300<<10))
-	writeDisk(t, env.root, "o/user/b", strings.Repeat("y", 300<<10))
+	writeDisk(t, env.root, "v/o/user/a", strings.Repeat("x", 300<<10))
+	writeDisk(t, env.root, "v/o/user/b", strings.Repeat("y", 300<<10))
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("first Rebuild: %v", err)
@@ -478,7 +474,7 @@ func TestRebuild_BatchesAndPause(t *testing.T) {
 			// 超过实现的分批大小（见 rebuild.go 的 rebuildBatchSize），确保跨批边界。
 			const files = 300
 			for i := range files {
-				writeDisk(t, root, fmt.Sprintf("o/user/f%03d", i), "x")
+				writeDisk(t, root, fmt.Sprintf("v/o/user/f%03d", i), "x")
 			}
 			if rerr := p.Rebuild(); rerr != nil {
 				t.Fatalf("Rebuild: %v", rerr)
@@ -519,8 +515,8 @@ func TestRebuild_DuplicateAcrossDisksCountsOnce(t *testing.T) {
 			t.Errorf("Close: %v", cerr)
 		}
 	})
-	writeDisk(t, diskA, "o/user/a", "aaaa")
-	writeDisk(t, diskB, "o/user/a", "bbbbbb")
+	writeDisk(t, diskA, "v/o/user/a", "aaaa")
+	writeDisk(t, diskB, "v/o/user/a", "bbbbbb")
 
 	if rerr := p.Rebuild(); rerr != nil {
 		t.Fatalf("Rebuild: %v", rerr)
@@ -549,7 +545,7 @@ func TestRebuild_SkipsUnsafeAndOddEntries(t *testing.T) {
 	odd := []string{
 		"README",                           // 单段路径：身份必须以 owner 为首段
 		".sproxy-other/o/user/a",           // 保留前缀段：EntryRef.Validate 拒绝
-		".sproxy-parts/o/user/a.W0.9-3",    // End <= Off：非法位点
+		".sproxy-parts/v1/o/user/a.W0.9-3", // End <= Off：非法位点（新布局）
 		".sproxy-staging/o/user/plain.txt", // 形状不符：不是本层创建的中间文件
 	}
 	for _, rel := range odd {
@@ -588,7 +584,7 @@ func TestRebuild_PrunesGhostRecordWhenPathIsNotRegularFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(env.root, "o", "user", "a"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(env.root, "v", "o", "user", "a"), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 
@@ -642,8 +638,8 @@ func TestRebuild_PartLocalNameRoundTrip(t *testing.T) {
 func TestRebuild_MTimeMismatchDowngradesToUnverified(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
-	writeDisk(t, env.root, "o/user/a", "data")
-	info, err := os.Stat(filepath.Join(env.root, filepath.FromSlash("o/user/a")))
+	writeDisk(t, env.root, "v/o/user/a", "data")
+	info, err := os.Stat(filepath.Join(env.root, filepath.FromSlash("v/o/user/a")))
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -695,7 +691,7 @@ func TestRebuild_RetainsRecordOnUnknownStorage(t *testing.T) {
 func TestRebuild_PersistsSnapshot(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
-	writeDisk(t, env.root, "o/user/a", "data")
+	writeDisk(t, env.root, "v/o/user/a", "data")
 
 	if err := env.pool.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -710,5 +706,251 @@ func TestRebuild_PersistsSnapshot(t *testing.T) {
 	}
 	if e.State != cache.StateUnverified || !e.Rebuilt || e.Size != 4 {
 		t.Fatalf("persisted entry = %+v, want unverified/rebuilt/size 4", e)
+	}
+}
+
+// TestRebuild_NewLayoutWholeAndPart 覆盖布局 v1 的物理名解析：完整条目 `<卷>/<路径>`、
+// 部分条目 `.sproxy-parts/<卷>/<路径>.W...` 都能无损登记；多卷同路径互不覆盖。
+func TestRebuild_NewLayoutWholeAndPart(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v1", "v2")
+	whole1 := cache.EntryRef{Owner: "o", Volume: "v1", Path: "o/user/a"}
+	whole2 := cache.EntryRef{Owner: "o", Volume: "v2", Path: "o/user/a"}
+	part := cache.EntryRef{Owner: "o", Volume: "v1", Path: "o/user/a",
+		Part: &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20}}
+	writeDisk(t, env.root, whole1.LocalName(), "v1-bytes")
+	writeDisk(t, env.root, whole2.LocalName(), "v2-bytes!!")
+	writeDisk(t, env.root, part.LocalName(), "window")
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	for ref, want := range map[cache.EntryRef]int64{
+		whole1: int64(len("v1-bytes")),
+		whole2: int64(len("v2-bytes!!")),
+		part:   int64(len("window")),
+	} {
+		e, ok := env.store.Get(ref)
+		if !ok || e.State != cache.StateUnverified || e.Size != want {
+			t.Fatalf("entry %+v = %+v ok=%v, want unverified size %d", ref, e, ok, want)
+		}
+	}
+	if got, rerr := readCacheBytes(env, whole1); rerr != nil || string(got) != "v1-bytes" {
+		t.Fatalf("v1 content = %q err=%v", got, rerr)
+	}
+	if got, rerr := readCacheBytes(env, whole2); rerr != nil || string(got) != "v2-bytes!!" {
+		t.Fatalf("v2 content = %q err=%v", got, rerr)
+	}
+}
+
+// readCacheBytes 读取条目在盘 0 上的物理内容（新布局名）。
+func readCacheBytes(env *rebuildEnv, ref cache.EntryRef) ([]byte, error) {
+	return os.ReadFile(filepath.Join(env.root, filepath.FromSlash(ref.LocalName())))
+}
+
+// TestRebuild_MigratesLegacyLayoutRecords 覆盖旧布局一次性迁移：状态库记录（clean 与
+// local_only）对应的旧物理文件被搬到新布局路径，状态保持不变，清单记为 layout=1。
+func TestRebuild_MigratesLegacyLayoutRecords(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	env.store.SetLayout(0)
+	writeDisk(t, env.root, "o/user/clean", "data")
+	writeDisk(t, env.root, "o/user/local", "keepme")
+	if err := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/clean", Size: 4, State: cache.StateClean, Storage: 0,
+	}); err != nil {
+		t.Fatalf("Put(clean): %v", err)
+	}
+	if err := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/local", Size: 6, State: cache.StateLocalOnly, Storage: 0, LocalHash: "h",
+	}); err != nil {
+		t.Fatalf("Put(local_only): %v", err)
+	}
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	for _, name := range []string{"clean", "local"} {
+		if exists(t, filepath.Join(env.root, "o", "user", name)) {
+			t.Fatalf("旧布局文件 %q 必须已被迁移", name)
+		}
+		if !exists(t, filepath.Join(env.root, "v", "o", "user", name)) {
+			t.Fatalf("新布局文件 %q 必须存在", name)
+		}
+	}
+	if e, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/clean"}); !ok || e.State != cache.StateClean {
+		t.Fatalf("clean 记录状态必须保持，got %+v ok=%v", e, ok)
+	}
+	e, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/local"})
+	if !ok || e.State != cache.StateLocalOnly || e.LegacyPath {
+		t.Fatalf("local_only 记录必须保持且不标 LegacyPath，got %+v ok=%v", e, ok)
+	}
+	reopened, err := cache.OpenStore(env.statePath)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if layout, known := reopened.Layout(); !known || layout != 1 {
+		t.Fatalf("迁移后清单 layout=%d known=%v, want 1/true", layout, known)
+	}
+}
+
+// TestRebuild_MigratesLegacyLayoutOrphans 覆盖旧布局孤儿迁移：盘上无记录的旧布局文件
+// 按声明卷归属（单卷池直接归属），rename 到新路径并登记 unverified；部分条目同理。
+func TestRebuild_MigratesLegacyLayoutOrphans(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	env.store.SetLayout(0)
+	writeDisk(t, env.root, "o/user/a", "data")
+	part := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/b",
+		Part: &cache.Part{Window: 0, Off: 0, End: 4}}
+	writeDisk(t, env.root, ".sproxy-parts/o/user/b.W0.0-4", "part")
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	whole := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	if !exists(t, filepath.Join(env.root, filepath.FromSlash(whole.LocalName()))) {
+		t.Fatal("旧布局完整条目必须迁移到新路径")
+	}
+	if e, ok := env.store.Get(whole); !ok || e.State != cache.StateUnverified {
+		t.Fatalf("迁移后的孤儿必须登记 unverified，got %+v ok=%v", e, ok)
+	}
+	if !exists(t, filepath.Join(env.root, filepath.FromSlash(part.LocalName()))) {
+		t.Fatal("旧布局部分条目必须迁移到新路径")
+	}
+	if e, ok := env.store.Get(part); !ok || e.State != cache.StateUnverified || e.Part == nil {
+		t.Fatalf("迁移后的部分条目必须登记 unverified，got %+v ok=%v", e, ok)
+	}
+	if exists(t, filepath.Join(env.root, "o", "user", "a")) {
+		t.Fatal("旧布局路径不得残留")
+	}
+}
+
+// TestRebuild_MigrateLegacyDeletesUnattributable 覆盖旧布局无法归属的孤儿：多卷池无记录时
+// 旧路径无法唯一推断归属 ⇒ 显式删除（缓存盘根是专有目录）。
+func TestRebuild_MigrateLegacyDeletesUnattributable(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v1", "v2")
+	env.store.SetLayout(0)
+	writeDisk(t, env.root, "zzz/user/ambiguous", "data")
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if exists(t, filepath.Join(env.root, "zzz", "user", "ambiguous")) {
+		t.Fatal("无法归属的旧布局孤儿必须被删除")
+	}
+	if n := env.store.Len(); n != 0 {
+		t.Fatalf("store len=%d, want 0", n)
+	}
+}
+
+// TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath 覆盖 local_only 迁移失败：rename 失败
+// 时**保留旧文件**并标记 LegacyPath，读路径双路径兜底可读；clean 迁移失败则丢弃记录。
+func TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath(t *testing.T) {
+	t.Parallel()
+	env := newRebuildEnv(t, "v")
+	env.store.SetLayout(0)
+	writeDisk(t, env.root, "o/user/local", "keepme")
+	// 阻断新路径的父目录（v/o/user 是普通文件 ⇒ MkdirAll/rename 失败，跨平台确定）。
+	writeDisk(t, env.root, "v/o/user", "blocker")
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/local"}
+	if err := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: ref.Path, Size: 6, State: cache.StateLocalOnly, Storage: 0, LocalHash: "h",
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	cleanRef := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/clean"}
+	writeDisk(t, env.root, "o/user/clean", "data")
+	if err := env.store.Put(cache.Entry{
+		Owner: "o", Volume: "v", Path: cleanRef.Path, Size: 4, State: cache.StateClean, Storage: 0,
+	}); err != nil {
+		t.Fatalf("Put(clean): %v", err)
+	}
+
+	if err := env.pool.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if !exists(t, filepath.Join(env.root, "o", "user", "local")) {
+		t.Fatal("local_only 迁移失败必须保留旧文件（唯一副本）")
+	}
+	e, ok := env.store.Get(ref)
+	if !ok || !e.LegacyPath || e.State != cache.StateLocalOnly {
+		t.Fatalf("local_only 记录必须保留并标记 LegacyPath，got %+v ok=%v", e, ok)
+	}
+	if _, ok := env.pool.Lookup(ref); !ok {
+		t.Fatal("LegacyPath 条目读路径必须双路径兜底命中")
+	}
+	// clean 迁移失败 ⇒ 丢弃记录（可重建）。
+	if _, ok := env.store.Get(cleanRef); ok {
+		t.Fatal("clean 迁移失败必须丢弃记录（可重建缓存）")
+	}
+}
+
+// TestRebuild_LegacyMigrationIdempotentAcrossRestart 覆盖迁移幂等：首次迁移写 layout=1，
+// 重启后不再重复迁移、条目与物理文件保持新布局。
+func TestRebuild_LegacyMigrationIdempotentAcrossRestart(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "disk")
+	statePath := filepath.Join(base, "meta", "pool.json")
+	store, err := cache.OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	cfg := cache.Config{
+		Storages:      []cache.Storage{{Index: 0, Root: root, MaxBytes: testDiskMaxBytes}},
+		Store:         store,
+		Watermark:     1,
+		MaxEntryBytes: testEntryMaxBytes,
+		Volumes:       []string{"v"},
+	}
+	p1, err := cache.Open(cfg)
+	if err != nil {
+		t.Fatalf("Open p1: %v", err)
+	}
+	store.SetLayout(0)
+	writeDisk(t, root, "o/user/a", "data")
+	if perr := store.Put(cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 4,
+		State: cache.StateLocalOnly, Storage: 0, LocalHash: "h"}); perr != nil {
+		t.Fatalf("Put: %v", perr)
+	}
+	if rerr := p1.Rebuild(); rerr != nil {
+		t.Fatalf("Rebuild p1: %v", rerr)
+	}
+	if cerr := p1.Close(); cerr != nil {
+		t.Fatalf("Close p1: %v", cerr)
+	}
+	reopened, err := cache.OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen): %v", err)
+	}
+	if layout, known := reopened.Layout(); !known || layout != 1 {
+		t.Fatalf("layout=%d known=%v, want 1/true", layout, known)
+	}
+	p2, err := cache.Open(cache.Config{
+		Storages:      cfg.Storages,
+		Store:         reopened,
+		Watermark:     1,
+		MaxEntryBytes: testEntryMaxBytes,
+		Volumes:       []string{"v"},
+	})
+	if err != nil {
+		t.Fatalf("Open p2: %v", err)
+	}
+	t.Cleanup(func() { _ = p2.Close() })
+	if err := p2.Rebuild(); err != nil {
+		t.Fatalf("Rebuild p2: %v", err)
+	}
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	e, ok := reopened.Get(ref)
+	if !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("重启后条目必须保持 local_only，got %+v ok=%v", e, ok)
+	}
+	if !exists(t, filepath.Join(root, filepath.FromSlash(ref.LocalName()))) {
+		t.Fatal("新布局文件必须在重启后仍存在")
+	}
+	if exists(t, filepath.Join(root, "o", "user", "a")) {
+		t.Fatal("旧布局文件不得复活")
 	}
 }

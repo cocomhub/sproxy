@@ -316,7 +316,7 @@ func TestPool_BeginWriteDetectsPhysicalConflict(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)
 	// 非本条目占用的同名物理文件 ⇒ 冲突（fail-open，不覆盖）。
-	foreignDir := filepath.Join(p.Root(0), "o", "user")
+	foreignDir := filepath.Join(p.Root(0), "v", "o", "user")
 	if err := os.MkdirAll(foreignDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -637,7 +637,7 @@ func TestPool_WriteHandleCommitFailures(t *testing.T) {
 			t.Fatalf("Write: %v", err)
 		}
 		// BeginWrite 之后把中间目录换成普通文件 ⇒ MkdirAll 必失败（跨平台一致）。
-		parent := filepath.Join(p.Root(0), "o", "user")
+		parent := filepath.Join(p.Root(0), "v", "o", "user")
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			t.Fatalf("mkdir parent: %v", err)
 		}
@@ -648,7 +648,7 @@ func TestPool_WriteHandleCommitFailures(t *testing.T) {
 		if err := h.Commit(5, cache.StateClean); err == nil {
 			t.Fatal("commit must fail when target dir cannot be created")
 		}
-		assertNoStaging(t, p, "o/user/deep")
+		assertNoStaging(t, p, "v/o/user/deep")
 		if _, ok := p.Lookup(ref); ok {
 			t.Fatal("no entry must be recorded on failed commit")
 		}
@@ -669,7 +669,7 @@ func TestPool_WriteHandleCommitFailures(t *testing.T) {
 		if err := h.Commit(5, cache.StateClean); !errors.Is(err, cache.ErrPathConflict) {
 			t.Fatalf("commit must reject directory target, err=%v", err)
 		}
-		assertNoStaging(t, p, "o/user/dirtarget")
+		assertNoStaging(t, p, "v/o/user/dirtarget")
 		if _, ok := p.Lookup(ref); ok {
 			t.Fatal("no entry must be recorded on failed commit")
 		}
@@ -892,7 +892,7 @@ func TestPool_CommitRejectsLateConflict(t *testing.T) {
 	if _, ok := p.Lookup(ref); ok {
 		t.Fatal("no entry must be recorded when commit is rejected")
 	}
-	left, _ := filepath.Glob(filepath.Join(p.Root(0), ".sproxy-staging", "o", "user", "late*"))
+	left, _ := filepath.Glob(filepath.Join(p.Root(0), ".sproxy-staging", "v", "o", "user", "late*"))
 	if len(left) != 0 {
 		t.Fatalf("staging must be removed on conflict, left=%v", left)
 	}
@@ -903,8 +903,8 @@ func TestPool_CommitRejectsLateConflict(t *testing.T) {
 func TestPool_CommitEntryReplacesAndAdds(t *testing.T) {
 	t.Parallel()
 	p := openTestPool(t, cache.Storage{Index: 0, MaxBytes: 100})
-	writePlainFile(t, p.Root(0), "o/user/a", 30)
-	writePlainFile(t, p.Root(0), "o/user/b", 20)
+	writePlainFile(t, p.Root(0), "v/o/user/a", 30)
+	writePlainFile(t, p.Root(0), "v/o/user/b", 20)
 	refA := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	refB := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/b"}
 

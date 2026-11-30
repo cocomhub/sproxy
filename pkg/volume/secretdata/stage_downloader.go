@@ -54,7 +54,7 @@ import (
 //
 // 落盘由 `pool`（`pkg/volume/cache`）承担：每个窗口是一条 **Part 条目**
 // （`cache.EntryRef{Owner: <blob 首段>, Volume: <卷名>, Path: <blob 相对路径>, Part: {窗口位点}}`）。
-// 卷名必须由装配层给出（`Options.VolumeName`）：它是条目身份的一部分，物理名不含卷名。
+// 卷名必须由装配层给出（`Options.VolumeName`）：它是条目身份的一部分，布局 v1 物理名以卷名为首段。
 type stageDL struct {
 	pool   *cache.Pool
 	volume string

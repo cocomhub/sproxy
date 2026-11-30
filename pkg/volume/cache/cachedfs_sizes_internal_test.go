@@ -40,7 +40,10 @@ func TestCachedFS_RangeReadCoalescesRemoteSizeStat(t *testing.T) {
 		bytes.NewReader(data), int64(len(data)), 0); err != nil {
 		t.Fatalf("seed remote: %v", err)
 	}
-	_, cfs := panicTestEnv(t, inner)
+	// 用**长 TTL** 构造（而非默认 2s）：本用例验证的是「TTL 内复用」，而默认 2s 在
+	// -race 全包跑（重负载）下可能被后续读跨越 ⇒ 偶发重复 Stat（既有 flaky）。
+	// 长 TTL 让判据只依赖「缓存是否复用」，不被机器负载左右（确定性）。
+	_, cfs := panicTestEnvWith(t, inner, FSOptions{Volume: "v", SizeCacheTTL: time.Hour})
 
 	// 第一个窗口：填充 + 1 次远端大小确认。
 	if got := readRangeInternal(t, cfs, remote, 10, 100); !bytes.Equal(got, data[10:110]) {

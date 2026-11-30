@@ -65,3 +65,49 @@ func TestPromoteLocalOnly_RejectsConcurrentReplacement(t *testing.T) {
 		t.Fatalf("条目应保持 local_only，got %q", e.State)
 	}
 }
+
+// TestOpenLocalOnlySource_LegacyPathFallback 锁定旧布局迁移失败条目的补传读源双路径兜底：
+// 新路径不存在时回落到旧布局路径（LegacyPath），且读取内容正确、大小与记录一致。
+func TestOpenLocalOnlySource_LegacyPathFallback(t *testing.T) {
+	t.Parallel()
+	p, store := openInternalRecoverPool(t)
+	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	legacyRel := ref.legacyLocalName()
+	if err := store.Put(Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 4, State: StateLocalOnly,
+		Storage: 0, LocalHash: "h", LegacyPath: true}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	root, ok := p.roots[0]
+	if !ok {
+		t.Fatal("盘根未打开")
+	}
+	if err := root.h.MkdirAll("o/user", 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	f, err := root.h.Create(legacyRel)
+	if err != nil {
+		t.Fatalf("Create(legacy): %v", err)
+	}
+	if _, werr := f.Write([]byte("data")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	_ = f.Close()
+
+	src, ok := p.openLocalOnlySource(ref)
+	if !ok {
+		t.Fatal("LegacyPath 条目必须能经旧路径打开（双路径兜底）")
+	}
+	defer src.Close()
+	if !src.Complete() || src.Size() != 4 {
+		t.Fatalf("物理大小 = %d complete=%v, want 4/true", src.Size(), src.Complete())
+	}
+	if got := p.uploadLocalPath(cloneEntryForTest(store, ref)); got == "" {
+		t.Fatal("uploadLocalPath 必须返回旧布局绝对路径")
+	}
+}
+
+// cloneEntryForTest 取条目记录（不存在返回零值）。
+func cloneEntryForTest(store *Store, ref EntryRef) Entry {
+	e, _ := store.Get(ref)
+	return e
+}

@@ -375,7 +375,8 @@ func (p *Pool) openLocalOnlySource(ref EntryRef) (*localSource, bool) {
 	if !known {
 		return nil, false
 	}
-	f, err := root.open(filepath.FromSlash(ref.LocalName()))
+	// 双路径兜底：旧布局迁移失败的 local_only 在新路径不存在时回落到旧路径。
+	f, _, err := openEntryNames(root, e)
 	if err != nil {
 		return nil, false
 	}
@@ -434,7 +435,14 @@ func (p *Pool) uploadLocalPath(e Entry) string {
 	if !ok {
 		return ""
 	}
-	return root.abs(e.Ref().LocalName())
+	// 双路径：先按新布局名探测，不存在时落到旧布局名（LegacyPath）。仅用于只读上传，
+	// 调用方已先经 openLocalOnlySource 确认文件存在/普通/大小一致。
+	for _, rel := range entryLocalNames(e) {
+		if _, err := root.h.Lstat(filepath.FromSlash(rel)); err == nil {
+			return root.abs(rel)
+		}
+	}
+	return root.abs(entryLocalNames(e)[0])
 }
 
 // promoteLocalOnly 把仍是 local_only 的条目标记为 clean。
