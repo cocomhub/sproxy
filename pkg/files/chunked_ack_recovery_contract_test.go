@@ -32,7 +32,7 @@ func TestUploadStore_AckSurvivesRestartWithStaleSessionJSON(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	// ack 全部块：session.json **不会**被更新（#1377），持久事实只在 sidecar。
-	for i := 0; i < chunks; i++ {
+	for i := range chunks {
 		if err := us.MarkChunkReceived(uploadID, i, sum); err != nil {
 			t.Fatalf("MarkChunkReceived(%d): %v", i, err)
 		}
@@ -49,7 +49,7 @@ func TestUploadStore_AckSurvivesRestartWithStaleSessionJSON(t *testing.T) {
 	if missing := MissingChunks(s); len(missing) != 0 {
 		t.Fatalf("重启后仍有 %d 块被判缺失（%v）⇒ sidecar 未被采信，客户端要白传", len(missing), missing)
 	}
-	for i := 0; i < chunks; i++ {
+	for i := range chunks {
 		if s.ChunkChecksums[i] != sum {
 			t.Fatalf("重启后第 %d 块校验值丢失（%q）⇒ 恢复契约被打破", i, s.ChunkChecksums[i])
 		}
@@ -70,7 +70,7 @@ func TestUploadStore_ClearThenRestartDoesNotResurrectBlocks(t *testing.T) {
 	if _, err := us.CreateSession(uploadID, "clear.bin", int64(chunks)*1024, 1024, chunks, strings.Repeat("a", 64), 0); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	for i := 0; i < chunks; i++ {
+	for i := range chunks {
 		if err := us.MarkChunkReceived(uploadID, i, sum); err != nil {
 			t.Fatalf("MarkChunkReceived(%d): %v", i, err)
 		}
