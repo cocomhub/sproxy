@@ -473,6 +473,15 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 		if ref, decision, cached := c.cacheableRef(p, end); cached && c.localPartsCover(p, offset, end) {
 			return c.serveRange(ctx, p, ref, decision, end, offset, end, size), nil
 		}
+		// **inner 具备区间能力**时 fail-open 直读（2026-11-30 生产实测修正）：外部后端
+		// （百度网盘）的直接 Stat 可能不可靠——对存在的密文 blob 返回「不存在」，若把该错误
+		// 上抛，缓存就把**本来可读**的读变成失败（secretdata 段读被打断：
+		// `cache: 范围读 "s/<blob>": file does not exist`；同一路径禁用缓存后读取正常）。
+		// 有 RangeReader ⇒ 直读是廉价且可信的替代路径，真实「不存在」仍由 inner 表达。
+		// 无区间能力则保留原错误（I1：不得把真错误伪装成"不存在"，也不为此做整文件放大）。
+		if syncpkg.AssertRangeReader(c.inner) != nil {
+			return c.passThroughRange(ctx, p, offset, size)
+		}
 		return nil, err
 	}
 	if end > fileSize {
