@@ -121,7 +121,7 @@ func Default() *Config {
 		CloudSyncThreshold: 20 * 1024 * 1024, // 20 MiB
 		CloudDownloader:    "http",
 		CloudTaskTTL:       24 * time.Hour,
-		CloudFailedTaskTTL: 1 * time.Hour,
+		CloudFailedTaskTTL: 7 * 24 * time.Hour, // 与 pkg/cloud 的零值回落同口径：失败任务需可长期复查/重试
 		CloudMaxConcurrent: 3,
 		CloudMaxBatchURLs:  100,
 		// CloudCheckMemBytes 完整性校验内存配额：**缺省 512 MiB（Default 显式填——配额
@@ -313,7 +313,8 @@ func (c *Config) applyDefaultCloud() {
 		c.CloudTaskTTL = 24 * time.Hour
 	}
 	if c.CloudFailedTaskTTL <= 0 {
-		c.CloudFailedTaskTTL = 1 * time.Hour
+		// 与 pkg/cloud（FailedTaskTTL<=0 ⇒ 7d）保持同口径：1h 太短，失败任务无从重试。
+		c.CloudFailedTaskTTL = 7 * 24 * time.Hour
 	}
 	if c.CredentialTTL == 0 {
 		c.CredentialTTL = 30 * 24 * time.Hour

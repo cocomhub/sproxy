@@ -468,7 +468,7 @@ upload 清理（防泄漏优先级高）与 share 清理不受窗口限制。启
 | `cloud_transfer_concurrency` | int | `3` | 转存并发上限（独立于下载槽；0/缺省 = 与 cloud_max_concurrent 相同） |
 | `cloud_max_batch_urls` | int | `100` | 批量/组下载单次最大 URL 数，超过服务端返回 400 |
 | `cloud_task_ttl` | duration | `24h` | 完成任务保留时间，过期自动清理 |
-| `cloud_failed_task_ttl` | duration | `1h` | 失败/取消任务保留时间 |
+| `cloud_failed_task_ttl` | duration | `7d` | **失败**任务保留时间（可长期复查/换源重试；取消任务改用 `cloud_task_ttl`）。与 `pkg/cloud` 的零值回落同口径，别调短——1h 会让失败任务无从重试 |
 | `cloud_download_timeout` | duration | `30m` | 单次下载尝试整体超时（超时后自动重试续传） |
 | `cloud_download_idle_timeout` | duration | `1m` | 响应体读取空闲超时：超过该时长未收到数据即中断本次尝试 |
 | `cloud_max_retries` | int | `10` | 瞬时失败（网络/5xx/超时）最大重试次数 |
