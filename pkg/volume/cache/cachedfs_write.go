@@ -31,6 +31,11 @@
 // 不同，写穿的目标路径正是本事务自己转正的对象，后置失效会把自己刚转正的条目也删掉（需要
 // 带「保留本事务条目」的例外语义），复杂度不成比例。若任务 17/19 判定窗口不可接受，应改为
 // 「后置失效 + 按 (storage, LocalName) 排除本事务条目」的实现。
+//
+// **fail-open 直传成功后必须清 `local_only`**（见 invalidateAfterPassthrough）：本次内容已在
+// 远端成功，同路径遗留的 `local_only` 描述的是被覆盖的旧字节；留着会让读侧返回陈旧内容、
+// 让补传回滚远端、并让外层 `trusted` 的写后交叉校验读到合成大小而删掉刚落的 sidecar。
+// 这与「事务内远端失败时保留 local_only」不矛盾：后者远端没变，前者远端已被替换。
 package cache
 
 import (
@@ -57,10 +62,7 @@ func (c *CachedFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p stri
 		// 尚未消费任何输入 ⇒ 允许 fail-open 直传（§8.4 唯一允许的降级点）。
 		err := c.inner.WriteFile(ctx, key, p, r, size, mtime)
 		if err == nil {
-			// 直传成功同样要让旧缓存让位：否则最长 ttl_verify 内会读到旧副本。
-			// 只清 clean/unverified：同路径的 local_only 是待补传的唯一副本，直传成功只说明
-			// 这次没进缓存写穿路径（池不可用/策略拒绝），不构成「旧 local_only 已被替换」的证据。
-			c.invalidateClean(p)
+			c.invalidateAfterPassthrough(p)
 		}
 		return err
 	}
@@ -90,9 +92,7 @@ func (c *CachedFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, siz
 	if !cacheable {
 		written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
 		if err == nil && written {
-			// 直传成功但本次未进缓存写穿路径：旧 clean 让位，local_only 保留（唯一副本，
-			// 没有「已被本次写入替换」的证据）。
-			c.invalidateClean(p)
+			c.invalidateAfterPassthrough(p)
 		}
 		return written, err
 	}
@@ -139,8 +139,7 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 	err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
 	if !cacheable {
 		if err == nil {
-			// 直传成功但本次未进缓存写穿路径：旧 clean 让位，local_only 保留（唯一副本）。
-			c.invalidateClean(relPath)
+			c.invalidateAfterPassthrough(relPath)
 		}
 		return err
 	}

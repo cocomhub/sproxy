@@ -331,3 +331,24 @@ func seedPartEntries(b *testing.B, p *Pool, pathBig string, windows int) {
 		}
 	}
 }
+
+// BenchmarkPassthroughInvalidateWithAbsentPath 测「直传成功后失效收尾」在**该对象没有任何
+// 缓存条目**时的成本（池打满后直传是主流路径：策略拒绝 / 首写 / 容量预检失败）。
+//
+// 判据：文件级索引快路径必须让该收尾与池规模**无关**（不得退化为 O(条目数) 前缀遍历）。
+// 实测（Windows 12th Gen i7-12700F，20 万条目）：快路径 135 ns/op、0 allocs；
+// 变异（去掉 `keyCountForPath`，退化为两次全表前缀遍历）**52 ms/op、22 MB/op**——380000×。
+func BenchmarkPassthroughInvalidateWithAbsentPath(b *testing.B) {
+	s, err := OpenStore(filepath.Join(b.TempDir(), "snapshot.json"))
+	if err != nil {
+		b.Fatalf("OpenStore: %v", err)
+	}
+	seedStoreEntries(b, s, 200_000)
+	p := &Pool{store: s}
+	c := &CachedFS{pool: p, opts: FSOptions{Volume: "v"}, sizeCache: newSizeCache(0)}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c.invalidateAfterPassthrough("o/user/never-cached.bin")
+	}
+}

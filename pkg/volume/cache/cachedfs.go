@@ -814,6 +814,42 @@ func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	return nil
 }
 
+// invalidateAfterPassthrough 是本层**放弃缓存写穿、把内容完全交给 inner 直传**成功后的
+// 统一收尾：按**对象精确**语义失效该远端对象在缓存里的全部条目（整文件 + 全部窗口部分
+// 条目，**含 `local_only`**）。
+//
+// 为什么必须连 `local_only` 一起清（而不是"保留唯一副本"）：本次写入**已在远端成功**，
+// 该对象此刻的内容由本次字节决定；同路径遗留的 `local_only` 描述的是**旧内容**：① 读侧仍
+// 会命中它（`OpenRead` 不看状态、直接读本地），返回已被覆盖的旧字节；② 补传流程会在远端正
+// 常时把它当作"待补传副本"，把远端最新成功写入静默回滚；③ `Stat` 会继续为该路径合成旧
+// 大小 —— 而外层 `trusted` 的写后交叉校验（`metaContentMatches`）正是用 `Stat` 复核，
+// 于是刚写好的正确 sidecar 被判"主文件与 meta 不一致"而删除，该对象从此无校验（实测复现，
+// 回归见 `pkg/volume/trusted/cache_meta_verify_test.go`）。
+//
+// 为什么不再按前缀清（旧实现顺带调了 `invalidateClean(p)`）：`p` 与 `p/xxx` 在对象存储里
+// 是**不同对象**，写 `p` 不改变 `p/xxx` 的内容 ⇒ 那些条目仍然有效，动它们只会白白损失命中率。
+//
+// 对象精确（而非前缀）语义保证不误伤 `a/b` 这类同前缀的其它对象。
+// 失效本身是 best-effort：缓存问题从不升级为业务错误（本次远端写入已成功）。
+//
+// **成本控制**：`InvalidateObject` 是状态库的 O(条目数) 遍历。直传路径在池打满
+// （`Reserve` 持续失败）时会**每次上传都走到这里**，40 万条目的池上不可接受 ⇒ 先用
+// **文件级索引**（`Store.KeyCountForFile`，O(1)）判该对象是否有任何条目（完整条目 + 全部
+// 窗口部分条目），没有就直接返回。策略拒绝 / 首写等直传主流场景本就无条目。
+func (c *CachedFS) invalidateAfterPassthrough(p string) {
+	c.sizeCache.invalidatePrefix(p)
+	if c.pool == nil {
+		return
+	}
+	trimmed := strings.Trim(p, "/")
+	if c.pool.keyCountForPath(c.opts.Volume, trimmed) == 0 {
+		return // 该对象在缓存里没有任何条目：无需失效
+	}
+	if _, err := c.pool.InvalidateObject(c.opts.Volume, trimmed); err != nil {
+		slog.Warn("缓存对象失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
+	}
+}
+
 // invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 local_only**（best-effort）。
 //
 // 用于删除类路径（`Delete`）：删除请求只作用于可丢弃的缓存副本，待补传的唯一副本
