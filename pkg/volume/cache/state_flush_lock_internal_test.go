@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -51,13 +50,27 @@ func TestStore_FlushSnapshotDoesNotNeedWriteLock(t *testing.T) {
 	}
 }
 
-// TestFlush_LargePoolReadPeakBounded 锁定「大池 + 真实 Flush」期间读路径峰值有界：
-// 5 万条目落真实快照时，Lookup（状态库读锁 + 盘面 Lstat）不应被长时间独占。
-func TestFlush_LargePoolReadPeakBounded(t *testing.T) {
+// TestFlush_LargePoolSnapshotHoldsNoWriteLock 锁定「大池 + 真实 Flush」的**锁纪律**：
+// 5 万条目落真实快照时，快照构造阶段仍只持读锁（读者持 RLock 时 Flush 能推进到快照钩子）。
+//
+// # 为什么不用「Lookup 峰值 < N 毫秒」（flake 修复，2026-11-30）
+//
+// 原实现拿 `p.Lookup(hot)` 的**最大耗时**与固定 100ms 阈值比对。两个问题：
+//  1. `Lookup` 含**盘面 Lstat**（`lstatEntryNames`）——慢盘 / CI 上杀毒扫描 / 目录缓存未命中
+//     都能让单次 Lstat 花上百毫秒，与本用例要守的「快照构造不持写锁」毫无关系（实测 CI
+//     Windows runner 峰值 116.6ms 而本地 1.0ms，据此红过）；
+//  2. 时间阈值在任何共享 runner 上都不可靠（调度抢占、GC 暂停都能量级级放大单次采样）。
+//
+// 改成与同文件 `TestStore_FlushSnapshotDoesNotNeedWriteLock` 同构的**确定性**判据：持 RLock
+// 时 Flush 必须能走到 `flushSnapshotHook`（该钩子在 `s.mu.RUnlock()` 之后、物理写盘之前触发）。
+// 若快照构造被改回写锁内，持 RLock 的读者会让 Flush 卡在 `Lock()`，钩子永不触发 ⇒ 超时红。
+//
+// 大池的意义保留：5 万条目确保「快照构造」这一步有足够工作量——若实现改成「先释放读锁、
+// 再用写锁补做一轮排序/去重」，小池可能观测不到而大池必现。
+func TestFlush_LargePoolSnapshotHoldsNoWriteLock(t *testing.T) {
 	// 该用例要真实写入 5 万条目快照，属 IO 密集回归证据；串行避免并行放大磁盘抖动。
 	// sproxy:serial: 需要真实落盘 5 万条目快照，占用较大磁盘带宽
 	p, store, _ := newPerfPool(t, 0)
-	_ = p
 	const n = 50_000
 	for i := range n {
 		e := Entry{Owner: "o", Volume: "v", Path: "o/user/f-" + strconvItoa(i),
@@ -69,41 +82,23 @@ func TestFlush_LargePoolReadPeakBounded(t *testing.T) {
 	hot := EntryRef{Owner: "o", Volume: "v", Path: "o/user/hot"}
 	writeInternalClean(t, p, hot, "x")
 
-	var (
-		wg    sync.WaitGroup
-		mu    sync.Mutex
-		maxNS int64
-		stop  = make(chan struct{})
-		ready = make(chan struct{})
-	)
-	wg.Go(func() {
-		close(ready)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			start := time.Now()
-			_, _ = p.Lookup(hot)
-			d := time.Since(start).Nanoseconds()
-			mu.Lock()
-			if d > maxNS {
-				maxNS = d
-			}
-			mu.Unlock()
-		}
-	})
-	<-ready
-	if err := store.Flush(); err != nil {
-		t.Fatalf("Flush: %v", err)
+	hooked := make(chan struct{})
+	store.flushSnapshotHook = func() { close(hooked) }
+
+	// 读者持读锁期间，Flush 的快照阶段必须能推进（⇒ 它不需要写锁）。
+	store.mu.RLock()
+	done := make(chan error, 1)
+	go func() { done <- store.Flush() }()
+	select {
+	case <-hooked:
+		// 快照构造完成且未取写锁：正是本用例要保的性质。
+	case <-time.After(30 * time.Second):
+		store.mu.RUnlock()
+		t.Fatal("5 万条目下 Flush 的快照阶段卡住了：读者持 RLock 时无法推进 ⇒ 快照构造又在写锁内")
 	}
-	close(stop)
-	wg.Wait()
-	peak := time.Duration(maxNS)
-	t.Logf("5 万条目真实 Flush 期间 Lookup 峰值 %v", peak)
-	if peak > 100*time.Millisecond {
-		t.Fatalf("Flush 期间读路径峰值 %v 超过 100ms（快照构造可能又在写锁内）", peak)
+	store.mu.RUnlock()
+	if err := <-done; err != nil {
+		t.Fatalf("Flush: %v", err)
 	}
 }
 
