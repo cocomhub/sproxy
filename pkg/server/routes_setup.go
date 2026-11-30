@@ -600,6 +600,7 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 		MaxBatchURLs:                     cfg.CloudMaxBatchURLs,
 		TaskTTL:                          cfg.CloudTaskTTL,
 		FailedTaskTTL:                    cfg.CloudFailedTaskTTL,
+		RecordTTL:                        cfg.CloudTaskRecordTTL,
 		DiscardPartialOnTransientFailure: cfg.CloudDiscardPartialOnTransientFailure,
 		AllowPrivate:                     cfg.CloudDownloadAllowPrivate,
 		DownloadTimeout:                  cfg.CloudDownloadTimeout,

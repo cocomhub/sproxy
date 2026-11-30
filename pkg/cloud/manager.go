@@ -131,6 +131,15 @@ type CloudTask struct {
 	CleanupStatus string `json:"cleanup_status,omitempty"`
 	// CleanupAt 清理时间（审计）。
 	CleanupAt time.Time `json:"cleanup_at"`
+	// ArtifactsRemoved / ArtifactsRemovedAt 表示**产物已按保留策略清除、任务记录仍保留**。
+	//
+	// 语义分离（用户裁定 2026-12-01：「任务记录和产物保留期分离，过期只删除产物，记录长期可查」）：
+	//   - 产物（cloud 桶文件 / 断点）按 `cloud_task_ttl`/`cloud_failed_task_ttl` 清理；
+	//   - 记录（session JSON，体积极小）按 `cloud_task_record_ttl`（默认 0 = 永不删除）清理。
+	// 置位后：记录仍可列表/查询（大小、校验和、来源、结果都在），但**不能**再下载/续传/仅重做转存；
+	// 需要重新获取内容时用 `retry_from_url`（或重新提交同一 URL）。
+	ArtifactsRemoved   bool      `json:"artifacts_removed,omitempty"`
+	ArtifactsRemovedAt time.Time `json:"artifacts_removed_at"`
 	// CleanupErr 清理失败原因（后续告警接入）。
 	CleanupErr string `json:"cleanup_err,omitempty"`
 	// Audit 是本任务执行阶段（download/transfer，以及加密卷写路径的 encrypt）的审计行，
@@ -218,7 +227,10 @@ type CloudDownloadConfig struct {
 	// OnTaskFailed 是任务失败观察者（装配层注入：登记事项/告警）。nil = 不通知。
 	OnTaskFailed TaskFailureObserver
 
-	FailedTaskTTL   time.Duration // 失败任务保留时间，默认 7d（2026-11-21：1h 太短，失败后无从重试）
+	FailedTaskTTL time.Duration // 失败任务保留时间，默认 7d（2026-11-21：1h 太短，失败后无从重试）
+	// RecordTTL 是**任务记录**的保留期（0 = 永不删除，默认）。与 TaskTTL/FailedTaskTTL（**产物**保留期）
+	// 分离：产物到期只清文件（记录标 artifacts_removed 继续可查），记录到期才删 session JSON。
+	RecordTTL       time.Duration
 	AllowPrivate    bool          // 允许私有 IP 下载（仅测试用）
 	DownloadTimeout time.Duration // 单次下载尝试整体超时，默认 30m；0 表示不限制
 	IdleTimeout     time.Duration // 响应体读取空闲超时，默认 60s；0 表示不限制

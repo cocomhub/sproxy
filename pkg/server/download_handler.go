@@ -262,6 +262,11 @@ func (h *Handlers) resolveCloudTaskPath(r *http.Request, name string) (*download
 	if !ok {
 		return nil, &downloadPathError{status: http.StatusNotFound, message: errMsgFileNotFound}
 	}
+	// 产物已按保留策略清理（记录仍可查，2026-12-01）：明确告知而非伪装成 404 诱导重试。
+	if task.ArtifactsRemoved {
+		return nil, &downloadPathError{status: http.StatusGone,
+			message: "该任务的文件已按保留策略清理（任务记录仍保留）；如需内容请用新链接重新下载"}
+	}
 	// 仅允许 taskID/<task.Filename> 精确匹配（防下载任务目录下其它文件）。
 	if remotePath != taskID+"/"+task.Filename {
 		return nil, &downloadPathError{status: http.StatusNotFound, message: errMsgFileNotFound}

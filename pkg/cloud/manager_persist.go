@@ -601,12 +601,18 @@ type expiredCloudTask struct {
 	reservedSize   int64
 	scopeCommitted int64
 	wasPending     bool // 仅用于日志：区分「孤儿 pending 兜底清理」与普通终态过期
+	// artifactsOnly 表示本轮**只清产物**（保留任务记录，标记 artifacts_removed）。
+	artifactsOnly bool
 	// task 指向原任务对象：删除失败时回填重试（独立复审 P2，2026-10-18）。nil = 已确认清理。
 	task *CloudTask
 }
 
 // collectExpiredCloudTasks 在锁内扫描任务表，收集到期应清理的条目并同步从内存移除。
 // 避免锁内 I/O 阻塞（I/O 由调用方在锁外执行）。
+//
+// 两类到期（2026-12-01 用户裁定「记录与产物保留期分离」）：
+//   - **产物到期**（未标记 ArtifactsRemoved 且超产物 TTL）：删文件/配额/校验和，**保留记录**；
+//   - **记录到期**（已清产物且超 RecordTTL>0）：删 session JSON 记录本身。
 func (m *CloudDownloadManager) collectExpiredCloudTasks(now time.Time) []expiredCloudTask {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -615,6 +621,12 @@ func (m *CloudDownloadManager) collectExpiredCloudTasks(now time.Time) []expired
 		ttl, ok := m.expiredCloudTaskTTL(t)
 		if !ok || !now.After(t.UpdatedAt.Add(ttl)) {
 			continue
+		}
+		if t.ArtifactsRemoved {
+			// 产物已清：只在记录保留期 >0 且到期时删记录（默认 0 = 永不删除 ⇒ 跳过）。
+			if m.config.RecordTTL <= 0 || !now.After(t.ArtifactsRemovedAt.Add(m.config.RecordTTL)) {
+				continue
+			}
 		}
 		expired = append(expired, expiredCloudTask{
 			id:             id,
@@ -625,6 +637,8 @@ func (m *CloudDownloadManager) collectExpiredCloudTasks(now time.Time) []expired
 			scopeCommitted: accountCommittedOf(t),
 			wasPending:     t.Status == "pending",
 			task:           t,
+			// artifactsOnly：终态任务且产物尚未清 ⇒ 本轮只清产物并保留记录。
+			artifactsOnly: !t.ArtifactsRemoved && (t.Status == "completed" || t.Status == "failed" || t.Status == "cancelled"),
 		})
 		// **不在收集阶段删表项/归零**（独立复审 P2，2026-10-18）：删除是 I/O（锁外执行）且可能失败，
 		// 若此处就丢弃任务，失败后既无法重试、又必须归还账本（否则永久虚占）⇒ 只能 fail-open
@@ -663,6 +677,10 @@ func (m *CloudDownloadManager) expiredCloudTaskTTL(t *CloudTask) (time.Duration,
 
 // cleanupExpiredCloudItem 锁外为一个过期任务条目执行 I/O 与 checksum 清理（按 owner 落租户桶）。
 func (m *CloudDownloadManager) cleanupExpiredCloudItem(item expiredCloudTask) {
+	if item.artifactsOnly {
+		m.stripExpiredArtifacts(item)
+		return
+	}
 	if item.wasPending {
 		// 走到这里的 pending 是兜底清理出来的孤儿：它没有正常生命周期终点，必须发声。
 		m.logger.Warn("expired orphan pending task cleaned up (never started, no goroutine)",
@@ -706,6 +724,61 @@ func (m *CloudDownloadManager) cleanupExpiredCloudItem(item expiredCloudTask) {
 	}
 	// 清理审计 sink 文件（R1：过期清理路径同步清，防 <用户缓存目录>/sproxy/audit/ 无限累积）。
 	m.removeTaskAuditFile(item.taskID)
+}
+
+// stripExpiredArtifacts 只清**产物**（cloud 桶文件/断点/校验和/审计 sink），保留任务记录。
+//
+// 用户裁定（2026-12-01）：记录与产物保留期分离 —— 过期只删产物，记录长期可查。
+// 记录保留：`ArtifactsRemoved=true` + `ArtifactsRemovedAt`，大小/校验和/来源/结果字段原样保留；
+// 记录本身按 `RecordTTL`（默认 0 = 永不删除）另行过期。
+func (m *CloudDownloadManager) stripExpiredArtifacts(item expiredCloudTask) {
+	// 删除失败 ⇒ 顺延并保留账本（与整条清理同口径：不能「文件还在但账本已归还」）。
+	if rerr := m.removeTaskDir(item.owner, item.taskID); rerr != nil {
+		m.logger.Error("expired task artifacts removal failed; keeping quota charged and will retry",
+			"task_id", item.taskID, "owner", item.owner, "error", rerr)
+		if item.task != nil {
+			m.mu.Lock()
+			if cur, ok := m.tasks[item.id]; ok {
+				cur.UpdatedAt = time.Now() // 顺延，下一轮再试
+			}
+			m.mu.Unlock()
+		}
+		return
+	}
+	m.mu.Lock()
+	var reserved int64
+	var committed int64
+	if cur, ok := m.tasks[item.id]; ok {
+		reserved = cur.ReservedSize
+		cur.ReservedSize = 0
+		cur.ArtifactsRemoved = true
+		cur.ArtifactsRemovedAt = time.Now()
+		cur.CleanupStatus = "artifacts_removed"
+		cur.CleanupAt = time.Now()
+		cur.UpdatedAt = time.Now()
+		committed = item.scopeCommitted
+	}
+	snap := deepCopyTask(m.tasks[item.id])
+	m.mu.Unlock()
+	if snap != nil {
+		if err := m.saveTask(snap); err != nil {
+			m.logger.Warn("persist artifacts-removed task failed", "task_id", item.taskID, "error", err)
+		}
+	}
+	if reserved > 0 {
+		m.storage.ReleaseCloud(reserved)
+	}
+	if committed > 0 {
+		if scope := m.quotaScope(item.owner); scope != nil {
+			scope.ReleaseUsage(committed)
+		}
+	}
+	if cs := m.checksumStoreFor(item.owner); cs != nil {
+		cs.Delete(filepath.ToSlash(filepath.Join("cloud", item.taskID, item.filename)))
+	}
+	m.removeTaskAuditFile(item.taskID)
+	m.logger.Info("expired task artifacts removed (record retained)",
+		"task_id", item.taskID, "owner", item.owner, "status", item.task.Status)
 }
 
 // cleanupExpiredGroups 清理引用已全部过期任务的空组，并保存被裁剪引用组的更新状态。
