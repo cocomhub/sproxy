@@ -13,7 +13,7 @@
 //
 // 旧布局（master 早期版本，物理名不含卷名段：完整条目即远端相对路径、部分条目即
 // `.sproxy-parts/<路径>.W...`）由 `Rebuild` 的一次性迁移升级（见 rebuild.go 的
-// `migrateLegacyLayout`）；`Entry.LegacyPath` 标记迁移失败后仍留在旧布局的条目。
+// `migrateLayout`）；`Entry.LegacyPath` 标记迁移失败后仍留在旧布局的条目。
 package cache
 
 import (

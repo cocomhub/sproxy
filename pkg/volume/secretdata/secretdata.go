@@ -122,7 +122,7 @@ type Options struct {
 
 	// VolumeName 是本卷名（装配层从卷声明注入）。上报存储问题时随带上，
 	// 便于人工在多卷部署下**按卷定位**（"哪个卷残留"是第一信息）；同时是
-	// `Options.CachePool` 条目身份的一部分（物理名不含卷名 ⇒ 归属依赖它；空值 + 池非空
+	// `Options.CachePool` 条目身份的一部分（布局 v1 物理名以卷名为首段；空值 + 池非空
 	// ⇒ 窗口缓存不装配，fail-open 直连远端）。
 	VolumeName string
 

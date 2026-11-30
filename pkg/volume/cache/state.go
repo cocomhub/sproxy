@@ -744,7 +744,7 @@ func (s *Store) Generation() uint64 {
 
 // Layout 返回条目物理布局版本（0=旧布局，1=卷名段布局）。
 //
-// Existing=false 表示清单缺失/损坏、布局无法判定（调用方不得据此做启发式删除）。
+// known=false 表示清单缺失/损坏、布局无法判定（调用方不得据此做启发式删除）。
 func (s *Store) Layout() (layout int, known bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -353,8 +353,9 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 //   - Unix：`LockNonBlocking` 已被另一进程持有（EWOULDBLOCK）⇒ 返回 `filelock.ErrBusy`，
 //     调用方**禁用该池**并继续启动。绝不能阻塞：第二实例指向同一 cache 盘时阻塞版
 //     `LOCK_EX` 会把 RegisterRoutes 无限期挂死，而缓存是可选加速层，放弃使用代价为零；
-//     更不能「Warn 后照常共用」——条目物理名不含卷名，两进程卷映射不同时会把对方的
-//     缓存文件登记成本卷条目（可读到错误内容）。
+//     更不能「Warn 后照常共用」——两个进程会各自维护**独立**的状态库/在途预留与淘汰，
+//     同一批物理文件被双份记账与并发删改（物理名含卷名只隔离了不同卷，隔离不了同一
+//     卷的多进程并发写）。
 //   - 其它打开/加锁错误（权限等）⇒ Warn 降级为该盘无锁（缓存内容仍正确，仅失去互斥）。
 func (w *cacheWiring) lockPoolDisks(poolName string, storages []cache.Storage) error {
 	for _, s := range storages {

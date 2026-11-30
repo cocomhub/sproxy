@@ -848,28 +848,13 @@ func parseLegacyPartLocalName(localName string) (EntryRef, bool) {
 //
 // 迁移在 `Rebuild` 的 rebuilding 标志下独占执行；同盘 rename 不跨文件系统（无 EXDEV）。
 func (p *Pool) migrateLayout(indexes []int, known map[string]struct{}, layoutKnown bool, st *rebuildStats) error {
+	// **盘缺席必须阻断「完成」判定**：本函数只审判 indexes（= 已打开盘），未挂载/打开的盘
+	// 完全不在视野。若在盘缺席时写 layout=1，下次该盘恢复后旧布局 local_only 唯一副本
+	// 既无 LegacyPath 标记又无法归属（扫描口径只看物理名）⇒ 被当孤儿删除（数据丢失）。
+	allDisksOpen := len(indexes) == distinctStorageIndexes(p.cfg.Storages)
 	complete := p.migrateRecords(st)
 	if !layoutKnown {
-		// 清单缺失/损坏 ⇒ 物理布局不可判定：只做记录级可证明迁移，并按盘上候选探测
-		// 「是否还有旧布局文件」。无候选 ⇒ 认定布局 v1（全新池/状态库丢失但内容已是新布局）；
-		// 有候选 ⇒ 保持 layout=0，**不按启发式搬动/删除**（安全侧：宁可留旧文件，也不误删）。
-		claimed := p.claimedLegacyNames()
-		hasLegacy, allScanned := p.probeLegacyLayout(indexes, known, claimed)
-		if !allScanned {
-			slog.Warn("旧布局探测因存储盘不可用未完成，保持 layout=0 下次启动重试",
-				"state_path", p.store.path)
-			return nil
-		}
-		if hasLegacy {
-			slog.Warn("状态库缺失/损坏但盘上存在旧布局候选文件：保持 layout=0（仅迁移可证明的记录，" +
-				"不按启发式删除盘上文件）")
-			return nil
-		}
-		p.store.SetLayout(layoutV1)
-		if err := p.store.Flush(); err != nil {
-			return fmt.Errorf("cache: 布局探测后落盘状态库: %w", err)
-		}
-		return nil
+		return p.adoptLayoutAfterProbe(indexes, known, complete, allDisksOpen)
 	}
 	resolver := p.newLegacyVolumeResolver()
 	for _, idx := range indexes {
@@ -881,6 +866,9 @@ func (p *Pool) migrateLayout(indexes []int, known map[string]struct{}, layoutKno
 		if !p.migrateDiskOrphans(idx, root, resolver, known, st) {
 			complete = false
 		}
+	}
+	if !allDisksOpen {
+		complete = false
 	}
 	if !complete {
 		slog.Warn("旧布局迁移未完全完成（存在不可用盘），保持 layout=0 下次启动重试",
@@ -896,6 +884,43 @@ func (p *Pool) migrateLayout(indexes []int, known map[string]struct{}, layoutKno
 		"kept_legacy", st.migrateKept, "dropped", st.migrateDropped,
 		"state_path", p.store.path)
 	return nil
+}
+
+// adoptLayoutAfterProbe 处理「清单缺失/损坏（布局不可判定）」：探测盘上是否还有旧布局候选，
+// 仅在**全部相关盘已打开且迁移/探测均完成且无候选**时认定 v1；否则保持 layout=0。
+//
+// 无候选 ⇒ 认定布局 v1（全新池/状态库丢失但内容已是新布局）；有候选 ⇒ 保持 layout=0，
+// **不按启发式搬动/删除**（安全侧：宁可留旧文件，也不误删）。
+func (p *Pool) adoptLayoutAfterProbe(indexes []int, known map[string]struct{}, migrateComplete, allDisksOpen bool) error {
+	hasLegacy, probeComplete := p.probeLegacyLayout(indexes, known, p.claimedLegacyNames())
+	if !migrateComplete || !probeComplete || !allDisksOpen {
+		slog.Warn("旧布局探测因存储盘不可用/迁移未完成而未完成，保持 layout=0 下次启动重试",
+			"state_path", p.store.path, "all_disks_open", allDisksOpen,
+			"migrate_complete", migrateComplete, "probe_complete", probeComplete)
+		return nil
+	}
+	if hasLegacy {
+		slog.Warn("状态库缺失/损坏但盘上存在旧布局候选文件：保持 layout=0（仅迁移可证明的记录，" +
+			"不按启发式删除盘上文件）")
+		return nil
+	}
+	p.store.SetLayout(layoutV1)
+	if err := p.store.Flush(); err != nil {
+		return fmt.Errorf("cache: 布局探测后落盘状态库: %w", err)
+	}
+	return nil
+}
+
+// distinctStorageIndexes 返回配置里不同盘索引的数量。
+//
+// 用去重计数而非 len(cfg.Storages)：同一 Index 重复出现时 openStorages 只认首次，直接比
+// 长度会把「全部盘均已打开」误判成「有盘缺席」（让迁移永久停在 layout=0）。
+func distinctStorageIndexes(storages []Storage) int {
+	seen := make(map[int]struct{}, len(storages))
+	for _, s := range storages {
+		seen[s.Index] = struct{}{}
+	}
+	return len(seen)
 }
 
 // probeLegacyLayout 探测盘上是否仍存在**旧布局候选**文件（无状态库时判定物理布局）。
@@ -938,6 +963,8 @@ func (w *legacyProbeWalker) walk(rel string) error {
 		if rel == "." {
 			return err
 		}
+		// 子目录不可读 ⇒ 该子树未探测，结论不可判定（complete=false，调用方不写 layout=1）。
+		w.complete = false
 		return nil
 	}
 	for _, d := range entries {
@@ -1169,14 +1196,19 @@ func (w *migrateOrphanWalker) walk(rel string) error {
 		if rel == "." {
 			return err
 		}
+		// 子目录不可读 ⇒ 该子树未迁移，迁移**不算完成**（否则写 layout=1 后下次启动会把
+		// 该子树里的旧布局文件按孤儿删除）。
 		w.st.walkErrors++
 		w.st.softErrs = append(w.st.softErrs, fmt.Errorf("cache: 旧布局迁移遍历 %q: %w", w.root.abs(rel), err))
+		w.complete = false
 		return nil
 	}
 	for _, d := range entries {
 		child := joinRootRel(rel, d.Name())
 		if d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
-			_ = w.walk(child)
+			if err := w.walk(child); err != nil {
+				w.complete = false
+			}
 			continue
 		}
 		w.process(filepath.ToSlash(child))
