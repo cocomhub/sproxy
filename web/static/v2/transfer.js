@@ -272,7 +272,8 @@
     if (chainRuns[gid]) { return; }
     chainRuns[gid] = { cfg: cfg, timer: null };
     var tick = function () {
-      if ((window.location.hash || '').indexOf('#/transfer') !== 0) { return; }
+      // 路由 + 页面可见 + 用户开关（poll-gate）：后台标签页每 3s 拉组进度毫无意义。
+      if (!shouldPollNow('#/transfer')) { return; }
       api.json('GET', '/api/cloud/groups/' + encodeURIComponent(gid))
         .then(function (g) {
           var prog = window.v2chain ? window.v2chain.groupProgress(g) : { ready: false };
@@ -533,10 +534,39 @@
       pill.innerHTML = (on ? '<span class="dot"></span>' : '') + (on ? '自动刷新 5s' : '自动刷新已关闭');
     }
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) { state.timer = setInterval(function () { if (isActive()) { load(); } }, 5000); }
+    // 轮询判据走 poll-gate（纯函数）：路由 + **页面可见** + 用户开关。
+    // 此前只看路由 ⇒ 切到别的标签页仍每 5s 打一次 /api/cloud/tasks（白耗服务端 QPS 与电量）。
+    if (on) { state.timer = setInterval(function () { if (shouldPollNow()) { load(); } }, 5000); }
+  }
+
+  /** shouldPollNow 封装 poll-gate 的三条判据（自动刷新与链式 tick 共用）。 */
+  function shouldPollNow(prefix) {
+    var gate = window.v2pollGate;
+    if (!gate) { return isActive(); }
+    return gate.shouldPoll({
+      prefix: prefix || '#/transfer',
+      hash: window.location.hash || '',
+      hidden: document.hidden === true,
+      enabled: state.auto !== false
+    });
   }
 
   function isActive() { return (window.location.hash || '').indexOf('#/transfer') === 0; }
+
+  // 从隐藏恢复可见 ⇒ 立刻补一次（否则用户切回来最长等 5s 才看到新数据）。
+  var wasHidden = false;
+  document.addEventListener('visibilitychange', function () {
+    var gate = window.v2pollGate;
+    var nowHidden = document.hidden === true;
+    if (gate && wasHidden && !nowHidden &&
+        gate.shouldRefreshOnVisible({
+          prefix: '#/transfer', hash: window.location.hash || '',
+          hidden: false, wasHidden: true, enabled: state.auto !== false
+        })) {
+      load();
+    }
+    wasHidden = nowHidden;
+  });
 
   function init() {
     // 页面卸载时清掉轮询定时器（chain 运行器 + 自动刷新），避免后台空转。
