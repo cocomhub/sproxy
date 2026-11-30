@@ -11,7 +11,9 @@
 // 职责刻意收窄：
 //   - **读**：命中 clean/local_only/unverified 直接读本地（local_only 仅本节点可见）；
 //     未命中回源，整文件读边读边落盘（**读到 EOF 才 Commit**，调用方提前 Close ⇒ Abort）；
-//     Range 读按 **4 MiB 对齐窗口**查/落部分条目；`OpenRangeRead` 自行实现（不透传）。
+//     Range 读按 **4 MiB 对齐窗口**查/落部分条目；`policy[].part=whole` 的文件**只停新建**
+//     Part 条目——既有的 Part 仍可命中，miss 时直读请求区间不落盘（整文件条目照常缓存）。
+//     `OpenRangeRead` 自行实现（不透传）。
 //   - **结构面**：`ListDir`/`Stat`/`MakeDir` 透传——缓存层**不制造第二套目录视图**（R40）；
 //     `Stat` 的唯一合成例外是 `local_only`（远端还没有该对象，需本节点可见）。
 //   - **写**：同步**写穿**（`cachedfs_write.go`）——源流经容错 tee 同时喂给远端与本地，
@@ -322,7 +324,7 @@ func (c *CachedFS) OpenRead(ctx context.Context, p string) (rc io.ReadCloser, er
 	if !c.cacheUsable() {
 		return c.inner.OpenRead(ctx, p)
 	}
-	ref, ok := c.cacheableRef(p, -1)
+	ref, _, ok := c.cacheableRef(p, -1)
 	if !ok {
 		return c.inner.OpenRead(ctx, p)
 	}
@@ -437,40 +439,44 @@ func (c *CachedFS) OpenRangeRead(ctx context.Context, p string, offset, size int
 }
 
 // openRange 是 OpenRangeRead 的缓存判定主体（panic 由外层统一兜底，P1-8）。
+//
+// 策略判定在确定文件大小后进行（体积规则依赖 size），Decision 随流下传：PartWhole 时
+// `loadRangeChunk` 只停新建 Part，miss 直读请求区间；已存在的 Part 仍可命中。
 func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
 	end := offset + size
 	if fileSize, ok := c.localRangeBound(p, offset, end); ok {
-		ref, cached := c.cacheableRef(p, fileSize)
+		ref, decision, cached := c.cacheableRef(p, fileSize)
 		if !cached {
 			return c.passThroughRange(ctx, p, offset, size)
 		}
-		return c.serveRange(ctx, p, ref, fileSize, offset, end, size), nil
+		return c.serveRange(ctx, p, ref, decision, fileSize, offset, end, size), nil
 	}
 	fileSize, err := c.remoteRangeSize(ctx, p)
 	if err != nil {
 		// 远端大小不可判定（Stat 瞬时失败等）但请求区间**已被本地窗口完整覆盖**：fail-open
 		// 按本地读（缓存是加速层，元信息探测失败不得让本来可读的本地数据变成读失败）。
 		// 此时没有可信的远端大小，窗口裁剪取本轮请求终点 `end`（只会少读、不会读到窗口外）。
-		if ref, cached := c.cacheableRef(p, end); cached && c.localPartsCover(p, offset, end) {
-			return c.serveRange(ctx, p, ref, end, offset, end, size), nil
+		if ref, decision, cached := c.cacheableRef(p, end); cached && c.localPartsCover(p, offset, end) {
+			return c.serveRange(ctx, p, ref, decision, end, offset, end, size), nil
 		}
 		return nil, err
 	}
 	if end > fileSize {
 		return nil, fmt.Errorf("cache: 区间 [%d,+%d) 越出文件大小 %d（%q）", offset, size, fileSize, p)
 	}
-	ref, cached := c.cacheableRef(p, fileSize)
+	ref, decision, cached := c.cacheableRef(p, fileSize)
 	if !cached {
 		return c.passThroughRange(ctx, p, offset, size)
 	}
-	return c.serveRange(ctx, p, ref, fileSize, offset, end, size), nil
+	return c.serveRange(ctx, p, ref, decision, fileSize, offset, end, size), nil
 }
 
 // serveRange 构造覆盖 [offset,end) 的惰性窗口读流。
 //
 // 惰性读的 panic 同样不得穿透业务：`load` 闭包内的缓存判定失败回落为「直接回源该段」，
 // 因此 handler 在 Read 阶段最多看到 inner 的错误，而不是进程级 panic（P1-8）。
-func (c *CachedFS) serveRange(ctx context.Context, p string, ref EntryRef, fileSize, offset, end, size int64) io.ReadCloser {
+func (c *CachedFS) serveRange(ctx context.Context, p string, ref EntryRef, decision Decision,
+	fileSize, offset, end, size int64) io.ReadCloser {
 	stream := &rangeStream{
 		fileSize: fileSize,
 		pos:      offset,
@@ -480,7 +486,7 @@ func (c *CachedFS) serveRange(ctx context.Context, p string, ref EntryRef, fileS
 				c.recordMiss()
 				buf, err = c.fetchSegment(ctx, p, start, wantEnd-start)
 			})
-			return c.loadRangeChunk(ctx, p, ref, start, wantEnd, fileSize)
+			return c.loadRangeChunk(ctx, p, ref, decision, start, wantEnd, fileSize)
 		},
 	}
 	return syncpkg.ExactRangeReader(stream, size)
@@ -596,13 +602,19 @@ func (c *CachedFS) passThroughRange(ctx context.Context, p string, offset, size 
 }
 
 // loadRangeChunk 返回 [start, wantEnd) 的字节：先整文件条目、再窗口部分条目，都没有
-// 则回源该对齐窗口并落盘。单飞粒度是**窗口**（同一窗口的并发读者只回源一次）。
-func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, start, wantEnd, fileSize int64) ([]byte, error) {
+// 则按 Decision.Part 处置——PartWindow 回源该对齐窗口并落盘；PartWhole **不新建 Part**，
+// 直读请求区间（既不整文件回填也不落盘）。单飞粒度是**窗口**（同一窗口的并发读者只回源
+// 一次）；PartWhole 因不落盘仍按窗口去重（只减少回源次数，不改变「不写盘」语义）。
+func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, decision Decision,
+	start, wantEnd, fileSize int64) ([]byte, error) {
 	if buf, ok := c.readLocalAt(ref, 0, start, wantEnd); ok {
 		return buf, nil
 	}
 	win := windowFor(start)
 	winEnd := min(win.End, fileSize)
+	if decision.Part == PartWhole {
+		return c.loadWholeModeChunk(ctx, p, ref, win, start, wantEnd)
+	}
 	if winEnd <= win.Off {
 		// 窗口下界溢出/非法（极端超大偏移）：不缓存，按需精确回源。
 		c.recordMiss()
@@ -630,6 +642,25 @@ func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, s
 	c.storePart(partRef, data)
 	buf := data[start-win.Off : wantEnd-win.Off]
 	return buf, nil
+}
+
+// loadWholeModeChunk 是 `part=whole` 的窗口级加载：命中既有 Part 照常读（历史 PartWindow
+// 写入或 secretdata stage_downloader 直写的内容有效），miss **直读请求区间**且不落盘。
+//
+// 与 PartWindow 同样按窗口单飞去重（同一窗口并发读者只回源一次），区别仅在「不新建条目」。
+func (c *CachedFS) loadWholeModeChunk(ctx context.Context, p string, ref EntryRef, win Part,
+	start, wantEnd int64) ([]byte, error) {
+	partRef := refWithPart(ref, win)
+	unlock := c.flights.enter(ctx, c.flightKey(partRef))
+	defer unlock()
+	if buf, ok := c.readLocalAt(ref, 0, start, wantEnd); ok {
+		return buf, nil
+	}
+	if buf, ok := c.readLocalAt(partRef, win.Off, start, wantEnd); ok {
+		return buf, nil
+	}
+	c.recordMiss()
+	return c.fetchSegment(ctx, p, start, wantEnd-start)
 }
 
 // readLocalAt 从本地条目 ref 读取 [start, wantEnd)（base 是该条目在远端坐标中的起点：
@@ -845,24 +876,34 @@ func refWithPart(ref EntryRef, win Part) EntryRef {
 	return EntryRef{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Part: &win}
 }
 
-// cacheableRef 构造并校验 p 的完整条目身份；不可安全落盘或策略拒绝 ⇒ ok=false。
-func (c *CachedFS) cacheableRef(p string, size int64) (EntryRef, bool) {
+// cacheableRef 构造并校验 p 的完整条目身份，并给出该条目的策略决策；不可安全落盘或策略
+// 拒绝 ⇒ ok=false。Decision 供区间读区分 PartWindow / PartWhole（whole 只停新建 Part）。
+func (c *CachedFS) cacheableRef(p string, size int64) (EntryRef, Decision, bool) {
 	if c.pool == nil || c.inner == nil {
-		return EntryRef{}, false
+		return EntryRef{}, Decision{}, false
 	}
 	ref := c.wholeRef(p)
 	if err := ref.Validate(); err != nil {
-		return EntryRef{}, false
+		return EntryRef{}, Decision{}, false
 	}
-	if !c.cacheable(ref, size) {
-		return EntryRef{}, false
+	decision := c.decisionFor(ref, size)
+	if decision.Action != ActionCache {
+		return EntryRef{}, Decision{}, false
 	}
-	return ref, true
+	return ref, decision, true
 }
 
 // cacheable 判定策略是否允许缓存该条目（非法路径由 Validate 在上游提前排除）。
 func (c *CachedFS) cacheable(ref EntryRef, size int64) bool {
-	return c.decide(ref.Path, size).Action == ActionCache
+	return c.decisionFor(ref, size).Action == ActionCache
+}
+
+// decisionFor 按条目身份调用缓存策略（构造期已把 nil 归一为内置默认策略，见 fallbackPolicy）。
+//
+// 以 EntryRef 为参数而非裸路径：粒度的运行期归属需要卷维度（`FSOptions.Volume` 已固化在
+// ref 中），且与核对侧 `TTLFunc(ref, size)` 同口径。
+func (c *CachedFS) decisionFor(ref EntryRef, size int64) Decision {
+	return c.decide(ref.Path, size)
 }
 
 // decide 调用缓存策略（构造期已把 nil 归一为内置默认策略，见 fallbackPolicy）。

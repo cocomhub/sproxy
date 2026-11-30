@@ -131,6 +131,11 @@ type cacheWiring struct {
 	// probeCancel 取消动态盘探测循环（Close 调用；不持有 context.Context 字段 ——
 	// 循环在 startDiskProbe 内部派生自己的 ctx）。
 	probeCancel context.CancelFunc
+	// closeWait 是 Close 等待后台 goroutine 退出的**上限**（P1-7；缺省 30s）。
+	//
+	// 实例字段而非包级变量：装配期一次写入、之后只读；测试可直接改 fixture 实例的
+	// 值（并行用例互不影响），避免包级全局被并行改写的数据竞争。
+	closeWait time.Duration
 	// probeWG 跟踪动态盘探测 goroutine：Close 取消后 join，确保池/盘根关闭后不再有探测
 	// 在跑（否则会对已关闭的盘根发出 Statfs/句柄 IO，且在测试中泄漏到进程退出）。
 	probeWG sync.WaitGroup
@@ -234,6 +239,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		cipherSources: map[string][]string{},
 		liveCFS:       map[string]*cache.CachedFS{},
 		locker:        locker,
+		closeWait:     defaultCacheCloseWait,
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return w, nil
@@ -568,26 +574,37 @@ func (w *cacheWiring) Close() error {
 	return errors.Join(errs...)
 }
 
-// cacheCloseWait 是 Close 等待后台 goroutine 退出的**上限**（P1-7）。
+// defaultCacheCloseWait 是 Close 等待后台 goroutine 退出的缺省上限（P1-7）。
 //
 // 取消之后正常应在毫秒级退出（补传/探测都是 ctx 感知的短任务）；这里只兜住「外部阻塞
 // 无法中断」的极端情况（对端不响应的远端 IO 等）：超时记 Warn 并继续关闭池句柄，
 // 不让进程退出被一个卡住的协程无限期拖住。缓存是加速层，放弃一次调查即可。
-var cacheCloseWait = 30 * time.Second
+//
+// 实例值经 `cacheWiring.closeWait` 生效（测试按 fixture 覆盖，避免包级全局竞争）。
+const defaultCacheCloseWait = 30 * time.Second
+
+// closeTimeout 返回本 wiring 生效的关闭等待上限（未初始化时回落到缺省值）。
+func (w *cacheWiring) closeTimeout() time.Duration {
+	if w == nil || w.closeWait <= 0 {
+		return defaultCacheCloseWait
+	}
+	return w.closeWait
+}
 
 // waitGroupBounded 在限定时间内等待 wg 归零；超时只记 Warn（不让 Close 挂死）。
 func (w *cacheWiring) waitGroupBounded(what string, wg *sync.WaitGroup) {
+	limit := w.closeTimeout()
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
 		close(done)
 	}()
-	timer := time.NewTimer(cacheCloseWait)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
 	case <-timer.C:
-		w.log.Warn("缓存关闭等待超时，继续关闭（缓存是加速层，放弃在途任务）", "task", what, "timeout", cacheCloseWait)
+		w.log.Warn("缓存关闭等待超时，继续关闭（缓存是加速层，放弃在途任务）", "task", what, "timeout", limit)
 	}
 }
 
@@ -596,17 +613,18 @@ func (w *cacheWiring) stopVerifyBounded() {
 	if w == nil {
 		return
 	}
+	limit := w.closeTimeout()
 	done := make(chan struct{})
 	go func() {
 		w.stopVerify()
 		close(done)
 	}()
-	timer := time.NewTimer(cacheCloseWait)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
 	case <-timer.C:
-		w.log.Warn("缓存核对 worker 停止超时，继续关闭", "timeout", cacheCloseWait)
+		w.log.Warn("缓存核对 worker 停止超时，继续关闭", "timeout", limit)
 	}
 }
 
@@ -810,6 +828,9 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 未开缓存的卷不注入 ⇒ 维持各自既有本地临时目录（零退化）。注入是幂等的装配期动作。
 	w.injectStagingProvider(name, cfs, raw)
 	w.rememberCachedFS(name, cfs)
+	// 密文源（secretdata 目标卷）若策略判为 part=whole：一次性提示窗口缓存将退化为直读
+	// （正确性不受影响；登记可能早于本装饰，故在此再检查一次）。
+	w.warnWholePartForCipher(name)
 	// 运行期新建卷（settings store 已绑定）：立即应用其持久化覆盖，而不是等到下次
 	// settings 读写或重启（否则「已经关闭」的卷会短暂开始缓存）。
 	w.applyRuntimeFor(name, cfs)
@@ -978,9 +999,57 @@ func (w *cacheWiring) markCipherSource(wrapper, volumeName, prefix string) {
 	if prefix == "" {
 		return
 	}
+	w.markCipherSourceGuarded(wrapper, volumeName, prefix)
+	// 告警检查放在释放 cipherMu 之后：它会经 policyFor 解析卷配置与策略缓存，并在内部
+	// 再次查询密文前缀（cipherPrefixes 自己取 cipherMu ⇒ 持锁调用会自锁）。
+	w.warnWholePartForCipher(volumeName)
+}
+
+// markCipherSourceGuarded 在独立作用域内完成密文前缀登记（持锁段封装成函数，用
+// defer 释放 cipherMu）：即使 markCipherSourceLocked 内部 panic，锁也随栈展开释放，
+// 不会让后续密文前缀查询/登记永久死锁。
+func (w *cacheWiring) markCipherSourceGuarded(wrapper, volumeName, prefix string) {
 	w.cipherMu.Lock()
 	defer w.cipherMu.Unlock()
 	w.markCipherSourceLocked(wrapper, volumeName, prefix)
+}
+
+// warnWholePartForCipher 检查某卷当前生效策略是否把密文前缀判为 `part=whole`；是则一次性
+// 提示「密文源建议 window 粒度」——PartWhole 不再新建窗口条目，secretdata 依赖的窗口级
+// 缓存（stage_downloader 预取/命中）会退化为逐段直读（正确性不变，只是失去窗口复用）。
+//
+// 只在密文前缀登记时与卷装饰时检查（两者覆盖「先登记后装饰」与「先装饰后登记」）。
+func (w *cacheWiring) warnWholePartForCipher(volumeName string) {
+	if w == nil || w.cfg == nil || volumeName == "" {
+		return
+	}
+	prefixes := w.cipherPrefixes(volumeName)
+	if len(prefixes) == 0 {
+		return
+	}
+	info, ok := w.volumeInfo(volumeName)
+	if !ok || info.typ == "" || info.typ == volume.TypeLocal || info.enclosure || isCacheWrapperType(info.typ) {
+		return
+	}
+	ex, configured, err := volumeCacheExtra(volumeName, info.extra)
+	if err != nil || !configured || strings.TrimSpace(ex.Pool) == "" {
+		return
+	}
+	policy, perr := w.policyFor(ex.Pool, volumeName, ex.PersistPrivate, w.cipherPrefixesProvider(volumeName))
+	if perr != nil {
+		return
+	}
+	ctx := cache.EntryContext{Private: volumeTypePrivate(info.typ, info.directLink)}
+	for _, pre := range prefixes {
+		if policy.Decide(pre+"/whole-part-probe", -1, ctx).Part != cache.PartWhole {
+			continue
+		}
+		if _, loaded := w.warned.LoadOrStore("whole-part-cipher:"+volumeName, struct{}{}); !loaded {
+			w.log.Warn("密文源建议 part=window：PartWhole 不新建窗口条目，secretdata 的窗口级缓存将退化为直读",
+				"volume", volumeName, "prefix", pre)
+		}
+		return
+	}
 }
 
 // markCipherSourceLocked 是 markCipherSource 的持锁版本（装配扫描/回滚共用）。调用方持 cipherMu。
@@ -1518,6 +1587,9 @@ func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
 // 缓存键按 (池, 卷, allowPrivate)：provider 是按卷的身份，不能跨卷复用同一 Policy（否则
 // 两个卷会共用一份前缀闭包）。
 func (w *cacheWiring) policyFor(poolName, volumeName string, allowPrivate bool, prefixProvider func() []string) (*cache.Policy, error) {
+	if w == nil || w.cfg == nil {
+		return nil, fmt.Errorf("缓存策略不可用：cache wiring 未装配配置")
+	}
 	key := poolName + "\x00" + volumeName + "\x00" + boolKey(allowPrivate)
 	if v, ok := w.policies.Load(key); ok {
 		if policy, ok := v.(*cache.Policy); ok {

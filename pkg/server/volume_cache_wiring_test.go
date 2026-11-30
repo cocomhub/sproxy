@@ -746,14 +746,15 @@ func TestWiring_LegacySpanCacheMappedTargetIsDecorated(t *testing.T) {
 // TestWiring_CloseBoundedWhenRecoverStuck 锁定 P1-7：Close 不得被卡住的后台任务无限期拖住。
 //
 // 用一个永久阻塞的「按卷补传」占位 goroutine 模拟无法中断的远端 IO：Close 必须在
-// cacheCloseWait 后的限定时间内返回（而不是等它退出），并继续完成池关闭。
+// fixture 的 closeWait 后的限定时间内返回（而不是等它退出），并继续完成池关闭。
+//
+// closeWait 是**实例字段**（本用例只改自己的 fixture）：不能改包级变量——并行用例的
+// Close 共享它会造成数据竞争，并让它们的 Close 在 100ms 内提前超时。
 func TestWiring_CloseBoundedWhenRecoverStuck(t *testing.T) {
 	t.Parallel()
-	old := cacheCloseWait
-	cacheCloseWait = 100 * time.Millisecond
-	t.Cleanup(func() { cacheCloseWait = old })
-
 	w := newCacheWiringFixture(t, nil)
+	w.closeWait = 100 * time.Millisecond
+
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	w.recoverWG.Go(func() {

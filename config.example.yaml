@@ -191,9 +191,9 @@ storage_root: "./storage"
 #     #   - match: "^[^/]+/user/media/"   # RE2 子串匹配（整串语义请自行写 ^...$）；空串 = catch-all（当前不报错）
 #     #     min_bytes: "4MiB"             # 体积闭区间（0 = 该侧不限）
 #     #     action: "cache"               # cache | nocache（空 = 继承 default_action）
-#     #     part: "window"                # window（4 MiB 对齐）| whole（**未接线**：仍按 4 MiB 窗口落盘）
+#     #     part: "window"                # window（4 MiB 对齐）| whole（只缓存完整条目：Range 不新建窗口条目、miss 直读区间；既有 Part 仍可命中）
 #     #     priority: 10                  # 降序；同值按声明序；首命中生效
-#     #     # ttl: "0"                    # 命中条目存活期（**未接线**：淘汰仍按 LRU + ttl_verify；0 = 不额外限制）
+#     #     # ttl: "0"                    # 条目级核对到期时间（0 = 按池 ttl_verify；到期前跳过核对，到期优先核对；不是硬删除）
 #
 # 卷级开关：在远程卷的 extra 下声明（本地卷忽略；封装卷自身不装饰——请配到源卷）。
 # enabled 未写（或 null）= **声明即开启**；显式 false = 初始纯透传（可运行期再开启）。

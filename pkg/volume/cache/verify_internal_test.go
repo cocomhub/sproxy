@@ -91,7 +91,7 @@ func TestVerify_SkipsWhenGroupChangedSinceSampling(t *testing.T) {
 	if err := store.Put(rec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	cands, err := p.verifyCandidates(context.Background(), 10)
+	cands, err := p.verifyCandidates(context.Background(), 10, nil)
 	if err != nil || len(cands) != 1 {
 		t.Fatalf("候选应有 1 条：%v err=%v", cands, err)
 	}
@@ -142,7 +142,7 @@ func TestVerify_HotAccessDoesNotBlockPromotion(t *testing.T) {
 	if err := store.Put(rec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	cands, err := p.verifyCandidates(context.Background(), 10)
+	cands, err := p.verifyCandidates(context.Background(), 10, nil)
 	if err != nil || len(cands) != 1 {
 		t.Fatalf("候选应有 1 条：%v err=%v", cands, err)
 	}

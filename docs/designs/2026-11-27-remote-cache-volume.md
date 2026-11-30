@@ -329,7 +329,11 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
      调用方提前断开 ⇒ 丢弃中间文件，不提交。
    - **Range 读（part=window）**：先 `alignToWindow(offset,size)`；命中窗口直接读；未命中委托
      `inner.OpenRangeRead`（若实现）或整文件回退读该段；按**对齐窗口**落 Part 条目。
-   - `part=whole` 时 Range 读同样按对齐窗口落盘（whole 只是淘汰/展示粒度，不是「只存整文件」）。
+   - **Range 读（part=whole）**：**只停新建 Part**——已存在的 Part 条目（历史 window 写入或
+     secretdata `stage_downloader` 直写）仍可命中；miss 时**直读请求区间**（`fetchSegment`），
+     不整文件回填、不落盘。整文件 `OpenRead` 仍缓存完整条目（whole 的核心价值）。
+     密文源（secretdata 目标卷）建议保持 window：whole 下 secretdata 的窗口缓存退化为直读，
+     装配期对该组合记一次性 Warn。
 4. `StreamSeeker` 型卷（webdav/sftp/ftp/s3）：非零起点的 seek 会产生前缀丢弃，**禁止** tee 提交
    （只有从 0 读到 EOF 才提交）；建议后续为这些卷实现原生 `OpenRangeRead`。
 5. 读 miss 单飞：per-`(volume,path,part)` single-flight（`pkg/waitq`），回源并发与带宽预算受限。
@@ -339,7 +343,8 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
 
 `CachedFS.OpenRangeRead` 不得透传 inner（否则 secretdata/baidupcs 的窗口读完全绕过缓存，S4 删除
 span/stage 后能力净丢失）。实现：命中本地窗口 → 读本地；未命中 → 委托 inner 的 `OpenRangeRead`
-（未实现则整文件读该段）并写入对齐窗口。
+（未实现则整文件读该段）并写入对齐窗口。`part=whole` 时落盘步骤省略：仍查既有整文件/窗口条目，
+miss 直读请求区间（见 §8.1）。
 
 ### 8.3 写（同步写穿，流水线）
 
@@ -434,10 +439,23 @@ type StagingProvider interface {
   - Windows 非法/保留名/超长/大小写冲突 ⇒ `nocache`。
 - 默认动作 `cache`，`part=window`（可被池级 `default_action` 调整）。
 - 匹配维度可扩展（内容类型、访问频次）只加字段与分支，不改引擎接口。
-- **字段归属与未接线项（任务 10/11 M11 说明）**：`Decision.Part` / `Decision.TTL` 是策略判定
-  的输出，但当前**未被消费**——读路径固定 4 MiB 对齐窗口（`whole` 不改变落盘粒度），淘汰只按
-  `accessAt` LRU 与 `ttl_verify` 核对，TTL 过期淘汰未接线（配置可写，仅解析/校验/回显）。
-  `Entry.LocalHash` 不属于策略层：它由写路径收口为 `local_only` 时计算并随条目持久化，
+- **`Decision.Part` 接线（读路径）**：`CachedFS` 用 `decisionFor(ref, size)` 取整份决策并随
+  区间读下传。`PartWindow`：未命中按 4 MiB 对齐窗口回源并落 Part；`PartWhole`：**不再新建**
+  Part 条目；Range miss 直读请求区间（不整文件回填、不落盘），
+  整文件 `OpenRead` 仍缓存完整条目；**既有 Part 条目仍可命中且不得删除**（只停新建、不废读）。
+  密文源命中 `PartWhole` 时启动/登记期一次性 Warn（建议 window 粒度）。
+- **`Decision.TTL` 接线（核对路径）**：`TTL` 是**条目级核对到期时间**，不是硬删除定时器。
+  `Pool.VerifyOnce`/`StartVerify` 接受可选 `TTLFunc(ref, size)`（由装配层按 `ref.Volume` 路由到
+  该卷 `Policy.Decide(...).TTL`，每次现算）。候选判定：
+  `effectiveTTL = entryTTL > 0 ? entryTTL : 0`，仅 `LastVerifyAt==0 || effectiveTTL==0 ||
+  now >= LastVerifyAt+effectiveTTL` 的组进入候选；排序按到期时间
+  `LastVerifyAt+effectiveTTL` 升序（再 `accessAt`、身份键），`verify_budget` 截断时先核最早到期。
+  **TTL=0 表示无额外限制（每轮都是候选），不退化为池 interval**——否则 `LastVerifyAt` 的
+  秒级精度会让下一 tick 在精确边界整轮跳过，实际周期约 2× `ttl_verify`（P2 回归教训）。
+  核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置；**TTL 到期不直接删条目**。
+  `local_only` 豁免（不参与核对）；`unverified` 同样适用 TTL（否则永不收敛）。
+  worker ticker 仍为池 `interval` ⇒ 短 TTL（< `ttl_verify`）最多晚一个 interval 才核对。
+- `Entry.LocalHash` 不属于策略层：它由写路径收口为 `local_only` 时计算并随条目持久化，
   **仅用于补传前的内容一致性校验**（本地实算 hash 不符 ⇒ 不补传、不转正）；读路径**不做**
   hash 校验（命中即读，本地内容被带外篡改由后台核对按远端基线收敛）。归属状态库而非 `Decision`。
 
@@ -490,7 +508,7 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
 |---|---|---|
 | span 磁盘 512 MiB 预算 | 池/盘 `max_bytes` + 水位 | 超预算淘汰单测 |
 | `index.json` + `blk-<sha256>` | 快照状态库 + Part 条目 | 删状态库重建测试（`unverified`） |
-| atime LRU + TTL sweeper | `accessAt` LRU + 后台核对（`ttl_verify`，按 `Stat` 新鲜度删条目） | 定时淘汰/核对测试。**注意**：旧 span TTL 过期淘汰由 LRU + 新鲜度核对替代，策略 `TTL` 字段尚未接线（见 §10） |
+| atime LRU + TTL sweeper | `accessAt` LRU + 后台核对（`ttl_verify`，按 `Stat` 新鲜度删条目）；条目级 `policy[].ttl` 控制核对到期（跳过未到期、优先最早到期） | 定时淘汰/核对测试。TTL 不是硬删除定时器：到期只触发核对（见 §10） |
 | ENOSPC 降级 | 盘排除 + 后台淘汰 + 重试一次 | 注入 ENOSPC 测试 |
 | stage 窗口落盘 + 前缀失效 | 对齐窗口 Part 条目 + 前缀失效 | 失效回归 |
 | 窗口 checksum 校验 | 条目 `localHash` | 损坏回源测试 |
