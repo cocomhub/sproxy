@@ -82,10 +82,19 @@
    * @param {string} value 数值
    * @param {string} sub 用户可读的补充说明
    * @param {string} [tech] 技术口径（放 title，维护者仍可看到；不再占用户视线）
+   * @param {string} [target] 可导航目标（KPI 从"只读数字"变成"可下钻入口"）
    */
-  function kpi(label, value, sub, tech) {
-    var box = document.createElement('div');
-    box.className = 'kpi';
+  function kpi(label, value, sub, tech, target) {
+    // 有 target 时渲染成 <button>：KPI 数字本身是最自然的"下钻入口"（文件数 → 文件页、
+    // 失败数 → 失败任务）。无 target 时保持 <div>（不可点的卡片不该装成按钮）。
+    var box = document.createElement(target ? 'button' : 'div');
+    box.className = 'kpi' + (target ? ' kpi-link' : '');
+    if (target) {
+      box.type = 'button';
+      box.setAttribute('data-kpi-target', target);
+      box.title = '查看详情';
+      box.addEventListener('click', function () { location.hash = target; });
+    }
     var k = document.createElement('div'); k.className = 'k'; k.textContent = label;
     var v = document.createElement('div'); v.className = 'v num'; v.textContent = value;
     var d = document.createElement('div'); d.className = 'd muted'; d.textContent = sub || '';
@@ -108,14 +117,14 @@
     overviewState.files = Number(files) || 0;
     // 用户语言在前，技术口径收进 title（维护者 hover 仍可见，不再占用户视线）。
     box.appendChild(kpi('文件数', String(files || 0), '已保存的文件',
-      '口径：用户桶（不含 chunk/version/cloud 等内部桶）'));
+      '口径：用户桶（不含 chunk/version/cloud 等内部桶）', '#/files'));
     box.appendChild(kpi('总大小', fmt.formatSize(size), '文件占用空间',
       '口径：轻量遍历（disk_usage.total_size），不含回收站与历史版本'));
     box.appendChild(kpi('活跃连接', String((s && s.active_connections) || 0), '正在进行的连接',
-      '口径：当前 HTTP 与隧道连接数'));
+      '口径：当前 HTTP 与隧道连接数', '#/console/audit'));
     var rc = (s && s.request_counts) || {};
-    box.appendChild(kpi('请求', String(rc.total || 0), '2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0)));
-    var trend = kpi('近 1h 失败', '—', '云任务失败数');
+    box.appendChild(kpi('请求', String(rc.total || 0), '2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0), '', '#/console/audit'));
+    var trend = kpi('近 1h 失败', '—', '云任务失败数', '', '#/console/tasks?status=failed');
     trend.id = 'v2-cs-trend';
     box.appendChild(trend);
 
