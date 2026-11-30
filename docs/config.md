@@ -286,6 +286,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
 | `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
+| `extra.cache.cipher_prefixes` | []string | (空) | **显式声明「只有密文」的子树前缀**（如 `["s"]`）。用途：`secretdata` 的内容目标不在 `<owner>/user/...` 之下时（既有布局 `target: <卷>/s`），自动推导的密文放行判据恒不命中 ⇒ 该卷缓存永不生效。校验 **fail-closed**：每个前缀必须落在某个 `secretdata` 卷的**封印子树**内（enclosure 封印后只有 wrapper 能写 ⇒ 内容只能是密文）；卷不是任何 wrapper 的内容目标、或前缀落在封印子树之外 ⇒ **拒绝启动**。结构约束：非空、相对路径（无 `.`/`..`）、不以 `.meta` 结尾、不命中 `.sproxy-` 预留段；空前缀（整卷）不放行（整卷请用 `persist_private`）。 |
 | `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
 
 - **未接线声明**：无。`purge_on_disable`、`policy[].part` 与 `policy[].ttl` 均已接线

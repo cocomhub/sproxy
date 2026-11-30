@@ -769,3 +769,51 @@ func TestWiring_CloseBoundedWhenRecoverStuck(t *testing.T) {
 		t.Fatalf("Close 必须在限定时间内返回（实际 %v）", elapsed)
 	}
 }
+
+// TestWiring_ExplicitCipherPrefixes 锁定 `extra.cache.cipher_prefixes` 的装配期校验与接线：
+//   - 落在 secretdata 封印子树内 ⇒ 登记（策略据此放行非 user 桶的密文路径）；
+//   - 不在封印子树内 / 卷不是密文目标 ⇒ fail-closed 拒绝启动（否则会把明文落盘）。
+func TestWiring_ExplicitCipherPrefixes(t *testing.T) {
+	t.Parallel()
+	newCfg := func(prefixes []any, target string, cacheExtraVol string) *Config {
+		cfg := Default()
+		cfg.StorageRoot = t.TempDir()
+		cfg.Volumes = []VolumeConfig{
+			{Name: "main", Root: cfg.StorageRoot},
+			{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{
+				"cache": map[string]any{"pool": cacheWiringTestPool, "cipher_prefixes": prefixes},
+			}},
+			{Name: "baidu", Type: "secretdata", Extra: map[string]any{"target": target}},
+		}
+		cfg.CachePools = []config.CachePoolConfig{{
+			Name:     cacheWiringTestPool,
+			Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+		}}
+		_ = cacheExtraVol
+		return cfg
+	}
+
+	// 合法：前缀 = 封印子树
+	cfg := newCfg([]any{"s"}, "mydisk/s", "mydisk")
+	w, err := buildCachePoolsWith(t.Context(), cfg, cfg.StorageRoot, testLogger(), nil)
+	if err != nil {
+		t.Fatalf("合法配置应装配成功: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	if got := w.explicitCipherPrefixesProvider("mydisk")(); len(got) != 1 || got[0] != "s" {
+		t.Fatalf("显式前缀应被登记: %v", got)
+	}
+
+	// 非法：前缀不在封印子树内
+	bad := newCfg([]any{"other"}, "mydisk/s", "mydisk")
+	if _, berr := buildCachePoolsWith(t.Context(), bad, bad.StorageRoot, testLogger(), nil); berr == nil {
+		t.Fatal("前缀不在封印子树内必须 fail-closed")
+	}
+
+	// 非法：卷不是任何 secretdata 的内容目标
+	bad2 := newCfg([]any{"s"}, "mydisk/s", "mydisk")
+	bad2.Volumes = bad2.Volumes[:2] // 去掉 wrapper ⇒ mydisk 不再是密文目标
+	if _, berr := buildCachePoolsWith(t.Context(), bad2, bad2.StorageRoot, testLogger(), nil); berr == nil {
+		t.Fatal("非密文目标卷声明 cipher_prefixes 必须 fail-closed")
+	}
+}

@@ -186,6 +186,10 @@ type cacheWiring struct {
 	cipherWrappers map[string][]cipherSourceKey
 	// cipherRefs 是「(目标卷, 前缀) → 引用计数」；归零才从 cipherSources 摘除。cipherMu 保护。
 	cipherRefs map[cipherSourceKey]int
+	// explicitCipher 是「目标卷 → 操作者显式声明的密文前缀」（extra.cache.cipher_prefixes）。
+	// 与 cipherSources 的差别：这些前缀**不要求自身属于 user 桶**（装配期已校验它们落在
+	// secretdata wrapper 的封印子树内 ⇒ 只有 wrapper 能写 ⇒ 内容只能是密文）。cipherMu 保护。
+	explicitCipher map[string][]string
 	// warned 记录已告警过的一次性诊断（避免每个请求/每条路径刷屏）。
 	warned sync.Map // map[string]struct{}
 
@@ -229,16 +233,20 @@ func buildCachePools(ctx context.Context, cfg *Config, storageRoot string, log *
 func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, log *slog.Logger, locker func(*os.File) error) (*cacheWiring, error) {
 	log = slogutil.Default(log)
 	w := &cacheWiring{
-		cfg:           cfg,
-		log:           log,
-		pools:         map[string]*cache.Pool{},
-		declared:      map[string]map[string]struct{}{},
-		volList:       map[string][]string{},
-		cfgVolumes:    map[string]volumeCacheInfo{},
-		cipherSources: map[string][]string{},
-		liveCFS:       map[string]*cache.CachedFS{},
-		locker:        locker,
-		closeWait:     defaultCacheCloseWait,
+		cfg:            cfg,
+		log:            log,
+		pools:          map[string]*cache.Pool{},
+		declared:       map[string]map[string]struct{}{},
+		volList:        map[string][]string{},
+		cfgVolumes:     map[string]volumeCacheInfo{},
+		cipherSources:  map[string][]string{},
+		explicitCipher: map[string][]string{},
+		liveCFS:        map[string]*cache.CachedFS{},
+		locker:         locker,
+		closeWait:      defaultCacheCloseWait,
+	}
+	if err := w.markExplicitCipherPrefixes(); err != nil {
+		return nil, err
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return w, nil
@@ -1272,6 +1280,91 @@ func (w *cacheWiring) validateSecretURL(v volume.Volume, owner string) {
 	}
 }
 
+// markExplicitCipherPrefixes 登记并校验 `extra.cache.cipher_prefixes`（fail-closed）。
+//
+// 安全边界：显式前缀**绕过 user 桶判据**（密文容器首段是业务/容器名，不是 owner 桶），
+// 因此必须能证明"该子树只可能存密文"——即它落在某个 `secretdata` 卷的**封印子树**内
+// （enclosure 封印后只有 wrapper 能写）。做不到证明就拒绝启动，而不是静默放开明文落盘。
+func (w *cacheWiring) markExplicitCipherPrefixes() error {
+	if w == nil || w.cfg == nil {
+		return nil
+	}
+	sealed := w.sealedCipherSubtrees()
+	for i := range w.cfg.Volumes {
+		vc := &w.cfg.Volumes[i]
+		ex, declared, err := volumeCacheExtra(vc.Name, vc.Extra)
+		if err != nil {
+			return fmt.Errorf("卷 %q 的缓存配置非法: %w", vc.Name, err)
+		}
+		if !declared || len(ex.CipherPrefixes) == 0 {
+			continue
+		}
+		if verr := validateExplicitPrefixes(vc.Name, ex.CipherPrefixes, sealed[vc.Name]); verr != nil {
+			return verr
+		}
+		w.cipherMu.Lock()
+		w.explicitCipher[vc.Name] = append([]string(nil), ex.CipherPrefixes...)
+		w.cipherMu.Unlock()
+	}
+	return nil
+}
+
+// sealedCipherSubtrees 返回「目标卷 → secretdata 封印子树前缀」（"" = 整卷封印）。
+func (w *cacheWiring) sealedCipherSubtrees() map[string][]string {
+	sealed := map[string][]string{}
+	for i := range w.cfg.Volumes {
+		vc := &w.cfg.Volumes[i]
+		v := volume.Volume{Name: vc.Name, Type: vc.Type, Extra: vc.Extra}
+		base, prefix, whole, ok := SecretdataCipherTarget(v)
+		if !ok {
+			continue
+		}
+		if whole {
+			prefix = ""
+		}
+		sealed[base] = append(sealed[base], prefix)
+	}
+	return sealed
+}
+
+// validateExplicitPrefixes 校验一个卷的显式密文前缀（fail-closed：无法证明只存密文即拒绝）。
+func validateExplicitPrefixes(volumeName string, prefixes, sealed []string) error {
+	if len(sealed) == 0 {
+		return fmt.Errorf("卷 %q 声明了 extra.cache.cipher_prefixes，但它不是任何 secretdata 卷的内容目标"+
+			"（fail-closed：无法证明该子树只存密文；明文卷请用 persist_private）", volumeName)
+	}
+	for _, pre := range prefixes {
+		if !prefixWithinSealed(pre, sealed) {
+			return fmt.Errorf("卷 %q 的 extra.cache.cipher_prefixes 前缀 %q 不在任何 secretdata 封印子树内 %v"+
+				"（fail-closed：封印子树之外可能是明文）", volumeName, pre, sealed)
+		}
+	}
+	return nil
+}
+
+// prefixWithinSealed 报告 pre 是否等于某封印子树或落在其下（"" = 整卷封印 ⇒ 恒真）。
+func prefixWithinSealed(pre string, subs []string) bool {
+	for _, sub := range subs {
+		if sub == "" || pre == sub || strings.HasPrefix(pre, sub+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// explicitCipherPrefixesProvider 返回某卷显式密文前缀的**实时查询闭包**（与自动推导同口径）。
+func (w *cacheWiring) explicitCipherPrefixesProvider(volumeName string) func() []string {
+	return func() []string {
+		w.cipherMu.Lock()
+		defer w.cipherMu.Unlock()
+		ps := w.explicitCipher[volumeName]
+		if len(ps) == 0 {
+			return nil
+		}
+		return append([]string(nil), ps...)
+	}
+}
+
 // markCipherSourcesFromConfig 扫描全部配置声明卷（装配期一次）。
 func (w *cacheWiring) markCipherSourcesFromConfig() {
 	if w.cfg == nil {
@@ -1571,8 +1664,9 @@ func (w *cacheWiring) policyFor(poolName, volumeName string, allowPrivate bool, 
 		return nil, err
 	}
 	policy, err := cache.NewPolicy(pc, cache.BuiltinContext{
-		AllowPrivate:          allowPrivate,
-		PrivatePrefixProvider: prefixProvider,
+		AllowPrivate:                   allowPrivate,
+		PrivatePrefixProvider:          prefixProvider,
+		ExplicitCipherPrefixesProvider: w.explicitCipherPrefixesProvider(volumeName),
 	})
 	if err != nil {
 		return nil, err
