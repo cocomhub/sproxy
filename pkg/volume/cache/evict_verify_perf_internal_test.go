@@ -212,9 +212,12 @@ func TestEvict_HitReadLatencyBounded(t *testing.T) {
 	close(stop)
 	wg.Wait()
 
+	// 阈值用 testutil.ScaleTimeout：`-race` 构建下放宽（实测 2 核 windows runner + race 把
+	// 2000 条目的真实落盘读路径峰值从 ~30ms 抬到 270ms）。这仍是**有界**断言——
+	// 若锁内退回全表工作（旧实现 725ms），放大 4× 后（1s）依然会红。
 	const bound = 250 * time.Millisecond
-	if time.Duration(maxNS) > bound {
-		t.Fatalf("淘汰期间单次读路径峰值 %v 超过 %v（说明锁内仍有全表工作）", time.Duration(maxNS), bound)
+	if limit := testutil.ScaleTimeout(bound); time.Duration(maxNS) > limit {
+		t.Fatalf("淘汰期间单次读路径峰值 %v 超过 %v（说明锁内仍有全表工作）", time.Duration(maxNS), limit)
 	}
 	t.Logf("淘汰期间单次读路径峰值 %v", time.Duration(maxNS))
 }
