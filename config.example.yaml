@@ -169,9 +169,8 @@ storage_root: "./storage"
 # 远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）开启 extra.cache 后读写经本地缓存加速：
 # 完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目，空间不足按 LRU 淘汰。
 # 缓存是加速器（故障/未命中 fail-open 回源），不是真相源；list/元数据缓存仍由 volume_state 负责。
-# **必须一池一卷**：同一池被 >1 个远程内容卷引用时启动 fail-closed 拒绝（缓存物理名不含卷名，
-# 多卷共池会让同相对路径共用同一份文件 ⇒ 串卷读到错误内容）。包装卷（secretdata/secrets）不计入。
-# 同池实际被装饰卷 >1 时后台新鲜度核对亦不启动（unverified 不会自动收敛）。
+# **多卷共池受支持**（布局 v1：缓存物理路径含卷名段 `<卷名>/<路径>`、`.sproxy-parts/<卷名>/...`，
+# 同池多卷写同一相对路径互不覆盖/互不串读）。包装卷（secretdata/secrets）自身不装饰——请配到源卷。
 # cache_pools:
 #   - name: "default"              # 池名 = 状态库文件名 <storage_root>/meta/cache/<name>.json（须为合法段名）
 #     storages:
@@ -203,8 +202,11 @@ storage_root: "./storage"
 #       enabled: true
 #       pool: "default"
 #       persist_private: false     # 私密卷（加密/非直链外部卷）落明文缓存需显式 true
-#       # secretdata 源卷只自动放行 user 桶前缀（无需 persist_private）；
+#       # secretdata 源卷的密文前缀自动放行**仅限 user 桶**（`<owner>/user/...`，无需 persist_private）；
 #       # 整卷 target 不自动放行，需对该目标卷显式 persist_private: true。
+#       # 既有布局 `target: <卷>/s`（非 user 桶）无法自动放行 —— 用下面的兜底键显式声明密文子树：
+#       # cipher_prefixes: ["s"]     # 装配期校验：前缀必须落在某个 secretdata wrapper 的**封印子树**内
+#       #                            # （只有 wrapper 能写 ⇒ 只能是密文），否则拒绝启动；空前缀（整卷）不放行。
 #       # purge_on_disable: true 时，运行期经 PUT 显式关闭会清理本卷 clean/unverified 条目
 #       # （保留 local_only；启动绑定不触发）。不配置则关闭不删条目（清空请用 POST /api/cache/purge）。
 # 运行期：PUT /api/volumes/{name}/settings/cache 只接受 {"enabled": bool}（即时生效）；
