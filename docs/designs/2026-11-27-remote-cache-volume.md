@@ -446,10 +446,12 @@ type StagingProvider interface {
   密文源命中 `PartWhole` 时启动/登记期一次性 Warn（建议 window 粒度）。
 - **`Decision.TTL` 接线（核对路径）**：`TTL` 是**条目级核对到期时间**，不是硬删除定时器。
   `Pool.VerifyOnce`/`StartVerify` 接受可选 `TTLFunc(ref, size)`（由装配层按 `ref.Volume` 路由到
-  该卷 `Policy.Decide(...).TTL`，每次现算）。候选判定
-  `effectiveTTL = entryTTL>0 ? entryTTL : poolInterval(ttl_verify)`，仅
-  `LastVerifyAt==0 || now-LastVerifyAt >= effectiveTTL` 的组进入候选；排序按到期时间
+  该卷 `Policy.Decide(...).TTL`，每次现算）。候选判定：
+  `effectiveTTL = entryTTL > 0 ? entryTTL : 0`，仅 `LastVerifyAt==0 || effectiveTTL==0 ||
+  now >= LastVerifyAt+effectiveTTL` 的组进入候选；排序按到期时间
   `LastVerifyAt+effectiveTTL` 升序（再 `accessAt`、身份键），`verify_budget` 截断时先核最早到期。
+  **TTL=0 表示无额外限制（每轮都是候选），不退化为池 interval**——否则 `LastVerifyAt` 的
+  秒级精度会让下一 tick 在精确边界整轮跳过，实际周期约 2× `ttl_verify`（P2 回归教训）。
   核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置；**TTL 到期不直接删条目**。
   `local_only` 豁免（不参与核对）；`unverified` 同样适用 TTL（否则永不收敛）。
   worker ticker 仍为池 `interval` ⇒ 短 TTL（< `ttl_verify`）最多晚一个 interval 才核对。

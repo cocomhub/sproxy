@@ -59,7 +59,7 @@ type PolicyRule struct {
 	Part PartMode
 	// Priority 是匹配排序键（大者先）。
 	Priority int
-	// TTL 是命中条目的**核对到期周期**；0 = 不额外限制（按池 `ttl_verify`）。
+	// TTL 是命中条目的**核对到期周期**；0 = 不额外限制（每轮都是候选，由 worker ticker 节流）。
 	// 条目在 `LastVerifyAt + TTL` 之前跳过核对，到期后进入候选；**不是硬删除定时器**。
 	TTL time.Duration
 }
@@ -89,8 +89,9 @@ type Decision struct {
 	Action Action
 	// Part 是缓存粒度（仅 ActionCache 时有意义）。
 	Part PartMode
-	// TTL 是条目级**核对到期周期**（0 = 不额外限制，按池 `ttl_verify`）。由 `Pool` 的核对
-	// 侧经 `TTLFunc` 消费；**不直接删条目**（删除只由核对不一致 / LRU / 显式 purge 触发）。
+	// TTL 是条目级**核对到期周期**（0 = 不额外限制：每轮都是候选，由 worker ticker 节流）。
+	// 由 `Pool` 的核对侧经 `TTLFunc` 消费；**不直接删条目**（删除只由核对不一致 / LRU /
+	// 显式 purge 触发）。
 	TTL time.Duration
 }
 

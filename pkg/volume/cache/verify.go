@@ -74,7 +74,7 @@ type StatFunc func(ctx context.Context, ref EntryRef) (size, mtime int64, err er
 //
 // 语义：条目在 `LastVerifyAt + TTL` 之前跳过核对，到期后进入候选并按到期时间优先核对。
 // **TTL 不是硬删除定时器**——到期只意味着「该重新比对远端了」，删除仍只由核对不一致 /
-// LRU / 显式 purge 触发。返回 0 表示「不额外限制」，按池核对周期（`ttl_verify`）生效。
+// LRU / 显式 purge 触发。返回 0 表示「不额外限制」：每轮都是候选（节流由 worker ticker 承担）。
 //
 // 与 StatFunc 同口径以 **EntryRef** 为参数（含 Volume）：实现必须按 ref.Volume 解析对应
 // 卷策略（多卷共池各自独立的 ttl 规则）。size 传条目记录的字节数（体积区间规则据此命中；
@@ -107,9 +107,10 @@ type VerifyStats struct {
 // ⇒ 保留条目并计数。local_only 不参与；组内受保护成员使整组跳过。
 // 连续 Stat 错误达到 verifyFailureBackoff 时提前结束本轮（失败退避）。
 //
-// ttl 是**可选的条目级核对到期周期**（`policy[].ttl` 接线）：非 nil 时仅到期条目进入候选
-// （`LastVerifyAt==0 || now-LastVerifyAt >= effectiveTTL`），排序按到期时间升序；nil 时不做
-// TTL 过滤（历史行为，零回归）。TTL 只决定「何时核对」，**不直接删条目**。
+// ttl 是**可选的条目级核对到期周期**（`policy[].ttl` 接线）：非 nil 时按条目自身的
+// effectiveTTL 过滤（`LastVerifyAt==0` 或 TTL==0 ⇒ 恒到期；否则 `now >= LastVerifyAt+TTL`），
+// 排序按到期时间升序；nil 时不做 TTL 过滤（历史行为，零回归）。TTL 只决定「何时核对」，
+// **不直接删条目**；TTL==0 不在本层退化为池周期——节流由 worker ticker 本身承担。
 //
 // budget<=0 表示不设上限（核对全部候选）；后台 worker 会把配置的「0 = 自动」换算成具体
 // 数值（见 autoVerifyBudget）后传入。重建进行中本轮直接跳过（返回零结果、nil error）；
@@ -235,7 +236,6 @@ func (p *Pool) verifyCandidates(ctx context.Context, budget int, ttl TTLFunc) ([
 		return nil, nil
 	}
 	now := time.Now()
-	interval := p.verifyInterval
 	p.purgeExpiredPinsLocked(now)
 	pinned := make(map[affinityKey]struct{}, len(p.pins))
 	for key := range p.pins {
@@ -244,7 +244,7 @@ func (p *Pool) verifyCandidates(ctx context.Context, budget int, ttl TTLFunc) ([
 	roots := p.roots
 	p.mu.Unlock()
 
-	groups := p.verifiableGroups(roots, pinned, ttl, interval, now.UnixNano())
+	groups := p.verifiableGroups(roots, pinned, ttl, now.UnixNano())
 	sortVerifiableGroups(groups, ttl != nil)
 	limit := budget
 	if limit <= 0 || limit > len(groups) {
@@ -261,33 +261,36 @@ func (p *Pool) verifyCandidates(ctx context.Context, budget int, ttl TTLFunc) ([
 	return out, nil
 }
 
-// effectiveVerifyTTL 返回条目的核对周期：策略 TTL>0 用之，否则退回池核对周期
-// （`ttl_verify`；池尚未启动 worker 时用缺省 24h）。
-func effectiveVerifyTTL(e Entry, ttl TTLFunc, interval time.Duration) time.Duration {
+// effectiveVerifyTTL 返回条目的**核对到期周期**：策略 TTL>0 用之；**TTL==0 表示无额外限制**
+// （返回 0，退化为历史「每轮全部候选」，由 worker ticker 自身节流）。
+//
+// **不得**把 0 回退为池 interval：`promoteGroupLocked` 写入 `LastVerifyAt=现在`，而 worker 每
+// interval 一整轮 ⇒ 下一 tick 恰好 `now ≈ LastVerifyAt+interval`，秒级持久化精度会让
+// `now >= LastVerifyAt+interval` 精确边界几乎恒不满足 ⇒ 条目被整轮跳过、实际周期约 2×
+// `ttl_verify`（且空轮/满轮交替，autoVerifyBudget 的「24h 覆盖全集」失效）。
+func effectiveVerifyTTL(e Entry, ttl TTLFunc) time.Duration {
 	if ttl != nil {
 		if d := ttl(e.Ref(), e.Size); d > 0 {
 			return d
 		}
 	}
-	if interval <= 0 {
-		return DefaultVerifyInterval
-	}
-	return interval
+	return 0
 }
 
 // verifyDueNanos 返回条目的核对到期时刻（UnixNano）。LastVerifyAt 是 Unix 秒（与状态库
-// 持久化口径一致），转换为纳秒后与 TTL（Duration）同量纲比较。
-func verifyDueNanos(e Entry, ttl TTLFunc, interval time.Duration) int64 {
-	return e.LastVerifyAt*int64(time.Second) + int64(effectiveVerifyTTL(e, ttl, interval))
+// 持久化口径一致），转换为纳秒后与 TTL（Duration）同量纲比较；TTL==0 ⇒ 到期时刻即
+// LastVerifyAt（恒已到期）。
+func verifyDueNanos(e Entry, ttl TTLFunc) int64 {
+	return e.LastVerifyAt*int64(time.Second) + int64(effectiveVerifyTTL(e, ttl))
 }
 
-// verifyDue 报告条目本轮是否已到核对期：从未核对（LastVerifyAt==0）恒到期；否则
-// `now >= LastVerifyAt + effectiveTTL`。TTL 只决定「何时核对」，不直接删条目。
-func verifyDue(e Entry, ttl TTLFunc, interval time.Duration, nowNanos int64) bool {
-	if e.LastVerifyAt == 0 {
+// verifyDue 报告条目本轮是否已到核对期：从未核对（LastVerifyAt==0）或 effectiveTTL==0
+// 恒到期；否则 `now >= LastVerifyAt + effectiveTTL`。TTL 只决定「何时核对」，不直接删条目。
+func verifyDue(e Entry, ttl TTLFunc, nowNanos int64) bool {
+	if e.LastVerifyAt == 0 || effectiveVerifyTTL(e, ttl) <= 0 {
 		return true
 	}
-	return nowNanos >= verifyDueNanos(e, ttl, interval)
+	return nowNanos >= verifyDueNanos(e, ttl)
 }
 
 // groupFingerprint 返回一组条目的形态指纹（顺序无关的确定性串）：身份之外还覆盖核对/写穿
@@ -326,10 +329,11 @@ func groupFingerprint(entries []Entry) string {
 // verifiableGroups 汇总可核对的组（池锁外，经 Store.Range 一次遍历）：组内全部条目必须是
 // clean/unverified 且落在池内已知盘上，且整组未被 pin（读者正在使用，本轮跳过）。
 //
-// ttl 非 nil 时按**组代表**（最久未核对成员）的到期时间过滤：未到期的组本轮跳过（TTL 内
-// 不重复核对；TTL 不删条目）。local_only 恒不参与（前述状态过滤已排除）。
+// ttl 非 nil 时按**组代表**（最早到期成员）的到期时间过滤：未到期的组本轮跳过（TTL 内
+// 不重复核对；TTL 不删条目）。effectiveTTL==0（TTL 未声明/与池周期等价）恒到期。
+// local_only 恒不参与（前述状态过滤已排除）。
 func (p *Pool) verifiableGroups(roots map[int]*cacheRoot, pinned map[affinityKey]struct{},
-	ttl TTLFunc, interval time.Duration, nowNanos int64) []verifiableGroup {
+	ttl TTLFunc, nowNanos int64) []verifiableGroup {
 	buckets := make(map[affinityKey][]Entry)
 	p.store.Range(func(e Entry) bool {
 		if e.State != StateClean && e.State != StateUnverified {
@@ -347,15 +351,15 @@ func (p *Pool) verifiableGroups(roots map[int]*cacheRoot, pinned map[affinityKey
 	})
 	out := make([]verifiableGroup, 0, len(buckets))
 	for _, entries := range buckets {
-		head := oldestVerified(entries, ttl, interval)
-		if ttl != nil && !verifyDue(head, ttl, interval, nowNanos) {
-			continue // 整组未到核对期（代表即最久未核对者）
+		head := oldestVerified(entries, ttl)
+		if ttl != nil && !verifyDue(head, ttl, nowNanos) {
+			continue // 整组未到核对期（代表即最早到期者）
 		}
 		out = append(out, verifiableGroup{
 			entries:  entries,
 			head:     head,
 			orderKey: head.Ref().key(),
-			dueNanos: verifyDueNanos(head, ttl, interval),
+			dueNanos: verifyDueNanos(head, ttl),
 		})
 	}
 	return out
@@ -363,12 +367,12 @@ func (p *Pool) verifiableGroups(roots map[int]*cacheRoot, pinned map[affinityKey
 
 // oldestVerified 返回组内**最早到期**（再按最久未访问、身份键）的条目，作为组的代表。
 //
-// 到期先后由 `LastVerifyAt + effectiveTTL` 决定；同一 TTL 下等价于「最久未核对」。
-func oldestVerified(entries []Entry, ttl TTLFunc, interval time.Duration) Entry {
+// 到期先后由 `LastVerifyAt + effectiveTTL` 决定；effectiveTTL==0 时等价于「最久未核对」。
+func oldestVerified(entries []Entry, ttl TTLFunc) Entry {
 	head := entries[0]
-	headDue := verifyDueNanos(head, ttl, interval)
+	headDue := verifyDueNanos(head, ttl)
 	for _, e := range entries[1:] {
-		due := verifyDueNanos(e, ttl, interval)
+		due := verifyDueNanos(e, ttl)
 		if due < headDue || (due == headDue && lessVerifyOrder(e, head)) {
 			head, headDue = e, due
 		}
@@ -889,7 +893,8 @@ type VerifyWorker struct {
 //
 // ttl 是**可选的条目级核对到期周期**（`policy[].ttl` 接线）：非 nil 时每轮按到期时间筛选
 // 候选（未到期条目跳过；池 ticker 仍为 interval ⇒ 短 TTL（< interval）最多晚一个 interval
-// 才核对）。nil 时与历史行为一致。
+// 才核对）。条目 TTL 为 0 表示「无额外限制」⇒ 每轮都参与候选（节流由 ticker 承担，不会
+// 退化成 2× interval 的精确边界等待）。nil 时与历史行为一致。
 //
 // 重复 StartVerify 为空操作；已停止后可再次 StartVerify。running 置位在 p.mu 临界区里完成，
 // 并发 StartVerify 不会拉起两个循环。
@@ -917,7 +922,6 @@ func (p *Pool) StartVerify(ctx context.Context, interval time.Duration, budget i
 		return // 已在运行：空操作
 	}
 	w.interval, w.budget, w.stat, w.ttl = interval, budget, stat, firstTTL(ttl)
-	p.verifyInterval = interval
 	runCtx, done := w.armRunLocked(ctx)
 	p.verifyDone = done
 	p.mu.Unlock()

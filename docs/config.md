@@ -264,9 +264,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `policy[].match` | string | (必填) | RE2 表达式，**子串匹配**（要整串语义自行写 `^...$`）。**空串当前不报错**：空正则匹配一切路径（等价 catch-all 规则，优先级按 `priority`）——校验只要求可编译，**当前不收紧**（空正则匹配全部路径；`pkg/volume/cache` 侧同样不拒绝） |
 | `policy[].min_bytes` / `.max_bytes` | ByteSize | `0` | 体积**闭区间**（0 = 该侧不限；负值非法） |
 | `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
-| `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**`whole` = 只缓存完整条目**：整文件 `OpenRead` 仍缓存完整条目；Range 读**不再新建**窗口 Part 条目，miss 时**直读请求区间**（不整文件回填、不落盘）。**已存在的 Part 条目仍可命中**（历史 `window` 写入或 secretdata 窗口直写的内容有效）——`whole` 只停新建、不废读。密文源（secretdata 目标卷）建议保持 `window`（`whole` 会让窗口级缓存退化为直读，装配期一次性 Warn） |
+| `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**`whole` = 只缓存完整条目**：整文件 `OpenRead` 仍缓存完整条目；Range 读**不再新建**窗口 Part 条目，miss 时**直读请求区间**（不整文件回填、不落盘）。**已存在的 Part 条目仍可命中**（历史 `window` 写入或 secretdata 窗口直写的内容有效）——`whole` 只停新建、不废读。密文源（secretdata 目标卷）建议保持 `window`（`whole` 会让窗口级缓存退化为直读，装配期一次性 Warn）。**无 `RangeReader` 的后端**上，`whole` 的每次窗口 miss 都会整文件 `OpenRead` + 跳过前缀（不落盘），重复 Range 读的成本随文件增大而线性上升 |
 | `policy[].priority` | int | `0` | 降序排序键；同值按声明顺序；首命中即停 |
-| `policy[].ttl` | duration | `0` | **条目级核对到期时间**（0 = 不额外限制，按池 `ttl_verify`；负值非法）。语义：条目在 `LastVerifyAt + ttl` 之前**跳过**后台核对，到期后进入候选并按**到期时间**优先核对（`verify_budget` 截断时先核最早到期者）。核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置。**TTL 不是硬删除定时器**——删条目仍只由核对不一致 / LRU / 显式 purge 触发；`local_only` 豁免 |
+| `policy[].ttl` | duration | `0` | **条目级核对到期时间**（0 = 不额外限制：每轮都是候选，节流由池 `ttl_verify` 的 worker ticker 承担；负值非法）。语义：条目在 `LastVerifyAt + ttl` 之前**跳过**后台核对，到期后进入候选并按**到期时间**优先核对（`verify_budget` 截断时先核最早到期者）。核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置。**TTL 不是硬删除定时器**——删条目仍只由核对不一致 / LRU / 显式 purge 触发；`local_only` 豁免 |
 
 路径/水位/规则校验全部 **fail-closed**（非法配置拒绝启动，不静默归一）：缓存目录落到卷根或
 `storage_root` 内、淘汰目标退化为 0 等错误配置的后果分别是「用户可见污染」与「清空整盘」。

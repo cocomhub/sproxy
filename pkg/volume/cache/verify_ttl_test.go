@@ -208,31 +208,69 @@ func TestVerify_TTLComputedPerRound(t *testing.T) {
 	}
 }
 
-// TestVerify_TTLZeroFallsBackToPoolInterval 锁定「条目 TTL=0 ⇒ 退回池核对周期」：
-// 刚核对过的条目在池周期内跳过，超过周期后重新成为候选。
-func TestVerify_TTLZeroFallsBackToPoolInterval(t *testing.T) {
+// TestVerify_TTLZeroMeansAlwaysDue 锁定「条目 TTL=0 ⇒ 无额外限制」：每轮都是候选
+// （节流由 worker ticker 承担）。回归背景：曾把 0 回退为池 interval，而 LastVerifyAt 为
+// 秒级、下一 tick 恰在精确边界 ⇒ 条目被整轮跳过、实际周期约 2× ttl_verify。
+//
+// 一致性锚点：nil TTLFunc（历史行为）与本用例的 zero TTLFunc 结果必须一致。
+func TestVerify_TTLZeroMeansAlwaysDue(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	ref := evictRef("o/user/a")
 	storeUnverified(t, env.pool, ref, 5)
 	stat, order := orderRecordingStat(t, map[string]verifyRemote{ref.Path: {size: 5}})
-	zeroTTL := ttlByPath(nil) // 恒 0 ⇒ 按池周期
+	zeroTTL := ttlByPath(nil) // 恒 0 ⇒ 无额外限制
 
-	// 池周期缺省 24h：刚核对（now）⇒ 跳过。
+	// 刚核对（now/未来）也必须立即成为候选。
 	stampLastVerify(t, env, ref, time.Now().Unix())
 	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat, zeroTTL); err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
-	if got := order(); len(got) != 0 {
-		t.Fatalf("池周期内不得核对：%v", got)
-	}
-	// 超过池周期（25h 前）⇒ 重新成为候选。
-	stampLastVerify(t, env, ref, time.Now().Add(-25*time.Hour).Unix())
-	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat, zeroTTL); err != nil {
-		t.Fatalf("VerifyOnce: %v", err)
-	}
 	if got := order(); len(got) != 1 {
-		t.Fatalf("超过池周期后应重新核对：%v", got)
+		t.Fatalf("TTL=0 应每轮全部候选（刚核对过的条目也要核对）：%v", got)
+	}
+
+	// 与 nil TTLFunc（历史行为）一致：同样恒候选。
+	stampLastVerify(t, env, ref, time.Now().Unix())
+	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat); err != nil {
+		t.Fatalf("VerifyOnce(nil ttl): %v", err)
+	}
+	if got := order(); len(got) != 2 {
+		t.Fatalf("nil TTLFunc 同样应恒候选（行为一致性）：%v", got)
+	}
+}
+
+// TestVerify_TTLZeroConsecutiveRoundsAllDue 锁定确定性的「连续两轮」语义：第 1 轮核对后
+// （LastVerifyAt=现在，秒级精度），第 2 轮必须仍到期——即使把时间调到「距到期还差 2 秒」
+// （模拟 worker tick 与 `LastVerifyAt` 秒级截断叠出的边界抖动）。
+//
+// 回归背景（P2）：旧实现在 TTL=0 时把周期回退为池 interval，下一 tick 恰在
+// `LastVerifyAt+interval` 附近 ⇒ 整轮跳过、实际周期约 2× interval。本用例在旧实现下
+// **确定性**失败（due 在未来 2s ⇒ 跳过整轮）。
+func TestVerify_TTLZeroConsecutiveRoundsAllDue(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/a")
+	storeUnverified(t, env.pool, ref, 5)
+	stat, order := orderRecordingStat(t, map[string]verifyRemote{ref.Path: {size: 5}})
+	zeroTTL := ttlByPath(nil)
+
+	// 第 1 轮：核对并刷新 LastVerifyAt。
+	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat, zeroTTL); err != nil {
+		t.Fatalf("第 1 轮 VerifyOnce: %v", err)
+	}
+	first, ok := env.store.Get(ref)
+	if !ok || first.LastVerifyAt == 0 {
+		t.Fatalf("第 1 轮后必须记录 LastVerifyAt：%+v ok=%v", first, ok)
+	}
+	// 第 2 轮：把 LastVerifyAt 设为「池周期（约 24h）前的 now+2s」——若 TTL=0 被错误地
+	// 回退为池周期，due 落在未来 2s ⇒ 整轮跳过；正确语义（TTL=0 = 无额外限制）仍恒到期。
+	stampLastVerify(t, env, ref, time.Now().Add(-24*time.Hour+2*time.Second).Unix())
+	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat, zeroTTL); err != nil {
+		t.Fatalf("第 2 轮 VerifyOnce: %v", err)
+	}
+	if got := order(); len(got) != 2 {
+		t.Fatalf("两轮都必须到期（TTL=0 不得在 interval 边界附近跳过）：%v", got)
 	}
 }
 

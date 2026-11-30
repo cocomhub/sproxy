@@ -106,8 +106,8 @@ type CachePolicyConfig struct {
 	Part string `yaml:"part" mapstructure:"part"`
 	// Priority 是匹配排序键（大者先；同优先级按声明顺序）。
 	Priority int `yaml:"priority" mapstructure:"priority"`
-	// TTL 是条目级核对到期时间（0 = 按池 ttl_verify；负值非法）。到期前跳过核对、到期后
-	// 优先核对；**不是硬删除定时器**。
+	// TTL 是条目级核对到期时间（0 = 不额外限制：每轮都是候选，节流由池 ttl_verify 承担；
+	// 负值非法）。到期前跳过核对、到期后优先核对；**不是硬删除定时器**。
 	TTL time.Duration `yaml:"ttl" mapstructure:"ttl"`
 }
 

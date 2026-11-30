@@ -981,12 +981,19 @@ func (w *cacheWiring) markCipherSource(wrapper, volumeName, prefix string) {
 	if prefix == "" {
 		return
 	}
-	w.cipherMu.Lock()
-	w.markCipherSourceLocked(wrapper, volumeName, prefix)
-	w.cipherMu.Unlock()
-	// 告警检查放在解锁后：它会经 policyFor 解析卷配置与策略缓存（持有 cipherMu 时做这些
-	// 会让登记路径与读路径的密文前缀查询互相拖慢）。
+	w.markCipherSourceGuarded(wrapper, volumeName, prefix)
+	// 告警检查放在释放 cipherMu 之后：它会经 policyFor 解析卷配置与策略缓存，并在内部
+	// 再次查询密文前缀（cipherPrefixes 自己取 cipherMu ⇒ 持锁调用会自锁）。
 	w.warnWholePartForCipher(volumeName)
+}
+
+// markCipherSourceGuarded 在独立作用域内完成密文前缀登记（持锁段封装成函数，用
+// defer 释放 cipherMu）：即使 markCipherSourceLocked 内部 panic，锁也随栈展开释放，
+// 不会让后续密文前缀查询/登记永久死锁。
+func (w *cacheWiring) markCipherSourceGuarded(wrapper, volumeName, prefix string) {
+	w.cipherMu.Lock()
+	defer w.cipherMu.Unlock()
+	w.markCipherSourceLocked(wrapper, volumeName, prefix)
 }
 
 // warnWholePartForCipher 检查某卷当前生效策略是否把密文前缀判为 `part=whole`；是则一次性
@@ -995,7 +1002,7 @@ func (w *cacheWiring) markCipherSource(wrapper, volumeName, prefix string) {
 //
 // 只在密文前缀登记时与卷装饰时检查（两者覆盖「先登记后装饰」与「先装饰后登记」）。
 func (w *cacheWiring) warnWholePartForCipher(volumeName string) {
-	if w == nil || volumeName == "" {
+	if w == nil || w.cfg == nil || volumeName == "" {
 		return
 	}
 	prefixes := w.cipherPrefixes(volumeName)
@@ -1562,6 +1569,9 @@ func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
 // 缓存键按 (池, 卷, allowPrivate)：provider 是按卷的身份，不能跨卷复用同一 Policy（否则
 // 两个卷会共用一份前缀闭包）。
 func (w *cacheWiring) policyFor(poolName, volumeName string, allowPrivate bool, prefixProvider func() []string) (*cache.Policy, error) {
+	if w == nil || w.cfg == nil {
+		return nil, fmt.Errorf("缓存策略不可用：cache wiring 未装配配置")
+	}
 	key := poolName + "\x00" + volumeName + "\x00" + boolKey(allowPrivate)
 	if v, ok := w.policies.Load(key); ok {
 		if policy, ok := v.(*cache.Policy); ok {

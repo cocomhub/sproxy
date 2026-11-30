@@ -283,9 +283,9 @@ func (w *cacheWiring) cacheTTLFunc() cache.TTLFunc {
 	}
 }
 
-// policyTTL 返回某卷条目在缓存策略层的 TTL（0 = 不额外限制，按池 `ttl_verify`）。
+// policyTTL 返回某卷条目在缓存策略层的 TTL（0 = 不额外限制：每轮都是候选，节流由池 `ttl_verify` 承担）。
 func (w *cacheWiring) policyTTL(volumeName, rel string, size int64) time.Duration {
-	if w == nil {
+	if w == nil || w.cfg == nil {
 		return 0
 	}
 	info, ok := w.volumeInfo(volumeName)
