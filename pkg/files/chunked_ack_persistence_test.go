@@ -114,3 +114,94 @@ func TestUploadStore_ChunkSidecarIsPerChunk(t *testing.T) {
 		}
 	}
 }
+
+// TestUploadStore_MarkChunkReceivedDoesNotRewriteSession 锁定「按块 ack 不整份重写
+// session.json」：该文件随块数线性增长，每块重写是**平方级**写放大（100GiB/4MiB 块约 23GB）。
+// 每块的持久事实是 sidecar（恢复优先采信），session.json 只保留元信息。
+func TestUploadStore_MarkChunkReceivedDoesNotRewriteSession(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	us := MustNewUploadStore(dir, time.Hour, nil)
+	defer us.Stop()
+
+	const uploadID, chunks = "ack-norewrite", 64
+	if _, err := us.CreateSession(uploadID, "f.bin", 64*1024, 1024, chunks, strings.Repeat("a", 64), 0); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	path := filepath.Join(dir, uploadID, "session.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read session.json: %v", err)
+	}
+	stBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat session.json: %v", err)
+	}
+	for i := range chunks {
+		if merr := us.MarkChunkReceived(uploadID, i, strings.Repeat("b", 64)); merr != nil {
+			t.Fatalf("MarkChunkReceived(%d): %v", i, merr)
+		}
+	}
+	// 不得入列任何持久化请求（旧实现每块 enqueue 一次 ⇒ 平方级整份重写）。
+	if n := len(us.persistCh); n != 0 {
+		t.Fatalf("按块 ack 不应入列 session.json 持久化请求，got %d 个", n)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("re-read session.json: %v", err)
+	}
+	stAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("re-stat session.json: %v", err)
+	}
+	if string(after) != string(before) || !stAfter.ModTime().Equal(stBefore.ModTime()) {
+		t.Fatalf("按块 ack 不应重写 session.json（写放大平方级）；size %d→%d", len(before), len(after))
+	}
+	// sidecar 必须逐块存在（持久事实）。
+	for i := range chunks {
+		if _, serr := os.Stat(filepath.Join(dir, uploadID, fmt.Sprintf("chunk-%d.sha256", i))); serr != nil {
+			t.Fatalf("chunk-%d sidecar 缺失: %v", i, serr)
+		}
+	}
+}
+
+// TestUploadStore_ClearChunksReceivedDeletesSidecars 锁定：清位必须同时删 sidecar，
+// 否则重启后 `loadChunkChecksumSidecars` 会把坏块重新标为已接收（客户端不再重传）。
+func TestUploadStore_ClearChunksReceivedDeletesSidecars(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	us := MustNewUploadStore(dir, time.Hour, nil)
+	const uploadID = "ack-clear"
+	if _, err := us.CreateSession(uploadID, "f.bin", 2048, 1024, 2, strings.Repeat("a", 64), 0); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := us.MarkChunkReceived(uploadID, 0, strings.Repeat("1", 64)); err != nil {
+		t.Fatalf("mark 0: %v", err)
+	}
+	if err := us.MarkChunkReceived(uploadID, 1, strings.Repeat("2", 64)); err != nil {
+		t.Fatalf("mark 1: %v", err)
+	}
+	if err := us.ClearChunksReceived(uploadID, []int{0}); err != nil {
+		t.Fatalf("ClearChunksReceived: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, uploadID, "chunk-0.sha256")); !os.IsNotExist(serr) {
+		t.Fatalf("被清位的块 sidecar 必须删除，got err=%v", serr)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, uploadID, "chunk-1.sha256")); serr != nil {
+		t.Fatalf("未清位的块 sidecar 必须保留: %v", serr)
+	}
+	us.Stop()
+	// 重启：被清位的块不得被 sidecar 复活。
+	us2 := MustNewUploadStore(dir, time.Hour, nil)
+	defer us2.Stop()
+	s := us2.GetSession(uploadID)
+	if s == nil {
+		t.Fatal("会话应恢复")
+	}
+	if s.ReceivedChunks[0] {
+		t.Fatal("被清位的块重启后不得判为已接收")
+	}
+	if !s.ReceivedChunks[1] {
+		t.Fatal("未清位的块应仍为已接收")
+	}
+}

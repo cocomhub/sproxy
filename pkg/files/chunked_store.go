@@ -599,20 +599,16 @@ func (us *UploadStore) MarkChunkReceived(uploadID string, chunkIndex int, checks
 	us.logger.Debug("chunk 已接收", "upload_id", uploadID, "chunk_index", chunkIndex,
 		"checksum", shortid.ShortHash(checksum), "received", received, "total", total)
 
-	// 异步持久化（检查 UploadStore 是否已停止）
-	select {
-	case <-us.stopCh:
-		// 已停止，丢弃持久化请求
-	default:
-		select {
-		case us.persistCh <- uploadID:
-		default:
-			// 通道满时异步持久化，受 wg 追踪
-			us.wg.Go(func() {
-				us.persistSession(uploadID)
-			})
-		}
-	}
+	// **不再按块重写 session.json**（2026-11-30 性能修复）。
+	//
+	// session.json 里带着 `received_chunks`（每块一个 bool）与 `chunk_checksums`（每块 64 字节），
+	// 体积随块数线性增长；此前每收一块就异步整份重写 ⇒ 写放大是**平方级**：
+	// 100 GiB / 4 MiB 块（25600 块）每份约 1.8 MB ⇒ 累计写入 ≈ 23 GB，还有同量 JSON 编码 CPU。
+	//
+	// 该数组对崩溃恢复是**冗余**的：每块 ack 前已同步写独立 sidecar（原子 rename，见上），
+	// 恢复时 `loadChunkChecksumSidecars` 优先采信 sidecar 并用临时文件内容交叉校验
+	// （`TestUploadStore_ChunkAckSurvivesStaleSessionJSON` 已钉住「session.json 落后也安全」）。
+	// 因此这里只更新内存态；元信息变化（完成/取消/接管/过期刷新）仍各自持久化。
 	return nil
 }
 
@@ -638,6 +634,16 @@ func (us *UploadStore) ClearChunksReceived(uploadID string, indices []int) error
 		s.ChunkChecksums[i] = ""
 	}
 	us.mu.Unlock()
+
+	// **必须同时删 sidecar**（2026-11-30 修正）：恢复路径优先采信 sidecar，只清 session.json
+	// 的位会在重启后把这些块重新标为「已接收」（客户端于是不再重传坏块）。删除失败不阻断
+	// （恢复期仍有 `verifyTempChunks` 用内容复核兜底），但要留痕。
+	for _, i := range ss {
+		if err := os.Remove(us.chunkChecksumSidecarPath(uploadID, i)); err != nil && !os.IsNotExist(err) {
+			us.logger.Warn("删除分块校验值 sidecar 失败（恢复期将按内容复核）",
+				"upload_id", uploadID, "chunk_index", i, "error", err)
+		}
+	}
 
 	select {
 	case <-us.stopCh:
