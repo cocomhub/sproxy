@@ -2385,3 +2385,69 @@ func TestV2Modal_FocusTrappedAndRestored(t *testing.T) {
 		t.Fatalf("关闭后焦点未回到触发按钮（当前 %v）⇒ 读屏用户会失去上下文", cur)
 	}
 }
+
+// TestV2Console_NoInternalJargonInUISurface 锁「用户可见文案里不得出现内部迭代术语」。
+//
+// 背景（2026-11-28 体验审计实测）：概览副标题写着 `只读聚合；P3b 逐项接入其余分区`、
+// 存储水位写着 `quota 权威口径`、KPI 说明写着 `用户桶（不含内部桶）` / `轻量遍历统计`。
+// 这些是**给维护者看的实现细节**，出现在产品界面上会让用户读不懂（同一屏混用两种读者）。
+//
+// 判据（两层，避免"禁止词表"退化成漏报）：
+//  1. **用户可见文本**（innerText）不得命中内部术语表；
+//  2. 但技术口径**不得丢失**：对应元素必须带 title（维护者 hover 仍可看到原文）。
+func TestV2Console_NoInternalJargonInUISurface(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/overview"); err != nil {
+		t.Fatalf("打开概览: %v", err)
+	}
+	if err := waitLoc(page, "[data-cspane=overview] .kpi", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("概览未就绪: %v", err)
+	}
+
+	// ① 用户可见文本不得含内部术语。
+	hits, err := page.Evaluate(`() => {
+		const pat = /只读聚合|P\d+[a-z]b|权威口径|用户桶|轻量遍历/;
+		const out = [];
+		document.querySelectorAll('body *').forEach(el => {
+			if (el.children.length) { return; }
+			const t = (el.textContent || '').trim();
+			if (t && pat.test(t) && el.offsetParent !== null) { out.push(t.slice(0, 60)); }
+		});
+		return JSON.stringify(out.slice(0, 6));
+	}`, nil)
+	if err != nil {
+		t.Fatalf("扫描文案: %v", err)
+	}
+	if s := fmt.Sprint(hits); s != "[]" {
+		t.Fatalf("用户可见区域出现内部术语（应改用户语言 + 技术口径放 title）：%s", s)
+	}
+
+	// ② 技术口径不能丢：KPI 说明与存储水位 hint 必须带 title。
+	tech, err := page.Evaluate(`() => {
+		const kpis = [...document.querySelectorAll('[data-cspane=overview] .kpi .d')];
+		const withTitle = kpis.filter(d => (d.getAttribute('title') || '').length > 4).length;
+		const water = document.querySelector('[data-cspane=overview] .card-h .hint');
+		return JSON.stringify({kpis: kpis.length, withTitle, waterTitle: (water && water.getAttribute('title') || '').length});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("检查 title: %v", err)
+	}
+	var info struct {
+		Kpis       int `json:"kpis"`
+		WithTitle  int `json:"withTitle"`
+		WaterTitle int `json:"waterTitle"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(tech)), &info); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, tech)
+	}
+	if info.WithTitle < 3 {
+		t.Fatalf("技术口径被删掉了（只有 %d/%d 个 KPI 说明带 title）⇒ 维护者无法排障", info.WithTitle, info.Kpis)
+	}
+	if info.WaterTitle < 4 {
+		t.Fatalf("存储水位的技术口径 title 缺失（len=%d）", info.WaterTitle)
+	}
+}

@@ -276,7 +276,7 @@
           </nav>
           <div class="cs-body">
             <div class="toolbar" style="margin-bottom:12px">
-              <b>概览</b><span class="hint muted">只读聚合；P3b 逐项接入其余分区</span>
+              <b>概览</b><span class="hint muted" title="数据来自 /api/stats 与各分区接口的只读聚合">系统当前状态一览</span>
               <span style="flex:1"></span>
               <button class="btn" id="v2-cs-refresh" type="button">刷新</button>
             </div>
@@ -284,7 +284,7 @@
             <div id="v2-cs-state" class="banner" hidden role="status"></div>
             <div class="kpis" id="v2-cs-kpis"></div>
             <div class="card" style="margin-top:14px">
-              <div class="card-h"><h2>存储水位</h2><span class="hint">quota 权威口径</span></div>
+              <div class="card-h"><h2>存储水位</h2><span class="hint" title="口径：配额层（quota）为权威；不含回收站与历史版本">已用 / 上限</span></div>
               <div class="card-b" id="v2-cs-storage">加载中…</div>
             </div>
             <div class="card" style="margin-top:14px">
