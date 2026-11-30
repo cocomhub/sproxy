@@ -94,9 +94,17 @@
             <label class="btn btn-primary" for="v2-upload-input" data-i18n="upload">上传</label>
             <input id="v2-upload-input" type="file" multiple hidden>
             <button class="btn" id="v2-mkdir" type="button" data-i18n="mkdir">新建目录</button>
-            <button class="btn" id="v2-batch-delete" type="button" disabled data-i18n="deleteSel">删除所选</button>
-            <button class="btn btn-ghost" id="v2-batch-rename" type="button" disabled data-i18n="renameSel">重命名所选</button>
-            <button class="btn btn-ghost" id="v2-batch-archive" type="button" disabled data-i18n="archiveSel">打包下载</button>
+            <!-- 窄屏把批量操作收进「更多」菜单：实测 6 个按钮在 390px 下挤成 127px 三行，
+                 吃掉首屏高度（844 - 127 - 顶栏 ≈ 500px 才见到表格）。 -->
+            <span class="more-actions" id="v2-more-actions">
+              <button class="btn btn-ghost more-toggle" id="v2-more-toggle" type="button"
+                aria-label="更多批量操作" aria-expanded="false" aria-controls="v2-more-menu">更多 ▾</button>
+              <span class="more-menu" id="v2-more-menu" role="menu">
+                <button class="btn btn-ghost" id="v2-batch-delete" type="button" disabled data-i18n="deleteSel" role="menuitem">删除所选</button>
+                <button class="btn btn-ghost" id="v2-batch-rename" type="button" disabled data-i18n="renameSel" role="menuitem">重命名所选</button>
+                <button class="btn btn-ghost" id="v2-batch-archive" type="button" disabled data-i18n="archiveSel" role="menuitem">打包下载</button>
+              </span>
+            </span>
           </div>
           <div id="v2-files-state" class="banner" hidden role="status"></div>
           <div id="v2-pending" class="banner" hidden role="status">
