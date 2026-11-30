@@ -96,7 +96,7 @@ func TestR63_WaitWindowsAreRaceAware(t *testing.T) {
 		}
 		files++
 		scannedBytes += len(data)
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			if !raceWindowHardWaitRE.MatchString(line) {
 				continue
 			}
