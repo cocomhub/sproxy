@@ -1039,3 +1039,133 @@ func TestWriteFromStagedPath_LocalOnlyRecordsMetadata(t *testing.T) {
 		t.Fatal("远端写失败后对象已存在（staged 实现先写后报错）⇒ RemoteExisted 必须为 true")
 	}
 }
+
+// TestWriteFile_FailOpenPassthroughDropsStaleLocalOnly 锁定：fail-open 直传（容量预检失败、
+// 本次写入未进写穿）**成功**后，同路径描述旧内容的 `local_only` 必须被清除。
+//
+// 为什么必须清（与「事务内远端失败时保留 local_only」相反）：本次内容已在**远端成功**，
+// 该对象此刻的内容由本次字节决定；留着旧 `local_only` 会让 ① 读侧命中被覆盖的旧字节、
+// ② 补传把远端最新成功写入静默回滚、③ `Stat` 继续合成旧大小 ⇒ 外层 `trusted` 的写后交叉
+// 校验判「主文件与 meta 不一致」并删掉刚落的 sidecar（见
+// `pkg/volume/trusted/cache_meta_verify_test.go` 端到端回归）。
+func TestWriteFile_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 8) // 单条目上限 8B ⇒ 32B 写入预检失败 ⇒ 直传
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new-content"), 32, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("直传成功后旧的 local_only 必须清除（否则读侧返回被覆盖的旧字节）：%+v", e)
+	}
+	// 读侧必须回源拿到新内容，而不是命中旧副本。
+	if got := readAll(t, f, p); got != "new-content" {
+		t.Fatalf("读 = %q，want 新内容（不得命中被覆盖的旧 local_only）", got)
+	}
+	// 对象精确语义：同前缀的其它对象不受影响（`a.txt` 与 `a.txt/b` 是不同对象）。
+	sub := wholeRef(p + "/b")
+	storeEntry(t, pool, p+"/b", []byte("keep"), cache.StateLocalOnly)
+	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new-content"), 32, 0); err != nil {
+		t.Fatalf("WriteFile(2): %v", err)
+	}
+	if e, ok := entriesOf(t, pool, sub.Path); !ok || e.State != cache.StateLocalOnly {
+		t.Fatalf("直传失效必须对象精确，不得误伤 `%s`：%+v ok=%v", sub.Path, e, ok)
+	}
+}
+
+// TestWriteIfAbsent_FailOpenPassthroughDropsStaleLocalOnly 同口径覆盖 WriteIfAbsent 的
+// fail-open 分支（直传成功=远端本次确实写入 ⇒ 旧 local_only 描述被替换的内容）。
+func TestWriteIfAbsent_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	inner := &absentCapableFS{writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}}
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("new-content"), 32, 0)
+	if err != nil || !written {
+		t.Fatalf("WriteIfAbsent = (%v,%v)，want (true,nil)", written, err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("直传成功后旧的 local_only 必须清除：%+v", e)
+	}
+}
+
+// TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly 同口径覆盖 staged 复用写。
+func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.txt"
+	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(stagedPath, []byte("new-content"), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{})}
+	pool := newCachePool(t, 8)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 32, 0); err != nil {
+		t.Fatalf("WriteFromStagedPath: %v", err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("直传成功后旧的 local_only 必须清除：%+v", e)
+	}
+	if inner.received != "new-content" {
+		t.Fatalf("staged 内容应交给 inner，got %q", inner.received)
+	}
+}
+
+// TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates 锁定审查 P2：stagedPath 的
+// `os.Stat` 失败时本层提前直传（不消费输入），但直传**成功**时仍必须清掉被覆盖的旧
+// `local_only`——否则重演「Stat 合成 ⇒ trusted 删 sidecar」的同类缺陷。
+//
+// 窗口：`os.Stat` 与 inner 读同一路径之间（权限错判、并发出现、挂载瞬断）。
+func TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.bin"
+	pool := newCachePool(t, 1<<20)
+	inner := &stagedPathlessFS{fakeFS: newFakeFS(map[string][]byte{}), content: "fresh-content"}
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	// 不存在的 stagedPath ⇒ os.Stat 失败 ⇒ 走「提前直传」分支；inner 仍按契约自行读取。
+	if err := f.WriteFromStagedPath(t.Context(), p, filepath.Join(t.TempDir(), "absent.bin"), 13, 0); err != nil {
+		t.Fatalf("WriteFromStagedPath（stat 失败直传）: %v", err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("stat 失败但直传成功时，被覆盖的旧 local_only 必须清除：%+v", e)
+	}
+	if inner.received() != "fresh-content" {
+		t.Fatalf("inner 应收到本次内容，got %q", inner.received())
+	}
+}
+
+// stagedPathlessFS 实现 StagedPathReuse 但**不读 stagedPath**（模拟「stat 失败但 inner 仍能
+// 交付」的实现，如自身有重试/缓存）；用于覆盖 CachedFS 的 stat-失败早退分支。
+type stagedPathlessFS struct {
+	*fakeFS
+	content string
+	rmu     sync.Mutex
+	got     string
+}
+
+func (f *stagedPathlessFS) WriteFromStagedPath(_ context.Context, relPath, _ string, _, _ int64) error {
+	f.rmu.Lock()
+	f.got = f.content
+	f.rmu.Unlock()
+	f.mu.Lock()
+	f.files[relPath] = []byte(f.content)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *stagedPathlessFS) received() string {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	return f.got
+}

@@ -147,6 +147,14 @@ func (f *CacheFS) Stat(ctx context.Context, path string) (*syncpkg.Entry, error)
 	return f.inner.Stat(ctx, path)
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：本层只缓存 ListDir，不改写 Stat，等价转发。
+func (f *CacheFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
+	if ss, ok := f.inner.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, path)
+	}
+	return f.inner.Stat(ctx, path)
+}
+
 func (f *CacheFS) OpenRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	return f.inner.OpenRead(ctx, path)
 }
@@ -529,6 +537,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*CacheFS)(nil)
+	_ syncpkg.SourceStatter         = (*CacheFS)(nil)
 )
 
 // 编译期断言：CacheFS 必须转发「按内容反查」（R21/R24）。

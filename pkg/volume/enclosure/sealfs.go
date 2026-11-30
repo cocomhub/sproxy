@@ -109,6 +109,18 @@ func (s *SealFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
 	return s.FS.Stat(ctx, p)
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：**保留封印读判定**（被封路径仍按不存在处理），
+// 只跳过下层的合成改写——否则封印会在这条独立通道上被绕过。
+func (s *SealFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if err := s.readErr(p); err != nil {
+		return nil, err
+	}
+	if ss, ok := s.FS.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, p)
+	}
+	return s.FS.Stat(ctx, p)
+}
+
 // OpenRead 读：被封印（hidden）→ 不存在。
 func (s *SealFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
 	if err := s.readErr(p); err != nil {
@@ -529,6 +541,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*SealFS)(nil)
+	_ syncpkg.SourceStatter         = (*SealFS)(nil)
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24）。

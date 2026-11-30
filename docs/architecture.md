@@ -618,6 +618,29 @@ VolumeView(name, ViewUser)
   侧文件）的多文件快照（非 WAL；纯读不重写主快照；写序 local_only→分片→清单，代数不匹配时
   保守合并，绝不丢唯一副本）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
   Windows 降级为仅进程内互斥）；缓存故障一律 fail-open，不阻断启动与业务。
+- **写面失效的两套语义（不可混用）**：
+  - **前置失效**（`invalidateClean`，只清 `clean`/`unverified`）：用于「底层操作可能失败」的
+    写面（覆盖写穿、Rename/Move/Copy/Link 的目标、RegisterMeta 前）——失败时目标路径上的
+    `local_only` 是待补传的**唯一本地副本**，不能销毁。
+  - **直传成功后失效**（`invalidateAfterPassthrough`，**对象精确**清该对象的整份条目
+    **含 `local_only`**，不碰 `p/xxx` 这类同前缀的其它对象）：用于本层**放弃缓存写穿、把内容
+    完全交给 inner 直传**且远端已成功的分支
+    （`WriteFile`/`WriteIfAbsent`/`WriteFromStagedPath` 的 fail-open）。此时远端内容已由本次
+    字节决定，旧 `local_only` 描述的是被覆盖的字节——留着会让 ① 读侧命中旧内容、② 补传回滚
+    远端最新成功写入、③ `Stat` 继续合成旧大小使外层 `trusted` 的写后交叉校验删掉刚落的
+    sidecar（读路径从此无校验）。该路径先用 `Store.KeyCountForFile`（O(1)）判空跳过全表扫描
+    （20 万条目实测 135 ns/op vs 52 ms/op）。
+  - 事务内「远端失败 + 本地完整」仍转 `local_only`（远端未变，副本是唯一真相）：与上面的差别
+    不是状态本身，而是**远端是否已被本次写入替换**。
+  - **sidecar 与主文件的写序**：`trusted.Wrap` 恒在**主文件写入成功之后**才写 sidecar；主文件
+    失败则不落 sidecar，且**主动失效旧 sidecar**（旧 sidecar 描述的是被替换掉的内容：下层若
+    保留了本次的新字节——如缓存 `local_only`——读路径会按旧 sidecar 校验而恒失配，下载永久
+    失败；删 sidecar 退化为「无校验」，与 C1「宁可无校验、不可恒失配」同口径）。
+  - **内容校验取「非合成 Stat」**：`trusted` 的写后交叉校验与 `UpdateMetaExtra` 前置校验要
+    回答「**远端内容**是否仍与 sidecar 一致」，经 `sync.SourceStatter`（`SourceStat`，非合成）
+    取事实；不可用时回落普通 `Stat`。**不能**用 `sync.Innermost` 下探——那会剥掉封印
+    （`enclosure.SealFS` 读判定）与键映射（`PrefixFS`/`ownerFS`），让校验读到本不该可见的路径。
+    `SourceStatter` 在 `DecoratorCapabilities` 聚合接口内 ⇒ 新增装饰器漏转发会在编译期失败。
 
 ### staging provider
 

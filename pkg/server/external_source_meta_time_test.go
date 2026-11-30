@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +32,10 @@ func TestExternalDownloadSource_StatUsesMetaMTime(t *testing.T) {
 		t.Fatalf("mtime=%s want %s", st.ModTime(), want)
 	}
 
+	// 换 reader 同时重置请求内 memo（同一次请求里 reader 不会变；测试要验证回落分支）。
 	src.fileMeta = func(context.Context, string) (*meta.FileMeta, error) { return nil, context.DeadlineExceeded }
+	src.metaOnce = sync.Once{}
+	src.metaValue, src.metaErr = nil, nil
 	st, err = src.Stat(context.Background())
 	if err != nil {
 		t.Fatal(err)

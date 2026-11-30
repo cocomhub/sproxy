@@ -632,6 +632,14 @@ func (t *TrustedVolumeFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, e
 	return t.inner.Stat(ctx, p)
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，故等价转发；内层无该能力时回落普通 Stat。
+func (t *TrustedVolumeFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if ss, ok := t.inner.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, p)
+	}
+	return t.inner.Stat(ctx, p)
+}
+
 // OpenRead 打开读取（装饰器本身透传——逐分块校验在消费侧由
 // meta.VerifyReadSeeker 完成，不落每个卷）。
 func (t *TrustedVolumeFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
@@ -722,6 +730,18 @@ func (t *TrustedVolumeFS) writeWithMeta(ctx context.Context, key syncpkg.Logical
 		return ferr
 	}
 	if err := t.writeMain(ctx, key, rel, writeSrc, size, mtime, innerStaged); err != nil {
+		// 主文件写入失败 ⇒ **失效旧 sidecar**（审查 P1）。
+		//
+		// 旧 sidecar 描述的是**被替换掉的内容**，而它可能在两种情况下与当前可读内容不符：
+		//   - 下层是缓存装饰器：覆盖写远端瞬时失败时 `CachedFS` 会把完整的本地副本转
+		//     `local_only`（**本次的新字节**），而读路径命中本地不看状态 ⇒ 同一 rel 读得到
+		//     新内容，却按旧 sidecar 校验 ⇒ 长度不符 ⇒ 下载恒失败（实测复现 `ErrStaleMeta`）；
+		//   - 远端部分实现（s3 单 PUT / ftp STOR）无原子替换：失败后内容可能已是半新。
+		//
+		// 与既有 C1 原则一致（**宁可无校验，不可恒失配**）：sidecar 缺失 ⇒ 读侧不校验
+		// （可观测的降级）；sidecar 陈旧 ⇒ 该对象不可读（静默的永久故障）。远端主文件本身
+		// **不动**（删除会把「写失败」升级成数据丢失）。下次成功覆盖写会重新落 sidecar。
+		t.invalidateMeta(ctx, rel)
 		return err
 	}
 	// 尾块已由 Finish 收尾（Write 路径不足 chunkSize 的尾块 Finish 内 flush）。
@@ -820,7 +840,7 @@ func (t *TrustedVolumeFS) verifyWriteMeta(ctx context.Context, rel string, fm *m
 // 尾部是静默损坏高发区，代价单块而非整文件）。如实声明放弃的检出：「同 size 且末块相同、
 // 仅中段被并发覆盖」由读路径逐分块校验兜底（且并发同 rel 写本身无跨路径锁语义）。
 func (t *TrustedVolumeFS) metaContentMatches(ctx context.Context, rel string, fm *meta.FileMeta) error {
-	se, serr := t.inner.Stat(ctx, rel)
+	se, serr := t.sourceStat(ctx, rel)
 	if serr != nil || se == nil {
 		return nil // 主文件不可读（并发删除等）→ 无法复核，不误报
 	}
@@ -834,6 +854,7 @@ func (t *TrustedVolumeFS) metaContentMatches(ctx context.Context, rel string, fm
 	if !ok {
 		return nil // 无定点读能力：仅 size 判据
 	}
+
 	last := fm.Chunks[len(fm.Chunks)-1]
 	rc, oerr := rr.OpenRangeRead(ctx, rel, last.Offset, last.Size)
 	if oerr != nil {
@@ -849,6 +870,21 @@ func (t *TrustedVolumeFS) metaContentMatches(ctx context.Context, rel string, fm
 		return fmt.Errorf("末块 sha256 不一致（分块 %d）", last.Index)
 	}
 	return nil
+}
+
+// sourceStat 取「**底层事实**」的 Stat：优先 `sync.SourceStatter`（装饰链最外层的非合成
+// Stat 能力），不可用时回落 `inner.Stat`（旧链行为，fail-open）。
+//
+// 为什么不能直接用 `inner.Stat`：`CachedFS` 会对 `local_only` / `unverified && Rebuilt`
+// 合成**本地**的 size —— 而本函数的用途是「远端内容是否仍与 sidecar 一致」，读到合成值会
+// 把刚写好的正确 sidecar 判成陈旧并删除（实测复现，回归见
+// `pkg/volume/trusted/cache_meta_verify_test.go`）。能力通道而非 `Innermost`：后者会剥掉
+// 封印与键映射（见 `sync.SourceStatter` 的注释）。
+func (t *TrustedVolumeFS) sourceStat(ctx context.Context, rel string) (*syncpkg.Entry, error) {
+	if ss, ok := syncpkg.AssertSourceStatter(t.inner); ok {
+		return ss.SourceStat(ctx, rel)
+	}
+	return t.inner.Stat(ctx, rel)
 }
 
 // RegisterMeta 按调用方声明的 size+整文件 sha256 直接登记 meta（presign 直传）。
@@ -1117,6 +1153,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*TrustedVolumeFS)(nil)
+	_ syncpkg.SourceStatter         = (*TrustedVolumeFS)(nil)
 )
 
 // 编译期断言：TrustedVolumeFS 必须转发「按内容反查」（R21/R24，漏转发会静默降级）。

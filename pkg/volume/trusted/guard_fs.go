@@ -286,6 +286,19 @@ func (g *MetaBucketGuard) FileMeta(ctx context.Context, rel string) (*meta.FileM
 	return nil, fmt.Errorf("trusted: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：先过保留桶防护，再委托内层（不改写值）。
+
+// ChecksumAndSize 转发可选能力（R21）；同样先过保留桶防护。
+func (g *MetaBucketGuard) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if err := g.guardPath(p); err != nil {
+		return nil, err
+	}
+	if ss, ok := g.inner.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, p)
+	}
+	return g.inner.Stat(ctx, p)
+}
+
 // ChecksumAndSize 转发可选能力（R21）；同样先过保留桶防护。
 func (g *MetaBucketGuard) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
 	if err := g.guardPath(rel); err != nil {
@@ -441,6 +454,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*MetaBucketGuard)(nil)
+	_ syncpkg.SourceStatter         = (*MetaBucketGuard)(nil)
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24：透明装饰器必须转发，否则装配链上

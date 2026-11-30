@@ -1046,6 +1046,17 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 	return doomed, nil
 }
 
+// keyCountForPath 返回某卷内**单个远端对象**的条目数（整文件 + 全部窗口部分条目，O(1)）。
+//
+// 供「写面失效前的快路径判空」使用：直传路径在没有该对象任何条目时无需付出一次
+// O(条目数) 的状态库前缀遍历（池打满时会每次上传都走直传）。
+func (p *Pool) keyCountForPath(volume, path string) int {
+	if p == nil || p.store == nil {
+		return 0
+	}
+	return p.store.KeyCountForFile(ownerOf(path), volume, path)
+}
+
 // removeEntryFile 删除条目的物理文件（不存在视为成功；未知盘跳过）。
 //
 // **复用淘汰路径的删除前复核**（`removeEvictedFile`：普通文件 + size + mtime 三段）：

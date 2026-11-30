@@ -119,6 +119,22 @@ func (p *PrefixFS) Stat(ctx context.Context, path string) (*Entry, error) {
 	return p.entry(e), err
 }
 
+// SourceStat 转发「非合成 Stat」能力（R21/R24）：键映射后委托内层。
+//
+// 语义与 Stat 的差别只在**本层不改写**——PrefixFS 本就不改写 Stat 的值，这里保持同等映射
+// （空路径的「区域根」特例与 Stat 一致），使 trusted 的写后校验拿到同一视图上的底层事实。
+func (p *PrefixFS) SourceStat(ctx context.Context, path string) (*Entry, error) {
+	ss, ok := p.FS.(SourceStatter)
+	if !ok {
+		return p.Stat(ctx, path)
+	}
+	e, err := ss.SourceStat(ctx, p.Key(path))
+	if path == "" && e == nil && (err == nil || errors.Is(err, os.ErrNotExist)) {
+		return &Entry{Path: "", IsDir: true}, nil
+	}
+	return p.entry(e), err
+}
+
 // OpenRead 读文件（加前缀）。
 func (p *PrefixFS) OpenRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	return p.FS.OpenRead(ctx, p.Key(path))
@@ -395,6 +411,7 @@ var (
 	_ StorageInspector = (*PrefixFS)(nil)
 	_ TreeInspector    = (*PrefixFS)(nil)
 	_ DirMetaCleaner   = (*PrefixFS)(nil)
+	_ SourceStatter    = (*PrefixFS)(nil)
 )
 
 // 编译期契约：本装饰器必须支持 `DecoratorCapabilities` 的**全部**共同可选能力

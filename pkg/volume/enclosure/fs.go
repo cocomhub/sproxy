@@ -159,6 +159,7 @@ var (
 	_ syncpkg.StorageInspector = (*FS)(nil)
 	_ syncpkg.TreeInspector    = (*FS)(nil)
 	_ syncpkg.DirMetaCleaner   = (*FS)(nil)
+	_ syncpkg.SourceStatter    = (*FS)(nil)
 )
 
 // 编译期契约：本装饰器必须支持 `syncpkg.DecoratorCapabilities` 的**全部**共同可选能力

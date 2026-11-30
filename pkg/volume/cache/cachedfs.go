@@ -249,6 +249,20 @@ func (c *CachedFS) Stat(ctx context.Context, p string) (e *syncpkg.Entry, err er
 	return c.inner.Stat(ctx, p)
 }
 
+// SourceStat 实现 `sync.SourceStatter`：返回**底层事实**的 Stat，跳过本层的 `local_only`
+// / `unverified && Rebuilt` 元信息合成。
+//
+// 为什么必须提供：外层 `trusted` 的写后/前置交叉校验要回答「**远端内容**是否仍与 sidecar
+// 一致」，读到合成值会得出错误结论（典型后果：把刚写好的正确 sidecar 判成陈旧而删除，
+// 该对象此后读路径无校验）。消费方经 `sync.AssertSourceStatter` 取本能力，不可用时回落
+// 普通 `Stat`（旧链行为）。
+//
+// 语义等价于「若本层不在链上，内层会返回什么」：普通路径本来就直接透传（`Stat` 的透传
+// 分支），这里对**所有**路径一律透传，不做任何改写。
+func (c *CachedFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	return c.inner.Stat(ctx, p)
+}
+
 // recoverCachePanic 是缓存层所有**业务读/写入口**的统一 panic 兜底（P1-8）。
 //
 // 为什么必须 recover：`CachedFS` 挂在业务读路径上，panic 会穿透到 HTTP handler，把
@@ -812,6 +826,42 @@ func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	// 远端本就不存在 ⇒ 删除目标状态已满足，清掉本地 clean 残留后按成功返回。
 	c.invalidateClean(p)
 	return nil
+}
+
+// invalidateAfterPassthrough 是本层**放弃缓存写穿、把内容完全交给 inner 直传**成功后的
+// 统一收尾：按**对象精确**语义失效该远端对象在缓存里的全部条目（整文件 + 全部窗口部分
+// 条目，**含 `local_only`**）。
+//
+// 为什么必须连 `local_only` 一起清（而不是"保留唯一副本"）：本次写入**已在远端成功**，
+// 该对象此刻的内容由本次字节决定；同路径遗留的 `local_only` 描述的是**旧内容**：① 读侧仍
+// 会命中它（`OpenRead` 不看状态、直接读本地），返回已被覆盖的旧字节；② 补传流程会在远端正
+// 常时把它当作"待补传副本"，把远端最新成功写入静默回滚；③ `Stat` 会继续为该路径合成旧
+// 大小 —— 而外层 `trusted` 的写后交叉校验（`metaContentMatches`）正是用 `Stat` 复核，
+// 于是刚写好的正确 sidecar 被判"主文件与 meta 不一致"而删除，该对象从此无校验（实测复现，
+// 回归见 `pkg/volume/trusted/cache_meta_verify_test.go`）。
+//
+// 为什么不再按前缀清（旧实现顺带调了 `invalidateClean(p)`）：`p` 与 `p/xxx` 在对象存储里
+// 是**不同对象**，写 `p` 不改变 `p/xxx` 的内容 ⇒ 那些条目仍然有效，动它们只会白白损失命中率。
+//
+// 对象精确（而非前缀）语义保证不误伤 `a/b` 这类同前缀的其它对象。
+// 失效本身是 best-effort：缓存问题从不升级为业务错误（本次远端写入已成功）。
+//
+// **成本控制**：`InvalidateObject` 是状态库的 O(条目数) 遍历。直传路径在池打满
+// （`Reserve` 持续失败）时会**每次上传都走到这里**，40 万条目的池上不可接受 ⇒ 先用
+// **文件级索引**（`Store.KeyCountForFile`，O(1)）判该对象是否有任何条目（完整条目 + 全部
+// 窗口部分条目），没有就直接返回。策略拒绝 / 首写等直传主流场景本就无条目。
+func (c *CachedFS) invalidateAfterPassthrough(p string) {
+	c.sizeCache.invalidatePrefix(p)
+	if c.pool == nil {
+		return
+	}
+	trimmed := strings.Trim(p, "/")
+	if c.pool.keyCountForPath(c.opts.Volume, trimmed) == 0 {
+		return // 该对象在缓存里没有任何条目：无需失效
+	}
+	if _, err := c.pool.InvalidateObject(c.opts.Volume, trimmed); err != nil {
+		slog.Warn("缓存对象失效失败（不阻断业务）", "volume", c.opts.Volume, "path", p, "error", err)
+	}
 }
 
 // invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 local_only**（best-effort）。
@@ -1432,5 +1482,6 @@ var (
 	_ syncpkg.OrphanAuditor         = (*CachedFS)(nil)
 	_ syncpkg.MetaAuditor           = (*CachedFS)(nil)
 	_ meta.Provider                 = (*CachedFS)(nil)
+	_ syncpkg.SourceStatter         = (*CachedFS)(nil)
 	_ meta.ChecksumProvider         = (*CachedFS)(nil)
 )

@@ -21,6 +21,14 @@ import (
 // 需 Capability 探测）。
 func (q *quotaLocalFS) Inner() syncpkg.FS { return q.inner }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，等价转发。
+func (q *quotaLocalFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
+	if ss, ok := q.inner.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, path)
+	}
+	return q.inner.Stat(ctx, path)
+}
+
 // WriteIfAbsent 转发（配额预留仅在真实写入分支上做，见 WriteFile）。
 func (q *quotaLocalFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
 	wa, ok := q.inner.(syncpkg.WriteIfAbsent)
@@ -200,4 +208,5 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*quotaLocalFS)(nil)
+	_ syncpkg.SourceStatter         = (*quotaLocalFS)(nil)
 )
