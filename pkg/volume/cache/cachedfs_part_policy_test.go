@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	stdfs "io/fs"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -213,8 +214,15 @@ func TestPartWhole_RangeBoundariesUnchanged(t *testing.T) {
 	if len(b) != 0 {
 		t.Fatalf("空区间应返回空流：%q", b)
 	}
-	if _, err := f.OpenRangeRead(ctx, p, 8, 5); err == nil {
-		t.Fatal("offset+size 越出文件大小必须报错")
+	// 空/非法区间不得回源（越界是 fail-open 特例，单独在下面验）。
+	if calls := inner.rangeCalls(); len(calls) != 0 {
+		t.Fatalf("空区间/非法区间不得回源：calls=%+v", calls)
+	}
+	// 越界 fail-open：缓存不得制造读失败（远端大小可能滞后），由 inner 决定结果。
+	if rcOut, oerr := f.OpenRangeRead(ctx, p, 8, 5); oerr != nil && strings.Contains(oerr.Error(), "cache: 区间") {
+		t.Fatalf("越界应由 inner 决定，不能由缓存报错: %v", oerr)
+	} else if oerr == nil {
+		_ = rcOut.Close()
 	}
 	if _, err := f.OpenRangeRead(ctx, p, -1, 1); err == nil {
 		t.Fatal("负 offset 必须报错")
@@ -224,8 +232,5 @@ func TestPartWhole_RangeBoundariesUnchanged(t *testing.T) {
 	}
 	if _, err := f.OpenRangeRead(ctx, "alice/user/docs/missing.bin", 0, 1); !errors.Is(err, stdfs.ErrNotExist) {
 		t.Fatalf("不存在的文件必须表达 ErrNotExist，got %v", err)
-	}
-	if calls := inner.rangeCalls(); len(calls) != 0 {
-		t.Fatalf("空区间/非法区间不得回源：calls=%+v", calls)
 	}
 }

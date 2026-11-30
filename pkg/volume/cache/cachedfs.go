@@ -476,7 +476,12 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 		return nil, err
 	}
 	if end > fileSize {
-		return nil, fmt.Errorf("cache: 区间 [%d,+%d) 越出文件大小 %d（%q）", offset, size, fileSize, p)
+		// 请求区间超出**远端 Stat 报的大小**：外部后端（百度网盘等）的大小可能滞后/近似
+		// （新写入对象可见性延迟），此时若硬性报错，会把本来可读的读变成失败——违反
+		// 「缓存故障一律 fail-open」契约（2026-11-30 生产实测：secretdata 段读被这条校验
+		// 打断，`范围读取失败（无 parity 可恢复…）`，同一路径禁用缓存后读取正常）。
+		// 改为直读请求区间：真实越界时由 inner 自己给出错误/短读（与无缓存路径一致）。
+		return c.passThroughRange(ctx, p, offset, size)
 	}
 	ref, decision, cached := c.cacheableRef(p, fileSize)
 	if !cached {
