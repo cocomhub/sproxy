@@ -105,6 +105,7 @@
     box.textContent = '';
     var files = s && s.disk_usage ? s.disk_usage.total_files : 0;
     var size = s && s.disk_usage ? s.disk_usage.total_size : 0;
+    overviewState.files = Number(files) || 0;
     // 用户语言在前，技术口径收进 title（维护者 hover 仍可见，不再占用户视线）。
     box.appendChild(kpi('文件数', String(files || 0), '已保存的文件',
       '口径：用户桶（不含 chunk/version/cloud 等内部桶）'));
@@ -149,6 +150,7 @@
         r.appendChild(k); r.appendChild(v);
         usage.appendChild(r);
       });
+    renderNextSteps();
   }
 
   function renderVolumes(body) {
@@ -170,6 +172,8 @@
     });
     var empty = el('v2-cs-volumes-empty');
     if (empty) { empty.hidden = list.length > 0; }
+    overviewState.volumes = list.length;
+    renderNextSteps();
   }
 
   function renderAudit(body) {
@@ -757,11 +761,57 @@
       .then(function (body) {
         issues.all = (body && body.items) || [];
         renderIssues(visibleIssues());
+        overviewState.issues = issues.all.length;
+        renderNextSteps();
       })
       .catch(function (e) { banner('warn', '待处理事项加载失败：' + (e.message || e)); });
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
+  /**
+   * renderNextSteps 渲染「下一步」建议（至多 3 条，全部可点击导航）。
+   *
+   * 数据来自概览已拿到的统计 + 卷数 + 失败任务数 + 事项数（不额外请求，
+   * 避免为了"建议"多打 4 个接口）。任一项拿不到就按 0 处理（纯函数侧已归一）。
+   */
+  function renderNextSteps() {
+    var box = el('v2-cs-next');
+    if (!box) { return; }
+    var mod = window.v2next;
+    if (!mod) { return; }
+    box.textContent = '';
+    var steps = mod.nextSteps({
+      volumes: overviewState.volumes,
+      files: overviewState.files,
+      failedTasks: overviewState.failedTasks,
+      issues: overviewState.issues,
+      shares: overviewState.shares,
+      trash: overviewState.trash
+    }, 3);
+    steps.forEach(function (s) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn next-step';
+      b.setAttribute('data-next', s.kind);
+      var strong = document.createElement('b');
+      strong.textContent = s.label;
+      var hint = document.createElement('span');
+      hint.className = 'muted';
+      hint.textContent = s.hint;
+      b.appendChild(strong);
+      b.appendChild(hint);
+      b.addEventListener('click', function () {
+        if (s.target) { location.hash = s.target; }
+      });
+      box.appendChild(b);
+    });
+    var card = el('v2-cs-next-card');
+    if (card) { card.hidden = steps.length === 0; }
+  }
+
+  /** overviewState 汇集概览各处数据（供「下一步」与 KPI 联动；缺项一律 0）。 */
+  var overviewState = { volumes: 0, files: 0, failedTasks: 0, issues: 0, shares: 0, trash: 0 };
+
   function loadTrend() {
     var box = el('v2-cs-trend');
     if (!box) { return; }
@@ -774,6 +824,8 @@
           return !isNaN(ts) && ts >= since;
         }).length;
         if (v) { v.textContent = String(n); }
+        overviewState.failedTasks = n;
+        renderNextSteps();
       })
       .catch(function () { if (v) { v.textContent = '—'; } });
   }

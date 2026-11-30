@@ -432,3 +432,14 @@ body {
 .help-sheet header h3 { margin: 0; font-size: 14px; flex: 1; }
 .help-sheet .sheet-body { padding: 12px 14px; display: grid; gap: 8px; font-size: 12.5px;
   overflow: auto; min-height: 0; }
+
+/* 「下一步」建议按钮：块状两行（label 粗体 + hint 次要），比一排普通按钮更容易扫读。
+   窄屏堆叠（不横向挤压），桌面并排三列。 */
+#v2-cs-next { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.next-step { display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  text-align: left; padding: 10px 12px; min-height: 32px; height: auto; white-space: normal;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); }
+.next-step:hover { background: var(--surface-hover); border-color: var(--accent); }
+.next-step b { font-size: 13px; font-weight: 650; }
+.next-step .muted { font-size: 11.5px; }
+@media (max-width: 900px) { #v2-cs-next { grid-template-columns: 1fr; } }

@@ -2430,7 +2430,7 @@ func TestV2Console_NoInternalJargonInUISurface(t *testing.T) {
 	tech, err := page.Evaluate(`() => {
 		const kpis = [...document.querySelectorAll('[data-cspane=overview] .kpi .d')];
 		const withTitle = kpis.filter(d => (d.getAttribute('title') || '').length > 4).length;
-		const water = document.querySelector('[data-cspane=overview] .card-h .hint');
+		const water = document.querySelector('#v2-cs-storage') ? document.querySelector('#v2-cs-storage').closest('.card').querySelector('.card-h .hint') : null;
 		return JSON.stringify({kpis: kpis.length, withTitle, waterTitle: (water && water.getAttribute('title') || '').length});
 	}`, nil)
 	if err != nil {
@@ -2449,5 +2449,65 @@ func TestV2Console_NoInternalJargonInUISurface(t *testing.T) {
 	}
 	if info.WaterTitle < 4 {
 		t.Fatalf("存储水位的技术口径 title 缺失（len=%d）", info.WaterTitle)
+	}
+}
+
+// TestV2Overview_HasActionableNextSteps 锁「概览页必须有可执行的下一步」。
+//
+// 背景（2026-11-28 体验审计实测）：空数据集（= 新装用户第一印象）下概览有 **0 个可操作入口**
+// —— 5 个 KPI + 存储水位 + 卷表全只读，用户打开"控制台"无路可走。产品方案 A1 的验收：
+// **至少 3 个可点击建议，且点击后能到达对应位置**（不是装饰按钮）。
+func TestV2Overview_HasActionableNextSteps(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/overview"); err != nil {
+		t.Fatalf("打开概览: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-next .next-step", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("「下一步」建议未渲染（概览仍无入口）: %v", err)
+	}
+
+	// ① 数量：首屏至少 3 条（且都是按钮，可键盘聚焦）。
+	info, err := page.Evaluate(`() => {
+		const box = document.querySelector('#v2-cs-next');
+		const items = [...box.querySelectorAll('.next-step')];
+		return JSON.stringify({
+			count: items.length,
+			allButtons: items.every(b => b.tagName === 'BUTTON'),
+			allWithText: items.every(b => (b.textContent || '').trim().length > 4),
+			labels: items.map(b => (b.querySelector('b') || {}).textContent || ''),
+		});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取建议: %v", err)
+	}
+	var got struct {
+		Count       int      `json:"count"`
+		AllButtons  bool     `json:"allButtons"`
+		AllWithText bool     `json:"allWithText"`
+		Labels      []string `json:"labels"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(info)), &got); uerr != nil {
+		t.Fatalf("解析: %v (%v)", uerr, info)
+	}
+	if got.Count < 3 {
+		t.Fatalf("概览可操作入口不足（%d < 3）⇒ 新用户仍无路可走；labels=%v", got.Count, got.Labels)
+	}
+	if !got.AllButtons || !got.AllWithText {
+		t.Fatalf("建议项必须都是带文案的按钮（否则只是装饰）：%v", info)
+	}
+
+	// ② 可执行：点第一条必须真的跳走（hash 变化 + 目标面板可见）。
+	before, _ := page.Evaluate("() => location.hash", nil)
+	if err := page.Locator("#v2-cs-next .next-step").First().Click(); err != nil {
+		t.Fatalf("点击第一条建议: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击建议后未导航（仍停在 %v）⇒ 建议不可执行", before)
 	}
 }

@@ -289,6 +289,8 @@ web-test:
 	@node --check web/static/v2/preview.js
 	@node --check web/static/v2/transfer.js
 	@node --check web/static/v2/cloud-table.js
+	@node --check web/static/v2/overview-next.js
+	@node --check web/static/v2/overview-next.test.js
 	@node --check web/static/v2/console.js
 	@node --check web/static/v2/audit-console.js
 	@node --check web/static/v2/audit-console.test.js
@@ -378,6 +380,7 @@ web-test:
 	node --test web/static/v2/files.test.js
 	node --test web/static/v2/files-ops.test.js
 	node --test web/static/v2/upload-chunked.test.js
+	node --test web/static/v2/overview-next.test.js
 	node --test web/static/v2/focus-trap.test.js
 	node --test web/static/v2/upload-pool.test.js
 	node --test web/static/app-render.test.js
