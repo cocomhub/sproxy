@@ -195,11 +195,21 @@ func presetSkeyID(t *testing.T, page playwright.Page, baseURL string, reg simple
 		t.Fatalf("首次导航: %v", serr)
 	}
 	// 三键一起预置（app.js 仅在 sproxy_access_key 存在时保留 id；缺 ak 会清空）。
+	//
+	// **不用 `location.reload()`**（flake 修复）：在 `Evaluate` 里触发 reload 会与脚本返回
+	// 值竞争——页面可能在 `Evaluate` 解析结果前开始卸载，报「Execution context was destroyed」；
+	// 且随后的 `waitLoc` 可能匹配到**旧文档**里仍挂着的 `#accessKey`（reload 尚未替换 DOM），
+	// 用例于是继续在旧页面上操作 ⇒ 后续 `Fill`/`Click` 落在已销毁的上下文，表现为
+	// 保存值异常（实测 CI 出现 `sproxy_access_key` 变成重复拼接）。改用 Playwright 的
+	// `Reload`：它等导航完成才返回，无竞态。
 	js := "sessionStorage.setItem('sproxy_access_key', '" + reg.AK + "');" +
 		"sessionStorage.setItem('sproxy_access_key_secret', '" + reg.SK + "');" +
-		"sessionStorage.setItem('sproxy_access_key_id', '" + reg.SkeyID + "'); location.reload();"
+		"sessionStorage.setItem('sproxy_access_key_id', '" + reg.SkeyID + "');"
 	if _, eerr := page.Evaluate(js); eerr != nil {
 		t.Fatalf("预置 skey-id: %v", eerr)
+	}
+	if _, rerr := page.Reload(playwright.PageReloadOptions{WaitUntil: playwright.WaitUntilStateLoad}); rerr != nil {
+		t.Fatalf("reload: %v", rerr)
 	}
 	// reload 后回到 auth-bar（凭据 id 已入 sessionStorage）。
 	if werr := waitLoc(page, "#accessKey", playwright.WaitForSelectorStateVisible, 8000); werr != nil {
