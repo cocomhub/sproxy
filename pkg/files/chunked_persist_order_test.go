@@ -61,7 +61,14 @@ func TestUploadStore_PersistOrdering_ConcurrentPersistsConvergeToNewest(t *testi
 	}
 	wg.Wait()
 
-	// 等所有异步持久化落盘完成（per-id 锁已保证拍序==写序；此等待只是确保 I/O 结束）。
+	// 按块 ack **不再**触发 session.json 重写（见 MarkChunkReceived：写放大平方级；每块持久
+	// 事实是 sidecar）。这里显式落一次，把内存最新态写盘——本用例的主题是「并发持久化收敛」，
+	// 不是「ack 顺带持久化」。
+	if err := us.PersistNow("conc-1"); err != nil {
+		t.Fatalf("PersistNow: %v", err)
+	}
+
+	// 等所有持久化落盘完成（per-id 锁已保证拍序==写序；此等待只是确保 I/O 结束）。
 	ok := testutil.WaitForBool(5*time.Second, func() bool {
 		return persistConverged(us, tmp, totalChunks)
 	})
