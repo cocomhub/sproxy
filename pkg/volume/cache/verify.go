@@ -305,6 +305,11 @@ func verifyDue(e Entry, ttl TTLFunc, nowNanos int64) bool {
 // 不匹配 ⇒ 本轮整组跳过——远端 Stat 反映的是**采样时刻**的远端，与改写后的组不再可比，
 // 继续用陈旧结论会误删新记录（C-1.5）。下一轮以新形态重新采样，最终一致。
 //
+// **刻意不含 `MissingRounds` / `StaleRounds`**：核对自己会在「判否定结论」时递增这两个
+// 计数并写回状态库（见 bumpEvidenceRounds），而随后的成组摘除仍要拿**同一个**指纹
+// 比对。把它们纳入指纹会让「自己刚写的计数」把自我比对打破 ⇒ 永远 `done=false`，
+// 判了陈旧却永不删。它们不改变远端比对结论，本就不属于「形态变了」。
+//
 // 上界：**持续被写的组每轮都会跳过**（每次写入都改变指纹），写停止后下一轮即恢复核对；
 // 外部带外改写（不改变本地记录）不影响指纹，照常核对。
 func groupFingerprint(entries []Entry) string {
@@ -408,46 +413,64 @@ func sortVerifiableGroups(groups []verifiableGroup, withDue bool) {
 	})
 }
 
-// verifyMissingRoundsRequired 是「判定远端不存在」所需的**连续轮次**（佐证阈值）。
+// verifyRoundsRequired 是「远端核对判定的否定结论」所需的**连续轮次**（佐证阈值）。
 //
-// 取 2：单轮误判（外部后端瞬时不可靠）不足以删除本地缓存；两轮仍缺失则基本可确证。
-const verifyMissingRoundsRequired = 2
+// 取 2：单轮误判（外部后端瞬时不可靠）不足以删除本地缓存；两轮仍如此则基本可确证。
+// 同一阈值用于两类否定结论：
+//   - 远端不存在（`Entry.MissingRounds`，2026-11-30 生产实测：5 条被误删 4 条）；
+//   - 远端内容已变（`Entry.StaleRounds`，依赖后端报的 size/mtime，同样可能滞后/近似）。
+const verifyRoundsRequired = 2
 
-// bumpMissingRoundsLocked 递增组内条目的缺失轮次并返回**最小**轮次（调用方持 p.mu）。
-// 组内任一成员尚未达到阈值 ⇒ 整组这轮都不删（成组语义：附属条目随主条目一起判定）。
-func (p *Pool) bumpMissingRoundsLocked(key affinityKey) int {
+// bumpEvidenceRounds 递增组内条目的「否定结论」轮次计数并返回**最小**轮次。
+//
+// **自行取锁**（与 clearEvidenceRoundsForKey 同口径，2026-12-01 修正）：早先的实现名为
+// `...Locked` 却在**不持锁**的调用点（applyVerifyResult / handleRemoteMissing）使用，
+// 内部经 `verifiableGroupLocked` 读了 `p.closed`/`p.rebuilding`/`p.pins` —— 而 `Pin`/`Unpin`
+// 正是持 p.mu 写这些字段 ⇒ 与并发读形成数据竞争（`p.pins` 是普通 map，读写并发可致崩溃）。
+//
+// pick 选出要递增的字段；组内任一成员未达阈值 ⇒ 整组本轮都不删（成组语义：附属条目随
+// 主条目一起判定）。
+func (p *Pool) bumpEvidenceRounds(key affinityKey, pick func(*Entry) *int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	group, ok := p.verifiableGroupLocked(key, time.Now())
 	if !ok {
 		return 0
 	}
-	least := verifyMissingRoundsRequired
-	for _, e := range group {
-		e.MissingRounds++
-		_ = p.store.Put(e)
-		if e.MissingRounds < least {
-			least = e.MissingRounds
+	least := verifyRoundsRequired
+	for i := range group {
+		e := &group[i]
+		ctr := pick(e)
+		*ctr++
+		_ = p.store.Put(*e)
+		if *ctr < least {
+			least = *ctr
 		}
 	}
 	return least
 }
 
-// clearMissingRoundsForKey 清零某组条目的缺失轮次（自行取锁）。
-func (p *Pool) clearMissingRoundsForKey(c verifyTarget) {
+// clearEvidenceRoundsForKey 清零某组条目的两类否定结论计数（自行取锁）。
+//
+// 两类一起清：进入本函数的语义是「本轮远端事实与本组一致」——缺失与陈旧都被推翻，
+// 各自计数都必须归零（否则交替抖动会累积到下一次误判）。
+func (p *Pool) clearEvidenceRoundsForKey(c verifyTarget) {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if group, ok := p.verifiableGroupLocked(key, time.Now()); ok {
-		p.clearMissingRoundsLocked(group)
+		p.clearEvidenceRoundsLocked(group)
 	}
 }
 
-// clearMissingRoundsLocked 在核对成功时清零缺失轮次（调用方持 p.mu）。
-func (p *Pool) clearMissingRoundsLocked(group []Entry) {
+// clearEvidenceRoundsLocked 在核对成功时清零两类否定结论计数（调用方持 p.mu）。
+func (p *Pool) clearEvidenceRoundsLocked(group []Entry) {
 	for _, e := range group {
-		if e.MissingRounds == 0 {
+		if e.MissingRounds == 0 && e.StaleRounds == 0 {
 			continue
 		}
 		e.MissingRounds = 0
+		e.StaleRounds = 0
 		_ = p.store.Put(e)
 	}
 }
@@ -471,23 +494,39 @@ func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFun
 	}
 }
 
-// applyVerifyResult 用远端事实判定组：一致 ⇒ 升 clean 并记录基线；陈旧 ⇒ 成组删。
+// applyVerifyResult 用远端事实判定组：一致 ⇒ 升 clean 并记录基线；陈旧 ⇒ 两轮佐证后成组删。
 //
 // **判定必须基于锁内重取的当前组**：远端 Stat 是网络调用（可能耗时数秒），期间组内可能
 // 新增/改写成员；拿请求前的候选快照做「陈旧 ⇒ 删组」授权会误删新成员（MEDIUM-3 安全
 // 审查）。classifyGroupLocked 在锁内重取整组并复核可核对性，统一由它给出判定。
+//
+// **陈旧同样需要两轮佐证**（与缺失对称，2026-12-01）：后端报的 size/mtime 可能滞后/近似，
+// 单轮不一致即删会让一次不可靠读数丢掉有效缓存。只有「连续两轮判陈旧」才成组删；
+// 任一轮判定一致 ⇒ 两类计数一起清零（见 clearEvidenceRoundsForKey）。
 func (p *Pool) applyVerifyResult(c verifyTarget, size, mtime int64) verifyResult {
-	// 本轮远端存在 ⇒ 清零缺失轮次（挂起中的「疑似缺失」被推翻，下一轮重新计数）。
-	p.clearMissingRoundsForKey(c)
 	stale, promoted, done := p.classifyGroupLocked(c, size, mtime)
 	if !done {
 		// 组在锁外 IO 期间被并发改写/移除（或出现受保护成员/被 pin）：本轮不改动。
 		return verifyResult{checked: 1}
 	}
-	if stale {
-		return p.removeStaleGroup(c, "远端内容已变化")
+	if !stale {
+		// 本轮远端与本组一致 ⇒ 缺失/陈旧两类计数一起清零并升 clean。
+		p.clearEvidenceRoundsForKey(c)
+		return verifyResult{checked: 1, promoted: promoted}
 	}
-	return verifyResult{checked: 1, promoted: promoted}
+	// 陈旧：先计数，未达阈值本轮不删（与 handleRemoteMissing 同一纪律）。
+	staleCtr := func(e *Entry) *int { return &e.StaleRounds }
+	if rounds := p.bumpEvidenceRounds(affinityKeyFor(c), staleCtr); rounds < verifyRoundsRequired {
+		slog.Warn("缓存核对判陈旧但轮次不足（保留，等待下一轮佐证）",
+			"path", c.remoteRel, "remote_size", size, "rounds", rounds)
+		return verifyResult{checked: 1}
+	}
+	return p.removeStaleGroup(c, "远端内容已变化")
+}
+
+// affinityKeyFor 返回核对目标对应的文件级键。
+func affinityKeyFor(c verifyTarget) affinityKey {
+	return affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 }
 
 // classifyGroupLocked 在锁内复核组状态：一致 ⇒ 升 clean、记录远端 mtime 基线、刷新核对时间；
@@ -595,10 +634,11 @@ func rootKnown(roots map[int]*cacheRoot, idx int) bool {
 // 该物理文件会被重建登记为 `unverified + Rebuilt`。核对时远端不存在 ⇒ 若一律删除，**唯一的
 // 本地副本就被永久删除**（数据丢失）。窗口碎片（Part!=nil）不保留：分片不可补传。
 func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
-	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
 	// 缺失需**连续两轮**佐证才删（见 Entry.MissingRounds）：外部后端的元信息查询可能瞬时
 	// 不可靠，一轮判定即删会把有效缓存清空（生产实测 4/5 条目被误删）。
-	if rounds := p.bumpMissingRoundsLocked(key); rounds < verifyMissingRoundsRequired {
+	key := affinityKeyFor(c)
+	missingCtr := func(e *Entry) *int { return &e.MissingRounds }
+	if rounds := p.bumpEvidenceRounds(key, missingCtr); rounds < verifyRoundsRequired {
 		return verifyResult{checked: 1}
 	}
 	// Lstat 在**池锁外**完成（见 probeSalvageGroup）：锁内只做状态复核与改写。

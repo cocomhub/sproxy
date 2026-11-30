@@ -182,12 +182,18 @@ func TestVerify_RemoteBaselineAcrossRounds(t *testing.T) {
 		t.Fatalf("基线未变不得删除：%+v", stats)
 	}
 	changed, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: remoteMTime + int64(time.Second)}})
-	stats, err = env.pool.VerifyOnce(context.Background(), 10, changed)
-	if err != nil {
-		t.Fatalf("第三轮 VerifyOnce: %v", err)
+	// 陈旧需两轮佐证（2026-12-01）：首轮只计数（保留），第二轮才清出。
+	for i := range 2 {
+		stats, err = env.pool.VerifyOnce(context.Background(), 10, changed)
+		if err != nil {
+			t.Fatalf("VerifyOnce(changed %d): %v", i, err)
+		}
+		if i == 0 && stats.Removed != 0 {
+			t.Fatalf("首轮判陈旧不得删（需两轮佐证）：%+v", stats)
+		}
 	}
 	if stats.Removed != 1 {
-		t.Fatalf("同尺寸覆盖（mtime 偏离基线）必须清出：%+v", stats)
+		t.Fatalf("同尺寸覆盖（mtime 偏离基线）连续两轮后必须清出：%+v", stats)
 	}
 	mustFileGone(t, env.pool, ref)
 }
@@ -337,9 +343,15 @@ func TestVerify_RemovesWholeGroupWhenOneEntryStale(t *testing.T) {
 		other.Path: {},                                             // 未登记 ⇒ fs.ErrNotExist
 	})
 
+	// 两类否定结论都需两轮佐证：首轮只计数（两条都保留），第二轮才整组清出。
+	if first, ferr := env.pool.VerifyOnce(context.Background(), 10, stat); ferr != nil {
+		t.Fatalf("VerifyOnce(1): %v", ferr)
+	} else if first.Removed != 0 {
+		t.Fatalf("首轮不得删除（需两轮佐证）：%+v", first)
+	}
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
 	if err != nil {
-		t.Fatalf("VerifyOnce: %v", err)
+		t.Fatalf("VerifyOnce(2): %v", err)
 	}
 	if stats.Removed != 3 || stats.Preserved != 0 {
 		t.Fatalf("stats = %+v，期望 removed=3（组 2 条 + 远端缺失 1 条）、preserved=0", stats)
@@ -500,8 +512,16 @@ func TestVerify_PartWindowBytes(t *testing.T) {
 				}
 				return
 			}
-			if stats.Removed != 1 {
-				t.Fatalf("stats = %+v，期望清出", stats)
+			// 陈旧同样需要两轮佐证：首轮只计数（保留），第二轮才清出。
+			if stats.Removed != 0 {
+				t.Fatalf("首轮不得因陈旧删条目（需两轮佐证），got %+v", stats)
+			}
+			again, aerr := env.pool.VerifyOnce(context.Background(), 10, stat)
+			if aerr != nil {
+				t.Fatalf("VerifyOnce(2): %v", aerr)
+			}
+			if again.Removed != 1 {
+				t.Fatalf("第二轮 stats = %+v，期望清出", again)
 			}
 			mustNotRecorded(t, env, ref)
 			mustFileGone(t, env.pool, ref)
@@ -535,8 +555,11 @@ func TestVerify_ReleasesAccounting(t *testing.T) {
 		recGone.Path: {size: recGone.Size + 1}, // 陈旧 ⇒ 删除
 		recKept.Path: {size: recKept.Size},     // 一致 ⇒ 保留
 	})
-	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat); err != nil {
-		t.Fatalf("VerifyOnce: %v", err)
+	// 陈旧需两轮佐证：首轮只计数，第二轮才删（记账在第二轮回填）。
+	for i := range 2 {
+		if _, err := env.pool.VerifyOnce(context.Background(), 10, stat); err != nil {
+			t.Fatalf("VerifyOnce(%d): %v", i, err)
+		}
 	}
 	// 已用应为 4 ⇒ 6 字节可再分配、7 字节不可。
 	if err := env.pool.Reserve(6); err != nil {
@@ -740,8 +763,11 @@ func TestVerify_PinnedGroupSkips(t *testing.T) {
 	mustRecorded(t, env, ref)
 
 	env.pool.Unpin(ref)
-	if _, err := env.pool.VerifyOnce(context.Background(), 10, stat); err != nil {
-		t.Fatalf("VerifyOnce: %v", err)
+	// 陈旧需两轮佐证：解除 pin 后第一轮只计数，第二轮才清出。
+	for i := range 2 {
+		if _, err := env.pool.VerifyOnce(context.Background(), 10, stat); err != nil {
+			t.Fatalf("VerifyOnce(%d): %v", i, err)
+		}
 	}
 	mustNotRecorded(t, env, ref)
 	mustFileGone(t, env.pool, ref)
@@ -855,6 +881,9 @@ func TestVerifyWorker_ConcurrentStartKeepsSingleLoop(t *testing.T) {
 
 // verifyRoundsAsNeeded 跑核对：远端**不存在**的判定需要两轮佐证（Entry.MissingRounds），
 // 其它场景一轮即定论。返回**最后一轮**的统计。
+// verifyRoundsAsNeeded 跑「否定结论需两轮佐证」的用例：首轮必须**不改动**（不删、不转、
+// 不升），第二轮才给出最终结果。缺失与陈旧两类否定结论都走这条路径（2026-12-01：陈旧也
+// 需要两轮佐证，见 applyVerifyResult）。
 func verifyRoundsAsNeeded(t *testing.T, pool *cache.Pool, stat cache.StatFunc, replyErr error) cache.VerifyStats {
 	t.Helper()
 	ctx := context.Background()
@@ -862,11 +891,8 @@ func verifyRoundsAsNeeded(t *testing.T, pool *cache.Pool, stat cache.StatFunc, r
 	if err != nil {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
-	if !errors.Is(replyErr, fs.ErrNotExist) {
-		return first
-	}
-	if first.Removed != 0 || first.Preserved != 0 {
-		t.Fatalf("首轮不得因「远端不存在」删/转条目（需两轮佐证），got %+v", first)
+	if first.Removed != 0 || first.Preserved != 0 || first.Promoted != 0 {
+		t.Fatalf("首轮不得改动条目（否定结论需两轮佐证），got %+v", first)
 	}
 	second, serr := pool.VerifyOnce(ctx, 10, stat)
 	if serr != nil {
@@ -914,4 +940,105 @@ func TestVerify_RemoteMissingRequiresTwoRounds(t *testing.T) {
 	if _, ok := env.store.Get(ref); ok {
 		t.Fatal("连续两轮缺失后条目应被清出")
 	}
+}
+
+// TestVerify_RemoteSizeMismatchRequiresTwoRounds 锁定「远端大小不一致需连续两轮佐证」。
+//
+// 为什么（与 MissingRounds 同根因）：外部网盘的元信息**大小**同样可能滞后/近似（新对象
+// 可见性延迟、统计口径差异）。#1374 已为「判定不存在」加了双轮佐证，但「大小不一致 ⇒ 陈旧
+// ⇒ 删」仍是**单轮**判定——一次瞬时错报大小就会把有效缓存删掉，用户下次读又要整份回源。
+// 缓存是加速器：宁可多核一轮，也不要因一次不可靠读数损失命中。
+//
+// 判据（与缺失侧对称）：
+//   - 首轮不一致 ⇒ 只计数、**保留**（stats.Removed == 0）；
+//   - 次轮仍不一致 ⇒ 删；
+//   - 中途任一轮**恢复一致** ⇒ 计数清零并升 clean（不得累积到下一轮误删）。
+func TestVerify_RemoteSizeMismatchRequiresTwoRounds(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/stale-two-rounds")
+	storeUnverified(t, env.pool, ref, 5)
+	rec, ok := env.store.Get(ref)
+	if !ok {
+		t.Fatal("前置：条目必须存在")
+	}
+	wrong, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size + 1, mtime: verifyRemoteMTime}})
+	ctx := context.Background()
+
+	first, err := env.pool.VerifyOnce(ctx, 10, wrong)
+	if err != nil {
+		t.Fatalf("VerifyOnce(1): %v", err)
+	}
+	if first.Removed != 0 {
+		t.Fatalf("首轮大小不一致不得删（需两轮佐证），got %+v", first)
+	}
+	if _, ok := env.store.Get(ref); !ok {
+		t.Fatal("首轮后条目仍在（计数中）")
+	}
+
+	// 中途远端恢复一致 ⇒ 计数清零，条目升 clean。
+	good, _ := recordingStat(t, map[string]verifyRemote{rec.Path: {size: rec.Size, mtime: verifyRemoteMTime}})
+	mid, merr := env.pool.VerifyOnce(ctx, 10, good)
+	if merr != nil {
+		t.Fatalf("VerifyOnce(mid): %v", merr)
+	}
+	if mid.Removed != 0 || mid.Promoted != 1 {
+		t.Fatalf("恢复一致应升 clean 且不删，got %+v", mid)
+	}
+
+	// 再两轮不一致 ⇒ 删。
+	for i := range 2 {
+		if _, verr := env.pool.VerifyOnce(ctx, 10, wrong); verr != nil {
+			t.Fatalf("VerifyOnce(stale %d): %v", i, verr)
+		}
+	}
+	if _, ok := env.store.Get(ref); ok {
+		t.Fatal("连续两轮大小不一致后条目应被清出")
+	}
+	mustFileGone(t, env.pool, ref)
+}
+
+// TestVerify_ConcurrentWithPinIsRaceFree 锁定「核对路径读取 pin 状态时必须持池锁」。
+//
+// 背景（2026-12-01 自查）：`bumpEvidenceRounds` 早先名为 `...Locked` 却在**不持锁**的调用点
+// 使用，内部经 `verifiableGroupLocked` 读了 `p.pins` / `p.closed` / `p.rebuilding`，而
+// `Pin`/`Unpin` 正是持 `p.mu` 写这些字段——`p.pins` 是普通 map，读写并发可致崩溃。
+// 本用例让核对与 Pin/Unpin 并发跑，用 `-race` 作为判据（去掉池锁即报 DATA RACE）。
+//
+// 因为判据是竞态检测器而非时间，用例本身是确定性的：一旦有未同步的 map 读写，`-race`
+// 必然报告；没有则稳定通过。
+func TestVerify_ConcurrentWithPinIsRaceFree(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	refs := make([]cache.EntryRef, 0, 16)
+	for i := range 16 {
+		ref := evictRef("o/user/race-" + string(rune('a'+i)))
+		storeUnverified(t, env.pool, ref, 4)
+		refs = append(refs, ref)
+	}
+	// 远端报「大小不符」⇒ 走 bumpEvidenceRounds（曾是不持锁读 pins 的那条路径）。
+	stat, _ := recordingStat(t, map[string]verifyRemote{})
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, ref := range refs {
+				env.pool.Pin(ref)
+				env.pool.Unpin(ref)
+			}
+		}
+	})
+	for range 8 {
+		if _, err := env.pool.VerifyOnce(context.Background(), 16, stat); err != nil {
+			t.Fatalf("VerifyOnce: %v", err)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }
