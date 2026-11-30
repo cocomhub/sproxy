@@ -75,12 +75,21 @@
     box.textContent = text;
   }
 
-  function kpi(label, value, sub) {
+  /**
+   * kpi 渲染一个 KPI 卡。
+   *
+   * @param {string} label 用户可见标题
+   * @param {string} value 数值
+   * @param {string} sub 用户可读的补充说明
+   * @param {string} [tech] 技术口径（放 title，维护者仍可看到；不再占用户视线）
+   */
+  function kpi(label, value, sub, tech) {
     var box = document.createElement('div');
     box.className = 'kpi';
     var k = document.createElement('div'); k.className = 'k'; k.textContent = label;
     var v = document.createElement('div'); v.className = 'v num'; v.textContent = value;
     var d = document.createElement('div'); d.className = 'd muted'; d.textContent = sub || '';
+    if (tech) { d.title = tech; }
     box.appendChild(k); box.appendChild(v); box.appendChild(d);
     return box;
   }
@@ -96,9 +105,13 @@
     box.textContent = '';
     var files = s && s.disk_usage ? s.disk_usage.total_files : 0;
     var size = s && s.disk_usage ? s.disk_usage.total_size : 0;
-    box.appendChild(kpi('文件数', String(files || 0), '用户桶（不含内部桶）'));
-    box.appendChild(kpi('总大小', fmt.formatSize(size), '轻量遍历统计'));
-    box.appendChild(kpi('活跃连接', String((s && s.active_connections) || 0), '当前 HTTP/隧道'));
+    // 用户语言在前，技术口径收进 title（维护者 hover 仍可见，不再占用户视线）。
+    box.appendChild(kpi('文件数', String(files || 0), '已保存的文件',
+      '口径：用户桶（不含 chunk/version/cloud 等内部桶）'));
+    box.appendChild(kpi('总大小', fmt.formatSize(size), '文件占用空间',
+      '口径：轻量遍历（disk_usage.total_size），不含回收站与历史版本'));
+    box.appendChild(kpi('活跃连接', String((s && s.active_connections) || 0), '正在进行的连接',
+      '口径：当前 HTTP 与隧道连接数'));
     var rc = (s && s.request_counts) || {};
     box.appendChild(kpi('请求', String(rc.total || 0), '2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0)));
     var trend = kpi('近 1h 失败', '—', '云任务失败数');
