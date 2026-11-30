@@ -48,6 +48,14 @@ func (d *davMetaFS) logger() *slog.Logger {
 	return slog.Default()
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，等价转发。
+func (d *davMetaFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if ss, ok := d.FS.(syncpkg.SourceStatter); ok {
+		return ss.SourceStat(ctx, p)
+	}
+	return d.Stat(ctx, p)
+}
+
 // Inner 透明暴露（使 Innermost/ApplyStagingQuota 能下探到最内层原始卷能力）。
 func (d *davMetaFS) Inner() syncpkg.FS { return d.FS }
 
@@ -479,6 +487,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*davMetaFS)(nil)
+	_ syncpkg.SourceStatter         = (*davMetaFS)(nil)
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24：透明装饰器必须转发，否则装配链上断言恒失败 ⇒ 功能静默不可用 ✗）。

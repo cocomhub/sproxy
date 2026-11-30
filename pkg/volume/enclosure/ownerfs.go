@@ -208,6 +208,26 @@ func (o *ownerFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
 	return o.entry(e), nil
 }
 
+// SourceStat 转发「非合成 Stat」（R21/R24）：**保留 owner 键映射与严格段校验**（映射是安全
+// 边界，不得跳过），只跳过下层的合成改写并把结果翻译回调用方键空间。
+func (o *ownerFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	src, err := o.key(p)
+	if err != nil {
+		return nil, err
+	}
+	var e *syncpkg.Entry
+	var serr error
+	if ss, ok := o.FS.(syncpkg.SourceStatter); ok {
+		e, serr = ss.SourceStat(ctx, src)
+	} else {
+		e, serr = o.FS.Stat(ctx, src)
+	}
+	if serr != nil {
+		return nil, serr
+	}
+	return o.entry(e), nil
+}
+
 func (o *ownerFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
 	src, err := o.key(p)
 	if err != nil {
@@ -573,6 +593,7 @@ var (
 // ⇒ 新增可选能力（加入该聚合接口）会**在此处编译失败**，强制补齐转发。
 var (
 	_ syncpkg.DecoratorCapabilities = (*ownerFS)(nil)
+	_ syncpkg.SourceStatter         = (*ownerFS)(nil)
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24）。

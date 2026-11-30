@@ -1119,3 +1119,53 @@ func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T
 		t.Fatalf("staged 内容应交给 inner，got %q", inner.received)
 	}
 }
+
+// TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates 锁定审查 P2：stagedPath 的
+// `os.Stat` 失败时本层提前直传（不消费输入），但直传**成功**时仍必须清掉被覆盖的旧
+// `local_only`——否则重演「Stat 合成 ⇒ trusted 删 sidecar」的同类缺陷。
+//
+// 窗口：`os.Stat` 与 inner 读同一路径之间（权限错判、并发出现、挂载瞬断）。
+func TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/a.bin"
+	pool := newCachePool(t, 1<<20)
+	inner := &stagedPathlessFS{fakeFS: newFakeFS(map[string][]byte{}), content: "fresh-content"}
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+
+	// 不存在的 stagedPath ⇒ os.Stat 失败 ⇒ 走「提前直传」分支；inner 仍按契约自行读取。
+	if err := f.WriteFromStagedPath(t.Context(), p, filepath.Join(t.TempDir(), "absent.bin"), 13, 0); err != nil {
+		t.Fatalf("WriteFromStagedPath（stat 失败直传）: %v", err)
+	}
+	if e, ok := entriesOf(t, pool, p); ok {
+		t.Fatalf("stat 失败但直传成功时，被覆盖的旧 local_only 必须清除：%+v", e)
+	}
+	if inner.received() != "fresh-content" {
+		t.Fatalf("inner 应收到本次内容，got %q", inner.received())
+	}
+}
+
+// stagedPathlessFS 实现 StagedPathReuse 但**不读 stagedPath**（模拟「stat 失败但 inner 仍能
+// 交付」的实现，如自身有重试/缓存）；用于覆盖 CachedFS 的 stat-失败早退分支。
+type stagedPathlessFS struct {
+	*fakeFS
+	content string
+	rmu     sync.Mutex
+	got     string
+}
+
+func (f *stagedPathlessFS) WriteFromStagedPath(_ context.Context, relPath, _ string, _, _ int64) error {
+	f.rmu.Lock()
+	f.got = f.content
+	f.rmu.Unlock()
+	f.mu.Lock()
+	f.files[relPath] = []byte(f.content)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *stagedPathlessFS) received() string {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	return f.got
+}

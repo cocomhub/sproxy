@@ -126,8 +126,16 @@ func (c *CachedFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 	}
 	// stagedPath 必须可读：不可读时**不消费**任何输入（inner 会自己读它），直接透传其错误，
 	// 避免「缓存判定失败后仍把同一个有毒路径交给 inner」的两套语义分叉。
+	//
+	// 但**成功时仍须走直传收尾**（审查 P2）：`os.Stat` 与 inner 读之间是 TOCTOU 窗口
+	// （权限错判/并发出现），修复/竞态下 inner 可能写成功——此时本层同样把内容完全交给了
+	// inner，必须清掉该对象被覆盖的旧 `local_only`（否则重演 Stat 合成 ⇒ trusted 删 sidecar）。
 	if _, serr := os.Stat(stagedPath); serr != nil {
-		return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+		err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+		if err == nil {
+			c.invalidateAfterPassthrough(relPath)
+		}
+		return err
 	}
 	declared := stagedDeclaredSize(stagedPath, size)
 	h, cacheable := c.beginTeeWriteSafe(relPath, declared)

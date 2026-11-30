@@ -633,7 +633,14 @@ VolumeView(name, ViewUser)
   - 事务内「远端失败 + 本地完整」仍转 `local_only`（远端未变，副本是唯一真相）：与上面的差别
     不是状态本身，而是**远端是否已被本次写入替换**。
   - **sidecar 与主文件的写序**：`trusted.Wrap` 恒在**主文件写入成功之后**才写 sidecar；主文件
-    失败则不落 sidecar（否则 sidecar 描述远端不存在的内容，读侧按它校验恒失配）。
+    失败则不落 sidecar，且**主动失效旧 sidecar**（旧 sidecar 描述的是被替换掉的内容：下层若
+    保留了本次的新字节——如缓存 `local_only`——读路径会按旧 sidecar 校验而恒失配，下载永久
+    失败；删 sidecar 退化为「无校验」，与 C1「宁可无校验、不可恒失配」同口径）。
+  - **内容校验取「非合成 Stat」**：`trusted` 的写后交叉校验与 `UpdateMetaExtra` 前置校验要
+    回答「**远端内容**是否仍与 sidecar 一致」，经 `sync.SourceStatter`（`SourceStat`，非合成）
+    取事实；不可用时回落普通 `Stat`。**不能**用 `sync.Innermost` 下探——那会剥掉封印
+    （`enclosure.SealFS` 读判定）与键映射（`PrefixFS`/`ownerFS`），让校验读到本不该可见的路径。
+    `SourceStatter` 在 `DecoratorCapabilities` 聚合接口内 ⇒ 新增装饰器漏转发会在编译期失败。
 
 ### staging provider
 

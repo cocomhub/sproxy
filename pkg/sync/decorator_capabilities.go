@@ -54,6 +54,10 @@ type DecoratorCapabilities interface {
 	// MetaAuditor（只读元数据审计）：同属透明可转发能力 ⇒ 纳入聚合接口。
 	MetaAuditor
 
+	// SourceStatter（返回底层事实的 Stat，不合成）：**正是历史漏网点**的同类——
+	// trusted 的写后校验必须以它为准，漏转发会让校验重新读到 CachedFS 的合成值。
+	SourceStatter
+
 	// —— 跨包能力（`pkg/files/meta`）：**正是历史漏网点** ——
 	meta.Provider
 	meta.ChecksumProvider

@@ -156,3 +156,57 @@ func (f *failMainWriteFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey,
 	}
 	return errors.New("injected main-write failure")
 }
+
+// TestTrustedWriteMetaUsesSourceStatNotSynthesized 锁定 `sync.SourceStatter` 通道：写后交叉
+// 校验必须用**底层事实**的 size，而不是被缓存装饰器合成的本地预览大小。
+//
+// 这是 H1 的根因级加固（cache 侧失效只是消除一个来源）：只要链上有任何一层会改写 `Stat`，
+// 校验就可能读到「合成值 ⇒ 误删正确 sidecar」。本例用一个「Stat 恒返回旧大小、SourceStat
+// 返回真实大小」的内层直接模拟该形态，不依赖缓存实现细节。
+func TestTrustedWriteMetaUsesSourceStatNotSynthesized(t *testing.T) {
+	t.Parallel()
+	inner := &synthStatFS{LocalFS: syncpkg.NewLocalFS(t.TempDir(), nil), synthSize: 3}
+	tv := trusted.Wrap(inner, trusted.Options{})
+	const p = "user/a.bin"
+	body := "payload-of-sixteen"[:16]
+	if err := tv.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader(body), int64(len(body)), 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	pv, ok := tv.(meta.Provider)
+	if !ok {
+		t.Fatal("可信卷应实现 meta.Provider")
+	}
+	fm, ferr := pv.FileMeta(t.Context(), p)
+	if ferr != nil {
+		t.Fatalf("写成功后 sidecar 必须保留（不得因合成 size 被误删）：%v", ferr)
+	}
+	if fm.Size != int64(len(body)) {
+		t.Fatalf("sidecar.Size = %d，want %d", fm.Size, len(body))
+	}
+	// 对照：普通 Stat 仍是合成值 —— 证明本用例确实覆盖了合成形态（否则用例是假绿）。
+	if e, _ := inner.Stat(t.Context(), p); e == nil || e.Size != 3 {
+		t.Fatalf("前置条件失效：普通 Stat 应返回合成值 3，got %+v", e)
+	}
+}
+
+// synthStatFS 模拟「Stat 被本层改写、SourceStat 返回底层事实」的装饰器形态。
+type synthStatFS struct {
+	*syncpkg.LocalFS
+	synthSize int64
+}
+
+func (f *synthStatFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	e, err := f.LocalFS.Stat(ctx, p)
+	if err != nil || e == nil {
+		return e, err
+	}
+	clone := *e
+	clone.Size = f.synthSize
+	return &clone, nil
+}
+
+func (f *synthStatFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	return f.LocalFS.Stat(ctx, p)
+}
+
+var _ syncpkg.SourceStatter = (*synthStatFS)(nil)

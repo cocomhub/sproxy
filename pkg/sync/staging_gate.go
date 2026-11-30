@@ -97,6 +97,15 @@ func (g *StagingQuotaGateFS) ListDir(ctx context.Context, path string) ([]Entry,
 func (g *StagingQuotaGateFS) Stat(ctx context.Context, path string) (*Entry, error) {
 	return g.inner.Stat(ctx, path)
 }
+
+// SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，故等价转发；内层无该能力时
+// 回落普通 Stat（旧装饰器链，行为不变）。
+func (g *StagingQuotaGateFS) SourceStat(ctx context.Context, path string) (*Entry, error) {
+	if ss, ok := g.inner.(SourceStatter); ok {
+		return ss.SourceStat(ctx, path)
+	}
+	return g.inner.Stat(ctx, path)
+}
 func (g *StagingQuotaGateFS) OpenRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	return g.inner.OpenRead(ctx, path)
 }
@@ -421,6 +430,7 @@ var (
 	_ StorageInspector = (*StagingQuotaGateFS)(nil)
 	_ TreeInspector    = (*StagingQuotaGateFS)(nil)
 	_ DirMetaCleaner   = (*StagingQuotaGateFS)(nil)
+	_ SourceStatter    = (*StagingQuotaGateFS)(nil)
 )
 
 // 编译期契约：本装饰器必须支持 `DecoratorCapabilities` 的**全部**共同可选能力

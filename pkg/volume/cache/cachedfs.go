@@ -249,6 +249,20 @@ func (c *CachedFS) Stat(ctx context.Context, p string) (e *syncpkg.Entry, err er
 	return c.inner.Stat(ctx, p)
 }
 
+// SourceStat 实现 `sync.SourceStatter`：返回**底层事实**的 Stat，跳过本层的 `local_only`
+// / `unverified && Rebuilt` 元信息合成。
+//
+// 为什么必须提供：外层 `trusted` 的写后/前置交叉校验要回答「**远端内容**是否仍与 sidecar
+// 一致」，读到合成值会得出错误结论（典型后果：把刚写好的正确 sidecar 判成陈旧而删除，
+// 该对象此后读路径无校验）。消费方经 `sync.AssertSourceStatter` 取本能力，不可用时回落
+// 普通 `Stat`（旧链行为）。
+//
+// 语义等价于「若本层不在链上，内层会返回什么」：普通路径本来就直接透传（`Stat` 的透传
+// 分支），这里对**所有**路径一律透传，不做任何改写。
+func (c *CachedFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	return c.inner.Stat(ctx, p)
+}
+
 // recoverCachePanic 是缓存层所有**业务读/写入口**的统一 panic 兜底（P1-8）。
 //
 // 为什么必须 recover：`CachedFS` 挂在业务读路径上，panic 会穿透到 HTTP handler，把
@@ -1468,5 +1482,6 @@ var (
 	_ syncpkg.OrphanAuditor         = (*CachedFS)(nil)
 	_ syncpkg.MetaAuditor           = (*CachedFS)(nil)
 	_ meta.Provider                 = (*CachedFS)(nil)
+	_ syncpkg.SourceStatter         = (*CachedFS)(nil)
 	_ meta.ChecksumProvider         = (*CachedFS)(nil)
 )
