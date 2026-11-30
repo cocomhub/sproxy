@@ -136,6 +136,15 @@ type VolumeCacheExtra struct {
 	// （只告警 + 审计标注类别）；需要无条件整卷清除时用 `POST /api/cache/purge`
 	// （force 才放弃 local_only）。
 	PurgeOnDisable bool
+	// CipherPrefixes 是操作者**显式声明**的「该卷上只有密文」的子树前缀
+	// （`extra.cache.cipher_prefixes`，如 `["s"]`）。
+	//
+	// 用途：`secretdata` 的内容目标若不在 `<owner>/user/...` 之下（如既有布局
+	// `target: <卷>/s`），自动推导的密文放行判据（要求 user 桶）恒不命中 ⇒ 该卷缓存
+	// **永不生效**（2026-11-30 生产实测）。显式声明给这类既有布局一条**可证明安全**的出路：
+	// 装配层校验每个前缀必须落在某个 secretdata wrapper 的**封印子树**内（只有 wrapper
+	// 能写 ⇒ 内容只能是密文），校验失败即拒绝启动（fail-closed）。
+	CipherPrefixes []string
 }
 
 // CacheExtra 解析卷的 `extra.cache`。第二个返回值表示该段是否已声明（未声明/为 null 时
@@ -170,7 +179,64 @@ func (v VolumeConfig) CacheExtra() (VolumeCacheExtra, bool, error) {
 	if out.PurgeOnDisable, err = extraBoolField(m, "purge_on_disable"); err != nil {
 		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
 	}
+	if out.CipherPrefixes, err = extraStringListField(m, "cipher_prefixes"); err != nil {
+		return VolumeCacheExtra{}, true, fmt.Errorf("卷 %q 的 %w", v.Name, err)
+	}
 	return out, true, nil
+}
+
+// extraStringListField 读取 extra 子映射里的字符串列表（缺失/nil ⇒ nil；类型不符 ⇒ 错误），
+// 并做**结构校验**（非空、相对路径、无 `.`/`..` 段、无 `.sproxy-` 预留段、非 `.meta`）。
+func extraStringListField(m map[string]any, key string) ([]string, error) {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	var items []string
+	switch v := raw.(type) {
+	case []string:
+		items = v
+	case []any:
+		items = make([]string, 0, len(v))
+		for _, it := range v {
+			str, isStr := it.(string)
+			if !isStr {
+				return nil, fmt.Errorf("extra.cache.%s 的元素必须是字符串，当前 %T", key, it)
+			}
+			items = append(items, str)
+		}
+	default:
+		return nil, fmt.Errorf("extra.cache.%s 必须是字符串列表，当前 %T", key, raw)
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		pre, verr := normalizeCipherPrefix(it)
+		if verr != nil {
+			return nil, fmt.Errorf("extra.cache.%s: %w", key, verr)
+		}
+		out = append(out, pre)
+	}
+	return out, nil
+}
+
+// normalizeCipherPrefix 规范化并校验显式密文前缀（fail-closed：非法即报错，不静默跳过）。
+func normalizeCipherPrefix(raw string) (string, error) {
+	pre := strings.Trim(strings.TrimSpace(raw), "/")
+	if pre == "" {
+		return "", fmt.Errorf("前缀不能为空（整卷缓存请用 persist_private）")
+	}
+	if strings.HasSuffix(pre, ".meta") {
+		return "", fmt.Errorf("前缀 %q 不得指向 sidecar（.meta）", pre)
+	}
+	for seg := range strings.SplitSeq(pre, "/") {
+		switch {
+		case seg == "" || seg == "." || seg == "..":
+			return "", fmt.Errorf("前缀 %q 含非法路径段 %q", pre, seg)
+		case strings.HasPrefix(strings.ToLower(seg), ".sproxy-"):
+			return "", fmt.Errorf("前缀 %q 命中缓存预留命名空间（.sproxy-）", pre)
+		}
+	}
+	return pre, nil
 }
 
 // extraBoolField 读取 extra 子映射里的布尔键（缺失/nil ⇒ false；类型不符 ⇒ 错误）。

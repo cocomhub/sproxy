@@ -122,6 +122,15 @@ type BuiltinContext struct {
 	// 返回的前缀语义与 AllowPrivatePrefixes 完全一致（去首尾 `/`；空前缀不放行；前缀自身
 	// 必须是 user 桶）。
 	PrivatePrefixProvider func() []string
+	// ExplicitCipherPrefixesProvider 返回**操作者显式声明**的密文前缀
+	// （`extra.cache.cipher_prefixes`，装配层已校验它必须落在某 secretdata wrapper 的
+	// **封印子树**内 ⇒ 只有 wrapper 能写 ⇒ 内容只能是密文）。
+	//
+	// 与 AllowPrivatePrefixes/PrivatePrefixProvider 的差别：**不要求前缀自身属于 user 桶**。
+	// 密文容器路径形如 `s/<container>/...`，首段是容器/业务段而非 owner 桶；若沿用 user 桶
+	// 判据，`target: <卷>/s` 这类既有布局永远无法缓存（2026-11-30 生产实测：缓存恒不生效）。
+	// 结构性拒绝（空前缀、`.meta` 后缀、`.sproxy-` 预留段）仍然生效。
+	ExplicitCipherPrefixesProvider func() []string
 }
 
 // Policy 是编译后的只读缓存策略，构造后不再变化，可被多 goroutine 并发使用。
@@ -250,21 +259,62 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 // user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。空前缀**恒不放行**：整卷足迹（`<卷>:`）
 // 不做形态校验，不能据此宣称整卷密文专用；整卷缓存须显式 `persist_private`。
 func (b BuiltinContext) privatePrefixAllows(rel string) bool {
+	if b.autoPrefixAllows(rel) {
+		return true
+	}
+	return b.explicitPrefixAllows(rel)
+}
+
+// autoPrefixAllows 是**自动推导**通道（secretdata target/source）：前缀自身必须是 user 桶。
+func (b BuiltinContext) autoPrefixAllows(rel string) bool {
 	if len(b.AllowPrivatePrefixes) == 0 && b.PrivatePrefixProvider == nil {
 		return false
 	}
 	for _, pre := range b.privatePrefixes() {
 		pre = strings.Trim(pre, "/")
-		if pre == "" {
-			continue
-		}
-		if rel != pre && !strings.HasPrefix(rel, pre+"/") {
+		if pre == "" || !matchPrefix(rel, pre) {
 			continue
 		}
 		bucket, _, ok := volume.BucketOf(pre)
 		return ok && bucket == cacheableBucket
 	}
 	return false
+}
+
+// explicitPrefixAllows 是**操作者显式声明**通道（extra.cache.cipher_prefixes）：
+// 不查桶形态（装配层已校验封印子树），但仍拒绝空前缀、sidecar 后缀与预留命名空间。
+func (b BuiltinContext) explicitPrefixAllows(rel string) bool {
+	if b.ExplicitCipherPrefixesProvider == nil {
+		return false
+	}
+	for _, pre := range b.ExplicitCipherPrefixesProvider() {
+		pre = strings.Trim(strings.TrimSpace(pre), "/")
+		if !validExplicitCipherPrefix(pre) {
+			continue
+		}
+		if matchPrefix(rel, pre) {
+			return true
+		}
+	}
+	return false
+}
+
+// validExplicitCipherPrefix 报告显式前缀是否可安全放行（结构性判据，不查桶形态）。
+func validExplicitCipherPrefix(pre string) bool {
+	if pre == "" || strings.HasSuffix(pre, ".meta") {
+		return false
+	}
+	for seg := range strings.SplitSeq(pre, "/") {
+		if hasReservedPrefix(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchPrefix 报告 rel 是否等于前缀或落在其下（路径段边界）。
+func matchPrefix(rel, pre string) bool {
+	return rel == pre || strings.HasPrefix(rel, pre+"/")
 }
 
 // privatePrefixes 返回本次判定生效的前缀集合：静态声明 + 运行期实时来源（非 nil 时）。
