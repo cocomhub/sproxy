@@ -10,7 +10,9 @@
 <body>
 <div class="container" id="app">
   <h1>sproxy 文件管理</h1>
-  <a href="/ui/v2/" id="v2-entry-link" style="display:inline-block;margin:-8px 0 12px;font-size:13px;color:var(--text-link);text-decoration:none;">试用新版（v2 预览）→</a>
+  <!-- 新版提示条由 v2-entry-hint.js 动态插入（可关闭、不自动跳转；见
+       docs/designs/webui-v2-cutover-readiness.md §4）。此处保留静态链接作为**无 JS 兜底**。 -->
+  <a href="/ui/v2/" id="v2-entry-link" style="display:inline-block;margin:-8px 0 12px;font-size:13px;color:var(--text-link);text-decoration:none;">新版界面（v2）→</a>
   <div id="main-tab-bar">
     <button type="button" id="main-tab-files" class="main-tab active">文件</button>
     <button type="button" id="main-tab-transfer" class="main-tab">传输</button>
@@ -326,5 +328,7 @@
 <script src="trash-format.js"></script>
 <script src="video-player.js"></script>
 <script src="app.js"></script>
+<!-- v2 提示条：独立文件（旧页 app.js 不为此改动），挂到 h1 之后；用户关闭后不再出现。 -->
+<script src="v2-entry-hint.js"></script>
 </body>
 </html>
