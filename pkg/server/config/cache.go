@@ -401,10 +401,7 @@ func (c *Config) validateCachePools() error {
 	// 探测**（comparableCachePath 会 EvalSymlinks 各卷根与 storage_root），保持「默认不启用
 	// 缓存」这条主路径零 IO。卷级 extra.cache 的引用校验照常执行（悬空引用仍 fail-closed）。
 	if len(c.CachePools) == 0 {
-		if err := c.validateVolumeCacheExtras(); err != nil {
-			return err
-		}
-		return c.validateOneVolumePerCachePool()
+		return c.validateVolumeCacheExtras()
 	}
 	roots, err := cacheRootRefs(c)
 	if err != nil {
@@ -419,56 +416,15 @@ func (c *Config) validateCachePools() error {
 			return err
 		}
 	}
-	if err := c.validateVolumeCacheExtras(); err != nil {
-		return err
-	}
-	return c.validateOneVolumePerCachePool()
+	return c.validateVolumeCacheExtras()
 }
 
-// validateOneVolumePerCachePool 拒绝「同一池被多个远程卷引用」（Important-4，fail-closed）。
+// validateOneVolumePerCachePool 已移除。
 //
-// 为什么必须拒绝：缓存条目的**物理名不含卷名**（`EntryRef.LocalName()` 只由 owner/路径/窗口
-// 决定），两个卷在同一池内写入同一相对路径会**共用同一个物理文件**——A 卷回填的字节会被 B
-// 卷当成自己的缓存命中（错误数据），删除/失效也会互相误伤。池的多卷共池能力没有安全的
-// 归属方案（启动重建的归属推断只是按状态库记录回填），因此装配期直接拒绝，要求一池一卷。
-//
-// 作用对象：声明了 `extra.cache.pool` 的**远程内容卷**。本地卷忽略 extra.cache（不参与），
-// 包装/密钥卷（secretdata/secrets）自身不承载可缓存内容、其 extra.cache 不生效
-// （装配层一次性告警），不参与计数——目标卷与它的 secretdata wrapper 可以共用同一池。
-//
-// 运行期新建的用户卷不在本校验面内（配置静态段不可见）：其装饰路径由 `buildCachedFS`
-// 所在池的多卷语义兜底（新鲜度核对按「实际被装饰卷 >1」停用），这里只保证静态配置不失配。
-func (c *Config) validateOneVolumePerCachePool() error {
-	refs := make(map[string][]string, len(c.CachePools))
-	for i := range c.Volumes {
-		v := &c.Volumes[i]
-		if v.Type == "" || v.Type == volume.TypeLocal || cacheWrapperVolumeType(v.Type) {
-			continue
-		}
-		ex, ok, err := v.CacheExtra()
-		if err != nil || !ok || ex.Pool == "" {
-			continue
-		}
-		refs[ex.Pool] = append(refs[ex.Pool], v.Name)
-	}
-	for pool, vols := range refs {
-		if len(vols) > 1 {
-			return fmt.Errorf("cache_pools 池 %q 被多个远程卷引用（%s）：缓存物理名不含卷名，"+
-				"多卷共池会让不同卷的同相对路径共用同一份缓存文件（串卷读到错误内容）；"+
-				"请为每个卷分配独立池（一池一卷）", pool, strings.Join(vols, ", "))
-		}
-	}
-	return nil
-}
-
-// cacheWrapperVolumeType 报告该卷类型是「包装/密钥卷」（自身不承载可缓存内容）。
-//
-// 与 pkg/server 的 `isCacheWrapperType` 同口径（配置包不能反向 import 装配层）。这里只为
-// 「多卷共池」计数排除它们：这类卷的 extra.cache 在装配期被忽略（一次性告警），不产生缓存
-// 条目，因此与目标卷共池不会造成物理名碰撞。
-func cacheWrapperVolumeType(typ string) bool {
-	return typ == volume.TypeSecretdata || typ == "secrets"
-}
+// 历史上缓存条目的物理名不含卷名（`EntryRef.LocalName()` 只由 owner/路径/窗口派生），同池
+// 两卷写同一相对路径会共用同一物理文件（串卷）⇒ 曾在装配期 fail-closed 拒绝「一池多卷」。
+// 布局 v1 起物理路径含卷名段（`<卷名>/<路径>`、`.sproxy-parts/<卷名>/...`），同池多卷互不
+// 干扰，因此该限制与运行期止血守卫一并移除（`docs/config.md` 同步）。
 
 // validateCachePool 校验单池：身份/容量参数/各盘路径/规则。
 func validateCachePool(p *CachePoolConfig, idx int, seenNames map[string]struct{}, seenPaths *[]cachePathRef, roots []cacheRootRef) error {

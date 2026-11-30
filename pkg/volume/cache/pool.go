@@ -135,6 +135,26 @@ func (r *cacheRoot) open(rel string) (*os.File, error) { return r.h.Open(rel) }
 // Linux=openat2、其他 Unix=逐段 openat、Windows/js=Lstat+Open）。
 func (r *cacheRoot) openNoFollow(rel string) (*os.File, error) { return r.openNoFollowPlatform(rel) }
 
+// openEntryNames 按序打开条目可能存在的物理名（新布局在前，见 entryLocalNames），返回
+// 首个成功打开的句柄与所用相对名。全部不存在时返回最后一个 ErrNotExist。
+//
+// 旧布局迁移失败的 local_only（LegacyPath）由此获得读路径双路径兜底：新路径不存在时
+// 回落到不含卷名段的旧路径。
+func openEntryNames(root *cacheRoot, e Entry) (*os.File, string, error) {
+	names := entryLocalNames(e)
+	var firstErr error
+	for _, rel := range names {
+		f, oerr := root.openNoFollow(filepath.FromSlash(rel))
+		if oerr == nil {
+			return f, rel, nil
+		}
+		if firstErr == nil {
+			firstErr = oerr
+		}
+	}
+	return nil, "", firstErr
+}
+
 // abs 把 root 相对名拼成绝对路径（仅用于错误信息/日志，不用于 IO）。
 func (r *cacheRoot) abs(rel string) string {
 	if rel == "" || rel == "." {
@@ -413,7 +433,7 @@ func (p *Pool) Lookup(ref EntryRef) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	if info, lerr := root.h.Lstat(filepath.FromSlash(e.Ref().LocalName())); lerr != nil || !info.Mode().IsRegular() {
+	if info, lerr := lstatEntryNames(root, entryLocalNames(e)); lerr != nil || !info.Mode().IsRegular() {
 		if errors.Is(lerr, fs.ErrNotExist) && p.mayForgetMissing(e) {
 			p.forget(ref, e)
 		}
@@ -496,8 +516,9 @@ func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
 	}
 	// **拒绝符号链接**（P2-2）：保留旧 Lookup（Lstat 拒链接）的语义——缓存根内被放入的
 	// 链接不得让读路径读到另一份缓存文件的字节。Unix 走 openat2/逐段 openat（无 TOCTOU
-	// 窗口），Windows/js 走 Lstat+Open（窗口由启动期独占校验兜底）。
-	f, err := root.openNoFollow(filepath.FromSlash(e.Ref().LocalName()))
+	// 窗口），Windows/js 走 Lstat+Open（窗口由启动期独占校验兜底）。旧布局迁移失败的
+	// local_only（LegacyPath）在新路径不存在时回落到旧路径。
+	f, _, err := openEntryNames(root, e)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && p.mayForgetMissing(e) {
 			p.forget(ref, e)
@@ -1038,12 +1059,7 @@ func (p *Pool) removeEntryFile(e Entry) error {
 	if !ok {
 		return nil
 	}
-	return removeEvictedFile(evictedFile{
-		root:  root,
-		rel:   e.Ref().LocalName(),
-		size:  nonNegative(e.Size),
-		mtime: e.MTime,
-	})
+	return removeEvictedFile(evictedFileFromEntry(root, e))
 }
 
 // Close 停止接受新写入、落盘状态库并关闭全部盘根句柄（幂等）。在途写句柄由调用方负责

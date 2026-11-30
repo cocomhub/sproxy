@@ -28,11 +28,9 @@
 //     记一次性 Warn 说明「该卷不会被缓存」及其原因；`extra.secret_url` 只做
 //     scheme/归属校验（密钥材料不算内容来源），非法引用一次性 Warn。
 //   - 池的 `Volumes` 声明（`cache.Config.Volumes`，来自 `cache_pools` 与卷 `extra.cache.pool`
-//     的交叉引用）是重建期条目归属的权威：池已声明卷集合但**不含**当前卷 ⇒ 不装饰
-//     （否则重启重建会把 A 卷的物理文件归属给 B 卷）；空声明（用户卷专用池）允许装饰，
-//     但重启后盘上条目无法归属（缓存可丢弃，不影响正确性）。空声明池另由
-//     `poolOccupiedByOtherVolume` 止血：已被其它**已装饰**卷占用 ⇒ 本卷返回 raw
-//     （一池一卷；**关闭态仍占名额**，只有删除卷才释放）。
+//     的交叉引用）是重建期**旧布局**迁移的归属约束：池已声明卷集合但**不含**当前卷 ⇒
+//     不装饰（避免把已下线卷的内容当作本卷缓存）；空声明（用户卷专用池）允许装饰。
+//     布局 v1 起物理路径含卷名段，新布局条目按首段确定性归属，**同池多卷受支持**。
 //   - 一切构造失败（池缺失/策略非法/CachedFS 参数非法）**fail-open 返回 raw**：缓存是
 //     加速层，绝不因缓存问题阻断卷装配或业务读写。
 
@@ -137,9 +135,10 @@ type cacheWiring struct {
 	// liveCFS 是「卷名 → 已装配的缓存装饰器」。运行期开关（settings 分区）只改这里的
 	// 实例（`SetEnabled`），不重建装饰链；卷删除/同名重建时随 forgetVolume 摘除。
 	liveCFS map[string]*cache.CachedFS
-	// decorateMu 串行化「多卷共池守卫 + 装饰器登记」（见 buildCachedFS）：守卫的
-	// 「检查池是否已被占用 → 占位（rememberCachedFS）」必须原子，否则并发装饰同池两卷会
-	// 都看到空集合而双双通过。装饰只发生在装配期/建卷期，代价可忽略。
+	// decorateMu 串行化「装饰器构造 + 登记」（见 buildCachedFS）：构造后的 `rememberCachedFS`
+	// 必须与其它装饰/删除卷互斥，避免并发装饰同一卷时出现「后登记的旧实例覆盖新实例」或与
+	// forgetVolume 的摘除交错。装饰只发生在装配期/建卷期，代价可忽略。
+	// （历史用途：多卷共池运行期守卫「检查占用 → 占位」的原子性；布局 v1 起已不再需要守卫。）
 	decorateMu sync.Mutex
 	// settings 是卷设置持久化后端（`AttachVolumeSettingsStores` 装配完成后绑定；
 	// nil = 未绑定/无持久化 ⇒ 设置分区只读）。
@@ -769,21 +768,9 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 		w.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
 		return nil, false
 	}
-	// 多卷共池**运行期止血**（过渡方案）：缓存条目的物理名不含卷名，同池两卷写同一相对
-	// 路径会共用同一物理文件（串卷读写/误删）。静态配置已由
-	// `validateOneVolumePerCachePool` fail-closed；但 `declared==0` 的「用户卷专用池」不在
-	// 静态校验面内（运行期用户卷对配置不可见），因此这里在装饰前再拦一次：池已被**其它
-	// 已装饰卷**占用 ⇒ 本卷不装饰（返回 raw，纯透传），一次性 Warn。
-	//
-	// 排除：仅当前卷自身（幂等重装饰）。关闭态卷**仍占名额**（与静态校验同口径，且避免
-	// 「关闭 → 第二卷进来 → 重新开启」造出两卷启用态）。
-	// 后续收敛方案是「物理路径含卷名」，届时可移除本守卫（并同步 docs/config.md）。
-	if other, occupied := w.poolOccupiedByOtherVolume(ex.Pool, name); occupied {
-		w.warnOnce("cache-pool-multivol:"+name,
-			"同一缓存池已被其它卷使用，本卷跳过缓存（物理名不含卷名，暂不支持一池多卷）",
-			"pool", ex.Pool, "volume", name, "other", other)
-		return nil, false
-	}
+	// 多卷共池是**受支持**的（布局 v1 物理路径含卷名段：`<卷名>/<路径>`、
+	// `.sproxy-parts/<卷名>/...`）⇒ 同池两卷同相对路径互不覆盖，无需运行期互斥守卫。
+	// 静态配置校验的同池限制（历史 `validateOneVolumePerCachePool`）已一并移除。
 	policy, err := w.policyFor(ex.Pool, name, ex.PersistPrivate, provider)
 	if err != nil {
 		w.log.Warn("缓存策略不可用，跳过缓存", "volume", name, "pool", ex.Pool, "error", err)
@@ -822,28 +809,6 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 装饰后按卷再触发一次补传（幂等、单飞、异步；失败只 Warn），与核对 worker 同构。
 	w.tryRecoverVolume(name)
 	return cfs, true
-}
-
-// poolOccupiedByOtherVolume 报告该池是否已被**其它已装饰卷**占用，并返回那个卷名。
-//
-// 用于多卷共池的运行期止血（见 `buildCachedFS` 与 `updateCacheSettings`）：物理名不含卷名
-// ⇒ 同池多卷不安全。**关闭态卷同样占名额**（与静态校验「`enabled:false` 的引用同样计数」
-// 同口径）：关闭只是开关，装饰器与其名下已有条目仍在，若允许第二卷进入，重新开启即无窗口地
-// 回到两卷启用态；因此不按启用状态放开，宁可让新卷提前拿到 raw/409。排除当前卷自身
-// （幂等重装饰/重复开关不得被自己挡住）。
-func (w *cacheWiring) poolOccupiedByOtherVolume(poolName, self string) (string, bool) {
-	for _, other := range w.decoratedVolumesForPool(poolName) {
-		if other == self {
-			continue
-		}
-		// liveCFS 枚举理论上恒非 nil；与 forgetVolume 并发时可能刚被摘除 ⇒ 视为未占用
-		// （它已不再装饰，不构成物理名竞争）。
-		if w.cachedFS(other) == nil {
-			continue
-		}
-		return other, true
-	}
-	return "", false
 }
 
 // rememberCachedFS 登记某卷当前生效的装饰器实例（供运行期开关直接下发）。

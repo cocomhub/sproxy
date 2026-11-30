@@ -274,16 +274,7 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 	if err != nil {
 		return 0, "", err
 	}
-	// 开启路径的**同池互斥**（P1）：关闭态卷仍占名额（见 poolOccupiedByOtherVolume），
-	// 因此正常流程下占用卷重开启不会触发这里；但「关闭态卷关闭期间另一卷已进入（历史状态/
-	// 手工置灰）」必须 fail-closed，否则会无窗口地造出两卷启用态（串卷读到错误数据）。
-	// 在**落盘前**拒绝：不留下「已持久化但未生效」的开关。
-	if *o.Enabled {
-		if other, busy := w.poolOccupiedByOtherVolume(ex.Pool, name); busy {
-			return 0, "", fmt.Errorf("%w: 池 %q 已被卷 %q 使用（一池一卷），本卷无法开启缓存",
-				errCachePoolOccupied, ex.Pool, other)
-		}
-	}
+	// 同池多卷受支持（布局 v1 物理路径含卷名段）⇒ 开启路径无需互斥校验。
 	_, curVer, lerr := store.Load(ctx, cacheSettingsStoreKey(name))
 	if lerr != nil {
 		return 0, "", fmt.Errorf("读取当前缓存开关版本: %w", lerr)
@@ -301,17 +292,8 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 	return newVer, "", nil
 }
 
-// cacheSectionUnsupportedErr 生成「本卷无 cache 分区」的 405 错误，并在**被多卷守卫
-// 跳过**时点名占用卷（避免运维误以为是「没配缓存」而反复重试）。
+// cacheSectionUnsupportedErr 生成「本卷无 cache 分区」的 405 错误。
 func (w *cacheWiring) cacheSectionUnsupportedErr(name string) error {
-	if shape, ok := w.cacheBaselineShape(name); ok && w.cachedFS(name) == nil {
-		if declared, _ := w.poolVolumeSet(shape.Pool); len(declared) == 0 {
-			if other, busy := w.poolOccupiedByOtherVolume(shape.Pool, name); busy {
-				return fmt.Errorf("%w: %q（缓存池 %q 已被卷 %q 使用，一池一卷；本卷未被装饰）",
-					registry.ErrSettingsSectionUnsupported, cacheSettingsSection, shape.Pool, other)
-			}
-		}
-	}
 	return fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 }
 
@@ -372,11 +354,6 @@ func cachePurgeErrorClass(err error) string {
 		return "failed"
 	}
 }
-
-// errCachePoolOccupied 是「开启缓存时同池已有其它卷」的哨兵（装配层映射 409）。
-//
-// 不用 ErrSettingsVersionConflict：那不是版本竞争，而是池的物理名安全约束（一池一卷）。
-var errCachePoolOccupied = errors.New("缓存池已被其它卷占用（一池一卷）")
 
 // ---- 装配层 HTTP 粘合 ----
 

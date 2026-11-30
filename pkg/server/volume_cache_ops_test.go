@@ -13,12 +13,10 @@ package server
 //   - 动态盘 SetAvailable（探测失败保持未知）。
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -512,11 +510,9 @@ func TestCacheSettings_DisabledPoolHasNoSection(t *testing.T) {
 	}
 }
 
-// TestWiring_VerifyStartsForDecoratedVolumes 每个池的**唯一**被装饰卷都启动核对
-// （StatFunc 以 EntryRef 为参数、按 ref.Volume 路由到正确卷视图，I2）。
-//
-// 注：多卷共池已被运行期止血守卫拒绝（见 poolOccupiedByOtherVolume），故这里用两个池
-// 各放一个卷表达「多个被装饰卷并存」。
+// TestWiring_VerifyStartsForDecoratedVolumes 每个池的被装饰卷都启动核对
+// （StatFunc 以 EntryRef 为参数、按 ref.Volume 路由到正确卷视图，I2）。用两个池各放
+// 一个卷表达「多个被装饰卷并存」。
 func TestWiring_VerifyStartsForDecoratedVolumes(t *testing.T) {
 	t.Parallel()
 	const pool2 = "pool2"
@@ -667,9 +663,9 @@ func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
 	}
 }
 
-// TestWiring_SecondVolumeSamePoolSkipped 用户卷专用池（declared==0）里第二个卷被运行期
-// 止血守卫跳过：返回 raw 且只 Warn 一次（物理名不含卷名，一池多卷会串卷）。
-func TestWiring_SecondVolumeSamePoolSkipped(t *testing.T) {
+// TestWiring_SecondVolumeSamePoolDecorated 用户卷专用池（declared==0）里第二个卷同样被
+// 装饰（布局 v1 物理路径含卷名段，同池多卷受支持，无「跳过」守卫）。
+func TestWiring_SecondVolumeSamePoolDecorated(t *testing.T) {
 	t.Parallel()
 	store := NewUserVolumeStore(t.TempDir())
 	for _, name := range []string{"uv-a", "uv-b"} {
@@ -679,48 +675,24 @@ func TestWiring_SecondVolumeSamePoolSkipped(t *testing.T) {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
-	var buf bytes.Buffer
-	root := t.TempDir()
-	cfg := Default()
-	cfg.StorageRoot = root
-	cfg.Volumes = []VolumeConfig{{Name: "main", Root: root}}
-	cfg.CachePools = []config.CachePoolConfig{{
-		Name:     cacheWiringTestPool,
-		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
-	}}
-	w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot,
-		slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	if err != nil {
-		t.Fatalf("buildCachePools: %v", err)
-	}
-	t.Cleanup(func() { _ = w.Close() })
+	w := newCacheWiringFixture(t, nil)
 	w.bindUserVolumeStore(store)
 	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
 
 	if _, ok := w.decorate("uv-a", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
 		t.Fatal("uv-a 应被装饰")
 	}
-	rawB := &extFS{files: map[string]string{}}
-	if got := w.decorate("uv-b", rawB); got != rawB {
-		t.Fatalf("同池第二个卷应被跳过（返回 raw），got %T", got)
+	if _, ok := w.decorate("uv-b", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		t.Fatal("uv-b 应与 uv-a 同池且同样被装饰（布局 v1 允许一池多卷）")
 	}
-	// 重复装饰（幂等重试）也只 Warn 一次。
-	_ = w.decorate("uv-b", rawB)
-	if n := strings.Count(buf.String(), "暂不支持一池多卷"); n != 1 {
-		t.Fatalf("跳过告警应只出现一次，got %d：%s", n, buf.String())
-	}
-	// 同卷重复装饰不被自己挡住（幂等）。
-	rawA := &extFS{files: map[string]string{}}
-	if _, ok := w.decorate("uv-a", rawA).(*cache.CachedFS); !ok {
-		t.Fatal("同卷重复装饰不得被自己的占用挡住")
+	if got := w.decoratedVolumesForPool(cacheWiringTestPool); len(got) != 2 {
+		t.Fatalf("两卷都应登记为被装饰卷，got %v", got)
 	}
 }
 
 // TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins 第二个不同池的卷加入后各池核对独立
 // 运行并登记各自的卷（StatFunc 按 ref.Volume 路由，不再有「B 的 rel 打到 A 后端」的误删
-// 风险）。
-//
-// 多卷共池已被运行期止血守卫拒绝，故用两个池各一个卷表达「多卷并存」。
+// 风险）。用两个池各一个卷表达「多池并存」。
 func TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins(t *testing.T) {
 	t.Parallel()
 	const pool2 = "pool2"
@@ -898,12 +870,9 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 	}
 }
 
-// TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency 并发装饰同池多卷时，守卫的
-// 「检查池是否被占用 → 登记」必须原子：最终**恰好一个**卷被装饰，其余返回 raw。
-//
-// 这是对 decorateMu 的**结构**锁定：去掉锁后并发装饰会都看到空集合而全部通过
-// （TOCTOU 的确定性复现依赖调度，故本用例只作为回归护栏）。
-func TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency(t *testing.T) {
+// TestWiring_MultiVolumeAllDecoratedUnderConcurrency 并发装饰同池多卷时全部成功（布局 v1
+// 支持多卷共池，不再有「独占名额」守卫）；核对登记最终绑定完整卷集合。
+func TestWiring_MultiVolumeAllDecoratedUnderConcurrency(t *testing.T) {
 	t.Parallel()
 	store := NewUserVolumeStore(t.TempDir())
 	names := []string{"uv-1", "uv-2", "uv-3", "uv-4"}
@@ -927,7 +896,9 @@ func TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(n string) {
 			defer wg.Done()
-			_, _ = w.decorate(n, &extFS{files: map[string]string{}}).(*cache.CachedFS)
+			if _, ok := w.decorate(n, &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+				t.Errorf("%s 应被装饰（同池多卷受支持）", n)
+			}
 		}(name)
 	}
 	wg.Wait()
@@ -937,20 +908,19 @@ func TestWiring_MultiVolumeGuardIsAtomicUnderConcurrency(t *testing.T) {
 		t.Fatal("池未打开")
 	}
 	decorated := w.decoratedVolumesForPool(cacheWiringTestPool)
-	if len(decorated) != 1 {
-		t.Fatalf("同池并发装饰最终应恰好一个卷被装饰，got %v", decorated)
+	if len(decorated) != len(names) {
+		t.Fatalf("同池多卷应全部被装饰，got %v", decorated)
 	}
-	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != decorated[0] {
-		t.Fatalf("核对登记必须与唯一被装饰卷一致（bound=%q running=%v decorated=%v）", bound, running, decorated)
+	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != strings.Join(decorated, ",") {
+		t.Fatalf("核对登记必须绑定完整卷集合（bound=%q running=%v decorated=%v）", bound, running, decorated)
 	}
 	if !pool.VerifyRunning() {
-		t.Fatal("唯一被装饰卷的核对 worker 必须运行")
+		t.Fatal("多卷共池的核对 worker 必须运行")
 	}
 }
 
-// TestWiring_VerifyReconcileConvergesUnderConcurrency 并发驱动同一池的核对重估：装饰期守卫使
-// 「同池多卷」在正常流程不可达（第二个卷返回 raw），本用例直接注入 liveCFS 模拟历史态/
-// 直接装配。
+// TestWiring_VerifyReconcileConvergesUnderConcurrency 并发驱动同一池的核对重估（多卷共池：
+// 注入两个已装饰卷），最终态应自洽：worker 运行且绑定完整卷集合。
 //
 // 本用例只作**最终态自洽的回归护栏**（worker 运行且绑定完整卷集合）：注入后卷集合稳定、
 // `StartVerify` 幂等且 `registerVerifyPool` 由 `w.mu` 串行，去掉 `verifyPoolLock` 后
@@ -970,7 +940,7 @@ func TestWiring_VerifyReconcileConvergesUnderConcurrency(t *testing.T) {
 	}
 	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
 	w.startVerify(views)
-	// 绕过装饰守卫，直接注入两个已装饰卷（正常装配流程不会产生该状态）。
+	// 直接注入两个已装饰卷（等价于正常装配后的多卷共池状态）。
 	for _, name := range []string{"v1", "v2"} {
 		cfs, err := cache.NewCachedFS(&extFS{files: map[string]string{}}, pool, cache.FSOptions{
 			Volume: name,

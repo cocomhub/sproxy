@@ -292,9 +292,6 @@ func settingsErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, registry.ErrSettingsVersionConflict):
 		return http.StatusConflict
-	case errors.Is(err, errCachePoolOccupied):
-		// 缓存池「一池一卷」的独占约束（装配层 cache 分区专属）；与版本冲突同为 409。
-		return http.StatusConflict
 	case errors.Is(err, registry.ErrSettingsSectionUnsupported):
 		return http.StatusMethodNotAllowed
 	case errors.Is(err, registry.ErrSettingsPayloadInvalid):

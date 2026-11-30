@@ -132,7 +132,7 @@ func TestRebuild_RejectsWritesWhileRebuilding(t *testing.T) {
 func TestRebuild_KeepsStateWhenRecordMTimeZero(t *testing.T) {
 	t.Parallel()
 	p, store, _, root := newInternalRebuildPool(t, "v")
-	full := filepath.Join(root, "o", "user", "a")
+	full := filepath.Join(root, "v", "o", "user", "a")
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestRebuild_SkipsUndeclaredVolumeAttribution(t *testing.T) {
 			t.Fatalf("Put(%q): %v", e.Path, err)
 		}
 	}
-	full := filepath.Join(root, "o", "user", "a")
+	full := filepath.Join(root, "v", "o", "user", "a")
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}

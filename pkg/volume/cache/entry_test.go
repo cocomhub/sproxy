@@ -13,12 +13,12 @@ import (
 func TestEntryRef_LocalName(t *testing.T) {
 	t.Parallel()
 	whole := cache.EntryRef{Owner: "alice", Volume: "cloud", Path: "alice/user/docs/a.txt"}
-	if got := whole.LocalName(); got != "alice/user/docs/a.txt" {
+	if got := whole.LocalName(); got != "cloud/alice/user/docs/a.txt" {
 		t.Fatalf("whole name = %q", got)
 	}
 	part := whole
 	part.Part = &cache.Part{Window: 3, Off: 4 << 20, End: 5 << 20}
-	if got := part.LocalName(); got != ".sproxy-parts/alice/user/docs/a.txt.W3.4194304-5242880" {
+	if got := part.LocalName(); got != ".sproxy-parts/cloud/alice/user/docs/a.txt.W3.4194304-5242880" {
 		t.Fatalf("part name = %q", got)
 	}
 }
@@ -66,6 +66,30 @@ func TestEntryRef_Validate_RejectsEmptyOrUnsafeOwnerVolume(t *testing.T) {
 		if err := ref.Validate(); err == nil {
 			t.Errorf("ref %+v should be rejected", ref)
 		}
+	}
+}
+
+// TestEntryRef_Validate_RejectsReservedOwnerOrVolume 锁定 Owner/Volume 也不得命中缓存保留
+// 前缀：物理名以卷名为首段（`.sproxy-parts/<卷名>/...`），卷名为 `.sproxy-parts` 会别名到
+// 内部命名空间（缓存投毒/串卷）。
+func TestEntryRef_Validate_RejectsReservedOwnerOrVolume(t *testing.T) {
+	t.Parallel()
+	cases := []cache.EntryRef{
+		{Owner: "o", Volume: ".sproxy-parts", Path: "o/user/a"},
+		{Owner: "o", Volume: ".sproxy-staging", Path: "o/user/a"},
+		{Owner: "o", Volume: ".SPROXY-PARTS", Path: "o/user/a"},
+		{Owner: "o", Volume: ".sproxy-other", Path: "o/user/a"},
+		{Owner: ".sproxy-parts", Volume: "v", Path: "o/user/a"},
+		{Owner: ".SPROXY-STAGING", Volume: "v", Path: "o/user/a"},
+	}
+	for _, ref := range cases {
+		if err := ref.Validate(); err == nil {
+			t.Errorf("ref %+v should be rejected (reserved prefix in owner/volume)", ref)
+		}
+	}
+	ok := cache.EntryRef{Owner: "o", Volume: "v.sproxy-x", Path: "o/user/a"}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("reserved prefix only rejects at segment start, got %v", err)
 	}
 }
 

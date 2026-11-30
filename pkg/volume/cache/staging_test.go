@@ -48,7 +48,7 @@ func TestStagingProvider_PathAndCommit(t *testing.T) {
 		t.Fatalf("StagingPath 必须创建空文件，info=%v err=%v", info, statErr)
 	}
 	// 转正前目标完整文件名不得存在。
-	if _, statErr := os.Stat(filepath.Join(pool.Root(0), "o", "user", "a")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(pool.Root(0), "v", "o", "user", "a")); !os.IsNotExist(statErr) {
 		t.Fatalf("转正前完整文件名不得出现，err=%v", statErr)
 	}
 
@@ -140,7 +140,7 @@ func TestStagingProvider_RejectsForeignPaths(t *testing.T) {
 	ref := stagingRefFor("o/user/victim")
 
 	// 用户内容（非 staging 路径）：Abort/Commit 都必须拒绝且不动文件。
-	userFile := filepath.Join(pool.Root(0), "o", "user", "victim")
+	userFile := filepath.Join(pool.Root(0), "v", "o", "user", "victim")
 	if err := os.MkdirAll(filepath.Dir(userFile), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestStagingProvider_RejectsForeignPaths(t *testing.T) {
 
 	// 形态像 staging（含片段与后缀）但**不在** `.sproxy-staging/` 保留命名空间内：拒绝
 	// （否则 Abort 会删掉 user 树内的用户文件——命名空间段是第一道安全边界）。
-	namespaceBypass := filepath.Join(pool.Root(0), "o", "user", "evil.sproxy-staging.abc.tmp")
+	namespaceBypass := filepath.Join(pool.Root(0), "v", "o", "user", "evil.sproxy-staging.abc.tmp")
 	if err := os.WriteFile(namespaceBypass, []byte("user data"), 0o600); err != nil {
 		t.Fatalf("写命名空间外文件: %v", err)
 	}

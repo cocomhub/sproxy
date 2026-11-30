@@ -380,7 +380,7 @@ func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
 			t.Parallel()
 			env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 			// 物理文件必须真实存在（Lookup/删除都要探测它）。
-			writePlainFile(t, env.pool.Root(0), tc.entry.Path, int(tc.entry.Size))
+			writePlainFile(t, env.pool.Root(0), tc.entry.Volume+"/"+tc.entry.Path, int(tc.entry.Size))
 			if err := env.pool.Commit(tc.entry); err != nil {
 				t.Fatalf("Commit: %v", err)
 			}

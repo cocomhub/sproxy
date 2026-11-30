@@ -221,7 +221,7 @@ func TestStagedDelivery_BackfillsCacheThroughCachedFS(t *testing.T) {
 		if e.State != cache.StateClean {
 			t.Fatalf("回填条目状态 = %q, want clean", e.State)
 		}
-		v, err := os.ReadFile(filepath.Join(pool.Root(e.Storage), filepath.FromSlash(e.Path)))
+		v, err := os.ReadFile(filepath.Join(pool.Root(e.Storage), filepath.FromSlash(e.Ref().LocalName())))
 		if err != nil {
 			t.Fatalf("读缓存文件: %v", err)
 		}

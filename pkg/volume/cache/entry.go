@@ -5,9 +5,15 @@
 // 远程卷开启后读写自动加速（设计见 docs/designs/2026-11-27-remote-cache-volume.md）。
 //
 // 本文件定义条目身份与物理名（EntryRef/Part/Entry/State）以及落盘前的路径安全校验。
-// 物理名不变量：完整条目的物理名**严格等于**远端相对路径（满足「完整文件名与远端一致」）；
-// 部分条目落在缓存根下的保留命名空间 `.sproxy-parts/` 内（保留完整文件名 + 窗口位点后缀），
-// 与完整条目隔离，避免远端同名文件互相覆盖。
+// 物理名不变量（布局 v1，物理路径含卷名）：
+//   - 完整条目 = `<卷名>/<远端相对路径>`（卷名段在前，使同一池内多卷同路径互不覆盖，
+//     且重建可仅凭物理名确定性归属卷）；
+//   - 部分条目落在缓存根下的保留命名空间 `.sproxy-parts/<卷名>/<远端相对路径>.W...`；
+//   - staging 中间文件 = `.sproxy-staging/<卷名>/<远端相对路径>.<nonce>.tmp`。
+//
+// 旧布局（master 早期版本，物理名不含卷名段：完整条目即远端相对路径、部分条目即
+// `.sproxy-parts/<路径>.W...`）由 `Rebuild` 的一次性迁移升级（见 rebuild.go 的
+// `migrateLegacyLayout`）；`Entry.LegacyPath` 标记迁移失败后仍留在旧布局的条目。
 package cache
 
 import (
@@ -18,10 +24,12 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
-// 部分条目放在缓存根下的**保留命名空间** partsNamespace 中，与完整条目（物理名严格等于
-// 远端相对路径）隔离，避免远端真实存在的同名文件与部分条目互相覆盖（缓存投毒/别名）。
+// 部分条目放在缓存根下的**保留命名空间** partsNamespace 中，与完整条目隔离，避免远端
+// 真实存在的同名文件与部分条目互相覆盖（缓存投毒/别名）。命名空间内再以 Volume 分段：
+// `.sproxy-parts/<Volume>/<Path>.W...`，使同池多卷的同路径部分条目互不覆盖。
 // reservedNamePrefix 是该命名空间及 staging 等内部目录的保留前缀：远端 Path 的任一
-// 路径段以它开头即拒绝缓存（nocache），保证保留目录不会被远端路径穿透或别名。
+// 路径段（以及 Owner/Volume 段）以它开头即拒绝缓存（nocache），保证保留目录不会被远端
+// 路径或卷名穿透/别名。
 const (
 	partsNamespace     = ".sproxy-parts"
 	reservedNamePrefix = ".sproxy-"
@@ -97,14 +105,34 @@ type Entry struct {
 	// 语义保守：写穿收口时远端 Stat 返回**任何非「明确不存在」**的回应（含错误）都记 true
 	// ——「无法证明不存在」一律按「可能已存在」处理，宁可不补传也不复活。
 	RemoteExisted bool `json:",omitempty"`
+	// LegacyPath 表示该条目的物理文件仍留在**旧布局**路径（不含卷名段），迁移时
+	// rename 失败（磁盘错误/权限等）而**特意保留**的唯一本地副本（仅 local_only）。
+	//
+	// 读路径/补传对该类条目**先试新路径、再试旧路径**（见 Pool.entryLocalNames）；
+	// 迁移成功后清回 false。clean/unverified 的迁移失败直接丢弃记录（可重建），不会置位。
+	LegacyPath bool `json:",omitempty"`
 }
 
-// LocalName 返回条目在本地存储中的相对物理名。
+// LocalName 返回条目在本地存储中的相对物理名（布局 v1：卷名段在前）。
 //
-// 完整条目（Part == nil）严格返回 Path；部分条目返回
-// ".sproxy-parts/<Path>.W<Window>.<Off>-<End>"（End 为开区间），落在保留命名空间内，
-// 与完整条目物理名永不重叠。
+// 完整条目（Part == nil）返回 `<Volume>/<Path>`；部分条目返回
+// ".sproxy-parts/<Volume>/<Path>.W<Window>.<Off>-<End>"（End 为开区间），落在保留
+// 命名空间内，与完整条目物理名永不重叠，且同池不同卷的同路径条目互不覆盖。
 func (r EntryRef) LocalName() string {
+	if r.Part == nil {
+		return r.Volume + "/" + r.Path
+	}
+	return partsNamespace + "/" + r.Volume + "/" + r.Path +
+		".W" + strconv.Itoa(r.Part.Window) +
+		"." + strconv.FormatInt(r.Part.Off, 10) +
+		"-" + strconv.FormatInt(r.Part.End, 10)
+}
+
+// legacyLocalName 返回条目在**旧布局**（物理名不含卷名段）下的相对物理名。
+//
+// 仅供一次性迁移与 `Entry.LegacyPath` 的双路径兜底使用；新写入一律走 LocalName。
+// 完整条目为 `<Path>`；部分条目为 ".sproxy-parts/<Path>.W<Window>.<Off>-<End>"。
+func (r EntryRef) legacyLocalName() string {
 	if r.Part == nil {
 		return r.Path
 	}
@@ -114,6 +142,24 @@ func (r EntryRef) LocalName() string {
 		"-" + strconv.FormatInt(r.Part.End, 10)
 }
 
+// entryLocalNames 返回条目在盘上可能存在的物理名，**新布局在前**。
+//
+// 常态只有新布局名；`LegacyPath=true` 的条目（旧布局迁移时 rename 失败而特意保留的
+// local_only 唯一副本）追加旧布局名，读路径/补传按序尝试（双路径兜底）。新名与旧名在
+// 正常情况下不同（旧布局无卷名段），仅当 Volume 为空时相同——此时仍去重。
+func entryLocalNames(e Entry) []string {
+	ref := e.Ref()
+	newName := ref.LocalName()
+	if !e.LegacyPath {
+		return []string{newName}
+	}
+	legacy := ref.legacyLocalName()
+	if legacy == newName {
+		return []string{newName}
+	}
+	return []string{newName, legacy}
+}
+
 // Validate 校验条目身份可安全落盘：Owner/Volume/Path 的每个路径段都必须是安全段名，
 // Path 非空且不以 "/" 开头。
 //
@@ -121,39 +167,73 @@ func (r EntryRef) LocalName() string {
 // 含路径分隔符、Windows 非法字符与控制字符、".__" 魔法前缀、Windows 保留设备名
 // （CON/NUL/PRN/AUX/COM1-9/LPT1-9，含 CON.txt 形式）、尾随点/空格、长度 > 255。
 //
+// **Owner/Volume 段额外拒绝缓存保留前缀**（`.sproxy-`，大小写不敏感）：物理名以 Volume 为
+// 首段（`.sproxy-parts/<Volume>/...`、`.sproxy-staging/<Volume>/...`），若 Volume 为
+// `.sproxy-parts` 就会别名到内部命名空间（缓存投毒/串卷）；Owner 虽不入物理名首段，但
+// 与 Volume 同属身份键，同口径拒绝以维持一致性。
+//
 // 校验通过只是**必要条件**（如大小写不敏感冲突需在落盘前另用
 // ConflictsCaseInsensitive 检测）；不通过的条目不得写入缓存，调用方可 fail-open 直连远端。
 func (r EntryRef) Validate() error {
+	if err := validateNameSegments(r); err != nil {
+		return err
+	}
+	if err := validatePathSegments(r.Path); err != nil {
+		return err
+	}
+	return r.Part.validate()
+}
+
+// validateNameSegments 校验身份键中的 Owner/Volume 单段名（安全段名 + 拒绝保留前缀）。
+func validateNameSegments(r EntryRef) error {
 	if !storage.ValidSegmentName(r.Owner) {
 		return fmt.Errorf("cache: 非法 owner %q", r.Owner)
+	}
+	if hasReservedPrefix(r.Owner) {
+		return fmt.Errorf("cache: owner %q 命中缓存保留前缀 %q", r.Owner, reservedNamePrefix)
 	}
 	if !storage.ValidSegmentName(r.Volume) {
 		return fmt.Errorf("cache: 非法 volume %q", r.Volume)
 	}
-	if r.Path == "" {
+	if hasReservedPrefix(r.Volume) {
+		return fmt.Errorf("cache: volume %q 命中缓存保留前缀 %q（物理名以卷名为首段）",
+			r.Volume, reservedNamePrefix)
+	}
+	return nil
+}
+
+// validatePathSegments 校验 Path 非空、不以 "/" 开头且每段是安全段名（拒绝保留前缀）。
+func validatePathSegments(path string) error {
+	if path == "" {
 		return fmt.Errorf("cache: path 为空")
 	}
-	if strings.HasPrefix(r.Path, "/") {
-		return fmt.Errorf("cache: path %q 不得以 / 开头", r.Path)
+	if strings.HasPrefix(path, "/") {
+		return fmt.Errorf("cache: path %q 不得以 / 开头", path)
 	}
-	for seg := range strings.SplitSeq(r.Path, "/") {
+	for seg := range strings.SplitSeq(path, "/") {
 		if !storage.ValidSegmentName(seg) {
-			return fmt.Errorf("cache: 非法路径段 %q（path=%q）", seg, r.Path)
+			return fmt.Errorf("cache: 非法路径段 %q（path=%q）", seg, path)
 		}
 		// 保留命名空间（.sproxy-parts/、.sproxy-staging/ 等）：大小写不敏感地拒绝，
 		// 否则 Windows/macOS 上 `.SPROXY-PARTS` 会别名到内部目录（缓存投毒）。
 		if hasReservedPrefix(seg) {
 			return fmt.Errorf("cache: 路径段 %q 命中缓存保留前缀 %q（path=%q）",
-				seg, reservedNamePrefix, r.Path)
+				seg, reservedNamePrefix, path)
 		}
 	}
-	if r.Part != nil {
-		if r.Part.Window < 0 {
-			return fmt.Errorf("cache: 非法窗口号 %d", r.Part.Window)
-		}
-		if r.Part.Off < 0 || r.Part.End <= r.Part.Off {
-			return fmt.Errorf("cache: 非法位点 [%d,%d)（须 0<=Off<End）", r.Part.Off, r.Part.End)
-		}
+	return nil
+}
+
+// validate 校验部分条目位点（nil 视为合法）。
+func (p *Part) validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.Window < 0 {
+		return fmt.Errorf("cache: 非法窗口号 %d", p.Window)
+	}
+	if p.Off < 0 || p.End <= p.Off {
+		return fmt.Errorf("cache: 非法位点 [%d,%d)（须 0<=Off<End）", p.Off, p.End)
 	}
 	return nil
 }

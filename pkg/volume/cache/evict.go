@@ -75,12 +75,26 @@ type evictionGroup struct {
 // evictedFile 是待删的物理文件及其删除前复核依据。
 //
 // root/rel 保留盘根句柄 + root 相对名：删除与复核都经句柄执行，根目录被替换为符号链接时
-// 不会删到根外（也不受「路径拼接 + 通配」的逃逸面影响）。
+// 不会删到根外（也不受「路径拼接 + 通配」的逃逸面影响）。rel 之外可选 `alts`（备选相对名，
+// 仅旧布局迁移失败的 local_only 条目使用）：主名不存在时依次尝试，命中即删。
 type evictedFile struct {
 	root  *cacheRoot
 	rel   string
+	alts  []string
 	size  int64
 	mtime int64
+}
+
+// fromEntry 由条目构造待删文件（含旧布局双路径备选）。
+func evictedFileFromEntry(root *cacheRoot, e Entry) evictedFile {
+	names := entryLocalNames(e)
+	return evictedFile{
+		root:  root,
+		rel:   names[0],
+		alts:  names[1:],
+		size:  nonNegative(e.Size),
+		mtime: e.MTime,
+	}
 }
 
 // path 返回绝对路径（仅用于结果回显/日志，不用于 IO）。
@@ -473,12 +487,7 @@ func (p *Pool) detachGroupEntriesLocked(entries []Entry, batch *evictionBatch, t
 		touched[e.Storage] = struct{}{}
 		batch.entries++
 		batch.bytes += nonNegative(e.Size)
-		batch.files = append(batch.files, evictedFile{
-			root:  p.roots[e.Storage],
-			rel:   e.Ref().LocalName(),
-			size:  nonNegative(e.Size),
-			mtime: e.MTime,
-		})
+		batch.files = append(batch.files, evictedFileFromEntry(p.roots[e.Storage], e))
 	}
 }
 
@@ -545,8 +554,15 @@ func removeEvictedFiles(files []evictedFile) error {
 // mtime 一致（mtime 为 0 的旧记录只按大小判定）。任一不符 ⇒ 文件已被重新写入/替换，
 // 保留它（其记录已摘除，随后由读路径的缺失自愈或启动重建重新登记）。
 // 大小与 mtime 同时相同的替换无法识别——此时误删只损失缓存内容，远端仍是真相源。
+//
+// `alts`（旧布局迁移失败的 local_only 备选名）只在主名**不存在**时尝试；主名存在但不符
+// 复核判据即按「已被重新写入」保留、不再看备选（避免删掉预期外的另一份）。备选逐个尝试
+// 到首个存在者为止。
 func removeEvictedFile(f evictedFile) error {
 	info, err := f.root.h.Lstat(f.rel)
+	if err != nil && len(f.alts) > 0 {
+		return removeEvictedAlt(f)
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -561,6 +577,33 @@ func removeEvictedFile(f evictedFile) error {
 	}
 	if rerr := f.root.h.Remove(f.rel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 		return fmt.Errorf("cache: 淘汰删除 %q: %w", f.path(), rerr)
+	}
+	return nil
+}
+
+// removeEvictedAlt 在主名不存在时按备选名（旧布局路径）尝试删除一条物理文件。
+//
+// 复核判据与 removeEvictedFile 相同（普通文件 + 大小 + mtime）；备选名逐条尝试，首个
+// 存在的按复核结果删除或保留，不再继续下一个（同一条目只应有一份物理文件）。
+func removeEvictedAlt(f evictedFile) error {
+	for _, alt := range f.alts {
+		info, err := f.root.h.Lstat(alt)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cache: 淘汰检查 %q: %w", f.root.abs(alt), err)
+		}
+		if !info.Mode().IsRegular() || info.Size() != f.size {
+			return nil
+		}
+		if f.mtime != 0 && info.ModTime().UnixNano() != f.mtime {
+			return nil
+		}
+		if rerr := f.root.h.Remove(alt); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return fmt.Errorf("cache: 淘汰删除 %q: %w", f.root.abs(alt), rerr)
+		}
+		return nil
 	}
 	return nil
 }
