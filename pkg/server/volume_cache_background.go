@@ -447,7 +447,10 @@ func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
 			return 0, 0, err
 		}
 		if e == nil {
-			return 0, 0, fs.ErrNotExist
+			// 空条目 ≠ 不存在（sync.FS 契约：缺失必须用 fs.ErrNotExist 表达）。外部后端对
+			// 存在对象返回空条目的情形真实存在 ⇒ 按**不可判定**处理（条目保留，见 verify.go
+			// 的「两轮佐证」）；把它当不存在会让核对误删有效缓存（2026-11-30 生产实测）。
+			return 0, 0, fmt.Errorf("cache: 核对无法判定 %q 是否存在（后端返回空条目）", ref.Path)
 		}
 		return e.Size, 0, nil
 	}

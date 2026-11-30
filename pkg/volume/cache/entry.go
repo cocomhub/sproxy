@@ -95,7 +95,13 @@ type Entry struct {
 	Storage      int
 	AccessAt     int64
 	LastVerifyAt int64
-	Rebuilt      bool
+	// MissingRounds 是**连续**「远端核对判定不存在」的轮次（成功核对即归零）。
+	//
+	// 为什么需要（2026-11-30 生产实测）：外部后端（百度网盘）的元信息查询可能瞬时不可靠
+	// ——对**存在**的对象返回「不存在」（启动期索引未就绪尤甚）。旧实现一轮判定即删条目，
+	// 实测把刚写穿缓存的 4/5 个条目清空（缓存形同不存在）。改为**两轮佐证**才删。
+	MissingRounds int `json:",omitempty"`
+	Rebuilt       bool
 	// RemoteExisted 记录「写穿失败转 local_only 时，远端是否已存在该对象」。
 	//
 	// 为什么需要它（不得用「本进程是否写过」代替）：写穿失败后本地留下的副本无法自证

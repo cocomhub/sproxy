@@ -1434,9 +1434,14 @@ func (conflictSettingsStore) Delete(context.Context, string) error { return nil 
 type stubVerifyViews struct {
 	view     *extFS
 	byVolume map[string]*extFS
+	// entry 是「按卷返回任意 FS 替身」的扩展（如返回空条目的 Stat 替身）。
+	entry syncpkg.FS
 }
 
 func (s *stubVerifyViews) VolumeView(name string, _ registry.ViewUse) (syncpkg.FS, bool) {
+	if s.entry != nil {
+		return s.entry, true
+	}
 	if fs := s.byVolume[name]; fs != nil {
 		return fs, true
 	}
