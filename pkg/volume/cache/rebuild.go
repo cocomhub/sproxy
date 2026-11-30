@@ -1019,6 +1019,12 @@ func (w *legacyProbeWalker) classifyPart(rel string, segs []string) {
 }
 
 // markIfRegularCandidate 在 rel 是普通文件时标记「存在旧布局候选」。
+//
+// 已知边界：`Lstat` 失败（瞬时 IO/权限）只静默跳过——既不置 `found` 也不置
+// `complete=false`。这是探测侧的保守限制：单个文件探测失败不会让整次探测被判「不可判定」，
+// 但可能漏报该候选。此刻**代价方向安全**：probe 只用于「无候选才认定 v1」；漏报一个候选
+// 最多让状态库损坏的池被误认 v1，而该判定本身还要求 `migrateComplete && allDisksOpen`。
+// 若后续把 probe 用于更激进的自动动作，需先改为「失败即 complete=false」。
 func (w *legacyProbeWalker) markIfRegularCandidate(rel string) {
 	if !validRebuiltPath(rel) {
 		return

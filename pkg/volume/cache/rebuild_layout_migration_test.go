@@ -272,3 +272,132 @@ func TestStore_ManifestWithoutLayoutFieldDecodesLegacyLayout(t *testing.T) {
 		t.Fatalf("缺 layout 字段应解为布局 0 已知，got layout=%d known=%v", layout, known)
 	}
 }
+
+// TestRebuild_LayoutUnknownMissingDiskWithoutRecords 锁定 allDisksOpen 守卫的**专属场景**：
+// 清单损坏（布局不可判定）+ 某配置盘未打开 + 该盘上**没有任何状态库记录**（只有物理文件）。
+//
+// 为什么必须单独覆盖：既有 TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero 预先给了
+// 缺席盘一条记录 ⇒ `migrateRecords` 已因 `p.roots[1]` 缺失返回 complete=false，只覆盖
+// migrateComplete 路径；删掉 allDisksOpen 守卫后该用例仍绿。本用例中 migrateRecords 与
+// probe（只遍历已打开盘）都「完成」，唯一阻断写 layout=1 的就是 allDisksOpen。
+func TestRebuild_LayoutUnknownMissingDiskWithoutRecords(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	disk0 := filepath.Join(base, "disk-0")
+	disk1 := filepath.Join(base, "disk-1")
+	hidden := filepath.Join(base, "disk-1-hidden")
+	statePath := filepath.Join(base, "meta", "pool.json")
+	// 先把旧布局物理文件放在 disk-1 上（唯一副本），再把 disk-1 换成普通文件模拟未挂载
+	// （Windows 无法对目录 chmod 000，用「根路径是文件」跨平台模拟 OpenRoot 失败）。
+	writeDisk(t, base, "disk-1/o/user/a", "keepme")
+	if err := os.Rename(disk1, hidden); err != nil {
+		t.Fatalf("Rename(disk1): %v", err)
+	}
+	if err := os.WriteFile(disk1, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("WriteFile(blocker): %v", err)
+	}
+	store := openStoreOnCorruptManifest(t, statePath)
+	// 关键：**不**给 disk-1 放任何状态库记录（只有物理文件）。
+
+	p := openPoolAt(t, statePath, store, map[int]string{0: disk0, 1: disk1})
+	if err := p.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if layout, known := store.Layout(); known || layout != 0 {
+		t.Fatalf("配置盘未打开时不得写 layout=1（allDisksOpen 守卫），got layout=%d known=%v", layout, known)
+	}
+	if n := store.Len(); n != 0 {
+		t.Fatalf("store len=%d, want 0", n)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 盘恢复后（清单仍损坏 ⇒ 布局仍不可判定）：再次 Rebuild 仍不得删除该盘上的旧布局文件
+	// （migrateRecords 不会碰它、probe 会看到候选 ⇒ 保持 0；常规扫描 preserveUnknown 不删）。
+	if rerr := os.Remove(disk1); rerr != nil {
+		t.Fatalf("Remove(blocker): %v", rerr)
+	}
+	if rerr := os.Rename(hidden, disk1); rerr != nil {
+		t.Fatalf("Rename(restore): %v", rerr)
+	}
+	reopened, err := cache.OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen): %v", err)
+	}
+	if layout, _ := reopened.Layout(); layout != 0 {
+		t.Fatalf("清单仍损坏时 layout 必须保持 0，got %d", layout)
+	}
+	p2 := openPoolAt(t, statePath, reopened, map[int]string{0: disk0, 1: disk1})
+	t.Cleanup(func() { _ = p2.Close() })
+	if err := p2.Rebuild(); err != nil {
+		t.Fatalf("Rebuild(recovered): %v", err)
+	}
+	if !exists(t, filepath.Join(disk1, "o", "user", "a")) {
+		t.Fatal("布局不可判定时恢复的盘上旧布局文件不得被删除")
+	}
+}
+
+// TestRebuild_LayoutKnownMissingDiskWithoutRecords 锁定 layoutKnown=true 分支的 allDisksOpen
+// 守卫：清单健康（layout=0）+ 某配置盘未打开 + 该盘上无记录 ⇒ 迁移不得判定完成。
+//
+// 该分支里缺失盘不在 indexes，migrateRecords 与 migrateDiskOrphans 都不会失败 ⇒ 唯一阻断
+// 写 layout=1 的就是 allDisksOpen（删掉守卫该用例必红）。
+func TestRebuild_LayoutKnownMissingDiskWithoutRecords(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	disk0 := filepath.Join(base, "disk-0")
+	disk1 := filepath.Join(base, "disk-1")
+	hidden := filepath.Join(base, "disk-1-hidden")
+	statePath := filepath.Join(base, "meta", "pool.json")
+	writeDisk(t, base, "disk-1/o/user/a", "keepme")
+	if err := os.Rename(disk1, hidden); err != nil {
+		t.Fatalf("Rename(disk1): %v", err)
+	}
+	if err := os.WriteFile(disk1, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("WriteFile(blocker): %v", err)
+	}
+	store, err := cache.OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	store.SetLayout(0) // 清单健康且明确声明旧布局
+
+	p := openPoolAt(t, statePath, store, map[int]string{0: disk0, 1: disk1})
+	if rerr := p.Rebuild(); rerr != nil {
+		t.Fatalf("Rebuild: %v", rerr)
+	}
+	if layout, known := store.Layout(); !known || layout != 0 {
+		t.Fatalf("配置盘未打开时 layoutKnown 分支也不得写 layout=1，got layout=%d known=%v", layout, known)
+	}
+	if cerr := p.Close(); cerr != nil {
+		t.Fatalf("Close: %v", cerr)
+	}
+
+	// 盘恢复 ⇒ 再次 Rebuild 迁移成功（layoutKnown 清单保持健康）。
+	if rerr := os.Remove(disk1); rerr != nil {
+		t.Fatalf("Remove(blocker): %v", rerr)
+	}
+	if rerr := os.Rename(hidden, disk1); rerr != nil {
+		t.Fatalf("Rename(restore): %v", rerr)
+	}
+	reopened, err := cache.OpenStore(statePath)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen): %v", err)
+	}
+	p2 := openPoolAt(t, statePath, reopened, map[int]string{0: disk0, 1: disk1})
+	t.Cleanup(func() { _ = p2.Close() })
+	if err := p2.Rebuild(); err != nil {
+		t.Fatalf("Rebuild(recovered): %v", err)
+	}
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	if e, ok := reopened.Get(ref); !ok || e.State != cache.StateUnverified {
+		t.Fatalf("盘恢复后旧布局孤儿应登记 unverified，got %+v ok=%v", e, ok)
+	}
+	if !exists(t, filepath.Join(disk1, filepath.FromSlash(ref.LocalName()))) {
+		t.Fatal("新布局文件必须存在")
+	}
+	if layout, known := reopened.Layout(); !known || layout != 1 {
+		t.Fatalf("迁移完成后应 layout=1 known=true，got layout=%d known=%v", layout, known)
+	}
+}
