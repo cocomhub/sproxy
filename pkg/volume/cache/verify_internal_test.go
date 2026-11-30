@@ -349,11 +349,20 @@ func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
 		t.Fatalf("带外删除物理文件: %v", err)
 	}
 
-	stats, err := p.VerifyOnce(context.Background(), 10, func(context.Context, EntryRef) (int64, int64, error) {
+	missingStat := func(context.Context, EntryRef) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
-	})
+	}
+	// 远端不存在需**两轮佐证**（Entry.MissingRounds）：首轮只计数，次轮才删。
+	first, ferr := p.VerifyOnce(context.Background(), 10, missingStat)
+	if ferr != nil {
+		t.Fatalf("VerifyOnce(1): %v", ferr)
+	}
+	if first.Removed != 0 || first.Preserved != 0 {
+		t.Fatalf("首轮不得删除（需两轮佐证），got %+v", first)
+	}
+	stats, err := p.VerifyOnce(context.Background(), 10, missingStat)
 	if err != nil {
-		t.Fatalf("VerifyOnce: %v", err)
+		t.Fatalf("VerifyOnce(2): %v", err)
 	}
 	if stats.Preserved != 0 || stats.Removed != 1 {
 		t.Fatalf("stats = %+v，期望 preserved=0 removed=1（不留无数据的幽灵）", stats)

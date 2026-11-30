@@ -138,10 +138,7 @@ func TestVerify_RemovesEntryWhenRemoteDiffersOrMissing(t *testing.T) {
 			reply := tc.reply(rec)
 			stat, _ := recordingStat(t, map[string]verifyRemote{rec.Path: reply})
 
-			stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
-			if err != nil {
-				t.Fatalf("VerifyOnce: %v", err)
-			}
+			stats := verifyRoundsAsNeeded(t, env.pool, stat, reply.err)
 			if stats.Removed != 1 || stats.Promoted != 0 || stats.Preserved != 0 {
 				t.Fatalf("stats = %+v，期望 removed=1 promoted=0 preserved=0", stats)
 			}
@@ -388,10 +385,7 @@ func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
 			ref.Part = tc.entry.Part
 			stat, _ := recordingStat(t, nil) // 未登记 ⇒ fs.ErrNotExist
 
-			stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
-			if err != nil {
-				t.Fatalf("VerifyOnce: %v", err)
-			}
+			stats := verifyRoundsAsNeeded(t, env.pool, stat, fs.ErrNotExist)
 			e, ok := env.store.Get(ref)
 			if tc.wantLocal {
 				if stats.Preserved != 1 || stats.Removed != 0 {
@@ -856,5 +850,68 @@ func TestVerifyWorker_ConcurrentStartKeepsSingleLoop(t *testing.T) {
 
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("并发 Start 只能拉起一个循环，远端调用应为 1 次，got %d", got)
+	}
+}
+
+// verifyRoundsAsNeeded 跑核对：远端**不存在**的判定需要两轮佐证（Entry.MissingRounds），
+// 其它场景一轮即定论。返回**最后一轮**的统计。
+func verifyRoundsAsNeeded(t *testing.T, pool *cache.Pool, stat cache.StatFunc, replyErr error) cache.VerifyStats {
+	t.Helper()
+	ctx := context.Background()
+	first, err := pool.VerifyOnce(ctx, 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce: %v", err)
+	}
+	if !errors.Is(replyErr, fs.ErrNotExist) {
+		return first
+	}
+	if first.Removed != 0 || first.Preserved != 0 {
+		t.Fatalf("首轮不得因「远端不存在」删/转条目（需两轮佐证），got %+v", first)
+	}
+	second, serr := pool.VerifyOnce(ctx, 10, stat)
+	if serr != nil {
+		t.Fatalf("VerifyOnce(2): %v", serr)
+	}
+	return second
+}
+
+// TestVerify_RemoteMissingRequiresTwoRounds 锁定「远端不存在需两轮佐证」：
+// 外部后端（百度网盘）的元信息查询可能瞬时不可靠——对**存在**的对象报不存在（启动期索引
+// 未就绪尤甚）。旧实现一轮即删，生产实测把刚写穿缓存的 4/5 个条目清空（缓存形同不存在）。
+func TestVerify_RemoteMissingRequiresTwoRounds(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	ref := evictRef("o/user/two-rounds")
+	storeUnverified(t, env.pool, ref, 5) // 自带物理文件
+	stat, _ := recordingStat(t, nil)     // 未登记 ⇒ fs.ErrNotExist
+	ctx := context.Background()
+
+	first, err := env.pool.VerifyOnce(ctx, 10, stat)
+	if err != nil {
+		t.Fatalf("VerifyOnce(1): %v", err)
+	}
+	if first.Removed != 0 || first.Preserved != 0 {
+		t.Fatalf("首轮不得删（需两轮佐证），got %+v", first)
+	}
+	if _, ok := env.store.Get(ref); !ok {
+		t.Fatal("首轮后条目仍在（计数中）")
+	}
+	// 中途「远端又可见」⇒ 计数清零（不得累积成两轮后的误删）。
+	visible, _ := recordingStat(t, map[string]verifyRemote{ref.Path: {size: 5, mtime: verifyRemoteMTime}})
+	mid, merr := env.pool.VerifyOnce(ctx, 10, visible)
+	if merr != nil {
+		t.Fatalf("VerifyOnce(mid): %v", merr)
+	}
+	if mid.Removed != 0 {
+		t.Fatalf("远端可见时不得删除，got %+v", mid)
+	}
+	// 再两轮缺失 ⇒ 删除
+	for i := range 2 {
+		if _, verr := env.pool.VerifyOnce(ctx, 10, stat); verr != nil {
+			t.Fatalf("VerifyOnce(missing %d): %v", i, verr)
+		}
+	}
+	if _, ok := env.store.Get(ref); ok {
+		t.Fatal("连续两轮缺失后条目应被清出")
 	}
 }

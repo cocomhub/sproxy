@@ -408,6 +408,50 @@ func sortVerifiableGroups(groups []verifiableGroup, withDue bool) {
 	})
 }
 
+// verifyMissingRoundsRequired 是「判定远端不存在」所需的**连续轮次**（佐证阈值）。
+//
+// 取 2：单轮误判（外部后端瞬时不可靠）不足以删除本地缓存；两轮仍缺失则基本可确证。
+const verifyMissingRoundsRequired = 2
+
+// bumpMissingRoundsLocked 递增组内条目的缺失轮次并返回**最小**轮次（调用方持 p.mu）。
+// 组内任一成员尚未达到阈值 ⇒ 整组这轮都不删（成组语义：附属条目随主条目一起判定）。
+func (p *Pool) bumpMissingRoundsLocked(key affinityKey) int {
+	group, ok := p.verifiableGroupLocked(key, time.Now())
+	if !ok {
+		return 0
+	}
+	least := verifyMissingRoundsRequired
+	for _, e := range group {
+		e.MissingRounds++
+		_ = p.store.Put(e)
+		if e.MissingRounds < least {
+			least = e.MissingRounds
+		}
+	}
+	return least
+}
+
+// clearMissingRoundsForKey 清零某组条目的缺失轮次（自行取锁）。
+func (p *Pool) clearMissingRoundsForKey(c verifyTarget) {
+	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if group, ok := p.verifiableGroupLocked(key, time.Now()); ok {
+		p.clearMissingRoundsLocked(group)
+	}
+}
+
+// clearMissingRoundsLocked 在核对成功时清零缺失轮次（调用方持 p.mu）。
+func (p *Pool) clearMissingRoundsLocked(group []Entry) {
+	for _, e := range group {
+		if e.MissingRounds == 0 {
+			continue
+		}
+		e.MissingRounds = 0
+		_ = p.store.Put(e)
+	}
+}
+
 // verifyCandidate 核对一条候选：远端 Stat（池锁外）→ 锁内复核并分类 → 升级/改写/摘除。
 func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFunc) verifyResult {
 	size, mtime, err := stat(ctx, c.entry.Ref())
@@ -433,6 +477,8 @@ func (p *Pool) verifyCandidate(ctx context.Context, c verifyTarget, stat StatFun
 // 新增/改写成员；拿请求前的候选快照做「陈旧 ⇒ 删组」授权会误删新成员（MEDIUM-3 安全
 // 审查）。classifyGroupLocked 在锁内重取整组并复核可核对性，统一由它给出判定。
 func (p *Pool) applyVerifyResult(c verifyTarget, size, mtime int64) verifyResult {
+	// 本轮远端存在 ⇒ 清零缺失轮次（挂起中的「疑似缺失」被推翻，下一轮重新计数）。
+	p.clearMissingRoundsForKey(c)
 	stale, promoted, done := p.classifyGroupLocked(c, size, mtime)
 	if !done {
 		// 组在锁外 IO 期间被并发改写/移除（或出现受保护成员/被 pin）：本轮不改动。
@@ -550,6 +596,11 @@ func rootKnown(roots map[int]*cacheRoot, idx int) bool {
 // 本地副本就被永久删除**（数据丢失）。窗口碎片（Part!=nil）不保留：分片不可补传。
 func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
 	key := affinityKey{owner: c.entry.Owner, volume: c.entry.Volume, path: c.entry.Path}
+	// 缺失需**连续两轮**佐证才删（见 Entry.MissingRounds）：外部后端的元信息查询可能瞬时
+	// 不可靠，一轮判定即删会把有效缓存清空（生产实测 4/5 条目被误删）。
+	if rounds := p.bumpMissingRoundsLocked(key); rounds < verifyMissingRoundsRequired {
+		return verifyResult{checked: 1}
+	}
 	// Lstat 在**池锁外**完成（见 probeSalvageGroup）：锁内只做状态复核与改写。
 	probes := p.probeSalvageGroup(key)
 	p.mu.Lock()
