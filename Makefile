@@ -289,6 +289,7 @@ web-test:
 	@node --check web/static/v2/preview.js
 	@node --check web/static/v2/transfer.js
 	@node --check web/static/v2/cloud-table.js
+	@node --check web/static/v2-entry-hint.js
 	@node --check web/static/v2/poll-gate.js
 	@node --check web/static/v2/poll-gate.test.js
 	@node --check web/static/v2/issue-actions.js

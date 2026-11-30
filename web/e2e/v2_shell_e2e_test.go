@@ -2887,3 +2887,84 @@ func TestV2Overview_KpiCardsAreDrilldowns(t *testing.T) {
 		t.Fatalf("点击 KPI 后未导航（仍 %v）⇒ 可点但不可用", before)
 	}
 }
+
+// TestV2Cutover_BothEntryPointsDiscoverable 锁「双轨入口互相可达且不自动跳转」（收敛评估 S1）。
+//
+// 背景（2026-11-30 评估）：v2 已是默认入口，旧页仍会被书签/外部链接直达。**不能**自动 301
+// （会打断既有自动化与用户回退路径），但两边都要能发现对方：
+//  1. v2 顶栏有指向旧页的**次要**入口（带"仅兼容"说明）；
+//  2. 旧页有指向 v2 的提示（可关闭），且**不自动跳转**（停留后仍在旧页）。
+func TestV2Cutover_BothEntryPointsDiscoverable(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// ① v2 → 旧页：次要入口存在、title 说明"仅兼容"、href 指向 /ui/。
+	if _, err := page.Goto(baseURL + "/ui/v2/"); err != nil {
+		t.Fatalf("打开 v2: %v", err)
+	}
+	if lerr := waitLoc(page, ".legacy-link", playwright.WaitForSelectorStateVisible, 15000); lerr != nil {
+		t.Fatalf("v2 缺少指向旧页的入口: %v", lerr)
+	}
+	info, err := page.Evaluate(`() => {
+		const a = document.querySelector('.legacy-link');
+		return JSON.stringify({ href: a.getAttribute('href'), title: a.getAttribute('title') || '' });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取旧版入口: %v", err)
+	}
+	var link struct {
+		Href  string `json:"href"`
+		Title string `json:"title"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(info)), &link); uerr != nil {
+		t.Fatalf("解析旧版入口: %v (%v)", uerr, info)
+	}
+	if link.Href != "/ui/" {
+		t.Fatalf("旧版入口 href = %q, want /ui/", link.Href)
+	}
+	if !strings.Contains(link.Title, "仅兼容") {
+		t.Fatalf("旧版入口未说明「仅兼容」（用户会以为功能仍在更新）：%q", link.Title)
+	}
+
+	// ② 旧页 → v2：提示条出现，且**不自动跳转**。
+	if _, err := page.Goto(baseURL + "/ui/"); err != nil {
+		t.Fatalf("打开旧页: %v", err)
+	}
+	if lerr := waitLoc(page, "#v2-entry-hint #v2-entry-go", playwright.WaitForSelectorStateVisible, 10000); lerr != nil {
+		t.Fatalf("旧页缺少指向 v2 的提示条: %v", lerr)
+	}
+	// 给"自动跳转"留出时间窗（如果实现错了）：轮询 1.2s，期间**必须始终**停在旧页。
+	autoJumped := false
+	deadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		cur, _ := page.Evaluate("() => location.pathname", nil)
+		if strings.HasPrefix(fmt.Sprint(cur), "/ui/v2") {
+			autoJumped = true
+			break
+		}
+		<-time.After(100 * time.Millisecond)
+	}
+	if autoJumped {
+		t.Fatalf("旧页**自动跳转**到了 v2 ⇒ 打断用户回退路径")
+	}
+	cur, _ := page.Evaluate("() => location.pathname", nil)
+	if p := fmt.Sprint(cur); strings.HasPrefix(p, "/ui/v2") {
+		t.Fatalf("旧页**自动跳转**到了 v2（%v）⇒ 打断用户回退路径", p)
+	}
+
+	// ③ 关闭后不再出现（同一浏览器上下文内重载验证）。
+	if cerr := page.Locator("#v2-entry-dismiss").Click(); cerr != nil {
+		t.Fatalf("关闭提示: %v", cerr)
+	}
+	if _, rerr := page.Goto(baseURL + "/ui/"); rerr != nil {
+		t.Fatalf("重载旧页: %v", rerr)
+	}
+	if _, herr := page.WaitForFunction(
+		"() => !document.querySelector('#v2-entry-hint')", nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); herr != nil {
+		t.Fatalf("关闭提示后重载仍出现（用户选择未被记住）: %v", herr)
+	}
+}

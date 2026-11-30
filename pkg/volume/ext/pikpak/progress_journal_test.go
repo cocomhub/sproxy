@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -655,7 +656,14 @@ func TestHybridDownload_JournalChunkGeometryMismatchIgnored(t *testing.T) {
 		t.Fatal("几何不一致应作废 WAL（resets > 0）")
 	}
 	// 两个 4MiB 分片都必须真正下载（作废后从零）。
-	if len(j.chunks) != 2 || j.chunks[0] != 0 || j.chunks[1] != 4<<20 {
-		t.Fatalf("应按新几何下载全部分片, got %v", j.chunks)
+	//
+	// **顺序不保证**：两个 chunk 分属 share/acct 两个源、各自 goroutine 并发（Concurrency=1 只
+	// 限制同源），谁先完成取决于哪条流先返回 ⇒ `j.chunks` 的到达顺序不稳定（CI 实测 12/30 次
+	// 为 `[4194304 0]`）。断言「集合相等」而不是「顺序相等」——这才是本用例的语义
+	// （几何作废后**全部分片**都重下，与顺序无关）。
+	got := append([]int64(nil), j.chunks...)
+	slices.Sort(got)
+	if len(got) != 2 || got[0] != 0 || got[1] != 4<<20 {
+		t.Fatalf("应按新几何下载全部分片（顺序无关）, got %v", j.chunks)
 	}
 }
