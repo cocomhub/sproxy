@@ -131,6 +131,11 @@ type cacheWiring struct {
 	// probeCancel 取消动态盘探测循环（Close 调用；不持有 context.Context 字段 ——
 	// 循环在 startDiskProbe 内部派生自己的 ctx）。
 	probeCancel context.CancelFunc
+	// closeWait 是 Close 等待后台 goroutine 退出的**上限**（P1-7；缺省 30s）。
+	//
+	// 实例字段而非包级变量：装配期一次写入、之后只读；测试可直接改 fixture 实例的
+	// 值（并行用例互不影响），避免包级全局被并行改写的数据竞争。
+	closeWait time.Duration
 	// probeWG 跟踪动态盘探测 goroutine：Close 取消后 join，确保池/盘根关闭后不再有探测
 	// 在跑（否则会对已关闭的盘根发出 Statfs/句柄 IO，且在测试中泄漏到进程退出）。
 	probeWG sync.WaitGroup
@@ -234,6 +239,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		cipherSources: map[string][]string{},
 		liveCFS:       map[string]*cache.CachedFS{},
 		locker:        locker,
+		closeWait:     defaultCacheCloseWait,
 	}
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return w, nil
@@ -568,26 +574,37 @@ func (w *cacheWiring) Close() error {
 	return errors.Join(errs...)
 }
 
-// cacheCloseWait 是 Close 等待后台 goroutine 退出的**上限**（P1-7）。
+// defaultCacheCloseWait 是 Close 等待后台 goroutine 退出的缺省上限（P1-7）。
 //
 // 取消之后正常应在毫秒级退出（补传/探测都是 ctx 感知的短任务）；这里只兜住「外部阻塞
 // 无法中断」的极端情况（对端不响应的远端 IO 等）：超时记 Warn 并继续关闭池句柄，
 // 不让进程退出被一个卡住的协程无限期拖住。缓存是加速层，放弃一次调查即可。
-var cacheCloseWait = 30 * time.Second
+//
+// 实例值经 `cacheWiring.closeWait` 生效（测试按 fixture 覆盖，避免包级全局竞争）。
+const defaultCacheCloseWait = 30 * time.Second
+
+// closeTimeout 返回本 wiring 生效的关闭等待上限（未初始化时回落到缺省值）。
+func (w *cacheWiring) closeTimeout() time.Duration {
+	if w == nil || w.closeWait <= 0 {
+		return defaultCacheCloseWait
+	}
+	return w.closeWait
+}
 
 // waitGroupBounded 在限定时间内等待 wg 归零；超时只记 Warn（不让 Close 挂死）。
 func (w *cacheWiring) waitGroupBounded(what string, wg *sync.WaitGroup) {
+	limit := w.closeTimeout()
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
 		close(done)
 	}()
-	timer := time.NewTimer(cacheCloseWait)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
 	case <-timer.C:
-		w.log.Warn("缓存关闭等待超时，继续关闭（缓存是加速层，放弃在途任务）", "task", what, "timeout", cacheCloseWait)
+		w.log.Warn("缓存关闭等待超时，继续关闭（缓存是加速层，放弃在途任务）", "task", what, "timeout", limit)
 	}
 }
 
@@ -596,17 +613,18 @@ func (w *cacheWiring) stopVerifyBounded() {
 	if w == nil {
 		return
 	}
+	limit := w.closeTimeout()
 	done := make(chan struct{})
 	go func() {
 		w.stopVerify()
 		close(done)
 	}()
-	timer := time.NewTimer(cacheCloseWait)
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-done:
 	case <-timer.C:
-		w.log.Warn("缓存核对 worker 停止超时，继续关闭", "timeout", cacheCloseWait)
+		w.log.Warn("缓存核对 worker 停止超时，继续关闭", "timeout", limit)
 	}
 }
 
