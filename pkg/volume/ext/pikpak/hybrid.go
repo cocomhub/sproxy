@@ -984,6 +984,45 @@ func (dc *downloadCtx) subMask(offset int64) uint64 {
 	return dc.masks[offset]
 }
 
+// markStreamedSubBlocks 把**本次已完整写入**的 1MiB 子块记入位图（流式打点）。
+//
+// seg 是当前正在写的区间（chunk 或按分享/账号边界拆出的段），done 是它已写入的字节数。
+// 只标记**完全落在已写范围内**的子块：跨越段边界/未写满的子块留给 run 结束时的 markSub，
+// 因此本函数永不"提前"把半个子块当完成。
+func (d *HybridDownloader) markStreamedSubBlocks(dc *downloadCtx, seg chunk, done int64) {
+	if dc == nil || done <= 0 || dc.chunkSize <= 0 {
+		return
+	}
+	writtenEnd := seg.offset + done
+	// 全局 1MiB 网格（chunkSize 是 2^k MiB ⇒ chunk 偏移对齐网格，子块网格与全文件一致）。
+	first := (seg.offset + hybridSubBlockSize - 1) / hybridSubBlockSize * hybridSubBlockSize
+	for start := first; start+hybridSubBlockSize <= writtenEnd; start += hybridSubBlockSize {
+		d.markSubAbs(dc, start)
+	}
+}
+
+// markSubAbs 把全局偏移 start 所在子块标记为已完成（幂等）。
+func (d *HybridDownloader) markSubAbs(dc *downloadCtx, start int64) {
+	chunkOff := start / dc.chunkSize * dc.chunkSize
+	idx := (start - chunkOff) / hybridSubBlockSize
+	if idx < 0 || idx >= 64 {
+		return
+	}
+	dc.manifestMu.Lock()
+	if dc.masks == nil {
+		dc.masks = map[int64]uint64{}
+	}
+	prev := dc.masks[chunkOff]
+	next := prev | (uint64(1) << uint(idx))
+	dc.masks[chunkOff] = next
+	dc.manifestMu.Unlock()
+	if next == prev {
+		return // 已标记（重复回调）
+	}
+	src := manifestSource{ShareID: dc.shareID, FileID: dc.target.ID, Hash: dc.target.Hash, Size: dc.target.Size, URL: dc.sourceURL}
+	d.persistSubMask(dc, chunk{offset: chunkOff, length: 0}, next, src)
+}
+
 // markSub 记录一个子块区间已完成（位图落盘）；整块完成时转 Chunks + WAL（崩溃恢复跳过）。
 func (d *HybridDownloader) markSub(ctx context.Context, dc *downloadCtx, c chunk, run chunk) {
 	dc.manifestMu.Lock()
@@ -1592,6 +1631,9 @@ func (d *HybridDownloader) writeChunkBody(resp *http.Response, c chunk, dc *down
 				Done: chunkDone, Total: c.length,
 			})
 		}
+		// 流式子块打点（2026-11-30）：每写满一个 1MiB 子块立即记位图，崩溃只重下未写满的那一块。
+		// 此前位图只在 run 结束时记 ⇒ 新 chunk 的 run 就是整块，崩溃粒度实际是 chunk（32–64MiB）。
+		d.markStreamedSubBlocks(dc, c, chunkDone)
 	}
 	written, werr := copyRangeToFile(resp.Body, f, c.offset, c.length, &dc.prog, dc.currentTotal, progWithChunk, chunkLocal)
 	if werr != nil {
@@ -1939,21 +1981,89 @@ func (d *HybridDownloader) recoverFromJournal(ctx context.Context, dc *downloadC
 		recovered := mergeJournalChunks(manifest, st.Done)
 		// 子块位图（1MiB 子块续传的细粒度进度）：并入 manifest 与内存镜像。
 		merged := d.mergeJournalMasks(dc, manifest, st.Masks)
-		// WAL 只保证**记录**落盘，数据未必已 flush ⇒ 与 manifest 路径同样做零尾扫描，
-		// 否则重启后可能跳过"记录完成但内容是零"的分片（GCID 必失败、且每次重试重复）。
-		if dropped := d.dropZeroTailChunksReturning(dc.destPath, manifest); len(dropped) > 0 {
-			dc.manifestMu.Lock()
-			for _, off := range dropped {
-				delete(dc.masks, off)
-				delete(manifest.Blocks, off)
-			}
-			dc.manifestMu.Unlock()
-		}
+		d.pruneRecoveredProgress(dc, manifest)
 		if recovered > 0 || merged > 0 {
 			writeManifest(dc.destPath, manifest)
 			d.log.Info("hybrid journal recovered progress", "chunks", recovered, "sub_blocks", merged,
 				"dest", dc.destPath)
 		}
+	}
+}
+
+// dropZeroTailBlocks 剔除「位图记为完成、但数据尾部连续为零」的子块（未 flush/零洞），
+// 返回被剔除的块数。每块只读尾部一个窗口（与 dropZeroTailChunks 同一扫描器）。
+func (d *HybridDownloader) dropZeroTailBlocks(dc *downloadCtx, m *hybridManifest) int {
+	if m == nil || len(m.Blocks) == 0 || dc.chunkSize <= 0 {
+		return 0
+	}
+	spans := subBlockSpans(m, dc)
+	if len(spans) == 0 {
+		return 0
+	}
+	suspect, err := ScanZeroTail(WorkingPath(dc.destPath), spans, ZeroScanOptions{})
+	if err != nil {
+		d.log.Warn("hybrid sub-block zero-tail scan failed, trust masks", "err", err)
+		return 0
+	}
+	if len(suspect) == 0 {
+		return 0
+	}
+	clearZeroBlockBits(dc, m, suspect)
+	return len(suspect)
+}
+
+// pruneRecoveredProgress 剔除「记录为完成、但磁盘上是零洞」的恢复进度（分片 + 子块）。
+//
+// WAL 只保证**记录**落盘，数据未必已 flush（预分配位置仍是零）；流式打点还会把「刚写完、
+// 尚未落盘」的 1MiB 记为完成。不剔除就会跳过零洞 ⇒ 最终 GCID 必失败，只能靠
+// ResetOnGCIDMismatch 整文件重下（每次重试重复）。
+func (d *HybridDownloader) pruneRecoveredProgress(dc *downloadCtx, manifest *hybridManifest) {
+	if dropped := d.dropZeroTailChunksReturning(dc.destPath, manifest); len(dropped) > 0 {
+		dc.manifestMu.Lock()
+		for _, off := range dropped {
+			delete(dc.masks, off)
+			delete(manifest.Blocks, off)
+		}
+		dc.manifestMu.Unlock()
+	}
+	if cleared := d.dropZeroTailBlocks(dc, manifest); cleared > 0 {
+		writeManifest(dc.destPath, manifest)
+		d.log.Warn("hybrid journal sub-blocks dropped (zero tail, will re-download)", "count", cleared)
+	}
+}
+
+// subBlockSpans 把位图里已完成的子块展开为扫描区间（尾部抽样用）。
+func subBlockSpans(m *hybridManifest, dc *downloadCtx) []ChunkSpan {
+	spans := make([]ChunkSpan, 0, len(m.Blocks))
+	for off, mask := range m.Blocks {
+		n := subBitCount(min(dc.chunkSize, dc.currentTotal-off))
+		for i := range n {
+			if mask&(uint64(1)<<uint(i)) == 0 {
+				continue
+			}
+			start := off + int64(i)*hybridSubBlockSize
+			if start >= dc.currentTotal {
+				continue
+			}
+			spans = append(spans, ChunkSpan{Offset: start, Length: min(hybridSubBlockSize, dc.currentTotal-start)})
+		}
+	}
+	return spans
+}
+
+// clearZeroBlockBits 清掉可疑子块的完成位（manifest 与内存镜像同步）。
+func clearZeroBlockBits(dc *downloadCtx, m *hybridManifest, suspect []ZeroTailSuspect) {
+	dc.manifestMu.Lock()
+	defer dc.manifestMu.Unlock()
+	for _, s := range suspect {
+		chunkOff := s.Offset / dc.chunkSize * dc.chunkSize
+		idx := (s.Offset - chunkOff) / hybridSubBlockSize
+		if idx < 0 || idx >= 64 {
+			continue
+		}
+		bit := ^(uint64(1) << uint(idx))
+		m.Blocks[chunkOff] &= bit
+		dc.masks[chunkOff] &= bit
 	}
 }
 
