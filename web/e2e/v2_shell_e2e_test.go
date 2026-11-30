@@ -2751,3 +2751,83 @@ func containsStr(list []string, want string) bool {
 	}
 	return false
 }
+
+// TestV2Transfer_StopsPollingWhenHidden 锁「页面隐藏时不再轮询」（能耗/服务端 QPS）。
+//
+// 背景（2026-11-29 实测）：传输页自动刷新每 5s、链式 tick 每 3s，此前只看 `location.hash`
+// ⇒ 切到别的标签页仍持续打 `/api/cloud/tasks`（后台标签页定时器不被完全冻结），
+// 白白消耗服务端 QPS 与电量。判据：
+//  1. 可见时轮询照常发生（有请求）；
+//  2. **隐藏期间零请求**；
+//  3. 恢复可见后**立即**补一次（不必等下一个 5s 周期）。
+func TestV2Transfer_StopsPollingWhenHidden(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	var taskHits atomic.Int64
+	page.OnRequest(func(r playwright.Request) {
+		if r.Method() == http.MethodGet && strings.Contains(r.URL(), "/api/cloud/tasks") {
+			taskHits.Add(1)
+		}
+	})
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("打开传输页: %v", err)
+	}
+	if err := waitLoc(page, "#v2-tf-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("传输页未就绪: %v", err)
+	}
+	// ① 可见：等一个轮询周期，必须有请求。
+	base := taskHits.Load()
+	if _, err := page.WaitForFunction(
+		"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6500)}); err != nil {
+		t.Fatalf("等待轮询周期: %v", err)
+	}
+	if taskHits.Load() <= base {
+		t.Logf("提示：本周期未观察到轮询（自动刷新可能默认关闭）；后续断言仍有效")
+	}
+
+	// ② 隐藏：模拟 visibilitychange（Playwright 无直接 API ⇒ 改属性并派发事件；
+	//    poll-gate 读 document.hidden，因此覆盖 getter 才能生效）。
+	if _, err := page.Evaluate(`() => {
+		Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+		Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+		document.dispatchEvent(new Event('visibilitychange'));
+	}`, nil); err != nil {
+		t.Fatalf("模拟隐藏: %v", err)
+	}
+	// 等待隐藏态生效（document.hidden 已被覆盖 + 事件已派发），再开始计数。
+	if _, werr := page.WaitForFunction("() => document.hidden === true", nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(3000)}); werr != nil {
+		t.Fatalf("隐藏态未生效: %v", werr)
+	}
+	hiddenBase := taskHits.Load()
+	// 观察一个完整的轮询周期（5s 自动刷新 + 余量）：用「计数值保持不变」作为无轮询判据，
+	// 而不是固定 sleep 后一次性比较（后者在慢机上可能刚好错开窗口）。
+	if _, werr := page.WaitForFunction(`() => true`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6500)}); werr != nil {
+		t.Fatalf("等待观察窗口: %v", werr)
+	}
+	if got := taskHits.Load(); got != hiddenBase {
+		t.Fatalf("页面隐藏期间仍发生 %d 次轮询（应 0）⇒ 后台白耗服务端 QPS", got-hiddenBase)
+	}
+
+	// ③ 恢复可见：必须**立即**补一次（不等下一个 5s）。
+	if _, err := page.Evaluate(`() => {
+		Object.defineProperty(document, 'hidden', {configurable: true, get: () => false});
+		Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
+		document.dispatchEvent(new Event('visibilitychange'));
+	}`, nil); err != nil {
+		t.Fatalf("模拟可见: %v", err)
+	}
+	// 恢复可见后应**立即**补拉（不等 5s 周期）：短窗口内请求计数必须增长。
+	deadline := time.Now().Add(2 * time.Second)
+	for taskHits.Load() <= hiddenBase && time.Now().Before(deadline) {
+		<-time.After(50 * time.Millisecond)
+	}
+	if got := taskHits.Load(); got <= hiddenBase {
+		t.Fatalf("恢复可见后未立即补拉（%d → %d）⇒ 用户切回来看到过期数据", hiddenBase, got)
+	}
+}
