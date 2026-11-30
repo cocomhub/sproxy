@@ -15,11 +15,13 @@ import (
 
 // TestPool_EntryPathSymlinkEscapeRejected_Unix 锁定条目路径上的符号链接逃逸被围栏拒绝：
 //
-//   - 条目路径 `o` 被换成指向池外的符号链接后，直接经盘根句柄 `OpenFile` 建条目文件必须失败
-//     （os.Root 不允许任何路径分量经符号链接逃逸根）——这是句柄围栏的直接证据；
+//   - 条目路径的中间段 `<volume>/o`（布局 v1 物理名 = `<卷名>/<relPath>`）被换成指向池外的
+//     符号链接后，直接经盘根句柄 `OpenFile` 建条目文件必须失败（os.Root 不允许任何路径分量
+//     经符号链接逃逸根）——这是句柄围栏的直接证据；
 //   - 端到端 `BeginWrite` 同样失败（目录项探测识别出中间路径不是目录）；
-//   - 反向对照：staging 中间文件**不经过**条目路径的 `o` 分量（落在 `.sproxy-staging/...`），
-//     因此创建成功且必须落在**盘根内**，池外目录保持为空。
+//   - 反向对照：staging 中间文件落在**独立的** `.sproxy-staging/<volume>/...` 命名空间
+//     （`.sproxy-staging/v/o/...`），不经过条目路径上的 `v/o` 分量，因此创建成功且必须落在
+//     **盘根内**，池外目录保持为空。
 //
 // 第二个对照同时说明：不能拿 `createStaging` 去证明「条目路径的符号链接被拒绝」（它压根不
 // 解引用条目路径）——那条围栏由本用例的 OpenFile 断言与 staging 命名空间用例分别覆盖。
@@ -27,15 +29,15 @@ func TestPool_EntryPathSymlinkEscapeRejected_Unix(t *testing.T) {
 	t.Parallel()
 	p, _, _, root := newInternalRebuildPool(t, "v")
 	outside := t.TempDir()
-	linkDir := filepath.Join(root, "o")
+	linkDir := filepath.Join(root, "v", "o")
 	if err := os.MkdirAll(linkDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll(o): %v", err)
+		t.Fatalf("MkdirAll(v/o): %v", err)
 	}
 	if err := os.Remove(linkDir); err != nil {
-		t.Fatalf("remove o: %v", err)
+		t.Fatalf("remove v/o: %v", err)
 	}
 	if err := os.Symlink(outside, linkDir); err != nil {
-		t.Fatalf("symlink o: %v", err)
+		t.Fatalf("symlink v/o: %v", err)
 	}
 	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	handle := p.roots[0].h
