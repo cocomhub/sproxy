@@ -2831,3 +2831,59 @@ func TestV2Transfer_StopsPollingWhenHidden(t *testing.T) {
 		t.Fatalf("恢复可见后未立即补拉（%d → %d）⇒ 用户切回来看到过期数据", hiddenBase, got)
 	}
 }
+
+// TestV2Overview_KpiCardsAreDrilldowns 锁「概览 KPI 不是死数据」（产品方案 A1 的 KPI 部分）。
+//
+// 背景：概览首屏原先是 5 个只读 KPI + 水位 + 卷表 ⇒ 0 个可操作入口。P2 加了「下一步」卡片，
+// 但 KPI 数字本身仍不可点 —— 而它是最自然的下钻入口（文件数 → 文件页、失败数 → 失败任务）。
+// 判据：
+//  1. 可下钻的 KPI 必须是 `<button>`（不能是可点但读屏不知道可点的 div）；
+//  2. 每个都带 `data-kpi-target` 且是**应用内路由**（`#/...`）；
+//  3. 点击必须真的换 hash（可点但不可用 = 假入口）。
+func TestV2Overview_KpiCardsAreDrilldowns(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/overview"); err != nil {
+		t.Fatalf("打开概览: %v", err)
+	}
+	if lerr := waitLoc(page, "#v2-cs-kpis .kpi-link", playwright.WaitForSelectorStateVisible, 15000); lerr != nil {
+		t.Fatalf("概览 KPI 没有可下钻入口（方案 A1 要求 KPI 可点）: %v", lerr)
+	}
+	raw, err := page.Evaluate(`() => {
+		const links = [...document.querySelectorAll('#v2-cs-kpis button.kpi-link')];
+		return JSON.stringify({
+			count: links.length,
+			targets: links.map(b => b.getAttribute('data-kpi-target') || ''),
+		});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取 KPI: %v", err)
+	}
+	var info struct {
+		Count   int      `json:"count"`
+		Targets []string `json:"targets"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(raw)), &info); uerr != nil {
+		t.Fatalf("解析 KPI: %v (%v)", uerr, raw)
+	}
+	if info.Count < 2 {
+		t.Fatalf("可下钻 KPI 不足（%d < 2）⇒ 概览数字仍是死数据；targets=%v", info.Count, info.Targets)
+	}
+	for _, tgt := range info.Targets {
+		if !strings.HasPrefix(tgt, "#/") {
+			t.Fatalf("KPI target 必须是应用内路由：%q", tgt)
+		}
+	}
+	before, _ := page.Evaluate("() => location.hash", nil)
+	if cerr := page.Locator("#v2-cs-kpis button.kpi-link").First().Click(); cerr != nil {
+		t.Fatalf("点击 KPI: %v", cerr)
+	}
+	if _, werr := page.WaitForFunction(
+		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		t.Fatalf("点击 KPI 后未导航（仍 %v）⇒ 可点但不可用", before)
+	}
+}

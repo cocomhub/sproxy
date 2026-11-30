@@ -623,14 +623,24 @@ func TestEncryptedObject_FailurePaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stat 密文: %v", err)
 		}
-		raw, err := os.OpenFile(abs, os.O_WRONLY, 0)
+		raw, err := os.OpenFile(abs, os.O_RDWR, 0)
 		if err != nil {
 			t.Fatalf("打开密文: %v", err)
 		}
+		// **按位取反**而非固定写 0xff：末字节本来就是 0xff 时固定写入等于**没改**，
+		// GCM 认证依然通过 ⇒ 用例偶发假绿/假"通过"（CI 实测过一次 `got <nil>`，
+		// 概率 1/256，属真实 flake，不是环境问题）。
 		if _, err := raw.Seek(info.Size()-1, 0); err != nil {
 			t.Fatalf("Seek 密文: %v", err)
 		}
-		if _, err := raw.Write([]byte{0xff}); err != nil {
+		var last [1]byte
+		if _, err := io.ReadFull(raw, last[:]); err != nil {
+			t.Fatalf("读取末字节: %v", err)
+		}
+		if _, err := raw.Seek(info.Size()-1, 0); err != nil {
+			t.Fatalf("重新定位末字节: %v", err)
+		}
+		if _, err := raw.Write([]byte{last[0] ^ 0xff}); err != nil {
 			t.Fatalf("篡改密文: %v", err)
 		}
 		_ = raw.Close()
