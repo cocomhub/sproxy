@@ -535,8 +535,16 @@ func TestOpenRangeRead_EmptyAndInvalid(t *testing.T) {
 	if n := inner.opens(); n != 0 {
 		t.Fatalf("空区间不得读取底层：opens=%d", n)
 	}
-	if _, err := f.OpenRangeRead(ctx, p, 8, 5); err == nil {
-		t.Fatal("offset+size 越出文件大小必须报错")
+	// 越界不再是**缓存制造**的错误（远端大小可能滞后）：fail-open 直读，真实越界由 inner 决定。
+	rcOut, oerr := f.OpenRangeRead(ctx, p, 8, 5)
+	if oerr != nil && strings.Contains(oerr.Error(), "cache: 区间") {
+		t.Fatalf("越界应由 inner 决定，不能由缓存报错: %v", oerr)
+	}
+	if oerr == nil {
+		if b, _ := io.ReadAll(rcOut); len(b) != 0 {
+			t.Fatalf("越界读不应返回字节，got %d", len(b))
+		}
+		_ = rcOut.Close()
 	}
 	if _, err := f.OpenRangeRead(ctx, p, -1, 1); err == nil {
 		t.Fatal("负 offset 必须报错")
