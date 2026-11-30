@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/clustercred"
@@ -36,6 +37,25 @@ type externalDownloadSource struct {
 	// Provider 或 trusted.Wrap 装饰器——时非 nil）。Open 后包装 VerifyReadSeeker
 	// 逐分块校验（下载路径比对 meta，异常 fail-closed——与本地卷同级的信任保证）。
 	fileMeta func(ctx context.Context, rel string) (*meta.FileMeta, error)
+	// metaOnce 保证**同一次下载请求**内 FileMeta 只读一次（Stat 与 Open 各需一次，
+	// 而 sidecar 读不走缓存 ⇒ 省一次远端往返）。随本值（每次请求新建）一起丢弃，
+	// 因此缓存到本次请求结束；`fileMeta` 为 nil 时永不填充。
+	metaOnce  sync.Once
+	metaValue *meta.FileMeta
+	metaErr   error
+}
+
+// cachedFileMeta 是**请求内**的 sidecar 读取（首个调用者读、其后复用）。语义与直接调
+// `s.fileMeta` 完全一致（含错误），只省重复远端往返——sidecar 的 `.meta` 形态被缓存
+// 策略内置排除，每次 FileMeta 都是一次远端读（实测一次 /download 原本读两遍）。
+func (s *externalDownloadSource) cachedFileMeta(ctx context.Context) (*meta.FileMeta, error) {
+	if s.fileMeta == nil {
+		return nil, nil
+	}
+	s.metaOnce.Do(func() {
+		s.metaValue, s.metaErr = s.fileMeta(ctx, s.rel)
+	})
+	return s.metaValue, s.metaErr
 }
 
 // externalFileInfo 是 fs.FileInfo 的最小实现（size/modtime；供「不能下载目录」判定）。
@@ -62,7 +82,7 @@ func (s *externalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 	// 否则客户端 stat 与 meta 读出的时间不一致。meta 缺失/损坏时回落 FS 时间。
 	modTime := s.modTime
 	if s.fileMeta != nil {
-		if fm, ferr := s.fileMeta(ctx, s.rel); ferr == nil && fm != nil && fm.MTime != "" {
+		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil && fm.MTime != "" {
 			if t, terr := time.Parse(time.RFC3339Nano, fm.MTime); terr == nil {
 				modTime = t
 			}
@@ -91,7 +111,7 @@ func (s *externalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser
 		seeker = syncpkg.NewStreamSeeker(ctx, s.fs, s.rel, s.size)
 	}
 	if s.fileMeta != nil {
-		if fm, ferr := s.fileMeta(ctx, s.rel); ferr == nil && fm != nil {
+		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil {
 			// meta 缺失/读取失败 → 直通（不误报）；meta 可用 → 逐分块校验。
 			// **SkipChunkAhead（2026-10-25 性能修复）**：外部卷读路径自带逐段校验
 			// （secretdata：窗口密文 sha256 + 逐 blocklet GCM；trusted 装饰器：meta
@@ -123,7 +143,7 @@ func (s *externalDownloadSource) Checksum(ctx context.Context) (string, bool) {
 	if s.fileMeta == nil {
 		return "", false
 	}
-	fm, err := s.fileMeta(ctx, s.rel)
+	fm, err := s.cachedFileMeta(ctx)
 	if err != nil || fm == nil || fm.TotalSHA256 == "" {
 		return "", false
 	}
