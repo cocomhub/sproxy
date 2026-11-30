@@ -652,8 +652,32 @@ VolumeView(name, ViewUser)
 分块上传在途文件**未接入**；外部上传同时经写穿 tee 回填 ⇒ 存在**瞬时 2× 池占用与写放大**
 （已知取舍，消除需后续让 provider 与 CachedFS 共用同一 staging，未排期）。
 
+### 密文子树缓存放行（`extra.cache.cipher_prefixes`）
+
+`secretdata` 的密文内容路径形如 `<源卷>/s/<容器>/...`：首段是业务/容器名，**不属于 user 桶**，
+因此自动推导的密文放行判据（前缀自身必须是 user 桶）对它恒不命中 ⇒ 该卷缓存**永不生效**
+（2026-11-30 生产实测）。`persist_private: true` 也无效——内置排除在放行私密卷后**仍要求** user 桶。
+
+逃生口是**操作者显式声明**：`extra.cache.cipher_prefixes: ["s"]`。安全前提由装配期**证明**而非假设：
+
+- 前缀必须落在某个 `secretdata` 卷的**封印子树**内（enclosure 封印后只有 wrapper 能写 ⇒ 内容只能是
+  密文）；卷不是任何 wrapper 的内容目标、或前缀越出封印子树 ⇒ **拒绝启动**（fail-closed）；
+- 结构约束：非空、相对路径（无 `.`/`..`）、不以 `.meta` 结尾、不命中 `.sproxy-` 预留段；
+  空前缀（整卷）不放行（整卷请用 `persist_private`）；
+- 策略侧走**独立通道**（`BuiltinContext.ExplicitCipherPrefixesProvider`）：不查 user 桶形态，
+  但保留 sidecar / 预留段拒绝；自动推导通道语义不变。前缀经 provider 实时查询（运行期新建
+  wrapper 立即生效），与自动推导同口径。
+
+**推荐策略收紧**：`default_action: nocache` + 一条 `match: "^s/"` 的 `cache` 规则 ⇒ 只有密文子树
+被缓存，明文路径零缓存。
+
 ### 核对与恢复 worker
 
+- **缺失判定保守**（2026-11-30 生产实测修正）：外部后端的元信息查询可能瞬时不可靠，对**存在**的
+  对象报「不存在」（启动期索引未就绪尤甚）。因此：① `Stat` 返回**空条目**按「不可判定」处理
+  （条目保留，只有显式 `fs.ErrNotExist` 才算缺失）；② 判定远端不存在需要**连续两轮**核对佐证
+  （`Entry.MissingRounds`，成功核对即清零；组内任一成员未达阈值则整组本轮不动）。
+  旧实现「一条 ErrNotExist 即删」在实测中把池里 5 个有效条目删掉 4 个。
 - 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
   之后、对外服务之前），`close` 时先清装饰器 → 取消 ctx → `recoverWG.Wait()`（等按卷补传退出）
   → `StopVerify` → 停淘汰 worker → 关池 → 释放盘锁。核对 `Stat` 经 `sync.Innermost(view)`
