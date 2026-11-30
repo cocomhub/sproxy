@@ -282,6 +282,12 @@
             </div>
             <div data-cspane="overview">
             <div id="v2-cs-state" class="banner" hidden role="status"></div>
+            <!-- 「下一步」：空数据集上概览此前是 0 个可操作入口（体验审计实测）。
+                 按当前状态动态给出至多 3 条可执行建议（纯函数在 overview-next.js）。 -->
+            <div class="card" id="v2-cs-next-card" style="margin-bottom:14px">
+              <div class="card-h"><h2>下一步</h2><span class="hint">按当前状态推荐</span></div>
+              <div class="card-b" id="v2-cs-next"></div>
+            </div>
             <div class="kpis" id="v2-cs-kpis"></div>
             <div class="card" style="margin-top:14px">
               <div class="card-h"><h2>存储水位</h2><span class="hint" title="口径：配额层（quota）为权威；不含回收站与历史版本">已用 / 上限</span></div>
@@ -898,6 +904,7 @@
 <script src="volume-drawer.js"></script>
 <script src="volumes-console.js"></script>
 <script src="transfer.js"></script>
+<script src="overview-next.js"></script>
 <script src="console.js"></script>
 <script src="preview.js"></script>
 <script src="i18n.js"></script>
