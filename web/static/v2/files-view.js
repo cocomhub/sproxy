@@ -315,19 +315,11 @@
       });
   }
 
-  /**
-   * 错误 → 用户文案 + 技术口径 + 是否值得重试（统一走 v2errorText，见 error-text.js）。
-   *
-   * 此前这里是**本地启发式**（正则匹配 401/403/凭据…）；现收敛到单一实现，顺带修掉
-   * 「sync not configured 这类**能力未启用**被当成失败并给重试按钮」的问题。
-   */
-  function describeError(err, op) {
-    var core = window.v2errorText;
+  // 错误映射：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
+  var describeError = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (err, op) {
     var raw = (err && err.message) || '';
-    if (!core) { return { text: (op ? op + '失败：' : '操作失败：') + raw, retryable: true }; }
-    var info = core.classify(raw, op);
-    return { text: core.format(info), tech: info.tech, retryable: core.retryable(info.kind) };
-  }
+    return { text: (op ? op + '失败：' : '操作失败：') + raw, retryable: true };
+  };
 
   /** 强制刷新（清卷状态缓存）后重载列表；可针对当前卷。 */
   function forceRefresh() {

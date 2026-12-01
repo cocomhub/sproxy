@@ -7,6 +7,14 @@
 'use strict';
 
 (function () {
+
+  // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err）。
+  // 此处只做别名，禁止再复制一份实现（历史上曾 16 份重复，改判据需改 16 处）。
+  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function (e, op) {
+    return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
+  };
+  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
 
@@ -18,17 +26,7 @@
    * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
    * 未加载时降级为原文拼接（不静默吞错）。
    */
-  /** 技术原文（放 title，排障线索不丢）。 */
-  function errTech(e) {
-    var core = window.v2errorText;
-    return core ? core.describe(e).tech : ((e && e.message) || '');
-  }
 
-  function errText(e, op) {
-    var core = window.v2errorText;
-    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
-    return core.describe(e, op).text;
-  }
 
   /** 只保留与原始值不同的可写字段（PUT 语义：未指定即不改）。 */
   function diffConfig(orig, next) {
@@ -61,14 +59,14 @@
   function val(id) { var n = el(id); return n ? n.value : ''; }
   function checked(id) { var n = el(id); return n ? n.checked : false; }
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-cfg-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-cfg-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   var original = null;

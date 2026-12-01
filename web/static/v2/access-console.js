@@ -8,9 +8,17 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
 
+  // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
+  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function (e, op) {
+    return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
+  };
+  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** 状态横幅：渲染实现统一在 v2/banner.js。 */
+  function banner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-ac-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-ac-state');
     if (!box) { return; }
     box.hidden = !text;
@@ -80,7 +88,7 @@
       })
       .catch(function (e) {
         render([]);
-        banner('凭据清单需要管理员权限：' + (e.message || e), 'warn');
+        banner(errText(e, '凭据清单读取'), 'warn', errTech(e));
       });
   }
 

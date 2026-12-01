@@ -881,6 +881,9 @@
     <div class="kv"><span>Esc</span><span>关闭面板/帮助/预览</span></div>
   </div>
 </div>
+<!-- error-text.js 必须最先：各视图在求值期就取其别名（window.v2err） -->
+<script src="error-text.js"></script>
+<script src="banner.js"></script>
 <script src="../sclient/crypto.js"></script>
 <script src="../sclient/sig.js"></script>
 <script src="../shared/format.js"></script>
@@ -901,7 +904,6 @@
 <script src="files-ops.js"></script>
 <script src="files-view.js"></script>
 <script src="upload-pool.js"></script>
-<script src="error-text.js"></script>
 <script src="toast.js"></script>
 <script src="files-actions.js"></script>
 <script src="../video-player.js"></script>

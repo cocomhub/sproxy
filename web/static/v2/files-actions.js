@@ -35,12 +35,17 @@
   var api = window.v2api;
   function T(k) { return (window.v2i18n ? window.v2i18n.t(k) : k); }
 
-  /** 错误文案唯一入口（`v2/error-text.js`）：用户语言进正文，原文进 title。 */
-  function errText(e, op) {
-    var core = window.v2errorText;
-    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
-    return core.describe(e, op).text;
-  }
+  // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
+  // `typeof window` 守卫是必须的：node 侧 require 本文件时没有 window。
+  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function (e, op) {
+    return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
+  };
+  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (e, op) {
+    var raw = (e && e.message) || '';
+    return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true };
+  };
+
 
   window.v2toast = toast;
 
@@ -369,11 +374,10 @@
   function markFailed(item, file, err, retry) {
     item.state = 'failed';
     item.row.setAttribute('data-state', 'failed');
-    var core = window.v2errorText;
-    var raw = (err && err.message) || '';
-    var info = core ? core.classify(raw, '上传') : { text: T('toast.uploadFailed') + (raw || T('toast.network')), tech: raw };
-    var canRetry = core ? core.retryable(info.kind) : true;
-    item.info.textContent = core ? core.format(info) : info.text;
+    // 走统一映射（别名 errText / errTech 来自 v2/error-text.js 的 window.v2err）。
+    var info = errInfo(err, '上传');
+    var canRetry = info.retryable;
+    item.info.textContent = info.text;
     if (info.tech) { item.info.title = info.tech; }
     item.pause.hidden = true;
     item.cancel.textContent = '关闭';
