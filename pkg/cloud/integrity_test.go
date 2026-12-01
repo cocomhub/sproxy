@@ -232,7 +232,7 @@ func TestDownloadIntegrity_TransientCorruptionRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	testutil.WaitFor(t, 10*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
 		cur, _ := mgr.SnapshotTask(task.ID, "")
 		return cur != nil && cur.Status == "completed"
 	}, "任务应完成")
@@ -340,7 +340,7 @@ func TestDownloadIntegrity_ConcurrentChecks(t *testing.T) {
 				return
 			}
 			// 轮询快照（读路径与写并发）
-			testutil.WaitFor(t, 10*time.Second, func() bool {
+			testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
 				cur, _ := mgr.SnapshotTask(task.ID, "")
 				return cur != nil && cur.Status == "completed"
 			}, "任务应完成")
@@ -379,7 +379,7 @@ func TestDownloadIntegrity_DamagedTaskCanResumeRedownload(t *testing.T) {
 		t.Fatalf("damaged 任务应可 resume 重下，got %v", err)
 	}
 	// 轮询重下完成（WaitFor 超时自动 Fatal）
-	testutil.WaitFor(t, 10*time.Second, func() bool {
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
 		cur, _ := mgr.SnapshotTask(task.ID, "")
 		return cur != nil && cur.Status == "completed" && cur.IntegrityStatus == "verified"
 	}, "重下后应 completed+verified")
@@ -533,7 +533,7 @@ func TestDownloadIntegrity_ConcurrentMemQuota(t *testing.T) {
 				t.Errorf("submit %d: %v", idx, err)
 				return
 			}
-			testutil.WaitFor(t, 10*time.Second, func() bool {
+			testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
 				cur, _ := mgr.SnapshotTask(task.ID, "")
 				return cur != nil && cur.Status == "completed"
 			}, "任务应完成")
@@ -611,7 +611,7 @@ func TestDownloadIntegrity_MemQuotaQueuesSlowChecker(t *testing.T) {
 				results <- "submit-err: " + err.Error()
 				return
 			}
-			testutil.WaitFor(t, 10*time.Second, func() bool {
+			testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
 				cur, _ := mgr.SnapshotTask(task.ID, "")
 				return cur != nil && cur.Status == "completed"
 			}, "任务应完成")

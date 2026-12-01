@@ -40,8 +40,9 @@ import (
 
 // raceWindowTotalBudget 是全仓硬编码等待窗口的上限（冻结值，只减不增）。
 // 2026-11-30 初始基线：439（实测快照：`WaitFor` 时长实参 + `<-time.After` 超时分支）。
+// 2026-12-01 −5：`pkg/cloud/integrity_test.go` 5 处裸 10s 窗口改走 `ScaleTimeout`（棘轮收紧）。
 // 加一条之前先问：能不能用 ScaleTimeout 或集中常量。
-const raceWindowTotalBudget = 439
+const raceWindowTotalBudget = 434
 
 // raceWindowMinScanned 是扫描面下限（防目录被搬走/正则失效后空转）。
 //

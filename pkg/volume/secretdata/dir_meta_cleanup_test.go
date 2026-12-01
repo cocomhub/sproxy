@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -134,15 +135,19 @@ func TestCleanupStaleDirMeta_RejectsUnreadable(t *testing.T) {
 	if lerr != nil {
 		t.Fatalf("ListDir: %v", lerr)
 	}
+	// 用**权威分类函数**判定（`shardseal.ClassifyName`，生产代码同一实现），
+	// 不再假设「AA 前缀 + 长度 18」——那是一次命名规则变更后残留的硬编码，
+	// 导致本用例**每跑必 SKIP**（实测：`未定位到 dir-meta blob（命名假设变化）`），
+	// 即「拒绝清理不可解密 dir-meta」这条 fail-closed 契约长期无人验证。
 	target := ""
 	for _, e := range entries {
-		if !e.IsDir && strings.HasPrefix(e.Name, "AA") && len(e.Name) == 18 {
+		if !e.IsDir && shardseal.ClassifyName(e.Name) == shardseal.KindDirMeta {
 			target = e.Name
 			break
 		}
 	}
 	if target == "" {
-		t.Skip("未定位到 dir-meta blob（命名假设变化）")
+		t.Fatalf("容器内未找到 dir-meta blob（ClassifyName 判据）；entries=%v", entries)
 	}
 	if werr := inner.WriteFile(ctx, syncpkg.LogicalKey{}, filepath.Join(container, target),
 		strings.NewReader(strings.Repeat("z", 512)), 512, 1); werr != nil {
