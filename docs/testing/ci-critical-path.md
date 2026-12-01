@@ -61,10 +61,33 @@ gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs | grep -E '^.+ok\s+\S+\s+
 
 ### 下一步候选（按性价比）
 
-1. **Test Heavy 再拆**（362s/374s）：`pkg/volume/secretdata` 与 `cache`+`server` 互相独立，可用
-   另一组 `TEST_INCLUDE` 拆成两个 job（同时推低 Sonar 启动点，需同步 needs 与 ruleset）。
-2. **UI E2E 428s**：按 spec 文件切分成多个 shard（Playwright 分片），需新增 job 名并同步 ruleset。
-3. **Sonar 启动点**：只靠缩短 heavy/submodules 间接前移；收窄 `needs` 会丢覆盖率，见 §5。
+1. **UI E2E 428s+**：147 个用例里只有 13 个 `t.Parallel()`，且每个用例都新建 server + 启动
+   Chromium（`pageFixture` 146 次调用）。可作：① 对无全局态用例补 `t.Parallel()`
+   （**需逐个核**：`user_volumes_e2e_test.go` 与 `audit_webui_e2e_test.go` 有
+   `registry.RegisterBackend` / `SetFSDecorator` 全局态，不可并行）；② 复用单一 browser
+   实例（`TestMain` 起一次）——收益最大但需确认用例间互不污染。
+2. **Test Heavy 再拆**：`secretdata`（本地 -race 实测 64s，CI 约 206s）与 `cache`+`server`
+   互相独立，可用另一组 `TEST_INCLUDE` 拆成两个 job（同时推低 Sonar 启动点，需同步 needs/ruleset）。
+3. **Bash 跨平台版本锁**：所有新并行化都靠 `xargs -P` + `sh -c`，Windows runner 的 `sh`
+   必须带 `-P`（Git for Windows 自带），改动时**务必在 windows job 上验证一次**。
+4. **Sonar 启动点**：只靠缩短 heavy/submodules 间接前移；收窄 `needs` 会丢覆盖率，见 §5。
+
+## 3.5 第二轮优化（2026-12-01，PR #1428）
+
+第一轮把关键路径从 857s 打到 559s 后，新瓶颈集中在「单 job 的串行子任务」上：
+
+| 现象 | 根因 | 修法 | 实测 |
+| --- | --- | --- | --- |
+| Chaos 244s | 36s chaos + **194s fuzz** 串在同一 job，两者毫无共享状态 | fuzz 拆独立 job `Fuzz (bounded)` | chaos → ~40s |
+| Test Sub-Modules 291s | `test-cover-all` 用 `for` **串行**跑 19 个子 module | `xargs -P3`（每个 module 独立 `GOWORK=off` + 独立 coverprofile 文件，无共享状态） | 本地整包 262s 口径 → **107s**（1m47s） |
+| Lint 198s | `lint-all` 串行 20 个 module（76s） | `xargs -P3` + **必须** `--allow-parallel-runners`（否则报 `Error: parallel golangci-lint is running` 并失败退出） | 冷缓存 3 module 46s → **27s**（-41%） |
+
+**并行化的两个硬约束**（踩过就红）：
+
+1. `golangci-lint` 默认有排他锁 —— 并行必加 `--allow-parallel-runners`；
+2. 并发度控制用 `${VAR:-3}` 形式而非 `?=`（Makefile 里的 `?=` 无法被「显式传空」覆盖，
+   且 `$${...}` 要留给 shell 展开，不能写成 `$(...)`）。
+
 
 ### 各 job 内耗时（run 46614410065）
 

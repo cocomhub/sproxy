@@ -13,10 +13,10 @@ SPDX-License-Identifier: Apache-2.0
 make test-chaos      # go test -race -tags=e2e -run 'TestChaos_' ./test/chaos/...
 ```
 
-- **不并入 `make test`**（时长可控）：`test/chaos` 全部文件带 `//go:build e2e` 门控，只有显式
+- 不并入 `make test`（时长可控）：`test/chaos` 全部文件带 `//go:build e2e` 门控，只有显式
   target 才编译运行。
-- CI 由 `ci.yml` 的 **`chaos` job**（`Chaos tests`）执行 `make test-chaos`，同 job 还串行跑
-  「限时协议面 fuzz」（两者同属「非常规、可慢、限定环境」类别，不拖长常规 test job）。
+- CI 由 `ci.yml` 的 **`chaos` job**（`Chaos tests`）执行 `make test-chaos`；限时协议面 fuzz
+  是**独立 job**（`Fuzz (bounded)`，与 chaos 无共享状态，2026-12-01 拆分：chaos 244s → ~40s）。
 
 ## 工具（`test/chaos/`）
 

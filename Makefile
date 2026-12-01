@@ -551,12 +551,15 @@ lint: prepare
 # lint-web-e2e。CI 侧由 Lint job 的 golangci-lint-action（无条件 addPath 导出二进制）
 # 之后追加 `make lint-all` 步骤执行，PR 必经。
 .PHONY: lint-all
+# Parallel (2026-12-01 round 2): every module is independent; cold-cache measurement was
+# 46s serial -> 27s with 3-way parallelism. `--allow-parallel-runners` is REQUIRED:
+# golangci-lint takes an exclusive lock by default and otherwise fails with
+# `Error: parallel golangci-lint is running`. Concurrency defaults to 3 (~= runner cores)
+# so the analysis/build caches do not thrash.
 lint-all: prepare
-	@for dir in $(SUB_MODULE_DIRS); do \
-		echo "=== Linting $$dir ==="; \
-		cd $$dir && golangci-lint run --timeout=5m ./... || exit 1; \
-		cd $(CURDIR); \
-	done
+	@printf '%s\n' $(SUB_MODULE_DIRS) | xargs -P"$${LINT_JOBS:-3}" -I{} sh -c '\
+	  echo "=== Linting {} ==="; \
+	  cd {} && golangci-lint run --allow-parallel-runners --timeout=5m ./... || exit 1'
 
 # web/e2e 是嵌套 module（被 SUB_MODULE_DIRS 的 -not -path './web/e2e/*' 排除），
 # 根 `golangci-lint run ./...` 扫不到它——CI 的 ui-e2e job 单独 lint 该 module，
@@ -775,16 +778,19 @@ SKIP_ROOT_COVER ?= false
 test-cover-all: prepare
 	@mkdir -p $(COVER_OUT_DIR)
 ifeq ($(SKIP_ROOT_COVER),true)
-	@echo "=== SKIP_ROOT_COVER=true：跳过根覆盖（由 test job 产出 root.out）==="
+	@echo "=== SKIP_ROOT_COVER=true: skip root cover (test job produces root.out) ==="
 else
 	$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) -coverprofile=$(COVER_OUT_DIR)/root.out ./...
 endif
-	@for dir in $(SUB_MODULE_DIRS); do \
-		name=$$(echo "$$dir" | sed 's|^\./||; s|/|_|g'); \
-		echo "=== cover $$dir -> $(COVER_OUT_DIR)/$$name.out ==="; \
-		cd $$dir && GOWORK=off $(RAW_GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) -coverprofile="$(CURDIR)/$(COVER_OUT_DIR)/$$name.out" ./... || exit 1; \
-		cd $(CURDIR); \
-	done
+	@# Parallel (2026-12-01 round 2): each sub-module runs with GOWORK=off and writes its own
+	@# coverprofile, so there is no shared state (serial loop used to cost 262s = the whole
+	@# Test Sub-Modules wall time). Default concurrency 3 ~= runner cores; higher only
+	@# contends for CPU/IO. Each xargs subshell cds itself, the parent shell is untouched.
+	@printf '%s\n' $(SUB_MODULE_DIRS) | xargs -P"$${SUBMODULE_JOBS:-3}" -I{} sh -c '\
+	  name=$$(echo "{}" | sed "s|^\./||; s|/|_|g"); \
+	  echo "=== cover {} -> $(COVER_OUT_DIR)/$$name.out ==="; \
+	  cd {} && GOWORK=off $(RAW_GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) \
+	    -coverprofile="$(CURDIR)/$(COVER_OUT_DIR)/$$name.out" ./...'
 
 # 真二进制端到端测试：构建 sproxy/sclient 真实二进制 + 子进程启动，覆盖文件面/隧道/
 # mesh/relay/quota/CLI 命令族等完整链路。默认 make test 不含（build-tag e2e 门控），
