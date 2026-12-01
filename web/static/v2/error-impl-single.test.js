@@ -66,15 +66,19 @@ test('视图侧的别名必须带 typeof window 守卫（否则 node 侧 require
     '别名必须写成 `(typeof window !== \'undefined\' && window.v2err) ? …`：\n  ' + bad.join('\n  '));
 });
 
-test('index.html 中 error-text.js 必须先于其它 v2 视图脚本', () => {
+test('index.html 中 error-text.js / banner.js 必须先于其它 v2 视图脚本', () => {
   const html = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
   const tags = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
-  const idxError = tags.indexOf('error-text.js');
-  assert.ok(idxError >= 0, 'index.html 必须加载 error-text.js');
-  // 首个 v2 业务脚本（非外部 shared/sclient/vendor）必须在其之后。
-  const firstV2 = tags.findIndex((t) => t.endsWith('.js') && !t.startsWith('../'));
-  assert.ok(idxError <= firstV2,
-    `error-text.js（#${idxError}）必须先于首个 v2 视图脚本（#${firstV2} = ${tags[firstV2]}）`);
+  const deps = ['error-text.js', 'banner.js'];
+  // 首个**业务视图**脚本（排除自身依赖与外部 shared/sclient/vendor）。
+  const firstV2 = tags.findIndex((t) => t.endsWith('.js') && !t.startsWith('../') && !deps.includes(t));
+  assert.ok(firstV2 > 0, 'index.html 应加载 v2 视图脚本');
+  for (const dep of deps) {
+    const idx = tags.indexOf(dep);
+    assert.ok(idx >= 0, `index.html 必须加载 ${dep}`);
+    assert.ok(idx <= firstV2,
+      `${dep}（#${idx}）必须先于首个 v2 视图脚本（#${firstV2} = ${tags[firstV2]}）`);
+  }
 });
 
 test('视图不得直连 window.v2errorText（必须走 window.v2err 别名）', () => {
