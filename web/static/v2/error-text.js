@@ -133,21 +133,26 @@
     }
 
     // 未知但可按形态归类（不编造具体文案，只归类以便决定 UI 处置）。
+    // 形态分类时**保留操作名**（否则用户点了「立即扫描」只看到「该功能未启用」，
+    // 不知道是哪次操作没成）。
+    var lead = action ? action + '：' : '';
     if (AUTH_RE.test(msg)) {
-      return { kind: 'auth', text: '当前凭据不足或已失效', hint: '请重新登录或检查凭据。', tech: msg };
+      return { kind: 'auth', text: lead + '当前凭据不足或已失效', hint: '请重新登录或检查凭据。', tech: msg };
     }
     if (DISABLED_RE.test(msg)) {
-      return { kind: 'disabled', text: '该功能在当前服务端未启用', hint: '', tech: msg };
+      return { kind: 'disabled', text: lead + '该功能在当前服务端未启用', hint: '', tech: msg };
     }
     if (NOTFOUND_RE.test(msg)) {
-      return { kind: 'notfound', text: '内容不存在（可能已被删除）', hint: '刷新后重试。', tech: msg };
+      return { kind: 'notfound', text: lead + '内容不存在（可能已被删除）', hint: '刷新后重试。', tech: msg };
     }
     if (RATELIMIT_RE.test(msg)) {
-      return { kind: 'ratelimit', text: '操作太频繁，请稍后再试', hint: '', tech: msg };
+      return { kind: 'ratelimit', text: lead + '操作太频繁，请稍后再试', hint: '', tech: msg };
     }
+    // 未知错误：正文只给**用户语言**（不把服务端英文原文糊到页面上），原文进 tech（title）。
+    // 不编造具体原因 —— 只说「失败」并把原文留给排障（悬停可见 / 复制诊断）。
     return {
       kind: 'error',
-      text: (action ? action + '失败' : '操作失败') + (msg ? '：' + msg : ''),
+      text: (action ? action + '失败' : '操作失败'),
       hint: '',
       tech: msg
     };
@@ -164,5 +169,17 @@
     return info.hint ? (info.text + ' —— ' + info.hint) : info.text;
   }
 
-  return { classify: classify, retryable: retryable, format: format };
+  /**
+   * 一行式便捷入口：`describe(err, op)` → {text, tech, retryable}。
+   *
+   * 供各视图的 catch 直接使用（避免每个文件重复写 `classify` + `format` + `retryable`
+   * 三行，也避免各处自行拼翻译字符串）。`err` 可以是 Error、字符串或 null。
+   */
+  function describe(err, op) {
+    var raw = (err && err.message) || (typeof err === 'string' ? err : '');
+    var info = classify(raw, op);
+    return { text: format(info), tech: info.tech, retryable: retryable(info.kind), kind: info.kind };
+  }
+
+  return { classify: classify, retryable: retryable, format: format, describe: describe };
 });

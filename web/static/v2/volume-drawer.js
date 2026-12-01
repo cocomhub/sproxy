@@ -13,6 +13,23 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return typeof document === 'undefined' ? null : document.getElementById(id); }
   function settings() { return typeof window === 'undefined' ? null : window.v2volumeSettings; }
@@ -51,7 +68,7 @@
       .then(function (body) { renderDetail(body || {}); })
       .catch(function (e) {
         renderDetail({});
-        banner('读取卷详情失败：' + (e.message || e), 'warn');
+        banner(errText(e, '读取卷详情'), 'warn');
       });
   }
 

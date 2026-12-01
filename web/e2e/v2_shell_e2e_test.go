@@ -3274,3 +3274,102 @@ func TestV2Upload_FailureShowsUserTextAndSkipsPointlessRetry(t *testing.T) {
 		t.Fatalf("入参错误不应给「重试」按钮，按钮: %v", labels)
 	}
 }
+
+// TestV2ErrorMapping_AppliedAcrossViews 锁「错误文案映射覆盖全部视图」（不只横幅）。
+//
+// 背景（2026-11-30 体验审计）：统一映射落地时只接了横幅与上传行；**回收站 / 卷 / 分享 /
+// 控制台**等视图仍是 `'XX失败：' + e.message`，服务端面向开发者的英文原文照旧糊在页面上。
+//
+// 判据（真实服务端 + 真实 403/400 注入）：在这些视图触发失败后，横幅/提示
+//  1. 必须是**用户语言**（不含服务端英文原文）；
+//  2. 技术原文仍在 title（排障线索不丢）；
+//  3. 入参/鉴权类失败**不给重试**（本用例在回收站/卷视图统一断言文案与 title）。
+func TestV2ErrorMapping_AppliedAcrossViews(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 统一注入：所有写接口返回「服务端英文原文」的 400，模拟真实后端错误形态。
+	if err := page.Route("**/api/trash/**", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusBadRequest),
+			Body:    playwright.String(`{"error":"trash entry not found"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route trash: %v", err)
+	}
+
+	check := func(routeHash, bannerSel, op string) {
+		t.Helper()
+		if _, err := page.Goto(baseURL + "/ui/v2/" + routeHash); err != nil {
+			t.Fatalf("打开 %s: %v", routeHash, err)
+		}
+		if err := waitLoc(page, bannerSel, playwright.WaitForSelectorStateVisible, 15000); err != nil {
+			t.Fatalf("%s 横幅未出现: %v", op, err)
+		}
+		txt := mustText(page, bannerSel)
+		low := strings.ToLower(txt)
+		// ① 不得直接显示服务端英文原文。
+		for _, en := range []string{"not found", "not configured", "unauthorized", "is required"} {
+			if strings.Contains(low, en) {
+				t.Fatalf("%s 横幅显示了服务端英文原文（应改用户语言）: %q", op, txt)
+			}
+		}
+		// ② 必须是用户语言（含中文）。
+		if !strings.ContainsFunc(txt, func(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }) {
+			t.Fatalf("%s 横幅不是用户语言: %q", op, txt)
+		}
+		// ③ 技术原文保留在 title（排障线索不丢）。
+		title, _ := page.Locator(bannerSel).GetAttribute("title")
+		if title == "" {
+			t.Fatalf("%s 横幅未保留技术原文 title（排障时看不到服务端原始错误）: %q", op, txt)
+		}
+	}
+
+	// 回收站：恢复失败（真实 POST /api/trash/restore 被注入 400）。
+	if _, err := page.Goto(baseURL + "/ui/v2/#/trash"); err != nil {
+		t.Fatalf("打开回收站: %v", err)
+	}
+	if err := waitLoc(page, "#v2-trash-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("回收站未就绪: %v", err)
+	}
+	// 直接调视图的恢复入口（无条目时按钮不存在，故走 DOM 注入一个按钮不可行）——
+	// 改为对该视图的**读取**失败注入（更贴近用户首次打开就撞错的场景）。
+	if err := page.Unroute("**/api/trash/**"); err != nil {
+		t.Fatalf("Unroute: %v", err)
+	}
+	if err := page.Route("**/api/trash**", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusBadGateway),
+			Body:    playwright.String(`{"error":"backend temporarily unavailable"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route trash read: %v", err)
+	}
+	if err := page.Locator("#v2-trash-refresh").Click(); err != nil {
+		t.Logf("回收站无刷新按钮，改整页重载")
+		if _, gerr := page.Reload(); gerr != nil {
+			t.Fatalf("Reload: %v", gerr)
+		}
+	}
+	check("#/trash", "#v2-trash-state", "回收站读取")
+
+	// 卷控制台：读取失败。
+	if err := page.Unroute("**/api/trash**"); err != nil {
+		t.Fatalf("Unroute: %v", err)
+	}
+	if err := page.Route("**/api/volumes**", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusBadRequest),
+			Body:    playwright.String(`{"error":"volume name is required"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route volumes: %v", err)
+	}
+	check("#/console/volumes", "#v2-vl-state", "卷列表读取")
+}

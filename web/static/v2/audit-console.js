@@ -9,6 +9,23 @@
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
 
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
   /** 由过滤状态构造 query（空值省略；时间转 RFC3339）。 */
   function buildQuery(state, timeKey) {
     var s = state || {};
@@ -109,7 +126,7 @@
       .then(function (body) { render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);
-        banner('审计读取失败：' + (e.message || e), 'warn');
+        banner(errText(e, '审计读取'), 'warn');
       })
       .then(function () { loading = false; });
   }
@@ -130,7 +147,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
         if (window.v2toast) { window.v2toast('ok', '已导出审计 JSON'); }
       })
-      .catch(function (e) { banner('导出失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { banner(errText(e, '导出'), 'warn'); });
   }
 
   var inited = false;

@@ -8,6 +8,23 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
 
@@ -142,7 +159,7 @@
           if (window.v2toast) { window.v2toast('ok', '已撤销'); }
           load();
         })
-        .catch(function (e) { banner('撤销失败：' + (e.message || e), 'warn'); });
+        .catch(function (e) { banner(errText(e, '撤销'), 'warn'); });
     });
   }
 
@@ -159,7 +176,7 @@
       .catch(function (e) {
         all = [];
         render(all);
-        banner('分享列表加载失败：' + (e.message || e), 'warn');
+        banner(errText(e, '分享列表加载'), 'warn');
       });
   }
 

@@ -8,6 +8,23 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
 
@@ -72,7 +89,7 @@
     if (!keepBanner) { banner(''); }
     return api.json('GET', '/api/notify/history?limit=100')
       .then(function (body) { render(normalizeEntries(body)); })
-      .catch(function (e) { render([]); banner('通知读取失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { render([]); banner(errText(e, '通知读取'), 'warn'); });
   }
 
   function testChannels() {
@@ -86,7 +103,7 @@
           names.some(function (n) { return String(results[n]).indexOf('ok') !== 0; }) ? 'warn' : '');
         load(true);
       })
-      .catch(function (e) { banner('渠道自检失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { banner(errText(e, '渠道自检'), 'warn'); });
   }
 
   var inited = false;

@@ -12,6 +12,23 @@
 
   var TEXT_LIMIT = 512 * 1024;
   var state = { name: '', url: '', mode: 'file' };
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
   function enc(s) { return encodeURIComponent(s); }
@@ -118,7 +135,7 @@
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
-        .catch(function (e) { text.textContent = '读取失败：' + (e.message || e); });
+        .catch(function (e) { text.textContent = errText(e, '读取'); });
       return;
     }
     msg.hidden = false;
@@ -173,7 +190,7 @@
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
-        .catch(function (e) { text.textContent = '读取失败：' + (e.message || e); });
+        .catch(function (e) { text.textContent = errText(e, '读取'); });
       return;
     }
     msg.hidden = false;
@@ -238,7 +255,7 @@
       a.href = '/download?' + signed;
       a.download = rel.split('/').pop();
       document.body.appendChild(a); a.click(); a.remove();
-    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', '下载失败：' + (e.message || e)); } });
+    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载')); } });
   }
 
   window.v2preview = {
