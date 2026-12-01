@@ -61,6 +61,12 @@ type Scheduler struct {
 	startOnce sync.Once
 	wg        sync.WaitGroup
 
+	// started / stopped 受 mu 保护（与 Register 的"补启动"判定互斥）：
+	//   - started=true 后 Register 必须**立即启动**新任务（否则永不运行——2026-12-01 实测事故）；
+	//   - stopped=true 后 Register 只记录不启动（不在停服阶段"复活"goroutine）。
+	started bool
+	stopped bool
+
 	// inWindow 是维护窗口判定（nil = 关闭窗口，恒执行）。SetMaintenanceWindow 设置。
 	inWindow func(time.Time) bool
 }
@@ -78,6 +84,12 @@ func NewScheduler(logger *slog.Logger) *Scheduler {
 }
 
 // Register 注册一个周期任务。校验 Name 非空、Interval > 0、Run 非 nil、不重名。
+//
+// **Start 之后注册的任务会立即启动**（2026-12-01 用户要求）：此前 startOnce 只启动
+// Start 当时的任务集合，而装配层 `RegisterIssuesRetryTask` 在 `initSchedulerTasks → Start`
+// **之后**才调用 ⇒ `issues-retry` 注册成功但永不运行 ⇒ 「上传后 md5 未收敛」的待办事项
+// （blob_md5_unconverged / blob_pending_verify）积压 291 条、attempts 恒 0。
+// 现在：已 Start 且未 Stop ⇒ Register 内并发安全地补启动；Stop 后 ⇒ 仅记录不启动。
 func (s *Scheduler) Register(t Task) error {
 	if t.Name == "" {
 		return errors.New("scheduler: 任务名不能为空")
@@ -93,7 +105,14 @@ func (s *Scheduler) Register(t Task) error {
 	if _, dup := s.tasks[t.Name]; dup {
 		return fmt.Errorf("scheduler: 任务 %q 重复注册", t.Name)
 	}
-	s.tasks[t.Name] = &taskEntry{t: t}
+	e := &taskEntry{t: t}
+	s.tasks[t.Name] = e
+	// ★ 已 Start 且未 Stop ⇒ 必须补启动（转"永不运行的任务"为正常运行）。
+	// wg.Add 必须持锁执行，与 Stop 的 stopped 置位互斥（避免 Wait 之后再 Add 的误用）。
+	if s.started && !s.stopped {
+		s.wg.Add(1)
+		go s.runLoop(e)
+	}
 	return nil
 }
 
@@ -112,11 +131,12 @@ func (s *Scheduler) windowEnabled() func(time.Time) bool {
 	return s.inWindow
 }
 
-// Start 为全部已注册任务起 goroutine。幂等（sync.Once）：
-// Start 之后再 Register 的任务不启动（须先注册后 Start）。
+// Start 为全部已注册任务起 goroutine。幂等（sync.Once）。
+// **Start 之后再 Register 的任务会立即启动**（见 Register 注释）。
 func (s *Scheduler) Start() {
 	s.startOnce.Do(func() {
 		s.mu.Lock()
+		s.started = true
 		entries := make([]*taskEntry, 0, len(s.tasks))
 		for _, e := range s.tasks {
 			entries = append(entries, e)
@@ -134,6 +154,9 @@ func (s *Scheduler) Start() {
 // 无超时：任务挂死阻塞停服——与现状逐循环 wg.Wait 语义一致（设计文档明示）。
 func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		s.stopped = true // 与 Register 的补启动判定互斥（Stop 后不再起新 goroutine）
+		s.mu.Unlock()
 		close(s.stopCh)
 	})
 	s.wg.Wait()

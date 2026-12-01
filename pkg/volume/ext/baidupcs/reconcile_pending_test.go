@@ -330,3 +330,70 @@ func md5HexOf(b []byte) string {
 	_, _ = h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// TestAfterUploadByBlockList_MD5Unreliable_必须登记待复查 锁定（2026-12-01 用户要求）：
+// **内容一致（block_list 逐块相同）但远端 md5 仍非权威** 时，必须置位 `retainForReconcile`
+// ⇒ 由 `finishStaged` 保留本地副本并上报 `blob_md5_unconverged` 事项（→ 后台连续上传 2 次
+// 触发秒传刷新，使 md5 变权威）。
+//
+// 为什么必须（实测事故）：旧实现在 block_list 一致时**直接 `return true, true`**，
+// 完全不看 `meta.MD5Unreliable` ⇒ 百度侧标「(可能不正确)」的 blob 被当成"上传完成"
+// ⇒ 反复上传仍没一致（实测 267 个 blob、291 条事项 attempts=0）。
+func TestAfterUploadByBlockList_MD5Unreliable_必须登记待复查(t *testing.T) {
+	t.Parallel()
+	blk := strings.Repeat("a", 32)
+	s := newFinishStagedStorage(t, nil)
+	st := &stagedUpload{
+		md5:       blk,
+		blockMD5s: []string{blk},
+		size:      16,
+	}
+	metaOK := &ObjectMeta{
+		ETag:          blk, // 摘要值本身与本地一致（但百度声明不可信）
+		BlockList:     []string{strings.ToUpper(blk)},
+		MD5Unreliable: true,
+		Size:          16,
+	}
+	// 抽样读回：本地内容与"远端"一致 ⇒ ok=true, decidable=true（不触发重传）
+	s.sampleReader = func(context.Context, string, int64, int64) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader([]byte("0123456789abcdef"))), nil
+	}
+	sample := st.blockMD5s[0]
+	if got := md5HexOf([]byte("0123456789abcdef")); !strings.EqualFold(got, sample) {
+		// 让抽样内容与本地分块 md5 严格对齐（避免测试自身不一致）
+		s.sampleReader = func(context.Context, string, int64, int64) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte("0123456789abcdef"))), nil
+		}
+		st.blockMD5s = []string{got}
+		st.md5 = got
+		metaOK.ETag = got
+		metaOK.BlockList = []string{strings.ToUpper(got)}
+	}
+
+	done, decided := s.afterUploadByBlockList(context.Background(), "k", metaOK, st)
+	if !decided || !done {
+		t.Fatalf("内容一致（block_list 逐块相同 + 抽样读回一致）⇒ 必须 done=true,decided=true；got done=%v decided=%v", done, decided)
+	}
+	if !st.retainForReconcile {
+		t.Fatal("md5 未权威（MD5Unreliable=true）⇒ 必须 retainForReconcile=true（保留副本 + 上报待复查），否则 md5 永远不会刷新")
+	}
+}
+
+// TestAfterUploadByBlockList_MD5Converged_不登记 锁定零回归：
+// md5 已权威（MD5Unreliable=false 且 ETag==本地 md5）⇒ **不得**保留副本（快路径零开销）。
+func TestAfterUploadByBlockList_MD5Converged_不登记(t *testing.T) {
+	t.Parallel()
+	blk := strings.Repeat("a", 32)
+	s := newFinishStagedStorage(t, nil)
+	payload := []byte("0123456789abcdef")
+	got := md5HexOf(payload)
+	st := &stagedUpload{md5: got, blockMD5s: []string{got}, size: int64(len(payload))}
+	meta := &ObjectMeta{ETag: got, BlockList: []string{strings.ToUpper(got)}, Size: int64(len(payload))}
+	if done, decided := s.afterUploadByBlockList(context.Background(), "k", meta, st); !decided || !done {
+		t.Fatalf("md5 权威 + 内容一致 ⇒ done/decided 应为 true；got %v/%v", done, decided)
+	}
+	if st.retainForReconcile {
+		t.Fatal("md5 已权威 ⇒ 不得保留副本（不得置位 retainForReconcile）")
+	}
+	_ = blk
+}
