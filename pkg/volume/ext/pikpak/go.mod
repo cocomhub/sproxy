@@ -26,6 +26,7 @@ require (
 	github.com/abema/go-mp4 v1.7.3 // indirect
 	github.com/cocomhub/sproxy/pkg/media/ext/mp4 v0.24.1-0.20261028083918-2847194fbd8a // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
 )
