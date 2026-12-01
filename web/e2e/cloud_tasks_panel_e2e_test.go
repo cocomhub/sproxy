@@ -657,10 +657,12 @@ func TestCloudTasksPanel_DetailToggleNoGhost(t *testing.T) {
 	}
 
 	// ④ **收起后刷新不得复活**（用户报的「详情页一直存在」）。
-	if err := page.Locator("#ct-refresh").Click(); err != nil {
-		t.Fatalf("刷新: %v", err)
+	// 用**响应等待**代替 sleep：刷新必然重拉 GET /api/cloud/tasks，响应到达后再断言。
+	if _, rerr := page.ExpectResponse("**/api/cloud/tasks", func() error {
+		return page.Locator("#ct-refresh").Click()
+	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)}); rerr != nil {
+		t.Fatalf("刷新: %v", rerr)
 	}
-	time.Sleep(300 * time.Millisecond) // 等一次重渲染
 	if n, cerr := page.Locator("#cloud-tasks-panel .ct-detail").Count(); cerr != nil || n != 0 {
 		t.Fatalf("收起后刷新不得复活详情行，got n=%d err=%v", n, cerr)
 	}
