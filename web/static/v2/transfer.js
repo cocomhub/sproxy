@@ -67,13 +67,11 @@
    * 这类中英混杂、且语义错误（"未配置"不是"失败"）的提示。统一走 `v2errorText.classify`：
    * 用户语言进正文，原文进 title（排障线索不丢），并按 kind 决定是否给重试。
    */
-  function errInfo(e, op) {
-    var core = window.v2errorText;
+  // 错误映射：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
+  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (e, op) {
     var raw = (e && e.message) || (typeof e === 'string' ? e : '');
-    if (!core) { return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true }; }
-    var info = core.classify(raw, op);
-    return { text: core.format(info), tech: info.tech, retryable: core.retryable(info.kind) };
-  }
+    return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true };
+  };
 
   function setState(kind, text, tech) {
     var box = el('v2-tf-state');

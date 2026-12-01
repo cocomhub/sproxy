@@ -35,12 +35,6 @@
   var api = window.v2api;
   function T(k) { return (window.v2i18n ? window.v2i18n.t(k) : k); }
 
-  /** 错误文案唯一入口（`v2/error-text.js`）：用户语言进正文，原文进 title。 */
-  function errText(e, op) {
-    var core = window.v2errorText;
-    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
-    return core.describe(e, op).text;
-  }
 
   window.v2toast = toast;
 

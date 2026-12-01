@@ -290,6 +290,7 @@ web-test:
 	@node --check web/static/v2/transfer.js
 	@node --check web/static/v2/cloud-table.js
 	@node --check web/static/v2-entry-hint.js
+	@node --check web/static/v2/error-impl-single.test.js
 	@node --check web/static/v2/error-scope.test.js
 	@node --check web/static/v2/error-text.js
 	@node --check web/static/v2/error-text.test.js
@@ -366,6 +367,7 @@ web-test:
 	node --test web/static/transfer-store.test.js
 	node --test web/static/transfer-render.test.js
 	node --test web/static/sync.test.js
+	node --test web/static/v2/error-impl-single.test.js
 	node --test web/static/v2/error-scope.test.js
 	node --test web/static/v2/error-text.test.js
 	node --test web/static/v2/toast.test.js

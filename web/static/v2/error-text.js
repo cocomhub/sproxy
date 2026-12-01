@@ -188,3 +188,24 @@
 
   return { classify: classify, retryable: retryable, format: format, describe: describe };
 });
+
+// ---------- 全局便捷函数（**唯一实现**，各视图直接调用，禁止再各自复制一份） ----------
+//
+// 2026-11-30 教训：把映射接入 15 个视图时，我在每个文件里注入了同名的 4 行
+// `errText` / `errTech` 局部 helper（16 份重复实现）。后果：
+//   - 改判据（如 #1402 的「中文消息直接展示」）要改 16 处，漏一处就是不一致；
+//   - 局部 helper 与 IIFE 形参作用域耦合（见 docs/feature-review/15 的 ReferenceError）。
+// 现改为挂在 `window.v2err` 上，各视图只做**别名**（`var errText = window.v2err.text;`）。
+(function (root) {
+  if (typeof root === 'undefined') { return; }
+  var core = root.v2errorText;
+  if (!core) { return; }
+  root.v2err = {
+    /** 用户语言文案（失败正文）。 */
+    text: function (e, op) { return core.describe(e, op).text; },
+    /** 技术原文（放 title，排障用）。 */
+    tech: function (e) { return core.describe(e).tech; },
+    /** 完整结果 {text, tech, retryable, kind}。 */
+    info: function (e, op) { return core.describe(e, op); }
+  };
+})(typeof self !== 'undefined' ? self : this);

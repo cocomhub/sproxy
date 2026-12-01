@@ -7,6 +7,14 @@
 
 (function () {
   if (typeof document === 'undefined') { return; }
+
+  // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err）。
+  // 此处只做别名，禁止再复制一份实现（历史上曾 16 份重复，改判据需改 16 处）。
+  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function (e, op) {
+    return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
+  };
+  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+
   var api = window.v2api, creds = window.sharedCreds;
   if (!api || !creds) { return; }
   /**
@@ -14,17 +22,7 @@
    * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
    * 未加载时降级为原文拼接（不静默吞错）。
    */
-  /** 技术原文（放 title，排障线索不丢）。 */
-  function errTech(e) {
-    var core = window.v2errorText;
-    return core ? core.describe(e).tech : ((e && e.message) || '');
-  }
 
-  function errText(e, op) {
-    var core = window.v2errorText;
-    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
-    return core.describe(e, op).text;
-  }
 
 
   function el(id) { return document.getElementById(id); }
