@@ -304,3 +304,31 @@ tr:hover td { background: var(--bg-hover); }
   }
   #stats-modal #stats-tab-bar .stats-tab { white-space: nowrap; }
 }
+
+/* ---- 云任务详情（展开行）：固定字段栅格 + 阶段条 + 原始 JSON（2026-12-01） ---- */
+#cloud-tasks-panel .ct-detail-cell { background: rgba(127, 127, 127, .06); padding: 10px 12px; }
+#cloud-tasks-panel .ct-detail-wrap { font-size: 12px; }
+#cloud-tasks-panel .ct-detail-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+#cloud-tasks-panel .ct-kv { border-collapse: collapse; table-layout: fixed; width: 100%; }
+#cloud-tasks-panel .ct-kv .ct-k {
+  width: 96px; text-align: left; vertical-align: top; white-space: nowrap;
+  color: var(--text-muted); font-weight: 500; padding: 2px 10px 2px 0;
+}
+#cloud-tasks-panel .ct-kv .ct-v { vertical-align: top; padding: 2px 0; word-break: break-all; }
+#cloud-tasks-panel .ct-stages { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+#cloud-tasks-panel .ct-stage { padding: 1px 8px; border-radius: 10px; background: rgba(127, 127, 127, .12); color: var(--text-muted); white-space: nowrap; }
+#cloud-tasks-panel .ct-stage-done { background: rgba(35, 134, 54, .15); color: #2ea043; }
+#cloud-tasks-panel .ct-stage-cur { background: rgba(31, 111, 235, .15); color: #1f6feb; font-weight: 600; }
+#cloud-tasks-panel .ct-stage-fail { background: rgba(192, 57, 43, .15); color: #c0392b; font-weight: 600; }
+#cloud-tasks-panel .ct-stage-sep { color: var(--text-muted); }
+#cloud-tasks-panel .ct-detail-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 8px 0; }
+#cloud-tasks-panel .ct-metric-label { color: var(--text-muted); margin-right: 6px; }
+#cloud-tasks-panel .ct-json { margin-top: 4px; }
+#cloud-tasks-panel .ct-json summary { cursor: pointer; color: var(--text-secondary); }
+#cloud-tasks-panel .ct-json pre {
+  max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px;
+  background: var(--bg-page); border: 1px solid var(--border-color);
+  font-size: 11px; line-height: 1.45; white-space: pre;
+}
+#cloud-tasks-panel .ct-badge { margin-left: 6px; padding: 1px 6px; border-radius: 8px; font-size: 11px; }
+#cloud-tasks-panel .ct-badge-warn { background: rgba(183, 121, 31, .16); color: #b7791f; }

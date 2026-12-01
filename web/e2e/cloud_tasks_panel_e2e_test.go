@@ -584,3 +584,86 @@ func TestV2CloudTasks_RetryFromURLUsesDialog(t *testing.T) {
 		t.Fatalf("动作请求体不对: %s", acts[0].body)
 	}
 }
+
+// TestCloudTasksPanel_DetailToggleNoGhost 锁定详情的**状态驱动**切换（2026-12-01 用户实测：
+// 「点击扩展后详情页一直存在」——旧实现只在点击时插/删 DOM、按钮文案不变，且刷新后状态丢失）：
+//   - 展开 ⇒ 出现 ct-detail 行、按钮文案变「收起」；
+//   - 再点「收起」⇒ 行消失、文案回「详情」；
+//   - **收起后刷新** ⇒ 不得复活；
+//   - 展开后刷新 ⇒ 仍展开（状态保留），按钮仍是「收起」。
+//
+// 另锁定详情里的固定字段 / 阶段条 / 原始 JSON 折叠块都在。
+func TestCloudTasksPanel_DetailToggleNoGhost(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, func(c *server.Config) {
+		c.CloudDownloadAllowPrivate = true
+		c.CloudMaxRetries = 1
+		c.CloudRetryDelay = time.Millisecond
+	})
+	defer cleanup()
+
+	body := []byte(`{"url":"http://127.0.0.1:1/ghost.bin","filename":"ghost.bin","download_local":true,"save":true}`)
+	if code, resp := postJSON(t, baseURL+"/api/cloud/download", body); code != http.StatusOK {
+		t.Fatalf("创建任务失败: %d %s", code, resp)
+	}
+	waitFailedTask(t, baseURL)
+
+	page, stop := pageFixture(t)
+	defer stop()
+	page.Goto(baseURL + "/ui/")
+	openStatsModal(t, page)
+	if err := page.Locator("#cloud-tasks-tab").Click(); err != nil {
+		t.Fatalf("点击云端任务: %v", err)
+	}
+	btn := page.Locator("#cloud-tasks-panel .ct-detail-btn").First()
+	if err := waitLoc(page, "#cloud-tasks-panel .ct-detail-btn", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+		t.Fatalf("任务行未渲染: %v", err)
+	}
+
+	// ① 展开：出现详情行 + 固定字段/阶段条/原始 JSON；按钮文案「收起」。
+	if err := btn.Click(); err != nil {
+		t.Fatalf("展开详情: %v", err)
+	}
+	if err := waitLoc(page, "#cloud-tasks-panel .ct-detail", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("详情行未展开: %v", err)
+	}
+	for _, sel := range []string{".ct-kv .ct-k", ".ct-stages .ct-stage", ".ct-json summary"} {
+		if err := waitLoc(page, "#cloud-tasks-panel "+sel, playwright.WaitForSelectorStateAttached, 5000); err != nil {
+			t.Fatalf("详情缺少 %s: %v", sel, err)
+		}
+	}
+	if txt, _ := btn.TextContent(); txt != "收起" {
+		t.Fatalf("展开后按钮应显示「收起」，got %q", txt)
+	}
+
+	// ② 展开状态下刷新：状态必须保留（行仍在、按钮仍「收起」）。
+	if err := page.Locator("#ct-refresh").Click(); err != nil {
+		t.Fatalf("刷新: %v", err)
+	}
+	if err := waitLoc(page, "#cloud-tasks-panel .ct-detail", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("刷新后展开状态应保留: %v", err)
+	}
+
+	// ③ 收起：行消失、按钮回「详情」。
+	btn = page.Locator("#cloud-tasks-panel .ct-detail-btn").First()
+	if err := btn.Click(); err != nil {
+		t.Fatalf("收起详情: %v", err)
+	}
+	if err := waitLoc(page, "#cloud-tasks-panel .ct-detail", playwright.WaitForSelectorStateDetached, 5000); err != nil {
+		t.Fatalf("收起后详情行应消失: %v", err)
+	}
+	if txt, _ := btn.TextContent(); txt != "详情" {
+		t.Fatalf("收起后按钮应显示「详情」，got %q", txt)
+	}
+
+	// ④ **收起后刷新不得复活**（用户报的「详情页一直存在」）。
+	// 用**响应等待**代替 sleep：刷新必然重拉 GET /api/cloud/tasks，响应到达后再断言。
+	if _, rerr := page.ExpectResponse("**/api/cloud/tasks", func() error {
+		return page.Locator("#ct-refresh").Click()
+	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)}); rerr != nil {
+		t.Fatalf("刷新: %v", rerr)
+	}
+	if n, cerr := page.Locator("#cloud-tasks-panel .ct-detail").Count(); cerr != nil || n != 0 {
+		t.Fatalf("收起后刷新不得复活详情行，got n=%d err=%v", n, cerr)
+	}
+}
