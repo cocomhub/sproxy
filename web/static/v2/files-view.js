@@ -50,7 +50,7 @@
    * **可恢复**失败）—— 这两种失败下用户此前只有「手动刷新整个页面」一条路，
    * 而整页刷新还会再跑一次同样会失败的卷状态前置请求。
    */
-  function setState(kind, message, retry) {
+  function setState(kind, message, retry, tech) {
     var box = el('v2-files-state');
     if (!box) { return; }
     var text = el('v2-files-state-text');
@@ -65,6 +65,7 @@
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
     if (text) { text.textContent = message; } else { box.textContent = message; }
     if (btn) { btn.hidden = !retry; }
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function renderCrumbs(subdir) {
@@ -308,17 +309,24 @@
         badge('files', null);
         if (!append) { state.files = []; }
         renderLoadMore();
-        // 可恢复失败（网络/5xx/卷不可达）给重试按钮；鉴权失败要先修凭据，不给假出路。
-        var recoverable = !isAuthError(err);
-        var hint = recoverable ? '' : '（请先在旧版确认登录状态）';
-        setState('error', '加载失败：' + (err && err.message ? err.message : '网络错误') + hint, recoverable);
+        // 可恢复失败（网络/5xx/卷不可达）给重试按钮；鉴权/未启用/入参错不给假出路。
+        var info = describeError(err, '加载');
+        setState('error', info.text, info.retryable, info.tech);
       });
   }
 
-  /** 鉴权类失败（缺凭据/凭据失效）不是「重试」能解决的，不给重试按钮。 */
-  function isAuthError(err) {
-    var m = String((err && err.message) || '');
-    return /401|403|unauthori[sz]ed|forbidden|凭据|签名|certificate|credential/i.test(m);
+  /**
+   * 错误 → 用户文案 + 技术口径 + 是否值得重试（统一走 v2errorText，见 error-text.js）。
+   *
+   * 此前这里是**本地启发式**（正则匹配 401/403/凭据…）；现收敛到单一实现，顺带修掉
+   * 「sync not configured 这类**能力未启用**被当成失败并给重试按钮」的问题。
+   */
+  function describeError(err, op) {
+    var core = window.v2errorText;
+    var raw = (err && err.message) || '';
+    if (!core) { return { text: (op ? op + '失败：' : '操作失败：') + raw, retryable: true }; }
+    var info = core.classify(raw, op);
+    return { text: core.format(info), tech: info.tech, retryable: core.retryable(info.kind) };
   }
 
   /** 强制刷新（清卷状态缓存）后重载列表；可针对当前卷。 */

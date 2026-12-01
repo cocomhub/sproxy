@@ -1,0 +1,71 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// error-text.js 纯逻辑单测（node --test）。
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const err = require('./error-text.js');
+
+test('classify：能力未启用按 disabled（不是"失败"）', () => {
+  const a = err.classify('sync not configured');
+  assert.strictEqual(a.kind, 'disabled');
+  assert.strictEqual(a.text, '未启用同步任务');
+  assert.match(a.hint, /配置 sync/);
+  // 技术原文必须保留（放 title），不丢排障线索。
+  assert.strictEqual(a.tech, 'sync not configured');
+
+  assert.strictEqual(err.classify('sync conflicts not configured').kind, 'disabled');
+  assert.strictEqual(err.classify('semantic search not configured').kind, 'disabled');
+});
+
+test('classify：常见入参错误给可执行文案', () => {
+  assert.strictEqual(err.classify('urls is required').text, '请至少填写一个下载链接');
+  assert.strictEqual(err.classify('filename 不能为空').text, '文件名不能为空');
+  assert.strictEqual(err.classify('mode 非法（merge|replace|delete）').kind, 'invalid');
+});
+
+test('classify：鉴权 / 不存在 / 限流分别归类', () => {
+  assert.strictEqual(err.classify('401 unauthorized').kind, 'auth');
+  assert.strictEqual(err.classify('审计读面仅限管理员').kind, 'auth');
+  assert.strictEqual(err.classify('task not found').kind, 'notfound');
+  assert.strictEqual(err.classify('rate limit exceeded').kind, 'ratelimit');
+  assert.strictEqual(err.classify('429 too many requests').kind, 'ratelimit');
+});
+
+test('classify：未知错误保留原文并加操作前缀（不编造）', () => {
+  const a = err.classify('weird backend exploded', '删除');
+  assert.strictEqual(a.kind, 'error');
+  assert.strictEqual(a.text, '删除失败：weird backend exploded');
+  assert.strictEqual(a.tech, 'weird backend exploded');
+
+  const b = err.classify('weird backend exploded');
+  assert.strictEqual(b.text, '操作失败：weird backend exploded');
+
+  const c = err.classify('');
+  assert.strictEqual(c.text, '操作失败');
+});
+
+test('classify：值里的引号与换行被归一（服务端 fmt 输出常带）', () => {
+  const a = err.classify('卷名已被占用:   "示例卷"\n');
+  assert.strictEqual(a.kind, 'invalid');
+  assert.strictEqual(a.text, '卷名已被占用');
+});
+
+test('retryable：disabled / auth / invalid 重试无意义', () => {
+  assert.strictEqual(err.retryable('disabled'), false);
+  assert.strictEqual(err.retryable('auth'), false);
+  assert.strictEqual(err.retryable('invalid'), false);
+  assert.strictEqual(err.retryable('error'), true);
+  assert.strictEqual(err.retryable('notfound'), true);
+  assert.strictEqual(err.retryable('ratelimit'), true);
+});
+
+test('format：有 hint 时拼接，hint 在前导文案之后', () => {
+  assert.strictEqual(err.format({ text: '未启用同步任务', hint: '' }), '未启用同步任务');
+  assert.strictEqual(
+    err.format({ text: '未启用同步任务', hint: '配置 sync 后可用。' }),
+    '未启用同步任务 —— 配置 sync 后可用。');
+  assert.strictEqual(err.format(null), '');
+});

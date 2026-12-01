@@ -3085,8 +3085,10 @@ func TestV2Files_RecoverableFailureHasInlineRetry(t *testing.T) {
 		t.Fatalf("鉴权失败不该给「重试」按钮（重试解决不了缺凭据）")
 	}
 	authMsg := mustText(page, "#v2-files-state-text")
-	if !strings.Contains(authMsg, "旧版") {
-		t.Fatalf("鉴权失败应指引去哪修凭据，got %q", authMsg)
+	// 2026-11-30：文案改由统一 error-text 映射（「当前凭据不足或已失效 —— 请重新登录或检查凭据」），
+	// 不再写死「去旧版」，故断言改为「必须给出可执行的下一步」而非特定词。
+	if !strings.Contains(authMsg, "凭据") {
+		t.Fatalf("鉴权失败应指引修凭据，got %q", authMsg)
 	}
 }
 
@@ -3166,5 +3168,49 @@ func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
 		"() => new Promise(r => setTimeout(() => r(!document.querySelector('#v2-toasts .toast.ok')), 5200))",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
 		t.Fatalf("成功 toast 应在 ~4s 后自动消失: %v", err)
+	}
+}
+
+// TestV2Errors_DisabledFeatureIsNotShownAsFailure 锁「能力未启用 ≠ 失败」。
+//
+// 背景（2026-11-30 体验审计）：服务端 `sync not configured` 被前端直接拼进红色失败横幅
+// ⇒ 用户看到「同步任务加载失败：sync not configured」—— 中英混杂，且语义**错**：
+// 「未启用」是可解释状态，不是错误，重试一万次也没用（而且当时还给了重试按钮）。
+//
+// 判据（真实服务端，未装配 sync 即天然复现）：
+//  1. 横幅文案是中文用户语言，不含服务端英文原文；
+//  2. 文案说明「未启用」而不是「失败」，并给出怎么启用；
+//  3. 技术原文仍可取（title），排障线索不丢。
+func TestV2Errors_DisabledFeatureIsNotShownAsFailure(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil) // 未装配 sync ⇒ GET /api/sync/tasks 返回 sync not configured
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "[data-panel='transfer']", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("传输页未就绪: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sync-state", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("同步任务横幅未出现: %v", err)
+	}
+	txt := mustText(page, "#v2-sync-state")
+	if strings.Contains(strings.ToLower(txt), "sync not configured") {
+		t.Fatalf("横幅直接显示了服务端英文原文（应改用户语言，原文放 title）: %q", txt)
+	}
+	if strings.Contains(txt, "失败") {
+		t.Fatalf("未启用被当成失败（语义错误，且会诱导用户反复重试）: %q", txt)
+	}
+	if !strings.Contains(txt, "未启用") {
+		t.Fatalf("横幅应说明「未启用」，got %q", txt)
+	}
+	if !strings.Contains(txt, "配置") {
+		t.Fatalf("横幅应给出启用方式（下一步），got %q", txt)
+	}
+	tech, _ := page.Locator("#v2-sync-state").GetAttribute("title")
+	if !strings.Contains(strings.ToLower(tech), "sync not configured") {
+		t.Fatalf("技术原文未保留在 title（排障线索丢失），got %q", tech)
 	}
 }
