@@ -27,6 +27,7 @@ import (
 
 // cacheE2EPoolsBody 是 GET /api/cache/pools 的受控响应（非 admin：root 脱敏为空串）。
 const cacheE2EPoolsBody = `{"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"local_only":1,
+  "hits":3,"misses":1,"ui_owned":false,
   "storages":[{"index":0,"root":"","used":1024,"max_bytes":4096,"available":3072,"available_known":true,"unavailable":false}]}]}`
 
 // cacheE2EVolumeStatsBody 是 GET /api/cache/volumes/ext 的受控响应（含 local_only 原因）。
@@ -106,7 +107,8 @@ func TestCachePools_ControlRoomRendersPools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取缓存池行: %v", err)
 	}
-	for _, want := range []string{"default", "1.0 KiB / 4.0 KiB", "25%", "3", "1", "#0"} {
+	// 命中率必须来自池视图的 hits/misses（75.0%）：API 早就给了，UI 曾漏传 ⇒ 恒不显示。
+	for _, want := range []string{"default", "1.0 KiB / 4.0 KiB", "25%", "75.0%", "3", "1", "#0"} {
 		if !strings.Contains(rowText, want) {
 			t.Fatalf("缓存池行缺少 %q: %s", want, rowText)
 		}

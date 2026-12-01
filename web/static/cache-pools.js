@@ -390,7 +390,9 @@
       bar.appendChild(fill);
       var txt = document.createElement('div');
       txt.className = 'muted'; txt.style.fontSize = '11px';
-      txt.textContent = formatCacheUsage({ used: p.used, max: p.capacity }) +
+      // hits/misses 来自 `GET /api/cache/pools`（#1403 起暴露）；不传就永远算不出命中率
+      // （此前这里只传 used/max ⇒ 池卡片上的命中率恒定不显示，等于该字段白暴露）。
+      txt.textContent = formatCacheUsage({ used: p.used, max: p.capacity, hits: p.hits, misses: p.misses }) +
         (pct == null ? '' : ' · ' + pct + '%');
       usage.appendChild(bar);
       usage.appendChild(txt);
