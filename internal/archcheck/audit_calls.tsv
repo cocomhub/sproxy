@@ -1,6 +1,6 @@
 # R35-a 审计调用点棘轮（只减不增）。2026-10-31 修正：门禁此前用 WalkDir("..") 以包目录为 cwd，只扫到 internal/，pkg/** 从未被检查（基线因此陈旧）。修复扫描根为 moduleRoot 后按实际值重定基线。
 cmd/sproxy/root.go	1	
-pkg/files/chunked_upload.go	1	
+pkg/files/chunked_complete.go	1	
 pkg/files/copy_ops.go	3	
 pkg/files/meta_update.go	1	
 pkg/files/tags.go	1	
