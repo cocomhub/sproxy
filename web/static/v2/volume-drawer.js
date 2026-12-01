@@ -34,14 +34,14 @@
 
   var state = { name: '', sections: [], rows: [] };
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-vd-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-vd-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function openDrawer(name) {
@@ -230,13 +230,14 @@
   function pools() { return typeof window === 'undefined' ? null : window.cachePools; }
   function enc(s) { return encodeURIComponent(s); }
 
+  /** 缓存分区横幅：渲染实现统一在 v2/banner.js。 */
   function cacheBanner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-vd-cache-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-vd-cache-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function renderCacheSection(sec, box) {

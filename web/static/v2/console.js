@@ -81,15 +81,14 @@
     var od = el('v2-cs-tasks-order'); if (od) { od.value = tasks.order; }
   }
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js；本文件参数序为 (kind, text)。 */
   function banner(kind, text, tech) {
     var box = el('v2-cs-state');
+    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
     if (!box) { return; }
-    if (!text) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
-    box.hidden = false;
+    box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text;
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
+    box.textContent = text || '';
   }
 
   /**

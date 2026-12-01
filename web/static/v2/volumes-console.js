@@ -26,14 +26,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-vl-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-vl-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function pct(used, total) {
@@ -209,13 +209,14 @@
     if (empty) { empty.hidden = names.length > 0; }
   }
 
+  /** Secret 卷分区横幅：渲染实现统一在 v2/banner.js。 */
   function secBanner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-sec-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-sec-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function loadSecrets() {

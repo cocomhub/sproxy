@@ -25,14 +25,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js；本文件按元素 id 指定目标。 */
   function banner(id, text, kind, tech) {
     var box = el(id);
+    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function row(cells, cls) {

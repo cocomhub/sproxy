@@ -44,14 +44,14 @@
     };
   }
 
-  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
+    if (window.v2banner) { window.v2banner.show(el('v2-set-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-set-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function toast(kind, msg, tech) { if (window.v2toast) { window.v2toast(kind, msg, tech); } }

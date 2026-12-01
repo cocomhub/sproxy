@@ -76,3 +76,58 @@ test('index.html 中 error-text.js 必须先于其它 v2 视图脚本', () => {
   assert.ok(idxError <= firstV2,
     `error-text.js（#${idxError}）必须先于首个 v2 视图脚本（#${firstV2} = ${tags[firstV2]}）`);
 });
+
+test('视图不得直连 window.v2errorText（必须走 window.v2err 别名）', () => {
+  const bad = [];
+  for (const f of sources()) {
+    const name = path.basename(f);
+    if (name === 'error-text.js') { continue; }
+    const src = fs.readFileSync(f, 'utf8');
+    if (src.includes('window.v2errorText')) { bad.push(name); }
+  }
+  assert.deepStrictEqual(bad, [],
+    '视图应使用别名（window.v2err.text/tech/info），不得直连 window.v2errorText：\n  '
+    + bad.join('\n  '));
+});
+
+test('用到 errText/errTech/errInfo/describeError 的文件必须有对应别名定义', () => {
+  const bad = [];
+  for (const f of sources()) {
+    const name = path.basename(f);
+    if (name === 'error-text.js') { continue; }
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    const defined = new Set();
+    const used = new Set();
+    for (const line of lines) {
+      const d = ALIAS_RE.exec(line);
+      if (d) { defined.add(d[1]); }
+      for (const u of line.matchAll(/\b(errText|errTech|errInfo|describeError)\s*\(/g)) { used.add(u[1]); }
+    }
+    for (const u of used) {
+      if (!defined.has(u)) { bad.push(`${name}: 使用 ${u}() 但未定义别名`); }
+    }
+  }
+  assert.deepStrictEqual(bad, [],
+    '缺少别名定义会直接 ReferenceError（错误提示完全消失，见 docs/feature-review/15）：\n  '
+    + bad.join('\n  '));
+});
+
+test('视图的 banner() 必须委托 v2banner.show（不得各写一份渲染实现）', () => {
+  const bad = [];
+  for (const f of sources()) {
+    const name = path.basename(f);
+    if (name === 'error-text.js' || name === 'banner.js') { continue; }
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (!/function (banner|cacheBanner|secBanner)\s*\(/.test(lines[i])) { continue; }
+      // 取该函数块（到下一个同级 '  }' 为止，最多 12 行）
+      const block = lines.slice(i, i + 12).join('\n');
+      if (!block.includes('v2banner.show')) {
+        bad.push(`${name}:${i + 1} ${lines[i].trim()}`);
+      }
+    }
+  }
+  assert.deepStrictEqual(bad, [],
+    '状态横幅渲染必须委托 v2/banner.js（12 份逐份演化的实现已两次导致漂移）：\n  '
+    + bad.join('\n  '));
+});
