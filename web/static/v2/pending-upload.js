@@ -121,7 +121,7 @@
           if (window.v2uploadResume) { return window.v2uploadResume(file, rec.dir || ''); }
         });
       }).catch(function (e) {
-        if (window.v2toast) { window.v2toast('warn', errText(e, '续传')); }
+        if (window.v2toast) { window.v2toast('warn', errText(e, '续传'), errTech(e)); }
       });
       return;
     }

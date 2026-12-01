@@ -46,15 +46,17 @@
     };
   }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-set-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
-  function toast(kind, msg) { if (window.v2toast) { window.v2toast(kind, msg); } }
+  function toast(kind, msg, tech) { if (window.v2toast) { window.v2toast(kind, msg, tech); } }
 
   function fillCreds() {
     var c = creds.loadCreds(window.sessionStorage);
@@ -136,7 +138,7 @@
         loadTunnel();
         if (window.v2filesView) { window.v2filesView.load(); }
       })
-      .catch(function (e) { banner(errText(e, '登录'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '登录'), 'warn', errTech(e)); });
   }
 
   function toggleRegister(force) {
@@ -201,7 +203,7 @@
       })
       .catch(function (e) {
         if (box) { box.textContent = ''; }
-        banner(errText(e, '注册'), 'warn');
+        banner(errText(e, '注册'), 'warn', errTech(e));
       });
   }
 
@@ -248,7 +250,7 @@
         window.v2toast('ok', '删除默认方式已保存：' + (mode === 'hard' ? '直接删除' : '软删进回收站') +
           (skipConfirm ? '（已跳过二次确认）' : ''));
       }
-    }).catch(function (e) { banner(errText(e, '保存'), 'warn'); }); };
+    }).catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); }); };
     // 「直接删除」= 关闭安全能力（页面删除不再进回收站）⇒ 必须先确认；软删直接保存。
     if (mode !== 'hard') { commit(); return; }
     if (!window.v2confirm) { sel.value = 'soft'; return; }
@@ -274,7 +276,7 @@
       body: new TextEncoder().encode(JSON.stringify({ web_tunnel: !!cb.checked })),
       contentType: 'application/json'
     }).then(function () { toast('ok', '隧道开关已保存'); })
-      .catch(function (e) { banner(errText(e, '保存隧道开关'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '保存隧道开关'), 'warn', errTech(e)); });
   }
 
   function open() {

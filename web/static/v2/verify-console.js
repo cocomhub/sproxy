@@ -27,12 +27,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-vf-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function normalizeReport(body) {
@@ -104,7 +106,7 @@
     if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
     api.json('POST', '/api/verify', { body: body, contentType: 'application/json' })
       .then(function (resp) { render(normalizeReport(resp)); })
-      .catch(function (e) { banner(errText(e, '巡检'), 'warn'); })
+      .catch(function (e) { banner(errText(e, '巡检'), 'warn', errTech(e)); })
       .then(function () { if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; } });
   }
 

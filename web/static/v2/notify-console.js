@@ -28,12 +28,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-nt-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function statusPill(status) {
@@ -89,7 +91,7 @@
     if (!keepBanner) { banner(''); }
     return api.json('GET', '/api/notify/history?limit=100')
       .then(function (body) { render(normalizeEntries(body)); })
-      .catch(function (e) { render([]); banner(errText(e, '通知读取'), 'warn'); });
+      .catch(function (e) { render([]); banner(errText(e, '通知读取'), 'warn', errTech(e)); });
   }
 
   function testChannels() {
@@ -103,7 +105,7 @@
           names.some(function (n) { return String(results[n]).indexOf('ok') !== 0; }) ? 'warn' : '');
         load(true);
       })
-      .catch(function (e) { banner(errText(e, '渠道自检'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '渠道自检'), 'warn', errTech(e)); });
   }
 
   var inited = false;

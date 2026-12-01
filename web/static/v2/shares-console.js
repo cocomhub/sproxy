@@ -28,12 +28,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-sh-banner');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   /** 归一分享项：服务端 GET /api/shares 的字段 + 派生的「有无口令/剩余次数」。 */
@@ -159,7 +161,7 @@
           if (window.v2toast) { window.v2toast('ok', '已撤销'); }
           load();
         })
-        .catch(function (e) { banner(errText(e, '撤销'), 'warn'); });
+        .catch(function (e) { banner(errText(e, '撤销'), 'warn', errTech(e)); });
     });
   }
 
@@ -176,7 +178,7 @@
       .catch(function (e) {
         all = [];
         render(all);
-        banner(errText(e, '分享列表加载'), 'warn');
+        banner(errText(e, '分享列表加载'), 'warn', errTech(e));
       });
   }
 

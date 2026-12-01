@@ -27,12 +27,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(id, text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(id, text, kind, tech) {
     var box = el(id);
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function row(cells, cls) {
@@ -75,7 +77,7 @@
     banner('v2-mesh-state', '');
     api.json('GET', '/api/mesh/status')
       .then(function (st) { renderMesh(st); })
-      .catch(function (e) { banner('v2-mesh-state', errText(e, 'Mesh 状态读取'), 'warn'); });
+      .catch(function (e) { banner('v2-mesh-state', errText(e, 'Mesh 状态读取'), 'warn', errTech(e)); });
   }
 
   var hubAdmin = false;
@@ -135,7 +137,7 @@
           loadHub();
         })
         .catch(function (e) {
-          banner('v2-hub-state', errText(e, '踢出'), 'warn');
+          banner('v2-hub-state', errText(e, '踢出'), 'warn', errTech(e));
         });
     });
   }
@@ -159,7 +161,7 @@
       renderHub(body.nodes || [], r[1] || {});
     }).catch(function (e) {
       renderHub([], {});
-      banner('v2-hub-state', 'Hub 未启用或不可用：' + (e.message || e), 'warn');
+      banner('v2-hub-state', 'Hub 未启用或不可用', 'warn', errTech(e));
     });
   }
 

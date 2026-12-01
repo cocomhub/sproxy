@@ -63,7 +63,7 @@
   if (typeof window === 'undefined') { return; }
 
   function el(id) { return document.getElementById(id); }
-  function toast(kind, msg) { if (window.v2toast) { window.v2toast(kind, msg); } }
+  function toast(kind, msg, tech) { if (window.v2toast) { window.v2toast(kind, msg, tech); } }
 
   function openDialog() {
     var d = el('v2-chain-backdrop');
@@ -98,7 +98,7 @@
       toast('ok', '已创建链式下载组：' + name);
       if (window.v2chainRun) { window.v2chainRun({ groupID: gid, archiveName: archiveName, autoArchive: autoArchive }); }
       var ta = el('v2-chain-urls'); if (ta) { ta.value = ''; }
-    }).catch(function (e) { toast('bad', errText(e, '创建')); });
+    }).catch(function (e) { toast('bad', errText(e, '创建'), errTech(e)); });
   }
 
   var inited = false;

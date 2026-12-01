@@ -3373,3 +3373,105 @@ func TestV2ErrorMapping_AppliedAcrossViews(t *testing.T) {
 	}
 	check("#/console/volumes", "#v2-vl-state", "卷列表读取")
 }
+
+// TestV2ErrorTech_TitlePresentAcrossConsoles 锁「技术原文保留」在**各控制台分区**都成立。
+//
+// 背景（2026-11-30 体验审计）：把 `'XX失败：' + e.message` 换成用户语言后，如果没有把原文
+// 放进 `title`，**排障线索就彻底没了** —— 用户看到「审计读取失败」，维护者也无从知道
+// 到底是 403 还是 500。本用例逐分区触发失败，断言横幅既有用户文案、又保留 title。
+func TestV2ErrorTech_TitlePresentAcrossConsoles(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 注入：所有审计/通知/巡检接口 500，错误体带服务端惯例英文原文。
+	// 巡检是 POST /api/verify（不是 GET 列表），单独注入。
+	for _, pat := range []string{"**/api/audit?**", "**/api/notify/**", "**/api/verify", "**/api/config"} {
+		if err := page.Route(pat, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status:  playwright.Int(http.StatusInternalServerError),
+				Body:    playwright.String(`{"error":"audit backend exploded"}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", pat, err)
+		}
+	}
+
+	cases := []struct{ hash, banner, name string }{
+		{"#/console/audit", "#v2-au-state", "审计"},
+		{"#/console/notify", "#v2-nt-state", "通知"},
+		{"#/console/verify", "#v2-vf-state", "巡检"},
+	}
+	for _, c := range cases {
+		if _, err := page.Goto(baseURL + "/ui/v2/" + c.hash); err != nil {
+			t.Fatalf("打开 %s: %v", c.name, err)
+		}
+		// 巡检分区需要点「开始巡检」才发请求（其余分区进页面即拉取）。
+		if c.hash == "#/console/verify" {
+			if err := waitLoc(page, "#v2-vf-run", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+				t.Fatalf("%s 巡检按钮未就绪: %v", c.name, err)
+			}
+			if err := page.Locator("#v2-vf-run").Click(); err != nil {
+				t.Fatalf("%s 触发巡检: %v", c.name, err)
+			}
+		}
+		if err := waitLoc(page, c.banner, playwright.WaitForSelectorStateVisible, 20000); err != nil {
+			t.Fatalf("%s 横幅未出现: %v", c.name, err)
+		}
+		txt := mustText(page, c.banner)
+		if strings.Contains(strings.ToLower(txt), "backend exploded") {
+			t.Fatalf("%s 横幅直接显示了服务端原文: %q", c.name, txt)
+		}
+		title, _ := page.Locator(c.banner).GetAttribute("title")
+		if strings.TrimSpace(title) == "" {
+			t.Fatalf("%s 横幅缺 title（技术原文丢失，排障无从下手）；文案=%q", c.name, txt)
+		}
+	}
+}
+
+// TestV2Toast_CarriesTechTitle 锁「失败 toast 悬停可看服务端原文」。
+//
+// 背景：文案改用户语言后（#1396/#1399），若原文只放横幅 title，用户在看**右下角 toast**
+// 时仍无从排障（toast 才是写操作失败的主通道）。本用例断言失败 toast 带 title=true 原文，
+// 且正文不含英文原文。
+func TestV2Toast_CarriesTechTitle(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if _, err := page.WaitForFunction("() => typeof window.v2toast === 'function'",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("toast 未装配: %v", err)
+	}
+	if _, err := page.Evaluate(`() => {
+		window.v2toast('bad', '删除失败', 'backend exploded: permission denied');
+	}`, nil); err != nil {
+		t.Fatalf("发 toast: %v", err)
+	}
+	if err := waitLoc(page, "#v2-toasts .toast.bad", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("失败 toast 未出现: %v", err)
+	}
+	txt := mustText(page, "#v2-toasts .toast.bad")
+	if strings.Contains(txt, "backend exploded") {
+		t.Fatalf("toast 正文显示了服务端原文: %q", txt)
+	}
+	title, _ := page.Locator("#v2-toasts .toast.bad").GetAttribute("title")
+	if !strings.Contains(title, "backend exploded") {
+		t.Fatalf("失败 toast 未把技术原文放 title（排障线索丢失），title=%q", title)
+	}
+
+	// 合并时也要保住 tech（否则第二次失败会丢掉第一次的原文）。
+	if _, err := page.Evaluate(`() => { window.v2toast('bad', '删除失败', 'second reason'); }`, nil); err != nil {
+		t.Fatalf("重复发 toast: %v", err)
+	}
+	if n, _ := page.Locator("#v2-toasts .toast.bad").Count(); n != 1 {
+		t.Fatalf("同文案应合并，got %d 条", n)
+	}
+}
