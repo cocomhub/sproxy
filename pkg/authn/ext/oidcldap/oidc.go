@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -154,7 +153,7 @@ func (a *OIDCAuthenticator) provider(ctx context.Context) (*oidcProvider, error)
 	})
 	defer client.CloseIdleConnections()
 	resp, err := client.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return nil, fmt.Errorf("oidcldap: discovery 失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -437,14 +436,6 @@ func randomString(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// isHTTPStatusError 判断错误是否为「服务端返回了非 2xx」（httpc 在该情形下**仍会把响应
-// 交回**，调用方应沿用既有状态码分支处理——如 discovery 非 200 ⇒ 明确 HTTP 状态错误，
-// 而不是当网络错误上报「discovery 失败」）。
-func isHTTPStatusError(err error) bool {
-	var he *httpc.HTTPError
-	return errors.As(err, &he)
 }
 
 // oauth2TokenSource 保持 x/oauth2 引用（装配扩展点：未来 CLI/refresh token 接入）。

@@ -409,7 +409,7 @@ func (s *VaultTransitStorer) Probe() error {
 	}
 	req.Header.Set("X-Vault-Token", s.token)
 	resp, err := s.client.DoOpts(context.Background(), req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return fmt.Errorf("vault: 探活失败（Vault 不可达）: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -445,7 +445,7 @@ func (s *VaultTransitStorer) post(op string, reqBody []byte) ([]byte, error) {
 	req.Header.Set("X-Vault-Token", s.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.DoOpts(context.Background(), req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return nil, fmt.Errorf("vault: %s 请求失败（Vault 不可达）: %w", op, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -461,14 +461,6 @@ func (s *VaultTransitStorer) post(op string, reqBody []byte) ([]byte, error) {
 		return nil, vaultAPIError(op, resp, body)
 	}
 	return body, nil
-}
-
-// isHTTPStatusError 判断错误是否为「服务端返回了非 2xx」（httpc 在该情形下**仍会把响应
-// 交回**，调用方应沿用既有状态码分支处理——如 403/503/5xx ⇒ vaultAPIError，而不是当网络错误
-// 上报「Vault 不可达」）。
-func isHTTPStatusError(err error) bool {
-	var he *httpc.HTTPError
-	return errors.As(err, &he)
 }
 
 // vaultAPIError 把 Vault 非 200 响应包装为带上下文的 error（fail-closed）：

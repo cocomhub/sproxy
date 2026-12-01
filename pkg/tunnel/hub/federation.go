@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -318,13 +317,6 @@ func (fc *FederationClient) SyncAll(ctx context.Context) error {
 	return firstErr
 }
 
-// isHTTPStatusError 判断错误是否为「服务端返回了非 2xx」：httpc 在该情形下**仍会把响应
-// 交回**调用方，故调用方应沿用既有状态码分支处理，而不是当网络错误上报（联邦/信令拉取共用）。
-func isHTTPStatusError(err error) bool {
-	var he *httpc.HTTPError
-	return errors.As(err, &he)
-}
-
 // syncPeer 拉取单个 peer 的节点表并更新缓存。
 func (fc *FederationClient) syncPeer(ctx context.Context, p FederationPeer) error {
 	endpoint := p.URL + "/api/hub/federation/nodes"
@@ -349,7 +341,7 @@ func (fc *FederationClient) syncPeer(ctx context.Context, p FederationPeer) erro
 	}
 	// 幂等 GET：httpc 按 PolicyFast 重试 429/5xx/网络瞬时错误（退避可被 ctx 打断）。
 	resp, err := client.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return fmt.Errorf("拉取 %s: %w", endpoint, err)
 	}
 	defer resp.Body.Close()
@@ -395,7 +387,7 @@ func (fc *FederationClient) SyncServices(ctx context.Context, p FederationPeer) 
 	}
 	// 幂等 GET：httpc 按 PolicyFast 重试 429/5xx/网络瞬时错误（退避可被 ctx 打断）。
 	resp, err := client.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return fmt.Errorf("拉取 %s: %w", endpoint, err)
 	}
 	defer resp.Body.Close()
