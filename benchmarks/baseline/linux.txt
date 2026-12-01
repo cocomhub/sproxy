@@ -87,10 +87,6 @@ ok  	github.com/cocomhub/sproxy/pkg/storage	0.002s
 PASS
 ok  	github.com/cocomhub/sproxy/pkg/storage/capacity	0.003s
 PASS
-ok  	github.com/cocomhub/sproxy/pkg/store	0.002s
-PASS
-ok  	github.com/cocomhub/sproxy/pkg/store/file	0.002s
-PASS
 ok  	github.com/cocomhub/sproxy/pkg/sync	0.002s
 PASS
 ok  	github.com/cocomhub/sproxy/pkg/sync/httptransport	0.003s

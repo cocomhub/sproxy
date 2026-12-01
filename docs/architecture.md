@@ -357,7 +357,7 @@ pkg/httpproxy.Server（协议：转发 / 隧道 / Basic 认证 / hop-by-hop 剥�
 
 ## 多租户存储布局（文件服务侧）
 
-sproxy 文件服务采用**租户自包含存储布局**（`pkg/storage` / `pkg/quota` / `pkg/store`）：
+sproxy 文件服务采用**租户自包含存储布局**（`pkg/storage` 布局 + `pkg/quota` 配额；持久化状态走 `pkg/state`）：
 
 ```
 <storage_root>/
