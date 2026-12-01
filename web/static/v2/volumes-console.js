@@ -168,7 +168,12 @@
     banner('');
     return api.json('GET', '/api/volumes')
       .then(function (body) { render(normalizeVolumes(body)); })
-      .catch(function (e) { render([]); banner(errText(e, '卷列表读取'), 'warn', errTech(e)); });
+      .catch(function (e) {
+        render([]);
+        // 失败 ≠ 没有卷：隐藏空态（否则用户会以为卷都没了）。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-vl-empty').unknown(); }
+        banner(errText(e, '卷列表读取'), 'warn', errTech(e));
+      });
   }
 
   function loadUser() {

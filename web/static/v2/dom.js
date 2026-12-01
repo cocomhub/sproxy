@@ -92,5 +92,39 @@
     };
   }
 
-  return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf };
+  /**
+   * 空态闸门：管理「暂无数据」提示的显示/隐藏。
+   *
+   * 为什么需要（2026-11-30 实测）：多个视图在**请求失败**时执行 `render([])`，于是页面同时出现
+   * 「通知读取失败」**和**「暂无通知记录」—— 两个互相矛盾的结论（失败 ≠ 没有记录）。
+   * 用户看到「暂无记录」会以为清理干净了，实际是没读到。
+   *
+   * 语义（只有**成功加载且为 0 条**才显示空态）：
+   *   gate.rows(n)     有 n 行 ⇒ 隐藏空态；n === 0 ⇒ 显示（成功装载但为空）
+   *   gate.unknown()   结果未知（失败/被取代）⇒ **隐藏**空态，不假装知道
+   *
+   * @param {string} emptyId 空态元素 id
+   * @param {{text?:string}} [opts] text：可选文案覆盖（如「此目录为空」/「没有匹配」）
+   * @returns {{rows:function(number):void, unknown:function():void}}
+   */
+  function emptyGate(emptyId, opts) {
+    var o = opts || {};
+    return {
+      rows: function (n) {
+        var e = el(emptyId);
+        if (!e) { return; }
+        if (o.text) {
+          var b = e.querySelector('b');
+          if (b) { b.textContent = o.text; }
+        }
+        e.hidden = n > 0;
+      },
+      unknown: function () {
+        var e = el(emptyId);
+        if (e) { e.hidden = true; }
+      }
+    };
+  }
+
+  return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate };
 });

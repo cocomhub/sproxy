@@ -90,7 +90,9 @@
     if (!keepBanner) { banner(''); }
     return api.json('GET', '/api/notify/history?limit=100')
       .then(function (body) { render(normalizeEntries(body)); })
-      .catch(function (e) { render([]); banner(errText(e, '通知读取'), 'warn', errTech(e)); });
+      .catch(function (e) { render([]);
+        // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-nt-empty').unknown(); } banner(errText(e, '通知读取'), 'warn', errTech(e)); });
   }
 
   function testChannels() {

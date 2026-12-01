@@ -183,6 +183,8 @@
       .catch(function (e) {
         if (req && req.stale()) { return; }
         render([]);
+        // 失败 ≠ 空回收站：隐藏空态，避免「读取失败 + 暂无数据」矛盾并存。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-trash-empty-hint').unknown(); }
         banner(errText(e, '回收站读取'), 'warn', errTech(e));
       });
   }

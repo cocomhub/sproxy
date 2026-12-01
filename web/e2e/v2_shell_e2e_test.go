@@ -4122,3 +4122,52 @@ func TestV2Copy_ShareLinkAndDiagnostic(t *testing.T) {
 		t.Fatalf("无剪贴板时应给出明确提示: %v", err)
 	}
 }
+
+// TestV2Empty_FailureDoesNotClaimNoData 锁「失败不得同时显示『暂无数据』」。
+//
+// 背景（2026-11-30 实测）：多个视图请求失败时执行 `render([])`，而渲染末尾
+// `empty.hidden = rows.length > 0` ⇒ 页面同时出现：
+//
+//	[!] 通知读取失败
+//	    暂无通知记录        ← 两个互相矛盾的结论（失败 ≠ 没有记录）
+//
+// 用户看到「暂无记录」会以为已经清理干净，实际只是没读到 —— 比单纯报错更危险。
+//
+// 判据：注入 500 后，横幅必须可见 **且** 空态必须隐藏。
+func TestV2Empty_FailureDoesNotClaimNoData(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cases := []struct{ pat, hash, banner, empty, name string }{
+		{"**/api/notify/history**", "#/console/notify", "#v2-nt-state", "#v2-nt-empty", "通知"},
+		{"**/api/audit?**", "#/console/audit", "#v2-au-state", "#v2-au-empty", "审计"},
+		{"**/api/trash**", "#/trash", "#v2-trash-state", "#v2-trash-empty-hint", "回收站"},
+	}
+	for _, c := range cases {
+		if err := page.Route(c.pat, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status:  playwright.Int(http.StatusInternalServerError),
+				Body:    playwright.String(`{"error":"backend exploded"}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("%s: Route: %v", c.name, err)
+		}
+		if _, err := page.Goto(baseURL + "/ui/v2/" + c.hash); err != nil {
+			t.Fatalf("%s: 导航: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.banner, playwright.WaitForSelectorStateVisible, 15000); err != nil {
+			t.Fatalf("%s: 失败横幅未出现: %v", c.name, err)
+		}
+		if visible, _ := page.Locator(c.empty).IsVisible(); visible {
+			txt := mustText(page, c.empty)
+			t.Fatalf("%s: 失败时不得同时显示空态（「读取失败」与「暂无数据」矛盾）：%q", c.name, txt)
+		}
+		if err := page.Unroute(c.pat); err != nil {
+			t.Fatalf("%s: Unroute: %v", c.name, err)
+		}
+	}
+}

@@ -342,7 +342,7 @@
             <div data-cspane="verify" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b>checksum 巡检</b>
-                <input id="v2-vf-volume" placeholder="卷（留空 = 全部）" style="width:180px">
+                <input id="v2-vf-volume" placeholder="卷（留空 = 全部）" aria-label="按卷筛选巡检结果" style="width:180px">
                 <span style="flex:1"></span>
                 <button class="btn" id="v2-vf-run" type="button">开始巡检</button>
               </div>
@@ -651,7 +651,7 @@
             <div data-cspane="tasks" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b>云端任务</b>
-                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" style="width:200px">
+                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
                 <select id="v2-cs-tasks-sort" aria-label="排序">
                   <option value="updated">按更新时间</option>
                   <option value="size">按大小</option>
@@ -716,7 +716,7 @@
                   <option value="pending">等待重试</option>
                   <option value="resolved">已解决</option>
                 </select>
-                <input id="v2-cs-issues-q" placeholder="关键字（路径/说明）" style="width:180px">
+                <input id="v2-cs-issues-q" placeholder="关键字（路径/说明）" aria-label="筛选待处理事项" style="width:180px">
                 <span style="flex:1"></span>
                 <button class="btn btn-ghost" id="v2-cs-issues-export" type="button">导出 CSV</button>
                 <button class="btn btn-ghost" id="v2-cs-issues-scan" type="button">立即扫描</button>
@@ -735,9 +735,9 @@
 
             <div data-cspane="audit" hidden>
               <div class="toolbar" style="margin-bottom:10px">
-                <input id="v2-au-action" placeholder="动作（ai. 为前缀族）" style="width:200px">
-                <input id="v2-au-actor" placeholder="主体" style="width:140px">
-                <input id="v2-au-volume" placeholder="卷" style="width:120px">
+                <input id="v2-au-action" placeholder="动作（ai. 为前缀族）" aria-label="按动作筛选审计" style="width:200px">
+                <input id="v2-au-actor" placeholder="主体" aria-label="按主体筛选审计" style="width:140px">
+                <input id="v2-au-volume" placeholder="卷" aria-label="按卷筛选审计" style="width:120px">
                 <input id="v2-au-since" type="datetime-local" aria-label="起始时间">
                 <select id="v2-au-limit" aria-label="条数">
                   <option value="100">100 条</option>
@@ -1000,6 +1000,7 @@
 <div class="cmdk-back" id="v2-cmdk-back" hidden></div>
 <div class="cmdk" id="v2-cmdk" hidden role="dialog" aria-modal="true" aria-label="命令面板">
   <input id="v2-cmdk-input" type="text" placeholder="搜索命令：文件 / 控制台 / 主题…" autocomplete="off"
+    aria-label="搜索命令" role="combobox" aria-expanded="true"
     aria-controls="v2-cmdk-list" aria-autocomplete="list">
   <div id="v2-cmdk-list" role="listbox" aria-label="命令列表"></div>
   <div class="cmdk-hint muted">↑↓ 选择 · Enter 执行 · Esc 关闭</div>
