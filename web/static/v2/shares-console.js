@@ -138,10 +138,9 @@
 
   function copyLink(s) {
     var url = shareURL(s.token);
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(function () {
-        if (window.v2toast) { window.v2toast('ok', s.hasPassword ? '链接已复制（需口令）' : '链接已复制'); }
-      }).catch(function () { if (window.v2toast) { window.v2toast('warn', url); } });
+    // 复制唯一实现（v2/copy.js）：含「不支持 / 被拒」分支。
+    if (window.v2copy) {
+      window.v2copy.text(url, { okMsg: s.hasPassword ? '链接已复制（需口令）' : '链接已复制' });
       return;
     }
     if (window.v2toast) { window.v2toast('warn', url); }

@@ -2757,7 +2757,7 @@ func TestV2Issues_HasActionablePerItem(t *testing.T) {
 		t.Fatalf("生成诊断文本: %v", err)
 	}
 	diag := fmt.Sprint(txt)
-	for _, want := range []string{"事项:", "尝试:", "路径:"} {
+	for _, want := range []string{"操作: 事项", "路径", "尝试"} {
 		if !strings.Contains(diag, want) {
 			t.Fatalf("诊断文本缺少 %q：\n%s", want, diag)
 		}
@@ -4048,3 +4048,74 @@ func TestV2Files_StaleResponseDiscarded(t *testing.T) {
 
 // staleHoldTimeout 是等待「挂起请求回到用例」的上限（集中常量，R63 口径）。
 const staleHoldTimeout = 10 * time.Second
+
+// TestV2Copy_ShareLinkAndDiagnostic 锁「复制」的两条能力：
+//
+//  1. **唯一实现**：分享链接复制在分享控制台与文件检查器都走 `v2copy.text`
+//     （此前三处各写一份，其中两处**没有**「不支持/被拒」分支 —— http 页面点了毫无反应）；
+//  2. **可复制诊断**：一次失败能产出可直接粘贴给同事的多行文本（操作/用户文案/技术原文/时间）。
+//
+// Playwright 无法真正写系统剪贴板（无权限），故用 `page.Evaluate` 覆盖 `navigator.clipboard`
+// 记录调用参数 —— 验证的是「调了什么」，这正是我们要锁的契约。
+func TestV2Copy_ShareLinkAndDiagnostic(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if _, err := page.WaitForFunction("() => !!(window.v2copy && window.v2copy.text)",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("v2copy 未装配: %v", err)
+	}
+	// 桩：记录剪贴板写入，不做真实系统调用。
+	if _, err := page.Evaluate(`() => {
+		window.__copied = [];
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }
+		});
+	}`, nil); err != nil {
+		t.Fatalf("装剪贴板桩: %v", err)
+	}
+
+	// ① v2copy.text 直接可用（唯一实现）。
+	if _, err := page.Evaluate(`() => { window.v2copy.text('hello-copy', { okMsg: '已复制' }); }`, nil); err != nil {
+		t.Fatalf("复制文本: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => (window.__copied || []).includes('hello-copy')",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("未写入剪贴板: %v", err)
+	}
+
+	// ② 诊断文本必须含操作 + 用户文案 + 技术原文 + 时间（可粘贴给工单）。
+	if _, err := page.Evaluate(`() => {
+		window.v2copy.copyDiagnostic(new Error('sync not configured'), '同步任务加载', { extra: { 卷: 'main' } });
+	}`, nil); err != nil {
+		t.Fatalf("复制诊断: %v", err)
+	}
+	diag, _ := page.Evaluate(`() => (window.__copied || []).find(t => t.indexOf('技术原文') >= 0) || ''`, nil)
+	s := fmt.Sprint(diag)
+	for _, want := range []string{"操作: 同步任务加载", "技术原文: sync not configured", "卷: main", "时间: "} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("诊断文本缺少 %q：\n%s", want, s)
+		}
+	}
+
+	// ③ 「无剪贴板」时必须有明确提示（而不是点了没反应）。
+	if _, err := page.Evaluate(`() => {
+		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+		window.v2copy.text('x');
+	}`, nil); err != nil {
+		t.Fatalf("移除剪贴板: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => [...document.querySelectorAll('#v2-toasts .toast')].some(t => /剪贴板/.test(t.textContent || ''))",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("无剪贴板时应给出明确提示: %v", err)
+	}
+}

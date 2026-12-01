@@ -80,19 +80,36 @@
    */
   function diagnosticText(it) {
     var item = it || {};
+    // 复用 v2/copy.js 的 diagnostic（单一实现）：它负责「用户文案 + 技术原文 + 时间」，
+    // 这里只补充事项专属字段。
+    if (typeof window !== 'undefined' && window.v2copy) {
+      return window.v2copy.diagnostic(item.last_error ? new Error(item.last_error) : new Error(item.detail || ''), '事项 ' + (item.kind || ''), {
+        extra: {
+          ID: item.id,
+          状态: item.status,
+          卷: item.volume,
+          路径: item.path,
+          说明: item.detail,
+          尝试: Number(item.attempts) || 0,
+          重复发现: Number(item.occurrences) > 1 ? item.occurrences : '',
+          最近: item.last_seen
+        }
+      });
+    }
     var lines = [];
     lines.push('事项: ' + (item.kind || '—') + '（' + (item.status || '—') + '）');
     if (item.id) { lines.push('ID: ' + item.id); }
     if (item.volume) { lines.push('卷: ' + item.volume); }
     if (item.path) { lines.push('路径: ' + item.path); }
     if (item.detail) { lines.push('说明: ' + item.detail); }
-    lines.push('尝试: ' + (Number(item.attempts) || 0) + ' 次' +
-      (Number(item.occurrences) > 1 ? '（重复发现 ' + item.occurrences + ' 次）' : ''));
+    lines.push('尝试: ' + (Number(item.attempts) || 0) + ' 次');
+    if (Number(item.occurrences) > 1) { lines.push('重复发现: ' + item.occurrences + ' 次'); }
     if (item.last_error) { lines.push('错误: ' + item.last_error); }
-    if (item.last_seen) { lines.push('最近: ' + item.last_seen); }
     if (item.source) { lines.push('来源: ' + item.source); }
-    return lines.join('\n');
+    if (item.last_seen) { lines.push('最近: ' + item.last_seen); }
+    return lines.join(String.fromCharCode(10));
   }
+
 
   return {
     actionsFor: actionsFor,
