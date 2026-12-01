@@ -265,3 +265,11 @@ test('buildPoolCreatePayload：校验池名/路径/容量并构造请求体', ()
   // 无 match ⇒ 不产生 policy（继承 default_action）。
   assert.equal(buildPoolCreatePayload({ name: 'p', path: '/x', maxMiB: 0 }).payload.policy, undefined);
 });
+
+test('formatCacheUsage：传入 hits/misses 时展示命中率（池卡片接线回归）', () => {
+  // 回归背景（2026-12-01 实测）：API 从 #1403 起已有 hits/misses，但池卡片渲染只传
+  // used/max ⇒ 命中率永远不显示（字段白暴露）。此处锁死「传了就要显示」。
+  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 3, misses: 1 }), '0 B / 512 B · 75.0%');
+  // 无样本 ⇒ 不追加百分比（不伪造 0%）。
+  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 0, misses: 0 }), '0 B / 512 B');
+});
