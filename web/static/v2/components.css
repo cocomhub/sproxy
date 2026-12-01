@@ -222,8 +222,16 @@ body {
 
 .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column;
   gap: 8px; z-index: 60; pointer-events: none; }
-.toast { padding: 8px 12px; border-radius: var(--radius-md); background: var(--surface);
-  border: 1px solid var(--border-strong); box-shadow: var(--shadow-2); font-size: 12.5px; }
+/* 失败条常驻（可手动关闭），故容器要能收点击；其余条不拦截指针事件。 */
+.toast { display: flex; align-items: flex-start; gap: 8px; pointer-events: auto;
+  padding: 8px 12px; border-radius: var(--radius-md); background: var(--surface);
+  border: 1px solid var(--border-strong); box-shadow: var(--shadow-2); font-size: 12.5px;
+  max-width: min(420px, 92vw); }
+.toast-text { flex: 1; word-break: break-word; }
+.toast-x { flex: 0 0 auto; background: transparent; border: 0; color: var(--text-3);
+  font: inherit; font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.toast-x:hover { color: var(--text); }
+.toast.bad { background: color-mix(in srgb, var(--bad) 12%, var(--surface)); }
 .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.35); }
 .drawer-backdrop[hidden] { display: none; }
 .drawer { position: fixed; top: 0; right: 0; z-index: 41; height: 100vh; width: 420px;

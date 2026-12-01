@@ -20,7 +20,7 @@
 | A4 | AccessKey/Secret 保存 | `#accessKey/#token/#save-access-btn` | 连接设置浮层 | 🟢 VERIFIED | 值仍存 localStorage ｜ v2/settings.js 保存并校验（失败回滚）；e2e 保存→退出 |
 | A5 | 登录 / 注册（弹窗） | `#login-btn/#login-modal`；`login.js` | 连接设置浮层内 tab | 🟢 VERIFIED | 含 owner/AK/验证码流程 ｜ TOTP 登录复用 login.js；注册/登录均在 v2（二维码 + 密钥展示）；e2e 真实注册渲染 AK/Base32/二维码 |
 | A6 | 隧道调试开关 | `#use-tunnel-checkbox` | 高级选项（默认收起） | 🟢 VERIFIED | 不得默认开启 ｜ 设置内「Web 域方法默认走加密隧道」读写 /api/config |
-| A7 | Toast 通知 | `#toast`；`showToast` | 统一 toast 组件 + `aria-live` | 🟢 VERIFIED | 需支持失败常驻 ｜ toast + aria-live；e2e 多处断言 toast 文本 |
+| A7 | Toast 通知 | `#toast`；`showToast` | 统一 toast 组件 + `aria-live` + **失败常驻** + 同文案合并 | 🟢 VERIFIED | `v2/toast.js` 统一实现（分级 TTL：bad 常驻+手动关闭 / warn 8s / ok 4s；2s 内同文案合并 ×N；可见上限 4，撤非久驻优先；失败条 `role=alert`）；7 例 node 单测 + e2e `TestV2Toast_FailurePersistsAndMerges`（5s 后仍在 / 关闭生效 / ×3 合并 / ok 4s 消失），变异 2/2 命中 |
 
 ## B. 文件页 · 浏览
 
