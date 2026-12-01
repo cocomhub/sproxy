@@ -261,6 +261,17 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 
 **静态池配置**（`cache_pools`，改动需**重启进程**）：
 
+> **Web UI 创建/删除池**（2026-12-01）：控制台「缓存池」分区的「新建缓存池 / 删除」经
+> `POST /api/cache/pools`、`DELETE /api/cache/pools/{name}`（**admin**）完成，**立即生效**
+> （Open → Rebuild → 淘汰 worker，无需重启）。UI 创建的池持久化到
+> `<storage_root>/meta/cache-pools.ui.yaml`（声明式，0600，原子写），启动时在 YAML 之后合并、
+> **同名 YAML 声明优先**；因此 YAML 池不能经 API 删除（403，必须改配置文件）。
+> 删除池的守卫：仍被卷引用 ⇒ 409；池内存在 `local_only`（唯一副本）且未 `force` ⇒ 409。
+> 同一分区还提供**条目浏览器**：按卷/状态/路径前缀过滤、查看单条目内容片段（hex + ASCII，
+> 任意 `offset`/`length`，上限 64 KiB；密文卷此处即密文）、删除单条目（精确匹配，
+> `local_only` 需 force）。全部操作仅 admin 可见/可调用，变更均写业务审计。
+
+
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `cache_pools[].name` | string | (必填) | 池唯一标识，同时是状态库文件名（`<storage_root>/meta/cache/<name>.json`）⇒ 必须是合法路径段名（拒绝空/分隔符/Windows 保留名/`..`） |

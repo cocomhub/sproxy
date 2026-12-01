@@ -165,7 +165,9 @@ storage_root: "./storage"
 # 客户端显式深入：sclient volumes / upload --volume disk2 / list --volume / mv --to-volume；
 # 文件列表项带 volume 字段（WebUI 卷 badge 与监控弹窗「卷」仪表）；GET /api/volumes per-owner 可见。
 
-# ---- 远程卷本地内容缓存池（cache_pools；可选，静态配置 ⇒ 改动需重启进程）----
+# ---- 远程卷本地内容缓存池（cache_pools；可选）----
+# YAML 声明改动需重启；Web UI（控制台 → 缓存池 → 新建）创建的池立即生效并写入
+# <storage_root>/meta/cache-pools.ui.yaml（同名 YAML 声明优先）。
 # 远程卷（webdav/sftp/ftp/s3/baidupcs/federated 等）开启 extra.cache 后读写经本地缓存加速：
 # 完整条目与远端路径 1:1 落盘，区间读按 4 MiB 对齐窗口落部分条目，空间不足按 LRU 淘汰。
 # 缓存是加速器（故障/未命中 fail-open 回源），不是真相源；list/元数据缓存仍由 volume_state 负责。

@@ -104,5 +104,14 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/api/cache/pools", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cachePoolsHandler},
 		{Method: "GET", Path: "/api/cache/volumes/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cacheVolumeHandler},
 		{Method: "POST", Path: "/api/cache/purge", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePurgeHandler, Mutating: true},
+		// 缓存池运维面（Web UI）：创建/删除池 + 条目浏览/内容片段/单条删除。
+		// 全部 admin 专属（handler 内 `requireCacheAdmin`）：条目路径是跨租户远端路径，
+		// 内容片段是缓存原始字节（密文卷为密文），建/删池是服务端全局拓扑变更。
+		// 路由分类只能用 ClassUser（routeWrapper 未注册 ClassAdmin），因此角色门在 handler 内。
+		{Method: "POST", Path: "/api/cache/pools", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolsCreateHandler, Mutating: true},
+		{Method: "DELETE", Path: "/api/cache/pools/{name}", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolsDeleteHandler, Mutating: true},
+		{Method: "GET", Path: "/api/cache/pools/{name}/entries", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntriesHandler},
+		{Method: "GET", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryContentHandler},
+		{Method: "DELETE", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryDeleteHandler, Mutating: true},
 	}
 }

@@ -94,6 +94,10 @@
         capacity: num(p.capacity),
         entries: num(p.entries),
         localOnly: num(p.local_only),
+        hits: num(p.hits),
+        misses: num(p.misses),
+        // ui_owned：只有 UI 创建的池允许删除（YAML 声明必须改配置文件）。
+        ui_owned: p.ui_owned === true,
         storages: storages.filter(Boolean).map(normalizeStorage),
       };
     });
@@ -205,6 +209,127 @@
       ' 条尚未补传远端的本地副本（local_only）。\n\n这些副本删除后不可恢复；只有确认远端已存在正确内容时才能继续。';
   }
 
+
+  // ---- 池管理 / 条目浏览器纯函数（Node 可测；DOM 装配在下方）----
+
+  /** 条目状态的中文说明（与 pkg/volume/cache 的三种持久状态一一对应）。 */
+  function formatEntryState(state) {
+    switch (String(state || '')) {
+      case 'clean': return 'clean（已与远端一致）';
+      case 'local_only': return 'local_only（待补传）';
+      case 'unverified': return 'unverified（待核对）';
+      default: return String(state || '—');
+    }
+  }
+
+  /** 构造条目列举查询串（空值省略；limit 由服务端再夹到 200）。 */
+  function buildEntriesQuery(filters, offset, limit) {
+    var f = filters || {};
+    var parts = [];
+    if (f.volume) { parts.push('volume=' + encodeURIComponent(String(f.volume))); }
+    if (f.state) { parts.push('state=' + encodeURIComponent(String(f.state))); }
+    if (f.prefix) { parts.push('prefix=' + encodeURIComponent(String(f.prefix))); }
+    parts.push('offset=' + num(offset));
+    parts.push('limit=' + num(limit));
+    return parts.join('&');
+  }
+
+  /** 构造内容片段查询串（volume/path 必填；range 夹到 [0, 65536]）。 */
+  function buildContentQuery(volume, path, offset, length) {
+    var r = clampEntryRange(offset, length, 0);
+    return 'volume=' + encodeURIComponent(String(volume || '')) +
+      '&path=' + encodeURIComponent(String(path || '')) +
+      '&offset=' + r.offset + '&length=' + r.length;
+  }
+
+  /** 夹取内容片段范围：offset ≥ 0；length ∈ [1, 65536]（服务端上限一致）。 */
+  function clampEntryRange(offset, length, size) {
+    var off = Math.max(0, Math.floor(num(offset)));
+    var len = Math.floor(num(length));
+    if (!(len > 0)) { len = 4096; }
+    if (len > 65536) { len = 65536; }
+    var total = Math.floor(num(size));
+    if (total > 0 && off > total) { off = total; }
+    return { offset: off, length: len };
+  }
+
+  /** 计算上一段/下一段的 offset（下一页越过末尾时保持原 offset，避免空页）。 */
+  function stepEntryOffset(offset, length, size, dir) {
+    var r = clampEntryRange(offset, length, 0);
+    var total = Math.floor(num(size));
+    var next = r.offset + (dir < 0 ? -r.length : r.length);
+    if (next < 0) { next = 0; }
+    if (total > 0 && next > total) { next = r.offset; }
+    return next;
+  }
+
+  /**
+   * 把 hex+ASCII 渲染为按 16 字节一行的转储（offset 前缀为绝对偏移）。
+   * 服务端已给出 hex 与等长 ASCII 视图；这里只做分行对齐，不重新解释字节。
+   */
+  function formatHexDump(hex, ascii, baseOffset) {
+    var h = String(hex || '');
+    var a = String(ascii || '');
+    var off = Math.max(0, Math.floor(num(baseOffset)));
+    var lines = [];
+    for (var i = 0; i < h.length; i += 32) {
+      var rowHex = h.slice(i, i + 32);
+      var rowAscii = a.slice(i / 2, i / 2 + 16);
+      var groups = [];
+      for (var j = 0; j < rowHex.length; j += 4) { groups.push(rowHex.slice(j, j + 4)); }
+      lines.push(hexOffset(off + i / 2) + '  ' + padRight(groups.join(' '), 40) + '  |' + rowAscii + '|');
+    }
+    return lines;
+  }
+
+  /** 8 位十六进制偏移（转储行前缀）。 */
+  function hexOffset(n) {
+    var v = Math.max(0, Math.floor(num(n))).toString(16);
+    while (v.length < 8) { v = '0' + v; }
+    return v;
+  }
+
+  function padRight(s, width) {
+    var out = String(s || '');
+    while (out.length < width) { out += ' '; }
+    return out;
+  }
+
+  /** 池是否可经 UI 删除（只有 UI 创建的池允许；YAML 声明必须改配置）。 */
+  function poolDeletable(pool) {
+    return !!(pool && pool.ui_owned);
+  }
+
+  /**
+   * 校验并构造「新建缓存池」请求体（纯函数，供表单与测试共用）。
+   * 返回 {ok:true,payload} 或 {ok:false,error}。
+   */
+  function buildPoolCreatePayload(values) {
+    var v = values || {};
+    var name = String(v.name || '').trim();
+    var path = String(v.path || '').trim();
+    var rawMax = Number(v.maxMiB);
+    if (v.maxMiB !== '' && v.maxMiB != null && (!isFinite(rawMax) || rawMax < 0)) {
+      return { ok: false, error: '容量上限不能为负（0 = 按物理可用）' };
+    }
+    var maxMiB = isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 0;
+    if (!name) { return { ok: false, error: '必须填写池名' }; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      return { ok: false, error: '池名只能包含字母/数字/._-，且不能以符号开头' };
+    }
+    if (!path) { return { ok: false, error: '必须填写缓存目录（绝对路径）' }; }
+    var payload = {
+      name: name,
+      storages: [{ path: path, max_bytes: maxMiB * 1024 * 1024 }],
+      default_action: String(v.defaultAction || 'cache'),
+    };
+    var match = String(v.match || '').trim();
+    if (match) {
+      payload.policy = [{ match: match, action: 'cache' }];
+    }
+    return { ok: true, payload: payload };
+  }
+
   var API = {
     formatCacheBytes: formatCacheBytes,
     formatCacheUsage: formatCacheUsage,
@@ -221,6 +346,14 @@
     cacheExtraText: cacheExtraText,
     cachePurgeConfirmMessage: cachePurgeConfirmMessage,
     cachePurgeForceConfirmMessage: cachePurgeForceConfirmMessage,
+    formatEntryState: formatEntryState,
+    buildEntriesQuery: buildEntriesQuery,
+    buildContentQuery: buildContentQuery,
+    clampEntryRange: clampEntryRange,
+    stepEntryOffset: stepEntryOffset,
+    formatHexDump: formatHexDump,
+    poolDeletable: poolDeletable,
+    buildPoolCreatePayload: buildPoolCreatePayload,
     init: init,
     load: load,
   };
@@ -282,6 +415,25 @@
         });
       }
       tr.appendChild(disks);
+
+      var ops = document.createElement('td');
+      var view = document.createElement('button');
+      view.className = 'btn'; view.type = 'button'; view.textContent = '条目';
+      view.addEventListener('click', function () { openEntries(p.name); });
+      ops.appendChild(view);
+      if (poolDeletable(p)) {
+        var del = document.createElement('button');
+        del.className = 'btn btn-danger'; del.type = 'button'; del.textContent = '删除';
+        del.style.marginLeft = '6px';
+        del.addEventListener('click', function () { deletePool(p); });
+        ops.appendChild(del);
+      } else {
+        var hint = document.createElement('span');
+        hint.className = 'muted'; hint.style.fontSize = '10.5px'; hint.style.marginLeft = '6px';
+        hint.textContent = '配置文件声明';
+        ops.appendChild(hint);
+      }
+      tr.appendChild(ops);
       tbody.appendChild(tr);
     });
     var empty = el('v2-cp-empty');
@@ -316,12 +468,282 @@
     });
   }
 
+  // ---- 池管理 / 条目浏览器 DOM 装配（管理员操作；失败只改 banner，不清空已渲染数据）----
+
+  var entriesState = { pool: '', volume: '', state: '', prefix: '', offset: 0, limit: 50, total: 0 };
+  var detailState = { volume: '', path: '', size: 0, offset: 0, length: 4096 };
+
+  function entriesBanner(text, kind) {
+    var box = el('v2-cp-d-state');
+    if (!box) { return; }
+    box.hidden = !text;
+    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.textContent = text || '';
+  }
+
+  function createBanner(text, kind) {
+    var box = el('v2-cp-create-state');
+    if (!box) { return; }
+    box.hidden = !text;
+    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.textContent = text || '';
+  }
+
+  /** 打开条目浏览器（默认过滤为空）。 */
+  function openEntries(poolName) {
+    entriesState.pool = String(poolName || '');
+    entriesState.offset = 0;
+    var box = el('v2-cp-entries-box');
+    if (box) { box.hidden = false; }
+    var label = el('v2-cp-entries-pool');
+    if (label) { label.textContent = entriesState.pool; }
+    var d = el('v2-cp-entry-detail');
+    if (d) { d.hidden = true; }
+    loadEntries();
+  }
+
+  /** 读取当前过滤条件下的条目页。 */
+  function loadEntries() {
+    var a = api();
+    if (!a || !entriesState.pool) { return Promise.resolve(); }
+    entriesState.volume = valueOf('v2-cp-e-volume');
+    entriesState.state = valueOf('v2-cp-e-state');
+    entriesState.prefix = valueOf('v2-cp-e-prefix');
+    entriesBanner('');
+    var q = buildEntriesQuery(entriesState, entriesState.offset, entriesState.limit);
+    return a.json('GET', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entries?' + q)
+      .then(function (body) { renderEntries(body || {}); })
+      .catch(function (e) { entriesBanner('条目读取失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  function valueOf(id) {
+    var node = el(id);
+    return node ? String(node.value || '').trim() : '';
+  }
+
+  function renderEntries(body) {
+    var tbody = el('v2-cp-e-body');
+    if (!tbody) { return; }
+    var entries = Array.isArray(body.entries) ? body.entries : [];
+    entriesState.total = num(body.total);
+    entriesState.offset = num(body.offset);
+    entriesState.limit = num(body.limit) || entriesState.limit;
+    tbody.textContent = '';
+    entries.forEach(function (e) {
+      var tr = document.createElement('tr');
+      var vol = document.createElement('td'); vol.className = 'mono'; vol.textContent = e.volume || '—';
+      tr.appendChild(vol);
+      var path = document.createElement('td'); path.className = 'mono'; path.textContent = e.path || '';
+      if (e.window_part) {
+        var badge = document.createElement('span');
+        badge.className = 'muted'; badge.style.fontSize = '10.5px'; badge.textContent = ' · 窗口';
+        path.appendChild(badge);
+      }
+      tr.appendChild(path);
+      var size = document.createElement('td'); size.className = 'r num'; size.textContent = formatCacheBytes(num(e.size));
+      tr.appendChild(size);
+      var state = document.createElement('td'); state.textContent = formatEntryState(e.state);
+      tr.appendChild(state);
+      var at = document.createElement('td'); at.className = 'muted';
+      at.textContent = e.access_at ? new Date(num(e.access_at) * 1000).toLocaleString() : '—';
+      tr.appendChild(at);
+      var ops = document.createElement('td');
+      var view = document.createElement('button');
+      view.className = 'btn'; view.type = 'button'; view.textContent = '查看片段';
+      view.addEventListener('click', function () { openEntry(e); });
+      ops.appendChild(view);
+      var del = document.createElement('button');
+      del.className = 'btn btn-danger'; del.type = 'button'; del.textContent = '删除';
+      del.style.marginLeft = '6px';
+      del.addEventListener('click', function () { deleteEntry(e); });
+      ops.appendChild(del);
+      tr.appendChild(ops);
+      tbody.appendChild(tr);
+    });
+    var page = el('v2-cp-e-page');
+    if (page) {
+      var from = entriesState.total === 0 ? 0 : entriesState.offset + 1;
+      var to = entriesState.offset + entries.length;
+      page.textContent = '共 ' + entriesState.total + ' 条 · 当前 ' + from + '–' + to;
+    }
+  }
+
+  /** 打开单条目的内容片段查看器。 */
+  function openEntry(entry) {
+    detailState.volume = String(entry.volume || '');
+    detailState.path = String(entry.path || '');
+    detailState.size = num(entry.size);
+    detailState.offset = 0;
+    detailState.length = clampEntryRange(0, 4096, detailState.size).length;
+    var box = el('v2-cp-entry-detail');
+    if (box) { box.hidden = false; }
+    setValue('v2-cp-d-offset', detailState.offset);
+    setValue('v2-cp-d-length', detailState.length);
+    var p = el('v2-cp-d-path');
+    if (p) { p.textContent = detailState.volume + ':' + detailState.path; }
+    var meta = el('v2-cp-d-meta');
+    if (meta) {
+      meta.textContent = 'size=' + formatCacheBytes(detailState.size) + '（' + detailState.size + ' B）· ' +
+        formatEntryState(entry.state) + (entry.local_hash ? ' · sha256=' + String(entry.local_hash).slice(0, 12) + '…' : '');
+    }
+    loadEntryContent();
+  }
+
+  function setValue(id, v) {
+    var node = el(id);
+    if (node) { node.value = String(v); }
+  }
+
+  /** 读取并渲染当前 detailState 的片段。 */
+  function loadEntryContent() {
+    var a = api();
+    if (!a || !detailState.path) { return Promise.resolve(); }
+    var r = clampEntryRange(valueOf('v2-cp-d-offset'), valueOf('v2-cp-d-length'), detailState.size);
+    detailState.offset = r.offset;
+    detailState.length = r.length;
+    entriesBanner('');
+    var q = buildContentQuery(detailState.volume, detailState.path, r.offset, r.length);
+    return a.json('GET', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q)
+      .then(function (body) {
+        var dump = el('v2-cp-d-dump');
+        if (!dump) { return; }
+        var lines = formatHexDump(body.hex, body.ascii, num(body.offset));
+        if (lines.length === 0) {
+          dump.textContent = '（该偏移处没有数据：offset=' + num(body.offset) + ' ≥ size=' + num(body.size) + '）';
+        } else {
+          dump.textContent = lines.join('\n');
+        }
+        var meta = el('v2-cp-d-meta');
+        if (meta) {
+          meta.textContent = 'offset=' + num(body.offset) + ' · 读取 ' + num(body.length) + ' B · size=' +
+            formatCacheBytes(num(body.size));
+        }
+      })
+      .catch(function (e) { entriesBanner('片段读取失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  /** 删除单条目（local_only 时提示可 force）。 */
+  function deleteEntry(entry) {
+    var a = api();
+    if (!a) { return Promise.resolve(); }
+    if (!window.confirm('删除缓存条目 ' + entry.volume + ':' + entry.path + ' ？\n\n只删本地缓存副本，远端数据不受影响；local_only（唯一副本）会被拒绝。')) {
+      return Promise.resolve();
+    }
+    var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
+    return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q)
+      .then(function () { entriesBanner('已删除条目', ''); return loadEntries(); })
+      .catch(function (e) {
+        var msg = e && e.message ? e.message : String(e);
+        if (String(msg).indexOf('唯一副本') >= 0 && window.confirm(msg + '\n\n确认强制丢弃？')) {
+          return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q + '&force=true')
+            .then(function () { entriesBanner('已强制删除条目（local_only）', ''); return loadEntries(); })
+            .catch(function (e2) { entriesBanner('删除失败：' + (e2 && e2.message ? e2.message : e2), 'warn'); });
+        }
+        entriesBanner('删除失败：' + msg, 'warn');
+        return undefined;
+      });
+  }
+
+  /** 删除 UI 创建的池（YAML 池由服务端 403 拒绝）。 */
+  function deletePool(pool) {
+    var a = api();
+    if (!a) { return Promise.resolve(); }
+    if (!poolDeletable(pool)) {
+      banner('该池由配置文件声明，只能修改 sproxy.yaml 后重启删除', 'warn');
+      return Promise.resolve();
+    }
+    if (!window.confirm('删除缓存池 "' + pool.name + '" ？\n\n将逐条删除其本地缓存文件并移除声明（远端数据不受影响）；池内 local_only 条目会导致拒绝，需先确认远端内容或强制删除。')) {
+      return Promise.resolve();
+    }
+    return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(pool.name))
+      .then(function () { banner('已删除缓存池 ' + pool.name, ''); return load(); })
+      .catch(function (e) { banner('删除缓存池失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  /** 提交「新建缓存池」表单。 */
+  function submitCreatePool() {
+    var a = api();
+    if (!a) { return Promise.resolve(); }
+    var built = buildPoolCreatePayload({
+      name: valueOf('v2-cp-f-name'),
+      path: valueOf('v2-cp-f-path'),
+      maxMiB: valueOf('v2-cp-f-max'),
+      defaultAction: valueOf('v2-cp-f-action'),
+      match: valueOf('v2-cp-f-match'),
+    });
+    if (!built.ok) { createBanner(built.error, 'warn'); return Promise.resolve(); }
+    createBanner('创建中…', '');
+    return a.json('POST', '/api/cache/pools', {
+      body: new TextEncoder().encode(JSON.stringify(built.payload)),
+      contentType: 'application/json',
+    })
+      .then(function (body) {
+        createBanner('已创建缓存池 ' + (body && body.name ? body.name : built.payload.name) + '（立即生效）', '');
+        var box = el('v2-cp-create-box');
+        if (box) { box.hidden = true; }
+        return load();
+      })
+      .catch(function (e) { createBanner('创建失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  /** 绑定池管理/条目浏览器的一次性事件（幂等：init 只调一次）。 */
+  function bindAdminControls() {
+    on('v2-cp-new', 'click', function () {
+      var box = el('v2-cp-create-box');
+      if (box) { box.hidden = !box.hidden; }
+      createBanner('');
+    });
+    on('v2-cp-create-cancel', 'click', function () {
+      var box = el('v2-cp-create-box');
+      if (box) { box.hidden = true; }
+      createBanner('');
+    });
+    on('v2-cp-create-submit', 'click', submitCreatePool);
+    on('v2-cp-entries-close', 'click', function () {
+      var box = el('v2-cp-entries-box');
+      if (box) { box.hidden = true; }
+      entriesState.pool = '';
+    });
+    on('v2-cp-e-refresh', 'click', function () { entriesState.offset = 0; loadEntries(); });
+    on('v2-cp-e-prev', 'click', function () {
+      entriesState.offset = Math.max(0, entriesState.offset - entriesState.limit);
+      loadEntries();
+    });
+    on('v2-cp-e-next', 'click', function () {
+      if (entriesState.offset + entriesState.limit >= entriesState.total) { return; }
+      entriesState.offset += entriesState.limit;
+      loadEntries();
+    });
+    on('v2-cp-d-load', 'click', loadEntryContent);
+    on('v2-cp-d-prev', 'click', function () {
+      setValue('v2-cp-d-offset', stepEntryOffset(detailState.offset, detailState.length, detailState.size, -1));
+      loadEntryContent();
+    });
+    on('v2-cp-d-next', 'click', function () {
+      setValue('v2-cp-d-offset', stepEntryOffset(detailState.offset, detailState.length, detailState.size, 1));
+      loadEntryContent();
+    });
+    on('v2-cp-d-close', 'click', function () {
+      var box = el('v2-cp-entry-detail');
+      if (box) { box.hidden = true; }
+    });
+    on('v2-cp-d-delete', 'click', function () {
+      deleteEntry({ volume: detailState.volume, path: detailState.path });
+    });
+  }
+
+  function on(id, evt, fn) {
+    var node = el(id);
+    if (node) { node.addEventListener(evt, fn); }
+  }
+
   var inited = false;
   function init() {
     if (inited) { return load(); }
     inited = true;
     var r = el('v2-cp-refresh');
     if (r) { r.addEventListener('click', function () { load(); }); }
+    bindAdminControls();
     return load();
   }
 
@@ -347,6 +769,14 @@
     module.exports.cacheBaselineText = cacheBaselineText;
     module.exports.cacheExtraText = cacheExtraText;
     module.exports.cachePurgeConfirmMessage = cachePurgeConfirmMessage;
+    module.exports.formatEntryState = formatEntryState;
+    module.exports.buildEntriesQuery = buildEntriesQuery;
+    module.exports.buildContentQuery = buildContentQuery;
+    module.exports.clampEntryRange = clampEntryRange;
+    module.exports.stepEntryOffset = stepEntryOffset;
+    module.exports.formatHexDump = formatHexDump;
+    module.exports.poolDeletable = poolDeletable;
+    module.exports.buildPoolCreatePayload = buildPoolCreatePayload;
     module.exports.cachePurgeForceConfirmMessage = cachePurgeForceConfirmMessage;
   }
 })();

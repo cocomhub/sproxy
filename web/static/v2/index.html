@@ -441,7 +441,7 @@
                 <table class="table cards-narrow">
                   <thead><tr><th style="width:130px">池</th><th style="width:220px">用量</th>
                     <th style="width:80px" class="r">条目</th><th style="width:90px" class="r">待补传</th>
-                    <th>盘</th></tr></thead>
+                    <th>盘</th><th style="width:170px">操作</th></tr></thead>
                   <tbody id="v2-cp-body"></tbody>
                 </table>
                 <div class="empty" id="v2-cp-empty" hidden><b>没有缓存池</b>
@@ -450,6 +450,94 @@
                   卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）。
                 </div>
                 <div id="v2-cp-hit" class="muted" style="font-size:11.5px;margin-top:2px">命中率读取中…</div>
+              </div>
+
+              <div class="toolbar" style="margin:14px 0 8px">
+                <b>缓存池管理</b><span class="muted" style="font-size:12px">创建 / 删除池（管理员）；条目浏览器可查看内容片段</span>
+                <span style="flex:1"></span>
+                <button class="btn" id="v2-cp-new" type="button">新建缓存池</button>
+              </div>
+              <div id="v2-cp-create-box" class="card" hidden>
+                <div class="muted" style="font-size:11.5px;margin-bottom:8px">
+                  新建的池立即生效（Open → Rebuild → 淘汰 worker），并写入
+                  <span class="mono">meta/cache-pools.ui.yaml</span>；同名 YAML 声明优先。
+                  盘路径不得与 storage_root 或卷根重叠。
+                </div>
+                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+                  <label class="muted" style="font-size:11px">池名<br>
+                    <input class="input mono" id="v2-cp-f-name" placeholder="mydisk-cipher" size="16"></label>
+                  <label class="muted" style="font-size:11px">缓存目录（绝对路径）<br>
+                    <input class="input mono" id="v2-cp-f-path" placeholder="/var/cache/sproxy" size="30"></label>
+                  <label class="muted" style="font-size:11px">容量上限（MiB，0=按物理可用）<br>
+                    <input class="input mono" id="v2-cp-f-max" type="number" min="0" step="1" value="512" size="10"></label>
+                  <label class="muted" style="font-size:11px">未命中默认动作<br>
+                    <select class="input" id="v2-cp-f-action">
+                      <option value="cache">cache（缓存）</option>
+                      <option value="nocache">nocache（不缓存）</option>
+                    </select></label>
+                  <label class="muted" style="font-size:11px">仅缓存匹配路径（RE2 子串，可空）<br>
+                    <input class="input mono" id="v2-cp-f-match" placeholder="^s/" size="14"></label>
+                  <button class="btn btn-primary" id="v2-cp-create-submit" type="button">创建</button>
+                  <button class="btn" id="v2-cp-create-cancel" type="button">取消</button>
+                </div>
+                <div id="v2-cp-create-state" class="banner" hidden role="status" style="margin-top:8px"></div>
+              </div>
+
+              <div id="v2-cp-entries-box" class="card" hidden style="margin-top:10px">
+                <div class="toolbar" style="margin-bottom:8px">
+                  <b>条目</b><span class="mono" id="v2-cp-entries-pool"></span>
+                  <span class="muted" style="font-size:11.5px">窗口条目是区间读产生的片段；local_only 为尚未补传远端的唯一副本（不可淘汰）</span>
+                  <span style="flex:1"></span>
+                  <button class="btn" id="v2-cp-entries-close" type="button">关闭</button>
+                </div>
+                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+                  <label class="muted" style="font-size:11px">卷<br>
+                    <input class="input mono" id="v2-cp-e-volume" placeholder="全部" size="12"></label>
+                  <label class="muted" style="font-size:11px">状态<br>
+                    <select class="input" id="v2-cp-e-state">
+                      <option value="">全部</option>
+                      <option value="clean">clean（已与远端一致）</option>
+                      <option value="local_only">local_only（待补传）</option>
+                      <option value="unverified">unverified（待核对）</option>
+                    </select></label>
+                  <label class="muted" style="font-size:11px">路径前缀<br>
+                    <input class="input mono" id="v2-cp-e-prefix" placeholder="alice/user" size="18"></label>
+                  <button class="btn" id="v2-cp-e-refresh" type="button">查询</button>
+                </div>
+                <table class="table">
+                  <thead><tr><th style="width:110px">卷</th><th>路径</th>
+                    <th style="width:90px" class="r">大小</th><th style="width:110px">状态</th>
+                    <th style="width:150px">最近访问</th><th style="width:150px">操作</th></tr></thead>
+                  <tbody id="v2-cp-e-body"></tbody>
+                </table>
+                <div class="row" style="display:flex;gap:8px;align-items:center;margin-top:6px">
+                  <button class="btn" id="v2-cp-e-prev" type="button">上一页</button>
+                  <button class="btn" id="v2-cp-e-next" type="button">下一页</button>
+                  <span class="muted" id="v2-cp-e-page" style="font-size:11.5px"></span>
+                </div>
+                <div id="v2-cp-entry-detail" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+                  <div class="toolbar" style="margin-bottom:6px">
+                    <b class="mono" id="v2-cp-d-path"></b>
+                    <span class="muted" id="v2-cp-d-meta" style="font-size:11.5px"></span>
+                    <span style="flex:1"></span>
+                    <button class="btn" id="v2-cp-d-close" type="button">关闭片段</button>
+                  </div>
+                  <div class="row" style="display:flex;gap:8px;align-items:flex-end;margin-bottom:6px">
+                    <label class="muted" style="font-size:11px">offset（字节）<br>
+                      <input class="input mono" id="v2-cp-d-offset" type="number" min="0" step="1" value="0" size="10"></label>
+                    <label class="muted" style="font-size:11px">length（≤65536）<br>
+                      <input class="input mono" id="v2-cp-d-length" type="number" min="1" max="65536" step="1" value="4096" size="8"></label>
+                    <button class="btn" id="v2-cp-d-load" type="button">读取</button>
+                    <button class="btn" id="v2-cp-d-prev" type="button">上一段</button>
+                    <button class="btn" id="v2-cp-d-next" type="button">下一段</button>
+                    <button class="btn btn-danger" id="v2-cp-d-delete" type="button">删除该条目</button>
+                  </div>
+                  <div class="muted" style="font-size:11.5px;margin-bottom:4px">
+                    内容为本地缓存副本的原始字节；密文卷（secretdata）此处即密文。ASCII 视图不可打印字节显示为「.」。
+                  </div>
+                  <pre class="mono" id="v2-cp-d-dump" style="max-height:320px;overflow:auto;font-size:11.5px;background:var(--bg2);padding:8px;border-radius:6px"></pre>
+                  <div id="v2-cp-d-state" class="banner" hidden role="status" style="margin-top:6px"></div>
+                </div>
               </div>
             </div>
 

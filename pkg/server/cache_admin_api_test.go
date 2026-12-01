@@ -1,0 +1,308 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+)
+
+// cacheAdminRoutes 注册缓存池运维面的五条 handler（裸 mux，聚焦响应契约；
+// 路由分类/审计登记由 R38/R35-b 门禁静态解析 routes_files.go + TSV 兜底）。
+func cacheAdminRoutes(h *Handlers) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/cache/pools", h.cachePoolsCreateHandler)
+	mux.HandleFunc("DELETE /api/cache/pools/{name}", h.cachePoolsDeleteHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/entries", h.cachePoolEntriesHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/entry", h.cachePoolEntryContentHandler)
+	mux.HandleFunc("DELETE /api/cache/pools/{name}/entry", h.cachePoolEntryDeleteHandler)
+	return mux
+}
+
+// cacheAdminReq 构造带角色上下文的请求。
+func cacheAdminReq(t *testing.T, role, method, target string, body string) *http.Request {
+	t.Helper()
+	var r *http.Request
+	if body == "" {
+		r = httptest.NewRequestWithContext(settingsCtx("boss", role), method, target, nil)
+	} else {
+		r = httptest.NewRequestWithContext(settingsCtx("boss", role), method, target, strings.NewReader(body))
+	}
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+// createUICachePool 经 handler 创建 UI 池并返回池名。
+func createUICachePool(t *testing.T, h *Handlers, name, diskPath string) {
+	t.Helper()
+	body, err := json.Marshal(cachePoolCreateRequest{
+		Name:     name,
+		Storages: []cacheStorageRequest{{Path: diskPath, MaxBytes: 1 << 20}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodPost, "/api/cache/pools", string(body)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/cache/pools = %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestCachePoolsCreateAPI_PersistsAndOpens 锁定创建闭环：配置校验 → 覆盖文件落盘 → 运行期打开。
+func TestCachePoolsCreateAPI_PersistsAndOpens(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	disk := t.TempDir()
+	var buf bytes.Buffer
+	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	createUICachePool(t, h, "ui-pool", disk)
+	if !strings.Contains(buf.String(), "cache_pool_create") {
+		t.Fatalf("缺少 cache_pool_create 审计：%s", buf.String())
+	}
+
+	if w.pool("ui-pool") == nil {
+		t.Fatal("运行期应已打开 ui-pool")
+	}
+	if !w.cfg.UICachePool("ui-pool") {
+		t.Fatal("应标记 UI 归属")
+	}
+	overlay := config.CachePoolsOverlayPath(w.cfg.StorageRoot)
+	pools, err := config.LoadCachePoolsOverlay(overlay)
+	if err != nil || len(pools) != 1 || pools[0].Name != "ui-pool" {
+		t.Fatalf("覆盖文件 = %+v/%v, want ui-pool", pools, err)
+	}
+	// 重复创建 ⇒ 409；非 admin ⇒ 403。
+	bodyBytes, _ := json.Marshal(cachePoolCreateRequest{
+		Name:     "ui-pool",
+		Storages: []cacheStorageRequest{{Path: disk, MaxBytes: 1 << 20}},
+	})
+	body := string(bodyBytes)
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodPost, "/api/cache/pools", body))
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("重复创建 = %d, want 409 body=%s", rr.Code, rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleUser), http.MethodPost, "/api/cache/pools", body))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("非 admin 创建 = %d, want 403", rr.Code)
+	}
+	// 缺存储目录 ⇒ 400。
+	rr = httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodPost, "/api/cache/pools", `{"name":"empty"}`))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("缺 storages = %d, want 400", rr.Code)
+	}
+}
+
+// TestCachePoolsDeleteAPI_GuardsAndPurge 锁定删除守卫（YAML 池拒绝 / local_only 需 force）
+// 与成功删除后「运行期移除 + 覆盖文件收缩 + 物理条目清空」。
+func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	// ① 配置文件声明的池不允许经 API 删除（只能改配置）。
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete,
+		"/api/cache/pools/"+cacheWiringTestPool, ""))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("删除 YAML 池 = %d, want 403", rr.Code)
+	}
+	// ② UI 池：local_only 未 force ⇒ 409；force ⇒ 200 且条目/池/覆盖文件全部收敛。
+	var buf bytes.Buffer
+	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	createUICachePool(t, h, "ui-del", t.TempDir())
+	pool := w.pool("ui-del")
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/only.bin", Size: 3, State: cache.StateLocalOnly,
+	})
+	rr = httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete,
+		"/api/cache/pools/ui-del", ""))
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("含 local_only 删除 = %d, want 409 body=%s", rr.Code, rr.Body.String())
+	}
+	if w.pool("ui-del") == nil {
+		t.Fatal("拒绝后池必须保留")
+	}
+	rr = httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete,
+		"/api/cache/pools/ui-del?force=true", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("force 删除 = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if w.pool("ui-del") != nil {
+		t.Fatal("删除后运行期不得再有该池")
+	}
+	if !strings.Contains(buf.String(), "cache_pool_delete") {
+		t.Fatalf("缺少 cache_pool_delete 审计：%s", buf.String())
+	}
+	if w.cfg.UICachePool("ui-del") {
+		t.Fatal("删除后不得保留 UI 归属")
+	}
+	pools, err := config.LoadCachePoolsOverlay(config.CachePoolsOverlayPath(w.cfg.StorageRoot))
+	if err != nil || len(pools) != 0 {
+		t.Fatalf("覆盖文件应收缩为空: %+v/%v", pools, err)
+	}
+}
+
+// TestCachePoolEntriesAPI_FilterAndPaginate 锁定条目列举的过滤与分页。
+func TestCachePoolEntriesAPI_FilterAndPaginate(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/b.bin", Size: 2, State: cache.StateClean})
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/a.bin", Size: 1, State: cache.StateClean})
+	commitCacheEntry(t, pool, cache.Entry{Volume: "other", Path: "alice/user/c.bin", Size: 3, State: cache.StateLocalOnly})
+	h := newCacheOpsHandlers(t, w)
+
+	get := func(target string) cacheEntriesResponse {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet, target, ""))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d body=%s", target, rr.Code, rr.Body.String())
+		}
+		var resp cacheEntriesResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp
+	}
+	base := "/api/cache/pools/" + cacheWiringTestPool + "/entries"
+	all := get(base)
+	if all.Total != 3 || len(all.Entries) != 3 {
+		t.Fatalf("all = %+v, want 3 条", all)
+	}
+	if all.Entries[0].Path != "alice/user/a.bin" || all.Entries[1].Path != "alice/user/b.bin" {
+		t.Fatalf("应按 volume,path 排序: %+v", all.Entries)
+	}
+	if got := get(base + "?volume=other"); got.Total != 1 || got.Entries[0].State != "local_only" {
+		t.Fatalf("volume 过滤 = %+v", got)
+	}
+	if got := get(base + "?state=clean"); got.Total != 2 {
+		t.Fatalf("state 过滤 = %+v", got)
+	}
+	if got := get(base + "?prefix=alice/user/b"); got.Total != 1 {
+		t.Fatalf("prefix 过滤 = %+v", got)
+	}
+	paged := get(base + "?limit=1&offset=1")
+	if paged.Total != 3 || len(paged.Entries) != 1 || paged.Entries[0].Path != "alice/user/b.bin" {
+		t.Fatalf("分页 = %+v", paged)
+	}
+}
+
+// TestCachePoolEntryContentAPI_HexAndASCII 锁定内容片段：hex/ASCII 双视图、range 裁剪、越界 EOF、
+// 缺失 404、非法参数 400。
+func TestCachePoolEntryContentAPI_HexAndASCII(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/x.bin", Size: 10, State: cache.StateClean})
+	// 写入真实物理内容（Commit 只登记状态；内容读取走物理文件）。
+	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/x.bin"}
+	writeCacheEntryBytes(t, pool, ref, []byte("ab\x00cd123456"))
+	h := newCacheOpsHandlers(t, w)
+
+	get := func(target string) (*httptest.ResponseRecorder, cacheEntryContentResponse) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet, target, ""))
+		var resp cacheEntryContentResponse
+		if rr.Code == http.StatusOK {
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+			}
+		}
+		return rr, resp
+	}
+	base := "/api/cache/pools/" + cacheWiringTestPool + "/entry?volume=ext&path=alice/user/x.bin"
+	rr, resp := get(base + "&offset=1&length=3")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("content = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if resp.Hex != "620063" || resp.ASCII != "b.c" || resp.Size != 11 || resp.Length != 3 {
+		t.Fatalf("content = %+v, want hex=620063 ascii=b.c size=12", resp)
+	}
+	// 长度裁剪到剩余字节。
+	if _, resp = get(base + "&offset=9&length=64"); resp.Length != 2 || resp.ASCII != "56" {
+		t.Fatalf("clamp = %+v, want 2 字节", resp)
+	}
+	// offset 越界 ⇒ 200 + 0 字节（io.EOF 不算失败）。
+	if rr, resp = get(base + "&offset=99&length=8"); rr.Code != http.StatusOK || resp.Length != 0 {
+		t.Fatalf("越界 = %d %+v", rr.Code, resp)
+	}
+	// 缺失条目 404；非法 range 400；缺参数 400。
+	if rr, _ = get("/api/cache/pools/" + cacheWiringTestPool + "/entry?volume=ext&path=alice/user/none"); rr.Code != http.StatusNotFound {
+		t.Fatalf("缺失 = %d, want 404", rr.Code)
+	}
+	if rr, _ = get(base + "&length=-1"); rr.Code != http.StatusBadRequest {
+		t.Fatalf("非法 length = %d, want 400", rr.Code)
+	}
+	if rr, _ = get("/api/cache/pools/" + cacheWiringTestPool + "/entry?volume=ext"); rr.Code != http.StatusBadRequest {
+		t.Fatalf("缺 path = %d, want 400", rr.Code)
+	}
+}
+
+// TestCachePoolEntryDeleteAPI_LocalOnlyGuardAndAudit 锁定单条删除的守卫与审计动作
+// （R35-b 场景证据：cache_entry_delete）。
+func TestCachePoolEntryDeleteAPI_LocalOnlyGuardAndAudit(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/lo.bin", Size: 3, State: cache.StateLocalOnly})
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/ok.bin", Size: 3, State: cache.StateClean})
+	h := newCacheOpsHandlers(t, w)
+	var buf bytes.Buffer
+	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+
+	base := "/api/cache/pools/" + cacheWiringTestPool + "/entry?volume=ext"
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete, base+"&path=alice/user/lo.bin", ""))
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("local_only 删除 = %d, want 409", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete, base+"&path=alice/user/ok.bin", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("clean 删除 = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if _, ok := pool.Entry(cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/ok.bin"}); ok {
+		t.Fatal("删除后条目应消失")
+	}
+	// R35-b 场景证据：cache_entry_delete 必须出现在审计输出（成功与拒绝两态）。
+	if !strings.Contains(buf.String(), "cache_entry_delete") {
+		t.Fatalf("缺少 cache_entry_delete 审计：%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), `"result":"denied"`) || !strings.Contains(buf.String(), `"result":"success"`) {
+		t.Fatalf("审计缺少 denied/success：%s", buf.String())
+	}
+}
+
+// writeCacheEntryBytes 经写事务写入物理内容（内容读取需要真实文件）。
+func writeCacheEntryBytes(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte) {
+	t.Helper()
+	h, err := pool.BeginWrite(ref, int64(len(data)))
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	t.Cleanup(h.Abort)
+	if _, err := h.Write(data); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := h.Commit(int64(len(data)), cache.StateClean); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+}

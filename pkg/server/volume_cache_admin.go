@@ -1,0 +1,199 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+)
+
+// 运行期缓存池管理的哨兵错误（HTTP 层据此映射状态码，不解析错误文本）。
+var (
+	// ErrCachePoolExists 表示同名池已存在（YAML 或 UI）。
+	ErrCachePoolExists = errors.New("缓存池已存在")
+	// ErrCachePoolNotFound 表示池不存在（或本进程未装配）。
+	ErrCachePoolNotFound = errors.New("缓存池不存在")
+	// ErrCachePoolInUse 表示池仍被卷引用（或已装饰卷在用）⇒ 必须先改卷配置。
+	ErrCachePoolInUse = errors.New("缓存池仍被卷引用")
+	// ErrCachePoolNotOwned 表示该池来自 sproxy.yaml（只能改配置文件删除，不能经 API 删）。
+	ErrCachePoolNotOwned = errors.New("该缓存池由配置文件声明，只能通过修改配置删除")
+)
+
+// CreatePoolRuntime 运行期创建并打开一个池（调用方已完成校验、持久化与 cfg 追加）。
+//
+// 与启动路径完全同构：openCachePool 内部完成 Open → 加盘锁 → Rebuild → 淘汰 worker，
+// 因此运行期新建的池具备与重启后相同的可用性语义（失败 ⇒ 池禁用并返回错误，不半装配）。
+func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error {
+	if w == nil {
+		return ErrCachePoolNotFound
+	}
+	w.cfgMu.Lock()
+	defer w.cfgMu.Unlock()
+	w.mu.Lock()
+	closed := w.closed
+	_, exists := w.pools[name]
+	storeDir := w.storeDir
+	runCtx := w.runCtx
+	w.mu.Unlock()
+	if closed {
+		return cache.ErrPoolClosed
+	}
+	if exists {
+		return ErrCachePoolExists
+	}
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	if storeDir == "" {
+		return fmt.Errorf("缓存状态库目录未初始化")
+	}
+	pool, err := w.openCachePool(runCtx, name, storeDir)
+	if err != nil {
+		return err
+	}
+	if pool == nil {
+		return fmt.Errorf("缓存池 %q 打开失败（已禁用）", name)
+	}
+	w.mu.Lock()
+	w.pools[name] = pool
+	w.mu.Unlock()
+	// 池若已有声明卷（YAML 中引用但此前未声明池）⇒ 尝试为已装饰卷启动核对。
+	w.tryStartVerifyVolumeForPool(name)
+	return nil
+}
+
+// DeletePoolRuntime 关闭并移除一个 UI 创建的池。
+//
+// 顺序（fail-closed）：引用检查 → local_only 守卫 → 逐条摘除物理缓存 → 停 worker/核对 →
+// 关闭池 → 释放盘锁 → 内存/状态库清理。任何前置拒绝都发生在**删除之前**（不改状态）。
+func (w *cacheWiring) DeletePoolRuntime(name string, force bool) error {
+	pool, err := w.deletePoolPreflight(name, force)
+	if err != nil {
+		return err
+	}
+	if err := purgePoolEntries(pool); err != nil {
+		return err
+	}
+	if err := w.teardownPool(name, pool); err != nil {
+		return err
+	}
+	w.cfg.RemoveCachePool(name)
+	return nil
+}
+
+// deletePoolPreflight 做删除前的全部守卫并返回目标池（不改任何状态）。
+func (w *cacheWiring) deletePoolPreflight(name string, force bool) (*cache.Pool, error) {
+	if w == nil {
+		return nil, ErrCachePoolNotFound
+	}
+	w.cfgMu.Lock()
+	defer w.cfgMu.Unlock()
+	w.mu.Lock()
+	closed := w.closed
+	pool := w.pools[name]
+	w.mu.Unlock()
+	if closed {
+		return nil, cache.ErrPoolClosed
+	}
+	if pool == nil {
+		return nil, ErrCachePoolNotFound
+	}
+	if !w.cfg.UICachePool(name) {
+		return nil, ErrCachePoolNotOwned
+	}
+	if used := w.poolUsers(name); len(used) > 0 {
+		return nil, fmt.Errorf("%w: %v", ErrCachePoolInUse, used)
+	}
+	if !force && countLocalOnly(pool.Entries()) > 0 {
+		return nil, fmt.Errorf("%w（%d 条）", cache.ErrLocalOnlyPending, countLocalOnly(pool.Entries()))
+	}
+	return pool, nil
+}
+
+// countLocalOnly 统计 local_only 条目数（唯一副本，默认不可删）。
+func countLocalOnly(entries []cache.Entry) int {
+	n := 0
+	for _, e := range entries {
+		if e.State == cache.StateLocalOnly {
+			n++
+		}
+	}
+	return n
+}
+
+// purgePoolEntries 逐条精确删除池内条目（失败即中止，保留池与剩余条目）。
+func purgePoolEntries(pool *cache.Pool) error {
+	for _, e := range pool.Entries() {
+		if _, err := pool.DeleteEntry(e.Volume, e.Path, true); err != nil && !errors.Is(err, cache.ErrEntryNotFound) {
+			return fmt.Errorf("清理缓存条目 %s/%s: %w", e.Volume, e.Path, err)
+		}
+	}
+	return nil
+}
+
+// teardownPool 停后台 → 关池 → 释放盘锁 → 摘除内存登记 → 删状态库文件（幂等收敛）。
+func (w *cacheWiring) teardownPool(name string, pool *cache.Pool) error {
+	w.cfgMu.Lock()
+	defer w.cfgMu.Unlock()
+	w.mu.Lock()
+	worker := w.workersByPool[name]
+	delete(w.workersByPool, name)
+	storeDir := w.storeDir
+	w.mu.Unlock()
+	if worker != nil {
+		worker.Stop()
+	}
+	pool.StopVerify()
+	if err := pool.Close(); err != nil {
+		return fmt.Errorf("关闭缓存池 %q: %w", name, err)
+	}
+	w.unlockDisksForPool(name)
+	w.mu.Lock()
+	delete(w.pools, name)
+	delete(w.volList, name)
+	delete(w.declared, name)
+	delete(w.verifyPools, name)
+	delete(w.verifyVolume, name)
+	w.mu.Unlock()
+	storePath := filepath.Join(storeDir, name+".json")
+	if err := os.Remove(storePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if w.log != nil {
+			w.log.Warn("删除缓存池状态库失败（残留由下次启动重建收敛）", "pool", name, "error", err)
+		}
+	}
+	return nil
+}
+
+// poolUsers 返回引用该池的卷（声明集合 ∪ 已装饰卷）；非空即不可删除。
+func (w *cacheWiring) poolUsers(name string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, 4)
+	for _, v := range w.cfg.CachePoolVolumes(name) {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	for _, v := range w.decoratedVolumesForPool(name) {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+// tryStartVerifyVolumeForPool 在池新建后，为「已装饰且声明该池」的卷尝试启动核对 worker。
+func (w *cacheWiring) tryStartVerifyVolumeForPool(poolName string) {
+	for _, vol := range w.decoratedVolumesForPool(poolName) {
+		w.tryStartVerifyVolume(vol)
+	}
+}

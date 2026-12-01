@@ -934,6 +934,9 @@ type Config struct {
 	// 引用池并开启缓存。缺省空 = 不启用缓存（零回归）。池是静态配置——增删改需重启
 	// 进程（装配期构造 cache.Pool，运行期只读）。字段语义见 pkg/server/config/cache.go。
 	CachePools []CachePoolConfig `yaml:"cache_pools" mapstructure:"cache_pools"`
+	// uiCachePools 记录「由 Web UI 创建」的池名（只允许经 API 删除；YAML 声明的池删除
+	// 必须改配置文件）。不持久化、不进 YAML：覆盖文件本身就是归属事实源。
+	uiCachePools map[string]struct{}
 	// MirrorInterval 是卷镜像周期任务间隔（volumes[].mirror_to 非空时启用；0 = 关闭，
 	// 零回归）。与 versioning.gc_interval 同构（ticker + stop channel + WaitGroup）。
 	MirrorInterval time.Duration `yaml:"mirror_interval" mapstructure:"mirror_interval"`

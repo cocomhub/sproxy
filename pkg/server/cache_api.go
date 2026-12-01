@@ -83,8 +83,11 @@ type cachePoolView struct {
 	LocalOnly int    `json:"local_only"`
 	// Hits/Misses 是该池累计命中/未命中（与 /metrics 的 sproxy_remote_cache_* 同源）。
 	// 暴露给 UI 直接渲染命中率（此前 HTTP 面未提供，UI 只能显示"—"，2026-12-01）。
-	Hits     int64              `json:"hits"`
-	Misses   int64              `json:"misses"`
+	Hits   int64 `json:"hits"`
+	Misses int64 `json:"misses"`
+	// UIOwned 报告该池是否由 Web UI 创建（只有它允许经 DELETE /api/cache/pools/{name} 删除；
+	// YAML 声明的池必须改配置文件）。
+	UIOwned  bool               `json:"ui_owned"`
 	Storages []cacheStorageView `json:"storages"`
 	// Ops 是状态库/淘汰/核对的性能观测（Flush 次数与耗时、Snapshot 调用与耗时、
 	// 淘汰每轮耗时与条数、核对单轮时长），便于定位「命中读抖动 / 纯读重写整库」回归。
@@ -202,7 +205,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 	v := cachePoolView{
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, LocalOnly: u.localOnly,
-		Hits: st.Hits, Misses: st.Misses,
+		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.cfg.UICachePool(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
 		Ops: cachePoolOpsView{
 			Flushes:          st.Flushes,
