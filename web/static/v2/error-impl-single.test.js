@@ -69,7 +69,7 @@ test('视图侧的别名必须带 typeof window 守卫（否则 node 侧 require
 test('index.html 中 error-text.js / banner.js 必须先于其它 v2 视图脚本', () => {
   const html = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
   const tags = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
-  const deps = ['error-text.js', 'banner.js', 'inflight.js', 'latest.js', 'copy.js'];
+  const deps = ['util.js', 'error-text.js', 'banner.js', 'inflight.js', 'latest.js', 'copy.js'];
   // 首个**业务视图**脚本（排除自身依赖与外部 shared/sclient/vendor）。
   const firstV2 = tags.findIndex((t) => t.endsWith('.js') && !t.startsWith('../') && !deps.includes(t));
   assert.ok(firstV2 > 0, 'index.html 应加载 v2 视图脚本');

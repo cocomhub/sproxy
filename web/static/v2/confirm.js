@@ -20,6 +20,24 @@
 (function () {
   if (typeof window === 'undefined') { return; }
 
+  /**
+   * 工具层依赖（唯一入口 `v2util`）；未装配时回落到同名全局，再不行降级。
+   * 这样单测可以在不加载整个工具层的情况下跑。
+   */
+  function depOf(name) {
+    var u = (typeof window !== 'undefined' && window && window.v2util) ? window.v2util : null;
+    if (u) { return u.dep(name); }
+    var legacy = { err: 'v2err', focusTrap: 'v2focusTrap' }[name];
+    return (legacy && typeof window !== 'undefined' && window) ? (window[legacy] || null) : null;
+  }
+
+  /** 错误 → 用户语言（经工具层 err；无则原文）。名字不用 errText：那是视图层别名约定。 */
+  function mapErr(e) {
+    var er = depOf('err');
+    if (er && er.text) { return er.text(e); }
+    return (e && e.message) || String(e);
+  }
+
   var box = null;
   var state = { mode: 'confirm', onOk: null, resolve: null, validate: null, release: null };
   /** 异步确认进行中（防二次提交；见 submit 注释）。 */
@@ -133,7 +151,7 @@
       close(value);
     }, function (e) {
       setBusy(false);
-      showErr((window.v2err ? window.v2err.text(e) : ((e && e.message) || String(e))));
+      showErr(mapErr(e));
     });
   }
 
@@ -189,7 +207,8 @@
     box.hidden = false;
     box.setAttribute('aria-hidden', 'false');
     // 焦点陷阱：aria-modal="true" 只是声明，不强制 —— Tab 必须留在模态内（WCAG 2.4.3）。
-    if (window.v2focusTrap) { state.release = window.v2focusTrap.trap(box); }
+    var ft = depOf('focusTrap');
+    if (ft && ft.trap) { state.release = ft.trap(box); }
     if (state.mode === 'confirm') { ok.focus(); } else { input.focus(); if (o.value) { input.select(); } }
 
     return new Promise(function (resolve) { state.resolve = resolve; });
