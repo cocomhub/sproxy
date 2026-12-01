@@ -106,7 +106,15 @@
               </span>
             </span>
           </div>
-          <div id="v2-files-state" class="banner" hidden role="status"></div>
+          <div id="v2-files-state" class="banner" hidden role="status">
+            <!-- 失败可恢复：外部卷不可达 / 会话过期时，用户必须有一条原地重试的出路
+                 （此前只有一行红字，刷新整页才行 —— 而整页刷新又会再跑一次失败的卷状态前置）。 -->
+            <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <span id="v2-files-state-text"></span>
+              <span style="flex:1"></span>
+              <button class="btn btn-sm" id="v2-files-retry" type="button" hidden>重试</button>
+            </span>
+          </div>
           <div id="v2-pending" class="banner" hidden role="status">
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
               <span id="v2-pending-text"></span>

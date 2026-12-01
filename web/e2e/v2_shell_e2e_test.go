@@ -923,15 +923,23 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator(".nav[data-route=transfer]").Click(); err != nil {
 		t.Fatalf("进入传输页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-empty", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		t.Fatalf("传输页空态未显示: %v", err)
+	// 传输页：**空态与行互斥**（本用例前面已创建云任务，故这里通常是 1 行 + 空态隐藏）。
+	// 注：此前该断言写的是「空态必须可见」——它能过是因为 `.empty{display:flex}` 压掉了
+	// `hidden`（空态**永远可见**，属 CSS 缺陷）；修掉 `[hidden]` 兜底后暴露出这条断言本身错了。
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.getElementById('v2-tf-empty'); const rows = document.querySelectorAll('#v2-tf-body tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("传输页空态与任务行不互斥（空态在 0 行时应可见、有行时应隐藏）: %v", err)
 	}
 	if n, _ := page.Locator("[data-tf]").Count(); n != 4 {
 		t.Fatalf("传输筛选 chips = %d，期望 4", n)
 	}
-	// P2b：任务组空态 + 创建对话框可打开/取消。
-	if err := waitLoc(page, "#v2-grp-empty", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		t.Fatalf("任务组空态未显示: %v", err)
+	// P2b：任务组卡片 + 创建对话框可打开/取消。
+	// 空态与行互斥（同传输页；此前空态恒显示是 CSS 缺陷掩盖了断言错误）。
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.getElementById('v2-grp-empty'); const rows = document.querySelectorAll('#v2-grp-body tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("任务组空态与行不互斥: %v", err)
 	}
 	if err := page.Locator("#v2-grp-create").Click(); err != nil {
 		t.Fatalf("打开创建组: %v", err)
@@ -942,9 +950,16 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-grp-cancel").Click(); err != nil {
 		t.Fatalf("取消创建组: %v", err)
 	}
-	// P2c：同步任务空态 + 新建对话框可打开/取消。
-	if err := waitLoc(page, "#v2-sync-empty", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		t.Fatalf("同步任务空态未显示: %v", err)
+	// P2c：同步任务卡片「有结论」+ 新建对话框可打开/取消。
+	//
+	// 面板必须落到**三种确定态之一**：空态可见、有行、或失败横幅可见。
+	// （本测试服务端未装配 sync ⇒ 实际走失败横幅；此前这条断言写的是「空态必须可见」，
+	//  它能过纯粹因为 `.empty{display:flex}` 压掉了 `hidden`（空态**永远**可见）——
+	//  修掉 `[hidden]` 兜底后暴露了断言本身依赖那个 CSS 缺陷。）
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.getElementById('v2-sync-empty'); const st = document.getElementById('v2-sync-state'); const rows = document.querySelectorAll('#v2-sync-body tr').length; return rows > 0 ? e.hidden : (!e.hidden || (st && !st.hidden)); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("同步任务面板未落到确定态（空态/行/失败横幅皆无）: %v", err)
 	}
 	if err := page.Locator("#v2-sync-create").Click(); err != nil {
 		t.Fatalf("打开新建同步: %v", err)
@@ -2966,5 +2981,111 @@ func TestV2Cutover_BothEntryPointsDiscoverable(t *testing.T) {
 		"() => !document.querySelector('#v2-entry-hint')", nil,
 		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); herr != nil {
 		t.Fatalf("关闭提示后重载仍出现（用户选择未被记住）: %v", herr)
+	}
+}
+
+// TestV2Files_RecoverableFailureHasInlineRetry 锁「列表加载失败必须能在原地重试」。
+//
+// 背景（2026-11-30 体验审计）：列表失败时只有一行红字，用户唯一出路是**刷新整个页面** ——
+// 而整页刷新还会再打一次同样会失败的卷状态前置请求（外部卷不可达时尤其糟）。产品要求：
+// **可恢复失败**（网络/5xx/卷不可达）给原地「重试」按钮，且点击后确实重新拉取并恢复；
+// **鉴权失败**不属于可重试（要先修凭据），不给假出路。
+func TestV2Files_RecoverableFailureHasInlineRetry(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, cfg, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	seedUploadMultipart(t, baseURL, "", "retry-probe.txt", []byte("hello"))
+	if err := os.MkdirAll(filepath.Join(cfg.StorageRoot, "anonymous", "user"), 0o755); err != nil {
+		t.Fatalf("建目录: %v", err)
+	}
+
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 先让 /api/files 返回 500（可恢复失败：服务端暂时性错误）。
+	var fail atomic.Bool
+	fail.Store(true)
+	if err := page.Route("**/api/files?**", func(route playwright.Route) {
+		if fail.Load() {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status:  playwright.Int(http.StatusInternalServerError),
+				Body:    playwright.String(`{"error":"backend temporarily unavailable"}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+			return
+		}
+		_ = route.Continue()
+	}); err != nil {
+		t.Fatalf("Route files: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-files-state", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("失败状态条未出现: %v", err)
+	}
+
+	// ① 失败横幅里必须有「重试」按钮（而不是只让用户刷新整页）。
+	if err := waitLoc(page, "#v2-files-retry", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("可恢复失败未提供原地重试按钮: %v", err)
+	}
+	msg := mustText(page, "#v2-files-state-text")
+	if !strings.Contains(msg, "加载失败") {
+		t.Fatalf("失败文案不符: %q", msg)
+	}
+	if strings.Contains(msg, "旧版确认登录状态") {
+		t.Fatalf("可恢复失败不该提示去旧版修登录（那是鉴权失败的指引）: %q", msg)
+	}
+
+	// ② 点重试 → 真的重新拉取并恢复（列表出现种下的文件、状态条消失）。
+	fail.Store(false)
+	if err := page.Locator("#v2-files-retry").Click(); err != nil {
+		t.Fatalf("点重试: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("重试后列表未恢复: %v", err)
+	}
+	body := mustText(page, "#v2-file-body")
+	if !strings.Contains(body, "retry-probe.txt") {
+		t.Fatalf("重试后未拿到真实数据: %q", body)
+	}
+	hidden, err := page.Locator("#v2-files-state").IsHidden()
+	if err != nil {
+		t.Fatalf("查状态条: %v", err)
+	}
+	if !hidden {
+		t.Fatalf("重试成功后失败状态条应隐藏")
+	}
+
+	// ③ 鉴权失败（401）**不给**重试按钮 —— 重试解决不了缺凭据，只会让人反复点。
+	if err := page.Unroute("**/api/files?**"); err != nil {
+		t.Fatalf("Unroute: %v", err)
+	}
+	if err := page.Route("**/api/files?**", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusUnauthorized),
+			Body:    playwright.String(`{"error":"401 unauthorized"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route 401: %v", err)
+	}
+	if err := page.Locator("#v2-refresh").Click(); err != nil {
+		t.Fatalf("点刷新: %v", err)
+	}
+	if err := waitLoc(page, "#v2-files-state", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("401 失败状态条未出现: %v", err)
+	}
+	authHidden, herr := page.Locator("#v2-files-retry").IsHidden()
+	if herr != nil {
+		t.Fatalf("查重试按钮: %v", herr)
+	}
+	if !authHidden {
+		t.Fatalf("鉴权失败不该给「重试」按钮（重试解决不了缺凭据）")
+	}
+	authMsg := mustText(page, "#v2-files-state-text")
+	if !strings.Contains(authMsg, "旧版") {
+		t.Fatalf("鉴权失败应指引去哪修凭据，got %q", authMsg)
 	}
 }
