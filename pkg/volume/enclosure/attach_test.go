@@ -276,3 +276,67 @@ func TestBuild_WiresProtectionLayerIntoSourceView(t *testing.T) {
 		t.Fatalf("allow_direct_url 应透传源键直链, got (%q,%v,%v)", u, ok, err)
 	}
 }
+
+// resolverBackend 是「实现 registry.BlobResolverProvider」的最小后端（模拟 secretdata）。
+type resolverBackend struct {
+	nilBackend
+	resolved bool
+}
+
+type stubResolver struct{ calls int }
+
+func (s *stubResolver) ResolveBlob(_ context.Context, _ string) (syncpkg.BlobMapping, error) {
+	s.calls++
+	return syncpkg.BlobMapping{}, nil
+}
+
+func (b *resolverBackend) BlobResolver() syncpkg.BlobToLogicalResolver { return &stubResolver{} }
+
+// resolverWrapper 构造 resolverBackend（模拟内容处理层 wrapper）。
+type resolverWrapper struct{ name string }
+
+func (w resolverWrapper) Name() string { return w.name }
+
+func (w resolverWrapper) Build(_ context.Context, _ volume.Volume, src syncpkg.FS, _ map[string]any) (registry.ExternalBackend, error) {
+	return &resolverBackend{fs: src, resolved: true}, nil
+}
+
+// TestAttachAll_RegistersBlobResolver 锁定**生产补装路径**必须登记密文 blob 解析器。
+//
+// 回归背景（2026-12-01）：解析器登记只写在运行期建卷路径（pkg/server/enclosure），
+// 启动装配走 enclosure.AttachAll ⇒ 生产 secretdata 卷没有解析器 ⇒ 缓存视图退化为按
+// 密文 blob 罗列（用户反馈「未按加密前文件聚合」）。
+func TestAttachAll_RegistersBlobResolver(t *testing.T) {
+	t.Parallel()
+	RegisterWrapper(resolverWrapper{name: "resolver_a"})
+	dir := t.TempDir()
+	rt, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	if merr := os.MkdirAll(filepath.Join(dir, "s"), 0o755); merr != nil {
+		t.Fatal(merr)
+	}
+	vols := []volume.Volume{
+		{Name: "mydisk", Type: volume.TypeLocal, RootDir: dir},
+		{Name: "baidu", Type: "resolver_a", Extra: map[string]any{"source": "mydisk:s"}},
+	}
+	set := registry.NewSet(vols, map[string]*storage.Root{"mydisk": rt}, nil, nil, "mydisk")
+	t.Cleanup(func() { _ = set.Close() })
+
+	if aerr := AttachAll(context.Background(), set, nil); aerr != nil {
+		t.Fatalf("AttachAll: %v", aerr)
+	}
+	binding, ok := set.BlobResolver("mydisk")
+	if !ok {
+		t.Fatal("生产补装路径必须登记 blob 解析器（否则缓存按密文聚合）")
+	}
+	if binding.Prefix != "s" {
+		t.Fatalf("解析器前缀 = %q, want s（target=mydisk/s）", binding.Prefix)
+	}
+	// 前缀为空时不得产生尾斜杠（mydisk 而非 mydisk/）。
+	if _, ok := set.BlobResolver("mydisk/"); ok {
+		t.Fatal("不得登记空路径产生的尾斜杠键")
+	}
+}
