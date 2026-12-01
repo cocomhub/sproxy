@@ -418,13 +418,49 @@
       .catch(function (e) { banner('warn', errText(e, '云端任务加载'), errTech(e)); });
   }
 
+  /**
+   * 渲染任务详情：**阶段条 + 固定字段栅格 + 原始 JSON**（此前 v2 只有裸 JSON）。
+   *
+   * 复用 cloud-tasks.js 的唯一实现（`ctDetailFields`/`ctStageBarHtml`/`ctArtifactsBadgeHtml`/
+   * `ctLocationText`/`ctRawJson`）：阶段序列、字段口径、落点文案只有一份，避免 v2 另造一套
+   * （历史问题：v1 有阶段条、v2 没有 ⇒ 用户看不到「解析/下载/校验/转存」进度）。
+   */
+  function renderTaskDetail(resp) {
+    var body = el('v2-cs-tasks-detail-body');
+    var pre = el('v2-cs-tasks-detail-json');
+    if (!body || !pre) { return; }
+    // cloud-tasks.js 是 classic script：这些纯函数在**全局作用域**（window.ctXxx），
+    // 不挂在某个命名空间对象上（module.exports 只服务 Node 单测）。
+    var ct = window;
+    if (typeof ct.ctDetailFields === 'function') {
+      var head = '';
+      if (typeof ct.ctStageBarHtml === 'function') { head += ct.ctStageBarHtml(resp); }
+      if (typeof ct.ctArtifactsBadgeHtml === 'function') { head += ct.ctArtifactsBadgeHtml(resp); }
+      // 转义用 cloud-tasks.js 的 ctEsc（同一实现；不存在时退回本地最小转义，绝不裸插）。
+      var escHtml = (typeof ct.ctEsc === 'function') ? ct.ctEsc : function (v) {
+        return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      };
+      var rows = ct.ctDetailFields(resp).map(function (f) {
+        return '<tr><th class="ct-k">' + escHtml(f.label) + '</th><td class="ct-v">' +
+          (f.html ? f.value : escHtml(f.value)) + '</td></tr>';
+      }).join('');
+      body.innerHTML = '<div class="ct-detail-wrap"><div class="ct-detail-head">' + head + '</div>' +
+        '<table class="ct-kv"><tbody>' + rows + '</tbody></table></div>';
+      body.hidden = false;
+    } else {
+      body.hidden = true; // 纯函数未加载（脚本顺序异常）⇒ 只给 JSON，不伪造栅格
+    }
+    pre.textContent = JSON.stringify(resp, null, 2);
+  }
+
   function showTaskDetail(t) {
     var box = el('v2-cs-tasks-detail');
     var pre = el('v2-cs-tasks-detail-json');
     if (!box || !pre) { return; }
     api.json('GET', '/api/cloud/tasks/' + encodeURIComponent(t.id))
       .then(function (resp) {
-        pre.textContent = JSON.stringify(resp, null, 2);
+        renderTaskDetail(resp || {});
         box.hidden = false;
       })
       .catch(function (e) { pre.textContent = errText(e, '读取'); pre.title = errTech(e); box.hidden = false; });

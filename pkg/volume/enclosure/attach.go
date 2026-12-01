@@ -117,6 +117,16 @@ func attachOne(ctx context.Context, set *registry.Set, d Decl, all []Decl, opt A
 	if aerr := set.AttachExternal(d.Vol, be); aerr != nil {
 		return fmt.Errorf("enclosure: 封装卷 %q 挂回失败: %w", d.Vol, aerr)
 	}
+	// **密文 blob → 原始文件解析器登记**（缓存运维面「按原始文件聚合」的数据来源）。
+	// 必须在**生产补装路径**做（`AttachAll`）：只在运行期建卷路径登记会让启动装配的
+	// 封装卷没有解析器 ⇒ 缓存视图退化成按密文 blob 罗列（历史缺陷，缓存视图曾因此
+	// 「未按加密前文件聚合」）。baseVol/basePath 是有效基底目标（链式嵌套已折叠）。
+	baseVol, basePath := EffectiveTarget(d, all)
+	spec := baseVol
+	if basePath != "" {
+		spec += "/" + basePath
+	}
+	set.RegisterBlobResolverForBackend(spec, be)
 	return nil
 }
 

@@ -871,6 +871,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ctFailuresOnly: ctFailuresOnly,
     ctBatchCancelTargets: ctBatchCancelTargets,
     ctClassRetryPayloads: ctClassRetryPayloads,
+    ctEsc: ctEsc,
     ctDetailHtml: ctDetailHtml,
     ctDetailFields: ctDetailFields,
     ctLocationText: ctLocationText,

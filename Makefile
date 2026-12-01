@@ -318,6 +318,7 @@ web-test:
 	@node --check web/static/v2/overview-next.js
 	@node --check web/static/v2/overview-next.test.js
 	@node --check web/static/v2/console.js
+	@node --check web/static/v2/cloud-detail.test.js
 	@node --check web/static/v2/audit-console.js
 	@node --check web/static/v2/audit-console.test.js
 	@node --check web/static/v2/config-console.js
@@ -387,6 +388,7 @@ web-test:
 	node --test web/static/v2/confirm-async.test.js
 	node --test web/static/v2/empty-guard.test.js
 	node --test web/static/v2/dom.test.js
+	node --test web/static/v2/cloud-detail.test.js
 	node --test web/static/v2/util-layer.test.js
 	node --test web/static/v2/util.test.js
 	node --test web/static/v2/copy.test.js
