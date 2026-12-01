@@ -1854,6 +1854,13 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}`, nil); err != nil {
 		t.Fatalf("撤销分享: %v", err)
 	}
+	// 破坏性动作现在有显式确认（2026-11-30：检查器里的「撤销分享」与分享控制台对齐）。
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("撤销分享应弹确认框: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("确认撤销: %v", err)
+	}
 	if _, err := page.WaitForFunction(
 		"() => { const l = document.querySelector('#v2-share-list'); return l && !l.textContent.includes('/s/'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
@@ -3473,5 +3480,93 @@ func TestV2Toast_CarriesTechTitle(t *testing.T) {
 	}
 	if n, _ := page.Locator("#v2-toasts .toast.bad").Count(); n != 1 {
 		t.Fatalf("同文案应合并，got %d 条", n)
+	}
+}
+
+// TestV2Destructive_InspectorAndTransferConfirm 锁「破坏性动作在任何入口都必须确认」。
+//
+// 背景（2026-11-30 体验审计）：确认覆盖是**按入口**做的，于是出现同类动作两套行为 ——
+//   - 分享控制台「撤销」有确认，**检查器里的「撤销分享」没有**（直接失效链接）；
+//   - 云任务「删除」有确认（批量里排除），**任务组「删除」与同步任务「删除」没有**；
+//   - 版本历史「删除」没有（不可恢复）。
+//
+// 判据（真实服务端 + 真实数据）：
+//  1. 检查器删除版本 → 弹确认，取消则**版本仍在**（取消真的不执行）；
+//  2. 确认后才删除。
+func TestV2Destructive_InspectorAndTransferConfirm(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, cfg, cleanup := testServerCfg(t, func(c *server.Config) {
+		c.Versioning.Enabled = true
+		c.Versioning.MaxVersions = 5
+	})
+	defer cleanup()
+	_ = cfg
+	// 同名两次上传 ⇒ 产生 1 个历史版本（版本保留需要 Versioning 开启）。
+	seedUploadMultipart(t, baseURL, "", "conf-probe.txt", []byte("v1 content"))
+	seedUploadMultipart(t, baseURL, "", "conf-probe.txt", []byte("v2 content"))
+
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr[data-name=\"conf-probe.txt\"] [data-action=detail]",
+		playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("详情按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-file-body tr[data-name=\"conf-probe.txt\"] [data-action=detail]").Click(); err != nil {
+		t.Fatalf("打开检查器: %v", err)
+	}
+	if err := page.Locator("[data-drtab=ver]").Click(); err != nil {
+		t.Fatalf("切到版本页签: %v", err)
+	}
+	// 等版本行出现（含「删除」按钮）。
+	if _, err := page.WaitForFunction(
+		"() => { const rows = document.querySelectorAll('#v2-ver-list .ver-row'); if (!rows.length) { return false; } return Array.from(rows).some(r => Array.from(r.querySelectorAll('button')).some(b => b.textContent.includes('删除'))); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("版本行未出现: %v", err)
+	}
+	clickVerDelete := func() {
+		_, _ = page.Evaluate(`() => {
+			const rows = Array.from(document.querySelectorAll('#v2-ver-list .ver-row'));
+			for (const r of rows) {
+				const b = Array.from(r.querySelectorAll('button')).find(x => x.textContent.includes('删除'));
+				if (b) { b.click(); return; }
+			}
+		}`, nil)
+	}
+	verCount := func() int {
+		n, _ := page.Locator("#v2-ver-list .ver-row").Count()
+		return n
+	}
+	before := verCount()
+	if before == 0 {
+		t.Fatalf("版本数应为 1，实际 0")
+	}
+
+	// ① 点删除 → 必须弹确认；点「取消」→ 版本仍在。
+	clickVerDelete()
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("删除版本未弹确认框（不可恢复动作）: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(); err != nil {
+		t.Fatalf("点取消: %v", err)
+	}
+	if after := verCount(); after != before {
+		t.Fatalf("取消后版本数变了：%d → %d（取消必须真的不执行）", before, after)
+	}
+
+	// ② 再点删除 → 确认 → 版本确实消失。
+	clickVerDelete()
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("第二次删除未弹确认: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("确认删除: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => document.querySelectorAll('#v2-ver-list .ver-row').length === 0",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("确认后版本未删除: %v", err)
 	}
 }

@@ -92,6 +92,17 @@
     return b;
   }
 
+  /**
+   * 破坏性动作的显式确认（与云端任务动作、文件页删除同一实现 `v2confirm`）。
+   *
+   * 未装配 confirm（脚本缺失）时**直接执行**：确认是体验保障，不应让功能不可用
+   * （既有 `v2confirm` 调用点同此语义）。
+   */
+  function confirmDo(title, message, okText, fn) {
+    if (typeof window.v2confirm !== 'function') { fn(); return; }
+    window.v2confirm({ title: title, message: message, okText: okText, danger: true }, fn);
+  }
+
   function run(promise, okMsg) {
     return promise.then(function () { if (window.v2toast) { window.v2toast('ok', okMsg); } load(); })
       .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errInfo(e, '操作').text); } });
@@ -252,7 +263,9 @@
       }
       if (g.status !== 'downloading' && g.status !== 'pending') {
         actTd.appendChild(actionBtn('删除', function () {
-          run(api.json('DELETE', '/api/cloud/groups/' + encodeURIComponent(g.id)), '已删除组');
+          // 破坏性动作显式确认（此前直接删组：误点一次即丢失组内任务的组织关系）。
+          confirmDo('删除任务组？', '组内任务不会被删除，但组本身与链式关系将移除。', '删除',
+            function () { run(api.json('DELETE', '/api/cloud/groups/' + encodeURIComponent(g.id)), '已删除组'); });
         }));
       }
       tr.appendChild(actTd);
@@ -448,7 +461,9 @@
         }));
       }
       actTd.appendChild(actionBtn('删除', function () {
-        run(api.json('DELETE', '/api/sync/tasks/' + encodeURIComponent(t.id)), '已删除同步任务');
+        // 破坏性动作显式确认（同步任务的冲突记录会一并清理，不可恢复）。
+        confirmDo('删除同步任务？', '任务与已记录的冲突项将一并删除，不可恢复。', '删除',
+          function () { run(api.json('DELETE', '/api/sync/tasks/' + encodeURIComponent(t.id)), '已删除同步任务'); });
       }));
       tr.appendChild(actTd);
       body.appendChild(tr);
