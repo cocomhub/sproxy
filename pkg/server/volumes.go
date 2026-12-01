@@ -876,7 +876,12 @@ func (h *Handlers) volumeTenant(volName, owner string) *storage.Tenant {
 // 语义 fail-closed：卷未知 → (false, nil)；stat 确证不存在（fs.ErrNotExist）→ (false, nil)；
 // 其它 stat 错误（权限/IO 等）→ (false, err)，调用方按 500 处理——不得把「探测失败」当
 // 「不存在」继续写（防权限/IO 错误下误覆盖判断）。
-func (h *Handlers) volumeFileExists(volName, owner, rel string) (bool, error) {
+// localVolumeFileExists 是**仅本地卷**的存在性探针（无本地 root 的外部卷恒 false）。
+//
+// 与 `volumeFileExists` 的区别：后者对**外部卷**也探测（走 ExternalStat），用于 AD-4
+// 唯一性查重；本函数保持「只要本地 root」的语义，供需要 `*storage.Tenant` 的调用点使用
+// （archive/export/router wiring —— 它们本来就不支持外部卷）。
+func (h *Handlers) localVolumeFileExists(volName, owner, rel string) (bool, error) {
 	owner = normalizeOwner(owner)
 	rt := h.volSet.Root(volName)
 	if rt == nil {
@@ -892,11 +897,42 @@ func (h *Handlers) volumeFileExists(volName, owner, rel string) (bool, error) {
 	return false, fmt.Errorf("探测卷 %q 文件状态失败: %w", volName, err)
 }
 
+func (h *Handlers) volumeFileExists(ctx context.Context, volName, owner, rel string) (bool, error) {
+	// **本地卷**：走已有探针（唯一 `Set.Root` 访问点在 localVolumeFileExists，R28 预算不变）。
+	if h.volSet.HasLocalRoot(volName) {
+		return h.localVolumeFileExists(volName, owner, rel)
+	}
+	// **外部卷**（s3/secretdata/…）没有本地 *storage.Root（`registry.Set.Root` 只含本地卷）。
+	// 旧实现在这里直接 `return false, nil` ⇒ 显式卷唯一性查重（AD-4）对**外部卷恒判"不存在"**
+	// ⇒ 同名不同内容的上传永远被放行（静默覆盖）。
+	//
+	// 实测证据：nightly `TestOverwriteConsistencyRealVolumes/s3` 连续失败
+	// （2026-11-28 / 11-29 / 11-30），失败行为
+	// `显式卷上同名不同内容的上传应被拒绝（AD-4 卷唯一性查重），实际成功`。
+	//
+	// 改走与域侧 move/copy 同一事实源（外部卷存在性探测）：未装配接缝 / 未授权 ⇒ 视为不命中
+	// （保持零回归）。
+	return h.externalVolumeFileExists(ctx, volName, owner, rel)
+}
+
+// externalVolumeFileExists 是**外部卷**（无本地 root）的存在性探测，事实源与域侧
+// move/copy 的 `volumeHoldsRel` 一致：`ExternalVolumeOps.ExternalStat`（本地卷不会走到这里）。
+// 未装配接缝 / 未授权 / 非法路径 ⇒ (false, nil)（不误报冲突）；真探测错误 ⇒ 向上抛
+// （调用方按 500 fail-closed，不得把「探测失败」当「不存在」）。
+func (h *Handlers) externalVolumeFileExists(ctx context.Context, volName, owner, rel string) (bool, error) {
+	// 直接复用装配层同一实现（`externalVolumeOps`，与 `files.WithExternalOps` 注入的是同一个）。
+	// **注意键空间**：域侧 rel 形如 `user/<name>`，而 `ExternalStat` 期望**桶内相对路径**
+	// （它内部调 `v.ResolveUserLocation(owner, remotePath)` 会自动加 `user/` 段）——
+	// 不剥前缀会拼成 `alice/user/user/x` ⇒ 恒判不存在（实测：本仓库 nightly s3 AD-4 失效）。
+	ops := externalVolumeOps{h: h}
+	return ops.ExternalProbe(ctx, owner, volName, strings.TrimPrefix(rel, "user/"))
+}
+
 // checkVolumeUniqueness 显式卷唯一性查重（AD-4）：目标卷已有同 rel → 409；
 // 视图其它卷已有同 rel → 409 + 所在卷名。stat 探测失败（非不存在）→ 500 fail-closed。
 // 仅在显式 volume 时调用（自动路由唯一性由路由保证）。
 func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []volume.Volume) error {
-	exists, err := h.volumeFileExists(targetVol, owner, rel)
+	exists, err := h.volumeFileExists(context.Background(), targetVol, owner, rel)
 	if err != nil {
 		return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 	}
@@ -908,7 +944,7 @@ func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []vo
 		if v.Name == targetVol {
 			continue
 		}
-		exists, err := h.volumeFileExists(v.Name, owner, rel)
+		exists, err := h.volumeFileExists(context.Background(), v.Name, owner, rel)
 		if err != nil {
 			return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 		}
@@ -1016,6 +1052,8 @@ func (h *Handlers) defaultVolumeAllows(owner string) bool {
 //   - explicitVol 非空 → 只在指定卷定位；未知卷名或 owner 不在该卷视图（ACL）→ 未命中
 //     （fail-closed，调用方按 404，不泄卷存在性）；
 //   - explicitVol 空 → 全视图定位（locateOwnerFile）。
+//
+// locateForRead 用**本地卷**探测（该调用点需要 `storage.Tenant`；外部卷无租户 ⇒ 恒未命中）。
 func (h *Handlers) locateForRead(owner, rel, explicitVol string) (*fileLocation, bool) {
 	owner = normalizeOwner(owner)
 	if explicitVol != "" {
@@ -1026,7 +1064,7 @@ func (h *Handlers) locateForRead(owner, rel, explicitVol string) (*fileLocation,
 		if !ok || !v.Authorize(owner) {
 			return nil, false
 		}
-		exists, err := h.volumeFileExists(v.Name, owner, rel)
+		exists, err := h.localVolumeFileExists(v.Name, owner, rel)
 		if err != nil || !exists {
 			return nil, false
 		}

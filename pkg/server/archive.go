@@ -508,7 +508,7 @@ func (h *Handlers) archiveDirMultiVolumeSources(w http.ResponseWriter, owner, us
 // archiveDirVolumeSource 收集单卷的目录源：卷内存在目录返回 (source, true)；卷内无
 // 该目录 / 出错返回 (false)；同名文件条目置 notDir 标记（供 F6 回落 400 判定）。
 func (h *Handlers) archiveDirVolumeSource(v volume.Volume, owner, userRel string, notDir *bool) (dirSrc, bool) {
-	exists, vErr := h.volumeFileExists(v.Name, owner, userRel)
+	exists, vErr := h.localVolumeFileExists(v.Name, owner, userRel)
 	if vErr != nil || !exists {
 		return dirSrc{}, false
 	}

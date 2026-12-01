@@ -139,10 +139,12 @@ func (s *Service) copyWithinVolume(ctx context.Context, owner, srcVol, dstVol st
 		return CopyFileResult{}, true, &HTTPError{Status: 404, Message: errMsgFileNotFound}
 	}
 	// 配额预检（双账本预留）：新文件语义（prev=0）⇒ 预留 size 字节。失败即 fail-closed（未动数据）。
-	logger := s.rt.logger()
-	route, rerr := s.routeWriteUpload(ctx, logger, owner, toRel, WriteFileInput{
-		Owner: owner, RemotePath: to, ExplicitVol: dstVol, ClientSize: size,
-	}, "", to)
+	//
+	// **用 RouteTarget（显式卷定卷、不做 AD-4 查重）**：本路径是「同卷内 blob 直拷复制」，
+	// 目标是否可覆盖**已由下方 `ExternalCopy(force)` 决定**（默认 409 / force 先删再写）。
+	// 若这里走带查重的 `routeWriteUpload`，目标已存在时会被 AD-4 直接 409 ⇒ `--force`
+	// 永远失败（2026-12-01 实测 `TestE2E_CLI_Cp_OverwritePolicy`）。
+	route, rerr := s.rt.routeTarget(ctx, owner, toRel, dstVol, size)
 	if rerr != nil {
 		return CopyFileResult{}, true, rerr
 	}
@@ -201,7 +203,13 @@ func (s *Service) copyViaKernel(ctx context.Context, owner string, a copyArgs) (
 	} else {
 		// 覆盖前移除已存在目标：删除门禁要求 expectedChecksum ⇒ 带上目标**当前**的明文
 		// checksum（顺带把「目标在我们读过之后被改动」也拦下，TOCTOU 窗口最小化）；
-		// 目标不存在 → AllowMissing 幂等跳过。外部卷目标不做预删（其写路径/接缝自带唯一性语义）。
+		// 目标不存在 → AllowMissing 幂等跳过。
+		//
+		// **外部卷目标也必须预删**（2026-12-01 修正）：显式卷写路径的 AD-4 唯一性查重
+		// 此前对**外部卷恒失效**（`volumeFileExists` 只查本地 root），所以"不预删"也能过；
+		// 修好 AD-4 之后，不预删会让 `--force` 直接被 409 拒掉（实测
+		// `TestE2E_CLI_Cp_OverwritePolicy` 失败：`目标卷 "vault" 已存在同名文件`）。
+		// force 语义就是覆盖 ⇒ 先删再写；用 ExternalStat 取目标当前 checksum 做删除门禁。
 		if root, ok := s.localDstRoot(owner, a); ok {
 			sum, _ := fileChecksumRoot(root, a.toRel)
 			if _, derr := s.DeleteFile(ctx, DeleteFileInput{
@@ -210,6 +218,8 @@ func (s *Service) copyViaKernel(ctx context.Context, owner string, a copyArgs) (
 			}); derr != nil {
 				return CopyFileResult{}, derr
 			}
+		} else if err := s.deleteExternalCopyTarget(ctx, owner, a); err != nil {
+			return CopyFileResult{}, err
 		}
 	}
 	// 写目标：
@@ -256,6 +266,29 @@ func (s *Service) copyTargetExists(ctx context.Context, owner string, a copyArgs
 		return false, err
 	}
 	return size >= 0, nil
+}
+
+// deleteExternalCopyTarget 在 force 复制前删除**外部卷**上已存在的目标（不存在 ⇒ no-op）。
+//
+// 为什么要显式预删：显式卷写路径带 AD-4 唯一性查重（2026-12-01 起对外部卷也生效），
+// 不先删就会把「force 覆盖」当成冲突 409。删除带**目标当前 checksum** 做门禁（与本地分支
+// 同口径，缩小 TOCTOU 窗口）。
+func (s *Service) deleteExternalCopyTarget(ctx context.Context, owner string, a copyArgs) error {
+	ops := s.rt.externalVolOps()
+	if ops == nil || a.dstVol == "" {
+		return nil
+	}
+	size, cs, err := ops.ExternalStat(ctx, owner, a.dstVol, a.to)
+	if err != nil {
+		return err
+	}
+	if size < 0 {
+		return nil // 目标不存在 ⇒ 无需预删（一次 stat 同时给出存在性与删除门禁所需 checksum）
+	}
+	if _, derr := ops.ExternalDelete(ctx, owner, a.dstVol, a.to, cs); derr != nil {
+		return derr
+	}
+	return nil
 }
 
 // localDstRoot 返回**本地**目标卷的租户根（外部卷/无卷语义 → ok=false，调用方跳过预删）。

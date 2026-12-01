@@ -941,7 +941,7 @@ func (h *Handlers) checkMoveTargetUnique(owner, rel, fromVol, toVol string) (str
 		if v.Name == fromVol {
 			continue // 源文件自身所在卷不算冲突
 		}
-		exists, err := h.volumeFileExists(v.Name, owner, rel)
+		exists, err := h.volumeFileExists(context.Background(), v.Name, owner, rel)
 		if err != nil {
 			return "", err
 		}

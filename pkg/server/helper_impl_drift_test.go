@@ -122,15 +122,24 @@ func TestVolumePoolForTenant_ImplParity(t *testing.T) {
 // 相同：整段体比对覆盖比较表达式与实参（只比调用序列会漏掉 `fs.ErrNotExist` 之类的判定细节）。
 func TestVolumeFileExists_ImplParity(t *testing.T) {
 	t.Parallel()
+	// 装配侧的 `volumeFileExists` 已不是纯本地探测：它对**外部卷**分派到外部存在性探测
+	// （2026-12-01 修 AD-4 对 s3 失效）。本地分支被抽到 `localVolumeFileExists`，
+	// 与领域侧 `volumeFileExists` 逐字同构 ⇒ 这里比对**本地分支**。
+	// 外部卷分派的正确性由 `ad4_external_volume_test.go` 的三个用例覆盖。
 	domain := volSetNormBody(t, readRepoFile(t, "pkg/files/read.go"), "volumeFileExists")
-	assembly := volSetNormBody(t, readRepoFile(t, "pkg/server/volumes.go"), "volumeFileExists")
+	assembly := volSetNormBody(t, readRepoFile(t, "pkg/server/volumes.go"), "localVolumeFileExists")
 
 	if domain != assembly {
-		t.Fatalf("volumeFileExists 函数体漂移：\n pkg/files =\n%s\n pkg/server=\n%s", domain, assembly)
+		t.Fatalf("本地卷探测函数体漂移（pkg/files.volumeFileExists vs pkg/server.localVolumeFileExists）：pkg/files=%s pkg/server=%s", domain, assembly)
 	}
-	// 正探针：非平凡长度 + 含两份实现共有的两条判定标记（"不存在"与"探测失败"）。
-	if len(domain) < 150 || !existsProbeRe.MatchString(domain) {
+	// 正探针：非平凡长度 + 含两份实现共有的判定标记（root 取用 + 不存在判定）。
+	if len(domain) < 150 || !existsProbeRe.MatchString(domain) || !strings.Contains(domain, "VS.Root(volName)") {
 		t.Fatalf("抽取结果过弱，守卫可能失效（len=%d）：%q", len(domain), domain)
+	}
+	// 探针：装配侧必须**仍对本地卷走本地探测**（分派没有被写反）。
+	src := readRepoFile(t, "pkg/server/volumes.go")
+	if !strings.Contains(src, "h.volSet.HasLocalRoot(volName)") {
+		t.Fatalf("volumeFileExists 必须按 HasLocalRoot 分派（本地走本地探测、外部走外部探测）")
 	}
 }
 
@@ -152,7 +161,7 @@ var implNormRules = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
-	{regexp.MustCompile(`\b(?:h\.)?volumeFileExists\((?:s\.rt\.volSet\(\), )?`), ""},
+	{regexp.MustCompile(`\b(?:h\.)?(?:local)?[vV]olumeFileExists\((?:s\.rt\.volSet\(\), )?`), ""},
 	{regexp.MustCompile(`&?[fF]ileLocation\{(?:volumeName|VolumeName): ([^,]+), (?:tenant|Tenant): ([^}]+)\}`), "LOC{$1,$2}"},
 	{regexp.MustCompile(`return (?:nil|FileLocation\{\}), false`), "return LOCNULL, false"},
 	{regexp.MustCompile(`\b(?:h\.volSet|vs)\b|s\.rt\.volSet\(\)`), "VS"},

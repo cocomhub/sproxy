@@ -525,7 +525,7 @@ func (h *Handlers) importOneFile(ic *importEntryCtx) error {
 	if cerr != nil {
 		return cerr
 	}
-	exists, err := h.volumeFileExists(probeVol, ic.owner, "user/"+userRel)
+	exists, err := h.localVolumeFileExists(probeVol, ic.owner, "user/"+userRel)
 	if err != nil {
 		return err
 	}
