@@ -28,7 +28,8 @@
 
 
 
-  function el(id) { return document.getElementById(id); }
+  /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
   function isActive() { return (window.location.hash || '').indexOf('#/console') === 0; }
 
   /** 解析 #/console/<section>?q=&status=&vol=&sort=&order=&page=（未知 section 回落概览）。 */
@@ -123,10 +124,11 @@
     return box;
   }
 
-  function pct(used, total) {
+  /** 百分比：唯一实现在 v2/dom.js（未装配时内联同逻辑）。 */
+  var pct = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.pct : function (used, total) {
     if (!(total > 0)) { return null; }
     return Math.min(100, Math.round(used / total * 100));
-  }
+  };
 
   function renderStats(s) {
     var box = el('v2-cs-kpis');

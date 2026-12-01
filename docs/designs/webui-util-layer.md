@@ -26,6 +26,7 @@ confirm.js → window.v2err、window.v2focusTrap
 | 层 | 工具 | 依赖规则 |
 |---|---|---|
 | **L0 纯函数** | `banner` `inflight` `latest` `paging` `poll-gate` `error-text` | **零依赖**（不读任何 `window.v2*` / `document`），可任意顺序加载、可 node 直接 require |
+| **L0b 浏览器工具** | `dom`（`el`/`sel`/`all`/`enc`/`pct`/`bannerOf`） | 允许用 `document`，但**只能**经 `v2util.dep()` 取别的工具（不得直连 `window.v2banner`） |
 | **L1 组合** | `toast` `copy` `confirm` `focus-trap` | 依赖**只能**经 `v2util.dep('名字')` 取；取不到就降级（不抛错） |
 | **装配** | `util.js`（装配器）+ `shell.js`（唯一装配点） | `shell.js` 在 `init()` 里一次 `configure` |
 
@@ -75,7 +76,33 @@ v2util.configure({ toast: window.v2toast, err: window.v2err,
 - `poll-gate.js` 的 `document.hidden` 只出现在**注释**里（代码读 `s.hidden` 入参），
   判据先剥注释，避免误报。
 
+## 已收进工具层（第二轮）
+
+`el()` 在 **22 个视图**各写过一份，`enc()` 4 份、`pct()` 3 份、`banner()` 包装 12 份 ⇒ 全部
+收敛到 **`v2dom`**（L0b）：
+
+| API | 替代了 |
+|---|---|
+| `el(id)` | 22 份 `function el(id) { return document.getElementById(id); }` |
+| `enc(s)` | 4 份 `encodeURIComponent` 包装 |
+| `pct(used,total)` | 2 份同义实现（`console.js` 用量、卷水位） |
+| `bannerOf(boxId,{kindMap})` | 12 份各自带「无 v2banner 时内联降级」的 `banner()` |
+
+规范化：两处**语义不同**的同名函数已改名消歧 ——
+`transfer.js` 的 `pct(t)`（任务进度）→ `progressPct(t)`；
+`confirm.js` 的 `el(id)`（模态内查找）→ `boxEl(id)`。
+
+## 门禁续（+3 条）
+
+| 用例 | 判据 |
+|---|---|
+| **L0b 不得直连其它工具全局** | 只能 `v2util.dep()`（变异：`g().v2banner` ⇒ 红） |
+| **视图不得自定义 `el`/`enc`/`pct` 实现** | 必须用 `v2dom`（变异：视图内写回 `function el` ⇒ 红） |
+| 视图的 `v2dom` 别名必须带 `typeof window` 守卫 | node 侧 require 不能炸 |
+
+★ 判据踩坑记录：`globalsIn` 最初用 `//` 词界 —— 但**经 shell/heredoc 写文件时 `` 会变成
+退格符（0x08）**，正则静默失效、门禁永远绿。改用**显式字符类边界** `(?:[^A-Za-z0-9_]|$)`。
+
 ## 后续（可选）
 
-- 把 `el()`（22 份）也收进工具层（`v2dom.el`）—— 但它是**视图层**糖，价值低于以上 4 项，暂缓；
 - 旧页 `app.js` 的 3 处裸剪贴板调用不动（旧页仅兼容，双轨期不改行为）。
