@@ -4,6 +4,6 @@ go 1.27
 
 require github.com/cocomhub/sproxy v0.12.0
 
-require golang.org/x/crypto v0.57.0 // indirect
+require golang.org/x/crypto v0.59.0 // indirect
 
 replace github.com/cocomhub/sproxy => ../../../../..
