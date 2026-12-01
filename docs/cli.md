@@ -449,10 +449,15 @@ sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
 sclient cache files mydisk-cipher --json
 # 再渲染网格（--cols 按终端宽度调整）
 sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --logical-volume baidu
+# 转存/下载进行中持续观察（每 5s 刷新；Ctrl-C 退出）
+sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --watch --interval 3s
 ```
 
 符号：`#` 已完成 · `+` 已完成未填满 · `>` 进行中 · `.` 等待 · `x` 失败 · `/` 跳过 · `?` 未知（未解析）。
 行首是该行首格的逻辑偏移；末尾给出「已缓存区间」合并摘要（最多 6 段）与未解析条目及原因。
+
+`--watch` 在终端里**原地重绘**（ANSI 清屏）；输出被重定向（非 TTY）时改为**追加**并带时间戳，
+不刷掉历史。单次拉取失败只打印「刷新失败」并继续下一轮（网络抖动/服务重启不中断观察）。
 
 输出判定：
 - `已聚合到原始文件：N / M 行（解析器生效）` ⇒ 解析器已装配；

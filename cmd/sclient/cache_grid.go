@@ -15,11 +15,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/spf13/cobra"
 )
 
@@ -83,14 +87,7 @@ type cacheGridResponse struct {
 
 // newCmdCacheGrid 创建 `cache grid <pool>`。
 func newCmdCacheGrid(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
-	var (
-		volume        string
-		filePath      string
-		logicalVolume string
-		basis         int64
-		cols          int
-		jsonOut       bool
-	)
+	opts := &cacheGridOpts{}
 	cmd := &cobra.Command{
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -98,44 +95,72 @@ func newCmdCacheGrid(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Co
 		Short:         "单文件分块进度网格（按原始文件；终端 ASCII）",
 		Args:          cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if volume == "" || filePath == "" {
-				ios.WriteErrLine("必须指定 --volume 与 --path（可用 `sclient cache files <pool> --json` 取值）")
-				return fmt.Errorf("缺少 --volume/--path")
-			}
-			svc, err := factory.NewClient(cmd)
-			if err != nil {
-				ios.WriteErrLine(errFmtInitClientPrint, err)
-				return fmt.Errorf(errFmtInitClient, err)
-			}
-			path := "/api/cache/pools/" + args[0] + "/file?volume=" + urlQueryEscape(volume) +
-				"&path=" + urlQueryEscape(filePath)
-			if logicalVolume != "" {
-				path += "&logical_volume=" + urlQueryEscape(logicalVolume)
-			}
-			if basis > 0 {
-				path += fmt.Sprintf("&basis=%d", basis)
-			}
-			var resp cacheGridResponse
-			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
-				ios.WriteErrLine("读取分块网格失败: %v", derr)
-				return derr
-			}
-			if jsonOut {
-				return json.NewEncoder(ios.Out).Encode(resp)
-			}
-			for _, line := range renderCacheGrid(resp, cols) {
-				ios.WriteOutLine("%s", line)
-			}
-			return nil
+			return runCacheGrid(cmd, args[0], factory, ios, opts)
 		},
 	}
-	cmd.Flags().StringVar(&volume, "volume", "", "物理卷名（必填）")
-	cmd.Flags().StringVar(&filePath, "path", "", "原始文件路径（必填）")
-	cmd.Flags().StringVar(&logicalVolume, "logical-volume", "", "逻辑（wrapper）卷名（消歧，可选）")
-	cmd.Flags().Int64Var(&basis, "basis", 0, "单元字节数（默认服务端 4 MiB）")
-	cmd.Flags().IntVar(&cols, "cols", 64, "每行格数（按终端宽度调整）")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	cmd.Flags().StringVar(&opts.volume, "volume", "", "物理卷名（必填）")
+	cmd.Flags().StringVar(&opts.filePath, "path", "", "原始文件路径（必填）")
+	cmd.Flags().StringVar(&opts.logicalVolume, "logical-volume", "", "逻辑（wrapper）卷名（消歧，可选）")
+	cmd.Flags().Int64Var(&opts.basis, "basis", 0, "单元字节数（默认服务端 4 MiB）")
+	cmd.Flags().IntVar(&opts.cols, "cols", 64, "每行格数（按终端宽度调整）")
+	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "输出原始 JSON")
+	cmd.Flags().BoolVar(&opts.watch, "watch", false, "持续刷新（转存/下载进行中观察进度；Ctrl-C 退出）")
+	cmd.Flags().DurationVar(&opts.interval, "interval", 5*time.Second, "--watch 的刷新间隔")
 	return cmd
+}
+
+// cacheGridOpts 是 grid 子命令的参数集合（避免 RunE 内长参数列表与嵌套分支）。
+type cacheGridOpts struct {
+	volume        string
+	filePath      string
+	logicalVolume string
+	basis         int64
+	cols          int
+	jsonOut       bool
+	watch         bool
+	interval      time.Duration
+}
+
+// runCacheGrid 执行一次（或 --watch 循环）网格拉取与渲染。
+func runCacheGrid(cmd *cobra.Command, pool string, factory clientfactory.Factory, ios cli.IOStreams, o *cacheGridOpts) error {
+	if o.volume == "" || o.filePath == "" {
+		ios.WriteErrLine("必须指定 --volume 与 --path（可用 `sclient cache files <pool> --json` 取值）")
+		return fmt.Errorf("缺少 --volume/--path")
+	}
+	svc, err := factory.NewClient(cmd)
+	if err != nil {
+		ios.WriteErrLine(errFmtInitClientPrint, err)
+		return fmt.Errorf(errFmtInitClient, err)
+	}
+	path := cacheGridAPIPath(pool, o)
+	if o.watch {
+		return watchCacheGrid(cmd, svc, ios, path, o.cols, o.interval)
+	}
+	var resp cacheGridResponse
+	if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
+		ios.WriteErrLine("读取分块网格失败: %v", derr)
+		return derr
+	}
+	if o.jsonOut {
+		return json.NewEncoder(ios.Out).Encode(resp)
+	}
+	for _, line := range renderCacheGrid(resp, o.cols) {
+		ios.WriteOutLine("%s", line)
+	}
+	return nil
+}
+
+// cacheGridAPIPath 拼装 GET /api/cache/pools/{pool}/file 的路径（参数一律转义）。
+func cacheGridAPIPath(pool string, o *cacheGridOpts) string {
+	path := "/api/cache/pools/" + pool + "/file?volume=" + urlQueryEscape(o.volume) +
+		"&path=" + urlQueryEscape(o.filePath)
+	if o.logicalVolume != "" {
+		path += "&logical_volume=" + urlQueryEscape(o.logicalVolume)
+	}
+	if o.basis > 0 {
+		path += fmt.Sprintf("&basis=%d", o.basis)
+	}
+	return path
 }
 
 // urlQueryEscape 做最小查询参数转义（只保留 RFC3986 unreserved）。
@@ -289,4 +314,59 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+// watchCacheGrid 按 interval 持续拉取并重绘网格（Ctrl-C 退出）。
+//
+// 终端重绘用 ANSI「回到左上 + 清屏到末尾」（`\x1b[H\x1b[J`）：比逐行覆盖稳定，且不依赖
+// 终端尺寸查询；非 TTY（重定向到文件）时退化为**追加**输出并附时间戳，避免把历史刷掉。
+// 所有拉取都带 cmd.Context() ⇒ Ctrl-C 立即中断在途请求（不会卡在 sleep 或 socket 上）。
+func watchCacheGrid(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, path string, cols int, interval time.Duration) error {
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	tty := isTerminalWriter(ios.Out)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		var resp cacheGridResponse
+		if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
+			// 单次失败不终止 watch（网络抖动/服务重启常见）：报一行并继续下一轮。
+			ios.WriteWarnLine("刷新失败（%s 后重试）：%v", interval, derr)
+		} else {
+			lines := renderCacheGrid(resp, cols)
+			if tty {
+				fmt.Fprint(ios.Out, "\x1b[H\x1b[J") // 回到左上角 + 清屏
+			} else {
+				lines = append([]string{"[" + time.Now().Format("15:04:05") + "]"}, lines...)
+			}
+			for _, line := range lines {
+				ios.WriteOutLine("%s", line)
+			}
+			if tty {
+				ios.WriteOutLine("（每 %s 刷新；Ctrl-C 退出）", interval)
+			}
+		}
+		select {
+		case <-cmd.Context().Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// isTerminalWriter 报告输出是否为终端（决定「清屏重绘」还是「追加输出」）。
+//
+// 跨平台实现：用标准库 `os.File.Stat()` 的 `ModeCharDevice` 判定（Windows 控制台与
+// Unix tty 都成立）；非 `*os.File`（测试用 bytes.Buffer）恒 false ⇒ 走追加分支，可断言。
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }

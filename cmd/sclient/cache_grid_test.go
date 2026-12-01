@@ -6,8 +6,17 @@ package main
 // cache_grid_test.go —— `sclient cache grid` 的渲染纯函数（终端 ASCII 网格）。
 
 import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/spf13/cobra"
 )
 
 // gridCell 构造测试单元。
@@ -147,5 +156,85 @@ func TestHumanBytes(t *testing.T) {
 		if got := humanBytes(in); got != want {
 			t.Fatalf("humanBytes(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestWatchCacheGrid_AppendsWhenNotTTY 锁定 --watch 的非 TTY 行为：**追加**输出（带时间戳），
+// 不做 ANSI 清屏（重定向到文件时不能刷掉历史）。
+func TestWatchCacheGrid_AppendsWhenNotTTY(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"volume":"v","logical_volume":"lv","path":"a.mp4","size":8388608,"basis":4194304,
+		 "grid":{"total":8388608,"basis":4194304,"covered":4194304,"coverage_bp":5000,"truncated":false,
+		 "cells":[{"index":0,"offset":0,"length":4194304,"filled":4194304,"state":"done"},
+		          {"index":1,"offset":4194304,"length":4194304,"filled":0,"state":"pending"}]}}`))
+	}))
+	defer srv.Close()
+
+	ios, out := newTestIOS()
+	svc := client.NewFileClient(srv.URL, client.WithInsecureTLS())
+	cmd := &cobra.Command{Use: "grid"}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	cmd.SetContext(ctx)
+
+	// interval 1ms + 120ms 超时 ⇒ 至少刷新两轮（验证「循环 + 上下文取消」）。
+	if err := watchCacheGrid(cmd, svc, ios, "/api/cache/pools/p/file?volume=v&path=a.mp4", 8, time.Millisecond); err != nil {
+		t.Fatalf("watchCacheGrid: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "\x1b[H\x1b[J") {
+		t.Fatal("非 TTY 不得输出 ANSI 清屏序列（会刷掉重定向的历史）")
+	}
+	if n := strings.Count(got, "coverage=50.0%"); n < 2 {
+		t.Fatalf("应至少刷新 2 轮，实际 %d 轮:\n%s", n, got)
+	}
+	if !strings.Contains(got, "[") || !strings.Contains(got, "#.") {
+		t.Fatalf("追加输出应带时间戳前缀与网格:\n%s", got)
+	}
+}
+
+// TestWatchCacheGrid_RetriesOnError 锁定单次失败不终止 watch（网络抖动常见）。
+func TestWatchCacheGrid_RetriesOnError(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"boom"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"logical_volume":"lv","path":"a.mp4","size":4194304,"basis":4194304,
+		 "grid":{"total":4194304,"basis":4194304,"covered":0,"coverage_bp":0,"cells":[
+		 {"index":0,"offset":0,"length":4194304,"filled":0,"state":"pending"}]}}`))
+	}))
+	defer srv.Close()
+
+	ios, out := newTestIOS()
+	svc := client.NewFileClient(srv.URL, client.WithInsecureTLS())
+	cmd := &cobra.Command{Use: "grid"}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	cmd.SetContext(ctx)
+	if err := watchCacheGrid(cmd, svc, ios, "/p", 8, time.Millisecond); err != nil {
+		t.Fatalf("watchCacheGrid 不应因单次失败返回错误: %v", err)
+	}
+	if calls.Load() < 2 {
+		t.Fatalf("失败后应继续重试，调用次数 = %d", calls.Load())
+	}
+	if strings.Contains(out.String(), "boom") && !strings.Contains(out.String(), "刷新失败") {
+		t.Fatalf("应给出「刷新失败」提示而不是静默:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "pending") && !strings.Contains(out.String(), ".") {
+		t.Fatalf("失败后应成功渲染一轮:\n%s", out.String())
+	}
+}
+
+// TestIsTerminalWriter_BufferIsNotTTY 锁定判定：bytes.Buffer ⇒ false（走追加分支）。
+func TestIsTerminalWriter_BufferIsNotTTY(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	if isTerminalWriter(&b) {
+		t.Fatal("bytes.Buffer 不是终端")
 	}
 }
