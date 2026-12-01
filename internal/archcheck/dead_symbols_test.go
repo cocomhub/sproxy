@@ -53,6 +53,9 @@ var deadSymbols = []string{
 	// 同次清理：Handlers.TunnelHandler() 访问器与 h.tunnelHandler 字段同义，删除后仅由字段担 POST /tunnel 路由；
 	// 该名字不通用（仅 root.go 一条注释曾提及），故可入墓碑。
 	"TunnelHandler",
+	// 2026-12：accesskey / authn/oidcldap / selfupdate / tunnel/hub 四个包各有一份逐字相同的
+	// 3 行实现（var he *httpc.HTTPError; return errors.As(err, &he)），已收敛到 httpc.IsHTTPError。
+	"isHTTPStatusError",
 	// 无任何实现断言或消费方的空接口（protoc 生成后才会出现的 Xfer_StreamServer；当前为手写骨架接口）。
 	"XferServer",
 }

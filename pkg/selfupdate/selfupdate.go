@@ -116,7 +116,7 @@ func (c *Client) getRelease(ctx context.Context, url string) (*Release, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := c.HTTP.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return nil, fmt.Errorf("无法获取最新版本: %w", err)
 	}
 	defer resp.Body.Close()
@@ -314,7 +314,7 @@ func (c *Client) Checksums(ctx context.Context, tag string) (map[string]string, 
 		return nil, err
 	}
 	resp, err := c.HTTP.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return nil, fmt.Errorf("下载 checksums.txt 失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -337,7 +337,7 @@ func (c *Client) DownloadAndVerify(ctx context.Context, url, dest, wantSHA strin
 		return err
 	}
 	resp, err := c.HTTP.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true, Timeout: 15 * time.Minute})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return fmt.Errorf("下载失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -614,11 +614,4 @@ func writeFallbackBat(tmp, target string) error {
 		return fmt.Errorf("替换失败: %w", err)
 	}
 	return fmt.Errorf("替换失败：目标文件被占用。请退出当前 sclient 后运行 %s 完成替换", bat)
-}
-
-// isHTTPStatusError 判断错误是否为"服务端返回了非 2xx"（httpc 在该情形下**仍会把响应交回**，
-// 调用方应沿用既有状态码分支处理——如 GitHub 404 ⇒ ErrVersionNotFound，而不是当网络错误上报）。
-func isHTTPStatusError(err error) bool {
-	var he *httpc.HTTPError
-	return errors.As(err, &he)
 }

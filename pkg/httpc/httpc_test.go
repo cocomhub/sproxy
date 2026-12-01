@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -433,4 +434,22 @@ type countingTransport struct{ calls int }
 func (t *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	t.calls++
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+}
+
+// TestIsHTTPError 锁定「err 链中是否含 *HTTPError」的语义（各消费方此前各自实现同一判断）。
+func TestIsHTTPError(t *testing.T) {
+	t.Parallel()
+	base := &HTTPError{StatusCode: 404, Method: "GET", URL: "https://example.com/x"}
+	if !IsHTTPError(base) {
+		t.Fatal("直接 *HTTPError 应识别")
+	}
+	if !IsHTTPError(fmt.Errorf("wrap: %w", base)) {
+		t.Fatal("包装后的 *HTTPError 应识别（errors.As 穿透）")
+	}
+	if IsHTTPError(errors.New("other")) {
+		t.Fatal("普通 error 不应识别")
+	}
+	if IsHTTPError(nil) {
+		t.Fatal("nil 不应识别")
+	}
 }

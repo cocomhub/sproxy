@@ -191,7 +191,7 @@ func (s *HubSignaler) post(ctx context.Context, kind SignalKind, to, sdp, cand s
 	// 客户端 seen-set 无法去重）⇒ **不得**声明 Idempotent，httpc 不重试（POST 默认不可重放）；
 	// 仍经 httpc 获得统一超时/取消/打点。
 	resp, err := s.httpClient.DoOpts(ctx, req, httpc.DoOptions{})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return fmt.Errorf("信令 post %s 失败: %w", kind, err)
 	}
 	defer resp.Body.Close()
@@ -220,7 +220,7 @@ func (s *HubSignaler) poll(ctx context.Context, peer string, kind SignalKind) ([
 	s.sign(req, sproxysig.EmptyBodyHash())
 	// 幂等 GET：httpc 按 PolicyFast 重试 429/5xx/网络瞬时错误（退避可被 ctx 打断）。
 	resp, err := s.httpClient.DoOpts(ctx, req, httpc.DoOptions{Idempotent: true})
-	if err != nil && !isHTTPStatusError(err) {
+	if err != nil && !httpc.IsHTTPError(err) {
 		return nil, fmt.Errorf("信令 poll 失败: %w", err)
 	}
 	defer resp.Body.Close()

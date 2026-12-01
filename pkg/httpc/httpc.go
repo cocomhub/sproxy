@@ -165,6 +165,16 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("httpc: %s %s 返回 %d: %s", e.Method, e.URL, e.StatusCode, e.Snippet)
 }
 
+// IsHTTPError 报告 err 链中是否含 *HTTPError（即「服务端返回了非 2xx 终态」）。
+//
+// 为什么收敛到此：accesskey / authn/oidcldap / selfupdate / tunnel/hub 四个包此前各自
+// 保留一份逐字相同的 3 行实现（`var he *HTTPError; return errors.As(err, &he)`）。
+// 同一语义只留一份实现（AGENTS 收敛原则 4），且新增消费方无需再复制。
+func IsHTTPError(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he)
+}
+
 // ErrBodyNotReplayable 表示请求体不可重放，因而**拒绝重试**（fail-fast，避免静默发空 body）。
 var ErrBodyNotReplayable = errors.New("httpc: 请求体不可重放，拒绝重试")
 
