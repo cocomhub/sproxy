@@ -354,6 +354,8 @@ web-test:
 	@node --check web/static/vol-manage-format.js
 	@node --check web/static/cache-pools.js
 	@node --check web/static/cache-pools.test.js
+	@node --check web/static/progress-grid.js
+	@node --check web/static/progress-grid.test.js
 	@node --check web/static/quota-format.js
 	@node --check web/static/sync-conflicts-format.js
 	@node --check web/static/mesh-status-format.js
@@ -428,6 +430,7 @@ web-test:
 	node --test web/static/secrets-format.test.js
 	node --test web/static/vol-manage-format.test.js
 	node --test web/static/cache-pools.test.js
+	node --test web/static/progress-grid.test.js
 	node --test web/static/sync-conflicts-format.test.js
 	node --test web/static/mesh-status-format.test.js
 	node --test web/static/trash-format.test.js
