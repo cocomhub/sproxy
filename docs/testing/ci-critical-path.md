@@ -196,7 +196,40 @@ cookie/localStorage/route 全部销毁），共享的 browser 进程保留给其
 **副作用（需知）**：job 数从 15 → 17，**runner-min 总量上升**（两段各自 setup-go/prepare），
 换来的是关键路径下降。私有仓按分钟计费时需权衡；本仓为 public 仓，按 wall 优先。
 
-## 8. 复用手法
+## 8. 第五轮：e2e 拆两段 + 去掉 chaos 重复跑（2026-12-02）
+
+**背景**：第四轮后 wall 559s，其中 `E2E (real binaries) (windows)` **528s** 成为唯一超过 400s 的
+job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二进制用例 self-time sum 547s。
+
+**关键判断（先测再拆）**：这些用例不是 CPU 密集，而是「起子进程 + 等 HTTP/文件就绪」。本机
+`-cpu 2 -parallel 8`（模拟 CI 2 核 + 高并发）实测 **391s → 198s**；`-parallel 16` 无进一步收益
+（199s）⇒ 瓶颈是**单个 job 内的串行尾部**（少数 20–64s 的等待型用例：`CLI_Cp_QuotaReservedOnSameVolume`
+64s、`UploadSubdir507` 33s、`Restart_QuotaMatchesDiskTruth` 30s）与 job 数，**不是并行度**。
+
+**两个改动**：
+
+1. **按主题拆两段**（互斥且并集 = 全集，已用 `go test -list` 逐名核对 45 + 58 = 103）：
+   - `E2E (real binaries)` ← `TestE2E_CLI_*` / `TestCLI_*` / `TestUserVolumeCLI_*` /
+     `TestRouteSmoke_*` / `TestVolumeStateCache_*`（45 例）；
+   - **新增** `E2E (rest)` ← 全集减 A 段（58 例），用 `TEST_SKIP` 表达「不是 A 段」——
+     比正向列全量名字更稳：**新增用例自动落到 B 段**，不会因忘记登记而漏跑。
+2. **去掉 chaos 重复跑**：`make test-e2e` 跑 `./test/...` 会带上 `test/chaos` 包，而那 2 个
+   `TestChaos_*` 已由独立 `chaos` job 跑 ⇒ **一直在两个 job 里重复**（ubuntu 25.4s / windows 168s）。
+   B 段 `TEST_SKIP` 里同时排除 `TestChaos_.*`。
+
+本机实测（`-cpu 2 -parallel 8`）：
+
+| 段 | 用例数 | 耗时 |
+| --- | --- | --- |
+| A（CLI + route smoke） | 45 | **103s** |
+| B（其余） | 58 | **146s** |
+| 拆分前全量 | 103 | 198s（含 chaos 重复） |
+
+⇒ wall 由「全部之和」变为 `max(A, B)`，且两段各占一台 runner。
+
+**Makefile 新增**：`TEST_RUN=<regex>`（只跑匹配）与 `TEST_SKIP=<regex>`（跳过匹配），二者可组合。
+
+## 9. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。

@@ -370,6 +370,15 @@ jobs:
           name: coverage-submodules
           path: build/coverage/
 
+  # ── e2e 按主题拆两段（2026-12-02 第五轮）──────────────────────────────────────
+  # 背景：e2e 是全仓最后的长尾（windows 402s / ubuntu 160s，103 个真二进制用例 sum 547s）。
+  # 关键判断（先测再说）：这些用例**不是 CPU 密集**而是「起子进程 + 等 HTTP/文件就绪」，
+  # 本机 `-cpu 2 -parallel 8`（模拟 CI 2 核 + 高并发）实测 391s→198s，且 `-parallel 16` 无进一步
+  # 收益 ⇒ 瓶颈是**单个 job 内的串行尾部**（少数 20–64s 的等待型用例）与 job 数，不是并行度。
+  # 拆法：按**主题**切，两段互斥且并集 = 全集（103 个用例，已用 `-list` 逐名核对）：
+  #   A(CLI)  = TestE2E_CLI_* / TestCLI_* / TestUserVolumeCLI_* / TestRouteSmoke_* / TestVolumeStateCache_*
+  #   B(其余) = 其余 E2E（文件面/隧道/mesh/relay/quota/restart/insecure/xfer …）
+  # 收益来自「两段各拿一台 runner」，与 Test Heavy 拆分的判据一致。
   e2e:
     name: E2E (real binaries)
     strategy:
@@ -398,8 +407,34 @@ jobs:
         with:
           version: v2.14.0
           args: --timeout=5m --build-tags=e2e ./test/...
-      - name: go test e2e (real binaries)
-        run: make test-e2e
+      - name: go test e2e (real binaries, CLI + route smoke)
+        # A 段：CLI 真命令族 + 路由/卷状态冒烟（45 个用例）。
+        # 注意 `-skip` 里的 chaos 包不在此段也不在 B 段（见 B 段注释）。
+        run: make test-e2e TEST_RUN='^(TestE2E_CLI_.*|TestCLI_.*|TestUserVolumeCLI_.*|TestRouteSmoke_.*|TestVolumeStateCache_.*)$'
+
+  e2e-rest:
+    name: E2E (rest)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: Ensure make (Windows)
+        if: runner.os == 'Windows'
+        run: choco install make -y
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test e2e (real binaries, rest)
+        # B 段 = 全集减 A 段（58 个用例）。用 `-skip` 表达「不是 A 段」比正向列全量名字更稳
+        # （新增用例自动落到 B 段，不会因为忘记登记而漏跑）。
+        # **同时 skip TestChaos_**：`./test/...` 会带上 test/chaos 包，而那 2 个用例已由独立的
+        # `chaos` job 跑 —— 此前一直在两个 job 里**重复跑**（ubuntu 实测 25.4s，windows 168s）。
+        run: make test-e2e TEST_SKIP='^(TestE2E_CLI_.*|TestCLI_.*|TestUserVolumeCLI_.*|TestRouteSmoke_.*|TestVolumeStateCache_.*|TestChaos_.*)$'
 
   chaos:
     name: Chaos tests

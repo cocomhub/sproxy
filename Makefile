@@ -590,8 +590,15 @@ endif
 # CI e2e job 调用。递归 ./test/...，含 test/e2e/ 子包（CLI 真服务二进制 e2e；
 # 该子包的孤儿用例已修复并纳入门禁）。
 .PHONY: test-e2e
+# TEST_RUN=<regex>（CI 用）：只跑匹配的顶层用例 —— CI 的 e2e job 用它把 103 个真二进制用例
+# 按主题拆到多个 job 并行（每个 job 仍跑全量编译 + 全量 lint，见 ci.yml 注释）。
+# 不设 ⇒ 全量（本地默认，行为不变）。
+TEST_RUN ?=
+# TEST_SKIP=<regex>（CI 用）：跳过匹配的顶层用例，用于「全集减子集」的对称拆分
+# （新增用例自动落到未 skip 的那一段，不会因忘记登记而漏跑）。
+TEST_SKIP ?=
 test-e2e: prepare
-	$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT_E2E) -tags=e2e ./test/...
+	$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT_E2E) -tags=e2e $(if $(TEST_RUN),-run '$(TEST_RUN)') $(if $(TEST_SKIP),-skip '$(TEST_SKIP)') ./test/...
 
 # 混沌测试（roadmap 11.10-⑧）：独立 target 不并入 make test（时长可控）。
 test-chaos: prepare
