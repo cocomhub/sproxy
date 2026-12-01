@@ -208,6 +208,11 @@ func AttachEnclosureVolume(ctx context.Context, set *registry.Set, log *slog.Log
 	if aerr := set.AddExternalVolume(v, be); aerr != nil {
 		return fmt.Errorf("封装卷 %q 登记失败: %w", v.Name, aerr)
 	}
+	// 密文↔原始文件解析器登记（缓存运维面「按原始文件聚合」用）：target/source 决定物理卷与
+	// 前缀；只有内容处理层（secretdata）实现该后端能力，其它 wrapper 自动跳过。
+	if set.RegisterBlobResolverForBackend(base, be) {
+		log.Info("已登记密文 blob 解析器（按原始文件聚合缓存视图可用）", "volume", v.Name, "target", base)
+	}
 	log.Info("封装卷运行期装配完成（经服务器处理读写；源目录已封印）",
 		"enclosure", d.Vol, "wrapper", d.Wrapper, "source", d.Source, "path", d.Path,
 		"effective_source", base, "max_bytes", d.MaxBytes)

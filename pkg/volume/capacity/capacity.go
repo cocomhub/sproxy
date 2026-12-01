@@ -1021,6 +1021,15 @@ func (b *Backend) RefreshIndex(ctx context.Context) error {
 	return fmt.Errorf("capacity: backend 未实现 RefreshIndex: %w", registry.ErrIndexRefreshNotImplemented)
 }
 
+// BlobResolver 委托 inner（registry.BlobResolverProvider）：密文 blob → 原始文件的映射
+// 属于**内容处理层**能力，记账包装不得隐藏（否则装配层拿到的包装器上断言恒 false）。
+func (b *Backend) BlobResolver() syncpkg.BlobToLogicalResolver {
+	if p, ok := b.ExternalBackend.(registry.BlobResolverProvider); ok {
+		return p.BlobResolver()
+	}
+	return nil
+}
+
 // StartMetaPrewarm 委托 inner（registry.MetaPrewarmer，启动后台预热元数据缓存）。
 //
 // 该能力接口无返回值 ⇒ 未实现时静默 no-op（调用方无从判断「不支持」，这是接口本身的

@@ -839,6 +839,15 @@ type backend struct {
 
 func (b *backend) FS() syncpkg.FS { return b.fs }
 
+// BlobResolver 实现 registry.BlobResolverProvider：把物理（密文）blob 映射回原始文件与区间
+// （缓存运维面「按原始文件聚合」的数据来源）。装配层经 backend 断言登记，不直接调 FS()。
+func (b *backend) BlobResolver() syncpkg.BlobToLogicalResolver {
+	if b == nil || b.fs == nil {
+		return nil
+	}
+	return b.fs
+}
+
 // StartMetaPrewarm 实现 `registry.MetaPrewarmer`（可选能力）：**转发**给内部 FS。
 // 装配层经**后端句柄**断言本能力即可，**无需 `FS()`**（避免 R27 直连点）。
 func (b *backend) StartMetaPrewarm(ctx context.Context) { b.fs.StartMetaPrewarm(ctx) }

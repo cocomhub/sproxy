@@ -65,6 +65,15 @@ type volumeAccum struct {
 	pools       map[string]*quota.Pool
 	volumes     []volume.Volume
 	defaultName string
+	// blobResolverSpecs 是「待登记密文解析器」：外部卷装配期先收集（此时 Set 未建），
+	// NewSet 之后统一登记（见 RegisterBlobResolverForBackend）。
+	blobResolverSpecs []blobResolverSpec
+}
+
+// blobResolverSpec 是外部卷的解析器登记意图（target 规格 + 已构造后端）。
+type blobResolverSpec struct {
+	target string
+	be     registry.ExternalBackend
 }
 
 // assembleVolumes 按 cfg.Volumes 装配卷集合（V3 通用卷模型）：逐卷按 Type 分派——
@@ -119,6 +128,12 @@ func assembleVolumes(cfg *Config, log *slog.Logger) (*registry.Set, error) {
 	if err := registerAccumulatedStorageVolumes(set, acc); err != nil {
 		closeOpenedVolumes(acc.roots, acc.external)
 		return nil, err
+	}
+	// 密文↔原始文件解析器（secretdata 等处理层后端实现；其它后端自动跳过）。
+	for _, spec := range acc.blobResolverSpecs {
+		if set.RegisterBlobResolverForBackend(spec.target, spec.be) {
+			log.Info("已登记密文 blob 解析器（按原始文件聚合缓存视图可用）", "target", spec.target)
+		}
 	}
 	return set, nil
 }
@@ -342,6 +357,11 @@ func assembleExternalVolume(cfg *Config, log *slog.Logger, vc VolumeConfig, acc 
 	// 目录与 secretdata 统一（`<storage_root>/meta/quota/<卷名>`），便于运维与归档策略一致。
 	acc.external[vc.Name] = capacity.WrapStorageVolume(vc.Name, be, nil, pool, int64(vc.VolCapacity), 0,
 		capacity.WithLedgerDir(volumeLedgerLocalDir(cfg, vc.Name)))
+	// 密文↔原始文件解析器登记（secretdata 等处理层后端实现该能力；其它后端自动跳过）。
+	// 目标取自卷声明的 extra.target（`<卷名>[/<子路径>]`），决定物理卷与路径前缀。
+	if spec, ok := vc.Extra["target"].(string); ok {
+		acc.blobResolverSpecs = append(acc.blobResolverSpecs, blobResolverSpec{target: spec, be: be})
+	}
 	acc.volumes = append(acc.volumes, buildVolumeFromConfig(cfg, log, vc, ""))
 	log.Info("外部卷装配完成", "volume", vc.Name, "type", vc.Type, "capacity", int64(vc.VolCapacity),
 		"ledger", volumeLedgerLocalDir(cfg, vc.Name))
