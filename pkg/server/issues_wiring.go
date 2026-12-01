@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"time"
 
@@ -59,7 +60,7 @@ func (c *IssueCenter) ReportStorageIssue(volume, kind, path, detail string, retr
 	if c == nil || c.manager == nil {
 		return
 	}
-	c.manager.Report(issues.Item{
+	it := c.manager.Report(issues.Item{
 		Kind:      issues.Kind(kind),
 		Volume:    volume,
 		Path:      path,
@@ -67,6 +68,20 @@ func (c *IssueCenter) ReportStorageIssue(volume, kind, path, detail string, retr
 		Source:    "storage",
 		Retryable: retryable,
 	})
+	// **落盘失败必须可见**（2026-12-01 用户要求「绝对不丢失」）：
+	// `Manager.persistLocked` 只把 Save 错误记到 loadErr（不传播）⇒ 旧实现里「事项已登记」
+	// 可能只是内存里的假象，进程崩溃即永久丢失。这里显式检查并 **Error 级**告警，
+	// 让运维能立刻发现（并依赖 pending 副本的启动兜底扫描重建事项）。
+	if perr := c.manager.LoadError(); perr != nil {
+		c.logger().Error("事项落盘失败（重启后可能丢失，需检查磁盘/权限）",
+			"volume", volume, "kind", kind, "path", path, "issue_id", it.ID, "error", perr)
+	}
+}
+
+// logger 返回事项中枢的日志器（本结构未持日志器 ⇒ 统一用 slog.Default，
+// 与装配层其它组件同源，保证"落盘失败"这类告警不会因缺少依赖而丢失）。
+func (c *IssueCenter) logger() *slog.Logger {
+	return slog.Default()
 }
 
 // DefaultIssuesStorePath 返回事项账本的默认落盘路径（与其它 state 同级，便于运维查看/备份）。

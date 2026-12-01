@@ -228,3 +228,67 @@ func TestParseMaintenanceWindow(t *testing.T) {
 
 // discardLogger 返回丢弃输出的 slog.Logger（测试用；本包不再依赖 pkg/server 的测试辅助）。
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// TestScheduler_RegisterAfterStartRuns 锁定（2026-12-01 用户要求）：
+// **Start 之后再 Register 的任务必须照常运行**。
+//
+// 为什么必须（实测事故）：装配层 `RegisterIssuesRetryTask` 在 `RegisterRoutes → initSchedulerTasks
+// → scheduler.Start()` **之后**才调用 ⇒ 旧实现（startOnce 只启动当时的 tasks + Register 不补启动）
+// 使 `issues-retry` **注册成功但永不运行** ⇒ 291 条 `blob_pending_verify` / `blob_md5_unconverged`
+// 长期 open（attempts=0、next_retry_at 全部过期），"上传后 md5 未收敛"被永久掩盖。
+func TestScheduler_RegisterAfterStartRuns(t *testing.T) {
+	t.Parallel()
+	s := NewScheduler(discardLogger())
+	var ran atomic.Int32
+
+	// 先注册并启动一个任务（模拟 RegisterRoutes 内部的 initSchedulerTasks）。
+	if err := s.Register(Task{
+		Name:     "before-start",
+		Interval: 10 * time.Millisecond,
+		Run:      func(context.Context) { ran.Add(1) },
+	}); err != nil {
+		t.Fatalf("注册 before-start: %v", err)
+	}
+	s.Start()
+	t.Cleanup(s.Stop)
+
+	// 再注册一个任务（模拟 root.go 稍后的 RegisterIssuesRetryTask）。
+	late := &atomic.Int32{}
+	if err := s.Register(Task{
+		Name:     "after-start",
+		Interval: 10 * time.Millisecond,
+		Run:      func(context.Context) { late.Add(1) },
+	}); err != nil {
+		t.Fatalf("Register 在 Start 之后应成功: %v", err)
+	}
+
+	// 条件等待（R14 睡眠棘轮：不用 time.Sleep）：两个任务都应至少运行一次。
+	if !testutil.WaitForBool(testutil.ScaleTimeout(3*time.Second), func() bool {
+		return late.Load() > 0 && ran.Load() > 0
+	}) {
+		t.Fatalf("Start 之后注册的任务必须运行：before-start=%d after-start=%d（after 应 > 0）",
+			ran.Load(), late.Load())
+	}
+}
+
+// TestScheduler_RegisterAfterStopDoesNotRun 锁定：Stop 之后 Register 不应起 goroutine
+// （避免停服阶段新任务"复活"、wg 计数与 Stop 竞态）。
+func TestScheduler_RegisterAfterStopDoesNotRun(t *testing.T) {
+	t.Parallel()
+	s := NewScheduler(discardLogger())
+	s.Start()
+	s.Stop()
+
+	var ran atomic.Int32
+	if err := s.Register(Task{
+		Name:     "after-stop",
+		Interval: 5 * time.Millisecond,
+		Run:      func(context.Context) { ran.Add(1) },
+	}); err != nil {
+		t.Fatalf("Register 在 Stop 之后仍应返回 nil（记录但不启动）: %v", err)
+	}
+	// 反向断言：给足观察窗（条件等待「是否曾经运行」）——不用 time.Sleep。
+	if testutil.WaitForBool(testutil.ScaleTimeout(200*time.Millisecond), func() bool { return ran.Load() > 0 }) {
+		t.Fatalf("Stop 之后注册的任务不应运行，实际运行 %d 次", ran.Load())
+	}
+}

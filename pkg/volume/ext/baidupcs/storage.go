@@ -777,6 +777,13 @@ func (s *Storage) afterUploadByBlockList(ctx context.Context, key string, meta *
 			if ok, decidable := s.sampleReadback(ctx, key, st); decidable && !ok {
 				return false, true // 抽样不一致 ⇒ 已判定需重传
 			}
+			// ★ 内容一致但**远端 md5 未权威**（百度分片上传后标「(可能不正确)」）：
+			// 必须**保留本地副本 + 上报待复查**（`finishStaged` → `ReportBlobMD5Pending`
+			// → issues `blob_md5_unconverged`），由后台「连续上传 2 次」触发秒传刷新使 md5 变权威。
+			// **不得**只因为"内容看起来对"就当作上传完成——否则 md5 永远停在不可信状态
+			// （实测：267 个 blob、291 条事项 attempts=0；用户明确要求「必须一致才算完成」）。
+			// `markReconcileIfNeeded` 内部对已收敛者 no-op ⇒ 零回归。
+			s.markReconcileIfNeeded(key, meta, st)
 		}
 		return true, true
 	}
@@ -805,7 +812,8 @@ func (s *Storage) markReconcileIfNeeded(key string, meta *ObjectMeta, st *staged
 		return
 	}
 	st.retainForReconcile = true
-	s.log.Info("内容已确认在云端但远端 md5 未权威 ⇒ 保留本地副本待复查",
+	// **Warn**（2026-12-01 用户要求）：这是「上传已完成但未达到一致」的中间状态，必须显眼可查。
+	s.log.Warn("上传已完成但远端 md5 未权威（未达到一致）⇒ 保留本地副本 + 登记待复查，将由后台重试收敛",
 		"key", key, "remote_md5", meta.ETag, "md5_unreliable", meta != nil && meta.MD5Unreliable)
 }
 
