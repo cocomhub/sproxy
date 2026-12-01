@@ -190,3 +190,39 @@ func TestResolveBlob_ImplementsCapability(t *testing.T) {
 		t.Fatal("SecretdataFS 应实现 BlobToLogicalResolver")
 	}
 }
+
+// TestResolveBlob_NestedContainerPath 锁定**多级嵌套容器**的解析（2026-12-01 生产缺陷）：
+// 分块落在最内层容器，物理路径形如 `a/b/c/<blob>`；此前只按 `path.Dir(blob)` 精确匹配 ⇒
+// 只匹配最内层那一级，深层结构下解析失败（生产 6 条里 5 条 not_found）。
+func TestResolveBlob_NestedContainerPath(t *testing.T) {
+	t.Parallel()
+	fs := newBlobResolverFS(t)
+	rel := "jav/makers/example/EXAMPLE-009/EXAMPLE-009.mp4"
+	data := bytes.Repeat([]byte("z"), 128)
+	if err := fs.WriteFile(t.Context(), syncpkg.LogicalKey{}, rel, bytes.NewReader(data), int64(len(data)), 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	blobPath, _, _ := firstChunkBlob(t, fs, rel)
+
+	// 构造深一层前缀（模拟生产的多级嵌套容器）：把条目 dataSeg 改到 `<seg>/lvl1/lvl2`。
+	fs.mu.Lock()
+	e := fs.index[rel]
+	deepSeg := e.dirSeg + "/lvl1/lvl2"
+	e.dataDir = deepSeg
+	fs.mu.Unlock()
+
+	deepBlob := path.Join(deepSeg, path.Base(blobPath))
+	mapping, err := fs.ResolveBlob(t.Context(), deepBlob)
+	if err != nil {
+		t.Fatalf("嵌套容器解析应成功（自底向上匹配），got %v", err)
+	}
+	if mapping.LogicalPath != rel {
+		t.Fatalf("映射路径 = %q, want %q", mapping.LogicalPath, rel)
+	}
+	// 说明：本用例把条目的 dataSeg 改到了深层前缀，因此「原路径」已不再是该条目的物理位置，
+	// 不应再断言它可解析（旧布局的解析由其它用例覆盖）。
+	// 完全无关路径仍 not_found（不因放宽匹配而误命中）。
+	if _, err := fs.ResolveBlob(t.Context(), "zz/yy/deadbeef"); !errors.Is(err, syncpkg.ErrBlobUnresolved) {
+		t.Fatalf("无关路径应 ErrBlobUnresolved, got %v", err)
+	}
+}

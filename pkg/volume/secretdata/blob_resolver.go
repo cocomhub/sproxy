@@ -29,30 +29,57 @@ func (s *SecretdataFS) ResolveBlob(ctx context.Context, physicalPath string) (sy
 	if p == "" || p == "." {
 		return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "not_found"}
 	}
-	dir := path.Dir(p)
-	base := path.Base(p)
+	mapping, reason := s.resolveBlobUpward(ctx, p, path.Base(p))
+	if reason != "" {
+		return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: reason}
+	}
+	return mapping, nil
+}
+
+// resolveBlobUpward 自底向上逐级尝试容器前缀；返回 (映射, 失败原因)。
+//
+// 容器的物理路径是多级嵌套（`pEvN…/W17W…/ttHM…/…`，每级一个隐藏目录），chunk 落在
+// **最内层容器**里。只按 `path.Dir(blob)` 精确匹配会让深层容器全部 unmatched（生产实测：
+// 6 条里 5 条 not_found）。命中即停；任一级候选过多/元数据缺失只记录，继续尝试更外层。
+//
+// 原因优先级：候选超限 > 元数据缺失 > 未找到（前者更能指导排查：加前缀/清理容器）。
+func (s *SecretdataFS) resolveBlobUpward(ctx context.Context, p, base string) (syncpkg.BlobMapping, string) {
+	var metaMissing, tooManySeen bool
+	for dir := path.Dir(p); dir != "" && dir != "."; dir = path.Dir(dir) {
+		mapping, dirTooMany, dirMetaMissing, found := s.tryCandidatesAt(ctx, dir, base)
+		if found {
+			return mapping, ""
+		}
+		tooManySeen = tooManySeen || dirTooMany
+		metaMissing = metaMissing || dirMetaMissing
+	}
+	switch {
+	case tooManySeen:
+		return syncpkg.BlobMapping{}, "too_many_candidates"
+	case metaMissing:
+		return syncpkg.BlobMapping{}, "meta_missing"
+	default:
+		return syncpkg.BlobMapping{}, "not_found"
+	}
+}
+
+// tryCandidatesAt 在单个容器前缀层尝试解析（返回 tooMany/metaMissing 供上层聚合原因）。
+func (s *SecretdataFS) tryCandidatesAt(ctx context.Context, dir, base string) (mapping syncpkg.BlobMapping, tooMany, metaMissing, found bool) {
 	candidates, tooMany := s.blobCandidates(dir)
 	if tooMany {
-		return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "too_many_candidates"}
+		return syncpkg.BlobMapping{}, true, false, false
 	}
-	if len(candidates) == 0 {
-		return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "not_found"}
-	}
-	metaMissing := false
 	for _, e := range candidates {
-		mapping, found, err := s.resolveCandidateChunk(ctx, e, base)
+		m, hit, err := s.resolveCandidateChunk(ctx, e, base)
 		if err != nil {
 			metaMissing = true
 			continue
 		}
-		if found {
-			return mapping, nil
+		if hit {
+			return m, false, false, true
 		}
 	}
-	if metaMissing {
-		return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "meta_missing"}
-	}
-	return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "not_found"}
+	return syncpkg.BlobMapping{}, false, metaMissing, false
 }
 
 // resolveCandidateChunk 在单个候选文件里查找目标 chunk；返回 (映射, 是否命中, meta 加载错误)。
