@@ -3654,3 +3654,70 @@ func TestV2Confirm_AsyncSubmitStaysOpenOnFailure(t *testing.T) {
 		t.Fatalf("重复提交：连点 3 次后共发出 %d 次请求（应 1 次）", n)
 	}
 }
+
+// TestV2Confirm_BusyBlocksCancel 锁「提交中不能取消」。
+//
+// 理由：请求已发出，此时关框只会让用户以为「取消了、没生效」，而服务端其实已经执行
+// （例如已经建好了卷）。取消/Esc/点遮罩都必须被挡住，直到本次提交结束。
+func TestV2Confirm_BusyBlocksCancel(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 慢响应：1.2s 后才返回成功，留出操作窗口。
+	if err := page.Route("**/api/secrets", func(route playwright.Route) {
+		if route.Request().Method() != "POST" {
+			_ = route.Continue()
+			return
+		}
+		// 故意延迟（阻塞 route 回调即阻塞该请求）：制造「提交中」窗口。
+		time.Sleep(1200 * time.Millisecond)
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusOK),
+			Body:    playwright.String(`{"name":"ok-secret","value":"sk-demo-value"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route secrets: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sec-create", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("创建按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-sec-create").Click(); err != nil {
+		t.Fatalf("打开创建框: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("输入框未打开: %v", err)
+	}
+	if err := page.Locator("#v2-confirm-input").Fill("slow-secret"); err != nil {
+		t.Fatalf("填名称: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("点创建: %v", err)
+	}
+	// 提交中：Esc 与「取消」都必须无效。
+	if _, err := page.WaitForFunction(
+		"() => { const ok = document.querySelector('#v2-confirm [data-act=ok]'); return ok && ok.disabled; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("未进入提交中状态: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	_, _ = page.Evaluate(`() => { const c = document.querySelector('#v2-confirm [data-act=cancel]'); if (c) { c.click(); } }`, nil)
+	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
+		t.Fatalf("提交中按 Esc/取消不应关闭确认框（请求已发出，关框会让用户误以为没生效）")
+	}
+	// 提交结束后成功路径会关闭主框并弹出「密钥只显示一次」。
+	if _, err := page.WaitForFunction(
+		"() => { const t = document.querySelector('#v2-confirm-title'); return t && t.textContent.includes('密钥'); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("成功后应展示一次性密钥: %v", err)
+	}
+}

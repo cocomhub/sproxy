@@ -48,11 +48,17 @@
     box.addEventListener('click', function (e) {
       var act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
       if (act === 'ok') { submit(); return; }
+      // busy 期间不可取消：请求已发出，关框只会让用户以为"取消了但实际生效"。
+      if (busy) { return; }
       if (act === 'cancel' || e.target === box) { close(null); }
     });
     document.addEventListener('keydown', function (e) {
       if (box.hidden) { return; }
-      if (e.key === 'Escape') { e.preventDefault(); close(null); }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (!busy) { close(null); }
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
     });
   }
@@ -137,7 +143,6 @@
     box.setAttribute('aria-hidden', 'true');
     showErr('');
     var res = state.resolve;
-    var cb = state.onOk;
     var release = state.release;
     state = { mode: 'confirm', onOk: null, resolve: null, validate: null, release: null };
     // 焦点陷阱释放（恢复打开前的焦点）：否则键盘用户关闭后落回 <body>，读屏失去上下文。
