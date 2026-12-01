@@ -50,8 +50,14 @@ func TestFilesMetaPolicy_SweepMetaTmp(t *testing.T) {
 		plant(k, "keep")
 	}
 
-	metaTmpSweepLast.Store(0) // 解除节流（本用例断言清扫本体）
-	(filesMetaPolicy{}).sweepMetaTmp(root, mrel)
+	// 用**本地** deps（不触碰包级节流状态）⇒ 本用例可 t.Parallel() 且不受其它用例影响。
+	var last atomic.Int64
+	deps := metaTmpSweepDeps{
+		last:     &last,
+		throttle: time.Minute,
+		readDir:  func(r *storage.Root, d string) ([]os.DirEntry, error) { return r.ReadDir(d) },
+	}
+	(filesMetaPolicy{}).sweepMetaTmpWith(deps, root, mrel)
 
 	for _, o := range orphans {
 		if _, err := root.Stat(o); !errors.Is(err, os.ErrNotExist) {
@@ -69,6 +75,7 @@ func TestFilesMetaPolicy_SweepMetaTmp(t *testing.T) {
 // 全目录 ReadDir 在扁平大目录下是 O(n²)）；窗口过后恢复清扫。孤儿是惰性残留，多存活一个
 // 窗口属可接受降级。
 func TestSweepMetaTmp_Throttled(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	root, err := storage.OpenRoot(dir)
 	if err != nil {
@@ -89,21 +96,22 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 		_ = f.Close()
 	}
 
-	// 记录枚举次数（替换目录枚入口），并解除节流。
+	// 记录枚举次数：经**本地 deps** 注入（不替换包级可变量），窗口设 1 小时以保证本用例内不会
+	// 自然过期；节流状态也放本地 ⇒ 与并行用例完全隔离。
 	var reads atomic.Int64
-	oldRead := metaTmpReadDir
-	metaTmpReadDir = func(r *storage.Root, d string) ([]os.DirEntry, error) {
-		reads.Add(1)
-		return oldRead(r, d)
+	var last atomic.Int64
+	deps := metaTmpSweepDeps{
+		last:     &last,
+		throttle: time.Hour,
+		readDir: func(r *storage.Root, d string) ([]os.DirEntry, error) {
+			reads.Add(1)
+			return r.ReadDir(d)
+		},
 	}
-	oldThrottle := metaTmpSweepThrottle
-	metaTmpSweepThrottle = time.Hour // 本用例内窗口不会自然过期
-	t.Cleanup(func() { metaTmpReadDir = oldRead; metaTmpSweepThrottle = oldThrottle; metaTmpSweepLast.Store(0) })
 
 	p := filesMetaPolicy{}
-	metaTmpSweepLast.Store(0) // 首次：允许枚举
 	plant(mrel+".tmp.1", "orphan-1")
-	p.sweepMetaTmp(root, mrel)
+	p.sweepMetaTmpWith(deps, root, mrel)
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("首次应枚举 1 次, got %d", got)
 	}
@@ -113,7 +121,7 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 
 	// 窗口内第二次：**不得**再枚举；孤儿保留（惰性降级）。
 	plant(mrel+".tmp.2", "orphan-2")
-	p.sweepMetaTmp(root, mrel)
+	p.sweepMetaTmpWith(deps, root, mrel)
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("节流窗口内不应再枚举目录, reads=%d", got)
 	}
@@ -122,8 +130,8 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 	}
 
 	// 窗口过期（模拟）：恢复清扫。
-	metaTmpSweepLast.Store(0)
-	p.sweepMetaTmp(root, mrel)
+	last.Store(0)
+	p.sweepMetaTmpWith(deps, root, mrel)
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("窗口过后应再枚举, reads=%d", got)
 	}

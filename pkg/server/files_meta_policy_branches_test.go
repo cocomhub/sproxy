@@ -360,7 +360,7 @@ func TestFilesMetaPolicy_WriteMetaBlobErrors(t *testing.T) {
 // TestFilesMetaPolicy_SweepSkipsMissingDir 验证 meta tmp 孤儿清扫在目录不存在时静默跳过
 // （best-effort，不阻断写路径）。
 //
-// 说明：清扫有进程级 1 分钟节流（metaTmpSweepThrottle），本用例只断言「不 panic 且返回」——
+// 说明：清扫有进程级 1 分钟节流（`metaTmpSweepDefault.throttle`），本用例只断言「不 panic 且返回」——
 // 具体枚举行为由 files_meta_tmp_test.go 覆盖。
 func TestFilesMetaPolicy_SweepSkipsMissingDir(t *testing.T) {
 	t.Parallel()
