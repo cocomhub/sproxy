@@ -366,3 +366,42 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 		t.Fatalf("未装配缓存池时不应输出 sproxy_remote_cache_*：\n%s", rr.Body.String())
 	}
 }
+
+// TestCachePoolsAPI_ExposesHitRate 锁定池视图暴露 hits/misses（UI 据此渲染命中率；
+// 此前 HTTP 面未提供 ⇒ UI 只能显示「—」，2026-12-01 补齐）。
+func TestCachePoolsAPI_ExposesHitRate(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	// 用真实 CachedFS 造一次命中 + 一次未命中（计数只在 CachedFS 侧发生）。
+	inner := &extFS{files: map[string]string{"alice/user/h.bin": "payload"}}
+	cfs, err := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "ext"})
+	if err != nil {
+		t.Fatalf("NewCachedFS: %v", err)
+	}
+	for i := range 2 {
+		rc, oerr := cfs.OpenRead(t.Context(), "alice/user/h.bin")
+		if oerr != nil {
+			t.Fatalf("OpenRead(%d): %v", i, oerr)
+		}
+		_ = rc.Close()
+	}
+	want := pool.Stats()
+	if want.Hits+want.Misses == 0 {
+		t.Skip("夹具未产生命中/未命中计数（实现变化）")
+	}
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAPIRoutes(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/cache/pools = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cachePoolsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Pools) != 1 {
+		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+	}
+	if resp.Pools[0].Hits != want.Hits || resp.Pools[0].Misses != want.Misses {
+		t.Fatalf("API hits/misses = %d/%d, pool 统计 = %d/%d",
+			resp.Pools[0].Hits, resp.Pools[0].Misses, want.Hits, want.Misses)
+	}
+}
