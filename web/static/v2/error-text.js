@@ -97,6 +97,9 @@
     { prefix: '用户卷已存在', kind: 'invalid', text: '同名用户卷已存在' }
   ];
 
+  /** 是否已经含中日韩字符（服务端很多错误本身就是中文，直接展示更友好）。 */
+  var CJK_RE = /[一-鿿]/;
+
   var AUTH_RE = /401|403|unauthori[sz]ed|forbidden|凭据|签名|certificate|credential/i;
   var DISABLED_RE = /not configured|未装配|not enabled|not available/i;
   var NOTFOUND_RE = /not found|不存在|404/i;
@@ -148,14 +151,16 @@
     if (RATELIMIT_RE.test(msg)) {
       return { kind: 'ratelimit', text: lead + '操作太频繁，请稍后再试', hint: '', tech: msg };
     }
-    // 未知错误：正文只给**用户语言**（不把服务端英文原文糊到页面上），原文进 tech（title）。
-    // 不编造具体原因 —— 只说「失败」并把原文留给排障（悬停可见 / 复制诊断）。
-    return {
-      kind: 'error',
-      text: (action ? action + '失败' : '操作失败'),
-      hint: '',
-      tech: msg
-    };
+    // 未知错误：**已经中文化**的消息直接展示（如「清空缓存失败（池正在重建）」），
+    // 那是服务端写给人看的；英文开发者短语才挪到 tech（title），避免中英混排不可读。
+    var lead = action ? action + '失败' : '操作失败';
+    if (msg && CJK_RE.test(msg)) {
+      // 已是中文：直接展示。若服务端消息**已包含操作名**（如「清空缓存失败（池正在重建）」
+      // 而 action 是「清空缓存」），不再重复加前缀，避免「清空缓存失败：清空缓存失败…」。
+      var text = (action && msg.indexOf(action) !== -1) ? msg : (lead + '：' + msg);
+      return { kind: 'error', text: text, hint: '', tech: msg };
+    }
+    return { kind: 'error', text: lead, hint: '', tech: msg };
   }
 
   /** 是否属于「重试有意义」的失败（disabled/auth 重试无意义）。 */

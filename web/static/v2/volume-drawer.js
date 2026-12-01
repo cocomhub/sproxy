@@ -439,8 +439,10 @@
         }
         setPurgeBusy(false);
         if (!resp.ok) {
-          // 非 2xx：把服务端 message 当技术原文（title），正文给用户语言。
-          cacheBanner('清空缓存失败', 'warn', body.message || ('HTTP ' + resp.status));
+          // 非 2xx：服务端 message 常是**已中文化的可读原因**（如「池正在重建」）——
+          // 走统一映射（中文直接展示，英文进 title），不要自己拼前缀。
+          var perr = new Error(body.message || ('HTTP ' + resp.status));
+          cacheBanner(errText(perr, '清空缓存'), 'warn', errTech(perr));
           return;
         }
         var C2 = pools();

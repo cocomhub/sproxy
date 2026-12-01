@@ -94,3 +94,18 @@ test('describe：一行式入口返回 text/tech/retryable/kind', () => {
   assert.strictEqual(err.describe(null).kind, 'error');
   assert.strictEqual(err.describe(null).text, '操作失败');
 });
+
+test('classify：服务端已中文化的消息直接展示（不吞成"操作失败"）', () => {
+  // 实测踩到：cache purge 的 409 返回「清空缓存失败（池正在重建）」，被我们压成
+  // 「清空缓存失败」⇒ 用户看不到「池正在重建」这个关键原因。
+  const a = err.classify('清空缓存失败（池正在重建）', '清空缓存');
+  assert.strictEqual(a.kind, 'error');
+  // 服务端消息已含操作名 ⇒ 不重复加前缀（避免「清空缓存失败：清空缓存失败…」）。
+  assert.strictEqual(a.text, '清空缓存失败（池正在重建）');
+  assert.strictEqual(a.tech, '清空缓存失败（池正在重建）');
+
+  // 纯英文开发者短语仍只进 tech。
+  const b = err.classify('backend exploded', '清空缓存');
+  assert.strictEqual(b.text, '清空缓存失败');
+  assert.strictEqual(b.tech, 'backend exploded');
+});
