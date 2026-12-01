@@ -61,18 +61,17 @@ gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs | grep -E '^.+ok\s+\S+\s+
 
 ### 下一步候选（按性价比）
 
-1. **UI E2E 428s+**：147 个用例里只有 13 个 `t.Parallel()`，且每个用例都新建 server + 启动
-   Chromium（`pageFixture` 146 次调用）。可作：① 对无全局态用例补 `t.Parallel()`
-   （**需逐个核**：`user_volumes_e2e_test.go` 与 `audit_webui_e2e_test.go` 有
-   `registry.RegisterBackend` / `SetFSDecorator` 全局态，不可并行）；② 复用单一 browser
-   实例（`TestMain` 起一次）——收益最大但需确认用例间互不污染。
+1. **UI E2E 428s+**：147 个用例里只有 13 个 `t.Parallel()`。**已解决**：进程级共享
+   `Playwright + Chromium`，每用例改用独立 `BrowserContext`（见 §3.6）。下一步是补
+   `t.Parallel()`（**需逐个核**：`user_volumes_e2e_test.go` 与 `audit_webui_e2e_test.go`
+   有 `registry.RegisterBackend` 全局态，不可并行）。
 2. **Test Heavy 再拆**：`secretdata`（本地 -race 实测 64s，CI 约 206s）与 `cache`+`server`
    互相独立，可用另一组 `TEST_INCLUDE` 拆成两个 job（同时推低 Sonar 启动点，需同步 needs/ruleset）。
 3. **Bash 跨平台版本锁**：所有新并行化都靠 `xargs -P` + `sh -c`，Windows runner 的 `sh`
    必须带 `-P`（Git for Windows 自带），改动时**务必在 windows job 上验证一次**。
 4. **Sonar 启动点**：只靠缩短 heavy/submodules 间接前移；收窄 `needs` 会丢覆盖率，见 §5。
 
-## 3.5 第二轮优化（2026-12-01，PR #1428）
+## 3. 第二轮并行化（2026-12-01，PR #1431）
 
 第一轮把关键路径从 857s 打到 559s 后，新瓶颈集中在「单 job 的串行子任务」上：
 
@@ -111,7 +110,7 @@ Test(ubuntu)：`pkg/volume/secretdata` **246.7s**、`pkg/volume/cache` **208.8s*
 Test Sub-Modules：`pkg/volume/ext/baidupcs` **292.6s**，其余 18 个模块合计 262s
 （`cmd/sproxy` 99s、`cmd/sclient` 64s、mongo 23s，其余 <15s）。
 
-## 3. 已定位的「纯浪费」与修法
+## 4. 第一轮：已定位的「纯浪费」与修法
 
 | 现象 | 根因（证据） | 修法 |
 | --- | --- | --- |
@@ -123,7 +122,7 @@ Test Sub-Modules：`pkg/volume/ext/baidupcs` **292.6s**，其余 18 个模块合
 | Build ×6 / binaries artifact | `binaries-*` artifact **全仓无消费方**（e2e 自己 build，release 走 goreleaser） | 删 arm64 两矩阵 + 删 upload-artifact（保留 3 平台 amd64 交叉编译验证） |
 | setup-go 6–39s ×15 job | `check-latest: true` 每次查网络（即便已缓存工具链） | 去掉（工具链版本由 `go-version: "1.27"` + setup-go 缓存保证） |
 
-## 4. 结构改造：把「重包」拆成独立 job
+## 5. 结构改造：把「重包」拆成独立 job
 
 **判据**：两个 job 的包集合**互不依赖**（各自 `t.TempDir()`，无跨包共享态）时，拆 job 的收益
 是把关键路径从「全部包耗时之和」降到「max(两侧之和)」。
@@ -143,7 +142,34 @@ Test Sub-Modules：`pkg/volume/ext/baidupcs` **292.6s**，其余 18 个模块合
 2. `ci-docs-only.yml` 的同名占位 job（否则纯文档 PR 的占位检查不全 ⇒ 卡合并）；
 3. 本文件 §2 基线表（让下次优化的对照仍然有效）。
 
-## 5. 复用手法
+## 6. 第三轮：UI E2E 复用进程级 browser（2026-12-01，PR #1432）
+
+**问题**：`pageFixture` 被 146 个用例调用，每个都 `playwright.Run()`（起 driver 子进程）+
+`Chromium.Launch()`（起浏览器），单次 ~1.5–2.5s ⇒ 光启动开销就 ~4 分钟；CI 上 UI E2E 388–428s。
+
+**做法**：`sharedBrowser`（`sync.Once`）在进程内起 **一次** driver + Chromium；`pageFixture`
+改为 `browser.NewContext()` + `ctx.NewPage()`，cleanup 只关 **context**（连带该用例的
+cookie/localStorage/route 全部销毁），共享的 browser 进程保留给其它用例。
+
+**为什么隔离性不变**：Playwright 的 `BrowserContext` 就是「等价于全新浏览器配置文件」的隔离单位
+（官方推荐 per-test context）；我们只共享进程，不共享 context。
+
+**实测（本机，`go test ./web/e2e`）**：
+
+| 版本 | 结果 | 耗时 |
+| --- | --- | --- |
+| master（每用例起 browser） | 全量跑不完（10m `-timeout` panic；另一轮 6 例 `ui/` 导航 10s 超时） | 605–622s |
+| 本 PR（共享 browser + 每用例 context） | **全绿** | **257.8s / 177.5s**（两轮） |
+| `-count=2`（复跑验证无残留） | **全绿** | 373s |
+
+**变异验证（证明隔离性真被测试抓住）**：把 `pageFixture` 改成复用 `browser.Contexts()[0]`
+（共享 context）⇒ **7 个用例失败**、601s。说明「每用例独立 context」不是形式主义，破坏了
+会立刻红。
+
+**注意**：`i18n_e2e_test.go` 原本自己 `playwright.Run()` + `Launch()`，已改为共用
+`pageFixture`（否则它会额外再起一个 driver+browser，且绕开 R64 的「缺失即 Fatal」口径）。
+
+## 7. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。
