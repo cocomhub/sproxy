@@ -53,7 +53,7 @@ func newRoleE2EServer(t *testing.T, ring *accesskey.Ring, store *accesskey.Crede
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 

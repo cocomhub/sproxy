@@ -337,8 +337,10 @@ func HandleConfigSet(cfg *Config, configPath, key, value string) error {
 
 // ConfigResponse 是 GET /api/config 的响应结构体。
 type ConfigResponse struct {
-	LogLevel                 string `json:"log_level"`
-	LogFormat                string `json:"log_format"`
+	LogLevel  string `json:"log_level"`
+	LogFormat string `json:"log_format"`
+	// LogFile 是服务端**当前生效**的日志落盘路径（空 = 仅 stdout）。
+	LogFile                  string `json:"log_file"`
 	AccessKeysSet            bool   `json:"access_keys_set"`
 	RateLimitRequests        int    `json:"rate_limit_requests"`
 	RateLimitWindow          string `json:"rate_limit_window"`

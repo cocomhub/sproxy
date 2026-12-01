@@ -90,7 +90,7 @@ func buildRateLimitHandlers(t *testing.T, mutate func(*Config)) *Handlers {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if mutate != nil {
 		mutate(cfg)
 	}
@@ -181,7 +181,7 @@ func TestRateLimit_UpdateDimensionsViaPutConfig(t *testing.T) {
 	t.Parallel()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.Requests = 1000
 	cfg.RateLimit.Window = time.Hour

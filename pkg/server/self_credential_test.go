@@ -25,7 +25,7 @@ func newSelfCredFixture(t *testing.T) *Handlers {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 	opts := RegisterRoutesOpts{

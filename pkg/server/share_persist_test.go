@@ -19,7 +19,7 @@ func assemblyShareTest(t *testing.T, storageRoot string) (string, *Handlers) {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = storageRoot
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Addr = "127.0.0.1:0"
 
 	var cfgPtr atomic.Pointer[Config]

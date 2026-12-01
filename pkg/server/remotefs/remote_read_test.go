@@ -149,7 +149,7 @@ func TestRemoteRead_MeshReaderForAloneIsInsufficient(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(t.TempDir(), "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	// mode=allow 白名单只列 alice；mesh_readers 却把 mallory 绑给同一指纹。
 	cfg.Volumes = []config.VolumeConfig{{

@@ -21,7 +21,7 @@ func newTestServerWithWriteGuard(t *testing.T, modifyCfg func(*Config), guard *l
 	tmpDir := t.TempDir()
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if modifyCfg != nil {
 		modifyCfg(cfg)
 	}

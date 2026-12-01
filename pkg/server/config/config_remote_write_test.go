@@ -22,7 +22,7 @@ func remoteWriteCfgFixture(t *testing.T, scope string) *Config {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: &VolumeACLConfig{
 		Mode:   VolumeACLAllow,
 		Owners: []string{"alice"},

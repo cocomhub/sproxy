@@ -39,7 +39,7 @@ func newRealTOTPServer(t *testing.T, mod func(*Config), ring *accesskey.Ring, st
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Registration.ForceTOTP = true
 	if mod != nil {
 		mod(cfg)
@@ -76,7 +76,7 @@ func newRealTOTPServerH(t *testing.T, mod func(*Config), ring *accesskey.Ring, s
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Registration.ForceTOTP = true
 	if mod != nil {
 		mod(cfg)

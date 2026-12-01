@@ -77,6 +77,7 @@
     var set = function (id, v) { var n = el(id); if (n) { n.value = v == null ? '' : String(v); } };
     set('v2-cfg-log-level', cfg.log_level || 'info');
     set('v2-cfg-log-format', cfg.log_format || 'text');
+    set('v2-cfg-log-file', cfg.log_file || '');
     set('v2-cfg-max-storage', cfg.max_storage_bytes || 0);
     set('v2-cfg-max-upload', cfg.max_upload_bytes || 0);
     set('v2-cfg-max-meta', cfg.max_file_meta_bytes || 0);
@@ -97,6 +98,7 @@
         ['云下载并发', String(cfg.cloud_max_concurrent || 0)],
         ['转存并发', String(cfg.cloud_transfer_concurrency || 0)],
         ['同步阈值', fmt.formatSize(cfg.cloud_sync_threshold || 0)],
+        ['日志落盘', cfg.log_file || '未配置（仅 stdout）'],
         ['Hub', cfg.hub_enabled ? '启用' : '未启用'],
         ['AccessKey', cfg.access_keys_set ? '已配置（SproxySig）' : '未配置']
       ].forEach(function (kv) {
@@ -133,6 +135,7 @@
     return {
       log_level: val('v2-cfg-log-level'),
       log_format: val('v2-cfg-log-format'),
+      log_file: val('v2-cfg-log-file').trim(),
       max_storage_bytes: parseBytes(val('v2-cfg-max-storage')),
       max_upload_bytes: parseBytes(val('v2-cfg-max-upload')),
       max_file_meta_bytes: parseBytes(val('v2-cfg-max-meta')),

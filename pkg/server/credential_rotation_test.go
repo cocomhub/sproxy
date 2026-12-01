@@ -168,7 +168,7 @@ func TestCredentialRotation_LoopStartStop(t *testing.T) {
 	cfg.Credentials.Rotation.Interval = 10 * time.Minute
 	cfg.Credentials.Rotation.NotifyBefore = 7 * 24 * time.Hour
 	cfg.Credentials.Rotation.KeepOld = 2
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 

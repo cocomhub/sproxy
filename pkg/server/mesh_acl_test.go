@@ -132,7 +132,7 @@ func doMeshACL(t *testing.T, h *Handlers, query string) MeshACLResponse {
 func TestMeshACL_HandlerUsesActorOwner(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: &VolumeACLConfig{
 		Mode: VolumeACLDeny,
 		MeshReaders: []VolumeMeshReaderConfig{

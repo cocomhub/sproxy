@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
+	"github.com/cocomhub/sproxy/internal/logging"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/certmgr"
 	"github.com/cocomhub/sproxy/pkg/cli"
@@ -621,29 +622,89 @@ func handleSighup(oldCfg *server.Config, h *server.Handlers) {
 		}
 	}
 
-	initLogger(newCfg)
-	slog.Info("config reloaded via SIGHUP", "path", cfgFile, "log_level", levelString(newCfg.LogLevel))
+	reloadLogger(newCfg, h)
+	slog.Info("config reloaded via SIGHUP", "path", cfgFile,
+		"log_level", levelString(newCfg.Logging.Level), "log_file", newCfg.Logging.File)
 	cfgPtr.Store(newCfg)
 }
 
-func initLogger(cfg *server.Config) *slog.Logger {
-	level := slog.LevelInfo
-	switch levelString(cfg.LogLevel) {
-	case "debug":
-		level = slog.LevelDebug
-	case "info":
-		level = slog.LevelInfo
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
+// reloadLogger 热应用 `logging` 段。
+//
+// 优先级：有 Handlers（正常运行期）⇒ 委托 `Handlers.ReloadLogging`（它在 configMu 内
+// 完成「管线 Apply + 全局/响应/Handlers logger 刷新」，与 PUT /api/config 同一实现路径）；
+// 无 Handlers 但已有管线 ⇒ 直接 Apply；两者都没有（极端兜底路径）⇒ 新建管线。
+//
+// 失败一律保留原管线并告警：一次坏的日志配置不能把在跑的进程日志打回终端。
+func reloadLogger(cfg *server.Config, h *server.Handlers) {
+	if h != nil {
+		if err := h.ReloadLogging(cfg); err != nil {
+			slog.Error("日志配置热重载失败，保留原管线", "error", err, "log_file", cfg.Logging.File)
+		}
+		return
 	}
-	opts := &slog.HandlerOptions{Level: level}
+	cur := currentLoggerManager()
+	if cur == nil {
+		initLogger(cfg)
+		return
+	}
+	adapter := logManagerAdapter{m: cur}
+	if err := adapter.Apply(cfg.Logging); err != nil {
+		slog.Error("日志配置热重载失败，保留原管线", "error", err, "log_file", cfg.Logging.File)
+		return
+	}
+	slog.SetDefault(adapter.Logger())
+}
+
+// initLoggerStrict 构建进程日志管线（`logging` 段：级别/格式/落盘/轮转）并设为默认
+// logger。**启动期调用**：管线构建失败（如日志目录不可创建 / 文件不可打开）直接返回
+// 错误由调用方拒绝启动 —— fail-closed，绝不静默降级为只写 stdout（否则运维以为日志
+// 已落盘，出问题时什么都查不到）。
+//
+// 管线句柄写入全局 loggerMgr，供 SIGHUP 与 `PUT /api/config` 热更新复用：
+// 级别用 slog.LevelVar（对已派生 logger 立即生效），格式/落点变化时重建 handler。
+func initLoggerStrict(cfg *server.Config) (*slog.Logger, error) {
+	mgr, err := logging.New(logging.Options{
+		Level:       cfg.Logging.Level,
+		Format:      cfg.Logging.Format,
+		File:        cfg.Logging.File,
+		MaxSize:     int64(cfg.Logging.MaxSize),
+		MaxArchives: cfg.Logging.MaxArchives,
+		KeepStdout:  cfg.Logging.KeepStdout,
+		Compress:    cfg.Logging.Compress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("日志管线初始化失败（logging 段）: %w", err)
+	}
+	logger := mgr.Logger()
+	slog.SetDefault(logger)
+	setLoggerManager(mgr)
+	return logger, nil
+}
+
+// initLogger 是**热重载路径**（SIGHUP / 既有两个调用点）的包装：构建失败时
+// **保留现有管线**并响亮告警，不让一次坏的日志配置把正在跑的进程的日志打回终端。
+func initLogger(cfg *server.Config) *slog.Logger {
+	logger, err := initLoggerStrict(cfg)
+	if err != nil {
+		slog.Error("日志配置热重载失败，保留原管线", "error", err, "log_file", cfg.Logging.File)
+		if cur := currentLoggerManager(); cur != nil {
+			return cur.Logger()
+		}
+		// 极端情形（启动期管线从未建立）：退回纯 stdout，至少不让日志消失。
+		return initLoggerStdoutOnly(cfg)
+	}
+	return logger
+}
+
+// initLoggerStdoutOnly 是**兜底**纯 stdout logger（不接管全局管线）：仅在启动期
+// 管线构建失败且无既有管线可保留时使用（生产路径见 initLogger 的失败分支），
+// 以及日志相关用例需要「不写文件」的独立 logger 时使用。
+func initLoggerStdoutOnly(cfg *server.Config) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: logging.ParseLevel(cfg.Logging.Level)}
 	var h slog.Handler
-	switch formatString(cfg.LogFormat) {
-	case "json":
+	if logging.NormalizeFormat(cfg.Logging.Format) == logging.FormatJSON {
 		h = slog.NewJSONHandler(os.Stdout, opts)
-	default:
+	} else {
 		h = slog.NewTextHandler(os.Stdout, opts)
 	}
 	logger := slog.New(h)
@@ -651,23 +712,9 @@ func initLogger(cfg *server.Config) *slog.Logger {
 	return logger
 }
 
-func levelString(s string) string {
-	switch s {
-	case "debug", "info", "warn", "error":
-		return s
-	default:
-		return "info"
-	}
-}
+func levelString(s string) string { return logging.NormalizeLevel(s) }
 
-func formatString(s string) string {
-	switch s {
-	case "json", "text":
-		return s
-	default:
-		return "text"
-	}
-}
+func formatString(s string) string { return logging.NormalizeFormat(s) }
 
 // xferMetricsProvider 是传输层扩展指标提供者（go.work 联动 ext/ws + ext/quic）。
 type xferMetricsProvider struct{}
@@ -753,13 +800,21 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	cfgPtr.Store(cfg)
-	logger := initLogger(cfg)
-	slog.Info("config loaded", "path", cfgFile, "log_level", levelString(cfg.LogLevel), "log_format", formatString(cfg.LogFormat))
+	// 启动期日志管线：失败 ⇒ 拒绝启动（fail-closed；见 initLoggerStrict）。
+	logger, logErr := initLoggerStrict(cfg)
+	if logErr != nil {
+		return logErr
+	}
+	slog.Info("config loaded", "path", cfgFile,
+		"log_level", levelString(cfg.Logging.Level), "log_format", formatString(cfg.Logging.Format),
+		"log_file", cfg.Logging.File, "log_max_size", int64(cfg.Logging.MaxSize), "log_max_archives", cfg.Logging.MaxArchives)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rt := &runServerRuntime{ctx: ctx, cfg: cfg, logger: logger, mux: http.NewServeMux()}
 	defer rt.runTeardown()
+	// 日志文件 sink 在进程退出前关闭（幂等；与装配失败的提前返回共用同一 Once）。
+	defer closeLoggerManager()
 	if err := rt.assemble(); err != nil {
 		return err
 	}
@@ -1191,6 +1246,7 @@ func (rt *runServerRuntime) setupServerCore() error {
 		Version:             Version,
 		BuildAt:             BuildAt,
 		Logger:              logger,
+		LogManager:          currentLogManager(),
 		RouteTable:          rt.routeTable,
 		HubPersist:          rt.persist,
 		HubRestoredMessages: rt.restoredMsgs,

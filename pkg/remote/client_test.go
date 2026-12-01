@@ -56,7 +56,7 @@ func startBEnd(t *testing.T, aFP string) *bEnd {
 	dir := t.TempDir()
 	cfg := server.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if saveErr := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); saveErr != nil {

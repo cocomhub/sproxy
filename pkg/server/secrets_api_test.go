@@ -35,7 +35,7 @@ func newSecretsHandlers(t *testing.T, modifyCfg func(*Config)) (*Handlers, strin
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if modifyCfg != nil {
 		modifyCfg(cfg)
 	}

@@ -63,8 +63,9 @@ jobs:
           cat > /tmp/sproxy-nightly.yaml <<'YAML'
           addr: "127.0.0.1:18195"
           storage_root: "/tmp/sproxy-nightly/data"
-          log_level: "info"
-          log_format: "text"
+          logging:
+            level: "info"
+            format: "text"
           tls:
             enabled: false
           api_keys:

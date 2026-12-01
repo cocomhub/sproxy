@@ -29,7 +29,7 @@ func newIPGateServer(t *testing.T, mod func(*Config)) (http.Handler, *atomic.Poi
 	tmpDir := t.TempDir()
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if mod != nil {
 		mod(cfg)
 	}

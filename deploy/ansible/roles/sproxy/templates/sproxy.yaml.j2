@@ -4,7 +4,16 @@
 
 addr: "{{ sproxy_listen }}"
 storage_root: "{{ sproxy_storage_root }}"
-log_level: "{{ sproxy_log_level }}"
+logging:
+  level: "{{ sproxy_log_level }}"
+  format: "text"
+{% if sproxy_log_file %}
+  file: "{{ sproxy_log_file }}"
+{% if sproxy_log_max_size %}
+  max_size: "{{ sproxy_log_max_size }}"
+  max_archives: {{ sproxy_log_max_archives }}
+{% endif %}
+{% endif %}
 
 tls:
   enabled: {{ sproxy_tls_enabled }}

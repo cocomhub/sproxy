@@ -10,3 +10,8 @@ sproxy_storage_root: "/opt/sproxy/storage"
 sproxy_config_path: "/etc/sproxy/sproxy.yaml"
 sproxy_tls_enabled: false
 sproxy_log_level: "info"
+# 日志落盘（空 = 仅 stdout，由容器/进程管理器收集）。非空时按 size 轮转，
+# max_size 为空 = 不轮转（外部 logrotate 需用 copytruncate）。
+sproxy_log_file: ""
+sproxy_log_max_size: "100MiB"
+sproxy_log_max_archives: 5

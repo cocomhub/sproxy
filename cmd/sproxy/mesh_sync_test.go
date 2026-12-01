@@ -309,7 +309,7 @@ func TestSetupMeshFSFactory(t *testing.T) {
 		t.Helper()
 		cfg := server.Default()
 		cfg.StorageRoot = t.TempDir()
-		cfg.LogLevel = "error"
+		cfg.Logging.Level = "error"
 		var cfgPtr2 atomic.Pointer[server.Config]
 		cfgPtr2.Store(cfg)
 		opts := server.RegisterRoutesOpts{
@@ -332,7 +332,7 @@ func TestSetupMeshFSFactory(t *testing.T) {
 		t.Helper()
 		cfg := server.Default()
 		cfg.StorageRoot = t.TempDir()
-		cfg.LogLevel = "error"
+		cfg.Logging.Level = "error"
 		cfg.Hub.XferIdentityFile = filepath.Join(t.TempDir(), "identity.json")
 		cfg.SyncRemotes = []server.SyncRemoteConfig{{
 			Name: "r-mesh", Kind: "mesh", Node: "nodeB", Volume: "main",
@@ -494,7 +494,7 @@ func meshFactoryTestHandlers(t *testing.T) *server.Handlers {
 	t.Helper()
 	cfg := server.Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cp atomic.Pointer[server.Config]
 	cp.Store(cfg)
 	opts := server.RegisterRoutesOpts{

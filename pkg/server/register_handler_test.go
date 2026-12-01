@@ -54,7 +54,7 @@ func newRegisterHandlers(t *testing.T, ring *accesskey.Ring, mod func(*Config)) 
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if mod != nil {
 		mod(cfg)
 	}
@@ -701,7 +701,7 @@ func newRegisterAuditServer(t *testing.T, mod func(*Config)) (http.Handler, *byt
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if mod != nil {
 		mod(cfg)
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
 	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/spf13/cobra"
 )
@@ -56,8 +57,8 @@ func TestHandleSighup_ConfigReload(t *testing.T) {
 
 	// Change log level in config file
 	newCfg := *initialCfg
-	newCfg.LogLevel = "debug"
-	newCfg.LogFormat = "json"
+	newCfg.Logging.Level = "debug"
+	newCfg.Logging.Format = "json"
 	if err := server.SaveConfig(&newCfg, cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +66,8 @@ func TestHandleSighup_ConfigReload(t *testing.T) {
 	handleSighup(initialCfg, nil)
 
 	reloaded := cfgPtr.Load()
-	if reloaded.LogLevel != "debug" {
-		t.Errorf("expected log_level=debug after reload, got %q", reloaded.LogLevel)
+	if reloaded.Logging.Level != "debug" {
+		t.Errorf("expected log_level=debug after reload, got %q", reloaded.Logging.Level)
 	}
 }
 
@@ -92,7 +93,7 @@ func TestHandleSighup_AddrChangeWarning(t *testing.T) {
 	// Change addr (warn-only field)
 	newCfg := *initialCfg
 	newCfg.Addr = ":19000"
-	newCfg.LogLevel = "debug"
+	newCfg.Logging.Level = "debug"
 	if err := server.SaveConfig(&newCfg, cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +174,7 @@ func TestInitLogger_Combinations(t *testing.T) {
 		for _, format := range formats {
 			t.Run(level+"_"+format, func(t *testing.T) {
 				cfg := &server.Config{
-					LogLevel:  level,
-					LogFormat: format,
+					Logging: config.LoggingConfig{Level: level, Format: format},
 				}
 
 				// Save and restore the default logger to avoid cross-test interference
@@ -182,7 +182,7 @@ func TestInitLogger_Combinations(t *testing.T) {
 				t.Cleanup(func() { slog.SetDefault(oldDefault) })
 
 				output := testutil.CaptureStdout(func() {
-					logger := initLogger(cfg)
+					logger := initLoggerStdoutOnly(cfg)
 					if logger == nil {
 						t.Error("initLogger returned nil")
 						return

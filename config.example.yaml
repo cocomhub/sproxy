@@ -232,8 +232,17 @@ server_timeouts:
   # 0 或不填使用默认 30s。超时后强制关闭剩余连接。
   shutdown: "30s"
 
-log_level: "info"
-log_format: "text"
+# 日志（2026-12 起为 `logging` 段；旧顶层 log_level/log_format 已删除，不兼容）
+# 默认只写标准输出——以 nohup / systemd / 容器等方式启动时终端日志会随终端消失，
+# 生产建议配置 file 落盘并开启按大小轮转。
+logging:
+  level: "info"        # debug / info / warn / error
+  format: "text"       # text / json
+  file: ""             # 落盘路径；空 = 仅 stdout（默认）。目录自动创建（0750），文件 0640
+  max_size: 0          # 轮转阈值（字节或 ByteSize 字符串如 "100MiB"）；0 = 不轮转
+  max_archives: 0      # 保留归档份数；max_size>0 时必须 >=1（否则拒绝启动）
+  keep_stdout: false   # true = 文件 + stdout 双写（前台调试用）
+  compress: false      # true = 归档 gzip 压缩
 max_header_bytes: 1048576
 
 # ---- 审计（audit）----

@@ -76,6 +76,9 @@ func (c *Config) Validate() error {
 	if err := c.validateMeshRoles(); err != nil {
 		return err
 	}
+	if err := c.validateObservability(); err != nil {
+		return err
+	}
 	return c.validateRemainder(seen)
 }
 
@@ -927,6 +930,12 @@ func (c *Config) validateAPIKeys() error {
 	return nil
 }
 
+// validateObservability 校验可观测相关段（logging）。
+// 独立 helper 是为了避免把 validateRemainder 的认知复杂度顶过阈值（gocognit 15）。
+func (c *Config) validateObservability() error {
+	return c.validateLogging()
+}
+
 // validateAudit 校验 audit 配置：buffer/max_size/max_archives 不能为负（fail-closed）。
 func (c *Config) validateAudit() error {
 	// audit.buffer_size 不能为负（0 = 关闭，正整数 = 环形容量）。
@@ -940,6 +949,36 @@ func (c *Config) validateAudit() error {
 	// audit.max_archives 不能为负（0 = 轮转即删不留档；正整数 = 保留归档份数）。
 	if c.Audit.MaxArchives < 0 {
 		return fmt.Errorf("audit.max_archives 不能为负，当前 %d（0=不留档，正整数=保留归档份数）", c.Audit.MaxArchives)
+	}
+	return nil
+}
+
+// validateLogging 校验 `logging` 段（fail-closed）：枚举值 + 轮转参数关系。
+// 与 internal/logging.Validate 同语义——但配置层必须**独立**校验（否则只有装配期
+// 才报错，`LoadConfig`/SIGHUP/`PUT /api/config` 都会先污染内存配置）。
+func (c *Config) validateLogging() error { return ValidateLogging(c.Logging) }
+
+// ValidateLogging 校验一个 `logging` 段（导出：`PUT /api/config` 等局部更新路径直接复用，
+// 避免为了校验单个子段去跑全量 `Config.Validate()`）。
+func ValidateLogging(lc LoggingConfig) error {
+	switch lc.Level {
+	case "", "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("logging.level 非法：%q（可选 debug/info/warn/error；空=info）", lc.Level)
+	}
+	switch lc.Format {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("logging.format 非法：%q（可选 text/json；空=text）", lc.Format)
+	}
+	if lc.MaxSize < 0 {
+		return fmt.Errorf("logging.max_size 不能为负，当前 %d（0=不轮转）", int64(lc.MaxSize))
+	}
+	if lc.MaxArchives < 0 {
+		return fmt.Errorf("logging.max_archives 不能为负，当前 %d（max_size>0 时必须 >=1）", lc.MaxArchives)
+	}
+	if lc.MaxSize > 0 && lc.MaxArchives == 0 {
+		return fmt.Errorf("logging.max_size=%d 时 logging.max_archives 必须 >=1（0 会让归档无界增长）", int64(lc.MaxSize))
 	}
 	return nil
 }

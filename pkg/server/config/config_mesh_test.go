@@ -18,7 +18,7 @@ func meshCfgFixture(t *testing.T, mutate func(*Config)) *Config {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.SyncRemotes = []SyncRemoteConfig{{
 		Name: "r-mesh", Kind: "mesh", Node: "nodeB", Volume: "main",
 		PeerPins: []string{"sha256:" + strings.Repeat("a", 64)},

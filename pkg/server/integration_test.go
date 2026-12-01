@@ -1057,12 +1057,20 @@ func TestChecksumStore_AtomicWriteNoTmpLeftover(t *testing.T) {
 // 返回服务地址与 cfgPtr。使用 t.Cleanup 自动关闭服务与释放资源。
 func newTestServerWithAllRoutes(t *testing.T, modifyCfg func(*Config)) (string, *atomic.Pointer[Config]) {
 	t.Helper()
+	url, cfgPtr, _ := newTestServerWithAllRoutesAndHandlers(t, modifyCfg)
+	return url, cfgPtr
+}
+
+// newTestServerWithAllRoutesAndHandlers 与 newTestServerWithAllRoutes 相同，额外返回
+// *Handlers —— 供需要注入实例依赖（如日志管线 logManager）的用例使用。
+func newTestServerWithAllRoutesAndHandlers(t *testing.T, modifyCfg func(*Config)) (string, *atomic.Pointer[Config], *Handlers) {
+	t.Helper()
 	tmpDir := t.TempDir()
 
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10 // 4 KiB for testing
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if modifyCfg != nil {
 		modifyCfg(cfg)
 	}
@@ -1093,7 +1101,7 @@ func newTestServerWithAllRoutes(t *testing.T, modifyCfg func(*Config)) (string, 
 		ts.Close()
 		_ = h.Close()
 	})
-	return ts.URL, &cfgPtr
+	return ts.URL, &cfgPtr, h
 }
 
 // newTestServerWithAllRoutesCreds 启动带 testAccessKey 凭据 Ring 的完整路由测试服务器
@@ -1112,7 +1120,7 @@ func newTestServerWithAllRoutesCredsMany(t *testing.T, modifyCfg func(*Config), 
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10 // 4 KiB for testing
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if modifyCfg != nil {
 		modifyCfg(cfg)
 	}

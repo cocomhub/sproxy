@@ -26,7 +26,7 @@ func meshStatusFixture(t *testing.T) *Handlers {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: &VolumeACLConfig{
 		Mode:   VolumeACLAllow,
 		Owners: []string{"alice"},
@@ -130,7 +130,7 @@ func TestMeshStatus_ConfigAndRuntime(t *testing.T) {
 func TestMeshStatus_DisabledStaysEmpty(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	h := newMeshStatusHandlers(t, cfg)
 
 	st := doMeshStatus(t, h)

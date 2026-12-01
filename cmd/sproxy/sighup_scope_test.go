@@ -48,8 +48,8 @@ func TestSighup_SoftConfigApplied(t *testing.T) {
 
 	// 修改软配置：log_level=debug + log_format=json
 	newCfg := *initialCfg
-	newCfg.LogLevel = "debug"
-	newCfg.LogFormat = "json"
+	newCfg.Logging.Level = "debug"
+	newCfg.Logging.Format = "json"
 	if err := server.SaveConfig(&newCfg, cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +61,11 @@ func TestSighup_SoftConfigApplied(t *testing.T) {
 	handleSighup(initialCfg, nil)
 
 	reloaded := cfgPtr.Load()
-	if reloaded.LogLevel != "debug" {
-		t.Errorf("软配置 log_level 应生效, got %q", reloaded.LogLevel)
+	if reloaded.Logging.Level != "debug" {
+		t.Errorf("软配置 log_level 应生效, got %q", reloaded.Logging.Level)
 	}
-	if reloaded.LogFormat != "json" {
-		t.Errorf("软配置 log_format 应生效, got %q", reloaded.LogFormat)
+	if reloaded.Logging.Format != "json" {
+		t.Errorf("软配置 log_format 应生效, got %q", reloaded.Logging.Format)
 	}
 }
 
@@ -136,7 +136,7 @@ func TestSighup_InvalidConfigKeepsOld(t *testing.T) {
 	handleSighup(initialCfg, nil)
 
 	// 非法配置 → 保持旧值 + 报错日志
-	if got := cfgPtr.Load().LogLevel; got != initialCfg.LogLevel {
+	if got := cfgPtr.Load().Logging.Level; got != initialCfg.Logging.Level {
 		t.Errorf("非法配置后 LogLevel 应保持旧值, got %q", got)
 	}
 	if !strings.Contains(buf.String(), "SIGHUP config reload failed") {

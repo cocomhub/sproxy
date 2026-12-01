@@ -66,7 +66,7 @@ func multiVolumeTestServer(t *testing.T) (string, map[string]string, func()) {
 
 	cfg := server.Default()
 	cfg.StorageRoot = mainRoot
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	// UI E2E 为无凭据场景：禁首启 anonymous 凭据生成 + 允许 loopback 无认证兜底
 	// （与 testServer 同一套免认证前提）。
 	cfg.CredentialTTL = -1

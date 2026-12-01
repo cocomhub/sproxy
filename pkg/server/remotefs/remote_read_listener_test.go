@@ -51,7 +51,7 @@ func startRemoteReadDualEnd(t *testing.T) (*config.Config, *tunnel.Identity, str
 
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if err := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); err != nil {
@@ -325,7 +325,7 @@ func TestStartReadListener_NoPinsRefused(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	cfg.Volumes = []config.VolumeConfig{{Name: testDualVol, Root: cfg.StorageRoot}}
 	cfg.RemoteRead.Enabled = true

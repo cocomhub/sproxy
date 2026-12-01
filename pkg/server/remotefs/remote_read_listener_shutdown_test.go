@@ -32,7 +32,7 @@ func startRemoteReadForShutdownTest(t *testing.T) (*ReadListener, context.Cancel
 
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if err := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); err != nil {

@@ -199,7 +199,7 @@ func newCredentialsTestServer(t *testing.T, adminAK, adminSK, userAK, userSK str
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 
@@ -316,7 +316,7 @@ func TestCredentials_Renew_TTLServer(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
 	cfg.CredentialTTL = 48 * time.Hour
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 	ring := credentialsRingWithAdmin(t, "", "", testAccessKey, testAccessSecret)
@@ -1056,7 +1056,7 @@ func TestCredentials_Renew_RingNil_500(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := Default()
 	cfg.StorageRoot = tmpDir
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 	h := RegisterRoutes(t.Context(), RegisterRoutesOpts{
