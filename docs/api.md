@@ -1761,7 +1761,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ```json
 {"pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
-  "entries": 12, "local_only": 2,
+  "entries": 12, "local_only": 2, "hits": 941, "misses": 37,
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
     "unavailable": false}],
@@ -1774,6 +1774,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
 - `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
+- `hits`/`misses` 是该池**累计**命中/未命中（与 `/metrics` 的
+  `sproxy_remote_cache_hits_total`/`misses_total` 同源）；命中率 = `hits/(hits+misses)`，
+  Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
 - `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
 - `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源）：`flushes`/`access_flushes`
