@@ -292,7 +292,7 @@ func TestManager_Rotation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	payload := strings.Repeat("x", 8<<10)
-	for i := 0; i < 300; i++ { // ≈2.4 MiB
+	for range 300 { // ≈2.4 MiB
 		m.Logger().Info(payload)
 	}
 	entries, err := os.ReadDir(dir)
@@ -327,7 +327,7 @@ func TestManager_CompressArchives(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	payload := strings.Repeat("y", 8<<10)
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		m.Logger().Info(payload)
 	}
 	// lumberjack 的压缩是**异步**的（rotate 后 goroutine 压缩），条件轮询等待。

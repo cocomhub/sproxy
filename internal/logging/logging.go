@@ -369,10 +369,7 @@ func openFileSink(opts Options) (io.WriteCloser, error) {
 // maxSizeMiB 把字节阈值换算为 MiB（向上取整，最小 1）。
 func maxSizeMiB(bytes int64) int {
 	const mib = int64(1) << 20
-	n := (bytes + mib - 1) / mib
-	if n < 1 {
-		n = 1
-	}
+	n := max((bytes+mib-1)/mib, 1)
 	// int 在 32 位平台也有 21 亿，足够表达任何合理阈值；仍做一次上界收敛防溢出。
 	const maxInt = int64(^uint(0) >> 1)
 	if n > maxInt {
