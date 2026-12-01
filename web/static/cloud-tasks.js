@@ -595,33 +595,130 @@ function ctBlockMatrixHtml(chunks) {
   return html + '</div>';
 }
 
-// ctDetailHtml 渲染单任务详情（展开行）：阶段/尝试次数/失败原文/部分产物路径。
-// 目的：面板列表只给摘要，**排障需要原文与产物位置**（此前只能看 CLI 或日志）。
+// ctOpenDetails 返回当前**展开详情**的任务 id 集合（状态源：渲染与刷新共用）。
+// 用状态而不是"插完 DOM 就不再管"：刷新后仍保留展开、收起立即可靠（修复「详情展开后常驻」）。
+// node --test 无 window ⇒ 用模块级回落对象（纯渲染单测也能跑这个分支）。
+function ctOpenDetails() {
+  if (typeof window === 'undefined') {
+    if (!ctOpenDetails.fallback) ctOpenDetails.fallback = {};
+    return ctOpenDetails.fallback;
+  }
+  if (!window.__ctOpenDetails || typeof window.__ctOpenDetails !== 'object') window.__ctOpenDetails = {};
+  return window.__ctOpenDetails;
+}
+
+// CT_STAGES 是**固定阶段序列**（展示顺序稳定：跑过的阶段打勾、当前阶段高亮、未到灰）。
+const CT_STAGES = [
+  ['resolving', '解析'],
+  ['downloading', '下载'],
+  ['verifying', '校验'],
+  ['transferring', '转存'],
+];
+
+// ctStageIndex 返回阶段在固定序列中的下标（未知/空 ⇒ -1）。
+function ctStageIndex(stage) {
+  for (let i = 0; i < CT_STAGES.length; i++) {
+    if (CT_STAGES[i][0] === stage) return i;
+  }
+  return -1;
+}
+
+// ctStageBarHtml 渲染阶段条：已过阶段 ✓、当前阶段高亮、未到降级；失败任务把当前阶段标红。
+function ctStageBarHtml(t) {
+  const d = (t && t.diagnostics) || {};
+  const cur = ctStageIndex(d.stage);
+  const failed = t && t.status === 'failed';
+  const done = t && t.status === 'completed';
+  const parts = [];
+  CT_STAGES.forEach(function (st, i) {
+    let cls = 'ct-stage';
+    let mark = '○';
+    if (done || (cur >= 0 && i < cur)) { cls += ' ct-stage-done'; mark = '✓'; }
+    if (!done && i === cur) {
+      cls += failed ? ' ct-stage-fail' : ' ct-stage-cur';
+      mark = failed ? '✗' : '▶';
+    }
+    if (cur < 0 && !done && i === 0 && t && t.status === 'pending') { cls += ' ct-stage-cur'; mark = '▶'; }
+    parts.push('<span class="' + cls + '" data-stage="' + ctEsc(st[0]) + '">' + mark + ' ' + ctEsc(st[1]) + '</span>');
+  });
+  return '<div class="ct-stages">' + parts.join('<span class="ct-stage-sep">→</span>') + '</div>';
+}
+
+// ctArtifactsBadgeHtml 渲染「产物已按保留策略清理」徽标（记录仍可查）。
+function ctArtifactsBadgeHtml(t) {
+  if (!t || !t.artifacts_removed) return '';
+  const when = t.artifacts_removed_at ? '（' + ctEsc(String(t.artifacts_removed_at).slice(0, 10)) + '）' : '';
+  return '<span class="ct-badge ct-badge-warn" title="产物已清理，记录长期保留；需要内容请用「换链接重下」">' +
+    '产物已清理' + when + '</span>';
+}
+
+// ctDetailFields 返回详情面板的**固定字段**（顺序稳定、label 对齐；value 支持 HTML 片段）。
+// 纯函数（供 node --test 与渲染共用）：不读 DOM、不读全局。
+function ctDetailFields(t) {
+  if (!t) return [];
+  const d = t.diagnostics || {};
+  const transfer = t.transfer ? (t.transfer.volume || '') + ':' + (t.transfer.path || '') : '-';
+  const size = function (n) {
+    if (!n || n <= 0) return '-';
+    const mb = n / 1048576;
+    return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GiB' : mb.toFixed(1) + ' MiB';
+  };
+  const artifacts = t.artifacts_removed
+    ? '<span style="color:#b7791f;">已清理' + (t.artifacts_removed_at ? '（' + ctEsc(String(t.artifacts_removed_at).slice(0, 19).replace('T', ' ')) + '）' : '') +
+      '：记录保留，可查大小/校验和/来源；需要内容请用「换链接重下」</span>'
+    : '保留（按保留期自动清理）';
+  return [
+    { label: '任务 ID', value: ctEsc(t.id || '-') },
+    { label: '文件名', value: ctEsc(t.filename || '-') },
+    { label: '状态', value: ctEsc(ctStatusLabel(t.status)) },
+    { label: '产物', value: artifacts, html: true },
+    { label: '体积', value: size(t.total_size) },
+    { label: '已下载', value: size(t.downloaded) },
+    { label: '进度', value: ctProgressPercent(t) === null ? '-' : ctProgressPercent(t) + '%' },
+    { label: '当前阶段', value: ctEsc(ctStageLabel(d.stage)) },
+    { label: '尝试次数', value: String(d.attempts || 0) },
+    { label: '失败类别', value: ctEsc(ctClassInfo(d.last_error_class).label + '（' + ctClassInfo(d.last_error_class).hint + '）') },
+    { label: '失败原文', value: ctEsc(d.last_error || '-') },
+    { label: '部分产物', value: d.partial_path
+      ? ctEsc(d.partial_path + '（' + Math.round((d.partial_size || 0) / 1048576) + ' MiB）') : '-' },
+    { label: '源 URL', value: ctEsc(t.url || '-') },
+    { label: '转存目标', value: ctEsc(transfer) },
+    { label: '校验和', value: ctEsc(t.checksum || '-') },
+    { label: 'ETag', value: ctEsc(t.etag || '-') },
+    { label: '创建时间', value: ctEsc(String(t.created_at || '-').slice(0, 19).replace('T', ' ')) },
+    { label: '更新时间', value: ctEsc(String(t.updated_at || '-').slice(0, 19).replace('T', ' ')) },
+  ];
+}
+
+// ctRawJson 渲染「查看原始 JSON」块（<details> 折叠；JSON 原样、超长给滚动）。
+function ctRawJson(t) {
+  let text = '';
+  try {
+    text = JSON.stringify(t || {}, null, 2);
+  } catch (e) {
+    text = '序列化失败：' + (e && e.message ? e.message : String(e));
+  }
+  return '<details class="ct-json"><summary>查看原始 JSON</summary><pre>' + ctEsc(text) + '</pre></details>';
+}
+
+// ctDetailHtml 渲染单任务详情行（展开行）：固定字段栅格 + 阶段条 + 渐进指标 + 原始 JSON。
+// 目的：面板列表只给摘要，**排障需要原文与产物位置**；固定字段必须对齐（此前是一张裸表格）。
 function ctDetailHtml(t) {
   if (!t) return '';
-  const d = t.diagnostics || {};
-  const rows = [
-    ['任务 ID', t.id || '-'],
-    ['源 URL', t.url || '-'],
-    ['转存目标', t.transfer ? (t.transfer.volume || '') + ':' + (t.transfer.path || '') : '-'],
-    ['阶段', ctStageLabel(d.stage)],
-    ['失败次数', String(d.attempts || 0)],
-    ['失败类别', ctClassInfo(d.last_error_class).label + '（' + ctClassInfo(d.last_error_class).hint + '）'],
-    ['失败原文', d.last_error || '-'],
-    ['部分产物', d.partial_path ? d.partial_path + '（' + Math.round((d.partial_size || 0) / 1048576) + ' MiB）' : '-'],
-    ['速率曲线', '<span class="ct-spark-slot" data-id="' + ctEsc(t.id) + '">加载中…</span>'],
-    ['预计剩余', '<span class="ct-eta-slot" data-id="' + ctEsc(t.id) + '">-</span>'],
-    ['阶段时间轴', '<span class="ct-timeline-slot" data-id="' + ctEsc(t.id) + '">-</span>'],
-    ['分块进度', '<span class="ct-matrix-slot" data-id="' + ctEsc(t.id) + '">加载中…</span>'],
-  ];
-  let html = '<tr class="ct-detail" data-detail-for="' + ctEsc(t.id) + '"><td colspan="7" ' +
-    'style="background:rgba(127,127,127,.06);padding:10px 12px;"><table style="font-size:12px;">';
-  rows.forEach(function (r) {
-    const isHtml = r[0] === '速率曲线' || r[0] === '分块进度' || r[0] === '预计剩余' || r[0] === '阶段时间轴'; // 这两行由异步填充（SVG/矩阵）
-    html += '<tr><td style="color:var(--text-muted);padding:2px 12px 2px 0;white-space:nowrap;">' + ctEsc(r[0]) +
-      '</td><td style="padding:2px 0;word-break:break-all;">' + (isHtml ? r[1] : ctEsc(r[1])) + '</td></tr>';
-  });
-  return html + '</table></td></tr>';
+  const rows = ctDetailFields(t).map(function (f) {
+    return '<tr><th class="ct-k">' + ctEsc(f.label) + '</th><td class="ct-v">' +
+      (f.html ? f.value : ctEsc(f.value)) + '</td></tr>';
+  }).join('');
+  return '<tr class="ct-detail" data-detail-for="' + ctEsc(t.id) + '"><td colspan="8" class="ct-detail-cell">' +
+    '<div class="ct-detail-wrap">' +
+    '<div class="ct-detail-head">' + ctArtifactsBadgeHtml(t) + ctStageBarHtml(t) + '</div>' +
+    '<table class="ct-kv"><tbody>' + rows + '</tbody></table>' +
+    '<div class="ct-detail-metrics">' +
+    '<div><span class="ct-metric-label">速率曲线</span><span class="ct-spark-slot" data-id="' + ctEsc(t.id) + '">加载中…</span></div>' +
+    '<div><span class="ct-metric-label">预计剩余</span><span class="ct-eta-slot" data-id="' + ctEsc(t.id) + '">-</span></div>' +
+    '<div><span class="ct-metric-label">阶段时间轴</span><span class="ct-timeline-slot" data-id="' + ctEsc(t.id) + '">-</span></div>' +
+    '<div><span class="ct-metric-label">分块进度</span><span class="ct-matrix-slot" data-id="' + ctEsc(t.id) + '">加载中…</span></div>' +
+    '</div>' + ctRawJson(t) + '</div></td></tr>';
 }
 
 // ctGroupByClass 失败任务按类别分组（用于"哪类失败最多"的一眼判断）。
@@ -679,7 +776,7 @@ function ctRowHtml(t) {
   const canRetry = (t.status === 'failed' || t.status === 'cancelled');
   return '<tr data-id="' + ctEsc(t.id) + '">' +
     '<td>' + (canRetry ? '<input type="checkbox" class="ct-pick" data-id="' + ctEsc(t.id) + '">' : '') + '</td>' +
-    '<td style="color:' + ctStatusColor(t.status) + ';">' + ctEsc(ctStatusLabel(t.status)) + '</td>' +
+    '<td style="color:' + ctStatusColor(t.status) + ';">' + ctEsc(ctStatusLabel(t.status)) + ctArtifactsBadgeHtml(t) + '</td>' +
     '<td>' + ctEsc(t.filename || t.url || '') + '</td>' +
     '<td>' + (pct === null ? '-' : pct + '%') + '</td>' +
     '<td>' + ctEsc(ctStageLabel(d.stage)) + '</td>' +
@@ -687,13 +784,14 @@ function ctRowHtml(t) {
     '<td>' + ctEsc(d.partial_size ? (Math.round(d.partial_size / 1048576) + ' MiB') : '-') + '</td>' +
     '<td>' + retryBtn + cancelBtn +
       ctActionControlsHtml(t) +
-      '<button class="ct-detail-btn" data-id="' + ctEsc(t.id) + '" style="margin-left:6px;">详情</button>' +
+      '<button class="ct-detail-btn" data-id="' + ctEsc(t.id) + '" aria-expanded="false" style="margin-left:6px;">详情</button>' +
       '<button class="ct-copy" data-id="' + ctEsc(t.id) + '" style="margin-left:6px;">复制ID</button></td>' +
     '</tr>';
 }
 
-// ctTableHtml 整表渲染（含表头；空列表提示）。
-function ctTableHtml(tasks) {
+// ctTableHtml 整表渲染（含表头；空列表提示）。open 是「展开详情的任务 id 集合」：
+// 由状态驱动（而不是只在点击时插 DOM），刷新后仍保持一致、收起即消失——修复「详情展开后一直存在」。
+function ctTableHtml(tasks, open) {
   const list = Array.isArray(tasks) ? tasks : [];
   if (list.length === 0) return '';
   let html = '<div style="margin-bottom:6px;font-size:12px;">' +
@@ -706,7 +804,11 @@ function ctTableHtml(tasks) {
     '<table style="width:100%;font-size:12px;border-collapse:collapse;"><thead><tr>' +
     '<th style="width:24px;"></th><th>状态</th><th>文件</th><th>进度</th><th>阶段</th><th>失败原因</th><th>已下载</th><th>操作</th>' +
     '</tr></thead><tbody>';
-  list.forEach(function (t) { html += ctRowHtml(t); });
+  const openSet = open || {};
+  list.forEach(function (t) {
+    html += ctRowHtml(t);
+    if (t && openSet[t.id]) html += ctDetailHtml(t);
+  });
   return html + '</tbody></table>';
 }
 
@@ -726,7 +828,7 @@ function ctPagerHtml(total, offset, limit) {
 // ctPanelHtml 面板整体（汇总 + 表格）。
 function ctPanelHtml(tasks, filters) {
   const filtered = ctFilterTasks(tasks, filters);
-  return ctSummaryHtml(tasks) + ctTableHtml(filtered);
+  return ctSummaryHtml(tasks) + ctTableHtml(filtered, ctOpenDetails());
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -760,6 +862,10 @@ if (typeof module !== 'undefined' && module.exports) {
     ctBatchCancelTargets: ctBatchCancelTargets,
     ctClassRetryPayloads: ctClassRetryPayloads,
     ctDetailHtml: ctDetailHtml,
+    ctDetailFields: ctDetailFields,
+    ctStageBarHtml: ctStageBarHtml,
+    ctArtifactsBadgeHtml: ctArtifactsBadgeHtml,
+    ctRawJson: ctRawJson,
     ctRateSeries: ctRateSeries,
     ctSparklinePath: ctSparklinePath,
     ctSparklineSvg: ctSparklineSvg,
@@ -813,6 +919,33 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     const res = await window.sclientTransport.coreRequest('GET', '/api/cloud/tasks', {});
     const data = window.sclientUtil.decodeJSON(res.body);
     return Array.isArray(data) ? data : (data.tasks || []);
+  }
+
+  // ctPruneOpenDetails 清掉不在当前列表里的展开状态（任务被过滤/删除后不留幽灵）。
+  function ctPruneOpenDetails(tasks) {
+    const open = ctOpenDetails();
+    const alive = {};
+    (Array.isArray(tasks) ? tasks : []).forEach(function (t) { if (t && t.id) alive[t.id] = true; });
+    Object.keys(open).forEach(function (id) { if (!alive[id]) delete open[id]; });
+  }
+
+  // ctFillDetailSlots 填充**所有已展开**详情行的异步槽（矩阵 + 速率曲线/ETA/时间轴）。
+  // 刷新后展开行由状态重建，槽位需要重新填充，否则一直停在「加载中…」。
+  function ctFillDetailSlots(panel) {
+    // 按钮文案与展开状态保持一致（刷新后行由状态重建，按钮必须同步成「收起」）。
+    const open = ctOpenDetails();
+    panel.querySelectorAll('.ct-detail-btn').forEach(function (b) {
+      const on = !!open[b.getAttribute('data-id')];
+      b.textContent = on ? '收起' : '详情';
+      b.setAttribute('aria-expanded', on ? 'true' : 'false');
+    });
+    panel.querySelectorAll('.ct-detail[data-detail-for]').forEach(function (row) {
+      const id = row.getAttribute('data-detail-for');
+      const t = (window.__ctLastTasks || []).filter(function (x) { return x && x.id === id; })[0];
+      const slot = row.querySelector('.ct-matrix-slot[data-id="' + id + '"]');
+      if (slot && t) slot.innerHTML = ctBlockMatrixHtml(t.chunks);
+      void ctFillSparkline(row, id);
+    });
   }
 
   // ctFillSparkline 异步拉取任务进度采样并填充展开行的速率曲线（用户 2026-11-26）。
@@ -901,7 +1034,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         const limit = 100;
         const [start, end] = ctPageRange(window.__ctOffset || 0, limit, filtered.length);
         window.__ctOffset = start;
-        return ctSummaryHtml(tasks) + ctGroupByVolumeHtml(tasks) + ctTableHtml(filtered.slice(start, end)) +
+        return ctSummaryHtml(tasks) + ctGroupByVolumeHtml(tasks) + ctTableHtml(filtered.slice(start, end), ctOpenDetails()) +
           ctPagerHtml(filtered.length, start, limit) + ctAuditHtml(ctLoadAudit(), 8);
       })();
 
@@ -948,6 +1081,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     });
     const refreshBtn = document.getElementById('ct-refresh');
     if (refreshBtn) refreshBtn.addEventListener('click', function () { void window.showCloudTasks(); });
+    // 展开详情：清理幽灵状态并**重新填充**已展开行的异步槽（刷新后行由状态重建）。
+    ctPruneOpenDetails(tasks);
+    ctFillDetailSlots(panel);
     // 操作结果消息回填（必须在 innerHTML 渲染**之后**，否则 #ct-msg 还不存在）。
     if (window.__ctMsg) setCtMsg(window.__ctMsg);
     const minSizeEl = document.getElementById('ct-minsize');
@@ -1108,20 +1244,33 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       });
     });
 
-    // 详情展开/收起（行内插入 ct-detail 行；再次点击移除）。
+    // 详情展开/收起：**状态驱动**（window.__ctOpenDetails）+ DOM 同步。
+    // 旧实现只在点击时插/删 DOM，且按钮文案不变：刷新后（自动刷新 5s）用户看到详情"一直在"、
+    // 也分不清是开还是关。现在收起必须同时清状态、删行、把按钮文案改回「详情」。
     panel.querySelectorAll('.ct-detail-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const id = btn.getAttribute('data-id');
+        const open = ctOpenDetails();
         const exists = panel.querySelector('.ct-detail[data-detail-for="' + id + '"]');
-        if (exists) { exists.remove(); return; }
-        const row = btn.closest('tr');
-        const t = (window.__ctLastTasks || []).filter(function (x) { return x && x.id === id; })[0];
-        if (row && t) {
+        if (open[id] || exists) {
+          delete open[id];
+          if (exists) exists.remove();
+        } else {
+          const row = btn.closest('tr');
+          const t = (window.__ctLastTasks || []).filter(function (x) { return x && x.id === id; })[0];
+          if (!row || !t) return;
+          open[id] = true;
           row.insertAdjacentHTML('afterend', ctDetailHtml(t));
           const slot = panel.querySelector('.ct-matrix-slot[data-id="' + id + '"]');
           if (slot) slot.innerHTML = ctBlockMatrixHtml(t.chunks);
           void ctFillSparkline(panel, id);
         }
+        // 同步**所有**同 id 按钮的文案/可访问性（列表里可能有多处入口）。
+        panel.querySelectorAll('.ct-detail-btn[data-id="' + id + '"]').forEach(function (b) {
+          const on = !!ctOpenDetails()[id];
+          b.textContent = on ? '收起' : '详情';
+          b.setAttribute('aria-expanded', on ? 'true' : 'false');
+        });
       });
     });
 

@@ -459,3 +459,60 @@ test('ctDetailHtml 含 ETA 与阶段时间轴槽', () => {
   assert.ok(html.includes('ct-eta-slot'));
   assert.ok(html.includes('ct-timeline-slot'));
 });
+
+test('ctDetailFields 固定字段顺序稳定且含产物状态（模型对齐，不依赖 DOM）', () => {
+  const t = {
+    id: 'cloud-1', filename: 'a.bin', status: 'completed', total_size: 2 * 1048576, downloaded: 2 * 1048576,
+    url: 'https://example.com/s/x', transfer: { volume: 'v', path: 'p/a.bin' }, checksum: 'abc',
+    artifacts_removed: true, artifacts_removed_at: '2026-12-01T10:00:00Z',
+    created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:30:00Z',
+    diagnostics: { stage: 'transferring', attempts: 1 },
+  };
+  const rows = m.ctDetailFields(t);
+  const labels = rows.map((r) => r.label);
+  // 固定项必须齐全且顺序稳定（对齐的前提）。
+  assert.deepStrictEqual(labels.slice(0, 6), ['任务 ID', '文件名', '状态', '产物', '体积', '已下载']);
+  assert.ok(labels.includes('转存目标'));
+  assert.ok(labels.includes('校验和'));
+  const artifacts = rows.find((r) => r.label === '产物');
+  assert.ok(artifacts.html, '产物状态是可点击/带色 HTML');
+  assert.match(artifacts.value, /已清理/);
+  assert.match(artifacts.value, /换链接重下/);
+  // 未清理时提示保留期语义
+  const kept = m.ctDetailFields({ id: 'x', status: 'completed', total_size: 1 }).find((r) => r.label === '产物');
+  assert.match(kept.value, /保留/);
+});
+
+test('ctArtifactsBadgeHtml 只在产物已清理时出现', () => {
+  assert.strictEqual(m.ctArtifactsBadgeHtml({ id: 'x', status: 'completed' }), '');
+  const on = m.ctArtifactsBadgeHtml({ id: 'x', status: 'completed', artifacts_removed: true, artifacts_removed_at: '2026-12-01T00:00:00Z' });
+  assert.match(on, /产物已清理/);
+  assert.match(on, /2026-12-01/);
+});
+
+test('ctStageBarHtml 固定四阶段：已过 ✓、当前高亮、失败标红、完成全勾', () => {
+  const downloading = m.ctStageBarHtml({ status: 'downloading', diagnostics: { stage: 'downloading' } });
+  assert.match(downloading, /ct-stage-done[^>]*>✓ 解析/);
+  assert.match(downloading, /ct-stage-cur[^>]*>▶ 下载/);
+  assert.match(downloading, /data-stage="transferring"/);
+  const failed = m.ctStageBarHtml({ status: 'failed', diagnostics: { stage: 'verifying' } });
+  assert.match(failed, /ct-stage-fail[^>]*>✗ 校验/);
+  const done = m.ctStageBarHtml({ status: 'completed', diagnostics: { stage: 'transferring' } });
+  assert.strictEqual((done.match(/ct-stage-done/g) || []).length, 4);
+});
+
+test('ctRawJson 折叠原始 JSON 且转义安全', () => {
+  const html = m.ctRawJson({ id: 'x', note: '<script>alert(1)</script>' });
+  assert.match(html, /<details class="ct-json"><summary>查看原始 JSON<\/summary>/);
+  assert.ok(html.includes('&lt;script&gt;'), '必须转义，不能注入');
+  assert.ok(!html.includes('<script>'));
+});
+
+test('ctTableHtml 由状态集合驱动详情行（open ⇒ 渲染 ct-detail；无状态不渲染）', () => {
+  const tasks = [{ id: 'a', status: 'completed' }, { id: 'b', status: 'failed' }];
+  const closed = m.ctTableHtml(tasks, {});
+  assert.strictEqual((closed.match(/class="ct-detail"/g) || []).length, 0);
+  const opened = m.ctTableHtml(tasks, { a: true });
+  assert.strictEqual((opened.match(/class="ct-detail"/g) || []).length, 1);
+  assert.match(opened, /data-detail-for="a"/);
+});

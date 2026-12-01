@@ -772,7 +772,7 @@
       a += '<button class="btn btn-warning btn-sm group-cancel-btn" data-id="' + escHtml(id) + '" style="margin-right:4px;">取消</button>';
     }
     a += '<button class="btn btn-danger btn-sm group-delete-btn" data-id="' + escHtml(id) + '">删除</button>';
-    a += '<button class="btn btn-small group-toggle-btn" data-id="' + escHtml(id) + '">展开</button>';
+    a += '<button class="btn btn-small group-toggle-btn" data-id="' + escHtml(id) + '" aria-expanded="false">展开</button>';
     return a;
   }
 

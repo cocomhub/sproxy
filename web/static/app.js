@@ -3798,10 +3798,14 @@ async function toggleGroupTasks(groupId, btn) {
   if (detailRow.style.display !== 'none') {
     detailRow.style.display = 'none';
     btn.textContent = '展开';
+    btn.setAttribute('aria-expanded', 'false');
     return;
   }
-  detailRow.style.display = 'table-row';
+  // 详情是 <div>（不是表格行）：`table-row` 会让它以匿名表格行渲染（布局怪异），
+  // 用 block 更稳；同时同步 aria-expanded 供读屏/测试判定开合状态（2026-12-01）。
+  detailRow.style.display = 'block';
   btn.textContent = '收起';
+  btn.setAttribute('aria-expanded', 'true');
   const container = detailRow.querySelector('.group-task-list');
   try {
     const detail = await sc.cloud.getGroup(stripCloudId(groupId));
@@ -3828,6 +3832,7 @@ async function toggleGroupTasks(groupId, btn) {
     // 失败时恢复按钮文本和行状态
     detailRow.style.display = 'none';
     btn.textContent = '展开';
+    btn.setAttribute('aria-expanded', 'false');
   }
 }
 
