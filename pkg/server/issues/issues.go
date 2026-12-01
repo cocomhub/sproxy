@@ -29,6 +29,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // Kind 是事项类型（稳定字符串，供 API/UI 筛选）。
@@ -295,6 +297,15 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]Retr
 		res.Ran++
 		m.markRetrying(it.ID)
 		if err := fn(ctx, it); err != nil {
+			// ★ 「仍不可见」≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的元数据/列举
+			// 可见性可能长期滞后（实测 `ls -l` 报 31066，但文件完整可读、SHA-256 与 meta 一致）。
+			// ⇒ 只退避重排、**不累加 Attempts**，避免被"迟迟不可见"耗尽重试额度后永久弃置。
+			//   真不一致（Mismatch）仍走 recordFailure（语义不放宽 ✗）。
+			if errors.Is(err, syncpkg.ErrStillInvisible) {
+				res.Deferred++
+				m.deferStillInvisible(it.ID, err, now)
+				continue
+			}
 			res.Failed++
 			m.recordFailure(it.ID, err, now)
 			continue
@@ -390,6 +401,26 @@ func (m *Manager) markRetrying(id string) {
 }
 
 // recordFailure 内部：记录失败；达上限 ⇒ 转人工（**有界**，绝不无限重试）。
+// deferStillInvisible 处理「重校验时对象仍不可见」：**只退避重排，不累加 Attempts**。
+//
+// 与 recordFailure 的区别（用户裁定 2026-12-01）：
+//   - recordFailure：真失败 ⇒ Attempts++，达上限转 needs_human；
+//   - deferStillInvisible：**元数据延迟**（非内容丢失）⇒ 保持 open、刷新 LastError/NextRetryAt，
+//     Attempts **不变** ⇒ 重试额度不会被耗尽，事项永远不会因为"迟迟不可见"而转人工弃置。
+func (m *Manager) deferStillInvisible(id string, err error, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it, ok := m.items[id]
+	if !ok {
+		return
+	}
+	it.LastError = err.Error()
+	it.LastSeen = now
+	it.Status = StatusOpen
+	it.NextRetryAt = now.Add(m.backoffFor(it.Attempts))
+	m.persistLocked()
+}
+
 func (m *Manager) recordFailure(id string, err error, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

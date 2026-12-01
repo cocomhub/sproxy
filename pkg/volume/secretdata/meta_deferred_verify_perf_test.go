@@ -49,6 +49,16 @@ type hintVerifyRecorder struct {
 	hideAll bool
 	// created 是构造出的卷（供 ReverifyEntry 用例复用，避免重复 NewFS）。
 	created *SecretdataFS
+	// verifyDelay 是**每项**校验的模拟耗时（2026-12-01：用于锁定"重校验窗口必须大于
+	// 写入路径 2s 即时判定窗口"——真实后端单项可达数百 ms，19-22 块必然超 2s）。
+	verifyDelay time.Duration
+}
+
+// delayOf 读取每项模拟耗时（锁保护，便于用例在写入后再打开）。
+func (r *hintVerifyRecorder) delayOf() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.verifyDelay
 }
 
 func newHintVerifyRecorder(inner syncpkg.FS) *hintVerifyRecorder {
@@ -84,6 +94,17 @@ func (r *hintVerifyRecorder) VerifyMany(ctx context.Context, items []syncpkg.Ver
 	out := make([]syncpkg.VerifyResult, len(items))
 	for i, it := range items {
 		res := syncpkg.VerifyResult{Item: it, RemoteSize: it.Size, RemoteETag: it.MD5}
+		// 模拟真实后端每项耗时；ctx 到期后与真实实现一样报"ctx 取消"。
+		if d := r.delayOf(); d > 0 {
+			select {
+			case <-ctx.Done():
+				res.State = syncpkg.VerifyInvisible
+				res.Reason = "ctx 取消"
+				out[i] = res
+				continue
+			case <-time.After(d):
+			}
+		}
 		if r.hideAll {
 			res.State = syncpkg.VerifyInvisible
 			res.Reason = "夹具：远端 blob 不存在"
@@ -103,6 +124,22 @@ func (r *hintVerifyRecorder) VerifyMany(ctx context.Context, items []syncpkg.Ver
 		out[i] = res
 	}
 	return out
+}
+
+// writeOneFileWithChunks 写入一个**恰好 chunks 个分块**的对象（多块重校验用例）。
+// <16MiB 时分块为 1MiB ⇒ 取 chunks MiB 即 chunks 块（末块 + meta blob 额外多 1 项）。
+func writeOneFileWithChunks(t *testing.T, rec *hintVerifyRecorder, rel string, chunks int) error {
+	t.Helper()
+	fs, err := NewFS(rec, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	rec.mu.Lock()
+	rec.created = fs
+	rec.mu.Unlock()
+	payload := bytes.Repeat([]byte("m"), chunks<<20)
+	return fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, rel,
+		bytes.NewReader(payload), int64(len(payload)), time.Now().Unix())
 }
 
 // writeOneFile 驱动一次真实写入（小文件走流式写路径）。

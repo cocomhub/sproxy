@@ -340,6 +340,16 @@ func (s *SecretdataFS) retainPoolEntry(mm *shardseal.Meta) {
 // 2s 对「对象本就可见」的后端（本地卷、>4MiB 走 block_list 的百度对象）绰绰有余。
 const verifyBatchTimeout = 2 * time.Second
 
+// reverifyBatchTimeout 是**待复核事项重校验**（`ReverifyEntry`，后台执行器调用）的时间上界。
+//
+// ★ 为什么必须与写入路径的 `verifyBatchTimeout`（2s）分开（2026-12-01 真机实测）：
+// 写入路径只需一次**即时**判定（不可见即计入待复核并返回成功）；而**后台重校验**要的是
+// "到底行不行"的**最终结论**，必须给后端足够时间——真实百度「Stat + fetchBlockList」
+// 单项可达数百 ms，一个 19–22 块的对象合计数十秒。沿用 2s 会让几乎每一项都拿到
+// `ctx 取消`（实测 last_error：`仍有 19/19 项未通过（…(ctx 取消:etag=,size=0)…）`）。
+// 取值 90s：覆盖 ~200 项 × 400ms 的极端情形，同时仍**有界**（后台任务不得无限挂起）。
+const reverifyBatchTimeout = 90 * time.Second
+
 // verifyConvergeWait 是**覆盖写重传之前**的收敛等待（有界）。
 //
 // 依据（用户 2026-11-17 实测经验）：
@@ -472,7 +482,11 @@ func (s *SecretdataFS) ReverifyEntry(ctx context.Context, rel string) error {
 	e, ok := s.index[key]
 	s.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("secretdata: %q 不在卷索引中（无法重校验，需人工处理）: %w", rel, os.ErrNotExist)
+		// ★ 目标已不存在 ⇒ **无需复核**，直接 resolve（2026-12-01 用户要求）。
+		// 「块不可见」这个待复核语义的前提是**对象应当存在**；对象已不在卷索引 ⇒ 前提消失。
+		// 旧实现返回错误 ⇒ 已删除对象的遗留事项一路重试到 needs_human（实测 15 条探针遗留）。
+		slog.Warn("secretdata: 待复核目标已不在卷索引（视为已删除）⇒ 事项自动关闭，无需重校验", "rel", rel)
+		return nil
 	}
 	if e.meta == nil {
 		if merr := s.ensureEntryMeta(ctx, e); merr != nil {
@@ -493,7 +507,7 @@ func (s *SecretdataFS) ReverifyEntry(ctx context.Context, rel string) error {
 	// ⇒ 这里只做**可见性**判据（Size 留空 = 不校验大小，MD5 留空 = 不校验内容）。
 	// 内容正确性由读路径的解密校验（AES-GCM tag）+ 卷级巡检兜底，与本事项「待复核」语义一致。
 	items = append(items, syncpkg.VerifyItem{Key: path.Join(e.dirSeg, e.metaName)})
-	results := s.verifyManyBounded(ctx, bv, items)
+	results := s.verifyManyWithTimeout(ctx, bv, items, reverifyBatchTimeout)
 	if len(results) != len(items) {
 		return fmt.Errorf("secretdata: 重校验 %q 返回条数不符（%d != %d，需人工处理）", rel, len(results), len(items))
 	}
@@ -501,13 +515,45 @@ func (s *SecretdataFS) ReverifyEntry(ctx context.Context, rel string) error {
 	if len(bad) == 0 {
 		return nil
 	}
+	// ★ 「仍不可见」≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的可见性/元数据可能长期滞后
+	// （实测同一文件 `ls -l` 报 31066，但经 sproxy 完整下载成功、SHA-256 与 meta 完全一致）。
+	// ⇒ 失败项**全部**为 Invisible ⇒ 返回哨兵（调用方只退避重排、不计失败次数）；
+	//   只要有一项真不一致 ⇒ 仍按失败返回（语义不放宽 ✗）。
+	if allInvisible(bad) {
+		return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项不可见（元数据延迟，非内容丢失；将退避重试）: %w",
+			rel, len(bad), len(items), syncpkg.ErrStillInvisible)
+	}
 	return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项未通过（%s）",
 		rel, len(bad), len(items), summarizeVerifyFailures(bad))
 }
 
+// allInvisible 报告失败项是否**全部**为「不可见」（元数据延迟），无一项是真不一致/未知态。
+// 只认 `VerifyInvisible`：Mismatch 与未知态都不算 ⇒ 保持 fail-closed。
+func allInvisible(bad []syncpkg.VerifyResult) bool {
+	if len(bad) == 0 {
+		return false
+	}
+	for _, r := range bad {
+		if r.State != syncpkg.VerifyInvisible {
+			return false
+		}
+	}
+	return true
+}
+
 // verifyManyBounded 以**有界** ctx 调后端批量校验（避免后端可见性等待把耗时拖到分钟级）。
 func (s *SecretdataFS) verifyManyBounded(ctx context.Context, bv syncpkg.BatchVerifier, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	vctx, cancel := context.WithTimeout(ctx, verifyBatchTimeout)
+	return s.verifyManyWithTimeout(ctx, bv, items, verifyBatchTimeout)
+}
+
+// verifyManyWithTimeout 是批量校验的**唯一实现**：按 timeout 加界后调后端。
+//
+// 两处调用方窗口不同（见 `verifyBatchTimeout` / `reverifyBatchTimeout` 注释）：
+//   - 写入路径（`verifyManyBounded`）：2s 即时判定；
+//   - 后台重校验（`ReverifyEntry`）：90s，给后端足够时间给出**最终结论**。
+func (s *SecretdataFS) verifyManyWithTimeout(ctx context.Context, bv syncpkg.BatchVerifier,
+	items []syncpkg.VerifyItem, timeout time.Duration) []syncpkg.VerifyResult {
+	vctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return bv.VerifyMany(vctx, items)
 }

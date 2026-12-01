@@ -5,6 +5,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -54,6 +55,17 @@ type VerifyItem struct {
 
 // VerifyState 是单项校验结果。
 type VerifyState string
+
+// ErrStillInvisible 是「重校验时对象仍不可见」的哨兵（不是真不一致）。
+//
+// ★ 语义（用户裁定 2026-12-01）：百度新目录树对**已写入对象**的元数据/列举可见性可能长期滞后
+// （实测：`BaiduPCS-Go ls -l <容器>` 报 31066，但同一文件经 sproxy 完整下载成功且
+// SHA-256 与 meta.checksum 完全一致、分块成功率 100%）。
+// ⇒ 「不可见」**不代表内容丢失**，重传/等待即可收敛 ⇒ **不得计入失败次数**
+// （否则会被"远端迟迟不可见"耗尽重试额度，转 needs_human 后永远没人处理）。
+//
+// 调用方（issues.Manager）据此**只做退避重排、不累加 attempts**；真 Mismatch 仍照常计失败。
+var ErrStillInvisible = errors.New("sync: 对象仍不可见（元数据延迟，非内容丢失）")
 
 const (
 	// VerifyOK 表示对象存在且（在可判定时）内容摘要一致。
