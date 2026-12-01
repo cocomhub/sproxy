@@ -66,7 +66,7 @@ func (h *Handlers) volumeRouterViews(owner string) []volume.RouterView {
 //
 // 外部卷（无本地根）/ 未装配 / 尚无该 owner 目录 → nil（Router 视同未命中）。
 func (h *Handlers) existingVolumeTenant(volName, owner string) *storage.Tenant {
-	exists, err := h.volumeFileExists(volName, normalizeOwner(owner), ownerDirProbeRel)
+	exists, err := h.localVolumeFileExists(volName, normalizeOwner(owner), ownerDirProbeRel)
 	if err != nil || !exists {
 		return nil
 	}

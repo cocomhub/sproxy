@@ -288,7 +288,7 @@ type copyVolumeCtx struct {
 // 不一致 → targetOverwrite（镜像收敛）→ 继续走流式复制覆盖；否则 409（copy API 不覆盖
 // 用户内容）。返回 handled=true 表示已产出最终响应（调用方直接返回）。
 func (h *Handlers) checkCopyTarget(cvc *copyVolumeCtx, targetOverwrite bool) (int, mirrorCopyResponse, bool) {
-	if exists, eerr := h.volumeFileExists(cvc.toVol, cvc.owner, cvc.rel); eerr != nil {
+	if exists, eerr := h.localVolumeFileExists(cvc.toVol, cvc.owner, cvc.rel); eerr != nil {
 		h.logger.Error("copy: 探测目标卷失败", "file_name", cvc.remotePath, "to", cvc.toVol, "error", eerr)
 		return http.StatusInternalServerError, mirrorCopyResponse{Success: false, Message: "探测目标卷失败"}, true
 	} else if exists {

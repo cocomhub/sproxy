@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -535,6 +536,46 @@ func externalVolumeKey(v volume.Volume, owner, remotePath string) (string, bool)
 		return "", false
 	}
 	return loc.FSPath(), true
+}
+
+// ExternalProbe 报告外部卷上 owner 的 remotePath 是否存在（**只探存在性**）。
+//
+// 为什么不能复用 `ExternalStat`：那个方法的契约是「尽力给元信息」，探测失败也被吞成
+// `(-1, "", nil)`（= 不存在）。用它做 AD-4 唯一性查重会把「卷 IO/权限失败」当成
+// 「文件不存在」⇒ **放行覆盖写**（fail-open，实测 nightly s3 场景正是如此）。
+//
+// 本方法语义（fail-closed）：
+//   - 卷/后端未装配、未授权、非法路径 ⇒ (false, nil)（不误报冲突，后续路径自会报错）；
+//   - 明确不存在 ⇒ (false, nil)；
+//   - 探测过程中真出错 ⇒ (false, err)，调用方按 500 处理。
+func (o externalVolumeOps) ExternalProbe(ctx context.Context, owner, volName, remotePath string) (bool, error) {
+	h := o.h
+	if h.volSet == nil {
+		return false, nil
+	}
+	fsys, ok := h.externalFSFor(volName)
+	if !ok {
+		return false, nil
+	}
+	v, ok := h.volSet.ByName(volName)
+	if !ok || !v.Authorize(owner) {
+		return false, nil
+	}
+	key, ok := externalVolumeKey(v, owner, remotePath)
+	if !ok {
+		return false, nil // 非法路径：交由写入路径报 400，此处不误报冲突
+	}
+	e, serr := fsys.Stat(ctx, key)
+	if serr != nil {
+		if errors.Is(serr, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, serr // **真错误**：向上抛，调用方 fail-closed
+	}
+	if e == nil || e.IsDir {
+		return false, nil
+	}
+	return true, nil
 }
 
 // ExternalStat 实现 files.ExternalVolumeOps：外部卷对象元信息（明文 checksum 经 meta.Provider）。
