@@ -1,0 +1,396 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// 缓存「按原始文件聚合 + 分块进度网格」（设计
+// docs/designs/2026-12-01-cache-original-file-progress-grid.md）。
+//
+//	GET /api/cache/pools/{name}/files?volume=&prefix=&limit=&offset=
+//	GET /api/cache/pools/{name}/file?volume=&path=&basis=
+//
+// 语义：secretdata 卷（wrapper）的缓存条目是**密文 blob**；本视图经
+// `registry.BlobResolverBinding`（装配层按物理卷登记）把条目映射回**原始明文文件**与其
+// 逻辑区间（纯算术，不解密），再投影成 `progressgrid.Grid`（块状态 + 物理落点）。
+// 非 secretdata 卷（无解析器）按条目路径自身聚合（logical_volume == 物理卷）。
+//
+// 权限：admin（跨租户路径；只回显路径/偏移/状态，不回显内容）。
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/progressgrid"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
+)
+
+// cacheGridBasis 是默认网格粒度（4 MiB，与缓存窗口对齐；设计 §10 决策 1）。
+const cacheGridBasis = int64(4 << 20)
+
+// cacheFileView 是按原始文件聚合的一行。
+type cacheFileView struct {
+	Volume        string `json:"volume"`
+	LogicalVolume string `json:"logical_volume"`
+	Path          string `json:"path"`
+	Size          int64  `json:"size"`
+	CachedBytes   int64  `json:"cached_bytes"`
+	CoverageBP    int    `json:"coverage_bp"`
+	Entries       int    `json:"entries"`
+	Unresolved    int    `json:"unresolved"`
+}
+
+type cacheFilesResponse struct {
+	Pool   string          `json:"pool"`
+	Total  int             `json:"total"`
+	Offset int             `json:"offset"`
+	Limit  int             `json:"limit"`
+	Files  []cacheFileView `json:"files"`
+}
+
+// cacheFileGridResponse 是单文件网格响应。
+type cacheFileGridResponse struct {
+	Volume        string                 `json:"volume"`
+	LogicalVolume string                 `json:"logical_volume"`
+	Path          string                 `json:"path"`
+	Size          int64                  `json:"size"`
+	Basis         int64                  `json:"basis"`
+	Grid          progressgrid.Grid      `json:"grid"`
+	Unresolved    []cacheUnresolvedEntry `json:"unresolved,omitempty"`
+}
+
+// cacheUnresolvedEntry 是未能映射到原始文件的物理条目（显式可见，不静默隐藏）。
+type cacheUnresolvedEntry struct {
+	Physical string `json:"physical"`
+	Reason   string `json:"reason"`
+}
+
+// cachePiece 是「原始文件的一段已缓存区间」及其物理落点。
+type cachePiece struct {
+	logicalOffset int64
+	length        int64
+	ref           progressgrid.Ref
+}
+
+// cacheFileAgg 是聚合中间态。
+type cacheFileAgg struct {
+	volume        string
+	logicalVolume string
+	path          string
+	size          int64
+	pieces        []cachePiece
+	entries       int
+	unresolved    []cacheUnresolvedEntry
+}
+
+// cacheFilesHandler 处理 GET /api/cache/pools/{name}/files。
+func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.requireCacheAdmin(w, r, "cache_file_list") {
+		return
+	}
+	pool, ok := h.cachePoolByName(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	volume := strings.TrimSpace(q.Get("volume"))
+	prefix := strings.Trim(strings.TrimSpace(q.Get("prefix")), "/")
+	limit, offset := parseCachePage(q)
+	aggs, unresolved := h.aggregateCacheFiles(r.Context(), pool, volume, prefix)
+	files := make([]cacheFileView, 0, len(aggs))
+	for _, a := range aggs {
+		view := cacheFileView{
+			Volume: a.volume, LogicalVolume: a.logicalVolume, Path: a.path, Size: a.size,
+			Entries: a.entries, Unresolved: len(a.unresolved),
+		}
+		var covered int64
+		for _, p := range a.pieces {
+			covered += p.length
+		}
+		if covered > a.size {
+			covered = a.size
+		}
+		view.CachedBytes = covered
+		if a.size > 0 {
+			view.CoverageBP = int(covered * 10000 / a.size)
+		}
+		files = append(files, view)
+	}
+	_ = unresolved
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].LogicalVolume != files[j].LogicalVolume {
+			return files[i].LogicalVolume < files[j].LogicalVolume
+		}
+		return files[i].Path < files[j].Path
+	})
+	total := len(files)
+	offset, end := paginateCacheEntries(total, limit, offset)
+	sendJSONResponse(w, cacheFilesResponse{
+		Pool: r.PathValue("name"), Total: total, Offset: offset, Limit: limit,
+		Files: files[offset:end],
+	}, http.StatusOK)
+}
+
+// cacheFileGridHandler 处理 GET /api/cache/pools/{name}/file。
+func (h *Handlers) cacheFileGridHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.requireCacheAdmin(w, r, "cache_file_grid") {
+		return
+	}
+	pool, ok := h.cachePoolByName(w, r)
+	if !ok {
+		return
+	}
+	req, perr := parseCacheFileGridQuery(r)
+	if perr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": perr.Error()}, http.StatusBadRequest)
+		return
+	}
+	aggs, _ := h.aggregateCacheFiles(r.Context(), pool, req.volume, "")
+	target := findCacheFileAgg(aggs, req.volume, req.path, req.logicalVolume)
+	if target == nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "该文件在缓存中没有条目"}, http.StatusNotFound)
+		return
+	}
+	b := progressgrid.New(target.size, req.basis)
+	for _, p := range target.pieces {
+		ref := p.ref
+		b.SetRange(p.logicalOffset, p.length, "", &ref)
+	}
+	sendJSONResponse(w, cacheFileGridResponse{
+		Volume: target.volume, LogicalVolume: target.logicalVolume, Path: target.path,
+		Size: target.size, Basis: b.Basis(), Grid: b.Finish(), Unresolved: target.unresolved,
+	}, http.StatusOK)
+}
+
+// cacheFileGridQuery 是单文件网格的已解析参数。
+type cacheFileGridQuery struct {
+	volume        string
+	logicalVolume string
+	path          string
+	basis         int64
+}
+
+// parseCacheFileGridQuery 解析并校验查询参数（缺 volume/path ⇒ 错误）。
+func parseCacheFileGridQuery(r *http.Request) (cacheFileGridQuery, error) {
+	q := r.URL.Query()
+	req := cacheFileGridQuery{
+		volume:        strings.TrimSpace(q.Get("volume")),
+		logicalVolume: strings.TrimSpace(q.Get("logical_volume")),
+		path:          strings.Trim(strings.TrimSpace(q.Get("path")), "/"),
+		basis:         cacheGridBasis,
+	}
+	if req.volume == "" || req.path == "" {
+		return req, errors.New("必须指定 volume 与 path")
+	}
+	if v := strings.TrimSpace(q.Get("basis")); v != "" {
+		if n, err := parseInt64(v); err == nil && n > 0 {
+			req.basis = n
+		}
+	}
+	return req, nil
+}
+
+// findCacheFileAgg 按 (path, logicalVolume) 在聚合结果中定位文件。
+func findCacheFileAgg(aggs []*cacheFileAgg, volume, path, logicalVolume string) *cacheFileAgg {
+	for _, a := range aggs {
+		if a.path != path || (volume != "" && a.volume != volume) {
+			continue
+		}
+		if logicalVolume != "" && a.logicalVolume != logicalVolume {
+			continue
+		}
+		return a
+	}
+	return nil
+}
+
+// aggregateCacheFiles 把池内条目聚合到原始文件（按 volume/prefix 过滤）。
+//
+// 返回：按 (logicalVolume, path) 聚合的文件列表 + 全局未解析条目。
+func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, volume, prefix string) ([]*cacheFileAgg, []cacheUnresolvedEntry) {
+	byKey := map[string]*cacheFileAgg{}
+	var unresolved []cacheUnresolvedEntry
+	for _, e := range pool.Entries() {
+		if volume != "" && e.Volume != volume {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(e.Path, prefix) {
+			continue
+		}
+		binding, hasResolver := h.blobResolverFor(e.Volume)
+		if hasResolver {
+			agg, uerr := h.aggregateSecretdataEntry(ctx, binding, e)
+			if uerr != nil {
+				unresolved = append(unresolved, *uerr)
+				// 未解析条目仍归入「物理路径自身」的伪文件，避免从列表消失。
+				agg = plainAgg(e)
+				agg.unresolved = append(agg.unresolved, *uerr)
+			}
+			mergeCacheFileAgg(byKey, agg)
+			continue
+		}
+		mergeCacheFileAgg(byKey, plainAgg(e))
+	}
+	out := make([]*cacheFileAgg, 0, len(byKey))
+	for _, a := range byKey {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].logicalVolume != out[j].logicalVolume {
+			return out[i].logicalVolume < out[j].logicalVolume
+		}
+		return out[i].path < out[j].path
+	})
+	return out, unresolved
+}
+
+// mergeCacheFileAgg 把同键聚合合并（pieces/entries/unresolved 累加，size 取最大）。
+func mergeCacheFileAgg(byKey map[string]*cacheFileAgg, a *cacheFileAgg) {
+	key := a.logicalVolume + "\x00" + a.path
+	cur, ok := byKey[key]
+	if !ok {
+		byKey[key] = a
+		return
+	}
+	cur.entries += a.entries
+	cur.pieces = append(cur.pieces, a.pieces...)
+	cur.unresolved = append(cur.unresolved, a.unresolved...)
+	if a.size > cur.size {
+		cur.size = a.size
+	}
+}
+
+// plainAgg 是无解析器（或解析失败）时的聚合：条目路径自身即「原始文件」。
+func plainAgg(e cache.Entry) *cacheFileAgg {
+	size := e.Size
+	start := int64(0)
+	length := size
+	if e.Part != nil {
+		start = e.Part.Off
+		length = e.Part.End - e.Part.Off
+		if e.Part.End > size {
+			length = size - start
+		}
+	}
+	if length < 0 {
+		length = 0
+	}
+	return &cacheFileAgg{
+		volume: e.Volume, logicalVolume: e.Volume, path: e.Path, size: size, entries: 1,
+		pieces: []cachePiece{{
+			logicalOffset: start, length: length,
+			ref: progressgrid.Ref{
+				Volume: e.Volume, Path: e.Path, Offset: start, Length: length,
+				State: progressgrid.State(e.State), Kind: cacheEntryKind(e),
+			},
+		}},
+	}
+}
+
+// aggregateSecretdataEntry 把一条密文条目映射到原始文件与逻辑区间。
+func (h *Handlers) aggregateSecretdataEntry(ctx context.Context, binding registry.BlobResolverBinding, e cache.Entry) (*cacheFileAgg, *cacheUnresolvedEntry) {
+	rel := stripBlobPrefix(e.Path, binding.Prefix)
+	mapping, err := binding.Resolver.ResolveBlob(ctx, rel)
+	if err != nil {
+		return nil, &cacheUnresolvedEntry{Physical: e.Path, Reason: blobResolveReason(err)}
+	}
+	encStart, encEnd := entryCipherRange(e)
+	agg := &cacheFileAgg{
+		volume: e.Volume, logicalVolume: mapping.LogicalVolume, path: mapping.LogicalPath,
+		size: mapping.FileSize, entries: 1,
+	}
+	for _, r := range mapping.Ranges {
+		s, t := overlap(encStart, encEnd, r.EncOffset, r.EncOffset+r.EncSize)
+		if t <= s {
+			continue
+		}
+		agg.pieces = append(agg.pieces, cachePiece{
+			logicalOffset: r.OrigOffset + (s - r.EncOffset),
+			length:        t - s,
+			ref: progressgrid.Ref{
+				Volume: e.Volume, Path: e.Path, Offset: s, Length: t - s,
+				State: progressgrid.State(e.State), Kind: cacheEntryKind(e),
+			},
+		})
+	}
+	return agg, nil
+}
+
+// entryCipherRange 返回条目在物理 blob 内的密文区间（整块或窗口 Part）。
+func entryCipherRange(e cache.Entry) (start, end int64) {
+	if e.Part != nil {
+		return e.Part.Off, e.Part.End
+	}
+	return 0, e.Size
+}
+
+// stripBlobPrefix 剥掉目标卷内的路径前缀（`mydisk/s/...` 的 `s`）。
+func stripBlobPrefix(p, prefix string) string {
+	p = strings.Trim(strings.TrimPrefix(p, "/"), "/")
+	prefix = strings.Trim(prefix, "/")
+	if prefix == "" {
+		return p
+	}
+	if strings.HasPrefix(p, prefix+"/") {
+		return p[len(prefix)+1:]
+	}
+	return p
+}
+
+// overlap 返回两区间交集 [s,t)。
+func overlap(aStart, aEnd, bStart, bEnd int64) (int64, int64) {
+	s := max(aStart, bStart)
+	t := max(min(aEnd, bEnd), s)
+	return s, t
+}
+
+// cacheEntryKind 把条目形态映射为落点类型（window/whole）。
+func cacheEntryKind(e cache.Entry) string {
+	if e.Part != nil {
+		return "window"
+	}
+	return "whole"
+}
+
+// blobResolveReason 提取固定类别原因（未知错误归类 unresolved）。
+func blobResolveReason(err error) string {
+	var rerr *syncpkg.BlobResolveError
+	if errors.As(err, &rerr) && rerr.Reason != "" {
+		return rerr.Reason
+	}
+	if errors.Is(err, syncpkg.ErrBlobUnresolved) {
+		return "not_found"
+	}
+	return "unresolved"
+}
+
+// blobResolverFor 返回物理卷的解析器绑定（未装配卷集/未登记 ⇒ false）。
+func (h *Handlers) blobResolverFor(volume string) (registry.BlobResolverBinding, bool) {
+	set := h.volSet
+	if set == nil {
+		return registry.BlobResolverBinding{}, false
+	}
+	return set.BlobResolver(volume)
+}
+
+// parseInt64 解析十进制 int64（空/非法 ⇒ 错误）。
+func parseInt64(s string) (int64, error) {
+	var n int64
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, errors.New("not a number")
+		}
+		n = n*10 + int64(c-'0')
+		if n < 0 {
+			return 0, errors.New("overflow")
+		}
+	}
+	if s == "" {
+		return 0, errors.New("empty")
+	}
+	return n, nil
+}

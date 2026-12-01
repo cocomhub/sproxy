@@ -1,0 +1,254 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
+)
+
+const (
+	testBlobVolume  = "mydisk"
+	testBlobPrefix  = "s"
+	testBlobLogical = "jav/makers/example/EXAMPLE-001/EXAMPLE-001.mp4"
+)
+
+// fakeBlobResolver 是测试用解析器：`s/.../good-*` 映射到固定原始文件；`bad-*` 未解析。
+type fakeBlobResolver struct {
+	fileSize int64
+}
+
+func (f *fakeBlobResolver) ResolveBlob(_ context.Context, physicalPath string) (syncpkg.BlobMapping, error) {
+	if strings.HasPrefix(path.Base(physicalPath), "good") {
+		return syncpkg.BlobMapping{
+			LogicalVolume: "baidu", LogicalPath: testBlobLogical, FileSize: f.fileSize,
+			ChunkIndex: 0, ChunkOffset: 0, ChunkOrigSize: f.fileSize,
+			Ranges: []syncpkg.BlobRange{
+				{EncOffset: 0, EncSize: 4 << 20, OrigOffset: 0, OrigSize: 4 << 20},
+				{EncOffset: 4 << 20, EncSize: 4 << 20, OrigOffset: 4 << 20, OrigSize: 4 << 20},
+			},
+		}, nil
+	}
+	return syncpkg.BlobMapping{}, &syncpkg.BlobResolveError{Reason: "not_found"}
+}
+
+// newCacheFilesHandlers 构造带解析器登记卷集的 handler（resolver 绑定物理卷 mydisk/s）。
+func newCacheFilesHandlers(t *testing.T, w *cacheWiring, withResolver bool) *Handlers {
+	t.Helper()
+	vs := registry.NewSet([]volume.Volume{
+		{Name: "main"},
+		{Name: testBlobVolume, Type: "baidupcs"},
+		{Name: "ext", Type: "webdav", DirectLink: true},
+	}, map[string]*storage.Root{}, nil, nil, "main")
+	t.Cleanup(func() { _ = vs.Close() })
+	if withResolver {
+		vs.RegisterBlobResolver(testBlobVolume, testBlobPrefix, &fakeBlobResolver{fileSize: 8 << 20})
+	}
+	return &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+}
+
+// cacheFilesRoutes 注册两条只读路由（裸 mux，聚焦响应契约）。
+func cacheFilesRoutes(h *Handlers) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/cache/pools/{name}/files", h.cacheFilesHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/file", h.cacheFileGridHandler)
+	return mux
+}
+
+func doCacheFiles(t *testing.T, h *Handlers, role, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	cacheFilesRoutes(h).ServeHTTP(rr, cacheAdminReq(t, role, http.MethodGet, target, ""))
+	return rr
+}
+
+// TestCacheFilesAPI_AggregatesSecretdataToOriginalFile 锁定：密文条目 → 原始文件聚合
+// （覆盖率/条目数/未解析计数），以及非 secretdata 卷按路径自身聚合。
+func TestCacheFilesAPI_AggregatesSecretdataToOriginalFile(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	// 整块（8 MiB，覆盖整个原始文件）。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 8 << 20, State: cache.StateClean,
+	})
+	// 窗口片段（1 MiB，重复覆盖 0–1 MiB，不增加覆盖率）。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/ab/cd/good2", Size: 8 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 0, Off: 0, End: 1 << 20},
+	})
+	// 未解析条目（不同容器）。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/zz/yy/bad", Size: 1 << 20, State: cache.StateClean,
+	})
+	// 非 secretdata 卷条目（无解析器 ⇒ 路径自身）。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, true)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin), "/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheFilesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// 原始文件（1 条）+ 未解析物理条目（1 条）+ 普通卷（1 条）。
+	if resp.Total != 3 {
+		t.Fatalf("total = %d, want 3（files=%+v）", resp.Total, resp.Files)
+	}
+	byPath := map[string]cacheFileView{}
+	for _, f := range resp.Files {
+		byPath[f.LogicalVolume+":"+f.Path] = f
+	}
+	orig, ok := byPath["baidu:"+testBlobLogical]
+	if !ok {
+		t.Fatalf("缺少原始文件聚合行：%+v", resp.Files)
+	}
+	if orig.Size != 8<<20 || orig.CachedBytes != 8<<20 || orig.CoverageBP != 10000 {
+		t.Fatalf("原始文件 = %+v, want size/covered=8MiB 100%%", orig)
+	}
+	if orig.Entries != 2 || orig.Unresolved != 0 {
+		t.Fatalf("原始文件 entries/unresolved = %d/%d, want 2/0", orig.Entries, orig.Unresolved)
+	}
+	plain, ok := byPath["ext:alice/user/a.bin"]
+	if !ok || plain.CachedBytes != 10 || plain.Entries != 1 {
+		t.Fatalf("普通卷聚合 = %+v", plain)
+	}
+	bad, ok := byPath["mydisk:s/zz/yy/bad"]
+	if !ok || bad.Unresolved != 1 {
+		t.Fatalf("未解析条目应保留并标注：%+v", bad)
+	}
+	// 非 admin ⇒ 403。
+	if rr := doCacheFiles(t, h, string(accesskey.RoleUser), "/api/cache/pools/"+cacheWiringTestPool+"/files"); rr.Code != http.StatusForbidden {
+		t.Fatalf("非 admin = %d, want 403", rr.Code)
+	}
+}
+
+// TestCacheFileGridAPI_MapsLogicalRanges 锁定单文件网格：逻辑区间/填充/物理落点/未解析列表。
+func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	// 只缓存了 blob 的前 4 MiB（窗口 Part）⇒ 原始文件前 4 MiB done，其余 pending。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 8 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/zz/yy/bad", Size: 1 << 20, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, true)
+
+	target := "/api/cache/pools/" + cacheWiringTestPool + "/file?volume=" + testBlobVolume +
+		"&path=" + testBlobLogical + "&basis=" + "4194304"
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin), target)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("grid = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheFileGridResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Size != 8<<20 || resp.Grid.Total != 8<<20 || len(resp.Grid.Cells) != 2 {
+		t.Fatalf("grid = %+v, want 2 格 / 8MiB", resp.Grid)
+	}
+	c0, c1 := resp.Grid.Cells[0], resp.Grid.Cells[1]
+	if c0.State != "done" || c0.Filled != 4<<20 || len(c0.Refs) != 1 {
+		t.Fatalf("cell0 = %+v, want done/4MiB/1 ref", c0)
+	}
+	if c1.State != "pending" || c1.Filled != 0 {
+		t.Fatalf("cell1 = %+v, want pending", c1)
+	}
+	if c0.Refs[0].Volume != testBlobVolume || c0.Refs[0].Path != "s/ab/cd/good" || c0.Refs[0].Kind != "window" {
+		t.Fatalf("cell0.ref = %+v", c0.Refs[0])
+	}
+	// 未解析条目（不同容器）不进入该文件的网格，但会在文件聚合行里计数。
+	if len(resp.Unresolved) != 0 {
+		t.Fatalf("该文件不应含未解析条目：%+v", resp.Unresolved)
+	}
+	// 缺失文件 ⇒ 404；缺参数 ⇒ 400。
+	if rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/file?volume="+testBlobVolume+"&path=nope"); rr.Code != http.StatusNotFound {
+		t.Fatalf("缺失文件 = %d, want 404", rr.Code)
+	}
+	if rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/file?volume="+testBlobVolume); rr.Code != http.StatusBadRequest {
+		t.Fatalf("缺 path = %d, want 400", rr.Code)
+	}
+}
+
+// TestCacheFileGridAPI_PlainVolumeWithoutResolver 锁定无解析器卷：路径自身即原始文件。
+func TestCacheFileGridAPI_PlainVolumeWithoutResolver(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, false)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/file?volume=ext&path=alice/user/a.bin&basis=16")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("grid = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheFileGridResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.LogicalVolume != "ext" || resp.Size != 10 || resp.Grid.Covered != 10 {
+		t.Fatalf("plain grid = %+v", resp)
+	}
+	if resp.Grid.Cells[0].State != "done" {
+		t.Fatalf("cell0 = %+v, want done", resp.Grid.Cells[0])
+	}
+}
+
+// TestBlobResolveReason 锁定错误归类（固定类别，供 UI 文案）。
+func TestBlobResolveReason(t *testing.T) {
+	t.Parallel()
+	if got := blobResolveReason(&syncpkg.BlobResolveError{Reason: "too_many_candidates"}); got != "too_many_candidates" {
+		t.Fatalf("reason = %q", got)
+	}
+	if got := blobResolveReason(syncpkg.ErrBlobUnresolved); got != "not_found" {
+		t.Fatalf("generic reason = %q", got)
+	}
+	if got := blobResolveReason(context.Canceled); got != "unresolved" {
+		t.Fatalf("unknown reason = %q", got)
+	}
+}
+
+// TestParseTargetSpec 锁定 target 规格解析（卷名 + 子路径前缀）。
+func TestParseTargetSpec(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ in, vol, prefix string }{
+		{"mydisk/s", "mydisk", "s"},
+		{"mydisk", "mydisk", ""},
+		{"/mydisk/s/", "mydisk", "s"},
+		{"local", "local", ""},
+		{"", "", ""},
+		{"mydisk/s/deep", "mydisk", "s/deep"},
+	}
+	for _, c := range cases {
+		vol, prefix := registry.ParseTargetSpec(c.in)
+		if vol != c.vol || prefix != c.prefix {
+			t.Fatalf("ParseTargetSpec(%q) = (%q,%q), want (%q,%q)", c.in, vol, prefix, c.vol, c.prefix)
+		}
+	}
+}
