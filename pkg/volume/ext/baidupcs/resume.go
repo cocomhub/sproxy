@@ -15,7 +15,7 @@ func (l *Layout) resumePath(key string) string {
 	return filepath.Join(l.Resume, l.SanitizeKey(key)+".json")
 }
 
-// SaveResume 原子写断点状态：先写 tmp 再 rename（仿 pkg/store 原子写模式），
+// SaveResume 原子写断点状态：先写 tmp 再 rename（仿 pkg/state 的原子写模式），
 // 避免崩溃/中断时留下半截 JSON。
 func (l *Layout) SaveResume(key string, state any) error {
 	if state == nil {
