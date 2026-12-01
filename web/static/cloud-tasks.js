@@ -652,6 +652,15 @@ function ctArtifactsBadgeHtml(t) {
     '产物已清理' + when + '</span>';
 }
 
+// ctLocationText 返回内容落点的**人类可读**说明（纯函数）：
+// 转存 ⇒ `<卷>:<路径>`（卷内副本，删任务不删它）；仅 cloud 桶 ⇒ 明确是临时目录；已清理 ⇒ 标明。
+function ctLocationText(t) {
+  const tr = t && t.transfer;
+  if (tr && tr.volume && tr.path) return ctEsc(tr.volume + ':' + tr.path + '（卷内副本，删除任务不会删除）');
+  if (t && t.artifacts_removed) return ctEsc('产物已清理（记录保留；需要内容请换链接重下）');
+  return ctEsc('cloud 桶临时目录（未转存；删除任务或到期即清理）');
+}
+
 // ctDetailFields 返回详情面板的**固定字段**（顺序稳定、label 对齐；value 支持 HTML 片段）。
 // 纯函数（供 node --test 与渲染共用）：不读 DOM、不读全局。
 function ctDetailFields(t) {
@@ -683,6 +692,7 @@ function ctDetailFields(t) {
       ? ctEsc(d.partial_path + '（' + Math.round((d.partial_size || 0) / 1048576) + ' MiB）') : '-' },
     { label: '源 URL', value: ctEsc(t.url || '-') },
     { label: '转存目标', value: ctEsc(transfer) },
+    { label: '落点', value: ctLocationText(t) },
     { label: '校验和', value: ctEsc(t.checksum || '-') },
     { label: 'ETag', value: ctEsc(t.etag || '-') },
     { label: '创建时间', value: ctEsc(String(t.created_at || '-').slice(0, 19).replace('T', ' ')) },
@@ -863,6 +873,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ctClassRetryPayloads: ctClassRetryPayloads,
     ctDetailHtml: ctDetailHtml,
     ctDetailFields: ctDetailFields,
+    ctLocationText: ctLocationText,
     ctStageBarHtml: ctStageBarHtml,
     ctArtifactsBadgeHtml: ctArtifactsBadgeHtml,
     ctRawJson: ctRawJson,

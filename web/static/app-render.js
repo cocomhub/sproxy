@@ -704,6 +704,45 @@
   // 状态机：completed → 下载到本地 + 删除；failed/cancelled → 恢复 + 删除；pending/downloading
   // → 取消。展示 id = 'cloud-task-' + 服务端真实 id；委托侧经 app.js stripCloudId 剥前缀后
   // 调 sc.cloud.*（真实 id 形如 cloud-<8hex>-<seq>）。
+  // cloudLocation 返回任务**内容的落点**描述（纯函数，node:test 可直测）：
+  //   - 转存目标：`<卷>:<路径>`（卷内容，**删除任务不会删除**）；
+  //   - 只有 cloud 桶：显式说明是服务端临时目录（删除任务/到期即清理）；
+  //   - 产物已按保留策略清理：明确"已清理"（记录仍可查）。
+  // 返回 { kind: 'transfer'|'bucket'|'removed', text, volume, path }。
+  function cloudLocation(raw) {
+    const t = raw || {};
+    const tr = t.transfer || null;
+    const volume = tr && tr.volume ? String(tr.volume) : '';
+    const path = tr && tr.path ? String(tr.path) : '';
+    if (t.artifacts_removed) {
+      if (volume && path) {
+        return { kind: 'transfer', text: volume + ':' + path, volume: volume, path: path };
+      }
+      return { kind: 'removed', text: '产物已清理（记录保留）', volume: '', path: '' };
+    }
+    if (volume && path) {
+      return { kind: 'transfer', text: volume + ':' + path, volume: volume, path: path };
+    }
+    return { kind: 'bucket', text: 'cloud 桶临时目录（未转存；删除任务即丢失）', volume: '', path: '' };
+  }
+
+  // cloudLocationHtml 渲染落点标签：转存 ⇒ 「转存至 <卷>:<路径>」+ 复制；纯桶 ⇒ 灰色提示。
+  // 用户实测（2026-12-01）：「下载完成但找不到文件」——落点必须在行上直接可见。
+  function cloudLocationHtml(raw) {
+    const loc = cloudLocation(raw);
+    if (loc.kind === 'transfer') {
+      return '<span class="cloud-loc cloud-loc-transfer" title="卷内副本；删除任务不会删除它">转存至 ' +
+        escHtml(loc.text) + '</span>' +
+        '<button class="btn btn-sm btn-secondary cloud-loc-copy" data-loc="' + escHtml(loc.text) +
+        '" style="margin-left:4px;">复制路径</button>';
+    }
+    if (loc.kind === 'removed') {
+      return '<span class="cloud-loc cloud-loc-removed" title="按保留策略清理">' + escHtml(loc.text) + '</span>';
+    }
+    return '<span class="cloud-loc cloud-loc-bucket" title="未配置转存；内容只在服务端 cloud 桶">' +
+      escHtml(loc.text) + '</span>';
+  }
+
   function _cloudTaskActions(it) {
     const st = it.status;
     const raw = (it.meta && it.meta.raw) || {};
@@ -726,16 +765,20 @@
       // 「非 cleaned」一律保留下载——failed=删失败=文件仍在盘可下载；''/pending/skipped
       // = 未清理/无需清理=文件存在。若后端将来新增状态，须在此处同步映射（禁止静默
       // 只匹配单值后漏分支重演 404 误导）。
-      const cleaned = raw.cleanup_status === 'cleaned';
+      const cleaned = raw.cleanup_status === 'cleaned' || raw.artifacts_removed === true;
       const transferURL = raw.transfer_url || '';
       if (!cleaned) {
         a += '<button class="btn btn-primary btn-sm cloud-download-btn" data-id="' + escHtml(id) + '" data-filename="' + escHtml(filename) + '" data-checksum="' + escHtml(checksum) + '" style="margin-right:4px;">下载到本地</button>';
+      } else if (raw.artifacts_removed === true) {
+        a += '<span style="font-size:11px;color:var(--text-muted);margin-right:4px;">产物已清理</span>';
       } else {
         a += '<span style="font-size:11px;color:var(--text-muted);margin-right:4px;">已清理(save=false)</span>';
       }
-      if (transferURL) {
-        // P1：clipboard 非 HTTPS 源会拒绝——必须 await + 失败回退提示，否则静默显示
-        // 「已复制」误导（review 4：clipboard.writeText 未 await 无 catch）。
+      // **落点必须清晰可见**（2026-12-01）：转存 ⇒ 卷:路径 + 复制；纯桶 ⇒ 明确说明是临时目录。
+      a += cloudLocationHtml(raw) + ' ';
+      if (transferURL && !cloudLocation(raw).volume) {
+        // 兼容：只有 transfer_url、没有结构化 transfer（旧记录）。P1：clipboard 非 HTTPS 源会拒绝
+        // —— 事件委托侧 await + 失败回退提示。
         a += '<span title="' + escHtml(transferURL) + '" style="font-size:11px;color:var(--text-secondary);margin-right:4px;cursor:pointer;" class="cloud-transfer-url-text" data-url="' + escHtml(transferURL) + '">转存:' + escHtml(transferURL) + '</span>';
       }
       // B5-M3：completed+damaged 可经后端 ResumeTask 重下自愈（manager_lifecycle.go 放行
@@ -1176,6 +1219,7 @@
     auditTableHtml, volumesTableHtml, topologyEdgeColor, topologySvg,
     federationNodesHtml, federationServicesHtml,
     statusText, buildIntegrityBadge, buildProgressBar, cloudTaskActions, buildCloudTaskTableHtml,
+    cloudLocation, cloudLocationHtml,
     cloudGroupActions, buildCloudGroupTableHtml, buildVersionTableHtml,
     syncStatusText, buildSyncRowMeta, syncCarrierText, meshStatusHtml,
     TRANSFER_CHANNELS, filterTransferItems, buildTransferRowHtml, buildTransferListHtml,

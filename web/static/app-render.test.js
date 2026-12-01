@@ -684,3 +684,36 @@ test('buildMetaReadHtml 读区展示解码 URL', () => {
   assert.ok(html.includes('中文.mp4'), '读区应显示解码可见字符');
   assert.ok(!html.includes('%E4%B8%AD'), '读区不应残留编码');
 });
+
+// cloudLocation / cloudLocationHtml：用户实测「下载完成但找不到文件」（2026-12-01）——
+// 落点必须在行上直接可见，且区分「卷内副本（删任务不删）」与「cloud 桶临时目录」。
+test('cloudLocation 三种落点：转存/临时桶/已清理', () => {
+  assert.deepStrictEqual(r.cloudLocation({ transfer: { volume: 'baidu', path: 'jav/a.mp4' } }),
+    { kind: 'transfer', text: 'baidu:jav/a.mp4', volume: 'baidu', path: 'jav/a.mp4' });
+  assert.strictEqual(r.cloudLocation({}).kind, 'bucket');
+  assert.strictEqual(r.cloudLocation({ artifacts_removed: true }).kind, 'removed');
+  // 已清理但仍有转存 ⇒ 内容在卷里（应显示为 transfer，而不是"已清理"）
+  assert.strictEqual(r.cloudLocation({ artifacts_removed: true, transfer: { volume: 'v', path: 'p' } }).kind, 'transfer');
+});
+
+test('cloudLocationHtml 给出可复制路径；纯桶明确警示临时性', () => {
+  const t = r.cloudLocationHtml({ transfer: { volume: 'v', path: 'p/a.bin' } });
+  assert.match(t, /转存至 v:p\/a\.bin/);
+  assert.match(t, /cloud-loc-copy/);
+  const b = r.cloudLocationHtml({});
+  assert.match(b, /cloud-loc-bucket/);
+  assert.match(b, /cloud 桶临时目录/);
+  const rem = r.cloudLocationHtml({ artifacts_removed: true });
+  assert.match(rem, /cloud-loc-removed/);
+});
+
+test('cloudTaskActions completed + artifacts_removed ⇒ 不提供下载，仍显示落点', () => {
+  const html = r.cloudTaskActions('cloud-1', 'a.bin', 'completed', 'sum', {
+    artifacts_removed: true, transfer: { volume: 'baidu', path: 'jav/a.bin' },
+  });
+  assert.ok(!html.includes('cloud-download-btn'), '产物已清理时不得提供下载（会 410）');
+  assert.match(html, /转存至 baidu:jav\/a\.bin/);
+  const noTransfer = r.cloudTaskActions('cloud-2', 'b.bin', 'completed', 'sum', { artifacts_removed: true });
+  assert.ok(!noTransfer.includes('cloud-download-btn'));
+  assert.match(noTransfer, /cloud 桶临时目录|产物已清理/);
+});

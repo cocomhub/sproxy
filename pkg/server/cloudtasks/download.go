@@ -574,12 +574,19 @@ func (s *Service) CancelTask(w http.ResponseWriter, r *http.Request, owner strin
 // DeleteTask 处理 DELETE /api/cloud/tasks/{id}。
 func (s *Service) DeleteTask(w http.ResponseWriter, r *http.Request, owner string) {
 	id := r.PathValue("id")
+	// 删除前拍快照：删除会连 cloud 桶产物一起清掉（转存到卷的副本不受影响），
+	// 审计里必须留下「删了什么、当时在哪」——否则事后无法回答"文件最后在哪、保存了吗"
+	// （2026-12-01 用户实测提问）。
+	detail := ""
+	if snap, ok := s.deps.Tasks.SnapshotTask(id, owner); ok && snap != nil {
+		detail = cloudDeleteAuditDetail(snap)
+	}
 	if err := s.deps.Tasks.DeleteTask(id, owner); err != nil {
 		s.deps.Audit.Record(r.Context(), "cloud_delete", "task", id, auditResultError, err.Error())
 		s.writeJSON(w, map[string]string{"error": err.Error()}, http.StatusNotFound)
 		return
 	}
-	s.deps.Audit.Record(r.Context(), "cloud_delete", "task", id, auditResultSuccess, "")
+	s.deps.Audit.Record(r.Context(), "cloud_delete", "task", id, auditResultSuccess, detail)
 	// （历史坑）此处曾额外记一条 `cloud_group_delete`，object 是**任务 ID** ✗：
 	// 既误导取证（任务删除被当成组删除），又让真正的组删除无痕。已移入组删除入口。
 	s.writeJSON(w, map[string]string{"status": "deleted"}, http.StatusOK)
@@ -607,4 +614,33 @@ func (s *Service) ResumeTask(w http.ResponseWriter, r *http.Request, owner strin
 		return
 	}
 	s.writeJSON(w, map[string]string{"status": "resumed"}, http.StatusOK)
+}
+
+// cloudDeleteAuditDetail 生成删除审计的取证摘要（JSON，超长截断）：文件名/大小/当时状态/
+// 转存目标（**删除任务不会删卷里的转存副本**）/ 产物是否已被保留策略清理。
+func cloudDeleteAuditDetail(t *cloud.CloudTask) string {
+	if t == nil {
+		return ""
+	}
+	transfer := ""
+	if t.Transfer != nil {
+		transfer = t.Transfer.Volume + ":" + t.Transfer.Path
+	}
+	payload := map[string]any{
+		"file":              t.Filename,
+		"size":              t.TotalSize,
+		"status":            t.Status,
+		"transfer":          transfer,
+		"saved_in_volume":   transfer != "",
+		"artifacts_removed": t.ArtifactsRemoved,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	const maxDetail = 512
+	if len(b) > maxDetail {
+		return string(b[:maxDetail]) + "…"
+	}
+	return string(b)
 }

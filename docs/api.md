@@ -840,6 +840,19 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 > 设计原则（用户 2026-11-26）：一个操作只控制一个行为——取消不再顺带"删文件 + 归还配额"，
 > 避免副作用影响其它状态流转（续传 / 仅重做转存 / 删除）。
 
+**任务产物在哪、删除后还剩什么**（2026-12-01 明确）：
+
+| 产物 | 位置 | `DELETE /api/cloud/tasks/{id}` 时 | 过期清理时 |
+|---|---|---|---|
+| 下载产物（cloud 桶副本） | `<storage_root>/<owner>/cloud/<taskID>/<filename>`（及同目录 `.partial`/`.hybrid`） | **删除** | 按产物保留期**删除**（记录保留，见 `cloud_task_record_ttl`） |
+| 转存副本（`transfer` 目标） | 目标卷 `<volume>:<path>`（**卷内容，不归任务所有**） | **保留** | **保留** |
+| 任务记录 | `<storage_root>/<owner>/meta/cloud/<taskID>.json` | 删除 | 默认**永不删除**（`cloud_task_record_ttl=0`） |
+
+> 因此：只要任务配置了 `transfer`（转存到卷），删除任务**不会**丢失内容——文件在目标卷里
+> （任务记录的 `transfer` 字段 / 删除审计的 `transfer`+`saved_in_volume` 可查）。仅 `save=true`
+> 而没有转存的任务，其内容只在 cloud 桶临时目录，删除后**不存在任何副本**。
+> 删除审计（`action=cloud_delete`）会带一条 JSON 取证摘要：`file/size/status/transfer/saved_in_volume/artifacts_removed`。
+
 #### 请求体新增字段（2026-11-21，成功率闭环）
 
 `POST /api/cloud/download` 与 `POST /api/cloud/download/batch` 支持：
