@@ -60,13 +60,29 @@
     return true;
   }
 
-  function setState(kind, text) {
+  /**
+   * 服务端/网络错误 → 用户可读文案 + 技术口径 + 是否值得重试。
+   *
+   * 此前横幅直接把 `err.message` 拼进去 ⇒ 用户看到「同步任务加载失败：sync not configured」
+   * 这类中英混杂、且语义错误（"未配置"不是"失败"）的提示。统一走 `v2errorText.classify`：
+   * 用户语言进正文，原文进 title（排障线索不丢），并按 kind 决定是否给重试。
+   */
+  function errInfo(e, op) {
+    var core = window.v2errorText;
+    var raw = (e && e.message) || (typeof e === 'string' ? e : '');
+    if (!core) { return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true }; }
+    var info = core.classify(raw, op);
+    return { text: core.format(info), tech: info.tech, retryable: core.retryable(info.kind) };
+  }
+
+  function setState(kind, text, tech) {
     var box = el('v2-tf-state');
     if (!box) { return; }
-    if (!kind) { box.hidden = true; box.textContent = ''; return; }
+    if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
     box.textContent = text;
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function actionBtn(text, handler) {
@@ -315,7 +331,10 @@
         state.groupMeta = meta;
         renderGroups();
       })
-      .catch(function (e) { setGroupState('error', '任务组加载失败：' + (e.message || e)); });
+      .catch(function (e) {
+        var info = errInfo(e, '任务组加载');
+        setGroupState('error', info.text, info.tech);
+      });
   }
 
   /** 任务组「已加载 / 共 N」+ 加载更多。 */
@@ -327,7 +346,7 @@
     if (label) { label.textContent = pg.loadedText(meta); }
   }
 
-  function setGroupState(kind, text) {
+  function setGroupState(kind, text, tech) {
     var box = el('v2-grp-state');
     if (!box) { return; }
     if (!kind) { box.hidden = true; box.textContent = ''; return; }
@@ -446,16 +465,20 @@
         state.syncs = (body && (body.tasks || body.items)) || [];
         renderSyncs();
       })
-      .catch(function (e) { setSyncState('error', '同步任务加载失败：' + (e.message || e)); });
+      .catch(function (e) {
+        var info = errInfo(e, '同步任务加载');
+        setSyncState('error', info.text, info.tech);
+      });
   }
 
-  function setSyncState(kind, text) {
+  function setSyncState(kind, text, tech) {
     var box = el('v2-sync-state');
     if (!box) { return; }
-    if (!kind) { box.hidden = true; box.textContent = ''; return; }
+    if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
     box.textContent = text;
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function openSyncDialog() { var d = el('v2-sync-backdrop'); if (d) { d.hidden = false; el('v2-sync-remote').focus(); } }
@@ -503,7 +526,8 @@
         render();
       })
       .catch(function (e) {
-        setState('error', '云端任务加载失败：' + (e.message || e));
+        var info = errInfo(e, '云端任务加载');
+        setState('error', info.text, info.tech);
       })
       .then(function () { state.loading = false; });
     loadGroups(append);
