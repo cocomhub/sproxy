@@ -49,8 +49,8 @@ gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs | grep -E '^.+ok\s+\S+\s+
 | --- | --- | --- | --- |
 | Test (windows) | 748s | **189s** | -75% |
 | Test (ubuntu, +Vault) | 487s | **133s** | -73% |
-| Test Heavy (race) / (windows, race) | —（原含在 Test 内） | 362s / 374s | **新的热点** |
-| UI E2E Tests | 336s | **428s** | 波动（Playwright 用例数增长） |
+| Test Heavy (race) / (windows, race) | —（原含在 Test 内） | 362→424s / 374s | 新的热点；第四轮再拆两段（§7） |
+| UI E2E Tests | 336s | 428s → **233s** | 第三轮：复用进程级 browser（每用例独立 context） |
 | E2E (windows) | 381s | 384s | — |
 | Test Sub-Modules | 588s | **322s** | -45%（baidupcs 292s → 6s） |
 | Lint | 266s | 227s | -15%（check-latest 去除） |
@@ -142,7 +142,7 @@ Test Sub-Modules：`pkg/volume/ext/baidupcs` **292.6s**，其余 18 个模块合
 2. `ci-docs-only.yml` 的同名占位 job（否则纯文档 PR 的占位检查不全 ⇒ 卡合并）；
 3. 本文件 §2 基线表（让下次优化的对照仍然有效）。
 
-## 6. 第三轮：UI E2E 复用进程级 browser（2026-12-01，PR #1432）
+## 6. 第三轮：UI E2E 复用进程级 browser（2026-12-01，PR #1439）
 
 **问题**：`pageFixture` 被 146 个用例调用，每个都 `playwright.Run()`（起 driver 子进程）+
 `Chromium.Launch()`（起浏览器），单次 ~1.5–2.5s ⇒ 光启动开销就 ~4 分钟；CI 上 UI E2E 388–428s。
@@ -169,7 +169,34 @@ cookie/localStorage/route 全部销毁），共享的 browser 进程保留给其
 **注意**：`i18n_e2e_test.go` 原本自己 `playwright.Run()` + `Launch()`，已改为共用
 `pageFixture`（否则它会额外再起一个 driver+browser，且绕开 R64 的「缺失即 Fatal」口径）。
 
-## 7. 复用手法
+## 7. 第四轮：Test Heavy 再拆两段（2026-12-01）
+
+**问题**：第三轮把 UI E2E 从 388s 压到 233s 后，`Test Heavy`（424–468s）成了唯一决定项 ——
+655s 的 wall 里它占 70%+。它内部跑 24 个包：`secretdata` 356s、`cache` 307s、`server` 198s。
+
+**关键判断**：`go test` 默认 `-p = NumCPU`，**包级并行早已生效**（sum 913s 但 wall 466s）。
+所以「再拆 job」的收益**不来自并行度**，而只来自「两段各拿一台 2 核 runner」——
+必须实测确认这个收益真实存在才做。
+
+**实测（本机 `-race -cpu 2 -parallel 2`，模拟 CI 2 核）**：
+
+| 段 | 内容 | 耗时 |
+| --- | --- | --- |
+| A | `pkg/volume/secretdata` | 247s |
+| B | `pkg/volume/cache` + `pkg/server(/.*)?`（23 包） | 175s |
+| A+B 同机串行 | — | 422s |
+
+⇒ 拆开后 wall = max(A, B) 而非 A+B ⇒ **CI 上应降到 ~A（受 runner 单核速影响）**。
+
+**改动**：`test-heavy` 保留 A 段（`TEST_INCLUDE="pkg/volume/secretdata"`），新增
+`Test Heavy Server (race)` 跑 B 段；windows 侧同样新增 `Test Heavy Server (windows, race)`。
+覆盖各写一份（`heavy-secretdata.out` / `heavy-server.out`），Sonar 按 `*.out` 取并集，口径不变；
+`sonar.needs` 增加新 job。`ci-docs-only.yml` 同步两个同名占位 job。
+
+**副作用（需知）**：job 数从 15 → 17，**runner-min 总量上升**（两段各自 setup-go/prepare），
+换来的是关键路径下降。私有仓按分钟计费时需权衡；本仓为 public 仓，按 wall 优先。
+
+## 8. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。
