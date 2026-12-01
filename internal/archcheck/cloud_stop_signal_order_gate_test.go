@@ -20,7 +20,7 @@ import (
 // 变异：把 `signalStoppedLocked` 移到 `releaseAbandonedTaskScope` 之前 ⇒ 本门禁红。
 func TestCloudStopSignalAfterRelease(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(moduleRoot(t), "pkg", "cloud", "manager_task.go")
+	path := filepath.Join(moduleRoot(t), "pkg", "cloud", "manager_download.go")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("读取 %s: %v", path, err)

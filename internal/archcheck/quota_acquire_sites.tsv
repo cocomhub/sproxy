@@ -10,7 +10,8 @@
 #             **锁内 + 校验用途**（`LedgerCounter.addWithinLock`：c.mu 内做父链上限校验）
 #   pending = 待收敛（**真实预留路径**，需补 ctx 后改走 WaitReserve）—— 当前 **0**（W1 获取入口收敛完成 ✓）
 # 格式：<文件>	<调用点数>	<whitelist>	<class>
-pkg/cloud/manager_task.go	3	no	probe
+pkg/cloud/manager_task.go	1	no	probe
+pkg/cloud/manager_complete.go	2	no	probe
 pkg/quota/wait.go	2	yes	adapter
 pkg/server/s3/part_ledger.go	2	no	probe
 pkg/server/sync_handler.go	2	yes	adapter
