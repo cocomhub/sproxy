@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/cocomhub/sproxy v0.12.0
-	github.com/quic-go/quic-go v0.62.0
+	github.com/quic-go/quic-go v0.66.0
 )
 
 require (
