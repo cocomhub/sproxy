@@ -288,8 +288,12 @@
     var path = listPath();
     var api = window.v2api;
     state.loading = true;
+    // 最新请求胜出：快速切换目录/卷/排序时，**先发出但后返回**的响应必须丢弃，
+    // 否则屏幕显示旧目录内容而面包屑写着新目录（无任何提示的错配）。
+    var req = window.v2latest ? window.v2latest.track('files') : null;
     (api ? api.json('GET', path) : Promise.reject(new Error('api 未装配')))
       .then(function (payload) {
+        if (req && req.stale()) { state.loading = false; return; }
         var meta = f.parseListMeta(payload);
         var page = f.normalizeFiles(payload);
         state.total = meta.total;
@@ -304,6 +308,7 @@
         }
       })
       .catch(function (err) {
+        if (req && req.stale()) { return; }
         state.loading = false;
         if (count) { count.textContent = '—'; }
         badge('files', null);

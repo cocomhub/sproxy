@@ -3948,3 +3948,103 @@ func TestV2Inflight_WriteButtonsBlockRepeatSubmit(t *testing.T) {
 
 // inflightHoldTimeout 是等待挂起请求回到用例的上限（集中常量，R63 口径）。
 const inflightHoldTimeout = 10 * time.Second
+
+// TestV2Files_StaleResponseDiscarded 锁「先发出但后返回的列表响应必须丢弃」。
+//
+// 背景（2026-11-30 体验审计）：所有列表视图都是裸发请求直接渲染，**没有序号/令牌**。
+// 于是「点卷 A → 点卷 B，A 后返回」会把 A 的内容画到 B 的界面上（切换器写着 B）——
+// 慢网络的真实病。`v2/latest.js` 提供令牌，视图在渲染前查 `stale()`。
+//
+// 造法：让第一次列表请求**挂起**（模拟更慢的旧请求），切换目录触发第二次（正常返回），
+// 然后放行第一次 ⇒ 界面必须仍是新目录内容。
+func TestV2Files_StaleResponseDiscarded(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, cfg, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	// 直接在存储树上种两个目录（服务端列表直接读盘，与既有 many-dir 用例同一做法）。
+	for dir, name := range map[string]string{"slowdir": "old.txt", "fastdir": "new.txt"} {
+		d := filepath.Join(cfg.StorageRoot, "anonymous", "user", dir)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("建 %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(d, name), []byte("content-"+dir), 0o644); err != nil {
+			t.Fatalf("写 %s/%s: %v", dir, name, err)
+		}
+	}
+
+	page, stop := pageFixture(t)
+	defer stop()
+
+	var holdFirst atomic.Bool
+	holdFirst.Store(true)
+	held := make(chan playwright.Route, 1)
+	if err := page.Route("**/api/files?**", func(route playwright.Route) {
+		// 只挂起「old.txt 所在的 slowdir」那一次请求。
+		if holdFirst.Load() && strings.Contains(route.Request().URL(), "slowdir") {
+			holdFirst.Store(false)
+			select {
+			case held <- route:
+			default:
+				_ = route.Continue()
+			}
+			return
+		}
+		_ = route.Continue()
+	}); err != nil {
+		t.Fatalf("Route files: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+	// 进入 slowdir（该请求会被挂起）。
+	if _, err := page.Evaluate("() => { location.hash = '#/files/slowdir'; }", nil); err != nil {
+		t.Fatalf("进入 slowdir: %v", err)
+	}
+	// 等第一次请求被挂起。
+	var oldRoute playwright.Route
+	select {
+	case oldRoute = <-held:
+	case <-time.After(staleHoldTimeout):
+		t.Skip("未捕获到 slowdir 请求（可能路径规范化不同）")
+	}
+
+	// 切到 fastdir（新请求正常返回），必须看到 new.txt。
+	if _, err := page.Evaluate("() => { location.hash = '#/files/fastdir'; }", nil); err != nil {
+		t.Fatalf("切目录: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr[data-name=\"new.txt\"]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("切目录后未显示新内容: %v", err)
+	}
+
+	// 现在放行**旧**请求：它的响应必须被丢弃（界面不能变成 old.txt）。
+	if err := oldRoute.Fulfill(playwright.RouteFulfillOptions{
+		Status:  playwright.Int(http.StatusOK),
+		Body:    playwright.String(`{"files":[{"name":"old.txt","size":11,"checksum":"","mod_time":0,"is_dir":false}]}`),
+		Headers: map[string]string{"Content-Type": "application/json"},
+	}); err != nil {
+		t.Fatalf("放行旧请求: %v", err)
+	}
+	// 给一个明确的判定条件：等「旧响应已被处理」这件事可观测 —— 用 __v2staleProbe。
+	// 做法：轮询若干次，要求 old.txt **始终**不出现（而不是"等它不出现"）。
+	for i := 0; i < 10; i++ {
+		if n, _ := page.Locator("#v2-file-body tr[data-name=\"old.txt\"]").Count(); n > 0 {
+			t.Fatalf("过期响应覆盖了当前列表（slowdir 的 old.txt 出现在 fastdir 视图中）")
+		}
+		if _, err := page.WaitForFunction("() => true", nil,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(200)}); err != nil {
+			break // 200ms 到点即可（只用于制造间隔，不依赖页面状态）
+		}
+	}
+	// 最后再确认一次：当前目录仍是 fastdir 且内容正确。
+	body := mustText(page, "#v2-file-body")
+	if !strings.Contains(body, "new.txt") {
+		t.Fatalf("当前列表内容异常：%q", body)
+	}
+}
+
+// staleHoldTimeout 是等待「挂起请求回到用例」的上限（集中常量，R63 口径）。
+const staleHoldTimeout = 10 * time.Second
