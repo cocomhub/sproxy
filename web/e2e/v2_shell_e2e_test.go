@@ -3570,3 +3570,191 @@ func TestV2Destructive_InspectorAndTransferConfirm(t *testing.T) {
 		t.Fatalf("确认后版本未删除: %v", err)
 	}
 }
+
+// confirmHoldTimeout 是「等待被挂起的请求回到用例」的上限（集中常量，便于统一调整；
+// 也避免在用例里散落硬编码等待窗口 —— R63 棘轮口径）。
+const confirmHoldTimeout = 10 * time.Second
+
+// TestV2Confirm_AsyncSubmitStaysOpenOnFailure 锁「异步确认不得先关框再执行」。
+//
+// 背景（2026-11-30 体验审计）：`confirm.js` 原来 `close()` **先关框**、再同步调 `onOk()`。
+// 于是凡是在确认框里点「创建」就发请求的场景：
+//   - 框立刻消失、无任何反馈 ⇒ 用户以为没生效，**再点一次** ⇒ 重复提交（建了两个卷/两个 secret）；
+//   - 失败也看不见（框已关，只有页面角落的 banner），输入值已丢。
+//
+// 判据（真实服务端 + 真实 409 注入）：
+//  1. 提交期间框**仍可见**、按钮 disabled、文案「处理中…」；
+//  2. 期间连点多次只发出 **1 次**请求（按钮禁用挡住重复提交）；
+//  3. 服务端返回错误时，框**留在原地**并显示原因（输入不丢，可改后重试）。
+//
+// 用**挂起的 route** 精确控制「提交中」窗口（不用 time.Sleep —— R14 棘轮禁止固定等待）。
+func TestV2Confirm_AsyncSubmitStaysOpenOnFailure(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	var calls atomic.Int64
+	held := make(chan playwright.Route, 4)
+	if err := page.Route("**/api/secrets", func(route playwright.Route) {
+		if route.Request().Method() != "POST" {
+			_ = route.Continue()
+			return
+		}
+		calls.Add(1)
+		select {
+		case held <- route: // 挂起：直到用例显式放行
+		default:
+			_ = route.Continue()
+		}
+	}); err != nil {
+		t.Fatalf("Route secrets: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sec-create", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("创建 Secret 按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-sec-create").Click(); err != nil {
+		t.Fatalf("打开新建 Secret: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("输入框未打开: %v", err)
+	}
+	if err := page.Locator("#v2-confirm-input").Fill("dup-secret"); err != nil {
+		t.Fatalf("填名称: %v", err)
+	}
+
+	// ① 点「创建」⇒ 进入提交中（框仍开 + 按钮 disabled + 「处理中…」）。
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("点创建: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const b = document.querySelector('#v2-confirm'); const ok = document.querySelector('#v2-confirm [data-act=ok]'); return b && !b.hidden && ok && ok.disabled && /处理中/.test(ok.textContent || ''); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("提交中应保持框打开、按钮禁用并显示「处理中…」（否则用户会连点导致重复提交）: %v", err)
+	}
+	// ② 期间连点 4 次（含回车）——都必须被挡住。
+	for i := 0; i < 4; i++ {
+		_, _ = page.Evaluate(`() => { const ok = document.querySelector('#v2-confirm [data-act=ok]'); if (ok) { ok.click(); } }`, nil)
+	}
+	if err := page.Keyboard().Press("Enter"); err != nil {
+		t.Fatalf("按回车: %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("重复提交：连点 4 次 + 回车后共发出 %d 次请求（应 1 次）", n)
+	}
+
+	// ③ 放行请求（返回 409）⇒ 框仍开、框内显示原因、输入仍在。
+	var r playwright.Route
+	select {
+	case r = <-held:
+	case <-time.After(confirmHoldTimeout):
+		t.Fatalf("未收到挂起的 /api/secrets 请求")
+	}
+	if err := r.Fulfill(playwright.RouteFulfillOptions{
+		Status:  playwright.Int(http.StatusConflict),
+		Body:    playwright.String(`{"error":"secret 已存在"}`),
+		Headers: map[string]string{"Content-Type": "application/json"},
+	}); err != nil {
+		t.Fatalf("放行请求: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && (e.textContent || '').length > 0; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("失败后应在框内显示原因（保持可修改重试）: %v", err)
+	}
+	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
+		t.Fatalf("失败后确认框不应关闭（关了就丢输入、且用户会重复提交）")
+	}
+	if v, _ := page.Locator("#v2-confirm-input").InputValue(); v != "dup-secret" {
+		t.Fatalf("失败后输入值丢失：%q", v)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("失败后不应自动重试：共 %d 次请求", n)
+	}
+}
+
+// TestV2Confirm_BusyBlocksCancel 锁「提交中不能取消」。
+//
+// 理由：请求已发出，此时关框只会让用户以为「取消了、没生效」，而服务端其实已经执行
+// （例如已经建好了卷）。取消/Esc/点遮罩都必须被挡住，直到本次提交结束。
+func TestV2Confirm_BusyBlocksCancel(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// **挂起** POST /api/secrets：不立即 fulfill，由用例在断言「提交中」之后手动放行。
+	// （不用 time.Sleep —— 固定等待是 R14 棘轮明令禁止的；这里本来也不需要等待，
+	//  需要的是「请求未完成」这个可观测状态，用 channel 精确控制。）
+	pending := make(chan playwright.Route, 1)
+	if err := page.Route("**/api/secrets", func(route playwright.Route) {
+		if route.Request().Method() != "POST" {
+			_ = route.Continue()
+			return
+		}
+		select {
+		case pending <- route:
+		default:
+			_ = route.Continue()
+		}
+	}); err != nil {
+		t.Fatalf("Route secrets: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sec-create", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("创建按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-sec-create").Click(); err != nil {
+		t.Fatalf("打开创建框: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("输入框未打开: %v", err)
+	}
+	if err := page.Locator("#v2-confirm-input").Fill("slow-secret"); err != nil {
+		t.Fatalf("填名称: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("点创建: %v", err)
+	}
+	// 提交中：Esc 与「取消」都必须无效。
+	if _, err := page.WaitForFunction(
+		"() => { const ok = document.querySelector('#v2-confirm [data-act=ok]'); return ok && ok.disabled; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("未进入提交中状态: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	_, _ = page.Evaluate(`() => { const c = document.querySelector('#v2-confirm [data-act=cancel]'); if (c) { c.click(); } }`, nil)
+	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
+		t.Fatalf("提交中按 Esc/取消不应关闭确认框（请求已发出，关框会让用户误以为没生效）")
+	}
+	// 放行挂起的请求（模拟服务端返回），随后成功路径应关闭主框并弹出「密钥只显示一次」。
+	var held playwright.Route
+	select {
+	case held = <-pending:
+	case <-time.After(confirmHoldTimeout):
+		t.Fatalf("未收到挂起的 /api/secrets 请求")
+	}
+	if err := held.Fulfill(playwright.RouteFulfillOptions{
+		Status:  playwright.Int(http.StatusOK),
+		Body:    playwright.String(`{"name":"ok-secret","value":"sk-demo-value"}`),
+		Headers: map[string]string{"Content-Type": "application/json"},
+	}); err != nil {
+		t.Fatalf("放行请求: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const t = document.querySelector('#v2-confirm-title'); return t && t.textContent.includes('密钥'); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("成功后应展示一次性密钥: %v", err)
+	}
+}

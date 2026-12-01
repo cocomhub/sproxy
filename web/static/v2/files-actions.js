@@ -122,7 +122,7 @@
     if (cfg && !cfg.input && typeof window.v2confirm === 'function') {
       window.v2confirm({
         title: cfg.title, message: cfg.message, okText: cfg.okText, danger: !!cfg.danger
-      }, function () { if (typeof cfg.onOk === 'function') { cfg.onOk(cfg.value || ''); } });
+      }, function () { return typeof cfg.onOk === 'function' ? cfg.onOk(cfg.value || '') : undefined; });
       return;
     }
     openDialog(cfg);
