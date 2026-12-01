@@ -123,19 +123,22 @@
 
   function kickNode(id) {
     // 破坏性操作走 v2 对话框（与其它破坏性动作同一实现：原生 confirm 阻塞渲染且无样式）。
-    if (!window.v2confirm) { return; }
-    window.v2confirm({
+    // **返回 Promise**：让对话框在请求期间保持打开（失败可见、可重试），见 #1405。
+    if (!window.v2confirm) { return Promise.resolve(); }
+    return window.v2confirm({
       title: '踢出节点？',
       message: '节点 ' + id + ' 将从中继路由与 DHT 中移除，需重新注册才能加入。',
       okText: '踢出', danger: true
     }, function () {
-      api.json('DELETE', '/api/hub/nodes/' + encodeURIComponent(id))
+      // 返回 Promise：对话框在请求期间保持打开；失败**重新抛出**让原因显示在框内（可重试）。
+      return api.json('DELETE', '/api/hub/nodes/' + encodeURIComponent(id))
         .then(function () {
           if (window.v2toast) { window.v2toast('ok', '已踢出节点 ' + id); }
           loadHub();
         })
         .catch(function (e) {
           banner('v2-hub-state', errText(e, '踢出'), 'warn', errTech(e));
+          throw e;
         });
     });
   }

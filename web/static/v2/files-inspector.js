@@ -26,6 +26,11 @@
 
 
 
+  /** 写操作在途保护（唯一实现 v2/inflight.js）；未加载时退化为直接调用。 */
+  function inflightGuard(btn, fn) {
+    return window.v2inflight ? window.v2inflight.guard(btn, fn) : fn;
+  }
+
   function el(id) { return document.getElementById(id); }
   function enc(s) { return encodeURIComponent(s); }
   function view() { return window.v2filesView; }
@@ -165,31 +170,32 @@
           restore.className = 'btn btn-sm';
           restore.type = 'button';
           restore.textContent = '恢复';
-          restore.addEventListener('click', function () {
-            api.json('POST', '/api/versions/restore?filename=' + enc(relPath()) + '&version_id=' + enc(id), {})
+          restore.addEventListener('click', inflightGuard(restore, function () {
+            return api.json('POST', '/api/versions/restore?filename=' + enc(relPath()) + '&version_id=' + enc(id), {})
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已恢复 v' + id); } state.loaded.ver = false; loadVersions(); })
               .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '恢复'), errTech(e)); } });
-          });
+          }));
           var del = document.createElement('button');
           del.className = 'btn btn-sm btn-ghost';
           del.type = 'button';
           del.textContent = '删除';
-          del.addEventListener('click', function () {
+          del.addEventListener('click', inflightGuard(del, function () {
             // **破坏性动作必须显式确认**（版本历史删除不可恢复）。
             // 此前这里直接发请求：同类的「撤销分享」在分享控制台有确认，在检查器里却没有 ——
             // 同类动作两套行为，用户很容易在检查器里误删版本。
             var go = function () {
-              api.json('DELETE', '/api/versions?filename=' + enc(relPath()) + '&version_id=' + enc(id))
+              return api.json('DELETE', '/api/versions?filename=' + enc(relPath()) + '&version_id=' + enc(id))
                 .then(function () { if (window.v2toast) { window.v2toast('ok', '已删除 v' + id); } state.loaded.ver = false; loadVersions(); })
                 .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '删除'), errTech(e)); } });
             };
-            if (!window.v2confirm) { go(); return; }
-            window.v2confirm({
+            if (!window.v2confirm) { return go(); }
+            // 返回 Promise：按钮在**对话框打开期间到请求结束**一直禁用（防连点重复删）。
+            return window.v2confirm({
               title: '删除该版本？',
               message: 'v' + id + ' 的历史副本将被永久删除，当前文件不受影响。',
               okText: '删除', danger: true
-            }, go);
-          });
+            }, function () { return go(); });
+          }));
           acts.appendChild(restore);
           acts.appendChild(del);
           row.appendChild(meta);
@@ -242,20 +248,20 @@
           revoke.className = 'btn btn-sm btn-ghost';
           revoke.type = 'button';
           revoke.textContent = '撤销';
-          revoke.addEventListener('click', function () {
+          revoke.addEventListener('click', inflightGuard(revoke, function () {
             // 与分享控制台 `revoke()` 同一语义：撤销即链接立即失效，必须显式确认。
             var go = function () {
-              api.json('DELETE', '/api/shares/' + enc(s.token || s.id))
+              return api.json('DELETE', '/api/shares/' + enc(s.token || s.id))
                 .then(function () { if (window.v2toast) { window.v2toast('ok', '已撤销分享'); } state.loaded.share = false; loadShares(); })
                 .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '撤销'), errTech(e)); } });
             };
-            if (!window.v2confirm) { go(); return; }
-            window.v2confirm({
+            if (!window.v2confirm) { return go(); }
+            return window.v2confirm({
               title: '撤销分享？',
               message: '该分享链接将立即失效，已拿到链接的人无法再访问。',
               okText: '撤销', danger: true
-            }, go);
-          });
+            }, function () { return go(); });
+          }));
           if (s.readonly) {
             var ro = document.createElement('span');
             ro.className = 'pill pill-mute';

@@ -13,6 +13,10 @@
     return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
   };
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+  /** 写操作在途保护（唯一实现 v2/inflight.js）。 */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
 
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
@@ -282,7 +286,7 @@
       title: '删除 Secret？', message: '删除 secret ' + name + ' 后不可恢复；引用它的卷将无法解锁。',
       okText: '删除', danger: true
     }, function () {
-      api.json('DELETE', '/api/secrets/' + encodeURIComponent(name))
+      return api.json('DELETE', '/api/secrets/' + encodeURIComponent(name))
       .then(function () {
         if (window.v2toast) { window.v2toast('ok', '已删除 ' + name); }
         loadSecrets();
@@ -297,7 +301,7 @@
       title: '删除用户卷？', message: '删除用户卷 ' + name + ' 会一并移除卷内文件，不可恢复。',
       okText: '删除', danger: true
     }, function () {
-    api.json('DELETE', '/api/volumes/user?name=' + encodeURIComponent(name))
+    return api.json('DELETE', '/api/volumes/user?name=' + encodeURIComponent(name))
       .then(function () {
         if (window.v2toast) { window.v2toast('ok', '已删除卷 ' + name); }
         load(); loadUser();
