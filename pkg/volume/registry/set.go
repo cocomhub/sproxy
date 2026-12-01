@@ -76,6 +76,9 @@ type Set struct {
 	// 自身的懒创建与失败关闭由 storage.TenantCache 内部加锁）。
 	caches  map[string]*storage.TenantCache
 	cacheMu sync.Mutex
+	// blobResolvers 是「物理卷名 → 密文 blob → 原始文件解析器」（mu 守卫；装配期登记、
+	// 运行期只读）。见 blob_resolver.go 的 BlobResolverBinding。
+	blobResolvers map[string]BlobResolverBinding
 }
 
 // NewSet 由装配层已解码的卷集合构造运行时卷视图。

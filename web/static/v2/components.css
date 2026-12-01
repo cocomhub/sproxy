@@ -501,3 +501,21 @@ body {
 .kpi-link { text-align: left; font: inherit; cursor: pointer; }
 .kpi-link:hover { background: var(--surface-hover); border-color: var(--accent); }
 .kpi-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- 通用分块进度网格（progress-grid.js；缓存「按原始文件」与后续下载进度共用）---- */
+.pg-grid { display: grid; gap: 3px; max-width: 100%; }
+.pg-cell { position: relative; height: 22px; border-radius: 3px; border: 1px solid #00000055; overflow: hidden; cursor: pointer; }
+.pg-cell > i { position: absolute; left: 0; bottom: 0; width: 100%; background: currentColor; opacity: .55; }
+.pg-done { background: #12351f; color: #2ea043; }
+.pg-partial { background: #3a2c0a; color: #d29922; }
+.pg-active { background: #0d2a52; color: #2f81f7; }
+.pg-pending { background: #1a1f26; color: #39424e; }
+.pg-failed { background: #3d1210; color: #da3633; }
+.pg-skipped { background: #1f2329; color: #6b7280; }
+.pg-unknown { background: repeating-linear-gradient(45deg, #2a1b4d, #2a1b4d 4px, #1c1430 4px, #1c1430 8px); color: #8b5cf6; }
+.pg-legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted, #8b96a5); }
+.pg-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.pg-sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid #00000055; }
+/* 缓存「按原始文件」覆盖率条（与既有 .bar 区分：表格内联细条）。 */
+.cov { height: 6px; background: #20262e; border-radius: 4px; overflow: hidden; min-width: 60px; }
+.cov > i { display: block; height: 100%; background: #2ea043; }

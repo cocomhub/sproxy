@@ -113,5 +113,9 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/api/cache/pools/{name}/entries", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntriesHandler},
 		{Method: "GET", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryContentHandler},
 		{Method: "DELETE", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryDeleteHandler, Mutating: true},
+		// 按原始文件聚合 + 分块进度网格（设计 2026-12-01）：secretdata 的密文条目经装配期登记的
+		// BlobResolver 映射回原始文件与逻辑区间（纯算术，不解密）；只回显路径/偏移/状态，无内容。
+		{Method: "GET", Path: "/api/cache/pools/{name}/files", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFilesHandler},
+		{Method: "GET", Path: "/api/cache/pools/{name}/file", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFileGridHandler},
 	}
 }

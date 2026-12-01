@@ -539,6 +539,52 @@
                   <div id="v2-cp-d-state" class="banner" hidden role="status" style="margin-top:6px"></div>
                 </div>
               </div>
+
+              <div id="v2-cp-files-box" class="card" hidden style="margin-top:10px">
+                <div class="toolbar" style="margin-bottom:8px">
+                  <b>按原始文件</b><span class="mono" id="v2-cp-files-pool"></span>
+                  <span class="muted" style="font-size:11.5px">secretdata 卷的密文条目映射回原始文件；点行查看分块进度网格（不是内容）</span>
+                  <span style="flex:1"></span>
+                  <button class="btn" id="v2-cp-files-close" type="button">关闭</button>
+                </div>
+                <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+                  <label class="muted" style="font-size:11px">物理卷<br>
+                    <input class="input mono" id="v2-cp-f-volume" placeholder="全部" size="12"></label>
+                  <label class="muted" style="font-size:11px">路径前缀<br>
+                    <input class="input mono" id="v2-cp-f-prefix" placeholder="s/" size="14"></label>
+                  <button class="btn" id="v2-cp-f-refresh" type="button">查询</button>
+                </div>
+                <table class="table" style="table-layout:fixed;width:100%">
+                  <thead><tr><th style="width:110px">物理卷</th><th>原始文件</th>
+                    <th style="width:90px" class="r">大小</th><th style="width:120px">缓存覆盖</th>
+                    <th style="width:70px" class="r">条目</th><th style="width:80px" class="r">未解析</th></tr></thead>
+                  <tbody id="v2-cp-files-body"></tbody>
+                </table>
+                <div id="v2-cp-files-state" class="banner" hidden role="status" style="margin-top:8px"></div>
+
+                <div id="v2-cp-grid-box" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+                  <div class="toolbar" style="margin-bottom:6px">
+                    <b class="mono" id="v2-cp-grid-title" style="overflow-wrap:anywhere"></b>
+                    <span class="muted" id="v2-cp-grid-summary" style="font-size:11.5px"></span>
+                    <span style="flex:1"></span>
+                    <button class="btn" id="v2-cp-grid-close" type="button">关闭网格</button>
+                  </div>
+                  <div class="pg-legend" id="v2-cp-grid-legend"></div>
+                  <div id="v2-cp-grid" class="pg-grid" style="margin-top:6px"></div>
+                  <div class="muted" style="font-size:11px;margin-top:6px">
+                    每格 = 4 MiB 逻辑区间（超出上限时服务端自动放大并标注）；格内填充条 = 已缓存比例；
+                    悬停查看逻辑区间与物理落点，点击查看明细。
+                  </div>
+                  <div id="v2-cp-grid-detail" class="muted" hidden
+                       style="margin-top:8px;font-size:11.5px;overflow-wrap:anywhere"></div>
+                  <div id="v2-cp-grid-unresolved" hidden style="margin-top:8px">
+                    <b style="font-size:12px">未解析条目</b>
+                    <ul class="mono" id="v2-cp-grid-unresolved-list"
+                        style="margin:4px 0 0;padding-left:16px;font-size:11px;overflow-wrap:anywhere"></ul>
+                  </div>
+                  <div id="v2-cp-grid-state" class="banner" hidden role="status" style="margin-top:6px"></div>
+                </div>
+              </div>
             </div>
 
             <div data-cspane="mesh" hidden>
@@ -1016,6 +1062,7 @@
 <script src="notify-console.js"></script>
 <script src="verify-console.js"></script>
 <script src="access-console.js"></script>
+<script src="../progress-grid.js"></script>
 <script src="../cache-pools.js"></script>
 <script src="volume-settings.js"></script>
 <script src="volume-drawer.js"></script>

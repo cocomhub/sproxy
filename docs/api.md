@@ -1842,6 +1842,48 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 `offset >= size` ⇒ `200` 且 `length=0`（不报错）；条目不存在 ⇒ `404`；非法 range ⇒ `400`。
 
+### GET /api/cache/pools/{name}/files
+
+**按原始文件聚合**缓存条目（admin）。secretdata 卷的条目是密文 blob；本端点经装配期登记的
+`BlobToLogicalResolver` 把它们映射回原始明文文件（**纯算术，不解密**）。查询参数：
+`volume`（物理卷）、`prefix`（物理路径前缀）、`limit`（默认 50，上限 200）、`offset`。
+
+```json
+{"pool": "mydisk-cipher", "total": 2, "offset": 0, "limit": 50, "files": [
+  {"volume": "mydisk", "logical_volume": "baidu",
+   "path": "jav/makers/example/EXAMPLE-001/EXAMPLE-001.mp4",
+   "size": 199123673, "cached_bytes": 209715200, "coverage_bp": 10000,
+   "entries": 12, "unresolved": 0}]}
+```
+
+- `coverage_bp` 是覆盖率（万分比）；`entries` 是映射到该文件的物理条目数；
+- `unresolved` 是无法映射的条目数（原因见单文件端点；这类条目会以「物理路径自身」为行保留，
+  **不静默隐藏**）；
+- 非 secretdata 卷（无解析器）：`logical_volume == volume`，按条目路径聚合（窗口条目归入同一文件）。
+
+### GET /api/cache/pools/{name}/file
+
+单文件**分块进度网格**（admin；不是内容视图）。参数：`volume`（物理卷，必填）、`path`
+（原始文件路径或物理路径，必填）、`logical_volume`（可选，消歧）、`basis`（单元字节，默认 4 MiB）。
+
+```json
+{"volume": "mydisk", "logical_volume": "baidu", "path": "jav/…/EXAMPLE-001.mp4",
+ "size": 199123673, "basis": 4194304,
+ "grid": {"total": 199123673, "basis": 4194304, "covered": 209715200, "coverage_bp": 10000,
+   "cells": [{"index": 0, "offset": 0, "length": 4194304, "filled": 4194304, "state": "done",
+     "refs": [{"volume": "mydisk", "path": "s/ab/cd/9f8e…", "offset": 0, "length": 4194304,
+       "kind": "window", "state": "clean"}]}],
+   "truncated": false},
+ "unresolved": [{"physical": "s/zz/yy/deadbeef", "reason": "meta_missing"}]}
+```
+
+- 单元状态：`done`（整格覆盖）/ `partial`（已完成但未填满，`filled/length` 为填充比例）/
+  `pending`（未缓存）/ `active` / `failed` / `skipped` / `unknown`（未解析）；
+- 单元上限 8192：超过时服务端**自动放大** `basis`（2× 递增）并置 `truncated=true`；
+- `refs` 是物理落点（卷 + 路径 + 物理区间 + 形态/状态），供 UI 展示「逻辑区间 ↔ 物理位置」；
+- `unresolved[].reason` ∈ `meta_missing` / `too_many_candidates` / `ambiguous` / `not_found`；
+- 文件不在缓存中 ⇒ `404`；缺参数 ⇒ `400`。
+
 ### DELETE /api/cache/pools/{name}/entry
 
 删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。

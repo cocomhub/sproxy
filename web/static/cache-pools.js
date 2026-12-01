@@ -417,8 +417,13 @@
       tr.appendChild(disks);
 
       var ops = document.createElement('td');
+      var filesBtn = document.createElement('button');
+      filesBtn.className = 'btn'; filesBtn.type = 'button'; filesBtn.textContent = '文件';
+      filesBtn.addEventListener('click', function () { openFiles(p.name); });
+      ops.appendChild(filesBtn);
       var view = document.createElement('button');
       view.className = 'btn'; view.type = 'button'; view.textContent = '条目';
+      view.style.marginLeft = '6px';
       view.addEventListener('click', function () { openEntries(p.name); });
       ops.appendChild(view);
       if (poolDeletable(p)) {
@@ -699,6 +704,16 @@
       createBanner('');
     });
     on('v2-cp-create-submit', 'click', submitCreatePool);
+    on('v2-cp-files-close', 'click', function () {
+      var box = el('v2-cp-files-box');
+      if (box) { box.hidden = true; }
+      filesState.pool = '';
+    });
+    on('v2-cp-f-refresh', 'click', loadFiles);
+    on('v2-cp-grid-close', 'click', function () {
+      var box = el('v2-cp-grid-box');
+      if (box) { box.hidden = true; }
+    });
     on('v2-cp-entries-close', 'click', function () {
       var box = el('v2-cp-entries-box');
       if (box) { box.hidden = true; }
@@ -735,6 +750,190 @@
   function on(id, evt, fn) {
     var node = el(id);
     if (node) { node.addEventListener(evt, fn); }
+  }
+
+  // ---- 按原始文件聚合 + 分块进度网格（设计 2026-12-01；数据源 /files 与 /file）----
+
+  var filesState = { pool: '', volume: '', prefix: '', grid: null, selected: -1 };
+
+  function filesBanner(text, kind) {
+    var box = el('v2-cp-files-state');
+    if (!box) { return; }
+    box.hidden = !text;
+    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.textContent = text || '';
+  }
+
+  function gridBanner(text, kind) {
+    var box = el('v2-cp-grid-state');
+    if (!box) { return; }
+    box.hidden = !text;
+    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.textContent = text || '';
+  }
+
+  function pg() {
+    return typeof window === 'undefined' ? null : window.progressGrid;
+  }
+
+  /** 打开「按原始文件」视图（默认空过滤）。 */
+  function openFiles(poolName) {
+    filesState.pool = String(poolName || '');
+    filesState.volume = '';
+    filesState.prefix = '';
+    var box = el('v2-cp-files-box');
+    if (box) { box.hidden = false; }
+    var label = el('v2-cp-files-pool');
+    if (label) { label.textContent = filesState.pool; }
+    var gbox = el('v2-cp-grid-box');
+    if (gbox) { gbox.hidden = true; }
+    loadFiles();
+  }
+
+  /** 读取文件列表（聚合视图）。 */
+  function loadFiles() {
+    var a = api();
+    if (!a || !filesState.pool) { return Promise.resolve(); }
+    filesState.volume = valueOf('v2-cp-f-volume');
+    filesState.prefix = valueOf('v2-cp-f-prefix');
+    filesBanner('');
+    var q = 'volume=' + encodeURIComponent(filesState.volume) + '&prefix=' + encodeURIComponent(filesState.prefix) +
+      '&limit=200&offset=0';
+    return a.json('GET', '/api/cache/pools/' + encodeURIComponent(filesState.pool) + '/files?' + q)
+      .then(function (body) { renderFiles(body || {}); })
+      .catch(function (e) { filesBanner('原始文件列表读取失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  function renderFiles(body) {
+    var tbody = el('v2-cp-files-body');
+    if (!tbody) { return; }
+    var files = Array.isArray(body.files) ? body.files : [];
+    tbody.textContent = '';
+    var p = pg();
+    files.forEach(function (f) {
+      var tr = document.createElement('tr');
+      tr.className = 'file';
+      var vol = document.createElement('td'); vol.className = 'mono'; vol.textContent = f.volume || '—';
+      tr.appendChild(vol);
+      var pathCell = document.createElement('td');
+      var pathLine = document.createElement('div');
+      pathLine.className = 'mono';
+      pathLine.style.overflow = 'hidden';
+      pathLine.style.textOverflow = 'ellipsis';
+      pathLine.style.whiteSpace = 'nowrap';
+      pathLine.title = String(f.logical_volume || '') + ':' + String(f.path || '');
+      pathLine.textContent = (f.logical_volume && f.logical_volume !== f.volume ? f.logical_volume + ':' : '') +
+        String(f.path || '');
+      pathCell.appendChild(pathLine);
+      tr.appendChild(pathCell);
+      var size = document.createElement('td'); size.className = 'r num';
+      size.textContent = p ? p.pgBytes(f.size) : String(f.size); tr.appendChild(size);
+      var cov = document.createElement('td');
+      var bar = document.createElement('div'); bar.className = 'cov';
+      var fill = document.createElement('i');
+      fill.style.width = Math.min(100, Math.max(0, num(f.coverage_bp) / 100)) + '%';
+      bar.appendChild(fill);
+      var txt = document.createElement('div'); txt.className = 'muted'; txt.style.fontSize = '10.5px';
+      txt.textContent = (p ? p.pgCoverage(f.coverage_bp) : '') + ' · ' + (p ? p.pgBytes(f.cached_bytes) : '');
+      cov.appendChild(bar); cov.appendChild(txt); tr.appendChild(cov);
+      var n = document.createElement('td'); n.className = 'r num'; n.textContent = String(f.entries || 0);
+      tr.appendChild(n);
+      var u = document.createElement('td'); u.className = 'r num';
+      u.textContent = String(f.unresolved || 0);
+      if (num(f.unresolved) > 0) { u.style.color = '#d29922'; }
+      tr.appendChild(u);
+      tr.addEventListener('click', function () { openFileGrid(f); });
+      tbody.appendChild(tr);
+    });
+    if (files.length === 0) {
+      var empty = document.createElement('tr');
+      var td = document.createElement('td');
+      td.colSpan = 6; td.className = 'muted'; td.textContent = '（没有匹配的缓存条目）';
+      empty.appendChild(td); tbody.appendChild(empty);
+    }
+  }
+
+  /** 打开单文件网格。 */
+  function openFileGrid(f) {
+    var a = api();
+    if (!a) { return Promise.resolve(); }
+    filesState.grid = null; filesState.selected = -1;
+    var box = el('v2-cp-grid-box');
+    if (box) { box.hidden = false; }
+    var title = el('v2-cp-grid-title');
+    if (title) { title.textContent = String(f.logical_volume || f.volume) + ':' + String(f.path || ''); }
+    var detail = el('v2-cp-grid-detail');
+    if (detail) { detail.hidden = true; }
+    var q = 'volume=' + encodeURIComponent(f.volume) + '&path=' + encodeURIComponent(f.path) +
+      '&logical_volume=' + encodeURIComponent(f.logical_volume || '');
+    return a.json('GET', '/api/cache/pools/' + encodeURIComponent(filesState.pool) + '/file?' + q)
+      .then(function (body) { renderGrid(body || {}); })
+      .catch(function (e) { gridBanner('网格读取失败：' + (e && e.message ? e.message : e), 'warn'); });
+  }
+
+  function renderGrid(body) {
+    var p = pg();
+    var host = el('v2-cp-grid');
+    if (!p || !host) { return; }
+    filesState.grid = body.grid || { cells: [] };
+    gridBanner('');
+    var summary = el('v2-cp-grid-summary');
+    if (summary) {
+      summary.textContent = 'size ' + p.pgBytes(body.size) + ' · 覆盖率 ' + p.pgCoverage(filesState.grid.coverage_bp) +
+        ' · ' + filesState.grid.cells.length + ' 格（' + p.pgBytes(filesState.grid.basis) + '/格）' +
+        (filesState.grid.truncated ? ' · 已自动放大粒度' : '');
+    }
+    var legend = el('v2-cp-grid-legend');
+    if (legend) {
+      legend.textContent = '';
+      p.pgLegend().forEach(function (it) {
+        var sp = document.createElement('span');
+        var sw = document.createElement('i'); sw.className = 'pg-sw ' + it.cls;
+        sp.appendChild(sw);
+        sp.appendChild(document.createTextNode(it.label));
+        legend.appendChild(sp);
+      });
+    }
+    p.pgRender(host, filesState.grid, { cols: 32, onSelect: selectGridCell });
+    var ubox = el('v2-cp-grid-unresolved');
+    var ul = el('v2-cp-grid-unresolved-list');
+    var unresolved = Array.isArray(body.unresolved) ? body.unresolved : [];
+    if (ubox && ul) {
+      ubox.hidden = unresolved.length === 0;
+      ul.textContent = '';
+      unresolved.forEach(function (u) {
+        var li = document.createElement('li');
+        li.textContent = String(u.physical || '') + ' — ' + String(u.reason || '');
+        ul.appendChild(li);
+      });
+    }
+  }
+
+  /** 选中网格单元：展示逻辑区间 + 物理落点明细。 */
+  function selectGridCell(index, cell) {
+    filesState.selected = index;
+    var box = el('v2-cp-grid-detail');
+    if (!box) { return; }
+    box.hidden = false;
+    var p = pg();
+    var lines = [];
+    lines.push('第 ' + (num(cell.index) + 1) + ' 块 · 逻辑 ' + p.pgBytes(cell.offset) + ' – ' +
+      p.pgBytes(num(cell.offset) + num(cell.length)) + '（' + num(cell.length) + ' B）');
+    lines.push('状态：' + p.pgStateLabel(cell.state) + ' · 已缓存 ' + p.pgBytes(cell.filled) + '（' +
+      (num(cell.length) ? Math.round(num(cell.filled) * 100 / num(cell.length)) : 0) + '%）');
+    var refs = Array.isArray(cell.refs) ? cell.refs : [];
+    if (refs.length === 0) {
+      lines.push('物理落点：无（该格未命中缓存）');
+    } else {
+      lines.push('物理落点：');
+      refs.forEach(function (r) {
+        lines.push('  ' + String(r.volume || '') + ':' + String(r.path || '') + ' @ ' +
+          p.pgBytes(r.offset) + ' – ' + p.pgBytes(num(r.offset) + num(r.length)) +
+          ' · ' + String(r.kind || '') + ' · ' + String(r.state || ''));
+      });
+    }
+    box.textContent = lines.join('\n');
+    box.style.whiteSpace = 'pre-wrap';
   }
 
   var inited = false;

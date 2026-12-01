@@ -276,6 +276,9 @@ func TestWrapperFSDiscoveredWithoutRegistration(t *testing.T) {
 func decoratorsForGate() []decoratorSpec {
 	blockExempt := map[string]string{
 		"BlockAccessor": "有意不转发：引擎回退语义需 Capability 探测（设计 §8）",
+		// BlobToLogicalResolver 是**内容处理层**能力（secretdata wrapper 实现），映射依赖密文↔明文
+		// 布局；透明装饰器不得转发（转发会让上层误以为物理卷具备该能力），装配层按物理卷登记。
+		"BlobToLogicalResolver": "内容处理层能力：装饰器不转发（装配层经 registry.RegisterBlobResolverForBackend 登记）",
 	}
 	return []decoratorSpec{
 		{typeName: "TrustedVolumeFS", pkgDir: "pkg/volume/trusted", exempt: blockExempt},
