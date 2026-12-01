@@ -35,6 +35,13 @@
   var api = window.v2api;
   function T(k) { return (window.v2i18n ? window.v2i18n.t(k) : k); }
 
+  /** 错误文案唯一入口（`v2/error-text.js`）：用户语言进正文，原文进 title。 */
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
   window.v2toast = toast;
 
   // ---------- 对话框 ----------
@@ -139,7 +146,8 @@
       toast('ok', okMsg);
       if (view()) { view().load(); }
     }).catch(function (err) {
-      toast('bad', '操作失败：' + (err && err.message ? err.message : '网络错误'));
+      // 走统一映射（用户语言进正文，服务端原文进 title 而非正文）。
+      toast('bad', errText(err, '操作'));
     });
   }
 
@@ -363,7 +371,7 @@
     item.row.setAttribute('data-state', 'failed');
     var core = window.v2errorText;
     var raw = (err && err.message) || '';
-    var info = core ? core.classify(raw, '上传') : { text: '上传失败：' + (raw || T('toast.network')), tech: raw };
+    var info = core ? core.classify(raw, '上传') : { text: T('toast.uploadFailed') + (raw || T('toast.network')), tech: raw };
     var canRetry = core ? core.retryable(info.kind) : true;
     item.info.textContent = core ? core.format(info) : info.text;
     if (info.tech) { item.info.title = info.tech; }
@@ -627,7 +635,7 @@
         setTimeout(function () { URL.revokeObjectURL(objURL); }, 2000);
         toast('ok', '已开始下载 ' + name + '.tar.gz');
       })
-      .catch(function (e) { toast('bad', '打包失败：' + (e.message || e)); });
+      .catch(function (e) { toast('bad', errText(e, '打包')); });
   }
 
   function archiveSelected() {
@@ -649,7 +657,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
         toast('ok', '已开始下载归档（' + files.length + ' 项）');
       })
-      .catch(function (e) { toast('bad', '打包失败：' + (e.message || e)); });
+      .catch(function (e) { toast('bad', errText(e, '打包')); });
   }
 
   function init() {

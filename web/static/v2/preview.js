@@ -216,7 +216,7 @@
       a.href = url; a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', '下载失败：' + e.message); } });
+    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载')); } });
   }
 
   function init() {

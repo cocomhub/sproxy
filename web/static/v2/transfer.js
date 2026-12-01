@@ -94,7 +94,7 @@
 
   function run(promise, okMsg) {
     return promise.then(function () { if (window.v2toast) { window.v2toast('ok', okMsg); } load(); })
-      .catch(function (e) { if (window.v2toast) { window.v2toast('bad', '操作失败：' + (e.message || e)); } });
+      .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errInfo(e, '操作').text); } });
   }
 
   function render() {
@@ -275,7 +275,7 @@
       if (window.v2toast) { window.v2toast('ok', '已打包 ' + ((res && res.file) || name)); }
       loadGroups();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', '打包失败：' + (e.message || e)); }
+      if (window.v2toast) { window.v2toast('bad', errInfo(e, '打包').text); }
     });
   }
 
@@ -377,7 +377,7 @@
       if (window.v2toast) { window.v2toast('ok', '已创建任务组：' + name); }
       loadGroups();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', '创建失败：' + (e.message || e)); }
+      if (window.v2toast) { window.v2toast('bad', errInfo(e, '创建').text); }
     });
   }
 
@@ -503,7 +503,7 @@
       if (window.v2toast) { window.v2toast('ok', '已创建同步任务'); }
       loadSyncs();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', '创建失败：' + (e.message || e)); }
+      if (window.v2toast) { window.v2toast('bad', errInfo(e, '创建').text); }
     });
   }
 
