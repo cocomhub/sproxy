@@ -187,6 +187,8 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(NewCmdIdentity(ios))
 	// perf 是**隐藏**命令族（性能排查：pprof profile / metrics），不面向普通用户。
 	root.AddCommand(NewCmdPerf(factory, ios))
+	// cache 是**隐藏**运维命令族（缓存池巡检：按原始文件聚合视图 / 解析器生效判定）。
+	root.AddCommand(NewCmdCache(factory, ios))
 	root.AddCommand(newCmdTrash(factory, ios))
 	root.AddCommand(newCmdQuota(factory, ios))
 	root.AddCommand(NewCmdConfig(factory, ios, &cfgFile, cfgSvc))

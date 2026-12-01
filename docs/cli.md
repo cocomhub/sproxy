@@ -141,6 +141,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`sealfile`](#sealfile) | 本地文件加解密（与 secretdata 卷同内核；加密产物可作卷加载播放） |
 | [`upgrade`](#upgrade) | 自更新（GitHub Releases 校验 + 原子替换） |
 | [`version`](#version) | 打印版本信息 |
+| `cache`（隐藏） | 缓存池巡检：按原始文件聚合视图 + 「解析器是否生效」判定（运维/排查面，不进普通帮助） |
 
 ## 卷感知工作目录（`cd <卷名>:/<目录>`）
 
@@ -425,6 +426,24 @@ sclient sync watch --remote <name> [--src <path>] [--dst <path>] [--verify] [--p
   并写回文件（服务端 `POST /api/sync/conflicts/{id}/resolve`）。`--strategy` 必填；`manual` 必填
   `--content`；`ours`/`theirs` 时 `--content` 被忽略（不报错）。非法 strategy / manual 缺 content 在**本地**
   报错（fail-fast，不出网）；服务端 404（冲突不存在）/400（非法 choice）/500（写回失败）包装透传非零退出
+
+### cache（隐藏运维命令）
+
+缓存池巡检（`Hidden: true`，不进普通用户 `--help`）。用于在生产机上**直接核对**「缓存是否按
+原始文件聚合」——secretdata 卷的缓存条目是密文 blob，解析器装配成功时聚合行的 `logical_volume`
+会是与物理卷不同的 wrapper 卷名。
+
+```bash
+sclient cache files mydisk-cipher            # 聚合列表 + 判定行
+sclient cache files mydisk-cipher --json     # 原始 JSON（脚本）
+sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
+```
+
+输出判定：
+- `已聚合到原始文件：N / M 行（解析器生效）` ⇒ 解析器已装配；
+- `告警：本页没有任何条目映射到原始文件…密文 blob 解析器可能未装配` ⇒ 回落密文视图
+  （检查启动日志「已登记密文 blob 解析器」与卷 `extra.target`）；
+- `提示：有 K 条物理条目无法解析到原始文件` ⇒ UI 标 `unknown`，原因见 `/file` 端点。
 
 ### tunnel
 

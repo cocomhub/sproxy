@@ -1,0 +1,157 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+// cache.go 实现 `sclient cache`（**隐藏**运维命令族）：缓存池巡检与「按原始文件」视图。
+//
+// 为什么需要 CLI（2026-12-01 生产核查驱动）：
+// 缓存视图的「是否按原始文件聚合」只有两个判据——`/api/cache/pools/{name}/files` 的行里
+// `logical_volume` 是否 != `volume`（= 解析器已装配），以及 `unresolved` 是否非 0。此前只能靠
+// 打开 Web UI 或用 curl 手写 SproxySig 签名；一条命令即可在生产机上**直接核对**，避免
+// 「部署了但没生效」只能靠界面猜。
+//
+// 设计约束：
+//   - **Hidden: true**（运维/排查面，不进普通用户帮助、不占 CLI 兼容承诺，与 perf 同口径）；
+//   - 复用 `clientfactory.Factory.NewClient` + `FileClient.DoJSON`（签名/隧道/自签 TLS 全复用），
+//     不新造请求实现；
+//   - 只读：不提供任何变更动作（建/删池仍走 Web UI 与既有 API）。
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/spf13/cobra"
+)
+
+// cacheFilesResponse 是 `/api/cache/pools/{name}/files` 的响应（只取展示需要的字段）。
+type cacheFilesResponse struct {
+	Pool  string `json:"pool"`
+	Total int    `json:"total"`
+	Files []struct {
+		Volume        string `json:"volume"`
+		LogicalVolume string `json:"logical_volume"`
+		Path          string `json:"path"`
+		Size          int64  `json:"size"`
+		CachedBytes   int64  `json:"cached_bytes"`
+		CoverageBP    int    `json:"coverage_bp"`
+		Entries       int    `json:"entries"`
+		Unresolved    int    `json:"unresolved"`
+	} `json:"files"`
+}
+
+// NewCmdCache 创建隐藏的 cache 命令族。
+func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	cmd := &cobra.Command{
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Use:           "cache",
+		Short:         "缓存池巡检（隐藏命令）",
+		Hidden:        true,
+		Long: `缓存池巡检（隐藏命令，运维/排查面）。
+
+用于核对「缓存是否按原始文件聚合」：secretdata 卷的缓存条目是密文 blob，
+若解析器已装配，聚合行的 logical_volume 会是与物理卷不同的 wrapper 卷名。
+
+使用示例:
+  sclient cache files mydisk-cipher              # 按原始文件聚合列表
+  sclient cache files mydisk-cipher --json        # 原始 JSON（脚本用）
+  sclient cache files mydisk-cipher --limit 500`,
+	}
+	cmd.AddCommand(newCmdCacheFiles(factory, ios))
+	return cmd
+}
+
+// newCmdCacheFiles 创建 `cache files <pool>`。
+func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	var (
+		volume  string
+		prefix  string
+		limit   int
+		offset  int
+		jsonOut bool
+	)
+	cmd := &cobra.Command{
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Use:           "files <pool>",
+		Short:         "按原始文件聚合的缓存列表（判断解析器是否已装配）",
+		Args:          cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := factory.NewClient(cmd)
+			if err != nil {
+				ios.WriteErrLine(errFmtInitClientPrint, err)
+				return fmt.Errorf(errFmtInitClient, err)
+			}
+			path := fmt.Sprintf("/api/cache/pools/%s/files?limit=%d&offset=%d", args[0], limit, offset)
+			if volume != "" {
+				path += "&volume=" + volume
+			}
+			if prefix != "" {
+				path += "&prefix=" + prefix
+			}
+			var resp cacheFilesResponse
+			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
+				ios.WriteErrLine("读取缓存文件列表失败: %v", derr)
+				return derr
+			}
+			if jsonOut {
+				return json.NewEncoder(ios.Out).Encode(resp)
+			}
+			writeCacheFiles(ios, resp)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&volume, "volume", "", "只看某个物理卷")
+	cmd.Flags().StringVar(&prefix, "prefix", "", "物理路径前缀过滤")
+	cmd.Flags().IntVar(&limit, "limit", 50, "返回条数（服务端上限 200）")
+	cmd.Flags().IntVar(&offset, "offset", 0, "偏移（分页）")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	return cmd
+}
+
+// writeCacheFiles 打印聚合列表 + 汇总（含「是否已按原始文件聚合」的判定行）。
+func writeCacheFiles(ios cli.IOStreams, resp cacheFilesResponse) {
+	if len(resp.Files) == 0 {
+		ios.WriteOutLine("池 %s：没有缓存条目（total=%d）", resp.Pool, resp.Total)
+		return
+	}
+	aggregated, unresolved := 0, 0
+	rows := make([]string, 0, len(resp.Files))
+	for _, f := range resp.Files {
+		if f.LogicalVolume != "" && f.LogicalVolume != f.Volume {
+			aggregated++
+		}
+		unresolved += f.Unresolved
+		rows = append(rows, fmt.Sprintf("%s:%s\t%s\t%d/%d B（%.1f%%）\t条目 %d\t未解析 %d",
+			orDash(f.LogicalVolume), f.Path, orDash(f.Volume),
+			f.CachedBytes, f.Size, float64(f.CoverageBP)/100, f.Entries, f.Unresolved))
+	}
+	sort.Strings(rows)
+	ios.WriteOutLine("池 %s：total=%d（本页 %d）", resp.Pool, resp.Total, len(resp.Files))
+	for _, r := range rows {
+		ios.WriteOutLine("  %s", r)
+	}
+	// 判定行：解析器已装配 ⇒ 至少一行 logical_volume != volume。0 行即「仍是密文 blob 视图」。
+	if aggregated == 0 {
+		ios.WriteWarnLine("告警：本页没有任何条目映射到原始文件（logical_volume == volume）—— " +
+			"密文 blob 解析器可能未装配（检查启动日志「已登记密文 blob 解析器」与卷 extra.target）")
+	} else {
+		ios.WriteOutLine("已聚合到原始文件：%d / %d 行（解析器生效）", aggregated, len(resp.Files))
+	}
+	if unresolved > 0 {
+		ios.WriteWarnLine("提示：有 %d 条物理条目无法解析到原始文件（UI 标 unknown，原因见 /file 端点）", unresolved)
+	}
+}
+
+// orDash 空值显示为 "—"。
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "—"
+	}
+	return s
+}
