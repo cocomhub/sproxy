@@ -40,16 +40,17 @@ var userIOCallAllowlist = map[string]string{
 	// **唯一入口实现**（M2a 2026-10-16 从 pkg/server 下移到 pkg/rootfs：`pkg/volume/registry`
 	// 与 `pkg/volume/enclosure` 需要同一入口来关闭 FSFor/SourceFS 绕行点，而它们不能 import
 	// `pkg/server`（成环）；`pkg/server/user_visible_io.go` 现为**薄包装**，不含 root.Open* ✓）。
-	"pkg/rootfs/visible_io.go":      "用户内容读写唯一入口（OpenDecrypted/OpenFileEncrypted 分派）",
-	"pkg/files/write_target_ops.go": "统一写内核的 WriteTarget（writeUserVisibleOpenExcl 是 O_EXCL 用户可见入口变体）；2026-12 拆文件前该入口在 write_ops.go",
-	"pkg/server/files_service.go":   "meta sidecar 读写（mrel/meta 桶；不读用户内容本身）",
-	"pkg/server/uiprefs.go":         "用户维度页面配置读写（<meta>/ui/prefs.json；meta 桶，不读用户内容本身）",
-	"pkg/server/meta_remote.go":     "跨节点 meta 面：读持有侧 sidecar 原始字节（meta 桶；不读用户内容本身，见评审 P2-10）",
-	"pkg/server/s3/multipart.go":    "s3 part/会话与在途 meta（chunk 桶明文暂存是刻意取舍，见设计文档）",
-	"pkg/files/block_write.go":      "块写临时文件（块写已显式拒绝加密卷，非加密卷 temp 暂存）",
-	"pkg/files/chunked_download.go": "openPlainChunkSource（**非加密卷**专用分块下载；加密走 OpenDecrypted 分支）",
-	"pkg/files/chunked_upload.go":   "在途 temp 暂存 + encryptFinalizeRoot 读明文 tmp（内部 finalize 单遍加密）",
-	"pkg/files/read_ops.go":         "openCiphertext（?ciphertext=1 刻意读密文，语义例外）",
+	"pkg/rootfs/visible_io.go":            "用户内容读写唯一入口（OpenDecrypted/OpenFileEncrypted 分派）",
+	"pkg/files/write_target_ops.go":       "统一写内核的 WriteTarget（writeUserVisibleOpenExcl 是 O_EXCL 用户可见入口变体）；2026-12 拆文件前该入口在 write_ops.go",
+	"pkg/server/files_service.go":         "meta sidecar 读写（mrel/meta 桶；不读用户内容本身）",
+	"pkg/server/uiprefs.go":               "用户维度页面配置读写（<meta>/ui/prefs.json；meta 桶，不读用户内容本身）",
+	"pkg/server/meta_remote.go":           "跨节点 meta 面：读持有侧 sidecar 原始字节（meta 桶；不读用户内容本身，见评审 P2-10）",
+	"pkg/server/s3/multipart.go":          "s3 part/会话与在途 meta（chunk 桶明文暂存是刻意取舍，见设计文档）",
+	"pkg/files/block_write.go":            "块写临时文件（块写已显式拒绝加密卷，非加密卷 temp 暂存）",
+	"pkg/files/chunked_download.go":       "openPlainChunkSource（**非加密卷**专用分块下载；加密走 OpenDecrypted 分支）",
+	"pkg/files/chunked_upload_session.go": "在途 temp 暂存（O_EXCL 新建会话临时文件）",
+	"pkg/files/chunked_complete.go":       "encryptFinalizeRoot 读明文 tmp（内部 finalize 单遍加密）",
+	"pkg/files/read_ops.go":               "openCiphertext（?ciphertext=1 刻意读密文，语义例外）",
 }
 
 // TestUserIOGate 门禁：用户内容读写不得直接 `root.Open/OpenFile`（见文件头）。// TestUserIOGate 门禁：用户内容读写不得直接 `root.Open/OpenFile`（见文件头）。
