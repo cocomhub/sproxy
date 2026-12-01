@@ -338,7 +338,7 @@
       if (window.v2toast) { window.v2toast('ok', '已刷新卷状态'); }
       load();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', '刷新失败：' + (e.message || e)); }
+      if (window.v2toast) { window.v2toast('bad', describeError(e, '刷新').text); }
     });
   }
 

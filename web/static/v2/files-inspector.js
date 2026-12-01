@@ -75,12 +75,13 @@
     ]);
   }
 
-  function setPane(id, kind, text) {
+  function setPane(id, kind, text, tech) {
     var box = el(id);
     if (!box) { return; }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
     box.textContent = text;
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function clearPane(id) {
@@ -136,7 +137,7 @@
       })
       .catch(function (err) {
         pre.textContent = '—';
-        setPane('v2-meta-state', 'error', errText(e, 'Meta 加载'));
+        setPane('v2-meta-state', 'error', errText(err, 'Meta 加载'), errTech(err));
       });
   }
 
@@ -165,7 +166,7 @@
           restore.addEventListener('click', function () {
             api.json('POST', '/api/versions/restore?filename=' + enc(relPath()) + '&version_id=' + enc(id), {})
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已恢复 v' + id); } state.loaded.ver = false; loadVersions(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', '恢复失败：' + e.message); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '恢复')); } });
           });
           var del = document.createElement('button');
           del.className = 'btn btn-sm btn-ghost';
@@ -174,7 +175,7 @@
           del.addEventListener('click', function () {
             api.json('DELETE', '/api/versions?filename=' + enc(relPath()) + '&version_id=' + enc(id))
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已删除 v' + id); } state.loaded.ver = false; loadVersions(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', '删除失败：' + e.message); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '删除')); } });
           });
           acts.appendChild(restore);
           acts.appendChild(del);
@@ -184,7 +185,8 @@
         });
       })
       .catch(function (err) {
-        box.textContent = errText(e, '版本加载');
+        box.textContent = errText(err, '版本加载');
+        box.title = errTech(err);
         box.className = 'muted';
       });
   }
@@ -230,7 +232,7 @@
           revoke.addEventListener('click', function () {
             api.json('DELETE', '/api/shares/' + enc(s.token || s.id))
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已撤销分享'); } state.loaded.share = false; loadShares(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', '撤销失败：' + e.message); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '撤销')); } });
           });
           if (s.readonly) {
             var ro = document.createElement('span');
@@ -254,7 +256,8 @@
         });
       })
       .catch(function (err) {
-        box.textContent = errText(e, '分享列表加载');
+        box.textContent = errText(err, '分享列表加载');
+        box.title = errTech(err);
         box.className = 'muted';
       });
   }
@@ -289,7 +292,7 @@
       state.loaded.share = false;
       loadShares();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', '创建分享失败：' + e.message); }
+      if (window.v2toast) { window.v2toast('bad', errText(e, '创建分享')); }
     });
   }
 
