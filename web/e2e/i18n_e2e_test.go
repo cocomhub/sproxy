@@ -11,8 +11,6 @@ package e2e
 import (
 	"strings"
 	"testing"
-
-	"github.com/mxschmitt/playwright-go"
 )
 
 // TestWebUI_I18N_LangToggle 语言切换 + 持久化（真浏览器）。
@@ -21,21 +19,10 @@ func TestWebUI_I18N_LangToggle(t *testing.T) {
 	baseURL, _, cleanup := testServer(t)
 	defer cleanup()
 
-	pw, err := playwright.Run()
-	if err != nil {
-		t.Fatalf("playwright: %v", err)
-	}
-	defer pw.Stop()
-	browser, err := pw.Chromium.Launch()
-	if err != nil {
-		t.Fatalf("launch: %v", err)
-	}
-	defer browser.Close()
-	page, err := browser.NewPage()
-	if err != nil {
-		t.Fatalf("new page: %v", err)
-	}
-	defer page.Close()
+	// 与其它用例共用**进程级共享 browser**（见 ui_e2e_test.go 的 pageFixture/sharedBrowser），
+	// 隔离性由本用例自己的 BrowserContext 保证（cookie/localStorage 互不干扰）。
+	page, stopPage := pageFixture(t)
+	defer stopPage()
 
 	if _, gerr := page.Goto(baseURL + "/ui/"); gerr != nil {
 		t.Fatalf("goto: %v", gerr)
