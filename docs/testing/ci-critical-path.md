@@ -41,6 +41,30 @@ gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs | grep -E '^.+ok\s+\S+\s+
 | **排队型长跑**（dependabot 一次开 9 个 PR） | 墙钟 **30–38min** |
 | 最长 job | `Test (windows)` 748s，`Test Sub-Modules` 588s，`Test (ubuntu)` 487s |
 | 最后结束的 job | 功能 PR = `Test (windows)`；master = `SonarQube`（needs 3 个测试 job 后才开始） |
+| **优化后实测**（本 PR 自身 run `46649276030`） | **559s（9.3min）**；全部 job 排队 ≈0（无排队） |
+
+### 优化后各 job（同一 run 实测）
+
+| job | 优化前 | 优化后 | 变化 |
+| --- | --- | --- | --- |
+| Test (windows) | 748s | **189s** | -75% |
+| Test (ubuntu, +Vault) | 487s | **133s** | -73% |
+| Test Heavy (race) / (windows, race) | —（原含在 Test 内） | 362s / 374s | **新的热点** |
+| UI E2E Tests | 336s | **428s** | 波动（Playwright 用例数增长） |
+| E2E (windows) | 381s | 384s | — |
+| Test Sub-Modules | 588s | **322s** | -45%（baidupcs 292s → 6s） |
+| Lint | 266s | 227s | -15%（check-latest 去除） |
+| SonarQube | 262s（+1938s 排队） | 189s（+369s 等待 needs） | 开始点= `max(heavy=362s, …)` |
+
+**关键路径构成已变**：`SonarQube` 的启动点（等 `test`/`test-submodules`/`test-heavy`，实测 362s）
++ 自身 189s ≈ 551s；单 job 最长变为 UI E2E 428s。
+
+### 下一步候选（按性价比）
+
+1. **Test Heavy 再拆**（362s/374s）：`pkg/volume/secretdata` 与 `cache`+`server` 互相独立，可用
+   另一组 `TEST_INCLUDE` 拆成两个 job（同时推低 Sonar 启动点，需同步 needs 与 ruleset）。
+2. **UI E2E 428s**：按 spec 文件切分成多个 shard（Playwright 分片），需新增 job 名并同步 ruleset。
+3. **Sonar 启动点**：只靠缩短 heavy/submodules 间接前移；收窄 `needs` 会丢覆盖率，见 §5。
 
 ### 各 job 内耗时（run 46614410065）
 
