@@ -118,9 +118,16 @@ type cacheWiring struct {
 	cfg *Config
 	log *slog.Logger
 
-	mu        sync.Mutex
-	pools     map[string]*cache.Pool
-	workers   []*cache.EvictWorker
+	mu      sync.Mutex
+	pools   map[string]*cache.Pool
+	workers []*cache.EvictWorker
+	// workersByPool 是「池名 → 淘汰 worker」（运行期删池时精确停止；Close 仍走 workers 全量）。
+	workersByPool map[string]*cache.EvictWorker
+	// cfgMu 串行化运行期缓存池的增删（cfg.CachePools 的追加/移除 + 池装配/关闭），
+	// 避免「两个 UI 请求同时建同名池」或「删除与装饰并发」。
+	cfgMu sync.Mutex
+	// storeDir 是缓存状态库目录（运行期建池复用同一目录）。
+	storeDir  string
 	locks     []cacheDiskLock
 	cancel    context.CancelFunc
 	closed    bool
@@ -274,6 +281,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		w.volList[name] = names
 	}
 	storeDir := filepath.Join(storageRoot, "meta", cacheStateDirName)
+	w.storeDir = storeDir
 	if err := os.MkdirAll(storeDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建缓存状态库目录 %q: %w", storeDir, err)
 	}
@@ -353,6 +361,10 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 	worker.Start(ctx)
 	w.mu.Lock()
 	w.workers = append(w.workers, worker)
+	if w.workersByPool == nil {
+		w.workersByPool = map[string]*cache.EvictWorker{}
+	}
+	w.workersByPool[name] = worker
 	w.mu.Unlock()
 	w.log.Info("缓存池装配完成（Open → Rebuild → worker）",
 		"pool", name, "storages", len(cc.Storages), "volumes", w.volList[name])

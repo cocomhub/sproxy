@@ -487,6 +487,33 @@ func (c *Config) validateCachePools() error {
 	return c.validateVolumeCacheExtras()
 }
 
+// ValidateNewCachePool 只校验「新增一个池」相关的规则（池名唯一/容量参数/盘路径不与
+// storage_root 或任何卷根重叠/规则合法），**不校验卷声明**。
+//
+// 运行期创建池（Web UI）用它而不是 cfg.Validate()：后者会连带校验全部卷（如 webdav 卷的
+// extra.url），而运行期卷早已通过启动校验，不应因历史声明被再次拒绝。
+func (c *Config) ValidateNewCachePool(decl CachePoolConfig) error {
+	if c == nil {
+		return fmt.Errorf("配置为空")
+	}
+	c.normalizeCacheDefaults()
+	roots, err := cacheRootRefs(c)
+	if err != nil {
+		return err
+	}
+	if decl.Watermark == 0 {
+		decl.Watermark = defaultCacheWatermark
+	}
+	seenNames := make(map[string]struct{}, len(c.CachePools)+1)
+	var seenPaths []cachePathRef
+	for i := range c.CachePools {
+		if err := validateCachePool(&c.CachePools[i], i, seenNames, &seenPaths, roots); err != nil {
+			return err
+		}
+	}
+	return validateCachePool(&decl, len(c.CachePools), seenNames, &seenPaths, roots)
+}
+
 // validateOneVolumePerCachePool 已移除。
 //
 // 历史上缓存条目的物理名不含卷名（`EntryRef.LocalName()` 只由 owner/路径/窗口派生），同池

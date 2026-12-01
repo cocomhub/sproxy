@@ -1786,6 +1786,70 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   `evict_rounds`/`evict_entries`/`evict_nanos_max` 与 `verify_rounds`/`verify_nanos_max`
   是后台淘汰与新鲜度核对的轮次数、累计摘除条数与单轮峰值耗时（纳秒）。
 
+### POST /api/cache/pools
+
+创建缓存池（**admin**）。请求体与 `sproxy.yaml` 的 `cache_pools[]` 同构；创建成功后立即
+`Open → Rebuild → 淘汰 worker` 上线（无需重启），并持久化到
+`<storage_root>/meta/cache-pools.ui.yaml`（同名 YAML 声明优先；手工编辑该文件后重启生效）。
+
+```json
+{"name": "mydisk-cipher",
+ "storages": [{"path": "/var/cache/sproxy", "max_bytes": 536870912}],
+ "default_action": "nocache",
+ "policy": [{"match": "^s/", "action": "cache", "part": "window"}]}
+```
+
+- 校验与 YAML 声明同一条 fail-closed 实现（池名段名合法性/盘路径不得与 `storage_root` 或卷根
+  重叠/水位与容量参数/规则语法）；失败 ⇒ `400` 且**不落盘**；
+- 同名池已存在（YAML 或 UI）⇒ `409`；池打开失败（盘被其它进程占用等）⇒ `500` 并回滚
+  内存声明与覆盖文件（不会留下「重启才失败」的声明）；
+- 成功 ⇒ `{"success":true,"name":"...","overlay_file":"meta/cache-pools.ui.yaml"}`；
+- 审计：`cache_pool_create`（成功/拒绝/回滚均记，Detail 只含 storages 数/动作/规则数）。
+
+### DELETE /api/cache/pools/{name}
+
+删除 **UI 创建**的缓存池（**admin**）。`?force=true` 才允许丢弃 `local_only` 条目（尚未补传
+远端的唯一副本）。
+
+- YAML 声明的池 ⇒ `403`（只能改配置文件删除）；
+- 仍被卷引用（`extra.cache.pool` 或已装饰卷）⇒ `409`；
+- 含 `local_only` 且未 `force` ⇒ `409`（不删除任何条目）；
+- 成功：逐条精确摘除缓存条目 → 停淘汰/核对 worker → 关闭池 → 释放盘锁 → 删状态库 →
+  覆盖文件收缩；审计 `cache_pool_delete`。
+
+### GET /api/cache/pools/{name}/entries
+
+列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|local_only|unverified`）、
+`prefix`、`limit`（默认 50，上限 200）、`offset`；按 `volume,path` 排序。
+
+```json
+{"pool": "mydisk-cipher", "total": 2, "offset": 0, "limit": 50,
+ "entries": [{"volume": "mydisk", "path": "s/ab/cd/blob", "owner": "alice",
+   "size": 262144, "state": "clean", "storage": 0, "access_at": 1794000000,
+   "remote_mtime": 1793900000000000000, "window_part": true}]}
+```
+
+### GET /api/cache/pools/{name}/entry
+
+查看**单条目的内容片段**（**admin**）。参数：`volume`、`path`（必填），`offset`（默认 0）、
+`length`（默认 4 KiB，上限 64 KiB）。返回 hex 与 ASCII 双视图（ASCII 不可打印字节用 `.`）：
+
+```json
+{"volume": "mydisk", "path": "s/ab/cd/blob", "size": 262144, "offset": 0, "length": 4,
+ "hex": "9f3a01ff", "ascii": "..1.",
+ "note": "内容为本地缓存副本的原始字节；密文卷（secretdata）此处即密文，不可直接阅读。"}
+```
+
+`offset >= size` ⇒ `200` 且 `length=0`（不报错）；条目不存在 ⇒ `404`；非法 range ⇒ `400`。
+
+### DELETE /api/cache/pools/{name}/entry
+
+删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。
+
+- **精确匹配**（不误伤同前缀的兄弟条目）；
+- `local_only` 未 `force` ⇒ `409`（唯一副本）；条目不存在 ⇒ `404`；
+- 审计 `cache_entry_delete`（Detail：pool/state/size）。
+
 ### GET /api/cache/volumes/{name}
 
 返回单个卷的缓存统计（该卷未启用缓存 / 池不可用 ⇒ `404`，不伪造空结果）。

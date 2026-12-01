@@ -99,3 +99,6 @@ POST /api/credentials/nonce	pending	handler=nonceHandler note=TOTP 挑战签发�
 POST /tunnel	pending	note=隧道传输入口（内部路由各自审计），非业务变更
 POST /auth/ldap/login	pending	note=插件登录面（LDAP 会话签发，未接业务审计；属既有债，扫描面修正后暴露）
 POST /api/cache/purge	action=cache_purge	缓存清空（默认拒绝丢弃 local_only；成功/拒绝均审计）
+POST /api/cache/pools	action=cache_pool_create	UI 创建缓存池（admin；成功/拒绝/回滚均审计）
+DELETE /api/cache/pools/{name}	action=cache_pool_delete	UI 删除缓存池（admin；拒绝被引用/含 local_only 未 force）
+DELETE /api/cache/pools/{name}/entry	action=cache_entry_delete	UI 删除单条缓存条目（admin；local_only 需 force）
