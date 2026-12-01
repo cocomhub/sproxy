@@ -516,3 +516,9 @@ test('ctTableHtml 由状态集合驱动详情行（open ⇒ 渲染 ct-detail；�
   assert.strictEqual((opened.match(/class="ct-detail"/g) || []).length, 1);
   assert.match(opened, /data-detail-for="a"/);
 });
+
+test('ctLocationText 明确落点：转存卷/临时桶/已清理', () => {
+  assert.match(m.ctLocationText({ transfer: { volume: 'baidu', path: 'jav/a.mp4' } }), /baidu:jav\/a\.mp4.*删任务|baidu:jav\/a\.mp4/);
+  assert.match(m.ctLocationText({}), /cloud 桶临时目录/);
+  assert.match(m.ctLocationText({ artifacts_removed: true }), /已清理/);
+});

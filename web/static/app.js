@@ -4205,6 +4205,23 @@ function transferItemBtnAction(btn) {
 // transferBodyClick(e)：传输列表事件委托——云/组/同步任务与本地项操作分派。
 // 转存 URL span（cloud-transfer-url-text）复制走 P1 修复（await+catch），见上；按钮走分派。
 function transferBodyClick(e) {
+  // 「复制路径」：转存落点（<卷>:<路径>）一键复制（2026-12-01：用户找不到下载完成的文件，
+  // 落点必须能直接拿走粘贴到 sclient/文件管理器）。
+  const locBtn = e.target.closest('button.cloud-loc-copy');
+  if (locBtn) {
+    const loc = locBtn.dataset.loc || '';
+    if (!loc) return;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(loc).then(function () {
+        const prev = locBtn.textContent;
+        locBtn.textContent = '已复制';
+        setTimeout(function () { locBtn.textContent = prev; }, 1200);
+      }).catch(function () { showToast('复制路径失败（浏览器拒绝剪贴板）', 'error'); });
+    } else {
+      showToast(loc, 'success');
+    }
+    return;
+  }
   const urlSpan = e.target.closest('span.cloud-transfer-url-text');
   if (urlSpan) {
     const url = urlSpan.dataset.url || '';

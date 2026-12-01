@@ -332,3 +332,9 @@ tr:hover td { background: var(--bg-hover); }
 }
 #cloud-tasks-panel .ct-badge { margin-left: 6px; padding: 1px 6px; border-radius: 8px; font-size: 11px; }
 #cloud-tasks-panel .ct-badge-warn { background: rgba(183, 121, 31, .16); color: #b7791f; }
+
+/* ---- 云任务落点（转存卷:路径 / cloud 桶临时目录）2026-12-01 ---- */
+.transfer-row .cloud-loc, .transfer-list .cloud-loc { font-size: 11px; padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.cloud-loc-transfer { background: rgba(35, 134, 54, .14); color: #2ea043; }
+.cloud-loc-bucket { background: rgba(183, 121, 31, .14); color: #b7791f; }
+.cloud-loc-removed { background: rgba(127, 127, 127, .14); color: var(--text-muted); }
