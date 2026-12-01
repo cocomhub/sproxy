@@ -29,7 +29,7 @@ const DIR = __dirname;
 const NL = String.fromCharCode(10);
 
 /** L0：零依赖纯函数工具（必须能独立 require、任意加载顺序）。 */
-const L0 = ['banner.js', 'inflight.js', 'latest.js', 'paging.js', 'poll-gate.js', 'error-text.js'];
+const L0 = ['banner.js', 'inflight.js', 'latest.js', 'paging.js', 'poll-gate.js', 'error-text.js', 'count.js'];
 /** L0b：浏览器纯工具（可用 document，但不得直连其它工具全局；经 v2util 取依赖）。 */
 const L0B = ['dom.js'];
 /** L1：组合工具（允许经 v2util 取依赖）。 */
@@ -82,7 +82,8 @@ test('L0 纯函数工具不得引用任何 window.v2*（零依赖）', () => {
     'inflight.js': 'v2inflight',
     'latest.js': 'v2latest',
     'paging.js': 'v2paging',
-    'poll-gate.js': 'v2pollGate'
+    'poll-gate.js': 'v2pollGate',
+    'count.js': 'v2count'
   };
   var bad = [];
   L0.forEach(function (n) {

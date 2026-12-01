@@ -4171,3 +4171,107 @@ func TestV2Empty_FailureDoesNotClaimNoData(t *testing.T) {
 		}
 	}
 }
+
+// TestV2Count_UnknownIsNotZero 锁「未知数量不得显示成 0」。
+//
+// 背景（2026-11-30，与「假空态」同族）：徽标在**加载中/加载失败**时被设为 null，旧实现把
+// null 与 0 都渲染成空串 ⇒ 徽标消失 ⇒ 用户读成「0 个」。而实际是「还没加载」。
+//
+// 判据（真实服务端 + 失败注入）：
+//  1. 列表加载失败时，文件徽标**不显示数字**（hidden）且带 title 说明「尚未加载」；
+//  2. 加载成功后徽标显示真实数字（含 0 时显示 0 —— 与未知区分）。
+func TestV2Count_UnknownIsNotZero(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, cfg, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+
+	var fail atomic.Bool
+	fail.Store(true)
+	page, stop := pageFixture(t)
+	defer stop()
+	if err := page.Route("**/api/files?**", func(route playwright.Route) {
+		if fail.Load() {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status:  playwright.Int(http.StatusInternalServerError),
+				Body:    playwright.String(`{"error":"backend exploded"}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+			return
+		}
+		_ = route.Continue()
+	}); err != nil {
+		t.Fatalf("Route files: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-files-state", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("失败横幅未出现: %v", err)
+	}
+
+	// ① 未知：徽标不显示数字，且 title 说明原因。
+	badge, _ := page.Locator(".nav[data-route=files] [data-badge=files]").First().TextContent()
+	if strings.TrimSpace(badge) != "" {
+		t.Fatalf("加载失败时徽标不应显示数字（未知 ≠ 0），got %q", badge)
+	}
+	title, _ := page.Locator(".nav[data-route=files] [data-badge=files]").First().GetAttribute("title")
+	if !strings.Contains(title, "尚未加载") {
+		t.Fatalf("未知时应用 title 说明原因（否则用户读成 0），got %q", title)
+	}
+
+	// ② 成功且为空目录 ⇒ 徽标显示 0（与未知区分开）。
+	fail.Store(false)
+	if _, err := page.Evaluate("() => { location.hash = '#/files'; }", nil); err != nil {
+		t.Fatalf("重载: %v", err)
+	}
+	if err := page.Locator("#v2-refresh").Click(); err != nil {
+		t.Fatalf("刷新: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const b = document.querySelector('.nav[data-route=files] [data-badge=files]'); return b && !b.hidden && (b.textContent || '').trim() === '0'; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		cur, _ := page.Locator(".nav[data-route=files] [data-badge=files]").First().TextContent()
+		t.Fatalf("成功加载空目录后应显示 0（与未知区分），got %q: %v", cur, err)
+	}
+	_ = cfg
+}
+
+// TestV2Paging_NoTotalSaysLoaded 锁「无总数时不能只写 N 条」。
+//
+// 判据：注入只有 1 个条目的响应（无 total），分页文案必须是「已加载 N 条」而不是「N 条」，
+// 且带 title 说明未获取到总数。
+func TestV2Paging_NoTotalSaysLoaded(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if err := page.Route("**/api/cloud/tasks**", func(route playwright.Route) {
+		if route.Request().Method() != "GET" {
+			_ = route.Continue()
+			return
+		}
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status: playwright.Int(http.StatusOK),
+			// 故意**不带 total**（服务端旧版/异常路径的形态）。
+			Body:    playwright.String(`{"tasks":[{"id":"t1","filename":"a.bin","status":"completed","size":1}]}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route tasks: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const l = document.getElementById('v2-tf-loaded'); return l && /已加载/.test(l.textContent || ''); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(20000)}); err != nil {
+		txt, _ := page.Locator("#v2-tf-loaded").TextContent()
+		t.Fatalf("无 total 时文案必须写「已加载」（不能只写 N 条，会被读成总数），got %q: %v", txt, err)
+	}
+	txt := mustText(page, "#v2-tf-loaded")
+	if strings.Contains(txt, "/ 共") {
+		t.Fatalf("未获取到总数时不得编造「/ 共 N」：%q", txt)
+	}
+}

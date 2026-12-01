@@ -22,7 +22,16 @@
    * @param {number|null|undefined} n
    * @returns {string}
    */
-  function badgeText(n) {
+  /**
+   * 徽标文本：三态语义在 `v2/count.js`（唯一实现）。
+   *
+   * 此前「未知」（null）与「0」都渲染成空串 ⇒ 徽标消失，用户读成「0 个」；
+   * 而实际是「还没加载」或「加载失败」。现在未知会**带 title 说明原因**。
+   */
+  function badgeText(n, kind) {
+    if (typeof window !== 'undefined' && window.v2count) {
+      return window.v2count.badge(n, { kind: kind }).text;
+    }
     if (n === null || n === undefined) { return ''; }
     var v = Number(n);
     if (!isFinite(v) || v < 0) { return ''; }
@@ -49,10 +58,14 @@
   /** 写徽标：空串 ⇒ 隐藏（`hidden` 属性 + 不占位）。 */
   function setBadge(route, n) {
     if (typeof document === 'undefined') { return; }
-    var txt = badgeText(n);
+    var info = (typeof window !== 'undefined' && window.v2count)
+      ? window.v2count.badge(n, { kind: route })
+      : { text: badgeText(n), title: '', show: badgeText(n) !== '' };
     Array.prototype.forEach.call(document.querySelectorAll('[data-badge="' + route + '"]'), function (node) {
-      node.textContent = txt;
-      node.hidden = txt === '';
+      node.textContent = info.text;
+      node.hidden = !info.show;
+      // 未知时说明「为什么没有数字」（否则用户读成 0）。
+      if (info.title) { node.title = info.title; } else { node.removeAttribute('title'); }
     });
   }
 

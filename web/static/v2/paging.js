@@ -81,8 +81,13 @@
   function loadedText(meta) {
     var m = meta || {};
     var loaded = Number(m.loaded) || 0;
-    if (!m.hasTotal) { return loaded + ' 条'; }
-    return loaded + ' / ' + Number(m.total) + ' 条';
+    // 文案口径在 v2/count.js（唯一实现）：无 total 时必须写「已加载」，不能只写「N 条」——
+    // 那会被用户读成总数。
+    if (typeof window !== 'undefined' && window.v2count) {
+      return window.v2count.loaded({ loaded: loaded, total: m.total, hasTotal: m.hasTotal }).text;
+    }
+    if (!m.hasTotal) { return '已加载 ' + loaded + ' 条'; }
+    return '已加载 ' + loaded + ' / 共 ' + Number(m.total) + ' 条';
   }
 
   /**

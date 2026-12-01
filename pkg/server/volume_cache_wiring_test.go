@@ -70,8 +70,33 @@ func newCacheWiringFixture(t *testing.T, mutate func(*Config)) *cacheWiring {
 	if err != nil {
 		t.Fatalf("buildCachePools: %v", err)
 	}
+	// **测试夹具停掉后台淘汰 worker**（2026-12-01 flake 修复）。
+	//
+	// 为什么：`buildCachePools` 里的 `worker.Start(ctx)` 会**立即执行一轮淘汰**
+	// （`loop` → `RunOnce`），而夹具的池容量只有 1 MiB、用例却提交 8 MiB 条目 ⇒
+	// 取决于 goroutine 调度，那一轮淘汰可能抢在「用例已提交条目、还没读 API」之间把条目删掉：
+	//
+	//	--- FAIL: TestCacheFilesAPI_AggregatesSecretdataToOriginalFile
+	//	    total = 2, want 3     （-count=30 复现 2 次；频率随负载）
+	//
+	// `Stop()` 会**等待在途那一轮结束**，且此时用例尚未提交任何条目 ⇒ 空跑一轮后彻底停止。
+	// 需要验证淘汰行为的用例用 newCacheWiringFixtureEvict（保留 worker）。
+	w.stopEvictWorkersForTest()
 	t.Cleanup(func() { _ = w.Close() })
 	return w
+}
+
+// stopEvictWorkersForTest 停止全部后台淘汰 worker（等待在途一轮结束）。
+//
+// 只供测试夹具使用：`w.Close()` 会 Stop，但用例在 **Close 之前**就要读 API，
+// 所以必须显式提前停。
+func (w *cacheWiring) stopEvictWorkersForTest() {
+	w.mu.Lock()
+	workers := append([]*cache.EvictWorker(nil), w.workers...)
+	w.mu.Unlock()
+	for _, wk := range workers {
+		wk.Stop()
+	}
 }
 
 // TestWiring_UndeclaredOrUnresolvableStaysRaw 未声明 extra.cache / 本地卷 / 未知卷
