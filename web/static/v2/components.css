@@ -326,6 +326,13 @@ body {
 .toast.bad { border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
 
 .panel[hidden] { display: none; }
+
+/* 全局兜底（2026-11-30 实测踩到）：`hidden` 属性只是 UA 样式 `display:none`，
+   任何**显式 display 规则**都会把它压掉 —— `.btn { display:inline-flex }` 就是这样让
+   「重试」按钮在 `hidden=true` 时仍然可见（本仓已有 35 处用 `.hidden = true` 隐藏元素，
+   其中按钮类此前全部静默失效）。用 !important 让 hidden 成为真正的「最终裁决」，
+   避免逐个子类补 `.x[hidden]{display:none}`（漏一个就静默出错）。 */
+[hidden] { display: none !important; }
 .placeholder { display: flex; flex-direction: column; gap: 10px; }
 
 /* ---------- 窄屏 ---------- */

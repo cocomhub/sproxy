@@ -43,13 +43,28 @@
     return subdir ? '#/files/' + encodeURIComponent(subdir) : '#/files';
   }
 
-  function setState(kind, message) {
+  /**
+   * 列表状态条。
+   *
+   * `retry` 为真时露出「重试」按钮（外部卷不可达 / 会话过期 / 服务端 5xx 这类
+   * **可恢复**失败）—— 这两种失败下用户此前只有「手动刷新整个页面」一条路，
+   * 而整页刷新还会再跑一次同样会失败的卷状态前置请求。
+   */
+  function setState(kind, message, retry) {
     var box = el('v2-files-state');
     if (!box) { return; }
-    if (!kind) { box.hidden = true; box.textContent = ''; return; }
+    var text = el('v2-files-state-text');
+    var btn = el('v2-files-retry');
+    if (!kind) {
+      box.hidden = true;
+      if (text) { text.textContent = ''; }
+      if (btn) { btn.hidden = true; }
+      return;
+    }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
-    box.textContent = message;
+    if (text) { text.textContent = message; } else { box.textContent = message; }
+    if (btn) { btn.hidden = !retry; }
   }
 
   function renderCrumbs(subdir) {
@@ -293,8 +308,17 @@
         badge('files', null);
         if (!append) { state.files = []; }
         renderLoadMore();
-        setState('error', '加载失败：' + (err && err.message ? err.message : '网络错误') + '（可在旧版确认登录状态）');
+        // 可恢复失败（网络/5xx/卷不可达）给重试按钮；鉴权失败要先修凭据，不给假出路。
+        var recoverable = !isAuthError(err);
+        var hint = recoverable ? '' : '（请先在旧版确认登录状态）';
+        setState('error', '加载失败：' + (err && err.message ? err.message : '网络错误') + hint, recoverable);
       });
+  }
+
+  /** 鉴权类失败（缺凭据/凭据失效）不是「重试」能解决的，不给重试按钮。 */
+  function isAuthError(err) {
+    var m = String((err && err.message) || '');
+    return /401|403|unauthori[sz]ed|forbidden|凭据|签名|certificate|credential/i.test(m);
   }
 
   /** 强制刷新（清卷状态缓存）后重载列表；可针对当前卷。 */
@@ -411,6 +435,9 @@
 
     var refresh = el('v2-refresh');
     if (refresh) { refresh.addEventListener('click', function () { load(); }); }
+    // 失败横幅里的原地重试：不重跑整页初始化（那会再打一次同样失败的卷状态请求）。
+    var retry = el('v2-files-retry');
+    if (retry) { retry.addEventListener('click', function () { load(); }); }
     var volRefresh = el('v2-vol-refresh');
     if (volRefresh) { volRefresh.addEventListener('click', forceRefresh); }
 
