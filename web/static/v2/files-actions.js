@@ -19,14 +19,17 @@
   function enc(s) { return encodeURIComponent(s); }
   function view() { return window.v2filesView; }
 
+  /**
+   * 旧实现的就地删除（2026-11-30）：这里曾是 toast 的**唯一实现**（所有模块都调
+   * `window.v2toast`），但它对所有类型一律 4s 消失 —— 失败提示在用户读完前就没了
+   * （parity A7「需支持失败常驻」长期未做）。
+   *
+   * 现由 `v2/toast.js` 统一提供（失败常驻 + 手动关闭 + 同文案合并 + 条数上限）。
+   * 本文件不再自建实现，只在未加载时兜底放行（避免写操作按钮变成静默失败）。
+   */
   function toast(kind, msg) {
-    var box = el('v2-toasts');
-    if (!box) { return; }
-    var t = document.createElement('div');
-    t.className = 'toast ' + (kind || 'info');
-    t.textContent = msg;
-    box.appendChild(t);
-    setTimeout(function () { t.remove(); }, 4000);
+    if (typeof window.v2toastShow === 'function') { window.v2toastShow(kind, msg); return; }
+    if (window.console && window.console.warn) { window.console.warn('[v2toast 未装配]', kind, msg); }
   }
 
   var api = window.v2api;

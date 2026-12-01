@@ -3089,3 +3089,82 @@ func TestV2Files_RecoverableFailureHasInlineRetry(t *testing.T) {
 		t.Fatalf("鉴权失败应指引去哪修凭据，got %q", authMsg)
 	}
 }
+
+// TestV2Toast_FailurePersistsAndMerges 锁 v2 统一 toast 的两条硬语义（parity A7）：
+//
+//  1. **失败常驻**：旧实现在 files-actions.js 里对所有类型一律 4s 消失 ⇒ 用户还没读完
+//     「删除失败：<服务端原因>」提示就没了，等于没提示。
+//  2. **同文案合并**：轮询类失败（云任务 5s / 链式 3s）每次失败都追加一条，断网一分钟能堆
+//     20 条同样文案把右下角糊死 —— 必须合并成一条并加 ×N。
+//
+// 断言方式：直接调 window.v2toast（真实实现），断言 DOM 与计时行为，不依赖任何轮询时序。
+func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if _, err := page.WaitForFunction("() => typeof window.v2toast === 'function'",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("toast 未装配: %v", err)
+	}
+
+	// ① 失败条：5s（> ok 的 4s TTL）后仍在，且带关闭按钮 + role=alert。
+	if _, err := page.Evaluate(`() => { window.v2toast('bad', '删除失败：权限不足'); }`, nil); err != nil {
+		t.Fatalf("发失败 toast: %v", err)
+	}
+	if err := waitLoc(page, "#v2-toasts .toast.bad", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("失败 toast 未出现: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => new Promise(r => setTimeout(() => r(!!document.querySelector('#v2-toasts .toast.bad')), 5000))",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(12000)}); err != nil {
+		t.Fatalf("失败 toast 应在 5s 后仍常驻: %v", err)
+	}
+	if n, cerr := page.Locator("#v2-toasts .toast.bad .toast-x").Count(); cerr != nil || n != 1 {
+		t.Fatalf("失败 toast 应有 1 个关闭按钮（got %d, err=%v）", n, cerr)
+	}
+	if role, _ := page.Locator("#v2-toasts .toast.bad").GetAttribute("role"); role != "alert" {
+		t.Fatalf("失败 toast 应带 role=alert（读屏打断播报），got %q", role)
+	}
+	if err := page.Locator("#v2-toasts .toast.bad .toast-x").Click(); err != nil {
+		t.Fatalf("点关闭: %v", err)
+	}
+	if _, err := page.WaitForFunction("() => !document.querySelector('#v2-toasts .toast.bad')",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("关闭后失败 toast 应消失: %v", err)
+	}
+
+	// ② 同文案合并：连发 3 次同样失败 → 只有 1 条，文案带 ×3。
+	if _, err := page.Evaluate(`() => {
+		for (let i = 0; i < 3; i++) { window.v2toast('bad', '云端任务刷新失败：超时'); }
+	}`, nil); err != nil {
+		t.Fatalf("连发失败 toast: %v", err)
+	}
+	if err := waitLoc(page, "#v2-toasts .toast.bad", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("合并 toast 未出现: %v", err)
+	}
+	if n, _ := page.Locator("#v2-toasts .toast.bad").Count(); n != 1 {
+		t.Fatalf("同文案应合并为 1 条，got %d", n)
+	}
+	txt := mustText(page, "#v2-toasts .toast.bad .toast-text")
+	if !strings.Contains(txt, "×3") {
+		t.Fatalf("合并后应标注重复次数 ×3，got %q", txt)
+	}
+
+	// ③ ok 条 4s 自动消失（与失败形成对比，证明「常驻」是分级而非全常驻）。
+	if _, err := page.Evaluate(`() => { window.v2toast('ok', '已删除 1 个文件'); }`, nil); err != nil {
+		t.Fatalf("发成功 toast: %v", err)
+	}
+	if err := waitLoc(page, "#v2-toasts .toast.ok", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("成功 toast 未出现: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => new Promise(r => setTimeout(() => r(!document.querySelector('#v2-toasts .toast.ok')), 5200))",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("成功 toast 应在 ~4s 后自动消失: %v", err)
+	}
+}
