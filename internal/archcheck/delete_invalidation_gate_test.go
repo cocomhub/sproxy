@@ -55,6 +55,11 @@ var deleteInvalidationAllowlist = map[string]string{
 	"pkg/volume/secretdata/span_disk_cache.go:spanCache":   "同上：类型定义文件；持有者负责失效。",
 	"pkg/volume/secretdata/stage_downloader.go:stageDL":    "同上：窗口下载器定义文件；持有者负责失效。",
 	"pkg/volume/secretdata/window_blob_cache.go:blobCache": "窗口密文 LRU 定义文件；持有者经 stageDL 失效。",
+	"pkg/volume/cache/cachedfs.go:sizeCache": "区间读的远端大小短 TTL 缓存：字段声明在类型文件（CachedFS struct），" +
+		"失效调用在 cachedfs_invalidate.go（Delete/Rename 后的 invalidate*）——2026-12 拆文件后按本门禁的" +
+		"**单文件**判据必须把声明文件登记为「类型定义文件（非持有者）」。",
+	"pkg/volume/cache/cachedfs.go:owner": "**假阳性**：`owner *CachedFS` 是回指父池的引用，不是缓存；" +
+		"类型名 `CachedFS` 含 `Cache` 子串而被 `derivedCacheFieldRe` 误判（同 `return` 关键字误判一类）。",
 	"pkg/volume/capacity/ledger.go:ledger": "容量账本（D 类聚合账本）：由写/删路径显式结算，" +
 		"不是「对象存在性派生」的缓存，故不走缓存失效通道。",
 }
