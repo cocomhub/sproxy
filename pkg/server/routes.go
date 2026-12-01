@@ -12,6 +12,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -59,9 +60,15 @@ type RegisterRoutesOpts struct {
 	// HubRestoredMessages 是启动时从持久化文件恢复的信令收件箱快照
 	// （nodes 已在 routeTable 恢复；messages 需在 SignalBroker 创建后灌入队列）。
 	HubRestoredMessages []hub.MessageSnap
-	// AuditLogger 是操作审计专用 logger（nil 时默认固定 JSON 到 stdout）。
-	// 独立于业务 Logger：格式不随 log_format 配置切换，审计行始终可机器检索。
+	// AuditLogger 是操作审计专用 logger（nil 时默认固定 JSON 到 stdout；注入了
+	// LogManager 时跟随其落点，见 RegisterRoutes 内注释）。
+	// 独立于业务 Logger：格式不随 logging.format 切换，审计行始终可机器检索。
 	AuditLogger *slog.Logger
+	// LogManager 是进程级日志管线的窄接口（装配层 `internal/logging.Manager` 适配注入；
+	// nil = 不接管，`PUT /api/config` 的日志变更只重建 stdout handler）。
+	// 非 nil 时：业务 logger 经管线派生（保留 tracer 包装）、审计 logger 写同一落点、
+	// 运行期日志变更经管线 Apply 落地（落盘/轮转参数由装配层持有）。
+	LogManager LogManager
 	// Tracer 是请求路径的可选 telemetry.Tracer（nil = 不接通，requestLogMiddleware
 	// 保持自生成 trace/span id 的既有行为；非 nil = 请求 span 由该 tracer 建立，
 	// 如 ext/otel 经 provider 装配的 OTel tracer）。由 cmd/sproxy 在
@@ -140,6 +147,38 @@ type RegisterRoutesOpts struct {
 	URLResolver ResolverRegistry
 }
 
+// setupRouteLogging 装配路由层日志：业务 logger（tracer 包装）与审计 logger。
+//
+// 业务 logger：用 WithContextHandler 包装，使 InfoContext/DebugContext(ctx, ...) 自动
+// 读取 ctx 中的 SpanContext 带上 trace_id/span_id。注入 LogManager 时改为**经管线**包装
+// 同一 handler —— 格式热更新后管线会重建 handler，这里再套 tracer 包装，否则热更新后
+// trace_id/span_id 会从业务日志里消失。
+//
+// 审计 logger：固定 JSON 格式（不随 logging.format 切换），默认写 stdout；注入 LogManager
+// 时**跟随**其落点（否则配了 logging.file 后审计行仍只进终端）——写出端是稳定代理，
+// 热切换自动跟随。调用方可在 RegisterRoutesOpts.AuditLogger 注入自定义（测试 buffer）。
+func setupRouteLogging(opts RegisterRoutesOpts) (logManagerHolder, *slog.Logger, *slog.Logger) {
+	var mgr logManagerHolder
+	base := slogutil.Default(opts.Logger)
+	if opts.LogManager != nil {
+		mgr = logManagerHolder{outer: opts.LogManager}
+	}
+	if wrapped := mgr.initial(); wrapped != nil {
+		base = wrapped
+	} else {
+		base = wrapTelemetryLogger(base)
+	}
+	auditLogger := opts.AuditLogger
+	if auditLogger == nil {
+		var auditOut io.Writer = os.Stdout
+		if opts.LogManager != nil {
+			auditOut = opts.LogManager.Output()
+		}
+		auditLogger = slog.New(slog.NewJSONHandler(auditOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+	return mgr, base, auditLogger
+}
+
 // ResolverRegistry 是 /api/resolve 依赖的最小接口（避免 pkg/server 直接 import
 // 具体注册表类型；满足 downloader.Registry 即可）。
 type ResolverRegistry interface {
@@ -153,17 +192,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 或请求级超时控制时无需改所有调用点）。注意请求级上下文在各 handler 内是 r.Context()。
 	srvMux := opts.Mux
 	cfg := opts.CfgPtr.Load()
-	log := slogutil.Default(opts.Logger)
-	// 用 WithContextHandler 包装：所有 InfoContext/DebugContext(ctx, ...) 日志
-	// 自动读取 ctx 中的 SpanContext，带上 trace_id/span_id 实现全链路追踪。
-	log = slog.New(telemetry.WithContextHandler(log.Handler()))
-
-	// 审计 logger：固定 JSON 格式（不随 log_format 切换），默认写 stdout 与业务
-	// 日志同流；调用方可在 RegisterRoutesOpts.AuditLogger 注入自定义（如测试 buffer）。
-	auditLogger := opts.AuditLogger
-	if auditLogger == nil {
-		auditLogger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	}
+	mgr, log, auditLogger := setupRouteLogging(opts)
 
 	// 审计服务装配：有界内存环形缓冲 + 落盘存储（BufferSize>0 时启用；打开失败
 	// 降级 ring-only，审计绝不阻断启动）。详细语义见 setupAuditServices。
@@ -227,6 +256,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		buildAt:           opts.BuildAt,
 		logger:            log,
 		auditLogger:       auditLogger,
+		logManager:        mgr,
 		metrics:           mx,
 		rebalanceProg:     metrics.NewRebalanceProgress(),
 		shareStore:        share.NewStore(log.With("component", "share")),

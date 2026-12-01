@@ -6,13 +6,19 @@ package server
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/server/config"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
@@ -97,10 +103,87 @@ func TestConfig_UpdateLogLevel(t *testing.T) {
 	}
 
 	cfg := cfgPtr.Load()
-	if cfg.LogLevel != "debug" {
-		t.Errorf("expected log_level=debug, got %s", cfg.LogLevel)
+	if cfg.Logging.Level != "debug" {
+		t.Errorf("expected log_level=debug, got %s", cfg.Logging.Level)
 	}
 }
+
+// TestConfig_UpdateLogFile 锁定运行期切换日志落盘：PUT log_file 后模块级配置已更新，
+// 且**新行真的写进新文件**（「配置可改」必须等于「日志换了地方」，否则按配置找不到日志）。
+func TestConfig_UpdateLogFile(t *testing.T) {
+	t.Parallel()
+	url, cfgPtr := newTestServerWithAllRoutes(t, nil)
+	target := filepath.Join(t.TempDir(), "hot.log")
+
+	body := strings.NewReader(`{"log_file":` + strconv.Quote(target) + `}`)
+	req, err := http.NewRequest("PUT", url+"/api/config", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(headerContentType, contentTypeJSON)
+	resp, err := testHTTPClient(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if got := cfgPtr.Load().Logging.File; got != target {
+		t.Fatalf("cfg.Logging.File = %q, want %q", got, target)
+	}
+	// 回显真实生效值（GET /api/config），供控制台确认。
+	getResp, err := testHTTPClient(t).Get(url + "/api/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var shown configResponse
+	if decErr := json.NewDecoder(getResp.Body).Decode(&shown); decErr != nil {
+		t.Fatalf("decode: %v", decErr)
+	}
+	if shown.LogFile != target {
+		t.Fatalf("GET /api/config log_file = %q, want %q", shown.LogFile, target)
+	}
+}
+
+// TestConfig_UpdateLogFileFailsClosed 锁定「目标不可打开 ⇒ 400 且配置不变」。
+// 未注入 LogManager（测试装配）时没有落盘能力，请求会被接受——因此这里注入一个
+// **会拒绝的**假 LogManager，保证 fail-closed 分支被真实覆盖。
+func TestConfig_UpdateLogFileFailsClosed(t *testing.T) {
+	t.Parallel()
+	url, cfgPtr, h := newTestServerWithAllRoutesAndHandlers(t, nil)
+	before := cfgPtr.Load().Logging.File
+	h.logManager = logManagerHolder{outer: rejectAllLogManager{}}
+
+	body := strings.NewReader(`{"log_file":"/nonexistent/dir/x.log"}`)
+	req, err := http.NewRequest("PUT", url+"/api/config", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(headerContentType, contentTypeJSON)
+	resp, err := testHTTPClient(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("管线拒绝时应返回 400，got %d", resp.StatusCode)
+	}
+	if got := cfgPtr.Load().Logging.File; got != before {
+		t.Fatalf("拒绝后配置仍被修改：%q → %q", before, got)
+	}
+}
+
+// rejectAllLogManager 是「管线拒绝一切配置」的测试替身（覆盖 fail-closed 分支）。
+type rejectAllLogManager struct{}
+
+func (rejectAllLogManager) Apply(config.LoggingConfig) error {
+	return errors.New("日志目标不可打开")
+}
+func (rejectAllLogManager) Logger() *slog.Logger { return slog.Default() }
+func (rejectAllLogManager) Output() io.Writer    { return io.Discard }
+func (rejectAllLogManager) LevelName() string    { return "info" }
 
 func TestConfig_UpdateLogFormat(t *testing.T) {
 	t.Parallel()
@@ -121,8 +204,8 @@ func TestConfig_UpdateLogFormat(t *testing.T) {
 	}
 
 	cfg := cfgPtr.Load()
-	if cfg.LogFormat != "json" {
-		t.Errorf("expected log_format=json, got %s", cfg.LogFormat)
+	if cfg.Logging.Format != "json" {
+		t.Errorf("expected log_format=json, got %s", cfg.Logging.Format)
 	}
 }
 

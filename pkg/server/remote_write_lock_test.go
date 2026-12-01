@@ -24,7 +24,7 @@ func newSharedLockFixture(t *testing.T) (string, *Handlers) {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	// owner 用 testAccessKey（签名上传的 actor 即 AK），mesh 授权同 owner、scope=rw。
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: &VolumeACLConfig{
 		Mode:   VolumeACLAllow,

@@ -125,8 +125,15 @@ server_timeouts:
   read: "30s"
   write: "30s"
   idle: "60s"
-log_level: "info"
-log_format: "text"
+logging:
+  level: "info"        # debug / info / warn / error
+  format: "text"       # text / json
+  # 日志落盘（默认只写 stdout：以 nohup/systemd 启动时终端日志会丢）
+  file: "/var/log/sproxy/sproxy.log"
+  max_size: "100MiB"   # 轮转阈值；0/缺省 = 不轮转
+  max_archives: 5      # 保留归档份数（max_size>0 时必填 >=1）
+  keep_stdout: false   # true = 文件 + stdout 双写
+  compress: false      # true = 归档 gzip
 max_header_bytes: 1048576
 # 凭据定期自动轮换（默认关闭；开启后到期前 7 天自动 renew，保留 2 条旧 SK）
 credentials:

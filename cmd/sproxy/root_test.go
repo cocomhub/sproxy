@@ -17,6 +17,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
 	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/spf13/cobra"
 )
@@ -73,7 +74,7 @@ func TestInitLogger_Boundaries(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logger := initLogger(&server.Config{LogLevel: tt.logLevel, LogFormat: tt.logFmt})
+			logger := initLoggerStdoutOnly(&server.Config{Logging: config.LoggingConfig{Level: tt.logLevel, Format: tt.logFmt}})
 			if logger == nil {
 				t.Fatal("expected non-nil logger")
 			}

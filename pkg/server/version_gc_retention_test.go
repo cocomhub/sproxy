@@ -30,7 +30,7 @@ func TestVersionGC_RetentionReclaimsOverwrittenContent(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Versioning.Enabled = true
 	cfg.Versioning.MaxVersions = 5 // 上限维度不参与本用例（只验保留期）
 	cfg.Versioning.Retention = time.Hour

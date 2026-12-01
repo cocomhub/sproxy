@@ -1152,7 +1152,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := waitLoc(page, "#v2-au-apply", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("审计分区未渲染: %v", err)
 	}
-	// 配置分区：可写字段与只读信息（或读取失败提示）。
+	// 配置分区：日志落盘路径字段可见（运行期可切换，见 PUT /api/config 的 log_file）。
 	if err := page.Locator("[data-cs=config]").Click(); err != nil {
 		t.Fatalf("切换配置分区: %v", err)
 	}
@@ -1160,6 +1160,9 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		"() => { const f = document.querySelector('#v2-cfg-facts'); return (f && f.children.length > 0) || !document.querySelector('#v2-cfg-state').hidden; }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("配置分区既无字段也无提示: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cfg-log-file", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("配置分区缺日志落盘路径输入框: %v", err)
 	}
 	// 通知分区：真实渠道自检 → 本地 webhook 收到请求 + 页面回显 ok + 历史留痕。
 	if err := page.Locator("[data-cs=notify]").Click(); err != nil {

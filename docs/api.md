@@ -2579,16 +2579,19 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 字段，未指定字段保持不变。
 
 ```json
-{"log_level": "debug", "log_format": "json", "rate_limit_requests": 200,
- "rate_limit_window": "30s", "max_storage_bytes": 10737418240,
+{"log_level": "debug", "log_format": "json", "log_file": "/var/log/sproxy/sproxy.log",
+ "rate_limit_requests": 200, "rate_limit_window": "30s", "max_storage_bytes": 10737418240,
  "max_upload_bytes": 209715200, "max_file_meta_bytes": 10485760, "web_tunnel": true}
 ```
 
-- 校验：`log_level` ∈ debug/info/warn/error；`log_format` ∈ text/json；`rate_limit_requests`
+- 校验：`log_level` ∈ debug/info/warn/error；`log_format` ∈ text/json；`log_file` 为空串表示
+  **回切到仅 stdout**（非空时目录必须可创建、文件必须可打开，否则 `400` 且**不提交**配置）；
+  `rate_limit_requests`
   > 0；`rate_limit_window` 为合法 duration 且 > 0；`max_storage_bytes`/`max_upload_bytes`/`max_file_meta_bytes` ≥ 0
 - 空请求体 `{}`（无任何字段）→ `400`；任一字段非法 → `400`（`{"success": false, "message": "..."}`）
 - 响应：`{"success": true, "changed": true}`
-- 生效范围：日志级别/格式立即重建 logger；限流参数与 `max_storage_bytes` 热更新到现有实例；
+- 生效范围：日志级别/格式/落盘路径立即生效（级别对新旧 logger 都生效；格式或落点变更会重建
+  内部 handler/sink，日志不断流；`log_file` 目标不可打开时返回 `400` 且配置不提交）；限流参数与 `max_storage_bytes` 热更新到现有实例；
   **限流中间件在启动时未挂载则 PUT 不能开启**（无 handler 链可挂，只更新配置值）
 - 审计：`config_update`（成功 success；校验失败/空请求记 `denied` 并带原因）
 

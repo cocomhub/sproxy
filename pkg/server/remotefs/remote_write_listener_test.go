@@ -56,7 +56,7 @@ func startRemoteWriteDualEnd(t *testing.T) remoteWriteDualEnd {
 
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if sErr := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); sErr != nil {
@@ -211,7 +211,7 @@ func TestStartWriteListener_RefusesWithoutWriteScope(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if sErr := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); sErr != nil {
 		t.Fatal(sErr)

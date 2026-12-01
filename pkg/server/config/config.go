@@ -166,6 +166,38 @@ type BandwidthConfig struct {
 	CoordBackend string `yaml:"coord_backend" mapstructure:"coord_backend"` // 跨实例协调后端：local（进程内 token 桶，默认）/ file（文件原子计数共享配额）
 }
 
+// LoggingConfig 是进程级日志管线配置（`logging` 段，2026-12 新增，**取代**旧的
+// 顶层 `log_level`/`log_format`——旧键已删除，属破坏性配置变更）。
+//
+// 背景：服务端日志此前只能写 stdout，以 `nohup ./sproxy &` 启动后日志随终端丢失，
+// 运维无法回看。本段提供「落盘 + 轮转」，让日志与启动方式解耦。
+//
+// 默认值纪律（AGENTS.md 7c）：全部零值即**安全默认**——Level/Format 空、File 空
+// （仅 stdout）、MaxSize 0（不轮转）、MaxArchives 0、KeepStdout false、Compress false。
+// 归一（空 ⇒ info/text）在消费侧做（internal/logging.Normalize*），不在默认值里塞特化值。
+type LoggingConfig struct {
+	// Level 是日志级别：debug / info / warn / error；空 = info。
+	Level string `yaml:"level" mapstructure:"level"`
+	// Format 是日志格式：text / json；空 = text。
+	Format string `yaml:"format" mapstructure:"format"`
+	// File 是落盘路径（相对路径按进程工作目录解析）；空 = 仅标准输出（默认，零回归）。
+	// 目录不存在时自动创建（0750），文件权限 0640。打开失败是**致命启动错误**
+	// （fail-closed：绝不静默降级为只写 stdout，否则运维以为日志已落盘）。
+	File string `yaml:"file" mapstructure:"file"`
+	// MaxSize 是轮转阈值（ByteSize，如 "100MiB"）；0 = **不轮转**（默认）。
+	// >0 时按**大小**轮转，粒度受 lumberjack 限制为 MiB（不足 1MiB 按 1MiB）。
+	// 不轮转时仍可用外部 logrotate——但**重命名后本进程会继续写旧 inode**，
+	// 请用 `copytruncate` 或改用本配置轮转。
+	MaxSize ByteSize `yaml:"max_size" mapstructure:"max_size"`
+	// MaxArchives 是保留归档份数（MaxSize>0 时必填 >=1：0 会让归档无界增长故被拒绝）。
+	MaxArchives int `yaml:"max_archives" mapstructure:"max_archives"`
+	// KeepStdout 为 true 时**同时**写标准输出（文件 + stdout 双写）；默认 false
+	// （配了 file 就只写文件，避免同一行落两处）。
+	KeepStdout bool `yaml:"keep_stdout" mapstructure:"keep_stdout"`
+	// Compress 为 true 时归档 gzip 压缩（仅 MaxSize>0 有意义）；默认 false。
+	Compress bool `yaml:"compress" mapstructure:"compress"`
+}
+
 // AuditConfig 是有界内存环形审计缓冲配置（audit.buffer_size）。
 // BufferSize 为保留的审计事件条数上限（环形覆盖）。默认 2048（SetDefaults 填充，
 // 意味着默认启用 ring）；0 = 显式关闭 ring（GET /api/audit 返回空表）；负值非法。
@@ -962,9 +994,12 @@ type Config struct {
 	// <=0 时由 SetDefaults 回落默认值。
 	MaxFileMetaBytes ByteSize `yaml:"max_file_meta_bytes" mapstructure:"max_file_meta_bytes"`
 	// MaxChunkUploadBytes 已移至 internal/size.DefaultChunkBodyLimit（64 MiB 硬限制），不可配置。
-	ServerTimeouts ServerTimeouts  `yaml:"server_timeouts" mapstructure:"server_timeouts"`
-	LogLevel       string          `yaml:"log_level" mapstructure:"log_level"`
-	LogFormat      string          `yaml:"log_format" mapstructure:"log_format"`
+	ServerTimeouts ServerTimeouts `yaml:"server_timeouts" mapstructure:"server_timeouts"`
+	// Logging 是进程级日志管线配置（`logging` 段，2026-12 新增）：级别 / 格式 / 落盘文件 /
+	// 按大小轮转。**取代**旧的顶层 `log_level` / `log_format`（不兼容，旧键已删除：
+	// 服务端日志不只服务进程控制台——以 `nohup ./sproxy &` 等方式启动时 stdout 随终端
+	// 丢失，运维无法回看，故必须可落盘并轮转）。默认全零值 = 仅 stdout（行为与旧版等价）。
+	Logging        LoggingConfig   `yaml:"logging" mapstructure:"logging"`
 	MaxHeaderBytes int             `yaml:"max_header_bytes" mapstructure:"max_header_bytes"`
 	TLS            TLSConfig       `yaml:"tls" mapstructure:"tls"`
 	RateLimit      RateLimitConfig `yaml:"rate_limit" mapstructure:"rate_limit"`

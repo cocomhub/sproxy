@@ -61,9 +61,13 @@ type coreDeps struct {
 	// 构造时经 opts.RemoveMovedSource 注入实例字段，运行期不可变（无包级 seam 并发替换）。
 	removeMovedSource func(root *storage.Root, rel string) error
 	logger            *slog.Logger
-	metrics           *metrics.Metrics
-	closeOnce         sync.Once // 防止 Close() 重复关闭 channel
-	closeRootsOnce    sync.Once // 防止并发 Close（优雅停服 defer + 信号路径）重复关存储根（volSet/globalRoot 置 nil 竞态）
+	// logManager 是日志管线（装配层注入的窄接口；nil = 回退「只重建 stdout handler」）。
+	// 注入后 `PUT /api/config` 的日志变更经它落地，落盘/轮转参数由装配层持有——
+	// 领域层绝不自己重开文件（否则会把日志静默打回 stdout，丢掉落盘）。
+	logManager     logManagerHolder
+	metrics        *metrics.Metrics
+	closeOnce      sync.Once // 防止 Close() 重复关闭 channel
+	closeRootsOnce sync.Once // 防止并发 Close（优雅停服 defer + 信号路径）重复关存储根（volSet/globalRoot 置 nil 竞态）
 	// tracer 是服务端请求路径的可选 telemetry.Tracer（RegisterRoutesOpts.Tracer
 	// 注入；nil = 不接通，保持自生成 id 的既有行为）。非 nil 时 requestLogMiddleware
 	// 为该请求建立真实 span（trace/span id 来自 tracer），ctx 携带 core.SpanContext，

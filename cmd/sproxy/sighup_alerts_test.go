@@ -154,7 +154,7 @@ func TestHandleSighup_AlertsDisabledNoEngine(t *testing.T) {
 	}
 
 	newCfg := *initialCfg
-	newCfg.LogLevel = "debug"
+	newCfg.Logging.Level = "debug"
 	if err := server.SaveConfig(&newCfg, cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestHandleSighup_AlertsDisabledNoEngine(t *testing.T) {
 	if strings.Contains(buf.String(), "alerts 规则已热加载") {
 		t.Errorf("alerts 未装配不应输出热加载日志；输出:\n%s", buf.String())
 	}
-	if got := cfgPtr.Load().LogLevel; got != "debug" {
+	if got := cfgPtr.Load().Logging.Level; got != "debug" {
 		t.Errorf("软配置 log_level 应仍生效, got %q", got)
 	}
 }

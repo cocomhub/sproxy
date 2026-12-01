@@ -240,7 +240,7 @@ func TestHandlers_StateBackedShareStore(t *testing.T) {
 	cfg.StorageRoot = root
 	cfg.Addr = "127.0.0.1:0"
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(cfg)
 

@@ -737,6 +737,10 @@
                       <option value="text">text</option><option value="json">json</option>
                     </select>
                   </label>
+                  <label>日志落盘路径
+                    <input id="v2-cfg-log-file" placeholder="空 = 仅 stdout（服务端重启后仍按配置文件）">
+                    <span class="muted" style="font-size:11px">运行期切换立即生效；重启后以配置文件 logging.file 为准</span>
+                  </label>
                   <label>存储上限（字节）
                     <input id="v2-cfg-max-storage" inputmode="numeric" placeholder="0 = 不限制">
                     <span class="muted" id="v2-cfg-max-storage-hint" style="font-size:11px"></span>

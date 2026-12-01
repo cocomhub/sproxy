@@ -546,8 +546,13 @@ type Conn interface {
 | `addr` | string | `:18083` | 监听地址 |
 | `storage_root` | string | `./storage` | 多租户存储根（`<tenant>/{user,cloud,archive,chunk,version,meta}/` 桶布局） |
 | `tunnel_key` | string | 已废除（忽略） | **已废除**：隧道密钥由凭据 Ring 中条目的 SK 经 HKDF 自动派生；配置该键仅历史兼容 |
-| `log_level` | string | `info` | debug/info/warn/error |
-| `log_format` | string | `text` | text/json |
+| `logging.level` | string | (空→`info`) | debug/info/warn/error |
+| `logging.format` | string | (空→`text`) | text/json |
+| `logging.file` | string | (空) | 日志落盘路径；空 = 仅 stdout。打开失败拒绝启动（fail-closed） |
+| `logging.max_size` | ByteSize | `0` | 按大小轮转阈值（MiB 粒度）；0 = 不轮转 |
+| `logging.max_archives` | int | `0` | 归档份数；`max_size>0` 时必须 >=1 |
+| `logging.keep_stdout` | bool | `false` | 文件 + stdout 双写 |
+| `logging.compress` | bool | `false` | 归档 gzip |
 | `max_header_bytes` | int | 1048576 | 最大 HTTP 头字节数 |
 | `max_upload_bytes` | ByteSize | `1 GiB` | 普通（非分块）上传请求体上限（可配置；`0`/缺省 = 1 GiB 默认，超限 413） |
 | `server_timeouts.read_header` | duration | `5s` | |
@@ -578,7 +583,7 @@ type Conn interface {
 
 所有超时字段使用 Go duration 语法（`"30s"`、`"5m"`）。`tunnel_key` 已废除（配置忽略，见 `docs/config.md`）；隧道密钥由凭据 SK 经 HKDF 自动派生。
 
-SIGHUP 重载范围有限：仅 `log_level`/`log_format` 等"软配置"会生效；`addr`/`storage_root`/`owner_quotas`/`rate_limit`/`server_timeouts`/`max_header_bytes`/`tls.enabled` 需要重启进程（`tunnel_key`/`access_keys` 已随凭据 store 化移除——凭据管理与轮换走 `sclient trust`/`/api/credentials`，与 SIGHUP 无关）。
+SIGHUP 重载范围有限：仅 `logging`（整段）与其他"软配置"会生效；`addr`/`storage_root`/`owner_quotas`/`rate_limit`/`server_timeouts`/`max_header_bytes`/`tls.enabled` 需要重启进程（`tunnel_key`/`access_keys` 已随凭据 store 化移除——凭据管理与轮换走 `sclient trust`/`/api/credentials`，与 SIGHUP 无关）。
 
 ## sclient CLI（`cmd/sclient/`）
 
@@ -650,7 +655,7 @@ SIGHUP 重载范围有限：仅 `log_level`/`log_format` 等"软配置"会生效
 
 ## 编码与日志
 
-- 日志统一 `log/slog`（Text 或 JSON handler，按 `log_format` 切换）；新代码不要混入 `zap` / `logrus`
+- 日志统一 `log/slog`，进程级管线是 `internal/logging`（**唯一实现**：级别 `LevelVar` 热更新 / text|json / 落盘 `logging.file` / lumberjack 按大小轮转）。新代码不要混入 `zap` / `logrus`，也不要自建第二套 sink
 - 中文文案禁止 GBK/ANSI；Windows 终端注意 UTF-8 输出，避免"文件正确但终端乱码"误判
 - 错误优先 `fmt.Errorf("...: %w", err)` 包装；handler 内不要把原始 error 直接抛给客户端，使用 `UploadResponse{Success,Message}` JSON 格式回包
 

@@ -274,7 +274,7 @@ func remoteReadTestConfigACL(t *testing.T, acl *config.VolumeACLConfig) *config.
 	t.Helper()
 	cfg := config.Default()
 	cfg.StorageRoot = filepath.Join(t.TempDir(), "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Volumes = []config.VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: acl}}
 	cfg.SetDefaults()

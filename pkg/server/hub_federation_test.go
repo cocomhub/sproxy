@@ -157,7 +157,7 @@ func TestFederationEndpoint_AuthRequired(t *testing.T) {
 	cfg := Default()
 	cfg.Addr = "127.0.0.1:0"
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Hub.Enabled = true
 	cfg.Hub.Federation.Enabled = true
 
@@ -193,7 +193,7 @@ func TestFederationSync_AuthSuccessAndFailure(t *testing.T) {
 	rt.Add("", hub.NodeInfo{ID: hub.NodeID("node-b"), Addr: "192.168.1.2:9000"}, nil)
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Hub.Enabled = true
 	cfg.Hub.Federation.Enabled = true
 	const (
@@ -250,7 +250,7 @@ func TestFederationNodesEndpoint_MeshFromAccessKey(t *testing.T) {
 	rt.Add("", hub.NodeInfo{ID: hub.NodeID("node-default"), Addr: "192.168.1.3:9000"}, nil)
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Hub.Enabled = true
 	cfg.Hub.Federation.Enabled = true
 	// meshM 的 AK（ak-meshM-<32hex> 标准形态）：authMiddleware 验签后按 ParseMesh 派生 mesh=meshM。
@@ -307,7 +307,7 @@ func TestDualHubPeering_NodesVisible(t *testing.T) {
 	rtB.Add("", hub.NodeInfo{ID: hub.NodeID("node-b"), Addr: "192.168.1.2:9000"}, nil)
 	cfgB := Default()
 	cfgB.StorageRoot = t.TempDir()
-	cfgB.LogLevel = "error"
+	cfgB.Logging.Level = "error"
 	cfgB.Hub.Enabled = true
 	cfgB.Hub.Federation.Enabled = true
 	var cfgPtrB atomic.Pointer[Config]
@@ -331,7 +331,7 @@ func TestDualHubPeering_NodesVisible(t *testing.T) {
 	rtA.Add("", hub.NodeInfo{ID: hub.NodeID("node-a"), Addr: "192.168.1.1:9000"}, nil)
 	cfgA := Default()
 	cfgA.StorageRoot = t.TempDir()
-	cfgA.LogLevel = "error"
+	cfgA.Logging.Level = "error"
 	cfgA.Hub.Enabled = true
 	cfgA.Hub.Federation.Enabled = true
 	var cfgPtrA atomic.Pointer[Config]
@@ -397,7 +397,7 @@ func TestDualHubPeering_MeshNotLeaked(t *testing.T) {
 	rtB.Add("private", hub.NodeInfo{ID: hub.NodeID("node-secret"), Addr: "192.168.1.9:9000"}, nil)
 	cfgB := Default()
 	cfgB.StorageRoot = t.TempDir()
-	cfgB.LogLevel = "error"
+	cfgB.Logging.Level = "error"
 	cfgB.Hub.Enabled = true
 	cfgB.Hub.Federation.Enabled = true
 	var cfgPtrB atomic.Pointer[Config]
@@ -421,7 +421,7 @@ func TestDualHubPeering_MeshNotLeaked(t *testing.T) {
 	rtA.Add("", hub.NodeInfo{ID: hub.NodeID("node-a"), Addr: "192.168.1.1:9000"}, nil)
 	cfgA := Default()
 	cfgA.StorageRoot = t.TempDir()
-	cfgA.LogLevel = "error"
+	cfgA.Logging.Level = "error"
 	cfgA.Hub.Enabled = true
 	cfgA.Hub.Federation.Enabled = true
 	var cfgPtrA atomic.Pointer[Config]

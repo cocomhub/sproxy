@@ -303,3 +303,18 @@ R18 并发化批次 1–9 把全仓串行 Test 从 **1825** 合法收敛到 **86
 装饰器是进程级可变状态，并行用例会互相覆盖/漏接（与 `TestWiring_ConfigVolumeGetsCachedFS`
 同一原因，见该文件内已有 `sproxy:serial:` 标记）。四例均在函数体内标记并按本表登记；
 未新增 `serial_budgets.tsv` 行（有标记的用例不计入串行棘轮）。
+
+## 日志管线用例（2 例 `sproxy:serial:`，2026-12-02）
+
+`cmd/sproxy/logging_wiring_test.go` 的 `TestInitLoggerStrict_WritesFile` 与
+`TestInitLogger_HotReloadKeepsOldPipeline`，以及 `internal/logging/logging_test.go` 的
+`TestManager_SetDefault`，都直接读写**进程级**状态：
+
+- 日志管线句柄（`cmd/sproxy` 的 `loggerMgr`）与 `slog.SetDefault` 是进程单例；
+- 用例断言「配了 logging.file ⇒ 日志落盘」「热重载失败保留原管线」这类全局语义，
+  无法用测试内独立实例表达。
+
+三例均在函数体内标记 `// sproxy:serial: <理由>`，并登记进 `serial_budgets.tsv`
+（`cmd/sproxy/logging_wiring_test.go`、`internal/logging/logging_test.go`）。
+`TestInitLoggerStrict_FailClosed` 与 `TestLogManagerAdapter_Apply` 走失败路径/独立实例，
+不触碰全局，已并行化。

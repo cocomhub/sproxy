@@ -128,7 +128,7 @@ SPDX-License-Identifier: Apache-2.0
   开箱即用）；via-relay/via-direct 多跳。
 - **自识别（③）**：`GET /version`、`/livez`/`/readyz`/`/healthz`、`/metrics`（含 mesh 拨号
   载体/回落/授权拒绝指标）、`/api/hub/nodes|services|stats`、mesh 状态 `/api/mesh/status`、
-  审计日志；SIGHUP 软配置热重载（log_level 等）。
+  审计日志；SIGHUP 软配置热重载（`logging` 段等）。
 - **加密与身份**：AES-256-GCM 隧道 + ECDH(X25519) 会话密钥（前向保密）+ 公开指纹派生静态密钥
   防降级 + Ed25519 身份双向指纹 pinning（`sclient identity` / `--peer-pins`）；端到端加密
   字节流（L⇄T 应用层 E2E，X 只透传密文）；mTLS 客户端证书。

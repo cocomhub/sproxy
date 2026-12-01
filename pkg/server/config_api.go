@@ -16,7 +16,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 )
 
-// configMu 保护 rebuildLogger 和 updateConfigHandler 的并发访问。
+// configMu 保护日志重建和 updateConfigHandler 的并发访问。
 // rebuildLogger 调用 slog.SetDefault 有全局副作用；
 // updateConfigHandler 对同一 Config 对象做字段读写。
 var configMu sync.Mutex
@@ -29,17 +29,31 @@ var levelStrings = map[string]slog.Level{
 	"error": slog.LevelError,
 }
 
-// rebuildLogger 根据配置重建 slog.Logger 并替换全局默认值和 Handlers.logger。
-func (h *Handlers) rebuildLogger(cfg *Config) {
+// rebuildLogger 根据配置重建日志。
+//
+// 装配层注入了 LogManager（`logging` 段落地后的常规形态）时**委托给它**：落盘/轮转
+// 参数由装配层持有，领域层不重开文件（否则会静默把日志打回 stdout，丢掉落盘）。
+// 未注入（nil）时回退旧行为：只重建 stdout handler（测试与轻量嵌入场景）。
+// 返回错误表示管线未接受新参数（配置已由调用方回滚）。
+func (h *Handlers) rebuildLogger(cfg *Config) error {
 	// 注意：调用方必须持有 configMu（updateConfigHandler 已在入口处加锁）。
-
+	if h.logManager.set() {
+		if err := h.logManager.apply(cfg.Logging); err != nil {
+			return err
+		}
+		// 重新套 tracer 包装（管线可能已重建 handler）并刷新全局/响应 logger。
+		h.logger = h.logManager.refresh()
+		slog.SetDefault(h.logger)
+		SetResponseLogger(h.logger)
+		return nil
+	}
 	level := slog.LevelInfo
-	if l, ok := levelStrings[cfg.LogLevel]; ok {
+	if l, ok := levelStrings[cfg.Logging.Level]; ok {
 		level = l
 	}
 	opts := &slog.HandlerOptions{Level: level}
 	var handler slog.Handler
-	switch cfg.LogFormat {
+	switch cfg.Logging.Format {
 	case "json":
 		handler = slog.NewJSONHandler(os.Stdout, opts)
 	default:
@@ -49,12 +63,27 @@ func (h *Handlers) rebuildLogger(cfg *Config) {
 	slog.SetDefault(logger)
 	h.logger = logger
 	SetResponseLogger(logger)
+	return nil
+}
+
+// ReloadLogging 把新的 `logging` 段应用到日志管线并刷新全局/响应/Handlers logger。
+//
+// 供 SIGHUP 热重载等**非 HTTP** 路径调用（HTTP 的 PUT /api/config 在持 configMu 的
+// 事务内直接走 rebuildLogger，二者复用同一实现）。未注入 LogManager 时退化为
+// 「只重建 stdout handler」。失败时保持原状态并返回错误。
+func (h *Handlers) ReloadLogging(cfg *Config) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	return h.rebuildLogger(cfg)
 }
 
 // configResponse 是 GET /api/config 的响应体，脱敏返回运行时配置。
 type configResponse struct {
-	LogLevel           string `json:"log_level"`
-	LogFormat          string `json:"log_format"`
+	LogLevel  string `json:"log_level"`
+	LogFormat string `json:"log_format"`
+	// LogFile 是**当前生效**的日志落盘路径（空 = 仅 stdout）。回显真实值，
+	// 让运维确认运行期切换（PUT log_file）是否落地。
+	LogFile            string `json:"log_file"`
 	AccessKeysSet      bool   `json:"access_keys_set"` // 是否已配置 AccessKey（SproxySig 认证）
 	RateLimitRequests  int    `json:"rate_limit_requests"`
 	RateLimitWindow    string `json:"rate_limit_window"` // Duration 字符串
@@ -87,8 +116,9 @@ func (h *Handlers) configHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := h.cfgPtr.Load()
 
 	resp := configResponse{
-		LogLevel:           cfg.LogLevel,
-		LogFormat:          cfg.LogFormat,
+		LogLevel:           cfg.Logging.Level,
+		LogFormat:          cfg.Logging.Format,
+		LogFile:            cfg.Logging.File,
 		AccessKeysSet:      h.credentialRing != nil && h.credentialRing.Len() > 0,
 		RateLimitRequests:  cfg.RateLimit.Requests,
 		RateLimitWindow:    cfg.RateLimit.Window.String(),
@@ -118,15 +148,27 @@ func (h *Handlers) configHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateConfigRequest 是 PUT /api/config 的请求体。
+//
+// 注意：日志字段名保持 `log_level`/`log_format`（**运行期 API 契约不变**），但落点已改为
+// `logging.level`/`logging.format`（同 `logging` 段）。这样做是为了不在本 PR 里破坏
+// sclient / Web 控制台 / e2e 的既有调用面（配置文件的旧键仍然不兼容）。
 type updateConfigRequest struct {
 	LogLevel         *string `json:"log_level,omitempty"`
 	LogFormat        *string `json:"log_format,omitempty"`
+	LogFile          *string `json:"log_file,omitempty"`
 	RateLimitReq     *int    `json:"rate_limit_requests,omitempty"`
 	RateLimitWin     *string `json:"rate_limit_window,omitempty"`
 	MaxStorageBytes  *int64  `json:"max_storage_bytes,omitempty"`
 	MaxUploadBytes   *int64  `json:"max_upload_bytes,omitempty"`
 	MaxFileMetaBytes *int64  `json:"max_file_meta_bytes,omitempty"`
 	WebTunnel        *bool   `json:"web_tunnel,omitempty"`
+}
+
+// hasAnyField 判断请求体是否完全没有字段（空 body `{}` 必须被拒绝）。
+func (r *updateConfigRequest) hasAnyField() bool {
+	return r.LogLevel != nil || r.LogFormat != nil || r.LogFile != nil ||
+		r.RateLimitReq != nil || r.RateLimitWin != nil || r.MaxStorageBytes != nil ||
+		r.MaxUploadBytes != nil || r.MaxFileMetaBytes != nil || r.WebTunnel != nil
 }
 
 // updateConfigHandler 处理 PUT /api/config，更新运行时配置项。
@@ -151,9 +193,7 @@ func (h *Handlers) updateConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 检查是否所有字段均为 nil，拒绝空请求体（{}）
-	if req.LogLevel == nil && req.LogFormat == nil &&
-		req.RateLimitReq == nil && req.RateLimitWin == nil && req.MaxStorageBytes == nil &&
-		req.MaxUploadBytes == nil && req.MaxFileMetaBytes == nil && req.WebTunnel == nil {
+	if !req.hasAnyField() {
 		h.auditConfigDenied(r, "empty request body: no fields to update")
 		sendJSONResponse(w, map[string]any{"success": false, "message": "empty request body: no fields to update"}, http.StatusBadRequest)
 		return
@@ -169,8 +209,14 @@ func (h *Handlers) updateConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if changed {
-		// Copy-on-Write: 存储新配置的副本 + RateLimiter 热更新 + 日志 logger 重建。
-		h.commitConfigUpdate(&cfg, &req)
+		// Copy-on-Write: 存储新配置的副本 + RateLimiter 热更新 + 日志管线重建。
+		if err := h.commitConfigUpdate(&cfg, &req); err != nil {
+			// 日志管线拒绝新参数（如目标文件不可打开）⇒ **不提交**新配置（fail-closed：
+			// 内存配置与实际生效日志必须一致，否则运维看到的新值从未生效）。
+			h.auditConfigDenied(r, "log apply failed: "+err.Error())
+			sendJSONResponse(w, map[string]any{"success": false, "message": err.Error()}, http.StatusBadRequest)
+			return
+		}
 	}
 
 	h.RecordAudit(r.Context(), AuditEvent{
@@ -210,25 +256,39 @@ func (h *Handlers) applyConfigUpdates(r *http.Request, req *updateConfigRequest,
 	return logChanged || quotaChanged || changed, nil
 }
 
-// applyLoggingUpdates 应用日志级别/格式字段（含校验；非法值记审计拒绝并返回错误）。
+// applyLoggingUpdates 应用日志级别/格式/落盘文件字段（含校验；非法值记审计拒绝并返回错误）。
+// 字段落到 `Config.Logging`（`logging` 段）；`log_file` 是新增的运行期字段（空串 = 仅 stdout）。
 func (h *Handlers) applyLoggingUpdates(r *http.Request, req *updateConfigRequest, cfg *Config) (changed bool, updateErr error) {
+	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
+	validFormats := map[string]bool{"text": true, "json": true}
 	if req.LogLevel != nil {
-		validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
 		if !validLevels[*req.LogLevel] {
 			h.auditConfigDenied(r, "invalid log_level: "+*req.LogLevel)
 			return false, fmt.Errorf("invalid log_level, must be debug/info/warn/error")
 		}
-		cfg.LogLevel = *req.LogLevel
+		cfg.Logging.Level = *req.LogLevel
 		changed = true
 	}
 
 	if req.LogFormat != nil {
-		if *req.LogFormat != "text" && *req.LogFormat != "json" {
+		if !validFormats[*req.LogFormat] {
 			h.auditConfigDenied(r, "invalid log_format: "+*req.LogFormat)
 			return false, fmt.Errorf("invalid log_format, must be text/json")
 		}
-		cfg.LogFormat = *req.LogFormat
+		cfg.Logging.Format = *req.LogFormat
 		changed = true
+	}
+
+	if req.LogFile != nil {
+		cfg.Logging.File = *req.LogFile
+		changed = true
+	}
+	if changed {
+		// 与配置加载/SIGHUP 同源校验（枚举 + 轮转参数关系），避免 API 绕过约束。
+		if err := config.ValidateLogging(cfg.Logging); err != nil {
+			h.auditConfigDenied(r, err.Error())
+			return false, err
+		}
 	}
 	return changed, nil
 }
@@ -301,9 +361,16 @@ func (h *Handlers) applyMaxStorageUpdate(r *http.Request, req *updateConfigReque
 }
 
 // commitConfigUpdate 提交已应用的配置变更：Copy-on-Write 存储新副本 + RateLimiter
-// 热更新（同一实例复用 mu，不重建 handler 链）+ 日志 logger 重建。调用方保证
-// changed=true。
-func (h *Handlers) commitConfigUpdate(cfg *Config, req *updateConfigRequest) {
+// 热更新（同一实例复用 mu，不重建 handler 链）+ 日志管线重建。调用方保证
+// changed=true。返回错误表示日志管线拒绝了新参数（此时**不提交**新配置）。
+func (h *Handlers) commitConfigUpdate(cfg *Config, req *updateConfigRequest) error {
+	// 日志先于 cfgPtr.Store：管线拒绝（如目标文件不可打开）时内存配置保持旧值，
+	// 避免"配置显示已改、实际未生效"。
+	if req.LogLevel != nil || req.LogFormat != nil || req.LogFile != nil {
+		if err := h.rebuildLogger(cfg); err != nil {
+			return fmt.Errorf("应用 logging 配置失败: %w", err)
+		}
+	}
 	h.cfgPtr.Store(cfg)
 
 	// RateLimiter 热更新：同一实例复用 mu 更新参数（enabled/limit/window），
@@ -333,8 +400,5 @@ func (h *Handlers) commitConfigUpdate(cfg *Config, req *updateConfigRequest) {
 	if h.signalPostRL != nil {
 		h.signalPostRL.UpdateConfig(cfg.RateLimit.Enabled, cfg.RateLimit.Requests, cfg.RateLimit.Window)
 	}
-	// 日志级别或格式变更时，立即重建 logger 使生效
-	if req.LogLevel != nil || req.LogFormat != nil {
-		h.rebuildLogger(cfg)
-	}
+	return nil
 }

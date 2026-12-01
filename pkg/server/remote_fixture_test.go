@@ -48,7 +48,7 @@ func remoteReadTestConfigACL(t *testing.T, acl *VolumeACLConfig) *Config {
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = filepath.Join(t.TempDir(), "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot, ACL: acl}}
 	cfg.SetDefaults()
@@ -164,7 +164,7 @@ func startRemoteReadDualEnd(t *testing.T) (*Config, *tunnel.Identity, string, *R
 
 	cfg := Default()
 	cfg.StorageRoot = filepath.Join(dir, "vol-main")
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Audit.BufferSize = 100
 	cfg.Hub.XferIdentityFile = filepath.Join(dir, "b-identity.json")
 	if err := tunnel.SaveIdentity(bID, cfg.Hub.XferIdentityFile); err != nil {

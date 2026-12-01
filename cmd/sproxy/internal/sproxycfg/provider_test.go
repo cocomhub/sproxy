@@ -37,7 +37,12 @@ func TestNew_WithConfigFile(t *testing.T) {
 	yamlContent := `
 addr: ":19000"
 storage_root: "/tmp/uploads"
-log_level: "debug"
+logging:
+  level: "debug"
+  format: "json"
+  file: "/var/log/sproxy.log"
+  max_size: "10MiB"
+  max_archives: 3
 `
 	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
 		t.Fatal(err)
@@ -51,7 +56,13 @@ log_level: "debug"
 	var cfg struct {
 		Addr        string `mapstructure:"addr"`
 		StorageRoot string `mapstructure:"storage_root"`
-		LogLevel    string `mapstructure:"log_level"`
+		Logging     struct {
+			Level       string          `mapstructure:"level"`
+			Format      string          `mapstructure:"format"`
+			File        string          `mapstructure:"file"`
+			MaxSize     server.ByteSize `mapstructure:"max_size"`
+			MaxArchives int             `mapstructure:"max_archives"`
+		} `mapstructure:"logging"`
 	}
 	if err := vp.Unmarshal(&cfg); err != nil {
 		t.Fatalf("Unmarshal 应成功: %v", err)
@@ -62,8 +73,15 @@ log_level: "debug"
 	if cfg.StorageRoot != "/tmp/uploads" {
 		t.Errorf("storage_root = %q, want %q", cfg.StorageRoot, "/tmp/uploads")
 	}
-	if cfg.LogLevel != "debug" {
-		t.Errorf("log_level = %q, want %q", cfg.LogLevel, "debug")
+	if cfg.Logging.Level != "debug" || cfg.Logging.Format != "json" {
+		t.Errorf("logging = %+v, want level=debug/format=json", cfg.Logging)
+	}
+	if cfg.Logging.File != "/var/log/sproxy.log" || cfg.Logging.MaxArchives != 3 {
+		t.Errorf("logging.file/max_archives 解码错误: %+v", cfg.Logging)
+	}
+	// ByteSize hook 对 logging.max_size 同样生效（"10MiB" → 10485760）。
+	if got := int64(cfg.Logging.MaxSize); got != 10<<20 {
+		t.Errorf("logging.max_size = %d, want %d", got, 10<<20)
 	}
 }
 
@@ -181,11 +199,13 @@ func TestSet_and_Unmarshal(t *testing.T) {
 
 	// 通过 Set 设置配置值
 	vp.Set("addr", ":18888")
-	vp.Set("log_level", "warn")
+	vp.Set("logging.level", "warn")
 
 	var cfg struct {
-		Addr     string `mapstructure:"addr"`
-		LogLevel string `mapstructure:"log_level"`
+		Addr    string `mapstructure:"addr"`
+		Logging struct {
+			Level string `mapstructure:"level"`
+		} `mapstructure:"logging"`
 	}
 	if err := vp.Unmarshal(&cfg); err != nil {
 		t.Fatalf("Unmarshal 应成功: %v", err)
@@ -193,8 +213,8 @@ func TestSet_and_Unmarshal(t *testing.T) {
 	if cfg.Addr != ":18888" {
 		t.Errorf("addr = %q, want %q", cfg.Addr, ":18888")
 	}
-	if cfg.LogLevel != "warn" {
-		t.Errorf("log_level = %q, want %q", cfg.LogLevel, "warn")
+	if cfg.Logging.Level != "warn" {
+		t.Errorf("log_level = %q, want %q", cfg.Logging.Level, "warn")
 	}
 }
 

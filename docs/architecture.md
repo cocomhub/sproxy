@@ -329,7 +329,7 @@ pkg/httpproxy.Server（协议：转发 / 隧道 / Basic 认证 / hop-by-hop 剥�
 
 打开 span 日志（三选一）：
 
-- CLI：`sclient -v`（等价于把 handler 级别设为 `debug`）；服务端进程内同理由 `log_level: debug` 打开。
+- CLI：`sclient -v`（等价于把 handler 级别设为 `debug`）；服务端进程内同理由 `logging.level: debug` 打开。
 - SDK：`client.WithLogger` 注入 Debug 级 logger——
   `client.NewFileClient(url, client.WithLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))))`。
 - 换实现：`client.WithTracer(myTracer)`（如 `pkg/telemetry/ext/otel` 的 OTel 适配）。
@@ -1289,3 +1289,30 @@ web/static/*.js              旧页（含 app.js / cloud-tasks.js / overview-car
 **设计系统**：`v2/tokens.css`（颜色/间距/圆角/阴影 token，亮暗两套）+ `v2/components.css`
 （表格/卡片/抽屉/弹窗/toast/命令面板/帮助面板）；`data-density` 控制表格密度，
 `data-theme` 控制亮暗，均持久化到 `localStorage`。
+
+## 进程日志管线（`internal/logging`，2026-12）
+
+服务端日志此前**只能写 stdout**（`initLogger` 与 `rebuildLogger` 各有一份几乎相同的构造
+逻辑），以 `nohup ./sproxy &` / `systemd` / 容器启动后终端日志随终端消失，运维无法回看。
+`internal/logging` 是进程级日志管线的**唯一实现**：
+
+- **级别**用 `slog.LevelVar`：热更新对**已派生 logger 立即生效**（handler 持有的是
+  LevelVar 引用，不是拷贝值）。
+- **落点**用稳定代理 `sinkRef`（`atomic.Value` 存固定类型载体 `sinkTarget`）：文件热切换
+  只换代理内部目标，已构造的 handler / 审计 logger 不会写到已关闭的文件；审计 logger
+  默认复用 `Manager.Output()`，因此 `logging.file` 一开，审计行同时落盘。
+- **格式**编译进 handler，text↔json 变更会重建 handler（`slog.SetDefault` 后新派生
+  logger 生效；既有 `With(...)` 派生 logger 继续用旧 handler，与既有热重载语义一致）。
+- **轮转**交给 `gopkg.in/natefinch/lumberjack.v2`（`max_size` 粒度 MiB）；`max_size=0`
+  退化为普通追加文件（外部 logrotate 需 `copytruncate`，否则进程会继续写旧 inode）。
+- **fail-closed**：启动期文件/目录打不开 ⇒ `initLoggerStrict` 返回错误并**拒绝启动**
+  （绝不静默退回只写 stdout）；热重载失败 ⇒ 保留原管线 + Error 告警。
+- **接线**：`cmd/sproxy/logging_wiring.go` 把 `*logging.Manager` 适配成
+  `pkg/server.LogManager` 窄接口注入 `RegisterRoutesOpts.LogManager`，运行期
+  `PUT /api/config` 与 SIGHUP 都经 `Handlers.ReloadLogging`（同一实现路径）落地；
+  业务 logger 在管线 handler 上再套 `telemetry.WithContextHandler`，热更新后重新套一次，
+  保证 `trace_id/span_id` 不丢。
+
+配置面见 `docs/config.md` 的 `logging` 段（**取代**旧顶层 `log_level`/`log_format`，
+旧键已删除，属破坏性配置变更）；运行期 API 仍用 `log_level`/`log_format` 字段名并新增
+`log_file`（见 `docs/api.md` PUT /api/config）。

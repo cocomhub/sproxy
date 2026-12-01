@@ -326,7 +326,7 @@ func newEventTestServer(t *testing.T, modifyCfg func(*Config)) (string, *Handler
 	t.Helper()
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	if modifyCfg != nil {
 		modifyCfg(cfg)
 	}

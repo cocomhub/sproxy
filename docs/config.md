@@ -62,8 +62,14 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `credential_store.vault.ca_file` | string | (空) | Vault 自签 CA PEM 路径（可选，默认系统证书池） |
 | `credential_store.vault.timeout` | duration | `10s` | Vault HTTP 超时 |
 | `credential_store.vault.cache_ttl` | duration | `30s` | decrypt 结果缓存 TTL。设 `0` 无效回落 `30s`（viper 零值歧义——config 层缓存恒默认开，不可显式关；`VaultOptions.CacheTTL` 内部 API 可传 0 关闭，供测试） |
-| `log_level` | string | `info` | `debug` / `info` / `warn` / `error`（`debug` 同时打开进程内 telemetry span 调试行——默认 Info 级下 span 静默，见 `docs/architecture.md`「客户端追踪」） |
-| `log_format` | string | `text` | `text`（默认）或 `json` |
+| **logging** | object |  | 进程日志管线（2026-12 新增，**取代**旧的顶层 `log_level`/`log_format`：旧键已删除，不兼容；带旧键的配置需改写） |
+| `logging.level` | string | (空→`info`) | `debug` / `info` / `warn` / `error`；空 = `info`（`debug` 同时打开进程内 telemetry span 调试行——默认 Info 级下 span 静默，见 `docs/architecture.md`「客户端追踪」） |
+| `logging.format` | string | (空→`text`) | `text` 或 `json`；空 = `text` |
+| `logging.file` | string | (空) | **日志落盘路径**（相对路径按进程工作目录解析）；空 = 仅 stdout（默认）。目录不存在自动创建（0750）、文件 0640。**打开失败是致命启动错误**（fail-closed：绝不静默退回只写 stdout）。配它解决「`nohup ./sproxy &` 后终端日志丢失、无法查看」 |
+| `logging.max_size` | ByteSize | `0`（不轮转） | 按大小轮转阈值（如 `"100MiB"` 或纯字节 `104857600`）；`0` = 不轮转。>0 时粒度受 lumberjack 限制为 **MiB**（不足 1MiB 按 1MiB）。**不得写空串**（`""` 会被字节解析器拒绝） |
+| `logging.max_archives` | int | `0` | 保留归档份数；**`max_size>0` 时必须 `>=1`**（`0` 会让归档无界增长 ⇒ 拒绝启动）；`max_size=0` 时无意义 |
+| `logging.keep_stdout` | bool | `false` | `true` = 文件 + stdout **双写**（前台调试）；`false` = 配了 `file` 就只写文件 |
+| `logging.compress` | bool | `false` | `true` = 归档 gzip 压缩（仅 `max_size>0` 有意义） |
 | `max_header_bytes` | int | `1048576` (1 MiB) | HTTP 请求头大小上限 |
 | **server_timeouts** | object |  | http.Server 各阶段超时 |
 | `server_timeouts.read_header` | duration | `0` | ReadHeader 超时（`"5s"` 风格） |
@@ -590,8 +596,7 @@ mesh / relay / p2p 的中继与传输配置：
 
 对运行中的 sproxy 发送 SIGHUP，会触发部分配置热重载。**以下字段在 SIGHUP 后生效**：
 
-- `log_level`
-- `log_format`
+- `logging`（**整段**：`level` / `format` / `file` / `max_size` / `max_archives` / `keep_stdout` / `compress`）
 - `notify.alerts.rules`（告警规则热加载：规则集原子替换，保留既有 firing 状态；
   渠道实例不重建——渠道配置变更与 `alerts.enabled` 翻转需重启进程）
 

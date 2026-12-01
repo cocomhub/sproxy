@@ -45,7 +45,7 @@ func newBackupTestServer(t *testing.T, modifyCfg func(*Config)) (*Handlers, stri
 	cfg := Default()
 	cfg.StorageRoot = dir
 	cfg.ChunkSize = 4 << 10
-	cfg.LogLevel = "error"
+	cfg.Logging.Level = "error"
 	cfg.Volumes = []VolumeConfig{
 		{Name: "main", Root: dir},
 		{Name: "backup-vol", Root: backupDir},
