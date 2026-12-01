@@ -83,13 +83,15 @@
     var od = el('v2-cs-tasks-order'); if (od) { od.value = tasks.order; }
   }
 
-  function banner(kind, text) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(kind, text, tech) {
     var box = el('v2-cs-state');
     if (!box) { return; }
-    if (!text) { box.hidden = true; box.textContent = ''; return; }
+    if (!text) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
     box.hidden = false;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text;
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   /**
@@ -393,7 +395,7 @@
       onAction: function (kind, t) {
         window.v2cloudTable.perform(kind, t, api, function (ok, e) {
           if (ok) { if (window.v2toast) { window.v2toast('ok', '已处理任务'); } loadTasks(); }
-          else if (window.v2toast) { window.v2toast('bad', errText(e, '操作')); }
+          else if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); }
         });
       }
     });
@@ -410,7 +412,7 @@
         tasks.selected = Object.create(null);
         renderTaskRows();
       })
-      .catch(function (e) { banner('warn', errText(e, '云端任务加载')); });
+      .catch(function (e) { banner('warn', errText(e, '云端任务加载'), errTech(e)); });
   }
 
   function showTaskDetail(t) {
@@ -422,7 +424,7 @@
         pre.textContent = JSON.stringify(resp, null, 2);
         box.hidden = false;
       })
-      .catch(function (e) { pre.textContent = errText(e, '读取'); box.hidden = false; });
+      .catch(function (e) { pre.textContent = errText(e, '读取'); pre.title = errTech(e); box.hidden = false; });
   }
 
   /**
@@ -733,7 +735,7 @@
     }).then(function () {
       if (window.v2toast) { window.v2toast('ok', '已提交重试'); }
       loadIssues();
-    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '重试')); } });
+    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '重试'), errTech(e)); } });
   }
 
   /** 打包已完成：对该任务所在组归档（不带 require_all，允许部分交付）；无组则对单任务归档。 */
@@ -756,7 +758,7 @@
       .then(function (res) {
         if (window.v2toast) { window.v2toast('ok', '已打包 ' + ((res && res.file) || '')); }
       })
-      .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '打包')); } });
+      .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '打包'), errTech(e)); } });
   }
 
   /** 预览已完成：任务 completed 时直接打开预览浮层（cloud 桶文件，kind=cloud_task）。 */
@@ -806,7 +808,7 @@
       if (!note) { if (window.v2toast) { window.v2toast('warn', '请填写处置说明'); } return; }
       api.json('POST', '/api/issues/resolve?id=' + encodeURIComponent(it.id) + '&note=' + encodeURIComponent(note), {})
         .then(function () { if (window.v2toast) { window.v2toast('ok', '已标记解决'); } loadIssues(); })
-        .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '操作')); } });
+        .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); } });
     });
     cell.appendChild(input); cell.appendChild(ok); cell.appendChild(cancel);
     input.focus();
@@ -822,7 +824,7 @@
         overviewState.issues = issues.all.length;
         renderNextSteps();
       })
-      .catch(function (e) { banner('warn', errText(e, '待处理事项加载')); });
+      .catch(function (e) { banner('warn', errText(e, '待处理事项加载'), errTech(e)); });
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
@@ -896,13 +898,13 @@
         if (String(e.message || '').indexOf('尚未完成') !== -1 || String(e.message || '').indexOf('503') !== -1) {
           banner('warn', '存储统计尚未完成首次扫描，稍后刷新。');
         } else {
-          banner('warn', errText(e, '统计加载'));
+          banner('warn', errText(e, '统计加载'), errTech(e));
         }
       });
 
     api.json('GET', '/api/volumes')
       .then(function (body) { renderVolumes(body); })
-      .catch(function (e) { banner('warn', errText(e, '卷加载')); });
+      .catch(function (e) { banner('warn', errText(e, '卷加载'), errTech(e)); });
 
     api.json('GET', '/api/audit?limit=8')
       .then(function (body) { renderAudit(body); })
@@ -962,7 +964,7 @@
             }
             loadIssues();
           })
-          .catch(function (e) { banner('warn', errText(e, '扫描')); })
+          .catch(function (e) { banner('warn', errText(e, '扫描'), errTech(e)); })
           .then(function () { iscan.disabled = false; });
       });
     }

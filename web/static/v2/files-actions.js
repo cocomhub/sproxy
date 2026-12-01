@@ -27,8 +27,8 @@
    * 现由 `v2/toast.js` 统一提供（失败常驻 + 手动关闭 + 同文案合并 + 条数上限）。
    * 本文件不再自建实现，只在未加载时兜底放行（避免写操作按钮变成静默失败）。
    */
-  function toast(kind, msg) {
-    if (typeof window.v2toastShow === 'function') { window.v2toastShow(kind, msg); return; }
+  function toast(kind, msg, tech) {
+    if (typeof window.v2toastShow === 'function') { window.v2toastShow(kind, msg, tech); return; }
     if (window.console && window.console.warn) { window.console.warn('[v2toast 未装配]', kind, msg); }
   }
 
@@ -147,7 +147,7 @@
       if (view()) { view().load(); }
     }).catch(function (err) {
       // 走统一映射（用户语言进正文，服务端原文进 title 而非正文）。
-      toast('bad', errText(err, '操作'));
+      toast('bad', errText(err, '操作'), errTech(err));
     });
   }
 
@@ -635,7 +635,7 @@
         setTimeout(function () { URL.revokeObjectURL(objURL); }, 2000);
         toast('ok', '已开始下载 ' + name + '.tar.gz');
       })
-      .catch(function (e) { toast('bad', errText(e, '打包')); });
+      .catch(function (e) { toast('bad', errText(e, '打包'), errTech(e)); });
   }
 
   function archiveSelected() {
@@ -657,7 +657,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
         toast('ok', '已开始下载归档（' + files.length + ' 项）');
       })
-      .catch(function (e) { toast('bad', errText(e, '打包')); });
+      .catch(function (e) { toast('bad', errText(e, '打包'), errTech(e)); });
   }
 
   function init() {

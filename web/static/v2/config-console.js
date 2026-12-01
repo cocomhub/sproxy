@@ -61,12 +61,14 @@
   function val(id) { var n = el(id); return n ? n.value : ''; }
   function checked(id) { var n = el(id); return n ? n.checked : false; }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-cfg-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   var original = null;
@@ -125,7 +127,7 @@
     banner('');
     api.json('GET', '/api/config')
       .then(function (cfg) { fill(cfg || {}); })
-      .catch(function (e) { banner(errText(e, '配置读取'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '配置读取'), 'warn', errTech(e)); });
   }
 
   function collect() {
@@ -155,7 +157,7 @@
         if (window.v2toast) { window.v2toast('ok', '配置已更新'); }
         load();
       })
-      .catch(function (e) { banner(errText(e, '保存'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); });
   }
 
   var inited = false;

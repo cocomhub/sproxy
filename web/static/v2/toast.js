@@ -139,7 +139,7 @@
    * @param {string} kind ok|bad|warn|info
    * @param {string} msg 文案（失败带服务端原因）
    */
-  function show(kind, msg) {
+  function show(kind, msg, tech) {
     var k = kind || 'info';
     var text = String(msg == null ? '' : msg);
     if (!text) { return; }
@@ -153,6 +153,7 @@
       // 同文案合并：加计数 + 重置计时（持续失败时表现为稳定的「×N」而不是刷屏）。
       prev.count += 1;
       prev.at = now;
+      if (tech && !prev.tech) { prev.tech = String(tech); prev.el.title = prev.tech; }
       var label = prev.el.querySelector('.toast-text');
       if (label) { label.textContent = core.describe(text, prev.count); }
       schedule(prev, pol.ttl);
@@ -165,13 +166,15 @@
     var el = root.document.createElement('div');
     el.className = 'toast ' + k;
     if (pol.persist) { el.setAttribute('role', 'alert'); }
+    // 技术原文（服务端原始错误）挂 title：正文只给用户语言，排障时悬停可见。
+    if (tech) { el.title = String(tech); }
     var span = root.document.createElement('span');
     span.className = 'toast-text';
     span.textContent = core.describe(text, 1);
     el.appendChild(span);
     box.appendChild(el);
 
-    var v = { el: el, seq: ++seqCounter, kind: k, count: 1, at: now, timer: null };
+    var v = { el: el, seq: ++seqCounter, kind: k, count: 1, at: now, timer: null, tech: tech || '' };
     live.set(key, v);
     if (pol.persist) { addClose(v); }
     schedule(v, pol.ttl);

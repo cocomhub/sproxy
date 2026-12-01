@@ -36,12 +36,14 @@
 
   var state = { name: '', sections: [], rows: [] };
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-vd-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function openDrawer(name) {
@@ -68,7 +70,7 @@
       .then(function (body) { renderDetail(body || {}); })
       .catch(function (e) {
         renderDetail({});
-        banner(errText(e, '读取卷详情'), 'warn');
+        banner(errText(e, '读取卷详情'), 'warn', errTech(e));
       });
   }
 

@@ -135,7 +135,7 @@
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
-        .catch(function (e) { text.textContent = errText(e, '读取'); });
+        .catch(function (e) { text.textContent = errText(e, '读取'); text.title = errTech(e); });
       return;
     }
     msg.hidden = false;
@@ -190,7 +190,7 @@
         .then(function (body) {
           text.textContent = body.length > TEXT_LIMIT ? body.slice(0, TEXT_LIMIT) + String.fromCharCode(10) + '…（已截断）' : body;
         })
-        .catch(function (e) { text.textContent = errText(e, '读取'); });
+        .catch(function (e) { text.textContent = errText(e, '读取'); text.title = errTech(e); });
       return;
     }
     msg.hidden = false;
@@ -216,7 +216,7 @@
       a.href = url; a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载')); } });
+    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载'), errTech(e)); } });
   }
 
   function init() {
@@ -255,7 +255,7 @@
       a.href = '/download?' + signed;
       a.download = rel.split('/').pop();
       document.body.appendChild(a); a.click(); a.remove();
-    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载')); } });
+    }).catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '下载'), errTech(e)); } });
   }
 
   window.v2preview = {

@@ -211,12 +211,13 @@
     if (empty) { empty.hidden = names.length > 0; }
   }
 
-  function secBanner(text, kind) {
+  function secBanner(text, kind, tech) {
     var box = el('v2-sec-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function loadSecrets() {
@@ -226,7 +227,7 @@
       .then(function (body) { renderSecrets(normalizeSecrets(body)); })
       .catch(function (e) {
         renderSecrets([]);
-        secBanner('Secret 卷不可用：' + (e.message || e), 'warn');
+        secBanner(errText(e, 'Secret 卷读取'), 'warn', errTech(e));
       });
   }
 
@@ -264,7 +265,7 @@
         }
         if (window.v2toast) { window.v2toast('ok', '已创建 secret ' + (res.name || name)); }
         loadSecrets();
-      }).catch(function (e) { secBanner(errText(e, '创建'), 'warn'); });
+      }).catch(function (e) { secBanner(errText(e, '创建'), 'warn', errTech(e)); });
     });
   }
 
@@ -279,7 +280,7 @@
         if (window.v2toast) { window.v2toast('ok', '已删除 ' + name); }
         loadSecrets();
       })
-      .catch(function (e) { secBanner(errText(e, '删除'), 'warn'); });
+      .catch(function (e) { secBanner(errText(e, '删除'), 'warn', errTech(e)); });
     });
   }
 

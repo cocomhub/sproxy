@@ -166,7 +166,7 @@
           restore.addEventListener('click', function () {
             api.json('POST', '/api/versions/restore?filename=' + enc(relPath()) + '&version_id=' + enc(id), {})
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已恢复 v' + id); } state.loaded.ver = false; loadVersions(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '恢复')); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '恢复'), errTech(e)); } });
           });
           var del = document.createElement('button');
           del.className = 'btn btn-sm btn-ghost';
@@ -175,7 +175,7 @@
           del.addEventListener('click', function () {
             api.json('DELETE', '/api/versions?filename=' + enc(relPath()) + '&version_id=' + enc(id))
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已删除 v' + id); } state.loaded.ver = false; loadVersions(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '删除')); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '删除'), errTech(e)); } });
           });
           acts.appendChild(restore);
           acts.appendChild(del);
@@ -232,7 +232,7 @@
           revoke.addEventListener('click', function () {
             api.json('DELETE', '/api/shares/' + enc(s.token || s.id))
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已撤销分享'); } state.loaded.share = false; loadShares(); })
-              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '撤销')); } });
+              .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '撤销'), errTech(e)); } });
           });
           if (s.readonly) {
             var ro = document.createElement('span');
@@ -292,7 +292,7 @@
       state.loaded.share = false;
       loadShares();
     }).catch(function (e) {
-      if (window.v2toast) { window.v2toast('bad', errText(e, '创建分享')); }
+      if (window.v2toast) { window.v2toast('bad', errText(e, '创建分享'), errTech(e)); }
     });
   }
 

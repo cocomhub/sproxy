@@ -59,12 +59,14 @@
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-au-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function render(events) {
@@ -126,7 +128,7 @@
       .then(function (body) { render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);
-        banner(errText(e, '审计读取'), 'warn');
+        banner(errText(e, '审计读取'), 'warn', errTech(e));
       })
       .then(function () { loading = false; });
   }
@@ -147,7 +149,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
         if (window.v2toast) { window.v2toast('ok', '已导出审计 JSON'); }
       })
-      .catch(function (e) { banner(errText(e, '导出'), 'warn'); });
+      .catch(function (e) { banner(errText(e, '导出'), 'warn', errTech(e)); });
   }
 
   var inited = false;
