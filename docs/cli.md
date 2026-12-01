@@ -141,7 +141,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`sealfile`](#sealfile) | 本地文件加解密（与 secretdata 卷同内核；加密产物可作卷加载播放） |
 | [`upgrade`](#upgrade) | 自更新（GitHub Releases 校验 + 原子替换） |
 | [`version`](#version) | 打印版本信息 |
-| `cache`（隐藏） | 缓存池巡检：按原始文件聚合视图 + 「解析器是否生效」判定（运维/排查面，不进普通帮助） |
+| `cache`（隐藏） | 缓存池巡检：按原始文件聚合视图 + 解析器生效判定 + 单文件分块进度网格（运维/排查面，不进普通帮助） |
 
 ## 卷感知工作目录（`cd <卷名>:/<目录>`）
 
@@ -438,6 +438,21 @@ sclient cache files mydisk-cipher            # 聚合列表 + 判定行
 sclient cache files mydisk-cipher --json     # 原始 JSON（脚本）
 sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
 ```
+
+### cache grid（隐藏运维命令）
+
+按原始文件的**分块进度网格**（终端 ASCII；只读）。数据源 `GET /api/cache/pools/{name}/file`，
+渲染 `pkg/progressgrid.Grid`：每格 = 一个逻辑区间（默认 4 MiB），符号表示状态。
+
+```bash
+# 先取物理卷/路径/逻辑卷（--json 便于脚本）
+sclient cache files mydisk-cipher --json
+# 再渲染网格（--cols 按终端宽度调整）
+sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --logical-volume baidu
+```
+
+符号：`#` 已完成 · `+` 已完成未填满 · `>` 进行中 · `.` 等待 · `x` 失败 · `/` 跳过 · `?` 未知（未解析）。
+行首是该行首格的逻辑偏移；末尾给出「已缓存区间」合并摘要（最多 6 段）与未解析条目及原因。
 
 输出判定：
 - `已聚合到原始文件：N / M 行（解析器生效）` ⇒ 解析器已装配；
