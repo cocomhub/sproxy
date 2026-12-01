@@ -58,9 +58,10 @@ test('pageURL：不改既有查询串，只追加 offset/limit', () => {
 });
 
 test('loadedText / partial：无 total 不编造总数；未全加载要标注', () => {
-  assert.strictEqual(m.loadedText({ loaded: 100, total: 250, hasTotal: true }), '100 / 250 条');
-  assert.strictEqual(m.loadedText({ loaded: 100, total: -1, hasTotal: false }), '100 条');
-  assert.strictEqual(m.loadedText(null), '0 条');
+  assert.strictEqual(m.loadedText({ loaded: 100, total: 250, hasTotal: true }), '已加载 100 / 共 250 条');
+  assert.strictEqual(m.loadedText({ loaded: 100, total: -1, hasTotal: false }), '已加载 100 条',
+    '无 total 时不能只写「100 条」——会被读成总数');
+  assert.strictEqual(m.loadedText(null), '已加载 0 条');
 
   assert.strictEqual(m.partial({ hasTotal: true, hasMore: true }), true);
   assert.strictEqual(m.partial({ hasTotal: true, hasMore: false }), false);
