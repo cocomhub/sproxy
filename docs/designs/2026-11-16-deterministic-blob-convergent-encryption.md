@@ -143,10 +143,10 @@ header = derive(K,"header", CID, i)[0:128]
 | 4 | **随机首部 R(128B)** | `crypto.go:445/688/1009` | 密文每次不同 | 确定性派生（§3.3） |
 | 5 | **index nonce** | `crypto.go:708` | 密文每次不同 | 确定性派生（§3.3） |
 | 6 | 其它杂项随机 | `crypto.go:564` | 密文每次不同 | 确定性派生（§3.3） |
-| 7 | **目录/文件 meta 的 salt** | `secretdata.go:4295 RandSalt`、`meta_cache.go:123` | **meta blob 字节每次不同** ⇒ `DirMetaName(Hash48Pair(blob))` 也随之不同 | 确定性派生（源＝meta 的逻辑内容） |
+| 7 | **目录/文件 meta 的 salt** | `load.go registerPoolEntryLocked 的 RandSalt`、`meta_cache.go:123` | **meta blob 字节每次不同** ⇒ `DirMetaName(Hash48Pair(blob))` 也随之不同 | 确定性派生（源＝meta 的逻辑内容） |
 | 8 | **去重容器名**（卷级 dedup dir） | `features.go:166 shardseal.RandDirName()` | ⚠️ **仍随机**：重启/缓存丢失 ⇒ **新建容器**（与 2026-11-06「重复容器」事故**同型**） | 确定性派生（如 `DirNameFor(secret, 卷根, ".dedup")`） |
 | 9 | **索引快照 nonce** | `index_snapshot.go:345` | 每次落盘字节不同 ⇒ **本地重复存储**（无法复用/去重） | 确定性派生（§9.1） |
-| 10 | **本地临时目录** | `secretdata.go:1910/2038`、`features.go:332 MkdirTemp` | 随机名 ⇒ 中断/重跑**累积**，本地重复占用 | 确定性派生 + 清理（§9.2） |
+| 10 | **本地临时目录** | `write.go interleavedUpload.finish`、`upload_interleave.go interleavedChunkSink`、`features.go:332 MkdirTemp` | 随机名 ⇒ 中断/重跑**累积**，本地重复占用 | 确定性派生 + 清理（§9.2） |
 
 **命名函数对照**：`DirNameFor`（逻辑目录）✅ 已确定；`ChunkName(Hash48Pair(密文))`、`DirMetaName(blob,…)` ⚠️
 **寻址正确但输入被随机污染** ⇒ 修 #2–#6/#7 后自动确定。

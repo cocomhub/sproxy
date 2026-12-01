@@ -31,10 +31,10 @@ secretdata 卷当前**只有一种块级规划**：`RandomPlanner`（`block_poli
 |---|---|---|
 | F1 | 块级规划器只有 `RandomPlanner`；`blockPlanner()` 对未知 mode 返回 nil（fail-closed） | `pkg/cryptox/shardseal/shardseal.go:70`、`block.go:44` |
 | F2 | 块内只有 `fixed` / `video-keyframe`；读路径按 `meta.Chunks[].Blocklets` 索引驱动，**不认识块级 mode** | `shardseal.go:87`、`meta.go:290` |
-| F3 | 写路径两条（流式 / 内存）都只在 `blockletPolicyFor(rel)` 处选策略，**不碰块级** | `secretdata.go:1597`、`2092`、`helpers.go:38` |
+| F3 | 写路径两条（流式 / 内存）都只在 `blockletPolicyFor(rel)` 处选策略，**不碰块级** | `write.go beginWrite`、`write.go writeFileEncrypted`、`helpers.go:38` |
 | F4 | `blockletPolicyFor` 签名只有 `name`，**没有 size** | `helpers.go:38` |
 | F5 | 写入键恒为 `<owner>/user/<rel>`（`Location.FSPath()`），`secretdata` 内部**不知道 owner** | `external_upload.go:71`、`volume_path.go:98` |
-| F6 | 收敛档 `AlgoV2GCM` 已是默认写算法：块长/盐/nonce/首部/间隙按 `(卷密钥, 内容CID, 序号)` 确定性派生 | `secretdata.go:538`、`convergent.go` |
+| F6 | 收敛档 `AlgoV2GCM` 已是默认写算法：块长/盐/nonce/首部/间隙按 `(卷密钥, 内容CID, 序号)` 确定性派生 | `secretdata.go NewFS`、`convergent.go` |
 | F7 | 单块加密**整块载入内存**（`chunk := make([]byte, b.Size)`） | `shardseal.go:464` |
 | F8 | `PhysBound(logical int64)` **不带 rel**（按卷级 `block_policy.max` 折算上界） | `pkg/server/files_phys.go:96`、`secretdata/physfootprint.go:41` |
 | F9 | 既有可选能力先例：`Presigner` / `MetaPrewarmer` / `IndexRefresher`（registry 通用层不含具体后端类型） | `pkg/volume/registry/backend.go:28-69` |
@@ -185,7 +185,7 @@ case BlockModeSingle:
 
 - `SinglePlanner` 不参与 `injectConvBlockSizes`（该函数只对 `*RandomPlanner` 生效，`convergent.go:115`）⇒ 确定性天然成立。
 - 内存峰值 = 文件大小（F7）。规则已用 `MaxSize ≤ min(HardMaxSingleBytes, 卷 block_policy.max)` 封顶。
-- `stagingReserveInterleaved(…, policy)` 按 `min(size, policy.Max)` 预占（`secretdata.go:5222`）；
+- `stagingReserveInterleaved(…, policy)` 按 `min(size, policy.Max)` 预占（`staging_quota.go stagingReserve`）；
   single 时把 `policy.Max` 定为 `max(fileSize, 1)` ⇒ 预占 = `cipherPeak(fileSize)`，与真实本地峰值一致。
 - `Erasure` 不产 parity（`len(Chunks) == 1` 本就走不到 parity 分支）⇒ 若某卷开了 `erasure` 又命中
   single 规则，等于该文件**无冗余**。**装配期告警一次**（不是错误：用户可能正要这个效果）。
@@ -225,8 +225,8 @@ func (s *SecretdataFS) blockletPolicyFor(rel string, size int64) (shardseal.Bloc
 要点：
 
 - **size 在两个调用点都恒为已知非负值**（事实依据）：内存路径 `wc.size = int64(len(data))`
-  （`secretdata.go:1490`）；流式路径在 `writeFileOpt` 已拒绝 `size < 0`（`ErrUnknownSourceSize`，
-  `secretdata.go:1408`）。故规则匹配不需要「大小未知」分支；`Resolve` 仍对 `size < 0` 定义行为
+  （`write.go writeFileOpt`）；流式路径在 `writeFileOpt` 已拒绝 `size < 0`（`ErrUnknownSourceSize`，
+  `write.go writeFile`）。故规则匹配不需要「大小未知」分支；`Resolve` 仍对 `size < 0` 定义行为
   （视作不满足任何 `MinSize/MaxSize` 约束，只按路径匹配）以防御未来调用方。
 - 规则**只覆盖块级**，不覆盖 `BlockletMode`（段级仍自动选型/显式配置）——用户 2026-11-26 裁定。
 - `policy.Max` 在 single 时设为 `max(size, 1)`：块规划器只产 1 块，`Max` 唯一作用是让

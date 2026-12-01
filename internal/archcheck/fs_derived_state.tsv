@@ -20,7 +20,7 @@ pkg/volume/ext/s3/s3_fs.go	S3FS	卷包装器/远端后端：列表即底层真�
 pkg/volume/federated/federated.go	FS	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
 pkg/volume/ftp/ftp_fs.go	FTPFS	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
 pkg/volume/secretdata/replica_fs.go	replicaFS	保密卷：内容是密文，列表由卷自管（内容缓存不参与用户可见列表）
-pkg/volume/secretdata/secretdata.go	SecretdataFS	保密卷：内容是密文，列表由卷自管（内容缓存不参与用户可见列表）
+pkg/volume/secretdata/fs.go	SecretdataFS	保密卷：内容是密文，列表由卷自管（内容缓存不参与用户可见列表）
 pkg/volume/sftp/sftp_fs.go	SFTPFS	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
 pkg/volume/trusted/guard_fs.go	MetaBucketGuard	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
 pkg/volume/trusted/trusted_fs.go	TrustedVolumeFS	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
