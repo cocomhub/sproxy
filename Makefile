@@ -291,6 +291,7 @@ web-test:
 	@node --check web/static/v2/cloud-table.js
 	@node --check web/static/v2-entry-hint.js
 	@node --check web/static/v2/confirm-async.test.js
+	@node --check web/static/v2/empty-guard.test.js
 	@node --check web/static/v2/dom.js
 	@node --check web/static/v2/dom.test.js
 	@node --check web/static/v2/util-layer.test.js
@@ -384,6 +385,7 @@ web-test:
 	node --test web/static/transfer-render.test.js
 	node --test web/static/sync.test.js
 	node --test web/static/v2/confirm-async.test.js
+	node --test web/static/v2/empty-guard.test.js
 	node --test web/static/v2/dom.test.js
 	node --test web/static/v2/util-layer.test.js
 	node --test web/static/v2/util.test.js

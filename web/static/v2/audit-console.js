@@ -127,6 +127,8 @@
       .then(function (body) { render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);
+        // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-au-empty').unknown(); }
         banner(errText(e, '审计读取'), 'warn', errTech(e));
       })
       .then(function () { loading = false; });

@@ -98,3 +98,35 @@ test('bannerOf：元素不存在时静默（视图切换期间可能未渲染）
     assert.doesNotThrow(() => show('x', 'warn'));
   });
 });
+
+test('emptyGate：成功 0 条显示空态，有行则隐藏', async () => {
+  await withDoc(async ({ els }) => {
+    els.e = fakeEl('e');
+    const gate = dom.emptyGate('e');
+    gate.rows(0);
+    assert.strictEqual(els.e.hidden, false, '成功加载且 0 条 ⇒ 显示空态');
+    gate.rows(3);
+    assert.strictEqual(els.e.hidden, true, '有行 ⇒ 隐藏空态');
+  });
+});
+
+test('emptyGate：unknown（失败/被取代）必须隐藏空态（不假装知道）', async () => {
+  await withDoc(async ({ els }) => {
+    els.e = fakeEl('e');
+    const gate = dom.emptyGate('e');
+    gate.rows(0);           // 先显示
+    gate.unknown();         // 失败后必须隐藏
+    assert.strictEqual(els.e.hidden, true,
+      '失败时不能同时显示「读取失败」与「暂无数据」（互相矛盾，且用户会以为真的没有）');
+  });
+});
+
+test('emptyGate：text 覆盖空态标题', async () => {
+  await withDoc(async ({ els }) => {
+    const b = { textContent: '暂无通知记录' };
+    els.e = fakeEl('e');
+    els.e.querySelector = () => b;
+    dom.emptyGate('e', { text: '没有匹配的文件' }).rows(0);
+    assert.strictEqual(b.textContent, '没有匹配的文件');
+  });
+});

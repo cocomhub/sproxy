@@ -54,7 +54,7 @@
       tbody.appendChild(tr);
     });
     var empty = el('v2-ac-empty');
-    if (empty) { empty.hidden = aks.length > 0; }
+    if (empty) { ((typeof window !== 'undefined' && window.v2dom) ? window.v2dom.emptyGate('v2-ac-empty') : { rows: function (n) { empty.hidden = n > 0; } }).rows(aks.length); }
   }
 
   function renderGuide() {
@@ -89,6 +89,8 @@
       })
       .catch(function (e) {
         render([]);
+        // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论同时出现。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-ac-empty').unknown(); }
         banner(errText(e, '凭据清单读取'), 'warn', errTech(e));
       });
   }
