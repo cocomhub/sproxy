@@ -172,9 +172,18 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    // 最新请求胜出（切换卷筛选/连续刷新时丢弃过期响应）。
+    var req = window.v2latest ? window.v2latest.track('trash') : null;
     return api.json('GET', '/api/trash')
-      .then(function (body) { render(normalizeEntries(body)); })
-      .catch(function (e) { render([]); banner(errText(e, '回收站读取'), 'warn', errTech(e)); });
+      .then(function (body) {
+        if (req && req.stale()) { return; }
+        render(normalizeEntries(body));
+      })
+      .catch(function (e) {
+        if (req && req.stale()) { return; }
+        render([]);
+        banner(errText(e, '回收站读取'), 'warn', errTech(e));
+      });
   }
 
   function restore(entry) {
