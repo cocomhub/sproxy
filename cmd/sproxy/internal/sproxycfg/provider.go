@@ -49,6 +49,25 @@ func (p *ViperProvider) Unmarshal(obj any) error {
 	return p.v.Unmarshal(obj)
 }
 
+// StaleLoggingKeys 返回配置里**仍存在但已不再生效**的旧日志键（顶层 `log_level` /
+// `log_format`：2026-12 起日志配置迁到 `logging` 段，旧键不再被读取）。
+//
+// 为什么要探测：静默忽略会让运维误以为 `log_level: debug` 还在生效，排查时浪费一轮。
+// 装配层据此打印迁移告警（只告警、不中断启动——旧键本身不会造成错误行为）。
+// 返回顺序固定（log_level 在前），便于日志与测试断言。
+func (p *ViperProvider) StaleLoggingKeys() []string {
+	if p == nil || p.v == nil {
+		return nil
+	}
+	out := make([]string, 0, 2)
+	for _, key := range []string{"log_level", "log_format"} {
+		if p.v.InConfig(key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // Refresh 重新读取配置文件。
 func (p *ViperProvider) Refresh() error {
 	return p.v.ReadInConfig()
