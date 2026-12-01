@@ -1,0 +1,422 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package files
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/internal/iocopy"
+	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// WriteTargetInput 是统一写内核（WriteTarget）的入参：把「锁 + 目标解析 + 记账 + 原子写 +
+// checksum + sidecar + 台账」内聚为单一入口，供 S3/DAV/版本恢复/归档/HTTP 上传共用。
+//
+// 与 WriteFileInput 的差异（参数化行为）：
+//   - Volume：显式目标卷名（S3 bucket=卷名 / DAV·版本·归档=默认卷；空 = 自动路由按 ACL/placement）；
+//   - Verify：是否比对客户端校验和（HTTP 上传/版本恢复=true；S3/归档聚合=false——服务端自算只记录）；
+//   - Exclusive：O_EXCL 新建（归档输出：同名已存在 → 409 errArchiveExists 语义），且不建 sidecar；
+//   - NoLock：调用方已持锁（multipart complete 会话内；跳过内部 upload 锁）；
+//   - NoQuota：账目已由调用方结算（multipart complete 的「parts→目标」转移、版本恢复的
+//     reserveRestoreQuota 已预留）——WriteTarget 只落盘 + sidecar + 台账，不再 TryReserve/Commit；
+//   - 不做 HTTP 上传专属的幂等/版本/dedup 预处理（那些留在 WriteFile 内部；WriteTarget 是
+//     「写」的单一事实源，预处理是外围策略）。
+type WriteTargetInput struct {
+	// Owner 是操作主体（空 → anonymous，本方法内归一）。
+	Owner string
+	// RemotePath 是用户可见相对路径（含子目录；WriteTarget 内校验）。
+	RemotePath string
+	// Volume 是显式目标卷名（空 = 自动路由）。
+	Volume string
+	// Verify 为 true 时按 ExpectedChecksum 比对（不符即 400 并删除已写内容）。
+	Verify bool
+	// ExpectedChecksum 是客户端声明的 SHA-256（Verify=true 时必填）。
+	ExpectedChecksum string
+	// Exclusive 为 true 时 O_EXCL 新建（同名已存在 → 409；不建 sidecar）。
+	Exclusive bool
+	// NoLock 为 true 时跳过内部 upload 锁（调用方已持锁）。
+	NoLock bool
+	// NoQuota 为 true 时跳过双账本预留/结算（调用方已结算）。
+	NoQuota bool
+	// NoRecord 为 true 时跳过成功副作用（upload 事件/checksum 台账/索引 upsert/mtime）——
+	// 调用方自己发布语义事件（如版本恢复发布 version 事件、S3 由协议层处理）。sidecar 仍内置。
+	NoRecord bool
+	// ContentPresent 非 nil 表示**内容已由外部直传落在目标卷上**（presign 直传登记，2026-10-14 P0）：
+	// 内核不写内容（src 忽略），只做「存在性 + size 校验 → 双账本结算 → 元数据/台账」。
+	// 用途：把「客户端直传对象存储」纳入与上传**同一套**记账原语与元数据，关闭 presign 的
+	// 容量/配额旁路（此前 complete 只做 Stat 存在性确认 ⇒ 对象对账本与 sidecar 完全不可见）。
+	ContentPresent *ContentPresentSpec
+	// ClientSize 是客户端声明的大小（用于成功文案与路由预检）。
+	ClientSize int64
+	// Mtime 是写入后要设置的文件修改时间（UnixNano；0 = 不设置）。
+	Mtime int64
+	// MetaExtra 是随写入落 .meta sidecar 的自定义元数据（见 pkg/files/meta；
+	// nil = 不写）。S3 put / 版本恢复等路径同样适用。
+	MetaExtra map[string]any
+}
+
+// ContentPresentSpec 描述「内容已在位」的对象（presign 直传完成登记）。
+type ContentPresentSpec struct {
+	// Size 是直传对象的字节数（客户端声明；与实测不符 ⇒ 409 fail-closed——宁可拒绝也不记错账）。
+	Size int64
+	// SHA256 是客户端声明的整文件 SHA-256（64 位小写十六进制）：记入 checksum 台账，
+	// 供列表/下载比对。**服务端不重算**（直传内容不经本进程，重算需完整下载对象——见文档残余）。
+	SHA256 string
+}
+
+// WriteTargetResult 是统一写内核的结果。
+type WriteTargetResult struct {
+	// VolumeName 是落盘卷名（空 = 无卷语义）。
+	VolumeName string
+	// Checksum 是服务端计算的 SHA-256。
+	Checksum string
+	// Size 是实际写入字节。
+	Size int64
+	// ExclusiveCreated 为 true 表示 Exclusive 模式实际创建了新文件（false = 已存在 409 前序）。
+	ExclusiveCreated bool
+	// NoOp 为 true 表示幂等命中（Verify=true 且文件已存在、checksum 一致——不写盘直接成功）。
+	NoOp bool
+	// Message 是成功文案（对齐上传「文件上传成功, size: N」）。
+	Message string
+}
+
+// WriteTarget 是统一写内核：锁（!NoLock）→ 目标解析（Volume 显式 ACL 校验 or 自动路由）→
+// 双账本预留（!NoQuota）→ 原子写（本地 tmp+fsync+rename；Exclusive O_EXCL 直写；外部卷 Sink
+// 直写）→ checksum 比对（Verify）→ sidecar 内置（!Exclusive）→ 台账 + mtime 副作用。
+//
+// 错误一律返回 *HTTPError（Status/Message/Reason 对齐 HTTP 上传语义），供各写面直接映射
+// （S3 保持协议 XML 形态、状态码对齐；DAV 透传；版本/归档复用上传文案）。
+func (s *Service) WriteTarget(ctx context.Context, input WriteTargetInput, src io.Reader) (WriteTargetResult, error) {
+	owner := normalizeOwner(input.Owner)
+	logger := s.rt.logger()
+	remotePath, rel, err := s.resolveWritePath(owner, input.RemotePath)
+	if err != nil {
+		return WriteTargetResult{}, err
+	}
+	// 服务端写入阶段进度（二期 T4）：若调用方未装配进度回调，则注入注册表回调（key=rel）。
+	// 已装配（如上层已有更细的装配）⇒ 不覆盖。未注入时一切上报是 no-op（零回归）。
+	ctx = s.withUploadProgress(ctx, rel)
+	if !input.NoLock {
+		release, acquired := s.rt.fileLocks().TryMark(owner, rel, uploadingLockUpload)
+		if !acquired {
+			logger.WarnContext(ctx, "文件正在上传中，拒绝并发写入", "file_name", remotePath)
+			return WriteTargetResult{}, &HTTPError{Status: http.StatusConflict, Message: "文件正在上传中"}
+		}
+		defer release()
+	}
+	// 目标解析 + 双账本预留：显式卷（S3/DAV/版本恢复）走 RouteTarget（ACL+双预留、**不查重**——
+	// 覆盖写语义）；空卷 = 自动路由（HTTP 上传语义，含唯一性由上传层负责）。
+	// NoQuota 时仍走 route（拿 Tenant/Sink 与 VolumeName），但跳过其预留并在写后不结算。
+	var route UploadRoute
+	var routeErr error
+	if input.Volume != "" {
+		route, routeErr = s.rt.routeTarget(ctx, owner, rel, input.Volume, input.ClientSize)
+	} else {
+		route, routeErr = s.routeWriteUpload(ctx, logger, owner, rel, WriteFileInput{
+			Owner: owner, RemotePath: remotePath, ExplicitVol: "",
+			ExpectedChecksum: input.ExpectedChecksum, ClientSize: input.ClientSize, Mtime: input.Mtime,
+		}, "", remotePath)
+	}
+	if routeErr != nil {
+		return WriteTargetResult{}, routeErr
+	}
+	if input.NoQuota {
+		route.Release() // 释放探测预留（调用方已结算真实账目）
+	}
+	return s.writeTargetSettle(ctx, owner, rel, remotePath, input, route, src, logger)
+}
+
+// writeTargetSettle 是 WriteTarget 的写盘/校验/结算/副作用主体（对照 writeFileSettle：
+// 去掉 HTTP 上传专属的幂等/版本/dedup 预处理，保留原子写 + checksum + 双账本 + sidecar + 台账）。
+func (s *Service) writeTargetSettle(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, src io.Reader, logger *slog.Logger) (WriteTargetResult, error) {
+	// 内容已在位（presign 直传登记）：不写内容，只登记（存在性/size 校验 + 双账本 + 元数据）。
+	if input.ContentPresent != nil {
+		return s.writeTargetPresentSettle(ctx, owner, rel, remotePath, input, route, logger)
+	}
+	// 外部卷（Sink）写入：无本地 inode 语义，直写 + 校验 + 记账。
+	if route.Sink != nil {
+		return s.writeTargetExternalSettle(ctx, logger, owner, rel, remotePath, input, route, src)
+	}
+	// 本地卷：原子写 + 校验 + 双账本 + sidecar + 台账（统一内核主体）。
+	return s.writeTargetLocalSettle(ctx, owner, rel, remotePath, input, route, src, logger)
+}
+
+// writeTargetPresentSettle 是「内容已在位」的登记主体（presign 直传 complete）：
+// ① 存在性 + size 校验（fail-closed）② 双账本结算 ③ 元数据/台账（本地卷写 sidecar + 索引 +
+// checksum 台账；外部卷与常规外部写一致——由卷根扫描发现，另记 checksum 台账与指标）。
+//
+// **记账口径（明示边界）**：直传内容不经本进程，账本此前完全看不到它 ⇒ 按**新对象**记账
+// （prev=0 ⇒ Commit(size)）。已知边界：若同路径此前已经内核写入并记账，本次会重复计一次
+// （容量池由周期对账收敛；owner 配额侧偏高）——覆盖既有文件请走上传 API（同一套记账原语）。
+func (s *Service) writeTargetPresentSettle(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, logger *slog.Logger) (WriteTargetResult, error) {
+	spec := input.ContentPresent
+	actual, exists := presentObjectSize(ctx, route, rel)
+	if !exists {
+		route.Release()
+		return WriteTargetResult{}, &HTTPError{Status: http.StatusNotFound, Message: "直传对象不存在（直传未完成或路径错误）"}
+	}
+	if actual != spec.Size {
+		route.Release()
+		logger.WarnContext(ctx, "直传对象大小与声明不符，拒绝登记", "actual", actual, "declared", spec.Size, "file_name", remotePath)
+		return WriteTargetResult{}, &HTTPError{
+			Status:  http.StatusConflict,
+			Message: fmt.Sprintf("直传对象大小与声明不符（实际 %d，声明 %d）", actual, spec.Size),
+		}
+	}
+	if !input.NoQuota {
+		route.Commit(0, s.settleSize(route, owner, remotePath, spec.Size))
+	}
+	checksum := strings.ToLower(spec.SHA256)
+	if route.Sink == nil {
+		root := route.Tenant.Root()
+		// **必须先落 mtime 再写 sidecar**：sidecar 从文件当前时间取 mtime。
+		if !input.NoRecord {
+			s.recordUploadSuccess(root, owner, remotePath, rel, route.VolumeName, checksum, input.Mtime, logger)
+		}
+		if s.rt.fileMetaEnabled() {
+			if mErr := s.rt.writeMetaSidecar(ctx, owner, root, rel, input.MetaExtra); mErr != nil {
+				logger.Warn("可信卷 meta 落盘失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
+			}
+		}
+	} else {
+		s.settlePresentExternal(ctx, owner, rel, remotePath, input, route, spec.Size, checksum, logger)
+	}
+	return WriteTargetResult{
+		VolumeName: route.VolumeName, Checksum: checksum, Size: spec.Size,
+		Message: fmt.Sprintf("直传对象登记成功, size: %d", spec.Size),
+	}, nil
+}
+
+// settlePresentExternal 处理外部卷直传登记的成功副作用：checksum 台账、单块 meta
+// 登记与指标。抽独立函数保持主流程认知复杂度可控。
+func (s *Service) settlePresentExternal(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, size int64, checksum string, logger *slog.Logger) {
+	if cs := s.rt.checksumStore(owner); cs != nil && checksum != "" {
+		checksumSet(cs, route.VolumeName, rel, checksum)
+	}
+	// 外部卷直传没有服务端读取内容，无法算分块哈希；把客户端声明的 size+整文件
+	// sha256 交给卷写面登记单块 FileMeta（trusted sidecar）。没有该能力（如
+	// secretdata 直传密文）时仅告警，保持登记成功但不伪造 meta。
+	if reg, ok := route.Sink.(syncpkg.MetaRegistrar); ok {
+		if rerr := reg.RegisterMeta(ctx, rel, size, checksum, input.Mtime, input.MetaExtra); rerr != nil {
+			logger.WarnContext(ctx, "外部卷直传 meta 登记失败（保留登记，读侧可能无校验）",
+				"file_name", remotePath, "error", rerr)
+		}
+	} else {
+		logger.DebugContext(ctx, "外部卷未装配 RegisterMeta（直传对象无 sidecar）", "file_name", remotePath)
+	}
+	if mr := s.rt.metricsRecorder(); mr != nil {
+		mr.RecordUpload(size)
+	}
+	logger.DebugContext(ctx, "直传对象登记成功（外部卷）", "file_name", remotePath, "size", size)
+}
+
+// presentObjectSize 取直传对象的物理大小（外部卷经 Sink.Stat，本地卷经租户根 Stat）。
+func presentObjectSize(ctx context.Context, route UploadRoute, rel string) (int64, bool) {
+	if route.Sink != nil {
+		if sz, ok, err := route.Sink.Stat(ctx, rel); err == nil && ok {
+			return sz, true
+		}
+		return 0, false
+	}
+	if route.Tenant == nil {
+		return 0, false
+	}
+	root := route.Tenant.Root()
+	// 客户端声明的是**逻辑**（明文）长度 ⇒ 必须用 LogicalSize 比较：加密卷上 Stat().Size() 是
+	// **密文**长度，直接比较会让加密卷上的登记恒 409。
+	sz, err := root.LogicalSize(rel)
+	if err != nil {
+		return 0, false
+	}
+	return sz, true
+}
+
+// writeTargetLocalSettle 本地卷统一写内核主体：MkdirAll → prev → 原子写（Exclusive O_EXCL）→
+// 校验 → 双账本结算 → sidecar → 台账。
+func (s *Service) writeTargetLocalSettle(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, src io.Reader, logger *slog.Logger) (WriteTargetResult, error) {
+	root := route.Tenant.Root()
+	if mkdirErr := root.MkdirAll(filepath.Dir(rel), 0o755); mkdirErr != nil {
+		route.Release()
+		logger.ErrorContext(ctx, errMsgCreateDirFailed, "error", mkdirErr.Error())
+		return WriteTargetResult{}, dirCreateHTTPError(mkdirErr)
+	}
+	// 覆盖写差分 prev（Exclusive 时 prev 必 0——O_EXCL 创建；NoQuota 时仍预读供 size 语义）。
+	// 旧值必须与结算**同源**（见 prevCharge 注释）：卷自报足迹卷（secretdata）测量到的是逻辑
+	// 长度而结算是物理足迹 ⇒ 直接用测量值会让每次覆盖写泄漏 `(足迹 − 逻辑)` 字节的幽灵占用。
+	measuredPrev := int64(0)
+	if !input.Exclusive {
+		if st, serr := root.Stat(rel); serr == nil && st != nil {
+			measuredPrev = st.Size()
+		}
+	}
+	prev := s.prevCharge(route, owner, remotePath, measuredPrev)
+
+	var serverChecksum string
+	var written int64
+	var wErr error
+	if input.Exclusive {
+		// O_EXCL 新建（归档输出）：直写目标（无临时+rename——Exclusive 失败不留半截由调用方清理）。
+		serverChecksum, written, wErr = writeTargetExclusive(ctx, root, rel, src)
+	} else {
+		serverChecksum, written, wErr = writeFileAtomicallyRoot(ctx, root, rel, src)
+	}
+	if wErr != nil {
+		route.Release()
+		return WriteTargetResult{}, writeTargetError(logger, ctx, remotePath, input.Exclusive, wErr)
+	}
+	if input.Exclusive {
+		if !input.NoQuota {
+			route.Commit(0, written)
+		}
+		return WriteTargetResult{
+			VolumeName: route.VolumeName, Checksum: serverChecksum, Size: written,
+			ExclusiveCreated: true, Message: fmt.Sprintf("文件写入成功, size: %d", written),
+		}, nil
+	}
+	// 校验 + 结算 + sidecar + 台账（非 Exclusive 常规路径）。
+	if input.Verify && serverChecksum != input.ExpectedChecksum {
+		return WriteTargetResult{}, verifyMismatchError(root, route, logger, ctx, rel, remotePath, serverChecksum, input.ExpectedChecksum)
+	}
+	return s.writeTargetSettleCommon(ctx, owner, rel, remotePath, input, route, root, prev, written, serverChecksum, logger)
+}
+
+// writeTargetSettleCommon 非 Exclusive 路径的结算 + sidecar + 台账（统一内核常规副作用）。
+func (s *Service) writeTargetSettleCommon(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, root *storage.Root, prev, written int64, serverChecksum string, logger *slog.Logger) (WriteTargetResult, error) {
+	// 双账本结算（!NoQuota）：覆盖写 Adjust(prev,written) + Release；新文件 Commit(written)。
+	// 口径：**实测物理足迹**优先（见 settleSize）⇒ 与释放侧同口径。
+	if !input.NoQuota {
+		route.Commit(prev, s.settleSize(route, owner, remotePath, written))
+	}
+	// 台账 + mtime（成功副作用；跳过 Exclusive 的 archive 语义——台账/统计对 user 桶文件）。
+	// NoRecord：调用方自己发布语义事件（版本恢复 version 事件等），不重复 upload 事件/台账。
+	// **必须在 sidecar 之前**：sidecar 的 mtime 取自落盘文件当前时间，晚于 Chtimes 才能
+	// 记录客户端声明值（否则本地卷 meta mtime 变成上传时刻，跨存储不一致）。
+	if !input.NoRecord {
+		s.recordUploadSuccess(root, owner, remotePath, rel, route.VolumeName, serverChecksum, input.Mtime, logger)
+	}
+	// sidecar 内置（!Exclusive）：写成功后生成配套 FileMeta（meta 恒生成；失败只 Warn 兜底）。
+	if s.rt.fileMetaEnabled() {
+		if mErr := s.rt.writeMetaSidecar(ctx, owner, root, rel, input.MetaExtra); mErr != nil {
+			logger.Warn("可信卷 meta 落盘失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
+		}
+	}
+	return WriteTargetResult{
+		VolumeName: route.VolumeName, Checksum: serverChecksum, Size: written,
+		Message: fmt.Sprintf("文件写入成功, size: %d", written),
+	}, nil
+}
+
+// writeTargetExclusive 以 O_EXCL 语义直写（Exclusive 模式）：同名已存在 → os.ErrExist。
+func writeTargetExclusive(ctx context.Context, root *storage.Root, rel string, src io.Reader) (string, int64, error) {
+	f, err := writeUserVisibleOpenExcl(ctx, root, rel)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	written, werr := iocopy.CopyWithContext(ctx, io.MultiWriter(f, h), src)
+	cerr := f.Close()
+	if werr != nil {
+		return "", written, werr
+	}
+	if cerr != nil {
+		return "", written, cerr
+	}
+	return hex.EncodeToString(h.Sum(nil)), written, nil
+}
+
+// writeUserVisibleOpenExcl 以 O_EXCL 语义打开目标（加密卷透明加密；同名已存在 → os.ErrExist）。
+func writeUserVisibleOpenExcl(ctx context.Context, root *storage.Root, rel string) (io.WriteCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if root.IsEncrypted() {
+		return root.OpenFileEncrypted(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	}
+	return root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+}
+
+// verifyMismatchError 校验和与客户端声明不符：删已写内容 + 释放预留 + 400（对齐上传）。
+func verifyMismatchError(root *storage.Root, route UploadRoute, logger *slog.Logger, ctx context.Context, rel, remotePath, serverChecksum, clientChecksum string) error {
+	_ = root.Remove(rel)
+	route.Release()
+	logger.WarnContext(ctx, errMsgChecksumMismatch, "server", serverChecksum, "client", clientChecksum, "file_name", remotePath)
+	return &HTTPError{Status: http.StatusBadRequest, Message: errMsgChecksumMismatch}
+}
+
+// writeTargetError 把写失败映射为统一 HTTPError：封印拒绝 → 409（封装卷语义）、Exclusive
+// 已存在 → 409（归档）、其余 → 500（对齐上传 errMsgSaveFailed）。
+func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath string, exclusive bool, wErr error) error {
+	if errors.Is(wErr, storage.ErrSealed) {
+		logger.WarnContext(ctx, "写入被封印拒绝（路径由封装卷管理，禁止直连写入）", "file_name", remotePath)
+		return &HTTPError{Status: http.StatusConflict, Message: "该路径由封装卷管理，禁止直接写入"}
+	}
+	if exclusive && errors.Is(wErr, os.ErrExist) {
+		return errArchiveExistsHTTPError // 409：同名已存在
+	}
+	logger.ErrorContext(ctx, "保存文件失败", "error", wErr.Error(), "file_name", remotePath)
+	return &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+}
+
+// writeTargetExternalSettle 是 WriteTarget 的外部卷写（对照 writeExternalSettle：保留整流写 +
+// 流式哈希 + Verify 校验 + 双账本结算，去掉去重/版本/台账——统一内核只管写）。
+func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Logger, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, src io.Reader) (WriteTargetResult, error) {
+	// 外部卷/secretdata 写面与本地卷对齐：随上传 meta_extra 经 ctx 透传，由卷装饰器
+	// （trusted.Wrap / secretdata）合并进 FileMeta.Extra。此前只在分块上传路径设置，
+	// 普通 multipart 上传到外部卷会静默丢失 meta_extra。
+	ctx = syncpkg.WithUploadMetaExtra(ctx, input.MetaExtra)
+	prev := int64(0)
+	if sz, ok, serr := route.Sink.Stat(ctx, rel); serr == nil && ok {
+		prev = sz
+	}
+	if derr := route.Sink.MakeDir(ctx, path.Dir(rel)); derr != nil {
+		route.Release()
+		logger.ErrorContext(ctx, errMsgCreateDirFailed, "error", derr.Error(), "file_name", remotePath)
+		return WriteTargetResult{}, dirCreateHTTPError(derr)
+	}
+	hasher := sha256.New()
+	passSrc, ferr := feedChecksumRewindable(src, hasher)
+	if ferr != nil {
+		route.Release()
+		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+	}
+	limitedSrc := limitReader(s.rt.bandwidthLimiter(), owner, passSrc)
+	start := time.Now()
+	if werr := route.Sink.WriteFile(ctx, rel, limitedSrc, input.ClientSize, input.Mtime); werr != nil {
+		route.Release()
+		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", remotePath)
+		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+	}
+	serverChecksum := hex.EncodeToString(hasher.Sum(nil))
+	if input.Verify && serverChecksum != input.ExpectedChecksum {
+		_ = route.Sink.Remove(ctx, rel)
+		route.Release()
+		logger.WarnContext(ctx, "外部卷文件 SHA-256 校验失败", "server", serverChecksum, "client", input.ExpectedChecksum, "file_name", remotePath)
+		return WriteTargetResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgChecksumMismatch}
+	}
+	if !input.NoQuota {
+		route.Commit(prev, s.settleSize(route, owner, remotePath, input.ClientSize))
+	}
+	if mr := s.rt.metricsRecorder(); mr != nil {
+		mr.RecordUpload(input.ClientSize)
+	}
+	logger.DebugContext(ctx, "外部卷写入成功", "file_name", remotePath, "size", input.ClientSize, "elapsed", time.Since(start))
+	return WriteTargetResult{VolumeName: route.VolumeName, Checksum: serverChecksum, Size: input.ClientSize,
+		Message: fmt.Sprintf("文件写入成功, size: %d", input.ClientSize)}, nil
+}
+
+// errArchiveExistsHTTPError 是 O_EXCL 同名已存在 → 409（对齐归档既有语义）。
+var errArchiveExistsHTTPError = &HTTPError{Status: http.StatusConflict, Message: "归档文件已存在", Reason: reasonConflict}
