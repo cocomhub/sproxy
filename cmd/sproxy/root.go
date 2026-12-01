@@ -655,6 +655,24 @@ func reloadLogger(cfg *server.Config, h *server.Handlers) {
 	slog.SetDefault(adapter.Logger())
 }
 
+// warnStaleLoggingKeys 在配置里仍有**已失效**的旧日志键时打印迁移告警。
+//
+// 2026-12 起日志配置迁到 `logging` 段（旧顶层 `log_level`/`log_format` 不再被读取）。
+// 静默忽略会让运维以为旧键还生效——排查时白白浪费一轮，故启动即响亮告警；只告警不中断
+// （旧键不会造成错误行为，且中断启动会让"升级后配置未改"变成硬故障）。
+func warnStaleLoggingKeys() {
+	if cfgProvider == nil {
+		return
+	}
+	stale := cfgProvider.StaleLoggingKeys()
+	if len(stale) == 0 {
+		return
+	}
+	slog.Warn("配置中存在已失效的旧日志键，请迁移到 logging 段（这些键当前被忽略）",
+		"stale_keys", strings.Join(stale, ","),
+		"migrate_to", "logging.level / logging.format")
+}
+
 // initLoggerStrict 构建进程日志管线（`logging` 段：级别/格式/落盘/轮转）并设为默认
 // logger。**启动期调用**：管线构建失败（如日志目录不可创建 / 文件不可打开）直接返回
 // 错误由调用方拒绝启动 —— fail-closed，绝不静默降级为只写 stdout（否则运维以为日志
@@ -808,6 +826,7 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 	slog.Info("config loaded", "path", cfgFile,
 		"log_level", levelString(cfg.Logging.Level), "log_format", formatString(cfg.Logging.Format),
 		"log_file", cfg.Logging.File, "log_max_size", int64(cfg.Logging.MaxSize), "log_max_archives", cfg.Logging.MaxArchives)
+	warnStaleLoggingKeys()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

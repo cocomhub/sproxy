@@ -263,3 +263,51 @@ tls:
 		t.Errorf("ACME.HTTP01Port viper 解码失败：want %q, got %q", "80", cfg.TLS.ACME.HTTP01Port)
 	}
 }
+
+// TestStaleLoggingKeys 锁定「旧的顶层日志键要被识别出来并告警」。
+//
+// 背景：2026-12 起日志配置改为 `logging` 段，旧顶层 `log_level` / `log_format` **不再生效**
+// （不兼容迁移）。若只是静默忽略，运维会以为 `log_level: debug` 还在起作用——排查时
+// 白白浪费一轮。因此装配层必须能探测出这些遗留键并响亮告警。
+func TestStaleLoggingKeys(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "legacy.yaml")
+	legacy := `
+addr: ":19000"
+log_level: "debug"
+log_format: "json"
+`
+	if err := os.WriteFile(cfgPath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := sproxycfg.New(cfgPath).StaleLoggingKeys()
+	want := []string{"log_level", "log_format"}
+	if len(got) != len(want) {
+		t.Fatalf("StaleLoggingKeys() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("StaleLoggingKeys() = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestStaleLoggingKeys_NoneForNewForm 锁定新形态（logging 段）不误报。
+func TestStaleLoggingKeys_NoneForNewForm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "new.yaml")
+	modern := `
+addr: ":19000"
+logging:
+  level: "debug"
+  format: "json"
+`
+	if err := os.WriteFile(cfgPath, []byte(modern), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := sproxycfg.New(cfgPath).StaleLoggingKeys(); len(got) != 0 {
+		t.Fatalf("新配置不应报告遗留键，got %v", got)
+	}
+}

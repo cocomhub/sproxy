@@ -62,7 +62,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `credential_store.vault.ca_file` | string | (空) | Vault 自签 CA PEM 路径（可选，默认系统证书池） |
 | `credential_store.vault.timeout` | duration | `10s` | Vault HTTP 超时 |
 | `credential_store.vault.cache_ttl` | duration | `30s` | decrypt 结果缓存 TTL。设 `0` 无效回落 `30s`（viper 零值歧义——config 层缓存恒默认开，不可显式关；`VaultOptions.CacheTTL` 内部 API 可传 0 关闭，供测试） |
-| **logging** | object |  | 进程日志管线（2026-12 新增，**取代**旧的顶层 `log_level`/`log_format`：旧键已删除，不兼容；带旧键的配置需改写） |
+| **logging** | object |  | 进程日志管线（2026-12 新增，**取代**旧的顶层 `log_level`/`log_format`：旧键已删除，不兼容；带旧键的配置需改用本段，启动时会打印 `stale_keys` 迁移告警但**不中断启动**） |
 | `logging.level` | string | (空→`info`) | `debug` / `info` / `warn` / `error`；空 = `info`（`debug` 同时打开进程内 telemetry span 调试行——默认 Info 级下 span 静默，见 `docs/architecture.md`「客户端追踪」） |
 | `logging.format` | string | (空→`text`) | `text` 或 `json`；空 = `text` |
 | `logging.file` | string | (空) | **日志落盘路径**（相对路径按进程工作目录解析）；空 = 仅 stdout（默认）。目录不存在自动创建（0750）、文件 0640。**打开失败是致命启动错误**（fail-closed：绝不静默退回只写 stdout）。配它解决「`nohup ./sproxy &` 后终端日志丢失、无法查看」 |
