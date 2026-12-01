@@ -25,7 +25,7 @@ pkg/volume/ext/s3/s3_fs.go	isNotFound + notExistMappedReader（含读期惰性�
 pkg/volume/federated/federated.go	多后端聚合：转发选中后端
 pkg/volume/ftp/ftp_fs.go	ftpOpenRejectErr：550 + not-found 文案 ⇒ 包装 os.ErrNotExist
 pkg/volume/secretdata/replica_fs.go	replicaFS：转发主/副本 FS
-pkg/volume/secretdata/secretdata.go	openRead 包装 os.ErrNotExist
+pkg/volume/secretdata/fs.go	openRead 包装 os.ErrNotExist
 pkg/volume/sftp/sftp_fs.go	pkg/sftp 对 no-such-file 返回 os.ErrNotExist（库保证）
 pkg/volume/trusted/guard_fs.go	MetaBucketGuard：转发 inner
 pkg/volume/trusted/trusted_fs.go	TrustedVolumeFS：转发 inner

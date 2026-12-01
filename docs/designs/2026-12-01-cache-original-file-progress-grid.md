@@ -32,7 +32,7 @@
 | 区间读窗口固定 **4 MiB** 对齐 | `pkg/volume/cache/cachedfs.go:55` |
 | secretdata 分块 meta：`ChunkInfo{FileName, Offset(原文件偏移), OrigSize, EncSize, Blocklets[]}` | `pkg/cryptox/shardseal/meta.go:47` |
 | blocklet：`{Offset(原文件绝对偏移), Size(明文), EncOffset(blob 内密文起点), EncSize}` | `pkg/cryptox/shardseal/meta.go:85` |
-| 密文 blob 物理路径 = `path.Join(dataSeg(e), chunk.FileName)`（目标卷相对路径） | `pkg/volume/secretdata/secretdata.go:1142`、`:1155` |
+| 密文 blob 物理路径 = `path.Join(dataSeg(e), chunk.FileName)`（目标卷相对路径） | `pkg/volume/secretdata/fs.go`（`OpenRangeRead` / `readChunkBlob`） |
 | 索引快照含 `Rel/DirSeg/DataDir/Size/MetaName`（**不含 meta**，冷结构惰性加载） | `pkg/volume/secretdata/index_snapshot.go:76` |
 | 云任务已有「块矩阵」投影（状态/位图），但渲染与缓存面板各自实现 | `pkg/cloud/task_progress.go`、`web/static/cloud-tasks.js` |
 

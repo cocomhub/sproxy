@@ -24,6 +24,7 @@ package archcheck
 // 变异：删掉 `baidupcs.Storage.Delete` 里的 `s.invalidateDlink(key)` ⇒ 本门禁红。
 
 import (
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,6 +45,13 @@ var deleteInvalidationAllowlist = map[string]string{
 		"删除不使 Salt 失效（salt 随 meta 消失，不会与其它对象混用），故无需失效。",
 	"pkg/volume/secretdata/blocklet_cache.go:blockCache": "缓存**类型定义**所在文件（非持有者）；" +
 		"持有者 secretdata.go 在写/删路径经 invalidateBlockletCache 失效。",
+	// 2026-12 拆文件：secretdata.go 已拆成 secretdata/fs/write/container/... 多个同包文件，
+	// 缓存字段仍声明在 SecretdataFS 的 struct（secretdata.go），失效调用落在 FS 删除/移动
+	// 路径（fs.go / upload_interleave.go）——按本门禁的**单文件**判据必须把字段声明文件
+	// 登记为「类型定义文件（非持有者）」，否则拆文件会变成假红。
+	"pkg/volume/secretdata/secretdata.go:blockCache":       "同上：类型定义文件；持有者 fs.go 在删除路径经 invalidateBlockletCache 失效。",
+	"pkg/volume/secretdata/secretdata.go:metaCache":        "类型定义文件；持有者经失效通道（metaEntry 淘汰/删除时同步）。",
+	"pkg/volume/secretdata/secretdata.go:keyCache":         "同 derive_cache 的 keyCache：salt 随 meta 消失，不与其他对象混用。",
 	"pkg/volume/secretdata/span_disk_cache.go:spanCache":   "同上：类型定义文件；持有者负责失效。",
 	"pkg/volume/secretdata/stage_downloader.go:stageDL":    "同上：窗口下载器定义文件；持有者负责失效。",
 	"pkg/volume/secretdata/window_blob_cache.go:blobCache": "窗口密文 LRU 定义文件；持有者经 stageDL 失效。",
@@ -53,13 +61,17 @@ var deleteInvalidationAllowlist = map[string]string{
 
 // deleteInvalidationHolders 是**回归锁**：已知「持有派生缓存并必须失效」的实现 → (字段, 期望失效调用)。
 // 这些位置的失效调用被删除时本门禁必红。
+//
+// 2026-12 拆文件：secretdata 的 `blockCache` 字段声明留在 SecretdataFS 的 struct
+// （secretdata.go），而失效调用在 FS 的删除/移动路径（fs.go）。本锁因此指向**调用所在文件**，
+// field 用调用符号名 `invalidateBlockletCache` 定位（字段声明文件已在 allowlist 说明）。
 var deleteInvalidationHolders = []struct {
 	file    string
 	field   string
 	mustHas string
 }{
 	{"pkg/volume/ext/baidupcs/storage.go", "dlinkCache", "invalidateDlink("},
-	{"pkg/volume/secretdata/secretdata.go", "blockCache", "invalidateBlockletCache("},
+	{"pkg/volume/secretdata/fs.go", "invalidateBlockletCache", "invalidateBlockletCache("},
 }
 
 // TestDeleteInvalidationGate 断言：持有派生缓存的实现文件必须含失效调用（或已登记豁免理由）。
@@ -92,6 +104,12 @@ func TestDeleteInvalidationGate(t *testing.T) { // NOSONAR: S3776 — 门禁扫�
 
 		for _, m := range derivedCacheFieldRe.FindAllStringSubmatch(src, -1) {
 			field := m[1]
+			// 正则按「缩进 + 两个标识符」形态匹配，函数体里的 `return defaultMetaCacheBytes`
+			// 会命中（组1=`return`）。Go 关键字不可能是字段名 ⇒ 用 token.IsKeyword 剔除，
+			// 避免拆文件后该假阳性随代码搬到新文件就变红（2026-12 secretdata 拆分实测）。
+			if token.IsKeyword(field) {
+				continue
+			}
 			if _, ok := deleteInvalidationAllowlist[rel+":"+field]; ok {
 				continue
 			}

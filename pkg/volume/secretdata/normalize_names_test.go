@@ -277,17 +277,41 @@ func TestSampleVerifySnapshot_DetectsDrift(t *testing.T) {
 	sfs.sampleVerifySnapshot(ctx)
 }
 
+// packageSourceBody 返回包内**全部非测试 .go 文件**的拼接内容。
+//
+// 为什么不只读 `secretdata.go`（2026-12 拆分）：该文件已按主题拆成
+// secretdata/maintenance/backend/fs/write/upload_interleave/container/normalize/
+// load/rename_move/blob_copy/staging_quota 多个同包文件。文本断言检验的是
+// 「这个实现存在且带门控」，不应绑定到某个具体文件名——绑定文件名会让
+// 「拆文件/挪文件」这类零行为变更的重构变成假红。
+func packageSourceBody(t *testing.T) string {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("读包目录: %v", err)
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(e.Name())
+		if err != nil {
+			t.Fatalf("读 %s: %v", e.Name(), err)
+		}
+		b.Write(src)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // TestNormalizeNames_GatesBothSnapshotPaths 钉住**两条快照路径都要让路**：
 // `tryLoadIndexSnapshotFast`（不列举容器树）与 `tryLoadIndexSnapshot`（先列举再套快照）
 // **都**会跳过扫描 ⇒ 若只短路其一，配置 normalize_names 时仍可能命中快照 ⇒ dupGroups 为空
 // ⇒ 审计/导出恒为 0（实测 2026-11-07：导出 files=0）。
 func TestNormalizeNames_GatesBothSnapshotPaths(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile("secretdata.go")
-	if err != nil {
-		t.Fatalf("读源码: %v", err)
-	}
-	body := string(src)
+	body := packageSourceBody(t)
 	if !strings.Contains(body, "allowSnapshot := s.opts.NormalizeNames == \"\"") {
 		t.Fatal("缺少 allowSnapshot 定义（normalize_names 非空时必须让路快照）")
 	}
