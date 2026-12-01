@@ -13,6 +13,10 @@
     return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
   };
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
+  /** 写操作在途保护（唯一实现 v2/inflight.js）；未加载时退化为直接调用。 */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
 
   var api = window.v2api, fmt = window.sharedFormat;
   if (!api || !fmt) { return; }
@@ -800,13 +804,13 @@
     var cancel = document.createElement('button');
     cancel.type = 'button'; cancel.className = 'btn btn-sm btn-ghost'; cancel.textContent = '取消';
     cancel.addEventListener('click', function () { loadIssues(); });
-    ok.addEventListener('click', function () {
+    ok.addEventListener('click', inflightGuard(ok, function () {
       var note = input.value.trim();
       if (!note) { if (window.v2toast) { window.v2toast('warn', '请填写处置说明'); } return; }
-      api.json('POST', '/api/issues/resolve?id=' + encodeURIComponent(it.id) + '&note=' + encodeURIComponent(note), {})
+      return api.json('POST', '/api/issues/resolve?id=' + encodeURIComponent(it.id) + '&note=' + encodeURIComponent(note), {})
         .then(function () { if (window.v2toast) { window.v2toast('ok', '已标记解决'); } loadIssues(); })
         .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); } });
-    });
+    }));
     cell.appendChild(input); cell.appendChild(ok); cell.appendChild(cancel);
     input.focus();
   }

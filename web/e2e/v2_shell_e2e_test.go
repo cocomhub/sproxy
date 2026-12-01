@@ -3847,3 +3847,104 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 		t.Fatalf("失败后输入值丢失：%q", v)
 	}
 }
+
+// TestV2Inflight_WriteButtonsBlockRepeatSubmit 锁「写操作在途保护」。
+//
+// 背景（2026-11-30 体验审计）：本仓写操作按钮绝大多数**没有**提交期间禁用 ——
+// 连点「删除版本」会发多次 DELETE（第二次 404 ⇒ toast 报"删除失败"，看起来像 bug）。
+// #1405 只在 `v2confirm` 内部做了保护；本片把语义抽成 `v2inflight.guard` 供任意按钮复用。
+//
+// 判据（真实服务端 + 挂起式 route）：
+//  1. 点击后按钮立刻 disabled（并且请求未完成）；
+//  2. 期间连点 3 次**只发出 1 次**请求；
+//  3. 请求结束后按钮恢复可用。
+func TestV2Inflight_WriteButtonsBlockRepeatSubmit(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, func(c *server.Config) {
+		c.Versioning.Enabled = true
+		c.Versioning.MaxVersions = 5
+	})
+	defer cleanup()
+	seedUploadMultipart(t, baseURL, "", "inflight.txt", []byte("v1"))
+	seedUploadMultipart(t, baseURL, "", "inflight.txt", []byte("v2"))
+
+	var calls atomic.Int64
+	held := make(chan playwright.Route, 4)
+	page, stop := pageFixture(t)
+	defer stop()
+	if err := page.Route("**/api/versions/restore**", func(route playwright.Route) {
+		calls.Add(1)
+		select {
+		case held <- route:
+		default:
+			_ = route.Continue()
+		}
+	}); err != nil {
+		t.Fatalf("Route restore: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr[data-name=\"inflight.txt\"] [data-action=detail]",
+		playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("详情按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-file-body tr[data-name=\"inflight.txt\"] [data-action=detail]").Click(); err != nil {
+		t.Fatalf("打开检查器: %v", err)
+	}
+	if err := page.Locator("[data-drtab=ver]").Click(); err != nil {
+		t.Fatalf("切版本页签: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复'))",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("版本行未出现: %v", err)
+	}
+
+	// 点「恢复」：立刻 disabled + 请求挂起。
+	if _, err := page.Evaluate(`() => {
+		const b = Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).find(x => x.textContent.includes('恢复'));
+		if (b) { b.click(); }
+	}`, nil); err != nil {
+		t.Fatalf("点恢复: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复') && b.disabled && b.getAttribute('aria-busy') === 'true')",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("写操作期间按钮应禁用并标记 aria-busy（否则用户会连点）: %v", err)
+	}
+	// 连点 3 次。
+	for i := 0; i < 3; i++ {
+		_, _ = page.Evaluate(`() => {
+			const b = Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).find(x => x.textContent.includes('恢复'));
+			if (b) { b.click(); }
+		}`, nil)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("重复提交：连点 3 次后共发出 %d 次恢复请求（应 1 次）", n)
+	}
+
+	// 放行请求 ⇒ 按钮恢复可用。
+	var r playwright.Route
+	select {
+	case r = <-held:
+	case <-time.After(inflightHoldTimeout):
+		t.Fatalf("未收到挂起的 restore 请求")
+	}
+	if err := r.Fulfill(playwright.RouteFulfillOptions{
+		Status:  playwright.Int(http.StatusOK),
+		Body:    playwright.String(`{"success":true}`),
+		Headers: map[string]string{"Content-Type": "application/json"},
+	}); err != nil {
+		t.Fatalf("放行请求: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复') && !b.disabled)",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("请求结束后按钮应恢复可用: %v", err)
+	}
+}
+
+// inflightHoldTimeout 是等待挂起请求回到用例的上限（集中常量，R63 口径）。
+const inflightHoldTimeout = 10 * time.Second
