@@ -234,11 +234,21 @@ jobs:
   # 关键路径从「全部包之和」降到「max(其余包之和, 重包之和)」。
   # **门禁不削弱**：重包在此 job 仍带 `-race`（与拆分前完全一致），其余包在 test/test-windows
   # 关 race（它们是纯 IO/HTTP 断言，竞态检出本就不靠它们）。archcheck 同样剔除。
+  # ── 重包拆三段（2026-12-01 第三轮）────────────────────────────────────────────
+  # 第一轮把重包从 test job 拆出来（Test Heavy 466s），第二轮并行化其它 job 后，Test Heavy
+  # 成了关键路径的决定项（实测 424–468s，占 655s wall 的 70%+）。拆它的前提被实测确认：
+  #   - `pkg/volume/secretdata` 与 `pkg/volume/cache`+`pkg/server...` **包级并行已在跑**
+  #     （go test -p 默认 NumCPU），所以拆 job 收益来自「不再抢同一台 runner 的 2 核」；
+  #   - 本地 `-race -cpu 2 -parallel 2` 实测：secretdata 247s、cache+server 组 175s（同一台机器
+  #     串行跑两段为 422s）⇒ 两段拆开后各自独占 runner，wall 由 ~470s 降到 max(两段)。
+  # 三段划分（无共享状态，各写自己的 coverprofile 片段）：
+  #   A 段 = pkg/volume/secretdata
+  #   B 段 = pkg/volume/cache + pkg/server(/.*)?
+  # 覆盖：两个 job 各传一份 *.out，Sonar 按 `build/coverage/*.out` 集合取并集（口径不变）。
   test-heavy:
     name: Test Heavy (race)
     runs-on: ubuntu-latest
-    # Vault 与 test job 同源：本 job 的包不依赖 Vault（secretdata/cache/server 无 vault 用例），
-    # 故不起 service —— 少 ~15s 容器初始化。
+    # 本 job 无 vault 依赖（secretdata 的用例不起 vault）⇒ 不起 service，少 ~15s 容器初始化。
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
@@ -246,16 +256,37 @@ jobs:
           go-version: "1.27"
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: go test (race + coverage, heavy packages)
-        # 本 job **必须**产出覆盖：这三个包已从 test job 排除，root.out 里没有它们的语句 ⇒
-        # 不补则 Sonar 覆盖率口径回退（分母丢包）。Sonar 按 build/coverage/*.out 聚合同一语句取并集。
+      - name: go test (race + coverage, volume/secretdata)
+        # 本 job **必须**产出覆盖：这些包已从 test job 排除，root.out 里没有它们的语句 ⇒
+        # 不补则 Sonar 覆盖率口径回退（分母丢包）。Sonar 按 *.out 聚合同一语句取并集。
         run: |
           mkdir -p build/coverage
-          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?" TEST_COVER_PROFILE=build/coverage/heavy.out
-      - name: Upload coverage (heavy)
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata" TEST_COVER_PROFILE=build/coverage/heavy-secretdata.out
+      - name: Upload coverage (heavy secretdata)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-heavy
+          path: build/coverage/
+          if-no-files-found: ignore
+
+  test-heavy-server:
+    name: Test Heavy Server (race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race + coverage, cache + server)
+        run: |
+          mkdir -p build/coverage
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache pkg/server(/.*)?" TEST_COVER_PROFILE=build/coverage/heavy-server.out
+      - name: Upload coverage (heavy server)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-heavy-server
           path: build/coverage/
           if-no-files-found: ignore
 
@@ -271,9 +302,24 @@ jobs:
         run: choco install make -y
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: go test (race, heavy packages)
-        # windows 无 docker services（本 job 不依赖 vault）⇒ 与 test-heavy 同参。
-        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?"
+      - name: go test (race, volume/secretdata)
+        # 与 ubuntu 的 A 段同参（windows 无 docker services，本 job 不依赖 vault）。
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata"
+
+  test-heavy-server-windows:
+    name: Test Heavy Server (windows, race)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: Ensure make (Windows)
+        run: choco install make -y
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race, cache + server)
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache pkg/server(/.*)?"
 
   test-submodules:
     name: Test Sub-Modules (cmd + ext + hub + mesh)
@@ -433,7 +479,7 @@ jobs:
     # 2026-10-27 复核：needs 收窄为 [test] **不带来收益**——实测 test 276s > submodules
     # 244s，Sonar 开始时间恒由 test 决定；且缺 submodules 覆盖会丢子 module 覆盖率
     # （artifact 下载失败）。故保留双 needs。
-    needs: [test, test-submodules, test-heavy]
+    needs: [test, test-submodules, test-heavy, test-heavy-server]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -452,10 +498,16 @@ jobs:
           path: build/coverage/
 
       - name: Download coverage (heavy packages)
-        # 这些包已从 test job 排除（见 test job 注记）⇒ 覆盖只在本 artifact 里。
+        # 这些包已从 test job 排除（见 test job 注记）⇒ 覆盖只在 heavy* artifacts 里。
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-heavy
+          path: build/coverage/
+
+      - name: Download coverage (heavy server)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-heavy-server
           path: build/coverage/
 
       - name: SonarQube Scan
