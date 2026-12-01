@@ -262,16 +262,13 @@ func TestScheduler_RegisterAfterStartRuns(t *testing.T) {
 		t.Fatalf("Register 在 Start 之后应成功: %v", err)
 	}
 
-	// 给两个任务足够 tick 次数（各 10ms ⇒ 400ms 内应有多次）。
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if late.Load() > 0 && ran.Load() > 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	// 条件等待（R14 睡眠棘轮：不用 time.Sleep）：两个任务都应至少运行一次。
+	if !testutil.WaitForBool(testutil.ScaleTimeout(3*time.Second), func() bool {
+		return late.Load() > 0 && ran.Load() > 0
+	}) {
+		t.Fatalf("Start 之后注册的任务必须运行：before-start=%d after-start=%d（after 应 > 0）",
+			ran.Load(), late.Load())
 	}
-	t.Fatalf("Start 之后注册的任务必须运行：before-start=%d after-start=%d（after 应 > 0）",
-		ran.Load(), late.Load())
 }
 
 // TestScheduler_RegisterAfterStopDoesNotRun 锁定：Stop 之后 Register 不应起 goroutine
@@ -290,8 +287,8 @@ func TestScheduler_RegisterAfterStopDoesNotRun(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Register 在 Stop 之后仍应返回 nil（记录但不启动）: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if got := ran.Load(); got != 0 {
-		t.Fatalf("Stop 之后注册的任务不应运行，实际运行 %d 次", got)
+	// 反向断言：给足观察窗（条件等待「是否曾经运行」）——不用 time.Sleep。
+	if testutil.WaitForBool(testutil.ScaleTimeout(200*time.Millisecond), func() bool { return ran.Load() > 0 }) {
+		t.Fatalf("Stop 之后注册的任务不应运行，实际运行 %d 次", ran.Load())
 	}
 }

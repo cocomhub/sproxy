@@ -164,12 +164,10 @@ func (s *Storage) finishStaged(key string, st *stagedUpload) {
 	localCopy, err := s.moveToPending(key, st.tmpPath)
 	switch {
 	case errors.Is(err, ErrPendingQuotaExceeded):
-		// 磁盘将满：**不保留**（连原目录一起清掉）——不出让"未受管占用"，也不让上传失败
-		// （内容已在云端，对客户端仍是成功）。上报时副本路径留空 ⇒ 重试执行器会判"副本不存在"
-		// 并转人工（Detail 已写明配额不足）。
-		_ = os.RemoveAll(stageDir)
-		s.log.Warn("待复查副本配额不足 ⇒ 未保留副本（上传仍成功）", "key", key, "error", err)
-		localCopy = ""
+		// ★ 配额不足但**副本已保留**（moveToPending 不再删）：仍上报事项（localCopy 有效），
+		//   仅配额账本未记 ⇒ 打 Warn 请运维扩配额/清理已收敛项。**绝不**因配额而丢重传源。
+		s.log.Warn("待复查副本配额不足（副本已保留、未记账）——运维需扩配额或处理积压",
+			"key", key, "local_copy", localCopy, "error", err)
 	case err != nil:
 		// 其它移动失败：**不删**（保重传源），按原路径上报；重试任务读不到会转 needs_human。
 		s.log.Warn("保留待复查副本时移动失败（保持原目录不删，仍上报）",
@@ -184,6 +182,54 @@ func (s *Storage) finishStaged(key string, st *stagedUpload) {
 		return
 	}
 	s.reconcile.ReportBlobMD5Pending(key, localCopy)
+}
+
+// writeFileSynced 写入文件并 **fsync 文件 + 父目录**（2026-12-01 用户要求「绝对不丢」）。
+//
+// 为什么必须：`pending.json` 记着副本对应的卷内 key——它是「副本 ⇒ 可重传目标」的唯一线索。
+// 旧实现用 `os.WriteFile`（无 fsync）⇒ 断电/崩溃后可能留下**空/半截** json ⇒
+// `PendingReconcile` 读不到 key ⇒ 副本变**孤儿**（永不处理、永不清理）。
+// 目录 fsync 保证 rename/create 本身已落盘（Windows 上目录 Sync 会失败 ⇒ 容错忽略）。
+func writeFileSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, werr := f.Write(data); werr != nil {
+		_ = f.Close()
+		return werr
+	}
+	if serr := f.Sync(); serr != nil {
+		_ = f.Close()
+		return serr
+	}
+	if cerr := f.Close(); cerr != nil {
+		return cerr
+	}
+	if d, derr := os.Open(filepath.Dir(path)); derr == nil {
+		_ = d.Sync() // 目录 fsync（Unix 有效；Windows 返回错误 ⇒ 忽略）
+		_ = d.Close()
+	}
+	return nil
+}
+
+// warnIfPendingInVolatileTemp 在「待复查副本落在系统临时目录」时告警（2026-12-01 用户要求
+// 「未处理的内容绝对不能过期或删除」）。
+//
+// 为什么：`pendingRoot()` = `<StorageConfig.TempDir>/sproxy-reconcile-pending`，
+// 而 `TempDir` 为空时退化为 `os.TempDir()`（Linux `/tmp`、容器内常为 tmpfs）——
+// **重启/系统清理**会把未处理的副本连同 pending.json 一起清掉 ⇒ 事项无源可传（静默丢失）。
+// 这里**不自动改路径**（避免破坏既有部署），只显式 Warn 提示运维把 TempDir 配到持久盘。
+func (s *Storage) warnIfPendingInVolatileTemp() {
+	root := filepath.Clean(s.temp)
+	if root == "" {
+		return
+	}
+	if filepath.Clean(root) != filepath.Clean(os.TempDir()) {
+		return
+	}
+	s.log.Warn("待复查副本位于系统临时目录（重启可能丢失未处理内容）——建议把卷 TempDir 配到持久盘",
+		"pending_root", s.pendingRoot(), "os_temp", os.TempDir())
 }
 
 // moveToPending 把 staged 文件移动到 `<TempDir>/sproxy-reconcile-pending/<rand>/`，
@@ -201,18 +247,23 @@ func (s *Storage) moveToPending(key, tmpPath string) (string, error) {
 		_ = os.RemoveAll(dst)
 		return "", fmt.Errorf("移动副本: %w", mvErr)
 	}
-	// **配额记账（方案 A）**：保留期为副本预留额度（按字节）。无空闲 ⇒ **不保留**
-	// （删副本并如实报错），以免在磁盘将满时继续累积未受管占用；上传本身已成功
-	// （内容在云端），故**不影响**对客户端的成功返回。
+	// **配额记账（方案 A）**：保留期为副本预留额度（按字节）。
+	// ★ 配额不足时**绝不删除副本**（2026-12-01 用户要求「未处理的内容绝对不能过期或删除」）：
+	//   旧实现 `_ = os.RemoveAll(dst)` 直接删 ⇒ **重传源永久丢失**，事项只能转人工却无源可传。
+	//   现在：保留副本 + 写好 pending.json（可被 PendingReconcile 兼底扫描发现）⇒ 事项可继续重试/人工介入；
+	//   配额账本不记账（如实返回 ErrPendingQuotaExceeded 让调用方告警，由运维扩配额/清理已收敛项）。
 	if s.pendingQuota != nil {
 		sz := sizeOf(target)
 		if rerr := s.pendingQuota.ReserveUsage(context.Background(), sz); rerr != nil {
-			_ = os.RemoveAll(dst)
-			return "", fmt.Errorf("%w（%d 字节）: %v", ErrPendingQuotaExceeded, sz, rerr)
+			meta, _ := json.Marshal(pendingRecord{Key: key, Size: sz})
+			if werr := writeFileSynced(filepath.Join(dst, reconcilePendingMetaFile), meta); werr != nil {
+				return target, fmt.Errorf("%w（%d 字节）: %v；写 pending.json 失败: %w", ErrPendingQuotaExceeded, sz, rerr, werr)
+			}
+			return target, fmt.Errorf("%w（%d 字节）: %v", ErrPendingQuotaExceeded, sz, rerr)
 		}
 	}
 	meta, _ := json.Marshal(pendingRecord{Key: key, Size: sizeOf(target)})
-	if werr := os.WriteFile(filepath.Join(dst, reconcilePendingMetaFile), meta, 0o600); werr != nil {
+	if werr := writeFileSynced(filepath.Join(dst, reconcilePendingMetaFile), meta); werr != nil {
 		// 元数据写失败 ⇒ 副本仍在但无法被扫描复原 key；保留文件并如实报错。
 		return target, fmt.Errorf("写 pending.json: %w", werr)
 	}
@@ -224,6 +275,7 @@ func (s *Storage) moveToPending(key, tmpPath string) (string, error) {
 // PendingReconcile 列举当前保留的待复查副本（**启动兜底扫描**用：把因进程重启而
 // 未登记/登记丢失的孤儿副本重新纳入处理，不依赖 issues 持久化是否成功）。
 func (s *Storage) PendingReconcile() []PendingReconcile {
+	s.warnIfPendingInVolatileTemp()
 	entries, err := os.ReadDir(s.pendingRoot())
 	if err != nil {
 		return nil // 目录不存在 = 无待复查项

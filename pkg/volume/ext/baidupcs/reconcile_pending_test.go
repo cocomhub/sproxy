@@ -234,23 +234,42 @@ func TestFinishStaged_保留时按字节记账并在清理时释放(t *testing.T
 	}
 }
 
-// TestFinishStaged_配额不足时不保留且不失败上传 锁定：磁盘将满 ⇒ **不保留副本**
-// （不让未受管占用累积）且**上传仍成功**（内容已在云端）；上报副本路径为空（交人工）。
-func TestFinishStaged_配额不足时不保留且不失败上传(t *testing.T) {
+// TestFinishStaged_配额不足时仍保留副本并上报 锁定**行为变更**（用户裁定 2026-12-01）：
+// 「**未处理的内容绝对不能过期或删除**」⇒ 磁盘将满时**不得**删掉待复查副本。
+//
+// 旧行为（已废弃）：配额不足 ⇒ `os.RemoveAll(dst)` 删副本 + 上报 localCopy="" ⇒
+//
+//	重传源永久丢失，事项只能转人工却**无源可传**（功能空转）。
+//
+// 新行为：副本保留 + pending.json 落盘 ⇒ `PendingReconcile` 可发现 ⇒ 事项可继续重试/人工介入；
+//
+//	配额账本不记账（如实 Warn 请运维扩配额）。上传仍成功（内容已在云端）。
+func TestFinishStaged_配额不足时仍保留副本并上报(t *testing.T) {
 	t.Parallel()
 	fq := &fakeQuota{failWith: syncpkgErrNoSpace{}}
-	s := newFinishStagedStorage(t, &testReporter{})
+	rep := &testReporter{}
+	s := newFinishStagedStorage(t, rep)
 	s.SetStagingQuota(fq)
 
-	st, dir := mkStage(t, s, "k.bin", "payload")
+	st, _ := mkStage(t, s, "k.bin", "payload")
 	st.retainForReconcile = true
 	s.finishStaged("k.bin", st) // 不得 panic、不得阻塞
 
-	if n := len(s.PendingReconcile()); n != 0 {
-		t.Fatalf("配额不足时不应保留副本，实际 %d 个", n)
+	pending := s.PendingReconcile()
+	if len(pending) != 1 {
+		t.Fatalf("配额不足时**必须**保留副本（绝不删除未处理内容），实际 %d 个", len(pending))
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("配额不足时连原临时目录也应清理（避免更占盘），仍存在: %v", err)
+	if pending[0].Key != "k.bin" {
+		t.Fatalf("保留副本的 key 应为 k.bin，实际 %q", pending[0].Key)
+	}
+	if _, err := os.Stat(pending[0].LocalCopy); err != nil {
+		t.Fatalf("保留副本文件必须存在: %v", err)
+	}
+	if len(rep.rels) != 1 || rep.rels[0] != "k.bin" {
+		t.Fatalf("配额不足时仍需上报事项，实际 %+v", rep.rels)
+	}
+	if rep.copies[0] == "" {
+		t.Fatal("上报必须带有效副本路径（旧实现留空 ⇒ 重试无源可传）")
 	}
 }
 
@@ -396,4 +415,81 @@ func TestAfterUploadByBlockList_MD5Converged_不登记(t *testing.T) {
 		t.Fatal("md5 已权威 ⇒ 不得保留副本（不得置位 retainForReconcile）")
 	}
 	_ = blk
+}
+
+// denyQuota 是一个永远拒绝的 StagingQuotaTracker（模拟磁盘将满）。
+type denyQuota struct{ released int64 }
+
+func (d *denyQuota) ReserveUsage(context.Context, int64) error {
+	return errors.New("quota denied (test)")
+}
+func (d *denyQuota) ReleaseUsage(n int64) { d.released += n }
+
+// TestMoveToPending_QuotaExceeded_绝不删除副本 锁定（2026-12-01 用户要求）：
+// **未处理的内容绝对不能过期或删除**。配额不足时**不得**删除待复查副本——否则重传源永久丢失，
+// 事项只剩"需人工"却无源可传（实测旧实现 `_ = os.RemoveAll(dst)` 直接删）。
+// 正确行为：副本保留、pending.json 写好、仍可被 PendingReconcile 发现（⇒ 事项可继续重试/人工介入）。
+func TestMoveToPending_QuotaExceeded_绝不删除副本(t *testing.T) {
+	t.Parallel()
+	s := newFinishStagedStorage(t, nil)
+	s.pendingQuota = &denyQuota{}
+	st, _ := mkStage(t, s, "k/deny", "payload-quota")
+	st.retainForReconcile = true
+
+	got, err := s.moveToPending("k/deny", st.tmpPath)
+	if err == nil {
+		t.Fatal("配额不足应返回错误（供调用方记录/告警）")
+	}
+	if got == "" {
+		t.Fatal("配额不足也必须返回副本路径（不得丢重传源）")
+	}
+	if _, statErr := os.Stat(got); statErr != nil {
+		t.Fatalf("未处理内容绝对不能删除：副本应仍存在（%s）：%v", got, statErr)
+	}
+	// 必须能被兜底扫描发现（否则事项永远无法自动/人工收敛）
+	found := false
+	for _, it := range s.PendingReconcile() {
+		if it.Key == "k/deny" && it.LocalCopy == got {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("配额不足时保留的副本必须可被 PendingReconcile 发现；实际=%+v", s.PendingReconcile())
+	}
+}
+
+// TestPendingReconcile_孤儿副本必须暴露 锁定：pending 目录存在但 `pending.json` 缺失/损坏时，
+// **不得静默跳过**（否则副本永不清理、事项永不登记 ⇒ 静默泄露）。
+// 正确行为：以空 Key 暴露出来（调用方据此告警/转人工），且**不删除**。
+func TestPendingReconcile_孤儿副本必须暴露(t *testing.T) {
+	t.Parallel()
+	s := newFinishStagedStorage(t, nil)
+	root := s.pendingRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("建 pending 根: %v", err)
+	}
+	orphanDir := filepath.Join(root, "p-orphan")
+	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
+		t.Fatalf("建孤儿目录: %v", err)
+	}
+	copyPath := filepath.Join(orphanDir, "blobcopy")
+	if err := os.WriteFile(copyPath, []byte("x"), 0o600); err != nil {
+		t.Fatalf("写副本: %v", err)
+	}
+
+	found := false
+	for _, it := range s.PendingReconcile() {
+		if it.LocalCopy == copyPath {
+			found = true
+			if it.Key != "" {
+				t.Fatalf("孤儿副本（无 pending.json）Key 应为空串，实际 %q", it.Key)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("孤儿副本必须被暴露（不得静默跳过）；实际=%+v", s.PendingReconcile())
+	}
+	if _, err := os.Stat(copyPath); err != nil {
+		t.Fatalf("孤儿副本不得被删除：%v", err)
+	}
 }
