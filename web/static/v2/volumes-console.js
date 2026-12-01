@@ -236,17 +236,21 @@
 
   function createSecret() {
     if (!window.v2confirm) { return; }
-    window.v2confirm.input({
+    // **用回调形态**（不是 v2confirm.input().then(...)）：只有回调形态能在提交期间
+    // 保持框可见 + 禁用按钮，并把失败原因显示**在框里**（输入不丢，改个名就能重试）。
+    // Promise 形态会在点确定的瞬间关框 —— 用户看到「什么都没发生」很自然地再点一次，
+    // 于是重复创建（同名 secret 第二次才报错，反而更像随机失败）。
+    window.v2confirm.open({
       title: '新建 Secret',
       message: '名称用于卷配置引用；密钥由服务端随机生成',
       label: 'Secret 名称（字母/数字/-/_）',
       okText: '创建',
+      mode: 'input',
       validate: function (v) {
         if (!SECRET_NAME_RE.test(v)) { return '只能包含字母、数字、- 和 _，长度 1–64'; }
         return '';
       }
-    }).then(function (name) {
-      if (!name) { return; }
+    }, function (name) {
       return api.json('POST', '/api/secrets', {
         body: new TextEncoder().encode(JSON.stringify({ name: name, mode: 'random', origin: 'webui' })),
         contentType: 'application/json'
@@ -264,7 +268,11 @@
         }
         if (window.v2toast) { window.v2toast('ok', '已创建 secret ' + (res.name || name)); }
         loadSecrets();
-      }).catch(function (e) { secBanner(errText(e, '创建'), 'warn', errTech(e)); });
+      }).catch(function (e) {
+        // 抛回对话框：让它留在原地显示服务端原因（同名已存在是常见情况）。
+        secBanner(errText(e, '创建'), 'warn', errTech(e));
+        throw e;
+      });
     });
   }
 
@@ -336,22 +344,33 @@
     var close = function () { wrap.remove(); };
     wrap.addEventListener('click', function (e) { if (e.target === wrap) { close(); } });
     wrap.querySelector('[data-vc=cancel]').addEventListener('click', close);
-    wrap.querySelector('[data-vc=ok]').addEventListener('click', function () {
+    var okBtn = wrap.querySelector('[data-vc=ok]');
+    okBtn.addEventListener('click', function () {
+      if (okBtn.disabled) { return; } // 防二次提交
       var name = (wrap.querySelector('#v2-vc-name').value || '').trim();
       var type = wrap.querySelector('#v2-vc-type').value;
       var cap = Number(wrap.querySelector('#v2-vc-cap').value) || 0;
       var extra = parseKV(wrap.querySelector('#v2-vc-extra').value);
       if (!name) { banner('卷名称必填', 'warn'); return; }
-      close();
+      // **不要先关框**：关掉后用户看不到结果，很自然地再点「新建卷」→ 重复提交。
+      // 现在按钮禁用 + 文案「创建中…」，失败**留在框里**（输入不丢，可改后重试）。
+      okBtn.disabled = true;
+      var label = okBtn.textContent;
+      okBtn.textContent = '创建中…';
       api.json('POST', '/api/volumes/user', {
         body: new TextEncoder().encode(JSON.stringify({
           name: name, type: type, capacity: Math.max(0, cap), extra: extra
         })),
         contentType: 'application/json'
       }).then(function () {
+        close();
         if (window.v2toast) { window.v2toast('ok', '已创建卷 ' + name); }
         load(); loadUser();
-      }).catch(function (e) { banner(errText(e, '创建卷'), 'warn', errTech(e)); });
+      }).catch(function (e) {
+        okBtn.disabled = false;
+        okBtn.textContent = label;
+        banner(errText(e, '创建卷'), 'warn', errTech(e));
+      });
     });
     var n = wrap.querySelector('#v2-vc-name');
     if (n) { n.focus(); }

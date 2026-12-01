@@ -22,6 +22,8 @@
 
   var box = null;
   var state = { mode: 'confirm', onOk: null, resolve: null, validate: null, release: null };
+  /** 异步确认进行中（防二次提交；见 submit 注释）。 */
+  var busy = false;
 
   function build() {
     if (box) { return; }
@@ -64,9 +66,34 @@
     err.hidden = !msg;
   }
 
+  /**
+   * 确认。**支持异步 onOk**（2026-11-30）：
+   *
+   * 此前 `close()` 先关框再同步调 `onOk()` ⇒ 若回调里发写请求，用户看到的是「框已关、什么都没发生」，
+   * 于是很自然地**再点一次**（重复提交）；而框里的输入值此刻已经丢了（`state` 被重置）。
+   *
+   * 现在：`onOk` 返回 Promise 时 —— 按钮禁用 + 文案变「处理中…」+ 保持框可见（防止二次提交），
+   * 成功后才关闭；失败则**留在框里**并显示服务端原因（用户可直接改输入重试）。
+   */
+  function setBusy(on, text) {
+    busy = !!on;
+    if (!box) { return; }
+    var ok = box.querySelector('[data-act=ok]');
+    var cancel = box.querySelector('[data-act=cancel]');
+    if (ok) {
+      ok.disabled = busy;
+      var label = ok.getAttribute('data-label');
+      if (!label) { label = ok.textContent; ok.setAttribute('data-label', label); }
+      ok.textContent = busy ? (text || '处理中…') : label;
+    }
+    if (cancel) { cancel.disabled = busy; }
+  }
+
   function submit() {
+    if (busy) { return; }
     var input = el('v2-confirm-input');
     if (state.mode === 'show') { close(true); return; }
+    var value = true;
     if (state.mode === 'input') {
       var v = String(input.value || '').trim();
       if (!v) { showErr('不能为空'); input.focus(); return; }
@@ -74,10 +101,34 @@
         var bad = state.validate(v);
         if (bad) { showErr(bad); input.focus(); return; }
       }
-      close(v);
+      value = v;
+    }
+    var cb = state.onOk;
+    if (typeof cb !== 'function') { close(value); return; }
+    // 先进入 busy 再调用回调：回调常常**同步**发出请求并立刻返回 Promise，
+    // 若先调用后置 busy，则 Playwright 等自动化会在同一个 tick 里连点（实测抓不到 disabled 状态）。
+    // 回调若同步返回非 Promise，下面立即复位并关闭。
+    setBusy(true);
+    showErr('');
+    var out;
+    try { out = cb(value); } catch (e) {
+      setBusy(false);
+      showErr(String((e && e.message) || e));
       return;
     }
-    close(true);
+    if (!out || typeof out.then !== 'function') {
+      setBusy(false);
+      close(value);
+      return;
+    }
+    // 异步：保持框可见，直到回调结束（防二次提交 + 保留输入）。
+    out.then(function () {
+      setBusy(false);
+      close(value);
+    }, function (e) {
+      setBusy(false);
+      showErr((window.v2err ? window.v2err.text(e) : ((e && e.message) || String(e))));
+    });
   }
 
   function close(value) {
@@ -91,7 +142,7 @@
     state = { mode: 'confirm', onOk: null, resolve: null, validate: null, release: null };
     // 焦点陷阱释放（恢复打开前的焦点）：否则键盘用户关闭后落回 <body>，读屏失去上下文。
     if (typeof release === 'function') { release(); }
-    if (value === true && typeof cb === 'function') { cb(); }
+    // 注意：`cb`（onOk）已在 submit() 里调用过（可能是异步的），这里不能再调一次。
     if (typeof res === 'function') { res(value === true ? true : value); }
   }
 
@@ -118,8 +169,14 @@
     el('v2-confirm-label').textContent = o.label || '';
     input.value = o.value || '';
     input.readOnly = state.mode === 'show';
+    // 打开时重置 busy（上一次异步确认可能留下禁用/「处理中…」）。
+    busy = false;
     var ok = box.querySelector('[data-act=ok]');
+    ok.disabled = false;
+    ok.removeAttribute('data-label');
     ok.textContent = o.okText || (state.mode === 'show' ? '关闭' : '确定');
+    var cancelBtn = box.querySelector('[data-act=cancel]');
+    cancelBtn.disabled = false;
     ok.className = 'btn ' + (o.danger ? 'btn-danger' : 'btn-primary');
     box.querySelector('[data-act=cancel]').textContent = o.cancelText || '取消';
     // 只读展示没有"取消"语义（只有一个关闭按钮）。

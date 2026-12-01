@@ -3570,3 +3570,87 @@ func TestV2Destructive_InspectorAndTransferConfirm(t *testing.T) {
 		t.Fatalf("确认后版本未删除: %v", err)
 	}
 }
+
+// TestV2Confirm_AsyncSubmitStaysOpenOnFailure 锁「异步确认不得先关框再执行」。
+//
+// 背景（2026-11-30 体验审计）：`confirm.js` 原来 `close()` **先关框**、再同步调 `onOk()`。
+// 于是凡是在确认框里点「创建」就发请求的场景：
+//   - 框立刻消失、无任何反馈 ⇒ 用户以为没生效，**再点一次** ⇒ 重复提交（建了两个卷/两个 secret）；
+//   - 失败也看不见（框已关，只有页面角落的 banner），输入值已丢。
+//
+// 判据（真实服务端 + 真实失败注入）：
+//  1. 点「创建」后框**仍可见**且按钮进入「处理中…」（disabled）；
+//  2. 服务端返回错误时，框**留在原地**并显示原因（输入不丢，可改后重试）；
+//  3. 全程只发出 **1 次**请求（按钮禁用挡住第二次点击）。
+func TestV2Confirm_AsyncSubmitStaysOpenOnFailure(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	var calls atomic.Int64
+	if err := page.Route("**/api/secrets", func(route playwright.Route) {
+		if route.Request().Method() != "POST" {
+			_ = route.Continue()
+			return
+		}
+		calls.Add(1)
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusConflict),
+			Body:    playwright.String(`{"error":"secret 已存在"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route secrets: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sec-create", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("创建 Secret 按钮未出现: %v", err)
+	}
+	if err := page.Locator("#v2-sec-create").Click(); err != nil {
+		t.Fatalf("打开新建 Secret: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("输入框未打开: %v", err)
+	}
+	if err := page.Locator("#v2-confirm-input").Fill("dup-secret"); err != nil {
+		t.Fatalf("填名称: %v", err)
+	}
+
+	// 点「创建」：立刻再点几次（模拟用户因为「没反应」而连点）。
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("点创建: %v", err)
+	}
+	// ① 请求进行中：框仍在 + 按钮禁用（挡住重复提交）。
+	if _, err := page.WaitForFunction(
+		"() => { const b = document.querySelector('#v2-confirm'); const ok = document.querySelector('#v2-confirm [data-act=ok]'); return b && !b.hidden && ok && ok.disabled; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("提交中确认框应先保持打开且禁用按钮（否则用户会连点导致重复提交）: %v", err)
+	}
+	// 连点 3 次（应全部被挡）。
+	for i := 0; i < 3; i++ {
+		_, _ = page.Evaluate(`() => { const ok = document.querySelector('#v2-confirm [data-act=ok]'); if (ok) { ok.click(); } }`, nil)
+	}
+
+	// ② 失败后：框仍开 + 显示原因。
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && (e.textContent || '').length > 0; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("失败后应在框内显示原因（保持可修改重试）: %v", err)
+	}
+	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
+		t.Fatalf("失败后确认框不应关闭（关了就丢输入、且用户会重复提交）")
+	}
+	// 输入值必须还在。
+	if v, _ := page.Locator("#v2-confirm-input").InputValue(); v != "dup-secret" {
+		t.Fatalf("失败后输入值丢失：%q", v)
+	}
+	// ③ 只发了 1 次请求。
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("重复提交：连点 3 次后共发出 %d 次请求（应 1 次）", n)
+	}
+}
