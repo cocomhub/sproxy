@@ -232,12 +232,13 @@
   function pools() { return typeof window === 'undefined' ? null : window.cachePools; }
   function enc(s) { return encodeURIComponent(s); }
 
-  function cacheBanner(text, kind) {
+  function cacheBanner(text, kind, tech) {
     var box = el('v2-vd-cache-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function renderCacheSection(sec, box) {
@@ -385,7 +386,7 @@
         cacheBanner('开关已被他人修改，已重新加载最新版本，请确认后再次保存', 'warn');
         return openDetail(state.name);
       }
-      cacheBanner('保存失败：' + msg, 'warn');
+      cacheBanner(errText(e, '保存'), 'warn', errTech(e));
     });
   }
 
@@ -438,7 +439,8 @@
         }
         setPurgeBusy(false);
         if (!resp.ok) {
-          cacheBanner('清空失败：' + (body.message || ('HTTP ' + resp.status)), 'warn');
+          // 非 2xx：把服务端 message 当技术原文（title），正文给用户语言。
+          cacheBanner('清空缓存失败', 'warn', body.message || ('HTTP ' + resp.status));
           return;
         }
         var C2 = pools();
@@ -449,7 +451,7 @@
       });
     }).catch(function (e) {
       setPurgeBusy(false);
-      cacheBanner('清空失败：' + (e && e.message ? e.message : e), 'warn');
+      cacheBanner(errText(e, '清空缓存'), 'warn', errTech(e));
     });
   }
 
