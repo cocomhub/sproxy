@@ -254,238 +254,28 @@ regression-audit:
 	@bash scripts/regression-audit.sh $(ARGS)
 
 .PHONY: web-test
+# web-test：前端 JS 语法检查 + node 单测（**目录自动发现**，无需逐文件登记）
+#
+# 历史（2026-11 前）：逐文件 `@node --check <f>` / `@node --test <f>`，共 146 条手工登记。
+# 漏登记即漏检查 —— 这正是 R10 门禁的触发背景（新增 api/mesh.js 忘了加进本目标，
+# 且当时 web-test 还没接 CI，两处缺口叠加 ⇒ 前端改坏也不报错）。
+#
+# 现改为 find 自动发现：新增/改名文件无需改 Makefile，覆盖面对新文件单调变好；
+# vendor/ 是第三方打包产物，不参与检查。R10 判据随之改为断言本目标的自动发现形态
+# （见 internal/archcheck/web_assets_test.go）。
 web-test:
-	@node --check web/static/app.js
-	@node --check web/static/upload.js
-	@node --check web/static/cloudfilename.js
-	@node --check web/static/sclient/crypto.js
-	@node --check web/static/sclient/sha256.js
-	@node --check web/static/sclient/sig.js
-	@node --check web/static/sclient/config.js
-	@node --check web/static/sclient/log.js
-	@node --check web/static/sclient/transport.js
-	@node --check web/static/sclient/util.js
-	@node --check web/static/sclient/api/files.js
-	@node --check web/static/sclient/api/cloud.js
-	@node --check web/static/sclient/api/share.js
-	@node --check web/static/sclient/api/config.js
-	@node --check web/static/sclient/api/hub.js
-	@node --check web/static/sclient/api/sync.js
-	@node --check web/static/sclient/api/audit.js
-	@node --check web/static/sclient/api/mesh.js
-	@node --check web/static/sclient/api/index.js
-	@node --check web/static/app-render.js
-	@node --check web/static/events.js
-	@node --check web/static/notify-format.js
-	@node --check web/static/audit-export.js
-	@node --check web/static/audit-rows-format.js
-	@node --check web/static/image-preview.js
-	@node --check web/static/video-player.js
-	@node --check web/static/volume-ops.js
-	@node --check web/static/credentials-format.js
-	@node --check web/static/issues.js
-	@node --check web/static/cloud-tasks.js
-	@node --check web/static/console-nav.js
-	@node --check web/static/v2/shell.js
-	@node --check web/static/v2/shell.test.js
-	@node --check web/static/v2/volume-settings.js
-	@node --check web/static/v2/volume-drawer.js
-	@node --check web/static/v2/volume-settings.test.js
-	@node --check web/static/shared/format.js
-	@node --check web/static/shared/format.test.js
-	@node --check web/static/shared/creds.js
-	@node --check web/static/shared/creds.test.js
-	@node --check web/static/v2/auth.js
-	@node --check web/static/v2/auth.test.js
-	@node --check web/static/v2/files.js
-	@node --check web/static/v2/files.test.js
-	@node --check web/static/v2/files-view.js
-	@node --check web/static/v2/files-ops.js
-	@node --check web/static/v2/files-ops.test.js
-	@node --check web/static/v2/focus-trap.js
-	@node --check web/static/v2/focus-trap.test.js
-	@node --check web/static/v2/confirm.js
-	@node --check web/static/v2/upload-pool.js
-	@node --check web/static/v2/upload-pool.test.js
-	@node --check web/static/v2/files-actions.js
-	@node --check web/static/v2/preview.js
-	@node --check web/static/v2/transfer.js
-	@node --check web/static/v2/cloud-table.js
-	@node --check web/static/v2-entry-hint.js
-	@node --check web/static/v2/confirm-async.test.js
-	@node --check web/static/v2/count.js
-	@node --check web/static/v2/count.test.js
-	@node --check web/static/v2/empty-guard.test.js
-	@node --check web/static/v2/dom.js
-	@node --check web/static/v2/dom.test.js
-	@node --check web/static/v2/util-layer.test.js
-	@node --check web/static/v2/util.js
-	@node --check web/static/v2/util.test.js
-	@node --check web/static/v2/copy.js
-	@node --check web/static/v2/copy.test.js
-	@node --check web/static/v2/latest.js
-	@node --check web/static/v2/latest.test.js
-	@node --check web/static/v2/inflight.js
-	@node --check web/static/v2/inflight.test.js
-	@node --check web/static/v2/banner.js
-	@node --check web/static/v2/banner.test.js
-	@node --check web/static/v2/error-impl-single.test.js
-	@node --check web/static/v2/error-scope.test.js
-	@node --check web/static/v2/error-text.js
-	@node --check web/static/v2/error-text.test.js
-	@node --check web/static/v2/toast.js
-	@node --check web/static/v2/toast.test.js
-	@node --check web/static/v2/poll-gate.js
-	@node --check web/static/v2/poll-gate.test.js
-	@node --check web/static/v2/issue-actions.js
-	@node --check web/static/v2/issue-actions.test.js
-	@node --check web/static/v2/overview-next.js
-	@node --check web/static/v2/overview-next.test.js
-	@node --check web/static/v2/console.js
-	@node --check web/static/v2/cloud-detail.test.js
-	@node --check web/static/v2/audit-console.js
-	@node --check web/static/v2/audit-console.test.js
-	@node --check web/static/v2/config-console.js
-	@node --check web/static/v2/config-console.test.js
-	@node --check web/static/v2/notify-console.js
-	@node --check web/static/v2/notify-console.test.js
-	@node --check web/static/v2/verify-console.js
-	@node --check web/static/v2/verify-console.test.js
-	@node --check web/static/v2/access-console.js
-	@node --check web/static/v2/access-console.test.js
-	@node --check web/static/v2/keyboard.js
-	@node --check web/static/v2/keyboard.test.js
-	@node --check web/static/v2/trash.js
-	@node --check web/static/v2/trash.test.js
-	@node --check web/static/v2/volumes-console.js
-	@node --check web/static/v2/volumes-console.test.js
-	@node --check web/static/v2/cloud-ops.js
-	@node --check web/static/v2/cloud-ops.test.js
-	@node --check web/static/v2/settings.js
-	@node --check web/static/v2/paging.js
-	@node --check web/static/v2/paging.test.js
-	@node --check web/static/v2/drop-upload.js
-	@node --check web/static/v2/drop-upload.test.js
-	@node --check web/static/v2/nav-badges.js
-	@node --check web/static/v2/nav-badges.test.js
-	@node --check web/static/v2/mesh-console.js
-	@node --check web/static/v2/shares-console.js
-	@node --check web/static/v2/shares-console.test.js
-	@node --check web/static/v2/i18n.js
-	@node --check web/static/v2/i18n.test.js
-	@node --check web/static/v2/pending-upload.js
-	@node --check web/static/v2/pending-upload.test.js
-	@node --check web/static/v2/chain-download.js
-	@node --check web/static/v2/chain-download.test.js
-	@node --check web/static/v2/upload-chunked.js
-	@node --check web/static/v2/upload-chunked.test.js
-	@node --check web/static/v2/api.js
-	@node --check web/static/v2/files-inspector.js
-	@node --check web/static/overview-cards.js
-	@node --check web/static/overview-cards.test.js
-	@node --check web/static/console-nav.test.js
-	@node --check web/static/cloud-tasks.test.js
-	@node --check web/static/secrets-format.js
-	@node --check web/static/vol-manage-format.js
-	@node --check web/static/cache-pools.js
-	@node --check web/static/cache-pools.test.js
-	@node --check web/static/progress-grid.js
-	@node --check web/static/progress-grid.test.js
-	@node --check web/static/quota-format.js
-	@node --check web/static/sync-conflicts-format.js
-	@node --check web/static/mesh-status-format.js
-	@node --check web/static/trash-format.js
-	@node --check web/static/user-volumes.js
-	@node --check web/static/volume-health.js
-	@node --check web/static/transfer-store.js
-	@node --check web/static/download.js
-	@node --check web/static/i18n.js
-	@node --check web/static/login.js
-	@node --check web/static/qrcode.js
-	@node --check web/static/download.test.js
-	@node --check web/static/transfer-render.test.js
-	@node --check web/static/sync.test.js
-	node --test web/static/cloudfilename.test.js
-	node --test web/static/transfer-store.test.js
-	node --test web/static/transfer-render.test.js
-	node --test web/static/sync.test.js
-	node --test web/static/v2/confirm-async.test.js
-	node --test web/static/v2/count.test.js
-	node --test web/static/v2/empty-guard.test.js
-	node --test web/static/v2/dom.test.js
-	node --test web/static/v2/cloud-detail.test.js
-	node --test web/static/v2/util-layer.test.js
-	node --test web/static/v2/util.test.js
-	node --test web/static/v2/copy.test.js
-	node --test web/static/v2/latest.test.js
-	node --test web/static/v2/inflight.test.js
-	node --test web/static/v2/banner.test.js
-	node --test web/static/v2/error-impl-single.test.js
-	node --test web/static/v2/error-scope.test.js
-	node --test web/static/v2/error-text.test.js
-	node --test web/static/v2/toast.test.js
-	node --test web/static/v2/audit-console.test.js
-	node --test web/static/v2/config-console.test.js
-	node --test web/static/v2/notify-console.test.js
-	node --test web/static/v2/verify-console.test.js
-	node --test web/static/v2/access-console.test.js
-	node --test web/static/v2/keyboard.test.js
-	node --test web/static/v2/trash.test.js
-	node --test web/static/v2/volumes-console.test.js
-	node --test web/static/v2/volume-settings.test.js
-	node --test web/static/v2/cloud-ops.test.js
-	node --test web/static/v2/i18n.test.js
-	node --test web/static/v2/pending-upload.test.js
-	node --test web/static/v2/chain-download.test.js
-	node --test web/static/v2/shares-console.test.js
-	node --test web/static/v2/shell.test.js
-	node --test web/static/v2/nav-badges.test.js
-	node --test web/static/v2/drop-upload.test.js
-	node --test web/static/v2/paging.test.js
-	node --test web/static/shared/format.test.js
-	node --test web/static/shared/creds.test.js
-	node --test web/static/v2/auth.test.js
-	node --test web/static/v2/files.test.js
-	node --test web/static/v2/files-ops.test.js
-	node --test web/static/v2/upload-chunked.test.js
-	node --test web/static/v2/poll-gate.test.js
-	node --test web/static/v2/issue-actions.test.js
-	node --test web/static/v2/overview-next.test.js
-	node --test web/static/v2/focus-trap.test.js
-	node --test web/static/v2/upload-pool.test.js
-	node --test web/static/app-render.test.js
-	node --test web/static/events.test.js
-	node --test web/static/notify-format.test.js
-	node --test web/static/audit-export.test.js
-	node --test web/static/quota-format.test.js
-	node --test web/static/audit-rows-format.test.js
-	node --test web/static/audit-filter.test.js
-	node --check web/static/audit-filter.js
-	node --test web/static/image-preview.test.js
-	node --test web/static/app-preview-wiring.test.js
-	node --test web/static/video-player.test.js
-	node --test web/static/volume-ops.test.js
-	node --test web/static/credentials-format.test.js
-	node --test web/static/issues.test.js
-	node --test web/static/cloud-tasks.test.js
-	node --test web/static/console-nav.test.js
-	node --test web/static/overview-cards.test.js
-	node --test web/static/secrets-format.test.js
-	node --test web/static/vol-manage-format.test.js
-	node --test web/static/cache-pools.test.js
-	node --test web/static/progress-grid.test.js
-	node --test web/static/sync-conflicts-format.test.js
-	node --test web/static/mesh-status-format.test.js
-	node --test web/static/trash-format.test.js
-	node --test web/static/user-volumes.test.js
-	node --test web/static/volume-health.test.js
-	node --test web/static/app-transfer-actions.test.js
-	node --test web/static/upload.test.js
-	node --test web/static/i18n.test.js
-	node --test web/static/download.test.js
-	node --test web/static/login.test.js
-	node --test web/static/qrcode.test.js
-	node --test web/static/sclient/sclient.test.js
+	@fail=0; \
+	for f in $$(find web/static -name '*.js' -not -path '*/vendor/*' | sort); do \
+		node --check "$$f" || fail=1; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "FAIL: syntax check failed for some JS under web/static"; exit 1; fi; \
+	echo "PASS: node --check covers all JS under web/static"
+	@tests=$$(find web/static -name '*.test.js' -not -path '*/vendor/*' | sort); \
+	if [ -z "$$tests" ]; then echo "FAIL: no *.test.js found under web/static"; exit 1; fi; \
+	fail=0; \
+	for f in $$tests; do node --test "$$f" || fail=1; done; \
+	if [ $$fail -ne 0 ]; then echo "FAIL: some node --test runs failed"; exit 1; fi; \
+	echo "PASS: node --test covers all *.test.js under web/static"
 
 .PHONY: cover-check
 # COVER_REUSE=1 ⇒ 跳过 test-cover 提交步骤（不重跑测试），只对**已有**的 build/cover.out

@@ -9,11 +9,17 @@ package archcheck
 // `make web-test` 目标 ⇒ 该文件既没有 `node --check`（语法检查）也没有 `node --test`（单测），
 // 而更糟的是 **`make web-test` 当时根本没在 CI 里跑**——两道缺口叠加意味着「前端改坏了也不会红」。
 //
-// 判据（结构性，不做语义猜测）：
-//  1. `web/static` 下每个非 vendor 的 `.js` 文件，都必须在 Makefile 里被 `node --check` 或
-//     `node --test` 引用；漏一个即失败并列出文件名（修复动作明确：加进 `web-test`）。
-//  2. 每个 `*.test.js` 必须被 `node --test` 引用（只 --check 不算覆盖）。
-//  3. `web-test` 必须**被 CI 引用**（否则门禁只在本地有效，CI 永远不跑 ⇒ 形同虚设）。
+// 判据（结构性，不做语义猜测；**二态二选一**，两种形态都要求「覆盖全部 JS」）：
+//  1. **自动发现形态**（现行）：`web-test` 从 `web/static ` 起扫全部 `.js`，且同时含
+//     `node --check`、`node --test` 与 vendor 排除；此时**无需逐文件登记**——新增文件
+//     自动进入检查，比手工清单单调更强。
+//  2. **逐文件登记形态**（历史）：`web/static` 下每个非 vendor 的 `.js` 都必须在 Makefile
+//     里被 `node --check` 或 `node --test` 引用；漏一个即失败并列出文件名。
+//     每个 `*.test.js` 必须被 `node --test` 引用（只 --check 不算覆盖）。
+//  3. 无论哪种形态，`web-test` 必须**被 CI 引用**（否则门禁只在本地有效 ⇒ 形同虚设）。
+//
+// 为什么允许自动发现形态：146 条手工登记是纯维护税，且「漏登记」正是本门禁的触发背景
+// （新增 `api/mesh.js` 忘了加）。自动发现让判据从「人有没有记」变成「工具扫没扫」。
 //
 // 为什么用「Makefile 引用」作为判据：Makefile 的 web-test 是唯一的前端测试入口（本地与 CI 同源），
 // 断言它覆盖完整 = 断言「没有前端文件可以绕过测试」。比逐个列白名单更不容易腐坏。
@@ -60,12 +66,66 @@ func makefileWebTestTarget(t *testing.T, root string) string {
 	return strings.Join(body, "\n")
 }
 
-// TestWebAssetsAllCoveredByWebTest 断言 web/static 下每个非 vendor 的 .js 都被 web-test 引用。
+// isWebTestAutoDiscovery 报告 web-test 是否采用「目录自动发现」形态。
+//
+// 四个条件必须**同时**成立，缺一即回落逐文件登记校验：
+//   - `find web/static ` **至少两次**（语法检查与单测各一次，且都必须从 web/static 根起扫；
+//     尾随空格排除 `web/static/xxx` 这类只扫子目录的写法——只改一处是真实会漏的形态）；
+//   - `node --check`（语法检查）；
+//   - `node --test`（单测真正被执行）；
+//   - `*/vendor/*`（第三方打包产物不属本项目源码，必须排除）。
+func isWebTestAutoDiscovery(target string) bool {
+	if strings.Count(target, "find web/static ") < 2 {
+		return false
+	}
+	for _, want := range []string{"node --check", "node --test", "*/vendor/*"} {
+		if !strings.Contains(target, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// assertAutoDiscoveryCoverage 在自动发现形态下仍做一次「目录没被搬空」的守卫：
+// web/static 下 JS 数为 0 时，find 会空跑而门禁假绿。
+func assertAutoDiscoveryCoverage(t *testing.T, webStatic string) {
+	t.Helper()
+	var jsCount int
+	err := filepath.WalkDir(webStatic, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".js") {
+			jsCount++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 web/static: %v", err)
+	}
+	if jsCount == 0 {
+		t.Fatal("web/static 下没有任何 JS：web-test 的 find 自动发现会空跑，门禁失去意义")
+	}
+}
+
+// TestWebAssetsAllCoveredByWebTest 断言 web/static 下每个非 vendor 的 .js 都被 web-test 覆盖。
 func TestWebAssetsAllCoveredByWebTest(t *testing.T) { // NOSONAR: S3776 — 门禁扫描全仓的固有复杂度（archcheck 豁免，重构无收益）
 	root := moduleRoot(t)
 	target := makefileWebTestTarget(t, root)
 
 	webStatic := filepath.Join(root, "web", "static")
+
+	if isWebTestAutoDiscovery(target) {
+		assertAutoDiscoveryCoverage(t, webStatic)
+		return
+	}
+
 	var uncovered, testNotRun []string
 	err := filepath.WalkDir(webStatic, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
