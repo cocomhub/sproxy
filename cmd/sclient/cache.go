@@ -60,9 +60,11 @@ func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comman
 使用示例:
   sclient cache files mydisk-cipher              # 按原始文件聚合列表
   sclient cache files mydisk-cipher --json        # 原始 JSON（脚本用）
-  sclient cache files mydisk-cipher --limit 500`,
+  sclient cache files mydisk-cipher --limit 500
+	sclient cache grid mydisk-cipher --volume mydisk --path <原始文件路径>   # 分块进度网格`,
 	}
 	cmd.AddCommand(newCmdCacheFiles(factory, ios))
+	cmd.AddCommand(newCmdCacheGrid(factory, ios))
 	return cmd
 }
 
