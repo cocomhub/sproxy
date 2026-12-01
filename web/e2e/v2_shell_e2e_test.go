@@ -3214,3 +3214,63 @@ func TestV2Errors_DisabledFeatureIsNotShownAsFailure(t *testing.T) {
 		t.Fatalf("技术原文未保留在 title（排障线索丢失），got %q", tech)
 	}
 }
+
+// TestV2Upload_FailureShowsUserTextAndSkipsPointlessRetry 锁上传失败的两条语义：
+//
+//  1. 失败文案走统一映射（用户语言 + 技术原文放 title），不把服务端英文原文直接糊在行上；
+//  2. **入参类失败不给「重试」按钮** —— 文件名非法这类错误重试一万次还是同样的错。
+//
+// 注入方式：拦截 POST /upload（≤8MiB 走简单上传）返回 400 `{"error":"filename 不能为空"}`，
+// 即服务端真实的入参错误形态。
+func TestV2Upload_FailureShowsUserTextAndSkipsPointlessRetry(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	// 小文件走 POST /upload（SIMPLE_LIMIT = 8MiB 以内），故拦截该端点。
+	if err := page.Route("**/upload?**", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusBadRequest),
+			Body:    playwright.String(`{"error":"filename 不能为空"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route upload: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传入口未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "bad.bin", MimeType: "application/octet-stream", Buffer: []byte(strings.Repeat("x", 2048)),
+	}}); err != nil {
+		t.Fatalf("选择文件: %v", err)
+	}
+
+	// ① 行进入 failed 态，文案是用户语言。
+	if err := waitLoc(page, "#v2-uploads .up-row[data-state=failed]", playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("失败行未出现: %v", err)
+	}
+	rowTxt := mustText(page, "#v2-uploads .up-row[data-state=failed]")
+	if strings.Contains(rowTxt, "filename 不能为空") {
+		t.Fatalf("行内直接显示了服务端原文（应改用户语言、原文放 title）: %q", rowTxt)
+	}
+	if !strings.Contains(rowTxt, "文件名不能为空") {
+		t.Fatalf("行内应给出用户语言文案，got %q", rowTxt)
+	}
+
+	// ② 技术原文仍在 title（排障线索不丢）。
+	title, _ := page.Locator("#v2-uploads .up-row[data-state=failed] .up-info").GetAttribute("title")
+	if !strings.Contains(title, "filename 不能为空") {
+		t.Fatalf("技术原文未保留在 title，got %q", title)
+	}
+
+	// ③ **入参错误不给「重试」**（给了只会让用户反复撞同一堵墙）。
+	labels, _ := page.Evaluate(`() => [...document.querySelectorAll('#v2-uploads .up-row[data-state=failed] button')].map(b => (b.textContent || '').trim())`, nil)
+	if strings.Contains(fmt.Sprint(labels), "重试") {
+		t.Fatalf("入参错误不应给「重试」按钮，按钮: %v", labels)
+	}
+}

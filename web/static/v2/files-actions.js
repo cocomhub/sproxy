@@ -351,13 +351,25 @@
    * @param {Error} err 失败原因
    * @param {function} retry 重试回调（重新发起该文件的上传）
    */
+  /**
+   * 上传失败：文案走统一映射（`v2errorText`），重试按钮按 `retryable` 决定。
+   *
+   * 此前直接把 `err.message` 拼进「失败：」——服务端给的是面向开发者的英文短语
+   * （`filename 不能为空` / `sync not configured`），且任何失败都给「重试」按钮：入参错误
+   * （文件名非法）重试一百次还是同样的错。与横幅同一纪律（见 docs/feature-review/13）。
+   */
   function markFailed(item, file, err, retry) {
     item.state = 'failed';
     item.row.setAttribute('data-state', 'failed');
-    item.info.textContent = '失败：' + ((err && err.message) || T('toast.network'));
+    var core = window.v2errorText;
+    var raw = (err && err.message) || '';
+    var info = core ? core.classify(raw, '上传') : { text: '上传失败：' + (raw || T('toast.network')), tech: raw };
+    var canRetry = core ? core.retryable(info.kind) : true;
+    item.info.textContent = core ? core.format(info) : info.text;
+    if (info.tech) { item.info.title = info.tech; }
     item.pause.hidden = true;
     item.cancel.textContent = '关闭';
-    if (!item.retry) {
+    if (canRetry && !item.retry) {
       item.retry = document.createElement('button');
       item.retry.type = 'button';
       item.retry.className = 'btn btn-sm';
