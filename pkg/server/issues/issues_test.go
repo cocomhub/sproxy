@@ -8,6 +8,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // fakeClock 让重试时间判定可测（不依赖真实时间流逝，测试可并行）。
@@ -264,5 +266,76 @@ func TestResolveManual_NeedsHumanBecomesResolved(t *testing.T) {
 	}
 	if got := m.List(ListFilter{UnresolvedOnly: true}); len(got) != 0 {
 		t.Fatalf("解决后未解决列表应为空，got %d", len(got))
+	}
+}
+
+// TestRunDue_StillInvisibleDoesNotCountAsFailure 锁定（用户裁定 2026-12-01）：
+// 「重校验时对象仍不可见」**不得计入失败次数**。
+//
+// 为什么必须：百度对已写入对象的元数据/列举可见性可能长期滞后（实测 `ls -l` 报 31066，
+// 但同一文件经 sproxy 完整下载成功、SHA-256 与 meta.checksum 完全一致）。
+// 若当失败 ⇒ 几百个事项几轮内就耗尽 attempts → needs_human → **永久无人处理**
+// （而它们其实会随可见性收敛自动好）。
+func TestRunDue_StillInvisibleDoesNotCountAsFailure(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	m := New(Options{Clock: clk.Now, MaxAttempts: 2, RetryBackoff: time.Minute, Store: NewMemStore()})
+	it := m.Report(Item{
+		Kind: "blob_pending_verify", Volume: "baidu", Path: "rel/a.bin",
+		Detail: "d", Retryable: true,
+	})
+	execs := map[Kind]RetryFunc{
+		"blob_pending_verify": func(context.Context, Item) error {
+			return syncpkg.ErrStillInvisible
+		},
+	}
+	// 连跑 5 轮（远超 MaxAttempts=2），必须保持 open、Attempts 不变。
+	for i := range 5 {
+		clk.Advance(10 * time.Minute)
+		res := m.RunDue(context.Background(), clk.Now(), execs)
+		if res.Failed != 0 {
+			t.Fatalf("「仍不可见」不得计入 Failed（第 %d 轮 got %d）", i+1, res.Failed)
+		}
+	}
+	got, ok := m.Get(it.ID)
+	if !ok {
+		t.Fatal("事项应仍在（不得被清理）")
+	}
+	if got.Attempts != 0 {
+		t.Fatalf("「仍不可见」不得累加 Attempts，实际 %d", got.Attempts)
+	}
+	if got.Status != StatusOpen {
+		t.Fatalf("应保持 open（退避重排），实际 %s", got.Status)
+	}
+	if got.LastError == "" {
+		t.Fatal("仍应记录 LastError（运维可查），只是不计失败")
+	}
+}
+
+// TestRunDue_RealMismatchStillCountsAsFailure 锁定零回归：
+// 真不一致（普通错误）仍按失败计数，达上限转 needs_human（语义不放宽）。
+func TestRunDue_RealMismatchStillCountsAsFailure(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	m := New(Options{Clock: clk.Now, MaxAttempts: 2, RetryBackoff: time.Minute, Store: NewMemStore()})
+	it := m.Report(Item{
+		Kind: "blob_pending_verify", Volume: "baidu", Path: "rel/b.bin",
+		Detail: "d", Retryable: true,
+	})
+	execs := map[Kind]RetryFunc{
+		"blob_pending_verify": func(context.Context, Item) error {
+			return errors.New("远端 block_list 与本地不一致")
+		},
+	}
+	for range 3 {
+		clk.Advance(10 * time.Minute)
+		m.RunDue(context.Background(), clk.Now(), execs)
+	}
+	got, _ := m.Get(it.ID)
+	if got.Attempts == 0 {
+		t.Fatal("真不一致必须累加 Attempts")
+	}
+	if got.Status != StatusNeedsHuman {
+		t.Fatalf("达上限应转 needs_human，实际 %s", got.Status)
 	}
 }

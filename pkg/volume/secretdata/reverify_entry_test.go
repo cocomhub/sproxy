@@ -5,7 +5,9 @@ package secretdata
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -43,15 +45,63 @@ func TestReverifyEntry_VisibleSucceeds(t *testing.T) {
 	}
 }
 
-// TestReverifyEntry_UnknownRelFails 锁定：rel 不在索引 ⇒ 报错（转人工，不静默成功）。
-func TestReverifyEntry_UnknownRelFails(t *testing.T) {
+// TestReverifyEntry_UnknownRelResolves 锁定**行为变更**（用户裁定 2026-12-01）：
+// rel 不在卷索引（对象已删除/探针遗留）⇒ **无需复核** ⇒ resolve（返回 nil）。
+//
+// 旧行为（已废弃）：报错 ⇒ 已删对象的遗留事项一路重试到 needs_human
+// （实测 15 条 `jav/_probe/p4096.bin`、`xbtest/xb.bin` 等，永远无解）。
+func TestReverifyEntry_UnknownRelResolves(t *testing.T) {
 	t.Parallel()
 	rec := newHintVerifyRecorder(syncpkg.NewLocalFS(t.TempDir(), nil))
 	fs, ferr := NewFS(rec, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if ferr != nil {
 		t.Fatalf("NewFS: %v", ferr)
 	}
-	if err := fs.ReverifyEntry(context.Background(), "no-such.bin"); err == nil {
-		t.Fatal("不存在的 rel 必须报错（需人工处理）")
+	if err := fs.ReverifyEntry(context.Background(), "no-such.bin"); err != nil {
+		t.Fatalf("对象已不存在 ⇒ 应 resolve（无需复核），got %v", err)
+	}
+}
+
+// TestReverifyEntry_ManyChunksUsesBatchWindow 锁定（2026-12-01 实测缺口）：
+// 重校验多块对象（19–22 块）时，写入路径的 `verifyBatchTimeout = 2s` 会让**几乎每一项**
+// 拿到 ctx 取消（实测 last_error：`仍有 19/19 项未通过（…(ctx 取消:etag=,size=0)…）`）
+// ⇒ 事项涨到 attempts 上限转 needs_human，而**内容其实完好**。
+//
+// 变异：把重校验窗口改回 `verifyBatchTimeout`（2s）⇒ 20 项 × 300ms = 6s 超时 ⇒ 本用例红。
+func TestReverifyEntry_ManyChunksUsesBatchWindow(t *testing.T) {
+	t.Parallel()
+	rec := newHintVerifyRecorder(syncpkg.NewLocalFS(t.TempDir(), nil))
+	if err := writeOneFileWithChunks(t, rec, "reverify-many.bin", 20); err != nil {
+		t.Fatalf("写入：%v", err)
+	}
+	// 写入后再打开 delay（写入路径用 2s 即时判定窗口，不参与本用例）
+	rec.mu.Lock()
+	rec.verifyDelay = 300 * time.Millisecond
+	rec.mu.Unlock()
+	fs := rec.fs(t)
+	if err := fs.ReverifyEntry(context.Background(), "reverify-many.bin"); err != nil {
+		t.Fatalf("多块对象重校验必须在长窗口内完成（2s 窗口会把每项判成 ctx 取消）: %v", err)
+	}
+}
+
+// TestReverifyEntry_AllInvisibleReturnsSentinel 锁定（用户裁定 2026-12-01）：
+// **全部**失败项都是「不可见」⇒ 返回 `syncpkg.ErrStillInvisible` 哨兵
+// （调用方据此只退避重排、不计失败次数）。
+//
+// 依据：百度对已写入对象的可见性可能长期滞后（实测 `ls -l` 报 31066 但文件完整可读）。
+func TestReverifyEntry_AllInvisibleReturnsSentinel(t *testing.T) {
+	t.Parallel()
+	rec := newHintVerifyRecorder(syncpkg.NewLocalFS(t.TempDir(), nil))
+	rec.hideAll = true
+	if err := writeOneFile(t, rec, "reverify-sentinel.bin", 128<<10); err != nil {
+		t.Fatalf("写入期不可见属待复核（应成功）：%v", err)
+	}
+	fs := rec.fs(t)
+	err := fs.ReverifyEntry(context.Background(), "reverify-sentinel.bin")
+	if err == nil {
+		t.Fatal("全部不可见必须报错（不得静默成功）")
+	}
+	if !errors.Is(err, syncpkg.ErrStillInvisible) {
+		t.Fatalf("全部不可见应包装 syncpkg.ErrStillInvisible（供上层不计失败），got %v", err)
 	}
 }
