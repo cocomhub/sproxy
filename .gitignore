@@ -67,3 +67,6 @@ TASK.md
 *.bak
 *.local
 local/
+
+# Windows 保留设备名（bash 误重定向 `> nul` 会在工作区造出无法正常删除的条目）
+/nul
