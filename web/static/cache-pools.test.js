@@ -32,6 +32,14 @@ import {
   cacheExtraText,
   cachePurgeConfirmMessage,
   cachePurgeForceConfirmMessage,
+  formatEntryState,
+  buildEntriesQuery,
+  buildContentQuery,
+  clampEntryRange,
+  stepEntryOffset,
+  formatHexDump,
+  poolDeletable,
+  buildPoolCreatePayload,
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
@@ -74,6 +82,7 @@ test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
   assert.equal(pools.length, 1);
   assert.deepEqual(pools[0], {
     name: 'default', used: 5, capacity: 100, entries: 2, localOnly: 1,
+    hits: 0, misses: 0, ui_owned: false,
     storages: [{ index: 0, root: '/cache/a', used: 5, maxBytes: 100, available: 95, availableKnown: true, unavailable: false }],
   });
   assert.deepEqual(normalizePools(null), []);
@@ -184,4 +193,75 @@ test('cachePurgeForceConfirmMessage：明确丢弃条数与不可恢复', () => 
   assert.match(msg, /不可恢复/);
   // 待补传数为 0/非法时按 1 条下限描述，避免「丢弃 0 条」的误导文案。
   assert.match(cachePurgeForceConfirmMessage('ext', 0), /1 条/);
+});
+
+
+test('formatEntryState：三种状态有中文说明，未知原样返回', () => {
+  assert.match(formatEntryState('clean'), /已与远端一致/);
+  assert.match(formatEntryState('local_only'), /待补传/);
+  assert.match(formatEntryState('unverified'), /待核对/);
+  assert.equal(formatEntryState('weird'), 'weird');
+  assert.equal(formatEntryState(''), '—');
+});
+
+test('buildEntriesQuery：空过滤省略、必带 offset/limit、值做 URL 编码', () => {
+  assert.equal(buildEntriesQuery({}, 0, 50), 'offset=0&limit=50');
+  assert.equal(
+    buildEntriesQuery({ volume: 'ext', state: 'clean', prefix: 'alice/user' }, 100, 50),
+    'volume=ext&state=clean&prefix=alice%2Fuser&offset=100&limit=50');
+});
+
+test('buildContentQuery：range 夹取 + volume/path 编码', () => {
+  assert.equal(
+    buildContentQuery('ext', 'alice/user/a b.bin', -5, 999999),
+    'volume=ext&path=alice%2Fuser%2Fa%20b.bin&offset=0&length=65536');
+});
+
+test('clampEntryRange：默认 4 KiB、上限 64 KiB、offset 不越过 size', () => {
+  assert.deepEqual(clampEntryRange(0, 0, 0), { offset: 0, length: 4096 });
+  assert.deepEqual(clampEntryRange(-3, 100000, 0), { offset: 0, length: 65536 });
+  assert.deepEqual(clampEntryRange(999, 16, 10), { offset: 10, length: 16 });
+});
+
+test('stepEntryOffset：首段不倒退、末段不越过 size', () => {
+  assert.equal(stepEntryOffset(0, 4096, 10000, -1), 0);
+  assert.equal(stepEntryOffset(4096, 4096, 10000, 1), 8192);
+  // 下一段会越过 size ⇒ 停在原地（不产生空页）。
+  assert.equal(stepEntryOffset(8192, 4096, 10000, 1), 8192);
+});
+
+test('formatHexDump：16 字节一行、绝对偏移前缀、ASCII 右侧', () => {
+  const hex = '000102030405060708090a0b0c0d0e0f' + '616263';
+  const ascii = '................abc';
+  const lines = formatHexDump(hex, ascii, 16);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^00000010 {2}0001 0203 0405 0607 0809 0a0b 0c0d 0e0f/);
+  assert.match(lines[0], /\|\.{16}\|$/);
+  assert.match(lines[1], /^00000020 {2}6162 63/);
+  assert.match(lines[1], /\|abc\|$/);
+  assert.deepEqual(formatHexDump('', '', 0), []);
+});
+
+test('poolDeletable：只有 ui_owned 的池可删', () => {
+  assert.equal(poolDeletable({ name: 'a', ui_owned: true }), true);
+  assert.equal(poolDeletable({ name: 'a' }), false);
+  assert.equal(poolDeletable(null), false);
+});
+
+test('buildPoolCreatePayload：校验池名/路径/容量并构造请求体', () => {
+  const bad = buildPoolCreatePayload({ name: '', path: '/x' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /池名/);
+  assert.equal(buildPoolCreatePayload({ name: 'a b', path: '/x' }).ok, false);
+  assert.equal(buildPoolCreatePayload({ name: 'ok', path: '' }).ok, false);
+  assert.equal(buildPoolCreatePayload({ name: 'ok', path: '/x', maxMiB: -1 }).ok, false);
+
+  const good = buildPoolCreatePayload({ name: 'pool-1', path: '/var/cache', maxMiB: 512, defaultAction: 'nocache', match: '^s/' });
+  assert.equal(good.ok, true);
+  assert.equal(good.payload.name, 'pool-1');
+  assert.equal(good.payload.storages[0].max_bytes, 512 * 1024 * 1024);
+  assert.equal(good.payload.default_action, 'nocache');
+  assert.deepEqual(good.payload.policy, [{ match: '^s/', action: 'cache' }]);
+  // 无 match ⇒ 不产生 policy（继承 default_action）。
+  assert.equal(buildPoolCreatePayload({ name: 'p', path: '/x', maxMiB: 0 }).payload.policy, undefined);
 });
