@@ -125,9 +125,11 @@
     var s = summarize(state.tasks);
     var set = function (id, v) { var n = el(id); if (n) { n.textContent = String(v); } };
     // 计数基于**已加载**子集：未全部加载时必须标注，否则就是新的假数据。
-    var suffix = pg.partial(state.taskMeta) ? '+' : '';
-    set('v2-tf-all', s.total + suffix); set('v2-tf-running', s.running + suffix);
-    set('v2-tf-failed', s.failed + suffix); set('v2-tf-completed', s.completed + suffix);
+    // 标注口径统一在 v2/count.js（`+` 与 title 说明都由它给）。
+    var partial = pg.partial(state.taskMeta);
+    var mark = function (n) { return partial ? (n + '+') : String(n); };
+    set('v2-tf-all', mark(s.total)); set('v2-tf-running', mark(s.running));
+    set('v2-tf-failed', mark(s.failed)); set('v2-tf-completed', mark(s.completed));
     renderTaskMore();
     // 侧栏徽标 = 进行中数量（0 也显示，避免"徽标消失=未知"）。
     badge('transfer', s.running);

@@ -52,18 +52,36 @@ func userRoot(cfg *server.Config) string {
 }
 
 // pageFixture 创建 Playwright browser+page，返回 cleanup 函数。
+//
+// **浏览器缺失/启动失败一律 Fatal（不 Skip）**（2026-12-01 教训）：
+// 曾用 `t.Skipf("browser launch failed")` —— 依赖升级后本机缺对应 chromium 版本，整个
+// UI e2e 套件被**静默跳过**，`go test` 仍然输出 `ok`，看起来「全绿」，实际一条断言都没跑。
+// 浏览器是 e2e 的**硬前提**（CI 里由 `playwright install chromium` 保证），缺了就该红。
+//
+// 真要在无浏览器的机器上跳过，必须**显式**设 `SPROXY_E2E_ALLOW_SKIP=1`（本地临时用），
+// 这样「默认全绿」不再可能是假象。
 func pageFixture(t *testing.T) (playwright.Page, func()) {
 	t.Helper()
+	allowSkip := os.Getenv("SPROXY_E2E_ALLOW_SKIP") == "1"
 
 	pw, err := playwright.Run()
 	if err != nil {
-		t.Skipf("playwright unavailable: %v", err)
+		if allowSkip {
+			t.Skipf("playwright unavailable（SPROXY_E2E_ALLOW_SKIP=1）: %v", err)
+		}
+		t.Fatalf("playwright 不可用（UI e2e 需要它；本地请 `go run "+
+			"github.com/mxschmitt/playwright-go/cmd/playwright install chromium`，或设 "+
+			"SPROXY_E2E_ALLOW_SKIP=1 显式跳过）: %v", err)
 	}
 
 	browser, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: new(true)})
 	if err != nil {
 		pw.Stop()
-		t.Skipf("browser launch failed: %v", err)
+		if allowSkip {
+			t.Skipf("browser launch failed（SPROXY_E2E_ALLOW_SKIP=1）: %v", err)
+		}
+		t.Fatalf("浏览器启动失败（通常是对应版本的 chromium 未安装；"+
+			"`go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium`）: %v", err)
 	}
 
 	page, err := browser.NewPage()

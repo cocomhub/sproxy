@@ -59,15 +59,3 @@ test('loaded：total 小于 loaded 视为不可信（按未知处理）', () => 
   const r = count.loaded({ loaded: 50, total: 10, hasTotal: true });
   assert.strictEqual(r.text, '已加载 50 条', '矛盾数据不能拿来当总数');
 });
-
-test('filtered：只统计已加载子集时必须标注 +', () => {
-  const partial = count.filtered({ count: 3, meta: { hasTotal: true, loaded: 50, total: 210 } });
-  assert.strictEqual(partial.text, '3+');
-  assert.match(partial.title, /仅统计已加载/);
-});
-
-test('filtered：全部已加载时就是精确值', () => {
-  const exact = count.filtered({ count: 3, meta: { hasTotal: true, loaded: 210, total: 210 } });
-  assert.strictEqual(exact.text, '3');
-  assert.strictEqual(exact.title, '');
-});

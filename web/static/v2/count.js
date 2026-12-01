@@ -86,23 +86,6 @@
     };
   }
 
-  /**
-   * 筛选后的计数：**只反映已加载子集**时必须显式标注（否则是新的假数据）。
-   *
-   * @param {{count:number, meta:{hasTotal:boolean, loaded:number, total:number}}} s
-   * @returns {{text:string, title:string}}
-   */
-  function filtered(s) {
-    var st = s || {};
-    var n = Number(st.count) || 0;
-    var m = st.meta || {};
-    var partial = m.hasTotal !== true || (Number(m.loaded) || 0) < (Number(m.total) || 0);
-    if (!partial) { return { text: String(n), title: '' }; }
-    return {
-      text: n + '+',
-      title: '仅统计已加载的 ' + (Number(m.loaded) || 0) + ' 条；未加载的未计入'
-    };
-  }
-
-  return { badge: badge, loaded: loaded, filtered: filtered, unknownTitle: unknownTitle };
+  // 只导出**真正被使用**的 API（死代码会被 lint 拦下；不为"将来可能用到"预留）。
+  return { badge: badge, loaded: loaded };
 });
