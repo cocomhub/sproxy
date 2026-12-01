@@ -1,0 +1,236 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// repair_md5.go 实现「存量 blob 远端 md5 不可靠」的批量修复（用户要求 2026-12-01）。
+//
+// 背景：百度对**分片上传**（>4 MiB）的对象会把 md5 标注为「(可能不正确)」——这是 PCS API 的
+// 已知缺陷（社区佐证：BaiduPCS #15、bypy 文档）。修复手段 = **同名覆盖重传一次**（第二次通常
+// 命中秒传，0B）⇒ 百度用整文件 md5 重建元数据 ⇒ 标注消失。
+//
+// 为什么由后端自己做（而不是外部脚本）：
+//   - blob 名 = 内容哈希 ⇒ **同名覆盖零副作用**；
+//   - 复用既有 `PutFromStagedPath`（内含「上传 → Stat 复核 → 秒传自愈 → 有界重传」）；
+//   - 失败可登记到既有 issues 闭环（`blob_md5_unconverged`），不新造状态机；
+//   - 不依赖外部 BaiduPCS-Go 二进制（生产环境未必安装）。
+package baidupcs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+)
+
+// RepairMD5Options 是存量 md5 修复的选项（零值即安全默认）。
+type RepairMD5Options struct {
+	// Prefix 是扫描前缀（卷内相对 key，如 "s/pEvN4..."）。空串 = 从卷根扫（谨慎：可能很大）。
+	Prefix string
+	// Concurrency 是并发修复数（默认 2：百度侧对高频写敏感，且每条约需读回+重传）。
+	Concurrency int
+	// DryRun 为 true 时只统计「需修复」的条目，不实际重传。
+	DryRun bool
+	// Limit >0 时最多处理该条数（分批执行的入口）。
+	Limit int
+	// Progress 可选进度回调（每处理完一条调用一次；并发安全由调用方负责）。
+	Progress func(RepairMD5Progress)
+}
+
+// RepairMD5Progress 是单条处理进度（供 CLI/HTTP 面渲染）。
+type RepairMD5Progress struct {
+	Key      string // 卷内相对 key
+	Size     int64  // 对象字节数
+	Repaired bool   // 本次是否修复成功（md5 已权威）
+	Reason   string // Repaired=false 时的原因
+}
+
+// RepairMD5Report 是整批修复的结果汇总。
+type RepairMD5Report struct {
+	Scanned  int   // 枚举到的对象数
+	Bad      int   // 远端 md5 不可靠的对象数（需修复）
+	Repaired int   // 修复成功数
+	Failed   int   // 修复失败数（仍然不可靠）
+	Skipped  int   // 跳过数（DryRun / 达 Limit）
+	Bytes    int64 // 已修复对象的总字节数
+	Errors   []string
+}
+
+// RepairUnreliableMD5 扫描 prefix 下**所有**远端 md5 不可靠的对象，并逐个同名覆盖重传修复。
+//
+// 判据与写入路径**同源**：`ObjectMeta.MD5Unreliable`（由 binary `meta`/`ls -l` 输出中的
+// 「(可能不正确)」注记派生）。
+//
+// 每条修复流程：
+//  1. `Download` 把密文读回本地临时文件（完整性由 adapter 保证；失败即跳过该条）；
+//  2. `PutFromStagedPath` **同名覆盖**上传（内部含 Stat 复核 + 秒传自愈 + 有界重传）；
+//  3. `Stat` 复验：`MD5Unreliable` 仍为 true ⇒ 用 RetryBlobMD5Reconcile 的同款「再传一次」
+//     策略（复用 `retryUploadTimes` 常量，不新造数字）；
+//  4. 仍不可靠 ⇒ 计入 Failed 并记 Error 摘要（**不中断整批**）；
+//  5. 无论成败都清理临时文件。
+//
+// 幂等：重复执行安全（已修复的对象不再出现在 Bad 集合里）。
+func (s *Storage) RepairUnreliableMD5(ctx context.Context, opts RepairMD5Options) (RepairMD5Report, error) {
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = 2
+	}
+	var rep RepairMD5Report
+
+	objs, err := s.listAllForRepair(ctx, opts.Prefix)
+	if err != nil {
+		return rep, fmt.Errorf("枚举 %q: %w", opts.Prefix, err)
+	}
+	rep.Scanned = len(objs)
+
+	bad := filterUnreliable(objs)
+	rep.Bad = len(bad)
+	if opts.DryRun {
+		rep.Skipped = len(bad)
+		return rep, nil
+	}
+	if opts.Limit > 0 && len(bad) > opts.Limit {
+		rep.Skipped = len(bad) - opts.Limit
+		bad = bad[:opts.Limit]
+	}
+
+	s.repairAll(ctx, bad, opts, &rep)
+	return rep, nil
+}
+
+// filterUnreliable 只保留「远端 md5 不可靠」的文件条目（目录/可靠对象排除）。
+func filterUnreliable(objs []ObjectMeta) []ObjectMeta {
+	out := make([]ObjectMeta, 0, len(objs))
+	for _, o := range objs {
+		if o.IsDir || !o.MD5Unreliable {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// repairAll 并发执行修复并汇总到 rep（拆出以控 gocognit）。
+func (s *Storage) repairAll(ctx context.Context, bad []ObjectMeta, opts RepairMD5Options, rep *RepairMD5Report) {
+	var mu sync.Mutex
+	sem := make(chan struct{}, opts.Concurrency)
+	var wg sync.WaitGroup
+	for _, o := range bad {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(o ObjectMeta) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ok, rerr := s.repairOneUnreliableMD5(ctx, o.Key)
+			mu.Lock()
+			defer mu.Unlock()
+			mergeRepairOne(rep, o, ok, rerr)
+			if opts.Progress != nil {
+				opts.Progress(RepairMD5Progress{
+					Key: o.Key, Size: o.Size, Repaired: ok, Reason: errString(rerr),
+				})
+			}
+		}(o)
+	}
+	wg.Wait()
+}
+
+// mergeRepairOne 把单条的修复结果计入汇总。
+func mergeRepairOne(rep *RepairMD5Report, o ObjectMeta, ok bool, rerr error) {
+	if ok {
+		rep.Repaired++
+		rep.Bytes += o.Size
+		return
+	}
+	rep.Failed++
+	if rerr != nil {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", o.Key, rerr))
+		return
+	}
+	rep.Errors = append(rep.Errors, o.Key)
+}
+
+// listAllForRepair 递归枚举 prefix 下的所有对象（目录展开）。
+//
+// 用 `List` + 逐层下钻：List 不递归，而 blob 分布在容器树的深层目录里。
+func (s *Storage) listAllForRepair(ctx context.Context, prefix string) ([]ObjectMeta, error) {
+	var out []ObjectMeta
+	queue := []string{prefix}
+	for len(queue) > 0 {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		entries, err := s.List(ctx, cur)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return out, err
+		}
+		for _, e := range entries {
+			if e.IsDir {
+				queue = append(queue, e.Key)
+				continue
+			}
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// repairOneUnreliableMD5 修复单个对象的 md5（读回 → 覆盖重传 → 复验，最多 retryUploadTimes 次）。
+//
+// 返回 (true, nil) 表示 md5 已权威；(false, err) 表示仍未修复（err 供上层汇总）。
+func (s *Storage) repairOneUnreliableMD5(ctx context.Context, key string) (bool, error) {
+	tmp, err := os.CreateTemp(s.temp, "md5repair-*")
+	if err != nil {
+		return false, fmt.Errorf("建临时文件: %w", err)
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpPath)
+
+	remote, err := s.remotePath(key)
+	if err != nil {
+		return false, err
+	}
+	if derr := s.adapter.Download(ctx, remote, tmpPath); derr != nil {
+		return false, fmt.Errorf("读回: %w", mapPCSError(derr))
+	}
+	fi, serr := os.Stat(tmpPath)
+	if serr != nil {
+		return false, fmt.Errorf("读回后 stat: %w", serr)
+	}
+	if fi.Size() <= 0 {
+		return false, fmt.Errorf("读回得到空文件")
+	}
+
+	var lastErr error
+	for i := range retryUploadTimes {
+		// 同名覆盖写：PutFromStagedPath 内部已含「上传 → Stat 复核 → 秒传自愈 → 有界重传」。
+		if _, perr := s.PutFromStagedPath(ctx, key, tmpPath, fi.Size(), nil); perr != nil {
+			lastErr = fmt.Errorf("第 %d/%d 次覆盖重传: %w", i+1, retryUploadTimes, perr)
+			continue
+		}
+		meta, merr := s.Stat(ctx, key)
+		if merr != nil {
+			lastErr = fmt.Errorf("重传后 Stat: %w", merr)
+			continue
+		}
+		if meta != nil && !meta.MD5Unreliable {
+			s.log.Info("存量 blob md5 已修复", "key", key, "size", fi.Size(), "attempt", i+1)
+			return true, nil
+		}
+		lastErr = fmt.Errorf("第 %d/%d 次后远端 md5 仍不可靠", i+1, retryUploadTimes)
+	}
+	s.log.Warn("存量 blob md5 修复未收敛（保留原对象，可再次执行）", "key", key, "error", lastErr)
+	return false, lastErr
+}
+
+// errString 把 error 转成可读字符串（nil ⇒ 空串）。
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

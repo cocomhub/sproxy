@@ -250,17 +250,33 @@ func (a *binaryAdapter) mergeExactSizes(ctx context.Context, paths []string, idx
 		return
 	}
 	blocks := parseBinaryMetaBlocks(mout)
+	mergeMetaIntoTargets(entries, idx, paths, func([]string) map[string]*ObjectMeta { return blocks })
+}
+
+// mergeMetaIntoTargets 把 `meta` 结果合并进 `ls -l` 得到的条目（覆盖精确 size/etag/mtime）。
+//
+// ★ **必须保留 `MD5Unreliable`**（2026-12-01 审查缺口）：`ls -l` 行本身**不含** md5 列，
+// 只有这里补的 `meta` 才知道是否「(可能不正确)」。丢弃它会让 `List(exactSizes=true)` 的
+// 结果**无法判断哪些对象需要重传修复** ⇒ `RepairUnreliableMD5` 等批量路径会**静默无效**
+// （Bad 恒 0）。抽成独立函数是为了让该约束可被单测**直接锁定**。
+func mergeMetaIntoTargets(entries []ObjectMeta, idx []int, paths []string,
+	blocks func(paths []string) map[string]*ObjectMeta) {
+	if blocks == nil {
+		return
+	}
+	m := blocks(paths)
 	for j, p := range paths {
-		m, ok := blocks[p]
-		if !ok {
+		meta, ok := m[p]
+		if !ok || meta == nil {
 			continue
 		}
-		entries[idx[j]].Size = m.Size
-		if m.ETag != "" {
-			entries[idx[j]].ETag = m.ETag
+		entries[idx[j]].Size = meta.Size
+		if meta.ETag != "" {
+			entries[idx[j]].ETag = meta.ETag
 		}
-		if !m.ModTime.IsZero() {
-			entries[idx[j]].ModTime = m.ModTime
+		entries[idx[j]].MD5Unreliable = meta.MD5Unreliable
+		if !meta.ModTime.IsZero() {
+			entries[idx[j]].ModTime = meta.ModTime
 		}
 	}
 }
