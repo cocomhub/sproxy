@@ -3773,14 +3773,15 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
 	baseURL, cfg, cleanup := testServerCfg(t, func(c *server.Config) {
 		c.CloudDownloadAllowPrivate = true
-		c.CloudMaxRetries = 3
+		c.CloudMaxRetries = 1
+		c.CloudRetryDelay = time.Millisecond // 快速失败，缩短等待
 	})
 	defer cleanup()
 	_ = cfg
 	// 造一个真实失败任务（回环源 + 不可达端口 ⇒ 快速失败）。
 	body := []byte(`{"url":"http://127.0.0.1:1/nope.bin","filename":"retry-probe.bin","download_local":true,"save":true}`)
 	if code, resp := postJSON(t, baseURL+"/api/cloud/download", body); code != http.StatusOK {
-		t.Skipf("云任务创建失败（能力未装配）: %d %s", code, resp)
+		t.Fatalf("云任务创建失败（服务端装配异常，本用例无法继续）: %d %s", code, resp)
 	}
 
 	page, stop := pageFixture(t)
@@ -3788,11 +3789,12 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	// 等任务行出现。
+	// 等任务**进入失败态**（服务端 PlanTaskActions 只在 failed/cancelled 给动作；
+	// 只等「有行」会在任务还 running 时就去点按钮，必然找不到）。
 	if _, err := page.WaitForFunction(
-		"() => document.querySelectorAll('#v2-tf-body tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(25000)}); err != nil {
-		t.Skipf("云任务行未出现（能力未装配）: %v", err)
+		"() => { const r = document.querySelector('#v2-tf-body tr'); return r && /失败|已取消/.test(r.textContent || ''); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(45000)}); err != nil {
+		t.Fatalf("云任务未在 45s 内进入失败态（回环不可达源应立即失败）: %v", err)
 	}
 	// 服务端 409（模拟「换链接重试」被拒），以便断言失败路径。
 	if err := page.Route("**/api/cloud/tasks/*/actions", func(route playwright.Route) {
@@ -3814,7 +3816,10 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 		return true;
 	}`, nil)
 	if found != true {
-		t.Skip("当前任务 plan 未包含 retry_from_url（与用例目标无关）")
+		// 失败态任务的服务端 plan **恒包含** retry_from_url（pkg/cloud/manager_actions.go
+		// PlanTaskActions 对 failed 无条件下追加），因此找不到就是渲染缺陷，必须红。
+		rowTxt, _ := page.Locator("#v2-tf-body tr").First().TextContent()
+		t.Fatalf("失败态任务未渲染「换链接重试」按钮（行内容：%q）", rowTxt)
 	}
 	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("换链接对话框未打开: %v", err)
@@ -4012,7 +4017,7 @@ func TestV2Files_StaleResponseDiscarded(t *testing.T) {
 	select {
 	case oldRoute = <-held:
 	case <-time.After(staleHoldTimeout):
-		t.Skip("未捕获到 slowdir 请求（可能路径规范化不同）")
+		t.Fatalf("未捕获到 slowdir 的列表请求（路由模式与实际请求不符）")
 	}
 
 	// 切到 fastdir（新请求正常返回），必须看到 new.txt。

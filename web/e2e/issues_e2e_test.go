@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -75,8 +76,16 @@ func TestStatsPanel_IssuesTab(t *testing.T) {
 // （非 404）——端点可达是本用例要锁的契约；按钮渲染由 TestStatsPanel_IssuesTab 覆盖。
 func TestIssuesTab_ScanRequest(t *testing.T) {
 	// sproxy:serial: 同上（真浏览器 + 真实服务端，独占资源）
-	baseURL, _, cleanup := testServer(t)
+	// 用带 Handlers 的变体**注入事项中枢**：默认装配没有 IssueCenter，接口会返回
+	// 「待处理事项未装配」(503)，于是面板只渲染一行错误文本、按钮根本不存在。
+	// 此前这里用 t.Skip 兜过（实测每跑必 SKIP）—— 即该用例长期是**空跑**。
+	baseURL, h, _, cleanup := testServerCfgWithHandlers(t, nil)
 	defer cleanup()
+	center := server.NewIssueCenter("") // 空路径 ⇒ 内存账本
+	h.SetIssueCenter(center, nil)
+	if center.Manager() == nil {
+		t.Fatalf("事项 Manager 未构造")
+	}
 
 	page, stop := pageFixture(t)
 	defer stop()
@@ -90,7 +99,9 @@ func TestIssuesTab_ScanRequest(t *testing.T) {
 	}
 	btn := page.Locator("#issues-scan-btn")
 	if n, _ := btn.Count(); n == 0 {
-		t.Skip("测试服务未渲染操作按钮（鉴权占位）——端点可达性由 API 层用例覆盖")
+		// 已注入中枢仍无按钮 ⇒ 是真缺陷（渲染回归），必须红。
+		pane, _ := page.Locator("#issues-panel").TextContent()
+		t.Fatalf("已注入事项中枢但「立即审查存储」按钮未渲染（面板内容：%q）", pane)
 	}
 	resp, err := page.ExpectResponse("**/api/issues/scan", func() error {
 		return btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)})
