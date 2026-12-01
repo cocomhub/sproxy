@@ -29,7 +29,7 @@
 
 
 
-  function el(id) { return typeof document === 'undefined' ? null : document.getElementById(id); }
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function () { return null; };
   function settings() { return typeof window === 'undefined' ? null : window.v2volumeSettings; }
 
   var state = { name: '', sections: [], rows: [] };
@@ -228,7 +228,7 @@
   // PUT /api/volumes/{name}/settings/cache。
 
   function pools() { return typeof window === 'undefined' ? null : window.cachePools; }
-  function enc(s) { return encodeURIComponent(s); }
+  var enc = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.enc : function (x) { return encodeURIComponent(String(x == null ? '' : x)); };
 
   /** 缓存分区横幅：渲染实现统一在 v2/banner.js。 */
   function cacheBanner(text, kind, tech) {

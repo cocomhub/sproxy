@@ -31,8 +31,9 @@
     return window.v2inflight ? window.v2inflight.guard(btn, fn) : fn;
   }
 
-  function el(id) { return document.getElementById(id); }
-  function enc(s) { return encodeURIComponent(s); }
+  /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
+  var enc = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.enc : function (x) { return encodeURIComponent(String(x == null ? '' : x)); };
   function view() { return window.v2filesView; }
   function relPath() {
     var sub = view() ? view().subdir() : '';

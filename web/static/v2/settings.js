@@ -25,7 +25,8 @@
 
 
 
-  function el(id) { return document.getElementById(id); }
+  /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   // login.js 的凭据端点走 sclientTransport.coreRequest（旧版由 app.js 注入）；v2 用裸 fetch
   // 适配同一协议：公开端点（/api/credentials/*）不需签名，返回 {status, body} 供其解析。

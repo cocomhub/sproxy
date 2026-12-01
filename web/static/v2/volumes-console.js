@@ -28,7 +28,8 @@
 
 
 
-  function el(id) { return document.getElementById(id); }
+  /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
@@ -40,10 +41,7 @@
     box.textContent = text || '';
   }
 
-  function pct(used, total) {
-    if (!(total > 0)) { return null; }
-    return Math.min(100, Math.round((used / total) * 100));
-  }
+  var pct = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.pct : function (u, t2) { return t2 > 0 ? Math.min(100, Math.round((u / t2) * 100)) : null; };
 
   function normalizeVolumes(body) {
     var list = body && Array.isArray(body.volumes) ? body.volumes : [];

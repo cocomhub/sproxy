@@ -81,11 +81,12 @@
     });
   }
 
-  function el(id) { return box.querySelector('#' + id); }
+  /** 对话框内查找（作用域是模态，不是整页 —— 故不叫 el）。 */
+  function boxEl(id) { return box.querySelector('#' + id); }
 
   /** 校验失败时显示原因并保持打开（不静默丢输入）。 */
   function showErr(msg) {
-    var err = el('v2-confirm-err');
+    var err = boxEl('v2-confirm-err');
     err.textContent = msg || '';
     err.hidden = !msg;
   }
@@ -115,7 +116,7 @@
 
   function submit() {
     if (busy) { return; }
-    var input = el('v2-confirm-input');
+    var input = boxEl('v2-confirm-input');
     if (state.mode === 'show') { close(true); return; }
     var value = true;
     if (state.mode === 'input') {
@@ -183,13 +184,13 @@
     state.onOk = typeof cb === 'function' ? cb : null;
     state.validate = o.validate || null;
 
-    el('v2-confirm-title').textContent = o.title || '确认操作？';
-    el('v2-confirm-msg').textContent = o.message || '';
+    boxEl('v2-confirm-title').textContent = o.title || '确认操作？';
+    boxEl('v2-confirm-msg').textContent = o.message || '';
     showErr('');
-    var field = el('v2-confirm-field');
-    var input = el('v2-confirm-input');
+    var field = boxEl('v2-confirm-field');
+    var input = boxEl('v2-confirm-input');
     field.hidden = state.mode === 'confirm';
-    el('v2-confirm-label').textContent = o.label || '';
+    boxEl('v2-confirm-label').textContent = o.label || '';
     input.value = o.value || '';
     input.readOnly = state.mode === 'show';
     // 打开时重置 busy（上一次异步确认可能留下禁用/「处理中…」）。

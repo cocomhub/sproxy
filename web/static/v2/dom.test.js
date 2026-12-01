@@ -1,0 +1,100 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// dom.js 单测（node --test）。用最小假 document 覆盖纯逻辑与降级路径。
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const dom = require('./dom.js');
+const util = require('./util.js');
+
+function fakeEl(id) {
+  return { id: id, hidden: true, className: '', textContent: '', title: '', disabled: false };
+}
+
+function withDoc(fn) {
+  const els = {};
+  const doc = {
+    getElementById: (id) => els[id] || null,
+    querySelector: (s) => els[s] || null,
+    querySelectorAll: (s) => (els[s] ? [els[s]] : [])
+  };
+  global.window = { document: doc, v2util: util };
+  util.reset();
+  return Promise.resolve().then(() => fn({ els })).finally(() => {
+    delete global.window;
+    util.reset();
+  });
+}
+
+test('el：取到元素；不存在返回 null（不抛错）', async () => {
+  await withDoc(async ({ els }) => {
+    els.a = fakeEl('a');
+    assert.strictEqual(dom.el('a').id, 'a');
+    assert.strictEqual(dom.el('missing'), null);
+  });
+});
+
+test('el：无 document（node 未注入）时返回 null', () => {
+  assert.strictEqual(dom.el('x'), null);
+  assert.deepStrictEqual(dom.all('.x'), []);
+});
+
+test('enc：编码且 null/undefined 变空串', () => {
+  assert.strictEqual(dom.enc('a b/c'), 'a%20b%2Fc');
+  assert.strictEqual(dom.enc(null), '');
+  assert.strictEqual(dom.enc(undefined), '');
+  assert.strictEqual(dom.enc(12), '12');
+});
+
+test('pct：分母 <=0 返回 null，否则 0..100 整数', () => {
+  assert.strictEqual(dom.pct(1, 0), null);
+  assert.strictEqual(dom.pct(1, -5), null);
+  assert.strictEqual(dom.pct(0, 10), 0);
+  assert.strictEqual(dom.pct(5, 10), 50);
+  assert.strictEqual(dom.pct(20, 10), 100, '超过 100% 必须夹紧');
+  assert.strictEqual(dom.pct(1, 3), 33);
+});
+
+test('bannerOf：经 v2util.dep("banner") 渲染（未装配时降级写文本）', async () => {
+  await withDoc(async ({ els }) => {
+    els.st = fakeEl('st');
+    const calls = [];
+    util.configure({ banner: { show: (box, text, opts) => calls.push([box.id, text, opts]) } });
+    const show = dom.bannerOf('st');
+    show('加载失败', 'warn', 'backend exploded');
+    assert.deepStrictEqual(calls, [['st', '加载失败', { kind: 'warn', tech: 'backend exploded' }]]);
+  });
+});
+
+test('bannerOf：kindMap 把视图侧 kind 映射为 banner 的 kind', async () => {
+  await withDoc(async ({ els }) => {
+    els.st = fakeEl('st');
+    const calls = [];
+    util.configure({ banner: { show: (box, text, opts) => calls.push(opts.kind) } });
+    const show = dom.bannerOf('st', { kindMap: { error: 'warn' } });
+    show('出错', 'error');
+    assert.deepStrictEqual(calls, ['warn'], "'error' 应映射为 'warn'（红样式）");
+  });
+});
+
+test('bannerOf：未装配 banner 时降级仍能控制可见性与样式', async () => {
+  await withDoc(async ({ els }) => {
+    els.st = fakeEl('st');
+    const show = dom.bannerOf('st');
+    show('失败', 'warn');
+    assert.strictEqual(els.st.hidden, false);
+    assert.strictEqual(els.st.textContent, '失败');
+    assert.strictEqual(els.st.className, 'banner banner-warn');
+    show('');
+    assert.strictEqual(els.st.hidden, true, '空文本必须隐藏');
+  });
+});
+
+test('bannerOf：元素不存在时静默（视图切换期间可能未渲染）', async () => {
+  await withDoc(async () => {
+    const show = dom.bannerOf('nope');
+    assert.doesNotThrow(() => show('x', 'warn'));
+  });
+});

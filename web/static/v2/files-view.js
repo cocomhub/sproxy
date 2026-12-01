@@ -23,7 +23,8 @@
     booted: false
   };
 
-  function el(id) { return document.getElementById(id); }
+  /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 广播侧栏徽标（nav-badges.js 监听；未加载时静默）。 */
   function badge(route, count) {

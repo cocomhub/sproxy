@@ -30,6 +30,8 @@ const NL = String.fromCharCode(10);
 
 /** L0：零依赖纯函数工具（必须能独立 require、任意加载顺序）。 */
 const L0 = ['banner.js', 'inflight.js', 'latest.js', 'paging.js', 'poll-gate.js', 'error-text.js'];
+/** L0b：浏览器纯工具（可用 document，但不得直连其它工具全局；经 v2util 取依赖）。 */
+const L0B = ['dom.js'];
 /** L1：组合工具（允许经 v2util 取依赖）。 */
 const L1 = ['toast.js', 'copy.js', 'confirm.js', 'focus-trap.js'];
 /** 装配器与装配点。 */
@@ -45,35 +47,66 @@ function code(name) {
   return s.split(NL).filter(function (l) { return l.trim().indexOf('//') !== 0; }).join(NL);
 }
 
-/** 收集 `window.v2Xxx` 引用。 */
+/**
+ * 收集工具全局的引用。
+ *
+ * ★ 不只匹配 `window.v2Xxx`：实测漏报过一次 —— 写 `g().v2banner` 时 `window.` 前缀不存在，
+ * 门禁照样绿。故改为**任何 `.<工具名>` 属性读取**（`window.` / `g().` / `self.` 都覆盖）。
+ */
+/**
+ * 工具全局名的匹配式（**不用 **：实测 python/heredoc 写文件时 `` 会变成退格符，
+ * 门禁静默失效 —— 改用显式字符类边界）。
+ */
+var NAMES_PATTERN = String.fromCharCode(92) + '.' + '(v2(?:util|dom|errorText|banner|toast|copy|inflight|latest|pollGate|paging|focusTrap|confirm|err))' + '(?:[^A-Za-z0-9_]|$)';
+
 function globalsIn(src) {
   var out = [];
-  var re = /window\.(v2[A-Za-z]+)/g;
+  var re = new RegExp(NAMES_PATTERN, 'g');
   var m;
   while ((m = re.exec(src)) !== null) { out.push(m[1]); }
   return out;
 }
 
 test('门禁自身有效：工具清单文件都存在', () => {
-  L0.concat(L1, ASSEMBLY).forEach(function (n) {
+  L0.concat(L0B, L1, ASSEMBLY).forEach(function (n) {
     assert.ok(fs.existsSync(path.join(DIR, n)), '工具清单登记了不存在的文件：' + n);
   });
-  assert.ok(L0.length + L1.length >= 9, '工具清单过小，可能被改窄');
+  assert.ok(L0.length + L0B.length + L1.length >= 10, '工具清单过小，可能被改窄');
 });
 
 test('L0 纯函数工具不得引用任何 window.v2*（零依赖）', () => {
-  // error-text 自己导出 v2err 别名挂载，属自导出。
-  var own = { 'error-text.js': 'v2err' };
+  // 各 L0 工具都会挂自己的导出（`root.v2xxx = factory()`），属**自导出**，白名单放行。
+  var own = {
+    'error-text.js': 'v2errorText',
+    'banner.js': 'v2banner',
+    'inflight.js': 'v2inflight',
+    'latest.js': 'v2latest',
+    'paging.js': 'v2paging',
+    'poll-gate.js': 'v2pollGate'
+  };
   var bad = [];
   L0.forEach(function (n) {
     var src = code(n);
     globalsIn(src).forEach(function (g) {
-      if (own[n] === g) { return; }
+      if (own[n] === g) { return; }            // 自导出
+      if (g === 'v2err' && own[n] === 'v2errorText') { return; }  // error-text 同时挂 v2err 别名
       bad.push(n + ': ' + g);
     });
     if (/\bdocument\s*\./.test(src)) { bad.push(n + ': document.*'); }
   });
   assert.deepStrictEqual(bad, [], 'L0 工具必须零依赖（纯函数）：' + NL + '  ' + bad.join(NL + '  '));
+});
+
+test('L0b 浏览器工具不得直连其它工具全局（v2util 除外）', () => {
+  var bad = [];
+  L0B.forEach(function (n) {
+    globalsIn(code(n)).forEach(function (gname) {
+      if (gname === 'v2util' || gname === 'v2dom') { return; }   // 装配器 + 自导出
+      bad.push(n + ': window.' + gname);
+    });
+  });
+  assert.deepStrictEqual(bad, [],
+    'L0b 工具依赖必须经 v2util.dep（不得直连 window.v2banner 等）：' + NL + '  ' + bad.join(NL + '  '));
 });
 
 test('L1 组合工具不得直接引用其它工具的全局（必须经 v2util.dep）', () => {
@@ -92,7 +125,7 @@ test('L1 组合工具不得直接引用其它工具的全局（必须经 v2util.
 
 test('工具层新增文件必须登记（防事实上的多份实现）', () => {
   var known = {};
-  L0.concat(L1, ASSEMBLY).forEach(function (n) { known[n] = true; });
+  L0.concat(L0B, L1, ASSEMBLY).forEach(function (n) { known[n] = true; });
   var looksLikeTool = /^(util|error|banner|toast|copy|inflight|latest|poll|paging|focus|confirm)[a-z-]*\.js$/;
   var bad = [];
   fs.readdirSync(DIR).forEach(function (n) {
@@ -120,9 +153,39 @@ test('index.html 中 util.js 必须在所有工具之前加载', () => {
   while ((m = re.exec(html)) !== null) { tags.push(m[1]); }
   var idxUtil = tags.indexOf('util.js');
   assert.ok(idxUtil >= 0, 'index.html 必须加载 util.js');
-  L0.concat(L1).forEach(function (n) {
+  L0.concat(L0B, L1).forEach(function (n) {
     var i = tags.indexOf(n);
     if (i < 0) { return; }
     assert.ok(idxUtil < i, 'util.js（#' + idxUtil + '）必须先于 ' + n + '（#' + i + '）');
   });
+});
+
+test('视图的 DOM 别名必须带 typeof window 守卫（否则 node 侧 require 会炸）', () => {
+  var bad = [];
+  fs.readdirSync(DIR).forEach(function (n) {
+    if (n.indexOf('.test.js') >= 0 || !n.endsWith('.js')) { return; }
+    if (L0.indexOf(n) >= 0 || L0B.indexOf(n) >= 0 || L1.indexOf(n) >= 0 || ASSEMBLY.indexOf(n) >= 0) { return; }
+    code(n).split(NL).forEach(function (line) {
+      if (line.indexOf('window.v2dom') < 0) { return; }
+      if (line.indexOf("typeof window !== 'undefined'") >= 0) { return; }
+      bad.push(n + ': ' + line.trim().slice(0, 80));
+    });
+  });
+  assert.deepStrictEqual(bad, [],
+    '视图取 v2dom 必须带 typeof window 守卫（node 侧 require 无 window）：' + NL + '  ' + bad.join(NL + '  '));
+});
+
+test('视图不得自定义 el/enc/pct 实现（必须用 v2dom）', () => {
+  var bad = [];
+  var implRe = /function (el|enc|pct)\s*\(/;
+  fs.readdirSync(DIR).forEach(function (n) {
+    if (n.indexOf('.test.js') >= 0 || !n.endsWith('.js')) { return; }
+    if (L0.indexOf(n) >= 0 || L0B.indexOf(n) >= 0 || L1.indexOf(n) >= 0 || ASSEMBLY.indexOf(n) >= 0) { return; }
+    code(n).split(NL).forEach(function (line, i) {
+      if (implRe.test(line)) { bad.push(n + ':' + (i + 1) + ' ' + line.trim().slice(0, 70)); }
+    });
+  });
+  assert.deepStrictEqual(bad, [],
+    'DOM 小工具（el/enc/pct）必须用 v2dom，不得在视图里各写一份（曾 22 份 el）：'
+    + NL + '  ' + bad.join(NL + '  '));
 });
