@@ -367,13 +367,27 @@ jobs:
         run: make prepare
       - name: go test chaos
         run: make test-chaos
-      # 协议面 fuzz（限时）并入 chaos：与混沌同属「非常规、可慢、限定环境」类别，
-      # 不拖长常规 test job。限时 30s（go test -fuzz 的 fuzztime）——本仓 Benchmark job
-      # 多次因长任务超时，fuzz 同理必须限时；全部目标为纯内存/bytes 输入，无网络依赖。
-      # 注：seed corpus 由 f.Add 内联，不落 testdata 目录（避免每次 fuzz 后新增 corpus 脏文件）。
-      # 时长权衡（2026-10-27）：同包目标（pkg/tunnel 两枚）与纯数学目标（FuzzCalcChunkSize）
-      # 减半到 15s——30s/目标远超实际发现窗口（seed corpus 内联）。实测 6 目标 205s→175s（含
-      # 每个目标固定 ~13s 编译，fuzztime 只控 fuzz 引擎时间）；CI runner 上同样省 ~30s。
+
+  # 协议面 fuzz（限时）**独立 job**（2026-12-01 第二轮）：
+  # 原来串在 chaos job 里（36s chaos + 194s fuzz = 244s，fuzz 占 80%）——两者无任何共享状态，
+  # 串行纯属历史遗留。拆开后 chaos 36s、fuzz 194s 并行，双重 benefit：chaos job 从 244s
+  # 降到 ~40s，且 fuzz 与 chaos 同时跑不增加关键路径。
+  # 限时 30s/15s（go test -fuzz 的 fuzztime）：本仓 Benchmark job 多次因长任务超时，fuzz
+  # 同理必须限时；全部目标为纯内存/bytes 输入，无网络依赖。seed corpus 由 f.Add 内联，
+  # 不落 testdata 目录（避免每次 fuzz 后新增 corpus 脏文件）。
+  # 时长权衡（2026-10-27）：同包目标（pkg/tunnel 两枚）与纯数学目标（FuzzCalcChunkSize）
+  # 减半到 15s——30s/目标远超实际发现窗口（seed corpus 内联）。实测 6 目标 205s→175s（含
+  # 每个目标固定 ~13s 编译，fuzztime 只控 fuzz 引擎时间）。
+  fuzz:
+    name: Fuzz (bounded)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: prepare (buildmeta embed)
+        run: make prepare
       - name: fuzz (bounded, 6 protocol parsers)
         run: |
           go test -count=1 -fuzz=FuzzDecodeFrame -fuzztime=30s ./pkg/tunnel/mux/ &&

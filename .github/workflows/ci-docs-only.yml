@@ -173,6 +173,15 @@ jobs:
       - name: Docs-only OK
         run: echo "文档改动：占位"
 
+  fuzz:
+    needs: detect
+    if: needs.detect.outputs.docsonly == 'true'
+    name: Fuzz (bounded)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Docs-only OK
+        run: echo "文档改动：占位"
+
   sonar:
     needs: detect
     if: needs.detect.outputs.docsonly == 'true'
