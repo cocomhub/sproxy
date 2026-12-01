@@ -25,6 +25,20 @@
     root.v2copy = factory();
   }
 })(typeof self !== 'undefined' ? self : this, function () {
+  /** 已注入的工具层（node 单测经 `setUtil` 注入；浏览器经 shell.js configure）。 */
+  var injectedUtil = null;
+
+  /** 取工具层装配器（延后解析全局，node 侧仍可降级）。 */
+  function U() {
+    if (injectedUtil) { return injectedUtil; }
+    if (typeof window !== 'undefined' && window && window.v2util) { return window.v2util; }
+    if (typeof globalThis !== 'undefined' && globalThis && globalThis.v2util) { return globalThis.v2util; }
+    return null;
+  }
+
+  /** 注入工具层（node 单测用；浏览器不调用）。 */
+  function setUtil(u) { injectedUtil = u || null; }
+
   /**
    * 复制文本。
    *
@@ -35,7 +49,8 @@
   function text(body, opts) {
     var o = opts || {};
     var s = String(body == null ? '' : body);
-    var t = typeof window !== 'undefined' ? window.v2toast : null;
+    // 依赖经 v2util（工具层唯一入口）；未装配时降级为无提示（不崩）。
+    var t = U() ? U().dep('toast') : null;
     var say = function (kind, msg) { if (t && !o.silent) { t(kind, msg); } };
     if (!s) {
       say('warn', '没有可复制的内容');
@@ -66,8 +81,8 @@
    */
   function diagnostic(err, op, opts) {
     var o = opts || {};
-    // 走别名（window.v2err），不直连实现层 —— 与各视图同一纪律（见 error-impl-single 门禁）。
-    var v2err = (typeof window !== 'undefined') ? window.v2err : null;
+    // 走工具层依赖（v2util.dep('err')）；未装配时降级为原文。
+    var v2err = U() ? U().dep('err') : null;
     var raw = (err && err.message) || (typeof err === 'string' ? err : String(err || ''));
     var info = v2err ? v2err.info(err, op) : { text: raw, tech: raw, kind: 'error' };
     var lines = [];
@@ -93,5 +108,5 @@
     return text(diagnostic(err, op, opts), { okMsg: '已复制诊断信息' });
   }
 
-  return { text: text, diagnostic: diagnostic, copyDiagnostic: copyDiagnostic };
+  return { text: text, diagnostic: diagnostic, copyDiagnostic: copyDiagnostic, setUtil: setUtil };
 });

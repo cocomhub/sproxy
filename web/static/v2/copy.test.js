@@ -7,11 +7,16 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const copy = require('./copy.js');
+const util = require('./util.js');
 
 /** 安装最小桩：window.v2toast 收集提示，navigator.clipboard 可控。 */
 function withEnv(fn) {
   const toasts = [];
-  global.window = { v2toast: (kind, msg) => toasts.push([kind, msg]) };
+  const toast = (kind, msg) => toasts.push([kind, msg]);
+  global.window = { v2toast: toast };
+  util.reset();
+  util.configure({ toast: toast });
+  copy.setUtil(util);
   const ok = { writeText: (t) => { ok.last = t; return Promise.resolve(); } };
   const fail = { writeText: () => Promise.reject(new Error('denied')) };
   // Node 24 的 global.navigator 只有 getter ⇒ 用 defineProperty 覆盖，测完还原。
@@ -88,15 +93,14 @@ test('diagnostic：含操作/用户文案/技术原文/附加字段/时间', asy
 
 test('diagnostic：装配 v2errorText 时用映射后的用户语言', async () => {
   await withEnv(async () => {
-    global.window.v2err = {
-      info: () => ({ text: '未启用同步任务', tech: 'sync not configured', kind: 'disabled' })
-    };
+    util.configure({ err: { info: () => ({ text: '未启用同步任务', tech: 'sync not configured', kind: 'disabled' }) } });
     try {
       const txt = copy.diagnostic(new Error('sync not configured'), '加载');
       assert.match(txt, /用户可见: 未启用同步任务/);
       assert.match(txt, /分类: disabled/);
     } finally {
-      delete global.window.v2err;
+      util.reset();
+      copy.setUtil(util);
     }
   });
 });

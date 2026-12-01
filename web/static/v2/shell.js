@@ -95,7 +95,25 @@
     }
   }
 
+  /**
+   * 装配工具层依赖（唯一装配点）。
+   *
+   * 工具之间不再直接互相 `window.v2xxx`（会形成网状依赖 + 隐式加载顺序契约），
+   * 一律经 `v2util.dep('名字')` 取（见 docs/designs/webui-util-layer.md）。
+   * 在**所有脚本求值之后、任一视图初始化之前**执行 —— 这正是 shell.js init 的位置。
+   */
+  function wireUtils() {
+    if (!window.v2util) { return; }
+    window.v2util.configure({
+      toast: window.v2toast,
+      err: window.v2err,
+      focusTrap: window.v2focusTrap,
+      banner: window.v2banner
+    });
+  }
+
   function init() {
+    wireUtils();
     var saved = null;
     try { saved = localStorage.getItem(THEME_KEY); } catch (e) { saved = null; }
     var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
