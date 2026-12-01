@@ -73,13 +73,17 @@
     ]);
   }
 
+  /** 检查器内的状态条：渲染实现统一在 v2/banner.js（kind=error 视同 warn）。 */
   function setPane(id, kind, text, tech) {
+    if (window.v2banner) {
+      window.v2banner.show(el(id), text, { kind: kind === 'error' ? 'warn' : kind, tech: tech });
+      return;
+    }
     var box = el(id);
     if (!box) { return; }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
     box.textContent = text;
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function clearPane(id) {
