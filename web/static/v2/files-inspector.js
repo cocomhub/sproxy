@@ -238,11 +238,10 @@
           copy.type = 'button';
           copy.textContent = '复制';
           copy.addEventListener('click', function () {
-            if (navigator.clipboard) {
-              navigator.clipboard.writeText(link).then(function () {
-                if (window.v2toast) { window.v2toast('ok', '链接已复制'); }
-              }).catch(function () { if (window.v2toast) { window.v2toast('warn', link); } });
-            } else if (window.v2toast) { window.v2toast('warn', link); }
+            // 复制唯一实现（v2/copy.js）：含「不支持 / 被拒」分支；
+            // 此前这里在失败时只把链接原文 toast 出来，用户不知道能做什么。
+            if (window.v2copy) { window.v2copy.text(link, { okMsg: '链接已复制' }); return; }
+            if (window.v2toast) { window.v2toast('warn', link); }
           });
           var revoke = document.createElement('button');
           revoke.className = 'btn btn-sm btn-ghost';

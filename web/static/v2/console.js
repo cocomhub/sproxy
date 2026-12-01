@@ -696,23 +696,10 @@
   }
 
   /** 从事项 detail 里取 task=<id>（服务端登记格式：`task=xxx 类别=…`）。 */
-  /**
-   * copyText 复制文本并提示（统一走 clipboard API，失败回落到选区内提示）。
-   *
-   * 为什么单独抽：事项「复制诊断」是人工把上下文带给同事/工单的唯一途径，
-   * 三处重复实现会各自漂移（本仓既有 shares/inspector 两处各写一份）。
-   */
+  /** 复制：唯一实现在 v2/copy.js（含「不支持 / 被拒」分支，此前三处各写一份）。 */
   function copyText(text, okMsg) {
-    if (!text) { return; }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        if (window.v2toast) { window.v2toast('ok', okMsg || '已复制'); }
-      }, function () {
-        if (window.v2toast) { window.v2toast('warn', '复制失败，请手动选择文本'); }
-      });
-      return;
-    }
-    if (window.v2toast) { window.v2toast('warn', '当前浏览器不支持剪贴板，请手动选择文本'); }
+    if (window.v2copy) { window.v2copy.text(text, { okMsg: okMsg }); return; }
+    if (window.v2toast) { window.v2toast('warn', '剪贴板不可用'); }
   }
 
   function issueTaskID(it) {
