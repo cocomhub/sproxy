@@ -1,6 +1,6 @@
 # 缓存「按原始文件聚合 + 分块进度网格」设计（secretdata 优先，能力通用）
 
-- 状态：**待评审**（2026-12-01）
+- 状态：**已评审通过（2026-12-01），P1 实施中**
 - 目标读者：sproxy 维护者
 - 相关：`docs/api.md`（缓存运维面）、`pkg/volume/cache`、`pkg/volume/secretdata`、
   `pkg/cryptox/shardseal`、`pkg/cloud/task_progress.go`、`web/static/cloud-tasks.js`
@@ -262,10 +262,11 @@ type BlobRange struct {
 | 单元数爆炸（100 GiB / 256 KiB = 40 万格） | `maxCells=8192` 自动放大 basis + `truncated` 标记 |
 | 权限 | 全部 admin；只回显路径/偏移/状态，不回显内容 |
 
-## 10. 待评审确认项
+## 10. 已确认决策（2026-12-01 评审通过）
 
-1. **网格粒度**：默认 4 MiB（缓存窗口）并显示格内填充比例（推荐），还是按 blocklet 细分？
-2. **secretdata 未解析条目**：显示为 `unknown` + 原因（推荐），还是直接从视图隐藏？
-3. **语义化位置**：除「第 N 块 + 字节区间」外，是否需要视频时间位点（依赖 duration meta，
-   非所有文件都有）？
-4. P2（云任务改用同一渲染器）是否本轮一起做，还是等 P1 合并后再开 PR？
+1. **网格粒度 = 4 MiB**（与缓存窗口对齐）+ 格内**填充比例**；hover 展示 blocklet 级细节
+   （不提供 blocklet 全局网格切换）。
+2. **未解析条目 = `unknown` + 原因**：网格格标 `unknown`，另有未解析列表（`meta_missing` /
+   `too_many_candidates` / `ambiguous`），不静默隐藏。
+3. **不显示视频时间位点**：只给「第 N 块 · 字节区间 · 百分比」（不依赖 duration meta）。
+4. **P1 先合并，P2 另开 PR**（云任务迁移不并入本轮）。
