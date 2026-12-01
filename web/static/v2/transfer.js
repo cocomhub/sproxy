@@ -153,36 +153,50 @@
     // （非 http(s) 的输入只能等服务端 400，用户看不出哪里错）。
     if (kind === 'retry_from_url') {
       if (!window.v2confirm) { return; }
-      window.v2confirm.input({
+      // **回调形态**（与 createSecret 同一纪律）：Promise 形态会在点确定的瞬间关框，
+      // 于是「请求已发出但框已消失、无任何反馈」⇒ 用户再点一次 ⇒ 重复提交（同一任务重试两次）。
+      // 回调返回 Promise 时对话框保持打开、按钮禁用，失败原因显示在框里（可直接改链接重试）。
+      window.v2confirm.open({
         title: '换链接重试',
         message: '输入新的下载链接（同名文件；断点可能不适用）',
         label: '下载链接',
         okText: '重试',
+        mode: 'input',
         // 本地即时校验：只放行 http(s)（与服务端 SSRF 白名单同一门槛的**子集**，
         // 内网地址是否允许由服务端按 allow_private 判定，前端不猜）。
         validate: function (v) {
           if (!/^https?:\/\//i.test(v)) { return '链接必须以 http:// 或 https:// 开头'; }
           return '';
         }
-      }).then(function (url) {
-        if (!url) { return; }
-        runAction(kind, t, url);
+      }, function (url) {
+        return runAction(kind, t, url);
       });
       return;
     }
     runAction(kind, t, '');
   }
 
-  /** 提交任务动作并给出反馈（提示走 toast，失败带服务端原因）。 */
+  /**
+   * 提交任务动作并给出反馈（提示走 toast，失败带服务端原因）。
+   *
+   * **返回 Promise**：`perform` 内部把失败 catch 掉了（只回调 done(false,e)），
+   * 所以这里要把失败重新抛出去 —— 否则确认框会以为成功而关掉，用户看不到原因。
+   */
   function runAction(kind, t, extraURL) {
-    window.v2cloudTable.perform(kind, t, api, function (ok, e) {
-      if (ok) {
-        if (window.v2toast) { window.v2toast('ok', '已执行：' + actionName(kind, t)); }
-        load();
-      } else if (window.v2toast) {
-        window.v2toast('bad', (actionName(kind, t) || '操作') + '失败：' + (e.message || e));
-      }
-    }, extraURL);
+    return new Promise(function (resolve, reject) {
+      window.v2cloudTable.perform(kind, t, api, function (ok, e) {
+        if (ok) {
+          if (window.v2toast) { window.v2toast('ok', '已执行：' + actionName(kind, t)); }
+          load();
+          resolve();
+          return;
+        }
+        if (window.v2toast) {
+          window.v2toast('bad', errInfo(e, actionName(kind, t) || '操作').text, errInfo(e).tech);
+        }
+        reject(e instanceof Error ? e : new Error(String(e && e.message ? e.message : e)));
+      }, extraURL);
+    });
   }
 
   function renderGroups() {

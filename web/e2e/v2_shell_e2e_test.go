@@ -3758,3 +3758,92 @@ func TestV2Confirm_BusyBlocksCancel(t *testing.T) {
 		t.Fatalf("成功后应展示一次性密钥: %v", err)
 	}
 }
+
+// TestV2Confirm_RetryFromURLKeepsDialogOnFailure 锁「换链接重试」对话框在失败时留在原地。
+//
+// 这是 #1405 的**第二个调用点**：同一纪律（回调形态 + 失败不关框）必须覆盖到，
+// 否则「换链接重试」仍会关框后静默失败 ⇒ 用户反复点 ⇒ 同一任务被重试多次。
+//
+// 判据：输入非法链接会先被本地校验挡住（服务端不参与）；输入合法后服务端 409，
+// 对话框必须仍可见并显示原因，且输入值保留。
+func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, cfg, cleanup := testServerCfg(t, func(c *server.Config) {
+		c.CloudDownloadAllowPrivate = true
+		c.CloudMaxRetries = 3
+	})
+	defer cleanup()
+	_ = cfg
+	// 造一个真实失败任务（回环源 + 不可达端口 ⇒ 快速失败）。
+	body := []byte(`{"url":"http://127.0.0.1:1/nope.bin","filename":"retry-probe.bin","download_local":true,"save":true}`)
+	if code, resp := postJSON(t, baseURL+"/api/cloud/download", body); code != http.StatusOK {
+		t.Skipf("云任务创建失败（能力未装配）: %d %s", code, resp)
+	}
+
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	// 等任务行出现。
+	if _, err := page.WaitForFunction(
+		"() => document.querySelectorAll('#v2-tf-body tr').length > 0",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(25000)}); err != nil {
+		t.Skipf("云任务行未出现（能力未装配）: %v", err)
+	}
+	// 服务端 409（模拟「换链接重试」被拒），以便断言失败路径。
+	if err := page.Route("**/api/cloud/tasks/*/actions", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusConflict),
+			Body:    playwright.String(`{"error":"同名任务正在运行"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route actions: %v", err)
+	}
+
+	// 找到「换链接重试」入口（服务端 plan 决定；未出现则跳过，能力由 API 用例覆盖）。
+	found, _ := page.Evaluate(`() => {
+		const btns = [...document.querySelectorAll('#v2-tf-body tr button')];
+		const b = btns.find(x => (x.textContent || '').includes('换链接'));
+		if (!b) { return false; }
+		b.click();
+		return true;
+	}`, nil)
+	if found != true {
+		t.Skip("当前任务 plan 未包含 retry_from_url（与用例目标无关）")
+	}
+	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("换链接对话框未打开: %v", err)
+	}
+	// 本地校验：非 http(s) 必须被挡在框内（不发请求）。
+	if err := page.Locator("#v2-confirm-input").Fill("ftp://bad/scheme"); err != nil {
+		t.Fatalf("填非法链接: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("提交非法链接: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && /http/.test(e.textContent || ''); }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("非法协议应在框内提示: %v", err)
+	}
+	// 合法链接 ⇒ 服务端 409 ⇒ 框仍开 + 显示原因 + 输入保留。
+	if err := page.Locator("#v2-confirm-input").Fill("http://127.0.0.1:1/another.bin"); err != nil {
+		t.Fatalf("填合法链接: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("提交合法链接: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && (e.textContent || '').length > 0; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(12000)}); err != nil {
+		t.Fatalf("服务端失败应在框内显示原因（否则用户会重复点）: %v", err)
+	}
+	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
+		t.Fatalf("失败后对话框不应关闭（关了就丢输入、且会重复提交）")
+	}
+	if v, _ := page.Locator("#v2-confirm-input").InputValue(); v != "http://127.0.0.1:1/another.bin" {
+		t.Fatalf("失败后输入值丢失：%q", v)
+	}
+}
