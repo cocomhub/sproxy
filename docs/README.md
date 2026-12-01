@@ -24,6 +24,7 @@ SPDX-License-Identifier: Apache-2.0
 | [meta-storage-consistency.md](./meta-storage-consistency.md) | 文件 Meta 在各卷类型（local/external/secretdata/enclosure）的一致语义与已知边界 |
 | [roadmap.md](./roadmap.md) | **设计发展规划**：文件服务 / 多卷 / 云同步 / 跨墙可识别性 / 性能五方向的现状盘点、差距分析与 P0/P1/P2 演进路线图 |
 | [testing/virtual-time-conversions.md](./testing/virtual-time-conversions.md) | 测试固定等待清理台账（R14 门禁引用） |
+| [testing/ci-critical-path.md](./testing/ci-critical-path.md) | CI 关键路径测量方法、耗时基线、重包拆分与排队治理（含取证命令） |
 | [dev-tools.md](./dev-tools.md) | 已入库开发工具（运行中实例全能力冒烟 `tools/e2echeck` / 上传吞吐 `tools/uploadperf` / 变异验证 `make mutcheck` / 回归审计 `make regression-audit`）与「临时程序何时该整合入库」的判据 |
 | [grafana/README.md](./grafana/README.md) | Grafana dashboard 导入说明（`sproxy-dashboard.json`，Prometheus 数据源） |
 

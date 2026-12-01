@@ -20,6 +20,20 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
+// newCacheFilesFixture 是本文件专用夹具：**把池盘上限调大**再交给 newCacheOpsFixture。
+//
+// 为什么必须：newCacheWiringFixture 的池盘 MaxBytes = 1 MiB，而本文件提交的条目是 8 MiB；
+// `buildCachePools` 会 Start 一个淘汰 worker（**启动即刻跑一轮**），于是 8 MiB 条目可能在
+// 断言前被当成超限淘汰掉 ⇒ `GET .../file` 偶发 404「该文件在缓存中没有条目」
+// （实测 `-count=20 -race` 命中 7/20，属真实 flake 而非环境抖动；见
+// docs/testing/flake-ledger.md 条目 L）。调到 64 MiB 后 20 次全绿。
+func newCacheFilesFixture(t *testing.T) (*cacheWiring, *cache.CachedFS) {
+	t.Helper()
+	return newCacheOpsFixture(t, func(cfg *Config) {
+		cfg.CachePools[0].Storages[0].MaxBytes = 64 << 20
+	})
+}
+
 const (
 	testBlobVolume  = "mydisk"
 	testBlobPrefix  = "s"
@@ -79,7 +93,7 @@ func doCacheFiles(t *testing.T, h *Handlers, role, target string) *httptest.Resp
 // （覆盖率/条目数/未解析计数），以及非 secretdata 卷按路径自身聚合。
 func TestCacheFilesAPI_AggregatesSecretdataToOriginalFile(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, nil)
+	w, _ := newCacheFilesFixture(t)
 	pool := w.pool(cacheWiringTestPool)
 	// 整块（8 MiB，覆盖整个原始文件）。
 	commitCacheEntry(t, pool, cache.Entry{
@@ -143,7 +157,7 @@ func TestCacheFilesAPI_AggregatesSecretdataToOriginalFile(t *testing.T) {
 // TestCacheFileGridAPI_MapsLogicalRanges 锁定单文件网格：逻辑区间/填充/物理落点/未解析列表。
 func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, nil)
+	w, _ := newCacheFilesFixture(t)
 	pool := w.pool(cacheWiringTestPool)
 	// 只缓存了 blob 的前 4 MiB（窗口 Part）⇒ 原始文件前 4 MiB done，其余 pending。
 	commitCacheEntry(t, pool, cache.Entry{
@@ -196,7 +210,7 @@ func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
 // TestCacheFileGridAPI_PlainVolumeWithoutResolver 锁定无解析器卷：路径自身即原始文件。
 func TestCacheFileGridAPI_PlainVolumeWithoutResolver(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, nil)
+	w, _ := newCacheFilesFixture(t)
 	pool := w.pool(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,

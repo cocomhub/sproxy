@@ -2,6 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 version: 2
+# 并发上限与分组的**实测依据**（2026-12-01 CI 耗时分析）：
+#   单个 CI 全量跑约 65 runner-min（15 个 job），而每 PR 的关键路径 ≈14min。
+#   此前 gomod 的 open-pull-requests-limit: 10 ⇒ dependabot 一次开 **9 个 PR**，
+#   其 CI 集体排队（实测 5 个 run 同起点：Lint 排队 +468s、Test Sub-Modules +1178s、
+#   SonarQube +1938s），墙钟被拉到 **30–38min**，且把并行会话的功能 PR 一起挤住。
+#   ⇒ 用 `groups` 把同一生态的依赖升到一个 PR，并把上限压到 3：串行排队、单次只跑一份 CI。
 updates:
   - package-ecosystem: "gomod"
     directory: "/"
@@ -15,7 +21,15 @@ updates:
       include: "scope"
     labels:
       - "dependencies"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 3
+    # 同一生态的依赖统一升到一个 PR（dependabot 自动按 semver 兼容性分组，不做跨主版本合并）。
+    groups:
+      gomod-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -27,3 +41,6 @@ updates:
       include: "scope"
     labels:
       - "dependencies"
+    open-pull-requests-limit: 3
+    # 注：`github-actions` **不加 groups**（分组支持面在本仓无法离线取证，且该生态更新量小、
+    # 单 PR 成本低）——只靠 limit 收敛并发即可；无法验证的配置一律不写，避免静默不生效。

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -47,6 +48,10 @@ func TestNewFS_ContainerListDirFailureFailsMount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
+	// 注入短退避基数：本用例断言的是「容器级列目录失败 ⇒ 拒绝挂载」这条**语义**，与
+	// listInner 的退避长度无关；不注入则两轮重试要实等 5s+20s（实测本用例 -race 下 50s，
+	// 是分包前 Test(windows) 的最大单例）。生产默认值不变。
+	opts.listRetryBase = time.Millisecond
 	if merr := fs.MakeDir(ctx, "a"); merr != nil {
 		t.Fatalf("MakeDir: %v", merr)
 	}
