@@ -279,6 +279,12 @@ func TestStorage_Put_StatNotFound_Retries(t *testing.T) {
 	// fake adapter 上传后 Stat 恒报 NotFound（百度最终一致性）→ 有界重试 ≤3 后 ErrTransient
 	ad := &statMissingAdapter{inner: newFakeStorageAdapter()}
 	s := newTestStorage(t, ad)
+	// **必须注入短可见性窗口**：`waitPutVisible` 的默认窗口是 DefaultStatVisibleMaxWait(90s)
+	// = 真实场景「大文件上传后元数据最终一致」的容忍上限，而本用例要断言的是
+	// 「Stat 恒不可见 ⇒ 耗尽 attempt 后 ErrTransient」这条**重试/终态语义**，与窗口长度无关。
+	// 不注入时每个 attempt 都实等 90s（3 × 90s ≈ 290s，CI 上曾占 Test Sub-Modules 的一半）。
+	// 30ms 仍保证「至少轮询一次」：waitPutVisible 先 Stat 再判 deadline，首轮必然发生。
+	s.statVisibleWait = 30 * time.Millisecond
 	_, err := s.Put(context.Background(), "f.txt", strings.NewReader("data"))
 	if !errors.Is(err, ErrTransient) {
 		t.Fatalf("Stat 恒 NotFound 应 ErrTransient, got %v", err)

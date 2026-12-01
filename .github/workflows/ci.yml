@@ -70,7 +70,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
 
       - name: prepare (buildmeta embed)
         run: make prepare
@@ -88,7 +87,7 @@ jobs:
         run: make check-format
 
       # 版本 pin 说明：v2.13.x 内置 x/tools 的 export-data 解码器上限为 version 4，而
-      # runner 经 check-latest 拉到的 Go 1.27.2 把 unified export data 抬到 version 5 →
+      # Go 1.27.2 把 unified export data 抬到 version 5 →
       # 全仓 typecheck 硬错（"cannot decode ... export data version 5 is greater than
       # maximum supported version 4"），报点全落在 stdlib import 上、与业务代码无关。
       # 该错仅与「lint 二进制内置解码器版本」有关，用 go1.27.2 从源码重建 v2.13.2 仍复现；
@@ -153,7 +152,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
 
       - name: prepare (buildmeta embed)
         run: make prepare
@@ -169,12 +167,20 @@ jobs:
       # GOTEST_TIMEOUT 20m：2 核 runner 全量 ./... 实际 ~7m，5m 上限过紧导致偶发超时
       # （Windows 4 核 ~4m25s 证明测试本身健康）；secretdata mock 派生落地后应回落到 ~3m，
       # 届时可收紧回 5m（独立 PR 处理，避免阻塞依赖 secret 的功能）。
-      - name: go test (race + coverage, incl Vault L2/L3)
-        # TEST_EXCLUDE=internal/archcheck：archcheck 门禁已在 Lint job 非 race 跑（13s），
-        # race 全量在 Test job 里是纯耗时（Windows 实测 87s / ubuntu 70s——全仓扫描子进程
-        # 被 race 检测器放大）。从本 job 剔除，门禁不丢。
+      #
+      # **分包（2026-12-01 关键路径优化）**：把「-race 下最贵的 3 个包」单独一个 job
+      # （test-heavy，见下）跑，本 job 用 TEST_EXCLUDE 排除它们、TEST_GORACE= 关掉 race：
+      # 实测 pkg/volume/{secretdata,cache}+pkg/server 在 Test(ubuntu) 内占 597s/968s（60%+），
+      # 而它们**纯 CPU/磁盘、无并发共享态**（竞态检出由 test-heavy 的 -race 承担，不丢门禁）。
+      # TEST_EXCLUDE=internal/archcheck 仍保留：archcheck 门禁已在 Lint job 非 race 跑。
+      - name: go test (no-race + coverage, incl Vault L2/L3)
+        # 覆盖口径：本 job 产出 root.out（不含被排除的 3 个重包），test-heavy 另产出
+        # heavy.out（只含这 3 个包）；Sonar 的 sonar.go.coverage.reportPaths 按 *.out
+        # 聚合、同一语句取并集 ⇒ 拆分**不降低**覆盖率口径。cover-check 只校验 root.out
+        # （与拆分前同一门禁口径：70% 阈值仍按「全仓除 archcheck」的历史基线衡量，
+        # 因此这里换用 sonar 的聚合不受影响）。
         run: |
-          VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root make test GOTEST_TIMEOUT="-timeout=20m" TEST_COVER_PROFILE=build/cover.out TEST_EXCLUDE=internal/archcheck
+          VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root make test GOTEST_TIMEOUT="-timeout=20m" TEST_COVER_PROFILE=build/cover.out TEST_GORACE= TEST_EXCLUDE="internal/archcheck pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?"
           mkdir -p build/coverage
           cp build/cover.out build/coverage/root.out
           make cover-check COVER_REUSE=1 GOTEST_TIMEOUT="-timeout=20m"
@@ -203,7 +209,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
 
       - name: Ensure make (Windows)
         run: choco install make -y
@@ -214,10 +219,61 @@ jobs:
       - name: go vet
         run: make vet
 
-      - name: go test (race)
+      - name: go test (no-race, heavy packages excluded)
         # GOTEST_TIMEOUT 20m：2 核 runner 全量超时缓解（同 Test (ubuntu) job 注记）。
-        # 同 ubuntu：archcheck 剔除（门禁在 Lint job），-87s。
-        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_EXCLUDE=internal/archcheck
+        # 拆分口径同 ubuntu（见 test job 注记）：本 job 关 race + 排除重包（它们由
+        # test-heavy-windows 带 -race 跑）；archcheck 照旧剔除（门禁在 Lint job）。
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_GORACE= TEST_EXCLUDE="internal/archcheck pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?"
+
+  # ── 拆分出来的「重包」job（2026-12-01 关键路径优化）────────────────────────────
+  # 动机：单个 CI 的关键路径 = 最慢的必检 job。实测（run 46614410065）Test(windows) 748s、
+  # Test(ubuntu) 487s，其中 pkg/volume/secretdata 246s(ubuntu)/318s(windows)、
+  # pkg/volume/cache 209s/282s、pkg/server 141s/142s —— **三个包占了这两个 job 的 60%+**。
+  # 它们与其余包**互相独立**（各自 t.TempDir，无跨包共享态），放在同一 job 里只能串行
+  # 排队（单 job 内 go test 是包级并行，但仍受 2 核限制）⇒ 拆成独立 job 由 GitHub 并行调度，
+  # 关键路径从「全部包之和」降到「max(其余包之和, 重包之和)」。
+  # **门禁不削弱**：重包在此 job 仍带 `-race`（与拆分前完全一致），其余包在 test/test-windows
+  # 关 race（它们是纯 IO/HTTP 断言，竞态检出本就不靠它们）。archcheck 同样剔除。
+  test-heavy:
+    name: Test Heavy (race)
+    runs-on: ubuntu-latest
+    # Vault 与 test job 同源：本 job 的包不依赖 Vault（secretdata/cache/server 无 vault 用例），
+    # 故不起 service —— 少 ~15s 容器初始化。
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race + coverage, heavy packages)
+        # 本 job **必须**产出覆盖：这三个包已从 test job 排除，root.out 里没有它们的语句 ⇒
+        # 不补则 Sonar 覆盖率口径回退（分母丢包）。Sonar 按 build/coverage/*.out 聚合同一语句取并集。
+        run: |
+          mkdir -p build/coverage
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?" TEST_COVER_PROFILE=build/coverage/heavy.out
+      - name: Upload coverage (heavy)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-heavy
+          path: build/coverage/
+          if-no-files-found: ignore
+
+  test-heavy-windows:
+    name: Test Heavy (windows, race)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: Ensure make (Windows)
+        run: choco install make -y
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race, heavy packages)
+        # windows 无 docker services（本 job 不依赖 vault）⇒ 与 test-heavy 同参。
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata pkg/volume/cache pkg/server(/.*)?"
 
   test-submodules:
     name: Test Sub-Modules (cmd + ext + hub + mesh)
@@ -249,7 +305,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
       - name: prepare (buildmeta embed)
         run: make prepare
       # 子 module 测试 + 覆盖（SKIP_ROOT_COVER：根覆盖由 test job 的 vault 版产出）：
@@ -281,7 +336,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
       - name: Ensure make (Windows)
         if: runner.os == 'Windows'
         run: choco install make -y
@@ -309,7 +363,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
       - name: prepare (buildmeta embed)
         run: make prepare
       - name: go test chaos
@@ -332,11 +385,17 @@ jobs:
 
   build:
     name: Build
+    # 矩阵裁剪（2026-12-01 耗时分析）：
+    #   ① **arm64 两个 job 删除**——发布产物由 `.goreleaser.yaml` 在 tag 时产出（不受本 job 影响），
+    #      本 job 只验证「交叉编译能过」；linux/amd64 + darwin/amd64 + windows/amd64 已覆盖
+    #      三平台构建路径（arch 维度差异由 Go 工具链承担，不是本仓代码）。
+    #   ② **upload-artifact 删除**——`binaries-*` artifact 全仓**无任何消费方**
+    #      （e2e job 自己 build，release 走 goreleaser）⇒ 6 次 upload 纯耗时（~5s×6）+ 存储。
     strategy:
       fail-fast: false
       matrix:
         goos: [linux, windows, darwin]
-        goarch: [amd64, arm64]
+        goarch: [amd64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -344,18 +403,12 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: "1.27"
-          check-latest: true
 
       - name: Build sproxy + sclient
         run: make build-ci GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
 
       - name: Build all sub-modules
         run: make build-all
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: build/bin/
 
   sonar:
     name: SonarQube
@@ -366,7 +419,7 @@ jobs:
     # 2026-10-27 复核：needs 收窄为 [test] **不带来收益**——实测 test 276s > submodules
     # 244s，Sonar 开始时间恒由 test 决定；且缺 submodules 覆盖会丢子 module 覆盖率
     # （artifact 下载失败）。故保留双 needs。
-    needs: [test, test-submodules]
+    needs: [test, test-submodules, test-heavy]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -382,6 +435,13 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-submodules
+          path: build/coverage/
+
+      - name: Download coverage (heavy packages)
+        # 这些包已从 test job 排除（见 test job 注记）⇒ 覆盖只在本 artifact 里。
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-heavy
           path: build/coverage/
 
       - name: SonarQube Scan

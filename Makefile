@@ -25,6 +25,13 @@ EXE :=
 endif
 GO                 := GOOS=$(GOOS) GOARCH=$(GOARCH) $(RAW_GO)
 GORACE             := -race
+# space 是一个空格（清单类变量 → 正则/列表转换用；注意行尾别带多余空白）。
+empty :=
+space := $(empty) $(empty)
+# TEST_RACE 解析「本次是否带 -race」：TEST_GORACE 未定义（本地默认）= $(GORACE)；显式传入
+# （`make test TEST_GORACE=` 关掉 / `TEST_GORACE=-race` 打开）= 按传入值。**不用 `?=`**——
+# 一旦在文件里赋默认值，$(origin) 就变成 file，无法与「命令行显式传空」区分。
+TEST_RACE = $(if $(filter undefined,$(origin TEST_GORACE)),$(GORACE),$(TEST_GORACE))
 GOTEST_COUNT       ?= -count=1
 GOTEST_TIMEOUT     ?= -timeout=5m
 GOTEST_TIMEOUT_E2E ?= -timeout=30m
@@ -164,16 +171,31 @@ build-ci: prepare
 # 调度开销，且与 test-cover 的 -parallel 默认值不同会**破坏覆盖与测试的编译缓存复用**。
 # TEST_COVER_PROFILE=<path>（CI 用）：把覆盖并入**这一遍**测试（-race 与 -cover 同进程），
 # 免去第二遍全量；本地不设 ⇒ 行为不变（不带 -coverprofile）。
-# TEST_EXCLUDE=<包模式>（CI 用）：从 ./... 剔除（go list | grep -v）——如 archcheck（其门禁
-# 已在 Lint job 非 race 跑，race 全量在 Test job 里纯耗时）。本地不设 ⇒ 行为不变。
+# TEST_GORACE=<flags>（CI 用）：替换默认的 `-race`（如 `TEST_GORACE=` = 关闭竞态检测）。
+# 用于**竞态无关的排除包**（如 `pkg/volume/secretdata` 这类 -race 下纯耗时 +4× 的重包）：
+# 竞态检出由另一个带 -race 的 job 保留，不劳全仓都付 race 编译/运行开销。本地不设 ⇒ 行为不变。
+#
+# CI 的**分包**（2026-12-01）：
+#   - `TEST_INCLUDE=<空格分隔正则片段>` ⇒ 只跑匹配的包（片段拼在 `github.com/cocomhub/sproxy/`
+#     之后，锚定行尾；子包用 `.*`，如 `pkg/server/.*`）；
+#   - `TEST_EXCLUDE=<空格分隔正则片段>` ⇒ 从 ./... 剔除匹配的包（同上，锚定）。
+#   两者互斥使用（都空 = 跑全量，本地默认）。实现上**不做** `./pkg/a/... ./pkg/b/...` 直接
+#   传参（go test 的 `-coverprofile` 必须单包，通配会报错），而是先 `go list` 展开成扁平包列表
+#   ⇒ 覆盖率仍可单文件产出（Sonar 聚合同一份）。
+# TEST_GORACE=<flags>（CI 用）：替换默认的 `-race`（`TEST_GORACE=` = 关闭竞态检测）。
+#   用于「无需竞态的排除包」：竞态检出由留 -race 的那个 job 承担，避免全仓都付 race 开销。
+TEST_FILTER =
+ifneq ($(strip $(TEST_INCLUDE)),)
+TEST_FILTER = | grep -E '^github[.]com/cocomhub/sproxy/($(subst $(space),|,$(strip $(TEST_INCLUDE)))$$)'
+endif
+ifneq ($(strip $(TEST_EXCLUDE)),)
+TEST_FILTER = | grep -vE '^github[.]com/cocomhub/sproxy/($(subst $(space),|,$(strip $(TEST_EXCLUDE)))$$)'
+endif
 test: prepare
-	@if [ -n "$(TEST_EXCLUDE)" ]; then \
-		echo "=== make test（排除 $(TEST_EXCLUDE)）==="; \
-		pkgs=$$($(RAW_GO) list ./... | grep -vE '^github[.]com/cocomhub/sproxy/$(TEST_EXCLUDE)$$' | tr '\n' ' '); \
-		$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) $(if $(TEST_COVER_PROFILE),-coverprofile=$(TEST_COVER_PROFILE)) $(GOTAGS) $$pkgs; \
-	else \
-		$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) $(if $(TEST_COVER_PROFILE),-coverprofile=$(TEST_COVER_PROFILE)) $(GOTAGS) ./...; \
-	fi
+	@g='$(TEST_RACE)'; \
+	pkgs=$$($(RAW_GO) list ./... $(TEST_FILTER) | tr '\n' ' '); \
+	echo "=== make test (gorace=$$g, pkgs=$$(echo $$pkgs | wc -w)) ==="; \
+	$(GO) test $$g $(GOTEST_COUNT) $(GOTEST_TIMEOUT) $(if $(TEST_COVER_PROFILE),-coverprofile=$(TEST_COVER_PROFILE)) $(GOTAGS) $$pkgs
 
 .PHONY: test-ci test-cover
 test-ci test-cover: prepare

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -529,6 +530,9 @@ func TestNormalizeContainerNames_InvalidatesSnapshotOnPartialFailure(t *testing.
 		t.Fatalf("写占位快照: %v", werr)
 	}
 	// 让第二次 rename 失败（b 容器），制造「部分成功后失败」
+	// 短退避基数：本用例断言「失败路径也必须失效快照」，与退避长度无关；不注入则每轮
+	// rename 重试要实等 2s→4s→8s→16s（-race 下本用例 33s，是分包前的大头之一）。
+	sfs.opts.ContainerMoveRetryBase = time.Millisecond
 	sfs.inner = &failOnSecondRenameFS{FS: sfs.inner}
 	moved, _, merr := sfs.NormalizeContainerNames(ctx, false)
 	if merr == nil {

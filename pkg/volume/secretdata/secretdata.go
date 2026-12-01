@@ -198,6 +198,10 @@ type Options struct {
 	// ContainerMoveRetryBase 是容器改名失败**指数退避的基数**（0 ⇒ containerMoveRetryInterval）。
 	// 仅为测试缩短等待而暴露（生产不设，走默认）。
 	ContainerMoveRetryBase time.Duration
+	// listRetryBase 是**装配期列目录退避的基数**（0 ⇒ defaultListInnerRetryBase，即生产 5s/20s）。
+	// 同 ContainerMoveRetryBase：结构体私有字段，仅供测试注入短退避——否则任一
+	// 「注入 ListDir 失败」的用例都要真实等 5s+20s（实测单例 50s，是分包前 Test(windows) 的大头）。
+	listRetryBase time.Duration
 
 	// MetaCacheDir 是装配期 meta blob 的**本机磁盘密文缓存**目录（空 = 禁用，默认零回归）。
 	// 外部卷每读一个 meta 都要起一次下载 CLI 并落随机临时目录（Close 即删）⇒ 每次重启
@@ -3103,36 +3107,43 @@ func maxParallelLoads(alg *shardseal.Algorithm) int {
 // NumCPU)）全并行，1.2 万 blob 规模的卷挂载时必被限流 ⇒ 卷装配 fail-closed ⇒ 服务起不来。
 const maxContainerScanParallel = 4
 
+// defaultListInnerRetryBase 是 listInner 退避重试的**基数**（第 n 轮等待 n² × base ⇒ 5s、 20s）。
+// 仅用于装配期对外部卷限流/抖动容忍；本地（LocalFS 注入失败）虽然也走这条路径，但那是
+// **测试**场景 ⇒ 测试用 `Options.listRetryBase` 注入短基数，不靠缩短生产窗口。
+const defaultListInnerRetryBase = 5 * time.Second
+
+// listInnerEntries 做一次装配期列举：优先轻量列举（只取名字，不补 size），其余回退 ListDir。
+func (s *SecretdataFS) listInnerEntries(ctx context.Context, container string) ([]syncpkg.Entry, error) {
+	// 装配期只做名称分类（hasFileMeta / ClassifyName），**不需要**精确 size；外部卷补齐
+	// size 是逐批 `meta` CLI 调用（1.2 万 blob ⇒ 数百次 + 限流 31034）⇒ 优先轻量列举。
+	if nl, ok := syncpkg.AssertNameLister(s.inner); ok {
+		return nl.ListDirNames(ctx, container)
+	}
+	// 本地卷（LocalFS）本来就不需要轻量列举（列举不补 size）⇒ 静默；
+	// 只有外部卷才告警（那意味着会逐条触发批量 meta，启动显著变慢）。
+	if _, isLocal := s.inner.(*syncpkg.LocalFS); !isLocal {
+		nameListerUnsupported.Do(func() {
+			slog.Warn("装配期轻量列举不可用（回调 ListDir：外部卷将逐条补 size，启动变慢）",
+				"inner", fmt.Sprintf("%T", s.inner))
+		})
+	}
+	return s.inner.ListDir(ctx, container)
+}
+
 // listInner 列容器，并对**非 NotExist** 的失败做退避重试（外部卷限流/网络抖动属瞬时，
 // fail-closed 只在重试耗尽后才生效——保留「拒绝不完整视图挂载」的安全语义）。
 func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncpkg.Entry, error) {
-	// 装配期只做名称分类（hasFileMeta / ClassifyName），**不需要**精确 size；外部卷补齐
-	// size 是逐批 `meta` CLI 调用（1.2 万 blob ⇒ 数百次 + 限流 31034）⇒ 优先轻量列举。
-	list := func(c context.Context) ([]syncpkg.Entry, error) {
-		if nl, ok := syncpkg.AssertNameLister(s.inner); ok {
-			return nl.ListDirNames(c, container)
-		}
-		// 本地卷（LocalFS）本来就不需要轻量列举（列举不补 size）⇒ 静默；
-		// 只有外部卷才告警（那意味着会逐条触发批量 meta，启动显著变慢）。
-		if _, isLocal := s.inner.(*syncpkg.LocalFS); !isLocal {
-			nameListerUnsupported.Do(func() {
-				slog.Warn("装配期轻量列举不可用（回调 ListDir：外部卷将逐条补 size，启动变慢）",
-					"inner", fmt.Sprintf("%T", s.inner))
-			})
-		}
-		return s.inner.ListDir(c, container)
+	base := s.opts.listRetryBase
+	if base <= 0 {
+		base = defaultListInnerRetryBase
 	}
 	var lastErr error
 	for attempt := range 3 {
-		if attempt > 0 {
-			d := time.Duration(attempt*attempt) * 5 * time.Second // 5s, 20s
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(d):
-			}
+		// 第 n 轮前等待 n² × base（默认 5s、20s）。
+		if attempt > 0 && !sleepCtx(ctx, time.Duration(attempt*attempt)*base) {
+			return nil, ctx.Err()
 		}
-		entries, err := list(ctx)
+		entries, err := s.listInnerEntries(ctx, container)
 		if err == nil {
 			return entries, nil
 		}

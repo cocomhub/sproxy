@@ -1,0 +1,110 @@
+<!--
+Copyright 2026 The Cocomhub Authors. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# CI 关键路径与耗时治理
+
+> 目的：把「CI 为什么慢」的**测量方法与实测基线**沉淀下来，后续优化不必重新取证。
+> 配套：`docs/testing/flake-ledger.md`（flake 处置）、`docs/archive/ci-throughput-optimization-series.md`
+> （2026-10-27 五批优化的历史结论与「已验证不做」的候选）。
+
+## 1. 关键路径怎么算（不要看 workflow 总时长以外的东西）
+
+参考 run：`46614410065`（master，2026-12-01）。**workflow 墙钟 ≈ 关键路径**：从 run 创建到
+**最后一个 job 结束**，不是各 job 耗时之和。
+
+取证命令（**只用官方 API，别靠日志猜**）：
+
+```bash
+# ① 每个 job 的排队时间与耗时（queue = started_at - run.created_at）
+gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs --paginate \
+  --jq '.jobs[] | [.name, .started_at, .completed_at] | @tsv'
+
+# ② 单 job 内各 step 的耗时（定位「哪个 step 慢」）
+gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs \
+  --jq '.jobs[]|select(.name=="Test (windows)")|.steps[]|[.name,.started_at,.completed_at]|@tsv'
+
+# ③ 单包耗时（job 日志里的 `ok <pkg> <dur>` 行，按 dur 排序）
+gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs | grep -E '^.+ok\s+\S+\s+[0-9.]+s'
+```
+
+**只看 `run.updated_at - created_at` 会漏掉「排队」**：worker 不足时 job 的 `started_at` 会晚于
+`created_at` 数百秒（实测 dependabot 并发时 Lint 排队 +468s、SonarQube +1938s）。
+
+## 2. 2026-12-01 基线（优化前）
+
+| 指标 | 值 |
+| --- | --- |
+| 关键路径（master / 功能 PR 中位数） | **857s / 752s**（≈14min，近 3 周稳定 13–15min） |
+| 各 job runner-min 合计 | 61–69 min |
+| **排队型长跑**（dependabot 一次开 9 个 PR） | 墙钟 **30–38min** |
+| 最长 job | `Test (windows)` 748s，`Test Sub-Modules` 588s，`Test (ubuntu)` 487s |
+| 最后结束的 job | 功能 PR = `Test (windows)`；master = `SonarQube`（needs 3 个测试 job 后才开始） |
+
+### 各 job 内耗时（run 46614410065）
+
+| job | 总 | 主要 step |
+| --- | --- | --- |
+| Test (windows) | 748s | `go test (race)` **612s** + go vet 50s + setup-go 39s |
+| Test Sub-Modules | 588s | `test-cover-all` **555s** |
+| Test (ubuntu, +Vault) | 487s | `go test (race+cover)` **430s** + vet 26s |
+| E2E (windows / ubuntu) | 381s / 255s | `go test e2e` 241s / 189s |
+| UI E2E | 336s | Playwright e2e **255s** |
+| Lint | 266s | `lint-all` 105s + check-format 63s + lint 52s + deadcode 15s |
+| Chaos | 271s | fuzz **217s**（6 目标 30s×3 + 15s×3）+ chaos 39s |
+| Build ×6 | 44–106s | 交叉编译 |
+| SonarQube | 262s | scan **228s** |
+
+### 各包 self-time（-race，按 job 日志）
+
+Test(ubuntu)：`pkg/volume/secretdata` **246.7s**、`pkg/volume/cache` **208.8s**、
+`pkg/server` **141.5s** —— 三包占该 job 全部包耗时的 **60%+**（其余 126 包合计 371s）。
+
+Test Sub-Modules：`pkg/volume/ext/baidupcs` **292.6s**，其余 18 个模块合计 262s
+（`cmd/sproxy` 99s、`cmd/sclient` 64s、mongo 23s，其余 <15s）。
+
+## 3. 已定位的「纯浪费」与修法
+
+| 现象 | 根因（证据） | 修法 |
+| --- | --- | --- |
+| baidupcs 292s | `TestStorage_Put_StatNotFound_Retries` 未注入 `statVisibleWait`，`waitPutVisible` 默认 90s × 3 attempt ≈ **289s**（单例占整包 99%） | 用例内注入 30ms（断言的是「重试耗尽 ⇒ ErrTransient」语义，与窗口长度无关）⇒ **6s** |
+| secretdata 246s | `listInner` 中的 `ListDir` 失败用例（如 `TestNewFS_ContainerListDirFailureFailsMount` 50s）要实等 5s+20s 退避 | 新增 `Options.listRetryBase`（结构体私有，仅测试注入 1ms）；生产默认 5s/20s 不变 ⇒ **50s → 2.7s** |
+| secretdata 迁移用例 33s | `TestNormalizeContainerNames_InvalidatesSnapshotOnPartialFailure` 走 rename 退避 2s→4s→8s→16s | 注入 `ContainerMoveRetryBase=1ms`（该注入点早已存在）⇒ **2.9s** |
+| Test Sub-Modules 555s | 单 job 串行跑 19 个模块 | 见 §4（拆 job） |
+| dependabot 30–38min | gomod `open-pull-requests-limit: 10` ⇒ 一次 9 个 PR 并发排队 | `groups`（minor+patch 合成一个 PR）+ limit 3 |
+| Build ×6 / binaries artifact | `binaries-*` artifact **全仓无消费方**（e2e 自己 build，release 走 goreleaser） | 删 arm64 两矩阵 + 删 upload-artifact（保留 3 平台 amd64 交叉编译验证） |
+| setup-go 6–39s ×15 job | `check-latest: true` 每次查网络（即便已缓存工具链） | 去掉（工具链版本由 `go-version: "1.27"` + setup-go 缓存保证） |
+
+## 4. 结构改造：把「重包」拆成独立 job
+
+**判据**：两个 job 的包集合**互不依赖**（各自 `t.TempDir()`，无跨包共享态）时，拆 job 的收益
+是把关键路径从「全部包耗时之和」降到「max(两侧之和)」。
+
+- `test` / `test-windows`（必检，保留原 context 名）：**关 race**，`TEST_EXCLUDE` 掉
+  `pkg/volume/secretdata`、`pkg/volume/cache`、`pkg/server(/.*)?`；
+- `Test Heavy (race)` / `Test Heavy (windows, race)`（新增必检）：**只跑这 3 个重包，保留 -race**；
+- 竞态检出强度不变（拆分前也只有这些包在 -race 下被真正压测），其余包本就是 IO/HTTP 断言。
+
+**覆盖率口径不变**：`test` 产出 `root.out`（不含重包）、`test-heavy` 产出 `heavy.out`（只含重包），
+`sonar.go.coverage.reportPaths=build/coverage/*.out` 按同一语句取并集。`cover-check` 仍只校验
+`root.out`（70% 阈值）——实测拆分后 root.out = 76.8%（拆分前全仓 80.1%，重包 84.5%），
+**高于阈值**，无需调整 `COVER_THRESHOLD`。
+
+**新增 job 必须同步**：
+1. `master` ruleset 的 `required_status_checks`（否则「必检」名不匹配 ⇒ PR 永远不满足检查）；
+2. `ci-docs-only.yml` 的同名占位 job（否则纯文档 PR 的占位检查不全 ⇒ 卡合并）；
+3. 本文件 §2 基线表（让下次优化的对照仍然有效）。
+
+## 5. 复用手法
+
+- **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
+  拆 job）。两者对策完全不同，混在一起改会各改一半。
+- **单例自证**：定位到具体用例后，用 `go test -run '^TestX$'` 单跑计时（实测：
+  baidupcs 包 293s → 单例 290s ⇒ 99% 在一条用例里）。
+- **注入而非拉长**：等待类断言一律「注入短窗口」，绝不放宽生产默认值（与
+  `docs/testing/virtual-time-conversions.md`、R14/R63 门禁一致）。
+- **变异验证**：注入型改动同样要保持「能变红」——如 baidupcs 用例把 adapter 的 Stat 改成可见 ⇒
+  必须红（实测已命中）。
+- **别只看总时长**：`-race` 与 `-coverprofile` 都改变 go test 缓存 key，第二遍必重跑
+  （`docs/archive/ci-throughput-optimization-series.md` §关键认知 1）。
