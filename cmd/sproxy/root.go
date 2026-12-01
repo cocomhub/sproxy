@@ -38,6 +38,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/syncexec"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/telemetry"
@@ -1692,6 +1693,27 @@ func (rt *runServerRuntime) boot(cancel context.CancelFunc) error {
 	return nil
 }
 
+// reverifyInto 在（可能被装饰的）卷视图上执行一次重校验。
+//
+// ★ 必须沿 `Inner()` **逐层下探**（2026-12-01 实测缺口）：`VolumeView()` 返回的是
+// `trusted.Guard/Wrap` → `capacity` → `cache` 等装饰链的**最外层**，而这些装饰器**不实现**
+// `ReverifyEntry`（能力只在最内层的 secretdata FS 上）。
+// 旧实现直接对最外层做类型断言 ⇒ 断言恒失败 ⇒ 291 条 `blob_pending_verify` 全部报
+// 「卷不支持重校验能力（需人工处理）」，attempts 涨到上限（4）却**永远无法收敛**。
+//
+// 语义：找不到能力 ⇒ **返回错误**（退避重试、达上限转人工，绝不静默成功）；
+// 下层错误**原样上抛**（供 `recordFailure` 记入 `last_error`，人工可查）。
+func reverifyInto(fsys syncpkg.FS, ctx context.Context, rel string) error {
+	leaf := syncpkg.Innermost(fsys)
+	rv, ok := leaf.(interface {
+		ReverifyEntry(ctx context.Context, rel string) error
+	})
+	if !ok {
+		return fmt.Errorf("卷视图（含装饰链）不支持重校验能力（需人工处理）")
+	}
+	return rv.ReverifyEntry(ctx, rel)
+}
+
 // reverifyPendingBlob 返回「写入时远端不可见」待复核事项的重试实现
 // （`pkg/server/issues` 的 `KindBlobPendingVerify` 执行器，2026-11-17）。
 //
@@ -1703,12 +1725,6 @@ func reverifyPendingBlob(vols *registry.Set) func(ctx context.Context, volume, r
 		if !ok || fsys == nil {
 			return fmt.Errorf("卷 %q 的视图不可用（需人工处理）", volume)
 		}
-		rv, ok := fsys.(interface {
-			ReverifyEntry(ctx context.Context, rel string) error
-		})
-		if !ok {
-			return fmt.Errorf("卷 %q 不支持重校验能力（需人工处理）", volume)
-		}
-		return rv.ReverifyEntry(ctx, rel)
+		return reverifyInto(fsys, ctx, rel)
 	}
 }
