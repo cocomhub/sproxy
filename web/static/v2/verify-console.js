@@ -7,6 +7,23 @@
 
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
 
@@ -87,7 +104,7 @@
     if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
     api.json('POST', '/api/verify', { body: body, contentType: 'application/json' })
       .then(function (resp) { render(normalizeReport(resp)); })
-      .catch(function (e) { banner('巡检失败：' + (e.message || e), 'warn'); })
+      .catch(function (e) { banner(errText(e, '巡检'), 'warn'); })
       .then(function () { if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; } });
   }
 

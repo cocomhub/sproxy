@@ -8,15 +8,34 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
   var fmt = typeof window === 'undefined' ? null : window.sharedFormat;
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
 
-  function banner(text, kind) {
+  /** `tech` 为技术原文，放 title（用户看到用户语言，排障仍可取原文）。 */
+  function banner(text, kind, tech) {
     var box = el('v2-vl-state');
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text || '';
+    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
   function pct(used, total) {
@@ -149,7 +168,7 @@
     banner('');
     return api.json('GET', '/api/volumes')
       .then(function (body) { render(normalizeVolumes(body)); })
-      .catch(function (e) { render([]); banner('卷列表读取失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { render([]); banner(errText(e, '卷列表读取'), 'warn', errTech(e)); });
   }
 
   function loadUser() {
@@ -164,7 +183,7 @@
     api.json('POST', path).then(function () {
       if (window.v2toast) { window.v2toast('ok', name ? ('已刷新 ' + name) : '已刷新全部卷'); }
       load();
-    }).catch(function (e) { banner('刷新失败：' + (e.message || e), 'warn'); });
+    }).catch(function (e) { banner(errText(e, '刷新'), 'warn', errTech(e)); });
   }
 
   function normalizeSecrets(body) {
@@ -245,7 +264,7 @@
         }
         if (window.v2toast) { window.v2toast('ok', '已创建 secret ' + (res.name || name)); }
         loadSecrets();
-      }).catch(function (e) { secBanner('创建失败：' + (e.message || e), 'warn'); });
+      }).catch(function (e) { secBanner(errText(e, '创建'), 'warn'); });
     });
   }
 
@@ -260,7 +279,7 @@
         if (window.v2toast) { window.v2toast('ok', '已删除 ' + name); }
         loadSecrets();
       })
-      .catch(function (e) { secBanner('删除失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { secBanner(errText(e, '删除'), 'warn'); });
     });
   }
 
@@ -275,7 +294,7 @@
         if (window.v2toast) { window.v2toast('ok', '已删除卷 ' + name); }
         load(); loadUser();
       })
-      .catch(function (e) { banner('删除卷失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { banner(errText(e, '删除卷'), 'warn', errTech(e)); });
     });
   }
 
@@ -332,7 +351,7 @@
       }).then(function () {
         if (window.v2toast) { window.v2toast('ok', '已创建卷 ' + name); }
         load(); loadUser();
-      }).catch(function (e) { banner('创建卷失败：' + (e.message || e), 'warn'); });
+      }).catch(function (e) { banner(errText(e, '创建卷'), 'warn', errTech(e)); });
     });
     var n = wrap.querySelector('#v2-vc-name');
     if (n) { n.focus(); }

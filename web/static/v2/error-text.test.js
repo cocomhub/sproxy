@@ -34,17 +34,19 @@ test('classify：鉴权 / 不存在 / 限流分别归类', () => {
   assert.strictEqual(err.classify('429 too many requests').kind, 'ratelimit');
 });
 
-test('classify：未知错误保留原文并加操作前缀（不编造）', () => {
+test('classify：未知错误正文只说失败，原文只进 tech（不糊英文到页面）', () => {
   const a = err.classify('weird backend exploded', '删除');
   assert.strictEqual(a.kind, 'error');
-  assert.strictEqual(a.text, '删除失败：weird backend exploded');
+  // 用户面不出现服务端英文原文（2026-11-30 定稿：原文只在 title/诊断里）。
+  assert.strictEqual(a.text, '删除失败');
   assert.strictEqual(a.tech, 'weird backend exploded');
 
   const b = err.classify('weird backend exploded');
-  assert.strictEqual(b.text, '操作失败：weird backend exploded');
+  assert.strictEqual(b.text, '操作失败');
 
   const c = err.classify('');
   assert.strictEqual(c.text, '操作失败');
+  assert.strictEqual(c.tech, '');
 });
 
 test('classify：值里的引号与换行被归一（服务端 fmt 输出常带）', () => {
@@ -68,4 +70,27 @@ test('format：有 hint 时拼接，hint 在前导文案之后', () => {
     err.format({ text: '未启用同步任务', hint: '配置 sync 后可用。' }),
     '未启用同步任务 —— 配置 sync 后可用。');
   assert.strictEqual(err.format(null), '');
+});
+
+test('classify：形态分类保留操作名（否则用户不知道是哪次操作没成）', () => {
+  const a = err.classify('待处理事项未装配', '扫描');
+  assert.strictEqual(a.kind, 'disabled');
+  assert.strictEqual(a.text, '扫描：该功能在当前服务端未启用');
+  // 不保留操作名时只说能力未启用。
+  assert.strictEqual(err.classify('待处理事项未装配').text, '该功能在当前服务端未启用');
+  // 完全未知的错误走「操作失败」兜底（带操作名，不带原文）。
+  assert.strictEqual(err.classify('backend 500', '加载').text, '加载失败');
+});
+
+test('describe：一行式入口返回 text/tech/retryable/kind', () => {
+  const a = err.describe(new Error('sync not configured'), '同步任务加载');
+  assert.strictEqual(a.kind, 'disabled');
+  assert.match(a.text, /未启用同步任务/);
+  assert.strictEqual(a.tech, 'sync not configured');
+  assert.strictEqual(a.retryable, false);
+
+  // 字符串 / null 都接受（catch 里可能拿到非 Error）。
+  assert.strictEqual(err.describe('task not found').kind, 'notfound');
+  assert.strictEqual(err.describe(null).kind, 'error');
+  assert.strictEqual(err.describe(null).text, '操作失败');
 });

@@ -9,6 +9,23 @@
   if (typeof document === 'undefined') { return; }
   var api = window.v2api, creds = window.sharedCreds;
   if (!api || !creds) { return; }
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
 
@@ -119,7 +136,7 @@
         loadTunnel();
         if (window.v2filesView) { window.v2filesView.load(); }
       })
-      .catch(function (e) { banner('登录失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { banner(errText(e, '登录'), 'warn'); });
   }
 
   function toggleRegister(force) {
@@ -184,7 +201,7 @@
       })
       .catch(function (e) {
         if (box) { box.textContent = ''; }
-        banner('注册失败：' + (e.message || e), 'warn');
+        banner(errText(e, '注册'), 'warn');
       });
   }
 
@@ -231,7 +248,7 @@
         window.v2toast('ok', '删除默认方式已保存：' + (mode === 'hard' ? '直接删除' : '软删进回收站') +
           (skipConfirm ? '（已跳过二次确认）' : ''));
       }
-    }).catch(function (e) { banner('保存失败：' + (e.message || e), 'warn'); }); };
+    }).catch(function (e) { banner(errText(e, '保存'), 'warn'); }); };
     // 「直接删除」= 关闭安全能力（页面删除不再进回收站）⇒ 必须先确认；软删直接保存。
     if (mode !== 'hard') { commit(); return; }
     if (!window.v2confirm) { sel.value = 'soft'; return; }
@@ -257,7 +274,7 @@
       body: new TextEncoder().encode(JSON.stringify({ web_tunnel: !!cb.checked })),
       contentType: 'application/json'
     }).then(function () { toast('ok', '隧道开关已保存'); })
-      .catch(function (e) { banner('保存隧道开关失败：' + (e.message || e), 'warn'); });
+      .catch(function (e) { banner(errText(e, '保存隧道开关'), 'warn'); });
   }
 
   function open() {

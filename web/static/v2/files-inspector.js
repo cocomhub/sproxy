@@ -10,6 +10,23 @@
   if (!api || !f) { return; }
 
   var state = { name: '', file: null, tab: 'info', loaded: {} };
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function el(id) { return document.getElementById(id); }
   function enc(s) { return encodeURIComponent(s); }
@@ -100,7 +117,7 @@
       state.loaded.meta = false;
       var ed = el('v2-meta-edit'); if (ed) { ed.value = ''; }
       loadMeta();
-    }).catch(function (e) { setPane('v2-meta-state', 'error', '保存失败：' + (e.message || e)); });
+    }).catch(function (e) { setPane('v2-meta-state', 'error', errText(e, '保存')); });
   }
 
   function loadMeta() {
@@ -119,7 +136,7 @@
       })
       .catch(function (err) {
         pre.textContent = '—';
-        setPane('v2-meta-state', 'error', 'Meta 加载失败：' + (err.message || err));
+        setPane('v2-meta-state', 'error', errText(e, 'Meta 加载'));
       });
   }
 
@@ -167,7 +184,7 @@
         });
       })
       .catch(function (err) {
-        box.textContent = '版本加载失败：' + (err.message || err);
+        box.textContent = errText(e, '版本加载');
         box.className = 'muted';
       });
   }
@@ -237,7 +254,7 @@
         });
       })
       .catch(function (err) {
-        box.textContent = '分享列表加载失败：' + (err.message || err);
+        box.textContent = errText(e, '分享列表加载');
         box.className = 'muted';
       });
   }

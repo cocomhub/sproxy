@@ -11,6 +11,23 @@
   var KEY = 'sproxy_v2_pending_upload';
   var DB = 'sproxy_v2_handles';
   var STORE = 'handles';
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
 
   function load() {
     try {
@@ -104,7 +121,7 @@
           if (window.v2uploadResume) { return window.v2uploadResume(file, rec.dir || ''); }
         });
       }).catch(function (e) {
-        if (window.v2toast) { window.v2toast('warn', '续传失败：' + (e.message || e)); }
+        if (window.v2toast) { window.v2toast('warn', errText(e, '续传')); }
       });
       return;
     }

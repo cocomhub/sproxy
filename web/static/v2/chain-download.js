@@ -9,6 +9,23 @@
 (function () {
   var api = typeof window === 'undefined' ? null : window.v2api;
 
+  /**
+   * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
+   * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
+   * 未加载时降级为原文拼接（不静默吞错）。
+   */
+  /** 技术原文（放 title，排障线索不丢）。 */
+  function errTech(e) {
+    var core = window.v2errorText;
+    return core ? core.describe(e).tech : ((e && e.message) || '');
+  }
+
+  function errText(e, op) {
+    var core = window.v2errorText;
+    if (!core) { return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''); }
+    return core.describe(e, op).text;
+  }
+
   /** 解析每行 `URL` 或 `URL<TAB>文件名`（与旧页/CLI 一致）；空行与 # 注释忽略。 */
   function parseLines(text) {
     var out = [];
@@ -81,7 +98,7 @@
       toast('ok', '已创建链式下载组：' + name);
       if (window.v2chainRun) { window.v2chainRun({ groupID: gid, archiveName: archiveName, autoArchive: autoArchive }); }
       var ta = el('v2-chain-urls'); if (ta) { ta.value = ''; }
-    }).catch(function (e) { toast('bad', '创建失败：' + (e.message || e)); });
+    }).catch(function (e) { toast('bad', errText(e, '创建')); });
   }
 
   var inited = false;
