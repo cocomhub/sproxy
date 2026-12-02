@@ -179,9 +179,7 @@ func (m *tierManager) scanWarmVolumes() {
 	}
 	owner := normalizeOwner("")
 	for _, fromVol := range warmVols {
-		h.logger.Info("WARMSCAN-DBG", "from", fromVol, "owner", owner)
 		toVol := m.pickColdTarget(owner, fromVol)
-		h.logger.Info("WARMSCAN-DBG2", "to", toVol)
 		if toVol == "" {
 			continue
 		}
@@ -272,7 +270,7 @@ func tierThresholds(policy TierPolicyConfig, sourceTier string) (maxAge time.Dur
 	maxAge = policy.MaxAgeHot
 	minSize = policy.MinSizeHot
 	if sourceTier == "warm" {
-		maxAge = policy.MaxAgeHot // MUT2
+		maxAge = policy.MaxAgeWarm
 		minSize = policy.MinSizeWarm
 	}
 	return maxAge, minSize
