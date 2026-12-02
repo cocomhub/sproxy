@@ -19,6 +19,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,6 +33,14 @@ import (
 // issuesRoutePrefix 是本域路由组前缀（R38 门禁依赖该常量的字面量）。
 const issuesRoutePrefix = "/api"
 
+// 事项操作的**业务语义审计动作**（R35-b：变更型路由必须留下业务审计）。
+// 2026-12 接线审计发现这两条 POST 路由此前只登记了「审计」的措辞却没有实际埋点
+// （handleResolve 的注释写着「记录说明，留审计」，但代码里没有任何审计调用）。
+const (
+	auditActionIssueResolve = "issue_resolve"
+	auditActionIssueScan    = "issue_scan"
+)
+
 // IssuesAPI 是事项的 HTTP 接口层（持有 IssueCenter 与可选的**手动扫描**回调）。
 //
 // 并发语义：路由在 `RegisterRoutes` 期注册（此时 center 尚未就绪——它依赖卷装配结果），
@@ -41,11 +50,33 @@ type IssuesAPI struct {
 	mu      sync.RWMutex
 	center  *IssueCenter
 	scanner func(ctx context.Context) ScanStats
+	// auditor 是业务审计记录回调（装配根注入 Handlers.RecordAudit；nil = 不记审计）。
+	auditor func(ctx context.Context, evt AuditEvent)
 }
 
 // NewIssuesAPI 构造 HTTP 面（center 为 nil 时所有端点返回 503，便于"未装配"可观测）。
 func NewIssuesAPI(center *IssueCenter) *IssuesAPI {
 	return &IssuesAPI{center: center}
+}
+
+// SetAuditor 注入业务审计记录回调（装配根调用；nil = 不记审计）。
+func (a *IssuesAPI) SetAuditor(fn func(ctx context.Context, evt AuditEvent)) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.auditor = fn
+	a.mu.Unlock()
+}
+
+// audit 在持有锁的快照上发审计（未注入 = 静默跳过）。
+func (a *IssuesAPI) audit(ctx context.Context, evt AuditEvent) {
+	a.mu.RLock()
+	fn := a.auditor
+	a.mu.RUnlock()
+	if fn != nil {
+		fn(ctx, evt)
+	}
 }
 
 // SetCenter 发布事项中枢（装配根在卷装配完成后调用）。
@@ -82,6 +113,7 @@ func (a *IssuesAPI) snapshot() (*IssueCenter, func(ctx context.Context) ScanStat
 func (a *IssuesAPI) Routes() []router.Route[http.HandlerFunc] {
 	return []router.Route[http.HandlerFunc]{
 		{Method: "GET", Path: "/issues", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleList},
+		{Method: "GET", Path: "/issues/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleStats},
 		{Method: "GET", Path: "/issues/detail", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleDetail},
 		{Method: "POST", Path: "/issues/resolve", Server: router.ClassAuth, Local: router.ClassTunnel, Mutating: true, H: a.handleResolve},
 		{Method: "POST", Path: "/issues/scan", Server: router.ClassAuth, Local: router.ClassTunnel, Mutating: true, H: a.handleScan},
@@ -124,6 +156,25 @@ func (a *IssuesAPI) handleList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleStats 返回事项状态计数（供概览卡片）。
+//
+// 为什么单独一个端点（2026-12 接线审计）：`web/static/app.js` 的概览卡片一直请求
+// `GET /api/issues/stats`（取 `{stats: {...}}` 渲染「待处理/需人工」两张卡），
+// 但服务端**从未实现该端点** —— 调用恒 404，卡片永远显示 0（有未处理事项也看不到）。
+// 直接改为拉 `/issues` 全量列表代价更大（可能上千条 item），故补一个只回计数的轻端点。
+func (a *IssuesAPI) handleStats(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.snapshot()
+	if a == nil || c == nil || c.Manager() == nil {
+		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
+		return
+	}
+	stats := map[string]int{}
+	for st, n := range c.Manager().Stats() {
+		stats[string(st)] = n
+	}
+	httpjson.Send(w, http.StatusOK, map[string]any{"stats": stats})
+}
+
 func (a *IssuesAPI) handleDetail(w http.ResponseWriter, r *http.Request) {
 	c, _ := a.snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
@@ -161,9 +212,17 @@ func (a *IssuesAPI) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !c.Manager().Resolve(id, note) {
+		a.audit(r.Context(), AuditEvent{
+			Action: auditActionIssueResolve, ObjectType: "issue", Object: id,
+			Result: AuditResultError, Detail: "事项不存在",
+		})
 		httpjson.SendError(w, http.StatusNotFound, "事项不存在")
 		return
 	}
+	a.audit(r.Context(), AuditEvent{
+		Action: auditActionIssueResolve, ObjectType: "issue", Object: id,
+		Result: AuditResultSuccess, Detail: note,
+	})
 	httpjson.Send(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -192,6 +251,12 @@ func (a *IssuesAPI) handleScan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	st := scanner(ctx)
+	a.audit(r.Context(), AuditEvent{
+		Action: auditActionIssueScan, ObjectType: "issue", Object: "manual-scan",
+		Result: AuditResultSuccess,
+		Detail: fmt.Sprintf("volumes=%d skipped=%d nodes=%d reported=%d truncated=%t",
+			st.Volumes, st.Skipped, st.Nodes, st.Reported, st.Truncated),
+	})
 	httpjson.Send(w, http.StatusOK, scanView{
 		OK: true, Volumes: st.Volumes, Skipped: st.Skipped, Nodes: st.Nodes,
 		Reported: st.Reported, Truncated: st.Truncated, At: time.Now().UTC(),

@@ -152,6 +152,9 @@ var routeTableFiles = []string{
 	"pkg/server/notify/routes.go",
 	"pkg/server/ai/routes.go",
 	"pkg/server/verify/routes.go",
+	// 2026-12 补登：IssuesAPI.Routes() 是数据化路由表，此前遗漏 ⇒ issues 5 条路由的
+	// 鉴权分类从未被 R38 校验（同时前端 /api/issues/stats 调用在服务端不存在）。
+	"pkg/server/issues_api.go",
 }
 
 // routeTablePrefixRe 匹配路由表文件里的组前缀常量字面量（允许空串 = 根组）。
@@ -346,4 +349,108 @@ func resolveHTTPMethodConst(s string) string {
 		return "HEAD"
 	}
 	return strings.Trim(s, `"`)
+}
+
+// TestWebUIAPICallsExist 断言 **Web UI 调用的 API 路径都真实存在于路由表**（R38 域的补充判据）。
+//
+// 背景（2026-12 接线审计）：`web/static/app.js` 长期请求 `GET /api/issues/stats`，而服务端
+// **从未实现**该端点 —— 概览卡片的「待处理 / 需人工」两张卡永远显示 0（有未处理事项也看不到）。
+// 这类「前端调了不存在的端点」没有任何门禁能发现：R38 只校验服务端注册与 tsv 的对应，
+// R55 只校验 tsv 与 docs 的对应，**都不看前端**。本测试闭合该盲区。
+//
+// 判据：web/static 下非 vendor、非 *.test.js 的 JS 中，字符串/模板串字面量里的 `/api/...`
+// 必须能在 `route_classes.tsv` 找到匹配（精确，或一方是另一方的前缀 —— 兼容前端拼接
+// 模板串 “ `/api/volumes/${name}` “ 的形态）。
+func TestWebUIAPICallsExist(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+
+	registered := map[string]bool{}
+	f, err := os.Open(filepath.Join(root, "internal", "archcheck", "route_classes.tsv"))
+	if err != nil {
+		t.Fatalf("读取 route_classes.tsv: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		pattern := parts[1]
+		if i := strings.IndexByte(pattern, ' '); i >= 0 { // 去方法前缀
+			pattern = pattern[i+1:]
+		}
+		registered[normalizeRoutePath(normalizeJSPlaceholders(pattern))] = true
+	}
+	if len(registered) == 0 {
+		t.Fatal("路由表为空（判据失效）")
+	}
+
+	var jsFiles []string
+	werr := filepath.WalkDir(filepath.Join(root, "web", "static"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return nil
+		}
+		jsFiles = append(jsFiles, p)
+		return nil
+	})
+	if werr != nil {
+		t.Fatalf("遍历 web/static: %v", werr)
+	}
+
+	callRe := regexp.MustCompile("[\"'`](/api/[^\"'`\\s?#]*)[\"'`]")
+	seen := map[string]string{} // path → 首次出现的文件
+	for _, p := range jsFiles {
+		if strings.HasSuffix(filepath.Base(p), ".test.js") || strings.Contains(filepath.ToSlash(p), "/vendor/") {
+			continue
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			continue
+		}
+		rel, _ := filepath.Rel(root, p)
+		for _, m := range callRe.FindAllStringSubmatch(string(data), -1) {
+			key := normalizeRoutePath(normalizeJSPlaceholders(m[1]))
+			if _, ok := seen[key]; !ok {
+				seen[key] = filepath.ToSlash(rel)
+			}
+		}
+	}
+	if len(seen) == 0 {
+		t.Fatal("未解析到任何 Web UI API 调用（解析器失效，门禁假绿）")
+	}
+
+	var missing []string
+	for path, file := range seen {
+		ok := false
+		for r := range registered {
+			// 只允许「前端路径是路由前缀」（前端拼接 /api/x + 子段）；反方向不算——
+			// 否则 /api/issues/stats 会被更短的 /api/issues 掩益（变异验证实测假绿）。
+			if r == path || strings.HasPrefix(r, path) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			missing = append(missing, path+"  ("+file+")")
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Fatalf("R38：Web UI 调用了路由表中不存在的 API（用户点击即 404）：\n  %s\n"+
+			"修复：在服务端实现该端点并登记 route_classes.tsv，或改正前端路径。", strings.Join(missing, "\n  "))
+	}
+}
+
+// normalizeJSPlaceholders 把前端模板串的占位符归一化为 `*`（与 tsv 的 `{param}` 同口径）。
+func normalizeJSPlaceholders(p string) string {
+	p = regexp.MustCompile(`\$\{[^}]*\}`).ReplaceAllString(p, "*")
+	p = regexp.MustCompile(`\{[^}]*\}`).ReplaceAllString(p, "*")
+	return p
 }

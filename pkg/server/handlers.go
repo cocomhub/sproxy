@@ -106,6 +106,8 @@ func (h *Handlers) SetIssueCenter(c *IssueCenter, scanner func(ctx context.Conte
 	}
 	h.issuesAPI.SetCenter(c)
 	h.issuesAPI.SetScanner(scanner)
+	// 业务审计：人工 resolve / 手动扫描必须留业务语义审计（R35-b）。
+	h.issuesAPI.SetAuditor(h.RecordAudit)
 }
 
 // IssuesAPI 返回事项 HTTP 面（供 API/UI 装配与测试；未创建时为 nil）。

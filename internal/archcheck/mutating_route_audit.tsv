@@ -102,3 +102,5 @@ POST /api/cache/purge	action=cache_purge	缓存清空（默认拒绝丢弃 local
 POST /api/cache/pools	action=cache_pool_create	UI 创建缓存池（admin；成功/拒绝/回滚均审计）
 DELETE /api/cache/pools/{name}	action=cache_pool_delete	UI 删除缓存池（admin；拒绝被引用/含 local_only 未 force）
 DELETE /api/cache/pools/{name}/entry	action=cache_entry_delete	UI 删除单条缓存条目（admin；local_only 需 force）
+POST /api/issues/resolve	action=issue_resolve	
+POST /api/issues/scan	action=issue_scan	
