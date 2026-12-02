@@ -369,6 +369,87 @@
     "/ # 个任务 · # 进行中": "/ # tasks · # in progress",
     "/ # 项": "/ # items",
     "/ # 个任务": "/ # tasks",
+
+    // ---- 隐藏容器（设置/帮助/命令面板/抽屉/预览/确认框）内的文案 ----
+    "在文件检查器的「分享」页签创建。": "Create shares from the Files inspector (Share tab).",
+    "仅管理员可读": "Admin read-only",
+    "或当前凭据无审计读权限。": "or this credential cannot read audit.",
+    "已加载 # / 共 # 条": "Loaded # of # entries",
+    "总大小": "Total size",
+    "此目录为空，可上传文件或新建目录。": "This directory is empty — upload files or create a folder.",
+    "组内任务共享来源与目标卷；组链式即按组批量下载": "Tasks in a group share source and target volumes; chain mode downloads by group.",
+    "加载中…": "Loading…",
+    "建/删卷请用 CLI 或 API（页面只读）": "Create/delete volumes via CLI or API (read-only here)",
+    "缓存覆盖": "Cache coverage",
+    "文件占用空间": "File storage used",
+    "用户文件": "User files",
+    "待处理事项加载：该功能在当前服务端未启用": "Pending items: not enabled on this server",
+    "告警规则命中或渠道自检后会在此留痕。": "Alert hits and channel self-tests are recorded here.",
+    "窗口条目是区间读产生的片段；local_only 为尚未补传远端的唯一副本（不可淘汰）": "Window entries come from range reads; local_only is the only copy not yet uploaded (cannot evict).",
+    "每格 = # MiB 逻辑区间（超出上限时服务端自动放大并标注）；格内填充条 = 已缓存比例； 悬停查看逻辑区间与物理落点，点击查看明细。": "Each cell = # MiB logical range (auto-scaled by server); fill = cached ratio; hover for details, click for breakdown.",
+    "未启用同步任务 —— 如需使用，请在服务端配置 sync（同步并发与远端）后重启。": "Sync tasks are disabled — configure sync on the server and restart.",
+    "云端": "Cloud",
+    "存储根": "Storage root",
+    "分块大小": "Chunk size",
+    "云下载并发": "Cloud download concurrency",
+    "匿名": "Anonymous",
+    "sclient volume create 可创建外部后端卷。": "sclient volume create adds external backend volumes.",
+    "转存并发": "Transfer concurrency",
+    "未配置（仅 stdout）": "Not configured (stdout only)",
+    "Hub 未启用时此分区不可用。": "Unavailable when Hub is disabled.",
+    "push / pull / both；冲突与删除策略按任务独立": "push / pull / both; conflict and delete policy per task",
+    "名称 / 类型 / 模式 / 容量": "Name / type / mode / capacity",
+    "检查服务端卷配置或 ACL。": "Check the server volume config or ACL.",
+    "命中率 —（/metrics 暂无 sproxy_remote_cache_* 样本）": "Hit rate — (no sproxy_remote_cache_* samples yet)",
+    "隧道": "Tunnel",
+    "创建组后可整组取消/重试。": "After creating a group you can cancel/retry it as a whole.",
+    "secretdata 卷的密文条目映射回原始文件；点行查看分块进度网格（不是内容）": "Map secretdata ciphertext entries back to original files; click a row for the chunk grid (not content).",
+    "该卷类型未声明设置分区。": "This volume type declares no settings sections.",
+    "分块": "Chunks",
+    "启用": "Enabled",
+    "未启用": "Disabled",
+    "日志落盘": "Log file",
+    "提交下载链接后，任务会出现在这里。": "Submit download links and tasks will appear here.",
+    "密钥只显示一次，请立即备份": "The key is shown once — back it up now",
+    "不限（含碎片）": "Unlimited (incl. fragments)",
+    "第 # / # 页 · # 项": "Page # / # · # entries",
+    "版本管理": "Versioning",
+    "上传": "Upload",
+    "仅编辑 extra（自定义键/字段白名单由服务端校验）；值类型 JSON。 删除模式只需列出键名（值任意）。": "Only extra is edited (custom keys validated server-side); values are JSON. Delete mode just lists keys.",
+    "巡检会重算每个台账文件的 SHA-256； 不符的文件被隔离到租户 meta/quarantine/。": "Verify recomputes SHA-256 for each ledger file; mismatches are quarantined under meta/quarantine/.",
+    "最近访问": "Last access",
+    "原始文件": "Original file",
+    "删除的文件可在此恢复；过期由服务端自动清理。": "Deleted files can be restored here; expired ones are cleaned up by the server.",
+    "不限": "Unlimited",
+    "每行一个下载链接；同组任务按提交顺序执行。": "One download link per line; tasks in a group run in order.",
+    "目标路径相对远端节点；删除策略默认不传播。": "Target path is relative to the remote node; delete policy does not propagate by default.",
+    "用 sclient trust 或 POST /api/credentials/register 登记。": "Register with sclient trust or POST /api/credentials/register.",
+    "命中率读取中…": "Reading hit rate…",
+    "物理卷": "Physical volumes",
+    "删除的文件可在此恢复；超过 # 天 后由服务端自动清理。": "Deleted files can be restored here; the server cleans them up after # days.",
+    "未登录（loopback 调试）": "Not signed in (loopback debug)",
+    "未装配任何卷。": "No volumes attached.",
+    "内容为本地缓存副本的原始字节；密文卷（secretdata）此处即密文。ASCII 视图不可打印字节显示为「.」。": "Raw bytes of the local cache copy; for secretdata this is ciphertext. Non-printable bytes show as \".\".",
+    "存储审查与上传/重命名会自动登记。": "Storage audits and uploads/renames are recorded automatically.",
+    "只读元数据（卷 sidecar / 服务端缓存）": "Read-only metadata (volume sidecar / server cache)",
+    "已有链接": "Existing links",
+    "上传会话 TTL": "Upload session TTL",
+    "同步阈值": "Sync threshold",
+    "创建 / 删除池（管理员）；条目浏览器可查看内容片段": "Create/delete pools (admin); the entry browser shows content snippets",
+    "提交下载链接后在此查看。": "Submitted download links appear here.",
+    "未配置": "Not configured",
+    "未装配 secrets 卷时该能力不可用。": "Unavailable when no secrets volume is attached.",
+    "地址": "Address",
+    "凭据清单读取：当前凭据不足或已失效 —— 请重新登录或检查凭据。": "Reading credentials failed: insufficient or expired — sign in again or check credentials.",
+    "Hub 未启用或不可用": "Hub disabled or unavailable",
+    "在节点之间创建同步后可在此查看进度。": "Create a sync between nodes and its progress appears here.",
+    "卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）。": "Per-volume switches and purges live in that volume (Detail → local cache).",
+    "未解析": "Unresolved",
+    "调整过滤条件或等待新的操作记录。": "Adjust the filters or wait for new records.",
+    "注册（生成 TOTP 密钥）": "Register (generate TOTP key)",
+    "（服务端 webdav.enabled=true 时可用）": " (available when server webdav.enabled=true)",
+    "（服务端 s3 启用时可用，SigV4 凭据在服务端配置）": " (available when S3 is enabled; SigV4 credentials are configured server-side)",
+    "URL<TAB>文件名": "URL<TAB>filename",
   };
 
   /**
@@ -399,17 +480,20 @@
     });
   }
 
+  /** applyTexts 跳过的标签：脚本/样式/文档标题（标题单独处理）。 */
+  var SKIP_TAGS = ['SCRIPT', 'STYLE', 'TITLE', 'NOSCRIPT', 'TEXTAREA'];
+
   function applyTexts() {
     var en = lang() === 'en';
-    Array.prototype.forEach.call(document.querySelectorAll(
-      // 覆盖面按**标签名**取，天然包含隐藏容器内的节点（设置面板/帮助/命令面板/抽屉/预览）
-      // —— 它们首次打开时就已经是当前语言，而不是「打开后才翻译」。
-      // 注：不必额外列 `.help-sheet *` 这类容器后代选择器（上面已覆盖 button/label/span/div/b…）；
-      // 变异实测「删掉容器后代选择器」e2e 仍绿 ⇒ 那行是冗余的，故不写。
-      'th, .card-title, .empty b, button, label, option, h2, h3, summary, .pill, .page-title, .page-sub,' +
-      ' .next-step b, .muted, .hint, .empty div, .k, .ct-k, b, strong, span, div'
-    ), function (n) {
+    // 覆盖面 = **全部元素**（除外 script/style/title/noscript 与带 data-i18n 的静态词条）。
+    //
+    // 为什么不枚举标签名：本轮实测漏了 `a` / `p` / `code` / `td` 四种标签
+    // （`全部卷` 在 `<a>` 里、`不限` 在 `<td>` 里、接入说明在 `<p>`/`<code>` 里）
+    // —— 每次补一类就再漏一类。改用 `*` 是**安全的**：`textOf()` 只取**直属文本节点**，
+    // 翻译某个元素永远不会碰它的子元素，所以对容器、叶子都一样正确。
+    Array.prototype.forEach.call(document.querySelectorAll('*'), function (n) {
       if (n.hasAttribute('data-i18n')) { return; }
+      if (SKIP_TAGS.indexOf(n.tagName) !== -1) { return; }
       // 双向可逆 + 与业务 JS 共存：记录「上次由本函数写入的文本」。
       //  - 当前文本 ≠ 上次写入 ⇒ 是业务 JS 改了（如上传按钮「暂停」↔「继续」、分页「上一页/下一页」）
       //    ⇒ 以新文本为基准重新采集，避免把旧文案还原回去；
@@ -498,6 +582,9 @@
     var sel = document.getElementById('v2-set-lang');
     if (sel) { sel.value = lang(); }
     document.documentElement.setAttribute('lang', lang() === 'en' ? 'en' : 'zh-CN');
+    // 标签页标题：`shell.js` 用 `TITLES[route][0]`（中文常量）拼出来，切语言不会变。
+    // 这里用同一份 `title.<route>` 词条覆盖，避免「页面全英文、标签页仍是中文」。
+    document.title = t('title.' + routeOf()) + ' · sproxy v2';
     applyTexts();
   }
 
