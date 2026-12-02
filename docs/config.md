@@ -144,7 +144,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `audit.archive.path` | string | (空) | **预留**：归档目标卷内路径 |
 | `notify.enabled` | bool | `false` | 通知中心开关（roadmap P0）：`true` + 至少一条 rules 时装配（事件 → 渠道路由 + 去抖 + 重试 + 历史）。默认关零回归 |
 | `alerts.enabled` | bool | `false` | 阈值告警引擎开关：`true` + 至少一条 rules 时装配（复用 NotifyCenter 渠道；规则 source 匹配 → 状态机去抖 + 恢复通知）。默认关零回归 |
-| `alerts.rules[]` | array |  | 告警规则：`{source: "disk_watermark"\|\"volume_degraded\"\|\"sync_failed\"\|\"login_locked\"\|\"nat_failure\", threshold: 80, channels: ["wecom"]}`——source 精确匹配事件源；`nat_failure`（roadmap 11.1-①）= NAT/中继拨号失败（hub/relay/webrtc 打洞或出口拨号失败，per-peer 去抖，同 peer 后续拨号成功自动发恢复通知）。`threshold` 仅磁盘/配额水位用；`channels` 名对应 notify.channels.* |
+| `alerts.rules[]` | array |  | 告警规则：`{source: "disk_watermark"\|"quota_watermark"\|"volume_degraded"\|"sync_failed"\|"login_locked"\|"nat_failure"\|"checksum_mismatch", threshold: 80, channels: ["wecom"]}`——**source 与 channels 均启动期校验（fail-closed）**：`source` 必须是上述 7 个之一（拼错或不存在的 source 会被拒绝——否则规则照常装配、轮询照跑，却永不匹配任何事件）；`channels` 不得为空（否则 `channelsFor` 返回空 ⇒ 永不投递）。`threshold` 仅两个水位源（`disk_watermark`/`quota_watermark`）使用；`channels` 名对应 `notify.channels.*`。`nat_failure` = NAT/中继拨号失败（per-peer 去抖，同 peer 后续拨号成功自动发恢复通知） |
 | `alerts.poll_interval` | duration | `60s` | 磁盘/配额水位轮询间隔（0 = 关闭轮询只走事件驱动） |
 | `notify.rules[]` | array |  | 路由规则：`{action: "upload"|"*"|..., object: "", channels: ["wecom"]}`——action 精确或 `*`（全部），object 空 = 全部对象 |
 | `notify.debounce` | duration | `1m` | 同 action+object+渠道 去抖窗口：窗口内重复事件只发一次（恢复后再次触发再发） |

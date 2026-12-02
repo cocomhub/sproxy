@@ -267,7 +267,7 @@ std log 目标含 panic = true
 | 4.6 | `make iac-lint` 未接入 CI/`check-ci`，且只做 grep | `Makefile:813`；`grep -rn iac-lint .github/workflows/` = 0 | 先把它加进 `check-ci`（**这是启用既有 target，不是新增门禁**），再补 §1.2/§1.3 的渲染级断言 | P2 |
 | 4.7 | 超长函数 | `RegisterRoutes` **429 行**、`setupServerCore` 177 行、`MetricsHandler` **190 行**、`createUserVolumeHandler` 183 行 | ✅ **部分落地（2026-12，B7）**：`MetricsHandler` 190 → **25 行**（按子系统拆 8 个 `render*Metrics` helper，最大 32 行）；拆分为**纯重构**，用「指标名序列 golden」锁顺序（拆分前后逐字节仅 heap 值不同；变异删任一 render 调用 ⇒ 红）。`RegisterRoutes`/`setupServerCore`/`createUserVolumeHandler` 仍待拆（需更大范围的装配态梳理） | P3 |
 | 4.8 | fuzz 只覆盖内部协议 | 6 个 fuzz 全在 `tunnel/*`、`pathguard`、`client`；外部攻击面 0 | ✅ **已落地（2026-12，B7）**：新增 3 个外部攻击面 fuzz（6 → **9**）：`FuzzSigV4Verify`（S3 Authorization 头，手写切分解析）、`FuzzCompleteMultipartXML`（S3 CompleteMultipartUpload 外部 XML）、`FuzzParseEntries`（cloudfilename 条目文件）。**DAV `Depth` 不做**：本仓无自研 Depth 解析（由 `x/net/webdav` 库处理），为库写 fuzz 价值低。门禁 R65 断言三者在 `ci.yml` 且在、内部 6 个不得被删 | P3 |
-| 4.9 | worktree 堆积 | 51 个 worktree / 2.2 GB；抽样 12 个里 5 个分支未合并 | 逐个核 PR 状态 → 已合并的 `worktree remove` + 删分支；未合并的标注归属人（**需用户确认删除**） | P3 |
+| 4.9 | worktree 堆积 | 51 个 worktree / 2.2 GB；抽样 12 个里 5 个分支未合并 | ✅ **已落地（2026-12，B8）**：**50 → 13 个**，`.worktrees` **2.1 GB → 688 MB**（回收 ~1.4 GB），顺带删 11 个已合并分支。判据见 `docs/dev-tools.md` §四「分支 / 工作区清理流程」 | P3 |
 
 ---
 
@@ -282,7 +282,7 @@ std log 目标含 panic = true
 | **B5** | §4.6 接入 `iac-lint` + §4.4 容器加固 + §4.5 appVersion 自动化 | B1（探针/资源先正确） | 1 PR |
 | **B6** | §4.1 per-package 覆盖率**报告** + §4.2 nightly `-shuffle` + §4.3 `govulncheck` | — | 1 PR |
 | **B7** | §4.7 超长函数收敛（可再拆多片）+ §4.8 fuzz 扩展 | — | 2–3 PR |
-| **B8** | §4.9 worktree 清理 | 需用户确认 | 运维动作 |
+| **B8** | §4.9 worktree 清理 | ✅ 已落地（2026-12） | 运维动作 |
 
 **顺序理由**：B1 决定「默认部署能不能起来」，必须最先；B2/B3 决定「出问题能不能查」，
 是长期成本项；B4 是「文档不说谎」；B5–B8 是持续治理，不阻塞功能开发。

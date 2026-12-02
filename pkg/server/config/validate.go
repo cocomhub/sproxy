@@ -216,6 +216,19 @@ func (c *Config) validateSchedulerAndNotify() error {
 	if c.Notify.AIAdvisor.Enabled && c.Notify.AIAdvisor.APIKeyRef != "" && !validEnvName(c.Notify.AIAdvisor.APIKeyRef) {
 		return fmt.Errorf("notify.ai_advisor.api_key_ref %q 非法（应为环境变量名）", c.Notify.AIAdvisor.APIKeyRef)
 	}
+	// alerts.rules 校验（2026-12）：source 必须是引擎**已实现**的告警源，channels 必须非空。
+	// 两者缺失都是**静默失效**形态：引擎照常装配、轮询照跑，但 fire 永远匹配不到事件
+	// （source 拼错）或 channelsFor 返回空（channels 空）⇒ 配置改了什么都不发生。
+	// 与 B4 的「死配置”同族，故在启动期 fail-closed 响亮拒绝。
+	for i, r := range c.Alerts.Rules {
+		if !IsValidAlertSource(r.Source) {
+			return fmt.Errorf("alerts.rules[%d].source=%q 非法：必须是 %v 之一",
+				i, r.Source, AlertSources())
+		}
+		if len(r.Channels) == 0 {
+			return fmt.Errorf("alerts.rules[%d]（source=%s）缺少 channels：规则将永不投递通知", i, r.Source)
+		}
+	}
 	return nil
 }
 

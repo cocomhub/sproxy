@@ -221,6 +221,14 @@ test-shuffle: prepare
 vuln-scan:
 	@bash scripts/vuln-scan.sh
 
+# config-audit：**配置死字段对账（非门禁）**。找出「声明了 yaml tag 但生产代码没有任何
+# `.Field` 读取点」的字段——B4 实测 4 个真死配置（3 个漏实现 1 个无效内容）正是这一类。
+# 恒退出 0（不加门禁：组合字面量传递会让 ACME/WebDAV/TLS 等在用字段被误报，做不准的
+# 门禁比没有门禁更糟）。判据与已知假阴性见 docs/archive/2026-12-02-config-audit.md。
+.PHONY: config-audit
+config-audit:
+	@bash scripts/config-audit.sh
+
 # cover-report：**per-package 覆盖率报告（非门禁）**。全局阈值（cover-check 70%）会把
 # 极低覆盖包掩盖掉（如 pkg/server/enclosure 27.9%）；本 target 只**列出**低覆盖包供补测，
 # 恒退出 0（不放宽也不收紧任何门禁）。已接入 check-ci，让每次全量检查都看得见分布。
@@ -684,6 +692,7 @@ help:
 	@echo "  build-dev-tools Build dev tools (e2echeck/uploadperf) into build/bin"
 	@echo "  mutcheck        Verify a mutation is caught by tests (ARGS=-file/-old/-new/-pkg/-run)"
 	@echo "  cover-report    Per-package coverage report (NOT a gate; lists low-coverage packages)"
+	@echo "  config-audit    Config dead-field audit (NOT a gate; declared-but-never-read yaml fields)"
 	@echo "  test-shuffle    Order-dependence probe (go test -count=2 -shuffle=on; nightly only)"
 	@echo "  vuln-scan       Dependency vulnerability scan (govulncheck; module vulns fail, stdlib warns)"
 	@echo "  regression-audit Scan deleted exports/capability fields after a convergence PR"
