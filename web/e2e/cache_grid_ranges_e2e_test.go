@@ -112,3 +112,73 @@ func TestCacheGridRanges_SummaryAndFilters(t *testing.T) {
 		t.Fatalf("16 MiB 阈值应过滤掉 4 MiB 空洞：%s", got)
 	}
 }
+
+// cacheRangesPartialGridBody 是含**部分填充**格的网格：W1 只落 1 MiB（旧实现会把整 4 MiB
+// 报成已缓存，与「未缓存区间」自相矛盾）。
+const cacheRangesPartialGridBody = `{"volume":"mydisk","logical_volume":"baidu",
+ "path":"jav/a/EXAMPLE-002.mp4","size":12582912,"basis":4194304,
+ "grid":{"total":12582912,"basis":4194304,"covered":5242880,"coverage_bp":4167,"truncated":false,
+  "cells":[
+   {"index":0,"offset":0,"length":4194304,"filled":4194304,"state":"done"},
+   {"index":1,"offset":4194304,"length":4194304,"filled":1048576,"state":"partial",
+    "refs":[{"volume":"mydisk","path":"s/blob","offset":0,"length":1048576,"kind":"window"}]},
+   {"index":2,"offset":8388608,"length":4194304,"filled":0,"state":"pending"}]},
+ "unresolved":[]}`
+
+// TestCacheGridRanges_PartialCellReportsExactSpan 锁定「已缓存区间」只报**实际填充字节**：
+// partial 格不得把整格算成已缓存（否则与「未缓存区间」自相矛盾，用户无法判断是否需补读）。
+func TestCacheGridRanges_PartialCellReportsExactSpan(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	for _, rt := range []struct{ pattern, body string }{
+		{"**/api/cache/pools", cacheRangesPoolsBody},
+		{"**/api/cache/pools/*/file*", cacheRangesPartialGridBody},
+		{"**/api/cache/pools/*/files*", cacheRangesFilesBody},
+	} {
+		body := rt.body
+		if err := page.Route(rt.pattern, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status: playwright.Int(http.StatusOK), Body: playwright.String(body),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", rt.pattern, err)
+		}
+	}
+	cacheE2EOpenConsoleSection(t, page, baseURL, "cache")
+	if err := waitLoc(page, "#v2-cp-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待池表: %v", err)
+	}
+	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
+		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
+		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待聚合行: %v", err)
+	}
+	if err := page.Locator("#v2-cp-files-body tr").First().Click(
+		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击原始文件行: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cp-grid-ranges", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待区间摘要: %v", err)
+	}
+	txt, err := page.Locator("#v2-cp-grid-ranges").TextContent()
+	if err != nil {
+		t.Fatalf("读取区间摘要: %v", err)
+	}
+	// 已缓存必须是 0–4 MiB（W0 满）+ 4–5 MiB（W1 的 1 MiB 前缀），而不是 0–8 MiB。
+	if !strings.Contains(txt, "0 B–5.0 MiB") {
+		t.Fatalf("已缓存区间应为 0 B–5.0 MiB（W1 只落 1 MiB）：%s", txt)
+	}
+	if strings.Contains(txt, "0 B–8.0 MiB") {
+		t.Fatalf("不得把 partial 格的未填充部分算成已缓存：%s", txt)
+	}
+	if !strings.Contains(txt, "5.0 MiB–12.0 MiB") {
+		t.Fatalf("未缓存区间应从 5 MiB 起（不能与已缓存重叠）：%s", txt)
+	}
+}

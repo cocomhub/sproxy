@@ -278,6 +278,10 @@ func missingRangeSummary(cells []cacheGridCell, minBytes int64) (string, int) {
 		minBytes = 0
 	}
 	merged := mergeGridSpans(cells, false)
+	// **减去已缓存的精确字节段**：整格口径的「未缓存」会与「已缓存」
+	// （`mergeCachedByteSpans`，按 refs / 前缀填充）重叠（生产实测：已缓存 0–5 MiB，
+	// 未缓存却从 4 MiB 起）。两列表必须互补，否则用户无法判断该不该补读。
+	merged = subtractSpans(merged, mergeCachedByteSpans(cells))
 	kept := make([]gridSpan, 0, len(merged))
 	for _, sp := range merged {
 		if sp.end-sp.start >= minBytes {
@@ -297,6 +301,39 @@ func missingRangeSummary(cells []cacheGridCell, minBytes int64) (string, int) {
 			fmt.Sprintf("（%s）", humanBytes(sp.end-sp.start)))
 	}
 	return strings.Join(parts, "，"), len(kept)
+}
+
+// subtractSpans 从 spans 中减去 holes 覆盖的部分（两段输入都需按 start 升序、段内不重叠）。
+//
+// 用途：把「整格口径的未缓存区间」与「精确的已缓存字节区间」对齐成互补的两份列表。
+func subtractSpans(spans, holes []gridSpan) []gridSpan {
+	if len(holes) == 0 {
+		return spans
+	}
+	out := make([]gridSpan, 0, len(spans))
+	for _, sp := range spans {
+		out = append(out, subtractOneSpan(sp, holes)...)
+	}
+	return out
+}
+
+// subtractOneSpan 从单个区间里减掉全部 holes，返回剩余片段（升序，可能为空）。
+func subtractOneSpan(sp gridSpan, holes []gridSpan) []gridSpan {
+	var out []gridSpan
+	cur := sp
+	for _, h := range holes {
+		if h.end <= cur.start || h.start >= cur.end {
+			continue
+		}
+		if h.start > cur.start {
+			out = append(out, gridSpan{start: cur.start, end: h.start})
+		}
+		if h.end >= cur.end {
+			return out // 本段已被完全覆盖
+		}
+		cur = gridSpan{start: h.end, end: cur.end}
+	}
+	return append(out, cur)
 }
 
 // gridHoleSummary 返回「未缓存单元数 / 总单元数」的简短统计（用于 --missing-only 抬头）。
@@ -357,10 +394,84 @@ func mergeGridSpans(cells []cacheGridCell, cached bool) []gridSpan {
 	return merged
 }
 
-// cacheRangeSummary 汇总「已缓存区间」（相邻有填充的格合并），最多展示 6 段。
+// mergeCachedByteSpans 把「已缓存的实际字节段」合并成升序区间，供「已缓存区间」摘要使用。
+//
+// 与 `mergeGridSpans(cells, true)`（按**整格**合并）的区别：这里只取真正有数据的字节。
+// 每格的数据位置优先用 `Refs`（服务端按物理片段登记的逻辑区间，最精确）；无 refs 时按
+// 「格内前缀已填 filled 字节」保守近似（blocklet/窗口写入都是从格起点前向填充）。
+func mergeCachedByteSpans(cells []cacheGridCell) []gridSpan {
+	var spans []gridSpan
+	for _, c := range cells {
+		spans = append(spans, cellCachedSpans(c)...)
+	}
+	return mergeGridSpansList(spans)
+}
+
+// cellCachedSpans 返回**单个格**内实际有数据的字节区间（无数据返回 nil）。
+//
+// 有 refs ⇒ 按其逻辑区间（格内相对偏移 + 长度，最精确，可表达格中间的命中）；
+// 无 refs ⇒ 按「格前缀已填 filled 字节」保守近似（blocklet/窗口写入都从格起点前向填充）。
+func cellCachedSpans(c cacheGridCell) []gridSpan {
+	if c.Length <= 0 {
+		return nil
+	}
+	if filled := min(c.Filled, c.Length); filled <= 0 {
+		return nil
+	}
+	if len(c.Refs) > 0 {
+		return refSpans(c)
+	}
+	return []gridSpan{{start: c.Offset, end: c.Offset + min(c.Filled, c.Length)}}
+}
+
+// refSpans 把格内落点映射为绝对字节区间（跳过长度非正的落点）。
+func refSpans(c cacheGridCell) []gridSpan {
+	out := make([]gridSpan, 0, len(c.Refs))
+	for _, r := range c.Refs {
+		if r.Length <= 0 {
+			continue
+		}
+		start := c.Offset + r.Offset
+		out = append(out, gridSpan{start: start, end: start + r.Length})
+	}
+	return out
+}
+
+// mergeGridSpansList 合并已按 start 升序的重叠/相邻区间（输入未排序时会先排序）。
+func mergeGridSpansList(spans []gridSpan) []gridSpan {
+	if len(spans) <= 1 {
+		return spans
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end < spans[j].end
+	})
+	out := spans[:1]
+	for _, s := range spans[1:] {
+		last := &out[len(out)-1]
+		if s.start <= last.end { // 相邻或重叠 ⇒ 合并
+			if s.end > last.end {
+				last.end = s.end
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// cacheRangeSummary 汇总「已缓存区间」（相邻有填充的**实际字节段**合并），最多展示 6 段。
+//
+// **精确性要求**：部分填充的格（filled < length）只能报告实际填充的那一段，不能把整格
+// 算成已缓存——否则「已缓存区间」会与「未缓存区间」自相矛盾（生产实测：一格只落下 1 个
+// 256 KiB blocklet，却把整段 604–804 MiB 报成已缓存，同时未缓存列表又列出 616–624 MiB）。
+// 填充位置由 `Refs` 决定：有 refs 时按其区间（格内相对偏移 + 长度）精确合并；无 refs
+// （旧响应/物理落点未登记）时退回「格前缀已填 filled 字节」的保守近似。
 func cacheRangeSummary(cells []cacheGridCell) string {
 	const maxShown = 6
-	merged := mergeGridSpans(cells, true)
+	merged := mergeCachedByteSpans(cells)
 	if len(merged) == 0 {
 		return ""
 	}

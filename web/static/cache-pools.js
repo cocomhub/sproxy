@@ -481,6 +481,9 @@
    *
    * 判据与 CLI `cache grid --missing-only/--missing-min` 一致（`progress-grid.js` 的
    * `pgMissingRanges`）：默认过滤 4 MiB 以下碎片，最多 8 段；勾选「只看缺失」隐藏已缓存摘要。
+   * 「已缓存区间」用 `pgCachedSpans`（**实际字节段**，含 refs 精确区间），不用按整格合并的
+   * `pgMergeSpans(cells,true)` —— 后者会把 partial 格的未填充部分也算成已缓存，
+   * 与「未缓存区间」自相矛盾（2026-12-02 生产实测）。
    */
   function renderGridRanges() {
     var box = el('v2-cp-grid-ranges');
@@ -495,7 +498,7 @@
     box.textContent = '';
 
     if (!onlyMissing) {
-      var cached = p.pgMergeSpans(cells, true);
+      var cached = p.pgCachedSpans(cells);
       if (cached.length > 0) {
         var line = document.createElement('div');
         line.style.marginBottom = '4px';

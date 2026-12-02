@@ -18,6 +18,7 @@ import {
   pgFromChunks,
   pgChunkState,
   pgMergeSpans,
+  pgCachedSpans,
   pgMissingRanges,
   pgSpanText,
 } from './progress-grid.js';
@@ -197,4 +198,48 @@ test('pgMissingRanges：最小长度过滤 + 段数上限 + 长度文案', () =>
   assert.equal(capped.spans.length, 8);
   assert.equal(capped.total, 12);
   assert.equal(capped.truncated, true);
+});
+
+test('pgCachedSpans：partial 格只报实际填充字节（含 refs 精确区间）', () => {
+  const mib = 1 << 20;
+  const kib = 1 << 10;
+  // 两格相邻；本应各 4 MiB，但只落了 256 KiB / 512 KiB。
+  const cells = [
+    { index: 0, offset: 0, length: 4 * mib, filled: 256 * kib, state: 'partial' },
+    { index: 1, offset: 4 * mib, length: 4 * mib, filled: 512 * kib, state: 'partial' },
+  ];
+  assert.deepEqual(pgCachedSpans(cells), [
+    { start: 0, end: 256 * kib },
+    { start: 4 * mib, end: 4 * mib + 512 * kib },
+  ]);
+
+  // 有 refs 时按 refs 的逻辑区间精确报告（refs.offset 是**格内**相对偏移）。
+  const withRefs = [{
+    index: 0, offset: 0, length: 4 * mib, filled: 512 * kib, state: 'partial',
+    refs: [{ volume: 'v', path: 'blob', offset: 256 * kib, length: 256 * kib }],
+  }];
+  assert.deepEqual(pgCachedSpans(withRefs), [{ start: 256 * kib, end: 512 * kib }]);
+
+  // 不得等同按整格合并（旧行为）。
+  assert.notDeepEqual(pgCachedSpans(cells), pgMergeSpans(cells, true));
+});
+
+test('pgMissingRanges：与已缓存区间互补（partial 格不重复计入缺失）', () => {
+  const mib = 1 << 20;
+  const cells = [
+    { index: 0, offset: 0, length: 4 * mib, filled: 4 * mib, state: 'done' },
+    // W1 只落 1 MiB 前缀 ⇒ 已缓存 4–5 MiB，缺失必须从 5 MiB 起（整格口径会从 4 MiB 起）。
+    { index: 1, offset: 4 * mib, length: 4 * mib, filled: 1 * mib, state: 'partial' },
+    { index: 2, offset: 8 * mib, length: 4 * mib, filled: 0, state: 'pending' },
+  ];
+  const cached = pgCachedSpans(cells);
+  assert.deepEqual(cached, [{ start: 0, end: 5 * mib }]);
+  const miss = pgMissingRanges(cells, 0, 8);
+  assert.deepEqual(miss.spans, [{ start: 5 * mib, end: 12 * mib }]);
+  // 互补性：任一字节要么在已缓存、要么在未缓存（不重叠、不遗漏）。
+  assert.equal(
+    cached.reduce((a, s) => a + (s.end - s.start), 0) +
+      miss.spans.reduce((a, s) => a + (s.end - s.start), 0),
+    12 * mib,
+  );
 });
