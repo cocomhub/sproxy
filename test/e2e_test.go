@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -291,12 +290,7 @@ func startSPROXYServe(t *testing.T, o sproxyServeOpts) (baseURL, uploadsDir, cer
 	binPath := e2eBinPath(t, "cmd/sproxy")
 
 	// Find a free port
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find free port: %v", err)
-	}
-	addr := l.Addr().String()
-	l.Close() //nolint:staticcheck // close before starting server is fine for tests
+	addr := testutil.FreeLoopbackAddr(t)
 
 	uploadsDir = filepath.Join(tmpDir, "uploads")
 	if err := os.MkdirAll(uploadsDir, 0755); err != nil {

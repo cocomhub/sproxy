@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,6 +33,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // e2eTestAK / e2eTestSK / e2eTestID 与 e2e 套件一致的确定性凭据
@@ -76,12 +76,10 @@ func NewChaosNode(t *testing.T) (*ChaosNode, error) {
 
 // Start 启动节点（临时配置 + 随机端口；127.0.0.1）。
 func (n *ChaosNode) Start() error {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, err := testutil.FreeLoopbackAddrOrError()
 	if err != nil {
 		return fmt.Errorf("find free port: %w", err)
 	}
-	addr := l.Addr().String()
-	_ = l.Close() //nolint:staticcheck // 测试用：bind:0 后立即复用端口
 
 	uploadsDir := filepath.Join(n.dir, "storage")
 	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {

@@ -16,7 +16,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -73,12 +72,7 @@ func newRestartEnv(t *testing.T, extraConfig string) *restartEnv {
 	// 二进制统一经 e2eBinPath 构造（整包共享，只 build 一次；旧内联每次 newRestartEnv 各编译一遍）。
 	binPath := e2eBinPath(t, "cmd/sproxy")
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find free port: %v", err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
+	addr := testutil.FreeLoopbackAddr(t)
 
 	storageRoot := filepath.Join(tmpDir, "uploads")
 	if err := os.MkdirAll(storageRoot, 0o755); err != nil {

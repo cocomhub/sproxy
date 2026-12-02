@@ -32,12 +32,7 @@ func buildSPROXYBin(t *testing.T) string {
 // freeLoopbackAddr 返回一个可用的 127.0.0.1 端口地址（监听后立即关闭）。
 func freeLoopbackAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find free port: %v", err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
+	addr := testutil.FreeLoopbackAddr(t)
 	return addr
 }
 

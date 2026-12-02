@@ -202,12 +202,7 @@ func startHubSPROXY(t *testing.T) (string, string, string, func()) {
 	// S115：端口分配采用「bind 端口 0 取空闲端口 → close → 子进程再绑定」的参考模式
 	// （与 e2e_test.go:startSPROXY 一致）。close 到子进程 bind 之间的 TOCTOU 窗口极小，
 	// 且由 healthz + /api/hub/nodes 就绪轮询兜底（端口被占则子进程退出、就绪检查失败）。
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find free port: %v", err)
-	}
-	addr := l.Addr().String()
-	l.Close() //nolint:staticcheck
+	addr := testutil.FreeLoopbackAddr(t)
 
 	ak, sk := generateTestAccessKeyPair(t)
 	uploadsDir := filepath.Join(tmpDir, "uploads")

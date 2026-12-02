@@ -18,7 +18,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -51,12 +50,7 @@ type xferTLSEnv struct {
 // TOCTOU 窗口极小，且由 healthz 就绪轮询兜底。
 func e2eFreePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("找空闲端口: %v", err)
-	}
-	addr := l.Addr().String()
-	l.Close() //nolint:staticcheck // close before rebind in child process is fine for tests
+	addr := testutil.FreeLoopbackAddr(t)
 	return addr
 }
 

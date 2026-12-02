@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -405,12 +404,7 @@ func startSPROXYWithAccessKeys(t *testing.T, accessKeysYAML string) (string, fun
 	// 二进制统一经 e2eBinPath 构造（整包共享，只 build 一次）。
 	binPath := e2eBinPath(t, "cmd/sproxy")
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find free port: %v", err)
-	}
-	addr := l.Addr().String()
-	l.Close() //nolint:staticcheck
+	addr := testutil.FreeLoopbackAddr(t)
 
 	uploadsDir := filepath.Join(tmpDir, "uploads")
 	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
