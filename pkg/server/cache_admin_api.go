@@ -96,6 +96,13 @@ type cacheEntryView struct {
 	RemoteMTime int64  `json:"remote_mtime,omitempty"`
 	LocalHash   string `json:"local_hash,omitempty"`
 	WindowPart  bool   `json:"window_part,omitempty"`
+	// Window / PartOff / PartEnd 是**窗口条目的区间**（Part 为 nil 时省略）。
+	//
+	// 为什么必须暴露（2026-12-02 生产实测）：同一密文 blob 会产生多个 4 MiB 窗口条目，
+	// 只给 `window_part=true` 时 CLI/UI 里几条看起来**完全一样**，无法判断是否重复/错位。
+	Window  *int   `json:"window,omitempty"`
+	PartOff *int64 `json:"part_off,omitempty"`
+	PartEnd *int64 `json:"part_end,omitempty"`
 }
 
 type cacheEntriesResponse struct {
@@ -280,6 +287,7 @@ func filterCacheEntries(pool *cache.Pool, f cacheEntryFilter) []cacheEntryView {
 			Volume: e.Volume, Path: e.Path, Owner: e.Owner, Size: e.Size,
 			State: string(e.State), Storage: e.Storage, AccessAt: e.AccessAt,
 			RemoteMTime: e.RemoteMTime, LocalHash: e.LocalHash, WindowPart: e.Part != nil,
+			Window: e.Part.WindowIndex(), PartOff: e.Part.StartOffset(), PartEnd: e.Part.StopOffset(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -83,3 +83,45 @@ func TestCmdCacheEntries_RequestShape(t *testing.T) {
 		t.Fatalf("应渲染条目:\n%s", out.String())
 	}
 }
+
+// TestRenderCacheEntries_WindowRange 锁定窗口条目带区间（同一 blob 多窗口必须可区分）。
+func TestRenderCacheEntries_WindowRange(t *testing.T) {
+	t.Parallel()
+	w, off, end := 3, int64(12<<20), int64(16<<20)
+	lines := renderCacheEntries(cacheEntriesResp{
+		Pool: "p", Total: 2,
+		Entries: []cacheEntryItem{
+			{Volume: "v", Path: "blob-a", Size: 4 << 20, State: "clean", WindowPart: true, Window: &w, PartOff: &off, PartEnd: &end},
+			{Volume: "v", Path: "blob-b", Size: 4 << 20, State: "clean", WindowPart: true},
+		},
+	})
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "窗口 w3 [12.0 MiB,16.0 MiB)") {
+		t.Fatalf("窗口条目应带区间: %s", joined)
+	}
+	if !strings.Contains(joined, "窗口 （区间未知）") {
+		t.Fatalf("缺字段时应显式标注 unknown 而不是留空: %s", joined)
+	}
+}
+
+// TestCmdCacheEntries_WindowRangeDecoded 锁定 JSON 解码（*int / *int64 字段不被静默丢弃）。
+func TestCmdCacheEntries_WindowRangeDecoded(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pool":"p","total":1,"entries":[
+		 {"volume":"v","path":"blob","size":4194304,"state":"clean","window_part":true,
+		  "window":5,"part_off":20971520,"part_end":25165824}]}`))
+	}))
+	defer srv.Close()
+	ios, out, _ := newCacheTestStreams()
+	cmd := newCmdCacheEntries(fakeFactory{base: srv.URL}, ios)
+	cmd.SetArgs([]string{"p"})
+	cmd.SetOut(ios.Out)
+	cmd.SetErr(ios.ErrOut)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(out.String(), "w5 [20.0 MiB,24.0 MiB)") {
+		t.Fatalf("应渲染解码后的窗口区间:\n%s", out.String())
+	}
+}

@@ -1921,6 +1921,10 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `unresolved[].reason` ∈ `meta_missing` / `too_many_candidates` / `ambiguous` / `not_found`；
 - 文件不在缓存中 ⇒ `404`；缺参数 ⇒ `400`。
 
+- 窗口条目额外带 `window` / `part_off` / `part_end`（窗口号与**blob 内**区间）：
+  同一密文 blob 会有多个 4 MiB 窗口条目，只给 `window_part=true` 时它们在列表里完全一样
+  （无法判断是否重复/错位）⇒ 运维面必须给区间。
+
 ### DELETE /api/cache/pools/{name}/entry
 
 删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。

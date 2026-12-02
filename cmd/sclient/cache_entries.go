@@ -33,6 +33,9 @@ type cacheEntryItem struct {
 	RemoteMTime int64  `json:"remote_mtime,omitempty"`
 	LocalHash   string `json:"local_hash,omitempty"`
 	WindowPart  bool   `json:"window_part,omitempty"`
+	Window      *int   `json:"window,omitempty"`
+	PartOff     *int64 `json:"part_off,omitempty"`
+	PartEnd     *int64 `json:"part_end,omitempty"`
 }
 
 // cacheEntriesResp 是条目列举响应。
@@ -108,6 +111,14 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 	return cmd
 }
 
+// cacheWindowRangeText 返回窗口区间文案：`w3 [12.0 MiB,16.0 MiB)`（字段缺失时标注 unknown）。
+func cacheWindowRangeText(it cacheEntryItem) string {
+	if it.Window == nil || it.PartOff == nil || it.PartEnd == nil {
+		return "（区间未知）"
+	}
+	return fmt.Sprintf("w%d [%s,%s)", *it.Window, humanBytes(*it.PartOff), humanBytes(*it.PartEnd))
+}
+
 // renderCacheEntries 渲染条目列表（按 卷/路径 排序 + 状态统计抬头）。
 func renderCacheEntries(resp cacheEntriesResp) []string {
 	out := []string{fmt.Sprintf("池 %s：total=%d（本页 %d，offset=%d）", resp.Pool, resp.Total, len(resp.Entries), resp.Offset)}
@@ -128,7 +139,9 @@ func renderCacheEntries(resp cacheEntriesResp) []string {
 		bytes += it.Size
 		kind := "整块"
 		if it.WindowPart {
-			kind = "窗口"
+			// 窗口条目必须带上**区间**：否则同一 blob 的多个窗口在列表里完全一样
+			// （生产实测无法判断是否重复/错位）。
+			kind = "窗口 " + cacheWindowRangeText(it)
 		}
 		out = append(out, fmt.Sprintf("  %s:%s  %s · %s · disk#%d · %s", orDash(it.Volume), it.Path,
 			humanBytes(it.Size), orDash(it.State), it.Storage, kind))
