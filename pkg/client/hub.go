@@ -30,15 +30,21 @@ type HubStats struct {
 }
 
 // UpdateStorageConfig 更新服务端存储配置（运行时调整存储上限）。
-// 属 **SDK 公开 API 面**（对应 `PUT /api/storage/config`），不是「等待接线」的遗留死代码；
-// sclient 目前未提供对应子命令，因此暂无 CLI 调用方。
+//
+// 调用 `PUT /api/config`（请求体 `{"max_storage_bytes": N}`）——该端点自 2026-10 起
+// 支持运行时调整存储上限。
+//
+// 历史（2026-12 接线审计）：本方法曾调用 `PUT /api/storage/config`，而该端点**已被删除**
+// （见 internal/archcheck/docs_rules_test.go 的「已删除端点 → 替代」登记）；旧注释还写着
+// 「不是等待接线的遗留死代码」——那是错误的自证。修复前该方法**恒 404**。
+// sclient 目前未提供对应子命令，仅 SDK 消费者可调用。
 func (c *FileClient) UpdateStorageConfig(ctx context.Context, maxStorageBytes int64) error {
 	if maxStorageBytes < 0 {
 		return fmt.Errorf("max_storage_bytes must be non-negative")
 	}
 	body := map[string]any{"max_storage_bytes": maxStorageBytes}
 	var result doJSONResp
-	if err := c.doJSON(ctx, http.MethodPut, "/api/storage/config", body, &result); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, "/api/config", body, &result); err != nil {
 		return fmt.Errorf("更新存储配置失败: %w", err)
 	}
 	if !result.Success {

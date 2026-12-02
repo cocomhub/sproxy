@@ -18,8 +18,8 @@ func hubTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	mux := http.NewServeMux()
 
-	// PUT /api/storage/config
-	mux.HandleFunc("PUT /api/storage/config", func(w http.ResponseWriter, r *http.Request) {
+	// PUT /api/config（存储上限运行时调整；/api/storage/config 已于 2026-10 删除）
+	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			MaxStorageBytes int64 `json:"max_storage_bytes"`
 		}
