@@ -141,7 +141,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`sealfile`](#sealfile) | 本地文件加解密（与 secretdata 卷同内核；加密产物可作卷加载播放） |
 | [`upgrade`](#upgrade) | 自更新（GitHub Releases 校验 + 原子替换） |
 | [`version`](#version) | 打印版本信息 |
-| `cache`（隐藏） | 缓存池运维：按原始文件聚合视图 + 解析器生效判定 + 分块进度网格（含缺失区间）+ 按卷/前缀清空 |
+| `cache`（隐藏） | 缓存池运维：按原始文件聚合视图 + 解析器生效判定 + 分块进度网格（含缺失区间）+ 物理条目列举 + 按卷/前缀清空 |
 
 ## 卷感知工作目录（`cd <卷名>:/<目录>`）
 
@@ -438,6 +438,19 @@ sclient cache files mydisk-cipher            # 聚合列表 + 判定行
 sclient cache files mydisk-cipher --json     # 原始 JSON（脚本）
 sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
 ```
+
+### cache entries（隐藏运维命令）
+
+列出池内**物理缓存条目**（未按原始文件聚合）——排查「某条缓存为何存在 / 为何不能淘汰 / 落在哪块盘」。
+
+```bash
+sclient cache entries mydisk-cipher
+sclient cache entries mydisk-cipher --state local_only        # 只看待补传副本（唯一副本，不可淘汰）
+sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 --json
+```
+
+输出：`卷:路径  大小 · 状态 · disk#N · 整块/窗口`，末尾给本页合计（条数/字节/状态计数）；
+有 `local_only` 时额外警示「尚未补传远端的唯一副本，不可淘汰」。
 
 ### cache purge（隐藏运维命令）
 
