@@ -111,6 +111,17 @@ body {
 /* 卡片内的独立工具栏行（标题行只放标题与少量动作，避免窄屏把按钮挤成多行）。 */
 .card-tools { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 
+/* `.card-title` 是**卡片内的段落标题**（卷抽屉的分区标题、分块规则卡片标题）。
+   2026-12-01 审计：JS 里 2 处在用，CSS 里**没有定义** ⇒ 退化成默认 div（无字号/间距/分隔），
+   与相邻的 `.card-h h3` 视觉不一致。 */
+.card-title { padding: 10px 14px; font-size: 12.5px; font-weight: 650; color: var(--text-2);
+  border-bottom: 1px solid var(--border); }
+
+/* 模态层打开时锁住页面滚动（`.pv-open` 预览 / `.dr-open` 抽屉）。
+   2026-12-01 审计：JS 里 `classList.add('pv-open'/'dr-open')` 共 5 处，CSS 里**没有定义**
+   ⇒ 类名是死代码：背景页面仍可滚动（滚轮/触摸会穿透到背后的列表）。 */
+body.pv-open, body.dr-open { overflow: hidden; }
+
 .banner {
   display: flex; gap: 10px; align-items: flex-start;
   padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border);
@@ -577,6 +588,11 @@ body {
 .ct-stage-sep { color: var(--text-3); }
 .ct-detail-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 8px 0; }
 .ct-metric-label { color: var(--text-2); margin-right: 6px; }
+
+/* 指标槽位（分块矩阵 / 阶段时间轴）。2026-12-01 审计：JS 里用了 `.ct-matrix-slot` /
+   `.ct-timeline-slot` 但 CSS 未定义。它们是 `<span>`（inline）却装的是块级矩阵/时间轴
+   ⇒ 用 `display: block` 让「标签一行、内容一行」，否则矩阵会挤在标签右边。 */
+.ct-matrix-slot, .ct-timeline-slot { display: block; margin-top: 4px; }
 .ct-json { margin-top: 4px; }
 .ct-json summary { cursor: pointer; color: var(--text-2); }
 .ct-json pre {

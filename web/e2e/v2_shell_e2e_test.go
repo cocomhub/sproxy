@@ -4366,3 +4366,83 @@ func TestV2Bar_ProgressBarIsVisible(t *testing.T) {
 		t.Fatalf("进度未知时不得画 0%% 填充（未知 ≠ 0），got display=%s", got.Unknown.Dis)
 	}
 }
+
+// TestV2CSS_UsedClassesHaveStyles 锁「JS 用到的 class 在 CSS 里真的有定义」。
+//
+// 背景（2026-12-01 审计）：扫 v2 JS 里出现的 class 名 vs CSS 里定义的规则，
+// 发现 3 个**只加类没有样式**的死类：
+//   - `.pv-open` / `.dr-open`：预览/抽屉打开时加在 body 上，本意是锁滚动 —— CSS 里没有
+//     ⇒ 背景页面仍可滚动，滚轮会穿透到背后的列表；
+//   - `.card-title`：卷抽屉的分区标题（2 处在用）⇒ 退化成默认 div，与 `.card-h h3` 不一致。
+//
+// 判据（真实浏览器计算样式，不是文本 grep）：这些类**必须产生可见差异**。
+func TestV2CSS_UsedClassesHaveStyles(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	out, err := page.Evaluate(`() => {
+		const res = {};
+		// ① body 上的 pv-open / dr-open 必须锁滚动。
+		res.before = getComputedStyle(document.body).overflow;
+		document.body.classList.add('pv-open');
+		res.pvOpen = getComputedStyle(document.body).overflow;
+		document.body.className = '';
+		document.body.classList.add('dr-open');
+		res.drOpen = getComputedStyle(document.body).overflow;
+		document.body.className = '';
+		res.after = getComputedStyle(document.body).overflow;
+		// ② .card-title 必须有字号/内边距/分隔线（不能是默认 div）。
+		const d = document.createElement('div');
+		d.className = 'card-title'; d.textContent = 'x';
+		d.style.position = 'absolute'; d.style.left = '-9999px';
+		document.body.appendChild(d);
+		const cs = getComputedStyle(d);
+		res.cardTitle = { fontSize: cs.fontSize, padding: cs.paddingTop, borderBottom: cs.borderBottomWidth,
+		                  weight: cs.fontWeight };
+		d.remove();
+		return JSON.stringify(res);
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取计算样式: %v", err)
+	}
+	var got struct {
+		Before    string `json:"before"`
+		PvOpen    string `json:"pvOpen"`
+		DrOpen    string `json:"drOpen"`
+		After     string `json:"after"`
+		CardTitle struct {
+			FontSize     string `json:"fontSize"`
+			Padding      string `json:"padding"`
+			BorderBottom string `json:"borderBottom"`
+			Weight       string `json:"weight"`
+		} `json:"cardTitle"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if got.Before != "visible" {
+		t.Fatalf("前置：body 默认 overflow 应为 visible，got %q", got.Before)
+	}
+	if got.PvOpen != "hidden" {
+		t.Fatalf("预览打开（body.pv-open）必须锁页面滚动，got overflow=%q（类名无样式 = 滚轮穿透）", got.PvOpen)
+	}
+	if got.DrOpen != "hidden" {
+		t.Fatalf("抽屉打开（body.dr-open）必须锁页面滚动，got overflow=%q", got.DrOpen)
+	}
+	if got.After != "visible" {
+		t.Fatalf("移除类后应恢复滚动，got %q", got.After)
+	}
+	if got.CardTitle.FontSize == "16px" || got.CardTitle.Padding == "0px" ||
+		got.CardTitle.BorderBottom == "0px" {
+		t.Fatalf(".card-title 没有实际样式（退化成默认 div）：%+v", got.CardTitle)
+	}
+}
