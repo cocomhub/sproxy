@@ -134,18 +134,26 @@
     var box = el('v2-cs-kpis');
     if (!box) { return; }
     box.textContent = '';
-    var files = s && s.disk_usage ? s.disk_usage.total_files : 0;
-    var size = s && s.disk_usage ? s.disk_usage.total_size : 0;
-    overviewState.files = Number(files) || 0;
+    // **未知 ≠ 0**：老版本服务端/部分能力未装配时响应会缺字段，此前一律 `|| 0`
+    // ⇒ 页面把「未知」显示成确定的「0」（实测 /api/stats 只返回 disk_usage 时，
+    // 文件数/活跃连接/请求/失败数 全部显示 0，用户以为系统真的空）。
+    // 现在缺字段 ⇒ `—`（并给出 title 说明原因），只有真实 0 才显示 0。
+    var du = (s && s.disk_usage) || null;
+    var files = du && typeof du.total_files === 'number' ? du.total_files : null;
+    var size = du && typeof du.total_size === 'number' ? du.total_size : null;
+    overviewState.files = files == null ? 0 : files;
+    var numOrDash = function (v) { return typeof v === 'number' && isFinite(v) ? String(v) : '—'; };
     // 用户语言在前，技术口径收进 title（维护者 hover 仍可见，不再占用户视线）。
-    box.appendChild(kpi('文件数', String(files || 0), '已保存的文件',
+    box.appendChild(kpi('文件数', numOrDash(files), '已保存的文件',
       '口径：用户桶（不含 chunk/version/cloud 等内部桶）', '#/files'));
-    box.appendChild(kpi('总大小', fmt.formatSize(size), '文件占用空间',
+    box.appendChild(kpi('总大小', size == null ? '—' : fmt.formatSize(size), '文件占用空间',
       '口径：轻量遍历（disk_usage.total_size），不含回收站与历史版本'));
-    box.appendChild(kpi('活跃连接', String((s && s.active_connections) || 0), '正在进行的连接',
+    box.appendChild(kpi('活跃连接', numOrDash(s && s.active_connections), '正在进行的连接',
       '口径：当前 HTTP 与隧道连接数', '#/console/audit'));
-    var rc = (s && s.request_counts) || {};
-    box.appendChild(kpi('请求', String(rc.total || 0), '2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0), '', '#/console/audit'));
+    var rc = (s && s.request_counts) || null;
+    var rcSub = rc ? ('2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0)) : '';
+    box.appendChild(kpi('请求', numOrDash(rc && rc.total), rcSub, '', '#/console/audit'));
+    // 「近 1h 失败」在拿到数据前是**未知**（不是 0）：先占位 `—`，由 loadTrend 填真值。
     var trend = kpi('近 1h 失败', '—', '云任务失败数', '', '#/console/tasks?status=failed');
     trend.id = 'v2-cs-trend';
     box.appendChild(trend);
@@ -153,13 +161,18 @@
     var usage = el('v2-cs-storage');
     if (!usage) { return; }
     usage.textContent = '';
-    var used = Number(s && s.storage_usage) || 0;
+    // 同一族缺陷：`storage_usage` 缺字段时 `|| 0` 会把「未知」画成「已用 0 B」，
+    // 而 `storage_user_files` 等分类行会显示 `0 B`（编造）。缺字段一律 `—`。
+    var hasUsed = typeof (s && s.storage_usage) === 'number';
+    var used = hasUsed ? s.storage_usage : 0;
     var max = Number(s && s.max_storage_bytes) || 0;
-    var p = pct(used, max);
+    var p = hasUsed ? pct(used, max) : null;
     var row = document.createElement('div');
     row.className = 'dr-row';
     var label = document.createElement('span');
-    label.textContent = fmt.formatSize(used) + (max ? ' / ' + fmt.formatSize(max) : ' / 不限');
+    label.textContent = hasUsed
+      ? (fmt.formatSize(used) + (max ? ' / ' + fmt.formatSize(max) : ' / 不限'))
+      : ('—' + (max ? ' / ' + fmt.formatSize(max) : ' / 不限'));
     var pctText = document.createElement('span');
     pctText.className = 'muted num';
     pctText.textContent = p == null ? '—' : (p + '%');
@@ -178,7 +191,8 @@
         r.className = 'dr-row';
         r.style.fontSize = '12px';
         var k = document.createElement('span'); k.className = 'muted'; k.textContent = kv[0];
-        var v = document.createElement('span'); v.className = 'num'; v.textContent = fmt.formatSize(kv[1]);
+        var v = document.createElement('span'); v.className = 'num';
+        v.textContent = typeof kv[1] === 'number' ? fmt.formatSize(kv[1]) : '—';
         r.appendChild(k); r.appendChild(v);
         usage.appendChild(r);
       });
