@@ -173,10 +173,9 @@ func (b *Builder) SetRange(offset, length int64, st State, ref *Ref) {
 		if stop <= start {
 			continue
 		}
-		c.Filled += stop - start
-		if c.Filled > c.Length {
-			c.Filled = c.Length
-		}
+		// **不在此累加 Filled**：多个区间可能重叠（整文件条目 + 窗口条目，或同一窗口被
+		// 反复回填），逐区间相加会把覆盖率算高（生产实测 covered 比并集多 196 B，
+		// 极端情况可超 100%）。Filled 在 Finish 由合并后的 `spans` 并集统一计算。
 		if st != "" && st != StatePartial {
 			// 显式状态（done/active/failed/…）覆盖覆盖率推断。
 			c.State = st
@@ -257,6 +256,10 @@ func (b *Builder) Finish() Grid {
 	if b == nil {
 		return Grid{}
 	}
+	// 先合并区间（并集），再据此回填每格 Filled —— 保证 `Spans`/`Cells[].Filled`/`Covered`
+	// 三者**同一口径**（都是并集），不会因重叠区间虚高。
+	merged := mergeSpans(b.spans)
+	b.fillFromSpans(merged)
 	var covered int64
 	for i := range b.cells {
 		c := &b.cells[i]
@@ -283,7 +286,7 @@ func (b *Builder) Finish() Grid {
 		})
 	}
 	g := Grid{Total: b.total, Basis: b.basis, Cells: b.cells, Covered: covered,
-		Truncated: b.trunc, Spans: mergeSpans(b.spans)}
+		Truncated: b.trunc, Spans: merged}
 	if b.total > 0 {
 		g.CoverageBP = min(int(covered*10000/b.total), 10000)
 	}
@@ -318,6 +321,28 @@ func mergeSpans(spans []Span) []Span {
 		out = append(out, sp)
 	}
 	return out
+}
+
+// fillFromSpans 用**并集区间**重算每格 Filled（调用方须已合并、升序且互不重叠）。
+//
+// 位置与 `SetRange` 的逐区间累加关键区别：重叠区间只算一次，因此
+// `Σ cells.Filled == Σ|spans| == Covered` 恒成立（否则覆盖率会虚高，极端可超 100%）。
+func (b *Builder) fillFromSpans(merged []Span) {
+	for i := range b.cells {
+		b.cells[i].Filled = 0
+	}
+	for _, sp := range merged {
+		for i := int(sp.Start / b.basis); i < len(b.cells); i++ {
+			c := &b.cells[i]
+			if c.Offset >= sp.End {
+				break
+			}
+			start, stop := overlapCell(c, sp.Start, sp.End)
+			if stop > start {
+				c.Filled += stop - start
+			}
+		}
+	}
 }
 
 // Basis 返回当前生效的单元粒度（可能因超限被放大）。
