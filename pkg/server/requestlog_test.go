@@ -274,7 +274,7 @@ func TestRecoverMiddleware_CountsExactlyOnce(t *testing.T) {
 	srv := httptest.NewServer(h.handlerWithRecoverOnly(mux))
 	t.Cleanup(srv.Close)
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if resp, err := http.Get(srv.URL + "/boom"); err == nil {
 			_ = resp.Body.Close()
 		}
