@@ -247,6 +247,38 @@ func TestCache_InvalidateBubblesToAncestors(t *testing.T) {
 	}
 }
 
+// TestCache_InvalidateClearsDescendants 钉住**后代目录缓存也要失效**：
+// 删除/移动**目录树**后（`Delete` 逐项删或卷后端递归删、`Rename` 整棵子树移动），
+// 被删目录的**子目录**缓存若仍命中，就会返回已不存在的条目。
+//
+// 现实入口：`GET /api/files?subdir=已删子目录` 或远端卷被递归删除后用户再浏览该路径。
+// 祖先冒泡（上一用例）只解决「父目录看见新条目」，解决不了「后代返回已删内容」。
+//
+// 变异：把 Invalidate 的后代清理去掉 ⇒ 本用例红（子目录读回 1 条幽灵条目）。
+func TestCache_InvalidateClearsDescendants(t *testing.T) {
+	t.Parallel()
+	fs := newFakeFS()
+	fs.dirs["alice/user/a"] = []syncpkg.Entry{{Path: "alice/user/a/sub", IsDir: true}}
+	fs.dirs["alice/user/a/sub"] = []syncpkg.Entry{{Path: "alice/user/a/sub/x.txt"}}
+	c, _ := newTestCache(t, 0)
+	wrapped := Wrap("v1", fs, c)
+
+	// 先缓存整棵子树的目录快照。
+	if got, _ := wrapped.ListDir(context.Background(), "alice/user/a/sub"); len(got) != 1 {
+		t.Fatalf("预置：子目录应有 1 条，got %d", len(got))
+	}
+
+	// 模拟「整棵 user/a 被删/移走」：只对 a 发一次失效。
+	c.Invalidate(ObjectRef{Volume: "v1", Path: "alice/user/a"})
+	delete(fs.dirs, "alice/user/a")
+	delete(fs.dirs, "alice/user/a/sub")
+
+	got, _ := wrapped.ListDir(context.Background(), "alice/user/a/sub")
+	if len(got) != 0 {
+		t.Fatalf("祖先目录失效后，后代目录缓存也必须失效；got %d 条幽灵条目：%+v", len(got), got)
+	}
+}
+
 // TestCache_WriteErrorKeepsCache 钉住：写失败**不**失效（避免无谓回源）。
 func TestCache_WriteErrorKeepsCache(t *testing.T) {
 	t.Parallel()

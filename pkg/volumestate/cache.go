@@ -7,6 +7,7 @@ import (
 	"container/list"
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -338,6 +339,30 @@ func (c *Cache) Invalidate(ref ObjectRef) {
 		return
 	}
 	p := normalizePath(ref.Path)
+	prefix := p + "/"
+
+	// 两阶段：先在同一把锁内收集"自身 + 后代"的 key，出锁后逐个 drop（drop 自己会加锁）。
+	// 后代必须一起失效：删除/移动**目录树**时（Volume 后端递归删、Rename 整棵子树），
+	// 被删目录的子目录快照若不失效，`GET /api/files?subdir=<已删子目录>` 会读回幽灵条目
+	// （2026-12 实测：祖先冒泡只解决「父目录看见新条目」，解决不了「后代返回已删内容」）。
+	c.mu.Lock()
+	victims := make([]string, 0, 4)
+	for key, elem := range c.items {
+		ce, _ := elem.Value.(*cacheEntry)
+		if ce == nil || ce.vol != ref.Volume {
+			continue
+		}
+		cp := normalizePath(ce.path)
+		if cp == p || strings.HasPrefix(cp, prefix) {
+			victims = append(victims, key)
+		}
+	}
+	c.mu.Unlock()
+	for _, key := range victims {
+		c.drop(key, nil)
+	}
+
+	// 再把全部祖先标记 stale（下一次读该目录时回源）。
 	for _, a := range ancestorPaths(p) {
 		c.drop(cacheKey(ref.Volume, a), nil)
 	}
