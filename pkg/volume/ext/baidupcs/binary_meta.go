@@ -353,11 +353,17 @@ func applyBinaryMetaLine(m *ObjectMeta, line string) bool {
 		}
 		return true
 	case strings.HasPrefix(label, "md5"):
+		// 形如 `md5 <hex>` / `md5 (可能不正确) <hex>` / `md5 (截图请打码) <hex>`。
 		if last := val[len(val)-1]; len(last) == 32 {
 			m.ETag = last
 		}
-		// `md5 (可能不正确) <hex>` / `md5 (截图请打码) <hex>`：带括号注记 → 非权威整文件 md5。
-		if len(val) >= 2 {
+		// ★ 只有**明确表达「可能不正确」**的注记才标记非权威（2026-12-02 真机验证修正）。
+		// 实测两种注记语义完全不同：
+		//   `md5 (可能不正确) <hex>` —— 分片上传后百度未重算整文件 md5 ⇒ **真不可靠**
+		//   `md5 (截图请打码) <hex>` —— 仅 CLI 的安全提示（要求截图打码）⇒ **md5 权威**
+		// 旧实现 `len(val) >= 2` 把两者都判为不可靠 ⇒ `RepairUnreliableMD5` 的 Bad 数虚高
+		// （实测 7 vs 实际 4）并对健康对象做无谓重传 ✗。
+		if strings.Contains(line, "可能不正确") {
 			m.MD5Unreliable = true
 		}
 		return true
