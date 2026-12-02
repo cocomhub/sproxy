@@ -1,0 +1,1 @@
+MaintenanceWindow	由 ParseMaintenanceWindow 读取对象本身（不是 .MaintenanceWindow 形态），见设计文档 §3

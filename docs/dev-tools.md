@@ -63,6 +63,31 @@
 - **MSYS 路径转换**：Git-Bash 下 `git show origin/master:<path>` 会被改写成 Windows 路径（`/`→`\`、`:`→`;`）
   而报 `ambiguous argument` ⇒ 加 `MSYS_NO_PATHCONV=1`，或用 `git cat-file`。
 
+### worktree（不只是分支）的三分法（2026-12 实测，B8）
+
+`git branch --merged` **不能用作判据**：本仓全部走 squash 合并 ⇒ SHA 被重写 ⇒ 已合并的分支
+`--merged` 恒为 false（实测 79 个「未合并」本地分支里绝大多数早已合并）。
+
+每个 worktree 取三件事后三分：
+
+```bash
+git -C <wt> status --porcelain                       # 干净？
+git rev-list --count origin/master..<branch>         # 领先提交数（detached 用 HEAD）
+gh pr list --head <branch> --state all --json number,state
+```
+
+| 分类 | 判据 | 处置 |
+| --- | --- | --- |
+| **SAFE** | PR `MERGED` + clean，**或** ahead=0 + clean | `git worktree remove --force` + 删分支（远端也已合并的删远端） |
+| **KEEP** | PR `OPEN` | 保留 |
+| **ASK** | PR `CLOSED` 未合并 / 有未提交改动 / ahead>0 但无 PR | 逐个问人，绝不自动删 |
+
+**detached worktree 单独算**（`git rev-list --count origin/master..HEAD` + `git status`）——
+它们没有分支名可查 PR。
+
+实测收益（2026-12-02）：worktree **50 → 13**，`.worktrees` **2.1 GB → 688 MB**。保留的 12 个
+分别是「主库有在途改动 / 1 个 OPEN PR / 3 个有未提交改动 / 1 个 CLOSED 未合并 / 7 个需人工判定」。
+
 ## 覆盖率 / 顺序依赖 / 漏洞扫描（2026-12 新增）
 
 | 入口 | 作用 | 是否为门禁 |
@@ -82,3 +107,22 @@
 
 > `-json` 输出是**多条顶层 JSON 文档拼接**（不是数组），必须用 `raw_decode` 流式解析——
 > 直接 `json.load` 会报 `Extra data`。
+
+## 配置死字段对账（2026-12 新增）
+
+| 入口 | 作用 | 是否为门禁 |
+| --- | --- | --- |
+| `make config-audit` | 找出「声明了 yaml tag 但**生产代码**没有任何 `.Field` 读取点」的字段——B4 实测 4 个真死配置正是这一类（3 个漏实现、1 个无效内容）。 | **否**（恒退出 0；`--strict` 供人工按需使用） |
+
+**判据必须用 Go 字段名，不是 yaml 名**：两者不机械对应（`auto_tls` → `AutoTLS`、
+`allow_ips` → `AllowIPs`），按 yaml 名推导会产生大量假阳性（实测 440 条声明里误报 69 个，
+包括 `tls`/`webdav`/`ai_advisor` 这些明显在用的）。
+
+**已知假阴性（必须知道）**：组合字面量传递（`Options{ACME: cfg.TLS.ACME}`——读取点是
+`TLS.ACME`，下游 `cfg.ACME.Domains` 里的 `ACME` 是另一个类型）与反射（viper 解码）都
+不是 `.Field` 形态 ⇒ **工具零输出只说明「没有 `.Field` 形态的漏读」，不等于没有死配置**。
+
+**为什么不做成门禁**：组合字面量会让在用字段被误报，逐条登记会把 allowlist 变成噪声收集器，
+真实死配置反而被淹没。做不准的门禁比没有门禁更糟——它会训练人跳过它。
+
+详细判据与变异验证见 `docs/archive/2026-12-02-config-audit.md`。
