@@ -83,7 +83,7 @@ func FuzzCompleteMultipartXML(f *testing.F) {
 // repeatTag 生成深层嵌套（探测 XML 解析器递归深度）。
 func repeatTag(n int) string {
 	var b []byte
-	for i := 0; i < n; i++ {
+	for i := range n {
 		b = append(b, fmt.Sprintf("<a%d>", i)...)
 	}
 	return string(b)
