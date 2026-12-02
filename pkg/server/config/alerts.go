@@ -4,7 +4,10 @@
 // alerts.go：告警规则/告警引擎配置段的数据模型。
 package config
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // 告警事件源（单一事实源）。
 //
@@ -45,12 +48,7 @@ func AlertSources() []string {
 
 // IsValidAlertSource 报告 source 是否是引擎已实现的告警源。
 func IsValidAlertSource(source string) bool {
-	for _, s := range AlertSources() {
-		if s == source {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(AlertSources(), source)
 }
 
 // AlertRule 是告警规则（source 匹配 + threshold + channels）。
