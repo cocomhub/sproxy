@@ -451,10 +451,15 @@ sclient cache files mydisk-cipher --json
 sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --logical-volume baidu
 # 转存/下载进行中持续观察（每 5s 刷新；Ctrl-C 退出）
 sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --watch --interval 3s
+# 只看「还缺哪几段」（隐藏已缓存摘要；默认过滤 <4 MiB 的碎片空洞）
+sclient cache grid mydisk-cipher --volume mydisk --path '<原始文件路径>' --missing-only --missing-min 64MiB
 ```
 
 符号：`#` 已完成 · `+` 已完成未填满 · `>` 进行中 · `.` 等待 · `x` 失败 · `/` 跳过 · `?` 未知（未解析）。
 行首是该行首格的逻辑偏移；末尾给出「已缓存区间」合并摘要（最多 6 段）与未解析条目及原因。
+
+**未缓存区间**：末尾额外列出连续缺失段（`起–止（长度）`），用 `--missing-min` 控制最小长度
+（默认 4 MiB，过滤碎片空洞）、`--missing-only` 隐藏「已缓存区间」摘要（两者在 `--watch` 下同样生效）。
 
 `--watch` 在终端里**原地重绘**（ANSI 清屏）；输出被重定向（非 TTY）时改为**追加**并带时间戳，
 不刷掉历史。单次拉取失败只打印「刷新失败」并继续下一轮（网络抖动/服务重启不中断观察）。

@@ -106,6 +106,8 @@ func newCmdCacheGrid(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Co
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "输出原始 JSON")
 	cmd.Flags().BoolVar(&opts.watch, "watch", false, "持续刷新（转存/下载进行中观察进度；Ctrl-C 退出）")
 	cmd.Flags().DurationVar(&opts.interval, "interval", 5*time.Second, "--watch 的刷新间隔")
+	cmd.Flags().BoolVar(&opts.missingOnly, "missing-only", false, "只显示未缓存区间（隐藏「已缓存区间」摘要）")
+	cmd.Flags().Int64Var(&opts.missingMin, "missing-min", 4<<20, "「未缓存区间」的最小长度（默认 4 MiB，过滤碎片空洞）")
 	return cmd
 }
 
@@ -119,6 +121,8 @@ type cacheGridOpts struct {
 	jsonOut       bool
 	watch         bool
 	interval      time.Duration
+	missingOnly   bool
+	missingMin    int64
 }
 
 // runCacheGrid 执行一次（或 --watch 循环）网格拉取与渲染。
@@ -134,7 +138,9 @@ func runCacheGrid(cmd *cobra.Command, pool string, factory clientfactory.Factory
 	}
 	path := cacheGridAPIPath(pool, o)
 	if o.watch {
-		return watchCacheGrid(cmd, svc, ios, path, o.cols, o.interval)
+		return watchCacheGrid(cmd, svc, ios, path, o.cols, o.interval, cacheGridRenderOpts{
+			missingOnly: o.missingOnly, missingMin: o.missingMin,
+		})
 	}
 	var resp cacheGridResponse
 	if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
@@ -144,7 +150,9 @@ func runCacheGrid(cmd *cobra.Command, pool string, factory clientfactory.Factory
 	if o.jsonOut {
 		return json.NewEncoder(ios.Out).Encode(resp)
 	}
-	for _, line := range renderCacheGrid(resp, o.cols) {
+	for _, line := range renderCacheGrid(resp, o.cols, cacheGridRenderOpts{
+		missingOnly: o.missingOnly, missingMin: o.missingMin,
+	}) {
 		ios.WriteOutLine("%s", line)
 	}
 	return nil
@@ -221,7 +229,11 @@ func gridLegendLine() string {
 }
 
 // renderCacheGrid 把网格渲染为多行文本（标题 + 汇总 + 图例 + 网格 + 已缓存区间 + 未解析）。
-func renderCacheGrid(resp cacheGridResponse, cols int) []string {
+func renderCacheGrid(resp cacheGridResponse, cols int, opts ...cacheGridRenderOpts) []string {
+	var o cacheGridRenderOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	width := cols
 	if width <= 0 {
 		width = 64
@@ -236,10 +248,16 @@ func renderCacheGrid(resp cacheGridResponse, cols int) []string {
 	if g.Truncated {
 		out = append(out, "（单元数超上限：basis 已被服务端自动放大）")
 	}
+	if o.missingOnly {
+		out = append(out, fmt.Sprintf("未缓存单元：%d / %d（只显示缺失）", gridHoleSummary(g.Cells), len(g.Cells)))
+	}
 	out = append(out, gridLegendLine())
 	out = append(out, renderGridRows(g.Cells, width)...)
-	if summary := cacheRangeSummary(g.Cells); summary != "" {
+	if summary := cacheRangeSummary(g.Cells); summary != "" && !o.missingOnly {
 		out = append(out, "已缓存区间："+summary)
+	}
+	if summary, n := missingRangeSummary(g.Cells, o.missingMin); n > 0 {
+		out = append(out, fmt.Sprintf("未缓存区间（≥%s，共 %d 段）：%s", humanBytes(o.missingMin), n, summary))
 	}
 	if len(resp.Unresolved) > 0 {
 		out = append(out, fmt.Sprintf("未解析条目（%d）：", len(resp.Unresolved)))
@@ -248,6 +266,47 @@ func renderCacheGrid(resp cacheGridResponse, cols int) []string {
 		}
 	}
 	return out
+}
+
+// missingRangeSummary 汇总「未缓存区间」（只列出 ≥ minBytes 的连续段；最多 8 段）。
+//
+// 为什么要有最小长度：碎片化的缓存（例如反复随机读）会产生大量零散空洞，逐段列出无法阅读；
+// 过滤后剩下的才是「值得补预热/补下载」的大段缺失。
+func missingRangeSummary(cells []cacheGridCell, minBytes int64) (string, int) {
+	const maxShown = 8
+	if minBytes < 0 {
+		minBytes = 0
+	}
+	merged := mergeGridSpans(cells, false)
+	kept := make([]gridSpan, 0, len(merged))
+	for _, sp := range merged {
+		if sp.end-sp.start >= minBytes {
+			kept = append(kept, sp)
+		}
+	}
+	if len(kept) == 0 {
+		return "", 0
+	}
+	parts := make([]string, 0, maxShown+1)
+	for i, sp := range kept {
+		if i >= maxShown {
+			parts = append(parts, fmt.Sprintf("…共 %d 段", len(kept)))
+			break
+		}
+		parts = append(parts, humanBytes(sp.start)+"–"+humanBytes(sp.end)+
+			fmt.Sprintf("（%s）", humanBytes(sp.end-sp.start)))
+	}
+	return strings.Join(parts, "，"), len(kept)
+}
+
+// gridHoleSummary 返回「未缓存单元数 / 总单元数」的简短统计（用于 --missing-only 抬头）。
+func gridHoleSummary(cells []cacheGridCell) (holes int) {
+	for _, c := range cells {
+		if c.Filled < c.Length {
+			holes++
+		}
+	}
+	return holes
 }
 
 // renderGridRows 按 cols 折行输出网格；每行前缀是该行首格的逻辑偏移（便于定位）。
@@ -268,21 +327,40 @@ func renderGridRows(cells []cacheGridCell, cols int) []string {
 	return rows
 }
 
+// cacheGridRenderOpts 是渲染选项（--missing-only / --missing-min）。
+type cacheGridRenderOpts struct {
+	missingOnly bool
+	missingMin  int64
+}
+
+// gridSpan 是逻辑区间 [start,end)。
+type gridSpan struct{ start, end int64 }
+
+// mergeGridSpans 合并相邻/重叠区间（输入按 offset 升序）。cached=true 取有填充的格，false 取空格。
+func mergeGridSpans(cells []cacheGridCell, cached bool) []gridSpan {
+	var merged []gridSpan
+	for _, c := range cells {
+		if cached && c.Filled <= 0 {
+			continue
+		}
+		if !cached && c.Filled >= c.Length {
+			continue
+		}
+		if n := len(merged); n > 0 && merged[n-1].end >= c.Offset {
+			if end := c.Offset + c.Length; end > merged[n-1].end {
+				merged[n-1].end = end
+			}
+			continue
+		}
+		merged = append(merged, gridSpan{start: c.Offset, end: c.Offset + c.Length})
+	}
+	return merged
+}
+
 // cacheRangeSummary 汇总「已缓存区间」（相邻有填充的格合并），最多展示 6 段。
 func cacheRangeSummary(cells []cacheGridCell) string {
 	const maxShown = 6
-	type span struct{ start, end int64 }
-	var merged []span
-	for _, c := range cells {
-		if c.Filled <= 0 {
-			continue
-		}
-		if n := len(merged); n > 0 && merged[n-1].end == c.Offset {
-			merged[n-1].end = c.Offset + c.Length
-			continue
-		}
-		merged = append(merged, span{start: c.Offset, end: c.Offset + c.Length})
-	}
+	merged := mergeGridSpans(cells, true)
 	if len(merged) == 0 {
 		return ""
 	}
@@ -321,7 +399,7 @@ func humanBytes(n int64) string {
 // 终端重绘用 ANSI「回到左上 + 清屏到末尾」（`\x1b[H\x1b[J`）：比逐行覆盖稳定，且不依赖
 // 终端尺寸查询；非 TTY（重定向到文件）时退化为**追加**输出并附时间戳，避免把历史刷掉。
 // 所有拉取都带 cmd.Context() ⇒ Ctrl-C 立即中断在途请求（不会卡在 sleep 或 socket 上）。
-func watchCacheGrid(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, path string, cols int, interval time.Duration) error {
+func watchCacheGrid(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, path string, cols int, interval time.Duration, renderOpts ...cacheGridRenderOpts) error {
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
@@ -334,7 +412,7 @@ func watchCacheGrid(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStream
 			// 单次失败不终止 watch（网络抖动/服务重启常见）：报一行并继续下一轮。
 			ios.WriteWarnLine("刷新失败（%s 后重试）：%v", interval, derr)
 		} else {
-			lines := renderCacheGrid(resp, cols)
+			lines := renderCacheGrid(resp, cols, renderOpts...)
 			if tty {
 				fmt.Fprint(ios.Out, "\x1b[H\x1b[J") // 回到左上角 + 清屏
 			} else {
