@@ -54,7 +54,7 @@ func TestMetrics_IndexCacheStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read metrics_handlers.go: %v", err)
 	}
-	if !strings.Contains(string(src), "h.renderIndexCacheMetrics(&b, m)") {
+	if !strings.Contains(string(src), "h.renderVolumeStateAndCache(&b, m)") {
 		t.Fatal("/metrics 渲染未调用 renderIndexCacheMetrics（指标不会输出）")
 	}
 	for _, want := range []string{
