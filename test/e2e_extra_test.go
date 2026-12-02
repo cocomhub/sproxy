@@ -421,6 +421,7 @@ func startSPROXYWithAccessKeys(t *testing.T, accessKeysYAML string) (string, fun
 	}
 	cmd := exec.Command(binPath, "--addr", addr, "--storage-root", uploadsDir, "--config", configPath)
 	cmd.Dir = e2eModuleRoot()
+	cmd.Env = e2eServerEnv()
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf

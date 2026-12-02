@@ -80,6 +80,7 @@ hub:
 	// 其余失败（就绪超时/启动失败）直接 Fatal，不掩盖真实问题。
 	for attempt := 1; attempt <= 3; attempt++ {
 		cmd := exec.Command(binPath, "--addr", addr, "--storage-root", uploadsDir, "--config", configPath)
+		cmd.Env = e2eServerEnv()
 		var stderrBuf bytes.Buffer
 		cmd.Stderr = &stderrBuf
 		if err := cmd.Start(); err != nil {

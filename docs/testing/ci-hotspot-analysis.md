@@ -241,3 +241,48 @@ e2e 的高耗时里，**约一半是"用例写法带来的固定等待"**，不�
 ⇒ 与前一轮（KDF 档位）是同一类问题：**测试替身/夹具的默认值沿用了生产级参数**。
 检查清单（以后写 e2e 时先问）：① 清理路径是否在目标平台真的有等待；② 断言失败的用例是否
 在**等待成功路径的超时**。
+
+## 7. 第二轮 e2e 深挖：546s 里还有什么（2026-12-02）
+
+上一轮（§6）修掉 windows cleanup 3s 与 507 等待 30s 后，继续按「拆段 + 单例 + 逐条命令」下钻。
+
+### 7.1 发现：`SPROXY_E2E_QUOTA_WAIT` 只注入了**一处**，restart 族群漏了
+
+上一轮只在 `startSPROXYServe` 里加了 `cmd.Env`，但 `test/e2e_restart_harness_test.go` 的
+`restartEnv.boot` 与 `e2e_extra_test.go` / `e2e_federation_test.go` 的内联 `exec.Command`
+**各自起进程**，环境没带过去 ⇒ `TestE2E_Restart_QuotaMatchesDiskTruth` 仍要 **41.8s**。
+
+修法：抽 `e2eServerEnv()` / `e2eServerEnvQuota(wait)` 统一入口，所有起 sproxy 子进程的地方一律调用。
+实测 `TestE2E_Restart_QuotaMatchesDiskTruth` **41.8s → 13.4s（−68%）**。
+
+### 7.2 不是所有用例都能缩短：两类必须保持生产语义
+
+| 用例 | 为什么不能短等待 |
+| --- | --- |
+| `TestE2E_QuotaFull_WaitsThenSucceeds` | **它就是在验证「排队」本身**（配额不足 ⇒ 请求挂起，释放后被唤醒）。短等待让它退化成「立刻 507」，用例直接红（实测 207ms 返回 507 被断言抓住）|
+| restart 族群（kill9 恢复/续传/账本） | 注入短等待后 `TestE2E_Restart_CloudDownloadResumesAfterKill9` 在全包并行下**更容易失败**（实测 3 次里 2 次红）⇒ 这些用例观察的是耐久性时序，不该被改变 |
+
+⇒ 最终设计：`restartEnv.quotaWait` **默认空 = 不注入（生产 30s）**，只有明确「只关心最终
+507/成功、不关心排队时长」的用例（`TestE2E_Restart_QuotaMatchesDiskTruth`）显式置短值。
+`TestE2E_QuotaFull_WaitsThenSucceeds` 显式置空。
+
+### 7.3 实测结果
+
+| 范围（`-cpu 2 -parallel 2`，模拟 CI windows runner） | §6 后 | 本节后 |
+| --- | --- | --- |
+| 全量 `./test/` 连跑 3 次 | 243–309s（且偶发 flake） | **212s / 237s / 152s（3/3 全绿）** |
+| `TestE2E_Restart_QuotaMatchesDiskTruth` | 41.8s | **13.4s** |
+
+### 7.4 顺带记录的 flake（未复现，未改代码）
+
+全包并行下偶发（基线也会，非本次引入）：
+`TestE2E_Restart_CloudDownloadResumesAfterKill9`（`未观察到 Range 续传`）、
+`TestE2E_CLI_Audit_SecretVolumeChain`（任务详情 `audit` 为空）。
+两者**单独跑必过、连跑 3 次全绿**，判定为并行负载下的时序 flake，与本节改动无因果
+（基线代码同样复现），按纪律记入台账而不是靠改断言糊过去。
+
+### 7.5 通用教训
+
+**「统一入口」是这类问题的根因**：同一件事（起 sproxy 子进程）散落在 4+ 个文件里各自
+`exec.Command`，任何"测试环境注入"都只覆盖到其中一处。修法是抽
+`e2eServerEnv()`/`e2eServerEnvQuota()` 并**全量替换**——而不是在每个调用点再补一行。

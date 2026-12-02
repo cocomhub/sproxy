@@ -58,6 +58,9 @@ type restartEnv struct {
 	addr        string
 	baseURL     string
 	sclientBin  string
+	// quotaWait 是传给子进程的 SPROXY_E2E_QUOTA_WAIT（**默认空 = 不注入 ⇒ 生产 30s**；
+	// 只有「只关心最终 507/成功、不关心排队时长」的用例才显式置 e2eQuotaWaitValue）。
+	quotaWait string
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -97,6 +100,11 @@ func newRestartEnv(t *testing.T, extraConfig string) *restartEnv {
 		addr:        addr,
 		baseURL:     "http://" + addr,
 		sclientBin:  e2eBinPath(t, "cmd/sclient"),
+		// 默认**不注入**（= 生产语义 30s）：restart 族群验证的是「kill9 后恢复/续传/账本」，
+		// 缩短配额等待会改变这些用例观察到的运行时序（实测注入后
+		// TestE2E_Restart_CloudDownloadResumesAfterKill9 在全包并行下更容易失败）。
+		// 只有明确「只关心最终 507/成功、不关心排队时长」的用例才显式置为 e2eQuotaWaitValue。
+		quotaWait: "",
 	}
 	// 写 sclient 的统一 context 配置（沿用既有 helper；先建目录）。
 	cfgDir := filepath.Join(tmpDir, cliXDGConfigDir, "sproxy")
@@ -115,6 +123,7 @@ func (e *restartEnv) boot(t *testing.T) {
 	t.Helper()
 	cmd := exec.Command(e.binPath, "--addr", e.addr, "--storage-root", e.storageRoot, "--config", e.configPath)
 	cmd.Dir = filepath.Dir(e.binPath)
+	cmd.Env = e2eServerEnvQuota(e.quotaWait) // 配额等待（默认不注入 = 生产语义）
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
