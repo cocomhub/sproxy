@@ -70,8 +70,8 @@ type dirsEnv struct {
 	// 类用例注入与公式不同的足迹（模拟 secretdata 的 parity + meta pad）。
 	phys VolumePhysFootprinter
 	// contentIndex 为 true 时启用内容索引（WithContentIndex）——默认 false 零回归。
-	contentIndex bool
-	searchRemote bool
+	contentIndex        bool
+	disableRemoteSearch bool
 
 	// metrics 非 nil 时注入为领域计量能力（断言 RecordUpload/RecordDelete 调用）。
 	metrics *fakeMetrics
@@ -210,7 +210,7 @@ func (e *dirsEnv) newService() *Service {
 		WithEventSink(e.eventSink),
 		WithAudit(rt),
 		WithContentIndex(e.contentIndex),
-		WithSearchRemote(func() bool { return e.searchRemote }),
+		WithDisableRemoteSearch(func() bool { return e.disableRemoteSearch }),
 	}
 	if e.metaPolicy != nil {
 		opts = append(opts, WithFileMeta(e.metaPolicy))

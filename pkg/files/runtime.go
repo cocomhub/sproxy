@@ -41,33 +41,33 @@ var errTenantsRequired = errors.New("files.New: TenantResolver 不能为 nil")
 
 // runtime 是解析后的能力集合。零值不可用——必须经 New(tenants, opts...) 构造。
 type runtime struct {
-	tenants        TenantResolver
-	loggerFn       func() *slog.Logger
-	actor          ActorResolver
-	volumes        VolumeRouter
-	quota          QuotaScopeProvider
-	ledger         ChecksumLedgerProvider
-	chunkSizeFn    func() int64
-	uploadLimit    func() int64
-	metaLimit      func() int64
-	versioning     Versioning
-	chunked        ChunkedUploads
-	downloadPaths  DownloadPathResolver
-	dedup          DedupPolicy
-	locks          FileLocks
-	metrics        Metrics
-	audit          Auditor
-	bandwidth      BandwidthLimiter
-	eventSink      EventListener
-	contentIndex   bool
-	fileMeta       FileMetaPolicy
-	externalOps    ExternalVolumeOps
-	phys           VolumePhysFootprinter
-	volTypes       VolumeTypeClassifier
-	contentLocator VolumeContentLocator
-	retrySleep     func(time.Duration)  // 外部卷转存重试退避 sleep（测试注入 0 等待）
-	quotaWait      func() time.Duration // 配额排队等待上限（nil = quota.DefaultWaitTimeout 30s）
-	searchRemote   func() bool          // 远端卷递归搜索开关（nil ⇒ 关闭）
+	tenants             TenantResolver
+	loggerFn            func() *slog.Logger
+	actor               ActorResolver
+	volumes             VolumeRouter
+	quota               QuotaScopeProvider
+	ledger              ChecksumLedgerProvider
+	chunkSizeFn         func() int64
+	uploadLimit         func() int64
+	metaLimit           func() int64
+	versioning          Versioning
+	chunked             ChunkedUploads
+	downloadPaths       DownloadPathResolver
+	dedup               DedupPolicy
+	locks               FileLocks
+	metrics             Metrics
+	audit               Auditor
+	bandwidth           BandwidthLimiter
+	eventSink           EventListener
+	contentIndex        bool
+	fileMeta            FileMetaPolicy
+	externalOps         ExternalVolumeOps
+	phys                VolumePhysFootprinter
+	volTypes            VolumeTypeClassifier
+	contentLocator      VolumeContentLocator
+	retrySleep          func(time.Duration)  // 外部卷转存重试退避 sleep（测试注入 0 等待）
+	quotaWait           func() time.Duration // 配额排队等待上限（nil = quota.DefaultWaitTimeout 30s）
+	disableRemoteSearch func() bool          // 关闭远端卷递归搜索（nil ⇒ 搜索，默认）
 }
 
 // waitTimeout 返回配额排队等待上限（注入的 fn 优先；nil = quota.DefaultWaitTimeout 30s）。
@@ -82,10 +82,10 @@ func (rt runtime) waitTimeout() time.Duration {
 	return quota.DefaultWaitTimeout
 }
 
-// searchRemoteEnabled 报告是否允许对**远端卷**做递归搜索（`volume_state.search_remote`）。
-// 未注入或返回 false ⇒ 关闭（默认；搜索只查本地卷）。
-func (rt runtime) searchRemoteEnabled() bool {
-	return rt.searchRemote != nil && rt.searchRemote()
+// remoteSearchDisabled 报告是否**关闭**远端卷递归搜索
+// （`volume_state.disable_remote_search`；未注入/返回 false ⇒ 搜索，默认）。
+func (rt runtime) remoteSearchDisabled() bool {
+	return rt.disableRemoteSearch != nil && rt.disableRemoteSearch()
 }
 
 // contentIndexEnabled 返回内容索引开关（供索引容器构造时读取）。
@@ -192,31 +192,31 @@ func New(tenants TenantResolver, opts ...Option) (*Service, error) {
 // newRuntime 把 config 折叠为 runtime，并为未注入项装配默认实现。
 func newRuntime(tenants TenantResolver, cfg config) runtime {
 	rt := runtime{
-		tenants:        tenants,
-		loggerFn:       cfg.logger,
-		actor:          cfg.actor,
-		volumes:        cfg.volumes,
-		quota:          cfg.quota,
-		ledger:         cfg.ledger,
-		chunkSizeFn:    cfg.chunkSize,
-		uploadLimit:    cfg.uploadLimit,
-		searchRemote:   cfg.searchRemote,
-		versioning:     cfg.versioning,
-		chunked:        cfg.chunked,
-		dedup:          cfg.dedup,
-		locks:          cfg.locks,
-		metrics:        cfg.metrics,
-		audit:          cfg.audit,
-		bandwidth:      cfg.bandwidth,
-		eventSink:      cfg.eventSink,
-		contentIndex:   cfg.contentIndex,
-		fileMeta:       cfg.fileMeta,
-		externalOps:    cfg.externalOps,
-		phys:           cfg.phys,
-		volTypes:       cfg.volTypes,
-		contentLocator: cfg.contentLocator,
-		retrySleep:     cfg.retrySleep,
-		quotaWait:      cfg.quotaWait,
+		tenants:             tenants,
+		loggerFn:            cfg.logger,
+		actor:               cfg.actor,
+		volumes:             cfg.volumes,
+		quota:               cfg.quota,
+		ledger:              cfg.ledger,
+		chunkSizeFn:         cfg.chunkSize,
+		uploadLimit:         cfg.uploadLimit,
+		disableRemoteSearch: cfg.disableRemoteSearch,
+		versioning:          cfg.versioning,
+		chunked:             cfg.chunked,
+		dedup:               cfg.dedup,
+		locks:               cfg.locks,
+		metrics:             cfg.metrics,
+		audit:               cfg.audit,
+		bandwidth:           cfg.bandwidth,
+		eventSink:           cfg.eventSink,
+		contentIndex:        cfg.contentIndex,
+		fileMeta:            cfg.fileMeta,
+		externalOps:         cfg.externalOps,
+		phys:                cfg.phys,
+		volTypes:            cfg.volTypes,
+		contentLocator:      cfg.contentLocator,
+		retrySleep:          cfg.retrySleep,
+		quotaWait:           cfg.quotaWait,
 	}
 	if rt.loggerFn == nil {
 		rt.loggerFn = slog.Default

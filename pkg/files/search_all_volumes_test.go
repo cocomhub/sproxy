@@ -26,9 +26,7 @@ func searchEnv(t *testing.T) (*dirsEnv, *viewListSet, *fakeExternalVolume) {
 	if !ok {
 		t.Fatal("env.viewList 未设置为 *viewListSet")
 	}
-	// 远端卷递归搜索是**显式开关**（volume_state.search_remote，默认关闭）：
-	// 本文件的用例都在验证「开启后的聚合语义」，故这里显式打开并重建服务。
-	env.searchRemote = true
+	// 远端卷递归搜索**默认开启**（功能完整性）；本文件用例验证聚合语义，无需额外开关。
 	env.rebuild()
 	return env, vls, ext
 }
@@ -129,8 +127,8 @@ func TestSearch_ExternalDepthBounded(t *testing.T) {
 	if len(res.Files) > searchExternalMaxDepth+2 {
 		t.Fatalf("递归深度未受限：命中 %d 条（max depth %d）", len(res.Files), searchExternalMaxDepth)
 	}
-	if vls.calls > searchExternalMaxDepth+2 {
-		t.Fatalf("ListDirView 调用 %d 次，超过深度上限 %d", vls.calls, searchExternalMaxDepth)
+	if vls.calls.Load() > searchExternalMaxDepth+2 {
+		t.Fatalf("ListDirView 调用 %d 次，超过深度上限 %d", vls.calls.Load(), searchExternalMaxDepth)
 	}
 }
 
@@ -149,24 +147,24 @@ func TestSearch_TagSkipsExternalVolumes(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	ext.tree[""] = []ExternalEntry{{Name: "tagged-ext.txt"}}
-	before := vls.calls
+	before := vls.calls.Load()
 	if _, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Tag: "no-such-tag"}); err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if vls.calls != before {
-		t.Fatalf("tag 过滤不应遍历外部卷（calls %d → %d）", before, vls.calls)
+	if vls.calls.Load() != before {
+		t.Fatalf("tag 过滤不应遍历外部卷（calls %d → %d）", before, vls.calls.Load())
 	}
 }
 
-// TestSearch_ExternalSkippedByDefault 钉住**默认不搜远端卷**：
-// `volume_state.search_remote` 默认 false（docs/config.md、config.example.yaml 同口径），
-// 因此未开启时即使装配了外部卷也不做递归列举（递归列举 = 全量远端往返，成本高）。
+// TestSearch_ExternalDisabledByConfig 钉住**显式关闭后不搜远端卷**：
+// `volume_state.disable_remote_search: true` 是运维逃生阀（远端桶极大且不需要跨卷搜索时），
+// 关闭后即使装配了外部卷也不做递归列举。
 //
-// 背景（2026-12 接线审计）：实现曾经**无条件**搜索外部卷，配置项形同虚设。
-func TestSearch_ExternalSkippedByDefault(t *testing.T) {
+// 注意语义方向：**默认是开启的**（远端卷文件必须能被搜到，否则用户会误判文件不存在）。
+func TestSearch_ExternalDisabledByConfig(t *testing.T) {
 	t.Parallel()
 	env, _, ext := searchEnv(t)
-	env.searchRemote = false // 默认值：关闭
+	env.disableRemoteSearch = true // 显式关闭（逃生阀）
 	env.rebuild()
 
 	ext.tree[""] = []ExternalEntry{{Name: "ext-only.txt", Size: 7}}
@@ -175,10 +173,107 @@ func TestSearch_ExternalSkippedByDefault(t *testing.T) {
 		t.Fatalf("Search: %v", err)
 	}
 	if len(res.Files) != 0 {
-		t.Fatalf("默认应不搜远端卷，命中=%d（%+v）", len(res.Files), res.Files)
+		t.Fatalf("显式关闭后应不搜远端卷，命中=%d（%+v）", len(res.Files), res.Files)
 	}
 	// fake 用 gotRel 记录最近一次 ListDir 的 rel（未调用时 Load() 为 nil）。
 	if got := ext.gotRel.Load(); got != nil {
-		t.Fatalf("默认应不列举远端卷，实际列举 rel=%v", got)
+		t.Fatalf("显式关闭后应不列举远端卷，实际列举 rel=%v", got)
+	}
+}
+
+// TestSearch_MultipleExternalVolumesParallel 验证**多外部卷并行遍历**的结果正确性：
+// 两个远端卷的命中都要出现（并行任务无丢失），同名目录跨卷只出现一次（合并去重）。
+//
+// 背景（2026-12 性能优化）：`searchExternalVolumes` 原为串行 `for range vols`
+// （O(卷数 × 单卷耗时)），改为并行后必须在合并阶段保持原语义。
+func TestSearch_MultipleExternalVolumesParallel(t *testing.T) {
+	t.Parallel()
+	env, _, ext1 := searchEnv(t)
+	// 第二个外部卷（独立目录树）。
+	ext2 := &fakeExternalVolume{tree: map[string][]ExternalEntry{
+		"": {{Name: "hit-b.txt", Size: 3}},
+	}}
+	env.enableExternalVolume(t, volume.Volume{Name: "v-ext2", Type: "fakeext"}, ext2)
+	env.rebuild()
+
+	ext1.tree[""] = []ExternalEntry{
+		{Name: "hit-a.txt", Size: 5},
+		{Name: "shared-dir", IsDir: true}, // 两卷同名目录：合并后只出现一次
+	}
+	ext2.tree[""] = []ExternalEntry{
+		{Name: "hit-b.txt", Size: 3},
+		{Name: "shared-dir", IsDir: true},
+	}
+
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "hit-"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	var names []string
+	for _, f := range res.Files {
+		names = append(names, f.Volume+"/"+f.Name)
+	}
+	want := map[string]bool{"v-ext/hit-a.txt": true, "v-ext2/hit-b.txt": true}
+	if len(res.Files) != len(want) {
+		t.Fatalf("命中数 = %d（%v），期望 %d", len(res.Files), names, len(want))
+	}
+	for _, f := range res.Files {
+		if !want[f.Volume+"/"+f.Name] {
+			t.Fatalf("非预期命中 %s/%s（全部：%v）", f.Volume, f.Name, names)
+		}
+	}
+
+	// 同名目录去重：搜索 "shared" 应只出现一次。
+	res2, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "shared"})
+	if err != nil {
+		t.Fatalf("Search(dir): %v", err)
+	}
+	dirSeen := 0
+	for _, f := range res2.Files {
+		if f.IsDir && f.Name == "shared-dir" {
+			dirSeen++
+		}
+	}
+	if dirSeen != 1 {
+		t.Fatalf("同名目录跨卷应只出现一次，实际 %d 次", dirSeen)
+	}
+}
+
+// TestSearch_ExternalVolumesRunInParallel 钉住**外部卷搜索并行**（性能优化，2026-12）：
+// 多远端卷时串行遍历的延迟随卷数线性叠加；改为有界并发（复用 listVolumeConcurrency）后
+// 延迟 ≈ 1/N。用 gateLister 的并发峰值观测（无 time.Sleep 固定等待）。
+//
+// 变异：把 collectExternalHits 改回串行 ⇒ 峰值 1 ⇒ 红。
+func TestSearch_ExternalVolumesRunInParallel(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "default")
+	env.enableWriteDefaults()
+	env.enableExternalVolume(t, volume.Volume{Name: "ext-a", Type: "fakeext"}, &fakeExternalVolume{})
+	env.enableExternalVolume(t, volume.Volume{Name: "ext-b", Type: "fakeext"}, &fakeExternalVolume{})
+
+	lister := &gateLister{
+		gate: newVolGate(2), // 前 2 次列举必须同时在飞 ⇒ 峰值 ≥2
+		entries: map[string][]ExternalEntry{
+			"ext-a": {{Name: "hit-a.txt", Size: 1}},
+			"ext-b": {{Name: "hit-b.txt", Size: 2}},
+		},
+	}
+	env.viewList = lister
+	env.rebuild()
+
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "hit-"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if peak := lister.peak.Load(); peak < 2 {
+		t.Fatalf("外部卷搜索应并行（峰值 ≥2），实测 %d（退化回逐卷串行？）", peak)
+	}
+	got := map[string]string{}
+	for _, f := range res.Files {
+		got[f.Name] = f.Volume
+	}
+	if got["hit-a.txt"] != "ext-a" || got["hit-b.txt"] != "ext-b" {
+		t.Fatalf("两卷命中应各自带卷名，got=%v", got)
 	}
 }

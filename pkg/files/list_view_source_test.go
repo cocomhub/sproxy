@@ -17,6 +17,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -37,7 +38,8 @@ type viewListSet struct {
 	*registry.Set
 	env *dirsEnv
 	// calls 记录被调用的次数（证明视图路径真的被走到，而不是静默回落实时扫描）。
-	calls int
+	// 用 atomic：多卷列举/搜索**并行**调用 ListDirView（P0.2 起），普通 int 会 data race。
+	calls atomic.Int64
 	// unsupported=true 模拟「缓存被 disable」⇒ 能力不可用，必须回落实时扫描。
 	unsupported bool
 	// viewChecksum 非 nil 时，为每条返回值填上「卷自报 checksum」（模拟 secretdata/S3
@@ -46,7 +48,7 @@ type viewListSet struct {
 }
 
 func (v *viewListSet) ListDirView(_ context.Context, volName, owner, subdir string) ([]ExternalEntry, bool, error) {
-	v.calls++
+	v.calls.Add(1)
 	if v.unsupported {
 		return nil, false, nil
 	}
@@ -155,7 +157,7 @@ func TestList_ViewSourceEquivalentToScan(t *testing.T) {
 	env.viewList = viewSet
 	env.rebuild()
 	viewed := listFileInfos(t, env, "docs")
-	if viewSet.calls == 0 {
+	if viewSet.calls.Load() == 0 {
 		t.Fatal("视图路径未被调用（能力未生效，比较退化为「扫描 vs 扫描」）")
 	}
 
