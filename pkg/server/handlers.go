@@ -266,6 +266,9 @@ func (h *Handlers) fileServiceLocked() *files.Service {
 			files.WithUploadBodyLimit(func() int64 { return int64(h.cfgPtr.Load().MaxUploadBytes) }),
 			files.WithMetaLimit(func() int64 { return int64(h.cfgPtr.Load().MaxFileMetaBytes) }),
 			files.WithBandwidthLimiter(rt),
+			// 远端卷递归搜索开关（volume_state.search_remote，默认关闭）：接线上游，
+			// 否则该配置项配了也不生效。fn 形式使配置热重载后可即时生效。
+			files.WithSearchRemote(func() bool { return h.cfgPtr.Load().VolumeState.SearchRemote }),
 		}
 		// meta 恒生成（用户裁定：只关校验不关 meta）——fileMetaPolicy 恒装配。
 		// skipFileMetaAssembly 是测试隔离开关（AGENTS.md 7b：测试注入走结构体内部私有
