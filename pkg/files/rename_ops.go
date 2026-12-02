@@ -487,6 +487,8 @@ func (s *Service) renameDirInHome(ctx context.Context, a renameHomeArgs) error {
 
 	s.renameDirMetaSubtree(a)
 	s.renameDirChecksumPrefix(a, files)
+	// 标签按 rel 哈希存储（无法整目录搬）⇒ 用改名前的子树清单逐文件迁移。
+	s.renameDirTagFiles(a, files)
 	// 目录改名同样要搬版本子树：`version/<owner>/<dirRel>/<file>/<id>` 整棵随
 	// `version/<owner>/<dirRel>` 一起改名（与文件改名同一实现）。
 	s.renameVersionDirs(a)
@@ -711,10 +713,51 @@ func (s *Service) renameChecksumIndex(a renameHomeArgs) {
 			a.logger.Warn("重命名联动 meta 失败", "from", fromMeta, "to", toMeta, "error", rerr)
 		}
 	}
+	// 用户标签（`meta/tags/<sha256(rel)>.json`）**rel 参与哈希** ⇒ 必须迁移，
+	// 否则新名查不到标签、旧文件成孤儿（2026-12 一致性核对实测）。
+	s.renameTagFile(a.root, a.logger, a.from, a.to)
 	// 版本桶（`version/<owner>/<rel>/`）同样按**路径**存储 ⇒ 必须随主文件改名，
 	// 否则新路径查不到历史版本（用户以为版本丢了）、旧路径版本成为孤儿（只能等
 	// `versioning.retention` 按龄清理）。对**目录**改名时，本函数把整个版本子树一起搬走。
 	s.renameVersionDirs(a)
+}
+
+// renameTagFile 把单个文件的标签文件从旧 rel 迁到新 rel（best-effort）。
+//
+// 存储路径 `meta/tags/<sha256(rel)>.json` 含 rel 哈希 ⇒ 改名必须显式迁移。
+// 先 Stat 探测：绝大多数文件未打标，探测不到即返回（不产生写放大）。
+func (s *Service) renameTagFile(root *storage.Root, logger *slog.Logger, from, to string) {
+	if root == nil || from == to {
+		return
+	}
+	src := tagsStoreRel(from)
+	if _, err := root.Stat(src); err != nil {
+		return // 该 rel 无标签（常见路径）
+	}
+	dst := tagsStoreRel(to)
+	if dir := filepath.Dir(dst); dir != "." && dir != "" {
+		if mkErr := root.MkdirAll(dir, 0o755); mkErr != nil {
+			logger.Warn("标签迁移：创建目标父目录失败", "dir", dir, "error", mkErr)
+			return
+		}
+	}
+	if rerr := root.Rename(src, dst); rerr != nil {
+		logger.Warn("标签迁移失败（保留旧路径标签，不影响改名）", "from", src, "to", dst, "error", rerr)
+	}
+}
+
+// renameDirTagFiles 迁移目录改名后**子树内每个文件**的标签（标签按 rel 哈希 ⇒ 不能整目录搬）。
+func (s *Service) renameDirTagFiles(a renameHomeArgs, files []rmdirFileStat) {
+	if len(files) == 0 {
+		return
+	}
+	toBase := strings.TrimPrefix(a.to, "/")
+	fromBase := strings.TrimPrefix(a.from, "/")
+	for _, f := range files {
+		rel := strings.TrimPrefix(f.rel, "user/")
+		newRel := toBase + strings.TrimPrefix(rel, fromBase)
+		s.renameTagFile(a.root, a.logger, rel, newRel)
+	}
 }
 
 // renameVersionDirs 把旧路径的版本目录改名到新路径（best-effort）。
