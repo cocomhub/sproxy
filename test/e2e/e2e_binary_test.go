@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -179,12 +178,7 @@ func TestE2E_Binary_UploadDownloadDelete(t *testing.T) {
 
 	// ---- Find a free port ----
 	// 变量名避开 err：后续多处 if err := ... 的作用域会遮蔽函数级 err（govet shadow）。
-	l, listenErr := net.Listen("tcp", "127.0.0.1:0")
-	if listenErr != nil {
-		t.Fatalf("find free port: %v", listenErr)
-	}
-	addr := l.Addr().String()
-	l.Close() // close immediately; race with sproxy is acceptable for tests
+	addr := testutil.FreeLoopbackAddr(t)
 	t.Logf("Using address: %s", addr)
 
 	// ---- Start sproxy ----
