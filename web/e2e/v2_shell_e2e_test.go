@@ -5044,3 +5044,108 @@ func TestV2I18n_AttributesTranslatedAndReversible(t *testing.T) {
 		t.Fatalf("切回中文后主题按钮 aria-label 未恢复中文：%q", got)
 	}
 }
+
+// TestV2I18n_ConfirmDialogTranslated 锁「确认框（运行时动态创建）的文案也是当前语言」。
+//
+// 背景（2026-12-01 审计）：
+//  1. 确认框的 `确定` / `取消` / `关闭` 是 **JS 里写死的中文字面量**，从未走词典；
+//  2. `title` / `message` 由调用方传中文常量，且常带「固定前缀 + 变量尾」
+//     （`文件将从存储中删除：<文件名>`）⇒ 精确查表永远命中不了；
+//  3. 这些节点是**运行时创建**的，只靠 `apply()` 在切语言那一刻扫一次不够 ——
+//     对话框在切语言之后才打开时仍是中文（依赖 MutationObserver 的 `childList` 补扫）。
+//
+// 判据（真实交互路径：点删除 → 出现确认框）：
+//  1. 英文模式下确认框内**无中文**（含带文件名的 message 前缀）；
+//  2. 切回中文后恢复。
+func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "confirmdemo.txt", MimeType: "text/plain", Buffer: []byte("x"),
+	}}); err != nil {
+		t.Fatalf("造文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+
+	readBox := func() string {
+		v, _ := page.Evaluate(`() => {
+			const b = document.getElementById('v2-confirm');
+			return (b && !b.hidden) ? (b.textContent || '').replace(/\s+/g, ' ').trim() : '';
+		}`, nil)
+		return fmt.Sprint(v)
+	}
+	setLang := func(v string) {
+		t.Helper()
+		if _, err := page.Evaluate(`(v) => window.v2i18n.setLang(v)`, v); err != nil {
+			t.Fatalf("setLang(%s): %v", v, err)
+		}
+		want := "zh-CN"
+		if v == "en" {
+			want = "en"
+		}
+		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			t.Fatalf("切到 %s 未生效: %v", v, err)
+		}
+	}
+	// 直接调 `v2confirm`（与按钮点击走同一条路径），避免依赖工具栏在窄屏的折叠状态。
+	openConfirm := func() {
+		t.Helper()
+		// 注意：`v2confirm` 返回 Promise，**不能**把它作为 Evaluate 的返回值
+		// （playwright 会 await 该 Promise ⇒ 直到用户点按钮才 resolve ⇒ 测试挂死 25 分钟）。
+		if _, err := page.Evaluate(`() => { window.v2confirm({
+			title: '删除文件？',
+			message: '文件将从存储中删除：confirmdemo.txt',
+			danger: true
+		}); }`, nil); err != nil {
+			t.Fatalf("打开确认框: %v", err)
+		}
+		if _, err := page.WaitForFunction(`() => { const b = document.getElementById('v2-confirm'); return b && !b.hidden; }`,
+			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			t.Fatalf("确认框未出现: %v", err)
+		}
+	}
+	closeConfirm := func() {
+		_, _ = page.Evaluate(`() => { const b = document.querySelector('#v2-confirm [data-act=cancel]'); if (b) { b.click(); } }`, nil)
+		_, _ = page.WaitForFunction(`() => { const b = document.getElementById('v2-confirm'); return !b || b.hidden; }`,
+			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)})
+	}
+
+	// ① 英文模式：后开的确认框也必须是英文（抽查 MutationObserver 是否补扫）
+	setLang("en")
+	openConfirm()
+	if _, err := page.WaitForFunction(
+		`() => { const b = document.getElementById('v2-confirm'); return b && !/[\u4e00-\u9fa5]/.test(b.textContent || ''); }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("英文模式下确认框仍有中文：%q", readBox())
+	}
+	txt := readBox()
+	if !strings.Contains(strings.ToLower(txt), "delete file") {
+		t.Fatalf("确认框标题未翻译：%q", txt)
+	}
+	if !strings.Contains(txt, "confirmdemo.txt") {
+		t.Fatalf("确认框消息里的文件名被吞了：%q", txt)
+	}
+	closeConfirm()
+
+	// ② 切回中文：文案必须恢复
+	setLang("zh")
+	openConfirm()
+	if _, err := page.WaitForFunction(
+		`() => { const b = document.getElementById('v2-confirm'); return b && (b.textContent || '').indexOf('删除文件？') >= 0; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("切回中文后确认框未恢复：%q", readBox())
+	}
+	closeConfirm()
+}

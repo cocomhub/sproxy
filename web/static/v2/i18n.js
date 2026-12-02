@@ -22,7 +22,7 @@
       'title.files': '文件', 'title.transfer': '传输', 'title.trash': '回收站', 'title.console': '控制台',
       'subtitle.files': '/ 全部卷', 'subtitle.transfer': '/ 云端任务与任务组',
       'subtitle.trash': '/ 可恢复已删除文件', 'subtitle.console': '/ 概览',
-      'dlg.cancel': '取消', 'dlg.ok': '确定', 'dlg.create': '创建', 'dlg.save': '保存', 'dlg.delete': '删除',
+      'dlg.cancel': '取消', 'dlg.ok': '确定', 'dlg.close': '关闭', 'dlg.create': '创建', 'dlg.save': '保存', 'dlg.delete': '删除',
       'dlg.mkdir.title': '新建目录', 'dlg.mkdir.msg': '在当前目录下创建；名称不能包含 / \ : * ? " < > |',
       'dlg.rename.title': '重命名', 'dlg.rename.current': '当前：',
       'dlg.delSel.title': '删除所选？', 'dlg.delSel.msg': '文件会移入回收站（可恢复）；目录将直接删除并连同内容。',
@@ -50,7 +50,7 @@
       'title.files': 'Files', 'title.transfer': 'Transfer', 'title.trash': 'Trash', 'title.console': 'Console',
       'subtitle.files': '/ All volumes', 'subtitle.transfer': '/ Cloud tasks and groups',
       'subtitle.trash': '/ Recoverable deleted files', 'subtitle.console': '/ Overview',
-      'dlg.cancel': 'Cancel', 'dlg.ok': 'OK', 'dlg.create': 'Create', 'dlg.save': 'Save', 'dlg.delete': 'Delete',
+      'dlg.cancel': 'Cancel', 'dlg.ok': 'OK', 'dlg.close': 'Close', 'dlg.create': 'Create', 'dlg.save': 'Save', 'dlg.delete': 'Delete',
       'dlg.mkdir.title': 'New folder', 'dlg.mkdir.msg': 'Created under current folder; name must not contain / \ : * ? " < > |',
       'dlg.rename.title': 'Rename', 'dlg.rename.current': 'Current: ',
       'dlg.delSel.title': 'Delete selected items?', 'dlg.delSel.msg': 'Files move to trash (recoverable); folders are deleted with their contents.',
@@ -515,6 +515,12 @@
     "编辑模式": "Edit mode",
     "起始时间": "Start time",
     "默认删除方式": "Default delete mode",
+    "删除文件？": "Delete file?",
+    "文件将从存储中删除：": "The file will be deleted from storage: ",
+    "删除目录？": "Delete folder?",
+    "目录及其内容将被删除：": "The folder and its contents will be deleted: ",
+    "删除所选？": "Delete selected?",
+    "文件会移入回收站（可恢复）；目录将直接删除并连同内容。": "Files go to trash (recoverable); folders are deleted with their contents.",
   };
 
   /**
@@ -547,6 +553,30 @@
 
   /** applyTexts 跳过的标签：脚本/样式/文档标题（标题单独处理）。 */
   var SKIP_TAGS = ['SCRIPT', 'STYLE', 'TITLE', 'NOSCRIPT', 'TEXTAREA'];
+
+  /**
+   * 前缀感知翻译：`文件将从存储中删除：<文件名>` 这类「固定前缀 + 变量尾部」的文案。
+   *
+   * 为什么不在 `applyTexts` 里做：那会对**每个元素每次变更**都扫一遍词典（470+ 条 × 每节点），
+   * 代价高且容易误伤（任何以某个词条开头的长文本都会被切）。这里只给**明确知道格式**的
+   * 调用点用（如确认框 message），代价是每次调用一次线性扫，可控。
+   */
+  function tp(text) {
+    var t = String(text == null ? '' : text);
+    if (!t) { return t; }
+    // `lookup()` 只给出**英文**译文 ⇒ 中文模式下必须原样返回，否则「切回中文」也变英文
+    // （实测：确认框切回中文后标题仍是 `Delete file?`）。
+    if (lang() !== 'en') { return t; }
+    var exact = lookup(t);
+    if (exact) { return exact; }
+    var bestKey = '';
+    for (var k in ZH2EN) {
+      if (!Object.prototype.hasOwnProperty.call(ZH2EN, k)) { continue; }
+      if (k.length > bestKey.length && t.indexOf(k) === 0) { bestKey = k; }
+    }
+    if (!bestKey) { return t; }
+    return ZH2EN[bestKey] + t.slice(bestKey.length);
+  }
 
   function applyTexts() {
     var en = lang() === 'en';
@@ -719,12 +749,22 @@
   var reapplyTimer = null;
   function scheduleApply() {
     if (reapplyTimer) { return; }
-    reapplyTimer = setTimeout(function () { reapplyTimer = null; applyTexts(); }, 60);
+    reapplyTimer = setTimeout(function () { reapplyTimer = null; applyTexts(); applyAttrs(); }, 60);
   }
+  var ATTR_WATCH = ['aria-label', 'title', 'placeholder'];
   function watchMutations() {
     if (typeof MutationObserver === 'undefined' || !document.body) { return; }
+    // 只监听 childList 是不够的：大量视图是**改已有节点的文本/属性**（而非插入新节点），
+    // 例如 `ok.textContent = '确定'`、`btn.setAttribute('title', …)`、`sel.value = 'en'`
+    // 后浏览器同步的 option 文案 —— 只监听 childList 会漏掉这些（实测确认框按钮、动态 option）。
     var mo = new MutationObserver(function () { scheduleApply(); });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ATTR_WATCH.concat(['value'])
+    });
   }
 
   function setLang(v) {
@@ -734,7 +774,7 @@
   }
 
   if (typeof window !== 'undefined') {
-    window.v2i18n = { t: t, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
+    window.v2i18n = { t: t, tp: tp, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
     window.addEventListener('hashchange', function () {
       var title = document.getElementById('v2-title');
       if (title) { title.textContent = t('title.' + routeOf()); }
