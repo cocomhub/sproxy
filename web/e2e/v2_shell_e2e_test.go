@@ -5504,3 +5504,106 @@ func TestV2Truth_TopLevelViewsSeparateFailureFromEmpty(t *testing.T) {
 		t.Fatalf("任务组读取失败后空态仍然可见 ——「读不到」不能显示成「没有数据」")
 	}
 }
+
+// TestV2Truth_OverviewSurfacesServerFieldsActuallyReturned 锁「服务端一直在返回的字段，
+// 概览必须真的展示出来」—— 否则用户拿不到判断数字可信度所需的信息。
+//
+// 背景（2026-12-01 审计）：`/api/stats` 返回 19 个字段，v2 概览只用了 7 个。
+// 其中三个缺口的影响最直接：
+//
+//	`disk_total` / `disk_free` / `disk_used` —— **物理磁盘水位**。概览只有「配额已用」，
+//	  ⇒ 用户看到「配额用满」不知道盘是否也满（反之亦然）。
+//	`files_uploaded` / `bytes_uploaded` / `files_downloaded` / `bytes_downloaded` —— 累计吞吐，
+//	  ⇒ 用户看不到服务启动以来的活动量。
+//	`scanned_at` —— **统计快照时间**。缺了它，「已用 2 KiB」到底是刚算的还是几小时前的无从判断，
+//	  这直接决定数字可不可信（与「未知 ≠ 0」同族）。
+//
+// 判据（mock 一份完整 /api/stats）：这三组信息都必须出现在概览上。
+func TestV2Truth_OverviewSurfacesServerFieldsActuallyReturned(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	const body = `{"disk_usage":{"storage_root":"/x","total_files":7,"total_size":1024},` +
+		`"active_connections":2,` +
+		`"storage_usage":2048,"max_storage_bytes":10485760,` +
+		`"storage_user_files":1024,"storage_chunked":512,"storage_versions":256,"storage_cloud":256,` +
+		`"files_uploaded":5,"bytes_uploaded":4096,"files_downloaded":3,"bytes_downloaded":8192,` +
+		`"disk_total":100000000000,"disk_free":40000000000,` +
+		`"scanned_at":"2026-12-02T10:00:00Z"}`
+	if err := page.Route("**/api/stats*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(body),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/stats: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-kpis", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("KPI 未渲染: %v", err)
+	}
+	out, err := page.Evaluate(`async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		for (let i = 0; i < 80; i++) {
+			const sc = document.getElementById('v2-cs-scanned');
+			const rows = document.querySelectorAll('#v2-cs-storage .dr-row');
+			if (sc && !sc.hidden && rows.length >= 5) { break; }
+			await wait(100);
+		}
+		await wait(300);
+		const kpis = {};
+		for (const k of document.querySelectorAll('#v2-cs-kpis > *')) {
+			const name = (k.querySelector('.k') || {}).textContent || '?';
+			const val = (k.querySelector('.v') || {}).textContent || '?';
+			kpis[name.trim()] = val.trim();
+		}
+		const storage = [...document.querySelectorAll('#v2-cs-storage .dr-row')]
+			.map((r) => r.textContent.replace(/\s+/g, ' ').trim());
+		const sc = document.getElementById('v2-cs-scanned');
+		return JSON.stringify({ kpis: kpis, storage: storage, scanned: sc ? sc.textContent.trim() : '' });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		Kpis    map[string]string `json:"kpis"`
+		Storage []string          `json:"storage"`
+		Scanned string            `json:"scanned"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+
+	// ① 累计吞吐（files_/bytes_ uploaded/downloaded）
+	for _, name := range []string{"累计上传", "累计下载"} {
+		if got.Kpis[name] == "" {
+			t.Fatalf("概览缺少「%s」KPI（服务端一直在返回 files_/bytes_ uploaded、downloaded）：%v", name, out)
+		}
+	}
+	if !strings.Contains(got.Kpis["累计上传"], "5") {
+		t.Fatalf("累计上传应包含 files_uploaded=5，got %q", got.Kpis["累计上传"])
+	}
+
+	// ② 物理磁盘水位（disk_total / disk_free）
+	foundDisk := false
+	for _, row := range got.Storage {
+		if strings.Contains(row, "磁盘") || strings.Contains(row, "Disk") {
+			foundDisk = true
+			break
+		}
+	}
+	if !foundDisk {
+		t.Fatalf("概览缺少物理磁盘水位行（服务端返回 disk_total/disk_free）：%v", got.Storage)
+	}
+
+	// ③ 统计快照时间（scanned_at）
+	if !strings.Contains(got.Scanned, "统计快照") {
+		t.Fatalf("概览未展示统计快照时间（scanned_at），用户无法判断「已用」是新算的还是旧的：%q", got.Scanned)
+	}
+}

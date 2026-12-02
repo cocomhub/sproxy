@@ -159,6 +159,23 @@
     var rc = (s && s.request_counts) || null;
     var rcSub = rc ? ('2xx ' + (rc['2xx'] || 0) + ' · 4xx ' + (rc['4xx'] || 0) + ' · 5xx ' + (rc['5xx'] || 0)) : '';
     box.appendChild(kpi('请求', numOrDash(rc && rc.total), rcSub, '', '#/console/audit'));
+    // 累计吞吐（`files_uploaded`/`bytes_uploaded`/`files_downloaded`/`bytes_downloaded`）：
+    // 服务端一直在返回这四个字段，v1/v2 都没展示 —— 概览只有「当前文件数」，看不到累计活动。
+    // 缺字段时不渲染（不编造 0）。
+    var upFiles = s && typeof s.files_uploaded === 'number' ? s.files_uploaded : null;
+    var upBytes = s && typeof s.bytes_uploaded === 'number' ? s.bytes_uploaded : null;
+    if (upFiles != null || upBytes != null) {
+      var upSub = (upFiles != null ? (upFiles + ' files') : '—') +
+        (upBytes != null ? (' · ' + fmt.formatSize(upBytes)) : '');
+      box.appendChild(kpi('累计上传', upSub, '自服务启动以来的上传量', '', '#/files'));
+    }
+    var dnFiles = s && typeof s.files_downloaded === 'number' ? s.files_downloaded : null;
+    var dnBytes = s && typeof s.bytes_downloaded === 'number' ? s.bytes_downloaded : null;
+    if (dnFiles != null || dnBytes != null) {
+      var dnSub = (dnFiles != null ? (dnFiles + ' files') : '—') +
+        (dnBytes != null ? (' · ' + fmt.formatSize(dnBytes)) : '');
+      box.appendChild(kpi('累计下载', dnSub, '自服务启动以来的下载量', '', '#/files'));
+    }
     // 「近 1h 失败」在拿到数据前是**未知**（不是 0）：先占位 `—`，由 loadTrend 填真值。
     var trend = kpi('近 1h 失败', '—', '云任务失败数', '', '#/console/tasks?status=failed');
     trend.id = 'v2-cs-trend';
@@ -191,6 +208,25 @@
     fill.style.width = (p == null ? 0 : p) + '%';
     bar.appendChild(fill);
     usage.appendChild(bar);
+    // 磁盘实际水位（服务端 `disk_total` / `disk_free` / `disk_used`）。
+    // 这三个字段**服务端一直在返回**，但 v2 概览从未展示 —— 用户只能看到「配额已用」，
+    // 看不到「磁盘真的还剩多少」（配额 ≠ 物理盘，配额满时盘可能还很空，反之亦然）。
+    // 缺字段（老版本服务端）时不渲染这一行（不编造 0）。
+    var hasDisk = typeof (s && s.disk_total) === 'number' && s.disk_total > 0 &&
+      typeof (s && s.disk_free) === 'number';
+    if (hasDisk) {
+      var diskRow = document.createElement('div');
+      diskRow.className = 'dr-row';
+      diskRow.style.fontSize = '12px';
+      var diskK = document.createElement('span'); diskK.className = 'muted';
+      diskK.textContent = '磁盘';
+      var diskV = document.createElement('span'); diskV.className = 'num';
+      diskV.textContent = fmt.formatSize(s.disk_total - s.disk_free) + ' / ' + fmt.formatSize(s.disk_total) +
+        ' · ' + fmt.formatSize(s.disk_free) + ' free';
+      diskV.title = '物理磁盘水位（与上面的配额用量是两回事）';
+      diskRow.appendChild(diskK); diskRow.appendChild(diskV);
+      usage.appendChild(diskRow);
+    }
     [['用户文件', s.storage_user_files], ['分块', s.storage_chunked], ['版本', s.storage_versions], ['云端', s.storage_cloud]]
       .forEach(function (kv) {
         var r = document.createElement('div');
@@ -202,6 +238,22 @@
         r.appendChild(k); r.appendChild(v);
         usage.appendChild(r);
       });
+    // 统计快照时间（`scanned_at`）：服务端一直在返回，但 UI 从不显示 ——
+    // 用户看到「已用 X」时无法判断这是**刚算的**还是**几小时前的**。
+    // 这直接决定"数字可不可信"（与「未知≠0」同族）。
+    var scanEl = el('v2-cs-scanned');
+    if (scanEl) {
+      var sa = s && s.scanned_at;
+      var ts = sa ? Date.parse(sa) : NaN;
+      if (!isNaN(ts)) {
+        scanEl.hidden = false;
+        scanEl.textContent = '统计快照：' + fmt.formatTime(ts) +
+          '（磁盘水位实时；存储用量按快照）';
+      } else {
+        scanEl.hidden = true;
+        scanEl.textContent = '';
+      }
+    }
     renderNextSteps();
   }
 
