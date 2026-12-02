@@ -42,6 +42,9 @@ type XferMetricsProvider interface {
 }
 
 type Metrics struct {
+	// routeMetrics 是 per-route 计数/延迟（见 route_metrics.go；懒创建，nil 安全）。
+	routeMetrics *routeMetricsState
+
 	RequestsTotal     atomic.Int64
 	Requests2XX       atomic.Int64
 	Requests4XX       atomic.Int64
@@ -375,6 +378,7 @@ func NewMetrics() *Metrics {
 		apdexT: atomic.Int64{},
 	}
 	m.apdexT.Store(int64(defaultApdexThreshold))
+	m.routeMetrics = newRouteMetricsState()
 	return m
 }
 

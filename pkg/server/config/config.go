@@ -196,6 +196,10 @@ type LoggingConfig struct {
 	KeepStdout bool `yaml:"keep_stdout" mapstructure:"keep_stdout"`
 	// Compress 为 true 时归档 gzip 压缩（仅 MaxSize>0 有意义）；默认 false。
 	Compress bool `yaml:"compress" mapstructure:"compress"`
+	// SlowRequestThreshold 是「慢请求」告警阈值：请求耗时超过它时**无条件**打一条
+	// Info 级「请求完成」（2xx 快请求只打 Debug，避免高 QPS 把落盘日志的轮转窗口冲掉）。
+	// 0（默认）= 关闭该特性，行为与旧版一致（零回归）。
+	SlowRequestThreshold time.Duration `yaml:"slow_request_threshold" mapstructure:"slow_request_threshold"`
 }
 
 // AuditConfig 是有界内存环形审计缓冲配置（audit.buffer_size）。

@@ -977,6 +977,9 @@ func ValidateLogging(lc LoggingConfig) error {
 	if lc.MaxArchives < 0 {
 		return fmt.Errorf("logging.max_archives 不能为负，当前 %d（max_size>0 时必须 >=1）", lc.MaxArchives)
 	}
+	if lc.SlowRequestThreshold < 0 {
+		return fmt.Errorf("logging.slow_request_threshold 不能为负，当前 %s（0=关闭）", lc.SlowRequestThreshold)
+	}
 	if lc.MaxSize > 0 && lc.MaxArchives == 0 {
 		return fmt.Errorf("logging.max_size=%d 时 logging.max_archives 必须 >=1（0 会让归档无界增长）", int64(lc.MaxSize))
 	}

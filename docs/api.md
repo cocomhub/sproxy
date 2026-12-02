@@ -1520,7 +1520,13 @@ sproxy_request_duration_seconds_bucket{le="+Inf"} 10
 sproxy_request_duration_seconds_sum 0.42
 sproxy_request_duration_seconds_count 10
 
+# TYPE sproxy_http_requests_total counter
+sproxy_http_requests_total{route="/api/files",class="2xx"} 128
+# TYPE sproxy_http_request_duration_seconds histogram
+sproxy_http_request_duration_seconds_bucket{route="/api/files",le="0.005"} 120
+sproxy_http_request_duration_seconds_sum{route="/api/files"} 1.234567
 # TYPE sproxy_apdex gauge
+
 sproxy_apdex 0.95
 sproxy_apdex_satisfied_total 8
 sproxy_apdex_tolerated_total 1
