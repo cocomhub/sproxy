@@ -5995,3 +5995,66 @@ func TestV2A11y_ModalFocusTrapHoldsTab(t *testing.T) {
 			escapedAt, escapedTo)
 	}
 }
+
+// TestV2A11y_RoleElementsRespondToKeyboard 锁「`role="button"` / `role="link"` 必须真的能用键盘触发」。
+//
+// 背景（2026-12-01 a11y 审计，真按键实测）：`role` 只是**声明**，浏览器不会因此让
+// Enter / Space 生效 —— 必须自己接 keydown。修前实测：
+//
+//	侧栏 `.nav[data-route=transfer]`（role=link tabindex=0）：聚焦后按 Enter ⇒ hash 仍是 `#/files`
+//	自动刷新 pill `#v2-tf-auto`（role=button tabindex=0）：聚焦后按 Enter ⇒ aria-pressed 不变
+//	⇒ 键盘用户**完全无法**切换页面 / 开关自动刷新（WCAG 2.1.1 失败）
+//
+// （排序表头 `th.sortable` 早已正确接了 Enter/Space —— 这两处是漏网。）
+//
+// 判据：聚焦后用 Enter 触发，状态必须真的变化。
+func TestV2A11y_RoleElementsRespondToKeyboard(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	// ① 侧栏导航（role=link）：Enter 必须跳转
+	if _, err := page.Evaluate(`() => { const n = document.querySelector('.nav[data-route=transfer]'); if (n) { n.focus(); } }`, nil); err != nil {
+		t.Fatalf("聚焦 nav: %v", err)
+	}
+	ok, _ := page.Evaluate(`() => document.activeElement && document.activeElement.getAttribute('data-route') === 'transfer'`, nil)
+	if ok != true {
+		t.Fatalf("侧栏 nav 未获得焦点（tabindex 失效？）")
+	}
+	if err := page.Keyboard().Press("Enter"); err != nil {
+		t.Fatalf("按 Enter: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => location.hash === '#/transfer'`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("聚焦侧栏 nav 后按 Enter 未跳转（role=link 是声明，必须自己接键盘）: %v", err)
+	}
+
+	// ② 自动刷新 pill（role=button）：Enter 必须切换状态
+	if err := waitLoc(page, "#v2-tf-auto", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("自动刷新 pill 未渲染: %v", err)
+	}
+	before, _ := page.Evaluate(`() => document.getElementById('v2-tf-auto').getAttribute('aria-pressed')`, nil)
+	if _, err := page.Evaluate(`() => document.getElementById('v2-tf-auto').focus()`, nil); err != nil {
+		t.Fatalf("聚焦 pill: %v", err)
+	}
+	if err := page.Keyboard().Press("Enter"); err != nil {
+		t.Fatalf("按 Enter: %v", err)
+	}
+	want := "false"
+	if fmt.Sprint(before) == "false" {
+		want = "true"
+	}
+	if _, err := page.WaitForFunction(
+		`(w) => document.getElementById('v2-tf-auto').getAttribute('aria-pressed') === w`, want,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("聚焦自动刷新 pill 后按 Enter 未切换状态（role=button 是声明）: %v", err)
+	}
+}

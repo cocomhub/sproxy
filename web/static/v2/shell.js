@@ -140,9 +140,19 @@
     }
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-route]'), function (node) {
-      node.addEventListener('click', function () {
+      var go = function () {
         window.location.hash = routeHref(node.getAttribute('data-route'));
         renderRoute(); // 立即渲染，避免 e2e/键盘操作等待 hashchange
+      };
+      node.addEventListener('click', go);
+      // ★ `role="link"` 是**声明**，浏览器不会因此让 Enter 生效 —— 必须自己接键盘。
+      // 实测（修前）：把 `.nav[data-route=transfer]` 聚焦后按 Enter，hash 仍是 `#/files`，
+      // 键盘用户完全无法切换页面（WCAG 2.1.1 失败）。
+      node.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          go();
+        }
       });
     });
 
