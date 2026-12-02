@@ -26,6 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 | [testing/virtual-time-conversions.md](./testing/virtual-time-conversions.md) | 测试固定等待清理台账（R14 门禁引用） |
 | [testing/ci-critical-path.md](./testing/ci-critical-path.md) | CI 关键路径测量方法、耗时基线、重包拆分与排队治理（含取证命令） |
 | [testing/ci-optimization-summary.md](./testing/ci-optimization-summary.md) | CI 耗时治理**收口总结**：整体效果（wall 830s→494s）、逐轮数据、当前瓶颈、被数据否决的候选 |
+| [testing/ci-hotspot-analysis.md](./testing/ci-hotspot-analysis.md) | CI 高耗时**深度剖析**：CPU profile 归因（3.9× 核满）、4429 次 scrypt 派生、55 处可用 mock 的用例、10 处必须真实 KDF |
 | [dev-tools.md](./dev-tools.md) | 已入库开发工具（运行中实例全能力冒烟 `tools/e2echeck` / 上传吞吐 `tools/uploadperf` / 变异验证 `make mutcheck` / 回归审计 `make regression-audit`）与「临时程序何时该整合入库」的判据 |
 | [grafana/README.md](./grafana/README.md) | Grafana dashboard 导入说明（`sproxy-dashboard.json`，Prometheus 数据源） |
 
