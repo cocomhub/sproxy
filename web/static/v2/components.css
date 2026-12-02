@@ -330,6 +330,24 @@ body {
 .up-info { grid-column: 1 / 2; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .up-acts { grid-column: 2 / 3; grid-row: 1 / 3; display: flex; flex-direction: column; gap: 2px; }
 .up-row .bar { grid-column: 1 / 2; }
+
+/* ---- 进度/用量条（`.bar` + `<i>`）：**此前全仓没有任何基础样式** ----
+   2026-12-01 真机实测（Playwright 量真实上传行）：
+       bar_h=1.31px  bar_bg=transparent  fill_h=0  fill_w=0  fill_display=inline
+   即 `.bar` 只有 `grid-column` 一条规则，`<i>` 是 inline 空元素 ⇒ **进度条根本不可见**
+   （进度只能靠下面那行百分比文字）。5 个视图在用：云任务进度、上传进度、控制台水位、
+   卷用量、传输页订阅——全部静默退化。
+   修法：给 `.bar` 基础轨道 + `.bar > i` 填充块，颜色走主题 token（深/浅色都可用）。 */
+.bar { position: relative; height: 6px; border-radius: 4px; overflow: hidden;
+  background: var(--surface-3); min-width: 60px; }
+.bar > i { display: block; height: 100%; width: 0; background: var(--accent);
+  transition: width .25s var(--ease); }
+.bar.bad > i { background: var(--bad); }
+.bar.warn > i { background: var(--warn); }
+/* 进度**未知**（`p == null`）时不要把「空轨道」画成 0%：用虚线底表示「不知道」。 */
+.bar.unknown { background: repeating-linear-gradient(90deg,
+  var(--surface-3) 0 6px, color-mix(in srgb, var(--text) 12%, transparent) 6px 12px); }
+.bar.unknown > i { display: none; }
 .toast.ok { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
 .toast.bad { border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
 

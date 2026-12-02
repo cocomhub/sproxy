@@ -166,7 +166,8 @@
     row.appendChild(label); row.appendChild(pctText);
     usage.appendChild(row);
     var bar = document.createElement('div');
-    bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : p != null && p >= 70 ? ' warn' : '');
+    bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : p != null && p >= 70 ? ' warn' : '')
+      + (p == null ? ' unknown' : '');
     var fill = document.createElement('i');
     fill.style.width = (p == null ? 0 : p) + '%';
     bar.appendChild(fill);

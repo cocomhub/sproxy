@@ -103,7 +103,7 @@
       pgTd.setAttribute('data-label', '进度');
       var p = ctPct(t);
       var bar = document.createElement('div');
-      bar.className = 'bar' + (t.status === 'failed' ? ' bad' : '');
+      bar.className = 'bar' + (t.status === 'failed' ? ' bad' : '') + (p == null ? ' unknown' : '');
       var fill = document.createElement('i');
       fill.style.width = (p == null ? 0 : p) + '%';
       bar.appendChild(fill);

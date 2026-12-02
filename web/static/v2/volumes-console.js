@@ -90,7 +90,7 @@
       var usage = document.createElement('td');
       var p = pct(v.usage, v.capacity);
       var bar = document.createElement('div');
-      bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : '');
+      bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : '') + (p == null ? ' unknown' : '');
       var fill = document.createElement('i');
       fill.style.width = (p == null ? 0 : p) + '%';
       bar.appendChild(fill);
