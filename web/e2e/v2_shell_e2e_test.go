@@ -4446,3 +4446,85 @@ func TestV2CSS_UsedClassesHaveStyles(t *testing.T) {
 		t.Fatalf(".card-title 没有实际样式（退化成默认 div）：%+v", got.CardTitle)
 	}
 }
+
+// TestV2I18n_ChromeFullyTranslatedAndReversible 锁「中英切换对 chrome 完整生效且可逆」。
+//
+// 背景（2026-12-01 审计）：`i18n.js` 的 `applyTexts` 只覆盖 `th / .card-title / .empty b`
+// （64 条词条）⇒ 按钮、label、option、h2/h3、pill 在英文模式下**全是中文**；实测
+// console 概览页切 en 后仍有 27 个中文可见节点。更糟的是**不可逆**：
+// 切 en 时若把节点文本当新基准缓存，切回中文会把英文写进中文缓存（实测 files 34→24 丢字）。
+//
+// 判据（真实浏览器）：
+//  1. 4 个路由 + console 的 13 个分区，切 en 后**交互 chrome 内不得残留中文**；
+//  2. 切回中文后，可见中文节点数与切之前**一致**（可逆，不丢字）。
+func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	// 只保证「交互/结构 chrome」：说明性文字（muted/hint）允许保留中文（服务端原文更长，翻译不划算）。
+	const sel = "button, label, option, th, h2, h3, summary, .card-title, .pill, .page-title, .page-sub, .empty b, .next-step b"
+	type routePane struct{ route, pane string }
+	cases := []routePane{
+		{route: "files"}, {route: "transfer"}, {route: "trash"},
+	}
+	for _, p := range []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
+		"config", "notify", "verify", "access", "mesh", "hub", "shares"} {
+		cases = append(cases, routePane{route: "console", pane: p})
+	}
+	for _, c := range cases {
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
+			t.Fatalf("导航 %s: %v", c.route, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.route, err)
+		}
+		out, err := page.Evaluate(`async (args) => {
+			const [pane, SEL] = args;
+			if (pane) {
+				const b = document.querySelector('[data-cs="' + pane + '"]');
+				if (b) { b.click(); await new Promise(r => setTimeout(r, 350)); }
+			}
+			const zhRe = /[\u4e00-\u9fa5]/;
+			const read = () => {
+				const out = [];
+				for (const el of document.querySelectorAll(SEL)) {
+					if (el.offsetParent === null) { continue; }
+					const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+					if (t && zhRe.test(t)) { out.push(el.tagName.toLowerCase() + ':' + t.slice(0, 24)); }
+				}
+				return out;
+			};
+			window.v2i18n.setLang('zh');
+			await new Promise(r => setTimeout(r, 300));
+			const zh = read();
+			window.v2i18n.setLang('en');
+			await new Promise(r => setTimeout(r, 500));
+			const en = read();
+			window.v2i18n.setLang('zh');
+			await new Promise(r => setTimeout(r, 300));
+			const back = read();
+			return JSON.stringify({ zhNo: zh.length, enLeft: en, lost: zh.filter(x => back.indexOf(x) < 0), backNo: back.length });
+		}`, []interface{}{c.pane, sel})
+		if err != nil {
+			t.Fatalf("%s/%s 读取: %v", c.route, c.pane, err)
+		}
+		var got struct {
+			ZhNo   int      `json:"zhNo"`
+			EnLeft []string `json:"enLeft"`
+			Lost   []string `json:"lost"`
+			BackNo int      `json:"backNo"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s/%s 解析: %v (%v)", c.route, c.pane, berr, out)
+		}
+		if len(got.EnLeft) != 0 {
+			t.Fatalf("%s/%s 切英文后仍残留 %d 处中文：%v", c.route, c.pane, len(got.EnLeft), got.EnLeft)
+		}
+		if got.ZhNo != got.BackNo || len(got.Lost) != 0 {
+			t.Fatalf("%s/%s 切回中文丢字：切前 %d、切回 %d、丢失 %v",
+				c.route, c.pane, got.ZhNo, got.BackNo, got.Lost)
+		}
+	}
+}
