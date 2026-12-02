@@ -4817,3 +4817,118 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 		}
 	}
 }
+
+// TestV2Aria_MoreMenuExpandedMatchesReality 锁「`aria-expanded` 必须与菜单真实可见性一致」。
+//
+// 背景（2026-12-01 审计）：`.more-menu` 有两套形态 ——
+//   - **宽屏**：`display: contents` ⇒ 三个批量按钮**直接平铺可见**；
+//   - **窄屏**：`display: none`，点「更多 ▾」才展开。
+//
+// 而 HTML 把 `aria-expanded="false"` 写死，宽屏下**永不更新** ⇒ 读屏软件会把「三个可见按钮」
+// 宣布为「已折叠的菜单」。实测（修前）：
+//
+//	w=1400  menuDisplay=contents  itemsVisible=[true,true,true]  aria-expanded=false  ← 说谎
+//	w=420   menuDisplay=none      itemsVisible=[false,false,false] aria-expanded=false ← 正确
+//
+// 判据：宽窄两种视口下，`aria-expanded` 都必须等于「菜单项此刻是否真的可见」；
+// 窄屏点开/按 Esc 收起时也要跟着变。
+func TestV2Aria_MoreMenuExpandedMatchesReality(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 需要至少一个文件，批量按钮才会从 disabled 变可用（否则菜单项被禁用，无法验证焦点）。
+	page.SetViewportSize(1400, 900)
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "ariademo.txt", MimeType: "text/plain", Buffer: []byte("hello"),
+	}}); err != nil {
+		t.Fatalf("造文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("列表未出现文件: %v", err)
+	}
+
+	read := func(width int) struct {
+		MenuDisplay string `json:"menuDisplay"`
+		Expanded    string `json:"expanded"`
+		ItemsShown  []bool `json:"itemsShown"`
+	} {
+		t.Helper()
+		page.SetViewportSize(width, 900)
+		// 等媒体查询生效（`aria-expanded` 由 JS 在 matchMedia change 时同步）。
+		if _, err := page.WaitForFunction(
+			`(w) => { const m = document.getElementById('v2-more-menu'); const t = document.getElementById('v2-more-toggle');
+				if (!m || !t) { return false; }
+				const contents = getComputedStyle(m).display === 'contents';
+				return w > 760 ? (contents && t.getAttribute('aria-expanded') === 'true')
+					: (!contents && t.getAttribute('aria-expanded') === 'false'); }`,
+			width, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+			t.Fatalf("w=%d aria-expanded 未与可见性同步: %v", width, err)
+		}
+		out, err := page.Evaluate(`() => {
+			const m = document.getElementById('v2-more-menu');
+			const t = document.getElementById('v2-more-toggle');
+			return JSON.stringify({
+				menuDisplay: getComputedStyle(m).display,
+				expanded: t.getAttribute('aria-expanded'),
+				itemsShown: [...m.querySelectorAll('[role=menuitem]')].map((b) => b.offsetParent !== null)
+			});
+		}`, nil)
+		if err != nil {
+			t.Fatalf("w=%d 读取: %v", width, err)
+		}
+		var got struct {
+			MenuDisplay string `json:"menuDisplay"`
+			Expanded    string `json:"expanded"`
+			ItemsShown  []bool `json:"itemsShown"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("w=%d 解析: %v (%v)", width, berr, out)
+		}
+		return got
+	}
+
+	// ① 宽屏：菜单项平铺可见 ⇒ aria-expanded 必须是 "true"
+	wide := read(1400)
+	if wide.MenuDisplay != "contents" {
+		t.Fatalf("宽屏 .more-menu 应为 display:contents，got %q", wide.MenuDisplay)
+	}
+	for i, shown := range wide.ItemsShown {
+		if !shown {
+			t.Fatalf("宽屏第 %d 个菜单项应可见（display:contents 平铺），got hidden", i+1)
+		}
+	}
+	if wide.Expanded != "true" {
+		t.Fatalf("宽屏菜单项都可见，但 aria-expanded=%q（ARIA 在说谎）", wide.Expanded)
+	}
+
+	// ② 窄屏：默认折叠 ⇒ aria-expanded 必须 "false"；点开后 "true"；Esc 后回到 "false"
+	narrow := read(420)
+	if narrow.Expanded != "false" {
+		t.Fatalf("窄屏默认应 aria-expanded=false，got %q", narrow.Expanded)
+	}
+	if err := page.Locator("#v2-more-toggle").Click(); err != nil {
+		t.Fatalf("窄屏点更多: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => document.getElementById('v2-more-toggle').getAttribute('aria-expanded') === 'true'`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		t.Fatalf("窄屏展开后 aria-expanded 未变 true: %v", err)
+	}
+	if _, err := page.Evaluate(`() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))`, nil); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => document.getElementById('v2-more-toggle').getAttribute('aria-expanded') === 'false'`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		t.Fatalf("Esc 收起后 aria-expanded 未回到 false: %v", err)
+	}
+}
