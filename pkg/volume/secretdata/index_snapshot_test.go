@@ -63,7 +63,7 @@ func TestIndexSnapshot_InvalidatedByWrite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "vol.idx")
 	// 直接构造（跳过装配）验证失效行为
-	sd := &SecretdataFS{opts: Options{IndexSnapshotPath: path}, secret: []byte("k")}
+	sd := &SecretdataFS{opts: Options{Algorithm: testAlgo, IndexSnapshotPath: path}, secret: []byte("k")}
 	if werr := os.WriteFile(path, []byte("snapshot"), 0o600); werr != nil {
 		t.Fatal(werr)
 	}

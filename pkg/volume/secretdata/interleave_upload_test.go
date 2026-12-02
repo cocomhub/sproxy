@@ -447,7 +447,7 @@ func TestWriteFile_ErasureParityUploadsViaStagedPath(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	payload := bytes.Repeat([]byte("parity-staged-"), 8*1024) // 128KiB / 16KiB 块 = 8 块
-	sfs, probe := newStagedProbeFS(t, Options{Erasure: true})
+	sfs, probe := newStagedProbeFS(t, Options{Algorithm: testAlgo, Erasure: true})
 	if err := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, "d/f.bin", bytes.NewReader(payload), int64(len(payload)), 0); err != nil {
 		t.Fatalf("WriteFile(erasure): %v", err)
 	}
@@ -478,7 +478,7 @@ func TestWriteFile_DedupChunkUploadsViaStagedPath(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	payload := bytes.Repeat([]byte("dedup-staged-"), 4*1024)
-	sfs, probe := newStagedProbeFS(t, Options{Dedup: true})
+	sfs, probe := newStagedProbeFS(t, Options{Algorithm: testAlgo, Dedup: true})
 	if err := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, "d/f.bin", bytes.NewReader(payload), int64(len(payload)), 0); err != nil {
 		t.Fatalf("WriteFile(dedup): %v", err)
 	}

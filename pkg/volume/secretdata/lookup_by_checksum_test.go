@@ -19,7 +19,7 @@ import (
 func TestLookupByChecksum_FindsRenamedPath(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestLookupByChecksum_FindsRenamedPath(t *testing.T) {
 func TestLookupByChecksum_CaseInsensitive(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}

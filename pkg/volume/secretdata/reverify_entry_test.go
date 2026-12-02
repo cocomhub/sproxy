@@ -53,7 +53,7 @@ func TestReverifyEntry_VisibleSucceeds(t *testing.T) {
 func TestReverifyEntry_UnknownRelResolves(t *testing.T) {
 	t.Parallel()
 	rec := newHintVerifyRecorder(syncpkg.NewLocalFS(t.TempDir(), nil))
-	fs, ferr := NewFS(rec, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	fs, ferr := NewFS(rec, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if ferr != nil {
 		t.Fatalf("NewFS: %v", ferr)
 	}

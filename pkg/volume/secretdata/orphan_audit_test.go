@@ -22,7 +22,7 @@ import (
 func TestOrphanChunks_ReportsWithoutDeleting(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestOrphanChunks_ReportsWithoutDeleting(t *testing.T) {
 func TestOrphanChunks_RefusesDuringInFlightWrite(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestOrphanChunks_RefusesDuringInFlightWrite(t *testing.T) {
 func TestOrphanChunks_TreeReferencesSurviveEmptyIndex(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestOrphanChunks_TreeReferencesSurviveEmptyIndex(t *testing.T) {
 func TestOrphanChunks_FailsClosedOnCorruptFileMeta(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestOrphanChunks_FailsClosedOnCorruptFileMeta(t *testing.T) {
 func TestOrphanChunks_ParallelTreeWalk(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh"), OrphanAuditConcurrency: 8})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh"), OrphanAuditConcurrency: 8})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestOrphanChunks_ParallelTreeWalk(t *testing.T) {
 func TestOrphanAuditConcurrencyDefault(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestOrphanAuditConcurrencyDefault(t *testing.T) {
 func TestOrphanChunks_CoversMetasMissingFromIndex(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh"), OrphanAuditConcurrency: 4})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh"), OrphanAuditConcurrency: 4})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestOrphanChunks_CoversMetasMissingFromIndex(t *testing.T) {
 func TestOrphanChunks_ReportsOwnerRel(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}

@@ -52,7 +52,7 @@ func TestWriteFile_ConvergeWaitAllowsDelayedVisibility(t *testing.T) {
 	base := syncpkg.NewLocalFS(t.TempDir(), nil)
 	inner := &delayedVisibleFS{FS: base, visibleIn: 1500 * time.Millisecond}
 	inner.uploaded = time.Now() // 首个写之前即视为"刚上传"，令两次校验都落在窗口内
-	sfs, err := NewFS(inner, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(inner, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}

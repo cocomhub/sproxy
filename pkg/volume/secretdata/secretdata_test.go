@@ -375,7 +375,7 @@ func TestLoadIndexFromExistingVolume(t *testing.T) {
 	}
 	// 用同一底层 FS 新建一个 FS（模拟挂载旧卷）→ 应能从容器目录 meta → path、文件 meta → name
 	// 扫回索引并按需还原（修复 F-1：索引键与写路径一致）。
-	fs2, err := NewFS(fs.inner, Options{
+	fs2, err := NewFS(fs.inner, Options{Algorithm: testAlgo,
 		Secret:  []byte("test-secret-key-000"),
 		Block:   shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
 		TempDir: t.TempDir(),
@@ -1857,7 +1857,7 @@ func TestLoadIndex_LoadGate_PeakMemoryWithinBudget(t *testing.T) {
 func TestSecretdataBackend_OpenURL(t *testing.T) {
 	t.Parallel()
 	fs := syncpkg.NewLocalFS(t.TempDir(), nil)
-	sfs, err := NewFS(fs, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(fs, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1883,7 +1883,7 @@ func TestSecretdataBackend_OpenURL(t *testing.T) {
 // TestSecretdataBackend_OpenURL_BadScheme 非法 scheme fail-closed。
 func TestSecretdataBackend_OpenURL_BadScheme(t *testing.T) {
 	t.Parallel()
-	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil), Options{Secret: []byte("k")})
+	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil), Options{Algorithm: testAlgo, Secret: []byte("k")})
 	if err != nil {
 		t.Fatal(err)
 	}

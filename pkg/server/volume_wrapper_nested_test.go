@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
@@ -67,8 +68,15 @@ func (nestedSecretWrapper) Build(ctx context.Context, v volume.Volume, src syncp
 	nestedTempDirs.mu.Lock()
 	nestedTempDirs.dirs = append(nestedTempDirs.dirs, tmp)
 	nestedTempDirs.mu.Unlock()
+	// **mock KDF**（只轻量化派生出 key，AES-GCM 加密仍真实）：本夹具只验证封装层装配与
+	// 配额/列举/移动/软删链路，**KDF 强度不是被测对象**。用生产默认档 scrypt（N=2^14，
+	// ~26ms/次）时，本文件的 20+ 用例每个都新建封装卷 ⇒ 单包 -race 实测多花 ~18s
+	// （43.5s → 25.3s，见 docs/testing/ci-hotspot-analysis.md §3）。
+	// 必须保留真实 KDF 的用例另见 pkg/volume/secretdata 的 deterministic_parity（不受本改动影响）。
+	mockkdf.RegisterMockAlgorithm()
 	return secretdata.NewBackend(ctx, v, src, secretdata.Options{
 		Secret: []byte("nested-delete-quota-key-01"), MetaPadBytes: 4096, TempDir: tmp,
+		Algorithm: mockkdf.MockAlgorithmName,
 	})
 }
 

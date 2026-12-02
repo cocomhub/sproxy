@@ -20,7 +20,7 @@ import (
 // 本测同时覆盖两种状态：空目录（只有 `dirs` 来源）与有文件（两来源都命中）。
 func TestListDir_NoDuplicateDirAcrossSources(t *testing.T) {
 	t.Parallel()
-	fs := physEnv(t, Options{MetaPadBytes: 1 << 20})
+	fs := physEnv(t, Options{Algorithm: testAlgo, MetaPadBytes: 1 << 20})
 	ctx := context.Background()
 	if err := fs.MakeDir(ctx, "1/2"); err != nil {
 		t.Fatalf("MakeDir: %v", err)
@@ -60,7 +60,7 @@ func TestListDir_NoDuplicateDirAcrossSources(t *testing.T) {
 // ChecksumType 自述 sha256；目录条目不携带 checksum。
 func TestListDir_EntriesCarrySHA256(t *testing.T) {
 	t.Parallel()
-	fs := physEnv(t, Options{MetaPadBytes: 1 << 20})
+	fs := physEnv(t, Options{Algorithm: testAlgo, MetaPadBytes: 1 << 20})
 	ctx := context.Background()
 	content := bytes.Repeat([]byte("list-checksum"), 32) // 448B
 	if err := fs.WriteFile(ctx, storagepkg.LogicalKey{}, "dir/a.bin", bytes.NewReader(content), int64(len(content)), 0); err != nil {

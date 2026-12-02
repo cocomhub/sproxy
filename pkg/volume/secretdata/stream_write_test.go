@@ -27,7 +27,7 @@ import (
 func TestWriteFile_SeekableSizeHonored(t *testing.T) {
 	t.Parallel()
 	fs := syncpkg.NewLocalFS(t.TempDir(), nil)
-	sfs, err := NewFS(fs, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(fs, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestWriteFile_SeekableSizeHonored(t *testing.T) {
 func TestWriteFile_NonSeekableReadsAll(t *testing.T) {
 	t.Parallel()
 	fs := syncpkg.NewLocalFS(t.TempDir(), nil)
-	sfs, err := NewFS(fs, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(fs, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestWriteFile_LocalFSSourceStreams(t *testing.T) {
 	}
 
 	dstFS := syncpkg.NewLocalFS(t.TempDir(), nil)
-	sfs, err := NewFS(dstFS, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(dstFS, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestWriteFile_UnknownSizeBoundedByMaxFileBytes(t *testing.T) {
 	ctx := context.Background()
 	newFS := func(t *testing.T, max int64) *SecretdataFS {
 		t.Helper()
-		sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil), Options{
+		sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil), Options{Algorithm: testAlgo,
 			Secret: []byte("test-secret-key-32bytes-abcdefgh"), MaxFileBytes: sizex.ByteSize(max),
 		})
 		if err != nil {

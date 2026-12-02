@@ -305,12 +305,12 @@ func TestStageDL_AttachRequiresPoolAndVolume(t *testing.T) {
 	fs, _, _ := newCacheEnv(t, -1)
 	pool := newTestCachePool(t)
 	// 无卷名 ⇒ 不装配（条目身份不明 ⇒ fail-open）。
-	attachStageDownloader(fs, Options{CachePool: pool})
+	attachStageDownloader(fs, Options{Algorithm: testAlgo, CachePool: pool})
 	if fs.stageDL != nil {
 		t.Fatal("缺卷名时不应装配窗口缓存")
 	}
 	// 无池 ⇒ 不装配。
-	attachStageDownloader(fs, Options{VolumeName: "sd-test"})
+	attachStageDownloader(fs, Options{Algorithm: testAlgo, VolumeName: "sd-test"})
 	if fs.stageDL != nil {
 		t.Fatal("缺池时不应装配窗口缓存")
 	}

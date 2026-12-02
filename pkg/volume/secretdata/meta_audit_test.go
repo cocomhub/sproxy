@@ -19,7 +19,7 @@ import (
 func TestAuditMeta_HealthyVolume(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestAuditMeta_HealthyVolume(t *testing.T) {
 func TestAuditMeta_DetectsMissingChunk(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestAuditMeta_DetectsMissingChunk(t *testing.T) {
 func TestAuditMeta_RefusesDuringInFlightWrite(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestAuditMeta_RefusesDuringInFlightWrite(t *testing.T) {
 func TestAuditMeta_ReportsMissingOwner(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestAuditMeta_ReportsMissingOwner(t *testing.T) {
 func TestAuditMeta_SeparatesParity(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
-		Options{Secret: []byte("test-secret-key-32bytes-abcdefgh"), Erasure: true})
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh"), Erasure: true})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}

@@ -78,7 +78,7 @@ func TestEnforceMetaCacheQuota_OnDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &SecretdataFS{opts: Options{MetaCacheDir: dir, MetaCacheQuotaBytes: 2048}} // 配额 2 KiB
+	s := &SecretdataFS{opts: Options{Algorithm: testAlgo, MetaCacheDir: dir, MetaCacheQuotaBytes: 2048}} // 配额 2 KiB
 	res := s.enforceMetaCacheQuota()
 	if res.RemovedFiles != 1 {
 		t.Fatalf("应删 1 个最旧文件，得到 %d", res.RemovedFiles)
