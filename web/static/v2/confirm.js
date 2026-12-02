@@ -184,8 +184,8 @@
     state.onOk = typeof cb === 'function' ? cb : null;
     state.validate = o.validate || null;
 
-    boxEl('v2-confirm-title').textContent = o.title || '确认操作？';
-    boxEl('v2-confirm-msg').textContent = o.message || '';
+    boxEl('v2-confirm-title').textContent = TP(o.title || '确认操作？');
+    boxEl('v2-confirm-msg').textContent = TP(o.message || '');
     showErr('');
     var field = boxEl('v2-confirm-field');
     var input = boxEl('v2-confirm-input');
@@ -198,11 +198,12 @@
     var ok = box.querySelector('[data-act=ok]');
     ok.disabled = false;
     ok.removeAttribute('data-label');
-    ok.textContent = o.okText || (state.mode === 'show' ? '关闭' : '确定');
+    // 默认按钮文案走 i18n（`o.okText` 是调用方传的真实动作词，交给 applyTexts 处理）。
+    ok.textContent = o.okText || (state.mode === 'show' ? T('dlg.close') : T('dlg.ok'));
     var cancelBtn = box.querySelector('[data-act=cancel]');
     cancelBtn.disabled = false;
     ok.className = 'btn ' + (o.danger ? 'btn-danger' : 'btn-primary');
-    box.querySelector('[data-act=cancel]').textContent = o.cancelText || '取消';
+    box.querySelector('[data-act=cancel]').textContent = o.cancelText || T('dlg.cancel');
     // 只读展示没有"取消"语义（只有一个关闭按钮）。
     box.querySelector('[data-act=cancel]').hidden = state.mode === 'show';
     box.hidden = false;
@@ -213,6 +214,16 @@
     if (state.mode === 'confirm') { ok.focus(); } else { input.focus(); if (o.value) { input.select(); } }
 
     return new Promise(function (resolve) { state.resolve = resolve; });
+  }
+
+  /** 词条查询（`v2i18n` 可能尚未加载 ⇒ 回落中文原文）。 */
+  function T(key) {
+    return (typeof window !== 'undefined' && window.v2i18n) ? window.v2i18n.t(key) : key;
+  }
+
+  /** 前缀感知翻译（`文件将从存储中删除：<文件名>` 这类「固定前缀 + 变量尾」）。 */
+  function TP(text) {
+    return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.tp) ? window.v2i18n.tp(text) : text;
   }
 
   /** 兼容旧签名：`v2confirm(opts, cb)`。 */
