@@ -176,6 +176,8 @@
       .catch(function (e) {
         all = [];
         render(all);
+        // 失败 ≠ 没有分享：隐藏空态（否则「读取失败」与「暂无分享链接」两个矛盾结论并存）。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-sh-empty').unknown(); }
         banner(errText(e, '分享列表加载'), 'warn', errTech(e));
       });
   }

@@ -86,9 +86,15 @@
     var od = el('v2-cs-tasks-order'); if (od) { od.value = tasks.order; }
   }
 
-  /** 状态横幅：渲染实现统一在 v2/banner.js；本文件参数序为 (kind, text)。 */
-  function banner(kind, text, tech) {
-    var box = el('v2-cs-state');
+  /**
+   * 状态横幅：渲染实现统一在 v2/banner.js；本文件参数序为 (kind, text)。
+   *
+   * `boxId` 让**非概览分区**也能就地显示错误（此前所有分区的失败都写到概览的
+   * `#v2-cs-state` ⇒ 用户切到「云端任务」/「待处理事项」时只看到空表格，看不到原因：
+   * 实测 500 时这两页既不显示错误也不显示空态，纯一片空白）。
+   */
+  function banner(kind, text, tech, boxId) {
+    var box = el(boxId || 'v2-cs-state');
     if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
     if (!box) { return; }
     box.hidden = !text;
@@ -430,7 +436,7 @@
         tasks.selected = Object.create(null);
         renderTaskRows();
       })
-      .catch(function (e) { banner('warn', errText(e, '云端任务加载'), errTech(e)); });
+      .catch(function (e) { banner('warn', errText(e, '云端任务加载'), errTech(e), 'v2-cs-tasks-state'); });
   }
 
   /**
@@ -879,7 +885,7 @@
         overviewState.issues = issues.all.length;
         renderNextSteps();
       })
-      .catch(function (e) { banner('warn', errText(e, '待处理事项加载'), errTech(e)); });
+      .catch(function (e) { banner('warn', errText(e, '待处理事项加载'), errTech(e), 'v2-cs-issues-state'); });
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
