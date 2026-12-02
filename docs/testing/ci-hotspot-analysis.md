@@ -286,3 +286,88 @@ e2e 的高耗时里，**约一半是"用例写法带来的固定等待"**，不�
 **「统一入口」是这类问题的根因**：同一件事（起 sproxy 子进程）散落在 4+ 个文件里各自
 `exec.Command`，任何"测试环境注入"都只覆盖到其中一处。修法是抽
 `e2eServerEnv()`/`e2eServerEnvQuota()` 并**全量替换**——而不是在每个调用点再补一行。
+
+## 8. UI E2E：23.2s 的固定 sleep 换成轮询（2026-12-03）
+
+`UI E2E Tests` 是当前关键路径的最后一段（CI run 46936833780 中 job 318s，其中
+`Run UI E2E tests` **205s**）。按「90% 耗时来自前 66 个用例」的分布下钻，最大的三项：
+
+| 用例 | 改前 | 其中固定等待 |
+| --- | --- | --- |
+| `TestV2Shell_RouteThemeAndEntry` | 39.0s | — |
+| `TestEvents_AutoRefreshAfterDelete` | 30.4s | — |
+| `TestV2I18n_NoChineseAnywhereInEnglish` | 29.4s | **28.8s** |
+| `TestV2I18n_ChromeFullyTranslatedAndReversible` | 22.6s | **23.2s（超总时长 = 全在等）** |
+
+### 8.1 根因：切语言后「固定等 N 毫秒」
+
+两个用例都是「16 个路由/分区 × 切 zh→en→zh」的矩阵，每格固定等
+`450+150+650+550 = 1800ms` / `300+500+300+350 = 1450ms`。
+
+探针（`zz_probe_i18n*_test.go`，跑完已删）实测**真实稳定时刻**：
+
+```
+files  enSettle=78ms backSettle=64ms     overview=70/66  tasks=71/67  issues=68/65
+audit  =66/67  volumes=68/65  cache=67/66  config=67/65  notify=66/67  verify=68/65
+access =67/64  mesh=65/67     hub=65/3020(见下)  shares=65/68
+轮询总耗时 = 5095ms（原固定等待 16 × 1450 = 23200ms）
+```
+
+⇒ 每次切换实际 **65~78ms** 就稳定，固定等 650ms 是 **8~10 倍浪费**。
+
+### 8.2 修法：`settleTo` / `settleStable` 轮询
+
+- `settleTo(fn, pred, maxMs)`：切语言后轮询到 `pred` **连续 3 次成立**（≈60ms 稳定）即返回；
+- `settleStable(fn, maxMs)`：没有「应为 0」这类硬判据时，用**读数连续 3 次不变**判稳定；
+- 分区切换也移到 Go 侧（`click` + `WaitForFunction(分区可见)`），去掉 JS 内 `sleep 350ms`；
+- 顺带把 `TestV2I18n_DynamicSubtitleTranslatedAndPreserved` 的 2×650ms 也换成 `settle`。
+
+### 8.3 ★ 换轮询必须同时补的防假绿断言（本轮最关键的判断）
+
+固定 sleep 有一个隐形作用：**"等够久"隐含保证 DOM 已渲染**。改成轮询后，
+如果条件写成 `() => true`，DOM 还没渲染时第一轮就「稳定」，中文基线 = 0，
+随后英文读到 0 处中文 ⇒ **断言通过但什么都没检查**。
+
+所以：
+
+1. `settleStable` 内部要求 `cur !== '[]'`（读数非空）才算稳定；
+2. 两个用例都补了 Go 侧前置断言 `if got.ZhNo == 0 { t.Fatalf("中文基线为空……") }`。
+
+**变异验证**（两条都命中）：
+
+| 变异 | 结果 |
+| --- | --- |
+| `apply()` 开头 `return`（翻译彻底失效） | 两个用例都红 |
+| 选择器改成 `.zz-no-such-element`（中文基线为空） | 红，报「中文基线为空 —— 英文断言会变成假绿」 |
+
+### 8.4 实测
+
+| 范围 | 改前 | 改后 |
+| --- | --- | --- |
+| `TestV2I18n_NoChineseAnywhereInEnglish` | 29.4s（其中 28.8s 等待） | **3.5s** |
+| `TestV2I18n_ChromeFullyTranslatedAndReversible` | 22.6s（其中 23.2s 等待） | **3.5s** |
+| `TestV2I18n_DynamicSubtitleTranslatedAndPreserved` | 2.8s（2×650ms） | **1.5s** |
+| 全量 `web/e2e`（168 例） | 359s | **190s（−47%）** |
+
+连跑 3 次全绿（190.7s / 195.2s / 189.6s）。
+
+### 8.5 顺带发现但**没有**改动的问题（如实记录）
+
+1. **`hub` 分区切回中文少 1 处**（`backSettle=3020ms`，实测 `zhNo=27 → backNo=28`）：
+   多出来的是空态文案「没有已注册节点」，属**异步数据回来后才渲染**的正常差异，
+   不是 i18n 缺陷。原用例断言 `ZhNo == BackNo` 之所以能过，是因为固定等 900ms 后
+   恰好数字相等——这条断言本身是**脆弱的**（依赖渲染时序）。改为轮询后仍按原判据
+   （数字相等）通过，说明当前时序下稳定；但没有改成"子集包含"以免掩盖真实丢字。
+2. **`web/e2e` 只有 12/169 用例 `t.Parallel()`**，其余标注 `// sproxy:serial:`。
+   实测放开到全并行会直接 panic（`registry: 后端类型 "secretdata" 的静态 schema 重复登记`）
+   ——多个用例各自注册同一个全局后端类型。这是**真实的设计约束**，不是遗留懒惰，
+   故本轮不动；要提速需先把「per-test 后端类型名」或「注册表分实例」做进 `pkg/volume/registry`。
+3. `TestV2Shell_RouteThemeAndEntry` 41.8s / `TestEvents_AutoRefreshAfterDelete` 30.7s
+   是**真实交互 + 多次页面导航**（前者 100+ 断言一条长链路），未发现固定等待，本轮不动。
+
+### 8.6 通用教训
+
+**固定 sleep 是「性能 + 正确性」双重债务**：
+- 性能上，实测稳定只需 65–78ms，等 650ms 是 8–10 倍；
+- 正确性上，它把「DOM 未渲染」伪装成「断言通过」，一旦换成轮询就暴露出来
+  ⇒ **换轮询时必须同时补「基线非空」的前置断言**，否则会把假绿换成另一种假绿。
