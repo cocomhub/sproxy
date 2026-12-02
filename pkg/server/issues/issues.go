@@ -147,6 +147,14 @@ type Options struct {
 	MaxAttempts int
 	// MaxBackoff 是退避上限（默认 1h）。
 	MaxBackoff time.Duration
+	// TickBudget 是**单次 RunDue 最多执行的事项数**（默认 0 = 不限，保持既有语义）。
+	//
+	// 为什么需要（2026-12-02 实测缺陷）：`RunDue` 串行遍历 `Due()`，而「待复核」
+	// （`blob_pending_verify`，单条最多 90s 等远端可见）这类慢项会有数百条同时到期
+	// ⇒ 一个 tick 要跑数小时，**其他 kind 被饿死**（实测 5 条 `blob_md5_unconverged`
+	// 的 attempts 恒 0、last_seen 停在一小时前）。设置预算后 tick 到点即返回，
+	// 未处理项留给下个 tick（配合 `dueInterleaved` 的按 kind 轮转，保证跨 kind 公平）。
+	TickBudget int
 }
 
 func (o Options) withDefaults() Options {
@@ -282,10 +290,16 @@ func (m *Manager) Due(_ context.Context, now time.Time) []Item {
 // execs：Kind → 执行器。**未注册执行器的 Kind 不会被静默跳过**，而是转 `needs_human`
 // （避免"以为是自动重试、其实永远没跑"）。
 func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]RetryFunc) RetryResult {
-	due := m.Due(ctx, now)
+	due := dueInterleaved(m.Due(ctx, now))
+	budget := m.opts.TickBudget
 	var res RetryResult
 	for _, it := range due {
 		if ctx.Err() != nil {
+			return res
+		}
+		if budget > 0 && res.Ran >= budget {
+			// 预算用尽：**不要**把这条记为失败/延迟（它只是没轮到），留给下个 tick。
+			res.Deferred += len(due) - res.Ran
 			return res
 		}
 		fn := execs[it.Kind]
@@ -523,6 +537,46 @@ func (f ListFilter) match(it *Item) bool {
 }
 
 // sortItems 排序：未解决优先（needs_human → open/retrying → resolved），同组按最近发现倒序。
+// dueInterleaved 把到期的待办（已按 Status/LastSeen 排序）**按 kind 轮转交织**。
+//
+// 为什么（2026-12-02 实测缺陷）：`RunDue` 串行执行，而不同 kind 的单条耗时差异巨大
+// （`blob_md5_unconverged` 的 RepairOne 秒级；`blob_pending_verify` 的 ReverifyEntry
+// 最多等 90s 远端可见）。若按 LastSeen 全序执行，慢 kind 的数百条旧项会占满整个 tick
+// ⇒ 快 kind 的新项被**饿死**（实测 5 条 attempts 恒 0）。按 kind 交织后，任何 kind 的
+// 前若干条都能在 tick 早期得到处理；再配合 `Options.TickBudget` 限制 tick 总长度。
+func dueInterleaved(items []Item) []Item {
+	if len(items) <= 1 {
+		return items
+	}
+	byKind := make(map[Kind][]Item, 4)
+	order := make([]Kind, 0, 4)
+	for _, it := range items {
+		if _, ok := byKind[it.Kind]; !ok {
+			order = append(order, it.Kind)
+		}
+		byKind[it.Kind] = append(byKind[it.Kind], it)
+	}
+	if len(order) <= 1 {
+		return items
+	}
+	out := make([]Item, 0, len(items))
+	for {
+		progressed := false
+		for _, k := range order {
+			q := byKind[k]
+			if len(q) == 0 {
+				continue
+			}
+			out = append(out, q[0])
+			byKind[k] = q[1:]
+			progressed = true
+		}
+		if !progressed {
+			return out
+		}
+	}
+}
+
 func sortItems(items []Item) {
 	weight := func(s Status) int {
 		switch s {
