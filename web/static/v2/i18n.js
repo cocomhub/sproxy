@@ -1053,6 +1053,16 @@
     "single 模式需给 max_size（否则整文件单块会让内存峰值不可控）": "single mode requires max_size (a single whole-file blob makes the memory peak unbounded)",
     "个任务 · ": " tasks · ",
     "用户卷读取": "User volume read",
+    "累计上传": "Total uploaded",
+    "自服务启动以来的上传量": "Uploaded since the server started",
+    "累计下载": "Total downloaded",
+    "自服务启动以来的下载量": "Downloaded since the server started",
+    "磁盘": "Disk",
+    "（剩余 ": " (free ",
+    "物理磁盘水位（与上面的配额用量是两回事）": "Physical disk usage (separate from the quota usage above)",
+    "统计快照：": "Stats snapshot: ",
+    "（磁盘水位实时；存储用量按快照）": " (disk waterline is live; storage usage follows the snapshot)",
+    "disk": "Disk",
   };
 
   /**
