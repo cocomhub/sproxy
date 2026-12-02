@@ -66,6 +66,7 @@ func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comman
 	cmd.AddCommand(newCmdCacheFiles(factory, ios))
 	cmd.AddCommand(newCmdCacheGrid(factory, ios))
 	cmd.AddCommand(newCmdCachePurge(factory, ios))
+	cmd.AddCommand(newCmdCacheEntries(factory, ios))
 	return cmd
 }
 
