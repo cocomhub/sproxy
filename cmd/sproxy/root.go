@@ -35,6 +35,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/media"
 	"github.com/cocomhub/sproxy/pkg/remote"
 	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/state"
@@ -1372,6 +1373,11 @@ func (rt *runServerRuntime) setupServerCore() error {
 		logger.Info("blob md5 待复查：启动兜底扫描完成",
 			"reported", reported, "skipped", skipped)
 	}
+	// **存量扫描**（2026-12-02，用户要求「用 sproxy 自动修复」）：把**线上早已存在**的
+	// md5 不可靠对象登记为事项（它们没有本地副本，无法走上面的 PendingReconcile 链路）。
+	// 执行器对这些 key 走 RepairOne（自带读回 → 同名覆盖 → 复验）⇒ 自动收敛。
+	// 异步执行：全卷扫描实测 8.5-15 分钟（3 万 blob），**不得阻塞启动**。
+	startReconcileUnreliableScan(cfg, h.Volumes(), reconcileWiring, logger)
 	// 云端下载下载器注册（cloud 独立于 sync：注册不依赖 SyncManager 装配）。
 	// registerPikpakDownloader 内部用 sync.Once 保证只注册一次。
 	registerPikpakDownloader(cfg, h.Volumes())
@@ -1798,6 +1804,51 @@ func reverifyInto(fsys syncpkg.FS, ctx context.Context, rel string) error {
 		return fmt.Errorf("卷视图（含装饰链）不支持重校验能力（需人工处理）")
 	}
 	return rv.ReverifyEntry(ctx, rel)
+}
+
+// startReconcileUnreliableScan 异步触发「存量 md5 不可靠」扫描（2026-12-02）。
+//
+// 抽成独立函数：一是避免 `setupServerCore` 的认知复杂度继续上涨（gocognit 门禁），
+// 二是让「扫描是否触发」这件事在日志里**明确可见**（用户要求「确保收敛而非卡死」）。
+func startReconcileUnreliableScan(cfg *config.Config, vols *registry.Set,
+	wiring *blobReconcileWiring, logger *slog.Logger) {
+	prefixes := reconcileScanPrefixes(cfg, vols)
+	if len(prefixes) == 0 {
+		return // 未配置任何卷的扫描前缀 ⇒ 不扫（不猜卷根）
+	}
+	go func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if n := wiring.scanUnreliableAndReport(sctx, prefixes); n > 0 {
+			logger.Info("存量 blob md5 不可靠：已登记为待复查事项（后台自动修复）", "count", n)
+		} else {
+			logger.Info("存量 blob md5 扫描完成：未发现不可靠对象")
+		}
+	}()
+}
+
+// reconcileScanPrefixes 返回「存量 md5 扫描」用的按卷前缀（卷内相对 key）。
+//
+// 取法：baidupcs 卷的 `extra.baidu_root` 之外的部分无法从配置直接映射成卷内 key，
+// 因此这里**只支持显式配置**：`extra.reconcile_scan_prefix`（卷内相对 key，如卷根容器名）。
+// 未配置 ⇒ 该卷不扫（**不猜卷根**：猜错会扫错子树甚至误登记）。
+func reconcileScanPrefixes(cfg *config.Config, vols *registry.Set) map[string]string {
+	out := map[string]string{}
+	if cfg == nil || vols == nil {
+		return out
+	}
+	for _, v := range cfg.Volumes {
+		p := ""
+		if v.Extra != nil {
+			if s, ok := v.Extra["reconcile_scan_prefix"].(string); ok {
+				p = strings.TrimSpace(s)
+			}
+		}
+		if p != "" {
+			out[v.Name] = p
+		}
+	}
+	return out
 }
 
 // reverifyPendingBlob 返回「写入时远端不可见」待复核事项的重试实现

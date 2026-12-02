@@ -16,7 +16,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -62,6 +64,8 @@ type blobReconcileWiring struct {
 	caps map[string]baidupcs.ReconcileCapable
 	// setters 收集「可注入配额」的卷能力（装配后统一注入专用作用域）。
 	setters []baidupcs.StagingQuotaSettable
+	// log 可选日志器（存量扫描的失败/统计需要可见）。
+	log *slog.Logger
 	// report 把待复查项登记到事项中心（装配根注入；nil ⇒ 只保留副本不登记，由后端侧告警）。
 	// 参数：(卷名, 卷内 rel, 本地副本路径)。**事项以 rel 作为 Path**（稳定 ID、重复上报合并），
 	// 副本路径仅用于人类可读的 Detail/排查。
@@ -135,10 +139,21 @@ func (w *blobReconcileWiring) retry(ctx context.Context, volume, rel string) err
 			break
 		}
 	}
-	if localCopy == "" {
-		return fmt.Errorf("卷 %q 中 rel=%q 的保留副本不存在（可能已被清理/进程重启丢失）⇒ 无源可传，需人工处理", volume, rel)
+	if localCopy != "" {
+		return cap.RetryBlobMD5Reconcile(ctx, rel, localCopy)
 	}
-	return cap.RetryBlobMD5Reconcile(ctx, rel, localCopy)
+	// ★ 无保留副本 ⇒ **存量对象**（线上早已写入，上传时没有保留本地副本）。
+	// 走 `RepairOne`：自带「读回密文 → 同名覆盖 → 复验」，无需副本
+	// （2026-12-02：这是把存量 blob 纳入 issues 自动收敛的**唯一**路径）。
+	//
+	// 注意：RepairOne 内部会先读回整个对象（大对象耗时可达分钟级），
+	// 但它是**后台执行器**（issues-retry 每 5min），有界且不阻塞请求路径。
+	if ro, ok := cap.(interface {
+		RepairOne(context.Context, string) error
+	}); ok {
+		return ro.RepairOne(ctx, rel)
+	}
+	return fmt.Errorf("卷 %q 中 rel=%q 的保留副本不存在且卷不支持读回修复，需人工处理", volume, rel)
 }
 
 // scanAndReport 是**启动兜底扫描**：把各卷 `PendingReconcile()` 里的副本重新登记为事项
@@ -166,6 +181,63 @@ func (w *blobReconcileWiring) scanAndReport() (reported, skipped int) {
 		}
 	}
 	return reported, skipped
+}
+
+// scanUnreliableAndReport 扫描各卷**存量**「远端 md5 不可靠」对象并登记为事项
+// （2026-12-02；用户要求「用 sproxy 自动修复」）。
+//
+// 为什么不复用 `scanAndReport`：后者只遍历 `PendingReconcile()`（**上传时保留的本地副本**），
+// 而存量对象没有副本 ⇒ 必须走「扫描 → 登记 → 执行器调 RepairOne（自带读回）」。
+//
+// prefix 为空 ⇒ 跳过该卷（**不做全卷猜测**：卷根路径必须由装配层显式给出）。
+func (w *blobReconcileWiring) scanUnreliableAndReport(ctx context.Context, prefixByVolume map[string]string) (reported int) {
+	if w == nil {
+		return 0
+	}
+	for volume, cap := range w.capsSnapshot() {
+		reported += w.scanOneVolume(ctx, volume, cap, prefixByVolume[volume])
+	}
+	return reported
+}
+
+// capsSnapshot 复制当前已注册的卷能力（避免持锁遍历）。
+func (w *blobReconcileWiring) capsSnapshot() map[string]baidupcs.ReconcileCapable {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make(map[string]baidupcs.ReconcileCapable, len(w.caps))
+	maps.Copy(out, w.caps)
+	return out
+}
+
+// scanOneVolume 扫描单个卷的存量 bad，并把每个 key 登记为事项。
+func (w *blobReconcileWiring) scanOneVolume(ctx context.Context, volume string,
+	cap baidupcs.ReconcileCapable, rawPrefix string) int {
+	prefix := strings.TrimSpace(rawPrefix)
+	if prefix == "" {
+		return 0 // 未配置扫描前缀 ⇒ 跳过（不猜卷根）
+	}
+	sc, ok := cap.(interface {
+		ScanUnreliableMD5(context.Context, string) ([]string, error)
+	})
+	if !ok {
+		return 0
+	}
+	keys, err := sc.ScanUnreliableMD5(ctx, prefix)
+	if err != nil {
+		if w.log != nil {
+			w.log.Warn("存量 md5 不可靠扫描失败（跳过该卷）", "volume", volume, "prefix", prefix, "error", err)
+		}
+		return 0
+	}
+	for _, k := range keys {
+		if w.report != nil {
+			w.report(volume, k, "")
+		}
+	}
+	if w.log != nil && len(keys) > 0 {
+		w.log.Info("存量 md5 不可靠已登记为待复查事项", "volume", volume, "count", len(keys))
+	}
+	return len(keys)
 }
 
 // wiringReporter 是 `baidupcs.ReconcileReporter` 的装配实现（绑定卷名）。
