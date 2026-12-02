@@ -1083,6 +1083,19 @@
     "该卷没有针对当前账号的配额权威（未装配配额层或未登记）": "No per-user quota authority for this account on this volume (no quota layer or not registered)",
     "当前配额汇总不完整（部分卷无权威数据），带「≥」的值为下界。": "Quota totals are incomplete (some volumes lack authority); values marked with \"≥\" are lower bounds.",
     " / 不限": " / unlimited",
+    "同步冲突": "Sync conflicts",
+    "自动合并失败的文件，需要人工选择采用哪一侧": "Files that failed automatic merge; pick a side manually",
+    "我方": "Ours",
+    "对方": "Theirs",
+    "采用我方": "Use ours",
+    "采用对方": "Use theirs",
+    "解决冲突？": "Resolve conflict?",
+    "采用": "Use",
+    "版本覆盖：": " version for: ",
+    "同步冲突读取": "Sync conflicts read",
+    "暂无未解决冲突": "No unresolved conflicts",
+    "同步时自动合并失败的文件会出现在这里。": "Files that failed automatic merge during sync appear here.",
+    "冲突": "Conflict",
   };
 
   /**
@@ -1120,6 +1133,22 @@
         i += 1;
         return v;
       });
+    }
+    // ②b **分隔符拼接**：`text + ' —— ' + hint`（error-text.format 统一格式）。
+    // 两段各自都有词条，但整串查不到 ⇒ 分段翻译再拼回。放在数字分支之前，
+    // 因为这种文案可能一个数字都没有。
+    var SEP = ' —— ';
+    if (t.indexOf(SEP) > 0) {
+      var parts = t.split(SEP);
+      var trParts = parts.map(function (x) {
+        var one = lookup(x);
+        return one || x;
+      });
+      if (LOOKUP_CACHE[t] !== undefined) { return LOOKUP_CACHE[t]; }
+      var joined = trParts.join(SEP);
+      if (Object.keys(LOOKUP_CACHE).length > LOOKUP_CACHE_MAX) { LOOKUP_CACHE = Object.create(null); }
+      LOOKUP_CACHE[t] = joined;
+      return joined;
     }
     // ③ **拼接型**文案：`'共 ' + n + ' 项'`、`sec/86400 + ' 天'` —— 整体查不到，
     // 但「最长词条前缀 + 最长词条后缀」都在词典里。这里把它们各自翻译、中间变量原样保留。
@@ -1371,7 +1400,9 @@
   }
 
   if (typeof window !== 'undefined') {
-    window.v2i18n = { t: t, tp: tp, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
+    // `text(s)` 供**运行时拼接文案**的模块用（如 error-text 的 `text + ' —— ' + hint`）：
+    // 整串查不到，但两段各自都有词条 ⇒ 让调用方分段翻译再拼。
+    window.v2i18n = { t: t, tp: tp, text: lookup, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
     window.addEventListener('hashchange', function () {
       var title = document.getElementById('v2-title');
       if (title) { title.textContent = t('title.' + routeOf()); }

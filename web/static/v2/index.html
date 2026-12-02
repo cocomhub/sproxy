@@ -204,6 +204,24 @@
           <div class="empty" id="v2-sync-empty" hidden><b>暂无同步任务</b>
             <div class="muted">在节点之间创建同步后可在此查看进度。</div></div>
         </div>
+
+        <!-- 同步冲突：v1 有（`/api/sync/conflicts` 面板 + 采用我方/对方），v2 此前**整块缺失**。
+             冲突是 merge3 自动合并失败后**必须人工裁决**的状态，看不到就等于同步静默卡住。 -->
+        <div class="card" style="margin-top:14px">
+          <div class="card-h">
+            <h2>同步冲突</h2><span class="hint">自动合并失败的文件，需要人工选择采用哪一侧</span>
+            <span style="flex:1"></span>
+            <button class="btn" id="v2-cf-refresh" type="button">刷新</button>
+          </div>
+          <div id="v2-cf-state" class="banner" hidden role="status"></div>
+          <table class="table cards-narrow">
+            <thead><tr><th>路径</th><th style="width:70px" class="r">Hunk</th>
+              <th>我方</th><th>对方</th><th style="width:200px"></th></tr></thead>
+            <tbody id="v2-cf-body"></tbody>
+          </table>
+          <div class="empty" id="v2-cf-empty" hidden><b>暂无未解决冲突</b>
+            <div class="muted">同步时自动合并失败的文件会出现在这里。</div></div>
+        </div>
       </section>
 
       <div class="modal-backdrop" id="v2-sync-backdrop" hidden>

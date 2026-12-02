@@ -20,6 +20,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server"
 	serverconfig "github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -5761,5 +5762,102 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 	// ③ capacity<=0 ⇒ 不限
 	if !strings.Contains(got.Rows["unlimitedv"], "不限") {
 		t.Fatalf("capacity=0 应显示「不限」（不是零配额），got %q", got.Rows["unlimitedv"])
+	}
+}
+
+// TestV2Parity_SyncConflictsPanelWorks 锁「v2 也能看/解决同步冲突」。
+//
+// 背景（2026-12-01 v1↔v2 API 差集）：v1 调用了 20 个 API，v2 缺 2 个，其中
+// `GET /api/sync/conflicts` 是**整块功能面缺失**：
+// merge3 自动合并失败后，冲突必须**人工裁决**（采用我方 / 采用对方），
+// v2 用户既看不到「同步为什么没生效」，也无从裁决 —— 同步会静默卡住。
+//
+// 判据（mock 一条冲突）：
+//  1. 冲突表渲染出路径 / hunk 数 / 双方内容；
+//  2. 点「采用我方」→ 确认 → POST `/api/sync/conflicts/{id}/resolve`。
+func TestV2Parity_SyncConflictsPanelWorks(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 用 channel 收裁决请求（**不用 time.Sleep 轮询**：R14 睡眠棘轮禁止固定等待）。
+	resolveCh := make(chan string, 1)
+	page.OnRequest(func(r playwright.Request) {
+		if r.Method() == http.MethodPost && strings.Contains(r.URL(), "/api/sync/conflicts/") {
+			select {
+			case resolveCh <- r.URL():
+			default:
+			}
+		}
+	})
+	const payload = `{"success":true,"conflicts":[` +
+		`{"id":"cf1","path":"notes/a.md","hunk_count":2,"base_sha":"deadbeef0000",` +
+		`"ours":["line A","line B"],"theirs":["line X"],"ts":1767225600,"resolved":false}]}`
+	if err := page.Route("**/api/sync/conflicts*", func(r playwright.Route) {
+		if r.Request().Method() == http.MethodPost {
+			_ = r.Fulfill(playwright.RouteFulfillOptions{
+				Status:      playwright.Int(200),
+				ContentType: playwright.String("application/json"),
+				Body:        playwright.String(`{"success":true}`),
+			})
+			return
+		}
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(payload),
+		})
+	}); err != nil {
+		t.Fatalf("mock conflicts: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cf-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("同步冲突表未渲染（v2 此前整块缺失）: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const tr = document.querySelector('#v2-cf-body tr');
+		if (!tr) { return 'NOROW'; }
+		const tds = [...tr.children].map((td) => td.textContent.trim());
+		const btns = [...tr.querySelectorAll('[data-conflict-choice]')].map((b) => b.textContent.trim());
+		return JSON.stringify({ cells: tds, buttons: btns });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		Cells   []string `json:"cells"`
+		Buttons []string `json:"buttons"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if len(got.Cells) < 4 || !strings.Contains(got.Cells[0], "notes/a.md") {
+		t.Fatalf("冲突行内容不符：%v", got.Cells)
+	}
+	if len(got.Buttons) != 2 {
+		t.Fatalf("冲突行应有两个裁决按钮（采用我方/采用对方），got %v", got.Buttons)
+	}
+	// 点「采用我方」→ 确认 → 必须真的 POST resolve
+	if _, err := page.Evaluate(`() => { const b = document.querySelector('#v2-cf-body [data-conflict-choice=ours]'); if (b) { b.click(); } }`, nil); err != nil {
+		t.Fatalf("点采用我方: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => { const b = document.querySelector('#v2-confirm [data-act=ok]'); return b && !b.closest('#v2-confirm').hidden; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("未弹出确认框: %v", err)
+	}
+	if _, err := page.Evaluate(`() => { const b = document.querySelector('#v2-confirm [data-act=ok]'); if (b) { b.click(); } }`, nil); err != nil {
+		t.Fatalf("确认: %v", err)
+	}
+	select {
+	case u := <-resolveCh:
+		if !strings.Contains(u, "/api/sync/conflicts/cf1/resolve") {
+			t.Fatalf("裁决请求路径不符：%q", u)
+		}
+	case <-time.After(testutil.ScaleTimeout(6 * time.Second)):
+		t.Fatalf("未发出冲突裁决请求（v1 有、v2 缺的功能）")
 	}
 }
