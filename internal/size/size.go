@@ -3,9 +3,12 @@
 
 // Package size 提供 client 和 server 共享的大小常量，避免魔数与重复定义。
 //
-// 传输大小上限（UploadBodyLimit、DefaultChunkBodyLimit、MaxChunkHashBuf）
-// 为最终硬限制，禁止配置以避免误配导致 413 或 OOM。
-// 默认值（DefaultChunkSize、DefaultMaxChunkSize 等）为建议值，可配置。
+// 两类常量，含义不同：
+//   - **硬限制**（`DefaultChunkBodyLimit`、`MaxChunkHashBuf`、`CompleteBodyLimit`）：
+//     服务器直接使用，不对应任何配置项（禁止配置以避免误配导致 413 或 OOM）；
+//   - **默认/建议值**（`UploadBodyLimit`、`DefaultChunkSize`、`DefaultMaxChunkSize`、
+//     `AutoChunkThreshold` 等）：未配置时的回落值；其中 `UploadBodyLimit` 可经
+//     `max_upload_bytes` 覆盖（`files.WithUploadBodyLimit`），其余为客户端建议值。
 package size
 
 const (
@@ -13,11 +16,7 @@ const (
 	MiB = 1 << 20
 	GiB = 1 << 30
 
-	// === 传输大小上限（最终硬限制，禁止配置）===
-
-	// UploadBodyLimit 是普通（非分块）上传请求体的最大字节数。
-	// 超过此上限的普通上传请求被拒绝（HTTP 413）。
-	UploadBodyLimit = 1 * GiB
+	// === 硬限制（不对应任何配置项，禁止配置）===
 
 	// DefaultChunkBodyLimit 是分块上传单块请求体的最大字节数（含 multipart 开销）。
 	// 超过此上限的分块请求被拒绝（HTTP 413）。
@@ -30,7 +29,11 @@ const (
 	// CompleteBodyLimit 是 /upload/complete 请求体的最大字节数。
 	CompleteBodyLimit = 1 * KiB
 
-	// === 建议默认值（可配置的 soft limit）===
+	// === 默认/建议值（未配置时的回落）===
+
+	// UploadBodyLimit 是普通（非分块）上传请求体的**默认**上限（1 GiB）。
+	// 服务端可经 `max_upload_bytes` 覆盖（`files.WithUploadBodyLimit`）；未配置时超过此值返回 413。
+	UploadBodyLimit = 1 * GiB
 
 	// DefaultChunkSize 是默认分块大小（4 MiB）。
 	DefaultChunkSize = 4 * MiB

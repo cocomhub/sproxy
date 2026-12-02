@@ -170,8 +170,13 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | **分块上传** |  |  |  |
 | `chunk_size` | int64 | `4194304` (4 MiB) | 服务端推荐分块大小 |
 | `max_chunk_size` | int64 | `0` | 仅客户端配置，服务端忽略 |
-| `max_chunk_upload_bytes` | int64 | `8388608` (8 MiB) | 单块请求体最大限制 |
 | `upload_session_ttl` | duration | `24h` | 未完成会话保留时间 |
+
+> **单块请求体上限不可配置**：服务端硬限制为 64 MiB
+> （`internal/size.DefaultChunkBodyLimit`，超过返回 413）。
+> 此前文档列出的 `max_chunk_upload_bytes` 配置项**从未实现**（config 无此字段、服务端直接使用该常量），
+> 且原文档写的默认值 8 MiB 也与实际 64 MiB 不符 —— 2026-12 文档—实现核对后删除该条目。
+> 硬限制的理由：防误配导致 413（配小）或 OOM（配大）。
 | **cache_pools** | []object | (空) | 远程卷本地**内容**缓存池（静态配置，改动需重启）：池 = 一组本地目录 + 统一水位/淘汰/策略。未声明 = 不启用缓存（零回归）。卷级经 `volumes[].extra.cache` 引用，见「远程卷本地缓存池（cache_pools / extra.cache）」 |
 
 ### 多卷存储（volumes / placement）
@@ -191,16 +196,18 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `volumes[].acl.owners` | []string | (空) | ACL 名单。空名单在 `deny` 下全部放行、在 `allow` 下全部拒绝 |
 | `volumes[].mirror_to` | string | (空) | 镜像目标卷名（可选，单目标兼容，仅本地卷）：非空时本卷 user 桶内容按 `mirror_interval` 周期复制到该目标卷（源保留、目标幂等覆盖一致副本；不一致覆盖收敛）。指向自身/不存在卷/成环 → 配置校验拒绝 |
 | `volumes[].mirror_targets` | []string | (空) | 多副本镜像目标卷列表（roadmap 3.3 P2 多副本演进）：一个源卷周期复制到 N 个目标卷（多副本冗余）。与 `mirror_to` 互斥（同时设置 → 校验拒绝）；每目标要求存在/非自身/不重复/无环。空 = 关闭（零回归） |
-| `volumes[].tier` | string | `hot` | 冷热分层（roadmap 3.3 P1）：`hot`（热卷，新文件默认落位）/ `warm`（中间档，当前不参与自动降级与回迁目标，保留取值空间）/ `cold`（冷卷，自动降级目标 + 读时回迁源）。缺省空串 = `hot`（零回归）。非法值 → 配置校验拒绝 |
+| `volumes[].tier` | string | `hot` | 冷热分层（roadmap 3.3 P1）：`hot`（热卷，新文件默认落位）/ `warm`（中间档：hot 卷超龄/超大的文件先降到这里，再按 warm 档**独立阈值**（`max_age_warm`/`min_size_warm`）继续降到 `cold`；warm 卷文件被读时自动回迁 hot）/ `cold`（冷卷，自动降级目标 + 读时回迁源）。缺省空串 = `hot`（零回归）。非法值 → 配置校验拒绝 |
 | `volumes[].retention.version_ttl` | duration | `0`（关闭） | 卷级版本保留期（roadmap 11.7-⑨）：> 0 时按版本创建时间清理本卷 version 桶超龄版本，优先于全局 `versioning.retention`。`0`/缺省 = 关闭（版本清理仍随全局配置，零回归） |
 | `volumes[].retention.share_ttl` | duration | `0`（关闭） | 卷级分享过期兜底：> 0 时按分享创建时间清理本卷超龄分享（即使 expire_at 未到），与 share-cleanup 的 expire_at 语义并存。`0`/缺省 = 关闭 |
 | `volumes[].retention.audit_ttl` | duration | `0`（关闭） | 审计日志保留期（**仅默认卷生效**）：> 0 时按龄截断默认卷审计内存 + 落盘窗口（非默认卷配置 → 装配 Warn + 忽略）。`0`/缺省 = 关闭 |
 | `volumes[].retention.gc_interval` | duration | `0`（关闭） | 卷级保留期清理周期：> 0 且至少一个 TTL 非零时启动周期任务（与 `mirror_interval` 同构；取各启用卷最小间隔）。全 TTL 零而仅配 gc_interval → 配置校验拒绝（空转任务）。`0`/缺省 = 关闭周期 GC（可手动触发） |
 | `mirror_interval` | duration | `0`（关闭） | 卷镜像周期任务间隔：`> 0` 且任一卷配了 `mirror_to` 时启用（ticker + 停止通道，与 `versioning.gc_interval` 同构）；`0`/缺省 = 关闭（零回归） |
 | `index_save_interval` | duration | `5m` | 搜索索引快照**周期全量**保存间隔（roadmap 2.3 P0 持久化增强）：`> 0` 时周期落盘 `<meta>/index/<owner>.json`（重启载入免全量 WalkDir）；`0` = 关闭周期全量保存（零回归）。**注意**：与写后 debounce（固定 1s 只落变更 owner，崩溃窗口 ≤1s）独立——关闭本项不影响 debounce 落盘 |
-| `tier_policy.interval` | duration | `0`（关闭） | 冷热分层自动降级扫描间隔：`> 0` 时启用周期任务（ticker + 停止通道，与 `mirror_interval` 同构），把 hot 卷满足条件的文件迁移到 cold 卷；`0`/缺省 = 关闭（零回归） |
+| `tier_policy.interval` | duration | `0`（关闭） | 冷热分层自动降级扫描间隔：`> 0` 时启用周期任务（ticker + 停止通道，与 `mirror_interval` 同构），按两级链降级：hot 卷满足条件 → warm 卷（无 warm 卷则直降 cold），warm 卷再按自身阈值 → cold；`0`/缺省 = 关闭（零回归） |
 | `tier_policy.max_age_hot` | duration | `0`（不限龄） | hot 卷文件最大存活时间：mtime 超过此值且 size ≥ `min_size_hot` 才降级。`0` = 不限龄（仅按大小降级） |
 | `tier_policy.min_size_hot` | size | `0`（不限大小） | hot 卷文件最小大小阈值：size 超过此值且 age ≥ `max_age_hot` 才降级。`0` = 不限大小（仅按龄降级）。**至少一个阈值非零**降级才可能发生 |
+| `tier_policy.max_age_warm` | duration | `0`（不限龄） | **warm 卷专属**最大存活时间：mtime 超过此值且 size ≥ `min_size_warm` 才从 warm 降到 cold。`0` = 不限龄（仅按大小降级）。与 `max_age_hot` 相互独立（warm 档**不会**复用 hot 阈值） |
+| `tier_policy.min_size_warm` | size | `0`（不限大小） | **warm 卷专属**最小大小阈值：size 超过此值且 age ≥ `max_age_warm` 才降级。`0` = 不限大小（仅按龄降级） |
 | `volumes[].extra.encrypt` | bool | `false` | **卷根 at-rest 加密**（仅本地卷）：`true` = 落盘字节经 AES-256-GCM 分块加密（覆盖**文件内容**与**经 `storage.Root` 落盘的卷内元数据台账**——搜索索引快照、用户标签、校验和台账、云任务状态、分享与计量台账；加密卷上由**该卷**透明加密、封印区间写入恒拒，逐项见设计 §8.17 起；`meta/` 桶的 **sidecar** 记录密文哈希，保持明文），用户访问恒见**明文**——`/download`（含 Range）、`/download/chunk`、S3 网关 GET/HEAD/PUT/multipart、WebDAV、分享、整文件上传、分块上传（finalize 单遍加密落位）统一透明加解密；**块写**是随机定位写、与 GCM 不兼容 ⇒ 加密卷显式拒绝（替代路径：分块上传/整文件上传）。`encrypt=true` 但缺 `encrypt_key_file` → 启动 fail-closed。**卷内 `secrets/` 目录（含 per-owner 默认 secrets 桶 `<owner>/meta/secrets/`、显式声明的 secrets 卷、pikpak 主密钥）同样经 Root 加密落盘**；`?ciphertext=1` 可按需导出**存储原样密文**（此时 size/`Content-Range` 按密文坐标，且不回明文 checksum；备份/迁移/带外校验） |
 | `volumes[].type`（wrapper 类型，如 `secretdata`/`secrets`）+ `extra.source` | string | — | **封装卷**（通用封装机制）：声明占用某个已装配卷的根/子目录，并由注册的**封装处理器（wrapper）**提供变换后的访问（如 `secretdata` 加密）。封装后**源目录在源卷侧被封印**：任何直连写操作（建/写/删/改名/链接，含移入移出）恒拒（409），默认读按「不存在」处理（404）且父目录列举过滤；封装卷自身经服务器处理读写（不受封印影响）。**源可为本地卷或外部/远端卷**（`s3`/`baidupcs`/`pikpak`/`cluster`/`secretdata`…）：外部源卷的封印经 FS 级封印装饰器套在**装配处**（所有 `be.FS()` 调用者自动继承），封装卷自身取未封印特权视图。**owner 限定声明**（`<owner>/<bucket>/<sub>`）在源卷上的封印**足迹覆盖全部保留功能桶**（user/meta/cloud/archive/chunk/version/trash/backup 的同名子树全部封印）——封装卷的 sidecar/版本等写入落在这些桶，足迹与「封装卷可触达的键集合」同源。**enclosure 是内部装配机制，不是一种对外卷类型**：唯一声明形态是 **wrapper 类型 + `extra.source`**（`extra.wrapper` 缺省 = 卷类型本身）；用户面推荐写**嵌套语法**（wrapper 类型 + `extra.target: "<卷>/<子目录>"`，见 §3.8/Web UI 建卷表单），装配层翻译出上述声明词汇后走同一装配路径，**卷描述 Type 保持 wrapper 类型** ⇒ 协议（`SchemeOf`）/分类（wrapper）/API 回显全部按 wrapper 语义。**`volumes[].type: enclosure` 不是可写类型**：配置校验（`Config.Validate`）与建卷 API（`POST /api/volumes/user`）均 fail-closed 拒绝并提示改用 wrapper 类型 + source/target |
 | `volumes[].extra.source` | string | (空) | 封装源声明 `"<源卷名>:<子路径>"`（**子路径可空 = 整卷封装**：空子路径产生**整卷封印**——源卷内任意路径的直连读写被拒（写 409 / 读按 hidden 404，`source_read_mode: readable` 时为只读透视），封装卷经服务器处理照常读写；因整卷封印也覆盖服务端内部桶（meta/secrets 等），**整卷封装只应指向专用卷**）。**子路径为卷根相对**：客户端可达路径恒为 `<卷根>/<owner>/<bucket>/<rel>`，故要保护客户端可达区间须写 `"<源卷>:<owner>/user/<子路径>"`；封印按声明注入卷根，并在每个租户子根按等价翻译注入（首段等于该租户 owner 时剥去）。首段不得为保留功能桶名（user/meta/…）。源卷必须已装配（本地卷或另一个封装卷=嵌套；跨外部卷当前装配期显式拒绝）；同一 `<源卷>:<子路径>` 不得被两个封装卷声明、不得自封装/成环（嵌套深度上限 8）——违反均启动失败 |
