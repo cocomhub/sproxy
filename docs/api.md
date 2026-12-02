@@ -627,6 +627,43 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 - 错误：卷无权限/不存在 → 状态直传；其它 `500` `{"success": false, "message": "清空失败"}`
 - 周期 GC：`trash.gc_interval > 0` 时按 `trash.ttl`（默认 7 天）过期清理**各卷**（`all=true`）
 
+## 待处理事项（issues）
+
+服务端把「无法自主决策、需人工介入」的存储差异（容器 meta 歧义、索引缺失、校验失败等）
+登记为**事项**，供 Web UI 概览卡片与事项面板读取；人工处置后标记解决。
+
+> 装配依赖：事项中枢由装配根在卷装配完成后注入（`SetIssueCenter`）。未装配时上述端点
+> 返回 **503**；`/issues/scan` 额外依赖存储审查目标（`scanner`），未注入时返回 **501**。
+>
+> 审计：`resolve` / `scan` 属变更型操作，分别写业务审计 `issue_resolve` / `issue_scan`。
+
+### GET /api/issues?status=&kind=&volume=&unresolved=1
+
+列出事项（可按状态 / 类型 / 卷 / 仅未解决筛选）。
+
+响应：`{total, stats, items, status?, volume?, kind?}`，其中 `stats` 为状态计数。
+
+### GET /api/issues/stats
+
+仅返回状态计数（供概览卡片，避免拉全量列表）：
+
+```json
+{"stats": {"open": 3, "needs_human": 1, "resolved": 12}}
+```
+
+### GET /api/issues/detail?id=<id>
+
+单条详情（含 `detail` / `last_error` / 解决历史），`404` = 事项不存在。
+
+### POST /api/issues/resolve?id=<id>&note=<说明>
+
+人工标记已解决；`note` **必填**（写明处置方式，供审计追溯）。`404` = 事项不存在。
+
+### POST /api/issues/scan
+
+立即触发一次存储审查（只读），把发现的差异登记为事项。
+响应：`{ok, volumes, skipped, nodes, reported, truncated, at}`；最长执行 3 分钟。
+
 ## 文件变更事件流（events，SSE）
 
 ### GET /api/events?owner=<owner>

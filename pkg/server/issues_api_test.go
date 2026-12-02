@@ -55,6 +55,7 @@ func TestIssuesAPI_Routes_Shape(t *testing.T) {
 		mutating bool
 	}{
 		"GET /issues":          {false},
+		"GET /issues/stats":    {false},
 		"GET /issues/detail":   {false},
 		"POST /issues/resolve": {true},
 		"POST /issues/scan":    {true},
@@ -203,5 +204,59 @@ func TestIssuesAPI_Unwired(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s 未装配应 503，got %d", r.Method, r.Path, rec.Code)
 		}
+	}
+}
+
+// TestIssuesAPI_AuditOnMutations 钉住**变更型路由必须发业务审计**（R35-b）。
+//
+// 背景（2026-12 接线审计）：`handleResolve` 的注释写着「记录说明，留审计」，但代码里
+// 从来没有审计调用；`/issues/scan` 同样。两条路由在 R38 里也因 issues_api.go 未登记进
+// routeTableFiles 而**从未被校验**——本用例与登记表一起把这条链闭合。
+func TestIssuesAPI_AuditOnMutations(t *testing.T) {
+	t.Parallel()
+	a, _ := newIssuesAPIForTest(t)
+	var got []AuditEvent
+	a.SetAuditor(func(_ context.Context, evt AuditEvent) { got = append(got, evt) })
+	a.SetScanner(func(context.Context) ScanStats { return ScanStats{Volumes: 2, Reported: 3} })
+
+	// resolve：先取一条待处理事项的 id。
+	list := doReq(handlerFor(t, a, "GET", "/issues"), "GET", "/api/issues?unresolved=1")
+	var lv struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &lv); err != nil || len(lv.Items) == 0 {
+		t.Fatalf("取事项失败: n=%d err=%v", len(lv.Items), err)
+	}
+	resolve := doReq(handlerFor(t, a, "POST", "/issues/resolve"), "POST",
+		"/api/issues/resolve?id="+url.QueryEscape(lv.Items[0].ID)+"&note=manual-fix")
+	if resolve.Code != http.StatusOK {
+		t.Fatalf("resolve 状态码 = %d，body=%s", resolve.Code, resolve.Body.String())
+	}
+
+	scan := doReq(handlerFor(t, a, "POST", "/issues/scan"), "POST", "/api/issues/scan")
+	if scan.Code != http.StatusOK {
+		t.Fatalf("scan 状态码 = %d，body=%s", scan.Code, scan.Body.String())
+	}
+
+	// 断言两条业务动作都发了审计（用**动作字面量**匹配：登记表与实现同源）。
+	var sawResolve, sawScan bool
+	for _, evt := range got {
+		switch evt.Action {
+		case "issue_resolve":
+			sawResolve = true
+		case "issue_scan":
+			sawScan = true
+		}
+		if evt.ObjectType != "issue" {
+			t.Errorf("审计 ObjectType = %q，期望 issue", evt.ObjectType)
+		}
+	}
+	if !sawResolve {
+		t.Errorf("POST /api/issues/resolve 未发业务审计（期望 action=issue_resolve），got=%+v", got)
+	}
+	if !sawScan {
+		t.Errorf("POST /api/issues/scan 未发业务审计（期望 action=issue_scan），got=%+v", got)
 	}
 }
