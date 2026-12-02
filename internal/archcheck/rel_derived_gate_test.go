@@ -40,7 +40,22 @@ type relDerivedEntry struct {
 	file    string
 	fn      string
 	migrate string
+	delete  string
+	copy    string
 	note    string
+}
+
+// 生命周期语义枚举（第 4/5 列）。新增枚举值必须同时改本门禁与 tsv 头注释。
+var relDerivedDeleteKinds = map[string]bool{
+	"purge-on-hard-delete": true, // 硬删清理、软删保留
+	"retained-for-restore": true, // 保留供恢复（由 retention 等机制收敛）
+	"NA":                   true, // 非衍生数据
+}
+
+var relDerivedCopyKinds = map[string]bool{
+	"not-copied": true,
+	"copied":     true,
+	"NA":         true,
 }
 
 func readRelDerivedTable(t *testing.T) (registered map[string]relDerivedEntry, manual []relDerivedEntry) {
@@ -58,15 +73,29 @@ func readRelDerivedTable(t *testing.T) (registered map[string]relDerivedEntry, m
 			continue
 		}
 		parts := strings.Split(line, "\t")
-		if len(parts) < 3 {
-			t.Fatalf("rel_derived_stores.tsv 行格式非法（需 <文件>\\t<函数>\\t<迁移函数|NOT_DERIVED>\\t[备注]）: %q", line)
+		if len(parts) < 6 {
+			t.Fatalf("rel_derived_stores.tsv 行格式非法（需 6 列 <文件>\\t<函数>\\t<rename>\\t<delete>\\t<copy>\\t<备注>）: %q", line)
 		}
-		e := relDerivedEntry{file: strings.TrimSpace(parts[0]), fn: strings.TrimSpace(parts[1]), migrate: strings.TrimSpace(parts[2])}
-		if len(parts) > 3 {
-			e.note = strings.TrimSpace(parts[3])
+		e := relDerivedEntry{
+			file:    strings.TrimSpace(parts[0]),
+			fn:      strings.TrimSpace(parts[1]),
+			migrate: strings.TrimSpace(parts[2]),
+			delete:  strings.TrimSpace(parts[3]),
+			copy:    strings.TrimSpace(parts[4]),
+			note:    strings.TrimSpace(parts[5]),
 		}
 		if e.migrate == "NOT_DERIVED" && e.note == "" {
 			t.Fatalf("NOT_DERIVED 项必须写备注（说明为何不是存储位置派生）: %q", line)
+		}
+		if !relDerivedDeleteKinds[e.delete] {
+			t.Fatalf("第 4 列（delete 语义）非法 %q，允许: purge-on-hard-delete / retained-for-restore / NA", e.delete)
+		}
+		if !relDerivedCopyKinds[e.copy] {
+			t.Fatalf("第 5 列（copy 语义）非法 %q，允许: not-copied / copied / NA", e.copy)
+		}
+		// 衍生数据（非 NOT_DERIVED）必须显式声明 delete/copy 语义，不得用 NA 蒙混。
+		if e.migrate != "NOT_DERIVED" && (e.delete == "NA" || e.copy == "NA") {
+			t.Fatalf("衍生数据必须显式声明 delete/copy 语义（不能用 NA）: %q", line)
 		}
 		key := e.file + "\t" + e.fn
 		if _, dup := registered[key]; dup {
