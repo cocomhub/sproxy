@@ -170,24 +170,47 @@ func detectWrapperCycle(name, start string, allowed []volume.Volume) error {
 
 // createUserVolumeHandler 处理 POST /api/volumes/user。
 //
-// 流程：owner 派生 → 请求体解码 → registry.NewBackend 试构造（type 已注册 + extra 合法，
-// fail-fast）→ store.Create 落盘 → Set.AddExternalVolume 注册（失败回滚 store.Delete）。
-//
-//nolint:gocognit // S3776: 用户卷建卷装配流程（master F7/F6 校验 + 过渡层封装卷校验/ACL/配额委托，2026-10）；阶段 2 迁 enclosure 后拆分
-func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Request) { // NOSONAR: S3776 — 同理由
+// 流程：owner 派生 → 请求体解码与静态校验 → **入口占用检查**（重名/全局名占用/封装声明/
+// owner-only ACL）→ 分支：嵌套封装走 enclosure 装配，普通外部卷走 backend 构造 + 容量记账
+// + store 落盘 + Set 注册。两条分支各自的失败回滚语义见各 helper 的注释。
+func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	owner := normalizeOwner(ownerFromRequest(r))
 	if h.userVolumes == nil {
 		sendJSONResponse(w, map[string]string{"error": "用户卷功能未装配"}, http.StatusBadRequest)
 		return
 	}
+	req, ok := decodeCreateUserVolumeRequest(w, r)
+	if !ok {
+		return
+	}
+	acl := ownerOnlyACL(owner)
+	v := volume.Volume{Name: req.Name, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	if !h.checkUserVolumeSlotFree(w, owner, req) {
+		return
+	}
+	// **owner 贯穿**（2026-10-15）：后端构造在请求内发生 ⇒ 把请求 owner 注入 ctx，使
+	// `extra.secret_url: secrets://default-secrets/<name>` 能解析到**本 owner 的**默认桶
+	// （per-owner 默认 secrets 卷的「谁创建 = 谁的桶」语义闭环）。
+	volCtx := secrets.WithOwner(r.Context(), owner)
+
+	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
+		h.createNestedUserVolume(w, r, volCtx, owner, req, v, acl, tv)
+		return
+	}
+	h.createPlainUserVolume(w, r, volCtx, owner, req, v, acl)
+}
+
+// decodeCreateUserVolumeRequest 解码并做**无副作用**的静态校验（必填字段 / enclosure 类型
+// 误用 / 卷名合法性）。返回 ok=false 表示已写回错误响应。
+func decodeCreateUserVolumeRequest(w http.ResponseWriter, r *http.Request) (createUserVolumeRequest, bool) {
 	var req createUserVolumeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		sendJSONResponse(w, map[string]string{"error": "请求体非法: " + err.Error()}, http.StatusBadRequest)
-		return
+		return req, false
 	}
 	if req.Name == "" || req.Type == "" {
 		sendJSONResponse(w, map[string]string{"error": "name/type 必填"}, http.StatusBadRequest)
-		return
+		return req, false
 	}
 	// enclosure 是**内部装配机制**，不是可建卷类型：本字段唯一合法形态是 wrapper 类型
 	// （secretdata/secrets…，经 extra.target 声明嵌套封装）。显式拒绝并提示正确写法——
@@ -196,7 +219,7 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]string{
 			"error": "enclosure 是内部装配机制，不是可建卷类型；请用 wrapper 类型（如 secretdata/secrets）+ extra.target=\"<底层卷>/<子目录>\" 声明封装",
 		}, http.StatusBadRequest)
-		return
+		return req, false
 	}
 	// F7（评审 P3）：**先校验卷名再拼路径/IO**——下方 limitPath 由 req.Name 拼接，而真正的
 	// 卷名校验此前只在 store.Create 内（更晚）。名字含分隔符/`..` 时会读到 meta 目录之外的
@@ -204,18 +227,34 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// （storage.ValidSegmentName），提前使路径安全不依赖下游副作用。
 	if !storage.ValidSegmentName(req.Name) {
 		sendJSONResponse(w, map[string]string{"error": "卷名非法"}, http.StatusBadRequest)
-		return
+		return req, false
 	}
+	return req, true
+}
+
+// ownerOnlyACL 返回新用户卷的 owner-only ACL。
+//
+// 评审 S1（2026-10-06）：新卷注入 Mode=Allow + 单 owner 白名单，使 data 面（列表/下载/
+// wrapper 底层/转存目标）对非 owner fail-closed——此前注入零值 ACL（Mode==""）令
+// volume.Authorize 对**任意 owner** 恒 true，跨 owner 枚举/写滥用/封装成链。
+// 已存卷（旧 store 文件）零值兼容不静默收紧，仅新卷 owner-only。
+func ownerOnlyACL(owner string) volume.ACL {
+	return volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{owner: {}}}
+}
+
+// checkUserVolumeSlotFree 做**装饰前**的占用检查（重名 / 全局名占用 / 封装声明合法性）。
+// 返回 false 表示已写回错误响应。
+func (h *Handlers) checkUserVolumeSlotFree(w http.ResponseWriter, owner string, req createUserVolumeRequest) bool {
 	// **重名前置拒绝**（审查 I-1）：重名时不得进入下方 `cacheNoteVolume` / `WrapStorageVolume`
 	// ——装饰会把既有卷的 `liveCFS` 换成本次失败尝试的装饰器，失败回滚 `cacheForgetVolume`
 	// 再让核对重估看到「0 卷」而停掉**仍然存活**的卷的 worker（无重启路径 ⇒ unverified 永不
 	// 收敛）。store.Create 仍会拒重名（并发建卷的最终防线），此处只是把常见路径挡在装饰之前。
 	if existing, gerr := h.userVolumes.Get(owner, req.Name); gerr != nil {
 		sendJSONResponse(w, map[string]string{"error": "读取用户卷失败: " + gerr.Error()}, http.StatusInternalServerError)
-		return
+		return false
 	} else if existing != nil {
 		sendJSONResponse(w, map[string]string{"error": "用户卷已存在: " + req.Name}, http.StatusConflict)
-		return
+		return false
 	}
 	// **全局卷名占用前置拒绝**（安全审查 HIGH）：卷集合的名字空间是全局的（缓存登记
 	// `infos`/`liveCFS` 同样按 name 维度），跨 owner 同名卷即使 store 允许也不可注册。
@@ -223,7 +262,7 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	if h.volSet != nil {
 		if _, taken := h.volSet.ByName(req.Name); taken {
 			sendJSONResponse(w, map[string]string{"error": "卷名已被占用: " + req.Name}, http.StatusConflict)
-			return
+			return false
 		}
 	}
 	// 封装卷校验（防成环，fail-closed）：schema 中 volume-select 必填字段逐一校验
@@ -231,48 +270,48 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 不落盘、不注册 Set，失败在 NewBackend 前返回。
 	if err := validateWrapperVolumeReq(owner, req.Name, req.Type, req.Extra, h.volSet); err != nil {
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// createNestedUserVolume 走嵌套封装装配路径（`target: <卷>/<子目录>`）。
+//
+// 声明校验（含**足迹重叠互斥**）+ 封印注入 + 配额继承 + 后端构造全部由
+// serverenclosure.AttachEnclosureVolume 完成；持久化仍存**原形态**（store 字节零变化）。
+// 失败语义：声明/足迹校验失败 ⇒ 不落盘；store.Create 成功后 Attach 失败 ⇒ 回滚 store。
+func (h *Handlers) createNestedUserVolume(
+	w http.ResponseWriter, r *http.Request, volCtx context.Context,
+	owner string, req createUserVolumeRequest, v volume.Volume, acl volume.ACL, tv volume.Volume,
+) {
+	if err := validateNewEnclosure(volCtx, h.volSet, tv, req.Capacity); err != nil {
+		sendJSONResponse(w, map[string]string{"error": err.Error()}, enclosureErrStatus(err))
 		return
 	}
-	// 用户卷强制 owner-only ACL（评审 S1，2026-10-06）：新卷注入 Mode=Allow + 单 owner
-	// 白名单，使 data 面（列表/下载/wrapper 底层/转存目标）对非 owner fail-closed——此前
-	// 注入零值 ACL（Mode==""）令 volume.Authorize 对**任意 owner** 恒 true，跨 owner 枚举
-	// /写滥用/封装成链。已存卷（旧 store 文件）零值兼容不静默收紧，仅新卷 owner-only。
-	acl := volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{owner: {}}}
-	v := volume.Volume{Name: req.Name, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
-	// 嵌套封装（`target: <卷>/<子目录>`）翻译出封装声明词汇后走 enclosure 装配路径
-	// （方案甲：卷 Type 保持 wrapper 类型，内部机制不出现在卷描述里）：声明校验
-	// （含**足迹重叠互斥**）+ 封印注入 + 配额继承 + 后端构造全部由 serverenclosure.AttachEnclosureVolume
-	// 完成；持久化仍存**原形态**（store 字节零变化）。
-	// **owner 贯穿**（2026-10-15）：后端构造在请求内发生 ⇒ 把请求 owner 注入 ctx，使
-	// `extra.secret_url: secrets://default-secrets/<name>` 能解析到**本 owner 的**默认桶
-	// （per-owner 默认 secrets 卷的「谁创建 = 谁的桶」语义闭环）。
-	volCtx := secrets.WithOwner(r.Context(), owner)
-	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
-		if err := validateNewEnclosure(volCtx, h.volSet, tv, req.Capacity); err != nil {
-			sendJSONResponse(w, map[string]string{"error": err.Error()}, enclosureErrStatus(err))
-			return
-		}
-		uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
-		if err := h.userVolumes.Create(owner, uv); err != nil {
-			sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
-			return
-		}
-		if aerr := serverenclosure.AttachEnclosureVolume(volCtx, h.volSet, h.logger, h.userVolumes.Root(), tv); aerr != nil {
-			_ = h.userVolumes.Delete(owner, req.Name)
-			sendJSONResponse(w, map[string]string{"error": "装配失败: " + aerr.Error()}, http.StatusBadRequest)
-			return
-		}
-		// 缓存事实登记（传**用户面原形态**：noteVolume 内部自行翻译出封装判据，并保留
-		// `target` 以登记密文容器前缀）——不登记会让本进程内该卷到重启前都不缓存；
-		// 失败分支已在上方还原 store，无需额外清理。
-		h.cacheNoteVolume(owner, v)
-		h.RecordAudit(r.Context(), AuditEvent{
-			Action: "user_volume_create", ObjectType: "volume", Object: req.Name, Result: AuditResultSuccess,
-			Detail: "type=" + req.Type,
-		})
-		sendJSONResponse(w, map[string]bool{"success": true}, http.StatusOK)
+	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	if err := h.userVolumes.Create(owner, uv); err != nil {
+		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
 	}
+	if aerr := serverenclosure.AttachEnclosureVolume(volCtx, h.volSet, h.logger, h.userVolumes.Root(), tv); aerr != nil {
+		_ = h.userVolumes.Delete(owner, req.Name)
+		sendJSONResponse(w, map[string]string{"error": "装配失败: " + aerr.Error()}, http.StatusBadRequest)
+		return
+	}
+	// 缓存事实登记（传**用户面原形态**：noteVolume 内部自行翻译出封装判据，并保留
+	// `target` 以登记密文容器前缀）——不登记会让本进程内该卷到重启前都不缓存；
+	// 失败分支已在上方还原 store，无需额外清理。
+	h.cacheNoteVolume(owner, v)
+	h.recordUserVolumeCreated(r.Context(), req)
+	sendJSONResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
+// createPlainUserVolume 走普通外部卷路径：类型守卫 → backend 构造 → 容量记账装饰 →
+// store 落盘 → Set 注册，每步失败按「分因 + 按全局 name 键空间」回滚缓存事实。
+func (h *Handlers) createPlainUserVolume(
+	w http.ResponseWriter, r *http.Request, volCtx context.Context,
+	owner string, req createUserVolumeRequest, v volume.Volume, acl volume.ACL,
+) {
 	// **用户可创建类型**守卫（M1b）：本地卷**不允许**经建卷 API 创建 —— 本地卷由**配置声明**
 	// （`volumes[]` 含 `Root`/加密 key）；若允许，调用方可指定任意 `RootDir` ⇒ **路径/权限面** ✗。
 	// 此前该拒绝由 `registry.NewBackend` 硬拒 local 实现；M1b 后 `NewBackend("local")` 可用
@@ -291,25 +330,8 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]string{"error": "type 未注册或 extra 非法: " + err.Error()}, http.StatusBadRequest)
 		return
 	}
-	// 卷级容量记账（FS 层）：从**创建期**即包 CapacityFS（此前只有重启 restore 才包，
-	// 新建卷在本次进程内 Capacity 不生效——顺手修）。计数器是**唯一实现**（分片日志账本，
-	// 建在**原始**卷 FS 上 ⇒ 不自记账、跨进程正确、重启从已占用起算）。
-	// F6（用户裁定 2026-10-12）：`capacity:0` 且未显式 unlimited ⇒ **继承已持久化上限**
-	// （远端字节仍在）——否则 delete+recreate 写 capacity:0 即解除上限。
 	limitPath := capacity.VolumeLimitPath(h.userVolumes.Root(), owner, req.Name)
-	limit := capacity.LoadVolumeLimit(limitPath, req.Capacity, req.Unlimited)
-	// 用量基线（**恒可用的本地状态**）：卷内账本是 best-effort（卷 FS 可能承载不了 ⇒ 内存降级
-	// ⇒ 不持久 ✗），而「delete+recreate 不得归零绕过限额」是**硬要求** ✓ ⇒ 创建时把本地基线
-	// **注入**账本（幂等：仅当账本为空时写）✓。账本仍是权威（强制与查询都用它）✓。
-	baselineUsed := capacity.LoadVolumeUsed(limitPath)
-	// 账本落点：secretdata（加密卷）按**底层本地性**（探测在 WrapStorageVolume 内部）——
-	// 本地 ⇒ 落**节点本地**明文目录（写卷 FS 上会被加密成随机内容分块，污染卷物理布局）；
-	// 共享 ⇒ 账本留卷 FS（跨进程正确，配额不被绕过）。其余类型默认卷内账本。
-	opts := []capacity.WrapOption{}
-	if v.Type == volume.TypeSecretdata {
-		opts = append(opts, capacity.WithLedgerDirIfLocal(
-			filepath.Join(h.userVolumes.Root(), owner, "meta", "quota", req.Name)))
-	}
+	limit, baselineUsed := loadUserVolumeAccounting(limitPath, req)
 	// 缓存装饰的卷事实登记：必须在 WrapStorageVolume 之前——运行期建卷此刻尚未落盘/
 	// 注册进卷集合，装饰器查不到卷事实就不会缓存（配置了 extra.cache 却无声不生效）。
 	//
@@ -319,7 +341,7 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 为空（本次尝试才是登记的来源）才整卷撤销。
 	facts := h.cacheSnapshotVolume(req.Name)
 	h.cacheNoteVolume(owner, v)
-	be = capacity.WrapStorageVolume(req.Name, be, nil, nil, limit, baselineUsed, opts...)
+	be = capacity.WrapStorageVolume(v.Name, be, nil, nil, limit, baselineUsed, h.userVolumeWrapOptions(owner, v)...)
 	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
 		h.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
 	}
@@ -332,30 +354,63 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 生效上限（可能来自继承）落元数据（master F6）——否则重启 restore 会用请求里的 0 把
 	// 继承的上限抹掉。
 	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
-	if err := h.userVolumes.Create(owner, uv); err != nil {
+	if cerr := h.userVolumes.Create(owner, uv); cerr != nil {
 		// 回滚要**分因 + 按全局 name 键空间**（审查第 4/5 轮）：只有 `!existed`（本次尝试
 		// 才登记的事实）才撤销；既有同名卷（任何 owner，含并发重名）的事实/liveCFS/核对
 		// worker 一律保留。非重名失败（MkdirAll/Marshal/原子写/磁盘满）撤销幻影事实，
 		// 否则同池会把 1 卷算成 2 卷并停掉合法卷的核对。
 		h.cacheRestoreVolume(req.Name, facts)
-		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
+		sendJSONResponse(w, map[string]string{"error": cerr.Error()}, http.StatusConflict)
 		return
 	}
 	// Set 注册（失败回滚 store.Delete——保持一致）。缓存回滚同 Create 分支：仅撤销本次
 	// 新建的登记（AddExternalVolume 失败同样可能因并发/跨 owner 同名冲突）。
-	if err := h.volSet.AddExternalVolume(v, be); err != nil {
+	if aerr := h.volSet.AddExternalVolume(v, be); aerr != nil {
 		_ = h.userVolumes.Delete(owner, req.Name)
 		h.cacheRestoreVolume(req.Name, facts)
-		sendJSONResponse(w, map[string]string{"error": "register failed: " + err.Error()}, http.StatusInternalServerError)
+		sendJSONResponse(w, map[string]string{"error": "register failed: " + aerr.Error()}, http.StatusInternalServerError)
 		return
 	}
-	// 审计：**外部卷**创建成功（此前只有嵌套封装分支埋点 ✗ ⇒ 普通外部卷建卷无痕，
-	// 而建卷是资源分配类操作，必须可追溯；与封装分支同一 action/object 语义）。
-	h.RecordAudit(r.Context(), AuditEvent{
+	h.recordUserVolumeCreated(r.Context(), req)
+	sendJSONResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
+// loadUserVolumeAccounting 解析生效容量上限与用量基线。
+//
+// F6（用户裁定 2026-10-12）：`capacity:0` 且未显式 unlimited ⇒ **继承已持久化上限**
+// （远端字节仍在）——否则 delete+recreate 写 capacity:0 即解除上限。
+//
+// 用量基线（**恒可用的本地状态**）：卷内账本是 best-effort（卷 FS 可能承载不了 ⇒ 内存降级
+// ⇒ 不持久 ✗），而「delete+recreate 不得归零绕过限额」是**硬要求** ✓ ⇒ 创建时把本地基线
+// **注入**账本（幂等：仅当账本为空时写）✓。账本仍是权威（强制与查询都用它）✓。
+func loadUserVolumeAccounting(limitPath string, req createUserVolumeRequest) (limit, baselineUsed int64) {
+	limit = capacity.LoadVolumeLimit(limitPath, req.Capacity, req.Unlimited)
+	baselineUsed = capacity.LoadVolumeUsed(limitPath)
+	return limit, baselineUsed
+}
+
+// userVolumeWrapOptions 返回建卷期的容量装饰选项。
+//
+// 账本落点：secretdata（加密卷）按**底层本地性**（探测在 WrapStorageVolume 内部）——
+// 本地 ⇒ 落**节点本地**明文目录（写卷 FS 上会被加密成随机内容分块，污染卷物理布局）；
+// 共享 ⇒ 账本留卷 FS（跨进程正确，配额不被绕过）。其余类型默认卷内账本。
+func (h *Handlers) userVolumeWrapOptions(owner string, v volume.Volume) []capacity.WrapOption {
+	if v.Type != volume.TypeSecretdata {
+		return nil
+	}
+	return []capacity.WrapOption{capacity.WithLedgerDirIfLocal(
+		filepath.Join(h.userVolumes.Root(), owner, "meta", "quota", v.Name))}
+}
+
+// recordUserVolumeCreated 记录建卷审计。
+//
+// **外部卷**创建成功此前只有嵌套封装分支埋点 ✗ ⇒ 普通外部卷建卷无痕，而建卷是资源分配类
+// 操作，必须可追溯；两条分支共用同一 action/object 语义。
+func (h *Handlers) recordUserVolumeCreated(ctx context.Context, req createUserVolumeRequest) {
+	h.RecordAudit(ctx, AuditEvent{
 		Action: "user_volume_create", ObjectType: "volume", Object: req.Name, Result: AuditResultSuccess,
 		Detail: "type=" + req.Type,
 	})
-	sendJSONResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 
 // validateNewEnclosure 建卷前置校验（嵌套封装，无副作用）：① 声明合法性（含足迹重叠互斥）；
