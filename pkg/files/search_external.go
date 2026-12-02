@@ -128,9 +128,7 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, listVolumeConcurrency)
 	for i, v := range vols {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -138,7 +136,7 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 			}
 			defer func() { <-sem }()
 			results[i] = s.walkOneVolume(ctx, lister, v.Name, owner, qLower, seenDirs)
-		}()
+		})
 	}
 	wg.Wait()
 	return mergeVolumeHits(results, seenDirs)
