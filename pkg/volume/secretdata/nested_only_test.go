@@ -20,7 +20,7 @@ import (
 func TestNewFS_RejectsFlatLayout(t *testing.T) {
 	t.Parallel()
 	rootDir := t.TempDir()
-	opts := Options{Secret: []byte("nested-only-key-0123"), MetaPadBytes: 64 << 10, TempDir: t.TempDir()}
+	opts := Options{Algorithm: testAlgo, Secret: []byte("nested-only-key-0123"), MetaPadBytes: 64 << 10, TempDir: t.TempDir()}
 	fs, err := NewFS(syncpkg.NewLocalFS(rootDir, nil), opts)
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)

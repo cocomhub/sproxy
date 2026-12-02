@@ -95,7 +95,7 @@ func TestBackend_Settings_ReportsBlockPolicySection(t *testing.T) {
 		t.Fatalf("Compile: %v", err)
 	}
 	sections, ferr := func() ([]registry.VolumeSettings, error) {
-		b, _ := newBackendForSettings(t, Options{Policy: c})
+		b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo, Policy: c})
 		return b.Settings(context.Background())
 	}()
 	if ferr != nil {
@@ -129,7 +129,7 @@ func TestBackend_Settings_ReportsBlockPolicySection(t *testing.T) {
 // TestBackend_Settings_NoStoreIsReadOnly 锁定未注入持久化后端 ⇒ ReadOnly=true。
 func TestBackend_Settings_NoStoreIsReadOnly(t *testing.T) {
 	t.Parallel()
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	sections, err := b.Settings(context.Background())
 	if err != nil {
 		t.Fatalf("Settings: %v", err)
@@ -143,7 +143,7 @@ func TestBackend_Settings_NoStoreIsReadOnly(t *testing.T) {
 func TestBackend_UpdateSettings_RejectsInvalid(t *testing.T) {
 	t.Parallel()
 	st := &memSettingsStore{}
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(st); err != nil {
 		t.Fatalf("SetSettingsStore: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestBackend_UpdateSettings_RejectsInvalid(t *testing.T) {
 // TestBackend_UpdateSettings_UnknownSection 锁定未知分区映射 405 哨兵。
 func TestBackend_UpdateSettings_UnknownSection(t *testing.T) {
 	t.Parallel()
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	err := b.UpdateSettings(context.Background(), "other", json.RawMessage(`{}`))
 	if !errors.Is(err, registry.ErrSettingsSectionUnsupported) {
 		t.Fatalf("未知分区应映射哨兵，得到: %v", err)
@@ -179,7 +179,7 @@ func TestBackend_UpdateSettings_PersistsThenApplies(t *testing.T) {
 	t.Parallel()
 	// 内存快照版本 = 0（无静态规则）⇒ store 也必须是 0，否则首次写就被 CAS 判为冲突。
 	st := &memSettingsStore{version: 0}
-	b, fs := newBackendForSettings(t, Options{})
+	b, fs := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(st); err != nil {
 		t.Fatalf("SetSettingsStore: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestBackend_UpdateSettings_PersistsThenApplies(t *testing.T) {
 func TestBackend_UpdateSettings_CASConflict(t *testing.T) {
 	t.Parallel()
 	st := &memSettingsStore{version: 5}
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(st); err != nil {
 		t.Fatalf("SetSettingsStore: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestBackend_SetSettingsStore_LoadFailureKeepsBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	b, _ := newBackendForSettings(t, Options{Policy: c})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo, Policy: c})
 	st := &memSettingsStore{loadErr: errors.New("backend down")}
 	if serr := b.SetSettingsStore(st); serr != nil {
 		t.Fatalf("载入失败不应阻断装配，得到: %v", serr)
@@ -255,7 +255,7 @@ func TestBackend_SetSettingsStore_LoadFailureKeepsBaseline(t *testing.T) {
 // TestBackend_SetSettingsStore_LoadsPersistedRules 锁定载入成功即覆盖基线。
 func TestBackend_SetSettingsStore_LoadsPersistedRules(t *testing.T) {
 	t.Parallel()
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	payload := json.RawMessage(`{"version":4,"rules":[{"path_regex":"^persisted/","max_size":"1MiB","mode":"single"}]}`)
 	st := &memSettingsStore{payload: payload, version: 4}
 	if err := b.SetSettingsStore(st); err != nil {
@@ -272,7 +272,7 @@ func TestBackend_SetSettingsStore_LoadsPersistedRules(t *testing.T) {
 // TestBackend_SettingsStore_NilDisablesPersistence 锁定注入 nil store = 回到只读。
 func TestBackend_SettingsStore_NilDisablesPersistence(t *testing.T) {
 	t.Parallel()
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(nil); err != nil {
 		t.Fatalf("注入 nil 不应报错: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestBackend_ClearingRulesFallsBackToBaseline(t *testing.T) {
 		t.Fatalf("Compile baseline: %v", err)
 	}
 	st := &memSettingsStore{}
-	b, fs := newBackendForSettings(t, Options{Policy: baseline})
+	b, fs := newBackendForSettings(t, Options{Algorithm: testAlgo, Policy: baseline})
 	if serr := b.SetSettingsStore(st); serr != nil {
 		t.Fatalf("SetSettingsStore: %v", serr)
 	}
@@ -331,7 +331,7 @@ func TestBackend_ClearingRulesFallsBackToBaseline(t *testing.T) {
 func TestBackend_CASUsesPersistedVersion(t *testing.T) {
 	t.Parallel()
 	st := &memSettingsStore{} // 本节点启动时无记录（version 0）
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(st); err != nil {
 		t.Fatalf("SetSettingsStore: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestBackend_CASUsesPersistedVersion(t *testing.T) {
 func TestBackend_InvalidPayloadSentinel(t *testing.T) {
 	t.Parallel()
 	st := &memSettingsStore{}
-	b, _ := newBackendForSettings(t, Options{})
+	b, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if err := b.SetSettingsStore(st); err != nil {
 		t.Fatalf("SetSettingsStore: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestBackend_Settings_ReportsEffectiveSourceAndLimits(t *testing.T) {
 	}
 
 	// ① 只有基线 ⇒ effective_source=baseline，baseline_rules 可见
-	b1, _ := newBackendForSettings(t, Options{Policy: baseline})
+	b1, _ := newBackendForSettings(t, Options{Algorithm: testAlgo, Policy: baseline})
 	v1 := readValue(b1)
 	if v1["effective_source"] != "baseline" {
 		t.Fatalf("只有基线时来源应为 baseline，得到 %v", v1["effective_source"])
@@ -404,7 +404,7 @@ func TestBackend_Settings_ReportsEffectiveSourceAndLimits(t *testing.T) {
 
 	// ② 运行期规则覆盖基线 ⇒ effective_source=runtime
 	st := &memSettingsStore{}
-	b2, _ := newBackendForSettings(t, Options{Policy: baseline})
+	b2, _ := newBackendForSettings(t, Options{Algorithm: testAlgo, Policy: baseline})
 	if serr := b2.SetSettingsStore(st); serr != nil {
 		t.Fatalf("SetSettingsStore: %v", serr)
 	}
@@ -417,7 +417,7 @@ func TestBackend_Settings_ReportsEffectiveSourceAndLimits(t *testing.T) {
 	}
 
 	// ③ 无基线也无运行期 ⇒ effective_source=volume_default
-	b3, _ := newBackendForSettings(t, Options{})
+	b3, _ := newBackendForSettings(t, Options{Algorithm: testAlgo})
 	if v := readValue(b3); v["effective_source"] != "volume_default" {
 		t.Fatalf("无规则时来源应 volume_default，得到 %v", v["effective_source"])
 	}
@@ -529,7 +529,7 @@ func TestBackend_ReloadSettings_Branches(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			b, fs := newBackendForSettings(t, Options{})
+			b, fs := newBackendForSettings(t, Options{Algorithm: testAlgo})
 			if c.store != nil {
 				// 直接注入（绕过 SetSettingsStore 的宽松载入语义，模拟已装配后的重载）
 				var st registry.SettingsStore = c.store

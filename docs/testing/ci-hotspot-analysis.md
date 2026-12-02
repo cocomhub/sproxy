@@ -125,9 +125,23 @@ TestDeterministic_RestartParity / TwoVolumesSameSecretAreByteIdentical / Erasure
 | 1 | `pkg/server` 的 `nestedSecretWrapper.Build` 用 `mockkdf` | `Test Heavy Server (race)` p50 168s → ~130s；`(windows)` 同步 | 低（该夹具不测 KDF） |
 | 2 | `pkg/volume/secretdata` 中 **55 处**与 KDF 无关的 `Options` 补 `Algorithm: testAlgo` | 全包 205s → **~120s**（估算：115 CPU-秒 × 55/65） | 中（需逐条确认断言不涉算法档位） |
 | 3 | 保留 10 个「确定性/档位」用例的真实 scrypt，并在文件头写明「此处必须真实 KDF」 | — | 无（防回归） |
-| 4 | 把「测试不得使用生产默认 KDF 档」做成 archcheck 门禁（白名单 10 处） | 防回潮 | 低 |
+| 4 | 把「测试不得使用生产默认 KDF 档」做成 archcheck 门禁（R66，白名单） | 防回潮 | 低 |
 
 > **不做**：进一步降低生产默认档（N=2^14）—— 那是安全参数，已被用户 2026-10-03 明确裁定。
+
+## 5.1 落地结果（2026-12-02 实测，同一台机器 `-race -cpu 4`）
+
+| 包 | 改动前 | 改动后 | 说明 |
+| --- | --- | --- | --- |
+| `pkg/volume/secretdata` | **205s**（复测 228s） | **117s / 125s**（两次） | 49 处补 `Algorithm: testAlgo` |
+| `pkg/server` | **83s**（`TestWrapper*` 子集 43.5s） | **83s**（子集已降到 25.3s→本次 5.9s） | 封装卷夹具 `nestedSecretWrapper.Build` 换 mock |
+| `cmd/sproxy` | 97.8s | 97.8s | 未改（其 62s 单例已在上一轮单独分析过，属真实装配工作量） |
+
+保留真实 KDF 的 8 处（`test_kdf_real_tier.tsv`）：`TestNewFS_AlgorithmResolutionFailFast`、
+`newParityVolume`（确定性家族共享夹具）、`TestDeterministic_{BackendIndependent, ErasureParity,
+DedupPoolParity}`、`writeOneFileWithChunks` / `writeOneFile` / `writeOneFileRec`（依赖真实派生耗时的可见性窗口）。
+
+**门禁 R66** 保证不回潮（变异 4/4 命中），见 `docs/gates.md`。
 
 ## 6. 复盘：这一轮之前为什么没发现
 

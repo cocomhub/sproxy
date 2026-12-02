@@ -31,7 +31,7 @@ func (c *metaCacheCountingFS) OpenRead(ctx context.Context, p string) (io.ReadCl
 func TestMetaCache_HitSkipsDownload(t *testing.T) {
 	t.Parallel()
 	inner := &metaCacheCountingFS{data: []byte("cipher-blob")}
-	fs := &SecretdataFS{inner: inner, opts: Options{MetaCacheDir: t.TempDir()}}
+	fs := &SecretdataFS{inner: inner, opts: Options{Algorithm: testAlgo, MetaCacheDir: t.TempDir()}}
 	ctx := context.Background()
 	for range 2 {
 		if _, err := fs.readBlobCached(ctx, "c/b/meta1"); err != nil {
@@ -47,7 +47,7 @@ func TestMetaCache_HitSkipsDownload(t *testing.T) {
 func TestMetaCache_DropForcesRedownload(t *testing.T) {
 	t.Parallel()
 	inner := &metaCacheCountingFS{data: []byte("cipher-blob")}
-	fs := &SecretdataFS{inner: inner, opts: Options{MetaCacheDir: t.TempDir()}}
+	fs := &SecretdataFS{inner: inner, opts: Options{Algorithm: testAlgo, MetaCacheDir: t.TempDir()}}
 	ctx := context.Background()
 	if _, err := fs.readBlobCached(ctx, "c/b/meta2"); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestMetaCache_PopulatedByUpload(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "metacache")
-	fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{
+	fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{Algorithm: testAlgo,
 		Secret:       []byte("0123456789abcdef0123456789abcdef"),
 		MetaCacheDir: cacheDir,
 	})
@@ -104,7 +104,7 @@ func TestMetaCache_ManualDeleteRefetch(t *testing.T) {
 	cacheDir := filepath.Join(dir, "mc")
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	mk := func() *SecretdataFS {
-		fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{
+		fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{Algorithm: testAlgo,
 			Secret: secret, MetaCacheDir: cacheDir,
 		})
 		if err != nil {
@@ -144,7 +144,7 @@ func TestEnsureEntryMeta_SelfHeal(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	secret := []byte("0123456789abcdef0123456789abcdef")
-	fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{
+	fs, err := NewFS(syncpkg.NewLocalFS(filepath.Join(dir, "inner"), nil), Options{Algorithm: testAlgo,
 		Secret: secret, MetaCacheDir: filepath.Join(dir, "mc"),
 	})
 	if err != nil {

@@ -55,12 +55,12 @@ func TestPhysBound_CoversActual(t *testing.T) {
 		sizes   []int
 		erasure bool
 	}{
-		{name: "默认策略（无 erasure）", opts: Options{MetaPadBytes: 1 << 20}, sizes: []int{1024, 512 << 10, 4 << 20}},
-		{name: "小分块（强制多分块）", opts: Options{MetaPadBytes: 64 << 10,
+		{name: "默认策略（无 erasure）", opts: Options{Algorithm: testAlgo, MetaPadBytes: 1 << 20}, sizes: []int{1024, 512 << 10, 4 << 20}},
+		{name: "小分块（强制多分块）", opts: Options{Algorithm: testAlgo, MetaPadBytes: 64 << 10,
 			Block: shardseal.BlockPolicy{Mode: "random", Min: 64 << 10, Max: 128 << 10,
 				BlockletMin: 16 << 10, BlockletMax: 32 << 10}},
 			sizes: []int{1024, 256 << 10, 1 << 20}},
-		{name: "erasure 开（parity 上界）", opts: Options{MetaPadBytes: 64 << 10, Erasure: true,
+		{name: "erasure 开（parity 上界）", opts: Options{Algorithm: testAlgo, MetaPadBytes: 64 << 10, Erasure: true,
 			Block: shardseal.BlockPolicy{Mode: "random", Min: 64 << 10, Max: 128 << 10,
 				BlockletMin: 16 << 10, BlockletMax: 32 << 10}},
 			sizes: []int{1024, 256 << 10, 1 << 20}, erasure: true},
@@ -93,7 +93,7 @@ func TestPhysBound_CoversActual(t *testing.T) {
 func TestPhysFootprint_SmallFileIncludesMetaPad(t *testing.T) {
 	t.Parallel()
 	const base = 1 << 20 // MetaPadBytes = 1MB ⇒ meta blob pad 到 [1MB, 2MB)
-	fs := physEnv(t, Options{MetaPadBytes: base})
+	fs := physEnv(t, Options{Algorithm: testAlgo, MetaPadBytes: base})
 	physWrite(t, fs, "tiny.bin", 1024)
 	actual, ok := fs.PhysFootprint("tiny.bin")
 	if !ok {
@@ -115,7 +115,7 @@ func TestPhysFootprint_SmallFileIncludesMetaPad(t *testing.T) {
 func TestDirPhysFootprint_MeasuredAndBounded(t *testing.T) {
 	t.Parallel()
 	const base = 1 << 20
-	fs := physEnv(t, Options{MetaPadBytes: base})
+	fs := physEnv(t, Options{Algorithm: testAlgo, MetaPadBytes: base})
 	ctx := context.Background()
 	if err := fs.MakeDir(ctx, "videos"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
@@ -140,7 +140,7 @@ func TestDirPhysFootprint_MeasuredAndBounded(t *testing.T) {
 func TestDirChainFootprint_MultiLevelDiff(t *testing.T) {
 	t.Parallel()
 	const base = 64 << 10
-	fs := physEnv(t, Options{MetaPadBytes: base})
+	fs := physEnv(t, Options{Algorithm: testAlgo, MetaPadBytes: base})
 	ctx := context.Background()
 	before, ok := fs.DirChainFootprint(ctx, "a/b/c")
 	if !ok {
@@ -183,7 +183,7 @@ func TestTrueUsage_IncludesDirMetaBlobs(t *testing.T) {
 	t.Parallel()
 	const base = 1 << 20
 	rootDir := t.TempDir()
-	opts := Options{Secret: []byte("trueusage-dir-key-0123"), MetaPadBytes: base, TempDir: t.TempDir()}
+	opts := Options{Algorithm: testAlgo, Secret: []byte("trueusage-dir-key-0123"), MetaPadBytes: base, TempDir: t.TempDir()}
 	fs, err := NewFS(syncpkg.NewLocalFS(rootDir, nil), opts)
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)

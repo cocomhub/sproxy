@@ -50,7 +50,7 @@ func TestUploadBlob_MetaCarriesDeferVerify(t *testing.T) {
 	t.Parallel()
 	base := syncpkg.NewLocalFS(t.TempDir(), nil)
 	inner := &hintCapturingFS{FS: base}
-	sfs, err := NewFS(inner, Options{Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	sfs, err := NewFS(inner, Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
 	if err != nil {
 		t.Fatal(err)
 	}

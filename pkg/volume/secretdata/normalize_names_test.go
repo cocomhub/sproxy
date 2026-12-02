@@ -231,7 +231,7 @@ func TestNormalizeNames_DisablesSnapshotFastPath(t *testing.T) {
 	// 有 normalize_names ⇒ 不启用快照快路径（见 loadIndex 注释）；空值 ⇒ 启用（默认零回归）。
 	// 这里以「配置可解析」形式锁定语义（快路径开关是 loadIndex 内的条件判断）。
 	for _, action := range []string{"audit", "apply"} {
-		opts := Options{Secret: []byte("k"), NormalizeNames: action}
+		opts := Options{Algorithm: testAlgo, Secret: []byte("k"), NormalizeNames: action}
 		if opts.NormalizeNames == "" {
 			t.Fatalf("action=%s 不应为空", action)
 		}
