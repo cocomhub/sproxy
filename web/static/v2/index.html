@@ -398,6 +398,23 @@
               </div>
               <div class="card" style="margin-top:14px">
                 <div class="toolbar" style="margin-bottom:8px">
+                  <b>我的配额</b><span class="muted" style="font-size:12px">按卷明细（未知值不显示成 0）</span>
+                  <span style="flex:1"></span>
+                  <button class="btn btn-ghost" id="v2-qt-refresh" type="button">刷新</button>
+                </div>
+                <div id="v2-qt-state" class="banner" hidden role="status"></div>
+                <div class="table-wrap">
+                  <table class="table cards-narrow">
+                    <thead><tr><th>卷</th><th style="width:110px">类型</th>
+                      <th style="width:180px">已用 / 上限</th><th style="width:90px" class="r">占比</th></tr></thead>
+                    <tbody id="v2-qt-body"></tbody>
+                  </table>
+                </div>
+                <div class="empty" id="v2-qt-empty" hidden><b>没有配额数据</b>
+                  <div class="muted">该账号在所有可访问卷上都没有每用户配额权威。</div></div>
+              </div>
+              <div class="card" style="margin-top:14px">
+                <div class="toolbar" style="margin-bottom:8px">
                   <b>用户卷</b><span class="muted" style="font-size:12px">建/删卷请用 CLI 或 API（页面只读）</span>
                   <span style="flex:1"></span>
                   <button class="btn btn-ghost" id="v2-vl-user-refresh" type="button">刷新</button>

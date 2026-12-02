@@ -121,3 +121,12 @@ test('ALLOW / MODULE_ALLOW 每一条都必须有理由', () => {
     assert.ok(v && v.trim().length >= 4, `MODULE_ALLOW["${k}"] 必须写明理由`);
   }
 });
+
+test('共享工具模块 format.js 的时长/大小格式化不编造数值', () => {
+  const src = fs.readFileSync(path.join(DIR, '..', 'shared', 'format.js'), 'utf8');
+  // formatDuration 必须存在（问题列表用它显示「已存在多久」「下次重试」）。
+  assert.ok(/function formatDuration/.test(src), 'format.js 必须提供 formatDuration');
+  // 并必须对负数/非数返回 —（不能编造 0）。
+  assert.ok(/formatDuration[\s\S]*?v < 0[\s\S]*?return '—'/.test(src),
+    'formatDuration 对负数必须返回 —（不能编造 0）');
+});
