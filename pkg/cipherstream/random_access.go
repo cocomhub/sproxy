@@ -80,7 +80,7 @@ func (r *Reader) SeekPlain(off int64) error {
 	for off > 0 {
 		l, err := r.readBlockLen()
 		if err != nil {
-			return err
+			return r.seekPastEnd(err, off, plainSoFar)
 		}
 		sealLen := l - seal
 		if off < plainSoFar+sealLen {
@@ -92,6 +92,20 @@ func (r *Reader) SeekPlain(off int64) error {
 		}
 	}
 	return nil
+}
+
+// seekPastEnd 裁决「读块头失败」时的明文偏移：走到密文末尾时，
+// `off == 明文总长` 是**合法**位置（后续 Read 返回 EOF）——HTTP `Range: bytes=N-`
+// （N == 文件大小）走这条路径，此前被当成错误返回 `unexpected EOF`（2026-12 实测）。
+// 超出总长才是错误。
+func (r *Reader) seekPastEnd(err error, off, plainSoFar int64) error {
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	if plainSoFar == off {
+		return nil
+	}
+	return fmt.Errorf("%s: 明文偏移 %d 超出总长 %d", r.label, off, plainSoFar)
 }
 
 // readBlockLen 读当前块的**密文体**长度（4B 大端）并校验上界。
