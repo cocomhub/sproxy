@@ -4528,3 +4528,193 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 		}
 	}
 }
+
+// TestV2I18n_OverlaysTranslatedViaRealUI 锁「用真实 UI 打开对话框/抽屉/命令面板后，内容是当前语言」。
+//
+// 背景（2026-12-01 审计，此前 e2e 的漏测量）：`TestV2I18n_ChromeFullyTranslatedAndReversible`
+// 只扫**可见**元素，而这些容器默认 `hidden` ⇒ 全部被 `offsetParent === null` 过滤掉，
+// 于是「设置面板 / 快捷键帮助 / 命令面板」在英文模式下的中文**一次都没被检查过**。
+//
+// 实测漏掉的内容：设置面板 12 处中文（`连接设置`/`删除默认方式`/`TOTP 登录`…）、
+// 命令面板 16 处（`前往 文件`/`控制台 · 概览`/`切换主题（亮/暗）`…）、快捷键帮助 9 处。
+//
+// 本用例通过**真实交互**（点设置按钮、按 Ctrl+K、按 ?）打开它们，再断言：
+//  1. 英文模式下这些浮层内不再有中文；
+//  2. 切回中文后恢复原样（可逆）。
+//
+// 全部等待都用**条件**（`lang` 属性 / `WaitForFunction` 轮询），不用固定 sleep ——
+// `page.WaitForTimeout` 被 staticcheck SA1019 判为必然 flaky，本仓门禁直接拦。
+func TestV2I18n_OverlaysTranslatedViaRealUI(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	// 浮层内「可见叶子节点」的中文（叶子=无子元素，避免把容器整段算一条）。
+	const overlayLeaves = `(() => {
+		const zhRe = /[\u4e00-\u9fa5]/;
+		const res = [];
+		for (const el of document.querySelectorAll('.help-sheet *, .cmdk *, .preview *, .drawer *, .confirm *')) {
+			if (el.offsetParent === null || el.children.length > 0) { continue; }
+			const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+			if (t && zhRe.test(t)) { res.push(t.slice(0, 24)); }
+		}
+		return res;
+	})()`
+
+	setLang := func(v string) {
+		t.Helper()
+		if _, err := page.Evaluate(`(v) => window.v2i18n.setLang(v)`, v); err != nil {
+			t.Fatalf("setLang(%s): %v", v, err)
+		}
+		want := "zh-CN"
+		if v == "en" {
+			want = "en"
+		}
+		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			t.Fatalf("切到 %s 未生效: %v", v, err)
+		}
+	}
+	// 注意参数类型：playwright-go 只支持 map[string]any（map[string]bool 会 panic）。
+	key := func(k string, mods map[string]any) {
+		if _, err := page.Evaluate(`(a) => document.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: a.k, bubbles: true}, a.m)))`,
+			map[string]any{"k": k, "m": mods}); err != nil {
+			t.Fatalf("按键 %s: %v", k, err)
+		}
+	}
+	waitOverlay := func(sel string) {
+		t.Helper()
+		if err := waitLoc(page, sel, playwright.WaitForSelectorStateVisible, 6000); err != nil {
+			t.Fatalf("浮层 %s 未打开: %v", sel, err)
+		}
+	}
+	// 判据内联（不能用 eval：页面 CSP 是 `script-src 'self'`，禁用 eval ⇒ 会直接 EvalError）。
+	waitNoChinese := func(what string) {
+		t.Helper()
+		const pred = `() => {
+			const zhRe = /[一-龥]/;
+			for (const el of document.querySelectorAll('.help-sheet *, .cmdk *, .preview *, .drawer *, .confirm *')) {
+				if (el.offsetParent === null || el.children.length > 0) { continue; }
+				const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+				if (t && zhRe.test(t)) { return false; }
+			}
+			return true;
+		}`
+		if _, err := page.WaitForFunction(pred, nil,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+			got, _ := page.Evaluate(overlayLeaves, nil)
+			t.Fatalf("英文模式下%s仍有中文：%v (%v)", what, got, err)
+		}
+	}
+
+	// ① 设置面板（真实点击入口按钮）
+	setLang("en")
+	if err := page.Locator("#v2-settings-open").Click(); err != nil {
+		t.Fatalf("打开设置: %v", err)
+	}
+	waitOverlay("#v2-settings")
+	waitNoChinese("设置面板")
+	if err := page.Locator("#v2-settings-close").Click(); err != nil {
+		t.Fatalf("关闭设置: %v", err)
+	}
+
+	// ② 命令面板（Ctrl+K）
+	key("k", map[string]any{"ctrlKey": true})
+	waitOverlay("#v2-cmdk")
+	waitNoChinese("命令面板")
+	key("Escape", nil)
+
+	// ③ 快捷键帮助（?）
+	key("?", nil)
+	waitOverlay("#v2-help")
+	waitNoChinese("快捷键帮助")
+	key("Escape", nil)
+
+	// ④ 切回中文后必须恢复（可逆），且命令面板条目回到中文
+	setLang("zh")
+	key("k", map[string]any{"ctrlKey": true})
+	waitOverlay("#v2-cmdk")
+	if _, err := page.WaitForFunction(
+		`() => { for (const b of document.querySelectorAll('#v2-cmdk button')) { if (/[\u4e00-\u9fa5]/.test(b.textContent || '')) { return true; } } return false; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("切回中文后命令面板未恢复中文条目：%v", err)
+	}
+	key("Escape", nil)
+}
+
+// TestV2I18n_DynamicSubtitleTranslatedAndPreserved 锁「动态副标题」两件事：
+//  1. 视图用 `v2:subtitle` 写入的**真实计数**必须能被翻译（模板 + 数字填回）；
+//  2. 切一次语言**不得**把它覆盖成写死的静态说明（那等于把真实数据换成假数据）。
+//
+// 背景（2026-12-01）：`shell.js` 换路由写静态副标题，`transfer.js`/`trash.js` 拿到真实数据后
+// 用事件覆盖成 `/ 0 个任务 · 0 进行中`。`i18n.apply()` 里无条件写回 `subtitle.<route>` 静态词条
+// ⇒ **切一次语言，真实计数就被替换成静态说明**（假数据回归）。
+func TestV2I18n_DynamicSubtitleTranslatedAndPreserved(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	cases := []struct{ route, wantZh, wantEn string }{
+		{route: "trash", wantZh: "个可恢复文件", wantEn: "recoverable files"},
+		{route: "transfer", wantZh: "个任务", wantEn: "tasks"},
+	}
+	for _, c := range cases {
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
+			t.Fatalf("导航 %s: %v", c.route, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.route, err)
+		}
+		// 等视图把真实计数写进副标题（0 也写，所以「含数字」是判据）。
+		if _, err := page.WaitForFunction(
+			"() => { const s = document.querySelector('#v2-subtitle'); return s && /[0-9]/.test(s.textContent); }",
+			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			t.Fatalf("%s 副标题未出现真实计数: %v", c.route, err)
+		}
+		out, err := page.Evaluate(`async () => {
+			const sub = document.querySelector('#v2-subtitle');
+			const read = () => sub.textContent;
+			const zh = read();
+			window.v2i18n.setLang('en');
+			await new Promise(r => setTimeout(r, 650));
+			const en = read();
+			window.v2i18n.setLang('zh');
+			await new Promise(r => setTimeout(r, 650));
+			return JSON.stringify({ zh: zh, en: en, back: read(), dynamic: sub.dataset.dynamic || '' });
+		}`, nil)
+		if err != nil {
+			t.Fatalf("%s 读取: %v", c.route, err)
+		}
+		var got struct {
+			Zh, En, Back, Dynamic string
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s 解析: %v (%v)", c.route, berr, out)
+		}
+		if got.Dynamic != "1" {
+			t.Fatalf("%s 副标题未被标记为动态计数（语言切换会覆盖成静态说明）", c.route)
+		}
+		if !strings.Contains(got.Zh, c.wantZh) || !strings.Contains(got.Zh, "0") {
+			t.Fatalf("%s 切前副标题不含真实计数：%q", c.route, got.Zh)
+		}
+		if !strings.Contains(got.En, c.wantEn) || strings.Contains(got.En, "个") {
+			t.Fatalf("%s 副标题未被翻译：%q（期望含 %q）", c.route, got.En, c.wantEn)
+		}
+		if strings.Contains(got.Back, "个") && !strings.Contains(got.Back, c.wantZh) {
+			t.Fatalf("%s 切回中文副标题异常：%q", c.route, got.Back)
+		}
+		if got.Back != got.Zh {
+			t.Fatalf("%s 切回中文副标题与切前不一致：切前 %q、切回 %q（真实计数被静态说明覆盖）",
+				c.route, got.Zh, got.Back)
+		}
+	}
+}

@@ -335,6 +335,40 @@
     "运行期切换立即生效；重启后以配置文件 logging.file 为准": "Takes effect at runtime; after restart the config file logging.file wins",
     "全部卷 #": "All volumes #",
     "未指定卷 #": "No volume #",
+    "凭据写入与旧版相同的 sessionStorage 键；刷新/关闭浏览器后需重新登录。": "Credentials use the same sessionStorage keys as the legacy UI; you must sign in again after reload.",
+    "删除默认方式": "Default delete mode",
+    "页面删除（单条/批量）默认怎么做；显式传 soft 的调用不受影响， 回收站内的删除恒为彻底删除。": "Default behaviour for page deletes (single/batch); calls passing soft explicitly are unaffected.",
+    "删除前跳过二次确认": "Skip the confirm dialog before deleting",
+    "前往 #": "Go to #",
+    "控制台 · #": "Console · #",
+    "切换主题（亮/暗）": "Toggle theme (light/dark)",
+    "切换表格密度": "Toggle table density",
+    "快捷键帮助": "Keyboard shortcuts",
+    "打开旧版界面": "Open the legacy UI",
+    "↑↓ 选择 · Enter 执行 · Esc 关闭": "↑↓ select · Enter run · Esc close",
+    "密度": "Density",
+    "设置": "Settings",
+    "清缓存": "Clear cache",
+    "前往 文件": "Go to Files",
+    "前往 传输": "Go to Transfer",
+    "前往 回收站": "Go to Trash",
+    "前往 控制台": "Go to Console",
+    "控制台 · 概览": "Console · Overview",
+    "控制台 · 云端任务": "Console · Cloud tasks",
+    "控制台 · 待处理事项": "Console · Pending items",
+    "控制台 · 审计": "Console · Audit",
+    "控制台 · 配置": "Console · Config",
+    "控制台 · 通知": "Console · Notify",
+    "控制台 · 巡检": "Console · Verify",
+    "控制台 · 接入": "Console · Access",
+    "# 个任务 · # 进行中": "# tasks · # in progress",
+    "# 个任务": "# tasks",
+    "# 进行中": "# in progress",
+    "# 个可恢复文件": "# recoverable files",
+    "/ # 个可恢复文件": "/ # recoverable files",
+    "/ # 个任务 · # 进行中": "/ # tasks · # in progress",
+    "/ # 项": "/ # items",
+    "/ # 个任务": "/ # tasks",
   };
 
   /**
@@ -368,6 +402,10 @@
   function applyTexts() {
     var en = lang() === 'en';
     Array.prototype.forEach.call(document.querySelectorAll(
+      // 覆盖面按**标签名**取，天然包含隐藏容器内的节点（设置面板/帮助/命令面板/抽屉/预览）
+      // —— 它们首次打开时就已经是当前语言，而不是「打开后才翻译」。
+      // 注：不必额外列 `.help-sheet *` 这类容器后代选择器（上面已覆盖 button/label/span/div/b…）；
+      // 变异实测「删掉容器后代选择器」e2e 仍绿 ⇒ 那行是冗余的，故不写。
       'th, .card-title, .empty b, button, label, option, h2, h3, summary, .pill, .page-title, .page-sub,' +
       ' .next-step b, .muted, .hint, .empty div, .k, .ct-k, b, strong, span, div'
     ), function (n) {
@@ -452,7 +490,11 @@
     var title = document.getElementById('v2-title');
     if (title) { title.textContent = t('title.' + routeOf()); }
     var sub = document.getElementById('v2-subtitle');
-    if (sub && d['subtitle.' + routeOf()]) { sub.textContent = d['subtitle.' + routeOf()]; }
+    // 视图已用 `v2:subtitle` 写入**真实计数**时不得覆盖（否则切一次语言就把真实数字换成静态说明）。
+    // 动态文案本身走 applyTexts 的模板（`/ # 个可恢复文件` / `/ # 个任务 · # 进行中`）。
+    if (sub && !sub.dataset.dynamic && d['subtitle.' + routeOf()]) {
+      sub.textContent = d['subtitle.' + routeOf()];
+    }
     var sel = document.getElementById('v2-set-lang');
     if (sel) { sel.value = lang(); }
     document.documentElement.setAttribute('lang', lang() === 'en' ? 'en' : 'zh-CN');
