@@ -141,7 +141,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`sealfile`](#sealfile) | 本地文件加解密（与 secretdata 卷同内核；加密产物可作卷加载播放） |
 | [`upgrade`](#upgrade) | 自更新（GitHub Releases 校验 + 原子替换） |
 | [`version`](#version) | 打印版本信息 |
-| `cache`（隐藏） | 缓存池巡检：按原始文件聚合视图 + 解析器生效判定 + 单文件分块进度网格（运维/排查面，不进普通帮助） |
+| `cache`（隐藏） | 缓存池运维：按原始文件聚合视图 + 解析器生效判定 + 分块进度网格（含缺失区间）+ 按卷/前缀清空 |
 
 ## 卷感知工作目录（`cd <卷名>:/<目录>`）
 
@@ -438,6 +438,21 @@ sclient cache files mydisk-cipher            # 聚合列表 + 判定行
 sclient cache files mydisk-cipher --json     # 原始 JSON（脚本）
 sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
 ```
+
+### cache purge（隐藏运维命令）
+
+清空某卷的**本地缓存**（只删本地副本，远端数据不受影响）。与服务端
+`POST /api/cache/purge` 同一语义，**不新增任何放行**：
+
+```bash
+sclient cache purge baidu --yes                # 清空整卷
+sclient cache purge baidu --path jav/a --yes    # 只清该前缀
+sclient cache purge baidu --yes --force        # 连 local_only（唯一副本）一起丢弃（不可恢复）
+```
+
+- 必须显式 `--yes` 才执行（防误敲）；
+- **默认拒绝**丢弃 `local_only`（尚未补传远端）：服务端 409 并回条数，命令提示加 `--force`；
+- 输出条数与字节；服务端有「逻辑已摘除但物理残留」时打印固定类别告警（残留由下次启动重建收敛）。
 
 ### cache grid（隐藏运维命令）
 
