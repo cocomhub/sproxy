@@ -157,3 +157,22 @@ func TestR65_NightlyHasShuffleAndVulnScan(t *testing.T) {
 	mk := iacFile(t, "Makefile")
 	hasAll(t, "Makefile", mk, "test-shuffle:", "vuln-scan:", "cover-report:")
 }
+
+// TestR65_FuzzCoversExternalAttackSurface 断言 fuzz job 覆盖**外部攻击面**（设计 §4.8）。
+//
+// 背景（2026-12）：此前 6 个 fuzz 目标全在内部协议（tunnel/mux/tcp/pathguard/chunksize）。
+// 外部攻击面（S3 SigV4 头 / S3 CompleteMultipart XML / cloudfilename 条目文件）都是
+// 「攻击者完全可控输入 + 手写解析器」，是最典型的 panic/资源耗尽风险点，却零 fuzz。
+func TestR65_FuzzCoversExternalAttackSurface(t *testing.T) {
+	t.Parallel()
+	ci := iacFile(t, ".github/workflows/ci.yml")
+	hasAll(t, "ci.yml 的 fuzz job", ci,
+		"FuzzSigV4Verify",          // S3 Authorization 头（手写切分解析）
+		"FuzzCompleteMultipartXML", // S3 CompleteMultipartUpload body（外部 XML）
+		"FuzzParseEntries",         // cloudfilename 条目文件（CLI 外部输入）
+	)
+	// 内部协议目标不得被删（覆盖探针：防止「补外部顺手删内部」）。
+	hasAll(t, "ci.yml 的 fuzz job（内部协议）", ci,
+		"FuzzDecodeFrame", "FuzzTcpFraming", "FuzzValidateFilePath",
+	)
+}

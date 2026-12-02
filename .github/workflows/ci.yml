@@ -509,14 +509,20 @@ jobs:
           go-version: "1.27"
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: fuzz (bounded, 6 protocol parsers)
+      # 内部协议（6 个，2026-09 起）+ 外部攻击面（3 个，2026-12 补：S3 SigV4 头 /
+      # S3 CompleteMultipart XML / cloudfilename 条目文件）。外部攻击面此前**零 fuzz**，
+      # 而它们都是「攻击者完全可控的输入 + 手写解析器」组合（最典型的 panic 风险点）。
+      - name: fuzz (bounded, 9 parsers)
         run: |
           go test -count=1 -fuzz=FuzzDecodeFrame -fuzztime=30s ./pkg/tunnel/mux/ &&
           go test -count=1 -fuzz=FuzzTcpFraming -fuzztime=30s ./pkg/tunnel/xfer/internal/tcp/ &&
           go test -count=1 -fuzz=FuzzTunnelMetaFrame -fuzztime=15s ./pkg/tunnel/ &&
           go test -count=1 -fuzz=FuzzParseKey -fuzztime=15s ./pkg/tunnel/ &&
           go test -count=1 -fuzz=FuzzValidateFilePath -fuzztime=30s ./pkg/pathguard/ &&
-          go test -count=1 -fuzz=FuzzCalcChunkSize -fuzztime=15s ./pkg/client/
+          go test -count=1 -fuzz=FuzzCalcChunkSize -fuzztime=15s ./pkg/client/ &&
+          go test -count=1 -fuzz=FuzzSigV4Verify -fuzztime=20s ./pkg/server/s3/ &&
+          go test -count=1 -fuzz=FuzzCompleteMultipartXML -fuzztime=20s ./pkg/server/s3/ &&
+          go test -count=1 -fuzz=FuzzParseEntries -fuzztime=20s ./pkg/cloudfilename/
 
   build:
     name: Build

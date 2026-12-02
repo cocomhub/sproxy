@@ -252,7 +252,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | ~~B2 崩溃可观测~~ | ✅ **已落地**（2026-12）：`recoverMiddleware` 挂最外层（panic ⇒ Error 日志含堆栈 + 一次 5xx + 500）、`ErrAbortHandler` 原样放行、`Server.ErrorLog` 走 slog（TLS 握手错误进日志文件）、`Manager.BridgeStdLog` 保证热重载后 std log 跟随新 handler | [designs/infra-hardening §2.1](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
 | ~~B3 请求指标与日志降噪~~ | ✅ **已落地**（2026-12）：per-route `requests_total`（route×class）+ 单路由延迟直方图（基数闸门 500 route，溢出落 other）；「请求完成」降 Debug，仅 5xx 与超 `logging.slow_request_threshold` 打 Info | [designs/infra-hardening §2.2/§2.3](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
 | ~~B4 死配置收敛~~ | ✅ **已落地**（2026-12）：`apdex_threshold`/`index_resync_interval`/`ai_search.topk` **接线**（真·漏实现）；`webhook.clock_skew` **删除**（本仓无入站接收端点 ⇒ 无效配置） | [designs/infra-hardening §3](./designs/2026-12-02-infrastructure-hardening.md) | P2 |
-| **B5/B6** ✅ / B7–B8 | B5（容器加固 + `iac-lint` 接入 + Chart 版本自动化，门禁 R65）与 **B6（per-package 覆盖率报告 / `make test-shuffle` 顺序探测 / `make vuln-scan` 漏洞扫描）均已落地**（2026-12）；B7–B8（长函数收敛 / fuzz 扩展 / worktree 清理）待做 | [designs/infra-hardening §4](./designs/2026-12-02-infrastructure-hardening.md) | P2/P3 |
+| **B5/B6/B7** ✅ / B8 | B5（容器加固 + `iac-lint` + Chart 版本自动化）、B6（覆盖率报告 / shuffle / vuln-scan）、**B7（`MetricsHandler` 190→25 行拆分 + 外部攻击面 fuzz 6→9）** 均已落地（2026-12）；**B8（worktree 清理）** 待用户确认后执行 | [designs/infra-hardening §4](./designs/2026-12-02-infrastructure-hardening.md) | P2/P3 |
 
 ### 10.1 集群 / HA 收尾
 
