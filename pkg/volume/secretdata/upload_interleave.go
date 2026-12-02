@@ -5,6 +5,8 @@ package secretdata
 
 import (
 	"context" //nolint:gosec // 密文块 md5（baidupcs ETag 复核/秒传基准），非安全用途
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -497,39 +499,94 @@ func (s *SecretdataFS) ReverifyEntry(ctx context.Context, rel string) error {
 	if !bok {
 		return fmt.Errorf("secretdata: 后端不支持批量校验，无法重校验 %q（需人工处理）", rel)
 	}
-	items := make([]syncpkg.VerifyItem, 0, len(e.meta.Chunks)+1)
-	for _, ci := range e.meta.Chunks {
-		// **只传 Size，不传 MD5**（2026-12-02 实测缺陷）：`ci.EncSHA256` 是**密文的 SHA-256**，
-		// 而后端判据是「远端 ETag(**md5**) == 期望 MD5」⇒ 跨算法比较**必然 mismatch**（实测：
-		// 小对象恒报「远端 ETag 与期望 md5 不一致」⇒ 被记为**真失败**累加 attempts ⇒ 内容完好
-		// 却转 needs_human）。重校验的语义是「**存在性**复核」，内容正确性由 AES-GCM tag +
-		// （大对象）block_list 逐块对账兜底 ⇒ 只判「存在 + 大小匹配」即可。
-		items = append(items, syncpkg.VerifyItem{
-			Key: path.Join(e.dirSeg, ci.FileName), Size: ci.EncSize,
-		})
+	// **强校验三档**（2026-12-02 用户裁定「一定要 md5 一致才成功，不能放宽要求」）：
+	//   A. `enc_md5` 可用 ⇒ 传 md5（与远端 ETag 同算法），后端必须**相等**；
+	//   B. `enc_md5` 缺失（旧 meta）⇒ **读回密文 → 解密 → 比 `OrigSHA256`**（失配 fail-closed）；
+	//   C. 连 `OrigSHA256` 也没有 ⇒ **报错转人工**（无从校验，绝不静默通过）。
+	//
+	// 为什么不能只判 Size：会放过「同大小但内容错」的损坏（分片截断+补齐即此形），
+	// 而用户明确要求「md5 一致才算成功」。
+	var needDeep []int32
+	items := make([]syncpkg.VerifyItem, 0, len(e.meta.Chunks))
+	for i, ci := range e.meta.Chunks {
+		it := syncpkg.VerifyItem{Key: path.Join(e.dirSeg, ci.FileName), Size: ci.EncSize}
+		switch {
+		case ci.EncMD5 != "":
+			it.MD5 = ci.EncMD5 // 档 A：唯一与远端 ETag 同算法的摘要
+		case ci.OrigSHA256 != "":
+			needDeep = append(needDeep, int32(i)) // 档 B：稍后读回+解密校验
+		default:
+			// 档 C：无从校验 ⇒ 立即失败（不把「无法证明正确」当成成功）
+			return fmt.Errorf("secretdata: 重校验 %q 的分块 %s 既无 enc_md5 也无 orig_sha256，无从校验（需人工处理）: %w",
+				rel, ci.FileName, shardseal.ErrIntegrityMismatch)
+		}
+		items = append(items, it)
 	}
-	// meta blob：条目里**不持久化**其 md5/size（设计如此——meta 是冷结构，见 index_snapshot 注释）
-	// ⇒ 这里只做**可见性**判据（Size 留空 = 不校验大小，MD5 留空 = 不校验内容）。
-	// 内容正确性由读路径的解密校验（AES-GCM tag）+ 卷级巡检兜底，与本事项「待复核」语义一致。
-	items = append(items, syncpkg.VerifyItem{Key: path.Join(e.dirSeg, e.metaName)})
 	results := s.verifyManyWithTimeout(ctx, bv, items, reverifyBatchTimeout)
 	if len(results) != len(items) {
 		return fmt.Errorf("secretdata: 重校验 %q 返回条数不符（%d != %d，需人工处理）", rel, len(results), len(items))
 	}
 	bad := collectVerifyFailures(results)
-	if len(bad) == 0 {
-		return nil
+	if len(bad) > 0 {
+		if allInvisible(bad) {
+			return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项不可见（元数据延迟，非内容丢失；将退避重试）: %w",
+				rel, len(bad), len(items), syncpkg.ErrStillInvisible)
+		}
+		return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项未通过（%s）",
+			rel, len(bad), len(items), summarizeVerifyFailures(bad))
 	}
-	// ★ 「仍不可见」≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的可见性/元数据可能长期滞后
-	// （实测同一文件 `ls -l` 报 31066，但经 sproxy 完整下载成功、SHA-256 与 meta 完全一致）。
-	// ⇒ 失败项**全部**为 Invisible ⇒ 返回哨兵（调用方只退避重排、不计失败次数）；
-	//   只要有一项真不一致 ⇒ 仍按失败返回（语义不放宽 ✗）。
-	if allInvisible(bad) {
-		return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项不可见（元数据延迟，非内容丢失；将退避重试）: %w",
-			rel, len(bad), len(items), syncpkg.ErrStillInvisible)
+	// 档 B：对无 `enc_md5` 的分块做**读回 + 解密 + OrigSHA256** 强校验（含 AES-GCM tag）。
+	if derr := s.verifyDeepChunks(ctx, e, needDeep, rel); derr != nil {
+		return derr
 	}
-	return fmt.Errorf("secretdata: 重校验 %q 仍有 %d/%d 项未通过（%s）",
-		rel, len(bad), len(items), summarizeVerifyFailures(bad))
+	return nil
+}
+
+// verifyDeepChunks 对指定分块做「读回 → 解密（GCM tag 自校验）→ 比 OrigSHA256」的**强校验**。
+//
+// 用途：旧 meta（无 `enc_md5`）无法用远端 ETag 判 md5，但**不等于降低标准** —— 改为读回密文
+// 自行解密并按 meta 记录的明文 SHA-256 比对（失配 fail-closed）。这是「md5 不可用时的等价强判据」，
+// 不是「只判大小」的放宽。
+func (s *SecretdataFS) verifyDeepChunks(ctx context.Context, e *metaEntry, idx []int32, rel string) error {
+	for _, i := range idx {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("secretdata: 重校验 %q 被取消：%w", rel, err)
+		}
+		if err := s.verifyOneChunkDeep(ctx, e, e.meta.Chunks[i], rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verifyOneChunkDeep 是单块强校验（拆出以控 gocognit）：密文摘要 → 解密 → 明文摘要。
+func (s *SecretdataFS) verifyOneChunkDeep(ctx context.Context, e *metaEntry, ci shardseal.ChunkInfo, rel string) error {
+	blob, berr := s.readChunkBlob(ctx, e, ci)
+	if berr != nil {
+		return fmt.Errorf("secretdata: 重校验 %q 读回分块 %s 失败: %w", rel, ci.FileName, berr)
+	}
+	// ① 密文完整性（与 meta 记录的 EncSHA256 对齐；旧 meta 无该字段则跳过）。
+	if ci.EncSHA256 != "" {
+		sum := sha256.Sum256(blob)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), ci.EncSHA256) {
+			return fmt.Errorf("secretdata: 重校验 %q 的分块 %s 密文与 meta 记录不符: %w",
+				rel, ci.FileName, shardseal.ErrIntegrityMismatch)
+		}
+	}
+	// ② 解密（AES-GCM tag 失败即内容被篡改）。
+	plain, derr := shardseal.DecryptChunkStandalone(s.secret, blob)
+	if derr != nil {
+		return fmt.Errorf("secretdata: 重校验 %q 解密分块 %s 失败（内容已损坏）: %w", rel, ci.FileName, derr)
+	}
+	// ③ 明文摘要（解密结果可能含 padding，按 OrigSize 截取）。
+	if int64(len(plain)) < ci.OrigSize {
+		return fmt.Errorf("secretdata: 重校验 %q 的分块 %s 明文长度 %d < OrigSize %d: %w",
+			rel, ci.FileName, len(plain), ci.OrigSize, shardseal.ErrIntegrityMismatch)
+	}
+	if err := verifyRecoveredChunk(ci, plain[:ci.OrigSize]); err != nil {
+		return fmt.Errorf("secretdata: 重校验 %q 的分块 %s 明文校验失败: %w", rel, ci.FileName, err)
+	}
+	return nil
 }
 
 // allInvisible 报告失败项是否**全部**为「不可见」（元数据延迟），无一项是真不一致/未知态。

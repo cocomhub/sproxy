@@ -45,13 +45,13 @@ func TestReverifyEntry_DoesNotPassEncSHA256AsMD5(t *testing.T) {
 		t.Fatal("重校验应触发一次批量校验")
 	}
 	for _, it := range calls[len(calls)-1] {
-		if it.MD5 != "" {
-			t.Fatalf("重校验不得传 MD5（EncSHA256 是 sha256，与远端 md5 跨算法比较必然 mismatch）：key=%s MD5=%s",
-				it.Key, it.MD5)
+		// 允许传 md5（32 hex，与远端 ETag 同算法）；**绝不允许**传 sha256（64 hex）。
+		if len(it.MD5) == 64 {
+			t.Fatalf("绝不能传 64 hex（EncSHA256 是 sha256，与远端 md5 跨算法比较必然 mismatch）：key=%s", it.Key)
 		}
 		// meta blob 的 size 按设计不持久化（只做可见性判据）；内容分块必须带 size。
 		if shardseal.ClassifyName(path.Base(it.Key)) != shardseal.KindFileMeta && it.Size <= 0 {
-			t.Fatalf("内容分块必须传 Size（存在性+大小判据）：key=%s Size=%d", it.Key, it.Size)
+			t.Fatalf("内容分块必须传 Size：key=%s Size=%d", it.Key, it.Size)
 		}
 	}
 }
@@ -76,8 +76,8 @@ func TestReverifyEntry_DocChunkWithMismatchETagStillResolves(t *testing.T) {
 		t.Fatal("应触发重校验")
 	}
 	for _, it := range calls[len(calls)-1] {
-		if it.MD5 != "" {
-			t.Fatalf("跨算法摘要会被真实后端判 mismatch：key=%s MD5=%s", it.Key, it.MD5)
+		if len(it.MD5) == 64 {
+			t.Fatalf("跨算法摘要（sha256）会被真实后端判 mismatch：key=%s", it.Key)
 		}
 	}
 }
