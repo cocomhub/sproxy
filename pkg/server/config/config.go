@@ -1323,9 +1323,17 @@ type VolumeStateConfig struct {
 	Disable bool `yaml:"disable" mapstructure:"disable"`
 	// TTL 是缓存有效期（**0 = 永不过期（默认）**；>0 = 时间兜底；负值 = 每次回源，调试/强一致场景）。
 	TTL time.Duration `yaml:"ttl" mapstructure:"ttl"`
-	// SearchRemote 允许对远端卷做递归搜索（默认 false：递归列举 = 全量远端往返，
-	// 只在明确需要时开启）。
-	SearchRemote bool `yaml:"search_remote" mapstructure:"search_remote"`
+	// DisableRemoteSearch 关闭「对远端卷做递归搜索」（默认 false = **开启**）。
+	//
+	// 语义反转（AGENTS 7c）：远端卷搜索是**功能完整性**的一部分——用户搜索文件名时，
+	// 位于远端卷的同名文件必须能命中，否则会误判"文件不存在"。因此默认开启，
+	// 用 `disable_` 表达"关闭某能力"，零值即默认行为。
+	//
+	// 成本已由实现方控制（`pkg/files/search_external.go`）：目录列举走
+	// `volumestate.CacheFS`（TTL=0 永不过期 + 写穿）⇒ 首次遍历付远端成本、之后命中内存；
+	// 另有深度 16 / 条目预算 50000 / 超时 10s 三重上限与单目录失败隔离。
+	// 仅在"远端桶极大且明确不需要跨卷搜索"的场景才需要显式关闭。
+	DisableRemoteSearch bool `yaml:"disable_remote_search" mapstructure:"disable_remote_search"`
 	// MaxBytes 是落盘 staging 上限（**0 = 仅内存、不落盘**）。默认 256 MiB（有界安全值）。
 	MaxBytes ByteSize `yaml:"max_bytes" mapstructure:"max_bytes"`
 	// PersistPrivate 允许**保密卷**（加密/私密外部卷）的元数据快照落节点本地磁盘。

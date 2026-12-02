@@ -452,9 +452,10 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (ListResult, error)
 // 经 `VolumeViewLister`（装配层视图，含卷状态缓存）递归列举并聚合；缓存命中后为内存遍历。
 // 标签是本地卷元数据（外部卷无标签语义）⇒ tag 非空时不遍历外部卷。
 func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, tag string, results []FileInfo) []FileInfo {
-	// 远端卷递归搜索是**配置开关**（volume_state.search_remote，默认关闭）：递归列举 =
-	// 全量远端往返（成本高）。2026-12 接线审计发现此前无条件执行 ⇒ 配置项形同虚设。
-	if !s.rt.searchRemoteEnabled() {
+	// 远端卷递归搜索**默认开启**（功能完整性：远端卷文件必须能被搜到）；仅当运维显式
+	// 配置 `volume_state.disable_remote_search: true` 时跳过。成本由
+	// search_external.go 的目录缓存 + 深度/条目/超时三重上限控制。
+	if s.rt.remoteSearchDisabled() {
 		return results
 	}
 	if tag != "" {

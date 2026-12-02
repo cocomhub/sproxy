@@ -557,7 +557,7 @@ upload 清理（防泄漏优先级高）与 share 清理不受窗口限制。启
 |---|---|---|---|
 | `volume_state.disable` | bool | `false` | 显式**关闭**卷状态缓存（默认 false = **启用**；强一致/调试时置 true） |
 | `volume_state.ttl` | duration | `0` | 缓存有效期；**`0` = 永不过期（默认）**，进程外改动只能靠 `sclient volume refresh` / Web UI「强制刷新」/ `POST /api/volumes/refresh` 感知；`>0` = 时间兜底；**负值 = 每次回源**（调试/强一致） |
-| `volume_state.search_remote` | bool | `false` | 允许对远端卷做递归搜索（默认关闭：递归列举 = 全量远端往返） |
+| `volume_state.disable_remote_search` | bool | `false`（= **默认搜索远端卷**） | 关闭「对远端卷做递归搜索」。**默认开启**：远端卷文件必须能被搜到（否则用户误判「文件不存在」）；成本由目录缓存（`volumestate.CacheFS` TTL=0 写穿）+ 深度 16 / 条目 50000 / 超时 10s 三重上限控制。仅在远端桶极大且明确不需要跨卷搜索时显式关闭 |
 | `volume_state.max_bytes` | ByteSize | `256MiB` | 落盘 staging 上限；**`0` = 仅内存不落盘** |
 | `volume_state.persist_private` | bool | `false` | 允许**保密卷**（加密/私密外部卷）的元数据快照落节点磁盘；默认 false = 只内存（避免文件名/校验和明文落盘） |
 
