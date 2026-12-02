@@ -547,46 +547,74 @@ function ctStageTimelineHtml(samples) {
 }
 
 // ctBlockMatrix 把分块状态转成「一行多小块」的矩阵数据（用户 2026-11-26）。
-// 每块按 1MiB 拆小块（上限 64 小块/行，避免一行过宽）；小块状态：done/active/todo。
+//
+// **唯一实现已上移到 web/static/progress-grid.js**（`pgFromChunks`，统一状态词汇
+// pending/active/done/partial/failed/skipped/unknown）；本函数保留为**兼容入口**，
+// 只做「按 chunk 分组」的投影（旧调用方/旧单测仍可用），不再自己推导状态。
 function ctBlockMatrix(chunks) {
-  const list = (Array.isArray(chunks) ? chunks : []).slice().sort(function (a, b) {
-    return Number(a && a.index || 0) - Number(b && b.index || 0);
-  });
-  const SUB = 1048576;
-  return list.map(function (c) {
-    const len = Number(c && c.length || 0);
-    const done = Math.max(0, Math.min(Number(c && c.done || 0), len));
-    const total = Math.max(1, Math.min(64, Math.ceil(len / SUB) || 1));
-    const filled = Math.min(total, Math.floor(done / SUB));
-    const blocks = [];
-    for (let i = 0; i < total; i++) {
-      if (i < filled) blocks.push('done');
-      else if (i === filled && done > 0 && done < len) blocks.push('active');
-      else blocks.push(c && c.phase === 'failed' ? 'failed' : 'todo');
+  const pg = (typeof window === 'undefined' ? null : window.progressGrid) || progressGridModule();
+  const grid = pg ? pg.pgFromChunks(chunks) : { cells: [] };
+  const rows = [];
+  const byChunk = new Map();
+  (grid.cells || []).forEach(function (cell) {
+    const idx = Number(cell.chunk || 0);
+    if (!byChunk.has(idx)) {
+      const row = {
+        index: idx,
+        phase: cell.phase || '',
+        source: cell.source || '',
+        done: 0,
+        length: 0,
+        blocks: [],
+      };
+      byChunk.set(idx, row);
+      rows.push(row);
     }
-    return {
-      index: Number(c && c.index || 0),
-      phase: (c && c.phase) || 'todo',
-      source: (c && c.source) || '',
-      done: done,
-      length: len,
-      blocks: blocks,
-    };
+    const row = byChunk.get(idx);
+    // 统一状态 → 旧矩阵符号（done/active/todo/failed 四态，保持既有 CSS 类名）。
+    row.blocks.push(cell.state === 'done' ? 'done'
+      : cell.state === 'partial' ? 'active'
+      : cell.state === 'active' ? 'active'
+      : cell.state === 'failed' ? 'failed'
+      : 'todo');
+    row.done += Number(cell.filled || 0);
+    row.length += Number(cell.length || 0);
   });
+  rows.sort(function (a, b) { return a.index - b.index; });
+  return rows;
+}
+
+// progressGridModule 在浏览器取全局 `progressGrid`；Node 单测下 require 同目录模块。
+function progressGridModule() {
+  try {
+    // eslint-disable-next-line global-require
+    return require('./progress-grid.js');
+  } catch (e) {
+    return null;
+  }
 }
 
 // ctBlockMatrixHtml 渲染块矩阵（无分块状态 ⇒ 明确占位，不伪造）。
+//
+// 状态色走**统一色板**（与缓存网格同一套语义）：done=绿、active=蓝、failed=红、todo=灰；
+// 不再硬编码第二套颜色常量。
 function ctBlockMatrixHtml(chunks) {
   const rows = ctBlockMatrix(chunks);
   if (!rows.length) {
     return '<span style="color:var(--text-muted);">暂无分块状态（下载开始后按 1MiB 小块显示）</span>';
   }
-  const color = { done: '#2da44e', active: '#1f6feb', todo: 'rgba(127,127,127,.25)', failed: '#c0392b' };
+  const color = {
+    done: 'var(--ok, #2da44e)',
+    active: 'var(--info, #1f6feb)',
+    todo: 'var(--surface-3, rgba(127,127,127,.25))',
+    failed: 'var(--bad, #c0392b)',
+  };
   let html = '<div class="ct-block-matrix" style="font-family:monospace;font-size:10px;line-height:1;">';
   rows.forEach(function (r) {
     html += '<div class="ct-block-row" data-chunk="' + r.index + '" style="white-space:nowrap;">';
     r.blocks.forEach(function (b) {
-      html += '<span class="ct-block ct-block-' + b + '" style="display:inline-block;width:7px;height:10px;margin-right:1px;background:' +
+      html += '<span class="ct-block ct-block-' + b + '" title="' + ctEsc(b) +
+        '" style="display:inline-block;width:7px;height:10px;margin-right:1px;background:' +
         color[b] + ';"></span>';
     });
     html += '<span style="margin-left:6px;color:var(--text-muted);">#' + r.index + ' ' + r.phase +
