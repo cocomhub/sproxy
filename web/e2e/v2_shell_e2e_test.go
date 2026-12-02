@@ -5149,3 +5149,98 @@ func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
 	}
 	closeConfirm()
 }
+
+// TestV2Truth_UnknownIsNotZeroOnOverview 锁「概览 KPI / 存储水位：未知必须显示 —，不能编造 0」。
+//
+// 背景（2026-12-01 审计）：`/api/stats` 的字段一律 `|| 0` —— 当服务端缺字段（老版本、
+// 部分能力未装配、扫描未完成）时，页面会把**未知**显示成确定的 `0`：
+//
+//	实测（响应只有 `disk_usage.storage_root`）：
+//	  文件数=0  总大小=—  活跃连接=0  请求=0
+//	  → 用户读成"系统真的空"，而实际是"统计还没算"
+//
+// 修后：缺字段 ⇒ `—`；真实 0 仍然显示 0（不能把真 0 也变成 —）。
+func TestV2Truth_UnknownIsNotZeroOnOverview(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 部分字段的合法响应：total_files=7、active_connections=2，其余缺失。
+	if err := page.Route("**/api/stats*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(`{"disk_usage":{"storage_root":"/x","total_files":7},"active_connections":2}`),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/stats: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-kpis", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("KPI 未渲染: %v", err)
+	}
+	out, err := page.Evaluate(`async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		// 等统计落地（KPI 出现真实数字 7）。
+		for (let i = 0; i < 60; i++) {
+			const v = document.querySelector('#v2-cs-kpis > * .v');
+			if (v && v.textContent.trim() === '7') { break; }
+			await wait(100);
+		}
+		await wait(400);
+		const kpis = {};
+		for (const k of document.querySelectorAll('#v2-cs-kpis > *')) {
+			const name = (k.querySelector('.k') || {}).textContent || '?';
+			const val = (k.querySelector('.v') || {}).textContent || '?';
+			kpis[name.trim()] = val.trim();
+		}
+		const storage = [...document.querySelectorAll('#v2-cs-storage .dr-row')]
+			.map((r) => r.textContent.replace(/\s+/g, ' ').trim());
+		const bar = document.querySelector('#v2-cs-storage .bar');
+		return JSON.stringify({ kpis: kpis, storage: storage, barClass: bar ? bar.className : '' });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		Kpis     map[string]string `json:"kpis"`
+		Storage  []string          `json:"storage"`
+		BarClass string            `json:"barClass"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	// ① 有值的字段必须显示真实值（不能因为校验过严而变 —）。
+	if got.Kpis["文件数"] != "7" {
+		t.Fatalf("文件数应显示 7，got %q", got.Kpis["文件数"])
+	}
+	if got.Kpis["活跃连接"] != "2" {
+		t.Fatalf("活跃连接应显示 2，got %q", got.Kpis["活跃连接"])
+	}
+	// ② 缺失字段必须是 —（不能编造 0）。
+	for _, name := range []string{"总大小", "请求"} {
+		if got.Kpis[name] != "—" {
+			t.Fatalf("%s 字段缺失时应显示 —，got %q（把未知显示成 0 会让用户以为系统真的空）",
+				name, got.Kpis[name])
+		}
+	}
+	// ③ 存储水位同样：缺 storage_usage ⇒ 已用显示 —，进度条走 unknown 态。
+	if len(got.Storage) == 0 {
+		t.Fatalf("存储水位行未渲染")
+	}
+	if !strings.HasPrefix(got.Storage[0], "—") {
+		t.Fatalf("缺 storage_usage 时已用应显示 —，got %q", got.Storage[0])
+	}
+	for _, row := range got.Storage[1:] {
+		if !strings.HasSuffix(row, "—") {
+			t.Fatalf("分类行缺字段时应显示 —，got %q", row)
+		}
+	}
+	if !strings.Contains(got.BarClass, "unknown") {
+		t.Fatalf("缺 storage_usage 时进度条应走 unknown 态，got class=%q", got.BarClass)
+	}
+}
