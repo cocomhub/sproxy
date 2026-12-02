@@ -123,6 +123,13 @@
               <button class="btn btn-ghost btn-sm" id="v2-pending-ignore" type="button">忽略</button>
             </div>
           </div>
+          <!-- 选择工具条：Ctrl+A / 全选框勾选后，用户**必须**能一键清空
+               （v1 有「取消选择」按钮，v2 此前只能逐个取消或取消全选框——全选框在小屏常被表头挤走）。 -->
+          <div class="toolbar" id="v2-sel-bar" hidden style="margin:6px 0">
+            <span class="muted" id="v2-sel-count"></span>
+            <span style="flex:1"></span>
+            <button class="btn btn-ghost btn-sm" id="v2-sel-clear" type="button">取消选择</button>
+          </div>
           <table class="table cards-narrow">
             <thead>
               <tr><th style="width:34px"><input class="cb" id="v2-select-all" type="checkbox" aria-label="全选"></th>
