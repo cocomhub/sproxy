@@ -614,6 +614,9 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
 
 ## 19. 未决与后续
 
+- ~~S3 原生 `OpenRangeRead`~~ —— **已实现（2026-12-02）**：`pkg/volume/ext/s3/s3_fs.go` 用
+  `GetObjectOptions.SetRange` 精确取段，契约四态（空区间/非法/越界/精确长度）逐条有测试，
+  上游忽略 Range 时由 `sync.ExactRangeReader` 裁到恰好 size（见 `s3_range_read_test.go`）。
 - webdav/sftp/ftp 原生 `OpenRangeRead`（消除 seek 前缀写放大/丢弃）。
 - `StateGeneration` 的卷实现（仅用于结构视图，不用于内容新鲜度）。
 - 跨池迁移/预热（本轮不做）。
