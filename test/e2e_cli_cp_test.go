@@ -142,10 +142,20 @@ func TestE2E_CLI_Cp_OverwritePolicy(t *testing.T) {
 	} else if !strings.Contains(stderr, "409") && !strings.Contains(stderr, "已存在") {
 		t.Fatalf("拒绝信息应说明目标已存在, got: %s", stderr)
 	}
-	env.sclient(t, env.TmpDir, "cp", "vault:/src.bin", "vault:/dst.bin", "--force")
+	if _, stderr, err := env.sclientRun(t, env.TmpDir, "cp", "vault:/src.bin", "vault:/dst.bin", "--force"); err != nil {
+		// 2026-12-01：修好外部卷 AD-4 查重后，这条 `--force` 一度被 409 拦死
+		// （`目标卷 "vault" 已存在同名文件`）。此断言是**唯一**覆盖该路径的用例
+		// （见 pkg/files/copy_overwrite_external_test.go 的契约位置记录）。
+		t.Fatalf("--force 覆盖外部卷目标应成功, got: %s", stderr)
+	}
 	status, _, body := rangeRequest(t, env.BaseURL+"/download?filename=dst.bin&volume=vault", "")
 	if status != http.StatusOK || string(body) != "source-content" {
 		t.Fatalf("--force 后目标应为源内容, status=%d body=%q", status, body)
+	}
+	// 源必须保留（复制语义，不是移动）。
+	if st, _, sbody := rangeRequest(t, env.BaseURL+"/download?filename=src.bin&volume=vault", ""); st != http.StatusOK ||
+		string(sbody) != "source-content" {
+		t.Fatalf("复制应保留源, status=%d body=%q", st, sbody)
 	}
 }
 

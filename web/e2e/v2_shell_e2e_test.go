@@ -4280,3 +4280,89 @@ func TestV2Paging_NoTotalSaysLoaded(t *testing.T) {
 		t.Fatalf("未获取到总数时不得编造「/ 共 N」：%q", txt)
 	}
 }
+
+// TestV2Bar_ProgressBarIsVisible 锁「进度/用量条真的有可见的基础样式」。
+//
+// 背景（2026-12-01 真机实测）：`.bar` 在全仓 CSS 里**只有一条** `grid-column` 规则，
+// `<i>` 是 inline 空元素 ⇒ 实测 `bar_h=1.31px / bar_bg=transparent / fill_h=0 / fill_w=0`，
+// **进度条根本不可见**（5 个视图在用：云任务进度、上传进度、控制台水位、卷用量、传输订阅）。
+// 用户只能靠下面那行百分比文字判断进度。
+//
+// 判据（真实浏览器 + 计算样式，不依赖截图）：
+//  1. `.bar` 有非零高度与可见轨道背景；
+//  2. `.bar > i` 是块级、宽度随 `width` 生效、有填充色；
+//  3. `.bar.unknown`（进度未知）**不画 0% 填充**（未知 ≠ 0）。
+func TestV2Bar_ProgressBarIsVisible(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	out, err := page.Evaluate(`() => {
+		const wrap = document.createElement('div');
+		wrap.style.cssText = 'position:absolute;left:-9999px;width:200px';
+		const mk = (cls, w) => {
+			const b = document.createElement('div'); b.className = cls;
+			const i = document.createElement('i'); if (w) { i.style.width = w; }
+			b.appendChild(i); wrap.appendChild(b); return b;
+		};
+		const normal = mk('bar', '60%');
+		const unknown = mk('bar unknown', '60%');
+		document.body.appendChild(wrap);
+		const read = (b) => {
+			const i = b.querySelector('i');
+			const bb = b.getBoundingClientRect(), fb = i.getBoundingClientRect();
+			return { h: bb.height, bg: getComputedStyle(b).backgroundColor,
+			         fh: fb.height, fw: fb.width, fbg: getComputedStyle(i).backgroundColor,
+			         dis: getComputedStyle(i).display };
+		};
+		const r = JSON.stringify({ normal: read(normal), unknown: read(unknown) });
+		wrap.remove();
+		return r;
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取计算样式: %v", err)
+	}
+	var got struct {
+		Normal struct {
+			H   float64 `json:"h"`
+			Bg  string  `json:"bg"`
+			FH  float64 `json:"fh"`
+			FW  float64 `json:"fw"`
+			FBg string  `json:"fbg"`
+			Dis string  `json:"dis"`
+		} `json:"normal"`
+		Unknown struct {
+			Dis string `json:"dis"`
+		} `json:"unknown"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if got.Normal.H < 4 {
+		t.Fatalf("进度条轨道高度 %.2fpx 过小（应 ≥4px，否则不可见）：%v", got.Normal.H, out)
+	}
+	if got.Normal.Bg == "rgba(0, 0, 0, 0)" || got.Normal.Bg == "" {
+		t.Fatalf("进度条轨道没有背景色（不可见）：%v", out)
+	}
+	if got.Normal.Dis != "block" {
+		t.Fatalf("填充块必须是 block（inline 时 width 不生效）：%s", got.Normal.Dis)
+	}
+	if got.Normal.FH < 4 || got.Normal.FW < 100 {
+		t.Fatalf("填充块尺寸不生效（h=%.2f w=%.2f，期望 h≥4 且 w≈120）：%v",
+			got.Normal.FH, got.Normal.FW, out)
+	}
+	if got.Normal.FBg == "rgba(0, 0, 0, 0)" || got.Normal.FBg == "" {
+		t.Fatalf("填充块没有颜色（不可见）：%v", out)
+	}
+	if got.Unknown.Dis != "none" {
+		t.Fatalf("进度未知时不得画 0%% 填充（未知 ≠ 0），got display=%s", got.Unknown.Dis)
+	}
+}
