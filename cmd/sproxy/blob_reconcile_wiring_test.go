@@ -181,7 +181,7 @@ func (c *capHolder) RemovePendingReconcile(p string) error {
 }
 
 // TestBlobReconcileWiring_存量扫描登记为事项 锁定 2026-12-02 新增的存量路径：
-// `scanUnreliableAndReport` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
+// `scanUnreliablePlans` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
 func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
 	t.Parallel()
 	var got [][2]string
@@ -191,7 +191,7 @@ func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
 	capA := &fakeReconcileCap{scanKeys: []string{"jav/x.bin", "jav/y.bin"}}
 	w.register("volA", capA)
 
-	n := w.scanUnreliableAndReport(context.Background(), map[string]string{"volA": "jav"})
+	n := w.scanUnreliablePlans(context.Background(), []reconcileScanPlan{{Volume: "volA", Prefix: "jav", Via: "volA"}})
 	if n != 2 {
 		t.Fatalf("应登记 2 条，实际 %d", n)
 	}
@@ -211,7 +211,43 @@ func TestBlobReconcileWiring_未配置前缀不扫(t *testing.T) {
 	w := newBlobReconcileWiring(nil)
 	w.register("volA", capA)
 
-	if n := w.scanUnreliableAndReport(context.Background(), map[string]string{}); n != 0 {
+	if n := w.scanUnreliablePlans(context.Background(), nil); n != 0 {
 		t.Fatalf("未配置前缀不得扫描，实际登记 %d 条", n)
+	}
+}
+
+// TestBlobReconcileWiring_按计划扫描支持包装卷来源 锁定 P2 执行侧：
+// 计划里的 Via（配置来源卷）与执行卷不同时，仍按**执行卷**取能力，并在日志/登记上
+// 保留来源信息（配在 secretdata 上时执行卷是底层 baidupcs 卷）。
+func TestBlobReconcileWiring_按计划扫描支持包装卷来源(t *testing.T) {
+	t.Parallel()
+	var got [][2]string
+	capBase := &fakeReconcileCap{scanKeys: []string{"s/ctr0/AAA"}}
+	w := newBlobReconcileWiring(func(volume, rel, _ string) {
+		got = append(got, [2]string{volume, rel})
+	})
+	w.register("mydisk", capBase) // 只有底层卷有修复能力
+
+	n := w.scanUnreliablePlans(context.Background(), []reconcileScanPlan{
+		{Volume: "mydisk", Prefix: "s/ctr0", Via: "vault"},
+	})
+	if n != 1 {
+		t.Fatalf("应登记 1 条，实际 %d", n)
+	}
+	if len(got) != 1 || got[0][0] != "mydisk" || got[0][1] != "s/ctr0/AAA" {
+		t.Fatalf("事项必须归属执行卷（mydisk），实际：%v", got)
+	}
+}
+
+// TestBlobReconcileWiring_计划卷无能力时跳过 锁定 P0「不再静默」：
+// 计划指向的卷没注册修复能力 ⇒ 跳过（只 Warn，不 panic、不误登记）。
+func TestBlobReconcileWiring_计划卷无能力时跳过(t *testing.T) {
+	t.Parallel()
+	w := newBlobReconcileWiring(nil)
+	n := w.scanUnreliablePlans(context.Background(), []reconcileScanPlan{
+		{Volume: "noCap", Prefix: "jav", Via: "noCap"},
+	})
+	if n != 0 {
+		t.Fatalf("无能力卷不得登记，实际 %d", n)
 	}
 }

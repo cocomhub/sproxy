@@ -1163,6 +1163,52 @@ contexts:
 `sproxy baidupcs --bduss <BDUSS> [--binary /path/to/BaiduPCS-Go] [--root /baidu]`
 百度网盘存储后端自检。独立 module（pkg/volume/ext/baidupcs）引用外部 fork，二进制优先+库兜底。
 
+### 存量 blob md5 不可靠的自动收敛（`extra.reconcile_scan_prefix`）
+
+百度 PCS 对**分片上传**的对象会在 `ls -l` 里标 `(可能不正确)`——这是**后端固有行为**，
+不是 sproxy 缺陷。sproxy 会把这类存量对象自动登记为事项（`blob_md5_unconverged`），
+由 issues-retry 每 5 分钟调 `RepairOne`（读回密文 → 同名覆盖 → 复验）逐个收敛。
+
+**配置**（不配置 ⇒ 该卷不扫描；sproxy 不猜卷根）：
+
+```yaml
+volumes:
+  - name: mydisk
+    type: baidupcs
+    extra:
+      baidu_root: "/path/to/baidu-root"
+      # 卷内相对 key；填要扫的子树（如卷根容器名），不要填本机绝对路径
+      reconcile_scan_prefix: "s/ctr0EXAMPLE0001"
+```
+
+**能力作用域（重要）**：`(可能不正确)` 是百度 PCS 特有标记，修复动作作用于**物理 blob**，
+所以该能力**只存在于实现 `ReconcileCapable` 的底层存储卷**（目前仅 `baidupcs`）。
+local / s3 / webdav / ftp 无此概念，配了会得到明确的配置问题告警（**不再静默跳过**）。
+
+**配在包装卷上也支持**（如 `secretdata`）：sproxy 会把逻辑前缀翻译到基础存储卷，
+事项归属与执行都落在基础卷（物理 blob 属于它）：
+
+```yaml
+volumes:
+  - name: mydisk
+    type: baidupcs
+    extra:
+      baidu_root: "/path/to/baidu-root"
+  - name: baidu                      # secretdata 包装卷
+    type: secretdata
+    extra:
+      target: "mydisk/s"             # 基础卷/子路径（必须有子路径）
+      reconcile_scan_prefix: "ctr0EXAMPLE0001"   # 实际扫 mydisk 的 "s/ctr0EXAMPLE0001"
+```
+
+执行计划与配置问题都会在启动日志中可见：
+
+```
+INFO  存量 md5 扫描：由包装卷配置驱动 volume=mydisk via=baidu prefix=s/ctr0EXAMPLE0001
+WARN  存量 md5 扫描配置无效（该卷不会扫描） error="卷 \"main\"（type=local）不支持 reconcile_scan_prefix：…"
+INFO  存量 blob md5 不可靠：已登记为待复查事项（后台自动修复） count=263
+```
+
 ## 外部卷容量纳管（C2-C4）
 
 外部卷（baidupcs/webdav/s3/sftp 系统盘 + 用户卷）的容量是**本系统可用限额**（UserVolume.Capacity

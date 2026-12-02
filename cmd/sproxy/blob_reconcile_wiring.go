@@ -183,19 +183,30 @@ func (w *blobReconcileWiring) scanAndReport() (reported, skipped int) {
 	return reported, skipped
 }
 
-// scanUnreliableAndReport 扫描各卷**存量**「远端 md5 不可靠」对象并登记为事项
-// （2026-12-02；用户要求「用 sproxy 自动修复」）。
+// scanUnreliablePlans 按**执行计划**扫描（2026-12-02 新增）：每条计划指定执行卷、前缀
+// 与配置来源卷（`Via`；配在包装卷如 secretdata 上时 ≠ 执行卷，仅用于日志定位）。
 //
-// 为什么不复用 `scanAndReport`：后者只遍历 `PendingReconcile()`（**上传时保留的本地副本**），
-// 而存量对象没有副本 ⇒ 必须走「扫描 → 登记 → 执行器调 RepairOne（自带读回）」。
-//
-// prefix 为空 ⇒ 跳过该卷（**不做全卷猜测**：卷根路径必须由装配层显式给出）。
-func (w *blobReconcileWiring) scanUnreliableAndReport(ctx context.Context, prefixByVolume map[string]string) (reported int) {
+// 与 `scanUnreliableAndReport` 的差别：后者按「已注册能力卷 × map 前缀」遍历，无法表达
+// 「配置来源卷 ≠ 执行卷」（包装卷翻译后的形态）。
+func (w *blobReconcileWiring) scanUnreliablePlans(ctx context.Context, plans []reconcileScanPlan) (reported int) {
 	if w == nil {
 		return 0
 	}
-	for volume, cap := range w.capsSnapshot() {
-		reported += w.scanOneVolume(ctx, volume, cap, prefixByVolume[volume])
+	caps := w.capsSnapshot()
+	for _, p := range plans {
+		cap, ok := caps[p.Volume]
+		if !ok {
+			if w.log != nil {
+				w.log.Warn("存量 md5 扫描跳过：该卷未注册修复能力（可能不是底层存储卷）",
+					"volume", p.Volume, "via", p.Via, "prefix", p.Prefix)
+			}
+			continue
+		}
+		if p.Via != p.Volume && w.log != nil {
+			w.log.Info("存量 md5 扫描：由包装卷配置驱动",
+				"volume", p.Volume, "via", p.Via, "prefix", p.Prefix)
+		}
+		reported += w.scanOneVolume(ctx, p.Volume, cap, p.Prefix)
 	}
 	return reported
 }
