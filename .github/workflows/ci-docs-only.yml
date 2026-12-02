@@ -188,6 +188,15 @@ jobs:
       - name: Docs-only OK
         run: echo "文档改动：占位"
 
+  test-submodules-pkg:
+    needs: detect
+    if: needs.detect.outputs.docsonly == 'true'
+    name: Test Sub-Modules (pkg + tool)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Docs-only OK
+        run: echo "文档改动：占位"
+
   test-submodules:
     needs: detect
     if: needs.detect.outputs.docsonly == 'true'

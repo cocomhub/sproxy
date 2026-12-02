@@ -276,7 +276,7 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 **实测**（本机）：三平台 `build-ci` 串行 2m34s + `build-all` 38s —— 单 step 即可覆盖，
 不再需要矩阵。
 
-## 12. 第八轮（仅基线记录）：2026-12-02 实测，未改 workflow
+## 11. 第八轮（仅基线记录）：2026-12-02 实测，未改 workflow
 
 本轮目标是把 CI 关键路径再压一档，但实测后判断**当前风险/收益比不佳**，只记录基线，不改 workflow。
 
@@ -315,7 +315,40 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 3. 对比 3 个 run 的 wall 与排队量，再决定是否动第二组；
 4. 任何改动后必须确认 `Test Heavy*` 未逼近 `timeout-minutes`。
 
-## 11. 复用手法
+## 12. 第九轮：子 module 拆 cmd/* 与其余（数据驱动，含被否候选）
+
+**这一轮先做量化再动手**，三个候选里只采纳了有数据支撑的一个。
+
+### 采纳：`Test Sub-Modules` 拆两段
+
+关键数据（本机 `-race`，`SUBMODULE_JOBS=3`，与 CI 同参）：
+
+| 段 | 内容 | 实测 |
+| --- | --- | --- |
+| 全部 20 个 module（现状） | — | **2m53s** |
+| `cmd/*`（3 个） | sclient / sproxy / sproxy-mcp | **2m08s** |
+| 其余 17 个 module | ext/* + mesh + tool/* + tools/* | **1m19s** |
+
+⇒ 2m53 ≈ 2m08 + 1m19 的**并发合并**（`-P3` 下互相抢核），拆成两个 job 后 wall = `max`。
+
+Makefile 新增 `SUBMODULE_ONLY` / `SUBMODULE_SKIP`（`test-cover-all`），CI 两个 job 用它对称切分；
+**s3 子 module 属「其余 17」⇒ minio service 跟着搬到新 job**。覆盖各一份 artifact，Sonar 取并集。
+
+### 否掉（附实测，避免重复试）
+
+| 候选 | 数据 | 结论 |
+| --- | --- | --- |
+| `cmd/sproxy` 的封装卷用例改用 mockkdf | 单例 `TestSetupSecretBackends_ConfigSecretdata_Assembled` 84s → **54s**，但**整包 85s → 138s**（mock 注册与其它用例交互，反而更慢） | **否**，别为单例优化整包 |
+| 用 Git for Windows 自带 `make` 替换 `choco install make` | runner 镜像清单里**没有** GNU make（只有 MSYS2 未入 PATH、CMake）；本机 Git 也无 `usr/bin/make.exe` | **否**，不可验证的替换不做（实测 choco 中位 9s / 最大 71s，属可接受固定开销） |
+| Fuzz + Chaos 并成一个 job | Fuzz 中位 217s、Chaos 中位 61s ⇒ 合并后约 278s（> 现 217s），只省 1 slot | **暂不做**（省 slot 但拉长该 job；等 slot 压力再大时再权衡） |
+
+### 量化依据：为什么 slot 数比 job 时长更关键
+
+最近 40 个 run 的 `wall` 与 `max(queue)` 相关系数 = **0.88**；中位数 `wall` 496s 中 **300s 是排队**。
+且 windows runner 的**固定开销**（setup-go 31s + checkout 7s + prepare 6s + choco 9s ≈ 54s/中位
+119s/最大）远高于 ubuntu（med 11s）⇒ windows job 数量本身就是成本。
+
+## 13. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。

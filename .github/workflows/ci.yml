@@ -396,8 +396,13 @@ jobs:
         run: make prepare
       # 子 module 测试 + 覆盖（SKIP_ROOT_COVER：根覆盖由 test job 的 vault 版产出）：
       # 产出 build/coverage/<slug>.out 供 Sonar 聚合读取。
+      # **只跑 cmd/***（2026-12-02 第八轮）：实测 cmd/* 三个 module 合跑 ~2m8s（其中
+      # cmd/sproxy 单包 ~90s，含 62s 真实 scrypt 的封装卷用例），而其余 17 个 module
+      # 合跑只要 ~1m19s ⇒ 同 job 时 wall ≈ 相加（实测 2m53s）；拆成两个 job 后
+      # wall = max(2m8s, 1m19s)，且各占一台 runner。
       - name: go test all sub-modules (race, coverage)
-        run: S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true
+        run: |
+          S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true             SUBMODULE_ONLY="./cmd/sclient ./cmd/sproxy ./cmd/sproxy-mcp"
       # 发布脚本门禁：tag-release.sh 的计划/SKIP/同源/安全默认由纯 bash 夹具钉住
       # （临时 git 仓库，不触碰本仓库）。挂在**必检**的 test-submodules job 内。
       - name: tag-release script tests
@@ -410,6 +415,44 @@ jobs:
         with:
           name: coverage-submodules
           path: build/coverage/
+
+  test-submodules-pkg:
+    name: Test Sub-Modules (pkg + tool)
+    runs-on: ubuntu-latest
+    # MinIO 必须挂在本 job：s3 子 module（属「其余 17 个」）的集成测试在此，env 探测
+    # S3_ENDPOINT 不可达即 t.Skip（原挂在 test-submodules，拆开后要跟着 s3 一起搬过来）。
+    services:
+      minio:
+        image: cgr.dev/chainguard/minio:latest
+        options: >-
+          --user root
+          --health-cmd "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000' || exit 1"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
+        entrypoint: sh
+        command: -c "chown 65532:65532 /data && /usr/bin/minio server /data"
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        ports:
+          - 9000:9000
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test sub-modules (pkg + tool, race, coverage)
+        run: |
+          S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true             SUBMODULE_SKIP="./cmd/sclient ./cmd/sproxy ./cmd/sproxy-mcp"
+      - name: Upload coverage (sub-modules pkg)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-submodules-pkg
+          path: build/coverage/
+          if-no-files-found: ignore
 
   # ── e2e 按主题拆两段（2026-12-02 第五轮）──────────────────────────────────────
   # 背景：e2e 是全仓最后的长尾（windows 402s / ubuntu 160s，103 个真二进制用例 sum 547s）。
@@ -558,7 +601,7 @@ jobs:
     # 2026-10-27 复核：needs 收窄为 [test] **不带来收益**——实测 test 276s > submodules
     # 244s，Sonar 开始时间恒由 test 决定；且缺 submodules 覆盖会丢子 module 覆盖率
     # （artifact 下载失败）。故保留双 needs。
-    needs: [test, test-submodules, test-heavy, test-heavy-cache, test-heavy-server]
+    needs: [test, test-submodules, test-submodules-pkg, test-heavy, test-heavy-cache, test-heavy-server]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -574,6 +617,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-submodules
+          path: build/coverage/
+
+      - name: Download coverage (sub-modules pkg)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-submodules-pkg
           path: build/coverage/
 
       - name: Download coverage (heavy packages)

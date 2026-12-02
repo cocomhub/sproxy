@@ -579,7 +579,11 @@ endif
 	@# coverprofile, so there is no shared state (serial loop used to cost 262s = the whole
 	@# Test Sub-Modules wall time). Default concurrency 3 ~= runner cores; higher only
 	@# contends for CPU/IO. Each xargs subshell cds itself, the parent shell is untouched.
-	@printf '%s\n' $(SUB_MODULE_DIRS) | xargs -P"$${SUBMODULE_JOBS:-3}" -I{} sh -c '\
+	@# SUBMODULE_ONLY=<modules>: only these; SUBMODULE_SKIP=<modules>: exclude these.
+	@# Used by CI to split sub-module tests into two jobs (cmd/* vs the rest). Unset = all.
+	@echo $(if $(strip $(SUBMODULE_ONLY)),$(SUBMODULE_ONLY),$(SUB_MODULE_DIRS)) | tr ' ' '\n' \
+	  $(if $(strip $(SUBMODULE_SKIP)),| grep -vxE "$(subst $(space),|,$(strip $(SUBMODULE_SKIP)))") \
+	  | xargs -P"$${SUBMODULE_JOBS:-3}" -I{} sh -c '\
 	  name=$$(echo "{}" | sed "s|^\./||; s|/|_|g"); \
 	  echo "=== cover {} -> $(COVER_OUT_DIR)/$$name.out ==="; \
 	  cd {} && GOWORK=off $(RAW_GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) \
