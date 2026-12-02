@@ -271,3 +271,87 @@ func TestParseTargetSpec(t *testing.T) {
 		}
 	}
 }
+
+// TestCacheFilesAPI_CachedBytesMatchesGridCovered 锁定「列表行 cached_bytes」与
+// 「单文件网格 covered」**必须相等**：两者是同一份缓存内容的两种视图。
+//
+// 真实缺陷（2026-12-02 生产实测）：列表把各 piece 长度**直接相加**（`covered += p.length`），
+// 而网格走 `progressgrid` 的**并集**口径。同一文件既有整文件条目又有窗口条目时（写穿 + 区间
+// 回填的常见状态），长度和 > 并集 ⇒ 列表显示 337411861 B，网格却是 337408781 B（差 3080 B），
+// 且列表侧理论上可超过文件大小（靠 `covered = min(covered,size)` 掩盖）。
+func TestCacheFilesAPI_CachedBytesMatchesGridCovered(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	// 同一原始文件：整文件条目（0–4 MiB）+ 与之重叠的窗口条目（0–4 MiB 的前 2 MiB）。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/ab/cd/good2", Size: 2 << 20, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, true)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var list cacheFilesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	var row *cacheFileView
+	for i := range list.Files {
+		if list.Files[i].Path == testBlobLogical {
+			row = &list.Files[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("未找到聚合行：%+v", list.Files)
+	}
+
+	rr2 := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/file?volume="+testBlobVolume+
+			"&path="+testBlobLogical+"&basis=4194304")
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("grid = %d body=%s", rr2.Code, rr2.Body.String())
+	}
+	var grid cacheFileGridResponse
+	if err := json.Unmarshal(rr2.Body.Bytes(), &grid); err != nil {
+		t.Fatalf("decode grid: %v", err)
+	}
+	if row.CachedBytes != grid.Grid.Covered {
+		t.Fatalf("列表 cached_bytes=%d 与网格 covered=%d 不等（重叠 piece 被重复计数）",
+			row.CachedBytes, grid.Grid.Covered)
+	}
+	if row.CoverageBP != grid.Grid.CoverageBP {
+		t.Fatalf("列表 coverage_bp=%d 与网格=%d 不等", row.CoverageBP, grid.Grid.CoverageBP)
+	}
+}
+
+// TestUnionBytes_OverlapAndBoundary 锁定并集口径的边界：重叠只算一次、越界被裁剪、
+// 空 piece 不计。列表与网格共用同一实现，这条是两者一致性的最小单元。
+func TestUnionBytes_OverlapAndBoundary(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	cases := []struct {
+		name   string
+		pieces []cachePiece
+		size   int64
+		want   int64
+	}{
+		{"空", nil, 10 * mib, 0},
+		{"不重叠", []cachePiece{{logicalOffset: 0, length: mib}, {logicalOffset: 2 * mib, length: mib}}, 4 * mib, 2 * mib},
+		{"完全重叠", []cachePiece{{logicalOffset: 0, length: 2 * mib}, {logicalOffset: 0, length: mib}}, 4 * mib, 2 * mib},
+		{"部分重叠", []cachePiece{{logicalOffset: 0, length: 2 * mib}, {logicalOffset: mib, length: 2 * mib}}, 4 * mib, 3 * mib},
+		{"越界裁剪", []cachePiece{{logicalOffset: 2 * mib, length: 4 * mib}}, 3 * mib, mib},
+		{"为 0 长度", []cachePiece{{logicalOffset: 0, length: 0}, {logicalOffset: mib, length: mib}}, 4 * mib, mib},
+	}
+	for _, tc := range cases {
+		if got := unionBytes(tc.pieces, tc.size); got != tc.want {
+			t.Errorf("%s: unionBytes = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
