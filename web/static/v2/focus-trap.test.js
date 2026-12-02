@@ -32,13 +32,21 @@ function fakeEl(opts) {
     dispatch: (t, ev) => (listeners[t] || []).forEach((f) => f(ev)),
     focus: () => { doc.activeElement = el; },
     isConnected: true,
+    contains: (n) => n === el || (el.children || []).indexOf(n) >= 0,
   };
   return el;
 }
 
 let doc;
 function makeDoc() {
-  doc = { activeElement: null };
+  const listeners = {};
+  doc = {
+    activeElement: null,
+    defaultView: null,
+    addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+    removeEventListener: (t, fn) => { listeners[t] = (listeners[t] || []).filter((f) => f !== fn); },
+    dispatch: (t, ev) => (listeners[t] || []).forEach((f) => f(ev)),
+  };
   return doc;
 }
 
@@ -69,34 +77,36 @@ test('trap：Tab 在容器内循环，Shift+Tab 反向，release 恢复原焦点
 
   const release = trap(box, doc);
 
-  // 焦点在容器外 ⇒ Tab 落到首个（并阻止默认行为，防止逃到背后页面）。
+  // **焦点在容器外** ⇒ 不干预（可能上层还有别的模态；抢焦点比不抢更糟）。
   doc.activeElement = opener;
-  box.dispatch('keydown', ev(false));
-  assert.strictEqual(doc.activeElement, a);
-  assert.strictEqual(prevented, 1);
+  doc.dispatch('keydown', ev(false));
+  assert.strictEqual(doc.activeElement, opener, '焦点在模态外时不应抢焦点');
+  assert.strictEqual(prevented, 0);
 
-  // a → b → c → 回绕 a
-  box.dispatch('keydown', ev(false));
+  // 焦点进入容器后：a → b → c → 回绕 a（**文档级**监听，容器末尾也不会逃出去）
+  doc.activeElement = a;
+  doc.dispatch('keydown', ev(false));
   assert.strictEqual(doc.activeElement, b);
-  box.dispatch('keydown', ev(false));
+  doc.dispatch('keydown', ev(false));
   assert.strictEqual(doc.activeElement, c);
-  box.dispatch('keydown', ev(false));
-  assert.strictEqual(doc.activeElement, a, 'Tab 到末尾应回绕到首个');
+  doc.dispatch('keydown', ev(false));
+  assert.strictEqual(doc.activeElement, a, 'Tab 到末尾应回绕到首个（不逃到背后页面）');
 
   // Shift+Tab：a → 回绕 c
-  box.dispatch('keydown', ev(true));
+  doc.dispatch('keydown', ev(true));
   assert.strictEqual(doc.activeElement, c, 'Shift+Tab 在首个应回绕到末尾');
 
   // 非 Tab 键不干预
   const before = prevented;
-  box.dispatch('keydown', { key: 'a', preventDefault: () => { prevented += 1; } });
+  doc.dispatch('keydown', { key: 'a', preventDefault: () => { prevented += 1; } });
   assert.strictEqual(prevented, before);
 
   // release：恢复打开前的焦点，并解绑（再按 Tab 不再被劫持）。
   release();
   assert.strictEqual(doc.activeElement, opener, 'release 应恢复到打开前的焦点');
+  doc.activeElement = c;
   const cnt = prevented;
-  box.dispatch('keydown', ev(false));
+  doc.dispatch('keydown', ev(false));
   assert.strictEqual(prevented, cnt, 'release 后不应再劫持 Tab');
 });
 
@@ -106,6 +116,7 @@ test('trap：容器内无可聚焦元素时把焦点留在容器（不逃到背�
   box.children = [];
   let prevented = 0;
   trap(box, doc);
-  box.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: () => { prevented += 1; } });
+  doc.activeElement = box;   // 焦点在容器上（容器内无可聚焦元素）
+  doc.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: () => { prevented += 1; } });
   assert.strictEqual(prevented, 1, '必须阻止默认行为');
 });

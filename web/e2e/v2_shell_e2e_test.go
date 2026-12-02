@@ -5925,3 +5925,73 @@ func TestV2Parity_SelectionClearEntry(t *testing.T) {
 		t.Fatalf("取消选择后仍有 %v 行被勾选", n)
 	}
 }
+
+// TestV2A11y_ModalFocusTrapHoldsTab 锁「所有 aria-modal 对话框都必须把 Tab 关在里面」。
+//
+// 背景（2026-12-01 键盘可达性审计，实测）：
+//
+//	设置面板打开后连按 Tab：第 13 次落到 `BODY`，第 14/15 次落到**背景导航** `.nav`
+//	⇒ 焦点逃出模态（WCAG 2.4.3 失败）
+//
+// 两个叠加原因：
+//  1. `trap()` 监听的是**容器级** keydown —— 浏览器原生 Tab 从最后一个可聚焦元素继续
+//     往后走时焦点已离开容器，容器级监听收不到事件 ⇒ 陷阱根本不生效；
+//  2. 7 个静态模态（settings / preview / cmdk / help / sync / grp / chain）**一个都没挂**
+//     `trap()`（只有 confirm 与 files-actions 两个动态对话框挂了）。
+//
+// 判据：打开设置面板后连按 30 次 Tab，焦点**一次都不能**离开该对话框。
+func TestV2A11y_ModalFocusTrapHoldsTab(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-settings-open").Click(); err != nil {
+		t.Fatalf("打开设置: %v", err)
+	}
+	if err := waitLoc(page, "#v2-settings", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("设置面板未打开: %v", err)
+	}
+	// 等 auto() 挂上陷阱（MutationObserver 异步）。
+	if _, err := page.Evaluate(`async () => { await new Promise((r) => setTimeout(r, 300)); }`, nil); err != nil {
+		t.Fatalf("等待: %v", err)
+	}
+
+	escapedAt := -1
+	escapedTo := ""
+	for i := 0; i < 30; i++ {
+		if err := page.Keyboard().Press("Tab"); err != nil {
+			t.Fatalf("Tab %d: %v", i, err)
+		}
+		out, err := page.Evaluate(`() => {
+			const box = document.getElementById('v2-settings');
+			const a = document.activeElement;
+			return JSON.stringify({ out: !!(box && !box.contains(a)), id: a ? (a.id || a.tagName) : null });
+		}`, nil)
+		if err != nil {
+			t.Fatalf("读取焦点 %d: %v", i, err)
+		}
+		var got struct {
+			Out bool   `json:"out"`
+			ID  string `json:"id"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("解析 %d: %v (%v)", i, berr, out)
+		}
+		if got.Out {
+			escapedAt = i + 1
+			escapedTo = got.ID
+			break
+		}
+	}
+	if escapedAt > 0 {
+		t.Fatalf("第 %d 次 Tab 后焦点逃出设置面板（落到 %s）—— 模态焦点陷阱未生效（WCAG 2.4.3）",
+			escapedAt, escapedTo)
+	}
+}

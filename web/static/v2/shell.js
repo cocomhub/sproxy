@@ -112,6 +112,9 @@
    * 在**所有脚本求值之后、任一视图初始化之前**执行 —— 这正是 shell.js init 的位置。
    */
   function wireUtils() {
+    // 按 `aria-modal="true"` 声明**自动**挂焦点陷阱（此前 7 个静态模态一个都没挂，
+    // Tab 一按就逃到背景页面 —— WCAG 2.4.3）。
+    if (window.v2focusTrap && window.v2focusTrap.auto) { window.v2focusTrap.auto(); }
     if (!window.v2util) { return; }
     window.v2util.configure({
       toast: window.v2toast,

@@ -76,8 +76,17 @@
     if (!el || !d) { return function () {}; }
     var previous = d.activeElement;
 
+    // ★ 必须监听**文档级** keydown，而不是容器级 `el`。
+    //
+    // 为什么：容器级监听只在「焦点已在容器内」时触发。浏览器原生 Tab 从**最后一个**
+    // 可聚焦元素继续往后走时会跳到容器**外面**的第一个可聚焦元素 —— 那一刻焦点已不在
+    // 容器内，容器级监听收不到事件 ⇒ 陷阱失效，焦点逃到背景页面。
+    // 实测（修前）：设置面板内连按 Tab，第 13 次落到 `BODY`，第 14/15 次落到背景导航 `.nav`。
+    //
+    // 文档级 + `el.contains(d.activeElement)` 判断，才能真正做到「在容器内循环」。
     var onKey = function (e) {
       if (e.key !== 'Tab') { return; }
+      if (!el.contains(d.activeElement)) { return; }   // 焦点不在本模态内 ⇒ 不干预
       var list = focusables(el);
       if (!list.length) {
         // 容器内没有可聚焦元素：把焦点留在容器上（避免逃到背后的页面）。
@@ -91,9 +100,9 @@
       list[idx].focus();
     };
 
-    el.addEventListener('keydown', onKey);
+    d.addEventListener('keydown', onKey, true);
     return function release() {
-      el.removeEventListener('keydown', onKey);
+      d.removeEventListener('keydown', onKey, true);
       // 恢复到打开前的焦点（元素可能已被移除 ⇒ 检查 isConnected）。
       if (previous && previous.focus && previous.isConnected !== false) {
         try { previous.focus(); } catch (err) { /* 元素已不可聚焦：忽略 */ }
@@ -101,5 +110,63 @@
     };
   }
 
-  return { trap: trap, focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE };
+  /**
+   * auto 为**所有** `[aria-modal="true"]` 容器自动挂/卸焦点陷阱。
+   *
+   * 为什么需要它：`aria-modal="true"` 只是**声明**，浏览器不会强制。修前实测只有
+   * `confirm.js` 与 `files-actions.js` 两个动态对话框真的调了 `trap()`，
+   * 而 `settings` / `preview` / `cmdk` / `help` / `sync` / `grp` / `chain` **7 个静态
+   * 模态一个都没挂** ⇒ Tab 一按就逃到背景页面（WCAG 2.4.3 失败）。
+   *
+   * 逐个 open() 里手写 trap 会再漏（已经有 7 个漏了）；改为**按声明自动挂**：
+   * 监听 `hidden` / `style` 属性变化，容器变可见就挂、变隐藏就卸。
+   *
+   * @returns {function()} 停止监听
+   */
+  function auto(doc) {
+    var d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || typeof MutationObserver === 'undefined') { return function () {}; }
+    var active = Object.create(null);   // id/序号 → release()
+
+    var keyOf = function (el, i) {
+      return el.id || ('anon' + i);
+    };
+    // 可见性判定**不能用** `offsetParent`：`position: fixed` 的元素 offsetParent 恒为 null
+    // （实测 `#v2-settings` 明明可见，offsetParent 仍是 null ⇒ auto() 永远认为它隐藏，
+    //  陷阱从不挂上）。用 getClientRects()：有布局盒才算可见，与定位方式无关。
+    var isVisible = function (el) {
+      if (!el || el.hidden) { return false; }
+      if (el.getClientRects && el.getClientRects().length === 0) { return false; }
+      var cs = d.defaultView ? d.defaultView.getComputedStyle(el) : null;
+      return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden');
+    };
+    var sync = function () {
+      var boxes = Array.prototype.slice.call(d.querySelectorAll('[aria-modal="true"]'));
+      boxes.forEach(function (el, i) {
+        var k = keyOf(el, i);
+        var visible = isVisible(el);
+        if (visible && !active[k]) {
+          active[k] = trap(el, d);
+        } else if (!visible && active[k]) {
+          active[k]();
+          delete active[k];
+        }
+      });
+    };
+
+    var mo = new MutationObserver(sync);
+    mo.observe(d.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['hidden', 'style', 'class']
+    });
+    sync();
+    return function stop() {
+      mo.disconnect();
+      Object.keys(active).forEach(function (k) { active[k](); });
+      active = Object.create(null);
+    };
+  }
+
+  return { trap: trap, focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE, auto: auto };
 });
