@@ -1201,3 +1201,63 @@ func TestRenameMovePostInvalidateClosesRefillWindow(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenRangeRead_ShortWindowFallsBackToExactRange 锁定两条**区间读**不变量：
+//
+//  1. **fail-open**：远端 Stat 声明的大小偏大（实际只有 100 字节，声明 1 MiB）时，
+//     按窗口放大的回源会短读；此时必须降级为「按请求区间精确回源」——本来可读的读
+//     绝不能被缓存层的窗口放大变成失败（无缓存路径能读到，加了缓存读不到 = 回归）。
+//  2. **不落截断**：短读内容绝不落成 clean 窗口条目（否则后续同窗口读命中截断数据，
+//     是静默数据损坏）。
+//
+// 整文件读早有同口径保护（`teeReadCloser.finish` 比较 written 与 expected）；
+// 窗口读在 2026-12-02 之前**没有**，实测会把可读区间变成
+// `cache: 区间读 ... 未读满 1048576 字节: unexpected EOF`。
+func TestOpenRangeRead_ShortWindowFallsBackToExactRange(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/docs/short-range.txt"
+	inner := &shortRangeFS{
+		fakeFS:   newFakeFS(map[string][]byte{p: bytes.Repeat([]byte{0x5A}, 100)}),
+		declared: 1 << 20,
+	}
+	pool := newCachePool(t, 2<<20)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	got := readRange(t, f, p, 0, 64) // 落在声明范围内、实际可读范围内
+	if !bytes.Equal(got, bytes.Repeat([]byte{0x5A}, 64)) {
+		t.Fatalf("降级精确回源后内容错误：len=%d", len(got))
+	}
+	if _, ok := pool.Lookup(cache.EntryRef{Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 0, Off: 0, End: testWindow}}); ok {
+		t.Fatal("短读不得把截断内容落成 clean 窗口条目（会污染后续命中）")
+	}
+}
+
+// shortRangeFS 声明远大于实际可读的远端大小，并实现 RangeReader（返回不足字节）。
+type shortRangeFS struct {
+	*fakeFS
+	declared int64
+}
+
+func (s *shortRangeFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	e, err := s.fakeFS.Stat(ctx, p)
+	if err == nil && e != nil {
+		e.Size = s.declared
+	}
+	return e, err
+}
+
+func (s *shortRangeFS) OpenRangeRead(ctx context.Context, p string, off, size int64) (io.ReadCloser, error) {
+	s.mu.Lock()
+	data, ok := s.files[p]
+	s.mu.Unlock()
+	if !ok {
+		return nil, &stdfs.PathError{Op: "range", Path: p, Err: stdfs.ErrNotExist}
+	}
+	// 故意「短读」：只返回实际拥有的字节（模拟不校验长度的后端）。
+	stop := min(off+size, int64(len(data)))
+	if off >= stop {
+		return io.NopCloser(bytes.NewReader(nil)), nil
+	}
+	return io.NopCloser(bytes.NewReader(data[off:stop])), nil
+}
