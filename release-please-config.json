@@ -7,28 +7,84 @@
   "group-pull-request-title-pattern": "chore(release): v${version}",
   "bump-minor-pre-major": true,
   "changelog-sections": [
-    { "type": "feat", "section": "Added" },
-    { "type": "fix", "section": "Fixed" },
-    { "type": "perf", "section": "Changed" },
-    { "type": "refactor", "section": "Changed" },
-    { "type": "deps", "section": "Changed" },
-    { "type": "revert", "section": "Fixed" },
-    { "type": "security", "section": "Security" },
-    { "type": "remove", "section": "Removed" },
-    { "type": "deprecate", "section": "Deprecated" },
-    { "type": "docs", "section": "Changed" },
-    { "type": "chore", "section": "Changed" },
-    { "type": "ci", "section": "Changed" },
-    { "type": "test", "section": "Changed" },
-    { "type": "build", "section": "Changed" },
-    { "type": "style", "section": "Changed" }
-
+    {
+      "type": "feat",
+      "section": "Added"
+    },
+    {
+      "type": "fix",
+      "section": "Fixed"
+    },
+    {
+      "type": "perf",
+      "section": "Changed"
+    },
+    {
+      "type": "refactor",
+      "section": "Changed"
+    },
+    {
+      "type": "deps",
+      "section": "Changed"
+    },
+    {
+      "type": "revert",
+      "section": "Fixed"
+    },
+    {
+      "type": "security",
+      "section": "Security"
+    },
+    {
+      "type": "remove",
+      "section": "Removed"
+    },
+    {
+      "type": "deprecate",
+      "section": "Deprecated"
+    },
+    {
+      "type": "docs",
+      "section": "Changed"
+    },
+    {
+      "type": "chore",
+      "section": "Changed"
+    },
+    {
+      "type": "ci",
+      "section": "Changed"
+    },
+    {
+      "type": "test",
+      "section": "Changed"
+    },
+    {
+      "type": "build",
+      "section": "Changed"
+    },
+    {
+      "type": "style",
+      "section": "Changed"
+    }
   ],
   "packages": {
     ".": {
       "release-type": "go",
       "changelog-path": "CHANGELOG.md",
-      "include-component-in-tag": false
+      "include-component-in-tag": false,
+      "extra-files": [
+        {
+          "type": "yaml",
+          "path": "deploy/sproxy-helm/Chart.yaml",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "yaml",
+          "path": "deploy/sproxy-helm/Chart.yaml",
+          "jsonpath": "$.appVersion"
+        }
+      ]
     }
   }
 }

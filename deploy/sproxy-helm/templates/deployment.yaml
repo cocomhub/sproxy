@@ -33,6 +33,8 @@ spec:
         - name: sproxy
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext.container | nindent 12 }}
           ports:
             - name: http
               containerPort: 18083
@@ -51,6 +53,10 @@ spec:
                 name: {{ include "sproxy.fullname" . }}-secret
           {{- end }}
           volumeMounts:
+            # readOnlyRootFilesystem=true 时的可写兜底：存储根 + 临时目录
+            # （自签证书、上传 staging、临时文件都写在 /tmp 或存储根下）。
+            - name: tmp
+              mountPath: /tmp
             - name: storage
               mountPath: /app/storage
             {{- if .Values.config }}
@@ -82,6 +88,8 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
+        - name: tmp
+          emptyDir: {}
         - name: storage
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:

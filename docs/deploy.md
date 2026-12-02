@@ -34,6 +34,32 @@ helm install sproxy ./deploy/sproxy-helm --set image.tag=v0.21.0
   `livenessProbe` 保持 `/healthz`（进程存活）。
 - **`replicaCount=0` 与 PDB 冲突**：`pdb.enabled=true` 时模板 `required` 拒绝渲染（fail-closed）。
 
+### 容器加固基线（2026-12）
+
+三套部署路径统一按「默认最严、放宽需显式」的原则配置：
+
+| 项 | Helm（`values.securityContext.container`） | compose | Dockerfile |
+| --- | --- | --- | --- |
+| 只读根文件系统 | `readOnlyRootFilesystem: true` | `read_only: true` | —（由运行方决定） |
+| 禁止提权 | `allowPrivilegeEscalation: false` | `no-new-privileges:true` | — |
+| 丢弃 capabilities | `capabilities.drop: [ALL]` | `cap_drop: [ALL]` | — |
+| seccomp | `seccompProfile.type: RuntimeDefault` | Docker 默认 | — |
+| 可写兜底 | 挂载 `/tmp`（emptyDir）+ `/app/storage` | `tmpfs: /tmp` + 卷 | `VOLUME ["/app/storage", "/tmp"]` |
+| 健康检查 | `livenessProbe`/`readinessProbe` | `healthcheck` | `HEALTHCHECK`（裸 `docker run` 也能探活） |
+
+**只读根文件系统的两个必备可写点**（实测踩到，缺任一个容器起不来）：
+
+1. **`/app/storage`**：卷根要写 `LAYOUT_VERSION`，否则
+   `打开卷 "default" 根失败（/app/storage）: openat LAYOUT_VERSION: permission denied` ⇒ **启动 panic**；
+2. **`/tmp`**：自签证书、上传 staging、临时文件都落这里。
+
+compose 的 `healthcheck` 与 Dockerfile 的 `HEALTHCHECK` 都按「内置 TLS 默认开启」写
+`https + --no-check-certificate`；若部署时设 `SPROXY_TLS_ENABLED=false`，**必须同时**改成
+`http://`（否则探针 400 ⇒ 容器被判 unhealthy，实测）。
+
+门禁 **R65** 守着这套基线（`internal/archcheck/iac_security_gate_test.go`），
+变异验证 5/5 命中；`make iac-lint` 已接入 `check-ci`（此前定义了却无人调用）。
+
 ### 多副本写面限制（只读面水平扩展 + 单写主）
 
 > 权威声明：**sproxy 多副本部署仅支持只读面水平扩展；写面只有一个写主（Write Leader）。**

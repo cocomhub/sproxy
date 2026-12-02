@@ -633,7 +633,7 @@ deadcode: prepare ## 列出从 main 不可达的函数（信息性输出，不�
 # 注意：此处用 deadcode-check（失败门禁，带 .deadcodeignore 豁免）而非信息性 deadcode——
 # 两者行为不同（2026-10-02 核查：此前用 deadcode 导致本地/ pre-push 的 check-ci 对死代码
 # 静默放行，CI Lint job 的 deadcode-check 才能拦；保持一致见 .golangci.yml / ci.yml）。
-check-ci: vet lint lint-all lint-web-e2e lint-e2e vet-e2e-submodules check-loopback notest archcheck deadcode-check build-ci test-cover cover-check test-all build-all
+check-ci: vet lint lint-all lint-web-e2e lint-e2e vet-e2e-submodules check-loopback notest archcheck deadcode-check iac-lint build-ci test-cover cover-check test-all build-all
 
 .PHONY: sonar-analyze
 sonar-analyze:
@@ -816,4 +816,7 @@ iac-lint:
 	@grep -q "hpa.enabled" deploy/sproxy-helm/templates/hpa.yaml
 	@grep -q "sensitive" deploy/terraform/modules/sproxy/variables.tf
 	@grep -q "sproxy_run_mode" deploy/ansible/roles/sproxy/defaults/main.yml
+	@grep -q "readOnlyRootFilesystem: true" deploy/sproxy-helm/values.yaml
+	@grep -q "no-new-privileges:true" docker-compose.yml
+	@grep -q "HEALTHCHECK" Dockerfile
 	@echo "OK"
