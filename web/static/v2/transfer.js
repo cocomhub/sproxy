@@ -762,7 +762,12 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeGroupDialog(); } });
     var auto = el('v2-tf-auto');
     if (auto) {
-      auto.addEventListener('click', function () { setAuto(!state.auto); });
+      var toggleAuto = function () { setAuto(!state.auto); };
+      auto.addEventListener('click', toggleAuto);
+      // `role="button"` 只是声明：Enter / Space 必须自己接（否则键盘用户按不动）。
+      auto.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleAuto(); }
+      });
     }
     window.addEventListener('hashchange', function () { if (isActive()) { load(); } });
     if (isActive()) { load(); }
