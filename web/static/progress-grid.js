@@ -252,6 +252,63 @@
     return 'pending';
   }
 
+
+  /**
+   * pgMergeSpans 合并相邻/重叠区间（输入按 offset 升序，cells 形态为 {offset,length,filled}）。
+   *
+   * @param {Array} cells
+   * @param {boolean} cached true=取「有填充」的格；false=取「未填满」的格
+   * @returns {Array<{start:number,end:number}>}
+   *
+   * 与 CLI 侧 `mergeGridSpans` 同一语义（两侧独立实现，但判据必须一致：
+   * cached 用 filled>0、missing 用 filled<length）。
+   */
+  function pgMergeSpans(cells, cached) {
+    var out = [];
+    (Array.isArray(cells) ? cells : []).forEach(function (c) {
+      var len = num(c && c.length);
+      var filled = num(c && c.filled);
+      if (cached && filled <= 0) { return; }
+      if (!cached && filled >= len) { return; }
+      var start = num(c && c.offset);
+      var end = start + len;
+      if (out.length > 0 && out[out.length - 1].end >= start) {
+        if (end > out[out.length - 1].end) { out[out.length - 1].end = end; }
+        return;
+      }
+      out.push({ start: start, end: end });
+    });
+    return out;
+  }
+
+  /**
+   * pgMissingRanges 返回「未缓存区间」列表（按最小长度过滤碎片），最多 limit 段。
+   *
+   * @param {Array} cells
+   * @param {number} minBytes 最小段长（0=不过滤）
+   * @param {number} [limit] 最多返回段数（默认 8；超出时 `truncated` 为 true 并给出总段数）
+   * @returns {{spans:Array, total:number, truncated:boolean}}
+   */
+  function pgMissingRanges(cells, minBytes, limit) {
+    var minLen = num(minBytes);
+    var maxShown = Math.max(1, Math.floor(num(limit) || 8));
+    var merged = pgMergeSpans(cells, false).filter(function (s) {
+      return (s.end - s.start) >= minLen;
+    });
+    return {
+      spans: merged.slice(0, maxShown),
+      total: merged.length,
+      truncated: merged.length > maxShown
+    };
+  }
+
+  /** pgSpanText 区间文案：`4.0 MiB–8.0 MiB（4.0 MiB）`。 */
+  function pgSpanText(span) {
+    var s = span || {};
+    return pgBytes(num(s.start)) + '–' + pgBytes(num(s.end)) +
+      '（' + pgBytes(num(s.end) - num(s.start)) + '）';
+  }
+
   var API = {
     pgBytes: pgBytes,
     pgLegend: pgLegend,
@@ -263,7 +320,10 @@
     pgShortPath: pgShortPath,
     pgRender: pgRender,
     pgFromChunks: pgFromChunks,
-    pgChunkState: pgChunkState
+    pgChunkState: pgChunkState,
+    pgMergeSpans: pgMergeSpans,
+    pgMissingRanges: pgMissingRanges,
+    pgSpanText: pgSpanText
   };
   if (typeof globalThis !== 'undefined') { globalThis.progressGrid = API; }
   if (typeof module !== 'undefined' && module.exports) {
@@ -279,5 +339,8 @@
     module.exports.pgRender = pgRender;
     module.exports.pgFromChunks = pgFromChunks;
     module.exports.pgChunkState = pgChunkState;
+    module.exports.pgMergeSpans = pgMergeSpans;
+    module.exports.pgMissingRanges = pgMissingRanges;
+    module.exports.pgSpanText = pgSpanText;
   }
 })();

@@ -17,6 +17,9 @@ import {
   pgShortPath,
   pgFromChunks,
   pgChunkState,
+  pgMergeSpans,
+  pgMissingRanges,
+  pgSpanText,
 } from './progress-grid.js';
 
 const mib = 1024 * 1024;
@@ -159,4 +162,39 @@ test('pgFromChunks：单元带结构化 chunk/source/phase（消费者不靠 not
   assert.equal(g.cells[0].chunk, 7);
   assert.equal(g.cells[0].source, 'acct');
   assert.equal(g.cells[0].phase, 'downloading');
+});
+
+test('pgMergeSpans：已缓存/缺失两视角共用同一合并（相邻+重叠）', () => {
+  const cells = [
+    { offset: 0, length: 10, filled: 10 },
+    { offset: 10, length: 10, filled: 5 }, // 相邻且有填充 ⇒ cache 视角合并
+    { offset: 20, length: 10, filled: 10 },
+  ];
+  assert.deepEqual(pgMergeSpans(cells, true), [{ start: 0, end: 30 }]);
+  // 缺失视角：只有 [10,20) 未填满。
+  assert.deepEqual(pgMergeSpans(cells, false), [{ start: 10, end: 20 }]);
+});
+
+test('pgMissingRanges：最小长度过滤 + 段数上限 + 长度文案', () => {
+  const mib = 1024 * 1024;
+  const cells = [
+    { offset: 0, length: 4 * mib, filled: 4 * mib },
+    { offset: 4 * mib, length: 4 * mib, filled: 0 },
+    { offset: 8 * mib, length: 4 * mib, filled: 4 * mib },
+    { offset: 12 * mib, length: 4 * mib, filled: 0 },
+  ];
+  const r = pgMissingRanges(cells, 1, 8);
+  assert.equal(r.total, 2);
+  assert.equal(r.truncated, false);
+  assert.deepEqual(r.spans.map((s) => [s.start, s.end]), [[4 * mib, 8 * mib], [12 * mib, 16 * mib]]);
+  assert.equal(pgSpanText(r.spans[0]), '4.0 MiB–8.0 MiB（4.0 MiB）');
+  // minBytes=8MiB ⇒ 两段 4MiB 都被过滤。
+  assert.equal(pgMissingRanges(cells, 8 * mib, 8).total, 0);
+  // 超过上限 ⇒ truncated 且 total 保留真实段数。
+  const many = [];
+  for (let i = 0; i < 12; i++) { many.push({ offset: i * 2 * mib, length: mib, filled: 0 }); }
+  const capped = pgMissingRanges(many, 0, 8);
+  assert.equal(capped.spans.length, 8);
+  assert.equal(capped.total, 12);
+  assert.equal(capped.truncated, true);
 });
