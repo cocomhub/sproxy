@@ -1261,3 +1261,42 @@ func (s *shortRangeFS) OpenRangeRead(ctx context.Context, p string, off, size in
 	}
 	return io.NopCloser(bytes.NewReader(data[off:stop])), nil
 }
+
+// TestOpenRangeRead_NoRangeInnerCachesOnlyRequestedSpan 锁定「底层无区间能力」时的落盘
+// 语义：窗口回源必须**按需截取**后落盘，绝不能把整文件读的全部字节当成窗口条目。
+//
+// 缺陷场景（2026-12-02）：inner 未实现 RangeReader 时 fetchSegment 整文件读并跳过前缀，
+// 若调用方拿到远超窗口的字节而不裁剪，`storePart` 会把整份内容（可能几百 MiB）记为
+// 一个 4 MiB 窗口的 clean 条目 ⇒ 记账/淘汰/配额全部失真，且窗口读命中会读到越界数据。
+func TestOpenRangeRead_NoRangeInnerCachesOnlyRequestedSpan(t *testing.T) {
+	t.Parallel()
+	const p = "alice/user/videos/a.bin"
+	// 3 个窗口 + 100 字节：请求落在 W1，验证落盘窗口条目大小 = 窗口跨度而非整文件。
+	data := bytes.Repeat([]byte{0x33}, int(3*testWindow+100))
+	inner := newFakeFS(map[string][]byte{p: data}) // 未实现 RangeReader
+	pool := newCachePool(t, 8*testWindow)
+	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
+
+	got := readRange(t, f, p, testWindow+10, 32)
+	if !bytes.Equal(got, data[testWindow+10:testWindow+42]) {
+		t.Fatal("区间内容与源不一致")
+	}
+	partRef := cache.EntryRef{Owner: "alice", Volume: "v", Path: p,
+		Part: &cache.Part{Window: 1, Off: testWindow, End: 2 * testWindow}}
+	e, ok := pool.Lookup(partRef)
+	if !ok {
+		t.Fatal("应落 W1 窗口条目")
+	}
+	if e.Size != testWindow {
+		t.Fatalf("窗口条目大小 = %d，期望恰好一个窗口 %d（整文件字节被当成窗口 ⇒ 记账失真）",
+			e.Size, testWindow)
+	}
+	// 窗口条目内容必须是该窗口的原字节（越界数据不得进入缓存）。
+	gotAll, rerr := readLocal(t, pool, partRef)
+	if rerr != nil {
+		t.Fatalf("读窗口条目物理内容: %v", rerr)
+	}
+	if int64(len(gotAll)) != testWindow || gotAll[0] != data[testWindow] {
+		t.Fatalf("窗口条目内容错误：len=%d", len(gotAll))
+	}
+}
