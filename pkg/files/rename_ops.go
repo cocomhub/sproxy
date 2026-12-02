@@ -487,6 +487,9 @@ func (s *Service) renameDirInHome(ctx context.Context, a renameHomeArgs) error {
 
 	s.renameDirMetaSubtree(a)
 	s.renameDirChecksumPrefix(a, files)
+	// 目录改名同样要搬版本子树：`version/<owner>/<dirRel>/<file>/<id>` 整棵随
+	// `version/<owner>/<dirRel>` 一起改名（与文件改名同一实现）。
+	s.renameVersionDirs(a)
 	s.transferDirQuota(ctx, a, files)
 	return nil
 }
@@ -707,5 +710,46 @@ func (s *Service) renameChecksumIndex(a renameHomeArgs) {
 		if rerr := a.root.Rename(fromMeta, toMeta); rerr != nil {
 			a.logger.Warn("重命名联动 meta 失败", "from", fromMeta, "to", toMeta, "error", rerr)
 		}
+	}
+	// 版本桶（`version/<owner>/<rel>/`）同样按**路径**存储 ⇒ 必须随主文件改名，
+	// 否则新路径查不到历史版本（用户以为版本丢了）、旧路径版本成为孤儿（只能等
+	// `versioning.retention` 按龄清理）。对**目录**改名时，本函数把整个版本子树一起搬走。
+	s.renameVersionDirs(a)
+}
+
+// renameVersionDirs 把旧路径的版本目录改名到新路径（best-effort）。
+//
+// 只在**同一租户根**内改名（`versionDirLocations` 已按 owner 视图定位；版本字节不跨卷
+// 迁移——跨卷 move 保持同 rel，故版本仍可在原卷按 rel 命中）。失败只 Warn 不阻断改名：
+// 最坏情况退回"版本留在旧路径"（与修复前行为一致，无新增数据丢失）。
+func (s *Service) renameVersionDirs(a renameHomeArgs) {
+	for _, loc := range s.versionDirLocations(a.owner, a.from) {
+		s.renameOneVersionDir(loc, a)
+	}
+}
+
+// renameOneVersionDir 迁移**单个卷**上的版本目录（拆出以控制认知复杂度）。
+func (s *Service) renameOneVersionDir(loc *VersionLocation, a renameHomeArgs) {
+	if loc == nil || loc.Tenant == nil || loc.Tenant.Root() == nil {
+		return
+	}
+	fromVer, ok := loc.Tenant.FeatureRel("version", a.from)
+	if !ok {
+		return
+	}
+	toVer, ok := loc.Tenant.FeatureRel("version", a.to)
+	if !ok {
+		return
+	}
+	root := loc.Tenant.Root()
+	if dir := path.Dir(toVer); dir != "." && dir != "" {
+		if mkErr := root.MkdirAll(dir, 0o755); mkErr != nil {
+			a.logger.Warn("版本目录迁移：创建目标父目录失败", "dir", dir, "error", mkErr)
+			return
+		}
+	}
+	if rerr := root.Rename(fromVer, toVer); rerr != nil {
+		a.logger.Warn("版本目录迁移失败（保留旧路径版本，不影响改名）",
+			"volume", loc.VolumeName, "from", fromVer, "to", toVer, "error", rerr)
 	}
 }
