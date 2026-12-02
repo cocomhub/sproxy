@@ -181,7 +181,7 @@ func (c *capHolder) RemovePendingReconcile(p string) error {
 }
 
 // TestBlobReconcileWiring_存量扫描登记为事项 锁定 2026-12-02 新增的存量路径：
-// `scanUnreliableAndReport` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
+// `scanUnreliablePlans` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
 func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
 	t.Parallel()
 	var got [][2]string
@@ -191,7 +191,7 @@ func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
 	capA := &fakeReconcileCap{scanKeys: []string{"jav/x.bin", "jav/y.bin"}}
 	w.register("volA", capA)
 
-	n := w.scanUnreliableAndReport(context.Background(), map[string]string{"volA": "jav"})
+	n := w.scanUnreliablePlans(context.Background(), []reconcileScanPlan{{Volume: "volA", Prefix: "jav", Via: "volA"}})
 	if n != 2 {
 		t.Fatalf("应登记 2 条，实际 %d", n)
 	}
@@ -211,7 +211,7 @@ func TestBlobReconcileWiring_未配置前缀不扫(t *testing.T) {
 	w := newBlobReconcileWiring(nil)
 	w.register("volA", capA)
 
-	if n := w.scanUnreliableAndReport(context.Background(), map[string]string{}); n != 0 {
+	if n := w.scanUnreliablePlans(context.Background(), nil); n != 0 {
 		t.Fatalf("未配置前缀不得扫描，实际登记 %d 条", n)
 	}
 }

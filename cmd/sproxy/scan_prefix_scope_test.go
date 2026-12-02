@@ -17,7 +17,7 @@ func TestReconcileScanPresets_底层卷支持(t *testing.T) {
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{"reconcile_scan_prefix": "s/root"}},
 	}}
-	got := reconcileScanPresets(cfg, "mydisk")
+	got, _ := reconcileScanPresetsWithProblems(cfg, "mydisk")
 	if len(got) != 1 {
 		t.Fatalf("应返回 1 条执行计划，实际 %d：%+v", len(got), got)
 	}
@@ -42,7 +42,7 @@ func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T) {
 			"reconcile_scan_prefix": "ctr0",
 		}},
 	}}
-	got := reconcileScanPresets(cfg, "")
+	got, _ := reconcileScanPresetsWithProblems(cfg, "")
 	if len(got) != 1 {
 		t.Fatalf("应翻译成 1 条执行计划，实际 %d：%+v", len(got), got)
 	}
@@ -62,7 +62,7 @@ func TestReconcileScanPresets_包装卷与基础卷同前缀去重(t *testing.T)
 			"reconcile_scan_prefix": "ctr0",
 		}},
 	}}
-	got := reconcileScanPresets(cfg, "")
+	got, _ := reconcileScanPresetsWithProblems(cfg, "")
 	if len(got) != 1 {
 		t.Fatalf("相同 (卷,前缀) 必须去重，实际 %d 条：%+v", len(got), got)
 	}

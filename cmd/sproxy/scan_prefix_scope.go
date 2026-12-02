@@ -30,14 +30,6 @@ func (p reconcileScanPlan) dedupKey() string {
 	return p.Volume + "\x00" + p.Prefix + "\x00" + p.Via
 }
 
-// reconcileScanPresets 返回按卷聚合的扫描前缀（供 `startReconcileUnreliableScan` 使用）。
-//
-// 兼容旧签名语义：只列出前缀非空的计划，按 (卷, 前缀) 去重。
-func reconcileScanPresets(cfg *config.Config, onlyVolume string) []reconcileScanPlan {
-	plans, _ := reconcileScanPresetsWithProblems(cfg, onlyVolume)
-	return plans
-}
-
 // reconcileScanPresetsWithProblems 解析各卷的 `extra.reconcile_scan_prefix`，返回
 // 扫描执行计划 + **配置问题**（用户配在了不支持该能力的卷上等）。
 //

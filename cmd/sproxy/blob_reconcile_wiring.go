@@ -183,23 +183,6 @@ func (w *blobReconcileWiring) scanAndReport() (reported, skipped int) {
 	return reported, skipped
 }
 
-// scanUnreliableAndReport 扫描各卷**存量**「远端 md5 不可靠」对象并登记为事项
-// （2026-12-02；用户要求「用 sproxy 自动修复」）。
-//
-// 为什么不复用 `scanAndReport`：后者只遍历 `PendingReconcile()`（**上传时保留的本地副本**），
-// 而存量对象没有副本 ⇒ 必须走「扫描 → 登记 → 执行器调 RepairOne（自带读回）」。
-//
-// prefix 为空 ⇒ 跳过该卷（**不做全卷猜测**：卷根路径必须由装配层显式给出）。
-func (w *blobReconcileWiring) scanUnreliableAndReport(ctx context.Context, prefixByVolume map[string]string) (reported int) {
-	if w == nil {
-		return 0
-	}
-	for volume, cap := range w.capsSnapshot() {
-		reported += w.scanOneVolume(ctx, volume, cap, prefixByVolume[volume])
-	}
-	return reported
-}
-
 // scanUnreliablePlans 按**执行计划**扫描（2026-12-02 新增）：每条计划指定执行卷、前缀
 // 与配置来源卷（`Via`；配在包装卷如 secretdata 上时 ≠ 执行卷，仅用于日志定位）。
 //
