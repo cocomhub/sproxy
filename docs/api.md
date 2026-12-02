@@ -1899,6 +1899,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
    "entries": 12, "unresolved": 0}]}
 ```
 
+- `cached_bytes` / `coverage_bp` 是**并集**口径（与单文件网格 `covered` 逐字节相等）；
+- `size_lower_bound: true` 表示 `size` 只是**下界**：无解析器的卷上若只有**满窗**部分条目，
+  文件真实长度未知（满窗只能证明「至少到窗口末端」）⇒ `coverage_bp` 是**高估**，按「≥」解读；
+  出现**末端窗口**（窗口条目字节数 < 窗口跨度）时文件末端精确可知，不置该字段。
+
 - `coverage_bp` 是覆盖率（万分比）；`entries` 是映射到该文件的物理条目数；
 - `unresolved` 是无法映射的条目数（原因见单文件端点；这类条目会以「物理路径自身」为行保留，
   **不静默隐藏**）；
