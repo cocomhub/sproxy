@@ -317,7 +317,8 @@ func TestParseBinaryMeta_SingleBlockDifferentPathRejected(t *testing.T) {
 	}
 }
 
-// TestParseBinaryMeta_MD5Unreliable 带括号注记的 md5 行标记为非权威（EXT-2）。
+// TestParseBinaryMeta_MD5Unreliable `md5 (可能不正确)` 标记为非权威（EXT-2）。
+// 注：`md5 (截图请打码)` **不算**不可靠（见 TestParseBinaryMeta_ScreenshotNoteIsReliable）。
 func TestParseBinaryMeta_MD5Unreliable(t *testing.T) {
 	t.Parallel()
 	m, err := parseBinaryMeta([]byte(metaOutputFile), "/downList.tgz")
@@ -419,4 +420,56 @@ func writeNotFoundScript(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// TestParseBinaryMeta_ScreenshotNoteIsReliable 锁定（2026-12-02 真机验证发现）：
+// `md5 (截图请打码)` **不代表 md5 不可靠**——它只是 CLI 的安全提示（要求截图时打码），
+// md5 值本身是**权威整文件 md5**。
+//
+// 实测证据（某个含 7 个 blob 的容器）：
+//
+//	md5 (可能不正确) <hex>   ← 真不可靠（分片上传后百度未重算）
+//	md5 (截图请打码) <hex>   ← 可靠！某 <4MiB 未分片对象
+//
+// 旧实现 `len(val) >= 2 ⇒ MD5Unreliable = true` 把两者都判为不可靠 ⇒
+// `RepairUnreliableMD5` 的 Bad 数虚高（7 vs 实际 4）并对健康对象做无谓重传。
+func TestParseBinaryMeta_ScreenshotNoteIsReliable(t *testing.T) {
+	t.Parallel()
+	m, err := parseBinaryMeta([]byte(metaOutputTwo), "/test.cocoma")
+	if err != nil {
+		t.Fatalf("parseBinaryMeta: %v", err)
+	}
+	if m.ETag != "66eb57fb6e8a6f4f5cd2c094990a23ba" {
+		t.Fatalf("md5 hex 应被取到: %+v", m)
+	}
+	if m.MD5Unreliable {
+		t.Fatal("`md5 (截图请打码)` 只是安全提示，**不代表 md5 不可靠**（实测该文件 <4MiB 未分片，md5 权威）")
+	}
+}
+
+// TestApplyBinaryMetaLine_MD5NoteVariants 表驱动锁定各种注记的判定：
+// 只有明确表达「可能不正确」的注记才标记 MD5Unreliable。
+func TestApplyBinaryMetaLine_MD5NoteVariants(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		line string
+		want bool
+		desc string
+	}{
+		{"  md5 (可能不正确)  00000000000000000000000000000001  ", true, "明确标注不可靠"},
+		{"  md5 (截图请打码)  66eb57fb6e8a6f4f5cd2c094990a23ba  ", false, "仅安全提示，md5 权威"},
+		{"  md5  66eb57fb6e8a6f4f5cd2c094990a23ba  ", false, "无注记 ⇒ 权威"},
+	}
+	for _, c := range cases {
+		var m ObjectMeta
+		if ok := applyBinaryMetaLine(&m, c.line); !ok {
+			t.Fatalf("%s：应识别为 md5 行", c.desc)
+		}
+		if m.MD5Unreliable != c.want {
+			t.Fatalf("%s：MD5Unreliable=%v want %v", c.desc, m.MD5Unreliable, c.want)
+		}
+		if m.ETag == "" {
+			t.Fatalf("%s：md5 hex 必须被取到", c.desc)
+		}
+	}
 }
