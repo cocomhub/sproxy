@@ -65,7 +65,7 @@ func TestRouteLabelCardinalityCap(t *testing.T) {
 	t.Parallel()
 	m := NewMetrics()
 	// 4096 条互不相同的「实例路径」——必须全部折叠到 other。
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		m.RecordRouteRequest(RouteLabelFor("/s/"+itoa(i)), 200, time.Millisecond)
 	}
 	seen := map[string]bool{}
@@ -78,7 +78,7 @@ func TestRouteLabelCardinalityCap(t *testing.T) {
 	}
 	// /s/<token> 经收敛后已归一为 /s/*（正确行为），故这里用**不做收敛**的调用
 	// 验证基数闸门本身：直接喂 500 条不同 route。
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		m.RecordRouteRequest("raw-"+itoa(i), 200, time.Millisecond)
 	}
 	seen = map[string]bool{}
@@ -96,7 +96,7 @@ func TestRouteLabelCardinalityDoesNotDropKnownRoutes(t *testing.T) {
 	t.Parallel()
 	m := NewMetrics()
 	m.RecordRouteRequest("/api/files", 200, time.Millisecond) // 先登记已知路由
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		m.RecordRouteRequest(RouteLabelFor("/x/"+itoa(i)), 200, time.Millisecond)
 	}
 	m.RecordRouteRequest("/api/files", 200, time.Millisecond) // 再来一次必须仍计入自己
