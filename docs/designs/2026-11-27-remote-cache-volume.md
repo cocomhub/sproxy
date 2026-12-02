@@ -75,7 +75,7 @@ SPDX-License-Identifier: Apache-2.0
 | F9 | `secretdata` 内容缓存四套：块明文内存 64 MiB、窗口密文内存 256 MiB、span 磁盘 512 MiB、stage 窗口磁盘 | `blocklet_cache.go:22`、`window_blob_cache.go:27`、`span_disk_cache.go:52`、`stage_downloader.go:52` |
 | F10 | 现有 span 磁盘缓存**只缓存密文**（关键安全约束）；窗口键含精确区间曾导致实测 3.9x 远端放大，故引入 `alignSpanToWindow`（4 MiB 对齐） | `span_disk_cache.go:13`、`erasure.go:438-441`、`erasure.go:591` |
 | F11 | 主下载路径：有 `RangeReader` 的卷走 `RangeSeeker`（4 MiB 窗口反复 `OpenRangeRead`，永不发起整文件请求）；否则 `StreamSeeker`（seek 时丢弃前缀） | `pkg/server/external_source.go:80-92`、`pkg/sync/range_seek.go` |
-| F12 | webdav/sftp/ftp/s3 **未实现** `RangeReader`；secretdata/baidupcs/cluster/federated 实现 | 各 FS 实现 |
+| F12 | webdav/sftp/ftp **未实现** `RangeReader`；secretdata/baidupcs/cluster/federated/**s3**（2026-12-02）实现 | 各 FS 实现 |
 | F13 | `volumestate` 是 list/checksum 派生值的**唯一**缓存提供方（R40） | `pkg/volumestate/doc.go`、`internal/archcheck/list_cache_gate_test.go` |
 | F14 | 透明装饰器必须实现 `sync.DecoratorCapabilities` 全量转发，且必须实现 `Inner()`（`Innermost`/`TrueUsageOf`/`stateGenOf` 依赖） | `pkg/sync/decorator_capabilities.go:30`、`pkg/sync/staging_gate.go:31`、`capacity/trueusage.go:51`、`volumestate/wrap.go:206` |
 | F15 | 卷键空间是 `<owner>/<bucket>/...`；`volume.BucketOf` 是结构判定唯一入口；内部桶（meta/trash/version/chunk/audit-archive…）不得当用户内容 | `pkg/volume/volume_path.go:325`、`pkg/storage` |
