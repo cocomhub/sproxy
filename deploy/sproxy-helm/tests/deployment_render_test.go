@@ -185,3 +185,21 @@ func numbered(s string) string {
 	}
 	return b.String()
 }
+
+// TestHelmChart_RendersContainerSecurityContext 锁定渲染后的容器安全上下文
+// （2026-12，设计 §4.4）：`values.securityContext.container` 必须真的被渲染进容器，
+// 而不是只躺在 values.yaml 里（「配置了但没接上」是本仓反复出现的缺陷形态）。
+func TestHelmChart_RendersContainerSecurityContext(t *testing.T) {
+	t.Parallel()
+	rendered := render(t, readTemplate(t, "templates/deployment.yaml"), tmplValues(t))
+	for _, want := range []string{
+		"readOnlyRootFilesystem: true",
+		"allowPrivilegeEscalation: false",
+		"drop:",
+		"mountPath: /tmp",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("渲染后的 deployment 缺少 %q（安全上下文未接线？）\n%s", want, numbered(rendered))
+		}
+	}
+}

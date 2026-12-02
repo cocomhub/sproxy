@@ -41,6 +41,15 @@ services:
       start_period: 10s
     # 以非 root 运行（镜像内已建 sproxy 用户）
     user: "sproxy:sproxy"
+    # 容器加固（roadmap 4.4）：禁止提权 + 丢弃全部 capability + 只读根文件系统
+    # （/app/storage 与 /tmp 单独挂载为可写，见 volumes）。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     # 生产建议：持久卷限制（示例 10GiB）
     # deploy:
     #   resources:

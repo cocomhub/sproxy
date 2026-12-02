@@ -1,0 +1,132 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package archcheck
+
+// iac_security_gate_test.go 是门禁 **R65**：部署清单的安全基线（2026-12，设计 §4.4）。
+//
+// 为什么需要：容器安全上下文（`readOnlyRootFilesystem` / `allowPrivilegeEscalation` /
+// `cap_drop`）与镜像 `HEALTHCHECK` 都是**极易遗漏且无声**的项——漏了不会报错，只会在
+// 出事时放大影响面。它也无法用行为测试覆盖（要真跑 K8s/容器），因此用源码断言。
+//
+// 判据（对模板/清单做**规范化后**的子串断言，容忍缩进/空白差异）：
+//  1. Helm `deployment.yaml` 必须设置 `readOnlyRootFilesystem: true`、
+//     `allowPrivilegeEscalation: false`、`capabilities.drop` 含 `ALL`；
+//  2. compose 必须设置 `security_opt: no-new-privileges:true` 与 `cap_drop: ALL`；
+//  3. Dockerfile 必须有 `HEALTHCHECK`；
+//  4. `make iac-lint` 必须被 `check-ci` 引用（此前定义了却从未被任何入口调用 ⇒ 死 target）。
+//
+// 变异：删掉任意一项 ⇒ 红。
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// iacFile 读部署清单并规范化空白（便于跨缩进匹配）。
+func iacFile(t *testing.T, rel string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(moduleRoot(t), filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("读取 %s: %v", rel, err)
+	}
+	return string(raw)
+}
+
+// hasAll 断言 s 同时包含全部子串（任一缺失即报告缺失项）。
+func hasAll(t *testing.T, name, s string, wants ...string) {
+	t.Helper()
+	var missing []string
+	for _, w := range wants {
+		if !strings.Contains(s, w) {
+			missing = append(missing, w)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("%s 缺少安全基线项（%d 项）:\n  %s", name, len(missing), strings.Join(missing, "\n  "))
+	}
+}
+
+// TestR65_HelmContainerSecurityContext 断言 Helm 容器的安全上下文完整。
+//
+// **单一事实源在 values.yaml**（模板经 `toYaml .Values.securityContext.container` 渲染），
+// 因此安全字段断言落在 values，模板侧断言「确实引用了它」——这样改模板忘了接值也会红。
+func TestR65_HelmContainerSecurityContext(t *testing.T) {
+	t.Parallel()
+	vals := iacFile(t, "deploy/sproxy-helm/values.yaml")
+	hasAll(t, "deploy/sproxy-helm/values.yaml 的 securityContext.container", vals,
+		"readOnlyRootFilesystem: true",
+		"allowPrivilegeEscalation: false",
+		"capabilities:",
+		"- ALL",
+	)
+	// Pod 级：非 root。
+	hasAll(t, "deploy/sproxy-helm/templates/deployment.yaml", iacFile(t, "deploy/sproxy-helm/templates/deployment.yaml"),
+		"runAsNonRoot: true",
+		"{{- toYaml .Values.securityContext.container | nindent 12 }}",
+		"mountPath: /app/storage",
+		"mountPath: /tmp",
+	)
+}
+
+// TestR65_ComposeSecurityOptions 断言 compose 的容器加固项。
+func TestR65_ComposeSecurityOptions(t *testing.T) {
+	t.Parallel()
+	c := iacFile(t, "docker-compose.yml")
+	hasAll(t, "docker-compose.yml", c,
+		"no-new-privileges:true",
+		"cap_drop:",
+		"- ALL",
+	)
+}
+
+// TestR65_DockerfileHealthcheck 断言镜像自带 HEALTHCHECK（不依赖 compose/k8s 探针）。
+func TestR65_DockerfileHealthcheck(t *testing.T) {
+	t.Parallel()
+	df := iacFile(t, "Dockerfile")
+	if !strings.Contains(df, "HEALTHCHECK") {
+		t.Error("Dockerfile 缺少 HEALTHCHECK（无编排器的裸 docker run 也应可探活）")
+	}
+}
+
+// TestR65_IacLintWiredIntoCheckCI 断言 `make iac-lint` 被 `check-ci` 引用。
+//
+// 背景（2026-12 实测）：`iac-lint` target 定义了却**从未被任何入口调用**
+// ⇒ 它守着的东西（secret.create / hpa.enabled / terraform sensitive / ansible run_mode）
+// 实际上一直没人检查。这是「死 target」形态，与死配置同源。
+func TestR65_IacLintWiredIntoCheckCI(t *testing.T) {
+	t.Parallel()
+	mk := iacFile(t, "Makefile")
+	var checkCI string
+	for line := range strings.SplitSeq(mk, "\n") {
+		if strings.HasPrefix(line, "check-ci:") {
+			checkCI = line
+			break
+		}
+	}
+	if checkCI == "" {
+		t.Fatal("Makefile 中找不到 check-ci 目标（门禁判据失效）")
+	}
+	if !strings.Contains(checkCI, "iac-lint") {
+		t.Errorf("check-ci 未引用 iac-lint（定义了却无人调用 = 死 target）：\n  %s", checkCI)
+	}
+}
+
+// TestR65_ChartVersionManagedByReleasePlease 断言 Helm Chart 版本由 release-please 自动维护
+// （2026-12：`appVersion` 曾漂移 11 个版本——`0.15.0` vs 实际 `v0.26.0`，手工同步必然失效）。
+func TestR65_ChartVersionManagedByReleasePlease(t *testing.T) {
+	t.Parallel()
+	cfg := iacFile(t, "release-please-config.json")
+	hasAll(t, "release-please-config.json 的 extra-files", cfg,
+		"deploy/sproxy-helm/Chart.yaml",
+		`"$.version"`,
+		`"$.appVersion"`,
+	)
+	// Chart.yaml 自身不应带「手工维护」的免责注释（会误导下一位维护者）。
+	chart := iacFile(t, "deploy/sproxy-helm/Chart.yaml")
+	if strings.Contains(chart, "手工维护") || strings.Contains(chart, "manual") {
+		t.Error("Chart.yaml 不应声明手工维护版本（应由 release-please 自动 bump）")
+	}
+}

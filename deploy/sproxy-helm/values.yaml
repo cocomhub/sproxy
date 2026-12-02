@@ -69,6 +69,19 @@ persistence:
 tls:
   enabled: false
 
+# 容器安全上下文（roadmap 4.4 加固基线）。默认**最严**：只读根文件系统、禁止提权、
+# 丢弃全部 capabilities。若确实需要写临时目录/特权（极少见），在 values 里显式放宽——
+# 放宽应由部署方明确决定，而不是默认敞开。
+securityContext:
+  container:
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
 # 资源配置
 resources:
   requests:

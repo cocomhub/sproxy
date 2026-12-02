@@ -25,6 +25,11 @@ EXPOSE 18083
 ENV SPROXY_ADDR=:18083
 ENV SPROXY_STORAGE_ROOT=/app/storage
 
-VOLUME ["/app/storage"]
+VOLUME ["/app/storage", "/tmp"]
+
+# 健康检查：无编排器（裸 docker run）时也能探活。内置 TLS 默认开启 ⇒ 用 https +
+# --no-check-certificate（自签证书）；若部署时设了 SPROXY_TLS_ENABLED=false，
+# 该探针会失败——请同时覆盖此 HEALTHCHECK（见 docs/deploy.md）。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget --no-check-certificate -qO- https://127.0.0.1:18083/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/sproxy"]
