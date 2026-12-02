@@ -1,0 +1,142 @@
+<!--
+Copyright 2026 The Cocomhub Authors. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# CI 高耗时步骤的深度剖析（2026-12-02）
+
+> 上一轮（[ci-optimization-summary.md](./ci-optimization-summary.md)）讲的是**流程/结构**优化：
+> wall 830s → 494s。本文回答另一个问题：**剩下的时间是「测试太多 / CPU 占用大」的真实成本，
+> 还是「测试用例本身有问题」造成的浪费？**
+>
+> 结论先说：**是真实计算成本，不是用例缺陷 —— 但其中约一半是「测试用了生产级 KDF 强度」
+> 这个可以（且应该）改的取舍**。下面全部为实测数据。
+
+## 1. 方法
+
+```bash
+# 同机（20 核开发机）用 GOMAXPROCS=4 模拟 CI ubuntu-latest 的 4 核
+go test -count=1 -race -cpu 4 -cpuprofile cpu.out ./pkg/volume/secretdata/
+go tool pprof -top -cum cpu.out        # 累计归因
+go tool pprof -top cpu.out             # 自身耗时（flat）
+```
+
+对比矩阵（同一台机器、同一份代码，只改一个变量）：
+
+| 变量 | 用途 |
+| --- | --- |
+| `-race` vs 无 | 量化 race 检测器成本 |
+| 真实 scrypt vs `mockkdf`（HKDF） | 量化 KDF 成本 |
+| `-parallel 1/4/16` | 判断「并行度是否已饱和」 |
+| 单例 `-run '^TestX$'` | 判断「单条用例是否异常」 |
+
+## 2. 核心数据：secretdata 包（`Test Heavy (race)`，CI p50 229s）
+
+### 2.1 四个变体的 wall（本机 4 核，全包 415 个测试）
+
+| 配置 | wall | 相对 |
+| --- | --- | --- |
+| 无 race | **51s** | 基准 |
+| **-race（= CI 现状）** | **205s** | +154s |
+| -race + mock KDF | **93s** | −112s（vs 205s） |
+| -parallel 1 / 4 / 16 | 385s / 151s / 147s | 并行到 4 已饱和 |
+
+### 2.2 CPU 归因（profile 总 792.97 CPU-秒 ÷ wall 205s = **3.9×**）
+
+**3.9× 意味着 4 核已经打满**：不是「在等待」，是真的在算。
+
+| 项 | CPU-秒 | 占比（of 793） |
+| --- | --- | --- |
+| `runtime._ExternalCode`（syscall / IO） | **308.4** | 38.9% |
+| `scrypt`（`smix`/`blockMix`/`salsaXOR` 合计） | **~160** | ~20% |
+| race 运行时（`racecall`+`racecalladdr`+`raceread`+`racewrite`） | **~160** | ~20% |
+| 其余（hash/GC/调度） | ~165 | 余 |
+
+### 2.3 KDF 是最大单点：**4429 次 scrypt 派生**
+
+在 `shardseal.DeriveKey` 加了临时计数器（仅分析，未提交）跑全包：**4429 次**。
+
+- 每次 **25.9ms**（profile：`DeriveKey` 累计 114.9 CPU-秒 / 4429）
+- ⇒ **115 CPU-秒**，占全包 CPU 的 14.5%，且是全包 **wall 的 56%**
+- 交叉验证：把 KDF 换成 `mockkdf`（HKDF ≈ µs）后 wall 205s → **93s**（−112s，与 115 CPU-秒吻合）
+
+### 2.4 这些 KDF 调用的来源（关键！）
+
+`pkg/volume/secretdata` 已有 `deriveCache`（LRU 64，同 salt 只派生一次），**但它救不了**：
+
+| 来源 | 说明 |
+| --- | --- |
+| **每文件随机盐** | 生产设计要求每文件独立盐 ⇒ 每写一个文件就是一次新派生（缓存必然 miss） |
+| **容器 meta 加密** | 每次 `ensureContainer`/`encryptMetaBlob` 还各再一次 `deriveBytes` |
+| **测试构造 65 处未指定 `Algorithm`** | 手写 `Options{...}` 的 163 处里有 **65 处**没写 `Algorithm:` ⇒ 走**生产默认档 scrypt（N=2^14）**，而不是包内已有的轻量 `testAlgo` |
+
+**这就是"用例问题"的准确形态**：不是断言写错，而是**测试替身选择不当** ——
+包内已有 `mockkdf`（`testAlgo`，注释明确写着"仅派生轻量化，加密仍走真实 AES-GCM"），
+但 65 个用例仍用默认档去测「配额 / 列举 / 改名 / 审计 / 索引」这类**与 KDF 强度无关**的行为。
+
+### 2.5 但**不能**一刀切改成 mock —— 有 10 个用例必须用真实 scrypt
+
+做了一次**全量替换实验**（16 个文件 37 处 `Options` 全部注入 `Algorithm: testAlgo`）后跑全包：
+**wall 228s → 93s，但恰好 10 个用例失败**：
+
+```
+TestNewFS_AlgorithmResolutionFailFast              ← 断言「空算法默认 version=5 收敛档」
+TestDeterministic_GoldenTree                       ← golden 目录树逐字节比对
+TestDeterministic_SameNameDifferentParentsIdentical ← 断言「同名目录在不同父下 meta 密文完全一致」
+TestDeterministic_SameContentDifferentPathsShareChunk
+TestDeterministic_DedupPoolParity / BackendIndependent / OperationSequenceParity
+TestDeterministic_RestartParity / TwoVolumesSameSecretAreByteIdentical / ErasureParity
+```
+
+⇒ 这 10 个正是**"加密确定性与算法档位"的守门用例**，必须保留真实 scrypt。
+
+**精确口径**：65 处未指定 `Algorithm` 的用例中，**实测只有 10 处**在替换后失败 ⇒
+**其余 55 处可安全换 mock**（不是按名字猜，是按"替换后是否红"实测出来的）。
+所以正确做法是**按用例语义分类**，而不是全量替换（见 §5）。
+
+## 3. 同类问题的第二处：`pkg/server` 的封装卷夹具
+
+`pkg/server` 的 23 个封装卷用例（`TestWrapper*`）走 `nestedSecretWrapper.Build`
+→ `secretdata.NewBackend(...)` **未指定 Algorithm** ⇒ 真实 scrypt。
+
+| 配置 | wall |
+| --- | --- |
+| `-race` | **43.5s** |
+| `-race` + mock KDF | **25.3s**（−42%） |
+| 无 race | 17.1s |
+
+这些用例测的是「配额记账 / 根目录列举 / 移动 / 软删」**与 KDF 无关**的链路 ⇒ 换成 mock 是安全的
+（只影响派生速度，AES-GCM 仍真实）。
+
+## 4. 结论：是真实成本，但有一半是可以省掉的真实成本
+
+| 问题 | 回答（有数据） |
+| --- | --- |
+| 测试数量太多？ | **是，但不是主因**。secretdata 415 个用例 sum 2022s，但并行度 13.8× ⇒ 单条平均只有 0.5s |
+| CPU 占用大是真耗时？ | **是**。CPU 总 793s / wall 205s = **3.9×**（4 核打满），`-parallel 4→16` 无改善（151→147s）|
+| 用例有问题？ | **部分是**：65 处 `Options` 用了生产默认 KDF 档，其中**约 55 处与被测行为无关**（配额/列举/改名/审计/索引），可以且应该用包内已有的 `mockkdf`。另有 10 处必须保留真实 scrypt |
+| 有「固定等待」类浪费吗？ | **基本没有**。包内 18 个串行用例合计仅 8s；最慢单例单跑 38s 是真实 IO+scrypt，不是 sleep |
+| race 检测器值不值这个钱？ | **值**，但要知道它占 **~20% CPU / +154s wall**（51s→205s）。这是本仓"竞态检出"的唯一手段，不建议删 |
+
+## 5. 可落地的改进（按收益/风险排序）
+
+| # | 改动 | 预期收益 | 风险 |
+| --- | --- | --- | --- |
+| 1 | `pkg/server` 的 `nestedSecretWrapper.Build` 用 `mockkdf` | `Test Heavy Server (race)` p50 168s → ~130s；`(windows)` 同步 | 低（该夹具不测 KDF） |
+| 2 | `pkg/volume/secretdata` 中 **55 处**与 KDF 无关的 `Options` 补 `Algorithm: testAlgo` | 全包 205s → **~120s**（估算：115 CPU-秒 × 55/65） | 中（需逐条确认断言不涉算法档位） |
+| 3 | 保留 10 个「确定性/档位」用例的真实 scrypt，并在文件头写明「此处必须真实 KDF」 | — | 无（防回归） |
+| 4 | 把「测试不得使用生产默认 KDF 档」做成 archcheck 门禁（白名单 10 处） | 防回潮 | 低 |
+
+> **不做**：进一步降低生产默认档（N=2^14）—— 那是安全参数，已被用户 2026-10-03 明确裁定。
+
+## 6. 复盘：这一轮之前为什么没发现
+
+前 9 轮都在看 **job 级 / 包级**耗时（`ok  pkg 228s`），把 229s 当成"这个包就是慢"，
+直接导致两次错误决策：
+
+1. `Test Heavy` 拆两段（#1444）→ 后来发现打包内并行已饱和（#1472 关闭）；
+2. 反复尝试"拆 job"来摊薄它。
+
+**教训**：**包级耗时必须再往下钻一层到 CPU profile + 单例计时**。
+如果第 1 轮就先看 profile，会立刻看到 `scrypt` 占 20% CPU、4429 次派生，
+就不会把精力花在拆 job 上（拆 10 次 job 也省不掉 115 CPU-秒的计算）。
