@@ -67,6 +67,7 @@ type runtime struct {
 	contentLocator VolumeContentLocator
 	retrySleep     func(time.Duration)  // 外部卷转存重试退避 sleep（测试注入 0 等待）
 	quotaWait      func() time.Duration // 配额排队等待上限（nil = quota.DefaultWaitTimeout 30s）
+	searchRemote   func() bool          // 远端卷递归搜索开关（nil ⇒ 关闭）
 }
 
 // waitTimeout 返回配额排队等待上限（注入的 fn 优先；nil = quota.DefaultWaitTimeout 30s）。
@@ -79,6 +80,12 @@ func (rt runtime) waitTimeout() time.Duration {
 		}
 	}
 	return quota.DefaultWaitTimeout
+}
+
+// searchRemoteEnabled 报告是否允许对**远端卷**做递归搜索（`volume_state.search_remote`）。
+// 未注入或返回 false ⇒ 关闭（默认；搜索只查本地卷）。
+func (rt runtime) searchRemoteEnabled() bool {
+	return rt.searchRemote != nil && rt.searchRemote()
 }
 
 // contentIndexEnabled 返回内容索引开关（供索引容器构造时读取）。
@@ -193,6 +200,7 @@ func newRuntime(tenants TenantResolver, cfg config) runtime {
 		ledger:         cfg.ledger,
 		chunkSizeFn:    cfg.chunkSize,
 		uploadLimit:    cfg.uploadLimit,
+		searchRemote:   cfg.searchRemote,
 		versioning:     cfg.versioning,
 		chunked:        cfg.chunked,
 		dedup:          cfg.dedup,

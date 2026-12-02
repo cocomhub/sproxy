@@ -185,3 +185,60 @@ func TestTierWarm_PromoteWarmOnRead(t *testing.T) {
 		t.Fatalf("warm 回迁后 warm 卷不应再有 warm.txt")
 	}
 }
+
+// TestTierWarm_WarmThresholdNotHotThreshold 钉住**warm 档降级用 MaxAgeWarm，而非 hot 阈值**。
+//
+// 2026-12 接线审计发现 `tierThresholds` 的 warm 分支残留一处变异标记：
+//
+//	maxAge = policy.MaxAgeHot // MUT2
+//
+// ⇒ `max_age_warm` 配置永不生效，warm→cold 提前到 hot 阈值就触发。既有用例无法发现：
+// `TwoStageDowngrade` 第二次回拨 2h（> 两个阈值都成立），`IndependentThreshold` 只
+// scanOnce 一次（单次扫描只做一级降级，不会级联 warm→cold）。
+//
+// 本用例：回拨 2 分钟（> MaxAgeHot=1min，但 < MaxAgeWarm=1h）后**连续两次** scan，
+// 断言第二次仍留在 warm（阈值未达）。若 warm 档误用 hot 阈值，第二次会降到 cold ⇒ 红。
+func TestTierWarm_WarmThresholdNotHotThreshold(t *testing.T) {
+	t.Parallel()
+	baseURL, cfgPtr := newTestServerWithAllRoutes(t, func(cfg *Config) {
+		*cfg = *tierWarmVolsCfg(t.TempDir())
+		cfg.TierPolicy = TierPolicyConfig{
+			Interval:    time.Hour,
+			MaxAgeHot:   time.Minute, // hot → warm：超 1 分钟
+			MinSizeHot:  10,
+			MaxAgeWarm:  time.Hour, // warm → cold：超 1 小时（**不得**被 hot 阈值替代）
+			MinSizeWarm: 10,
+		}
+	})
+	uploadTierFile(t, baseURL, "default", "keep-warm.txt", strings.Repeat("k", 100))
+
+	h := registeredHandlersFrom(t, cfgPtr)
+	rt := h.tenantFor("")
+	abs, _ := rt.Root().Abs("user/keep-warm.txt")
+	if err := os.Chtimes(abs, time.Now().Add(-2*time.Minute), time.Now().Add(-2*time.Minute)); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
+	tm := newTierManager(h, time.Hour)
+	tm.scanOnce() // hot → warm
+	warmTnt := h.volumeTenant("warm1", "")
+	if _, err := warmTnt.Root().Stat("user/keep-warm.txt"); err != nil {
+		t.Fatalf("第一次 scan 应降级到 warm，stat err: %v", err)
+	}
+
+	// 显式把 warm 卷内的 mtime 回拨 2 分钟（> hot 阈值 1min、< warm 阈值 1h）：
+	// 不依赖「迁移是否保留 mtime」，让判据只取决于 warm 档用的是哪个阈值。
+	warmAbs, _ := warmTnt.Root().Abs("user/keep-warm.txt")
+	if err := os.Chtimes(warmAbs, time.Now().Add(-2*time.Minute), time.Now().Add(-2*time.Minute)); err != nil {
+		t.Fatalf("Chtimes(warm): %v", err)
+	}
+
+	tm.scanOnce() // warm 阈值（1h）未达 ⇒ 不得再降 cold
+	coldTnt := h.volumeTenant("cold1", "")
+	if _, err := coldTnt.Root().Stat("user/keep-warm.txt"); err == nil {
+		t.Fatal("warm 档误用了 hot 阈值（MaxAgeWarm 未接线）：2 分钟不应降到 cold")
+	}
+	if _, err := warmTnt.Root().Stat("user/keep-warm.txt"); err != nil {
+		t.Fatalf("第二次 scan 后应仍在 warm，stat err: %v", err)
+	}
+}

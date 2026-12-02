@@ -26,6 +26,10 @@ func searchEnv(t *testing.T) (*dirsEnv, *viewListSet, *fakeExternalVolume) {
 	if !ok {
 		t.Fatal("env.viewList 未设置为 *viewListSet")
 	}
+	// 远端卷递归搜索是**显式开关**（volume_state.search_remote，默认关闭）：
+	// 本文件的用例都在验证「开启后的聚合语义」，故这里显式打开并重建服务。
+	env.searchRemote = true
+	env.rebuild()
 	return env, vls, ext
 }
 
@@ -151,5 +155,30 @@ func TestSearch_TagSkipsExternalVolumes(t *testing.T) {
 	}
 	if vls.calls != before {
 		t.Fatalf("tag 过滤不应遍历外部卷（calls %d → %d）", before, vls.calls)
+	}
+}
+
+// TestSearch_ExternalSkippedByDefault 钉住**默认不搜远端卷**：
+// `volume_state.search_remote` 默认 false（docs/config.md、config.example.yaml 同口径），
+// 因此未开启时即使装配了外部卷也不做递归列举（递归列举 = 全量远端往返，成本高）。
+//
+// 背景（2026-12 接线审计）：实现曾经**无条件**搜索外部卷，配置项形同虚设。
+func TestSearch_ExternalSkippedByDefault(t *testing.T) {
+	t.Parallel()
+	env, _, ext := searchEnv(t)
+	env.searchRemote = false // 默认值：关闭
+	env.rebuild()
+
+	ext.tree[""] = []ExternalEntry{{Name: "ext-only.txt", Size: 7}}
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "ext-only"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(res.Files) != 0 {
+		t.Fatalf("默认应不搜远端卷，命中=%d（%+v）", len(res.Files), res.Files)
+	}
+	// fake 用 gotRel 记录最近一次 ListDir 的 rel（未调用时 Load() 为 nil）。
+	if got := ext.gotRel.Load(); got != nil {
+		t.Fatalf("默认应不列举远端卷，实际列举 rel=%v", got)
 	}
 }

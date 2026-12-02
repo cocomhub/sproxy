@@ -276,6 +276,9 @@ type config struct {
 	contentLocator VolumeContentLocator
 	retrySleep     func(time.Duration)  // 外部卷转存重试退避 sleep（测试注入：可 0 化/可推进假时钟）
 	quotaWait      func() time.Duration // 配额排队等待上限（nil = DefaultWaitTimeout 30s）
+	// searchRemote 是「是否对远端卷做递归搜索」的开关（来自 volume_state.search_remote）。
+	// nil/返回 false ⇒ 搜索只查本地卷（默认，与文档声明一致）。
+	searchRemote func() bool
 }
 
 // WithRetrySleep 注入外部卷转存重试的退避等待函数（默认 time.Sleep）。
@@ -366,6 +369,16 @@ func WithChunkSize(fn func() int64) Option {
 // fn 返回 <=0 时回落 internal/size.UploadBodyLimit（1 GiB 默认，零回归）。
 func WithUploadBodyLimit(fn func() int64) Option {
 	return func(c *config) { c.uploadLimit = fn }
+}
+
+// WithSearchRemote 注入「是否对远端卷做递归搜索」开关（`volume_state.search_remote`）。
+//
+// 为什么需要如实接线（2026-12 接线审计）：该配置项在 docs/config.md 与
+// config.example.yaml 里声明为「默认 false，只在明确需要时开启（递归列举 = 全量远端往返）」，
+// 但实现里 appendExternalVolumeHits 曾**无条件**执行外部卷搜索 ⇒ 配置配了也不生效，
+// 且用户无法关闭这项高成本行为。
+func WithSearchRemote(fn func() bool) Option {
+	return func(c *config) { c.searchRemote = fn }
 }
 
 // WithMetaLimit 覆盖文件自定义元数据（FileMeta.Extra）最大字节数。
