@@ -276,7 +276,7 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 **实测**（本机）：三平台 `build-ci` 串行 2m34s + `build-all` 38s —— 单 step 即可覆盖，
 不再需要矩阵。
 
-## 12. 第八轮（仅基线记录）：2026-12-02 实测，未改 workflow
+## 11. 第八轮（仅基线记录）：2026-12-02 实测，未改 workflow
 
 本轮目标是把 CI 关键路径再压一档，但实测后判断**当前风险/收益比不佳**，只记录基线，不改 workflow。
 
@@ -315,7 +315,51 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 3. 对比 3 个 run 的 wall 与排队量，再决定是否动第二组；
 4. 任何改动后必须确认 `Test Heavy*` 未逼近 `timeout-minutes`。
 
-## 11. 复用手法
+## 12. 第九轮：删掉 test job 里重复的 `go vet`（实测等价 + 省 med 38–40s/job）
+
+**先证明"重复"，再删。**
+
+### 等价性实测
+
+往 `pkg/server` 注入一个 printf 参数不匹配的临时文件，两个门禁同时报错：
+
+```
+go vet ./pkg/server/          → zz_vetprobe.go:7:22: fmt.Sprintf format %d has arg "not-a-number" of wrong type string
+golangci-lint run ./pkg/server → zz_vetprobe.go:7:22: printf: fmt.Sprintf format %d ... (govet)
+```
+
+且 `.golangci.yml` 的 `govet` **额外开了 `shadow`**（比裸 `go vet` 更严）⇒ `Lint` job 的
+`golangci-lint` **严格覆盖** `make vet`；`test` / `test-windows` 里的 `go vet` 步骤是纯重复。
+
+**还要证明「windows-only 文件不会漏」**（否则删 windows job 的 vet 就丢了覆盖）——实测两轮：
+
+1. 在 `pkg/leader/lock_windows.go`（`//go:build windows`）注入 printf 错误 ⇒ 在 **ubuntu 上**跑
+   `golangci-lint run ./pkg/leader/` **照样报**（`govet`）——golangci-lint 会分析全部 build tag 的
+   文件，不受 host GOOS 限制；
+2. 在子 module `pkg/volume/ext/baidupcs/exec_group_windows.go` 注入同类错误 ⇒ 在该 module 目录内
+   跑 `golangci-lint run ./...` **也报**（`make lint-all` 逐 module 执行）。
+
+⇒ `Lint` job（`golangci-lint ./...` + `make lint-all`）已完整承担 windows-only 文件的 vet 覆盖，
+`test-windows` 的 `go vet` 可安全删除。
+
+### 实测收益（CI 最近 15 run 的 `go vet` 步骤）
+
+| 平台 | min | med | max |
+| --- | --- | --- | --- |
+| ubuntu | 15s | **38s** | 47s |
+| windows | 0s | **40s** | 47s |
+
+删掉后 `test`（p50 118s）与 `test-windows`（p50 158s）各少一个步骤；**门禁强度不变**
+（Lint 是必检项且更严）。
+
+### 本轮**没做**的（附数据）
+
+`Test Heavy (race)`（单包 secretdata，p50 229s）按用例二分：本机 `-cpu 4` 全包 608s、402 用例
+sum **7156s**（并行度已高）；贪心二分两半各 3578s，A 组（220 例）单跑 **293s** ⇒ 拆两 job 各
+~290s，与现在单 job 229s **无收益**（同 §12 教训：包内并行已饱和）。且最慢单例
+`TestInspect_TraceTree_NodeBudget` 单跑 1m30s 是造 200 文件后遍历的**真实工作量**，无"纯浪费"。
+
+## 13. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。
@@ -327,3 +371,4 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
   必须红（实测已命中）。
 - **别只看总时长**：`-race` 与 `-coverprofile` 都改变 go test 缓存 key，第二遍必重跑
   （`docs/archive/ci-throughput-optimization-series.md` §关键认知 1）。
+

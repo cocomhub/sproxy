@@ -156,8 +156,8 @@ jobs:
       - name: prepare (buildmeta embed)
         run: make prepare
 
-      - name: go vet
-        run: make vet
+      # go vet 已由 Lint job 的 golangci-lint（govet analyzer，且额外开了 shadow）覆盖：
+      # 实测注入 printf 参数不匹配 ⇒ 两者同时报错。此处不再重复跑（各 job 省 med 38s / max 47s）。
 
       # 全量测试 + 覆盖**一次产出**（TEST_COVER_PROFILE 由 make test 透传 -coverprofile：
       # -race 与 -cover 同进程完成）——不再跑第二遍全量。#862 曾用「make test + 单独
@@ -216,8 +216,7 @@ jobs:
       - name: prepare (buildmeta embed)
         run: make prepare
 
-      - name: go vet
-        run: make vet
+      # go vet 已由 Lint job 的 golangci-lint（govet analyzer + shadow）覆盖，不重复跑（省 med 40s）。
 
       - name: go test (no-race, heavy packages excluded)
         # GOTEST_TIMEOUT 20m：2 核 runner 全量超时缓解（同 Test (ubuntu) job 注记）。
