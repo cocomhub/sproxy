@@ -550,23 +550,64 @@ var (
 
 // VerifyMany 转发批量校验（透明装饰器必须转发，否则上层 `AssertBatchVerifier` 恒 false）。
 //
-// 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
-// 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
-// **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+// **必须做键空间映射**（2026-12-02，与 PrefixFS 同型缺陷）：本层的键语义是调用方视图
+// `<owner>/<bucket>/<rel>`，底层是 `<declOwner>/<bucket>/<sub>/<rel>`。裸透传会让底层按
+// **缺 sub/owner 映射的 key** 去查 ⇒ 全部 not found ⇒ 上层读成「对象不可见」⇒ 只退避不计
+// 失败 ⇒ **永不收敛**。映射失败（键非法/owner 不符/非保留桶）的项按 **Invisible + Reason**
+// 逐项标记（fail-closed，不静默成功）。结果里的 `Item.Key` 必须还原成调用方键。
+//
+// 底层未实现该能力 ⇒ 返回 **nil**：调用方已有「结果长度与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」
+// 的防御分支。**不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
 func (o *ownerFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
 	bv, ok := o.FS.(syncpkg.BatchVerifier)
 	if !ok {
 		return nil
 	}
-	return bv.VerifyMany(ctx, items)
+	if len(items) == 0 {
+		return bv.VerifyMany(ctx, items)
+	}
+	mapped := make([]syncpkg.VerifyItem, 0, len(items))
+	idx := make([]int, 0, len(items))
+	out := make([]syncpkg.VerifyResult, len(items))
+	for i, it := range items {
+		k, kerr := o.key(it.Key)
+		if kerr != nil {
+			// 键不可映射（非法/越权）⇒ 该项判不可见，带上原因（不静默、不伪造 mismatch）。
+			out[i] = syncpkg.VerifyResult{Item: it, State: syncpkg.VerifyInvisible, Reason: kerr.Error()}
+			continue
+		}
+		it.Key = k
+		mapped = append(mapped, it)
+		idx = append(idx, i)
+	}
+	if len(mapped) == 0 {
+		return out
+	}
+	res := bv.VerifyMany(ctx, mapped)
+	if len(res) != len(mapped) {
+		return nil // 长度不符 ⇒ 调用方按「无法判定」处置
+	}
+	for j := range res {
+		i := idx[j]
+		res[j].Item.Key = items[i].Key
+		out[i] = res[j]
+	}
+	return out
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+//
+// 同样必须映射键空间（见 VerifyMany 注释）：裸透传会把刷新打到**不存在**的路径 ⇒ 恒失败。
 func (o *ownerFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
 	rr, ok := o.FS.(syncpkg.RapidRefresher)
 	if !ok {
 		return false, fmt.Errorf("ownerFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
 	}
+	k, kerr := o.key(item.Key)
+	if kerr != nil {
+		return false, kerr
+	}
+	item.Key = k
 	return rr.RapidRefresh(ctx, item)
 }
 

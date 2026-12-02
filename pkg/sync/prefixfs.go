@@ -364,6 +364,14 @@ var (
 
 // VerifyMany 转发批量校验（透明装饰器必须转发，否则上层 `AssertBatchVerifier` 恒 false）。
 //
+// **必须做键空间映射**（2026-12-02 现网缺陷修复）：本类型的键语义是「相对 Prefix 的视图键」，
+// 底层看到的是桶键 `<Prefix><视图键>`。裸透传会让底层按**缺 prefix 的 key** 去查 ⇒ 全部 not found
+// ⇒ 上层读成「对象不可见」⇒ 只退避不计失败 ⇒ **永不收敛**（实测 254 条 `blob_pending_verify`
+// 停在 attempts=2 一个多月，`secretdata` 的 inner 正是 `enclosure.FS`（内嵌本类型，prefix="s/")）。
+//
+// 映射成对：进 `Key()`、出 `strip()`（`Item.Key` 必须还原成视图键，否则调用方的 items 与
+// 结果对不上号——调用方按 **index** 关联）。
+//
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
@@ -372,15 +380,34 @@ func (p *PrefixFS) VerifyMany(ctx context.Context, items []VerifyItem) []VerifyR
 	if !ok {
 		return nil
 	}
-	return bv.VerifyMany(ctx, items)
+	if len(items) == 0 {
+		return bv.VerifyMany(ctx, items)
+	}
+	mapped := make([]VerifyItem, len(items))
+	for i, it := range items {
+		mapped[i] = it
+		mapped[i].Key = p.Key(it.Key)
+	}
+	out := bv.VerifyMany(ctx, mapped)
+	if len(out) != len(items) {
+		return out // 长度不符由调用方按「无法判定」处置，不在此伪造
+	}
+	for i := range out {
+		out[i].Item.Key = items[i].Key
+	}
+	return out
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+//
+// 同样必须映射键空间（见 VerifyMany 注释）：裸透传会把刷新打到**不存在**的路径 ⇒ 恒失败 ⇒
+// 调用方无谓回落整文件重传（性能白损）。
 func (p *PrefixFS) RapidRefresh(ctx context.Context, item VerifyItem) (bool, error) {
 	rr, ok := p.FS.(RapidRefresher)
 	if !ok {
 		return false, fmt.Errorf("PrefixFS: 底层未实现 RapidRefresh: %w", ErrUnsupported)
 	}
+	item.Key = p.Key(item.Key)
 	return rr.RapidRefresh(ctx, item)
 }
 
@@ -389,38 +416,80 @@ func (p *PrefixFS) RapidRefresh(ctx context.Context, item VerifyItem) (bool, err
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+//
+// **键空间映射**（2026-12-02）：`rel` 是视图键 ⇒ 进 `Key()`，返回结构里的 `Rel` /
+// `RealPath` 是视图侧展示值 ⇒ 出 `strip()`。裸透传会让 trace 显示**错的容器链**
+// （实测：真实 8 层容器只显示 2 层，把排查引向「索引与云端不一致」的错方向）。
 func (p *PrefixFS) Trace(ctx context.Context, rel string, mode InspectMode) (*PathTrace, error) {
-	if f, ok := any(p.FS).(StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
+	f, ok := any(p.FS).(StorageInspector)
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	return nil, ErrUnsupported
+	out, err := f.Trace(ctx, p.Key(rel), mode)
+	if err != nil {
+		return nil, err
+	}
+	return p.stripTrace(out), nil
 }
 
 func (p *PrefixFS) Explain(ctx context.Context, realRel string, mode InspectMode) (*RealExplanation, error) {
-	if f, ok := any(p.FS).(StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
+	f, ok := any(p.FS).(StorageInspector)
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	return nil, ErrUnsupported
+	out, err := f.Explain(ctx, p.Key(realRel), mode)
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		out.RealPath = p.strip(out.RealPath)
+	}
+	return out, nil
 }
 
 func (p *PrefixFS) TraceTree(ctx context.Context, rel string, depth int, mode InspectMode) (*PathTrace, error) {
-	if f, ok := any(p.FS).(TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
+	f, ok := any(p.FS).(TreeInspector)
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	return nil, ErrUnsupported
+	out, err := f.TraceTree(ctx, p.Key(rel), depth, mode)
+	if err != nil {
+		return nil, err
+	}
+	return p.stripTrace(out), nil
+}
+
+// stripTrace 把 trace 结果里的视图键字段剥回视图命名空间（递归处理子树）。
+func (p *PrefixFS) stripTrace(t *PathTrace) *PathTrace {
+	if t == nil {
+		return nil
+	}
+	t.Rel = p.strip(t.Rel)
+	for i := range t.Containers {
+		t.Containers[i].RealPath = p.strip(t.Containers[i].RealPath)
+	}
+	for i := range t.Children {
+		t.Children[i] = *p.stripTrace(&t.Children[i])
+	}
+	return t
 }
 
 // ---- 目录 meta 清理能力转发（2026-11-12 能力下沉 pkg/sync 后必须转发）----
 //
 // 与审查能力同口径（见上）：装饰器不实现 ⇒ 上层 `fs.(DirMetaCleaner)` 断言恒 false ⇒
 // **静默降级**（把"底层能清理残留"误判为"不支持"）。底层未实现 ⇒ ErrUnsupported。
-// 容器路径**原样**下探（与同层 Trace/Explain 同口径）：入参由领域实现按自身键空间给出，
-// 装饰层不重写。
+//
+// **容器路径故意不映射（与 VerifyMany/Trace 不同类，勿“顺手改齐”）**：`container` 是
+// **存储根坐标系下的物理容器路径**（由领域层从 `metaEntry.dirSeg` 直接给出，它们随后就用这份
+// 值去调底层 `Delete`——已在底层坐标系里），**不是**视图相对的对象键。案例（secretdata）：
+// `rename_move.go` 把 `dirSeg` 写进事项 `Path`，执行器把它原样交回本方法，而 secretdata 自身
+// 已实现该方法并在内部经 `s.inner.Delete` 完成映射 ⇒ 此处再套一层 prefix 会造成**双前缀**。
 func (p *PrefixFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(p.FS).(DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
+	c, ok := any(p.FS).(DirMetaCleaner)
+	if !ok {
+		return 0, ErrUnsupported
 	}
-	return 0, ErrUnsupported
+	return c.CleanupStaleDirMeta(ctx, container)
 }
 
 var (
