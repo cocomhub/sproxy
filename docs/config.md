@@ -14,6 +14,12 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 
 配置文件不存在时不报错，仅使用环境变量与默认值。
 
+> ⚠️ **已登记的已知缺口（2026-12-02 实测）**：环境变量覆盖**当前只对 `addr` / `storage_root` 两个键生效**
+> （它们是唯一被 `BindPFlag` 的键）。其余键因 viper 缺少 `SetEnvKeyReplacer` 且未 `SetDefault` 而**不认 env**；
+> 嵌套键的真实 env 名带点（如 `SPROXY_TLS.ENABLED`），shell 无法设置。修复方案与验收见
+> [designs/2026-12-02-infrastructure-hardening](./designs/2026-12-02-infrastructure-hardening.md) §1.1（批次 B1）。
+> 在 B1 落地前，**请勿在该节引用「env 覆盖」作为部署手段**，请用配置文件。
+
 ## 服务端配置（`sproxy.yaml`）
 
 完整字段一览：

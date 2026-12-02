@@ -28,6 +28,14 @@ SPDX-License-Identifier: Apache-2.0
 | [dev-tools.md](./dev-tools.md) | 已入库开发工具（运行中实例全能力冒烟 `tools/e2echeck` / 上传吞吐 `tools/uploadperf` / 变异验证 `make mutcheck` / 回归审计 `make regression-audit`）与「临时程序何时该整合入库」的判据 |
 | [grafana/README.md](./grafana/README.md) | Grafana dashboard 导入说明（`sproxy-dashboard.json`，Prometheus 数据源） |
 
+## 进行中的设计（docs/designs/）
+
+`docs/designs/` 放**尚未落地**的设计/规划；某项落地后把正文收敛进对应的根级权威文档并从该目录删除。
+
+| 设计 | 状态 | 内容 |
+|------|------|------|
+| [2026-12-02-infrastructure-hardening](./designs/2026-12-02-infrastructure-hardening.md) | 规划（未实施） | 基础设施加固：部署面正确性（环境变量/Helm 渲染/探针）、崩溃与请求可观测性、死配置收敛、工程化治理（容器加固/覆盖率/fuzz/超长函数）；含 B1–B8 批次拆分 |
+
 ## 归档
 
 - [docs/archive/](./archive/README.md) — 已实现功能的历史经验沉淀（代码审查方法论 / mesh 演进 / 架构决策 / benchmark CI 稳定性 / 协作规则 / CI 合并流程）
