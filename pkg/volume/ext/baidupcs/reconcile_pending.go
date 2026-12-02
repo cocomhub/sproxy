@@ -425,6 +425,15 @@ type ReconcileCapable interface {
 	PendingReconcile() []PendingReconcile
 	// RemovePendingReconcile 清理已收敛/转人工的副本。
 	RemovePendingReconcile(localCopy string) error
+	// ScanUnreliableMD5 扫描存量「远端 md5 不可靠」对象并返回其 key（**只扫描不修**）。
+	//
+	// 用途（2026-12-02）：存量 blob 没有本地副本，无法走 RetryBlobMD5Reconcile 的
+	// 「保留副本 → 重传」链路。改为**先扫描登记为事项**（issues 的 blob_md5_unconverged），
+	// 由执行器逐条调 RepairOne（自带读回 + 同名覆盖 + 复验）⇒ 自动收敛。
+	//
+	// 实现走 `ListWithMD5`（`ls -l` 一次，实测全卷 8.5 分钟 / 3 万 blob），
+	// 不做 per-file meta（那是 20+ 分钟且跑不完）。
+	ScanUnreliableMD5(ctx context.Context, prefix string) ([]string, error)
 }
 
 // AssertReconcileCapable 断言对象是否具备 blob md5 重试能力。

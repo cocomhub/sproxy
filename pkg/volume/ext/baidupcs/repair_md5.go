@@ -32,8 +32,14 @@ type RepairMD5Options struct {
 	DryRun bool
 	// Limit >0 时最多处理该条数（分批执行的入口）。
 	Limit int
-	// Progress 可选进度回调（每处理完一条调用一次；并发安全由调用方负责）。
+	// Progress 可选进度回调（每处理完一条调用调用一次；并发安全由调用方负责）。
 	Progress func(RepairMD5Progress)
+	// OnlyKeys 非空时**只处理这些 key**（卷内相对路径），跳过枚举。
+	//
+	// 用途：issues 执行器按事项的 `Path`（= 卷内 rel）逐个修复存量 blob ——
+	// 存量对象**没有本地副本**（`RetryBlobMD5Reconcile` 需要副本，故不适用），
+	// 而本路径自带「读回密文 → 同名覆盖 → 复验」，无需副本。
+	OnlyKeys []string
 }
 
 // RepairMD5Progress 是单条处理进度（供 CLI/HTTP 面渲染）。
@@ -75,6 +81,10 @@ func (s *Storage) RepairUnreliableMD5(ctx context.Context, opts RepairMD5Options
 	}
 	var rep RepairMD5Report
 
+	if len(opts.OnlyKeys) > 0 {
+		return s.repairOnlyKeys(ctx, opts)
+	}
+
 	objs, err := s.listAllForRepair(ctx, opts.Prefix)
 	if err != nil {
 		return rep, fmt.Errorf("枚举 %q: %w", opts.Prefix, err)
@@ -94,6 +104,56 @@ func (s *Storage) RepairUnreliableMD5(ctx context.Context, opts RepairMD5Options
 
 	s.repairAll(ctx, bad, opts, &rep)
 	return rep, nil
+}
+
+// repairOnlyKeys 只修复 opts.OnlyKeys 指定的对象（不枚举；供 issues 执行器按 rel 调用）。
+func (s *Storage) repairOnlyKeys(ctx context.Context, opts RepairMD5Options) (RepairMD5Report, error) {
+	var rep RepairMD5Report
+	rep.Scanned = len(opts.OnlyKeys)
+	rep.Bad = len(opts.OnlyKeys)
+	for _, k := range opts.OnlyKeys {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
+		ok, rerr := s.repairOneUnreliableMD5(ctx, k)
+		mergeRepairOne(&rep, ObjectMeta{Key: k}, ok, rerr)
+		if opts.Progress != nil {
+			opts.Progress(RepairMD5Progress{Key: k, Repaired: ok, Reason: errString(rerr)})
+		}
+	}
+	return rep, nil
+}
+
+// ScanUnreliableMD5 扫描 prefix 下**远端 md5 不可靠**的对象 key（只扫描不修）。
+//
+// 与 `RepairUnreliableMD5(DryRun)` 的区别：只返回 key 列表（供装配层登记为事项），
+// 不做任何修复动作。
+func (s *Storage) ScanUnreliableMD5(ctx context.Context, prefix string) ([]string, error) {
+	objs, err := s.listAllForRepair(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	bad := filterUnreliable(objs)
+	out := make([]string, 0, len(bad))
+	for _, o := range bad {
+		out = append(out, o.Key)
+	}
+	return out, nil
+}
+
+// RepairOne 修复**单个**对象（供 issues 执行器调用）：读回密文 → 同名覆盖 → 复验。
+//
+// 与 `RetryBlobMD5Reconcile` 的区别：后者需要**本地副本**（上传时保留的），
+// 而存量对象没有副本 ⇒ 本方法自带「读回」，不依赖副本。
+func (s *Storage) RepairOne(ctx context.Context, key string) error {
+	ok, err := s.repairOneUnreliableMD5(ctx, key)
+	if ok {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("修复后远端 md5 仍不可靠")
 }
 
 // filterUnreliable 只保留「远端 md5 不可靠」的文件条目（目录/可靠对象排除）。

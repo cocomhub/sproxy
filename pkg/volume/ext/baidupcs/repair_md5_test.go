@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -431,5 +432,55 @@ func TestRepairUnreliableMD5_UsesListWithMD5(t *testing.T) {
 	}
 	if f.listWithMD5Calls.Load() == 0 {
 		t.Fatal("必须走 ListWithMD5（ls -l 一次拿全）；走 List 会对每个文件发 meta")
+	}
+}
+
+// TestScanUnreliableMD5_ReturnsOnlyBad 锁定存量扫描（只扫描不修）：
+// 返回的 key 只包含「远端 md5 不可靠」的对象，且**不做任何上传**。
+func TestScanUnreliableMD5_ReturnsOnlyBad(t *testing.T) {
+	t.Parallel()
+	f := newRepairFake()
+	bad1 := f.addFile("/baidu/c/a", "bad1", []byte("x"), true)
+	bad2 := f.addFile("/baidu/c/b", "bad2", []byte("y"), true)
+	good := f.addFile("/baidu/c/a", "good", []byte("z"), false)
+
+	s := newTestStorage(t, f)
+	keys, err := s.ScanUnreliableMD5(context.Background(), "/")
+	if err != nil {
+		t.Fatalf("ScanUnreliableMD5: %v", err)
+	}
+	got := map[string]bool{}
+	for _, k := range keys {
+		got[k] = true
+	}
+	// 返回的是**卷内相对 key**（Storage 会剥掉 root 前缀）。
+	if !got[strings.TrimPrefix(bad1, "/baidu/")] || !got[strings.TrimPrefix(bad2, "/baidu/")] {
+		t.Fatalf("应返回两个 bad key（卷内相对），实际 %v", keys)
+	}
+	if got[strings.TrimPrefix(good, "/baidu/")] {
+		t.Fatal("可靠对象不得出现在扫描结果里")
+	}
+	if f.uploadTimes(bad1) != 0 || f.uploadTimes(bad2) != 0 {
+		t.Fatal("扫描不得上传（只登记，修复交给执行器）")
+	}
+}
+
+// TestRepairOne_WorksWithoutLocalCopy 锁定存量对象的修复路径（2026-12-02）：
+// **存量对象没有本地副本**（`RetryBlobMD5Reconcile` 因此不可用），
+// `RepairOne` 必须自带「读回密文 → 同名覆盖 → 复验」。
+func TestRepairOne_WorksWithoutLocalCopy(t *testing.T) {
+	t.Parallel()
+	f := newRepairFake()
+	p := f.addFile("/baidu/c/a", "blob1", []byte("content"), true)
+
+	s := newTestStorage(t, f)
+	if err := s.RepairOne(context.Background(), strings.TrimPrefix(p, "/baidu/")); err != nil {
+		t.Fatalf("RepairOne（无本地副本）应成功: %v", err)
+	}
+	if f.isUnreliable(p) {
+		t.Fatal("修复后 md5 应可靠")
+	}
+	if string(f.fileData(p)) != "content" {
+		t.Fatalf("内容不得改变，got %q", f.fileData(p))
 	}
 }

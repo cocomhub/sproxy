@@ -20,6 +20,11 @@ type fakeReconcileCap struct {
 	gotRel   string
 	gotCopy  string
 	removed  []string
+	// 存量扫描 / 无副本修复（2026-12-02 新增能力）
+	scanKeys     []string
+	scanErr      error
+	repaired     []string
+	repairOneErr error
 }
 
 func (f *fakeReconcileCap) RetryBlobMD5Reconcile(_ context.Context, key, localCopy string) error {
@@ -30,6 +35,17 @@ func (f *fakeReconcileCap) PendingReconcile() []baidupcs.PendingReconcile { retu
 func (f *fakeReconcileCap) RemovePendingReconcile(localCopy string) error {
 	f.removed = append(f.removed, localCopy)
 	return nil
+}
+
+// ScanUnreliableMD5 实现 2026-12-02 新增的存量扫描能力（本替身默认返回空）。
+func (f *fakeReconcileCap) ScanUnreliableMD5(context.Context, string) ([]string, error) {
+	return f.scanKeys, f.scanErr
+}
+
+// RepairOne 实现「无副本也能修」的路径（2026-12-02）。
+func (f *fakeReconcileCap) RepairOne(_ context.Context, key string) error {
+	f.repaired = append(f.repaired, key)
+	return f.repairOneErr
 }
 
 // TestBlobReconcileWiring_按rel反查副本并路由 锁定接线器的核心契约：
@@ -53,9 +69,12 @@ func TestBlobReconcileWiring_按rel反查副本并路由(t *testing.T) {
 	if err := w.retry(context.Background(), "volX", "jav/a.bin"); err == nil {
 		t.Fatal("未登记卷必须报错")
 	}
-	// rel 无对应副本 ⇒ 错误（无源可传）
-	if err := w.retry(context.Background(), "volA", "jav/missing.bin"); err == nil {
-		t.Fatal("副本不存在必须报错")
+	// rel 无对应副本 ⇒ **回落 RepairOne**（存量对象无副本，自带读回修复；2026-12-02）
+	if err := w.retry(context.Background(), "volA", "jav/missing.bin"); err != nil {
+		t.Fatalf("无副本应回落 RepairOne（存量修复路径），得到 %v", err)
+	}
+	if len(capA.repaired) != 1 || capA.repaired[0] != "jav/missing.bin" {
+		t.Fatalf("应调用 RepairOne(jav/missing.bin)，实际 %v", capA.repaired)
 	}
 	// 能力返回错误 ⇒ 原样上抛（供 issues 退避）
 	capA.retryErr = errors.New("仍未收敛")
@@ -159,4 +178,40 @@ func (c *capHolder) PendingReconcile() []baidupcs.PendingReconcile {
 }
 func (c *capHolder) RemovePendingReconcile(p string) error {
 	return c.fakeReconcileCap.RemovePendingReconcile(p)
+}
+
+// TestBlobReconcileWiring_存量扫描登记为事项 锁定 2026-12-02 新增的存量路径：
+// `scanUnreliableAndReport` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
+func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
+	t.Parallel()
+	var got [][2]string
+	w := newBlobReconcileWiring(func(volume, rel, localCopy string) {
+		got = append(got, [2]string{volume, rel})
+	})
+	capA := &fakeReconcileCap{scanKeys: []string{"jav/x.bin", "jav/y.bin"}}
+	w.register("volA", capA)
+
+	n := w.scanUnreliableAndReport(context.Background(), map[string]string{"volA": "jav"})
+	if n != 2 {
+		t.Fatalf("应登记 2 条，实际 %d", n)
+	}
+	if len(got) != 2 || got[0][1] != "jav/x.bin" || got[1][1] != "jav/y.bin" {
+		t.Fatalf("登记的 key 不符：%v", got)
+	}
+	if got[0][2-1] != "jav/x.bin" {
+		t.Fatalf("volume/rel 错位：%v", got)
+	}
+}
+
+// TestBlobReconcileWiring_未配置前缀不扫 锁定「不猜卷根」：
+// 卷没有显式扫描前缀 ⇒ 不触发扫描（避免扫错子树/误登记）。
+func TestBlobReconcileWiring_未配置前缀不扫(t *testing.T) {
+	t.Parallel()
+	capA := &fakeReconcileCap{scanKeys: []string{"jav/x.bin"}}
+	w := newBlobReconcileWiring(nil)
+	w.register("volA", capA)
+
+	if n := w.scanUnreliableAndReport(context.Background(), map[string]string{}); n != 0 {
+		t.Fatalf("未配置前缀不得扫描，实际登记 %d 条", n)
+	}
 }
