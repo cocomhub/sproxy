@@ -1087,6 +1087,10 @@ type Config struct {
 	// 卷 degraded / 同步失败 / 登录锁定 / checksum 巡检不一致 → 状态机去抖 + 恢复通知
 	// （复用 NotifyCenter 渠道）。
 	Alerts AlertConfig `yaml:"alerts" mapstructure:"alerts"`
+	// SLO 是错误预算配置（滚动窗口内的目标成功率；预算耗尽 ⇒ 停止发布的判据）。
+	// 空 objectives ⇒ 不装配（请求热路径零成本）。与 alerts 互补：alerts 看「现在好不好」，
+	// SLO 看「还剩多少失败额度」。任一 objective 非法会在启动期 fail-closed 拒绝。
+	SLO SLOConfig `yaml:"slo" mapstructure:"slo"`
 	// VerifyInterval 是全仓 checksum 巡检周期任务间隔（roadmap 11.3-⑩）：>0 时经统一
 	// 调度器周期执行（单飞防重入）；0 = 关闭周期任务（默认，零回归——手动 POST /api/verify
 	// 端点恒可用）。

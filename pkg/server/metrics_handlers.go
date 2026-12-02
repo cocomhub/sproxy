@@ -16,6 +16,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/server/slo"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin"
@@ -168,6 +169,8 @@ func (h *Handlers) renderCoreMetrics(b *strings.Builder, m *metrics.Metrics) {
 	metrics.WriteMetric(b, "sproxy_requests_4xx", "counter", "HTTP 4xx requests", m.Requests4XX.Load())
 	metrics.WriteMetric(b, "sproxy_requests_5xx", "counter", "HTTP 5xx requests", m.Requests5XX.Load())
 	m.RenderSLOMetrics(b)
+	// SLO 错误预算（配置驱动；未配置 ⇒ 整组不输出，与 gauge 语义一致）。
+	h.renderErrorBudgetMetrics(b)
 	// per-route 指标（设计 §2.2）：route × class 计数 + 单路由延迟直方图。
 	m.WriteRouteMetrics(b)
 	metrics.WriteMetric(b, "sproxy_bytes_uploaded", "counter", "Total bytes uploaded", m.BytesUploaded.Load())
@@ -467,6 +470,9 @@ func (h *Handlers) metricsMiddleware(next http.Handler) http.Handler {
 		h.metrics.RecordRequestLatency(elapsed)
 		// per-route：**单次加锁**同时完成计数与延迟（两次抢锁曾让全包测试 2× 变慢）。
 		h.metrics.RecordRouteRequest(requestPathLabel(r), mw.statusCode, elapsed)
+		// SLO 错误预算：与 requests/Apdex 同源同口径（5xx 计入失败；nil registry = 空操作）。
+		// 放在 metricsMiddleware 内而不是各 handler 里，保证「每个请求恰好记一次」。
+		h.sloRegistry.Observe(mw.statusCode < http.StatusInternalServerError)
 	})
 }
 
@@ -512,4 +518,63 @@ func cloudTaskActionSamples(m *cloud.CloudMetrics) []metrics.LabeledSample {
 		})
 	}
 	return out
+}
+
+// renderErrorBudgetMetrics 输出 SLO 错误预算（配置 `slo.objectives` 驱动）。
+//
+// 无 SLO 配置 ⇒ 整组不输出（与 gauge 语义一致：指标不存在 = 未启用该能力；
+// 而 counter 需要恒输出 HELP/TYPE 让累计量可发现，所以这里用 WriteGaugeSamplesTyped
+// 而不是 WriteLabeledCounter）。
+//
+// 指标口径与 pkg/server/slo 的 Snapshot 一一对应：
+//   - `sproxy_slo_requests_total{slo}`            窗口内观测总数
+//   - `sproxy_slo_failed_total{slo}`              窗口内失败数（5xx）
+//   - `sproxy_slo_error_budget_total{slo}`        窗口内允许的失败总数
+//   - `sproxy_slo_error_budget_remaining{slo}`    剩余（>=0，烧穿钳到 0）
+//   - `sproxy_slo_error_budget_ratio{slo}`        剩余比例（0..1；无流量 ⇒ 1）
+//   - `sproxy_slo_burn_rate{slo}`                 实际失败率 / 允许失败率（1.0 = 按预算速度）
+//   - `sproxy_slo_objective{slo}`                 目标成功率（0..1，面板画基线用）
+//
+// burn_rate 是最有运维价值的单值：SRE workbook 的多窗口告警直接用它当阈值
+// （如 1h 窗口 14.4 倍 = 1h 内烧掉 2% 的 30 天预算）。它也是「预算耗尽 ⇒ 停止发布」
+// 之外更早的预警信号。
+func (h *Handlers) renderErrorBudgetMetrics(b *strings.Builder) {
+	snaps := h.sloRegistry.Snapshots()
+	if len(snaps) == 0 {
+		return
+	}
+	writeInt := func(name, help, typ string, pick func(slo.Snapshot) int64) {
+		samples := make([]metrics.LabeledSample, 0, len(snaps))
+		for _, s := range snaps {
+			samples = append(samples, metrics.LabeledSample{
+				Labels: `slo="` + metrics.EscapeLabel(s.Name) + `"`,
+				Value:  pick(s),
+			})
+		}
+		metrics.WriteGaugeSamplesTyped(b, name, help, typ, samples)
+	}
+	writeFloat := func(name, help string, pick func(slo.Snapshot) float64) {
+		samples := make([]metrics.LabeledFloatSample, 0, len(snaps))
+		for _, s := range snaps {
+			samples = append(samples, metrics.LabeledFloatSample{
+				Labels: `slo="` + metrics.EscapeLabel(s.Name) + `"`,
+				Value:  pick(s),
+			})
+		}
+		metrics.WriteGaugeSamplesFloat(b, name, help, "gauge", samples)
+	}
+	writeInt("sproxy_slo_requests_total", "Requests observed in the SLO rolling window", "counter",
+		func(s slo.Snapshot) int64 { return s.Total })
+	writeInt("sproxy_slo_failed_total", "Failed requests observed in the SLO rolling window", "counter",
+		func(s slo.Snapshot) int64 { return s.Bad })
+	writeInt("sproxy_slo_error_budget_total", "Allowed failures in the SLO rolling window", "gauge",
+		func(s slo.Snapshot) int64 { return s.Budget })
+	writeInt("sproxy_slo_error_budget_remaining", "Remaining error budget (never negative)", "gauge",
+		func(s slo.Snapshot) int64 { return s.Remaining })
+	writeFloat("sproxy_slo_error_budget_ratio", "Remaining error budget ratio (0..1)",
+		func(s slo.Snapshot) float64 { return s.RemainingRatio })
+	writeFloat("sproxy_slo_burn_rate", "Actual failure rate / allowed failure rate (1.0 = on budget)",
+		func(s slo.Snapshot) float64 { return s.BurnRate })
+	writeFloat("sproxy_slo_objective", "SLO target success rate (0..1)",
+		func(s slo.Snapshot) float64 { return s.Objective })
 }

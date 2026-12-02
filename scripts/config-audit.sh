@@ -97,7 +97,9 @@ fi
 
 count_refs() {
   # 生产外部读取点：`.Field` 形态，排除声明目录与测试文件。
-  git grep -nE "\.$1\b" -- '*.go' 2>/dev/null |
+  # --untracked：新加但还没 git add 的 Go 文件也必须扫（否则「刚写的接线」被当成不存在；
+  # 实测踩到：slo 装配写在未跟踪文件里 ⇒ 误报 Steps 为死配置）。
+  git grep --untracked -nE "\.$1\b" -- '*.go' 2>/dev/null |
     grep -v "^${CONFIG_DIR}/" | grep -v '_test\.go:' | grep -c .
 }
 

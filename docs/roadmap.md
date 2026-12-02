@@ -25,7 +25,7 @@ SPDX-License-Identifier: Apache-2.0
 | 云同步 | 文件级增量 + 双向（`sync both`）+ watch + 块级增量（跨 FS）+ 冲突合并 diff3 + 扇出 + cron | 无 |
 | 跨墙可识别性 | 加密/指纹/pinning/多传输（TCP/WS/QUIC/gRPC/WebRTC）+ 被动伪装 + CDN 前置 + QUIC 0-RTT | 主动混淆（明确不做） |
 | 性能 | 并发分块/断点续传/流式窗口/基准基线门禁/索引/带宽限速/内存观测 | relay 全链路带宽基准（§10.4） |
-| 通知与可观测 | 指标/审计/事件流/追踪 + 通知外发（wecom/serverchan/email/webhook）+ 阈值告警引擎 | SLO 错误预算联动（§10.4） |
+| 通知与可观测 | 指标/审计/事件流/追踪 + 通知外发（wecom/serverchan/email/webhook）+ 阈值告警引擎 | SLO 错误预算→告警联动（§10.4） |
 | mesh 私有组网 | 虚拟 IP/发现/多跳/E2E/联邦卷/出口组/用户态 VPN（`mesh up`） | VPN 真设备 tun/tap（§10.1） |
 
 ---
@@ -298,7 +298,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | 混沌注入扩展 | 集群场景（网络分区/延迟/Kill9）+ e2e 覆盖扩充 | [archive/chaos-testing](./archive/2026-09-24-chaos-testing.md) | P2 |
 | 重复文件发现残余 | 服务端路由 + sclient + metrics（P1 域纯逻辑已落地） | [designs/duplicate-finder](./designs/2026-09-24-duplicate-finder.md) | P2 |
 | sclient 并发批量进度条 | `--progress` 进度条（并发执行已落地） | [archive/sclient-concurrent-batch](./archive/2026-09-24-sclient-concurrent-batch.md) | P2 |
-| SLO 错误预算联动 | 错误预算规则联动 AlertEngine（直方图/Apdex 已落地） | [archive/slo-metrics](./archive/2026-09-24-slo-metrics.md) | P1 |
+| ~~SLO 错误预算~~ | ✅ **已落地**（2026-12）：错误预算计算内核（`pkg/server/slo`，滚动窗口对齐分桶）+ `slo.objectives` 配置 + 7 个 `sproxy_slo_*` 指标；配置非法启动期 fail-closed。预算→AlertEngine 规则联动（`error_budget` source）**未做**（需先定告警阈值多窗口口径，见 §10 备注） | [archive/slo-metrics](./archive/2026-09-24-slo-metrics.md) | P1 |
 | AI 事件流水线残余 | enqueue 落审计 + 周期扫描兜底（#667 主体已落地） | [archive/ai-event-pipeline](./archive/2026-09-24-ai-event-pipeline.md) | P3 |
 | 凭据轮换深化 | 在途 drain / 跨实例协调（热替换已落地） | [archive/credential-rotation](./archive/2026-09-27-credential-rotation.md) | P2 |
 | 多实例协调限流 E2E | `rate_limit.coordinated` 多副本一致性端到端验证 | — | P3 |

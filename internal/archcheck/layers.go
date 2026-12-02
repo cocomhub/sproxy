@@ -210,6 +210,9 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/share": 2,
 	// 运行时指标注册表与渲染（server 作用域）：依赖 tunnel/hub/mux、volume ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/metrics": 2,
+	// SLO 错误预算（server 作用域）：**只依赖标准库** ⇒ G0（与 scheduler 同层，
+	// 便于将来被 cmd/sclient 等消费；当前仅服务端装配使用）。
+	"github.com/cocomhub/sproxy/pkg/server/slo": 0,
 	// checksum 巡检（server 作用域）：依赖 checksum/storage ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/verify": 2,
 	// 待处理事项（用户裁定 2026-11-10）：只依赖标准库 ⇒ 与 verify 同层（G2）。
@@ -305,6 +308,7 @@ var ParentDomain = map[string]string{
 	"github.com/cocomhub/sproxy/pkg/server/ai":          "github.com/cocomhub/sproxy/pkg/server",
 	"github.com/cocomhub/sproxy/pkg/server/share":       "github.com/cocomhub/sproxy/pkg/server",
 	"github.com/cocomhub/sproxy/pkg/server/metrics":     "github.com/cocomhub/sproxy/pkg/server",
+	"github.com/cocomhub/sproxy/pkg/server/slo":         "github.com/cocomhub/sproxy/pkg/server",
 	"github.com/cocomhub/sproxy/pkg/server/verify":      "github.com/cocomhub/sproxy/pkg/server",
 	"github.com/cocomhub/sproxy/pkg/server/ops":         "github.com/cocomhub/sproxy/pkg/server",
 	"github.com/cocomhub/sproxy/pkg/server/alerts":      "github.com/cocomhub/sproxy/pkg/server",

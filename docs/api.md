@@ -1540,6 +1540,58 @@ sproxy_apdex_frustrated_total 1
   `d > 4T` frustrated；`sproxy_apdex = (satisfied + tolerated/2) / total`（total=0 → 0，不 NaN）；
 - 计时口径 = `metricsMiddleware` 包一层 `time.Now()`；`/metrics` 自身请求也计入（如需排除留后续片）。
 
+#### SLO 错误预算（配置 `slo.objectives`；2026-12 新增）
+
+Apdex/p99 回答「**现在好不好**」，错误预算回答「**还剩多少失败额度**」——后者才是发布
+前置条件（预算耗尽 ⇒ 停止发布）。配置示例：
+
+```yaml
+slo:
+  objectives:
+    - name: http_availability
+      objective: 0.999        # 目标成功率（不是允许失败率）
+      window: 720h            # 滚动 30 天；省略 ⇒ 30 天
+      steps: 720              # 分桶数；省略 ⇒ 720（1 小时/桶）
+```
+
+未配置 `slo.objectives` ⇒ 整组指标**不输出**，且请求热路径零成本（nil registry 空操作）。
+任一配置非法（objective 越界 / window 无法解析 / 重名 / steps > 10000）⇒ **启动期 fail-closed
+拒绝**（与 `alerts.rules` 的 source 校验同一策略：不允许「配了但永不生效」）。
+
+```
+# TYPE sproxy_slo_requests_total counter
+sproxy_slo_requests_total{slo="http_availability"} 100000
+# TYPE sproxy_slo_failed_total counter
+sproxy_slo_failed_total{slo="http_availability"} 250
+# TYPE sproxy_slo_error_budget_total gauge
+sproxy_slo_error_budget_total{slo="http_availability"} 100
+# TYPE sproxy_slo_error_budget_remaining gauge
+sproxy_slo_error_budget_remaining{slo="http_availability"} 0
+# TYPE sproxy_slo_error_budget_ratio gauge
+sproxy_slo_error_budget_ratio{slo="http_availability"} 0
+# TYPE sproxy_slo_burn_rate gauge
+sproxy_slo_burn_rate{slo="http_availability"} 2.5
+# TYPE sproxy_slo_objective gauge
+sproxy_slo_objective{slo="http_availability"} 0.999
+```
+
+口径（`pkg/server/slo`，改动须同步两处）：
+
+| 字段 | 定义 |
+| --- | --- |
+| 预算总量 | `(1-objective) × 窗口内请求数`，**向上取整且至少 1**（小额流量也有 1 次容错） |
+| `remaining` | `max(0, 预算 - 失败数)` —— **不为负**（超额烧毁不制造"负预算"歧义） |
+| `ratio` | `remaining / 预算`；无流量 ⇒ **1**（预算未动，不是 NaN） |
+| `burn_rate` | `实际失败率 / 允许失败率`。`1.0` = 正好按预算速度；SRE workbook 的多窗口告警直接用它的阈值（如 1h 窗口 14.4 倍） |
+
+**失败口径**：`statusCode >= 500` 记失败（4xx 是客户端问题，不计服务端失败），与
+`sproxy_requests_5xx` / Apdex 同源（同一处 `metricsMiddleware` 记账，保证每请求恰好一次）。
+
+**窗口精度（已用测试钉住，非缺陷）**：滚动窗口是对齐分桶实现的 ⇒ 有效窗口是
+`(window-step, window]`，每条观测在窗口内停留恰好 `steps` 个 step（**逐桶阶梯式**推进）。
+取舍是内存上界 `O(steps)` 与窗口内预算曲线永不跳变；代价是边界精度等于 `step`
+（30 天/720 桶 ⇒ 1 小时）。
+
 ### GET /debug/pprof/
 
 Go 标准库 pprof 子树：`heap` / `goroutine` / `allocs` / `block` / `mutex` / `cmdline` /
