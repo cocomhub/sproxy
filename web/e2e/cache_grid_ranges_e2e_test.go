@@ -25,7 +25,8 @@ const cacheRangesGridBody = `{"volume":"mydisk","logical_volume":"baidu",
    {"index":2,"offset":8388608,"length":4194304,"filled":0,"state":"pending"},
    {"index":3,"offset":12582912,"length":4194304,"filled":4194304,"state":"done"},
    {"index":4,"offset":16777216,"length":4194304,"filled":0,"state":"pending"},
-   {"index":5,"offset":20971520,"length":4194304,"filled":4194304,"state":"done"}]},
+   {"index":5,"offset":20971520,"length":4194304,"filled":4194304,"state":"done"}],
+  "spans":[{"start":0,"end":8388608},{"start":12582912,"end":16777216},{"start":20971520,"end":25165824}]},
  "unresolved":[]}`
 
 const cacheRangesFilesBody = `{"pool":"ui-pool","total":1,"offset":0,"limit":50,"files":[
@@ -122,7 +123,8 @@ const cacheRangesPartialGridBody = `{"volume":"mydisk","logical_volume":"baidu",
    {"index":0,"offset":0,"length":4194304,"filled":4194304,"state":"done"},
    {"index":1,"offset":4194304,"length":4194304,"filled":1048576,"state":"partial",
     "refs":[{"volume":"mydisk","path":"s/blob","offset":0,"length":1048576,"kind":"window"}]},
-   {"index":2,"offset":8388608,"length":4194304,"filled":0,"state":"pending"}]},
+   {"index":2,"offset":8388608,"length":4194304,"filled":0,"state":"pending"}],
+  "spans":[{"start":0,"end":5242880}]},
  "unresolved":[]}`
 
 // TestCacheGridRanges_PartialCellReportsExactSpan 锁定「已缓存区间」只报**实际填充字节**：

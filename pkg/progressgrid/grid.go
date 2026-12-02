@@ -70,11 +70,23 @@ type Cell struct {
 	Note   string `json:"note,omitempty"`
 }
 
+// Span 是**已缓存的逻辑字节区间**（[Start, End)，升序、互不相邻/重叠）。
+//
+// 为什么必须由服务端给出：`Cell.Filled` 只有字节数、**丢失位置**——格中间命中与前缀
+// 命中无法区分（blocklet 随机落盘时两者都常见）；而 `Ref.Offset` 是**物理内偏移**，
+// 与逻辑坐标不是同一坐标系。客户端拿这两个拼「已缓存区间」必然错（生产实测：已缓存
+// 604–804 MiB 与未缓存 616–624 MiB 重叠）。
+type Span struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
+}
+
 // Grid 是整份文件的网格投影。
 type Grid struct {
 	Total      int64  `json:"total"`
 	Basis      int64  `json:"basis"`
 	Cells      []Cell `json:"cells"`
+	Spans      []Span `json:"spans,omitempty"` // 已缓存的逻辑字节区间（权威口径）
 	Covered    int64  `json:"covered"`
 	CoverageBP int    `json:"coverage_bp"` // 万分比（避免浮点漂移）
 	Truncated  bool   `json:"truncated"`   // 单元数曾超上限 ⇒ basis 被自动放大
@@ -87,6 +99,10 @@ const maxCells = 8192
 //
 // 非并发安全：调用方按请求构建（一次构建一次消费）。
 type Builder struct {
+	// spans 记录每个**已覆盖区间**的逻辑坐标（SetRange 的输入），Finish 时合并去碎片。
+	// 与 cells 并行维护：cells 供网格渲染，spans 供「已缓存区间」摘要（位置精确）。
+	spans []Span
+
 	total int64
 	basis int64
 	cells []Cell
@@ -147,6 +163,7 @@ func (b *Builder) SetRange(offset, length int64, st State, ref *Ref) {
 	if end <= offset {
 		return
 	}
+	b.spans = append(b.spans, Span{Start: offset, End: end})
 	for i := int(offset / b.basis); i < len(b.cells); i++ {
 		c := &b.cells[i]
 		if c.Offset >= end {
@@ -265,11 +282,42 @@ func (b *Builder) Finish() Grid {
 			return c.Refs[x].Offset < c.Refs[y].Offset
 		})
 	}
-	g := Grid{Total: b.total, Basis: b.basis, Cells: b.cells, Covered: covered, Truncated: b.trunc}
+	g := Grid{Total: b.total, Basis: b.basis, Cells: b.cells, Covered: covered,
+		Truncated: b.trunc, Spans: mergeSpans(b.spans)}
 	if b.total > 0 {
 		g.CoverageBP = min(int(covered*10000/b.total), 10000)
 	}
 	return g
+}
+
+// mergeSpans 合并相邻/重叠区间并升序排序（返回新切片，不改输入）。
+//
+// 单位是**逻辑字节**，与 cells 的格边界无关：跨格的连续覆盖必须是一段（否则「已缓存
+// 区间」会被格边界切碎，与「未缓存区间」的段数对不上）。
+func mergeSpans(spans []Span) []Span {
+	if len(spans) == 0 {
+		return nil
+	}
+	cp := make([]Span, len(spans))
+	copy(cp, spans)
+	sort.Slice(cp, func(i, j int) bool {
+		if cp[i].Start != cp[j].Start {
+			return cp[i].Start < cp[j].Start
+		}
+		return cp[i].End < cp[j].End
+	})
+	out := cp[:1]
+	for _, sp := range cp[1:] {
+		last := &out[len(out)-1]
+		if sp.Start <= last.End { // 相邻（<=）或重叠 ⇒ 合并
+			if sp.End > last.End {
+				last.End = sp.End
+			}
+			continue
+		}
+		out = append(out, sp)
+	}
+	return out
 }
 
 // Basis 返回当前生效的单元粒度（可能因超限被放大）。

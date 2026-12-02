@@ -200,7 +200,7 @@ test('pgMissingRanges：最小长度过滤 + 段数上限 + 长度文案', () =>
   assert.equal(capped.truncated, true);
 });
 
-test('pgCachedSpans：partial 格只报实际填充字节（含 refs 精确区间）', () => {
+test('pgCachedSpans：partial 格只报实际填充字节（优先权威 spans）', () => {
   const mib = 1 << 20;
   const kib = 1 << 10;
   // 两格相邻；本应各 4 MiB，但只落了 256 KiB / 512 KiB。
@@ -213,12 +213,15 @@ test('pgCachedSpans：partial 格只报实际填充字节（含 refs 精确区�
     { start: 4 * mib, end: 4 * mib + 512 * kib },
   ]);
 
-  // 有 refs 时按 refs 的逻辑区间精确报告（refs.offset 是**格内**相对偏移）。
+  // 服务端权威 spans 优先（位置精确）；**refs.offset 是物理内偏移**，绝不可当逻辑偏移用。
   const withRefs = [{
     index: 0, offset: 0, length: 4 * mib, filled: 512 * kib, state: 'partial',
     refs: [{ volume: 'v', path: 'blob', offset: 256 * kib, length: 256 * kib }],
   }];
-  assert.deepEqual(pgCachedSpans(withRefs), [{ start: 256 * kib, end: 512 * kib }]);
+  assert.deepEqual(pgCachedSpans(withRefs), [{ start: 0, end: 512 * kib }],
+    '无权威 spans 时应退化为格前缀近似，而不是把 refs 当逻辑区间');
+  assert.deepEqual(pgCachedSpans(withRefs, [{ start: 256 * kib, end: 512 * kib }]),
+    [{ start: 256 * kib, end: 512 * kib }], '有权威 spans 时按其精确报告');
 
   // 不得等同按整格合并（旧行为）。
   assert.notDeepEqual(pgCachedSpans(cells), pgMergeSpans(cells, true));
@@ -242,4 +245,20 @@ test('pgMissingRanges：与已缓存区间互补（partial 格不重复计入缺
       miss.spans.reduce((a, s) => a + (s.end - s.start), 0),
     12 * mib,
   );
+});
+
+test('pgCachedSpans：优先使用服务端权威 grid.spans（refs.offset 是物理偏移，不能当逻辑）', () => {
+  const mib = 1 << 20;
+  const cells = [{
+    index: 0, offset: 0, length: 4 * mib, filled: 2 * mib, state: 'partial',
+    // 物理内偏移 99 MiB —— 若客户端把它当逻辑偏移，会算出完全错误的区间。
+    refs: [{ volume: 'v', path: 'blob', offset: 99 * mib, length: mib }],
+  }];
+  const spans = [{ start: mib, end: 2 * mib }];
+  assert.deepEqual(pgCachedSpans(cells, spans), [{ start: mib, end: 2 * mib }]);
+  // 未提供 spans 时才回退到 cells 推断（此时按格前缀）。
+  assert.deepEqual(pgCachedSpans(cells), [{ start: 0, end: 2 * mib }]);
+  // 缺失区间同样吃权威 spans：0–1 MiB 与 2–4 MiB。
+  assert.deepEqual(pgMissingRanges(cells, 0, 8, spans).spans,
+    [{ start: 0, end: mib }, { start: 2 * mib, end: 4 * mib }]);
 });

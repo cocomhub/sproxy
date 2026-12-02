@@ -190,3 +190,32 @@ func TestBuilder_CellIndex(t *testing.T) {
 		t.Fatalf("CellIndex(-1) = %d, want -1", got)
 	}
 }
+
+// TestBuilder_SpansAreAuthoritativeLogicalCoverage 锁定 `Builder` 输出的**权威逻辑覆盖区间**：
+// `Filled` 只有字节数，**丢失位置**（格中间命中与前缀命中无法区分）；`Spans` 精确给出
+// 「哪些逻辑字节真的已缓存」，供 CLII/Web 直接展示，不再靠 filled 前缀近似。
+//
+// 背景（2026-12-02 生产实测）：`Ref.Offset` 是**物理内偏移**（`shiftRef` 只加格内 delta），
+// 与逻辑坐标不是同一坐标系 ⇒ 客户端把 refs 当逻辑区间会得到完全错误的偏移。
+func TestBuilder_SpansAreAuthoritativeLogicalCoverage(t *testing.T) {
+	t.Parallel()
+	b := progressgrid.New(4*mib, mib)
+	// 只在**格中间**命中 0.5 MiB（模拟 blocklet 随机落盘）。
+	b.SetRange(mib+mib/2, mib/2, "", &progressgrid.Ref{Volume: "v", Path: "blob", Offset: 999999, Kind: "window"})
+	g := b.Finish()
+	want := []progressgrid.Span{{Start: mib + mib/2, End: 2 * mib}}
+	if len(g.Spans) != 1 || g.Spans[0] != want[0] {
+		t.Fatalf("spans = %+v，期望 %+v（必须精确到实际覆盖的逻辑字节，不能是格前缀）", g.Spans, want)
+	}
+	if g.Cells[1].Filled != mib/2 {
+		t.Fatalf("filled 应只反映字节数：%+v", g.Cells[1])
+	}
+	// 相邻/重叠区间合并；跨越格边界不切断。
+	b2 := progressgrid.New(4*mib, mib)
+	b2.SetRange(0, mib/2, "", nil)
+	b2.SetRange(mib/2, mib, "", nil) // 与上一段相接 ⇒ 合并
+	g2 := b2.Finish()
+	if len(g2.Spans) != 1 || g2.Spans[0].Start != 0 || g2.Spans[0].End != mib+mib/2 {
+		t.Fatalf("相邻区间应合并且不按格切断：%+v", g2.Spans)
+	}
+}

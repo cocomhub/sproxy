@@ -285,33 +285,42 @@
    * pgCachedSpans 返回「已缓存的**实际字节**区间」（与 pgMergeSpans(cells,true) 的区别：
    * 后者按**整格**合并，partial 格的未填充部分也会被算成已缓存）。
    *
-   * 数据位置优先用 cell.refs（服务端按物理片段登记的逻辑区间，最精确）；无 refs 时按
-   * 「格内前缀已填 filled 字节」保守近似（blocklet / 窗口写入都从格起点前向填充）。
+   * 位置优先用服务端权威 `gridSpans`；未提供时按「格内前缀已填 filled 字节」保守近似。
+   * **不使用 cell.refs**：其 offset 是物理内偏移，与逻辑坐标不同坐标系。
    *
    * 为什么必须精确：生产实测一格只落 256 KiB 时，整格口径会把 604–804 MiB 报成已缓存，
    * 同时「未缓存区间」又列出 616–624 MiB ⇒ 两个列表自相矛盾，用户无法判断该不该补读。
    */
-  function pgCachedSpans(cells) {
+  function pgCachedSpans(cells, gridSpans) {
+    // 服务端权威区间（grid.spans）优先：filled 只有字节数、refs.offset 是物理偏移，
+    // 客户端无法自行还原逻辑位置（2026-12-02 生产实测）。
+    var authoritative = pgAuthoritativeSpans(gridSpans);
+    if (authoritative !== null) { return authoritative; }
     var spans = [];
     (Array.isArray(cells) ? cells : []).forEach(function (c) {
       var length = num(c && c.length);
       if (length <= 0) { return; }
       var filled = Math.min(num(c && c.filled), length);
       if (filled <= 0) { return; }
-      var base = num(c && c.offset);
-      var refs = (c && c.refs) || [];
-      if (refs.length > 0) {
-        refs.forEach(function (r) {
-          var rl = num(r && r.length);
-          if (rl <= 0) { return; }
-          var start = base + num(r && r.offset);
-          spans.push({ start: start, end: start + rl });
-        });
-        return;
-      }
-      spans.push({ start: base, end: base + filled });
+      // **不使用 cell.refs**：`refs[].offset` 是**物理内偏移**（服务端 `progressgrid.Ref`
+      // 的语义），与逻辑坐标不是同一坐标系 ⇒ 当逻辑偏移会产生完全错误的区间（实测会算出
+      // 99 MiB 的假区间）。位置精确性只能由服务端 `grid.spans` 提供；这里退化为
+      // 「格前缀已填 filled 字节」的保守近似。
+      spans.push({ start: num(c && c.offset), end: num(c && c.offset) + filled });
     });
     return mergeSpanList(spans);
+  }
+
+  /** pgAuthoritativeSpans 归一化服务端权威区间；未提供 ⇒ null（调用方回退到 cells 推断）。 */
+  function pgAuthoritativeSpans(gridSpans) {
+    if (!Array.isArray(gridSpans) || gridSpans.length === 0) { return null; }
+    var out = [];
+    gridSpans.forEach(function (sp) {
+      var start = num(sp && sp.start);
+      var end = num(sp && sp.end);
+      if (end > start) { out.push({ start: start, end: end }); }
+    });
+    return mergeSpanList(out);
   }
 
   /** mergeSpanList 合并重叠/相邻区间（输入未排序则先排序）。 */
@@ -342,12 +351,12 @@
    * @param {number} [limit] 最多返回段数（默认 8；超出时 `truncated` 为 true 并给出总段数）
    * @returns {{spans:Array, total:number, truncated:boolean}}
    */
-  function pgMissingRanges(cells, minBytes, limit) {
+  function pgMissingRanges(cells, minBytes, limit, gridSpans) {
     var minLen = num(minBytes);
     var maxShown = Math.max(1, Math.floor(num(limit) || 8));
     // 与「已缓存区间」（pgCachedSpans，按 refs/前缀填充的**实际字节**）互补：整格口径的
     // 未缓存会与已缓存重叠（生产实测：已缓存 0–5 MiB，未缓存却从 4 MiB 起）。
-    var merged = pgSubtractSpans(pgMergeSpans(cells, false), pgCachedSpans(cells))
+    var merged = pgSubtractSpans(pgMergeSpans(cells, false), pgCachedSpans(cells, gridSpans))
       .filter(function (s) {
       return (s.end - s.start) >= minLen;
     });
@@ -402,6 +411,7 @@
     pgChunkState: pgChunkState,
     pgMergeSpans: pgMergeSpans,
     pgCachedSpans: pgCachedSpans,
+    pgAuthoritativeSpans: pgAuthoritativeSpans,
     pgSubtractSpans: pgSubtractSpans,
     pgMissingRanges: pgMissingRanges,
     pgSpanText: pgSpanText
@@ -422,6 +432,7 @@
     module.exports.pgChunkState = pgChunkState;
     module.exports.pgMergeSpans = pgMergeSpans;
     module.exports.pgCachedSpans = pgCachedSpans;
+    module.exports.pgAuthoritativeSpans = pgAuthoritativeSpans;
     module.exports.pgSubtractSpans = pgSubtractSpans;
     module.exports.pgMissingRanges = pgMissingRanges;
     module.exports.pgSpanText = pgSpanText;

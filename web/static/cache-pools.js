@@ -498,7 +498,7 @@
     box.textContent = '';
 
     if (!onlyMissing) {
-      var cached = p.pgCachedSpans(cells);
+      var cached = p.pgCachedSpans(cells, filesState.grid.spans);
       if (cached.length > 0) {
         var line = document.createElement('div');
         line.style.marginBottom = '4px';
@@ -507,7 +507,7 @@
         box.appendChild(line);
       }
     }
-    var miss = p.pgMissingRanges(cells, minBytes, 8);
+    var miss = p.pgMissingRanges(cells, minBytes, 8, filesState.grid.spans);
     var missLine = document.createElement('div');
     if (miss.total === 0) {
       missLine.className = 'muted';
