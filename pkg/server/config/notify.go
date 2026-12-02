@@ -86,8 +86,6 @@ type WebhookConfig struct {
 	SignHeader string `yaml:"sign_header" mapstructure:"sign_header"`
 	// TimestampHeader 是时间戳头名（默认 X-Sproxy-Timestamp）。
 	TimestampHeader string `yaml:"timestamp_header" mapstructure:"timestamp_header"`
-	// ClockSkew 是接收侧允许的时钟漂移（默认 5m；仅 VerifyWebhookSignature 用）。
-	ClockSkew time.Duration `yaml:"clock_skew" mapstructure:"clock_skew"`
 }
 
 // AlertmanagerConfig Alertmanager 渠道配置（roadmap P2 Webhook 通用插件残余）：

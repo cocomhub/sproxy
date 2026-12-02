@@ -234,6 +234,35 @@ func (h *Handlers) fileServiceIfReady() *files.Service {
 	return h.fileServiceLocked()
 }
 
+// SetVectorTopKDefault 注入语义搜索默认返回条数（配置 `notify.ai_search.topk`）。
+//
+// 装配期调用一次（`setupAIIntegrations`），转交 files.Service；<=0 由领域层忽略。
+func (h *Handlers) SetVectorTopKDefault(k int) {
+	if svc := h.fileService(); svc != nil {
+		svc.SetVectorTopKDefault(k)
+	}
+}
+
+// StateStore 返回当前装配的 StateStore（nil = 未装配，单节点零回归）。
+//
+// 供装配层在 `setupStateStore` 之后做集群侧接线（索引同步等），避免装配层去摸
+// `h.stateStore` 私有字段（R7：Handlers 只暴露方法，不暴露分域 deps 内部）。
+func (h *Handlers) StateStore() state.StateStore {
+	h.tenantMu.Lock()
+	defer h.tenantMu.Unlock()
+	return h.stateStore
+}
+
+// FilesService 返回已装配的文件服务域实例（nil = 尚未懒装配）。
+//
+// 与 `fileService()` 不同：**不触发**懒装配（装配层只在服务已就绪时取用，例如
+// 集群索引同步必须在 files.Service 存在后才能 AttachIndexSync）。
+func (h *Handlers) FilesService() *files.Service {
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	return h.filesSvc
+}
+
 func (h *Handlers) fileService() *files.Service {
 	h.filesMu.Lock()
 	defer h.filesMu.Unlock()

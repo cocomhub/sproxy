@@ -807,6 +807,22 @@ func (m *Metrics) SetApdexThreshold(d time.Duration) {
 	m.apdexT.Store(int64(d))
 }
 
+// ApdexThreshold 返回当前生效的 Apdex 满意阈值 T（<=0 视作默认 500ms）。
+//
+// 导出供装配层/测试做**确定性**校验：真实请求的耗时受时钟粒度影响（Windows 上
+// `time.Since` 可能返回 0，从而 d<=1ns 被判 satisfied），因此「阈值是否接线」不宜
+// 用请求时序断言，而应直接读生效值。
+func (m *Metrics) ApdexThreshold() time.Duration {
+	if m == nil {
+		return defaultApdexThreshold
+	}
+	t := m.apdexT.Load()
+	if t <= 0 {
+		return defaultApdexThreshold
+	}
+	return time.Duration(t)
+}
+
 // RecordRequestLatency 记录一次请求处理时长：直方图 observe + Apdex 三档分档。
 func (m *Metrics) RecordRequestLatency(d time.Duration) {
 	if m == nil || m.requestDuration == nil {

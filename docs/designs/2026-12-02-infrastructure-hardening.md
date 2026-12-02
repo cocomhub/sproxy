@@ -225,7 +225,20 @@ std log 目标含 panic = true
 | `notify.channels.webhook.clock_skew` | 第 163 行：「接收侧验签允许的时钟漂移」 | 硬编码 `maxClockSkew = 5m`（`notify/center.go:633`） |
 | `ai.search.topk` | — | 0 处读取（语义搜索 topK 见 `vectorTopK` 走请求参数） |
 
-**方案**（每项二选一，**不允许继续留着假装生效**）：
+**✅ 已修复（2026-12，B4）—— 逐项判定「漏实现 vs 无效内容」**：
+
+| 配置项 | 判定 | 处置 |
+| --- | --- | --- |
+| `apdex_threshold` | **漏实现**（文档明确承诺「启动装配 SetApdexThreshold」，函数存在且完整，只缺调用） | **接线**：`RegisterRoutes` 建 `Metrics` 后立即 `SetApdexThreshold(cfg.ApdexThreshold)` |
+| `cluster.index_resync_interval` | **漏实现**（三个 loop 入口 `newIndexSyncLoop`/`newResyncLoop`/`AttachIndexSync` 都完整且有单测，但**零生产调用点** ⇒ 集群索引同步整条链没跑） | **接线**：新增 `StartClusterIndexSync`（唯一装配入口）+ `startClusterIndexSync` 在装配层调用；`SaveIndexSnapshots` 的 Publish 从此有消费者 |
+| `notify.channels.webhook.clock_skew` | **无效内容**（`VerifyWebhookSignature` 是给**外部接收方**的公共 API + 单测直测用；本仓没有任何入站 webhook 接收端点，无处传该值） | **删除字段 + 删文档行**；`VerifyWebhookSignature` 保留（`skew` 由调用方显式传参，注释已写明） |
+| `ai.search.topk` | **漏实现**（端点有 `?topk=` 参数，服务端也实现了 `vectorTopK`，但配置值从未被读取 ⇒ 恒走硬编码 10） | **接线**：`Service.SetVectorTopKDefault` + 装配期注入；语义为「请求参数 > 配置默认 > 内置 10」，上限 50 |
+
+**关键判据（可复用）**：「漏实现」= 有完整实现且**有单测**、但 `grep` 不到生产调用点；
+「无效内容」= 该配置在**本仓语义上无处生效**（如为外部接收方提供的 API）。
+两者处置相反：前者接线，后者删字段——**不允许留着一个永远不会生效的配置**。
+
+**原方案**（备查）：
 
 - 接线：`apdex_threshold` → 装配期 `mx.SetApdexThreshold(cfg.ApdexThreshold)`（1 行 + 用例）；
   `clock_skew` → `notify.NewFromConfig` 传入（替换硬编码常量）；

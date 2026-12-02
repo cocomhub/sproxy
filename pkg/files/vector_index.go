@@ -282,16 +282,29 @@ func (s *Service) vectorQueryVector(r *http.Request) []float32 {
 	return nil
 }
 
-// vectorTopK 解析 topk 参数（默认 10，上限 50）。
+// vectorTopKDefault 是未配置时的默认返回条数（与 docs/api.md 的端点默认一致）。
+const vectorTopKDefault = 10
+
+// vectorTopKMax 是返回条数硬上限（防止单请求拉爆内存）。
+const vectorTopKMax = 50
+
+// vectorTopK 解析 topk：**请求参数 > 配置默认 > 内置默认**，并夹到上限。
+//
+// 配置项 `notify.ai_search.topk` 此前只声明、**从未被读取**（2026-12 实测）：
+// 运算符改了配置也没用，恒走硬编码 10。现按「请求参数优先」的常规语义接线
+// （显式查询参数始终覆盖配置，否则配置会被意外的 URL 参数悄悄打败）。
 func (s *Service) vectorTopK(r *http.Request) int {
-	k := 10
+	k := s.vectorTopKDefault
+	if k <= 0 {
+		k = vectorTopKDefault // 未注入（单测零值 Service / 未配置）⇒ 内置默认
+	}
 	if v := r.URL.Query().Get("topk"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			k = n
 		}
 	}
-	if k > 50 {
-		k = 50
+	if k > vectorTopKMax {
+		k = vectorTopKMax
 	}
 	return k
 }

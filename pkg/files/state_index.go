@@ -36,8 +36,14 @@ func newStateBackedIndexStore(st state.StateStore, legacyDir string) *stateBacke
 	return &stateBackedIndexStore{st: st, legacyDir: legacyDir}
 }
 
+// IndexStatePrefix 是搜索索引在 StateStore 中的键前缀（`index/<owner>`）。
+//
+// 导出的唯一事实源：`pkg/server` 的集群索引同步（Watch/List 前缀）也用它，
+// 避免两处各写一份字面量导致「同步前缀与实际落盘前缀不同」的静默错配。
+const IndexStatePrefix = "index/"
+
 // indexKey 返回 owner 对应的 StateStore key（index/<owner> 两段式）。
-func indexKey(owner string) string { return "index/" + owner }
+func indexKey(owner string) string { return IndexStatePrefix + owner }
 
 // legacyPath 返回 owner 对应的旧落盘文件路径（legacyDir 为空时为空串）。
 func (s *stateBackedIndexStore) legacyPath(owner string) string {
@@ -91,7 +97,7 @@ func (s *stateBackedIndexStore) save(owner string, entries map[string]*indexEntr
 
 // list 枚举全部索引快照 key（`index/` 前缀；全量失效用）。
 func (s *stateBackedIndexStore) list() ([]string, error) {
-	return s.st.List(context.Background(), "index/")
+	return s.st.List(context.Background(), IndexStatePrefix)
 }
 
 // deleteKey 按 key 删除快照（全量失效用；比按 owner 删除更通用）。
