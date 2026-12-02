@@ -1052,6 +1052,7 @@
     "min_size 大于 max_size": "min_size is greater than max_size",
     "single 模式需给 max_size（否则整文件单块会让内存峰值不可控）": "single mode requires max_size (a single whole-file blob makes the memory peak unbounded)",
     "个任务 · ": " tasks · ",
+    "用户卷读取": "User volume read",
   };
 
   /**
