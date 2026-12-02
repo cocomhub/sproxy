@@ -42,6 +42,10 @@ type cacheFileView struct {
 	CoverageBP    int    `json:"coverage_bp"`
 	Entries       int    `json:"entries"`
 	Unresolved    int    `json:"unresolved"`
+	// SizeLowerBound 表示 size 只是**下界**：无解析器的卷上，只有窗口部分条目时文件真实
+	// 长度未知（满窗只能证明「文件至少到窗口末端」）。此时 coverage_bp 是**高估**，
+	// 调用方应按「≥」解读，不要据此判断缓存是否完整。
+	SizeLowerBound bool `json:"size_lower_bound,omitempty"`
 }
 
 type cacheFilesResponse struct {
@@ -85,6 +89,8 @@ type cacheFileAgg struct {
 	pieces        []cachePiece
 	entries       int
 	unresolved    []cacheUnresolvedEntry
+	// sizeLowerBound 见 cacheFileView.SizeLowerBound。
+	sizeLowerBound bool
 }
 
 // cacheFilesHandler 处理 GET /api/cache/pools/{name}/files。
@@ -106,6 +112,7 @@ func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 		view := cacheFileView{
 			Volume: a.volume, LogicalVolume: a.logicalVolume, Path: a.path, Size: a.size,
 			Entries: a.entries, Unresolved: len(a.unresolved),
+			SizeLowerBound: a.sizeLowerBound,
 		}
 		// **并集口径**（与单文件网格一致）：piece 之间可能重叠（整文件条目 + 后续窗口回填），
 		// 直接长度相加会虚高（生产实测列表 337411861 B vs 网格 337408781 B；极端可超文件大小，
@@ -273,6 +280,10 @@ func mergeCacheFileAgg(byKey map[string]*cacheFileAgg, a *cacheFileAgg) {
 	cur.unresolved = append(cur.unresolved, a.unresolved...)
 	if a.size > cur.size {
 		cur.size = a.size
+		cur.sizeLowerBound = a.sizeLowerBound
+	} else if a.size == cur.size {
+		// 同一大小：有任一来源是精确值 ⇒ 整体精确（下界只在全部来源都是下界时成立）。
+		cur.sizeLowerBound = cur.sizeLowerBound && a.sizeLowerBound
 	}
 }
 
@@ -281,18 +292,32 @@ func plainAgg(e cache.Entry) *cacheFileAgg {
 	size := e.Size
 	start := int64(0)
 	length := size
+	lowerBound := false
 	if e.Part != nil {
-		start = e.Part.Off
-		length = e.Part.End - e.Part.Off
-		if e.Part.End > size {
-			length = size - start
+		// **窗口部分条目的 `Size` 是该窗口的字节数（≤4 MiB），不是文件大小**。
+		// 文件大小只能由窗口位点推出**下界**：
+		//   - 满窗（Size == 窗口跨度）⇒ 文件至少到 Part.End（无法证明更长）；
+		//   - 末端窗口（Size < 跨度）⇒ 文件末端就是 Part.Off + Size。
+		// 直接拿 `e.Size` 当文件大小会让 W1+ 的窗口被钳成 `length = size-start < 0 ⇒ 0`
+		// （窗口完全不计数），列表与网格的文件大小/覆盖率全错（2026-12-03 实测）。
+		span := e.Part.End - e.Part.Off
+		if e.Size < span {
+			// 末端窗口：Size 是「Part.Off 到文件末端」的字节数 ⇒ 文件末端**精确**可知。
+			size = e.Part.Off + max(e.Size, 0)
+		} else {
+			// 满窗：只能证明文件至少到 Part.End（真实长度未知）⇒ size 是下界。
+			size = e.Part.End
+			lowerBound = true
 		}
+		start = e.Part.Off
+		length = min(span, size-start)
 	}
 	if length < 0 {
 		length = 0
 	}
 	return &cacheFileAgg{
 		volume: e.Volume, logicalVolume: e.Volume, path: e.Path, size: size, entries: 1,
+		sizeLowerBound: lowerBound,
 		pieces: []cachePiece{{
 			logicalOffset: start, length: length,
 			ref: progressgrid.Ref{

@@ -355,3 +355,117 @@ func TestUnionBytes_OverlapAndBoundary(t *testing.T) {
 		}
 	}
 }
+
+// TestCacheFileGridAPI_PlainVolumeWindowBeyondFirstWindow 锁定**无解析器卷**（路径自身即原始
+// 文件）的窗口条目聚合：文件大小必须取「文件末端窗口推出的末端」，不能取窗口条目自身字节数。
+//
+// 真实缺陷（2026-12-03 审查）：`plainAgg` 用 `e.Size` 当文件大小，但**窗口部分条目**的
+// `Size` 是该窗口的字节数（≤4 MiB），不是整文件大小。于是：
+//   - W1（[4 MiB,8 MiB)）条目被算成 size=4 MiB、length=0 ⇒ 该窗口在列表里**完全不计数**；
+//   - 列表行显示的文件大小是 4 MiB（真实文件更大）⇒ cached_bytes/coverage_bp 全错；
+//   - 网格 total=4 MiB，请求 W1 的数据落在 total 之外。
+func TestCacheFileGridAPI_PlainVolumeWindowBeyondFirstWindow(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	// 12 MiB 文件的 W1（4–8 MiB）已缓存：满窗 ⇒ 条目 Size = 4 MiB，Part=[4MiB,8MiB)。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/big.bin", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20},
+	})
+	h := newCacheFilesHandlers(t, w, false)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var list cacheFilesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	var row *cacheFileView
+	for i := range list.Files {
+		if list.Files[i].Path == "alice/user/big.bin" {
+			row = &list.Files[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("未找到聚合行：%+v", list.Files)
+	}
+	if row.CachedBytes != 4<<20 {
+		t.Fatalf("W1 窗口条目应计入 4 MiB 已缓存，实际 %d（窗口字节被当成文件大小 ⇒ length=0 丢失）",
+			row.CachedBytes)
+	}
+	// 满窗只能证明「文件至少到 8 MiB」⇒ 必须显式标注是下界（否则调用方会以为覆盖率精确）。
+	if !row.SizeLowerBound {
+		t.Fatalf("满窗推出的文件大小是下界，必须置 size_lower_bound=true：%+v", *row)
+	}
+
+	rr2 := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/file?volume=ext&path=alice/user/big.bin&basis=4194304")
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("grid = %d body=%s", rr2.Code, rr2.Body.String())
+	}
+	var grid cacheFileGridResponse
+	if err := json.Unmarshal(rr2.Body.Bytes(), &grid); err != nil {
+		t.Fatalf("decode grid: %v", err)
+	}
+	// 文件末端由窗口推出：W1 的 Part.End = 8 MiB ⇒ 文件至少 8 MiB（满窗无法证明更长）。
+	if grid.Grid.Total < 8<<20 {
+		t.Fatalf("网格 total = %d，应至少 8 MiB（W1 的 Part.End 就是文件下界）", grid.Grid.Total)
+	}
+	if grid.Grid.Covered != 4<<20 {
+		t.Fatalf("网格 covered = %d，期望 4 MiB", grid.Grid.Covered)
+	}
+	// 覆盖必须落在 W1（4–8 MiB），而不是被钳到 0。
+	if grid.Grid.Cells[1].Filled != 4<<20 {
+		t.Fatalf("cell[1] = %+v，期望 W1 满格", grid.Grid.Cells[1])
+	}
+}
+
+// TestCacheFileGridAPI_PlainVolumeTailWindow 锁定**末端窗口**（Size < 窗口跨度）：此时
+// `Size` 就是「从 Part.Off 到文件末端」的字节数 ⇒ 文件大小 = Part.Off + Size，必须精确。
+func TestCacheFileGridAPI_PlainVolumeTailWindow(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	// 文件 6 MiB：W1 是末端窗口，只有 2 MiB。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/tail.bin", Size: 2 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20},
+	})
+	h := newCacheFilesHandlers(t, w, false)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var list cacheFilesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var row *cacheFileView
+	for i := range list.Files {
+		if list.Files[i].Path == "alice/user/tail.bin" {
+			row = &list.Files[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("未找到聚合行：%+v", list.Files)
+	}
+	if row.Size != 6<<20 {
+		t.Fatalf("文件大小 = %d，期望 6 MiB（末端窗口 Part.Off+Size）", row.Size)
+	}
+	if row.CachedBytes != 2<<20 {
+		t.Fatalf("cached_bytes = %d，期望 2 MiB", row.CachedBytes)
+	}
+	if row.CoverageBP != 3333 {
+		t.Fatalf("coverage_bp = %d，期望 3333（2/6）", row.CoverageBP)
+	}
+	// 末端窗口推出的是**精确**文件大小 ⇒ 不得标下界。
+	if row.SizeLowerBound {
+		t.Fatalf("末端窗口的文件大小是精确值，不应置 size_lower_bound：%+v", *row)
+	}
+}
