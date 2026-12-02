@@ -593,6 +593,113 @@ mesh / relay / p2p 的中继与传输配置：
 | `hub.transports.grpc.enabled` | bool | `false` | gRPC 中继传输（roadmap P2 gRPC 传输装配）：HTTP/2 形态独立端口监听，`sclient relay --transport grpc` 抗 DPI |
 | `hub.transports.grpc.listen` | string | `127.0.0.1:18090` | gRPC 中继监听地址（loopback 默认；远程可达需显式配置） | QUIC 中继监听地址；远程可达需显式配置（安全边界：默认 loopback）。生产应显式配置 `SPROXY_QUIC_CERT_FILE`/`SPROXY_QUIC_KEY_FILE`（监听证书），客户端经 `SPROXY_QUIC_CA_CERT`（或系统 CA 池）校验；未配置时回落开发用自签证书 |
 
+### 高级与子结构配置（TLS / 认证 / 集群 / mesh / AI / PikPak）
+
+> 2026-12 文档—实现逐字段核对后补齐：下列字段此前在代码中存在但**本文档未记录**。
+> 语义取自 `pkg/server/config/` 的结构体注释，默认值取自 `Default()`。
+
+#### TLS 进阶
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `tls.client_ca` | string | (空) | mTLS：客户端 CA 证书路径。配置后要求客户端出示由该 CA 签发的证书（双向认证）；空 = 不启用 |
+| `tls.acme.enabled` | bool | `false` | 启用 ACME 自动证书（Let's Encrypt 等）；与 `tls.auto_tls`（自签）互斥于实际使用路径 |
+| `tls.acme.domains` | []string | (空) | 申请证书的域名列表（ACME 要求可从公网校验） |
+| `tls.acme.email` | string | (空) | ACME 账户邮箱（到期提醒/恢复） |
+| `tls.acme.cache_dir` | string | (空) | 证书与账户缓存目录（空 = 实现默认位置） |
+| `tls.acme.http01` | bool | `false` | 使用 HTTP-01 挑战（否则走 TLS-ALPN-01） |
+| `tls.acme.http01_port` | string | (空) | HTTP-01 挑战监听端口（空 = 80） |
+
+#### 外部认证（`external_auth`）
+
+`external_auth` 段启用 OIDC / LDAP 登录（两个子段缺省均 `enabled: false`，零回归）。
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `external_auth.oidc.issuer` | string | (空) | OIDC discovery 基址（`http(s)://…`，追加 `/.well-known/openid-configuration`） |
+| `external_auth.oidc.client_id` | string | (空) | OIDC 客户端 ID（Authorization Code + PKCE） |
+| `external_auth.oidc.client_secret` | string | (空) | OIDC 客户端密钥（敏感：只放配置文件，勿入库） |
+| `external_auth.oidc.redirect_url` | string | (空) | 授权码回调地址，必须是本服务可达的 `/auth/oidc/callback` |
+| `external_auth.oidc.claim_owner` | string | `email` | 映射本地 owner 的 claim（缺省 email，回退 sub） |
+| `external_auth.oidc.auto_provision` | bool | `true` | 首次登录自动建本地凭据；`false` = 仅映射既有 owner |
+| `external_auth.ldap.bind_dn` | string | (空) | 服务账号绑定 DN（空 = 匿名 search） |
+| `external_auth.ldap.bind_password` | string | (空) | 服务账号密码（敏感） |
+| `external_auth.ldap.base_dn` | string | (空) | 用户搜索基 DN |
+| `external_auth.ldap.user_filter` | string | `(&(objectClass=inetOrgPerson)(uid={{username}}))` | 用户搜索过滤器；`{{username}}` 替换为登录名 |
+| `external_auth.ldap.username_attr` | string | `uid` | 用户名属性 |
+| `external_auth.session_secret` | string | (空) | 会话 cookie HMAC 密钥（32B）。**空 = 进程内随机 ⇒ 重启即全员下线**；生产请持久化 |
+
+#### Hub / 联邦 / 传输
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `hub.max_connections` | int | `0`（= 256） | Hub 同时处理的中继节点连接数上限 |
+| `hub.dht_seeds` | []string | (空) | DHT 引导种子地址（仅 `dht: kad` 时消费；空 = 不引导） |
+| `hub.xfer_identity_file` | string | (空) | 服务端 xfer listener 的 Ed25519 身份文件（握手指纹 pinning）。空 = `<os.UserConfigDir()>/sproxy/server-identity.json`（**绝不放 storage_root**） |
+| `hub.federation.peers` | []object | (空) | 联邦对端 hub 列表（出站拉取）；空 = 本 hub 仅作被拉取方 |
+| `hub.federation.peers[].insecure_skip_verify` | bool | `false` | 跳过对端 TLS 校验；**仅允许 loopback peer**（远程 peer 配此项会被 Validate 拒绝），远程自签请用 `ca_file` |
+| `hub.transports.xfer_tcp.enabled` / `.listen` | bool/string | `false`/(空) | 明文 xfer listener（接 `sclient tunnel --xfer tcp`） |
+| `hub.transports.xfer_tcp.tls_enabled` | bool | `false` | 把 xfer_tcp 升级为 TLS |
+| `hub.transports.xfer_tls.enabled` / `.listen` | bool/string | `false`/(空) | TLS xfer listener |
+
+#### 跨节点只读/写面
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `mesh.dial_allow_cidrs` | []string | (空) | 出口拨号额外放行网段；`remote_read`/`remote_write` 的 loopback 地址已自动精确放行，无需重复 |
+| `remote_read.handshake_timeout` | duration | 实现内定 | 远程只读面隧道握手超时（对端一建连即握手，故远小于 Tunnel 默认 30s） |
+| `remote_write.handshake_timeout` | duration | 实现内定 | 远程写面隧道握手超时 |
+
+#### 通知 / CORS / AI（`notify.*` / `cors.*` / `ai_*`）
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `notify.retry_base` | duration | 实现内定 | 通知重试退避基数（配合 `notify.retry` 次数） |
+| `notify.feed_max` | int | `20`（上限 50） | `GET /api/notify/feed` 最大条目数 |
+| `notify.feed_token` | string | (空) | feed 访问令牌：空 = 公开；非空则须带 `?token=` 或 `Authorization: Bearer`（常量时间比较）。feed 含审计信息，生产建议配置。**不随 SIGHUP 重载** |
+| `notify.channels.alertmanager.url` | string | (空) | Alertmanager 接收端点（以 webhook v2 `alerts` 数组格式 POST） |
+| `notify.channels.grafana.url` | string | (空) | Grafana 标注 API URL（通知落面板 annotation） |
+| `notify.channels.grafana.token` / `.user` / `.password` | string | (空) | Grafana 认证（token 或 basic auth 二选一） |
+| `notify.ai_advisor.enabled` | bool | `false` | 告警根因建议（AI） |
+| `ai_insight.enabled` | bool | `false` | AI 文件洞察（摘要/建议） |
+| `ai_search.enabled` / `.topk` | bool/int | `false`/实现内定 | 语义搜索与返回条数 |
+| `ai_quota.daily_calls` / `.daily_tokens` | int | `0`（不限） | 单 owner AI 每日配额 |
+| `ai_quota.overrides` | map[string]object | (空) | 按 owner 覆盖配额（键 = owner，值 = `{daily_calls, daily_tokens}`） |
+| `ai_privacy.*` | — | 默认关 | AI 派生数据隐私策略 |
+| `ai_events.enabled` / `.queue_size` / `.dedup_window` | bool/int/duration | `false`/`256`/`5m` | 变更事件去重入队 → AI 处理队列 |
+| `otel.sample_ratio` | float64 | `1.0` | OTLP 追踪采样率（ParentBased(TraceIDRatioBased)，∈ (0,1]） |
+| `otel.otlp_endpoint` | string | (空) | OTLP 导出端点（空 = 用标准环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT`） |
+| `cors.allowed_origins` | []string | (空) | 允许的跨域来源；`["*"]` = 任意；空 = 中间件直接透传 |
+| `cors.allowed_headers` | []string | (空) | 允许的请求头（空 = 默认集合） |
+| `cors.max_age` | int | `86400` | 预检缓存秒数 |
+| `registration.download_token_ttl` | duration | `1h` | 「URL 票」形态 SproxySig 的有效期（`?spx_sig=`：浏览器标签无法自定义头，只能用 URL 承载授权） |
+
+#### 顶层运维项
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `protocol_salt_key` | string | (空) | 协议域分离盐（64 hex）。⚠️ 必须与握手对端一致，否则 ECDH 派生不一致 → 握手失败 |
+| `metrics_port` | int | `0` | >0 = 额外监听该端口**仅暴露 `/metrics`**（令牌门，不挂业务路由）；0 = 关闭（`/metrics` 仍走主端口） |
+| `api_keys.enabled` / `.keys[]` | bool/[]object | `false` | 多用户 API 密钥（独立 Bearer 特性）；`keys[].permission` ∈ `read`/`write`（空按 write） |
+| `operational_reserve_bytes` | int64 | `0` | **运维余量**：全局池可用上限 = `max_storage_bytes` − 本值 ⇒ 保证「绝不磁盘打满」。0 = 不保留 |
+| `cloud_discard_partial_on_transient_failure` | bool | `false` | 瞬态失败（源不可达/限流/认证失败）时**丢弃**已下载字节；默认 false = 保留断点以便续传（空间优先时置 true） |
+| `cloud_check_mem_bytes` | ByteSize | `512 MiB`（`<=0` 一律按默认） | 完整性校验内存配额：校验器按估算内存排队，并发总估算 ≤ 本值（防 OOM） |
+
+#### PikPak 后端（`pikpak.*`）
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `pikpak.gateway_proxy` | string | (空) | 「URL 拼接式」前置转发器（`http://host:port/`）：目标 `https://host/path` → `<forwarder>/host/path`。空 = 直连 |
+| `pikpak.install_dir` | string | (空) | 官方 CLI 自动安装目录（空 = `~/.local/bin` 或 `%LOCALAPPDATA%\pikpak-cli`） |
+| `pikpak.auto_install` | bool | `false` | 是否允许自动下载官方 CLI |
+| `pikpak.download_dir` | string | (空) | 下载落盘目录（空 = 系统临时目录） |
+| `pikpak.auto_delete` | bool | `false` | 下载完成后删除网盘转存文件（节省网盘空间） |
+| `pikpak.secrets_dir` | string | (空) | 多账号会话凭据的**加密卷**本地根（空 = `<storage_root>/pikpak-secrets`） |
+| `pikpak.accounts[]` | []object | (空) | 多账号池：`name` + `daily_quota`（字节，>0 覆盖默认 20GiB）。会话凭据由 `sproxy pikpak account add` 写入 secrets 卷 |
+| `pikpak.hybrid.share_ratio` | float64 | `0`（= auto） | 匿名分享区比例上限：0 = 以 416 边界探测结果为准（探测失败回落 50%）；>0 = 显式上限（与探测取小） |
+| `pikpak.hybrid.disable_progress_journal` | bool | `false` | 关闭下载进度 WAL（默认启用；启用时分片完成即落 `meta/state/pikpak-journal`，重启可续传） |
+| `pikpak.hybrid.disable_reset_on_gcid_mismatch` | bool | `false` | 关闭「GCID 失配 ⇒ 清续传状态重下」自愈（默认启用） |
+
 ### 时长字段格式
 
 所有 `*_timeouts.*` 与 `*_ttl` / `window` 字段都使用 Go duration 字符串：
