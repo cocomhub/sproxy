@@ -210,6 +210,24 @@ test-ci test-cover: prepare
 cover-test: prepare
 	$(GO) test $(GORACE) $(GOTEST_COUNT) $(GOTEST_TIMEOUT) -coverprofile=$(BUILD_DIR)/cover.out ./...
 
+# test-shuffle：**顺序依赖探测**（设计 §4.2）。故意不进 PR 必检——顺序敏感用例可能 flake，
+# 不应阻塞功能开发；红了就单开 PR 修并登记 flake 台账。nightly 调用本 target。
+SHUFFLE_TIMEOUT ?= 25m
+test-shuffle: prepare
+	@$(GO) test -count=2 -shuffle=on -timeout $(SHUFFLE_TIMEOUT) ./pkg/... ./internal/...
+
+# vuln-scan：**依赖漏洞扫描**（设计 §4.3）。模块依赖漏洞 ⇒ 失败；标准库漏洞 ⇒ 仅告警
+# （取决于工具链版本，见 scripts/vuln-scan.sh 的说明）。
+vuln-scan:
+	@bash scripts/vuln-scan.sh
+
+# cover-report：**per-package 覆盖率报告（非门禁）**。全局阈值（cover-check 70%）会把
+# 极低覆盖包掩盖掉（如 pkg/server/enclosure 27.9%）；本 target 只**列出**低覆盖包供补测，
+# 恒退出 0（不放宽也不收紧任何门禁）。已接入 check-ci，让每次全量检查都看得见分布。
+COVER_REPORT_THRESHOLD ?= 60
+cover-report: prepare
+	@COVER_REPORT_THRESHOLD=$(COVER_REPORT_THRESHOLD) bash scripts/cover-report.sh $(if $(filter 1,$(COVER_REUSE)),-reuse,)
+
 .PHONY: notest
 notest:
 	@bash scripts/check-test-files.sh $$($(RAW_GO) list ./... | sed 's|^github.com/cocomhub/sproxy|.|')
@@ -633,7 +651,7 @@ deadcode: prepare ## 列出从 main 不可达的函数（信息性输出，不�
 # 注意：此处用 deadcode-check（失败门禁，带 .deadcodeignore 豁免）而非信息性 deadcode——
 # 两者行为不同（2026-10-02 核查：此前用 deadcode 导致本地/ pre-push 的 check-ci 对死代码
 # 静默放行，CI Lint job 的 deadcode-check 才能拦；保持一致见 .golangci.yml / ci.yml）。
-check-ci: vet lint lint-all lint-web-e2e lint-e2e vet-e2e-submodules check-loopback notest archcheck deadcode-check iac-lint build-ci test-cover cover-check test-all build-all
+check-ci: vet lint lint-all lint-web-e2e lint-e2e vet-e2e-submodules check-loopback notest archcheck deadcode-check iac-lint build-ci test-cover cover-check cover-report test-all build-all
 
 .PHONY: sonar-analyze
 sonar-analyze:
@@ -665,6 +683,9 @@ help:
 	@echo "  test-backup-restore Run backup/restore scripts fixture tests"
 	@echo "  build-dev-tools Build dev tools (e2echeck/uploadperf) into build/bin"
 	@echo "  mutcheck        Verify a mutation is caught by tests (ARGS=-file/-old/-new/-pkg/-run)"
+	@echo "  cover-report    Per-package coverage report (NOT a gate; lists low-coverage packages)"
+	@echo "  test-shuffle    Order-dependence probe (go test -count=2 -shuffle=on; nightly only)"
+	@echo "  vuln-scan       Dependency vulnerability scan (govulncheck; module vulns fail, stdlib warns)"
 	@echo "  regression-audit Scan deleted exports/capability fields after a convergence PR"
 	@echo "  backup           Backup storage_root to build/backups/"
 	@echo "  restore          Restore storage_root from BACKUP=<tar.gz>"

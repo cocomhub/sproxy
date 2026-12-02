@@ -259,9 +259,9 @@ std log 目标含 panic = true
 
 | # | 问题 | 证据 | 方案 | 优先级 |
 | --- | --- | --- | --- | --- |
-| 4.1 | 覆盖率只有全局 70% 门禁 | 全局 79.2% 掩盖了 `pkg/server/enclosure` **25.4%**、`federation` **32.5%**、`pkg/volume/enclosure` 51.4%、`trusted` 60.1%、`capacity` 64.0% | 先**只报告**（CI 输出每包覆盖率表），列出 < 60% 清单逐项补测；**不新增硬门禁**（新增必检需人工确认） | P2 |
-| 4.2 | `-shuffle` 全仓未用 | `grep shuffle Makefile .github/workflows/` = 0 | 在 nightly 或 `test-heavy` job 加 `-shuffle=on -count=2` 试探顺序依赖（**不加到必检路径**，避免 flake 阻塞） | P2 |
-| 4.3 | 无漏洞扫描 | 无 `govulncheck` / dependency-review；65 个直接依赖（53 非 `golang.org/x/`、非自研） | 新增 `govulncheck` 到 nightly（**不阻塞 PR**，按周报处理） | P2 |
+| 4.1 | 覆盖率只有全局 70% 门禁 | 全局 ~79% 掩盖了 `pkg/server/federation` **27.7%**、`pkg/server/enclosure` **27.9%**、`pkg/volume/enclosure` **41.4%**、`pkg/volume/trusted` **46.7%** | ✅ **已落地（2026-12，B6）**：`scripts/cover-report.sh` + `make cover-report`（**非门禁**，恒退出 0）按包聚合、低覆盖优先列出；已接入 `check-ci` 让每次全量检查都看得见分布 | P2 |
+| 4.2 | `-shuffle` 全仓未用 | `grep shuffle Makefile .github/workflows/` = 0 | ✅ **已落地（2026-12，B6）**：`make test-shuffle`（`-count=2 -shuffle=on`）+ nightly `test-shuffle` job（**不进 PR 必检**，避免 flake 阻塞）；本地与 CI 同一条命令 | P2 |
+| 4.3 | 无漏洞扫描 | 无 `govulncheck` / dependency-review；65 个直接依赖（53 非 `golang.org/x/`、非自研） | ✅ **已落地（2026-12，B6）**：`scripts/vuln-scan.sh` + `make vuln-scan` + nightly `govulncheck` job。**实测两处坑**：① `govulncheck@v1.1.4` 在本仓 **panic**（`unexpected expr: *ast.KeyValueExpr`）⇒ 固定 **v1.10.0**；② 工具链 go1.27.1 报 **15 个 stdlib 漏洞**（Fixed in go1.27.2–1.27.4）⇒ 判定分两段：**模块依赖漏洞失败、stdlib 仅告警** | P2 |
 | 4.4 | 容器加固缺失 | `readOnlyRootFilesystem` / `allowPrivilegeEscalation: false` / `cap_drop: [ALL]` / Dockerfile `HEALTHCHECK` 全缺 | ✅ **已落地（2026-12，B5）**：Helm `values.securityContext.container`（模板 `toYaml` 渲染）+ compose `no-new-privileges`/`cap_drop`/`read_only`/`tmpfs` + Dockerfile `HEALTHCHECK` 与 `VOLUME [... , "/tmp"]`；门禁 **R65** 守（变异 5/5）。**实测教训**：只读根文件系统缺 `/app/storage` 或 `/tmp` 可写点 ⇒ 启动 panic（`openat LAYOUT_VERSION: permission denied`） | P2 |
 | 4.5 | Helm `appVersion` 漂移 11 个版本 | `Chart.yaml:9` = `0.15.0`，实际 `v0.26.0` | ✅ **已落地（2026-12，B5）**：`release-please-config.json` 增 `extra-files`（yaml jsonpath `$.version` / `$.appVersion`），下一次 release PR 会自动 bump；R65 断言该配置存在 | P2 |
 | 4.6 | `make iac-lint` 未接入 CI/`check-ci`，且只做 grep | `Makefile:813`；`grep -rn iac-lint .github/workflows/` = 0 | 先把它加进 `check-ci`（**这是启用既有 target，不是新增门禁**），再补 §1.2/§1.3 的渲染级断言 | P2 |

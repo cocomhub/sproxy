@@ -130,3 +130,30 @@ func TestR65_ChartVersionManagedByReleasePlease(t *testing.T) {
 		t.Error("Chart.yaml 不应声明手工维护版本（应由 release-please 自动 bump）")
 	}
 }
+
+// TestR65_NightlyHasShuffleAndVulnScan 断言 nightly 里存在「顺序依赖探测」与「漏洞扫描」
+// 两个 job，且**未**混进 PR 必检（`ci.yml`）。
+//
+// 为什么值得钉：本仓的痛点是「机制建了但没人跑」（iac-lint 死 target、死配置、
+// 索引同步未接线）。这类新增流程如果只写进 workflow 而不被断言，很容易在后续重构里
+// 被顺手删掉而无人察觉。
+func TestR65_NightlyHasShuffleAndVulnScan(t *testing.T) {
+	t.Parallel()
+	nightly := iacFile(t, ".github/workflows/nightly-meta-consistency.yml")
+	hasAll(t, "nightly-meta-consistency.yml", nightly,
+		"make test-shuffle", // 顺序依赖探测（-shuffle）
+		"make vuln-scan",    // 依赖漏洞扫描（govulncheck）
+	)
+
+	// 反向断言：这两项**不得**出现在 PR 必检 ci.yml 里（否则 flake/新 CVE 会阻塞功能开发）。
+	ci := iacFile(t, ".github/workflows/ci.yml")
+	for _, forbidden := range []string{"make test-shuffle", "make vuln-scan"} {
+		if strings.Contains(ci, forbidden) {
+			t.Errorf("ci.yml 不应包含 %q（顺序敏感用例与上游新 CVE 不应阻塞功能 PR；请放 nightly）", forbidden)
+		}
+	}
+
+	// Makefile 侧必须有对应 target（workflow 里写了但 target 不存在 = 静默失败）。
+	mk := iacFile(t, "Makefile")
+	hasAll(t, "Makefile", mk, "test-shuffle:", "vuln-scan:", "cover-report:")
+}

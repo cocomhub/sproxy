@@ -149,3 +149,59 @@ jobs:
           path: /tmp/sproxy-nightly.log
           if-no-files-found: ignore
           retention-days: 7
+
+  # 顺序依赖探测（设计 §4.2）：`-shuffle=on` 随机化测试执行顺序，把「靠声明顺序才过」
+  # 的隐式依赖暴露出来。**故意放在 nightly 而非 PR 必检**——顺序敏感的用例可能 flake，
+  # 不应阻塞功能开发；这里红了就单开 PR 修，并把用例登记进 flake 台账。
+  test-shuffle:
+    name: Test shuffle (order dependence probe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      # 两轮不同 seed（-shuffle 每次随机）；-count=2 让同包内重复执行也参与打乱。
+      # 具体命令行收敛在 Makefile（本地 `make test-shuffle` 完全等价，便于复现）。
+      - name: go test -shuffle=on -count=2
+        run: make test-shuffle 2>&1 | tee /tmp/shuffle.log; exit ${PIPESTATUS[0]}
+      - name: upload log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-shuffle-log
+          path: /tmp/shuffle.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 依赖漏洞扫描（设计 §4.3）：65 个直接依赖（53 个非 golang.org/x/、非自研）此前
+  # **零漏洞扫描**。放 nightly 而非 PR：新 CVE 与本次改动无关，不该阻塞功能 PR。
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      # 版本固定 + 分段判定都收敛在 scripts/vuln-scan.sh（本地可复跑，CI 只做调用）：
+      #   · 固定 govulncheck@v1.10.0（v1.1.4 在本仓 panic: unexpected expr: *ast.KeyValueExpr）；
+      #   · 模块依赖漏洞 ⇒ 失败；标准库漏洞 ⇒ 只告警（取决于工具链版本）。
+      - name: scan
+        run: make vuln-scan 2>&1 | tee /tmp/govulncheck.log; exit ${PIPESTATUS[0]}
+      - name: upload log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-govulncheck-log
+          path: /tmp/govulncheck.log
+          if-no-files-found: ignore
+          retention-days: 30

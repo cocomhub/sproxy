@@ -63,3 +63,22 @@
 - **MSYS 路径转换**：Git-Bash 下 `git show origin/master:<path>` 会被改写成 Windows 路径（`/`→`\`、`:`→`;`）
   而报 `ambiguous argument` ⇒ 加 `MSYS_NO_PATHCONV=1`，或用 `git cat-file`。
 
+## 覆盖率 / 顺序依赖 / 漏洞扫描（2026-12 新增）
+
+| 入口 | 作用 | 是否为门禁 |
+| --- | --- | --- |
+| `make cover-report` | **per-package 覆盖率报告**：按包聚合、低覆盖优先列出（默认 <60%），并给全局值。全局 70% 阈值会掩盖 `pkg/server/federation`（27.7%）、`pkg/server/enclosure`（27.9%）这类极低包。 | **否**（恒退出 0；已接入 `check-ci` 仅作可见性） |
+| `make test-shuffle` | **顺序依赖探测**：`go test -count=2 -shuffle=on ./pkg/... ./internal/...`。暴露「靠声明顺序才过」的隐式依赖。 | **否**（nightly 专用，避免 flake 阻塞功能 PR） |
+| `make vuln-scan` | **依赖漏洞扫描**：`govulncheck`（固定 **v1.10.0**）。**模块依赖漏洞 ⇒ 失败；标准库漏洞 ⇒ 仅告警**（取决于工具链版本）。 | nightly（不阻塞 PR） |
+
+两个实测坑（已固化在脚本注释里）：
+
+1. **`govulncheck@v1.1.4` 在本仓直接 panic**（`panic: unexpected expr: *ast.KeyValueExpr`，来自
+   `golang.org/x/tools` 的 SSA 构建器）⇒ 必须用 `v1.10.0`。固定版本还能避免上游改判定口径
+   导致「昨天绿今天红」却与代码无关。
+2. **stdlib 漏洞与代码无关**：本地 go1.27.1 报 15 个（`net/http`/`crypto/x509`/`http2` …），
+   `Fixed in` 是 **go1.27.2–1.27.4**。若把它当失败条件，nightly 会长期红并掩盖真实问题，
+   因此脚本按 `finding.trace` 末项的 `module` 字段区分 `stdlib` 与本仓依赖模块。
+
+> `-json` 输出是**多条顶层 JSON 文档拼接**（不是数组），必须用 `raw_decode` 流式解析——
+> 直接 `json.load` 会报 `Extra data`。
