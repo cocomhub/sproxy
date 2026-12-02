@@ -41,6 +41,11 @@ func NewIssueCenter(storePath string) *IssueCenter {
 		RetryBackoff: 5 * time.Minute,
 		MaxAttempts:  5,
 		MaxBackoff:   time.Hour,
+		// 单 tick 最多执行 20 条：`RunDue` 串行，而 `blob_pending_verify` 单条最多等 90s
+		// 远端可见 ⇒ 不设预算时一个 tick 可跑数小时，**其他 kind 被饿死**（2026-12-02 实测：
+		// 5 条 blob_md5_unconverged 的 attempts 恒 0、last_seen 停在 1 小时前）。
+		// 配合 `dueInterleaved` 的按 kind 轮转，保证跨 kind 公平推进。
+		TickBudget: 20,
 	})}
 }
 
