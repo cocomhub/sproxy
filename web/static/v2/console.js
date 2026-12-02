@@ -446,8 +446,22 @@
         return '<tr><th class="ct-k">' + escHtml(f.label) + '</th><td class="ct-v">' +
           (f.html ? f.value : escHtml(f.value)) + '</td></tr>';
       }).join('');
+      // 渐进指标区（v1 已有、v2 此前缺失）：速率曲线 / 预计剩余 / 阶段时间轴 / **分块进度矩阵**。
+      // 分块矩阵复用 cloud-tasks.js 的 `ctBlockMatrixHtml`（P2 起它内部走共享 progress-grid 适配器），
+      // 因此云端与缓存网格的状态语义一致，不再各自维护一套颜色/状态推导。
+      var metrics = '';
+      if (typeof ct.ctBlockMatrixHtml === 'function') {
+        metrics += '<div><span class="ct-metric-label">分块进度</span><span class="ct-matrix-slot">' +
+          ct.ctBlockMatrixHtml(resp.chunks) + '</span></div>';
+      }
+      if (typeof ct.ctStageTimelineHtml === 'function') {
+        metrics += '<div><span class="ct-metric-label">阶段时间轴</span><span class="ct-timeline-slot">' +
+          ct.ctStageTimelineHtml(resp.progress_samples) + '</span></div>';
+      }
       body.innerHTML = '<div class="ct-detail-wrap"><div class="ct-detail-head">' + head + '</div>' +
-        '<table class="ct-kv"><tbody>' + rows + '</tbody></table></div>';
+        '<table class="ct-kv"><tbody>' + rows + '</tbody></table>' +
+        (metrics ? '<div class="ct-detail-metrics">' + metrics + '</div>' : '') +
+        '</div>';
       body.hidden = false;
     } else {
       body.hidden = true; // 纯函数未加载（脚本顺序异常）⇒ 只给 JSON，不伪造栅格

@@ -15,6 +15,8 @@ import {
   pgCellTitle,
   pgCoverage,
   pgShortPath,
+  pgFromChunks,
+  pgChunkState,
 } from './progress-grid.js';
 
 const mib = 1024 * 1024;
@@ -108,4 +110,53 @@ test('pgShortPath：长路径中间省略，短路径原样', () => {
   assert.ok(out.includes('…'));
   assert.ok(out.startsWith('jav/makers'));
   assert.ok(out.endsWith(s.slice(-8)));
+});
+
+test('pgChunkState：phase+填充+前沿 → 统一状态（唯一判据）', () => {
+  assert.equal(pgChunkState('done', 4, 4, false), 'done');
+  assert.equal(pgChunkState('downloading', 1, 4, true), 'partial');  // 有字节但未满
+  assert.equal(pgChunkState('downloading', 0, 4, true), 'active');   // 前沿且尚未写入
+  assert.equal(pgChunkState('downloading', 0, 4, false), 'pending'); // 同块后续格不得标 active
+  assert.equal(pgChunkState('failed', 0, 4, true), 'failed');
+  assert.equal(pgChunkState('failed', 2, 4, false), 'failed');       // 失败覆盖整块
+  assert.equal(pgChunkState('cancelled', 2, 4, false), 'skipped');
+  assert.equal(pgChunkState('', 0, 4, false), 'pending');
+  assert.equal(pgChunkState('', 2, 4, false), 'partial');
+});
+
+test('pgFromChunks：分块数组 → 统一网格（1MiB 小格 + 状态 + 覆盖率）', () => {
+  const grid = pgFromChunks([
+    { index: 0, offset: 0, length: 4 << 20, phase: 'done', done: 4 << 20, source: 'share' },
+    { index: 1, offset: 4 << 20, length: 4 << 20, phase: 'downloading', done: 1 << 20, source: 'acct' },
+    { index: 2, offset: 8 << 20, length: 2 << 20, phase: 'failed', done: 0 },
+  ]);
+  assert.equal(grid.cells.length, 10); // 4 + 4 + 2 个 1MiB 小格
+  assert.equal(grid.cells[0].state, 'done');
+  assert.equal(grid.cells[4].state, 'done');    // 第 2 块第 1 小格已满（已下 1MiB）
+  assert.equal(grid.cells[5].state, 'active');  // 前沿格：尚未写入
+  assert.equal(grid.cells[6].state, 'pending'); // 同块后续格不得标 active
+  assert.equal(grid.cells[8].state, 'failed');  // 失败块整体标红
+  assert.equal(grid.total, 10 << 20);
+  assert.equal(grid.covered, 5 << 20);
+  assert.equal(grid.coverage_bp, 5000);
+  // 来源与说明进 note（供悬停展示），不影响状态。
+  assert.match(grid.cells[0].note, /chunk #0 · share/);
+  assert.match(grid.cells[0].refs[0].kind, /chunk/);
+});
+
+test('pgFromChunks：空/非法输入不伪造数据', () => {
+  assert.deepEqual(pgFromChunks([]).cells, []);
+  assert.equal(pgFromChunks(null).total, 0);
+  assert.equal(pgFromChunks(null).coverage_bp, 0);
+  // 乱序输入按 index 排序（与后端 chunk 顺序一致）。
+  const g = pgFromChunks([{ index: 2, offset: 8, length: 4 }, { index: 0, offset: 0, length: 4 }]);
+  assert.deepEqual(g.cells.map((c) => c.offset), [0, 8]);
+});
+
+test('pgFromChunks：单元带结构化 chunk/source/phase（消费者不靠 note 正则）', () => {
+  const g = pgFromChunks([{ index: 7, offset: 0, length: 2 << 20, phase: 'downloading', done: 1 << 20, source: 'acct' }],
+    { sub: 2 });
+  assert.equal(g.cells[0].chunk, 7);
+  assert.equal(g.cells[0].source, 'acct');
+  assert.equal(g.cells[0].phase, 'downloading');
 });

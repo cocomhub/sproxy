@@ -108,3 +108,15 @@ test('cloud-tasks.js 导出 ctEsc（v2 复用同一转义实现，不另造）',
   assert.equal(typeof sandbox.ctEsc, 'function');
   assert.equal(sandbox.ctEsc('<b>"x"</b>'), '&lt;b&gt;&quot;x&quot;&lt;/b&gt;');
 });
+
+test('v2 云任务详情含「分块进度」槽且接线到 ctBlockMatrixHtml（P2 共用渲染）', () => {
+  // 回归背景：v2 详情此前只有阶段条 + 字段栅格，缺 v1 已有的「分块进度」矩阵；
+  // P2 起该矩阵复用 cloud-tasks.js 的 ctBlockMatrixHtml（内部走共享 pgFromChunks）。
+  assert.match(consoleSrc, /ctBlockMatrixHtml/, 'v2 详情必须调用 ctBlockMatrixHtml（分块矩阵接线）');
+  assert.match(consoleSrc, /ct-matrix-slot/, '必须保留 ct-matrix-slot 容器类名（样式与 e2e 依赖）');
+  assert.match(consoleSrc, /ct-detail-metrics/, '指标区容器必须存在');
+  // 接线思想：cloud-tasks.js 的 ctBlockMatrix 必须委托给 progress-grid 的适配器，
+  // 不得再自己推导状态（否则又变成两套实现）。
+  const cloudSrc = fs.readFileSync(path.join(dir, '..', 'cloud-tasks.js'), 'utf8');
+  assert.match(cloudSrc, /pgFromChunks/, 'ctBlockMatrix 必须复用 pgFromChunks（唯一状态判据）');
+});

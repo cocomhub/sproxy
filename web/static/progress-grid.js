@@ -3,9 +3,13 @@
 
 // progress-grid.js —— 通用「分块进度网格」渲染（纯函数 + DOM 装配）。
 //
-// 数据源：`GET /api/cache/pools/{name}/file`（缓存按原始文件）与后续云下载/上传进度
-// （P2 迁移）。服务端模型见 `pkg/progressgrid`：`{total,basis,covered,coverage_bp,cells[]}`，
+// 数据源：`GET /api/cache/pools/{name}/file`（缓存按原始文件）与云下载/上传进度（P2 起共用）。
+// 服务端模型见 `pkg/progressgrid`：`{total,basis,covered,coverage_bp,cells[]}`，
 // 每个 cell 含 `{index,offset,length,filled,state,refs[],note}`。
+//
+// 云任务的分块数组（`CloudTask.chunks`：`{index,offset,length,phase,done,source,err}`）是另一套
+// 输入形态 ⇒ 用适配函数 `pgFromChunks` 转成 Grid（**统一词汇**：pending/active/done/partial/
+// failed/skipped/unknown），避免云端再写第二套渲染。
 //
 // 约定（与 web/static 其它纯函数模块一致）：
 //   - classic script：浏览器挂 `window.progressGrid`，Node 经 `module.exports` 命名导出；
@@ -163,6 +167,91 @@
     return layout;
   }
 
+
+  /**
+   * pgFromChunks 把云任务的**分块状态数组**转换成统一网格模型。
+   *
+   * @param {Array} chunks `CloudTask.chunks`（`{index,offset,length,phase,done,source,err}`）
+   * @param {{sub?:number}} [opts] sub = 每块拆成几个小格（默认按 1 MiB，上限 64 格/块）
+   * @returns {{total:number,basis:number,covered:number,coverage_bp:number,cells:Array}}
+   *
+   * 状态语义（唯一判据 `pgChunkState`，消费者不要再推导一遍）：
+   *   phase=failed ⇒ failed；phase=cancelled ⇒ skipped；
+   *   格内已满 ⇒ done；格内有部分字节 ⇒ partial；
+   *   **写入前沿所在格**（done 落在该格内，或 done=0 且正在下载的首格）⇒ active；
+   *   其余 ⇒ pending。
+   *
+   * 为什么需要「前沿」概念：只看 `filled>0` 会把「同块后续尚未开始的格」也标成 active
+   * （整块被渲染成一片进行中），与真实进度不符。
+   */
+  function pgFromChunks(chunks, opts) {
+    var o = opts || {};
+    var list = (Array.isArray(chunks) ? chunks : []).slice().sort(function (a, b) {
+      return num(a && a.index) - num(b && b.index);
+    });
+    var cells = [];
+    var total = 0;
+    var covered = 0;
+    list.forEach(function (c) {
+      var len = num(c && c.length);
+      var done = Math.min(num(c && c.done), len);
+      var phase = String((c && c.phase) || '');
+      var chunkOffset = num(c && c.offset);
+      var sub = Math.max(1, Math.min(64, Math.floor(num(o.sub) || Math.ceil(len / 1048576) || 1)));
+      var part = Math.max(1, Math.ceil(len / sub));
+      for (var i = 0; i < sub; i += 1) {
+        var off = chunkOffset + i * part;
+        if (len > 0 && off >= chunkOffset + len) { break; }
+        var length = Math.min(part, chunkOffset + len - off);
+        var filled = Math.max(0, Math.min(done - i * part, length));
+        // 前沿格：done 落在本格内（含 done=0 时正在下载的首格）。
+        var frontier = done < len && off <= chunkOffset + done && chunkOffset + done < off + length;
+        cells.push({
+          index: cells.length,
+          offset: off,
+          length: length,
+          filled: filled,
+          // chunk/source 是本适配器的**附加投影**（Go 侧 Grid 无此字段）：供消费者按块分组，
+          // 不要从 note 文本正则回解析（那是脆弱耦合）。
+          chunk: num(c && c.index),
+          source: String((c && c.source) || ''),
+          phase: phase,
+          state: pgChunkState(phase, filled, length, frontier),
+          refs: [{
+            volume: '', path: '', offset: off, length: length,
+            state: phase || 'todo', kind: 'chunk'
+          }],
+          note: 'chunk #' + num(c && c.index) + (c && c.source ? ' · ' + c.source : '') +
+            (c && c.err ? ' · ' + c.err : '')
+        });
+        total += length;
+        covered += filled;
+      }
+    });
+    return {
+      total: total,
+      basis: cells.length > 0 ? cells[0].length : 0,
+      covered: covered,
+      coverage_bp: total > 0 ? Math.round(covered * 10000 / total) : 0,
+      cells: cells
+    };
+  }
+
+  /**
+   * pgChunkState 把 (phase, filled, length, frontier) 映射为统一状态（唯一判据）。
+   *
+   * frontier=true 表示「该格是当前写入位置」——它决定 active 与 pending 的分界，
+   * 只有它可以是 active；同块之后尚未开始的格必须是 pending。
+   */
+  function pgChunkState(phase, filled, length, frontier) {
+    if (phase === 'failed') { return 'failed'; }
+    if (phase === 'cancelled') { return 'skipped'; }
+    if (length > 0 && filled >= length) { return 'done'; }
+    if (filled > 0) { return 'partial'; }
+    if (frontier && phase === 'downloading') { return 'active'; }
+    return 'pending';
+  }
+
   var API = {
     pgBytes: pgBytes,
     pgLegend: pgLegend,
@@ -172,7 +261,9 @@
     pgCellTitle: pgCellTitle,
     pgCoverage: pgCoverage,
     pgShortPath: pgShortPath,
-    pgRender: pgRender
+    pgRender: pgRender,
+    pgFromChunks: pgFromChunks,
+    pgChunkState: pgChunkState
   };
   if (typeof globalThis !== 'undefined') { globalThis.progressGrid = API; }
   if (typeof module !== 'undefined' && module.exports) {
@@ -186,5 +277,7 @@
     module.exports.pgCoverage = pgCoverage;
     module.exports.pgShortPath = pgShortPath;
     module.exports.pgRender = pgRender;
+    module.exports.pgFromChunks = pgFromChunks;
+    module.exports.pgChunkState = pgChunkState;
   }
 })();
