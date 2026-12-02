@@ -450,6 +450,71 @@
     "（服务端 webdav.enabled=true 时可用）": " (available when server webdav.enabled=true)",
     "（服务端 s3 启用时可用，SigV4 凭据在服务端配置）": " (available when S3 is enabled; SigV4 credentials are configured server-side)",
     "URL<TAB>文件名": "URL<TAB>filename",
+
+    // ---- 属性文案（aria-label / title / placeholder，见 applyAttrs） ----
+    "0 = 不限制": "0 = unlimited",
+    "0 = 关闭": "0 = disabled",
+    "上一个文件": "Previous file",
+    "上一个（←）": "Previous (←)",
+    "下一个文件": "Next file",
+    "下一个（→）": "Next (→)",
+    "主导航": "Main navigation",
+    "主导航（窄屏）": "Main navigation (narrow)",
+    "任务数尚未加载": "Task count not loaded yet",
+    "全选": "Select all",
+    "关键字（文件名/ID/URL）": "Keyword (name / ID / URL)",
+    "关键字（路径/说明）": "Keyword (path / detail)",
+    "关闭预览": "Close preview",
+    "关闭（Esc）": "Close (Esc)",
+    "切换亮/暗": "Toggle light/dark",
+    "动作（ai. 为前缀族）": "Action (ai. prefix family)",
+    "卷（留空 = 全部）": "Volume (blank = all)",
+    "口径：当前 HTTP 与隧道连接数": "Current HTTP and tunnel connections",
+    "口径：用户桶（不含 chunk/version/cloud 等内部桶）": "User buckets only (excludes chunk/version/cloud)",
+    "口径：轻量遍历（disk_usage.total_size），不含回收站与历史版本": "Lightweight walk (disk_usage.total_size); excludes trash and versions",
+    "口径：配额层（quota）为权威；不含回收站与历史版本": "Quota layer is authoritative; excludes trash and versions",
+    "可选": "Optional",
+    "可选，如 user-42": "Optional, e.g. user-42",
+    "命令列表": "Command list",
+    "命令面板（⌘K / Ctrl+K）": "Command palette (⌘K / Ctrl+K)",
+    "回收站数量尚未加载": "Trash count not loaded yet",
+    "如 1m": "e.g. 1m",
+    "审计读面仅限管理员": "Audit read access is admin-only",
+    "待处理事项未装配": "Pending items not available",
+    "按主体筛选审计": "Filter audit by actor",
+    "按修改时间排序": "Sort by modified time",
+    "按动作筛选审计": "Filter audit by action",
+    "按卷筛选回收站": "Filter trash by volume",
+    "按卷筛选审计": "Filter audit by volume",
+    "按卷筛选巡检结果": "Filter verify results by volume",
+    "按卷过滤": "Filter by volume",
+    "按名称排序": "Sort by name",
+    "按大小排序": "Sort by size",
+    "按大小筛选": "Filter by size",
+    "按状态筛选": "Filter by status",
+    "排序": "Sort",
+    "排序方向": "Sort direction",
+    "控制台分区": "Console sections",
+    "搜索命令": "Search commands",
+    "搜索命令：文件 / 控制台 / 主题…": "Search commands: files / console / theme…",
+    "搜索文件名": "Search file names",
+    "搜索文件名（/ 聚焦）": "Search file names (/ to focus)",
+    "数据来自 /api/stats 与各分区接口的只读聚合": "Read-only aggregate from /api/stats and section APIs",
+    "旧版界面（仅兼容，功能不再更新）": "Legacy UI (compatibility only; no new features)",
+    "更多批量操作": "More bulk actions",
+    "未登录：仅 loopback 匿名访问": "Not signed in: loopback anonymous only",
+    "条数": "Rows",
+    "查看详情": "View details",
+    "清卷状态缓存": "Clear volume state cache",
+    "留空 = chain-<时间戳>.tar.gz": "Blank = chain-<timestamp>.tar.gz",
+    "留空 = 自动生成": "Blank = auto-generated",
+    "留空 = 默认行为": "Blank = default behaviour",
+    "空 = 仅 stdout（服务端重启后仍按配置文件）": "Empty = stdout only (config file wins after restart)",
+    "筛选云端任务": "Filter cloud tasks",
+    "筛选待处理事项": "Filter pending items",
+    "编辑模式": "Edit mode",
+    "起始时间": "Start time",
+    "默认删除方式": "Default delete mode",
   };
 
   /**
@@ -519,6 +584,65 @@
   }
 
 
+  /**
+   * 属性文案（`aria-label` / `title` / `placeholder`）+ 主题/密度按钮的状态文案。
+   *
+   * 为什么必须单独处理：这些字符串**不是文本节点**，`applyTexts` 完全看不到它们 ⇒
+   * 英文模式下「无障碍名称 / 悬停提示 / 输入提示」全是中文（实测 63 条）。
+   * 对屏幕阅读器用户来说，`aria-label` 才是他们"看到的"内容 —— 不翻译等于没做 i18n。
+   *
+   * 可逆性与 `applyTexts` 同款：用 `data-i18n-<attr>-last` 记录上次自己写入的值，
+   * 业务 JS 改了（如 `title` 显示实时计数）就重采基准，否则用缓存的另一侧。
+   */
+  var ATTRS = ['aria-label', 'title', 'placeholder'];
+
+  function applyAttrs() {
+    var en = lang() === 'en';
+    ATTRS.forEach(function (attr) {
+      // dataset 的键必须是合法标识符 —— `aria-label` 里面的 `-` 会让 `dataset.zharia-label`
+      // 抛 SyntaxError（实测直接把整个 applyAttrs 打断）。这里统一改成驼峰：
+      //   `aria-label` → `ariaLabel` ⇒ `zhAriaLabel` / `enAriaLabel` / `i18nAriaLabelLast`
+      var camel = attr.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
+      var zhKey = 'zh' + camel.charAt(0).toUpperCase() + camel.slice(1);
+      var enKey = 'en' + camel.charAt(0).toUpperCase() + camel.slice(1);
+      var lastKey = 'i18n' + camel.charAt(0).toUpperCase() + camel.slice(1) + 'Last';
+      Array.prototype.forEach.call(document.querySelectorAll('[' + attr + ']'), function (n) {
+        var cur = n.getAttribute(attr) || '';
+        if (!cur.trim()) { return; }
+        var last = n.dataset[lastKey];
+        if (last === undefined || cur !== last) {
+          n.dataset[zhKey] = cur;
+          n.dataset[enKey] = lookup(cur) || '';
+          n.dataset[lastKey] = cur;
+        }
+        var target = en ? (n.dataset[enKey] || n.dataset[zhKey]) : n.dataset[zhKey];
+        if (target != null && target !== cur) {
+          n.setAttribute(attr, target);
+          n.dataset[lastKey] = target;
+        }
+      });
+    });
+    syncToggleLabels();
+  }
+
+  /** 主题/密度切换按钮的 `aria-label` 说明「按下去会变成什么」，随当前状态更新。 */
+  function syncToggleLabels() {
+    var en = lang() === 'en';
+    var theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    var dense = document.documentElement.getAttribute('data-density') === 'compact';
+    var set = function (id, zhText, enText) {
+      var n = document.getElementById(id);
+      if (!n) { return; }
+      n.setAttribute('aria-label', en ? enText : zhText);
+    };
+    set('v2-theme-toggle',
+      theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题',
+      theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+    set('v2-density-toggle',
+      dense ? '切换到舒适密度' : '切换到紧凑密度',
+      dense ? 'Switch to comfortable density' : 'Switch to compact density');
+  }
+
   /** 节点自身的文本（**只取直属文本节点**）。
    *
    * 绝不能回退到 `textContent`：那会把子元素文本（数字、文件名、按钮文字）一起算进来，
@@ -586,6 +710,7 @@
     // 这里用同一份 `title.<route>` 词条覆盖，避免「页面全英文、标签页仍是中文」。
     document.title = t('title.' + routeOf()) + ' · sproxy v2';
     applyTexts();
+    applyAttrs();
   }
 
   // 动态渲染的内容（概览 KPI、下一步建议、列表空态…）在 `apply()` 之后才出现，
@@ -609,7 +734,7 @@
   }
 
   if (typeof window !== 'undefined') {
-    window.v2i18n = { t: t, lang: lang, setLang: setLang, apply: apply };
+    window.v2i18n = { t: t, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
     window.addEventListener('hashchange', function () {
       var title = document.getElementById('v2-title');
       if (title) { title.textContent = t('title.' + routeOf()); }

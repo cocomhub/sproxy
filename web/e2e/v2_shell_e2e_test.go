@@ -4932,3 +4932,115 @@ func TestV2Aria_MoreMenuExpandedMatchesReality(t *testing.T) {
 		t.Fatalf("Esc 收起后 aria-expanded 未回到 false: %v", err)
 	}
 }
+
+// TestV2I18n_AttributesTranslatedAndReversible 锁「属性文案（aria-label / title / placeholder）也翻译」。
+//
+// 背景（2026-12-01 审计）：`applyTexts` 只看**文本节点**，属性完全看不到 ⇒ 英文模式下
+// 无障碍名称/悬停提示/输入提示全是中文（实测 63 条唯一字符串）。对读屏用户来说
+// `aria-label` 才是他们"看到的"内容 —— 不翻译等于没做 i18n。
+//
+// 另一个必须一起修的点：**主题/密度切换按钮的 `aria-label` 描述"按下去会变成什么"**，
+// 若只在切语言时算一次，切主题后就会说反（已是暗色却说「切换到暗色主题」）。
+//
+// 判据：
+//  1. 英文模式下 `aria-label` / `title` / `placeholder` 无中文残留；
+//  2. 切回中文后恢复（可逆）；
+//  3. 切主题后切换按钮的 `aria-label` 跟着翻转（不是静态文案）。
+func TestV2I18n_AttributesTranslatedAndReversible(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	// 收集三种属性里的中文（含隐藏浮层：它们同样有 aria-label/title）。
+	const collect = `() => {
+		const zhRe = /[\u4e00-\u9fa5]/;
+		const res = {};
+		for (const attr of ['aria-label', 'title', 'placeholder']) {
+			const hits = [];
+			for (const el of document.querySelectorAll('[' + attr + ']')) {
+				const v = el.getAttribute(attr);
+				if (v && zhRe.test(v)) { hits.push(el.tagName.toLowerCase() + '=' + v.slice(0, 24)); }
+			}
+			res[attr] = hits;
+		}
+		return JSON.stringify(res);
+	}`
+
+	setLang := func(v string) {
+		t.Helper()
+		if _, err := page.Evaluate(`(v) => window.v2i18n.setLang(v)`, v); err != nil {
+			t.Fatalf("setLang(%s): %v", v, err)
+		}
+		want := "zh-CN"
+		if v == "en" {
+			want = "en"
+		}
+		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			t.Fatalf("切到 %s 未生效: %v", v, err)
+		}
+	}
+
+	setLang("en")
+	out, err := page.Evaluate(collect, nil)
+	if err != nil {
+		t.Fatalf("收集属性: %v", err)
+	}
+	var en struct {
+		AriaLabel   []string `json:"aria-label"`
+		Title       []string `json:"title"`
+		Placeholder []string `json:"placeholder"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &en); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if len(en.AriaLabel) != 0 {
+		t.Fatalf("英文模式下 aria-label 仍有 %d 处中文：%v", len(en.AriaLabel), en.AriaLabel)
+	}
+	if len(en.Title) != 0 {
+		t.Fatalf("英文模式下 title 仍有 %d 处中文：%v", len(en.Title), en.Title)
+	}
+	if len(en.Placeholder) != 0 {
+		t.Fatalf("英文模式下 placeholder 仍有 %d 处中文：%v", len(en.Placeholder), en.Placeholder)
+	}
+
+	// 主题切换按钮的 aria-label 必须随状态翻转（不是静态词条）。
+	readThemeLabel := func() string {
+		v, _ := page.Evaluate(`() => document.getElementById('v2-theme-toggle').getAttribute('aria-label')`, nil)
+		return fmt.Sprint(v)
+	}
+	if got := readThemeLabel(); !strings.Contains(strings.ToLower(got), "dark") {
+		t.Fatalf("亮色主题下按钮应提示「切换到暗色」，got %q", got)
+	}
+	if err := page.Locator("#v2-theme-toggle").Click(); err != nil {
+		t.Fatalf("点主题切换: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => { const t = document.getElementById('v2-theme-toggle');
+			return document.documentElement.getAttribute('data-theme') === 'dark' &&
+				/dark/i.test(t.getAttribute('aria-label')) === false; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("切到暗色后 aria-label 未翻转（仍提示切换到暗色）: %v", err)
+	}
+	if got := readThemeLabel(); !strings.Contains(strings.ToLower(got), "light") {
+		t.Fatalf("暗色主题下按钮应提示「切换到亮色」，got %q", got)
+	}
+	// 复位成亮色，避免影响后续用例的视觉断言。
+	if err := page.Locator("#v2-theme-toggle").Click(); err != nil {
+		t.Fatalf("复位主题: %v", err)
+	}
+
+	// 可逆：切回中文后 aria-label 必须回到中文。
+	setLang("zh")
+	if got := readThemeLabel(); !strings.Contains(got, "切换") {
+		t.Fatalf("切回中文后主题按钮 aria-label 未恢复中文：%q", got)
+	}
+}

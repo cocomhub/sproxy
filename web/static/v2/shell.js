@@ -70,6 +70,9 @@
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* 隐私模式忽略 */ }
+    // 切换按钮的 `aria-label` 描述「按下去会变成什么」⇒ 状态变了必须重算，
+    // 否则读屏会一直说「切换到暗色主题」（即使已经是暗色）。
+    if (window.v2i18n && window.v2i18n.applyAttrs) { window.v2i18n.applyAttrs(); }
   }
 
   function renderRoute() {
