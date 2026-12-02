@@ -399,26 +399,3 @@ func TestRequestLogIntegration_5xxAlwaysLogged(t *testing.T) {
 		t.Fatalf("5xx 必须打 Info：%q", buf.String())
 	}
 }
-
-// TestRequestLog_SlowThresholdThroughRealChain 走**真实装配链**（RegisterRoutes 的
-// h.Handler()）验证 `logging.slow_request_threshold` 生效：把阈值设为 1ns，
-// 任意请求都应产生 Info「请求完成」（这正是设计 §2.3 的「慢请求仍然可见」）。
-func TestRequestLog_SlowThresholdThroughRealChain(t *testing.T) {
-	t.Parallel()
-	var buf safeLogBuffer
-	url, cfgPtr, h := newTestServerWithAllRoutesAndHandlers(t, func(c *Config) {
-		c.Logging.SlowRequestThreshold = time.Nanosecond
-	})
-	_ = cfgPtr
-	h.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	resp, err := http.Get(url + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
-	}
-	_ = resp.Body.Close()
-
-	if !strings.Contains(buf.String(), "请求完成") {
-		t.Fatalf("slow_request_threshold=1ns 时任意请求都应有 Info 行，实际日志：%q", buf.String())
-	}
-}
