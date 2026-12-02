@@ -57,7 +57,6 @@ func scalarLeaves(t reflect.Type, prefix string, out *[]leafField, depth int) {
 	byteSizeType := reflect.TypeFor[config.ByteSize]()
 	durationType := reflect.TypeFor[time.Duration]()
 	for f := range t.Fields() {
-		f := f
 		if !f.IsExported() {
 			continue
 		}
