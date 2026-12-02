@@ -154,3 +154,90 @@ DedupPoolParity}`、`writeOneFileWithChunks` / `writeOneFile` / `writeOneFileRec
 **教训**：**包级耗时必须再往下钻一层到 CPU profile + 单例计时**。
 如果第 1 轮就先看 profile，会立刻看到 `scrypt` 占 20% CPU、4429 次派生，
 就不会把精力花在拆 job 上（拆 10 次 job 也省不掉 115 CPU-秒的计算）。
+
+## 6. 第二轮深挖：e2e（`test/`）的两处**固定等待**
+
+第一轮（§1–§5）找的是 CPU 与 KDF。e2e 段则是**纯等待**，且两处都属"用例写法"而非真实工作。
+
+### 6.1 windows 上 shutdown 白等 3s（每一项用例）
+
+`test/e2e_test.go` 的 `startSPROXYServe` cleanup 逻辑：
+
+```go
+if runtime.GOOS != "windows" {            // ← Windows 不发信号
+    cmd.Process.Signal(os.Interrupt)
+}
+select {
+case <-done:
+case <-time.After(3 * time.Second):       // ← 于是必然等满 3s 才 Kill
+    cmd.Process.Kill()
+}
+```
+
+Windows 没有可用的优雅信号（`os.Interrupt` 在该平台无效），所以**每个用例的 cleanup 必然
+白等 3.0s**。实测（`-parallel 1`，排除并行摊薄）：
+
+| 场景 | 修复前 cleanup | 修复后 cleanup |
+| --- | --- | --- |
+| 单次 cleanup | **3.01s** | **8–29ms** |
+
+被测用例数：e2e-rest 58 例 + e2e-CLI 45 例 = **103 例**。修复：
+
+```go
+if runtime.GOOS == "windows" {
+    cmd.Process.Kill()
+    waitOnce.Do(func() { cmd.Wait() })
+    return
+}
+```
+
+### 6.2 断言 507 的用例白等 30s（配额排队）
+
+`pkg/quota.DefaultWaitTimeout = 30s`：容量"能放下但当前不够"时 `WaitReserve` 会**排队等满 30s**
+才返回 507。`TestE2E_UploadSubdir507` 单例实测：
+
+| 段 | 耗时 |
+| --- | --- |
+| startup | 5.7s |
+| 第一次上传（200） | 11ms |
+| **第二次上传（507）** | **30.001s** ← 就是这段排队 |
+| cleanup | 6.6ms |
+
+e2e 跑真实二进制，无法传 `RegisterRoutesOpts.QuotaWaitTimeout` ⇒ 新增一个**只收短值**的 env 口子
+（`cmd/sproxy`）：
+
+```go
+// 仅当解析成功且**严格小于** DefaultWaitTimeout 时生效；否则返回 0（= 生产 30s）。
+func e2eQuotaWaitOverride() time.Duration { ... }
+```
+
+`test/e2e_test.go` 启动子进程时注入 `SPROXY_E2E_QUOTA_WAIT=200ms`。
+
+**为什么不会放松配额语义**：只接受 `< 30s` 的注入 ⇒ 生产误设也只能让等待**变短**（更早 507），
+不会放行任何超额写入。四个配额用例修复后仍全绿且仍断言 507：
+
+| 用例 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `TestE2E_UploadSubdir507` | **39s** | **10s** |
+| `TestE2E_QuotaCap507` | 9.6s | 8.2s |
+| `TestE2E_QuotaFull_WaitsThenSucceeds` | 12.5s | 12.0s |
+| `TestE2E_QuotaClientStorageFull` | 8.4s | 8.9s |
+| `TestE2E_Restart_QuotaMatchesDiskTruth` | — | 41.8s（仍全绿） |
+
+### 6.3 结果（本机 `-cpu 2 -parallel 2`，模拟 CI windows runner）
+
+| 范围 | 修复前 | 修复后 | 变化 |
+| --- | --- | --- | --- |
+| 全量 `./test/`（103 例） | **480s** | **221s** | **−259s（−54%）** |
+| e2e-CLI 段（45 例） | 225s | 124s | −45% |
+| e2e-rest 段（58 例） | 272s | 197s | −27% |
+
+### 6.4 结论
+
+e2e 的高耗时里，**约一半是"用例写法带来的固定等待"**，不是真实工作量：
+- windows cleanup 3s/例（平台差异未处理）；
+- 配额排队 30s/例（测试未注入短超时）。
+
+⇒ 与前一轮（KDF 档位）是同一类问题：**测试替身/夹具的默认值沿用了生产级参数**。
+检查清单（以后写 e2e 时先问）：① 清理路径是否在目标平台真的有等待；② 断言失败的用例是否
+在**等待成功路径的超时**。
