@@ -97,7 +97,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `cluster.enabled` | bool | `false` | 启用集群节点注册表（共享外部卷形态；true 时 `node_id` 必填，且凭据切 StateStore 后端） |
 | `cluster.node_id` | string | (空) | 本节点唯一 ID（`enabled` 时必填；跨节点唯一） |
 | `cluster.role` | string | `master` | 节点角色：`master`（主写面，默认）| `replica`（只读副本，需外部共享卷 + 非 local state_store） |
-| `cluster.index_resync_interval` | duration | `5m` | 索引 resync 兜底周期（0 = 关闭） |
+| `cluster.index_resync_interval` | duration | `5m` | 集群索引同步的 resync 兜底周期（Watch 丢事件时全量比对）。`0`/缺省 = 5m；**负值 = 显式关闭 resync**（仅保留 Watch）。未装配 `state_store`（单节点）时整条同步链 no-op |
 | `cluster.credential_sign_key` | string | (空) | 集群出口凭证**签发**密钥（64-hex 32B，仅配置凭证时必填）——签发仅持有节点持有；目标节点持同 key 验签授权（出口节点不持有，评审 I1）。签发入口：`sclient cluster credential issue`（本地签发输出 encoded 串） |
 | `cluster.credentials` | []object | 空 | 目标节点侧凭证池（`{encoded: "<Credential.Marshal 串>"}`）：按出口节点指纹（Recipient）索引，验签 + 时效 + volume/path 范围授权（替代静态 mesh_readers；空 = 零回归仅静态） |
 | **tls** | object |  | TLS 配置 |
@@ -170,7 +170,6 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `notify.channels.webhook.secret` | string | (空) | Webhook 出站 HMAC 签名共享密钥（roadmap 11.10-⑤）：空 = 不签名（零回归，仅建议内网/受信网络）；非空 = 出站携带 `X-Sproxy-Signature: sha256=<ts>.<hex>` + `X-Sproxy-Timestamp` 头（防伪造回调/篡改；接收侧用同密钥验签）。**仅配置注入，不入审计日志** |
 | `notify.channels.webhook.sign_header` | string | `X-Sproxy-Signature` | 签名头名（自定义覆盖） |
 | `notify.channels.webhook.timestamp_header` | string | `X-Sproxy-Timestamp` | 时间戳头名（自定义覆盖） |
-| `notify.channels.webhook.clock_skew` | duration | `5m` | 接收侧验签允许的时钟漂移（±skew 防重放窗口；仅 `VerifyWebhookSignature` 用） |
 | `notify.feed_max` | int | `20` | `/api/notify/feed` 最大条目数（roadmap 11.7-⑦）：`<=0` 默认 20，上限 50 |
 | `notify.feed_token` | string | (空) | `/api/notify/feed` 可选访问令牌（roadmap 11.7-⑦）：空 = 公开可读（默认零回归）；非空 = GET /api/notify/feed 必须带 `?token=<t>` 或 `Authorization: Bearer <t>`（常量时间比较），否则 401 空 body（防 token 枚举）。feed 会暴露审计信息——生产建议配置。token 不随 SIGHUP 重载（重启生效） |
 > 审计**默认落盘**：`RecordAudit` append JSON lines 到 `<默认卷根>/audit/audit.log`（合适位置自动选择，无需配置目录），重启后 `/api/audit` 可查历史；打开失败降级为仅内存（审计绝不阻断启动）。明文 JSON（审计行不含密钥/凭据）
@@ -666,7 +665,7 @@ mesh / relay / p2p 的中继与传输配置：
 | `notify.channels.grafana.token` / `.user` / `.password` | string | (空) | Grafana 认证（token 或 basic auth 二选一） |
 | `notify.ai_advisor.enabled` | bool | `false` | 告警根因建议（AI） |
 | `ai_insight.enabled` | bool | `false` | AI 文件洞察（摘要/建议） |
-| `ai_search.enabled` / `.topk` | bool/int | `false`/实现内定 | 语义搜索与返回条数 |
+| `ai_search.enabled` / `.topk` | bool/int | `false`/`10` | 语义搜索开关与**默认返回条数**（`<=0` 用内置 10，上限 50；请求参数 `?topk=` 优先覆盖） |
 | `ai_quota.daily_calls` / `.daily_tokens` | int | `0`（不限） | 单 owner AI 每日配额 |
 | `ai_quota.overrides` | map[string]object | (空) | 按 owner 覆盖配额（键 = owner，值 = `{daily_calls, daily_tokens}`） |
 | `ai_privacy.*` | — | 默认关 | AI 派生数据隐私策略 |

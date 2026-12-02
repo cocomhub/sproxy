@@ -1391,6 +1391,10 @@ func (rt *runServerRuntime) setupServerCore() error {
 	if err := rt.setupStateStore(h); err != nil {
 		return err
 	}
+	// 集群索引同步（设计 §3 / docs/archive/2026-09-24-cluster-index-consistency.md 方案 A-④）：
+	// 三个 loop 入口（Watch / resync / AttachIndexSync）此前**完全未接线** ⇒ 集群模式下
+	// 各节点索引各自增量、副本 built 后永不重读（索引过期）。未装配 StateStore ⇒ no-op。
+	rt.startClusterIndexSync(h)
 	rt.setupHubInject(h)
 	rt.setupAIIntegrations(h)
 	if err := rt.setupClusterNodeRegistry(h); err != nil {
@@ -1412,6 +1416,27 @@ func (rt *runServerRuntime) setupServerCore() error {
 		return err
 	}
 	return nil
+}
+
+// startClusterIndexSync 装配集群索引同步（StateStore 未装配 ⇒ no-op，单节点零回归）。
+//
+// `cluster.index_resync_interval` 语义：0/缺省 = 用默认 5m；**负值 = 显式关闭** resync
+// 兜底（与配置校验保持一致：校验只拒绝「负值被当成默认」的歧义，语义见下）。
+func (rt *runServerRuntime) startClusterIndexSync(h *server.Handlers) {
+	cfg, logger := rt.cfg, rt.logger
+	st := h.StateStore()
+	if st == nil {
+		return // 单节点（未装配 StateStore）⇒ 零回归
+	}
+	interval := cfg.Cluster.ResyncInterval
+	if interval < 0 {
+		interval = -1 // 显式关闭：StartClusterIndexSync 内部按 <0 跳过 resync
+	} else if interval == 0 {
+		interval = 5 * time.Minute
+	}
+	stop := server.StartClusterIndexSync(rt.ctx, st, h.FilesService(), interval, logger)
+	rt.addCleanup(stop)
+	logger.Info("集群索引同步已装配", "resync_interval", interval.String())
 }
 
 // setupStateStore 装配 StateStore（cluster.enabled 或 state_store.type != local 时）。
@@ -1455,6 +1480,9 @@ func (rt *runServerRuntime) setupAIIntegrations(h *server.Handlers) {
 	if cfg.Notify.AISearch.Enabled {
 		vs := files.NewVectorStore(h.InsightCacheDir())
 		h.SetVectorStore(vs)
+		// `notify.ai_search.topk` 此前只声明、**从未被读取**（2026-12 实测）⇒ 恒走硬编码 10。
+		// 这里在装配期注入默认返回条数；请求参数 topk 仍优先覆盖。
+		h.SetVectorTopKDefault(cfg.Notify.AISearch.TopK)
 	}
 	if ai := server.NewAIInsightFromConfig(cfg.Notify.AIInsight, h.InsightCacheDir(), logger); ai != nil {
 		// AI 配额（roadmap 11.9-⑦；ai.quota.enabled=false → nil 零回归）。

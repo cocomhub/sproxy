@@ -60,14 +60,15 @@ func (a *indexSyncAdapter) Load(ctx context.Context, owner string) (*files.Index
 // indexSyncLoop 是副本 Watch 循环（订阅 index/ 前缀变更 → ReloadIndex）。
 type indexSyncLoop struct {
 	//nolint:containedctx // S8242 已评估：长期驻留循环持有 ctx（生命周期=循环），逐方法传参反而劣化——与下行 NOSONAR 双抑制
-	ctx    context.Context // NOSONAR: S8242 — 长期驻留循环持有 ctx（生命周期=循环），逐方法传参反而劣化
-	st     state.Watcher
-	svc    indexSyncTarget
-	prefix string
-	logger *slog.Logger
-	stop   chan struct{}
-	wg     sync.WaitGroup
-	ready  chan struct{} // Start 后订阅成功即关闭（测试同步）
+	ctx      context.Context // NOSONAR: S8242 — 长期驻留循环持有 ctx（生命周期=循环），逐方法传参反而劣化
+	st       state.Watcher
+	svc      indexSyncTarget
+	prefix   string
+	logger   *slog.Logger
+	stop     chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
+	ready    chan struct{} // Start 后订阅成功即关闭（测试同步）
 }
 
 // indexSyncTarget 是装配层需要的 files.Service 窄接口（测试探针注入）。
@@ -173,7 +174,7 @@ func (l *indexSyncLoop) handleChange(owner string) {
 
 // Stop 停止循环。
 func (l *indexSyncLoop) Stop() {
-	close(l.stop)
+	l.stopOnce.Do(func() { close(l.stop) })
 	l.wg.Wait()
 }
 
@@ -196,8 +197,56 @@ type resyncLoop struct {
 	interval time.Duration
 	logger   *slog.Logger
 	stop     chan struct{}
+	stopOnce sync.Once
 	wg       sync.WaitGroup
 }
+
+// StartClusterIndexSync 装配并启动集群索引同步（**此前完全未接线**，2026-12 修复）。
+//
+// 装配内容（设计 docs/archive/2026-09-24-cluster-index-consistency.md 方案 A-④）：
+//  1. 主节点侧：`st` 适配成 files.IndexSync 挂到写法，索引快照 Publish 到 StateStore；
+//  2. 副本侧：Watch("index/") 变更 → ReloadIndex（rev 幂等）；
+//  3. 兜底：周期 List("index/") 比对 → 落后重载（`resyncInterval`，0 = 用默认 5m；
+//     **负值 = 显式关闭**，与配置校验口径一致）。
+//
+// 判据「未装配」的历史成因：三个构造函数（newIndexSyncLoop / newResyncLoop /
+// AttachIndexSync）都存在于本文件与 pkg/files，但**没有任何生产调用点** ⇒ 集群模式下
+// 各节点索引各自增量，副本 built 后永不重读（索引过期）。本函数是唯一装配入口。
+//
+// 返回的 stop 由调用方在关闭时调用；`st` 不支持 Watch 时只启 resync（仍有兜底）。
+func StartClusterIndexSync(ctx context.Context, st state.StateStore, svc *files.Service, resyncInterval time.Duration, logger *slog.Logger) (stop func()) {
+	if st == nil || svc == nil {
+		return func() {} // 未装配 StateStore / 文件服务 ⇒ 单节点零回归
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	adapter := &indexSyncAdapter{st: st, logger: logger, prefix: indexSyncPrefix}
+	svc.AttachIndexSync(adapter)
+
+	var stops []func()
+	if w, ok := st.(state.Watcher); ok {
+		watch := newIndexSyncLoop(ctx, w, svc, indexSyncPrefix, logger)
+		watch.Start()
+		stops = append(stops, watch.Stop)
+	} else {
+		logger.Warn("StateStore 不支持 Watch ⇒ 集群索引同步退化为仅周期 resync")
+	}
+	if resyncInterval >= 0 {
+		resync := newResyncLoop(ctx, st, svc, indexSyncPrefix, resyncInterval, logger)
+		resync.Start()
+		stops = append(stops, resync.Stop)
+	}
+	return func() {
+		for _, s := range stops {
+			s()
+		}
+	}
+}
+
+// indexSyncPrefix 复用 pkg/files 的**唯一事实源**（见 IndexStatePrefix 的注释）：
+// 两处各写一份 "index/" 字面量时，改一处就会静默错配（同步前缀 ≠ 落盘前缀）。
+const indexSyncPrefix = files.IndexStatePrefix
 
 // newResyncLoop 构造 resync 循环。
 func newResyncLoop(ctx context.Context, st state.StateStore, svc indexSyncTarget, prefix string, interval time.Duration, logger *slog.Logger) *resyncLoop {
@@ -255,6 +304,6 @@ func (r *resyncLoop) resyncOnce() {
 
 // Stop 停止 resync。
 func (r *resyncLoop) Stop() {
-	close(r.stop)
+	r.stopOnce.Do(func() { close(r.stop) })
 	r.wg.Wait()
 }

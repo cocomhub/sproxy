@@ -600,9 +600,31 @@ type Service struct {
 	index *searchIndex
 	// vector 是语义搜索向量索引（roadmap 11.9-④）：nil = 未装配（端点 404 零回归）。
 	vector *VectorStore
+	// vectorTopKDefault 是语义搜索的默认返回条数（配置 `notify.ai_search.topk`；
+	// <=0 = 用内置默认 10）。经 SetVectorTopKDefault 在装配期注入。
+	vectorTopKDefault int
 	// checksumRebuild 记录「已尝试过从 meta 重建台账」的 owner（每 owner 仅一次，防列表路径
 	// 反复全量遍历）。值为 struct{}。
 	checksumRebuild sync.Map
+}
+
+// SetVectorTopKDefault 注入语义搜索的默认返回条数（配置 `notify.ai_search.topk`）。
+//
+// <=0 = 保持内置默认（10）。**必须有调用点**，否则该配置项只是「看起来生效」
+// （2026-12 实测：此前全仓无读取 ⇒ 改了配置恒走 10）。
+func (s *Service) SetVectorTopKDefault(k int) {
+	if s == nil || k <= 0 {
+		return
+	}
+	s.vectorTopKDefault = k
+}
+
+// VectorTopKDefault 返回当前注入的默认返回条数（0 = 未注入，端点回落到内置 10）。
+func (s *Service) VectorTopKDefault() int {
+	if s == nil {
+		return 0
+	}
+	return s.vectorTopKDefault
 }
 
 // SaveIndexSnapshots 保存全部已构建 owner 的索引快照（幂等；供装配层周期调用，

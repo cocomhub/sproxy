@@ -202,6 +202,11 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 指标实例提前创建：审计装配（journal/service）与 Handlers 共用同一实例 ⇒ `audit_dropped`
 	// 等审计计数能经 `/metrics` 暴露（评审 R13 P1：此前无人注入 ⇒ 恒 NullMetrics）。
 	mx := metrics.NewMetrics()
+	// Apdex 满意阈值 T 来自 `apdex_threshold`（文档承诺「启动装配」，此前**从未接线** ——
+	// 2026-12 实测：SetApdexThreshold 只有测试调用 ⇒ 配置改了也恒按 500ms 分档）。
+	if cfg.ApdexThreshold > 0 {
+		mx.SetApdexThreshold(cfg.ApdexThreshold)
+	}
 	auditSvc, auditJournal := setupAuditServices(cfg, func() syncpkg.FS {
 		return newColdArchiveFS(cfg, coldVolSet, log)
 	}, newAuditMetrics(mx), log)
