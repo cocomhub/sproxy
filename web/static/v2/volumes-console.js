@@ -180,7 +180,13 @@
     if (!api) { return Promise.resolve(); }
     return api.json('GET', '/api/volumes/user')
       .then(function (body) { renderUserVolumes(normalizeUserVolumes(body)); })
-      .catch(function () { renderUserVolumes([]); });
+      .catch(function (e) {
+        renderUserVolumes([]);
+        // 失败 ≠ 没有：隐藏空态并就地报错（此前静默 `renderUserVolumes([])` ⇒
+        // 用户只看到「没有用户卷」，以为卷真的都没了）。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-vl-user-empty').unknown(); }
+        banner(errText(e, '用户卷读取'), 'warn', errTech(e));
+      });
   }
 
   function refresh(name) {
@@ -233,6 +239,8 @@
       .then(function (body) { renderSecrets(normalizeSecrets(body)); })
       .catch(function (e) {
         renderSecrets([]);
+        // 同上：失败不能显示成「没有 secret」。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-sec-empty').unknown(); }
         secBanner(errText(e, 'Secret 卷读取'), 'warn', errTech(e));
       });
   }

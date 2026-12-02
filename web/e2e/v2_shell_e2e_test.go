@@ -5244,3 +5244,113 @@ func TestV2Truth_UnknownIsNotZeroOnOverview(t *testing.T) {
 		t.Fatalf("缺 storage_usage 时进度条应走 unknown 态，got class=%q", got.BarClass)
 	}
 }
+
+// TestV2Truth_EveryPaneShowsErrorsInPlace 锁「每个控制台分区的读取失败都要就地显示」。
+//
+// 背景（2026-12-01 审计）：`console.js` 里**所有**分区的失败都写到概览的 `#v2-cs-state`
+// —— 而该容器在 `data-cspane="overview"` 里，切到别的分区时它是 hidden 的。实测：
+//
+//	tasks  分区 500 → 空表格 + 概览横幅（看不到） ⇒ 用户以为什么都没有
+//	issues 分区 500 → 同上
+//
+// 更糟的是 `tasks` / `issues` 两个分区**根本没有 banner 容器**（其余 11 个都有）。
+//
+// 判据：mock 接口 500 后，
+//  1. 该分区内必须有一个**可见**的 banner（用户能读到失败原因）；
+//  2. 该分区的空态 `.empty` **不得同时可见**（"读不到" ≠ "没有数据"）。
+func TestV2Truth_EveryPaneShowsErrorsInPlace(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// volumes 分区有三个独立数据源（卷 / 用户卷 / secret），要一起 mock —— 否则
+	// 「没有 secret」是**真实数据**而不是谎报（第一版用例就在这里误判过）。
+	cases := []struct {
+		pane string
+		apis []string
+	}{
+		{"tasks", []string{"/api/cloud/tasks"}},
+		{"issues", []string{"/api/issues"}},
+		{"notify", []string{"/api/notify"}},
+		{"shares", []string{"/api/shares"}},
+		{"volumes", []string{"/api/volumes", "/api/secrets"}},
+		{"audit", []string{"/api/audit"}},
+		{"access", []string{"/api/credentials"}},
+	}
+	for _, c := range cases {
+		apis := c.apis
+		if err := page.Route("**/api/**", func(r playwright.Route) {
+			hit := false
+			for _, a := range apis {
+				if strings.Contains(r.Request().URL(), a) {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				_ = r.Fulfill(playwright.RouteFulfillOptions{
+					Status:      playwright.Int(500),
+					ContentType: playwright.String("application/json"),
+					Body:        playwright.String(`{"error":"boom"}`),
+				})
+				return
+			}
+			_ = r.Continue()
+		}); err != nil {
+			t.Fatalf("mock %v: %v", apis, err)
+		}
+		if _, err := page.Goto(baseURL + "/ui/v2/#/console/" + c.pane); err != nil {
+			t.Fatalf("导航 %s: %v", c.pane, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.pane, err)
+		}
+		// 等该分区出现「可见 banner」或「可见空态」之一（渲染完成）。
+		sel := `(pane) => {
+			const p = document.querySelector('[data-cspane="' + pane + '"]');
+			if (!p) { return false; }
+			const vis = (e) => e && e.offsetParent !== null;
+			return [...p.querySelectorAll('.banner')].some(vis) || [...p.querySelectorAll('.empty')].some(vis);
+		}`
+		if _, err := page.WaitForFunction(sel, c.pane,
+			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+			// 有些分区失败时可能两个都不出现 —— 那正是缺陷，继续断言会给更清楚的报错。
+			t.Logf("%s 等待渲染超时（继续断言以给出具体结论）: %v", c.pane, err)
+		}
+		out, err := page.Evaluate(`(pane) => {
+			const p = document.querySelector('[data-cspane="' + pane + '"]');
+			if (!p) { return JSON.stringify({missing: true}); }
+			const vis = (e) => e && e.offsetParent !== null;
+			return JSON.stringify({
+				banners: [...p.querySelectorAll('.banner')].filter(vis).map((b) => (b.textContent || '').trim().slice(0, 40)),
+				empties: [...p.querySelectorAll('.empty')].filter(vis).map((b) => (b.textContent || '').trim().slice(0, 30)),
+				rows: p.querySelectorAll('tbody tr').length
+			});
+		}`, c.pane)
+		if err != nil {
+			t.Fatalf("%s 读取: %v", c.pane, err)
+		}
+		var got struct {
+			Missing bool     `json:"missing"`
+			Banners []string `json:"banners"`
+			Empties []string `json:"empties"`
+			Rows    int      `json:"rows"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s 解析: %v (%v)", c.pane, berr, out)
+		}
+		if got.Missing {
+			t.Fatalf("%s 分区容器不存在", c.pane)
+		}
+		if len(got.Banners) == 0 {
+			t.Fatalf("%s 接口 500 后分区内没有可见的错误横幅（用户只看到空表格/空白，不知道失败了）：%v",
+				c.pane, out)
+		}
+		if len(got.Empties) != 0 {
+			t.Fatalf("%s 接口 500 后同时显示空态 %v ——「读不到」不能显示成「没有数据」", c.pane, got.Empties)
+		}
+		page.Unroute("**/api/**")
+	}
+}
