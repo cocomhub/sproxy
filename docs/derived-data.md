@@ -21,7 +21,7 @@
 |---|---|---|---|---|---|
 | meta sidecar | `meta/<rel>.meta` | 路径 | `renameFileMeta`（单文件）/ `renameDirMetaSubtree`（目录整棵） | `purge-on-hard-delete`（`removeFileMeta`；软删保留供恢复、硬链 unlink 必删） | 不复制（`not-copied`） |
 | meta 目录 | `meta/<dir>.meta` | 路径 | 同上 | 同上 | 不复制 |
-| 用户标签 | `meta/tags/<sha256(纯rel)>.json` | **哈希** | `renameTagFile`（逐文件，无法整目录搬） | `purge-on-hard-delete`（`removeTags`；软删保留） | 不复制（路径级标记） |
+| 用户标签 | `meta/tags/<sha256(纯rel)>.json` | **哈希** | `renameTagFile`（逐文件，无法整目录搬） | `purge-on-hard-delete`（`removeTags`；软删保留） | **继承**（`copied`：`inheritTagsOnCopy`） |
 | 版本 | `version/<owner>/<rel>/<id>/` | 路径 | `renameVersionDirs`（整棵搬） | `retained-for-restore`（误删可恢复；`versioning.retention` 收敛） | 不复制（新文件无历史） |
 | checksum 台账 | StateStore 键 `(vol, user/<rel>)` | 路径 | `checksumRename` / `RenamePrefixInVolume`（前缀） | 删除时 `removeChecksum` | 不复制 |
 | 搜索索引 | 内存 | 路径 | Root 事件自动（`ApplyRootMutation`） | Root 事件自动 | 自动 |
@@ -37,7 +37,7 @@
 1. **存储位置与键派生**：放在 `user/` 桶内（自动跟随）还是外面（需显式处理）？键是路径前缀还是哈希？
 2. **rename**：文件改名 / 目录改名分别怎么迁移？（哈希键必须逐文件；路径键可整目录搬）
 3. **delete**：硬删清理还是保留供恢复？软删呢？孤儿由什么机制收敛？
-4. **copy**：复制是否继承？（当前一律 `not-copied`）
+4. **copy**：复制是否继承？（标签 `copied`；meta/version `not-copied` —— 元数据/历史不属于内容）
 
 然后：① 在 rename 收尾调用迁移函数；② 在 `rel_derived_stores.tsv` 登记 6 列。**缺一即 CI 红。**
 
@@ -51,4 +51,8 @@
 ## 已知边界（未覆盖，属独立演进项）
 
 - **回收站永久清空**：trash 用扁平化 rel，与标签键的原 rel 不同源 ⇒ 清空回收站时标签仍残留。需 trash 元数据回填原 rel 才能清理。
-- **copy 不继承标签/版本**：当前语义是「复制内容，不复制路径级元数据」；如需继承属产品需求变更。
+- **copy 不继承 meta/version**：语义是「复制内容 + 用户标签，不复制 sidecar 与历史版本」。
+  标签继承见 `inheritTagsOnCopy`；version 是文件历史（新文件无历史）。
+- **move 的标签语义**（`tags_lifecycle.go`）：同 rel 跨卷搬卷 = 保持；新 rel = 迁移。
+  实现要点：`MoveFile` 在**删源前** `snapshotTags`、**删源后** `restoreTags`（删源走
+  `DeleteFile` ⇒ 会 `removeTags`，不快照就会被清掉）。

@@ -63,7 +63,21 @@ type CopyFileResult struct {
 
 // CopyFile 执行复制（源保留）。错误语义（*HTTPError）：400 路径/租户/校验不可得；
 // 404 源不存在；409 目标已存在且未 Force；5xx 读写失败。
+// CopyFile 复制文件；成功后把源标签继承到目标（产品决策 2026-12：标签随内容一起复制）。
+//
+// 复用关系：`MoveFile` 也调本方法。移动的标签语义由 `MoveFile` 自行收尾（snapshot/restore），
+// 因为移动的删源会清标签——见 tags_lifecycle.go 的说明。
 func (s *Service) CopyFile(ctx context.Context, input CopyFileInput) (CopyFileResult, error) {
+	res, err := s.copyFileCore(ctx, input)
+	if err != nil {
+		return res, err
+	}
+	s.inheritTagsOnCopy(normalizeOwner(input.Owner), res.From, res.To)
+	return res, nil
+}
+
+// copyFileCore 是复制的内核（不含标签继承）。
+func (s *Service) copyFileCore(ctx context.Context, input CopyFileInput) (CopyFileResult, error) {
 	owner := normalizeOwner(input.Owner)
 	from, err := pathguard.ValidateFilePath(input.From)
 	if err != nil {

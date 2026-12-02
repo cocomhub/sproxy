@@ -59,6 +59,9 @@ type MoveFileResult struct {
 // 5xx 读写失败）；删源失败 → 沿用该错误的状态码，文案标明「已复制到目标，源删除失败」。
 func (s *Service) MoveFile(ctx context.Context, input MoveFileInput) (MoveFileResult, error) {
 	owner := normalizeOwner(input.Owner)
+	// 标签在 owner 级（不按卷）；删源走 `DeleteFile` ⇒ 会 `removeTags`。移动语义要求标签
+	// 保留/迁移，故**删源前**快照、**删源后**写回目标 rel（同 rel 原样写回；新 rel 即迁移）。
+	carried := s.snapshotTags(owner, input.From)
 	res, err := s.CopyFile(ctx, CopyFileInput{
 		Owner: owner, From: input.From, To: input.To,
 		FromVol: input.FromVol, ToVol: input.ToVol, Force: input.Force, Src: input.Src,
@@ -69,7 +72,10 @@ func (s *Service) MoveFile(ctx context.Context, input MoveFileInput) (MoveFileRe
 	if err != nil {
 		return MoveFileResult{}, err
 	}
-	if derr := s.deleteMovedSource(ctx, owner, input, res); derr != nil {
+	derr := s.deleteMovedSource(ctx, owner, input, res)
+	// 目标已写入 ⇒ 标签应到位（无论删源是否成功，目标文件已存在且内容完整）。
+	s.restoreTags(owner, input.To, carried)
+	if derr != nil {
 		if errors.Is(derr, errMoveSourceGone) {
 			// 源已被并发删除：移动目标已达成（目标已写入、源不存在）→ 幂等成功。
 			return MoveFileResult{
