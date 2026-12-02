@@ -492,6 +492,9 @@ func (s *Service) deleteQuarantinedFile(f *fileOp, homeVol, rel, quarRel string,
 	// dedup 硬链已硬 unlink（不可恢复）的 rel 也删 meta（否则孤儿 + meta 桶配额永不释放）。
 	if s.metaShouldClean(input, unlinked) {
 		s.removeFileMeta(f, rel)
+		// 标签同样按 rel 派生存储（`meta/tags/<sha256(rel)>.json`）⇒ 硬删必须清理，
+		// 否则永久孤儿（存储泄漏 + 用户已删文件但打标行为仍在）。
+		s.removeTags(f, rel)
 	}
 	// C-MAJOR-1 修复：audit/logger 对软删跳过（removeOrSoftDelete 内已记「软删到回收站」）——
 	// 仅硬删在统一收尾记录，防重复审计行。

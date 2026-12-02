@@ -342,6 +342,39 @@ func (s *Service) cleanupRemovedDirMeta(owner string, allFiles []rmdirFileStat) 
 // 与写侧 WriteMeta Commit 对称）。主文件已确认删除/软删成功才调用（软删保留）。
 // m4 修复：删除时一并清理同目录旧 meta tmp 孤儿（崩溃残留 `.tmp.<nano>`——原只在
 // 下次同 rel 写时 sweep，文件删除后孤儿常驻 + 配额/磁盘漂移）。
+// removeTags 清理该 rel 的用户标签文件（硬删 / 去重硬链 unlink 收尾）。
+//
+// 标签存 `meta/tags/<sha256(纯rel)>.json` —— rel 派生但**不随主文件自动删除**，
+// 不清理即永久孤儿：存储泄漏 + 用户已删文件但标签/打标行为仍在。
+// 软删场景由调用方（`metaShouldClean`）排除，保留标签供恢复。
+//
+// **两处口径必须与写入同源**（实测踩坑）：
+//   - 根：必须 `tagsTenant(owner)`（默认卷租户根），**不能**用删除路径的 `f.root`
+//     （后者可能是非默认卷租户根 ⇒ removeat 失败、标签静默残留）；
+//   - 键：标签按**纯用户 rel**（`a.txt`）哈希，而删除路径的 `rel` 带桶前缀
+//     （`user/a.txt`）⇒ 必须 `TrimPrefix(rel, "user/")`，否则哈希不符（实测两个 hash
+//     `18b7cb09`(a.txt) vs `f2aeaaa1`(user/a.txt) 完全对不上）。与 `renameDirTagFiles`
+//     的既有先例一致。
+//
+// 配额：标签写入走 `Root.OpenFileEncrypted` 裸写（未经配额 Commit）⇒ 删除**不**释放
+// 配额，与写入侧对称（对比 meta：写侧 WriteMeta 记账 ⇒ removeFileMeta 显式 ReleaseUsage）。
+//
+// 已知边界：回收站**永久清空**时标签仍会残留（trash 用扁平化 rel，与标签键的原 rel 不同源）。
+// 该路径依赖 trash 元数据回填原 rel 才能清理，属独立演进项，不在本函数覆盖范围。
+func (s *Service) removeTags(f *fileOp, rel string) {
+	tnt := s.tagsTenant(f.owner)
+	if tnt == nil || tnt.Root() == nil {
+		return
+	}
+	root := tnt.Root()
+	storeRel := tagsStoreRel(strings.TrimPrefix(rel, "user/"))
+	_ = root.Remove(storeRel + ".tmp") // 上次写中断的 tmp 残留
+	if rerr := root.Remove(storeRel); rerr != nil && !os.IsNotExist(rerr) {
+		f.logger.WarnContext(f.ctx, "删除标签文件失败（保留，不影响主删除）",
+			"file_name", f.remotePath, "store", storeRel, "error", rerr.Error())
+	}
+}
+
 func (s *Service) removeFileMeta(f *fileOp, rel string) {
 	mrel := meta.MetaPath(rel)
 	s.rt.sweepMetaTmp(f.root, mrel)
