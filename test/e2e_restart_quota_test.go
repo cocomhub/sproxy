@@ -26,6 +26,8 @@ import (
 func TestE2E_QuotaFull_WaitsThenSucceeds(t *testing.T) {
 	// per-owner 配额 1 MiB：A=700KiB 占满大半，B=700KiB 必然触发等待。
 	env := newRestartEnv(t, "owner_quotas:\n  \"*\": 1048576\n")
+	// 本用例**验证排队语义本身**：必须走生产默认 30s（短等待会让它退化成「立刻 507」）。
+	env.quotaWait = ""
 	t.Cleanup(env.Close)
 	env.boot(t)
 
@@ -102,6 +104,9 @@ func TestE2E_QuotaFull_WaitsThenSucceeds(t *testing.T) {
 //   - 删除第一个文件后再写 1.2 MiB **必须成功**（若账本重复累计=幽灵占用，会假 507）。
 func TestE2E_Restart_QuotaMatchesDiskTruth(t *testing.T) {
 	env := newRestartEnv(t, "owner_quotas:\n  \"*\": 2097152\n")
+	// 本用例只断言「账本不泄漏/不重复累计」的**最终结果**（507 或成功），不验证排队时长
+	// ⇒ 显式用短等待（否则每次 507 都要白等满 30s）。
+	env.quotaWait = e2eQuotaWaitValue
 	t.Cleanup(env.Close)
 	env.boot(t)
 

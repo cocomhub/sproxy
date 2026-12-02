@@ -134,6 +134,34 @@ func sha256hex(data []byte) string {
 }
 
 // uploadFile constructs a multipart POST /upload request and returns the status code and body.
+// e2eQuotaWaitEnv 与 cmd/sproxy 的 e2eQuotaWaitOverride 对应：把「配额不足排队」的等待上限
+// 压到 200ms（生产默认 30s）。断言 507 的用例走「能放下但当前不够」分支时会实等满 timeout
+// （实测 TestE2E_UploadSubdir507 单例 39s 里 30.001s 是这段纯等待）。
+// cmd/sproxy 只接受**严格小于**默认值的注入 ⇒ 生产即使误设也只会更早返回 507，语义不放松。
+const (
+	e2eQuotaWaitEnv   = "SPROXY_E2E_QUOTA_WAIT"
+	e2eQuotaWaitValue = "200ms"
+)
+
+// e2eServerEnv 返回启动 sproxy 子进程用的环境（继承当前环境 + e2e 专用覆盖）。
+//
+// **所有**起 sproxy 子进程的地方都必须用它（含 restartEnv.boot 与各处内联 exec.Command），
+// 否则该用例的配额等待仍是 30s（实测漏掉 restart harness ⇒ TestE2E_Restart_QuotaMatchesDiskTruth
+// 仍要 41.8s）。统一入口避免逐处遗漏。
+func e2eServerEnv() []string { return e2eServerEnvQuota(e2eQuotaWaitValue) }
+
+// e2eServerEnvQuota 同上，但可指定等待上限；**空串 = 不注入**（走生产默认 30s）。
+//
+// 为什么要留「不注入」：`TestE2E_QuotaFull_WaitsThenSucceeds` **就是**在验证「配额不足时客户端
+// 请求会排队等待、释放后被唤醒」，把等待压到 200ms 会让它退化成立即 507（实测该用例因此变红）。
+// ⇒ 只有「断言最终 507/成功、不关心排队时长」的用例才用短等待；验证排队语义的用例必须不注入。
+func e2eServerEnvQuota(wait string) []string {
+	if wait == "" {
+		return os.Environ()
+	}
+	return append(os.Environ(), e2eQuotaWaitEnv+"="+wait)
+}
+
 func uploadFile(t *testing.T, baseURL, filename string, body []byte, headers map[string]string) (int, []byte) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -332,11 +360,7 @@ func startSPROXYServe(t *testing.T, o sproxyServeOpts) (baseURL, uploadsDir, cer
 		"--config", configPath,
 	}
 	cmd := exec.Command(binPath, args...)
-	// e2e 专用：把「配额不足排队」的等待上限压到 200ms（生产默认 30s）。
-	// 断言 507 的用例走「能放下但当前不够」分支会实等满 timeout（实测 TestE2E_UploadSubdir507
-	// 单例 39s 里 30.001s 是这段纯等待）。cmd/sproxy 只接受**小于**默认值的注入，
-	// 生产不设该变量 ⇒ 语义不变。
-	cmd.Env = append(os.Environ(), "SPROXY_E2E_QUOTA_WAIT=200ms")
+	cmd.Env = e2eServerEnv()
 	cmd.Dir = e2eModuleRoot()
 
 	var stdoutBuf, stderrBuf bytes.Buffer
