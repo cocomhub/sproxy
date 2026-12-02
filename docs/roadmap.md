@@ -241,6 +241,19 @@ tun/tap（P2/P3）——见 §10 Backlog。
 > 优先级沿用原文：S1/S2/S3 = 价值×投入档；P0–P3 = 里程碑口径。设计依据指向 `docs/archive/`（已归档）
 > 或 `docs/designs/`（仍为现行设计）。
 
+### 10.0 基础设施加固（2026-12-02，**新增章节**）
+
+> 完整方案 / 证据 / 验收 / 批次拆分：[designs/2026-12-02-infrastructure-hardening](./designs/2026-12-02-infrastructure-hardening.md)。
+> 只列未落地项；实施完成后从本节移除（正文收敛进 `docs/config.md` / `docs/deploy.md` / `docs/architecture.md`）。
+
+| 规划项 | 内容 | 设计依据 | 优先级 |
+|--------|------|----------|--------|
+| B1 部署面正确性 | 环境变量系统性失效（viper 缺 `SetEnvKeyReplacer` + 未 `SetDefault`）、Helm 模板重复键 `resources`、探针用 HTTP 打 HTTPS 端口（默认部署 CrashLoop） | [designs/infra-hardening §1](./designs/2026-12-02-infrastructure-hardening.md) | P0 |
+| B2 崩溃可观测 | std log 未桥接 slog（panic 堆栈不进 `logging.file`）、无 handler 级 recover、`Server.ErrorLog` 未设 | [designs/infra-hardening §2.1](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
+| B3 请求指标与日志降噪 | 无 per-route 指标（只有全局直方图）；每请求一条 INFO 会把落盘日志冲掉 | [designs/infra-hardening §2.2/§2.3](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
+| B4 死配置收敛 | `apdex_threshold` / `cluster.index_resync_interval` / `notify.channels.webhook.clock_skew` / `ai.search.topk` 声明但从未被读取 | [designs/infra-hardening §3](./designs/2026-12-02-infrastructure-hardening.md) | P2 |
+| B5–B8 工程化治理 | 容器加固缺失 / `iac-lint` 未接入 / Helm `appVersion` 漂移 / per-package 覆盖率缺口 / fuzz 未覆盖外部攻击面 / 超长函数 / worktree 堆积 | [designs/infra-hardening §4](./designs/2026-12-02-infrastructure-hardening.md) | P2/P3 |
+
 ### 10.1 集群 / HA 收尾
 
 | 规划项 | 内容 | 设计依据 | 优先级 |

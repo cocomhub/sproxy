@@ -2,6 +2,11 @@
 
 > 三套部署路径互补：Helm（Kubernetes 应用描述）→ Terraform（基础设施声明式管理）
 > → Ansible（裸机/VM）。roadmap 11.10-⑦。
+>
+> ⚠️ **已登记的已知缺口（2026-12-02 实测）**：本节的「Secret 以环境变量注入」目前**不生效**——
+> `SPROXY_API_KEYS` / `SPROXY_METRICS_TOKEN` / `SPROXY_TUNNEL_KEY` 全仓 0 处读取（viper 未注册这些键）；
+> 且 Helm 模板渲染出重复键 `resources`、探针缺 `scheme`（默认 `tls.enabled=true` 时 liveness 恒失败 ⇒ CrashLoop）。
+> 修复批次见 [designs/2026-12-02-infrastructure-hardening](./designs/2026-12-02-infrastructure-hardening.md) §1（B1）。
 
 ## 1. Helm（Kubernetes）
 
