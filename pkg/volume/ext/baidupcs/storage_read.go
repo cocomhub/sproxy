@@ -169,6 +169,46 @@ func (s *Storage) List(ctx context.Context, prefix string) ([]ObjectMeta, error)
 	return s.list(ctx, prefix, true)
 }
 
+// ListWithMD5 用 `ls -l` **一次调用**枚举，并顺带给出 md5 与「不可靠」标志。
+//
+// 性能对比（2026-12-02 实测约束）：
+//   - `List`（exactSizes=true）：3 万 blob ⇒ 每 50 个一次 `meta` ⇒ 600+ 次调用、20+ 分钟未完成；
+//   - `ListWithMD5`：每目录一次 `ls -l` ⇒ 同范围约 2 分钟。
+//
+// ⚠️ 代价：Size 是 `ls -l` 的**人类可读近似值**（SizeSlack 已带上）⇒ 仅供
+// 「按 md5 可靠性筛选」类用途；需要**字节精确 size** 时请用 `List`。
+// 后端不支持该能力（如库 adapter）⇒ 回落 `List`（语义正确但慢）。
+func (s *Storage) ListWithMD5(ctx context.Context, prefix string) ([]ObjectMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, mapPCSError(err)
+	}
+	remote, err := s.remotePath(prefix)
+	if err != nil {
+		return nil, err
+	}
+	lw, ok := s.adapter.(interface {
+		ListWithMD5(context.Context, string) ([]ObjectMeta, error)
+	})
+	if !ok {
+		return s.List(ctx, prefix)
+	}
+	metas, lErr := lw.ListWithMD5(ctx, remote)
+	if lErr != nil {
+		return nil, mapPCSError(lErr)
+	}
+	out := make([]ObjectMeta, 0, len(metas))
+	for i := range metas {
+		m := metas[i]
+		m.Key = strings.TrimPrefix(m.Key, s.root)
+		m.Key = strings.TrimPrefix(m.Key, "/")
+		if m.Key == "" {
+			m.Key = prefix
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
 // ListNames 轻量列举（不补精确 size）：metadataProvider 支持 ListNames 时走它，
 // 否则回落 List（保持既有语义）。
 func (s *Storage) ListNames(ctx context.Context, prefix string) ([]ObjectMeta, error) {

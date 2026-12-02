@@ -39,6 +39,24 @@ const binaryModTimeLayout = "2006-01-02 15:04:05"
 // binaryMetaHeader 匹配多路径 meta 输出的块头：`[0] - [/path/to/x] ------`。
 var binaryMetaHeader = regexp.MustCompile(`^\s*\[\d+\]\s*-\s*\[(.*)\]\s*-+`)
 
+// binaryListLineLongRE 匹配 `ls -l` 数据行（**含 md5 列**）：
+// `<idx> <fsid> <appid> <size> <创建日期> <创建时间> <修改日期> <修改时间> <md5列> <name...>`。
+//
+// md5 列有两种形态（2026-12-02 真机实测）：
+//
+//	`<hex32>`                 —— 可靠
+//	`(可能不正确)<hex32>`      —— 不可靠（分片上传后百度未重算整文件 md5）
+//	`(截图请打码)<hex32>`      —— **可靠**（仅 CLI 安全提示）
+//
+// ★ 为什么要用它（性能）：`RepairUnreliableMD5` 等批量路径若走 `List`（exactSizes=true），
+// 每个文件要一次 `meta`（每批 50 个）⇒ 3 万 blob 需 600+ 次 CLI 调用、实测 20+ 分钟未完成。
+// 而 `ls -l` **一次调用就把 size + mtime + md5 + 可靠性一并给出** ⇒ 同样范围约 2 分钟。
+// 捕获到「修改时间」为止，**其余整体交给代码再拆**（md5 列在目录行是空的，
+// 用纯正则区分「有无 md5 列」极易误判；代码里按"首 token 是否 md5 形态"判定更稳）。
+var binaryListLineLongRE = regexp.MustCompile(
+	`^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+` +
+		`(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(.*)$`)
+
 // binaryListLineRE 匹配 `ls` 数据行：`<idx> <size> <date> <time> <name...>`。
 // **按列位置提取名字**（而非 strings.Fields + Join）——保留文件名内的连续/首部空格。
 var binaryListLineRE = regexp.MustCompile(`^\s*(\d+)\s+(\S+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s(.*)$`)
@@ -185,6 +203,63 @@ func (a *binaryAdapter) List(ctx context.Context, remotePath string) ([]ObjectMe
 // 实测导致卷装配 fail-closed、服务起不来）。生成的 ObjectMeta 的 Size 为 `ls` 近似值。
 func (a *binaryAdapter) ListNames(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
 	return a.list(ctx, remotePath, false)
+}
+
+// ListWithMD5 用 `ls -l` **一次调用**枚举，并**顺带**填充 md5 与「不可靠」标志。
+//
+// 与 `List`（`ls` + 逐批 `meta` 补精确 size）的区别（2026-12-02 性能）：
+//   - `List`：3 万 blob ⇒ 600+ 次 CLI 调用（每批 50 个 meta），实测 20+ 分钟未完成；
+//   - `ListWithMD5`：**每个目录一次 `ls -l`** ⇒ 同范围约 2 分钟。
+//
+// 代价：size 是 `ls -l` 的**人类可读近似值**（带 SizeSlack），不是字节精确值
+// ⇒ 只适合「按 md5 可靠性筛选」这类用途；需要精确 size 时仍用 `List`。
+func (a *binaryAdapter) ListWithMD5(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := a.runBinaryOutput(ctx, "ls", "-l", remotePath)
+	if err != nil {
+		if isBinaryNotFound(out) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, remotePath)
+		}
+		return nil, err
+	}
+	entries, perr := parseBinaryListLong(out)
+	if perr != nil {
+		if isBinaryNotFound(out) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, remotePath)
+		}
+		return nil, perr
+	}
+	for i := range entries {
+		entries[i].Key = path.Join(remotePath, entries[i].Key)
+	}
+	return entries, nil
+}
+
+// parseBinaryListLong 解析 `ls -l` 输出（每行含 md5 列）。
+func parseBinaryListLong(out []byte) ([]ObjectMeta, error) {
+	var res []ObjectMeta
+	headerSeen := false
+	for line := range strings.SplitSeq(string(out), "\n") {
+		e, ok, hdr := parseBinaryListLineLong(line)
+		if hdr {
+			headerSeen = true
+		}
+		if ok {
+			res = append(res, e)
+		}
+	}
+	// 空输出 ⇒ **空目录**（CLI 成功但该目录确实没有条目）。这在大规模递归枚举里很常见
+	// （容器树末端多为空目录）——不得当成 CLI 失败，否则整批枚举中断
+	// （2026-12-02 全卷 DryRun 实测踩到）。
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return nil, nil
+	}
+	if len(res) == 0 && !headerSeen {
+		return nil, fmt.Errorf("baidupcs: ls -l 输出无目录头也无条目（疑似 CLI 失败）")
+	}
+	return res, nil
 }
 
 func (a *binaryAdapter) list(ctx context.Context, remotePath string, exactSizes bool) ([]ObjectMeta, error) {
@@ -427,6 +502,108 @@ func parseBinaryListLine(line string) (ObjectMeta, bool, bool) {
 		entry.ModTime = ts
 	}
 	return entry, true, false
+}
+
+// parseBinaryListLineLong 解析 `ls -l` 的一行（含 md5 列）。
+//
+// 返回 (条目, 是否数据行, 是否目录头)。与短格式 `parseBinaryListLine` **同一语义**，
+// 但额外填充 `ETag`（md5 hex）与 `MD5Unreliable`（「(可能不正确)」前缀）。
+func parseBinaryListLineLong(line string) (ObjectMeta, bool, bool) {
+	trimmed := strings.TrimSpace(line)
+	if strings.Contains(trimmed, "当前目录") || strings.HasPrefix(trimmed, "#") {
+		return ObjectMeta{}, false, true
+	}
+	m := binaryListLineLongRE.FindStringSubmatch(line)
+	if m == nil {
+		return ObjectMeta{}, false, false
+	}
+	remainder := strings.TrimSpace(m[9])
+	if remainder == "" {
+		return ObjectMeta{}, false, false
+	}
+	// 分离「md5 列」（可能为空）与「名字」：md5 列形如 `<hex32>` / `(可能不正确)<hex32>` /
+	// `(截图请打码)<hex32>`；若首 token 不符合 md5 形态 ⇒ 说明该行没有 md5 列（如目录行），
+	// 整个 remainder 就是名字。
+	md5Col, name := splitMD5Column(remainder)
+	if name == "" {
+		return ObjectMeta{}, false, false
+	}
+	isDir := strings.HasSuffix(name, "/")
+	name = strings.TrimSuffix(name, "/")
+	entry := ObjectMeta{Key: name, IsDir: isDir}
+	if m[4] != "-" {
+		entry.Size, entry.SizeSlack = parseHumanSize(m[4])
+	}
+	if ts, err := time.ParseInLocation(binaryModTimeLayout, m[7]+" "+m[8], time.Local); err == nil {
+		entry.ModTime = ts
+	}
+	if !isDir && md5Col != "" {
+		if hex := extractMD5Hex(md5Col); hex != "" {
+			entry.ETag = hex
+		}
+		if strings.Contains(md5Col, "可能不正确") {
+			entry.MD5Unreliable = true
+		}
+	}
+	return entry, true, false
+}
+
+// splitMD5Column 从「修改时间之后的部分」拆出 md5 列与名字。
+//
+// 判据：首 token 若匹配 md5 形态（32 位 hex，或 `(注记)<hex32>`）⇒ 视为有 md5 列；
+// 否则该行无 md5 列（目录行 / 旧格式），整个字符串都是名字。
+func splitMD5Column(remainder string) (md5Col, name string) {
+	before, after, ok := strings.Cut(remainder, " ")
+	if !ok {
+		// 只有一个 token：要么是裸名字，要么是裸 md5（无名字 ⇒ 非法）。
+		if isHex32Str(remainder) {
+			return "", ""
+		}
+		return "", remainder
+	}
+	first := before
+	rest := strings.TrimSpace(after)
+	if rest == "" {
+		// 单 token 情况：按名字处理（除非它本身是 md5 形态且无名字）。
+		if isMD5ColumnToken(first) {
+			return "", ""
+		}
+		return "", first
+	}
+	if isMD5ColumnToken(first) {
+		return first, rest
+	}
+	// 首 token 不是 md5 ⇒ 无 md5 列，整体是名字（含空格）。
+	return "", remainder
+}
+
+// isMD5ColumnToken 判断 token 是否是 md5 列的形态：
+// `<hex32>`、`(可能不正确)<hex32>`、`(截图请打码)<hex32>`。
+func isMD5ColumnToken(tok string) bool {
+	if isHex32Str(tok) {
+		return true
+	}
+	if strings.HasPrefix(tok, "(") {
+		if j := strings.IndexByte(tok, ')'); j >= 0 && j+1 < len(tok) {
+			return isHex32Str(tok[j+1:])
+		}
+	}
+	return false
+}
+
+// extractMD5Hex 从 md5 列提取 32 位小写/大写 hex（去掉括号注记）。
+func extractMD5Hex(col string) string {
+	if len(col) >= 32 {
+		// 常见形态：注记在前、hex 在后。
+		tail := col[len(col)-32:]
+		if isHex32Str(tail) {
+			return tail
+		}
+	}
+	if isHex32Str(col) {
+		return col
+	}
+	return ""
 }
 
 // parseHumanSize 解析 `ls` 的**人类可读**大小（如 `353.75MB`/`4.49MB`/`123B`），返回

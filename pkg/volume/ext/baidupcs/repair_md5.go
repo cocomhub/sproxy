@@ -160,7 +160,10 @@ func (s *Storage) listAllForRepair(ctx context.Context, prefix string) ([]Object
 		}
 		cur := queue[0]
 		queue = queue[1:]
-		entries, err := s.List(ctx, cur)
+		// ★ 用 ListWithMD5（`ls -l` 一次拿全 md5+可靠性）：若走 List（exactSizes）
+		// 每个文件要一次 `meta`（每批 50）⇒ 3 万 blob 需 600+ 次 CLI 调用、20+ 分钟；
+		// ListWithMD5 每目录一次调用 ⇒ 同范围约 2 分钟（实测）。
+		entries, err := s.ListWithMD5(ctx, cur)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
