@@ -473,3 +473,97 @@ func TestApplyBinaryMetaLine_MD5NoteVariants(t *testing.T) {
 		}
 	}
 }
+
+// TestParseBinaryListLineLong_MD5Column 锁定（2026-12-02 性能优化）：
+// `ls -l` 的数据行**自带 md5 列 + 「(可能不正确)」注记**，可**一次调用拿全**
+// 而无需 per-file `meta`（全量 3 万 blob 走 meta 需 600+ 次调用、20+ 分钟）。
+//
+// 本用例锁定 `ls -l` 行的解析：size / mtime / md5 / 不可靠标志 / 名字（含空格）。
+func TestParseBinaryListLineLong_MD5Column(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		line       string
+		wantName   string
+		wantMD5    string
+		wantUnrel  bool
+		wantIsDir  bool
+		wantSize   int64
+		wantHasMD5 bool
+	}{
+		{
+			name:       "可靠 md5",
+			line:       "  1  662681568582949      250528  1.64MB    2026-11-18 23:38:06  2026-11-18 23:38:06  14642eb9390edc0332a0d18c4cdbe044  blob-a  ",
+			wantName:   "blob-a",
+			wantMD5:    "14642eb9390edc0332a0d18c4cdbe044",
+			wantHasMD5: true,
+		},
+		{
+			name:       "可能不正确（前缀注记）",
+			line:       "  2   532013404547815      250528  56.44MB   2026-11-10 00:41:59  2026-11-10 00:41:59  (可能不正确)4d2cf3485d5069119b2cb2e48d916e97  blob-b  ",
+			wantName:   "blob-b",
+			wantMD5:    "4d2cf3485d5069119b2cb2e48d916e97",
+			wantUnrel:  true,
+			wantHasMD5: true,
+		},
+		{
+			name:       "截图请打码不算不可靠",
+			line:       "  3   1552941           250528  1.48MB    2026-12-01 12:34:55  2026-12-01 12:34:55  (截图请打码)f5c3535e5baf65107c9289bca84a6477  blob-c  ",
+			wantName:   "blob-c",
+			wantMD5:    "f5c3535e5baf65107c9289bca84a6477",
+			wantUnrel:  false,
+			wantHasMD5: true,
+		},
+		{
+			name:      "目录行（无 md5 列）",
+			line:      "  0  969493896874376      266719  -         2026-10-24 11:16:26  2026-11-30 19:10:00                                    dir-a/  ",
+			wantName:  "dir-a",
+			wantIsDir: true,
+		},
+		{
+			name:       "文件名含空格",
+			line:       "  4  1234  250528  2.5MB  2026-12-01 10:00:00  2026-12-01 10:00:00  aabbccddeeff00112233445566778899  name with spaces.mp4  ",
+			wantName:   "name with spaces.mp4",
+			wantMD5:    "aabbccddeeff00112233445566778899",
+			wantHasMD5: true,
+		},
+	}
+	for _, c := range cases {
+		e, ok, hdr := parseBinaryListLineLong(c.line)
+		if hdr {
+			t.Fatalf("%s：不应识别为目录头", c.name)
+		}
+		if !ok {
+			t.Fatalf("%s：应识别为数据行", c.name)
+		}
+		if e.Key != c.wantName {
+			t.Fatalf("%s：name=%q want %q", c.name, e.Key, c.wantName)
+		}
+		if e.IsDir != c.wantIsDir {
+			t.Fatalf("%s：IsDir=%v want %v", c.name, e.IsDir, c.wantIsDir)
+		}
+		if e.MD5Unreliable != c.wantUnrel {
+			t.Fatalf("%s：MD5Unreliable=%v want %v", c.name, e.MD5Unreliable, c.wantUnrel)
+		}
+		if c.wantHasMD5 && e.ETag != c.wantMD5 {
+			t.Fatalf("%s：ETag=%q want %q", c.name, e.ETag, c.wantMD5)
+		}
+	}
+}
+
+// TestParseBinaryListLine_ShortFormatStillWorks 锁定零回归：
+// 旧的 `ls`（无 -l）短格式仍必须被 `parseBinaryListLine` 正确解析。
+func TestParseBinaryListLine_ShortFormatStillWorks(t *testing.T) {
+	t.Parallel()
+	line := "  1      1.64MB  2026-11-18 23:38:06  blob-short"
+	e, ok, _ := parseBinaryListLine(line)
+	if !ok {
+		t.Fatal("短格式数据行应被识别")
+	}
+	if e.Key != "blob-short" {
+		t.Fatalf("name=%q want blob-short", e.Key)
+	}
+	if e.ETag != "" {
+		t.Fatalf("短格式无 md5 列 ⇒ ETag 应为空，实际 %q", e.ETag)
+	}
+}

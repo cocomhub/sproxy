@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -31,6 +32,9 @@ type repairFakeAdapter struct {
 	reliableAfter map[string]int
 	downloadErr   map[string]error
 	uploadErr     map[string]error
+	// 调用计数：锁定 RepairUnreliableMD5 走 ListWithMD5（ls -l 一次拿全）而非 List。
+	listWithMD5Calls atomic.Int32
+	listCalls        atomic.Int32
 }
 
 func newRepairFake() *repairFakeAdapter {
@@ -62,6 +66,7 @@ func (f *repairFakeAdapter) addFile(dir, name string, data []byte, unreliable bo
 }
 
 func (f *repairFakeAdapter) List(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
+	f.listCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -157,6 +162,12 @@ func containsSlash(s string) bool {
 		}
 	}
 	return false
+}
+
+// ListWithMD5 让替身满足该能力探测（真实 binaryAdapter 走 `ls -l` 一次拿全 md5）。
+func (f *repairFakeAdapter) ListWithMD5(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
+	f.listWithMD5Calls.Add(1)
+	return f.List(ctx, remotePath)
 }
 
 func (f *repairFakeAdapter) Download(ctx context.Context, remotePath, localPath string) error {
@@ -403,5 +414,22 @@ func TestMergeExactSizes_KeepsMD5Unreliable(t *testing.T) {
 	}
 	if entries[1].MD5Unreliable {
 		t.Fatal("good 对象不得被误标为 MD5Unreliable")
+	}
+}
+
+// TestRepairUnreliableMD5_UsesListWithMD5 锁定性能关键路径（2026-12-02）：
+// 必须走 `ListWithMD5`（`ls -l` 一次拿全 md5+可靠性），而不是 `List`
+// （exactSizes=true ⇒ 每 50 个文件一次 `meta` ⇒ 3 万 blob 需 600+ 次调用、实测 20+ 分钟未完成）。
+func TestRepairUnreliableMD5_UsesListWithMD5(t *testing.T) {
+	t.Parallel()
+	f := newRepairFake()
+	f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
+
+	s := newTestStorage(t, f)
+	if _, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/"}); err != nil {
+		t.Fatalf("RepairUnreliableMD5: %v", err)
+	}
+	if f.listWithMD5Calls.Load() == 0 {
+		t.Fatal("必须走 ListWithMD5（ls -l 一次拿全）；走 List 会对每个文件发 meta")
 	}
 }
