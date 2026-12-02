@@ -475,6 +475,52 @@
     });
   }
 
+
+  /**
+   * renderGridRanges 渲染「已缓存 / 未缓存区间」摘要（纯展示，数据来自当前网格）。
+   *
+   * 判据与 CLI `cache grid --missing-only/--missing-min` 一致（`progress-grid.js` 的
+   * `pgMissingRanges`）：默认过滤 4 MiB 以下碎片，最多 8 段；勾选「只看缺失」隐藏已缓存摘要。
+   */
+  function renderGridRanges() {
+    var box = el('v2-cp-grid-ranges');
+    var p = pg();
+    if (!box || !p || !filesState.grid) { return; }
+    var cells = filesState.grid.cells || [];
+    // checkbox 的唯一判据是 `.checked`（`.value` 恒为 "on"，与勾选状态无关）。
+    var onlyBox = el('v2-cp-grid-missing-only');
+    var onlyMissing = !!(onlyBox && onlyBox.checked);
+    var minBytes = Number(valueOf('v2-cp-grid-missing-min'));
+    if (!isFinite(minBytes) || minBytes < 0) { minBytes = 4194304; }
+    box.textContent = '';
+
+    if (!onlyMissing) {
+      var cached = p.pgMergeSpans(cells, true);
+      if (cached.length > 0) {
+        var line = document.createElement('div');
+        line.style.marginBottom = '4px';
+        var shown = cached.slice(0, 6).map(p.pgSpanText).join('，');
+        line.textContent = '已缓存区间：' + shown + (cached.length > 6 ? '，…共 ' + cached.length + ' 段' : '');
+        box.appendChild(line);
+      }
+    }
+    var miss = p.pgMissingRanges(cells, minBytes, 8);
+    var missLine = document.createElement('div');
+    if (miss.total === 0) {
+      missLine.className = 'muted';
+      missLine.textContent = '未缓存区间：无（' +
+        (minBytes > 0 ? '≥' + p.pgBytes(minBytes) + ' 的空洞为空' : '全部已缓存') + '）';
+    } else {
+      var holes = 0;
+      cells.forEach(function (c) { if (num(c.filled) < num(c.length)) { holes += 1; } });
+      missLine.style.color = 'var(--warn, #9e5a00)';
+      missLine.textContent = '未缓存区间（≥' + p.pgBytes(minBytes) + '，共 ' + miss.total + ' 段，' +
+        holes + '/' + cells.length + ' 格有缺口）：' +
+        miss.spans.map(p.pgSpanText).join('，') + (miss.truncated ? '，…' : '');
+    }
+    box.appendChild(missLine);
+  }
+
   // ---- 池管理 / 条目浏览器 DOM 装配（管理员操作；失败只改 banner，不清空已渲染数据）----
 
   var entriesState = { pool: '', volume: '', state: '', prefix: '', offset: 0, limit: 50, total: 0 };
@@ -712,6 +758,8 @@
       filesState.pool = '';
     });
     on('v2-cp-f-refresh', 'click', loadFiles);
+    on('v2-cp-grid-missing-only', 'change', renderGridRanges);
+    on('v2-cp-grid-missing-min', 'change', renderGridRanges);
     on('v2-cp-grid-close', 'click', function () {
       var box = el('v2-cp-grid-box');
       if (box) { box.hidden = true; }
@@ -897,6 +945,8 @@
       });
     }
     p.pgRender(host, filesState.grid, { cols: 32, onSelect: selectGridCell });
+    renderGridRanges();
+
     var ubox = el('v2-cp-grid-unresolved');
     var ul = el('v2-cp-grid-unresolved-list');
     var unresolved = Array.isArray(body.unresolved) ? body.unresolved : [];

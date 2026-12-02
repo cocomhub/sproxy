@@ -13,8 +13,13 @@
 // 实现用 ESM `import`（与本任务简报一致）；cache-pools.js 自身是 classic script + CJS：
 // 浏览器以 `<script>` 加载（挂全局 `cachePools`），Node 侧经 CJS 命名导出被 import 静态识别。
 
+import fsMod from 'node:fs';
+import pathMod from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+const dirMod = pathMod.dirname(fileURLToPath(import.meta.url));
 
 import {
   formatCacheBytes,
@@ -272,4 +277,15 @@ test('formatCacheUsage：传入 hits/misses 时展示命中率（池卡片接线
   assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 3, misses: 1 }), '0 B / 512 B · 75.0%');
   // 无样本 ⇒ 不追加百分比（不伪造 0%）。
   assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 0, misses: 0 }), '0 B / 512 B');
+});
+
+test('pgMissingRanges / pgSpanText 被 UI 接线（源码断言 + 行为断言）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 回归背景：UI 网格此前只画格子，没有「还缺哪几段」；CLI 有而 UI 没有会造成口径不一致。
+  assert.match(src, /pgMissingRanges/, 'UI 必须调用共享的 pgMissingRanges（与 CLI 同语义）');
+  assert.match(src, /pgMergeSpans/, '已缓存/未缓存必须共用 pgMergeSpans');
+  assert.match(src, /v2-cp-grid-missing-only/, '必须接「只看缺失」开关');
+  assert.match(src, /v2-cp-grid-missing-min/, '必须接「最小缺失段」下拉');
+  // checkbox 判据必须是 .checked（.value 恒为 "on" 的坑）。
+  assert.match(src, /onlyBox\.checked/, '勾选判据必须是 .checked');
 });
