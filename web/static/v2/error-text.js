@@ -171,7 +171,15 @@
   /** 拼一条展示文案：text + hint（hint 放后面，简短）。 */
   function format(info) {
     if (!info) { return ''; }
-    return info.hint ? (info.text + ' —— ' + info.hint) : info.text;
+    // 运行时拼接的文案（`text + ' —— ' + hint`）**整串查不到词条** ⇒ 必须分段翻译再拼，
+    // 否则英文模式下这句话永远是中文（e2e `TestV2I18n_NoChineseAnywhereInEnglish` 实测抓到）。
+    var tr = function (s) {
+      if (!s) { return s; }
+      var i18n = (typeof window !== 'undefined') ? window.v2i18n : null;
+      if (!i18n || i18n.lang() !== 'en' || typeof i18n.text !== 'function') { return s; }
+      return i18n.text(s) || s;
+    };
+    return info.hint ? (tr(info.text) + ' —— ' + tr(info.hint)) : tr(info.text);
   }
 
   /**

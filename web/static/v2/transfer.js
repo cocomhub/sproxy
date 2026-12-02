@@ -491,6 +491,94 @@
     if (empty) { empty.hidden = state.syncs.length > 0; }
   }
 
+  /**
+   * 同步冲突（`GET /api/sync/conflicts`）：merge3 自动合并失败的文件，必须人工裁决。
+   *
+   * v1 有这张表（`采用我方 / 采用对方`），v2 此前**整块缺失** —— 冲突一旦产生，v2 用户
+   * 完全看不到「同步为什么没生效」，也无从裁决。
+   *
+   * 后端未装配冲突索引时返回 400（`syncConflictsNotConfigured`）⇒ 显示明确说明，
+   * **不能**当成「没有冲突」（那是假信息）。
+   */
+  function renderConflicts(list) {
+    var body = el('v2-cf-body');
+    if (!body) { return; }
+    body.textContent = '';
+    list.forEach(function (c) {
+      var tr = document.createElement('tr');
+      var pathTd = document.createElement('td');
+      pathTd.className = 'mono';
+      pathTd.style.fontSize = '11.5px';
+      pathTd.textContent = c.path || '—';
+      if (c.base_sha) { pathTd.title = 'base ' + String(c.base_sha).slice(0, 12); }
+      tr.appendChild(pathTd);
+
+      var hunkTd = document.createElement('td');
+      hunkTd.className = 'r num';
+      hunkTd.textContent = String(typeof c.hunk_count === 'number' ? c.hunk_count : 0);
+      tr.appendChild(hunkTd);
+
+      var oursTd = document.createElement('td');
+      oursTd.className = 'muted';
+      oursTd.style.fontSize = '11.5px';
+      oursTd.textContent = Array.isArray(c.ours) && c.ours.length ? c.ours.join(' ⏎ ') : '—';
+      tr.appendChild(oursTd);
+
+      var theirsTd = document.createElement('td');
+      theirsTd.className = 'muted';
+      theirsTd.style.fontSize = '11.5px';
+      theirsTd.textContent = Array.isArray(c.theirs) && c.theirs.length ? c.theirs.join(' ⏎ ') : '—';
+      tr.appendChild(theirsTd);
+
+      var actTd = document.createElement('td');
+      actTd.className = 'r actions';
+      ['ours', 'theirs'].forEach(function (choice) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm' + (choice === 'ours' ? ' btn-primary' : ' btn-ghost');
+        btn.textContent = choice === 'ours' ? '采用我方' : '采用对方';
+        btn.setAttribute('data-conflict-choice', choice);
+        btn.addEventListener('click', function () {
+          confirmDo('解决冲突？',
+            '采用' + (choice === 'ours' ? '我方' : '对方') + '版本覆盖：' + (c.path || ''),
+            '采用', function () {
+              run(api.json('POST', '/api/sync/conflicts/' + encodeURIComponent(c.id) + '/resolve', {
+                body: new TextEncoder().encode(JSON.stringify({ choice: choice })),
+                contentType: 'application/json'
+              }), '冲突 ' + c.id + ' 已解决');   // run() 成功后统一 load() 会连带刷新冲突列表
+            });
+        });
+        actTd.appendChild(btn);
+      });
+      tr.appendChild(actTd);
+      body.appendChild(tr);
+    });
+    var empty = el('v2-cf-empty');
+    if (empty) { empty.hidden = list.length > 0; }
+  }
+
+  function setConflictState(kind, text, tech) {
+    var box = el('v2-cf-state');
+    if (!box) { return; }
+    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
+    box.hidden = !text;
+    box.textContent = text || '';
+  }
+
+  function loadConflicts() {
+    if (!el('v2-cf-body')) { return Promise.resolve(); }
+    setConflictState('', '');
+    return api.json('GET', '/api/sync/conflicts')
+      .then(function (body) { renderConflicts((body && body.conflicts) || []); })
+      .catch(function (e) {
+        renderConflicts([]);
+        // 未装配 / 读取失败 ≠ 「没有冲突」。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-cf-empty').unknown(); }
+        var info = errInfo(e, '同步冲突读取');
+        setConflictState('error', info.text, info.tech);
+      });
+  }
+
   function loadSyncs() {
     if (!el('v2-sync-body')) { return; }
     setSyncState('', '');
@@ -565,7 +653,7 @@
       })
       .then(function () { state.loading = false; });
     loadGroups(append);
-    if (!append) { loadSyncs(); }
+    if (!append) { loadSyncs(); loadConflicts(); }
   }
 
   /** 状态筛选映射到服务端 status 参数（空 = 全部；running 是「非终态」合集，需本地再筛）。 */
@@ -661,6 +749,8 @@
 
     var gr = el('v2-grp-refresh');
     if (gr) { gr.addEventListener('click', loadGroups); }
+    var cfr = el('v2-cf-refresh');
+    if (cfr) { cfr.addEventListener('click', loadConflicts); }
     var gc = el('v2-grp-create');
     if (gc) { gc.addEventListener('click', openGroupDialog); }
     var gx = el('v2-grp-cancel');
