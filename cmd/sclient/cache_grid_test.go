@@ -238,3 +238,125 @@ func TestIsTerminalWriter_BufferIsNotTTY(t *testing.T) {
 		t.Fatal("bytes.Buffer 不是终端")
 	}
 }
+
+// TestMissingRangeSummary_FiltersFragmentsAndCaps 锁定未缓存区间：碎片过滤 + 段数上限 + 长度标注。
+func TestMissingRangeSummary_FiltersFragmentsAndCaps(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	// 4 格：0 已缓存、1 空（4 MiB）、2 已缓存、3 空（4 MiB）
+	cells := []cacheGridCell{
+		gridCell(0, 0, 4*mib, 4*mib, "done"),
+		gridCell(1, 4*mib, 4*mib, 0, "pending"),
+		gridCell(2, 8*mib, 4*mib, 4*mib, "done"),
+		gridCell(3, 12*mib, 4*mib, 0, "pending"),
+	}
+	got, n := missingRangeSummary(cells, 1)
+	if n != 2 {
+		t.Fatalf("段数 = %d, want 2（两段独立空洞）", n)
+	}
+	if !strings.Contains(got, "4.0 MiB–8.0 MiB") || !strings.Contains(got, "12.0 MiB–16.0 MiB") {
+		t.Fatalf("区间不符: %q", got)
+	}
+	if !strings.Contains(got, "（4.0 MiB）") {
+		t.Fatalf("应标注每段长度: %q", got)
+	}
+	// 最小长度 8 MiB ⇒ 两段 4 MiB 全被过滤。
+	if got, n := missingRangeSummary(cells, 8*mib); n != 0 || got != "" {
+		t.Fatalf("minBytes 过滤失败: %q/%d", got, n)
+	}
+	// 全已缓存 ⇒ 无未缓存区间。
+	if got, n := missingRangeSummary([]cacheGridCell{gridCell(0, 0, mib, mib, "done")}, 0); n != 0 || got != "" {
+		t.Fatal("全缓存不应报未缓存区间")
+	}
+	// 超过 8 段 ⇒ 截断并标注总段数。
+	many := make([]cacheGridCell, 0, 20)
+	for i := range 20 {
+		many = append(many, gridCell(i, int64(i)*2*mib, mib, 0, "pending"))
+	}
+	if out, n := missingRangeSummary(many, 0); n != 20 || !strings.Contains(out, "…共 20 段") {
+		t.Fatalf("截断不符: n=%d out=%q", n, out)
+	}
+}
+
+// TestMergeGridSpans_MergesAdjacentAndOverlaps 锁定区间合并（相邻/重叠都合，升序输入）。
+func TestMergeGridSpans_MergesAdjacentAndOverlaps(t *testing.T) {
+	t.Parallel()
+	cells := []cacheGridCell{
+		gridCell(0, 0, 10, 10, "done"),
+		gridCell(1, 10, 10, 5, "partial"), // 相邻且有填充 ⇒ 合并（cached 视角）
+		gridCell(2, 20, 10, 10, "done"),
+	}
+	cached := mergeGridSpans(cells, true)
+	if len(cached) != 1 || cached[0].start != 0 || cached[0].end != 30 {
+		t.Fatalf("已缓存合并 = %+v, want 单段 0–30", cached)
+	}
+	// 未缓存视角：partial 也算「有未缓存部分」⇒ 只有 [10,20) 是空洞。
+	holes := mergeGridSpans(cells, false)
+	if len(holes) != 1 || holes[0].start != 10 || holes[0].end != 20 {
+		t.Fatalf("未缓存合并 = %+v, want 单段 10–20", holes)
+	}
+}
+
+// TestRenderCacheGrid_MissingOnly 锁定 --missing-only：隐藏「已缓存区间」摘要并给出空洞统计。
+func TestRenderCacheGrid_MissingOnly(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	var resp cacheGridResponse
+	resp.LogicalVolume = "baidu"
+	resp.Path = "a.mp4"
+	resp.Size = 8 * mib
+	resp.Grid.Basis = 4 * mib
+	resp.Grid.Covered = 4 * mib
+	resp.Grid.CoverageBP = 5000
+	resp.Grid.Cells = []cacheGridCell{
+		gridCell(0, 0, 4*mib, 4*mib, "done"),
+		gridCell(1, 4*mib, 4*mib, 0, "pending"),
+	}
+	lines := renderCacheGrid(resp, 8, cacheGridRenderOpts{missingOnly: true, missingMin: 1})
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "已缓存区间：") {
+		t.Fatalf("--missing-only 不应显示已缓存区间摘要:\n%s", joined)
+	}
+	if !strings.Contains(joined, "未缓存单元：1 / 2") {
+		t.Fatalf("应给出空洞统计:\n%s", joined)
+	}
+	if !strings.Contains(joined, "未缓存区间（≥1 B，共 1 段）") || !strings.Contains(joined, "4.0 MiB–8.0 MiB") {
+		t.Fatalf("应列出未缓存区间:\n%s", joined)
+	}
+	// 默认（不传 opts）仍显示已缓存区间。
+	plain := strings.Join(renderCacheGrid(resp, 8), "\n")
+	if !strings.Contains(plain, "已缓存区间：") {
+		t.Fatalf("默认应显示已缓存区间:\n%s", plain)
+	}
+}
+
+// TestWatchCacheGrid_HonorsMissingOnly 锁定 watch 与 --missing-only 共存时**不静默失效**
+// （回调路径若漏传 renderOpts，该 flag 在 --watch 下会完全无效）。
+func TestWatchCacheGrid_HonorsMissingOnly(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"volume":"v","logical_volume":"lv","path":"a.mp4","size":8388608,"basis":4194304,
+		 "grid":{"total":8388608,"basis":4194304,"covered":4194304,"coverage_bp":5000,"truncated":false,
+		 "cells":[{"index":0,"offset":0,"length":4194304,"filled":4194304,"state":"done"},
+		          {"index":1,"offset":4194304,"length":4194304,"filled":0,"state":"pending"}]}}`))
+	}))
+	defer srv.Close()
+
+	ios, out := newTestIOS()
+	svc := client.NewFileClient(srv.URL, client.WithInsecureTLS())
+	cmd := &cobra.Command{Use: "grid"}
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	cmd.SetContext(ctx)
+	if err := watchCacheGrid(cmd, svc, ios, "/p", 8, time.Millisecond,
+		cacheGridRenderOpts{missingOnly: true, missingMin: 1}); err != nil {
+		t.Fatalf("watchCacheGrid: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "已缓存区间：") {
+		t.Fatalf("--watch + --missing-only 不应输出已缓存区间摘要:\n%s", got)
+	}
+	if !strings.Contains(got, "未缓存单元：") {
+		t.Fatalf("--watch + --missing-only 应输出空洞统计（flag 不得静默失效）:\n%s", got)
+	}
+}
