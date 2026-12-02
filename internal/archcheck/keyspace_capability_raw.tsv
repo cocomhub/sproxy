@@ -1,0 +1,10 @@
+# 门禁 R66 例外表：键空间映射装饰器里**故意不做 key 映射**的能力方法。
+# 格式：<file>\t<method>\t<reason（必填，说明为什么该参数不是视图键）>
+#
+# 判定标准：该能力的入参若已是**存储坐标系下的物理路径/容器路径**（领域层直接取自
+# metaEntry.dirSeg 之类），则再套 prefix 会造成双前缀 ⇒ 必须原样透传并在此登记。
+pkg/sync/prefixfs.go	CleanupStaleDirMeta	container 是物理容器路径（领域层取自 dirSeg 并已用该坐标系调底层 Delete），非视图键
+pkg/volume/enclosure/ownerfs.go	CleanupStaleDirMeta	同上：容器路径已是物理坐标系
+pkg/volume/enclosure/ownerfs.go	Trace	Trace 的 rel 由调用方按调用方键空间给出，但 ownerFS 的 Trace 尚未接线（无生产调用方，见 issues_executor 用 VolumeView 而非 ownerFS）
+pkg/volume/enclosure/ownerfs.go	Explain	同上（未接线）
+pkg/volume/enclosure/ownerfs.go	TraceTree	同上（未接线）

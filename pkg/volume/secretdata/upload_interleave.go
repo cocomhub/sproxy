@@ -499,8 +499,13 @@ func (s *SecretdataFS) ReverifyEntry(ctx context.Context, rel string) error {
 	}
 	items := make([]syncpkg.VerifyItem, 0, len(e.meta.Chunks)+1)
 	for _, ci := range e.meta.Chunks {
+		// **只传 Size，不传 MD5**（2026-12-02 实测缺陷）：`ci.EncSHA256` 是**密文的 SHA-256**，
+		// 而后端判据是「远端 ETag(**md5**) == 期望 MD5」⇒ 跨算法比较**必然 mismatch**（实测：
+		// 小对象恒报「远端 ETag 与期望 md5 不一致」⇒ 被记为**真失败**累加 attempts ⇒ 内容完好
+		// 却转 needs_human）。重校验的语义是「**存在性**复核」，内容正确性由 AES-GCM tag +
+		// （大对象）block_list 逐块对账兜底 ⇒ 只判「存在 + 大小匹配」即可。
 		items = append(items, syncpkg.VerifyItem{
-			Key: path.Join(e.dirSeg, ci.FileName), MD5: ci.EncSHA256, Size: ci.EncSize,
+			Key: path.Join(e.dirSeg, ci.FileName), Size: ci.EncSize,
 		})
 	}
 	// meta blob：条目里**不持久化**其 md5/size（设计如此——meta 是冷结构，见 index_snapshot 注释）
