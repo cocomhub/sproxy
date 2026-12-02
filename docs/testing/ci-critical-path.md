@@ -276,6 +276,45 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 **实测**（本机）：三平台 `build-ci` 串行 2m34s + `build-all` 38s —— 单 step 即可覆盖，
 不再需要矩阵。
 
+## 12. 第八轮（仅基线记录）：2026-12-02 实测，未改 workflow
+
+本轮目标是把 CI 关键路径再压一档，但实测后判断**当前风险/收益比不佳**，只记录基线，不改 workflow。
+
+**run `46812883723`（master，单 run 独占）时间线**：
+
+| 事件 | 时刻（相对创建） |
+|---|---|
+| run 创建 | 0s |
+| 首个 job 启动 | +46s |
+| windows job 首批启动 | +84s（Test Heavy windows） |
+| windows job 末批启动 | +238s（E2E real windows） |
+| **最后一个业务 job 结束** | **+451s（7m31s）** |
+| SonarQube 启动 | +454s |
+| 估计 run 完成 | ≈ +630s（10m30s，含 Sonar 约 3 分钟） |
+
+**观察**：
+
+1. **windows job 共 6 个**（Test / Test Heavy / Heavy Cache / Heavy Server / E2E real / E2E rest），
+   启动时间跨 **154s**（+84s → +238s）⇒ 是 §10 结论的再现：受**账号级并发 slot**限制排队，
+   而非 job 时长。
+2. 最晚结束的是 `E2E (real binaries) (windows)`（+451s），它本身只跑 213s，**238s 是排队**。
+3. SonarQube `needs` 全部重 job（§ci.yml:558），因此 Sonar 必然从 +451s 起跑。
+
+**为什么本轮不改**：
+
+- 按 §10 的结论，进一步压缩只能**减少 job 实例数**（合并 `E2E real`+`E2E rest` 或
+  `Heavy Cache`+`Heavy Server`，各减 2 实例）。但这两组当初拆开正是为并行执行慢的包
+  （§5/§9），合并后单 job 时长上升，**净收益必须多 run 对比才能确认**——本地无法模拟
+  账号级 slot 争抢，凭推测改属于「用未实测的假设做架构决策」（本仓已有教训）。
+- Sonar 收窄 `needs` 可省 ~2 分钟，但会失去「有 job 失败就不跑 Sonar」的保护。
+
+**后续若要动，建议步骤**（供接手者）：
+
+1. 选一个并发空闲时段跑基线（记录 `started_at - created_at` 的排队量）；
+2. 只改一组（先合并 `E2E real`+`E2E rest`，因为它俩无共享状态、合计仅 103s+~150s）；
+3. 对比 3 个 run 的 wall 与排队量，再决定是否动第二组；
+4. 任何改动后必须确认 `Test Heavy*` 未逼近 `timeout-minutes`。
+
 ## 11. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
