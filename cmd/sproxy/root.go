@@ -33,6 +33,7 @@ import (
 	_ "github.com/cocomhub/sproxy/pkg/integrity/ext/video" // 注册视频语义校验器（ffprobe）
 	"github.com/cocomhub/sproxy/pkg/leader"
 	"github.com/cocomhub/sproxy/pkg/media"
+	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/remote"
 	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -1271,8 +1272,15 @@ func (rt *runServerRuntime) setupServerCore() error {
 	// 显式 type: enclosure 或 wrapper 类型 + extra.source）跳过 registry.NewBackend，
 	// 卷集就绪后由 enclosure.AttachAll 补装。
 	h := server.RegisterRoutes(ctx, server.RegisterRoutesOpts{
-		Mux:                 rt.mux,
-		CfgPtr:              &cfgPtr,
+		Mux:    rt.mux,
+		CfgPtr: &cfgPtr,
+		// QuotaWaitTimeout：**仅供 e2e 测试**注入短值（生产恒 0 = 30s 语义不变）。
+		// 动机（2026-12-02 实测）：`test/` 里断言 507 的用例走 WaitReserve 的「能放下但
+		// 当前不够」分支，会**实等满 30s** 才 507（`TestE2E_UploadSubdir507` 单例 39s，其中
+		// 30.001s 是这段等待）。e2e 无法传 RegisterRoutesOpts，故开一个显式 env 口子。
+		// 语义安全：只接受**小于默认值**（>= DefaultWaitTimeout 时忽略并沿用生产语义），
+		// 且必须显式设为 "1" 之外的时长字符串 —— 生产部署不会设置。
+		QuotaWaitTimeout:    e2eQuotaWaitOverride(),
 		CloudExitDial:       rt.cloudDial,
 		WriteGuard:          rt.writeGuard,
 		Version:             Version,
@@ -1872,4 +1880,24 @@ func reverifyPendingBlob(vols *registry.Set) func(ctx context.Context, volume, r
 		}
 		return reverifyInto(fsys, ctx, rel)
 	}
+}
+
+// e2eQuotaWaitEnv 是「e2e 测试注入配额等待上限」的环境变量名（生产不得设置）。
+const e2eQuotaWaitEnv = "SPROXY_E2E_QUOTA_WAIT"
+
+// e2eQuotaWaitOverride 读取 SPROXY_E2E_QUOTA_WAIT（如 "200ms"）。
+//
+// 仅当解析成功且**严格小于** quota.DefaultWaitTimeout 时生效；其余情况返回 0
+// （= 生产语义 30s）。这样即使生产环境误设了该变量，也只能让等待**变短**
+// （更早返回 507），不会放松配额语义。
+func e2eQuotaWaitOverride() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(e2eQuotaWaitEnv))
+	if raw == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 || d >= quota.DefaultWaitTimeout {
+		return 0
+	}
+	return d
 }

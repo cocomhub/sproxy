@@ -332,6 +332,11 @@ func startSPROXYServe(t *testing.T, o sproxyServeOpts) (baseURL, uploadsDir, cer
 		"--config", configPath,
 	}
 	cmd := exec.Command(binPath, args...)
+	// e2e 专用：把「配额不足排队」的等待上限压到 200ms（生产默认 30s）。
+	// 断言 507 的用例走「能放下但当前不够」分支会实等满 timeout（实测 TestE2E_UploadSubdir507
+	// 单例 39s 里 30.001s 是这段纯等待）。cmd/sproxy 只接受**小于**默认值的注入，
+	// 生产不设该变量 ⇒ 语义不变。
+	cmd.Env = append(os.Environ(), "SPROXY_E2E_QUOTA_WAIT=200ms")
 	cmd.Dir = e2eModuleRoot()
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -376,10 +381,15 @@ func startSPROXYServe(t *testing.T, o sproxyServeOpts) (baseURL, uploadsDir, cer
 	cleanup = func() {
 		// 使用 sync.Once 保证 cmd.Wait() 只被调用一次，避免 data race
 		var waitOnce sync.Once
-		// Try graceful shutdown on Unix; Windows only supports Kill.
-		if runtime.GOOS != "windows" {
-			_ = cmd.Process.Signal(os.Interrupt) //nolint:errcheck // best-effort
+		// Unix：发 SIGINT 走优雅关闭（server 有优雅停机逻辑）。
+		// Windows：**没有可用的优雅信号**（os.Interrupt 在该平台不可用）⇒ 立即 Kill，
+		// 不要先干等 3s（实测每个用例白等 3.0s；58 例的 e2e-rest 光这一项就 ~174s 累计）。
+		if runtime.GOOS == "windows" {
+			_ = cmd.Process.Kill()
+			waitOnce.Do(func() { cmd.Wait() })
+			return
 		}
+		_ = cmd.Process.Signal(os.Interrupt) //nolint:errcheck // best-effort
 		done := make(chan struct{})
 		go func() {
 			waitOnce.Do(func() {
