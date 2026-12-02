@@ -1840,43 +1840,23 @@ func reverifyInto(fsys syncpkg.FS, ctx context.Context, rel string) error {
 // 二是让「扫描是否触发」这件事在日志里**明确可见**（用户要求「确保收敛而非卡死」）。
 func startReconcileUnreliableScan(cfg *config.Config, vols *registry.Set,
 	wiring *blobReconcileWiring, logger *slog.Logger) {
-	prefixes := reconcileScanPrefixes(cfg, vols)
+	prefixes, probs := reconcileScanPresetsWithProblems(cfg, "")
+	for _, p := range probs {
+		// 配置问题必须可见（2026-12-02 实测坑：配错卷 ⇒ 静默不扫描，用户以为在修）
+		logger.Warn("存量 md5 扫描配置无效（该卷不会扫描）", "error", p.Error())
+	}
 	if len(prefixes) == 0 {
 		return // 未配置任何卷的扫描前缀 ⇒ 不扫（不猜卷根）
 	}
 	go func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		if n := wiring.scanUnreliableAndReport(sctx, prefixes); n > 0 {
+		if n := wiring.scanUnreliablePlans(sctx, prefixes); n > 0 {
 			logger.Info("存量 blob md5 不可靠：已登记为待复查事项（后台自动修复）", "count", n)
 		} else {
 			logger.Info("存量 blob md5 扫描完成：未发现不可靠对象")
 		}
 	}()
-}
-
-// reconcileScanPrefixes 返回「存量 md5 扫描」用的按卷前缀（卷内相对 key）。
-//
-// 取法：baidupcs 卷的 `extra.baidu_root` 之外的部分无法从配置直接映射成卷内 key，
-// 因此这里**只支持显式配置**：`extra.reconcile_scan_prefix`（卷内相对 key，如卷根容器名）。
-// 未配置 ⇒ 该卷不扫（**不猜卷根**：猜错会扫错子树甚至误登记）。
-func reconcileScanPrefixes(cfg *config.Config, vols *registry.Set) map[string]string {
-	out := map[string]string{}
-	if cfg == nil || vols == nil {
-		return out
-	}
-	for _, v := range cfg.Volumes {
-		p := ""
-		if v.Extra != nil {
-			if s, ok := v.Extra["reconcile_scan_prefix"].(string); ok {
-				p = strings.TrimSpace(s)
-			}
-		}
-		if p != "" {
-			out[v.Name] = p
-		}
-	}
-	return out
 }
 
 // reverifyPendingBlob 返回「写入时远端不可见」待复核事项的重试实现

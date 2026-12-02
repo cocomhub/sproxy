@@ -200,6 +200,34 @@ func (w *blobReconcileWiring) scanUnreliableAndReport(ctx context.Context, prefi
 	return reported
 }
 
+// scanUnreliablePlans 按**执行计划**扫描（2026-12-02 新增）：每条计划指定执行卷、前缀
+// 与配置来源卷（`Via`；配在包装卷如 secretdata 上时 ≠ 执行卷，仅用于日志定位）。
+//
+// 与 `scanUnreliableAndReport` 的差别：后者按「已注册能力卷 × map 前缀」遍历，无法表达
+// 「配置来源卷 ≠ 执行卷」（包装卷翻译后的形态）。
+func (w *blobReconcileWiring) scanUnreliablePlans(ctx context.Context, plans []reconcileScanPlan) (reported int) {
+	if w == nil {
+		return 0
+	}
+	caps := w.capsSnapshot()
+	for _, p := range plans {
+		cap, ok := caps[p.Volume]
+		if !ok {
+			if w.log != nil {
+				w.log.Warn("存量 md5 扫描跳过：该卷未注册修复能力（可能不是底层存储卷）",
+					"volume", p.Volume, "via", p.Via, "prefix", p.Prefix)
+			}
+			continue
+		}
+		if p.Via != p.Volume && w.log != nil {
+			w.log.Info("存量 md5 扫描：由包装卷配置驱动",
+				"volume", p.Volume, "via", p.Via, "prefix", p.Prefix)
+		}
+		reported += w.scanOneVolume(ctx, p.Volume, cap, p.Prefix)
+	}
+	return reported
+}
+
 // capsSnapshot 复制当前已注册的卷能力（避免持锁遍历）。
 func (w *blobReconcileWiring) capsSnapshot() map[string]baidupcs.ReconcileCapable {
 	w.mu.Lock()
