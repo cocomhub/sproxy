@@ -127,3 +127,44 @@ func TestClusterSelfEndpoint(t *testing.T) {
 		t.Fatalf("响应缺身份: %s", rec2.Body.String())
 	}
 }
+
+// TestMarkNodeStatus 钉住**节点状态机的生产触发路径**（2026-12 接线审计）：
+// 优雅关闭流程经 MarkNodeDraining / MarkNodeLeaving 驱动 SetStatus，此前该状态机
+// 只被测试驱动 ⇒ 生产 status 恒为 active，draining/leaving 永远不可见。
+func TestMarkNodeStatus(t *testing.T) {
+	t.Parallel()
+
+	// 未装配（单节点）⇒ no-op，不得 panic。
+	(&Handlers{}).MarkNodeDraining(context.Background())
+	(&Handlers{}).MarkNodeLeaving(context.Background())
+
+	st := state.NewLocalStateStore(t.TempDir(), slog.Default())
+	var cfgPtr atomic.Pointer[Config]
+	cfg := Default()
+	cfg.Cluster = ClusterConfig{Enabled: true, NodeID: "node-1", Role: "master"}
+	cfgPtr.Store(cfg)
+	h := &Handlers{nodeRegistry: NewNodeRegistry(st, slog.Default())}
+	h.cfgPtr = &cfgPtr
+	if err := h.nodeRegistry.Join(context.Background(), "node-1", "master"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+
+	h.MarkNodeDraining(context.Background())
+	if got := nodeStatusOf(t, h, "node-1"); got != "draining" {
+		t.Fatalf("MarkNodeDraining 后 status = %q, want draining", got)
+	}
+	h.MarkNodeLeaving(context.Background())
+	if got := nodeStatusOf(t, h, "node-1"); got != "leaving" {
+		t.Fatalf("MarkNodeLeaving 后 status = %q, want leaving", got)
+	}
+}
+
+// nodeStatusOf 从注册表读回指定节点状态（测试辅助）。
+func nodeStatusOf(t *testing.T, h *Handlers, nodeID string) string {
+	t.Helper()
+	if e, ok := h.nodeRegistry.List(context.Background())[nodeID]; ok {
+		return e.Status
+	}
+	t.Fatalf("节点 %s 不在注册表", nodeID)
+	return ""
+}

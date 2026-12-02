@@ -71,11 +71,10 @@ func (r *NodeRegistry) Join(ctx context.Context, nodeID, role string) error {
 
 // SetStatus 更新节点状态（状态机校验非法跳转）。
 //
-// ⚠️ 当前**无生产触发路径**（2026-12 接线审计）：join 时直接 CAS `joining → active`，
-// 之后没有任何代码把节点置为 `draining`（优雅下线）或 `leaving`（真正离开）——既无运维
-// API，也未在关闭流程调用。因此该方法目前**只被测试使用**，生产节点的 status 恒为 active，
-// `draining`/`leaving` 这两个值（docs/api.md 的 `GET /api/cluster/nodes` 声称可返回）
-// 永远不会出现。待定触发方式后接线；已登记 docs/roadmap.md §10.1。
+// 生产触发路径（2026-12 接线）：服务端关闭流程 `cmd/sproxy.handleSignalShutdown` 依次调用
+// `Handlers.MarkNodeDraining`（cancel 后、Shutdown 前）与 `MarkNodeLeaving`（Shutdown 后、
+// `Close()` 前）⇒ `GET /api/cluster/nodes` 能观察到节点正在下线/已离开。
+// 集群未启用时该链路是 no-op（单节点零回归）。
 func (r *NodeRegistry) SetStatus(ctx context.Context, nodeID, status string) error {
 	key := r.prefix + nodeID
 	data, err := r.st.Get(ctx, key)
@@ -127,6 +126,33 @@ func (r *NodeRegistry) Get(ctx context.Context, nodeID string) (nodeEntry, error
 		return nodeEntry{}, err
 	}
 	return e, nil
+}
+
+// MarkNodeDraining 把本节点标记为 `draining`（优雅下线第一步：告知其它节点本节点不再
+// 接新活、正在等在途完成）。集群未启用 / 注册表未装配 ⇒ no-op（单节点零回归）。
+//
+// 失败只记 Warn 不阻塞关闭：状态标记是**可观测性**增强，不能让它拖住进程退出
+// （最坏情况是节点停在 active，与接线前的行为一致）。
+func (h *Handlers) MarkNodeDraining(ctx context.Context) { h.markNodeStatus(ctx, "draining") }
+
+// MarkNodeLeaving 把本节点标记为 `leaving`（进程即将退出）。
+// 必须在 `Handlers.Close()`（释放 StateStore）**之前**调用。
+func (h *Handlers) MarkNodeLeaving(ctx context.Context) { h.markNodeStatus(ctx, "leaving") }
+
+// markNodeStatus 是上面两个入口的共同实现。
+func (h *Handlers) markNodeStatus(ctx context.Context, status string) {
+	if h == nil || h.nodeRegistry == nil || h.cfgPtr == nil {
+		return
+	}
+	cfg := h.cfgPtr.Load()
+	if cfg == nil || !cfg.Cluster.Enabled || cfg.Cluster.NodeID == "" {
+		return
+	}
+	if err := h.nodeRegistry.SetStatus(ctx, cfg.Cluster.NodeID, status); err != nil {
+		if h.logger != nil {
+			h.logger.Warn("cluster: 标记节点状态失败", "node", cfg.Cluster.NodeID, "status", status, "error", err)
+		}
+	}
 }
 
 // handleClusterNodes 是 GET /api/cluster/nodes（受认证；未装配 → 400）。

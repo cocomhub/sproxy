@@ -546,6 +546,9 @@ func runSignalLoop(signalChan chan os.Signal, stopSigCh, shutdownDone chan struc
 // handleSignalShutdown 执行优雅关闭：取消 context、关闭 HTTP 服务器和 handlers。
 func handleSignalShutdown(cancel context.CancelFunc, s *http.Server, h *server.Handlers) {
 	cancel()
+	// 集群：先标 draining（告知其它节点本节点不再接新活、正在等在途完成）。
+	// 集群未启用/注册表未装配时是 no-op；失败只 Warn，不阻塞关闭。
+	h.MarkNodeDraining(context.Background())
 	currentCfg := cfgPtr.Load()
 	shutdownTimeout := 30 * time.Second
 	if currentCfg != nil && currentCfg.ServerTimeouts.Shutdown > 0 {
@@ -556,6 +559,8 @@ func handleSignalShutdown(cancel context.CancelFunc, s *http.Server, h *server.H
 		slog.Error("shutdown error", "error", err.Error(), "timeout", shutdownTimeout)
 	}
 	shutdownCancel()
+	// 集群：标 leaving（真正离开）。必须在 h.Close() 释放 StateStore **之前**。
+	h.MarkNodeLeaving(context.Background())
 	if err := h.Close(); err != nil {
 		slog.Warn(logHandlersCloseErr, "error", err.Error())
 	}

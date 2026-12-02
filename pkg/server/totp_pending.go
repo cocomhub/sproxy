@@ -44,15 +44,10 @@ type totpPendingTable struct {
 	nowFn func() time.Time
 }
 
-func newTotpPendingTable() *totpPendingTable {
-	return &totpPendingTable{m: make(map[string]totpPendingEntry)}
-}
-
-// SetClock 注入时钟（测试用，仿 totpNoncePool.SetClock）。
-func (t *totpPendingTable) SetClock(fn func() time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.nowFn = fn
+// newTotpPendingTable 创建 pending 表。clock 为**构造注入**的时钟（nil = time.Now）；
+// 测试用可控时钟验证过期清理（AGENTS 7b：注入走构造，不做运行期 Set*）。
+func newTotpPendingTable(clock func() time.Time) *totpPendingTable {
+	return &totpPendingTable{m: make(map[string]totpPendingEntry), nowFn: clock}
 }
 
 func (t *totpPendingTable) now() time.Time {

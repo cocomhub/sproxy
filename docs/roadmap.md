@@ -262,7 +262,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | 集群真选主多节点 E2E | Mongo TTL 租约多节点集成 / 故障转移实测（#656 仅单测） | [archive/leader-elector](./archive/2026-09-24-leader-elector.md) | P2 |
 | 写面收敛 Fortification | 非主节点写 503 + `Retry-After` + Helm 只读副本拓扑（#659 只读副本装配已落地） | — | P3 |
 | StateStore Raft（F5） | etcd/raft 复制状态机（`state_store.type=raft` 现 fail-closed 未实现） | [archive/statestore](./archive/2026-09-24-statestore.md) | 不排期 |
-| 节点状态机接线（draining/leaving） | `NodeRegistry.SetStatus` 的状态机（joining→active→draining→leaving）**仅测试驱动**：既无 API 也无优雅关闭调用点 ⇒ 生产节点永远停在 `active`，扩缩容的优雅下线无从表达。需定触发方式（关闭流程 vs 运维 API）后再接线；当前 `SetStatus` 已加注释标明 | — | P2 |
+
 
 ### 10.2 Web UI 易用性（v0.23+ 头等优先级）
 
