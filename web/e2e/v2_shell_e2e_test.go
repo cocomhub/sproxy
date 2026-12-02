@@ -4718,3 +4718,102 @@ func TestV2I18n_DynamicSubtitleTranslatedAndPreserved(t *testing.T) {
 		}
 	}
 }
+
+// TestV2I18n_NoChineseAnywhereInEnglish 锁「英文模式下**整页**（含所有隐藏浮层）无中文残留且可逆」。
+//
+// 为什么需要这条「穷举式」用例：此前三条 i18n 用例用的都是**白名单选择器**
+// （`button, label, option, th, …` / 浮层容器后代），每补一类标签就再漏一类。本轮实测漏掉：
+//
+//	`a`（`全部卷` 面包屑）、`p`（接入说明）、`code`（`URL<TAB>文件名`）、`td`（`不限`）
+//
+// 于是改成「扫**所有元素**的直属文本节点」—— 这与 `applyTexts` 的覆盖面**完全一致**，
+// 任何「渲染出来却是中文」的文案都会被这条用例抓住，不依赖人工枚举标签。
+//
+// 判据：
+//  1. 4 个路由 + console 的 13 个分区，切英文后**所有**元素（含隐藏浮层）无中文叶子文本；
+//  2. 切回中文后可见中文节点数不变（可逆，不丢字）。
+func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// 一次性快照：把隐藏浮层临时可见（只改 style，不触发业务逻辑），再收集所有叶子文本。
+	const probe = `async () => {
+		const OVERLAYS = ['v2-settings', 'v2-help', 'v2-cmdk', 'v2-preview', 'v2-drawer', 'v2-vdrawer',
+			'v2-confirm', 'v2-toasts', 'v2-banner', 'v2-pending'];
+		const show = () => OVERLAYS.forEach((id) => {
+			const el = document.getElementById(id);
+			if (el) { el.removeAttribute('hidden'); el.style.display = ''; }
+		});
+		const hide = () => OVERLAYS.forEach((id) => {
+			const el = document.getElementById(id);
+			if (el) { el.setAttribute('hidden', ''); }
+		});
+		const zhRe = /[\u4e00-\u9fa5]/;
+		const read = () => {
+			const out = [];
+			for (const el of document.querySelectorAll('*')) {
+				if (el.children.length > 0) { continue; }
+				const tx = (el.textContent || '').replace(/\s+/g, ' ').trim();
+				if (tx && zhRe.test(tx)) { out.push(el.tagName.toLowerCase() + ':' + tx.slice(0, 28)); }
+			}
+			return out;
+		};
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		window.v2i18n.setLang('zh'); await wait(450); show(); await wait(150);
+		const zh = read();
+		window.v2i18n.setLang('en'); await wait(650);
+		const en = read();
+		window.v2i18n.setLang('zh'); await wait(550);
+		const back = read();
+		hide();
+		return JSON.stringify({ zh: zh, en: en, backNo: back.length, zhNo: zh.length });
+	}`
+
+	type routePane struct{ route, pane string }
+	cases := []routePane{{route: "files"}, {route: "transfer"}, {route: "trash"}}
+	for _, p := range []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
+		"config", "notify", "verify", "access", "mesh", "hub", "shares"} {
+		cases = append(cases, routePane{route: "console", pane: p})
+	}
+	for _, c := range cases {
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
+			t.Fatalf("导航 %s: %v", c.route, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.route, err)
+		}
+		if c.pane != "" {
+			// 切到目标分区，并等它渲染完（轮询：该分区 DOM 内出现可见元素）。
+			if _, err := page.Evaluate(`(pane) => { const b = document.querySelector('[data-cs="' + pane + '"]'); if (b) { b.click(); } }`, c.pane); err != nil {
+				t.Fatalf("%s 切分区 %s: %v", c.route, c.pane, err)
+			}
+			if _, err := page.WaitForFunction(
+				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
+			}
+		}
+		out, err := page.Evaluate(probe, nil)
+		if err != nil {
+			t.Fatalf("%s/%s 探测: %v", c.route, c.pane, err)
+		}
+		var got struct {
+			Zh     []string `json:"zh"`
+			En     []string `json:"en"`
+			ZhNo   int      `json:"zhNo"`
+			BackNo int      `json:"backNo"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s/%s 解析: %v (%v)", c.route, c.pane, berr, out)
+		}
+		if len(got.En) != 0 {
+			t.Fatalf("%s/%s 英文模式下仍有 %d 处中文：%v", c.route, c.pane, len(got.En), got.En)
+		}
+		if got.ZhNo != got.BackNo {
+			t.Fatalf("%s/%s 切回中文丢字：切前 %d、切回 %d", c.route, c.pane, got.ZhNo, got.BackNo)
+		}
+	}
+}

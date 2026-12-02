@@ -65,8 +65,8 @@
       ['sclient', 'sclient --server ' + origin + ' list'],
       ['上传', 'sclient --server ' + origin + ' upload ./file.mp4'],
       ['隧道', 'sclient --server ' + origin + ' tunnel https://127.0.0.1:8080/'],
-      ['WebDAV', origin + '/dav/（服务端 webdav.enabled=true 时可用）'],
-      ['S3', origin + '/s3/（服务端 s3 启用时可用，SigV4 凭据在服务端配置）']
+      ['WebDAV', origin + '/dav/', '（服务端 webdav.enabled=true 时可用）'],
+      ['S3', origin + '/s3/', '（服务端 s3 启用时可用，SigV4 凭据在服务端配置）']
     ];
     box.textContent = '';
     lines.forEach(function (kv) {
@@ -75,6 +75,14 @@
       var k = document.createElement('span'); k.className = 'k muted'; k.textContent = kv[0];
       var v = document.createElement('code'); v.textContent = kv[1];
       row.appendChild(k); row.appendChild(v);
+      // 说明单独成节点：URL 本身不翻译，但说明要能被词典命中
+      // （拼在一串里 `origin + '（中文）'` 永远查不到词条 ⇒ 英文模式残留中文）。
+      if (kv[2]) {
+        var note = document.createElement('span');
+        note.className = 'muted';
+        note.textContent = kv[2];
+        row.appendChild(note);
+      }
       box.appendChild(row);
     });
   }
