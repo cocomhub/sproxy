@@ -388,7 +388,10 @@ func createHTTPServer(cfg *server.Config, handler http.Handler) *http.Server {
 		maxHeaderBytes = 1 << 20 // 1 MiB
 	}
 	return &http.Server{
-		Addr:              cfg.Addr,
+		Addr: cfg.Addr,
+		// ErrorLog 走 slog：net/http 内部的连接级告警（accept 失败、TLS 握手错误、
+		// panic 未恢复时的堆栈）此前全进 std log → stderr，配了 logging.file 后不可见。
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 		Handler:           server.WithSlidingWriteDeadline(handler, cfg.ServerTimeouts.Write),
 		ReadTimeout:       cfg.ServerTimeouts.Read,
 		WriteTimeout:      cfg.ServerTimeouts.Write,
@@ -696,6 +699,9 @@ func initLoggerStrict(cfg *server.Config) (*slog.Logger, error) {
 	}
 	logger := mgr.Logger()
 	slog.SetDefault(logger)
+	// std log 接管（进程级唯一入口）：net/http 的 panic 堆栈与第三方库日志必须落到
+	// 同一 sink，否则配了 logging.file 之后崩溃现场仍只在 stderr（实测）。
+	mgr.BridgeStdLog()
 	setLoggerManager(mgr)
 	return logger, nil
 }

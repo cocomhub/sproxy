@@ -33,6 +33,7 @@ cmd/sclient/tunnel_xfer_pinning_test.go	1
 cmd/sclient/turn_rest_test.go	3
 cmd/sclient/upload_test.go	3
 cmd/sclient/volumes_cmd_test.go	5
+cmd/sproxy/logging_wiring_test.go	1
 cmd/sproxy/mesh_carrier_test.go	5
 cmd/sproxy/mesh_node_test.go	5
 cmd/sproxy/mesh_sync_test.go	8
@@ -52,6 +53,7 @@ internal/archcheck/submodule_test.go	1
 internal/archcheck/upload_side_effect_test.go	1
 internal/archcheck/web_assets_test.go	2
 internal/archcheck/xfer_send_atomicity_test.go	1
+internal/logging/logging_test.go	3
 pkg/client/events_test.go	4
 pkg/cloud/manager_test.go	2
 pkg/cloud/prod_hardening_test.go	2
