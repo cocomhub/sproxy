@@ -135,7 +135,31 @@ std log 目标含 panic = true
 连带：panic 请求跳过 `RecordRequest`（`metrics_handlers.go:418`）⇒ `/metrics` 看不到这次 5xx；
 客户端拿到 `EOF` 而非 500。
 
-**方案**（`internal/logging` 是管线唯一实现，桥接放这里最合适）：
+**✅ 已修复（2026-12，B2）**，且**结论经过订正**：
+
+> 订正：Go 1.27 的 `slog.SetDefault` **已经**把 std log 指向新 handler
+> （`log/slog/logger.go`：`log.SetOutput(&handlerWriter{...})`）。所以「业务日志进文件、
+> panic 堆栈进 stderr」**只在有人显式调过 `log.SetOutput`** 时发生（我最初的复现实验正是如此）。
+> 真正需要显式桥接的场景是**热重载**：`Apply` 换 handler 后不会自动重设 `slog.SetDefault`，
+> std log 会指向旧 handler ⇒「业务日志已切新文件/新格式，panic 堆栈还写旧文件」。
+
+落地内容：
+1. `internal/logging`：新增 `Manager.BridgeStdLog()`（幂等；`Apply` 在已桥接时自动刷新）；
+   `cmd/sproxy` 装配期调用一次。**不再**在 `Manager` 里自动接管（`log` 是进程全局状态，
+   多实例各自接管会互相覆盖——测试里表现为「写已关闭的文件」）。
+2. `pkg/server/recover_middleware.go`：`h.recoverMiddleware` 挂在 `h.handler` **最外层**；
+   `http.ErrAbortHandler` 原样重新 panic（故意中断响应的哨兵，见 `pkg/files/read.go`、`s3`）；
+   其余 panic ⇒ Error 日志（含 `debug.Stack()`）+ **一次** 5xx 指标 + 500 响应
+   （已写响应头时不改写，避免破坏已流出的数据）。
+3. `cmd/sproxy` 的 `http.Server` 设 `ErrorLog = slog.NewLogLogger(...)`：TLS 握手错误等
+   连接级告警进同一落点。
+
+**真机验证**：制造 TLS 握手失败 ⇒ `logs/a.log` 出现
+`level=WARN msg="http: TLS handshake error from 127.0.0.1:55810: remote error: tls: internal error"`
+（此前只进 stderr）。**变异验证**：把 collapse 顺序改成 `metrics(recover(...))` ⇒
+`requests_5xx = 2`（期望 1）⇒ 用例红，证明「recover 必须最外层」被锁住。
+
+**原方案**（备查）：
 
 1. `Manager.Apply` 里 `log.SetOutput(slog.NewLogLogger(handler, level).Writer())`
    （或等价的 `log.SetFlags(0)` + 自定义 `io.Writer` 转 `slog`）——使 `fmt`/`net/http`/第三方库的

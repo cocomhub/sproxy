@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/telemetry"
 )
 
@@ -175,4 +177,132 @@ func TestRequestLog_TracerNil_BehavesAsBefore(t *testing.T) {
 	if _, _, ok := telemetry.ParseTraceparent(got); !ok {
 		t.Fatalf("响应 Traceparent = %q, invalid（Tracer=nil 应保持自生成行为）", got)
 	}
+}
+
+// ---- panic 恢复中间件 ----
+
+// TestRecoverMiddleware_PanicBecomes500 锁定：handler panic 必须变成 **500** 且
+// 服务继续可用（此前无 recover + 未设 ErrorLog ⇒ 客户端拿到 EOF、/metrics 无 5xx）。
+func TestRecoverMiddleware_PanicBecomes500(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/boom", func(w http.ResponseWriter, r *http.Request) { panic("boom") })
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+
+	h := &Handlers{}
+	h.metrics = metrics.NewMetrics()
+	srv := &http.Server{Handler: h.recoverMiddleware(mux)}
+	ts := httptest.NewServer(srv.Handler)
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/boom")
+	if err != nil {
+		t.Fatalf("panic 请求应返回 500 而不是断开连接：%v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("panic 请求状态码 = %d，期望 500", resp.StatusCode)
+	}
+	// 服务仍可用。
+	okResp, err := http.Get(ts.URL + "/ok")
+	if err != nil {
+		t.Fatalf("panic 后服务不可用：%v", err)
+	}
+	defer okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("panic 后 /ok = %d，期望 200", okResp.StatusCode)
+	}
+}
+
+// TestRecoverMiddleware_RecordsError 锁定：panic 必须被**记录**（否则崩溃现场无从查起）。
+func TestRecoverMiddleware_RecordsError(t *testing.T) {
+	t.Parallel()
+	var buf safeLogBuffer
+	mux := http.NewServeMux()
+	mux.HandleFunc("/boom", func(w http.ResponseWriter, r *http.Request) { panic("boom-marker") })
+
+	h := &Handlers{}
+	h.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
+	ts := httptest.NewServer(h.recoverMiddleware(mux))
+	t.Cleanup(ts.Close)
+
+	if resp, err := http.Get(ts.URL + "/boom"); err == nil {
+		_ = resp.Body.Close()
+	}
+	got := buf.String()
+	if !strings.Contains(got, "boom-marker") {
+		t.Fatalf("panic 未被记录（日志里找不到 panic 值）：%q", got)
+	}
+	if !strings.Contains(got, "goroutine") && !strings.Contains(got, "stack") {
+		t.Fatalf("日志里应包含堆栈：%q", got)
+	}
+}
+
+// TestRecoverMiddleware_RepanicsAbortHandler 锁定 `http.ErrAbortHandler` 语义：
+// 这是**故意**中断响应的哨兵（`pkg/files/read.go`、`s3` 两处），recover 必须放行，
+// 否则流式下载的中断会被当成 500 而污染指标。
+func TestRecoverMiddleware_RepanicsAbortHandler(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/abort", func(w http.ResponseWriter, r *http.Request) {
+		panic(http.ErrAbortHandler)
+	})
+	h := &Handlers{}
+	h.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	ts := httptest.NewServer(h.recoverMiddleware(mux))
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/abort")
+	if err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ErrAbortHandler 不应改写成 500（实际 %d）", resp.StatusCode)
+		}
+	}
+	// 关键：连接被中断（client 侧 error）而不是拿到 500 body —— 与 net/http 原生语义一致。
+}
+
+// TestRecoverMiddleware_CountsExactlyOnce 锁定 panic 请求只记**一次** 5xx
+// （recover 与 metrics 中间件都记账会翻倍，掩盖真实错误率）。
+func TestRecoverMiddleware_CountsExactlyOnce(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/boom", func(w http.ResponseWriter, r *http.Request) { panic("boom") })
+	h := &Handlers{}
+	h.metrics = metrics.NewMetrics()
+	h.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(h.handlerWithRecoverOnly(mux))
+	t.Cleanup(srv.Close)
+
+	for range 3 {
+		if resp, err := http.Get(srv.URL + "/boom"); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+	if got := h.metrics.Requests5XX.Load(); got != 3 {
+		t.Fatalf("requests_5xx = %d，期望 3（每次 panic 恰好记一次，不能翻倍）", got)
+	}
+}
+
+// handlerWithRecoverOnly 复刻真实链路顺序（recover 外层 + metrics 内层）。
+func (h *Handlers) handlerWithRecoverOnly(next http.Handler) http.Handler {
+	return h.recoverMiddleware(h.metricsMiddleware(next))
+}
+
+// safeLogBuffer 是并发安全的日志缓冲（recover 在服务端 goroutine 写，测试 goroutine 读）。
+type safeLogBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *safeLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

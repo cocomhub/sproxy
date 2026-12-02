@@ -6,6 +6,7 @@
 package main
 
 import (
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -120,5 +121,39 @@ func TestLogManagerAdapter_Apply(t *testing.T) {
 	}
 	if a.LevelName() != "debug" {
 		t.Fatalf("LevelName = %q, want debug", a.LevelName())
+	}
+}
+
+// TestInitLoggerStrict_BridgesStdLog 锁定**装配期**必须接管 std log：
+// `net/http` 的 panic 堆栈、第三方库日志都走 std log；不桥接则配了 logging.file
+// 之后崩溃现场仍只在 stderr（实测）。
+func TestInitLoggerStrict_BridgesStdLog(t *testing.T) {
+	// 串行 + 恢复：会改进程级 std log 与全局管线句柄。
+	// 顺序要紧：**先**取 TempDir 再注册清理（t.Cleanup 是 LIFO，TempDir 的删除必须最后跑）。
+	path := filepath.Join(t.TempDir(), "bridge.log")
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	prevDefault := slog.Default()
+	t.Cleanup(func() {
+		// 先把 std log 从「写文件」的桥接端换走，再关文件（否则 Windows 上句柄仍占用，
+		// TempDir 清理失败 —— 实测）。
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+		slog.SetDefault(prevDefault)
+		closeLoggerManager()
+	})
+	cfg := server.Default()
+	cfg.Logging = config.LoggingConfig{Level: "info", File: path}
+	if _, err := initLoggerStrict(cfg); err != nil {
+		t.Fatalf("initLoggerStrict: %v", err)
+	}
+
+	log.Print("std-log-through-pipeline")
+
+	b, rerr := os.ReadFile(path)
+	if rerr != nil {
+		t.Fatalf("读取日志文件: %v", rerr)
+	}
+	if !strings.Contains(string(b), "std-log-through-pipeline") {
+		t.Fatalf("装配期未接管 std log（行未落盘）：\n%s", string(b))
 	}
 }

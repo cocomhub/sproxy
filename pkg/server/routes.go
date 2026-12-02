@@ -603,8 +603,11 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 隧道内层，外层必须独立挂 writeGuardMiddleware。
 	// 链序（由外到内）：metrics → requestLog → gzip → **auditVolume**（先把卷维度绑进 ctx，
 	// 保证内层审计中间件与业务 handler 都能读到）→ audit（传输兜底）→ writeGuard → 路由。
-	h.handler = h.metricsMiddleware(h.requestLogMiddleware(GzipMiddleware(log.With("component", "gzip"))(
-		h.auditVolumeMiddleware(h.auditMiddleware(h.writeGuardMiddleware(srvMux, srvMux))))))
+	// recover 必须最外层：panic 时它先记日志 + 5xx 指标 + 回 500，再把控制权交回
+	// metricsMiddleware 的 deferred 记账（否则外层因 panic 直接跳过，/metrics 里
+	// 看不到这次 5xx —— 2026-12 实测缺陷）。
+	h.handler = h.recoverMiddleware(h.metricsMiddleware(h.requestLogMiddleware(GzipMiddleware(log.With("component", "gzip"))(
+		h.auditVolumeMiddleware(h.auditMiddleware(h.writeGuardMiddleware(srvMux, srvMux)))))))
 
 	return h
 }

@@ -318,3 +318,15 @@ R18 并发化批次 1–9 把全仓串行 Test 从 **1825** 合法收敛到 **86
 （`cmd/sproxy/logging_wiring_test.go`、`internal/logging/logging_test.go`）。
 `TestInitLoggerStrict_FailClosed` 与 `TestLogManagerAdapter_Apply` 走失败路径/独立实例，
 不触碰全局，已并行化。
+
+## 日志桥接与 panic 恢复用例（4 例 `sproxy:serial:` / 2 例登记，2026-12-02）
+
+`internal/logging/logging_test.go` 的 `TestManager_BridgesStdLog`、
+`TestManager_BridgeFollowsSinkSwitch`、`TestManager_BridgeRespectsLevel` 以及
+`cmd/sproxy/logging_wiring_test.go` 的 `TestInitLoggerStrict_BridgesStdLog` 都直接改写
+**进程级** std log（`log.SetOutput`）——并行会互相覆盖。前三个带函数体标记
+`// sproxy:serial:`，`TestInitLoggerStrict_BridgesStdLog` 与 `TestManager_SetDefault`
+登记在 `serial_budgets.tsv`。
+
+`pkg/server/recover_middleware_test.go` 的用例**可并行**（各自 new `Handlers` +
+独立 `httptest.Server`），故未登记。

@@ -106,6 +106,9 @@ func (r *auditStatusRecorder) WriteHeader(status int) {
 // 与依赖类型断言的调用方能穿透本包装（**必须**，否则隧道/中继/流式响应会失效）。
 func (r *auditStatusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
+// WroteHeader 报告响应头是否已写出（供 recoverMiddleware 判定能否回 500）。
+func (r *auditStatusRecorder) WroteHeader() bool { return r.wrote }
+
 // Hijack 透传：隧道/中继/WebSocket 升级依赖它（包装 ResponseWriter 必须保留该能力）。
 func (r *auditStatusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	h, ok := r.ResponseWriter.(http.Hijacker)

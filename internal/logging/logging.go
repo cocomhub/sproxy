@@ -26,6 +26,7 @@ package logging
 import (
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -166,6 +167,8 @@ type Manager struct {
 	handler slog.Handler
 	logger  *slog.Logger
 	closed  bool
+	// bridged 表示本管线已接管进程级 std log（见 BridgeStdLog）。
+	bridged bool
 }
 
 // New 按 opts 构建日志管线（会打开/创建落盘文件）。失败即返回错误，不降级。
@@ -244,12 +247,27 @@ func (m *Manager) Apply(opts Options) error {
 		m.opts = opts
 		return nil
 	}
+	if err := m.applyPipelineLocked(opts); err != nil {
+		return err
+	}
+	// 已桥接（进程级管线）时，让 std log 跟上新的 handler/sink。
+	if m.bridged {
+		m.bridgeStdLogLocked()
+	}
+	return nil
+}
+
+// applyPipelineLocked 重建落点/handler（调用方持锁且已确认参数确有变化）。
+//
+// 拆出来只为把 Apply 的认知复杂度压在 15 以下（gocognit）；行为与拆分前逐行一致。
+func (m *Manager) applyPipelineLocked(opts Options) error {
 	sinkChanged := m.ref == nil || !m.opts.sameSink(opts)
 	formatChanged := m.handler == nil || NormalizeFormat(m.opts.Format) != NormalizeFormat(opts.Format)
+
 	var sink io.Writer
 	var closer io.Closer
-	var err error
 	if sinkChanged {
+		var err error
 		if sink, closer, err = buildSink(opts); err != nil {
 			return err
 		}
@@ -264,14 +282,15 @@ func (m *Manager) Apply(opts Options) error {
 		m.logger = slog.New(m.handler)
 	}
 	m.opts = opts
-	if sinkChanged {
-		// 只有换落点时才替换关闭器：格式热更新复用同一文件句柄，
-		// 若在此把 m.closer 置 nil 会丢句柄引用（Close 时文件关不掉）。
-		oldCloser := m.closer
-		m.closer = closer
-		if oldCloser != nil {
-			_ = oldCloser.Close()
-		}
+	if !sinkChanged {
+		return nil
+	}
+	// 只有换落点时才替换关闭器：格式热更新复用同一文件句柄，
+	// 若在此把 m.closer 置 nil 会丢句柄引用（Close 时文件关不掉）。
+	oldCloser := m.closer
+	m.closer = closer
+	if oldCloser != nil {
+		_ = oldCloser.Close()
 	}
 	return nil
 }
@@ -284,6 +303,9 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.closed = true
+	// **不动进程级 std log**：Close 常发生在进程退出/实例替换，此时若把 log 指回
+	// os.Stderr 或上一实例的已关闭文件，要么丢日志、要么写出 `file already closed`。
+	// 进程退出后 std log 归位是操作系统的事，不需要我们「恢复」。
 	if m.closer != nil {
 		err := m.closer.Close()
 		m.closer = nil
@@ -305,6 +327,55 @@ func (o Options) sameSink(next Options) bool {
 		o.KeepStdout == next.KeepStdout &&
 		o.Compress == next.Compress &&
 		o.Stdout == next.Stdout
+}
+
+// BridgeStdLog 把标准库 `log` 的输出接管到本管线的 handler（幂等）。
+//
+// **这是进程级决定，只应由「进程级管线」的宿主调用一次**（`cmd/sproxy` 装配期），
+// 不要在每个 Manager 实例上自动启用：`log` 是进程全局状态，多实例各自接管会互相覆盖
+// （测试里尤其明显——一个用例的 sink 被另一个用例顶替，表现为「写已关闭的文件」）。
+//
+// 用途说明（**结论经 Go 1.27 stdlib 源码核对 + 实测**）：
+//
+//	Go 1.27 的 `slog.SetDefault` 本身就会把 std log 指向新 handler
+//	（`log/slog/logger.go` 的 `SetDefault` 里 `log.SetOutput(&handlerWriter{...})`），
+//	所以「业务日志进文件而 panic 堆栈进 stderr」**只在有人显式调过 `log.SetOutput`**
+//	时发生（我第一次实验即如此，结论已订正）。
+//
+// 本函数的真实价值在**热重载**：`Apply` 重建 handler 后不会自动重设 `slog.SetDefault`
+// （那是宿主的职责），std log 仍指向**旧 handler** ⇒ 「业务日志已切到新文件/新格式，
+// panic 堆栈还写旧文件」。`Apply` 内部在已桥接时会自动刷新（见 Apply 末尾）。
+//
+// 级别语义：`log.Printf` 映射为 INFO，因此受当前级别（LevelVar 动态生效）过滤；
+// 需要无条件可见的崩溃现场由 `recoverMiddleware` 用 slog.Error 显式记录。
+func (m *Manager) BridgeStdLog() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	m.bridgeStdLogLocked()
+}
+
+// bridgeStdLogLocked 把标准库 `log` 的输出接管到当前 handler（调用方持锁）。
+//
+// 为什么必须做：`slog.SetDefault` **不接管** std log。`net/http` 的 panic 恢复、
+// 第三方库（如 pion / 部分 TLS 辅助）都用 std log —— 不桥接的话，配了
+// `logging.file` 之后业务日志进了文件，而**崩溃现场仍在 stderr**（实测：
+// 「日志文件含 panic = false / std log 目标含 panic = true」）。
+//
+// 级别语义：`log.Printf` 映射为 INFO，因此受 `m.level`（LevelVar 动态生效）过滤；
+// 需要无条件可见的 panic 堆栈由 `recoverMiddleware` 用 `slog.Error` 显式记录。
+func (m *Manager) bridgeStdLogLocked() {
+	if m.handler == nil {
+		return
+	}
+	m.bridged = true
+	// 每次都重新派生 logger：handler 可能已因格式变更而重建。
+	bridge := slog.NewLogLogger(m.handler, slog.LevelInfo)
+	log.SetOutput(bridge.Writer())
+	// 清掉 std log 的时间戳/文件前缀，避免污染结构化日志行（时间与级别已由 handler 提供）。
+	log.SetFlags(0)
 }
 
 // newHandler 按格式构建 slog handler（未知格式回落 text）。

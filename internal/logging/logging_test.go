@@ -6,6 +6,7 @@ package logging
 import (
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -427,3 +428,110 @@ var _ io.Writer = errWriter{}
 type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+// TestManager_BridgesStdLog 锁定：标准库 `log` 与 `fmt` 系输出（`http.Server` 的 panic
+// 堆栈走 std log）必须进入**同一落点**。
+//
+// 背景（实测）：`slog.SetDefault` 不接管 std log。配了 `logging.file` 后业务日志进了文件，
+// 而 handler panic 的堆栈仍写 stderr ⇒ 日志文件里看不到崩溃现场（`日志文件含 panic = false`
+// / `std log 目标含 panic = true`）。
+func TestManager_BridgesStdLog(t *testing.T) {
+	// 串行：会接管进程级 std log 输出（t.Cleanup 恢复）。
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bridge.log")
+	m, err := New(Options{File: path, Level: "info"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.BridgeStdLog()
+
+	log.Printf("std-log-line-marker %d", 42)
+
+	got := readFile(t, path)
+	if !strings.Contains(got, "std-log-line-marker 42") {
+		t.Fatalf("std log 未进入 logging.file（桥接缺失）：\n%s", got)
+	}
+	if !strings.Contains(got, `msg="std-log-line-marker 42"`) {
+		t.Fatalf("桥接行未按当前 slog 格式输出：\n%s", got)
+	}
+	// 桥接后不应再带前缀（时间戳/文件），否则解析会被污染。
+	if strings.Contains(got, "log:") || strings.Contains(got, "2009/11/10") {
+		t.Fatalf("桥接行带了 std log 前缀/标志：\n%s", got)
+	}
+}
+
+// TestManager_BridgeFollowsSinkSwitch 锁定：热切换落点后，std log 也必须跟着走
+// （否则切换后崩溃现场又丢回 stderr）。
+func TestManager_BridgeFollowsSinkSwitch(t *testing.T) {
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "a.log")
+	second := filepath.Join(dir, "b.log")
+	m, err := New(Options{File: first})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.BridgeStdLog()
+
+	log.Print("std-before-switch")
+	if err := m.Apply(Options{File: second}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	log.Print("std-after-switch")
+
+	if got := readFile(t, first); !strings.Contains(got, "std-before-switch") {
+		t.Fatalf("first.log 缺 std-before-switch")
+	}
+	if got := readFile(t, first); strings.Contains(got, "std-after-switch") {
+		t.Fatalf("切换后 std log 仍写旧文件：%s", got)
+	}
+	if got := readFile(t, second); !strings.Contains(got, "std-after-switch") {
+		t.Fatalf("切换后 std log 未写新文件：%s", got)
+	}
+}
+
+// TestManager_BridgeRespectsLevel 锁定：桥接行遵守当前级别（warn 级别下 std log 的
+// Info 记录被过滤——这与 io.Discard 语义不同，是可观测性的正确行为）。
+func TestManager_BridgeRespectsLevel(t *testing.T) {
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "level.log")
+	m, err := New(Options{File: path, Level: "warn"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.BridgeStdLog()
+
+	log.Print("should-be-filtered-at-warn")
+	if got := readFile(t, path); strings.Contains(got, "should-be-filtered-at-warn") {
+		t.Fatalf("warn 级别下 std log 的 Info 记录应被过滤，实际写入：%s", got)
+	}
+	// 反向断言防止「桥接根本没生效」造成的假绿：抬到 debug 后同一行必须出现
+	// （std log 的 `log.Printf` 映射为 INFO，warn 级被过滤、debug 级可见）。
+	if err := m.Apply(Options{File: path, Level: "debug"}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	log.Print("visible-at-debug")
+	if got := readFile(t, path); !strings.Contains(got, "visible-at-debug") {
+		t.Fatalf("debug 级别下 std log 仍不可见 ⇒ 桥接未生效（上一处断言是假绿）：\n%s", got)
+	}
+}

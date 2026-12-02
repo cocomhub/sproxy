@@ -394,6 +394,9 @@ func (mw *metricsResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // Flush 实现 http.Flusher，委托给底层 ResponseWriter。
+// WroteHeader 报告响应头是否已写出（供 recoverMiddleware 判定能否回 500）。
+func (mw *metricsResponseWriter) WroteHeader() bool { return mw.wroteHeader }
+
 func (mw *metricsResponseWriter) Flush() {
 	if f, ok := mw.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
