@@ -248,7 +248,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 
 | 规划项 | 内容 | 设计依据 | 优先级 |
 |--------|------|----------|--------|
-| B1 部署面正确性 | 环境变量系统性失效（viper 缺 `SetEnvKeyReplacer` + 未 `SetDefault`）、Helm 模板重复键 `resources`、探针用 HTTP 打 HTTPS 端口（默认部署 CrashLoop） | [designs/infra-hardening §1](./designs/2026-12-02-infrastructure-hardening.md) | P0 |
+| ~~B1 部署面正确性~~ | ✅ **已落地**（2026-12）：环境变量覆盖全部 277 个标量配置项（独立 env 覆盖层 + `SPROXY_API_KEYS` 特判）、Helm 重复键 `resources` 收敛、探针 `scheme` 与 `tls.enabled` 同源 | [designs/infra-hardening §1](./designs/2026-12-02-infrastructure-hardening.md) | P0 |
 | B2 崩溃可观测 | std log 未桥接 slog（panic 堆栈不进 `logging.file`）、无 handler 级 recover、`Server.ErrorLog` 未设 | [designs/infra-hardening §2.1](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
 | B3 请求指标与日志降噪 | 无 per-route 指标（只有全局直方图）；每请求一条 INFO 会把落盘日志冲掉 | [designs/infra-hardening §2.2/§2.3](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
 | B4 死配置收敛 | `apdex_threshold` / `cluster.index_resync_interval` / `notify.channels.webhook.clock_skew` / `ai.search.topk` 声明但从未被读取 | [designs/infra-hardening §3](./designs/2026-12-02-infrastructure-hardening.md) | P2 |

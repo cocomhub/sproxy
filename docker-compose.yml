@@ -24,11 +24,17 @@ services:
     environment:
       - SPROXY_ADDR=:18083
       - SPROXY_STORAGE_ROOT=/app/storage
-      - SPROXY_LOG_LEVEL=info
-      # - SPROXY_TLS_ENABLED=false    # 生产环境建议反向代理 TLS（或配置证书）
+      - SPROXY_LOGGING_LEVEL=info
+      # 内置 TLS 默认为 true（自签证书）。下面两行必须**同源**，否则探针会 400：
+      #   SPROXY_TLS_ENABLED=false      → 进程听 HTTP
+      #   （healthcheck 用 http://，见下）；开 TLS 时把 healthcheck 改成 https://
+      #   并加 --no-check-certificate（自签证书）。
+      # - SPROXY_TLS_ENABLED=false
       # - SPROXY_HUB_ENABLED=true     # 启用 hub 中继（配合 hub.node_id）
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18083/healthz"]
+      # 内置 TLS 默认开启（自签），故探针走 https + --no-check-certificate；
+      # 若设了 SPROXY_TLS_ENABLED=false，请改为 http://（两者必须同源，否则实测返回 400）。
+      test: ["CMD", "wget", "--no-check-certificate", "-qO-", "https://127.0.0.1:18083/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3

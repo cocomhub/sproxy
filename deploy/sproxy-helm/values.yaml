@@ -55,6 +55,20 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
 
+# 内置 TLS（进程自身监听 HTTPS）。
+#
+# **与探针强绑定**：deployment.yaml 用同一个值同时决定
+#   ① 容器环境变量 SPROXY_TLS_ENABLED
+#   ② livenessProbe / readinessProbe 的 scheme（HTTPS / HTTP）
+# 两者不同源时的真实后果（2026-12-02 实测）：进程听 HTTPS 而探针用 HTTP ⇒ 明文请求打 TLS 口
+# 返回 **400** ⇒ liveness 恒失败 ⇒ CrashLoopBackOff。
+#
+# 默认 false：镜像默认监听 HTTP（探针 HTTP，边缘 Ingress 终结 TLS，避免双层 TLS）。
+# 置 true 时进程用自签证书监听 HTTPS（kubelet 的 HTTPS 探针不校验证书）。
+# 若要配正式证书，另在 config 的 tls 段给 cert_file/key_file。
+tls:
+  enabled: false
+
 # 资源配置
 resources:
   requests:
@@ -76,17 +90,17 @@ probe:
 env:
   SPROXY_ADDR: ":18083"
   SPROXY_STORAGE_ROOT: "/app/storage"
-  SPROXY_LOG_LEVEL: "info"
+  SPROXY_LOGGING_LEVEL: "info"
 
 # 自定义配置（挂载为 /app/sproxy.yaml；默认空=使用 env 配置）
 config: ""
 
 # 敏感配置（roadmap 11.10-⑦ IaC）：默认不创建 Secret（create=false 零行为变化）。
-# create=true 时以 stringData 注入环境变量（SPROXY_TUNNEL_KEY/SPROXY_API_KEYS/SPROXY_METRICS_TOKEN），
+# create=true 时以 stringData 注入环境变量（SPROXY_API_KEYS / SPROXY_METRICS_TOKEN），
 # 不落 ConfigMap 明文。生产建议用 --set secret.create=true --set secret.apiKeys=... 或外部 secret 引用。
+# 注：`tunnel_key` 已随凭据 store 化废除（2026-09），不再注入。
 secret:
   create: false
-  tunnelKey: ""      # 隧道密钥（旧配置兼容；凭据 Ring 化后通常不需要）
   apiKeys: ""        # 多用户 API 密钥（逗号分隔 user:key）
   metricsToken: ""   # /metrics 访问令牌
 

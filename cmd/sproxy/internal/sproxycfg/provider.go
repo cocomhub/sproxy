@@ -44,9 +44,16 @@ func New(cfgFile string) *ViperProvider {
 	return &ViperProvider{v: v}
 }
 
-// Unmarshal 解码 Viper 中的配置到目标结构体。
+// Unmarshal 解码 Viper 中的配置到目标结构体，**再应用环境变量覆盖**。
+//
+// 覆盖必须在解码之后做：viper 的 `AutomaticEnv` 只对「已知键」（BindPFlag / 配置文件中
+// 出现 / SetDefault）生效，实测 277 个标量配置项里只有 addr / storage_root 能认 env。
+// 详见 env_override.go 的包注释（含实测数据）。
 func (p *ViperProvider) Unmarshal(obj any) error {
-	return p.v.Unmarshal(obj)
+	if err := p.v.Unmarshal(obj); err != nil {
+		return err
+	}
+	return applyEnvOverrides(obj)
 }
 
 // StaleLoggingKeys 返回配置里**仍存在但已不再生效**的旧日志键（顶层 `log_level` /

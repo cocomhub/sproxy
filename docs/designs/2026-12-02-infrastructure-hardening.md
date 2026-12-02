@@ -1,8 +1,8 @@
 # 基础设施加固路线图（2026-12-02）
 
-> 状态：**规划（未实施）**。落地按 §5 的批次推进，每批独立 PR；实施完成一项就把对应小节
-> 折叠进权威文档（`docs/config.md` / `docs/deploy.md` / `docs/api.md` / `docs/architecture.md`）
-> 并从本文删除，本文只保留未完成项（`sproxy-docs-lifecycle` 纪律）。
+> 状态：**部分落地**。B1（部署面三件）已实施并合并（见 §1 各项的「✅ 已修复」标记）；
+> 其余批次待推进。每批落地后把对应小节折叠进权威文档（`docs/config.md` / `docs/deploy.md` /
+> `docs/api.md` / `docs/architecture.md`）并从本文删除，本文只保留未完成项（`sproxy-docs-lifecycle` 纪律）。
 
 ## 0. 结论摘要
 
@@ -55,7 +55,13 @@ viper 的 `AutomaticEnv` 只对**已知键**（配置文件出现 / `BindPFlag` 
 - `docker-compose.yml:27` 与 `deploy/sproxy-helm/values.yaml:79` 写的是 `SPROXY_LOG_LEVEL`（旧键，2026-12 已删）；
 - Helm `secret.yaml` 注入的 `SPROXY_API_KEYS` / `SPROXY_METRICS_TOKEN` / `SPROXY_TUNNEL_KEY` **全部静默失效**。
 
-**方案**（成本低，直接实现，不新增门禁）：
+**✅ 已修复（2026-12，B1）**：改为在 `Unmarshal` 之后做**独立的 env 覆盖**（不注册 viper 键，避免
+nil 值污染 `Default()` 合成的集合字段）：反射收集标量叶子字段 → 查 `SPROXY_<PATH_UPPER_SNAKE>`
+→ 组装嵌套 map → 用与 viper 同一条 decode hook 链解码。实测 **277/277 个标量字段全部生效**
+（此前 277/277 全部失效）。另特判 `SPROXY_API_KEYS`（`name:key[:permission]` 逗号分隔）以支持
+Helm Secret / compose 的既有注入形态。护栏：`TestEnvOverridesEveryConfigField`（遍历全部字段）。
+
+**原方案**（备查，未采用）：
 
 1. `provider.go` 加 `SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))`；
 2. 对 `Default()` 反射出的**全部** yaml 键 `SetDefault`（使每个键都成为「已知键」，
@@ -82,11 +88,11 @@ viper 的 `AutomaticEnv` 只对**已知键**（配置文件出现 / `BindPFlag` 
 严格 YAML 解析报 `duplicate key: 'resources'`（实测 `yaml.load(..., Loader=Strict)` 命中断言）。
 `--set resources.*` 到底覆盖哪一段语义不明。
 
-**方案**：删掉第 36 行的硬编码块，只保留 `.Values.resources`（`values.yaml` 已有 100m/128Mi 请求与
-1/1Gi 限制），并给 `deploy/sproxy-helm/tests/` 加一个**渲染级**用例（`helm template` 不可用时退化为
-「strict YAML 解析模板去注释后的产物」）。
-
-**验收**：`deploy/sproxy-helm/tests` 新增用例严格解析 `deployment.yaml` 且断言无重复键。
+**✅ 已修复（2026-12，B1）**：删除容器内硬编码块，只保留 `.Values.resources`。
+新增 `deploy/sproxy-helm/tests/helmtmpl_test.go`（最小 Helm 模板求值器，支持
+`range`/`if`/`with`/`toYaml|nindent`/`include`/`{{-` 裁剪）+ `deployment_render_test.go`
+（严格 YAML 解析 + 重复键检测）。**变异验证 2/2 命中**：把硬编码块加回来 ⇒ 重复键用例红、
+`resources` 计数用例红。
 
 ### 1.3 健康探针用 HTTP 打 HTTPS 端口
 
@@ -99,17 +105,14 @@ viper 的 `AutomaticEnv` 只对**已知键**（配置文件出现 / `BindPFlag` 
 kube 的 `httpGet` 只认 2xx/3xx ⇒ **liveness 恒失败 ⇒ 容器反复重启**（CrashLoopBackOff）。
 与 §1.1 叠加后更糟：本想用 `SPROXY_TLS_ENABLED=false` 绕过，可它不生效。
 
-**方案**：
+**✅ 已修复（2026-12，B1）**：
+1. 新增 `.Values.tls.enabled`（默认 `false`，与 `ingress.tls` 解耦），同一值同时驱动
+   ① 容器 env `SPROXY_TLS_ENABLED`、② 两个 httpGet 探针的 `scheme`；
+2. compose 的 healthcheck 改 `wget --no-check-certificate https://...`（与内置 TLS 默认开启同源）；
+3. `docs/deploy.md` 写明「探针 scheme 必须与 `tls.enabled` 同源」及不同源时的实测后果。
 
-1. Helm 增加 `.Values.tls.enabled`（默认 `false`，与 `ingress.tls` 解耦），渲染成
-   `scheme: {{ if .Values.tls.enabled }}HTTPS{{ else }}HTTP{{ end }}`
-   并同时把 `tls.enabled` 写进 ConfigMap 的默认配置（使探针与监听保持一致）；
-2. `docker-compose.yml` 的 healthcheck 改为 `wget --no-check-certificate` 或用 `https://` +
-   `SPROXY_TLS_ENABLED=false` 显式关闭（二选一，文档写明取舍）；
-3. `docs/deploy.md` 增加「探针 scheme 必须与 `tls.enabled` 一致」的硬约束说明。
-
-**验收**：`deploy/sproxy-helm/tests` 断言「探针 scheme 与 `tls.enabled` 渲染值一致」；
-compose 用真实镜像跑一次 `healthcheck` 通过（本地 docker 可得时）。
+**变异验证 2/2 命中**：删掉 liveness 的 `scheme` ⇒ 数量断言红（1≠2）；把硬编码 `resources` 加回 ⇒ 严格 YAML 红。
+真机验证：`SPROXY_TLS_ENABLED=false`（文件里写 true）后明文 `/healthz` 返回 200（此前 400）。
 
 ---
 
