@@ -1,0 +1,54 @@
+# 衍生数据（Derived Data）生命周期
+
+> 本文是「`pkg/files` 内不在 `user/` 桶、却按用户相对路径（rel）派生存储位置」的**衍生数据**的权威清单。
+> 门禁 **R65**（`internal/archcheck/rel_derived_gate_test.go` + `rel_derived_stores.tsv`）强制本表与代码一致。
+
+## 为什么需要这份清单
+
+衍生数据不在 `user/` 桶内，**不会**随主文件自动改名/删除/复制。历史上同一类缺陷反复出现：
+
+| 时间 | 缺陷 | 后果 |
+|---|---|---|
+| 2026-12 (#1485) | rename 不迁移 `version/` | 改名后查不到历史版本 + 孤儿 |
+| 2026-12 (#1489) | rename 不迁移 `meta/tags/`（`sha256(rel)` 哈希派生） | 改名后标签丢失 + 孤儿 |
+| 2026-12 | delete 不清理 `meta/tags/` | 硬删后永久孤儿：存储泄漏 + 打标行为残留 |
+
+共同根因：**rel 派生的衍生数据在文件操作里被漏掉**。R65 把这件事变成机器约束。
+
+## 清单
+
+| 衍生数据 | 存储位置 | 键派生 | rename | delete | copy |
+|---|---|---|---|---|---|
+| meta sidecar | `meta/<rel>.meta` | 路径 | `renameFileMeta`（单文件）/ `renameDirMetaSubtree`（目录整棵） | `purge-on-hard-delete`（`removeFileMeta`；软删保留供恢复、硬链 unlink 必删） | 不复制（`not-copied`） |
+| meta 目录 | `meta/<dir>.meta` | 路径 | 同上 | 同上 | 不复制 |
+| 用户标签 | `meta/tags/<sha256(纯rel)>.json` | **哈希** | `renameTagFile`（逐文件，无法整目录搬） | `purge-on-hard-delete`（`removeTags`；软删保留） | 不复制（路径级标记） |
+| 版本 | `version/<owner>/<rel>/<id>/` | 路径 | `renameVersionDirs`（整棵搬） | `retained-for-restore`（误删可恢复；`versioning.retention` 收敛） | 不复制（新文件无历史） |
+| checksum 台账 | StateStore 键 `(vol, user/<rel>)` | 路径 | `checksumRename` / `RenamePrefixInVolume`（前缀） | 删除时 `removeChecksum` | 不复制 |
+| 搜索索引 | 内存 | 路径 | Root 事件自动（`ApplyRootMutation`） | Root 事件自动 | 自动 |
+| 目录缓存 | 内存 | 路径 | `volumestate.Cache.Invalidate`（自身 + 后代 + 祖先冒泡） | 同左 | 不适用 |
+| 配额 Scope | 配额树目录键 | 目录 | `transferDirQuota` | `releaseChargeFor` | 新文件重新记账 |
+| 回收站 | `trash/<flattenRel>` | 展平路径 | 不涉及（改名不经过 trash） | 恢复 = rename 回原 rel | 不适用 |
+
+**跨卷移动**：`meta/`、`meta/tags/`、checksum 台账都在**租户根**（owner 级，不按卷）⇒ rel 不变即天然保持；
+`version/` 查询跨卷聚合（`versionDirLocations`）⇒ 仍可命中。**无需额外迁移**。
+
+## 新增衍生数据时必须回答的四个问题
+
+1. **存储位置与键派生**：放在 `user/` 桶内（自动跟随）还是外面（需显式处理）？键是路径前缀还是哈希？
+2. **rename**：文件改名 / 目录改名分别怎么迁移？（哈希键必须逐文件；路径键可整目录搬）
+3. **delete**：硬删清理还是保留供恢复？软删呢？孤儿由什么机制收敛？
+4. **copy**：复制是否继承？（当前一律 `not-copied`）
+
+然后：① 在 rename 收尾调用迁移函数；② 在 `rel_derived_stores.tsv` 登记 6 列。**缺一即 CI 红。**
+
+## 实现要点（踩过的坑）
+
+- **写入与删除必须同源**：标签的唯一权威根是 `tagsTenant(owner)`（默认卷租户根）。删除路径拿到的 `f.root` 可能是**非默认卷**租户根 ⇒ `removeat` 失败、标签静默残留。同理 `removeFileMeta` 跟随主文件所在卷（meta 按卷存储），两者**不能混用**。
+- **键口径必须与写入同源**：标签按**纯用户 rel**（`a.txt`）哈希，而删除路径的 `rel` 带桶前缀（`user/a.txt`）⇒ 必须 `TrimPrefix(rel, "user/")`，否则哈希完全对不上（实测 `18b7cb09` vs `f2aeaaa1`）。
+- **配额记账对称**：`meta` 写侧 `WriteMeta` 记账 ⇒ 删除侧必须 `ReleaseUsage`；标签走 `Root.OpenFileEncrypted` 裸写（未记账）⇒ 删除侧**不**释放。
+- **best-effort 而非阻断**：所有衍生数据迁移失败只记 `Warn`，不回滚主操作——最坏退回「衍生数据留在旧路径」（与修复前一致，无新增丢失）。
+
+## 已知边界（未覆盖，属独立演进项）
+
+- **回收站永久清空**：trash 用扁平化 rel，与标签键的原 rel 不同源 ⇒ 清空回收站时标签仍残留。需 trash 元数据回填原 rel 才能清理。
+- **copy 不继承标签/版本**：当前语义是「复制内容，不复制路径级元数据」；如需继承属产品需求变更。

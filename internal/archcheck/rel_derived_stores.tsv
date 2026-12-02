@@ -1,25 +1,33 @@
-# 门禁 R65：**「按 rel 派生的存储路径」必须登记迁移方式**（deny-by-default）。
+# 门禁 R65：**「按 rel 派生的存储路径」必须登记完整生命周期语义**（deny-by-default）。
 #
 # 为什么需要：`pkg/files` 里有一批「按 user rel 派生存储位置」的衍生数据
-# （meta sidecar / 用户标签 / 版本目录 …）。它们**不在 `user/` 桶内**，rename 时必须
-# 显式迁移，否则改名即丢数据（2026-12 实测两例：版本 #1485、标签 #1489 都因此丢了）。
+# （meta sidecar / 用户标签 / 版本目录 …）。它们**不在 `user/` 桶内**，rename/delete/copy
+# 都必须显式处理，否则改名/删除即丢数据或留孤儿（2026-12 实测三例：
+# 版本 #1485、标签 rename #1489、标签 delete 硬删残留）。
 #
-# 靠人记必然漏——本表把它变成机器约束：扫描 `pkg/files/**` 中「参数含 rel、返回 string」
-# 且名字以 `Rel`/`Path` 结尾的函数，凡未在本表登记即红；已登记的「迁移函数」必须真实存在于
-# 非测试源码中（防「登记了但没实现」）。
+# 靠人记必然漏——本表把它变成机器约束：
+#   ① 扫描 `pkg/files/**` 中「参数含 rel、返回 string」且名字以 `Rel`/`Path` 结尾的函数，
+#      凡未在本表登记即红；
+#   ② 已登记的「rename 迁移函数」必须真实存在于非测试源码（防「登记了但没实现」）；
+#   ③ 登记的字符串候选项必须仍存在（防函数已删而表残留）；
+#   ④ **delete / copy 语义必须显式声明**（枚举值，非 NA）——强迫新增衍生数据时
+#      把三种操作都想清楚，而不是只修 rename。
 #
-# 格式：<文件>\t<函数>\t<迁移函数名 | NOT_DERIVED>\t<备注>
-#   - 迁移函数名 = 负责把该衍生数据从旧 rel 搬到新 rel 的函数（rename_ops.go 内）；
-#   - NOT_DERIVED = 该函数不是「存储位置派生」（解析/命名工具），无需迁移，备注必填理由。
+# 格式（6 列，tab 分隔）：
+#   <文件> <函数> <rename> <delete> <copy> <备注>
+#   rename:  <迁移函数名> | NOT_DERIVED
+#   delete:  purge-on-hard-delete（硬删清理、软删保留） | retained-for-restore（保留供恢复，
+#            由 retention/未来机制收敛） | NA（非衍生数据）
+#   copy:    not-copied（复制不继承，当前语义） | copied | NA（非衍生数据）
 #
-# 新增衍生数据时：① 在 rename 收尾调用你的迁移函数；② 在此登记（两处缺一即红）。
+# 新增衍生数据时：① rename 收尾调用迁移函数；② 实现 delete 语义并接线；③ 在此登记三项。
 
-pkg/files/meta/filemeta.go	MetaPath	renameFileMeta	可信卷 sidecar（路径派生，单文件搬运）
-pkg/files/meta/filemeta.go	MetaDirPath	renameDirMetaSubtree	可信卷 sidecar 目录子树（目录改名整棵搬）
-pkg/files/tags.go	tagsStoreRel	renameTagFile	用户标签（`meta/tags/<sha256(rel)>.json`：**哈希派生**，必须逐文件迁移）
-pkg/files/mutation_index.go	splitUserBucketPath	NOT_DERIVED	路径**解析**函数（输入卷根相对路径，输出 owner+userRel），不产生存储位置
-pkg/files/trash.go	flattenRel	NOT_DERIVED	回收站展平命名（软删时生成，改名不经过 trash 桶）
+pkg/files/meta/filemeta.go	MetaPath	renameFileMeta	purge-on-hard-delete	not-copied	可信卷 sidecar（`removeFileMeta`，随主文件删除；软删保留供恢复）
+pkg/files/meta/filemeta.go	MetaDirPath	renameDirMetaSubtree	purge-on-hard-delete	not-copied	sidecar 目录子树（目录改名整棵搬）
+pkg/files/tags.go	tagsStoreRel	renameTagFile	purge-on-hard-delete	not-copied	用户标签（`meta/tags/<sha256(纯rel)>.json`：**哈希派生**；delete 由 `removeTags` 清理，软删保留）
+pkg/files/mutation_index.go	splitUserBucketPath	NOT_DERIVED	NA	NA	路径**解析**函数（输入卷根相对路径，输出 owner+userRel），不产生存储位置
+pkg/files/trash.go	flattenRel	NOT_DERIVED	NA	NA	回收站展平命名（软删时生成，改名不经过 trash 桶）
 
-# 人工登记项：返回值不是 string（扫描器无法静态识别），由专门函数负责迁移。
-# 新增此类衍生数据时同样在此追加一行（第二列写实际函数名，第三列写迁移函数）。
-pkg/files/version_store.go	versionDirLocations	renameVersionDirs	版本目录（返回 owner 视图内**存在**版本目录的卷位置列表；#1485 接入迁移）
+# 人工登记项：返回值不是 string（扫描器无法静态识别），由专门函数负责处理。
+# 新增此类衍生数据时同样在此追加一行（第二列写实际函数名，第三列写处理函数）。
+pkg/files/version_store.go	versionDirLocations	renameVersionDirs	retained-for-restore	not-copied	版本目录（#1485 接入 rename 迁移；删除保留供误删恢复，由 `versioning.retention` 收敛）
