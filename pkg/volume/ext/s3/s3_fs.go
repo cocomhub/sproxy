@@ -347,6 +347,57 @@ func (f *S3FS) OpenRead(ctx context.Context, relPath string) (io.ReadCloser, err
 	return &notExistMappedReader{ReadCloser: rc, rel: relPath}, nil
 }
 
+// OpenRangeRead 实现 sync.RangeReader：用 S3 原生 Range 请求只取目标区间。
+//
+// 为什么重要（2026-12-02；设计 docs/designs/2026-11-27-remote-cache-volume.md §19 遗留项）：
+// 未实现该能力的卷，缓存窗口读会**回退整文件读**（或退化为「读到目标区间再丢弃前缀」），
+// seek 越靠后浪费越大；S3 的 GetObject 原生支持 Range ⇒ 精确取段，代价极低。
+//
+// 契约（pkg/sync/range.go，必须严格满足）：
+//   - size == 0 ⇒ 空区间成功（返回空流，不发请求）；
+//   - offset < 0 / size < 0 ⇒ 错误（非法区间）；
+//   - offset+size > 对象大小 ⇒ **错误**（fail-closed；绝不允许服务端钳制后静默短读）；
+//   - size > 0 ⇒ 返回流必须**恰好**可读 size 字节（用 sync.ExactRangeReader 兜底，
+//     提前 EOF 转错误）；
+//   - 不存在 ⇒ 包装 `os/fs.ErrNotExist`（与 OpenRead 同约定：账本据此区分「不存在」与真错误）。
+func (f *S3FS) OpenRangeRead(ctx context.Context, relPath string, offset, size int64) (io.ReadCloser, error) {
+	if offset < 0 || size < 0 {
+		return nil, fmt.Errorf("s3: 非法区间 offset=%d size=%d", offset, size)
+	}
+	if size == 0 {
+		return sync.EmptyRangeReader(), nil
+	}
+	clean := strings.Trim(relPath, "/")
+	objKey := f.keyFor(clean)
+	// 先取对象大小做**越界判断**：S3 在 Range 越界时按 HTTP 规范返回 416，但不同实现
+	// （minio/COS/OSS）对「恰好从末尾越界」的处理并不一致 ⇒ 自己判更可预测，
+	// 也让「不存在」与「越界」两类错误互不混淆。
+	info, err := f.client.StatObject(ctx, f.bucket, objKey, minio.StatObjectOptions{})
+	if err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("s3: OpenRangeRead %q: %w: %w", clean, err, os.ErrNotExist)
+		}
+		return nil, fmt.Errorf("s3: OpenRangeRead stat %q: %w", clean, err)
+	}
+	if offset+size > info.Size {
+		return nil, fmt.Errorf("s3: 区间越界 offset=%d size=%d（对象 %d 字节）", offset, size, info.Size)
+	}
+	opts := minio.GetObjectOptions{}
+	if rerr := opts.SetRange(offset, offset+size-1); rerr != nil {
+		return nil, fmt.Errorf("s3: 设置 Range [%d,%d): %w", offset, offset+size, rerr)
+	}
+	rc, gerr := f.client.GetObject(ctx, f.bucket, objKey, opts)
+	if gerr != nil {
+		if isNotFound(gerr) {
+			return nil, fmt.Errorf("s3: OpenRangeRead %q: %w: %w", clean, gerr, os.ErrNotExist)
+		}
+		return nil, fmt.Errorf("s3: OpenRangeRead %q: %w", clean, gerr)
+	}
+	// 双层包装：① 读期「不存在」映射为 ErrNotExist（minio 惰性错误）；
+	// ② 精确长度（服务端钳制导致短读 ⇒ 报错，绝不静默）。
+	return sync.ExactRangeReader(&notExistMappedReader{ReadCloser: rc, rel: clean}, size), nil
+}
+
 // notExistMappedReader 把**读取期**才暴露的「不存在」映射为 `os.ErrNotExist`（项目约定）。
 // 真错误与 EOF 原样透传：真错误必须保持「不可确定」⇒ 账本 fail-closed 拒写，
 // **绝不**降级为「不存在」（那会让账本把读失败当空账本 ⇒ 限额 fail-open，最危险形态 ✗）。
