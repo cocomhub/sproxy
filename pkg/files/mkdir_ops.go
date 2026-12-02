@@ -361,8 +361,12 @@ func (s *Service) cleanupRemovedDirMeta(owner string, allFiles []rmdirFileStat) 
 //
 // 已知边界：回收站**永久清空**时标签仍会残留（trash 用扁平化 rel，与标签键的原 rel 不同源）。
 // 该路径依赖 trash 元数据回填原 rel 才能清理，属独立演进项，不在本函数覆盖范围。
-func (s *Service) removeTags(f *fileOp, rel string) {
-	tnt := s.tagsTenant(f.owner)
+func (s *Service) removeTags(f *fileOp, rel string) { s.removeTagsByRel(f.owner, rel) }
+
+// removeTagsByRel 按 owner + rel（可带 `user/` 前缀）清理标签文件——**标签清理的唯一实现**。
+// 供 delete 收尾（`removeTags`）与回收站永久删除（`purgeTrashAt`）共用，避免出现第二份实现。
+func (s *Service) removeTagsByRel(owner, rel string) {
+	tnt := s.tagsTenant(owner)
 	if tnt == nil || tnt.Root() == nil {
 		return
 	}
@@ -370,8 +374,8 @@ func (s *Service) removeTags(f *fileOp, rel string) {
 	storeRel := tagsStoreRel(strings.TrimPrefix(rel, "user/"))
 	_ = root.Remove(storeRel + ".tmp") // 上次写中断的 tmp 残留
 	if rerr := root.Remove(storeRel); rerr != nil && !os.IsNotExist(rerr) {
-		f.logger.WarnContext(f.ctx, "删除标签文件失败（保留，不影响主删除）",
-			"file_name", f.remotePath, "store", storeRel, "error", rerr.Error())
+		s.rt.logger().Warn("删除标签文件失败（保留，不影响主操作）",
+			"owner", owner, "rel", rel, "store", storeRel, "error", rerr.Error())
 	}
 }
 

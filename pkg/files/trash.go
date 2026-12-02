@@ -380,7 +380,27 @@ func (s *Service) purgeTrashAt(owner, volumeName string, root *storage.Root, tra
 	if metaRel := trashRelMetaSibling(trashRel); metaRel != "" {
 		_ = root.Remove(metaRel) // best-effort：meta 缺失不阻塞主条目删除
 	}
+	// 用户标签：键是 `sha256(原 rel)`，与 trash 条目名（flattenRel + nano 后缀）不同源
+	// ⇒ 必须经 `unflattenRel` 还原原 rel 才能算对哈希；不清理则永久孤儿
+	// （`docs/derived-data.md` 原记的已知边界，2026-12 补齐）。
+	if origRel := trashEntryOrigRel(trashRel); origRel != "" {
+		s.removeTagsByRel(owner, origRel)
+	}
 	return nil
+}
+
+// trashEntryOrigRel 由回收站条目路径还原**原 rel**（含 `user/` 前缀）。
+// meta 条目（`<flat>.meta.__deleted__<nano>`）返回 ""（meta 不产生标签）。
+func trashEntryOrigRel(entryName string) string {
+	inner := strings.TrimPrefix(entryName, trashPrefix)
+	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
+	if !ok {
+		return ""
+	}
+	if _, isMeta := strings.CutSuffix(before, trashMetaMarker); isMeta {
+		return ""
+	}
+	return unflattenRel(before)
 }
 
 // trashRelMetaSibling 由主条目路径推出同代 meta 条目路径；形态不符返回 ""。
@@ -453,6 +473,10 @@ func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) err
 		// trashEntryReleaseSize；文件仍存在（下面才 Remove）故 LogicalSize 可取。
 		s.releaseTrashEntryQuota(owner, volumeName, root, entryRel)
 		_ = root.Remove(entryRel)
+		// 标签按原 rel 派生（与 trash 条目名不同源）⇒ 逐条目还原后清理（meta 条目自动跳过）。
+		if origRel := trashEntryOrigRel(entryRel); origRel != "" {
+			s.removeTagsByRel(owner, origRel)
+		}
 		return nil
 	})
 	if err != nil && !os.IsNotExist(err) {
