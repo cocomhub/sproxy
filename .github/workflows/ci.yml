@@ -521,17 +521,15 @@ jobs:
 
   build:
     name: Build
-    # 矩阵裁剪（2026-12-01 耗时分析）：
-    #   ① **arm64 两个 job 删除**——发布产物由 `.goreleaser.yaml` 在 tag 时产出（不受本 job 影响），
-    #      本 job 只验证「交叉编译能过」；linux/amd64 + darwin/amd64 + windows/amd64 已覆盖
-    #      三平台构建路径（arch 维度差异由 Go 工具链承担，不是本仓代码）。
-    #   ② **upload-artifact 删除**——`binaries-*` artifact 全仓**无任何消费方**
-    #      （e2e job 自己 build，release 走 goreleaser）⇒ 6 次 upload 纯耗时（~5s×6）+ 存储。
-    strategy:
-      fail-fast: false
-      matrix:
-        goos: [linux, windows, darwin]
-        goarch: [amd64]
+    # **合并为单 job**（2026-12-02 第七轮）。三条依据：
+    #   ① 原矩阵 3 个 job 里，`make build-all` 用的是 `$(RAW_GO) build`（**不带 GOOS/GOARCH**）
+    #      ⇒ 无论矩阵值是什么，三次都编译 **host（linux）**，是完全重复的 ~38s × 3；
+    #   ② 交叉编译本身只要 3 × ~51s，串行 153s —— 远低于关键路径（400s+），并行没有收益；
+    #   ③ 关键约束是**并发 slot**（GitHub Free/Pro 是账号级 20 个并发 job，跨仓库共享）：
+    #      实测同一时段并发 8 个 run 时，非 Sonar job 排队到 +270s（wall 680s）；只并发 1 个
+    #      run 时排队 5s（wall 407s）。**减少 job 实例数**是比"再拆"更有效的方向。
+    #   ④ arm64 已删（发布由 .goreleaser.yaml 在 tag 时产出）；`binaries-*` artifact 已删
+    #      （全仓无消费方）。
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -540,10 +538,15 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Build sproxy + sclient
-        run: make build-ci GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
+      - name: Build sproxy + sclient (cross-compile all release platforms)
+        run: |
+          for os in linux windows darwin; do
+            echo "=== build $os/amd64 ==="
+            make build-ci GOOS=$os GOARCH=amd64
+          done
 
-      - name: Build all sub-modules
+      - name: Build all sub-modules (host only, once)
+        # `build-all` 只编 host ⇒ 只需跑一次（原矩阵里跑了 3 遍相同的东西）。
         run: make build-all
 
   sonar:
