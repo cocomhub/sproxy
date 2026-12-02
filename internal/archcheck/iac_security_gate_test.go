@@ -100,7 +100,7 @@ func TestR65_IacLintWiredIntoCheckCI(t *testing.T) {
 	t.Parallel()
 	mk := iacFile(t, "Makefile")
 	var checkCI string
-	for _, line := range strings.Split(mk, "\n") {
+	for line := range strings.SplitSeq(mk, "\n") {
 		if strings.HasPrefix(line, "check-ci:") {
 			checkCI = line
 			break
