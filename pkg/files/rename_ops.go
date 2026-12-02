@@ -697,22 +697,7 @@ func (s *Service) renameChecksumIndex(a renameHomeArgs) {
 	}
 	// 搜索索引由 Root 事件维护（`MutationRename` + `IsDir` → `applyDirRename`：删源前缀 +
 	// 按磁盘重建目标子树，设计 2026-10-30 D2）——此处不再显式搬移。
-	// 可信卷：重命名主文件联动移动配套 .meta（服务端内部文件随主文件一起动）。
-	// M4 修复：搬 meta 前先确保 meta 目标父目录存在（rename 到新目录时 meta/<新dir>
-	// 不存在 → 裸 Rename 失败被吞 → 孤儿 + 目标无 sidecar）；失败记 Warn（非阻断）。
-	if s.rt.fileMetaEnabled() && a.root != nil {
-		fromMeta := meta.MetaPath(a.fromRel)
-		toMeta := meta.MetaPath(a.toRel)
-		if dir := path.Dir(toMeta); dir != "." && dir != "" {
-			if mkErr := a.root.MkdirAll(dir, 0o755); mkErr != nil {
-				a.logger.Warn("重命名创建 meta 目标父目录失败", "meta", toMeta, "error", mkErr)
-				return
-			}
-		}
-		if rerr := a.root.Rename(fromMeta, toMeta); rerr != nil {
-			a.logger.Warn("重命名联动 meta 失败", "from", fromMeta, "to", toMeta, "error", rerr)
-		}
-	}
+	s.renameFileMeta(a)
 	// 用户标签（`meta/tags/<sha256(rel)>.json`）**rel 参与哈希** ⇒ 必须迁移，
 	// 否则新名查不到标签、旧文件成孤儿（2026-12 一致性核对实测）。
 	s.renameTagFile(a.root, a.logger, a.from, a.to)
@@ -720,6 +705,28 @@ func (s *Service) renameChecksumIndex(a renameHomeArgs) {
 	// 否则新路径查不到历史版本（用户以为版本丢了）、旧路径版本成为孤儿（只能等
 	// `versioning.retention` 按龄清理）。对**目录**改名时，本函数把整个版本子树一起搬走。
 	s.renameVersionDirs(a)
+}
+
+// renameFileMeta 把可信卷的配套 `.meta` sidecar 迁到新路径（best-effort）。
+//
+// M4 修复：搬 meta 前先确保 meta 目标父目录存在（rename 到新目录时 meta/<新dir>
+// 不存在 → 裸 Rename 失败被吞 → 孤儿 + 目标无 sidecar）；失败记 Warn（非阻断）。
+// 抽成独立函数是为了让 `rel_derived_stores.tsv` 门禁能按函数名核对「登记了就必须迁移」。
+func (s *Service) renameFileMeta(a renameHomeArgs) {
+	if !s.rt.fileMetaEnabled() || a.root == nil {
+		return
+	}
+	fromMeta := meta.MetaPath(a.fromRel)
+	toMeta := meta.MetaPath(a.toRel)
+	if dir := path.Dir(toMeta); dir != "." && dir != "" {
+		if mkErr := a.root.MkdirAll(dir, 0o755); mkErr != nil {
+			a.logger.Warn("重命名创建 meta 目标父目录失败", "meta", toMeta, "error", mkErr)
+			return
+		}
+	}
+	if rerr := a.root.Rename(fromMeta, toMeta); rerr != nil {
+		a.logger.Warn("重命名联动 meta 失败", "from", fromMeta, "to", toMeta, "error", rerr)
+	}
 }
 
 // renameTagFile 把单个文件的标签文件从旧 rel 迁到新 rel（best-effort）。
