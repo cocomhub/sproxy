@@ -70,13 +70,18 @@ func TestCacheRangeSummary_MergesAdjacentAndTruncates(t *testing.T) {
 	const mib = int64(1 << 20)
 	cells := []cacheGridCell{
 		gridCell(0, 0, 4*mib, 4*mib, "done"),
-		gridCell(1, 4*mib, 4*mib, 2*mib, "partial"), // 相邻且有填充 ⇒ 合并
+		gridCell(1, 4*mib, 4*mib, 2*mib, "partial"), // 相邻且**前缀**有 2 MiB ⇒ 合并到 6 MiB
 		gridCell(2, 8*mib, 4*mib, 0, "pending"),     // 空 ⇒ 断开
 		gridCell(3, 12*mib, 4*mib, 4*mib, "done"),
 	}
 	got := cacheRangeSummary(cells)
-	if !strings.Contains(got, "0 B–8.0 MiB") {
-		t.Fatalf("相邻区间应合并: %q", got)
+	// 精确语义（2026-12-02 修正）：partial 格只报告实际填充的 2 MiB 前缀，不再把整格
+	// 4 MiB 都算作已缓存（否则会与「未缓存区间」自相矛盾）。合并后是 0 B–6.0 MiB。
+	if !strings.Contains(got, "0 B–6.0 MiB") {
+		t.Fatalf("相邻区间应按实际填充合并到 6 MiB: %q", got)
+	}
+	if strings.Contains(got, "0 B–8.0 MiB") {
+		t.Fatalf("不得把 partial 格的未填充部分算成已缓存: %q", got)
 	}
 	if !strings.Contains(got, "12.0 MiB–16.0 MiB") {
 		t.Fatalf("第二段应保留: %q", got)
@@ -358,5 +363,100 @@ func TestWatchCacheGrid_HonorsMissingOnly(t *testing.T) {
 	}
 	if !strings.Contains(got, "未缓存单元：") {
 		t.Fatalf("--watch + --missing-only 应输出空洞统计（flag 不得静默失效）:\n%s", got)
+	}
+}
+
+// TestCacheRangeSummary_PartialCellsReportExactFilledSpan 锁定「已缓存区间」的精确性：
+// 部分填充的格只能报告**实际填充的那一段**，不能把整格算成已缓存。
+//
+// 真实缺陷（2026-12-02 生产取证）：一次读 4 MiB 窗口只落下 1 个 blocklet（256 KiB）时，
+// 该格 filled=256KiB/4MiB，旧实现直接用整格 [off, off+length) 报「已缓存」，于是
+// 「已缓存区间 604.0 MiB–804.0 MiB」与「未缓存区间 616.0 MiB–624.0 MiB」**互相矛盾**——
+// 用户无法判断该不该重读补全。
+func TestCacheRangeSummary_PartialCellsReportExactFilledSpan(t *testing.T) {
+	t.Parallel()
+	const (
+		mib  = int64(1 << 20)
+		kib  = int64(1 << 10)
+		base = 600 * mib
+	)
+	// 相邻两个 partial 格：W_a 填了 256 KiB（前缀）、W_b 填了 512 KiB（前缀）。
+	cells := []cacheGridCell{
+		gridCell(0, base, 4*mib, 256*kib, "partial"),
+		gridCell(1, base+4*mib, 4*mib, 512*kib, "partial"),
+	}
+	got := cacheRangeSummary(cells)
+	// 精确：填充在每格**前缀**，所以从 base 起共 256KiB + 中间未填充 + 512KiB。
+	if strings.Contains(got, "600.0 MiB–608.0 MiB") {
+		t.Fatalf("不得把整格算成已缓存（会与未缓存区间自相矛盾）：%q", got)
+	}
+	if !strings.Contains(got, "600.0 MiB–600.2 MiB") {
+		t.Fatalf("应报告实际填充的 256 KiB 前缀：%q", got)
+	}
+	// 一致性：已缓存与未缓存在同一格内必须互补（不重叠、不遗漏）。
+	if joined := cacheRangeSummary(cells); strings.Contains(joined, "–") {
+		// 断言两段都出现在结果里（用 refs 精确区间），且顺序升序。
+		idx1 := strings.Index(got, "600.0 MiB")
+		idx2 := strings.Index(got, "604.0 MiB")
+		if idx1 < 0 || idx2 < 0 || idx1 > idx2 {
+			t.Fatalf("两段应升序出现：%q", got)
+		}
+	}
+}
+
+// TestCacheRangeSummary_UsesRefsForMidCellData 锁定「格中间命中」的精确报告：
+// 服务端按物理片段登记 refs（格内相对偏移），摘要必须用它而不是假定前缀填充。
+//
+// 场景：8 MiB 文件的第 1 格（4–8 MiB）只有一段 1 MiB 命中落在 5–6 MiB（典型：secretdata
+// 按 blocklet 落盘，读窗口内只有部分 blocklet 被写入缓存）。
+func TestCacheRangeSummary_UsesRefsForMidCellData(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	c := gridCell(1, 4*mib, 4*mib, mib, "partial")
+	c.Refs = []cacheGridRef{{Volume: "mydisk", Path: "blob", Offset: mib, Length: mib}}
+	got := cacheRangeSummary([]cacheGridCell{c})
+	if !strings.Contains(got, "5.0 MiB–6.0 MiB") {
+		t.Fatalf("应按 refs 报告格中间的 1 MiB 区间：%q", got)
+	}
+	if strings.Contains(got, "4.0 MiB") {
+		t.Fatalf("不得把未填充的格前缀算成已缓存：%q", got)
+	}
+}
+
+// TestMissingRangeSummary_ComplementsCachedSpans 锁定「已缓存」与「未缓存」两列表**互补**：
+// partial 格里已填充的字节不得再被算作缺失（否则两个摘要重叠，用户无法判断该补哪段）。
+func TestMissingRangeSummary_ComplementsCachedSpans(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	cells := []cacheGridCell{
+		gridCell(0, 0, 4*mib, 4*mib, "done"),
+		// W1 只落 1 MiB 前缀 ⇒ 已缓存 4–5 MiB，缺失必须从 5 MiB 起。
+		gridCell(1, 4*mib, 4*mib, 1*mib, "partial"),
+		gridCell(2, 8*mib, 4*mib, 0, "pending"),
+	}
+	summary, n := missingRangeSummary(cells, 0)
+	if n != 1 {
+		t.Fatalf("应合并成 1 段缺失，实际 %d：%s", n, summary)
+	}
+	if !strings.Contains(summary, "5.0 MiB–12.0 MiB") {
+		t.Fatalf("缺失应从 5.0 MiB 起（与已缓存的 4–5 MiB 互补）：%s", summary)
+	}
+	if strings.Contains(summary, "4.0 MiB–") {
+		t.Fatalf("不得把已填充的 4–5 MiB 算作缺失：%s", summary)
+	}
+	// 互补性：两列表长度之和 == 文件总长。
+	cachedLen := int64(0)
+	for _, sp := range mergeCachedByteSpans(cells) {
+		cachedLen += sp.end - sp.start
+	}
+	var missingLen int64
+	if _, got := missingRangeSummary(cells, 0); got != 1 {
+		t.Fatalf("段数 = %d", got)
+	}
+	for _, sp := range subtractSpans(mergeGridSpans(cells, false), mergeCachedByteSpans(cells)) {
+		missingLen += sp.end - sp.start
+	}
+	if cachedLen+missingLen != 12*mib {
+		t.Fatalf("互补性破坏：cached=%d missing=%d total=%d", cachedLen, missingLen, cachedLen+missingLen)
 	}
 }
