@@ -269,6 +269,32 @@ jobs:
           path: build/coverage/
           if-no-files-found: ignore
 
+  # ── cache 与 server 拆开（2026-12-02 第六轮）────────────────────────────────
+  # 实测（本机 -cpu 2/-cpu 4 两档）：cache 单独 63s/108s、server 单独 116s/138s，而**同 job
+  # 一起跑**要 172s/174s —— 两者都是 -race 下的 CPU/IO 重包，同一台 runner 上互相抢核，
+  # 合跑 ≈ 串行。拆开后 wall = max(63, 116) 而不是 172。
+  # （对照：`-p 1` 串行 4m11s，`-p` 默认并行 2m54s，说明包级并行有效，但仍受 2 核限制。）
+  test-heavy-cache:
+    name: Test Heavy Cache (race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race + coverage, volume/cache)
+        run: |
+          mkdir -p build/coverage
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache" TEST_COVER_PROFILE=build/coverage/heavy-cache.out
+      - name: Upload coverage (heavy cache)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-heavy-cache
+          path: build/coverage/
+          if-no-files-found: ignore
+
   test-heavy-server:
     name: Test Heavy Server (race)
     runs-on: ubuntu-latest
@@ -279,10 +305,10 @@ jobs:
           go-version: "1.27"
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: go test (race + coverage, cache + server)
+      - name: go test (race + coverage, server)
         run: |
           mkdir -p build/coverage
-          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache pkg/server(/.*)?" TEST_COVER_PROFILE=build/coverage/heavy-server.out
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/server(/.*)?" TEST_COVER_PROFILE=build/coverage/heavy-server.out
       - name: Upload coverage (heavy server)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -306,6 +332,21 @@ jobs:
         # 与 ubuntu 的 A 段同参（windows 无 docker services，本 job 不依赖 vault）。
         run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata"
 
+  test-heavy-cache-windows:
+    name: Test Heavy Cache (windows, race)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        with:
+          go-version: "1.27"
+      - name: Ensure make (Windows)
+        run: choco install make -y
+      - name: prepare (buildmeta embed)
+        run: make prepare
+      - name: go test (race, volume/cache)
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache"
+
   test-heavy-server-windows:
     name: Test Heavy Server (windows, race)
     runs-on: windows-latest
@@ -318,8 +359,8 @@ jobs:
         run: choco install make -y
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: go test (race, cache + server)
-        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/cache pkg/server(/.*)?"
+      - name: go test (race, server)
+        run: make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/server(/.*)?"
 
   test-submodules:
     name: Test Sub-Modules (cmd + ext + hub + mesh)
@@ -514,7 +555,7 @@ jobs:
     # 2026-10-27 复核：needs 收窄为 [test] **不带来收益**——实测 test 276s > submodules
     # 244s，Sonar 开始时间恒由 test 决定；且缺 submodules 覆盖会丢子 module 覆盖率
     # （artifact 下载失败）。故保留双 needs。
-    needs: [test, test-submodules, test-heavy, test-heavy-server]
+    needs: [test, test-submodules, test-heavy, test-heavy-cache, test-heavy-server]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -537,6 +578,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-heavy
+          path: build/coverage/
+
+      - name: Download coverage (heavy cache)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-heavy-cache
           path: build/coverage/
 
       - name: Download coverage (heavy server)

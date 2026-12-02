@@ -229,7 +229,31 @@ job（`test` 包 402s / `test/e2e` 177s / `test/chaos` 168s）。103 个真二�
 
 **Makefile 新增**：`TEST_RUN=<regex>`（只跑匹配）与 `TEST_SKIP=<regex>`（跳过匹配），二者可组合。
 
-## 9. 复用手法
+## 9. 第六轮：cache 与 server 拆开（2026-12-02）
+
+**背景**：第五轮后 wall 407s，关键路径 = `SonarQube` 启动点（等 5 个测试 job）+ 自身 132s。
+其中 `Test Heavy Server (race)` 267s（cache + server 合跑 252s）是 needs 里最长的一个。
+
+**关键判断（先测再拆）**：cache 与 server 都是 `-race` 下的 CPU/IO 重包，合跑时会互相抢核。
+本机实测（同一台机器）：
+
+| 组合 | `-cpu 2`（模拟 CI 2 核） | `-cpu 4` |
+| --- | --- | --- |
+| `pkg/volume/cache` 单独 | **63s** | 108s |
+| `pkg/server...` 单独 | **116s** | 138s |
+| 两者同 job（`-p 2` 并行） | **172s** | 174s |
+| 两者 `-p 1` 串行（对照） | 251s | — |
+
+⇒ 合跑 ≈ 两者之和（172 ≈ 63+116），说明**同一台 runner 上它们不重叠**；拆开后 wall = max(63,116)。
+
+**改动**：`test-heavy-server` 只留 `pkg/server(/.*)?`（22 包），新增 `Test Heavy Cache (race)` 跑
+`pkg/volume/cache`（1 包）；windows 侧对称新增 `Test Heavy Cache (windows, race)`。
+覆盖各写一份（`heavy-cache.out` / `heavy-server.out`），Sonar `needs`/下载同步；
+`ci-docs-only.yml` 同步两个同名占位。
+
+**包集合校验**：cache 1 + server 22 = 23，与拆分前完全一致；两段交集 0（`comm -12` 实测）。
+
+## 10. 复用手法
 
 - **先分类**：`排队慢`（并发/配额问题，改 dependabot/矩阵/并发度）vs `执行慢`（改测试夹具 /
   拆 job）。两者对策完全不同，混在一起改会各改一半。
