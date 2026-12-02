@@ -43,5 +43,25 @@
     return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
-  return { formatSize: formatSize, formatTime: formatTime };
+  /**
+   * 时长（毫秒）→ 人类可读（`3 天 4 小时` / `12 分钟` / `45 秒`）。
+   *
+   * 用途：「这问题存在多久了」「下次重试还有多久」。**不显示具体日期**而是显示时长，
+   * 因为用户真正要判断的是「这是新问题还是老问题」。
+   * 负数/非数 ⇒ `—`（不编造）。
+   */
+  function formatDuration(ms) {
+    var v = Number(ms);
+    if (!isFinite(v) || v < 0) { return '—'; }
+    var sec = Math.floor(v / 1000);
+    if (sec < 60) { return sec + ' 秒'; }
+    var min = Math.floor(sec / 60);
+    if (min < 60) { return min + ' 分钟'; }
+    var hour = Math.floor(min / 60);
+    if (hour < 24) { return hour + ' 小时 ' + (min % 60) + ' 分钟'; }
+    var day = Math.floor(hour / 24);
+    return day + ' 天 ' + (hour % 24) + ' 小时';
+  }
+
+  return { formatSize: formatSize, formatTime: formatTime, formatDuration: formatDuration };
 });

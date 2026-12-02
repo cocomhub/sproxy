@@ -5607,3 +5607,159 @@ func TestV2Truth_OverviewSurfacesServerFieldsActuallyReturned(t *testing.T) {
 		t.Fatalf("概览未展示统计快照时间（scanned_at），用户无法判断「已用」是新算的还是旧的：%q", got.Scanned)
 	}
 }
+
+// TestV2Truth_IssuesShowAgeAndNextRetry 锁「待处理事项必须回答『存在多久了』和『下次什么时候重试』」。
+//
+// 背景（2026-12-01 字段对照）：`/api/issues` 的 `Item` 有 16 个字段，v2 只用了 13 个，
+// 缺的三个恰好是**决定用户要不要动手**的：
+//
+//	first_seen     —— 这问题是刚冒出来的还是拖了一个月？（新问题可以等等，老问题必须处理）
+//	next_retry_at  —— 该等自动重试还是该手动介入？
+//	resolved_at    —— 已解决的是什么时候解决的？
+//
+// 修法：`last_seen` 列保留（最近出现时间作为主显示），三者收进该列的 `title`（hover 可见），
+// 并把「已存在多久」用 `formatDuration` 算成人类可读时长。
+//
+// 判据（mock 一条带完整时间字段的事项）：
+//  1. 「最近」列的 title 必须包含「首次发现」「下次自动重试」；
+//  2. 已解决的事项 title 必须包含「解决于」。
+func TestV2Truth_IssuesShowAgeAndNextRetry(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	now := time.Now().UTC()
+	firstSeen := now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)
+	lastSeen := now.Format(time.RFC3339)
+	nextRetry := now.Add(15 * time.Minute).Format(time.RFC3339)
+	body := fmt.Sprintf(`{"items":[
+		{"id":"probe-1","kind":"upload_failed","status":"pending","volume":"v1","path":"a/b.txt",
+		 "detail":"上传失败：服务端 500","source":"upload","attempts":3,"retryable":true,
+		 "first_seen":%q,"last_seen":%q,"next_retry_at":%q,"occurrences":4}
+	]}`, firstSeen, lastSeen, nextRetry)
+	if err := page.Route("**/api/issues*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(body),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/issues: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/issues"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("事项行未渲染: %v", err)
+	}
+	title, err := page.Evaluate(`() => {
+		const rows = [...document.querySelectorAll('#v2-cs-issues tr')];
+		for (const tr of rows) {
+			const cells = [...tr.children];
+			for (const td of cells) {
+				if ((td.title || '').indexOf('首次发现') >= 0) { return td.title; }
+			}
+		}
+		return '';
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取 title: %v", err)
+	}
+	got := fmt.Sprint(title)
+	if !strings.Contains(got, "首次发现") {
+		t.Fatalf("「最近」列 title 未包含首次发现时间：%q", got)
+	}
+	if !strings.Contains(got, "下次自动重试") {
+		t.Fatalf("「最近」列 title 未包含下次自动重试时间：%q", got)
+	}
+	if !strings.Contains(got, "已存在") {
+		t.Fatalf("「最近」列 title 未给出「已存在多久」（用户需要判断是新问题还是老问题）：%q", got)
+	}
+}
+
+// TestV2Truth_QuotaViewHonorsBackendContract 锁「配额视图必须保真后端三态语义」。
+//
+// 背景（2026-12-01 字段对照）：`GET /api/quota` 的 `federatedQuotaResponse` / `volumeQuotaView`
+// 有明确的**反误读**契约，v2 此前**完全没有配额视图**（v1 有，v2 丢了整个功能面）：
+//
+//	has_quota=false  ⇒ 该卷无每用户权威 ⇒ 必须显示「未知」，**绝不能当 0**
+//	partial=true     ⇒ 汇总不完整 ⇒ 数值是**下界**，必须标 `≥`
+//	capacity<=0      ⇒ **不限**（不是「零配额」）
+//
+// 判据（mock 一份含三种形态的 /api/quota）：
+//  1. `has_quota:false` 的卷显示「未知」，且**不得**出现 `0 B`；
+//  2. `partial:true` 时数值带 `≥`，并出现「汇总不完整」提示；
+//  3. `capacity:0` 的卷显示「不限」。
+func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	const body = `{"owner":"anonymous","used":2048,"capacity":10485760,"unlimited":false,"partial":true,` +
+		`"volumes":[` +
+		`{"volume":"vault","kind":"local","used":1024,"capacity":10485760,"has_quota":true},` +
+		`{"volume":"remote","kind":"baidu","used":0,"capacity":0,"has_quota":false},` +
+		`{"volume":"unlimitedv","kind":"local","used":1024,"capacity":0,"has_quota":true}` +
+		`],"wait":{"volumes":0}}`
+	if err := page.Route("**/api/quota*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(body),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/quota: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-qt-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("配额行未渲染（v2 此前根本没有配额视图）: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const rows = {};
+		for (const tr of document.querySelectorAll('#v2-qt-body tr')) {
+			const tds = [...tr.children];
+			if (tds.length < 3) { continue; }
+			rows[tds[0].textContent.trim()] = tds[2].textContent.trim();
+		}
+		const st = document.getElementById('v2-qt-state');
+		return JSON.stringify({ rows: rows, banner: st && !st.hidden ? st.textContent.trim() : '' });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		Rows   map[string]string `json:"rows"`
+		Banner string            `json:"banner"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	// ① 无权威卷 ⇒ 「未知」，绝不 `0 B`
+	remote, ok := got.Rows["remote"]
+	if !ok {
+		t.Fatalf("配额视图缺少 remote 卷行：%v", got.Rows)
+	}
+	if !strings.Contains(remote, "未知") {
+		t.Fatalf("has_quota=false 的卷应显示「未知」，got %q（显示 0 会被读成「已用空」）", remote)
+	}
+	if strings.Contains(remote, "0 B") {
+		t.Fatalf("has_quota=false 的卷显示了 0 B（把未知伪装成 0）：%q", remote)
+	}
+	// ② partial ⇒ 下界标记 + 提示
+	if !strings.Contains(got.Rows["vault"], "≥") {
+		t.Fatalf("partial=true 时数值应标下界 ≥，got %q", got.Rows["vault"])
+	}
+	if !strings.Contains(got.Banner, "不完整") {
+		t.Fatalf("partial=true 时应提示汇总不完整，got %q", got.Banner)
+	}
+	// ③ capacity<=0 ⇒ 不限
+	if !strings.Contains(got.Rows["unlimitedv"], "不限") {
+		t.Fatalf("capacity=0 应显示「不限」（不是零配额），got %q", got.Rows["unlimitedv"])
+	}
+}

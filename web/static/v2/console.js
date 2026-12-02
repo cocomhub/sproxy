@@ -768,8 +768,38 @@
       var att = document.createElement('td'); att.className = 'r num'; att.textContent = String(it.attempts || 0);
       tr.appendChild(att);
 
+      // 「最近」列：服务端一直返回 `first_seen` / `last_seen` / `next_retry_at` / `resolved_at`，
+      // 但 UI 只显示 `last_seen` ⇒ 三个关键问题都答不了：
+      //   · 这问题**存在多久了**（first_seen）—— 新冒出的和拖了一个月的不该同等对待；
+      //   · **下一次自动重试是什么时候**（next_retry_at）—— 用户不知道该等还是该手动处理；
+      //   · 已解决的**什么时候解决的**（resolved_at）。
+      // 把三者收进同一列的 title（不占横向空间，hover 可见），并把「存在时长」直接显示。
       var last = document.createElement('td'); last.className = 'num muted';
-      last.textContent = it.last_seen ? fmt.formatTime(Date.parse(it.last_seen)) : '—';
+      var lastSeenTS = it.last_seen ? Date.parse(it.last_seen) : NaN;
+      var firstSeenTS = it.first_seen ? Date.parse(it.first_seen) : NaN;
+      var nextRetryTS = it.next_retry_at ? Date.parse(it.next_retry_at) : NaN;
+      var resolvedTS = it.resolved_at ? Date.parse(it.resolved_at) : NaN;
+      last.textContent = isNaN(lastSeenTS) ? '—' : fmt.formatTime(lastSeenTS);
+      var tips = [];
+      if (!isNaN(firstSeenTS)) {
+        tips.push('首次发现：' + fmt.formatTime(firstSeenTS));
+        var ageMin = Math.floor((Date.now() - firstSeenTS) / 60000);
+        if (ageMin >= 0) {
+          tips.push('已存在 ' + fmt.formatDuration(ageMin * 60000));
+        }
+      }
+      if (!isNaN(nextRetryTS)) {
+        tips.push('下次自动重试：' + fmt.formatTime(nextRetryTS));
+      } else if (it.retryable === false) {
+        tips.push('不会自动重试（需人工处理）');
+      }
+      if (!isNaN(resolvedTS)) {
+        tips.push('解决于：' + fmt.formatTime(resolvedTS));
+      }
+      if (it.resolution) {
+        tips.push('处置说明：' + it.resolution);
+      }
+      if (tips.length) { last.title = tips.join(String.fromCharCode(10)); }
       tr.appendChild(last);
 
       var st = document.createElement('td');

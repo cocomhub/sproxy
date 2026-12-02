@@ -32,9 +32,10 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
-  function banner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-vl-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-vl-state');
+  function banner(text, kind, tech, boxId) {
+    var id = boxId || 'v2-vl-state';
+    if (window.v2banner) { window.v2banner.show(el(id), text, { kind: kind, tech: tech }); return; }
+    var box = el(id);
     if (!box) { return; }
     box.hidden = !text;
     box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
@@ -173,6 +174,68 @@
         // 失败 ≠ 没有卷：隐藏空态（否则用户会以为卷都没了）。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-vl-empty').unknown(); }
         banner(errText(e, '卷列表读取'), 'warn', errTech(e));
+      });
+  }
+
+  /**
+   * 渲染「我的配额」（`GET /api/quota` 联邦视图）。
+   *
+   * 语义必须保真（与 v1 `quota-format.js` 和后端契约一致）：
+   *   - `has_quota=false` ⇒ 该卷**无每用户权威** ⇒ 显示「未知」，**绝不当 0**；
+   *   - `partial=true` ⇒ 汇总不完整 ⇒ 数值标 `≥`（下界），不当精确值；
+   *   - `unlimited=true` 或 `capacity<=0` ⇒ 「不限」，不计算百分比。
+   * 这三条都是「未知 ≠ 0」的实例，v2 此前完全没有配额视图。
+   */
+  function renderQuota(body) {
+    var tbody = el('v2-qt-body');
+    if (!tbody) { return; }
+    tbody.textContent = '';
+    var list = (body && Array.isArray(body.volumes)) ? body.volumes : [];
+    var partial = !!(body && body.partial);
+    var fmtS = (typeof window !== 'undefined' && window.sharedFormat) ? window.sharedFormat.formatSize : String;
+    list.forEach(function (v) {
+      var tr = document.createElement('tr');
+      var name = document.createElement('td'); name.className = 'mono'; name.textContent = v.volume || '—';
+      tr.appendChild(name);
+      var kind = document.createElement('td'); kind.className = 'muted'; kind.textContent = v.kind || '—';
+      tr.appendChild(kind);
+      var cell = document.createElement('td'); cell.className = 'num';
+      var pct = document.createElement('td'); pct.className = 'r num muted';
+      if (v.has_quota === false) {
+        cell.textContent = '未知';
+        cell.title = '该卷没有针对当前账号的配额权威（未装配配额层或未登记）';
+        pct.textContent = '—';
+      } else {
+        var used = (v.used == null ? 0 : v.used);
+        var lead = partial ? '≥ ' : '';
+        if (v.capacity == null || v.capacity <= 0) {
+          cell.textContent = lead + fmtS(used) + ' / 不限';
+          pct.textContent = '—';
+        } else {
+          cell.textContent = lead + fmtS(used) + ' / ' + fmtS(v.capacity);
+          var p = Math.round((used / v.capacity) * 100);
+          pct.textContent = (partial ? '≥' : '') + p + '%';
+          if (p >= 90) { pct.className = 'r num bad'; }
+        }
+      }
+      tr.appendChild(cell); tr.appendChild(pct);
+      tbody.appendChild(tr);
+    });
+    var empty = el('v2-qt-empty');
+    if (empty) { empty.hidden = list.length > 0; }
+    if (partial) {
+      banner('当前配额汇总不完整（部分卷无权威数据），带「≥」的值为下界。', 'warn', '', 'v2-qt-state');
+    }
+  }
+
+  function loadQuota() {
+    if (!api) { return Promise.resolve(); }
+    return api.json('GET', '/api/quota')
+      .then(function (body) { renderQuota(body); })
+      .catch(function (e) {
+        renderQuota({ volumes: [] });
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-qt-empty').unknown(); }
+        banner(errText(e, '配额读取'), 'warn', errTech(e), 'v2-qt-state');
       });
   }
 
@@ -394,20 +457,21 @@
   var inited = false;
 
   function init() {
-    if (inited) { load(); loadUser(); loadSecrets(); return; }
+    if (inited) { load(); loadUser(); loadSecrets(); loadQuota(); return; }
     inited = true;
     var r = el('v2-vl-refresh'); if (r) { r.addEventListener('click', function () { refresh(''); }); }
     var ur = el('v2-vl-user-refresh'); if (ur) { ur.addEventListener('click', loadUser); }
     var sr = el('v2-sec-refresh'); if (sr) { sr.addEventListener('click', loadSecrets); }
     var sc = el('v2-sec-create'); if (sc) { sc.addEventListener('click', createSecret); }
     var vc = el('v2-vl-create'); if (vc) { vc.addEventListener('click', createUserVolume); }
+    var qr = el('v2-qt-refresh'); if (qr) { qr.addEventListener('click', loadQuota); }
     // 卷详情抽屉的关闭按钮/遮罩/Esc 绑定在 volume-drawer.js 的 init 里。**必须真的调用**——
     // 此前只声明未接线，抽屉打开后 ✕/遮罩/Esc 全无反应（审查 Important），只能刷新页面。
     if (window.v2volumeDrawer && window.v2volumeDrawer.init) { window.v2volumeDrawer.init(); }
-    if (el('v2-vl-body')) { load(); loadUser(); loadSecrets(); }
+    if (el('v2-vl-body')) { load(); loadUser(); loadSecrets(); loadQuota(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, loadUser: loadUser, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
+  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV };
   }
