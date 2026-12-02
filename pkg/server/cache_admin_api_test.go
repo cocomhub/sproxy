@@ -306,3 +306,44 @@ func writeCacheEntryBytes(t *testing.T, pool *cache.Pool, ref cache.EntryRef, da
 		t.Fatalf("Commit: %v", err)
 	}
 }
+
+// TestCachePoolEntriesAPI_ExposesWindowRange 锁定窗口条目的**区间**必须暴露。
+//
+// 回归背景（2026-12-02 生产实测）：同一密文 blob 有多个 4 MiB 窗口条目，API 只给
+// `window_part=true` ⇒ CLI/UI 里几条看起来完全一样，无法判断是否重复/错位。
+func TestCachePoolEntriesAPI_ExposesWindowRange(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/w.bin", Size: 16 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 3, Off: 12 << 20, End: 16 << 20},
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/whole.bin", Size: 1024, State: cache.StateClean,
+	})
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/"+cacheWiringTestPool+"/entries", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("entries = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheEntriesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	byPath := map[string]cacheEntryView{}
+	for _, e := range resp.Entries {
+		byPath[e.Path] = e
+	}
+	win := byPath["alice/user/w.bin"]
+	if !win.WindowPart || win.Window == nil || *win.Window != 3 ||
+		win.PartOff == nil || *win.PartOff != 12<<20 || win.PartEnd == nil || *win.PartEnd != 16<<20 {
+		t.Fatalf("窗口条目应暴露 window/part_off/part_end：%+v", win)
+	}
+	whole := byPath["alice/user/whole.bin"]
+	if whole.WindowPart || whole.Window != nil || whole.PartOff != nil || whole.PartEnd != nil {
+		t.Fatalf("整块条目不应带窗口字段：%+v", whole)
+	}
+}

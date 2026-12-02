@@ -241,6 +241,33 @@ func validatePathSegments(path string) error {
 }
 
 // validate 校验部分条目位点（nil 视为合法）。
+// WindowIndex 返回窗口序号（nil/窗口条目以外 ⇒ nil，调用方按「非窗口条目」处理）。
+func (p *Part) WindowIndex() *int {
+	if p == nil {
+		return nil
+	}
+	w := p.Window
+	return &w
+}
+
+// StartOffset 返回窗口起点（blob 内偏移；nil ⇒ nil）。
+func (p *Part) StartOffset() *int64 {
+	if p == nil {
+		return nil
+	}
+	off := p.Off
+	return &off
+}
+
+// StopOffset 返回窗口终点（blob 内偏移；nil ⇒ nil）。
+func (p *Part) StopOffset() *int64 {
+	if p == nil {
+		return nil
+	}
+	end := p.End
+	return &end
+}
+
 func (p *Part) validate() error {
 	if p == nil {
 		return nil

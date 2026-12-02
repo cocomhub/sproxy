@@ -106,3 +106,22 @@ func TestReadEntryRange_ClampsAndEOF(t *testing.T) {
 		t.Fatalf("zero length err = %v, want ErrInvalidRef", err)
 	}
 }
+
+// TestPartAccessors_NilSafe 锁定窗口访问器：nil 返回 nil（整块条目），非 nil 返回副本值。
+func TestPartAccessors_NilSafe(t *testing.T) {
+	t.Parallel()
+	var nilPart *cache.Part
+	if nilPart.WindowIndex() != nil || nilPart.StartOffset() != nil || nilPart.StopOffset() != nil {
+		t.Fatal("nil Part 的访问器必须返回 nil（整块条目无窗口区间）")
+	}
+	p := &cache.Part{Window: 3, Off: 12 << 20, End: 16 << 20}
+	if w := p.WindowIndex(); w == nil || *w != 3 {
+		t.Fatalf("WindowIndex = %v, want 3", w)
+	}
+	if off := p.StartOffset(); off == nil || *off != 12<<20 {
+		t.Fatalf("StartOffset = %v", off)
+	}
+	if end := p.StopOffset(); end == nil || *end != 16<<20 {
+		t.Fatalf("StopOffset = %v", end)
+	}
+}
