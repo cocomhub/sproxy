@@ -242,4 +242,5 @@ web/e2e/ui_e2e_test.go	23
 web/e2e/volume_ops_preview_e2e_test.go	2
 web/e2e/volume_select_refresh_e2e_test.go	3
 web/e2e/volumes_e2e_test.go	4
+web/e2e/v2_shell_e2e_test.go	34
 web/embed_test.go	2

@@ -81,6 +81,7 @@
   function toggleDensity() {
     var cur = document.documentElement.getAttribute('data-density') === 'compact' ? 'cozy' : 'compact';
     applyDensity(cur);
+    if (window.v2i18n && window.v2i18n.applyAttrs) { window.v2i18n.applyAttrs(); }
     announce('表格密度：' + (cur === 'compact' ? '紧凑' : '舒适'));
   }
 
@@ -88,6 +89,7 @@
     var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
     try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* 忽略 */ }
+    if (window.v2i18n && window.v2i18n.applyAttrs) { window.v2i18n.applyAttrs(); }
     announce('主题：' + (next === 'dark' ? '暗色' : '亮色'));
   }
 
