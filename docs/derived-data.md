@@ -46,11 +46,15 @@
 - **写入与删除必须同源**：标签的唯一权威根是 `tagsTenant(owner)`（默认卷租户根）。删除路径拿到的 `f.root` 可能是**非默认卷**租户根 ⇒ `removeat` 失败、标签静默残留。同理 `removeFileMeta` 跟随主文件所在卷（meta 按卷存储），两者**不能混用**。
 - **键口径必须与写入同源**：标签按**纯用户 rel**（`a.txt`）哈希，而删除路径的 `rel` 带桶前缀（`user/a.txt`）⇒ 必须 `TrimPrefix(rel, "user/")`，否则哈希完全对不上（实测 `18b7cb09` vs `f2aeaaa1`）。
 - **配额记账对称**：`meta` 写侧 `WriteMeta` 记账 ⇒ 删除侧必须 `ReleaseUsage`；标签走 `Root.OpenFileEncrypted` 裸写（未记账）⇒ 删除侧**不**释放。
+- **trash 条目名与标签键不同源**：trash 用 `flattenRel(原rel) + .__deleted__<nano>`，标签用
+  `sha256(原rel)` ⇒ 永久删除时必须经 `unflattenRel` 还原原 rel 再算哈希（`trashEntryOrigRel`）；
+  meta 条目（`<flat>.meta.__deleted__`）跳过（meta 不产生标签）。
+- **两个永久删除入口都要接**：`PurgeTrashEntry`（单条）走 `purgeTrashAt`；`EmptyTrash` 走
+  `emptyTrashAt` 的 `WalkDir`（**不经过** `purgeTrashAt`）——只在其中一处接线会漏另一处（实测踩到）。
 - **best-effort 而非阻断**：所有衍生数据迁移失败只记 `Warn`，不回滚主操作——最坏退回「衍生数据留在旧路径」（与修复前一致，无新增丢失）。
 
 ## 已知边界（未覆盖，属独立演进项）
 
-- **回收站永久清空**：trash 用扁平化 rel，与标签键的原 rel 不同源 ⇒ 清空回收站时标签仍残留。需 trash 元数据回填原 rel 才能清理。
 - **copy 不继承 meta/version**：语义是「复制内容 + 用户标签，不复制 sidecar 与历史版本」。
   标签继承见 `inheritTagsOnCopy`；version 是文件历史（新文件无历史）。
 - **move 的标签语义**（`tags_lifecycle.go`）：同 rel 跨卷搬卷 = 保持；新 rel = 迁移。
