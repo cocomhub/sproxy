@@ -462,8 +462,27 @@ func (s *SealFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, e
 	return s.sealFilter(p, entries), nil
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一过滤语义，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (s *SealFS) ListDirWithMD5(ctx context.Context, p string) ([]syncpkg.Entry, error) {
+	if err := s.readErr(p); err != nil {
+		return nil, err
+	}
+	ml, ok := syncpkg.AssertMD5Lister(s.FS)
+	if !ok {
+		return s.ListDir(ctx, p)
+	}
+	entries, lerr := ml.ListDirWithMD5(ctx, p)
+	if lerr != nil {
+		return nil, lerr
+	}
+	return s.sealFilter(p, entries), nil
+}
+
 var (
 	_ syncpkg.NameLister = (*SealFS)(nil)
+
+	_ syncpkg.MD5Lister = (*SealFS)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层

@@ -90,6 +90,15 @@ func (c *CachedFS) ListDirNames(ctx context.Context, relPath string) ([]syncpkg.
 	return c.inner.ListDir(ctx, relPath)
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (c *CachedFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
+	if ml, ok := syncpkg.AssertMD5Lister(c.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return c.ListDir(ctx, path)
+}
+
 // DirectURL 转发直链；`local_only` 时拒绝直链（远端还没有该对象，签发的直链会 404）
 // 并回落本地服务（ok=false）。
 func (c *CachedFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
@@ -250,6 +259,7 @@ var (
 	_ syncpkg.MetaExtraUpdater      = (*CachedFS)(nil)
 	_ syncpkg.MetaRegistrar         = (*CachedFS)(nil)
 	_ syncpkg.NameLister            = (*CachedFS)(nil)
+	_ syncpkg.MD5Lister             = (*CachedFS)(nil)
 	_ syncpkg.DirectURLProvider     = (*CachedFS)(nil)
 	_ syncpkg.BatchVerifier         = (*CachedFS)(nil)
 	_ syncpkg.RapidRefresher        = (*CachedFS)(nil)

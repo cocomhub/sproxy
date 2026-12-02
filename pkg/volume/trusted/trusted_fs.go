@@ -1073,9 +1073,20 @@ func (t *TrustedVolumeFS) ListDirNames(ctx context.Context, p string) ([]syncpkg
 	return t.inner.ListDir(ctx, p)
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (t *TrustedVolumeFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
+	if ml, ok := syncpkg.AssertMD5Lister(t.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return t.ListDir(ctx, path)
+}
+
 // _ 能力断言：漏转发会让上层静默降级（装配期退回高成本列举）。
 var (
 	_ syncpkg.NameLister = (*TrustedVolumeFS)(nil)
+
+	_ syncpkg.MD5Lister = (*TrustedVolumeFS)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层
