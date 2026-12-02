@@ -468,7 +468,7 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 如果 `upload_id` 存在 → 自动续传，`message` 中说明缺失分块数。
 
 **分块计划上界**：`total_chunks` 不得超过 `65536`（服务端按 `total_chunks` 等长分配两块元数据，
-上限用于防内存放大）；超过返回 400。由此可得单文件实际上限 ≈ `65536 × (max_chunk_upload_bytes − 4 KiB)`
+上限用于防内存放大）；超过返回 400。由此可得单文件实际上限 ≈ `65536 × (64 MiB − 4 KiB)`（服务端单块硬限制 `internal/size.DefaultChunkBodyLimit`，**不可配置**）
 （默认配置约 **3.999 TiB**）；若客户端把 `chunk_size` 设得很小（如 4 KiB），可上传的单文件
 会相应缩小到 256 MiB（协议未定义 `chunk_size` 下界）。默认客户端（sclient / Web UI / SDK）
 自适应 4 MiB–64 MiB，单文件 ≤32 GiB 时恒为 ~512 块，不受影响。
@@ -495,7 +495,7 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 | 404 | upload_id 不存在或已过期 |
 | 409 should_retry | 该会话正在合并（`complete` 的「全文件校验 → rename」窗口，毫秒级）——**瞬态**，客户端应稍后重试同一分块；不重试会被视为永久失败 |
 | 410 | 上传已完成 |
-| 413 | 单块超过 `max_chunk_upload_bytes` |
+| 413 | 单块超过服务端硬限制 64 MiB（`internal/size.DefaultChunkBodyLimit`，不可配置） |
 
 ### GET /upload/status?upload_id=&filename=
 
