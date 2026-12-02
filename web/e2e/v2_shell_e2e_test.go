@@ -5354,3 +5354,153 @@ func TestV2Truth_EveryPaneShowsErrorsInPlace(t *testing.T) {
 		page.Unroute("**/api/**")
 	}
 }
+
+// TestV2Truth_TopLevelViewsSeparateFailureFromEmpty 锁「顶层三视图：失败 ≠ 没有」。
+//
+// 背景（2026-12-01 审计，逐视图 mock 500 实测）：
+//
+//	files    → 错误横幅 ✅，无空态 ✅
+//	trash    → 错误横幅 ✅，无空态 ✅
+//	transfer → 错误横幅 ✅ + **同时显示「暂无任务组」** ✗（两个矛盾结论并存）
+//
+// 判据：mock 该视图的全部数据源为 500 后，
+//  1. 视图内**有可见错误横幅**；
+//  2. **不得同时显示空态**。
+func TestV2Truth_TopLevelViewsSeparateFailureFromEmpty(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	cases := []struct {
+		route string
+		apis  []string
+	}{
+		{"files", []string{"/api/files", "/api/volumes"}},
+		{"transfer", []string{"/api/cloud/tasks", "/api/cloud/groups", "/api/sync/tasks"}},
+		{"trash", []string{"/api/trash", "/api/volumes"}},
+	}
+	for _, c := range cases {
+		apis := c.apis
+		if err := page.Route("**/api/**", func(r playwright.Route) {
+			u := r.Request().URL()
+			for _, a := range apis {
+				if strings.Contains(u, a) {
+					_ = r.Fulfill(playwright.RouteFulfillOptions{
+						Status:      playwright.Int(500),
+						ContentType: playwright.String("application/json"),
+						Body:        playwright.String(`{"error":"boom"}`),
+					})
+					return
+				}
+			}
+			_ = r.Continue()
+		}); err != nil {
+			t.Fatalf("mock %v: %v", apis, err)
+		}
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
+			t.Fatalf("导航 %s: %v", c.route, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.route, err)
+		}
+		// 等出现「可见 banner」（渲染完成）。
+		if _, err := page.WaitForFunction(`(route) => {
+			const p = document.querySelector('[data-panel="' + route + '"]');
+			if (!p) { return false; }
+			return [...p.querySelectorAll('.banner')].some((b) => b.offsetParent !== null);
+		}`, c.route, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+			t.Logf("%s 等待错误横幅超时（继续断言以给出结论）: %v", c.route, err)
+		}
+		out, err := page.Evaluate(`(route) => {
+			const p = document.querySelector('[data-panel="' + route + '"]');
+			if (!p) { return JSON.stringify({missing: true}); }
+			const vis = (e) => e && e.offsetParent !== null;
+			return JSON.stringify({
+				banners: [...p.querySelectorAll('.banner')].filter(vis).map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 44)),
+				empties: [...p.querySelectorAll('.empty')].filter(vis).map((b) => (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 34)),
+				rows: p.querySelectorAll('tbody tr').length
+			});
+		}`, c.route)
+		if err != nil {
+			t.Fatalf("%s 读取: %v", c.route, err)
+		}
+		var got struct {
+			Missing bool     `json:"missing"`
+			Banners []string `json:"banners"`
+			Empties []string `json:"empties"`
+			Rows    int      `json:"rows"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s 解析: %v (%v)", c.route, berr, out)
+		}
+		if got.Missing {
+			t.Fatalf("%s 面板容器不存在", c.route)
+		}
+		if len(got.Banners) == 0 {
+			t.Fatalf("%s 接口 500 后没有可见错误横幅（用户只看到空表格，不知道失败了）：%v", c.route, out)
+		}
+		if len(got.Empties) != 0 {
+			t.Fatalf("%s 接口 500 后同时显示空态 %v ——「读不到」不能显示成「没有数据」", c.route, got.Empties)
+		}
+		page.Unroute("**/api/**")
+	}
+
+	// 追加：**先成功（空列表 ⇒ 空态可见）再失败**，空态必须消失。
+	//
+	// 为什么必须补这一段：首屏直接 500 时，空态本来就还没被渲染成可见
+	// （`renderXX()` 没跑过），用例即使删掉 `emptyGate(...).unknown()` 也照样绿 ——
+	// 首版用例就是在这里假绿的（变异实测）。真正会翻车的是「先有空态、再失败」。
+	if err := page.Route("**/api/**", func(r playwright.Route) {
+		if strings.Contains(r.Request().URL(), "/api/cloud/groups") {
+			_ = r.Fulfill(playwright.RouteFulfillOptions{
+				Status:      playwright.Int(200),
+				ContentType: playwright.String("application/json"),
+				Body:        playwright.String(`{"groups":[]}`),
+			})
+			return
+		}
+		_ = r.Continue()
+	}); err != nil {
+		t.Fatalf("mock groups 200: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航 transfer: %v", err)
+	}
+	if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("transfer 标题未就绪: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => { const g = document.getElementById('v2-grp-empty'); return g && g.offsetParent !== null; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+		t.Fatalf("groups 返回空列表时应显示空态: %v", err)
+	}
+	// 改成 500，点「刷新」触发失败。
+	page.Unroute("**/api/**")
+	if err := page.Route("**/api/**", func(r playwright.Route) {
+		if strings.Contains(r.Request().URL(), "/api/cloud/groups") {
+			_ = r.Fulfill(playwright.RouteFulfillOptions{
+				Status:      playwright.Int(500),
+				ContentType: playwright.String("application/json"),
+				Body:        playwright.String(`{"error":"boom"}`),
+			})
+			return
+		}
+		_ = r.Continue()
+	}); err != nil {
+		t.Fatalf("mock groups 500: %v", err)
+	}
+	if err := page.Locator("#v2-grp-refresh").Click(); err != nil {
+		t.Fatalf("点刷新: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => { const b = document.getElementById('v2-grp-state'); return b && b.offsetParent !== null; }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+		t.Fatalf("任务组读取失败后应显示错误横幅: %v", err)
+	}
+	if got, _ := page.Evaluate(
+		`() => { const g = document.getElementById('v2-grp-empty'); return !!(g && g.offsetParent !== null); }`, nil); got == true {
+		t.Fatalf("任务组读取失败后空态仍然可见 ——「读不到」不能显示成「没有数据」")
+	}
+}
