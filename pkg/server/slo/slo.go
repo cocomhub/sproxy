@@ -225,10 +225,7 @@ func buildSnapshot(p Policy, total, bad int64) Snapshot {
 	}
 	allowed := 1 - p.Objective
 	snap.Budget = totalBudget(allowed, total)
-	snap.Remaining = snap.Budget - bad
-	if snap.Remaining < 0 {
-		snap.Remaining = 0
-	}
+	snap.Remaining = max(snap.Budget-bad, 0)
 	snap.RemainingRatio = float64(snap.Remaining) / float64(snap.Budget)
 	if allowed > 0 {
 		snap.BurnRate = (float64(bad) / float64(total)) / allowed
@@ -242,9 +239,6 @@ func buildSnapshot(p Policy, total, bad int64) Snapshot {
 // 否则小流量窗口会算出 0 预算（如 99.9% × 100 请求 = 0.1 ⇒ 取整 0），使「1 次失败」
 // 直接显示 100% 耗尽，与「允许 0.1 次失败」的直觉冲突。至少 1 让小额流量也有 1 次容错。
 func totalBudget(allowed float64, total int64) int64 {
-	n := int64(allowed*float64(total) + 0.999999)
-	if n < 1 {
-		n = 1
-	}
+	n := max(int64(allowed*float64(total)+0.999999), 1)
 	return n
 }
