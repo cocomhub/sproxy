@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/telemetry"
@@ -85,8 +86,9 @@ func (h *Handlers) requestLogMiddleware(next http.Handler) http.Handler {
 		// 隧道内层请求（无 authMiddleware）经 ctx 携带 actor。两者互补：
 		// 外层用 mw.actor()（auth 写入），内层回退 ActorFrom(r.Context())。
 		// 未认证请求为空串，省略字段以保持日志简洁（审查 M-1）。
+		elapsed := time.Since(start)
 		args := []any{"method", r.Method, "path", r.URL.Path,
-			"status", mw.statusCode, "duration", time.Since(start).String()}
+			"status", mw.statusCode, "duration", elapsed.String()}
 		a := mw.actor()
 		if a == "" {
 			a = ActorFrom(r.Context())
@@ -94,6 +96,38 @@ func (h *Handlers) requestLogMiddleware(next http.Handler) http.Handler {
 		if a != "" {
 			args = append(args, "actor", a)
 		}
-		h.logger.InfoContext(ctx, "请求完成", args...)
+		h.logRequestDone(ctx, mw.statusCode, elapsed, args)
 	})
+}
+
+// logRequestDone 按「降噪策略」决定「请求完成」用哪个级别（拆出以压住认知复杂度）。
+//
+// 策略（设计 §2.3）：2xx/3xx 且不慢 ⇒ Debug（否则逐请求 Info 在 QPS 下会把
+// logging.file 的轮转窗口冲掉）；5xx 或超过 slow 阈值 ⇒ Info。
+func (h *Handlers) logRequestDone(ctx context.Context, status int, elapsed time.Duration, args []any) {
+	if statusNeedsInfo(status) || isSlowRequest(h.cfgPtr, elapsed) {
+		h.logger.InfoContext(ctx, "请求完成", args...)
+		return
+	}
+	h.logger.DebugContext(ctx, "请求完成", args...)
+}
+
+// statusNeedsInfo 判断该状态码是否必须打 Info（5xx = 服务端故障，必须可见）。
+//
+// 4xx 是**客户端**问题（404/401/403 在探测与爬虫下极其常见），逐条 Info 会把日志冲掉；
+// 它们仍可从 per-route 的 4xx 指标观察到。
+func statusNeedsInfo(status int) bool {
+	return status >= 500
+}
+
+// isSlowRequest 判断本次请求是否超过 `logging.slow_request_threshold`（<=0 = 关闭）。
+func isSlowRequest(cfgPtr *atomic.Pointer[Config], elapsed time.Duration) bool {
+	if cfgPtr == nil {
+		return false
+	}
+	cfg := cfgPtr.Load()
+	if cfg == nil || cfg.Logging.SlowRequestThreshold <= 0 {
+		return false
+	}
+	return elapsed >= cfg.Logging.SlowRequestThreshold
 }

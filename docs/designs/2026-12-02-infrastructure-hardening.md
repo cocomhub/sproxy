@@ -179,7 +179,14 @@ std log 目标含 panic = true
 `requestDuration` 是**全局**直方图。rate-limit 有 `endpoint` 维度，请求指标没有。
 ⇒ 定位不到「哪个端点慢 / 错得多」，Apdex 被全局平均掩盖。
 
-**方案**：复用既有分类真源 `internal/archcheck/route_classes.tsv`（R38 已经保证路由分类完备），
+**✅ 已修复（2026-12，B3）**：`pkg/server/metrics/route_metrics.go` 提供 per-route 计数与延迟
+直方图；中间件优先用 `r.Pattern`（零基数风险），回落到 `metrics.RouteLabelFor` 的路径收敛
+（实例路径归一为 `/*`）。**基数闸门按 route 数**（500 上限，同路由多 class 只占 1 名额），
+溢出落 `other` 且**已登记路由不受影响**。真机 `/metrics` 实测输出见 `docs/api.md`。
+性能：`BenchmarkRecordRouteRequest` 224ns/0 allocs，`BenchmarkRequestPathLabel` 176ns/1 alloc
+（逐字节扫描，避免 `strings.Split`）。
+
+**原方案**（备查）：复用既有分类真源 `internal/archcheck/route_classes.tsv`（R38 已经保证路由分类完备），
 把 `RecordRequest` 扩为 `RecordRequest(route string, statusClass string)`，
 标签化计数器 + 直方图（与 `newLabeledCounters` / `rateLimitRejected` 同形）。
 **必须做标签基数上限**：`route` 用**模板化路径**（`/api/cloud/tasks/{id}` 而非实例），
@@ -194,9 +201,8 @@ std log 目标含 panic = true
 高 QPS 下日志量 ≈ QPS；刚落地的 `logging.file` + 轮转会被业务请求日志迅速冲掉，
 **历史留不住**（等于把 #1416 的收益抵消）。
 
-**方案**：
-
-1. 「请求完成」降为 `Debug`（与服务端 `logging.level: info` 默认配合 = 不落每请求行）；
+**✅ 已修复（2026-12，B3）**：
+1. 「请求完成」降为 `Debug`，仅 **5xx** 或 **超过 `logging.slow_request_threshold`** 时打 Info；
 2. 另加**有条件的 Info**：仅当 `status >= 500` 或 `duration > slow_request_threshold`
    （新配置项，默认 `0` = 关闭，零回归）时打 Info，字段与原来一致；
 3. `docs/config.md` 记录该字段；`docs/api.md` 不必改（非路由面）。

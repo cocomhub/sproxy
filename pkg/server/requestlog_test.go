@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/telemetry"
@@ -305,4 +307,95 @@ func (b *safeLogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// TestRequestLogDecision 锁定「请求完成」日志降噪的**判定函数**（设计 §2.3）。
+//
+// 为什么测判定函数而不是测端到端日志：端到端要把「慢」造出来，只能 sleep（R14 门禁禁止
+// 新增固定等待）或依赖计时精度（Windows 上测得 0 会让用例假绿/假红）。判定函数是纯函数，
+// 直接给合成耗时即可精确覆盖全部分支。
+func TestRequestLogDecision(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	cfg.Logging.SlowRequestThreshold = 100 * time.Millisecond
+	var ptr atomic.Pointer[Config]
+	ptr.Store(cfg)
+
+	zero := Default()
+	zero.Logging.SlowRequestThreshold = 0
+	var zeroPtr atomic.Pointer[Config]
+	zeroPtr.Store(zero)
+
+	cases := []struct {
+		name    string
+		status  int
+		elapsed time.Duration
+		ptr     *atomic.Pointer[Config]
+		want    bool
+	}{
+		{"2xx 快 ⇒ Debug", 200, time.Millisecond, &ptr, false},
+		{"2xx 慢 ⇒ Info", 200, 100 * time.Millisecond, &ptr, true},
+		{"2xx 远慢 ⇒ Info", 200, 5 * time.Second, &ptr, true},
+		{"4xx 快 ⇒ Debug（客户端问题靠指标看）", 404, time.Millisecond, &ptr, false},
+		{"4xx 慢 ⇒ Info", 401, 2 * time.Second, &ptr, true},
+		{"5xx 必须 Info（无论多快）", 500, 0, &ptr, true},
+		{"503 必须 Info", 503, time.Microsecond, &ptr, true},
+		{"阈值 0 = 关闭 ⇒ 2xx 慢也只 Debug", 200, time.Hour, &zeroPtr, false},
+		{"阈值 0 但 5xx 仍 Info", 500, 0, &zeroPtr, true},
+		{"nil cfgPtr 不 panic", 200, time.Hour, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := statusNeedsInfo(tc.status) || isSlowRequest(tc.ptr, tc.elapsed)
+			if got != tc.want {
+				t.Fatalf("status=%d elapsed=%s ⇒ Info=%v，期望 %v", tc.status, tc.elapsed, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRequestLogIntegration_QuietForFast2xx 端到端确认「快 2xx 不打 Info」
+// （分支已由上面的判定函数用例覆盖；这里只验证接线正确）。
+func TestRequestLogIntegration_QuietForFast2xx(t *testing.T) {
+	t.Parallel()
+	var buf safeLogBuffer
+	h := &Handlers{}
+	h.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg := Default()
+	cfg.Logging.SlowRequestThreshold = time.Hour // 保证不会满足「慢」
+	var ptr atomic.Pointer[Config]
+	ptr.Store(cfg)
+	h.cfgPtr = &ptr
+
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	h.requestLogMiddleware(inner).ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/api/files", nil))
+
+	if strings.Contains(buf.String(), "请求完成") {
+		t.Fatalf("快 2xx 不应打 Info：%q", buf.String())
+	}
+}
+
+// TestRequestLogIntegration_5xxAlwaysLogged 端到端确认 5xx 一定打 Info。
+func TestRequestLogIntegration_5xxAlwaysLogged(t *testing.T) {
+	t.Parallel()
+	var buf safeLogBuffer
+	h := &Handlers{}
+	h.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg := Default()
+	cfg.Logging.SlowRequestThreshold = time.Hour
+	var ptr atomic.Pointer[Config]
+	ptr.Store(cfg)
+	h.cfgPtr = &ptr
+
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	h.requestLogMiddleware(inner).ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/api/files", nil))
+
+	if !strings.Contains(buf.String(), "请求完成") {
+		t.Fatalf("5xx 必须打 Info：%q", buf.String())
+	}
 }

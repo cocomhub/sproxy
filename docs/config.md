@@ -79,6 +79,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `logging.max_archives` | int | `0` | 保留归档份数；**`max_size>0` 时必须 `>=1`**（`0` 会让归档无界增长 ⇒ 拒绝启动）；`max_size=0` 时无意义 |
 | `logging.keep_stdout` | bool | `false` | `true` = 文件 + stdout **双写**（前台调试）；`false` = 配了 `file` 就只写文件 |
 | `logging.compress` | bool | `false` | `true` = 归档 gzip 压缩（仅 `max_size>0` 有意义） |
+| `logging.slow_request_threshold` | duration | `0`（关闭） | 慢请求阈值：请求耗时 ≥ 该值时**无条件**打一条 Info 级「请求完成」。`0`/缺省 = 关闭（仅 5xx 打 Info）。用于在高 QPS 下保留「逐请求 Info」把落盘日志冲掉的问题（设计 §2.3） |
 | `max_header_bytes` | int | `1048576` (1 MiB) | HTTP 请求头大小上限 |
 | **server_timeouts** | object |  | http.Server 各阶段超时 |
 | `server_timeouts.read_header` | duration | `0` | ReadHeader 超时（`"5s"` 风格） |

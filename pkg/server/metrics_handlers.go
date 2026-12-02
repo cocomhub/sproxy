@@ -151,6 +151,8 @@ func (h *Handlers) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 	metrics.WriteMetric(&b, "sproxy_requests_4xx", "counter", "HTTP 4xx requests", m.Requests4XX.Load())
 	metrics.WriteMetric(&b, "sproxy_requests_5xx", "counter", "HTTP 5xx requests", m.Requests5XX.Load())
 	m.RenderSLOMetrics(&b)
+	// per-route 指标（设计 §2.2）：route × class 计数 + 单路由延迟直方图。
+	m.WriteRouteMetrics(&b)
 	metrics.WriteMetric(&b, "sproxy_bytes_uploaded", "counter", "Total bytes uploaded", m.BytesUploaded.Load())
 	metrics.WriteMetric(&b, "sproxy_bytes_downloaded", "counter", "Total bytes downloaded", m.BytesDownloaded.Load())
 	metrics.WriteMetric(&b, "sproxy_active_connections", "gauge", "Currently active connections", m.ActiveConnections.Load())
@@ -418,8 +420,13 @@ func (h *Handlers) metricsMiddleware(next http.Handler) http.Handler {
 		mw := newMetricsResponseWriter(w)
 		next.ServeHTTP(mw, r)
 
+		// route 标签用**模板路径**（爬取后 pattern 形如 "GET /api/files"）；
+		// 回落 requestPathLabel（请求路径收敛）以覆盖未匹配路由与隧道内层。
+		elapsed := time.Since(start)
 		h.metrics.RecordRequest(mw.statusCode)
-		h.metrics.RecordRequestLatency(time.Since(start))
+		h.metrics.RecordRequestLatency(elapsed)
+		// per-route：**单次加锁**同时完成计数与延迟（两次抢锁曾让全包测试 2× 变慢）。
+		h.metrics.RecordRouteRequest(requestPathLabel(r), mw.statusCode, elapsed)
 	})
 }
 

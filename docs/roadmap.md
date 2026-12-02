@@ -250,7 +250,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 |--------|------|----------|--------|
 | ~~B1 部署面正确性~~ | ✅ **已落地**（2026-12）：环境变量覆盖全部 277 个标量配置项（独立 env 覆盖层 + `SPROXY_API_KEYS` 特判）、Helm 重复键 `resources` 收敛、探针 `scheme` 与 `tls.enabled` 同源 | [designs/infra-hardening §1](./designs/2026-12-02-infrastructure-hardening.md) | P0 |
 | ~~B2 崩溃可观测~~ | ✅ **已落地**（2026-12）：`recoverMiddleware` 挂最外层（panic ⇒ Error 日志含堆栈 + 一次 5xx + 500）、`ErrAbortHandler` 原样放行、`Server.ErrorLog` 走 slog（TLS 握手错误进日志文件）、`Manager.BridgeStdLog` 保证热重载后 std log 跟随新 handler | [designs/infra-hardening §2.1](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
-| B3 请求指标与日志降噪 | 无 per-route 指标（只有全局直方图）；每请求一条 INFO 会把落盘日志冲掉 | [designs/infra-hardening §2.2/§2.3](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
+| ~~B3 请求指标与日志降噪~~ | ✅ **已落地**（2026-12）：per-route `requests_total`（route×class）+ 单路由延迟直方图（基数闸门 500 route，溢出落 other）；「请求完成」降 Debug，仅 5xx 与超 `logging.slow_request_threshold` 打 Info | [designs/infra-hardening §2.2/§2.3](./designs/2026-12-02-infrastructure-hardening.md) | P1 |
 | B4 死配置收敛 | `apdex_threshold` / `cluster.index_resync_interval` / `notify.channels.webhook.clock_skew` / `ai.search.topk` 声明但从未被读取 | [designs/infra-hardening §3](./designs/2026-12-02-infrastructure-hardening.md) | P2 |
 | B5–B8 工程化治理 | 容器加固缺失 / `iac-lint` 未接入 / Helm `appVersion` 漂移 / per-package 覆盖率缺口 / fuzz 未覆盖外部攻击面 / 超长函数 / worktree 堆积 | [designs/infra-hardening §4](./designs/2026-12-02-infrastructure-hardening.md) | P2/P3 |
 
