@@ -86,7 +86,12 @@
     var title = el('v2-title');
     var sub = el('v2-subtitle');
     if (title) { title.textContent = t[0]; }
-    if (sub) { sub.textContent = t[1]; sub.dataset.route = route; }
+    if (sub) {
+      sub.textContent = t[1];
+      sub.dataset.route = route;
+      // 换路由 ⇒ 回到静态副标题（清掉上一页视图写入的动态计数）。
+      delete sub.dataset.dynamic;
+    }
     document.title = t[0] + ' · sproxy v2';
     // 仅当 hash 缺失或首段非法时补默认值；保留 #/files/<subdir> 等子路径。
     var raw = String(window.location.hash || '').replace(/^#\/?/, '');
@@ -141,7 +146,12 @@
       var sub = el('v2-subtitle');
       if (!d || !sub) { return; }
       if (sub.dataset.route && d.route && sub.dataset.route !== d.route) { return; }
-      if (d.text) { sub.textContent = d.text; }
+      if (d.text) {
+        sub.textContent = d.text;
+        // 标记「当前是视图写入的真实计数」：语言切换的静态重置**不得**把它覆盖成静态文案
+        // （否则切一次语言，副标题上的真实计数就变回写死的说明，属假数据）。
+        sub.dataset.dynamic = '1';
+      }
     });
 
     window.addEventListener('hashchange', renderRoute);
