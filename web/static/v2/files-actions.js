@@ -682,17 +682,31 @@
     var moreWrap = el('v2-more-actions');
     var moreToggle = el('v2-more-toggle');
     if (moreToggle && moreWrap) {
+      // ARIA 必须说真话：宽屏 `.more-menu { display: contents }` ⇒ 菜单项本来就直接平铺可见，
+      // 此时 `aria-expanded="false"`（HTML 里写死）会让读屏软件宣布「已折叠」而实际三个按钮都在。
+      // 窄屏才是真的可折叠。用同一份媒体查询判断，并跟随窗口变化。
+      var narrowMQ = window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
+      var syncExpanded = function () {
+        var open = narrowMQ && narrowMQ.matches ? moreWrap.classList.contains('open') : true;
+        moreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      syncExpanded();
+      if (narrowMQ) {
+        var onMQ = function () { syncExpanded(); };
+        if (narrowMQ.addEventListener) { narrowMQ.addEventListener('change', onMQ); }
+        else if (narrowMQ.addListener) { narrowMQ.addListener(onMQ); }
+      }
       moreToggle.addEventListener('click', function (e) {
         e.stopPropagation();
-        var open = moreWrap.classList.toggle('open');
-        moreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        moreWrap.classList.toggle('open');
+        syncExpanded();
       });
       // 点菜单项后收起（否则菜单挡住表格）。
       moreWrap.addEventListener('click', function (e) {
         var t = e.target;
         if (t && t.tagName === 'BUTTON' && t.id !== 'v2-more-toggle') {
           moreWrap.classList.remove('open');
-          moreToggle.setAttribute('aria-expanded', 'false');
+          syncExpanded();
         }
       });
       // 点外部 / Esc 收起。
@@ -700,12 +714,12 @@
         if (!moreWrap.classList.contains('open')) { return; }
         if (moreWrap.contains(e.target)) { return; }
         moreWrap.classList.remove('open');
-        moreToggle.setAttribute('aria-expanded', 'false');
+        syncExpanded();
       });
       document.addEventListener('keydown', function (e) {
         if (e.key !== 'Escape' || !moreWrap.classList.contains('open')) { return; }
         moreWrap.classList.remove('open');
-        moreToggle.setAttribute('aria-expanded', 'false');
+        syncExpanded();
         moreToggle.focus();
       });
     }
