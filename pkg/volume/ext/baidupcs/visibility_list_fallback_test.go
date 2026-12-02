@@ -92,6 +92,12 @@ func (a *disabledListAdapter) List(ctx context.Context, remotePath string) ([]Ob
 	return nil, nil
 }
 
+// ListWithMD5 必须同样置空（生产走 ListWithMD5 代替 List；替身不覆盖会**绕过**本用例
+// 的「列举不可见」前提 ⇒ 误判成功）。见 TestPut_StatMissingAndListMissing_Fails。
+func (a *disabledListAdapter) ListWithMD5(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
+	return nil, nil
+}
+
 func (a *disabledListAdapter) Meta(ctx context.Context, remotePath string) (*ObjectMeta, error) {
 	return nil, errNotFound
 }

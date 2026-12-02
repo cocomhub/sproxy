@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,6 +30,8 @@ type fakeStorageAdapter struct {
 	files map[string]string   // remote path → content
 	dirs  map[string]struct{} // 目录标记（remote path → exists）
 	dlink string              // canned 直链（DirectLink 返回）；空 = 不支持直链
+	// listWithMD5Calls 记录 `ListWithMD5`（一次 ls -l）的调用次数。
+	listWithMD5Calls atomic.Int32
 }
 
 func newFakeStorageAdapter() *fakeStorageAdapter {
@@ -189,6 +192,12 @@ func (f *fakeStorageAdapter) listDirsLocked(prefix, remotePath string, seen map[
 
 // Meta 返回单个路径元信息（目录/文件）。实现 metadataProvider。
 // ETag = 内容 md5（对齐百度 ETag 语义；供 Put 的 md5 刷新复核通过）。
+// ListWithMD5 让 fake 满足 ListWithMD5 能力探测（语义与 List 相同；真实 binary 走 ls -l）。
+func (f *fakeStorageAdapter) ListWithMD5(ctx context.Context, remotePath string) ([]ObjectMeta, error) {
+	f.listWithMD5Calls.Add(1)
+	return f.List(ctx, remotePath)
+}
+
 func (f *fakeStorageAdapter) Meta(ctx context.Context, remotePath string) (*ObjectMeta, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

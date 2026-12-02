@@ -355,9 +355,20 @@ func (g *StagingQuotaGateFS) ListDirNames(ctx context.Context, path string) ([]E
 	return g.inner.ListDir(ctx, path)
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测慢 95 倍）。
+func (g *StagingQuotaGateFS) ListDirWithMD5(ctx context.Context, path string) ([]Entry, error) {
+	if ml, ok := AssertMD5Lister(g.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return g.ListDir(ctx, path)
+}
+
 // _ 能力断言：StagingQuotaGateFS 必须转发 NameLister。
 var (
 	_ NameLister = (*StagingQuotaGateFS)(nil)
+
+	_ MD5Lister = (*StagingQuotaGateFS)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层

@@ -21,6 +21,15 @@ import (
 // 需 Capability 探测）。
 func (q *quotaLocalFS) Inner() syncpkg.FS { return q.inner }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与其它装饰器同理，
+// 漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (q *quotaLocalFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
+	if ml, ok := syncpkg.AssertMD5Lister(q.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return q.ListDir(ctx, path)
+}
+
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，等价转发。
 func (q *quotaLocalFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
 	if ss, ok := q.inner.(syncpkg.SourceStatter); ok {
@@ -148,6 +157,7 @@ var (
 	_ syncpkg.FS                  = (*quotaLocalFS)(nil)
 	_ syncpkg.WriteIfAbsent       = (*quotaLocalFS)(nil)
 	_ syncpkg.StagedPathReuse     = (*quotaLocalFS)(nil)
+	_ syncpkg.MD5Lister           = (*quotaLocalFS)(nil)
 	_ syncpkg.Mover               = (*quotaLocalFS)(nil)
 	_ syncpkg.Copier              = (*quotaLocalFS)(nil)
 	_ syncpkg.Linker              = (*quotaLocalFS)(nil)

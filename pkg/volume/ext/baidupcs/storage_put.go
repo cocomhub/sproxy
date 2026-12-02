@@ -435,7 +435,12 @@ func (s *Storage) logPhase(ctx context.Context, phase, key string, start time.Ti
 func (s *Storage) metaByExactList(ctx context.Context, key string) (*ObjectMeta, bool) {
 	dir, base := path.Split(strings.TrimSuffix(key, "/"))
 	lStart := time.Now()
-	listed, lErr := s.list(ctx, strings.TrimSuffix(dir, "/"), true)
+	// ★ 用 ListWithMD5（`ls -l` **一次**）而非 list(exactSizes=true)（逐文件 meta）。
+	// 实测（2026-12-02，234 文件目录）：后者 **41.78s**（ls + 5 批 meta，每批内部还逐文件往返），
+	// 前者 **0.44s**（快约 95 倍），且同样带 md5 + 可靠性标志。
+	// size 由 `ls -l` 给出近似值（SizeSlack 已带）—— 本函数只用于「定位该 key 的 meta 并
+	// 比对 md5 / 判可见性」，不依赖字节精确 size（精确 size 的判据在 statVisible/verify 里另有兜底）。
+	listed, lErr := s.ListWithMD5(ctx, strings.TrimSuffix(dir, "/"))
 	s.logPhase(ctx, "list", key, lStart, lErr)
 	if err := lErr; err == nil {
 		metas := listed

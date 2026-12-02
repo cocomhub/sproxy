@@ -183,6 +183,34 @@ func (f *StorageFS) ListDir(ctx context.Context, relPath string) ([]syncpkg.Entr
 	return f.listDir(ctx, relPath, true)
 }
 
+// ListDirWithMD5 是 ListDir 的**带摘要**列举（一次 `ls -l`）——见 pkg/sync.MD5Lister。
+//
+// 2026-12-02 实测（234 文件目录）：`ListDir`（逐文件 meta）**41.8s**，
+// `ListDirWithMD5`（一次 ls -l）**0.44s**（快约 95 倍），且同样带 md5 + 可靠性。
+// ⚠️ 代价：Size 是 `ls -l` 的近似值（需要字节精确 size 时走 ListDir）。
+func (f *StorageFS) ListDirWithMD5(ctx context.Context, relPath string) ([]syncpkg.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// StorageAPI 是可注入接口（测试替身未必实现该能力）⇒ 用能力断言，未实现回落 ListDir
+	// （语义正确但慢：逐文件 meta）。
+	lw, ok := f.s.(interface {
+		ListWithMD5(context.Context, string) ([]ObjectMeta, error)
+	})
+	if !ok {
+		return f.ListDir(ctx, relPath)
+	}
+	metas, err := lw.ListWithMD5(ctx, relPath)
+	if err != nil {
+		return nil, mapPCSError(err)
+	}
+	out := make([]syncpkg.Entry, 0, len(metas))
+	for _, m := range metas {
+		out = append(out, entryFromMeta(m))
+	}
+	return out, nil
+}
+
 // ListDirNames 是 ListDir 的轻量版（不逐条补精确 size）——仅供装配期只需要
 // 「名字 + 是否目录」的调用方使用（见 pkg/sync.NameLister）。
 func (f *StorageFS) ListDirNames(ctx context.Context, relPath string) ([]syncpkg.Entry, error) {
@@ -510,6 +538,9 @@ func entryFromMeta(m ObjectMeta) syncpkg.Entry {
 		e.Checksum = m.ETag
 		e.ChecksumType = "etag"
 		e.Checksums = map[string]string{"etag": m.ETag}
+		// ★ 摘要可靠性随 entry 传递（2026-12-02）：百度对分片上传对象标「(可能不正确)」，
+		// 消费方据此**不得**把该摘要当权威值（否则会把"未重算"误判成"内容不一致"）。
+		e.ChecksumUnreliable = m.MD5Unreliable
 	}
 	return e
 }

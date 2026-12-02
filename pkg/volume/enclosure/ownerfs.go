@@ -196,6 +196,27 @@ func (o *ownerFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, 
 	return entries, nil
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一路径翻译，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (o *ownerFS) ListDirWithMD5(ctx context.Context, p string) ([]syncpkg.Entry, error) {
+	ml, ok := syncpkg.AssertMD5Lister(o.FS)
+	if !ok {
+		return o.ListDir(ctx, p)
+	}
+	src, err := o.key(p)
+	if err != nil {
+		return nil, err
+	}
+	entries, lerr := ml.ListDirWithMD5(ctx, src)
+	if lerr != nil {
+		return nil, lerr
+	}
+	for i := range entries {
+		o.entry(&entries[i])
+	}
+	return entries, nil
+}
+
 func (o *ownerFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
 	src, err := o.key(p)
 	if err != nil {
@@ -516,6 +537,8 @@ var (
 
 var (
 	_ syncpkg.NameLister = (*ownerFS)(nil)
+
+	_ syncpkg.MD5Lister = (*ownerFS)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层

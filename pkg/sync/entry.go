@@ -36,6 +36,14 @@ type Entry struct {
 	// （如 LocalFS: sha256；baidupcs: sha256+md5；s3: etag+sha256）——比对方按可用
 	// 算法取交集（用户裁定：每个 entry 提供已知的所有校验和数据，便于比较）。
 	Checksums map[string]string `json:"checksums,omitempty"`
+
+	// ChecksumUnreliable 表示 Checksum/Checksums 中的摘要是**后端自述不可信**的
+	// （如百度对分片上传对象标「(可能不正确)」）。
+	//
+	// 消费方契约：不可靠摘要**不得**当权威值用于一致性判定；需要权威摘要时
+	// 走逐块对账（block_list）或重新上传后复验。为 false 时摘要仍可能是「未校验」，
+	// 即该标志只表达「已知不可靠」，不表达「已确认可靠」。
+	ChecksumUnreliable bool `json:"checksum_unreliable,omitempty"`
 }
 
 // FS 抽象文件系统操作，供 LocalFS 与后续远程传输实现。

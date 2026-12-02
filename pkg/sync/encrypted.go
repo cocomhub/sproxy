@@ -150,3 +150,13 @@ func (e *EncryptedFS) ListDirNames(ctx context.Context, path string) ([]Entry, e
 	}
 	return e.inner.ListDir(ctx, path)
 }
+
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理——
+// 装饰器**必须转发**该可选能力，否则装饰后能力丢失，消费方只能回落到昂贵的 ListDir
+// （baidupcs 逐文件 meta，234 文件实测 41.8s vs 0.44s）。
+func (e *EncryptedFS) ListDirWithMD5(ctx context.Context, path string) ([]Entry, error) {
+	if ml, ok := AssertMD5Lister(e.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return e.inner.ListDir(ctx, path)
+}

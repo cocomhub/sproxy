@@ -374,9 +374,20 @@ func (g *MetaBucketGuard) ListDirNames(ctx context.Context, p string) ([]syncpkg
 	return g.inner.ListDir(ctx, p)
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+func (g *MetaBucketGuard) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
+	if ml, ok := syncpkg.AssertMD5Lister(g.inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	return g.ListDir(ctx, path)
+}
+
 // _ 能力断言：漏转发会让上层静默降级。
 var (
 	_ syncpkg.NameLister = (*MetaBucketGuard)(nil)
+
+	_ syncpkg.MD5Lister = (*MetaBucketGuard)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层

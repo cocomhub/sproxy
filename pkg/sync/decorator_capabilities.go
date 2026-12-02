@@ -34,6 +34,9 @@ type DecoratorCapabilities interface {
 	RangeReader
 	MetaExtraUpdater
 	NameLister
+	// MD5Lister（带摘要的列举）：与 NameLister 同类只读能力 ⇒ 纳入聚合接口，
+	// 漏转发会在编译期失败（否则消费方回落 ListDir，实测慢 95 倍）。
+	MD5Lister
 	DirectURLProvider
 	BatchVerifier
 	RapidRefresher

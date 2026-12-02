@@ -105,6 +105,20 @@ func (p *PrefixFS) ListDirNames(ctx context.Context, path string) ([]Entry, erro
 	return es, err
 }
 
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理——
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测慢 95 倍）。
+func (p *PrefixFS) ListDirWithMD5(ctx context.Context, path string) ([]Entry, error) {
+	ml, ok := AssertMD5Lister(p.FS)
+	if !ok {
+		return p.ListDir(ctx, path)
+	}
+	es, err := ml.ListDirWithMD5(ctx, p.Key(path))
+	for i := range es {
+		es[i].Path = p.strip(es[i].Path)
+	}
+	return es, err
+}
+
 // Stat 返回条目（剥回前缀）。
 //
 // **视图根**（path==""）恒视为存在的目录：底层 `<prefix>` 可能尚未创建（首次 pull、
@@ -337,6 +351,8 @@ var (
 // _ 能力断言：PrefixFS 必须转发 NameLister（装配期装配在带前缀的卷上）。
 var (
 	_ NameLister = (*PrefixFS)(nil)
+
+	_ MD5Lister = (*PrefixFS)(nil)
 )
 
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层
