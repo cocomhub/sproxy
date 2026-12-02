@@ -329,7 +329,13 @@ func (c *CachedFS) loadRangeChunk(ctx context.Context, p string, ref EntryRef, d
 	c.recordMiss()
 	data, err := c.fetchSegment(ctx, p, win.Off, winEnd-win.Off)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, errShortRead) {
+			return nil, err
+		}
+		// 窗口放大短读（远端 Stat 声明的大小偏大 / 后端不校验长度）：**不落盘**（截断内容
+		// 入缓存会污染后续命中），降级为按**请求区间**精确回源——与无缓存路径同口径，
+		// 把「本来可读的读」交还给底层自己表达（fail-open）。
+		return c.fetchSegment(ctx, p, start, wantEnd-start)
 	}
 	if start < win.Off || wantEnd <= start || wantEnd > win.Off+int64(len(data)) {
 		// 窗口不变量（win.Off <= start < wantEnd <= winEnd）被破坏：不缓存，按需精确回源，
@@ -423,7 +429,15 @@ func (c *CachedFS) fetchSegment(ctx context.Context, p string, off, n int64) ([]
 	return buf, nil
 }
 
+// errShortRead 标记「底层只给了部分字节」：与真错误区分，供调用方**降级重试**而不是
+// 直接失败（见 loadRangeChunk）。
+var errShortRead = errors.New("cache: 区间读短读")
+
 // readExactly 从 open 打开的流读取恰好 n 字节（不足即错误，防静默短读）。
+//
+// 短读同时携带 `errShortRead` 哨兵：窗口读放大（按窗口而非请求区间回源）遇到「Stat 声明
+// 偏大 / 后端不校验长度」时会短读，调用方据此**降级为按请求区间精确回源**——否则本来
+// 可读的读会被缓存层放大成失败（违反 fail-open 契约，2026-12-02 实测）。
 func readExactly(open func() (io.ReadCloser, error), n int64, p string) ([]byte, error) {
 	rc, err := open()
 	if err != nil {
@@ -432,7 +446,7 @@ func readExactly(open func() (io.ReadCloser, error), n int64, p string) ([]byte,
 	defer func() { _ = rc.Close() }()
 	buf := make([]byte, n)
 	if _, rerr := io.ReadFull(rc, buf); rerr != nil {
-		return nil, fmt.Errorf("cache: 区间读 %q 未读满 %d 字节: %w", p, n, rerr)
+		return nil, fmt.Errorf("cache: 区间读 %q 未读满 %d 字节: %w", p, n, errors.Join(rerr, errShortRead))
 	}
 	return buf, nil
 }
