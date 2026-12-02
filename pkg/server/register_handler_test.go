@@ -1065,12 +1065,13 @@ func TestNonceEndpoint_PoolCap(t *testing.T) {
 	hh, _, _ := newRegisterHandlers(t, nil, func(c *Config) { c.Registration.ForceTOTP = true })
 	h := hh.Handler()
 
-	// 注入严格递增时钟（handler 装配后、连发 nonce 前；serveNonce→nonceHandler→
-	// addFor 走同一 pool 实例 hh.totpNoncePool）。每签一个 nonce tick+1ms，expiresAt
+	// **构造注入**严格递增时钟（连发 nonce 前替换整个 pool 实例；handler 经
+	// h.totpNoncePool 取用 ⇒ 替换后立即生效）。每签一个 nonce tick+1ms，expiresAt
 	// 严格递增且互不相同 → 池满淘汰 min-expiresAt 对最老的 first 完全确定。
+	// 用替换实例而非运行期 Set*：后者是并发不安全的 seam（AGENTS 7b）。
 	base := time.Now().Truncate(time.Second)
 	tick := 0
-	hh.totpNoncePool.SetClock(func() time.Time {
+	hh.totpNoncePool = newTotpNoncePool(func() time.Time {
 		tt := base.Add(time.Duration(tick) * time.Millisecond)
 		tick++
 		return tt

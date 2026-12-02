@@ -61,21 +61,20 @@ type totpNoncePool struct {
 }
 
 // newTotpNoncePool 创建 nonce 池（生产上限 maxTotpNoncePool、TTL 60s）。
-func newTotpNoncePool() *totpNoncePool {
+//
+// clock 是**构造注入**的时钟（nil = time.Now）。测试用严格递增时钟让每个 nonce 的
+// expiresAt 互不相同，使「池满淘汰最旧」的断言确定。
+//
+// 为什么不在装配后 Set*（2026-12 债务清理）：运行期替换字段是并发不安全的 seam，
+// 且与 AGENTS 7b「测试注入走构造、不做运行期 Set*」相违；构造注入后测试直接替换
+// 整个 pool 实例（同包可访问字段）即可，语义等价且无并发窗口。
+func newTotpNoncePool(clock func() time.Time) *totpNoncePool {
 	return &totpNoncePool{
-		m:   make(map[string]totpNonceEntry),
-		max: maxTotpNoncePool,
-		ttl: totpNonceTTL,
+		m:     make(map[string]totpNonceEntry),
+		max:   maxTotpNoncePool,
+		ttl:   totpNonceTTL,
+		nowFn: clock,
 	}
-}
-
-// SetClock 注入池时钟（测试用）：默认 nil → time.Now。仿 Ring.SetNow 模式——先建的
-// totpNoncePool 在 handler 装配后注入，使随后所有 addFor/obtain 的 now 从该时钟取，
-// 测试可注入严格递增时钟让每个 nonce 的 expiresAt 互不相同（池满淘汰断言才确定）。
-func (p *totpNoncePool) SetClock(fn func() time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.nowFn = fn
 }
 
 // add 打入一个来源 IP 绑定的 nonce，返回其过期时间。超过池上限时淘汰最旧条目

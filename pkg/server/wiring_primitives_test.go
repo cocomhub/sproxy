@@ -25,10 +25,9 @@ import (
 // 首 admin 单槽、过期回收、失败计数回收、HashMap 上限淘汰最旧。
 func TestTOTPPendingTable_Lifecycle(t *testing.T) {
 	t.Parallel()
-	tbl := newTotpPendingTable()
 	base := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	now := base
-	tbl.SetClock(func() time.Time { return now })
+	tbl := newTotpPendingTable(func() time.Time { return now })
 
 	if ok, conflict := tbl.Add("ak1", "alice", []byte("s1"), false); !ok || conflict {
 		t.Fatalf("首次插入应成功: ok=%v conflict=%v", ok, conflict)
