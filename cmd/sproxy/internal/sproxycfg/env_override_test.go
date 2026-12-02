@@ -54,10 +54,10 @@ func scalarLeaves(t reflect.Type, prefix string, out *[]leafField, depth int) {
 	if depth > 12 {
 		return
 	}
-	byteSizeType := reflect.TypeOf(config.ByteSize(0))
-	durationType := reflect.TypeOf(time.Duration(0))
-	for i := range t.NumField() {
-		f := t.Field(i)
+	byteSizeType := reflect.TypeFor[config.ByteSize]()
+	durationType := reflect.TypeFor[time.Duration]()
+	for f := range t.Fields() {
+		f := f
 		if !f.IsExported() {
 			continue
 		}
@@ -96,7 +96,7 @@ func envName(path string) string {
 func lookupByPath(t *testing.T, v reflect.Value, path string) reflect.Value {
 	t.Helper()
 	cur := v
-	for _, seg := range strings.Split(path, ".") {
+	for seg := range strings.SplitSeq(path, ".") {
 		for cur.Kind() == reflect.Pointer {
 			if cur.IsNil() {
 				t.Fatalf("路径 %q: 中途遇到 nil 指针", path)
@@ -129,8 +129,8 @@ func lookupByPath(t *testing.T, v reflect.Value, path string) reflect.Value {
 // 不可能等于默认值的标记值。
 func envValueFor(t *testing.T, leaf leafField, def reflect.Value) string {
 	t.Helper()
-	byteSizeType := reflect.TypeOf(config.ByteSize(0))
-	durationType := reflect.TypeOf(time.Duration(0))
+	byteSizeType := reflect.TypeFor[config.ByteSize]()
+	durationType := reflect.TypeFor[time.Duration]()
 	switch leaf.Type {
 	case byteSizeType:
 		return "17MiB" // 17825792，与任何常见默认值都不同
@@ -168,8 +168,8 @@ func envValueFor(t *testing.T, leaf leafField, def reflect.Value) string {
 
 // assertLeafMatches 比较实际值与期望（按 kind 分派，避免 interface{} 比较的类型陷阱）。
 func assertLeafMatches(actual reflect.Value, leaf leafField, env string) bool {
-	byteSizeType := reflect.TypeOf(config.ByteSize(0))
-	durationType := reflect.TypeOf(time.Duration(0))
+	byteSizeType := reflect.TypeFor[config.ByteSize]()
+	durationType := reflect.TypeFor[time.Duration]()
 	switch leaf.Type {
 	case byteSizeType:
 		return int64(actual.Interface().(config.ByteSize)) == 17*1024*1024
@@ -211,7 +211,7 @@ func parseFloatString(s string) (float64, error) {
 func TestEnvOverridesEveryConfigField(t *testing.T) {
 	// 不能用 t.Parallel：t.Setenv 禁止并行（R18 已由 t.Setenv 豁免串行登记）。
 	var leaves []leafField
-	scalarLeaves(reflect.TypeOf(config.Config{}), "", &leaves, 0)
+	scalarLeaves(reflect.TypeFor[config.Config](), "", &leaves, 0)
 	if len(leaves) < 250 {
 		t.Fatalf("只收集到 %d 个标量字段（期望 >=250）：扫描面被改窄，本门禁会静默空转", len(leaves))
 	}

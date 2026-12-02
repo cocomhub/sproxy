@@ -83,10 +83,7 @@ func render(t *testing.T, tpl string, values map[string]any) string {
 	out, _ := r.renderBlock(tpl, 0)
 	if strings.Contains(out, "{{") {
 		idx := strings.Index(out, "{{")
-		end := idx + 100
-		if end > len(out) {
-			end = len(out)
-		}
+		end := min(idx+100, len(out))
 		t.Fatalf("渲染结果仍残留模板标记（语法未被支持）：%q", out[idx:end])
 	}
 	return out
@@ -398,7 +395,7 @@ func (r *renderer) evalExpr(expr string) any {
 	case strings.HasPrefix(expr, "not "):
 		return !r.truthy(r.evalExpr(strings.TrimPrefix(expr, "not ")))
 	case strings.HasPrefix(expr, "and "):
-		for _, p := range strings.Fields(strings.TrimPrefix(expr, "and ")) {
+		for p := range strings.FieldsSeq(strings.TrimPrefix(expr, "and ")) {
 			if !r.truthy(r.evalExpr(p)) {
 				return false
 			}
@@ -416,7 +413,7 @@ func (r *renderer) evalExpr(expr string) any {
 // lookupValues 按点分路径取值（含 `.` 表示当前块）。
 func lookupValues(root map[string]any, path string) any {
 	var cur any = root
-	for _, seg := range strings.Split(path, ".") {
+	for seg := range strings.SplitSeq(path, ".") {
 		if seg == "" {
 			continue
 		}

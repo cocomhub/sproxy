@@ -50,7 +50,7 @@ const envPrefix = "SPROXY_"
 // 导出是为了让测试与实现共用同一份「哪些键支持 env」的定义，避免两处漂移；
 // 测试另用独立反射遍历做覆盖校验（防止本函数自己漏键）。
 func EnvKeyPaths() []string {
-	leaves := scalarLeavesOf(reflect.TypeOf(config.Config{}), "")
+	leaves := scalarLeavesOf(reflect.TypeFor[config.Config](), "")
 	out := make([]string, 0, len(leaves))
 	for _, l := range leaves {
 		out = append(out, l.path)
@@ -81,10 +81,10 @@ func collectScalarLeaves(t reflect.Type, prefix string, out *[]leafField, depth 
 	if depth > 16 {
 		return
 	}
-	byteSizeType := reflect.TypeOf(config.ByteSize(0))
-	durationType := reflect.TypeOf(time.Duration(0))
-	for i := range t.NumField() {
-		f := t.Field(i)
+	byteSizeType := reflect.TypeFor[config.ByteSize]()
+	durationType := reflect.TypeFor[time.Duration]()
+	for f := range t.Fields() {
+		f := f
 		if !f.IsExported() {
 			continue
 		}
