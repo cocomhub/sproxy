@@ -47,6 +47,9 @@ func Default() *Config {
 			SampleRatio:  1.0,
 			OTLPEndpoint: "",
 		},
+		// TLS 默认开启（**安全默认**，非「能力默认」）：明文 HTTP 会让凭据/内容裸奔，
+		// 故这里违反 AGENTS 7c「bool 默认 false」的一般规则是**经人工确认的例外**。
+		// 需要明文时显式 `tls.enabled: false`（README 的 `--no-tls`）。
 		TLS: TLSConfig{
 			Enabled: true,
 			AutoTLS: true,
@@ -80,6 +83,8 @@ func Default() *Config {
 				CacheTTL: 30 * time.Second, // decrypt 缓存默认 30s（viper 零值歧义：<=0 回落 30s，config 不可关缓存）
 			},
 		},
+		// Web.Tunnel 默认开（浏览器经隧道调用核心 API）；关闭会让 Web UI 失去后端通道，
+		// 属「默认开启的基础通道」⇒ 同 TLS，视为经确认的 7c 例外。
 		Web: WebConfig{
 			Tunnel: true,
 		},
@@ -140,6 +145,9 @@ func Default() *Config {
 			// Hybrid.AutoDelete 默认 true（2026-10-05 修正：与 config.go 注释一致）——
 			// 免费账号仅 6GB，下载后必须永久删转存释放空间；idempotent 复用只删
 			// 「Pack From Shared」restore 副本（NH-P1 加固），不会误删用户自有文件。
+			// AutoDelete 默认 true（**外部额度约束**）：免费 PikPak 账号仅 6GB，下载后必须
+			// 永久删转存以释放空间；idempotent 复用只删「Pack From Shared」restore 副本，
+			// 不误删用户自有文件。属经确认的 7c 例外（若改 false 会导致免费账号空间耗尽）。
 			Hybrid: PikpakHybridConfig{
 				AutoDelete: true,
 				// ChunkSize 0 = **自适应**：按总大小取满足「chunk 数 ≤ 20 行」的最小 2^k MiB
