@@ -5861,3 +5861,67 @@ func TestV2Parity_SyncConflictsPanelWorks(t *testing.T) {
 		t.Fatalf("未发出冲突裁决请求（v1 有、v2 缺的功能）")
 	}
 }
+
+// TestV2Parity_SelectionClearEntry 锁「全选后必须有一键取消选择」。
+//
+// 背景（2026-12-01 v1↔v2 入口对照）：v1 有 `#batch-toolbar` 的「取消选择」按钮，
+// v2 此前**没有任何清空入口** —— 用户按 Ctrl+A 全选 200 个文件后，只能逐个取消，
+// 或者去点表头那个全选框（小屏滚动后它不在视野内）。
+//
+// 判据：
+//  1. 全选后出现选择工具条，显示「已选 N 项」；
+//  2. 点「取消选择」⇒ 选中数归零、工具条消失、全选框取消勾选。
+func TestV2Parity_SelectionClearEntry(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	for _, n := range []string{"sel1.txt", "sel2.txt"} {
+		if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+			Name: n, MimeType: "text/plain", Buffer: []byte("x"),
+		}}); err != nil {
+			t.Fatalf("上传 %s: %v", n, err)
+		}
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => document.querySelectorAll('#v2-file-body tr').length >= 2`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("文件数不足: %v", err)
+	}
+
+	// ① 全选 ⇒ 工具条出现且计数正确
+	if _, err := page.Evaluate(`() => { const a = document.getElementById('v2-select-all'); a.checked = true; a.dispatchEvent(new Event('change', { bubbles: true })); }`, nil); err != nil {
+		t.Fatalf("全选: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => { const b = document.getElementById('v2-sel-bar'); const c = document.getElementById('v2-sel-count');
+			return b && !b.hidden && c && /[0-9]/.test(c.textContent || ''); }`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("全选后未出现选择工具条（v1 有「取消选择」入口，v2 此前缺）: %v", err)
+	}
+
+	// ② 点「取消选择」⇒ 归零
+	if err := page.Locator("#v2-sel-clear").Click(); err != nil {
+		t.Fatalf("点取消选择: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => { const b = document.getElementById('v2-sel-bar'); const a = document.getElementById('v2-select-all');
+			return b && b.hidden && a && !a.checked; }`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("取消选择后工具条未消失 / 全选框未取消: %v", err)
+	}
+	checked, _ := page.Evaluate(`() => document.querySelectorAll('#v2-file-body .cb:checked').length`, nil)
+	if n, ok := checked.(float64); ok && n != 0 {
+		t.Fatalf("取消选择后仍有 %v 行被勾选", n)
+	}
+}

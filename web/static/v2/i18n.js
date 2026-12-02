@@ -1096,6 +1096,10 @@
     "暂无未解决冲突": "No unresolved conflicts",
     "同步时自动合并失败的文件会出现在这里。": "Files that failed automatic merge during sync appear here.",
     "冲突": "Conflict",
+    "已选 ": "Selected: ",
+    "  项": " items",
+    "已选": "Selected",
+    "取消选择": "Clear selection",
   };
 
   /**

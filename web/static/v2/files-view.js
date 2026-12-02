@@ -203,6 +203,11 @@
     if (all) { all.checked = n > 0 && n === state.files.length; }
     var count = el('v2-count');
     if (count) { count.textContent = countText(n); }
+    // 选择工具条：有选中项时出现，并给出「取消选择」入口（v1 有、v2 此前缺）。
+    var bar = el('v2-sel-bar');
+    if (bar) { bar.hidden = n === 0; }
+    var selCount = el('v2-sel-count');
+    if (selCount) { selCount.textContent = n > 0 ? ('已选 ' + n + ' 项') : ''; }
     badge('files', state.files.length);
     renderSortMarks();
   }
@@ -491,6 +496,18 @@
         if (!cb) { return; }
         var name = cb.getAttribute('data-name');
         if (cb.checked) { state.selected[name] = true; } else { delete state.selected[name]; }
+        syncSelection();
+      });
+    }
+    var selClear = el('v2-sel-clear');
+    if (selClear) {
+      selClear.addEventListener('click', function () {
+        state.selected = Object.create(null);
+        Array.prototype.forEach.call(document.querySelectorAll('#v2-file-body .cb'), function (cb) {
+          cb.checked = false;
+        });
+        var allBox = el('v2-select-all');
+        if (allBox) { allBox.checked = false; }
         syncSelection();
       });
     }
