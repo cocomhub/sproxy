@@ -107,16 +107,13 @@ func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 			Volume: a.volume, LogicalVolume: a.logicalVolume, Path: a.path, Size: a.size,
 			Entries: a.entries, Unresolved: len(a.unresolved),
 		}
-		var covered int64
-		for _, p := range a.pieces {
-			covered += p.length
-		}
-		if covered > a.size {
-			covered = a.size
-		}
+		// **并集口径**（与单文件网格一致）：piece 之间可能重叠（整文件条目 + 后续窗口回填），
+		// 直接长度相加会虚高（生产实测列表 337411861 B vs 网格 337408781 B；极端可超文件大小，
+		// 旧实现靠 `min(covered,size)` 掩盖）。复用 progressgrid 的合并逻辑，保证两种视图同源。
+		covered := unionBytes(a.pieces, a.size)
 		view.CachedBytes = covered
 		if a.size > 0 {
-			view.CoverageBP = int(covered * 10000 / a.size)
+			view.CoverageBP = min(int(covered*10000/a.size), 10000)
 		}
 		files = append(files, view)
 	}
@@ -249,6 +246,21 @@ func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, vo
 }
 
 // mergeCacheFileAgg 把同键聚合合并（pieces/entries/unresolved 累加，size 取最大）。
+// unionBytes 返回各 piece 覆盖的**并集**字节数（与网格同口径，重叠只算一次）。
+//
+// 与网格实现共用 `progressgrid.Builder`（同一份合并/裁剪逻辑），避免两处口径漂移：
+// 列表与网格是同一份缓存的两种视图，数字必须相等。
+func unionBytes(pieces []cachePiece, size int64) int64 {
+	if len(pieces) == 0 {
+		return 0
+	}
+	b := progressgrid.New(size, max(size, 1))
+	for _, p := range pieces {
+		b.SetRange(p.logicalOffset, p.length, "", nil)
+	}
+	return b.Finish().Covered
+}
+
 func mergeCacheFileAgg(byKey map[string]*cacheFileAgg, a *cacheFileAgg) {
 	key := a.logicalVolume + "\x00" + a.path
 	cur, ok := byKey[key]
