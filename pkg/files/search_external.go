@@ -26,6 +26,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -65,6 +66,24 @@ func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLi
 	if vs == nil || lister == nil {
 		return nil
 	}
+	candidates := s.externalVolumeCandidates(vs, owner, volFilter)
+	if len(candidates) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, searchExternalTimeout)
+	defer cancel()
+
+	hits := s.collectExternalHits(ctx, lister, owner, qLower, candidates, seenDirs)
+	if hits.truncated {
+		s.rt.logger().Warn("外部卷搜索达到上限，结果被截断",
+			"owner", normalizeOwner(owner), "entries", hits.used, "max_entries", searchExternalMaxEntries)
+	}
+	return hits.files
+}
+
+// externalVolumeCandidates 返回本次搜索要遍历的**外部卷**（ACL 视图 ∩ 可选 ?volume= 过滤，
+// 并排除本地卷——本地卷由 searchIndex 覆盖）。
+func (s *Service) externalVolumeCandidates(vs VolumeSet, owner, volFilter string) []volume.Volume {
 	vols := volume.AllowedVolumes(vs.All(), owner)
 	if volFilter != "" {
 		v, ok := vs.ByName(volFilter)
@@ -73,28 +92,109 @@ func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLi
 		}
 		vols = []volume.Volume{v}
 	}
-	ctx, cancel := context.WithTimeout(ctx, searchExternalTimeout)
-	defer cancel()
-
-	budget := &searchBudget{max: searchExternalMaxEntries}
-	var out []FileInfo
+	out := make([]volume.Volume, 0, len(vols))
 	for _, v := range vols {
 		if vs.HasLocalRoot(v.Name) {
 			continue // 本地卷由 searchIndex 覆盖
 		}
-		if budget.truncated {
-			break
-		}
-		s.walkVolumeView(ctx, lister, v.Name, owner, "", qLower, 0, seenDirs, budget, &out)
-	}
-	if budget.truncated {
-		s.rt.logger().Warn("外部卷搜索达到上限，结果被截断",
-			"owner", normalizeOwner(owner), "entries", budget.used, "max_entries", searchExternalMaxEntries)
+		out = append(out, v)
 	}
 	return out
 }
 
+// volumeHits 是单卷遍历结果（并行任务的产出单元）。
+type volumeHits struct {
+	files     []FileInfo
+	used      int
+	truncated bool
+}
+
+// externalHits 是合并后的最终结果（files 已按全局预算截断）。
+type externalHits struct {
+	files     []FileInfo
+	used      int
+	truncated bool
+}
+
+// collectExternalHits **并行**遍历各外部卷并串行合并。
+//
+// 为什么可以并行：卷之间互相独立（各自的目录树与列举调用），这是唯一无共享递归状态的
+// 并行点；每卷用自己的 `searchBudget` 与 `seenDirs` 副本，因此 `walkVolumeView` 的串行
+// 语义完全不变（零行为差异）。并发上限复用 `listVolumeConcurrency`（与 list 路径 P0.2 同口径）。
+func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewLister,
+	owner, qLower string, vols []volume.Volume, seenDirs map[string]bool,
+) externalHits {
+	results := make([]volumeHits, len(vols))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, listVolumeConcurrency)
+	for i, v := range vols {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return // 超时/取消：留空结果
+			}
+			defer func() { <-sem }()
+			results[i] = s.walkOneVolume(ctx, lister, v.Name, owner, qLower, seenDirs)
+		}()
+	}
+	wg.Wait()
+	return mergeVolumeHits(results, seenDirs)
+}
+
+// walkOneVolume 遍历单个外部卷（独立 budget + seenDirs 副本，无并发共享）。
+func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
+	vol, owner, qLower string, seenDirs map[string]bool,
+) volumeHits {
+	b := &searchBudget{max: searchExternalMaxEntries}
+	seen := make(map[string]bool, len(seenDirs))
+	for k := range seenDirs {
+		seen[k] = true
+	}
+	var out []FileInfo
+	s.walkVolumeView(ctx, lister, vol, owner, "", qLower, 0, seen, b, &out)
+	return volumeHits{files: out, used: b.used, truncated: b.truncated}
+}
+
+// mergeVolumeHits 按卷顺序**串行**合并（确定性：目录去重先到先得），并对条目做**全局**
+// 预算截断（各卷预算独立，合并后才真正受 searchExternalMaxEntries 约束）。
+func mergeVolumeHits(results []volumeHits, seenDirs map[string]bool) externalHits {
+	var out externalHits
+	for _, r := range results {
+		if out.truncated {
+			break
+		}
+		mergeOneVolumeHits(&out, r, seenDirs)
+		if r.truncated {
+			out.truncated = true
+		}
+	}
+	return out
+}
+
+// mergeOneVolumeHits 把单卷结果并入 out（目录按全路径去重；触达全局预算即置 truncated）。
+func mergeOneVolumeHits(out *externalHits, r volumeHits, seenDirs map[string]bool) {
+	for _, f := range r.files {
+		if out.used >= searchExternalMaxEntries {
+			out.truncated = true
+			return
+		}
+		if f.IsDir {
+			if seenDirs[f.Name] {
+				continue
+			}
+			seenDirs[f.Name] = true
+		}
+		out.used++
+		out.files = append(out.files, f)
+	}
+}
+
 // walkVolumeView 递归列举一个外部卷目录并收集命中项（深度/预算受限）。
+// 注意：本函数自身**串行**（同一卷内逐目录下探）；跨卷并发由 searchExternalVolumes
+// 的有界并发承担（复用 listVolumeConcurrency，与 list 路径的 P0.2 同一口径）。
 func (s *Service) walkVolumeView(ctx context.Context, lister VolumeViewLister,
 	vol, owner, dir, qLower string, depth int, seenDirs map[string]bool,
 	budget *searchBudget, out *[]FileInfo,
