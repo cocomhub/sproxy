@@ -358,11 +358,14 @@
         var meta = pg.pageMeta({ groups: page, total: body ? body.total : undefined }, 'groups', before);
         if (!meta.hasTotal) { meta.hasMore = pg.inferHasMore(meta.pageCount, PAGE_GROUPS); }
         state.groupMeta = meta;
-        renderGroups();
+        renderGroups();   // 内部按 rows 数量恢复空态可见性（失败态掩盖会被这里重置）
       })
       .catch(function (e) {
         var info = errInfo(e, '任务组加载');
         setGroupState('error', info.text, info.tech);
+        // 失败 ≠ 没有：隐藏空态（否则「任务组加载失败」与「暂无任务组」两个矛盾结论并存，
+        // 实测 transfer 页 500 时就是这样）。
+        if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-grp-empty').unknown(); }
       });
   }
 
