@@ -404,22 +404,31 @@ func TestCacheRangeSummary_PartialCellsReportExactFilledSpan(t *testing.T) {
 	}
 }
 
-// TestCacheRangeSummary_UsesRefsForMidCellData 锁定「格中间命中」的精确报告：
-// 服务端按物理片段登记 refs（格内相对偏移），摘要必须用它而不是假定前缀填充。
+// TestCacheRangeSummary_PrefersAuthoritativeSpans 锁定「格中间命中」的正确报告路径：
+// 服务端 `grid.spans` 是唯一权威逻辑区间；`cell.refs[].offset` 是**物理内偏移**，
+// 绝不可当逻辑偏移用（否则会算出完全错误的区间）。
 //
-// 场景：8 MiB 文件的第 1 格（4–8 MiB）只有一段 1 MiB 命中落在 5–6 MiB（典型：secretdata
-// 按 blocklet 落盘，读窗口内只有部分 blocklet 被写入缓存）。
-func TestCacheRangeSummary_UsesRefsForMidCellData(t *testing.T) {
+// 场景：8 MiB 文件的第 1 格（4–8 MiB）只有 1 MiB 命中落在 5–6 MiB（secretdata 按
+// blocklet 落盘时，命中位置与格起点无关）。
+func TestCacheRangeSummary_PrefersAuthoritativeSpans(t *testing.T) {
 	t.Parallel()
 	const mib = int64(1 << 20)
 	c := gridCell(1, 4*mib, 4*mib, mib, "partial")
-	c.Refs = []cacheGridRef{{Volume: "mydisk", Path: "blob", Offset: mib, Length: mib}}
-	got := cacheRangeSummary([]cacheGridCell{c})
+	// 物理偏移故意取一个与逻辑坐标无关的值：要证明它**不被**当作逻辑偏移使用。
+	c.Refs = []cacheGridRef{{Volume: "mydisk", Path: "blob", Offset: 99 * mib, Length: mib}}
+
+	// 有权威 spans ⇒ 精确报告 5–6 MiB。
+	got := cacheRangeSummary([]cacheGridCell{c}, []cacheGridSpan{{Start: 5 * mib, End: 6 * mib}})
 	if !strings.Contains(got, "5.0 MiB–6.0 MiB") {
-		t.Fatalf("应按 refs 报告格中间的 1 MiB 区间：%q", got)
+		t.Fatalf("应按权威 spans 报告格中间的 1 MiB 区间：%q", got)
 	}
-	if strings.Contains(got, "4.0 MiB") {
-		t.Fatalf("不得把未填充的格前缀算成已缓存：%q", got)
+	// 无权威 spans ⇒ 退化为格前缀近似（4–5 MiB），**绝不能**出现 99 MiB 的假区间。
+	fallback := cacheRangeSummary([]cacheGridCell{c})
+	if strings.Contains(fallback, "99.0 MiB") || strings.Contains(fallback, "103.0 MiB") {
+		t.Fatalf("不得把 refs 的物理偏移当作逻辑偏移：%q", fallback)
+	}
+	if !strings.Contains(fallback, "4.0 MiB–5.0 MiB") {
+		t.Fatalf("无权威 spans 时应退化为格前缀近似：%q", fallback)
 	}
 }
 

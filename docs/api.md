@@ -1916,6 +1916,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
    "cells": [{"index": 0, "offset": 0, "length": 4194304, "filled": 4194304, "state": "done",
      "refs": [{"volume": "mydisk", "path": "s/ab/cd/9f8e…", "offset": 0, "length": 4194304,
        "kind": "window", "state": "clean"}]}],
+   "spans": [{"start": 0, "end": 4194304}],
    "truncated": false},
  "unresolved": [{"physical": "s/zz/yy/deadbeef", "reason": "meta_missing"}]}
 ```
@@ -1923,7 +1924,12 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 单元状态：`done`（整格覆盖）/ `partial`（已完成但未填满，`filled/length` 为填充比例）/
   `pending`（未缓存）/ `active` / `failed` / `skipped` / `unknown`（未解析）；
 - 单元上限 8192：超过时服务端**自动放大** `basis`（2× 递增）并置 `truncated=true`；
-- `refs` 是物理落点（卷 + 路径 + 物理区间 + 形态/状态），供 UI 展示「逻辑区间 ↔ 物理位置」；
+- **`spans` 是「已缓存逻辑字节区间」的权威口径**（升序、已合并相邻，`[start,end)`）：
+  `filled` 只有字节数、**丢失位置**（格中间命中与前缀命中不可区分），而 `refs[].offset` 是
+  **物理内偏移**（与逻辑坐标不同坐标系）⇒ 客户端不得用这两者推算已缓存区间。
+  服务端不给 `spans` 时客户端只能退化为「格前缀已填 `filled` 字节」的近似；
+- `refs` 是物理落点（卷 + 路径 + **物理**区间 + 形态/状态），供 UI 展示「逻辑区间 ↔ 物理位置」；
+  **其中的 `offset` 不是逻辑偏移**，不能用来合并「已缓存区间」；
 - `unresolved[].reason` ∈ `meta_missing` / `too_many_candidates` / `ambiguous` / `not_found`；
 - 文件不在缓存中 ⇒ `404`；缺参数 ⇒ `400`。
 

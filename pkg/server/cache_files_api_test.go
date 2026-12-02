@@ -192,6 +192,11 @@ func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
 	if c0.Refs[0].Volume != testBlobVolume || c0.Refs[0].Path != "s/ab/cd/good" || c0.Refs[0].Kind != "window" {
 		t.Fatalf("cell0.ref = %+v", c0.Refs[0])
 	}
+	// **权威 spans**：已缓存的逻辑字节区间必须由服务端给出（客户端无法从 filled/refs 还原：
+	// filled 丢位置、refs.offset 是物理偏移）。
+	if len(resp.Grid.Spans) != 1 || resp.Grid.Spans[0].Start != 0 || resp.Grid.Spans[0].End != 4<<20 {
+		t.Fatalf("grid.spans = %+v，期望 [{0, 4MiB}]", resp.Grid.Spans)
+	}
 	// 未解析条目（不同容器）不进入该文件的网格，但会在文件聚合行里计数。
 	if len(resp.Unresolved) != 0 {
 		t.Fatalf("该文件不应含未解析条目：%+v", resp.Unresolved)
