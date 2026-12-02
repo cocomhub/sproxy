@@ -33,19 +33,14 @@ spec:
         - name: sproxy
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-              ephemeral-storage: 512Mi
-            limits:
-              cpu: 2
-              memory: 1Gi
-              ephemeral-storage: 2Gi
           ports:
             - name: http
               containerPort: 18083
           env:
+            # 探针 scheme 与进程监听必须同源：由 chart 的 tls.enabled 统一驱动
+            # （用户在 .Values.env 里显式覆盖 SPROXY_TLS_ENABLED 时后写者生效）。
+            - name: SPROXY_TLS_ENABLED
+              value: {{ .Values.tls.enabled | quote }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -68,6 +63,9 @@ spec:
             httpGet:
               path: /healthz
               port: http
+              # scheme 必须跟随 tls.enabled：配置为空时 tls.enabled 默认 true（自签证书），
+              # 探针若用 HTTP 打 TLS 口会得到 400 ⇒ liveness 恒失败 ⇒ CrashLoopBackOff（实测）。
+              scheme: {{ if .Values.tls.enabled }}HTTPS{{ else }}HTTP{{ end }}
             initialDelaySeconds: {{ .Values.probe.initialDelaySeconds }}
             periodSeconds: {{ .Values.probe.periodSeconds }}
             timeoutSeconds: {{ .Values.probe.timeoutSeconds }}
@@ -76,6 +74,7 @@ spec:
             httpGet:
               path: /readyz
               port: http
+              scheme: {{ if .Values.tls.enabled }}HTTPS{{ else }}HTTP{{ end }}
             initialDelaySeconds: {{ .Values.probe.initialDelaySeconds }}
             periodSeconds: {{ .Values.probe.periodSeconds }}
             timeoutSeconds: {{ .Values.probe.timeoutSeconds }}
