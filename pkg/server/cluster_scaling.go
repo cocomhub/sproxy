@@ -70,6 +70,12 @@ func (r *NodeRegistry) Join(ctx context.Context, nodeID, role string) error {
 }
 
 // SetStatus 更新节点状态（状态机校验非法跳转）。
+//
+// ⚠️ 当前**无生产触发路径**（2026-12 接线审计）：join 时直接 CAS `joining → active`，
+// 之后没有任何代码把节点置为 `draining`（优雅下线）或 `leaving`（真正离开）——既无运维
+// API，也未在关闭流程调用。因此该方法目前**只被测试使用**，生产节点的 status 恒为 active，
+// `draining`/`leaving` 这两个值（docs/api.md 的 `GET /api/cluster/nodes` 声称可返回）
+// 永远不会出现。待定触发方式后接线；已登记 docs/roadmap.md §10.1。
 func (r *NodeRegistry) SetStatus(ctx context.Context, nodeID, status string) error {
 	key := r.prefix + nodeID
 	data, err := r.st.Get(ctx, key)
