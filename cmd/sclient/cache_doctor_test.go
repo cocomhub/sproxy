@@ -30,6 +30,21 @@ func TestRenderCacheDoctor(t *testing.T) {
 			want: "仍有 5 个空目录 / 2 个 staging 残留",
 		},
 		{
+			// 生产实测形态：收敛后只剩结构锚点（`.sproxy-staging/<卷>` 等）⇒ 必须说「干净」，
+			// 不能说「还有残留、重启会回收」（否则运维会反复重启且永远等不到变化）。
+			name: "只剩结构锚点",
+			resp: cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
+				Entries: 109, Files: 109, EmptyDirs: 2, AnchorEmptyDirs: 2}},
+			want: "仅有 2 个**结构锚点**空目录",
+		},
+		{
+			// 锚点 + 真残留共存 ⇒ 只报真残留数（锚点不参与「会回收」的计数）。
+			name: "锚点与真残留共存",
+			resp: cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
+				Entries: 3, Files: 3, EmptyDirs: 6, AnchorEmptyDirs: 2}},
+			want: "仍有 4 个空目录",
+		},
+		{
 			name: "有孤儿文件",
 			resp: cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
 				Entries: 3, Files: 5, OrphanFiles: 2}},

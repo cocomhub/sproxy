@@ -37,6 +37,13 @@ type FSStat struct {
 	Dirs int `json:"dirs"`
 	// EmptyDirs 是**空目录**数。收敛后应只剩结构锚点（`<卷名>/`、`.sproxy-*/<卷名>/`）。
 	EmptyDirs int `json:"empty_dirs"`
+	// AnchorEmptyDirs 是其中**结构锚点**的空目录数（卷段与命名空间段：被「卷是否存在」
+	// 「保留前缀」逻辑引用，设计上永不删除）。
+	//
+	// 为什么单列：`EmptyDirs > 0` 时运维无法判断「是不是还有残留该清」——生产实测收敛后仍报
+	// 「2 个空目录」，其实两个都是锚点（`.sproxy-staging/.sproxy-parts`、`.sproxy-staging/mydisk`），
+	// 反复重启也不会消失。有了这一列，结论行才能说「只剩锚点（正常）」而不是误导人去重启。
+	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
 	// StagingFiles 是 `.sproxy-staging/` 下残留的中间文件数（正常应接近 0：上传结束即删）。
 	StagingFiles int `json:"staging_files"`
 	// OrphanFiles 是「盘上文件数 - 状态库条目数」（负数表示状态库记录了盘上没有的文件）。
@@ -155,7 +162,19 @@ func (w *fsStatWalker) countDir(rel string) {
 	w.st.Dirs++
 	if empty, ok := w.dirEmpty(rel); ok && empty {
 		w.st.EmptyDirs++
+		if isAnchorDir(rel) {
+			w.st.AnchorEmptyDirs++
+		}
 	}
+}
+
+// isAnchorDir 报告目录是否处在**保留层级**（低于等于 pruneKeepSegments 的段数）。
+//
+// 与 prune.go 的保留规则**同源**（复用 pruneKeepSegments/pruneMayRemove）：凡
+// `pruneMayRemove` 判定「已到保留层级」的目录，就是设计上永不删除的锚点。
+func isAnchorDir(rel string) bool {
+	rel = filepathToSlash(rel)
+	return !pruneMayRemove(rel, pruneKeepSegments(rel))
 }
 
 // hasReservedNamePrefix 报告名字是否以内部保留前缀开头（`.sproxy-`，大小写不敏感）。

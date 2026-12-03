@@ -23,15 +23,16 @@ import (
 
 // cacheDoctorDisk 是单盘统计（与 `pkg/volume/cache.FSStat` 的 JSON 字段同名）。
 type cacheDoctorDisk struct {
-	Index        int    `json:"index"`
-	Root         string `json:"root"`
-	Entries      int    `json:"entries"`
-	Files        int    `json:"files"`
-	Dirs         int    `json:"dirs"`
-	EmptyDirs    int    `json:"empty_dirs"`
-	StagingFiles int    `json:"staging_files"`
-	OrphanFiles  int    `json:"orphan_files"`
-	WalkErrors   int    `json:"walk_errors"`
+	Index           int    `json:"index"`
+	Root            string `json:"root"`
+	Entries         int    `json:"entries"`
+	Files           int    `json:"files"`
+	Dirs            int    `json:"dirs"`
+	EmptyDirs       int    `json:"empty_dirs"`
+	AnchorEmptyDirs int    `json:"anchor_empty_dirs"`
+	StagingFiles    int    `json:"staging_files"`
+	OrphanFiles     int    `json:"orphan_files"`
+	WalkErrors      int    `json:"walk_errors"`
 }
 
 // cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
@@ -91,19 +92,30 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 			resp.Pool, s.Files, s.Dirs, s.EmptyDirs, s.Entries),
 	}
 	// 结论：先说「是否干净」，再说细节。
+	//
+	// **必须区分「结构锚点空目录」与「真残留」**：锚点（`<卷名>/`、`.sproxy-*/<卷名>/`）是
+	// 设计上永不删除的结构，把它们算成「残留、重启会回收」会误导运维反复重启（生产实测：
+	// 收敛后仍报 2 个空目录，两个都是锚点）。
+	residualDirs := s.EmptyDirs - s.AnchorEmptyDirs
 	switch {
-	case s.Files == s.Entries && s.EmptyDirs == 0 && s.StagingFiles == 0:
-		out = append(out, "结论：干净（文件数 == 条目数，无空目录、无 staging 残留）")
+	case s.Files == s.Entries && residualDirs <= 0 && s.StagingFiles == 0:
+		if s.AnchorEmptyDirs == 0 {
+			out = append(out, "结论：干净（文件数 == 条目数，无空目录、无 staging 残留）")
+		} else {
+			out = append(out, fmt.Sprintf("结论：干净（文件数 == 条目数；仅有 %d 个**结构锚点**空目录，"+
+				"设计上保留、无需处理）", s.AnchorEmptyDirs))
+		}
 	case s.Files == s.Entries:
 		out = append(out, fmt.Sprintf("结论：文件与条目一致；仍有 %d 个空目录 / %d 个 staging 残留"+
-			"（重启一次或等待下一轮重建会自动回收历史残留）", s.EmptyDirs, s.StagingFiles))
+			"（重启一次或等待下一轮重建会自动回收）", residualDirs, s.StagingFiles))
 	default:
 		out = append(out, fmt.Sprintf("结论：盘上比状态库多 %d 个普通文件（见下明细；"+
 			"**不要**据此自动删除，先结合 cache entries 与重建日志判断）", s.OrphanFiles))
 	}
 	for _, d := range resp.Disks {
-		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d）/ staging %d / 孤儿 %d",
-			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs, d.EmptyDirs, d.StagingFiles, d.OrphanFiles))
+		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
+			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs,
+			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles))
 		if d.WalkErrors > 0 {
 			out = append(out, fmt.Sprintf("    警告：%d 个子目录不可读，统计不完整", d.WalkErrors))
 		}

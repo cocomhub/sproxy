@@ -1177,3 +1177,39 @@ func TestPool_FSStatIgnoresInternalRootFiles(t *testing.T) {
 		t.Fatalf("内部文件不得计入：files=%d orphan=%d（期望 1/0）", got.Files, got.OrphanFiles)
 	}
 }
+
+// TestPool_FSStatCountsAnchorDirs 锁定「结构锚点空目录」单列统计（与 prune 的保留规则同源）。
+//
+// 生产实测（2026-12-03）：收敛后仍报「2 个空目录」，其实两个都是锚点
+// （`.sproxy-staging/.sproxy-parts`、`.sproxy-staging/mydisk`）——反复重启也不会消失。
+// 若不分列，结论文案只能误导运维「再重启一次」。
+func TestPool_FSStatCountsAnchorDirs(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	// 锚点：卷段（1 段）与「命名空间/卷段」（2 段）。
+	for _, rel := range []string{"v", ".sproxy-staging/mydisk", ".sproxy-parts/v"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", rel, err)
+		}
+	}
+	// 真残留：更深层的空目录（会被重建回收）。刻意放在**另一个卷段** `w` 下，否则 `v` 非空
+	// 就不再是「空目录锚点」，测不出锚点与残留的区分。
+	if err := os.MkdirAll(filepath.Join(root, "w", "s", "a", "b"), 0o700); err != nil {
+		t.Fatalf("MkdirAll residual: %v", err)
+	}
+	stats, err := p.FSStat(context.Background())
+	if err != nil {
+		t.Fatalf("FSStat: %v", err)
+	}
+	got := stats[0]
+	// 空目录 = 3 个锚点（`v` / `.sproxy-staging/mydisk` / `.sproxy-parts/v`）+ 1 个真残留
+	// （`w/s/a/b`）——`w/s/a` 含子目录不算空，`w` 含 `s` 也不算空。
+	if got.AnchorEmptyDirs != 3 {
+		t.Fatalf("AnchorEmptyDirs = %d，期望 3（v / .sproxy-staging/mydisk / .sproxy-parts/v）",
+			got.AnchorEmptyDirs)
+	}
+	if residual := got.EmptyDirs - got.AnchorEmptyDirs; residual != 1 {
+		t.Fatalf("真残留 = %d，期望 1（w/s/a/b）", residual)
+	}
+}
