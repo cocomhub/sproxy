@@ -336,10 +336,7 @@
   }
 
   // 错误映射：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
-  var describeError = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (err, op) {
-    var raw = (err && err.message) || '';
-    return { text: (op ? op + '失败：' : '操作失败：') + raw, retryable: true };
-  };
+  var describeError = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
 
   /** 强制刷新（清卷状态缓存）后重载列表；可针对当前卷。 */
   function forceRefresh() {

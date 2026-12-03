@@ -38,14 +38,13 @@
 
   // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
   // `typeof window` 守卫是必须的：node 侧 require 本文件时没有 window。
-  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function (e, op) {
-    return (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || '');
-  };
-  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
-  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (e, op) {
-    var raw = (e && e.message) || '';
-    return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true };
-  };
+  //
+  // **fallback 必须"响亮失败"，不得伪造结果**（2026-12-03 审计）：此前三个视图各写了一份
+  // `retryable: true` 的兜底 —— 一旦加载顺序错了，就会把「配额不足/接口不存在」也说成可重试，
+  // 正好复活刚修掉的缺陷。现在统一抛错：顺序由 `error-impl-single` 门禁保证，坏了要立刻发现。
+  var errText = (typeof window !== 'undefined' && window.v2err) ? window.v2err.text : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
+  var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
+  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
 
 
   window.v2toast = toast;
