@@ -39,6 +39,13 @@ type RenameFileInput struct {
 	// Origin 是调用来源标记（"" = 单条 API；auditOriginBatch = 批量族），只影响审计行的
 	// 来源标记，不改变任何响应语义。
 	Origin string
+	// Force=true 显式允许**覆盖已存在的目标**（`mv -f`，默认 false ⇒ 目标存在 409）。
+	//
+	// 覆盖前会清理目标 rel 上属于**旧文件**的衍生数据：tags（`meta/tags/<sha256(rel)>`）与
+	// version（`version/<owner>/<rel>/`）都按 rel 键存储，否则会被新文件"继承"（看起来像
+	// 复制来的文件带着上一个文件的标签与历史版本）。checksum 台账 / meta sidecar 随 rename
+	// 自然刷新，无需单独处理。
+	Force bool
 }
 
 // RenameFileResult 是重命名的领域结果。
@@ -133,6 +140,7 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 		to:               to,
 		expectedChecksum: input.ExpectedChecksum,
 		origin:           input.Origin,
+		force:            input.Force,
 		logger:           logger,
 	})
 }
@@ -575,6 +583,8 @@ type renameHomeArgs struct {
 	// origin 是调用来源标记（"" = 单条 API；auditOriginBatch = 批量 API），**只**影响审计行
 	// Detail 的来源标记，便于从审计里区分是哪一族触发的（历史行为：批量族带 (batch) 标记）。
 	origin string
+	// force 见 RenameFileInput.Force（覆盖已存在目标 + 清理目标旧衍生数据）。
+	force  bool
 	logger *slog.Logger
 }
 
@@ -603,6 +613,33 @@ func (s *Service) auditRename(ctx context.Context, from, to, origin, result, bas
 	s.rt.recordFileAudit(ctx, "rename", from, result, renameAuditDetail(base, to, origin))
 }
 
+// clearOverwrittenDerived 清理被覆盖目标 rel 上属于**旧文件**的衍生数据（`mv -f` 专用）。
+//
+// 只需处理两个按 **rel 键**存储、否则会被新文件"继承"的桶：
+//   - 用户标签：`meta/tags/<sha256(纯rel)>.json`（复用 removeTagsByRel —— 标签清理唯一实现）；
+//   - 版本目录：`version/<owner>/<rel>/`（不清则旧历史变成新文件的历史）。
+//
+// checksum 台账与 meta sidecar 随本次 rename 自然刷新（`checksumRename` / `renameFileMeta`
+// 写的正是目标 rel），故不在此处理。失败只 Warn（best-effort：最坏退化为"旧标签残留"，
+// 不丢文件内容——与全仓衍生数据迁移的取舍一致）。
+func (s *Service) clearOverwrittenDerived(owner, toRel string, logger *slog.Logger) {
+	userRel := strings.TrimPrefix(toRel, "user/")
+	s.removeTagsByRel(owner, userRel)
+	for _, loc := range s.versionDirLocations(owner, userRel) {
+		if loc == nil || loc.Tenant == nil || loc.Tenant.Root() == nil {
+			continue
+		}
+		verDir, ok := loc.Tenant.FeatureRel("version", userRel)
+		if !ok {
+			continue
+		}
+		if err := loc.Tenant.Root().RemoveAll(verDir); err != nil {
+			logger.Warn("覆盖写：清理目标旧版本目录失败（可能残留）",
+				"owner", owner, "rel", userRel, "dir", verDir, "error", err.Error())
+		}
+	}
+}
+
 // renameInHome 在给定 home 卷租户内完成一次重命名（含跨子目录配额对称转移）。
 //
 // 返回 nil 表示成功；失败返回 *HTTPError（状态码与文案即对外契约，由调用方写响应）。
@@ -617,10 +654,15 @@ func (s *Service) renameInHome(ctx context.Context, a renameHomeArgs) error {
 	// 调用方 RenameFile 在进入本函数前已对 from/to 两个 rel 取锁（FileLocks，与上传/删除/
 	// 分块 complete 共用锁池），同 rel 的并发操作会先在锁上 409；本检查即锁内的权威判定。
 	if _, err := a.root.Stat(a.toRel); err == nil {
-		s.rt.recordFileAudit(ctx, "rename", a.from, auditResultDenied, renameAuditDetail(errMsgDestExists, a.to, a.origin))
-		// 审查 I-1：必须返回非 nil 错误——原 `return err`（err 恰为 nil）让调用方误判
-		// 成功并追加一条假的 success 审计行（被拒绝的 rename 记为成功，破坏审计可信度）。
-		return &HTTPError{Status: http.StatusConflict, Message: errMsgDestExists}
+		if !a.force {
+			s.rt.recordFileAudit(ctx, "rename", a.from, auditResultDenied, renameAuditDetail(errMsgDestExists, a.to, a.origin))
+			// 审查 I-1：必须返回非 nil 错误——原 `return err`（err 恰为 nil）让调用方误判
+			// 成功并追加一条假的 success 审计行（被拒绝的 rename 记为成功，破坏审计可信度）。
+			return &HTTPError{Status: http.StatusConflict, Message: errMsgDestExists}
+		}
+		// force（`mv -f`）：先清理目标 rel 上属于**旧文件**的衍生数据，再让
+		// atomicRename 按 POSIX 替换语义覆盖。见 RenameFileInput.Force 的说明。
+		s.clearOverwrittenDerived(a.owner, a.to, a.logger)
 	}
 	if !verifyFileWithChecksumRoot(a.root, a.fromRel, a.expectedChecksum) {
 		s.rt.recordFileAudit(ctx, "rename", a.from, auditResultDenied, renameAuditDetail("checksum 不匹配", a.to, a.origin))

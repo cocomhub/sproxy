@@ -38,7 +38,9 @@ func NewCmdMv(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 		Long: `重命名或移动 sproxy 服务端上的文件。
 
 		服务端会先校验源文件的 SHA-256（避免在并发写入下误覆盖），然后执行 rename。
-		目标父目录不存在时自动 mkdir -p；目标已存在时返回 409。
+		目标父目录不存在时自动 mkdir -p；目标已存在时返回 409（**绝不静默覆盖**）。
+		-f/--force 显式允许覆盖已存在目标（Linux mv -f 直觉）：覆盖前会清理目标上属于
+		旧文件的标签与历史版本（避免被新文件"继承"）。
 
 		from 和 to 都受当前目录 (cd) 影响：相对路径自动拼接前缀，绝对路径 (/开头) 绕过。
 
@@ -51,7 +53,8 @@ func NewCmdMv(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 		  sclient mv old.txt sub/dir/new.txt
 		  sclient mv /a/b.txt /c/b.txt
 		  sclient mv disk1:/a.txt disk2:/a.txt            # 跨卷迁移到 disk2（同路径）
-		  sclient mv disk1:/a.txt disk2:/b.txt            # 跨卷迁移并改名`,
+		  sclient mv disk1:/a.txt disk2:/b.txt            # 跨卷迁移并改名
+		  sclient mv -f new.txt old.txt                   # 覆盖已存在的 old.txt`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// 卷 URI 寻址：源 `A:/x` ⇒ 源卷上下文 A；目标 `B:/y`（不同卷）⇒ 目标卷上下文 B。
@@ -66,6 +69,7 @@ func NewCmdMv(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 			return runCmdMv(cmd, svc, ios, st, args)
 		},
 	}
+	cmd.Flags().BoolP(flagForce, "f", false, "覆盖已存在的目标（覆盖前清理目标旧标签与历史版本）")
 	return cmd
 }
 
@@ -95,8 +99,9 @@ func runCmdMv(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, st 
 
 	// 无 --to-volume：同卷 rename（--volume 提供源卷上下文时限定到该卷）。
 	mc := mvCtx{cmd: cmd, svc: svc, ios: ios}
+	force, _ := cmd.Flags().GetBool(flagForce)
 	if toVol == "" {
-		return mvSameVolumeRename(mc, from, to, info.Checksum)
+		return mvSameVolumeRename(mc, from, to, info.Checksum, force)
 	}
 
 	// --to-volume：判定源 home 卷（--volume 显式给定时用它；否则按当前文件实际位置）。
@@ -110,14 +115,14 @@ func runCmdMv(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, st 
 	}
 	if home == toVol {
 		// 源已在目标卷：同卷 rename。
-		return mvSameVolumeRename(mc, from, to, info.Checksum)
+		return mvSameVolumeRename(mc, from, to, info.Checksum, force)
 	}
-	return mvCrossVolume(mc, from, to, home, toVol, info.Checksum)
+	return mvCrossVolume(mc, from, to, home, toVol, info.Checksum, force)
 }
 
 // mvSameVolumeRename 同卷 rename 并打印结果。
-func mvSameVolumeRename(mc mvCtx, from, to, checksum string) error {
-	if err := mc.svc.Rename(mc.cmd.Context(), from, to, checksum); err != nil {
+func mvSameVolumeRename(mc mvCtx, from, to, checksum string, force bool) error {
+	if err := mc.svc.RenameForce(mc.cmd.Context(), from, to, checksum, force); err != nil {
 		mc.ios.WriteErrLine("重命名失败: %v", err)
 		return fmt.Errorf("重命名失败: %w", err)
 	}
@@ -126,7 +131,7 @@ func mvSameVolumeRename(mc mvCtx, from, to, checksum string) error {
 }
 
 // mvCrossVolume 跨卷迁移：先 move（同 rel），再按需 rename 到目标名。
-func mvCrossVolume(mc mvCtx, from, to, home, toVol, checksum string) error {
+func mvCrossVolume(mc mvCtx, from, to, home, toVol, checksum string, force bool) error {
 	ctx := mc.cmd.Context()
 	if err := mc.svc.MoveVolume(ctx, home, toVol, from); err != nil {
 		mc.ios.WriteErrLine("跨卷移动失败: %v", err)
@@ -134,7 +139,7 @@ func mvCrossVolume(mc mvCtx, from, to, home, toVol, checksum string) error {
 	}
 	if to != from {
 		mc.svc.SetVolume(toVol)
-		if err := mc.svc.Rename(ctx, from, to, checksum); err != nil {
+		if err := mc.svc.RenameForce(ctx, from, to, checksum, force); err != nil {
 			mc.ios.WriteErrLine("跨卷移动成功但重命名失败（文件已位于 %s 卷的 %s）: %v", toVol, from, err)
 			return fmt.Errorf("跨卷移动成功但重命名失败: %w", err)
 		}
