@@ -37,8 +37,10 @@ import (
 const (
 	tarGZExt = ".tar.gz"
 
-	msgArchiveStatFail = "failed to stat source file"
-	msgArchiveDirFail  = "failed to create archive directory"
+	// **面向用户的必须中文**（2026-12-03）：这两条会进 `CloudArchiveResult.Message`
+	// 并显示在控制台/CLI；英文开发者短语在中文界面里既不可读也不含下一步。
+	msgArchiveStatFail = "读取源文件信息失败"
+	msgArchiveDirFail  = "创建归档目录失败"
 )
 
 // CloudArchiveRequest 是 POST /api/cloud/tasks/{id}/archive 的请求体。
@@ -325,7 +327,7 @@ func (s *Service) archivePrepare(w http.ResponseWriter, r *http.Request, owner, 
 	var found bool
 	task, found = s.deps.Tasks.SnapshotTask(taskID, owner)
 	if !found {
-		s.writeJSON(w, CloudArchiveResult{Success: false, Message: "task not found"}, http.StatusNotFound)
+		s.writeJSON(w, CloudArchiveResult{Success: false, Message: cloud.ErrTaskNotFound.Error()}, http.StatusNotFound)
 		return task, req, nil, "", false
 	}
 	if task.Status != "completed" {

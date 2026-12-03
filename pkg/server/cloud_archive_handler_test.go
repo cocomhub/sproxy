@@ -148,8 +148,8 @@ func TestCloudArchive_TaskNotFound(t *testing.T) {
 	if result.Success {
 		t.Fatal("expected success=false")
 	}
-	if result.Message != "task not found" {
-		t.Fatalf("expected message %q, got %q", "task not found", result.Message)
+	if result.Message != cloud.ErrTaskNotFound.Error() {
+		t.Fatalf("expected message %q, got %q", cloud.ErrTaskNotFound.Error(), result.Message)
 	}
 }
 

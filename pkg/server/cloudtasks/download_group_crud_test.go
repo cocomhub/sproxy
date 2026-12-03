@@ -12,6 +12,7 @@ package cloudtasks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -370,7 +371,7 @@ func TestResumeTask_StateMachine(t *testing.T) {
 	}{
 		{name: "success with force", body: `{"force":true}`, want: http.StatusOK, wantForce: true},
 		{name: "parse failure falls back to false", body: `{`, want: http.StatusOK},
-		{name: "not found maps 404", body: `{}`, err: errors.New("task not found"), want: http.StatusNotFound},
+		{name: "not found maps 404", body: `{}`, err: fmt.Errorf("%w", cloud.ErrTaskNotFound), want: http.StatusNotFound},
 		{name: "other error maps 400", body: `{}`, err: errors.New("not resumable"), want: http.StatusBadRequest},
 	}
 	for _, c := range cases {
@@ -491,7 +492,7 @@ func TestCancelGroup_StateMachine(t *testing.T) {
 		want int
 	}{
 		{name: "success", want: http.StatusOK},
-		{name: "not found", err: errors.New("group not found"), want: http.StatusNotFound},
+		{name: "not found", err: fmt.Errorf("%w", cloud.ErrGroupNotFound), want: http.StatusNotFound},
 		{name: "other", err: errors.New("already completed"), want: http.StatusBadRequest},
 	}
 	for _, c := range cases {
@@ -530,7 +531,7 @@ func TestResumeGroup_StateMachine(t *testing.T) {
 	}{
 		{name: "success", body: `{"force":true}`, want: http.StatusOK},
 		{name: "parse failure falls back", body: `not-json`, want: http.StatusOK},
-		{name: "not found", body: `{}`, err: errors.New("group not found"), want: http.StatusNotFound},
+		{name: "not found", body: `{}`, err: fmt.Errorf("%w", cloud.ErrGroupNotFound), want: http.StatusNotFound},
 		{name: "other", body: `{}`, err: errors.New("no failed tasks"), want: http.StatusBadRequest},
 	}
 	for _, c := range cases {

@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/downloader"
@@ -345,7 +344,7 @@ func (m *CloudDownloadManager) resumeTaskWith(taskID string, opts resumeOptions,
 func (m *CloudDownloadManager) resumeTaskLookupLocked(taskID, owner string, checkRunning bool) (*CloudTask, error) {
 	task, ok := m.tasks[taskID]
 	if !ok || (owner != "" && !ownerVisible(task.Owner, owner)) {
-		return nil, fmt.Errorf("task not found: %s", taskID)
+		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 	}
 	// M2（damaged 重下入口）：completed+IntegrityStatus==damaged 也允许恢复——
 	// damaged 是「警告继续」放行后的完成态，任务可显式重下修复。其余完成态
@@ -397,7 +396,7 @@ func (m *CloudDownloadManager) ResumeGroup(groupID string, force bool, owner str
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
 	if !ok || !ownerVisible(group.Owner, owner) {
-		return fmt.Errorf("group not found: %s", groupID)
+		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 
 	var errs []error
@@ -405,7 +404,7 @@ func (m *CloudDownloadManager) ResumeGroup(groupID string, force bool, owner str
 		if err := m.ResumeTask(tid, force, owner); err != nil {
 			// 组内任务被单独删除后，组级恢复不应因此报错（与 CancelGroup/DeleteGroup 一致，
 			// 否则整个组 resume 会误返回 404 让用户以为组不存在）。
-			if strings.Contains(err.Error(), "task not found") {
+			if errors.Is(err, ErrTaskNotFound) {
 				continue
 			}
 			errs = append(errs, err)

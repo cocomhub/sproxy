@@ -275,14 +275,14 @@ func (m *CloudDownloadManager) CancelGroup(groupID, owner string) error {
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
 	if !ok || !ownerVisible(group.Owner, owner) {
-		return fmt.Errorf("group not found: %s", groupID)
+		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 
 	var errs []error
 	for _, tid := range group.TaskIDs {
 		if err := m.CancelTask(tid, owner); err != nil {
 			// 已完成/已失败任务不可取消、任务已被单独删除，均不视为组取消失败
-			if strings.Contains(err.Error(), "cannot cancel") || strings.Contains(err.Error(), "task not found") {
+			if strings.Contains(err.Error(), "cannot cancel") || errors.Is(err, ErrTaskNotFound) {
 				continue
 			}
 			errs = append(errs, err)
@@ -299,14 +299,14 @@ func (m *CloudDownloadManager) DeleteGroup(groupID, owner string) error {
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
 	if !ok || !ownerVisible(group.Owner, owner) {
-		return fmt.Errorf("group not found: %s", groupID)
+		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 
 	var errs []error
 	for _, tid := range group.TaskIDs {
 		if err := m.DeleteTask(tid, owner); err != nil {
 			// 组内任务被单独删除后，组级删除不应因此报错
-			if strings.Contains(err.Error(), "task not found") {
+			if errors.Is(err, ErrTaskNotFound) {
 				continue
 			}
 			errs = append(errs, err)

@@ -14,6 +14,7 @@ package cloudtasks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -23,7 +24,7 @@ import (
 )
 
 // msgGroupNotFound 与装配层 pkg/server/errors.go 的同名文案逐字一致（既有测试断言 message）。
-const msgGroupNotFound = "group not found"
+const msgGroupNotFound = "任务组不存在"
 
 // cloudGroupCreateRequest 是组创建请求体（字段顺序与 JSON 名与迁移前逐字一致）。
 type cloudGroupCreateRequest struct {
@@ -187,7 +188,7 @@ func (s *Service) CancelGroup(w http.ResponseWriter, r *http.Request, owner stri
 	id := r.PathValue("id")
 	if err := s.deps.Groups.CancelGroup(id, owner); err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), msgNotFound) {
+		if errors.Is(err, cloud.ErrGroupNotFound) {
 			status = http.StatusNotFound
 		}
 		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
@@ -207,7 +208,7 @@ func (s *Service) DeleteGroup(w http.ResponseWriter, r *http.Request, owner stri
 	}
 	if err := s.deps.Groups.DeleteGroup(id, owner); err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), msgNotFound) {
+		if errors.Is(err, cloud.ErrGroupNotFound) {
 			status = http.StatusNotFound
 		}
 		s.deps.Audit.Record(r.Context(), "cloud_group_delete", "task", id, auditResultError, err.Error())
@@ -240,7 +241,7 @@ func (s *Service) ResumeGroup(w http.ResponseWriter, r *http.Request, owner stri
 
 	if err := s.deps.Groups.ResumeGroup(id, req.Force, owner); err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), msgNotFound) {
+		if errors.Is(err, cloud.ErrGroupNotFound) {
 			status = http.StatusNotFound
 		}
 		s.writeJSON(w, map[string]string{"error": err.Error()}, status)

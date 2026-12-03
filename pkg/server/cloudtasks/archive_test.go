@@ -92,8 +92,8 @@ func TestArchiveTask_OwnerFilterAndNotFound(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if got.Success || got.Message != "task not found" {
-		t.Fatalf("response = %+v, want success=false message=%q", got, "task not found")
+	if got.Success || got.Message != cloud.ErrTaskNotFound.Error() {
+		t.Fatalf("response = %+v, want success=false message=%q", got, cloud.ErrTaskNotFound.Error())
 	}
 }
 

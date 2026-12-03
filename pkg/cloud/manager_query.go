@@ -112,7 +112,7 @@ func (m *CloudDownloadManager) CancelTask(id, owner string) error {
 	t, ok := m.tasks[id]
 	if !ok || !ownerVisible(t.Owner, owner) {
 		m.mu.Unlock()
-		return fmt.Errorf("task not found: %s", id)
+		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
 	if status := t.Status; status != "pending" && status != "downloading" {
 		// 注意：status 须在解锁前捕获——fmt.Errorf 若直接引用 t.Status 会在 m.mu 释放后
@@ -157,7 +157,7 @@ func (m *CloudDownloadManager) DeleteTask(id, owner string) error {
 	t, ok := m.tasks[id]
 	if !ok || !ownerVisible(t.Owner, owner) {
 		m.mu.Unlock()
-		return fmt.Errorf("task not found: %s", id)
+		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
 
 	// 如果正在下载，先取消

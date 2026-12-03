@@ -26,6 +26,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -108,3 +112,51 @@ func TestCollectionEndpoints_EmptyIsArrayNotNull(t *testing.T) {
 		})
 	}
 }
+
+// TestUserFacingErrorMessages_AreChinese 钉住「面向用户的错误文案必须是中文」。
+//
+// 背景（2026-12-03 部署实测）：`volume not allowed` / `invalid request body` / `not found`
+// / `failed to create archive directory` 这些**英文开发者短语**被原样放进 JSON 的
+// `message`/`error` 与界面横幅 —— 中文界面里出现英文，用户既读不懂也判断不出下一步。
+//
+// 判据：这两处的错误消息常量表里，**除日志专用**（`msgJSONEncode` 等）外不得出现纯英文。
+// 这里直接扫源码常量定义，新增英文文案会立刻红。
+func TestUserFacingErrorMessages_AreChinese(t *testing.T) {
+	t.Parallel()
+	// 日志/内部专用（不进用户可见响应体）——新增豁免必须写明理由。
+	allowedEnglish := map[string]string{
+		"msgJSONEncode": "仅作为 httpjson.Opt.Msg 落日志，不进响应体",
+	}
+	files := []string{"errors.go", "cloudtasks/archive.go", "cloudtasks/download.go"}
+	var bad []string
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(".", rel))
+		if err != nil {
+			t.Fatalf("读取 %s: %v", rel, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			m := regexpMsgConst.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			name, val := m[1], m[2]
+			if _, ok := allowedEnglish[name]; ok {
+				continue
+			}
+			if cjkRe.MatchString(val) {
+				continue
+			}
+			bad = append(bad, rel+":"+strconv.Itoa(i+1)+"  "+name+" = "+val)
+		}
+	}
+	if len(bad) > 0 {
+		t.Fatalf("以下错误文案是纯英文（会原样显示给中文用户）：\n  %s\n"+
+			"修法：改成中文；确属日志专用的，加进 allowedEnglish 并写明理由。", strings.Join(bad, "\n  "))
+	}
+}
+
+// regexpMsgConst 匹配 `msgXxx = "…"` / `errMsgXxx = "…"` 形式的消息常量定义。
+var regexpMsgConst = regexp.MustCompile(`^\s*((?:errMsg|msg)\w+)\s*=\s*"([^"]*)"`)
+
+// cjkRe 匹配任意汉字。
+var cjkRe = regexp.MustCompile(`[\p{Han}]`)
