@@ -18,6 +18,10 @@
 helm install sproxy ./deploy/sproxy-helm --set image.tag=v0.21.0
 ```
 
+- **版本号自动 bump（不要手工改）**：`Chart.yaml` 的 `version`/`appVersion` 由 release-please 的
+  `extra-files`（`type: generic`）自动更新——两行都带行内注解 `# x-release-please-version`。
+  必须用 `generic`（逐行文本替换）：`type: yaml` 会整文件 unmarshal→marshal，**把文件头的 SPDX
+  注释抹掉** ⇒ 发布 PR 的 `make check-format`（addlicense 重新补头）必然红。门禁 R65 守住这三点。
 - **默认零行为变化**：`ingress.enabled=false` / `secret.create=false` / `hpa.enabled=false`
   （新增资源全部 `if enabled` 包裹，既有部署零 diff）。
 - **Ingress**：`--set ingress.enabled=true --set 'ingress.hosts[0].host=files.example.com'`

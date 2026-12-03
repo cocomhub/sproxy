@@ -19,6 +19,7 @@ package archcheck
 // 变异：删掉任意一项 ⇒ 红。
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,19 +117,64 @@ func TestR65_IacLintWiredIntoCheckCI(t *testing.T) {
 
 // TestR65_ChartVersionManagedByReleasePlease 断言 Helm Chart 版本由 release-please 自动维护
 // （2026-12：`appVersion` 曾漂移 11 个版本——`0.15.0` vs 实际 `v0.26.0`，手工同步必然失效）。
+//
+// 用 `generic` 快而非 `yaml` 快的原因（2026-12 CI 实测）：`yaml` 类型会 unmarshal→marshal 整份文件，
+// **注释全部丢失** ⇒ release PR 把 SPDX 头抹掉 ⇒ `make check-format`（addlicense 重新补头）必红，
+// 即发布 PR 永远无法通过 CI。`generic` 是**逐行文本替换**（只认带 `x-release-please-version` 的行），
+// 保留注释与引号，因此头不会丢。
 func TestR65_ChartVersionManagedByReleasePlease(t *testing.T) {
 	t.Parallel()
-	cfg := iacFile(t, "release-please-config.json")
-	hasAll(t, "release-please-config.json 的 extra-files", cfg,
-		"deploy/sproxy-helm/Chart.yaml",
-		`"$.version"`,
-		`"$.appVersion"`,
-	)
+	// 结构化解析（而非子串）：既要断「Chart.yaml 用 generic 快」，又要断「没有 yaml 快碰到它」。
+	var cfg struct {
+		Packages map[string]struct {
+			ExtraFiles []map[string]any `json:"extra-files"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal([]byte(iacFile(t, "release-please-config.json")), &cfg); err != nil {
+		t.Fatalf("解析 release-please-config.json: %v", err)
+	}
+	root, ok := cfg.Packages["."]
+	if !ok {
+		t.Fatal("release-please-config.json 缺少根包 `.`")
+	}
+	var chartEntries []map[string]any
+	for _, ef := range root.ExtraFiles {
+		if p, _ := ef["path"].(string); p == "deploy/sproxy-helm/Chart.yaml" {
+			chartEntries = append(chartEntries, ef)
+		}
+	}
+	if len(chartEntries) != 1 {
+		t.Fatalf("Chart.yaml 应只有 1 个 extra-file 条目（generic），实际 %d 个: %v", len(chartEntries), chartEntries)
+	}
+	if typ, _ := chartEntries[0]["type"].(string); typ != "generic" {
+		t.Errorf("Chart.yaml 的 extra-file 必须是 generic（当前 %q）：yaml 类型整文件 marshal 会丢掉 SPDX 头", typ)
+	}
 	// Chart.yaml 自身不应带「手工维护」的免责注释（会误导下一位维护者）。
 	chart := iacFile(t, "deploy/sproxy-helm/Chart.yaml")
 	if strings.Contains(chart, "手工维护") || strings.Contains(chart, "manual") {
 		t.Error("Chart.yaml 不应声明手工维护版本（应由 release-please 自动 bump）")
 	}
+	// 版本行必须带 generic 注解（否则 release-please 不 bump）；两行都要，缺一即红。
+	// 只断「注解在同一条 version/appVersion 行上」，不断具体版本号——否则版本一 bump 门禁就假红。
+	var versionAnnotated, appVersionAnnotated bool
+	for line := range strings.SplitSeq(chart, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "version:") && strings.Contains(line, "x-release-please-version") {
+			versionAnnotated = true
+		}
+		if strings.HasPrefix(trimmed, "appVersion:") && strings.Contains(line, "x-release-please-version") {
+			appVersionAnnotated = true
+		}
+	}
+	if !versionAnnotated || !appVersionAnnotated {
+		t.Errorf("Chart.yaml 的 version/appVersion 必须带 x-release-please-version 注解（version=%v appVersion=%v）",
+			versionAnnotated, appVersionAnnotated)
+	}
+	// SPDX 头必须保留：这正是本轮回归（release PR 抹掉头后 check-format 红）的病灶点。
+	hasAll(t, "Chart.yaml 的 SPDX 头", chart,
+		"SPDX-License-Identifier: Apache-2.0",
+		"Copyright 2026 The Cocomhub Authors. All rights reserved.",
+	)
 }
 
 // TestR65_NightlyHasShuffleAndVulnScan 断言 nightly 里存在「顺序依赖探测」与「漏洞扫描」
