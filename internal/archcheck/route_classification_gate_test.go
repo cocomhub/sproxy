@@ -32,6 +32,8 @@ import (
 // routeRegistrationFiles 是路由注册所在文件（新增注册文件需加入本表）。
 var routeRegistrationFiles = []string{
 	"pkg/server/routes.go",
+	"pkg/server/routes_dataplane.go", // 数据面双 mux 注册段（2026-12 从 routes.go 拆出）
+	"pkg/server/routes_public.go",    // 公开端点段（健康检查/metrics/隧道/DAV/S3/Web UI）
 	"pkg/server/routes_setup.go",
 	"pkg/server/routes_extra.go",
 	"pkg/server/routes_hub.go",
