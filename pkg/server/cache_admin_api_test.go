@@ -347,3 +347,31 @@ func TestCachePoolEntriesAPI_ExposesWindowRange(t *testing.T) {
 		t.Fatalf("整块条目不应带窗口字段：%+v", whole)
 	}
 }
+
+// TestCachePoolEntriesAPI_DoesNotTakeFullSnapshot 锁定条目列举/单条目定位**不再取全表快照**。
+//
+// `filterCacheEntries`（条目浏览器）与 `lookupCacheEntryRef`（按 volume+path 定位）都只需要
+// 「遍历一遍 + 自己排序」，却调用了 `pool.Entries()` ⇒ `Store.Snapshot()`（读锁内构造全部键 +
+// 排序，O(n log n)）。大池上一次列举/一次删除请求的定位就会长时间占住状态库读锁。
+//
+// 判据用**行为**（snapshot_calls 指标不增长），换实现也有效。
+func TestCachePoolEntriesAPI_DoesNotTakeFullSnapshot(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
+	})
+	h := newCacheOpsHandlers(t, w)
+	before := pool.Stats().SnapshotCalls
+
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/"+cacheWiringTestPool+"/entries", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("entries = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if after := pool.Stats().SnapshotCalls; after != before {
+		t.Fatalf("条目列举不得调用全表快照：snapshot_calls %d → %d", before, after)
+	}
+}

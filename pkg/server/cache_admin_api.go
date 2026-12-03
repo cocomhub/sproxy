@@ -273,15 +273,17 @@ type cacheEntryFilter struct {
 // filterCacheEntries 过滤 + 投影 + 排序（volume,path）；与 HTTP 层解耦便于单测。
 func filterCacheEntries(pool *cache.Pool, f cacheEntryFilter) []cacheEntryView {
 	out := make([]cacheEntryView, 0, 64)
-	for _, e := range pool.Entries() {
+	// **不用 `pool.Entries()`**（= `Store.Snapshot`：读锁内构造全部键 + 排序）：这里自己按
+	// (volume, path) 排序，那份排序无用，且大池上会让一次列举长时间占住状态库读锁。
+	pool.RangeEntries(func(e cache.Entry) bool {
 		if f.volume != "" && e.Volume != f.volume {
-			continue
+			return true
 		}
 		if f.state != "" && string(e.State) != f.state {
-			continue
+			return true
 		}
 		if f.prefix != "" && !strings.HasPrefix(e.Path, f.prefix) {
-			continue
+			return true
 		}
 		out = append(out, cacheEntryView{
 			Volume: e.Volume, Path: e.Path, Owner: e.Owner, Size: e.Size,
@@ -289,7 +291,8 @@ func filterCacheEntries(pool *cache.Pool, f cacheEntryFilter) []cacheEntryView {
 			RemoteMTime: e.RemoteMTime, LocalHash: e.LocalHash, WindowPart: e.Part != nil,
 			Window: e.Part.WindowIndex(), PartOff: e.Part.StartOffset(), PartEnd: e.Part.StopOffset(),
 		})
-	}
+		return true
+	})
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Volume != out[j].Volume {
 			return out[i].Volume < out[j].Volume
@@ -406,12 +409,17 @@ func (h *Handlers) cachePoolByName(w http.ResponseWriter, r *http.Request) (*cac
 
 // lookupCacheEntryRef 按 (volume, path) 定位条目身份（owner 从状态库回填）。
 func lookupCacheEntryRef(pool *cache.Pool, volume, path string) (cache.EntryRef, bool) {
-	for _, e := range pool.Entries() {
+	var found cache.EntryRef
+	var ok bool
+	// 同上：定位只需遍历，不要全表快照（回调在读锁内 ⇒ 只读，不触发池写入口）。
+	pool.RangeEntries(func(e cache.Entry) bool {
 		if e.Volume == volume && e.Path == path {
-			return e.Ref(), true
+			found, ok = e.Ref(), true
+			return false // 命中即停
 		}
-	}
-	return cache.EntryRef{}, false
+		return true
+	})
+	return found, ok
 }
 
 // cacheASCIIView 把字节渲染为「可打印 ASCII + '.' 占位」的等长视图（与 hex 逐字节对齐）。
