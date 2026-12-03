@@ -63,6 +63,42 @@
     return text;
   }
 
+  /** fmtNanos 把纳秒渲染成可读耗时（≥1ms 用 ms，≥1µs 用 µs，否则 ns；各 1 位小数）。 */
+  function fmtNanos(n) {
+    var v = num(n);
+    if (v <= 0) { return '0'; }
+    if (v >= 1e6) { return (v / 1e6).toFixed(1) + 'ms'; }
+    if (v >= 1e3) { return (v / 1e3).toFixed(0) + 'µs'; }
+    return v + 'ns';
+  }
+
+  /**
+   * formatPoolOps 把 `GET /api/cache/pools` 的 `ops` 分区渲染成一行诊断文本。
+   *
+   * 为什么需要（2026-12-03）：服务端自始就暴露 `ops`（落盘次数/峰值耗时、Snapshot 调用、
+   * 淘汰轮次与条数、核对轮次与耗时），但**没有任何消费方**——运维排查「命中读抖动 /
+   * 纯读重写整库」时只能自己算 `/metrics`。这里补上唯一展示点。
+   *
+   * 无样本（全 0/缺省）⇒ 返回空串，UI 不渲染「0ms」这种无意义行。
+   */
+  function formatPoolOps(ops) {
+    var o = ops || {};
+    var parts = [];
+    var flushed = num(o.flushes) + num(o.access_flushes);
+    if (flushed > 0 || num(o.snapshot_calls) > 0) {
+      parts.push('落盘 ' + flushed + ' 次（峰值 ' + fmtNanos(o.flush_nanos_max) +
+        '，快照 ' + num(o.snapshot_calls) + ' 次 / 峰值 ' + fmtNanos(o.snapshot_nanos_max) + '）');
+    }
+    if (num(o.evict_rounds) > 0) {
+      parts.push('淘汰 ' + num(o.evict_rounds) + ' 轮 / ' + num(o.evict_entries) + ' 条（峰值 ' +
+        fmtNanos(o.evict_nanos_max) + '）');
+    }
+    if (num(o.verify_rounds) > 0) {
+      parts.push('核对 ' + num(o.verify_rounds) + ' 轮（峰值 ' + fmtNanos(o.verify_nanos_max) + '）');
+    }
+    return parts.join(' · ');
+  }
+
   /** 池用量百分比（容量 0/缺省 = 不限 → null；截顶 100）。 */
   function poolUsagePct(pool) {
     var p = pool || {};
@@ -98,6 +134,8 @@
         misses: num(p.misses),
         // ui_owned：只有 UI 创建的池允许删除（YAML 声明必须改配置文件）。
         ui_owned: p.ui_owned === true,
+        // ops：性能观测（落盘/淘汰/核对的次数与峰值耗时）——原样透传，由 formatPoolOps 渲染。
+        ops: p.ops && typeof p.ops === 'object' ? p.ops : null,
         storages: storages.filter(Boolean).map(normalizeStorage),
       };
     });
@@ -335,6 +373,7 @@
     formatCacheBytes: formatCacheBytes,
     formatCacheUsage: formatCacheUsage,
     formatCacheHitRate: formatCacheHitRate,
+    formatPoolOps: formatPoolOps,
     normalizePools: normalizePools,
     poolUsagePct: poolUsagePct,
     formatStorageText: formatStorageText,
@@ -427,6 +466,16 @@
           line.textContent = formatStorageText(s);
           disks.appendChild(line);
         });
+      }
+      // 性能观测（落盘/淘汰/核对的次数与峰值耗时）：服务端一直暴露、此前无人展示。
+      var opsLine = formatPoolOps(p.ops);
+      if (opsLine) {
+        var opsDiv = document.createElement('div');
+        opsDiv.className = 'muted';
+        opsDiv.style.fontSize = '10.5px';
+        opsDiv.style.marginTop = '2px';
+        opsDiv.textContent = opsLine;
+        disks.appendChild(opsDiv);
       }
       tr.appendChild(disks);
 
@@ -1086,6 +1135,8 @@
     module.exports.formatCacheBytes = formatCacheBytes;
     module.exports.formatCacheUsage = formatCacheUsage;
     module.exports.formatCacheHitRate = formatCacheHitRate;
+    module.exports.formatPoolOps = formatPoolOps;
+    module.exports.fmtNanos = fmtNanos;
     module.exports.normalizePools = normalizePools;
     module.exports.poolUsagePct = poolUsagePct;
     module.exports.formatStorageText = formatStorageText;
