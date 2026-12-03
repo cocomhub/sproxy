@@ -94,10 +94,27 @@ type tagStoreFile struct {
 	Tags []string `json:"tags"`
 }
 
-// tagsStoreRel 返回某文件标签文件的租户根相对路径：meta/tags/<sha256(rel)>.json。
-// rel 是相对 user 桶的路径（如 sub/f.txt）；sha256 十六进制（小写）作文件名，
-// 避免 rel 含目录分隔符时展平冲突（设计文档：<owner>/meta/tags/<sha256(rel)>.json）。
+// tagsStoreRel 返回某文件标签文件的租户根相对路径：`meta/user/<rel>.tags`。
+// rel 是相对 user 桶的路径（如 sub/f.txt）。
+//
+// **为什么从哈希派生改为路径派生**（2026-12 用户裁定）：旧形态
+// `meta/tags/<sha256(rel)>.json` 把 rel 揉进哈希，导致三类反复出现的缺陷：
+//   - rename 必须**逐文件重算哈希**（目录改名要遍历整棵子树）；
+//   - 删除/回收站清空要**两处同步**（漏一处即成永久孤儿，实测修过 3 次）；
+//   - 标签与 meta（`meta/<rel>.meta`，路径派生）无法用同一套迁移逻辑。
+//
+// 新形态与 meta **同目录同前缀、同派生方式**（`meta/user/<rel>.{meta,tags}`）⇒
+// rename 只需整文件改名、删除与 meta 同一处、心智模型统一。
+//
+// 仍留在**默认卷租户根**（不跟随文件所在卷）：外部卷后端（baidupcs/pikpak/s3/cluster）
+// 都不实现 `UpdateMetaExtra`，若把标签塞进卷内 meta 则外部卷文件将无法打标。
 func tagsStoreRel(rel string) string {
+	return filepath.ToSlash(filepath.Join("meta", "user", filepath.ToSlash(rel))) + ".tags"
+}
+
+// legacyTagsStoreRel 是**旧形态**（哈希派生）的路径，仅用于存量标签的惰性迁移：
+// 读新路径失败时回落到它，命中即写新路径并删旧文件。
+func legacyTagsStoreRel(rel string) string {
 	sum := sha256.Sum256([]byte(filepath.ToSlash(rel)))
 	return filepath.ToSlash(filepath.Join("meta", "tags", hex.EncodeToString(sum[:])+".json"))
 }
@@ -112,24 +129,42 @@ func loadTagsFromStore(t *storage.Tenant, rel string) []string {
 		return nil
 	}
 	// 经 Root 的解密读（非加密卷 = 普通读；加密卷 = 透明解密）。
-	rc, err := t.Root().OpenDecrypted(tagsStoreRel(rel))
+	if tags, ok := readTagsAt(t, tagsStoreRel(rel)); ok {
+		return tags
+	}
+	// **存量惰性迁移**：旧形态（哈希派生）命中则迁到新路径并删旧文件
+	// （best-effort；迁移失败不影响本次读取结果）。
+	legacy := legacyTagsStoreRel(rel)
+	tags, ok := readTagsAt(t, legacy)
+	if !ok {
+		return nil
+	}
+	if err := saveTagsToStore(t, rel, tags); err == nil {
+		_ = t.Root().Remove(legacy)
+	}
+	return tags
+}
+
+// readTagsAt 读取指定路径的标签文件（缺失/损坏/超限 → (nil,false)，与「未打标」同语义）。
+func readTagsAt(t *storage.Tenant, storeRel string) ([]string, bool) {
+	rc, err := t.Root().OpenDecrypted(storeRel)
 	if err != nil {
-		return nil // 缺失/不可读/（加密卷上的）历史明文标签 → 未打标
+		return nil, false // 缺失/不可读/（加密卷上的）历史明文标签 → 未打标
 	}
 	data, rerr := io.ReadAll(io.LimitReader(rc, maxTagsFileBytes+1))
 	_ = rc.Close()
 	if rerr != nil || len(data) > maxTagsFileBytes {
-		return nil
+		return nil, false
 	}
 	var f tagStoreFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil
+		return nil, false
 	}
 	if len(f.Tags) == 0 {
-		return nil
+		return nil, false
 	}
 	slices.Sort(f.Tags)
-	return f.Tags
+	return f.Tags, true
 }
 
 // saveTagsToStore 原子写某文件的标签（tmp + rename；meta/tags 目录自动建）。
@@ -140,6 +175,8 @@ func saveTagsToStore(t *storage.Tenant, rel string, tags []string) error {
 	}
 	root := t.Root()
 	storeRel := tagsStoreRel(rel)
+	// 旧形态一并清理（迁移后遗留的哈希文件不能变成永久孤儿）。
+	defer func() { _ = root.Remove(legacyTagsStoreRel(rel)) }()
 	if len(tags) == 0 {
 		if err := root.Remove(storeRel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
