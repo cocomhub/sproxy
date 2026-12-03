@@ -762,7 +762,13 @@
     if (sok) { sok.addEventListener('click', submitSync); }
     var sb = el('v2-sync-backdrop');
     if (sb) { sb.addEventListener('click', function (e) { if (e.target === sb) { closeSyncDialog(); } }); }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSyncDialog(); } });
+    // Esc 只在**对话框打开时**生效（此前无条件调用：在别处按 Esc 也会走一遍关闭逻辑，
+    // 焦点/事件语义含糊；对齐 settings 的同一修法）。
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') { return; }
+      var b = el('v2-sync-backdrop');
+      if (b && !b.hidden) { closeSyncDialog(); }
+    });
 
     var gr = el('v2-grp-refresh');
     if (gr) { gr.addEventListener('click', loadGroups); }
@@ -776,7 +782,11 @@
     if (gok) { gok.addEventListener('click', submitGroup); }
     var gb = el('v2-grp-backdrop');
     if (gb) { gb.addEventListener('click', function (e) { if (e.target === gb) { closeGroupDialog(); } }); }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeGroupDialog(); } });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') { return; }
+      var b = el('v2-grp-backdrop');
+      if (b && !b.hidden) { closeGroupDialog(); }
+    });
     var auto = el('v2-tf-auto');
     if (auto) {
       var toggleAuto = function () { setAuto(!state.auto); };

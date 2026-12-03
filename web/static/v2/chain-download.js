@@ -109,6 +109,12 @@
     var k = el('v2-chain-ok'); if (k) { k.addEventListener('click', submit); }
     var back = el('v2-chain-backdrop');
     if (back) { back.addEventListener('click', function (e) { if (e.target === back) { closeDialog(); } }); }
+    // Esc 关闭（此前**完全没有**键盘关闭路径：另两个对话框都有，只有它漏了）。
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') { return; }
+      var b = el('v2-chain-backdrop');
+      if (b && !b.hidden) { closeDialog(); }
+    });
   }
 
   window.v2chain = { init: init, open: openDialog, close: closeDialog, submit: submit,

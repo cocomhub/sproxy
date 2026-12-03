@@ -60,6 +60,9 @@ func (h *Handlers) listTrashHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = filepath.WalkDir(trashAbs, h.listTrashWalk(trashAbs, vr.Volume, &out))
 	}
+	if out == nil {
+		out = []trashEntry{} // 契约同 /api/files：空集合是 `[]`，不是 `null`
+	}
 	httpjson.Send(w, http.StatusOK, map[string]any{"entries": out})
 }
 

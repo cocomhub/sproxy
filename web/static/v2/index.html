@@ -235,7 +235,7 @@
       </section>
 
       <div class="modal-backdrop" id="v2-sync-backdrop" hidden>
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-sync-title">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-sync-title" data-modal-restore="#v2-sync-create">
           <h3 id="v2-sync-title">新建同步任务</h3>
           <p>目标路径相对远端节点；删除策略默认不传播。</p>
           <div class="sync-grid">
@@ -255,7 +255,7 @@
       </div>
 
       <div class="modal-backdrop" id="v2-grp-backdrop" hidden>
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-grp-title">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-grp-title" data-modal-restore="#v2-grp-create">
           <h3 id="v2-grp-title">创建任务组</h3>
           <p>每行一个下载链接；同组任务按提交顺序执行。</p>
           <label class="field">组名<input id="v2-grp-name" value="示例任务组" autocomplete="off"></label>
@@ -268,7 +268,7 @@
       </div>
 
       <div class="modal-backdrop" id="v2-chain-backdrop" hidden>
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-chain-title">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-chain-title" data-modal-restore="#v2-chain-open">
           <h3 id="v2-chain-title">链式下载</h3>
           <p class="muted">每行一个链接；可写 <code>URL&lt;TAB&gt;文件名</code> 指定保存名。全部完成后自动打包（全有或全无）。</p>
           <label class="field">链接<textarea id="v2-chain-urls" rows="6" placeholder="https://…&#10;https://…"></textarea></label>
