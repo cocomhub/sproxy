@@ -478,6 +478,20 @@ sclient cache purge baidu --yes --force        # 连 awaiting_upload（唯一副
 「文件至少多大」（满窗证明不了更长的部分）⇒ 该行大小与覆盖率都带 `≥` 前缀
 （服务端字段 `size_lower_bound: true`）。此时覆盖率是**高估**，不要据此判断缓存是否完整。
 
+### cache doctor（隐藏运维命令）
+
+缓存盘**物理事实自检**（只读）。一次说清「盘上 vs 账本」：
+
+```bash
+sclient cache doctor mydisk-cipher
+sclient cache doctor mydisk-cipher --json
+```
+
+输出结论优先（第一行是判断）：
+- 干净 ⇒ `结论：干净（文件数 == 条目数，无空目录、无 staging 残留）`；
+- 只有空目录/staging 残留 ⇒ 提示「重启一次或等待下一轮重建会自动回收」；
+- 盘上文件多于条目 ⇒ 列出孤儿数，并强调**不要据此自动删除**。
+
 ### cache entries / cache files 的排序
 
 两个列举子命令都支持 `--sort`（与服务端 `sort` 参数、Web UI 下拉**同一套取值**）：

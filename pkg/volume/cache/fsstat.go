@@ -1,0 +1,161 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// fsstat.go —— 缓存盘的**物理事实统计**（只读自检，供运维核对「盘上 vs 状态库」）。
+//
+// 为什么需要（2026-12-03）：删/淘汰/失效会清空父目录（prune.go），历史残留由启动重建回收
+// （rebuild.go 的 empty_dirs_pruned），但**运维无法判断当前是否已收敛**——此前只能手工
+// `find <盘根> -type f | wc -l`、`find -type d -empty | wc -l` 再与 `cache entries --limit 1`
+// 里的 total 心算对比。
+//
+// 本文件只做**只读**统计（不删、不修、不登记），并且遵守两条与读路径相同的安全约束：
+//   - 所有遍历经 `os.Root` 围栏（`readRootDir`），**不跟随符号链接**（目录链接不下探）；
+//   - 不解析条目身份、不依赖状态库（统计的是「盘上真实有什么」）。
+//
+// 开销：O(盘上文件数)，与池规模线性相关。调用方（HTTP handler）应只在运维显式请求时触发，
+// 不要放进周期性巡检。
+package cache
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"maps"
+)
+
+// FSStat 是一块缓存盘的物理事实统计。
+type FSStat struct {
+	Index int `json:"index"`
+	// Root 是盘根绝对路径（非 admin 调用方可能被上层脱敏）。
+	Root string `json:"root"`
+	// Entries 是状态库中记在该盘上的条目数（含 awaiting_upload/unverified）。
+	Entries int `json:"entries"`
+	// Files 是盘上**普通文件**数（不含符号链接/设备文件）。
+	Files int `json:"files"`
+	// Dirs 是目录数（不含盘根本身）。
+	Dirs int `json:"dirs"`
+	// EmptyDirs 是**空目录**数。收敛后应只剩结构锚点（`<卷名>/`、`.sproxy-*/<卷名>/`）。
+	EmptyDirs int `json:"empty_dirs"`
+	// StagingFiles 是 `.sproxy-staging/` 下残留的中间文件数（正常应接近 0：上传结束即删）。
+	StagingFiles int `json:"staging_files"`
+	// OrphanFiles 是「盘上文件数 - 状态库条目数」（负数表示状态库记录了盘上没有的文件）。
+	//
+	// 判读（**不要当精确值**）：一个条目对应一个物理文件，但盘上还可能有未登记的历史遗留
+	// （旧布局迁移失败、重建跳过的非法名）。非 0 时结合 `cache entries` 与重建日志
+	// （`skipped_unparsed` / `skipped_invalid`）判断，而不是据此自动删除。
+	OrphanFiles int `json:"orphan_files"`
+	// Walk errors 是本盘遍历中跳过的子树数（权限/IO）：>0 表示统计不完整，结论需谨慎。
+	WalkErrors int `json:"walk_errors"`
+}
+
+// FSStat 返回各盘物理事实统计（只读）。ctx 取消即停（返回已统计部分与 ctx 错误）。
+//
+// 池已关闭 ⇒ ErrPoolClosed；重建进行中 ⇒ ErrRebuilding（此时盘正在被扫描/改写，统计无意义）。
+func (p *Pool) FSStat(ctx context.Context) ([]FSStat, error) {
+	if p == nil {
+		return nil, ErrPoolClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.rebuilding.Load() {
+		return nil, ErrRebuilding
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, ErrPoolClosed
+	}
+	roots := make(map[int]*cacheRoot, len(p.roots))
+	maps.Copy(roots, p.roots)
+	indexes := make([]int, 0, len(roots))
+	for idx := range roots {
+		indexes = append(indexes, idx)
+	}
+	p.mu.Unlock()
+
+	// 每盘状态库条目数（一次遍历，按 Storage 分桶；不排序、不构造键）。
+	perDisk := make(map[int]int, len(roots))
+	p.store.Range(func(e Entry) bool {
+		perDisk[e.Storage]++
+		return true
+	})
+
+	out := make([]FSStat, 0, len(indexes))
+	for _, idx := range indexes {
+		root := roots[idx]
+		if root == nil {
+			continue
+		}
+		st := FSStat{Index: idx, Root: root.path, Entries: perDisk[idx]}
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		w := &fsStatWalker{root: root, st: &st}
+		if err := w.walk("."); err != nil {
+			// 只有盘根不可读才算硬错误；子目录问题已在内部计 walkErrors。
+			return out, fmt.Errorf("cache: 统计存储盘 %d: %w", idx, err)
+		}
+		st.OrphanFiles = st.Files - st.Entries
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// fsStatWalker 是只读统计的遍历游标。
+type fsStatWalker struct {
+	root *cacheRoot
+	st   *FSStat
+}
+
+// walk 统计一个目录（rel 为 root 相对名，根为 "."）；返回错误只用于盘根不可读。
+func (w *fsStatWalker) walk(rel string) error {
+	entries, err := readRootDir(w.root.h, rel)
+	if err != nil {
+		if rel == "." {
+			return err
+		}
+		w.st.WalkErrors++
+		return nil
+	}
+	for _, d := range entries {
+		w.visit(rel, d)
+	}
+	return nil
+}
+
+// visit 按目录项类型计入统计（目录递归、普通文件计数、其余忽略）。
+func (w *fsStatWalker) visit(rel string, d fs.DirEntry) {
+	child := joinRootRel(rel, d.Name())
+	switch {
+	case d.IsDir():
+		if d.Type()&fs.ModeSymlink != 0 {
+			return // 目录链接不下探（与读路径同口径：不跟随被放入的链接）
+		}
+		w.countDir(child)
+		_ = w.walk(child)
+	case d.Type().IsRegular():
+		w.st.Files++
+		if isStagingNamespaceRel(filepathToSlash(child)) {
+			w.st.StagingFiles++
+		}
+	}
+	// 符号链接/设备文件/套接字：既不是条目也不计入（与「非普通文件按未命中处理」同口径）。
+}
+
+// countDir 计入一个目录（根目录本身不计），并统计其中为空者。
+func (w *fsStatWalker) countDir(rel string) {
+	w.st.Dirs++
+	if empty, ok := w.dirEmpty(rel); ok && empty {
+		w.st.EmptyDirs++
+	}
+}
+
+// dirEmpty 报告该目录是否为空（只读一次 ReadDir）；不可读时 ok=false。
+func (w *fsStatWalker) dirEmpty(rel string) (empty, ok bool) {
+	entries, err := readRootDir(w.root.h, rel)
+	if err != nil {
+		return false, false
+	}
+	return len(entries) == 0, true
+}

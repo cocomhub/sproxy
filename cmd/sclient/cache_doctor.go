@@ -1,0 +1,112 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+// cache_doctor.go 实现 `sclient cache doctor <pool>`：缓存盘**物理事实自检**（只读）。
+//
+// 为什么需要（2026-12-03）：删除/淘汰/失效会清空父目录，历史残留由启动重建回收，但运维
+// 此前只能手工 `find <盘根> -type f | wc -l`、`find -type d -empty | wc -l`，再与
+// `cache entries` 里的 total 心算比对。本命令把这三件事一次做完并给出结论。
+//
+// 只读：不删、不修、不登记。`orphan_files` 非 0 时**不要**据此自动删除——可能是历史遗留
+// （旧布局迁移失败 / 重建跳过的非法名 / staging 残留），需结合重建日志判断。
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/spf13/cobra"
+)
+
+// cacheDoctorDisk 是单盘统计（与 `pkg/volume/cache.FSStat` 的 JSON 字段同名）。
+type cacheDoctorDisk struct {
+	Index        int    `json:"index"`
+	Root         string `json:"root"`
+	Entries      int    `json:"entries"`
+	Files        int    `json:"files"`
+	Dirs         int    `json:"dirs"`
+	EmptyDirs    int    `json:"empty_dirs"`
+	StagingFiles int    `json:"staging_files"`
+	OrphanFiles  int    `json:"orphan_files"`
+	WalkErrors   int    `json:"walk_errors"`
+}
+
+// cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
+type cacheDoctorResp struct {
+	Pool    string            `json:"pool"`
+	Disks   []cacheDoctorDisk `json:"disks"`
+	Summary cacheDoctorDisk   `json:"summary"`
+}
+
+func newCmdCacheDoctor(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	var jsonOut bool
+	cmd := &cobra.Command{
+		Use:           "doctor <pool>",
+		Short:         "缓存盘物理事实自检（只读：盘上文件/目录/空目录 vs 状态库条目数）",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Long: `缓存盘物理事实自检（只读，不删不修）。
+
+对比「盘上真实文件数」与「状态库条目数」，并统计空目录与 staging 残留：
+- empty_dirs：收敛后应只剩结构锚点（<卷名>/、.sproxy-*/<卷名>/），明显偏多说明清理没生效；
+- orphan_files：盘上多余的普通文件（历史遗留/旧布局迁移失败/staging 残留），
+  **不要据此自动删除**，结合 ` + "`cache entries`" + ` 与重建日志（skipped_unparsed/skipped_invalid）判断。
+
+使用示例:
+  sclient cache doctor mydisk-cipher
+  sclient cache doctor mydisk-cipher --json`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := factory.NewClient(cmd)
+			if err != nil {
+				return fmt.Errorf(errFmtInitClient, err)
+			}
+			path := fmt.Sprintf("/api/cache/pools/%s/fs-stat", args[0])
+			var resp cacheDoctorResp
+			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
+				ios.WriteErrLine("缓存盘自检失败: %v", derr)
+				return derr
+			}
+			if jsonOut {
+				return json.NewEncoder(ios.Out).Encode(resp)
+			}
+			for _, line := range renderCacheDoctor(resp) {
+				ios.WriteOutLine("%s", line)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	return cmd
+}
+
+// renderCacheDoctor 把自检结果渲染成结论优先的文本（第一行就是判断，细节在下面）。
+func renderCacheDoctor(resp cacheDoctorResp) []string {
+	s := resp.Summary
+	out := []string{
+		fmt.Sprintf("池 %s：盘上 %d 个普通文件 / %d 个目录（其中空目录 %d）· 状态库条目 %d",
+			resp.Pool, s.Files, s.Dirs, s.EmptyDirs, s.Entries),
+	}
+	// 结论：先说「是否干净」，再说细节。
+	switch {
+	case s.Files == s.Entries && s.EmptyDirs == 0 && s.StagingFiles == 0:
+		out = append(out, "结论：干净（文件数 == 条目数，无空目录、无 staging 残留）")
+	case s.Files == s.Entries:
+		out = append(out, fmt.Sprintf("结论：文件与条目一致；仍有 %d 个空目录 / %d 个 staging 残留"+
+			"（重启一次或等待下一轮重建会自动回收历史残留）", s.EmptyDirs, s.StagingFiles))
+	default:
+		out = append(out, fmt.Sprintf("结论：盘上比状态库多 %d 个普通文件（见下明细；"+
+			"**不要**据此自动删除，先结合 cache entries 与重建日志判断）", s.OrphanFiles))
+	}
+	for _, d := range resp.Disks {
+		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d）/ staging %d / 孤儿 %d",
+			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs, d.EmptyDirs, d.StagingFiles, d.OrphanFiles))
+		if d.WalkErrors > 0 {
+			out = append(out, fmt.Sprintf("    警告：%d 个子目录不可读，统计不完整", d.WalkErrors))
+		}
+	}
+	return out
+}
