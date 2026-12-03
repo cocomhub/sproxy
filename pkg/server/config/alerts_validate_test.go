@@ -82,3 +82,77 @@ func TestAlerts_RuleRequiresChannel(t *testing.T) {
 		t.Fatalf("有 channels 的规则应允许: %v", err)
 	}
 }
+
+// TestAlerts_SLOErrorBudgetRuleValidation slo_error_budget 规则的两条特有约束：
+// threshold 是 burn rate 倍数（>=1）、必须同时配 slo.objectives。
+//
+// 为什么必须校验：threshold=0 会让 `burnRate >= 0` 恒真 ⇒ 永不停歇的告警；没有
+// slo.objectives 时引擎拿不到快照 ⇒ 规则静默永不触发（B9 那类「配了不生效」缺陷）。
+func TestAlerts_SLOErrorBudgetRuleValidation(t *testing.T) {
+	t.Parallel()
+	withSLO := func(cfg *Config) *Config {
+		cfg.SLO.Objectives = []SLOObjective{{Name: "http", Objective: 0.999}}
+		return cfg
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{
+			name: "合法：threshold=1 + 有 SLO",
+			mutate: func(c *Config) {
+				withSLO(c)
+				c.Alerts.Rules = []AlertRule{{Source: SourceSLOErrorBudget, Threshold: 1, Channels: []string{"wecom"}}}
+			},
+		},
+		{
+			name: "合法：多阈值",
+			mutate: func(c *Config) {
+				withSLO(c)
+				c.Alerts.Rules = []AlertRule{
+					{Source: SourceSLOErrorBudget, Threshold: 5, Channels: []string{"wecom"}},
+					{Source: SourceSLOErrorBudget, Threshold: 14, Channels: []string{"wecom"}},
+				}
+			},
+		},
+		{
+			name: "threshold=0 拒绝（会让 burnRate>=0 恒真）",
+			mutate: func(c *Config) {
+				withSLO(c)
+				c.Alerts.Rules = []AlertRule{{Source: SourceSLOErrorBudget, Threshold: 0, Channels: []string{"wecom"}}}
+			},
+			wantErr: true,
+		},
+		{
+			name: "threshold 负数拒绝",
+			mutate: func(c *Config) {
+				withSLO(c)
+				c.Alerts.Rules = []AlertRule{{Source: SourceSLOErrorBudget, Threshold: -3, Channels: []string{"wecom"}}}
+			},
+			wantErr: true,
+		},
+		{
+			name: "无 slo.objectives 拒绝（没有预算可烧）",
+			mutate: func(c *Config) {
+				c.Alerts.Rules = []AlertRule{{Source: SourceSLOErrorBudget, Threshold: 5, Channels: []string{"wecom"}}}
+			},
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := Default()
+			cfg.Alerts.Enabled = true
+			tc.mutate(cfg)
+			err := cfg.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatal("应被拒绝（配置错误必须 fail-closed）")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("应允许，got %v", err)
+			}
+		})
+	}
+}

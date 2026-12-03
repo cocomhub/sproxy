@@ -228,6 +228,30 @@ func (c *Config) validateSchedulerAndNotify() error {
 		if len(r.Channels) == 0 {
 			return fmt.Errorf("alerts.rules[%d]（source=%s）缺少 channels：规则将永不投递通知", i, r.Source)
 		}
+		if err := c.validateSLOAlertRule(i, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateSLOAlertRule 校验 slo_error_budget 规则的两条特有约束。
+//
+// 为什么单独校验：这条规则的 threshold 语义是 **burn rate 倍数**（不是百分比），且它依赖
+// `slo.objectives`——两者任一不满足，规则都会**静默永不触发**（threshold=0 时
+// `burnRate >= 0` 恒真会变成永不停歇的告警；没有 SLO 时引擎拿不到快照会跳过检查）。
+// 与 B9 的 source/channels 校验同一原则：配了不生效必须启动期拒绝。
+func (c *Config) validateSLOAlertRule(i int, r AlertRule) error {
+	if r.Source != SourceSLOErrorBudget {
+		return nil
+	}
+	if r.Threshold < 1 {
+		return fmt.Errorf("alerts.rules[%d]（source=%s）threshold=%d 非法：该 source 的 threshold 是 "+
+			"burn rate 倍数（1.0 = 按预算速度燃烧），必须 >= 1", i, r.Source, r.Threshold)
+	}
+	if len(c.SLO.Objectives) == 0 {
+		return fmt.Errorf("alerts.rules[%d]（source=%s）需要同时配置 slo.objectives：没有 SLO 就没有错误预算可烧，规则将永不触发",
+			i, r.Source)
 	}
 	return nil
 }

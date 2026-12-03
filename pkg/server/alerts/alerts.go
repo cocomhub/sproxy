@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,6 +49,25 @@ type Engine struct {
 	poll      time.Duration
 	// advisor 是告警建议器（roadmap 11.9-⑥；SetAdvisor 注入，nil = 现状零回归）。
 	advisor adviser
+	// sloSnap 是 SLO 错误预算快照读取器（SetSLOReader 注入；nil = 不做预算检查）。
+	// 返回 []BudgetSnapshot：只含「计算阈值判定所必需的字段」，与本包对 slo 包的
+	// 依赖方向保持单向（alerts → 无；装配层负责把 slo.Snapshot 映射成 BudgetSnapshot）。
+	sloSnap func() []BudgetSnapshot
+}
+
+// BudgetSnapshot 是 SLO 错误预算的**最小只读视图**（告警判定只需这几个字段）。
+//
+// 为什么不直接用 slo.Snapshot：alerts 包不需要知道 SLO 的窗口/步骤/剩余比例等全部细节，
+// 只关心「哪个 SLO、烧多快、剩多少」。窄结构让映射在装配层完成，两个包互不依赖。
+type BudgetSnapshot struct {
+	// Name 是 SLO 名（告警 key 用）。
+	Name string
+	// BurnRate 是「实际失败率 / 允许失败率」（1.0 = 按预算速度）。
+	BurnRate float64
+	// RemainingRatio 是剩余预算比例（0..1）。
+	RemainingRatio float64
+	// Exhausted 表示预算已烧穿（remaining == 0 且窗口内有流量）。
+	Exhausted bool
 }
 
 // NewEngine 构造告警引擎（logger nil → slog.Default）。
@@ -140,9 +161,58 @@ func (e *Engine) Start() {
 			case <-t.C:
 				e.checkDiskWatermark(context.Background())
 				e.checkQuotaWatermarks(context.Background(), e.ownerListSnapshot())
+				e.checkSLOBudgets(context.Background())
 			}
 		}
 	})
+}
+
+// SetSLOReader 注入 SLO 错误预算快照读取器（装配层在配置了 slo.objectives 时注入）。
+func (e *Engine) SetSLOReader(f func() []BudgetSnapshot) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sloSnap = f
+}
+
+// HasSLOReader 报告是否已注入 SLO 预算读取器（装配层自检用）。
+func (e *Engine) HasSLOReader() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sloSnap != nil
+}
+
+// checkSLOBudgets 检查每个 SLO 的燃烧速度（slo_error_budget 规则；超阈值 → 告警，
+// 回到阈值下 → 恢复通知）。
+//
+// **key 必须带阈值**（`slo_error_budget\x00<name>\x00<倍数>`）：不同阈值是**独立告警**
+// （SRE workbook 的多窗口/多严重度就用同一 SLO 的多个阈值）。若 key 只带 SLO 名，
+// 一个高阈值 firing 会让低阈值永远收不到通知（状态机按 key 去抖）。
+func (e *Engine) checkSLOBudgets(ctx context.Context) {
+	e.mu.Lock()
+	snapFn := e.sloSnap
+	rules := e.rulesFor(config.SourceSLOErrorBudget)
+	e.mu.Unlock()
+	if snapFn == nil || len(rules) == 0 {
+		return
+	}
+	snaps := snapFn()
+	for _, s := range snaps {
+		for _, r := range rules {
+			// 每规则各自的 threshold；引擎只做比较与去抖（阈值语义属配置侧）。
+			if float64(r.Threshold) <= 0 {
+				continue
+			}
+			key := config.SourceSLOErrorBudget + "\x00" + s.Name + "\x00" + strconv.Itoa(r.Threshold)
+			if s.BurnRate >= float64(r.Threshold) {
+				e.fire(ctx, key, r, fmt.Sprintf(
+					"SLO %s 燃烧过快：burn_rate=%.2f ≥ 阈值 %d（剩余预算 %.1f%%，预算耗尽=%v）",
+					s.Name, s.BurnRate, r.Threshold, s.RemainingRatio*100, s.Exhausted))
+			} else {
+				e.recover(ctx, key, r, fmt.Sprintf("SLO %s 已回到阈值内：burn_rate=%.2f < %d",
+					s.Name, s.BurnRate, r.Threshold))
+			}
+		}
+	}
 }
 
 // checkDiskWatermark 检查磁盘水位（disk_watermark 规则；超阈值 → 告警，恢复 → 恢复通知）。
@@ -369,14 +439,18 @@ func (e *Engine) dispatch(ctx context.Context, channels []notify.Notifier, key, 
 	}
 }
 
-// splitKey 拆分 "source\x00object"。
+// splitKey 拆分 "source\x00object[\x00extra...]"。
+//
+// 按**全部** NUL 切分（此前只切第一个）：`slo_error_budget` 的 key 形如
+// `slo_error_budget\x00<name>\x00<threshold>`（阈值也是 key 的一部分，否则多阈值
+// 会互相压制状态机），只切第一个会让 parts[1] 变成 "<name>\x00<threshold>"，污染
+// 告警通知里的 Object 字段。既有 key 都只有一个 NUL ⇒ 行为不变。
 func splitKey(key string) []string {
-	for i := 0; i < len(key); i++ {
-		if key[i] == 0 {
-			return []string{key[:i], key[i+1:]}
-		}
+	parts := strings.Split(key, "\x00")
+	if len(parts) == 1 {
+		return []string{key, ""}
 	}
-	return []string{key, ""}
+	return parts
 }
 
 // 避免 time 未用（Start 用 time.Ticker）。
