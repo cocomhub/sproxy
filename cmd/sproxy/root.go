@@ -383,6 +383,15 @@ func buildServerConfig(cmd *cobra.Command) (*server.Config, error) {
 	return cfg, nil
 }
 
+// uiPoolsRestored 暂存启动期恢复的 UI 缓存池名（含被 YAML 同名跳过的）。
+//
+// 为什么需要暂存：`buildServerConfig` 在**日志管线初始化之前**执行（`initLoggerStrict` 在它之后），
+// 那一刻的 slog.Info 只会落到 stdout —— 运维通常只看 `logging.file`，从而以为「池没恢复」
+// （2026-12-04 生产实测：`cache-pools.ui.yaml` 里的池确实恢复了，但日志文件里查不到任何记录）。
+// 因此把结论暂存到这里，由 `runServerMain` 在 logger 就绪后正式记录一次。
+// 只在启动期单 goroutine 写读，runServerMain 读完即清空。
+var uiPoolsRestored struct{ added, skipped, rejected, err string }
+
 // applyUICachePoolsOverlay 把 Web UI 创建的缓存池并入配置（启动期唯一入口）。
 //
 // 读取失败（文件损坏/版本不支持/权限）⇒ WARN 后忽略：UI 产物绝不阻断启动。
@@ -394,8 +403,7 @@ func applyUICachePoolsOverlay(cfg *server.Config) {
 	}
 	pools, err := config.LoadCachePoolsOverlay(config.CachePoolsOverlayPath(cfg.StorageRoot))
 	if err != nil {
-		slog.Warn("读取 Web UI 缓存池覆盖文件失败，已忽略（缓存池仍以配置文件为准）",
-			"path", config.CachePoolsOverlayPath(cfg.StorageRoot), "error", err)
+		uiPoolsRestored.err = err.Error()
 		return
 	}
 	if len(pools) == 0 {
@@ -416,15 +424,33 @@ func applyUICachePoolsOverlay(cfg *server.Config) {
 		}
 		p.Name = name
 		if verr := cfg.ValidateNewCachePool(p); verr != nil {
-			slog.Warn("Web UI 创建的缓存池在启动校验中不合法，已跳过（覆盖文件保留供修正）",
-				"pool", name, "error", verr)
+			if uiPoolsRestored.rejected != "" {
+				uiPoolsRestored.rejected += "; "
+			}
+			uiPoolsRestored.rejected += name + ": " + verr.Error()
 			continue
 		}
 		valid = append(valid, p)
 	}
 	added, _ := cfg.ApplyCachePoolsOverlay(valid)
-	if len(added) > 0 || len(skipped) > 0 {
-		slog.Info("已恢复 Web UI 创建的缓存池", "pool", added, "skipped_same_as_config", skipped)
+	uiPoolsRestored.added = strings.Join(added, ",")
+	uiPoolsRestored.skipped = strings.Join(skipped, ",")
+}
+
+// reportUICachePoolsOverlay 在日志管线就绪后记录一次启动恢复结论（含失败原因）。
+func reportUICachePoolsOverlay(logger *slog.Logger) {
+	r := uiPoolsRestored
+	uiPoolsRestored = struct{ added, skipped, rejected, err string }{}
+	if r.err != "" {
+		logger.Warn("读取 Web UI 缓存池覆盖文件失败，已忽略（缓存池仍以配置文件为准）",
+			"path", config.CachePoolsOverlayPath(cfgPtr.Load().StorageRoot), "error", r.err)
+	}
+	if r.rejected != "" {
+		logger.Warn("Web UI 创建的缓存池在启动校验中不合法，已跳过（覆盖文件保留供修正）", "rejected", r.rejected)
+	}
+	if r.added != "" || r.skipped != "" {
+		logger.Info("已恢复 Web UI 创建的缓存池（这些池重启后依然存在）",
+			"restored", r.added, "skipped_same_as_config", r.skipped)
 	}
 }
 
@@ -889,6 +915,7 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 	if logErr != nil {
 		return logErr
 	}
+	reportUICachePoolsOverlay(logger)
 	slog.Info("config loaded", "path", cfgFile,
 		"log_level", levelString(cfg.Logging.Level), "log_format", formatString(cfg.Logging.Format),
 		"log_file", cfg.Logging.File, "log_max_size", int64(cfg.Logging.MaxSize), "log_max_archives", cfg.Logging.MaxArchives)

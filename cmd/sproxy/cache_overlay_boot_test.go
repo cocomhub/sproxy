@@ -4,8 +4,11 @@
 package main
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -141,4 +144,68 @@ func registerConfigFlagsForTest(cmd *cobra.Command) {
 	cmd.Flags().String(flagStorageRoot, "", "")
 	cmd.Flags().Bool(flagNoTLS, false, "")
 	cmd.Flags().Bool(flagAllowNoAuth, false, "")
+}
+
+// TestReportUICachePoolsOverlay_LogsAfterPipelineReady 锁定「恢复结论必须写进正式日志管线」。
+//
+// 真实缺陷（2026-12-04 生产实测）：`buildServerConfig` 在 `initLoggerStrict` **之前**执行，
+// 那一刻的 slog.Info 只落 stdout（`/tmp/spX.out`）。运维查 `logging.file` 只会看到「没有任何
+// 缓存池恢复记录」⇒ 与「池没恢复」无法区分。用户报告的「接口创建的重启后好像没了」正是这条
+// 可观测性缺口放大的误判。
+func TestReportUICachePoolsOverlay_LogsAfterPipelineReady(t *testing.T) {
+	// 不能并行：uiPoolsRestored 是启动期包级暂存（单 goroutine 语义，测试需串行）。
+	prev := uiPoolsRestored
+	t.Cleanup(func() { uiPoolsRestored = prev })
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	uiPoolsRestored = struct{ added, skipped, rejected, err string }{
+		added:    "probe-cli,tmp",
+		skipped:  "mydisk-cipher",
+		rejected: "bad: path 重叠",
+		err:      "",
+	}
+	reportUICachePoolsOverlay(logger)
+	got := buf.String()
+	for _, want := range []string{"已恢复 Web UI 创建的缓存池", "probe-cli,tmp", "mydisk-cipher", "不合法"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("日志缺少 %q:\n%s", want, got)
+		}
+	}
+	// 消费后必须清空（避免下一次启动/测试读到上一次的结论）。
+	if uiPoolsRestored.added != "" || uiPoolsRestored.skipped != "" || uiPoolsRestored.err != "" {
+		t.Fatalf("消费后应清空暂存：%+v", uiPoolsRestored)
+	}
+	// 无恢复时不得输出噪音。
+	buf.Reset()
+	reportUICachePoolsOverlay(logger)
+	if buf.Len() != 0 {
+		t.Fatalf("无恢复时不应输出：%s", buf.String())
+	}
+}
+
+// TestRunServerMain_ReportsOverlayAfterLoggerInit 是**接线守卫**：只看函数本身测不出「没被调用」。
+//
+// 判据（源码顺序断言，本仓 R67 门禁自测同款做法）：
+//  1. `runServerMain` 里必须出现 `initLoggerStrict(cfg)` 与 `reportUICachePoolsOverlay(logger)`；
+//  2. 后者的位置必须在**前者之后** —— 放到之前就又回到「日志只落 stdout」的老问题。
+func TestRunServerMain_ReportsOverlayAfterLoggerInit(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("root.go")
+	if err != nil {
+		t.Fatalf("读 root.go: %v", err)
+	}
+	body := string(src)
+	initIdx := strings.Index(body, "initLoggerStrict(cfg)")
+	callIdx := strings.Index(body, "reportUICachePoolsOverlay(logger)")
+	if initIdx < 0 {
+		t.Fatal("root.go 中找不到 initLoggerStrict(cfg)（启动日志管线装配点已改名？）")
+	}
+	if callIdx < 0 {
+		t.Fatal("root.go 中找不到 reportUICachePoolsOverlay(logger) 调用（恢复结论不会进 logging.file）")
+	}
+	if callIdx < initIdx {
+		t.Fatal("reportUICachePoolsOverlay 必须在 initLoggerStrict 之后调用，否则日志只落 stdout")
+	}
 }
