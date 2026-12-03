@@ -515,3 +515,61 @@ CPU 采样显示 **17% 在 scrypt 派生**（`shardseal.DeriveKey`）。
   防不了「元素被删」。需要独立清单 + 集合差异断言。
 - **测 CPU 类收益用 `GOMAXPROCS=1` 绑单核**：wall ≈ CPU，噪声从 ±20% 降到 ±5%，
   4 核下的交替 A/B 会被调度方差淹没（本轮 A/B 单对差异 +21.7% / −18.9% / −22.8% 就是例证）。
+
+## 11. 上一轮修得不彻底：R66 的两个维度缺口（2026-12-03）
+
+§10 合并后复查 `cmd/sproxy` 发现它**仍是 116–150s**——说明 §10 的修法只覆盖了一半。
+
+### 11.1 缺口一：只扫 `Options{...}`，不扫「卷声明」
+
+R66 原判据只认 `secretdata.Options{...}` 字面量。但装配层的写法是**卷声明**：
+
+```go
+{Name: "vault", Type: "secretdata", Extra: map[string]any{
+    "target": "main/vault-area", "secret_url": "secrets://keys/datakey",
+}}
+```
+
+它经 `secretdataOptionsFromVolume` 读 `extra.algorithm` ⇒ 缺键即生产默认档，但**门禁看不见**。
+#1564 给 8 处补了 `algorithm` 后，`TestSetupSecretBackends_ConfigSecretdata_Assembled`
+里仍有 4 个子用例的 `vault` 声明没写 ⇒ 该单例 **51.6s**（scrypt 占 CPU 采样 19.6%）。
+
+补齐后：
+
+| 指标（本机 `-race`） | 前 | 后 |
+| --- | --- | --- |
+| `TestSetupSecretBackends_ConfigSecretdata_Assembled` | **51.6s** | **1.9s（27×）** |
+| `cmd/sproxy` 全包 | 116–150s | **26–30s** |
+| `make test-cover-all SUBMODULE_JOBS=6`（4 核 affinity） | 中位 110s | **84–91s** |
+
+### 11.2 缺口二：函数名正则只认 ASCII —— 中文命名的测试整段不被扫描
+
+原正则 `([A-Za-z0-9_]+)`。而本仓存在 `func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T)`
+⇒ **这些函数整段不进扫描**，门禁依旧全绿。修法：改 `[^\s(]+`。
+
+**这条缺口的特殊性**：把正则改回 ASCII 时，**判据本身不会红**（因为函数体里已无违规）——
+只有「扫描器识别面」自测能抓到。所以新增 `TestR66_FuncRegexRecognizesNonASCIINames`
+（仿 `TestSerialGateRegexRecognizesTestForms` 的既有模式）。
+
+### 11.3 变异矩阵（本轮新增 3 项，全部命中）
+
+| 变异 | 结果 |
+| --- | --- |
+| 删掉 `cmd/sproxy` 整行扫描目录 | 红（必需目录缺失） |
+| 删掉卷声明里的 `algorithm` | 红（维度 ③ 命中，报「secretdata 卷声明缺 algorithm」） |
+| 函数名正则退回 `[A-Za-z0-9_]+` | 红（**仅** `TestR66_FuncRegexRecognizesNonASCIINames` 命中） |
+| 已修但未删/改的 4 处（block_rules / 3 个 scan_prefix） | 显式补 `algorithm` 并注明「本用例不构造后端」 |
+
+### 11.4 附带发现（已记 flake 台账 P 条）
+
+`make test-cover-all SUBMODULE_JOBS=6` 在重负载下偶发
+`TestRunServer_HubEnabledBootstrapsCreds: server did not shut down within 5s`
+（单跑 3 次全绿 4.3–5.3s）⇒ 固定 5s 预算 + 20 module 并发的 B 类。已登记为待复现，
+修法候选是接 `testutil.ScaleTimeout`（**不是**单独调大常量）。
+
+### 11.5 通用教训
+
+**「修完要让门禁能拦住同类回归」——否则修的是现象，不是能力。**
+§10 我只补了 8 处 `algorithm` 却没检查「门禁的判据是否覆盖这类写法」，
+于是同一个问题在半数子用例上活了下来，还多花了一轮。
+判断「门禁够不够」的方法：**把修复回退掉，门禁必须红** —— 本轮就是对 4 处逐一做了这个检验。

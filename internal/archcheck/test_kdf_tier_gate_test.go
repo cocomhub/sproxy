@@ -69,11 +69,74 @@ type kdfScanDirSpec struct {
 // 逐目录文件数下限见 testKDFScanDirs。
 const testKDFMinLits = 8
 
+// testKDFSecretVolumeRE 匹配「声明 secretdata 卷」的字面量字段。
+//
+// 为什么需要第二个维度（2026-12-03 实测教训）：R66 原判据只看 `Options{...}` 字面量，于是
+// **`volume.Volume{Type: "secretdata", Extra: {...}}` / `server.VolumeConfig{...}` 这类
+// 「卷声明」完全不受管**。而这些声明经 `secretdataOptionsFromVolume`（读 `extra.algorithm`）
+// 走到同一套 `Options`，缺 `algorithm` 就是生产默认档。
+// 实证：#1564 修了 8 处 Options/卷声明后，`TestSetupSecretBackends_ConfigSecretdata_Assembled`
+// 仍有 4 个子用例的 `vault` 卷声明没写 `algorithm` ⇒ 该单例 51.6s；补齐后 **51.6s → 1.9s**，
+// `cmd/sproxy` 全包 116–150s → **26–30s**。
+var testKDFSecretVolumeRE = regexp.MustCompile(`Type:\s*"secretdata"`)
+
 // testKDFFuncRE 提取测试函数（顶层 `func TestX(t *testing.T) {`）。
-var testKDFFuncRE = regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?([A-Za-z0-9_]+)\(`)
+// 函数名用 [^\s(]+ 而不是 [A-Za-z0-9_]+：本仓存在中文命名的测试（如
+// `TestReconcileScanPresets_包装卷翻译到基础卷`），只认 ASCII 会让这些函数**整段不被扫描**
+// —— 2026-12-03 实测：正是这个缺口让 3 处「secretdata 卷声明缺 algorithm」逃过门禁。
+var testKDFFuncRE = regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?([^\s(]+)\(`)
 
 // testKDFOptionsRE 匹配 Options 字面量（同包裸 `Options{` 或 `secretdata.Options{`）。
 var testKDFOptionsRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(?:secretdata\.)?Options\{`)
+
+// enclosingCompositeLiteral 返回 index（指向字面量内部某个位置）所属的**最内层复合字面量**文本。
+//
+// 做法：从 index 向前找最近的 `{`（在本仓的写法下即该卷声明的开括号：`Name:`/`Type:`/`Extra:`
+// 都是它的字段），再从那里做**带字符串感知的括号配平**到对应 `}`。
+// 为什么不用「往后找下一个 `}`」：多行写法（字段各自一行）会把窗口截断在字段内部，漏判。
+func enclosingCompositeLiteral(src string, idx int) (string, bool) {
+	open := strings.LastIndexByte(src[:idx], '{')
+	if open < 0 {
+		return "", false
+	}
+	depth := 0
+	inStr := byte(0)
+	for i := open; i < len(src); i++ {
+		c := src[i]
+		if inStr != 0 {
+			if inStr == '"' && c == '\\' {
+				i++ // 跳过转义字符（解释型字符串）
+				continue
+			}
+			if c == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '`':
+			inStr = c
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[open : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+// lineOf 返回 offset 所在的 1-based 行号（门禁报错定位用）。
+const newlineStr = "\n"
+
+func lineOf(src string, offset int) int {
+	if offset > len(src) {
+		offset = len(src)
+	}
+	return 1 + strings.Count(src[:offset], newlineStr)
+}
 
 // kdfRealTierEntry 是一条「必须用真实 KDF」的登记。
 type kdfRealTierEntry struct {
@@ -175,6 +238,24 @@ func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) 
 				bodyEnd = locs[i+1][0]
 			}
 			body := src[bodyStart:bodyEnd]
+			// 维度 2：**卷声明**（`Type: "secretdata"`）也必须显式指定 KDF 档。
+			// 相对位置换算回整份 src，才能做括号配平（body 是 src 的切片）。
+			for _, vm := range testKDFSecretVolumeRE.FindAllStringIndex(body, -1) {
+				lit, ok := enclosingCompositeLiteral(src, bodyStart+vm[0])
+				if !ok {
+					continue // 配平失败（极少见写法）→ 不误报
+				}
+				if strings.Contains(lit, "algorithm") {
+					continue
+				}
+				key := fileKey + "|" + name
+				if _, ok := allow[key]; ok {
+					seenAllowed[key] = true
+					continue
+				}
+				line := 1 + lineOf(src, bodyStart+vm[0])
+				violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name+"（secretdata 卷声明缺 algorithm）")
+			}
 			if !testKDFOptionsRE.MatchString(body) {
 				continue
 			}
@@ -201,6 +282,35 @@ func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) 
 	}
 	sort.Strings(violations)
 	return files, violations, seenAllowed
+}
+
+// TestR66_FuncRegexRecognizesNonASCIINames 钉住扫描器的**识别面**（R66 最危险的失效形态）。
+//
+// 2026-12-03 实测：本仓有中文命名的测试（`TestReconcileScanPresets_包装卷翻译到基础卷`）。
+// 原正则 `([A-Za-z0-9_]+)` 只认 ASCII ⇒ 这些函数**整段不被扫描**（既不进判据也不进棘轮），
+// 而门禁依旧全绿 —— 正是「看着守住了、其实漏了一层」。本用例先把该形态暴露出来。
+func TestR66_FuncRegexRecognizesNonASCIINames(t *testing.T) {
+	t.Parallel()
+	accepted := []string{
+		"func TestFoo(t *testing.T) {",
+		"func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T) {",
+		"func TestFoo(tt *testing.T) {",
+		"func (s *Suite) helperX(t *testing.T) {",
+	}
+	for _, line := range accepted {
+		if !testKDFFuncRE.MatchString(line) {
+			t.Errorf("应识别为函数却未识别（该函数整段不会被扫描）：%s", line)
+		}
+	}
+	rejected := []string{
+		"// func TestFoo(t *testing.T) {",
+		"func helperNoParen {",
+	}
+	for _, line := range rejected {
+		if testKDFFuncRE.MatchString(line) {
+			t.Errorf("不该识别却识别了：%s", line)
+		}
+	}
 }
 
 // TestR66_TestKDFTier 钉住「测试不得无理由使用生产默认 KDF 档」。

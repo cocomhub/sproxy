@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 )
 
@@ -38,6 +39,7 @@ func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T) {
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs"},
 		{Name: "vault", Type: "secretdata", Extra: map[string]any{
+			"algorithm":             mockkdf.MockAlgorithmName, // R66：卷声明须显式定档（本用例不构造后端）
 			"target":                "mydisk/s",
 			"reconcile_scan_prefix": "ctr0",
 		}},
@@ -58,6 +60,7 @@ func TestReconcileScanPresets_包装卷与基础卷同前缀去重(t *testing.T)
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{"reconcile_scan_prefix": "s/ctr0"}},
 		{Name: "vault", Type: "secretdata", Extra: map[string]any{
+			"algorithm":             mockkdf.MockAlgorithmName, // R66：卷声明须显式定档（本用例不构造后端）
 			"target":                "mydisk/s",
 			"reconcile_scan_prefix": "ctr0",
 		}},
@@ -99,6 +102,7 @@ func TestReconcileScanPresets_包装卷缺子路径报错(t *testing.T) {
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs"},
 		{Name: "vault", Type: "secretdata", Extra: map[string]any{
+			"algorithm":             mockkdf.MockAlgorithmName, // R66：卷声明须显式定档（本用例不构造后端）
 			"target":                "mydisk",
 			"reconcile_scan_prefix": "ctr0",
 		}},
