@@ -1026,7 +1026,8 @@
 </aside>
 
 <div class="preview-backdrop" id="v2-pv-backdrop" hidden></div>
-<div class="preview" id="v2-preview" role="dialog" aria-modal="true" aria-labelledby="v2-pv-title" hidden>
+<div class="preview" id="v2-preview" role="dialog" aria-modal="true" aria-labelledby="v2-pv-title" hidden
+  data-modal-backdrop="#v2-pv-backdrop">
   <header>
     <button class="icon-btn" id="v2-pv-prev" type="button" title="上一个（←）" aria-label="上一个文件" disabled>‹</button>
     <b id="v2-pv-title">预览</b>
@@ -1055,7 +1056,8 @@
 
 
 <div class="cmdk-back" id="v2-settings-back" hidden></div>
-<div class="help-sheet" id="v2-settings" hidden role="dialog" aria-modal="true" aria-labelledby="v2-set-title">
+<div class="help-sheet" id="v2-settings" hidden role="dialog" aria-modal="true" aria-labelledby="v2-set-title"
+  data-modal-backdrop="#v2-settings-back" data-modal-restore="#v2-settings-open">
   <header><h3 id="v2-set-title">连接设置</h3>
     <button class="btn btn-ghost" type="button" id="v2-settings-close">关闭</button></header>
   <div class="sheet-body">
@@ -1132,7 +1134,8 @@
 </div>
 
 <div class="cmdk-back" id="v2-help-back" hidden></div>
-<div class="help-sheet" id="v2-help" hidden role="dialog" aria-modal="true" aria-labelledby="v2-help-title">
+<div class="help-sheet" id="v2-help" hidden role="dialog" aria-modal="true" aria-labelledby="v2-help-title"
+  data-modal-backdrop="#v2-help-back">
   <header><h3 id="v2-help-title">快捷键</h3>
     <button class="btn btn-ghost" type="button" data-close-help>关闭</button></header>
   <div class="sheet-body">
