@@ -4481,12 +4481,19 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
 			t.Fatalf("%s 标题未就绪: %v", c.route, err)
 		}
-		out, err := page.Evaluate(`async (args) => {
-			const [pane, SEL] = args;
-			if (pane) {
-				const b = document.querySelector('[data-cs="' + pane + '"]');
-				if (b) { b.click(); await new Promise(r => setTimeout(r, 350)); }
+		// 分区切换在 Go 侧点 + 等可见（原来是 JS 内 `click` 后固定 sleep 350ms）。
+		if c.pane != "" {
+			if _, err := page.Evaluate(`(pane) => { const b = document.querySelector('[data-cs="' + pane + '"]'); if (b) { b.click(); } }`, c.pane); err != nil {
+				t.Fatalf("%s 切分区 %s: %v", c.route, c.pane, err)
 			}
+			if _, err := page.WaitForFunction(
+				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
+			}
+		}
+		out, err := page.Evaluate(`async (args) => {
+			const SEL = args[0];
 			const zhRe = /[\u4e00-\u9fa5]/;
 			const read = () => {
 				const out = [];
@@ -4497,17 +4504,47 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 				}
 				return out;
 			};
-			window.v2i18n.setLang('zh');
-			await new Promise(r => setTimeout(r, 300));
-			const zh = read();
-			window.v2i18n.setLang('en');
-			await new Promise(r => setTimeout(r, 500));
-			const en = read();
-			window.v2i18n.setLang('zh');
-			await new Promise(r => setTimeout(r, 300));
-			const back = read();
+			// settleTo：轮询到条件连续 3 次成立（≈60ms 稳定）即返回，最多 maxMs 兜底。
+			// 原实现是「setLang 后固定等 300/500/300ms」——实测每次切换 65~78ms 就稳定，
+			// 16 个组合白等 23.2s（占本用例 22.6s 的几乎全部）。
+			const settleTo = async (fn, pred, maxMs) => {
+				fn();
+				const t0 = performance.now();
+				let stable = 0;
+				while (performance.now() - t0 < maxMs) {
+					const cur = read();
+					if (pred(cur)) {
+						stable++;
+						if (stable >= 3) { return cur; }
+					} else { stable = 0; }
+					await new Promise(r => setTimeout(r, 20));
+				}
+				return read();
+			};
+			// settleStable：读数**非空**且连续 3 次不变才算稳定。
+			//
+			// 「非空」是防假绿的硬要求：若 DOM 还没渲染就判定稳定，中文基线为 0，
+			// 随后 en 阶段读到 0 处中文 ⇒ 断言通过但根本没检查任何东西
+			// （原固定 sleep 靠"等够久"隐含保证这一点，轮询必须显式表达）。
+			const settleStable = async (fn, maxMs) => {
+				fn();
+				const t0 = performance.now();
+				let prev = null, stable = 0;
+				while (performance.now() - t0 < maxMs) {
+					const cur = JSON.stringify(read());
+					if (cur !== prev) { stable = 0; prev = cur; } else if (cur !== '[]') {
+						stable++;
+						if (stable >= 3) { break; }
+					}
+					await new Promise(r => setTimeout(r, 20));
+				}
+				return read();
+			};
+			const zh = await settleStable(() => { window.v2i18n.setLang('zh'); }, 5000);
+			const en = await settleTo(() => window.v2i18n.setLang('en'), (r) => r.length === 0, 3000);
+			const back = await settleStable(() => window.v2i18n.setLang('zh'), 1500);
 			return JSON.stringify({ zhNo: zh.length, enLeft: en, lost: zh.filter(x => back.indexOf(x) < 0), backNo: back.length });
-		}`, []interface{}{c.pane, sel})
+		}`, []interface{}{sel})
 		if err != nil {
 			t.Fatalf("%s/%s 读取: %v", c.route, c.pane, err)
 		}
@@ -4519,6 +4556,11 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 		}
 		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
 			t.Fatalf("%s/%s 解析: %v (%v)", c.route, c.pane, berr, out)
+		}
+		if got.ZhNo == 0 {
+			// 中文基线为空 ⇒「英文模式无中文」毫无意义（DOM 未渲染即可满足）。
+			// 轮询替代固定 sleep 后必须补这条防假绿前置断言。
+			t.Fatalf("%s/%s 中文基线为空（页面未渲染出任何中文 chrome）—— 英文断言会变成假绿", c.route, c.pane)
 		}
 		if len(got.EnLeft) != 0 {
 			t.Fatalf("%s/%s 切英文后仍残留 %d 处中文：%v", c.route, c.pane, len(got.EnLeft), got.EnLeft)
@@ -4684,13 +4726,25 @@ func TestV2I18n_DynamicSubtitleTranslatedAndPreserved(t *testing.T) {
 		out, err := page.Evaluate(`async () => {
 			const sub = document.querySelector('#v2-subtitle');
 			const read = () => sub.textContent;
+			// settle：等到文本里出现 want（字符串是「目标形态」，函数是「与当前不同」），
+			// 稳定连续 3 次即返回；取代原「setLang 后固定等 650ms」（实测 ~70ms 即稳定）。
+			const settle = async (setLang, want, maxMs) => {
+				setLang();
+				const t0 = performance.now();
+				let stable = 0;
+				while (performance.now() - t0 < maxMs) {
+					const cur = read();
+					const ok = typeof want === 'function' ? want(cur) : cur.indexOf(want) >= 0;
+					if (ok) { stable++; if (stable >= 3) { return cur; } } else { stable = 0; }
+					await new Promise(r => setTimeout(r, 20));
+				}
+				return read();
+			};
 			const zh = read();
-			window.v2i18n.setLang('en');
-			await new Promise(r => setTimeout(r, 650));
-			const en = read();
-			window.v2i18n.setLang('zh');
-			await new Promise(r => setTimeout(r, 650));
-			return JSON.stringify({ zh: zh, en: en, back: read(), dynamic: sub.dataset.dynamic || '' });
+			// en：期望英文模板（下面 Go 侧断言具体词），这里只判「已不是原文」。
+			const en = await settle(() => window.v2i18n.setLang('en'), (cur) => cur !== zh, 5000);
+			const back = await settle(() => window.v2i18n.setLang('zh'), (cur) => cur === zh, 5000);
+			return JSON.stringify({ zh: zh, en: en, back: back, dynamic: sub.dataset.dynamic || '' });
 		}`, nil)
 		if err != nil {
 			t.Fatalf("%s 读取: %v", c.route, err)
@@ -4762,13 +4816,40 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 			}
 			return out;
 		};
-		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-		window.v2i18n.setLang('zh'); await wait(450); show(); await wait(150);
-		const zh = read();
-		window.v2i18n.setLang('en'); await wait(650);
-		const en = read();
-		window.v2i18n.setLang('zh'); await wait(550);
-		const back = read();
+		// settleTo：轮询到连续 3 次条件成立再读，取代原「setLang 后固定等 450/150/650/550ms」
+		// （16 个组合 × 1800ms = 28.8s 白等；实测每次稳定只需 ~70ms）。
+		const settleTo = async (fn, pred, maxMs) => {
+			fn();
+			const t0 = performance.now();
+			let stable = 0;
+			while (performance.now() - t0 < maxMs) {
+				if (pred(read())) {
+					stable++;
+					if (stable >= 3) { break; }
+				} else { stable = 0; }
+				await new Promise(r => setTimeout(r, 20));
+			}
+			return read();
+		};
+		// settleStable：读数**非空**且连续 3 次不变才算稳定（"非空"防「未渲染即判干净」，
+		// 见 ChromeFully 里同名 helper 的注释）。
+		const settleStable = async (fn, maxMs) => {
+			fn();
+			const t0 = performance.now();
+			let prev = null, stable = 0;
+			while (performance.now() - t0 < maxMs) {
+				const cur = JSON.stringify(read());
+				if (cur !== prev) { stable = 0; prev = cur; } else if (cur !== '[]') {
+					stable++;
+					if (stable >= 3) { break; }
+				}
+				await new Promise(r => setTimeout(r, 20));
+			}
+			return read();
+		};
+		const zh = await settleStable(() => { window.v2i18n.setLang('zh'); show(); }, 5000);
+		const en = await settleTo(() => window.v2i18n.setLang('en'), (r) => r.length === 0, 3000);
+		const back = await settleStable(() => window.v2i18n.setLang('zh'), 5000);
 		hide();
 		return JSON.stringify({ zh: zh, en: en, backNo: back.length, zhNo: zh.length });
 	}`
@@ -4809,6 +4890,10 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 		}
 		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
 			t.Fatalf("%s/%s 解析: %v (%v)", c.route, c.pane, berr, out)
+		}
+		if got.ZhNo == 0 {
+			// 同上：中文基线为空 ⇒ 英文断言假绿。
+			t.Fatalf("%s/%s 中文基线为空 —— 英文断言会变成假绿", c.route, c.pane)
 		}
 		if len(got.En) != 0 {
 			t.Fatalf("%s/%s 英文模式下仍有 %d 处中文：%v", c.route, c.pane, len(got.En), got.En)
