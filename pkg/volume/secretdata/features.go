@@ -395,7 +395,15 @@ func (s *SecretdataFS) uploadBlobStagedDeferred(ctx context.Context, rel, contai
 		Path:          tmp,
 		DeferVerify:   true,
 	})
-	return deliverStaged(wctx, s.inner, path.Join(container, name), tmp, f, int64(len(data)), mt)
+	if derr := deliverStaged(wctx, s.inner, path.Join(container, name), tmp, f, int64(len(data)), mt); derr != nil {
+		return derr
+	}
+	// **与 uploadBlob 同副作用**（2026-12 收敛）：meta blob 上传成功后写精简缓存。
+	// 此前两条上传路径副作用不同（一条写 metacache、一条不写）⇒ 调用方换了函数就静默丢缓存。
+	if plain, derr := s.decryptBlob(data); derr == nil {
+		s.putCompactMeta(path.Join(container, name), plain, int64(len(data)))
+	}
+	return nil
 }
 
 // uploadBlob 上传数据/元数据字节到底层（mtime 打散由调用方给定 mt）。

@@ -70,7 +70,10 @@ func (s *SecretdataFS) createContainerLocked(ctx context.Context, dirPath, paren
 	if nerr != nil {
 		return "", "", "", 0, nerr
 	}
-	if werr := s.uploadBlob(ctx, path.Join(c, name), blob, s.blobMTime(mtime)); werr != nil {
+	// **dir meta 必须走「暂存 + DeferVerify」**（2026-12 收敛，用户裁定接受本地暂存）：
+	// 内存直传的即时 ETag 复核在新目录树上必然拿不到（远端可见性延迟 5–10 分钟）⇒ 3 次
+	// 重试后 500，而 `uploadBlob` 的直传路径对 meta 无法延迟。
+	if werr := s.uploadBlobStagedDeferred(ctx, dirPath, c, name, blob, s.blobMTime(mtime)); werr != nil {
 		return "", "", "", 0, fmt.Errorf("secretdata: 写目录 meta %s 失败: %w", name, werr)
 	}
 	return c, dirID, name, int64(len(blob)), nil

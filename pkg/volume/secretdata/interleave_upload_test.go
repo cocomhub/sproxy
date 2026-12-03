@@ -228,11 +228,14 @@ func TestWriteFile_InterleavedChunkUploadLocalPeakO1Block(t *testing.T) {
 	if e == nil {
 		t.Fatal("夹具异常：无索引条目")
 	}
-	// 每个数据分块都经暂存复用交付（本地路径），数量 = meta 记录的分块数 **+ meta blob 本身 1 次**
-	// （2026-11-17 性能修复：meta 亦经暂存+延迟上传，见 uploadBlobStagedDeferred）。
-	if wantStaged := len(e.meta.Chunks) + 1; stagedWrites != wantStaged {
-		t.Fatalf("交付形态不一致（staged %d / 期望 %d = 分块 %d + meta 1）✗",
-			stagedWrites, wantStaged, len(e.meta.Chunks))
+	// 每个数据分块都经暂存复用交付（本地路径），数量 = 分块数 + file meta 1 + 容器 dir meta N
+	// （2026-11-17：file meta 亦经暂存+延迟上传；2026-12-04 用户裁定「接受本地暂存换最终一致」：
+	// **容器 dir meta 也改走暂存**——此前用内存直传，在新目录树上即时复核必然失败）。
+	// 本夹具写到 `d/f.bin` ⇒ 需要**两层**容器目录 meta（卷根容器 + `d` 容器）。
+	wantDirMeta := 2
+	if wantStaged := len(e.meta.Chunks) + 1 + wantDirMeta; stagedWrites != wantStaged {
+		t.Fatalf("交付形态不一致（staged %d / 期望 %d = 分块 %d + file meta 1 + dir meta %d）✗",
+			stagedWrites, wantStaged, len(e.meta.Chunks), wantDirMeta)
 	}
 	// meta：**经暂存路径**（2026-11-17 起，延迟上传双断言所需）且此刻本地分块副本数 == 0。
 	found := false
@@ -289,10 +292,13 @@ func TestWriteFile_StagedPathAliveAcrossInnerReads(t *testing.T) {
 	// 注（2026-11-17 性能修复）：meta blob **也**改为经暂存路径交付（延迟上传需要暂存路径双断言，
 	// 否则落回即时复核 ⇒ 每次 90s × 3 = 270s）⇒ 此处只对**数据分块**计数（判据未放宽）。
 	// staged 写 = 每个数据分块 1 次 + meta blob 1 次（2026-11-17 性能修复：meta 也经暂存路径交付）。
-	wantStaged := len(e.meta.Chunks) + 1
+	// 2026-12-04 用户裁定「接受本地暂存换最终一致」：容器 dir meta 也改走暂存（此前内存直传，
+	// 新目录树上即时复核必然失败）。本夹具写到两级目录 ⇒ 两层容器 dir meta。
+	wantDirMeta := 2
+	wantStaged := len(e.meta.Chunks) + 1 + wantDirMeta
 	if stagedWrites != wantStaged {
-		t.Fatalf("交付形态不一致（staged %d / 期望 %d = 分块 %d + meta 1；总写 %d）⇒ 有数据分块被二次 staging 或未经暂存 ✗",
-			stagedWrites, wantStaged, len(e.meta.Chunks), writes)
+		t.Fatalf("交付形态不一致（staged %d / 期望 %d = 分块 %d + file meta 1 + dir meta %d；总写 %d）⇒ 有数据分块被二次 staging 或未经暂存 ✗",
+			stagedWrites, wantStaged, len(e.meta.Chunks), wantDirMeta, writes)
 	}
 	t.Logf("实测：内层写 %d 次（其中分块 %d 次全部经本地路径，每块被内层读 3 遍）", writes, stagedWrites)
 }
