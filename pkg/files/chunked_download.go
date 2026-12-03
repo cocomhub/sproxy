@@ -129,6 +129,16 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return
 	}
+	// **短读必须报错（2026-12-03 实测缺陷）**：`Content-Length` 写的是请求的 `length`，
+	// 若底层提前 EOF（窗口流结束/对象被截断）而这里放行，响应体就比头短 ⇒ 客户端在
+	// **末块**会按 EOF 收尾 ⇒ **静默产出损坏文件**（大小对、内容缺）。宁可 500 让客户端重试。
+	if int64(len(data)) != length {
+		s.rt.logger().Error("外部卷分块短读（拒绝返回不完整数据）",
+			"file_name", dp.Filename, "volume", dp.VolumeName,
+			"offset", offset, "want", length, "got", len(data))
+		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
+		return
+	}
 	// 外部卷无 checksum 台账：仅回本块 X-Chunk-Checksum（本地计算）。
 	chunkHash := sha256.Sum256(data)
 	setChunkResponseHeaders(w, dp.Filename, offset, length, fileSize)

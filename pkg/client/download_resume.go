@@ -34,6 +34,16 @@ const (
 	downloadResumeVersion = 1
 	// downloadResumeSuffix 是 sidecar 文件名后缀（与输出文件同目录）。
 	downloadResumeSuffix = ".sproxy-resume.json"
+	// downloadPartialSuffix 是**分块下载的工作文件后缀**（原子提交，2026-12-03）。
+	//
+	// 为什么必须：旧实现直接写最终路径并 `Truncate(fileSize)` 预分配 ⇒ 进程被 SIGKILL /
+	// 容器重启 / 超时杀掉时，最终路径上留下**大小完全正确、内容含零洞**的半成品
+	// （`os.Remove` 只在 ctx 取消的 defer 里，SIGKILL 走不到）⇒ 下游按「文件在、大小对」
+	// 直接使用 ⇒ **静默使用损坏数据**。
+	//
+	// 语义：`.part` = 明确未完成（可续传）；最终名 = 只有「全部块成功 + 完整性校验通过」
+	// 才经 `os.Rename` 出现（同目录 rename 在 POSIX/Windows 均为原子替换）。
+	downloadPartialSuffix = ".part"
 	// downloadStreamMaxAttempts 是单流下载在一次调用内的最大尝试次数（含首次）。
 	downloadStreamMaxAttempts = 5
 	// downloadResumeChunkFlush 是分块续传位图的落盘节流：每完成 N 块落一次盘。

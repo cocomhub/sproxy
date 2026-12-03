@@ -29,19 +29,24 @@ func (c *FileClient) ChunkedDownload(ctx context.Context, filename, outputPath s
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// **原子提交（2026-12-03）**：全部写入 `<output>.part`，只有「全部块成功 + 完整性校验
+	// 通过」才 `os.Rename` 为最终名。这样即使进程被 SIGKILL（defer 走不到）也不会在最终
+	// 路径上留下「大小正确、内容含零洞」的半成品被下游误用。
+	partialPath := outputPath + downloadPartialSuffix
+
 	// 断点续传（WithChunkedResume）：复用已完成分块位图；未启用时 resume 为 nil（零回归）。
 	resume, resumed := c.loadChunkResume(filename, params.kind, prep, params.resume)
-	outFile, err := c.openChunkDownloadFile(outputPath, fileSize, resumed)
+	outFile, err := c.openChunkDownloadFile(partialPath, fileSize, resumed)
 	if err != nil {
 		return err
 	}
 	defer outFile.Close()
 
-	// 失败时自动清理不完整文件（仅未启用续传时；续传需保留文件 + sidecar）。
+	// 失败时自动清理不完整工作文件（仅未启用续传时；续传需保留 .part + sidecar）。
 	defer func() {
 		if ctx.Err() != nil && resume == nil {
 			outFile.Close()
-			os.Remove(outputPath)
+			os.Remove(partialPath)
 		}
 	}()
 
@@ -59,18 +64,28 @@ func (c *FileClient) ChunkedDownload(ctx context.Context, filename, outputPath s
 		if resume != nil {
 			resume.save()
 		} else {
-			os.Remove(outputPath)
+			os.Remove(partialPath)
 		}
 		return err
 	}
 
 	// **完整性兑底（2026-10-23）**：外部卷无 X-File-Checksum 时旧行为静默放过损坏文件。
 	// 校验不过 ⇒ 已收内容不属于同一文件（换文件/错位/损坏）⇒ 标记后由 downloadTo 从零重下。
-	if err := c.verifyChunkedOutput(outputPath, fileSize, expectedChecksum); err != nil {
+	if err := c.verifyChunkedOutput(partialPath, fileSize, expectedChecksum); err != nil {
 		cancel()
-		os.Remove(outputPath)
-		removeDownloadResumeState(outputPath)
+		os.Remove(partialPath)
+		removeDownloadResumeState(partialPath)
 		return fmt.Errorf("%w: %w", errRemoteFileChanged, err)
+	}
+
+	// 关句柄 → 原子提交（Windows 上 rename 前必须先关闭目标文件句柄）。
+	if cerr := outFile.Close(); cerr != nil {
+		os.Remove(partialPath)
+		return fmt.Errorf("关闭下载文件失败: %w", cerr)
+	}
+	if rerr := os.Rename(partialPath, outputPath); rerr != nil {
+		os.Remove(partialPath)
+		return fmt.Errorf("原子提交输出文件失败: %w", rerr)
 	}
 
 	if resume != nil {
@@ -88,16 +103,18 @@ func (c *FileClient) loadChunkResume(filename, kind string, prep *chunkedDownloa
 	if !resume {
 		return nil, false
 	}
-	if st, ok := loadDownloadResumeState(prep.outputPath); ok &&
+	// 续传的工作文件是 `<output>.part`（原子提交口径，2026-12-03）：sidecar 与位图都绑在它上面。
+	partial := prep.outputPath + downloadPartialSuffix
+	if st, ok := loadDownloadResumeState(partial); ok &&
 		st.downloadResumeMatches(filename, kind, prep.fileSize, prep.checksum, prep.modTime, prep.chunkSize) {
-		if fi, serr := os.Stat(prep.outputPath); serr == nil && fi.Size() == prep.fileSize {
-			c.logger.Info("分块下载续传：复用已完成分块", "file_name", prep.outputPath)
-			return newChunkedResume(prep.outputPath, *st, prep.totalChunks), true
+		if fi, serr := os.Stat(partial); serr == nil && fi.Size() == prep.fileSize {
+			c.logger.Info("分块下载续传：复用已完成分块", "file_name", partial)
+			return newChunkedResume(partial, *st, prep.totalChunks), true
 		}
 	}
-	_ = os.Remove(prep.outputPath)
-	removeDownloadResumeState(prep.outputPath)
-	return newChunkedResume(prep.outputPath, downloadResumeState{
+	_ = os.Remove(partial)
+	removeDownloadResumeState(partial)
+	return newChunkedResume(partial, downloadResumeState{
 		Filename: filename, Kind: kind, Size: prep.fileSize, Checksum: prep.checksum, MTime: prep.modTime, ChunkSize: prep.chunkSize,
 	}, prep.totalChunks), false
 }
