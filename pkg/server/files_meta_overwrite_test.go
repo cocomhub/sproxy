@@ -202,3 +202,55 @@ func TestWriteMeta_PreservesOriginalMTime(t *testing.T) {
 		t.Fatalf("sidecar mtime=%q want %q", got, want.Format(time.RFC3339))
 	}
 }
+
+// TestLocalMetaPolicy_UpdateMetaTags 钉住「tags 并入 meta」的读-改-写语义：
+// 打标只改 Tags 字段（不动 Extra/校验字段）；meta 缺失 ⇒ ErrMetaUnavailable（不凭空造）。
+func TestLocalMetaPolicy_UpdateMetaTags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	p := filesMetaPolicy{h: &Handlers{}}
+	ctx := context.Background()
+	const rel = "user/tagged.txt"
+
+	writeMetaProbeFile(t, root, rel, "content")
+	if err := p.WriteMeta(ctx, "alice", root, rel, map[string]any{"code": "KEEP"}); err != nil {
+		t.Fatalf("WriteMeta: %v", err)
+	}
+	before := readMetaProbe(t, p, ctx, root, rel)
+
+	// 打标：只改 Tags。
+	if err := p.UpdateMetaTags(ctx, "alice", root, rel, []string{"red", "hot"}); err != nil {
+		t.Fatalf("UpdateMetaTags: %v", err)
+	}
+	fm := readMetaProbe(t, p, ctx, root, rel)
+	if len(fm.Tags) != 2 || fm.Tags[0] != "red" || fm.Tags[1] != "hot" {
+		t.Fatalf("Tags = %v, want [red hot]", fm.Tags)
+	}
+	// 其它字段必须原样保留（打标不得破坏校验基线）。
+	if fm.TotalSHA256 != before.TotalSHA256 || fm.Size != before.Size {
+		t.Fatalf("打标不得改动校验字段（sha256/size 变了）")
+	}
+	if fm.Extra["code"] != "KEEP" {
+		t.Fatalf("打标不得改动 Extra, got %v", fm.Extra)
+	}
+
+	// 清空标签。
+	if err := p.UpdateMetaTags(ctx, "alice", root, rel, nil); err != nil {
+		t.Fatalf("UpdateMetaTags(nil): %v", err)
+	}
+	if fm2 := readMetaProbe(t, p, ctx, root, rel); len(fm2.Tags) != 0 {
+		t.Fatalf("清空后 Tags 应为空, got %v", fm2.Tags)
+	}
+
+	// meta 缺失 ⇒ 拒绝（无内容基线，不得凭空造 meta）。
+	// 断言**具体哨兵错误**（只断 err != nil 无法区分"拒绝"与"其它失败"）。
+	if err := p.UpdateMetaTags(ctx, "alice", root, "user/no-meta.txt", []string{"x"}); !errors.Is(err, files.ErrMetaUnavailable) {
+		t.Fatalf("meta 缺失应返回 ErrMetaUnavailable, got %v", err)
+	}
+}
