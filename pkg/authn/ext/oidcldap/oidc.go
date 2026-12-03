@@ -49,17 +49,20 @@ const (
 //     校验）或会话 cookie（登录成功后签发）→ 返回 Principal{AK: owner 派生, Role: user}。
 //   - 登录页 GET /auth/oidc/login：生成 PKCE verifier+state 入内存表 → 302 issuer 授权。
 //   - 回调 GET /auth/oidc/callback：state 校验 + code 换 token → 验 id_token（iss/aud/exp）
-//     → 映射/建凭据 → 发会话 cookie。
+//     → **映射** owner → 发会话 cookie（「建凭据」未实装：`autoProvision` 字段存在但
+//     从未被读取，见 `config.OIDCConfig.AutoProvision` 注释）。
 //
 // 失败语义（设计文档错误处理）：state 不匹配 / code 交换失败 / id_token 验签失败 →
 // 401；discovery 失败 → 构造失败（装配层 fail-closed 不注入）。
 type OIDCAuthenticator struct {
-	mu            sync.Mutex
-	issuer        string
-	clientID      string
-	secret        string
-	redirect      string
-	claimOwner    string
+	mu         sync.Mutex
+	issuer     string
+	clientID   string
+	secret     string
+	redirect   string
+	claimOwner string
+	// autoProvision 是**预留字段**：由 cfg.AutoProvision 赋值，但本认证器**从未读取**它
+	// （无 credential store 依赖 ⇒ 无法建凭据）。保留以便未来实现时接线。
 	autoProvision bool
 	scopes        []string
 	// prov 是惰性初始化的 oidcProvider（discovery 缓存）。

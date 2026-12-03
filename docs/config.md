@@ -625,7 +625,7 @@ mesh / relay / p2p 的中继与传输配置：
 | `external_auth.oidc.client_secret` | string | (空) | OIDC 客户端密钥（敏感：只放配置文件，勿入库） |
 | `external_auth.oidc.redirect_url` | string | (空) | 授权码回调地址，必须是本服务可达的 `/auth/oidc/callback` |
 | `external_auth.oidc.claim_owner` | string | `email` | 映射本地 owner 的 claim（缺省 email，回退 sub） |
-| `external_auth.oidc.auto_provision` | bool | `true` | 首次登录自动建本地凭据；`false` = 仅映射既有 owner |
+| `external_auth.oidc.auto_provision` | bool | `false` | **预留（未接线）**：声明「首次登录自动建本地凭据」的意图，但 OIDC 回调**从不读取**该值、也无建凭据实现（认证器无 credential store 依赖）⇒ 当前行为恒为「仅映射既有 owner」。启用需单独 PR（注入凭据存储 + 首次登录建条目 + 安全评审）。此前文档误写默认 `true` |
 | `external_auth.ldap.bind_dn` | string | (空) | 服务账号绑定 DN（空 = 匿名 search） |
 | `external_auth.ldap.bind_password` | string | (空) | 服务账号密码（敏感） |
 | `external_auth.ldap.base_dn` | string | (空) | 用户搜索基 DN |
