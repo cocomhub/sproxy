@@ -591,8 +591,12 @@
       tr.appendChild(vol);
       var path = document.createElement('td'); path.className = 'mono'; path.textContent = e.path || '';
       if (e.window_part) {
+        // **必须显示窗口区间**：同一密文 blob 有多个 4 MiB 窗口条目，只标「窗口」时
+        // 几条在列表里完全一样，无法判断是重复还是错位（2026-12-02 生产实测）。
         var badge = document.createElement('span');
-        badge.className = 'muted'; badge.style.fontSize = '10.5px'; badge.textContent = ' · 窗口';
+        badge.className = 'muted'; badge.style.fontSize = '10.5px';
+        var p2 = pg();
+        badge.textContent = ' · ' + (p2 && p2.pgWindowRangeText ? p2.pgWindowRangeText(e) : '窗口');
         path.appendChild(badge);
       }
       tr.appendChild(path);
