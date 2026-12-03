@@ -1,0 +1,62 @@
+# Copyright 2026 The Cocomhub Authors. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Go 构建缓存（GOCACHE）复合 action —— 恢复 / 保存。
+#
+# ## 为什么需要它（2026-12-03 实测）
+# `test-submodules` 的各模块**测试耗时**求和只有 132s，而各模块「开工到完成」墙钟求和是
+# 1352s ⇒ **约 90% 是编译/链接 + CPU 争用**。本机冷/暖对照（`pkg/volume/ext/pikpak`，
+# `-race -coverprofile`，4 核）：**暖 24–31s vs 冷 106s（4.4×）**。
+#
+# `actions/setup-go` 自带缓存的 key 只含 `go.sum` hash ⇒ **命中后不再保存**（GitHub 行为），
+# 随源码演进越来越旧。本 action 用「key 含 sha + restore-keys 前缀」让缓存每次都能被写出，
+# 从而持续保鲜。
+#
+# ## 实测净收益（PR #1590，两次 CI run 对照）
+# | | 冷（cache miss） | 暖（cache hit） |
+# | --- | --- | --- |
+# | restore | 0s | **9s** |
+# | `go test` | **245s** | **36s** |
+# | save | 7s | 0s（跳过） |
+# | job 合计 | 293s | **74s（−219s）** |
+# 缓存归档体积 **437 MB**（远小于单仓 10GB 配额）。
+#
+# ## 保存策略：**只在 master、且每个 OS 只由一个 job 保存**
+# - PR 只 restore（不写缓存）⇒ 不产生「每个 PR 一份」的配额churn；
+# - 每个 OS 只指定一个 writer，避免多个 job 用**同一个 key** 并发保存
+#   （`actions/cache/save` 遇到已存在的 key 会失败）。
+name: Go build cache
+description: 恢复/保存 Go 构建缓存（GOCACHE），显著缩短 -race 测试 job
+
+inputs:
+  mode:
+    description: "restore | save | both（save 只在 master 分支真正执行）"
+    required: false
+    default: restore
+  # 说明：不暴露 key 作为输入——key 规则必须全仓一致，否则 restore/save 对不上。
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Go build cache
+      if: inputs.mode == 'restore' || inputs.mode == 'both'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # 按 OS 取 GOCACHE：Linux/macOS `~/.cache/go-build`；Windows `%LOCALAPPDATA%\go-build`。
+        # **不要**写成多行列表：actions/cache 会用 paths 计算缓存 version hash，列一个不存在的
+        # 路径会让 version 变化 ⇒ 之前写下的缓存全部失效（本轮实测踩过：升级后首次 run 全 miss）。
+        path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-build' }}
+        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        # 前缀回退：取「同一 go.sum」下最近一次保存的缓存（通常是上一次 master 合并）。
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-
+
+    - name: Save Go build cache
+      if: (inputs.mode == 'save' || inputs.mode == 'both') && github.ref == 'refs/heads/master'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # 缓存是**优化**，任何失败（如同 sha 重复运行导致 key 已存在）都不得让 job 变红。
+      continue-on-error: true
+      with:
+        path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-build' }}
+        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
