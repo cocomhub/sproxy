@@ -276,8 +276,8 @@ func saveCurrentDirValue(dir string) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(cachePath), 0755)
-	_ = os.WriteFile(cachePath, []byte(dir), 0644)
+	_ = os.MkdirAll(filepath.Dir(cachePath), 0755) // 缓存目录：失败不阻断 cd
+	_ = os.WriteFile(cachePath, []byte(dir), 0644) // 缓存写：失败不阻断 cd（下次仍从旧值/空开始）
 }
 
 // saveCurrentVolumeValue 持久化当前工作目录所在卷（空串也写：显式回到本地卷要覆盖旧值）。
@@ -286,8 +286,8 @@ func saveCurrentVolumeValue(vol string) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(cachePath), 0755)
-	_ = os.WriteFile(cachePath, []byte(vol), 0644)
+	_ = os.MkdirAll(filepath.Dir(cachePath), 0755) // 缓存目录：失败不阻断
+	_ = os.WriteFile(cachePath, []byte(vol), 0644) // 缓存写：失败不阻断（卷上下文退回默认）
 }
 
 // loadCurrentVolume 从 XDG 缓存目录加载当前工作目录所在卷（无缓存 = 本地卷）。

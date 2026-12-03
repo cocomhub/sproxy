@@ -154,7 +154,7 @@ func loadManifest(destPath string) *hybridManifest {
 		// 损坏（含旧版本截断残留）：归档为 .stale 留证据，再按"无进度"处理（全量重下）。
 		// 不归档会反复解析同一个坏文件，且掩盖"曾经写过半截"的事实（2026-11-27 审查）。
 		if len(data) > 0 {
-			_ = os.Rename(path, StaleManifestPath(destPath))
+			_ = os.Rename(path, StaleManifestPath(destPath)) // 仅留证据：失败也按「无进度」全量重下
 		}
 		return nil
 	}

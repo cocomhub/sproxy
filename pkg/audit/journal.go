@@ -1063,11 +1063,11 @@ func (j *FileJournal) shiftArchives(path string) {
 	for i := j.maxArch; i >= 1; i-- {
 		src := archivePath(path, i)
 		if i == j.maxArch {
-			_ = os.Remove(src)
+			_ = os.Remove(src) // 最旧归档：删除失败无害（下轮再试；max_total_bytes 兜底）
 			continue
 		}
 		if _, err := os.Stat(src); err == nil {
-			_ = os.Rename(src, archivePath(path, i+1))
+			_ = os.Rename(src, archivePath(path, i+1)) // 搬移失败 ⇒ 该档位缺失，不影响最新封段
 		}
 	}
 }

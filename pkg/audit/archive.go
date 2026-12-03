@@ -117,7 +117,7 @@ func archiveOne(ctx context.Context, j *FileJournal, a SegmentArchiver, seg Segm
 	// 只有**读取**用隔离名 ⇒ 归档期间轮转不会搬走/替换我们的目标文件。
 	f, err := os.Open(q)
 	if err != nil {
-		_ = os.Rename(q, orig)
+		_ = os.Rename(q, orig) // 尽力放回原名（失败也绝不删除，见函数注释）
 		return fmt.Errorf("audit: 打开封段 %s 失败: %w", orig, err)
 	}
 	ref, aerr := a.Archive(ctx, seg, f)
@@ -127,7 +127,7 @@ func archiveOne(ctx context.Context, j *FileJournal, a SegmentArchiver, seg Segm
 		return fmt.Errorf("audit: 归档封段 %s 失败（本地保留）: %w", orig, aerr)
 	}
 	if cerr != nil {
-		_ = os.Rename(q, orig)
+		_ = os.Rename(q, orig) // 尽力放回原名（失败也绝不删除，见函数注释）
 		return fmt.Errorf("audit: 关闭封段 %s 失败（本地保留）: %w", orig, cerr)
 	}
 	if rerr := os.Remove(q); rerr != nil {
