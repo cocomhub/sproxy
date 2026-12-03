@@ -490,12 +490,10 @@ func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath strin
 // 判据用**错误链**而非文案匹配：`net.OpError` / `net.DNSError` / 上下文超时。
 // WebDAV/S3 等后端把 HTTP 传输错误原样 `%w` 包装，所以 `errors.As` 能命中。
 func IsBackendUnreachable(err error) bool {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
 		return true
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return true
 	}
 	// 注意：`context.Canceled` **不算**不可达（用户主动取消），保留 500 语义。
