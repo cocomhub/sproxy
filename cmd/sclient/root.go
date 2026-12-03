@@ -177,6 +177,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(NewCmdCd(cliState, ios))
 	root.AddCommand(NewCmdPwd(cliState, ios))
 	root.AddCommand(NewCmdMkdir(factory, ios, cliState))
+	root.AddCommand(NewCmdTag(factory, ios, cliState))
 	root.AddCommand(NewCmdRmdir(factory, ios, cliState))
 	root.AddCommand(NewCmdGenkey(ios))
 	root.AddCommand(NewCmdChecksum(factory, ios))

@@ -869,6 +869,35 @@ func (c *FileClient) RenameForce(ctx context.Context, from, to, fromChecksum str
 	return nil
 }
 
+// Tags 读单个文件的用户标签（`GET /api/tags?filename=`）。
+func (c *FileClient) Tags(ctx context.Context, filename string) ([]string, error) {
+	if filename == "" {
+		return nil, fmt.Errorf("filename 不能为空")
+	}
+	q := url.Values{"filename": {filename}}
+	c.appendVolumeQuery(q)
+	var resp struct {
+		Tags []string `json:"tags"`
+	}
+	if err := c.DoJSON(ctx, http.MethodGet, "/api/tags?"+q.Encode(), nil, &resp); err != nil {
+		return nil, fmt.Errorf("读取标签失败: %w", err)
+	}
+	return resp.Tags, nil
+}
+
+// SetTags 覆盖写单个文件的标签（`POST /api/tags`，query 形态）；空列表 = 清空。
+func (c *FileClient) SetTags(ctx context.Context, filename string, tags []string) error {
+	if filename == "" {
+		return fmt.Errorf("filename 不能为空")
+	}
+	q := url.Values{"filename": {filename}, "tags": {strings.Join(tags, ",")}}
+	c.appendVolumeQuery(q)
+	if err := c.DoJSON(ctx, http.MethodPost, "/api/tags?"+q.Encode(), nil, nil); err != nil {
+		return fmt.Errorf("更新标签失败: %w", err)
+	}
+	return nil
+}
+
 // Stat 通过 HEAD /api/files/stat?filename=<name> 获取远端单个文件元信息。
 // 响应来源于 X-File-Size、X-File-Checksum、X-File-MTime 三个响应头；不返回 body。
 // 文件不存在时返回错误（HTTP 404 包装为 error）。

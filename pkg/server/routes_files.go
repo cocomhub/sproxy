@@ -54,6 +54,8 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/api/files/meta", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).getFileMeta},
 		{Method: "GET", Path: "/api/search/semantic", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).semanticSearchHandler},
 		{Method: "POST", Path: "/api/tags", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).tagsHandler},
+		// 读标签（2026-12，配套 sclient tag show）：只读，不改状态。
+		{Method: "GET", Path: "/api/tags", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).tagsReadHandler},
 		{Method: "POST", Path: "/api/batch/delete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).batchDelete},
 		{Method: "POST", Path: "/api/batch/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).batchRename},
 		{Method: "POST", Path: "/api/archive", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).archiveHandler},
