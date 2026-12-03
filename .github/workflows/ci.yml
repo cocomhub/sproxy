@@ -255,12 +255,19 @@ jobs:
           go-version: "1.27"
       - name: prepare (buildmeta embed)
         run: make prepare
-      - name: go test (race + coverage, volume/secretdata)
+      - name: go test (coverage, volume/secretdata; -race 由 windows 变体承担)
         # 本 job **必须**产出覆盖：这些包已从 test job 排除，root.out 里没有它们的语句 ⇒
         # 不补则 Sonar 覆盖率口径回退（分母丢包）。Sonar 按 *.out 聚合同一语句取并集。
+        #
+        # **本 job 不带 -race**（2026-12-03 第八轮）：它曾是 Sonar 5 个 needs 里最晚的那个
+        # （end=395s，决定 Sonar 起点），而 secretdata 恰是 -race 下耗时 +2.5× 的重包
+        # （本机真 4 核 + coverprofile，CI 同形 `make test` 命令，各 3 次：-race 中位 129s
+        # vs 无 race 中位 49s）。竞态检出**不丢**：同名 windows 变体仍带 -race 且
+        # `pkg/volume/secretdata` 全包无平台专属测试（唯一 build tag 是 `slow`，不进常规运行）
+        # ⇒ 同一批断言在 -race 下照样跑一遍。这正是 Makefile 里 TEST_GORACE 注释写明的用法。
         run: |
           mkdir -p build/coverage
-          make test GOTEST_TIMEOUT="-timeout=20m" TEST_INCLUDE="pkg/volume/secretdata" TEST_COVER_PROFILE=build/coverage/heavy-secretdata.out
+          make test GOTEST_TIMEOUT="-timeout=20m" TEST_GORACE= TEST_INCLUDE="pkg/volume/secretdata" TEST_COVER_PROFILE=build/coverage/heavy-secretdata.out
       - name: Upload coverage (heavy secretdata)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

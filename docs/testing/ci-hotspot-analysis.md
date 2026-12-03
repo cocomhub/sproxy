@@ -371,3 +371,75 @@ access =67/64  mesh=65/67     hub=65/3020(见下)  shares=65/68
 - 性能上，实测稳定只需 65–78ms，等 650ms 是 8–10 倍；
 - 正确性上，它把「DOM 未渲染」伪装成「断言通过」，一旦换成轮询就暴露出来
   ⇒ **换轮询时必须同时补「基线非空」的前置断言**，否则会把假绿换成另一种假绿。
+
+## 9. 关键路径换人：test-heavy(ubuntu) 的 -race 是最后一个 gate（2026-12-03）
+
+### 9.1 先纠正一个方法论错误：fuzz 的「-cpu」对 fuzz 引擎无效
+
+前几轮我都用 `-cpu N` 模拟 CI runner。**这对 `go test -fuzz` 是无效的**：fuzz 引擎的
+worker 数取的是 `GOMAXPROCS`，不是 `-cpu`。本机 20 核 ⇒ 20 workers，CI ubuntu-latest 4 workers
+（日志 `now fuzzing with 4 workers` 实证）。用 `-cpu 2` 测出来的 fuzz 数字全部偏乐观。
+
+正确做法：`GOMAXPROCS=N`，或 Windows 上用 `start /affinity <mask> /wait /b` 绑核（能同时
+约束 `GOMAXPROCS` 的自动推导，最接近真实 runner）。
+
+### 9.2 fuzz 不在关键路径上，且不能并行化
+
+- `Fuzz (bounded)` end=473s，而 wall=581s ⇒ **它不决定 wall**（Sonar 才决定）。
+- 「9 个目标拆成 3~4 路并行」实测 229s→91s，但**总 execs 从 2770 万降到 207 万（−93%）**：
+  `-fuzztime` 是**每目标的总时长**，并行只是让每个目标拿到的 CPU 变少，覆盖强度断崖式下降。
+  这是拿安全换速度，**不做**。
+
+### 9.3 fuzz 日志里的「0/sec」是 Go 引擎在 minimize，不是 hang
+
+追加探针逐条跑了 GOCACHE 里 181 条语料，`ParseEntries` 全部 <3s 返回（slow=0/181）。
+`execs` 在某一行之后恒为 0 是 Go fuzz 命中 new interesting 后进入 **minimize** 阶段
+（默认 60s 上限），属正常行为。**不要**把它当成缺陷去修。
+
+### 9.4 真正的关键路径：`test-heavy(ubuntu)` 决定 Sonar 起点
+
+近 12 次成功 run 的分解：
+
+| 项 | 均值 | 占 wall |
+| --- | --- | --- |
+| `maxStart`（排队 + 最早 job 起跑） | 312s | **59%** |
+| `tail`（Sonar 段，`wall − maxStart`） | 212s | **41%** |
+| wall | 524s | |
+
+Sonar 的 5 个 needs 里 `test-heavy` 结束最晚（end=395s，其余 203/226/299/340）⇒ **它决定
+Sonar 起点 = 决定 wall**。而 `test-heavy` 恰好是 `pkg/volume/secretdata` 的 `-race` 重包。
+
+### 9.5 落地：ubuntu 的 test-heavy 去掉 `-race`，竞态检出由 windows 变体承担
+
+| 本机真 4 核 + `-coverprofile`（CI 同形 `make test` 命令） | 中位 |
+| --- | --- |
+| `-race` | **129s** |
+| 无 `-race` | **49s（2.5× 差距）** |
+
+**竞态检出完全不丢**，两条硬依据：
+
+1. 同名 windows 变体 `Test Heavy (windows, race)` **仍带 `-race`**；
+2. `pkg/volume/secretdata` **全包无平台专属测试**（唯一 build tag 是 `slow`，不进常规运行）
+   ⇒ 同一批断言在 windows 上照样在 `-race` 下跑一遍。
+
+这也是 Makefile 里 `TEST_GORACE` 注释**原本就写明**的用法（"竞态检出由另一个带 -race 的
+job 保留"），此前只是没有把这个包接上。
+
+预估：`test-heavy` end 395s → ~281s，Sonar 起点由 `test-submodules`(340s) 接管，
+wall 约减 55s。
+
+### 9.6 被数据否决的两项（不要重复尝试）
+
+1. **`-parallel 8`**：早期单跑看到 secretdata 162s→135s（−17%），但**严格交替 A/B**
+   （都带 `-coverprofile`，真 4 核，4 组）中位只差 **−1.7%**（122.3s vs 120.2s）⇒ 噪声级别，
+   不回本。已在提交前回退。
+2. **精简 `parityMatrix`**（40 MiB→10.7 MiB，去掉 big.bin / 1MiB / 4MiB 档）：全包 3 次
+   114–123s vs 基线 113–120s ⇒ **无收益**（这些用例是 `t.Parallel()`，矩阵大小不是瓶颈，
+   瓶颈是 `-race` + syscall IO：profile 显示 `runtime._ExternalCode` 41%）。
+
+### 9.7 通用教训
+
+- **先确认「谁在关键路径上」再优化**：fuzz 273s 看着很大，但它 end=473s < wall=581s ⇒
+  优化它对 wall 收益 0；而 test-heavy 只有 189s，却因为它决定 Sonar 起点而完全踩在关键链上。
+- **测 fuzz 必须用 `GOMAXPROCS`/affinity**，`-cpu` 无效；否则会得出"并行 40% 收益"的错误结论。
+- **日志里的「0/sec」不一定是卡死**：Go fuzz 的 minimize 阶段就是这样，先验证再动手。
