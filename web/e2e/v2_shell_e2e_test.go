@@ -6523,3 +6523,101 @@ func TestV2Truth_EveryPaneHasAnInitialState(t *testing.T) {
 		}
 	}
 }
+
+// TestV2A11y_FormErrorsAreAnnounced 锁「表单校验错误的可访问性」（WCAG 3.3.1）：
+// 错误横幅必须能被读屏播报，且关联到出错的那个输入。
+//
+// 背景（2026-12-01 表单可访问性审计，"label 关联"已全部合规，但**错误播报**有两个缺陷）：
+//
+//	① 横幅容器有 `role="status"` 却**没有 `aria-live`** —— 读屏不保证播报
+//	   （role=status 的隐式 live 只在节点**初次建立**时生效，后续改文本不保证）；
+//	② 错误与输入**没有关联**：没有 `aria-invalid` / `aria-describedby`
+//	   ⇒ 读屏用户不知道「哪个字段错了」。
+//
+// 判据（真实触发一次 JSON 非法保存）：
+//  1. 错误横幅 `aria-live` 为 `assertive`（错误要打断）；`aria-atomic=true`；
+//  2. 输入框 `aria-invalid="true"` 且 `aria-describedby` 指向横幅 id。
+func TestV2A11y_FormErrorsAreAnnounced(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	page.SetViewportSize(1400, 900)
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "a11y-form.txt", MimeType: "text/plain", Buffer: []byte("x"),
+	}}); err != nil {
+		t.Fatalf("造文件: %v", err)
+	}
+	if err := waitLoc(page, `#v2-file-body tr[data-name="a11y-form.txt"]`, playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+	if _, err := page.Evaluate(`() => { const b = document.querySelector('#v2-file-body tr[data-name="a11y-form.txt"] [data-action=detail]'); if (b) { b.click(); } }`, nil); err != nil {
+		t.Fatalf("打开检查器: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => { const b = document.querySelector('[data-drtab=meta]'); return !!b; }`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("检查器未打开: %v", err)
+	}
+	if _, err := page.Evaluate(`() => { const b = document.querySelector('[data-drtab=meta]'); if (b) { b.click(); } }`, nil); err != nil {
+		t.Fatalf("切 Meta 页签: %v", err)
+	}
+	if err := waitLoc(page, "#v2-meta-edit", playwright.WaitForSelectorStateVisible, 6000); err != nil {
+		t.Fatalf("meta 编辑框未出现: %v", err)
+	}
+	// 故意填非法 JSON 触发校验错误
+	if err := page.Locator("#v2-meta-edit").Fill("{bad json"); err != nil {
+		t.Fatalf("填非法 JSON: %v", err)
+	}
+	if err := page.Locator("#v2-meta-save").Click(); err != nil {
+		t.Fatalf("点保存: %v", err)
+	}
+	// 等错误横幅出现（而不是固定 sleep）
+	if _, err := page.WaitForFunction(
+		`() => { const s = document.getElementById('v2-meta-state'); return !!(s && !s.hidden && (s.textContent || '').trim()); }`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		t.Fatalf("校验错误未显示: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const st = document.getElementById('v2-meta-state');
+		const ed = document.getElementById('v2-meta-edit');
+		return JSON.stringify({
+			live: st.getAttribute('aria-live'),
+			atomic: st.getAttribute('aria-atomic'),
+			describedby: ed.getAttribute('aria-describedby'),
+			invalid: ed.getAttribute('aria-invalid'),
+			text: (st.textContent || '').trim().slice(0, 40)
+		});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取属性: %v", err)
+	}
+	var got struct {
+		Live        string `json:"live"`
+		Atomic      string `json:"atomic"`
+		Describedby string `json:"describedby"`
+		Invalid     string `json:"invalid"`
+		Text        string `json:"text"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if got.Live != "assertive" {
+		t.Fatalf("错误横幅 aria-live 应为 assertive（role=status 不保证后续文本变更被播报），got %q", got.Live)
+	}
+	if got.Atomic != "true" {
+		t.Fatalf("错误横幅应 aria-atomic=true（整段播报，不读增量），got %q", got.Atomic)
+	}
+	if got.Invalid != "true" {
+		t.Fatalf("出错输入应 aria-invalid=true，got %q（读屏不知道哪个字段错了）", got.Invalid)
+	}
+	if got.Describedby != "v2-meta-state" {
+		t.Fatalf("出错输入应 aria-describedby=v2-meta-state，got %q", got.Describedby)
+	}
+}
