@@ -132,10 +132,19 @@ test('formatCacheVolumeStats：条目/字节 + local_only 原因分解', () => {
   assert.equal(
     formatCacheVolumeStats({
       entries: 3, bytes: 3072,
+      states: {
+        clean: { entries: 2, bytes: 2048 },
+        local_only: { entries: 1, bytes: 1024 },
+        unverified: { entries: 0, bytes: 0 },
+      },
       local_only: { count: 1, bytes: 1024, reasons: { remote_existed: 1 } },
     }),
-    '条目 3 · 3.0 KiB · 待补传 1（remote_existed 1）',
+    // 按状态分桶（服务端 states 一直有，此前只展示总数）：clean/local_only/unverified 各自
+    // 条目 + 字节（0 条的桶不显示）；待补传原因单独一段。
+    '条目 3 · 3.0 KiB · 已一致 2（2.0 KiB） / 待补传 1（1.0 KiB） · 待补传原因 remote_existed 1',
   );
+  // 无 states（旧服务端/精简响应）⇒ 退化为只显示总数，不报错。
+  assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072 }), '条目 3 · 3.0 KiB');
   // 无待补传时不追加尾段。
   assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072, local_only: { count: 0 } }), '条目 3 · 3.0 KiB');
   // 未启用/不可读 → 明确文案，不伪装成 0。

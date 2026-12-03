@@ -263,7 +263,8 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 		t.Fatalf("来源行不符: %q", src)
 	}
 	if _, err := page.WaitForFunction(
-		"() => { const t = document.querySelector('#v2-vd-cache-stats'); return t && t.textContent.includes('条目 3') && t.textContent.includes('待补传 1'); }",
+		// 按状态分桶（服务端 states 一直有，此前只展示总数）：clean 2 / local_only 1。
+		"() => { const t = document.querySelector('#v2-vd-cache-stats'); return t && t.textContent.includes('条目 3') && t.textContent.includes('已一致 2') && t.textContent.includes('待补传 1'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
 		stats, _ := page.Locator("#v2-vd-cache-stats").TextContent()
 		t.Fatalf("缓存统计未渲染（%v）: %q", err, stats)
