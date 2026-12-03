@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	storagepkg "github.com/cocomhub/sproxy/pkg/storage"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
@@ -331,7 +333,7 @@ func TestResolveSealfileReadName(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	secret := []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	fs, err := newSealfileFS(dir, secret, "", shardseal.DefaultBlockPolicy())
+	fs, err := newSealfileFS(dir, secret, mockkdf.MockAlgorithmName, shardseal.DefaultBlockPolicy())
 	if err != nil {
 		t.Fatalf("newSealfileFS: %v", err)
 	}
