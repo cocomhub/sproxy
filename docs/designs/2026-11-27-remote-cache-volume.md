@@ -37,7 +37,7 @@ SPDX-License-Identifier: Apache-2.0
 - 完整文件名**必须与远端一致**；部分数据（块位点）允许在完整文件名后拼接位点后缀。
 - 上传为**同步写穿**：返回成功 ⇒ 远端已成功；本地副本随即成为普通缓存条目。
 - 关闭缓存支持选择是否删除缓存；Web UI 在每个启用缓存的远程卷下提供配置。
-- 只有确定的**无效状态**文件才可删除；`local_only`（已落本地、未同步远端）**必须继续补传**，禁止删除。
+- 只有确定的**无效状态**文件才可删除；`awaiting_upload`（已落本地、未同步远端）**必须继续补传**，禁止删除。
 - 涉及 staging 的操作统一替换到缓存卷下（中间文件必须带特殊后缀，完整文件名恒可用）。
 - 缓存策略可扩展（路径正则 + 体积区间等），抽象为通用内核，对齐 `shardseal/policy` 的规则模式。
 - **既有能力不得丢失或退化**，新方案必须覆盖现有场景（§14）。
@@ -91,14 +91,14 @@ SPDX-License-Identifier: Apache-2.0
 | **本地存储（LocalStorage）** | 池内一个物理目录，有独立 `max_bytes` 与水位。 |
 | **完整条目** | `Part` 为空，物理名 = 完整远端路径。 |
 | **部分条目** | `Part` 非空（对齐窗口），物理名 = 完整路径 + 位点后缀。 |
-| **`local_only`** | 数据已落本地、尚未上传远端；**不可删除，必须补传**。 |
+| **`awaiting_upload`** | 数据已落本地、尚未上传远端；**不可删除，必须补传**。 |
 | **中间文件** | 写入中的半成品，带 `.sproxy-staging.<nonce>.tmp` 后缀。 |
 
 不变量：
 
 - 缓存是**加速器**，不是真相源；缺失/损坏一律回源。
 - 缓存故障 fail-open（§8.4），不得中断业务。
-- 只有 `clean` 可被淘汰；`local_only`/`unverified` 永不因容量删除。
+- 只有 `clean` 可被淘汰；`awaiting_upload`/`unverified` 永不因容量删除。
 
 ## 4. 架构
 
@@ -151,7 +151,7 @@ return &Backend{ExternalBackend: be, fs: Wrap(data, counter), quota: qv}
   `StagedPathReuse`、`NameLister`、`DirectURLProvider`、`MetaExtraUpdater`、
   `BatchVerifier/RapidRefresher`、`StorageInspector/TreeInspector`、`DirMetaCleaner`、`ContentLocator`、
   `OrphanAuditor/MetaAuditor`。
-- `ListDir`/`Stat`/`MakeDir` **透传**；`Stat` 对 `local_only` 与 `unverified && Rebuilt` 合成元信息（§8.3）。
+- `ListDir`/`Stat`/`MakeDir` **透传**；`Stat` 对 `awaiting_upload` 与 `unverified && Rebuilt` 合成元信息（§8.3）。
   非 `Rebuilt` 的 `unverified`（代数回滚降级）仍透传远端，与 OpenRead 的差异依赖核对收敛（安全优先的已知边界）。
 - `Close` 委托 inner。
 - 后端级能力由 `Backend.ExternalBackend`（原 `be`）继续提供，不经缓存层。
@@ -203,17 +203,17 @@ volumes:
         enabled: true
         pool: default
         persist_private: false    # 私密卷默认 false；显式 true 才允许明文落盘
-        purge_on_disable: false    # 运行期经 PUT 显式关闭时清理 clean/unverified 条目（保留 local_only；2026-11-30 接线）
+        purge_on_disable: false    # 运行期经 PUT 显式关闭时清理 clean/unverified 条目（保留 awaiting_upload；2026-11-30 接线）
 ```
 
 - **不新增** `PATCH /api/volumes/{name}/cache`。复用既有
   `GET /api/volumes/{name}/settings` 与 `PUT /api/volumes/{name}/settings/cache`（`pkg/server/routes_files.go:80/84`）。
 - 配置模型对齐 `secretdata` 的 block_policy 先例：**声明式基线**（`extra.cache`）+ **运行期覆盖**
   （settings store）+ **`effective_source` 回显**；UI 展示实际生效来源。
-- 关闭语义：立即停止命中与回填（读透传）；已存在的 `local_only` 继续补传。
-- 按卷（可选路径前缀）清空：命中范围内无 `local_only` 时删除**命中范围内全部条目**（含 `clean` 与
-  `unverified`）；存在 `local_only` 时默认拒绝并返回待补传数量（**不删任何条目**），`force=true`
-  才连同 `local_only` 一起丢弃（UI 二次确认 + 展示字节数）。
+- 关闭语义：立即停止命中与回填（读透传）；已存在的 `awaiting_upload` 继续补传。
+- 按卷（可选路径前缀）清空：命中范围内无 `awaiting_upload` 时删除**命中范围内全部条目**（含 `clean` 与
+  `unverified`）；存在 `awaiting_upload` 时默认拒绝并返回待补传数量（**不删任何条目**），`force=true`
+  才连同 `awaiting_upload` 一起丢弃（UI 二次确认 + 展示字节数）。
 
 ### 5.3 Web UI
 
@@ -236,7 +236,7 @@ volumes:
 >
 > 布局 v1 订正（多卷共池）：物理名首段为**卷名**，使同一池内多卷写同一相对路径互不覆盖，
 > 且重建可仅凭物理名确定性归属卷。旧布局（不含卷名段）由启动重建一次性迁移（`layout` 清单
-> 字段）；`local_only` 迁移失败时保留旧文件（`Entry.LegacyPath`，读/补传双路径兜底）。
+> 字段）；`awaiting_upload` 迁移失败时保留旧文件（`Entry.LegacyPath`，读/补传双路径兜底）。
 > 卷名不得命中保留前缀 `.sproxy-`（`EntryRef.Validate` 拒绝）。
 
 - 完整条目物理名 = 卷名段 + 远端相对路径（保留「完整文件名与远端一致」的可读语义，
@@ -267,37 +267,37 @@ volumes:
 ```
 unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （删除）
      │                            ▲
-     └──远端不存在/上传未成──▶ local_only ──补传成功──▶ clean
+     └──远端不存在/上传未成──▶ awaiting_upload ──补传成功──▶ clean
 ```
 
 - `filling` = 中间文件后缀派生（不持久化）；
-- `uploading` = 内存租约（租约过期回退 `local_only`）；
+- `uploading` = 内存租约（租约过期回退 `awaiting_upload`）；
 - `evicting` = `clean` 记录 + 物理文件缺失的自愈态。
 
 | 状态 | 可读 | 可淘汰/删除 | 说明 |
 |---|---|---|---|
-| `local_only` | 是（仅本节点，Stat 合成元信息） | **否** | 业务已接受、远端未成功；必须补传 |
+| `awaiting_upload` | 是（仅本节点，Stat 合成元信息） | **否** | 业务已接受、远端未成功；必须补传 |
 | `unverified` | 是 | 否 | 重建后未与远端核对；核对后才可淘汰 |
 | `clean` | 是 | 是（LRU/显式清空） | 已与远端一致 |
 | （中间文件） | 否 | 是（仅启动清理/Abort） | `.tmp` 后缀 |
 
 **删除白名单**：只有 `clean` 可被 LRU/清空删除；中间文件与损坏的 `clean` 可删；
-`local_only`/`unverified` **永不因容量删除**。
+`awaiting_upload`/`unverified` **永不因容量删除**。
 
 **用户意图优先**：用户显式 `Delete` 同一路径时，**先成功删除远端**，再删除本地条目并撤销补传任务；
-远端删除失败 ⇒ 保留 `local_only` 并返回错误（不得出现「远端没有、本地也删了」的数据丢失）。
+远端删除失败 ⇒ 保留 `awaiting_upload` 并返回错误（不得出现「远端没有、本地也删了」的数据丢失）。
 覆盖写同一路径时，旧条目在新写穿成功后失效；`purge` 不适用此例外。
 
 **崩溃恢复**（R37）：
 
 - 状态库为**单文件快照 + tmp/rename**（对齐 `pkg/volumestate/store.go`），**不自造 WAL**。
-- 启动扫描：中间文件（`.tmp`）清理；快照中的 `local_only` 注册 `recovery.Legacy{Kind:"cache"}` 续传；
-  `unverified` 由后台核对转 `clean`（远端不存在 ⇒ `local_only`）。
+- 启动扫描：中间文件（`.tmp`）清理；快照中的 `awaiting_upload` 注册 `recovery.Legacy{Kind:"cache"}` 续传；
+  `unverified` 由后台核对转 `clean`（远端不存在 ⇒ `awaiting_upload`）。
 - **快照丢失重建**：完整条目一律建为 `unverified`（绝不假定 `clean`）；与远端 `Stat` 一致才升 `clean`；
-  远端不存在且本地有完整文件 ⇒ `local_only`（待补传，但无法得知原 mtime/checksum，标记 `rebuilt` 并告警）；
+  远端不存在且本地有完整文件 ⇒ `awaiting_upload`（待补传，但无法得知原 mtime/checksum，标记 `rebuilt` 并告警）；
   无法判断 ⇒ 保留 `unverified`（不可淘汰）。
 - 顺序：写中间文件 → fsync 中间文件（`WriteHandle.finishFile` 对每次提交都 `Sync()`，非仅
-  `local_only`）→ rename → 落状态。**状态库落盘按状态分流**：`local_only` **同步 Flush**（唯一
+  `awaiting_upload`）→ rename → 落状态。**状态库落盘按状态分流**：`awaiting_upload` **同步 Flush**（唯一
   本地副本，崩溃窗口内也不能丢；否则重启重建登记为 `unverified(Rebuilt)`、salvage 后仍受幽灵保护
   而不补传），其余状态合并落盘（标脏 → 30s flusher；退出/运维入口同步）。状态写失败时按远端
   `Stat` 复核并重放，保证幂等。
@@ -306,11 +306,11 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
   保证**容量账本、可信卷 sidecar、volumestate 失效**齐全。
   **订正（任务 14）**：补传不经 `pkg/files` 域 ⇒ **不产生 files 域 checksum 台账与审计事件**
   （台账由后续读路径/巡检回填）。幽灵保护：重建来源（`rebuilt`）或写穿时 `RemoteExisted`
-  保守记 true 的条目，远端缺失时**不回写**；远端后端普遍无 checksum 能力 ⇒ 部分 `local_only`
+  保守记 true 的条目，远端缺失时**不回写**；远端后端普遍无 checksum 能力 ⇒ 部分 `awaiting_upload`
   可能永不收敛且不可淘汰，运维出口为 `POST /api/cache/purge`（**JSON body** `{"volume": ..., "force": true}`；
   `force` 只从 body 解码）（原因见
   `GET /api/cache/volumes/{name}`）。
-- 状态库损坏/丢失时 `local_only` 无法重建 ⇒ 明确「接受补传丢失」并在启动告警（不冒充 `clean`）。
+- 状态库损坏/丢失时 `awaiting_upload` 无法重建 ⇒ 明确「接受补传丢失」并在启动告警（不冒充 `clean`）。
 
 ### 7.1 状态库
 
@@ -319,7 +319,7 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
   先例登记白名单并写明「节点本地、可丢弃、可重建」。
 - 条目字段：`(owner, volume, path, part?, size, mtime, etag?, localHash, state, storage, accessAt, lastVerifyAt, rebuilt)`。
   `localHash` 用于损坏检测（F10 窗口 checksum 的等价物）。
-- 读命中不写盘；`accessAt` 内存聚合、**全部变更周期合并落盘**（30s flusher），`local_only`
+- 读命中不写盘；`accessAt` 内存聚合、**全部变更周期合并落盘**（30s flusher），`awaiting_upload`
   提交**同步落盘**（唯一本地副本，不等合并窗口）；退出/运维入口（Close / purge / rebuild /
   核对与补传的状态迁移）同步收尾。
 - 条目级锁（读共享/写独占）；`os.Remove` 等 IO 一律在池锁外执行（对齐 `budget_lru` 的返回淘汰列表模式）。
@@ -329,7 +329,7 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
 ### 8.1 读
 
 1. `OpenRead`/`OpenRangeRead`：策略判定 → `Pool.Lookup`。
-2. 命中 `clean`/`local_only`/`unverified`：打开本地；Range 读按本地偏移。
+2. 命中 `clean`/`awaiting_upload`/`unverified`：打开本地；Range 读按本地偏移。
 3. 未命中：
    - **整文件读（从 0 到 EOF）**：`io.TeeReader(inner.OpenRead, localTmp)`，读完且到 EOF 才 rename 提交；
      调用方提前断开 ⇒ 丢弃中间文件，不提交。
@@ -343,7 +343,7 @@ unverified ──远端 Stat 一致──▶ clean ──LRU/清空──▶ （
 4. `StreamSeeker` 型卷（webdav/sftp/ftp/s3）：非零起点的 seek 会产生前缀丢弃，**禁止** tee 提交
    （只有从 0 读到 EOF 才提交）；建议后续为这些卷实现原生 `OpenRangeRead`。
 5. 读 miss 单飞：per-`(volume,path,part)` single-flight（`pkg/waitq`），回源并发与带宽预算受限。
-6. 本地文件缺失/`localHash` 不符 ⇒ 移除记录并回源；损坏的 `local_only` 标记不可恢复并告警（不删）。
+6. 本地文件缺失/`localHash` 不符 ⇒ 移除记录并回源；损坏的 `awaiting_upload` 标记不可恢复并告警（不删）。
 
 ### 8.2 `OpenRangeRead` 必须自行实现
 
@@ -357,12 +357,12 @@ miss 直读请求区间（见 §8.1）。
 1. 策略判定；`nocache`/池不可用/超过 `max_entry_bytes` ⇒ 直接 `inner.WriteFile`。
 2. 可缓存：`tee := io.TeeReader(src, localTmp)`，把 `tee` 交给 `inner.WriteFile`（**并行**：本地与远端同时消费）。
    - 本地写错误（ENOSPC/EIO）⇒ 只标记「本地失败」，**不中断**远端流（容错 tee）；远端成功后不产生缓存条目。
-   - 远端成功 ⇒ fsync 本地 tmp → rename 为完整条目 → 状态 `clean`（写穿正常路径不需要 `local_only`）。
-   - 远端失败 ⇒ 若本地已完整写完，`local_only` + 入补传队列；否则丢弃中间文件并返回错误。
+   - 远端成功 ⇒ fsync 本地 tmp → rename 为完整条目 → 状态 `clean`（写穿正常路径不需要 `awaiting_upload`）。
+   - 远端失败 ⇒ 若本地已完整写完，`awaiting_upload` + 入补传队列；否则丢弃中间文件并返回错误。
 3. `WriteIfAbsent`：**先探测** `inner.(WriteIfAbsent)`，未实现立即返回 `ErrUnsupported`（**不得消费 reader**）；
    实现则 tee 写穿；inner 返回 `(false,nil)` ⇒ 本地条目标 `clean`（以远端为准）。
 4. `WriteFromStagedPath`（`StagedPathReuse`）：实现为「复制到缓存 + 调 inner」，远端成功转 `clean`。
-5. `Stat`：恒透传远端；**唯一例外**：`local_only` 与 `unverified && Rebuilt` 合成本地元信息（size/mtime），
+5. `Stat`：恒透传远端；**唯一例外**：`awaiting_upload` 与 `unverified && Rebuilt` 合成本地元信息（size/mtime），
    不改变其余语义。非 `Rebuilt` 的 `unverified`（side/清单代数不一致的回滚降级态）不合成——它们通常
    「远端从未有该内容」，合成会让 presign complete / 配额 prev-size / 备份预检等存在性门误判远端有文件；
    与 OpenRead 的差异由后台核对（`ttl_verify`）收敛。
@@ -378,7 +378,7 @@ miss 直读请求区间（见 §8.1）。
 ### 8.5 删除 / 改名 / 失效
 
 > **实现时序订正（与任务 10/12 落地一致）**：
-> - `Delete`：**先删远端成功，再删本地条目**（含部分条目）。远端失败 ⇒ **保留** `local_only`
+> - `Delete`：**先删远端成功，再删本地条目**（含部分条目）。远端失败 ⇒ **保留** `awaiting_upload`
 >   本地副本并返回错误（防止「远端没删掉、本地唯一副本先丢」）。唯一例外是用户显式删除意图
 >   下远端返回「不存在」⇒ 按幂等成功并清本地（任务 13）。
 > - `Rename` / `Move`：**目标前缀先失效 → 底层改名 → 成功后再次失效目标前缀**，源前缀在成功后
@@ -392,7 +392,7 @@ miss 直读请求区间（见 §8.1）。
 - `Rename`：见上——目标前缀双失效（前置 + 成功后），源前缀成功后失效。
 - **presign 直传完成**（`ContentPresent` settle）：装配层显式调用缓存失效入口（按 `(owner,vol,path)` 前缀），
   否则直传覆盖后会读到旧副本（最长 `ttl_verify`）。
-- `DirectURL`：`local_only` 时拒绝直链并回落本地服务（远端不存在，签发的直链会 404）。
+- `DirectURL`：`awaiting_upload` 时拒绝直链并回落本地服务（远端不存在，签发的直链会 404）。
 - `Mover/Copier/Linker`：转发；若 inner 实现且产生内容变更，按 `from`/`to` 前缀失效。
 
 ### 8.6 必须透传
@@ -459,9 +459,9 @@ type StagingProvider interface {
   **TTL=0 表示无额外限制（每轮都是候选），不退化为池 interval**——否则 `LastVerifyAt` 的
   秒级精度会让下一 tick 在精确边界整轮跳过，实际周期约 2× `ttl_verify`（P2 回归教训）。
   核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置；**TTL 到期不直接删条目**。
-  `local_only` 豁免（不参与核对）；`unverified` 同样适用 TTL（否则永不收敛）。
+  `awaiting_upload` 豁免（不参与核对）；`unverified` 同样适用 TTL（否则永不收敛）。
   worker ticker 仍为池 `interval` ⇒ 短 TTL（< `ttl_verify`）最多晚一个 interval 才核对。
-- `Entry.LocalHash` 不属于策略层：它由写路径收口为 `local_only` 时计算并随条目持久化，
+- `Entry.LocalHash` 不属于策略层：它由写路径收口为 `awaiting_upload` 时计算并随条目持久化，
   **仅用于补传前的内容一致性校验**（本地实算 hash 不符 ⇒ 不补传、不转正）；读路径**不做**
   hash 校验（命中即读，本地内容被带外篡改由后台核对按远端基线收敛）。归属状态库而非 `Decision`。
 
@@ -470,8 +470,8 @@ type StagingProvider interface {
 - LRU 依据 `accessAt`（命中内存聚合，周期落盘）。
 - 淘汰单元：同一 `(owner, vol, path)` 成组；先低 `priority`，同优先级最旧。
 - 淘汰由**后台 worker** 执行；写者只做空间预留/等待，不各自触发全盘扫描（防惊群）。
-- 保留：`local_only`/`unverified`/`pin` 中的条目永不淘汰。
-- 池满 + 远端不可达：`local_only` 无法补传时，达到硬上限后**暂停缓存写**（fail-open 直传）并告警；
+- 保留：`awaiting_upload`/`unverified`/`pin` 中的条目永不淘汰。
+- 池满 + 远端不可达：`awaiting_upload` 无法补传时，达到硬上限后**暂停缓存写**（fail-open 直传）并告警；
   不删除数据。
 - ENOSPC：停止该盘分配 → 后台淘汰 `clean` → 重试一次；仍失败 fail-open。
 - pin 带租约/超时，Close 有兜底（防引用计数泄漏导致容量只增不减）。
@@ -545,8 +545,8 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
   `sproxy_remote_cache_verify_checked_total` / `_verify_mismatch_total`、
   `sproxy_remote_cache_tee_fail_total`、`sproxy_remote_cache_degraded_total`、
   `sproxy_remote_cache_hit_latency_seconds` 直方图、
-  `sproxy_remote_cache_local_only_entries{pool,volume,reason}` 与
-  `sproxy_remote_cache_total_entries` / `_total_local_only` / `_total_used_bytes` /
+  `sproxy_remote_cache_awaiting_upload_entries{pool,volume,reason}` 与
+  `sproxy_remote_cache_total_entries` / `_total_awaiting_upload` / `_total_used_bytes` /
   `_total_capacity_bytes`。
   **与既有 `sproxy_volume_cache_*` 是不同子系统**（后者是卷状态**内存**缓存 / list 数据源）——
   近名会让面板把两个语义混在一起，故刻意加 `remote_` 前缀。全量清单见 `docs/api.md`。
@@ -559,7 +559,7 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
     owner 过滤**（`storages[].root` 仅对 admin 回显）。需要按 owner 隔离时请用 per-owner 用户卷。
 - 生命周期：sweeper/核对 worker 由装配层显式 `Start/Stop`（复用 `pkg/server/scheduler` 或注入 ctx），
   禁止库内裸 goroutine+ticker。
-- 盘不可用、核对失败率突增、`local_only` 积压走 `notify`。
+- 盘不可用、核对失败率突增、`awaiting_upload` 积压走 `notify`。
 
 ## 16. 门禁与架构约束
 
@@ -588,16 +588,16 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
    （`unverified` 不冒充 `clean`）、路径安全（非法/保留名/大小写冲突/超长）。
 2. **集成**：`CachedFS` over fake FS —— 读命中/未命中、tee 双写、Range 对齐窗口、`WriteIfAbsent`
    先探测（未消费 reader）、删除/改名失效、fail-open 未消费边界、`Inner()` 链。
-3. **崩溃恢复**：`local_only` 补传经完整装饰链（容量账本/sidecar/volumestate 失效齐全；**不产生
+3. **崩溃恢复**：`awaiting_upload` 补传经完整装饰链（容量账本/sidecar/volumestate 失效齐全；**不产生
    files 域 checksum 台账与审计**，见 §7 订正）；中间文件清理；
    状态库删除后的重建语义；用户显式删除优先。
 4. **回归**：`secretdata` 全量（`-race`）、`volumestate`、staging 配额、封印、转存/归档、cloud、
    分块上传（无双份全量副本）。
 5. **端到端**：webdav/sftp/s3（fake 服务端）读写加速、动态开关、presign 直传后失效、
-   `purge` 在 `local_only` 存在时拒绝。
+   `purge` 在 `awaiting_upload` 存在时拒绝。
 6. **安全**：私密卷默认不缓存（缓存目录无明文/真实文件名）；`persist_private=true` 才落盘。
 7. **Web UI**：`node --test` + Playwright e2e。
-8. **变异验证**：删除白名单、`local_only` 不淘汰、`WriteIfAbsent` 探测顺序、窗口对齐。
+8. **变异验证**：删除白名单、`awaiting_upload` 不淘汰、`WriteIfAbsent` 探测顺序、窗口对齐。
 
 ## 18. 分阶段实施（每阶段独立 PR，可回退）
 
@@ -606,7 +606,7 @@ S4 迁移（实现订正）：旧 `span_cache_dir` 非空 ⇒ **仅内存**映�
 | S0 | `pkg/matchrule` 抽取 + `shardseal/policy` 改基于它 | 既有 policy 测试全绿 |
 | S1 | `pkg/volume/cache` 内核（Pool/快照/LRU/选盘/策略） | 单测全绿，无装配改动 |
 | S2 | `capacity.SetFSDecorator` + `CachedFS` 装配 + 读缓存 + `Inner()` + 门禁登记 | webdav/sftp 读加速 e2e；R21/R24/R26 通过，R27 未上调 |
-| S3 | 流水线写穿 + `local_only` 恢复（完整装饰链）+ `StagingProvider` + 分块上传 | 崩溃恢复测试；账本/sidecar 校验 |
+| S3 | 流水线写穿 + `awaiting_upload` 恢复（完整装饰链）+ `StagingProvider` + 分块上传 | 崩溃恢复测试；账本/sidecar 校验 |
 | S4 | secretdata 磁盘层迁移（**前置：实测命中率 ≥ 现有**）+ 旧配置兼容 | secretdata `-race` 全绿；对照表逐项通过 |
 | S5 | 策略运行期化 + Web UI + 观测/API + 权威文档收敛 | UI e2e + metrics；`docs/config.md`/`architecture.md`/`secret-volume.md` 更新 |
 

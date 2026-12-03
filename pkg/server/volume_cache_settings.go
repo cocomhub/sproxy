@@ -315,7 +315,7 @@ func decodeCacheRuntimeOverride(payload []byte) (cacheRuntimeOverride, error) {
 }
 
 // purgeOnDisableIfConfigured 按声明式基线清理该卷 `clean`/`unverified` 条目，**保留
-// `local_only`**（唯一本地副本，只能补传或显式 force purge 处置）。
+// `awaiting_upload`**（唯一本地副本，只能补传或显式 force purge 处置）。
 //
 // 返回审计摘要片段：未配置 ⇒ 空串；成功 ⇒ `clean:<n>`；失败 ⇒ `error:<类别>`（固定类别，
 // 不把原始错误写进审计）。失败只记 Warn，不向上传播——调用方已落盘并生效开关。
@@ -338,7 +338,7 @@ func (w *cacheWiring) purgeOnDisableIfConfigured(ctx context.Context, name strin
 			"volume", name, "pool", ex.Pool, "error", err)
 		return "error:" + cachePurgeErrorClass(err)
 	}
-	w.log.InfoContext(ctx, "关闭缓存时已清理本地缓存条目（保留 local_only）",
+	w.log.InfoContext(ctx, "关闭缓存时已清理本地缓存条目（保留 awaiting_upload）",
 		"volume", name, "pool", ex.Pool, "removed", removed)
 	return fmt.Sprintf("clean:%d", removed)
 }
@@ -399,7 +399,7 @@ func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) 
 		Label: "本地缓存",
 		Description: "远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传）；" +
 			"默认保留已缓存内容，重新开启即可复用（卷声明 extra.cache.purge_on_disable: true 时，" +
-			"关闭会清理 clean/unverified 条目，仅保留待补传的 local_only）。" +
+			"关闭会清理 clean/unverified 条目，仅保留待补传的 awaiting_upload）。" +
 			"池与私密策略由卷配置 extra.cache 决定。",
 		Fields:   []registry.FieldSchema{{Key: "enabled", Label: "启用本地缓存", Type: "bool"}},
 		Value:    raw,

@@ -7,7 +7,7 @@ package main
 // 列出池内**物理条目**（卷/路径/大小/状态/存储盘/最近访问/窗口标记）。
 //
 // 与 `cache files` 的分工：files 是「按原始文件聚合」，entries 是**未聚合的物理条目**——
-// 排查「某条缓存为何存在/为何不能淘汰（local_only）/落在哪块盘」必须看这一层。
+// 排查「某条缓存为何存在/为何不能淘汰（awaiting_upload）/落在哪块盘」必须看这一层。
 // 数据源 `GET /api/cache/pools/{name}/entries`（支持 volume/state/prefix 过滤 + 分页）。
 
 import (
@@ -66,12 +66,12 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 		Short:         "列出池内物理条目（未按原始文件聚合）",
 		Long: `列出池内的**物理缓存条目**（区别于 cache files 的按原始文件聚合视图）。
 
-用途：排查某条缓存为何存在、为何不可淘汰（local_only = 尚未补传远端的唯一副本）、
+用途：排查某条缓存为何存在、为何不可淘汰（awaiting_upload = 尚未补传远端的唯一副本）、
 落在哪块存储盘、是否窗口部分条目。
 
 使用示例:
   sclient cache entries mydisk-cipher
-  sclient cache entries mydisk-cipher --state local_only
+  sclient cache entries mydisk-cipher --state awaiting_upload
   sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -103,7 +103,7 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 		},
 	}
 	cmd.Flags().StringVar(&volume, "volume", "", "只看某个物理卷")
-	cmd.Flags().StringVar(&state, "state", "", "只看某状态（clean/local_only/unverified）")
+	cmd.Flags().StringVar(&state, "state", "", "只看某状态（clean/awaiting_upload/unverified）")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "物理路径前缀过滤")
 	cmd.Flags().IntVar(&limit, "limit", 50, "返回条数（服务端上限 200）")
 	cmd.Flags().StringVar(&sortKey, "sort", "", "排序：access（最久未访问在前）/ size（最大在前）/ state（待处置在前）")
@@ -153,8 +153,8 @@ func renderCacheEntries(resp cacheEntriesResp) []string {
 	}
 	sort.Strings(states)
 	out = append(out, fmt.Sprintf("本页合计：%d 条 · %s · %s", len(items), humanBytes(bytes), strings.Join(states, " ")))
-	if byState["local_only"] > 0 {
-		out = append(out, fmt.Sprintf("注意：本页有 %d 条 local_only（尚未补传远端的唯一副本，不可淘汰）", byState["local_only"]))
+	if byState["awaiting_upload"] > 0 {
+		out = append(out, fmt.Sprintf("注意：本页有 %d 条 awaiting_upload（尚未补传远端的唯一副本，不可淘汰）", byState["awaiting_upload"]))
 	}
 	return out
 }

@@ -32,7 +32,7 @@ func (m *CloudDownloadManager) checkDownloadIntegrity(ctx context.Context, task 
 	// ① 权威匹配（下载器已权威确认，如 pikpak GCID 复算命中官方 hash）：跳过语义校验，
 	// 直接 verified。判据用 **result.Integrity（本次下载产物级）**——pikpak finalizeDownload
 	// 在 GCID 复算命中时置 ModeAuthority + AuthorityHash；IntegrityProvider 接口仅表达
-	// 下载器类型声明（HTTP=self_verified / pikpak=local_only），不表达单次产物命中（R1-C1）。
+	// 下载器类型声明（HTTP=self_verified / pikpak=awaiting_upload），不表达单次产物命中（R1-C1）。
 	if result.Integrity == downloader.ModeAuthority && result.AuthorityHash != "" {
 		m.setTaskIntegrityStatus(task, "verified")
 		m.auditIntegrityDecision(ctx, "pass", "reason", "authority")

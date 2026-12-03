@@ -42,7 +42,7 @@ func (p *Pool) Root(idx int) string {
 // Lookup 返回 ref 对应的条目副本。
 //
 // 元数据存在但物理文件缺失时视为不命中，并按状态做**分级自愈**（见 mayForgetMissing）：
-// `local_only` 记录**永不**因单次 ErrNotExist 被移除（其数据尚未上传远端，删除会丢失
+// `awaiting_upload` 记录**永不**因单次 ErrNotExist 被移除（其数据尚未上传远端，删除会丢失
 // 补传依据）；`unverified` 只在「重建已完成且盘健康」时才允许自愈删除（重建期/盘抖动
 // 的 ErrNotExist 不足以证明文件真的不在了，删掉会连 salvage 线索一起丢）；`clean` 记录
 // 直接移除并释放记账（对齐设计「evicting = clean 记录 + 物理文件缺失的自愈态」）。
@@ -127,7 +127,7 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 // 读路径唯一入口：不再「Lookup 的 Lstat → openEntry 的 Open」两步（P1-4），改为
 // `openNoFollow` 打开后以 `fstat`（`(*os.File).Stat`）判定普通文件；不存在/非普通文件/
 // 打开失败一律返回未命中（调用方回源）。物理文件缺失时按与 Lookup 相同的分级自愈规则
-// （见 mayForgetMissing：clean 直接移除；unverified 需重建完成；local_only 永不移除——
+// （见 mayForgetMissing：clean 直接移除；unverified 需重建完成；awaiting_upload 永不移除——
 // 那是待补传的唯一副本）。
 //
 // **解析次数按平台不同**（P1-4 的单次解析只在 Unix 成立）：
@@ -157,7 +157,7 @@ func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
 	// **拒绝符号链接**（P2-2）：保留旧 Lookup（Lstat 拒链接）的语义——缓存根内被放入的
 	// 链接不得让读路径读到另一份缓存文件的字节。Unix 走 openat2/逐段 openat（无 TOCTOU
 	// 窗口），Windows/js 走 Lstat+Open（窗口由启动期独占校验兜底）。旧布局迁移失败的
-	// local_only（LegacyPath）在新路径不存在时回落到旧路径。
+	// awaiting_upload（LegacyPath）在新路径不存在时回落到旧路径。
 	f, _, err := openEntryNames(root, e)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && p.mayForgetMissing(e) {
@@ -230,7 +230,7 @@ func (p *Pool) MarkStorageUnavailable(idx int) error {
 // mayForgetMissing 报告「物理文件 ErrNotExist」是否足以自愈删除该记录（C-4）。
 //
 // 分级判据（方向安全：宁可不删，也不误删可恢复的记录）：
-//   - `local_only` ⇒ false：数据尚未上传远端，删除会丢补传依据（永不自愈删除）。
+//   - `awaiting_upload` ⇒ false：数据尚未上传远端，删除会丢补传依据（永不自愈删除）。
 //   - `unverified` ⇒ 仅当**启动重建已完成且盘健康**时为 true：重建期/盘抖动期的
 //     ErrNotExist 不足以证明文件真的不在了（盘被临时摘除也可能表现为不存在），删掉会连
 //     salvage 线索（Rebuilt + 本地文件）一起丢掉。重建完成 + 盘在池中时，物理缺失就是
@@ -241,7 +241,7 @@ func (p *Pool) MarkStorageUnavailable(idx int) error {
 // 保留（与 Rebuild 的盘级容错一致），读路径也不会命中它。
 func (p *Pool) mayForgetMissing(e Entry) bool {
 	switch e.State {
-	case StateLocalOnly:
+	case StateAwaitingUpload:
 		return false
 	case StateUnverified:
 		p.mu.Lock()
@@ -279,7 +279,7 @@ func (p *Pool) forget(ref EntryRef, stale Entry) {
 //
 // 亲和只在 Bind 时写入；若不在条目全部摘除时回收，历史路径会单调堆积（百万路径量级
 // 达到百 MB 级）。部分条目与完整条目共享同一文件键，故必须查 `KeysForFile` 确认整组
-// 条目都已摘除（例如失效 clean 时同路径的 local_only 仍保留，亲和不释放）。
+// 条目都已摘除（例如失效 clean 时同路径的 awaiting_upload 仍保留，亲和不释放）。
 // 调用方须持有 p.mu；Store 查询在 mu → Store.mu 的既有锁序内。
 func (p *Pool) unbindGoneFilesLocked(removed []Entry) {
 	seen := make(map[affinityKey]struct{}, len(removed))

@@ -9,15 +9,15 @@
 // 装饰后链：`... → CapacityFS → CachedFS → 远程 FS`。
 //
 // 职责刻意收窄：
-//   - **读**：命中 clean/local_only/unverified 直接读本地（local_only 仅本节点可见）；
+//   - **读**：命中 clean/awaiting_upload/unverified 直接读本地（awaiting_upload 仅本节点可见）；
 //     未命中回源，整文件读边读边落盘（**读到 EOF 才 Commit**，调用方提前 Close ⇒ Abort）；
 //     Range 读按 **4 MiB 对齐窗口**查/落部分条目；`policy[].part=whole` 的文件**只停新建**
 //     Part 条目——既有的 Part 仍可命中，miss 时直读请求区间不落盘（整文件条目照常缓存）。
 //     `OpenRangeRead` 自行实现（不透传）。
 //   - **结构面**：`ListDir`/`Stat`/`MakeDir` 透传——缓存层**不制造第二套目录视图**（R40）；
-//     `Stat` 的唯一合成例外是 `local_only`（远端还没有该对象，需本节点可见）。
+//     `Stat` 的唯一合成例外是 `awaiting_upload`（远端还没有该对象，需本节点可见）。
 //   - **写**：同步**写穿**（`cachedfs_write.go`）——源流经容错 tee 同时喂给远端与本地，
-//     远端成功转 clean、远端失败但本地完整转 local_only（待补传）。
+//     远端成功转 clean、远端失败但本地完整转 awaiting_upload（待补传）。
 //   - **能力面**：实现 `sync.DecoratorCapabilities` 全量转发（R21/R24），底层未实现的能力
 //     一律返回 `sync.ErrUnsupported`，避免装饰链上层断言恒 false ⇒ 静默降级。
 //
@@ -127,7 +127,7 @@ func NewCachedFS(inner syncpkg.FS, pool *Pool, opts FSOptions) (*CachedFS, error
 // SetEnabled 设置运行期开关（关闭 ⇒ 纯透传：不命中、不回填、不写穿；**不删除**已落盘条目）。
 //
 // 装配层经卷设置分区调用（`PUT /api/volumes/{name}/settings/cache`）。关闭后再开启无需
-// 重建装饰器，既有条目重新可用；`local_only` 补传不受影响（本开关只管缓存读写）。
+// 重建装饰器，既有条目重新可用；`awaiting_upload` 补传不受影响（本开关只管缓存读写）。
 func (c *CachedFS) SetEnabled(on bool) { c.enabled.Store(on) }
 
 // Enabled 返回当前运行期开关状态（默认 true）。
@@ -214,10 +214,10 @@ func (c *CachedFS) MakeDir(ctx context.Context, dir string) error {
 	return c.inner.MakeDir(ctx, dir)
 }
 
-// Stat 透传远端元信息；**唯一例外**是 `local_only` 与 `unverified && Rebuilt`——两者都
-// 属于「本地有数据、远端证据尚未确认」：`local_only` 的远端写入失败/尚未补传；`Rebuilt`
+// Stat 透传远端元信息；**唯一例外**是 `awaiting_upload` 与 `unverified && Rebuilt`——两者都
+// 属于「本地有数据、远端证据尚未确认」：`awaiting_upload` 的远端写入失败/尚未补传；`Rebuilt`
 // 是启动重建登记、尚未与远端核对。此时远端**通常不存在**该对象（典型来源是写穿**失败**
-// 留下的 local_only 在状态库丢失后被重建为 unverified；其次是远端对象被带外删除）。
+// 留下的 awaiting_upload 在状态库丢失后被重建为 unverified；其次是远端对象被带外删除）。
 // 若 Stat 报不存在而 OpenRead 又能读到内容，用户视图会自相矛盾（“Stat 不存在但能读到”），
 // 直到核对 salvage 才收敛。
 //
@@ -243,7 +243,7 @@ func (c *CachedFS) Stat(ctx context.Context, p string) (e *syncpkg.Entry, err er
 	return c.inner.Stat(ctx, p)
 }
 
-// SourceStat 实现 `sync.SourceStatter`：返回**底层事实**的 Stat，跳过本层的 `local_only`
+// SourceStat 实现 `sync.SourceStatter`：返回**底层事实**的 Stat，跳过本层的 `awaiting_upload`
 // / `unverified && Rebuilt` 元信息合成。
 //
 // 为什么必须提供：外层 `trusted` 的写后/前置交叉校验要回答「**远端内容**是否仍与 sidecar
@@ -277,7 +277,7 @@ func (c *CachedFS) recoverCachePanic(op, p string, fallback func()) {
 }
 
 // lookupLocalState 返回 p 对应的本地条目，且该条目属于「远端证据未确认」的**可合成**
-// 状态：`local_only` 与 `unverified && Rebuilt`（见 Stat 的注释）。仅当策略**仍允许**
+// 状态：`awaiting_upload` 与 `unverified && Rebuilt`（见 Stat 的注释）。仅当策略**仍允许**
 // 缓存该路径时才返回 true——否则 Stat 会报告本层已不再服务的本地副本，令存在性门误判
 // 远端有文件（安全 MEDIUM）。
 //
@@ -287,7 +287,7 @@ func (c *CachedFS) lookupLocalState(p string) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	if e.State != StateLocalOnly && (e.State != StateUnverified || !e.Rebuilt) {
+	if e.State != StateAwaitingUpload && (e.State != StateUnverified || !e.Rebuilt) {
 		return Entry{}, false
 	}
 	if !c.cacheable(c.wholeRef(p), e.Size) {
@@ -297,7 +297,7 @@ func (c *CachedFS) lookupLocalState(p string) (Entry, bool) {
 }
 
 // lookupLocalEntry 按路径取本地条目记录（Validate → Lookup），不判状态、不套策略。
-// 供状态判定与 DirectURL 的 local_only 拒直链共用。
+// 供状态判定与 DirectURL 的 awaiting_upload 拒直链共用。
 func (c *CachedFS) lookupLocalEntry(p string) (Entry, bool) {
 	if !c.cacheUsable() {
 		return Entry{}, false
@@ -309,13 +309,13 @@ func (c *CachedFS) lookupLocalEntry(p string) (Entry, bool) {
 	return c.pool.Lookup(ref)
 }
 
-// localOnlyEntry 返回 p 对应的 local_only 条目（不存在/非 local_only 返回 false）。
-// **不套策略门**：DirectURL 依据它拒绝签发直链——local_only 的远端尚无对象，签出的直链
+// localOnlyEntry 返回 p 对应的 awaiting_upload 条目（不存在/非 awaiting_upload 返回 false）。
+// **不套策略门**：DirectURL 依据它拒绝签发直链——awaiting_upload 的远端尚无对象，签出的直链
 // 必然 404；策略后来排除该路径不改变「远端仍无此对象」这一事实。
 // 运行期开关关闭时不做本地合成（纯透传，由底层表达远端事实）。
 func (c *CachedFS) localOnlyEntry(p string) (Entry, bool) {
 	e, ok := c.lookupLocalEntry(p)
-	if !ok || e.State != StateLocalOnly {
+	if !ok || e.State != StateAwaitingUpload {
 		return Entry{}, false
 	}
 	return e, true

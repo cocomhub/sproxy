@@ -35,8 +35,8 @@ func TestDeleteEntry_ExactMatchOnly(t *testing.T) {
 	}
 }
 
-// TestDeleteEntry_LocalOnlyNeedsForce 锁定 local_only 是唯一副本 ⇒ 默认拒绝、force 才删。
-func TestDeleteEntry_LocalOnlyNeedsForce(t *testing.T) {
+// TestDeleteEntry_AwaitingUploadNeedsForce 锁定 awaiting_upload 是唯一副本 ⇒ 默认拒绝、force 才删。
+func TestDeleteEntry_AwaitingUploadNeedsForce(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/lo.bin"}
@@ -44,11 +44,11 @@ func TestDeleteEntry_LocalOnlyNeedsForce(t *testing.T) {
 	if _, err := h.Write([]byte("only-copy")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if err := h.Commit(int64(len("only-copy")), cache.StateLocalOnly); err != nil {
-		t.Fatalf("Commit(local_only): %v", err)
+	if err := h.Commit(int64(len("only-copy")), cache.StateAwaitingUpload); err != nil {
+		t.Fatalf("Commit(awaiting_upload): %v", err)
 	}
-	if _, err := p.DeleteEntry("ext", ref.Path, false); !errors.Is(err, cache.ErrLocalOnlyPending) {
-		t.Fatalf("DeleteEntry(local_only) = %v, want ErrLocalOnlyPending", err)
+	if _, err := p.DeleteEntry("ext", ref.Path, false); !errors.Is(err, cache.ErrAwaitingUploadPending) {
+		t.Fatalf("DeleteEntry(awaiting_upload) = %v, want ErrAwaitingUploadPending", err)
 	}
 	if _, ok := p.Entry(ref); !ok {
 		t.Fatal("拒绝后条目必须保留")

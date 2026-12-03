@@ -1514,7 +1514,7 @@ sproxy_remote_cache_tee_fail_total        # 写穿本地副本落盘失败（远
 sproxy_remote_cache_degraded_total        # 本可缓存但因缓存不可用（无盘/盘满/水位）而直连远端
 sproxy_remote_cache_panic_recovered_total # 缓存层 panic 被 recover 并 fail-open 的次数（代码缺陷信号，非容量）
 sproxy_remote_cache_total_entries         # 全部池的条目数（完整 + 窗口部分条目）
-sproxy_remote_cache_total_local_only      # 全部池的 local_only 条数（不可淘汰，待补传）
+sproxy_remote_cache_total_awaiting_upload      # 全部池的 awaiting_upload 条数（不可淘汰，待补传）
 sproxy_remote_cache_total_used_bytes      # 全部池的记账字节
 sproxy_remote_cache_total_capacity_bytes  # 全部固定上限盘的容量合计
 ```
@@ -1527,8 +1527,8 @@ sproxy_remote_cache_capacity_bytes{pool="default"}
 sproxy_remote_cache_storage_used_bytes{pool="default",storage="0"}
 sproxy_remote_cache_storage_capacity_bytes{pool="default",storage="0"}
 sproxy_remote_cache_entries{pool="default",volume="media",state="clean"}
-sproxy_remote_cache_bytes{pool="default",volume="media",state="local_only"}
-sproxy_remote_cache_local_only_entries{pool="default",volume="media",reason="remote_existed"}
+sproxy_remote_cache_bytes{pool="default",volume="media",state="awaiting_upload"}
+sproxy_remote_cache_awaiting_upload_entries{pool="default",volume="media",reason="remote_existed"}
 sproxy_remote_cache_flushes_total{pool="default"}          # 主状态快照落盘次数（合并落盘）
 sproxy_remote_cache_access_flushes_total{pool="default"}   # accessAt 侧文件落盘次数（纯读也只动这里）
 sproxy_remote_cache_flush_max_nanos{pool="default"}        # 单次落盘峰值耗时
@@ -1548,7 +1548,7 @@ sproxy_remote_cache_verify_max_nanos{pool="default"}       # 单轮核对峰值�
 - **条目口径**：`entries`/`bytes` 来自状态库快照（完整条目 + 区间窗口部分条目）；`*_used_bytes`
   是池记账（含在途预留），两者不是同一口径。按卷聚合结果按状态库 generation 缓存，
   条目集不变时抓取**不重建** map（百万级池不会每 15s 重复分配/锁争用）；
-- `local_only_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
+- `awaiting_upload_entries` 的 `reason` 与 `GET /api/cache/volumes/{name}` 的 `reasons` 同源
   （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`）；
 - **性能观测族**（`flushes_total`/`access_flushes_total`/`*_max_nanos`/`evict_*`/`verify_*`）
   用于定位「纯读重写整库」「淘汰/核对在池锁内做全表工作」一类回归：`access_flushes_total`
@@ -1885,9 +1885,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ```
 
 - 写入仅接受 `{"enabled": true|false}`：即时生效（停止/恢复命中、回填与写穿），默认**不删除**
-  已落盘条目；`local_only` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，
+  已落盘条目；`awaiting_upload` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，
   经本接口**显式 `enabled=false`**（不区分前值）时额外**同步**清理该卷 `clean`/`unverified`
-  条目（**保留 `local_only`**；条目多时本请求耗时更长）；启动绑定/重启收敛不触发；清理失败
+  条目（**保留 `awaiting_upload`**；条目多时本请求耗时更长）；启动绑定/重启收敛不触发；清理失败
   不使本请求失败（审计 `detail` 带 `purge=error:<类别>`，成功带 `purge=clean:<n>`）。
   同一个缓存池可被多个卷共用（物理路径含卷名段，互不干扰）；无「一池一卷」互斥。
   `pool` / `persist_private` 热改需重建装饰链 ⇒ 不在本分区可写。
@@ -1905,17 +1905,17 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ## 远程卷本地缓存池（`/api/cache`）
 
 远程卷开启 `extra.cache` 后，读写经本地缓存池加速（设计 `docs/designs/2026-11-27-remote-cache-volume.md`）。
-本节三个端点只服务**运维/诊断**：池与卷的实时用量、`local_only` 积压原因、以及按卷清空。
+本节三个端点只服务**运维/诊断**：池与卷的实时用量、`awaiting_upload` 积压原因、以及按卷清空。
 鉴权：主 mux `reader`（GET）/`user`（POST），隧道内层 `tunnel`；所有响应经 `internal/httpjson`（R54）。
 
-- `local_only` = 已落本地、尚未上传远端的**唯一副本**：不可淘汰，只能补传成功或**显式强制清空**；
-- 清空默认**拒绝**丢弃 `local_only`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
+- `awaiting_upload` = 已落本地、尚未上传远端的**唯一副本**：不可淘汰，只能补传成功或**显式强制清空**；
+- 清空默认**拒绝**丢弃 `awaiting_upload`（返回 `409` + 待补传条数）；`force=true` 才连同它一起删——
   这是「写穿时 `RemoteExisted` 保守记 true / 远端后端无 checksum 能力 ⇒ 条目永不收敛」的唯一出口；
 - **清空授权**：调用者必须是 **admin** 或该卷在**卷 ACL 中归属调用者**（`volumeAllowedFor`）；
   不满足 ⇒ `403`。**存在性边界（如实标注）**：`404` 表示「该卷未启用缓存或池不可用」；`403`
   只可能出现在「卷已启用缓存但调用者既非归属者也非 admin」⇒ **`403` 透露了「该卷存在且已启用
   缓存」这一事实**（不透露具体内容/统计）。写面分类 `user` 只保证「已认证且非 reader」，
-  不足以保护他人卷的 `local_only` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面
+  不足以保护他人卷的 `awaiting_upload` 唯一副本，故 handler 内另有归属校验；集群只读副本由写面
   门禁拒绝清空。
 - **已知边界（卷级 ACL，非 per-owner 前缀）**：配置声明的共享卷（ACL 为 deny/零值 = 默认开放）
   上，任何已认证 user 都能通过卷 ACL，从而 force 清空该卷内**他人 owner 前缀**的缓存副本。
@@ -1930,7 +1930,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ```json
 {"pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
-  "entries": 12, "local_only": 2, "hits": 941, "misses": 37,
+  "entries": 12, "awaiting_upload": 2, "hits": 941, "misses": 37,
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
     "unavailable": false}],
@@ -1942,7 +1942,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
-- `entries` 是完整条目 + 区间窗口部分条目总数；`local_only` 是其中待补传的条数；
+- `entries` 是完整条目 + 区间窗口部分条目总数；`awaiting_upload` 是其中待补传的条数；
 - `hits`/`misses` 是该池**累计**命中/未命中（与 `/metrics` 的
   `sproxy_remote_cache_hits_total`/`misses_total` 同源）；命中率 = `hits/(hits+misses)`，
   Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
@@ -1977,18 +1977,18 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 ### DELETE /api/cache/pools/{name}
 
-删除 **UI 创建**的缓存池（**admin**）。`?force=true` 才允许丢弃 `local_only` 条目（尚未补传
+删除 **UI 创建**的缓存池（**admin**）。`?force=true` 才允许丢弃 `awaiting_upload` 条目（尚未补传
 远端的唯一副本）。
 
 - YAML 声明的池 ⇒ `403`（只能改配置文件删除）；
 - 仍被卷引用（`extra.cache.pool` 或已装饰卷）⇒ `409`；
-- 含 `local_only` 且未 `force` ⇒ `409`（不删除任何条目）；
+- 含 `awaiting_upload` 且未 `force` ⇒ `409`（不删除任何条目）；
 - 成功：逐条精确摘除缓存条目 → 停淘汰/核对 worker → 关闭池 → 释放盘锁 → 删状态库 →
   覆盖文件收缩；审计 `cache_pool_delete`。
 
 ### GET /api/cache/pools/{name}/entries
 
-列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|local_only|unverified`）、
+列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|awaiting_upload|unverified`）、
 `prefix`、`limit`（默认 50，上限 200）、`offset`；按 `volume,path` 排序。
 
 ```json
@@ -2081,7 +2081,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - **分页只投影当前页**：`total` 精确（先按过滤条件计数），但只对 `[offset,end)` 构造响应对象；
 - `sort`（**默认按 卷 + 路径升序**）：`access` = 访问时间升序（**最久未访问在前**，即 LRU 尾部、
   最先被淘汰的候选；未记录访问时间的排最前）、`size` = 字节降序、
-  `state` = 处置优先级（`local_only` > `unverified` > `clean`）；未知值退回默认序；
+  `state` = 处置优先级（`awaiting_upload` > `unverified` > `clean`）；未知值退回默认序；
   排序键相同回落「卷 + 路径」保证翻页稳定；
 - 窗口条目额外带 `window` / `part_off` / `part_end`（见上）。
 
@@ -2090,7 +2090,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。
 
 - **精确匹配**（不误伤同前缀的兄弟条目）；
-- `local_only` 未 `force` ⇒ `409`（唯一副本）；条目不存在 ⇒ `404`；
+- `awaiting_upload` 未 `force` ⇒ `409`（唯一副本）；条目不存在 ⇒ `404`；
 - 审计 `cache_entry_delete`（Detail：pool/state/size）。
 
 ### GET /api/cache/volumes/{name}
@@ -2100,9 +2100,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 ```json
 {"volume": "media", "pool": "default", "entries": 5, "bytes": 10240,
   "states": {"clean": {"entries": 3, "bytes": 6144},
-    "local_only": {"entries": 2, "bytes": 4096},
+    "awaiting_upload": {"entries": 2, "bytes": 4096},
     "unverified": {"entries": 0, "bytes": 0}},
-  "local_only": {"count": 2, "bytes": 4096,
+  "awaiting_upload": {"count": 2, "bytes": 4096,
     "reasons": {"remote_existed": 1, "pending_upload": 1}}}
 ```
 
@@ -2124,11 +2124,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - `volume` 必填；`path` 为空 = 整卷，非空按**路径段边界前缀**匹配：命中该对象本身**及其整棵
   子树**（`a` 命中 `a` 与 `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；`force` 见下；
-- `force=false` 且命中范围内存在 `local_only` ⇒ `409`，响应含 `pending`（待补传条数），
+- `force=false` 且命中范围内存在 `awaiting_upload` ⇒ `409`，响应含 `pending`（待补传条数），
   **不删除任何条目**；此时成功响应**不会出现**（请求先被 409 拒绝）；
-- `force=true` 才连同 `local_only` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
+- `force=true` 才连同 `awaiting_upload` 一起清（**丢弃唯一本地副本**，操作前请确认远端内容正确）。
 
-成功响应（无 `local_only` 可丢时 `pending=0`）：
+成功响应（无 `awaiting_upload` 可丢时 `pending=0`）：
 
 ```json
 {"success": true, "removed": 7, "bytes": 20480, "pending": 0}
@@ -2145,22 +2145,22 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 - `warning` 当前只有 `entries_detached_residual_files` 一个取值（表示「已摘除、磁盘/快照有残留」，
   残留由下次启动重建收敛）；审计仍记 `success` 并在 `detail` 附 `warn=` 类别；
-- 与之相对，**未执行**（`local_only` 守卫、池重建中、池已关闭）不会改变任何状态 ⇒ `409`
+- 与之相对，**未执行**（`awaiting_upload` 守卫、池重建中、池已关闭）不会改变任何状态 ⇒ `409`
   （缺参/非法体 `400`、未启用缓存 `404`、其它未执行故障 `500`），审计记 `denied`。
 
-带 `local_only` 且 `force=true` 的成功响应（`pending` 是**被一并丢弃**的待补传条数）：
+带 `awaiting_upload` 且 `force=true` 的成功响应（`pending` 是**被一并丢弃**的待补传条数）：
 
 ```json
 {"success": true, "removed": 9, "bytes": 24576, "pending": 2}
 ```
 
 - `removed` 是本次**原子**清空实际摘除的条目数（完整 + 窗口部分条目）；`bytes` 是这些条目的
-  本地字节数。统计、`local_only` 守卫与摘除在**同一临界区**完成（并发写穿不会造成「检查看不到
+  本地字节数。统计、`awaiting_upload` 守卫与摘除在**同一临界区**完成（并发写穿不会造成「检查看不到
   却被删」）；快照之外并发新增的条目不在本次范围；
-- `pending` 是本次命中范围内 `local_only` 的条数：**成功响应仅可能在 `force=true` 时 >0**
-  （`force=false` 且有 `local_only` 时请求已是 409，不会走成功分支）；
+- `pending` 是本次命中范围内 `awaiting_upload` 的条数：**成功响应仅可能在 `force=true` 时 >0**
+  （`force=false` 且有 `awaiting_upload` 时请求已是 409，不会走成功分支）；
 - 错误：`400` 缺 `volume`/请求体非法；`403` 非卷归属者且非 admin（仅当卷已启用缓存）；
-  `404` 该卷未启用缓存/池不可用；`409` 存在 `local_only`（body 含 `pending`）或池正在
+  `404` 该卷未启用缓存/池不可用；`409` 存在 `awaiting_upload`（body 含 `pending`）或池正在
   重建/已关闭（以上均**未执行**）；`500` 其它未执行的失效失败。已执行但有磁盘/快照残留
   ⇒ `200` + `warning`（见上）。
 

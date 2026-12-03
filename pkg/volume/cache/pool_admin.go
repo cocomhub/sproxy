@@ -15,7 +15,7 @@ var ErrEntryNotFound = errors.New("cache: 缓存条目不存在")
 //
 // 与 PurgePrefix 的区别：这里按 (volume, path) **精确匹配**（PurgePrefix 是前缀语义，
 // 会连带同前缀的子路径/窗口条目）。语义与显式清空一致：
-//   - local_only 是尚未上传远端的唯一副本 ⇒ 默认拒绝（ErrLocalOnlyPending），
+//   - awaiting_upload 是尚未上传远端的唯一副本 ⇒ 默认拒绝（ErrAwaitingUploadPending），
 //     force=true 才丢弃；
 //   - 条目不存在 ⇒ ErrEntryNotFound（不伪造成功）；
 //   - 池关闭/重建中 ⇒ ErrPoolClosed/ErrRebuilding（调用方 fail-closed 提示重试）。
@@ -33,8 +33,8 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 		return Entry{}, ErrEntryNotFound
 	}
 	ref.Owner = e.Owner
-	if e.State == StateLocalOnly && !force {
-		return Entry{}, ErrLocalOnlyPending
+	if e.State == StateAwaitingUpload && !force {
+		return Entry{}, ErrAwaitingUploadPending
 	}
 	removed, err := p.invalidateWhere(volume, func(x Entry) bool {
 		return x.Path == path && x.Owner == e.Owner

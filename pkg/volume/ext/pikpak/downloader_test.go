@@ -31,11 +31,11 @@ func TestPikpakDownloaderIntegrityMode(t *testing.T) {
 		t.Fatal("PikpakDownloader 应实现 downloader.IntegrityProvider")
 	}
 	if got := ip.IntegrityMode(); got != downloader.ModeLocalOnly {
-		t.Fatalf("PikpakDownloader 应 local_only，got %v", got)
+		t.Fatalf("PikpakDownloader 应 awaiting_upload，got %v", got)
 	}
 }
 
-// TestFinalizeDownloadResultIntegrity 验证 finalizeDownload 产出的 Result 声明 local_only 完整性
+// TestFinalizeDownloadResultIntegrity 验证 finalizeDownload 产出的 Result 声明 awaiting_upload 完整性
 // （无权威 hash → ② 态）。
 func TestFinalizeDownloadResultIntegrity(t *testing.T) {
 	t.Parallel()
@@ -46,7 +46,7 @@ func TestFinalizeDownloadResultIntegrity(t *testing.T) {
 		t.Fatalf("finalizeDownload error: %v", err)
 	}
 	if r.Integrity != downloader.ModeLocalOnly {
-		t.Fatalf("Result.Integrity 应 local_only，got %v", r.Integrity)
+		t.Fatalf("Result.Integrity 应 awaiting_upload，got %v", r.Integrity)
 	}
 }
 
@@ -100,7 +100,7 @@ func TestFinalizeDownload_GCIDMissFallback(t *testing.T) {
 		t.Fatalf("finalizeDownload error: %v", err)
 	}
 	if r.Integrity != downloader.ModeLocalOnly {
-		t.Fatalf("未命中官方 hash 应 local_only，got %v", r.Integrity)
+		t.Fatalf("未命中官方 hash 应 awaiting_upload，got %v", r.Integrity)
 	}
 }
 

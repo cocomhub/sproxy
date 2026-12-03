@@ -4,7 +4,7 @@
 // 本文件实现缓存池的成组 LRU 淘汰、读保护 pin 与后台淘汰 worker。
 //
 // 三条不可协商的语义（设计 §11）：
-//  1. **只有 clean 可淘汰**：local_only（尚未上传远端）与 unverified（未与远端核对）
+//  1. **只有 clean 可淘汰**：awaiting_upload（尚未上传远端）与 unverified（未与远端核对）
 //     以及被读保护 pin 的条目永不因容量被删除。
 //  2. **成组淘汰**：淘汰单元是同一 (Owner, Volume, Path) 的全部条目（完整条目 + 全部部分
 //     条目）。组内任一条目不可淘汰（非 clean 或被 pin）⇒ 整组跳过，绝不删一半。
@@ -76,7 +76,7 @@ type evictionGroup struct {
 //
 // root/rel 保留盘根句柄 + root 相对名：删除与复核都经句柄执行，根目录被替换为符号链接时
 // 不会删到根外（也不受「路径拼接 + 通配」的逃逸面影响）。rel 之外可选 `alts`（备选相对名，
-// 仅旧布局迁移失败的 local_only 条目使用）：主名不存在时依次尝试，命中即删。
+// 仅旧布局迁移失败的 awaiting_upload 条目使用）：主名不存在时依次尝试，命中即删。
 type evictedFile struct {
 	root  *cacheRoot
 	rel   string
@@ -349,11 +349,20 @@ func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int,
 	return groups
 }
 
-// evictGroupEligible 判定整组是否可淘汰（纯函数，可在池锁外调用）。
+// evictGroupEligible 判定该组是否**有可淘汰成员**（纯函数，可在池锁外调用）。
+//
+// 淘汰单位是**条目**，不是文件组：组内 `clean` 成员（已完成上传 + 核对一致）都可淘汰，
+// `awaiting_upload`（唯一本地副本）/`unverified`（待核对）成员保留。旧实现要求**整组全 clean**，
+// 于是同文件的 clean 整文件条目会被一个 `awaiting_upload`/`unverified` 窗口条目**连坐** ⇒ 永远
+// 淘汰不掉（缓存目的是加速常用内容，唯一副本之外的都该让位）。
+//
+// 仍然保留的两条组级约束：
+//   - 组内任一成员指向池外盘 ⇒ 整组跳过（物理文件不可控，无法安全删除）；
+//   - 指定盘淘汰（fromStorage>=0）要求整组同盘（避免半份文件跨盘游走）。
 func evictGroupEligible(entries []Entry, storages map[int]struct{}, roots map[int]*cacheRoot, fromStorage int) bool {
 	if fromStorage >= 0 {
 		if len(storages) != 1 {
-			return false // 跨盘组不参与单盘淘汰（保持成组原子性）
+			return false // 跨盘组不参与单盘淘汰
 		}
 		if _, ok := storages[fromStorage]; !ok {
 			return false
@@ -363,11 +372,22 @@ func evictGroupEligible(entries []Entry, storages map[int]struct{}, roots map[in
 		if _, known := roots[e.Storage]; !known {
 			return false // 指向池外盘的记录：物理文件不可控，不淘汰
 		}
-		if e.State != StateClean {
-			return false
+	}
+	return len(evictableEntries(entries)) > 0
+}
+
+// evictableEntries 返回组内**可淘汰**的成员（只允许 clean）。
+//
+// `awaiting_upload` 是尚未上传远端的唯一副本（删了就丢数据）；`unverified` 尚未与远端核对，
+// 删除后无法证明可重建。两者都保留，等补传/核对收敛为 clean 后自然可淘汰。
+func evictableEntries(entries []Entry) []Entry {
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		if e.State == StateClean {
+			out = append(out, e)
 		}
 	}
-	return true
+	return out
 }
 
 // evictLockBudget 是单次持锁摘除的时间片上限。
@@ -433,7 +453,13 @@ func (p *Pool) detachGroupSlice(ctx context.Context, groups []evictionGroup, ove
 			continue
 		}
 		p.detachGroupEntriesLocked(entries, batch, touched)
-		evictedFiles[g.key] = struct{}{}
+		// 整组都被摘除才 Unbind；有受保护成员保留时绑定仍被引用（它的亲和盘还有条目）。
+		if len(evictableEntries(entries)) == len(entries) {
+			evictedFiles[g.key] = struct{}{}
+		} else {
+			partially := true
+			_ = partially
+		}
 	}
 	for idx := range touched {
 		p.syncUsageLocked(idx)
@@ -481,7 +507,7 @@ func (p *Pool) revalidateEvictGroupLocked(candidate evictionGroup, now time.Time
 // 调用方须持有 p.mu（组已通过可淘汰判定，条目所在盘均在池内）。
 func (p *Pool) detachGroupEntriesLocked(entries []Entry, batch *evictionBatch, touched map[int]struct{}) {
 	batch.groups++
-	for _, e := range entries {
+	for _, e := range evictableEntries(entries) {
 		p.store.Delete(e.Ref())
 		p.accounted[e.Storage] -= nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}
@@ -528,9 +554,10 @@ func groupAccessAt(entries []Entry) int64 {
 }
 
 // groupBytes 返回成组的已记账字节数。
+// groupBytes 返回组内**可淘汰**字节数（预算与排序依据；受保护成员不参与）。
 func groupBytes(entries []Entry) int64 {
 	var total int64
-	for _, e := range entries {
+	for _, e := range evictableEntries(entries) {
 		total += nonNegative(e.Size)
 	}
 	return total
@@ -555,7 +582,7 @@ func removeEvictedFiles(files []evictedFile) error {
 // 保留它（其记录已摘除，随后由读路径的缺失自愈或启动重建重新登记）。
 // 大小与 mtime 同时相同的替换无法识别——此时误删只损失缓存内容，远端仍是真相源。
 //
-// `alts`（旧布局迁移失败的 local_only 备选名）只在主名**不存在**时尝试；主名存在但不符
+// `alts`（旧布局迁移失败的 awaiting_upload 备选名）只在主名**不存在**时尝试；主名存在但不符
 // 复核判据即按「已被重新写入」保留、不再看备选（避免删掉预期外的另一份）。备选逐个尝试
 // 到首个存在者为止。
 func removeEvictedFile(f evictedFile) error {

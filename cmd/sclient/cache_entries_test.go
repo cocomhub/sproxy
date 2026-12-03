@@ -10,13 +10,13 @@ import (
 	"testing"
 )
 
-// TestRenderCacheEntries_SortStatesAndWarnings 锁定条目列表渲染：排序、状态统计、local_only 警示。
+// TestRenderCacheEntries_SortStatesAndWarnings 锁定条目列表渲染：排序、状态统计、awaiting_upload 警示。
 func TestRenderCacheEntries_SortStatesAndWarnings(t *testing.T) {
 	t.Parallel()
 	resp := cacheEntriesResp{
 		Pool: "p", Total: 3, Offset: 0, Limit: 50,
 		Entries: []cacheEntryItem{
-			{Volume: "mydisk", Path: "s/zz/b", Size: 1024, State: "local_only", Storage: 0, WindowPart: true},
+			{Volume: "mydisk", Path: "s/zz/b", Size: 1024, State: "awaiting_upload", Storage: 0, WindowPart: true},
 			{Volume: "mydisk", Path: "s/aa/a", Size: 2048, State: "clean", Storage: 1},
 			{Volume: "other", Path: "x/c", Size: 512, State: "clean", Storage: 0},
 		},
@@ -38,11 +38,11 @@ func TestRenderCacheEntries_SortStatesAndWarnings(t *testing.T) {
 	if !strings.Contains(joined, "本页合计：3 条 · 3.5 KiB") {
 		t.Fatalf("应汇总条数与字节:\n%s", joined)
 	}
-	if !strings.Contains(joined, "clean=2 local_only=1") {
+	if !strings.Contains(joined, "awaiting_upload=1 clean=2") {
 		t.Fatalf("应汇总状态计数:\n%s", joined)
 	}
-	if !strings.Contains(joined, "1 条 local_only（尚未补传远端的唯一副本，不可淘汰）") {
-		t.Fatalf("有 local_only 时必须警示:\n%s", joined)
+	if !strings.Contains(joined, "1 条 awaiting_upload（尚未补传远端的唯一副本，不可淘汰）") {
+		t.Fatalf("有 awaiting_upload 时必须警示:\n%s", joined)
 	}
 }
 
@@ -68,13 +68,13 @@ func TestCmdCacheEntries_RequestShape(t *testing.T) {
 
 	ios, out, _ := newCacheTestStreams()
 	cmd := newCmdCacheEntries(fakeFactory{base: srv.URL}, ios)
-	cmd.SetArgs([]string{"p", "--volume", "mydisk", "--state", "local_only", "--prefix", "/s/aa/", "--limit", "25"})
+	cmd.SetArgs([]string{"p", "--volume", "mydisk", "--state", "awaiting_upload", "--prefix", "/s/aa/", "--limit", "25"})
 	cmd.SetOut(ios.Out)
 	cmd.SetErr(ios.ErrOut)
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	for _, want := range []string{"limit=25", "volume=mydisk", "state=local_only", "prefix=s%2Faa"} {
+	for _, want := range []string{"limit=25", "volume=mydisk", "state=awaiting_upload", "prefix=s%2Faa"} {
 		if !strings.Contains(gotQuery, want) {
 			t.Fatalf("query 缺少 %q：%s", want, gotQuery)
 		}

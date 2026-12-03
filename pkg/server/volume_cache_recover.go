@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// volume_cache_recover.go 是「local_only 补传与崩溃恢复」的**装配接线**（任务 14）：
+// volume_cache_recover.go 是「awaiting_upload 补传与崩溃恢复」的**装配接线**（任务 14）：
 //
 // `pkg/volume/cache` 只定义 `RecoverManager.Recover(ctx)` 与 uploader/Stat 两个窄回调
 // （不 import pkg/recovery——依赖倒置），本文件把它们包装成 `recovery.Legacy{Kind:"cache"}`
@@ -12,7 +12,7 @@
 //     保证 capacity 账本 / trusted sidecar / volumestate 失效齐全——绝不拿原始卷 FS 直写
 //     （否则账本/sidecar 与真实内容脱节）。**边界**：补传不经 `pkg/files` 域 ⇒ checksum
 //     台账与审计事件不由本路径产生（台账由后续读路径/巡检回填，审计不登记）。
-//  2. **幂等 Stat 不得走缓存视图**：`CachedFS.Stat` 会为 local_only 合成「本地大小」，
+//  2. **幂等 Stat 不得走缓存视图**：`CachedFS.Stat` 会为 awaiting_upload 合成「本地大小」，
 //     用它做补传前判定会恒「一致」⇒ 永不真正上传。故 Stat 经 `sync.Innermost(view)` 下探
 //     到原始远端（那是远端事实的唯一来源）。
 //
@@ -146,7 +146,7 @@ func (r *closeAtSizeReader) Close() error {
 	return r.f.Close()
 }
 
-// cacheRecoverLegacies 构造缓存 `local_only` 补传的恢复入口（无池/无卷视图 ⇒ nil）。
+// cacheRecoverLegacies 构造缓存 `awaiting_upload` 补传的恢复入口（无池/无卷视图 ⇒ nil）。
 //
 // 为什么一个 Kind 覆盖全部池：`recovery.Legacy` 按 Kind 互斥注册，恢复点只允许一个缓存
 // 入口；入口内部按池各建 `RecoverManager`（各扫自己的状态库，避免跨池条目被上传到别的
@@ -230,7 +230,7 @@ func runCacheRecover(ctx context.Context, managers []*cache.RecoverManager) (int
 //
 // 为什么需要再触发（审查 Important-1）：启动恢复协调器在 `RegisterRoutes` 内**同步**执行，
 // 而 secretdata / 封装 / 运行期用户卷在此之后才装配（`storeSecretDataSet` / `AttachAll` /
-// `restoreUserVolumes`）。这些卷在启动恢复时视图不可用 ⇒ 其 `local_only` 恒失败且永不重试。
+// `restoreUserVolumes`）。这些卷在启动恢复时视图不可用 ⇒ 其 `awaiting_upload` 恒失败且永不重试。
 // 与核对 worker 的 `tryStartVerifyVolume` 同构：装饰完成后按卷补一次（失败只 Warn，缓存是
 // 加速层，补传问题不得影响卷可用性）。
 //
@@ -285,13 +285,13 @@ func (w *cacheWiring) tryRecoverVolume(name string) {
 func (w *cacheWiring) logRecoverResult(name, poolName string, recovered int, err error) {
 	switch {
 	case err == nil && recovered > 0:
-		w.log.Info("缓存 local_only 补传完成", "volume", name, "pool", poolName, "recovered", recovered)
+		w.log.Info("缓存 awaiting_upload 补传完成", "volume", name, "pool", poolName, "recovered", recovered)
 	case err == nil:
 	case isRecoverShutdownErr(err):
 		w.log.Debug("缓存补传被取消（关闭/超时，条目保留待下次重试）",
 			"volume", name, "pool", poolName, "error", err)
 	default:
-		w.log.Warn("缓存 local_only 补传失败（条目保留，下次启动/装饰重试）",
+		w.log.Warn("缓存 awaiting_upload 补传失败（条目保留，下次启动/装饰重试）",
 			"volume", name, "pool", poolName, "error", err)
 	}
 }

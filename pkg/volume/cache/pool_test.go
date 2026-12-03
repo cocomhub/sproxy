@@ -95,7 +95,7 @@ func TestOpen_AllDisksUnopenableDegradesInsteadOfFailing(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	if perr := store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: "o/user/kept", Size: 7, State: cache.StateLocalOnly, Storage: 0,
+		Owner: "o", Volume: "v", Path: "o/user/kept", Size: 7, State: cache.StateAwaitingUpload, Storage: 0,
 	}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
@@ -459,7 +459,7 @@ func TestPool_LookupSelfHealsMissingFile(t *testing.T) {
 	}
 }
 
-func TestPool_CommitLocalOnlyState(t *testing.T) {
+func TestPool_CommitAwaitingUploadState(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
@@ -467,12 +467,12 @@ func TestPool_CommitLocalOnlyState(t *testing.T) {
 	if _, err := h.Write([]byte("hello")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	// 空状态串按默认 clean 处理；显式 local_only 必须被保留。
-	if err := h.Commit(5, cache.StateLocalOnly); err != nil {
-		t.Fatalf("Commit local_only: %v", err)
+	// 空状态串按默认 clean 处理；显式 awaiting_upload 必须被保留。
+	if err := h.Commit(5, cache.StateAwaitingUpload); err != nil {
+		t.Fatalf("Commit awaiting_upload: %v", err)
 	}
 	e, ok := p.Lookup(ref)
-	if !ok || e.State != cache.StateLocalOnly {
+	if !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("entry=%+v ok=%v", e, ok)
 	}
 	if b, err := readLocal(t, p, ref); err != nil || b != "hello" {
@@ -507,7 +507,7 @@ func TestPool_UsageFeedbackKeepsAvailable(t *testing.T) {
 	}
 }
 
-func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
+func TestPool_LookupKeepsAwaitingUploadRecordWhenFileMissing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "snapshot.json")
@@ -530,8 +530,8 @@ func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
 	if _, werr := h.Write([]byte("hello")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(5, cache.StateLocalOnly); cerr != nil {
-		t.Fatalf("Commit local_only: %v", cerr)
+	if cerr := h.Commit(5, cache.StateAwaitingUpload); cerr != nil {
+		t.Fatalf("Commit awaiting_upload: %v", cerr)
 	}
 	full := filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
 	if rerr := os.Remove(full); rerr != nil {
@@ -547,9 +547,9 @@ func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	// local_only 尚未上传远端：物理文件丢失也不得删除记录（补传依据）。
-	if rec, ok := reopened.Get(ref); !ok || rec.State != cache.StateLocalOnly {
-		t.Fatalf("local_only record must survive file loss: %+v ok=%v", rec, ok)
+	// awaiting_upload 尚未上传远端：物理文件丢失也不得删除记录（补传依据）。
+	if rec, ok := reopened.Get(ref); !ok || rec.State != cache.StateAwaitingUpload {
+		t.Fatalf("awaiting_upload record must survive file loss: %+v ok=%v", rec, ok)
 	}
 }
 

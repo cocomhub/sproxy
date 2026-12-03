@@ -39,18 +39,18 @@ var partSuffixRe = regexp.MustCompile(`\.W([0-9]+)\.([0-9]+)-([0-9]+)$`)
 
 // rebuildStats 是一次启动重建的计数（仅用于日志/诊断，不改动池语义）。
 type rebuildStats struct {
-	disks             int
-	skippedDisks      int
-	walkErrors        int
-	stagingRemoved    int
-	stateTempsRemoved int
-	retained          int
-	added             int
-	replaced          int
-	removed           int
-	lostLocalOnly     int
-	skippedUnparsed   int
-	skippedInvalid    int
+	disks              int
+	skippedDisks       int
+	walkErrors         int
+	stagingRemoved     int
+	stateTempsRemoved  int
+	retained           int
+	added              int
+	replaced           int
+	removed            int
+	lostAwaitingUpload int
+	skippedUnparsed    int
+	skippedInvalid     int
 	// skippedNoVolume 是「物理文件本身合法但无法归属到任何已声明卷」的条数
 	// （装配未配置 Volumes，或旧布局文件在多卷池中无法唯一推断）。与物理名非法分开计数：
 	// 前者是装配/配置问题，后者是数据问题。这些文件**会被删除**（缓存盘根是专有目录，
@@ -59,17 +59,17 @@ type rebuildStats struct {
 	skippedNoVolume int
 	// noVolumeRemoved 是其中实际被删除的文件数（删除失败/末段非普通文件不进这里）。
 	noVolumeRemoved int
-	// migrated / migratedLocalOnly / migrateKept 是旧布局一次性迁移的计数（见 migrateLayout）。
+	// migrated / migratedAwaitingUpload / migrateKept 是旧布局一次性迁移的计数（见 migrateLayout）。
 	//   - migrated：成功 rename 到新布局的条目数；
-	//   - migratedLocalOnly：其中 local_only 的条数；
-	//   - migrateKept：local_only 迁移失败而保留旧文件（标记 LegacyPath）的条数；
+	//   - migratedAwaitingUpload：其中 awaiting_upload 的条数；
+	//   - migrateKept：awaiting_upload 迁移失败而保留旧文件（标记 LegacyPath）的条数；
 	//   - migrateDropped：clean/unverified 迁移失败而丢弃记录（可重建）的条数。
-	migrated          int
-	migratedLocalOnly int
-	migrateKept       int
-	migrateDropped    int
-	duplicates        int
-	softErrs          []error
+	migrated               int
+	migratedAwaitingUpload int
+	migrateKept            int
+	migrateDropped         int
+	duplicates             int
+	softErrs               []error
 }
 
 // diskEntry 是盘上确认为**普通文件**的一条条目物理事实。
@@ -98,7 +98,7 @@ type diskEntry struct {
 //     clean，不降级）；任一不符 ⇒ 以物理为准改写为 unverified；
 //   - 盘上存在但状态库无记录 ⇒ 新建 unverified 条目（Rebuilt=true），**绝不置 clean**；
 //   - 状态库记录存在而盘上已无对应普通文件 ⇒ 移除记录（clean/unverified 为自愈；
-//     local_only 的数据已不在，补传无从谈起，移除并单列告警计数）；
+//     awaiting_upload 的数据已不在，补传无从谈起，移除并单列告警计数）；
 //   - 部分条目从 `.sproxy-parts/<Path>.W<Window>.<Off>-<End>` 还原 Part；
 //   - 物理名无法解析/不安全 ⇒ 跳过并计入 skippedInvalid；无法归属到已声明卷 ⇒ 计入
 //     skippedNoVolume（装配问题，单列计数并在未声明 Volumes 时告警）；
@@ -211,7 +211,7 @@ type rebuildWalker struct {
 	seen map[string]diskEntry
 	// known 是新布局可接受的卷名集合（配置声明 ∪ 状态库记录中的卷）。
 	known map[string]struct{}
-	// claimed 是「仍按旧布局路径保留的 local_only 条目物理名」：遍历时跳过，不登记也不删。
+	// claimed 是「仍按旧布局路径保留的 awaiting_upload 条目物理名」：遍历时跳过，不登记也不删。
 	claimed map[string]struct{}
 	// preserveUnknown 为 true 时，无法归属的文件只计数、**不删除**（布局不可判定的安全侧）。
 	preserveUnknown bool

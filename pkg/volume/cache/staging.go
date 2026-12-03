@@ -206,7 +206,7 @@ func (s *stagingProvider) StagingPath(ctx context.Context, ref syncpkg.StagingRe
 //
 // **语义前提（M9）**：调用方必须**已把内容成功写入远端**；本方法只把本地中间文件转成
 // 「与远端一致」的 clean 缓存副本。若在远端写入失败时调用，会把未交付内容登记成 clean
-// （读路径命中它而远端没有）⇒ 违反缓存层的前提。待补传副本请走 `local_only`（见
+// （读路径命中它而远端没有）⇒ 违反缓存层的前提。待补传副本请走 `awaiting_upload`（见
 // `CachedFS` 写穿），不要经本方法。
 //
 // 步骤：校验身份与池可用 → 定位盘根与相对名（形态校验）→ fsync（避免崩溃后留下被登记

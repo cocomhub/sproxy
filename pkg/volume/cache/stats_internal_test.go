@@ -13,7 +13,7 @@ import "testing"
 // TestPool_VolumeStatsNotInvalidatedByPureAccess 锁定纯读不使按卷统计缓存失效。
 //
 // 反向约束（真实条目变化必须让缓存失效）由外部测试
-// `TestPool_VolumeStatsClassifiesLocalOnlyReasons` 的「新增条目后读到新值」覆盖。
+// `TestPool_VolumeStatsClassifiesAwaitingUploadReasons` 的「新增条目后读到新值」覆盖。
 func TestPool_VolumeStatsNotInvalidatedByPureAccess(t *testing.T) {
 	t.Parallel()
 	pool, store, target := newPerfPool(t, 3)

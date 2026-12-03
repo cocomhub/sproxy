@@ -6,8 +6,8 @@
 // 覆盖（设计 §5.3）：
 //   - 用量/命中率格式化（formatCacheUsage：字节 + 百分比，单一实现）；
 //   - 池视图归一化（服务端 snake_case → 前端 camelCase，含每盘明细）；
-//   - 单卷统计文案（条目/字节/local_only 原因分解）与基线/来源文案；
-//   - 清空确认文案（普通清空 / local_only 强制丢弃两种）；
+//   - 单卷统计文案（条目/字节/awaiting_upload 原因分解）与基线/来源文案；
+//   - 清空确认文案（普通清空 / awaiting_upload 强制丢弃两种）；
 //   - 旧版卷列表的 extra.cache 摘要列。
 //
 // 实现用 ESM `import`（与本任务简报一致）；cache-pools.js 自身是 classic script + CJS：
@@ -81,7 +81,7 @@ test('formatCacheHitRate：hits/(hits+misses)，无样本 → —', () => {
 test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
   const pools = normalizePools({
     pools: [{
-      name: 'default', used: 5, capacity: 100, entries: 2, local_only: 1,
+      name: 'default', used: 5, capacity: 100, entries: 2, awaiting_upload: 1,
       storages: [{ index: 0, root: '/cache/a', used: 5, max_bytes: 100, available: 95, available_known: true, unavailable: false }],
     }, null],
   });
@@ -128,25 +128,25 @@ test('formatRemoteCacheHitLine：无样本 → 明确文案，不显示 0%', () 
   assert.match(formatRemoteCacheHitLine(null), /^命中率 —/);
 });
 
-test('formatCacheVolumeStats：条目/字节 + local_only 原因分解', () => {
+test('formatCacheVolumeStats：条目/字节 + awaiting_upload 原因分解', () => {
   assert.equal(
     formatCacheVolumeStats({
       entries: 3, bytes: 3072,
       states: {
         clean: { entries: 2, bytes: 2048 },
-        local_only: { entries: 1, bytes: 1024 },
+        awaiting_upload: { entries: 1, bytes: 1024 },
         unverified: { entries: 0, bytes: 0 },
       },
-      local_only: { count: 1, bytes: 1024, reasons: { remote_existed: 1 } },
+      awaiting_upload: { count: 1, bytes: 1024, reasons: { remote_existed: 1 } },
     }),
-    // 按状态分桶（服务端 states 一直有，此前只展示总数）：clean/local_only/unverified 各自
+    // 按状态分桶（服务端 states 一直有，此前只展示总数）：clean/awaiting_upload/unverified 各自
     // 条目 + 字节（0 条的桶不显示）；待补传原因单独一段。
     '条目 3 · 3.0 KiB · 已一致 2（2.0 KiB） / 待补传 1（1.0 KiB） · 待补传原因 remote_existed 1',
   );
   // 无 states（旧服务端/精简响应）⇒ 退化为只显示总数，不报错。
   assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072 }), '条目 3 · 3.0 KiB');
   // 无待补传时不追加尾段。
-  assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072, local_only: { count: 0 } }), '条目 3 · 3.0 KiB');
+  assert.equal(formatCacheVolumeStats({ entries: 3, bytes: 3072, awaiting_upload: { count: 0 } }), '条目 3 · 3.0 KiB');
   // 未启用/不可读 → 明确文案，不伪装成 0。
   assert.equal(formatCacheVolumeStats(null), '统计不可用（该卷未启用缓存或池不可用）');
 });
@@ -187,18 +187,18 @@ test('cacheExtraText：extra.cache → 开关/池摘要（旧版卷列表列）'
   assert.equal(cacheExtraText(null), '-');
 });
 
-test('cachePurgeConfirmMessage：含卷名/条数/字节 + local_only 警示', () => {
+test('cachePurgeConfirmMessage：含卷名/条数/字节 + awaiting_upload 警示', () => {
   const msg = cachePurgeConfirmMessage('ext', {
-    entries: 3, bytes: 3072, local_only: { count: 1, bytes: 1024 },
+    entries: 3, bytes: 3072, awaiting_upload: { count: 1, bytes: 1024 },
   });
   assert.match(msg, /清空卷 "ext" 的本地缓存/);
   assert.match(msg, /3 条/);
   assert.match(msg, /3\.0 KiB/);
   assert.match(msg, /1 条尚未补传远端/);
   assert.match(msg, /强制丢弃/);
-  // 纯 clean 统计：不出现 local_only 警示。
-  const clean = cachePurgeConfirmMessage('ext', { entries: 2, bytes: 2048, local_only: { count: 0 } });
-  assert.doesNotMatch(clean, /local_only|强制/);
+  // 纯 clean 统计：不出现 awaiting_upload 警示。
+  const clean = cachePurgeConfirmMessage('ext', { entries: 2, bytes: 2048, awaiting_upload: { count: 0 } });
+  assert.doesNotMatch(clean, /awaiting_upload|强制/);
 });
 
 test('cachePurgeForceConfirmMessage：明确丢弃条数与不可恢复', () => {
@@ -213,7 +213,7 @@ test('cachePurgeForceConfirmMessage：明确丢弃条数与不可恢复', () => 
 
 test('formatEntryState：三种状态有中文说明，未知原样返回', () => {
   assert.match(formatEntryState('clean'), /已与远端一致/);
-  assert.match(formatEntryState('local_only'), /待补传/);
+  assert.match(formatEntryState('awaiting_upload'), /待补传/);
   assert.match(formatEntryState('unverified'), /待核对/);
   assert.equal(formatEntryState('weird'), 'weird');
   assert.equal(formatEntryState(''), '—');

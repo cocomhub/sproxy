@@ -9,10 +9,10 @@
 // unverified → clean 的唯一通道（设计 §12）。
 //
 // 四条不可协商的语义：
-//  1. **local_only 不参与**：其数据尚未上传远端，远端 Stat 既不能证明也不能否定它；
+//  1. **awaiting_upload 不参与**：其数据尚未上传远端，远端 Stat 既不能证明也不能否定它；
 //     删掉它会丢失补传依据（数据丢失）。
 //  2. **成组判定**：同一 (owner, volume, path) 的完整条目与全部部分条目共享同一个远端
-//     对象，任一条目判定陈旧 ⇒ 整组清出；组内出现 local_only 等受保护成员 ⇒ 整组跳过
+//     对象，任一条目判定陈旧 ⇒ 整组清出；组内出现 awaiting_upload 等受保护成员 ⇒ 整组跳过
 //     （宁可少清，也不删待补传的数据）。
 //  3. **远端真错误不降级**：超时/权限等错误只计数并触发本轮失败退避，条目原样保留
 //     （缓存是加速层，远端抖动不得变成缓存数据被删）。
@@ -91,7 +91,7 @@ type VerifyStats struct {
 	Promoted int
 	// Removed 是因陈旧/远端不存在而被清出的条目数（成组清出时按实际条目数计）。
 	Removed int
-	// Preserved 是远端不存在但**保留为 local_only** 的条目数（重建条目的唯一本地副本，
+	// Preserved 是远端不存在但**保留为 awaiting_upload** 的条目数（重建条目的唯一本地副本，
 	// 见 handleRemoteMissing；这些条目随后由补传流程收口）。
 	Preserved int
 	// Failed 是远端 Stat 返回真错误（含非法 size）的条目数。
@@ -102,9 +102,9 @@ type VerifyStats struct {
 // （及远端 mtime 基线证据）。
 //
 // 规则：一致 ⇒ clean（记录远端 mtime 基线、刷新 LastVerifyAt）；不一致 ⇒ **成组**删条目；
-// 远端不存在 ⇒ 成组处理，其中「重建产出且从未核对过的完整条目」改写为 **local_only**
+// 远端不存在 ⇒ 成组处理，其中「重建产出且从未核对过的完整条目」改写为 **awaiting_upload**
 // （可能是唯一的本地副本，设计 §7），其余删除；远端 Stat 真错误（含非法 size 与负 size）
-// ⇒ 保留条目并计数。local_only 不参与；组内受保护成员使整组跳过。
+// ⇒ 保留条目并计数。awaiting_upload 不参与；组内受保护成员使整组跳过。
 // 连续 Stat 错误达到 verifyFailureBackoff 时提前结束本轮（失败退避）。
 //
 // ttl 是**可选的条目级核对到期周期**（`policy[].ttl` 接线）：非 nil 时按条目自身的
@@ -163,7 +163,7 @@ func (p *Pool) verifyOnce(ctx context.Context, budget int, stat StatFunc, ttl TT
 	}
 	if stats.Promoted > 0 || stats.Preserved > 0 || stats.Removed > 0 {
 		// 状态迁移必须落盘：升 clean 不落盘会在重启后回落 unverified（只多一次核对）；
-		// local_only 不落盘则补传依据随进程消失。删除路径内部已各自 Flush，这里幂等。
+		// awaiting_upload 不落盘则补传依据随进程消失。删除路径内部已各自 Flush，这里幂等。
 		if ferr := p.store.Flush(); ferr != nil {
 			slog.Warn("缓存核对状态落盘失败", "error", ferr)
 		}
@@ -336,13 +336,13 @@ func groupFingerprint(entries []Entry) string {
 //
 // ttl 非 nil 时按**组代表**（最早到期成员）的到期时间过滤：未到期的组本轮跳过（TTL 内
 // 不重复核对；TTL 不删条目）。effectiveTTL==0（TTL 未声明/与池周期等价）恒到期。
-// local_only 恒不参与（前述状态过滤已排除）。
+// awaiting_upload 恒不参与（前述状态过滤已排除）。
 func (p *Pool) verifiableGroups(roots map[int]*cacheRoot, pinned map[affinityKey]struct{},
 	ttl TTLFunc, nowNanos int64) []verifiableGroup {
 	buckets := make(map[affinityKey][]Entry)
 	p.store.Range(func(e Entry) bool {
 		if e.State != StateClean && e.State != StateUnverified {
-			return true // local_only 不参与；未知状态同样跳过
+			return true // awaiting_upload 不参与；未知状态同样跳过
 		}
 		if !rootKnown(roots, e.Storage) {
 			return true
@@ -565,7 +565,7 @@ func (p *Pool) verifiableGroupLocked(key affinityKey, now time.Time) ([]Entry, b
 	}
 	for _, e := range group {
 		if e.State != StateClean && e.State != StateUnverified {
-			return nil, false // local_only 等受保护成员：整组不动
+			return nil, false // awaiting_upload 等受保护成员：整组不动
 		}
 		if !rootKnown(p.roots, e.Storage) {
 			return nil, false // 所在盘不在池中：物理文件不可控（与淘汰同口径）
@@ -628,9 +628,9 @@ func rootKnown(roots map[int]*cacheRoot, idx int) bool {
 }
 
 // handleRemoteMissing 处理「远端明确不存在」：成组处理，其中重建产出且从未核对过的完整
-// 条目改写为 local_only 待补传（设计 §7），其余删除。
+// 条目改写为 awaiting_upload 待补传（设计 §7），其余删除。
 //
-// 为什么保留：本地写成功、远端失败时缓存条目是 local_only；若状态库落盘失败/丢失，重启后
+// 为什么保留：本地写成功、远端失败时缓存条目是 awaiting_upload；若状态库落盘失败/丢失，重启后
 // 该物理文件会被重建登记为 `unverified + Rebuilt`。核对时远端不存在 ⇒ 若一律删除，**唯一的
 // 本地副本就被永久删除**（数据丢失）。窗口碎片（Part!=nil）不保留：分片不可补传。
 func (p *Pool) handleRemoteMissing(c verifyTarget) verifyResult {
@@ -663,7 +663,7 @@ func (p *Pool) probeSalvageGroup(key affinityKey) map[string]salvageStatus {
 	}
 	out := make(map[string]salvageStatus, len(group))
 	for _, e := range group {
-		if !salvageableAsLocalOnly(e) {
+		if !salvageableAsAwaitingUpload(e) {
 			continue
 		}
 		root, known := p.roots[e.Storage]
@@ -687,7 +687,7 @@ func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 }
 
 // detachVerifyGroupLocked 在池锁内按 key **重新取全组**复核并摘除记录，返回待物理删除的
-// 条目、已摘除记录数与被改写为 local_only 的条目数（成组原子性：候选快照之后新增的成员同样
+// 条目、已摘除记录数与被改写为 awaiting_upload 的条目数（成组原子性：候选快照之后新增的成员同样
 // 参与保护判定）。
 //
 // done=false 表示本轮不得改动：池已关闭 / 正在重建（锁内复核，兜住「检查后摘除前」的窗口）、
@@ -698,7 +698,7 @@ func (p *Pool) removeStaleGroup(c verifyTarget, reason string) verifyResult {
 //
 // salvageRemoteMissing=true 时（远端明确不存在），把组内「Rebuilt && LastVerifyAt==0 &&
 // Part==nil」的成员按**锁外探测结果**分流（probes 由 probeSalvageGroup 给出）：
-//   - 物理文件仍在且是普通文件 ⇒ 锁内复核记录未变后改写为 local_only（唯一本地副本）；
+//   - 物理文件仍在且是普通文件 ⇒ 锁内复核记录未变后改写为 awaiting_upload（唯一本地副本）；
 //   - 无法确证（瞬时 Lstat 错误 / 探测期间记录被改写）⇒ 记录原样保留（本轮不动，下一轮重试）；
 //   - 确证不存在 / 存在但非普通文件 ⇒ 只摘记录，**不**进物理删除队列（前者已无文件可删；
 //     后者不是本层写的副本，删除无数据依据）。
@@ -714,7 +714,7 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 	}
 	touched := make(map[int]struct{}, len(group))
 	for _, e := range group {
-		if salvageRemoteMissing && salvageableAsLocalOnly(e) {
+		if salvageRemoteMissing && salvageableAsAwaitingUpload(e) {
 			rem, pres := p.settleSalvageCandidateLocked(e, probes, touched)
 			removed += rem
 			preserved += pres
@@ -733,7 +733,7 @@ func (p *Pool) detachVerifyGroupLocked(key affinityKey, salvageRemoteMissing boo
 }
 
 // settleSalvageCandidateLocked 按锁外探测结局收口一条「可转待补传」候选（调用方须持有
-// p.mu）。返回本轮摘除的记录数与转 local_only 的条目数；已摘除的记录写进 touched（供
+// p.mu）。返回本轮摘除的记录数与转 awaiting_upload 的条目数；已摘除的记录写进 touched（供
 // 调用方回填记账）。
 func (p *Pool) settleSalvageCandidateLocked(e Entry, probes map[string]salvageStatus, touched map[int]struct{}) (removed, preserved int) {
 	st, probed := probes[e.Ref().key()]
@@ -763,10 +763,10 @@ func (p *Pool) dropRecordLocked(e Entry) {
 	p.accounted[e.Storage] -= nonNegative(e.Size)
 }
 
-// salvageableAsLocalOnly 报告条目是否是「重建产出、从未核对过的完整条目」：远端不存在时它是
+// salvageableAsAwaitingUpload 报告条目是否是「重建产出、从未核对过的完整条目」：远端不存在时它是
 // 唯一的本地副本（可能是写成功但上传失败的数据），必须转为待补传而不是删除。窗口碎片
 // （Part!=nil）不可补传，不予保留。
-func salvageableAsLocalOnly(e Entry) bool {
+func salvageableAsAwaitingUpload(e Entry) bool {
 	return e.Rebuilt && e.LastVerifyAt == 0 && e.Part == nil
 }
 
@@ -774,7 +774,7 @@ func salvageableAsLocalOnly(e Entry) bool {
 type salvageStatus int
 
 const (
-	// salvageDone 表示条目已成功改写为 local_only。
+	// salvageDone 表示条目已成功改写为 awaiting_upload。
 	salvageDone salvageStatus = iota
 	// salvageGone 表示**确证**物理文件已不在（fs.ErrNotExist）：记录不应保留为待补传
 	// （留下「有记录无数据」的幽灵），但也没有任何物理文件可删（不进入删除队列）。
@@ -832,7 +832,7 @@ func probeSalvageable(e Entry, root *cacheRoot) salvageStatus {
 	return salvageDone
 }
 
-// salvageLocked 把候选条目改写为 local_only 并落状态库（调用方须持有 p.mu）。
+// salvageLocked 把候选条目改写为 awaiting_upload 并落状态库（调用方须持有 p.mu）。
 //
 // 探测（Lstat）已由调用方在**锁外**用 probeSalvageable 完成（log/IO 都不进池锁）；
 // 本方法只用候选的**身份**在锁内重取记录，复核「仍是同一份可转候选（Rebuilt &&
@@ -847,16 +847,16 @@ func probeSalvageable(e Entry, root *cacheRoot) salvageStatus {
 // 写状态库失败同样返回 salvageFailed（记录原样保留，本轮不删数据）。
 func (p *Pool) salvageLocked(e Entry) salvageStatus {
 	cur, ok := p.store.Get(e.Ref())
-	if !ok || !salvageableAsLocalOnly(cur) {
+	if !ok || !salvageableAsAwaitingUpload(cur) {
 		return salvageFailed // 记录在锁外探测期间被改写/移除：本轮不动
 	}
-	cur.State = StateLocalOnly
+	cur.State = StateAwaitingUpload
 	perr := p.store.Put(cur)
 	if perr != nil {
 		slog.Warn("缓存核对转待补传写入状态库失败（记录保持原状）", "path", cur.Path, "error", perr)
 		return salvageFailed
 	}
-	slog.Warn("远端已不存在，重建条目转为待补传（local_only）", "path", cur.Path, "bytes", nonNegative(cur.Size))
+	slog.Warn("远端已不存在，重建条目转为待补传（awaiting_upload）", "path", cur.Path, "bytes", nonNegative(cur.Size))
 	return salvageDone
 }
 

@@ -698,9 +698,9 @@ func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
 	}
 }
 
-// cacheInvalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 local_only，不影响
+// cacheInvalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 awaiting_upload，不影响
 // 同前缀的其它对象）。用于「该对象的远端内容已确定，且它在用户视图已不存在/已被替换」的
-// 用户显式动作（delete / rmdir），防 local_only 残留可读与补传复活。
+// 用户显式动作（delete / rmdir），防 awaiting_upload 残留可读与补传复活。
 func (h *Handlers) cacheInvalidateObject(name, fsPath string) {
 	if h.cacheWiring != nil {
 		h.cacheWiring.invalidateObject(name, fsPath)

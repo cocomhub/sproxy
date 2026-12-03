@@ -4,7 +4,7 @@
 // stale_meta_test.go 钉住「覆盖写失败后 sidecar 不得描述旧内容」的信任语义。
 //
 // 场景（审查 P1）：v1 已上传（远端 v1 + sidecar v1）→ v2 覆盖写遇到**瞬时**远端错误 ⇒
-// `CachedFS` 把完整的本地副本转 `local_only`（v2 字节，唯一副本）⇒ `trusted` 主写失败、
+// `CachedFS` 把完整的本地副本转 `awaiting_upload`（v2 字节，唯一副本）⇒ `trusted` 主写失败、
 // 不更新 sidecar（仍是 v1）。此时读路径 `CachedFS.OpenRead` 命中本地并返回 **v2**，而
 // `meta.VerifyReadSeeker` 用 sidecar v1 校验 ⇒ 长度不符 ⇒ 下载**恒失败**（且核对/补传/
 // 幽灵保护会让该状态长期持续，客户端重试也只会撞同一个失配）。
@@ -51,7 +51,7 @@ func TestTrustedOverwriteFailureInvalidatesStaleSidecar(t *testing.T) {
 		t.Fatalf("sidecar.Size = %d，want %d", fm.Size, len(v1))
 	}
 
-	// v2 覆盖写：注入永久性错误（不保留 local_only），验证「失败即失效 sidecar」本身。
+	// v2 覆盖写：注入永久性错误（不保留 awaiting_upload），验证「失败即失效 sidecar」本身。
 	failing := &failMainWriteFS{FS: chain}
 	tv := trusted.Wrap(failing, trusted.Options{})
 	if err := tv.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader(string(v2)), int64(len(v2)), 0); err == nil {

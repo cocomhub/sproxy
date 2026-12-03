@@ -5,8 +5,8 @@ package server
 
 // volume_cache_recover_test.go 钉住任务 14 的装配接线：
 //   - 无池/无卷视图/nil wiring ⇒ 不注册恢复入口（不空转）；
-//   - `local_only` 条目经**卷视图**反向上传（这里以 stub 视图代表完整用户视图）；
-//   - 补传幂等 Stat 必须**绕过** `CachedFS.Stat` 的 local_only 元信息合成
+//   - `awaiting_upload` 条目经**卷视图**反向上传（这里以 stub 视图代表完整用户视图）；
+//   - 补传幂等 Stat 必须**绕过** `CachedFS.Stat` 的 awaiting_upload 元信息合成
 //     （否则判定恒「远端一致」⇒ 永不真正上传）。
 
 import (
@@ -109,8 +109,8 @@ func TestCacheRecoverLegacies_NilSafe(t *testing.T) {
 	}
 }
 
-// TestCacheRecoverLegacy_UploadsLocalOnlyThroughView 待补传条目经视图写回远端并转 clean。
-func TestCacheRecoverLegacy_UploadsLocalOnlyThroughView(t *testing.T) {
+// TestCacheRecoverLegacy_UploadsAwaitingUploadThroughView 待补传条目经视图写回远端并转 clean。
+func TestCacheRecoverLegacy_UploadsAwaitingUploadThroughView(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
@@ -119,7 +119,7 @@ func TestCacheRecoverLegacy_UploadsLocalOnlyThroughView(t *testing.T) {
 	}
 	const path = "alice/user/a.bin"
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: path}
-	storeCacheLocalOnly(t, pool, ref, []byte("payload"))
+	storeCacheAwaitingUpload(t, pool, ref, []byte("payload"))
 
 	raw := &extFS{files: map[string]string{}}
 	legacies := w.cacheRecoverLegacies(recoverViewsStub{fs: raw})
@@ -138,12 +138,12 @@ func TestCacheRecoverLegacy_UploadsLocalOnlyThroughView(t *testing.T) {
 	}
 }
 
-// TestCacheRecoverStat_BypassesLocalOnlySynthesis 补传幂等 Stat 必须看远端真实事实。
+// TestCacheRecoverStat_BypassesAwaitingUploadSynthesis 补传幂等 Stat 必须看远端真实事实。
 //
-// `CachedFS.Stat` 对 local_only 返回本地大小（本节点可见性合成）；若补传 Stat 走它，
+// `CachedFS.Stat` 对 awaiting_upload 返回本地大小（本节点可见性合成）；若补传 Stat 走它，
 // 「远端已一致」判定恒真 ⇒ 永不真正上传（数据只留在本地）。这里同时断言两个事实：
 // 装饰器确实会合成，而 cacheRecoverStat 下探到原始远端后判定为不存在。
-func TestCacheRecoverStat_BypassesLocalOnlySynthesis(t *testing.T) {
+func TestCacheRecoverStat_BypassesAwaitingUploadSynthesis(t *testing.T) {
 	t.Parallel()
 	w, cfs := newCacheOpsFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
@@ -152,10 +152,10 @@ func TestCacheRecoverStat_BypassesLocalOnlySynthesis(t *testing.T) {
 	}
 	const path = "alice/user/only-local.bin"
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: path}
-	storeCacheLocalOnly(t, pool, ref, []byte("locals"))
+	storeCacheAwaitingUpload(t, pool, ref, []byte("locals"))
 
 	if e, err := cfs.Stat(t.Context(), path); err != nil || e == nil || e.Size != int64(len("locals")) {
-		t.Fatalf("前置：CachedFS.Stat 应合成 local_only 元信息，e=%+v err=%v", e, err)
+		t.Fatalf("前置：CachedFS.Stat 应合成 awaiting_upload 元信息，e=%+v err=%v", e, err)
 	}
 	stat := cacheRecoverStat(cfs)
 	if _, _, err := stat(t.Context(), "ext", path); !errors.Is(err, fs.ErrNotExist) {
@@ -258,7 +258,7 @@ func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
 	}
 	const path = "alice/user/late.bin"
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: path}
-	storeCacheLocalOnly(t, pool, ref, []byte("payload"))
+	storeCacheAwaitingUpload(t, pool, ref, []byte("payload"))
 
 	raw := newLockedRecoverFS()
 	w.mu.Lock()

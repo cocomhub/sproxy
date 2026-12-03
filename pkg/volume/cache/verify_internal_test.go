@@ -293,10 +293,10 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 		t.Fatalf("前置：classify 应判定陈旧（stale=%v done=%v）", stale, done)
 	}
 
-	// 阶段二：classify 与 detach 之间，同文件被写入一条待补传（local_only）部分条目。
+	// 阶段二：classify 与 detach 之间，同文件被写入一条待补传（awaiting_upload）部分条目。
 	part := &Part{Window: 0, Off: 0, End: 4 << 20}
 	if err := p.Commit(Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part, Size: 2,
-		State: StateLocalOnly, Storage: 0}); err != nil {
+		State: StateAwaitingUpload, Storage: 0}); err != nil {
 		t.Fatalf("并发写入待补传条目: %v", err)
 	}
 
@@ -329,7 +329,7 @@ func TestVerify_DetachRereadsGroupBeforeRemoval(t *testing.T) {
 }
 
 // TestVerify_SalvageRequiresPhysicalFile 锁定 M-1（第 2 轮）：物理文件已被带外删除时，
-// 重建条目**不得**转为 local_only（否则留下永久占记账、不可淘汰的幽灵），应删除记录。
+// 重建条目**不得**转为 awaiting_upload（否则留下永久占记账、不可淘汰的幽灵），应删除记录。
 func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
 	t.Parallel()
 	p, store, _, root := newInternalRebuildPool(t, "v")
@@ -368,7 +368,7 @@ func TestVerify_SalvageRequiresPhysicalFile(t *testing.T) {
 		t.Fatalf("stats = %+v，期望 preserved=0 removed=1（不留无数据的幽灵）", stats)
 	}
 	if _, still := store.Get(ref); still {
-		t.Fatal("物理文件不存在时不得保留 local_only 幽灵记录")
+		t.Fatal("物理文件不存在时不得保留 awaiting_upload 幽灵记录")
 	}
 }
 

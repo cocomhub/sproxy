@@ -1229,8 +1229,8 @@ func TestCacheVerifyStat_NoStableMTime(t *testing.T) {
 
 // innerStatFS 包装一个 FS，自身 Stat 返回与被包装内层**不同**的合成值。
 //
-// 用途：锁定核对 Stat 必须下探 `sync.Innermost`——`CachedFS.Stat` 对 `local_only` 会
-// 合成元信息，直接 `view.Stat` 在「核候选排除 local_only」之外没有结构性保证；未来
+// 用途：锁定核对 Stat 必须下探 `sync.Innermost`——`CachedFS.Stat` 对 `awaiting_upload` 会
+// 合成元信息，直接 `view.Stat` 在「核候选排除 awaiting_upload」之外没有结构性保证；未来
 // 语义扩展时会把合成值当远端事实并误删缓存。
 type innerStatFS struct {
 	syncpkg.FS
@@ -1457,10 +1457,10 @@ var _ cacheVerifyViews = (*stubVerifyViews)(nil)
 // errProbeFailed 是动态盘探测失败的注入错误。
 var errProbeFailed = errors.New("探测失败")
 
-// storeCacheLocalOnly 在给定池里落一条 local_only 条目（构造「待补传的唯一本地副本」）。
-func storeCacheLocalOnly(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte) {
+// storeCacheAwaitingUpload 在给定池里落一条 awaiting_upload 条目（构造「待补传的唯一本地副本」）。
+func storeCacheAwaitingUpload(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []byte) {
 	t.Helper()
-	storeCacheEntry(t, pool, ref, data, cache.StateLocalOnly)
+	storeCacheEntry(t, pool, ref, data, cache.StateAwaitingUpload)
 }
 
 // storeCacheEntry 在给定池里按任意身份落一条指定状态的条目（构造窗口部分条目等前置状态）。
@@ -1478,18 +1478,18 @@ func storeCacheEntry(t *testing.T, pool *cache.Pool, ref cache.EntryRef, data []
 	}
 }
 
-// TestExternalDelete_PurgesLocalOnlyCache 锁定任务 13 第 2 轮 I2：**用户显式删除**（外部卷硬删
-// 接缝）成功后必须对同一坐标 force purge——否则 `local_only` 仍被 Stat 合成/OpenRead 命中
+// TestExternalDelete_PurgesAwaitingUploadCache 锁定任务 13 第 2 轮 I2：**用户显式删除**（外部卷硬删
+// 接缝）成功后必须对同一坐标 force purge——否则 `awaiting_upload` 仍被 Stat 合成/OpenRead 命中
 // （用户以为删了却仍可读），补传还会把已删除对象回写（删除后复活）。
 //
 // 对照（同一接缝）：远端删除**失败**时不得清本地副本（唯一副本不能丢）。
 // 「调用方写失败自清」走的是裸 FS `Delete`（pkg/transfer / pkg/cloud），不经本接缝——
-// 其保留 local_only 的语义由 cache 包 `TestDelete_KeepsLocalOnly` 锁定。
-func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
+// 其保留 awaiting_upload 的语义由 cache 包 `TestDelete_KeepsAwaitingUpload` 锁定。
+func TestExternalDelete_PurgesAwaitingUploadCache(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// ① 用户删除成功 ⇒ local_only 清除。
+	// ① 用户删除成功 ⇒ awaiting_upload 清除。
 	fs := newOpsFS()
 	h, _ := newOpsEnv(t, fs)
 	w, _ := newCacheOpsFixture(t, nil)
@@ -1508,7 +1508,7 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 		Owner: "alice", Volume: "ext", Path: key + "/child",
 		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
 	}
-	storeCacheLocalOnly(t, pool, ref, []byte("hello"))
+	storeCacheAwaitingUpload(t, pool, ref, []byte("hello"))
 	storeCacheEntry(t, pool, sibling, []byte("sib"), cache.StateClean)
 
 	ops := externalVolumeOps{h: h}
@@ -1519,7 +1519,7 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 		t.Fatal("远端对象应已删除")
 	}
 	if _, ok := pool.Lookup(ref); ok {
-		t.Fatal("用户显式删除成功后必须清除 local_only（否则可读并会被补传复活）")
+		t.Fatal("用户显式删除成功后必须清除 awaiting_upload（否则可读并会被补传复活）")
 	}
 	if _, ok := pool.Lookup(sibling); !ok {
 		t.Fatal("对象精确失效不得误伤同前缀的其它对象（f.bin/child）")
@@ -1537,7 +1537,7 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 		t.Fatal("用户删除后不得再从缓存读到本地副本")
 	}
 
-	// ② 远端删除失败 ⇒ 保留 local_only。
+	// ② 远端删除失败 ⇒ 保留 awaiting_upload。
 	fs2 := newOpsFS()
 	h2, _ := newOpsEnv(t, fs2)
 	w2, _ := newCacheOpsFixture(t, nil)
@@ -1550,18 +1550,18 @@ func TestExternalDelete_PurgesLocalOnlyCache(t *testing.T) {
 	fs2.put(key2, "hello")
 	fs2.deleteErr[key2] = errors.New("远端 IO 失败")
 	ref2 := cache.EntryRef{Owner: "alice", Volume: "ext", Path: key2}
-	storeCacheLocalOnly(t, pool2, ref2, []byte("hello"))
+	storeCacheAwaitingUpload(t, pool2, ref2, []byte("hello"))
 
 	if ok, err := (externalVolumeOps{h: h2}).ExternalDelete(ctx, "alice", "ext", "g.bin", ""); ok || err == nil {
 		t.Fatalf("远端删除失败应返回错误，got (%v,%v)", ok, err)
 	}
 	if _, ok := pool2.Lookup(ref2); !ok {
-		t.Fatal("远端删除失败时必须保留 local_only（唯一本地副本）")
+		t.Fatal("远端删除失败时必须保留 awaiting_upload（唯一本地副本）")
 	}
 }
 
 // TestExternalRemoveDir_PurgesDirectoryCache 锁定任务 13 第 3 轮：用户显式 `rmdir force=true`
-// 成功后，目录前缀下的缓存条目（含 local_only）必须强清——否则子对象仍可被 Stat/OpenRead 命中，
+// 成功后，目录前缀下的缓存条目（含 awaiting_upload）必须强清——否则子对象仍可被 Stat/OpenRead 命中，
 // 补传还会把已删除内容回写。前缀边界（`dir` 与 `dirish`）不得误伤。
 func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 	t.Parallel()
@@ -1578,8 +1578,8 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 	}
 	inside := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/dir/a.bin"}
 	outside := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/dirish.txt"}
-	storeCacheLocalOnly(t, pool, inside, []byte("a"))
-	storeCacheLocalOnly(t, pool, outside, []byte("z"))
+	storeCacheAwaitingUpload(t, pool, inside, []byte("a"))
+	storeCacheAwaitingUpload(t, pool, outside, []byte("z"))
 
 	ok, err := (externalVolumeOps{h: h}).ExternalRemoveDir(ctx, "alice", "ext", "dir", true)
 	if !ok || err != nil {
@@ -1589,7 +1589,7 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 		t.Fatal("目录及子对象应已删除")
 	}
 	if _, ok := pool.Lookup(inside); ok {
-		t.Fatal("用户显式删目录后其下 local_only 必须清除（否则可读并会被补传复活）")
+		t.Fatal("用户显式删目录后其下 awaiting_upload 必须清除（否则可读并会被补传复活）")
 	}
 	if _, ok := pool.Lookup(outside); !ok {
 		t.Fatal("前缀边界（dirish.txt）不得被误伤")

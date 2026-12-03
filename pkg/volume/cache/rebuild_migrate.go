@@ -40,7 +40,7 @@ func (p *Pool) migrateOneRecord(e Entry, root *cacheRoot, st *rebuildStats) bool
 		return true
 	}
 	// 新路径探测失败（含父目录被占位成普通文件的 ENOTDIR）⇒ 按「尚不存在」处理，
-	// 继续检查旧路径；rename 会给出真实失败原因（local_only 据此保留旧文件）。
+	// 继续检查旧路径；rename 会给出真实失败原因（awaiting_upload 据此保留旧文件）。
 	info, lerr := root.h.Lstat(filepath.FromSlash(legacyRel))
 	if lerr != nil {
 		if errors.Is(lerr, fs.ErrNotExist) {
@@ -57,8 +57,8 @@ func (p *Pool) migrateOneRecord(e Entry, root *cacheRoot, st *rebuildStats) bool
 		return true
 	}
 	st.migrated++
-	if e.State == StateLocalOnly {
-		st.migratedLocalOnly++
+	if e.State == StateAwaitingUpload {
+		st.migratedAwaitingUpload++
 	}
 	p.clearLegacyPath(e, st)
 	return true
@@ -75,10 +75,10 @@ func (p *Pool) clearLegacyPath(e Entry, st *rebuildStats) {
 	}
 }
 
-// handleMigrateRecordFailure 处理单条记录迁移失败：local_only 保留旧文件并标记 LegacyPath
+// handleMigrateRecordFailure 处理单条记录迁移失败：awaiting_upload 保留旧文件并标记 LegacyPath
 // （唯一副本不可丢）；clean/unverified 丢弃记录（可重建）。
 func (p *Pool) handleMigrateRecordFailure(e Entry, root *cacheRoot, legacyRel string, cause error, st *rebuildStats) {
-	if e.State != StateLocalOnly {
+	if e.State != StateAwaitingUpload {
 		p.store.Delete(e.Ref())
 		st.migrateDropped++
 		slog.Warn("旧布局迁移失败，丢弃可重建的缓存记录（clean/unverified）",
@@ -92,7 +92,7 @@ func (p *Pool) handleMigrateRecordFailure(e Entry, root *cacheRoot, legacyRel st
 			st.softErrs = append(st.softErrs, perr)
 		}
 	}
-	slog.Warn("旧布局迁移失败，已保留 local_only 旧文件并标记 LegacyPath（读/补传双路径兜底）",
+	slog.Warn("旧布局迁移失败，已保留 awaiting_upload 旧文件并标记 LegacyPath（读/补传双路径兜底）",
 		"volume", e.Volume, "path", e.Path, "path_on_disk", root.abs(legacyRel), "error", cause)
 }
 
@@ -107,7 +107,7 @@ func renameEntryFile(root *cacheRoot, legacyRel, newRel string) error {
 	return nil
 }
 
-// relocateLegacyRecords 在**已是新布局**的池上重试历史迁移失败的 local_only 旧文件（幂等）。
+// relocateLegacyRecords 在**已是新布局**的池上重试历史迁移失败的 awaiting_upload 旧文件（幂等）。
 //
 // 迁移失败只置 `LegacyPath=true` 保留旧文件；本函数每次启动尝试搬正，成功后清标记，
 // 使「临时磁盘错误/权限修复」后无需人工干预即可收敛到新布局。
@@ -140,7 +140,7 @@ func (p *Pool) relocateOne(e Entry, root *cacheRoot, st *rebuildStats) bool {
 		return false
 	}
 	if err := renameEntryFile(root, legacyRel, newRel); err != nil {
-		slog.Warn("local_only 旧布局文件搬正失败（保留 LegacyPath，下次重试）",
+		slog.Warn("awaiting_upload 旧布局文件搬正失败（保留 LegacyPath，下次重试）",
 			"volume", e.Volume, "path", e.Path, "error", err)
 		return false
 	}

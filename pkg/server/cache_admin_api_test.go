@@ -107,7 +107,7 @@ func TestCachePoolsCreateAPI_PersistsAndOpens(t *testing.T) {
 	}
 }
 
-// TestCachePoolsDeleteAPI_GuardsAndPurge 锁定删除守卫（YAML 池拒绝 / local_only 需 force）
+// TestCachePoolsDeleteAPI_GuardsAndPurge 锁定删除守卫（YAML 池拒绝 / awaiting_upload 需 force）
 // 与成功删除后「运行期移除 + 覆盖文件收缩 + 物理条目清空」。
 func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	t.Parallel()
@@ -120,19 +120,19 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("删除 YAML 池 = %d, want 403", rr.Code)
 	}
-	// ② UI 池：local_only 未 force ⇒ 409；force ⇒ 200 且条目/池/覆盖文件全部收敛。
+	// ② UI 池：awaiting_upload 未 force ⇒ 409；force ⇒ 200 且条目/池/覆盖文件全部收敛。
 	var buf bytes.Buffer
 	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
 	createUICachePool(t, h, "ui-del", t.TempDir())
 	pool := w.pool("ui-del")
 	commitCacheEntry(t, pool, cache.Entry{
-		Volume: "ext", Path: "alice/user/only.bin", Size: 3, State: cache.StateLocalOnly,
+		Volume: "ext", Path: "alice/user/only.bin", Size: 3, State: cache.StateAwaitingUpload,
 	})
 	rr = httptest.NewRecorder()
 	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete,
 		"/api/cache/pools/ui-del", ""))
 	if rr.Code != http.StatusConflict {
-		t.Fatalf("含 local_only 删除 = %d, want 409 body=%s", rr.Code, rr.Body.String())
+		t.Fatalf("含 awaiting_upload 删除 = %d, want 409 body=%s", rr.Code, rr.Body.String())
 	}
 	if w.pool("ui-del") == nil {
 		t.Fatal("拒绝后池必须保留")
@@ -165,7 +165,7 @@ func TestCachePoolEntriesAPI_FilterAndPaginate(t *testing.T) {
 	pool := w.pool(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/b.bin", Size: 2, State: cache.StateClean})
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/a.bin", Size: 1, State: cache.StateClean})
-	commitCacheEntry(t, pool, cache.Entry{Volume: "other", Path: "alice/user/c.bin", Size: 3, State: cache.StateLocalOnly})
+	commitCacheEntry(t, pool, cache.Entry{Volume: "other", Path: "alice/user/c.bin", Size: 3, State: cache.StateAwaitingUpload})
 	h := newCacheOpsHandlers(t, w)
 
 	get := func(target string) cacheEntriesResponse {
@@ -189,7 +189,7 @@ func TestCachePoolEntriesAPI_FilterAndPaginate(t *testing.T) {
 	if all.Entries[0].Path != "alice/user/a.bin" || all.Entries[1].Path != "alice/user/b.bin" {
 		t.Fatalf("应按 volume,path 排序: %+v", all.Entries)
 	}
-	if got := get(base + "?volume=other"); got.Total != 1 || got.Entries[0].State != "local_only" {
+	if got := get(base + "?volume=other"); got.Total != 1 || got.Entries[0].State != "awaiting_upload" {
 		t.Fatalf("volume 过滤 = %+v", got)
 	}
 	if got := get(base + "?state=clean"); got.Total != 2 {
@@ -256,13 +256,13 @@ func TestCachePoolEntryContentAPI_HexAndASCII(t *testing.T) {
 	}
 }
 
-// TestCachePoolEntryDeleteAPI_LocalOnlyGuardAndAudit 锁定单条删除的守卫与审计动作
+// TestCachePoolEntryDeleteAPI_AwaitingUploadGuardAndAudit 锁定单条删除的守卫与审计动作
 // （R35-b 场景证据：cache_entry_delete）。
-func TestCachePoolEntryDeleteAPI_LocalOnlyGuardAndAudit(t *testing.T) {
+func TestCachePoolEntryDeleteAPI_AwaitingUploadGuardAndAudit(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
-	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/lo.bin", Size: 3, State: cache.StateLocalOnly})
+	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/lo.bin", Size: 3, State: cache.StateAwaitingUpload})
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/ok.bin", Size: 3, State: cache.StateClean})
 	h := newCacheOpsHandlers(t, w)
 	var buf bytes.Buffer
@@ -272,7 +272,7 @@ func TestCachePoolEntryDeleteAPI_LocalOnlyGuardAndAudit(t *testing.T) {
 	rr := httptest.NewRecorder()
 	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete, base+"&path=alice/user/lo.bin", ""))
 	if rr.Code != http.StatusConflict {
-		t.Fatalf("local_only 删除 = %d, want 409", rr.Code)
+		t.Fatalf("awaiting_upload 删除 = %d, want 409", rr.Code)
 	}
 	rr = httptest.NewRecorder()
 	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodDelete, base+"&path=alice/user/ok.bin", ""))

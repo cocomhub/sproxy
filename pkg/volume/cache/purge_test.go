@@ -4,8 +4,8 @@
 package cache_test
 
 // purge_test.go 钉住运维清空的**原子语义**（任务 17 第 2 轮审查）：
-// 统计、local_only 守卫与摘除必须在同一临界区完成，否则并发写穿可在检查与失效之间
-// 提交新的 local_only（预检看不到却会被删）。
+// 统计、awaiting_upload 守卫与摘除必须在同一临界区完成，否则并发写穿可在检查与失效之间
+// 提交新的 awaiting_upload（预检看不到却会被删）。
 
 import (
 	"errors"
@@ -14,14 +14,14 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
-// seedPurgePool 落 2 个 clean + 1 个 local_only（前缀 `alice/user/`），返回池。
+// seedPurgePool 落 2 个 clean + 1 个 awaiting_upload（前缀 `alice/user/`），返回池。
 func seedPurgePool(t *testing.T) *cache.Pool {
 	t.Helper()
 	pool := newTestPool(t)
 	for _, e := range []cache.Entry{
 		{Owner: "alice", Volume: "vol", Path: "alice/user/a.bin", Size: 3, State: cache.StateClean},
 		{Owner: "alice", Volume: "vol", Path: "alice/user/b.bin", Size: 4, State: cache.StateClean},
-		{Owner: "alice", Volume: "vol", Path: "alice/user/c.bin", Size: 5, State: cache.StateLocalOnly, RemoteExisted: true},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/c.bin", Size: 5, State: cache.StateAwaitingUpload, RemoteExisted: true},
 		{Owner: "alice", Volume: "vol", Path: "alice/user/other/d.bin", Size: 6, State: cache.StateClean},
 	} {
 		if err := pool.Commit(e); err != nil {
@@ -31,14 +31,14 @@ func seedPurgePool(t *testing.T) *cache.Pool {
 	return pool
 }
 
-// TestPool_PurgePrefix_RejectsLocalOnlyAtomically 锁定：守卫与摘除同临界区——force=false
-// 命中 local_only 时返回哨兵 + 条数，且**一个条目都不删**；removed/bytes 恒为 0。
-func TestPool_PurgePrefix_RejectsLocalOnlyAtomically(t *testing.T) {
+// TestPool_PurgePrefix_RejectsAwaitingUploadAtomically 锁定：守卫与摘除同临界区——force=false
+// 命中 awaiting_upload 时返回哨兵 + 条数，且**一个条目都不删**；removed/bytes 恒为 0。
+func TestPool_PurgePrefix_RejectsAwaitingUploadAtomically(t *testing.T) {
 	t.Parallel()
 	pool := seedPurgePool(t)
 	removed, bytes, pending, err := pool.PurgePrefix("vol", "alice/user", false)
-	if !errors.Is(err, cache.ErrLocalOnlyPending) {
-		t.Fatalf("err = %v, want ErrLocalOnlyPending", err)
+	if !errors.Is(err, cache.ErrAwaitingUploadPending) {
+		t.Fatalf("err = %v, want ErrAwaitingUploadPending", err)
 	}
 	if removed != 0 || bytes != 0 || pending != 1 {
 		t.Fatalf("拒绝分支 = (removed=%d bytes=%d pending=%d), want (0,0,1)", removed, bytes, pending)
@@ -96,10 +96,10 @@ func TestPool_PurgePrefix_DoesNotHitSiblingPrefix(t *testing.T) {
 	}
 }
 
-// TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutLocalOnly 锁定 C-1.3：前缀内只有
-// clean + unverified、**没有** local_only 时，force=false 必须正常清空（不得误报
-// ErrLocalOnlyPending / 409），且 removed/bytes 精确等于实际摘除的同一快照。
-func TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutLocalOnly(t *testing.T) {
+// TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutAwaitingUpload 锁定 C-1.3：前缀内只有
+// clean + unverified、**没有** awaiting_upload 时，force=false 必须正常清空（不得误报
+// ErrAwaitingUploadPending / 409），且 removed/bytes 精确等于实际摘除的同一快照。
+func TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	pool := newTestPool(t)
 	for _, e := range []cache.Entry{
@@ -114,7 +114,7 @@ func TestPool_PurgePrefix_ClearsCleanAndUnverifiedWithoutLocalOnly(t *testing.T)
 
 	removed, bytes, pending, err := pool.PurgePrefix("vol", "alice/user", false)
 	if err != nil {
-		t.Fatalf("无 local_only 的 clean+unverified 前缀不得报错：%v", err)
+		t.Fatalf("无 awaiting_upload 的 clean+unverified 前缀不得报错：%v", err)
 	}
 	if removed != 2 || bytes != 8 || pending != 0 {
 		t.Fatalf("PurgePrefix = (removed=%d bytes=%d pending=%d), want (2,8,0)", removed, bytes, pending)

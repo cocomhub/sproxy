@@ -179,14 +179,14 @@ func TestRebuild_ParsesPartEntries(t *testing.T) {
 }
 
 // TestRebuild_PrunesGhostRecords 覆盖「记录存在但物理缺失」：clean/unverified 记录被移除
-// （自愈），local_only 记录同样移除（数据已不在，补传无从谈起），并重算每盘 Used 释放额度。
+// （自愈），awaiting_upload 记录同样移除（数据已不在，补传无从谈起），并重算每盘 Used 释放额度。
 func TestRebuild_PrunesGhostRecords(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
 	// 先写入两条幽灵记录（物理均不存在）。
 	for _, e := range []cache.Entry{
 		{Owner: "o", Volume: "v", Path: "o/user/ghost-clean", Size: 400 << 10, State: cache.StateClean, Storage: 0},
-		{Owner: "o", Volume: "v", Path: "o/user/ghost-local", Size: 300 << 10, State: cache.StateLocalOnly, Storage: 0},
+		{Owner: "o", Volume: "v", Path: "o/user/ghost-local", Size: 300 << 10, State: cache.StateAwaitingUpload, Storage: 0},
 	} {
 		if err := env.store.Put(e); err != nil {
 			t.Fatalf("Put(%q): %v", e.Path, err)
@@ -202,7 +202,7 @@ func TestRebuild_PrunesGhostRecords(t *testing.T) {
 		t.Fatalf("store len=%d, want 1 (ghost records pruned)", n)
 	}
 	if _, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/ghost-local"}); ok {
-		t.Fatal("local_only ghost record must be pruned (no data to re-upload)")
+		t.Fatal("awaiting_upload ghost record must be pruned (no data to re-upload)")
 	}
 	// 记账必须以盘上真值重算（100 KiB），而不是残留的 700 KiB。
 	if err := env.pool.Reserve(900 << 10); err != nil {
@@ -356,7 +356,7 @@ func TestRebuild_SkipsUnavailableDisk(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	if perr := store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateLocalOnly, Storage: 1,
+		Owner: "o", Volume: "v", Path: "o/user/a", Size: 10, State: cache.StateAwaitingUpload, Storage: 1,
 	}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
@@ -749,7 +749,7 @@ func readCacheBytes(env *rebuildEnv, ref cache.EntryRef) ([]byte, error) {
 }
 
 // TestRebuild_MigratesLegacyLayoutRecords 覆盖旧布局一次性迁移：状态库记录（clean 与
-// local_only）对应的旧物理文件被搬到新布局路径，状态保持不变，清单记为 layout=1。
+// awaiting_upload）对应的旧物理文件被搬到新布局路径，状态保持不变，清单记为 layout=1。
 func TestRebuild_MigratesLegacyLayoutRecords(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
@@ -762,9 +762,9 @@ func TestRebuild_MigratesLegacyLayoutRecords(t *testing.T) {
 		t.Fatalf("Put(clean): %v", err)
 	}
 	if err := env.store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: "o/user/local", Size: 6, State: cache.StateLocalOnly, Storage: 0, LocalHash: "h",
+		Owner: "o", Volume: "v", Path: "o/user/local", Size: 6, State: cache.StateAwaitingUpload, Storage: 0, LocalHash: "h",
 	}); err != nil {
-		t.Fatalf("Put(local_only): %v", err)
+		t.Fatalf("Put(awaiting_upload): %v", err)
 	}
 
 	if err := env.pool.Rebuild(); err != nil {
@@ -782,8 +782,8 @@ func TestRebuild_MigratesLegacyLayoutRecords(t *testing.T) {
 		t.Fatalf("clean 记录状态必须保持，got %+v ok=%v", e, ok)
 	}
 	e, ok := env.store.Get(cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/local"})
-	if !ok || e.State != cache.StateLocalOnly || e.LegacyPath {
-		t.Fatalf("local_only 记录必须保持且不标 LegacyPath，got %+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload || e.LegacyPath {
+		t.Fatalf("awaiting_upload 记录必须保持且不标 LegacyPath，got %+v ok=%v", e, ok)
 	}
 	reopened, err := cache.OpenStore(env.statePath)
 	if err != nil {
@@ -845,9 +845,9 @@ func TestRebuild_MigrateLegacyDeletesUnattributable(t *testing.T) {
 	}
 }
 
-// TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath 覆盖 local_only 迁移失败：rename 失败
+// TestRebuild_AwaitingUploadRenameFailureKeepsLegacyPath 覆盖 awaiting_upload 迁移失败：rename 失败
 // 时**保留旧文件**并标记 LegacyPath，读路径双路径兜底可读；clean 迁移失败则丢弃记录。
-func TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath(t *testing.T) {
+func TestRebuild_AwaitingUploadRenameFailureKeepsLegacyPath(t *testing.T) {
 	t.Parallel()
 	env := newRebuildEnv(t, "v")
 	env.store.SetLayout(0)
@@ -856,7 +856,7 @@ func TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath(t *testing.T) {
 	writeDisk(t, env.root, "v/o/user", "blocker")
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/local"}
 	if err := env.store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: ref.Path, Size: 6, State: cache.StateLocalOnly, Storage: 0, LocalHash: "h",
+		Owner: "o", Volume: "v", Path: ref.Path, Size: 6, State: cache.StateAwaitingUpload, Storage: 0, LocalHash: "h",
 	}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -872,11 +872,11 @@ func TestRebuild_LocalOnlyRenameFailureKeepsLegacyPath(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if !exists(t, filepath.Join(env.root, "o", "user", "local")) {
-		t.Fatal("local_only 迁移失败必须保留旧文件（唯一副本）")
+		t.Fatal("awaiting_upload 迁移失败必须保留旧文件（唯一副本）")
 	}
 	e, ok := env.store.Get(ref)
-	if !ok || !e.LegacyPath || e.State != cache.StateLocalOnly {
-		t.Fatalf("local_only 记录必须保留并标记 LegacyPath，got %+v ok=%v", e, ok)
+	if !ok || !e.LegacyPath || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("awaiting_upload 记录必须保留并标记 LegacyPath，got %+v ok=%v", e, ok)
 	}
 	if _, ok := env.pool.Lookup(ref); !ok {
 		t.Fatal("LegacyPath 条目读路径必须双路径兜底命中")
@@ -912,7 +912,7 @@ func TestRebuild_LegacyMigrationIdempotentAcrossRestart(t *testing.T) {
 	store.SetLayout(0)
 	writeDisk(t, root, "o/user/a", "data")
 	if perr := store.Put(cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 4,
-		State: cache.StateLocalOnly, Storage: 0, LocalHash: "h"}); perr != nil {
+		State: cache.StateAwaitingUpload, Storage: 0, LocalHash: "h"}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
 	if rerr := p1.Rebuild(); rerr != nil {
@@ -944,8 +944,8 @@ func TestRebuild_LegacyMigrationIdempotentAcrossRestart(t *testing.T) {
 	}
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	e, ok := reopened.Get(ref)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("重启后条目必须保持 local_only，got %+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("重启后条目必须保持 awaiting_upload，got %+v ok=%v", e, ok)
 	}
 	if !exists(t, filepath.Join(root, filepath.FromSlash(ref.LocalName()))) {
 		t.Fatal("新布局文件必须在重启后仍存在")

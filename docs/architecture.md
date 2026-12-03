@@ -577,7 +577,7 @@ VolumeView(name, ViewUser)
 - **封印在 capacity 之外**：源卷被封装后，`be.FS()` 的全部调用者继承封印装饰器；缓存位于
   capacity 之内 ⇒ 不会泄露被封数据，也不改变封印语义。
 - 缓存层实现 `sync.FS` 全量 + `Inner()` + `sync.DecoratorCapabilities`（R21/R24），
-  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `local_only`
+  `ListDir`/`Stat`/`MakeDir` 透传（不制造第二套目录视图；`Stat` 唯一例外是 `awaiting_upload`
   与 `unverified && Rebuilt` 合成本地元信息——两者远端证据未确认；**非 `Rebuilt` 的
   `unverified`（代数回滚降级）Stat 仍透传远端**，与 OpenRead 可读本地的差异依赖后台核对
   收敛，这是安全优先的已知边界：Stat 被存在性门消费，合成本地存在性会误判远端有文件），
@@ -611,30 +611,30 @@ VolumeView(name, ViewUser)
   - **亲和与并发 `BeginWrite`**：文件亲和随「该文件全部条目已摘除」回收（淘汰/失效/自愈）；
     并发 `BeginWrite` 在回收后的同一瞬间可能重新 `Bind`，两者并发安全（`Bind` 首次绑定优先），
     无数据面影响。
-- 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `local_only`（已落本地、
+- 状态：`clean`（可淘汰）/ `unverified`（重建后未核对，不可淘汰）/ `awaiting_upload`（已落本地、
   远端未成功，**不可淘汰、必须补传**）；状态库 `<storage_root>/meta/cache/<pool>.json`
   （清单：代数/`locals_complete`/分片名单）+ `<pool>.d/<N>.json`（按盘索引分片，独立子目录）
-  + `<pool>.localonly.json`（该代完整 `local_only` 键集）+ `<pool>.access.json`（`accessAt`
-  侧文件）的多文件快照（非 WAL；纯读不重写主快照；写序 local_only→分片→清单，代数不匹配时
+  + `<pool>.awaiting_upload.json`（该代完整 `awaiting_upload` 键集）+ `<pool>.access.json`（`accessAt`
+  侧文件）的多文件快照（非 WAL；纯读不重写主快照；写序 awaiting_upload→分片→清单，代数不匹配时
   保守合并，绝不丢唯一副本）。池生命周期与文件锁在装配层（Unix 非阻塞 flock，被占用即禁用该池；
   Windows 降级为仅进程内互斥）；缓存故障一律 fail-open，不阻断启动与业务。
 - **写面失效的两套语义（不可混用）**：
   - **前置失效**（`invalidateClean`，只清 `clean`/`unverified`）：用于「底层操作可能失败」的
     写面（覆盖写穿、Rename/Move/Copy/Link 的目标、RegisterMeta 前）——失败时目标路径上的
-    `local_only` 是待补传的**唯一本地副本**，不能销毁。
+    `awaiting_upload` 是待补传的**唯一本地副本**，不能销毁。
   - **直传成功后失效**（`invalidateAfterPassthrough`，**对象精确**清该对象的整份条目
-    **含 `local_only`**，不碰 `p/xxx` 这类同前缀的其它对象）：用于本层**放弃缓存写穿、把内容
+    **含 `awaiting_upload`**，不碰 `p/xxx` 这类同前缀的其它对象）：用于本层**放弃缓存写穿、把内容
     完全交给 inner 直传**且远端已成功的分支
     （`WriteFile`/`WriteIfAbsent`/`WriteFromStagedPath` 的 fail-open）。此时远端内容已由本次
-    字节决定，旧 `local_only` 描述的是被覆盖的字节——留着会让 ① 读侧命中旧内容、② 补传回滚
+    字节决定，旧 `awaiting_upload` 描述的是被覆盖的字节——留着会让 ① 读侧命中旧内容、② 补传回滚
     远端最新成功写入、③ `Stat` 继续合成旧大小使外层 `trusted` 的写后交叉校验删掉刚落的
     sidecar（读路径从此无校验）。该路径先用 `Store.KeyCountForFile`（O(1)）判空跳过全表扫描
     （20 万条目实测 135 ns/op vs 52 ms/op）。
-  - 事务内「远端失败 + 本地完整」仍转 `local_only`（远端未变，副本是唯一真相）：与上面的差别
+  - 事务内「远端失败 + 本地完整」仍转 `awaiting_upload`（远端未变，副本是唯一真相）：与上面的差别
     不是状态本身，而是**远端是否已被本次写入替换**。
   - **sidecar 与主文件的写序**：`trusted.Wrap` 恒在**主文件写入成功之后**才写 sidecar；主文件
     失败则不落 sidecar，且**主动失效旧 sidecar**（旧 sidecar 描述的是被替换掉的内容：下层若
-    保留了本次的新字节——如缓存 `local_only`——读路径会按旧 sidecar 校验而恒失配，下载永久
+    保留了本次的新字节——如缓存 `awaiting_upload`——读路径会按旧 sidecar 校验而恒失配，下载永久
     失败；删 sidecar 退化为「无校验」，与 C1「宁可无校验、不可恒失配」同口径）。
   - **内容校验取「非合成 Stat」**：`trusted` 的写后交叉校验与 `UpdateMetaExtra` 前置校验要
     回答「**远端内容**是否仍与 sidecar 一致」，经 `sync.SourceStatter`（`SourceStat`，非合成）
@@ -681,28 +681,28 @@ VolumeView(name, ViewUser)
 - 后台新鲜度核对：装配层按池 `ttl_verify`/`verify_budget` 调 `Pool.StartVerify`（`bindVolumeSet`
   之后、对外服务之前），`close` 时先清装饰器 → 取消 ctx → `recoverWG.Wait()`（等按卷补传退出）
   → `StopVerify` → 停淘汰 worker → 关池 → 释放盘锁。核对 `Stat` 经 `sync.Innermost(view)`
-  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `local_only` 与 `unverified && Rebuilt`
+  直取**原始远端**（与补传同口径；`CachedFS.Stat` 对 `awaiting_upload` 与 `unverified && Rebuilt`
   会合成元信息，不能当远端事实），
   并合成「无稳定 mtime ⇒ 恒 0」，避免抖动误删。
   **同池多卷**：**受支持**（布局 v1 起）——缓存物理路径含卷名段（`<卷名>/<路径>`、
   `.sproxy-parts/<卷名>/...`、`.sproxy-staging/<卷名>/...`），同池多卷写同一相对路径互不覆盖。
   历史的一池一卷静态校验与运行期装饰守卫、开启路径 409 互斥均已移除。核对 `StatFunc` 以
   `EntryRef`（含 Volume）为参数、按 `ref.Volume` 路由到正确卷视图。旧布局（物理名不含卷名）
-  由启动重建一次性迁移（`layout` 清单字段 + `local_only` 的 `LegacyPath` 双路径兜底），
+  由启动重建一次性迁移（`layout` 清单字段 + `awaiting_upload` 的 `LegacyPath` 双路径兜底），
   详见 `docs/config.md`。
-- `local_only` 补传：注册为统一恢复协调器的 `Legacy{Kind:"cache"}`（R37 唯一编排），启动期全池
+- `awaiting_upload` 补传：注册为统一恢复协调器的 `Legacy{Kind:"cache"}`（R37 唯一编排），启动期全池
   扫描、运行期晚装配卷按卷触发；经完整装饰链的卷视图反向上传 ⇒ 容量账本 / 可信 sidecar /
   volumestate 失效齐全，但**不产生 files 域 checksum 台账 / 审计事件**。幽灵保护：重建来源
   （`rebuilt`）或写穿时远端已存在（`RemoteExisted` 保守记 true）的条目在远端缺失时**不复活**；
-  远端后端普遍无 checksum 能力 ⇒ 这类 `local_only` 可能永久滞留且不可淘汰，运维出口是
+  远端后端普遍无 checksum 能力 ⇒ 这类 `awaiting_upload` 可能永久滞留且不可淘汰，运维出口是
   `POST /api/cache/purge`（body `{"volume": "<卷名>", "force": true}`；`force` 只从 JSON body 读，
   query 参数不被解析）确认远端内容后显式放弃本地副本。
 - 库内不拉起裸 goroutine+ticker：worker 全部由装配层显式 `Start/Stop`（与 `pkg/recovery`、
   `pkg/server/scheduler` 同一纪律）。**唯一例外：缓存池状态库的合并落盘 flusher 与池同生命周期**
   （`Pool.Open` 自动启动 30s ticker，`Pool.Close` 先停 flusher 再同步收尾并 join）——因为
-  `--ui-only` / 晚启动路径未必跑到装配层的 worker 接线，而状态库（尤其 `local_only` 记录）落盘
+  `--ui-only` / 晚启动路径未必跑到装配层的 worker 接线，而状态库（尤其 `awaiting_upload` 记录）落盘
   不能依赖装配层是否执行到某一行；`StartFlusher`/`StopFlusher` 仅留给测试与特殊生命周期。
-  `local_only` 提交另在 `commitEntry` 内**同步落盘**（唯一本地副本，不等 30s 合并窗口）。
+  `awaiting_upload` 提交另在 `commitEntry` 内**同步落盘**（唯一本地副本，不等 30s 合并窗口）。
 
 ## 可信卷（Trusted Volume：完整性 sidecar + 元信息隔离 + 卷级容量）
 

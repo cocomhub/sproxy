@@ -92,7 +92,7 @@ func TestEvictWorker_RoundStopsOnCanceledContext(t *testing.T) {
 }
 
 // TestRecoverManager_UploadHonorsDeadline 单条补传上传必须带 deadline：对端不响应时
-// 本轮返回 DeadlineExceeded、条目保留 local_only（可下次重试），不阻塞调用方。
+// 本轮返回 DeadlineExceeded、条目保留 awaiting_upload（可下次重试），不阻塞调用方。
 func TestRecoverManager_UploadHonorsDeadline(t *testing.T) {
 	t.Parallel()
 	p, _, _ := newPerfPool(t, 0)
@@ -107,9 +107,9 @@ func TestRecoverManager_UploadHonorsDeadline(t *testing.T) {
 	if _, werr := h.Write(content); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(int64(len(content)), StateLocalOnly,
+	if cerr := h.Commit(int64(len(content)), StateAwaitingUpload,
 		CommitMeta{LocalHash: hex.EncodeToString(sum[:])}); cerr != nil {
-		t.Fatalf("Commit(local_only): %v", cerr)
+		t.Fatalf("Commit(awaiting_upload): %v", cerr)
 	}
 
 	var uploadCtxErr error
@@ -129,7 +129,7 @@ func TestRecoverManager_UploadHonorsDeadline(t *testing.T) {
 	if !errors.Is(uploadCtxErr, context.DeadlineExceeded) {
 		t.Fatalf("上传 ctx 必须带 deadline：%v", uploadCtxErr)
 	}
-	if e, ok := p.Entry(ref); !ok || e.State != StateLocalOnly {
-		t.Fatalf("超时后条目必须保留 local_only：ok=%v state=%q", ok, e.State)
+	if e, ok := p.Entry(ref); !ok || e.State != StateAwaitingUpload {
+		t.Fatalf("超时后条目必须保留 awaiting_upload：ok=%v state=%q", ok, e.State)
 	}
 }

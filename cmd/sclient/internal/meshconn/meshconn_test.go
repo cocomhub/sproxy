@@ -453,7 +453,7 @@ func TestLocalOrExit_ZeroTimeout_UsesExitDial(t *testing.T) {
 	}
 }
 
-func TestLocalOrExit_NilExitDial_LocalOnly(t *testing.T) {
+func TestLocalOrExit_NilExitDial_AwaitingUpload(t *testing.T) {
 	t.Parallel()
 	conn := &Conn{LocalTimeout: 3 * time.Second}
 	dial := conn.LocalOrExit(nil)

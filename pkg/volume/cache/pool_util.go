@@ -94,19 +94,19 @@ func newStagingNonce() (string, error) {
 
 // hashStagingFile 返回盘根内 rel 文件内容的 sha256 hex；失败返回空串（只告警）。
 //
-// 经盘根句柄读取（不跟随根外路径/符号链接逃逸）。仅用于 local_only 的内容一致性判据：
-// 留空即「无法证明与远端一致」，补传会保守保留 local_only，方向安全。
+// 经盘根句柄读取（不跟随根外路径/符号链接逃逸）。仅用于 awaiting_upload 的内容一致性判据：
+// 留空即「无法证明与远端一致」，补传会保守保留 awaiting_upload，方向安全。
 func hashStagingFile(root *cacheRoot, rel string) string {
 	f, err := root.open(rel)
 	if err != nil {
-		slog.Warn("缓存 local_only 内容 hash 读取失败（留空，补传按保守判定）",
+		slog.Warn("缓存 awaiting_upload 内容 hash 读取失败（留空，补传按保守判定）",
 			"path", root.abs(rel), "error", err)
 		return ""
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, cerr := io.Copy(h, f); cerr != nil {
-		slog.Warn("缓存 local_only 内容 hash 计算失败（留空，补传按保守判定）",
+		slog.Warn("缓存 awaiting_upload 内容 hash 计算失败（留空，补传按保守判定）",
 			"path", root.abs(rel), "error", cerr)
 		return ""
 	}
@@ -210,7 +210,7 @@ func PathHasPrefix(path, prefix string) bool {
 
 // validState 报告 s 是否为已知持久状态。
 func validState(s State) bool {
-	return s == StateClean || s == StateLocalOnly || s == StateUnverified
+	return s == StateClean || s == StateAwaitingUpload || s == StateUnverified
 }
 
 // nonNegative 把负值（损坏快照/外部写入）归零，避免记账被逆向放大。

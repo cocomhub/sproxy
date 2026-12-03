@@ -103,10 +103,10 @@ func (h *WriteHandle) finishFile() error {
 // Commit 结束写入事务：fsync → 冲突重探 → rename 为完整物理名 → 记录条目（默认 clean）。
 //
 // state 为空串时按 StateClean 处理；写穿远端失败等场景由调用方显式传
-// StateLocalOnly。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
+// StateAwaitingUpload。size 是调用方声明的大小，仅要求非负；**条目大小以实际写入
 // 字节数为准**（声明的 size 用于选盘预留估计，流式写入可能与之不同）。
 //
-// meta 是可选附加元信息（最多一个，见 CommitMeta），仅 StateLocalOnly 有意义：LocalHash
+// meta 是可选附加元信息（最多一个，见 CommitMeta），仅 StateAwaitingUpload 有意义：LocalHash
 // 由调用方给出时按给出值记录，未给出时在读中间文件时补算（成本 = 一次本地顺序读，仅发生在
 // 待补传条目上）；RemoteExisted 由调用方按「远端是否已存在该对象」给出（幽灵保护判据）。
 //
@@ -119,7 +119,7 @@ func (h *WriteHandle) finishFile() error {
 // 一致由后台核对（ttl_verify）与远端语义最终收敛。**多进程**互斥由装配层的启动期
 // filelock 保证（任务 12），本层不提供跨进程写锁。
 //
-// 状态落盘：`local_only` 提交**同步落盘**（唯一本地副本，崩溃窗口内也不能丢）；
+// 状态落盘：`awaiting_upload` 提交**同步落盘**（唯一本地副本，崩溃窗口内也不能丢）；
 // `clean` 等状态只把记录标脏（合并落盘由 flusher 周期执行，见 flush.go）；rename
 // 成功而记录写入失败时返回错误并保留已转正的文件（启动重建会以 unverified 兜底），
 // 不会回滚数据。
@@ -171,12 +171,12 @@ func (h *WriteHandle) Commit(size int64, state State, meta ...CommitMeta) error 
 }
 
 // finalizeLocked 是 Commit 的重命名前/后物理阶段（调用方须持有 h.mu）：
-// 补算 local_only 的 LocalHash、建目标目录、冲突重探、rename 转正。
+// 补算 awaiting_upload 的 LocalHash、建目标目录、冲突重探、rename 转正。
 func (h *WriteHandle) finalizeLocked(state State, m *CommitMeta) error {
-	// local_only 的 LocalHash：调用方未给出时在中间文件仍在原位（rename 之前）时补算，
+	// awaiting_upload 的 LocalHash：调用方未给出时在中间文件仍在原位（rename 之前）时补算，
 	// 保证 hash 描述的是本次转正的内容。补算失败不阻断（hash 为空 ⇒ 补传时按「无法
-	// 证明一致」保守保留 local_only，方向安全）。
-	if state == StateLocalOnly && m.LocalHash == "" {
+	// 证明一致」保守保留 awaiting_upload，方向安全）。
+	if state == StateAwaitingUpload && m.LocalHash == "" {
 		m.LocalHash = hashStagingFile(h.root, h.stagingRel)
 	}
 	if err := h.root.h.MkdirAll(path.Dir(h.finalRel), 0o700); err != nil {
@@ -209,12 +209,12 @@ func (h *WriteHandle) buildEntry(state State, m CommitMeta) Entry {
 		Storage:  h.storage,
 		AccessAt: time.Now().Unix(),
 	}
-	if state == StateLocalOnly {
+	if state == StateAwaitingUpload {
 		entry.LocalHash = m.LocalHash
 		entry.RemoteExisted = m.RemoteExisted
 	}
 	if info, err := h.root.h.Lstat(h.finalRel); err == nil {
-		// 与 sync.Entry.MTime 一致：纳秒（供 local_only 的 Stat 合成元信息）。
+		// 与 sync.Entry.MTime 一致：纳秒（供 awaiting_upload 的 Stat 合成元信息）。
 		entry.MTime = info.ModTime().UnixNano()
 	}
 	return entry

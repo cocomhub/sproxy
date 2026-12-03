@@ -341,7 +341,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 顺序：legacy 先（子系统资源就绪）→ 再 WAL 作用域重放。
 	// legacy 集合 = 云任务 + 容量账本（本地热账本启动重建，2026-10-22）+ 上传内核续传（G1：只登记
 	// 待续传会话，不触发网络请求 —— 真正续传在下次上传同一文件时由 uploadcore.ResumeScope 完成）
-	// + 缓存 local_only 补传（任务 14：补传经完整卷视图，uploader/Stat 由装配层注入）。
+	// + 缓存 awaiting_upload 补传（任务 14：补传经完整卷视图，uploader/Stat 由装配层注入）。
 	uploadSink := newUploadResumeSink(log)
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)

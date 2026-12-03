@@ -50,7 +50,7 @@ func (p *Pool) ancestorsRegular(idx int, segs []string) bool {
 //
 // **布局 v1（卷名为首段）**：完整条目首段 = 卷名（须在 known 集合内且为安全段名），余段
 // = Path；部分条目 `<partsNamespace>/<卷名>/<Path>.W...`。旧布局（无卷名段）的文件在本轮
-// 迁移后**不应再出现**；若仍出现（迁移保留的 local_only 旧文件已由 claimed 跳过，其它则
+// 迁移后**不应再出现**；若仍出现（迁移保留的 awaiting_upload 旧文件已由 claimed 跳过，其它则
 // 属于无法归属的孤儿）按既有口径删除。
 func (p *Pool) classifyRebuildFile(idx int, rel string, known, claimed map[string]struct{}, preserveUnknown bool, seen map[string]diskEntry, st *rebuildStats) {
 	segs := strings.Split(rel, "/")
@@ -59,7 +59,7 @@ func (p *Pool) classifyRebuildFile(idx int, rel string, known, claimed map[strin
 		return
 	}
 	if _, isClaimed := claimed[rel]; isClaimed {
-		// 迁移时 rename 失败而特意保留的 local_only 旧文件：不登记、不删除。
+		// 迁移时 rename 失败而特意保留的 awaiting_upload 旧文件：不登记、不删除。
 		return
 	}
 	ref, ok := p.parseRebuiltRef(idx, rel, segs, known, preserveUnknown, st)
@@ -205,9 +205,9 @@ func (p *Pool) reconcileRebuild(seen map[string]diskEntry, scanned map[int]bool,
 	if len(putErrs) > 0 {
 		return fmt.Errorf("cache: 重建写入状态库: %w", errors.Join(putErrs...))
 	}
-	if st.lostLocalOnly > 0 {
-		slog.Warn("缓存重建发现 local_only 的本地数据已不存在，记录已移除（补传无从谈起）",
-			"count", st.lostLocalOnly, "state_path", p.store.path)
+	if st.lostAwaitingUpload > 0 {
+		slog.Warn("缓存重建发现 awaiting_upload 的本地数据已不存在，记录已移除（补传无从谈起）",
+			"count", st.lostAwaitingUpload, "state_path", p.store.path)
 	}
 	if err := p.store.Flush(); err != nil {
 		return fmt.Errorf("cache: 重建落盘状态库: %w", err)
@@ -256,8 +256,8 @@ func (p *Pool) reconcileMissingRecordLocked(e Entry, scanned map[int]bool, st *r
 	}
 	p.store.Delete(e.Ref())
 	st.removed++
-	if e.State == StateLocalOnly {
-		st.lostLocalOnly++
+	if e.State == StateAwaitingUpload {
+		st.lostAwaitingUpload++
 	}
 }
 
@@ -349,16 +349,16 @@ func (p *Pool) logRebuild(st *rebuildStats) {
 		"disks", st.disks, "skipped_disks", st.skippedDisks,
 		"staging_removed", st.stagingRemoved, "state_temps_removed", st.stateTempsRemoved,
 		"retained", st.retained, "added", st.added, "replaced", st.replaced, "removed", st.removed,
-		"lost_local_only", st.lostLocalOnly, "skipped_unparsed", st.skippedUnparsed,
+		"lost_awaiting_upload", st.lostAwaitingUpload, "skipped_unparsed", st.skippedUnparsed,
 		"skipped_invalid", st.skippedInvalid, "skipped_no_volume", st.skippedNoVolume,
 		"no_volume_removed", st.noVolumeRemoved,
-		"migrated", st.migrated, "migrated_local_only", st.migratedLocalOnly,
+		"migrated", st.migrated, "migrated_awaiting_upload", st.migratedAwaitingUpload,
 		"migrate_kept", st.migrateKept, "migrate_dropped", st.migrateDropped,
 		"duplicates", st.duplicates,
 		"walk_errors", st.walkErrors, "soft_errors", len(st.softErrs),
 		"state_path", p.store.path)
 	if st.migrateKept > 0 {
-		slog.Warn("旧布局迁移有 local_only 条目 rename 失败，已保留旧文件并标记 LegacyPath（读/补传双路径兜底）",
+		slog.Warn("旧布局迁移有 awaiting_upload 条目 rename 失败，已保留旧文件并标记 LegacyPath（读/补传双路径兜底）",
 			"kept", st.migrateKept, "state_path", p.store.path)
 	}
 	if st.noVolumeRemoved > 0 {

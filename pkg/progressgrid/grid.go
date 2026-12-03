@@ -55,7 +55,7 @@ type Ref struct {
 	Path   string `json:"path"`
 	Offset int64  `json:"offset,omitempty"` // 物理内偏移
 	Length int64  `json:"length,omitempty"`
-	State  State  `json:"state,omitempty"` // 该物理片段自身状态（如 local_only）
+	State  State  `json:"state,omitempty"` // 该物理片段自身状态（如 awaiting_upload）
 	Kind   string `json:"kind,omitempty"`  // window|whole|chunk|blocklet
 }
 

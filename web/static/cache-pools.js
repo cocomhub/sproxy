@@ -4,9 +4,9 @@
 // cache-pools.js —— 「远程卷本地缓存」Web UI 纯函数 + 缓存池管理页装配。
 //
 // 数据源（服务端任务 17 的运维面，docs/api.md）：
-//   GET  /api/cache/pools                 池/盘用量、条目数、local_only 积压
-//   GET  /api/cache/volumes/{name}        单卷按状态分桶的条目/字节 + local_only 原因
-//   POST /api/cache/purge                 按卷清空（默认拒绝丢弃 local_only，force=true 才丢）
+//   GET  /api/cache/pools                 池/盘用量、条目数、awaiting_upload 积压
+//   GET  /api/cache/volumes/{name}        单卷按状态分桶的条目/字节 + awaiting_upload 原因
+//   POST /api/cache/purge                 按卷清空（默认拒绝丢弃 awaiting_upload，force=true 才丢）
 //   PUT  /api/volumes/{name}/settings/cache  卷级开关（复用通用卷设置分区）
 //
 // 设计约定（与 web/static 根下既有纯函数模块一致）：
@@ -129,7 +129,7 @@
         used: num(p.used),
         capacity: num(p.capacity),
         entries: num(p.entries),
-        localOnly: num(p.local_only),
+        localOnly: num(p.awaiting_upload),
         hits: num(p.hits),
         misses: num(p.misses),
         // ui_owned：只有 UI 创建的池允许删除（YAML 声明必须改配置文件）。
@@ -179,7 +179,7 @@
       '（hits ' + num(c.hits) + ' / misses ' + num(c.misses) + '）';
   }
 
-  /** local_only 原因分解（key 排序 → 确定性）：`pending_upload 2、remote_existed 1`。 */
+  /** awaiting_upload 原因分解（key 排序 → 确定性）：`pending_upload 2、remote_existed 1`。 */
   function localOnlyReasonText(reasons) {
     var r = reasons || {};
     var keys = Object.keys(r).filter(function (k) { return num(r[k]) > 0; }).sort();
@@ -189,14 +189,14 @@
   /** 单卷统计文案：`条目 3 · 3.0 KiB · 待补传 1（remote_existed 1）`；不可读 → 明确文案。 */
   function formatCacheVolumeStats(v) {
     if (!v) { return '统计不可用（该卷未启用缓存或池不可用）'; }
-    var lo = v.local_only || {};
+    var lo = v.awaiting_upload || {};
     var text = '条目 ' + num(v.entries) + ' · ' + formatCacheBytes(num(v.bytes));
-    // **按状态分桶**：服务端 `states` 一直有（clean/local_only/unverified 各自的条目与字节），
+    // **按状态分桶**：服务端 `states` 一直有（clean/awaiting_upload/unverified 各自的条目与字节），
     // 但此前只展示总数——运维看不出「这堆字节里有多少是尚未上传的唯一副本」。
     var states = v.states || {};
     var buckets = [];
     var order = [
-      ['clean', '已一致'], ['local_only', '待补传'], ['unverified', '待核对'],
+      ['clean', '已一致'], ['awaiting_upload', '待补传'], ['unverified', '待核对'],
     ];
     order.forEach(function (kv) {
       var st = states[kv[0]];
@@ -242,23 +242,23 @@
   /** 普通清空的确认文案（含待补传警示；远端不受影响）。 */
   function cachePurgeConfirmMessage(volume, stats) {
     var s = stats || {};
-    var lo = s.local_only || {};
+    var lo = s.awaiting_upload || {};
     var text = '清空卷 "' + String(volume || '') + '" 的本地缓存（' + num(s.entries) + ' 条 · ' +
       formatCacheBytes(num(s.bytes)) + '）？远端数据不受影响，之后访问会重新回填。';
     var pending = num(lo.count);
     if (pending > 0) {
-      text += '\n\n其中 ' + pending + ' 条尚未补传远端（local_only，' + formatCacheBytes(num(lo.bytes)) +
+      text += '\n\n其中 ' + pending + ' 条尚未补传远端（awaiting_upload，' + formatCacheBytes(num(lo.bytes)) +
         '）：普通清空会被拒绝；确认远端已有正确内容后，可选择强制丢弃本地副本。';
     }
     return text;
   }
 
-  /** 强制丢弃 local_only 的二次确认文案（不可恢复，必须显式警告）。 */
+  /** 强制丢弃 awaiting_upload 的二次确认文案（不可恢复，必须显式警告）。 */
   function cachePurgeForceConfirmMessage(volume, pending) {
     var n = num(pending);
     if (n < 1) { n = 1; }
     return '将强制丢弃卷 "' + String(volume || '') + '" 的 ' + n +
-      ' 条尚未补传远端的本地副本（local_only）。\n\n这些副本删除后不可恢复；只有确认远端已存在正确内容时才能继续。';
+      ' 条尚未补传远端的本地副本（awaiting_upload）。\n\n这些副本删除后不可恢复；只有确认远端已存在正确内容时才能继续。';
   }
 
 
@@ -268,7 +268,7 @@
   function formatEntryState(state) {
     switch (String(state || '')) {
       case 'clean': return 'clean（已与远端一致）';
-      case 'local_only': return 'local_only（待补传）';
+      case 'awaiting_upload': return 'awaiting_upload（待补传）';
       case 'unverified': return 'unverified（待核对）';
       default: return String(state || '—');
     }
@@ -770,11 +770,11 @@
       .catch(function (e) { entriesBanner('片段读取失败：' + (e && e.message ? e.message : e), 'warn'); });
   }
 
-  /** 删除单条目（local_only 时提示可 force）。 */
+  /** 删除单条目（awaiting_upload 时提示可 force）。 */
   function deleteEntry(entry) {
     var a = api();
     if (!a) { return Promise.resolve(); }
-    if (!window.confirm('删除缓存条目 ' + entry.volume + ':' + entry.path + ' ？\n\n只删本地缓存副本，远端数据不受影响；local_only（唯一副本）会被拒绝。')) {
+    if (!window.confirm('删除缓存条目 ' + entry.volume + ':' + entry.path + ' ？\n\n只删本地缓存副本，远端数据不受影响；awaiting_upload（唯一副本）会被拒绝。')) {
       return Promise.resolve();
     }
     var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
@@ -784,7 +784,7 @@
         var msg = e && e.message ? e.message : String(e);
         if (String(msg).indexOf('唯一副本') >= 0 && window.confirm(msg + '\n\n确认强制丢弃？')) {
           return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q + '&force=true')
-            .then(function () { entriesBanner('已强制删除条目（local_only）', ''); return loadEntries(); })
+            .then(function () { entriesBanner('已强制删除条目（awaiting_upload）', ''); return loadEntries(); })
             .catch(function (e2) { entriesBanner('删除失败：' + (e2 && e2.message ? e2.message : e2), 'warn'); });
         }
         entriesBanner('删除失败：' + msg, 'warn');
@@ -800,7 +800,7 @@
       banner('该池由配置文件声明，只能修改 sproxy.yaml 后重启删除', 'warn');
       return Promise.resolve();
     }
-    if (!window.confirm('删除缓存池 "' + pool.name + '" ？\n\n将逐条删除其本地缓存文件并移除声明（远端数据不受影响）；池内 local_only 条目会导致拒绝，需先确认远端内容或强制删除。')) {
+    if (!window.confirm('删除缓存池 "' + pool.name + '" ？\n\n将逐条删除其本地缓存文件并移除声明（远端数据不受影响）；池内 awaiting_upload 条目会导致拒绝，需先确认远端内容或强制删除。')) {
       return Promise.resolve();
     }
     return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(pool.name))

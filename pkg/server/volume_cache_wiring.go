@@ -846,7 +846,7 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 才被装饰 ⇒ 在此之前该池没有核对 worker（unverified 永不收敛）。此处幂等重试；
 	// reconcileVerifyPool 会按池重估：单卷启动、多卷停掉已运行的 worker 并告警。
 	w.tryStartVerifyVolume(name)
-	// 晚装配卷的 local_only 补传：启动恢复协调器在 RegisterRoutes 内同步执行，此刻
+	// 晚装配卷的 awaiting_upload 补传：启动恢复协调器在 RegisterRoutes 内同步执行，此刻
 	// secretdata/enclosure/用户卷可能尚未装配（视图不可用 ⇒ 恒失败且不会自愈）。卷被
 	// 装饰后按卷再触发一次补传（幂等、单飞、异步；失败只 Warn），与核对 worker 同构。
 	w.tryRecoverVolume(name)
@@ -1490,23 +1490,23 @@ func (w *cacheWiring) invalidatePath(name, fsPath string) {
 	w.invalidate(name, fsPath, false)
 }
 
-// invalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 `local_only`），不影响同前缀
+// invalidateObject 失效某卷内**单个远端对象**的全部缓存条目（含 `awaiting_upload`），不影响同前缀
 // 的其它对象（对象存储里 `a` 与 `a/b` 可以是两个不同文件）。
 //
 // 用于「该对象的远端内容已由本层之外的写入决定」：presign 直传完成、以及**用户显式删除**
-// （delete / rmdir 成功后该对象在用户视图已不存在——其 `local_only` 副本必须一并清掉，否则
+// （delete / rmdir 成功后该对象在用户视图已不存在——其 `awaiting_upload` 副本必须一并清掉，否则
 // 仍可被 Stat 合成/OpenRead 命中，补传还会把它回写 = 删除后复活）。
 func (w *cacheWiring) invalidateObject(name, fsPath string) {
 	w.invalidate(name, fsPath, true)
 }
 
-// invalidate 是失效入口的共同实现；object=true 走**对象精确**语义（含 local_only），
+// invalidate 是失效入口的共同实现；object=true 走**对象精确**语义（含 awaiting_upload），
 // 否则走路径前缀语义。
 //
 // ⚠️ 两个分支必须**互斥**（任务 13 第 4 轮 Important）：此前先无条件跑 `cfs.Invalidate`
-// （= `pool.InvalidatePrefix`，含 local_only）再跑 `InvalidateObject`，使得生产热路径
+// （= `pool.InvalidatePrefix`，含 awaiting_upload）再跑 `InvalidateObject`，使得生产热路径
 // （装饰器存在）下「对象精确」实际退化回前缀语义——删除对象 `a` 会连带清掉 `a/b` 的条目
-// 并销毁其 local_only 唯一副本（对象存储里 `a` 与 `a/b` 可以是两个不同对象）。
+// 并销毁其 awaiting_upload 唯一副本（对象存储里 `a` 与 `a/b` 可以是两个不同对象）。
 func (w *cacheWiring) invalidate(name, fsPath string, object bool) {
 	if w == nil {
 		return

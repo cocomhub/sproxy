@@ -14,18 +14,18 @@ import (
 	"path/filepath"
 )
 
-// load 载入清单 + 分片 + local_only/access 侧文件；损坏一律降级（仅告警，保留已解出部分）。
+// load 载入清单 + 分片 + awaiting_upload/access 侧文件；损坏一律降级（仅告警，保留已解出部分）。
 //
-// local_only 的权威来源由 resolveLocalOnly 判定：只有「清单健康 + 声明 locals_complete +
-// 侧文件健康且**代数相同**」才以侧文件为完整键集（缺席 = 非 local_only）；其余任何组合都
-// 走保守合并（出现即 local_only），绝不静默判 clean、也绝不丢弃非空侧文件。
+// awaiting_upload 的权威来源由 resolveAwaitingUpload 判定：只有「清单健康 + 声明 locals_complete +
+// 侧文件健康且**代数相同**」才以侧文件为完整键集（缺席 = 非 awaiting_upload）；其余任何组合都
+// 走保守合并（出现即 awaiting_upload），绝不静默判 clean、也绝不丢弃非空侧文件。
 func (s *Store) load() error {
 	main, err := s.loadMain()
 	if err != nil {
 		return err
 	}
 	side := s.loadSideEntries(s.localOnlyPath())
-	s.resolveLocalOnly(main, side)
+	s.resolveAwaitingUpload(main, side)
 	s.loadAccess()
 	s.rebuildIndexesLocked()
 	return nil
@@ -38,15 +38,15 @@ type mainSnapshotInfo struct {
 	healthy        bool
 }
 
-// sideSnapshotInfo 是 local_only 侧文件的载入状况。
+// sideSnapshotInfo 是 awaiting_upload 侧文件的载入状况。
 type sideSnapshotInfo struct {
 	gen      uint64
 	entries  []Entry
 	complete bool
 }
 
-// resolveLocalOnly 依据清单/侧文件的健康状况与代数决定 local_only 的权威来源。
-func (s *Store) resolveLocalOnly(main mainSnapshotInfo, side sideSnapshotInfo) {
+// resolveAwaitingUpload 依据清单/侧文件的健康状况与代数决定 awaiting_upload 的权威来源。
+func (s *Store) resolveAwaitingUpload(main mainSnapshotInfo, side sideSnapshotInfo) {
 	if sideIsAuthoritative(main, side) {
 		s.applyAuthoritativeSide(side.entries)
 		return
@@ -54,13 +54,13 @@ func (s *Store) resolveLocalOnly(main mainSnapshotInfo, side sideSnapshotInfo) {
 	s.mergeSideProtectively(main, side)
 }
 
-// sideIsAuthoritative 报告侧文件是否可作为**该代完整 local_only 键集**：清单健康且声明
+// sideIsAuthoritative 报告侧文件是否可作为**该代完整 awaiting_upload 键集**：清单健康且声明
 // complete、侧文件健康，且两者代数相同（写序保证它们同属一次 Flush）。
 func sideIsAuthoritative(main mainSnapshotInfo, side sideSnapshotInfo) bool {
 	return main.healthy && main.localsComplete && side.complete && side.gen == main.gen
 }
 
-// applyAuthoritativeSide 以完整 side 键集为准：缺席的 local_only 降为 unverified
+// applyAuthoritativeSide 以完整 side 键集为准：缺席的 awaiting_upload 降为 unverified
 // （由核对/补传重新判定，绝不静默判 clean），随后把 side 条目覆盖/合并进状态库。
 func (s *Store) applyAuthoritativeSide(entries []Entry) {
 	sideKeys := make(map[string]struct{}, len(entries))
@@ -69,7 +69,7 @@ func (s *Store) applyAuthoritativeSide(entries []Entry) {
 	}
 	downgraded := 0
 	for key, e := range s.entries {
-		if e.State != StateLocalOnly {
+		if e.State != StateAwaitingUpload {
 			continue
 		}
 		if _, ok := sideKeys[key]; ok {
@@ -80,7 +80,7 @@ func (s *Store) applyAuthoritativeSide(entries []Entry) {
 		downgraded++
 	}
 	if downgraded > 0 {
-		s.warn("local_only 侧文件（同代完整键集）未包含的条目已降为 unverified", "count", downgraded)
+		s.warn("awaiting_upload 侧文件（同代完整键集）未包含的条目已降为 unverified", "count", downgraded)
 	}
 	s.mergeEntries(entries, filepath.Base(s.localOnlyPath()))
 }
@@ -89,7 +89,7 @@ func (s *Store) applyAuthoritativeSide(entries []Entry) {
 // 清单损坏而丢弃唯一副本。
 //
 // **回滚方向**（清单健康且侧文件代数更旧：侧文件落后于已提交的分片）：合并后把这些键一律
-// 降为 `unverified`——保留数据（不丢），但**不得直接 local_only**（那会把已转 clean 的条目
+// 降为 `unverified`——保留数据（不丢），但**不得直接 awaiting_upload**（那会把已转 clean 的条目
 // 复活为可上传状态，进而覆盖远端更新版本），也不得判 clean；由后台核对/补传重新判定。
 func (s *Store) mergeSideProtectively(main mainSnapshotInfo, side sideSnapshotInfo) {
 	if len(side.entries) == 0 {
@@ -98,23 +98,23 @@ func (s *Store) mergeSideProtectively(main mainSnapshotInfo, side sideSnapshotIn
 	if main.healthy && side.gen < main.gen {
 		s.mergeEntries(side.entries, filepath.Base(s.localOnlyPath()))
 		s.downgradeMergedToUnverified(side.entries)
-		s.warn("local_only 侧文件比清单陈旧（回滚方向），相关条目已降为 unverified（保留数据，待核对重判）",
+		s.warn("awaiting_upload 侧文件比清单陈旧（回滚方向），相关条目已降为 unverified（保留数据，待核对重判）",
 			"side_gen", side.gen, "manifest_gen", main.gen, "entries", len(side.entries))
 		return
 	}
 	if main.healthy && side.gen != main.gen {
-		s.warn("local_only 侧文件与清单代数不同，按保守合并恢复（出现即 local_only）",
+		s.warn("awaiting_upload 侧文件与清单代数不同，按保守合并恢复（出现即 awaiting_upload）",
 			"side_gen", side.gen, "manifest_gen", main.gen)
 	}
 	s.mergeEntries(side.entries, filepath.Base(s.localOnlyPath()))
 }
 
-// downgradeMergedToUnverified 把刚合并进来的记录中仍为 local_only 的项降为 unverified。
+// downgradeMergedToUnverified 把刚合并进来的记录中仍为 awaiting_upload 的项降为 unverified。
 func (s *Store) downgradeMergedToUnverified(entries []Entry) {
 	for _, e := range entries {
 		key := e.Ref().key()
 		cur, ok := s.entries[key]
-		if !ok || cur.State != StateLocalOnly {
+		if !ok || cur.State != StateAwaitingUpload {
 			continue
 		}
 		cur.State = StateUnverified
@@ -125,7 +125,7 @@ func (s *Store) downgradeMergedToUnverified(entries []Entry) {
 // loadMain 载入主快照：v2 清单 + 分片，或兼容旧版 v1 单文件；返回清单健康状况与代数。
 //
 // 只有「解码成功且版本为当前 schema」才视为健康并参与代数比较：清单损坏/版本不符时返回
-// gen=0 且不推进本 Store 的代数——否则损坏的清单可能把非空的 local_only 侧文件误判为
+// gen=0 且不推进本 Store 的代数——否则损坏的清单可能把非空的 awaiting_upload 侧文件误判为
 // 「陈旧」而丢弃（丢唯一副本，安全方向反了）。
 func (s *Store) loadMain() (mainSnapshotInfo, error) {
 	f, err := os.Open(s.path)
@@ -150,7 +150,7 @@ func (s *Store) loadMain() (mainSnapshotInfo, error) {
 	}
 	switch {
 	case derr != nil:
-		// 清单损坏：代数不可信（gen=0），不推进本 Store 代数；local_only 交由保守合并恢复。
+		// 清单损坏：代数不可信（gen=0），不推进本 Store 代数；awaiting_upload 交由保守合并恢复。
 		return mainSnapshotInfo{}, nil
 	case data.version == stateSnapshotVersion:
 		s.noteGen(data.gen)
@@ -164,7 +164,7 @@ func (s *Store) loadMain() (mainSnapshotInfo, error) {
 		return mainSnapshotInfo{gen: data.gen}, nil
 	default:
 		s.warn("缓存状态库版本不兼容，按空库启动（旧版分片布局的元数据由启动重建恢复；"+
-			"local_only 由侧文件保守合并保护）", "version", data.version)
+			"awaiting_upload 由侧文件保守合并保护）", "version", data.version)
 		if data.version == stateLegacyFlatVersion {
 			// 旧平铺分片（`<base>.s<N>.json`）由本池自己的清单点名，升级后一次性回收：
 			// 否则这些死文件（可能数十~上百 MiB）会永久留在状态目录。
@@ -219,11 +219,11 @@ func (s *Store) loadShards(shards []string) {
 	}
 }
 
-// loadSideEntries 解析独立小文件条目（local_only）并返回其代数与健康状况；合并与降级
-// 由 resolveLocalOnly 依据「清单/侧文件是否健康且同代」决定。
+// loadSideEntries 解析独立小文件条目（awaiting_upload）并返回其代数与健康状况；合并与降级
+// 由 resolveAwaitingUpload 依据「清单/侧文件是否健康且同代」决定。
 //
-// 这是「无论主库多大/损坏，local_only 永不丢失」的保证：侧文件与主快照分开写；载入采用
-// 保守合并（见 resolveLocalOnly），不会因代数不确定而丢弃唯一副本。
+// 这是「无论主库多大/损坏，awaiting_upload 永不丢失」的保证：侧文件与主快照分开写；载入采用
+// 保守合并（见 resolveAwaitingUpload），不会因代数不确定而丢弃唯一副本。
 func (s *Store) loadSideEntries(path string) sideSnapshotInfo {
 	f, err := os.Open(path)
 	if err != nil {
@@ -250,8 +250,8 @@ func (s *Store) loadSideEntries(path string) sideSnapshotInfo {
 			"limit", maxSnapshotEntries, "decoded", len(data.entries))
 		return sideSnapshotInfo{gen: data.gen, entries: data.entries, complete: false}
 	}
-	// 完整性必须由**侧文件自身**声明：未声明完整的侧文件不构成「缺席 = 非 local_only」
-	// 的依据（否则把非完整快照当权威会误降其它 local_only）。
+	// 完整性必须由**侧文件自身**声明：未声明完整的侧文件不构成「缺席 = 非 awaiting_upload」
+	// 的依据（否则把非完整快照当权威会误降其它 awaiting_upload）。
 	return sideSnapshotInfo{gen: data.gen, entries: data.entries, complete: data.localsComplete}
 }
 

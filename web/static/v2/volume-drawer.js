@@ -223,7 +223,7 @@
   // cache-pools.js（window.cachePools）。统计来自 GET /api/cache/volumes/{name}（未启用缓存
   // 的卷返回 404 —— 必须显式提示，不能伪装成 0 条目）。
   //
-  // 清空语义（POST /api/cache/purge）：force=false 且存在 local_only ⇒ 409 + pending；
+  // 清空语义（POST /api/cache/purge）：force=false 且存在 awaiting_upload ⇒ 409 + pending；
   // UI 用二次确认（v2confirm）后才发 force=true。**不新增 PATCH 路由**：开关走通用
   // PUT /api/volumes/{name}/settings/cache。
 
@@ -398,7 +398,7 @@
     if (btn) { btn.disabled = purgeBusy; }
   }
 
-  /** 清空缓存：先普通清空；**仅当** 409 且 pending>0（local_only）时二次确认后 force=true。 */
+  /** 清空缓存：先普通清空；**仅当** 409 且 pending>0（awaiting_upload）时二次确认后 force=true。 */
   function purgeCache() {
     var C = pools();
     if (purgeBusy || !window.v2confirm) { return; }
@@ -420,7 +420,7 @@
       return resp.text().then(function (txt) {
         var body = {};
         if (txt) { try { body = JSON.parse(txt); } catch (e) { body = {}; } }
-        // 409 是**多义**状态：只有 local_only 待补传（pending>0）才允许强制丢弃；
+        // 409 是**多义**状态：只有 awaiting_upload 待补传（pending>0）才允许强制丢弃；
         // ErrRebuilding / ErrPoolClosed 的 409 没有 pending，此时弹「强制丢弃 N 条」会误导且
         // force=true 仍会被拒——必须显示后端 message 并结束。
         if (resp.status === 409 && !force && Number(body.pending) > 0) {

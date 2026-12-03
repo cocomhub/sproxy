@@ -42,7 +42,7 @@ type StagingProvider interface {
 	//
 	// **语义前提**：调用方必须**已把内容成功写入远端**——本方法只把本地中间文件登记为
 	// 「与远端一致」的缓存副本。远端写入失败时调用会把未交付内容当成 clean 副本（读命中
-	// 而远端没有）；待补传请用 `local_only` 语义，不要经此方法。
+	// 而远端没有）；待补传请用 `awaiting_upload` 语义，不要经此方法。
 	CommitStaging(ctx context.Context, ref StagingRef, path string) error
 	// AbortStaging 放弃并删除 path 处的 staging 文件（幂等；path 不存在视为成功）。
 	// path 必须落在本实现的 staging 命名空间内，否则返回错误且不删除任何文件。

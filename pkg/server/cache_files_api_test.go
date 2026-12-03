@@ -646,7 +646,7 @@ func TestCachePoolEntriesAPI_Sort(t *testing.T) {
 		AccessAt: 2000,
 	})
 	commitCacheEntry(t, pool, cache.Entry{
-		Volume: "ext", Path: "alice/user/zzz-big.bin", Size: 4096, State: cache.StateLocalOnly,
+		Volume: "ext", Path: "alice/user/zzz-big.bin", Size: 4096, State: cache.StateAwaitingUpload,
 		AccessAt: 1000,
 	})
 	h := newCacheOpsHandlers(t, w)
@@ -682,9 +682,9 @@ func TestCachePoolEntriesAPI_Sort(t *testing.T) {
 	if got := listPaths("size"); got[0] != "zzz-big.bin" {
 		t.Fatalf("size 应把最大的排前面：%v", got)
 	}
-	// state：local_only 在前（待补传优先处置）。
+	// state：awaiting_upload 在前（待补传优先处置）。
 	if got := listPaths("state"); got[0] != "zzz-big.bin" {
-		t.Fatalf("state 应把 local_only 排在最前：%v", got)
+		t.Fatalf("state 应把 awaiting_upload 排在最前：%v", got)
 	}
 	// 未知值退回默认路径序。
 	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {

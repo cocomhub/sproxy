@@ -99,7 +99,7 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// 清空是变更型：文件域的写面索引由 `Server==ClassUser` 派生（route_class_index.go），
 		// 故 `Mutating` 在本表**不参与写面判定**（保留仅为声明形态与其它域一致，并防未来
 		// 迁移到非文件域时静默丢失写面语义）；业务审计 action=cache_purge 由 R35-b 登记。
-		// 默认拒绝丢弃 local_only（409 + pending 数），只有 force=true 才连待补传副本一起清——
+		// 默认拒绝丢弃 awaiting_upload（409 + pending 数），只有 force=true 才连待补传副本一起清——
 		// 这是「远端已有正确内容但条目永不收敛」的唯一运维出口（任务 14 审查 Ruling）。
 		{Method: "GET", Path: "/api/cache/pools", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cachePoolsHandler},
 		{Method: "GET", Path: "/api/cache/volumes/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cacheVolumeHandler},

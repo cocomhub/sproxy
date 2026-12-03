@@ -46,34 +46,34 @@ func TestRecover_RejectedWhileRebuilding(t *testing.T) {
 	}
 }
 
-// TestPromoteLocalOnly_RejectsConcurrentReplacement 并发覆盖写改变 LocalHash 时不得 promote
+// TestPromoteAwaitingUpload_RejectsConcurrentReplacement 并发覆盖写改变 LocalHash 时不得 promote
 // （Minor-3：按 ref 重取并校验内容身份，绝不把别人的新内容标 clean）。
-func TestPromoteLocalOnly_RejectsConcurrentReplacement(t *testing.T) {
+func TestPromoteAwaitingUpload_RejectsConcurrentReplacement(t *testing.T) {
 	t.Parallel()
 	p, store := openInternalRecoverPool(t)
 	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
-	if err := store.Put(Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 7, State: StateLocalOnly,
+	if err := store.Put(Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 7, State: StateAwaitingUpload,
 		Storage: 0, LocalHash: "new-hash"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	ok, err := p.promoteLocalOnly(ref, "old-hash", 0)
+	ok, err := p.promoteAwaitingUpload(ref, "old-hash", 0)
 	if err != nil || ok {
 		t.Fatalf("hash 不一致时应拒绝 promote，got ok=%v err=%v", ok, err)
 	}
 	e, _ := store.Get(ref)
-	if e.State != StateLocalOnly {
-		t.Fatalf("条目应保持 local_only，got %q", e.State)
+	if e.State != StateAwaitingUpload {
+		t.Fatalf("条目应保持 awaiting_upload，got %q", e.State)
 	}
 }
 
-// TestOpenLocalOnlySource_LegacyPathFallback 锁定旧布局迁移失败条目的补传读源双路径兜底：
+// TestOpenAwaitingUploadSource_LegacyPathFallback 锁定旧布局迁移失败条目的补传读源双路径兜底：
 // 新路径不存在时回落到旧布局路径（LegacyPath），且读取内容正确、大小与记录一致。
-func TestOpenLocalOnlySource_LegacyPathFallback(t *testing.T) {
+func TestOpenAwaitingUploadSource_LegacyPathFallback(t *testing.T) {
 	t.Parallel()
 	p, store := openInternalRecoverPool(t)
 	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	legacyRel := ref.legacyLocalName()
-	if err := store.Put(Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 4, State: StateLocalOnly,
+	if err := store.Put(Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 4, State: StateAwaitingUpload,
 		Storage: 0, LocalHash: "h", LegacyPath: true}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestOpenLocalOnlySource_LegacyPathFallback(t *testing.T) {
 	}
 	_ = f.Close()
 
-	src, ok := p.openLocalOnlySource(ref)
+	src, ok := p.openAwaitingUploadSource(ref)
 	if !ok {
 		t.Fatal("LegacyPath 条目必须能经旧路径打开（双路径兜底）")
 	}

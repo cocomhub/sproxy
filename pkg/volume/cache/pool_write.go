@@ -96,9 +96,9 @@ func (p *Pool) hardCapLocked(idx int, size int64) int64 {
 	return cap
 }
 
-// CommitMeta 是 Commit 的附加元信息（写穿 local_only 与补传共用）。
+// CommitMeta 是 Commit 的附加元信息（写穿 awaiting_upload 与补传共用）。
 //
-// 两个字段都只在 idx.state == StateLocalOnly 时写入条目：
+// 两个字段都只在 idx.state == StateAwaitingUpload 时写入条目：
 //   - LocalHash 是**本地中间文件内容的** sha256 hex（补传前的内容一致性判据）；
 //   - RemoteExisted 记录写穿失败收口时「远端是否已存在该对象」（幽灵保护判据，见 Entry）。
 //
@@ -119,7 +119,7 @@ type CommitMeta struct {
 // 写缓存”必须走 WriteHandle.Commit（含转正/冲突探测/预留释放）。
 //
 // 记账按「新大小 - 旧大小」增量更新：条目此前是否入账不改变语义（同 ref 的旧记录
-// 会先被抵扣）。落盘：`StateLocalOnly` **同步落盘**（唯一本地副本，崩溃窗口不得丢），
+// 会先被抵扣）。落盘：`StateAwaitingUpload` **同步落盘**（唯一本地副本，崩溃窗口不得丢），
 // 其余状态为**合并写**（标脏后由 flusher 周期落盘）；需要立即持久化其它状态的调用方
 // 自行调用 `p.store.Flush()`。
 func (p *Pool) Commit(e Entry) error {
@@ -135,19 +135,19 @@ func (p *Pool) Commit(e Entry) error {
 	return p.commitEntry(e, 0)
 }
 
-// PurgePrefix 在**单个 p.mu 临界区**内完成「统计匹配项 → local_only 守卫 → 摘除记录」
+// PurgePrefix 在**单个 p.mu 临界区**内完成「统计匹配项 → awaiting_upload 守卫 → 摘除记录」
 // （运维清空的原子实现）。
 //
-// 为什么必须原子：`local_only` 的检查与摘除若分属两个临界区，并发写穿可在其间提交新的
-// `local_only` —— 预检看不到它，却会被随后的摘除删掉（`force=false` 静默丢弃唯一副本）。
+// 为什么必须原子：`awaiting_upload` 的检查与摘除若分属两个临界区，并发写穿可在其间提交新的
+// `awaiting_upload` —— 预检看不到它，却会被随后的摘除删掉（`force=false` 静默丢弃唯一副本）。
 //
 // 语义：
 //   - 池已关闭 ⇒ ErrPoolClosed；重建进行中 ⇒ ErrRebuilding（与其它变更入口一致）；
 //   - 按**路径段边界前缀**匹配：命中 `prefix` 本身**及其整棵子树**（`a` 命中 `a` 与
 //     `a/b`），但不误伤同级相似名（`a` 不命中 `ab`）；prefix 为空 = 整卷；
-//   - 命中范围内存在 local_only 且 force=false ⇒ 返回 ErrLocalOnlyPending + localOnly，
+//   - 命中范围内存在 awaiting_upload 且 force=false ⇒ 返回 ErrAwaitingUploadPending + localOnly，
 //     **不删除任何条目**（removed/bytes 均为 0）；
-//   - 否则连同 local_only 一起摘除（force=true 的唯一入口），removed/bytes/localOnly 都是
+//   - 否则连同 awaiting_upload 一起摘除（force=true 的唯一入口），removed/bytes/localOnly 都是
 //     **同一快照**的统计（不存在「预检与实际移除不一致」）。
 //
 // 记账与物理删除：记录在锁内摘除并释放记账（`accounted` + `syncUsageLocked`），物理文件
@@ -172,9 +172,9 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 	}
 	matched, localOnly := p.purgeMatchesLocked(volume, match)
 	if localOnly > 0 && !force {
-		// **同一临界区内**判定：期间没有写入能提交新的 local_only（否则预热看不到却会被删）。
+		// **同一临界区内**判定：期间没有写入能提交新的 awaiting_upload（否则预热看不到却会被删）。
 		p.mu.Unlock()
-		return 0, 0, localOnly, ErrLocalOnlyPending
+		return 0, 0, localOnly, ErrAwaitingUploadPending
 	}
 	removed, bytes = p.detachPurgedLocked(matched)
 	p.mu.Unlock()
@@ -191,7 +191,7 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 	return removed, bytes, localOnly, errors.Join(errs...)
 }
 
-// purgeMatchesLocked 从状态库筛出 volume+prefix 命中的条目并统计 local_only 条数。
+// purgeMatchesLocked 从状态库筛出 volume+prefix 命中的条目并统计 awaiting_upload 条数。
 // 调用方须持有 p.mu（与守卫/摘除同临界区）。
 //
 // 用 Store.Range（不排序、不构造键）而不是 Snapshot：它是「运维清空」的入口，热路径
@@ -204,7 +204,7 @@ func (p *Pool) purgeMatchesLocked(volume string, match func(Entry) bool) ([]Entr
 			return true
 		}
 		matched = append(matched, e)
-		if e.State == StateLocalOnly {
+		if e.State == StateAwaitingUpload {
 			localOnly++
 		}
 		return true
@@ -246,29 +246,29 @@ func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
 // 释放记账，物理删除与快照落盘在锁外执行。重建进行中返回 ErrRebuilding（不得与
 // 整盘扫描的删除/对账并发）。
 //
-// 与 InvalidateCleanPrefix 的分工：本方法连 `local_only` 一并清（整卷删除/显式清空等
+// 与 InvalidateCleanPrefix 的分工：本方法连 `awaiting_upload` 一并清（整卷删除/显式清空等
 // **放弃本地副本**的场景），`CachedFS.Delete` 用 InvalidateCleanPrefix 保护待补传数据。
 func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 	_, err := p.invalidateWhere(volume, prefixMatcher(pathPrefix), false)
 	return err
 }
 
-// InvalidateCleanPrefix 失效前缀命中的 clean/unverified 条目，**保留 local_only**，
+// InvalidateCleanPrefix 失效前缀命中的 clean/unverified 条目，**保留 awaiting_upload**，
 // 返回被移除的条目数。
 //
-// 为什么保留 local_only：它的数据尚未上传远端，是**唯一的本地副本**；调用方（如
-// pkg/transfer 的写失败自清）会把 `Delete` 当作失败清理手段，若在这里连带删除 local_only，
-// 唯一副本就被抹掉（数据丢失）。local_only 只能由补传成功（转 clean）或用户显式
+// 为什么保留 awaiting_upload：它的数据尚未上传远端，是**唯一的本地副本**；调用方（如
+// pkg/transfer 的写失败自清）会把 `Delete` 当作失败清理手段，若在这里连带删除 awaiting_upload，
+// 唯一副本就被抹掉（数据丢失）。awaiting_upload 只能由补传成功（转 clean）或用户显式
 // force purge（InvalidatePrefix / 整卷删除）处置。
 func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
 	return p.invalidateWhere(volume, prefixMatcher(pathPrefix), true)
 }
 
 // InvalidateObject 精确失效某卷内**单个远端对象**的全部条目（整文件 + 全部窗口部分条目，
-// **含 local_only**），不影响同前缀下的其它路径（`o/user/a` 与 `o/user/a/b` 是不同对象），
+// **含 awaiting_upload**），不影响同前缀下的其它路径（`o/user/a` 与 `o/user/a/b` 是不同对象），
 // 返回被移除的条目数。
 //
-// 用于「远端内容已不由本层写入决定/已被替换」且必须连 `local_only` 一起清的场合：
+// 用于「远端内容已不由本层写入决定/已被替换」且必须连 `awaiting_upload` 一起清的场合：
 // `WriteIfAbsent` 返回「已存在」（本次字节被远端拒绝）与写穿远端成功但本地不完整。
 func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 	target := strings.Trim(path, "/")
@@ -282,18 +282,18 @@ func prefixMatcher(prefix string) func(Entry) bool {
 }
 
 // invalidateWhere 是全部失效入口的共同实现：按谓词在锁内摘除记录并释放记账，锁外删除
-// 物理文件并落盘。keepLocalOnly=true 时跳过 local_only 条目。
+// 物理文件并落盘。keepAwaitingUpload=true 时跳过 awaiting_upload 条目。
 //
 // **Flush 失败的边界（C-6）**：落盘失败只返回错误（记录已摘、物理可能已删），**不回滚**
 // 内存摘除——把记录塞回内存会与刚完成的物理删除自相矛盾（读路径随即又会自愈删除它）。
 // 崩溃后磁盘快照可能仍含旧记录，重启重建按**物理事实**收敛：物理已删的 clean 记录成为
-// 幽灵并被清掉（自愈）；物理仍在的 local_only 记录原样保留（重建只按盘上文件对账，不会
+// 幽灵并被清掉（自愈）；物理仍在的 awaiting_upload 记录原样保留（重建只按盘上文件对账，不会
 // 因快照陈旧而删除，见 state_flush_failure_internal_test.go）。
-func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepLocalOnly bool) (int, error) {
+func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepAwaitingUpload bool) (int, error) {
 	if p.rebuilding.Load() {
 		return 0, ErrRebuilding
 	}
-	doomed, err := p.detachWhere(volume, match, keepLocalOnly)
+	doomed, err := p.detachWhere(volume, match, keepAwaitingUpload)
 	if err != nil {
 		return 0, err
 	}
@@ -310,8 +310,8 @@ func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepLocalO
 }
 
 // detachWhere 在锁内移除匹配的记录并释放记账，返回被移除的条目。
-// 物理删除与快照落盘由调用方在锁外完成。keepLocalOnly=true 时跳过 local_only 记录。
-func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly bool) ([]Entry, error) {
+// 物理删除与快照落盘由调用方在锁外完成。keepAwaitingUpload=true 时跳过 awaiting_upload 记录。
+func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepAwaitingUpload bool) ([]Entry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -328,7 +328,7 @@ func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepLocalOnly 
 		if e.Volume != volume || !match(e) {
 			return true
 		}
-		if keepLocalOnly && e.State == StateLocalOnly {
+		if keepAwaitingUpload && e.State == StateAwaitingUpload {
 			return true // 待补传的唯一本地副本：删除路径不得清除
 		}
 		doomed = append(doomed, e)
@@ -487,7 +487,7 @@ func (p *Pool) releaseReservation(resID uint64) {
 }
 
 // commitEntry 把条目写入状态库并更新记账。落盘按状态分流：
-//   - `local_only` **同步落盘**：它是远端写入失败后的唯一本地副本，若只标脏等合并 worker，
+//   - `awaiting_upload` **同步落盘**：它是远端写入失败后的唯一本地副本，若只标脏等合并 worker，
 //     进程在合并周期（30s）内崩溃 ⇒ 快照无该记录 ⇒ 重启重建登记为 `unverified(Rebuilt)` ⇒
 //     核对 salvage 后仍带 `Rebuilt` ⇒ 幽灵保护跳过 ⇒ 唯一副本永不补传。该路径低频
 //     （仅远端失败时），不影响读回填/写穿成功的热路径收益；
@@ -542,12 +542,12 @@ func (p *Pool) commitEntry(e Entry, resID uint64) error {
 	for idx := range touched {
 		p.syncUsageLocked(idx)
 	}
-	flushNow := e.State == StateLocalOnly
+	flushNow := e.State == StateAwaitingUpload
 	p.mu.Unlock()
-	// 锁外做物理 I/O（见 doc：local_only 是唯一本地副本，不能等合并 worker）。
+	// 锁外做物理 I/O（见 doc：awaiting_upload 是唯一本地副本，不能等合并 worker）。
 	if flushNow {
 		if ferr := p.store.Flush(); ferr != nil {
-			return fmt.Errorf("cache: 落盘 local_only 状态: %w", ferr)
+			return fmt.Errorf("cache: 落盘 awaiting_upload 状态: %w", ferr)
 		}
 	}
 	return nil

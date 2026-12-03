@@ -8,7 +8,7 @@ package cache_test
 //   - TTL 是**条目级核对到期时间**（`LastVerifyAt + effectiveTTL`），不是硬删除定时器；
 //   - TTL 内跳过核对；到期进入候选（优先核对）；
 //   - 核对一致 ⇒ 刷新 LastVerifyAt（条目保留）；TTL 本身不删条目；
-//   - `local_only` 豁免（其数据尚未上传远端，核对无意义且删除会丢唯一副本）；
+//   - `awaiting_upload` 豁免（其数据尚未上传远端，核对无意义且删除会丢唯一副本）；
 //   - 每轮**现算** TTL（规则/判定变更即时生效）；
 //   - 未注入 TTLFunc（nil）⇒ 与历史行为一致：不做 TTL 过滤。
 
@@ -274,13 +274,13 @@ func TestVerify_TTLZeroConsecutiveRoundsAllDue(t *testing.T) {
 	}
 }
 
-// TestVerify_LocalOnlyExemptFromTTL 锁定 local_only 豁免：极小 TTL + 多轮核对仍不核对、
+// TestVerify_AwaitingUploadExemptFromTTL 锁定 awaiting_upload 豁免：极小 TTL + 多轮核对仍不核对、
 // 不删除（其数据尚未上传远端，删除会丢补传依据）。
-func TestVerify_LocalOnlyExemptFromTTL(t *testing.T) {
+func TestVerify_AwaitingUploadExemptFromTTL(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	ref := evictRef("o/user/local")
-	storeLocalOnly(t, env.pool, ref, 5)
+	storeAwaitingUpload(t, env.pool, ref, 5)
 	stampLastVerify(t, env, ref, time.Now().Add(-24*time.Hour).Unix())
 	stat, order := orderRecordingStat(t, nil)
 	ttl := ttlByPath(map[string]time.Duration{ref.Path: time.Millisecond})
@@ -291,11 +291,11 @@ func TestVerify_LocalOnlyExemptFromTTL(t *testing.T) {
 		}
 	}
 	if got := order(); len(got) != 0 {
-		t.Fatalf("local_only 不得参与核对：%v", got)
+		t.Fatalf("awaiting_upload 不得参与核对：%v", got)
 	}
 	e, ok := env.store.Get(ref)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("local_only 必须原样保留：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("awaiting_upload 必须原样保留：%+v ok=%v", e, ok)
 	}
 	mustFileExist(t, env.pool, ref)
 }

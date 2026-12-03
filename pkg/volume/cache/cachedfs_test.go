@@ -557,7 +557,7 @@ func TestOpenRangeRead_EmptyAndInvalid(t *testing.T) {
 	}
 }
 
-func TestStat_LocalOnlySynthesized(t *testing.T) {
+func TestStat_AwaitingUploadSynthesized(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/local.txt"
 	inner := newFakeFS(nil) // 远端没有该对象
@@ -571,7 +571,7 @@ func TestStat_LocalOnlySynthesized(t *testing.T) {
 	if _, werr := h.Write([]byte("localdata")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(9, cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(9, cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 
@@ -580,10 +580,10 @@ func TestStat_LocalOnlySynthesized(t *testing.T) {
 		t.Fatalf("Stat = %+v, %v", e, err)
 	}
 	if e.Size != 9 || e.IsDir {
-		t.Fatalf("local_only 合成元信息 = %+v", e)
+		t.Fatalf("awaiting_upload 合成元信息 = %+v", e)
 	}
 	if e.MTime == 0 {
-		t.Fatal("local_only 合成元信息应包含 mtime")
+		t.Fatal("awaiting_upload 合成元信息应包含 mtime")
 	}
 }
 
@@ -956,7 +956,7 @@ func TestOpenRead_FlightLeaderAbortFollowerTakesOver(t *testing.T) {
 	}
 }
 
-// TestCachedFS_StructurePassthrough 锁定 ListDir/Stat(非 local_only)/MakeDir 透传。
+// TestCachedFS_StructurePassthrough 锁定 ListDir/Stat(非 awaiting_upload)/MakeDir 透传。
 func TestCachedFS_StructurePassthrough(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1005,8 +1005,8 @@ func TestRenameInvalidates(t *testing.T) {
 	}
 }
 
-// TestDirectURL_LocalOnlyRejected 锁定 local_only 时拒绝直链（ok=false 回落本地服务）。
-func TestDirectURL_LocalOnlyRejected(t *testing.T) {
+// TestDirectURL_AwaitingUploadRejected 锁定 awaiting_upload 时拒绝直链（ok=false 回落本地服务）。
+func TestDirectURL_AwaitingUploadRejected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const p = "alice/user/docs/local.txt"
@@ -1021,11 +1021,11 @@ func TestDirectURL_LocalOnlyRejected(t *testing.T) {
 	if _, werr := h.Write([]byte("data")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(4, cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(4, cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 	if url, ok, derr := f.DirectURL(ctx, p); derr != nil || ok || url != "" {
-		t.Fatalf("local_only 应拒绝直链：url=%q ok=%v err=%v", url, ok, derr)
+		t.Fatalf("awaiting_upload 应拒绝直链：url=%q ok=%v err=%v", url, ok, derr)
 	}
 	if _, ok, derr := f.DirectURL(ctx, "alice/user/docs/remote.txt"); derr != nil || !ok {
 		t.Fatalf("普通路径应转发直链：ok=%v err=%v", ok, derr)

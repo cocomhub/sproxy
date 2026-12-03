@@ -5,10 +5,10 @@ package cache_test
 
 // cachedfs_invalidate_strict_test.go 钉住 Critical-1：写面（Rename/Move/Copy/Link/
 // RegisterMeta）的**前置失效**只清 clean/unverified，底层操作成功后追加一次**对象精确**
-// 失效清掉被替换的旧 local_only。
+// 失效清掉被替换的旧 awaiting_upload。
 //
-// 为什么不能沿用「含 local_only 的前缀失效」：底层操作可能失败（改名/复制/直传登记），
-// 失败时目标路径上待补传的 local_only 是**唯一本地副本**，前缀失效会把它毁掉（数据丢失）。
+// 为什么不能沿用「含 awaiting_upload 的前缀失效」：底层操作可能失败（改名/复制/直传登记），
+// 失败时目标路径上待补传的 awaiting_upload 是**唯一本地副本**，前缀失效会把它毁掉（数据丢失）。
 
 import (
 	"context"
@@ -129,9 +129,9 @@ func mutationCases() []mutationCase {
 	}
 }
 
-// TestMutation_TargetLocalOnlySurvivesFailure 锁定：底层操作**失败**时目标路径上的
-// local_only 必须原样保留（它是待补传的唯一本地副本）。
-func TestMutation_TargetLocalOnlySurvivesFailure(t *testing.T) {
+// TestMutation_TargetAwaitingUploadSurvivesFailure 锁定：底层操作**失败**时目标路径上的
+// awaiting_upload 必须原样保留（它是待补传的唯一本地副本）。
+func TestMutation_TargetAwaitingUploadSurvivesFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range mutationCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,13 +142,13 @@ func TestMutation_TargetLocalOnlySurvivesFailure(t *testing.T) {
 			*tc.fail(inner) = true
 			pool := newCachePool(t, 1<<20)
 			f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-			storeEntry(t, pool, to, []byte("pending"), cache.StateLocalOnly)
+			storeEntry(t, pool, to, []byte("pending"), cache.StateAwaitingUpload)
 
 			if err := tc.apply(context.Background(), f, from, to); !errors.Is(err, errInjectedMutation) {
 				t.Fatalf("%s 失败注入应原样返回：%v", tc.name, err)
 			}
-			if e, ok := entriesOf(t, pool, to); !ok || e.State != cache.StateLocalOnly {
-				t.Fatalf("%s 失败不得销毁目标 local_only：entry=%+v ok=%v", tc.name, e, ok)
+			if e, ok := entriesOf(t, pool, to); !ok || e.State != cache.StateAwaitingUpload {
+				t.Fatalf("%s 失败不得销毁目标 awaiting_upload：entry=%+v ok=%v", tc.name, e, ok)
 			}
 			// 被清理的条目记录（若被误删）不得留下「记录已删但唯一副本仍在盘上」的孤儿态：
 			// 失败路径上目标的提示必须是「记录 + 物理文件都仍在」。
@@ -159,10 +159,10 @@ func TestMutation_TargetLocalOnlySurvivesFailure(t *testing.T) {
 	}
 }
 
-// TestMutation_SuccessDropsReplacedTargetLocalOnly 锁定：底层操作**成功**后，目标路径上描述
-// 旧内容的 local_only 必须被清除（否则本节点读到陈旧数据）；源路径仍待补传的 local_only
+// TestMutation_SuccessDropsReplacedTargetAwaitingUpload 锁定：底层操作**成功**后，目标路径上描述
+// 旧内容的 awaiting_upload 必须被清除（否则本节点读到陈旧数据）；源路径仍待补传的 awaiting_upload
 // 不因 rename 成功而消失（它仍是唯一副本）。
-func TestMutation_SuccessDropsReplacedTargetLocalOnly(t *testing.T) {
+func TestMutation_SuccessDropsReplacedTargetAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	for _, tc := range mutationCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,20 +172,20 @@ func TestMutation_SuccessDropsReplacedTargetLocalOnly(t *testing.T) {
 			inner := &mutateFS{fakeFS: newFakeFS(map[string][]byte{from: []byte("payload")})}
 			pool := newCachePool(t, 1<<20)
 			f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-			storeEntry(t, pool, to, []byte("pending"), cache.StateLocalOnly)
+			storeEntry(t, pool, to, []byte("pending"), cache.StateAwaitingUpload)
 			if tc.hasFrom {
-				storeEntry(t, pool, from, []byte("keepme"), cache.StateLocalOnly)
+				storeEntry(t, pool, from, []byte("keepme"), cache.StateAwaitingUpload)
 			}
 
 			if err := tc.apply(context.Background(), f, from, to); err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			if e, ok := entriesOf(t, pool, to); ok {
-				t.Fatalf("%s 成功后目标 local_only 应被清除：%+v", tc.name, e)
+				t.Fatalf("%s 成功后目标 awaiting_upload 应被清除：%+v", tc.name, e)
 			}
 			if tc.hasFrom {
-				if e, ok := entriesOf(t, pool, from); !ok || e.State != cache.StateLocalOnly {
-					t.Fatalf("%s 成功后源路径 local_only 必须保留（唯一副本）：%+v ok=%v", tc.name, e, ok)
+				if e, ok := entriesOf(t, pool, from); !ok || e.State != cache.StateAwaitingUpload {
+					t.Fatalf("%s 成功后源路径 awaiting_upload 必须保留（唯一副本）：%+v ok=%v", tc.name, e, ok)
 				}
 			}
 		})
@@ -193,18 +193,18 @@ func TestMutation_SuccessDropsReplacedTargetLocalOnly(t *testing.T) {
 }
 
 // TestInvalidateObject_DoesNotTouchSubtree 锁定对象精确语义：`a` 与 `a/b` 是不同对象，
-// 失效 `a` 不得影响 `a/b` 的 local_only（前缀语义会误伤后者）。
+// 失效 `a` 不得影响 `a/b` 的 awaiting_upload（前缀语义会误伤后者）。
 //
 // 物理上完整条目 `a` 与 `a/b` 不能共存（1:1 物理名），故 `a` 用**部分条目**（落在
-// `.sproxy-parts/`）验证对象精确性；`a/b` 用完整 local_only。
+// `.sproxy-parts/`）验证对象精确性；`a/b` 用完整 awaiting_upload。
 func TestInvalidateObject_DoesNotTouchSubtree(t *testing.T) {
 	t.Parallel()
 	pool := newCachePool(t, 1<<20)
 	partRef := cache.EntryRef{Owner: "alice", Volume: "v", Path: "alice/user/a",
 		Part: &cache.Part{Window: 0, Off: 0, End: testWindow}}
 	subRef := wholeRef("alice/user/a/b")
-	storeEntryRef(t, pool, partRef, []byte("part"), cache.StateLocalOnly)
-	storeEntryRef(t, pool, subRef, []byte("sub"), cache.StateLocalOnly)
+	storeEntryRef(t, pool, partRef, []byte("part"), cache.StateAwaitingUpload)
+	storeEntryRef(t, pool, subRef, []byte("sub"), cache.StateAwaitingUpload)
 
 	if _, err := pool.InvalidateObject("v", "alice/user/a"); err != nil {
 		t.Fatalf("InvalidateObject: %v", err)
@@ -213,12 +213,12 @@ func TestInvalidateObject_DoesNotTouchSubtree(t *testing.T) {
 		t.Fatal("对象精确失效必须清掉同一对象的部分条目")
 	}
 	if _, ok := pool.Lookup(subRef); !ok {
-		t.Fatal("对象精确失效不得误伤子树路径 `a/b` 的 local_only")
+		t.Fatal("对象精确失效不得误伤子树路径 `a/b` 的 awaiting_upload")
 	}
 }
 
 // TestRegisterMeta_ObjectExactDoesNotTouchSubtree 锁定写面的**对象精确**语义：直传登记
-// `a` 成功后只清 `a` 这个对象的条目（含部分条目），不得按前缀误伤 `a/b` 的 local_only。
+// `a` 成功后只清 `a` 这个对象的条目（含部分条目），不得按前缀误伤 `a/b` 的 awaiting_upload。
 func TestRegisterMeta_ObjectExactDoesNotTouchSubtree(t *testing.T) {
 	t.Parallel()
 	inner := &mutateFS{fakeFS: newFakeFS(nil)}
@@ -227,8 +227,8 @@ func TestRegisterMeta_ObjectExactDoesNotTouchSubtree(t *testing.T) {
 	partRef := cache.EntryRef{Owner: "alice", Volume: "v", Path: "alice/user/a",
 		Part: &cache.Part{Window: 0, Off: 0, End: testWindow}}
 	subRef := wholeRef("alice/user/a/b")
-	storeEntryRef(t, pool, partRef, []byte("part"), cache.StateLocalOnly)
-	storeEntryRef(t, pool, subRef, []byte("sub"), cache.StateLocalOnly)
+	storeEntryRef(t, pool, partRef, []byte("part"), cache.StateAwaitingUpload)
+	storeEntryRef(t, pool, subRef, []byte("sub"), cache.StateAwaitingUpload)
 
 	if err := f.RegisterMeta(context.Background(), "alice/user/a", 4, "sha", 0, nil); err != nil {
 		t.Fatalf("RegisterMeta: %v", err)
@@ -237,6 +237,6 @@ func TestRegisterMeta_ObjectExactDoesNotTouchSubtree(t *testing.T) {
 		t.Fatal("对象精确失效必须清掉同一对象的部分条目")
 	}
 	if _, ok := pool.Lookup(subRef); !ok {
-		t.Fatal("写面不得按前缀误伤 `a/b` 的 local_only（对象精确语义）")
+		t.Fatal("写面不得按前缀误伤 `a/b` 的 awaiting_upload（对象精确语义）")
 	}
 }
