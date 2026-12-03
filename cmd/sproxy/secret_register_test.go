@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server"
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
@@ -224,6 +225,7 @@ func TestSetupSecretBackends_Secretdata(t *testing.T) {
 	dataRoot := t.TempDir()
 	v := volume.Volume{Name: "sd", Type: typ, RootDir: dataRoot, Extra: map[string]any{
 		"target":     "local",
+		"algorithm":  mockkdf.MockAlgorithmName,
 		"root":       dataRoot,
 		"secret_url": "secrets://keys/datakey",
 	}}
@@ -281,6 +283,7 @@ func TestRegisterSecretVolumeBackends_Unconditional(t *testing.T) {
 	dataRoot := t.TempDir()
 	v := volume.Volume{Name: "sd", Type: "secretdata", RootDir: dataRoot, Extra: map[string]any{
 		"target":     "local",
+		"algorithm":  mockkdf.MockAlgorithmName,
 		"root":       dataRoot,
 		"secret_url": "secrets://keys/datakey",
 	}}
@@ -363,6 +366,7 @@ func TestSetupSecretBackends_Secretdata_MultiTarget(t *testing.T) {
 	replicaRoot := t.TempDir()
 	v := volume.Volume{Name: "sd", Type: typ, RootDir: primaryRoot, Extra: map[string]any{
 		"target":     "local",
+		"algorithm":  mockkdf.MockAlgorithmName,
 		"root":       primaryRoot,
 		"secret_url": "secrets://keys/datakey",
 		"targets":    []string{replicaRoot},
@@ -430,6 +434,7 @@ func TestSecretdataBackend_PreAssembly_NoSet(t *testing.T) {
 	ctx := context.Background()
 	v := volume.Volume{Name: "sd", Type: "secretdata", RootDir: "/tmp", Extra: map[string]any{
 		"target":     "local",
+		"algorithm":  mockkdf.MockAlgorithmName,
 		"root":       "/tmp",
 		"secret_url": "secrets://keys/datakey",
 	}}
@@ -475,6 +480,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 		Capacity: 4 << 20,
 		Extra: map[string]any{
 			"target":     "local",
+			"algorithm":  mockkdf.MockAlgorithmName,
 			"root":       dataRoot,
 			"secret_url": "secrets://keys/datakey",
 		}}
@@ -527,6 +533,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 			{Name: "main", Root: mainDir, VolCapacity: 1 << 30},
 			{Name: "vault", Type: "secretdata", Extra: map[string]any{
 				"target":     "main/videos",
+				"algorithm":  mockkdf.MockAlgorithmName,
 				"secret_url": "secrets://keys/datakey",
 			}},
 		}
@@ -1031,6 +1038,7 @@ func TestSecretdataVolume_PerOwnerDefaultSecrets(t *testing.T) {
 	dataRoot := t.TempDir()
 	sd := volume.Volume{Name: "sd", Type: typ, RootDir: dataRoot, Extra: map[string]any{
 		"target":     "local",
+		"algorithm":  mockkdf.MockAlgorithmName,
 		"root":       dataRoot,
 		"secret_url": "secrets://default-secrets/datakey",
 	}}
@@ -1101,6 +1109,7 @@ func TestSetupSecretBackends_ConfigSecretdata_BackfillFail_BootFail(t *testing.T
 	vault := volume.Volume{Name: "vault", Type: "secretdata", RootDir: dataRoot,
 		Extra: map[string]any{
 			"target":     "local",
+			"algorithm":  mockkdf.MockAlgorithmName,
 			"root":       dataRoot,
 			"secret_url": "secrets://keys/nokey", // 密钥不存在 → 补装解析失败
 		}}
@@ -1143,8 +1152,11 @@ func (reattachWrapper) Build(ctx context.Context, v volume.Volume, src syncpkg.F
 	}
 	// 显式 TempDir 由调用方所有（secretdata 不清理）⇒ 登记给 TestMain 统一清理。
 	testutil.TrackTempDir(tmp)
+	// Algorithm 用 mock 档：本夹具验证「重启二次装配复用既有字节且能解密读回」，与 KDF 档位无关
+	// （真实档覆盖由 pkg/cryptox/shardseal 与 pkg/volume/secretdata 负责）。
 	return secretdata.NewBackend(ctx, v, src, secretdata.Options{
 		Secret: []byte("reattach-fixed-key-material-01"), MetaPadBytes: 4096, TempDir: tmp,
+		Algorithm: mockkdf.MockAlgorithmName,
 	})
 }
 

@@ -36,14 +36,38 @@ import (
 
 const testKDFRealTierFile = "test_kdf_real_tier.tsv"
 
-// testKDFScanDir 是扫描目录（相对 module root）。
-const testKDFScanDir = "pkg/volume/secretdata"
+// testKDFScanDirs 是扫描目录（相对 module root）。
+//
+// 2026-12-03 扩面（第八轮后半）：`cmd/sproxy` 也大量装配 secretdata **卷**（`Type: "secretdata"`
+// ⇒ 经 `secretdataOptionsFromVolume` 解析 `extra.algorithm`）。此前只扫 `pkg/volume/secretdata`，
+// 漏掉装配层：该包真实档下 `TestSetupSecretBackends_ConfigSecretdata_Assembled` 单例 51s
+// （scrypt 占 17% CPU 采样），整包 94s；改用 mock 档后 75s（-21%）。这些用例断言的是
+// 装配/路由/配额/密文落盘（**不含** KDF 档位语义），正是不该付真实 KDF 的那一类。
+var testKDFScanDirs = []kdfScanDirSpec{
+	{dir: "pkg/volume/secretdata", minFiles: 90},
+	{dir: "cmd/sproxy", minFiles: 25},
+}
 
-// testKDFMinFiles / testKDFMinLits 是扫描面下限（防改窄后空转）。
-const (
-	testKDFMinFiles = 20
-	testKDFMinLits  = 8
-)
+// testKDFRequiredDirs 是**必须**出现在 testKDFScanDirs 里的目录。
+//
+// 为什么需要它（实测变异暴露的缺口）：只给 `testKDFScanDirs` 的**每个元素**设文件数下限，
+// 拦不住「把某个目录从清单里整行删掉」——那一层根本没有下限可违反，门禁静默失守。
+// 事实源独立于此清单，删除任何一项都会红。
+var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy"}
+
+// kdfScanDirSpec 是一个扫描目录及其**独立**文件数下限。
+//
+// 为什么必须**逐目录**设下限（而不是只看总数）：实测变异——把 `cmd/sproxy` 从
+// `testKDFScanDirs` 里删掉，总数从 136 掉到 104 仍高于单一全局下限时会**静默变绿**，
+// 而那正是「装配层新增 secretdata 用法不受管」的失效形态。逐目录下限把它拦住。
+type kdfScanDirSpec struct {
+	dir      string
+	minFiles int
+}
+
+// testKDFMinLits 是全仓「无 Algorithm 的 Options 字面量」下限（防正则失效后空转）。
+// 逐目录文件数下限见 testKDFScanDirs。
+const testKDFMinLits = 8
 
 // testKDFFuncRE 提取测试函数（顶层 `func TestX(t *testing.T) {`）。
 var testKDFFuncRE = regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?([A-Za-z0-9_]+)\(`)
@@ -88,7 +112,42 @@ func loadKDFRealTier(t *testing.T) map[string]kdfRealTierEntry {
 // scanKDFTiers 扫描测试文件，返回 (文件数, 缺 Algorithm 且未登记的字面量列表, 源码里出现的已登记函数集合)。
 func scanKDFTiers(t *testing.T, allow map[string]kdfRealTierEntry) (files int, violations []string, seenAllowed map[string]bool) {
 	t.Helper()
-	dir := filepath.Join(moduleRoot(t), testKDFScanDir)
+	// ① 清单完整性：必需目录不得被整体移出扫描面（独立事实源，见 testKDFRequiredDirs）。
+	for _, req := range testKDFRequiredDirs {
+		found := false
+		for _, spec := range testKDFScanDirs {
+			if spec.dir == req {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("R66：必需扫描目录 %q 不在 testKDFScanDirs 里——该层（如装配层装配 secretdata 卷）"+
+				"的用法从此不受门禁管辖，属静默放宽", req)
+		}
+	}
+	seenAllowed = map[string]bool{}
+	for _, spec := range testKDFScanDirs {
+		f, v, seen := scanKDFDir(t, spec.dir, allow)
+		if f < spec.minFiles {
+			t.Fatalf("R66：目录 %s 只扫到 %d 个测试文件（下限 %d）——该目录被移出扫描面或文件被改名，门禁对该层失效",
+				spec.dir, f, spec.minFiles)
+		}
+		files += f
+		violations = append(violations, v...)
+		for k := range seen {
+			seenAllowed[k] = true
+		}
+	}
+	sort.Strings(violations)
+	return files, violations, seenAllowed
+}
+
+// scanKDFDir 扫描单个目录（`<dir>/*_test.go`，不递归子目录），命中/登记按
+// `<目录相对路径>/<文件名>|<函数名>` 作键（与登记表口径一致，见 test_kdf_real_tier.tsv）。
+func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) (files int, violations []string, seenAllowed map[string]bool) {
+	t.Helper()
+	dir := filepath.Join(moduleRoot(t), dirRel)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("读取 %s: %v", dir, err)
@@ -98,6 +157,7 @@ func scanKDFTiers(t *testing.T, allow map[string]kdfRealTierEntry) (files int, v
 		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
 			continue
 		}
+		fileKey := dirRel + "/" + e.Name()
 		files++
 		data, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
 		if rerr != nil {
@@ -129,13 +189,13 @@ func scanKDFTiers(t *testing.T, allow map[string]kdfRealTierEntry) (files int, v
 				if strings.Contains(tail[:close], "Algorithm:") {
 					continue
 				}
-				key := e.Name() + "|" + name
+				key := fileKey + "|" + name
 				if _, ok := allow[key]; ok {
 					seenAllowed[key] = true
 					continue
 				}
 				line := 1 + strings.Count(src[:bodyStart+opt[0]], "\n")
-				violations = append(violations, e.Name()+":"+strconv.Itoa(line)+" "+name)
+				violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name)
 			}
 		}
 	}
@@ -149,11 +209,8 @@ func TestR66_TestKDFTier(t *testing.T) {
 	allow := loadKDFRealTier(t)
 	files, violations, seen := scanKDFTiers(t, allow)
 
-	// ① 扫描面护栏（防目录/正则被改窄后静默变绿）。
-	if files < testKDFMinFiles {
-		t.Fatalf("R66：只扫到 %d 个测试文件（下限 %d）——扫描面被改窄或目录搬迁，门禁失效",
-			files, testKDFMinFiles)
-	}
+	// ① 扫描面护栏（逐目录下限已在 scanKDFTiers 内断言；此处只校验字面量识别数）。
+	_ = files
 	if got := len(seen) + len(violations); got < testKDFMinLits {
 		t.Fatalf("R66：只识别到 %d 处无 Algorithm 的 Options 字面量（下限 %d）——正则失效，门禁失效",
 			got, testKDFMinLits)
@@ -186,21 +243,24 @@ func TestR66_TestKDFTier(t *testing.T) {
 // readAllKDFTestSources 读扫描目录下所有测试文件内容（按文件名索引）。
 func readAllKDFTestSources(t *testing.T) map[string]string {
 	t.Helper()
-	dir := filepath.Join(moduleRoot(t), testKDFScanDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("读取 %s: %v", dir, err)
-	}
 	out := map[string]string{}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
-			continue
+	for _, spec := range testKDFScanDirs {
+		dirRel := spec.dir
+		dir := filepath.Join(moduleRoot(t), dirRel)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("读取 %s: %v", dir, err)
 		}
-		data, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
-		if rerr != nil {
-			t.Fatalf("读取 %s: %v", e.Name(), rerr)
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			data, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
+			if rerr != nil {
+				t.Fatalf("读取 %s: %v", e.Name(), rerr)
+			}
+			out[dirRel+"/"+e.Name()] = string(data)
 		}
-		out[e.Name()] = string(data)
 	}
 	return out
 }

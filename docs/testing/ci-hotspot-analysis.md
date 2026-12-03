@@ -443,3 +443,75 @@ wall 约减 55s。
   优化它对 wall 收益 0；而 test-heavy 只有 189s，却因为它决定 Sonar 起点而完全踩在关键链上。
 - **测 fuzz 必须用 `GOMAXPROCS`/affinity**，`-cpu` 无效；否则会得出"并行 40% 收益"的错误结论。
 - **日志里的「0/sec」不一定是卡死**：Go fuzz 的 minimize 阶段就是这样，先验证再动手。
+
+## 10. test-submodules：装配层也在付真实 KDF（2026-12-03）
+
+改完 §9 后关键路径换到 `test-submodules`（Sonar 的 5 个 needs 里 end 中位 282s，最晚）。
+它的 `go test all sub-modules` 步骤实测 **201s**（job 225s）。
+
+### 10.1 20 个模块的耗时极不均衡（真 4 核 + `-race` + coverprofile）
+
+| 模块 | 耗时 |
+| --- | --- |
+| **cmd/sproxy** | **81–94s** |
+| cmd/sclient | 35s |
+| pkg/tunnel/mesh | 23s |
+| pkg/state/ext/mongo | 18s |
+| pkg/volume/ext/pikpak | 16s |
+| pkg/volume/ext/baidupcs | 14s |
+| 其余 14 个 | 1–12s |
+| 合计（串行） | 276s |
+
+⇒ wall 由「最长模块 + 尾部排队」决定，不是总和。
+
+### 10.2 `SUBMODULE_JOBS` 3 → 6
+
+严格交替 A/B 3 轮（真 4 核，CI 同形）：3 路中位 **116.9s** → 6 路 **110.3s（−5.6%）**，
+逐对 −9.9% / −2.1% / −4.7%；8 路回升（106.8s 但方差更大）⇒ 取 6。
+这 20 个是**独立 go module 进程**（等待型为主），超订阅比欠订阅好。
+
+### 10.3 ★ 主要收益：`cmd/sproxy` 的装配层也在付真实 KDF
+
+`cmd/sproxy` 81–94s 里，单例 `TestSetupSecretBackends_ConfigSecretdata_Assembled` 就占 **51s**，
+CPU 采样显示 **17% 在 scrypt 派生**（`shardseal.DeriveKey`）。
+
+根因与 §6 的 `pkg/volume/secretdata` **完全同族**，但 R66 门禁此前只扫
+`pkg/volume/secretdata` ⇒ **装配层不受管**。这些用例装配 `Type: "secretdata"` 卷来验证
+「装配成功 / 路由可寻址 / 密文落盘 / 配额」，与 KDF 档位无关。
+
+修法（两处，都是既有机制，无新语义）：
+
+1. `cmd/sproxy/main_test.go` 的 `TestMain` 注册 `mockkdf.RegisterMockAlgorithm()`；
+2. 夹具里的 secretdata 卷 `Extra` 加 `"algorithm": mockkdf.MockAlgorithmName`
+   （生产经 `secretdataOptionsFromVolume` 读 `extra.algorithm`，所以**不用改生产代码**）。
+
+**实测（GOMAXPROCS=1 绑 1 核 ⇒ wall ≈ CPU，消除调度噪声）**：
+**162s / 104s → 96s / 68s（CPU 减约 38%）**。4 核交替 A/B 中位 110.9s → 96.9s（−12.6%）。
+
+### 10.4 门禁扩面（R66）——含一个被变异暴露的设计缺口
+
+只把夹具改 mock 而不扩面，等于**留下装配层这个后门**。扩面时踩到并修掉两个问题：
+
+1. **键口径变了**：登记表原本是 `<文件名>	<函数>`，扩到多目录后必须带**目录前缀**
+   （`pkg/volume/secretdata/xxx_test.go`），否则同名文件会撞键 —— 登记表已整体加前缀。
+2. **★ 只设「逐目录下限」拦不住「整行删掉某目录」**：第一版我给每个目录单独设
+   `minFiles`，但把 `cmd/sproxy` 整行从清单删掉时，那一层**没有下限可违反** ⇒ 门禁静默变绿
+   （实测变异确认）。修法是加**独立事实源** `testKDFRequiredDirs`：必需目录不得缺席。
+
+变异 4/4 命中：
+
+| 变异 | 结果 |
+| --- | --- |
+| 删掉 `cmd/sproxy` 整行 | 红（必需扫描目录缺失） |
+| 清掉夹具的 `Algorithm:` | 红（漏检该处） |
+| 登记表改成不存在的函数 | 红（陈旧登记） |
+| 去掉 `TestMain` 的 mock 注册 | 红（算法未注册 / 用例失败） |
+
+### 10.5 通用教训
+
+- **「同一问题在别的层重复出现」要主动去找**：§6 修的是包内测试，§10 是装配层——
+  同一个 `Options` 语义、同一个门禁盲区，只不过扫描面写死了一个目录。
+- **门禁的「扫描面下限」要能拦住「整个层消失」**：逐元素下限只能防「元素被改窄」，
+  防不了「元素被删」。需要独立清单 + 集合差异断言。
+- **测 CPU 类收益用 `GOMAXPROCS=1` 绑单核**：wall ≈ CPU，噪声从 ±20% 降到 ±5%，
+  4 核下的交替 A/B 会被调度方差淹没（本轮 A/B 单对差异 +21.7% / −18.9% / −22.8% 就是例证）。
