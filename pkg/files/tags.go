@@ -20,6 +20,7 @@ package files
 // store 写失败 → 500 且索引不更新（索引只是缓存，下次构建以 store 为准）。
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -122,6 +124,79 @@ func legacyTagsStoreRel(rel string) string {
 // maxTagsFileBytes 是标签文件读取上界（防注入超大 JSON 的 OOM；标签本身有 ≤20×32 字符
 // 的校验上限，1MiB 已远超正常体量）。超限 = 视为损坏 → 与「未打标」同语义。
 const maxTagsFileBytes = 1 << 20
+
+// tagsFor 读取某文件的标签（**生产路径唯一入口**）：`meta.Tags` 优先，回落独立 `.tags` 文件。
+//
+// 分工（2026-12 用户裁定：tags 与 meta 同源）：
+//   - policy 支持 `MetaTagsUpdater` 且 meta 存在 ⇒ 从 `FileMeta.Tags` 读（一次读）；
+//   - 否则（测试替身未实现 / 只读卷 / 外部卷过渡期 / meta 缺失）⇒ 回落 `.tags` 文件；
+//   - **惰性迁移**：命中 `.tags` 而 meta 可用时，写回 meta 并删旧文件（best-effort）。
+//
+// 为什么不直接改 loadTagsFromStore 的签名：它是包级函数、测试大量直接调用（读 `.tags`
+// 的语义），保留它作为"回落实现"，由本方法决定优先级。
+func (s *Service) tagsFor(owner string, tnt *storage.Tenant, rel string) []string {
+	if tnt == nil || tnt.Root() == nil {
+		return nil
+	}
+	upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta)
+	if ok && upd != nil {
+		if tags, err := readMetaTags(s.rt.fileMeta, tnt, rel); err == nil && len(tags) > 0 {
+			return tags
+		}
+	}
+	legacy := loadTagsFromStore(tnt, rel)
+	if len(legacy) == 0 || !ok || upd == nil {
+		return legacy
+	}
+	// 惰性迁移：meta 可用 ⇒ 把存量 `.tags` 搬进 meta，成功后删旧文件。
+	if err := upd.UpdateMetaTags(context.Background(), owner, tnt.Root(), userRelKey(rel), legacy); err == nil {
+		_ = tnt.Root().Remove(tagsStoreRel(rel))
+	}
+	return legacy
+}
+
+// setTagsFor 写入某文件的标签（**生产路径唯一入口**）：meta 优先，不支持/无基线时回落 `.tags`。
+func (s *Service) setTagsFor(owner string, tnt *storage.Tenant, rel string, tags []string) error {
+	if tnt == nil || tnt.Root() == nil {
+		return errors.New("标签存储路径派生失败")
+	}
+	if upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta); ok && upd != nil {
+		err := upd.UpdateMetaTags(context.Background(), owner, tnt.Root(), userRelKey(rel), tags)
+		if err == nil {
+			// 迁移完成：清掉可能残留的独立文件（防两份数据并存）。
+			_ = tnt.Root().Remove(tagsStoreRel(rel))
+			return nil
+		}
+		if !errors.Is(err, ErrMetaUnavailable) {
+			return err // 真失败（损坏/配额/IO）：不回落，避免"一半在 meta 一半在文件"
+		}
+	}
+	return saveTagsToStore(tnt, rel, tags)
+}
+
+// userRelKey 把纯用户 rel 转成 meta 键空间（含 `user/` 前缀）。
+func userRelKey(rel string) string {
+	if strings.HasPrefix(rel, "user/") {
+		return rel
+	}
+	return "user/" + rel
+}
+
+// readMetaTags 从 meta sidecar 读 Tags（policy 未装配 / meta 缺失 ⇒ 错误）。
+func readMetaTags(p FileMetaPolicy, tnt *storage.Tenant, rel string) ([]string, error) {
+	if p == nil || tnt == nil || tnt.Root() == nil {
+		return nil, ErrMetaUnavailable
+	}
+	raw, err := p.ReadMetaRaw(context.Background(), tnt.Root(), meta.MetaPath(userRelKey(rel)))
+	if err != nil {
+		return nil, err
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil {
+		return nil, uerr
+	}
+	return fm.Tags, nil
+}
 
 // loadTagsFromStore 读取某文件的标签（缺失/损坏 → nil，与「未打标」同语义）。
 func loadTagsFromStore(t *storage.Tenant, rel string) []string {
@@ -293,7 +368,7 @@ func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []stri
 // store 合并。
 func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, keys, normTags []string) error {
 	for _, key := range keys {
-		if err := saveTagsToStore(tnt, key, normTags); err != nil {
+		if err := s.setTagsFor(owner, tnt, key, normTags); err != nil {
 			return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
 		}
 	}
