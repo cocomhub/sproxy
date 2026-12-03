@@ -63,6 +63,21 @@ const (
 	//
 	// 登记约定：`Volume`=卷名、**`Path`=卷内 rel**（稳定，重复上报合并为一条）。
 	KindBlobPendingVerify Kind = "blob_pending_verify"
+	// KindBlobReadFailed **读取时**发现存储数据不可解密/不可读（缓存失效并回源重试后仍失败）
+	// ——**不可自动重试**，直接 `needs_human`。
+	//
+	// 为什么需要（2026-12-04 真实数据）：WSL 部署实例 3 天日志里
+	// `打开文件失败 … 解密 blocklet 失败: message authentication failed` 出现 **138 次**，
+	// 「已失效该对象缓存，回源重试一次」之后**仍然失败** ⇒ 文件永久不可读，而当时**只有一行
+	// ERROR 日志**：用户在 `/api/issues` 看不到、也无收敛路径（与 `blob_pending_verify` 的
+	// 「绝不静默」纪律冲突）。
+	//
+	// 为什么 retryable=false：MAC 校验失败是**确定性**的——磁盘上的密文/密钥不匹配，重试必然
+	// 复现同一结果（自动重试只会制造假进展）。修复只能**从源重传**（本地副本可由上传清单 /
+	// blob 对账记录定位）。
+	//
+	// 登记约定：`Volume`=卷名、**`Path`=卷内 rel**（稳定 ⇒ 同一文件重复读取只累加 Occurrences）。
+	KindBlobReadFailed Kind = "blob_read_failed"
 	// KindCloudDownloadFailed 云端下载任务失败（源不可达/限流/内容不一致等）——**可自动重试**。
 	//
 	// 为什么需要（2026-11-21 实测）：任务失败后仅留一条日志，且默认 1h 即被清理 ⇒

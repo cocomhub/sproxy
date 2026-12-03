@@ -44,7 +44,7 @@ func TestWithCacheInvalidateRetry_NoInvalidatorReturnsOrig(t *testing.T) {
 	t.Parallel()
 	orig := errors.New("decrypt failed")
 	called := false
-	got, ok, err := withCacheInvalidateRetry(context.Background(), "s/x", nil, func() ([]byte, error) {
+	got, ok, err := (&SecretdataFS{}).withCacheInvalidateRetry(context.Background(), "s/x", nil, func() ([]byte, error) {
 		called = true
 		return nil, nil
 	}, orig)
@@ -62,7 +62,7 @@ func TestWithCacheInvalidateRetry_InvalidateFailsSkipsRetry(t *testing.T) {
 	inv := &recordingInvalidator{failErr: errors.New("pool err")}
 	orig := errors.New("decrypt failed")
 	called := false
-	_, ok, err := withCacheInvalidateRetry(context.Background(), "s/x", inv, func() ([]byte, error) {
+	_, ok, err := (&SecretdataFS{}).withCacheInvalidateRetry(context.Background(), "s/x", inv, func() ([]byte, error) {
 		called = true
 		return []byte("ok"), nil
 	}, orig)
@@ -82,7 +82,7 @@ func TestWithCacheInvalidateRetry_RetrySucceeds(t *testing.T) {
 	t.Parallel()
 	inv := &recordingInvalidator{}
 	want := []byte("fresh-from-remote")
-	got, ok, err := withCacheInvalidateRetry(context.Background(), "s/y", inv, func() ([]byte, error) {
+	got, ok, err := (&SecretdataFS{}).withCacheInvalidateRetry(context.Background(), "s/y", inv, func() ([]byte, error) {
 		return want, nil
 	}, errors.New("decrypt failed"))
 	if err != nil || !ok {
@@ -102,7 +102,7 @@ func TestWithCacheInvalidateRetry_RetryFailsReturnsRetryErr(t *testing.T) {
 	inv := &recordingInvalidator{}
 	orig := errors.New("decrypt failed (cached)")
 	retryErr := errors.New("decrypt failed (remote)")
-	_, ok, err := withCacheInvalidateRetry(context.Background(), "s/z", inv, func() ([]byte, error) {
+	_, ok, err := (&SecretdataFS{}).withCacheInvalidateRetry(context.Background(), "s/z", inv, func() ([]byte, error) {
 		return nil, retryErr
 	}, orig)
 	if !ok || !errors.Is(err, retryErr) {
@@ -118,7 +118,7 @@ func TestWithCacheInvalidateRetry_RetryUnavailableReturnsOrig(t *testing.T) {
 	t.Parallel()
 	inv := &recordingInvalidator{}
 	orig := errors.New("decrypt failed")
-	_, ok, err := withCacheInvalidateRetry(context.Background(), "s/w", inv, func() ([]byte, error) {
+	_, ok, err := (&SecretdataFS{}).withCacheInvalidateRetry(context.Background(), "s/w", inv, func() ([]byte, error) {
 		return nil, errCacheRetryUnavailable
 	}, orig)
 	if !ok || !errors.Is(err, orig) {

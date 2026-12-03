@@ -388,7 +388,7 @@ func (s *SecretdataFS) readChunkRangeBySegments(ctx context.Context, rr syncpkg.
 	}
 	// 解密失败 ⇒ 让下游缓存失效并重试一次（2026-12-03）：缓存是加速层，其密文窗口损坏
 	// 应表现为 miss（回源重取），而不是让读永久失败。判定权在卷层（它知道密文边界）。
-	return withCacheInvalidateRetry(ctx, segPath, syncpkg.AssertCacheInvalidator(s.inner),
+	return s.withCacheInvalidateRetry(ctx, segPath, syncpkg.AssertCacheInvalidator(s.inner),
 		func() ([]byte, error) {
 			fr2, ok2, err2 := s.segmentSpanFetch(ctx, rr, segPath, o, offset, end, targets)
 			if err2 != nil || !ok2 {
@@ -411,9 +411,11 @@ var errCacheRetryUnavailable = errors.New("secretdata: 缓存失效后重试不�
 //   - inv 失效失败 ⇒ 返回原错误（不重试：重试必然再命中同一坏条目）；
 //   - inv 失效成功 ⇒ 重试一次；成功即返回；失败返回重试的错误（真损坏）；
 //   - 重试不可用（拉取失败）⇒ 返回原错误。
-func withCacheInvalidateRetry(ctx context.Context, rel string, inv syncpkg.CacheInvalidator,
-	retry func() ([]byte, error), origErr error) ([]byte, bool, error) {
+func (s *SecretdataFS) withCacheInvalidateRetry(ctx context.Context, rel string,
+	inv syncpkg.CacheInvalidator, retry func() ([]byte, error), origErr error) ([]byte, bool, error) {
 	if inv == nil {
+		// 无缓存层 ⇒ 失败直接来自存储数据（确定性 MAC 失败）⇒ 同样必须登记。
+		s.reportReadFailure(rel, origErr)
 		return nil, true, origErr
 	}
 	if ierr := inv.InvalidateCachedObject(ctx, rel); ierr != nil {
@@ -429,9 +431,32 @@ func withCacheInvalidateRetry(ctx context.Context, rel string, inv syncpkg.Cache
 		if errors.Is(rerr, errCacheRetryUnavailable) {
 			return nil, true, origErr
 		}
+		// 失效缓存后仍解密失败 ⇒ **存储数据本身不可解密**（确定性）⇒ 登记事项。
+		s.reportReadFailure(rel, rerr)
 		return nil, true, rerr
 	}
 	return out, true, nil
+}
+
+// reportReadFailure 把「确定性读取解密失败」登记为事项（`blob_read_failed`，retryable=false）。
+//
+// 为什么必须登记（2026-12-04 真实数据）：WSL 部署实例 3 天日志里 `打开文件失败 … message
+// authentication failed` 出现 **138 次**，其中「失效缓存后回源重试」仍失败 ⇒ 文件**永久不可读**，
+// 而当时**只有一行 ERROR 日志**：用户在 `/api/issues` 看不到、也无收敛路径。本方法与
+// `blob_pending_verify` 同一纪律（**绝不静默**），区别是：MAC 失败是**确定性**的，
+// 自动重试必然复现同一结果 ⇒ 直接 `needs_human`（修复只能从源重传）。
+func (s *SecretdataFS) reportReadFailure(rel string, err error) {
+	detail := "读取解密失败（缓存失效重试后仍失败）：" + errString(err) +
+		" ⇒ 该文件当前不可读；确定性 MAC 失败无法靠重试修复，需从源重传（可用上传清单/本地副本定位）"
+	s.reportStorageIssue(issueKindBlobReadFailed, rel, detail, false)
+}
+
+// errString 避免 nil 错误被格式化成 "<nil>"（"nil" 会在事项详情里造成误导）。
+func errString(err error) string {
+	if err == nil {
+		return "unknown"
+	}
+	return err.Error()
 }
 
 // segmentSpanFetch 校验块内 salt 并拉取目标 blocklet 覆盖的合并密文区间（含跨度对齐），
