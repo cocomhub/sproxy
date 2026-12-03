@@ -35,9 +35,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
 // WriteFileInput 是上传（写文件）的领域入参。**不含任何 HTTP 类型**：`Mtime` 由调用方从
@@ -248,6 +250,62 @@ func feedChecksumRewindable(src io.Reader, hasher io.Writer) (io.Reader, error) 
 // writeExternalSettle 外部卷整流写入（2026-10-05 用户裁定：普通上传进外部卷）：
 // MakeDir + WriteFile + 流式哈希 + SHA-256 比对（不符删回 400）+ 双账本结算。
 // 无原子写/去重/版本/台账——外部卷是远程后端，这些本地 inode 语义天然不适用。
+// writeExternalMetaSidecar 在外部卷写入成功后写同卷侧车 meta。
+//
+// 为什么必须写（用户裁定 2026-12）：外部卷的文件必须自带元数据，否则「文件在远端、
+// meta/tags 只在服务器本地」⇒ 本地数据丢失/迁移后元数据即失效。
+//
+// **原子性（用户强制要求）**：绝不直接覆盖目标路径——统一经 `pkg/volume/metastore`
+// （写 `<base>.<nano>.tmp` → 校验 → `Rename` 覆盖；失败清理临时名）。与本地卷
+// `atomicWriteMeta` 同语义：**中断绝不破坏既有 meta**。
+//
+// **校验后替换（用户强制要求）**：提交前先 `meta.Validate` + `Unmarshal` 自检落盘字节，
+// 只有确认是**合法 meta** 才 Rename；否则清理临时文件、保留旧 meta 不动。
+//
+// sink 不暴露 FS（无 Rename 能力）⇒ **跳过并 Warn**，绝不退化为非原子直写。
+func (s *Service) writeExternalMetaSidecar(ctx context.Context, logger *slog.Logger, sink UploadSink,
+	rel, checksum string, size, mtime int64) {
+	if sink == nil || checksum == "" {
+		return
+	}
+	fsSink, ok := AssertUploadSinkFS(sink)
+	if !ok || fsSink.MetaFS() == nil {
+		logger.WarnContext(ctx, "外部卷 sink 未暴露 FS（无原子 Rename），跳过 meta 写入", "file_name", rel)
+		return
+	}
+	fm := meta.NewSingleChunk(size, strings.ToLower(checksum), formatMetaTime(mtime), "", nil)
+	if verr := meta.Validate(fm); verr != nil {
+		logger.WarnContext(ctx, "外部卷 meta 校验失败（跳过，不写非法数据）", "file_name", rel, "error", verr.Error())
+		return
+	}
+	data, merr := meta.Marshal(fm)
+	if merr != nil {
+		logger.WarnContext(ctx, "外部卷 meta 序列化失败（跳过）", "file_name", rel, "error", merr.Error())
+		return
+	}
+	if _, uerr := meta.Unmarshal(data); uerr != nil {
+		logger.WarnContext(ctx, "外部卷 meta 字节自检失败（跳过）", "file_name", rel, "error", uerr.Error())
+		return
+	}
+	// 用 **raw 模式** + `meta.MetaPath`：路径派生权威只有一处（`user/` 桶 → `meta/` 桶），
+	// 与本地卷 sidecar 完全同一落点；`NewFSStore(prefix)` 会拼成 `meta/user/...` 而非
+	// `meta/...`（实测踩到）。
+	mrel := meta.MetaPath(rel)
+	store := metastore.NewFSStoreRaw(fsSink.MetaFS())
+	if werr := store.Write(ctx, mrel, data); werr != nil {
+		logger.WarnContext(ctx, "外部卷 meta 原子写入失败（已清理临时文件，旧 meta 保持不变）",
+			"meta", mrel, "error", werr.Error())
+	}
+}
+
+// formatMetaTime 把 UnixNano 转成 meta 的时间字符串（RFC3339Nano UTC；<=0 = 未知 → 空）。
+func formatMetaTime(nano int64) string {
+	if nano <= 0 {
+		return ""
+	}
+	return time.Unix(0, nano).UTC().Format(time.RFC3339Nano)
+}
+
 func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, a externalWriteArgs) (WriteFileResult, error) {
 	// 外部卷/secretdata 写面与本地卷对齐：随上传 meta_extra 经 ctx 透传，由卷装饰器
 	// （trusted.Wrap / secretdata）合并进 FileMeta.Extra。普通 multipart 上传走本函数
@@ -293,6 +351,11 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	if mr := s.rt.metricsRecorder(); mr != nil {
 		mr.RecordUpload(a.input.ClientSize)
 	}
+	// **meta 跟随数据**（2026-12 用户裁定）：外部卷上传成功后同卷写侧车 meta，
+	// 否则文件在远端而元数据只在服务器本地 ⇒ 本地数据清理/重建后元数据（含标签）即丢失。
+	// 复用上面**已算好的整文件 SHA-256**（单块 meta，零额外哈希）；失败只 Warn
+	// （读侧缺 meta 会退化为"不校验"，不影响文件可用性）。
+	s.writeExternalMetaSidecar(ctx, logger, a.route.Sink, a.rel, serverChecksum, a.input.ClientSize, a.input.Mtime)
 	logger.DebugContext(ctx, "外部卷上传成功", "file_name", a.remotePath, "size", a.input.ClientSize, "elapsed", time.Since(start))
 	return WriteFileResult{Checksum: serverChecksum, Size: a.input.ClientSize, Message: "文件上传成功"}, nil
 }

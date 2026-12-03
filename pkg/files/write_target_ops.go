@@ -413,6 +413,9 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	if mr := s.rt.metricsRecorder(); mr != nil {
 		mr.RecordUpload(input.ClientSize)
 	}
+	// **meta 跟随数据**（2026-12 用户裁定）：见 writeExternalMetaSidecar 的说明。
+	// 本路径覆盖分块完成 / DAV / S3 等经统一内核写外部卷的场景。
+	s.writeExternalMetaSidecar(ctx, logger, route.Sink, rel, serverChecksum, input.ClientSize, input.Mtime)
 	logger.DebugContext(ctx, "外部卷写入成功", "file_name", remotePath, "size", input.ClientSize, "elapsed", time.Since(start))
 	return WriteTargetResult{VolumeName: route.VolumeName, Checksum: serverChecksum, Size: input.ClientSize,
 		Message: fmt.Sprintf("文件写入成功, size: %d", input.ClientSize)}, nil

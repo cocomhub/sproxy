@@ -37,6 +37,7 @@
 
 | 能力 | 提供方（唯一实现） | 关键 API | 约定 / 用法 |
 | --- | --- | --- | --- |
+| 外部卷 sidecar meta 原子写（UploadSink 的可选 FS 能力） | `pkg/files`（`UploadSinkFS` 可选能力）+ 装配层（`externalUploadSink`） | `AssertUploadSinkFS` / `MetaFS() syncpkg.FS` | **可选能力**：`UploadSink` 的四个方法（MakeDir/WriteFile/Stat/Remove）**不足以原子写**；暴露底层 FS 后由 `pkg/volume/metastore` 做 tmp→rename 覆盖（**中断绝不破坏既有 meta**）。不暴露 FS 的 sink ⇒ **跳过 meta 写入并 Warn**，绝不退化为直接覆盖目标路径。 |
 | 卷 meta 原子读写（任意 FS，含只读卷降级） | `pkg/volume/metastore` | `Store`（`Read`/`Write`/`Delete`，**字节级**）/ `NewFSStore(fs, prefix)` | **volume 层业务逻辑**（不改 `sync.FS` 原语）：写 `<base>.<nano>.tmp` → `Rename` 覆盖 ⇒ 中间态对读者不可见；只读卷（pikpak 无 `WriteFile`、cluster `Rename`/`Delete` 只读）由调用方传**默认卷** FS 即得「meta 落本地」降级，**无需第二套实现**。接口只搬字节 ⇒ 不依赖 `pkg/files`（避免成环）。 |
 | 文件标签并入 meta（tags 与 meta 同源） | `pkg/files`（`MetaTagsUpdater` 可选能力）+ `pkg/server`（`filesMetaPolicy`） | `AssertMetaTagsUpdater` / `UpdateMetaTags` | **可选能力**（不扩 `FileMetaPolicy` 主接口，避免破坏测试替身）：打标 = 读 meta → 改 `FileMeta.Tags` → 原子写（复用 `writeMetaBlob` 的 tmp→rename + meta 桶配额）；meta 缺失 ⇒ `ErrMetaUnavailable`（拒绝凭空造，`Validate` 要求 `TotalSHA256`/`ChunkSize`）。不支持 ⇒ 调用方回落独立 `.tags` 文件（只读卷/外部卷过渡期）。 |
 | 文件系统读写（本地/外部/加密/远端统一） | `pkg/sync` | `FS`：`ListDir`/`Stat`/`OpenRead`/`WriteFile`/`Rename`/`Delete`/`MakeDir` | 卷层的 `volume.Volume.FS()` 就是这个接口；**换目的地只换 FS** |

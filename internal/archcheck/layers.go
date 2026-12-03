@@ -35,7 +35,8 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/matchrule": true,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
 	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
-	"github.com/cocomhub/sproxy/pkg/volume/cache": true,
+	"github.com/cocomhub/sproxy/pkg/volume/cache":     true,
+	"github.com/cocomhub/sproxy/pkg/volume/metastore": true,
 	// secretdata 分块规则引擎（2026-11-26）：Rule/Policy 用户面形状 + Compiled 预编译快照。
 	// 只依赖 shardseal(L0) + units/sizex(L0) + matchrule(L0) ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": true,
@@ -157,6 +158,9 @@ var Levels = map[string]int{
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：pkg/* 依赖为 pkg/storage、pkg/volume、
 	// pkg/matchrule（均 G0）⇒ G0；设计规定仅消费 pkg/sync/units/sizex/waitq 等高/低层 G0 能力。
 	"github.com/cocomhub/sproxy/pkg/volume/cache": 0,
+	// 卷 meta 原子读写（2026-12，S1）：只依赖 pkg/sync（G0）⇒ G0。
+	// 是 volume 层业务逻辑（不是 fs 原语），供 files 域与装配层写侧车 meta。
+	"github.com/cocomhub/sproxy/pkg/volume/metastore": 0,
 	// 分块加密算法包（实测只依赖 pkg/plugin ⇒ G0）；分块规则引擎在其上 ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal":        0,
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy": 1,

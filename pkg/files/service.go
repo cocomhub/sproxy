@@ -169,6 +169,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -424,6 +425,26 @@ type UploadSink interface {
 	Stat(ctx context.Context, path string) (size int64, exists bool, err error)
 	// Remove 删除路径（checksum 校验失败清理用）。
 	Remove(ctx context.Context, path string) error
+}
+
+// UploadSinkFS 是 `UploadSink` 的**可选能力**：暴露底层 `sync.FS`，使侧车 meta 能经
+// `pkg/volume/metastore` 做**原子替换**（写 `<base>.<nano>.tmp` → Rename 覆盖）。
+//
+// 为什么必须可选：`UploadSink` 的四个方法（MakeDir/WriteFile/Stat/Remove）不足以原子写；
+// 而外部卷后端（baidupcs/s3）本身都有 `Rename`，只是这个窄接口没暴露。不暴露 FS 的替身
+// （测试 mock、确实无原子能力的后端）⇒ 调用方**跳过 meta 写入**并 Warn，
+// **绝不退化为"直接覆盖目标路径"**（中断会留下半成品，破坏原始 meta）。
+type UploadSinkFS interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
+	MetaFS() syncpkg.FS
+}
+
+// AssertUploadSinkFS 查询 sink 是否支持原子 meta 写。
+func AssertUploadSinkFS(s UploadSink) (UploadSinkFS, bool) {
+	if s == nil {
+		return nil, false
+	}
+	v, ok := s.(UploadSinkFS)
+	return v, ok
 }
 
 // UploadRoute 是 `RouteUpload` 的结果：目标卷租户 + owner 全局 Scope 预留 + 卷容量池预留
