@@ -75,14 +75,8 @@
       "include-component-in-tag": false,
       "extra-files": [
         {
-          "type": "yaml",
-          "path": "deploy/sproxy-helm/Chart.yaml",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "yaml",
-          "path": "deploy/sproxy-helm/Chart.yaml",
-          "jsonpath": "$.appVersion"
+          "type": "generic",
+          "path": "deploy/sproxy-helm/Chart.yaml"
         }
       ]
     }
