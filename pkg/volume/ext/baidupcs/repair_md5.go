@@ -19,7 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"sync"
+
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 )
 
 // RepairMD5Options 是存量 md5 修复的选项（零值即安全默认）。
@@ -156,16 +159,55 @@ func (s *Storage) RepairOne(ctx context.Context, key string) error {
 	return fmt.Errorf("修复后远端 md5 仍不可靠")
 }
 
-// filterUnreliable 只保留「远端 md5 不可靠」的文件条目（目录/可靠对象排除）。
+// filterUnreliable 只保留「远端 md5 不可靠」的 **sproxy blob** 条目。
+//
+// 三条过滤（缺一不可）：
+//  1. 非目录；
+//  2. `MD5Unreliable`（百度标了「(可能不正确)」）；
+//  3. **名字必须是 sproxy 的 blob 形态**（`isSproxyBlobName`）。
+//
+// 第 3 条不是洁癖，是安全边界（2026-12-03 WSL 真实 baidu 卷实测遗漏）：
+// 用户网盘上有大量**人类命名**的普通文件，百度对它们同样标 `(可能不正确)`。若不按名字过滤，
+// 这些文件会被登记成 `blob_md5_unconverged`，而执行器 `RepairOne` 会
+// **读回整个文件 → 同名覆盖重传** —— 实测该卷上有 1.82GB / 456MB / 4.57GB 三个这样的文件
+// ⇒ 一次「修复」= 6.8GB 下载 + 6.8GB 上传，并且**改写用户数据**（sproxy 本不该碰）。
 func filterUnreliable(objs []ObjectMeta) []ObjectMeta {
 	out := make([]ObjectMeta, 0, len(objs))
 	for _, o := range objs {
-		if o.IsDir || !o.MD5Unreliable {
+		if o.IsDir || !o.MD5Unreliable || !isSproxyBlobName(path.Base(o.Key)) {
 			continue
 		}
 		out = append(out, o)
 	}
 	return out
+}
+
+// isSproxyBlobName 报告 name（**basename**，不含目录）是否是 sproxy 写入的 blob 文件名。
+//
+// 注意入参必须是 basename：`ObjectMeta.Key` 是**完整远端路径**（`ListWithMD5` 用
+// `path.Join(remotePath, name)` 拼），直接对 Key 判形态会因含 `/` 恒不匹配。
+//
+// 判据与 `shardseal.SplitRandSegments` 同源（**单一事实源**：只看长度映射，不复制字符集常量）：
+// blob 名 = 27 字符 core + 8–16 字符随机段 ⇒ 长度 35–43，且全为 base64url 字符
+// （`[A-Za-z0-9_-]`，无填充）。
+//
+// 为什么还要查字符集：仅长度判据会把「48 位 hex 备份文件名」之类的用户文件也算进来，
+// 虽然概率低，但一旦命中就是"改写用户数据"。字符集判据把误判面压到可忽略。
+func isSproxyBlobName(name string) bool {
+	// 1) 长度必须在 blob 合法区间（SplitRandSegments 对该区间之外的输入返回错误）。
+	if _, err := shardseal.SplitRandSegments(name); err != nil {
+		return false
+	}
+	// 2) 字符集必须落在 base64url（无填充）。
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // repairAll 并发执行修复并汇总到 rep（拆出以控 gocognit）。

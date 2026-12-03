@@ -229,14 +229,31 @@ func (f *repairFakeAdapter) Meta(ctx context.Context, remotePath string) (*Objec
 	}, nil
 }
 
+// testBlobName 生成一个**合法的 sproxy blob 文件名**（35–43 字符 base64url）。
+//
+// 为什么测试夹具必须用合法形态（2026-12-03）：`filterUnreliable` 现在按 blob 形态过滤
+// （防把用户的人类命名文件当 blob 读回重传）。夹具若用 `"a"` / `"good"` 这类短名，
+// 会被正确拒绝 ⇒ 用例测的是「夹具不合法」而不是被测逻辑。
+func testBlobName(seed int) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 0, 39)
+	b = append(b, 'A', 'A', 'A') // 固定前缀，便于识别
+	n := seed
+	for len(b) < 39 {
+		b = append(b, alphabet[n%len(alphabet)])
+		n = n/len(alphabet) + 7 // 简单打散，保证不同 seed 得到不同名字
+	}
+	return string(b)
+}
+
 // TestRepairUnreliableMD5_FixesAllBadBlobs 锁定核心行为：
 // 只处理「md5 不可靠」的对象，重传后清掉标志，可靠对象不被动。
 func TestRepairUnreliableMD5_FixesAllBadBlobs(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	bad1 := f.addFile("/baidu/c/a", "blob1", []byte("content-1"), true)
-	bad2 := f.addFile("/baidu/c/a", "blob2", []byte("content-2"), true)
-	good := f.addFile("/baidu/c/b", "blob3", []byte("content-3"), false)
+	bad1 := f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("content-1"), true)
+	bad2 := f.addFile("/baidu/c/a", "BAAPPavSQrBEbBvUjs5oAATpbMyUyhuZhRyN", []byte("content-2"), true)
+	good := f.addFile("/baidu/c/b", "CCCDEFxhpbiF4J8yANWcMMpaiBJ2ttkfkQqRsE", []byte("content-3"), false)
 
 	s := newTestStorage(t, f)
 	rep, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/"})
@@ -267,7 +284,7 @@ func TestRepairUnreliableMD5_FixesAllBadBlobs(t *testing.T) {
 func TestRepairUnreliableMD5_RetriesTwice(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	p := f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
+	p := f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("x"), true)
 	f.reliableAfter[p] = 1 // 第 1 次后仍不可靠
 
 	s := newTestStorage(t, f)
@@ -287,7 +304,7 @@ func TestRepairUnreliableMD5_RetriesTwice(t *testing.T) {
 func TestRepairUnreliableMD5_DryRunDoesNotUpload(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	p := f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
+	p := f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("x"), true)
 
 	s := newTestStorage(t, f)
 	rep, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/", DryRun: true})
@@ -307,8 +324,8 @@ func TestRepairUnreliableMD5_DryRunDoesNotUpload(t *testing.T) {
 func TestRepairUnreliableMD5_DownloadFailureDoesNotAbort(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	bad1 := f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
-	bad2 := f.addFile("/baidu/c/a", "blob2", []byte("y"), true)
+	bad1 := f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("x"), true)
+	bad2 := f.addFile("/baidu/c/a", "BAAPPavSQrBEbBvUjs5oAATpbMyUyhuZhRyN", []byte("y"), true)
 	f.downloadErr[bad1] = errors.New("dlink 不可用")
 
 	s := newTestStorage(t, f)
@@ -330,7 +347,7 @@ func TestRepairUnreliableMD5_LimitForBatching(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
 	for i := range 5 {
-		f.addFile("/baidu/c/a", string(rune('a'+i)), []byte{byte(i)}, true)
+		f.addFile("/baidu/c/a", testBlobName(i), []byte{byte(i)}, true)
 	}
 	s := newTestStorage(t, f)
 	rep, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/", Limit: 2})
@@ -347,7 +364,7 @@ func TestRepairUnreliableMD5_LimitForBatching(t *testing.T) {
 func TestRepairUnreliableMD5_Idempotent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
+	f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("x"), true)
 	s := newTestStorage(t, f)
 	if _, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/"}); err != nil {
 		t.Fatalf("首次: %v", err)
@@ -370,7 +387,7 @@ func TestRepairUnreliableMD5_CorrectnessGuardedBySameNameOverwrite(t *testing.T)
 	t.Parallel()
 	f := newRepairFake()
 	payload := []byte("blob-content-must-not-change")
-	p := f.addFile("/baidu/c/a", "AAAcontenthash", payload, true)
+	p := f.addFile("/baidu/c/a", "AAAcontenthashBBBDEFxhpbiF4J8yANWcMMpaiB", payload, true)
 
 	s := newTestStorage(t, f)
 	if _, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/"}); err != nil {
@@ -424,7 +441,7 @@ func TestMergeExactSizes_KeepsMD5Unreliable(t *testing.T) {
 func TestRepairUnreliableMD5_UsesListWithMD5(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	f.addFile("/baidu/c/a", "blob1", []byte("x"), true)
+	f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("x"), true)
 
 	s := newTestStorage(t, f)
 	if _, err := s.RepairUnreliableMD5(context.Background(), RepairMD5Options{Prefix: "/"}); err != nil {
@@ -440,9 +457,9 @@ func TestRepairUnreliableMD5_UsesListWithMD5(t *testing.T) {
 func TestScanUnreliableMD5_ReturnsOnlyBad(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	bad1 := f.addFile("/baidu/c/a", "bad1", []byte("x"), true)
-	bad2 := f.addFile("/baidu/c/b", "bad2", []byte("y"), true)
-	good := f.addFile("/baidu/c/a", "good", []byte("z"), false)
+	bad1 := f.addFile("/baidu/c/a", testBlobName(11), []byte("x"), true)
+	bad2 := f.addFile("/baidu/c/b", testBlobName(12), []byte("y"), true)
+	good := f.addFile("/baidu/c/a", testBlobName(13), []byte("z"), false)
 
 	s := newTestStorage(t, f)
 	keys, err := s.ScanUnreliableMD5(context.Background(), "/")
@@ -471,7 +488,7 @@ func TestScanUnreliableMD5_ReturnsOnlyBad(t *testing.T) {
 func TestRepairOne_WorksWithoutLocalCopy(t *testing.T) {
 	t.Parallel()
 	f := newRepairFake()
-	p := f.addFile("/baidu/c/a", "blob1", []byte("content"), true)
+	p := f.addFile("/baidu/c/a", "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD", []byte("content"), true)
 
 	s := newTestStorage(t, f)
 	if err := s.RepairOne(context.Background(), strings.TrimPrefix(p, "/baidu/")); err != nil {
@@ -482,5 +499,46 @@ func TestRepairOne_WorksWithoutLocalCopy(t *testing.T) {
 	}
 	if string(f.fileData(p)) != "content" {
 		t.Fatalf("内容不得改变，got %q", f.fileData(p))
+	}
+}
+
+// TestFilterUnreliable_OnlySproxyBlobs 存量扫描**只登记 sproxy 自己的 blob**。
+//
+// WSL 真实 baidu 卷实测（2026-12-03）：用户网盘上有普通文件（人类命名，如 `B8867` 1.82GB、
+// `Houkago 2.7` 456MB），百度对它们同样标 `(可能不正确)`。旧 `filterUnreliable` 只判
+// `IsDir || !MD5Unreliable`，**不看文件名形态** ⇒ 这些用户文件会被登记为
+// `blob_md5_unconverged`，然后 `RepairOne` 会**读回整个文件再覆盖重传**
+// （1.82GB + 456MB + 4.57GB ≈ 6.8GB 下载 + 6.8GB 上传）。
+//
+// 后果有两层：
+//  1. 巨量流量（且百度对高频大流量会风控 —— 实测见过 31034「未知错误」）；
+//  2. **改写用户文件**（内容相同，但 sproxy 本不该碰非自己写的数据）。
+func TestFilterUnreliable_OnlySproxyBlobs(t *testing.T) {
+	t.Parallel()
+	// sproxy blob 名：35–43 字符 base64url（27 core + 8–16 随机段）。
+	// 用 WSL 真实 baidu 卷 issues 里的**真实 blob 名**（第一次我用错的夹具长度 34 ⇒ 被正确拒绝，
+	// 反过来证明判据生效）。
+	blob35 := "AAABCJuGuaiE3I7xZMVbLLozhAI1ssjejQpProD"
+	blob43 := "BAAPPavSQrBEbBvUjs5oAATpbMyUyhuZhRyN"
+	objs := []ObjectMeta{
+		{Key: blob35, MD5Unreliable: true},
+		{Key: blob43, MD5Unreliable: true},
+		{Key: "B8867", MD5Unreliable: true, Size: 1_820_000_000}, // 人类命名
+		{Key: "Houkago 2.7", MD5Unreliable: true, Size: 456_000_000},
+		{Key: "m1g0t27", MD5Unreliable: true, Size: 4_570_000_000},
+		{Key: "blob但可靠", MD5Unreliable: false},
+	}
+	got := filterUnreliable(objs)
+	if len(got) != 2 {
+		names := make([]string, 0, len(got))
+		for _, o := range got {
+			names = append(names, o.Key)
+		}
+		t.Fatalf("只应登记 sproxy blob（2 条），got %d: %v\n"+
+			"非 blob 的用户文件被登记 ⇒ RepairOne 会把它们读回并覆盖重传（GB 级流量 + 改写用户数据）",
+			len(got), names)
+	}
+	if got[0].Key != blob35 || got[1].Key != blob43 {
+		t.Fatalf("保留的应是两条 blob，got %v", []string{got[0].Key, got[1].Key})
 	}
 }

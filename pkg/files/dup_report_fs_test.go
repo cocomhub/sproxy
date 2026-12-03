@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -35,6 +36,7 @@ type dupTestFS struct {
 	contents map[string]string
 	openErr  map[string]error
 	listErr  map[string]error
+	statErr  map[string]error
 	opens    int
 }
 
@@ -61,9 +63,18 @@ func (f *dupTestFS) OpenRead(_ context.Context, p string) (io.ReadCloser, error)
 	return io.NopCloser(newStringReader(body)), nil
 }
 
-// Stat 仅用于根存在性（本实现的扫描按 ListDir 递归，不依赖 Stat）。
-func (f *dupTestFS) Stat(context.Context, string) (*syncpkg.Entry, error) {
-	return &syncpkg.Entry{IsDir: true}, nil
+// Stat 报告根存在性（walkRoot 用它探测；ListDir 对不存在的目录在不同后端语义不一）。
+//
+// 与 SecretdataFS 同构：不存在 ⇒ (nil, nil)（**不是** ErrNotExist）—— 这条正是要覆盖的
+// 形态（LocalFS 报错、内存索引型后端返回 nil）。
+func (f *dupTestFS) Stat(_ context.Context, p string) (*syncpkg.Entry, error) {
+	if err, ok := f.statErr[p]; ok {
+		return nil, err
+	}
+	if _, ok := f.tree[p]; !ok {
+		return nil, nil
+	}
+	return &syncpkg.Entry{Name: p, Path: p, IsDir: true}, nil
 }
 
 // newStringReader 避免额外 import strings（只需 Read）。
@@ -326,4 +337,78 @@ func TestScanFS_MatchesLocalFSSemantics(t *testing.T) {
 	if rep.ScannedFiles != 3 {
 		t.Fatalf("应扫描 3 个文件，got %d", rep.ScannedFiles)
 	}
+}
+
+// TestScanFS_RootMissingFailsClosed 扫描**根**不存在 ⇒ 报错（不能当空目录）。
+//
+// 这条锁住 WSL 真实 baidu 卷踩到的静默错误：调用方传了 `user/testdata`（缺 owner 前缀），
+// ListDir 返回 ErrNotExist，而旧实现把根不存在当「空目录」⇒ 返回 `scanned_files=0` 的
+// **假成功**。根必须 fail-closed，子目录才允许「不存在 = 空」。
+func TestScanFS_RootMissingFailsClosed(t *testing.T) {
+	t.Parallel()
+	fsys := &dupTestFS{tree: map[string][]syncpkg.Entry{}}
+	_, err := ScanFS(context.Background(), ScanFSOptions{FS: fsys, Root: "ak-x/user/testdata"})
+	if err == nil {
+		t.Fatal("扫描根不存在必须报错（返回空报告会被误读成「没有重复文件」）")
+	}
+	if !errors.Is(err, ErrDupRootMissing) {
+		t.Fatalf("应返回 ErrDupRootMissing（供 handler 映射 404），got %v", err)
+	}
+}
+
+// TestScanFS_RelPrefixStripped RelPrefix 剥掉后报告里的 Rel 是用户可见形态。
+func TestScanFS_RelPrefixStripped(t *testing.T) {
+	t.Parallel()
+	h := dupSha256Hex(t, "DUPLICATE-CONTENT")
+	fsys := &dupTestFS{
+		tree: map[string][]syncpkg.Entry{
+			"ak-x/user/testdata": {
+				fileEntry("a.bin", 17, map[string]string{"sha256": h}),
+				fileEntry("b.bin", 17, map[string]string{"sha256": h}),
+			},
+		},
+	}
+	rep, err := ScanFS(context.Background(), ScanFSOptions{
+		FS: fsys, Root: "ak-x/user/testdata", RelPrefix: "ak-x/",
+	})
+	if err != nil {
+		t.Fatalf("ScanFS: %v", err)
+	}
+	if len(rep.Groups) != 1 {
+		t.Fatalf("应发现 1 组，got %d", len(rep.Groups))
+	}
+	for _, ref := range rep.Groups[0].Refs {
+		if strings.HasPrefix(ref.Rel, "ak-x/") {
+			t.Fatalf("Rel 应剥掉 owner 前缀（用户可见形态），got %q", ref.Rel)
+		}
+	}
+}
+
+// TestScanFS_RootMissingNilStatAlsoFailsClosed 后端返回 (nil,nil) 表示不存在时也必须报错。
+//
+// LocalFS 报 ErrNotExist、内存索引型后端（SecretdataFS）返回 (nil,nil)——
+// 两种形态都要 fail-closed，否则加密卷上「路径算错」仍是假成功。
+func TestScanFS_RootMissingNilStatAlsoFailsClosed(t *testing.T) {
+	t.Parallel()
+	fsys := &dupTestFS{tree: map[string][]syncpkg.Entry{}}
+	if _, err := ScanFS(context.Background(), ScanFSOptions{FS: fsys, Root: "ak-x/user/nope"}); !errors.Is(err, ErrDupRootMissing) {
+		t.Fatalf("(nil,nil) 形态的不存在也应返回 ErrDupRootMissing，got %v", err)
+	}
+}
+
+// TestScanFS_RootIsFileRejected 根是文件（不是目录）⇒ 报错。
+func TestScanFS_RootIsFileRejected(t *testing.T) {
+	t.Parallel()
+	fsys := &dupFileRootFS{}
+	_, err := ScanFS(context.Background(), ScanFSOptions{FS: fsys, Root: "ak-x/user/a.bin"})
+	if !errors.Is(err, ErrDupRootMissing) {
+		t.Fatalf("根是文件应报错，got %v", err)
+	}
+}
+
+// dupFileRootFS 的 Stat 恒返回「非目录」（覆盖 walkRoot 的 !IsDir 分支）。
+type dupFileRootFS struct{ dupTestFS }
+
+func (f *dupFileRootFS) Stat(context.Context, string) (*syncpkg.Entry, error) {
+	return &syncpkg.Entry{Name: "a.bin", IsDir: false}, nil
 }

@@ -27,10 +27,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 // dupReportQuery 是 GET /api/dedup/report 的查询参数。
@@ -153,7 +155,7 @@ func (h *Handlers) dupReportScan(w http.ResponseWriter, r *http.Request, owner s
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {
-		case errors.Is(err, errDupVolumeNotFound):
+		case errors.Is(err, errDupVolumeNotFound), errors.Is(err, files.ErrDupRootMissing):
 			status = http.StatusNotFound
 		case errors.Is(err, errDupTenantUnavailable):
 			status = http.StatusBadRequest
@@ -180,11 +182,16 @@ func (h *Handlers) dupReportScan(w http.ResponseWriter, r *http.Request, owner s
 func (h *Handlers) runDupScan(ctx context.Context, owner string, req dupReportQuery) (*files.Report, error) {
 	if req.Volume != "" {
 		if fsys, ok := h.externalFSFor(req.Volume); ok {
+			root, relPrefix, rerr := h.dupScanRootFor(req.Volume, owner, req.Subdir)
+			if rerr != nil {
+				return nil, rerr
+			}
 			return files.ScanFS(ctx, files.ScanFSOptions{
-				FS:       fsys,
-				Root:     files.DupSubdirToRoot(req.Subdir),
-				Volume:   req.Volume,
-				MaxFiles: req.MaxFiles,
+				FS:        fsys,
+				Root:      root,
+				RelPrefix: relPrefix,
+				Volume:    req.Volume,
+				MaxFiles:  req.MaxFiles,
 			})
 		}
 		// 卷名给了却找不到：明确 404。**不静默回落默认卷根** —— 那会扫错目标且看起来「成功」。
@@ -199,6 +206,30 @@ func (h *Handlers) runDupScan(ctx context.Context, owner string, req dupReportQu
 		Volume: "",
 		Subdir: req.Subdir,
 	})
+}
+
+// dupScanRootFor 把「用户可见子目录」解析为**外部卷 FS 键**（含 owner 前缀）。
+//
+// 必须走 `Volume.ResolveUserLocation`（与 du/stat/download 同一唯一入口）：
+// 外部卷的 FS 键空间是 `<owner>/<bucket>/<path>`（`volume.Location.FSPath`），
+// 直接用 `user/<subdir>` 在 FS 上不存在 ⇒ 会得到「扫到 0 个文件」的假成功。
+//
+// 返回的 relPrefix（`<owner>/`）用于把报告里的 Rel 还原成用户可见形态。
+func (h *Handlers) dupScanRootFor(volName, owner, subdir string) (root, relPrefix string, err error) {
+	v, ok := h.volSet.ByName(volName)
+	if !ok {
+		return "", "", errDupVolumeNotFound
+	}
+	// 与 duExternalVolume 同口径：用户可见子目录（前导 / 已由 query 归一）。
+	userPath := strings.Trim(strings.TrimSpace(subdir), "/")
+	loc, lerr := v.ResolveUserLocation(owner, userPath)
+	if lerr != nil {
+		return "", "", errDupVolumeNotFound
+	}
+	root = loc.FSPath()
+	// 剥前缀用 `<owner>/`（FSPath 恒以 owner 开头，见 volume.Location.FSPath）。
+	relPrefix = storage.NormalizeOwner(owner) + "/"
+	return root, relPrefix, nil
 }
 
 // 扫描前置失败哨兵（handler 按 errors.Is 映射状态码，不做字符串匹配）。
