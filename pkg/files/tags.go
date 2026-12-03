@@ -35,6 +35,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
@@ -510,14 +511,23 @@ func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, ke
 // 经 locateForRead 全视图定位（AD-6 ACL 收口，默认卷被排除不得回落）。
 func (s *Service) fileExistsForTag(owner, userRel string) bool {
 	loc, found := s.locateForRead(owner, userRel, "")
-	if !found || loc.Tenant == nil || loc.Tenant.Root() == nil {
-		return false
+	if found && loc.Tenant != nil && loc.Tenant.Root() != nil {
+		if info, err := loc.Tenant.Root().Stat(userRel); err == nil && !info.IsDir() {
+			return true
+		}
 	}
-	info, err := loc.Tenant.Root().Stat(userRel)
-	if err != nil || info.IsDir() {
-		return false
+	// **外部卷兜底**（2026-12 实测缺陷）：`locateForRead` 依赖**卷索引**，而 secretdata /
+	// 刚上传的文件可能尚未进索引（`ls` 可见但探测不到）⇒ 打标被误报 404。
+	// 这里对外部卷**直连后端**再探一次（`ExternalStat`，size>=0 = 存在），不依赖索引。
+	if ops := s.rt.externalVolOps(); ops != nil {
+		for _, v := range volume.AllowedVolumes(s.rt.volSet().All(), owner) {
+			sz, _, serr := ops.ExternalStat(context.Background(), owner, v.Name, userRel)
+			if serr == nil && sz >= 0 {
+				return true
+			}
+		}
 	}
-	return true
+	return false
 }
 
 // Tags 处理 POST /api/tags。

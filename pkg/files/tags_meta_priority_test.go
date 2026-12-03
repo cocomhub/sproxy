@@ -114,3 +114,35 @@ func TestTagsFor_FallsBackToFile(t *testing.T) {
 		t.Fatalf("回落路径应写独立 .tags 文件: %v", err)
 	}
 }
+
+// TestFileExistsForTag_ExternalFallback 外部卷兜底：locateForRead 未命中（文件不在本地卷 /
+// 索引滞后）时，经 ExternalStat 直连后端仍判定"存在"（2026-12 实测：secretdata 卷刚上传的
+// 文件打标被误报 404）。
+func TestFileExistsForTag_ExternalFallback(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	env.enableVolumes(t, "main", "ext") // 多卷（文件不在任何本地卷 ⇒ locateForRead 未命中）
+	env.externalOps = fakeExternalOpsWithStat{exists: "user/remote.txt"}
+	env.rebuild()
+
+	if !env.svc.fileExistsForTag("alice", "user/remote.txt") {
+		t.Fatal("本地卷未命中时应经 ExternalStat 兜底判定存在")
+	}
+	if env.svc.fileExistsForTag("alice", "user/missing.txt") {
+		t.Fatal("外部卷也不存在时应判 false")
+	}
+}
+
+// fakeExternalOpsWithStat 只实现 ExternalStat（其余方法由嵌入接口保护）。
+type fakeExternalOpsWithStat struct {
+	ExternalVolumeOps
+	exists string
+}
+
+func (f fakeExternalOpsWithStat) ExternalStat(_ context.Context, _ string, _ string, remotePath string) (int64, string, error) {
+	if remotePath == f.exists {
+		return 1, "", nil
+	}
+	return -1, "", nil
+}
