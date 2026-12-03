@@ -519,9 +519,13 @@ func (s *Service) fileExistsForTag(owner, userRel string) bool {
 	// **外部卷兜底**（2026-12 实测缺陷）：`locateForRead` 依赖**卷索引**，而 secretdata /
 	// 刚上传的文件可能尚未进索引（`ls` 可见但探测不到）⇒ 打标被误报 404。
 	// 这里对外部卷**直连后端**再探一次（`ExternalStat`，size>=0 = 存在），不依赖索引。
-	if ops := s.rt.externalVolOps(); ops != nil {
+	if ops := s.rt.externalVolOps(); ops != nil && s.rt.volSet() != nil {
+		// 注意：`ExternalStat` 取的是**用户可见相对路径**（不含 `user/` 桶前缀），
+		// 而本函数的 `userRel` 含前缀（`tnt.UserRel` 的结果）⇒ 必须剥掉，否则恒不命中
+		// （实测踩到：兜底写了但 ExternalStat 一次都没命中）。
+		visible := strings.TrimPrefix(userRel, "user/")
 		for _, v := range volume.AllowedVolumes(s.rt.volSet().All(), owner) {
-			sz, _, serr := ops.ExternalStat(context.Background(), owner, v.Name, userRel)
+			sz, _, serr := ops.ExternalStat(context.Background(), owner, v.Name, visible)
 			if serr == nil && sz >= 0 {
 				return true
 			}
