@@ -163,6 +163,8 @@ func (s *Service) tagBackendFor(owner string, tnt *storage.Tenant, rel string) t
 }
 
 // nativeMetaTags 用卷自带的原生 meta 承载标签（`Extra["tags"]`）。
+// `rel` 是**卷内完整路径**（含 owner 前缀，如 `<owner>/user/testdata/x.bin`）——
+// 与卷自身索引键同源，**不得**再套 `userRelKey`。
 type nativeMetaTags struct {
 	prov meta.Provider
 	upd  syncpkg.MetaExtraUpdater
@@ -170,7 +172,7 @@ type nativeMetaTags struct {
 }
 
 func (b nativeMetaTags) load(ctx context.Context) []string {
-	fm, err := b.prov.FileMeta(ctx, userRelKey(b.rel))
+	fm, err := b.prov.FileMeta(ctx, b.rel)
 	if err != nil || fm == nil {
 		return nil
 	}
@@ -180,9 +182,9 @@ func (b nativeMetaTags) load(ctx context.Context) []string {
 func (b nativeMetaTags) store(ctx context.Context, tags []string) error {
 	if len(tags) == 0 {
 		ctx = syncpkg.WithMetaUpdateMode(ctx, syncpkg.MetaUpdateDelete)
-		return b.upd.UpdateMetaExtra(ctx, userRelKey(b.rel), map[string]any{extraTagsKey: nil})
+		return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{extraTagsKey: nil})
 	}
-	return b.upd.UpdateMetaExtra(ctx, userRelKey(b.rel), map[string]any{extraTagsKey: tags})
+	return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{extraTagsKey: tags})
 }
 
 // localMetaTags 用本地卷 meta 桶（`FileMeta.Tags`），带配额记账；meta 缺失时回落 `.tags`。
@@ -483,6 +485,9 @@ func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []stri
 func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, keys, normTags []string) error {
 	for _, key := range keys {
 		if err := s.setTagsFor(owner, tnt, key, normTags); err != nil {
+			// **不得丢弃真实原因**（2026-12-03 真机教训：只回「标签保存失败」导致无法定位，
+			// 实际是 `UpdateMetaExtra 文件不存在` 来自卷内路径口径错误）。
+			s.rt.logger().Error("标签保存失败", "rel", key, "error", err.Error())
 			return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
 		}
 	}

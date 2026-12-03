@@ -15,7 +15,8 @@ package files
 
 import (
 	"context"
-
+	"errors"
+	"maps"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -144,3 +145,60 @@ var (
 	_ syncpkg.MetaExtraUpdater = fakeNativeFS{}
 	_ volume.Volume            = volume.Volume{}
 )
+
+// volRelRecordingNative 记录 UpdateMetaExtra/FileMeta 收到的 rel（用于锁"卷内完整路径"契约）。
+type volRelRecordingNative struct {
+	extra map[string]any
+	last  string
+}
+
+func (v *volRelRecordingNative) FileMeta(_ context.Context, rel string) (*meta.FileMeta, error) {
+	v.last = rel
+	if v.extra == nil {
+		return nil, errors.New("no meta")
+	}
+	return &meta.FileMeta{Extra: v.extra}, nil
+}
+
+func (v *volRelRecordingNative) UpdateMetaExtra(_ context.Context, rel string, kv map[string]any) error {
+	v.last = rel
+	if v.extra == nil {
+		v.extra = map[string]any{}
+	}
+	maps.Copy(v.extra, kv)
+	return nil
+}
+
+// volRelNativeFS 暴露该记录器（满足 sync.FS + meta.Provider + MetaExtraUpdater）。
+type volRelNativeFS struct {
+	syncpkg.FS
+	nat *volRelRecordingNative
+}
+
+func (f volRelNativeFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
+	return f.nat.FileMeta(ctx, rel)
+}
+
+func (f volRelNativeFS) UpdateMetaExtra(ctx context.Context, rel string, kv map[string]any) error {
+	return f.nat.UpdateMetaExtra(ctx, rel, kv)
+}
+
+// TestNativeMetaTags_UsesVolumeRelWithOwnerPrefix **根因回归锁**（2026-12-03 真机）：
+// secretdata 的索引键是「容器逻辑路径 + basename」，而容器逻辑路径**含 owner 前缀**
+// （`ak-xxx/user/testdata`）⇒ 打标必须用 `<owner>/user/<rel>`，否则索引不命中 ⇒ 500
+// 「标签保存失败」（真实原因被 `applyTagsToStoreAndIndex` 丢弃，见同一 PR 的可观测性修复）。
+func TestNativeMetaTags_UsesVolumeRelWithOwnerPrefix(t *testing.T) {
+	t.Parallel()
+	nat := &volRelRecordingNative{}
+	b := tagBackendForVolume(tagVolume{Name: "ext", FS: volRelNativeFS{nat: nat}}, nil, "alice", "testdata/x.bin")
+	if _, ok := b.(nativeMetaTags); !ok {
+		t.Fatalf("应选 nativeMetaTags, got %T", b)
+	}
+	if err := b.store(context.Background(), []string{"t1"}); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	want := "alice/user/testdata/x.bin"
+	if nat.last != want {
+		t.Fatalf("卷内路径必须含 owner 前缀: want %q, got %q", want, nat.last)
+	}
+}
