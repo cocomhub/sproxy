@@ -1948,7 +1948,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
 - `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
-- `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源）：`flushes`/`access_flushes`
+- `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源，**Web UI 池卡片会渲染成一行诊断文本**）：`flushes`/`access_flushes`
   是主快照与 `accessAt` 侧文件的落盘次数（**纯读只推进后者，不重写主快照**）；
   `flush_nanos_max`/`snapshot_nanos_max` 是单次落盘/全表快照的峰值耗时（`snapshot_calls`
   在正常读写路径上应保持平稳——淘汰/核对候选走不排序的遍历与索引，不做全表快照）；

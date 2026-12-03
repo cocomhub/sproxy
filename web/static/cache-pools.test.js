@@ -45,6 +45,7 @@ import {
   formatHexDump,
   poolDeletable,
   buildPoolCreatePayload,
+  formatPoolOps,
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
@@ -87,7 +88,7 @@ test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
   assert.equal(pools.length, 1);
   assert.deepEqual(pools[0], {
     name: 'default', used: 5, capacity: 100, entries: 2, localOnly: 1,
-    hits: 0, misses: 0, ui_owned: false,
+    hits: 0, misses: 0, ui_owned: false, ops: null,
     storages: [{ index: 0, root: '/cache/a', used: 5, maxBytes: 100, available: 95, availableKnown: true, unavailable: false }],
   });
   assert.deepEqual(normalizePools(null), []);
@@ -288,4 +289,31 @@ test('pgMissingRanges / pgSpanText 被 UI 接线（源码断言 + 行为断言�
   assert.match(src, /v2-cp-grid-missing-min/, '必须接「最小缺失段」下拉');
   // checkbox 判据必须是 .checked（.value 恒为 "on" 的坑）。
   assert.match(src, /onlyBox\.checked/, '勾选判据必须是 .checked');
+});
+
+test('formatPoolOps：状态库/淘汰/核对的耗时与次数（无样本 → 空串，不伪造 0ms）', () => {
+  // 全是 0/缺省 ⇒ 空串（UI 不渲染一行没意义的 "0ms"）。
+  assert.equal(formatPoolOps(null), '');
+  assert.equal(formatPoolOps({}), '');
+  // 有样本 ⇒ 分三段：落盘 / 淘汰 / 核对，耗时按 ms 或 µs 渲染（nanos → 可读）。
+  const txt = formatPoolOps({
+    flushes: 12, access_flushes: 34, snapshot_calls: 5,
+    flush_nanos_max: 4100200, snapshot_nanos_max: 1800300,
+    evict_rounds: 3, evict_entries: 17, evict_nanos_max: 2044000,
+    verify_rounds: 2, verify_nanos_max: 900000,
+  });
+  assert.ok(txt.indexOf('落盘') >= 0, txt);
+  assert.ok(txt.indexOf('淘汰') >= 0, txt);
+  assert.ok(txt.indexOf('核对') >= 0, txt);
+  assert.ok(txt.indexOf('4.1ms') >= 0, txt);   // 4100200ns
+  assert.ok(txt.indexOf('2.0ms') >= 0, txt);   // 2044000ns
+  assert.ok(txt.indexOf('900µs') >= 0, txt);   // 900000ns
+});
+
+test('normalizePools：ops 原样透传（否则池卡片永远拿不到性能观测）', () => {
+  const out = normalizePools({ pools: [{ name: 'p', ops: { flushes: 3, evict_rounds: 1 } }] });
+  assert.deepEqual(out[0].ops, { flushes: 3, evict_rounds: 1 });
+  // 缺省/非法 ⇒ null（不伪造 {}，避免 formatPoolOps 误判"有样本"）。
+  assert.equal(normalizePools({ pools: [{ name: 'q' }] })[0].ops, null);
+  assert.equal(normalizePools({ pools: [{ name: 'r', ops: 'x' }] })[0].ops, null);
 });
