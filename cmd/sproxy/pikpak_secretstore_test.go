@@ -144,3 +144,19 @@ func TestPikpakEncryptedSecretStore_EncryptedVolumeRoot_MasterKeyCiphertext(t *t
 		t.Fatalf("复用读回: %q err=%v", got, rerr)
 	}
 }
+
+// TestPikPakSecretFS_HasDiagnosticVolumeName 凭据存储的加密卷必须有**稳定诊断名**。
+//
+// 2026-12-04 部署实测：该 FS 与用户卷共用实现，旧布局残留（`<root>/meta/`）会触发
+// 「卷非空但无任何容器目录 meta 可解密」告警，当时 `volume=""` ⇒ 无法判断来源，
+// 被误判为「事项上报逻辑失效」。卷名给出后，告警可直接指向内部凭据存储。
+func TestPikPakSecretFS_HasDiagnosticVolumeName(t *testing.T) {
+	t.Parallel()
+	fs, err := openPikpakSecretFS(t.TempDir(), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("openPikpakSecretFS: %v", err)
+	}
+	if got := fs.VolumeName(); got != pikpakSecretStoreVolume {
+		t.Fatalf("凭据存储卷名 = %q, want %q（否则告警无法定位来源）", got, pikpakSecretStoreVolume)
+	}
+}
