@@ -17,6 +17,7 @@ package files
 
 import (
 	"context"
+	"path"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -81,7 +82,10 @@ func tagBackendForVolume(v tagVolume, fm FileMetaPolicy, owner, rel string) tagB
 	if v.FS != nil {
 		if prov, hasProv := metaAssertProvider(v.FS); hasProv {
 			if upd, hasUpd := syncpkg.AssertMetaExtraUpdater(v.FS); hasUpd && prov != nil && upd != nil {
-				return nativeMetaTags{prov: prov, upd: upd, rel: rel}
+				// **卷内完整路径**：secretdata 等卷的索引键 = 容器逻辑路径 + basename，而容器
+				// 逻辑路径含 owner（`<owner>/user/<rel>`）。传 `user/<rel>` 会索引不命中 ⇒
+				// `UpdateMetaExtra` 报「文件不存在」（2026-12-03 真机踩到）。
+				return nativeMetaTags{prov: prov, upd: upd, rel: path.Join(owner, userRelKey(rel))}
 			}
 		}
 		return fsMetaTags{st: metastore.NewFSStoreRaw(v.FS), rel: rel}
