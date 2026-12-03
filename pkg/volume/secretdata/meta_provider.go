@@ -259,9 +259,12 @@ func (s *SecretdataFS) UpdateMetaExtra(ctx context.Context, rel string, extra ma
 	if merr != nil {
 		return fmt.Errorf("secretdata: 更新 meta 加密失败: %w", merr)
 	}
-	metaPath := path.Join(dirSeg, name)
-	if werr := s.uploadBlob(ctx, metaPath, blob, s.blobMTime(mt)); werr != nil {
-		_ = s.inner.Delete(ctx, metaPath)
+	// **必须走暂存 + DeferVerify**（不是 `uploadBlob` 的内存直传）：延迟生效是双断言
+	// （`DeferVerify` **且** ctx 带暂存路径），内存直传只满足前者 ⇒ 落回即时 ETag 复核
+	// ⇒ 百度新目录树可见性延迟 5–10 分钟 ⇒ `远端 ETag=` 空 ⇒ 重试 3 次 ⇒ 打标 500
+	// （实测：`标签保存失败 … 上传后内容复核不匹配超过 3 次（远端 ETag=）`）。
+	if werr := s.uploadBlobStagedDeferred(ctx, rel, dirSeg, name, blob, s.blobMTime(mt)); werr != nil {
+		_ = s.inner.Delete(ctx, path.Join(dirSeg, name))
 		return fmt.Errorf("secretdata: 更新 meta 上传失败: %w", werr)
 	}
 	// 锁内提交新 metaName；并发覆盖（条目已被他人改写）→ 删本写 blob 返回错误（不覆盖）。
@@ -269,7 +272,7 @@ func (s *SecretdataFS) UpdateMetaExtra(ctx context.Context, rel string, extra ma
 	cur, ok := s.index[key]
 	if !ok || cur.metaName != oldName || cur.meta != e.meta {
 		s.mu.Unlock()
-		_ = s.inner.Delete(ctx, metaPath)
+		_ = s.inner.Delete(ctx, path.Join(dirSeg, name))
 		return fmt.Errorf("secretdata: 更新 meta 并发冲突（条目已被改写）: %s", rel)
 	}
 	// copy-on-write（P2 并发）：**不得**就地改已发布条目的 meta/metaName——读路径（OpenRangeRead/
