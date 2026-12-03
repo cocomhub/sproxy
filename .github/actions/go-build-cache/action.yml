@@ -52,8 +52,12 @@ runs:
           gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
           gobuild-${{ runner.os }}-
 
+    # **必须单独一步、放在「构建/测试之后」调用**（mode: save 或 both）。
+    # 踩坑记录（2026-12-03）：最初把 restore+save 放在同一个 `mode: both` 调用里，而那个调用
+    # 位于 setup-go 之后、测试步骤之前 ⇒ save 把**刚恢复的旧缓存原样存回**，新构建产物一个
+    # 都没进去（缓存体积恒为 264MB 不再增长，PR 恢复后仍然要重编 ~220s）。
     - name: Save Go build cache
-      if: (inputs.mode == 'save' || inputs.mode == 'both') && github.ref == 'refs/heads/master'
+      if: success() && (inputs.mode == 'save' || inputs.mode == 'both') && github.ref == 'refs/heads/master'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       # 缓存是**优化**，任何失败（如同 sha 重复运行导致 key 已存在）都不得让 job 变红。
       continue-on-error: true

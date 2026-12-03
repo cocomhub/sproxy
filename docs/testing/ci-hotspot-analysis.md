@@ -940,3 +940,44 @@ path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-b
 | save 范围 | 只在 master，且每 OS 单一 writer（Linux=`test-submodules`，Windows=`test-heavy-windows`） |
 | 缓存体积 | 437MB（单仓 10GB 配额内） |
 | 附带修复 | `TestDialSmart_*` 去掉墙钟依赖（flake 台账 Q） |
+
+### 15.8 ★ 落地后实测发现一个真缺陷：save 跑在 build **之前**
+
+合入 #1590 后观察 master 与各 PR：缓存**确实跨 PR 生效**（跨分支 `Cache hit for restore-key`），
+但**收益远小于实验值**：
+
+| 观测 | 值 |
+| --- | --- |
+| master 的 `test-submodules` 耗时 | 275s / 220s / 222s / 233s / 163s / 193s（**没有**降到 ~75s） |
+| PR run 恢复 master 缓存后的 `test-submodules` | 242s / 286s / 270s（≈ 无缓存时的 253s） |
+| `gobuild-Linux-*` 缓存体积 | 恒为 **264MB**（实验期是 437MB），且多份条目体积一模一样 |
+
+**根因**：把 restore + save 放在**同一个** `mode: both` 调用里，而那个调用位于
+`setup-go` 之后、测试步骤**之前** ⇒ save 把**刚恢复的旧缓存原样存回去**，新构建产物一个都
+没进去。于是缓存体积恒定、内容永不刷新，PR 恢复后仍要重编 ~220s。
+
+**修法**：writer job 拆成两次调用 ——
+- 测试步骤**之前**：`mode: restore`
+- 测试步骤**之后**：`mode: save`（并加 `success()`，失败/取消不存）
+
+### 15.9 缓存能否跨 PR 生效（用户提问的实证回答）
+
+**能，且已在实测中生效。** GitHub 的缓存作用域规则是：一次 run 可以恢复
+**当前分支**与**默认分支（master）**的缓存。本仓 save 只发生在 master ⇒
+任何 PR 都能通过 `restore-keys` 前缀命中最近一次 master 合并保存的条目。
+
+实测证据（三个不同分支的 PR run 都命中同一个 master 条目）：
+
+```
+run 47121104243 feat/dialog-contract      Cache hit for restore-key: gobuild-Linux-...-18ed1d62298e7a
+run 47120827601 feat/cache-doctor-anchor  Cache hit for restore-key: gobuild-Linux-...-18ed1d62298e7a
+run 47119408326 fix/tag-exists-external   Cache hit for restore-key: gobuild-Linux-...-18ed1d62298e7a
+```
+
+⇒ 「合并是否更能利用缓存」的答案是 **是**：save 只在 master，所以**只有合并才会刷新缓存**；
+合并越频繁，缓存越新、命中越准。但这不必是精确匹配 —— Go 构建缓存按**包内容**寻址，
+master 缓存来自别的 commit 时，未变的包照样命中，只有改过的包需要重编。
+
+代价：每次 master 合并会多一份条目（Linux ~264MB + Windows ~130MB，修好 save 后 Linux 会接近
+437MB）⇒ 约 10–20 次合并就会顶到单仓 10GB 上限，GitHub 按 LRU 淘汰（可能挤掉 Playwright 浏览器
+缓存，某个 PR 的 UI E2E 会慢一次，随后自愈）。若要控制，可定期删旧 `gobuild-*` 条目。
