@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
+	"github.com/cocomhub/sproxy/pkg/server/alerts"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/server/slo"
@@ -278,5 +279,54 @@ func TestErrorBudget_ExhaustedIsVisibleWhenBurnedOut(t *testing.T) {
 	}
 	if !strings.Contains(out, `sproxy_slo_burn_rate{slo="http"} 5`) {
 		t.Errorf("burn_rate 应为 5，输出:\n%s", out)
+	}
+}
+
+// TestWireSLOAlertBudget 装配层把 SLO 预算接到告警引擎（配置了 objectives 才接）。
+//
+// 这条锁「两条能力真的连上了」：slo 包与 alerts 包各自的单测都不覆盖接线，
+// 而「两个包都测过、之间没接」正是本仓反复出现的缺陷形态（B4/B9/B12 同族）。
+func TestWireSLOAlertBudget(t *testing.T) {
+	t.Parallel()
+	newH := func(sloN int, withEngine bool) *Handlers {
+		policies := make([]slo.Policy, 0, sloN)
+		for i := range sloN {
+			policies = append(policies, slo.Policy{Name: "s" + string(rune('a'+i)), Objective: 0.5, Window: time.Hour, Steps: 60})
+		}
+		reg, err := slo.NewRegistry(policies)
+		if err != nil {
+			t.Fatalf("NewRegistry: %v", err)
+		}
+		h := &Handlers{sloRegistry: reg}
+		if withEngine {
+			h.alertEngine = alerts.NewFromConfig(config.AlertConfig{
+				Enabled: true,
+				Rules:   []config.AlertRule{{Source: config.SourceSLOErrorBudget, Threshold: 5, Channels: []string{"wecom"}}},
+			}, slog.New(slog.DiscardHandler))
+		}
+		return h
+	}
+
+	// 未配置 SLO ⇒ 不注入 reader（nil 保持零成本）。
+	if h := newH(0, true); h != nil {
+		h.wireSLOAlertBudget() // 不得 panic
+	}
+	// 有 SLO 但无告警引擎 ⇒ 不 panic。
+	if h := newH(1, false); h != nil {
+		h.wireSLOAlertBudget()
+	}
+	// 两者齐备 ⇒ reader 注入成功且返回映射后的快照。
+	h := newH(2, true)
+	t.Cleanup(h.alertEngine.Close)
+	h.wireSLOAlertBudget()
+	h.sloRegistry.Observe(true)
+	h.sloRegistry.Observe(false)
+	if h.alertEngine == nil {
+		t.Fatal("应装配告警引擎")
+	}
+	// 通过 checkSLOBudgets 的可见行为验证注入生效：burn rate 高 ⇒ 触发告警。
+	// 这里只断言「reader 已被设置」——具体判定由 alerts 包用例覆盖。
+	if !h.alertEngine.HasSLOReader() {
+		t.Fatal("配置了 slo.objectives 时应注入 SLO reader（否则预算告警永不触发）")
 	}
 }

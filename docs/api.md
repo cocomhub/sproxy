@@ -1635,6 +1635,31 @@ sproxy_slo_objective{slo="http_availability"} 0.999
 取舍是内存上界 `O(steps)` 与窗口内预算曲线永不跳变；代价是边界精度等于 `step`
 （30 天/720 桶 ⇒ 1 小时）。
 
+#### 预算 → 告警联动（`alerts.rules[].source = slo_error_budget`）
+
+预算曲线本身还需要「什么时候该叫醒人」。接法是把 SLO 的 burn rate 接到既有告警引擎：
+
+```yaml
+slo:
+  objectives:
+    - {name: http_availability, objective: 0.999, window: 720h}
+alerts:
+  enabled: true
+  rules:
+    - {source: slo_error_budget, threshold: 5,  channels: [wecom]}   # 缓慢燃烧（约 6 天烧完）
+    - {source: slo_error_budget, threshold: 14, channels: [wecom]}   # 快速燃烧（约 2 天烧完）
+```
+
+- **`threshold` 是 burn rate 倍数**（不是百分比）：`5` = 以 5 倍预算速度燃烧。
+  SRE workbook 的常用分档是 `1 / 2 / 5 / 14.4`（分别对应约 30 / 14 / 6 / 2 天烧完一个 30 天预算）。
+- **多阈值是独立告警**：告警状态机的 key 含阈值（`slo_error_budget <name> <threshold>`），
+  所以「先触发 5、后升级到 14」两条通知都会到 —— 若 key 只带 SLO 名，高阈值会被低阈值的
+  firing 状态压住，永远收不到。
+- **启动期校验**（fail-closed）：`threshold < 1` ⇒ 拒绝（`burnRate >= 0` 恒真会变成永不停歇的
+  告警）；未配 `slo.objectives` ⇒ 拒绝（没有预算可烧，规则会静默永不触发）。
+- 检查频率 = `alerts.poll_interval`（默认 60s，与磁盘/配额水位同一 tick）。
+- 恢复：burn rate 回落到阈值以下时发恢复通知（每阈值独立去抖）。
+
 ### GET /debug/pprof/
 
 Go 标准库 pprof 子树：`heap` / `goroutine` / `allocs` / `block` / `mutex` / `cmdline` /

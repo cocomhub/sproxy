@@ -236,6 +236,7 @@ func (h *Handlers) initStorageLayout(vs *registry.Set, cfg *Config, log *slog.Lo
 			}
 			return sc.Usage(), sc.MaxBytes()
 		})
+		h.wireSLOAlertBudget()
 		h.alertEngine.Start()
 	}
 }

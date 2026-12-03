@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/alerts"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/slo"
 )
@@ -63,4 +64,27 @@ func parseSLOWindow(i int, o config.SLOObjective) (time.Duration, error) {
 		return 0, fmt.Errorf("slo.objectives[%d]（name=%q）window=%q 不得为负", i, o.Name, o.Window)
 	}
 	return d, nil
+}
+
+// wireSLOAlertBudget 把 SLO 错误预算接到告警引擎（配置了 slo.objectives 时）。
+//
+// 映射在这里而不是 alerts 包里做：alerts 不 import slo（依赖方向：装配层负责跨域映射），
+// 两边各自只知道自己的结构。
+func (h *Handlers) wireSLOAlertBudget() {
+	if h.alertEngine == nil || h.sloRegistry.Len() == 0 {
+		return
+	}
+	h.alertEngine.SetSLOReader(func() []alerts.BudgetSnapshot {
+		snaps := h.sloRegistry.Snapshots()
+		out := make([]alerts.BudgetSnapshot, 0, len(snaps))
+		for _, s := range snaps {
+			out = append(out, alerts.BudgetSnapshot{
+				Name:           s.Name,
+				BurnRate:       s.BurnRate,
+				RemainingRatio: s.RemainingRatio,
+				Exhausted:      s.Exhausted(),
+			})
+		}
+		return out
+	})
 }

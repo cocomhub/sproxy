@@ -298,7 +298,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | 混沌注入扩展 | 集群场景（网络分区/延迟/Kill9）+ e2e 覆盖扩充 | [archive/chaos-testing](./archive/2026-09-24-chaos-testing.md) | P2 |
 | ~~重复文件发现~~ | ✅ **已落地**（2026-12）：`GET /api/dedup/report`（`mode=ledger` 台账快照 / `mode=scan` 全量扫描）+ 指标 `sproxy_dedup_scan_total{result}` / `sproxy_dedup_duplicate_bytes`；跨租户仅 admin。**sclient 子命令未做**（端点已可用，CLI 糖可后续补） | [designs/duplicate-finder](./designs/2026-09-24-duplicate-finder.md) | P2 |
 | sclient 并发批量进度条 | `--progress` 进度条（并发执行已落地） | [archive/sclient-concurrent-batch](./archive/2026-09-24-sclient-concurrent-batch.md) | P2 |
-| ~~SLO 错误预算~~ | ✅ **已落地**（2026-12）：错误预算计算内核（`pkg/server/slo`，滚动窗口对齐分桶）+ `slo.objectives` 配置 + 7 个 `sproxy_slo_*` 指标；配置非法启动期 fail-closed。预算→AlertEngine 规则联动（`error_budget` source）**未做**（需先定告警阈值多窗口口径，见 §10 备注） | [archive/slo-metrics](./archive/2026-09-24-slo-metrics.md) | P1 |
+| ~~SLO 错误预算~~ | ✅ **已落地**（2026-12）：错误预算计算内核（`pkg/server/slo`，滚动窗口对齐分桶）+ `slo.objectives` 配置 + 7 个 `sproxy_slo_*` 指标；**预算 → AlertEngine 联动已接**（`alerts.rules[].source: slo_error_budget`，threshold = burn rate 倍数，多阈值独立告警）；配置非法启动期 fail-closed | [archive/slo-metrics](./archive/2026-09-24-slo-metrics.md) | P1 |
 | AI 事件流水线残余 | enqueue 落审计 + 周期扫描兜底（#667 主体已落地） | [archive/ai-event-pipeline](./archive/2026-09-24-ai-event-pipeline.md) | P3 |
 | 凭据轮换深化 | 在途 drain / 跨实例协调（热替换已落地） | [archive/credential-rotation](./archive/2026-09-27-credential-rotation.md) | P2 |
 | 多实例协调限流 E2E | `rate_limit.coordinated` 多副本一致性端到端验证 | — | P3 |
