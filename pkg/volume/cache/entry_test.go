@@ -217,3 +217,28 @@ func TestNoLegacyStateLiteralInSource(t *testing.T) {
 		t.Fatalf("生产源码中仍出现旧状态字面量 %s：%v", legacy, offenders)
 	}
 }
+
+// TestValidState_ClosedSet 锁定状态闭集与错误文案同源（合法值只在这里定义一次）。
+func TestValidState_ClosedSet(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"", "awaiting_upload", "unverified", "clean"} {
+		if !cache.ValidState(ok) {
+			t.Fatalf("ValidState(%q) = false，want true", ok)
+		}
+	}
+	for _, bad := range []string{"local_only", "Any", "CLEAN", "unknown"} {
+		if cache.ValidState(bad) {
+			t.Fatalf("ValidState(%q) = true，want false（旧名 local_only 也不得通过）", bad)
+		}
+	}
+	// 错误文案必须列出全部合法值（含新名、不含旧名）。
+	list := cache.ValidStateList()
+	for _, want := range []string{"awaiting_upload", "unverified", "clean"} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("ValidStateList()=%q 缺少 %q", list, want)
+		}
+	}
+	if strings.Contains(list, "local_only") {
+		t.Fatalf("ValidStateList()=%q 不得包含旧名 local_only", list)
+	}
+}

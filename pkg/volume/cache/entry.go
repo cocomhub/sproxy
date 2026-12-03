@@ -73,6 +73,35 @@ const (
 	StateUnverified State = "unverified"
 )
 
+// validStates 是全部合法状态（唯一事实源：`ValidState` 与 HTTP 层的参数校验共用）。
+//
+// 为什么需要它：状态是**闭集**，但查询参数是自由文本。缺少校验时 `?state=bogus` 会与
+// 「确实没有该状态的条目」返回同形的 `total=0`（2026-12-04 生产实测）⇒ 运维把参数拼错
+// 误判成「缓存是空的」。
+var validStates = []State{StateAwaitingUpload, StateUnverified, StateClean}
+
+// ValidState 报告 s 是否是合法状态值（空串表示「不过滤」，同样合法）。
+func ValidState(s string) bool {
+	if s == "" {
+		return true
+	}
+	for _, v := range validStates {
+		if string(v) == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidStateList 返回合法状态的逗号分隔串（供错误文案直接回显，避免与 validStates 漂移）。
+func ValidStateList() string {
+	out := make([]string, 0, len(validStates))
+	for _, v := range validStates {
+		out = append(out, string(v))
+	}
+	return strings.Join(out, "/")
+}
+
 // Entry 是状态库中一条缓存记录的持久形态（JSON 快照）。
 //
 // 字段与物理布局的对应关系：LocalName 由 Owner/Volume/Path/Part 派生，Storage 是所落

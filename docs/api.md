@@ -2036,6 +2036,10 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|awaiting_upload|unverified`）、
 `prefix`、`limit`（默认 50，上限 200）、`offset`；按 `volume,path` 排序。
 
+`state` 是**闭集**：非法值 ⇒ `400` 并在 message 里回显合法值。**不要**静默返回 `total=0`
+（2026-12-04 生产实测：那样与「确实没该状态的条目」完全同形，参数拼错会被误判成「缓存是空的」）。
+空串 / 不传 = 不过滤。
+
 ```json
 {"pool": "mydisk-cipher", "total": 2, "offset": 0, "limit": 50,
  "entries": [{"volume": "mydisk", "path": "s/ab/cd/blob", "owner": "alice",

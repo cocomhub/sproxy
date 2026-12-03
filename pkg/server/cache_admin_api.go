@@ -249,10 +249,23 @@ func (h *Handlers) cachePoolEntriesHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	q := r.URL.Query()
+	state := strings.TrimSpace(q.Get("state"))
+	// state 是**闭集**：非法值必须显式拒绝。
+	//
+	// 为什么不能静默返回 0 条（2026-12-04 生产实测）：`--state bogus` 与「确实没有该状态的条目」
+	// 响应**完全同形**（`total=0`），运维会把参数拼错误判成「缓存是空的」。合法值由
+	// `cache.State` 常量集合给出，响应回显该集合便于直接修正。
+	if !cache.ValidState(state) {
+		sendJSONResponse(w, map[string]any{
+			"success": false,
+			"message": "未知的 state 过滤值（合法值：" + cache.ValidStateList() + "）",
+		}, http.StatusBadRequest)
+		return
+	}
 	limit, offset := parseCachePage(q)
 	total, page := filterCacheEntriesPage(pool, cacheEntryFilter{
 		volume: strings.TrimSpace(q.Get("volume")),
-		state:  strings.TrimSpace(q.Get("state")),
+		state:  state,
 		prefix: strings.Trim(strings.TrimSpace(q.Get("prefix")), "/"),
 	}, limit, offset, strings.TrimSpace(q.Get("sort")))
 	if offset > total {
