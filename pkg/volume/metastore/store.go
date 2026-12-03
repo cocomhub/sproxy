@@ -58,6 +58,9 @@ type Store interface {
 type FSStore struct {
 	fs     syncpkg.FS
 	prefix string
+	// raw 为 true 时 **rel 即完整相对路径**（不追加前缀/后缀）——用于调用方已有自己的
+	// 路径派生约定（如 `meta.MetaPath`：`meta/<sub>.meta`，`user/` 桶段被替换掉）。
+	raw bool
 	// maxBytes 是单份 meta 上界（<=0 ⇒ DefaultMaxBytes）。
 	maxBytes int64
 }
@@ -68,6 +71,17 @@ func NewFSStore(fs syncpkg.FS, prefix string) *FSStore {
 		return nil
 	}
 	return &FSStore{fs: fs, prefix: path.Clean(prefix)}
+}
+
+// NewFSStoreRaw 构造「rel 即完整路径」的 Store（不追加前缀与 `.meta` 后缀）。
+//
+// 适用：调用方已有路径派生权威（如 `meta.MetaPath` 把 `user/` 桶替换为 `meta/`），
+// 此时不能用 `NewFSStore` 的"前缀 + rel + .meta"约定——两者对同一 rel 会得到不同路径。
+func NewFSStoreRaw(fs syncpkg.FS) *FSStore {
+	if fs == nil {
+		return nil
+	}
+	return &FSStore{fs: fs, raw: true}
 }
 
 // WithMaxBytes 覆盖单份 meta 上界（链式；<=0 保持默认）。
@@ -91,6 +105,9 @@ func (s *FSStore) PathFor(rel string) string {
 	clean := path.Clean(path_ToSlash(rel))
 	if clean == "." {
 		clean = ""
+	}
+	if s.raw {
+		return clean
 	}
 	return path.Join(s.prefix, clean) + ".meta"
 }

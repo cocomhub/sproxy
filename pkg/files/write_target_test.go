@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -239,7 +240,13 @@ type metaCaptureSink struct {
 	metaX    map[string]any
 	// metaRaw 是同卷侧车 meta 的原始字节（nil = 未写）。
 	metaRaw []byte
+	// metaFS 是暴露给 metastore 的 FS（LocalFS 落临时目录）；nil ⇒ 走"无原子能力跳过"分支。
+	metaFS  syncpkg.FS
+	metaDir string
 }
+
+// MetaFS 实现 UploadSinkFS（真实外部后端都有 Rename，故替身也暴露）。
+func (s *metaCaptureSink) MetaFS() syncpkg.FS { return s.metaFS }
 
 func (s *metaCaptureSink) MakeDir(context.Context, string) error { return nil }
 func (s *metaCaptureSink) WriteFile(ctx context.Context, path string, r io.Reader, _ int64, _ int64) error {
@@ -248,7 +255,7 @@ func (s *metaCaptureSink) WriteFile(ctx context.Context, path string, r io.Reade
 	if strings.HasPrefix(path, "meta/") {
 		b, err := io.ReadAll(r)
 		s.metaRaw = b
-		return err
+		return err // 直写分支（本替身同时记录；原子路径走 MetaFS）
 	}
 	s.extra = syncpkg.UploadMetaExtraFrom(ctx)
 	b, err := io.ReadAll(r)
@@ -269,7 +276,7 @@ func (s *metaCaptureSink) RegisterMeta(_ context.Context, _ string, size int64, 
 func TestWriteTargetExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 	t.Parallel()
 	e := writeTargetEnv(t)
-	sink := &metaCaptureSink{}
+	sink := &metaCaptureSink{metaFS: syncpkg.NewLocalFS(t.TempDir(), nil)}
 	payload := []byte("external-meta")
 	sum := sha256.Sum256(payload)
 	want := hex.EncodeToString(sum[:])
@@ -294,7 +301,8 @@ func TestWriteTargetExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 func TestWriteExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 	t.Parallel()
 	e := writeTargetEnv(t)
-	sink := &metaCaptureSink{}
+	metaDir := t.TempDir()
+	sink := &metaCaptureSink{metaFS: syncpkg.NewLocalFS(metaDir, nil), metaDir: metaDir}
 	payload := []byte("external-http-meta")
 	sum := sha256.Sum256(payload)
 	want := hex.EncodeToString(sum[:])
@@ -312,10 +320,12 @@ func TestWriteExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 		t.Fatalf("res=%+v extra=%+v data=%q", res, sink.extra, sink.data)
 	}
 	// meta 跟随数据（2026-12 用户裁定）：外部卷写入成功后必须同卷落侧车 meta。
-	if len(sink.metaRaw) == 0 {
-		t.Fatal("外部卷写入成功后应写同卷 meta（否则本地数据清理/重建后元数据即丢失）")
+	mrel := meta.MetaPath("user/a.bin")
+	raw, rerr := os.ReadFile(filepath.Join(metaDir, filepath.FromSlash(mrel)))
+	if rerr != nil {
+		t.Fatalf("外部卷写入成功后应写同卷 meta %s（否则本地数据清理/重建后元数据即丢失）: %v", mrel, rerr)
 	}
-	if _, uerr := meta.Unmarshal(sink.metaRaw); uerr != nil {
+	if _, uerr := meta.Unmarshal(raw); uerr != nil {
 		t.Fatalf("侧车 meta 应合法: %v", uerr)
 	}
 }
@@ -325,7 +335,7 @@ func TestWriteExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 func TestWriteTargetPresentSettle_ExternalRegistersDeclaredMeta(t *testing.T) {
 	t.Parallel()
 	e := writeTargetEnv(t)
-	sink := &metaCaptureSink{statSize: 4}
+	sink := &metaCaptureSink{statSize: 4, metaFS: syncpkg.NewLocalFS(t.TempDir(), nil)}
 	payload := []byte("data")
 	sum := sha256.Sum256(payload)
 	want := hex.EncodeToString(sum[:])

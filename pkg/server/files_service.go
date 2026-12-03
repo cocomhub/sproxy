@@ -1265,6 +1265,11 @@ func applyMetaUpdateMode(ctx context.Context, fm *meta.FileMeta, extra map[strin
 // writeMetaBlob 把已构造好的 FileMeta 序列化并原子落盘 sidecar（含配额预留/差分结算）。
 // 复用 WriteMeta 的落盘/配额/补偿口径，但不重算内容哈希（补录专用）。
 func (p filesMetaPolicy) writeMetaBlob(ctx context.Context, owner string, root *storage.Root, mrel string, fm *meta.FileMeta) error {
+	// **写入前校验**（2026-12 用户强制要求「确保校验成功后再 rename」）：非法 meta 绝不落盘
+	// —— 与外部卷 `writeExternalMetaSidecar` 同口径，保证两条通道都"只提交可验证的数据"。
+	if verr := meta.Validate(fm); verr != nil {
+		return fmt.Errorf("meta: 校验失败，拒绝写入（保留旧 sidecar）: %w", verr)
+	}
 	data, merr := meta.Marshal(fm)
 	if merr != nil {
 		return fmt.Errorf("meta: 序列化失败: %w", merr)
