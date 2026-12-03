@@ -444,6 +444,9 @@
                 </div>
                 <div class="empty" id="v2-qt-empty" hidden><b>没有配额数据</b>
                   <div class="muted">该账号在所有可访问卷上都没有每用户配额权威。</div></div>
+                <!-- 等待队列（后端 `/api/quota` 的 `wait` 块，S4 可观测）：
+                     `wait.volumes=0` ⇒ 无可观测面（**不伪造零等待**，用专门文案说明）。 -->
+                <div id="v2-qt-wait" class="muted" style="margin-top:12px;font-size:12px" hidden></div>
               </div>
               <div class="card" style="margin-top:14px">
                 <div class="toolbar" style="margin-bottom:8px">

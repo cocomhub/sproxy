@@ -5790,7 +5790,8 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 		`{"volume":"vault","kind":"storage","used":1024,"capacity":10485760,"has_quota":true},` +
 		`{"volume":"remote","kind":"wrapper","used":0,"capacity":0,"has_quota":false},` +
 		`{"volume":"unlimitedv","kind":"storage","used":1024,"capacity":0,"has_quota":true}` +
-		`],"wait":{"volumes":0}}`
+		`],"wait":{"volumes":2,"waiting":3,"max_waiting":5,"acquired":42,"timed_out":1,` +
+		`"canceled":2,"queue_full":4,"too_large":6,"total_wait_ms":125000}}`
 	if err := page.Route("**/api/quota*", func(r playwright.Route) {
 		_ = r.Fulfill(playwright.RouteFulfillOptions{
 			Status:      playwright.Int(200),
@@ -5816,7 +5817,9 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 			kinds[tds[0].textContent.trim()] = tds[1].textContent.trim();
 		}
 		const st = document.getElementById('v2-qt-state');
-		return JSON.stringify({ rows: rows, kinds: kinds, banner: st && !st.hidden ? st.textContent.trim() : '' });
+		const wb = document.getElementById('v2-qt-wait');
+		return JSON.stringify({ rows: rows, kinds: kinds, banner: st && !st.hidden ? st.textContent.trim() : '',
+			wait: wb && !wb.hidden ? wb.textContent.trim() : '' });
 	}`, nil)
 	if err != nil {
 		t.Fatalf("读取: %v", err)
@@ -5825,6 +5828,7 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 		Rows   map[string]string `json:"rows"`
 		Kinds  map[string]string `json:"kinds"`
 		Banner string            `json:"banner"`
+		Wait   string            `json:"wait"`
 	}
 	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
 		t.Fatalf("解析: %v (%v)", berr, out)
@@ -5863,6 +5867,73 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 			if r < 0x20 {
 				t.Fatalf("卷 %s 的分类列含控制字符 %U ⇒ 后端枚举被当字节串序列化", name, r)
 			}
+		}
+	}
+	// ⑤ 等待队列块必须如实展示（后端一直返回、v2 此前整块丢弃）
+	for _, want := range []string{"等待队列", "当前等待：3", "历史峰值：5", "累计获取：42",
+		"超时：1", "已取消：2", "队列满拒绝：4", "超容量拒绝：6", "2.1 分钟"} {
+		if !strings.Contains(got.Wait, want) {
+			t.Fatalf("等待队列块缺少 %q，got %q（后端 /api/quota 的 wait 块此前被整块丢弃）", want, got.Wait)
+		}
+	}
+	// 无观测面（volumes=0）时**不得**把缺省 0 当「零等待」展示 —— 见
+	// TestV2Truth_QuotaWaitWithoutObservabilityIsNotZero；英文可译性见
+	// TestV2I18n_QuotaWaitLineTranslatedInEnglish。
+}
+
+// TestV2Truth_QuotaWaitWithoutObservabilityIsNotZero 锁「无观测面 ≠ 零等待」。
+//
+// `wait.volumes=0` 的语义是「该账号可访问卷未启用等待队列」⇒ **没有观测面**。
+// 若界面直接渲染 `waiting:0 / timed_out:0`，用户会读成「一次都没排过队」——
+// 与「我们根本没在观测」完全不是一回事（与 `has_quota=false` 同一条纪律）。
+func TestV2Truth_QuotaWaitWithoutObservabilityIsNotZero(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	const body = `{"owner":"anonymous","used":0,"capacity":0,"unlimited":false,"partial":false,` +
+		`"volumes":[{"volume":"v1","kind":"storage","used":0,"capacity":0,"has_quota":true}],` +
+		`"wait":{"volumes":0}}`
+	if err := page.Route("**/api/quota*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(body),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/quota: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-qt-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("配额行未渲染: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const wb = document.getElementById('v2-qt-wait');
+		return JSON.stringify({ hidden: !wb || wb.hidden, text: wb ? wb.textContent.trim() : '' });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		Hidden bool   `json:"hidden"`
+		Text   string `json:"text"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if got.Hidden {
+		t.Fatal("volumes=0 时必须**显式说明**无观测面，而不是留空")
+	}
+	if !strings.Contains(got.Text, "未启用等待队列") {
+		t.Fatalf("无观测面应说明「未启用等待队列」，got %q", got.Text)
+	}
+	for _, bad := range []string{"当前等待：0", "超时：0", "累计获取：0"} {
+		if strings.Contains(got.Text, bad) {
+			t.Fatalf("无观测面不得渲染 %q（0 会被读成「零等待」，实际是没在观测）：%q", bad, got.Text)
 		}
 	}
 }
@@ -6636,5 +6707,61 @@ func TestV2A11y_FormErrorsAreAnnounced(t *testing.T) {
 	}
 	if got.Describedby != "v2-meta-state" {
 		t.Fatalf("出错输入应 aria-describedby=v2-meta-state，got %q", got.Describedby)
+	}
+}
+
+// TestV2I18n_QuotaWaitLineTranslatedInEnglish 锁「等待队列行在英文模式下整行可译」。
+//
+// 判据的必要性（实测发现）：最初把 9 项统计拼成**一整个字符串**写进 `textContent`，
+// 而 i18n 的 `lookup()` 只按「单段文案 + `#` 数字模板」翻译 ⇒ 整串查不到 ⇒
+// 英文模式**静默残留中文**。`i18n-coverage` 门禁只校验字面量在不在词典里，
+// 抓不到「拼起来之后查不到」这一类。
+//
+// 修法：**每项一个 `span`**（每段独立命中 `#` 模板），分隔符用无中文的文本节点。
+func TestV2I18n_QuotaWaitLineTranslatedInEnglish(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	const body = `{"owner":"anonymous","used":0,"capacity":0,"unlimited":false,"partial":false,` +
+		`"volumes":[{"volume":"v1","kind":"storage","used":0,"capacity":0,"has_quota":true}],` +
+		`"wait":{"volumes":2,"waiting":3,"max_waiting":5,"acquired":42,"timed_out":1,` +
+		`"canceled":2,"queue_full":4,"too_large":6,"total_wait_ms":125000}}`
+	if err := page.Route("**/api/quota*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        playwright.String(body),
+		})
+	}); err != nil {
+		t.Fatalf("mock /api/quota: %v", err)
+	}
+	// 英文模式在页面脚本执行前写入（与设置面板同一条路径：localStorage）。
+	if err := page.AddInitScript(playwright.Script{Content: playwright.String(`(() => {
+		try { localStorage.setItem('sproxy_v2_lang', 'en'); } catch (e) {}
+	})()`)}); err != nil {
+		t.Fatalf("init script: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/volumes"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-qt-body tr", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("配额行未渲染: %v", err)
+	}
+	if _, werr := page.WaitForFunction(`() => {
+		const wb = document.getElementById('v2-qt-wait');
+		return !!wb && wb.children.length > 0 && wb.children[0].textContent.indexOf('Wait queue') === 0;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); werr != nil {
+		en, _ := page.Evaluate(`() => { const wb = document.getElementById('v2-qt-wait'); return wb ? wb.textContent.trim() : ''; }`, nil)
+		t.Fatalf("英文模式下等待队列行未翻译（got %q）：说明它被渲染成单一长串，`lookup()` 的 `#` 模板命中不了", fmt.Sprint(en))
+	}
+	enText, _ := page.Evaluate(`() => { const wb = document.getElementById('v2-qt-wait'); return wb ? wb.textContent.trim() : ''; }`, nil)
+	for _, want := range []string{"Wait queue (2 volumes)", "waiting now: 3", "peak: 5", "granted: 42",
+		"timed out: 1", "canceled: 2", "rejected (queue full): 4", "total wait: 2.1 min"} {
+		if !strings.Contains(fmt.Sprint(enText), want) {
+			t.Fatalf("英文模式等待队列行缺少 %q，got %q", want, fmt.Sprint(enText))
+		}
 	}
 }
