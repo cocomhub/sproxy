@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="components.css">
 </head>
 <body>
+<!-- 跳至主内容（WCAG 2.4.1）：必须是**首个**可聚焦元素 → 放在 .shell（含侧栏导航）之前。
+     修前实测：键盘用户从页面开头要按 16 次 Tab 才进到表格。 -->
+<a class="skip-link" href="#v2-main-content">跳到主内容</a>
 <div class="shell">
   <aside class="rail" aria-label="主导航">
     <div class="brand">
@@ -73,7 +76,7 @@
       </button>
     </header>
 
-    <div class="content">
+    <div class="content" id="v2-main-content" tabindex="-1">
 
       <section class="panel" data-panel="files" aria-labelledby="v2-title">
         <div class="card">
@@ -132,12 +135,12 @@
           </div>
           <table class="table cards-narrow">
             <thead>
-              <tr><th style="width:34px"><input class="cb" id="v2-select-all" type="checkbox" aria-label="全选"></th>
-                <th class="sortable" data-sort="name" role="button" tabindex="0" aria-label="按名称排序">名称<span class="sort-mark" id="v2-sort-name"></span></th>
-                <th style="width:110px">卷</th>
-                <th style="width:96px" class="r sortable" data-sort="size" role="button" tabindex="0" aria-label="按大小排序">大小<span class="sort-mark" id="v2-sort-size"></span></th>
-                <th style="width:150px" class="sortable" data-sort="time" role="button" tabindex="0" aria-label="按修改时间排序">修改时间<span class="sort-mark" id="v2-sort-time"></span></th>
-                <th style="width:70px">校验</th><th style="width:150px"></th></tr>
+              <tr><th scope="col" style="width:34px"><input class="cb" id="v2-select-all" type="checkbox" aria-label="全选"></th>
+                <th scope="col" class="sortable" data-sort="name" role="button" tabindex="0" aria-label="按名称排序">名称<span class="sort-mark" id="v2-sort-name"></span></th>
+                <th scope="col" style="width:110px">卷</th>
+                <th scope="col" style="width:96px" class="r sortable" data-sort="size" role="button" tabindex="0" aria-label="按大小排序">大小<span class="sort-mark" id="v2-sort-size"></span></th>
+                <th scope="col" style="width:150px" class="sortable" data-sort="time" role="button" tabindex="0" aria-label="按修改时间排序">修改时间<span class="sort-mark" id="v2-sort-time"></span></th>
+                <th scope="col" style="width:70px">校验</th><th scope="col" style="width:150px"></th></tr>
             </thead>
             <tbody id="v2-file-body"></tbody>
           </table>
@@ -161,8 +164,8 @@
           </div>
           <div id="v2-tf-state" class="banner" hidden role="status"></div>
           <table class="table cards-narrow">
-            <thead><tr><th>任务</th><th style="width:130px">状态</th><th style="width:170px">进度</th>
-              <th style="width:100px" class="r">大小</th><th style="width:140px">更新</th><th style="width:180px"></th></tr></thead>
+            <thead><tr><th scope="col">任务</th><th scope="col" style="width:130px">状态</th><th scope="col" style="width:170px">进度</th>
+              <th scope="col" style="width:100px" class="r">大小</th><th scope="col" style="width:140px">更新</th><th scope="col" style="width:180px"></th></tr></thead>
             <tbody id="v2-tf-body"></tbody>
           </table>
           <div class="empty" id="v2-tf-empty" hidden><b>暂无云端任务</b>
@@ -183,8 +186,8 @@
           </div>
           <div id="v2-grp-state" class="banner" hidden role="status"></div>
           <table class="table">
-            <thead><tr><th>组</th><th style="width:130px">状态</th><th style="width:150px">进度</th>
-              <th style="width:90px" class="r">失败</th><th style="width:140px">更新</th><th style="width:210px"></th></tr></thead>
+            <thead><tr><th scope="col">组</th><th scope="col" style="width:130px">状态</th><th scope="col" style="width:150px">进度</th>
+              <th scope="col" style="width:90px" class="r">失败</th><th scope="col" style="width:140px">更新</th><th scope="col" style="width:210px"></th></tr></thead>
             <tbody id="v2-grp-body"></tbody>
           </table>
           <div class="empty" id="v2-grp-empty" hidden><b>暂无任务组</b>
@@ -203,9 +206,9 @@
           </div>
           <div id="v2-sync-state" class="banner" hidden role="status"></div>
           <table class="table">
-            <thead><tr><th>任务</th><th style="width:80px">方向</th><th>路径</th>
-              <th style="width:130px">状态</th><th style="width:110px">载体</th>
-              <th style="width:130px">进度</th><th style="width:150px"></th></tr></thead>
+            <thead><tr><th scope="col">任务</th><th scope="col" style="width:80px">方向</th><th scope="col">路径</th>
+              <th scope="col" style="width:130px">状态</th><th scope="col" style="width:110px">载体</th>
+              <th scope="col" style="width:130px">进度</th><th scope="col" style="width:150px"></th></tr></thead>
             <tbody id="v2-sync-body"></tbody>
           </table>
           <div class="empty" id="v2-sync-empty" hidden><b>暂无同步任务</b>
@@ -222,8 +225,8 @@
           </div>
           <div id="v2-cf-state" class="banner" hidden role="status"></div>
           <table class="table cards-narrow">
-            <thead><tr><th>路径</th><th style="width:70px" class="r">Hunk</th>
-              <th>我方</th><th>对方</th><th style="width:200px"></th></tr></thead>
+            <thead><tr><th scope="col">路径</th><th scope="col" style="width:70px" class="r">Hunk</th>
+              <th scope="col">我方</th><th scope="col">对方</th><th scope="col" style="width:200px"></th></tr></thead>
             <tbody id="v2-cf-body"></tbody>
           </table>
           <div class="empty" id="v2-cf-empty" hidden><b>暂无未解决冲突</b>
@@ -290,7 +293,7 @@
           </div>
           <div id="v2-trash-state" class="banner" hidden role="status"></div>
           <table class="table cards-narrow">
-            <thead><tr><th>名称</th><th style="width:140px">卷</th><th style="width:240px"></th></tr></thead>
+            <thead><tr><th scope="col">名称</th><th scope="col" style="width:140px">卷</th><th scope="col" style="width:240px"></th></tr></thead>
             <tbody id="v2-trash-body"></tbody>
           </table>
           <div class="empty" id="v2-trash-empty-hint" hidden><b>回收站为空</b>
@@ -338,8 +341,8 @@
             <div class="card" style="margin-top:14px">
               <div class="card-h"><h2>卷</h2><span class="hint">名称 / 类型 / 模式 / 容量</span></div>
               <table class="table cards-narrow">
-                <thead><tr><th>名称</th><th style="width:110px">类型</th><th style="width:90px">模式</th>
-                  <th style="width:110px" class="r">容量</th><th style="width:150px" class="r">用量</th></tr></thead>
+                <thead><tr><th scope="col">名称</th><th scope="col" style="width:110px">类型</th><th scope="col" style="width:90px">模式</th>
+                  <th scope="col" style="width:110px" class="r">容量</th><th scope="col" style="width:150px" class="r">用量</th></tr></thead>
                 <tbody id="v2-cs-volumes"></tbody>
               </table>
               <div class="empty" id="v2-cs-volumes-empty" hidden><b>暂无卷</b><div class="muted">未装配任何卷。</div></div>
@@ -356,8 +359,8 @@
               <div id="v2-nt-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:150px">时间</th><th style="width:130px">动作</th><th>对象</th>
-                    <th style="width:110px">渠道</th><th style="width:90px">状态</th><th>详情</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:150px">时间</th><th scope="col" style="width:130px">动作</th><th scope="col">对象</th>
+                    <th scope="col" style="width:110px">渠道</th><th scope="col" style="width:90px">状态</th><th scope="col">详情</th></tr></thead>
                   <tbody id="v2-nt-body"></tbody>
                 </table>
                 <div class="empty" id="v2-nt-empty" hidden><b>暂无通知记录</b>
@@ -391,8 +394,8 @@
               <div id="v2-ac-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th>AK</th><th>Owner</th><th style="width:110px" class="r">SK 数</th>
-                    <th style="width:110px" class="r">存活 SK</th></tr></thead>
+                  <thead><tr><th scope="col">AK</th><th scope="col">Owner</th><th scope="col" style="width:110px" class="r">SK 数</th>
+                    <th scope="col" style="width:110px" class="r">存活 SK</th></tr></thead>
                   <tbody id="v2-ac-body"></tbody>
                 </table>
                 <div class="empty" id="v2-ac-empty" hidden><b>暂无凭据</b>
@@ -413,9 +416,9 @@
               <div id="v2-vl-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th>名称</th><th style="width:110px">类型</th><th style="width:100px">模式</th>
-                    <th style="width:100px" class="r">容量</th><th style="width:180px">已用</th>
-                    <th style="width:90px">状态</th><th style="width:150px"></th></tr></thead>
+                  <thead><tr><th scope="col">名称</th><th scope="col" style="width:110px">类型</th><th scope="col" style="width:100px">模式</th>
+                    <th scope="col" style="width:100px" class="r">容量</th><th scope="col" style="width:180px">已用</th>
+                    <th scope="col" style="width:90px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
                   <tbody id="v2-vl-body"></tbody>
                 </table>
                 <div class="empty" id="v2-vl-empty" hidden><b>没有可用卷</b>
@@ -430,8 +433,8 @@
                 <div id="v2-qt-state" class="banner" hidden role="status"></div>
                 <div class="table-wrap">
                   <table class="table cards-narrow">
-                    <thead><tr><th>卷</th><th style="width:110px">类型</th>
-                      <th style="width:180px">已用 / 上限</th><th style="width:90px" class="r">占比</th></tr></thead>
+                    <thead><tr><th scope="col">卷</th><th scope="col" style="width:110px">类型</th>
+                      <th scope="col" style="width:180px">已用 / 上限</th><th scope="col" style="width:90px" class="r">占比</th></tr></thead>
                     <tbody id="v2-qt-body"></tbody>
                   </table>
                 </div>
@@ -445,9 +448,9 @@
                   <button class="btn btn-ghost" id="v2-vl-user-refresh" type="button">刷新</button>
                 </div>
                 <table class="table cards-narrow">
-                  <thead><tr><th>名称</th><th style="width:130px">类型</th>
-                    <th style="width:110px" class="r">容量</th><th style="width:110px" class="r">已用</th>
-                    <th style="width:150px"></th></tr></thead>
+                  <thead><tr><th scope="col">名称</th><th scope="col" style="width:130px">类型</th>
+                    <th scope="col" style="width:110px" class="r">容量</th><th scope="col" style="width:110px" class="r">已用</th>
+                    <th scope="col" style="width:150px"></th></tr></thead>
                   <tbody id="v2-vl-user-body"></tbody>
                 </table>
                 <div class="empty" id="v2-vl-user-empty" hidden><b>没有用户卷</b>
@@ -465,7 +468,7 @@
                 </div>
                 <div id="v2-sec-state" class="banner" hidden role="status"></div>
                 <table class="table cards-narrow">
-                  <thead><tr><th>名称</th><th style="width:120px"></th></tr></thead>
+                  <thead><tr><th scope="col">名称</th><th scope="col" style="width:120px"></th></tr></thead>
                   <tbody id="v2-sec-body"></tbody>
                 </table>
                 <div class="empty" id="v2-sec-empty" hidden><b>没有 secret</b>
@@ -482,9 +485,9 @@
               <div id="v2-cp-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:130px">池</th><th style="width:220px">用量</th>
-                    <th style="width:80px" class="r">条目</th><th style="width:90px" class="r">待补传</th>
-                    <th>盘</th><th style="width:170px">操作</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:130px">池</th><th scope="col" style="width:220px">用量</th>
+                    <th scope="col" style="width:80px" class="r">条目</th><th scope="col" style="width:90px" class="r">待补传</th>
+                    <th scope="col">盘</th><th scope="col" style="width:170px">操作</th></tr></thead>
                   <tbody id="v2-cp-body"></tbody>
                 </table>
                 <div class="empty" id="v2-cp-empty" hidden><b>没有缓存池</b>
@@ -548,9 +551,9 @@
                   <button class="btn" id="v2-cp-e-refresh" type="button">查询</button>
                 </div>
                 <table class="table">
-                  <thead><tr><th style="width:110px">卷</th><th>路径</th>
-                    <th style="width:90px" class="r">大小</th><th style="width:110px">状态</th>
-                    <th style="width:150px">最近访问</th><th style="width:150px">操作</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:110px">卷</th><th scope="col">路径</th>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:110px">状态</th>
+                    <th scope="col" style="width:150px">最近访问</th><th scope="col" style="width:150px">操作</th></tr></thead>
                   <tbody id="v2-cp-e-body"></tbody>
                 </table>
                 <div class="row" style="display:flex;gap:8px;align-items:center;margin-top:6px">
@@ -598,9 +601,9 @@
                   <button class="btn" id="v2-cp-f-refresh" type="button">查询</button>
                 </div>
                 <table class="table" style="table-layout:fixed;width:100%">
-                  <thead><tr><th style="width:110px">物理卷</th><th>原始文件</th>
-                    <th style="width:90px" class="r">大小</th><th style="width:120px">缓存覆盖</th>
-                    <th style="width:70px" class="r">条目</th><th style="width:80px" class="r">未解析</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:110px">物理卷</th><th scope="col">原始文件</th>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:120px">缓存覆盖</th>
+                    <th scope="col" style="width:70px" class="r">条目</th><th scope="col" style="width:80px" class="r">未解析</th></tr></thead>
                   <tbody id="v2-cp-files-body"></tbody>
                 </table>
                 <div id="v2-cp-files-state" class="banner" hidden role="status" style="margin-top:8px"></div>
@@ -654,7 +657,7 @@
               <div id="v2-mesh-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:150px">面 / 角色</th><th>状态</th><th style="width:220px">备注</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:150px">面 / 角色</th><th scope="col">状态</th><th scope="col" style="width:220px">备注</th></tr></thead>
                   <tbody id="v2-mesh-body"></tbody>
                 </table>
                 <div class="empty" id="v2-mesh-empty" hidden><b>无数据</b></div>
@@ -671,9 +674,9 @@
               <div class="muted" id="v2-hub-stats" style="font-size:12px;margin-bottom:8px" hidden></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th>节点</th><th>服务</th><th style="width:90px">质量</th>
-                    <th style="width:110px">RTT</th><th style="width:130px">虚拟 IP</th>
-                    <th style="width:90px">操作</th></tr></thead>
+                  <thead><tr><th scope="col">节点</th><th scope="col">服务</th><th scope="col" style="width:90px">质量</th>
+                    <th scope="col" style="width:110px">RTT</th><th scope="col" style="width:130px">虚拟 IP</th>
+                    <th scope="col" style="width:90px">操作</th></tr></thead>
                   <tbody id="v2-hub-body"></tbody>
                 </table>
                 <div class="empty" id="v2-hub-empty" hidden><b>没有已注册节点</b>
@@ -697,8 +700,8 @@
               <div id="v2-sh-banner" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th>文件</th><th style="width:100px">卷</th><th style="width:130px">状态</th>
-                    <th style="width:110px" class="r">下载</th><th style="width:170px">过期</th><th style="width:150px"></th></tr></thead>
+                  <thead><tr><th scope="col">文件</th><th scope="col" style="width:100px">卷</th><th scope="col" style="width:130px">状态</th>
+                    <th scope="col" style="width:110px" class="r">下载</th><th scope="col" style="width:170px">过期</th><th scope="col" style="width:150px"></th></tr></thead>
                   <tbody id="v2-sh-body"></tbody>
                 </table>
                 <div class="empty" id="v2-sh-empty" hidden><b>暂无分享链接</b>
@@ -756,8 +759,8 @@
               <div class="card">
                 <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:30px"></th><th>任务</th><th style="width:120px">状态</th><th style="width:150px">进度</th>
-                    <th style="width:90px" class="r">大小</th><th style="width:130px">更新</th><th style="width:170px"></th></tr></thead>
+                  <thead><tr><th scope="col" style="width:30px"></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
                   <tbody id="v2-cs-tasks"></tbody>
                 </table>
                 <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
@@ -788,8 +791,8 @@
               <div id="v2-cs-issues-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:130px">类型</th><th style="width:110px">卷</th><th>路径 / 说明</th>
-                    <th style="width:70px" class="r">尝试</th><th style="width:120px">最近</th><th style="width:100px">状态</th><th style="width:150px"></th></tr></thead>
+                  <thead><tr><th scope="col" style="width:130px">类型</th><th scope="col" style="width:110px">卷</th><th scope="col">路径 / 说明</th>
+                    <th scope="col" style="width:70px" class="r">尝试</th><th scope="col" style="width:120px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
                   <tbody id="v2-cs-issues"></tbody>
                 </table>
                 <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
@@ -816,9 +819,9 @@
               <div id="v2-au-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th style="width:150px">时间</th><th style="width:150px">动作</th>
-                    <th style="width:120px">主体</th><th style="width:90px">卷</th>
-                    <th>对象 / 详情</th><th style="width:90px">结果</th></tr></thead>
+                  <thead><tr><th scope="col" style="width:150px">时间</th><th scope="col" style="width:150px">动作</th>
+                    <th scope="col" style="width:120px">主体</th><th scope="col" style="width:90px">卷</th>
+                    <th scope="col">对象 / 详情</th><th scope="col" style="width:90px">结果</th></tr></thead>
                   <tbody id="v2-au-body"></tbody>
                 </table>
                 <div class="empty" id="v2-au-empty" hidden><b>暂无审计条目</b>
@@ -881,8 +884,8 @@
             <div class="card" style="margin-top:14px" id="v2-cs-audit-card">
               <div class="card-h"><h2>最近审计</h2><span class="hint">仅管理员可读</span></div>
               <table class="table cards-narrow">
-                <thead><tr><th style="width:120px">时间</th><th>操作</th><th style="width:110px">Actor</th>
-                  <th>对象</th><th style="width:90px">结果</th></tr></thead>
+                <thead><tr><th scope="col" style="width:120px">时间</th><th scope="col">操作</th><th scope="col" style="width:110px">Actor</th>
+                  <th scope="col">对象</th><th scope="col" style="width:90px">结果</th></tr></thead>
                 <tbody id="v2-cs-audit"></tbody>
               </table>
               <div class="empty" id="v2-cs-audit-empty" hidden><b>暂无审计条目</b><div class="muted">或当前凭据无审计读权限。</div></div>

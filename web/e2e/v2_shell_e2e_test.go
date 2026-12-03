@@ -6253,3 +6253,103 @@ func TestV2A11y_ContrastMeetsWCAGAA(t *testing.T) {
 		check("console/" + pane)
 	}
 }
+
+// TestV2A11y_SkipLinkAndTableSemantics 锁「跳至主内容」与表头语义。
+//
+// 背景（2026-12-01 a11y 审计，真按键实测）：
+//
+//	① 无 skip link ⇒ 键盘用户从页面开头要按 **16 次 Tab** 才进到表格
+//	   （4 个侧栏 nav + 5 个工具栏按钮 + 表头排序 = 无谓重复导航，WCAG 2.4.1 失败）；
+//	② 所有 `<th>` 缺 `scope="col"` ⇒ 读屏无法把数据格与列头关联（WCAG 1.3.1）。
+//
+// 判据：
+//  1. 首次 Tab 落点必须是 skip-link，且聚焦时**可见**（`left: 0`，不是停在视口外）；
+//  2. Enter 后焦点移到主内容区（`#v2-main-content`）；
+//  3. 所有可见表格的 `<th>` 都带 `scope`。
+func TestV2A11y_SkipLinkAndTableSemantics(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	page.SetViewportSize(1400, 900)
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	// ① 首次 Tab ⇒ skip-link，且聚焦态可见
+	if _, err := page.Evaluate(`() => { if (document.activeElement) { document.activeElement.blur(); } }`, nil); err != nil {
+		t.Fatalf("清焦点: %v", err)
+	}
+	if err := page.Keyboard().Press("Tab"); err != nil {
+		t.Fatalf("按 Tab: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const a = document.activeElement;
+		if (!a) { return JSON.stringify({ cls: '', left: '' }); }
+		const cs = getComputedStyle(a);
+		return JSON.stringify({ cls: (a.className || '').toString(), text: (a.textContent || '').trim(), left: cs.left });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读首焦点: %v", err)
+	}
+	var first struct {
+		Cls  string `json:"cls"`
+		Text string `json:"text"`
+		Left string `json:"left"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &first); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if first.Cls != "skip-link" {
+		t.Fatalf("首次 Tab 应落在 skip-link（否则键盘用户要先穿 16 个控件），got %q", out)
+	}
+	if first.Left != "0px" {
+		t.Fatalf("skip-link 聚焦时必须可见（left 应为 0px，实际 %s —— 仍停在视口外）", first.Left)
+	}
+
+	// ② Enter ⇒ 焦点进主内容
+	if err := page.Keyboard().Press("Enter"); err != nil {
+		t.Fatalf("按 Enter: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		`() => document.activeElement && document.activeElement.id === 'v2-main-content'`, nil,
+		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("skip-link 未把焦点送到主内容区: %v", err)
+	}
+
+	// ③ 表头 scope
+	for _, route := range []string{"#/files", "#/console/tasks", "#/console/audit", "#/console/volumes"} {
+		if _, err := page.Evaluate(`(h) => { location.hash = h; }`, route); err != nil {
+			t.Fatalf("切到 %s: %v", route, err)
+		}
+		if _, err := page.WaitForFunction(
+			`() => !!(document.querySelector('[data-cspane]:not([hidden])') || document.querySelector('[data-panel]:not([hidden])'))`,
+			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			t.Fatalf("%s 未渲染: %v", route, err)
+		}
+		out, err := page.Evaluate(`() => {
+			const bad = [];
+			for (const t of document.querySelectorAll('table')) {
+				if (t.getClientRects().length === 0) { continue; }
+				for (const th of t.querySelectorAll('th')) {
+					if (!th.getAttribute('scope')) { bad.push((th.textContent || '').trim().slice(0, 12)); }
+				}
+			}
+			return JSON.stringify(bad);
+		}`, nil)
+		if err != nil {
+			t.Fatalf("%s 读 th: %v", route, err)
+		}
+		var bad []string
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &bad); berr != nil {
+			t.Fatalf("%s 解析: %v (%v)", route, berr, out)
+		}
+		if len(bad) != 0 {
+			t.Fatalf("%s 有 %d 个 <th> 缺 scope（读屏无法关联列头）：%v", route, len(bad), bad)
+		}
+	}
+}

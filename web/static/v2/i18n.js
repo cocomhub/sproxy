@@ -1100,6 +1100,7 @@
     "  项": " items",
     "已选": "Selected",
     "取消选择": "Clear selection",
+    "跳到主内容": "Skip to main content",
   };
 
   /**

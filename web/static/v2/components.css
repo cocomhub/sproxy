@@ -444,6 +444,18 @@ body.pv-open, body.dr-open { overflow: hidden; }
   * { transition: none !important; animation: none !important; }
 }
 
+/* 跳至主内容链接（WCAG 2.4.1）：默认贴在视口外，**键盘聚焦时才出现**。
+   修前实测：键盘用户从页面开头要按 16 次 Tab 才进到表格。 */
+.skip-link {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  padding: 8px 14px; background: var(--accent); color: var(--accent-fg);
+  border-radius: 0 0 var(--radius-md) 0; font-weight: 600; text-decoration: none;
+}
+.skip-link:focus { left: 0; outline: none; box-shadow: var(--ring); }
+
+/* 主内容区获得焦点时去掉默认轮廓（它是程序性焦点目标，不是可交互控件）。 */
+#v2-main-content:focus { outline: none; }
+
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .toolbar input, .toolbar select { height: 30px; padding: 0 8px; border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; }
