@@ -44,7 +44,9 @@ var _ = context.Background
 // verifyHook（测试注入）在 verifyPass 入口调用：阻塞在 gate 制造重入窗口（并发用例用）。
 func (s *Service) VerifyOnce(ctx context.Context, volName, owner string) Report {
 	if !s.d.Busy.CompareAndSwap(false, true) {
-		return Report{Concurrent: true}
+		rep := Report{Concurrent: true}
+		rep.Normalize()
+		return rep
 	}
 	defer s.d.Busy.Store(false)
 	if s.d.Hook != nil {
@@ -62,7 +64,27 @@ func (s *Service) verifyPass(ctx context.Context, volName, owner string) Report 
 	for _, own := range verifyOwners(s, owner) {
 		s.VerifyOneOwner(own, &rep, volName)
 	}
+	rep.Normalize()
 	return rep
+}
+
+// Normalize 把三个集合字段的 nil 归一成空切片（`[]` 而不是 `null`）。
+//
+// 为什么需要（2026-12-03 独立端口部署实测）：全一致的空实例返回
+// `{"mismatched":null,"missing":null,"errors":null}` —— 与其它列表响应同一条契约
+// （空集合是 `[]`）。消费方（Web UI / 脚本 / 告警联动）拿到 null 必须额外判空。
+//
+// 注意 `VerifyOnce` 的 busy 分支（`Report{Concurrent:true}`）也经这里 ⇒ 两条返回路径同形。
+func (r *Report) Normalize() {
+	if r.Mismatched == nil {
+		r.Mismatched = []Mismatch{}
+	}
+	if r.Missing == nil {
+		r.Missing = []string{}
+	}
+	if r.Errors == nil {
+		r.Errors = []string{}
+	}
 }
 
 // verifyOneOwner 校验单个租户的所有台账条目（租户不可用 / 台账为空 / store 缺失则跳过）。
