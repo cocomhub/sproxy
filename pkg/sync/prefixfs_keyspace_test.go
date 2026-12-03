@@ -27,11 +27,12 @@ import (
 // keyRecorderFS 记录底层收到的 key，用于断言「映射后」与「裸透传」的差异。
 type keyRecorderFS struct {
 	FS
-	gotKeys     []string
-	gotRefresh  []string
-	gotTrace    []string
-	gotCleanups []string
-	verifyState VerifyState
+	gotKeys        []string
+	gotRefresh     []string
+	gotTrace       []string
+	gotCleanups    []string
+	gotInvalidated []string
+	verifyState    VerifyState
 }
 
 func (f *keyRecorderFS) VerifyMany(_ context.Context, items []VerifyItem) []VerifyResult {
@@ -63,6 +64,11 @@ func (f *keyRecorderFS) TraceTree(_ context.Context, rel string, _ int, _ Inspec
 	return &PathTrace{Rel: rel}, nil
 }
 
+func (f *keyRecorderFS) InvalidateCachedObject(_ context.Context, rel string) error {
+	f.gotInvalidated = append(f.gotInvalidated, rel)
+	return nil
+}
+
 func (f *keyRecorderFS) CleanupStaleDirMeta(_ context.Context, container string) (int, error) {
 	f.gotCleanups = append(f.gotCleanups, container)
 	return 1, nil
@@ -73,6 +79,7 @@ var (
 	_ RapidRefresher   = (*keyRecorderFS)(nil)
 	_ StorageInspector = (*keyRecorderFS)(nil)
 	_ DirMetaCleaner   = (*keyRecorderFS)(nil)
+	_ CacheInvalidator = (*keyRecorderFS)(nil)
 )
 
 // TestPrefixFS_VerifyManyMapsKeyspace 是本次缺陷的**红灯用例**：

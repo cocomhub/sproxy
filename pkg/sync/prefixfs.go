@@ -495,12 +495,16 @@ func (p *PrefixFS) CleanupStaleDirMeta(ctx context.Context, container string) (i
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+//
+// **必须映射键空间**（2026-12-03 真机实证）：本层键语义是「相对 Prefix 的视图键」，
+// 缓存条目按**桶键**（`<prefix><视图键>`）索引 ⇒ 裸透传会清不到真实条目（日志显示「已失效」
+// 但回源重试仍读到同一份坏密文）。与 OpenRead/Stat 同源用 `Key()`。
 func (p *PrefixFS) InvalidateCachedObject(ctx context.Context, rel string) error {
 	ci, ok := any(p.FS).(CacheInvalidator)
 	if !ok {
 		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
 	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return ci.InvalidateCachedObject(ctx, p.Key(rel))
 }
 
 var (
