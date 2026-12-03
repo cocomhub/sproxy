@@ -22,6 +22,7 @@ import {
   pgMissingRanges,
   pgSpanText,
   pgWindowRangeText,
+  pgClipText,
 } from './progress-grid.js';
 
 const mib = 1024 * 1024;
@@ -271,4 +272,19 @@ test('pgWindowRangeText：窗口条目区间文案（缺字段标未知，不猜
   assert.equal(pgWindowRangeText({ window_part: true }), '（区间未知）');
   assert.equal(pgWindowRangeText({ window: 0, part_off: 0 }), '（区间未知）');
   assert.equal(pgWindowRangeText(null), '');
+});
+
+test('pgClipText：长文本中间省略（保留头尾，便于辨认路径两端）', () => {
+  // 不超长 ⇒ 原样返回（不做无意义省略）。
+  assert.equal(pgClipText('s/ab/blob', 40), 's/ab/blob');
+  // 超长 ⇒ 中间省略且总长不超过上限。
+  const long = 'mydisk:s/pEvNBD4nAvkjpuI3/W17WJGXB5HilWpZL/ttHMY0AL4Gy7MlJ4/O3m2tnnYQVwsG1Li/ZTxoCMA0qGzGNYEA';
+  const got = pgClipText(long, 40);
+  assert.ok(got.length <= 40, got.length + ' ' + got);
+  assert.ok(got.indexOf('…') > 0, got);
+  assert.ok(got.slice(0, 6) === long.slice(0, 6), '应保留头部：' + got);
+  assert.ok(got.slice(-8) === long.slice(-8), '应保留尾部：' + got);
+  // 空/非字符串 ⇒ 安全返回空串（不渲染 "undefined"）。
+  assert.equal(pgClipText(null, 10), '');
+  assert.equal(pgClipText(undefined, 10), '');
 });

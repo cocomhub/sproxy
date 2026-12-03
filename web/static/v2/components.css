@@ -154,6 +154,11 @@ body.pv-open, body.dr-open { overflow: hidden; }
    `--accent-hover` 在两种底色上都 ≥5.4 ⇒ 小图标统一用它。 */
 .sort-mark { margin-left: 4px; font-size: 10px; color: var(--accent-hover); }
 
+/* 长文本单元格：单词内也允许断行，避免长 blob 路径把表格撑出容器（横向滚动只在无解时出现）。
+   真正的「省略/完整查看」由 JS（pgClipText + title + 点击复制）完成 —— CSS 只兜底不溢出。 */
+.table td.clip { overflow-wrap: anywhere; word-break: break-word; }
+.table td.clip > * { max-width: 100%; }
+
 /* 分页「加载更多」区（此前 limit=200 静默截断）。 */
 .load-more { display: flex; align-items: center; justify-content: center; gap: 10px;
   padding: 10px 14px; border-top: 1px solid var(--border); }

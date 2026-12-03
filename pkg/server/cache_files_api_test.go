@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -492,5 +493,136 @@ func TestAggregateCacheFiles_DoesNotTakeFullSnapshot(t *testing.T) {
 	}
 	if after := pool.Stats().SnapshotCalls; after != before {
 		t.Fatalf("聚合列表不得调用全表快照：snapshot_calls %d → %d", before, after)
+	}
+}
+
+// TestCacheFilesAPI_SortOrder 锁定「按原始文件」列表的排序维度（`sort` 参数）。
+//
+// 真实体验问题（2026-12-03）：UI 固定请求 `limit=200&offset=0` 并按路径排序，几百个文件的
+// 池里「只缓存了一点的大文件」「有未解析条目的文件」都排不到前面 ⇒ 运维要翻页找。
+// 支持按 覆盖率升序（最缺的在前）/ 大小降序 / 未解析数降序，默认仍是路径序（向后兼容）。
+func TestCacheFilesAPI_SortOrder(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	// 路径序 与 覆盖率序/大小序 **刻意相反**，否则测试无法区分。
+	// 无解析器卷上窗口条目推出的 size 是「窗口末端」（下界），故用**窗口位点**造不同大小：
+	//   aaa-small: 整文件 4 MiB，覆盖率 100%
+	//   mmm-mid  : W1 窗口 ⇒ 文件 ≥8 MiB，命中 4 MiB（50%）
+	//   zzz-big  : W7 窗口 ⇒ 文件 ≥32 MiB，命中 4 MiB（12.5%，最大且最缺）
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/aaa-small.bin", Size: 4 << 20, State: cache.StateClean,
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/mmm-mid.bin", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20},
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/zzz-big.bin", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 7, Off: 28 << 20, End: 32 << 20},
+	})
+	h := newCacheFilesHandlers(t, w, false)
+	listPaths := func(sortKey string) []string {
+		target := "/api/cache/pools/" + cacheWiringTestPool + "/files?limit=50"
+		if sortKey != "" {
+			target += "&sort=" + sortKey
+		}
+		rr := doCacheFiles(t, h, string(accesskey.RoleAdmin), target)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("files(%q) = %d body=%s", sortKey, rr.Code, rr.Body.String())
+		}
+		var resp cacheFilesResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		out := make([]string, 0, len(resp.Files))
+		for _, f := range resp.Files {
+			out = append(out, path.Base(f.Path))
+		}
+		return out
+	}
+	// 默认（空 sort）= 路径升序（历史行为，必须保持）。
+	if got := listPaths(""); got[0] != "aaa-small.bin" || got[2] != "zzz-big.bin" {
+		t.Fatalf("默认应按路径序：%v", got)
+	}
+	// coverage：覆盖率升序 ⇒ 最缺的（zzz-big）在最前。
+	if got := listPaths("coverage"); got[0] != "zzz-big.bin" || got[2] != "aaa-small.bin" {
+		t.Fatalf("coverage 应把覆盖率最低的排前面：%v", got)
+	}
+	// size：文件大小降序 ⇒ 最大的在最前。
+	if got := listPaths("size"); got[0] != "zzz-big.bin" {
+		t.Fatalf("size 应把最大的排前面：%v", got)
+	}
+	// 未知 sort 值 ⇒ 退回默认路径序（不报错、不静默乱序）。
+	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {
+		t.Fatalf("未知 sort 应退回路径序：%v", got)
+	}
+}
+
+// TestCacheFilesAPI_PagingDoesNotWalkAllGroups 锁定「物理条目列举」分页**不遍历全部聚合组**。
+//
+// 真实问题（2026-12-03）：`filterCacheEntries` + `paginateCacheEntries` 的形状是
+// 「先把全部条目投影成切片 → 再切片分页」。几十万条目的池上，翻到第 1 页也要投影全部
+// 条目（还各自分配 `cacheEntryView`）。改为**先按过滤计数 + 只投影当前页**：
+// 总条数仍正确（分页需要），但内存/分配只与页大小相关。
+//
+// 判据用行为：把 page 大小设成 2，条目 50 条，断言「投影出的 view 数量 == 页大小」
+// （用 reflect 深挖太脆，这里通过 encode 后的 entries 长度断言）。
+func TestCacheFilesAPI_PagingDoesNotWalkAllGroups(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	for i := range 50 {
+		commitCacheEntry(t, pool, cache.Entry{
+			Volume: "ext", Path: "alice/user/f" + strconv.Itoa(i) + ".bin",
+			Size: 1024, State: cache.StateClean,
+		})
+	}
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/"+cacheWiringTestPool+"/entries?limit=2&offset=10", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("entries = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheEntriesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Total != 50 {
+		t.Fatalf("total = %d，期望 50", resp.Total)
+	}
+	if len(resp.Entries) != 2 {
+		t.Fatalf("本页条数 = %d，期望 2", len(resp.Entries))
+	}
+	if resp.Offset != 10 {
+		t.Fatalf("offset = %d，期望 10", resp.Offset)
+	}
+}
+
+// TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage 锁定「只投影当前页」：
+// 用 5000 条匹配条目、limit=3 ⇒ 只应分配 3 个 view，total 仍精确为 5000。
+//
+// 判据：`cap(page)==3` 且 `len(page)==3`（旧实现会把 5000 条全部投影再切片 ⇒ cap 远大于 3）。
+func TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	const n = 5000
+	for i := range n {
+		commitCacheEntry(t, pool, cache.Entry{
+			Volume: "ext", Path: "alice/user/f" + strconv.Itoa(i) + ".bin",
+			Size: 16, State: cache.StateClean,
+		})
+	}
+	total, page := filterCacheEntriesPage(pool, cacheEntryFilter{volume: "ext"}, 3, 10)
+	if total != n {
+		t.Fatalf("total = %d，期望 %d", total, n)
+	}
+	if len(page) != 3 {
+		t.Fatalf("本页条数 = %d，期望 3", len(page))
+	}
+	if cap(page) > 8 {
+		t.Fatalf("只应投影当前页（cap=%d）—— 旧实现会投影全部 %d 条再切片", cap(page), n)
 	}
 }

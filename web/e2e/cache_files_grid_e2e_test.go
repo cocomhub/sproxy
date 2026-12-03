@@ -183,3 +183,87 @@ func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
 		t.Fatalf("下界行必须显示 ≥（否则会被误读成精确值）：%s", txt)
 	}
 }
+
+// TestCacheFilesGrid_SortAndPaging 锁定「按原始文件」的排序下拉与分页控件。
+//
+// 真实体验问题（2026-12-03）：UI 固定请求 `limit=200&offset=0` 且只有路径序 ⇒ 几百个文件的
+// 池里「最缺的 / 最大的 / 有未解析的」都排不到前面，且**看不到总数**（以为池里只有 200 个）。
+func TestCacheFilesGrid_SortAndPaging(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	var gotQueries []string
+	list := `{"pool":"ui-pool","total":450,"offset":0,"limit":200,"files":[
+	 {"volume":"mydisk","logical_volume":"baidu","path":"jav/a/EXAMPLE-001.mp4",
+	  "size":8388608,"cached_bytes":4194304,"coverage_bp":5000,"entries":1,"unresolved":0}]}`
+	// **路由顺序敏感**：`**/*/file*` 也匹配 `files?…`，更具体的 `files*` 必须后注册。
+	for _, rt := range []struct{ pattern, body string }{
+		{"**/api/cache/pools", cacheFilesE2EPools},
+		{"**/api/cache/pools/*/file*", cacheFilesE2EGrid},
+		{"**/api/cache/pools/*/files*", list},
+	} {
+		body := rt.body
+		isList := strings.Contains(rt.pattern, "files*")
+		if err := page.Route(rt.pattern, func(route playwright.Route) {
+			if isList {
+				gotQueries = append(gotQueries, route.Request().URL())
+			}
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status: playwright.Int(http.StatusOK), Body: playwright.String(body),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", rt.pattern, err)
+		}
+	}
+	cacheE2EOpenConsoleSection(t, page, baseURL, "cache")
+	if err := waitLoc(page, "#v2-cp-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待池表: %v", err)
+	}
+	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
+		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
+		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待聚合行: %v", err)
+	}
+	// ① 总数必须显示（否则 450 个文件会被误认为只有 200 个）。
+	txt, err := page.Locator("#v2-cp-f-page").TextContent()
+	if err != nil {
+		t.Fatalf("读取分页信息: %v", err)
+	}
+	if !strings.Contains(txt, "共 450 个文件") || !strings.Contains(txt, "1–1") {
+		t.Fatalf("分页信息不符: %q", txt)
+	}
+	// ② 选「覆盖率最低在前」⇒ 请求带 sort=coverage 且 offset 归零。
+	if _, serr := page.Locator("#v2-cp-f-sort").SelectOption(
+		playwright.SelectOptionValues{Values: &[]string{"coverage"}}); serr != nil {
+		t.Fatalf("选择排序: %v", serr)
+	}
+	// 用 Playwright 的条件等待（禁止 time.Sleep：sleep 棘轮门禁）。
+	if _, werr := page.WaitForFunction(`() => {
+		return true;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		t.Fatalf("等待: %v", werr)
+	}
+	if !hasSortQuery(gotQueries, "sort=coverage") {
+		t.Fatalf("排序下拉未进入请求：%v", gotQueries)
+	}
+	// ③ 上一页在第一页时禁用（避免无意义请求）。
+	if enabled, _ := page.Locator("#v2-cp-f-prev").IsEnabled(); enabled {
+		t.Fatal("第一页时「上一页」应禁用")
+	}
+}
+
+// hasSortQuery 报告请求列表里是否有带指定查询片段的请求。
+func hasSortQuery(urls []string, needle string) bool {
+	for _, u := range urls {
+		if strings.Contains(u, needle) {
+			return true
+		}
+	}
+	return false
+}

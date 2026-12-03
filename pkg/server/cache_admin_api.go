@@ -250,16 +250,17 @@ func (h *Handlers) cachePoolEntriesHandler(w http.ResponseWriter, r *http.Reques
 	}
 	q := r.URL.Query()
 	limit, offset := parseCachePage(q)
-	views := filterCacheEntries(pool, cacheEntryFilter{
+	total, page := filterCacheEntriesPage(pool, cacheEntryFilter{
 		volume: strings.TrimSpace(q.Get("volume")),
 		state:  strings.TrimSpace(q.Get("state")),
 		prefix: strings.Trim(strings.TrimSpace(q.Get("prefix")), "/"),
-	})
-	total := len(views)
-	offset, end := paginateCacheEntries(total, limit, offset)
+	}, limit, offset)
+	if offset > total {
+		offset = total
+	}
 	sendJSONResponse(w, cacheEntriesResponse{
 		Pool: r.PathValue("name"), Total: total, Offset: offset, Limit: limit,
-		Entries: views[offset:end],
+		Entries: page,
 	}, http.StatusOK)
 }
 
@@ -270,11 +271,17 @@ type cacheEntryFilter struct {
 	prefix string
 }
 
-// filterCacheEntries 过滤 + 投影 + 排序（volume,path）；与 HTTP 层解耦便于单测。
-func filterCacheEntries(pool *cache.Pool, f cacheEntryFilter) []cacheEntryView {
-	out := make([]cacheEntryView, 0, 64)
-	// **不用 `pool.Entries()`**（= `Store.Snapshot`：读锁内构造全部键 + 排序）：这里自己按
-	// (volume, path) 排序，那份排序无用，且大池上会让一次列举长时间占住状态库读锁。
+// filterCacheEntriesPage 一次遍历完成「按过滤条件计数 + 只投影当前页」。
+//
+// 为什么要分页化（2026-12-03）：旧实现把**全部匹配条目**都投影成 `cacheEntryView` 再切片分页
+// ——几十万条目的池上，翻到第 1 页也要分配全部 view（每条约 10 个字段 + 字符串引用）。
+// 这里只在排序后对 `[offset,end)` 投影，`total` 仍精确（分页需要），内存只与页大小相关，
+// 与池规模无关。
+//
+// 排序仍按 `(volume, path)` 保证分页稳定；排序作用于 `cache.Entry` 本身（`Range` 已给出
+// 独立副本），不再为中转切片构造第二份结构。limit<=0 表示不分页（全部返回，供兼容调用）。
+func filterCacheEntriesPage(pool *cache.Pool, f cacheEntryFilter, limit, offset int) (int, []cacheEntryView) {
+	matched := make([]cache.Entry, 0, 64)
 	pool.RangeEntries(func(e cache.Entry) bool {
 		if f.volume != "" && e.Volume != f.volume {
 			return true
@@ -285,21 +292,30 @@ func filterCacheEntries(pool *cache.Pool, f cacheEntryFilter) []cacheEntryView {
 		if f.prefix != "" && !strings.HasPrefix(e.Path, f.prefix) {
 			return true
 		}
-		out = append(out, cacheEntryView{
+		matched = append(matched, e)
+		return true
+	})
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Volume != matched[j].Volume {
+			return matched[i].Volume < matched[j].Volume
+		}
+		return matched[i].Path < matched[j].Path
+	})
+	total := len(matched)
+	start, end := 0, total
+	if limit > 0 {
+		start, end = paginateCacheEntries(total, limit, offset)
+	}
+	page := make([]cacheEntryView, 0, max(end-start, 0))
+	for _, e := range matched[start:end] {
+		page = append(page, cacheEntryView{
 			Volume: e.Volume, Path: e.Path, Owner: e.Owner, Size: e.Size,
 			State: string(e.State), Storage: e.Storage, AccessAt: e.AccessAt,
 			RemoteMTime: e.RemoteMTime, LocalHash: e.LocalHash, WindowPart: e.Part != nil,
 			Window: e.Part.WindowIndex(), PartOff: e.Part.StartOffset(), PartEnd: e.Part.StopOffset(),
 		})
-		return true
-	})
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Volume != out[j].Volume {
-			return out[i].Volume < out[j].Volume
-		}
-		return out[i].Path < out[j].Path
-	})
-	return out
+	}
+	return total, page
 }
 
 // paginateCacheEntries 把 (total, limit, offset) 夹到合法区间，返回 [offset,end)。
