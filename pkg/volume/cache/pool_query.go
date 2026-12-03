@@ -79,6 +79,20 @@ func (p *Pool) Entries() []Entry {
 	return p.store.Snapshot()
 }
 
+// RangeEntries 按**未排序**顺序迭代全部条目的独立副本，fn 返回 false 提前结束。
+//
+// 供**聚合/汇总类只读消费**（如「按原始文件聚合」的 HTTP 列表）：结果本来就要按别的维度
+// 重新排序，所以不需要 `Entries()`（= `Store.Snapshot`）那份 O(n log n) 的键构造与排序
+// ——后者在状态库**读锁内**完成，几十万条目的池上一次列表请求就会长时间占读锁（写入与
+// 读命中都被拖住）。语义边界与 `Store.Range` 一致：fn 在读锁内执行，**不得**回调池的写入口
+// （Put/Delete/BeginWrite 等），只应把条目拷出后处理。
+func (p *Pool) RangeEntries(fn func(Entry) bool) {
+	if p == nil || p.store == nil || fn == nil {
+		return
+	}
+	p.store.Range(fn)
+}
+
 // Entry 返回 ref 对应条目的**状态库记录副本**，不探测物理文件（不存在返回 false）。
 //
 // 供读路径取「已记录的大小/状态」做边界判定（P1-4：命中路径不再先 Lookup 再 Open，
