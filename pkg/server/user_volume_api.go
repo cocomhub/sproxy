@@ -478,6 +478,9 @@ func (h *Handlers) listUserVolumesHandler(w http.ResponseWriter, r *http.Request
 		// 列表响应只暴露非敏感配置（root/capacity/binary_path），凭据键剔除。
 		vols[i].Extra = redactVolumeExtra(vols[i].Extra)
 	}
+	if vols == nil {
+		vols = []UserVolume{} // 空集合是 `[]`，不是 `null`（跨层 JSON 契约，见 #1599）
+	}
 	sendJSONResponse(w, userVolumesListResponse{Volumes: vols}, http.StatusOK)
 }
 

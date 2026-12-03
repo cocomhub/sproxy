@@ -328,6 +328,9 @@ func (h *Handlers) syncListConflicts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := h.conflictIndex.List(ActorFrom(r.Context()))
+	if items == nil {
+		items = []*syncmgr.ConflictItem{} // 空集合是 `[]`，不是 `null`
+	}
 	sendJSONResponse(w, map[string]any{"success": true, "conflicts": items}, http.StatusOK)
 }
 

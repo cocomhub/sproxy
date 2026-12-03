@@ -176,6 +176,9 @@ func (s *Service) ListGroups(w http.ResponseWriter, r *http.Request, owner strin
 	}
 	// total 需按同 status 过滤后的总数计算（ListGroups 内部过滤后统计）
 	groups, total := s.deps.Groups.ListGroups(status, offset, limit, owner)
+	if groups == nil {
+		groups = []*cloud.CloudTaskGroup{} // 空集合是 `[]`，不是 `null`
+	}
 	s.writeJSON(w, map[string]any{"groups": groups, "total": total}, http.StatusOK)
 }
 
