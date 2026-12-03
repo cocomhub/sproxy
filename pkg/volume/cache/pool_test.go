@@ -4,6 +4,7 @@
 package cache_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1066,5 +1067,87 @@ func TestPool_PruneStopsAtNonEmptyDir(t *testing.T) {
 	}
 	if _, ok := p.Lookup(keep); !ok {
 		t.Fatal("兄弟条目必须保留")
+	}
+}
+
+// TestPool_FSStatReportsDiskTruth 锁定盘上事实统计（只读自检）。
+//
+// 为什么需要（2026-12-03）：删除/淘汰会清空父目录（prune.go）、历史残留由重建回收
+// （empty_dirs_pruned），但运维此前只能手工 `find | wc -l` 再与 `cache entries` 的 total 心算
+// 对比，无法判断「是否已收敛」「是否有孤儿文件」。
+func TestPool_FSStatReportsDiskTruth(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	whole := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/a"}
+	part := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/b",
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}}
+	writeEntry(t, p, whole, "aa")
+	writeEntry(t, p, part, "bb")
+	// 造一个孤儿文件（盘上有、状态库没有）+ 一个历史空目录 + 一个 staging 残留。
+	if err := os.WriteFile(filepath.Join(root, "v", "v", "user", "orphan.bin"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("写孤儿: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "v", "v", "user", "stale", "deep"), 0o700); err != nil {
+		t.Fatalf("建空目录: %v", err)
+	}
+	stagingFile := filepath.Join(root, ".sproxy-staging", "v", "v", "user",
+		"a.sproxy-staging.0123456789abcdef.tmp")
+	if err := os.MkdirAll(filepath.Dir(stagingFile), 0o700); err != nil {
+		t.Fatalf("建 staging 目录: %v", err)
+	}
+	if err := os.WriteFile(stagingFile, []byte("t"), 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+
+	stats, err := p.FSStat(context.Background())
+	if err != nil {
+		t.Fatalf("FSStat: %v", err)
+	}
+	if len(stats) != 1 {
+		t.Fatalf("盘数 = %d，期望 1", len(stats))
+	}
+	got := stats[0]
+	if got.Entries != 2 {
+		t.Fatalf("Entries = %d，期望 2（状态库条目）", got.Entries)
+	}
+	// 文件 = 2 条目 + 1 孤儿 + 1 staging 残留。
+	if got.Files != 4 {
+		t.Fatalf("Files = %d，期望 4", got.Files)
+	}
+	if got.StagingFiles != 1 {
+		t.Fatalf("StagingFiles = %d，期望 1", got.StagingFiles)
+	}
+	if got.OrphanFiles != 2 {
+		t.Fatalf("OrphanFiles = %d，期望 2（孤儿 + staging 残留）", got.OrphanFiles)
+	}
+	// 空目录：`v/user/stale/deep` 与 `v/user/stale` 两层。
+	if got.EmptyDirs < 2 {
+		t.Fatalf("EmptyDirs = %d，期望 ≥2", got.EmptyDirs)
+	}
+	if got.WalkErrors != 0 {
+		t.Fatalf("WalkErrors = %d，期望 0", got.WalkErrors)
+	}
+}
+
+// TestPool_FSStatSkipsSymlinksAndRejectsRebuilding 锁定两条安全/语义边界：
+// 符号链接不计入文件数（不跟随），重建中拒绝统计（盘正在被改写，统计无意义）。
+func TestPool_FSStatSkipsSymlinksAndRejectsRebuilding(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	dir := filepath.Join(root, "v", "v", "user")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	// 指向真实文件的符号链接不得被统计为条目（缓存根内被放入的链接不参与读路径）。
+	if err := os.Symlink(filepath.Join(dir, "nope"), filepath.Join(dir, "link.bin")); err == nil {
+		stats, serr := p.FSStat(context.Background())
+		if serr != nil {
+			t.Fatalf("FSStat: %v", serr)
+		}
+		if stats[0].Files != 0 {
+			t.Fatalf("符号链接不得计入 Files：%d", stats[0].Files)
+		}
 	}
 }

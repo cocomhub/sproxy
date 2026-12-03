@@ -321,6 +321,8 @@ srvMux	GET /api/cache/pools/{name}/files	user	pkg/server/routes_files.go
 localMux	GET /api/cache/pools/{name}/files	tunnel	pkg/server/routes_files.go
 srvMux	GET /api/cache/pools/{name}/file	user	pkg/server/routes_files.go
 localMux	GET /api/cache/pools/{name}/file	tunnel	pkg/server/routes_files.go
+srvMux	GET /api/cache/pools/{name}/fs-stat	user	pkg/server/routes_files.go
+localMux	GET /api/cache/pools/{name}/fs-stat	tunnel	pkg/server/routes_files.go
 
 localMux	DELETE /api/cache/pools/{name}/entry	tunnel	pkg/server/routes_files.go
 

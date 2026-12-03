@@ -119,5 +119,6 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// BlobResolver 映射回原始文件与逻辑区间（纯算术，不解密）；只回显路径/偏移/状态，无内容。
 		{Method: "GET", Path: "/api/cache/pools/{name}/files", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFilesHandler},
 		{Method: "GET", Path: "/api/cache/pools/{name}/file", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFileGridHandler},
+		{Method: "GET", Path: "/api/cache/pools/{name}/fs-stat", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFSStatHandler},
 	}
 }

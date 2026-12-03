@@ -1995,6 +1995,28 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - 成功：逐条精确摘除缓存条目 → 停淘汰/核对 worker → 关闭池 → 释放盘锁 → 删状态库 →
   覆盖文件收缩；审计 `cache_pool_delete`。
 
+### GET /api/cache/pools/{name}/fs-stat
+
+缓存盘**物理事实自检**（admin；**只读**，不删不修不登记）。
+
+回答「删了缓存之后盘上是否真的干净」：盘上普通文件数 vs 状态库条目数、空目录数、staging 残留。
+
+```json
+{"pool": "mydisk-cipher",
+ "disks": [{"index": 0, "root": "/home/x/span-cache", "entries": 103, "files": 104,
+   "dirs": 21, "empty_dirs": 2, "staging_files": 0, "orphan_files": 1, "walk_errors": 0}],
+ "summary": {"entries": 103, "files": 104, "dirs": 21, "empty_dirs": 2,
+   "staging_files": 0, "orphan_files": 1}}
+```
+
+- `orphan_files = files - entries`：盘上多余的普通文件。**不要据此自动删除**——可能是历史遗留
+  （旧布局迁移失败 / 重建跳过的非法名 / staging 残留），需结合 `cache entries` 与重建日志
+  （`skipped_unparsed` / `skipped_invalid`）判断；
+- `empty_dirs`：收敛后只剩结构锚点（`<卷名>/`、`.sproxy-*/<卷名>/`）；明显偏多说明清理没生效；
+- `walk_errors > 0` ⇒ 统计不完整，结论需谨慎；
+- **开销 O(盘上文件数)**：只供运维显式调用，不要接进周期巡检；重建中 ⇒ `409`。
+- 本端点会回显盘根绝对路径 ⇒ **admin only**。
+
 ### GET /api/cache/pools/{name}/entries
 
 列出池内条目（**admin**）。查询参数：`volume`、`state`（`clean|awaiting_upload|unverified`）、

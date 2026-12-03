@@ -481,3 +481,62 @@ func parseInt64(s string) (int64, error) {
 	}
 	return n, nil
 }
+
+// cacheFSStatResponse 是缓存盘物理事实统计响应。
+type cacheFSStatResponse struct {
+	Pool  string         `json:"pool"`
+	Disks []cache.FSStat `json:"disks"`
+	// Summary 是全池汇总（多盘相加；Entries 与 Files 的差即「盘上多余的普通文件」）。
+	Summary cacheFSStatSummary `json:"summary"`
+}
+
+// cacheFSStatSummary 是全池汇总。
+type cacheFSStatSummary struct {
+	Entries      int `json:"entries"`
+	Files        int `json:"files"`
+	Dirs         int `json:"dirs"`
+	EmptyDirs    int `json:"empty_dirs"`
+	StagingFiles int `json:"staging_files"`
+	OrphanFiles  int `json:"orphan_files"`
+}
+
+// cacheFSStatHandler 处理 GET /api/cache/pools/{name}/fs-stat（**只读自检**）。
+//
+// 用途：回答「删了缓存之后，盘上是否真的干净」——盘上文件数 vs 状态库条目数、
+// 空目录数（收敛后应只剩结构锚点）、staging 残留。
+//
+// 语义边界：
+//   - **只读**：不删、不修、不登记；结论仅供人工判断（`orphan_files` 可能是历史遗留，
+//     不要据此自动删除）；
+//   - O(盘上文件数)：只应被运维显式调用，**不要**接进周期巡检；
+//   - 重建进行中 ⇒ 409（盘正在被改写，统计无意义）；池不存在 ⇒ 404。
+func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.requireCacheAdmin(w, r, "cache_fs_stat") {
+		return
+	}
+	pool, ok := h.cachePoolByName(w, r)
+	if !ok {
+		return
+	}
+	disks, err := pool.FSStat(r.Context())
+	if err != nil {
+		if errors.Is(err, cache.ErrRebuilding) {
+			sendJSONResponse(w, map[string]any{"success": false,
+				"message": "缓存池正在启动重建，请稍后重试"}, http.StatusConflict)
+			return
+		}
+		sendJSONResponse(w, map[string]any{"success": false,
+			"message": err.Error()}, cachePoolErrorStatus(err))
+		return
+	}
+	resp := cacheFSStatResponse{Pool: r.PathValue("name"), Disks: disks}
+	for _, d := range disks {
+		resp.Summary.Entries += d.Entries
+		resp.Summary.Files += d.Files
+		resp.Summary.Dirs += d.Dirs
+		resp.Summary.EmptyDirs += d.EmptyDirs
+		resp.Summary.StagingFiles += d.StagingFiles
+		resp.Summary.OrphanFiles += d.OrphanFiles
+	}
+	sendJSONResponse(w, resp, http.StatusOK)
+}

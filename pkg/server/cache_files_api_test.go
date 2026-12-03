@@ -80,6 +80,7 @@ func cacheFilesRoutes(h *Handlers) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/cache/pools/{name}/files", h.cacheFilesHandler)
 	mux.HandleFunc("GET /api/cache/pools/{name}/file", h.cacheFileGridHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.cacheFSStatHandler)
 	return mux
 }
 
@@ -689,5 +690,49 @@ func TestCachePoolEntriesAPI_Sort(t *testing.T) {
 	// 未知值退回默认路径序。
 	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {
 		t.Fatalf("未知 sort 应退回路径序：%v", got)
+	}
+}
+
+// TestCacheFSStatAPI_ReportsDiskTruth 锁定 `GET …/fs-stat` 的语义：只读、给盘上事实、
+// 与状态库条目数对比。
+//
+// 为什么需要（2026-12-03）：删/淘汰会清父目录、历史残留由重建回收，但运维此前只能手工
+// `find | wc -l` 再心算；本端点把「盘上 vs 账本」的差异一次说清。
+func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, false)
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/fs-stat")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("fs-stat = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheFSStatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Pool != cacheWiringTestPool {
+		t.Fatalf("pool = %q", resp.Pool)
+	}
+	if len(resp.Disks) == 0 {
+		t.Fatal("应至少返回一块盘")
+	}
+	if resp.Summary.Entries != 1 {
+		t.Fatalf("summary.entries = %d，期望 1", resp.Summary.Entries)
+	}
+	if resp.Summary.Files != 1 {
+		t.Fatalf("summary.files = %d，期望 1（一个条目一个物理文件）", resp.Summary.Files)
+	}
+	if resp.Summary.OrphanFiles != 0 {
+		t.Fatalf("orphan_files = %d，期望 0", resp.Summary.OrphanFiles)
+	}
+	// 非 admin ⇒ 403（该端点会暴露盘上绝对路径）。
+	if rr := doCacheFiles(t, h, string(accesskey.RoleUser),
+		"/api/cache/pools/"+cacheWiringTestPool+"/fs-stat"); rr.Code != http.StatusForbidden {
+		t.Fatalf("非 admin 应 403，实际 %d", rr.Code)
 	}
 }
