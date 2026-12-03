@@ -348,6 +348,7 @@ func (p *Pool) logRebuild(st *rebuildStats) {
 	slog.Info("缓存启动重建完成",
 		"disks", st.disks, "skipped_disks", st.skippedDisks,
 		"staging_removed", st.stagingRemoved, "state_temps_removed", st.stateTempsRemoved,
+		"empty_dirs_pruned", st.emptyDirsPruned,
 		"retained", st.retained, "added", st.added, "replaced", st.replaced, "removed", st.removed,
 		"lost_awaiting_upload", st.lostAwaitingUpload, "skipped_unparsed", st.skippedUnparsed,
 		"skipped_invalid", st.skippedInvalid, "skipped_no_volume", st.skippedNoVolume,
