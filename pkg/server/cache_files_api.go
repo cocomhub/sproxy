@@ -492,12 +492,13 @@ type cacheFSStatResponse struct {
 
 // cacheFSStatSummary 是全池汇总。
 type cacheFSStatSummary struct {
-	Entries      int `json:"entries"`
-	Files        int `json:"files"`
-	Dirs         int `json:"dirs"`
-	EmptyDirs    int `json:"empty_dirs"`
-	StagingFiles int `json:"staging_files"`
-	OrphanFiles  int `json:"orphan_files"`
+	Entries         int `json:"entries"`
+	Files           int `json:"files"`
+	Dirs            int `json:"dirs"`
+	EmptyDirs       int `json:"empty_dirs"`
+	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
+	StagingFiles    int `json:"staging_files"`
+	OrphanFiles     int `json:"orphan_files"`
 }
 
 // cacheFSStatHandler 处理 GET /api/cache/pools/{name}/fs-stat（**只读自检**）。
@@ -535,6 +536,7 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 		resp.Summary.Files += d.Files
 		resp.Summary.Dirs += d.Dirs
 		resp.Summary.EmptyDirs += d.EmptyDirs
+		resp.Summary.AnchorEmptyDirs += d.AnchorEmptyDirs
 		resp.Summary.StagingFiles += d.StagingFiles
 		resp.Summary.OrphanFiles += d.OrphanFiles
 	}
