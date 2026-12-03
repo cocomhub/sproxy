@@ -33,7 +33,7 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 
 // 写路径（WriteFile / WriteIfAbsent / WriteFromStagedPath）是**同步写穿**，见
 // cachedfs_write.go：源流经容错 tee 同时喂给远端与本地，远端成功转 clean、远端失败但
-// 本地完整转 local_only（待补传）。
+// 本地完整转 awaiting_upload（待补传）。
 
 // Rename 透传改名，采用**前置 + 后置双失效**作用于目标前缀，源前缀在成功后失效。
 //
@@ -43,13 +43,13 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 // 一次 to，把这段窗口内被回填的条目一并清掉。失败时不再失效 to 之外的东西：此时 to 内容
 // 未变（改名未发生），多清一次只多一次回源，代价可忽略。
 //
-// **local_only 语义（Critical-1）**：前后两次前缀失效都只清 clean/unverified
+// **awaiting_upload 语义（Critical-1）**：前后两次前缀失效都只清 clean/unverified
 // （`invalidateClean`）——底层操作**失败**时不能销毁目标路径上待补传的唯一本地副本。
 // 只有底层**成功**后才追加一次**对象精确**的 `invalidateObject(to)`：此时远端 to 的内容
-// 已被本次改名替换，旧的 local_only 描述的正是被替换掉的旧内容，必须清掉（否则本节点读到
+// 已被本次改名替换，旧的 awaiting_upload 描述的正是被替换掉的旧内容，必须清掉（否则本节点读到
 // 陈旧数据）；而 `a` 与 `a/b` 是不同对象，对象精确语义不会误伤同前缀的其它路径。
 //
-// 不可反过来「先失效 from」——那会在改名失败时白白丢掉仍然有效的缓存，且 local_only
+// 不可反过来「先失效 from」——那会在改名失败时白白丢掉仍然有效的缓存，且 awaiting_upload
 // 数据会失去可见性。
 func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
 	c.invalidateClean(to)
@@ -57,22 +57,22 @@ func (c *CachedFS) Rename(ctx context.Context, from, to string) error {
 		return err
 	}
 	c.invalidateClean(to)   // 后置：清掉改名完成前被并发回填的 to 缓存（见上方 TOCTOU 说明）
-	c.invalidateObject(to)  // 对象精确：远端 to 已被本次改名替换，旧 local_only 必须让位
-	c.invalidateClean(from) // 保留源路径上仍待补传的 local_only
+	c.invalidateObject(to)  // 对象精确：远端 to 已被本次改名替换，旧 awaiting_upload 必须让位
+	c.invalidateClean(from) // 保留源路径上仍待补传的 awaiting_upload
 	return nil
 }
 
 // Delete 透传删除；远端确认删除（或远端本就不存在）后失效本地 **clean/unverified** 条目。
 //
-// 顺序不可颠倒（数据安全）：远端删除**失败**时必须保留本地副本（尤其 `local_only`
+// 顺序不可颠倒（数据安全）：远端删除**失败**时必须保留本地副本（尤其 `awaiting_upload`
 // 尚未上传的数据），否则会出现「远端没有、本地也删了」的丢失。
 //
 // 幂等（任务 12b）：inner 返回 `fs.ErrNotExist` 视为**成功**——远端对象已被带外删除时，
 // 本地 `clean` 条目正是需要清理的残留，不看这条分支会在缓存里永久占位直到核对/重建。
 //
-// **`local_only` 不被删除路径清除**（任务 13-I2 闭口）：它是尚未上传的**唯一本地副本**，
+// **`awaiting_upload` 不被删除路径清除**（任务 13-I2 闭口）：它是尚未上传的**唯一本地副本**，
 // 而调用方（如 `pkg/transfer.writeUnique` 的写失败自清）会把 `Delete` 当作失败清理手段——
-// 若这里连带删除 local_only，唯一副本就被抹掉（数据丢失）。local_only 只能由补传成功
+// 若这里连带删除 awaiting_upload，唯一副本就被抹掉（数据丢失）。awaiting_upload 只能由补传成功
 // （转 clean）或用户显式 force purge（`Invalidate` / 整卷删除，走 `InvalidatePrefix`）处置。
 func (c *CachedFS) Delete(ctx context.Context, p string) error {
 	err := c.inner.Delete(ctx, p)
@@ -90,10 +90,10 @@ func (c *CachedFS) Delete(ctx context.Context, p string) error {
 
 // invalidateAfterPassthrough 是本层**放弃缓存写穿、把内容完全交给 inner 直传**成功后的
 // 统一收尾：按**对象精确**语义失效该远端对象在缓存里的全部条目（整文件 + 全部窗口部分
-// 条目，**含 `local_only`**）。
+// 条目，**含 `awaiting_upload`**）。
 //
-// 为什么必须连 `local_only` 一起清（而不是"保留唯一副本"）：本次写入**已在远端成功**，
-// 该对象此刻的内容由本次字节决定；同路径遗留的 `local_only` 描述的是**旧内容**：① 读侧仍
+// 为什么必须连 `awaiting_upload` 一起清（而不是"保留唯一副本"）：本次写入**已在远端成功**，
+// 该对象此刻的内容由本次字节决定；同路径遗留的 `awaiting_upload` 描述的是**旧内容**：① 读侧仍
 // 会命中它（`OpenRead` 不看状态、直接读本地），返回已被覆盖的旧字节；② 补传流程会在远端正
 // 常时把它当作"待补传副本"，把远端最新成功写入静默回滚；③ `Stat` 会继续为该路径合成旧
 // 大小 —— 而外层 `trusted` 的写后交叉校验（`metaContentMatches`）正是用 `Stat` 复核，
@@ -124,7 +124,7 @@ func (c *CachedFS) invalidateAfterPassthrough(p string) {
 	}
 }
 
-// invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 local_only**（best-effort）。
+// invalidateClean 只失效 p 前缀的 clean/unverified 条目，**保留 awaiting_upload**（best-effort）。
 //
 // 用于删除类路径（`Delete`）：删除请求只作用于可丢弃的缓存副本，待补传的唯一副本
 // 由补传流程或显式 force purge 处置。也是写面**前置失效**的统一形态（覆盖写、改名/复制/
@@ -143,7 +143,7 @@ func (c *CachedFS) invalidateClean(p string) {
 //
 // 供装配层在「内容已被本层不可见的方式替换」时使用（如 presign 直传完成后 settle），
 // 与内部 best-effort 失效共用同一实现；缓存未启用（pool==nil）时为空操作。
-// **含 local_only**：这是用户显式清理入口，其在设计 §7 中优先于 local_only 保护。
+// **含 awaiting_upload**：这是用户显式清理入口，其在设计 §7 中优先于 awaiting_upload 保护。
 func (c *CachedFS) Invalidate(p string) error {
 	c.sizeCache.invalidatePrefix(p)
 	if c.pool == nil {
@@ -153,10 +153,10 @@ func (c *CachedFS) Invalidate(p string) error {
 }
 
 // InvalidateObject 精确失效 p 这个**远端对象**的全部缓存条目（整文件 + 全部窗口部分条目，
-// **含 local_only**），不影响同前缀下的其它路径（对象存储里 `a` 与 `a/b` 可同时是不同对象）。
+// **含 awaiting_upload**），不影响同前缀下的其它路径（对象存储里 `a` 与 `a/b` 可同时是不同对象）。
 //
 // 用于「该对象在远端的内容已不由本层写入决定」的场景：`WriteIfAbsent` 返回「已存在」
-// （本次字节被远端拒绝）时，同 ref 的 local_only 描述的是被拒绝的字节，必须清掉，否则
+// （本次字节被远端拒绝）时，同 ref 的 awaiting_upload 描述的是被拒绝的字节，必须清掉，否则
 // 幂等读回会命中它而把真实冲突当成已交付。
 func (c *CachedFS) InvalidateObject(p string) error {
 	c.sizeCache.invalidatePath(p)

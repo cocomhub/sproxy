@@ -3,15 +3,15 @@
 
 package cache
 
-// state_localonly_authority_internal_test.go 锁定 local_only 的**权威来源判定**（安全审查
+// state_awaiting_upload_authority_internal_test.go 锁定 awaiting_upload 的**权威来源判定**（安全审查
 // 第二轮 MEDIUM-1/2）：
 //
 //   - 清单健康 + 声明 locals_complete + 侧文件健康且**同代** ⇒ 侧文件是完整键集，
-//     缺席 = 非 local_only（降为 unverified，绝不静默判 clean）；
+//     缺席 = 非 awaiting_upload（降为 unverified，绝不静默判 clean）；
 //   - 任何其它组合（清单损坏/版本不符、代数不同、侧文件损坏）⇒ **保守合并**：出现即
-//     local_only，绝不丢弃非空侧文件。
+//     awaiting_upload，绝不丢弃非空侧文件。
 //
-// 覆盖的顺序都是崩溃真能产生的（写序 local_only → 分片 → 清单）：
+// 覆盖的顺序都是崩溃真能产生的（写序 awaiting_upload → 分片 → 清单）：
 //   - side=new, shards=old（清单仍是旧代）；
 //   - side=old, shards=new（不可能的自然崩溃，但外部拷贝可达）。
 
@@ -48,7 +48,7 @@ func writeSnapshotParts(t *testing.T, dir, pool string, manGen, shardGen, sideGe
 	if err != nil {
 		t.Fatalf("marshal side: %v", err)
 	}
-	if werr := os.WriteFile(filepath.Join(dir, pool+".localonly.json"), sideData, 0o600); werr != nil {
+	if werr := os.WriteFile(filepath.Join(dir, pool+".awaiting_upload.json"), sideData, 0o600); werr != nil {
 		t.Fatalf("写侧文件: %v", werr)
 	}
 	man, err := json.Marshal(stateManifest{Version: stateSnapshotVersion, Gen: manGen,
@@ -63,31 +63,31 @@ func writeSnapshotParts(t *testing.T, dir, pool string, manGen, shardGen, sideGe
 	return path
 }
 
-// TestLocalOnly_SideNewerThanShardsIsRestored 覆盖可达顺序 side=new / shards=old：
+// TestAwaitingUpload_SideNewerThanShardsIsRestored 覆盖可达顺序 side=new / shards=old：
 // 侧文件（更保护）必须生效，绝不因「侧文件缺席」把条目判成 clean。
-func TestLocalOnly_SideNewerThanShardsIsRestored(t *testing.T) {
+func TestAwaitingUpload_SideNewerThanShardsIsRestored(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	clean := Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 4, State: StateClean, Storage: 0}
 	local := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4,
-		State: StateLocalOnly, Storage: 0, LocalHash: "deadbeef", RemoteExisted: true}
+		State: StateAwaitingUpload, Storage: 0, LocalHash: "deadbeef", RemoteExisted: true}
 	path := writeSnapshotParts(t, dir, "p", 2, 2, 3, true, []Entry{clean}, []Entry{local})
 
 	got, ok := openStoreForTest(t, path).Get(local.Ref())
-	if !ok || got.State != StateLocalOnly || got.LocalHash != "deadbeef" {
-		t.Fatalf("更新的 local_only 侧文件必须生效：%+v ok=%v", got, ok)
+	if !ok || got.State != StateAwaitingUpload || got.LocalHash != "deadbeef" {
+		t.Fatalf("更新的 awaiting_upload 侧文件必须生效：%+v ok=%v", got, ok)
 	}
 }
 
-// TestLocalOnly_RollbackSideDowngradesToUnverified 覆盖 side=old / 清单=new（回滚方向）：
+// TestAwaitingUpload_RollbackSideDowngradesToUnverified 覆盖 side=old / 清单=new（回滚方向）：
 // 侧文件落后于已提交分片 ⇒ 合并后**降为 unverified**（保留数据、不可上传、待核对重判），
-// 绝不把已转 clean 的条目复活为可上传的 local_only。
-func TestLocalOnly_RollbackSideDowngradesToUnverified(t *testing.T) {
+// 绝不把已转 clean 的条目复活为可上传的 awaiting_upload。
+func TestAwaitingUpload_RollbackSideDowngradesToUnverified(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	clean := Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 4, State: StateClean, Storage: 0}
 	local := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4,
-		State: StateLocalOnly, Storage: 0, LocalHash: "deadbeef"}
+		State: StateAwaitingUpload, Storage: 0, LocalHash: "deadbeef"}
 	path := writeSnapshotParts(t, dir, "p", 5, 5, 4, true, []Entry{clean}, []Entry{local})
 
 	got, ok := openStoreForTest(t, path).Get(local.Ref())
@@ -95,33 +95,33 @@ func TestLocalOnly_RollbackSideDowngradesToUnverified(t *testing.T) {
 		t.Fatal("回滚侧文件涉及的数据必须保留（不得直接忽略）")
 	}
 	if got.State != StateUnverified {
-		t.Fatalf("回滚方向必须降为 unverified（不得复活为 local_only）：state=%q", got.State)
+		t.Fatalf("回滚方向必须降为 unverified（不得复活为 awaiting_upload）：state=%q", got.State)
 	}
 }
 
-// TestLocalOnly_CorruptManifestKeepsSide 覆盖清单损坏：代数不可信 ⇒ 保守合并，local_only 保住。
-func TestLocalOnly_CorruptManifestKeepsSide(t *testing.T) {
+// TestAwaitingUpload_CorruptManifestKeepsSide 覆盖清单损坏：代数不可信 ⇒ 保守合并，awaiting_upload 保住。
+func TestAwaitingUpload_CorruptManifestKeepsSide(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	local := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4,
-		State: StateLocalOnly, Storage: 0, LocalHash: "deadbeef"}
+		State: StateAwaitingUpload, Storage: 0, LocalHash: "deadbeef"}
 	path := writeSnapshotParts(t, dir, "p", 1, 1, 1, true, nil, []Entry{local})
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := openStoreForTest(t, path).Get(local.Ref())
-	if !ok || got.State != StateLocalOnly {
+	if !ok || got.State != StateAwaitingUpload {
 		t.Fatalf("清单损坏时必须保守合并侧文件（丢唯一副本是安全事故）：%+v ok=%v", got, ok)
 	}
 }
 
-// TestLocalOnly_SameGenCompleteSideDecides 覆盖健康且同代：侧文件是完整键集 ⇒ 缺席的
-// local_only 降为 unverified（不是 clean），由核对/补传重新判定。
-func TestLocalOnly_SameGenCompleteSideDecides(t *testing.T) {
+// TestAwaitingUpload_SameGenCompleteSideDecides 覆盖健康且同代：侧文件是完整键集 ⇒ 缺席的
+// awaiting_upload 降为 unverified（不是 clean），由核对/补传重新判定。
+func TestAwaitingUpload_SameGenCompleteSideDecides(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// 分片里记录 b 仍是 local_only，但同代完整侧文件不含 b ⇒ b 已不再是 local_only。
-	stale := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4, State: StateLocalOnly, Storage: 0}
+	// 分片里记录 b 仍是 awaiting_upload，但同代完整侧文件不含 b ⇒ b 已不再是 awaiting_upload。
+	stale := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4, State: StateAwaitingUpload, Storage: 0}
 	path := writeSnapshotParts(t, dir, "p", 7, 7, 7, true, []Entry{stale}, nil)
 
 	got, ok := openStoreForTest(t, path).Get(stale.Ref())
@@ -129,31 +129,31 @@ func TestLocalOnly_SameGenCompleteSideDecides(t *testing.T) {
 		t.Fatal("条目必须仍在")
 	}
 	if got.State != StateUnverified {
-		t.Fatalf("同代完整侧文件缺席 ⇒ 降 unverified（不得静默 clean，也不得保留 local_only）：state=%q", got.State)
+		t.Fatalf("同代完整侧文件缺席 ⇒ 降 unverified（不得静默 clean，也不得保留 awaiting_upload）：state=%q", got.State)
 	}
 }
 
-// TestLocalOnly_IncompleteSideFallsBackToMerge 覆盖侧文件未声明完整（非完整键集）：
-// 即使同代也必须保守合并，不得按「缺席 = 非 local_only」处理。
-func TestLocalOnly_IncompleteSideFallsBackToMerge(t *testing.T) {
+// TestAwaitingUpload_IncompleteSideFallsBackToMerge 覆盖侧文件未声明完整（非完整键集）：
+// 即使同代也必须保守合并，不得按「缺席 = 非 awaiting_upload」处理。
+func TestAwaitingUpload_IncompleteSideFallsBackToMerge(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	shardEntry := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4, State: StateLocalOnly, Storage: 0}
+	shardEntry := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4, State: StateAwaitingUpload, Storage: 0}
 	path := writeSnapshotParts(t, dir, "p", 9, 9, 9, false, []Entry{shardEntry}, nil)
 
 	got, ok := openStoreForTest(t, path).Get(shardEntry.Ref())
-	if !ok || got.State != StateLocalOnly {
+	if !ok || got.State != StateAwaitingUpload {
 		t.Fatalf("非完整侧文件必须保守合并（不得降级）：%+v ok=%v", got, ok)
 	}
 }
 
-// TestLocalOnly_LegacyV1SnapshotKeepsSide 覆盖旧版单文件快照：清单不健康（版本不符）⇒
-// 保守合并侧文件；local_only 不因「清单代数缺失」被当成陈旧丢弃。
-func TestLocalOnly_LegacyV1SnapshotKeepsSide(t *testing.T) {
+// TestAwaitingUpload_LegacyV1SnapshotKeepsSide 覆盖旧版单文件快照：清单不健康（版本不符）⇒
+// 保守合并侧文件；awaiting_upload 不因「清单代数缺失」被当成陈旧丢弃。
+func TestAwaitingUpload_LegacyV1SnapshotKeepsSide(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	local := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4,
-		State: StateLocalOnly, Storage: 0, LocalHash: "deadbeef"}
+		State: StateAwaitingUpload, Storage: 0, LocalHash: "deadbeef"}
 	path := filepath.Join(dir, "p.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"entries":[]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -163,23 +163,23 @@ func TestLocalOnly_LegacyV1SnapshotKeepsSide(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal side: %v", err)
 	}
-	if werr := os.WriteFile(filepath.Join(dir, "p.localonly.json"), sideData, 0o600); werr != nil {
+	if werr := os.WriteFile(filepath.Join(dir, "p.awaiting_upload.json"), sideData, 0o600); werr != nil {
 		t.Fatalf("写侧文件: %v", werr)
 	}
 	got, ok := openStoreForTest(t, path).Get(local.Ref())
-	if !ok || got.State != StateLocalOnly {
+	if !ok || got.State != StateAwaitingUpload {
 		t.Fatalf("旧版清单不得导致侧文件被丢弃：%+v ok=%v", got, ok)
 	}
 }
 
-// TestLocalOnly_SelfFlagFalseIsNotAuthoritative 覆盖「清单声明完整、侧文件自身未声明完整」：
-// 完整性必须以侧文件自身声明为准，否则同代侧文件会误按「缺席 = 非 local_only」把分片里的
+// TestAwaitingUpload_SelfFlagFalseIsNotAuthoritative 覆盖「清单声明完整、侧文件自身未声明完整」：
+// 完整性必须以侧文件自身声明为准，否则同代侧文件会误按「缺席 = 非 awaiting_upload」把分片里的
 // 记录降级。
-func TestLocalOnly_SelfFlagFalseIsNotAuthoritative(t *testing.T) {
+func TestAwaitingUpload_SelfFlagFalseIsNotAuthoritative(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	shardEntry := Entry{Owner: "o", Volume: "v", Path: "o/user/b", Size: 4,
-		State: StateLocalOnly, Storage: 0, LocalHash: "deadbeef"}
+		State: StateAwaitingUpload, Storage: 0, LocalHash: "deadbeef"}
 	path := writeSnapshotParts(t, dir, "p", 6, 6, 6, false, []Entry{shardEntry}, nil)
 	// 清单声称完整（覆盖 helper 的 false）。
 	man, err := json.Marshal(stateManifest{Version: stateSnapshotVersion, Gen: 6,
@@ -192,7 +192,7 @@ func TestLocalOnly_SelfFlagFalseIsNotAuthoritative(t *testing.T) {
 	}
 
 	got, ok := openStoreForTest(t, path).Get(shardEntry.Ref())
-	if !ok || got.State != StateLocalOnly {
+	if !ok || got.State != StateAwaitingUpload {
 		t.Fatalf("侧文件自身未声明完整时不得按缺席降级：%+v ok=%v", got, ok)
 	}
 }

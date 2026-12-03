@@ -3,13 +3,13 @@
 
 package cache_test
 
-// recover_test.go 钉住任务 14：`local_only` 补传与崩溃恢复。
+// recover_test.go 钉住任务 14：`awaiting_upload` 补传与崩溃恢复。
 //
 // 语义锚点（设计 §7「崩溃恢复」+ 任务 11.5 裁决、任务 13 义务）：
-//   - local_only 是**唯一的本地副本**，恢复时经注入的 uploader 反向上传远端，成功后转 clean；
+//   - awaiting_upload 是**唯一的本地副本**，恢复时经注入的 uploader 反向上传远端，成功后转 clean；
 //   - 上传前先远端 Stat 做幂等去重：一致 ⇒ 直接 clean（**不写**）；不一致 ⇒ 不覆盖；
-//   - 「一致」必须同时满足大小相等 **且** 远端 hash 可算且与本地 hash 相等（否则保留 local_only）；
-//   - salvage 产生的 local_only（`Rebuilt`）与写穿时远端已存在过的副本（`RemoteExisted`）
+//   - 「一致」必须同时满足大小相等 **且** 远端 hash 可算且与本地 hash 相等（否则保留 awaiting_upload）；
+//   - salvage 产生的 awaiting_upload（`Rebuilt`）与写穿时远端已存在过的副本（`RemoteExisted`）
 //     在远端缺失时**保守跳过**——否则会把用户带外删除的数据复活（幽灵回写）；
 //   - 单条失败不中断其它条目；ctx 取消即停；池关闭/重建中拒绝。
 
@@ -76,14 +76,14 @@ func recoverRef(path string) cache.EntryRef {
 	return cache.EntryRef{Owner: owner, Volume: "v", Path: path}
 }
 
-// commitLocalOnly 经写入事务落一条 local_only 条目（补传的输入形态）。
-func commitLocalOnly(t *testing.T, p *cache.Pool, path, data string) cache.EntryRef {
+// commitAwaitingUpload 经写入事务落一条 awaiting_upload 条目（补传的输入形态）。
+func commitAwaitingUpload(t *testing.T, p *cache.Pool, path, data string) cache.EntryRef {
 	t.Helper()
-	return commitLocalOnlyVolume(t, p, "v", path, data)
+	return commitAwaitingUploadVolume(t, p, "v", path, data)
 }
 
-// commitLocalOnlyVolume 是带卷名的变体（跨卷补传路由用例）。
-func commitLocalOnlyVolume(t *testing.T, p *cache.Pool, volume, path, data string) cache.EntryRef {
+// commitAwaitingUploadVolume 是带卷名的变体（跨卷补传路由用例）。
+func commitAwaitingUploadVolume(t *testing.T, p *cache.Pool, volume, path, data string) cache.EntryRef {
 	t.Helper()
 	ref := recoverRef(path)
 	ref.Volume = volume
@@ -95,7 +95,7 @@ func commitLocalOnlyVolume(t *testing.T, p *cache.Pool, volume, path, data strin
 	if _, werr := h.Write([]byte(data)); werr != nil {
 		t.Fatalf("Write(%s): %v", path, werr)
 	}
-	if cerr := h.Commit(int64(len(data)), cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(int64(len(data)), cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit(%s): %v", path, cerr)
 	}
 	return ref
@@ -110,9 +110,9 @@ func lookupState(p *cache.Pool, ref cache.EntryRef) (cache.State, bool) {
 	return e.State, true
 }
 
-// TestRecover_LocalOnlyUploadsViaCompleteChain 是任务简报的原样用例：
+// TestRecover_AwaitingUploadUploadsViaCompleteChain 是任务简报的原样用例：
 // 注入的 uploader 被调用一次，成功后条目转 clean。
-func TestRecover_LocalOnlyUploadsViaCompleteChain(t *testing.T) {
+func TestRecover_AwaitingUploadUploadsViaCompleteChain(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	var uploaded string
@@ -120,7 +120,7 @@ func TestRecover_LocalOnlyUploadsViaCompleteChain(t *testing.T) {
 		uploaded = ref.Path
 		return nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 1 || uploaded != "o/user/a" {
 		t.Fatalf("n=%d up=%q err=%v", n, uploaded, err)
@@ -144,7 +144,7 @@ func TestRecover_UploaderSeesLocalFileContent(t *testing.T) {
 		gotContent = string(b)
 		return nil
 	})
-	commitLocalOnly(t, pool, "o/user/b", "hello-补传")
+	commitAwaitingUpload(t, pool, "o/user/b", "hello-补传")
 	if _, err := mgr.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestRecover_RemoteAlreadyInSyncPromotesWithoutWrite(t *testing.T) {
 	mgr.SetRemoteHashFunc(func(_ context.Context, volume, rel string) (string, error) {
 		return sha256Hex(data), nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", data)
+	ref := commitAwaitingUpload(t, pool, "o/user/a", data)
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 1 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
@@ -190,8 +190,8 @@ func TestRecover_RemoteAlreadyInSyncPromotesWithoutWrite(t *testing.T) {
 	}
 }
 
-// TestRecover_RemoteDiffersKeepsLocalOnly 远端已有同名对象但大小不同 ⇒ 不覆盖、保持 local_only。
-func TestRecover_RemoteDiffersKeepsLocalOnly(t *testing.T) {
+// TestRecover_RemoteDiffersKeepsAwaitingUpload 远端已有同名对象但大小不同 ⇒ 不覆盖、保持 awaiting_upload。
+func TestRecover_RemoteDiffersKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	var uploads int
@@ -205,19 +205,19 @@ func TestRecover_RemoteDiffersKeepsLocalOnly(t *testing.T) {
 		}
 		return 999, 0, nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（不得覆盖远端已有内容）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("冲突时应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("冲突时应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
-// TestRecover_RebuiltLocalOnlyNotResurrected 锁定幽灵保护：salvage 产出的 local_only
+// TestRecover_RebuiltAwaitingUploadNotResurrected 锁定幽灵保护：salvage 产出的 awaiting_upload
 // （`Rebuilt`）在远端缺失时**不得**补传——远端已被用户带外删除，回写等于复活。
-func TestRecover_RebuiltLocalOnlyNotResurrected(t *testing.T) {
+func TestRecover_RebuiltAwaitingUploadNotResurrected(t *testing.T) {
 	t.Parallel()
 	pool, store := openRecoverPool(t)
 	var uploads int
@@ -228,7 +228,7 @@ func TestRecover_RebuiltLocalOnlyNotResurrected(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	ref := commitLocalOnly(t, pool, "o/user/ghost", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/ghost", "payload")
 	e, ok := store.Get(ref)
 	if !ok {
 		t.Fatal("条目应存在")
@@ -241,26 +241,26 @@ func TestRecover_RebuiltLocalOnlyNotResurrected(t *testing.T) {
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（重建来源不得无脑补传）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("保守跳过后应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("保守跳过后应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
-// TestRecover_UploadErrorKeepsLocalOnlyAndReports 单条上传失败：保持 local_only 并上报错误。
-func TestRecover_UploadErrorKeepsLocalOnlyAndReports(t *testing.T) {
+// TestRecover_UploadErrorKeepsAwaitingUploadAndReports 单条上传失败：保持 awaiting_upload 并上报错误。
+func TestRecover_UploadErrorKeepsAwaitingUploadAndReports(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	boom := errors.New("远端仍不可用")
 	mgr := cache.NewRecoverManager(pool, func(context.Context, cache.EntryRef, string) error {
 		return boom
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if n != 0 || !errors.Is(err, boom) {
 		t.Fatalf("n=%d err=%v，want 0 + %v", n, err, boom)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("上传失败应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("上传失败应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
@@ -277,19 +277,19 @@ func TestRecover_StatErrorSkipsAndReports(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, statErr
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if n != 0 || !errors.Is(err, statErr) || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("Stat 失败应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("Stat 失败应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
-// TestRecover_SkipsNonLocalOnlyAndPartEntries 只处理完整条目的 local_only：
+// TestRecover_SkipsNonAwaitingUploadAndPartEntries 只处理完整条目的 awaiting_upload：
 // clean 条目与窗口部分条目一律不动（部分条目不可补传）。
-func TestRecover_SkipsNonLocalOnlyAndPartEntries(t *testing.T) {
+func TestRecover_SkipsNonAwaitingUploadAndPartEntries(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	var calls int
@@ -313,7 +313,7 @@ func TestRecover_SkipsNonLocalOnlyAndPartEntries(t *testing.T) {
 	if _, werr := h.Write([]byte("part")); werr != nil {
 		t.Fatalf("Write(part): %v", werr)
 	}
-	if cerr := h.Commit(4, cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(4, cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit(part): %v", cerr)
 	}
 
@@ -324,13 +324,13 @@ func TestRecover_SkipsNonLocalOnlyAndPartEntries(t *testing.T) {
 	if st, _ := lookupState(pool, cleanRef); st != cache.StateClean {
 		t.Fatalf("clean 条目不得改变，got %q", st)
 	}
-	if st, ok := lookupState(pool, partRef); !ok || st != cache.StateLocalOnly {
+	if st, ok := lookupState(pool, partRef); !ok || st != cache.StateAwaitingUpload {
 		t.Fatalf("部分条目应保持不变，got state=%q ok=%v", st, ok)
 	}
 }
 
 // TestRecover_MissingLocalFileKeepsRecord 记录在但物理文件已丢失：无法补传、记录保留并告警
-// （设计：损坏的 local_only 标记不可恢复，不删）。
+// （设计：损坏的 awaiting_upload 标记不可恢复，不删）。
 func TestRecover_MissingLocalFileKeepsRecord(t *testing.T) {
 	t.Parallel()
 	pool, store := openRecoverPool(t)
@@ -342,7 +342,7 @@ func TestRecover_MissingLocalFileKeepsRecord(t *testing.T) {
 	ref := recoverRef("o/user/missing")
 	if perr := store.Put(cache.Entry{
 		Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path,
-		Size: 7, State: cache.StateLocalOnly, Storage: 0,
+		Size: 7, State: cache.StateAwaitingUpload, Storage: 0,
 	}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
@@ -351,8 +351,8 @@ func TestRecover_MissingLocalFileKeepsRecord(t *testing.T) {
 		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
 	}
 	e, ok := store.Get(ref)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("记录应保留为 local_only，got ok=%v state=%q", ok, e.State)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("记录应保留为 awaiting_upload，got ok=%v state=%q", ok, e.State)
 	}
 }
 
@@ -365,7 +365,7 @@ func TestRecover_LocalSizeMismatchSkips(t *testing.T) {
 		uploads++
 		return nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	e, ok := store.Get(ref)
 	if !ok {
 		t.Fatal("条目应存在")
@@ -378,8 +378,8 @@ func TestRecover_LocalSizeMismatchSkips(t *testing.T) {
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（大小不符不得补传）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
@@ -392,7 +392,7 @@ func TestRecover_ContextCanceledStops(t *testing.T) {
 		calls++
 		return nil
 	})
-	commitLocalOnly(t, pool, "o/user/a", "payload")
+	commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	n, err := mgr.Recover(ctx)
@@ -446,7 +446,7 @@ func TestRecover_RebuiltButRemoteInSyncPromotes(t *testing.T) {
 	mgr.SetRemoteHashFunc(func(context.Context, string, string) (string, error) {
 		return sha256Hex("payload"), nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/ghost", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/ghost", "payload")
 	e, _ := store.Get(ref)
 	e.Rebuilt = true
 	if perr := store.Put(e); perr != nil {
@@ -471,7 +471,7 @@ func TestRecover_NoStatFuncUploadsDirectly(t *testing.T) {
 		uploads++
 		return nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 1 || uploads != 1 {
 		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
@@ -494,14 +494,14 @@ func TestRecover_RemoteExistedNotResurrected(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	setEntry(t, store, ref, func(e *cache.Entry) { e.RemoteExisted = true })
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（RemoteExisted 副本不得复活）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
@@ -518,7 +518,7 @@ func TestRecover_NeverExistedUploads(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 1 || uploads != 1 {
 		t.Fatalf("n=%d uploads=%d err=%v", n, uploads, err)
@@ -528,9 +528,9 @@ func TestRecover_NeverExistedUploads(t *testing.T) {
 	}
 }
 
-// TestRecover_RemoteInSyncWithoutHashKeepsLocalOnly 锁定 Important-2：大小一致但**无法取得
+// TestRecover_RemoteInSyncWithoutHashKeepsAwaitingUpload 锁定 Important-2：大小一致但**无法取得
 // 远端 hash** ⇒ 不 promote（不得把旧内容标 clean）。
-func TestRecover_RemoteInSyncWithoutHashKeepsLocalOnly(t *testing.T) {
+func TestRecover_RemoteInSyncWithoutHashKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	var uploads int
@@ -542,18 +542,18 @@ func TestRecover_RemoteInSyncWithoutHashKeepsLocalOnly(t *testing.T) {
 		return int64(len("payload")), 0, nil
 	})
 	// 未注入 RemoteHashFunc ⇒ 无法判定内容。
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（hash 不可得时不得 promote）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
-// TestRecover_RemoteHashMismatchKeepsLocalOnly 远端大小一致但内容 hash 不同 ⇒ 不 promote。
-func TestRecover_RemoteHashMismatchKeepsLocalOnly(t *testing.T) {
+// TestRecover_RemoteHashMismatchKeepsAwaitingUpload 远端大小一致但内容 hash 不同 ⇒ 不 promote。
+func TestRecover_RemoteHashMismatchKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	pool, _ := openRecoverPool(t)
 	var uploads int
@@ -567,17 +567,17 @@ func TestRecover_RemoteHashMismatchKeepsLocalOnly(t *testing.T) {
 	mgr.SetRemoteHashFunc(func(context.Context, string, string) (string, error) {
 		return sha256Hex("other!!"), nil
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（hash 不同不得 promote）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
-// TestRecover_FillsLocalHashOnUpload 旧记录缺 LocalHash（历史 local_only）⇒ 补传时计算并
+// TestRecover_FillsLocalHashOnUpload 旧记录缺 LocalHash（历史 awaiting_upload）⇒ 补传时计算并
 // 填充（成功后条目带正确 hash）。
 func TestRecover_FillsLocalHashOnUpload(t *testing.T) {
 	t.Parallel()
@@ -588,7 +588,7 @@ func TestRecover_FillsLocalHashOnUpload(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	setEntry(t, store, ref, func(e *cache.Entry) { e.LocalHash = "" }) // 模拟历史记录
 	if _, err := mgr.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
@@ -614,14 +614,14 @@ func TestRecover_CorruptLocalHashSkips(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	ref := commitLocalOnly(t, pool, "o/user/a", "payload")
+	ref := commitAwaitingUpload(t, pool, "o/user/a", "payload")
 	setEntry(t, store, ref, func(e *cache.Entry) { e.LocalHash = sha256Hex("tampered") })
 	n, err := mgr.Recover(t.Context())
 	if err != nil || n != 0 || uploads != 0 {
 		t.Fatalf("n=%d uploads=%d err=%v（内容 hash 不符不得补传）", n, uploads, err)
 	}
-	if st, ok := lookupState(pool, ref); !ok || st != cache.StateLocalOnly {
-		t.Fatalf("应保持 local_only，got state=%q ok=%v", st, ok)
+	if st, ok := lookupState(pool, ref); !ok || st != cache.StateAwaitingUpload {
+		t.Fatalf("应保持 awaiting_upload，got state=%q ok=%v", st, ok)
 	}
 }
 
@@ -637,15 +637,15 @@ func TestRecoverVolume_OnlyTargetVolume(t *testing.T) {
 	mgr.SetStatFunc(func(context.Context, string, string) (int64, int64, error) {
 		return 0, 0, fs.ErrNotExist
 	})
-	refA := commitLocalOnlyVolume(t, pool, "v", "o/user/a", "payload")
-	refB := commitLocalOnlyVolume(t, pool, "other", "o/user/b", "payload")
+	refA := commitAwaitingUploadVolume(t, pool, "v", "o/user/a", "payload")
+	refB := commitAwaitingUploadVolume(t, pool, "other", "o/user/b", "payload")
 	if n, err := mgr.RecoverVolume(t.Context(), "v"); err != nil || n != 1 || len(uploaded) != 1 || uploaded[0] != "o/user/a" {
 		t.Fatalf("n=%d uploaded=%v err=%v", n, uploaded, err)
 	}
 	if st, ok := lookupState(pool, refA); !ok || st != cache.StateClean {
 		t.Fatalf("目标卷条目应转 clean，got state=%q ok=%v", st, ok)
 	}
-	if st, ok := lookupState(pool, refB); !ok || st != cache.StateLocalOnly {
+	if st, ok := lookupState(pool, refB); !ok || st != cache.StateAwaitingUpload {
 		t.Fatalf("非目标卷条目应保持不变，got state=%q ok=%v", st, ok)
 	}
 	if _, err := mgr.RecoverVolume(t.Context(), ""); err == nil {

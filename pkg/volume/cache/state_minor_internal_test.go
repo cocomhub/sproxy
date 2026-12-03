@@ -47,7 +47,7 @@ func TestForget_KeepsConcurrentlyReplacedRecord(t *testing.T) {
 }
 
 // TestSalvageLocked_RechecksCandidateUnderLock 锁定 Minor：Lstat 在锁外完成后，锁内必须按
-// ref 重取并复核「仍是可转候选」；探测期间被并发升 clean 的记录不得被改写成 local_only。
+// ref 重取并复核「仍是可转候选」；探测期间被并发升 clean 的记录不得被改写成 awaiting_upload。
 func TestSalvageLocked_RechecksCandidateUnderLock(t *testing.T) {
 	t.Parallel()
 	p, store, _, _ := newInternalRebuildPool(t, "v")

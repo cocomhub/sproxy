@@ -39,7 +39,7 @@ func TestWriteCachePurgeResult_ScopeAndWarnings(t *testing.T) {
 	if !strings.Contains(out2.String(), "整卷") {
 		t.Fatalf("空 path 应展示「整卷」: %s", out2.String())
 	}
-	if !strings.Contains(errOut2.String(), "已按 --force 丢弃 local_only 副本（不可恢复）") {
+	if !strings.Contains(errOut2.String(), "已按 --force 丢弃 awaiting_upload 副本（不可恢复）") {
 		t.Fatalf("force 时必须提示不可恢复: %s", errOut2.String())
 	}
 }

@@ -32,3 +32,10 @@ func isStorageUnavailableErr(err error) bool {
 	}
 	return slices.Contains(unavailableWriteErrnos, errno)
 }
+
+// isDirNotEmptyErr 报告错误是否表示「目录非空」（清理空父目录时用来静默停止向上）。
+//
+// 非空不是错误：并发写入可能刚在同一目录下建了条目 —— 此时保留目录才是正确行为。
+func isDirNotEmptyErr(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
+}

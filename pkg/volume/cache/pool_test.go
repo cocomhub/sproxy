@@ -95,7 +95,7 @@ func TestOpen_AllDisksUnopenableDegradesInsteadOfFailing(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	if perr := store.Put(cache.Entry{
-		Owner: "o", Volume: "v", Path: "o/user/kept", Size: 7, State: cache.StateLocalOnly, Storage: 0,
+		Owner: "o", Volume: "v", Path: "o/user/kept", Size: 7, State: cache.StateAwaitingUpload, Storage: 0,
 	}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
@@ -459,7 +459,7 @@ func TestPool_LookupSelfHealsMissingFile(t *testing.T) {
 	}
 }
 
-func TestPool_CommitLocalOnlyState(t *testing.T) {
+func TestPool_CommitAwaitingUploadState(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
@@ -467,12 +467,12 @@ func TestPool_CommitLocalOnlyState(t *testing.T) {
 	if _, err := h.Write([]byte("hello")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	// 空状态串按默认 clean 处理；显式 local_only 必须被保留。
-	if err := h.Commit(5, cache.StateLocalOnly); err != nil {
-		t.Fatalf("Commit local_only: %v", err)
+	// 空状态串按默认 clean 处理；显式 awaiting_upload 必须被保留。
+	if err := h.Commit(5, cache.StateAwaitingUpload); err != nil {
+		t.Fatalf("Commit awaiting_upload: %v", err)
 	}
 	e, ok := p.Lookup(ref)
-	if !ok || e.State != cache.StateLocalOnly {
+	if !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("entry=%+v ok=%v", e, ok)
 	}
 	if b, err := readLocal(t, p, ref); err != nil || b != "hello" {
@@ -507,7 +507,7 @@ func TestPool_UsageFeedbackKeepsAvailable(t *testing.T) {
 	}
 }
 
-func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
+func TestPool_LookupKeepsAwaitingUploadRecordWhenFileMissing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "snapshot.json")
@@ -530,8 +530,8 @@ func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
 	if _, werr := h.Write([]byte("hello")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(5, cache.StateLocalOnly); cerr != nil {
-		t.Fatalf("Commit local_only: %v", cerr)
+	if cerr := h.Commit(5, cache.StateAwaitingUpload); cerr != nil {
+		t.Fatalf("Commit awaiting_upload: %v", cerr)
 	}
 	full := filepath.Join(p.Root(0), filepath.FromSlash(ref.LocalName()))
 	if rerr := os.Remove(full); rerr != nil {
@@ -547,9 +547,9 @@ func TestPool_LookupKeepsLocalOnlyRecordWhenFileMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	// local_only 尚未上传远端：物理文件丢失也不得删除记录（补传依据）。
-	if rec, ok := reopened.Get(ref); !ok || rec.State != cache.StateLocalOnly {
-		t.Fatalf("local_only record must survive file loss: %+v ok=%v", rec, ok)
+	// awaiting_upload 尚未上传远端：物理文件丢失也不得删除记录（补传依据）。
+	if rec, ok := reopened.Get(ref); !ok || rec.State != cache.StateAwaitingUpload {
+		t.Fatalf("awaiting_upload record must survive file loss: %+v ok=%v", rec, ok)
 	}
 }
 
@@ -1002,5 +1002,69 @@ func TestPool_RangeEntriesMatchesSnapshotWithoutSorting(t *testing.T) {
 	})
 	if n != 1 {
 		t.Fatalf("回调返回 false 应立即停止，实际回调 %d 次", n)
+	}
+}
+
+// TestPool_RemovalPrunesEmptyParentDirs 锁定「删除条目后清理空父目录链」。
+//
+// 真实缺陷（2026-12-03 生产取证）：删除/淘汰/失效只 `Remove` 文件，**从不删父目录**。多层容器
+// 路径（secretdata 实测 8–17 层）每处理一次就留下一条空目录链，长期运行目录数无界增长
+// （inode 泄漏 + find/du/备份变慢）。生产快照：`.sproxy-staging` **33 个目录 0 个文件**、
+// `.sproxy-parts` 12 空目录、`<volume>` 8 空目录，全是被删文件留下的壳。
+func TestPool_RemovalPrunesEmptyParentDirs(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "s/c1/c2/c3/blob"}
+	writeEntry(t, p, ref, "payload")
+	partRef := cache.EntryRef{Owner: "o", Volume: "v", Path: "s/c1/c2/c3/blob",
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}}
+	writeEntry(t, p, partRef, "part")
+
+	root := p.Root(0)
+	for _, rel := range []string{"v/s/c1/c2/c3", ".sproxy-parts/v/s/c1/c2/c3"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("删除前应存在：%s: %v", rel, err)
+		}
+	}
+
+	// 整文件失效 + 部分条目失效（两条不同的删除路径）。
+	if _, err := p.InvalidateObject("v", "s/c1/c2/c3/blob"); err != nil {
+		t.Fatalf("InvalidateObject: %v", err)
+	}
+
+	for _, rel := range []string{"v/s/c1/c2/c3", ".sproxy-parts/v/s/c1/c2/c3"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("空父目录应被清理：%s（err=%v）", rel, err)
+		}
+	}
+	// **保留**卷段与命名空间根（删掉会让「卷存在」判定与后续写入踩空）。
+	for _, rel := range []string{"v", ".sproxy-parts"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("不得删除命名空间/卷根：%s: %v", rel, err)
+		}
+	}
+}
+
+// TestPool_PruneStopsAtNonEmptyDir 锁定清理**只删空目录**：兄弟条目还在时其上级目录必须保留。
+func TestPool_PruneStopsAtNonEmptyDir(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	keep := cache.EntryRef{Owner: "o", Volume: "v", Path: "s/c1/keep"}
+	drop := cache.EntryRef{Owner: "o", Volume: "v", Path: "s/c1/drop"}
+	writeEntry(t, p, keep, "k")
+	writeEntry(t, p, drop, "d")
+
+	if _, err := p.InvalidateObject("v", "s/c1/drop"); err != nil {
+		t.Fatalf("InvalidateObject: %v", err)
+	}
+	dir := filepath.Join(p.Root(0), filepath.FromSlash("v/s/c1"))
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("兄弟条目仍在时上级目录必须保留：%v", err)
+	}
+	if _, ok := p.Lookup(drop); ok {
+		t.Fatal("被失效的条目不应仍可查到记录")
+	}
+	if _, ok := p.Lookup(keep); !ok {
+		t.Fatal("兄弟条目必须保留")
 	}
 }

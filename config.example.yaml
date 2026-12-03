@@ -210,7 +210,7 @@ storage_root: "./storage"
 #       # cipher_prefixes: ["s"]     # 装配期校验：前缀必须落在某个 secretdata wrapper 的**封印子树**内
 #       #                            # （只有 wrapper 能写 ⇒ 只能是密文），否则拒绝启动；空前缀（整卷）不放行。
 #       # purge_on_disable: true 时，运行期经 PUT 显式关闭会清理本卷 clean/unverified 条目
-#       # （保留 local_only；启动绑定不触发）。不配置则关闭不删条目（清空请用 POST /api/cache/purge）。
+#       # （保留 awaiting_upload；启动绑定不触发）。不配置则关闭不删条目（清空请用 POST /api/cache/purge）。
 # 运行期：PUT /api/volumes/{name}/settings/cache 只接受 {"enabled": bool}（即时生效）；
 # pool/persist_private 属声明式基线，改动需重启。观测见 docs/api.md 的 /api/cache 与
 # sproxy_remote_cache_* 指标（与 sproxy_volume_cache_* 是不同子系统）。

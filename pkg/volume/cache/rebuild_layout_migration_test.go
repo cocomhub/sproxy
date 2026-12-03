@@ -5,7 +5,7 @@ package cache_test
 
 // rebuild_layout_migration_test.go 覆盖**布局迁移的安全侧分支**（F1/F2 审查修复）：
 //   - 清单缺失/损坏（layout 不可判定）时，盘缺席/迁移未完成/子目录不可读 ⇒ 绝不写 layout=1
-//     （否则盘恢复后旧布局 local_only 唯一副本会被当孤儿删除）；
+//     （否则盘恢复后旧布局 awaiting_upload 唯一副本会被当孤儿删除）；
 //   - layout 不可判定时无旧布局候选才认定 v1；有候选则保留盘上文件（preserveUnknown）；
 //   - 已是 v1 但存留 LegacyPath 记录的跨重启搬正；
 //   - LegacyPath 条目的物理删除（PurgePrefix 走 evictedFile.alts）；
@@ -58,8 +58,8 @@ func openPoolAt(t *testing.T, statePath string, store *cache.Store, disks map[in
 }
 
 // TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero 锁定 F1：清单损坏（layout 不可判定）
-// + 某数据盘本次未打开（该盘上是旧布局 local_only 唯一副本）⇒ 绝不能写 layout=1；
-// 盘恢复后再次 Rebuild ⇒ 迁移成功、local_only 保留。
+// + 某数据盘本次未打开（该盘上是旧布局 awaiting_upload 唯一副本）⇒ 绝不能写 layout=1；
+// 盘恢复后再次 Rebuild ⇒ 迁移成功、awaiting_upload 保留。
 func TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -77,7 +77,7 @@ func TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero(t *testing.T) {
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	// 记录大小必须等于盘上文件（"keepme" 6 字节）：不符会被重建按物理事实降级为 unverified。
 	if perr := store.Put(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 6,
-		State: cache.StateLocalOnly, Storage: 1, LocalHash: "h"}); perr != nil {
+		State: cache.StateAwaitingUpload, Storage: 1, LocalHash: "h"}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
 
@@ -89,13 +89,13 @@ func TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero(t *testing.T) {
 		t.Fatalf("盘未打开时不得写 layout=1，got layout=%d known=%v", layout, known)
 	}
 	if _, ok := store.Get(ref); !ok {
-		t.Fatal("盘缺席的 local_only 记录必须保留")
+		t.Fatal("盘缺席的 awaiting_upload 记录必须保留")
 	}
 	if err := p.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// 盘恢复：移除阻断文件、建目录并放旧布局 local_only 文件。
+	// 盘恢复：移除阻断文件、建目录并放旧布局 awaiting_upload 文件。
 	if err := os.Remove(blocked); err != nil {
 		t.Fatalf("Remove(blocker): %v", err)
 	}
@@ -114,8 +114,8 @@ func TestRebuild_LayoutUnknownWithMissingDiskKeepsLayoutZero(t *testing.T) {
 		t.Fatalf("Rebuild(recovered): %v", err)
 	}
 	e, ok := reopened.Get(ref)
-	if !ok || e.State != cache.StateLocalOnly || e.LegacyPath {
-		t.Fatalf("盘恢复后 local_only 必须迁移且保持，got %+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload || e.LegacyPath {
+		t.Fatalf("盘恢复后 awaiting_upload 必须迁移且保持，got %+v ok=%v", e, ok)
 	}
 	if exists(t, filepath.Join(blocked, "o", "user", "a")) {
 		t.Fatal("旧布局文件必须已迁移到新路径")
@@ -192,7 +192,7 @@ func TestRebuild_RelocatesLegacyPathRecordAcrossRestart(t *testing.T) {
 	store.SetLayout(1)
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	if perr := store.Put(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 6,
-		State: cache.StateLocalOnly, Storage: 0, LocalHash: "h", LegacyPath: true}); perr != nil {
+		State: cache.StateAwaitingUpload, Storage: 0, LocalHash: "h", LegacyPath: true}); perr != nil {
 		t.Fatalf("Put: %v", perr)
 	}
 	if ferr := store.Flush(); ferr != nil {
@@ -206,8 +206,8 @@ func TestRebuild_RelocatesLegacyPathRecordAcrossRestart(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	e, ok := store.Get(ref)
-	if !ok || e.LegacyPath || e.State != cache.StateLocalOnly {
-		t.Fatalf("LegacyPath 记录必须搬正且保持 local_only，got %+v ok=%v", e, ok)
+	if !ok || e.LegacyPath || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("LegacyPath 记录必须搬正且保持 awaiting_upload，got %+v ok=%v", e, ok)
 	}
 	if exists(t, filepath.Join(disk0, "o", "user", "a")) {
 		t.Fatal("旧布局文件必须已搬正")
@@ -224,7 +224,7 @@ func TestPurge_RemovesLegacyPathPhysicalFile(t *testing.T) {
 	pool := openTestPool(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes})
 	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
 	storeEntry := cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Size: 4,
-		State: cache.StateLocalOnly, Storage: 0, LocalHash: "h", LegacyPath: true}
+		State: cache.StateAwaitingUpload, Storage: 0, LocalHash: "h", LegacyPath: true}
 	if err := pool.Commit(storeEntry); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}

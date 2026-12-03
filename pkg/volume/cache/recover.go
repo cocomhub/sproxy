@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// 本文件实现 `local_only` 条目的**补传与崩溃恢复**（设计 §7「崩溃恢复」/§17-3）。
+// 本文件实现 `awaiting_upload` 条目的**补传与崩溃恢复**（设计 §7「崩溃恢复」/§17-3）。
 //
-// `local_only` 是写穿远端失败后留下的**唯一本地副本**（任务 13 产生），进程重启后必须
+// `awaiting_upload` 是写穿远端失败后留下的**唯一本地副本**（任务 13 产生），进程重启后必须
 // 反向上传远端（本文件），而不是让它永久占用容量又永不可淘汰。恢复入口由装配层包装成
 // `recovery.Legacy{Kind:"cache"}` 注册到统一协调器（R37）——本包**不 import pkg/recovery**
 // （依赖倒置：pkg/volume/cache 是通用能力包，不得反向依赖装配层/恢复编排）。
@@ -11,7 +11,7 @@
 // 五条不可协商的语义：
 //  1. **幂等**：上传前先远端 Stat。远端已存在**且大小与内容 hash 都一致** ⇒ 直接转 clean
 //     （**不写**）；远端存在但大小不同 ⇒ 远端内容不由本层这次补传决定（可能是别人更新的
-//     版本），**不覆盖**、保留 local_only。大小一致但无法取得远端 hash / hash 不同 ⇒ 也
+//     版本），**不覆盖**、保留 awaiting_upload。大小一致但无法取得远端 hash / hash 不同 ⇒ 也
 //     不 promote（同尺寸覆盖是已知盲区，宁可多留一份本地副本，也不把陈旧内容标 clean）。
 //  2. **不复活已删除数据（幽灵保护）**：只有「能证明远端此刻的缺失 = 本次写入从未成功」的
 //     副本才允许反向上传。两类副本没有该证据、远端缺失时一律保留并告警：
@@ -62,7 +62,7 @@ type UploadFunc func(ctx context.Context, ref EntryRef, localPath string) error
 // ref.Volume 解析对应卷视图。远端不存在必须以 `fs.ErrNotExist` 表达（经 errors.Is 识别）；
 // 其它错误视为「本轮无法判定」（条目原样保留）。
 //
-// 实现**不得**走会合成 local_only 元信息的装饰层（`CachedFS.Stat` 会为 local_only 返回
+// 实现**不得**走会合成 awaiting_upload 元信息的装饰层（`CachedFS.Stat` 会为 awaiting_upload 返回
 // 本地大小 ⇒ 补传前的幂等判定恒「一致」而永不真正上传）；装配层应下探到原始远端 FS。
 type RecoverStatFunc func(ctx context.Context, volume, rel string) (size, mtime int64, err error)
 
@@ -70,11 +70,11 @@ type RecoverStatFunc func(ctx context.Context, volume, rel string) (size, mtime 
 //
 // 补传的「远端已一致」判据用它做内容校验：仅大小相等不足以证明内容相同（同尺寸覆盖是
 // 已知盲区）。无法计算（后端不提供 / 读取失败 / 未注入本回调）⇒ 补传**不 promote**，
-// 保留 local_only 并告警（宁可多留一份本地副本，也不把陈旧内容标成 clean）。
+// 保留 awaiting_upload 并告警（宁可多留一份本地副本，也不把陈旧内容标成 clean）。
 // 返回空串表示「无法判定」（同样按不 promote 处理）。
 type RecoverHashFunc func(ctx context.Context, volume, rel string) (hash string, err error)
 
-// RecoverManager 执行一轮 `local_only` 补传（幂等，可重复调用）。
+// RecoverManager 执行一轮 `awaiting_upload` 补传（幂等，可重复调用）。
 //
 // 由装配层为每个缓存池各建一个、包装成 `recovery.Legacy` 注册到统一协调器；本类型
 // 只定义 `Recover(ctx) (int, error)`，不 import `pkg/recovery`。
@@ -91,7 +91,7 @@ type RecoverManager struct {
 // DefaultRecoverUploadTimeout 是单条补传上传的默认 deadline。
 //
 // 取值远大于正常上传耗时（高延迟网盘上的大文件），只为兜住「对端不响应」的悬挂：
-// 超时后该条保留 local_only，下一轮启动重试。
+// 超时后该条保留 awaiting_upload，下一轮启动重试。
 const DefaultRecoverUploadTimeout = 10 * time.Minute
 
 // NewRecoverManager 构造补传管理器。upload 为 nil 时 `Recover` 返回装配错误（不得静默
@@ -117,7 +117,7 @@ func (m *RecoverManager) SetRemoteHashFunc(hash RecoverHashFunc) {
 	m.hash = hash
 }
 
-// Recover 执行一轮补传：扫描状态库中的完整 `local_only` 条目，按远端事实与来源分流，
+// Recover 执行一轮补传：扫描状态库中的完整 `awaiting_upload` 条目，按远端事实与来源分流，
 // 成功收口为 clean，返回本轮收口（转 clean）的条目数。
 //
 // 语义见文件头。池已关闭返回 ErrPoolClosed；重建进行中返回 ErrRebuilding（此时状态库
@@ -135,7 +135,7 @@ func (m *RecoverManager) uploadDeadline() time.Duration {
 	return DefaultRecoverUploadTimeout
 }
 
-// RecoverVolume 只处理**指定卷**的 local_only 条目（晚装配卷在装饰完成后触发的补传，
+// RecoverVolume 只处理**指定卷**的 awaiting_upload 条目（晚装配卷在装饰完成后触发的补传，
 // 与 `VerifyWorker` 的按卷启动同构；幂等，可安全重复调用）。
 func (m *RecoverManager) RecoverVolume(ctx context.Context, volume string) (int, error) {
 	if volume == "" {
@@ -183,7 +183,7 @@ func (m *RecoverManager) recoverWhere(ctx context.Context, volume string) (int, 
 	return recovered, errors.Join(errs...)
 }
 
-// recoverOne 处理单条 local_only 条目：复核本地事实 → 远端幂等判定 → 补传 → 转 clean。
+// recoverOne 处理单条 awaiting_upload 条目：复核本地事实 → 远端幂等判定 → 补传 → 转 clean。
 //
 // 返回 (是否收口为 clean, error)。nil error 的非收口分支都是**预期内跳过**（幽灵保护 /
 // 远端冲突 / 本地损坏），已各自告警，不计入恢复失败。
@@ -197,7 +197,7 @@ func (m *RecoverManager) recoverOne(ctx context.Context, e Entry) (bool, error) 
 		slog.Warn("缓存补传跳过窗口部分条目（不可补传）", "volume", e.Volume, "path", e.Path)
 		return false, nil
 	}
-	src, ok := m.pool.openLocalOnlySource(ref)
+	src, ok := m.pool.openAwaitingUploadSource(ref)
 	if !ok {
 		// 物理文件缺失/非普通文件：没有可上传的内容，记录保留（删除会丢失唯一线索）。
 		slog.Warn("缓存补传跳过：本地物理文件已不可用（记录保留，需人工处置）",
@@ -242,14 +242,14 @@ func (m *RecoverManager) recoverOne(ctx context.Context, e Entry) (bool, error) 
 		return false, nil
 	}
 	localPath := m.pool.uploadLocalPath(src2)
-	// 单条上传带 deadline（P1-7）：与调用方 ctx 取更早者；超时只影响本条（保留 local_only）。
+	// 单条上传带 deadline（P1-7）：与调用方 ctx 取更早者；超时只影响本条（保留 awaiting_upload）。
 	uploadCtx, cancel := context.WithTimeout(ctx, m.uploadDeadline())
 	uerr := m.upload(uploadCtx, ref, localPath)
 	cancel()
 	if uerr != nil {
 		return false, fmt.Errorf("cache: 补传 %s/%s: %w", e.Volume, e.Path, uerr)
 	}
-	return m.pool.promoteLocalOnly(ref, localHash, 0)
+	return m.pool.promoteAwaitingUpload(ref, localHash, 0)
 }
 
 // remoteConverged 做上传前的幂等判定：远端已存在且与本条大小一致 ⇒ 收口为 clean（不写）。
@@ -270,16 +270,16 @@ func (m *RecoverManager) remoteConverged(ctx context.Context, e Entry, localHash
 			// 大小一致仍须校验内容：同尺寸覆盖是已知盲区，hash 不等或无判据一律不 promote。
 			remoteHash := m.remoteHashOf(ctx, e)
 			if localHash == "" || remoteHash == "" {
-				slog.Warn("缓存补传跳过：远端大小一致但内容 hash 无法判定，保留 local_only（不标 clean）",
+				slog.Warn("缓存补传跳过：远端大小一致但内容 hash 无法判定，保留 awaiting_upload（不标 clean）",
 					"volume", e.Volume, "path", e.Path)
 				return cur, true, false, nil
 			}
 			if !strings.EqualFold(localHash, remoteHash) {
-				slog.Warn("缓存补传跳过：远端大小一致但内容 hash 不同，保留 local_only（不标 clean）",
+				slog.Warn("缓存补传跳过：远端大小一致但内容 hash 不同，保留 awaiting_upload（不标 clean）",
 					"volume", e.Volume, "path", e.Path, "local_hash", localHash, "remote_hash", remoteHash)
 				return cur, true, false, nil
 			}
-			promoted, perr := m.pool.promoteLocalOnly(e.Ref(), localHash, mtime)
+			promoted, perr := m.pool.promoteAwaitingUpload(e.Ref(), localHash, mtime)
 			return cur, true, promoted, perr
 		case errors.Is(err, fs.ErrNotExist):
 			return cur, false, false, nil
@@ -306,7 +306,7 @@ func (m *RecoverManager) remoteHashOf(ctx context.Context, e Entry) string {
 	return strings.TrimSpace(h)
 }
 
-// pendingUploads 返回当前需补传的完整 local_only 条目快照（稳定排序，结果确定）。
+// pendingUploads 返回当前需补传的完整 awaiting_upload 条目快照（稳定排序，结果确定）。
 //
 // 所在盘不在池中的条目跳过：该盘启动时根目录不可打开（被整体禁用），本地文件无法读取，
 // 记录原样保留（与重建的盘级容错一致，绝不因盘不可用删记录）。
@@ -321,7 +321,7 @@ func (p *Pool) pendingUploads(volume string) ([]Entry, error) {
 	}
 	var out []Entry
 	for _, e := range p.store.Snapshot() {
-		if e.State != StateLocalOnly || e.Part != nil {
+		if e.State != StateAwaitingUpload || e.Part != nil {
 			continue
 		}
 		if volume != "" && e.Volume != volume {
@@ -360,10 +360,10 @@ func (s *localSource) Size() int64 { return s.physical }
 // Close 关闭底层句柄。
 func (s *localSource) Close() error { return s.f.Close() }
 
-// openLocalOnlySource 打开条目的本地副本（复核物理事实：普通文件、大小与记录一致）。
+// openAwaitingUploadSource 打开条目的本地副本（复核物理事实：普通文件、大小与记录一致）。
 //
 // 返回 ok=false 表示不可补传（文件缺失/非普通文件/未知盘）。**读取方必须 Close**。
-func (p *Pool) openLocalOnlySource(ref EntryRef) (*localSource, bool) {
+func (p *Pool) openAwaitingUploadSource(ref EntryRef) (*localSource, bool) {
 	p.mu.Lock()
 	e, ok := p.store.Get(ref)
 	if !ok {
@@ -375,7 +375,7 @@ func (p *Pool) openLocalOnlySource(ref EntryRef) (*localSource, bool) {
 	if !known {
 		return nil, false
 	}
-	// 双路径兜底：旧布局迁移失败的 local_only 在新路径不存在时回落到旧路径。
+	// 双路径兜底：旧布局迁移失败的 awaiting_upload 在新路径不存在时回落到旧路径。
 	f, _, err := openEntryNames(root, e)
 	if err != nil {
 		return nil, false
@@ -396,14 +396,14 @@ func (p *Pool) openLocalOnlySource(ref EntryRef) (*localSource, bool) {
 
 // applyLocalHash 把实算的内容 hash 与该条目已记录的 LocalHash 比对（并在缺失时补写记录）。
 //
-// 返回 (当前条目, ok, mismatch)。ok=false ⇒ 条目已不存在/不再是 local_only（并发改写，
+// 返回 (当前条目, ok, mismatch)。ok=false ⇒ 条目已不存在/不再是 awaiting_upload（并发改写，
 // 本轮跳过）。mismatch=true ⇒ 既有 hash 与实算不符（本地内容被外部替换/损坏，不得补传：
 // 把它标 clean 会让读取命中错误内容）。
 func (p *Pool) applyLocalHash(ref EntryRef, computed string) (Entry, bool, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur, ok := p.store.Get(ref)
-	if !ok || cur.State != StateLocalOnly {
+	if !ok || cur.State != StateAwaitingUpload {
 		return Entry{}, false, false
 	}
 	switch {
@@ -423,7 +423,7 @@ func (p *Pool) applyLocalHash(ref EntryRef, computed string) (Entry, bool, bool)
 // uploadLocalPath 返回条目本地物理文件的绝对路径（供装配层只读打开上传）。
 //
 // roots 在 Open 后不可变（见 cacheRoot 注释），可无锁读取；调用方须先经
-// `openLocalOnlySource` 确认文件存在、是普通文件且 hash 已复核。路径仅用于**只读**上传，
+// `openAwaitingUploadSource` 确认文件存在、是普通文件且 hash 已复核。路径仅用于**只读**上传，
 // 写入仍经卷视图。
 //
 // 已知残留（Minor-4，接受并记录）：装配层用绝对路径再次 `os.Open`，与本地打开之间仍有
@@ -436,7 +436,7 @@ func (p *Pool) uploadLocalPath(e Entry) string {
 		return ""
 	}
 	// 双路径：先按新布局名探测，不存在时落到旧布局名（LegacyPath）。仅用于只读上传，
-	// 调用方已先经 openLocalOnlySource 确认文件存在/普通/大小一致。
+	// 调用方已先经 openAwaitingUploadSource 确认文件存在/普通/大小一致。
 	for _, rel := range entryLocalNames(e) {
 		if _, err := root.h.Lstat(filepath.FromSlash(rel)); err == nil {
 			return root.abs(rel)
@@ -445,7 +445,7 @@ func (p *Pool) uploadLocalPath(e Entry) string {
 	return root.abs(entryLocalNames(e)[0])
 }
 
-// promoteLocalOnly 把仍是 local_only 的条目标记为 clean。
+// promoteAwaitingUpload 把仍是 awaiting_upload 的条目标记为 clean。
 //
 // 并发安全（Minor-3）：**按 ref 重取条目**并校验状态与内容身份（`LocalHash` 必须等于
 // 本次校验通过的 hash）；期间被并发覆盖写替换（hash 变化）或删除 ⇒ 返回 false，绝不把
@@ -453,7 +453,7 @@ func (p *Pool) uploadLocalPath(e Entry) string {
 //
 // 幂等：已是 clean 且 hash 一致视为已收口（写穿成功时装饰层会原地转 clean）。
 // remoteMTime > 0 时记录远端基线；调用方负责最终 Flush。
-func (p *Pool) promoteLocalOnly(ref EntryRef, localHash string, remoteMTime int64) (bool, error) {
+func (p *Pool) promoteAwaitingUpload(ref EntryRef, localHash string, remoteMTime int64) (bool, error) {
 	p.mu.Lock()
 	cur, ok := p.store.Get(ref)
 	if !ok {
@@ -468,7 +468,7 @@ func (p *Pool) promoteLocalOnly(ref EntryRef, localHash string, remoteMTime int6
 		p.mu.Unlock()
 		return true, nil
 	}
-	if cur.State != StateLocalOnly {
+	if cur.State != StateAwaitingUpload {
 		p.mu.Unlock()
 		return false, nil
 	}

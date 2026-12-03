@@ -120,7 +120,7 @@ func parsePartLocalName(localName string, known map[string]struct{}) (EntryRef, 
 const layoutV1 = 1
 
 // migrateIfLegacy 是 Rebuild 的布局迁移入口：`layout==0` 执行一次性迁移，已是 v1 则重试
-// 历史迁移失败而保留的 local_only 旧文件（幂等搬正）。
+// 历史迁移失败而保留的 awaiting_upload 旧文件（幂等搬正）。
 func (p *Pool) migrateIfLegacy(indexes []int, known map[string]struct{}, st *rebuildStats) error {
 	layout, layoutKnown := p.store.Layout()
 	if layout != 0 {
@@ -177,7 +177,7 @@ func parseLegacyPartLocalName(localName string) (EntryRef, bool) {
 // 步骤（顺序不可交换）：
 //  1. **状态库记录**：逐条算新旧物理名；新路径不存在且旧路径文件存在 ⇒ 同盘 rename。
 //     - clean/unverified 失败 ⇒ 丢弃记录（缓存内容可重建，绝不阻断迁移）；
-//     - local_only 失败 ⇒ **保留旧文件**并置 `LegacyPath=true`（唯一本地副本，读/补传
+//     - awaiting_upload 失败 ⇒ **保留旧文件**并置 `LegacyPath=true`（唯一本地副本，读/补传
 //     双路径兜底），绝不可丢。
 //  2. **盘上无记录的旧布局文件**：用 legacyVolumeResolver 尽力归属，可归属则 rename 到
 //     新路径并登记 unverified；不可归属删除（缓存盘根是专有目录，孤儿既不可读也不可补传）。
@@ -187,7 +187,7 @@ func parseLegacyPartLocalName(localName string) (EntryRef, bool) {
 // 迁移在 `Rebuild` 的 rebuilding 标志下独占执行；同盘 rename 不跨文件系统（无 EXDEV）。
 func (p *Pool) migrateLayout(indexes []int, known map[string]struct{}, layoutKnown bool, st *rebuildStats) error {
 	// **盘缺席必须阻断「完成」判定**：本函数只审判 indexes（= 已打开盘），未挂载/打开的盘
-	// 完全不在视野。若在盘缺席时写 layout=1，下次该盘恢复后旧布局 local_only 唯一副本
+	// 完全不在视野。若在盘缺席时写 layout=1，下次该盘恢复后旧布局 awaiting_upload 唯一副本
 	// 既无 LegacyPath 标记又无法归属（扫描口径只看物理名）⇒ 被当孤儿删除（数据丢失）。
 	allDisksOpen := len(indexes) == distinctStorageIndexes(p.cfg.Storages)
 	complete := p.migrateRecords(st)
@@ -218,7 +218,7 @@ func (p *Pool) migrateLayout(indexes []int, known map[string]struct{}, layoutKno
 		return fmt.Errorf("cache: 旧布局迁移后落盘状态库: %w", err)
 	}
 	slog.Info("缓存旧布局迁移完成（物理路径已含卷名段）",
-		"migrated", st.migrated, "local_only", st.migratedLocalOnly,
+		"migrated", st.migrated, "awaiting_upload", st.migratedAwaitingUpload,
 		"kept_legacy", st.migrateKept, "dropped", st.migrateDropped,
 		"state_path", p.store.path)
 	return nil
@@ -263,7 +263,7 @@ func distinctStorageIndexes(storages []Storage) int {
 
 // probeLegacyLayout 探测盘上是否仍存在**旧布局候选**文件（无状态库时判定物理布局）。
 //
-// 候选判据：普通文件、非保留命名空间/前缀、不在 claimed（迁移保留的 local_only）、
+// 候选判据：普通文件、非保留命名空间/前缀、不在 claimed（迁移保留的 awaiting_upload）、
 // 且首段（部分条目为命名空间后的首段）不是已知卷名。返回 (hasLegacy, allScanned)。
 func (p *Pool) probeLegacyLayout(indexes []int, known, claimed map[string]struct{}) (bool, bool) {
 	w := &legacyProbeWalker{pool: p, known: known, claimed: claimed, complete: true}

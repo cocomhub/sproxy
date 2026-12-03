@@ -8,7 +8,7 @@ package cache_test
 //  1. 运行期开关（SetEnabled）：关闭 ⇒ 纯透传（不命中旧条目、不回填、不写穿），
 //     **不删除**已落盘条目；重新开启后既有条目与回填都恢复。
 //  2. Delete 幂等：远端返回 fs.ErrNotExist 视为成功并清理本地条目（远端带外删除
-//     后，local_only/clean 残留不应永久占位）；其它错误仍保留本地副本并原样返回。
+//     后，awaiting_upload/clean 残留不应永久占位）；其它错误仍保留本地副本并原样返回。
 
 import (
 	"context"
@@ -91,14 +91,14 @@ var errFakeDelete = errors.New("远端删除失败")
 func (f deleteErrFS) Delete(context.Context, string) error { return errFakeDelete }
 
 // TestCachedFS_DeleteRemoteNotExistIsIdempotentAndInvalidates 锁定 Delete 幂等语义。
-// 任务 13-I2 起：删除只清 clean/unverified 缓存副本，**保留 local_only**（待补传的唯一本地副本）。
+// 任务 13-I2 起：删除只清 clean/unverified 缓存副本，**保留 awaiting_upload**（待补传的唯一本地副本）。
 func TestCachedFS_DeleteRemoteNotExistIsIdempotentAndInvalidates(t *testing.T) {
 	t.Parallel()
 	inner := newFakeFS(map[string][]byte{})
 	pool := newCachePool(t, 1<<20)
 	cfs := mustCachedFS(t, deleteMissingFS{fakeFS: inner}, pool, cache.FSOptions{Volume: "vol"})
 	ref := cache.EntryRef{Owner: "alice", Volume: "vol", Path: "alice/user/local.bin"}
-	// 造一条 local_only（远端还没有该对象，属「唯一本地副本」形态）。
+	// 造一条 awaiting_upload（远端还没有该对象，属「唯一本地副本」形态）。
 	h, err := pool.BeginWrite(ref, 4)
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
@@ -106,13 +106,13 @@ func TestCachedFS_DeleteRemoteNotExistIsIdempotentAndInvalidates(t *testing.T) {
 	if _, werr := h.Write([]byte("data")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(4, cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(4, cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 	if _, ok := pool.Lookup(ref); !ok {
-		t.Fatal("前置：local_only 条目应已落盘")
+		t.Fatal("前置：awaiting_upload 条目应已落盘")
 	}
-	// 对照：同路径的 clean **窗口部分条目**应被删除路径清掉（前缀命中且非 local_only）。
+	// 对照：同路径的 clean **窗口部分条目**应被删除路径清掉（前缀命中且非 awaiting_upload）。
 	cleanRef := cache.EntryRef{
 		Owner: "alice", Volume: "vol", Path: ref.Path,
 		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
@@ -131,8 +131,8 @@ func TestCachedFS_DeleteRemoteNotExistIsIdempotentAndInvalidates(t *testing.T) {
 	if derr := cfs.Delete(t.Context(), ref.Path); derr != nil {
 		t.Fatalf("远端不存在时 Delete 应视为成功，got %v", derr)
 	}
-	if rec, ok := pool.Lookup(ref); !ok || rec.State != cache.StateLocalOnly {
-		t.Fatalf("删除路径不得清除 local_only 唯一副本：%+v ok=%v", rec, ok)
+	if rec, ok := pool.Lookup(ref); !ok || rec.State != cache.StateAwaitingUpload {
+		t.Fatalf("删除路径不得清除 awaiting_upload 唯一副本：%+v ok=%v", rec, ok)
 	}
 	if _, ok := pool.Lookup(cleanRef); ok {
 		t.Fatal("删除路径应清除 clean 缓存副本")
@@ -150,7 +150,7 @@ func TestCachedFS_DeleteRemoteNotExistIsIdempotentAndInvalidates(t *testing.T) {
 	if _, werr := h2.Write([]byte("data")); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h2.Commit(4, cache.StateLocalOnly); cerr != nil {
+	if cerr := h2.Commit(4, cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 	if derr := cfs2.Delete(t.Context(), ref2.Path); !errors.Is(derr, errFakeDelete) {

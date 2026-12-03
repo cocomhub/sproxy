@@ -33,3 +33,16 @@ func isStorageUnavailableErr(err error) bool {
 	}
 	return slices.Contains(unavailableWriteErrnos, errno)
 }
+
+// isDirNotEmptyErr 报告错误是否表示「目录非空」（清理空父目录时用来静默停止向上）。
+//
+// Windows 上 `RemoveDirectory` 对非空目录返回 ERROR_DIR_NOT_EMPTY(145)；Go 的
+// `syscall.ENOTEMPTY` 在 Windows 上是 536870930 之类的伪值，对真实错误恒 false ⇒ 这里直接
+// 比对 WinError 数值（同时保留跨平台的 errors.Is，一旦 Go 映射变化也不会漏判）。
+func isDirNotEmptyErr(err error) bool {
+	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return true
+	}
+	const errDirNotEmpty = syscall.Errno(145) // ERROR_DIR_NOT_EMPTY
+	return errors.Is(err, errDirNotEmpty)
+}

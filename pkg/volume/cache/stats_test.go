@@ -4,7 +4,7 @@
 package cache_test
 
 // stats_test.go 钉住缓存池进程内指标（任务 17）：命中/未命中在读写路径上被真实计数、
-// 命中延迟直方图桶对齐，池状态快照（盘用量/按卷状态/local_only 原因）可渲染。
+// 命中延迟直方图桶对齐，池状态快照（盘用量/按卷状态/awaiting_upload 原因）可渲染。
 
 import (
 	"testing"
@@ -46,16 +46,16 @@ func TestCachedFS_ReadStatsCountMissThenHit(t *testing.T) {
 	}
 }
 
-// TestPool_VolumeStatsClassifiesLocalOnlyReasons 锁定 local_only 原因分解与状态字节。
-func TestPool_VolumeStatsClassifiesLocalOnlyReasons(t *testing.T) {
+// TestPool_VolumeStatsClassifiesAwaitingUploadReasons 锁定 awaiting_upload 原因分解与状态字节。
+func TestPool_VolumeStatsClassifiesAwaitingUploadReasons(t *testing.T) {
 	t.Parallel()
 	pool := newTestPool(t)
 	for _, e := range []cache.Entry{
 		{Owner: "alice", Volume: "vol", Path: "alice/user/clean.bin", Size: 1, State: cache.StateClean},
-		{Owner: "alice", Volume: "vol", Path: "alice/user/re.bin", Size: 2, State: cache.StateLocalOnly, RemoteExisted: true},
-		{Owner: "alice", Volume: "vol", Path: "alice/user/rb.bin", Size: 3, State: cache.StateLocalOnly, Rebuilt: true},
-		{Owner: "alice", Volume: "vol", Path: "alice/user/nh.bin", Size: 4, State: cache.StateLocalOnly},
-		{Owner: "alice", Volume: "vol", Path: "alice/user/up.bin", Size: 5, State: cache.StateLocalOnly, LocalHash: "abcd"},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/re.bin", Size: 2, State: cache.StateAwaitingUpload, RemoteExisted: true},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/rb.bin", Size: 3, State: cache.StateAwaitingUpload, Rebuilt: true},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/nh.bin", Size: 4, State: cache.StateAwaitingUpload},
+		{Owner: "alice", Volume: "vol", Path: "alice/user/up.bin", Size: 5, State: cache.StateAwaitingUpload, LocalHash: "abcd"},
 	} {
 		if err := pool.Commit(e); err != nil {
 			t.Fatalf("Commit(%s): %v", e.Path, err)
@@ -68,18 +68,18 @@ func TestPool_VolumeStatsClassifiesLocalOnlyReasons(t *testing.T) {
 	if vs.Entries != 5 || vs.Bytes != 15 {
 		t.Fatalf("entries/bytes = %d/%d, want 5/15", vs.Entries, vs.Bytes)
 	}
-	if vs.Clean != 1 || vs.CleanBytes != 1 || vs.LocalOnly != 4 || vs.LocalOnlyBytes != 14 {
+	if vs.Clean != 1 || vs.CleanBytes != 1 || vs.AwaitingUpload != 4 || vs.AwaitingUploadBytes != 14 {
 		t.Fatalf("state buckets = %+v", vs)
 	}
-	want := map[cache.LocalOnlyReason]int{
-		cache.LocalOnlyReasonRemoteExisted: 1,
-		cache.LocalOnlyReasonRebuilt:       1,
-		cache.LocalOnlyReasonMissingHash:   1,
-		cache.LocalOnlyReasonPending:       1,
+	want := map[cache.AwaitingUploadReason]int{
+		cache.AwaitingUploadReasonRemoteExisted: 1,
+		cache.AwaitingUploadReasonRebuilt:       1,
+		cache.AwaitingUploadReasonMissingHash:   1,
+		cache.AwaitingUploadReasonPendingUpload: 1,
 	}
 	for reason, n := range want {
-		if vs.LocalOnlyByReason[reason] != n {
-			t.Fatalf("reason %s = %d, want %d (%+v)", reason, vs.LocalOnlyByReason[reason], n, vs.LocalOnlyByReason)
+		if vs.AwaitingUploadByReason[reason] != n {
+			t.Fatalf("reason %s = %d, want %d (%+v)", reason, vs.AwaitingUploadByReason[reason], n, vs.AwaitingUploadByReason)
 		}
 	}
 

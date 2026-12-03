@@ -27,15 +27,15 @@ import (
 
 // cacheAdminPoolsBody 含一个 UI 池与一个 YAML 池（验证操作列差异）。
 const cacheAdminPoolsBody = `{"pools":[
- {"name":"ui-pool","used":0,"capacity":536870912,"entries":0,"local_only":0,"hits":2,"misses":1,"ui_owned":true,
+ {"name":"ui-pool","used":0,"capacity":536870912,"entries":0,"awaiting_upload":0,"hits":2,"misses":1,"ui_owned":true,
   "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,"available":1,"available_known":true,"unavailable":false}]},
- {"name":"yaml-pool","used":1024,"capacity":4096,"entries":1,"local_only":0,"hits":0,"misses":0,"ui_owned":false,
+ {"name":"yaml-pool","used":1024,"capacity":4096,"entries":1,"awaiting_upload":0,"hits":0,"misses":0,"ui_owned":false,
   "storages":[{"index":0,"root":"/tmp/d","used":1024,"max_bytes":4096,"available":1,"available_known":true,"unavailable":false}]}]}`
 
-// cacheAdminEntriesBody 是条目列举响应（clean + local_only 各一条）。
+// cacheAdminEntriesBody 是条目列举响应（clean + awaiting_upload 各一条）。
 const cacheAdminEntriesBody = `{"pool":"ui-pool","total":2,"offset":0,"limit":50,"entries":[
  {"volume":"mydisk","path":"s/ab/blob-1","owner":"alice","size":262144,"state":"clean","storage":0,"access_at":1794000000},
- {"volume":"mydisk","path":"s/cd/blob-2","owner":"alice","size":4096,"state":"local_only","storage":0,"access_at":1794000100,
+ {"volume":"mydisk","path":"s/cd/blob-2","owner":"alice","size":4096,"state":"awaiting_upload","storage":0,"access_at":1794000100,
   "window_part":true,"window":3,"part_off":12582912,"part_end":16777216}]}`
 
 // cacheAdminContentBody 是内容片段响应（4 字节：0x00 0x01 'a' 0x62）。
@@ -130,7 +130,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	if err := waitLoc(page, "#v2-cp-e-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待条目行: %v", err)
 	}
-	if txt, _ := page.Locator("#v2-cp-e-body").TextContent(); !strings.Contains(txt, "local_only（待补传）") ||
+	if txt, _ := page.Locator("#v2-cp-e-body").TextContent(); !strings.Contains(txt, "awaiting_upload（待补传）") ||
 		!strings.Contains(txt, "s/ab/blob-1") {
 		t.Fatalf("条目表渲染不符: %q", txt)
 	}

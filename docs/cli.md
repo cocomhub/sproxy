@@ -447,12 +447,12 @@ sclient cache files mydisk-cipher --volume mydisk --prefix s/ --limit 200
 
 ```bash
 sclient cache entries mydisk-cipher
-sclient cache entries mydisk-cipher --state local_only        # 只看待补传副本（唯一副本，不可淘汰）
+sclient cache entries mydisk-cipher --state awaiting_upload        # 只看待补传副本（唯一副本，不可淘汰）
 sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 --json
 ```
 
 输出：`卷:路径  大小 · 状态 · disk#N · 整块/窗口`，末尾给本页合计（条数/字节/状态计数）；
-有 `local_only` 时额外警示「尚未补传远端的唯一副本，不可淘汰」。
+有 `awaiting_upload` 时额外警示「尚未补传远端的唯一副本，不可淘汰」。
 
 ### cache purge（隐藏运维命令）
 
@@ -462,11 +462,11 @@ sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 
 ```bash
 sclient cache purge baidu --yes                # 清空整卷
 sclient cache purge baidu --path jav/a --yes    # 只清该前缀
-sclient cache purge baidu --yes --force        # 连 local_only（唯一副本）一起丢弃（不可恢复）
+sclient cache purge baidu --yes --force        # 连 awaiting_upload（唯一副本）一起丢弃（不可恢复）
 ```
 
 - 必须显式 `--yes` 才执行（防误敲）；
-- **默认拒绝**丢弃 `local_only`（尚未补传远端）：服务端 409 并回条数，命令提示加 `--force`；
+- **默认拒绝**丢弃 `awaiting_upload`（尚未补传远端）：服务端 409 并回条数，命令提示加 `--force`；
 - 输出条数与字节；服务端有「逻辑已摘除但物理残留」时打印固定类别告警（残留由下次启动重建收敛）。
 
 ### cache files（隐藏运维命令）
@@ -485,7 +485,7 @@ sclient cache purge baidu --yes --force        # 连 local_only（唯一副本�
 ```bash
 # 条目：最久未访问在前（LRU 尾部 = 最先被淘汰的候选）
 sclient cache entries mydisk-cipher --sort access --limit 20
-# 条目：待处置在前（local_only > unverified > clean）
+# 条目：待处置在前（awaiting_upload > unverified > clean）
 sclient cache entries mydisk-cipher --sort state
 # 聚合：覆盖率最低在前（最缺的先补）
 sclient cache files mydisk-cipher --sort coverage

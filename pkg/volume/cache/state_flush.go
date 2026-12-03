@@ -19,7 +19,7 @@ import (
 
 // Flush 把内存状态原子落盘。无变更时为空操作。
 //
-// 主快照 = 分片 + local_only 侧文件 + 清单（提交点）；access 侧文件只在 accessAt 前进时才写，
+// 主快照 = 分片 + awaiting_upload 侧文件 + 清单（提交点）；access 侧文件只在 accessAt 前进时才写，
 // 因此**纯读命中不会重写主快照**。并发契约：Flush 可被多个 goroutine 并发调用；物理写入由
 // 内部 flushMu 串行化，保证最后落盘的快照不早于任何已完成的 Put/Delete/UpdateAccess。
 // 写盘期间发生的新变更会保留 dirty，由下一次 Flush 落盘。写入失败时返回错误并保留 dirty
@@ -84,17 +84,17 @@ func (s *Store) Flush() error {
 	return nil
 }
 
-// writeMainSnapshot 按 **local_only 侧文件 → 分片 → 清单** 的顺序落盘，最后尽力清理不再
+// writeMainSnapshot 按 **awaiting_upload 侧文件 → 分片 → 清单** 的顺序落盘，最后尽力清理不再
 // 被引用的旧分片。
 //
 // 提交点语义（收窄）：清单只对「**分片名集合**」构成提交点。侧文件先于分片落盘且携带代数
 // 与「完整键集」语义（清单同时写 locals_complete），载入时只有清单与侧文件**健康且同代**
-// 才以侧文件为准；其余组合保守合并（出现即 local_only）。因此崩溃在任意两次写之间都不会
-// 把已转 clean 的条目复活为 local_only，也不会丢掉唯一本地副本。
+// 才以侧文件为准；其余组合保守合并（出现即 awaiting_upload）。因此崩溃在任意两次写之间都不会
+// 把已转 clean 的条目复活为 awaiting_upload，也不会丢掉唯一本地副本。
 func (s *Store) writeMainSnapshot(gen uint64, byStorage map[int][]Entry, locals []Entry) error {
 	localData, err := json.Marshal(snapshotFile{Version: stateSnapshotVersion, Gen: gen, LocalsComplete: true, Entries: locals})
 	if err != nil {
-		return fmt.Errorf("cache: 序列化 local_only 侧文件: %w", err)
+		return fmt.Errorf("cache: 序列化 awaiting_upload 侧文件: %w", err)
 	}
 	if werr := writeStateFileAtomic(s.localOnlyPath(), s.tempPrefix, localData); werr != nil {
 		return werr
@@ -230,7 +230,7 @@ func (s *Store) removeStaleShards(current []string) {
 	s.loadedShards = keep
 }
 
-// snapshotForFlushRLocked 在**读锁**下构造可落盘的条目分组：按盘分片的主条目 + local_only
+// snapshotForFlushRLocked 在**读锁**下构造可落盘的条目分组：按盘分片的主条目 + awaiting_upload
 // 独立条目（各自按键升序，输出确定）。主快照条目一律清空 AccessAt（由 access 侧文件承载）。
 //
 // 关键：排序在本地键切片上完成，**不改动任何 Store 共享缓存**；克隆 + 排序都在 RLock 下，
@@ -251,7 +251,7 @@ func (s *Store) snapshotForFlushRLocked() (map[int][]Entry, []Entry) {
 		}
 		e.AccessAt = 0
 		e = cloneEntry(e)
-		if e.State == StateLocalOnly {
+		if e.State == StateAwaitingUpload {
 			locals = append(locals, e)
 			continue
 		}

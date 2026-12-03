@@ -206,7 +206,7 @@ func (s *stagingProvider) StagingPath(ctx context.Context, ref syncpkg.StagingRe
 //
 // **语义前提（M9）**：调用方必须**已把内容成功写入远端**；本方法只把本地中间文件转成
 // 「与远端一致」的 clean 缓存副本。若在远端写入失败时调用，会把未交付内容登记成 clean
-// （读路径命中它而远端没有）⇒ 违反缓存层的前提。待补传副本请走 `local_only`（见
+// （读路径命中它而远端没有）⇒ 违反缓存层的前提。待补传副本请走 `awaiting_upload`（见
 // `CachedFS` 写穿），不要经本方法。
 //
 // 步骤：校验身份与池可用 → 定位盘根与相对名（形态校验）→ fsync（避免崩溃后留下被登记
@@ -308,6 +308,8 @@ func (s *stagingProvider) finalizeStaging(idx int, p *Pool, root *cacheRoot, ere
 		s.discardStaging(root, stagingRel)
 		return fmt.Errorf("cache: 转正 staging 文件 %q: %w", root.abs(finalRel), err)
 	}
+	// rename 把文件搬走 ⇒ 源目录链通常变空（staging 与 parts 的层级不同，源侧必须清）。
+	root.pruneEmptyParents(stagingRel)
 	entry := Entry{
 		Owner:    eref.Owner,
 		Volume:   eref.Volume,
@@ -367,9 +369,12 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %q 不是普通文件", ErrStagingPathOutside, root.abs(stagingRel))
 	}
-	if rerr := root.h.Remove(stagingRel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 删除 staging 文件 %q: %w", root.abs(stagingRel), rerr)
+	if rerr := root.h.Remove(stagingRel); rerr != nil {
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			return fmt.Errorf("cache: 删除 staging 文件 %q: %w", root.abs(stagingRel), rerr)
+		}
 	}
+	root.pruneEmptyParents(stagingRel)
 	return nil
 }
 
@@ -377,6 +382,8 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 // `defer forgetPending` 统一清理。
 func (s *stagingProvider) discardStaging(root *cacheRoot, stagingRel string) {
 	_ = root.h.Remove(stagingRel)
+	// 中间文件常在自己的目录链末端（`.sproxy-staging/<卷>/<路径>.<nonce>.tmp`）⇒ 删完要清空壳。
+	root.pruneEmptyParents(stagingRel)
 }
 
 // allocation 返回某 staging 路径的进程内分配记录（无则 ok=false：进程重启后的恢复期）。

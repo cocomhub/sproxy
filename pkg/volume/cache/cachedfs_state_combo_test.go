@@ -7,10 +7,10 @@ package cache_test
 //
 //   - unverified 条目被覆盖写（WriteFile / WriteFromStagedPath）时必须被前置失效清掉，
 //     新条目为 clean（否则写穿成功后仍会命中旧 unverified 副本）；
-//   - unverified 条目走 WriteIfAbsent 的「已存在」分支时必须连同 local_only 一起被对象
+//   - unverified 条目走 WriteIfAbsent 的「已存在」分支时必须连同 awaiting_upload 一起被对象
 //     精确失效清掉（本次字节被远端拒绝，旧副本描述的是另一份内容）；
-//   - Stat 对任何读路径可命中的本地副本（local_only / unverified，含非 Rebuilt 的代数
-//     回滚降级条目）都合成元信息（C-3）；PurgePrefix 无 local_only 时不得误报 409 的用例
+//   - Stat 对任何读路径可命中的本地副本（awaiting_upload / unverified，含非 Rebuilt 的代数
+//     回滚降级条目）都合成元信息（C-3）；PurgePrefix 无 awaiting_upload 时不得误报 409 的用例
 //     在 purge_test.go，多卷核对按卷路由的用例在 verify_test.go（C-1.6）。
 
 import (
@@ -74,8 +74,8 @@ func TestWriteFromStagedPath_ReplacesUnverifiedEntry(t *testing.T) {
 }
 
 // TestStat_UnverifiedRebuiltSynthesized 锁定 C-3：启动重建登记的 `unverified && Rebuilt`
-// 条目在 Stat 上必须和 local_only 同口径合成元信息——否则会出现「Stat 报不存在、OpenRead
-// 却能读到内容」的矛盾；`Rebuilt` 条目的远端通常确实没有该内容（写穿失败的 local_only 在
+// 条目在 Stat 上必须和 awaiting_upload 同口径合成元信息——否则会出现「Stat 报不存在、OpenRead
+// 却能读到内容」的矛盾；`Rebuilt` 条目的远端通常确实没有该内容（写穿失败的 awaiting_upload 在
 // 状态库丢失后被重建登记）。
 //
 // 选择「Stat 合成」而非「OpenRead 回源」：回源会让重建后的每个 unverified 读都付一次远端
@@ -147,7 +147,7 @@ func TestStat_CleanPassesThrough(t *testing.T) {
 }
 
 // TestStat_SynthesisRespectsPolicy 锁定复审安全 MEDIUM：只有策略**仍允许**缓存的路径才合成
-// 元信息。否则一个「曾经缓存、现在被策略排除」的 local_only/Rebuilt 条目会让 Stat 报告本层
+// 元信息。否则一个「曾经缓存、现在被策略排除」的 awaiting_upload/Rebuilt 条目会让 Stat 报告本层
 // 已不再服务的本地副本，存在性门（presign complete / 配额 / 备份预检）据此刻误判远端有文件。
 func TestStat_SynthesisRespectsPolicy(t *testing.T) {
 	t.Parallel()
@@ -171,9 +171,9 @@ func TestStat_SynthesisRespectsPolicy(t *testing.T) {
 	}
 }
 
-// 「已存在」时，同对象上的 unverified（前置失效）与 local_only（对象精确失效）都必须被
+// 「已存在」时，同对象上的 unverified（前置失效）与 awaiting_upload（对象精确失效）都必须被
 // 清掉——远端内容是另一份，任何本地副本都不能继续代表该对象。
-func TestWriteIfAbsent_ExistsClearsUnverifiedAndLocalOnly(t *testing.T) {
+func TestWriteIfAbsent_ExistsClearsUnverifiedAndAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.bin"
 	inner := &absentCapableFS{
@@ -185,7 +185,7 @@ func TestWriteIfAbsent_ExistsClearsUnverifiedAndLocalOnly(t *testing.T) {
 	storeEntry(t, pool, p, []byte("unverified"), cache.StateUnverified)
 	partRef := cache.EntryRef{Owner: "alice", Volume: "v", Path: p,
 		Part: &cache.Part{Window: 0, Off: 0, End: testWindow}}
-	storeEntryRef(t, pool, partRef, []byte("pending"), cache.StateLocalOnly)
+	storeEntryRef(t, pool, partRef, []byte("pending"), cache.StateAwaitingUpload)
 
 	written, err := f.WriteIfAbsent(context.Background(), p, strings.NewReader("payload"), 7, 0)
 	if err != nil || written {
@@ -195,10 +195,10 @@ func TestWriteIfAbsent_ExistsClearsUnverifiedAndLocalOnly(t *testing.T) {
 		t.Fatalf("已存在分支必须清掉 unverified 条目：%+v", e)
 	}
 	if _, ok := pool.Lookup(partRef); ok {
-		t.Fatal("已存在分支必须清掉同对象的 local_only 部分条目")
+		t.Fatal("已存在分支必须清掉同对象的 awaiting_upload 部分条目")
 	}
 	partPath := filepath.Join(pool.Root(0), filepath.FromSlash(partRef.LocalName()))
 	if _, lerr := os.Lstat(partPath); !os.IsNotExist(lerr) {
-		t.Fatalf("对象精确失效必须删除 local_only 物理文件：%v", lerr)
+		t.Fatalf("对象精确失效必须删除 awaiting_upload 物理文件：%v", lerr)
 	}
 }

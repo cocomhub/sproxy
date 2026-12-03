@@ -392,7 +392,7 @@ func TestExecutor_Both(t *testing.T) {
 	base := t.TempDir()
 	exec := NewExecutor(newTestTenantRoot(base), discardLogger())
 	// 本地独有 → push 到远程；远程独有 → pull 到本地；两边一致。
-	writeLocalFile(t, userRootFor(base, ""), "local-only.txt", "from local")
+	writeLocalFile(t, userRootFor(base, ""), "awaiting-upload.txt", "from local")
 
 	task := &syncmgr.SyncTask{ID: "t-both", Direction: "both", Remote: "r1", Src: "", Dst: "", Recursive: true, ConflictPolicy: "skip"}
 	res, err := exec.Run(context.Background(), task, remoteConfig(srv.URL))
@@ -404,8 +404,8 @@ func TestExecutor_Both(t *testing.T) {
 	}
 	// push 方向：本地文件到远程
 	files := remote.SnapshotFiles()
-	if f, ok := files["local-only.txt"]; !ok || string(f.Data) != "from local" {
-		t.Fatalf("远程应存在 local-only.txt: %+v", files)
+	if f, ok := files["awaiting-upload.txt"]; !ok || string(f.Data) != "from local" {
+		t.Fatalf("远程应存在 awaiting-upload.txt: %+v", files)
 	}
 	// pull 方向：远程文件到本地
 	if got := readLocalFile(t, userRootFor(base, ""), "remote-only.txt"); got != "from remote" {

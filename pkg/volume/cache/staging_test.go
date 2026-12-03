@@ -602,3 +602,38 @@ func (n *noopFS) MakeDir(context.Context, string) error        { return nil }
 
 // _ 保证别名可用（cache.StagingRef 与 sync.StagingRef 是同一类型）。
 var _ syncpkg.StagingRef = cache.StagingRef{}
+
+// TestStaging_AbortPrunesEmptyParentDirs 锁定 staging 中间文件清理后**不留空壳目录**。
+//
+// 生产取证（2026-12-03）：`.sproxy-staging` **33 个目录 / 0 个文件** —— 每次上传结束把中间
+// 文件 rename/删掉后，8–17 层的目录链全留着。
+func TestStaging_AbortPrunesEmptyParentDirs(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	prov := cache.NewStagingProvider(p)
+	ref := syncpkg.StagingRef{
+		Owner: "o", Volume: "v", Path: "o/user/c1/c2/c3/blob.bin", Size: 8,
+	}
+	path, err := prov.StagingPath(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("StagingPath: %v", err)
+	}
+	if werr := os.WriteFile(path, []byte("12345678"), 0o600); werr != nil {
+		t.Fatalf("写中间文件: %v", werr)
+	}
+	dir := filepath.Dir(path)
+	if _, serr := os.Stat(dir); serr != nil {
+		t.Fatalf("分配后目录应存在: %v", serr)
+	}
+	if aerr := prov.AbortStaging(context.Background(), ref, path); aerr != nil {
+		t.Fatalf("AbortStaging: %v", aerr)
+	}
+	if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
+		t.Fatalf("中间文件删除后空目录应被清理: %v", serr)
+	}
+	// 命名空间根必须保留（staging 目录本身是保留前缀结构）。
+	nsDir := filepath.Join(p.Root(0), ".sproxy-staging")
+	if _, serr := os.Stat(nsDir); serr != nil {
+		t.Fatalf("不得删除 .sproxy-staging 根: %v", serr)
+	}
+}

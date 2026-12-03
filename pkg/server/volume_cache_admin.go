@@ -70,7 +70,7 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 
 // DeletePoolRuntime 关闭并移除一个 UI 创建的池。
 //
-// 顺序（fail-closed）：引用检查 → local_only 守卫 → 逐条摘除物理缓存 → 停 worker/核对 →
+// 顺序（fail-closed）：引用检查 → awaiting_upload 守卫 → 逐条摘除物理缓存 → 停 worker/核对 →
 // 关闭池 → 释放盘锁 → 内存/状态库清理。任何前置拒绝都发生在**删除之前**（不改状态）。
 func (w *cacheWiring) DeletePoolRuntime(name string, force bool) error {
 	pool, err := w.deletePoolPreflight(name, force)
@@ -110,17 +110,17 @@ func (w *cacheWiring) deletePoolPreflight(name string, force bool) (*cache.Pool,
 	if used := w.poolUsers(name); len(used) > 0 {
 		return nil, fmt.Errorf("%w: %v", ErrCachePoolInUse, used)
 	}
-	if !force && countLocalOnly(pool.Entries()) > 0 {
-		return nil, fmt.Errorf("%w（%d 条）", cache.ErrLocalOnlyPending, countLocalOnly(pool.Entries()))
+	if !force && countAwaitingUpload(pool.Entries()) > 0 {
+		return nil, fmt.Errorf("%w（%d 条）", cache.ErrAwaitingUploadPending, countAwaitingUpload(pool.Entries()))
 	}
 	return pool, nil
 }
 
-// countLocalOnly 统计 local_only 条目数（唯一副本，默认不可删）。
-func countLocalOnly(entries []cache.Entry) int {
+// countAwaitingUpload 统计 awaiting_upload 条目数（唯一副本，默认不可删）。
+func countAwaitingUpload(entries []cache.Entry) int {
 	n := 0
 	for _, e := range entries {
-		if e.State == cache.StateLocalOnly {
+		if e.State == cache.StateAwaitingUpload {
 			n++
 		}
 	}

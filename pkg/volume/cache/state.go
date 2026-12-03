@@ -16,22 +16,22 @@ import (
 //   - `<pool>.json`            清单（manifest）：版本 + 代数 + 分片名单 + `locals_complete`；
 //   - `<pool>.d/<N>.json`      主快照分片（**独立子目录**，与任何池的主文件名不同域），按
 //     `Entry.Storage`（盘索引）切分，降低单文件规模；
-//   - `<pool>.localonly.json`  `local_only` 条目的**独立小文件**（该代完整的 local_only
+//   - `<pool>.awaiting_upload.json`  `awaiting_upload` 条目的**独立小文件**（该代完整的 awaiting_upload
 //     键集，唯一本地副本，永不因主库过大/损坏而丢弃）；
 //   - `<pool>.access.json`     `accessAt` 侧文件（LRU 依据，可丢失；纯读不再重写主快照）。
 //
 // 所有文件都是同目录 tmp + rename 原子替换（0600）。写序为
-// **local_only 侧文件 → 分片 → 清单**；清单只对「分片名集合」构成提交点，各文件携带快照
-// 代际 gen，载入时据此判定 local_only 的权威来源（见 load / resolveLocalOnly）。
+// **awaiting_upload 侧文件 → 分片 → 清单**；清单只对「分片名集合」构成提交点，各文件携带快照
+// 代际 gen，载入时据此判定 awaiting_upload 的权威来源（见 load / resolveAwaitingUpload）。
 //
 // 载入采用**流式解码**并带条数上限：超限/中途损坏时**保留已解出的条目**并告警，绝不整库
-// 丢弃（历史事故：40 万条目 78 MiB > 64 MiB 上限 ⇒ 空库 ⇒ 重建把 local_only 变
+// 丢弃（历史事故：40 万条目 78 MiB > 64 MiB 上限 ⇒ 空库 ⇒ 重建把 awaiting_upload 变
 // unverified+Rebuilt ⇒ 幽灵保护永久拒绝补传）。
 const (
 	// stateSnapshotVersion 是当前快照 schema 版本；清单/分片/侧文件都写该版本。
 	// v3 起分片迁入独立子目录 `<pool>.d/`（v2 的平铺 `<pool>.s<N>.json` 与兄弟池主文件名
 	// 同域，存在 parser differential）并加入 `locals_complete` 与快照代际语义。升级时
-	// v2 清单按不兼容处理：元数据由启动重建恢复，local_only 由侧文件保守合并保护。
+	// v2 清单按不兼容处理：元数据由启动重建恢复，awaiting_upload 由侧文件保守合并保护。
 	stateSnapshotVersion = 3
 	// stateLegacyVersion 是旧的单文件快照版本（`{"version":1,"entries":[...]}`），
 	// 首次启动时兼容读取并迁移到当前 schema。
@@ -57,21 +57,21 @@ const (
 // snapshotFile 是分片/side 文件/旧版单文件共用的落盘 JSON 形态。
 //
 // Entries 用切片而非「键 → 条目」map：条目的稳定键含 NUL 分隔符，切片 + 稳定排序
-// 让快照对人类与 diff 友好，也避免 JSON 键转义带来的读噪声。分片与 local_only/access
+// 让快照对人类与 diff 友好，也避免 JSON 键转义带来的读噪声。分片与 awaiting_upload/access
 // 文件的条目都按稳定键升序写出（结果确定）。
 type snapshotFile struct {
 	Version int    `json:"version"`
 	Gen     uint64 `json:"gen,omitempty"`
-	// LocalsComplete 只对 local_only 侧文件有意义：true 表示 Entries 是**该代完整的
-	// local_only 键集**（缺席 = 非 local_only）。
+	// LocalsComplete 只对 awaiting_upload 侧文件有意义：true 表示 Entries 是**该代完整的
+	// awaiting_upload 键集**（缺席 = 非 awaiting_upload）。
 	LocalsComplete bool    `json:"locals_complete,omitempty"`
 	Entries        []Entry `json:"entries"`
 }
 
 // stateManifest 是主快照的清单（`<pool>.json`）。Shards 是**相对状态目录**的分片名
 // （`<base>.d/<N>.json`），使状态目录整体搬迁后仍可用。清单只对「分片名集合」构成提交点：
-// manifest rename 成功即代表该版本全部分片已落盘。LocalsComplete 表示同代的 local_only 侧
-// 文件是**完整键集**（缺席 = 非 local_only），供载入判定权威来源。
+// manifest rename 成功即代表该版本全部分片已落盘。LocalsComplete 表示同代的 awaiting_upload 侧
+// 文件是**完整键集**（缺席 = 非 awaiting_upload），供载入判定权威来源。
 //
 // Layout 是缓存条目的**物理布局版本**：0（缺省）= 旧布局（物理名不含卷名段），1 = 布局 v1
 // （`<卷名>/<路径>`，部分条目 `.sproxy-parts/<卷名>/...`）。它不 bump schema 版本——旧快照
@@ -121,7 +121,7 @@ type stateFileData struct {
 // 键是 EntryRef 的稳定字符串（Owner/Volume/Path + 可选 Part 位点），因此完整条目与
 // 部分条目（以及不同窗口的部分条目）互不覆盖。写盘只发生在 Flush：分片/侧文件先写、
 // 清单最后写（同目录临时文件 + rename 原子替换，0600）。不引入 WAL——快照丢失/损坏可
-// 由重建流程恢复；`local_only` 的补传依据由独立 side 文件兜底。
+// 由重建流程恢复；`awaiting_upload` 的补传依据由独立 side 文件兜底。
 //
 // 索引（byStorage/byFile）是**内存派生数据**，维护在 Put/Delete 中；供淘汰/核对按盘或按
 // 文件精确取候选，避免在池锁内做全表克隆（P0-2/P1-3）。键排序**按需在本地切片上完成**
@@ -155,9 +155,9 @@ type Store struct {
 	// legacyShards 是旧版（v2 平铺布局）清单列出的分片名：升级后它们不再被载入，
 	// 首次成功落盘新布局时一次性删除（见 writeMainSnapshot）。
 	legacyShards []string
-	// gen 是本 Store 下一次 Flush 使用的快照代际（持久化在清单/分片/localonly 侧文件里）：
-	// 载入时取各文件最大值，写盘成功后前进。用于判定 local_only 侧文件是否比清单更新
-	// （写序 localonly → 分片 → 清单；崩溃时旧侧文件不得覆盖新分片）。
+	// gen 是本 Store 下一次 Flush 使用的快照代际（持久化在清单/分片/awaiting_upload 侧文件里）：
+	// 载入时取各文件最大值，写盘成功后前进。用于判定 awaiting_upload 侧文件是否比清单更新
+	// （写序 awaiting_upload → 分片 → 清单；崩溃时旧侧文件不得覆盖新分片）。
 	gen uint64
 	// layout 是条目的物理布局版本（0=旧布局，1=卷名段布局），持久化在清单里（见 stateManifest）。
 	// layoutKnown 为 false 表示清单缺失/损坏、无法判定物理布局——此时启动迁移不得依据启发式

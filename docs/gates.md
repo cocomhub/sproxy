@@ -168,7 +168,7 @@ ARCHCHECK_WRITE_BASELINE=1 go test ./internal/archcheck/ -run '<门禁测试名>
 
 | 门禁 | 登记/结论 |
 | --- | --- |
-| R21 / R24 | `CachedFS` 进 `decoratorsForGate()` + 全量 `sync.DecoratorCapabilities` 断言；`StagingProvider` / `StagingProviderSettable` **显式列为非 FS 能力**并写明理由（staging 路径属具体后端实现，注入目标是 `Innermost`，装饰器转发无意义）。**`SourceStatter`（非合成 Stat）已纳入聚合接口**：`CachedFS` 是唯一会改写 `Stat` 的层（`local_only`/`Rebuilt` 合成），其余装饰器等价转发；`trusted` 的写后/前置内容校验经它取远端事实而不走 `Innermost`（后者会剥掉封印/键映射） |
+| R21 / R24 | `CachedFS` 进 `decoratorsForGate()` + 全量 `sync.DecoratorCapabilities` 断言；`StagingProvider` / `StagingProviderSettable` **显式列为非 FS 能力**并写明理由（staging 路径属具体后端实现，注入目标是 `Innermost`，装饰器转发无意义）。**`SourceStatter`（非合成 Stat）已纳入聚合接口**：`CachedFS` 是唯一会改写 `Stat` 的层（`awaiting_upload`/`Rebuilt` 合成），其余装饰器等价转发；`trusted` 的写后/前置内容校验经它取远端事实而不走 `Innermost`（后者会剥掉封印/键映射） |
 | R26（`NewLocalFS` 白名单） | **无新增条目**：缓存池不调用 `sync.NewLocalFS`——它直接 `os.OpenRoot` 自己的缓存盘根（不在任何卷根内，也不承载用户可见内容），R26 的扫描面是 `NewLocalFS` 调用点 |
 | R27（`be.FS()` 预算） | **不上调**：缓存装饰在 `capacity.WrapStorageVolume` 内部、`be.FS()` 只取一次之后应用；账本底座仍用未装饰的 `raw` |
 | R42（派生状态） | `CachedFS` 登记 `fs_derived_state.tsv`：`ListDir` 透传、无进程内派生状态 |

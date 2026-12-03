@@ -216,7 +216,7 @@ func TestStore_PutRejectsUnsafeRef(t *testing.T) {
 	}
 }
 
-// TestStore_FlushWritesAtomicFile 锁定 Flush 的落盘契约：清单（提交点）+ 分片 + local_only
+// TestStore_FlushWritesAtomicFile 锁定 Flush 的落盘契约：清单（提交点）+ 分片 + awaiting_upload
 // 侧文件均为同目录原子替换、0600，且不残留临时文件。
 func TestStore_FlushWritesAtomicFile(t *testing.T) {
 	t.Parallel()
@@ -226,7 +226,7 @@ func TestStore_FlushWritesAtomicFile(t *testing.T) {
 	mustPut(t, s, cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a", Size: 1, State: cache.StateClean})
 	mustFlush(t, s)
 
-	for _, name := range []string{"state.json", "state.d/0.json", "state.localonly.json"} {
+	for _, name := range []string{"state.json", "state.d/0.json", "state.awaiting_upload.json"} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("flush 后缺少状态文件 %s: %v", name, err)
@@ -370,7 +370,7 @@ func TestStore_LegacyV1SnapshotIsMigrated(t *testing.T) {
 	p := filepath.Join(dir, "state.json")
 	data := `{"version":1,"entries":[` +
 		`{"Owner":"o","Volume":"v","Path":"o/user/a","Size":7,"State":"clean","Storage":0},` +
-		`{"Owner":"o","Volume":"v","Path":"o/user/b","Size":8,"State":"local_only","Storage":0}]}`
+		`{"Owner":"o","Volume":"v","Path":"o/user/b","Size":8,"State":"awaiting_upload","Storage":0}]}`
 	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -397,5 +397,51 @@ func TestStore_LegacyV1SnapshotIsMigrated(t *testing.T) {
 	}
 	if s2 := mustOpen(t, p); s2.Len() != 3 {
 		t.Fatalf("迁移后重新载入：Len=%d, want 3", s2.Len())
+	}
+}
+
+// TestStore_SideFileNameIsAwaitingUpload 锁定 awaiting_upload 侧文件的**文件名**。
+//
+// 侧文件保存「唯一本地副本」的完整键集（缺席项会被降为 unverified）。文件名不匹配 ⇒
+// 启动时读不到 ⇒ 保守合并（把可 clean 的条目降级），虽不丢数据但会反复重核对。
+// 2026-12-03 状态更名时同步改为 `<base>.awaiting_upload.json`，此条防止再漂移。
+func TestStore_SideFileNameIsAwaitingUpload(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := cache.OpenStore(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	// 写一条 awaiting_upload 条目再落盘：侧文件只在存在「唯一副本」时才写（空集时跳过写入），
+	// 这里正是要覆盖它的**文件名**，所以必须有内容。
+	ref := cache.EntryRef{Owner: "o", Volume: "v", Path: "o/user/a"}
+	if perr := store.Put(cache.Entry{
+		Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path,
+		Size: 1, State: cache.StateAwaitingUpload, AccessAt: 1,
+	}); perr != nil {
+		t.Fatalf("Put: %v", perr)
+	}
+	if ferr := store.Flush(); ferr != nil {
+		t.Fatalf("Flush: %v", ferr)
+	}
+	names, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatalf("ReadDir: %v", rerr)
+	}
+	var found bool
+	for _, n := range names {
+		if n.Name() == "state.awaiting_upload.json" {
+			found = true
+		}
+		if n.Name() == "state.localonly.json" {
+			t.Fatalf("不得再产生旧侧文件名：%s", n.Name())
+		}
+	}
+	if !found {
+		var got []string
+		for _, n := range names {
+			got = append(got, n.Name())
+		}
+		t.Fatalf("缺少 state.awaiting_upload.json，目录内容：%v", got)
 	}
 }

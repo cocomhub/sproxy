@@ -34,7 +34,7 @@ const cacheRangesFilesBody = `{"pool":"ui-pool","total":1,"offset":0,"limit":50,
   "size":25165824,"cached_bytes":16777216,"coverage_bp":6667,"entries":1,"unresolved":0}]}`
 
 const cacheRangesPoolsBody = `{"pools":[{"name":"ui-pool","used":0,"capacity":1073741824,"entries":1,
- "local_only":0,"hits":0,"misses":0,"ui_owned":true,"storages":[]}]}`
+ "awaiting_upload":0,"hits":0,"misses":0,"ui_owned":true,"storages":[]}]}`
 
 // TestCacheGridRanges_SummaryAndFilters 锁定区间摘要与两个筛选控件。
 func TestCacheGridRanges_SummaryAndFilters(t *testing.T) {

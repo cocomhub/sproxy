@@ -88,15 +88,15 @@ func storeState(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64, sta
 	}
 }
 
-// storeClean / storeLocalOnly / storeUnverified 是各持久状态的落盘快捷方式。
+// storeClean / storeAwaitingUpload / storeUnverified 是各持久状态的落盘快捷方式。
 func storeClean(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64) {
 	t.Helper()
 	storeState(t, p, ref, size, cache.StateClean)
 }
 
-func storeLocalOnly(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64) {
+func storeAwaitingUpload(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64) {
 	t.Helper()
-	storeState(t, p, ref, size, cache.StateLocalOnly)
+	storeState(t, p, ref, size, cache.StateAwaitingUpload)
 }
 
 func storeUnverified(t *testing.T, p *cache.Pool, ref cache.EntryRef, size int64) {
@@ -160,16 +160,16 @@ func mustNotRecorded(t *testing.T, env evictEnv, ref cache.EntryRef) {
 	}
 }
 
-// TestEvict_NeverEvictsLocalOnly 锁定任务简报的核心语义：清空淘汰（target=0）只删 clean，
-// local_only 的数据尚未上传远端，必须原样保留（记录 + 物理文件）。
-func TestEvict_NeverEvictsLocalOnly(t *testing.T) {
+// TestEvict_NeverEvictsAwaitingUpload 锁定任务简报的核心语义：清空淘汰（target=0）只删 clean，
+// awaiting_upload 的数据尚未上传远端，必须原样保留（记录 + 物理文件）。
+func TestEvict_NeverEvictsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	p := env.pool
 	clean := evictRef("o/user/a")
 	local := evictRef("o/user/b")
 	storeClean(t, p, clean, 1)
-	storeLocalOnly(t, p, local, 1)
+	storeAwaitingUpload(t, p, local, 1)
 
 	if _, err := p.EvictTo(0); err != nil {
 		t.Fatalf("EvictTo: %v", err)
@@ -243,8 +243,14 @@ func TestEvict_GroupsPartsByPath(t *testing.T) {
 }
 
 // TestEvict_GroupSkippedWhenMemberProtected 锁定成组原子性：组内任一条目不可淘汰
-// （此处部分条目为 local_only）⇒ 整组跳过，clean 的完整条目也不得删除。
-func TestEvict_GroupSkippedWhenMemberProtected(t *testing.T) {
+// （此处部分条目为 awaiting_upload）⇒ 整组跳过，clean 的完整条目也不得删除。
+// TestEvict_GroupKeepsOnlyProtectedMembers 锁定淘汰单位是**条目**：组内 clean 成员照常淘汰，
+// 受保护成员（`awaiting_upload` 唯一副本 / `unverified` 待核对）保留。
+//
+// 旧行为是「组内有受保护成员 ⇒ 整组跳过」，会让同文件的 clean 整文件条目被**连坐**、
+// 永远淘汰不掉（缓存目的是加速常用内容，除唯一副本外都该让位）。用户口径（2026-12-03）：
+// 「空间不足时所有已完成上传且核对一致的内容都应该支持淘汰，不应该有例外」。
+func TestEvict_GroupKeepsOnlyProtectedMembers(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	p := env.pool
@@ -254,15 +260,15 @@ func TestEvict_GroupSkippedWhenMemberProtected(t *testing.T) {
 	other := evictRef("o/user/b")
 
 	storeClean(t, p, whole, 2)
-	storeLocalOnly(t, p, part, 1)
+	storeAwaitingUpload(t, p, part, 1)
 	storeClean(t, p, other, 1)
 
 	if _, err := p.EvictTo(0); err != nil {
 		t.Fatalf("EvictTo: %v", err)
 	}
-	// 组 A 因 local_only 成员整组保留。
-	mustExist(t, p, whole)
-	mustFileExist(t, p, whole)
+	// 组 A：clean 的整文件条目被淘汰，awaiting_upload 窗口条目保留（唯一副本）。
+	mustGone(t, p, whole)
+	mustFileGone(t, p, whole)
 	mustExist(t, p, part)
 	mustFileExist(t, p, part)
 	// 组 B 全是 clean，照常淘汰。
@@ -647,14 +653,14 @@ func TestEvictWorker_EvictsAboveWatermark(t *testing.T) {
 	mustRecorded(t, env, evictRef("o/user/b"))    // 剩余 400 KiB <= 512 KiB
 }
 
-// TestEvictWorker_KeepsLocalOnly 锁定 worker 只淘汰 clean：超预算时 local_only 原样保留。
-func TestEvictWorker_KeepsLocalOnly(t *testing.T) {
+// TestEvictWorker_KeepsAwaitingUpload 锁定 worker 只淘汰 clean：超预算时 awaiting_upload 原样保留。
+func TestEvictWorker_KeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: 1 << 20}, cache.Config{Watermark: 0.5})
 	p := env.pool
 	e := cache.Entry{
 		Owner: "o", Volume: "v", Path: "o/user/a", Size: 900 << 10,
-		State: cache.StateLocalOnly, Storage: 0, AccessAt: 100,
+		State: cache.StateAwaitingUpload, Storage: 0, AccessAt: 100,
 	}
 	if err := p.Commit(e); err != nil {
 		t.Fatalf("Commit: %v", err)
@@ -883,4 +889,49 @@ func TestEvictWorker_StopWithoutStart(t *testing.T) {
 	w := env.pool.NewEvictWorker(0) // 0 ⇒ 默认周期
 	w.Stop()
 	w.Stop()
+}
+
+// TestEvict_CleanMembersEvictedDespiteProtectedSibling 锁定**用户口径**：空间不足时
+// 「已完成上传且核对一致」（clean）的内容都必须可淘汰，**不因同文件还有其它状态的条目而被连坐**。
+//
+// 旧行为（`evictGroupEligible` 要求整组全 clean）：同文件的整文件条目是 clean、而其窗口条目是
+// `awaiting_upload`/`unverified` 时，**整组**跳过 ⇒ clean 那份永远无法淘汰（唯一副本受保护是合理的，
+// 但连坐 clean 就是纯占盘）。缓存的目的就是加速常用内容，唯一副本之外的都该让位。
+func TestEvict_CleanMembersEvictedDespiteProtectedSibling(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	p := env.pool
+	whole := evictRef("o/user/a")
+	part := evictRef("o/user/a")
+	part.Part = &cache.Part{Window: 0, Off: 0, End: 4 << 20}
+
+	storeClean(t, p, whole, 2)         // 已完成上传 + 一致 ⇒ 应可淘汰
+	storeAwaitingUpload(t, p, part, 1) // 唯一本地副本 ⇒ 必须保留
+
+	if _, err := p.EvictTo(0); err != nil {
+		t.Fatalf("EvictTo: %v", err)
+	}
+	mustGone(t, p, whole)
+	mustFileGone(t, p, whole)
+	mustExist(t, p, part)
+	mustFileExist(t, p, part)
+}
+
+// TestEvict_UnverifiedSiblingDoesNotBlockClean 同上，但受保护成员是 `unverified`（待核对）。
+func TestEvict_UnverifiedSiblingDoesNotBlockClean(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
+	p := env.pool
+	whole := evictRef("o/user/b")
+	part := evictRef("o/user/b")
+	part.Part = &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20}
+
+	storeClean(t, p, whole, 2)
+	storeUnverified(t, p, part, 1)
+
+	if _, err := p.EvictTo(0); err != nil {
+		t.Fatalf("EvictTo: %v", err)
+	}
+	mustGone(t, p, whole)
+	mustExist(t, p, part)
 }

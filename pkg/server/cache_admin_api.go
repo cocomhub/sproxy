@@ -6,10 +6,10 @@ package server
 // 缓存池运维面（Web UI）：
 //
 //	POST   /api/cache/pools                创建缓存池（持久化到 <storage_root>/meta/state/cache-pools.ui.yaml）
-//	DELETE /api/cache/pools/{name}         删除 UI 创建的池（拒绝被引用/含 local_only 未 force）
+//	DELETE /api/cache/pools/{name}         删除 UI 创建的池（拒绝被引用/含 awaiting_upload 未 force）
 //	GET    /api/cache/pools/{name}/entries 列出条目（volume/state/prefix 过滤 + 分页）
 //	GET    /api/cache/pools/{name}/entry   查看单条目内容片段（hex + ASCII，任意 range）
-//	DELETE /api/cache/pools/{name}/entry   删除单条目（local_only 需 force）
+//	DELETE /api/cache/pools/{name}/entry   删除单条目（awaiting_upload 需 force）
 //
 // 全部 **admin 专属**：条目路径暴露跨租户远端路径，内容片段暴露缓存字节（密文卷为密文），
 // 创建/删除池是服务端全局拓扑变更。路由分类只能是 ClassUser（routeWrapper 未注册
@@ -328,7 +328,7 @@ func firstOrEmpty(v []string) string {
 // 「最大的」、「待补传的」都排不到前面，运维要翻页才能找到该处置的条目。
 //   - `access`：访问时间**升序**（最久没碰过的在前）；未记录访问时间（0）排最前；
 //   - `size`：字节**降序**；
-//   - `state`：按处置优先级 local_only > unverified > clean，同级再按路径。
+//   - `state`：按处置优先级 awaiting_upload > unverified > clean，同级再按路径。
 //
 // 排序键相同时一律回落「卷 + 路径」⇒ 翻页稳定。
 func sortCacheEntries(entries []cache.Entry, key string) {
@@ -370,11 +370,11 @@ func sortCacheEntries(entries []cache.Entry, key string) {
 
 // cacheStateRank 返回状态的「处置优先级」（越小越靠前）：待补传 > 待核对 > 已一致。
 //
-// 为什么这个顺序：`local_only` 是唯一本地副本（需要补传或人工确认），`unverified` 待核对，
+// 为什么这个顺序：`awaiting_upload` 是唯一本地副本（需要补传或人工确认），`unverified` 待核对，
 // `clean` 无需动作 —— 运维打开条目列表最常找的就是前两类。
 func cacheStateRank(st cache.State) int {
 	switch st {
-	case cache.StateLocalOnly:
+	case cache.StateAwaitingUpload:
 		return 0
 	case cache.StateUnverified:
 		return 1
@@ -468,7 +468,7 @@ func (h *Handlers) cachePoolEntryDeleteHandler(w http.ResponseWriter, r *http.Re
 // cacheEntryDeleteErrorText 返回单条删除的固定中文文案。
 func cacheEntryDeleteErrorText(err error) string {
 	switch {
-	case errors.Is(err, cache.ErrLocalOnlyPending):
+	case errors.Is(err, cache.ErrAwaitingUploadPending):
 		return "该条目是尚未补传远端的唯一副本；确认远端内容正确后使用 force=true 丢弃"
 	case errors.Is(err, cache.ErrEntryNotFound):
 		return "缓存条目不存在"
@@ -521,7 +521,7 @@ func cachePoolErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, cache.ErrEntryNotFound), errors.Is(err, ErrCachePoolNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, cache.ErrLocalOnlyPending), errors.Is(err, cache.ErrRebuilding),
+	case errors.Is(err, cache.ErrAwaitingUploadPending), errors.Is(err, cache.ErrRebuilding),
 		errors.Is(err, ErrCachePoolExists), errors.Is(err, ErrCachePoolInUse):
 		return http.StatusConflict
 	case errors.Is(err, ErrCachePoolNotOwned):
@@ -536,8 +536,8 @@ func cachePoolErrorStatus(err error) int {
 // cachePoolErrorText 把错误映射为固定中文文案（不把原始错误文本回给客户端）。
 func cachePoolErrorText(err error) string {
 	switch {
-	case errors.Is(err, cache.ErrLocalOnlyPending):
-		return "池内存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 删除"
+	case errors.Is(err, cache.ErrAwaitingUploadPending):
+		return "池内存在尚未补传远端的 awaiting_upload 条目；确认远端内容正确后使用 force=true 删除"
 	case errors.Is(err, ErrCachePoolInUse):
 		return "缓存池仍被卷引用，需先修改卷的 extra.cache.pool 或删除卷"
 	case errors.Is(err, ErrCachePoolNotOwned):
@@ -568,8 +568,8 @@ func cachePoolErrorCategory(err error) string {
 		return "in_use"
 	case errors.Is(err, ErrCachePoolNotOwned):
 		return "not_ui_owned"
-	case errors.Is(err, cache.ErrLocalOnlyPending):
-		return "local_only_pending"
+	case errors.Is(err, cache.ErrAwaitingUploadPending):
+		return "awaiting_upload_pending"
 	case errors.Is(err, cache.ErrEntryNotFound):
 		return "entry_not_found"
 	case errors.Is(err, cache.ErrRebuilding), errors.Is(err, cache.ErrPoolClosed):

@@ -6,10 +6,10 @@ package cache
 // state_p0_internal_test.go 锁定 P0-1：状态库不再因体积/条数上限整库丢弃。
 //
 // 历史事故：`maxSnapshotBytes=64MiB` + 超大即返回空库 ⇒ 40 万条目（约 78 MiB）重启后
-// Len=0 ⇒ local_only 被重建登记为 unverified+Rebuilt ⇒ 幽灵保护永久拒绝补传。
+// Len=0 ⇒ awaiting_upload 被重建登记为 unverified+Rebuilt ⇒ 幽灵保护永久拒绝补传。
 // 修复后的三条不变量：
 //  1. 流式解码：超大文件、半截 JSON 都**保留已解出的条目**；
-//  2. local_only 独立 side 文件：主库损坏时仍能完整恢复；
+//  2. awaiting_upload 独立 side 文件：主库损坏时仍能完整恢复；
 //  3. 主快照按盘分片：单文件规模与全池无关。
 
 import (
@@ -154,16 +154,16 @@ func TestDecodeEntryFile_EntryLimitKeepsPartial(t *testing.T) {
 	}
 }
 
-// TestStore_LocalOnlySideFileSurvivesCorruptMain 锁定「主库损坏、local_only 完好」时
-// local_only 完整恢复（无论主库多大/损坏，唯一本地副本的补传依据永不丢失）。
-func TestStore_LocalOnlySideFileSurvivesCorruptMain(t *testing.T) {
+// TestStore_AwaitingUploadSideFileSurvivesCorruptMain 锁定「主库损坏、awaiting_upload 完好」时
+// awaiting_upload 完整恢复（无论主库多大/损坏，唯一本地副本的补传依据永不丢失）。
+func TestStore_AwaitingUploadSideFileSurvivesCorruptMain(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")
 	s := openStoreForTest(t, path)
 	clean := Entry{Owner: "o", Volume: "v", Path: "o/user/clean", Size: 4, State: StateClean}
 	local := Entry{Owner: "o", Volume: "v", Path: "o/user/local", Size: 5,
-		State: StateLocalOnly, LocalHash: "abc123", RemoteExisted: true}
+		State: StateAwaitingUpload, LocalHash: "abc123", RemoteExisted: true}
 	if err := s.Put(clean); err != nil {
 		t.Fatalf("Put(clean): %v", err)
 	}
@@ -172,7 +172,7 @@ func TestStore_LocalOnlySideFileSurvivesCorruptMain(t *testing.T) {
 	}
 	flushStoreForTest(t, s)
 
-	// 破坏主清单与分片（模拟截断/写坏），local_only 侧文件保持完好。
+	// 破坏主清单与分片（模拟截断/写坏），awaiting_upload 侧文件保持完好。
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -181,11 +181,11 @@ func TestStore_LocalOnlySideFileSurvivesCorruptMain(t *testing.T) {
 	}
 	s2 := openStoreForTest(t, path)
 	got, ok := s2.Get(local.Ref())
-	if !ok || got.State != StateLocalOnly || got.LocalHash != "abc123" || !got.RemoteExisted {
-		t.Fatalf("主库损坏后 local_only 必须完整恢复：%+v ok=%v", got, ok)
+	if !ok || got.State != StateAwaitingUpload || got.LocalHash != "abc123" || !got.RemoteExisted {
+		t.Fatalf("主库损坏后 awaiting_upload 必须完整恢复：%+v ok=%v", got, ok)
 	}
 	if s2.Len() != 1 {
-		t.Fatalf("只应恢复 local_only 侧文件条目：Len=%d", s2.Len())
+		t.Fatalf("只应恢复 awaiting_upload 侧文件条目：Len=%d", s2.Len())
 	}
 }
 

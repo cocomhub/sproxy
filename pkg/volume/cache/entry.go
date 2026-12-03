@@ -63,8 +63,12 @@ type State string
 const (
 	// StateClean 表示本地内容已与远端一致，可参与 LRU 淘汰与显式清空。
 	StateClean State = "clean"
-	// StateLocalOnly 表示数据已落本地但尚未成功上传远端：可读、**不可淘汰**，必须补传。
-	StateLocalOnly State = "local_only"
+	// StateAwaitingUpload 表示数据已落本地但**尚未成功上传远端**：可读、不可淘汰，必须补传。
+	//
+	// 旧名 `local_only`（2026-12-03 更名）：字面容易被误解为「只在本地有一份」——读路径从
+	// 远端回填的窗口片段同样是「本地有」，但它是远端内容的拷贝（clean）。本状态专指
+	// **远端写入失败后的唯一本地副本**，故改为 `awaiting_upload`（待上传）。
+	StateAwaitingUpload State = "awaiting_upload"
 	// StateUnverified 表示重建后尚未与远端核对：可读、**不可淘汰**，核对后才可转 clean。
 	StateUnverified State = "unverified"
 )

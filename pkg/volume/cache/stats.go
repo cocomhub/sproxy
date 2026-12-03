@@ -204,47 +204,47 @@ func (p *Pool) Stats() StatsSnapshot {
 	return snap
 }
 
-// LocalOnlyReason 是 `local_only` 条目「为何尚未收敛为 clean」的**本地可判定**分类。
+// AwaitingUploadReason 是 `awaiting_upload` 条目「为何尚未收敛为 clean」的**本地可判定**分类。
 //
 // 它不能回答「远端后端是否提供 checksum 能力」（需远端调用），但能把本地证据可区分的
 // 几类阻塞原因暴露给运维——补传日志里的原因往往只出现一次，积压时要靠这里回答
 // 「这些条目为什么一直占着容量」（任务 14 审查 Ruling：运维出口必须暴露条数与原因）。
 //
 // 处置通道统一是 `POST /api/cache/purge` 的 `force=true`：带外确认远端已有正确内容后
-// 丢弃本地副本（`local_only` 的唯一删除途径）。
-type LocalOnlyReason string
+// 丢弃本地副本（`awaiting_upload` 的唯一删除途径）。
+type AwaitingUploadReason string
 
 const (
-	// LocalOnlyReasonPending 表示没有任何阻塞证据：下次补传会尝试上传。
-	LocalOnlyReasonPending LocalOnlyReason = "pending_upload"
-	// LocalOnlyReasonRemoteExisted 表示写穿收口时远端已存在该对象——补传在远端缺失时
+	// AwaitingUploadReasonPendingUpload 表示没有任何阻塞证据：下次补传会尝试上传。
+	AwaitingUploadReasonPendingUpload AwaitingUploadReason = "pending_upload"
+	// AwaitingUploadReasonRemoteExisted 表示写穿收口时远端已存在该对象——补传在远端缺失时
 	// 不会回写（避免复活已被带外删除的数据）；远端仍存在时需内容 hash 一致才能收敛，
 	// 而后端普遍不提供 checksum 能力，故这类条目可能长期驻留。
-	LocalOnlyReasonRemoteExisted LocalOnlyReason = "remote_existed"
-	// LocalOnlyReasonRebuilt 表示条目来自启动重建（来源不可信），同样受幽灵保护约束。
-	LocalOnlyReasonRebuilt LocalOnlyReason = "rebuilt"
-	// LocalOnlyReasonMissingHash 表示本地内容 hash 尚未记录（旧快照条目）：
+	AwaitingUploadReasonRemoteExisted AwaitingUploadReason = "remote_existed"
+	// AwaitingUploadReasonRebuilt 表示条目来自启动重建（来源不可信），同样受幽灵保护约束。
+	AwaitingUploadReasonRebuilt AwaitingUploadReason = "rebuilt"
+	// AwaitingUploadReasonMissingHash 表示本地内容 hash 尚未记录（旧快照条目）：
 	// 下次补传会补算，但在此之前无法做内容一致性判定。
-	LocalOnlyReasonMissingHash LocalOnlyReason = "missing_local_hash"
+	AwaitingUploadReasonMissingHash AwaitingUploadReason = "missing_local_hash"
 )
 
-// BlockingReason 返回该条目作为 `local_only` 时尚未收敛的原因（按优先级取首个阻塞项）。
+// BlockingReason 返回该条目作为 `awaiting_upload` 时尚未收敛的原因（按优先级取首个阻塞项）。
 //
 // 优先级：remote_existed > rebuilt > missing_local_hash > pending_upload。前两者是
 // 补传的幽灵保护条件（远端缺失时**不会**回写），后两者只是「尚未完成」。
 //
-// 命名刻意避开类型 `LocalOnlyReason`（方法同名类型会让 `e.LocalOnlyReason()` 与包级
-// `cache.LocalOnlyReason` 在不同作用域下语义混淆）。
-func (e Entry) BlockingReason() LocalOnlyReason {
+// 命名刻意避开类型 `AwaitingUploadReason`（方法同名类型会让 `e.AwaitingUploadReason()` 与包级
+// `cache.AwaitingUploadReason` 在不同作用域下语义混淆）。
+func (e Entry) BlockingReason() AwaitingUploadReason {
 	switch {
 	case e.RemoteExisted:
-		return LocalOnlyReasonRemoteExisted
+		return AwaitingUploadReasonRemoteExisted
 	case e.Rebuilt:
-		return LocalOnlyReasonRebuilt
+		return AwaitingUploadReasonRebuilt
 	case e.LocalHash == "":
-		return LocalOnlyReasonMissingHash
+		return AwaitingUploadReasonMissingHash
 	default:
-		return LocalOnlyReasonPending
+		return AwaitingUploadReasonPendingUpload
 	}
 }
 
@@ -352,15 +352,15 @@ type VolumeStats struct {
 	// Bytes 是该卷全部条目占用的本地字节数。
 	Bytes int64
 	// 按状态分桶（三者之和 = Entries；字节同理合计 = Bytes）。
-	Clean           int
-	CleanBytes      int64
-	LocalOnly       int
-	LocalOnlyBytes  int64
-	Unverified      int
-	UnverifiedBytes int64
-	// LocalOnlyByReason 是 local_only 按**可判定原因**分桶（见 LocalOnlyReason）：
+	Clean               int
+	CleanBytes          int64
+	AwaitingUpload      int
+	AwaitingUploadBytes int64
+	Unverified          int
+	UnverifiedBytes     int64
+	// AwaitingUploadByReason 是 awaiting_upload 按**可判定原因**分桶（见 AwaitingUploadReason）：
 	// 回答「这些条目为什么一直占着容量」（任务 14 审查 Ruling 的运维出口）。
-	LocalOnlyByReason map[LocalOnlyReason]int
+	AwaitingUploadByReason map[AwaitingUploadReason]int
 }
 
 // VolumeStats 返回池内各卷的条目统计（按卷名排序；无条目返回空切片）。
@@ -385,7 +385,7 @@ func (p *Pool) VolumeStats() []VolumeStats {
 	for _, e := range entries {
 		vs := byVolume[e.Volume]
 		if vs == nil {
-			vs = &VolumeStats{Volume: e.Volume, LocalOnlyByReason: map[LocalOnlyReason]int{}}
+			vs = &VolumeStats{Volume: e.Volume, AwaitingUploadByReason: map[AwaitingUploadReason]int{}}
 			byVolume[e.Volume] = vs
 		}
 		size := nonNegative(e.Size)
@@ -395,10 +395,10 @@ func (p *Pool) VolumeStats() []VolumeStats {
 		case StateClean:
 			vs.Clean++
 			vs.CleanBytes += size
-		case StateLocalOnly:
-			vs.LocalOnly++
-			vs.LocalOnlyBytes += size
-			vs.LocalOnlyByReason[e.BlockingReason()]++
+		case StateAwaitingUpload:
+			vs.AwaitingUpload++
+			vs.AwaitingUploadBytes += size
+			vs.AwaitingUploadByReason[e.BlockingReason()]++
 		case StateUnverified:
 			vs.Unverified++
 			vs.UnverifiedBytes += size
@@ -414,7 +414,7 @@ func (p *Pool) VolumeStats() []VolumeStats {
 	return cloneVolumeStats(out)
 }
 
-// cloneVolumeStats 深拷贝卷统计（含 LocalOnlyByReason map），避免调用方改动缓存。
+// cloneVolumeStats 深拷贝卷统计（含 AwaitingUploadByReason map），避免调用方改动缓存。
 func cloneVolumeStats(in []VolumeStats) []VolumeStats {
 	if in == nil {
 		return nil
@@ -422,10 +422,10 @@ func cloneVolumeStats(in []VolumeStats) []VolumeStats {
 	out := make([]VolumeStats, len(in))
 	for i := range in {
 		out[i] = in[i]
-		if in[i].LocalOnlyByReason != nil {
-			reasons := make(map[LocalOnlyReason]int, len(in[i].LocalOnlyByReason))
-			maps.Copy(reasons, in[i].LocalOnlyByReason)
-			out[i].LocalOnlyByReason = reasons
+		if in[i].AwaitingUploadByReason != nil {
+			reasons := make(map[AwaitingUploadReason]int, len(in[i].AwaitingUploadByReason))
+			maps.Copy(reasons, in[i].AwaitingUploadByReason)
+			out[i].AwaitingUploadByReason = reasons
 		}
 	}
 	return out

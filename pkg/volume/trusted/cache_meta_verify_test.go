@@ -8,11 +8,11 @@ package trusted_test
 // 生产装饰链是 `trusted.Wrap(CapacityFS(CachedFS(raw)))`（`pkg/server/routes.go` 的
 // VolumeView 装饰器 + `capacity.SetFSDecorator`）。`TrustedVolumeFS.verifyWriteMeta` 用
 // `inner.Stat` 复核「主文件是否仍是刚落的 meta 描述的内容」；而当 `CachedFS` 上存在
-// **同路径的 local_only 条目**时，`CachedFS.Stat` 会**合成**该条目的本地大小（设计 §8.3
+// **同路径的 awaiting_upload 条目**时，`CachedFS.Stat` 会**合成**该条目的本地大小（设计 §8.3
 // 「Stat 合成」——那是给存在性门用的既有语义）。二者叠加会形成一个数据面缺陷：
 //
 //	本次写入因容量预检失败走 fail-open 直传（未进写穿）→ 远端写成功、CachedFS 只失效
-//	clean、**保留** local_only（它是待补传的唯一副本）→ trusted 落 sidecar → 写后复核读到
+//	clean、**保留** awaiting_upload（它是待补传的唯一副本）→ trusted 落 sidecar → 写后复核读到
 //	**合成的旧大小** ⇒ 判「主文件与 meta 不一致」⇒ 删掉**刚写好的正确 sidecar**。
 //
 // 后果：该对象此后读路径降级为「无 sidecar ⇒ 不校验」（可信卷的完整性承诺静默消失），
@@ -66,7 +66,7 @@ func newCachedChain(t *testing.T, maxEntryBytes int64) (syncpkg.FS, *cache.Pool,
 	return trusted.Wrap(cfs, trusted.Options{}), pool, inner
 }
 
-// seedLocalOnly 在池里落一条同路径的 local_only 条目（模拟「上一轮写穿失败、待补传」）。
+// seedLocalOnly 在池里落一条同路径的 awaiting_upload 条目（模拟「上一轮写穿失败、待补传」）。
 func seedLocalOnly(t *testing.T, pool *cache.Pool, p, body string) {
 	t.Helper()
 	ref := cache.EntryRef{Owner: strings.SplitN(p, "/", 2)[0], Volume: "v", Path: p}
@@ -77,13 +77,13 @@ func seedLocalOnly(t *testing.T, pool *cache.Pool, p, body string) {
 	if _, werr := h.Write([]byte(body)); werr != nil {
 		t.Fatalf("Write: %v", werr)
 	}
-	if cerr := h.Commit(int64(len(body)), cache.StateLocalOnly); cerr != nil {
+	if cerr := h.Commit(int64(len(body)), cache.StateAwaitingUpload); cerr != nil {
 		t.Fatalf("Commit: %v", cerr)
 	}
 }
 
 // TestTrustedWriteFile_FailOpenPassthroughKeepsSidecar 锁定：本次写因容量预检失败走
-// fail-open 直传（远端已成功），同路径遗留的 local_only 使 `CachedFS.Stat` 合成本地大小，
+// fail-open 直传（远端已成功），同路径遗留的 awaiting_upload 使 `CachedFS.Stat` 合成本地大小，
 // 写后复核**不得**因此判定「主文件与 meta 不一致」而删掉刚落的 sidecar。
 func TestTrustedWriteFile_FailOpenPassthroughKeepsSidecar(t *testing.T) {
 	t.Parallel()

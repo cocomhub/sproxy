@@ -4,6 +4,7 @@
 package cache_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -161,5 +162,58 @@ func TestConflictsCaseInsensitive(t *testing.T) {
 				t.Errorf("ConflictsCaseInsensitive(%v) = (%q,%v), want (%q,%v)", tc.names, got, hit, tc.want, tc.hit)
 			}
 		})
+	}
+}
+
+// TestStateValuesAreStable 锁定三种持久状态的**字面值**。
+//
+// 这些字符串会落进状态库（`state` 字段）与 HTTP API（`/api/cache/**` 的 `state`、
+// `states` 分桶 key），改动即破坏存量状态库与前端。2026-12-03 已把 `local_only` 更名为
+// `awaiting_upload`（字面歧义：它专指「远端写入失败后的唯一本地副本」，不是「只在本地有」），
+// 本条测试防止有人再改回去或引入第三个名字。
+func TestStateValuesAreStable(t *testing.T) {
+	t.Parallel()
+	if got := string(cache.StateClean); got != "clean" {
+		t.Fatalf("StateClean = %q", got)
+	}
+	if got := string(cache.StateAwaitingUpload); got != "awaiting_upload" {
+		t.Fatalf("StateAwaitingUpload = %q（旧名 local_only 已废弃）", got)
+	}
+	if got := string(cache.StateUnverified); got != "unverified" {
+		t.Fatalf("StateUnverified = %q", got)
+	}
+}
+
+// TestNoLegacyStateLiteralInSource 扫描本包源码，断言**不再出现旧状态字面量** `"local_only"`。
+//
+// 为什么要门禁：状态值是持久化 + API 契约。改名后若某处仍写旧字面量（例如某个 switch 的
+// 分支、某条日志、某个测试夹具），会出现「同一语义两个名字」⇒ 旧值条目被判未知状态
+// （`validState` 拒绝提交流转）或 UI 显示原始英文键。用源码扫描比逐处审查更可靠。
+func TestNoLegacyStateLiteralInSource(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	legacy := `"` + "local" + `_only"`
+	var offenders []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		// 本测试自身会写出该字面量，跳过（否则自指）。
+		if strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		b, rerr := os.ReadFile(e.Name())
+		if rerr != nil {
+			t.Fatalf("ReadFile %s: %v", e.Name(), rerr)
+		}
+		if strings.Contains(string(b), legacy) {
+			offenders = append(offenders, e.Name())
+		}
+	}
+	if len(offenders) > 0 {
+		t.Fatalf("生产源码中仍出现旧状态字面量 %s：%v", legacy, offenders)
 	}
 }

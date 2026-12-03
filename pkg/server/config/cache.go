@@ -130,11 +130,11 @@ type VolumeCacheExtra struct {
 	PersistPrivate bool
 	// PurgeOnDisable 表示运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分
 	// 之前的开关状态，重复关闭同样触发）时清理该卷 `clean`/`unverified` 条目
-	// （`local_only` 永远保留——它是尚未补传的唯一本地副本）。
+	// （`awaiting_upload` 永远保留——它是尚未补传的唯一本地副本）。
 	//
 	// 启动绑定/重启收敛不触发（否则每次重启都会清空缓存）。清理失败不影响设置生效
 	// （只告警 + 审计标注类别）；需要无条件整卷清除时用 `POST /api/cache/purge`
-	// （force 才放弃 local_only）。
+	// （force 才放弃 awaiting_upload）。
 	PurgeOnDisable bool
 	// CipherPrefixes 是操作者**显式声明**的「该卷上只有密文」的子树前缀
 	// （`extra.cache.cipher_prefixes`，如 `["s"]`）。

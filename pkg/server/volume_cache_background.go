@@ -39,7 +39,7 @@ type cacheVerifyViews interface {
 
 // verifyViewsSnapshot 返回已绑定的卷视图来源（未绑定/已关闭 ⇒ nil）。
 //
-// 供装配层在构造启动恢复入口（local_only 补传）时取同一视图句柄：补传的 Stat 与
+// 供装配层在构造启动恢复入口（awaiting_upload 补传）时取同一视图句柄：补传的 Stat 与
 // WriteFile 必须与用户读路径同源，避免两套视图漂移。
 func (w *cacheWiring) verifyViewsSnapshot() cacheVerifyViews {
 	if w == nil {
@@ -430,8 +430,8 @@ func (w *cacheWiring) stopVerify() {
 // 卷视图不可用时返回错误（本轮不判定、条目保留）：绝不能拿别的卷的远端事实去判它。
 //
 // **下探 `sync.Innermost`**（与补传 `cacheRecoverStat` 同口径）：核对要的是**远端事实**，
-// 装饰器的 Stat 可能合成/改写语义（`CachedFS.Stat` 对 `local_only` 就合成本地元信息）。
-// 当前核对候选已排除 `local_only` 使其等价，但语义扩展后「等价」会静默失效并误删缓存
+// 装饰器的 Stat 可能合成/改写语义（`CachedFS.Stat` 对 `awaiting_upload` 就合成本地元信息）。
+// 当前核对候选已排除 `awaiting_upload` 使其等价，但语义扩展后「等价」会静默失效并误删缓存
 // ⇒ 结构上直取最内层。
 func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
 	return func(ctx context.Context, ref cache.EntryRef) (int64, int64, error) {

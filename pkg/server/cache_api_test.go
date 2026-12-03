@@ -4,9 +4,9 @@
 // cache_api_test.go 钉住「远程卷本地缓存池」的运维面（任务 17）：
 //
 //   - `GET /api/cache/pools` 暴露池/盘用量与条目数；
-//   - `GET /api/cache/volumes/{name}` 暴露按状态分桶的条目统计与 local_only **原因分解**
+//   - `GET /api/cache/volumes/{name}` 暴露按状态分桶的条目统计与 awaiting_upload **原因分解**
 //     （任务 14 审查 Ruling：运维出口必须能回答「为什么一直占着容量」）；
-//   - `POST /api/cache/purge` 默认拒绝丢弃 local_only（409 + pending 数），force=true 才清；
+//   - `POST /api/cache/purge` 默认拒绝丢弃 awaiting_upload（409 + pending 数），force=true 才清；
 //   - `/metrics` 的 `sproxy_remote_cache_*` 与既有 `sproxy_volume_cache_*` 不重名。
 package server
 
@@ -78,8 +78,8 @@ func TestCachePoolsAPI_ReportsStorageUsage(t *testing.T) {
 	if p.Name != cacheWiringTestPool {
 		t.Fatalf("pool name = %q, want %q", p.Name, cacheWiringTestPool)
 	}
-	if p.Used != 5 || p.Entries != 1 || p.LocalOnly != 0 {
-		t.Fatalf("pool usage = %+v, want used=5 entries=1 local_only=0", p)
+	if p.Used != 5 || p.Entries != 1 || p.AwaitingUpload != 0 {
+		t.Fatalf("pool usage = %+v, want used=5 entries=1 awaiting_upload=0", p)
 	}
 	if len(p.Storages) != 1 || p.Storages[0].Used != 5 {
 		t.Fatalf("storages = %+v, want single storage used=5", p.Storages)
@@ -104,26 +104,26 @@ func TestCachePoolsAPI_ReportsStorageUsage(t *testing.T) {
 	}
 }
 
-// TestCacheVolumeAPI_ReportsLocalOnlyReasons 锁定 local_only 条数与**可判定原因**分解。
-func TestCacheVolumeAPI_ReportsLocalOnlyReasons(t *testing.T) {
+// TestCacheVolumeAPI_ReportsAwaitingUploadReasons 锁定 awaiting_upload 条数与**可判定原因**分解。
+func TestCacheVolumeAPI_ReportsAwaitingUploadReasons(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/remote-existed.bin", Size: 3,
-		State: cache.StateLocalOnly, RemoteExisted: true,
+		State: cache.StateAwaitingUpload, RemoteExisted: true,
 	})
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/rebuilt.bin", Size: 4,
-		State: cache.StateLocalOnly, Rebuilt: true,
+		State: cache.StateAwaitingUpload, Rebuilt: true,
 	})
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/no-hash.bin", Size: 5,
-		State: cache.StateLocalOnly,
+		State: cache.StateAwaitingUpload,
 	})
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/pending.bin", Size: 6,
-		State: cache.StateLocalOnly, LocalHash: "deadbeef",
+		State: cache.StateAwaitingUpload, LocalHash: "deadbeef",
 	})
 	h := newCacheOpsHandlers(t, w)
 	rr := httptest.NewRecorder()
@@ -141,34 +141,34 @@ func TestCacheVolumeAPI_ReportsLocalOnlyReasons(t *testing.T) {
 	if v.Entries != 4 || v.Bytes != 18 {
 		t.Fatalf("entries/bytes = %d/%d, want 4/18", v.Entries, v.Bytes)
 	}
-	if v.States["local_only"].Entries != 4 || v.States["local_only"].Bytes != 18 {
+	if v.States["awaiting_upload"].Entries != 4 || v.States["awaiting_upload"].Bytes != 18 {
 		t.Fatalf("states = %+v", v.States)
 	}
 	want := map[string]int{
-		string(cache.LocalOnlyReasonRemoteExisted): 1,
-		string(cache.LocalOnlyReasonRebuilt):       1,
-		string(cache.LocalOnlyReasonMissingHash):   1,
-		string(cache.LocalOnlyReasonPending):       1,
+		string(cache.AwaitingUploadReasonRemoteExisted): 1,
+		string(cache.AwaitingUploadReasonRebuilt):       1,
+		string(cache.AwaitingUploadReasonMissingHash):   1,
+		string(cache.AwaitingUploadReasonPendingUpload): 1,
 	}
-	if v.LocalOnly.Count != 4 || v.LocalOnly.Bytes != 18 {
-		t.Fatalf("local_only = %+v, want count=4 bytes=18", v.LocalOnly)
+	if v.AwaitingUpload.Count != 4 || v.AwaitingUpload.Bytes != 18 {
+		t.Fatalf("awaiting_upload = %+v, want count=4 bytes=18", v.AwaitingUpload)
 	}
 	for reason, n := range want {
-		if v.LocalOnly.Reasons[reason] != n {
-			t.Fatalf("reasons = %+v, want %s=%d", v.LocalOnly.Reasons, reason, n)
+		if v.AwaitingUpload.Reasons[reason] != n {
+			t.Fatalf("reasons = %+v, want %s=%d", v.AwaitingUpload.Reasons, reason, n)
 		}
 	}
 }
 
-// TestCachePurge_RejectsWhenLocalOnly 锁定 Ruling：默认拒绝 + 409 含 pending 数，force 才清；
+// TestCachePurge_RejectsWhenAwaitingUpload 锁定 Ruling：默认拒绝 + 409 含 pending 数，force 才清；
 // removed/bytes/pending 必须来自**同一临界区快照**（Atomic PurgePrefix，不是预检估算）。
-func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
+func TestCachePurge_RejectsWhenAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/pending.bin", Size: 7,
-		State: cache.StateLocalOnly, RemoteExisted: true,
+		State: cache.StateAwaitingUpload, RemoteExisted: true,
 	})
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/clean.bin", Size: 3, State: cache.StateClean,
@@ -201,7 +201,7 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &ok); err != nil {
 		t.Fatalf("decode ok: %v", err)
 	}
-	// removed/bytes/pending 均为同一次临界区统计：2 条（clean 3B + local_only 7B）、pending=1。
+	// removed/bytes/pending 均为同一次临界区统计：2 条（clean 3B + awaiting_upload 7B）、pending=1。
 	if !ok.Success || ok.Removed != 2 || ok.Bytes != 10 || ok.Pending != 1 {
 		t.Fatalf("forced purge body = %+v, want success removed=2 bytes=10 pending=1", ok)
 	}
@@ -218,18 +218,18 @@ func TestCachePurge_RejectsWhenLocalOnly(t *testing.T) {
 }
 
 // TestCachePurge_RequiresOwnerOrAdmin 锁定安全 C1：非卷归属者且非 admin 的 force 清空
-// 必须 403 且**不删除** local_only 唯一副本；owner/admin 才允许。
+// 必须 403 且**不删除** awaiting_upload 唯一副本；owner/admin 才允许。
 func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	pool := w.pool(cacheWiringTestPool)
-	commitLocalOnly := func() {
+	commitAwaitingUpload := func() {
 		commitCacheEntry(t, pool, cache.Entry{
 			Volume: "ext", Path: "alice/user/secret.bin", Size: 11,
-			State: cache.StateLocalOnly, RemoteExisted: true,
+			State: cache.StateAwaitingUpload, RemoteExisted: true,
 		})
 	}
-	commitLocalOnly()
+	commitAwaitingUpload()
 	// 卷 ext 的 ACL 只放行 alice（模拟「用户自建卷」的归属边界）。
 	vs := registry.NewSet([]volume.Volume{
 		{Name: "main"},
@@ -246,7 +246,7 @@ func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 		t.Fatalf("非归属者 purge = %d body=%s, want 403", rr.Code, rr.Body.String())
 	}
 	if got := len(pool.Entries()); got != 1 {
-		t.Fatalf("403 后 local_only 条目不得被删：entries=%d", got)
+		t.Fatalf("403 后 awaiting_upload 条目不得被删：entries=%d", got)
 	}
 
 	rr = doSettingsReq(t, mux, settingsCtx("alice", string(accesskey.RoleUser)), http.MethodPost, "/api/cache/purge", body)
@@ -257,7 +257,7 @@ func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 		t.Fatalf("owner purge 后 entries=%d, want 0", got)
 	}
 
-	commitLocalOnly()
+	commitAwaitingUpload()
 	rr = doSettingsReq(t, mux, settingsCtx("boss", string(accesskey.RoleAdmin)), http.MethodPost, "/api/cache/purge", body)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("admin purge = %d body=%s", rr.Code, rr.Body.String())
@@ -332,7 +332,7 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 	})
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/l.bin", Size: 4,
-		State: cache.StateLocalOnly, RemoteExisted: true,
+		State: cache.StateAwaitingUpload, RemoteExisted: true,
 	})
 	h := newCacheOpsHandlers(t, w)
 	h.metrics = metrics.NewMetrics()
@@ -347,7 +347,7 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 		"sproxy_remote_cache_evicted_entries_total",
 		"sproxy_remote_cache_hit_latency_seconds",
 		`sproxy_remote_cache_entries{pool="pool1",volume="ext",state="clean"} 1`,
-		`sproxy_remote_cache_local_only_entries{pool="pool1",volume="ext",reason="remote_existed"} 1`,
+		`sproxy_remote_cache_awaiting_upload_entries{pool="pool1",volume="ext",reason="remote_existed"} 1`,
 		`sproxy_remote_cache_storage_used_bytes{pool="pool1",storage="0"} 13`,
 	} {
 		if !strings.Contains(body, name) {

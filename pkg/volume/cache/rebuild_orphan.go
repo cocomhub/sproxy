@@ -74,7 +74,7 @@ func (w *migrateOrphanWalker) process(rel string) {
 		return // 中间文件由常规重建按形态清理
 	}
 	if _, ok := w.claimed[rel]; ok {
-		return // 迁移保留的 local_only 旧文件：不登记、不删除
+		return // 迁移保留的 awaiting_upload 旧文件：不登记、不删除
 	}
 	segs := strings.Split(rel, "/")
 	if len(segs) > 1 && strings.EqualFold(segs[0], partsNamespace) {
@@ -141,7 +141,7 @@ func (w *migrateOrphanWalker) migrateOrphan(ref EntryRef, sourceRel string, info
 	}
 	if err := renameEntryFile(w.root, sourceRel, newRel); err != nil {
 		// 无记录的旧布局孤儿迁移失败：删除源文件（缓存内容可重建，不能让它永久占盘并
-		// 每次启动重试）。local_only 的 rename 失败走记录迁移分支（保留旧文件），不经此处。
+		// 每次启动重试）。awaiting_upload 的 rename 失败走记录迁移分支（保留旧文件），不经此处。
 		slog.Warn("旧布局孤儿迁移失败，按可重建缓存删除", "path", w.root.abs(sourceRel), "error", err)
 		w.pool.removeUnattributable(w.idx, sourceRel, w.st)
 		return
@@ -164,7 +164,7 @@ func (w *migrateOrphanWalker) migrateOrphan(ref EntryRef, sourceRel string, info
 
 // claimedLegacyNames 返回状态库中 `LegacyPath=true` 条目的旧布局物理名集合。
 //
-// 常规扫描/迁移遍历据此跳过这些文件：它们是迁移失败而特意保留的 local_only 唯一副本，
+// 常规扫描/迁移遍历据此跳过这些文件：它们是迁移失败而特意保留的 awaiting_upload 唯一副本，
 // 既不登记（记录已存在）也不删除。
 func (p *Pool) claimedLegacyNames() map[string]struct{} {
 	out := make(map[string]struct{})
@@ -216,7 +216,7 @@ func ownerOf(path string) string {
 // `.tmp`——不删其它池的临时文件，也不删其它用途的文件。
 func cleanStateTemps(statePath string) (int, error) {
 	prefix := stateTempPrefix(statePath)
-	// 临时文件可能出现在两处：状态库目录本身（清单/local_only/access）与**分片子目录**
+	// 临时文件可能出现在两处：状态库目录本身（清单/awaiting_upload/access）与**分片子目录**
 	// `<base>.d/`（分片按盘写在该目录内）。只按本池前缀匹配，绝不删别的目录/别的池的
 	// 临时文件（本池前缀不含 `-`，任意两池前缀不会互相包含）。
 	dirs := []string{filepath.Dir(statePath), filepath.Join(filepath.Dir(statePath), filepath.Base(stateBasePath(statePath))+shardDirSuffix)}

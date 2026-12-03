@@ -30,7 +30,7 @@ const longCacheEntryPath = "s/pEvNBD4nAvkjpuI3/W17WJGXB5HilWpZL/ttHMY0AL4Gy7MlJ4
 
 // longPathPoolsBody 是含一块盘的池夹具（结构必须与 normalizePools 期望一致）。
 const longPathPoolsBody = `{"pools":[{"name":"ui-pool","used":0,"capacity":536870912,
- "entries":1,"local_only":0,"hits":0,"misses":0,"ui_owned":true,
+ "entries":1,"awaiting_upload":0,"hits":0,"misses":0,"ui_owned":true,
  "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,
    "available":1,"available_known":true,"unavailable":false}]}]}`
 

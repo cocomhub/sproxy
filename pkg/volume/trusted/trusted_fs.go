@@ -734,7 +734,7 @@ func (t *TrustedVolumeFS) writeWithMeta(ctx context.Context, key syncpkg.Logical
 		//
 		// 旧 sidecar 描述的是**被替换掉的内容**，而它可能在两种情况下与当前可读内容不符：
 		//   - 下层是缓存装饰器：覆盖写远端瞬时失败时 `CachedFS` 会把完整的本地副本转
-		//     `local_only`（**本次的新字节**），而读路径命中本地不看状态 ⇒ 同一 rel 读得到
+		//     `awaiting_upload`（**本次的新字节**），而读路径命中本地不看状态 ⇒ 同一 rel 读得到
 		//     新内容，却按旧 sidecar 校验 ⇒ 长度不符 ⇒ 下载恒失败（实测复现 `ErrStaleMeta`）；
 		//   - 远端部分实现（s3 单 PUT / ftp STOR）无原子替换：失败后内容可能已是半新。
 		//
@@ -875,7 +875,7 @@ func (t *TrustedVolumeFS) metaContentMatches(ctx context.Context, rel string, fm
 // sourceStat 取「**底层事实**」的 Stat：优先 `sync.SourceStatter`（装饰链最外层的非合成
 // Stat 能力），不可用时回落 `inner.Stat`（旧链行为，fail-open）。
 //
-// 为什么不能直接用 `inner.Stat`：`CachedFS` 会对 `local_only` / `unverified && Rebuilt`
+// 为什么不能直接用 `inner.Stat`：`CachedFS` 会对 `awaiting_upload` / `unverified && Rebuilt`
 // 合成**本地**的 size —— 而本函数的用途是「远端内容是否仍与 sidecar 一致」，读到合成值会
 // 把刚写好的正确 sidecar 判成陈旧并删除（实测复现，回归见
 // `pkg/volume/trusted/cache_meta_verify_test.go`）。能力通道而非 `Innermost`：后者会剥掉

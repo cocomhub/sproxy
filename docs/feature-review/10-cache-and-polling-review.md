@@ -7,9 +7,9 @@
 | 检查点 | 结论 |
 |---|---|
 | 路径逃逸 | 所有条目 IO 走 `os.Root` 句柄（不自持 path）；Linux 用 `openat2`、其它 Unix 逐段 `openat` 根治 TOCTOU；Windows 降级 |
-| 淘汰安全 | **只有 `clean` 可淘汰**；`local_only`（尚未上传远端 = 唯一副本）与 `unverified` 永不被容量删除 |
+| 淘汰安全 | **只有 `clean` 可淘汰**；`awaiting_upload`（尚未上传远端 = 唯一副本）与 `unverified` 永不被容量删除 |
 | 删前复核 | `removeEvictedFile` 删除前比对「普通文件 + 大小 + 纳秒 mtime」，不符则**保留**（避免误删并发转正的新文件） |
-| 清空原子性 | `PurgePrefix` 的「统计 + local_only 守卫 + 摘除」在**同一临界区**完成（否则并发写穿可在检查与失效之间提交新 `local_only`） |
+| 清空原子性 | `PurgePrefix` 的「统计 + awaiting_upload 守卫 + 摘除」在**同一临界区**完成（否则并发写穿可在检查与失效之间提交新 `awaiting_upload`） |
 | 锁纪律 | 候选汇总用 `Store.Range`（不排序、不建键）在池锁外；逐组回到各自短临界区摘除 ⇒ 命中读不再被整轮淘汰阻塞 |
 | 陈旧 Stat | `#1365`/`#1367`：远端 Stat 不可靠/越界时 **fail-open 直读**（缓存是加速层，绝不因缓存判断错误打断读） |
 

@@ -30,7 +30,7 @@ func (c *CachedFS) IsLocalVolume() bool {
 }
 
 // Move 转发同卷移动；目标前缀前置 + 后置双失效（TOCTOU 与 Rename 同因），成功后再做一次
-// **对象精确**失效清掉被替换的旧 local_only，源前缀成功后只清 clean（保留待补传副本）；
+// **对象精确**失效清掉被替换的旧 awaiting_upload，源前缀成功后只清 clean（保留待补传副本）；
 // 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 	m, ok := c.inner.(syncpkg.Mover)
@@ -42,14 +42,14 @@ func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 		return err
 	}
 	c.invalidateClean(to)   // 后置：清掉移动完成前被并发回填的 to 缓存
-	c.invalidateObject(to)  // 对象精确：旧 local_only 描述的是被替换掉的远端内容
-	c.invalidateClean(from) // 保留源路径的 local_only
+	c.invalidateObject(to)  // 对象精确：旧 awaiting_upload 描述的是被替换掉的远端内容
+	c.invalidateClean(from) // 保留源路径的 awaiting_upload
 	return nil
 }
 
 // Copy 转发同卷复制；目标前缀为写入目标，故与 Rename/Move 同口径做**前置 + 后置双失效**
 // （成功路径不再残留「复制完成前被并发回填的 to 旧内容」），成功后追加对象精确失效清掉
-// 被替换的旧 local_only；底层未实现 ⇒ ErrUnsupported。
+// 被替换的旧 awaiting_upload；底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
 	cp, ok := c.inner.(syncpkg.Copier)
 	if !ok {
@@ -99,7 +99,7 @@ func (c *CachedFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.E
 	return c.ListDir(ctx, path)
 }
 
-// DirectURL 转发直链；`local_only` 时拒绝直链（远端还没有该对象，签发的直链会 404）
+// DirectURL 转发直链；`awaiting_upload` 时拒绝直链（远端还没有该对象，签发的直链会 404）
 // 并回落本地服务（ok=false）。
 func (c *CachedFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
 	d, ok := c.inner.(syncpkg.DirectURLProvider)
@@ -124,9 +124,9 @@ func (c *CachedFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[st
 // RegisterMeta 转发 presign 直传的 meta 登记；成功后失效该路径缓存（直传内容已替换
 // 旧副本，缓存必须让位）。
 //
-// **local_only 语义（Critical-1）**：登记失败时不动任何条目；成功后先清该路径前缀的
+// **awaiting_upload 语义（Critical-1）**：登记失败时不动任何条目；成功后先清该路径前缀的
 // clean/unverified（前置失效不区分成败的旧行为已废弃），再用**对象精确**失效清掉旧
-// local_only——直传已把远端该对象替换成新内容，旧 local_only 正是被替换掉的那份。
+// awaiting_upload——直传已把远端该对象替换成新内容，旧 awaiting_upload 正是被替换掉的那份。
 // 对象精确语义不会误伤 `a/b` 这类同前缀的其它对象。
 func (c *CachedFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
 	r, ok := c.inner.(syncpkg.MetaRegistrar)

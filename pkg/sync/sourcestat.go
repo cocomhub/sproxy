@@ -10,7 +10,7 @@ import "context"
 // # 为什么需要它（机制）
 //
 // `FS.Stat` 在装饰链上是「可被中间层改写的视图」：`pkg/volume/cache` 的 `CachedFS` 会对
-// `local_only` 与 `unverified && Rebuilt` 条目**合成**本地元信息（size/mtime 来自缓存
+// `awaiting_upload` 与 `unverified && Rebuilt` 条目**合成**本地元信息（size/mtime 来自缓存
 // 条目而非远端），因为那两类状态下「远端不存在但本地有数据」是正常形态，而 `Stat` 被
 // 存在性门消费（presign complete / 配额 prev-size / 备份预检）。
 //

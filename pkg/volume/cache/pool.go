@@ -33,16 +33,16 @@ var (
 	ErrPathConflict = errors.New("cache: 目标路径存在物理名冲突")
 	// ErrWriteHandleDone 表示写句柄已提交或已中止，不能再写。
 	ErrWriteHandleDone = errors.New("cache: 写句柄已结束")
-	// ErrInvalidState 表示条目状态非法（只允许 clean/local_only/unverified）。
+	// ErrInvalidState 表示条目状态非法（只允许 clean/awaiting_upload/unverified）。
 	ErrInvalidState = errors.New("cache: 非法条目状态")
 	// ErrRebuilding 表示启动重建正在进行，池暂不接受任何写入/变更。
 	//
 	// 这是**可识别的降级信号**：重建只在池对外暴露之前执行，因此正常装配下不会出现；
 	// 若出现（装配顺序错误或并发调用），调用方应 fail-open 直连远端，不要把它当致命错误。
 	ErrRebuilding = errors.New("cache: 缓存池正在启动重建")
-	// ErrLocalOnlyPending 表示清空请求命中尚未补传的 local_only 条目，且调用方未要求
+	// ErrAwaitingUploadPending 表示清空请求命中尚未补传的 awaiting_upload 条目，且调用方未要求
 	// force 丢弃。调用方据此返回「待补传条数」（Pending 计数随错误返回），**不删除任何条目**。
-	ErrLocalOnlyPending = errors.New("cache: 存在待补传的 local_only 条目")
+	ErrAwaitingUploadPending = errors.New("cache: 存在待补传的 awaiting_upload 条目")
 	// ErrAlreadyBuilt 表示启动重建已完成，运行期再次调用被拒绝（二次重建会删除在途
 	// staging 中间文件，破坏正在进行的写事务）。
 	ErrAlreadyBuilt = errors.New("cache: 启动重建已执行过（只允许一次）")
@@ -128,7 +128,7 @@ func (r *cacheRoot) openNoFollow(rel string) (*os.File, error) { return r.openNo
 // openEntryNames 按序打开条目可能存在的物理名（新布局在前，见 entryLocalNames），返回
 // 首个成功打开的句柄与所用相对名。全部不存在时返回最后一个 ErrNotExist。
 //
-// 旧布局迁移失败的 local_only（LegacyPath）由此获得读路径双路径兜底：新路径不存在时
+// 旧布局迁移失败的 awaiting_upload（LegacyPath）由此获得读路径双路径兜底：新路径不存在时
 // 回落到不含卷名段的旧路径。
 func openEntryNames(root *cacheRoot, e Entry) (*os.File, string, error) {
 	names := entryLocalNames(e)

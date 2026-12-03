@@ -6,11 +6,11 @@ package cache_test
 // cache_invariant_test.go —— 缓存池的**跨操作不变量**随机序列测试（差分/性质测试）。
 //
 // 既有测试多为「单点行为」断言（某函数在某个输入下的输出）。缓存池真正的风险在**长序列
-// 交错**：写入预留未释放、淘汰与失效交错、同 ref 被替换、local_only 保护与记账漂移。
+// 交错**：写入预留未释放、淘汰与失效交错、同 ref 被替换、awaiting_upload 保护与记账漂移。
 // 这里用固定种子的随机操作序列（可复现），在每一步后断言三条全局不变量：
 //
 //	I-a 记账一致：Σ accounted == Σ 状态库条目大小（含在途预留已归零 ⇒ 无 pending 时相等）
-//	I-b 物理一致：每条状态库记录对应的物理文件存在（local_only/clean 都必须有实体）
+//	I-b 物理一致：每条状态库记录对应的物理文件存在（awaiting_upload/clean 都必须有实体）
 //	I-c 无泄漏   ：条目数有上限（同 ref 重复写不增长）、无 pending 预留残留
 //
 // 固定种子 + 每步断言 ⇒ 一旦基线被破坏，能立刻定位到最小操作序列（不是随机 flake）。
@@ -79,7 +79,7 @@ func assertPhysicalFilesExist(t *testing.T, p *cache.Pool, step string) {
 // TestPool_RandomizedOperationSequenceKeepsInvariants 用固定种子的随机操作序列压测
 // 记账/物理/泄漏三条不变量。
 //
-// 操作覆盖：写穿提交（clean）、同 ref 覆写（替换语义）、local_only 写入、按前缀失效、
+// 操作覆盖：写穿提交（clean）、同 ref 覆写（替换语义）、awaiting_upload 写入、按前缀失效、
 // 对象精确失效、淘汰到目标字节、显式 purge、读命中（推进 LRU）。
 func TestPool_RandomizedOperationSequenceKeepsInvariants(t *testing.T) {
 	t.Parallel()
@@ -97,15 +97,15 @@ func TestPool_RandomizedOperationSequenceKeepsInvariants(t *testing.T) {
 			writeEntry(t, p, ref, data)
 		case 2: // 同 ref 覆写（不同大小 ⇒ 记账必须按增量更新）
 			writeEntry(t, p, ref, fmt.Sprintf("overwrite-%d-with-longer-content", step))
-		case 3: // local_only 写入（唯一副本，不得被失效清掉）
+		case 3: // awaiting_upload 写入（唯一副本，不得被失效清掉）
 			h := beginWrite(t, p, ref, 8)
 			if _, err := h.Write([]byte("local-8")); err != nil {
 				t.Fatalf("Write: %v", err)
 			}
-			if err := h.Commit(8, cache.StateLocalOnly); err != nil {
-				t.Fatalf("Commit(local_only): %v", err)
+			if err := h.Commit(8, cache.StateAwaitingUpload); err != nil {
+				t.Fatalf("Commit(awaiting_upload): %v", err)
 			}
-		case 4: // 前缀失效（clean 前缀失效保留 local_only）
+		case 4: // 前缀失效（clean 前缀失效保留 awaiting_upload）
 			if _, err := p.InvalidateCleanPrefix("v", ""); err != nil {
 				t.Fatalf("InvalidateCleanPrefix: %v", err)
 			}
@@ -113,7 +113,7 @@ func TestPool_RandomizedOperationSequenceKeepsInvariants(t *testing.T) {
 			if _, err := p.EvictTo(testDiskMaxBytes / 2); err != nil {
 				t.Fatalf("EvictTo: %v", err)
 			}
-		case 6: // 漏过的写入：直接按对象精确失效（含 local_only）
+		case 6: // 漏过的写入：直接按对象精确失效（含 awaiting_upload）
 			if _, err := p.InvalidateObject("v", path); err != nil {
 				t.Fatalf("InvalidateObject: %v", err)
 			}
@@ -121,7 +121,7 @@ func TestPool_RandomizedOperationSequenceKeepsInvariants(t *testing.T) {
 		assertLedgerConsistent(t, p, fmt.Sprintf("step=%d op=%d path=%s", step, op, path))
 		assertPhysicalFilesExist(t, p, fmt.Sprintf("step=%d op=%d path=%s", step, op, path))
 	}
-	// 收尾：清空全部（含 local_only，force）：记账必须归零、无残留条目。
+	// 收尾：清空全部（含 awaiting_upload，force）：记账必须归零、无残留条目。
 	if _, _, _, err := p.PurgePrefix("v", "", true); err != nil {
 		t.Fatalf("PurgePrefix(force): %v", err)
 	}
@@ -181,9 +181,9 @@ func TestPool_AbortReleasesReservationCompletely(t *testing.T) {
 	}
 }
 
-// TestPool_LocalOnlySurvivesCleanPrefixInvalidation 断言数据安全不变量：
-// 前缀失效（clean 语义）**必须保留** local_only（唯一本地副本），而 force 清空才删。
-func TestPool_LocalOnlySurvivesCleanPrefixInvalidation(t *testing.T) {
+// TestPool_AwaitingUploadSurvivesCleanPrefixInvalidation 断言数据安全不变量：
+// 前缀失效（clean 语义）**必须保留** awaiting_upload（唯一本地副本），而 force 清空才删。
+func TestPool_AwaitingUploadSurvivesCleanPrefixInvalidation(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t)
 	lo := cache.EntryRef{Owner: "alice", Volume: "v", Path: "precious.bin"}
@@ -192,8 +192,8 @@ func TestPool_LocalOnlySurvivesCleanPrefixInvalidation(t *testing.T) {
 	if _, err := h.Write([]byte("precious!")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if err := h.Commit(9, cache.StateLocalOnly); err != nil {
-		t.Fatalf("Commit(local_only): %v", err)
+	if err := h.Commit(9, cache.StateAwaitingUpload); err != nil {
+		t.Fatalf("Commit(awaiting_upload): %v", err)
 	}
 	writeEntry(t, p, cl, "disposable")
 
@@ -201,17 +201,17 @@ func TestPool_LocalOnlySurvivesCleanPrefixInvalidation(t *testing.T) {
 		t.Fatalf("InvalidateCleanPrefix: %v", err)
 	}
 	if _, ok := p.Lookup(lo); !ok {
-		t.Fatal("local_only 必须在前缀失效后存活（唯一副本）")
+		t.Fatal("awaiting_upload 必须在前缀失效后存活（唯一副本）")
 	}
 	if _, ok := p.Lookup(cl); ok {
 		t.Fatal("clean 条目应被前缀失效清掉")
 	}
-	// 非 force purge 必须拒绝（ErrLocalOnlyPending）且不删除任何东西。
-	if _, _, _, err := p.PurgePrefix("v", "", false); !errors.Is(err, cache.ErrLocalOnlyPending) {
-		t.Fatalf("非 force purge 应返回 ErrLocalOnlyPending，实际 %v", err)
+	// 非 force purge 必须拒绝（ErrAwaitingUploadPending）且不删除任何东西。
+	if _, _, _, err := p.PurgePrefix("v", "", false); !errors.Is(err, cache.ErrAwaitingUploadPending) {
+		t.Fatalf("非 force purge 应返回 ErrAwaitingUploadPending，实际 %v", err)
 	}
 	if _, ok := p.Lookup(lo); !ok {
-		t.Fatal("拒绝的 purge 不得删除 local_only")
+		t.Fatal("拒绝的 purge 不得删除 awaiting_upload")
 	}
 	assertLedgerConsistent(t, p, "after-protected-purge")
 	assertPhysicalFilesExist(t, p, "after-protected-purge")

@@ -277,9 +277,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 内容级校验**（读命中不重算摘要）——字节级损坏靠远端核对/`pkg/files` 巡检发现，属已知边界。
 
 **直传成功后的缓存失效**：本层放弃写穿、把内容交给底层直传且远端已成功的分支
-（容量预检/选盘失败、策略 `nocache`）会**连同 `local_only` 一起**清掉该对象的整份缓存条目
-（对象精确，不误伤 `p/xxx`）——本次字节已决定远端内容，旧 `local_only` 描述的是被覆盖的
-数据。这与「写事务失败时保留 `local_only`」不矛盾：后者远端没变。副作用之一是该分支不再
+（容量预检/选盘失败、策略 `nocache`）会**连同 `awaiting_upload` 一起**清掉该对象的整份缓存条目
+（对象精确，不误伤 `p/xxx`）——本次字节已决定远端内容，旧 `awaiting_upload` 描述的是被覆盖的
+数据。这与「写事务失败时保留 `awaiting_upload`」不矛盾：后者远端没变。副作用之一是该分支不再
 让外层可信卷的写后交叉校验读到合成大小（否则会删掉刚落的 sidecar，使该对象从此无校验）。
 
 **静态池配置**（`cache_pools`，改动需**重启进程**）：
@@ -289,10 +289,10 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 > （Open → Rebuild → 淘汰 worker，无需重启）。UI 创建的池持久化到
 > `<storage_root>/meta/cache-pools.ui.yaml`（声明式，0600，原子写），启动时在 YAML 之后合并、
 > **同名 YAML 声明优先**；因此 YAML 池不能经 API 删除（403，必须改配置文件）。
-> 删除池的守卫：仍被卷引用 ⇒ 409；池内存在 `local_only`（唯一副本）且未 `force` ⇒ 409。
+> 删除池的守卫：仍被卷引用 ⇒ 409；池内存在 `awaiting_upload`（唯一副本）且未 `force` ⇒ 409。
 > 同一分区还提供**条目浏览器**：按卷/状态/路径前缀过滤、查看单条目内容片段（hex + ASCII，
 > 任意 `offset`/`length`，上限 64 KiB；密文卷此处即密文）、删除单条目（精确匹配，
-> `local_only` 需 force）。全部操作仅 admin 可见/可调用，变更均写业务审计。
+> `awaiting_upload` 需 force）。全部操作仅 admin 可见/可调用，变更均写业务审计。
 
 
 | 字段 | 类型 | 默认值 | 说明 |
@@ -314,7 +314,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `policy[].action` | string | (继承) | `cache` / `nocache`（空 = 继承 `default_action`） |
 | `policy[].part` | string | `window` | 缓存粒度：`window`（4 MiB 对齐窗口，区间读用）/ `whole`。**`whole` = 只缓存完整条目**：整文件 `OpenRead` 仍缓存完整条目；Range 读**不再新建**窗口 Part 条目，miss 时**直读请求区间**（不整文件回填、不落盘）。**已存在的 Part 条目仍可命中**（历史 `window` 写入或 secretdata 窗口直写的内容有效）——`whole` 只停新建、不废读。密文源（secretdata 目标卷）建议保持 `window`（`whole` 会让窗口级缓存退化为直读，装配期一次性 Warn）。**无 `RangeReader` 的后端**上，`whole` 的每次窗口 miss 都会整文件 `OpenRead` + 跳过前缀（不落盘），重复 Range 读的成本随文件增大而线性上升 |
 | `policy[].priority` | int | `0` | 降序排序键；同值按声明顺序；首命中即停 |
-| `policy[].ttl` | duration | `0` | **条目级核对到期时间**（0 = 不额外限制：每轮都是候选，节流由池 `ttl_verify` 的 worker ticker 承担；负值非法）。语义：条目在 `LastVerifyAt + ttl` 之前**跳过**后台核对，到期后进入候选并按**到期时间**优先核对（`verify_budget` 截断时先核最早到期者）。核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置。**TTL 不是硬删除定时器**——删条目仍只由核对不一致 / LRU / 显式 purge 触发；`local_only` 豁免 |
+| `policy[].ttl` | duration | `0` | **条目级核对到期时间**（0 = 不额外限制：每轮都是候选，节流由池 `ttl_verify` 的 worker ticker 承担；负值非法）。语义：条目在 `LastVerifyAt + ttl` 之前**跳过**后台核对，到期后进入候选并按**到期时间**优先核对（`verify_budget` 截断时先核最早到期者）。核对一致刷新 `LastVerifyAt`；不一致/远端不存在走既有陈旧/缺失处置。**TTL 不是硬删除定时器**——删条目仍只由核对不一致 / LRU / 显式 purge 触发；`awaiting_upload` 豁免 |
 
 路径/水位/规则校验全部 **fail-closed**（非法配置拒绝启动，不静默归一）：缓存目录落到卷根或
 `storage_root` 内、淘汰目标退化为 0 等错误配置的后果分别是「用户可见污染」与「清空整盘」。
@@ -327,7 +327,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
 | `extra.cache.cipher_prefixes` | []string | (空) | **显式声明「只有密文」的子树前缀**（如 `["s"]`）。用途：`secretdata` 的内容目标不在 `<owner>/user/...` 之下时（既有布局 `target: <卷>/s`），自动推导的密文放行判据恒不命中 ⇒ 该卷缓存永不生效。校验 **fail-closed**：每个前缀必须落在某个 `secretdata` 卷的**封印子树**内（enclosure 封印后只有 wrapper 能写 ⇒ 内容只能是密文）；卷不是任何 wrapper 的内容目标、或前缀落在封印子树之外 ⇒ **拒绝启动**。结构约束：非空、相对路径（无 `.`/`..`）、不以 `.meta` 结尾、不命中 `.sproxy-` 预留段；空前缀（整卷）不放行（整卷请用 `persist_private`）。 |
-| `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `local_only`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
+| `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `awaiting_upload`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
 
 - **未接线声明**：无。`purge_on_disable`、`policy[].part` 与 `policy[].ttl` 均已接线
   （语义见上表；关闭开关的清理行为与 PartWhole / TTL 的运行时语义以表格为准）。
@@ -351,10 +351,21 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
     装饰守卫（`poolOccupiedByOtherVolume`）、开启路径的同池互斥 409 均已移除。
   - 卷名不得命中缓存保留前缀（`.sproxy-`，大小写不敏感）：`EntryRef.Validate` 拒绝，避免
     卷名别名到 `.sproxy-parts/` / `.sproxy-staging/` 内部命名空间。
+- **目录清理**（2026-12-03）：条目被淘汰/失效/删除后，其**空父目录链**会被逐级删除（停在
+  `<卷名>/` 或 `.sproxy-*/<卷名>/`，命名空间根与卷段保留）。删目录只用 `Remove`（非空即停）
+  ——并发写入可能刚在同一目录建了新条目，`RemoveAll` 会连带删除（数据丢失）。
+  历史残留（本修复前产生的空壳）不会被自动回收，可安全手工删除：
+  `find <盘根> -type d -empty -delete`（**仅在服务停止时**执行）。
+
+- **`.sproxy-parts/` 是正常缓存内容，不是临时文件**：策略 `part: window` 的池里，**全部**
+  条目都是部分（窗口）条目 ⇒ 该目录含有缓存主体（生产实测 115 文件 / 442 MB，与状态库
+  115 条一一对应）。判断「是否有垃圾」看的是状态库条目数与文件数是否一致，而不是目录名。
+  真正会被反复创建/删除的是 `.sproxy-staging/`（上传中间文件，正常时为空）。
+
 - **旧布局迁移**（从「物理名不含卷名」升级）：状态库清单带 `layout` 字段（缺省 0 = 旧布局，
   1 = 卷名段布局）。`Rebuild` 在 `layout==0` 时执行一次性迁移：
   - 状态库每条记录：新路径不存在且旧路径文件存在 ⇒ 同盘 rename 到新路径。
-    `clean`/`unverified` rename 失败 ⇒ 丢弃记录（可重建）；`local_only` rename 失败 ⇒
+    `clean`/`unverified` rename 失败 ⇒ 丢弃记录（可重建）；`awaiting_upload` rename 失败 ⇒
     **保留旧文件**并在记录上标 `LegacyPath`（读路径与补传对这类条目**先试新路径、再试旧路径**
     双路径兜底），旧文件不丢；下次启动重试搬正。
   - 盘上无记录的旧布局文件：按声明卷尽力归属（单卷池直接归属，多卷池只接受唯一可推断者），
@@ -375,9 +386,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   缓存盘全部打不开时池降级为「零可用盘」，服务照常启动。Windows 无跨进程文件锁实现（启动日志
   显式 Warn，仅进程内互斥）。
 - **关闭语义**：`enabled: false` 立即停止命中/回填/写穿（读透传）；默认**不删除**已落盘
-  条目，`local_only` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，经
+  条目，`awaiting_upload` 补传不受开关影响。若卷声明 `extra.cache.purge_on_disable: true`，经
   `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值）时额外**同步**清理该卷
-  `clean`/`unverified` 条目（保留 `local_only`，条目多时请求会较慢）；启动绑定/重启收敛
+  `clean`/`unverified` 条目（保留 `awaiting_upload`，条目多时请求会较慢）；启动绑定/重启收敛
   不触发清理，清理失败不影响设置生效（告警 + 审计 `purge=error:<类别>`）。
 
 **运行期开关（通用卷设置分区）**：
@@ -396,35 +407,35 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 - 状态库为**多文件快照**（节点本地；各文件均 `tmp`+rename 原子写；可丢弃、启动重建）：
   `<pool>.json` 是清单（版本 + 代数 `gen` + `locals_complete` + 分片名单；只对分片名集合构成
   提交点），`<pool>.d/<N>.json` 是按盘索引分片的主快照（**独立子目录**，与任何池的主文件名
-  不同域），`<pool>.localonly.json` 是 `local_only` 条目的**该代完整键集**独立小文件（主库再大/
+  不同域），`<pool>.awaiting_upload.json` 是 `awaiting_upload` 条目的**该代完整键集**独立小文件（主库再大/
   再损坏也不影响补传依据），`<pool>.access.json` 是 `accessAt` 侧文件。写序恒为
-  **local_only → 分片 → 清单**；载入仅在「清单健康 + 声明 `locals_complete` + 侧文件健康且
-  代数相同」时以侧文件为权威（缺席 = 非 `local_only`，相关记录降为 `unverified`），其余组合
-  一律**保守合并**（出现即 `local_only`），绝不丢弃非空侧文件。载入采用**流式解码**并按
+  **awaiting_upload → 分片 → 清单**；载入仅在「清单健康 + 声明 `locals_complete` + 侧文件健康且
+  代数相同」时以侧文件为权威（缺席 = 非 `awaiting_upload`，相关记录降为 `unverified`），其余组合
+  一律**保守合并**（出现即 `awaiting_upload`），绝不丢弃非空侧文件。载入采用**流式解码**并按
   200 万条数上限截断：任何超限/中途损坏都保留已解出的条目并告警（**绝不**整库丢弃——旧单文件
-  实现在 40 万条目（约 78 MiB）时会整库丢弃，导致 `local_only` 被重建登记为
+  实现在 40 万条目（约 78 MiB）时会整库丢弃，导致 `awaiting_upload` 被重建登记为
   `unverified(Rebuilt)` 后永不补传）。v2 平铺分片布局（`<pool>.s<N>.json`）升级时按不兼容处理：
-  缓存元数据由启动重建恢复，`local_only` 由侧文件保守合并保护（一次性换取代价）；旧平铺分片
+  缓存元数据由启动重建恢复，`awaiting_upload` 由侧文件保守合并保护（一次性换取代价）；旧平铺分片
   由本池清单点名，在升级后**首次成功落盘**时一次性删除并 Warn（不永久占用状态目录）。启动重建
   的临时文件清理同时覆盖状态库目录与 `<pool>.d/` 分片子目录，且只命中本池前缀。持久状态只有
-  `clean`（与远端一致，可淘汰）/ `unverified`（重建后未核对，**不可淘汰**）/ `local_only`
+  `clean`（与远端一致，可淘汰）/ `unverified`（重建后未核对，**不可淘汰**）/ `awaiting_upload`
   （已落本地、远端未成功，**不可淘汰、必须补传**）。
 - 启动重建：状态库记录与物理事实一致（索引 + size + mtime）时**保留原状态**（含 `clean`）；
   快照丢失/损坏、记录与物理不一致、或盘上有文件而库中无记录时才建为 `unverified`（**绝不假定
   `clean`**）。中间文件（`.sproxy-staging/`）在重建时清理；`unverified` 由后台核对收敛。
-- **落盘节奏**：变更默认**合并落盘**（标脏 → 30s flusher 一份快照），但 `local_only` 提交
+- **落盘节奏**：变更默认**合并落盘**（标脏 → 30s flusher 一份快照），但 `awaiting_upload` 提交
   **同步落盘**——它是唯一本地副本，若等合并窗口，进程在窗口内崩溃会使快照缺该记录，重启重建把
-  物理文件登记为 `unverified(Rebuilt)`，核对 salvage 后仍受幽灵保护 ⇒ 永不补传。`local_only`
+  物理文件登记为 `unverified(Rebuilt)`，核对 salvage 后仍受幽灵保护 ⇒ 永不补传。`awaiting_upload`
   是低频路径（仅远端写入失败时），热路径（读回填 / 写穿成功）收益不受影响。**纯读命中只推进
   `accessAt`**（写 `access.json` 侧文件，丢失只影响 LRU 精度），不重写主快照——
   `GET /api/cache/pools` 的 `ops` 分区与 `/metrics` 的 `sproxy_remote_cache_*` 可验证
   「access 落盘增长而主快照落盘不动」。
   退出与运维入口（`Pool.Close`、`PurgePrefix`、`Rebuild`、核对/补传的状态迁移）一律同步收尾。
-- `local_only` 补传经**完整装饰链**的卷视图反向上传：容量账本、可信卷 sidecar、volumestate 失效齐全；
+- `awaiting_upload` 补传经**完整装饰链**的卷视图反向上传：容量账本、可信卷 sidecar、volumestate 失效齐全；
   **不产生 files 域 checksum 台账 / 审计事件**（补传不经 `pkg/files`；台账由后续读路径/巡检回填）。
-- **已知边界：部分 `local_only` 可能永久滞留**。写穿收口时 `RemoteExisted` **保守记 true**（远端
+- **已知边界：部分 `awaiting_upload` 可能永久滞留**。写穿收口时 `RemoteExisted` **保守记 true**（远端
   `Stat` 错误一律按「可能存在」），且多数远端后端不提供 checksum 能力 ⇒ 这类条目既不会收敛为
-  `clean`、也不可被淘汰。运维出口：`GET /api/cache/volumes/{name}` 看 `local_only` 条数与**原因**
+  `clean`、也不可被淘汰。运维出口：`GET /api/cache/volumes/{name}` 看 `awaiting_upload` 条数与**原因**
   （`remote_existed` / `rebuilt` / `missing_local_hash` / `pending_upload`），确认远端内容正确后
   调 `POST /api/cache/purge`，**JSON body** 写 `{"volume": "<卷名>", "force": true}` 显式丢弃本地副本
   （`force` 只从 body 解码，query 参数不被解析）。
@@ -435,7 +446,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
   各自既有临时目录）。`CommitStaging` 的语义前提是**远端写入已成功**（与写穿一致）。
 - **新鲜度边界**：读命中不回源校验；后台按 `ttl_verify` 抽样 `Stat` 比对——大小（及可得的远端
   mtime 基线）不一致 ⇒ 成组删条目，远端 **明确不存在** ⇒ 删除（`rebuilt` 且从未核对过的完整
-  条目改写为 `local_only` 保留，可能是唯一副本），`Stat` 真错误 ⇒ 条目保留（远端抖动不得删缓存）。
+  条目改写为 `awaiting_upload` 保留，可能是唯一副本），`Stat` 真错误 ⇒ 条目保留（远端抖动不得删缓存）。
   跨节点/外部工具修改在 TTL 窗口内可能读到旧副本。presign/直传完成后由装配层显式失效对应前缀
   （避免直传覆盖后读到旧副本，最长 `ttl_verify`）。
 - **`span_cache_dir` 迁移**：secretdata 旧键 `span_cache_dir` / `span_cache_bytes` 已从库 API 删除

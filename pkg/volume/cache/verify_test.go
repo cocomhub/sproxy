@@ -235,13 +235,13 @@ func TestVerify_KeepsEntryWhenNoRemoteBaseline(t *testing.T) {
 	}
 }
 
-// TestVerify_NeverPromotesLocalOnly 锁定 local_only 不参与核对：其数据尚未上传远端，
+// TestVerify_NeverPromotesAwaitingUpload 锁定 awaiting_upload 不参与核对：其数据尚未上传远端，
 // 远端 Stat 既不能证明也不能否定它，故既不核对也不改状态。
-func TestVerify_NeverPromotesLocalOnly(t *testing.T) {
+func TestVerify_NeverPromotesAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	env := newEvictEnv(t, cache.Storage{Index: 0, MaxBytes: testDiskMaxBytes}, cache.Config{})
 	ref := evictRef("o/user/a")
-	storeLocalOnly(t, env.pool, ref, 5)
+	storeAwaitingUpload(t, env.pool, ref, 5)
 	stat, calls := recordingStat(t, nil)
 
 	stats, err := env.pool.VerifyOnce(context.Background(), 10, stat)
@@ -249,14 +249,14 @@ func TestVerify_NeverPromotesLocalOnly(t *testing.T) {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
 	if got := calls.Load(); got != 0 {
-		t.Fatalf("local_only 不得触发远端 Stat，got %d 次", got)
+		t.Fatalf("awaiting_upload 不得触发远端 Stat，got %d 次", got)
 	}
 	if stats.Checked != 0 || stats.Promoted != 0 || stats.Removed != 0 {
 		t.Fatalf("stats = %+v，期望全零", stats)
 	}
 	e, ok := env.store.Get(ref)
-	if !ok || e.State != cache.StateLocalOnly || e.LastVerifyAt != 0 {
-		t.Fatalf("local_only 必须原样保留：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload || e.LastVerifyAt != 0 {
+		t.Fatalf("awaiting_upload 必须原样保留：%+v ok=%v", e, ok)
 	}
 }
 
@@ -365,7 +365,7 @@ func TestVerify_RemovesWholeGroupWhenOneEntryStale(t *testing.T) {
 }
 
 // TestVerify_RemoteMissingSalvagesRebuiltWholeEntry 锁定设计 §7 的数据保护：**重建产出**且
-// 从未核对过的完整条目在远端不存在时改写为 local_only（它是唯一本地副本，可能是写成功、
+// 从未核对过的完整条目在远端不存在时改写为 awaiting_upload（它是唯一本地副本，可能是写成功、
 // 上传失败的数据），而不是删除；窗口碎片（Part!=nil）与已核对过/非重建条目仍照删。
 func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
 	t.Parallel()
@@ -374,7 +374,7 @@ func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
 		entry     cache.Entry
 		wantLocal bool
 	}{
-		{"重建完整条目 ⇒ 转 local_only", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
+		{"重建完整条目 ⇒ 转 awaiting_upload", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
 			Size: 4, State: cache.StateUnverified, Storage: 0, Rebuilt: true}, true},
 		{"重建部分条目（窗口碎片不可补传）⇒ 删除", cache.Entry{Owner: "o", Volume: "v", Path: "o/user/a",
 			Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}, Size: 4, State: cache.StateUnverified,
@@ -403,8 +403,8 @@ func TestVerify_RemoteMissingSalvagesRebuiltWholeEntry(t *testing.T) {
 				if stats.Preserved != 1 || stats.Removed != 0 {
 					t.Fatalf("stats = %+v，期望 preserved=1 removed=0", stats)
 				}
-				if !ok || e.State != cache.StateLocalOnly {
-					t.Fatalf("重建条目必须转为 local_only：%+v ok=%v", e, ok)
+				if !ok || e.State != cache.StateAwaitingUpload {
+					t.Fatalf("重建条目必须转为 awaiting_upload：%+v ok=%v", e, ok)
 				}
 				mustFileExist(t, env.pool, ref) // 唯一本地副本必须保留
 				return
@@ -440,7 +440,7 @@ func TestVerify_NegativeRemoteSizeKeepsEntry(t *testing.T) {
 	mustFileExist(t, env.pool, ref)
 }
 
-// TestVerify_ProtectedGroupSurvives 锁定成组保护：组内出现 local_only（尚未上传的数据）
+// TestVerify_ProtectedGroupSurvives 锁定成组保护：组内出现 awaiting_upload（尚未上传的数据）
 // ⇒ 整组跳过，绝不因远端变化删掉尚待补传的本地数据。
 func TestVerify_ProtectedGroupSurvives(t *testing.T) {
 	t.Parallel()
@@ -448,7 +448,7 @@ func TestVerify_ProtectedGroupSurvives(t *testing.T) {
 	whole := evictRef("o/user/a")
 	part := evictRef("o/user/a")
 	part.Part = &cache.Part{Window: 0, Off: 0, End: 4 << 20}
-	storeLocalOnly(t, env.pool, whole, 4)
+	storeAwaitingUpload(t, env.pool, whole, 4)
 	storeUnverified(t, env.pool, part, 3)
 	rec, ok := env.store.Get(part)
 	if !ok {
@@ -465,7 +465,7 @@ func TestVerify_ProtectedGroupSurvives(t *testing.T) {
 		t.Fatalf("核对必须选中该组：calls=%d stats=%+v", calls.Load(), stats)
 	}
 	if stats.Removed != 0 {
-		t.Fatalf("组内有 local_only ⇒ 不得删除任何条目，got %+v", stats)
+		t.Fatalf("组内有 awaiting_upload ⇒ 不得删除任何条目，got %+v", stats)
 	}
 	mustRecorded(t, env, whole)
 	mustRecorded(t, env, part)
@@ -818,10 +818,10 @@ func TestVerify_GroupRecheckAfterSnapshot(t *testing.T) {
 	ref := evictRef("o/user/a")
 	storeUnverified(t, env.pool, ref, 4)
 	part := &cache.Part{Window: 0, Off: 0, End: 4 << 20}
-	// stat 在池锁外执行：此刻向同一文件写入一条 local_only 部分条目（模拟并发补传数据）。
+	// stat 在池锁外执行：此刻向同一文件写入一条 awaiting_upload 部分条目（模拟并发补传数据）。
 	stat := func(context.Context, cache.EntryRef) (int64, int64, error) {
 		if err := env.pool.Commit(cache.Entry{Owner: "o", Volume: "v", Path: ref.Path, Part: part,
-			Size: 2, State: cache.StateLocalOnly, Storage: 0}); err != nil {
+			Size: 2, State: cache.StateAwaitingUpload, Storage: 0}); err != nil {
 			return 0, 0, err
 		}
 		return 5, 0, nil // 远端大小不符 ⇒ 本来是「陈旧」
@@ -835,13 +835,13 @@ func TestVerify_GroupRecheckAfterSnapshot(t *testing.T) {
 		t.Fatalf("核对必须选中该组（否则跳过证明不成立）：%+v", stats)
 	}
 	if stats.Removed != 0 {
-		t.Fatalf("组内新增的 local_only 必须使整组跳过，got %+v", stats)
+		t.Fatalf("组内新增的 awaiting_upload 必须使整组跳过，got %+v", stats)
 	}
 	mustRecorded(t, env, ref)
 	mustFileExist(t, env.pool, ref)
 	localOnly := evictRef("o/user/a")
 	localOnly.Part = part
-	if e, ok := env.store.Get(localOnly); !ok || e.State != cache.StateLocalOnly {
+	if e, ok := env.store.Get(localOnly); !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("待补传条目必须原样保留：%+v ok=%v", e, ok)
 	}
 }

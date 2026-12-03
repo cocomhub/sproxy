@@ -211,7 +211,7 @@ type BlobRange struct {
   单元数上限同样 8192，超限回落到 4 MiB）。
 - 网格状态映射（缓存消费者）：
   - 条目 `state=clean` 且覆盖整格 ⇒ `done`；窗口片段部分覆盖 ⇒ `partial`；
-  - 条目 `state=local_only` ⇒ `partial`/`done` 但 `refs[].state=local_only`（UI 用黄框提示
+  - 条目 `state=awaiting_upload` ⇒ `partial`/`done` 但 `refs[].state=awaiting_upload`（UI 用黄框提示
     「尚未补传」）；
   - 未命中任何条目 ⇒ `pending`；
   - 无 resolver / 解析失败 ⇒ 该格 `unknown` + `unresolved` 说明。

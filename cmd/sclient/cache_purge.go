@@ -9,8 +9,8 @@ package main
 // 只能靠手写签名 curl。本命令走 `FileClient.DoJSON`，与 `cache files/grid` 同一套链路。
 //
 // 安全语义与服务端一致（**不新增任何放行**）：
-//   - 默认**拒绝**丢弃 `local_only`（尚未补传远端的唯一副本）⇒ 服务端 409 且回 pending 数；
-//   - 只有显式 `--force` 才连同 local_only 一起清（二次确认由调用方负责，命令只做清晰提示）。
+//   - 默认**拒绝**丢弃 `awaiting_upload`（尚未补传远端的唯一副本）⇒ 服务端 409 且回 pending 数；
+//   - 只有显式 `--force` 才连同 awaiting_upload 一起清（二次确认由调用方负责，命令只做清晰提示）。
 
 import (
 	"encoding/json"
@@ -53,7 +53,7 @@ func newCmdCachePurge(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 		Short:         "清空某卷的本地缓存（可选路径前缀；默认拒绝丢弃待补传副本）",
 		Long: `清空远程卷的本地缓存（只删本地副本，远端数据不受影响）。
 
-默认拒绝丢弃 local_only 条目（尚未补传远端的唯一副本）：服务端返回 409 与该条数。
+默认拒绝丢弃 awaiting_upload 条目（尚未补传远端的唯一副本）：服务端返回 409 与该条数。
 确认远端已有正确内容后，可加 --force 连同它们一起丢弃（不可恢复）。
 
 必须显式给 --yes 才会执行（避免误敲）。
@@ -81,9 +81,9 @@ func newCmdCachePurge(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 				_ = json.NewEncoder(ios.Out).Encode(resp)
 			}
 			if der != nil {
-				// 409 = 存在 local_only（服务端不变更状态）：把 pending 数讲清楚，提示 --force。
+				// 409 = 存在 awaiting_upload（服务端不变更状态）：把 pending 数讲清楚，提示 --force。
 				if resp.Pending > 0 {
-					ios.WriteErrLine("未执行：该卷有 %d 条待补传副本（local_only）。确认远端内容正确后加 --force 丢弃", resp.Pending)
+					ios.WriteErrLine("未执行：该卷有 %d 条待补传副本（awaiting_upload）。确认远端内容正确后加 --force 丢弃", resp.Pending)
 					return der
 				}
 				ios.WriteErrLine("清空缓存失败: %v", der)
@@ -96,7 +96,7 @@ func newCmdCachePurge(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 		},
 	}
 	cmd.Flags().StringVar(&prefix, "path", "", "只清空该路径前缀下的条目（空=整卷）")
-	cmd.Flags().BoolVar(&force, "force", false, "连 local_only（待补传的唯一副本）一起丢弃（不可恢复）")
+	cmd.Flags().BoolVar(&force, "force", false, "连 awaiting_upload（待补传的唯一副本）一起丢弃（不可恢复）")
 	cmd.Flags().BoolVar(&yes, "yes", false, "确认执行（必须显式给出）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
 	return cmd
@@ -113,7 +113,7 @@ func writeCachePurgeResult(ios cli.IOStreams, volume string, req cachePurgeReq, 
 		ios.WriteWarnLine("注意：部分缓存文件未能物理删除（%s）——记录已摘除，残留由下次启动重建收敛", resp.Warning)
 	}
 	if req.Force {
-		ios.WriteWarnLine("已按 --force 丢弃 local_only 副本（不可恢复）")
+		ios.WriteWarnLine("已按 --force 丢弃 awaiting_upload 副本（不可恢复）")
 	}
 }
 

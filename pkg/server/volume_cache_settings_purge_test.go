@@ -6,7 +6,7 @@ package server
 // volume_cache_settings_purge_test.go 钉住 `extra.cache.purge_on_disable` 的接线：
 //
 //   - 基线声明 purge_on_disable=true 且 **本次 PUT 显式关闭** ⇒ 清 clean/unverified，
-//     **保留 local_only**（唯一本地副本不可丢）；
+//     **保留 awaiting_upload**（唯一本地副本不可丢）；
 //   - 未声明 ⇒ 关闭不删任何条目；
 //   - 启动绑定（applyRuntimeFor）绝不触发清理（否则每次重启都会清空缓存）；
 //   - 清理失败不使 PUT 失败，审计标注 `purge=error:<类别>`；
@@ -79,9 +79,9 @@ func captureAudit(t *testing.T, h *Handlers) *bytes.Buffer {
 	return buf
 }
 
-// TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsLocalOnly 关闭时清 clean/unverified、
-// 保留 local_only，且审计带 `purge=clean:<n>`。
-func TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsLocalOnly(t *testing.T) {
+// TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsAwaitingUpload 关闭时清 clean/unverified、
+// 保留 awaiting_upload，且审计带 `purge=clean:<n>`。
+func TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	w, cfs := newPurgeFixture(t, true)
 	h := newCacheOpsHandlers(t, w)
@@ -93,7 +93,7 @@ func TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsLocalOnly(t *testing.T) {
 	}
 	clean := seedCacheEntry(t, pool, "ext", "alice/user/clean.bin", cache.StateClean)
 	unverified := seedCacheEntry(t, pool, "ext", "alice/user/unv.bin", cache.StateUnverified)
-	localOnly := seedCacheEntry(t, pool, "ext", "alice/user/pending.bin", cache.StateLocalOnly)
+	localOnly := seedCacheEntry(t, pool, "ext", "alice/user/pending.bin", cache.StateAwaitingUpload)
 	if got := len(pool.Entries()); got != 3 {
 		t.Fatalf("前置条目数 = %d, want 3", got)
 	}
@@ -113,10 +113,10 @@ func TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsLocalOnly(t *testing.T) {
 		t.Error("unverified 条目应与 clean 一起被清")
 	}
 	if _, ok := pool.Lookup(localOnly); !ok {
-		t.Error("local_only 是唯一本地副本，关闭时不得清除")
+		t.Error("awaiting_upload 是唯一本地副本，关闭时不得清除")
 	}
 	if got := len(pool.Entries()); got != 1 {
-		t.Fatalf("关闭后条目数 = %d, want 1（只剩 local_only）", got)
+		t.Fatalf("关闭后条目数 = %d, want 1（只剩 awaiting_upload）", got)
 	}
 	if audit := buf.String(); !strings.Contains(audit, `"detail":"enabled=false purge=clean:2"`) {
 		t.Fatalf("审计应含清理摘要，got %s", audit)

@@ -8,7 +8,7 @@ package cache_test
 //  1. 成功路径：上传与本地落盘同时消费输入，远端成功且本地完整 ⇒ 本地转正为 clean 条目；
 //  2. 本地侧失败（写满单条目上限即 ENOSPC 的等价形态）：**不中断**远端流，远端成功即返回
 //     nil，不产生缓存条目；
-//  3. 远端失败但本地已完整 ⇒ 保留 local_only（可读、供补传），原样返回远端错误；
+//  3. 远端失败但本地已完整 ⇒ 保留 awaiting_upload（可读、供补传），原样返回远端错误；
 //  4. 一旦开始消费输入，失败后**绝不**回退直传（内层只被调用一次）；
 //  5. 内层「只读一部分就返回成功」的异常实现不得把截断内容落成缓存条目；
 //  6. fail-open 只发生在尚未消费输入时（策略 nocache / 容量预检失败）；
@@ -219,7 +219,7 @@ func assertRSTError(t *testing.T, err error) error {
 	return err
 }
 
-// storeEntry 直接在一次写事务里落一条指定状态的完整条目（构造 local_only 等前置状态）。
+// storeEntry 直接在一次写事务里落一条指定状态的完整条目（构造 awaiting_upload 等前置状态）。
 func storeEntry(t *testing.T, pool *cache.Pool, p string, data []byte, state cache.State) {
 	t.Helper()
 	storeEntryRef(t, pool, wholeRef(p), data, state)
@@ -316,10 +316,10 @@ func TestWriteFile_LocalFails_RemoteStillCompletes(t *testing.T) {
 	}
 }
 
-// TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly 锁定：远端失败但本地完整 ⇒
-// local_only（可读、供补传），原样返回远端错误。远端错误用**真实 loopback RST**（不是包裹
+// TestWriteFile_RemoteFails_LocalCompleteBecomesAwaitingUpload 锁定：远端失败但本地完整 ⇒
+// awaiting_upload（可读、供补传），原样返回远端错误。远端错误用**真实 loopback RST**（不是包裹
 // 同一 errno 常量），确保平台判定链（Windows WSAECONNRESET / Unix ECONNRESET）真的被走到。
-func TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly(t *testing.T) {
+func TestWriteFile_RemoteFails_LocalCompleteBecomesAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	rst := loopbackRSTError(t)
@@ -335,12 +335,12 @@ func TestWriteFile_RemoteFails_LocalCompleteBecomesLocalOnly(t *testing.T) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
+	if !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("远端失败且本地完整应交待补传：%+v ok=%v", e, ok)
 	}
 	// 本节点仍需可见（Stat 合成），且读得到本地副本。
 	if s := readAll(t, f, p); s != "payload" {
-		t.Fatalf("local_only 应可读，got %q", s)
+		t.Fatalf("awaiting_upload 应可读，got %q", s)
 	}
 }
 
@@ -562,7 +562,7 @@ func TestWriteFromStagedPath_TeeCopiesAndCleans(t *testing.T) {
 	}
 }
 
-// TestWriteFile_ContextCanceledAborts 锁定 I1：ctx 取消不是远端故障 ⇒ 不落 local_only。
+// TestWriteFile_ContextCanceledAborts 锁定 I1：ctx 取消不是远端故障 ⇒ 不落 awaiting_upload。
 func TestWriteFile_ContextCanceledAborts(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
@@ -575,12 +575,12 @@ func TestWriteFile_ContextCanceledAborts(t *testing.T) {
 		t.Fatalf("应返回 ctx 取消，got %v", err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("ctx 取消不得留下 local_only 幽灵条目：%+v", e)
+		t.Fatalf("ctx 取消不得留下 awaiting_upload 幽灵条目：%+v", e)
 	}
 	assertNoStagingFiles(t, pool)
 }
 
-// TestWriteFile_PermanentErrorAborts 锁定 I1：权限/配额等永久拒绝不得转 local_only。
+// TestWriteFile_PermanentErrorAborts 锁定 I1：权限/配额等永久拒绝不得转 awaiting_upload。
 func TestWriteFile_PermanentErrorAborts(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -602,17 +602,17 @@ func TestWriteFile_PermanentErrorAborts(t *testing.T) {
 				t.Fatalf("应原样返回错误，got %v", err)
 			}
 			if e, ok := entriesOf(t, pool, p); ok {
-				t.Fatalf("永久错误不得留下 local_only 幽灵条目：%+v", e)
+				t.Fatalf("永久错误不得留下 awaiting_upload 幽灵条目：%+v", e)
 			}
 			assertNoStagingFiles(t, pool)
 		})
 	}
 }
 
-// TestWriteFile_TransientNetworkErrorKeepsLocalOnly 锁定 I1 的正向分支的**包装形态**：
+// TestWriteFile_TransientNetworkErrorKeepsAwaitingUpload 锁定 I1 的正向分支的**包装形态**：
 // 真实 loopback RST 被上层 `fmt.Errorf` 包装后仍应被识别为瞬时（`errors.As` 链穿透包装），
-// 完整本地副本保留为 local_only。
-func TestWriteFile_TransientNetworkErrorKeepsLocalOnly(t *testing.T) {
+// 完整本地副本保留为 awaiting_upload。
+func TestWriteFile_TransientNetworkErrorKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &writeRecordingFS{
@@ -626,13 +626,13 @@ func TestWriteFile_TransientNetworkErrorKeepsLocalOnly(t *testing.T) {
 		t.Fatal("应返回错误")
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
+	if !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("传输瞬时失败且本地完整应交待补传：%+v ok=%v", e, ok)
 	}
 }
 
 // TestWriteFile_CanceledAfterTransientErrAborts 锁定第 2 轮 Minor：即使观察到的错误本身是
-// 瞬时 errno，只要请求的 ctx 已取消（取消引发的连接关闭不是远端故障），就不得保留 local_only
+// 瞬时 errno，只要请求的 ctx 已取消（取消引发的连接关闭不是远端故障），就不得保留 awaiting_upload
 // ——否则用户取消会留下幽灵文件。
 func TestWriteFile_CanceledAfterTransientErrAborts(t *testing.T) {
 	t.Parallel()
@@ -650,7 +650,7 @@ func TestWriteFile_CanceledAfterTransientErrAborts(t *testing.T) {
 		t.Fatal("应返回远端错误")
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("ctx 取消后不得保留 local_only：%+v", e)
+		t.Fatalf("ctx 取消后不得保留 awaiting_upload：%+v", e)
 	}
 	assertNoStagingFiles(t, pool)
 }
@@ -672,55 +672,55 @@ func (f *cancelThenFailFS) WriteFile(_ context.Context, _ syncpkg.LogicalKey, _ 
 	return f.rst
 }
 
-// TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess 锁定（第 2 轮 Minor/M3 修订）：覆盖写**成功**
-// 时，同路径的旧 local_only 被同一 ref 的新 clean 条目原地替换——留下的是完整新内容，不是陈旧副本。
-func TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess(t *testing.T) {
+// TestWriteFile_OverwriteReplacesAwaitingUploadOnSuccess 锁定（第 2 轮 Minor/M3 修订）：覆盖写**成功**
+// 时，同路径的旧 awaiting_upload 被同一 ref 的新 clean 条目原地替换——留下的是完整新内容，不是陈旧副本。
+func TestWriteFile_OverwriteReplacesAwaitingUploadOnSuccess(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
 	if !ok || e.State != cache.StateClean || e.Size != 4 {
-		t.Fatalf("覆盖写成功后旧 local_only 应被新 clean 条目替换：%+v ok=%v", e, ok)
+		t.Fatalf("覆盖写成功后旧 awaiting_upload 应被新 clean 条目替换：%+v ok=%v", e, ok)
 	}
 }
 
-// TestWriteFile_OverwriteKeepsLocalOnlyOnPermanentFailure 锁定（第 2 轮 Minor/M3 修订）：覆盖写
-// **失败**（永久错误）时不得销毁同路径既有的 local_only——它是补传的唯一副本，同路径被覆盖并
+// TestWriteFile_OverwriteKeepsAwaitingUploadOnPermanentFailure 锁定（第 2 轮 Minor/M3 修订）：覆盖写
+// **失败**（永久错误）时不得销毁同路径既有的 awaiting_upload——它是补传的唯一副本，同路径被覆盖并
 // 不意味着旧副本已失效（本次写入没成功）。
-func TestWriteFile_OverwriteKeepsLocalOnlyOnPermanentFailure(t *testing.T) {
+func TestWriteFile_OverwriteKeepsAwaitingUploadOnPermanentFailure(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{}), writeErr: stdfs.ErrPermission}
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new!"), 4, 0); !errors.Is(err, stdfs.ErrPermission) {
 		t.Fatalf("应原样返回永久错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly || e.Size != 3 {
-		t.Fatalf("失败覆盖写不得销毁既有 local_only：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload || e.Size != 3 {
+		t.Fatalf("失败覆盖写不得销毁既有 awaiting_upload：%+v ok=%v", e, ok)
 	}
 }
 
-// TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly 锁定第 3 轮 Important：
-// 「远端成功 + 本地不完整」时远端已被本次写入替换 ⇒ 该对象的旧 local_only 必须强清。
+// TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldAwaitingUpload 锁定第 3 轮 Important：
+// 「远端成功 + 本地不完整」时远端已被本次写入替换 ⇒ 该对象的旧 awaiting_upload 必须强清。
 // 否则 ①读侧返回旧内容；②补传扫描会把远端的最新成功写入静默回滚。
-func TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testing.T) {
+func TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	body := strings.Repeat("n", 64)
 	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
 	pool := newCachePool(t, 8)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader(body), 4, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -729,7 +729,7 @@ func TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testin
 		t.Fatalf("远端应已换成新内容：calls=%d len=%d", calls, len(got))
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("远端成功但本地不完整时必须清除旧 local_only：%+v", e)
+		t.Fatalf("远端成功但本地不完整时必须清除旧 awaiting_upload：%+v", e)
 	}
 	// 读侧必须反映远端新内容（不是旧副本）。
 	if got := readAll(t, f, p); got != body {
@@ -737,9 +737,9 @@ func TestWriteFile_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testin
 	}
 }
 
-// TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly 同上，锁定
+// TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldAwaitingUpload 同上，锁定
 // staged 写穿的同一分支。
-func TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly(t *testing.T) {
+func TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	body := strings.Repeat("s", 64)
@@ -750,7 +750,7 @@ func TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly
 	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{})}
 	pool := newCachePool(t, 8)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 4, 0); err != nil {
 		t.Fatalf("WriteFromStagedPath: %v", err)
@@ -759,19 +759,19 @@ func TestWriteFromStagedPath_RemoteSuccessLocalIncompleteInvalidatesOldLocalOnly
 		t.Fatalf("远端应收到完整 staged 内容，got len=%d", len(inner.received))
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("远端成功但本地不完整时必须清除旧 local_only：%+v", e)
+		t.Fatalf("远端成功但本地不完整时必须清除旧 awaiting_upload：%+v", e)
 	}
 	if got := readAll(t, f, p); got != body {
 		t.Fatalf("读侧应反映远端新内容，got len=%d", len(got))
 	}
 }
 
-// TestWriteIfAbsent_ExistsClearsSameRefLocalOnly 锁定第 3 轮安全 MEDIUM：`(false,nil)` 时
-// 同 ref 的 local_only（及其窗口部分条目）描述的是**被远端拒绝的本次字节**，必须强清——否则
+// TestWriteIfAbsent_ExistsClearsSameRefAwaitingUpload 锁定第 3 轮安全 MEDIUM：`(false,nil)` 时
+// 同 ref 的 awaiting_upload（及其窗口部分条目）描述的是**被远端拒绝的本次字节**，必须强清——否则
 // `pkg/cloud` 的 idempotentMatch 读回会命中它 ⇒ 真实冲突仍被误判为已交付。
 //
 // 对象精确语义的边界：同前缀但**不同路径段**的条目（`a.txt-sibling`）不得被误伤。
-func TestWriteIfAbsent_ExistsClearsSameRefLocalOnly(t *testing.T) {
+func TestWriteIfAbsent_ExistsClearsSameRefAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	const sibling = p + "-sibling.txt"
@@ -785,15 +785,15 @@ func TestWriteIfAbsent_ExistsClearsSameRefLocalOnly(t *testing.T) {
 		Owner: "alice", Volume: "v", Path: p,
 		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20},
 	}
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
-	storeEntryRef(t, pool, partRef, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
+	storeEntryRef(t, pool, partRef, []byte("old"), cache.StateAwaitingUpload)
 	storeEntry(t, pool, sibling, []byte("sib"), cache.StateClean)
 
 	if written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("payload"), 7, 0); err != nil || written {
 		t.Fatalf("WriteIfAbsent = (%v,%v)", written, err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("目标已存在时同 ref 的 local_only 必须清除（否则冲突保护被绕过）：%+v", e)
+		t.Fatalf("目标已存在时同 ref 的 awaiting_upload 必须清除（否则冲突保护被绕过）：%+v", e)
 	}
 	if _, ok := pool.Lookup(partRef); ok {
 		t.Fatal("同 ref 的窗口部分条目也必须一并清除")
@@ -807,20 +807,20 @@ func TestWriteIfAbsent_ExistsClearsSameRefLocalOnly(t *testing.T) {
 	}
 }
 
-// TestDelete_KeepsLocalOnly 锁定 I2：删除路径不得抹掉待补传的唯一本地副本。
-func TestDelete_KeepsLocalOnly(t *testing.T) {
+// TestDelete_KeepsAwaitingUpload 锁定 I2：删除路径不得抹掉待补传的唯一本地副本。
+func TestDelete_KeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/local.bin"
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, newFakeFS(map[string][]byte{}), pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("data"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("data"), cache.StateAwaitingUpload)
 
 	if err := f.Delete(t.Context(), p); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("删除路径不得清除 local_only 唯一副本：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("删除路径不得清除 awaiting_upload 唯一副本：%+v ok=%v", e, ok)
 	}
 }
 
@@ -842,26 +842,26 @@ func TestDelete_ClearsCleanEntry(t *testing.T) {
 	}
 }
 
-// TestInvalidate_ForcePurgesLocalOnly 锁定 force purge 语义：显式 Invalidate 仍清 local_only
+// TestInvalidate_ForcePurgesAwaitingUpload 锁定 force purge 语义：显式 Invalidate 仍清 awaiting_upload
 // （用户显式清理优先于补传保护）。
-func TestInvalidate_ForcePurgesLocalOnly(t *testing.T) {
+func TestInvalidate_ForcePurgesAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/local.bin"
 	pool := newCachePool(t, 1<<20)
 	f := mustCachedFS(t, newFakeFS(map[string][]byte{}), pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("data"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("data"), cache.StateAwaitingUpload)
 
 	if err := f.Invalidate(p); err != nil {
 		t.Fatalf("Invalidate: %v", err)
 	}
 	if _, ok := entriesOf(t, pool, p); ok {
-		t.Fatal("显式 Invalidate 应清除 local_only（force purge）")
+		t.Fatal("显式 Invalidate 应清除 awaiting_upload（force purge）")
 	}
 }
 
-// TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly 锁定 staged 写穿的失败分支：远端失败但
-// 本地副本完整 ⇒ 转 local_only（不丢唯一本地副本），原样返回错误。
-func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
+// TestWriteFromStagedPath_RemoteFailsKeepsAwaitingUpload 锁定 staged 写穿的失败分支：远端失败但
+// 本地副本完整 ⇒ 转 awaiting_upload（不丢唯一本地副本），原样返回错误。
+func TestWriteFromStagedPath_RemoteFailsKeepsAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
@@ -876,7 +876,7 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 		t.Fatal("应返回远端错误")
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
+	if !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("远端失败且本地完整应交待补传：%+v ok=%v", e, ok)
 	}
 }
@@ -884,10 +884,10 @@ func TestWriteFromStagedPath_RemoteFailsKeepsLocalOnly(t *testing.T) {
 // TestWriteFile_OverwriteInvalidatesOldEntry 锁定覆盖写：成功后同一路径读到新内容；同路径
 // 的旧**窗口部分条目**也被失效（否则新文件变小后，Range 读会命中旧窗口的陈旧字节）。
 //
-// 关于 local_only（第 2 轮修订）：覆盖写的前置失效只清 clean/unverified，**保留**同路径的
-// `local_only`——成功时它被同一 ref 的新 clean 条目原地替换（不会留下陈旧内容），失败时它正是
-// 要保住的唯一副本（见 TestWriteFile_OverwriteReplacesLocalOnlyOnSuccess /
-// ...KeepsLocalOnlyOnPermanentFailure）。
+// 关于 awaiting_upload（第 2 轮修订）：覆盖写的前置失效只清 clean/unverified，**保留**同路径的
+// `awaiting_upload`——成功时它被同一 ref 的新 clean 条目原地替换（不会留下陈旧内容），失败时它正是
+// 要保住的唯一副本（见 TestWriteFile_OverwriteReplacesAwaitingUploadOnSuccess /
+// ...KeepsAwaitingUploadOnPermanentFailure）。
 func TestWriteFile_OverwriteInvalidatesOldEntry(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
@@ -956,9 +956,9 @@ func TestWriteFile_ReserveFailurePassesThrough(t *testing.T) {
 	}
 }
 
-// TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted 锁定任务 14 修复：写穿转 local_only 时
+// TestWriteFile_AwaitingUploadRecordsHashAndRemoteExisted 锁定任务 14 修复：写穿转 awaiting_upload 时
 // 必须记录内容 hash（供补传内容校验）与「远端是否已存在」（幽灵保护判据）。
-func TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted(t *testing.T) {
+func TestWriteFile_AwaitingUploadRecordsHashAndRemoteExisted(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	rst := loopbackRSTError(t)
@@ -970,8 +970,8 @@ func TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted(t *testing.T) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("应为 local_only：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("应为 awaiting_upload：%+v ok=%v", e, ok)
 	}
 	if e.LocalHash != sha256HexStr("payload") {
 		t.Fatalf("LocalHash = %q，want %q", e.LocalHash, sha256HexStr("payload"))
@@ -988,14 +988,14 @@ func TestWriteFile_LocalOnlyRecordsHashAndRemoteExisted(t *testing.T) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e2, ok := entriesOf(t, pool2, p)
-	if !ok || e2.State != cache.StateLocalOnly || !e2.RemoteExisted {
+	if !ok || e2.State != cache.StateAwaitingUpload || !e2.RemoteExisted {
 		t.Fatalf("远端已存在时 RemoteExisted 必须为 true：%+v ok=%v", e2, ok)
 	}
 }
 
-// TestWriteFile_LocalOnlyStatErrorCountsAsRemoteExisted 远端 Stat 真错误（无法证明不存在）⇒
+// TestWriteFile_AwaitingUploadStatErrorCountsAsRemoteExisted 远端 Stat 真错误（无法证明不存在）⇒
 // 按「可能已存在」保守记录，补传在远端缺失时不回写。
-func TestWriteFile_LocalOnlyStatErrorCountsAsRemoteExisted(t *testing.T) {
+func TestWriteFile_AwaitingUploadStatErrorCountsAsRemoteExisted(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	rst := loopbackRSTError(t)
@@ -1008,13 +1008,13 @@ func TestWriteFile_LocalOnlyStatErrorCountsAsRemoteExisted(t *testing.T) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly || !e.RemoteExisted {
+	if !ok || e.State != cache.StateAwaitingUpload || !e.RemoteExisted {
 		t.Fatalf("Stat 错误时应保守记 RemoteExisted=true：%+v ok=%v", e, ok)
 	}
 }
 
-// TestWriteFromStagedPath_LocalOnlyRecordsMetadata staged 写穿失败同样记录 hash/RemoteExisted。
-func TestWriteFromStagedPath_LocalOnlyRecordsMetadata(t *testing.T) {
+// TestWriteFromStagedPath_AwaitingUploadRecordsMetadata staged 写穿失败同样记录 hash/RemoteExisted。
+func TestWriteFromStagedPath_AwaitingUploadRecordsMetadata(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	rst := loopbackRSTError(t)
@@ -1029,8 +1029,8 @@ func TestWriteFromStagedPath_LocalOnlyRecordsMetadata(t *testing.T) {
 		t.Fatalf("应原样返回远端错误，got %v", err)
 	}
 	e, ok := entriesOf(t, pool, p)
-	if !ok || e.State != cache.StateLocalOnly {
-		t.Fatalf("应为 local_only：%+v ok=%v", e, ok)
+	if !ok || e.State != cache.StateAwaitingUpload {
+		t.Fatalf("应为 awaiting_upload：%+v ok=%v", e, ok)
 	}
 	if e.LocalHash != sha256HexStr("payload") {
 		t.Fatalf("LocalHash = %q，want %q", e.LocalHash, sha256HexStr("payload"))
@@ -1040,64 +1040,64 @@ func TestWriteFromStagedPath_LocalOnlyRecordsMetadata(t *testing.T) {
 	}
 }
 
-// TestWriteFile_FailOpenPassthroughDropsStaleLocalOnly 锁定：fail-open 直传（容量预检失败、
-// 本次写入未进写穿）**成功**后，同路径描述旧内容的 `local_only` 必须被清除。
+// TestWriteFile_FailOpenPassthroughDropsStaleAwaitingUpload 锁定：fail-open 直传（容量预检失败、
+// 本次写入未进写穿）**成功**后，同路径描述旧内容的 `awaiting_upload` 必须被清除。
 //
-// 为什么必须清（与「事务内远端失败时保留 local_only」相反）：本次内容已在**远端成功**，
-// 该对象此刻的内容由本次字节决定；留着旧 `local_only` 会让 ① 读侧命中被覆盖的旧字节、
+// 为什么必须清（与「事务内远端失败时保留 awaiting_upload」相反）：本次内容已在**远端成功**，
+// 该对象此刻的内容由本次字节决定；留着旧 `awaiting_upload` 会让 ① 读侧命中被覆盖的旧字节、
 // ② 补传把远端最新成功写入静默回滚、③ `Stat` 继续合成旧大小 ⇒ 外层 `trusted` 的写后交叉
 // 校验判「主文件与 meta 不一致」并删掉刚落的 sidecar（见
 // `pkg/volume/trusted/cache_meta_verify_test.go` 端到端回归）。
-func TestWriteFile_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+func TestWriteFile_FailOpenPassthroughDropsStaleAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}
 	pool := newCachePool(t, 8) // 单条目上限 8B ⇒ 32B 写入预检失败 ⇒ 直传
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new-content"), 32, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("直传成功后旧的 local_only 必须清除（否则读侧返回被覆盖的旧字节）：%+v", e)
+		t.Fatalf("直传成功后旧的 awaiting_upload 必须清除（否则读侧返回被覆盖的旧字节）：%+v", e)
 	}
 	// 读侧必须回源拿到新内容，而不是命中旧副本。
 	if got := readAll(t, f, p); got != "new-content" {
-		t.Fatalf("读 = %q，want 新内容（不得命中被覆盖的旧 local_only）", got)
+		t.Fatalf("读 = %q，want 新内容（不得命中被覆盖的旧 awaiting_upload）", got)
 	}
 	// 对象精确语义：同前缀的其它对象不受影响（`a.txt` 与 `a.txt/b` 是不同对象）。
 	sub := wholeRef(p + "/b")
-	storeEntry(t, pool, p+"/b", []byte("keep"), cache.StateLocalOnly)
+	storeEntry(t, pool, p+"/b", []byte("keep"), cache.StateAwaitingUpload)
 	if err := f.WriteFile(t.Context(), syncpkg.LogicalKey{}, p, strings.NewReader("new-content"), 32, 0); err != nil {
 		t.Fatalf("WriteFile(2): %v", err)
 	}
-	if e, ok := entriesOf(t, pool, sub.Path); !ok || e.State != cache.StateLocalOnly {
+	if e, ok := entriesOf(t, pool, sub.Path); !ok || e.State != cache.StateAwaitingUpload {
 		t.Fatalf("直传失效必须对象精确，不得误伤 `%s`：%+v ok=%v", sub.Path, e, ok)
 	}
 }
 
-// TestWriteIfAbsent_FailOpenPassthroughDropsStaleLocalOnly 同口径覆盖 WriteIfAbsent 的
-// fail-open 分支（直传成功=远端本次确实写入 ⇒ 旧 local_only 描述被替换的内容）。
-func TestWriteIfAbsent_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+// TestWriteIfAbsent_FailOpenPassthroughDropsStaleAwaitingUpload 同口径覆盖 WriteIfAbsent 的
+// fail-open 分支（直传成功=远端本次确实写入 ⇒ 旧 awaiting_upload 描述被替换的内容）。
+func TestWriteIfAbsent_FailOpenPassthroughDropsStaleAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	inner := &absentCapableFS{writeRecordingFS: &writeRecordingFS{fakeFS: newFakeFS(map[string][]byte{})}}
 	pool := newCachePool(t, 8)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	written, err := f.WriteIfAbsent(t.Context(), p, strings.NewReader("new-content"), 32, 0)
 	if err != nil || !written {
 		t.Fatalf("WriteIfAbsent = (%v,%v)，want (true,nil)", written, err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("直传成功后旧的 local_only 必须清除：%+v", e)
+		t.Fatalf("直传成功后旧的 awaiting_upload 必须清除：%+v", e)
 	}
 }
 
-// TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly 同口径覆盖 staged 复用写。
-func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T) {
+// TestWriteFromStagedPath_FailOpenPassthroughDropsStaleAwaitingUpload 同口径覆盖 staged 复用写。
+func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	const p = "alice/user/docs/a.txt"
 	stagedPath := filepath.Join(t.TempDir(), "staged.bin")
@@ -1107,13 +1107,13 @@ func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T
 	inner := &stagedCapableFS{fakeFS: newFakeFS(map[string][]byte{})}
 	pool := newCachePool(t, 8)
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	if err := f.WriteFromStagedPath(t.Context(), p, stagedPath, 32, 0); err != nil {
 		t.Fatalf("WriteFromStagedPath: %v", err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("直传成功后旧的 local_only 必须清除：%+v", e)
+		t.Fatalf("直传成功后旧的 awaiting_upload 必须清除：%+v", e)
 	}
 	if inner.received != "new-content" {
 		t.Fatalf("staged 内容应交给 inner，got %q", inner.received)
@@ -1122,7 +1122,7 @@ func TestWriteFromStagedPath_FailOpenPassthroughDropsStaleLocalOnly(t *testing.T
 
 // TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates 锁定审查 P2：stagedPath 的
 // `os.Stat` 失败时本层提前直传（不消费输入），但直传**成功**时仍必须清掉被覆盖的旧
-// `local_only`——否则重演「Stat 合成 ⇒ trusted 删 sidecar」的同类缺陷。
+// `awaiting_upload`——否则重演「Stat 合成 ⇒ trusted 删 sidecar」的同类缺陷。
 //
 // 窗口：`os.Stat` 与 inner 读同一路径之间（权限错判、并发出现、挂载瞬断）。
 func TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates(t *testing.T) {
@@ -1131,14 +1131,14 @@ func TestWriteFromStagedPath_StatFailurePassthroughStillInvalidates(t *testing.T
 	pool := newCachePool(t, 1<<20)
 	inner := &stagedPathlessFS{fakeFS: newFakeFS(map[string][]byte{}), content: "fresh-content"}
 	f := mustCachedFS(t, inner, pool, cache.FSOptions{Volume: "v"})
-	storeEntry(t, pool, p, []byte("old"), cache.StateLocalOnly)
+	storeEntry(t, pool, p, []byte("old"), cache.StateAwaitingUpload)
 
 	// 不存在的 stagedPath ⇒ os.Stat 失败 ⇒ 走「提前直传」分支；inner 仍按契约自行读取。
 	if err := f.WriteFromStagedPath(t.Context(), p, filepath.Join(t.TempDir(), "absent.bin"), 13, 0); err != nil {
 		t.Fatalf("WriteFromStagedPath（stat 失败直传）: %v", err)
 	}
 	if e, ok := entriesOf(t, pool, p); ok {
-		t.Fatalf("stat 失败但直传成功时，被覆盖的旧 local_only 必须清除：%+v", e)
+		t.Fatalf("stat 失败但直传成功时，被覆盖的旧 awaiting_upload 必须清除：%+v", e)
 	}
 	if inner.received() != "fresh-content" {
 		t.Fatalf("inner 应收到本次内容，got %q", inner.received())

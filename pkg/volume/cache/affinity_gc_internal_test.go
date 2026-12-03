@@ -79,25 +79,25 @@ func TestSelector_AffinityReleasedWhenFileGone(t *testing.T) {
 	}
 }
 
-// TestSelector_AffinityKeptWhileLocalOnlyRemains 锁定反向约束：失效 clean 条目时若同文件
-// 还有 local_only（待补传的唯一副本），亲和不释放（该文件仍占缓存与补传义务）。
-func TestSelector_AffinityKeptWhileLocalOnlyRemains(t *testing.T) {
+// TestSelector_AffinityKeptWhileAwaitingUploadRemains 锁定反向约束：失效 clean 条目时若同文件
+// 还有 awaiting_upload（待补传的唯一副本），亲和不释放（该文件仍占缓存与补传义务）。
+func TestSelector_AffinityKeptWhileAwaitingUploadRemains(t *testing.T) {
 	t.Parallel()
 	p, _, _ := newPerfPool(t, 0)
 	ref := EntryRef{Owner: "o", Volume: "v", Path: "o/user/keep"}
 	writeInternalClean(t, p, ref, "payload")
-	// 同文件窗口部分条目 + local_only 整文件记录（不经物理写入，只锁亲和语义）。
+	// 同文件窗口部分条目 + awaiting_upload 整文件记录（不经物理写入，只锁亲和语义）。
 	lo := Entry{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Size: 3,
-		State: StateLocalOnly, Storage: 0}
+		State: StateAwaitingUpload, Storage: 0}
 	if err := p.Commit(lo); err != nil {
-		t.Fatalf("Commit(local_only): %v", err)
+		t.Fatalf("Commit(awaiting_upload): %v", err)
 	}
 	other := EntryRef{Owner: "o", Volume: "v", Path: "o/user/other"}
 	writeInternalClean(t, p, other, "payload")
 	if n := affinityLen(p); n != 2 {
 		t.Fatalf("两个文件的亲和数 = %d，期望 2", n)
 	}
-	// 只失效 other：它的条目全没了 ⇒ 亲和释放；keep 的 local_only 仍在 ⇒ 保留。
+	// 只失效 other：它的条目全没了 ⇒ 亲和释放；keep 的 awaiting_upload 仍在 ⇒ 保留。
 	if err := p.InvalidatePrefix(other.Volume, other.Path); err != nil {
 		t.Fatalf("InvalidatePrefix: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestSelector_AffinityKeptWhileLocalOnlyRemains(t *testing.T) {
 		t.Fatal("other 条目已全部失效，亲和必须释放")
 	}
 	if _, bound := p.sel.Affinity(ref); !bound {
-		t.Fatal("keep 仍有 local_only 副本，亲和必须保留")
+		t.Fatal("keep 仍有 awaiting_upload 副本，亲和必须保留")
 	}
 	if n := affinityLen(p); n != 1 {
 		t.Fatalf("亲和数 = %d，期望 1", n)

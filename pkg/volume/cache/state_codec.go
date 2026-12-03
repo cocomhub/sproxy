@@ -33,8 +33,8 @@ func (s *Store) shardName(idx int) string {
 	return filepath.Base(stateBasePath(s.path)) + shardDirSuffix + "/" + strconv.Itoa(idx) + ".json"
 }
 
-// localOnlyPath 返回 local_only 侧文件路径。
-func (s *Store) localOnlyPath() string { return stateBasePath(s.path) + ".localonly.json" }
+// localOnlyPath 返回 awaiting_upload 侧文件路径。
+func (s *Store) localOnlyPath() string { return stateBasePath(s.path) + ".awaiting_upload.json" }
 
 // accessPath 返回 access 侧文件路径。
 func (s *Store) accessPath() string { return stateBasePath(s.path) + ".access.json" }

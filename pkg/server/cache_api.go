@@ -3,17 +3,17 @@
 
 // cache_api.go 是「远程卷本地缓存池」的**运维面 HTTP API**（设计 §15）：
 //
-//	GET  /api/cache/pools          池状态：各盘已用/容量、条目数、local_only 积压
-//	GET  /api/cache/volumes/{name} 单卷状态：按状态分桶的条目/字节 + local_only 原因分解
+//	GET  /api/cache/pools          池状态：各盘已用/容量、条目数、awaiting_upload 积压
+//	GET  /api/cache/volumes/{name} 单卷状态：按状态分桶的条目/字节 + awaiting_upload 原因分解
 //	POST /api/cache/purge          按卷（可选路径前缀）清空缓存，默认拒绝丢弃待补传数据
 //
 // 三条路由在 `routes_files.go` 的路由表里声明（R38 唯一事实源；分类 reader/user 由装配层
 // 决定包装器），响应统一经 `sendJSONResponse` → `internal/httpjson`（R54）。
 //
-// **`local_only` 的处置语义**（任务 14 审查 Ruling）：`local_only` 是「已落本地、尚未上传远端」
+// **`awaiting_upload` 的处置语义**（任务 14 审查 Ruling）：`awaiting_upload` 是「已落本地、尚未上传远端」
 // 的唯一副本，默认清空（`force=false`）在存在时返回 **409 + 待补传条数**；只有
 // `force=true` 才连同它一起丢弃。这条出口之所以必须存在：写穿收口时 `RemoteExisted` 保守
-// 记 true、且多数远端后端不提供 checksum 能力 ⇒ 部分 `local_only` 永不收敛也不可淘汰，
+// 记 true、且多数远端后端不提供 checksum 能力 ⇒ 部分 `awaiting_upload` 永不收敛也不可淘汰，
 // 运维需要一个「确认远端已有正确内容后显式放弃本地副本」的通道。
 package server
 
@@ -76,11 +76,11 @@ type cacheStorageView struct {
 }
 
 type cachePoolView struct {
-	Name      string `json:"name"`
-	Used      int64  `json:"used"`
-	Capacity  int64  `json:"capacity"`
-	Entries   int    `json:"entries"`
-	LocalOnly int    `json:"local_only"`
+	Name           string `json:"name"`
+	Used           int64  `json:"used"`
+	Capacity       int64  `json:"capacity"`
+	Entries        int    `json:"entries"`
+	AwaitingUpload int    `json:"awaiting_upload"`
 	// Hits/Misses 是该池累计命中/未命中（与 /metrics 的 sproxy_remote_cache_* 同源）。
 	// 暴露给 UI 直接渲染命中率（此前 HTTP 面未提供，UI 只能显示"—"，2026-12-01）。
 	Hits   int64 `json:"hits"`
@@ -118,22 +118,22 @@ type cacheStateView struct {
 	Bytes   int64 `json:"bytes"`
 }
 
-type cacheLocalOnlyView struct {
+type cacheAwaitingUploadView struct {
 	Count   int            `json:"count"`
 	Bytes   int64          `json:"bytes"`
 	Reasons map[string]int `json:"reasons"`
 }
 
 type cacheVolumeView struct {
-	Volume    string                    `json:"volume"`
-	Pool      string                    `json:"pool"`
-	Entries   int                       `json:"entries"`
-	Bytes     int64                     `json:"bytes"`
-	States    map[string]cacheStateView `json:"states"`
-	LocalOnly cacheLocalOnlyView        `json:"local_only"`
+	Volume         string                    `json:"volume"`
+	Pool           string                    `json:"pool"`
+	Entries        int                       `json:"entries"`
+	Bytes          int64                     `json:"bytes"`
+	States         map[string]cacheStateView `json:"states"`
+	AwaitingUpload cacheAwaitingUploadView   `json:"awaiting_upload"`
 }
 
-// cachePurgeRequest 是清空请求体。Path 为空表示整卷；Force 才允许丢弃 local_only。
+// cachePurgeRequest 是清空请求体。Path 为空表示整卷；Force 才允许丢弃 awaiting_upload。
 type cachePurgeRequest struct {
 	Volume string `json:"volume"`
 	Path   string `json:"path"`
@@ -193,7 +193,7 @@ func aggregatePoolUsage(pool *cache.Pool) cachePoolUsage {
 	}
 	for _, vs := range u.volumes {
 		u.entries += vs.Entries
-		u.localOnly += vs.LocalOnly
+		u.localOnly += vs.AwaitingUpload
 	}
 	return u
 }
@@ -204,7 +204,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 	st := hp.pool.Stats()
 	v := cachePoolView{
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
-		Entries: u.entries, LocalOnly: u.localOnly,
+		Entries: u.entries, AwaitingUpload: u.localOnly,
 		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.cfg.UICachePool(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
 		Ops: cachePoolOpsView{
@@ -279,18 +279,18 @@ func composeCacheVolumeView(name, poolName string, pool *cache.Pool) cacheVolume
 		Entries: vs.Entries,
 		Bytes:   vs.Bytes,
 		States: map[string]cacheStateView{
-			string(cache.StateClean):      {Entries: vs.Clean, Bytes: vs.CleanBytes},
-			string(cache.StateLocalOnly):  {Entries: vs.LocalOnly, Bytes: vs.LocalOnlyBytes},
-			string(cache.StateUnverified): {Entries: vs.Unverified, Bytes: vs.UnverifiedBytes},
+			string(cache.StateClean):          {Entries: vs.Clean, Bytes: vs.CleanBytes},
+			string(cache.StateAwaitingUpload): {Entries: vs.AwaitingUpload, Bytes: vs.AwaitingUploadBytes},
+			string(cache.StateUnverified):     {Entries: vs.Unverified, Bytes: vs.UnverifiedBytes},
 		},
-		LocalOnly: cacheLocalOnlyView{
-			Count:   vs.LocalOnly,
-			Bytes:   vs.LocalOnlyBytes,
-			Reasons: make(map[string]int, len(vs.LocalOnlyByReason)),
+		AwaitingUpload: cacheAwaitingUploadView{
+			Count:   vs.AwaitingUpload,
+			Bytes:   vs.AwaitingUploadBytes,
+			Reasons: make(map[string]int, len(vs.AwaitingUploadByReason)),
 		},
 	}
-	for reason, n := range vs.LocalOnlyByReason {
-		v.LocalOnly.Reasons[string(reason)] = n
+	for reason, n := range vs.AwaitingUploadByReason {
+		v.AwaitingUpload.Reasons[string(reason)] = n
 	}
 	return v
 }
@@ -313,7 +313,7 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
-	// **授权**（安全 C1）：`local_only` 是尚未上传远端的唯一副本，`force=true` 删除即永久丢数据。
+	// **授权**（安全 C1）：`awaiting_upload` 是尚未上传远端的唯一副本，`force=true` 删除即永久丢数据。
 	// 路由分类 `ClassUser` 只保证「已认证且非 reader」，不足以保证「这是调用者自己的卷」——
 	// 必须再按 **卷 ACL 归属**（`volumeAllowedFor`）或 admin 放行。池未装配/卷未启用缓存时
 	// 已在上面返回 404（不进入授权判定）；池可用但调用者非归属者且非 admin ⇒ 403（同一文案，
@@ -326,19 +326,19 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := strings.Trim(strings.TrimSpace(req.Path), "/")
-	// **单个临界区**完成「统计 + local_only 守卫 + 摘除」：避免检查与失效之间的并发写穿
-	// 提交新的 local_only（预检看不到却会被删）。removed/bytes/pending 来自同一快照。
+	// **单个临界区**完成「统计 + awaiting_upload 守卫 + 摘除」：避免检查与失效之间的并发写穿
+	// 提交新的 awaiting_upload（预检看不到却会被删）。removed/bytes/pending 来自同一快照。
 	removed, bytes, pending, err := pool.PurgePrefix(req.Volume, prefix, req.Force)
 	warn := ""
 	if err != nil {
 		// **未执行**（请求被前置拒绝，状态未改变）：409/500 + 审计记 denied。
 		if status, ok := cachePurgeRejectedStatus(err); ok {
 			h.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
-			if errors.Is(err, cache.ErrLocalOnlyPending) {
+			if errors.Is(err, cache.ErrAwaitingUploadPending) {
 				sendJSONResponse(w, cachePurgeResponse{
 					Success: false,
 					Pending: pending,
-					Message: "存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃",
+					Message: "存在尚未补传远端的 awaiting_upload 条目；确认远端内容正确后使用 force=true 丢弃",
 				}, status)
 				return
 			}
@@ -370,10 +370,10 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 
 // cachePurgeRejectedStatus 返回「请求未执行」的错误对应的状态码（ok=false = 已执行但有残留）。
 //
-// PurgePrefix 的**前置**拒绝面只有这三个哨兵（池已关闭 / 重建中 / local_only 守卫，都在摘除
+// PurgePrefix 的**前置**拒绝面只有这三个哨兵（池已关闭 / 重建中 / awaiting_upload 守卫，都在摘除
 // 之前返回）；其余错误均来自摘除之后的物理删除或状态快照落盘。
 func cachePurgeRejectedStatus(err error) (int, bool) {
-	if errors.Is(err, cache.ErrLocalOnlyPending) || errors.Is(err, cache.ErrRebuilding) ||
+	if errors.Is(err, cache.ErrAwaitingUploadPending) || errors.Is(err, cache.ErrRebuilding) ||
 		errors.Is(err, cache.ErrPoolClosed) {
 		return http.StatusConflict, true
 	}
@@ -392,8 +392,8 @@ func cachePurgeWarnDetail(warn string) string {
 // 错误链可能内嵌绝对路径/后端细节，审计面不应携带）。
 func cachePurgeErrorCategory(err error) string {
 	switch {
-	case errors.Is(err, cache.ErrLocalOnlyPending):
-		return "local_only_pending"
+	case errors.Is(err, cache.ErrAwaitingUploadPending):
+		return "awaiting_upload_pending"
 	case errors.Is(err, cache.ErrRebuilding):
 		return "rebuilding"
 	case errors.Is(err, cache.ErrPoolClosed):
@@ -441,7 +441,7 @@ func (h *Handlers) auditCachePurgeDenied(r *http.Request, volume, detail string)
 // 带标签序列一律先收集成样本再一次性渲染（`WriteLabeledCounter` /
 // `WriteGaugeSamples` 各输出一次 HELP/TYPE，逐序列调用会产出重复头）。
 
-// renderRemoteCacheMetrics 输出缓存池的累计计数、逐池用量与 local_only 积压。
+// renderRemoteCacheMetrics 输出缓存池的累计计数、逐池用量与 awaiting_upload 积压。
 func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 	handles := h.cacheWiring.poolHandles()
 	if len(handles) == 0 {
@@ -504,9 +504,9 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		verifyMaxSamples = append(verifyMaxSamples, metrics.LabeledSample{Labels: labels, Value: st.VerifyMaxNanos})
 		for _, vs := range usage.volumes {
 			entries += int64(vs.Entries)
-			localOnly += int64(vs.LocalOnly)
+			localOnly += int64(vs.AwaitingUpload)
 			appendVolumeStateSamples(&entrySamples, &byteSamples, hp.name, vs)
-			for reason, n := range vs.LocalOnlyByReason {
+			for reason, n := range vs.AwaitingUploadByReason {
 				localOnlySamples = append(localOnlySamples, metrics.LabeledSample{
 					Labels: fmt.Sprintf(`pool="%s",volume="%s",reason="%s"`,
 						metrics.EscapeLabel(hp.name), metrics.EscapeLabel(vs.Volume), metrics.EscapeLabel(string(reason))),
@@ -548,8 +548,8 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		"Cache entries recorded per volume and state", entrySamples)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_bytes",
 		"Cache bytes recorded per volume and state", byteSamples)
-	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_local_only_entries",
-		"local_only entries per volume and identifiable blocking reason", localOnlySamples)
+	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_awaiting_upload_entries",
+		"awaiting_upload entries per volume and identifiable blocking reason", localOnlySamples)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_flushes_total",
 		"Main state-snapshot writes per pool (merged flush)", flushSamples)
 	metrics.WriteGaugeSamples(b, "sproxy_remote_cache_access_flushes_total",
@@ -570,8 +570,8 @@ func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
 		"Max duration of a single verify round per pool", verifyMaxSamples)
 	metrics.WriteMetric(b, "sproxy_remote_cache_total_entries", "gauge",
 		"Cache entries currently recorded across all pools", entries)
-	metrics.WriteMetric(b, "sproxy_remote_cache_total_local_only", "gauge",
-		"local_only entries awaiting upload across all pools (not evictable)", localOnly)
+	metrics.WriteMetric(b, "sproxy_remote_cache_total_awaiting_upload", "gauge",
+		"awaiting_upload entries awaiting upload across all pools (not evictable)", localOnly)
 	metrics.WriteMetric(b, "sproxy_remote_cache_total_used_bytes", "gauge",
 		"Bytes accounted to the remote-volume local cache across all pools", totalUsed)
 	metrics.WriteMetric(b, "sproxy_remote_cache_total_capacity_bytes", "gauge",
@@ -603,6 +603,6 @@ func appendVolumeStateSamples(entries, bytes *[]metrics.LabeledSample, pool stri
 		}
 	}
 	appendState(string(cache.StateClean), vs.Clean, vs.CleanBytes)
-	appendState(string(cache.StateLocalOnly), vs.LocalOnly, vs.LocalOnlyBytes)
+	appendState(string(cache.StateAwaitingUpload), vs.AwaitingUpload, vs.AwaitingUploadBytes)
 	appendState(string(cache.StateUnverified), vs.Unverified, vs.UnverifiedBytes)
 }
