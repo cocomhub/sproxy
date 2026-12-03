@@ -17,6 +17,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -392,4 +393,24 @@ func clickBatchAction(page playwright.Page, selector string) error {
 		}
 	}
 	return page.Locator(selector).Click()
+}
+
+// consoleSectionClick 通过**真实用户入口**切控制台分区：点「分区 ▾」→ 在浮层里点目标分区。
+//
+// 背景（2026-12-03 交互重构）：分区栏由「190px 常驻左栏」改为**默认收起的浮层**，
+// 直接 `Locator("[data-cs=x]").Click()` 会因元素不可见而超时。所有用例都必须走这条真实
+// 路径（而不是 JS `.click()` 绕过可见性）——否则「面板打不开」这类缺陷不会被任何用例发现。
+func consoleSectionClick(page playwright.Page, section string) error {
+	toggle := "#v2-cs-nav-toggle"
+	if err := page.Locator(toggle).Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+		return fmt.Errorf("展开分区栏: %w", err)
+	}
+	if err := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		return fmt.Errorf("分区浮层未展开: %w", err)
+	}
+	item := `#v2-cs-nav button[data-cs="` + section + `"]`
+	if err := page.Locator(item).Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		return fmt.Errorf("点分区 %s: %w", section, err)
+	}
+	return nil
 }

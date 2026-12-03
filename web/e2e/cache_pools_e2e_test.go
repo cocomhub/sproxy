@@ -68,11 +68,8 @@ func cacheE2EOpenConsoleSection(t *testing.T, page playwright.Page, baseURL, sec
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	btn := `button[data-cs="` + section + `"]`
-	if err := waitLoc(page, btn, playwright.WaitForSelectorStateVisible, 8000); err != nil {
-		t.Fatalf("等待分区按钮 %s: %v", section, err)
-	}
-	if err := page.Locator(btn).First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	// 分区栏是**默认收起的浮层** ⇒ 必须经「分区 ▾」真实入口（consoleSectionClick）。
+	if err := consoleSectionClick(page, section); err != nil {
 		t.Fatalf("切换到分区 %s: %v", section, err)
 	}
 }
