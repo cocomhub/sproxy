@@ -86,6 +86,24 @@ func TestWriteCacheFiles_EmptyPool(t *testing.T) {
 	}
 }
 
+// TestWriteCacheFiles_EmptyPageVsEmptyPool 锁定「本页为空」≠「池为空」的措辞。
+//
+// 真实缺陷（2026-12-04 生产实测）：`cache files <pool> --offset 9999` 对一个有 2 条记录的池
+// 输出「池 X：没有缓存条目（total=2）」—— 前半句断言池是空的，与 total=2 自相矛盾，
+// 运维会误判「缓存被清空了」。必须区分「池为空」与「本页无数据」并给出可操作提示。
+func TestWriteCacheFiles_EmptyPageVsEmptyPool(t *testing.T) {
+	t.Parallel()
+	ios, out, _ := newCacheTestStreams()
+	writeCacheFiles(ios, cacheFilesResponse{Pool: "p", Total: 2})
+	got := out.String()
+	if strings.Contains(got, "没有缓存条目") {
+		t.Fatalf("池非空时不得说「没有缓存条目」: %s", got)
+	}
+	if !strings.Contains(got, "total=2") || !strings.Contains(got, "offset") {
+		t.Fatalf("应说明总数与 offset 越界: %s", got)
+	}
+}
+
 // TestWriteCacheFiles_MarksSizeLowerBound 锁定「文件大小只是下界」的显式标注：
 // 无解析器卷上若只有满窗部分条目，服务端推不出真实文件长度（只能证明「至少到窗口末端」）
 // ⇒ `size`/`coverage_bp` 都是下界。CLI 必须把这一点显示出来，否则运维会把「≥50%」

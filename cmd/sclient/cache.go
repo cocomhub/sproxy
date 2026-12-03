@@ -144,7 +144,15 @@ func buildCacheQuery(pairs ...[2]string) string {
 // writeCacheFiles 打印聚合列表 + 汇总（含「是否已按原始文件聚合」的判定行）。
 func writeCacheFiles(ios cli.IOStreams, resp cacheFilesResponse) {
 	if len(resp.Files) == 0 {
-		ios.WriteOutLine("池 %s：没有缓存条目（total=%d）", resp.Pool, resp.Total)
+		// 区分「池是空的」与「本页没有数据」（2026-12-04 生产实测）：
+		// offset 越界时 total>0 而本页为空，说「没有缓存条目」与 total 自相矛盾，
+		// 运维会误判成「缓存被清空了」。
+		if resp.Total > 0 {
+			ios.WriteOutLine("池 %s：本页没有数据（total=%d，offset 可能超出总数；用 --offset 0 回到首页）",
+				resp.Pool, resp.Total)
+			return
+		}
+		ios.WriteOutLine("池 %s：没有缓存条目（total=0）", resp.Pool)
 		return
 	}
 	aggregated, unresolved := 0, 0

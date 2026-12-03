@@ -124,6 +124,11 @@ func cacheWindowRangeText(it cacheEntryItem) string {
 func renderCacheEntries(resp cacheEntriesResp) []string {
 	out := []string{fmt.Sprintf("池 %s：total=%d（本页 %d，offset=%d）", resp.Pool, resp.Total, len(resp.Entries), resp.Offset)}
 	if len(resp.Entries) == 0 {
+		// 同 cache files：total>0 且本页为空 = 翻页越界，不是「没有匹配」。
+		if resp.Total > 0 {
+			return append(out, fmt.Sprintf("  （本页没有数据：total=%d，offset=%d 可能超出总数；用 --offset 0 回到首页）",
+				resp.Total, resp.Offset))
+		}
 		return append(out, "  （没有匹配的缓存条目）")
 	}
 	items := append([]cacheEntryItem(nil), resp.Entries...)
