@@ -6353,3 +6353,90 @@ func TestV2A11y_SkipLinkAndTableSemantics(t *testing.T) {
 		}
 	}
 }
+
+// TestV2Truth_StaleInspectorLoadDoesNotOverwriteNewer 锁「检查器里早发的慢响应不得覆盖新结果」。
+//
+// 背景（2026-12-01，复现 `TestV2Shell_RouteThemeAndEntry` 的 1/6 flake）：
+// 打开 Meta 页签会发 `GET /api/files/meta`；点保存后又发一次。若**首个请求晚到**，
+// 它会把刚保存的新值覆盖回旧值 ⇒ 「保存后回读未含新键」偶发 timeout。
+//
+// 实测（未加保护，页内 stub 精确控制两次响应顺序）：
+//
+//	后发先回（新值）⇒ 显示 {"code":"NEW"}
+//	先发后回（旧值）⇒ 被覆盖成 {"old":"yes"}   ← 缺陷
+//
+// 修法：为 meta/ver 两个 loader 加「代际」守卫，只接受**当前代**的响应。
+// 判据：先发后到的旧响应**不得**改变已渲染的新值。
+func TestV2Truth_StaleInspectorLoadDoesNotOverwriteNewer(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "stale-probe.txt", MimeType: "text/plain", Buffer: []byte("x"),
+	}}); err != nil {
+		t.Fatalf("造文件: %v", err)
+	}
+	if err := waitLoc(page, `#v2-file-body tr[data-name="stale-probe.txt"]`, playwright.WaitForSelectorStateVisible, 20000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+
+	out, err := page.Evaluate(`async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		document.querySelector('#v2-file-body tr[data-name="stale-probe.txt"] [data-action=detail]').click();
+		await wait(400);
+		const orig = window.v2api.json;
+		const pending = [];
+		window.v2api.json = function (method, path) {
+			if (method === 'GET' && path.indexOf('/api/files/meta') === 0) {
+				return new Promise((resolve) => { pending.push(resolve); });
+			}
+			if (method === 'PUT') { return Promise.resolve({ ok: true }); }
+			return orig.apply(window.v2api, arguments);
+		};
+		document.querySelector('[data-drtab=meta]').click();      // 第 1 次 GET（挂起）
+		await wait(300);
+		document.getElementById('v2-meta-edit').value = '{"code":"NEW"}';
+		document.getElementById('v2-meta-save').click();          // 第 2 次 GET（挂起）
+		await wait(400);
+		if (pending.length < 2) { window.v2api.json = orig; return JSON.stringify({ error: 'expect 2 pending GET, got ' + pending.length }); }
+		pending[1]({ extra: { code: 'NEW' } });   // 后发先回（新值）
+		await wait(200);
+		const afterNew = (document.getElementById('v2-meta-json') || {}).textContent || '';
+		pending[0]({ extra: { old: 'yes' } });    // 先发后回（旧值）⇒ 必须被丢弃
+		await wait(300);
+		const afterOld = (document.getElementById('v2-meta-json') || {}).textContent || '';
+		window.v2api.json = orig;
+		return JSON.stringify({ afterNew: afterNew, afterOld: afterOld });
+	}`, nil)
+	if err != nil {
+		t.Fatalf("执行: %v", err)
+	}
+	var got struct {
+		Error    string `json:"error"`
+		AfterNew string `json:"afterNew"`
+		AfterOld string `json:"afterOld"`
+	}
+	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+		t.Fatalf("解析: %v (%v)", berr, out)
+	}
+	if got.Error != "" {
+		t.Fatalf("场景构造失败: %s", got.Error)
+	}
+	if !strings.Contains(got.AfterNew, "NEW") {
+		t.Fatalf("新值未渲染：%q", got.AfterNew)
+	}
+	if strings.Contains(got.AfterOld, "old") {
+		t.Fatalf("早发的慢响应覆盖了新值（旧的覆盖新的）：%q —— 需要代际守卫", got.AfterOld)
+	}
+	if !strings.Contains(got.AfterOld, "NEW") {
+		t.Fatalf("旧响应到达后新值丢失：%q", got.AfterOld)
+	}
+}

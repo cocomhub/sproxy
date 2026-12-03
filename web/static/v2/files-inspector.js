@@ -18,6 +18,14 @@
   if (!api || !f) { return; }
 
   var state = { name: '', file: null, tab: 'info', loaded: {} };
+
+  // 每次 load 递增；响应回来时若代际已变 ⇒ 丢弃（防止"早发的慢响应覆盖新结果"）。
+  // 实测 flake：打开 meta 页签触发 GET，保存后立即再 GET；若首个响应晚到，
+  // 会把刚保存的新值覆盖回旧值 ⇒ e2e「保存后回读未含新键」偶发失败（1/6）。
+  var gen = { meta: 0, ver: 0, share: 0 };
+
+  function nextGen(k) { gen[k] += 1; return gen[k]; }
+  function isCurrent(k, g) { return gen[k] === g; }
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
    * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
@@ -131,11 +139,13 @@
 
   function loadMeta() {
     state.loaded.meta = true;
+    var g = nextGen('meta');
     var pre = el('v2-meta-json');
     pre.textContent = '加载中…';
     clearPane('v2-meta-state');
     api.json('GET', '/api/files/meta?filename=' + enc(relPath()))
       .then(function (body) {
+        if (!isCurrent('meta', g)) { return; }   // 已有更新的请求 ⇒ 丢弃这次结果
         var extra = body && body.extra ? body.extra : body;
         pre.textContent = JSON.stringify(extra, null, 2);
         var editor = el('v2-meta-edit');
@@ -144,6 +154,7 @@
         }
       })
       .catch(function (err) {
+        if (!isCurrent('meta', g)) { return; }
         pre.textContent = '—';
         setPane('v2-meta-state', 'error', errText(err, 'Meta 加载'), errTech(err));
       });
@@ -151,10 +162,12 @@
 
   function loadVersions() {
     state.loaded.ver = true;
+    var g = nextGen('ver');
     var box = el('v2-ver-list');
     box.textContent = '加载中…';
     api.json('GET', '/api/versions?filename=' + enc(relPath()))
       .then(function (body) {
+        if (!isCurrent('ver', g)) { return; }
         var list = (body && (body.versions || body.items)) || [];
         box.textContent = '';
         if (!list.length) { box.textContent = '暂无历史版本（需服务端开启 versioning）。'; box.className = 'muted'; return; }
@@ -205,6 +218,7 @@
         });
       })
       .catch(function (err) {
+        if (!isCurrent('ver', g)) { return; }
         box.textContent = errText(err, '版本加载');
         box.title = errTech(err);
         box.className = 'muted';
