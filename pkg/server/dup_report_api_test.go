@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
 // newDupReportMetrics 返回一个独立的指标实例（每个用例一份，避免跨用例串数）。
@@ -280,5 +283,65 @@ func writeDupReportFixture(t *testing.T, root string) {
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			t.Fatalf("WriteFile %s: %v", full, err)
 		}
+	}
+}
+
+// newDupScanRootEnv 构造带**外部卷**（非本地 Root）的 Handlers：注册一个替身后端并要求
+// adapter 把它当成外部卷（`volSet.External(name)` 可见）。
+func newDupScanRootEnv(t *testing.T) *Handlers {
+	t.Helper()
+	registerUserVolE2EBackend()
+	h, _, _, _ := newUserVolE2EEnv(t)
+	// 该替身后端注册为 extvol（e2e 环境里 registerUserVolE2EBackend 已注册类型）。
+	v := volume.Volume{
+		Name: "extvol", Type: userVolE2EType,
+		ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}},
+	}
+	if err := h.Volumes().AddExternalVolume(v, mustDupBackend(t)); err != nil {
+		t.Fatalf("AddExternalVolume: %v", err)
+	}
+	return h
+}
+
+// mustDupBackend 返回一个最小外部后端替身（dupScanRootFor 只用 ByName，不用 FS）。
+func mustDupBackend(t *testing.T) registry.ExternalBackend {
+	t.Helper()
+	be, err := registry.NewBackend(context.Background(), volume.Volume{Name: "extvol", Type: userVolE2EType})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	return be
+}
+
+// TestDupScanRootFor_UsesVolumeResolveKeyspace 外部卷扫描起点必须经卷的键空间解析
+// （含 owner 前缀），不能直接用 `user/<subdir>`。
+//
+// 这条锁住 WSL 真实 baidu 卷踩到的缺陷：外部卷 FS 键空间是 `<owner>/<bucket>/<path>`，
+// 传 `user/testdata` 在 FS 上不存在 ⇒ ListDir 返回 ErrNotExist ⇒ 旧实现把它当空目录，
+// 产出 `scanned_files=0` 的**假成功**（看起来「没有重复文件」）。
+func TestDupScanRootFor_UsesVolumeResolveKeyspace(t *testing.T) {
+	t.Parallel()
+	h := newDupScanRootEnv(t)
+	root, relPrefix, err := h.dupScanRootFor("extvol", "alice", "testdata")
+	if err != nil {
+		t.Fatalf("dupScanRootFor: %v", err)
+	}
+	if !strings.HasPrefix(root, "alice/") {
+		t.Fatalf("扫描根必须含 owner 前缀（卷 FS 键空间），got %q", root)
+	}
+	if !strings.Contains(root, "/user/testdata") {
+		t.Fatalf("扫描根必须落在 user 桶的 testdata，got %q", root)
+	}
+	if relPrefix != "alice/" {
+		t.Fatalf("relPrefix 应为 `<owner>/`，got %q", relPrefix)
+	}
+}
+
+// TestDupScanRootFor_UnknownVolume 未知卷 ⇒ errDupVolumeNotFound（不静默回落）。
+func TestDupScanRootFor_UnknownVolume(t *testing.T) {
+	t.Parallel()
+	h := newDupScanRootEnv(t)
+	if _, _, err := h.dupScanRootFor("nope", "alice", ""); !errors.Is(err, errDupVolumeNotFound) {
+		t.Fatalf("未知卷应返回 errDupVolumeNotFound，got %v", err)
 	}
 }

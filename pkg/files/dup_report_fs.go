@@ -36,8 +36,17 @@ import (
 type ScanFSOptions struct {
 	// FS 是卷的用户面视图（`VolumeView(name, ViewUser)` 或 LocalFS）。必须非 nil。
 	FS syncpkg.FS
-	// Root 是扫描起点（卷内键，如 `user/<subdir>`）。
+	// Root 是扫描起点，必须是**卷 FS 的键**（含 owner 前缀，形如 `<owner>/user/<subdir>`）。
+	//
+	// 为什么不能直接传 `user/<subdir>`：外部卷的 FS 键空间是 `<owner>/<bucket>/<path>`
+	// （见 `volume.Location.FSPath`），`user/...` 在 FS 上**不存在** ⇒ ListDir 返回
+	// ErrNotExist。若把它当「空目录」吞掉，就会得到 `scanned_files=0` 的**假成功**
+	// （WSL 真实 baidu 卷实测踩到）。调用方必须经 `Volume.ResolveUserLocation(owner, subdir).FSPath()`
+	// 解析（与 du/stat 同一入口）。
 	Root string
+	// RelPrefix 是写进 DupRef.Rel 时要剥掉的键前缀（通常是 `<owner>/`），
+	// 使报告里的路径仍是用户可见形态（`user/<subdir>/...`）。
+	RelPrefix string
 	// Volume 是引用里记录的卷名（只用于报告回显）。
 	Volume string
 	// MaxFiles 是文件数上限（<=0 ⇒ 不限）。达到上限即停止并置 `Truncated=true`。
@@ -70,14 +79,15 @@ func ScanFS(ctx context.Context, opts ScanFSOptions) (*Report, error) {
 	}
 
 	s := &dupFSScan{
-		fs:       opts.FS,
-		volume:   opts.Volume,
-		maxFiles: opts.MaxFiles,
-		rep:      &Report{Groups: []DupGroup{}},
-		groups:   map[string]*DupGroup{},
+		fs:        opts.FS,
+		volume:    opts.Volume,
+		relPrefix: opts.RelPrefix,
+		maxFiles:  opts.MaxFiles,
+		rep:       &Report{Groups: []DupGroup{}},
+		groups:    map[string]*DupGroup{},
 	}
-	if err := s.walk(ctx, root); err != nil {
-		// ctx 取消/超时 ⇒ 已扫部分有效（与 Root 版同语义）。
+	if err := s.walkRoot(ctx, root); err != nil {
+		// ctx 取消/超时 ⇒ 已扫部分有效（与 Root 版同语义）；文件数上限同理。
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, errDupScanFileLimit) {
 			s.rep.Truncated = true
@@ -98,14 +108,48 @@ var errDupScanFileLimit = errors.New("duplicate scan: 达到文件数上限")
 // **不持有 ctx**（containedctx 门禁）：ctx 是"调用作用域"而非扫描器的状态，
 // 每个方法显式收 ctx 参数，语义更清楚、也不会出现"用错 ctx"的隐患。
 type dupFSScan struct {
-	fs       syncpkg.FS
-	volume   string
-	maxFiles int
-	rep      *Report
-	groups   map[string]*DupGroup
+	fs        syncpkg.FS
+	volume    string
+	relPrefix string
+	maxFiles  int
+	rep       *Report
+	groups    map[string]*DupGroup
 }
 
-// walk 递归一个目录层。目录不存在 ⇒ 空（与 Root 版一致，不报错）。
+// walkRoot 处理扫描**根**：根不存在必须**报错**（不能当空目录）。
+//
+// 这是对上面 Root 注释那个静默错误的直接修复：根路径算错时，
+// 「当空目录」会产出 `scanned_files=0` 的假成功；fail-closed 才能暴露键空间错误。
+func (s *dupFSScan) walkRoot(ctx context.Context, root string) error {
+	// **必须用 Stat 探测，不能用 ListDir**：`SecretdataFS.ListDir` 对不存在的目录返回
+	// **空切片 + nil**（内存索引里没有就是空），LocalFS 才返回 ErrNotExist ⇒ 用 ListDir
+	// 探测会在加密卷上把「路径算错」判成「空目录」，正是要防的假成功形态
+	// （WSL 真实 baidu 卷实测：`subdir=nonexistent-dir` 返回 200 + scanned_files=0）。
+	//
+	// Stat 的两种「不存在」形态都要处理：错误（LocalFS/baidupcs）与 (nil, nil)
+	// （SecretdataFS 的内存索引）。
+	ent, err := s.fs.Stat(ctx, root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrDupRootMissing, root)
+		}
+		return err
+	}
+	if ent == nil {
+		return fmt.Errorf("%w: %s", ErrDupRootMissing, root)
+	}
+	if !ent.IsDir {
+		return fmt.Errorf("%w: %s（不是目录）", ErrDupRootMissing, root)
+	}
+	return s.walk(ctx, root)
+}
+
+// ErrDupRootMissing 是扫描根在卷 FS 上不存在的哨兵（handler 映射 404）。
+//
+// 导出是因为跨包（server 层）要 errors.Is 判它映射状态码。
+var ErrDupRootMissing = errors.New("扫描起点在卷上不存在")
+
+// walk 递归一个目录层。**子目录**不存在 ⇒ 空（子项在列举与递归之间被删属正常竞态）。
 func (s *dupFSScan) walk(ctx context.Context, dir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -166,7 +210,11 @@ func (s *dupFSScan) scanFile(ctx context.Context, p string, e syncpkg.Entry) err
 // addRef 把引用加入组。Rel 用**卷内键去掉 user/ 前缀**（与 Root 版一致：Root 版的
 // rel 起点是 Root，故其 Rel 也带 user/ 前缀——两者必须同形态，否则 ledger/scan 对不上）。
 func (s *dupFSScan) addRef(g *DupGroup, p string, mtime int64) {
-	g.Refs = append(g.Refs, DupRef{Volume: s.volume, Rel: p, ModTime: mtime})
+	rel := p
+	if s.relPrefix != "" {
+		rel = strings.TrimPrefix(rel, s.relPrefix)
+	}
+	g.Refs = append(g.Refs, DupRef{Volume: s.volume, Rel: rel, ModTime: mtime})
 }
 
 // checksumOf 返回文件内容校验和：优先远端已给出的 sha256（零下载），否则流式算。
