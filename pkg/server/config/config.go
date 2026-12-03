@@ -104,7 +104,13 @@ type OIDCConfig struct {
 	RedirectURL string `yaml:"redirect_url" mapstructure:"redirect_url"`
 	// ClaimOwner 是映射 owner 的 claim（默认 email，回退 sub）。
 	ClaimOwner string `yaml:"claim_owner" mapstructure:"claim_owner"`
-	// AutoProvision 首次登录自动建本地凭据（默认 true；false = 仅映射既有 owner）。
+	// AutoProvision 声明「首次登录自动建本地凭据」的**意图**——**预留（未接线，2026-12 核对）**：
+	// 值会传进 `oidcldap.OIDCAuthenticator.autoProvision`，但 OIDC 回调**从不读取**它，
+	// 也不存在建凭据的实现（该认证器没有 credential store 依赖）⇒ 当前行为恒为
+	// 「仅映射既有 owner」，与字段值无关。真实默认值 = 零值 false。
+	//
+	// 启用该能力需单独 PR：为认证器注入凭据存储 + 首次登录建条目 + 安全评审
+	// （自动建凭据意味着任何能通过 OIDC 认证者即获得文件系统访问权）。
 	AutoProvision bool `yaml:"auto_provision" mapstructure:"auto_provision"`
 }
 
