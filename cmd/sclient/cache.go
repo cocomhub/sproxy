@@ -63,6 +63,9 @@ func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comman
 若解析器已装配，聚合行的 logical_volume 会是与物理卷不同的 wrapper 卷名。
 
 使用示例:
+  sclient cache pools                             # 列出池（含配置回显与「重启是否恢复」）
+  sclient cache pool-create <name> --path <abs> --max-mib 512   # 建池（持久化，重启自动恢复）
+  sclient cache pool-delete <name> --yes          # 删池（YAML 声明的会被拒绝）
   sclient cache files mydisk-cipher              # 按原始文件聚合列表
   sclient cache files mydisk-cipher --json        # 原始 JSON（脚本用）
   sclient cache files mydisk-cipher --limit 500
@@ -73,6 +76,9 @@ func NewCmdCache(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comman
 	cmd.AddCommand(newCmdCachePurge(factory, ios))
 	cmd.AddCommand(newCmdCacheEntries(factory, ios))
 	cmd.AddCommand(newCmdCacheDoctor(factory, ios))
+	cmd.AddCommand(newCmdCachePools(factory, ios))
+	cmd.AddCommand(newCmdCachePoolCreate(factory, ios))
+	cmd.AddCommand(newCmdCachePoolDelete(factory, ios))
 	return cmd
 }
 

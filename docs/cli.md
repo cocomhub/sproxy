@@ -478,6 +478,32 @@ sclient cache purge baidu --yes --force        # 连 awaiting_upload（唯一副
 「文件至少多大」（满窗证明不了更长的部分）⇒ 该行大小与覆盖率都带 `≥` 前缀
 （服务端字段 `size_lower_bound: true`）。此时覆盖率是**高估**，不要据此判断缓存是否完整。
 
+### cache pools / pool-create / pool-delete（隐藏运维命令）
+
+缓存池的**管理面**，与 Web UI 控制台「缓存池」分区能力对等（此前只能手写签名 curl）。
+
+```bash
+# 列出池：用量/条目/命中率 + 声明配置回显 + 「重启后是否还在」
+sclient cache pools
+sclient cache pools --json
+
+# 建池：立即生效，并持久化到 <storage_root>/meta/cache-pools.ui.yaml ⇒ 重启自动恢复
+sclient cache pool-create mydisk-cipher --path /var/cache/sproxy --max-mib 512 \
+  --action nocache --match '^s/' --part window
+sclient cache pool-create big --path /data/c1 --path /data/c2 --max-mib 0   # 多盘 / 动态盘
+
+# 删池：只摘除声明与本地缓存文件，远端不受影响
+sclient cache pool-delete mydisk-cipher --yes
+```
+
+判读要点：
+- `persisted=ui` ⇒ 由 CLI/Web UI 创建，**重启自动恢复**，可经 `pool-delete` 删除；
+- `persisted=yaml` ⇒ 配置文件 `cache_pools` 声明，只能改配置文件（API/CLI 删除会被 403 拒绝）；
+- 删除守卫（服务端 fail-closed，命令不新增放行）：仍被卷 `extra.cache.pool` 引用 ⇒ 409；
+  池内有 `awaiting_upload` 唯一副本 ⇒ 409（先补传或用 `cache purge --force` 显式丢弃）；
+- `--path` 必须是绝对路径（`/x`、`C:\x`、`C:/x`、UNC `\srv\share`），且不得与
+  `storage_root` 或任何卷根重叠。
+
 ### cache doctor（隐藏运维命令）
 
 缓存盘**物理事实自检**（只读）。一次说清「盘上 vs 账本」：
