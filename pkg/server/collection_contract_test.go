@@ -1,0 +1,88 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// collection_contract_test.go —— **列表类响应的空集合契约**（`[]` 而不是 `null`）。
+//
+// 背景（2026-12-03 独立端口部署实测，空存储目录）：空实例上逐个打列表端点，抓到 7 处
+// `"<key>": null`：
+//
+//	/api/files            {"files":null}          ← 卷视图归并列表为 nil（回落路径有归一）
+//	/api/trash            {"entries":null}
+//	/api/volumes/user     {"volumes":null}
+//	/api/secrets          {"secrets":null}
+//	/api/cloud/tasks      {"tasks":null}
+//	/api/cloud/groups     {"groups":null}
+//	/api/sync/conflicts   {"conflicts":null}
+//
+// 为什么既有用例全绿：夹具里**永远有数据**，或者走了错误分支（提前返回 `[]`）。
+// 这个用例的做法就是「空实例 + 逐个列表端点 + 断言 key 是数组」——与部署实测同口径。
+//
+// 维护约定：**新增列表端点时把 {path, key} 加进下表**（这是唯一需要人工维护的地方，
+// 但它把「空集合序列化成 null」这个类别挡在 CI 里）。
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/netutil"
+)
+
+// collectionEndpoints 是「响应里必须有数组字段」的端点清单。
+var collectionEndpoints = []struct {
+	path string
+	key  string
+}{
+	{path: "/api/files", key: "files"},
+	{path: "/api/files?subdir=", key: "files"},
+	{path: "/api/files/search?q=zzz-no-such-file", key: "files"},
+	{path: "/api/trash", key: "entries"},
+	{path: "/api/volumes/user", key: "volumes"},
+	{path: "/api/secrets", key: "secrets"},
+	{path: "/api/cloud/tasks", key: "tasks"},
+	{path: "/api/cloud/groups", key: "groups"},
+	{path: "/api/sync/tasks", key: "tasks"},
+	{path: "/api/sync/conflicts", key: "conflicts"},
+	{path: "/api/cache/pools", key: "pools"},
+	{path: "/api/dedup/report?mode=ledger", key: "groups"},
+}
+
+// TestCollectionEndpoints_EmptyIsArrayNotNull 在**空实例**上逐个打列表端点。
+func TestCollectionEndpoints_EmptyIsArrayNotNull(t *testing.T) {
+	t.Parallel()
+	base, _ := newTestServerWithAllRoutes(t, nil)
+	cl := &http.Client{Transport: netutil.IsolatedTransport()}
+	for _, c := range collectionEndpoints {
+		t.Run(c.path, func(t *testing.T) {
+			resp, err := cl.Get(base + c.path)
+			if err != nil {
+				t.Fatalf("GET %s: %v", c.path, err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			raw, _ := io.ReadAll(resp.Body)
+			body := strings.TrimSpace(string(raw))
+			// 只断言 2xx：其它状态码（403/404/501）说明该能力未装配，不属本契约范围。
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				t.Skipf("HTTP %d（能力未装配/不适用）: %s", resp.StatusCode, body)
+			}
+			if strings.Contains(body, `"`+c.key+`":null`) {
+				t.Fatalf("%s 的 %q 被序列化成 null（契约要求 []）：%s", c.path, c.key, body)
+			}
+			var m map[string]json.RawMessage
+			if uerr := json.Unmarshal(raw, &m); uerr != nil {
+				t.Fatalf("%s 响应不是 JSON 对象: %v (%s)", c.path, uerr, body)
+			}
+			field, ok := m[c.key]
+			if !ok {
+				t.Fatalf("%s 响应缺少字段 %q：%s", c.path, c.key, body)
+			}
+			if len(field) == 0 || field[0] != '[' {
+				t.Fatalf("%s 的 %q 不是数组（got %s）：%s", c.path, c.key, field, body)
+			}
+		})
+	}
+}

@@ -392,6 +392,9 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 			tasks[i].Actions = cloud.PlanTaskActions(tasks[i])
 		}
 	}
+	if tasks == nil {
+		tasks = []*cloud.CloudTask{} // 空集合是 `[]`，不是 `null`
+	}
 	s.writeJSON(w, map[string]any{"tasks": tasks, "total": total}, http.StatusOK)
 }
 

@@ -263,6 +263,9 @@ func (h *Handlers) listSecretsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "secrets 列表失败", http.StatusInternalServerError)
 		return
 	}
+	if names == nil {
+		names = []string{} // 空集合是 `[]`，不是 `null`
+	}
 	sendJSONResponse(w, secretsListResponse{Secrets: names}, http.StatusOK)
 }
 

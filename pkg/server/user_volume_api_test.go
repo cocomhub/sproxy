@@ -683,3 +683,29 @@ func TestUserVolumeAPI_Create_EnclosureTypeRejected(t *testing.T) {
 		t.Fatalf("被拒的卷不应落盘: v=%v err=%v", v, err)
 	}
 }
+
+// TestListUserVolumes_EmptyIsEmptyArrayNotNull 钉住空用户卷列表的 JSON 形状。
+//
+// 背景（2026-12-03 独立端口部署实测）：全新实例上 `GET /api/volumes/user` 返回
+// `{"volumes":null}`。根因：`UserVolumeStore.ListByOwner` 在**目录不存在**时返回 `nil, nil`
+// （部署首启正是这个状态），而 handler 直接序列化。
+//
+// 为什么进程内端到端用例抓不到：`TestCollectionEndpoints_EmptyIsArrayNotNull` 的夹具里
+// 该目录已被创建 ⇒ `make([]UserVolume, 0, n)` 非 nil，恒绿。这里直接构造**空目录** store。
+func TestListUserVolumes_EmptyIsEmptyArrayNotNull(t *testing.T) {
+	t.Parallel()
+	h := &Handlers{userVolumes: NewUserVolumeStore(t.TempDir())}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)
+	h.listUserVolumesHandler(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("状态 = %d，want 200: %s", rr.Code, rr.Body.String())
+	}
+	body := strings.TrimSpace(rr.Body.String())
+	if strings.Contains(body, `"volumes":null`) {
+		t.Fatalf("空用户卷被序列化成 null（契约要求 []）：%s", body)
+	}
+	if body != `{"volumes":[]}` {
+		t.Fatalf("body 应为 {\"volumes\":[]}，got %s", body)
+	}
+}

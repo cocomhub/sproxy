@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,5 +180,43 @@ func TestSyncConflicts_NotConfigured(t *testing.T) {
 	code, body := doSyncJSON(t, "GET", base+"/api/sync/conflicts", "")
 	if code != http.StatusBadRequest {
 		t.Fatalf("未装配应 400, got %d: %s", code, body)
+	}
+}
+
+// TestSyncConflicts_EmptyIsEmptyArrayNotNull 钉住空冲突列表的 JSON 形状。
+//
+// 背景（2026-12-03 独立端口部署实测）：空索引时 `GET /api/sync/conflicts` 返回
+// `{"conflicts":null,"success":true}` —— 与其它列表端点同一条契约（空集合是 `[]`）。
+// 为什么必须单独一条用例：`TestCollectionEndpoints_EmptyIsArrayNotNull` 在进程内夹具里
+// 打到这个端点时 sync 未装配（400），会被跳过 ⇒ 这条修复否则没有锁。
+func TestSyncConflicts_EmptyIsEmptyArrayNotNull(t *testing.T) {
+	t.Parallel()
+	srv := emptyRemote(t)
+	h, base := newSyncTestEnv(t, srv.URL, nil)
+	idx, err := syncmgr.NewConflictIndex(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewConflictIndex: %v", err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	h.SetConflictIndex(idx)
+
+	code, body := doSyncJSON(t, "GET", base+"/api/sync/conflicts", "")
+	if code != http.StatusOK {
+		t.Fatalf("list = %d, want 200: %s", code, body)
+	}
+	if strings.Contains(string(body), `"conflicts":null`) {
+		t.Fatalf("空冲突列表被序列化成 null（契约要求 []）：%s", body)
+	}
+	var resp struct {
+		Conflicts []*syncmgr.ConflictItem `json:"conflicts"`
+	}
+	if uerr := json.Unmarshal(body, &resp); uerr != nil {
+		t.Fatalf("解析: %v, body=%s", uerr, body)
+	}
+	if resp.Conflicts == nil {
+		t.Fatalf("conflicts 字段为 null（应为 []）: %s", body)
+	}
+	if len(resp.Conflicts) != 0 {
+		t.Fatalf("空索引应 0 条, got %d", len(resp.Conflicts))
 	}
 }
