@@ -45,7 +45,7 @@ func TestCommitBelowReserveWakesWaiter(t *testing.T) {
 
 	// 让等待者先入队（避免「先 commit 后入队」走了非等待路径而假绿）：
 	// 入队点由 WaitReserve 内部的 waitMu 顺序决定，这里以短轮询确认队列出现等待者。
-	waitUntil(t, 20000, func() bool { return pool.WaitStats().Waiting > 0 })
+	waitUntil(t, 5*time.Second, func() bool { return pool.WaitStats().Waiting > 0 })
 
 	// **提交实际 10 字节**（远小于预留 100）⇒ 释放 90 字节可用额度。
 	held.Commit(10)
@@ -85,7 +85,7 @@ func TestReleaseReserveWakesWaiter(t *testing.T) {
 		}
 		acquired <- werr
 	}()
-	waitUntil(t, 20000, func() bool { return pool.WaitStats().Waiting > 0 })
+	waitUntil(t, 5*time.Second, func() bool { return pool.WaitStats().Waiting > 0 })
 
 	held.Release()
 
@@ -126,13 +126,20 @@ func TestWaitTimeoutErrorKindPreserved(t *testing.T) {
 }
 
 // waitUntil 自旋等待条件成立（用 runtime.Gosched 让出，避免固定 sleep —— 仓库棘轮只减不增）。
-func waitUntil(t *testing.T, maxIter int, cond func() bool) {
+// waitUntil 轮询到条件成立或超时（**按墙钟上界**，不按迭代次数）。
+//
+// 为什么不能按次数（2026-12-03 CI 实测）：原先写死 `20000` 次自旋，在负载高的 runner
+// （`+Vault` job）上可以把 2 万次 `runtime.Gosched()` 跑完，而等待者 goroutine **还没被调度**
+// ⇒ 前置条件「队列里有等待者」永远不成立 ⇒ 用例红且与产品逻辑无关。
+// 墙钟上界 + 每轮让出（`runtime.Gosched()`，不用 sleep）既能覆盖慢机，也不会白等。
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
-	for range maxIter {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
 		runtime.Gosched()
 	}
-	t.Fatal("自旋等待超时（前置条件未成立）")
+	t.Fatalf("自旋等待超时（%s 内前置条件未成立）", timeout)
 }
