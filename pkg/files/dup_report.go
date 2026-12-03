@@ -141,7 +141,10 @@ func ScanVolume(ctx context.Context, _ any, opts ScanOptions) (*Report, error) {
 		if err := validateDupSubdir(opts.Subdir); err != nil {
 			return nil, fmt.Errorf("duplicate scan: 子目录非法: %w", err)
 		}
-		userRoot = filepath.ToSlash(filepath.Join("user", opts.Subdir))
+		// 归一必须走 DupSubdirToRoot（**显式** ReplaceAll 反斜杠），不能用
+		// `filepath.ToSlash`：它在 Linux 是空操作 ⇒ Windows 客户端传 `a\b` 时
+		// 扫到不存在的目录、报告「0 重复」却不报错（CI 上实测过）。
+		userRoot = DupSubdirToRoot(opts.Subdir)
 	}
 	groups := map[string]*DupGroup{}
 	if err := dupWalkDir(ctx, root, opts.Volume, userRoot, rep, groups); err != nil {

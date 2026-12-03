@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"os"
 	pathpkg "path"
-	"path/filepath"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -212,9 +211,15 @@ func joinDupPath(dir, name string) string {
 // DupSubdirToRoot 把用户可见子目录转成扫描起点（卷内键）：`""` ⇒ `user`，`a/b` ⇒ `user/a/b`。
 //
 // 与 `ScanVolume` 的 Subdir 归一保持同一条规则（两处必须一致，否则 scan 的
-// `subdir` 参数在外部卷上会扫错目录）。`filepath.ToSlash` 兼容 Windows 传入的反斜杠。
+// `subdir` 参数在外部卷上会扫错目录）。
+//
+// **分隔符必须显式归一，不能靠 `filepath.ToSlash`**：它在 Linux 上是空操作（只把 `\`
+// 转 `/` 的实现仅存在于 Windows 构建），而卷内键空间恒为正斜杠、Windows 客户端会传
+// 反斜杠。实测：CI（Linux）上 `DupSubdirToRoot("a")` 返回 `user/a` ⇒ 扫描到不存在的
+// 目录 ⇒ 报告「0 重复」却不报错（本地 Windows 通过、CI 红，是最典型的跨平台漏测）。
 func DupSubdirToRoot(subdir string) string {
-	clean := filepath.ToSlash(strings.Trim(strings.TrimSpace(subdir), "/"))
+	clean := pathpkg.Clean("/" + strings.ReplaceAll(strings.TrimSpace(subdir), "\\", "/"))
+	clean = strings.Trim(clean, "/")
 	if clean == "" || clean == "." {
 		return "user"
 	}
