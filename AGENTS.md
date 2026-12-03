@@ -17,6 +17,18 @@
 
 > 历史：早期版本曾包含 `/{host}/{filepath...}` HTTPS 透明转发与 `/bandwidth` 端点，已于重构移除，定位收敛为文件服务 + 隧道。
 
+## 前端（v2）能力矩阵
+
+> **`web/static/v2/` 有独立的能力表**：`docs/webui-capabilities.md`（同构于下文的后端能力矩阵）。
+> 改动 Web UI 前**先查那张表**：最新请求胜出（`latest.js`）/ 防重复提交（`inflight.js`）/
+> 数量三态（`count.js`）/ 空态门控（`dom.emptyGate`）/ 错误文案（`error-text.js`）/
+> 中英切换（`i18n.js`）/ 模态与焦点陷阱（`confirm.js` + `focus-trap.auto()`）/
+> 分页（`paging.js`）/ 轮询门控（`poll-gate.js`）等**都已有唯一实现**。
+>
+> 纪律同上：**缺能力就扩展那张表里的模块**（+ 补门禁），**不要在视图里另造一份**。
+> 已有门禁强制：`latest-usage-gate` / `i18n-coverage` / `css-class-gate` /
+> `error-impl-single` / `util-layer`（`make web-test` 全跑）。
+
 ## 能力矩阵与收敛原则（**写代码前先查表**）
 
 > 目标：**不要重复实现已有能力**。新增需求先查本表；表里没有、但形态相近的，在**既有能力包**
@@ -70,10 +82,39 @@
 | S3 兼容网关（SigV4/对象/multipart） | `pkg/server/s3` | `s3.New(Deps)` / `Service.Handler` | **server 作用域**；依赖经 `s3.Deps` 注入（`MetaPolicy` 窄接口），不反向依赖装配层 |
 | 周期任务调度 | `pkg/server/scheduler` | `Scheduler.Register/Start/Stop`、`Task` | **server 作用域**（零 pkg/* 依赖，L0）；任务注册内容留在装配层 |
 | 通知中心（规则路由/去抖/重试/渠道/feed 渲染） | `pkg/server/notify` | `NotifyCenter.Dispatch` / `NewFromConfig` / `History` | **server 作用域**；只接受 `notify.Event`（装配层在 RecordAudit 做字段映射） |
+| 批量校验（逐项表达 + 允许后端自愈） | `pkg/sync` | 可选 `BatchVerifier.VerifyMany` + `AssertBatchVerifier`；判定用 `AllVerified` | **逐项**表达结果（不得因单项不可见返回整体错误）；out-of-band 写入后调用方须 `VerifyMany` 批量确认 |
+| 秒传刷新远端摘要（零传输自愈） | `pkg/sync` | 可选 `RapidRefresher.RapidRefresh` + `AssertRapidRefresher` | 外部卷 md5 不可靠时**首选**手段（比重传快几个数量级）；未命中 ⇒ 调用方回落重传 |
+| 轻量摘要读取（避开冷结构 meta） | `pkg/files/meta` | 可选 `ChecksumProvider.ChecksumAndSize` + `AssertChecksumProvider` | 只有 `TotalSHA256`+`Size` 需求的热路径（如 `ExternalStat`）用它；未知时报错不伪装成功；未实现 ⇒ 回落 `Provider.FileMeta` |
+| 按内容摘要反查路径 | `pkg/sync` | 可选 `ContentLocator.LookupByChecksum` + `AssertContentLocator` | 只读索引/meta，**不得**为此下载内容；未实现 ⇒ `Assert` 返回 nil（调用方按「不支持」处理，**不得**当「无命中」） |
+| 目录 meta 陈旧清理 | `pkg/sync` | 可选 `DirMetaCleaner.CleanupStaleDirMeta` + `AssertDirMetaCleaner` | **幂等**（无残留 ⇒ `(0,nil)`，可重复执行）；只删本卷目录 meta，不读写用户内容 |
+| 带 md5 的目录列举 | `pkg/sync` | 可选 `MD5Lister.ListDirWithMD5` + `AssertMD5Lister` | 一次 `ls -l` 拿到 md5+可靠性（同目录实测快约 95 倍）；`Size` 是**近似值**，要精确走 `ListDir`；`MD5Unreliable` 的摘要**不得**当权威 |
+| 目录名枚举（不含 size） | `pkg/sync` | 可选 `NameLister.ListDirNames` + `AssertNameLister` | 外部卷逐条补精确 size 会触发网盘限流 ⇒ 只需 Name/IsDir 时用它 |
+| 元数据只读审计 | `pkg/sync` | 可选 `MetaAuditor.AuditMeta` + `AssertMetaAuditor` | 只读审计卷 meta 层；**所有透明包装器必须转发**（已纳入 `DecoratorCapabilities`） |
+| 孤儿块审计（清理前出清单） | `pkg/sync` | 可选 `OrphanAuditor.OrphanChunks` + `AssertOrphanAuditor` | 出**清单供人工评审**（不是 GC）；必须转发（R21/R24），未实现 ⇒ 按「不支持」处理 |
+| 源文件 stat（跳过改写层） | `pkg/sync` | 可选 `SourceStatter.SourceStat` + `AssertSourceStatter` | 取装饰链**最外层**能力（不是 `Innermost`）；不可用 ⇒ 回落普通 `Stat`（fail-open） |
+| meta 预热（外部卷） | `pkg/volume/secretdata` | 可选 `MetaPrewarmer.StartMetaPrewarm` + `AssertMetaPrewarmer` | 只对**外部卷**预热（本地卷是纯开销）；`disable_meta_prewarm` 默认 false=启用 |
+| 不可靠 md5 对账（外部后端） | `pkg/volume/ext/baidupcs` | `ReconcileCapable`：`ScanUnreliableMD5`/`PendingReconcile`/`RetryBlobMD5Reconcile`/`RemovePendingReconcile` | 对账「内容已在云端但 md5 未收敛」；`RepairUnreliableMD5` 枚举走 `ListWithMD5`（20+ 分钟 → 8.5 分钟） |
+| staging 配额回填（事后注入） | `pkg/volume/ext/baidupcs` | `StagingQuotaSettable.SetStagingQuota` | 必须在 `RegisterRoutes` **之后**注入（卷装配期拿不到 tracker）；按卷级专用作用域分账 |
 | 真实存储审查（逻辑 ↔ 物理落点） | `pkg/volume` + 各卷实现 | `StorageInspector`（`Trace` / `Explain`）+ `TreeInspector`（`TraceTree` 递归树）+ `AssertStorageInspector` | **布局事实只由卷提供**；只解 meta 不读内容、只读不修复；未实现 ⇒ 501/明确报错（**禁止空结果**） |
 | 服务端配置 schema / 校验 / 默认值 | `pkg/server/config` | `Config` / `Default` / `SetDefaults` / `Validate` / `LoadFromProvider` | **server 作用域**（仅 sproxy 服务端）；`pkg/server/config_alias.go` 是迁移期兼容层（新代码直接 import 本包） |
 | 凭据存储与主密钥解析 | `pkg/server/credentials` | `BootstrapServerCredentials` / `ResolveCredentialMasterKey` / `BestCredential` / `BestFirstCredential` | **server 作用域**；边界＝**快照 store（StateStore 后端/双读单写/静态加密包装）+ 主密钥与 Vault token 来源解析 + Ring 凭据选取**。启动编排（`bootstrapCredentials`/`SelfCredential`/凭据轮换循环）仍留装配层；不反向依赖 `pkg/server`（R6） |
 | 远程卷本地内容缓存（缓存池 + 写穿 + local_only 补传 + staging provider） | `pkg/volume/cache` | `Open`/`Pool`、`NewCachedFS`、`PurgePrefix`、`RecoverManager`、`NewStagingProvider`、`Pool.StartVerify` | **Global 能力包（无服务端依赖；当前由服务端装配消费，sclient/sproxy-mcp 尚未导入；作用域例外的显式理由：池/窗口/条目内存状态与 `pkg/sync` 的 FS 装饰器契约紧耦合，且不含任何服务端装配态，故留在 `pkg/` 而非 `pkg/server/`）**；池 = 多块本地目录 + 水位/LRU/状态快照（`<storage_root>/meta/cache/<pool>.json`，非 WAL）；`CachedFS` 是 `sync.FS` 装饰器，装配点在 `capacity.WrapStorageVolume` **内部**（`SetFSDecorator`），4 个卷入口零改动继承；缓存只加速内容（list/元数据缓存仍归 `pkg/volumestate`，R40）；故障 fail-open，`local_only` 永不淘汰、只能补传或 force purge。配置/API/迁移见 `docs/config.md`、`docs/api.md`、`docs/secret-volume.md` §3.11 |
+
+### ★ 能力矩阵维护硬规则（用户明示 2026-12-03）
+
+1. **能力矩阵必须实时准确，不得过时**：新增/修改/删除任何**通用基础能力**
+   （`pkg/sync` 可选能力接口、`pkg/volume` 卷能力、`pkg/server/<x>` 能力包、
+   `internal/<x>` 横切实现…）**必须在同一个 PR 内**同步更新本节表格与
+   `docs/webui-capabilities.md`（前端侧）；**不允许**"先合代码、文档下次再说"。
+2. **判据**：若 PR 里出现了新的 `type X interface`（能力接口）、新的 `AssertX(` 查询助手、
+   新的 `pkg/server/<x>` 包、或删改了上述任一项的语义 —— **就必须有矩阵 diff**。
+3. **门禁强制（不靠记性）**：`internal/archcheck/capability_index_gate_test.go`
+   会**扫描代码**并与本表格比对：
+   - 带 `Assert*` 查询助手的**能力接口**必须在本表格登记（否则红灯）；
+   - 表格里登记为 `pkg/**` 的提供方路径必须真实存在（防表漂移）；
+   - 表格登记的能力接口若已从代码删除，也必须同步删表项（否则红灯）。
+4. **语义变更也要写**：能力语义/契约变化（如「未实现 ⇒ 返回 nil 而非空结果」）必须更新
+   「约定 / 用法」列 —— 那一列是**给下一个人看的判断依据**，过时比缺失更危险。
 
 ### 收敛原则（必须遵守）
 
