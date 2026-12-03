@@ -23,8 +23,6 @@ package files
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -325,8 +323,10 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	}
 	// checksum 计算与底层写入解耦（修复 #763 回归）：外部卷无原子写，需写后比对 SHA-256。
 	// 可 seek 源会被独立一遍读满算 checksum，再原（可 seek）源交给 sink（见 feedChecksumRewindable）。
-	hasher := sha256.New()
-	passSrc, ferr := feedChecksumRewindable(a.src, hasher)
+	// **三摘要一次流过**：sha256（本仓权威）+ md5（baidupcs ETag 判据）+ 逐 4 MiB 块 md5
+	// （大对象 block_list 对账）。只算 sha256 时写后校验在 baidupcs 上只能比大小。
+	dg := syncpkg.NewWriteDigest()
+	passSrc, ferr := feedChecksumRewindable(a.src, dg.Writer())
 	if ferr != nil {
 		a.route.Release()
 		return WriteFileResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
@@ -338,7 +338,8 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", a.remotePath)
 		return WriteFileResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
 	}
-	serverChecksum := hex.EncodeToString(hasher.Sum(nil))
+	shaHex, md5Hex, blockMD5s, _ := dg.Result()
+	serverChecksum := shaHex
 	if serverChecksum != a.input.ExpectedChecksum {
 		_ = a.route.Sink.Remove(ctx, a.rel)
 		a.route.Release()
@@ -350,7 +351,7 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	// md5/block_list、可信卷 sidecar）时校验目标；不符 ⇒ 删目标 + 失败。
 	// 「无法低成本校验」（无能力/超 32 MiB）不算失败。
 	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(a.route.Sink), a.rel,
-		serverChecksum, a.input.ClientSize, logger); verr != nil {
+		writeDigest{SHA256: serverChecksum, MD5: md5Hex, BlockMD5s: blockMD5s, Size: a.input.ClientSize}, logger); verr != nil {
 		_ = a.route.Sink.Remove(ctx, a.rel)
 		a.route.Release()
 		logger.ErrorContext(ctx, "外部卷写后校验失败（已删除目标）", "rel", a.rel, "error", verr.Error())

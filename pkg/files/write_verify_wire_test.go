@@ -15,6 +15,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -128,7 +129,10 @@ func TestAttemptExternalTransfer_VerifyMismatchFailsAndRemoves(t *testing.T) {
 		FileChecksum: hex.EncodeToString(sum[:]),
 	}
 	svc := newDirsEnv(t).svc
-	err := svc.attemptExternalTransfer(context.Background(), session, "user/a.bin", staging, sink)
+	sum2 := sha256.Sum256(payload)
+	md5sum := md5.Sum(payload) //nolint:gosec // 测试向量
+	err := svc.attemptExternalTransfer(context.Background(), session, "user/a.bin", staging, sink,
+		writeDigest{SHA256: hex.EncodeToString(sum2[:]), MD5: hex.EncodeToString(md5sum[:]), Size: int64(len(payload))})
 	if err == nil {
 		t.Fatal("目标内容与声明 checksum 不符 ⇒ 必须失败（否则坏数据被交付）")
 	}
