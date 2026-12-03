@@ -313,7 +313,9 @@ sclient mv <from> <to>
 - 重命名或移动远端文件
 - 先 `Stat(from)` 获取 checksum，再 `Rename(from, to, checksum)`
 - 目标父目录不存在时服务端自动创建
-- 目标已存在时返回错误
+- **目标已存在时返回 409**（绝不静默覆盖）
+- `-f`/`--force` 显式允许覆盖（Linux `mv -f` 直觉）：覆盖前服务端会清理目标上属于旧文件的
+  用户标签与历史版本（避免被新文件"继承"）；`checksum`/`meta` 随改名自然刷新
 
 ### stat
 

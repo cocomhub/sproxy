@@ -130,6 +130,8 @@ func (s *Service) Rename(w http.ResponseWriter, r *http.Request) {
 		To:               r.URL.Query().Get("to"),
 		ExpectedChecksum: r.Header.Get(headerFileChecksum),
 		ExplicitVol:      r.URL.Query().Get("volume"),
+		// Force 对应 `?force=true`（`mv -f`）。显式覆盖已存在目标，见 RenameFileInput.Force。
+		Force: r.URL.Query().Get("force") == "true",
 	})
 	if err != nil {
 		if he, ok := errors.AsType[*HTTPError](err); ok {

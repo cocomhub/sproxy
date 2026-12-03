@@ -823,6 +823,14 @@ type FileInfo struct {
 //
 // fromChecksum 通常通过先调用 Stat 获取；为空时方法报错。
 func (c *FileClient) Rename(ctx context.Context, from, to, fromChecksum string) error {
+	return c.RenameForce(ctx, from, to, fromChecksum, false)
+}
+
+// RenameForce 同 Rename，force=true 时显式允许**覆盖已存在的目标**（`mv -f` 语义）。
+//
+// 服务端在 force 下会先清理目标 rel 上属于旧文件的标签与版本目录（避免被新文件"继承"），
+// 再按 POSIX 替换语义完成改名。默认 false ⇒ 目标存在 409（绝不静默覆盖）。
+func (c *FileClient) RenameForce(ctx context.Context, from, to, fromChecksum string, force bool) error {
 	if from == "" || to == "" {
 		return fmt.Errorf("from / to 不能为空")
 	}
@@ -837,6 +845,9 @@ func (c *FileClient) Rename(ctx context.Context, from, to, fromChecksum string) 
 	}
 
 	renameQuery := url.Values{"from": {from}, "to": {to}}
+	if force {
+		renameQuery.Set("force", "true")
+	}
 	c.appendVolumeQuery(renameQuery)
 	urlPath := "/rename?" + renameQuery.Encode()
 	headers := make(http.Header)
