@@ -14,6 +14,14 @@
   };
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
   /** 写操作在途保护（唯一实现 v2/inflight.js）；未加载时退化为直接调用。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function inflightGuard(btn, fn) {
     return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
   }
@@ -482,8 +490,10 @@
 
   function loadTasks() {
     if (!el('v2-cs-tasks')) { return Promise.resolve(); }
+    var tok = latestToken('console:tasks');
     return api.json('GET', '/api/cloud/tasks?limit=200')
       .then(function (body) {
+             if (tok.stale()) { return; }
         tasks.all = (body && (body.tasks || body.items)) || [];
         tasks.selected = Object.create(null);
         renderTaskRows();
@@ -960,8 +970,10 @@
   function loadIssues() {
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
+    var tok = latestToken('console:issues');
     api.json('GET', '/api/issues?limit=100')
       .then(function (body) {
+      if (tok.stale()) { return; }
         issues.all = (body && body.items) || [];
         renderIssues(visibleIssues());
         overviewState.issues = issues.all.length;
@@ -1035,8 +1047,10 @@
 
   function load() {
     banner('', '');
+    var tok = latestToken('console:overview');
     api.json('GET', '/api/stats')
-      .then(function (s) { renderStats(s); loadTrend(); })
+      .then(function (s) {
+      if (tok.stale()) { return; } renderStats(s); loadTrend(); })
       .catch(function (e) {
         if (String(e.message || '').indexOf('尚未完成') !== -1 || String(e.message || '').indexOf('503') !== -1) {
           banner('warn', '存储统计尚未完成首次扫描，稍后刷新。');

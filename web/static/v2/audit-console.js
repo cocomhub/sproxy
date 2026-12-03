@@ -25,6 +25,14 @@
 
 
   /** 由过滤状态构造 query（空值省略；时间转 RFC3339）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function buildQuery(state, timeKey) {
     var s = state || {};
     var parts = [];
@@ -123,8 +131,11 @@
     loading = true;
     banner('');
     var q = buildQuery(readState());
+    var tok = latestToken('audit');
     api.json('GET', '/api/audit' + (q ? '?' + q : ''))
-      .then(function (body) { render(normalizeEvents(body)); })
+      .then(function (body) {
+      if (tok.stale()) { return; }
+      render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);
         // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。

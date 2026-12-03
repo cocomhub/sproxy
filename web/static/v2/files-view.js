@@ -27,6 +27,14 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 广播侧栏徽标（nav-badges.js 监听；未加载时静默）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function badge(route, count) {
     try {
       document.dispatchEvent(new CustomEvent('v2:badge', { detail: { route: route, count: count } }));
@@ -296,10 +304,11 @@
     state.loading = true;
     // 最新请求胜出：快速切换目录/卷/排序时，**先发出但后返回**的响应必须丢弃，
     // 否则屏幕显示旧目录内容而面包屑写着新目录（无任何提示的错配）。
-    var req = window.v2latest ? window.v2latest.track('files') : null;
+    // 唯一实现见 v2/latest.js（`latestToken` 统一入口）。
+    var tok = latestToken('files');
     (api ? api.json('GET', path) : Promise.reject(new Error('api 未装配')))
       .then(function (payload) {
-        if (req && req.stale()) { state.loading = false; return; }
+        if (tok.stale()) { state.loading = false; return; }
         var meta = f.parseListMeta(payload);
         var page = f.normalizeFiles(payload);
         state.total = meta.total;
@@ -314,7 +323,7 @@
         }
       })
       .catch(function (err) {
-        if (req && req.stale()) { return; }
+        if (tok.stale()) { return; }
         state.loading = false;
         if (count) { count.textContent = '—'; }
         badge('files', null);

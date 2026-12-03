@@ -14,6 +14,14 @@
   };
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function (e) { return (e && e.message) || ''; };
   /** 写操作在途保护（唯一实现 v2/inflight.js）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function inflightGuard(btn, fn) {
     return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
   }
@@ -167,8 +175,11 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    var tok = latestToken('volumes');
     return api.json('GET', '/api/volumes')
-      .then(function (body) { render(normalizeVolumes(body)); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             render(normalizeVolumes(body)); })
       .catch(function (e) {
         render([]);
         // 失败 ≠ 没有卷：隐藏空态（否则用户会以为卷都没了）。
@@ -230,8 +241,11 @@
 
   function loadQuota() {
     if (!api) { return Promise.resolve(); }
+    var tok = latestToken('volumes:quota');
     return api.json('GET', '/api/quota')
-      .then(function (body) { renderQuota(body); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             renderQuota(body); })
       .catch(function (e) {
         renderQuota({ volumes: [] });
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-qt-empty').unknown(); }
@@ -241,8 +255,11 @@
 
   function loadUser() {
     if (!api) { return Promise.resolve(); }
+    var tok = latestToken('volumes:user');
     return api.json('GET', '/api/volumes/user')
-      .then(function (body) { renderUserVolumes(normalizeUserVolumes(body)); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             renderUserVolumes(normalizeUserVolumes(body)); })
       .catch(function (e) {
         renderUserVolumes([]);
         // 失败 ≠ 没有：隐藏空态并就地报错（此前静默 `renderUserVolumes([])` ⇒
@@ -298,8 +315,11 @@
   function loadSecrets() {
     if (!api) { return Promise.resolve(); }
     secBanner('');
+    var tok = latestToken('volumes:secrets');
     return api.json('GET', '/api/secrets')
-      .then(function (body) { renderSecrets(normalizeSecrets(body)); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             renderSecrets(normalizeSecrets(body)); })
       .catch(function (e) {
         renderSecrets([]);
         // 同上：失败不能显示成「没有 secret」。

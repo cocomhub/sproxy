@@ -28,6 +28,14 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function banner(text, kind, tech) {
     if (window.v2banner) { window.v2banner.show(el('v2-nt-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-nt-state');
@@ -88,8 +96,11 @@
 
   function load(keepBanner) {
     if (!keepBanner) { banner(''); }
+    var tok = latestToken('notify');
     return api.json('GET', '/api/notify/history?limit=100')
-      .then(function (body) { render(normalizeEntries(body)); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             render(normalizeEntries(body)); })
       .catch(function (e) { render([]);
         // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-nt-empty').unknown(); } banner(errText(e, '通知读取'), 'warn', errTech(e)); });

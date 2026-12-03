@@ -26,6 +26,14 @@
 
 
   /** 当前卷筛选（空 = 全部）；跨重渲染保持（localStorage）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function currentVolume() {
     try { return localStorage.getItem(VOL_KEY) || ''; } catch (e) { return ''; }
   }
@@ -173,15 +181,15 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
-    // 最新请求胜出（切换卷筛选/连续刷新时丢弃过期响应）。
-    var req = window.v2latest ? window.v2latest.track('trash') : null;
+    // 最新请求胜出（切换卷筛选/连续刷新时丢弃过期响应）—— 统一走 v2/latest.js。
+    var tok = latestToken('trash');
     return api.json('GET', '/api/trash')
       .then(function (body) {
-        if (req && req.stale()) { return; }
+        if (tok.stale()) { return; }
         render(normalizeEntries(body));
       })
       .catch(function (e) {
-        if (req && req.stale()) { return; }
+        if (tok.stale()) { return; }
         render([]);
         // 失败 ≠ 空回收站：隐藏空态，避免「读取失败 + 暂无数据」矛盾并存。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-trash-empty-hint').unknown(); }
