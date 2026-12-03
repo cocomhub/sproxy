@@ -70,6 +70,12 @@ type VerifyWant struct {
 	Size int64
 	// Mode 决定无低成本能力时的行为（空 = VerifyIfCheap）。
 	Mode WriteVerifyMode
+	// OnJudge 可选：报告**实际使用的判据**（成功/未校验都调用；nil = 不报告）。
+	//
+	// 为什么需要（2026-12-03）：判据有三档（BatchVerifier / Provider / 整文件读回），
+	// 成功时旧实现完全静默 ⇒ 线上无法回答「这次上传比了 md5 还是只比了大小」。
+	// 历史上正是「日志说在校验、实际只比大小」的盲区，故把判据做成可观测信号。
+	OnJudge func(judge string)
 	// MaxCheapBytes 是「**低成本**校验」的尺寸上限（仅 VerifyIfCheap 生效；<=0 = 不限）。
 	//
 	// 为什么必须：`meta.Provider` 路径要**整文件读回**——secretdata 6 GiB 上传后再读一遍是
@@ -92,6 +98,7 @@ func VerifyAfterWrite(ctx context.Context, fs FS, rel string, want VerifyWant) e
 		mode = VerifyIfCheap
 	}
 	if mode == VerifyOff {
+		reportJudge(want, "未校验（显式关闭 VerifyOff）")
 		return nil
 	}
 	if fs == nil {
@@ -101,38 +108,64 @@ func VerifyAfterWrite(ctx context.Context, fs FS, rel string, want VerifyWant) e
 		return err
 	}
 	// ① 批量校验能力（零/低传输）：baidupcs 的 md5/block_list、secretdata 的逐块摘要。
-	if bv, ok := AssertBatchVerifier(fs); ok {
-		res := bv.VerifyMany(ctx, []VerifyItem{{
-			Key: rel, MD5: want.MD5, Size: want.Size, BlockMD5s: want.BlockMD5s,
-		}})
-		if len(res) == 1 {
-			switch res[0].State {
-			case VerifyOK:
-				return nil
-			case VerifyMismatch:
-				return fmt.Errorf("%w: %s（%s）", ErrWriteVerifyMismatch, rel, res[0].Reason)
-			case VerifyInvisible:
-				// 「不可见」不是内容错（远端元数据延迟），但也不能算通过。
-				return fmt.Errorf("%w: %s 写入后不可见（%s）", ErrWriteVerifyMismatch, rel, res[0].Reason)
-			}
-		}
-		// 结果长度不符 = 能力不可判定 ⇒ 继续走下一档。
+	if decided, err := verifyByBatch(ctx, fs, rel, want); decided {
+		return err
 	}
-	// ② sidecar 分块摘要（一次读回，逐块定位）。**成本护栏**：IfCheap 模式下超限直接
-	// 跳过（不读回），strict 忽略上限。
-	if mode == VerifyIfCheap && want.MaxCheapBytes > 0 && want.Size > want.MaxCheapBytes {
+	// ② sidecar 分块摘要（一次读回，逐块定位）。**成本护栏**：IfCheap 下超限跳过（不读回）。
+	if overCheapCap(mode, want) {
+		reportJudge(want, "未校验（超出低成本上限）")
 		return fmt.Errorf("%w: %s 大小 %d 超过低成本校验上限 %d", ErrNotVerified, rel, want.Size, want.MaxCheapBytes)
 	}
 	if err := verifyByProvider(ctx, fs, rel, want); err == nil {
+		reportJudge(want, "sidecar 分块摘要（meta.Provider）")
 		return nil
 	} else if !errors.Is(err, ErrNotVerified) {
 		return err
 	}
 	// ③ 无低成本能力：strict 才读回整文件。
 	if mode == VerifyStrict {
+		reportJudge(want, "整文件读回 sha256（strict）")
 		return verifyByFullRead(ctx, fs, rel, want)
 	}
+	reportJudge(want, "未校验（目标卷无低成本校验能力）")
 	return fmt.Errorf("%w: %s", ErrNotVerified, rel)
+}
+
+// reportJudge 报告实际使用的判据（nil 回调安全）。
+func reportJudge(want VerifyWant, judge string) {
+	if want.OnJudge != nil {
+		want.OnJudge(judge)
+	}
+}
+
+// overCheapCap 判断 IfCheap 模式下是否超出低成本校验的尺寸上限（strict 忽略上限）。
+func overCheapCap(mode WriteVerifyMode, want VerifyWant) bool {
+	return mode == VerifyIfCheap && want.MaxCheapBytes > 0 && want.Size > want.MaxCheapBytes
+}
+
+// verifyByBatch 尝试批量校验；decided=true 表示该档给出结论（已报告判据）。
+func verifyByBatch(ctx context.Context, fs FS, rel string, want VerifyWant) (decided bool, err error) {
+	bv, ok := AssertBatchVerifier(fs)
+	if !ok {
+		return false, nil
+	}
+	res := bv.VerifyMany(ctx, []VerifyItem{{
+		Key: rel, MD5: want.MD5, Size: want.Size, BlockMD5s: want.BlockMD5s,
+	}})
+	if len(res) != 1 {
+		return false, nil // 结果长度不符 = 能力不可判定 ⇒ 继续走下一档
+	}
+	reportJudge(want, "批量校验（后端判据："+res[0].Reason+"）")
+	switch res[0].State {
+	case VerifyOK:
+		return true, nil
+	case VerifyMismatch:
+		return true, fmt.Errorf("%w: %s（%s）", ErrWriteVerifyMismatch, rel, res[0].Reason)
+	case VerifyInvisible:
+		// 「不可见」不是内容错（远端元数据延迟），但也不能算通过。
+		return true, fmt.Errorf("%w: %s 写入后不可见（%s）", ErrWriteVerifyMismatch, rel, res[0].Reason)
+	}
+	return false, nil
 }
 
 // verifyByProvider 用 `meta.Provider` 的分块摘要校验（逐块 SHA-256 + 尾排余量检查）。

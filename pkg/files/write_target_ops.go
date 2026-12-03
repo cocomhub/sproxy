@@ -321,18 +321,30 @@ func (s *Service) verifyWrittenTarget(ctx context.Context, fsys syncpkg.FS, rel 
 	if fsys == nil || d.SHA256 == "" {
 		return nil
 	}
+	judge := ""
 	err := syncpkg.VerifyAfterWrite(ctx, fsys, rel, syncpkg.VerifyWant{
 		SHA256: d.SHA256, MD5: d.MD5, BlockMD5s: d.BlockMD5s,
 		Size: d.Size, Mode: syncpkg.VerifyIfCheap,
 		MaxCheapBytes: writeVerifyMaxCheapBytes,
+		OnJudge:       func(s string) { judge = s },
 	})
+	if logger != nil && judge != "" {
+		// **判据可观测**（2026-12-03）：成功也记录用的是哪一档（md5/block_list/未校验），
+		// 否则线上无法区分「比了 md5」与「只比了大小」——这正是历史盲区。
+		logger.DebugContext(ctx, "写后校验结果", "rel", rel, "judge", judge, "error", errStr(err))
+	}
 	if err != nil && !errors.Is(err, syncpkg.ErrNotVerified) {
 		return err
 	}
-	if err != nil && logger != nil {
-		logger.DebugContext(ctx, "写后校验：目标卷无低成本校验能力（按未校验放行）", "rel", rel)
-	}
 	return nil
+}
+
+// errStr 把 error 转为日志字符串（nil → ""）。
+func errStr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // uploadSinkFS 取写入面的底层 `sync.FS`（供写后校验用）；不支持 ⇒ nil（跳过校验）。
