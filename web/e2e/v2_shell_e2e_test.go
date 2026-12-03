@@ -6143,3 +6143,113 @@ func TestV2A11y_RoleElementsRespondToKeyboard(t *testing.T) {
 		t.Fatalf("聚焦自动刷新 pill 后按 Enter 未切换状态（role=button 是声明）: %v", err)
 	}
 }
+
+// TestV2A11y_ContrastMeetsWCAGAA 锁「所有可见文本都满足 WCAG AA 对比度」。
+//
+// 背景（2026-12-01 a11y 审计）：手算 token 对比度发现两处差一点不合格：
+//
+//	`--text-3` 在 `--surface-3`（徽标/胶囊底色）上：light **4.09** / dark **4.05**（需 4.5）
+//	`.sort-mark`（排序箭头）hover 行上：**4.46**（需 4.5）
+//
+// 两者都是 10–11px 小字，不能靠「大字号 3:1」豁免。已把 `--text-3` 调到
+// `#636c79`（light）/ `#868e9c`（dark），排序箭头改用 `--accent-hover`。
+//
+// 判据（真实浏览器逐元素计算，含 hover 底色）：light + dark 两套主题、
+// files 页 + console 13 个分区，**不得有**低于 AA 阈值的可见文本。
+func TestV2A11y_ContrastMeetsWCAGAA(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	page.SetViewportSize(1400, 900)
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "contrast-probe.txt", MimeType: "text/plain", Buffer: []byte("x"),
+	}}); err != nil {
+		t.Fatalf("造文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+
+	const probe = `async (theme) => {
+		document.documentElement.setAttribute('data-theme', theme);
+		await new Promise((r) => setTimeout(r, 350));   // 等主题 transition 结束
+		const lum = (c) => {
+			const p = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+			return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+		};
+		const rgb = (s) => { const m = (s || '').match(/[\d.]+/g); return m ? m.slice(0, 3).map(Number) : null; };
+		const alpha = (s) => { const m = (s || '').match(/[\d.]+/g); return m && m.length >= 4 ? Number(m[3]) : 1; };
+		const bgOf = (el) => {
+			let n = el;
+			while (n && n !== document.documentElement) {
+				const cs = getComputedStyle(n);
+				if (alpha(cs.backgroundColor) > 0.5) { return rgb(cs.backgroundColor); }
+				n = n.parentElement;
+			}
+			return rgb(getComputedStyle(document.documentElement).backgroundColor) || [255, 255, 255];
+		};
+		const ratio = (a, b) => {
+			const la = lum(a), lb = lum(b);
+			const hi = Math.max(la, lb), lo = Math.min(la, lb);
+			return (hi + 0.05) / (lo + 0.05);
+		};
+		const bad = [];
+		// 只统计**叶子**文本元素（有子元素时文字来自子元素，重复计算会误判）。
+		for (const el of document.querySelectorAll('span, td, th, label, .muted, .pill, .hint, .count, code, b, h2, h3, p, a, option')) {
+			if (el.children.length > 0 || el.getClientRects().length === 0) { continue; }
+			const txt = (el.textContent || '').trim();
+			if (!txt) { continue; }
+			const cs = getComputedStyle(el);
+			const fg = rgb(cs.color);
+			if (!fg) { continue; }
+			const r = ratio(fg, bgOf(el));
+			const size = parseFloat(cs.fontSize);
+			const bold = Number(cs.fontWeight) >= 600;
+			const need = (size >= 24 || (size >= 18.66 && bold)) ? 3.0 : 4.5;
+			if (r < need) {
+				bad.push(el.className.toString().slice(0, 18) + '=' + Math.round(r * 100) / 100 + '/' + need + ':' + txt.slice(0, 16));
+			}
+		}
+		document.documentElement.removeAttribute('data-theme');
+		return JSON.stringify(bad.slice(0, 15));
+	}`
+
+	check := func(where string) {
+		t.Helper()
+		for _, th := range []string{"light", "dark"} {
+			out, err := page.Evaluate(probe, th)
+			if err != nil {
+				t.Fatalf("%s/%s 探测: %v", where, th, err)
+			}
+			var bad []string
+			if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &bad); berr != nil {
+				t.Fatalf("%s/%s 解析: %v (%v)", where, th, berr, out)
+			}
+			if len(bad) != 0 {
+				t.Fatalf("%s（%s 主题）有 %d 处文本对比度低于 WCAG AA：%v", where, th, len(bad), bad)
+			}
+		}
+	}
+	check("files")
+	for _, pane := range []string{"overview", "tasks", "issues", "audit", "volumes", "config",
+		"notify", "verify", "access", "mesh", "hub", "shares", "cache"} {
+		if _, err := page.Evaluate(`(p) => { location.hash = '#/console/' + p; }`, pane); err != nil {
+			t.Fatalf("切到 %s: %v", pane, err)
+		}
+		// 等该分区变可见（不用固定 sleep：SA1019 明确禁止）。
+		if _, err := page.WaitForFunction(
+			`(p) => { const n = document.querySelector('[data-cspane="' + p + '"]'); return !!(n && !n.hidden); }`,
+			pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			t.Fatalf("分区 %s 未显示: %v", pane, err)
+		}
+		check("console/" + pane)
+	}
+}
