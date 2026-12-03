@@ -981,3 +981,59 @@ master 缓存来自别的 commit 时，未变的包照样命中，只有改过�
 代价：每次 master 合并会多一份条目（Linux ~264MB + Windows ~130MB，修好 save 后 Linux 会接近
 437MB）⇒ 约 10–20 次合并就会顶到单仓 10GB 上限，GitHub 按 LRU 淘汰（可能挤掉 Playwright 浏览器
 缓存，某个 PR 的 UI E2E 会慢一次，随后自愈）。若要控制，可定期删旧 `gobuild-*` 条目。
+
+### 15.10 缓存上限治理：日桶 key + 定期裁剪（2026-12-03 第十轮）
+
+修复 save 顺序后缓存开始真正生效，但也暴露了新问题：**单仓配额是 10GB 硬限**，
+而实测已用到 **9.69GB / 10GB**（54 条）：
+
+| 前缀 | 条数 | 占用 | 说明 |
+| --- | --- | --- | --- |
+| `setup-go-*` | 14 | **4815 MB** | key 只含 go.sum hash ⇒ go.sum 一变就多一份，**从不清理** |
+| `gobuild-*` | 15 | 3412 MB | 本轮新增（每次 master 合并一份） |
+| `ms-playwright-*` | 6 | 1647 MB | key 含 playwright-go 版本 |
+| `golangci-lint.cache-*` | 19 | 47 MB | 很小 |
+
+若放任不管，GitHub 会按 **LRU 淘汰**——把真正需要的条目（构建缓存 / 浏览器）踢掉，
+表现为「明明配了缓存却突然变慢」的不可控抖动。⇒ 需要**两条互补机制**。
+
+#### 机制 ① 日桶 key（限制新增速率）
+
+`key: gobuild-<os>-<go.sum>-<UTC 日期>`：
+
+- 当天第一次 master 保存后，当日其余 run **精确命中** ⇒ `actions/cache/restore` 的
+  `cache-hit=true` ⇒ **跳过 save**（hit 状态经 `GITHUB_ENV` 传给后面那次 save 调用，
+  因为 restore / save 是两次独立的 action 调用，拿不到彼此的 outputs）
+  ⇒ 每 OS **每天最多新增 1 条**（Linux ~441MB + Windows ~130MB）；
+- 跨天时 `restore-keys` 前缀回退到**昨天**的条目 ⇒ 仍然暖启动，只少一天的增量
+  （Go 构建缓存按包内容寻址，未变的包照样命中）。
+
+#### 机制 ② 定期裁剪（硬上限）
+
+新增 `.github/workflows/cache-prune.yml`（每天 03:17 UTC + 手动 dispatch，`permissions: actions: write`），
+按「前缀 + OS」分组保留最新 N 条：
+
+| 前缀 | 每 OS 保留 | 理由 |
+| --- | --- | --- |
+| `gobuild-` | 2 | 日桶 ⇒ 今天+昨天，跨天回退仍暖启动 |
+| `setup-go-` | 1 | key 只含 go.sum hash ⇒ 旧条目对应旧依赖树，**永远用不到** |
+| `ms-playwright-` | 1 | key 含 playwright-go 版本 ⇒ 同上 |
+| `golangci-lint.cache-` | 4 | 很小（0–13MB）；有 root 与 web/e2e 两变体，各留 2 |
+
+**用真实缓存清单干跑的结果**：删除 **43 条**，释放 **7.78 GB** ⇒ 9.69GB → **~1.9GB**。
+稳态预算 ≈ gobuild 1.1GB + setup-go 0.7GB + playwright 0.6GB + golangci 0.05GB ≈ **2.5GB**，
+给未来（新依赖版本、benchmark 数据等）留足 7GB 余量。
+
+#### 为什么删这些是安全的
+
+- `setup-go-*` / `ms-playwright-*` 的旧条目 key 含旧 go.sum / 旧 playwright 版本 ⇒
+  **不会被任何当前 run 命中**，纯占位；删掉后若真需要会重新下载（模块 ~10–30s、浏览器 ~32s）；
+- `gobuild-*` 保留今天+昨天；更旧的只是「更陈旧但可用」的副本，删掉不影响正确性
+  （Go 缓存只影响速度，不影响产物内容 —— 按内容寻址）。
+
+#### 为什么不选另外两种做法
+
+| 方案 | 否决理由 |
+| --- | --- |
+| 只加日桶、不裁剪 | setup-go/playwright 的旧条目本就无人命中，仍会顶满 10GB |
+| 只裁剪、不加日桶 | 每次 master 合并都新增 571MB；一天几十次合并 → 每次裁剪前就已超限 |

@@ -21,10 +21,23 @@
 # | job 合计 | 293s | **74s（−219s）** |
 # 缓存归档体积 **437 MB**（远小于单仓 10GB 配额）。
 #
-# ## 保存策略：**只在 master、且每个 OS 只由一个 job 保存**
-# - PR 只 restore（不写缓存）⇒ 不产生「每个 PR 一份」的配额churn；
-# - 每个 OS 只指定一个 writer，避免多个 job 用**同一个 key** 并发保存
-#   （`actions/cache/save` 遇到已存在的 key 会失败）。
+# ## 保存策略（效率 + 上限双控，2026-12-03 第十轮）
+#
+# 单仓缓存配额 **10GB**（GitHub 硬限），实测本仓在未治理时已达 **9.69GB / 10GB**：
+# `setup-*` 4.8GB（14 条）+ `gobuild-*` 3.4GB（15 条）+ `ms-playwright-*` 1.6GB + golangci 47MB。
+# 于是采用**两条互补机制**：
+#
+# **① 日桶 key（限制新增速率）**：key 里带 UTC 日期 `gobuild-<os>-<go.sum>-<YYYY-MM-DD>`。
+#   - 当天第一次 master 保存后，当日其余 run 精确命中 ⇒ **跳过保存**（hit 状态经 `GITHUB_ENV`
+#     传给后面的 save 步骤）⇒ 每 OS **每天最多新增 1 条**（Linux ~441MB + Windows ~130MB）；
+#   - 跨天时 `restore-keys` 前缀回退到昨天的条目 ⇒ **仍然暖启动**，只是少一天的增量。
+#
+# **② 定期裁剪（硬上限）**：`.github/workflows/cache-prune.yml` 每天清理，按前缀分组保留最新 N 条。
+#   稳态预算：gobuild 2×2 ≈ 1.1GB + setup-go 1×2 ≈ 0.7GB + playwright 1×2 ≈ 0.6GB + golangci ≈ 0.05GB
+#   ⇒ **约 2.5GB**，给其它缓存留足余量。
+#
+# 只写 master、每 OS 单一 writer（Linux=`test-submodules`、Windows=`test-heavy-windows`）：
+# PR 只读不写（不产生每个 PR 一份的 churn），单一 writer 避免多 job 同 key 并发 save 失败。
 name: Go build cache
 description: 恢复/保存 Go 构建缓存（GOCACHE），显著缩短 -race 测试 job
 
@@ -38,7 +51,18 @@ inputs:
 runs:
   using: composite
   steps:
+    # 桶的日期在**两次调用间必须一致**：用 GITHUB_ENV 落一次，后面的 save 调用直接复用。
+    # （save 是独立一次 action 调用，拿不到 restore 步骤的 outputs，只能走 job 级 env。）
+    - name: Compute Go cache bucket (UTC date)
+      if: inputs.mode == 'restore' || inputs.mode == 'both' || inputs.mode == 'save'
+      shell: bash
+      run: |
+        if [ -z "${GOBUILD_CACHE_BUCKET:-}" ]; then
+          echo "GOBUILD_CACHE_BUCKET=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
+        fi
+
     - name: Restore Go build cache
+      id: restore
       if: inputs.mode == 'restore' || inputs.mode == 'both'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -46,21 +70,32 @@ runs:
         # **不要**写成多行列表：actions/cache 会用 paths 计算缓存 version hash，列一个不存在的
         # 路径会让 version 变化 ⇒ 之前写下的缓存全部失效（本轮实测踩过：升级后首次 run 全 miss）。
         path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-build' }}
-        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
-        # 前缀回退：取「同一 go.sum」下最近一次保存的缓存（通常是上一次 master 合并）。
+        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ env.GOBUILD_CACHE_BUCKET }}
+        # 前缀回退：取「同一 go.sum」下最近一次保存的缓存（通常是昨天或上一次 master 合并）。
         restore-keys: |
           gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
           gobuild-${{ runner.os }}-
 
-    # **必须单独一步、放在「构建/测试之后」调用**（mode: save 或 both）。
+    # 把「是否精确命中今日桶」暴露给后面的 save 步骤（跨 action 调用只能走 GITHUB_ENV）。
+    - name: Record Go cache hit state
+      if: inputs.mode == 'restore' || inputs.mode == 'both'
+      shell: bash
+      env:
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: echo "GOBUILD_CACHE_HIT=${HIT:-false}" >> "$GITHUB_ENV"
+
+    # **必须单独一步、放在「构建/测试之后」调用**（mode: save）。
     # 踩坑记录（2026-12-03）：最初把 restore+save 放在同一个 `mode: both` 调用里，而那个调用
     # 位于 setup-go 之后、测试步骤之前 ⇒ save 把**刚恢复的旧缓存原样存回**，新构建产物一个
     # 都没进去（缓存体积恒为 264MB 不再增长，PR 恢复后仍然要重编 ~220s）。
     - name: Save Go build cache
-      if: success() && (inputs.mode == 'save' || inputs.mode == 'both') && github.ref == 'refs/heads/master'
+      if: >-
+        success() && (inputs.mode == 'save' || inputs.mode == 'both')
+        && github.ref == 'refs/heads/master'
+        && env.GOBUILD_CACHE_HIT != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       # 缓存是**优化**，任何失败（如同 sha 重复运行导致 key 已存在）都不得让 job 变红。
       continue-on-error: true
       with:
         path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-build' }}
-        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        key: gobuild-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ env.GOBUILD_CACHE_BUCKET }}
