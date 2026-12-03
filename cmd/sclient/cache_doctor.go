@@ -30,9 +30,11 @@ type cacheDoctorDisk struct {
 	Dirs            int    `json:"dirs"`
 	EmptyDirs       int    `json:"empty_dirs"`
 	AnchorEmptyDirs int    `json:"anchor_empty_dirs"`
-	StagingFiles    int    `json:"staging_files"`
-	OrphanFiles     int    `json:"orphan_files"`
-	WalkErrors      int    `json:"walk_errors"`
+	// PrunedDirs 只出现在 summary（本进程累计自动清理的空目录数）。
+	PrunedDirs   int64 `json:"pruned_dirs"`
+	StagingFiles int   `json:"staging_files"`
+	OrphanFiles  int   `json:"orphan_files"`
+	WalkErrors   int   `json:"walk_errors"`
 }
 
 // cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
@@ -85,6 +87,7 @@ func newCmdCacheDoctor(factory clientfactory.Factory, ios cli.IOStreams) *cobra.
 }
 
 // renderCacheDoctor 把自检结果渲染成结论优先的文本（第一行就是判断，细节在下面）。
+// renderCacheDoctor 渲染自检结果（结论优先）。
 func renderCacheDoctor(resp cacheDoctorResp) []string {
 	s := resp.Summary
 	out := []string{
@@ -111,6 +114,11 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 	default:
 		out = append(out, fmt.Sprintf("结论：盘上比状态库多 %d 个普通文件（见下明细；"+
 			"**不要**据此自动删除，先结合 cache entries 与重建日志判断）", s.OrphanFiles))
+	}
+	// 「删除即检查」是自动行为：把本进程累计清理数显式打出来，运维删完缓存可直接对照。
+	if s.PrunedDirs > 0 {
+		out = append(out, fmt.Sprintf("本进程累计自动清理空目录 %d 个（删除条目后立即执行，无需重启）",
+			s.PrunedDirs))
 	}
 	for _, d := range resp.Disks {
 		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",

@@ -80,6 +80,10 @@ func (r *cacheRoot) removeDirIfEmpty(dir string) bool {
 		}
 		return false
 	}
+	// 「删除即检查」是自动行为：每删掉一个空目录就计数，供 doctor/pool stats 展示。
+	if r.pool != nil {
+		r.pool.stats.emptyDirsPruned.Add(1)
+	}
 	return true
 }
 

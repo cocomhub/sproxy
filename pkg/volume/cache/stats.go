@@ -95,6 +95,11 @@ type cacheStats struct {
 	// **代码缺陷**，运维处置完全不同（前者扩盘，后者修 bug）。
 	panicRecovered atomic.Int64
 
+	// emptyDirsPruned 是**删除后自动清理的空目录数**（prune.go）。它让「删除即检查」这个
+	// 自动行为可观测：运维删完缓存跑一次 `cache doctor` / 看 pool stats，就能确认自动清理
+	// 真的发生了（而不是只相信「代码里有调用」）。
+	emptyDirsPruned atomic.Int64
+
 	// 落盘/淘汰/核对的**耗时与轮次**观测（可观测性要求：Flush 耗时、evictTo 每轮时长、
 	// VerifyOnce 单轮时长）。状态库自身的快照/落盘计数经 Store.Metrics 读取。
 	evictRounds    atomic.Int64
@@ -135,6 +140,9 @@ type StatsSnapshot struct {
 	Degraded int64
 	// PanicRecovered 是缓存层 panic 被 recover 并 fail-open 继续服务的次数（代码缺陷信号）。
 	PanicRecovered int64
+	// EmptyDirsPruned 是**删除后自动清理的空目录累计数**（`prune.go`，含重建期回收）。
+	// 用途：确认「删了缓存 ⇒ 目录跟着清」这个自动行为真的在发生（运维删完跑 doctor 即可对照）。
+	EmptyDirsPruned int64
 
 	// 淘汰轮次与耗时（纳秒）：EvictRounds 是执行的轮次数，EvictEntries 是累计摘除条目数，
 	// EvictNanos/EvictMaxNanos 是累计与单轮峰值耗时。
@@ -172,6 +180,7 @@ func (s *cacheStats) snapshot() StatsSnapshot {
 		TeeFail:            s.teeFail.Load(),
 		Degraded:           s.degraded.Load(),
 		PanicRecovered:     s.panicRecovered.Load(),
+		EmptyDirsPruned:    s.emptyDirsPruned.Load(),
 		EvictRounds:        s.evictRounds.Load(),
 		EvictEntries:       s.evictRoundEnts.Load(),
 		EvictNanos:         s.evictNanos.Load(),
