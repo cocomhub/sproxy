@@ -367,6 +367,13 @@ func buildServerConfig(cmd *cobra.Command) (*server.Config, error) {
 			return nil, fmt.Errorf("secretdata 旧缓存配置映射后校验失败: %w", verr)
 		}
 	}
+	// 并入 Web UI 创建/删除的缓存池（`<storage_root>/meta/cache-pools.ui.yaml`）。
+	//
+	// 为什么必须在这里做：`POST /api/cache/pools` 只改内存 + 写覆盖文件，重启后**只有**重新加载
+	// 覆盖文件才能恢复 ⇒ 少了这一步，UI 创建的池「重启即消失」（覆盖文件还在，没人读）。
+	// 规则：YAML 同名池优先（覆盖文件只补新增）；非法池**跳过并告警**而不是让启动 fail-closed
+	// 失败——UI 产物可能因为盘被卸载/路径被占而不可用，缓存是加速层，不该阻断启动。
+	applyUICachePoolsOverlay(cfg)
 
 	// --no-tls flag 覆盖 tls.enabled 配置
 	if noTLS, _ := cmd.Flags().GetBool(flagNoTLS); noTLS {
@@ -374,6 +381,51 @@ func buildServerConfig(cmd *cobra.Command) (*server.Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// applyUICachePoolsOverlay 把 Web UI 创建的缓存池并入配置（启动期唯一入口）。
+//
+// 读取失败（文件损坏/版本不支持/权限）⇒ WARN 后忽略：UI 产物绝不阻断启动。
+// 逐个池用 ValidateNewCachePool 校验（与运行期创建同一条 fail-closed 路径）：非法池移出配置
+// 并告警，但不改写覆盖文件（保留现场供人工修，避免把「盘暂时不在」的池永久删掉）。
+func applyUICachePoolsOverlay(cfg *server.Config) {
+	if cfg == nil {
+		return
+	}
+	pools, err := config.LoadCachePoolsOverlay(config.CachePoolsOverlayPath(cfg.StorageRoot))
+	if err != nil {
+		slog.Warn("读取 Web UI 缓存池覆盖文件失败，已忽略（缓存池仍以配置文件为准）",
+			"path", config.CachePoolsOverlayPath(cfg.StorageRoot), "error", err)
+		return
+	}
+	if len(pools) == 0 {
+		return
+	}
+	// 先过滤再并入：`ValidateNewCachePool` 内含「池名唯一」检查，若先把池 append 进
+	// cfg.CachePools 再校验，就会「自己与自己重复」而被误拒 ⇒ 校验必须在并入之前做。
+	valid := make([]config.CachePoolConfig, 0, len(pools))
+	var skipped []string
+	for _, p := range pools {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		if _, exists := cfg.CachePoolByName(name); exists {
+			skipped = append(skipped, name)
+			continue
+		}
+		p.Name = name
+		if verr := cfg.ValidateNewCachePool(p); verr != nil {
+			slog.Warn("Web UI 创建的缓存池在启动校验中不合法，已跳过（覆盖文件保留供修正）",
+				"pool", name, "error", verr)
+			continue
+		}
+		valid = append(valid, p)
+	}
+	added, _ := cfg.ApplyCachePoolsOverlay(valid)
+	if len(added) > 0 || len(skipped) > 0 {
+		slog.Info("已恢复 Web UI 创建的缓存池", "pool", added, "skipped_same_as_config", skipped)
+	}
 }
 
 // createHTTPServer 根据配置创建 *http.Server。

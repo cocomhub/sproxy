@@ -1667,7 +1667,7 @@ alerts:
 
 - **`threshold` 是 burn rate 倍数**（不是百分比）：`5` = 以 5 倍预算速度燃烧。
   SRE workbook 的常用分档是 `1 / 2 / 5 / 14.4`（分别对应约 30 / 14 / 6 / 2 天烧完一个 30 天预算）。
-- **多阈值是独立告警**：告警状态机的 key 含阈值（`slo_error_budget <name> <threshold>`），
+- **多阈值是独立告警**：告警状态机的 key 含阈值（`slo_error_budget|<name>|<threshold>`），
   所以「先触发 5、后升级到 14」两条通知都会到 —— 若 key 只带 SLO 名，高阈值会被低阈值的
   firing 状态压住，永远收不到。
 - **启动期校验**（fail-closed）：`threshold < 1` ⇒ 拒绝（`burnRate >= 0` 恒真会变成永不停歇的
