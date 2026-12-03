@@ -4774,6 +4774,65 @@ func TestV2I18n_DynamicSubtitleTranslatedAndPreserved(t *testing.T) {
 	}
 }
 
+// v2NoChineseProbe 是「英文模式下整页无中文」的探测脚本（多个用例共用）。
+//
+// 逻辑：临时把隐藏浮层设为可见（只改 style，不触发业务逻辑）→ 收集所有**叶子元素**的
+// 直属文本 → 切英文并轮询到「无中文」稳定 → 切回中文校验可逆（不丢字）。
+const v2NoChineseProbe = `async () => {
+		const OVERLAYS = ['v2-settings', 'v2-help', 'v2-cmdk', 'v2-preview', 'v2-drawer', 'v2-vdrawer',
+			'v2-confirm', 'v2-toasts', 'v2-banner', 'v2-pending'];
+		const show = () => OVERLAYS.forEach((id) => {
+			const el = document.getElementById(id);
+			if (el) { el.removeAttribute('hidden'); el.style.display = ''; }
+		});
+		const hide = () => OVERLAYS.forEach((id) => {
+			const el = document.getElementById(id);
+			if (el) { el.setAttribute('hidden', ''); }
+		});
+		const zhRe = /[一-龥]/;
+		const read = () => {
+			const out = [];
+			for (const el of document.querySelectorAll('*')) {
+				if (el.children.length > 0) { continue; }
+				const tx = (el.textContent || '').replace(/\s+/g, ' ').trim();
+				if (tx && zhRe.test(tx)) { out.push(el.tagName.toLowerCase() + ':' + tx.slice(0, 28)); }
+			}
+			return out;
+		};
+		const settleTo = async (fn, pred, maxMs) => {
+			fn();
+			const t0 = performance.now();
+			let stable = 0;
+			while (performance.now() - t0 < maxMs) {
+				if (pred(read())) {
+					stable++;
+					if (stable >= 3) { break; }
+				} else { stable = 0; }
+				await new Promise(r => setTimeout(r, 20));
+			}
+			return read();
+		};
+		const settleStable = async (fn, maxMs) => {
+			fn();
+			const t0 = performance.now();
+			let prev = null, stable = 0;
+			while (performance.now() - t0 < maxMs) {
+				const cur = JSON.stringify(read());
+				if (cur !== prev) { stable = 0; prev = cur; } else if (cur !== '[]') {
+					stable++;
+					if (stable >= 3) { break; }
+				}
+				await new Promise(r => setTimeout(r, 20));
+			}
+			return read();
+		};
+		const zh = await settleStable(() => { window.v2i18n.setLang('zh'); show(); }, 5000);
+		const en = await settleTo(() => window.v2i18n.setLang('en'), (r) => r.length === 0, 3000);
+		const back = await settleStable(() => window.v2i18n.setLang('zh'), 5000);
+		hide();
+		return JSON.stringify({ zh: zh, en: en, backNo: back.length, zhNo: zh.length });
+	}`
+
 // TestV2I18n_NoChineseAnywhereInEnglish 锁「英文模式下**整页**（含所有隐藏浮层）无中文残留且可逆」。
 //
 // 为什么需要这条「穷举式」用例：此前三条 i18n 用例用的都是**白名单选择器**
@@ -4795,64 +4854,7 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 	defer stop()
 
 	// 一次性快照：把隐藏浮层临时可见（只改 style，不触发业务逻辑），再收集所有叶子文本。
-	const probe = `async () => {
-		const OVERLAYS = ['v2-settings', 'v2-help', 'v2-cmdk', 'v2-preview', 'v2-drawer', 'v2-vdrawer',
-			'v2-confirm', 'v2-toasts', 'v2-banner', 'v2-pending'];
-		const show = () => OVERLAYS.forEach((id) => {
-			const el = document.getElementById(id);
-			if (el) { el.removeAttribute('hidden'); el.style.display = ''; }
-		});
-		const hide = () => OVERLAYS.forEach((id) => {
-			const el = document.getElementById(id);
-			if (el) { el.setAttribute('hidden', ''); }
-		});
-		const zhRe = /[\u4e00-\u9fa5]/;
-		const read = () => {
-			const out = [];
-			for (const el of document.querySelectorAll('*')) {
-				if (el.children.length > 0) { continue; }
-				const tx = (el.textContent || '').replace(/\s+/g, ' ').trim();
-				if (tx && zhRe.test(tx)) { out.push(el.tagName.toLowerCase() + ':' + tx.slice(0, 28)); }
-			}
-			return out;
-		};
-		// settleTo：轮询到连续 3 次条件成立再读，取代原「setLang 后固定等 450/150/650/550ms」
-		// （16 个组合 × 1800ms = 28.8s 白等；实测每次稳定只需 ~70ms）。
-		const settleTo = async (fn, pred, maxMs) => {
-			fn();
-			const t0 = performance.now();
-			let stable = 0;
-			while (performance.now() - t0 < maxMs) {
-				if (pred(read())) {
-					stable++;
-					if (stable >= 3) { break; }
-				} else { stable = 0; }
-				await new Promise(r => setTimeout(r, 20));
-			}
-			return read();
-		};
-		// settleStable：读数**非空**且连续 3 次不变才算稳定（"非空"防「未渲染即判干净」，
-		// 见 ChromeFully 里同名 helper 的注释）。
-		const settleStable = async (fn, maxMs) => {
-			fn();
-			const t0 = performance.now();
-			let prev = null, stable = 0;
-			while (performance.now() - t0 < maxMs) {
-				const cur = JSON.stringify(read());
-				if (cur !== prev) { stable = 0; prev = cur; } else if (cur !== '[]') {
-					stable++;
-					if (stable >= 3) { break; }
-				}
-				await new Promise(r => setTimeout(r, 20));
-			}
-			return read();
-		};
-		const zh = await settleStable(() => { window.v2i18n.setLang('zh'); show(); }, 5000);
-		const en = await settleTo(() => window.v2i18n.setLang('en'), (r) => r.length === 0, 3000);
-		const back = await settleStable(() => window.v2i18n.setLang('zh'), 5000);
-		hide();
-		return JSON.stringify({ zh: zh, en: en, backNo: back.length, zhNo: zh.length });
-	}`
+	probe := v2NoChineseProbe
 
 	type routePane struct{ route, pane string }
 	cases := []routePane{{route: "files"}, {route: "transfer"}, {route: "trash"}}
@@ -6763,5 +6765,182 @@ func TestV2I18n_QuotaWaitLineTranslatedInEnglish(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(enText), want) {
 			t.Fatalf("英文模式等待队列行缺少 %q，got %q", want, fmt.Sprint(enText))
 		}
+	}
+}
+
+// TestV2I18n_NoChineseWithRealDataInEnglish 锁「**有真实数据时**英文模式仍无中文残留」。
+//
+// 为什么必须单独一条：既有的 `TestV2I18n_NoChineseAnywhereInEnglish` 跑在**空夹具**上，
+// 于是所有「数据行」的文案从未被渲染过 —— 而这一类正是最容易被漏翻的（都是拼接型）：
+//
+//	'第 N / M 页 · K 项'（分页）
+//	'已选 N 项'（选择工具条）
+//	'断点 1.2 GiB'（云任务部分产物）
+//	'删除的文件可在此恢复；超过 7 天 后由服务端自动清理。'（回收站提示）
+//	'有效期 … · 下载 N · …'（分享行）
+//	'卷详情 · <name>' / '缓存池：… · 生效来源：…'（卷抽屉）
+//
+// 这些拼接串如果「分段太少」（超过「一个前缀 + 一个后缀」）就**翻译不了**，会静默残留中文。
+// 判据：造出文件 / 子目录 / 回收站条目 / 分享 / 云任务 / 卷抽屉，再整页扫英文。
+func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, func(c *server.Config) {
+		// 云任务：允许回环源 + 单次重试 + 快速失败 ⇒ 产生「失败行」（含断点/失败原因文案）。
+		c.CloudDownloadAllowPrivate = true
+		c.CloudMaxRetries = 1
+		c.CloudRetryDelay = time.Millisecond
+	})
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	// ---- 造数据 ----
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("文件页未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{
+		{Name: "i18n-a.txt", MimeType: "text/plain", Buffer: []byte("alpha")},
+		{Name: "i18n-b.txt", MimeType: "text/plain", Buffer: []byte("beta")},
+	}); err != nil {
+		t.Fatalf("上传: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => document.querySelector('#v2-file-body').textContent.indexOf('i18n-b.txt') !== -1",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("上传后列表未出现文件: %v", err)
+	}
+	// 子目录 + 回收站条目 + 分享 + 云任务（失败）
+	res, err := page.Evaluate(`async () => {
+		const out = {};
+		const post = async (p, body) => {
+			const r = await fetch(p, {method: 'POST', headers: {'Content-Type': 'application/json'},
+				body: body == null ? '' : JSON.stringify(body)});
+			return r.status;
+		};
+		out.mkdir = (await fetch('/mkdir?dirname=i18ndir', {method: 'POST'})).status;
+		out.share = await post('/api/share', {filename: 'i18n-a.txt', password: 'pw123456'});
+		// 删一个文件进回收站（需要 checksum 头 ⇒ 走页面能力，这里只删目录外的临时文件）
+		out.cloud = await post('/api/cloud/download', {url: 'http://127.0.0.1:1/none.bin'});
+		return JSON.stringify(out);
+	}`, nil)
+	if err != nil {
+		t.Fatalf("造数据: %v", err)
+	}
+	t.Logf("seed: %v", fmt.Sprint(res))
+	// 删除一个文件进回收站：用真实入口（选中 → 删除 → 确认）
+	if err := page.Locator("#v2-file-body tr[data-name=\"i18n-b.txt\"] input[type=checkbox]").Check(); err != nil {
+		t.Fatalf("选中文件: %v", err)
+	}
+	if err := page.Locator("#v2-batch-delete").Click(); err != nil {
+		t.Fatalf("点删除: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("确认删除: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => document.querySelector('#v2-file-body').textContent.indexOf('i18n-b.txt') === -1",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		t.Fatalf("删除未生效: %v", err)
+	}
+
+	cases := []struct{ route, pane string }{
+		{route: "files"}, {route: "transfer"}, {route: "trash"},
+		{route: "console", pane: "tasks"}, {route: "console", pane: "shares"},
+		{route: "console", pane: "volumes"}, {route: "console", pane: "issues"},
+		{route: "console", pane: "overview"},
+	}
+	for _, c := range cases {
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
+			t.Fatalf("导航 %s: %v", c.route, err)
+		}
+		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+			t.Fatalf("%s 标题未就绪: %v", c.route, err)
+		}
+		if c.pane != "" {
+			if _, err := page.Evaluate(`(pane) => { const b = document.querySelector('[data-cs="' + pane + '"]'); if (b) { b.click(); } }`, c.pane); err != nil {
+				t.Fatalf("%s 切分区 %s: %v", c.route, c.pane, err)
+			}
+			if _, err := page.WaitForFunction(
+				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
+			}
+		}
+		out, err := page.Evaluate(v2NoChineseProbe, nil)
+		if err != nil {
+			t.Fatalf("%s/%s 探测: %v", c.route, c.pane, err)
+		}
+		var got struct {
+			Zh     []string `json:"zh"`
+			En     []string `json:"en"`
+			ZhNo   int      `json:"zhNo"`
+			BackNo int      `json:"backNo"`
+		}
+		if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+			t.Fatalf("%s/%s 解析: %v (%v)", c.route, c.pane, berr, out)
+		}
+		if got.ZhNo == 0 {
+			t.Fatalf("%s/%s 中文基线为空 —— 英文断言会变成假绿", c.route, c.pane)
+		}
+		if len(got.En) != 0 {
+			t.Fatalf("%s/%s 英文模式下（有真实数据）仍有 %d 处中文：%v", c.route, c.pane, len(got.En), got.En)
+		}
+		if got.ZhNo != got.BackNo {
+			t.Fatalf("%s/%s 切回中文丢字：切前 %d、切回 %d", c.route, c.pane, got.ZhNo, got.BackNo)
+		}
+	}
+}
+
+// TestV2I18n_UploadToastIsTranslated 锁「上传完成 toast 在英文模式下不残留中文」。
+//
+// 背景（2026-12-03 实测）：`files-actions.js` 写的是 `toast('ok', '已上传 ' + file.name)`。
+// `lookup()` 的「拼接型」拆分原先**以「文案含数字」为前提** ⇒ `已上传 a.txt`（无数字）
+// 永远查不到 ⇒ 英文模式显示 `已上传 s-a.txt`。
+//
+// 为什么既有用例没抓到：`TestV2I18n_NoChineseAnywhereInEnglish` 跑在**空夹具**上，
+// 从不触发上传；toast 又是**转瞬即逝**的节点，静态扫描抓不稳。
+func TestV2I18n_UploadToastIsTranslated(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if err := page.AddInitScript(playwright.Script{Content: playwright.String(`(() => {
+		try { localStorage.setItem('sproxy_v2_lang', 'en'); } catch (e) {}
+	})()`)}); err != nil {
+		t.Fatalf("init script: %v", err)
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("文件页未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "en-toast.txt", MimeType: "text/plain", Buffer: []byte("hello"),
+	}}); err != nil {
+		t.Fatalf("上传: %v", err)
+	}
+	// 等 toast 出现（不写固定 sleep）。
+	if _, err := page.WaitForFunction(`() => {
+		const box = document.getElementById('v2-toasts');
+		return !!box && box.textContent.indexOf('en-toast.txt') !== -1 && box.textContent.indexOf('Uploaded') !== -1;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("上传 toast 未出现: %v", err)
+	}
+	out, err := page.Evaluate(`() => document.getElementById('v2-toasts').textContent.replace(/\s+/g, ' ').trim()`, nil)
+	if err != nil {
+		t.Fatalf("读取 toast: %v", err)
+	}
+	text := fmt.Sprint(out)
+	if strings.ContainsFunc(text, func(r rune) bool { return r >= 0x4e00 && r <= 0x9fa5 }) {
+		t.Fatalf("英文模式上传 toast 仍含中文：%q（`已上传 ` + 文件名 走不到前缀拆分）", text)
+	}
+	if !strings.Contains(text, "Uploaded") {
+		t.Fatalf("英文模式上传 toast 缺 \"Uploaded\"：%q", text)
 	}
 }

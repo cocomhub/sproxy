@@ -22,7 +22,7 @@ SPDX-License-Identifier: Apache-2.0
 | **分页 / 加载更多** | `web/static/v2/paging.js` | `v2paging.pageURL` / `pageMeta` / `loadedText` / `inferHasMore` | 列表分页统一走它，不要各页面自己算 total |
 | **轮询门控**（路由 + 页面可见 + 用户开关） | `web/static/v2/poll-gate.js` | `v2pollGate.shouldPollNow()` | 任何 `setInterval` 轮询都必须先过它（否则后台标签页白耗 QPS） |
 | **错误文案**（服务端错误 → 用户语言 + 技术原文） | `web/static/v2/error-text.js` | `v2err.text` / `.tech` / `.classify` / `.describe` | **所有 `catch` 都应经它**；新增映射受 `i18n-coverage` 门禁约束 |
-| **中英切换**（文本 + 属性 + 模板 + 前缀匹配） | `web/static/v2/i18n.js` | `v2i18n.t` / `.tp` / `.text` / `.setLang` / `.apply` / `.applyAttrs` | **新增用户可见文案必须进 `ZH2EN`**；门禁 `i18n-coverage.test.js` + e2e `TestV2I18n_*` |
+| **中英切换**（文本 + 属性 + 模板 + 前缀匹配） | `web/static/v2/i18n.js` | `v2i18n.t` / `.tp` / `.text` / `.setLang` / `.apply` / `.applyAttrs` | **新增用户可见文案必须进 `ZH2EN`**；门禁 `i18n-coverage.test.js`（字面量）+ `i18n-lookup.test.js`（查表分支）+ e2e `TestV2I18n_*`。**拼接型**三条判据：① 有数字 ⇒ 用 `#` 模板；② 无数字但「固定前缀 + 非中文尾部」（`已上传 <文件名>`）⇒ 前缀拆分（尾部含中文则**放弃**，避免中英混杂）；③ 多项拼接（≥3 段）⇒ **每项独立节点**，拼成一整串必然查不到 |
 | **DOM 小工具 + 空态门控** | `web/static/v2/dom.js` | `v2dom.el` / `.sel` / `.all` / `.enc` / `.pct` / `.emptyGate(id).unknown()/rows(n)` | **`emptyGate` 用于区分「失败」与「空」**：失败必须 `.unknown()` 隐藏空态（#1498/#1502） |
 | **路径 / 名称校验**（提交前拦截） | `web/static/v2/files-ops.js` | `v2ops.*` | 文件操作前置校验统一走它（与后端校验口径一致） |
 | **通知条**（去重合并 / 失败常驻 / `aria-live`） | `web/static/v2/toast.js` | `v2toast(kind, text)` / `v2toastCore` | **不要自己造通知 UI** |
@@ -40,6 +40,7 @@ SPDX-License-Identifier: Apache-2.0
 | **未完成上传本地记录 + 自动续传** | `web/static/v2/pending-upload.js` | `v2pending*` | IndexedDB 记录 + 续传判定 |
 | **侧栏徽标**（数量 + 未知态） | `web/static/v2/nav-badges.js` | `v2nav` | 与 `v2count` 配合 |
 | **文件列表纯函数**（排序 / 过滤 / 解析 / 格式化） | `web/static/v2/files.js` | `v2files` | 视图只做 DOM，不要在视图里写解析逻辑 |
+| **v1 复用模块的文案**（`web/static/cloud-tasks.js` 等） | `web/static/v2/i18n.js` 的 `ZH2EN` | — | v2 页面直接 `<script src="../xxx.js">` 复用 v1 模块 ⇒ 这些文件里的中文**不在** `i18n-coverage` 扫描面内，必须由运行时 e2e `TestV2I18n_NoChineseWithRealDataInEnglish` 兜底（实测抓出云端任务 5 个动作按钮漏翻） |
 | **配额与等待队列视图** | `web/static/v2/volumes-console.js` | `renderQuota` / `renderQuotaWait` / `quotaKindLabel` | **三态语义必须保真**：`has_quota=false` ⇒「未知」（不当 0）、`partial=true` ⇒ 标 `≥`、`capacity<=0` ⇒「不限」；`wait.volumes=0` ⇒ **无观测面**（显式说明「未启用等待队列」，绝不渲染 `waiting:0` 冒充「零等待」）；`kind` 是 `storage`/`wrapper` 可读名（控制字符 = 后端把 uint8 枚举当字节串，见 #1573） |
 | **链式下载行解析** | `web/static/v2/chain-download.js` | （module.exports） | `URL` / `URL<TAB>文件名` 解析唯一实现 |
 | **云任务动作编排** | `web/static/v2/cloud-ops.js` | （module.exports） | 纯函数 + 请求编排 |

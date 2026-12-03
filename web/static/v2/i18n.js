@@ -686,6 +686,24 @@
     "没有需要更新的内容": "Nothing to update",
     "空请求体": "Empty request body",
     "该卷是封装卷的底层卷，不能直接操作": "This volume backs an enclosure and cannot be operated on directly",
+    // 云端任务动作（文案定义在 v2 复用的 `web/static/cloud-tasks.js` —— **不在** v2 目录下，
+    // 但 v2 页面直接渲染这些按钮 ⇒ 英文模式必须可译。实测由
+    // `TestV2I18n_NoChineseWithRealDataInEnglish` 抓出：5 个按钮全是中文。）
+    "续传下载": "Resume download",
+    "仅重做转存": "Redo transfer only",
+    "换源重试": "Retry with another source",
+    "清残留重下": "Clear partial and redownload",
+    "覆盖转存": "Overwrite transfer",
+    "换链接重试": "Retry with a new link",
+    "保留已下载部分，从断点继续": "Keep the downloaded part and resume from the breakpoint",
+    "产物已完整，只重跑转存": "Output is complete; redo only the transfer",
+    "切换到下一个备选源": "Switch to the next candidate source",
+    "删除产物与断点，从零重下": "Delete output and checkpoint, then download from scratch",
+    "目标已存在时覆盖写入（显式 opt-in）": "Overwrite when the target exists (explicit opt-in)",
+    "提供新的源 URL（保留断点）": "Provide a new source URL (checkpoint kept)",
+    "确认覆盖写入？": "Overwrite the existing file?",
+    "覆盖写入": "Overwrite",
+    "将**覆盖**目标位置已存在的文件（无备份、不可撤销）": "This will **overwrite** the existing file at the target (no backup, irreversible)",
     "存储卷": "Storage volume",
     "封装卷": "Wrapper volume",
     "无排队观测：该账号可访问的卷未启用等待队列。": "No queue visibility: the volumes this account can access do not enable the wait queue.",
@@ -1208,7 +1226,25 @@
     }
     // ③ **拼接型**文案：`'共 ' + n + ' 项'`、`sec/86400 + ' 天'` —— 整体查不到，
     // 但「最长词条前缀 + 最长词条后缀」都在词典里。这里把它们各自翻译、中间变量原样保留。
-    if (!nums.length) { return ''; }   // 无数字 ⇒ 不是拼接型，不做拆分（避免误伤长句）
+    if (!nums.length) {
+      // 无数字也可能仍是拼接型：`'已上传 ' + 文件名`（2026-12-03 实测英文模式下漏翻）。
+      // 判据：**尾部不含中文**才按前缀翻译 —— 尾部还有中文说明这是一整句，
+      // 局部替换只会产出中英混杂（比不翻译更糟）。
+      // 注意：本段必须**自包含**（不引用外部变量/函数）——`i18n.test.js` 会切片本函数体
+      // 单独求值，任何外部引用都会让那条用例报 ReferenceError（实测过一次）。
+      var bestAscii = '';
+      for (var pk in ZH2EN) {
+        if (!Object.prototype.hasOwnProperty.call(ZH2EN, pk)) { continue; }
+        if (pk.length < 2 || pk.length >= t.length) { continue; }
+        if (pk.length <= bestAscii.length || t.indexOf(pk) !== 0) { continue; }
+        if (/[一-龥]/.test(t.slice(pk.length))) { continue; }
+        bestAscii = pk;
+      }
+      if (!bestAscii) { return ''; }
+      var asciiTail = t.slice(bestAscii.length);
+      if (!asciiTail.trim()) { return ''; }
+      return collapse(ZH2EN[bestAscii] + asciiTail);
+    }
     if (LOOKUP_CACHE[t] !== undefined) { return LOOKUP_CACHE[t]; }
     var bestPre = '';
     var bestSuf = '';
@@ -1477,6 +1513,6 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { t: t, lang: lang, DICT: DICT, ZH2EN: ZH2EN };
+    module.exports = { t: t, lang: lang, DICT: DICT, ZH2EN: ZH2EN, text: lookup };
   }
 })();
