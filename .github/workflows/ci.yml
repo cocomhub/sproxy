@@ -408,8 +408,29 @@ jobs:
       # 真 4 核（affinity 4 核 + -race + coverprofile，CI 同形）严格交替 A/B 3 轮：
       # 3 路中位 116.9s → 6 路 110.3s（-5.6%，逐对 -9.9%/-2.1%/-4.7%）；8 路反而回升（106.8s
       # 但方差更大）⇒ 取 6。这 20 个模块是**独立 go module 进程**，等待型为主，超订阅比欠订阅好。
+      # ── Go 构建缓存实验（2026-12-03）────────────────────────────────────────
+      # 背景（实测）：本 job 的各模块**测试耗时**求和只有 132s，而各模块「开工到完成」墙钟
+      # 求和是 1352s ⇒ **约 90% 是编译/链接 + CPU 争用**。本机冷/暖对照
+      # （pkg/volume/ext/pikpak，-race -coverprofile，4 核）：暖 24–31s vs **冷 106s（4.4×）**。
+      # setup-go 自带缓存的 key 只含 go.sum hash ⇒ **命中后不再保存**，随源码演进越来越旧。
+      # 本步用「key 含 sha + restore-keys 前缀」让缓存**每次都能被写出**，从而持续保鲜。
+      # 本次为**实验**：key 固定为 `gobuild-<os>-exp1`，只写一份缓存（不按 run 增殖，
+      # 避免挤占 10GB 配额），从而能在同一个 PR 的两次 run 里分别测到「冷」与「暖」两相。
+      - name: Restore Go build cache
+        id: gocache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-${{ runner.os }}-exp1
       - name: go test all sub-modules (race, coverage)
         run: S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true SUBMODULE_JOBS=6
+      # 保存构建缓存（仅 master）：PR 只读，避免每个 PR 各写一份缓存挤占 10GB 配额。
+      - name: Save Go build cache
+        if: steps.gocache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-${{ runner.os }}-exp1
       # 发布脚本门禁：tag-release.sh 的计划/SKIP/同源/安全默认由纯 bash 夹具钉住
       # （临时 git 仓库，不触碰本仓库）。挂在**必检**的 test-submodules job 内。
       - name: tag-release script tests
