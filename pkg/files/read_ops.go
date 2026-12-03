@@ -135,8 +135,8 @@ func (s *Service) List(ctx context.Context, q ListQuery) (ListResult, error) {
 	// 数据源（§15.2 步骤 3，2026-10-29）：视图不可用时**实时扫描**（`listFallback`）——
 	// `searchIndex` 不再承担 list（它只服务搜索）。可见性由装配层卷状态缓存负责：默认永不过期 +
 	// 事件写穿 + 显式 `volume refresh`；`volume_state.disable: true` ⇒ 每次回源（强一致）。
-	if res, handled := s.listFromVolumeViews(ctx, q, owner, subdir, volFilter); handled {
-		return res, nil
+	if res, handled, lerr := s.listFromVolumeViews(ctx, q, owner, subdir, volFilter); handled {
+		return res, lerr
 	}
 	allFiles := s.listFallback(ctx, owner, subdir, q.VolName, rel)
 	if allFiles == nil {
@@ -177,10 +177,10 @@ func (s *Service) volumeCategoryFor(typ string) string {
 }
 
 // listFromVolumeViews 探测「经卷视图列举」能力并委派（能力缺失/门控关闭 ⇒ false，走索引）。
-func (s *Service) listFromVolumeViews(ctx context.Context, q ListQuery, owner, subdir, volFilter string) (ListResult, bool) {
+func (s *Service) listFromVolumeViews(ctx context.Context, q ListQuery, owner, subdir, volFilter string) (ListResult, bool, error) {
 	lister, ok := s.rt.volSet().(VolumeViewLister)
 	if !ok || lister == nil {
-		return ListResult{}, false
+		return ListResult{}, false, nil
 	}
 	return s.listViaVolumeViews(ctx, q, owner, subdir, volFilter, lister)
 }
@@ -214,11 +214,17 @@ func (s *Service) volumeViewTargets(owner, volFilter string) []volume.Volume {
 // `listFallback` 一致：目录条目跨卷去重（Volume 空）、文件条目带卷名与 checksum、在途临时
 // 文件不对外可见。handled=false 表示「本层不提供该能力」⇒ 调用方回落索引路径。
 func (s *Service) listViaVolumeViews(ctx context.Context, q ListQuery, owner, subdir, volFilter string,
-	lister VolumeViewLister) (ListResult, bool) {
-	allFiles, ok := s.collectVolumeViewEntries(ctx, lister, s.volumeViewTargets(owner, volFilter),
-		owner, subdir)
+	lister VolumeViewLister) (ListResult, bool, error) {
+	allFiles, ok, lerr := s.collectVolumeViewEntries(ctx, lister, s.volumeViewTargets(owner, volFilter),
+		owner, subdir, volFilter != "")
 	if !ok {
-		return ListResult{}, false
+		return ListResult{}, false, nil
+	}
+	if lerr != nil {
+		// **显式单卷**列举失败必须上抛（此前与聚合路径一样只记 Warn 后 continue ⇒
+		// 后端不可达时返回 200 + 空列表 = 把「读不到」显示成「目录是空的」）。
+		// handled=true：否则调用方会**回落实时扫描**并返回 200 空列表，缺陷照旧。
+		return ListResult{}, true, lerr
 	}
 	// 显式单卷（含外部/封装卷）时补展示分类（wrapper → "wrapper"，Web UI 卷徽标用）。
 	if volFilter != "" {
@@ -233,7 +239,7 @@ func (s *Service) listViaVolumeViews(ctx context.Context, q ListQuery, owner, su
 	return ListResult{
 		Files: paginateEntries(allFiles, q.Offset, q.Limit), Total: len(allFiles),
 		Offset: q.Offset, Limit: q.Limit,
-	}, true
+	}, true, nil
 }
 
 // collectVolumeViewEntries 逐卷列举并聚合；supported=false ⇒ 整层能力不可用（调用方回落）。
@@ -248,8 +254,11 @@ const listVolumeConcurrency = 4
 //
 // 归并必须保序：目录跨卷去重是「先到先得」语义（`seenDirs`），输出顺序也被上层排序依赖之前
 // 的稳定性；因此并发只用在**取数**阶段，归并一律按 `vols` 下标顺序执行。
+// explicit=true 表示请求**显式指定了单个卷**：此时该卷的失败必须上抛（否则用户把
+// 「后端不可达」看成「目录是空的」）；聚合视图（多卷）保持失败隔离——一个坏卷不该
+// 藏起其它卷的内容。
 func (s *Service) collectVolumeViewEntries(ctx context.Context, lister VolumeViewLister,
-	vols []volume.Volume, owner, subdir string) ([]FileInfo, bool) {
+	vols []volume.Volume, owner, subdir string, explicit bool) ([]FileInfo, bool, error) {
 	type volResult struct {
 		entries   []ExternalEntry
 		supported bool
@@ -278,17 +287,39 @@ func (s *Service) collectVolumeViewEntries(ctx context.Context, lister VolumeVie
 	for i := range vols {
 		r := results[i]
 		if !r.supported {
-			return nil, false
+			return nil, false, nil
 		}
 		if r.err != nil {
-			if !errors.Is(r.err, os.ErrNotExist) {
-				s.rt.logger().Warn("卷视图列举失败", "volume", vols[i].Name, "subdir", subdir, "error", r.err.Error())
+			if err := s.mergeVolumeViewError(vols[i].Name, subdir, r.err, explicit); err != nil {
+				return nil, true, err
 			}
 			continue
 		}
 		out = append(out, s.fileInfosFromViewEntries(ctx, owner, r.entries, vols[i].Name, subdir, seenDirs)...)
 	}
-	return out, true
+	return out, true, nil
+}
+
+// mergeVolumeViewError 决定「某卷列举失败」如何处置：返回 error ⇒ 整次列举失败（上抛）；
+// 返回 nil ⇒ 该卷按空目录计入（跳过）。
+//
+// 语义（2026-12-03 部署实测后定稿）：
+//   - 目录不存在（os.ErrNotExist）⇒ 空列表（正常语义，两条路径一致）；
+//   - **显式单卷**（`?volume=`）+ 其它错误 ⇒ **上抛 502**（后端不可达时若只跳过，
+//     用户看到的是「空目录」= 把「读不到」显示成「没有文件」）；
+//   - **聚合视图**（多卷）⇒ 记 Warn 后跳过（一个坏卷不该藏起其它卷的内容）。
+func (s *Service) mergeVolumeViewError(volName, subdir string, err error, explicit bool) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	s.rt.logger().Warn("卷视图列举失败", "volume", volName, "subdir", subdir, "error", err.Error())
+	if !explicit {
+		return nil
+	}
+	return &HTTPError{
+		Status:  http.StatusBadGateway,
+		Message: "卷 " + volName + " 读取失败（后端不可达或返回错误）",
+	}
 }
 
 // fileInfosFromViewEntries 把一个卷的视图条目转成领域列表条目（目录跨卷去重；在途临时文件

@@ -109,3 +109,10 @@ test('源文件不存在：归为 notfound 且可重试（刷新后可能就有�
   assert.strictEqual(d.kind, 'notfound');
   assert.strictEqual(core.retryable(d.kind), true);
 });
+
+test('502（外部存储不可达）：可重试（链路恢复后同样的请求会成功）', () => {
+  const d = core.describe(new Error(core.messageFrom(502, '502 Bad Gateway')), '上传');
+  assert.strictEqual(d.kind, 'error');
+  assert.ok(d.text.indexOf('不可达') >= 0, `文案应点明不可达，got ${d.text}`);
+  assert.strictEqual(core.retryable(d.kind), true, '后端不可达属可恢复故障，应允许重试');
+});

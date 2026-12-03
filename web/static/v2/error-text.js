@@ -154,6 +154,12 @@
       hint: '服务端该能力未装配或正在重启，稍后重试。'
     },
     { prefix: 'http 500', kind: 'error', text: '服务端内部错误', hint: '若持续出现请查看服务端日志。' },
+    {
+      prefix: 'http 502',
+      kind: 'error',
+      text: '外部存储不可达',
+      hint: '检查该卷的后端地址/凭据与网络连通性，恢复后重试。'
+    },
     { prefix: '卷不存在', kind: 'notfound', text: '卷不存在', hint: '刷新卷列表后重试。' },
     { prefix: '卷名已被占用', kind: 'invalid', text: '卷名已被占用' },
     { prefix: '卷名非法', kind: 'invalid', text: '卷名不合法' },
@@ -268,7 +274,10 @@
    * @param {string} txt 响应体原文
    * @returns {string} 用户可见文案（JSON 体的 message/error 优先；样板体降级为 HTTP <status>）
    */
-  var BOILERPLATE = /^(?:\d{3}\s+page not found|\d{3}\s+method not allowed|method not allowed|page not found)$/i;
+  // HTTP **状态行**（`404 page not found` / `405 Method Not Allowed` / `502 Bad Gateway` …）：
+  // 纯 ASCII 的「三位状态码 + 原因短语」不是用户文案 ⇒ 统一降级为 `HTTP <status>`。
+  // 注意不要匹配服务端手写的中文提示（含中文即不匹配）。
+  var BOILERPLATE = /^(?:\d{3}\s+[A-Za-z][A-Za-z ./'()-]*|page not found|method not allowed)$/i;
   function messageFrom(status, txt) {
     var raw = String(txt == null ? '' : txt).trim();
     var msg = '';

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -475,7 +476,30 @@ func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath strin
 		return errArchiveExistsHTTPError // 409：同名已存在
 	}
 	logger.ErrorContext(ctx, "保存文件失败", "error", wErr.Error(), "file_name", remotePath)
+	// **外部后端不可达**要单独成类（502）：部署实测（2026-12-03）上传到后端不可达的卷返回
+	// `500 {"message":"保存文件失败"}` —— 用户与运维都无从判断是「磁盘写坏」还是「网盘/WebDAV
+	// 连不上」；502 让界面能说「后端不可达，检查该卷地址/凭据」，也让监控区分这两类。
+	if IsBackendUnreachable(wErr) {
+		return &HTTPError{Status: http.StatusBadGateway, Message: "外部存储不可达（连接失败或超时）"}
+	}
 	return &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+}
+
+// IsBackendUnreachable 判断错误链是否属于「后端连不上/超时」（而非本地 IO 或校验失败）。
+//
+// 判据用**错误链**而非文案匹配：`net.OpError` / `net.DNSError` / 上下文超时。
+// WebDAV/S3 等后端把 HTTP 传输错误原样 `%w` 包装，所以 `errors.As` 能命中。
+func IsBackendUnreachable(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	// 注意：`context.Canceled` **不算**不可达（用户主动取消），保留 500 语义。
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 // writeTargetExternalSettle 是 WriteTarget 的外部卷写（对照 writeExternalSettle：保留整流写 +

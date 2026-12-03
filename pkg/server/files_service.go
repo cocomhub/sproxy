@@ -746,6 +746,10 @@ func (o externalVolumeOps) ExternalMkdir(ctx context.Context, owner, volName, di
 			return true, &files.HTTPError{Status: http.StatusConflict, Message: "该路径由封装卷管理，禁止直接创建目录"}
 		}
 		h.logger.ErrorContext(ctx, "外部卷创建目录失败", "volume", volName, "dir", dir, "error", merr.Error())
+		if files.IsBackendUnreachable(merr) {
+			return true, &files.HTTPError{Status: http.StatusBadGateway,
+				Message: "外部存储不可达（卷 " + volName + " 连接失败或超时）"}
+		}
 		return true, &files.HTTPError{Status: http.StatusInternalServerError, Message: "创建目录失败"}
 	}
 	return true, nil

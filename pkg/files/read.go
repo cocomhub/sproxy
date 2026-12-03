@@ -232,6 +232,13 @@ func writeListError(w http.ResponseWriter, s *Service, err error, offset, limit 
 			s.sendJSON(w, ListResponse{Files: []FileInfo{}, Total: 0, Offset: offset, Limit: limit}, he.Status)
 			return
 		}
+		// **5xx 必须带原因**：`{"files":[]}` 空体让客户端无从解释（部署实测：后端不可达时
+		// 界面只能说「加载失败」，用户不知道是哪个卷、什么原因）。4xx 的既有历史形状
+		// （只回 files:[]）保持不变——那是被契约用例逐字钉住的不对称。
+		if he.Status >= http.StatusInternalServerError {
+			s.sendJSON(w, map[string]any{"files": []FileInfo{}, "error": he.Message}, he.Status)
+			return
+		}
 		s.sendJSON(w, ListResponse{Files: []FileInfo{}}, he.Status)
 		return
 	}
