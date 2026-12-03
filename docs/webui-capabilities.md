@@ -28,7 +28,7 @@ SPDX-License-Identifier: Apache-2.0
 | **通知条**（去重合并 / 失败常驻 / `aria-live`） | `web/static/v2/toast.js` | `v2toast(kind, text)` / `v2toastCore` | **不要自己造通知 UI** |
 | **内联状态横幅**（就地显示错误 + 技术原文 `title`） | `web/static/v2/banner.js` | `v2banner.show(box, text, {kind, tech})` | **错误必须显示在触发它的视图内**，不要写到全局容器（#1498） |
 | **模态对话框**（确认 / 输入 / 只读）+ 焦点陷阱 | `web/static/v2/confirm.js` | `v2confirm(opts, cb)` / `.open(opts, cb)` | **禁止 `window.confirm/prompt/alert`**；破坏性动作必须用它 |
-| **模态焦点陷阱**（Tab 循环 + 自动挂载） | `web/static/v2/focus-trap.js` | `v2focusTrap.trap(el)` / `.auto()` | `auto()` 按 `[aria-modal="true"]` **自动**挂载 —— 新模态只要写 `aria-modal` 即可（#1525） |
+| **模态/浮层契约**（焦点陷阱 + 遮罩 + 焦点归还） | `web/static/v2/focus-trap.js` | `v2focusTrap.trap(el, doc, restoreTo)` / `.auto()` / `.markRestore(overlay)` / `.clearRestore(overlay)` | `auto()` 按 `[aria-modal="true"]` **自动**挂载焦点陷阱，**并按声明同步遮罩**：`data-modal-backdrop="<selector>"`（与容器同生同灭）、`data-modal-restore="<selector>"`（关闭后焦点归还）。触发器不是固定元素时（预览由链接、帮助由快捷键触发）用 `markRestore()` 在「变可见之前」记录当前焦点。**声明不等于生效**：必须有 e2e `TestV2Overlays_BackdropFocusAndEsc`（遮罩覆盖视口 / 焦点进层 / Esc 归还 / 点层外关闭）。坑：`auto()` 的 `sync()` 会写 `hidden`，而 `hidden` 在观察列表里 ⇒ **只在值变化时写**，否则会自激微任务把主线程打满（页面 load 永不触发）。 |
 | **复制诊断信息**（剪贴板 + 降级提示） | `web/static/v2/copy.js` | `v2copy(...)` | 复制类动作统一走它 |
 | **事项动作清单**（纯函数判据） | `web/static/v2/issue-actions.js` | `v2issueActions.actionsFor(item)` | 不要在视图里重写"能否重试/打包/预览"的判据 |
 | **「下一步」建议**（纯函数） | `web/static/v2/overview-next.js` | `v2next.nextSteps(state, n)` | 只从真实数据推导，**不得编造** |

@@ -313,7 +313,12 @@
     var dmSave = el('v2-set-delete-save'); if (dmSave) { dmSave.addEventListener('click', savePrefs); }
     var dmSel = el('v2-set-delete-mode');
     if (dmSel) { dmSel.addEventListener('change', function () { prefsDirty = true; }); }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { close(); } });
+    // 只在**面板打开时**响应 Esc（此前无条件调用 close()：焦点/事件语义都含糊）。
+    document.addEventListener('keydown', function (e) {
+      var box = el('v2-settings');
+      if (e.key !== 'Escape' || !box || box.hidden) { return; }
+      close();
+    });
   }
 
   window.v2settings = { init: init, open: open, close: close };

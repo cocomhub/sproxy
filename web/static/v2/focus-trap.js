@@ -69,12 +69,13 @@
    *
    * @param {HTMLElement} el 模态容器（其内部可聚焦元素参与循环）
    * @param {Document} [doc] 便于测试注入
+   * @param {HTMLElement} [restoreTo] 释放时把焦点还给谁（缺省 = 建立陷阱时的 activeElement）
    * @returns {function()} 释放（移除监听 + 恢复焦点）
    */
-  function trap(el, doc) {
+  function trap(el, doc, restoreTo) {
     var d = doc || (typeof document !== 'undefined' ? document : null);
     if (!el || !d) { return function () {}; }
-    var previous = d.activeElement;
+    var previous = restoreTo || d.activeElement;
 
     // ★ 必须监听**文档级** keydown，而不是容器级 `el`。
     //
@@ -111,6 +112,45 @@
   }
 
   /**
+   * markRestore 把**当前焦点元素**记为 overlay 的焦点归还目标（声明式，配合 auto()）。
+   *
+   * 为什么需要：开关由 JS 驱动的浮层，其触发器不是固定按钮（预览由文件链接触发、
+   * 帮助由快捷键触发）⇒ 无法在 HTML 上写死 `data-modal-restore` 选择器。
+   * 这里给当时聚焦的元素打一个临时标记，再把选择器写进 overlay —— `auto()` 装陷阱时
+   * 读到它，关闭时就能把焦点还给**触发者**（WCAG 2.4.3）。
+   *
+   * 调用时机必须在「让 overlay 变可见」**之前**（否则 activeElement 已是层内元素）。
+   *
+   * @param {HTMLElement} overlay
+   * @param {Document} [doc]
+   */
+  function markRestore(overlay, doc) {
+    var d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!overlay || !d) { return; }
+    var prev = d.querySelector('[data-restore-marker]');
+    if (prev) { prev.removeAttribute('data-restore-marker'); }
+    var a = d.activeElement;
+    if (a && a !== d.body && a.setAttribute) {
+      a.setAttribute('data-restore-marker', '');
+      overlay.setAttribute('data-modal-restore', '[data-restore-marker]');
+    }
+  }
+
+  /**
+   * clearRestore 清理 markRestore 留下的标记与声明（在 overlay 已隐藏之后调用）。
+   *
+   * @param {HTMLElement} overlay
+   * @param {Document} [doc]
+   */
+  function clearRestore(overlay, doc) {
+    var d = doc || (typeof document !== 'undefined' ? document : null);
+    if (overlay) { overlay.removeAttribute('data-modal-restore'); }
+    if (!d) { return; }
+    var prev = d.querySelector('[data-restore-marker]');
+    if (prev) { prev.removeAttribute('data-restore-marker'); }
+  }
+
+  /**
    * auto 为**所有** `[aria-modal="true"]` 容器自动挂/卸焦点陷阱。
    *
    * 为什么需要它：`aria-modal="true"` 只是**声明**，浏览器不会强制。修前实测只有
@@ -140,13 +180,33 @@
       var cs = d.defaultView ? d.defaultView.getComputedStyle(el) : null;
       return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden');
     };
+    // 声明式依赖：容器上可写
+    //   data-modal-backdrop="<selector>"  ⇒ 与容器**同生同灭**的遮罩层
+    //   data-modal-restore="<selector>"   ⇒ 关闭时焦点归还的元素
+    //
+    // 为什么用声明而不是每个 open() 里手写（2026-12-03 交互审计实测）：
+    //   · `#v2-settings-back` / `#v2-help-back` 两个遮罩**从来没被显示过**
+    //     （`hidden` 恒真）⇒ `aria-modal` 声明了「模态」，背景却仍可点、可 Tab 进去；
+    //   · 设置面板关闭后焦点留在**已隐藏的** `#v2-set-ak` 上（键盘用户失去位置）——
+    //     因为 `open()` 先 `ak.focus()` 再让观察器装陷阱，`previous` 自然就是那个输入框。
+    // 写成声明后，7 个 `aria-modal` 容器**默认**就遵守同一套开/关契约，不靠逐个记。
+    var resolve = function (el, attr) {
+      var sel = el.getAttribute && el.getAttribute(attr);
+      if (!sel) { return null; }
+      try { return d.querySelector(sel); } catch (err) { return null; }
+    };
     var sync = function () {
       var boxes = Array.prototype.slice.call(d.querySelectorAll('[aria-modal="true"]'));
       boxes.forEach(function (el, i) {
         var k = keyOf(el, i);
         var visible = isVisible(el);
+        var back = resolve(el, 'data-modal-backdrop');
+        // **只在值变化时写**：`hidden` 在我们的观察列表里，重复赋同值仍会产生 mutation
+        // 记录 ⇒ 观察器 → sync → 再赋值 …… 主线程被微任务打满、页面 load 永远不触发
+        // （实测：本轮首版就这样把整个页面卡死，Playwright 的 Goto 直接超时）。
+        if (back && back.hidden === visible) { back.hidden = !visible; }
         if (visible && !active[k]) {
-          active[k] = trap(el, d);
+          active[k] = trap(el, d, resolve(el, 'data-modal-restore'));
         } else if (!visible && active[k]) {
           active[k]();
           delete active[k];
@@ -168,5 +228,6 @@
     };
   }
 
-  return { trap: trap, focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE, auto: auto };
+  return { trap: trap, markRestore: markRestore, clearRestore: clearRestore,
+    focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE, auto: auto };
 });

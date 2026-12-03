@@ -94,6 +94,32 @@
     }
   }
 
+  /** ftrap 返回焦点陷阱能力（唯一实现 v2/focus-trap.js）。 */
+  function ftrap() {
+    return (typeof window !== 'undefined' && window.v2focusTrap) ? window.v2focusTrap : null;
+  }
+
+  /**
+   * enterModal 在浮层变可见**之前**调用：记录触发者（关闭后归还焦点）+ 组织焦点进入层内。
+   * 顺序很重要：markRestore 必须在 `hidden=false` 之前（否则 activeElement 已是层内元素）。
+   */
+  function enterModal(overlay) {
+    var ft = ftrap();
+    if (ft && ft.markRestore) { ft.markRestore(overlay); }
+  }
+
+  /** exitModal 在浮层隐藏**之后**调用：清理「归还目标」标记。 */
+  function exitModal(overlay) {
+    var ft = ftrap();
+    if (ft && ft.clearRestore) { ft.clearRestore(overlay); }
+  }
+
+  /** focusInto 把焦点移进层内（WCAG 2.4.3：模态打开后焦点不应留在背景）。 */
+  function focusInto() {
+    var b = el('v2-pv-close');
+    if (b) { b.focus(); }
+  }
+
   function open(name) {
     var file = view() ? view().file(name) : null;
     if (!file) { return; }
@@ -105,9 +131,11 @@
     el('v2-pv-title').textContent = name;
     el('v2-pv-meta').textContent = (file.volume || '') + (file.isDir ? ' · 目录' : ' · ' + f.formatSize(file.size));
     var overlay = el('v2-preview');
+    enterModal(overlay);
     overlay.hidden = false;
     document.body.classList.add('pv-open');
     showFloatClose(true);
+    focusInto();
     state.mode = 'file';
     syncSteps();
 
@@ -158,9 +186,11 @@
     el('v2-pv-title').textContent = name;
     el('v2-pv-meta').textContent = '云端任务 · ' + rel;
     var overlay = el('v2-preview');
+    enterModal(overlay);
     overlay.hidden = false;
     document.body.classList.add('pv-open');
     showFloatClose(true);
+    focusInto();
     // 云任务产物不在文件列表里 ⇒ 没有可切换的相邻文件。
     state.mode = 'cloud_task';
     syncSteps();
@@ -203,6 +233,7 @@
     document.body.classList.remove('pv-open');
     showFloatClose(false);
     resetStage();
+    exitModal(overlay);
   }
 
   function download(name) {

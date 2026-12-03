@@ -7224,3 +7224,190 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 		t.Fatalf("关闭设置: %v", err)
 	}
 }
+
+// TestV2Overlays_BackdropFocusAndEsc 锁「每个浮层都必须真的成为模态」。
+//
+// 背景（2026-12-03 交互审计，实测）：
+//
+//	· `#v2-settings-back` / `#v2-help-back` / `#v2-pv-backdrop` 三个遮罩元素**存在但从未显示**
+//	  （`hidden` 恒为真）⇒ 容器写着 `aria-modal="true"`，背景却仍可点、可 Tab 进去；
+//	· 设置面板关闭后焦点留在**已隐藏**的 `#v2-set-ak` 上（键盘用户失去位置）；
+//	· 预览打开时焦点**从未进入**层内（停在文件链接上）⇒ 焦点陷阱形同虚设。
+//
+// 判据（全部走真实入口）：
+//  1. 打开后：遮罩可见且**覆盖视口**，焦点在层内；
+//  2. Esc：层关闭、遮罩隐藏、**焦点归还触发者**；
+//  3. 点层外（遮罩）：同样关闭（不是穿透到背景）。
+func TestV2Overlays_BackdropFocusAndEsc(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("上传控件未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "ovl.txt", MimeType: "text/plain", Buffer: []byte("hello"),
+	}}); err != nil {
+		t.Fatalf("上传: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => document.querySelector('#v2-file-body').textContent.indexOf('ovl.txt') !== -1",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("上传后列表未出现 ovl.txt: %v", err)
+	}
+
+	type ovCase struct {
+		name    string
+		overlay string
+		back    string
+		// wantFocus 是关闭后焦点应回到的元素（触发器：按钮 → 其 id；链接/快捷键 → "A"）
+		wantFocus string
+		// open 走真实入口；返回触发元素的选择器（用于断言焦点归还）。
+		open func() error
+	}
+	linkSel := `#v2-file-body tr[data-name="ovl.txt"] a`
+	cases := []ovCase{
+		{
+			name: "settings", overlay: "#v2-settings", back: "#v2-settings-back", wantFocus: "v2-settings-open",
+			open: func() error { return page.Locator("#v2-settings-open").Click() },
+		},
+		{
+			name: "cmdk", overlay: "#v2-cmdk", back: "#v2-cmdk-back", wantFocus: "v2-cmdk-open",
+			open: func() error { return page.Locator("#v2-cmdk-open").Click() },
+		},
+		{
+			name: "help", overlay: "#v2-help", back: "#v2-help-back", wantFocus: "A",
+			open: func() error { return page.Keyboard().Press("?") },
+		},
+		{
+			name: "preview", overlay: "#v2-preview", back: "#v2-pv-backdrop", wantFocus: "A",
+			open: func() error { return page.Locator(linkSel).Click() },
+		},
+	}
+
+	// 读取一个浮层的综合状态。
+	readState := func(overlay, back string) struct {
+		Open         bool       `json:"open"`
+		BackVisible  bool       `json:"backVisible"`
+		BackCovers   bool       `json:"backCovers"`
+		FocusInside  bool       `json:"focusInside"`
+		FocusOutside string     `json:"focusOutside"`
+		FocusInBack  bool       `json:"focusInBack"`
+		Rect         [4]float64 `json:"rect"`
+	} {
+		out, err := page.Evaluate(`([overlaySel, backSel]) => {
+			const o = document.querySelector(overlaySel);
+			const b = document.querySelector(backSel);
+			const cs = o ? getComputedStyle(o) : null;
+			const or = o ? o.getBoundingClientRect() : null;
+			const br = b ? b.getBoundingClientRect() : null;
+			const ae = document.activeElement;
+			return JSON.stringify({
+				open: !!o && !o.hidden && cs.display !== 'none' && or.height > 0,
+				backVisible: !!b && !b.hidden && b.getBoundingClientRect().height > 0,
+				backCovers: !!br && br.width >= window.innerWidth - 1 && br.height >= window.innerHeight - 1,
+				focusInside: !!(o && ae && o.contains(ae)),
+				focusOutside: ae ? (ae.id || ae.tagName) : '',
+				focusInBack: !!(b && ae && b === ae),
+				rect: or ? [or.left, or.top, or.width, or.height] : [0, 0, 0, 0]
+			});
+		}`, []any{overlay, back})
+		if err != nil {
+			t.Fatalf("读取 %s 状态: %v", overlay, err)
+		}
+		var st struct {
+			Open         bool       `json:"open"`
+			BackVisible  bool       `json:"backVisible"`
+			BackCovers   bool       `json:"backCovers"`
+			FocusInside  bool       `json:"focusInside"`
+			FocusOutside string     `json:"focusOutside"`
+			FocusInBack  bool       `json:"focusInBack"`
+			Rect         [4]float64 `json:"rect"`
+		}
+		if uerr := json.Unmarshal([]byte(fmt.Sprint(out)), &st); uerr != nil {
+			t.Fatalf("解析 %s 状态: %v (%v)", overlay, uerr, out)
+		}
+		return st
+	}
+
+	for _, c := range cases {
+		// 让触发者先拿到焦点（快捷键/链接路径都需要）。
+		if c.name == "help" || c.name == "preview" {
+			if ferr := page.Locator(linkSel).Focus(); ferr != nil {
+				t.Fatalf("%s: 聚焦触发者: %v", c.name, ferr)
+			}
+		}
+		before := readState(c.overlay, c.back)
+		if before.Open || before.BackVisible {
+			t.Fatalf("%s: 打开前就可见（初始状态错）", c.name)
+		}
+		if err := c.open(); err != nil {
+			t.Fatalf("%s: 打开: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.overlay, playwright.WaitForSelectorStateVisible, 8000); err != nil {
+			t.Fatalf("%s: 未打开: %v", c.name, err)
+		}
+		opened := readState(c.overlay, c.back)
+		if !opened.BackVisible {
+			t.Fatalf("%s: 遮罩 %s 未显示（aria-modal 声明了模态，背景却仍可点）", c.name, c.back)
+		}
+		if !opened.BackCovers {
+			t.Fatalf("%s: 遮罩没有覆盖视口 %v（点边角会穿透到背景）", c.name, opened.Rect)
+		}
+		if !opened.FocusInside {
+			t.Fatalf("%s: 打开后焦点仍在层外（%q）⇒ 焦点陷阱不生效", c.name, opened.FocusOutside)
+		}
+
+		// ---- Esc：关闭 + 遮罩隐藏 + 焦点归还 ----
+		if err := page.Keyboard().Press("Escape"); err != nil {
+			t.Fatalf("%s: 按 Esc: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.overlay, playwright.WaitForSelectorStateHidden, 5000); err != nil {
+			t.Fatalf("%s: Esc 未关闭: %v", c.name, err)
+		}
+		afterEsc := readState(c.overlay, c.back)
+		if afterEsc.BackVisible {
+			t.Fatalf("%s: 关闭后遮罩仍显示", c.name)
+		}
+		if afterEsc.FocusOutside != c.wantFocus {
+			t.Fatalf("%s: 关闭后焦点未归还触发者（want %s, got %q）", c.name, c.wantFocus, afterEsc.FocusOutside)
+		}
+
+		// ---- 点层外（遮罩）也必须关闭 ----
+		if c.name == "help" || c.name == "preview" {
+			if ferr := page.Locator(linkSel).Focus(); ferr != nil {
+				t.Fatalf("%s: 重新聚焦触发者: %v", c.name, ferr)
+			}
+		}
+		if err := c.open(); err != nil {
+			t.Fatalf("%s: 重新打开: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.overlay, playwright.WaitForSelectorStateVisible, 8000); err != nil {
+			t.Fatalf("%s: 重新打开失败: %v", c.name, err)
+		}
+		vp, verr := page.Evaluate(`() => JSON.stringify({w: window.innerWidth, h: window.innerHeight})`, nil)
+		if verr != nil {
+			t.Fatalf("%s: 读取视口: %v", c.name, verr)
+		}
+		var wh struct {
+			W float64 `json:"w"`
+			H float64 `json:"h"`
+		}
+		if uerr := json.Unmarshal([]byte(fmt.Sprint(vp)), &wh); uerr != nil {
+			t.Fatalf("%s: 解析视口: %v (%v)", c.name, uerr, vp)
+		}
+		// 点在**左侧边缘中部**：那里一定是遮罩（各浮层都居中/靠右或整屏）。
+		if err := page.Mouse().Click(4, wh.H/2); err != nil {
+			t.Fatalf("%s: 点层外: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.overlay, playwright.WaitForSelectorStateHidden, 5000); err != nil {
+			t.Fatalf("%s: 点层外未关闭（点击穿透或遮罩未接管）: %v", c.name, err)
+		}
+	}
+}

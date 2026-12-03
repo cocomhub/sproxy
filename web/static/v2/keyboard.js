@@ -180,11 +180,19 @@
     var box = el('v2-help');
     if (!box) { return; }
     var show = force === undefined ? box.hidden : force;
+    var ft = (typeof window !== 'undefined' && window.v2focusTrap) ? window.v2focusTrap : null;
+    if (show && !box.hidden) { return; }   // 已打开：幂等（避免重置焦点/记录错触发者）
+    if (show) {
+      // 触发者是**快捷键/命令面板**（不是固定按钮）⇒ 先记录当前焦点，关闭后归还给它。
+      if (ft && ft.markRestore) { ft.markRestore(box); }
+    }
     box.hidden = !show;
     if (show) {
       var close = box.querySelector('[data-close-help]');
       if (close) { close.focus(); }
       announce('快捷键帮助已打开');
+    } else if (ft && ft.clearRestore) {
+      ft.clearRestore(box);
     }
   }
 
