@@ -347,6 +347,17 @@ func (s *SecretdataFS) reportStorageIssue(kind, p, detail string, retryable bool
 	s.opts.IssueReporter.ReportStorageIssue(s.opts.VolumeName, kind, p, detail, retryable)
 }
 
+// VolumeName 返回本 FS 归属的卷名（Options.VolumeName；空 = 内部匿名 FS）。
+//
+// 用途：日志/事项必须能指明「哪个卷」；内部实现（如 pikpak 凭据存储）也应给出稳定名字，
+// 否则同一类告警在多卷部署里无法定位（2026-12-04 部署实测）。
+func (s *SecretdataFS) VolumeName() string {
+	if s == nil {
+		return ""
+	}
+	return s.opts.VolumeName
+}
+
 // SecretdataFS 是透明加解密的 sync.FS 包装，底层为任意 sync.FS。
 // index/dirs/dirSegs 是内存态：index 逻辑文件 → meta；dirs 逻辑目录集合；
 // dirSegs 逻辑目录 → 随机容器目录名（写路径定位/创建容器，旧卷加载由目录 meta 重建）。

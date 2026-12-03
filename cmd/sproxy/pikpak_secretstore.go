@@ -73,7 +73,7 @@ func pikpakEncryptedSecretStore(ctx context.Context, volRoot *storage.Root, stor
 	if mkdirErr := os.MkdirAll(secretRoot, 0o700); mkdirErr != nil {
 		return nil, fmt.Errorf("pikpak secret store: mkdir encrypted root: %w", mkdirErr)
 	}
-	encFS, err := secretdata.NewFS(syncpkg.NewLocalFS(secretRoot, nil), secretdata.Options{Secret: masterKey})
+	encFS, err := openPikpakSecretFS(secretRoot, masterKey)
 	if err != nil {
 		return nil, fmt.Errorf("pikpak secret store: 加密卷装配失败: %w", err)
 	}
@@ -81,6 +81,21 @@ func pikpakEncryptedSecretStore(ctx context.Context, volRoot *storage.Root, stor
 		log.Info("pikpak account credentials 加密卷就绪", "root", secretRoot)
 	}
 	return pikpak.NewFSSecretStore(encFS), nil
+}
+
+// pikpakSecretStoreVolume 是 pikpak 凭据加密存储的**稳定诊断名**（非用户卷，不可被 API 寻址）。
+const pikpakSecretStoreVolume = "pikpak-secrets"
+
+// openPikpakSecretFS 构造凭据加密卷（**唯一构造点**，便于测试锁定卷名）。
+//
+// VolumeName 必须给出（2026-12-04 部署实测）：该 FS 与用户卷共用同一实现，但它是**内部凭据
+// 存储**；旧布局残留（`<root>/meta/`）会触发「卷 meta 不可解密」告警，此前 `volume=""`
+// 导致无法判断来源（曾被误判为「事项上报逻辑失效」）。
+func openPikpakSecretFS(secretRoot string, masterKey []byte) (*secretdata.SecretdataFS, error) {
+	return secretdata.NewFS(syncpkg.NewLocalFS(secretRoot, nil), secretdata.Options{
+		Secret:     masterKey,
+		VolumeName: pikpakSecretStoreVolume,
+	})
 }
 
 // pikpakMasterKeyManager 构造主密钥的 secrets 管理器：卷根可用 → 经 Root 的视图（含 0600

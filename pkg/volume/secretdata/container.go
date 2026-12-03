@@ -305,9 +305,18 @@ func (s *SecretdataFS) validateNestedContainers(res []dirRes, decryptedDirs int)
 				"（根目录 meta 缺失/损坏或父引用断裂）——拒绝挂载以避免静默空视图（请从备份恢复根容器 meta）",
 				decryptedDirs)
 		}
+		// **必须带卷名**（2026-12-04 部署验证发现）：该 ERROR 此前只有 `containers`，
+		// 运维无法判断是哪个卷（多卷部署时实测 64 条 ERROR 却定位不到卷）。
 		slog.Error("secretdata: 卷非空但**无任何容器目录 meta 可解密** ⇒ 按既有语义放行挂载（读时会失败）。"+
 			"最可能原因是密钥错误（secret_url 指向的密钥与建卷时不一致）；请先核对密钥，再排查损坏",
-			"containers", len(res))
+			undecryptableVolumeLogArgs(s.opts.VolumeName, len(res))...)
+		if s.opts.IssueReporter == nil {
+			// 上报器缺失会让「整卷不可读」这条**最需要人工介入**的问题静默消失 ⇒ 显式告警。
+			// 实测来源：内部 secrets 存储（`pikpak-secrets`）也用同一个 FS 实现，但它不是用户卷、
+			// 未注入上报器；没有这条告警时「事项没登记」会被误判成「上报逻辑失效」。
+			slog.Warn("secretdata: 该卷未注入存储问题上报器 ⇒ 本次「卷 meta 不可解密」不会登记事项",
+				undecryptableVolumeLogArgs(s.opts.VolumeName, len(res))...)
+		}
 		// **登记卷级事项**（2026-12-04 真实数据）：该状态实测 3 天 64 次，且每次读取都失败
 		// （范围读取失败是其症状）。仅靠 ERROR 日志 ⇒ 用户只看到「下载 500」、运维只能翻日志。
 		// path 留空 ⇒ 每卷一条（不随文件数膨胀）。
@@ -317,6 +326,14 @@ func (s *SecretdataFS) validateNestedContainers(res []dirRes, decryptedDirs int)
 				"需核对该卷 secret_url 的密钥，或从备份恢复容器目录 meta", len(res)), false)
 	}
 	return nil
+}
+
+// undecryptableVolumeLogArgs 组装「卷 meta 不可解密」的日志字段（**含卷名**）。
+//
+// 单独成函数的原因：卷名是这条告警**唯一可用于定位**的信息，必须被测试锁定
+// （2026-12-04 部署实测：缺卷名时 64 条 ERROR 无法判断是哪个卷）。
+func undecryptableVolumeLogArgs(volume string, containers int) []any {
+	return []any{"volume", volume, "containers", containers}
 }
 
 // validateContainerPlacement 校验单个容器的物理位置：返回 (是否为根容器, 错误)。
