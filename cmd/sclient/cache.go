@@ -41,6 +41,9 @@ type cacheFilesResponse struct {
 		CoverageBP    int    `json:"coverage_bp"`
 		Entries       int    `json:"entries"`
 		Unresolved    int    `json:"unresolved"`
+		// SizeLowerBound 见服务端：`size` 只是**下界**（无解析器卷上只有满窗窗口条目时，
+		// 文件真实长度未知）⇒ 大小与覆盖率都必须按「≥」展示。
+		SizeLowerBound bool `json:"size_lower_bound,omitempty"`
 	} `json:"files"`
 }
 
@@ -131,9 +134,18 @@ func writeCacheFiles(ios cli.IOStreams, resp cacheFilesResponse) {
 			aggregated++
 		}
 		unresolved += f.Unresolved
-		rows = append(rows, fmt.Sprintf("%s:%s\t%s\t%d/%d B（%.1f%%）\t条目 %d\t未解析 %d",
+		// **下界标注**：无解析器卷上只有满窗窗口条目时，服务端只能推出「文件至少多大」
+		// （满窗证明不了更长的部分）⇒ 大小与覆盖率都是下界，必须显示 `≥`；否则运维会把
+		// 「≥50%」误读成「精确 50%」，据此判断缓存是否完整。
+		sizeText := fmt.Sprintf("%d", f.Size)
+		covText := fmt.Sprintf("%.1f%%", float64(f.CoverageBP)/100)
+		if f.SizeLowerBound {
+			sizeText = "≥" + sizeText
+			covText = "≥" + covText
+		}
+		rows = append(rows, fmt.Sprintf("%s:%s\t%s\t%d/%s B（%s）\t条目 %d\t未解析 %d",
 			orDash(f.LogicalVolume), f.Path, orDash(f.Volume),
-			f.CachedBytes, f.Size, float64(f.CoverageBP)/100, f.Entries, f.Unresolved))
+			f.CachedBytes, sizeText, covText, f.Entries, f.Unresolved))
 	}
 	sort.Strings(rows)
 	ios.WriteOutLine("池 %s：total=%d（本页 %d）", resp.Pool, resp.Total, len(resp.Files))

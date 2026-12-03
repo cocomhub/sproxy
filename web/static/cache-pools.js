@@ -880,14 +880,21 @@
       pathCell.appendChild(pathLine);
       tr.appendChild(pathCell);
       var size = document.createElement('td'); size.className = 'r num';
-      size.textContent = p ? p.pgBytes(f.size) : String(f.size); tr.appendChild(size);
+      // **下界标注**：size_lower_bound ⇒ 文件真实长度未知（无解析器卷上只有满窗窗口条目），
+      // 大小与覆盖率都只是下界，必须显示 `≥`，否则会被误读成精确值。
+      var lower = !!f.size_lower_bound;
+      var sizeText = p ? p.pgBytes(f.size) : String(f.size);
+      size.textContent = (lower ? '≥' : '') + sizeText;
+      if (lower) { size.title = '文件真实长度未知（只有满窗窗口条目）；大小与覆盖率均为下界'; }
+      tr.appendChild(size);
       var cov = document.createElement('td');
       var bar = document.createElement('div'); bar.className = 'cov';
       var fill = document.createElement('i');
       fill.style.width = Math.min(100, Math.max(0, num(f.coverage_bp) / 100)) + '%';
       bar.appendChild(fill);
       var txt = document.createElement('div'); txt.className = 'muted'; txt.style.fontSize = '10.5px';
-      txt.textContent = (p ? p.pgCoverage(f.coverage_bp) : '') + ' · ' + (p ? p.pgBytes(f.cached_bytes) : '');
+      txt.textContent = (lower ? '≥' : '') + (p ? p.pgCoverage(f.coverage_bp) : '') +
+        ' · ' + (p ? p.pgBytes(f.cached_bytes) : '');
       cov.appendChild(bar); cov.appendChild(txt); tr.appendChild(cov);
       var n = document.createElement('td'); n.className = 'r num'; n.textContent = String(f.entries || 0);
       tr.appendChild(n);

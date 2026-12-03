@@ -132,3 +132,54 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 		t.Fatalf("未解析条目应显式可见: %q", ul)
 	}
 }
+
+// TestCacheFilesGrid_SizeLowerBoundMarked 锁定「文件大小只是下界」在 UI 上可见：
+// 无解析器卷上只有满窗窗口条目时，服务端推不出真实文件长度（`size_lower_bound: true`）
+// ⇒ 大小与覆盖率都必须带 `≥`，否则会被误读成精确值。
+func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
+	// sproxy:serial: Playwright 浏览器 fixture 共享页面/路由拦截状态，串行更稳。
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	const list = `{"pool":"ui-pool","total":1,"offset":0,"limit":50,"files":[
+	 {"volume":"ext","logical_volume":"ext","path":"alice/user/big.bin",
+	  "size":8388608,"cached_bytes":4194304,"coverage_bp":5000,"entries":1,"unresolved":0,
+	  "size_lower_bound":true}]}`
+	for _, rt := range []struct{ pattern, body string }{
+		{"**/api/cache/pools", cacheFilesE2EPools},
+		// 路由**顺序敏感**：`**/*/file*` 也匹配 `files?…`，更具体的 `files*` 必须**后**注册
+		// （Playwright 后注册者优先），否则聚合列表会被网格响应顶掉。
+		{"**/api/cache/pools/*/file*", cacheFilesE2EGrid},
+		{"**/api/cache/pools/*/files*", list},
+	} {
+		body := rt.body
+		if err := page.Route(rt.pattern, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status: playwright.Int(http.StatusOK), Body: playwright.String(body),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", rt.pattern, err)
+		}
+	}
+	cacheE2EOpenConsoleSection(t, page, baseURL, "cache")
+	if err := waitLoc(page, "#v2-cp-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待池表: %v", err)
+	}
+	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
+		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
+		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("点击文件: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("等待聚合行: %v", err)
+	}
+	txt, err := page.Locator("#v2-cp-files-body").TextContent()
+	if err != nil {
+		t.Fatalf("读取聚合行: %v", err)
+	}
+	if !strings.Contains(txt, "≥") {
+		t.Fatalf("下界行必须显示 ≥（否则会被误读成精确值）：%s", txt)
+	}
+}
