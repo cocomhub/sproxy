@@ -809,7 +809,7 @@ func TestCreateTarGz_ErrorBranches(t *testing.T) {
 
 	if _, err := createTarGz(root, "src.bin", "src.bin", root, "blocker/x.tar.gz", logger); err == nil {
 		t.Fatal("父路径是文件时应创建失败")
-	} else if !strings.Contains(err.Error(), "create archive output") {
+	} else if !strings.Contains(err.Error(), "create archive partial") {
 		t.Fatalf("error = %v，期望包装创建失败", err)
 	}
 
