@@ -975,21 +975,32 @@ func TestRebuild_PrunesEmptyDirs(t *testing.T) {
 			t.Fatalf("MkdirAll %s: %v", rel, err)
 		}
 	}
+	// staging 下**形如中间文件**的目录（外部误放/非本层创建）必须在重建后保留。
+	oddDir := filepath.Join(root, filepath.FromSlash(".sproxy-staging/v/o/user/d.sproxy-staging.0123456789abcdef.tmp"))
+	if err := os.MkdirAll(oddDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
 	keep := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/keep"}
 	writeEntry(t, p, keep, "payload")
 
 	if err := p.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	// `.sproxy-parts` 与整块布局的历史空壳在重建期回收；staging 命名空间**不动**
-	// （重建对它的既有语义是「只清形状匹配的普通文件」，其余原样保留）。
-	for _, rel := range []string{"v/s/c1/c2/c3", ".sproxy-parts/v/s/c1/c2/c3"} {
+	// 三个命名空间里的**容器路径链**空壳都回收（删除路径只清自己经过的链路，历史残留
+	// 只能靠全盘扫描；staging 生产实测曾累积 33 个）。
+	for _, rel := range []string{
+		"v/s/c1/c2/c3",
+		".sproxy-parts/v/s/c1/c2/c3",
+		".sproxy-staging/v/s/c1/c2/c3",
+	} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
 			t.Fatalf("历史空目录应被回收：%s（err=%v）", rel, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(".sproxy-staging/v/s/c1/c2/c3"))); err != nil {
-		t.Fatalf("staging 命名空间不得被重建删除：%v", err)
+	// 但 staging 下**形如中间文件**的目录必须保留（不是本层创建的，既有语义是原样保留）。
+	odd := filepath.Join(root, filepath.FromSlash(".sproxy-staging/v/o/user/d.sproxy-staging.0123456789abcdef.tmp"))
+	if _, err := os.Stat(odd); err != nil {
+		t.Fatalf("staging 下形如中间文件的目录必须保留：%v", err)
 	}
 	// 有内容的目录及其上级必须保留，条目必须仍在。
 	// 条目物理名 = `<卷名>/<Path>` ⇒ 实际落 `v/v/user/keep`（故有内容的目录是 `v/v/user`）。
