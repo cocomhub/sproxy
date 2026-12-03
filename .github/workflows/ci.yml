@@ -627,6 +627,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 缓存 sonar-scanner 的**本地 sensor cache**（`~/.sonar/cache`，实测 11 MB）。
+      #
+      # 说明边界（2026-12-03 实测，避免误解）：SonarCloud Scan **绝大部分时间不可缓存**——
+      # 真正的分析跑在 SonarCloud 服务端（Go/JS 分析、taint 安全分析、SCM blame、报告上传），
+      # 本地只有两块是可缓存的小东西：
+      #   ① 本步缓存的 sensor cache（每次从服务端下载 11 MB ≈ 2.3s）；
+      #   ② scanner CLI 本身（由 sonarsource/sonarqube-scan-action 自行下载，不归我们管）。
+      # 所以这个缓存只省 ~2s，属于「顺手做掉」而非主要手段。
+      - name: Cache sonar-scanner sensor cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar/cache
+          key: sonar-cache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            sonar-cache-${{ runner.os }}-
+
       - name: Download coverage (root)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

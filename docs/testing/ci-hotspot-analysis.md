@@ -1113,3 +1113,43 @@ Windows 上 `os.ReadDir` 会对每个目录项做一次 stat；Linux 的 `getden
 | Sonar `checkout`（`fetch-depth: 0`） | 23–43s | △ 改浅克隆会牺牲 SCM blame/New Code 归因（用户已选 B 方案，未采纳 A） |
 | job 启动错峰（runner 分配） | 24–109s | ✗ 账号级并发共享 |
 | `test-heavy-server` 162s | — | 主要是冷编译 + 20 个子包，压测试收益有限 |
+
+## 17. SonarCloud Scan 能缓存吗？——能，但只占 3%（2026-12-03）
+
+用户提问「SonarCloud Scan 能做缓存吗」⇒ 先取实测拆解（run 47155247739，Sonar job 170s）。
+
+### 17.1 逐段归因
+
+| 阶段 | 耗时 | 可缓存 | 备注 |
+| --- | --- | --- | --- |
+| `actions/checkout`（`fetch-depth: 0`） | **31s** | ✗ | 全历史克隆；浅/部分克隆会牺牲 blame |
+| scanner CLI 下载 | ~3s | △ | 由 `sonarsource/sonarqube-scan-action` 自行下载，不归我们管 |
+| **sensor cache 下载**（11 MB） | **2.3s** | ✓ | `~/.sonar/cache`，本 PR 缓存 |
+| Go analyzer | 25.4s | ✗ | 服务端已有「未变文件跳过」逻辑 |
+| JS/TS analysis | 21.3s | ✗ | 真实分析（`web/static` 源码） |
+| `JsSecuritySensorV2` | 16.8s | ✗ | 服务端 taint 分析 |
+| `GoSecuritySensor` | 4.7s | ✗ | 服务端 |
+| **Python 三件套** | **5.4s** | ✓ | 见 17.2——纯 JVM 启动开销 |
+| SCM blame / CPD / 报告上传 | ~30s | ✗ | 网络 + 服务端 |
+
+⇒ **「缓存」能拿到的只有 ~2.3s（sensor cache）+ ~5.4s（排除误纳入的 Python）**，
+合计 ~8s / 170s ≈ **5%**。其余 90% 是**服务端分析**与**真实扫描**，本地缓存不了。
+
+### 17.2 顺手省掉 5.4s：Sonar 在给 2 个开发辅助脚本起整套 Python 分析器
+
+`sonar.exclusions` 之前没排除 `*.py`，于是 `docs/designs/mockups/` 下 **2 个**辅助脚本让 Sonar 起了
+**3.9s Python Sensor + 1.5s PythonSecuritySensor**（外加 Cobertura/XUnit/Dependency）。
+本仓是 Go 项目、没有生产 Python ⇒ 直接 `**/*.py` 排除，这 5.4s 归零。
+
+### 17.3 已落地
+
+1. `sonar.exclusions` 追加 `**/*.py`（附注释说明实测耗时，避免后人以为误排除生产代码）；
+2. sonar job 增加 `~/.sonar/cache` 缓存（key 含 sha + `restore-keys` 前缀回退，与 gobuild 同法）。
+
+### 17.4 真正值得考虑的（未做，需权衡）
+
+`checkout` 的 **31s** 比 sensor cache 大 13 倍。可选：
+- `fetch-depth: 0` → 浅克隆：省 ~20s，但 `git blame` 对旧行失败 ⇒ New Code 归因失真（用户在
+  「A/B/C 三选一」时已选 B，未采纳 A）；
+- `filter: blob:none`（部分克隆）：`git checkout` 仍需拉工作树 blob，收益不确定，且 blame 依赖
+  惰性网络拉取，风险高于收益 —— **未尝试**。
