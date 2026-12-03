@@ -452,7 +452,7 @@ func NewCmdCloudResumeDownload(factory clientfactory.Factory, ios cli.IOStreams,
 			return nil
 		},
 	}
-	cmd.Flags().Bool("force", false, "强制重新下载，不使用续传")
+	cmd.Flags().BoolP("force", "f", false, "强制重新下载，不使用续传")
 	return cmd
 }
 

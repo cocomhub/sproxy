@@ -224,7 +224,7 @@ func NewCmdRmdir(factory clientfactory.Factory, ios cli.IOStreams, st *state.Sta
 			return nil
 		},
 	}
-	cmd.Flags().Bool("force", false, "跳过非空确认提示")
+	cmd.Flags().BoolP("force", "f", false, "跳过非空确认提示")
 	return cmd
 }
 
