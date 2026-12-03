@@ -21,8 +21,6 @@ package files
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,6 +34,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
 // errMsgTagsInvalid / errMsgTagsTooMany / errMsgTagsFileNotFound 是标签族的失败响应文案。
@@ -114,13 +113,6 @@ func tagsStoreRel(rel string) string {
 	return filepath.ToSlash(filepath.Join("meta", "user", filepath.ToSlash(rel))) + ".tags"
 }
 
-// legacyTagsStoreRel 是**旧形态**（哈希派生）的路径，仅用于存量标签的惰性迁移：
-// 读新路径失败时回落到它，命中即写新路径并删旧文件。
-func legacyTagsStoreRel(rel string) string {
-	sum := sha256.Sum256([]byte(filepath.ToSlash(rel)))
-	return filepath.ToSlash(filepath.Join("meta", "tags", hex.EncodeToString(sum[:])+".json"))
-}
-
 // maxTagsFileBytes 是标签文件读取上界（防注入超大 JSON 的 OOM；标签本身有 ≤20×32 字符
 // 的校验上限，1MiB 已远超正常体量）。超限 = 视为损坏 → 与「未打标」同语义。
 const maxTagsFileBytes = 1 << 20
@@ -144,15 +136,13 @@ func (s *Service) tagsFor(owner string, tnt *storage.Tenant, rel string) []strin
 			return tags
 		}
 	}
-	legacy := loadTagsFromStore(tnt, rel)
-	if len(legacy) == 0 || !ok || upd == nil {
-		return legacy
+	// 外部卷：读该卷自己的 meta（**meta 跟随数据**，2026-12 用户裁定）。
+	if store, isExt := s.metaStoreFor(owner, rel); isExt {
+		if tags, xerr := s.readExternalMetaTags(context.Background(), store, rel); xerr == nil && len(tags) > 0 {
+			return tags
+		}
 	}
-	// 惰性迁移：meta 可用 ⇒ 把存量 `.tags` 搬进 meta，成功后删旧文件。
-	if err := upd.UpdateMetaTags(context.Background(), owner, tnt.Root(), userRelKey(rel), legacy); err == nil {
-		_ = tnt.Root().Remove(tagsStoreRel(rel))
-	}
-	return legacy
+	return loadTagsFromStore(tnt, rel)
 }
 
 // setTagsFor 写入某文件的标签（**生产路径唯一入口**）：meta 优先，不支持/无基线时回落 `.tags`。
@@ -163,15 +153,80 @@ func (s *Service) setTagsFor(owner string, tnt *storage.Tenant, rel string, tags
 	if upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta); ok && upd != nil {
 		err := upd.UpdateMetaTags(context.Background(), owner, tnt.Root(), userRelKey(rel), tags)
 		if err == nil {
-			// 迁移完成：清掉可能残留的独立文件（防两份数据并存）。
-			_ = tnt.Root().Remove(tagsStoreRel(rel))
 			return nil
 		}
 		if !errors.Is(err, ErrMetaUnavailable) {
 			return err // 真失败（损坏/配额/IO）：不回落，避免"一半在 meta 一半在文件"
 		}
+		// 本地卷 meta 缺失：外部卷分支也走不到（loc.Tenant != nil）⇒ 直接回落独立文件。
+		return saveTagsToStore(tnt, rel, tags)
+	}
+	// 外部卷：写该卷自己的 meta（原子 tmp→rename + Validate）。
+	if store, isExt := s.metaStoreFor(owner, rel); isExt {
+		if xerr := s.writeExternalMetaTags(context.Background(), store, rel, tags); xerr == nil {
+			return nil
+		}
+		// 外部卷 meta 不可用（未生成/损坏）⇒ 回落独立 `.tags`（功能不丢）。
 	}
 	return saveTagsToStore(tnt, rel, tags)
+}
+
+// metaStoreFor 返回该文件 meta 的读写存储——**仅外部卷**（本地卷返回 nil，由
+// `MetaTagsUpdater` 走 `*storage.Root` 通道并做 meta 桶配额记账）。
+//
+// 为什么需要：打标要访问**文件所在卷**的存储；外部卷没有 `*storage.Root`，只能经卷后端
+// FS（`VolumeSet` 的可选能力 `ExternalFSProvider`）。
+func (s *Service) metaStoreFor(owner, rel string) (metastore.Store, bool) {
+	loc, found := s.locateForRead(owner, userRelKey(rel), "")
+	if !found || loc.Tenant != nil || loc.VolumeName == "" {
+		return nil, false // 本地卷 / 未命中 ⇒ 走既有路径
+	}
+	p, ok := AssertExternalFS(s.rt.volSet())
+	if !ok {
+		return nil, false
+	}
+	fs := p.ExternalFS(loc.VolumeName)
+	if fs == nil {
+		return nil, false
+	}
+	return metastore.NewFSStoreRaw(fs), true
+}
+
+// readExternalMetaTags / writeExternalMetaTags 在外部卷的 meta 上做「读-改-写」。
+//
+// 原子性：`metastore` 的 Write 是 tmp→rename 覆盖；写入前 `meta.Validate` 自检
+// ⇒ 中断绝不破坏既有 meta（与 #1570 的写入通道同口径）。
+func (s *Service) readExternalMetaTags(ctx context.Context, store metastore.Store, rel string) ([]string, error) {
+	raw, err := store.Read(ctx, meta.MetaPath(userRelKey(rel)))
+	if err != nil {
+		return nil, err
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil {
+		return nil, uerr
+	}
+	return fm.Tags, nil
+}
+
+func (s *Service) writeExternalMetaTags(ctx context.Context, store metastore.Store, rel string, tags []string) error {
+	mrel := meta.MetaPath(userRelKey(rel))
+	raw, err := store.Read(ctx, mrel)
+	if err != nil {
+		return err
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil {
+		return uerr
+	}
+	fm.Tags = tags
+	if verr := meta.Validate(fm); verr != nil {
+		return verr
+	}
+	data, merr := meta.Marshal(fm)
+	if merr != nil {
+		return merr
+	}
+	return store.Write(ctx, mrel, data)
 }
 
 // userRelKey 把纯用户 rel 转成 meta 键空间（含 `user/` 前缀）。
@@ -204,20 +259,12 @@ func loadTagsFromStore(t *storage.Tenant, rel string) []string {
 		return nil
 	}
 	// 经 Root 的解密读（非加密卷 = 普通读；加密卷 = 透明解密）。
+	// 注：旧形态（`meta/tags/<sha256>.json`）的兼容回落已移除——本仓只有单实例测试环境，
+	// 存量数据用一次性脚本迁移（见 PR 说明），不再长期保留兼容代码。
 	if tags, ok := readTagsAt(t, tagsStoreRel(rel)); ok {
 		return tags
 	}
-	// **存量惰性迁移**：旧形态（哈希派生）命中则迁到新路径并删旧文件
-	// （best-effort；迁移失败不影响本次读取结果）。
-	legacy := legacyTagsStoreRel(rel)
-	tags, ok := readTagsAt(t, legacy)
-	if !ok {
-		return nil
-	}
-	if err := saveTagsToStore(t, rel, tags); err == nil {
-		_ = t.Root().Remove(legacy)
-	}
-	return tags
+	return nil
 }
 
 // readTagsAt 读取指定路径的标签文件（缺失/损坏/超限 → (nil,false)，与「未打标」同语义）。
@@ -250,8 +297,6 @@ func saveTagsToStore(t *storage.Tenant, rel string, tags []string) error {
 	}
 	root := t.Root()
 	storeRel := tagsStoreRel(rel)
-	// 旧形态一并清理（迁移后遗留的哈希文件不能变成永久孤儿）。
-	defer func() { _ = root.Remove(legacyTagsStoreRel(rel)) }()
 	if len(tags) == 0 {
 		if err := root.Remove(storeRel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
