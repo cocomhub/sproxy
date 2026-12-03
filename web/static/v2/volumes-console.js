@@ -244,11 +244,71 @@
       tr.appendChild(cell); tr.appendChild(pct);
       tbody.appendChild(tr);
     });
+    renderQuotaWait(body && body.wait);
     var empty = el('v2-qt-empty');
     if (empty) { empty.hidden = list.length > 0; }
     if (partial) {
       banner('当前配额汇总不完整（部分卷无权威数据），带「≥」的值为下界。', 'warn', '', 'v2-qt-state');
     }
+  }
+
+  /**
+   * 渲染等待队列（后端 `/api/quota` 的 `wait` 块）。
+   *
+   * 保真语义（`docs/api.md`「配额与等待」）：
+   *   - `wait.volumes === 0` ⇒ 该账号可访问卷**未启用等待队列** ⇒ **没有观测面**；
+   *     必须明确说明「无排队观测」，**绝不能**把缺省 0 当成「一次都没排队」；
+   *   - 有观测面时如实展示：当前等待 / 历史峰值 / 已获取 / 超时 / 取消 / 队列满 / 超容量 / 累计等待。
+   *
+   * 背景：后端一直返回该块（S4 等待可观测），v2 此前整块丢弃 ⇒ 用户排到队也不知道**为什么**、
+   * 排了多久、是不是被背压拒过。
+   */
+  function renderQuotaWait(wait) {
+    var box = el('v2-qt-wait');
+    if (!box) { return; }
+    var w = (wait && typeof wait === 'object') ? wait : null;
+    if (!w || !w.volumes) {
+      // 无观测面：说明事实，不填 0（0 会被读成「零等待」）。
+      box.textContent = '无排队观测：该账号可访问的卷未启用等待队列。';
+      box.hidden = false;
+      return;
+    }
+    var n = function (v) { return (v == null) ? '—' : String(v); };
+    // **每项一个 span**：i18n 的 `lookup()` 按「单段文案 + `#` 数字模板」翻译，
+    // 把 9 项拼成一整串会整体查不到（英文模式必然残留中文）。
+    // 分隔符 ` · ` 用纯文本节点（无中文 ⇒ 不参与翻译）。
+    var parts = [
+      '等待队列（' + n(w.volumes) + ' 个卷）',
+      '当前等待：' + n(w.waiting),
+      '历史峰值：' + n(w.max_waiting),
+      '累计获取：' + n(w.acquired),
+      '超时：' + n(w.timed_out),
+      '已取消：' + n(w.canceled),
+      '队列满拒绝：' + n(w.queue_full),
+      '超容量拒绝：' + n(w.too_large),
+      '累计等待：' + formatWaitMs(w.total_wait_ms)
+    ];
+    box.textContent = '';
+    parts.forEach(function (text, i) {
+      if (i > 0) { box.appendChild(document.createTextNode(' · ')); }
+      var sp = document.createElement('span');
+      sp.textContent = text;
+      box.appendChild(sp);
+    });
+    box.hidden = false;
+  }
+
+  /** formatWaitMs 把毫秒等待时长转成可读文案（未知 ⇒ —）。 */
+  function formatWaitMs(ms) {
+    if (ms == null) { return '—'; }
+    var n = Number(ms);
+    if (!isFinite(n) || n < 0) { return '—'; }
+    if (n < 1000) { return Math.round(n) + ' 毫秒'; }
+    var sec = n / 1000;
+    if (sec < 60) { return (Math.round(sec * 10) / 10) + ' 秒'; }
+    var min = sec / 60;
+    if (min < 60) { return (Math.round(min * 10) / 10) + ' 分钟'; }
+    return (Math.round((min / 60) * 10) / 10) + ' 小时';
   }
 
   function loadQuota() {
@@ -260,6 +320,8 @@
              renderQuota(body); })
       .catch(function (e) {
         renderQuota({ volumes: [] });
+        var wbox = el('v2-qt-wait');
+        if (wbox) { wbox.hidden = true; wbox.textContent = ''; }
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-qt-empty').unknown(); }
         banner(errText(e, '配额读取'), 'warn', errTech(e), 'v2-qt-state');
       });

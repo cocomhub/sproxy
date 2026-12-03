@@ -40,6 +40,7 @@ SPDX-License-Identifier: Apache-2.0
 | **未完成上传本地记录 + 自动续传** | `web/static/v2/pending-upload.js` | `v2pending*` | IndexedDB 记录 + 续传判定 |
 | **侧栏徽标**（数量 + 未知态） | `web/static/v2/nav-badges.js` | `v2nav` | 与 `v2count` 配合 |
 | **文件列表纯函数**（排序 / 过滤 / 解析 / 格式化） | `web/static/v2/files.js` | `v2files` | 视图只做 DOM，不要在视图里写解析逻辑 |
+| **配额与等待队列视图** | `web/static/v2/volumes-console.js` | `renderQuota` / `renderQuotaWait` / `quotaKindLabel` | **三态语义必须保真**：`has_quota=false` ⇒「未知」（不当 0）、`partial=true` ⇒ 标 `≥`、`capacity<=0` ⇒「不限」；`wait.volumes=0` ⇒ **无观测面**（显式说明「未启用等待队列」，绝不渲染 `waiting:0` 冒充「零等待」）；`kind` 是 `storage`/`wrapper` 可读名（控制字符 = 后端把 uint8 枚举当字节串，见 #1573） |
 | **链式下载行解析** | `web/static/v2/chain-download.js` | （module.exports） | `URL` / `URL<TAB>文件名` 解析唯一实现 |
 | **云任务动作编排** | `web/static/v2/cloud-ops.js` | （module.exports） | 纯函数 + 请求编排 |
 | **快捷键 + `aria-live` 播报** | `web/static/v2/keyboard.js` | （module.exports） | `announce()` 是播报唯一入口 |
