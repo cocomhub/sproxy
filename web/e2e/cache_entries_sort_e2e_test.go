@@ -14,14 +14,14 @@ import (
 )
 
 const entriesSortPoolsBody = `{"pools":[{"name":"ui-pool","used":0,"capacity":536870912,
- "entries":3,"local_only":1,"hits":0,"misses":0,"ui_owned":true,
+ "entries":3,"awaiting_upload":1,"hits":0,"misses":0,"ui_owned":true,
  "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,
    "available":1,"available_known":true,"unavailable":false}]}]}`
 
 const entriesSortBody = `{"pool":"ui-pool","total":3,"offset":0,"limit":50,"entries":[
  {"volume":"mydisk","path":"s/ab/blob-old","owner":"alice","size":16,"state":"clean","storage":0,"access_at":1000},
  {"volume":"mydisk","path":"s/cd/blob-mid","owner":"alice","size":1024,"state":"unverified","storage":0,"access_at":2000},
- {"volume":"mydisk","path":"s/ef/blob-new","owner":"alice","size":4096,"state":"local_only","storage":0,"access_at":3000}]}`
+ {"volume":"mydisk","path":"s/ef/blob-new","owner":"alice","size":4096,"state":"awaiting_upload","storage":0,"access_at":3000}]}`
 
 // TestCacheEntriesSort_DropdownDrivesQuery 锁定条目浏览器排序下拉进入请求且换序回第一页。
 func TestCacheEntriesSort_DropdownDrivesQuery(t *testing.T) {

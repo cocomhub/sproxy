@@ -12,7 +12,7 @@
 //	① 控制台「缓存池」分区：池/盘用量、条目与待补传计数按 GET /api/cache/pools 渲染，刷新重发请求；
 //	② 卷详情「本地缓存」卡片：开关/池/生效来源/基线/统计（GET /api/cache/volumes/{name}）；
 //	③ 开关保存走 PUT /api/volumes/{name}/settings/cache，载荷**只有** enabled（不新增 PATCH）；
-//	④ 清空：普通确认 → 409 pending ⇒ 二次强制确认 → force=true 载荷；普通清空不丢 local_only。
+//	④ 清空：普通确认 → 409 pending ⇒ 二次强制确认 → force=true 载荷；普通清空不丢 awaiting_upload。
 package e2e
 
 import (
@@ -26,14 +26,14 @@ import (
 )
 
 // cacheE2EPoolsBody 是 GET /api/cache/pools 的受控响应（非 admin：root 脱敏为空串）。
-const cacheE2EPoolsBody = `{"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"local_only":1,
+const cacheE2EPoolsBody = `{"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"awaiting_upload":1,
   "hits":3,"misses":1,"ui_owned":false,
   "storages":[{"index":0,"root":"","used":1024,"max_bytes":4096,"available":3072,"available_known":true,"unavailable":false}]}]}`
 
-// cacheE2EVolumeStatsBody 是 GET /api/cache/volumes/ext 的受控响应（含 local_only 原因）。
+// cacheE2EVolumeStatsBody 是 GET /api/cache/volumes/ext 的受控响应（含 awaiting_upload 原因）。
 const cacheE2EVolumeStatsBody = `{"volume":"ext","pool":"default","entries":3,"bytes":3072,
-  "states":{"clean":{"entries":2,"bytes":2048},"local_only":{"entries":1,"bytes":1024},"unverified":{"entries":0,"bytes":0}},
-  "local_only":{"count":1,"bytes":1024,"reasons":{"remote_existed":1}}}`
+  "states":{"clean":{"entries":2,"bytes":2048},"awaiting_upload":{"entries":1,"bytes":1024},"unverified":{"entries":0,"bytes":0}},
+  "awaiting_upload":{"count":1,"bytes":1024,"reasons":{"remote_existed":1}}}`
 
 // cacheE2EDetailBody 是卷详情响应：一个启用缓存的 webdav 卷（settings 含 cache 分区）。
 const cacheE2EDetailBody = `{"volume":{"name":"ext","type":"webdav","mode":"","capacity":0,"usage":0,"state":"healthy"},
@@ -227,12 +227,12 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 		}
 		purgeForce.Store(req.Force)
 		purgeVolume.Store(req.Volume)
-		// 第一次（force=false）命中 local_only → 409 + pending；第二次强制才成功。
+		// 第一次（force=false）命中 awaiting_upload → 409 + pending；第二次强制才成功。
 		if n == 1 {
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
 				Status: playwright.Int(http.StatusConflict),
 				Body: playwright.String(`{"success":false,"pending":1,` +
-					`"message":"存在尚未补传远端的 local_only 条目；确认远端内容正确后使用 force=true 丢弃"}`),
+					`"message":"存在尚未补传远端的 awaiting_upload 条目；确认远端内容正确后使用 force=true 丢弃"}`),
 				Headers: map[string]string{"Content-Type": "application/json"},
 			})
 			return
@@ -263,7 +263,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 		t.Fatalf("来源行不符: %q", src)
 	}
 	if _, err := page.WaitForFunction(
-		// 按状态分桶（服务端 states 一直有，此前只展示总数）：clean 2 / local_only 1。
+		// 按状态分桶（服务端 states 一直有，此前只展示总数）：clean 2 / awaiting_upload 1。
 		"() => { const t = document.querySelector('#v2-vd-cache-stats'); return t && t.textContent.includes('条目 3') && t.textContent.includes('已一致 2') && t.textContent.includes('待补传 1'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
 		stats, _ := page.Locator("#v2-vd-cache-stats").TextContent()
@@ -326,7 +326,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 		t.Fatalf("清空载荷 volume = %q，want ext", vol)
 	}
 	if forced, _ := purgeForce.Load().(bool); forced {
-		t.Fatal("首次清空不得 force（默认要求保留 local_only）")
+		t.Fatal("首次清空不得 force（默认要求保留 awaiting_upload）")
 	}
 	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
 		t.Fatalf("确认强制丢弃: %v", err)
@@ -512,7 +512,7 @@ func TestCachePurge_NonLocalOnly409ShowsMessage(t *testing.T) {
 	var purgeCalls atomic.Int64
 	if err := page.Route("**/api/cache/purge", func(route playwright.Route) {
 		purgeCalls.Add(1)
-		// 后端 ErrRebuilding：409 但**无** pending 字段（与 local_only 的 409 同状态码不同语义）。
+		// 后端 ErrRebuilding：409 但**无** pending 字段（与 awaiting_upload 的 409 同状态码不同语义）。
 		_ = route.Fulfill(playwright.RouteFulfillOptions{
 			Status:  playwright.Int(http.StatusConflict),
 			Body:    playwright.String(`{"success":false,"message":"清空缓存失败（池正在重建）"}`),
@@ -541,15 +541,15 @@ func TestCachePurge_NonLocalOnly409ShowsMessage(t *testing.T) {
 		"() => { const b = document.querySelector('#v2-vd-cache-state'); return b && !b.hidden && b.textContent.includes('池正在重建'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
 		msg, _ := page.Locator("#v2-vd-cache-state").TextContent()
-		t.Fatalf("非 local_only 的 409 应显示后端 message（%v）: %q", err, msg)
+		t.Fatalf("非 awaiting_upload 的 409 应显示后端 message（%v）: %q", err, msg)
 	}
 	if purgeCalls.Load() != 1 {
-		t.Fatalf("非 local_only 409 后不应再发 POST（共 %d 次）", purgeCalls.Load())
+		t.Fatalf("非 awaiting_upload 409 后不应再发 POST（共 %d 次）", purgeCalls.Load())
 	}
 	// 不得弹出强制确认（#v2-confirm 应保持隐藏）。
 	if open, _ := page.Locator("#v2-confirm").IsVisible(); open {
 		msg, _ := page.Locator("#v2-confirm-msg").TextContent()
-		t.Fatalf("非 local_only 的 409 不得弹强制确认框: %q", msg)
+		t.Fatalf("非 awaiting_upload 的 409 不得弹强制确认框: %q", msg)
 	}
 	// 按钮释放，可再次操作（防连点禁用不应永久卡住）。
 	enabled, _ := page.Locator("#v2-vd-cache-purge").IsEnabled()

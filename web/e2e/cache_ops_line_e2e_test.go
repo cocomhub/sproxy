@@ -14,7 +14,7 @@ import (
 )
 
 const opsLinePoolsBody = `{"pools":[{"name":"ui-pool","used":1024,"capacity":536870912,
- "entries":3,"local_only":0,"hits":5,"misses":1,"ui_owned":true,
+ "entries":3,"awaiting_upload":0,"hits":5,"misses":1,"ui_owned":true,
  "storages":[{"index":0,"root":"/tmp/c","used":1024,"max_bytes":536870912,
    "available":1,"available_known":true,"unavailable":false}],
  "ops":{"flushes":12,"access_flushes":34,"flush_nanos_max":4100200,
