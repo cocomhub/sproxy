@@ -586,7 +586,7 @@ func (s *Service) OpenPath(ctx context.Context, dp DownloadPath) (OpenedFile, er
 		if os.IsNotExist(err) {
 			return OpenedFile{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
-		s.rt.logger().Error("打开文件失败", "file_name", dp.Filename, "error", err.Error())
+		logReadFailure(s.rt.logger(), dp.Filename, "", err)
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
 	if file == nil {
@@ -661,7 +661,7 @@ func (s *Service) openExternalSource(ctx context.Context, dp DownloadPath) (Open
 	}
 	seeker, oerr := dp.Source.Open(ctx)
 	if oerr != nil {
-		s.rt.logger().Error("外部卷打开文件失败", "file_name", dp.Filename, "volume", dp.VolumeName, "error", oerr.Error())
+		logReadFailure(s.rt.logger(), dp.Filename, dp.VolumeName, oerr)
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
 	return OpenedFile{File: seeker, Info: info}, nil
