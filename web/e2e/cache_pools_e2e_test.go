@@ -448,10 +448,7 @@ func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	if err := waitLoc(page, `button[data-cs="volumes"]`, playwright.WaitForSelectorStateVisible, 8000); err != nil {
-		t.Fatalf("等待卷分区按钮: %v", err)
-	}
-	if err := page.Locator(`button[data-cs="volumes"]`).First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := consoleSectionClick(page, "volumes"); err != nil {
 		t.Fatalf("切换到卷分区: %v", err)
 	}
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="ext"]`)
