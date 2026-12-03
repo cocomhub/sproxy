@@ -125,6 +125,24 @@
     return (v / 100).toFixed(1) + '%';
   }
 
+  /**
+   * pgClipText 把长文本**中间省略**到至多 max 字符（保留头尾，便于辨认路径两端）。
+   *
+   * 为什么不用纯尾部省略：缓存条目路径两端**都有信息**——开头是卷/容器名，结尾是 blob 名
+   * （排查重复/错位时看的正是末尾）。纯 `text-overflow: ellipsis` 只砍尾部会丢掉末尾。
+   *
+   * 注意：截断后**必须**能查看完整值（调用方把原文放 `title`，或提供复制）——
+   * 省略只是显示手段，不能成为数据丢失。
+   */
+  function pgClipText(s, max) {
+    var v = (s === null || s === undefined) ? '' : String(s);
+    var n = Math.max(4, num(max) || 48);
+    if (v.length <= n) { return v; }
+    var keepTail = Math.floor((n - 1) / 2);
+    var keepHead = n - 1 - keepTail;
+    return v.slice(0, keepHead) + '…' + v.slice(v.length - keepTail);
+  }
+
   /** 语义化文件名展示：中间省略（保留头尾），避免长路径撑破卡片。 */
   function pgShortPath(p, head, tail) {
     var s = String(p || '');
@@ -430,6 +448,7 @@
     pgMergeSpans: pgMergeSpans,
     pgCachedSpans: pgCachedSpans,
     pgWindowRangeText: pgWindowRangeText,
+    pgClipText: pgClipText,
     pgAuthoritativeSpans: pgAuthoritativeSpans,
     pgSubtractSpans: pgSubtractSpans,
     pgMissingRanges: pgMissingRanges,
@@ -453,6 +472,7 @@
     module.exports.pgCachedSpans = pgCachedSpans;
     module.exports.pgAuthoritativeSpans = pgAuthoritativeSpans;
     module.exports.pgWindowRangeText = pgWindowRangeText;
+    module.exports.pgClipText = pgClipText;
     module.exports.pgSubtractSpans = pgSubtractSpans;
     module.exports.pgMissingRanges = pgMissingRanges;
     module.exports.pgSpanText = pgSpanText;

@@ -360,6 +360,17 @@
 
   // ---- DOM 装配：控制台「缓存池」分区（纯函数之外的部分；Node 下不执行）----
 
+  /** T 词条查询（`v2i18n` 可能未加载 ⇒ 回落中文原文）。 */
+  function T(key) {
+    return (typeof window !== 'undefined' && window.v2i18n) ? window.v2i18n.t(key) : key;
+  }
+
+  /** copyText 复制到剪贴板（复用 `v2copy` 唯一实现；未装配时静默失败不崩）。 */
+  function copyText(text) {
+    if (typeof window === 'undefined' || !window.v2copy || !window.v2copy.text) { return; }
+    window.v2copy.text(String(text || ''));
+  }
+
   function el(id) { return typeof document === 'undefined' ? null : document.getElementById(id); }
 
   function banner(text, kind) {
@@ -589,7 +600,19 @@
       var tr = document.createElement('tr');
       var vol = document.createElement('td'); vol.className = 'mono'; vol.textContent = e.volume || '—';
       tr.appendChild(vol);
-      var path = document.createElement('td'); path.className = 'mono'; path.textContent = e.path || '';
+      // 长路径**中间省略**（保留头尾：头=卷/容器，尾=blob 名，两端口都有排查价值）；
+      // 完整值经 title + 点击复制提供 —— 省略只是显示手段，绝不等于看不到。
+      var p3 = pg();
+      var path = document.createElement('td'); path.className = 'mono entry-path clip';
+      var fullPath = String(e.path || '');
+      path.textContent = p3 && p3.pgClipText ? p3.pgClipText(fullPath, 56) : fullPath;
+      path.title = fullPath + '\n' + T('点击复制完整路径');
+      path.style.cursor = 'copy';
+      path.addEventListener('click', function (ev) {
+        // 点行内其它控件（徽标/按钮）时不触发复制。
+        if (ev && ev.target && ev.target !== path && ev.target.parentNode !== path) { return; }
+        copyText(fullPath);
+      });
       if (e.window_part) {
         // **必须显示窗口区间**：同一密文 blob 有多个 4 MiB 窗口条目，只标「窗口」时
         // 几条在列表里完全一样，无法判断是重复还是错位（2026-12-02 生产实测）。
@@ -889,12 +912,20 @@
       var vol = document.createElement('td'); vol.className = 'mono'; vol.textContent = f.volume || '—';
       tr.appendChild(vol);
       var pathCell = document.createElement('td');
+      pathCell.className = 'clip';
       var pathLine = document.createElement('div');
       pathLine.className = 'mono';
       pathLine.style.overflow = 'hidden';
       pathLine.style.textOverflow = 'ellipsis';
       pathLine.style.whiteSpace = 'nowrap';
-      pathLine.title = String(f.logical_volume || '') + ':' + String(f.path || '');
+      var fullLabel = String(f.logical_volume || f.volume || '') + ':' + String(f.path || '');
+      pathLine.title = fullLabel + '\n' + T('点击复制完整路径');
+      pathCell.style.cursor = 'copy';
+      pathCell.addEventListener('click', function (ev) {
+        if (ev && ev.target !== pathCell && ev.target !== pathLine) { return; }
+        copyText(fullLabel);
+        openFileGrid(f);
+      });
       pathLine.textContent = (f.logical_volume && f.logical_volume !== f.volume ? f.logical_volume + ':' : '') +
         String(f.path || '');
       pathCell.appendChild(pathLine);
@@ -937,7 +968,9 @@
     if (page) {
       var from = filesState.total === 0 ? 0 : num(body.offset) + 1;
       var to = num(body.offset) + files.length;
-      page.textContent = '共 ' + filesState.total + ' 个文件 · 当前 ' + from + '–' + to;
+      // 用带模板的词条（数字归一成 #）⇒ 英文模式也能翻译。
+      page.textContent = T('共 # 个文件 · 当前 #–#').replace('#', filesState.total)
+        .replace('#', from).replace('#', to);
     }
     var prev = el('v2-cp-f-prev'), next = el('v2-cp-f-next');
     if (prev) { prev.disabled = num(body.offset) <= 0; }

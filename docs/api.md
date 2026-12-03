@@ -2019,6 +2019,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
    "entries": 12, "unresolved": 0}]}
 ```
 
+- **分页只投影当前页**：`total` 仍精确（先按过滤条件计数），但只对 `[offset,end)` 构造响应
+  对象 —— 内存/分配与页大小相关，与池规模无关（几十万条目的池上翻页不再全量构造）；
 - `sort` 控制排序（**默认按 卷 + 路径升序**）：
   `coverage` = 覆盖率升序（最缺的在前；`size<=0` 行排最后）、`size` = 文件大小降序、
   `unresolved` = 未解析条目数降序；未知值退回默认序；排序键相同时回落「卷 + 路径」保证翻页稳定；

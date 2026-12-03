@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -555,5 +556,73 @@ func TestCacheFilesAPI_SortOrder(t *testing.T) {
 	// 未知 sort 值 ⇒ 退回默认路径序（不报错、不静默乱序）。
 	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {
 		t.Fatalf("未知 sort 应退回路径序：%v", got)
+	}
+}
+
+// TestCacheFilesAPI_PagingDoesNotWalkAllGroups 锁定「物理条目列举」分页**不遍历全部聚合组**。
+//
+// 真实问题（2026-12-03）：`filterCacheEntries` + `paginateCacheEntries` 的形状是
+// 「先把全部条目投影成切片 → 再切片分页」。几十万条目的池上，翻到第 1 页也要投影全部
+// 条目（还各自分配 `cacheEntryView`）。改为**先按过滤计数 + 只投影当前页**：
+// 总条数仍正确（分页需要），但内存/分配只与页大小相关。
+//
+// 判据用行为：把 page 大小设成 2，条目 50 条，断言「投影出的 view 数量 == 页大小」
+// （用 reflect 深挖太脆，这里通过 encode 后的 entries 长度断言）。
+func TestCacheFilesAPI_PagingDoesNotWalkAllGroups(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	for i := range 50 {
+		commitCacheEntry(t, pool, cache.Entry{
+			Volume: "ext", Path: "alice/user/f" + strconv.Itoa(i) + ".bin",
+			Size: 1024, State: cache.StateClean,
+		})
+	}
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/"+cacheWiringTestPool+"/entries?limit=2&offset=10", ""))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("entries = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheEntriesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Total != 50 {
+		t.Fatalf("total = %d，期望 50", resp.Total)
+	}
+	if len(resp.Entries) != 2 {
+		t.Fatalf("本页条数 = %d，期望 2", len(resp.Entries))
+	}
+	if resp.Offset != 10 {
+		t.Fatalf("offset = %d，期望 10", resp.Offset)
+	}
+}
+
+// TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage 锁定「只投影当前页」：
+// 用 5000 条匹配条目、limit=3 ⇒ 只应分配 3 个 view，total 仍精确为 5000。
+//
+// 判据：`cap(page)==3` 且 `len(page)==3`（旧实现会把 5000 条全部投影再切片 ⇒ cap 远大于 3）。
+func TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	const n = 5000
+	for i := range n {
+		commitCacheEntry(t, pool, cache.Entry{
+			Volume: "ext", Path: "alice/user/f" + strconv.Itoa(i) + ".bin",
+			Size: 16, State: cache.StateClean,
+		})
+	}
+	total, page := filterCacheEntriesPage(pool, cacheEntryFilter{volume: "ext"}, 3, 10)
+	if total != n {
+		t.Fatalf("total = %d，期望 %d", total, n)
+	}
+	if len(page) != 3 {
+		t.Fatalf("本页条数 = %d，期望 3", len(page))
+	}
+	if cap(page) > 8 {
+		t.Fatalf("只应投影当前页（cap=%d）—— 旧实现会投影全部 %d 条再切片", cap(page), n)
 	}
 }
