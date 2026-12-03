@@ -640,6 +640,29 @@ type FileMetaPolicy interface {
 	UpdateMetaExtra(ctx context.Context, owner string, root *storage.Root, rel string, extra map[string]any) error
 }
 
+// MetaTagsUpdater 是 `FileMetaPolicy` 的**可选能力**：把用户标签并入文件 meta
+// （`FileMeta.Tags`）读写。
+//
+// 为什么做成可选接口而非扩展 FileMetaPolicy：加方法会破坏所有既有实现/测试替身
+// （仓内既有模式：新增能力一律可选接口 + Assert* 查询）。
+//
+// 语义（2026-12 用户裁定）：tags 与 meta 同源 ⇒ 打标 = 读 meta → 改 Tags → **原子写**
+// （复用 meta 的 tmp→rename 与配额记账）；meta 缺失 ⇒ ErrMetaUnavailable（无内容基线，
+// 拒绝凭空造 meta——`meta.Validate` 要求 TotalSHA256/chunk_size 非空）。
+type MetaTagsUpdater interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
+	UpdateMetaTags(ctx context.Context, owner string, root *storage.Root, rel string, tags []string) error
+}
+
+// AssertMetaTagsUpdater 查询 policy 是否支持标签并入 meta。不支持 ⇒ 调用方回落独立
+// `.tags` 文件（只读卷/外部卷过渡期路径）。
+func AssertMetaTagsUpdater(p FileMetaPolicy) (MetaTagsUpdater, bool) {
+	if p == nil {
+		return nil, false
+	}
+	u, ok := p.(MetaTagsUpdater)
+	return u, ok
+}
+
 // WithFileMeta 注入可信卷 meta 能力。默认：不装配（零回归）。
 func WithFileMeta(p FileMetaPolicy) Option {
 	return func(c *config) { c.fileMeta = p }

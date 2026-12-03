@@ -1211,6 +1211,31 @@ func (p filesMetaPolicy) UpdateMetaExtra(ctx context.Context, owner string, root
 	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
 }
 
+// UpdateMetaTags 把用户标签写入 meta 的 Tags 字段（读-改-写 + 原子落盘 + 配额记账）。
+//
+// 实现要点与 UpdateMetaExtra 一致：读现有 meta（缺失 ⇒ ErrMetaUnavailable，拒绝凭空
+// 造 meta）→ 设 Tags → 走同一个 writeMetaBlob（tmp→rename + meta 桶配额）。
+// **不重算内容哈希**（标签变更与文件内容无关）。
+func (p filesMetaPolicy) UpdateMetaTags(ctx context.Context, owner string, root *storage.Root, rel string, tags []string) error {
+	if root == nil {
+		return files.ErrMetaUnavailable
+	}
+	mrel := meta.MetaPath(rel)
+	raw, rerr := p.ReadMetaRaw(ctx, root, mrel)
+	if rerr != nil {
+		if errors.Is(rerr, os.ErrNotExist) {
+			return files.ErrMetaUnavailable // 无 sidecar = 无内容基线，拒绝盲写
+		}
+		return rerr
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil {
+		return fmt.Errorf("meta: sidecar 损坏，拒绝更新标签: %w", uerr)
+	}
+	fm.Tags = tags
+	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
+}
+
 // applyMetaUpdateMode 按 ctx 模式把 extra 应用到 fm.Extra（单一实现，与 trusted 同语义）：
 // merge（默认新增/同名更新）/ replace（整表替换）/ delete（删指定键）；
 // merge/replace 下**值为 nil 的键视为删除**（JSON 直觉，与 --delete 等价）。

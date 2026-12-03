@@ -61,7 +61,17 @@ type FileMeta struct {
 	CTime       string         `json:"ctime,omitempty"` // 创建时间
 	MediaType   string         `json:"media_type,omitempty"`
 	Extra       map[string]any `json:"extra,omitempty"` // 自定义扩展信息（创建人/email/校验信息等任意数据）
-	BaseVersion int64          `json:"base_version,omitempty"`
+	// Tags 是用户标签（2026-12 用户裁定：tags 与 meta 同源，不再单独存 `.tags` 文件）。
+	//
+	// 为什么并入 meta：标签与 meta 都是「与文件强关联、按 rel 键存储、随文件移动/删除」的
+	// 数据。分成两个文件时，rename/delete/回收站清空必须**两处同步**（实测漏过 3 次），
+	// 且用户无法从"副本有标签但无历史"推断出一致语义。并入后：一次原子写、一次删除、
+	// 一次改名。
+	//
+	// 与 Extra 的分工：Extra 是**白名单化的自定义字段**（受 max_file_meta_bytes 约束、
+	// 有 A/B/C 档语义）；Tags 是**一等公民**（有独立校验/上限/API），故单独成字段而非塞进 Extra。
+	Tags        []string `json:"tags,omitempty"`
+	BaseVersion int64    `json:"base_version,omitempty"`
 	// Signature 是预留字段（当前不写/不校验，A-MAJOR 如实降级）：完整 meta HMAC 需要
 	// 服务级签名密钥 + 全部写路径签名 + 读路径恒时校验。当前信任根由「meta 桶用户
 	// 不可达」+「写路径独占约束」提供（转存/上传侧构造，无用户侧旁路）。启用前不得
