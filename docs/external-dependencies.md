@@ -502,3 +502,15 @@ ERROR 上传 meta 失败: baidupcs: transient error: 上传后内容复核不匹
 
 **验证工具/修复 PR**：`pkg/volume/ext/baidupcs/put_human_size_test.go`、`binary_meta_test.go`、`visibility_list_fallback_test.go`；
 修复 = sproxy **#1184**（`fix(baidupcs): 人类可读大小不再当字节精确值比较`）。
+
+### 7.9 百度**新目录树**的远端可见性延迟 5–10 分钟（实测 2026-11-04 / 2026-12-04 复核）
+
+| 外部行为 | 观测事实 | sproxy 的应对（测试锁定） |
+| --- | --- | --- |
+| 新目录树（容器首写）上传后即时 `Stat`/ETag | 5–10 分钟内**取不到**（`远端 ETag=` 空），父目录列举亦可能不可见 | 上传后的**即时复核**在「新目录树」上必然失败 ⇒ **不许**把这类失败当内容错误重试 3 次后 500 |
+| 解决方式（两层） | ① `PutHints.DeferVerify`：调用方声明随后批量校验 ⇒ 后端跳过即时复核；② `blob_pending_verify` 事项：写成功但窗口内不可见 ⇒ 后台按 (卷, rel) 重试收敛，达上限转人工 | `pkg/volume/ext/baidupcs/deferverify_hint_test.go`（hint 短路 + 透传 + 默认仍复核）；`pkg/server/issues` 的 `KindBlobPendingVerify` |
+| **使用边界（红线）** | 「延迟校验」**只对 meta blob** 适用（meta 是幂等可重算产物，读路径解密校验 + 卷级巡检兜底）；**数据 blob 必须保持上传后即时复核** | `pkg/volume/secretdata/upload_hints_blobkind_test.go`（数据 blob `DeferVerify=false`；放宽成全部 defer ⇒ 红） |
+| 契约（调用方责任） | 设了 `DeferVerify` **必须**真的执行批量校验，否则等价于放弃校验 | `pkg/sync/uploadhint.go` 注释 + 门禁 **R68**（`internal/archcheck/secretdata_meta_upload_gate_test.go`，函数级判定 + 登记表） |
+
+**为什么登记**（硬规则 20）：这是**外部系统行为**而非本仓实现选择——百度侧可见性窗口变化会直接决定
+「延迟校验是否仍然必要」，没有登记就无从判断「测试红 = 外部行为变化还是实现回归」。

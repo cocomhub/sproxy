@@ -54,6 +54,11 @@ type UploadHints struct {
 	// 调用方承诺在**全部内容写完**后自行用 BatchVerifier 统一校验（此时远端索引已建立）。
 	// 语义边界：仅影响「上传后 Stat/ETag 复核」这一步；上传失败、内容一致性红线不变——
 	// 调用方必须真的执行批量校验，否则等价于放弃校验（由调用方负责，后端无法兜底）。
+	//
+	// 接线现状（2026-12-04 收敛）：**内存直传路径也已生效**（此前只有「暂存路径 +
+	// `PutDeferred`」双断言会看它 ⇒ 定义了没人读 ⇒ 百度新目录树即时复核必然 `远端 ETag=` 空、
+	// 重试 3 次后 500）。使用边界（secretdata）：**仅 meta blob 置位**（`isMetaBlobPath`）——
+	// 数据 blob 必须保持上传后即时复核（内容一致性红线，见 `upload_hints_blobkind_test.go`）。
 	DeferVerify bool
 	MTime       int64
 }

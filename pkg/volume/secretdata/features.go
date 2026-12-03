@@ -415,7 +415,12 @@ func (s *SecretdataFS) uploadBlob(ctx context.Context, p string, data []byte, mt
 			// **整个写入 500**（实测症状：`上传 meta 失败: … 上传后内容复核不匹配超过 3 次`）✗。
 			// meta blob 的正确性由**读路径解密校验**与卷级巡检（`pkg/server/verify`）兜底，
 			// 与分块路径的既有取舍一致。
-			DeferVerify: true,
+			//
+			// **仅 meta blob 适用**（2026-12 收敛）：`uploadBlob` 也被数据 blob 路径调用，
+			// 而数据 blob 必须保持上传后即时复核（内容一致性红线）⇒ 按 blob 类型判定。
+			// 此前该 hint 在内存直传路径**从未被读取**（只有「暂存 + PutDeferred」双断言生效），
+			// 属"定义了没接线" ⇒ 现由 baidupcs 的复核点直接判定。
+			DeferVerify: isMetaBlobPath(p),
 		})
 	}
 	if werr := s.inner.WriteFile(wctx, storagepkg.LogicalKey{}, p, bytes.NewReader(data), int64(len(data)), mt); werr != nil {
@@ -431,6 +436,15 @@ func (s *SecretdataFS) uploadBlob(ctx context.Context, p string, data []byte, mt
 		}
 	}
 	return nil
+}
+
+// isMetaBlobPath 判定逻辑 blob 路径是否为 meta blob（**唯一实现**，避免各处自行判类型）。
+func isMetaBlobPath(p string) bool {
+	switch shardseal.ClassifyName(path.Base(p)) {
+	case shardseal.KindFileMeta, shardseal.KindDirMeta:
+		return true
+	}
+	return false
 }
 
 // dedupStagingDir 为去重写路径准备本地临时目录（自管 staging 配额记账），返回释放函数
