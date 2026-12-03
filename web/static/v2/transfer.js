@@ -25,6 +25,14 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 广播侧栏徽标（nav-badges.js 监听；未加载时静默）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function badge(route, count) {
     try {
       document.dispatchEvent(new CustomEvent('v2:badge', { detail: { route: route, count: count } }));
@@ -351,8 +359,10 @@
   function loadGroups(append) {
     setGroupState('', '');
     var before = append ? state.groups.length : 0;
+    var tok = latestToken('transfer:groups');
     api.json('GET', pg.pageURL('/api/cloud/groups', before, PAGE_GROUPS))
       .then(function (body) {
+      if (tok.stale()) { return; }
         var page = (body && (body.groups || body.items)) || [];
         state.groups = append ? state.groups.concat(page) : page;
         var meta = pg.pageMeta({ groups: page, total: body ? body.total : undefined }, 'groups', before);
@@ -568,8 +578,11 @@
   function loadConflicts() {
     if (!el('v2-cf-body')) { return Promise.resolve(); }
     setConflictState('', '');
+    var tok = latestToken('transfer:conflicts');
     return api.json('GET', '/api/sync/conflicts')
-      .then(function (body) { renderConflicts((body && body.conflicts) || []); })
+      .then(function (body) {
+             if (tok.stale()) { return; }
+             renderConflicts((body && body.conflicts) || []); })
       .catch(function (e) {
         renderConflicts([]);
         // 未装配 / 读取失败 ≠ 「没有冲突」。
@@ -582,8 +595,10 @@
   function loadSyncs() {
     if (!el('v2-sync-body')) { return; }
     setSyncState('', '');
+    var tok = latestToken('transfer:syncs');
     api.json('GET', '/api/sync/tasks')
       .then(function (body) {
+      if (tok.stale()) { return; }
         state.syncs = (body && (body.tasks || body.items)) || [];
         renderSyncs();
       })
@@ -638,8 +653,10 @@
     // 状态筛选下推到服务端：**本地过滤只能看到已加载的子集**，计数会低估（假数据）。
     var statusQ = statusFilterQuery();
     var base = statusQ ? ('/api/cloud/tasks?status=' + encodeURIComponent(statusQ)) : '/api/cloud/tasks';
+    var tok = latestToken('transfer:tasks');
     api.json('GET', pg.pageURL(base, before, PAGE_TASKS))
       .then(function (body) {
+      if (tok.stale()) { return; }
         var page = (body && (body.tasks || body.items)) || [];
         state.tasks = append ? state.tasks.concat(page) : page;
         var meta = pg.pageMeta({ tasks: page, total: body ? body.total : undefined }, 'tasks', before);

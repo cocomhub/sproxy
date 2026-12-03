@@ -19,13 +19,18 @@
 
   var state = { name: '', file: null, tab: 'info', loaded: {} };
 
-  // 每次 load 递增；响应回来时若代际已变 ⇒ 丢弃（防止"早发的慢响应覆盖新结果"）。
-  // 实测 flake：打开 meta 页签触发 GET，保存后立即再 GET；若首个响应晚到，
-  // 会把刚保存的新值覆盖回旧值 ⇒ e2e「保存后回读未含新键」偶发失败（1/6）。
-  var gen = { meta: 0, ver: 0, share: 0 };
+  // 「最新请求胜出」统一走 `v2/latest.js`（唯一实现）。
+  //
+  // 曾在这里自己写了一份代际计数器（gen/nextGen/isCurrent）—— 那是**重复实现**：
+  // `latest.js` 早就有同语义的 `track(通道)`（含单测），且它把「按通道隔离」的坑
+  // 写进了注释（传输页并发三个请求，全局计数会把先发的打成 stale）。
+  // 现在按逻辑通道取令牌：files-inspector:meta / :ver / :share。
+  var LATEST = (typeof window !== 'undefined' && window.v2latest) ? window.v2latest : null;
 
-  function nextGen(k) { gen[k] += 1; return gen[k]; }
-  function isCurrent(k, g) { return gen[k] === g; }
+  /** 取通道令牌；`v2latest` 未装配时退化为「总是 current」（不阻塞功能）。 */
+  function latestToken(channel) {
+    return LATEST ? LATEST.track('files-inspector:' + channel) : { stale: function () { return false; } };
+  }
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
    * `'XX失败：' + e.message`（那会把服务端面向开发者的英文原文直接显示给用户）。
@@ -139,13 +144,13 @@
 
   function loadMeta() {
     state.loaded.meta = true;
-    var g = nextGen('meta');
+    var tok = latestToken('meta');
     var pre = el('v2-meta-json');
     pre.textContent = '加载中…';
     clearPane('v2-meta-state');
     api.json('GET', '/api/files/meta?filename=' + enc(relPath()))
       .then(function (body) {
-        if (!isCurrent('meta', g)) { return; }   // 已有更新的请求 ⇒ 丢弃这次结果
+        if (tok.stale()) { return; }   // 同通道有更新的请求 ⇒ 丢弃这次结果
         var extra = body && body.extra ? body.extra : body;
         pre.textContent = JSON.stringify(extra, null, 2);
         var editor = el('v2-meta-edit');
@@ -154,7 +159,7 @@
         }
       })
       .catch(function (err) {
-        if (!isCurrent('meta', g)) { return; }
+        if (tok.stale()) { return; }
         pre.textContent = '—';
         setPane('v2-meta-state', 'error', errText(err, 'Meta 加载'), errTech(err));
       });
@@ -162,12 +167,12 @@
 
   function loadVersions() {
     state.loaded.ver = true;
-    var g = nextGen('ver');
+    var tok = latestToken('ver');
     var box = el('v2-ver-list');
     box.textContent = '加载中…';
     api.json('GET', '/api/versions?filename=' + enc(relPath()))
       .then(function (body) {
-        if (!isCurrent('ver', g)) { return; }
+        if (tok.stale()) { return; }
         var list = (body && (body.versions || body.items)) || [];
         box.textContent = '';
         if (!list.length) { box.textContent = '暂无历史版本（需服务端开启 versioning）。'; box.className = 'muted'; return; }
@@ -218,7 +223,7 @@
         });
       })
       .catch(function (err) {
-        if (!isCurrent('ver', g)) { return; }
+        if (tok.stale()) { return; }
         box.textContent = errText(err, '版本加载');
         box.title = errTech(err);
         box.className = 'muted';
@@ -227,10 +232,12 @@
 
   function loadShares() {
     state.loaded.share = true;
+    var tok = latestToken('share');
     var box = el('v2-share-list');
     box.textContent = '加载中…';
     api.json('GET', '/api/shares')
       .then(function (body) {
+        if (tok.stale()) { return; }
         var list = (body && (body.shares || body.items)) || [];
         var mine = list.filter(function (s) { return s && s.filename === relPath(); });
         box.textContent = '';

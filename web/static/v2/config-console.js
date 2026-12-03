@@ -29,6 +29,14 @@
 
 
   /** 只保留与原始值不同的可写字段（PUT 语义：未指定即不改）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function diffConfig(orig, next) {
     var out = {};
     EDITABLE.forEach(function (k) {
@@ -126,8 +134,10 @@
 
   function load() {
     banner('');
+    var tok = latestToken('config');
     api.json('GET', '/api/config')
-      .then(function (cfg) { fill(cfg || {}); })
+      .then(function (cfg) {
+      if (tok.stale()) { return; } fill(cfg || {}); })
       .catch(function (e) { banner(errText(e, '配置读取'), 'warn', errTech(e)); });
   }
 

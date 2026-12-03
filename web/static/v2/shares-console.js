@@ -28,6 +28,14 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
+
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
   function banner(text, kind, tech) {
     if (window.v2banner) { window.v2banner.show(el('v2-sh-banner'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-sh-banner');
@@ -168,8 +176,10 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    var tok = latestToken('shares');
     return api.json('GET', '/api/shares')
       .then(function (body) {
+             if (tok.stale()) { return; }
         all = normalizeShares(body);
         render(all);
       })
