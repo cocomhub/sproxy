@@ -775,3 +775,76 @@ Test Sub-Modules (end ~190–290s) → [+ 排队] → SonarQube (85s) → wall
 `Fuzz` 稳定在 300s 左右 —— 两者目前**都不在** Sonar 的 `needs` 里，只影响 wall 的上界。
 若将来 submodules 降到 100s 以下，它们会变成新的关键路径 ⇒ 届时需评估
 `Fuzz` 按目标拆 job（拆 job 不降低 fuzz 强度，与「同 runner 多 lane」不同）。
+
+## 14. submodules 的第三个 KDF 泄漏点（cmd/sclient）+ 为什么它的剩余成本是「构建」
+
+### 14.1 又一个同族泄漏：`cmd/sclient` 的 sealfile 用例付生产 scrypt
+
+R66 此前只扫 `pkg/volume/secretdata` + `cmd/sproxy`。`cmd/sclient` 的
+`TestResolveSealfileReadName` 通过 **`newSealfileFS(dir, secret, "", bp)`** 装配真实 secretdata 卷
+（`secretdata.Options` 写在生产文件 `sealfile.go` 里，所以「扫 `_test.go` 的 Options 字面量」看不见它）。
+
+| 指标（本机 `-race`） | 前 | 后 |
+| --- | --- | --- |
+| `TestResolveSealfileReadName` 单跑 | **4.75s** | **0.11s（43×）** |
+| 同上，全包并发下 | **17.2s** | ~0.4s |
+| `cmd/sclient` 全包 **CPU 工作量**（-v 逐例求和） | 138.1s | **118.3s（−19.8s）** |
+
+修法：`cmd/sclient/main_test.go` 的 `TestMain` 注册 `mockkdf.RegisterMockAlgorithm()` +
+该用例显式传 `mockkdf.MockAlgorithmName`。
+
+R66 补**第三个维度**：位置参数式构造调用（`newSealfileFS(...)`）的实参里**不得出现裸空串**
+（= 落到生产默认档）。变异命中：把 `algo` 退回 `""` ⇒ 红
+（`cmd/sclient/sealfile_test.go:335 ...（secretdata 构造调用的算法参数为空串）`）。
+
+### 14.2 ★ 关键发现：submodules 剩余成本**主要是构建**，不是测试
+
+从 CI 日志按 `=== cover <mod>` 到 `ok <mod>` 的时间差拆解（run 47088443814，JOBS=6）：
+
+| | 值 |
+| --- | --- |
+| 各模块**测试耗时**求和 | **132s** |
+| 各模块**开工到完成**墙钟求和（lane-seconds） | **1352s** |
+| 差值（构建 + CPU 争用） | **1220s ≈ 90%** |
+| 6 lane 折成实际 wall | ~225s（步骤实测 252s） |
+
+⇒ **测试只占约 10%，其余是编译/链接**。
+
+### 14.3 冷缓存 vs 暖缓存：单模块 4.4×
+
+本机实测（`pkg/volume/ext/pikpak`，`-race + -coverprofile`，4 核）：
+
+| 条件 | 耗时 |
+| --- | --- |
+| 暖 GOCACHE | 24–31s |
+| **冷 GOCACHE**（独立 `GOCACHE` 目录） | **106s** |
+
+冷缓存的构建产物约 200MB（仅这一个模块）。20 个模块每个都要把 root module + 依赖以
+`-race -cover` 重编一遍。
+
+### 14.4 为什么本机暖缓存 67s、CI 251s
+
+`actions/setup-go` 的缓存 key 是 `setup-go-<OS>-<arch>-go-<ver>-<go.sum hash>`：
+go.sum 不变 ⇒ **命中**且**命中后不再保存**（GitHub 行为），所以缓存会随源码演进**逐渐变旧**，
+未命中率不断上升。CI 日志显示 `Cache Size: ~438 MB` —— 对「全仓 `-race` 构建缓存」而言偏小
+（本机冷构建单模块就 200MB）。
+
+⇒ **剩余最大的一块是 Go 构建缓存命中率**，不是某个测试。
+
+### 14.5 为什么本轮**没有**动缓存（留作决策）
+
+「加 `actions/cache` 显式缓存 GOCACHE」看起来是显而易见的下一步，但它有确定的代价：
+
+1. **每次 run 都要保存**（key 含 `github.run_id` 才能不断预热）⇒ 保存步骤本身 20–40s，
+   加在**关键 job** 上等于白赚；
+2. GitHub 单仓缓存上限 **10GB**，每个 run 存一份构建缓存会挤掉其它缓存（含 Playwright 浏览器等）；
+3. key 不含 sha 就不会保存（与现状相同），含 sha 则每次都存 —— 两个选项都不是纯收益。
+
+⇒ 与 A / B / C 同类：**这是需要权衡的资源取舍**，不是「纯工程优化」。本轮只把实测数据留档，
+不在没有裁定前改动。
+
+### 14.6 本轮落地（可验证部分）
+
+`cmd/sclient` 的 KDF 修复 + R66 第三维扩面。这是本轮唯一**确定且无副作用**的收益：
+- 单例 43×、整包 CPU −19.8s；
+- 顺带把「测试不得付生产 KDF」这条约定覆盖到第三个目录。

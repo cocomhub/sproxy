@@ -46,6 +46,7 @@ const testKDFRealTierFile = "test_kdf_real_tier.tsv"
 var testKDFScanDirs = []kdfScanDirSpec{
 	{dir: "pkg/volume/secretdata", minFiles: 90},
 	{dir: "cmd/sproxy", minFiles: 25},
+	{dir: "cmd/sclient", minFiles: 25},
 }
 
 // testKDFRequiredDirs 是**必须**出现在 testKDFScanDirs 里的目录。
@@ -53,7 +54,7 @@ var testKDFScanDirs = []kdfScanDirSpec{
 // 为什么需要它（实测变异暴露的缺口）：只给 `testKDFScanDirs` 的**每个元素**设文件数下限，
 // 拦不住「把某个目录从清单里整行删掉」——那一层根本没有下限可违反，门禁静默失守。
 // 事实源独立于此清单，删除任何一项都会红。
-var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy"}
+var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy", "cmd/sclient"}
 
 // kdfScanDirSpec 是一个扫描目录及其**独立**文件数下限。
 //
@@ -79,6 +80,19 @@ const testKDFMinLits = 8
 // 仍有 4 个子用例的 `vault` 卷声明没写 `algorithm` ⇒ 该单例 51.6s；补齐后 **51.6s → 1.9s**，
 // `cmd/sproxy` 全包 116–150s → **26–30s**。
 var testKDFSecretVolumeRE = regexp.MustCompile(`Type:\s*"secretdata"`)
+
+// testKDFConstructCallRE 匹配「构造 secretdata FS」的**位置参数式**调用（`cmd/sclient` 的
+// `newSealfileFS(dir, secret, algo, blockPolicy)` 就是这个形态：算法是**第 3 个位置参数**，
+// 传空串即落到生产默认档）。
+//
+// 为什么需要第三个维度（2026-12-03 实测）：`newSealfileFS` 把 `secretdata.Options` 写在
+// **生产文件** `sealfile.go` 里，所以维度 ①（扫 `_test.go` 的 Options 字面量）看不见它；
+// 测试只把 `algo` 当参数传入。实测 `cmd/sclient` 的这个用例付了真实 scrypt：
+// 单例 4.75s → 换 mock 档后 **0.11s（43×）**，整包 CPU 工作量 −19.8s。
+var testKDFConstructCallRE = regexp.MustCompile(`(?:new)?[Ss]ealfileFS\(([^)]*)\)`)
+
+// testKDFEmptyAlgoArgRE 判定上面的位置参数里是否出现**裸空串**（算法未指定）。
+var testKDFEmptyAlgoArgRE = regexp.MustCompile(`(?:^|,)\s*""\s*(?:,|$)`)
 
 // testKDFFuncRE 提取测试函数（顶层 `func TestX(t *testing.T) {`）。
 // 函数名用 [^\s(]+ 而不是 [A-Za-z0-9_]+：本仓存在中文命名的测试（如
@@ -255,6 +269,20 @@ func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) 
 				}
 				line := 1 + lineOf(src, bodyStart+vm[0])
 				violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name+"（secretdata 卷声明缺 algorithm）")
+			}
+			// 维度 ④：位置参数式构造调用里不得传裸空串算法（见 testKDFConstructCallRE 注释）。
+			for _, cm := range testKDFConstructCallRE.FindAllStringSubmatchIndex(body, -1) {
+				args := body[cm[2]:cm[3]]
+				if !testKDFEmptyAlgoArgRE.MatchString(args) {
+					continue
+				}
+				key := fileKey + "|" + name
+				if _, ok := allow[key]; ok {
+					seenAllowed[key] = true
+					continue
+				}
+				line := lineOf(src, bodyStart+cm[0])
+				violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name+"（secretdata 构造调用的算法参数为空串）")
 			}
 			if !testKDFOptionsRE.MatchString(body) {
 				continue
