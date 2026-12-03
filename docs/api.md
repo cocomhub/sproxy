@@ -2987,7 +2987,7 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   "unlimited": false,
   "partial": false,
   "volumes": [
-    {"volume": "main", "kind": "local", "used": 1048576, "capacity": 1073741824, "has_quota": true}
+    {"volume": "main", "kind": "storage", "used": 1048576, "capacity": 1073741824, "has_quota": true}
   ],
   "wait": {
     "volumes": 1, "waiting": 0, "max_waiting": 3,
@@ -2999,6 +2999,8 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 
 字段语义（`used` / `capacity` 只是「Σ 有权威卷」的**下界**，`partial=true` 表示含未知部分）：
 
+- `kind` 是卷分类的**可读名**：`storage`（存储卷）或 `wrapper`（封装卷），取自
+  `registry.KindOf(v).String()`；**不填**时省略该键（`omitempty`）；
 - `has_quota=false` ⇒ 该卷**无每用户权威** ⇒ `used`/`capacity` **未知**（禁当 0 消费）；
 - `capacity=0` 且 `unlimited=true` ⇒ 该卷对该用户**不限**（不是「零配额」）；
 - **`wait`（S4 等待可观测）**：跨**有配额池**的可访问卷汇总的等待队列统计 ——

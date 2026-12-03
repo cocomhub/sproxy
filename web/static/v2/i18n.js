@@ -686,6 +686,8 @@
     "没有需要更新的内容": "Nothing to update",
     "空请求体": "Empty request body",
     "该卷是封装卷的底层卷，不能直接操作": "This volume backs an enclosure and cannot be operated on directly",
+    "存储卷": "Storage volume",
+    "封装卷": "Wrapper volume",
     "该卷正被同步任务使用，请先取消任务": "The volume is in use by a sync task, cancel the task first",
     "请求内容不合法": "Invalid request content",
     "请至少填写一个下载链接": "Provide at least one download link",
