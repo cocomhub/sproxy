@@ -573,3 +573,89 @@ R66 原判据只认 `secretdata.Options{...}` 字面量。但装配层的写法�
 §10 我只补了 8 处 `algorithm` 却没检查「门禁的判据是否覆盖这类写法」，
 于是同一个问题在半数子用例上活了下来，还多花了一轮。
 判断「门禁够不够」的方法：**把修复回退掉，门禁必须红** —— 本轮就是对 4 处逐一做了这个检验。
+
+## 12. 当前关键路径已收敛到 Sonar，剩余两项需要决策（2026-12-03）
+
+`#1576` 与 `#1578` 合并后的实测（run 47078270585，20/20 pass）：**wall 385s**（基线 830s）。
+
+### 12.1 结构：只剩两段串联
+
+```
+Test Sub-Modules (end 212s) → SonarQube (start 215, dur 170s) → wall 385s
+```
+
+其余 job 都已在非关键路径上：`Fuzz` end 364、`UI E2E` end 343、`Test Heavy (windows)` end 281。
+⇒ **再优化它们对 wall 收益为 0**（这是 §9 那条教训的第二次应用）。
+
+### 12.2 Sonar 170s 的成分（不可再省的部分）
+
+| 步骤 | 耗时 | 可压缩性 |
+| --- | --- | --- |
+| `actions/checkout`（`fetch-depth: 0`） | **23s** | 见 12.3 |
+| `SonarQube Scan` | **136s** | 见 12.4 |
+| Quality Gate check | 6s | 需要 |
+
+Scan 内部（PR run，逐 sensor）：
+
+| sensor | 耗时 |
+| --- | --- |
+| `GoSecuritySensor` | **48.4s** |
+| `Code Quality and Security for Go` | **37.7s** |
+| `JavaScript/TypeScript/CSS` | 9.3s |
+| Go Cover | 1.2s |
+| 其余（IaC/Python/HTML/CPD/SCM…） | 合计 < 3s |
+
+⇒ **Go 两端 86s，占 scan 的 63%**，扫描 2856 个 Go 文件（含 ~1400 个 `_test.go`）。
+
+### 12.3 选项 A：`fetch-depth: 0` → 浅克隆（省 ~15s）
+
+`ui-e2e` 等 job 用默认 depth=1，checkout 只要 5–9s；Sonar 的全历史 checkout 是 23s。
+
+**但这会牺牲 SCM blame**：浅克隆下 `git blame` 对旧行失败 ⇒ Sonar 只能把「无法归属的行」当新代码，
+**New Code 口径会失真**（当前 gate 已 `continue-on-error`，但 issue 的 new-code 归因是人工评审依据）。
+⇒ 属**语义降级**，需要人工决定，不能单方面改。
+
+### 12.4 选项 B：把 `_test.go` 移出 Sonar 分析（省 ~40s）
+
+若把 `sonar.test.inclusions` 里的 `**/*_test.go` 移到 `sonar.exclusions`，Go 两端可省近半（~40s）。
+
+**但这与现行裁定冲突**：`sonar-project.properties` 明确写着「TEST 文件仍参与 issue 分析，但只关心
+bugs/vulnerabilities」（2026-10-05 用户裁定）。移出 = **放弃测试文件的 bug 检测**，
+属能力削减，必须用户裁定。
+
+### 12.5 选项 C：拆 `test-submodules`（需同步 ruleset）
+
+单 job 20 模块在真 4 核（含 `-coverprofile`）实测：`SUBMODULE_JOBS=6/8` 均 ~67s，**已饱和**
+（尾部模块 `cmd/sclient` 42s、`cmd/sproxy` 30s，其余合计 <20s）。
+
+拆两段（9 个重模块 / 11 个轻模块，各 JOBS=4 并行跑）实测 **51s / 22s** ⇒ 单段 51s vs 单 job 67s，
+**仅省 ~16s**（因为单 job 的 6 lane 已接近尾部模块成本）。CI 上按同比例估 ~35s。
+
+**代价**：新增一个 job 名 ⇒ 该 job **不在 ruleset 必检清单里**，失败不阻塞合并。
+用户已明确「ruleset 等最后统一同步」，所以这一项**暂时不做**（不做「不受门禁保护的测试 job」）。
+
+### 12.6 结论：本轮到此为止，剩余收益需要决策
+
+| 候选 | 预估收益 | 需要什么 |
+| --- | --- | --- |
+| A 浅克隆 | ~15s | 接受 blame / New Code 归因降级 |
+| B 排除 `_test.go` | ~40s | 推翻 2026-10-05 的「测试文件仍查 bugs/vuln」裁定 |
+| C 拆 submodules | ~16–35s | 同步 ruleset 必检（用户已推迟） |
+
+**不建议**在没有上述裁决的情况下继续动 Sonar / submodules —— 三个选项都在削减信号或降低门禁保护，
+不属于「纯工程优化」。
+
+### 12.7 本批次总账（2026-12-02 → 12-03，8 个 PR）
+
+| PR | 内容 | 关键指标 |
+| --- | --- | --- |
+| #1506 | 测试 KDF 档位（secretdata） | `Test Heavy (race)` 229s → 167s |
+| #1517 | e2e windows 3s + 配额 30s 白等 | 本机 e2e 480s → 221s |
+| #1526 | 配额等待注入收敛单入口 | e2e-rest windows 250s → 182s |
+| #1531 | UI E2E 固定 sleep → 轮询 | `web/e2e` 359s → 190s |
+| #1554 | test-heavy(ubuntu) 去 `-race` | 该 job 175s → **31s**；wall 581 → 443s |
+| #1564 | 装配层 mock KDF + SUBMODULE_JOBS=6 | submodules −5.6% |
+| #1576 | R66 补「卷声明 / 非 ASCII 名」两维 | `cmd/sproxy` 116–150s → **26–30s**；wall 474 → **385s** |
+| #1578 | 40 个中文函数名 → ASCII + 门禁 R69 | 命名合规（并消除 R66 的漏检面） |
+
+**wall：830s（11-25~12-01 基线，234 样本）→ 385s（−54%）。**
