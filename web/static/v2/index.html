@@ -552,6 +552,13 @@
                     </select></label>
                   <label class="muted" style="font-size:11px">路径前缀<br>
                     <input class="input mono" id="v2-cp-e-prefix" placeholder="alice/user" size="18"></label>
+                  <label class="muted" style="font-size:11px">排序<br>
+                    <select class="input" id="v2-cp-e-sort">
+                      <option value="" selected>卷 + 路径</option>
+                      <option value="access">最久未访问在前</option>
+                      <option value="size">最大在前</option>
+                      <option value="state">待处置在前</option>
+                    </select></label>
                   <button class="btn" id="v2-cp-e-refresh" type="button">查询</button>
                 </div>
                 <table class="table">

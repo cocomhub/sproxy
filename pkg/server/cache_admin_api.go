@@ -254,7 +254,7 @@ func (h *Handlers) cachePoolEntriesHandler(w http.ResponseWriter, r *http.Reques
 		volume: strings.TrimSpace(q.Get("volume")),
 		state:  strings.TrimSpace(q.Get("state")),
 		prefix: strings.Trim(strings.TrimSpace(q.Get("prefix")), "/"),
-	}, limit, offset)
+	}, limit, offset, strings.TrimSpace(q.Get("sort")))
 	if offset > total {
 		offset = total
 	}
@@ -280,7 +280,7 @@ type cacheEntryFilter struct {
 //
 // 排序仍按 `(volume, path)` 保证分页稳定；排序作用于 `cache.Entry` 本身（`Range` 已给出
 // 独立副本），不再为中转切片构造第二份结构。limit<=0 表示不分页（全部返回，供兼容调用）。
-func filterCacheEntriesPage(pool *cache.Pool, f cacheEntryFilter, limit, offset int) (int, []cacheEntryView) {
+func filterCacheEntriesPage(pool *cache.Pool, f cacheEntryFilter, limit, offset int, sortKey ...string) (int, []cacheEntryView) {
 	matched := make([]cache.Entry, 0, 64)
 	pool.RangeEntries(func(e cache.Entry) bool {
 		if f.volume != "" && e.Volume != f.volume {
@@ -295,12 +295,7 @@ func filterCacheEntriesPage(pool *cache.Pool, f cacheEntryFilter, limit, offset 
 		matched = append(matched, e)
 		return true
 	})
-	sort.Slice(matched, func(i, j int) bool {
-		if matched[i].Volume != matched[j].Volume {
-			return matched[i].Volume < matched[j].Volume
-		}
-		return matched[i].Path < matched[j].Path
-	})
+	sortCacheEntries(matched, firstOrEmpty(sortKey))
 	total := len(matched)
 	start, end := 0, total
 	if limit > 0 {
@@ -316,6 +311,76 @@ func filterCacheEntriesPage(pool *cache.Pool, f cacheEntryFilter, limit, offset 
 		})
 	}
 	return total, page
+}
+
+// firstOrEmpty 取变参首项（空变参返回空串）——让 `filterCacheEntriesPage` 的
+// 既有调用方（无 sort 参数）零改动。
+func firstOrEmpty(v []string) string {
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+// sortCacheEntries 按 `sort` 参数排序条目（空/未知 ⇒ 历史默认：卷 + 路径升序）。
+//
+// 与 files 列表同因（2026-12-03）：只按路径序时，「最久未访问（LRU 尾部，最先被淘汰）」、
+// 「最大的」、「待补传的」都排不到前面，运维要翻页才能找到该处置的条目。
+//   - `access`：访问时间**升序**（最久没碰过的在前）；未记录访问时间（0）排最前；
+//   - `size`：字节**降序**；
+//   - `state`：按处置优先级 local_only > unverified > clean，同级再按路径。
+//
+// 排序键相同时一律回落「卷 + 路径」⇒ 翻页稳定。
+func sortCacheEntries(entries []cache.Entry, key string) {
+	byPath := func(i, j int) bool {
+		if entries[i].Volume != entries[j].Volume {
+			return entries[i].Volume < entries[j].Volume
+		}
+		return entries[i].Path < entries[j].Path
+	}
+	var less func(i, j int) bool
+	switch key {
+	case "access":
+		less = func(i, j int) bool {
+			if entries[i].AccessAt != entries[j].AccessAt {
+				return entries[i].AccessAt < entries[j].AccessAt
+			}
+			return byPath(i, j)
+		}
+	case "size":
+		less = func(i, j int) bool {
+			if entries[i].Size != entries[j].Size {
+				return entries[i].Size > entries[j].Size
+			}
+			return byPath(i, j)
+		}
+	case "state":
+		less = func(i, j int) bool {
+			ri, rj := cacheStateRank(entries[i].State), cacheStateRank(entries[j].State)
+			if ri != rj {
+				return ri < rj
+			}
+			return byPath(i, j)
+		}
+	default:
+		less = byPath
+	}
+	sort.Slice(entries, less)
+}
+
+// cacheStateRank 返回状态的「处置优先级」（越小越靠前）：待补传 > 待核对 > 已一致。
+//
+// 为什么这个顺序：`local_only` 是唯一本地副本（需要补传或人工确认），`unverified` 待核对，
+// `clean` 无需动作 —— 运维打开条目列表最常找的就是前两类。
+func cacheStateRank(st cache.State) int {
+	switch st {
+	case cache.StateLocalOnly:
+		return 0
+	case cache.StateUnverified:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // paginateCacheEntries 把 (total, limit, offset) 夹到合法区间，返回 [offset,end)。

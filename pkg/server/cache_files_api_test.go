@@ -626,3 +626,68 @@ func TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage(t *testing.T) {
 		t.Fatalf("只应投影当前页（cap=%d）—— 旧实现会投影全部 %d 条再切片", cap(page), n)
 	}
 }
+
+// TestCachePoolEntriesAPI_Sort 锁定条目列举的排序维度（`sort` 参数）。
+//
+// 真实体验问题（2026-12-03，与 files 列表同类）：条目只有「卷 + 路径」一种顺序 ⇒
+// 几十万条目里「最久没被访问的（LRU 尾部）」「最大的」「待补传的」都排不到前面，
+// 运维想找「哪些条目该被淘汰/该补传」必须翻页。
+func TestCachePoolEntriesAPI_Sort(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	pool := w.pool(cacheWiringTestPool)
+	// 路径序与访问时间序 / 大小序**刻意相反**。
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/aaa-small.bin", Size: 16, State: cache.StateClean,
+		AccessAt: 3000,
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/mmm-mid.bin", Size: 1024, State: cache.StateClean,
+		AccessAt: 2000,
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/zzz-big.bin", Size: 4096, State: cache.StateLocalOnly,
+		AccessAt: 1000,
+	})
+	h := newCacheOpsHandlers(t, w)
+	listPaths := func(sortKey string) []string {
+		target := "/api/cache/pools/" + cacheWiringTestPool + "/entries?limit=50"
+		if sortKey != "" {
+			target += "&sort=" + sortKey
+		}
+		rr := httptest.NewRecorder()
+		cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet, target, ""))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("entries(%q) = %d body=%s", sortKey, rr.Code, rr.Body.String())
+		}
+		var resp cacheEntriesResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		out := make([]string, 0, len(resp.Entries))
+		for _, e := range resp.Entries {
+			out = append(out, path.Base(e.Path))
+		}
+		return out
+	}
+	// 默认 = 卷 + 路径升序（历史行为，必须保持）。
+	if got := listPaths(""); got[0] != "aaa-small.bin" {
+		t.Fatalf("默认应按路径序：%v", got)
+	}
+	// access：**最久未访问在前**（LRU 尾部，即最先被淘汰的候选）。
+	if got := listPaths("access"); got[0] != "zzz-big.bin" || got[2] != "aaa-small.bin" {
+		t.Fatalf("access 应把最久未访问的排前面：%v", got)
+	}
+	// size：大小降序。
+	if got := listPaths("size"); got[0] != "zzz-big.bin" {
+		t.Fatalf("size 应把最大的排前面：%v", got)
+	}
+	// state：local_only 在前（待补传优先处置）。
+	if got := listPaths("state"); got[0] != "zzz-big.bin" {
+		t.Fatalf("state 应把 local_only 排在最前：%v", got)
+	}
+	// 未知值退回默认路径序。
+	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {
+		t.Fatalf("未知 sort 应退回路径序：%v", got)
+	}
+}
