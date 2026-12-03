@@ -347,6 +347,31 @@ func errStr(err error) string {
 	return err.Error()
 }
 
+// verifyWrittenTargetBySink 是**写入面**（外部卷）的写后校验入口：键必须经写入面自报的
+// `VerifyKey` 映射（与 `WriteFile` 同源），否则会因「域侧 rel vs 卷内键」口径不一致而
+// 把好文件判成不可见（真机实测：删目标 + 500）。
+//
+// 写入面未实现 `UploadSinkVerifier` ⇒ **跳过校验**（fail-open）：键口径未知时宁可少校验，
+// 也绝不误删正确文件。
+func (s *Service) verifyWrittenTargetBySink(ctx context.Context, sink UploadSink, rel string,
+	d writeDigest, logger *slog.Logger) error {
+	ver := AssertUploadSinkVerifier(sink)
+	if ver == nil {
+		if logger != nil {
+			logger.DebugContext(ctx, "写后校验跳过：写入面未提供校验键映射", "rel", rel)
+		}
+		return nil
+	}
+	key, ok := ver.VerifyKey(rel)
+	if !ok || key == "" {
+		if logger != nil {
+			logger.DebugContext(ctx, "写后校验跳过：校验键映射不可用", "rel", rel)
+		}
+		return nil
+	}
+	return s.verifyWrittenTarget(ctx, uploadSinkFS(sink), key, d, logger)
+}
+
 // uploadSinkFS 取写入面的底层 `sync.FS`（供写后校验用）；不支持 ⇒ nil（跳过校验）。
 //
 // 复用既有可选能力 `UploadSinkFS`（侧车 meta 原子写已用它），不新增接口。
@@ -496,7 +521,7 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	// **写后校验目标内容**（不只是源流哈希，2026-12-03 回接）：不一致 ⇒ 删目标 + 失败，
 	// 绝不交付坏数据。「无法低成本校验」不算失败（见 verifyWrittenTarget）。
 	wd := writeDigest{SHA256: serverChecksum, MD5: md5Hex, BlockMD5s: blockMD5s, Size: input.ClientSize}
-	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(route.Sink), rel, wd, logger); verr != nil {
+	if verr := s.verifyWrittenTargetBySink(ctx, route.Sink, rel, wd, logger); verr != nil {
 		_ = route.Sink.Remove(ctx, rel)
 		route.Release()
 		logger.ErrorContext(ctx, "外部卷写后校验失败（已删除目标）", "rel", rel, "error", verr.Error())

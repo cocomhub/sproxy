@@ -69,6 +69,9 @@ type corruptingSink struct {
 
 func (s *corruptingSink) MetaFS() syncpkg.FS { return s.fs }
 
+// VerifyKey：域侧 rel 与卷内键同形（替身不做 owner 前缀映射）⇒ identity。
+func (s *corruptingSink) VerifyKey(rel string) (string, bool) { return rel, true }
+
 func (s *corruptingSink) WriteFile(ctx context.Context, path string, r io.Reader, size, mt int64) error {
 	_ = s.metaCaptureSink.WriteFile(ctx, path, r, size, mt)
 	corrupted := append([]byte(nil), s.data...)
@@ -137,3 +140,75 @@ func TestAttemptExternalTransfer_VerifyMismatchFailsAndRemoves(t *testing.T) {
 		t.Fatal("目标内容与声明 checksum 不符 ⇒ 必须失败（否则坏数据被交付）")
 	}
 }
+
+// keyMappingSink 是暴露「校验键映射」的 sink 替身（与 WriteFile 同一映射）。
+type keyMappingSink struct {
+	*metaCaptureSink
+	fs        syncpkg.FS
+	mappedKey string
+}
+
+func (s *keyMappingSink) MetaFS() syncpkg.FS { return s.fs }
+
+// VerifyKey 让写入面自报「写后校验应使用的卷内键」（与 WriteFile 的键映射同源）。
+func (s *keyMappingSink) VerifyKey(string) (string, bool) { return s.mappedKey, true }
+
+// TestVerifyWrittenTarget_UsesSinkVerifyKey **核心**：校验必须用写入面给出的键。
+//
+// 真机实测教训（2026-12-03）：只传域侧 rel（`user/a/b.bin`）而下层 FS 期望卷内键
+// （`<owner>/user/a/b.bin`）⇒ Stat 不可见 ⇒ 被判 mismatch ⇒ **删目标 + 上传 500**
+// （把好文件当坏文件）。单测替身曾因「FS 不校验键」而掩盖该缺陷。
+func TestVerifyWrittenTarget_UsesSinkVerifyKey(t *testing.T) {
+	t.Parallel()
+	payload := []byte("mapped-key-payload")
+	sum := sha256.Sum256(payload)
+	const mapped = "owner/user/a/b.bin"
+
+	// 只有**映射后的键**下才有内容 ⇒ 用错键必然 Stat 失败 ⇒ 可检出「键口径」缺陷。
+	fs := &keyAwareFS{content: map[string][]byte{mapped: payload}, meta: &meta.FileMeta{
+		Version: 1, ChunkSize: int64(len(payload)), Size: int64(len(payload)),
+		TotalSHA256: hex.EncodeToString(sum[:]),
+		Chunks:      []meta.ChunkMeta{{Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}},
+	}}
+	sink := &keyMappingSink{metaCaptureSink: &metaCaptureSink{}, fs: fs, mappedKey: mapped}
+	svc := newDirsEnv(t).svc
+
+	err := svc.verifyWrittenTargetBySink(context.Background(), sink, "user/a/b.bin",
+		writeDigest{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(payload))}, nil)
+	if err != nil {
+		t.Fatalf("用映射键应校验通过（用错键会误判 mismatch 并删好文件）：%v", err)
+	}
+}
+
+// TestVerifyWrittenTarget_NoVerifyKeySkips 写入面不能给出校验键 ⇒ **跳过校验**（fail-open），
+// 绝不因为键口径不明而删掉正确文件。
+func TestVerifyWrittenTarget_NoVerifyKeySkips(t *testing.T) {
+	t.Parallel()
+	fs := &keyAwareFS{content: map[string][]byte{}, meta: &meta.FileMeta{
+		Version: 1, ChunkSize: 4, Size: 4, TotalSHA256: "x",
+		Chunks: []meta.ChunkMeta{{Size: 4, SHA256: "x"}},
+	}}
+	sink := &metaCaptureSink{metaFS: fs} // 不实现 VerifyKey
+	svc := newDirsEnv(t).svc
+	if err := svc.verifyWrittenTargetBySink(context.Background(), sink, "user/a.bin",
+		writeDigest{SHA256: "x", Size: 4}, nil); err != nil {
+		t.Fatalf("键口径未知时应跳过（fail-open），不得报错：%v", err)
+	}
+}
+
+// keyAwareFS 是「按 key 取内容」的 FS 替身（键不存在 ⇒ OpenRead 报不存在）。
+type keyAwareFS struct {
+	syncpkg.FS
+	content map[string][]byte
+	meta    *meta.FileMeta
+}
+
+func (f *keyAwareFS) OpenRead(_ context.Context, rel string) (io.ReadCloser, error) {
+	b, ok := f.content[rel]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (f *keyAwareFS) FileMeta(context.Context, string) (*meta.FileMeta, error) { return f.meta, nil }

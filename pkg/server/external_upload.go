@@ -68,6 +68,18 @@ func (s *externalUploadSink) ownerKey(rel string) (string, error) {
 // 与读写同一装饰链（R27 口径一致）。
 func (s *externalUploadSink) MetaFS() syncpkg.FS { return s.fs }
 
+// VerifyKey 实现 `files.UploadSinkVerifier`：写后校验必须用**与 WriteFile 同源**的卷内键。
+//
+// 真机实测（2026-12-03）：只传域侧 rel（`user/a/b.bin`）而下层 FS 期望卷内键
+// （`<owner>/user/a/b.bin`）⇒ Stat 不可见 ⇒ 被判 mismatch ⇒ **删目标 + 上传 500**。
+func (s *externalUploadSink) VerifyKey(rel string) (string, bool) {
+	k, err := s.ownerKey(rel)
+	if err != nil || k == "" {
+		return "", false
+	}
+	return k, true
+}
+
 func (s *externalUploadSink) MakeDir(ctx context.Context, path string) error {
 	key, err := s.ownerKey(path)
 	if err != nil {
