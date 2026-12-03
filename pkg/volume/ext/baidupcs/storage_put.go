@@ -182,7 +182,7 @@ func (s *Storage) stageUploadFromPath(ctx context.Context, path, key string, siz
 // stageUploadFromHints 用调用方预计算 md5/size 构造 stagedUpload（不重读块文件）。
 func (s *Storage) stageUploadFromHints(path string, hints *PutHints) (*stagedUpload, error) {
 	st := &stagedUpload{tmpPath: path, md5: hints.Md5, crc32: hints.Crc32, size: hints.Size,
-		sliceMD5: hints.SliceMD5, blockMD5s: hints.BlockMD5s}
+		sliceMD5: hints.SliceMD5, blockMD5s: hints.BlockMD5s, deferVerify: hints.DeferVerify}
 	// **块列表必须算**（用户裁定 2026-10-21）：秒传刷新（MD5Unreliable 路径）依赖
 	// blockMD5s>0；调用方未提供时必补读——RandomBlob 也不例外（否则刷新被架空，红线违反）。
 	if hints.SliceMD5 == "" || len(hints.BlockMD5s) == 0 {

@@ -34,6 +34,12 @@ func (s *Storage) putCheckExisting(ctx context.Context, key, localMD5 string, at
 // (meta, done=true) 完成；Stat 未见（瞬时最终一致性）→ (nil, false) 重试；Stat 错误
 // fail-closed。返回 done=false 且 meta 非 nil = 复核不匹配（调用方重传）。
 func (s *Storage) putCheckAfterUpload(ctx context.Context, key string, st *stagedUpload, attempt int) (*ObjectMeta, bool, error) {
+	// **延迟校验**：调用方已声明随后用 `VerifyMany` 统一确认（`PutHints.DeferVerify`）。
+	// 新目录树远端可见性延迟 5–10 分钟 ⇒ 即时复核必然拿不到 ETag；这里直接按「已上传」
+	// 返回，正确性由调用方的批量校验 + 读路径解密校验 + 卷级巡检共同保证。
+	if st != nil && st.deferVerify {
+		return &ObjectMeta{Key: key, Size: st.size, ETag: st.md5}, true, nil
+	}
 	localMD5 := st.md5
 	// **列举优先**（2026-11-08 实测 P7）：`Meta` 可能阻塞且不响应 ctx ⇒ 不得放在阻塞路径首位。
 	// 列举含 md5（adapter.go:488-490）⇒ 仍可做 ETag==本地 md5 断言，**校验强度不变**。
@@ -309,6 +315,11 @@ type stagedUpload struct {
 	crc32              string   // 整文件 CRC32 IEEE（rapidupload 秒传参数）
 	size               int64    // 文件大小（rapidupload length 参数）
 	blockMD5s          []string // 按 uploadBlockSize 分块的 md5 列表（秒传 blockListMD5 参数，C-C1）
+	// deferVerify 来自 `PutHints.DeferVerify`：**跳过上传后的即时 ETag/Stat 复核**。
+	// 此前该 hint 只在「暂存路径 + PutDeferred」组合下生效（`putDeferredIfRequested` 双断言），
+	// 内存直传即使设了也不生效 ⇒ 静默退化为即时复核（新目录树必然 `远端 ETag=` 空 ⇒ 500）。
+	// 现直接在复核点判定：调用方**必须**随后 `VerifyMany` 统一校验（契约见 PutHints 注释）。
+	deferVerify bool
 }
 
 // uploadBlockSize 是分片上传的块大小（与 multiupload.go 的 MultiUploader BlockSize
