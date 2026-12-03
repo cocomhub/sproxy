@@ -46,6 +46,9 @@ import {
   poolDeletable,
   buildPoolCreatePayload,
   formatPoolOps,
+  normalizePoolConfig,
+  formatPoolPersisted,
+  formatPoolConfigLine,
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
@@ -89,6 +92,11 @@ test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
   assert.deepEqual(pools[0], {
     name: 'default', used: 5, capacity: 100, entries: 2, localOnly: 1,
     hits: 0, misses: 0, ui_owned: false, ops: null,
+    // config：声明配置回显（缺省时全空，不编造）——新增字段，非「丢字段」
+    config: {
+      defaultAction: '', watermark: 0, reserveMin: 0, maxEntryBytes: 0, maxBytes: 0,
+      ttlVerifySec: 0, verifyBudget: 0, policyRules: 0, policyMatch: [], persisted: '',
+    },
     storages: [{ index: 0, root: '/cache/a', used: 5, maxBytes: 100, available: 95, availableKnown: true, unavailable: false }],
   });
   assert.deepEqual(normalizePools(null), []);
@@ -325,4 +333,52 @@ test('normalizePools：ops 原样透传（否则池卡片永远拿不到性能�
   // 缺省/非法 ⇒ null（不伪造 {}，避免 formatPoolOps 误判"有样本"）。
   assert.equal(normalizePools({ pools: [{ name: 'q' }] })[0].ops, null);
   assert.equal(normalizePools({ pools: [{ name: 'r', ops: 'x' }] })[0].ops, null);
+});
+
+test('buildPoolCreatePayload：缓存目录必须绝对（Windows 盘符/UNC 也算）', () => {
+  // 回归背景：此前只校验「非空」，相对路径要等服务端 400 才知道错，且错误常一闪而过。
+  for (const bad of ['rel/path', './x', '..', 'cache']) {
+    const r = buildPoolCreatePayload({ name: 'p', path: bad });
+    assert.equal(r.ok, false, bad + ' 应被拒');
+    assert.match(r.error, /绝对路径/);
+  }
+  for (const ok of ['/var/cache/sproxy', 'D:\\cache', 'C:/cache', '\\\\srv\\share']) {
+    assert.equal(buildPoolCreatePayload({ name: 'p', path: ok }).ok, true, ok + ' 应通过');
+  }
+});
+
+test('normalizePoolConfig / formatPoolPersisted：显式区分「UI 创建」与「配置文件声明」', () => {
+  // 用户实测反馈「接口创建的重启后好像没了」——持久化来源必须显式可见。
+  const ui = normalizePoolConfig({ default_action: 'nocache', policy_rules: 1, policy_match: ['^s/'], persisted: 'ui' });
+  assert.equal(ui.defaultAction, 'nocache');
+  assert.deepEqual(ui.policyMatch, ['^s/']);
+  assert.match(formatPoolPersisted(ui), /UI 创建/);
+  assert.match(formatPoolPersisted(ui), /重启自动恢复/);
+
+  const yaml = normalizePoolConfig({ default_action: 'cache', persisted: 'yaml' });
+  assert.match(formatPoolPersisted(yaml), /配置文件/);
+  assert.doesNotMatch(formatPoolPersisted(yaml), /重启自动恢复/);
+
+  // 未知/缺字段 ⇒ 不编造（unknown 单独一态；完全缺失 ⇒ 空串不渲染）。
+  assert.equal(formatPoolPersisted(normalizePoolConfig({ persisted: 'unknown' })), '来源未知');
+  assert.equal(formatPoolPersisted(normalizePoolConfig({})), '');
+});
+
+test('formatPoolConfigLine：技术名摘要，只列有值的项（缺项不占位）', () => {
+  const line = formatPoolConfigLine(normalizePoolConfig({
+    default_action: 'nocache', policy_rules: 1, policy_match: ['^s/'],
+    watermark: 0.75, max_entry_bytes: 134217728,
+  }));
+  assert.equal(line, 'nocache · 1 rule ^s/ · wm 0.75 · entry≤128.0 MiB');
+  // 全空 ⇒ 空串（不出现「默认 · 0 条规则」这类噪音）。
+  assert.equal(formatPoolConfigLine(normalizePoolConfig({})), '');
+  // 多规则复数 + 无 match 时不拼接空段。
+  assert.equal(formatPoolConfigLine(normalizePoolConfig({ policy_rules: 2 })), '2 rules');
+});
+
+test('池行渲染接配置回显（源码断言）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  assert.match(src, /formatPoolPersisted\(p\.config\)/, '池行必须渲染持久化来源');
+  assert.match(src, /formatPoolConfigLine\(p\.config\)/, '池行必须渲染配置摘要');
+  assert.match(src, /config: normalizePoolConfig\(p\.config\)/, 'normalizePools 必须透传 config（字段白暴露老坑）');
 });

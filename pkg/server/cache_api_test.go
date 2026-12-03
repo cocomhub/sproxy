@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -403,5 +404,54 @@ func TestCachePoolsAPI_ExposesHitRate(t *testing.T) {
 	if resp.Pools[0].Hits != want.Hits || resp.Pools[0].Misses != want.Misses {
 		t.Fatalf("API hits/misses = %d/%d, pool 统计 = %d/%d",
 			resp.Pools[0].Hits, resp.Pools[0].Misses, want.Hits, want.Misses)
+	}
+}
+
+// TestCachePoolsAPI_ExposesPoolConfig 锁定池列表回显**声明配置**（不只是用量）。
+//
+// 为什么需要（用户口径「优化 Web UI 缓存卷管理 / 跑通完整流程」）：UI 只能看到用量时，
+// 无法回答「这个池的 default_action 是什么、有几条 policy、是 YAML 声明还是 UI 创建的、
+// 重启后还在不在」。这些直接决定运维判断（尤其 `persisted`：UI 创建的池写覆盖文件、
+// 重启自动恢复；YAML 声明的必须改配置文件）。
+func TestCachePoolsAPI_ExposesPoolConfig(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, func(cfg *Config) {
+		for i := range cfg.CachePools {
+			if cfg.CachePools[i].Name != cacheWiringTestPool {
+				continue
+			}
+			cfg.CachePools[i].DefaultAction = "nocache"
+			cfg.CachePools[i].Watermark = 0.75
+			cfg.CachePools[i].Policy = []config.CachePolicyConfig{{
+				Match: "^s/", Action: "cache", Part: "window",
+			}}
+		}
+		cfg.MarkUICachePool(cacheWiringTestPool, true)
+	})
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAPIRoutes(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/cache/pools = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cachePoolsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+	}
+	if len(resp.Pools) != 1 {
+		t.Fatalf("pools = %+v", resp.Pools)
+	}
+	cfgView := resp.Pools[0].Config
+	if cfgView.DefaultAction != "nocache" {
+		t.Fatalf("default_action = %q，want nocache", cfgView.DefaultAction)
+	}
+	if cfgView.PolicyRules != 1 || len(cfgView.PolicyMatch) != 1 || cfgView.PolicyMatch[0] != "^s/" {
+		t.Fatalf("policy 回显 = %+v", cfgView)
+	}
+	if cfgView.Watermark != 0.75 {
+		t.Fatalf("watermark = %v", cfgView.Watermark)
+	}
+	if cfgView.Persisted != "ui" {
+		t.Fatalf("persisted = %q，want ui（UI 创建的池重启后自动恢复）", cfgView.Persisted)
 	}
 }

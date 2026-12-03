@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
@@ -89,9 +90,29 @@ type cachePoolView struct {
 	// YAML 声明的池必须改配置文件）。
 	UIOwned  bool               `json:"ui_owned"`
 	Storages []cacheStorageView `json:"storages"`
+	// Config 是该池的**声明配置回显**（UI 用它回答「这个池的规则是什么、重启后还在不在」）。
+	Config cachePoolConfigView `json:"config"`
 	// Ops 是状态库/淘汰/核对的性能观测（Flush 次数与耗时、Snapshot 调用与耗时、
 	// 淘汰每轮耗时与条数、核对单轮时长），便于定位「命中读抖动 / 纯读重写整库」回归。
 	Ops cachePoolOpsView `json:"ops"`
+}
+
+// cachePoolConfigView 是池的声明配置投影（只读回显，不由 UI 修改）。
+//
+// `Persisted` 是最关键的一个字段：`ui` = 由 Web UI 创建、写在
+// `<storage_root>/meta/cache-pools.ui.yaml`，**重启后自动恢复**；`yaml` = 配置文件声明，
+// 只能改配置文件（API 删除返回 403）。没有它，运维无法判断「重启会不会丢」。
+type cachePoolConfigView struct {
+	DefaultAction string   `json:"default_action"`
+	Watermark     float64  `json:"watermark"`
+	ReserveMin    int64    `json:"reserve_min"`
+	MaxEntryBytes int64    `json:"max_entry_bytes"`
+	MaxBytes      int64    `json:"max_bytes"`
+	TTLVerifySec  int64    `json:"ttl_verify_seconds"`
+	VerifyBudget  int      `json:"verify_budget"`
+	PolicyRules   int      `json:"policy_rules"`
+	PolicyMatch   []string `json:"policy_match,omitempty"`
+	Persisted     string   `json:"persisted"`
 }
 
 // cachePoolOpsView 是池的性能观测投影（与 /metrics 的 sproxy_remote_cache_* 同源）。
@@ -208,6 +229,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, AwaitingUpload: u.localOnly,
 		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.cfg.UICachePool(hp.name),
+		Config:   h.cachePoolConfigView(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
 		Ops: cachePoolOpsView{
 			Flushes:          st.Flushes,
@@ -608,4 +630,37 @@ func appendVolumeStateSamples(entries, bytes *[]metrics.LabeledSample, pool stri
 	appendState(string(cache.StateClean), vs.Clean, vs.CleanBytes)
 	appendState(string(cache.StateAwaitingUpload), vs.AwaitingUpload, vs.AwaitingUploadBytes)
 	appendState(string(cache.StateUnverified), vs.Unverified, vs.UnverifiedBytes)
+}
+
+// cachePoolConfigView 回显池的声明配置（未找到声明 ⇒ 零值 + persisted="unknown"）。
+//
+// 只读：配置的权威来源始终是 YAML/覆盖文件，本投影仅供 UI 展示与运维判断「重启后是否还在」。
+func (h *Handlers) cachePoolConfigView(name string) cachePoolConfigView {
+	if h.cacheWiring == nil || h.cacheWiring.cfg == nil {
+		return cachePoolConfigView{Persisted: "unknown"}
+	}
+	decl, ok := h.cacheWiring.cfg.CachePoolByName(name)
+	if !ok {
+		return cachePoolConfigView{Persisted: "unknown"}
+	}
+	persisted := "yaml"
+	if h.cacheWiring.cfg.UICachePool(name) {
+		persisted = "ui"
+	}
+	matches := make([]string, 0, len(decl.Policy))
+	for _, rule := range decl.Policy {
+		matches = append(matches, rule.Match)
+	}
+	return cachePoolConfigView{
+		DefaultAction: decl.DefaultAction,
+		Watermark:     decl.Watermark,
+		ReserveMin:    int64(decl.ReserveMin),
+		MaxEntryBytes: int64(decl.MaxEntryBytes),
+		MaxBytes:      int64(decl.MaxBytes),
+		TTLVerifySec:  int64(decl.TTLVerify / time.Second),
+		VerifyBudget:  decl.VerifyBudget,
+		PolicyRules:   len(decl.Policy),
+		PolicyMatch:   matches,
+		Persisted:     persisted,
+	}
 }
