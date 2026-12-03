@@ -35,3 +35,8 @@ func (h *Handlers) semanticSearchHandler(w http.ResponseWriter, r *http.Request)
 func (h *Handlers) tagsHandler(w http.ResponseWriter, r *http.Request) {
 	h.fileService().Tags(w, r)
 }
+
+// tagsReadHandler 是 GET /api/tags 的薄适配（实体：files.Service.TagsRead）。
+func (h *Handlers) tagsReadHandler(w http.ResponseWriter, r *http.Request) {
+	h.fileService().TagsRead(w, r)
+}

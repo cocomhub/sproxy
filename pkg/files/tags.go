@@ -509,6 +509,42 @@ func (s *Service) fileExistsForTag(owner, userRel string) bool {
 //   - JSON body：{"files": [...], "tags": [...]}（批量，body 存在时优先）。
 //
 // 成功 → 200 {"success":true,"message":"标签已更新"}；失败按 *HTTPError 状态码回包。
+// TagsRead 是 `GET /api/tags?filename=<rel>`：读单个文件的标签（2026-12，
+// 配套 sclient 命令行 meta/tags 能力）。返回 `{"tags":[...]}`（空 = 未打标）。
+//
+// 只读：不改任何状态；`filename` 缺失 ⇒ 400。
+func (s *Service) TagsRead(w http.ResponseWriter, r *http.Request) {
+	owner := s.rt.actorOf(r)
+	filename := r.URL.Query().Get("filename")
+	if filename == "" {
+		s.sendJSON(w, UploadResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
+		return
+	}
+	// 校验路径 + 存在性（与打标同一口径：目录不算打标对象）。
+	tnt := s.tagsTenant(owner)
+	if tnt == nil || tnt.Root() == nil {
+		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		return
+	}
+	rels, verr := s.validateTagRels(owner, tnt, []string{filename})
+	if verr != nil {
+		if he := asHTTPError(verr); he != nil {
+			s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
+			return
+		}
+		s.sendJSON(w, UploadResponse{Success: false, Message: "读取标签失败"}, http.StatusInternalServerError)
+		return
+	}
+	tags := []string{}
+	if len(rels) > 0 {
+		tags = s.tagsFor(owner, tnt, rels[0])
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	s.sendJSON(w, map[string]any{"success": true, "tags": tags}, http.StatusOK)
+}
+
 func (s *Service) Tags(w http.ResponseWriter, r *http.Request) {
 	owner := s.rt.actorOf(r)
 	rels, tags, handled := s.parseTagsBody(w, r)

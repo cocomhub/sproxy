@@ -419,6 +419,15 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
     无时间信息时省略
 - 错误：`400` filename 为空；`404` 文件不存在（`files.HTTPError` 状态直传）；`500` 读取失败
 
+### GET /api/tags
+
+读取单个文件的用户标签。
+
+- 查询参数：`filename`（必填，用户可见相对路径；支持卷 URI）
+- 响应：`{"success":true,"tags":["hot","red"]}`（`tags` 为空数组 = 未打标）
+- 只读，不改任何状态；`filename` 缺失 → 400，文件不存在 → 404
+- 对应 `sclient tag show <file>`
+
 ### POST /api/tags
 
 为文件打标签（roadmap 11.10-④）。标签规则：`[A-Za-z0-9_\p{L}-]{1,32}`（1-32

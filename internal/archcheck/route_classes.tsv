@@ -31,6 +31,7 @@ localMux	POST /rmdir	tunnel	pkg/server/routes.go:230
 localMux	GET /api/files/search	tunnel	pkg/server/routes.go:231
 localMux	GET /api/search/semantic	tunnel	pkg/server/routes.go:232
 localMux	POST /api/tags	tunnel	pkg/server/routes.go:233
+localMux	GET /api/tags	tunnel	pkg/server/routes_files.go（读标签 2026-12：与 POST 同分类）
 localMux	POST /api/batch/delete	tunnel	pkg/server/routes.go:234
 localMux	POST /api/batch/rename	tunnel	pkg/server/routes.go:235
 localMux	POST /api/archive	tunnel	pkg/server/routes.go:237
@@ -129,6 +130,7 @@ srvMux	POST /api/ai/privacy/purge	public	pkg/server/routes.go:383
 srvMux	GET /api/cluster/nodes	public	pkg/server/routes.go:384
 srvMux	GET /api/cluster/self	public	pkg/server/routes.go:385
 srvMux	POST /api/tags	user	pkg/server/routes.go:386
+srvMux	GET /api/tags	user	pkg/server/routes_files.go（读标签 2026-12：与 POST 同分类）
 srvMux	POST /api/batch/delete	user	pkg/server/routes.go:387
 srvMux	POST /api/batch/rename	user	pkg/server/routes.go:388
 srvMux	POST /api/archive	user	pkg/server/routes.go:389
