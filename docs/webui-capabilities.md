@@ -28,7 +28,7 @@ SPDX-License-Identifier: Apache-2.0
 | **通知条**（去重合并 / 失败常驻 / `aria-live`） | `web/static/v2/toast.js` | `v2toast(kind, text)` / `v2toastCore` | **不要自己造通知 UI** |
 | **内联状态横幅**（就地显示错误 + 技术原文 `title`） | `web/static/v2/banner.js` | `v2banner.show(box, text, {kind, tech})` | **错误必须显示在触发它的视图内**，不要写到全局容器（#1498） |
 | **模态对话框**（确认 / 输入 / 只读）+ 焦点陷阱 | `web/static/v2/confirm.js` | `v2confirm(opts, cb)` / `.open(opts, cb)` | **禁止 `window.confirm/prompt/alert`**；破坏性动作必须用它 |
-| **模态/浮层契约**（焦点陷阱 + 遮罩 + 焦点归还） | `web/static/v2/focus-trap.js` | `v2focusTrap.trap(el, doc, restoreTo)` / `.auto()` / `.markRestore(overlay)` / `.clearRestore(overlay)` | `auto()` 按 `[aria-modal="true"]` **自动**挂载焦点陷阱，**并按声明同步遮罩**：`data-modal-backdrop="<selector>"`（与容器同生同灭）、`data-modal-restore="<selector>"`（关闭后焦点归还）。触发器不是固定元素时（预览由链接、帮助由快捷键触发）用 `markRestore()` 在「变可见之前」记录当前焦点。**声明不等于生效**：必须有 e2e `TestV2Overlays_BackdropFocusAndEsc`（遮罩覆盖视口 / 焦点进层 / Esc 归还 / 点层外关闭）。坑：`auto()` 的 `sync()` 会写 `hidden`，而 `hidden` 在观察列表里 ⇒ **只在值变化时写**，否则会自激微任务把主线程打满（页面 load 永不触发）。 |
+| **模态/浮层契约**（焦点陷阱 + 遮罩 + 焦点归还） | `web/static/v2/focus-trap.js` | `v2focusTrap.trap(el, doc, restoreTo)` / `.auto()` / `.markRestore(overlay)` / `.clearRestore(overlay)` | `auto()` 按 `[aria-modal="true"]` **自动**挂载焦点陷阱，**并按声明同步遮罩**：`data-modal-backdrop="<selector>"`（与容器同生同灭）、`data-modal-restore="<selector>"`（关闭后焦点归还；三个静态对话框 `.modal-backdrop` 里的 `.modal` 也用它）。触发器不是固定元素时（预览由链接、帮助由快捷键触发）用 `markRestore()` 在「变可见之前」记录当前焦点。**声明不等于生效**：必须有 e2e `TestV2Overlays_BackdropFocusAndEsc`（遮罩覆盖视口 / 焦点进层 / Esc 归还 / 点层外关闭）。坑：`auto()` 的 `sync()` 会写 `hidden`，而 `hidden` 在观察列表里 ⇒ **只在值变化时写**，否则会自激微任务把主线程打满（页面 load 永不触发）。 |
 | **复制诊断信息**（剪贴板 + 降级提示） | `web/static/v2/copy.js` | `v2copy(...)` | 复制类动作统一走它 |
 | **事项动作清单**（纯函数判据） | `web/static/v2/issue-actions.js` | `v2issueActions.actionsFor(item)` | 不要在视图里重写"能否重试/打包/预览"的判据 |
 | **「下一步」建议**（纯函数） | `web/static/v2/overview-next.js` | `v2next.nextSteps(state, n)` | 只从真实数据推导，**不得编造** |
@@ -41,6 +41,7 @@ SPDX-License-Identifier: Apache-2.0
 | **侧栏徽标**（数量 + 未知态） | `web/static/v2/nav-badges.js` | `v2nav` | 与 `v2count` 配合 |
 | **文件列表纯函数**（排序 / 过滤 / 解析 / 格式化） | `web/static/v2/files.js` | `v2files` | 视图只做 DOM，不要在视图里写解析逻辑 |
 | **v1 复用模块的文案**（`web/static/cloud-tasks.js` 等） | `web/static/v2/i18n.js` 的 `ZH2EN` | — | v2 页面直接 `<script src="../xxx.js">` 复用 v1 模块 ⇒ 这些文件里的中文**不在** `i18n-coverage` 扫描面内，必须由运行时 e2e `TestV2I18n_NoChineseWithRealDataInEnglish` 兜底（实测抓出云端任务 5 个动作按钮漏翻） |
+| **JSON 集合契约**（空集合是 `[]` 不是 `null`） | 后端 `pkg/files`（`paginateEntries`）/ `pkg/server`（trash 等） | — | 所有列表类响应必须序列化成数组：`paginateEntries` 是列表的**唯一出口**（空 ⇒ `[]FileInfo{}`）；`/api/trash` 的 `entries` 同理。消费方（v2 / sclient / 第三方）不得假设 `null` 可能。钉住用例：`TestPaginateEntries_EmptySliceIsNotNull` / `TestTrashList_EmptyIsEmptyArrayNotNull`。**实测来源**：独立端口部署（18099 实例）上空目录返回 `{"files":null}` —— 卷视图路径返回 nil 切片，而回落路径有归一，既有用例因此全绿。 |
 | **配额与等待队列视图** | `web/static/v2/volumes-console.js` | `renderQuota` / `renderQuotaWait` / `quotaKindLabel` | **三态语义必须保真**：`has_quota=false` ⇒「未知」（不当 0）、`partial=true` ⇒ 标 `≥`、`capacity<=0` ⇒「不限」；`wait.volumes=0` ⇒ **无观测面**（显式说明「未启用等待队列」，绝不渲染 `waiting:0` 冒充「零等待」）；`kind` 是 `storage`/`wrapper` 可读名（控制字符 = 后端把 uint8 枚举当字节串，见 #1573） |
 | **链式下载行解析** | `web/static/v2/chain-download.js` | （module.exports） | `URL` / `URL<TAB>文件名` 解析唯一实现 |
 | **云任务动作编排** | `web/static/v2/cloud-ops.js` | （module.exports） | 纯函数 + 请求编排 |

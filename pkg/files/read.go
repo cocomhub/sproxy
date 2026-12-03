@@ -121,6 +121,13 @@ func sortFileEntries(entries []FileInfo, sortBy, sortOrder string) {
 // paginateEntries 对文件列表进行分页。
 func paginateEntries(entries []FileInfo, offset, limit int) []FileInfo {
 	total := len(entries)
+	// **空集合必须序列化成 `[]`，不是 `null`**（跨层 JSON 契约）。
+	// `nil[0:0]` 仍是 nil ⇒ 响应会是 `"files": null`，消费方（Web UI / sclient / 第三方）
+	// 必须额外判空，否则 `.map` 直接炸。实测来源：卷视图列举路径在空目录时返回 nil 切片
+	// （回落路径有 `allFiles = []FileInfo{}` 归一，卷视图路径没有）。
+	if total == 0 {
+		return []FileInfo{}
+	}
 	start := min(offset, total)
 	end := total
 	if limit > 0 && start+limit < end {

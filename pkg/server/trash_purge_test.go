@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -139,5 +140,34 @@ func TestTrashPurgeEndpoint(t *testing.T) {
 	resp3.Body.Close()
 	if resp3.StatusCode != http.StatusNotFound {
 		t.Fatalf("未知条目应 404，got %d", resp3.StatusCode)
+	}
+}
+
+// TestTrashList_EmptyIsEmptyArrayNotNull 钉住空回收站的 JSON 形状：`{"entries":[]}`。
+//
+// 背景（2026-12-03 独立端口部署实测）：空回收站返回 `{"entries":null}` ——
+// 与 `/api/files` 同一条契约（**空集合是 `[]`，不是 `null`**）。消费方（Web UI /
+// sclient / 第三方）拿到 null 必须额外判空，`.map`/`.length` 会直接炸或静默显示 0。
+//
+// 夹具说明：必须用**真实装配**（`newTestServerWithAllRoutes`）——`newEventTestServer`
+// 的 TrashRoots 会走错误分支（直接回 `[]string{}`），根本到不了成功路径，会让用例假绿。
+func TestTrashList_EmptyIsEmptyArrayNotNull(t *testing.T) {
+	t.Parallel()
+	base, _ := newTestServerWithAllRoutes(t, nil)
+	resp, err := http.Get(base + "/api/trash")
+	if err != nil {
+		t.Fatalf("列回收站: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("空回收站应 200, got %d: %s", resp.StatusCode, raw)
+	}
+	body := strings.TrimSpace(string(raw))
+	if strings.Contains(body, `"entries":null`) {
+		t.Fatalf("空回收站被序列化成 null（契约要求 []）：%s", body)
+	}
+	if body != `{"entries":[]}` {
+		t.Fatalf("空回收站 body 应为 {\"entries\":[]}，got %s", body)
 	}
 }

@@ -7411,3 +7411,98 @@ func TestV2Overlays_BackdropFocusAndEsc(t *testing.T) {
 		}
 	}
 }
+
+// TestV2Dialogs_EscClosesAndRestoresFocus 锁三个静态对话框的同一套契约。
+//
+// 背景（2026-12-03 交互审计 + 独立端口部署实测）：
+//
+//	· 三个对话框（新建同步 / 创建任务组 / 链式下载）都写着 `aria-modal="true"`，但
+//	  关闭后焦点**留在已隐藏的输入框**上（键盘用户失去位置）；
+//	· 链式下载**完全没有 Esc 关闭路径**（另两个有）—— 同一类控件行为不一致；
+//	· 另两个的 Esc 监听是**无条件**的（在别处按 Esc 也会走一遍关闭逻辑）。
+//
+// 判据（真实入口）：
+//  1. 打开后焦点在对话框内（这三个都会 focus 首个输入框，断言它仍成立）；
+//  2. 遮罩（`.modal-backdrop` 外层）覆盖视口；
+//  3. Esc 关闭 + **焦点归还触发按钮**；
+//  4. 再打开后点遮罩关闭（点外部）。
+func TestV2Dialogs_EscClosesAndRestoresFocus(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("导航传输页: %v", err)
+	}
+	cases := []struct{ name, opener, back string }{
+		{name: "sync", opener: "#v2-sync-create", back: "#v2-sync-backdrop"},
+		{name: "group", opener: "#v2-grp-create", back: "#v2-grp-backdrop"},
+		{name: "chain", opener: "#v2-chain-open", back: "#v2-chain-backdrop"},
+	}
+	for _, c := range cases {
+		if err := waitLoc(page, c.opener, playwright.WaitForSelectorStateVisible, 15000); err != nil {
+			t.Fatalf("%s: 入口未就绪: %v", c.name, err)
+		}
+		if err := page.Locator(c.opener).Click(); err != nil {
+			t.Fatalf("%s: 打开: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.back, playwright.WaitForSelectorStateVisible, 6000); err != nil {
+			t.Fatalf("%s: 未打开: %v", c.name, err)
+		}
+		st, err := page.Evaluate(`(b) => {
+			const bd = document.querySelector(b);
+			const m = bd.querySelector('[aria-modal="true"]');
+			const ae = document.activeElement;
+			const br = bd.getBoundingClientRect();
+			return JSON.stringify({
+				inside: !!(m && ae && m.contains(ae)),
+				covers: br.width >= window.innerWidth - 1 && br.height >= window.innerHeight - 1
+			});
+		}`, c.back)
+		if err != nil {
+			t.Fatalf("%s: 读取状态: %v", c.name, err)
+		}
+		var s struct {
+			Inside bool `json:"inside"`
+			Covers bool `json:"covers"`
+		}
+		if uerr := json.Unmarshal([]byte(fmt.Sprint(st)), &s); uerr != nil {
+			t.Fatalf("%s: 解析: %v (%v)", c.name, uerr, st)
+		}
+		if !s.Inside {
+			t.Fatalf("%s: 打开后焦点不在对话框内（焦点陷阱不生效）: %v", c.name, st)
+		}
+		if !s.Covers {
+			t.Fatalf("%s: 遮罩未覆盖视口: %v", c.name, st)
+		}
+
+		// ---- Esc：关闭 + 焦点归还 ----
+		if err := page.Keyboard().Press("Escape"); err != nil {
+			t.Fatalf("%s: 按 Esc: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.back, playwright.WaitForSelectorStateHidden, 5000); err != nil {
+			t.Fatalf("%s: Esc 未关闭（该对话框可能根本没有键盘关闭路径）: %v", c.name, err)
+		}
+		fo, _ := page.Evaluate(`() => document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : ''`, nil)
+		want := strings.TrimPrefix(c.opener, "#")
+		if fmt.Sprint(fo) != want {
+			t.Fatalf("%s: 关闭后焦点未归还触发按钮（want %s, got %v）", c.name, want, fo)
+		}
+
+		// ---- 点遮罩关闭 ----
+		if err := page.Locator(c.opener).Click(); err != nil {
+			t.Fatalf("%s: 重新打开: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.back, playwright.WaitForSelectorStateVisible, 6000); err != nil {
+			t.Fatalf("%s: 重新打开失败: %v", c.name, err)
+		}
+		if err := page.Mouse().Click(4, 400); err != nil {
+			t.Fatalf("%s: 点遮罩外缘: %v", c.name, err)
+		}
+		if err := waitLoc(page, c.back, playwright.WaitForSelectorStateHidden, 5000); err != nil {
+			t.Fatalf("%s: 点遮罩未关闭: %v", c.name, err)
+		}
+	}
+}

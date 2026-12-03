@@ -236,3 +236,34 @@ func TestReadContract_DownloadNotFound_JSON(t *testing.T) {
 		t.Fatalf("下载 404 body=%+v want {Success:false Message:%q}", resp, errMsgFileNotFound)
 	}
 }
+
+// TestPaginateEntries_EmptySliceIsNotNull 钉住分页的唯一出口：**空结果必须是 `[]`**。
+//
+// 背景（2026-12-03 独立端口部署实测）：真实卷视图装配下，空目录 `GET /api/files`
+// 返回 `{"files":null,…}` —— 与同文件其它用例钉住的 `files":[]` 相反。
+// 根因：卷视图路径的归并列表是 `var out []FileInfo`（空时 nil），
+// `paginateEntries(nil, 0, 0)` = `nil[0:0]` **仍是 nil** ⇒ JSON `null`；
+// 回落路径因 `allFiles = []FileInfo{}` 归一而看不到这个缺陷。
+//
+// 为什么在**这一层**测：`paginateEntries` 是所有列表路径（卷视图 / 回落）的唯一出口，
+// 在这里保证「空 ⇒ 非 nil」比在每个调用点 `if x == nil` 更不容易漏。
+func TestPaginateEntries_EmptySliceIsNotNull(t *testing.T) {
+	t.Parallel()
+	cases := map[string][]FileInfo{
+		"nil 输入": nil,
+		"空切片输入":  {},
+	}
+	for name, in := range cases {
+		got := paginateEntries(in, 0, 0)
+		if got == nil {
+			t.Fatalf("%s: 返回 nil（JSON 会序列化成 null，契约要求 []）", name)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("%s: 序列化: %v", name, err)
+		}
+		if string(raw) != "[]" {
+			t.Fatalf("%s: 序列化结果 = %s，want []", name, raw)
+		}
+	}
+}
