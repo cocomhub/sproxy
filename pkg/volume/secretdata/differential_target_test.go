@@ -470,8 +470,10 @@ func newFakeRapidFS(rapidIndex bool) *fakeRapidFS {
 // 每轮都必须能重读调用方交付的本地路径（md5/分块 md5 与刷新都用它）。
 func (f *fakeRapidFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, size, mtime int64) error {
 	sp, _ := syncpkg.StagedLocalPathFrom(ctx)
-	if sp == "" {
-		// 内存态写（文件 meta / 目录 meta 无本地路径，设计如此）：走普通上传，不参与秒传收敛。
+	// **meta blob 不参与秒传收敛**（2026-12-04）：meta 现也经暂存路径交付（延迟上传双断言所需），
+	// 但它不是"可秒传复用的数据分块"——秒传刷新语义只针对分块。若无此判定，dir/file meta 会
+	// 被当成未命中的分块 ⇒ fail-closed 报错。
+	if sp == "" || isMetaBlobPath(p) {
 		return f.fakeRemoteFS.WriteFile(ctx, key, p, r, size, mtime)
 	}
 	content, err := os.ReadFile(sp)
@@ -619,10 +621,11 @@ func TestDifferential_RapidUploadConvergence(t *testing.T) {
 	if hits != uploads {
 		t.Fatalf("秒传刷新命中 %d != 真实传输 %d ⇒ 存在未刷新/重复传输 ✗", hits, uploads)
 	}
-	// 传输次数 = 数据分块数 + meta blob 1 次（2026-11-17 性能修复：meta 亦经暂存路径上传）。
-	if want := len(rapidFS.index["d/f.bin"].meta.Chunks) + 1; uploads != want {
-		t.Fatalf("真实传输次数 %d != 期望 %d（分块 %d + meta 1）⇒ 有分块未上传/重复传输 ✗",
-			uploads, want, len(rapidFS.index["d/f.bin"].meta.Chunks))
+	// 传输次数 = **数据分块数**（2026-12-04 修正口径）：meta blob（file + dir）虽也经暂存路径
+	// 交付，但**不参与秒传收敛**（它们无可复用的内容语义），因此不计入 `uploads`。
+	if want := len(rapidFS.index["d/f.bin"].meta.Chunks); uploads != want {
+		t.Fatalf("真实传输次数 %d != 期望 %d（= 数据分块数；meta 不参与秒传收敛）⇒ 有分块未上传/重复传输 ✗",
+			uploads, want)
 	}
 	// 块级并发上传后本地峰值 = O(并发度)（串行时为 1）。
 	if maxLocalFiles > DefaultUploadConcurrency+1 {
