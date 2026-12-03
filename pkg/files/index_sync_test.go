@@ -34,7 +34,7 @@ func TestIndexEnvelope_RoundTrip(t *testing.T) {
 // TestReloadIndex_AppliesNewerRev 验证 rev 递增载入 → 命中新条目。
 func TestReloadIndex_AppliesNewerRev(t *testing.T) {
 	t.Parallel()
-	ix := newSearchIndex(nil, nil, nil, nil, false)
+	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	// 先建 owner 索引（rev 0）
 	ix.ensureOwnerIndex("ownerA")
 	env := &indexEnvelope{Rev: 1, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
@@ -51,7 +51,7 @@ func TestReloadIndex_AppliesNewerRev(t *testing.T) {
 // TestReloadIndex_StaleRevIgnored 验证旧 rev 忽略（不覆盖）。
 func TestReloadIndex_StaleRevIgnored(t *testing.T) {
 	t.Parallel()
-	ix := newSearchIndex(nil, nil, nil, nil, false)
+	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	ix.ensureOwnerIndex("ownerA")
 	env1 := &indexEnvelope{Rev: 2, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
 		"b.txt": {name: "b.txt", base: "b", size: 7, modTime: 70},
@@ -74,7 +74,7 @@ func TestReloadIndex_StaleRevIgnored(t *testing.T) {
 // TestReloadIndex_CorruptFallbackToRebuild 验证损坏（nil entries）→ 回退重建。
 func TestReloadIndex_CorruptFallbackToRebuild(t *testing.T) {
 	t.Parallel()
-	ix := newSearchIndex(nil, nil, nil, nil, false)
+	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	ix.ensureOwnerIndex("ownerA")
 	// 损坏信封（Entries nil）→ ReloadIndex 返回 false（调用方 InvalidateIndex）
 	env := &indexEnvelope{Rev: 5, Node: "n1", Entries: nil}
@@ -86,7 +86,7 @@ func TestReloadIndex_CorruptFallbackToRebuild(t *testing.T) {
 // TestAttachIndexSync_NilNoop 验证未装配 sync 时 publishDirty no-op（零回归）。
 func TestAttachIndexSync_NilNoop(t *testing.T) {
 	t.Parallel()
-	ix := newSearchIndex(nil, nil, nil, nil, false)
+	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	ix.AttachIndexSync(nil) // 应 no-op
 	ix.ensureOwnerIndex("ownerA")
 	ix.markDirty("ownerA")
@@ -98,7 +98,7 @@ func TestAttachIndexSync_NilNoop(t *testing.T) {
 // TestPublish_DirtyTracking 验证写路径增量置 dirty → Publish 只发 dirty owner。
 func TestPublish_DirtyTracking(t *testing.T) {
 	t.Parallel()
-	ix := newSearchIndex(nil, nil, nil, nil, false)
+	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	mock := &mockIndexSync{}
 	ix.AttachIndexSync(mock)
 	ix.ensureOwnerIndex("ownerA")

@@ -80,6 +80,9 @@ type ownerIndex struct {
 // upsert/remove 在持锁下修改 map 后替换指针；读路径只读指针（无锁）。这使搜索与写路径
 // 并发安全且不互相阻塞（搜索是高频读，写是低频改）。
 type searchIndex struct {
+	// svc 是所属 Service（标签读取走 tagsFor：meta 优先、回落 .tags）。
+	// 索引只是缓存，标签的权威读取语义集中在 Service 一处。
+	svc     *Service
 	mu      sync.Mutex
 	owners  map[string]*ownerIndex
 	built   map[string]bool // owner → 是否已全量构建（防重复 WalkDir；失效后重置）
@@ -117,10 +120,11 @@ type searchIndex struct {
 
 // newSearchIndex 构造索引容器。logger/volSet/tenant/tenant0 是 Service 侧能力的注入
 // （构建/失效时按当前装配状态取值，避免索引持有过期引用）。
-func newSearchIndex(logger func() *slog.Logger, volSet func() VolumeSet,
+func newSearchIndex(svc *Service, logger func() *slog.Logger, volSet func() VolumeSet,
 	tenant func(volName, owner string) *storage.Tenant, tenant0 func(owner string) *storage.Tenant,
 	content bool) *searchIndex {
 	return &searchIndex{
+		svc:         svc,
 		owners:      map[string]*ownerIndex{},
 		built:       map[string]bool{},
 		logger:      logger,
@@ -164,7 +168,7 @@ func (ix *searchIndex) rebuildSubtree(owner, userRel, volume string, root *stora
 	if tnt != nil {
 		userRoot = tnt.UserRoot()
 	}
-	ix.walkUserRoot(root, userRoot, volume, userRel, tnt, newOI)
+	ix.walkUserRoot(owner, root, userRoot, volume, userRel, tnt, newOI)
 	ix.owners[owner] = newOI
 	ix.markDirtyLocked(owner)
 }
@@ -462,7 +466,7 @@ func (ix *searchIndex) upsert(owner, rel string, size, modTime int64, volume str
 	// 覆盖写会重建条目：从 tagsStore 重新合并标签（打标不随内容覆盖丢失）。
 	if ix.tenant0 != nil {
 		if tnt := ix.tenant0(owner); tnt != nil {
-			e.tags = loadTagsFromStore(tnt, name)
+			e.tags = ix.svc.tagsFor(owner, tnt, name)
 		}
 	}
 	newOI.entries[name] = e
@@ -569,7 +573,7 @@ func (ix *searchIndex) buildLocked(owner string) *ownerIndex {
 
 	// 单卷（volSet nil）：唯一根 user 桶。
 	if ix.volSet == nil || ix.volSet() == nil {
-		ix.walkUserRoot(baseTnt.Root(), baseTnt.UserRoot(), "", "", baseTnt, oi)
+		ix.walkUserRoot(owner, baseTnt.Root(), baseTnt.UserRoot(), "", "", baseTnt, oi)
 		return oi
 	}
 	// 多卷：owner 视图逐卷（默认卷在前）；同 rel 唯一（AD-4），后卷同名条目跳过
@@ -584,7 +588,7 @@ func (ix *searchIndex) buildLocked(owner string) *ownerIndex {
 		if _, err := tnt.Root().Stat(tnt.UserRoot()); err != nil {
 			continue
 		}
-		ix.walkUserRoot(tnt.Root(), tnt.UserRoot(), v.Name, "", baseTnt, oi)
+		ix.walkUserRoot(owner, tnt.Root(), tnt.UserRoot(), v.Name, "", baseTnt, oi)
 		_ = seen // 目录条目去重在 walkUserRoot 内经 oi.entries 判定
 	}
 	return oi
@@ -593,7 +597,7 @@ func (ix *searchIndex) buildLocked(owner string) *ownerIndex {
 // walkUserRoot 递归遍历 user 桶，把文件/目录登记进 oi。
 // volume 为空 = 单卷（旧装配）。dirRel 是相对 user 桶的路径前缀（"" = 根）。
 // tagTnt 是默认卷权威租户（标签 store 落点；nil = 跳过标签合并，零回归）。
-func (ix *searchIndex) walkUserRoot(root *storage.Root, userRoot, volume, dirRel string, tagTnt *storage.Tenant, oi *ownerIndex) {
+func (ix *searchIndex) walkUserRoot(owner string, root *storage.Root, userRoot, volume, dirRel string, tagTnt *storage.Tenant, oi *ownerIndex) {
 	rel := userRoot
 	if dirRel != "" {
 		rel = userRoot + "/" + dirRel
@@ -602,7 +606,7 @@ func (ix *searchIndex) walkUserRoot(root *storage.Root, userRoot, volume, dirRel
 	if err != nil {
 		return // 目录不可读（正常空目录返回空）；静默跳过与旧 searchWalkDirCallback 同语义
 	}
-	w := &ownerWalk{root: root, userRoot: userRoot, tagTnt: tagTnt, oi: oi}
+	w := &ownerWalk{svc: ix.svc, owner: owner, root: root, userRoot: userRoot, tagTnt: tagTnt, oi: oi}
 	for _, e := range entries {
 		name := e.Name()
 		if IsInflightTempName(name) {
@@ -629,6 +633,8 @@ func (ix *searchIndex) walkUserRoot(root *storage.Root, userRoot, volume, dirRel
 // ownerWalk 是 owner 索引遍历的共享上下文（S107：收敛 walkUserRootDirEntry /
 // walkUserRootFileEntry 多参数；root/userRoot/tagTnt/oi 在遍历全程不变）。
 type ownerWalk struct {
+	svc      *Service
+	owner    string
 	root     *storage.Root
 	userRoot string
 	tagTnt   *storage.Tenant
@@ -641,7 +647,7 @@ func (ix *searchIndex) walkUserRootDirEntry(w *ownerWalk, volume, child, key, na
 	if _, exists := w.oi.entries[key]; !exists {
 		w.oi.entries[key] = &indexEntry{name: key, base: name, isDir: true}
 	}
-	ix.walkUserRoot(w.root, w.userRoot, volume, child, w.tagTnt, w.oi)
+	ix.walkUserRoot(w.owner, w.root, w.userRoot, volume, child, w.tagTnt, w.oi)
 }
 
 // walkUserRootFileEntry 构建单个文件条目（内容词元抽样 + 全量构建时从 tagsStore 合并标签）
@@ -655,7 +661,7 @@ func (ix *searchIndex) walkUserRootFileEntry(w *ownerWalk, key, name, volume str
 	}
 	// 全量构建时从 tagsStore 合并标签（索引只是缓存，store 是权威）。
 	if w.tagTnt != nil {
-		e.tags = loadTagsFromStore(w.tagTnt, key)
+		e.tags = w.svc.tagsFor(w.owner, w.tagTnt, key)
 	}
 	w.oi.entries[key] = e
 }
@@ -824,6 +830,7 @@ func (ix *searchIndex) saveOwners(owners []string) int {
 // indexForService 把 Service 侧能力注入索引容器（Service 构造时调用）。
 func (s *Service) indexForService() {
 	s.index = newSearchIndex(
+		s,
 		func() *slog.Logger { return s.rt.logger() },
 		func() VolumeSet { return s.rt.volSet() },
 		func(volName, owner string) *storage.Tenant { return s.rt.volumeTenant(volName, owner) },
