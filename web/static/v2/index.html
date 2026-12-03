@@ -377,6 +377,10 @@
               </div>
               <div id="v2-vf-state" class="banner" hidden role="status"></div>
               <div class="kpis" id="v2-vf-kpis" style="margin-bottom:12px"></div>
+              <!-- 空态：首次进入且未跑巡检时，此前是**一片空白**（只有一行说明文字），
+                   用户不知道「是没数据、还是没开始、还是没权限」。 -->
+              <div class="empty" id="v2-vf-empty" hidden><b>尚未运行巡检</b>
+                <div class="muted">点「开始巡检」会重算每个台账文件的 SHA-256。</div></div>
               <div class="card">
                 <div class="card-title">问题明细（只隔离不删除）</div>
                 <div id="v2-vf-detail" class="kv-list" hidden></div>

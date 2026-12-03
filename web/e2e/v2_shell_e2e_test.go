@@ -6440,3 +6440,86 @@ func TestV2Truth_StaleInspectorLoadDoesNotOverwriteNewer(t *testing.T) {
 		t.Fatalf("旧响应到达后新值丢失：%q", got.AfterOld)
 	}
 }
+
+// TestV2Truth_EveryPaneHasAnInitialState 锁「每个控制台分区首次进入都有明确初始态」。
+//
+// 背景（2026-12-01 审计，逐分区实测）：`verify` 分区首次进入是**一片空白**
+// （无空态、无横幅、0 行、只有 1 个「—」KPI）⇒ 用户分不清「没数据 / 没开始 / 没权限」。
+// 其余分区都有空态（如 `cache` 的「没有缓存池」）或有明确横幅（`hub` 的「未启用」）。
+//
+// 判据：13 个分区首次进入时，必须至少出现「空态 / 横幅 / 数据行」之一。
+func TestV2Truth_EveryPaneHasAnInitialState(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	page.SetViewportSize(1400, 900)
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+
+	panes := []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
+		"config", "notify", "verify", "access", "mesh", "hub", "shares"}
+	for _, p := range panes {
+		if _, err := page.Evaluate(`(p) => { location.hash = '#/console/' + p; }`, p); err != nil {
+			t.Fatalf("切到 %s: %v", p, err)
+		}
+		// 等分区可见
+		if _, err := page.WaitForFunction(
+			`(p) => { const n = document.querySelector('[data-cspane="' + p + '"]'); return !!(n && !n.hidden); }`,
+			p, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			t.Fatalf("分区 %s 未显示: %v", p, err)
+		}
+		// 等渲染稳定：出现「空态 / 横幅 / 行」之一（最多 8s）
+		probe := `(p) => {
+			const box = document.querySelector('[data-cspane="' + p + '"]');
+			if (!box) { return JSON.stringify({missing: true}); }
+			const vis = (e) => e && e.offsetParent !== null;
+			return JSON.stringify({
+				empties: [...box.querySelectorAll('.empty')].filter(vis).length,
+				banners: [...box.querySelectorAll('.banner')].filter(vis).length,
+				rows: box.querySelectorAll('tbody tr').length,
+				// **表单类分区**（config 形态）本身就是内容：≥3 个可见输入控件才算「表单已渲染」。
+				// 注意**不能**把 button 算进来 —— 每个分区都有工具栏按钮，那样判据恒真（实测踩到）。
+				fields: [...box.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(vis).length
+			});
+		}`
+		ok := false
+		for i := 0; i < 40; i++ {
+			out, err := page.Evaluate(probe, p)
+			if err != nil {
+				t.Fatalf("%s 探测: %v", p, err)
+			}
+			var got struct {
+				Empties int  `json:"empties"`
+				Banners int  `json:"banners"`
+				Rows    int  `json:"rows"`
+				Fields  int  `json:"fields"`
+				Missing bool `json:"missing"`
+			}
+			if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
+				t.Fatalf("%s 解析: %v (%v)", p, berr, out)
+			}
+			if got.Missing {
+				t.Fatalf("%s 分区容器不存在", p)
+			}
+			// 「空态 / 横幅 / 数据行 / 可见表单控件」任一存在 ⇒ 分区有明确初始态。
+			if got.Empties > 0 || got.Banners > 0 || got.Rows > 0 || got.Fields >= 3 {
+				ok = true
+				break
+			}
+			if _, werr := page.WaitForFunction(`() => false`, nil,
+				playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(200)}); werr != nil {
+				_ = werr // 仅作 ~200ms 让出（非断言）
+			}
+		}
+		if !ok {
+			out, _ := page.Evaluate(probe, p)
+			t.Fatalf("分区 %s 首次进入是**一片空白**（无空态、无横幅、无数据行）—— 用户分不清「没数据/没开始/没权限」：%v", p, out)
+		}
+	}
+}

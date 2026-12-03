@@ -62,6 +62,9 @@
   function render(rep) {
     var kpis = el('v2-vf-kpis');
     if (!kpis) { return; }
+    // 有报告 ⇒ 隐藏「尚未运行巡检」空态。
+    var emptyBox = el('v2-vf-empty');
+    if (emptyBox) { emptyBox.hidden = true; }
     kpis.textContent = '';
     kpis.appendChild(stat('核对项', rep.total));
     kpis.appendChild(stat('一致', rep.ok));
@@ -117,6 +120,10 @@
     var btn = el('v2-vf-run'); if (btn) { btn.addEventListener('click', run); }
     var kpis = el('v2-vf-kpis');
     if (kpis && !kpis.children.length) { kpis.appendChild(stat('核对项', '—')); }
+    // 空态：无 `report` 时给出「尚未运行」而不是**一片空白**（此前 rows=0 + 无 banner ⇒
+    // 用户分不清「没数据 / 没开始 / 没权限」）。
+    var empty = el('v2-vf-empty');
+    if (empty) { empty.hidden = false; }
   }
 
   if (typeof window !== 'undefined') { window.v2verify = { init: init, run: run }; }
