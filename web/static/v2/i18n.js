@@ -1101,6 +1101,8 @@
     "已选": "Selected",
     "取消选择": "Clear selection",
     "跳到主内容": "Skip to main content",
+    "尚未运行巡检": "Not run yet",
+    "点「开始巡检」会重算每个台账文件的 SHA-256。": "Click \"Start verify\" to recompute the SHA-256 of every ledger file.",
   };
 
   /**
