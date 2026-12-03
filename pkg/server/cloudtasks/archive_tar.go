@@ -42,11 +42,11 @@ func createTarGz(srcRoot *storage.Root, srcRel, srcTarName string, outRoot *stor
 	}
 	defer outputFile.Close()
 
-	// 出错时清理输出文件
+	// 出错时清理**工作文件**（`.part`）；最终名只由 commitArchiveOutput 产生。
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_ = outRoot.Remove(outRel)
+			_ = outRoot.Remove(outRel + archivePartialSuffix)
 		}
 	}()
 
@@ -75,6 +75,10 @@ func createTarGz(srcRoot *storage.Root, srcRel, srcTarName string, outRoot *stor
 	if err := outputFile.Close(); err != nil {
 		return "", fmt.Errorf("关闭归档文件: %w", err)
 	}
+	// **原子提交**：全部收尾成功后才把 `.part` rename 为最终名。
+	if cerr := commitArchiveOutput(outRoot, outRel); cerr != nil {
+		return "", cerr
+	}
 
 	succeeded = true
 	checksum = hex.EncodeToString(hasher.Sum(nil))
@@ -98,11 +102,11 @@ func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel
 	}
 	defer outputFile.Close()
 
-	// 出错时清理输出文件
+	// 出错时清理**工作文件**（`.part`）；最终名只由 commitArchiveOutput 产生。
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_ = outRoot.Remove(outRel)
+			_ = outRoot.Remove(outRel + archivePartialSuffix)
 		}
 	}()
 
@@ -129,23 +133,58 @@ func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel
 	if err := outputFile.Close(); err != nil {
 		return "", fmt.Errorf("关闭归档文件: %w", err)
 	}
+	// **原子提交**：全部收尾成功后才把 `.part` rename 为最终名。
+	if cerr := commitArchiveOutput(outRoot, outRel); cerr != nil {
+		return "", cerr
+	}
 
 	succeeded = true
 	checksum = hex.EncodeToString(hasher.Sum(nil))
 	return checksum, nil
 }
 
-// openArchiveOutput 以 O_EXCL 语义打开归档输出文件（相对租户 root 的 rel 路径）。
+// archivePartialSuffix 是归档落盘的**工作文件后缀**（原子提交，2026-12-03）。
+//
+// 为什么必须：此前用 `O_EXCL` **直接创建最终归档**，只靠 `succeeded=false` 的 defer 清理 ——
+// 进程被 SIGKILL / 容器重启时 defer 走不到 ⇒ 最终路径留下**不完整 tar.gz**
+// （用户拿到"能打开但内容截断"的归档，且 size 看着正常）。
+//
+// 语义：`.part` = 明确未完成（可覆盖重跑）；最终名只由 `os.Rename` 在成功后产生。
+const archivePartialSuffix = ".part"
+
+// openArchiveOutput 打开归档的**工作文件**（`<rel>.part`），O_EXCL 只作用于**最终名**
+// （最终名已存在 ⇒ (nil,false,nil)，调用方映射 409）。
+//
 // 跨平台统一用 errors.Is(err, os.ErrExist) 判已存在（Windows 上 O_EXCL 对已存在文件同样报错）。
+// 陈旧的 `.part` 残留（上次被 SIGKILL）**允许覆盖**：半成品不是成品，不应阻止重新归档。
 func openArchiveOutput(root *storage.Root, rel string) (io.WriteCloser, bool, error) {
+	// 最终名已存在 ⇒ 拒绝（保持既有 O_EXCL 语义，绝不覆盖用户既有的完整归档）。
+	// **只看 stat 是否成功**：stat 报"not a directory"等错误（如父路径是文件）不在此拦截
+	// —— 让随后的创建失败给出真实原因（与旧行为一致，避免把"父路径是文件"误报成 stat 错误）。
+	if _, serr := root.Stat(rel); serr == nil {
+		return nil, false, nil
+	}
 	// 归档输出是**用户内容**写面：加密卷须透明加密落盘（raw OpenFile 写明文，
 	// 归档产物读回时按密文形态不完整；评审「用户可见入口」收敛面）。
-	f, err := rootfs.WriteUserVisible(root, rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	f, err := rootfs.WriteUserVisible(root, rel+archivePartialSuffix, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("create archive output: %w", err)
+		return nil, false, fmt.Errorf("create archive partial: %w", err)
 	}
 	return f, true, nil
+}
+
+// commitArchiveOutput 把校验通过的工作文件原子提交为最终名（同目录 rename）。
+//
+// rename 前必须先关闭写句柄（Windows 上未关闭句柄会拒绝 rename）。失败 ⇒ 清 `.part`。
+func commitArchiveOutput(root *storage.Root, rel string) error {
+	if _, serr := root.Stat(rel); serr == nil {
+		// 并发已完成（另一请求抢先 rename）：视为成功，清掉自己的 .part。
+		_ = root.Remove(rel + archivePartialSuffix)
+		return nil
+	}
+	if rerr := root.AtomicRename(rel+archivePartialSuffix, rel); rerr != nil {
+		_ = root.Remove(rel + archivePartialSuffix)
+		return fmt.Errorf("commit archive output: %w", rerr)
+	}
+	return nil
 }
