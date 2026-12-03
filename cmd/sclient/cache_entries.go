@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
@@ -53,6 +54,7 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 		volume  string
 		state   string
 		prefix  string
+		sortKey string
 		limit   int
 		offset  int
 		jsonOut bool
@@ -78,16 +80,14 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 				ios.WriteErrLine(errFmtInitClientPrint, err)
 				return fmt.Errorf(errFmtInitClient, err)
 			}
-			path := fmt.Sprintf("/api/cache/pools/%s/entries?limit=%d&offset=%d", args[0], limit, offset)
-			if volume != "" {
-				path += "&volume=" + urlQueryEscape(volume)
-			}
-			if state != "" {
-				path += "&state=" + urlQueryEscape(state)
-			}
-			if prefix != "" {
-				path += "&prefix=" + urlQueryEscape(trimSlash(prefix))
-			}
+			path := fmt.Sprintf("/api/cache/pools/%s/entries?", args[0]) + buildCacheQuery(
+				[2]string{"volume", volume},
+				[2]string{"state", state},
+				[2]string{"prefix", trimSlash(prefix)},
+				[2]string{"sort", sortKey},
+				[2]string{"limit", strconv.Itoa(limit)},
+				[2]string{"offset", strconv.Itoa(offset)},
+			)
 			var resp cacheEntriesResp
 			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
 				ios.WriteErrLine("读取缓存条目失败: %v", derr)
@@ -106,6 +106,7 @@ func newCmdCacheEntries(factory clientfactory.Factory, ios cli.IOStreams) *cobra
 	cmd.Flags().StringVar(&state, "state", "", "只看某状态（clean/local_only/unverified）")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "物理路径前缀过滤")
 	cmd.Flags().IntVar(&limit, "limit", 50, "返回条数（服务端上限 200）")
+	cmd.Flags().StringVar(&sortKey, "sort", "", "排序：access（最久未访问在前）/ size（最大在前）/ state（待处置在前）")
 	cmd.Flags().IntVar(&offset, "offset", 0, "偏移（分页）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
 	return cmd

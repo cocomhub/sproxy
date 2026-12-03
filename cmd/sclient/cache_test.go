@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/spf13/cobra"
 )
 
 // cacheTestFile 是 cacheFilesResponse.Files 的元素类型别名（避免测试里重复匿名结构体）。
@@ -116,5 +117,56 @@ func TestWriteCacheFiles_MarksSizeLowerBound(t *testing.T) {
 	writeCacheFiles(ios2, resp2)
 	if strings.Contains(out2.String(), "≥") {
 		t.Fatalf("精确行不得出现 ≥ 标注：%s", out2.String())
+	}
+}
+
+// TestBuildCacheQuery 锁定 CLI 查询串构造：`--sort` 进入请求、空值不追加、前缀/卷照旧。
+//
+// 真实接线缺口（2026-12-03）：服务端与 Web UI 都支持 `sort`，但 CLI 两个缓存子命令**都没暴露
+// `--sort`** ⇒ 运维在命令行（本仓常态，UI 需要浏览器）排查「哪些条目最久未访问 / 该淘汰」时
+// 用不上这个能力。
+func TestBuildCacheQuery(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		pairs [][2]string
+		want  string
+	}{
+		{"仅分页", [][2]string{{"limit", "50"}, {"offset", "0"}}, "limit=50&offset=0"},
+		{"全过滤", [][2]string{{"volume", "mydisk"}, {"prefix", "s/ab"}, {"sort", "access"},
+			{"limit", "10"}, {"offset", "20"}}, "volume=mydisk&prefix=s%2Fab&sort=access&limit=10&offset=20"},
+		{"空 sort 不追加", [][2]string{{"sort", ""}, {"limit", "5"}, {"offset", "0"}}, "limit=5&offset=0"},
+		{"需要转义的值", [][2]string{{"prefix", "a b&c"}, {"limit", "1"}, {"offset", "0"}},
+			"prefix=a+b%26c&limit=1&offset=0"},
+	}
+	for _, tc := range cases {
+		if got := buildCacheQuery(tc.pairs...); got != tc.want {
+			t.Errorf("%s: buildCacheQuery = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCacheSubcommandsExposeSort 锁定 CLI 两个缓存子命令都注册了 `--sort`
+// （服务端与 UI 都有该参数，CLI 漏掉 = 运维在命令行用不上）。
+func TestCacheSubcommandsExposeSort(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"files", "entries"} {
+		var cmd *cobra.Command
+		for _, c := range NewCmdCache(nil, cli.IOStreams{}).Commands() {
+			if c.Name() == name {
+				cmd = c
+			}
+		}
+		if cmd == nil {
+			t.Fatalf("找不到子命令 %s", name)
+		}
+		f := cmd.Flags().Lookup("sort")
+		if f == nil {
+			t.Fatalf("%s 未注册 --sort（服务端/UI 已支持，CLI 漏接）", name)
+		}
+		// usage 必须写明可选值，否则运维只能猜。
+		if !strings.Contains(f.Usage, "coverage") && !strings.Contains(f.Usage, "access") {
+			t.Fatalf("%s --sort 的 usage 未列出可选值：%q", name, f.Usage)
+		}
 	}
 }
