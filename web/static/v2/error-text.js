@@ -87,6 +87,33 @@
     { prefix: 'manual 解决需显式 content', kind: 'invalid', text: '手动解决冲突时必须填写内容' },
     { prefix: '--delete 至少指定一个键', kind: 'invalid', text: '请至少选择一个要删除的键' },
     { prefix: 'rate limit exceeded', kind: 'ratelimit', text: '操作太频繁，请稍后再试' },
+    // ---- HTTP 状态样板（`api.js` 把 `404 page not found` 这类框架原文归一成 `HTTP <status>`）----
+    // 目的：让「地址/版本不对」与「功能未启用」有**可读**结论，而不是把英文样板丢给用户。
+    {
+      prefix: 'http 404',
+      kind: 'notfound',
+      text: '该接口不存在',
+      hint: '可能是服务端版本较旧、或该功能未启用；升级服务端或检查对应配置后重试。'
+    },
+    {
+      prefix: 'http 405',
+      kind: 'invalid',
+      text: '该接口不接受此操作',
+      hint: '服务端版本可能较旧（方法/路径已变更）；升级服务端后重试。'
+    },
+    {
+      prefix: 'http 501',
+      kind: 'disabled',
+      text: '该功能未启用',
+      hint: '需要在服务端开启对应能力（配置项见 docs/config.md）后重启。'
+    },
+    {
+      prefix: 'http 503',
+      kind: 'disabled',
+      text: '该功能当前不可用',
+      hint: '服务端该能力未装配或正在重启，稍后重试。'
+    },
+    { prefix: 'http 500', kind: 'error', text: '服务端内部错误', hint: '若持续出现请查看服务端日志。' },
     { prefix: '卷不存在', kind: 'notfound', text: '卷不存在', hint: '刷新卷列表后重试。' },
     { prefix: '卷名已被占用', kind: 'invalid', text: '卷名已被占用' },
     { prefix: '卷名非法', kind: 'invalid', text: '卷名不合法' },
@@ -183,6 +210,31 @@
   }
 
   /**
+   * messageFrom 把「HTTP 状态 + 响应体」归一成**可读的错误文案**（纯函数）。
+   *
+   * 背景（2026-12-03 部署实测）：遇到底层多路复用器/框架的固定样板体
+   * （`404 page not found`、`405 method not allowed`）时，界面把它原样当作用户文案显示
+   * —— 既不是中文也不含任何原因，用户无法判断「地址错了 / 版本太旧 / 功能未启用」。
+   * 归一成 `HTTP <status>` 后，`classify()` 才能按状态码给出可读结论。
+   *
+   * @param {number} status HTTP 状态码
+   * @param {string} txt 响应体原文
+   * @returns {string} 用户可见文案（JSON 体的 message/error 优先；样板体降级为 HTTP <status>）
+   */
+  var BOILERPLATE = /^(?:\d{3}\s+page not found|\d{3}\s+method not allowed|method not allowed|page not found)$/i;
+  function messageFrom(status, txt) {
+    var raw = String(txt == null ? '' : txt).trim();
+    var msg = '';
+    try {
+      var j = JSON.parse(raw);
+      if (j && typeof j === 'object') { msg = String(j.message || j.error || ''); }
+    } catch (e) { msg = raw; }
+    if (!msg) { return 'HTTP ' + status; }
+    if (BOILERPLATE.test(msg)) { return 'HTTP ' + status; }
+    return msg;
+  }
+
+  /**
    * 一行式便捷入口：`describe(err, op)` → {text, tech, retryable}。
    *
    * 供各视图的 catch 直接使用（避免每个文件重复写 `classify` + `format` + `retryable`
@@ -194,7 +246,8 @@
     return { text: format(info), tech: info.tech, retryable: retryable(info.kind), kind: info.kind };
   }
 
-  return { classify: classify, retryable: retryable, format: format, describe: describe };
+  return { classify: classify, retryable: retryable, format: format, describe: describe,
+    messageFrom: messageFrom };
 });
 
 // ---------- 全局便捷函数（**唯一实现**，各视图直接调用，禁止再各自复制一份） ----------
@@ -214,6 +267,8 @@
     /** 技术原文（放 title，排障用）。 */
     tech: function (e) { return core.describe(e).tech; },
     /** 完整结果 {text, tech, retryable, kind}。 */
-    info: function (e, op) { return core.describe(e, op); }
+    info: function (e, op) { return core.describe(e, op); },
+    /** HTTP 状态 + 响应体 → 可读文案（`api.js` 用它归一错误体；唯一实现在 core）。 */
+    message: function (status, body) { return core.messageFrom(status, body); }
   };
 })(typeof self !== 'undefined' ? self : this);

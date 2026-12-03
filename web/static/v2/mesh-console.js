@@ -163,7 +163,15 @@
       renderHub(body.nodes || [], r[1] || {});
     }).catch(function (e) {
       renderHub([], {});
-      banner('v2-hub-state', 'Hub 未启用或不可用', 'warn', errTech(e));
+      // **区分「未启用」与「读不到」**：404/501 是能力没开（中性说明），
+      // 其余（网络/5xx）是真失败 —— 此前一律说「未启用或不可用」，网络故障也会被
+      // 说成「未启用」（用户会去查配置，白折腾）。
+      var st = (e && typeof e.status === 'number') ? e.status : 0;
+      if (st === 404 || st === 501 || st === 503) {
+        banner('v2-hub-state', 'Hub 未启用', 'warn', errTech(e));
+      } else {
+        banner('v2-hub-state', errText(e, 'Hub 节点'), 'warn', errTech(e));
+      }
     });
   }
 

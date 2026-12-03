@@ -37,17 +37,26 @@
     });
   }
 
-  function errorText(resp) {
-    return resp.text().then(function (txt) {
-      try { var j = JSON.parse(txt); return j.message || j.error || ('HTTP ' + resp.status); }
-      catch (e) { return txt || ('HTTP ' + resp.status); }
-    });
+  /** 错误体归一：唯一实现在 `v2/error-text.js`（经 `v2err.message` 别名），此处只做转发。 */
+  function errorMessageFrom(status, txt) {
+    if (window.v2err && window.v2err.message) {
+      return window.v2err.message(status, txt);
+    }
+    return String(txt || '').trim() || ('HTTP ' + status);
   }
 
-  /** 断言 2xx，否则抛出带服务端文案的错误。 */
+  function errorText(resp) {
+    return resp.text().then(function (txt) { return errorMessageFrom(resp.status, txt); });
+  }
+
+  /** 断言 2xx，否则抛出带服务端文案的错误（`err.status` 保留状态码供调用方区分原因）。 */
   function ensureOk(resp) {
     if (resp.ok) { return resp; }
-    return errorText(resp).then(function (msg) { throw new Error(msg); });
+    return errorText(resp).then(function (msg) {
+      var err = new Error(msg);
+      err.status = resp.status;
+      throw err;
+    });
   }
 
   /** 便捷 JSON：ensureOk + 解析（空体返回 {}）。 */

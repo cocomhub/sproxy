@@ -36,6 +36,9 @@ import (
 var collectionEndpoints = []struct {
 	path string
 	key  string
+	// method 为空 = GET；body 非空时按 JSON POST。
+	method string
+	body   string
 }{
 	{path: "/api/files", key: "files"},
 	{path: "/api/files?subdir=", key: "files"},
@@ -49,6 +52,10 @@ var collectionEndpoints = []struct {
 	{path: "/api/sync/conflicts", key: "conflicts"},
 	{path: "/api/cache/pools", key: "pools"},
 	{path: "/api/dedup/report?mode=ledger", key: "groups"},
+	// POST 端点：巡检报告同样有三个集合字段（全一致时曾返回 null）。
+	{path: "/api/verify", key: "mismatched", method: http.MethodPost, body: `{"volume":"","force":true}`},
+	{path: "/api/verify", key: "missing", method: http.MethodPost, body: `{"volume":"","force":true}`},
+	{path: "/api/verify", key: "errors", method: http.MethodPost, body: `{"volume":"","force":true}`},
 }
 
 // TestCollectionEndpoints_EmptyIsArrayNotNull 在**空实例**上逐个打列表端点。
@@ -57,10 +64,25 @@ func TestCollectionEndpoints_EmptyIsArrayNotNull(t *testing.T) {
 	base, _ := newTestServerWithAllRoutes(t, nil)
 	cl := &http.Client{Transport: netutil.IsolatedTransport()}
 	for _, c := range collectionEndpoints {
-		t.Run(c.path, func(t *testing.T) {
-			resp, err := cl.Get(base + c.path)
+		t.Run(c.path+"#"+c.key, func(t *testing.T) {
+			method := c.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			var reqBody io.Reader
+			if c.body != "" {
+				reqBody = strings.NewReader(c.body)
+			}
+			req, rerr := http.NewRequest(method, base+c.path, reqBody)
+			if rerr != nil {
+				t.Fatalf("构造请求 %s %s: %v", method, c.path, rerr)
+			}
+			if c.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			resp, err := cl.Do(req)
 			if err != nil {
-				t.Fatalf("GET %s: %v", c.path, err)
+				t.Fatalf("%s %s: %v", method, c.path, err)
 			}
 			defer func() { _ = resp.Body.Close() }()
 			raw, _ := io.ReadAll(resp.Body)
