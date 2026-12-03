@@ -11,9 +11,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -235,10 +237,19 @@ type metaCaptureSink struct {
 	metaSHA  string
 	metaTime int64
 	metaX    map[string]any
+	// metaRaw 是同卷侧车 meta 的原始字节（nil = 未写）。
+	metaRaw []byte
 }
 
 func (s *metaCaptureSink) MakeDir(context.Context, string) error { return nil }
-func (s *metaCaptureSink) WriteFile(ctx context.Context, _ string, r io.Reader, _ int64, _ int64) error {
+func (s *metaCaptureSink) WriteFile(ctx context.Context, path string, r io.Reader, _ int64, _ int64) error {
+	// 2026-12：外部卷上传成功后会同卷写侧车 meta（meta 跟随数据）⇒ 本替身必须按路径区分，
+	// 否则 meta 写入会覆盖「文件内容」断言。meta 单独记录，供用例断言其存在。
+	if strings.HasPrefix(path, "meta/") {
+		b, err := io.ReadAll(r)
+		s.metaRaw = b
+		return err
+	}
 	s.extra = syncpkg.UploadMetaExtraFrom(ctx)
 	b, err := io.ReadAll(r)
 	s.data = b
@@ -299,6 +310,13 @@ func TestWriteExternalSettle_PassesUploadMetaExtra(t *testing.T) {
 	}
 	if res.Checksum != want || sink.extra["x_dm_file"] == nil || string(sink.data) != string(payload) {
 		t.Fatalf("res=%+v extra=%+v data=%q", res, sink.extra, sink.data)
+	}
+	// meta 跟随数据（2026-12 用户裁定）：外部卷写入成功后必须同卷落侧车 meta。
+	if len(sink.metaRaw) == 0 {
+		t.Fatal("外部卷写入成功后应写同卷 meta（否则本地数据清理/重建后元数据即丢失）")
+	}
+	if _, uerr := meta.Unmarshal(sink.metaRaw); uerr != nil {
+		t.Fatalf("侧车 meta 应合法: %v", uerr)
 	}
 }
 
