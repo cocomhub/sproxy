@@ -657,6 +657,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 			// 第 1 层：加密数据区（密钥取自 keys）。
 			{Name: "vault", Type: "secretdata", Extra: map[string]any{
 				"target": "main/vault-area", "secret_url": "secrets://keys/datakey",
+				"algorithm": mockkdf.MockAlgorithmName,
 			}},
 			// 第 2 层：secrets over secretdata（密钥库落在**加密区**内 = 多层嵌套链）。
 			{Name: "deepkeys", Type: "secrets", Extra: map[string]any{"target": "vault/keys-area"}},
@@ -715,6 +716,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 		// （`secrets://deepkeys/master`）——解析要穿过「读取该卷 → 其底层经 vault 解密」整条链。
 		deepVol := volume.Volume{Name: "deep", Type: "secretdata", Extra: map[string]any{
 			"target": "main/deep-area", "secret_url": "secrets://deepkeys/master",
+			"algorithm": mockkdf.MockAlgorithmName,
 		}}
 		tv, nested := serverenclosure.TranslateNestedVolume(deepVol)
 		if !nested {
@@ -799,6 +801,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 			{Name: "ext", Type: extType, VolCapacity: 1 << 30},
 			{Name: "vault", Type: "secretdata", Extra: map[string]any{
 				"target": "ext/vault-area", "secret_url": "secrets://keys/datakey",
+				"algorithm": mockkdf.MockAlgorithmName,
 			}},
 			{Name: "deepkeys", Type: "secrets", Extra: map[string]any{"target": "vault/keys-area"}},
 		}
@@ -932,6 +935,7 @@ func TestSetupSecretBackends_ConfigSecretdata_Assembled(t *testing.T) {
 			{Name: "nested-keys", Type: "secrets", Extra: map[string]any{"target": "main/keyarea"}},
 			{Name: "vault", Type: "secretdata", Extra: map[string]any{
 				"target": "local", "root": dataRoot, "secret_url": "secrets://nested-keys/datakey",
+				"algorithm": mockkdf.MockAlgorithmName,
 			}},
 		}
 		if verr := cfg.Validate(); verr != nil {
@@ -1681,7 +1685,8 @@ func TestSecretdataVolume_QuotaAtFSLayer(t *testing.T) {
 	// os.Root 持目录 fd 且无 finalizer：不关会让 t.TempDir() 的 RemoveAll 在 Windows 上失败。
 	t.Cleanup(func() { _ = rt.Close() })
 	vault := volume.Volume{Name: "vault", Type: "secretdata", RootDir: dataRoot, Capacity: 4 << 20,
-		Extra: map[string]any{"target": "local", "root": dataRoot, "secret_url": "secrets://keys/datakey"}}
+		Extra: map[string]any{"target": "local", "root": dataRoot, "secret_url": "secrets://keys/datakey",
+			"algorithm": mockkdf.MockAlgorithmName}}
 	set := registry.NewSet(
 		[]volume.Volume{{Name: "default", Type: volume.TypeLocal, RootDir: root}, vault},
 		map[string]*storage.Root{"default": rt},
@@ -1789,6 +1794,8 @@ func TestSecretdataOptions_BlockRulesInvalidFailsClosed(t *testing.T) {
 		Name: "vault",
 		Type: "secretdata",
 		Extra: map[string]any{
+			// R66：卷声明须显式定档；本用例断言的是 block_rules 校验失败，不构造后端。
+			"algorithm": mockkdf.MockAlgorithmName,
 			"block_rules": []any{
 				map[string]any{"path_regex": "^archive/", "mode": "single"}, // 缺 max_size
 			},
