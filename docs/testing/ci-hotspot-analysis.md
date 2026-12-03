@@ -695,12 +695,46 @@ scanner 版本回落默认测试目录引入噪声）。
 
 Sonar 日志口径：`167 folders (2856 files) to be analyzed` → 预计约 **1050**。
 
-### 13.3 预期收益
+### 13.3 实测结果（CI run 47088443814，已合并 `dd512af68`）
 
-SonarQube Scan 136s 中 Go 两端（`GoSecuritySensor` 48.4s + Go analyzer 37.7s）占 63%；
-按文件数比例（1050/2856 ≈ 37%）保守估计 Go 两端降到 ~30s ⇒ **Scan ≈ 90s，job ≈ 125s**，
-wall 约减 **40s**（385s → ~345s）。**待 CI 实测确认**（本机无 SonarCloud token，无法离线跑
-这份差异；`sonar-scanner` 的本地差异分析也不是等价度量）。
+**比预期好得多——Go 安全性分析的收益是决定性的：**
+
+| 指标 | 前（run 47078270585） | 后（run 47088443814） |
+| --- | --- | --- |
+| `files indexed` | 3409 | **1519** |
+| Go 待分析文件 | 2856 | **1050（−63%）** |
+| `Sensor Code Quality and Security for Go` | 37.7s | **4.6s（−88%）** |
+| `Sensor GoSecuritySensor` | **48.4s** | **4ms（−99.99%）** |
+| JavaScript/TypeScript | 9.3s | 9.2s（不变） |
+| `SonarQube Scan` 步骤 | 136s | **57s（−58%）** |
+| `Analysis total time` | 2:06 | **0:48** |
+
+**`GoSecuritySensor` 从 48.4s 掉到 4ms**：该传感器（SonarCloud 的 taint analysis / 数据流安全
+分析）在本仓**只对 `_test.go` 中的调用图产生工作量**——生产代码里几乎没有从外部输入到
+sink 的路径（输入都经 `pathguard`/`validate` 归一），所以移出测试文件后它无事可做。
+这是事先没料到的：我原以为它主要扫生产代码。
+
+### 13.3b wall 为什么没同步下降（如实说明）
+
+`SonarQube job` 从 170s → **85s**，但**那次 run 的 wall 是 439s，比之前的 385s 更高**。
+原因不在 Sonar 而在别的 job 抖动（同 run 内 `Test Heavy (windows, race)` dur=326s、
+`Test Sub-Modules` dur=284s，均高于此前中位），且 Sonar 起点由 `test-submodules`(287s)
+而非 Sonar 自身决定。
+
+多 run 对照（`submod` = Test Sub-Modules dur，`scan` = SonarQube Scan 步骤）：
+
+| run | submod | scan |
+| --- | --- | --- |
+| 47087121736（master, 前） | 191s | 179s |
+| 47082599030（前） | 186s | 168s |
+| 47082880006（前） | 238s | 125s |
+| 47083302588（前） | 191s | 180s |
+| 47084865277（前） | 200s | 268s |
+| **47088443814（后）** | 284s | **57s** |
+
+⇒ **scan 的降幅确定（多 run 中唯一 < 100s 的值，且 sensor 级归因清晰）**，
+但 wall 的波动（±100s）来自 GitHub runner 分配与 SonarCloud 服务端负载，单 run 对比不足以
+证明 wall 收益。需在 master 上积累若干 run 后再看中位。
 
 ### 13.4 代价与替代保障（为什么可以接受）
 
@@ -720,3 +754,24 @@ wall 约减 **40s**（385s → ~345s）。**待 CI 实测确认**（本机无 So
 
 - A（浅克隆）：**不做** —— 会让 `git blame` 对旧行失败，New Code 归因失真。
 - C（拆 submodules）：**待 ruleset 同步后再评估** —— 实测只省 ~16–35s，且新 job 不在必检里。
+
+### 13.6 B 落地后关键路径重新收敛（后续优化方向）
+
+Sonar 从 170s → **85s** 后，`SonarQube` 不再是「长尾巴」，wall 的决定权回到
+**`test-submodules` 的结束时刻**（它是 Sonar `needs` 里最晚的一个）：
+
+```
+Test Sub-Modules (end ~190–290s) → [+ 排队] → SonarQube (85s) → wall
+```
+
+⇒ 后续只有两条路，且都受同一个前置约束（ruleset 同步）：
+
+| 方向 | 手段 | 前提 |
+| --- | --- | --- |
+| 缩短 submodules | 拆两段 job（实测 51s/22s vs 单 job 67s） | 新 job 名需进 ruleset 必检 |
+| 缩短 submodules | 单 job 内提并发（已饱和：JOBS 6/8 均 ~67s） | — |
+
+另注：`Test Heavy (windows, race)` 在部分 run 达 326s（与 submodules 同量级），
+`Fuzz` 稳定在 300s 左右 —— 两者目前**都不在** Sonar 的 `needs` 里，只影响 wall 的上界。
+若将来 submodules 降到 100s 以下，它们会变成新的关键路径 ⇒ 届时需评估
+`Fuzz` 按目标拆 job（拆 job 不降低 fuzz 强度，与「同 runner 多 lane」不同）。
