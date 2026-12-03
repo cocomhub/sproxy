@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -267,10 +268,14 @@ func (w *rebuildWalker) pruneIfEmpty(child string) {
 	if rel == "." || rel == "" {
 		return
 	}
-	// **不碰 staging 命名空间**：那里的目录可能与「中间文件位置的形态」同名（调用方/外部可能
-	// 放了个目录），重建对 staging 的既有语义是「只清形状匹配的**普通文件**，其余原样保留」。
-	// staging 的空目录由删除路径（prune.go 的 pruneEmptyParents）在文件消失时清理。
-	if strings.HasPrefix(rel, stagingNamespace+"/") || rel == stagingNamespace {
+	// staging 命名空间内只回收**容器路径链**的空目录（历史中间文件被删后留下的壳，生产实测
+	// 曾累积 33 个）；末段命中「中间文件形态」（`*.sproxy-staging.<nonce>.tmp`）的目录**保留**
+	// —— 那不是本层创建的，重建对 staging 的既有语义是「只清形状匹配的普通文件，其余原样」。
+	if strings.HasPrefix(rel, stagingNamespace+"/") {
+		if strings.Contains(path.Base(rel), stagingInfix) {
+			return
+		}
+	} else if rel == stagingNamespace {
 		return
 	}
 	keep := pruneKeepSegments(rel)
