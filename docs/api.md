@@ -586,6 +586,8 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
   - `mode`：`ledger`（默认，**瞬时**）或 `scan`（**权威**，重 IO）
   - `subdir`：`scan` 模式下的 user 桶内相对子目录（缺省 = user 桶根）
   - `max_files`：文件数上限提示（缺省/0 = 默认 10 万；负值 → 400）
+  - `volume`：目标卷名（缺省 = 请求者默认卷根）。**指定外部卷**（`baidu`/`s3`/`webdav`…）
+    时走 FS 抽象扫描；卷不存在 ⇒ **404**（不静默回落默认卷根，否则会扫错目标却显示成功）
   - `owner`：仅 **admin** 可指定（跨租户扫描）；缺省 = 请求者自身
 - 两种模式的取舍：
 
@@ -593,6 +595,10 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
   | --- | --- | --- | --- |
   | `ledger` | 毫秒级 | **否**（`duplicate_bytes` 恒 0） | `dedup.enabled=true` 时台账非空 |
   | `scan` | 与文件数成正比（5 分钟硬超时） | **是**（`size × (refs-1)`） | 任意配置可用 |
+
+  **外部卷的关键优化**：`scan` 优先使用远端 `ListDir` 已带的 `sha256`（baidupcs 经
+  `metaByExactList` 会带 md5/sha256）⇒ **不必为算哈希把每个文件下载一遍**。只有远端未给哈希时
+  才 `OpenRead` 流式计算。对 1.9 TB 的网盘这是"能不能扫"的差别，不是快慢差别。
 
   台账只存 `checksum → [volume, rel]`，**不含 size**，所以「可回收多少字节」必须走 `scan`。
 - 响应：

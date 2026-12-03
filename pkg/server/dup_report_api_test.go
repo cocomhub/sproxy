@@ -146,9 +146,13 @@ func TestDedupReport_CrossOwnerAllowedForAdmin(t *testing.T) {
 	}
 }
 
-// TestDedupReport_ScanWithoutTenantFails 租户根不可用（未装配 tenants）⇒ 400 + result=error。
+// TestDedupReport_ScanWithoutTenantFails 租户根不可用（未装配 tenants）⇒ 400 **且记 result=error**。
 //
-// 断言指标分桶：扫描**尝试失败**也要计数，否则「一直失败」在 /metrics 上完全不可见。
+// 语义区分（容易搞混，这里用测试钉住）：
+//   - **请求级参数错误**（`max_files<0` / `mode` 非法）⇒ 在进入扫描前返回，**不记** error
+//     （否则 error 计数被客户端误用淹没，掩盖真实的扫描故障）；
+//   - **装配/环境失败**（租户根不可用、卷不存在、FS 报错）⇒ 是一次**真实的扫描尝试失败**，
+//     必须记 error —— 否则「扫描永远失败」在 /metrics 上完全不可见。
 func TestDedupReport_ScanWithoutTenantFails(t *testing.T) {
 	t.Parallel()
 	h := newDupReportHandler()
@@ -156,10 +160,34 @@ func TestDedupReport_ScanWithoutTenantFails(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("租户根不可用应 400，got %d body=%s", rec.Code, rec.Body.String())
 	}
-	// 该分支在打开扫描前就返回（不进入 ScanVolume），故不计 result —— 这里锁住这个语义：
-	// 指标只统计**真正执行的扫描**，请求级参数错误不算扫描失败（否则 error 计数被噪声淹没）。
+	if !hasDedupScanResult(h.metrics.DedupScanSamples(), "error") {
+		t.Fatalf("装配失败是一次真实的扫描尝试失败，应记 result=error：%+v", h.metrics.DedupScanSamples())
+	}
+}
+
+// TestDedupReport_ParamErrorNotCounted 请求级参数错误不记 error（与上一条对称）。
+func TestDedupReport_ParamErrorNotCounted(t *testing.T) {
+	t.Parallel()
+	h := newDupReportHandler()
+	rec, _ := dupReportGet(t, h, "alice", string(accesskey.RoleUser), "?mode=scan&max_files=-1")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("max_files<0 应 400，got %d", rec.Code)
+	}
 	if hasDedupScanResult(h.metrics.DedupScanSamples(), "error") {
-		t.Fatalf("参数/装配错误不应计入扫描失败：%+v", h.metrics.DedupScanSamples())
+		t.Fatalf("客户端参数错误不应计入扫描失败：%+v", h.metrics.DedupScanSamples())
+	}
+}
+
+// TestDedupReport_UnknownVolumeNotFound 指定不存在的卷 ⇒ 404（不静默回落默认卷根）。
+func TestDedupReport_UnknownVolumeNotFound(t *testing.T) {
+	t.Parallel()
+	h := newDupReportHandler()
+	rec, out := dupReportGet(t, h, "alice", string(accesskey.RoleUser), "?mode=scan&volume=nope")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的卷应 404（不能静默回落默认卷根，会扫错目标），got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if msg, _ := out["error"].(string); msg == "" {
+		t.Fatal("应返回错误文案")
 	}
 }
 

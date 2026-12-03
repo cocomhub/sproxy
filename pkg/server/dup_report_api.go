@@ -14,11 +14,17 @@ package server
 //     局限是台账不存 size ⇒ `duplicate_bytes` 恒 0（`docs/api.md` 已注明）。
 //   - `mode=scan`：遍历 user 桶逐文件 SHA-256，**权威**（给出可回收字节）。重 IO ⇒
 //     必须显式选，且有 `max_files` 上限 + ctx 取消（返回已扫部分 + `truncated=true`）。
+//     **支持 `?volume=`**：指定外部卷（baidupcs/S3/WebDAV…）时走 `files.ScanFS`（FS 抽象），
+//     且优先用远端已有的 sha256 ⇒ 不必为算哈希全量下载（1.9 TB 网盘的关键差别）。
+//
+// `?volume=` 指定**外部卷**（baidupcs/S3/WebDAV…）时改走 `files.ScanFS`（FS 抽象），
+// 且优先用远端已有的 sha256 ⇒ 不必为算哈希全量下载（1.9 TB 网盘的关键差别）。
 //
 // 只读：不改文件、不动台账。跨租户扫描仅 admin（与 `/api/checksums/rebuild` 同口径）。
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -41,6 +47,8 @@ type dupReportQuery struct {
 	MaxFiles int `json:"max_files"`
 	// Owner 仅 admin 可指定（跨租户扫描）；缺省 = 请求者自身。
 	Owner string `json:"owner"`
+	// Volume 是目标卷名（缺省 = 请求者默认卷根）。指定外部卷时走 FS 抽象扫描。
+	Volume string `json:"volume"`
 }
 
 // dupReportResponse 是报告响应（包裹 Report + 生效参数，便于调用方核对口径）。
@@ -59,6 +67,7 @@ func dupReportQueryFromQuery(r *http.Request) dupReportQuery {
 		Mode:   q.Get("mode"),
 		Subdir: q.Get("subdir"),
 		Owner:  q.Get("owner"),
+		Volume: q.Get("volume"),
 	}
 	if v := q.Get("max_files"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -131,11 +140,6 @@ func (h *Handlers) dupReportLedger(w http.ResponseWriter, owner, mode string) {
 
 // dupReportScan 执行全量扫描（重 IO：有上限 + 超时 + 指标）。
 func (h *Handlers) dupReportScan(w http.ResponseWriter, r *http.Request, owner string, req dupReportQuery, mode string) {
-	tnt := h.tenantFor(owner)
-	if tnt == nil || tnt.Root() == nil {
-		sendJSONResponse(w, map[string]string{"error": "租户根不可用"}, http.StatusBadRequest)
-		return
-	}
 	// maxFiles 目前只做入参校验与回显；真正的截止由 ScanVolume 的 ctx 取消承担
 	// （files 包内尚无按文件数截断的参数，避免为一次 HTTP 面扩大领域签名）。
 	if req.MaxFiles < 0 {
@@ -145,15 +149,18 @@ func (h *Handlers) dupReportScan(w http.ResponseWriter, r *http.Request, owner s
 	ctx, cancel := context.WithTimeout(r.Context(), dupScanTimeout)
 	defer cancel()
 
-	rep, err := files.ScanVolume(ctx, nil, files.ScanOptions{
-		Root:   tnt.Root(),
-		Volume: "",
-		Subdir: req.Subdir,
-	})
+	rep, err := h.runDupScan(ctx, owner, req)
 	if err != nil {
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, errDupVolumeNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, errDupTenantUnavailable):
+			status = http.StatusBadRequest
+		}
 		h.metrics.RecordDedupScan("error")
-		h.logger.Warn("重复文件扫描失败", "owner", owner, "error", err.Error())
-		sendJSONResponse(w, map[string]string{"error": "扫描失败: " + err.Error()}, http.StatusInternalServerError)
+		h.logger.Warn("duplicate scan failed", "owner", owner, "volume", req.Volume, "error", err.Error())
+		sendJSONResponse(w, map[string]string{"error": "scan failed: " + err.Error()}, status)
 		return
 	}
 	// 指标：truncated 单独分桶（运维要能回答「扫描是不是老被截断」）。
@@ -165,3 +172,37 @@ func (h *Handlers) dupReportScan(w http.ResponseWriter, r *http.Request, owner s
 	}
 	sendJSONResponse(w, dupReportResponse{Report: rep, Mode: mode, Owner: owner}, http.StatusOK)
 }
+
+// runDupScan 按目标卷选择扫描实现（本地直读 vs FS 抽象）。
+//
+// 为什么分两条路径而不是统一走 FS：本地卷直读 `storage.Root` 少一层接口分发（且既有
+// 单测/调用点已覆盖），外部卷没有本地 Root、只能走 FS 抽象。
+func (h *Handlers) runDupScan(ctx context.Context, owner string, req dupReportQuery) (*files.Report, error) {
+	if req.Volume != "" {
+		if fsys, ok := h.externalFSFor(req.Volume); ok {
+			return files.ScanFS(ctx, files.ScanFSOptions{
+				FS:       fsys,
+				Root:     files.DupSubdirToRoot(req.Subdir),
+				Volume:   req.Volume,
+				MaxFiles: req.MaxFiles,
+			})
+		}
+		// 卷名给了却找不到：明确 404。**不静默回落默认卷根** —— 那会扫错目标且看起来「成功」。
+		return nil, errDupVolumeNotFound
+	}
+	tnt := h.tenantFor(owner)
+	if tnt == nil || tnt.Root() == nil {
+		return nil, errDupTenantUnavailable
+	}
+	return files.ScanVolume(ctx, nil, files.ScanOptions{
+		Root:   tnt.Root(),
+		Volume: "",
+		Subdir: req.Subdir,
+	})
+}
+
+// 扫描前置失败哨兵（handler 按 errors.Is 映射状态码，不做字符串匹配）。
+var (
+	errDupVolumeNotFound    = errors.New("卷不存在或无权限")
+	errDupTenantUnavailable = errors.New("租户根不可用")
+)
