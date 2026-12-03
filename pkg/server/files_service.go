@@ -95,6 +95,22 @@ type filesVolumeSet struct {
 	sinkHost *Handlers
 }
 
+// ExternalFS 实现 files.ExternalFSProvider：取外部卷后端的 sync.FS（本地卷返回 nil，
+// 调用方对本地卷走 rootfs.New(Tenant.Root())）。用于打标/读写 meta 时访问**文件所在卷**。
+func (s filesVolumeSet) ExternalFS(volName string) syncpkg.FS {
+	if s.Set == nil || volName == "" {
+		return nil
+	}
+	if s.HasLocalRoot(volName) {
+		return nil // 本地卷由调用方用 rootfs.New 适配（保留加密/封印语义）
+	}
+	be := s.External(volName)
+	if be == nil {
+		return nil
+	}
+	return be.FS()
+}
+
 // ListDirView 实现 files.VolumeViewLister：经**卷视图**（VolumeView，含可信封装/容量/状态缓存
 // 装饰）列出任意可见卷（本地 + 外部）的直接子项——list 与 sync/mirror/备份同一数据源
 // （设计 §15.2 步骤 2/3，2026-10-29 收敛为唯一列举入口）。

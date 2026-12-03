@@ -236,6 +236,20 @@ func (vs *Set) LocalRoots() map[string]*storage.Root {
 // 用途（M3）：取代 `Root(name) != nil` / `== nil` 这类**间接探针**（把「是否本地卷」的语义
 // 显式化 ✓，并减少裸 root 访问器面 ✓）。与 `KindOf` 的区别：`KindOf` 分「存储/封装」；
 // 本函数分「**本地根 / 非本地根**」（外部卷也是 `KindStorage` 但无本地 root ✓）。
+// ExternalFS 取外部卷后端的 `sync.FS`（本地卷/未装配返回 nil）。
+//
+// 用途（2026-12）：打标/读写 meta 时需要访问**文件所在卷**的存储；外部卷没有
+// `*storage.Root`，只能经后端 FS。实现 files 域的可选能力 `ExternalFSProvider`。
+func (vs *Set) ExternalFS(name string) syncpkg.FS {
+	if vs == nil || name == "" {
+		return nil
+	}
+	if be := vs.External(name); be != nil {
+		return be.FS()
+	}
+	return nil
+}
+
 func (vs *Set) HasLocalRoot(name string) bool {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()

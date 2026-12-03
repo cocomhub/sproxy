@@ -11,7 +11,6 @@ package files
 import (
 	"context"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 
@@ -113,43 +112,5 @@ func TestTagsFor_FallsBackToFile(t *testing.T) {
 	}
 	if _, err := tnt.Root().Stat(tagsStoreRel("f.txt")); err != nil {
 		t.Fatalf("回落路径应写独立 .tags 文件: %v", err)
-	}
-}
-
-// TestTagsFor_MigratesLegacyFile 存量 `.tags` + meta 可用 ⇒ 首次读取即迁移（并删旧文件）。
-func TestTagsFor_MigratesLegacyFile(t *testing.T) {
-	t.Parallel()
-	env := newDirsEnv(t)
-	env.fileMeta = true // 上传写 sidecar；testMetaPolicy 不支持 MetaTagsUpdater ⇒ 打标走 .tags
-	env.enableWriteDefaults()
-	tnt := env.tenantFor("alice")
-
-	body := []byte("legacy-migrate")
-	env.upload(t, "alice", "l.txt", body, sha256Hex(body), 0)
-	// 先按**旧路径**落一个标签文件（模拟升级前打的标；此时 policy 还不支持 meta tags）。
-	if err := env.svc.TagFiles("alice", []string{"l.txt"}, []string{"legacy"}); err != nil {
-		t.Fatalf("TagFiles: %v", err)
-	}
-	if _, err := tnt.Root().Stat(tagsStoreRel("l.txt")); err != nil {
-		t.Fatalf("前置：应有独立 .tags 文件: %v", err)
-	}
-
-	// 换成支持能力的 policy（模拟升级后的装配）⇒ 首次读触发迁移。
-	pol := newTagsMetaPolicy()
-	env.metaPolicy = pol
-	env.rebuild()
-	if got := env.svc.tagsFor("alice", tnt, "l.txt"); len(got) != 1 || got[0] != "legacy" {
-		t.Fatalf("迁移读 = %v, want [legacy]", got)
-	}
-	// 迁移后：meta 有值、旧文件已删。
-	if tags := pol.tags[meta.MetaPath("user/l.txt")]; len(tags) != 1 || tags[0] != "legacy" {
-		t.Fatalf("迁移后 meta.Tags = %v, want [legacy]", tags)
-	}
-	if _, err := tnt.Root().Stat(tagsStoreRel("l.txt")); !os.IsNotExist(err) {
-		t.Fatalf("迁移后旧 .tags 应删除, stat err = %v", err)
-	}
-	// 标签内容不含控制字符（防误判为损坏）。
-	if strings.ContainsAny(pol.tags[meta.MetaPath("user/l.txt")][0], "\x00") {
-		t.Fatal("迁移内容异常")
 	}
 }

@@ -438,6 +438,24 @@ type UploadSinkFS interface { // NOSONAR: S8196 — 能力接口（非 -er 角�
 	MetaFS() syncpkg.FS
 }
 
+// ExternalFSProvider 是 `VolumeSet` 的**可选能力**：取外部卷的 `sync.FS`（只读或可写）。
+//
+// 用途（2026-12）：打标/读 meta 时需要访问文件**所在卷**的存储——本地卷经
+// `rootfs.New(Tenant.Root())`，外部卷只能经卷后端 FS。`VolumeSet` 主接口不扩（会破坏
+// 全部测试替身），故做成可选能力 + `Assert*`。
+type ExternalFSProvider interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
+	ExternalFS(volName string) syncpkg.FS
+}
+
+// AssertExternalFS 查询卷集合是否支持取外部卷 FS。
+func AssertExternalFS(vs VolumeSet) (ExternalFSProvider, bool) {
+	if vs == nil {
+		return nil, false
+	}
+	p, ok := vs.(ExternalFSProvider)
+	return p, ok
+}
+
 // AssertUploadSinkFS 查询 sink 是否支持原子 meta 写。
 func AssertUploadSinkFS(s UploadSink) (UploadSinkFS, bool) {
 	if s == nil {

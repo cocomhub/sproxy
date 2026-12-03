@@ -25,7 +25,6 @@
 pkg/files/meta/filemeta.go	MetaPath	renameFileMeta	purge-on-hard-delete	not-copied	可信卷 sidecar（`removeFileMeta`，随主文件删除；软删保留供恢复）
 pkg/files/meta/filemeta.go	MetaDirPath	renameDirMetaSubtree	purge-on-hard-delete	not-copied	sidecar 目录子树（目录改名整棵搬）
 pkg/files/tags.go	tagsStoreRel	renameTagFile	purge-on-hard-delete	copied	用户标签（`meta/user/<rel>.tags`：**路径派生**，与 `meta/user/<rel>.meta` 同族；rename 整文件改名、delete 由 `removeTags` 清理（软删保留）、copy 由 `inheritTagsOnCopy` 继承）
-pkg/files/tags.go	legacyTagsStoreRel	NOT_DERIVED	NA	NA	**旧形态**（`meta/tags/<sha256(rel)>.json`）的**只读兼容**路径：仅用于存量标签惰性迁移，新写入不走它，rename 不迁移（迁移成功后旧文件即删）
 pkg/files/mutation_index.go	splitUserBucketPath	NOT_DERIVED	NA	NA	路径**解析**函数（输入卷根相对路径，输出 owner+userRel），不产生存储位置
 pkg/files/trash.go	flattenRel	NOT_DERIVED	NA	NA	回收站展平命名（软删时生成，改名不经过 trash 桶）
 

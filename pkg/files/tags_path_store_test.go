@@ -14,7 +14,6 @@ package files
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,45 +33,6 @@ func TestTagsStoreRel_PathDerived(t *testing.T) {
 	// 与 meta sidecar 同目录族（rename 可用同一套"整文件改名"逻辑）。
 	if !strings.HasPrefix(tagsStoreRel("x"), "meta/user/") {
 		t.Fatalf("标签应与 meta 同前缀 meta/user/，got %q", tagsStoreRel("x"))
-	}
-}
-
-// TestTags_LegacyHashedFileMigrated 旧形态（哈希文件名）在首次读取时**惰性迁移**到新路径。
-func TestTags_LegacyHashedFileMigrated(t *testing.T) {
-	t.Parallel()
-	env := newDirsEnv(t)
-	env.enableWriteDefaults()
-	body := []byte("legacy-tag")
-	env.upload(t, "alice", "sub/legacy.txt", body, sha256Hex(body), 0)
-	tnt := env.tenantFor("alice")
-
-	// 手工按**旧形态**落一个标签文件（模拟升级前打的标）。
-	legacyRel := legacyTagsStoreRel("sub/legacy.txt")
-	if err := tnt.Root().MkdirAll(filepath.ToSlash(filepath.Dir(legacyRel)), 0o755); err != nil {
-		t.Fatalf("mkdir legacy: %v", err)
-	}
-	abs, aok := tnt.Root().Abs(legacyRel)
-	if !aok {
-		t.Fatal("Abs 失败")
-	}
-	if err := os.WriteFile(filepath.FromSlash(abs), []byte(`{"tags":["old-style"]}`), 0o644); err != nil {
-		t.Fatalf("写 legacy 标签: %v", err)
-	}
-	// 前置：新路径此时不存在。
-	if _, err := tnt.Root().Stat(tagsStoreRel("sub/legacy.txt")); err == nil {
-		t.Fatal("前置：新路径不应存在")
-	}
-
-	// 读：应命中旧形态并返回标签。
-	if got := loadTagsFromStore(tnt, "sub/legacy.txt"); len(got) != 1 || got[0] != "old-style" {
-		t.Fatalf("旧形态标签应可读，got %v", got)
-	}
-	// 迁移：新路径已写入、旧文件已删。
-	if _, err := tnt.Root().Stat(tagsStoreRel("sub/legacy.txt")); err != nil {
-		t.Fatalf("迁移后新路径应存在: %v", err)
-	}
-	if _, err := tnt.Root().Stat(legacyRel); !os.IsNotExist(err) {
-		t.Fatalf("迁移后旧文件应删除, stat err = %v", err)
 	}
 }
 
