@@ -308,6 +308,13 @@ func (s *SecretdataFS) validateNestedContainers(res []dirRes, decryptedDirs int)
 		slog.Error("secretdata: 卷非空但**无任何容器目录 meta 可解密** ⇒ 按既有语义放行挂载（读时会失败）。"+
 			"最可能原因是密钥错误（secret_url 指向的密钥与建卷时不一致）；请先核对密钥，再排查损坏",
 			"containers", len(res))
+		// **登记卷级事项**（2026-12-04 真实数据）：该状态实测 3 天 64 次，且每次读取都失败
+		// （范围读取失败是其症状）。仅靠 ERROR 日志 ⇒ 用户只看到「下载 500」、运维只能翻日志。
+		// path 留空 ⇒ 每卷一条（不随文件数膨胀）。
+		s.reportStorageIssue(issueKindVolumeMetaUndecryptable, "",
+			fmt.Sprintf("卷非空但 %d 个容器的目录 meta 全部无法解密 ⇒ 该卷所有读取都会失败。"+
+				"最可能是密钥不一致（secret_url 指向的密钥与建卷时不同）或密文损坏；"+
+				"需核对该卷 secret_url 的密钥，或从备份恢复容器目录 meta", len(res)), false)
 	}
 	return nil
 }

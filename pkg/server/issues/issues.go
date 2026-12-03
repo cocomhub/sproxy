@@ -78,6 +78,15 @@ const (
 	//
 	// 登记约定：`Volume`=卷名、**`Path`=卷内 rel**（稳定 ⇒ 同一文件重复读取只累加 Occurrences）。
 	KindBlobReadFailed Kind = "blob_read_failed"
+	// KindVolumeMetaUndecryptable **卷级**：卷非空，但**所有**容器的目录 meta 都无法解密
+	// （错密钥 / 密文损坏）——该卷**所有读取都会失败**，直接 `needs_human`。
+	//
+	// 为什么需要（2026-12-04 真实数据）：WSL 部署实例 3 天日志里该状态出现 **64 次**，
+	// 并由它派生 70+ 条「范围读取失败」。此前只有一行 ERROR：用户只看到「下载 500」，
+	// 运维只能翻日志才知道根因是密钥不一致。
+	//
+	// 登记约定：`Path` **留空**（卷级，每卷一条；不随文件数膨胀）；`Detail` 写容器数与处置建议。
+	KindVolumeMetaUndecryptable Kind = "volume_meta_undecryptable"
 	// KindCloudDownloadFailed 云端下载任务失败（源不可达/限流/内容不一致等）——**可自动重试**。
 	//
 	// 为什么需要（2026-11-21 实测）：任务失败后仅留一条日志，且默认 1h 即被清理 ⇒

@@ -334,6 +334,9 @@ const (
 	// issueKindBlobReadFailed：**读取时**发现存储数据不可解密（缓存失效重试后仍失败）——
 	// **不可自动重试**：MAC 失败是确定性的，重试必然复现；只能从源重传 ⇒ 直接 needs_human。
 	issueKindBlobReadFailed = "blob_read_failed"
+	// issueKindVolumeMetaUndecryptable：**卷级**——卷非空但所有容器目录 meta 都解不开
+	// （错密钥或密文损坏）⇒ 该卷所有读取必然失败。不可自动重试，需人工核对密钥/恢复 meta。
+	issueKindVolumeMetaUndecryptable = "volume_meta_undecryptable"
 )
 
 // reportStorageIssue 是 nil-safe 的上报封装（未装配 reporter ⇒ 静默 no-op，零回归）。

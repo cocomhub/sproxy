@@ -172,3 +172,12 @@ test('issueKindLabel: blob_read_failed 有可读标签', () => {
   assert.ok(label.includes('不可读'), '标签必须说明后果（文件不可读）：' + label);
   assert.ok(m.issueKindOptions().includes('blob_read_failed'), '未进入筛选下拉 ⇒ 无法按类型筛选');
 });
+
+// volume_meta_undecryptable（2026-12-04）：卷级「整卷不可读」必须有自己的中文标签，
+// 否则运维只看到一个原始 kind，无法立刻判断是密钥/密文问题（应优先于文件级事项处置）。
+test('issueKindLabel: volume_meta_undecryptable 有可读标签', () => {
+  const label = m.issueKindLabel('volume_meta_undecryptable');
+  assert.notStrictEqual(label, 'volume_meta_undecryptable');
+  assert.ok(label.includes('卷'), '标签必须点明是卷级问题：' + label);
+  assert.ok(m.issueKindOptions().includes('volume_meta_undecryptable'));
+});
