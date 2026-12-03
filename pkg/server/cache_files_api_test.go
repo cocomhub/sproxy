@@ -494,3 +494,66 @@ func TestAggregateCacheFiles_DoesNotTakeFullSnapshot(t *testing.T) {
 		t.Fatalf("聚合列表不得调用全表快照：snapshot_calls %d → %d", before, after)
 	}
 }
+
+// TestCacheFilesAPI_SortOrder 锁定「按原始文件」列表的排序维度（`sort` 参数）。
+//
+// 真实体验问题（2026-12-03）：UI 固定请求 `limit=200&offset=0` 并按路径排序，几百个文件的
+// 池里「只缓存了一点的大文件」「有未解析条目的文件」都排不到前面 ⇒ 运维要翻页找。
+// 支持按 覆盖率升序（最缺的在前）/ 大小降序 / 未解析数降序，默认仍是路径序（向后兼容）。
+func TestCacheFilesAPI_SortOrder(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	// 路径序 与 覆盖率序/大小序 **刻意相反**，否则测试无法区分。
+	// 无解析器卷上窗口条目推出的 size 是「窗口末端」（下界），故用**窗口位点**造不同大小：
+	//   aaa-small: 整文件 4 MiB，覆盖率 100%
+	//   mmm-mid  : W1 窗口 ⇒ 文件 ≥8 MiB，命中 4 MiB（50%）
+	//   zzz-big  : W7 窗口 ⇒ 文件 ≥32 MiB，命中 4 MiB（12.5%，最大且最缺）
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/aaa-small.bin", Size: 4 << 20, State: cache.StateClean,
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/mmm-mid.bin", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 1, Off: 4 << 20, End: 8 << 20},
+	})
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/zzz-big.bin", Size: 4 << 20, State: cache.StateClean,
+		Part: &cache.Part{Window: 7, Off: 28 << 20, End: 32 << 20},
+	})
+	h := newCacheFilesHandlers(t, w, false)
+	listPaths := func(sortKey string) []string {
+		target := "/api/cache/pools/" + cacheWiringTestPool + "/files?limit=50"
+		if sortKey != "" {
+			target += "&sort=" + sortKey
+		}
+		rr := doCacheFiles(t, h, string(accesskey.RoleAdmin), target)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("files(%q) = %d body=%s", sortKey, rr.Code, rr.Body.String())
+		}
+		var resp cacheFilesResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		out := make([]string, 0, len(resp.Files))
+		for _, f := range resp.Files {
+			out = append(out, path.Base(f.Path))
+		}
+		return out
+	}
+	// 默认（空 sort）= 路径升序（历史行为，必须保持）。
+	if got := listPaths(""); got[0] != "aaa-small.bin" || got[2] != "zzz-big.bin" {
+		t.Fatalf("默认应按路径序：%v", got)
+	}
+	// coverage：覆盖率升序 ⇒ 最缺的（zzz-big）在最前。
+	if got := listPaths("coverage"); got[0] != "zzz-big.bin" || got[2] != "aaa-small.bin" {
+		t.Fatalf("coverage 应把覆盖率最低的排前面：%v", got)
+	}
+	// size：文件大小降序 ⇒ 最大的在最前。
+	if got := listPaths("size"); got[0] != "zzz-big.bin" {
+		t.Fatalf("size 应把最大的排前面：%v", got)
+	}
+	// 未知 sort 值 ⇒ 退回默认路径序（不报错、不静默乱序）。
+	if got := listPaths("nonsense"); got[0] != "aaa-small.bin" {
+		t.Fatalf("未知 sort 应退回路径序：%v", got)
+	}
+}

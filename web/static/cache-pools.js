@@ -764,7 +764,18 @@
       if (box) { box.hidden = true; }
       filesState.pool = '';
     });
-    on('v2-cp-f-refresh', 'click', loadFiles);
+    // 排序/前缀/卷变化都回到第一页（否则会停在旧偏移上，看起来"结果变少了"）。
+    on('v2-cp-f-refresh', 'click', function () { filesState.offset = 0; loadFiles(); });
+    on('v2-cp-f-sort', 'change', function () { filesState.offset = 0; loadFiles(); });
+    on('v2-cp-f-prev', 'click', function () {
+      filesState.offset = Math.max(0, filesState.offset - filesPageLimit);
+      loadFiles();
+    });
+    on('v2-cp-f-next', 'click', function () {
+      if (filesState.offset + filesPageLimit >= filesState.total) { return; }
+      filesState.offset += filesPageLimit;
+      loadFiles();
+    });
     on('v2-cp-grid-missing-only', 'change', renderGridRanges);
     on('v2-cp-grid-missing-min', 'change', renderGridRanges);
     on('v2-cp-grid-close', 'click', function () {
@@ -811,7 +822,8 @@
 
   // ---- 按原始文件聚合 + 分块进度网格（设计 2026-12-01；数据源 /files 与 /file）----
 
-  var filesState = { pool: '', volume: '', prefix: '', grid: null, selected: -1 };
+  var filesState = { pool: '', volume: '', prefix: '', sort: '', offset: 0, total: 0, grid: null, selected: -1 };
+  var filesPageLimit = 200;
 
   function filesBanner(text, kind) {
     var box = el('v2-cp-files-state');
@@ -838,6 +850,8 @@
     filesState.pool = String(poolName || '');
     filesState.volume = '';
     filesState.prefix = '';
+    filesState.offset = 0;
+    filesState.total = 0;
     var box = el('v2-cp-files-box');
     if (box) { box.hidden = false; }
     var label = el('v2-cp-files-pool');
@@ -853,9 +867,11 @@
     if (!a || !filesState.pool) { return Promise.resolve(); }
     filesState.volume = valueOf('v2-cp-f-volume');
     filesState.prefix = valueOf('v2-cp-f-prefix');
+    filesState.sort = valueOf('v2-cp-f-sort');
     filesBanner('');
     var q = 'volume=' + encodeURIComponent(filesState.volume) + '&prefix=' + encodeURIComponent(filesState.prefix) +
-      '&limit=200&offset=0';
+      '&limit=' + filesPageLimit + '&offset=' + num(filesState.offset);
+    if (filesState.sort) { q += '&sort=' + encodeURIComponent(filesState.sort); }
     return a.json('GET', '/api/cache/pools/' + encodeURIComponent(filesState.pool) + '/files?' + q)
       .then(function (body) { renderFiles(body || {}); })
       .catch(function (e) { filesBanner('原始文件列表读取失败：' + (e && e.message ? e.message : e), 'warn'); });
@@ -915,6 +931,17 @@
       td.colSpan = 6; td.className = 'muted'; td.textContent = '（没有匹配的缓存条目）';
       empty.appendChild(td); tbody.appendChild(empty);
     }
+    // 分页信息：**必须显示总数**——否则「只看到 200 行」会被误认为「池里只有 200 个文件」。
+    filesState.total = num(body.total) || 0;
+    var page = el('v2-cp-f-page');
+    if (page) {
+      var from = filesState.total === 0 ? 0 : num(body.offset) + 1;
+      var to = num(body.offset) + files.length;
+      page.textContent = '共 ' + filesState.total + ' 个文件 · 当前 ' + from + '–' + to;
+    }
+    var prev = el('v2-cp-f-prev'), next = el('v2-cp-f-next');
+    if (prev) { prev.disabled = num(body.offset) <= 0; }
+    if (next) { next.disabled = num(body.offset) + files.length >= filesState.total; }
   }
 
   /** 打开单文件网格。 */

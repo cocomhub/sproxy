@@ -2019,6 +2019,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
    "entries": 12, "unresolved": 0}]}
 ```
 
+- `sort` 控制排序（**默认按 卷 + 路径升序**）：
+  `coverage` = 覆盖率升序（最缺的在前；`size<=0` 行排最后）、`size` = 文件大小降序、
+  `unresolved` = 未解析条目数降序；未知值退回默认序；排序键相同时回落「卷 + 路径」保证翻页稳定；
 - `cached_bytes` / `coverage_bp` 是**并集**口径（与单文件网格 `covered` 逐字节相等）；
 - `size_lower_bound: true` 表示 `size` 只是**下界**：无解析器的卷上若只有**满窗**部分条目，
   文件真实长度未知（满窗只能证明「至少到窗口末端」）⇒ `coverage_bp` 是**高估**，按「≥」解读；

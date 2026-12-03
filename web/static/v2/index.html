@@ -598,6 +598,13 @@
                     <input class="input mono" id="v2-cp-f-volume" placeholder="全部" size="12"></label>
                   <label class="muted" style="font-size:11px">路径前缀<br>
                     <input class="input mono" id="v2-cp-f-prefix" placeholder="s/" size="14"></label>
+                  <label class="muted" style="font-size:11px">排序<br>
+                    <select class="input" id="v2-cp-f-sort">
+                      <option value="" selected>路径</option>
+                      <option value="coverage">覆盖率最低在前</option>
+                      <option value="size">文件最大在前</option>
+                      <option value="unresolved">未解析最多在前</option>
+                    </select></label>
                   <button class="btn" id="v2-cp-f-refresh" type="button">查询</button>
                 </div>
                 <table class="table" style="table-layout:fixed;width:100%">
@@ -606,6 +613,11 @@
                     <th scope="col" style="width:70px" class="r">条目</th><th scope="col" style="width:80px" class="r">未解析</th></tr></thead>
                   <tbody id="v2-cp-files-body"></tbody>
                 </table>
+                <div class="toolbar" style="margin-top:8px">
+                  <button class="btn" id="v2-cp-f-prev" type="button">上一页</button>
+                  <button class="btn" id="v2-cp-f-next" type="button">下一页</button>
+                  <span class="muted" id="v2-cp-f-page" style="font-size:11.5px"></span>
+                </div>
                 <div id="v2-cp-files-state" class="banner" hidden role="status" style="margin-top:8px"></div>
 
                 <div id="v2-cp-grid-box" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">

@@ -125,18 +125,63 @@ func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 		files = append(files, view)
 	}
 	_ = unresolved
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].LogicalVolume != files[j].LogicalVolume {
-			return files[i].LogicalVolume < files[j].LogicalVolume
-		}
-		return files[i].Path < files[j].Path
-	})
+	sortCacheFileViews(files, q.Get("sort"))
 	total := len(files)
 	offset, end := paginateCacheEntries(total, limit, offset)
 	sendJSONResponse(w, cacheFilesResponse{
 		Pool: r.PathValue("name"), Total: total, Offset: offset, Limit: limit,
 		Files: files[offset:end],
 	}, http.StatusOK)
+}
+
+// sortCacheFileViews 按 `sort` 参数排序聚合行（空/未知 ⇒ 历史默认：卷 + 路径升序）。
+//
+// 为什么需要（2026-12-03）：UI 固定按路径序取前 200 行，几百个文件的池里「只缓存了一点的
+// 大文件」「有未解析条目的文件」都排不到前面，运维要翻页才能找到真正要关心的行。
+//   - `coverage`：覆盖率**升序**（最缺的在前，且把 size=0 的退化行排最后）；
+//   - `size`：文件大小**降序**（大文件优先排查）；
+//   - `unresolved`：未解析条目数**降序**（解析器/装配问题先暴露）；
+//
+// 排序键相同时回落到「卷 + 路径」保证**结果稳定**（翻页不会抖动）。
+func sortCacheFileViews(files []cacheFileView, key string) {
+	byPath := func(i, j int) bool {
+		if files[i].LogicalVolume != files[j].LogicalVolume {
+			return files[i].LogicalVolume < files[j].LogicalVolume
+		}
+		return files[i].Path < files[j].Path
+	}
+	var less func(i, j int) bool
+	switch key {
+	case "coverage":
+		less = func(i, j int) bool {
+			// size<=0 的行覆盖率无意义（服务端给 0）⇒ 一律排最后，不参与"最缺"排序。
+			zi, zj := files[i].Size <= 0, files[j].Size <= 0
+			if zi != zj {
+				return zj // 非零 size 在前
+			}
+			if files[i].CoverageBP != files[j].CoverageBP {
+				return files[i].CoverageBP < files[j].CoverageBP
+			}
+			return byPath(i, j)
+		}
+	case "size":
+		less = func(i, j int) bool {
+			if files[i].Size != files[j].Size {
+				return files[i].Size > files[j].Size
+			}
+			return byPath(i, j)
+		}
+	case "unresolved":
+		less = func(i, j int) bool {
+			if files[i].Unresolved != files[j].Unresolved {
+				return files[i].Unresolved > files[j].Unresolved
+			}
+			return byPath(i, j)
+		}
+	default:
+		less = byPath
+	}
+	sort.Slice(files, less)
 }
 
 // cacheFileGridHandler 处理 GET /api/cache/pools/{name}/file。
