@@ -934,6 +934,12 @@ func (h *Handlers) externalVolumeFileExists(ctx context.Context, volName, owner,
 func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []volume.Volume) error {
 	exists, err := h.volumeFileExists(context.Background(), targetVol, owner, rel)
 	if err != nil {
+		// **后端不可达单独成类（502）**：部署实测（2026-12-03）上传到后端不可达的卷返回
+		// `500 保存文件失败` —— 用户/运维都无从判断是「磁盘写坏」还是「网盘/WebDAV 连不上」。
+		if files.IsBackendUnreachable(err) {
+			return newRouteError(routeErrOther, http.StatusBadGateway,
+				"外部存储不可达（卷 "+targetVol+" 连接失败或超时）", err)
+		}
 		return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 	}
 	if exists {
@@ -946,6 +952,10 @@ func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []vo
 		}
 		exists, err := h.volumeFileExists(context.Background(), v.Name, owner, rel)
 		if err != nil {
+			if files.IsBackendUnreachable(err) {
+				return newRouteError(routeErrOther, http.StatusBadGateway,
+					"外部存储不可达（卷 "+v.Name+" 连接失败或超时）", err)
+			}
 			return newRouteError(routeErrOther, http.StatusInternalServerError, errMsgSaveFailed, err)
 		}
 		if exists {

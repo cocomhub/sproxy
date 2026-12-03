@@ -733,6 +733,8 @@
     "清理回收站/历史版本，或联系管理员扩容后重试。": "Empty the trash or delete old versions, or ask an admin to raise the quota, then retry.",
     "目标目录配额不足": "Target directory quota exceeded",
     "清理该目录下的文件或提高配额后重试。": "Remove files in that directory or raise the quota, then retry.",
+    "外部存储不可达": "External storage unreachable",
+    "检查该卷的后端地址/凭据与网络连通性，恢复后重试。": "Check the volume's backend address/credentials and network connectivity, then retry.",
     "该接口不存在": "This endpoint does not exist",
     "可能是服务端版本较旧、或该功能未启用；升级服务端或检查对应配置后重试。": "The server may be an older version, or the feature is disabled; upgrade the server or check the related config and retry.",
     "该接口不接受此操作": "This endpoint does not accept this operation",

@@ -22,11 +22,14 @@ package files
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // withFileResolve 装配下载路径解析替身（把 ?filename= 映射到 alice 的 user/<name>）并重建 Service。
@@ -291,5 +294,71 @@ func TestMkdir_FileOccupiesPath_409Not500(t *testing.T) {
 	}
 	if r3 := env2.serve(env2.svc.Mkdir, "alice", "POST", "/mkdir?dirname=dupdir"); r3.Code != http.StatusOK {
 		t.Fatalf("重复建同名目录应保持幂等 200，got %d: %s", r3.Code, r3.Body.String())
+	}
+}
+
+// TestListExplicitVolume_BackendUnreachable_Errors 钉住「显式单卷列举失败必须上抛」。
+//
+// 背景（2026-12-03 独立端口部署实测）：把 `?volume=<后端不可达的外部卷>` 传给 `/api/files`
+// 时返回 **200 + `files:[]`** —— 聚合路径的「单卷失败只 Warn 后跳过」被用在了**显式单卷**上，
+// 于是「读不到」被显示成「目录是空的」（用户会以为文件丢了）。
+//
+// 判据：
+//
+//	· 显式 `?volume=` + 列举报错 ⇒ **5xx 且带卷名**（不得 200 空列表）；
+//	· 聚合视图（无 `?volume=`）仍保持失败隔离（其它卷的内容不受影响、不整体报错）。
+func TestListExplicitVolume_BackendUnreachable_Errors(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main")
+	writeUserFile(t, env, "alice", "user/keep.txt", "K")
+	env.enableExternalVolume(t, volume.Volume{Name: "dead", Type: "fakeext"},
+		&fakeExternalVolume{listErr: errors.New("webdav: PROPFIND: connect: connection refused")})
+
+	// ① 显式单卷失败 ⇒ 上抛（不得 200 空列表）。
+	rr := env.serve(env.svc.ListFiles, "alice", "GET", "/api/files?volume=dead")
+	if rr.Code < 500 {
+		t.Fatalf("后端不可达的显式卷应 5xx，got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "dead") {
+		t.Fatalf("错误信息应点明是哪个卷读不了：%s", rr.Body.String())
+	}
+
+	// ② 聚合视图：坏卷被跳过，好卷内容仍在（隔离语义不能丢）。
+	rr2 := env.serve(env.svc.ListFiles, "alice", "GET", "/api/files")
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("聚合视图应 200（坏卷隔离），got %d: %s", rr2.Code, rr2.Body.String())
+	}
+	if !strings.Contains(rr2.Body.String(), "keep.txt") {
+		t.Fatalf("聚合视图丢了正常卷的内容：%s", rr2.Body.String())
+	}
+}
+
+// TestMkdir_ExplicitVolumeAnonymousOwner_Not404 钉住「显式卷 mkdir 的 owner 归一顺序」。
+//
+// 背景（2026-12-03 独立端口部署实测）：`POST /mkdir?dirname=dd&volume=<owner-only 卷>` 对
+// **匿名调用方**恒 404「文件不存在」，而同一个卷的 `GET /api/files?volume=` 正常。
+// 根因：显式卷分支里的 `v.Authorize(owner)` 拿到的是**未归一**的空串（匿名应为 "anonymous"），
+// ACL 比对失败 ⇒ 被当成「卷不存在」（防枚举的统一文案）。
+//
+// 注意：必须用 **owner-only ACL 的卷**才能暴露这个缺陷 —— 默认卷是 open 模式，
+// `Authorize("")` 恒真，归一与否都通过（第一版用例就是这样假绿的）。
+func TestMkdir_ExplicitVolumeAnonymousOwner_Not404(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableExternalVolume(t, volume.Volume{
+		Name: "own-anon",
+		Type: "fakeext",
+		ACL:  volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"anonymous": {}}},
+	}, &fakeExternalVolume{})
+	// **必须装配外部卷接缝**：否则 mkdir 会当成「非外部卷」回落本地流程（恒 200），
+	// 用例就测不到 `Authorize(owner)` 这一步（第一版就是这样假绿的）。
+	env.externalOps = &fakeExternalVolumeOps{ext: env.externalVols["own-anon"]}
+	env.rebuild()
+
+	// 匿名（actor=""）显式在该卷建目录：owner 归一后应是 anonymous，必须有权限。
+	rr := env.serve(env.svc.Mkdir, "", "POST", "/mkdir?dirname=dd&volume=own-anon")
+	if rr.Code == http.StatusNotFound {
+		t.Fatalf("匿名 owner 被误判为无权（owner 未归一）: %d %s", rr.Code, rr.Body.String())
 	}
 }

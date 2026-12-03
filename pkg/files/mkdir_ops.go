@@ -34,6 +34,11 @@ type MakeDirResult struct {
 //
 //nolint:gocognit // S3776: 写面 MakeDir 装配流程（含过渡层占用写保护分支，2026-10-06）；阶段 2 迁 enclosure 后拆分
 func (s *Service) MakeDir(ctx context.Context, owner, dirname, volName string) (MakeDirResult, error) { // NOSONAR: S3776 — 同理由
+	// **owner 必须先归一**（匿名 = "anonymous"）：显式卷分支里的 `v.Authorize(owner)` 走 ACL
+	// 判定，拿未归一的空串去比会把「anonymous 自己建的卷」判成无权 ⇒ 404「文件不存在」
+	// （部署实测 2026-12-03：`POST /mkdir?dirname=dd&volume=deadx` 对 owner-only 卷恒 404，
+	//  而 `GET /api/files?volume=deadx` 正常 —— 两条路径对 owner 的归一顺序不一致）。
+	owner = normalizeOwner(owner)
 	if dirname == "" {
 		return MakeDirResult{}, &HTTPError{Status: http.StatusBadRequest, Message: "dirname 不能为空"}
 	}
@@ -53,7 +58,6 @@ func (s *Service) MakeDir(ctx context.Context, owner, dirname, volName string) (
 	// 路径映射与卷无关（user/<path> 相对各卷租户根），用默认租户做纯路径校验；
 	// 实际落盘目录选 owner 视图内首个卷（默认卷优先——默认卷开放时即默认租户，零回归；
 	// 默认卷被 ACL 排除时落到视图卷，绝不经默认租户直写默认卷遗留，AD-6 闭合）。
-	owner = normalizeOwner(owner)
 	tnt0 := s.rt.tenantOf(owner)
 	if tnt0 == nil || tnt0.Root() == nil {
 		return MakeDirResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgInvalidDirPath}
