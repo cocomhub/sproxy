@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func writeTestFile(t *testing.T, root, rel, content string) {
@@ -415,7 +417,7 @@ func TestEngineSync_ContextCancelMidSync(t *testing.T) {
 
 	select {
 	case <-dst.firstWrite:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待首次写入超时")
 	}
 	cancel()
@@ -429,7 +431,7 @@ func TestEngineSync_ContextCancelMidSync(t *testing.T) {
 		if job.Status != StatusCancelled {
 			t.Fatalf("Status 应为 cancelled，got %q", job.Status)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待 Sync 返回超时")
 	}
 }
@@ -744,7 +746,7 @@ func TestEngineSync_ContextCancel_SelectBranch(t *testing.T) {
 	go func() { done <- engine.Sync(ctx, NewLocalFS(srcRoot, nil), dst, job) }()
 	select {
 	case <-dst.firstWrite:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待首次写入超时")
 	}
 	cancel()
@@ -754,7 +756,7 @@ func TestEngineSync_ContextCancel_SelectBranch(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Sync 应返回 context.Canceled，got %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待 Sync 返回超时")
 	}
 	// 排队的文件走 select ctx.Done 分支 → 应存在 ActionError 结果

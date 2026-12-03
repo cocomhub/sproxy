@@ -53,3 +53,41 @@ func TestCacheInvalidator_PropagatesError(t *testing.T) {
 		t.Fatalf("应收到视图相对键：%v", impl.got)
 	}
 }
+
+// forwardInvalidator 是「装饰器」测试替身：只转发不漏接（验证链式传播）。
+type forwardInvalidator struct {
+	FS
+	next CacheInvalidator
+	got  []string
+}
+
+func (f *forwardInvalidator) InvalidateCachedObject(ctx context.Context, rel string) error {
+	f.got = append(f.got, rel)
+	if f.next == nil {
+		return nil
+	}
+	return f.next.InvalidateCachedObject(ctx, rel)
+}
+
+// TestCacheInvalidator_ChainPropagates 锁定「装饰链上逐层转发，最终到达缓存层」。
+//
+// 这是本能力最容易被漏掉的一环：任一中间装饰器不转发 ⇒ `AssertCacheInvalidator` 在
+// 视图 FS 上仍成立（类型恒实现）但**调用会静默无效** ⇒ 失效永不生效。
+// R24 聚合接口（`DecoratorCapabilities`）用**编译期**保证所有装饰器都转发，本用例用
+// **运行期**再确认一次传播语义。
+func TestCacheInvalidator_ChainPropagates(t *testing.T) {
+	t.Parallel()
+	leaf := &fakeInvalidator{}
+	mid := &forwardInvalidator{next: leaf}
+	outer := &forwardInvalidator{next: mid}
+
+	if err := AssertCacheInvalidator(outer).InvalidateCachedObject(context.Background(), "s/a/b"); err != nil {
+		t.Fatalf("失效链应成功：%v", err)
+	}
+	if len(leaf.got) != 1 || leaf.got[0] != "s/a/b" {
+		t.Fatalf("最内层（缓存层）必须收到失效键：%v", leaf.got)
+	}
+	if len(outer.got) != 1 || len(mid.got) != 1 {
+		t.Fatalf("每一层都应转达：outer=%v mid=%v", outer.got, mid.got)
+	}
+}

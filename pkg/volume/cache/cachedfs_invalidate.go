@@ -10,6 +10,8 @@ import (
 	stdfs "io/fs"
 	"log/slog"
 	"strings"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // storePart 把对齐窗口数据落为部分条目（fail-open：任何失败只放弃缓存）。
@@ -196,3 +198,8 @@ func (c *CachedFS) wholeRef(p string) EntryRef {
 func refWithPart(ref EntryRef, win Part) EntryRef {
 	return EntryRef{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Part: &win}
 }
+
+// 编译期断言：本装饰器必须转发「缓存条目失效」（R21/R24：聚合接口强制，漏转发编译期失败）。
+var (
+	_ syncpkg.CacheInvalidator = (*CachedFS)(nil)
+)

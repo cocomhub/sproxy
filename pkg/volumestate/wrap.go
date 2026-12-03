@@ -538,6 +538,16 @@ func (f *CacheFS) CleanupStaleDirMeta(ctx context.Context, container string) (in
 	return 0, syncpkg.ErrUnsupported
 }
 
+// InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
+// 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+func (f *CacheFS) InvalidateCachedObject(ctx context.Context, rel string) error {
+	ci, ok := any(f.inner).(syncpkg.CacheInvalidator)
+	if !ok {
+		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
+	}
+	return ci.InvalidateCachedObject(ctx, rel)
+}
+
 var (
 	_ syncpkg.StorageInspector = (*CacheFS)(nil)
 	_ syncpkg.TreeInspector    = (*CacheFS)(nil)
@@ -581,4 +591,9 @@ func (f *CacheFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。
 var (
 	_ syncpkg.MetaAuditor = (*CacheFS)(nil)
+)
+
+// 编译期断言：本装饰器必须转发「缓存条目失效」（R21/R24：聚合接口强制，漏转发编译期失败）。
+var (
+	_ syncpkg.CacheInvalidator = (*CacheFS)(nil)
 )

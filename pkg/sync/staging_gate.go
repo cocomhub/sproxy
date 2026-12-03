@@ -374,8 +374,9 @@ var (
 // 编译期能力断言（门禁 R21）：透明装饰器必须声明全部 `pkg/sync` 可选能力，否则上层
 // `fs.(能力)` 断言恒 false ⇒ **静默降级**（批量校验 / 秒传刷新被悄悄跳过）。
 var (
-	_ BatchVerifier  = (*StagingQuotaGateFS)(nil)
-	_ RapidRefresher = (*StagingQuotaGateFS)(nil)
+	_ BatchVerifier    = (*StagingQuotaGateFS)(nil)
+	_ RapidRefresher   = (*StagingQuotaGateFS)(nil)
+	_ CacheInvalidator = (*StagingQuotaGateFS)(nil)
 )
 
 // VerifyMany 转发批量校验（透明装饰器必须转发，否则上层 `AssertBatchVerifier` 恒 false）。
@@ -435,6 +436,16 @@ func (g *StagingQuotaGateFS) CleanupStaleDirMeta(ctx context.Context, container 
 		return c.CleanupStaleDirMeta(ctx, container)
 	}
 	return 0, ErrUnsupported
+}
+
+// InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
+// 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+func (g *StagingQuotaGateFS) InvalidateCachedObject(ctx context.Context, rel string) error {
+	ci, ok := any(g.inner).(CacheInvalidator)
+	if !ok {
+		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
+	}
+	return ci.InvalidateCachedObject(ctx, rel)
 }
 
 var (
