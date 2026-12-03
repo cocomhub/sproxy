@@ -333,3 +333,49 @@ func TestWarnOpenACLUserVolumes(t *testing.T) {
 	warnOpenACLUserVolumes(nil, log)
 	warnOpenACLUserVolumes([]server.UserVolume{legacyZero}, nil)
 }
+
+// TestRestoreUserVolumes_SkipsConfigDefinedVolume 配置已定义的同名卷 ⇒ 跳过持久化记录的恢复。
+//
+// 真实数据（WSL 部署实例，2026-12-01..04）：每次重启都出现
+//
+//	`用户卷恢复跳过（注册失败） … error="外部卷 \"<name>\" 已存在（卷名必须唯一）"`
+//
+// 共 57 次。根因：该卷既在 config.yaml 定义（启动时已注册），又在 user_volumes 状态里留了
+// 一条记录 ⇒ 恢复流程重复注册必然失败。这是**幂等缺陷**：以配置为准静默跳过，不报失败。
+//
+// 夹具必须复刻**生产形态**：配置卷登记在卷描述表（`volumes`）里，**不在** `external` 句柄
+// 映射中（生产经 `RegisterStorageVolume`）。若夹具用 `AddExternalVolume`（两张表都填），
+// 就会掩盖「判据看错表」的缺陷——实测部署后正是这样漏掉了一条 WARN。
+func TestRestoreUserVolumes_SkipsConfigDefinedVolume(t *testing.T) {
+	t.Parallel()
+	registerUVRestoreBackend()
+
+	set := registry.NewSet([]volume.Volume{{Name: "cfgvol", Type: uvRestoreTestType}}, nil,
+		map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	if _, ok := set.ByName("cfgvol"); !ok {
+		t.Fatal("夹具失效：卷描述表应有 cfgvol")
+	}
+	if set.External("cfgvol") != nil {
+		t.Fatal("夹具失效：配置卷不应出现在 external 映射（否则测不出判据用错表）")
+	}
+	store := server.NewUserVolumeStore(t.TempDir())
+	if err := store.Create("alice", server.UserVolume{Name: "cfgvol", Type: uvRestoreTestType}); err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if err := restoreUserVolumes(set, store, log); err != nil {
+		t.Fatalf("restoreUserVolumes 不得整体失败：%v", err)
+	}
+	if strings.Contains(buf.String(), "注册失败") {
+		t.Fatalf("不得再报「注册失败」（真实日志里 57 次）：%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "已在配置中定义") {
+		t.Fatalf("必须给出「以配置为准」的可解释日志：%s", buf.String())
+	}
+	if _, ok := set.ByName("cfgvol"); !ok {
+		t.Fatal("配置卷必须仍在卷集中（跳过恢复不得移除它）")
+	}
+}

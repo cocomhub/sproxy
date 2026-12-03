@@ -163,3 +163,12 @@ test('issuesCSVField/issuesExportCSV 按 RFC4180 转义', () => {
   assert.ok(lines[1].includes(',no,'));                 // retryable
   assert.strictEqual(m.issuesExportCSV([]).trim().split('\n').length, 1);
 });
+
+// blob_read_failed（2026-12-04）：读取时发现存储数据不可解密 ⇒ 必须有自己的中文标签，
+// 否则 UI 显示原始 kind 字符串（用户无法理解「文件永久不可读」）。
+test('issueKindLabel: blob_read_failed 有可读标签', () => {
+  const label = m.issueKindLabel('blob_read_failed');
+  assert.notStrictEqual(label, 'blob_read_failed', '缺少中文标签 ⇒ UI 会显示原始 kind');
+  assert.ok(label.includes('不可读'), '标签必须说明后果（文件不可读）：' + label);
+  assert.ok(m.issueKindOptions().includes('blob_read_failed'), '未进入筛选下拉 ⇒ 无法按类型筛选');
+});

@@ -55,6 +55,7 @@ const ISSUE_KIND_LABELS = {
   upload_failed: '上传/转存失败',
   blob_md5_unconverged: 'md5 未收敛',
   blob_pending_verify: '待复核块',
+  blob_read_failed: '文件不可读（需重传）',
   cloud_download_failed: '云端下载失败',
   other: '其它',
 };

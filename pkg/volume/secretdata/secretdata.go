@@ -331,6 +331,9 @@ const (
 	// Stat 延迟 5–10 分钟，见 uploadLocalChunk 内注释）⇒ 无法在写路径内确认。属「待复核」，
 	// 交后台机制复核（**不是内容错误**，不得回 500 —— 用户 2026-11-17 实测口径）。
 	issueKindBlobPendingVerify = "blob_pending_verify"
+	// issueKindBlobReadFailed：**读取时**发现存储数据不可解密（缓存失效重试后仍失败）——
+	// **不可自动重试**：MAC 失败是确定性的，重试必然复现；只能从源重传 ⇒ 直接 needs_human。
+	issueKindBlobReadFailed = "blob_read_failed"
 )
 
 // reportStorageIssue 是 nil-safe 的上报封装（未装配 reporter ⇒ 静默 no-op，零回归）。
