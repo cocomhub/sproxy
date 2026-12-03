@@ -53,15 +53,21 @@ func (c *Client) PCS() *bdlib.BaiduPCS { return c.pcs }
 //   - 补前导斜杠（a/b → /a/b）
 //   - 去尾斜杠（/a/b/ → /a/b；根 → /）
 //   - 拒绝 .. 路径穿越
+//   - 拒绝 CLI glob 元字符（`*`/`?`）
+//
+// ## 校验必须**先于**归一（2026-12-03 实测缺陷）
+//
+// 原实现先 `path.Clean` 再判 `..`，且中间有一个 `clean == "/"` 的**提前返回**：
+// `sanitizeRemotePath("..")` ⇒ `path.Clean("/..") == "/"` ⇒ **提前返回 "/"**，
+// `..` 检查被完全跳过。
+//
+// 后果不只是"路径不对"：`Storage.remotePath("..")` 会返回**配置的 root 本身**，
+// 于是 `Delete("..")` 的目标变成「整个网盘前缀目录」——在本仓这是唯一会直接改写用户网盘的
+// 后端，删掉根目录属不可撤销的数据事故。
+//
+// 修法：把两条拒绝检查移到最前面（**先拒绝，再归一**）。fail-closed 顺序是安全不变量，
+// 任何"先归一后校验"的写法都会留下同类绕过。
 func sanitizeRemotePath(p string) (string, error) {
-	if p == "" || p == "/" {
-		return "/", nil
-	}
-	clean := path.Clean("/" + p)
-	if clean == "/" {
-		return "/", nil
-	}
-	// path.Clean 会把 a/../b 归为 /b，这里显式拒绝含 .. 的输入。
 	if slices.Contains(strings.Split(p, "/"), "..") {
 		return "", fmt.Errorf("baidupcs: invalid path %q: .. not allowed", p)
 	}
@@ -70,6 +76,13 @@ func sanitizeRemotePath(p string) (string, error) {
 	// escaper 转义（合法文件名常用），不拒。fail-closed（拒绝优于错误寻址）。
 	if strings.ContainsAny(p, "*?") {
 		return "", fmt.Errorf("baidupcs: path %q 含 CLI glob 元字符（*?），拒绝以避免被展开寻址错对象", p)
+	}
+	if p == "" || p == "/" {
+		return "/", nil
+	}
+	clean := path.Clean("/" + p)
+	if clean == "/" {
+		return "/", nil
 	}
 	return clean, nil
 }

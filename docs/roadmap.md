@@ -313,8 +313,8 @@ tun/tap（P2/P3）——见 §10 Backlog。
 
 | 规划项 | 内容 | 优先级 |
 |--------|------|--------|
-| ① 外部源嵌套接线收口 | `type: secretdata` + `extra.target: "<外部卷>/<子目录>"` **嵌套形态在外部源上的真实网盘 e2e**（装配层已支持、外部后端替身单测已覆盖，但 e2e 仅覆盖 local target） | P1 |
-| ① 性能：消除分块二次本地拷贝 | secretdata 临时分块路径经 `WithStagedLocalPath`/`WriteFromStagedPath` 交给内层（峰值 1×） | P1 |
+| ① 外部源嵌套接线收口 | `type: secretdata` + `extra.target: "<外部卷>/<子目录>"` **嵌套形态在外部源上的真实网盘 e2e**（装配层已支持、外部后端替身单测已覆盖，但 e2e 仅覆盖 local target） | P1（仍待办：需真实外部网盘） |
+| ~~① 性能：消除分块二次本地拷贝~~ | ✅ **已落地**（核实于 2026-12-03）：`SecretdataFS.WriteFromStagedPath`（`stagedpath.go`）+ `baidupcs.StorageFS` 实现 `sync.StagedPathReuse`（`syncfs.go` 编译期断言）⇒ 调用方暂存的明文/密文分块被内层直接消费，**峰值 1×**；全卷 17 处 `WithStagedLocalPath` 使用点已按「明文源只经参数、不经 ctx 下传」的 C1 规则接线（`stagedpath.go` 头注释） | P1 |
 | ① 读性能量化 | `RangeReader` 段级快路径（每 4 MiB 窗口 HTTP 请求数 / 顺序读吞吐）实测 | P1 |
 | ① 稳定性 | 远端超时/重试/断连集成测试（假外部 FS 覆盖整链） | P1 |
 | ① 用户面 | `extra.target` 文档 + `config.example.yaml` 示例 + 嵌套建卷 API/Web UI 核对 | P2 |
@@ -327,6 +327,21 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | ⑤ legacy meta 读退化 | 无 blocklet 索引时读内存退化为单块 | P3 |
 | ⑤ `Decl.SourceKey(owner)` | 设计 §5；跨外部卷源封装前置 | P3 |
 | ⑤ 锁定语义 | 卷非空但根不可解析时放行 + 两条写路径 size 口径差异（既有锁定） | P3 |
+
+### 10.5b 网盘写入边界（2026-12-03，**安全不变量**）
+
+`baidupcs` 是本仓**唯一会直接改写用户网盘**的后端。用户网盘上除 sproxy 数据外还有
+大量自己的文件，一次写错路径就是不可撤销的数据事故。因此有两条结构性保证，
+且**都由 `pkg/volume/ext/baidupcs/prefix_invariant_test.go` 守住**：
+
+| 不变量 | 实现 | 失效后果 |
+| --- | --- | --- |
+| 远端路径**恒以配置 `root`（`baidu_root`）为前缀** | `Storage.remotePath` 统一拼接（读/写/删/列全经它） | 在用户网盘其它位置创建/覆盖文件 |
+| `..` 与 CLI glob（`*`/`?`）**先拒绝，再归一** | `sanitizeRemotePath` 把两条校验放在 `path.Clean` **之前** | `..` 被 `Clean` 成 `/` 后**提前返回 root** ⇒ `Delete("..")` 目标变成整个前缀目录 |
+
+> 第二条在 2026-12-03 修复：原实现先 `path.Clean` 后校验，且中间有 `clean == "/"` 的提前返回，
+> `..` 检查被完全跳过。**判据：fail-closed 校验必须排在归一之前**——任何"先归一后校验"的
+> 写法都会留下同类绕过。
 
 ### 10.6 secretdata 已落地归档
 
