@@ -255,6 +255,14 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		}
 	})
 
+	// SLO 错误预算（配置驱动；空 objectives ⇒ nil，请求热路径零成本）。配置非法 ⇒ panic
+	// 拒绝启动：与 assembleVolumes/buildCachePools 同一策略（不允许「配了但永不生效」）。
+	sloRegistry, sloErr := newSLORegistry(cfg)
+	if sloErr != nil {
+		log.Error("SLO 配置非法", "error", sloErr)
+		panic("SLO 配置非法: " + sloErr.Error())
+	}
+
 	h := &Handlers{
 		cfgPtr:            opts.CfgPtr,
 		version:           opts.Version,
@@ -278,6 +286,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		auditJournal:      auditJournal,
 		notifyCenter:      notify.NewFromConfig(cfg.Notify, log),
 		alertEngine:       alerts.NewFromConfig(cfg.Alerts, log),
+		sloRegistry:       sloRegistry,
 		// per-AK 失败锁定表（U4）：恒装配（登录端点存在即需；上限 + 惰性清理见
 		// loginFailTracker 注释）。
 		loginFailTracker: newLoginFailTracker(),

@@ -35,6 +35,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 	"github.com/cocomhub/sproxy/pkg/server/share"
+	"github.com/cocomhub/sproxy/pkg/server/slo"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -367,6 +368,9 @@ type aiDeps struct {
 	// alertEngine 是阈值告警引擎（roadmap P1；cfg.Alerts.Enabled 时由 RegisterRoutes
 	// 装配 + Start 轮询）。卷 degraded / 登录锁定 / 同步失败挂点；nil = 未启用零回归。
 	alertEngine *alerts.Engine
+	// sloRegistry 是 SLO 错误预算（cfg.SLO.Objectives 非空时装配）。`Observe` 在
+	// metricsMiddleware 热路径被调用（nil = 空操作，未配置时零成本）。
+	sloRegistry *slo.Registry
 }
 
 // opsDeps 是运维域（调度器/巡检/用量账本）域依赖。

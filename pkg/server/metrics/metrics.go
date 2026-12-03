@@ -916,6 +916,49 @@ func WriteGaugeSamples(b *strings.Builder, name, help string, samples []LabeledS
 	b.WriteString("\n")
 }
 
+// LabeledFloatSample 是**浮点值**的带标签样本（如 SLO 剩余比例、burn rate）。
+//
+// 为什么单独一个类型而不是复用 LabeledSample（int64）：比率类指标若先乘 1000 再取整，
+// 面板要再除回去，且 0.0005 这类小值会直接归零；Prometheus 文本格式本身支持浮点。
+type LabeledFloatSample struct {
+	Labels string
+	Value  float64
+}
+
+// WriteGaugeSamplesTyped 与 WriteGaugeSamples 相同，但允许指定 TYPE（counter/gauge）。
+//
+// 为什么需要：带标签的**累计量**（如窗口内请求数）按 Prometheus 约定是 counter，
+// 但 WriteGaugeSamples 写死 gauge、WriteLabeledCounter 又恒输出 HELP/TYPE（无样本也要
+// 出现，用于累计量可发现）。SLO 场景两者都不合：既要 counter 语义，又要「未配置就整组
+// 不输出」。
+func WriteGaugeSamplesTyped(b *strings.Builder, name, help, typ string, samples []LabeledSample) {
+	if len(samples) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, typ)
+	sort.Slice(samples, func(i, j int) bool { return samples[i].Labels < samples[j].Labels })
+	for _, s := range samples {
+		fmt.Fprintf(b, "%s{%s} %d\n", name, s.Labels, s.Value)
+	}
+	b.WriteString("\n")
+}
+
+// WriteGaugeSamplesFloat 写一组带标签的浮点 gauge：HELP/TYPE 一次 + 每 series 一行。
+//
+// 与 WriteGaugeSamples 同语义（无样本 ⇒ 整组不输出、按标签排序），只是值类型是 float64。
+// 浮点用 %g 渲染（Prometheus 文本格式接受 Go 的 %g 输出，含 1e-05 这类科学计数法）。
+func WriteGaugeSamplesFloat(b *strings.Builder, name, help, typ string, samples []LabeledFloatSample) {
+	if len(samples) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, typ)
+	sort.Slice(samples, func(i, j int) bool { return samples[i].Labels < samples[j].Labels })
+	for _, s := range samples {
+		fmt.Fprintf(b, "%s{%s} %g\n", name, s.Labels, s.Value)
+	}
+	b.WriteString("\n")
+}
+
 // WriteReadLoopBlock 渲染 readLoop 内单条「可能阻塞路径」的观测（次数/累计耗时/单次峰值）。
 // 三个指标同族：waits 是进入次数，nanos_total 是累计耗时，nanos_max 是单次峰值——
 // 后者用于回答「这条路径到底会不会真的停摆连接」（时间均值会被大量 0 耗时冲淡）。
