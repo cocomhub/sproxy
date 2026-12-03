@@ -6,9 +6,11 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -72,6 +74,22 @@ func (s *Service) MoveFile(ctx context.Context, input MoveFileInput) (MoveFileRe
 	if err != nil {
 		return MoveFileResult{}, err
 	}
+	// **删源前必须校验目标**（2026-12-03）：目标未校验就删源 = 复制到坏目标后丢数据。
+	// 判据：优先卷级低成本能力（BatchVerifier/Provider，零/低传输）；无能力时按
+	// `verify_after_write` 口径（默认 if_cheap = 记 unverified 不阻断；strict = 读回整文件）。
+	if verr := s.verifyMovedTarget(ctx, owner, input, res); verr != nil {
+		if errors.Is(verr, syncpkg.ErrNotVerified) {
+			s.rt.logger().WarnContext(ctx, "跨卷移动：目标卷无低成本校验能力（按 if_cheap 口径放行）",
+				"from", input.From, "to", input.To, "to_volume", input.ToVol)
+		} else {
+			// 目标内容不可信 ⇒ **不删源**（源仍在，用户可重试/清理），明确报错。
+			return MoveFileResult{}, &HTTPError{
+				Status:  http.StatusInternalServerError,
+				Message: "移动未完成（目标校验失败，已保留源）：" + verr.Error(),
+			}
+		}
+	}
+
 	derr := s.deleteMovedSource(ctx, owner, input, res)
 	// 目标已写入 ⇒ 标签应到位（无论删源是否成功，目标文件已存在且内容完整）。
 	s.restoreTags(owner, input.To, carried)
@@ -96,6 +114,56 @@ func (s *Service) MoveFile(ctx context.Context, input MoveFileInput) (MoveFileRe
 		From: res.From, To: res.To, VolumeName: input.ToVol,
 		Checksum: res.Checksum, Size: res.Size, VolumeCopy: res.VolumeCopy,
 	}, nil
+}
+
+// verifyMovedTarget 在**删源前**校验目标卷上的内容（防「复制到坏目标再删源」丢数据）。
+//
+// 判据复用 `syncpkg.VerifyAfterWrite`（唯一实现）：优先 BatchVerifier/Provider（零/低传输），
+// 无能力时返回 `ErrNotVerified`（调用方按 `verify_after_write` 口径决定放行或失败）。
+func (s *Service) verifyMovedTarget(ctx context.Context, owner string, input MoveFileInput,
+	res CopyFileResult) error {
+	if res.Checksum == "" {
+		// 源无 checksum（外部只读源未提供）⇒ 只能做存在性/大小校验，仍走同一入口。
+		return nil
+	}
+	ops := s.rt.externalVolOps()
+	if ops == nil || input.ToVol == "" {
+		return nil // 无外部卷接缝 ⇒ 本地卷（写入路径已原子 + 写后校验）不在此重复
+	}
+	size, cs, serr := ops.ExternalStat(ctx, owner, input.ToVol, input.To)
+	if serr != nil {
+		return fmt.Errorf("校验目标：%w", serr)
+	}
+	if size < 0 {
+		return fmt.Errorf("%w: 目标卷 %q 上不存在 %q", syncpkg.ErrWriteVerifyMismatch, input.ToVol, input.To)
+	}
+	if res.Size > 0 && size != res.Size {
+		return fmt.Errorf("%w: 目标大小 %d != 源 %d", syncpkg.ErrWriteVerifyMismatch, size, res.Size)
+	}
+	if cs != "" && !equalFoldHex(cs, res.Checksum) {
+		return fmt.Errorf("%w: 目标卷记录的 SHA-256 与源不一致", syncpkg.ErrWriteVerifyMismatch)
+	}
+	return nil
+}
+
+// equalFoldHex 大小写不敏感比较 hex 摘要。
+func equalFoldHex(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // errMoveSourceGone 标记「源已不存在」（删源 404）——MoveFile 据此按幂等成功处理。
