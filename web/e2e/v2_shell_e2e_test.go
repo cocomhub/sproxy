@@ -7573,3 +7573,87 @@ func TestV2WriteErrors_QuotaShowsReasonAndNoRetry(t *testing.T) {
 		t.Fatalf("行详情未点明配额：%q", got.RowText)
 	}
 }
+
+// TestV2RetryAffordance_OnlyWhenRetryCanHelp 锁「重试按钮只在重试可能有用时出现」。
+//
+// 背景（2026-12-03 审计 + 部署实测）：`retryable` 判据此前只覆盖 `disabled`/`auth`/`invalid`，
+// 于是「配额不足」（507）与「接口不存在」（404）也给了「重试」按钮 —— 重试必然同样失败，
+// 等于鼓励用户撞同一堵墙。现已把 `quota` / `unsupported` 也列为不可重试。
+//
+// 判据（stub `/api/files` 的各种失败）：
+//
+//	· 403（凭据）/ 404（接口不存在）/ 507（配额） ⇒ **不出现**「重试」按钮；
+//	· 500（服务端内部错误）⇒ **出现**「重试」按钮（这是真可恢复的）。
+//
+// 实现注意：用**一个** route + 可变响应，而不是每个用例 Route/Unroute —— 后者在
+// Playwright 里会残留上一条 handler（实测：500 用例拿到了 403 的文案）。
+func TestV2RetryAffordance_OnlyWhenRetryCanHelp(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	type resp struct {
+		status int
+		body   string
+		ctype  string
+	}
+	cur := resp{status: 200, body: `{"files":[],"total":0}`, ctype: "application/json"}
+	if err := page.Route("**/api/files?*", func(r playwright.Route) {
+		_ = r.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(cur.status),
+			ContentType: playwright.String(cur.ctype),
+			Body:        playwright.String(cur.body),
+		})
+	}); err != nil {
+		t.Fatalf("安装 stub: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		ctype     string
+		wantRetry bool
+	}{
+		{name: "403-auth", status: 403, body: `{"error":"凭据不足"}`, ctype: "application/json", wantRetry: false},
+		{name: "404-endpoint", status: 404, body: "404 page not found", ctype: "text/plain", wantRetry: false},
+		{name: "507-quota", status: 507, body: `{"message":"存储配额不足"}`, ctype: "application/json", wantRetry: false},
+		{name: "500-server", status: 500, body: `{"error":"boom"}`, ctype: "application/json", wantRetry: true},
+	}
+	for _, c := range cases {
+		cur = resp{status: c.status, body: c.body, ctype: c.ctype}
+		// 用**带 cache-buster 的 URL** 导航：同一 URL（仅 hash 不同）在 Playwright 里可能不触发真导航 ⇒ 会沿用上一次的错误状态。
+		if _, err := page.Goto(baseURL + "/ui/v2/?v=" + c.name + "#/files"); err != nil {
+			t.Fatalf("%s: 导航: %v", c.name, err)
+		}
+		if err := waitLoc(page, "#v2-files-state", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+			t.Fatalf("%s: 错误横幅未出现: %v", c.name, err)
+		}
+		out, err := page.Evaluate(`() => {
+			const b = document.getElementById('v2-files-retry');
+			const box = document.getElementById('v2-files-state');
+			return JSON.stringify({
+				retryVisible: !!b && !b.hidden,
+				text: (document.getElementById('v2-files-state-text') || box).textContent.trim()
+			});
+		}`, nil)
+		if err != nil {
+			t.Fatalf("%s: 读取: %v", c.name, err)
+		}
+		var got struct {
+			RetryVisible bool   `json:"retryVisible"`
+			Text         string `json:"text"`
+		}
+		if uerr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); uerr != nil {
+			t.Fatalf("%s: 解析: %v (%v)", c.name, uerr, out)
+		}
+		if got.RetryVisible != c.wantRetry {
+			t.Fatalf("%s: 重试按钮可见 = %v，期望 %v（文案 %q）", c.name, got.RetryVisible, c.wantRetry, got.Text)
+		}
+		if strings.Contains(got.Text, "page not found") || strings.Contains(got.Text, "method not allowed") {
+			t.Fatalf("%s: 错误文案仍是框架样板：%q", c.name, got.Text)
+		}
+	}
+}
