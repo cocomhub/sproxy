@@ -42,6 +42,17 @@ type fakePath struct {
 	// 非 nil 时 Expand 的 Dial 用 dialFn；nil 用 f.dial。
 	dialFn func(ctx context.Context, svc *client.FileClient, s webrtc.Signaler,
 		target *client.MeshService, localNode string, opts DialOptions) (*Result, error)
+	// gate 非 nil 时 Dial 必须等它被关闭才开始（ctx 感知）；gateDone 非 nil 时 Dial 返回前关闭它
+	// （once 保护，可跨多轮竞速复入）。
+	//
+	// 这一对把「谁先胜出」从**墙钟竞速**变成**确定性顺序**：配合 `delay: 0` 时，
+	// 胜者只由 gate 决定，与机器快慢/负载无关。
+	// 2026-12-03 实测动机：CI 加上构建缓存后整包更快、CPU 更空闲，`time.After(1ms)` 与
+	// `time.After(5ms)` 的唤醒顺序发生翻转 ⇒ `TestDialSmart_CacheCandidateGone` 偶发
+	// `缓存应指向 direct, got "relay"`。
+	gate     <-chan struct{}
+	gateDone chan struct{}
+	gateOnce sync.Once
 }
 
 func (f *fakePath) Name() string  { return f.name }
@@ -69,6 +80,17 @@ func (f *fakePath) dial(ctx context.Context, _ *client.FileClient, _ webrtc.Sign
 	_ *client.MeshService, _ string, _ DialOptions) (*Result, error) {
 	if f.callCh != nil {
 		f.callCh <- f.name
+	}
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if f.gateDone != nil {
+		// 放在 fail 检查**之前**：即使本条路径失败也要放行等待它的路径，否则后者会卡到 ctx 超时。
+		defer f.gateOnce.Do(func() { close(f.gateDone) })
 	}
 	if f.fail {
 		return nil, fmt.Errorf("boom-%s", f.name)
@@ -578,12 +600,15 @@ func drainCalls(ch chan string) int {
 // 用例8：缓存路径瞬时故障 → 删缓存重新竞速（Important-1 回归）
 func TestDialSmart_CacheFailFallback(t *testing.T) {
 	// sproxy:serial: SmartPathRegistry 全局注册表注入冲突（smartWithProviders 清/注册/恢复），不可并行
-	direct := &fakePath{name: "direct", kind: "webrtc", delay: time.Millisecond, priority: 100, enabled: true}
-	relay := &fakePath{name: "relay", kind: "relay", delay: 5 * time.Millisecond, priority: 50, enabled: true}
+	// 顺序由 gate 决定（**不用墙钟**）：relay 必须等 direct 拨完才出发 ⇒ direct 必先胜出。
+	// 两条路径 delay 都是 0 ⇒ 若 gate 失效，胜者就是随机的（本断言会红）。
+	directDone := make(chan struct{})
+	direct := &fakePath{name: "direct", kind: "webrtc", priority: 100, enabled: true, gateDone: directDone}
+	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone}
 	smartWithProviders(t, direct, relay)
 	smartCacheClear()
 
-	// 首次竞速：direct（1ms）快于 relay（5ms）→ direct 胜出写缓存。
+	// 首次竞速：direct 先拨 ⇒ direct 胜出写缓存。
 	first, err := DialSmart(context.Background(), nil, nil, &client.MeshService{Node: "n", Addr: "a:1"}, "l", DialOptions{})
 	if err != nil {
 		t.Fatalf("first dial: %v", err)
@@ -819,12 +844,14 @@ func TestDialSmart_CacheKeyUsesCandidateID(t *testing.T) {
 // 删缓存重新竞速（Minor-2 回归：缓存候选失效不静默失败、不卡死，故障转移到剩余候选）。
 func TestDialSmart_CacheCandidateGone(t *testing.T) {
 	// sproxy:serial: SmartPathRegistry 全局注册表注入冲突（smartWithProviders 清/注册/恢复），不可并行
-	direct := &fakePath{name: "direct", kind: "webrtc", delay: time.Millisecond, priority: 100, enabled: true}
-	relay := &fakePath{name: "relay", kind: "relay", delay: 5 * time.Millisecond, priority: 50, enabled: true}
+	// 同 TestDialSmart_CacheFailFallback：顺序由 gate 决定，两条 delay 都是 0。
+	directDone := make(chan struct{})
+	direct := &fakePath{name: "direct", kind: "webrtc", priority: 100, enabled: true, gateDone: directDone}
+	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone}
 	smartWithProviders(t, direct, relay)
 	smartCacheClear()
 
-	// 首次竞速：direct（1ms）快 → 胜出写缓存 candidate="direct"。
+	// 首次竞速：direct 先拨 ⇒ 胜出写缓存 candidate="direct"。
 	if _, err := DialSmart(context.Background(), nil, nil, &client.MeshService{Node: "n", Addr: "a:1"}, "l", DialOptions{}); err != nil {
 		t.Fatalf("first dial: %v", err)
 	}

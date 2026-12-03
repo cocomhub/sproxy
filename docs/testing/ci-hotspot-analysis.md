@@ -900,3 +900,43 @@ go.sum 不变 ⇒ **命中**且**命中后不再保存**（GitHub 行为），�
 
 `test-submodules` 从 256s 量级降到 ~75s ⇒ Sonar 起点大幅提前，wall 预计从 330s 降到
 **~200s 量级**（具体以 CI 实测为准，需在 master 积累若干 run）。
+
+### 15.6 采纳过程中踩到的两个坑（都已修，且都值得记住）
+
+**坑 1：`actions/cache` 的 `path` 参与缓存 version hash。**
+第一版把 paths 写成两行（Linux + Windows 各一条，不存在的自动忽略）：
+
+```yaml
+path: |
+  ~/.cache/go-build
+  ~/AppData/Local/go-build
+```
+
+结果升级后**所有历史缓存都不命中**（run 47107060206 的 restore 报 `Cache not found`，
+submodules 又回到 253s）——因为 version hash 由 paths 计算，多一个路径就换命名空间。
+改为按 OS 取**单值**：
+
+```yaml
+path: ${{ runner.os == 'Windows' && '~/AppData/Local/go-build' || '~/.cache/go-build' }}
+```
+
+**坑 2：缓存让 CI 更快，暴露了一个「靠墙钟竞速」的隐患测试。**
+命中缓存后 `pkg/tunnel/mesh` 的 `TestDialSmart_CacheCandidateGone` 失败：
+`缓存应指向 direct, got "relay"`。根因不是缓存损坏构建（Go 构建缓存按内容寻址，
+不可能产出错误代码），而是**该用例用 `delay: 1ms` vs `delay: 5ms` 的墙钟差决定谁先拨通**；
+机器更快更空闲时两个 `time.After` 的唤醒顺序会翻转。
+
+> 这是一个**有价值的信号**：性能优化会让「依赖时序的测试」更容易暴露。
+> 修法不是 rerun，而是给 `fakePath` 加 `gate`/`gateDone` 通道把顺序变成**确定性**
+> （两条路径 `delay` 都设为 0，胜者只由 gate 决定）。变异验证：去掉 relay 的 gate
+> ⇒ `-count=6` 两用例共 **8 次失败**。已登记 flake 台账 Q 条。
+
+### 15.7 结论
+
+| 决策点 | 结论 |
+| --- | --- |
+| 是否采纳 | **采纳**（净收益 −219s，判据三条件全满足） |
+| restore 范围 | 全部 16 个 Go job |
+| save 范围 | 只在 master，且每 OS 单一 writer（Linux=`test-submodules`，Windows=`test-heavy-windows`） |
+| 缓存体积 | 437MB（单仓 10GB 配额内） |
+| 附带修复 | `TestDialSmart_*` 去掉墙钟依赖（flake 台账 Q） |
