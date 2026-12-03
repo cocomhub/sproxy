@@ -48,11 +48,11 @@ func (f *fakeReconcileCap) RepairOne(_ context.Context, key string) error {
 	return f.repairOneErr
 }
 
-// TestBlobReconcileWiring_按rel反查副本并路由 锁定接线器的核心契约：
+// TestBlobReconcileWiring_LooksUpCopyByRelAndRoutes 锁定接线器的核心契约：
 //   - 按**卷名**路由到对应能力（卷未登记 ⇒ 报错转人工，绝不静默成功）；
 //   - 副本**按 (volume, rel) 反查**（不是由事项携带）⇒ 事项 Path 可用稳定的 rel；
 //   - 反查不到副本 ⇒ 报错（无源可传 ⇒ 转人工）。
-func TestBlobReconcileWiring_按rel反查副本并路由(t *testing.T) {
+func TestBlobReconcileWiring_LooksUpCopyByRelAndRoutes(t *testing.T) {
 	t.Parallel()
 	capA := &fakeReconcileCap{pending: []baidupcs.PendingReconcile{{Key: "jav/a.bin", LocalCopy: "/tmp/p1/blob"}}}
 	w := newBlobReconcileWiring(nil)
@@ -83,9 +83,9 @@ func TestBlobReconcileWiring_按rel反查副本并路由(t *testing.T) {
 	}
 }
 
-// TestBlobReconcileWiring_启动扫描重登记 锁定⑥：启动扫描把各卷 pending 项重新登记为事项，
+// TestBlobReconcileWiring_StartupScanReRegisters 锁定⑥：启动扫描把各卷 pending 项重新登记为事项，
 // 并把**无法定位（rel/副本为空）**的条目标记为 skipped（不猜、不静默删）。
-func TestBlobReconcileWiring_启动扫描重登记(t *testing.T) {
+func TestBlobReconcileWiring_StartupScanReRegisters(t *testing.T) {
 	t.Parallel()
 	var reported [][2]string
 	w := newBlobReconcileWiring(func(volume, rel, localCopy string) {
@@ -113,9 +113,9 @@ func TestBlobReconcileWiring_启动扫描重登记(t *testing.T) {
 	}
 }
 
-// TestBlobReconcileWiring_未登记对象被忽略 锁定：不支持该能力的后端（非 baidupcs）注册时被静默忽略，
+// TestBlobReconcileWiring_IgnoresUnregisteredObject 锁定：不支持该能力的后端（非 baidupcs）注册时被静默忽略，
 // 不会凭空获得"重试能力"（仅 baidu 后端启用）。
-func TestBlobReconcileWiring_未登记对象被忽略(t *testing.T) {
+func TestBlobReconcileWiring_IgnoresUnregisteredObject(t *testing.T) {
 	t.Parallel()
 	w := newBlobReconcileWiring(nil)
 	w.register("volX", struct{}{}) // 不实现 ReconcileCapable
@@ -135,11 +135,11 @@ type fakeQuotaTracker struct{}
 func (fakeQuotaTracker) ReserveUsage(context.Context, int64) error { return nil }
 func (fakeQuotaTracker) ReleaseUsage(int64)                        {}
 
-// TestBlobReconcileWiring_注入专用配额作用域 锁定方案 A 的装配契约：
+// TestBlobReconcileWiring_InjectsDedicatedQuotaScope 锁定方案 A 的装配契约：
 // 注册时收集"可注入配额"的卷能力，`setStagingQuota` 把所有已注册卷统一注入**同一个**
 // 专用作用域 tracker（否则保留副本的占用不受配额约束）。
 // 变异：register 不收集 settable / setStagingQuota 不遍历 ⇒ 本用例红。
-func TestBlobReconcileWiring_注入专用配额作用域(t *testing.T) {
+func TestBlobReconcileWiring_InjectsDedicatedQuotaScope(t *testing.T) {
 	t.Parallel()
 	w := newBlobReconcileWiring(nil)
 	capA := &fakeReconcileCap{}
@@ -180,9 +180,9 @@ func (c *capHolder) RemovePendingReconcile(p string) error {
 	return c.fakeReconcileCap.RemovePendingReconcile(p)
 }
 
-// TestBlobReconcileWiring_存量扫描登记为事项 锁定 2026-12-02 新增的存量路径：
+// TestBlobReconcileWiring_ExistingScanRegistersIssue 锁定 2026-12-02 新增的存量路径：
 // `scanUnreliablePlans` 把扫描到的 key 全部登记为事项（无副本 ⇒ 由执行器走 RepairOne）。
-func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
+func TestBlobReconcileWiring_ExistingScanRegistersIssue(t *testing.T) {
 	t.Parallel()
 	var got [][2]string
 	w := newBlobReconcileWiring(func(volume, rel, localCopy string) {
@@ -203,9 +203,9 @@ func TestBlobReconcileWiring_存量扫描登记为事项(t *testing.T) {
 	}
 }
 
-// TestBlobReconcileWiring_未配置前缀不扫 锁定「不猜卷根」：
+// TestBlobReconcileWiring_SkipsWhenNoPrefix 锁定「不猜卷根」：
 // 卷没有显式扫描前缀 ⇒ 不触发扫描（避免扫错子树/误登记）。
-func TestBlobReconcileWiring_未配置前缀不扫(t *testing.T) {
+func TestBlobReconcileWiring_SkipsWhenNoPrefix(t *testing.T) {
 	t.Parallel()
 	capA := &fakeReconcileCap{scanKeys: []string{"jav/x.bin"}}
 	w := newBlobReconcileWiring(nil)
@@ -216,10 +216,10 @@ func TestBlobReconcileWiring_未配置前缀不扫(t *testing.T) {
 	}
 }
 
-// TestBlobReconcileWiring_按计划扫描支持包装卷来源 锁定 P2 执行侧：
+// TestBlobReconcileWiring_PlanScanSupportsWrapperSource 锁定 P2 执行侧：
 // 计划里的 Via（配置来源卷）与执行卷不同时，仍按**执行卷**取能力，并在日志/登记上
 // 保留来源信息（配在 secretdata 上时执行卷是底层 baidupcs 卷）。
-func TestBlobReconcileWiring_按计划扫描支持包装卷来源(t *testing.T) {
+func TestBlobReconcileWiring_PlanScanSupportsWrapperSource(t *testing.T) {
 	t.Parallel()
 	var got [][2]string
 	capBase := &fakeReconcileCap{scanKeys: []string{"s/ctr0/AAA"}}
@@ -239,9 +239,9 @@ func TestBlobReconcileWiring_按计划扫描支持包装卷来源(t *testing.T) 
 	}
 }
 
-// TestBlobReconcileWiring_计划卷无能力时跳过 锁定 P0「不再静默」：
+// TestBlobReconcileWiring_SkipsVolumeWithoutCapability 锁定 P0「不再静默」：
 // 计划指向的卷没注册修复能力 ⇒ 跳过（只 Warn，不 panic、不误登记）。
-func TestBlobReconcileWiring_计划卷无能力时跳过(t *testing.T) {
+func TestBlobReconcileWiring_SkipsVolumeWithoutCapability(t *testing.T) {
 	t.Parallel()
 	w := newBlobReconcileWiring(nil)
 	n := w.scanUnreliablePlans(context.Background(), []reconcileScanPlan{

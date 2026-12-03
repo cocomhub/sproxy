@@ -19,7 +19,7 @@ func newReconcileTestStorage(t *testing.T) *Storage {
 	}
 }
 
-// TestAfterUploadByBlockList_对账判定 锁定 P1 接线的**判定契约**（性能与正确性均在此）：
+// TestAfterUploadByBlockList_DecidesReconcile 锁定 P1 接线的**判定契约**（性能与正确性均在此）：
 //   - block_list 逐块一致      ⇒ (done=true,  decided=true)  视为上传成功；
 //   - block_list 逐块不一致    ⇒ (done=false, decided=true)  **已判定** ⇒ 调用方重传，不再走弱判据；
 //   - 不可判定（空/长度不符/非法）⇒ (done=false, decided=false) **回落**既有弱判据 ——
@@ -27,7 +27,7 @@ func newReconcileTestStorage(t *testing.T) *Storage {
 //
 // 零回归要点：`meta.BlockList` 仅库 `FilesDirectoriesMeta` 路径有值（binary/列举路径为空）
 // ⇒ **空列表时必须回落**（与接入前行为完全一致）。
-func TestAfterUploadByBlockList_对账判定(t *testing.T) {
+func TestAfterUploadByBlockList_DecidesReconcile(t *testing.T) {
 	t.Parallel()
 	s := newReconcileTestStorage(t)
 	a := strings.Repeat("a", 32)
@@ -60,9 +60,9 @@ func TestAfterUploadByBlockList_对账判定(t *testing.T) {
 	}
 }
 
-// TestAfterUploadByBlockList_空BlockList零回归 单独锁定"binary/列举路径"下的**行为不变**：
+// TestAfterUploadByBlockList_EmptyBlockListNoRegression 单独锁定"binary/列举路径"下的**行为不变**：
 // 这些路径拿不到 block_list ⇒ 必须回落（返回 decided=false），不得因此改变既有判定。
-func TestAfterUploadByBlockList_空BlockList零回归(t *testing.T) {
+func TestAfterUploadByBlockList_EmptyBlockListNoRegression(t *testing.T) {
 	t.Parallel()
 	s := newReconcileTestStorage(t)
 	st := &stagedUpload{md5: strings.Repeat("a", 32), size: 8 << 20,
@@ -75,11 +75,11 @@ func TestAfterUploadByBlockList_空BlockList零回归(t *testing.T) {
 	}
 }
 
-// TestCheckAfterUploadUnreliableMD5_接入对账 锁定**接线**本身（TDD）：
+// TestCheckAfterUploadUnreliableMD5_WiresReconcile 锁定**接线**本身（TDD）：
 // 在 `MD5Unreliable` 分支（原逻辑只能按 size 兜底）中，若远端给出 `BlockList` 且与本地逐块一致
 // ⇒ 必须**直接判定通过**（不再依赖 size 兜底）；不一致 ⇒ 判定为重传。
 // 零回归：BlockList 为空（binary/列举路径）时仍走原逻辑。
-func TestCheckAfterUploadUnreliableMD5_接入对账(t *testing.T) {
+func TestCheckAfterUploadUnreliableMD5_WiresReconcile(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 32)
 	b := strings.Repeat("b", 32)

@@ -55,8 +55,8 @@ func mkStage(t *testing.T, s *Storage, key string, content string) (*stagedUploa
 	return &stagedUpload{tmpPath: p, md5: strings.Repeat("a", 32), blockMD5s: []string{strings.Repeat("a", 32)}}, dir
 }
 
-// TestFinishStaged_未置位时删除（零回归） 锁定既有行为：未标记保留 ⇒ 临时目录必须被删除。
-func TestFinishStaged_未置位时删除(t *testing.T) {
+// TestFinishStaged_RemovesWhenNotFlagged（零回归） 锁定既有行为：未标记保留 ⇒ 临时目录必须被删除。
+func TestFinishStaged_RemovesWhenNotFlagged(t *testing.T) {
 	t.Parallel()
 	rep := &testReporter{}
 	s := newFinishStagedStorage(t, rep)
@@ -70,9 +70,9 @@ func TestFinishStaged_未置位时删除(t *testing.T) {
 	}
 }
 
-// TestFinishStaged_置位时保留副本并上报 锁定 ④ 的核心：内容已在云端但 md5 未权威 ⇒
+// TestFinishStaged_KeepsCopyAndReportsWhenFlagged 锁定 ④ 的核心：内容已在云端但 md5 未权威 ⇒
 // **保留副本**（重传源）+ **上报事项**（rel/localCopy 必须逐参正确——错位会导致重传打错目标）。
-func TestFinishStaged_置位时保留副本并上报(t *testing.T) {
+func TestFinishStaged_KeepsCopyAndReportsWhenFlagged(t *testing.T) {
 	t.Parallel()
 	rep := &testReporter{}
 	s := newFinishStagedStorage(t, rep)
@@ -111,9 +111,9 @@ func TestFinishStaged_置位时保留副本并上报(t *testing.T) {
 	}
 }
 
-// TestFinishStaged_未注入上报口也要保留副本 锁定降级行为：reporter 为 nil ⇒
+// TestFinishStaged_KeepsCopyWithoutReporter 锁定降级行为：reporter 为 nil ⇒
 // **仍必须保留副本**（不丢重传源）+ 不 panic（仅少一次自动重试）。
-func TestFinishStaged_未注入上报口也要保留副本(t *testing.T) {
+func TestFinishStaged_KeepsCopyWithoutReporter(t *testing.T) {
 	t.Parallel()
 	s := newFinishStagedStorage(t, nil)
 	st, _ := mkStage(t, s, "k.bin", "x")
@@ -124,9 +124,9 @@ func TestFinishStaged_未注入上报口也要保留副本(t *testing.T) {
 	}
 }
 
-// TestRemovePendingReconcile_拒绝越界删除 锁定安全边界：只允许删 pending 根下的目录，
+// TestRemovePendingReconcile_RejectsOutOfScopeDelete 锁定安全边界：只允许删 pending 根下的目录，
 // 防路径穿越/误传导致删除任意目录。
-func TestRemovePendingReconcile_拒绝越界删除(t *testing.T) {
+func TestRemovePendingReconcile_RejectsOutOfScopeDelete(t *testing.T) {
 	t.Parallel()
 	s := newFinishStagedStorage(t, nil)
 	outside := filepath.Join(t.TempDir(), "victim")
@@ -141,13 +141,13 @@ func TestRemovePendingReconcile_拒绝越界删除(t *testing.T) {
 	}
 }
 
-// TestRetryBlobMD5Reconcile_收敛后清理副本 锁定重试动作的核心契约：
+// TestRetryBlobMD5Reconcile_CleansCopyAfterConverge 锁定重试动作的核心契约：
 //   - 从**保留的本地副本**重传后复查；远端 md5 已权威（fake adapter 的 ETag=内容 md5）⇒ 返回 nil
 //     且**清理保留副本**（终态，防副本堆积）；
 //   - 参数缺失/副本不存在 ⇒ **返回错误**（转人工），不得静默成功；
 //   - 必须走 `PutFromStagedPath`（只读副本）——若误用 `Put`，会在"未收敛"时**再保留一份副本**
 //     ⇒ 副本无限增殖（本用例以"重试后 pending 数量不增加"间接锁定）。
-func TestRetryBlobMD5Reconcile_收敛后清理副本(t *testing.T) {
+func TestRetryBlobMD5Reconcile_CleansCopyAfterConverge(t *testing.T) {
 	t.Parallel()
 	ad := newFakeStorageAdapter()
 	s := newTestStorage(t, ad)
@@ -172,8 +172,8 @@ func TestRetryBlobMD5Reconcile_收敛后清理副本(t *testing.T) {
 	}
 }
 
-// TestRetryBlobMD5Reconcile_缺参或副本丢失必须报错 锁定 fail-closed（绝静默成功）。
-func TestRetryBlobMD5Reconcile_缺参或副本丢失必须报错(t *testing.T) {
+// TestRetryBlobMD5Reconcile_MissingArgsOrCopyFails 锁定 fail-closed（绝静默成功）。
+func TestRetryBlobMD5Reconcile_MissingArgsOrCopyFails(t *testing.T) {
 	t.Parallel()
 	s := newTestStorage(t, newFakeStorageAdapter())
 	if err := s.RetryBlobMD5Reconcile(t.Context(), "", "/tmp/x"); err == nil {
@@ -204,12 +204,12 @@ func (f *fakeQuota) ReserveUsage(_ context.Context, size int64) error {
 }
 func (f *fakeQuota) ReleaseUsage(size int64) { f.released = append(f.released, size) }
 
-// TestFinishStaged_保留时按字节记账并在清理时释放 锁定方案 A 的配额契约：
+// TestFinishStaged_ChargesBytesAndReleasesOnCleanup 锁定方案 A 的配额契约：
 //   - 保留 ⇒ `ReserveUsage(副本字节数)`（否则保留期占用不受配额约束）；
 //   - 清理 ⇒ `ReleaseUsage(同一字节数)`，且该值**从 pending.json 读回** ⇒ 进程重启后仍正确释放
 //     （避免额度泄漏）；
 //   - 未注入配额 ⇒ 仍保留副本（不 panic，仅不记账）。
-func TestFinishStaged_保留时按字节记账并在清理时释放(t *testing.T) {
+func TestFinishStaged_ChargesBytesAndReleasesOnCleanup(t *testing.T) {
 	t.Parallel()
 	fq := &fakeQuota{}
 	s := newFinishStagedStorage(t, nil)
@@ -234,7 +234,7 @@ func TestFinishStaged_保留时按字节记账并在清理时释放(t *testing.T
 	}
 }
 
-// TestFinishStaged_配额不足时仍保留副本并上报 锁定**行为变更**（用户裁定 2026-12-01）：
+// TestFinishStaged_KeepsCopyOnQuotaExceeded 锁定**行为变更**（用户裁定 2026-12-01）：
 // 「**未处理的内容绝对不能过期或删除**」⇒ 磁盘将满时**不得**删掉待复查副本。
 //
 // 旧行为（已废弃）：配额不足 ⇒ `os.RemoveAll(dst)` 删副本 + 上报 localCopy="" ⇒
@@ -244,7 +244,7 @@ func TestFinishStaged_保留时按字节记账并在清理时释放(t *testing.T
 // 新行为：副本保留 + pending.json 落盘 ⇒ `PendingReconcile` 可发现 ⇒ 事项可继续重试/人工介入；
 //
 //	配额账本不记账（如实 Warn 请运维扩配额）。上传仍成功（内容已在云端）。
-func TestFinishStaged_配额不足时仍保留副本并上报(t *testing.T) {
+func TestFinishStaged_KeepsCopyOnQuotaExceeded(t *testing.T) {
 	t.Parallel()
 	fq := &fakeQuota{failWith: syncpkgErrNoSpace{}}
 	rep := &testReporter{}
@@ -288,11 +288,11 @@ func fakeSample(data []byte, err error) func(context.Context, string, int64, int
 	}
 }
 
-// TestSampleReadback_一致与否的判定 锁定 P0-1 缓解的核心：
+// TestSampleReadback_DecidesConsistency 锁定 P0-1 缓解的核心：
 //   - 读回块的 md5 与本地分块 md5 相等 ⇒ (ok=true, decidable=true)；
 //   - **不相等** ⇒ (ok=false, decidable=true) —— 这是"远端 block_list 一致但内容损坏"的唯一拦截点；
 //   - 取不到（无直链/读失败）⇒ (false,false) **不判定**（不得据此判失败）。
-func TestSampleReadback_一致与否的判定(t *testing.T) {
+func TestSampleReadback_DecidesConsistency(t *testing.T) {
 	t.Parallel()
 	payload := []byte("0123456789abcdef")
 	want := md5HexOf(payload) // 本地分块 md5（测试内计算）
@@ -326,9 +326,9 @@ func TestSampleReadback_一致与否的判定(t *testing.T) {
 	}
 }
 
-// TestAfterUploadByBlockList_抽样不一致判重传 锁定**接线**：block_list 一致但 md5 未权威时，
+// TestAfterUploadByBlockList_MismatchRequiresReupload 锁定**接线**：block_list 一致但 md5 未权威时，
 // 若抽样读回不一致 ⇒ 必须返回 (done=false, decided=true)（走重传），而不是放行。
-func TestAfterUploadByBlockList_抽样不一致判重传(t *testing.T) {
+func TestAfterUploadByBlockList_MismatchRequiresReupload(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 32)
 	payload := []byte("payload-bytes")
@@ -350,7 +350,7 @@ func md5HexOf(b []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TestAfterUploadByBlockList_MD5Unreliable_必须登记待复查 锁定（2026-12-01 用户要求）：
+// TestAfterUploadByBlockList_UnreliableMD5MustBePending 锁定（2026-12-01 用户要求）：
 // **内容一致（block_list 逐块相同）但远端 md5 仍非权威** 时，必须置位 `retainForReconcile`
 // ⇒ 由 `finishStaged` 保留本地副本并上报 `blob_md5_unconverged` 事项（→ 后台连续上传 2 次
 // 触发秒传刷新，使 md5 变权威）。
@@ -358,7 +358,7 @@ func md5HexOf(b []byte) string {
 // 为什么必须（实测事故）：旧实现在 block_list 一致时**直接 `return true, true`**，
 // 完全不看 `meta.MD5Unreliable` ⇒ 百度侧标「(可能不正确)」的 blob 被当成"上传完成"
 // ⇒ 反复上传仍没一致（实测 267 个 blob、291 条事项 attempts=0）。
-func TestAfterUploadByBlockList_MD5Unreliable_必须登记待复查(t *testing.T) {
+func TestAfterUploadByBlockList_UnreliableMD5MustBePending(t *testing.T) {
 	t.Parallel()
 	blk := strings.Repeat("a", 32)
 	s := newFinishStagedStorage(t, nil)
@@ -398,9 +398,9 @@ func TestAfterUploadByBlockList_MD5Unreliable_必须登记待复查(t *testing.T
 	}
 }
 
-// TestAfterUploadByBlockList_MD5Converged_不登记 锁定零回归：
+// TestAfterUploadByBlockList_ConvergedMD5NotPending 锁定零回归：
 // md5 已权威（MD5Unreliable=false 且 ETag==本地 md5）⇒ **不得**保留副本（快路径零开销）。
-func TestAfterUploadByBlockList_MD5Converged_不登记(t *testing.T) {
+func TestAfterUploadByBlockList_ConvergedMD5NotPending(t *testing.T) {
 	t.Parallel()
 	blk := strings.Repeat("a", 32)
 	s := newFinishStagedStorage(t, nil)
@@ -425,11 +425,11 @@ func (d *denyQuota) ReserveUsage(context.Context, int64) error {
 }
 func (d *denyQuota) ReleaseUsage(n int64) { d.released += n }
 
-// TestMoveToPending_QuotaExceeded_绝不删除副本 锁定（2026-12-01 用户要求）：
+// TestMoveToPending_QuotaExceededNeverDeletesCopy 锁定（2026-12-01 用户要求）：
 // **未处理的内容绝对不能过期或删除**。配额不足时**不得**删除待复查副本——否则重传源永久丢失，
 // 事项只剩"需人工"却无源可传（实测旧实现 `_ = os.RemoveAll(dst)` 直接删）。
 // 正确行为：副本保留、pending.json 写好、仍可被 PendingReconcile 发现（⇒ 事项可继续重试/人工介入）。
-func TestMoveToPending_QuotaExceeded_绝不删除副本(t *testing.T) {
+func TestMoveToPending_QuotaExceededNeverDeletesCopy(t *testing.T) {
 	t.Parallel()
 	s := newFinishStagedStorage(t, nil)
 	s.pendingQuota = &denyQuota{}
@@ -458,10 +458,10 @@ func TestMoveToPending_QuotaExceeded_绝不删除副本(t *testing.T) {
 	}
 }
 
-// TestPendingReconcile_孤儿副本必须暴露 锁定：pending 目录存在但 `pending.json` 缺失/损坏时，
+// TestPendingReconcile_ExposesOrphanCopies 锁定：pending 目录存在但 `pending.json` 缺失/损坏时，
 // **不得静默跳过**（否则副本永不清理、事项永不登记 ⇒ 静默泄露）。
 // 正确行为：以空 Key 暴露出来（调用方据此告警/转人工），且**不删除**。
-func TestPendingReconcile_孤儿副本必须暴露(t *testing.T) {
+func TestPendingReconcile_ExposesOrphanCopies(t *testing.T) {
 	t.Parallel()
 	s := newFinishStagedStorage(t, nil)
 	root := s.pendingRoot()

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestReconcileBlockList_逐块对账 锁定 P1 的核心判据（依据 docs/external-dependencies.md §7.8.5 实测）：
+// TestReconcileBlockList_PerBlockReconcile 锁定 P1 的核心判据（依据 docs/external-dependencies.md §7.8.5 实测）：
 // 远端 `block_list` 是**按 4 MiB 分块的真实内容 md5 列表**，与本地 `stagedUpload.blockMD5s` 同构
 // ⇒ **逐块 EqualFold 相等** 才能判定「内容已在云端」。
 //
@@ -16,7 +16,7 @@ import (
 //   - equal=true  & decidable=true  ⇒ 内容已在云端（可对客户端返回成功）
 //   - equal=false & decidable=true  ⇒ 真不一致（重传）
 //   - decidable=false               ⇒ **不可判定**（长度不符/空/含非法值）⇒ 必须走"保留副本 + 重试"
-func TestReconcileBlockList_逐块对账(t *testing.T) {
+func TestReconcileBlockList_PerBlockReconcile(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 32)
 	b := strings.Repeat("b", 32)
@@ -52,10 +52,10 @@ func TestReconcileBlockList_逐块对账(t *testing.T) {
 	}
 }
 
-// TestMD5Authoritative_md5对账 锁定 P1 的第二判据：**必须值相等且形态合法**。
+// TestMD5Authoritative_ReconcilesMD5 锁定 P1 的第二判据：**必须值相等且形态合法**。
 // 实测反例（§7.8.5）：远端 md5 曾返回 `a6804cf3…`（**合法 32hex 但不是整文件 md5**）
 // ⇒ **只看形态会误判权威** ⇒ 必须与实际值 `EqualFold` 比对。
-func TestMD5Authoritative_md5对账(t *testing.T) {
+func TestMD5Authoritative_ReconcilesMD5(t *testing.T) {
 	t.Parallel()
 	want := strings.Repeat("1", 32)
 	cases := []struct {
