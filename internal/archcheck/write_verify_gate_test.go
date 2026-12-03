@@ -32,7 +32,8 @@ import (
 var writeCallRe = regexp.MustCompile(`(?m)^.*\b(?:sink|Sink|sp)\.(?:WriteFile|WriteFromStagedPath)\(`)
 
 // writeVerifyCallRe 是「写后校验」的唯一实现调用。
-var writeVerifyCallRe = regexp.MustCompile(`verifyWrittenTarget\(`)
+// 两个入口都算：直接校验（本地/已知键）与经写入面映射键的校验（外部卷）。
+var writeVerifyCallRe = regexp.MustCompile(`verifyWrittenTarget(?:BySink)?\(`)
 
 // writeVerifyExceptions 是**允许无写后校验**的调用点（file<TAB>函数名<TAB>理由）。
 const writeVerifyExceptionsFile = "internal/archcheck/write_verify_exceptions.tsv"

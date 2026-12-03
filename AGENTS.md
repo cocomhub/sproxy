@@ -90,6 +90,7 @@
 | 轻量摘要读取（避开冷结构 meta） | `pkg/files/meta` | 可选 `ChecksumProvider.ChecksumAndSize` + `AssertChecksumProvider` | 只有 `TotalSHA256`+`Size` 需求的热路径（如 `ExternalStat`）用它；未知时报错不伪装成功；未实现 ⇒ 回落 `Provider.FileMeta` |
 | 按内容摘要反查路径 | `pkg/sync` | 可选 `ContentLocator.LookupByChecksum` + `AssertContentLocator` | 只读索引/meta，**不得**为此下载内容；未实现 ⇒ `Assert` 返回 nil（调用方按「不支持」处理，**不得**当「无命中」） |
 | 目录 meta 陈旧清理 | `pkg/sync` | 可选 `DirMetaCleaner.CleanupStaleDirMeta` + `AssertDirMetaCleaner` | **幂等**（无残留 ⇒ `(0,nil)`，可重复执行）；只删本卷目录 meta，不读写用户内容 |
+| 写入面自报校验键 | `pkg/files` | 可选 `UploadSinkVerifier.VerifyKey(rel)` + `AssertUploadSinkVerifier` | 写后校验必须用**写入面自报的卷内键**（`ownerKey` 映射），否则拿域侧 rel 去卷 FS 上 Stat 必然「不可见」⇒ 误判 mismatch ⇒ **删掉正确文件 + 上传 500**（2026-12-03 真机实测）；写入面未提供该能力 ⇒ **跳过校验（fail-open）**，键口径未知时宁可少校验也不误删。 |
 | 缓存条目失效 | `pkg/sync` | 可选 `CacheInvalidator.InvalidateCachedObject(ctx, rel)` + `AssertCacheInvalidator` | **卷层**在检测到解密/校验失败时调用 ⇒ 缓存损坏从「永久读失败」变「一次 miss 后自动恢复」；缓存层只看密文窗口、**无法自行判定**内容损坏（判定权在卷层）；已纳入 `DecoratorCapabilities`（装饰器漏转发编译期失败）；失效失败**不重试**（重试必再命中同一坏条目） |
 | 带 md5 的目录列举 | `pkg/sync` | 可选 `MD5Lister.ListDirWithMD5` + `AssertMD5Lister` | 一次 `ls -l` 拿到 md5+可靠性（同目录实测快约 95 倍）；`Size` 是**近似值**，要精确走 `ListDir`；`MD5Unreliable` 的摘要**不得**当权威 |
 | 目录名枚举（不含 size） | `pkg/sync` | 可选 `NameLister.ListDirNames` + `AssertNameLister` | 外部卷逐条补精确 size 会触发网盘限流 ⇒ 只需 Name/IsDir 时用它 |
