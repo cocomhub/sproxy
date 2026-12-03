@@ -34,6 +34,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
@@ -117,102 +118,123 @@ func tagsStoreRel(rel string) string {
 // 的校验上限，1MiB 已远超正常体量）。超限 = 视为损坏 → 与「未打标」同语义。
 const maxTagsFileBytes = 1 << 20
 
-// tagsFor 读取某文件的标签（**生产路径唯一入口**）：`meta.Tags` 优先，回落独立 `.tags` 文件。
+// tagBackend 是「某个文件的标签读写后端」——由 tagBackendFor 按**能力协商**选出。
+type tagBackend interface {
+	load(ctx context.Context) []string
+	store(ctx context.Context, tags []string) error
+}
+
+// tagBackendFor 是**唯一的标签存储协商点**（用户裁定 2026-12：
+// 「先检查实现能力接口就直接用卷能力，否则用通用逻辑管理 meta」）：
 //
-// 分工（2026-12 用户裁定：tags 与 meta 同源）：
-//   - policy 支持 `MetaTagsUpdater` 且 meta 存在 ⇒ 从 `FileMeta.Tags` 读（一次读）；
-//   - 否则（测试替身未实现 / 只读卷 / 外部卷过渡期 / meta 缺失）⇒ 回落 `.tags` 文件；
-//   - **惰性迁移**：命中 `.tags` 而 meta 可用时，写回 meta 并删旧文件（best-effort）。
-//
-// 为什么不直接改 loadTagsFromStore 的签名：它是包级函数、测试大量直接调用（读 `.tags`
-// 的语义），保留它作为"回落实现"，由本方法决定优先级。
-func (s *Service) tagsFor(owner string, tnt *storage.Tenant, rel string) []string {
-	if tnt == nil || tnt.Root() == nil {
+//  1. **卷自带 meta 能力**（`meta.Provider` + `MetaExtraUpdater`，如 secretdata / trusted）
+//     ⇒ 直接用卷能力，标签进**该卷原生 meta** 的 `Extra["tags"]`（**不产生额外 .meta 文件**）；
+//  2. **本地卷**（`FileMetaPolicy` 的 `MetaTagsUpdater`）⇒ meta 桶 `FileMeta.Tags`
+//     （有 meta 桶配额记账，是唯一会记账的通道）；
+//  3. **裸外部卷**（有 FS、无原生 meta，如直接挂载的 s3/baidupcs）⇒ 通用逻辑：
+//     `pkg/volume/metastore` 在**该卷**写 `.meta`（原子 tmp→rename）；
+//  4. 都不行（只读卷等）⇒ 本地默认卷的 `.tags` 文件（功能兜底）。
+func (s *Service) tagBackendFor(owner string, tnt *storage.Tenant, rel string) tagBackend {
+	// 1. 卷自带原生 meta ⇒ 优先用卷能力。
+	if loc, found := s.locateForRead(owner, userRelKey(rel), ""); found && loc.Tenant == nil && loc.VolumeName != "" {
+		if p, ok := AssertExternalFS(s.rt.volSet()); ok {
+			if fs := p.ExternalFS(loc.VolumeName); fs != nil {
+				prov, hasProv := metaAssertProvider(fs)
+				upd, hasUpd := syncpkg.AssertMetaExtraUpdater(fs)
+				if hasProv && hasUpd {
+					return nativeMetaTags{prov: prov, upd: upd, rel: rel}
+				}
+				// 2. 无原生 meta 但有 FS ⇒ 通用逻辑（额外 .meta，原子）。
+				return fsMetaTags{st: metastore.NewFSStoreRaw(fs), rel: rel}
+			}
+		}
+	}
+	// 3. 本地卷（或无法定位）⇒ meta 桶 / `.tags` 兜底。
+	if upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta); ok && upd != nil && tnt != nil && tnt.Root() != nil {
+		return localMetaTags{upd: upd, policy: s.rt.fileMeta, root: tnt.Root(), owner: owner, rel: rel, fallback: fileTags{tnt: tnt, rel: rel}}
+	}
+	return fileTags{tnt: tnt, rel: rel}
+}
+
+// nativeMetaTags 用卷自带的原生 meta 承载标签（`Extra["tags"]`）。
+type nativeMetaTags struct {
+	prov meta.Provider
+	upd  syncpkg.MetaExtraUpdater
+	rel  string
+}
+
+func (b nativeMetaTags) load(ctx context.Context) []string {
+	fm, err := b.prov.FileMeta(ctx, userRelKey(b.rel))
+	if err != nil || fm == nil {
 		return nil
 	}
-	upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta)
-	if ok && upd != nil {
-		if tags, err := readMetaTags(s.rt.fileMeta, tnt, rel); err == nil && len(tags) > 0 {
-			return tags
-		}
-	}
-	// 外部卷：读该卷自己的 meta（**meta 跟随数据**，2026-12 用户裁定）。
-	if store, isExt := s.metaStoreFor(owner, rel); isExt {
-		if tags, xerr := s.readExternalMetaTags(context.Background(), store, rel); xerr == nil && len(tags) > 0 {
-			return tags
-		}
-	}
-	return loadTagsFromStore(tnt, rel)
+	return extraTagsOf(fm.Extra)
 }
 
-// setTagsFor 写入某文件的标签（**生产路径唯一入口**）：meta 优先，不支持/无基线时回落 `.tags`。
-func (s *Service) setTagsFor(owner string, tnt *storage.Tenant, rel string, tags []string) error {
-	if tnt == nil || tnt.Root() == nil {
-		return errors.New("标签存储路径派生失败")
+func (b nativeMetaTags) store(ctx context.Context, tags []string) error {
+	if len(tags) == 0 {
+		ctx = syncpkg.WithMetaUpdateMode(ctx, syncpkg.MetaUpdateDelete)
+		return b.upd.UpdateMetaExtra(ctx, userRelKey(b.rel), map[string]any{extraTagsKey: nil})
 	}
-	if upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta); ok && upd != nil {
-		err := upd.UpdateMetaTags(context.Background(), owner, tnt.Root(), userRelKey(rel), tags)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, ErrMetaUnavailable) {
-			return err // 真失败（损坏/配额/IO）：不回落，避免"一半在 meta 一半在文件"
-		}
-		// 本地卷 meta 缺失：外部卷分支也走不到（loc.Tenant != nil）⇒ 直接回落独立文件。
-		return saveTagsToStore(tnt, rel, tags)
-	}
-	// 外部卷：写该卷自己的 meta（原子 tmp→rename + Validate）。
-	if store, isExt := s.metaStoreFor(owner, rel); isExt {
-		if xerr := s.writeExternalMetaTags(context.Background(), store, rel, tags); xerr == nil {
-			return nil
-		}
-		// 外部卷 meta 不可用（未生成/损坏）⇒ 回落独立 `.tags`（功能不丢）。
-	}
-	return saveTagsToStore(tnt, rel, tags)
+	return b.upd.UpdateMetaExtra(ctx, userRelKey(b.rel), map[string]any{extraTagsKey: tags})
 }
 
-// metaStoreFor 返回该文件 meta 的读写存储——**仅外部卷**（本地卷返回 nil，由
-// `MetaTagsUpdater` 走 `*storage.Root` 通道并做 meta 桶配额记账）。
-//
-// 为什么需要：打标要访问**文件所在卷**的存储；外部卷没有 `*storage.Root`，只能经卷后端
-// FS（`VolumeSet` 的可选能力 `ExternalFSProvider`）。
-func (s *Service) metaStoreFor(owner, rel string) (metastore.Store, bool) {
-	loc, found := s.locateForRead(owner, userRelKey(rel), "")
-	if !found || loc.Tenant != nil || loc.VolumeName == "" {
-		return nil, false // 本地卷 / 未命中 ⇒ 走既有路径
-	}
-	p, ok := AssertExternalFS(s.rt.volSet())
-	if !ok {
-		return nil, false
-	}
-	fs := p.ExternalFS(loc.VolumeName)
-	if fs == nil {
-		return nil, false
-	}
-	return metastore.NewFSStoreRaw(fs), true
+// localMetaTags 用本地卷 meta 桶（`FileMeta.Tags`），带配额记账；meta 缺失时回落 `.tags`。
+type localMetaTags struct {
+	upd      MetaTagsUpdater
+	policy   FileMetaPolicy
+	root     *storage.Root
+	owner    string
+	rel      string
+	fallback fileTags
 }
 
-// readExternalMetaTags / writeExternalMetaTags 在外部卷的 meta 上做「读-改-写」。
-//
-// 原子性：`metastore` 的 Write 是 tmp→rename 覆盖；写入前 `meta.Validate` 自检
-// ⇒ 中断绝不破坏既有 meta（与 #1570 的写入通道同口径）。
-func (s *Service) readExternalMetaTags(ctx context.Context, store metastore.Store, rel string) ([]string, error) {
-	raw, err := store.Read(ctx, meta.MetaPath(userRelKey(rel)))
+func (b localMetaTags) load(ctx context.Context) []string {
+	// 读走 FileMetaPolicy.ReadMetaRaw（与写通道同一 policy，避免第二条读路径）。
+	if p := b.policy; p != nil {
+		if raw, err := p.ReadMetaRaw(ctx, b.root, meta.MetaPath(userRelKey(b.rel))); err == nil {
+			if fm, uerr := meta.Unmarshal(raw); uerr == nil && len(fm.Tags) > 0 {
+				return fm.Tags
+			}
+		}
+	}
+	return b.fallback.load(ctx)
+}
+
+func (b localMetaTags) store(ctx context.Context, tags []string) error {
+	err := b.upd.UpdateMetaTags(ctx, b.owner, b.root, userRelKey(b.rel), tags)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, ErrMetaUnavailable) {
+		return err // 真失败：不回落，避免"一半在 meta 一半在文件"
+	}
+	return b.fallback.store(ctx, tags)
+}
+
+// fsMetaTags 用通用逻辑：在外部卷上写 `.meta`（原子 tmp→rename + Validate）。
+type fsMetaTags struct {
+	st  metastore.Store
+	rel string
+}
+
+func (b fsMetaTags) load(ctx context.Context) []string {
+	raw, err := b.st.Read(ctx, meta.MetaPath(userRelKey(b.rel)))
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	fm, uerr := meta.Unmarshal(raw)
 	if uerr != nil {
-		return nil, uerr
+		return nil
 	}
-	return fm.Tags, nil
+	return fm.Tags
 }
 
-func (s *Service) writeExternalMetaTags(ctx context.Context, store metastore.Store, rel string, tags []string) error {
-	mrel := meta.MetaPath(userRelKey(rel))
-	raw, err := store.Read(ctx, mrel)
+func (b fsMetaTags) store(ctx context.Context, tags []string) error {
+	mrel := meta.MetaPath(userRelKey(b.rel))
+	raw, err := b.st.Read(ctx, mrel)
 	if err != nil {
-		return err
+		return err // 无基线：不凭空造
 	}
 	fm, uerr := meta.Unmarshal(raw)
 	if uerr != nil {
@@ -226,8 +248,65 @@ func (s *Service) writeExternalMetaTags(ctx context.Context, store metastore.Sto
 	if merr != nil {
 		return merr
 	}
-	return store.Write(ctx, mrel, data)
+	return b.st.Write(ctx, mrel, data)
 }
+
+// fileTags 是兜底：本地默认卷的 `.tags` 文件（只读卷等无 meta 通道时）。
+type fileTags struct {
+	tnt *storage.Tenant
+	rel string
+}
+
+func (b fileTags) load(ctx context.Context) []string { return loadTagsFromStore(b.tnt, b.rel) }
+
+func (b fileTags) store(ctx context.Context, tags []string) error {
+	return saveTagsToStore(b.tnt, b.rel, tags)
+}
+
+// tagsFor 读取某文件的标签（**生产路径唯一入口**）。
+func (s *Service) tagsFor(owner string, tnt *storage.Tenant, rel string) []string {
+	if tnt == nil || tnt.Root() == nil {
+		return nil
+	}
+	return s.tagBackendFor(owner, tnt, rel).load(context.Background())
+}
+
+// setTagsFor 写入某文件的标签（**生产路径唯一入口**）。
+func (s *Service) setTagsFor(owner string, tnt *storage.Tenant, rel string, tags []string) error {
+	if tnt == nil || tnt.Root() == nil {
+		return errors.New("标签存储路径派生失败")
+	}
+	return s.tagBackendFor(owner, tnt, rel).store(context.Background(), tags)
+}
+
+// metaAssertProvider 断言 FS 是否提供卷原生 meta 读取（secretdata / trusted 等）。
+func metaAssertProvider(fs syncpkg.FS) (meta.Provider, bool) {
+	p, ok := fs.(meta.Provider)
+	return p, ok
+}
+
+// extraTagsOf 从 Extra map 读 tags（JSON 反序列化后是 []any；容忍 []string）。
+func extraTagsOf(extra map[string]any) []string {
+	if extra == nil {
+		return nil
+	}
+	switch v := extra[extraTagsKey].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// extraTagsKey 是「原生 meta Extra」里承载标签的键（secretdata / trusted 等自带 meta 的卷）。
+const extraTagsKey = "tags"
 
 // userRelKey 把纯用户 rel 转成 meta 键空间（含 `user/` 前缀）。
 func userRelKey(rel string) string {
@@ -235,22 +314,6 @@ func userRelKey(rel string) string {
 		return rel
 	}
 	return "user/" + rel
-}
-
-// readMetaTags 从 meta sidecar 读 Tags（policy 未装配 / meta 缺失 ⇒ 错误）。
-func readMetaTags(p FileMetaPolicy, tnt *storage.Tenant, rel string) ([]string, error) {
-	if p == nil || tnt == nil || tnt.Root() == nil {
-		return nil, ErrMetaUnavailable
-	}
-	raw, err := p.ReadMetaRaw(context.Background(), tnt.Root(), meta.MetaPath(userRelKey(rel)))
-	if err != nil {
-		return nil, err
-	}
-	fm, uerr := meta.Unmarshal(raw)
-	if uerr != nil {
-		return nil, uerr
-	}
-	return fm.Tags, nil
 }
 
 // loadTagsFromStore 读取某文件的标签（缺失/损坏 → nil，与「未打标」同语义）。

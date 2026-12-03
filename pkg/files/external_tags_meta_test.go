@@ -9,6 +9,7 @@ package files
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -23,7 +24,6 @@ import (
 func TestExternalMetaTags_RoundTrip(t *testing.T) {
 	t.Parallel()
 	store := metastore.NewFSStoreRaw(syncpkg.NewLocalFS(t.TempDir(), nil))
-	s := &Service{}
 	ctx := context.Background()
 
 	sum := sha256Hex([]byte("payload"))
@@ -36,15 +36,12 @@ func TestExternalMetaTags_RoundTrip(t *testing.T) {
 		t.Fatalf("预置 meta: %v", werr)
 	}
 
-	// 写标签。
-	if err := s.writeExternalMetaTags(ctx, store, "a.txt", []string{"remote", "hot"}); err != nil {
-		t.Fatalf("writeExternalMetaTags: %v", err)
+	// 走统一后端 fsMetaTags（裸外部卷的通用逻辑）。
+	b := fsMetaTags{st: store, rel: "a.txt"}
+	if err := b.store(ctx, []string{"remote", "hot"}); err != nil {
+		t.Fatalf("fsMetaTags.store: %v", err)
 	}
-	// 读回。
-	got, rerr := s.readExternalMetaTags(ctx, store, "a.txt")
-	if rerr != nil {
-		t.Fatalf("readExternalMetaTags: %v", rerr)
-	}
+	got := b.load(ctx)
 	if len(got) != 2 || got[0] != "remote" || got[1] != "hot" {
 		t.Fatalf("Tags = %v, want [remote hot]", got)
 	}
@@ -66,13 +63,13 @@ func TestExternalMetaTags_RoundTrip(t *testing.T) {
 func TestExternalMetaTags_MissingMetaIsError(t *testing.T) {
 	t.Parallel()
 	store := metastore.NewFSStoreRaw(syncpkg.NewLocalFS(t.TempDir(), nil))
-	s := &Service{}
 	ctx := context.Background()
 
-	if _, err := s.readExternalMetaTags(ctx, store, "nope.txt"); !errors.Is(err, metastore.ErrNotExist) {
-		t.Fatalf("缺 meta 应返回 ErrNotExist, got %v", err)
+	nb := fsMetaTags{st: store, rel: "nope.txt"}
+	if got := nb.load(ctx); len(got) != 0 {
+		t.Fatalf("缺 meta 读应为空, got %v", got)
 	}
-	if err := s.writeExternalMetaTags(ctx, store, "nope.txt", []string{"x"}); !errors.Is(err, metastore.ErrNotExist) {
+	if err := nb.store(ctx, []string{"x"}); !errors.Is(err, metastore.ErrNotExist) {
 		t.Fatalf("缺 meta 写入应返回 ErrNotExist（拒绝凭空造）, got %v", err)
 	}
 }
@@ -98,3 +95,58 @@ func (noExternalFSVolumeSet) ByName(string) (volume.Volume, bool) { return volum
 func (noExternalFSVolumeSet) Root(string) *storage.Root           { return nil }
 func (noExternalFSVolumeSet) HasLocalRoot(string) bool            { return false }
 func (noExternalFSVolumeSet) Pool(string) *quota.Pool             { return nil }
+
+// fakeNative 模拟「卷自带原生 meta」（secretdata/trusted 形态）。
+type fakeNative struct{ extra map[string]any }
+
+func (f *fakeNative) FileMeta(context.Context, string) (*meta.FileMeta, error) {
+	return &meta.FileMeta{Extra: f.extra}, nil
+}
+
+func (f *fakeNative) UpdateMetaExtra(ctx context.Context, _ string, kv map[string]any) error {
+	if f.extra == nil {
+		f.extra = map[string]any{}
+	}
+	if syncpkg.MetaUpdateModeFrom(ctx) == syncpkg.MetaUpdateDelete {
+		for k := range kv {
+			delete(f.extra, k)
+		}
+		return nil
+	}
+	maps.Copy(f.extra, kv)
+	return nil
+}
+
+// TestNativeMetaTags_TagsLiveInVolumeMeta 卷自带原生 meta ⇒ 标签进 `Extra["tags"]`，
+// **不产生额外 `.meta` 文件**（用户裁定 2026-12）。
+func TestNativeMetaTags_TagsLiveInVolumeMeta(t *testing.T) {
+	t.Parallel()
+	nv := &fakeNative{}
+	b := nativeMetaTags{prov: nv, upd: nv, rel: "testdata/x.bin"}
+	ctx := context.Background()
+
+	if got := b.load(ctx); len(got) != 0 {
+		t.Fatalf("初始应为空, got %v", got)
+	}
+	if err := b.store(ctx, []string{"t1", "t2"}); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	// 落点必须是卷原生 meta 的 Extra["tags"]。
+	raw, ok := nv.extra["tags"]
+	if !ok {
+		t.Fatalf("应写入原生 meta 的 Extra[tags], got %v", nv.extra)
+	}
+	if tags, isSlice := raw.([]string); !isSlice || len(tags) != 2 {
+		t.Fatalf("Extra[tags] = %v", raw)
+	}
+	if got := b.load(ctx); len(got) != 2 || got[0] != "t1" {
+		t.Fatalf("读回 = %v, want [t1 t2]", got)
+	}
+	// 清空 ⇒ 删除该键（Extra 不留空数组）。
+	if err := b.store(ctx, nil); err != nil {
+		t.Fatalf("清空: %v", err)
+	}
+	if _, still := nv.extra["tags"]; still {
+		t.Fatalf("清空后应删键, got %v", nv.extra)
+	}
+}
