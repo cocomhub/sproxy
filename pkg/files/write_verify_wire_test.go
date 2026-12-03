@@ -19,6 +19,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -99,5 +101,35 @@ func TestWriteTargetExternalSettle_VerifyMismatchFailsAndRemoves(t *testing.T) {
 		}, route, bytes.NewReader(payload))
 	if err == nil {
 		t.Fatal("目标内容与期望不符 ⇒ 必须失败（否则坏数据被交付）")
+	}
+}
+
+// TestAttemptExternalTransfer_VerifyMismatchFailsAndRemoves 分块上传 → 外部卷：写完必须
+// **校验目标内容**（此前只比大小）。内容被静默篡改 ⇒ 删目标 + 失败。
+func TestAttemptExternalTransfer_VerifyMismatchFailsAndRemoves(t *testing.T) {
+	t.Parallel()
+	payload := []byte("chunked-external-verify")
+	sum := sha256.Sum256(payload)
+	staging := filepath.Join(t.TempDir(), "staging.bin")
+	if err := os.WriteFile(staging, payload, 0o600); err != nil {
+		t.Fatalf("写 staging: %v", err)
+	}
+	// sink 的 MetaFS 报「正确摘要」，但 OpenRead 返回被篡改内容 ⇒ 必 mismatch。
+	fs := &corruptFS{meta: &meta.FileMeta{
+		Version: 1, ChunkSize: int64(len(payload)), Size: int64(len(payload)),
+		TotalSHA256: hex.EncodeToString(sum[:]),
+		Chunks:      []meta.ChunkMeta{{Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}},
+	}}
+	// statSize 必须等于 TotalSize：否则会先被「写后大小复核」拦下，掩盖内容校验的判据。
+	sink := &corruptingSink{metaCaptureSink: &metaCaptureSink{statSize: int64(len(payload))}, fs: fs}
+	session := &ChunkedUploadSession{
+		UploadID: "u1", Filename: "a.bin",
+		TotalSize:    int64(len(payload)),
+		FileChecksum: hex.EncodeToString(sum[:]),
+	}
+	svc := newDirsEnv(t).svc
+	err := svc.attemptExternalTransfer(context.Background(), session, "user/a.bin", staging, sink)
+	if err == nil {
+		t.Fatal("目标内容与声明 checksum 不符 ⇒ 必须失败（否则坏数据被交付）")
 	}
 }

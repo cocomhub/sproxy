@@ -464,6 +464,15 @@ func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedU
 		_ = sink.Remove(ctx, rel)
 		return fmt.Errorf("写后大小复核失败：want=%d got=%d exists=%v err=%v", session.TotalSize, sz, exists, serr)
 	}
+	// **写后内容校验**（2026-12-03，与单次上传同一收口）：此前这里只比**大小**，而
+	// 「staging 已校验」只证明**送出去的字**对，不证明**存下来的字节**对（后端静默损坏/截断
+	// 补齐）。有低成本能力（baidupcs md5/block_list、可信卷 sidecar）时校验目标内容；
+	// 不符 ⇒ 删目标 + 失败（重试预算内重传）。无能力/超限 ⇒ 按未校验放行（不计失败）。
+	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(sink), rel, session.FileChecksum,
+		session.TotalSize, s.rt.logger()); verr != nil {
+		_ = sink.Remove(ctx, rel)
+		return fmt.Errorf("写后内容校验失败: %w", verr)
+	}
 	return nil
 }
 
