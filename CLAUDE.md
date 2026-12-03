@@ -6,6 +6,13 @@
 
 > 上级目录 `../CLAUDE.md` 与 `../AGENTS.md` 为工作区通用指南（中文回复、UTF-8 无 BOM、SPDX 许可证头、最小改动等），全部适用于本子项目；以下内容仅补充 sproxy 专属要点，与上级冲突时以本文件为准。
 
+本文件是 sproxy 子项目的 **AI 上下文权威源**（面向所有编码代理：Codex / Claude Code / 其它）。
+
+> **权威源约定**：`AGENTS.md` 是唯一权威；`CLAUDE.md` 是其**同步副本**（仅因工具约定文件名而存在）。
+> **修改本文件后必须同步 `CLAUDE.md`**（两者内容应保持一致，避免分叉后代理读到不同规则）。
+
+> 上级目录 `../AGENTS.md` 与 `../CLAUDE.md` 为工作区通用指南（中文回复、UTF-8 无 BOM、SPDX 许可证头、最小改动等），全部适用于本子项目；以下内容仅补充 sproxy 专属要点，与上级冲突时以本文件为准。
+
 ## 依赖策略
 
 - **Go 标准库优先**：功能可用标准库实现时优先使用标准库。
@@ -15,6 +22,18 @@
 `github.com/cocomhub/sproxy` 是一个**轻量文件上传/下载/删除服务 + 加密隧道**，附带 `sclient` 客户端二进制。Go 1.27，依赖（新增）`github.com/spf13/cobra`、`github.com/spf13/viper`、`github.com/adrg/xdg` + `gopkg.in/yaml.v3` + `golang.org/x/sys` + `golang.org/x/crypto`。
 
 > 历史：早期版本曾包含 `/{host}/{filepath...}` HTTPS 透明转发与 `/bandwidth` 端点，已于重构移除，定位收敛为文件服务 + 隧道。
+
+## 前端（v2）能力矩阵
+
+> **`web/static/v2/` 有独立的能力表**：`docs/webui-capabilities.md`（同构于下文的后端能力矩阵）。
+> 改动 Web UI 前**先查那张表**：最新请求胜出（`latest.js`）/ 防重复提交（`inflight.js`）/
+> 数量三态（`count.js`）/ 空态门控（`dom.emptyGate`）/ 错误文案（`error-text.js`）/
+> 中英切换（`i18n.js`）/ 模态与焦点陷阱（`confirm.js` + `focus-trap.auto()`）/
+> 分页（`paging.js`）/ 轮询门控（`poll-gate.js`）等**都已有唯一实现**。
+>
+> 纪律同上：**缺能力就扩展那张表里的模块**（+ 补门禁），**不要在视图里另造一份**。
+> 已有门禁强制：`latest-usage-gate` / `i18n-coverage` / `css-class-gate` /
+> `error-impl-single` / `util-layer`（`make web-test` 全跑）。
 
 ## 能力矩阵与收敛原则（**写代码前先查表**）
 
@@ -71,7 +90,6 @@
 | 通知中心（规则路由/去抖/重试/渠道/feed 渲染） | `pkg/server/notify` | `NotifyCenter.Dispatch` / `NewFromConfig` / `History` | **server 作用域**；只接受 `notify.Event`（装配层在 RecordAudit 做字段映射） |
 | 真实存储审查（逻辑 ↔ 物理落点） | `pkg/volume` + 各卷实现 | `StorageInspector`（`Trace` / `Explain`）+ `TreeInspector`（`TraceTree` 递归树）+ `AssertStorageInspector` | **布局事实只由卷提供**；只解 meta 不读内容、只读不修复；未实现 ⇒ 501/明确报错（**禁止空结果**） |
 | 服务端配置 schema / 校验 / 默认值 | `pkg/server/config` | `Config` / `Default` / `SetDefaults` / `Validate` / `LoadFromProvider` | **server 作用域**（仅 sproxy 服务端）；`pkg/server/config_alias.go` 是迁移期兼容层（新代码直接 import 本包） |
-| 分块规则引擎（路径正则 + 体积 → 整文件单块） | `pkg/cryptox/shardseal/policy` | `Rule`/`Policy`/`Compiled`、`Compile`、`Resolve`、`HardMaxSingleBytes` | **服务端+客户端通用**；`Compile` 是校验与预编译**唯一实现**（静态配置/运行期写入/装配载入共用），写路径只做 `MatchString`。卷维度接入在 `pkg/volume/secretdata`（`blockletPolicyFor` 前缀规则选型）；HTTP 面经 `registry.SettingsProvider/Writer`（通用「卷设置分区」容器，后续卷型新增配置不改路由/前端） |
 | 凭据存储与主密钥解析 | `pkg/server/credentials` | `BootstrapServerCredentials` / `ResolveCredentialMasterKey` / `BestCredential` / `BestFirstCredential` | **server 作用域**；边界＝**快照 store（StateStore 后端/双读单写/静态加密包装）+ 主密钥与 Vault token 来源解析 + Ring 凭据选取**。启动编排（`bootstrapCredentials`/`SelfCredential`/凭据轮换循环）仍留装配层；不反向依赖 `pkg/server`（R6） |
 | 远程卷本地内容缓存（缓存池 + 写穿 + local_only 补传 + staging provider） | `pkg/volume/cache` | `Open`/`Pool`、`NewCachedFS`、`PurgePrefix`、`RecoverManager`、`NewStagingProvider`、`Pool.StartVerify` | **Global 能力包（无服务端依赖；当前由服务端装配消费，sclient/sproxy-mcp 尚未导入；作用域例外的显式理由：池/窗口/条目内存状态与 `pkg/sync` 的 FS 装饰器契约紧耦合，且不含任何服务端装配态，故留在 `pkg/` 而非 `pkg/server/`）**；池 = 多块本地目录 + 水位/LRU/状态快照（`<storage_root>/meta/cache/<pool>.json`，非 WAL）；`CachedFS` 是 `sync.FS` 装饰器，装配点在 `capacity.WrapStorageVolume` **内部**（`SetFSDecorator`），4 个卷入口零改动继承；缓存只加速内容（list/元数据缓存仍归 `pkg/volumestate`，R40）；故障 fail-open，`local_only` 永不淘汰、只能补传或 force purge。配置/API/迁移见 `docs/config.md`、`docs/api.md`、`docs/secret-volume.md` §3.11 |
 

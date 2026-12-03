@@ -17,6 +17,18 @@
 
 > 历史：早期版本曾包含 `/{host}/{filepath...}` HTTPS 透明转发与 `/bandwidth` 端点，已于重构移除，定位收敛为文件服务 + 隧道。
 
+## 前端（v2）能力矩阵
+
+> **`web/static/v2/` 有独立的能力表**：`docs/webui-capabilities.md`（同构于下文的后端能力矩阵）。
+> 改动 Web UI 前**先查那张表**：最新请求胜出（`latest.js`）/ 防重复提交（`inflight.js`）/
+> 数量三态（`count.js`）/ 空态门控（`dom.emptyGate`）/ 错误文案（`error-text.js`）/
+> 中英切换（`i18n.js`）/ 模态与焦点陷阱（`confirm.js` + `focus-trap.auto()`）/
+> 分页（`paging.js`）/ 轮询门控（`poll-gate.js`）等**都已有唯一实现**。
+>
+> 纪律同上：**缺能力就扩展那张表里的模块**（+ 补门禁），**不要在视图里另造一份**。
+> 已有门禁强制：`latest-usage-gate` / `i18n-coverage` / `css-class-gate` /
+> `error-impl-single` / `util-layer`（`make web-test` 全跑）。
+
 ## 能力矩阵与收敛原则（**写代码前先查表**）
 
 > 目标：**不要重复实现已有能力**。新增需求先查本表；表里没有、但形态相近的，在**既有能力包**
