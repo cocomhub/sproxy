@@ -1135,6 +1135,23 @@ Windows 上 `os.ReadDir` 会对每个目录项做一次 stat；Linux 的 `getden
 ⇒ **「缓存」能拿到的只有 ~2.3s（sensor cache）+ ~5.4s（排除误纳入的 Python）**，
 合计 ~8s / 170s ≈ **5%**。其余 90% 是**服务端分析**与**真实扫描**，本地缓存不了。
 
+#### ★ 17.1b 一个差点误报的对比（方法教训）
+
+改完后 PR 的 Sonar 从 170s 掉到 **87s**（`Scan` 121s → 52s，`Analysis total` 112s → 43s），
+看数字像省了 83s——**但这是 PR-vs-master 的口径差，不是本次改动的功劳**：
+
+| 口径 | `Scan` 耗时 |
+| --- | --- |
+| master push（全量分析） | 121s |
+| **本 PR** | 52s |
+| 其它 PR（同期对照） | 40s / 63s / 94s |
+
+PR 分析是**增量**的：日志明确写 `Sensor EnterpriseTextAndSecretsSensor is restricted to changed files only`、
+`No UCFGs have been included for analysis.` ⇒ Go/JS 的安全分析在 PR 上几乎是空的。
+**要验证「排除 Python」的效果，必须比 master 对 master**（master 全量分析时 Python 三件套 5.4s 才出现）。
+
+⇒ 纪律：**跨 PR/master 比较前先确认口径一致**（是否全量/是否增量/是否 coverage 插桩）。
+
 ### 17.2 顺手省掉 5.4s：Sonar 在给 2 个开发辅助脚本起整套 Python 分析器
 
 `sonar.exclusions` 之前没排除 `*.py`，于是 `docs/designs/mockups/` 下 **2 个**辅助脚本让 Sonar 起了

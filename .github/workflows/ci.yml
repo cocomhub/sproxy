@@ -635,8 +635,12 @@ jobs:
       #   ① 本步缓存的 sensor cache（每次从服务端下载 11 MB ≈ 2.3s）；
       #   ② scanner CLI 本身（由 sonarsource/sonarqube-scan-action 自行下载，不归我们管）。
       # 所以这个缓存只省 ~2s，属于「顺手做掉」而非主要手段。
-      - name: Cache sonar-scanner sensor cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # restore 在这一步、**save 在 Scan 之后**：与 gobuild 同一策略（PR 只读不写，
+      # 否则每个 PR 都会新增一份条目、把 10GB 配额顶满 —— 首次实现用 actions/cache
+      # 默认行为是「任何 run 都保存」，实测 post-cache 步就花了 3s，已改为单向 restore）。
+      - name: Restore sonar-scanner sensor cache
+        id: sonarcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.sonar/cache
           key: sonar-cache-${{ runner.os }}-${{ github.sha }}
@@ -678,6 +682,15 @@ jobs:
         uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      # 保存 sensor cache：只有 master 保存（PR 只读），失败不影响 job。
+      - name: Save sonar-scanner sensor cache
+        if: success() && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.sonar/cache
+          key: sonar-cache-${{ runner.os }}-${{ github.sha }}
 
       # 质量门禁：扫描后等待 SonarCloud 的 New Code gate 结果（sonarqube-scan-action
       # 本身不等待 gate，必须走独立 quality-gate-action 回流 report-task.txt）。
