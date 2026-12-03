@@ -402,8 +402,14 @@ jobs:
         run: make prepare
       # 子 module 测试 + 覆盖（SKIP_ROOT_COVER：根覆盖由 test job 的 vault 版产出）：
       # 产出 build/coverage/<slug>.out 供 Sonar 聚合读取。
+      #
+      # SUBMODULE_JOBS=6（2026-12-03 第八轮）：本 job 的 20 个模块耗时极不均衡（cmd/sproxy 94s、
+      # cmd/sclient 35s、其余 11–23s），3 路并发时 wall 由「最长模块 + 尾部排队」决定。
+      # 真 4 核（affinity 4 核 + -race + coverprofile，CI 同形）严格交替 A/B 3 轮：
+      # 3 路中位 116.9s → 6 路 110.3s（-5.6%，逐对 -9.9%/-2.1%/-4.7%）；8 路反而回升（106.8s
+      # 但方差更大）⇒ 取 6。这 20 个模块是**独立 go module 进程**，等待型为主，超订阅比欠订阅好。
       - name: go test all sub-modules (race, coverage)
-        run: S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true
+        run: S3_ENDPOINT=127.0.0.1:9000 make test-cover-all SKIP_ROOT_COVER=true SUBMODULE_JOBS=6
       # 发布脚本门禁：tag-release.sh 的计划/SKIP/同源/安全默认由纯 bash 夹具钉住
       # （临时 git 仓库，不触碰本仓库）。挂在**必检**的 test-submodules job 内。
       - name: tag-release script tests

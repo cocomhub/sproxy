@@ -6,11 +6,11 @@
 #
 # 登记项若已改用 mock、或函数已删除，门禁会要求删除对应行（防登记表变垃圾桶）。
 # 背景与实测数据：docs/testing/ci-hotspot-analysis.md（该包 -race 205s 里 115 CPU-秒 = 4429 次 scrypt）
-secretdata_test.go	TestNewFS_AlgorithmResolutionFailFast	断言「未指定 Algorithm 时解析到生产收敛档」（AlgoVersion=5/convergent）——必须用真实默认值
-deterministic_parity_test.go	newParityVolume	确定性/一致性家族的**共享建卷夹具**：GoldenTree / RestartParity / TwoVolumesSameSecret / SameNameDifferentParents / SameContentDifferentPaths / OperationSequenceParity 全部经它建卷，必须与生产同档才能比对密文
-deterministic_parity_test.go	TestDeterministic_BackendIndependent	不同底层后端下密文一致（真实 KDF 档下比对）
-deterministic_parity_test.go	TestDeterministic_ErasureParity	erasure 模式下密文一致（真实 KDF 档下比对）
-deterministic_parity_test.go	TestDeterministic_DedupPoolParity	去重池密文一致性（真实 KDF 档下比对）
-meta_deferred_verify_perf_test.go	writeOneFileWithChunks	可见性延迟 perf 用例的共享写夹具：断言的是**真实写入耗时特征**（含真实 KDF）
-meta_deferred_verify_perf_test.go	writeOneFile	同上（简化版写夹具）
-verify_quick_timeout_test.go	writeOneFileRec	可见性快速超时用例的共享写夹具：断言依赖真实派生耗时下的窗口行为
+pkg/volume/secretdata/secretdata_test.go	TestNewFS_AlgorithmResolutionFailFast	断言「未指定 Algorithm 时解析到生产收敛档」（AlgoVersion=5/convergent）——必须用真实默认值
+pkg/volume/secretdata/deterministic_parity_test.go	newParityVolume	确定性/一致性家族的**共享建卷夹具**：GoldenTree / RestartParity / TwoVolumesSameSecret / SameNameDifferentParents / SameContentDifferentPaths / OperationSequenceParity 全部经它建卷，必须与生产同档才能比对密文
+pkg/volume/secretdata/deterministic_parity_test.go	TestDeterministic_BackendIndependent	不同底层后端下密文一致（真实 KDF 档下比对）
+pkg/volume/secretdata/deterministic_parity_test.go	TestDeterministic_ErasureParity	erasure 模式下密文一致（真实 KDF 档下比对）
+pkg/volume/secretdata/deterministic_parity_test.go	TestDeterministic_DedupPoolParity	去重池密文一致性（真实 KDF 档下比对）
+pkg/volume/secretdata/meta_deferred_verify_perf_test.go	writeOneFileWithChunks	可见性延迟 perf 用例的共享写夹具：断言的是**真实写入耗时特征**（含真实 KDF）
+pkg/volume/secretdata/meta_deferred_verify_perf_test.go	writeOneFile	同上（简化版写夹具）
+pkg/volume/secretdata/verify_quick_timeout_test.go	writeOneFileRec	可见性快速超时用例的共享写夹具：断言依赖真实派生耗时下的窗口行为
