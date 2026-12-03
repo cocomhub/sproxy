@@ -303,28 +303,60 @@
 
       <section class="panel" data-panel="console" aria-labelledby="v2-title">
         <div class="console">
-          <nav class="cs-nav" aria-label="控制台分区">
-            <button type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page">概览</button>
-            <button type="button" data-cs="tasks" data-i18n="cs.tasks">云端任务</button>
-            <button type="button" data-cs="issues" data-i18n="cs.issues">待处理事项</button>
-            <button type="button" data-cs="audit" data-i18n="cs.audit">审计</button>
-            <button type="button" data-cs="volumes" data-i18n="cs.volumes">卷</button>
-            <button type="button" data-cs="cache" data-i18n="cs.cache">缓存池</button>
-            <button type="button" data-cs="config" data-i18n="cs.config">配置</button>
-            <button type="button" data-cs="notify" data-i18n="cs.notify">通知</button>
-            <button type="button" data-cs="verify" data-i18n="cs.verify">巡检</button>
-            <button type="button" data-cs="access" data-i18n="cs.access">接入</button>
-            <button type="button" data-cs="mesh" data-i18n="cs.mesh">Mesh</button>
-            <button type="button" data-cs="hub" data-i18n="cs.hub">Hub</button>
-            <button type="button" data-cs="shares" data-i18n="cs.shares">分享</button>
-          </nav>
+          <!-- 分区栏（**默认折叠**）：此前是 190px 常驻左栏，把表格可用宽度吃掉 204px
+               （16 列以上的横表被压到需要横向滚动）。现在收成一行按钮，展开时以**覆盖层**
+               出现 ⇒ 内容始终占满宽度，且不产生布局跳动。
+               分区按「总览 / 业务 / 存储 / 健康 / 网络 / 设置」分组（13 项平铺时难以扫读）。 -->
+          <div class="cs-bar">
+            <button class="btn btn-ghost cs-toggle" id="v2-cs-nav-toggle" type="button"
+              aria-expanded="false" aria-controls="v2-cs-nav" aria-haspopup="true">
+              <span aria-hidden="true">☰</span>
+              <span data-i18n="cs.sections">分区</span>
+              <span class="cs-cur" id="v2-cs-cur">概览</span>
+              <span class="cs-caret" aria-hidden="true">▾</span>
+            </button>
+            <span class="hint muted" data-i18n="cs.grouped">按功能分组</span>
+            <nav class="cs-nav" id="v2-cs-nav" aria-label="控制台分区" hidden>
+            <div class="cs-grp" data-cs-group="overview">
+              <div class="cs-grp-h" data-i18n="csg.overview">总览</div>
+              <button type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page">概览</button>
+            </div>
+            <div class="cs-grp" data-cs-group="business">
+              <div class="cs-grp-h" data-i18n="csg.business">业务</div>
+              <button type="button" data-cs="tasks" data-i18n="cs.tasks">云端任务</button>
+              <button type="button" data-cs="shares" data-i18n="cs.shares">分享链接</button>
+            </div>
+            <div class="cs-grp" data-cs-group="storage">
+              <div class="cs-grp-h" data-i18n="csg.storage">存储</div>
+              <button type="button" data-cs="volumes" data-i18n="cs.volumes">卷</button>
+              <button type="button" data-cs="cache" data-i18n="cs.cache">缓存池</button>
+            </div>
+            <div class="cs-grp" data-cs-group="health">
+              <div class="cs-grp-h" data-i18n="csg.health">健康</div>
+              <button type="button" data-cs="issues" data-i18n="cs.issues">待处理事项</button>
+              <button type="button" data-cs="verify" data-i18n="cs.verify">巡检</button>
+              <button type="button" data-cs="audit" data-i18n="cs.audit">审计</button>
+            </div>
+            <div class="cs-grp" data-cs-group="network">
+              <div class="cs-grp-h" data-i18n="csg.network">网络</div>
+              <button type="button" data-cs="mesh" data-i18n="cs.mesh">Mesh</button>
+              <button type="button" data-cs="hub" data-i18n="cs.hub">Hub</button>
+            </div>
+            <div class="cs-grp" data-cs-group="settings">
+              <div class="cs-grp-h" data-i18n="csg.settings">设置</div>
+              <button type="button" data-cs="config" data-i18n="cs.config">配置</button>
+              <button type="button" data-cs="notify" data-i18n="cs.notify">通知</button>
+              <button type="button" data-cs="access" data-i18n="cs.access">接入</button>
+            </div>
+            </nav>
+          </div>
           <div class="cs-body">
+            <div data-cspane="overview">
             <div class="toolbar" style="margin-bottom:12px">
               <b>概览</b><span class="hint muted" title="数据来自 /api/stats 与各分区接口的只读聚合">系统当前状态一览</span>
               <span style="flex:1"></span>
               <button class="btn" id="v2-cs-refresh" type="button">刷新</button>
             </div>
-            <div data-cspane="overview">
             <div id="v2-cs-state" class="banner" hidden role="status"></div>
             <!-- 「下一步」：空数据集上概览此前是 0 个可操作入口（体验审计实测）。
                  按当前状态动态给出至多 3 条可执行建议（纯函数在 overview-next.js）。 -->
@@ -1166,6 +1198,7 @@
 <script src="transfer.js"></script>
 <script src="overview-next.js"></script>
 <script src="issue-actions.js"></script>
+<script src="console-nav.js"></script>
 <script src="console.js"></script>
 <script src="preview.js"></script>
 <script src="i18n.js"></script>

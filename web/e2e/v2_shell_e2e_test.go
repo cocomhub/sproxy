@@ -988,7 +988,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("控制台概览既无 KPI 也无提示: %v", err)
 	}
 	// 控制台分区：云端任务 / 待处理事项（复用同一数据源，允许为空或未装配提示）。
-	if err := page.Locator("[data-cs=tasks]").Click(); err != nil {
+	if err := consoleSectionClick(page, "tasks"); err != nil {
 		t.Fatalf("切换云端任务分区: %v", err)
 	}
 	if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -1112,7 +1112,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-cs-tasks-q").Fill(""); err != nil {
 		t.Fatalf("清空任务筛选: %v", err)
 	}
-	if err := page.Locator("[data-cs=issues]").Click(); err != nil {
+	if err := consoleSectionClick(page, "issues"); err != nil {
 		t.Fatalf("切换待处理事项分区: %v", err)
 	}
 	if err := waitLoc(page, "[data-cspane=issues]", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -1147,14 +1147,14 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	// 审计分区：过滤条与列表容器可用。
-	if err := page.Locator("[data-cs=audit]").Click(); err != nil {
+	if err := consoleSectionClick(page, "audit"); err != nil {
 		t.Fatalf("切换审计分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-au-apply", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("审计分区未渲染: %v", err)
 	}
 	// 配置分区：日志落盘路径字段可见（运行期可切换，见 PUT /api/config 的 log_file）。
-	if err := page.Locator("[data-cs=config]").Click(); err != nil {
+	if err := consoleSectionClick(page, "config"); err != nil {
 		t.Fatalf("切换配置分区: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -1166,7 +1166,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("配置分区缺日志落盘路径输入框: %v", err)
 	}
 	// 通知分区：真实渠道自检 → 本地 webhook 收到请求 + 页面回显 ok + 历史留痕。
-	if err := page.Locator("[data-cs=notify]").Click(); err != nil {
+	if err := consoleSectionClick(page, "notify"); err != nil {
 		t.Fatalf("切换通知分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-nt-test", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -1185,7 +1185,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	// 巡检分区：真实 POST /api/verify —— 前面已上传 e2e.txt，台账至少 1 项且一致。
-	if err := page.Locator("[data-cs=verify]").Click(); err != nil {
+	if err := consoleSectionClick(page, "verify"); err != nil {
 		t.Fatalf("切换巡检分区: %v", err)
 	}
 	if err := page.Locator("#v2-vf-run").Click(); err != nil {
@@ -1203,7 +1203,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	// 接入分区：凭据清单（admin）或 403 降级提示，二者都须可见。
-	if err := page.Locator("[data-cs=access]").Click(); err != nil {
+	if err := consoleSectionClick(page, "access"); err != nil {
 		t.Fatalf("切换接入分区: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -1212,7 +1212,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("接入分区既无凭据也无提示: %v", err)
 	}
 	// 卷分区：真实 /api/volumes（默认卷可见）+ 单卷刷新（/api/volumes/refresh）。
-	if err := page.Locator("[data-cs=volumes]").Click(); err != nil {
+	if err := consoleSectionClick(page, "volumes"); err != nil {
 		t.Fatalf("切换卷分区: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -1416,7 +1416,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	// Mesh 分区：真实 /api/mesh/status 渲染面状态。
-	if err := page.Locator("[data-cs=mesh]").Click(); err != nil {
+	if err := consoleSectionClick(page, "mesh"); err != nil {
 		t.Fatalf("切换 Mesh 分区: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -1425,7 +1425,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("Mesh 状态未渲染: %v", err)
 	}
 	// Hub 分区：未启用时给出明确提示（测试服务端无 hub）。
-	if err := page.Locator("[data-cs=hub]").Click(); err != nil {
+	if err := consoleSectionClick(page, "hub"); err != nil {
 		t.Fatalf("切换 Hub 分区: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -2175,7 +2175,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if _, err := page.Evaluate("() => { location.hash = '#/console'; }", nil); err != nil {
 		t.Fatalf("回到控制台: %v", err)
 	}
-	if err := page.Locator("[data-cs=tasks]").Click(); err != nil {
+	if err := consoleSectionClick(page, "tasks"); err != nil {
 		t.Fatalf("切换云端任务分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks-import", playwright.WaitForSelectorStateAttached, 8000); err != nil {
@@ -2203,7 +2203,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	// 概览趋势：近 1h 云任务失败数来自真实 /api/cloud/tasks?status=failed。
-	if err := page.Locator("[data-cs=overview]").Click(); err != nil {
+	if err := consoleSectionClick(page, "overview"); err != nil {
 		t.Fatalf("回到概览: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -2617,31 +2617,51 @@ func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
 		t.Fatalf("展开后「删除所选」仍不可见 ⇒ 功能被藏没了: %v", werr)
 	}
 
-	// ④ 控制台 13 个分区在窄屏需横向滚动 ⇒ 必须有"还有内容"的视觉提示（mask 渐隐）。
+	// ④ 控制台分区栏在窄屏同样是**折叠浮层**：展开后必须在视口内、可滚动、
+	//    且 13 项**全部可达**（此前是横滚 + 渐隐提示 —— 治标：用户仍不知道右边还有几项）。
 	if _, cerr2 := page.Goto(baseURL + "/ui/v2/#/console/overview"); cerr2 != nil {
 		t.Fatalf("打开控制台: %v", cerr2)
 	}
-	if nerr := waitLoc(page, ".cs-nav", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
-		t.Fatalf("控制台导航未就绪: %v", nerr)
+	if nerr := waitLoc(page, "#v2-cs-nav-toggle", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
+		t.Fatalf("分区切换按钮未就绪: %v", nerr)
+	}
+	if cerr3 := page.Locator("#v2-cs-nav-toggle").Click(); cerr3 != nil {
+		t.Fatalf("窄屏展开分区栏: %v", cerr3)
+	}
+	if nerr := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); nerr != nil {
+		t.Fatalf("窄屏分区浮层未展开: %v", nerr)
 	}
 	nav, err := page.Evaluate(`() => {
-		const n = document.querySelector('.cs-nav');
-		const cs = getComputedStyle(n);
-		const mask = cs.maskImage || cs.webkitMaskImage || 'none';
-		return JSON.stringify({scrollable: n.scrollWidth > n.clientWidth, masked: mask !== 'none' && mask !== ''});
+		const n = document.querySelector('#v2-cs-nav');
+		const r = n.getBoundingClientRect();
+		return JSON.stringify({
+			items: n.querySelectorAll('[data-cs]').length,
+			overflowX: r.left < -1 || r.right > window.innerWidth + 1,
+			scrollableY: n.scrollHeight > n.clientHeight,
+			maxH: r.height, vh: window.innerHeight
+		});
 	}`, nil)
 	if err != nil {
-		t.Fatalf("读取导航: %v", err)
+		t.Fatalf("读取分区浮层: %v", err)
 	}
 	var navInfo struct {
-		Scrollable bool `json:"scrollable"`
-		Masked     bool `json:"masked"`
+		Items       int     `json:"items"`
+		OverflowX   bool    `json:"overflowX"`
+		ScrollableY bool    `json:"scrollableY"`
+		MaxH        float64 `json:"maxH"`
+		VH          float64 `json:"vh"`
 	}
 	if uerr := json.Unmarshal([]byte(fmt.Sprint(nav)), &navInfo); uerr != nil {
-		t.Fatalf("解析导航: %v (%v)", uerr, nav)
+		t.Fatalf("解析分区浮层: %v (%v)", uerr, nav)
 	}
-	if navInfo.Scrollable && !navInfo.Masked {
-		t.Fatalf("控制台分区可横向滚动却没有视觉提示（用户不知道右边还有）: %v", nav)
+	if navInfo.Items != 13 {
+		t.Fatalf("窄屏浮层里分区项 = %d，期望 13（分组后不能丢项）: %v", navInfo.Items, nav)
+	}
+	if navInfo.OverflowX {
+		t.Fatalf("分区浮层横向溢出视口（窄屏会点不到右侧项）: %v", nav)
+	}
+	if navInfo.MaxH > navInfo.VH {
+		t.Fatalf("分区浮层高度 %.0f 超过视口 %.0f（底部项不可达）: %v", navInfo.MaxH, navInfo.VH, nav)
 	}
 }
 
@@ -6942,5 +6962,265 @@ func TestV2I18n_UploadToastIsTranslated(t *testing.T) {
 	}
 	if !strings.Contains(text, "Uploaded") {
 		t.Fatalf("英文模式上传 toast 缺 \"Uploaded\"：%q", text)
+	}
+}
+
+// TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth 锁控制台分区栏的三个承诺。
+//
+// 背景（2026-12-03 交互审计，用户要求）：
+//
+//	· 分区栏原为 **190px 常驻左栏** ⇒ 内容区少 204px，16 列以上的横表被迫横向滚动；
+//	· 13 个分区**平铺**、无分组 ⇒ 「卷 / 审计 / 配置 / Mesh」混在一列，扫读成本高；
+//	· 顺带发现：那个「概览」工具栏原来在**所有分区**都显示，且它的「刷新」只刷概览
+//	  ⇒ 在「通知」分区点刷新什么也不会变（UI 说谎）。
+//
+// 判据（全部走真实点击，不用 JS `.click()` 绕过可见性）：
+//  1. 默认收起：面板不可见，内容区宽度 = 控制台容器宽度（不残留 190px 空列）；
+//  2. 展开后按 6 组呈现 13 项，`aria-expanded` 与面板可见性严格一致；
+//  3. 选一项 → 切分区、面板自动收起、切换按钮显示「当前：X」；
+//  4. 深链 `#/console/notify` → 按钮标签是「通知」，面板仍是收起的；
+//  5. Esc 关闭并把焦点交还切换按钮；
+//  6. 非概览分区不显示概览的「刷新」按钮（不再说谎）。
+func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-nav-toggle", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("分区切换按钮未就绪: %v", err)
+	}
+
+	readState := func() (map[string]any, error) {
+		out, err := page.Evaluate(`() => {
+			const nav = document.getElementById('v2-cs-nav');
+			const tgl = document.getElementById('v2-cs-nav-toggle');
+			const cur = document.getElementById('v2-cs-cur');
+			const consoleEl = document.querySelector('.console');
+			const body = document.querySelector('.cs-body');
+			const groups = [...nav.querySelectorAll('[data-cs-group]')].map(g => ({
+				name: g.getAttribute('data-cs-group'),
+				items: [...g.querySelectorAll('[data-cs]')].map(b => b.getAttribute('data-cs'))
+			}));
+			const cr = consoleEl.getBoundingClientRect();
+			const br = body.getBoundingClientRect();
+			return JSON.stringify({
+				navVisible: !nav.hidden && nav.getBoundingClientRect().height > 0,
+				expanded: tgl.getAttribute('aria-expanded'),
+				cur: cur ? cur.textContent.trim() : '',
+				groups: groups,
+				bodyOffsetLeft: Math.round(br.left - cr.left),
+				bodyWidth: Math.round(br.width), consoleWidth: Math.round(cr.width),
+				focusId: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : '',
+				refreshVisible: !document.getElementById('v2-cs-refresh').closest('[data-cspane]').hidden
+			});
+		}`, nil)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(fmt.Sprint(out)), &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+
+	// ---- 1. 默认收起且内容占满宽度 ----
+	st, err := readState()
+	if err != nil {
+		t.Fatalf("读取初始状态: %v", err)
+	}
+	if st["navVisible"] == true {
+		t.Fatalf("分区栏默认应收起（仍占位则会挤压内容）: %v", st)
+	}
+	if st["expanded"] != "false" {
+		t.Fatalf("收起时 aria-expanded 应为 false，got %v", st["expanded"])
+	}
+	if off := toNum(st["bodyOffsetLeft"]); off > 1 {
+		t.Fatalf("内容区左侧仍被分区栏占掉 %dpx（应贴齐容器）: %v", off, st)
+	}
+	if bw, cw := toNum(st["bodyWidth"]), toNum(st["consoleWidth"]); bw != cw {
+		t.Fatalf("内容区宽度 %d ≠ 容器宽度 %d（宽度未回收）: %v", bw, cw, st)
+	}
+
+	// ---- 2. 展开：6 组 / 13 项 / 声明一致 ----
+	if err := page.Locator("#v2-cs-nav-toggle").Click(); err != nil {
+		t.Fatalf("展开分区栏: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("分区浮层未展开: %v", err)
+	}
+	st, rerr := readState()
+	if rerr != nil {
+		t.Fatalf("读取展开状态: %v", rerr)
+	}
+	if st["expanded"] != "true" {
+		t.Fatalf("展开时 aria-expanded 应为 true，got %v", st["expanded"])
+	}
+	// 浮层必须锚在切换按钮**下方**：盖住按钮就再也点不动它（只能靠 Esc/点外部）。
+	var geom struct {
+		NavTop     float64 `json:"navTop"`
+		ToggleBott float64 `json:"toggleBottom"`
+	}
+	raw, gerr := page.Evaluate(`() => {
+		const n = document.getElementById('v2-cs-nav').getBoundingClientRect();
+		const t = document.getElementById('v2-cs-nav-toggle').getBoundingClientRect();
+		return JSON.stringify({navTop: n.top, toggleBottom: t.bottom});
+	}`, nil)
+	if gerr != nil {
+		t.Fatalf("读取几何: %v", gerr)
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(raw)), &geom); uerr != nil {
+		t.Fatalf("解析几何: %v (%v)", uerr, raw)
+	}
+	if geom.NavTop < geom.ToggleBott-1 {
+		t.Fatalf("浮层顶 %.0f 盖住了切换按钮底部 %.0f（再点一次关不掉）: %v", geom.NavTop, geom.ToggleBott, raw)
+	}
+
+	groups, _ := st["groups"].([]any)
+	if len(groups) != 6 {
+		t.Fatalf("分组数 = %d，期望 6（总览/业务/存储/健康/网络/设置）: %v", len(groups), groups)
+	}
+	total := 0
+	for _, g := range groups {
+		gm, _ := g.(map[string]any)
+		items, _ := gm["items"].([]any)
+		if len(items) == 0 {
+			t.Fatalf("分组 %v 为空", gm["name"])
+		}
+		total += len(items)
+	}
+	if total != 13 {
+		t.Fatalf("分区项总数 = %d，期望 13", total)
+	}
+	// 展开是**浮层**：不得把内容推走（bodyOffsetLeft 仍应为 0）。
+	if off := toNum(st["bodyOffsetLeft"]); off > 1 {
+		t.Fatalf("展开浮层把内容推开了 %dpx（应为覆盖而非挤压）: %v", off, st)
+	}
+
+	// ---- 3. 选「通知」→ 切分区 + 自动收起 + 按钮显示当前项 ----
+	if err := page.Locator(`#v2-cs-nav button[data-cs="notify"]`).Click(); err != nil {
+		t.Fatalf("点分区「通知」: %v", err)
+	}
+	if err := waitLoc(page, "[data-cspane=notify]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("通知分区未显示: %v", err)
+	}
+	st, serr := readState()
+	if serr != nil {
+		t.Fatalf("读取切换后状态: %v", serr)
+	}
+	if st["navVisible"] == true {
+		t.Fatalf("选中分区后面板应收起（否则一直挡着内容）: %v", st)
+	}
+	if st["cur"] != "通知" {
+		t.Fatalf("切换按钮应显示当前分区「通知」，got %v", st["cur"])
+	}
+	// ---- 6. 非概览分区不显示概览刷新（此前所有分区都显示它，且只刷概览） ----
+	if st["refreshVisible"] == true {
+		t.Fatalf("非概览分区仍显示「概览」的刷新按钮（点了不会刷新当前分区）: %v", st)
+	}
+
+	// ---- 5. Esc 关闭 + 焦点交还 ----
+	if err := page.Locator("#v2-cs-nav-toggle").Click(); err != nil {
+		t.Fatalf("再次展开: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("分区浮层未再次展开: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("按 Esc: %v", err)
+	}
+	st, eerr := readState()
+	if eerr != nil {
+		t.Fatalf("读取 Esc 后状态: %v", eerr)
+	}
+	if st["navVisible"] == true {
+		t.Fatalf("Esc 未收起面板: %v", st)
+	}
+	if st["focusId"] != "v2-cs-nav-toggle" {
+		t.Fatalf("Esc 收起后焦点应收还切换按钮，got %v", st["focusId"])
+	}
+
+	// ---- 4. 深链：按钮标签跟随分区，面板保持收起 ----
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console/verify"); err != nil {
+		t.Fatalf("深链导航: %v", err)
+	}
+	if err := waitLoc(page, "[data-cspane=verify]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("深链后巡检分区未显示: %v", err)
+	}
+	st, derr := readState()
+	if derr != nil {
+		t.Fatalf("读取深链状态: %v", derr)
+	}
+	if st["cur"] != "巡检" {
+		t.Fatalf("深链后切换按钮应显示「巡检」，got %v", st["cur"])
+	}
+	if st["navVisible"] == true {
+		t.Fatalf("深链进入时面板应收起: %v", st)
+	}
+
+	// ---- 7. 切语言可逆：「当前分区」标签由 JS 自己写（不归 applyTexts 管），
+	//      必须订阅 `v2:lang` 重放，否则切回中文会停在英文。
+	// 语言开关在「设置」浮层里（真实入口：点「设置」→ 选语言）。
+	if serr2 := page.Locator("#v2-settings-open").Click(); serr2 != nil {
+		t.Fatalf("打开设置: %v", serr2)
+	}
+	if serr3 := waitLoc(page, "#v2-set-lang", playwright.WaitForSelectorStateVisible, 5000); serr3 != nil {
+		t.Fatalf("设置浮层未展开: %v", serr3)
+	}
+	if _, lerr := page.Locator("#v2-set-lang").SelectOption(playwright.SelectOptionValues{Values: &[]string{"en"}}); lerr != nil {
+		t.Fatalf("切英文: %v", lerr)
+	}
+	if _, werr := page.WaitForFunction(`() => {
+		const c = document.getElementById('v2-cs-cur');
+		return !!c && c.textContent.trim() === "Verify";
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
+		t.Fatalf("英文模式下「当前分区」应为 Checks，got %q", fmt.Sprint(cur))
+	}
+	// 英文模式下**再切一个分区**（这是最容易被忽略的一步：`syncCurrent` 会在英文状态下
+	// 写入一个**新的**英文标签，若没写回 `dataset.zh` ⇒ 切回中文时 `applyTexts` 会把
+	// 这个英文当新基准采集，标签永远停在英文。只断言「同一分区切语言」抓不到这个缺陷。）
+	if cerr := page.Keyboard().Press("Escape"); cerr != nil {
+		t.Fatalf("关闭设置浮层: %v", cerr)
+	}
+	if cerr2 := page.Locator("#v2-cs-nav-toggle").Click(); cerr2 != nil {
+		t.Fatalf("英文模式展开分区栏: %v", cerr2)
+	}
+	if cerr3 := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); cerr3 != nil {
+		t.Fatalf("英文模式分区浮层未展开: %v", cerr3)
+	}
+	if cerr4 := page.Locator(`#v2-cs-nav button[data-cs="volumes"]`).Click(); cerr4 != nil {
+		t.Fatalf("英文模式切到卷分区: %v", cerr4)
+	}
+	if _, werr2 := page.WaitForFunction(`() => {
+		const c = document.getElementById('v2-cs-cur');
+		return !!c && c.textContent.trim() === 'Volumes';
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr2 != nil {
+		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
+		t.Fatalf("英文模式切分区后标签应为 Volumes，got %q", fmt.Sprint(cur))
+	}
+	if serr4 := page.Locator("#v2-settings-open").Click(); serr4 != nil {
+		t.Fatalf("重新打开设置: %v", serr4)
+	}
+	if serr5 := waitLoc(page, "#v2-set-lang", playwright.WaitForSelectorStateVisible, 5000); serr5 != nil {
+		t.Fatalf("设置浮层未展开: %v", serr5)
+	}
+	if _, lerr2 := page.Locator("#v2-set-lang").SelectOption(playwright.SelectOptionValues{Values: &[]string{"zh"}}); lerr2 != nil {
+		t.Fatalf("切回中文: %v", lerr2)
+	}
+	if _, werr := page.WaitForFunction(`() => {
+		const c = document.getElementById('v2-cs-cur');
+		return !!c && c.textContent.trim() === '卷';
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
+		t.Fatalf("切回中文后「当前分区」应恢复「卷」，got %q（说明「当前分区」标签没有跟随语言重放：console-nav 必须订阅 v2:lang）", fmt.Sprint(cur))
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("关闭设置: %v", err)
 	}
 }

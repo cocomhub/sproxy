@@ -329,6 +329,11 @@
       if (b.getAttribute('data-cs') === name) { b.setAttribute('aria-current', 'page'); }
       else { b.removeAttribute('aria-current'); }
     });
+    // 分区栏是**折叠浮层**（console-nav.js 唯一实现）：切换后收起，并刷新「当前：X」标签。
+    if (typeof window !== 'undefined' && window.v2csNav) {
+      window.v2csNav.syncCurrent(name);
+      window.v2csNav.close(false);
+    }
     if (name === 'overview') { load(); }
     if (name === 'tasks') { loadTasks(); }
     if (name === 'issues') { loadIssues(); }

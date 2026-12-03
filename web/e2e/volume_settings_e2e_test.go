@@ -72,11 +72,9 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	if err := waitLoc(page, `button[data-cs="volumes"]`, playwright.WaitForSelectorStateVisible, 8000); err != nil {
-		t.Fatalf("等待卷分区按钮: %v", err)
-	}
-	if err := page.Locator(`button[data-cs="volumes"]`).First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
-		t.Fatalf("点击卷分区: %v", err)
+	// 分区栏是**默认收起的浮层** ⇒ 走真实入口（点「分区 ▾」→ 点项）。
+	if err := consoleSectionClick(page, "volumes"); err != nil {
+		t.Fatalf("切到卷分区: %v", err)
 	}
 
 	// ① 卷行「详情」按钮 → 抽屉可见
@@ -212,11 +210,9 @@ func TestVolumeSettings_BaselineVisibleAndWarnsOnOverride(t *testing.T) {
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	if err := waitLoc(page, `button[data-cs="volumes"]`, playwright.WaitForSelectorStateVisible, 8000); err != nil {
-		t.Fatalf("等待卷分区: %v", err)
-	}
-	if err := page.Locator(`button[data-cs="volumes"]`).First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
-		t.Fatalf("点击卷分区: %v", err)
+	// 分区栏是**默认收起的浮层** ⇒ 走真实入口（点「分区 ▾」→ 点项）。
+	if err := consoleSectionClick(page, "volumes"); err != nil {
+		t.Fatalf("切到卷分区: %v", err)
 	}
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="basevault"]`)
 	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000)}); err != nil {
