@@ -659,3 +659,64 @@ bugs/vulnerabilities」（2026-10-05 用户裁定）。移出 = **放弃测试�
 | #1578 | 40 个中文函数名 → ASCII + 门禁 R69 | 命名合规（并消除 R66 的漏检面） |
 
 **wall：830s（11-25~12-01 基线，234 样本）→ 385s（−54%）。**
+
+## 13. 裁定 B 落地：测试文件移出 Sonar 分析（2026-12-03）
+
+用户选择 **B**（把 `_test.go` / `*.test.js` 移出 Sonar），接受「放弃 Sonar 对测试文件的
+bug/vuln 检测」这一代价。
+
+### 13.1 改动（`sonar-project.properties`）
+
+原口径（2026-10-05 裁定）：
+```
+sonar.tests=.
+sonar.test.inclusions=**/*_test.go,**/*.test.js
+sonar.test.exclusions=test/**,tools/**
+```
+⇒ 测试文件被**标记为 TEST** 但仍参与 issue 分析（只关心 bugs/vulnerabilities）。
+
+新口径（裁定 B，2026-12-03）：
+```
+sonar.exclusions=test/**,tools/**,scripts/**,build/**,.claude/**,.pi/**,.trae/**,.cursor/**,**/*_test.go,**/*.test.js
+```
+并删除 `sonar.tests` / `sonar.test.inclusions`（测试文件已在 exclusions 里，保留会让部分
+scanner 版本回落默认测试目录引入噪声）。
+
+> **注意**：原文件里 `sonar.exclusions` 出现**两次**（第二次是测试三件套的注释段里重复赋值），
+> 属性文件后者覆盖前者 ⇒ 实际生效的是第二次那行（不含测试排除）。本次合并为**单一键**，
+> 顺带消除这个隐患。
+
+### 13.2 扫描面变化（实测文件数）
+
+| | Go 文件数 |
+| --- | --- |
+| 旧口径（含 `_test.go`） | **2860** |
+| 新口径（仅生产代码） | **1050（−63%）** |
+
+Sonar 日志口径：`167 folders (2856 files) to be analyzed` → 预计约 **1050**。
+
+### 13.3 预期收益
+
+SonarQube Scan 136s 中 Go 两端（`GoSecuritySensor` 48.4s + Go analyzer 37.7s）占 63%；
+按文件数比例（1050/2856 ≈ 37%）保守估计 Go 两端降到 ~30s ⇒ **Scan ≈ 90s，job ≈ 125s**，
+wall 约减 **40s**（385s → ~345s）。**待 CI 实测确认**（本机无 SonarCloud token，无法离线跑
+这份差异；`sonar-scanner` 的本地差异分析也不是等价度量）。
+
+### 13.4 代价与替代保障（为什么可以接受）
+
+放弃：Sonar 对测试文件的 bug/vulnerability 检测。
+
+替代（全部已在 CI 必检里）：
+| 保护 | 覆盖测试文件的问题 |
+| --- | --- |
+| `-race`（Test / Test Heavy* / E2E） | 数据竞争 |
+| `internal/archcheck`（70+ 门禁） | 架构分层、命名（R69）、KDF 档位（R66）、能力矩阵（R67）等 |
+| `go vet` + `golangci-lint`（Lint job） | 常规静态缺陷（含 govet/staticcheck 对测试文件） |
+| E2E / Chaos / Fuzz | 真实链路行为 |
+
+实测依据：旧口径下测试文件的 Sonar bugs/vulnerabilities 长期为 **0**，该保护从未产出独立发现。
+
+### 13.5 与 A / C 的关系
+
+- A（浅克隆）：**不做** —— 会让 `git blame` 对旧行失败，New Code 归因失真。
+- C（拆 submodules）：**待 ruleset 同步后再评估** —— 实测只省 ~16–35s，且新 job 不在必检里。
