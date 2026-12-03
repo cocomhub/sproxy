@@ -1,0 +1,116 @@
+# Copyright 2026 The Cocomhub Authors. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# GitHub Actions 缓存配额治理（单仓硬限 **10GB**）。
+#
+# ## 为什么需要它（2026-12-03 实测）
+# 未治理时本仓缓存已达 **9.69GB / 10GB**：
+#   setup-*          14 条  4815 MB   （setup-go 的 key 只含 go.sum hash ⇒ go.sum 一变就多一份，从不清理）
+#   gobuild-*        15 条  3412 MB   （Go 构建缓存，见 .github/actions/go-build-cache）
+#   ms-playwright-*   6 条  1647 MB
+#   golangci-lint.*  19 条    47 MB
+# 逼近上限时 GitHub 会按 **LRU 淘汰**，可能把我们真正需要的条目（构建缓存/浏览器）踢掉，
+# 表现为「明明有缓存却突然变慢」这种不可控抖动。
+#
+# ## 策略（按前缀分组，保留最新 N 条；旧条目无可复用价值）
+# | 前缀 | 每 OS 保留 | 理由 |
+# | --- | --- | --- |
+# | `gobuild-` | 2 | 日桶 key（每 OS 每天最多 1 条）⇒ 保留今天+昨天，跨天可回退仍暖启动 |
+# | `setup-go-` | 1 | key 只含 go.sum hash ⇒ 旧条目对应旧依赖树，永远用不到 |
+# | `ms-playwright-` | 1 | key 含 playwright-go 版本 ⇒ 同上 |
+# | `golangci-lint.cache-` | 4 | 很小（0–13MB）；有 root 与 web/e2e 两种变体，各留 2 |
+#
+# 稳态预算 ≈ gobuild 1.1GB + setup-go 0.7GB + playwright 0.6GB + golangci 0.05GB ≈ **2.5GB**，
+# 给未来留足余量（其余 7GB 可被临时条目/其它缓存使用）。
+#
+# ## 触发
+# - `schedule`：每天 03:17 UTC 一次（错开整点，避开 CI 高峰）；
+# - `workflow_dispatch`：需要立即回收时手动跑。
+#
+# **不在 PR/push 上触发**：它会**删除**缓存条目，必须在受控时机运行。
+
+name: Cache prune
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write # 删除缓存条目所需
+  contents: read
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune GitHub Actions caches
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prune caches by prefix (keep newest N per OS)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # 保留条数：按 key 前缀（分组再加 OS）。
+          keep_for() {
+            case "$1" in
+              gobuild)             echo 2 ;;
+              setup-go)            echo 1 ;;
+              ms-playwright)       echo 1 ;;
+              golangci-lint.cache) echo 4 ;;
+              *)                   echo 2 ;;
+            esac
+          }
+          export -f keep_for
+
+          tmp=$(mktemp -d)
+          gh api --paginate "repos/$REPO/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | [.id, .key, .created_at, .size_in_bytes] | @tsv' > "$tmp/all.tsv"
+
+          total=$(awk -F'\t' '{s+=$4} END {printf "%.2f", s/1073741824}' "$tmp/all.tsv")
+          echo "当前缓存：$(wc -l < "$tmp/all.tsv") 条，合计 ${total} GB（配额 10GB）"
+
+          # 分组键 = <前缀>|<OS>；同组内按 created_at 倒序，超出保留数的删除。
+          awk -F'\t' '{
+            key=$2; os="unknown"; prefix=key
+            if      (key ~ /-Linux(-|$)/)  { os="Linux";   sub(/-Linux.*/,  "", prefix) }
+            else if (key ~ /-Windows(-|$)/){ os="Windows"; sub(/-Windows.*/,"", prefix) }
+            else if (key ~ /-macOS(-|$)/)  { os="macOS";   sub(/-macOS.*/,  "", prefix) }
+            else if (key ~ /-Darwin(-|$)/) { os="Darwin";  sub(/-Darwin.*/, "", prefix) }
+            printf "%s|%s\t%s\t%s\t%s\n", prefix, os, $3, $1, $4
+          }' "$tmp/all.tsv" \
+          | sort -t$'\t' -k1,1 -k2,2r \
+          | awk -F'\t' '
+            function keep(p) {
+              if (p=="gobuild")             return 2
+              if (p=="setup-go")            return 1
+              if (p=="ms-playwright")       return 1
+              if (p=="golangci-lint.cache") return 4
+              return 2
+            }
+            {
+              if ($1 != prev) { prev=$1; n=0; split($1, a, "|"); pfx=a[1] }
+              n++
+              # 输出三列：分组 | 缓存 id | 字节数（供删除循环与统计使用）
+              if (n > keep(pfx)) printf "%s\t%s\t%s\n", $1, $3, $4
+            }' > "$tmp/del.tsv" || true
+
+          echo "计划删除 $(wc -l < "$tmp/del.tsv") 条："
+          sort -t$'\t' -k1,1 "$tmp/del.tsv" | awk -F'\t' '{printf "  %-30s id=%s %6.0f MB\n", $1, $2, $3/1048576}'
+
+          freed=0
+          while IFS=$'\t' read -r grp id size; do
+            [ -z "${id:-}" ] && continue
+            gh api -X DELETE "repos/$REPO/actions/caches/$id" >/dev/null
+            freed=$((freed + ${size:-0}))
+          done < "$tmp/del.tsv"
+
+          echo "已释放约 $((freed / 1048576)) MB"
+          gh api --paginate "repos/$REPO/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | [.size_in_bytes] | @tsv' \
+            | awk '{s+=$1} END {printf "清理后合计 %.2f GB\n", s/1073741824}'
