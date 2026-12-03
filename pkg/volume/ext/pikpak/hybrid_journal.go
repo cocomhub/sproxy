@@ -497,7 +497,7 @@ func workingFileMatches(destPath string, total int64) bool {
 // 保留进度证据供诊断/rebuild，不静默丢弃。
 func (d *HybridDownloader) archiveManifest(destPath, reason string, args ...any) {
 	d.log.Warn("hybrid "+reason, args...)
-	_ = os.Rename(ManifestPath(destPath), StaleManifestPath(destPath))
+	_ = os.Rename(ManifestPath(destPath), StaleManifestPath(destPath)) // 仅留证据：失败不改变主流程（已 Warn）
 }
 
 // driveFileID 返回 FileMeta 的 ID（nil 安全，日志用）。

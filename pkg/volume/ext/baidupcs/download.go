@@ -84,15 +84,8 @@ func downloadViaDownloader(ctx context.Context, pcs *Client, remotePath, localPa
 	// **取消必须传导**（P1 修复，2026-10-21）：此前 ctx 只包探测请求，Execute 无 ctx、
 	// Cancel 从未调用 ⇒ 上层取消/超时/停机后仍把**整个文件**下完（goroutine 泄漏、带宽与
 	// 本地盘被占，而调用方已放弃）——与上传侧（multiupload 的 `<-ctx.Done(); Cancel()`）同构。
-	cancelWatch := make(chan struct{})
-	defer close(cancelWatch)
-	go func() {
-		select {
-		case <-ctx.Done():
-			der.Cancel()
-		case <-cancelWatch:
-		}
-	}()
+	stopCancelWatch := watchCancel(ctx, der)
+	defer stopCancelWatch()
 
 	if err := der.Execute(); err != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -103,7 +96,9 @@ func downloadViaDownloader(ctx context.Context, pcs *Client, remotePath, localPa
 	if cerr := ctx.Err(); cerr != nil {
 		return fmt.Errorf("baidupcs: download %q 已取消: %w", remotePath, cerr)
 	}
-	_ = writer.Sync()
+	if err := syncBeforeFinalize(writer, remotePath); err != nil {
+		return err
+	}
 
 	// 5. 完成：rename part → 最终路径；删除断点文件。
 	if err := os.Rename(finalTmp, localPath); err != nil {
@@ -123,6 +118,39 @@ func downloadViaDownloader(ctx context.Context, pcs *Client, remotePath, localPa
 // （120MiB + 并发 8 ⇒ ~15MiB 块）⇒ 触发 CDN 403；此时 `cfg.BlockSize` 是**无效**的
 // （它只在 `RangeGenMode_BlockSize` 下生效）——这正是「大文件读回 403、小文件正常」的根因。
 const maxDownloadBlockSize = 4 << 20 // 4MiB
+
+// watchCancel 把 ctx 取消传导到下载器 Cancel()，返回停止监听的函数。
+//
+// 抽成独立函数：① 降低 `downloadViaDownloader` 的认知复杂度（gocognit ≤15）；
+// ② 让"取消必须传导"这条语义有一个**可单独阅读**的落点。
+func watchCancel(ctx context.Context, der *downloader.Downloader) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			der.Cancel()
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
+}
+
+// syncBeforeFinalize 在 `rename(.part → 最终路径)` 之前把数据刷到磁盘。
+//
+// **Sync 失败必须当失败**：`Sync` 是「数据真的落盘」的唯一保证；忽略它意味着
+// `os.Rename` 可能把一个**未刷盘**的文件提升为最终文件 ⇒ 崩溃/掉电后文件内容缺失，
+// 而上层已经当成下载成功（数据完整性问题，不是噪音）。
+//
+// 抽成独立函数是为了**可单测**（`downloadViaDownloader` 需要真实网盘直链，测不到）。
+func syncBeforeFinalize(w interface{ Sync() error }, remotePath string) error {
+	if w == nil {
+		return fmt.Errorf("baidupcs: 下载 %q 缺少可刷盘的 writer", remotePath)
+	}
+	if err := w.Sync(); err != nil {
+		return fmt.Errorf("baidupcs: 下载 %q 落盘失败（不提升为最终文件）: %w", remotePath, err)
+	}
+	return nil
+}
 
 // newDownloadConfig 构造下载器配置：块模式 + 4MiB 块（≤ CDN/库上限）+ 断点文件。
 func newDownloadConfig(resumePath string) *downloader.Config {
