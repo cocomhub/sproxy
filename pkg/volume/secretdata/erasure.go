@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
@@ -416,8 +417,13 @@ func withCacheInvalidateRetry(ctx context.Context, rel string, inv syncpkg.Cache
 		return nil, true, origErr
 	}
 	if ierr := inv.InvalidateCachedObject(ctx, rel); ierr != nil {
+		slog.Warn("secretdata: 解密失败后失效缓存未成功（不重试，避免再命中同一坏条目）",
+			"rel", rel, "error", ierr)
 		return nil, true, origErr
 	}
+	// 可观测性（2026-12-03）：这是「缓存损坏 → 自愈」的关键动作，必须能在日志里看到
+	// 发生了（否则线上无法区分「没触发」与「触发了但重试仍失败」）。
+	slog.Info("secretdata: 解密失败 ⇒ 已失效该对象缓存，回源重试一次", "rel", rel)
 	out, rerr := retry()
 	if rerr != nil {
 		if errors.Is(rerr, errCacheRetryUnavailable) {
@@ -517,7 +523,23 @@ func (s *SecretdataFS) stageChunkRead(ctx context.Context, o chunkRangeOpts, off
 	if len(blobs) == 0 {
 		return nil, true
 	}
-	return decryptWinBlobs(blobs, o, offset, end), true
+	plain := decryptWinBlobs(blobs, o, offset, end)
+	// **解密失败必须回源（fail-closed）**：`decryptWinBlobs` 在「密文被篡改/与 meta 不符」时
+	// 返回 nil，其注释明确要求「调用方回源重新验证」。旧实现无条件 `return ..., true`
+	// ⇒ 调用方拿到 `(nil, true, nil)` 把**空数据当成功**（与 fail-closed 承诺相反，
+	// 2026-12-03 真机追查确认）。
+	if !stageResultIsHit(plain) {
+		return nil, false // 未命中 ⇒ 走远端回源
+	}
+	return plain, true
+}
+
+// stageResultIsHit 判定「staging 窗口读是否命中」：**解密失败（nil）不得算命中**。
+//
+// 为什么单独抽一个函数：这就是本次缺陷的判定点（旧实现无条件 true），抽出来才能被
+// 单测直接锁定，避免再次退化为「空数据当成功」。
+func stageResultIsHit(plain []byte) bool {
+	return len(plain) > 0
 }
 
 // decryptWinBlobs 逐窗内按 blocklet 段独立解密（GCM 段自描述；只解相交段）。
