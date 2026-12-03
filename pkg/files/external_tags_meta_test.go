@@ -9,6 +9,7 @@ package files
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -112,9 +113,7 @@ func (f *fakeNative) UpdateMetaExtra(ctx context.Context, _ string, kv map[strin
 		}
 		return nil
 	}
-	for k, v := range kv {
-		f.extra[k] = v
-	}
+	maps.Copy(f.extra, kv)
 	return nil
 }
 
