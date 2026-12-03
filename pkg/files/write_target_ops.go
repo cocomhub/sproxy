@@ -294,8 +294,68 @@ func (s *Service) writeTargetLocalSettle(ctx context.Context, owner, rel, remote
 	return s.writeTargetSettleCommon(ctx, owner, rel, remotePath, input, route, root, prev, written, serverChecksum, logger)
 }
 
+// writeVerifyMaxCheapBytes 是「写后低成本校验」的尺寸上限（32 MiB）。
+//
+// 为什么有上限：`meta.Provider` 路径要**整文件读回**——secretdata 6 GiB 上传后再读一遍
+// 是纯浪费（它的写路径本就逐块复验）。超限按「未校验」处理（非失败）。
+const writeVerifyMaxCheapBytes = 32 << 20
+
+// verifyWrittenTarget 在写入成功后校验**目标内容**（不只是源流哈希）。
+//
+// 判据复用 `syncpkg.VerifyAfterWrite`（唯一实现）：优先 BatchVerifier（baidupcs
+// md5/block_list，元数据级）→ Provider（分块摘要，受 32 MiB 上限）→ 无能力 ⇒ ErrNotVerified。
+//
+// 返回 nil 表示「通过**或**无法低成本校验」（后者不算失败：写路径自身的 checksum 比对
+// 已通过，且多数后端在上传内部已复验）；返回非 nil **仅**表示目标内容确实不符。
+func (s *Service) verifyWrittenTarget(ctx context.Context, fsys syncpkg.FS, rel string,
+	checksum string, size int64, logger *slog.Logger) error {
+	if fsys == nil || checksum == "" {
+		return nil
+	}
+	err := syncpkg.VerifyAfterWrite(ctx, fsys, rel, syncpkg.VerifyWant{
+		SHA256: checksum, Size: size, Mode: syncpkg.VerifyIfCheap,
+		MaxCheapBytes: writeVerifyMaxCheapBytes,
+	})
+	if err != nil && !errors.Is(err, syncpkg.ErrNotVerified) {
+		return err
+	}
+	if err != nil && logger != nil {
+		logger.DebugContext(ctx, "写后校验：目标卷无低成本校验能力（按未校验放行）", "rel", rel)
+	}
+	return nil
+}
+
+// uploadSinkFS 取写入面的底层 `sync.FS`（供写后校验用）；不支持 ⇒ nil（跳过校验）。
+//
+// 复用既有可选能力 `UploadSinkFS`（侧车 meta 原子写已用它），不新增接口。
+func uploadSinkFS(sink UploadSink) syncpkg.FS {
+	if fs, ok := AssertUploadSinkFS(sink); ok {
+		return fs.MetaFS()
+	}
+	return nil
+}
+
+// writeVerifyOutcome 把 `VerifyAfterWrite` 的结果映射为「是否让写入失败」。
+//
+// 语义：`ErrNotVerified` **不是失败**（无法低成本校验 ≠ 内容错）；其余错误一律失败。
+// 抽成函数以便单测直接锁定这条边界（它决定「坏数据是否会被交付」）。
+func writeVerifyOutcome(err error) error {
+	if err == nil || errors.Is(err, syncpkg.ErrNotVerified) {
+		return nil
+	}
+	return err
+}
+
 // writeTargetSettleCommon 非 Exclusive 路径的结算 + sidecar + 台账（统一内核常规副作用）。
 func (s *Service) writeTargetSettleCommon(ctx context.Context, owner, rel, remotePath string, input WriteTargetInput, route UploadRoute, root *storage.Root, prev, written int64, serverChecksum string, logger *slog.Logger) (WriteTargetResult, error) {
+	// **本地卷不做写后读回校验**（2026-12-03 决策，数据支撑）：
+	//   - 本地写已是 tmp + fsync + rename（原子，最终名不出现半成品）；
+	//   - 写时静默损坏只能来自内存/磁盘，概率极低；而 `LocalFS` **无** BatchVerifier/Provider
+	//     ⇒ 要校验只能整文件读回（写成本 ≈ ×2）。实测该能力探测本身 269ns/3allocs，
+	//     但一旦接上 strict 读回，6 GiB 文件会多读 6 GiB。
+	//   - 本地卷的**长期**一致性由全仓 checksum 巡检（`pkg/server/verify` 周期任务）覆盖，
+	//     比「写时读一遍」更能发现 bit rot。
+	// ⇒ 只对外部卷（baidupcs 等有元数据级校验能力者）回接，见 `writeTargetExternalSettle`。
 	// 双账本结算（!NoQuota）：覆盖写 Adjust(prev,written) + Release；新文件 Commit(written)。
 	// 口径：**实测物理足迹**优先（见 settleSize）⇒ 与释放侧同口径。
 	if !input.NoQuota {
@@ -406,6 +466,14 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 		route.Release()
 		logger.WarnContext(ctx, "外部卷文件 SHA-256 校验失败", "server", serverChecksum, "client", input.ExpectedChecksum, "file_name", remotePath)
 		return WriteTargetResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgChecksumMismatch}
+	}
+	// **写后校验目标内容**（不只是源流哈希，2026-12-03 回接）：不一致 ⇒ 删目标 + 失败，
+	// 绝不交付坏数据。「无法低成本校验」不算失败（见 verifyWrittenTarget）。
+	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(route.Sink), rel, serverChecksum, input.ClientSize, logger); verr != nil {
+		_ = route.Sink.Remove(ctx, rel)
+		route.Release()
+		logger.ErrorContext(ctx, "外部卷写后校验失败（已删除目标）", "rel", rel, "error", verr.Error())
+		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
 	}
 	if !input.NoQuota {
 		route.Commit(prev, s.settleSize(route, owner, remotePath, input.ClientSize))

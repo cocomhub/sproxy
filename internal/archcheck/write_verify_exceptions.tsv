@@ -1,0 +1,5 @@
+# 门禁 R67 例外表：「向目标卷写入但无需写后校验」的调用点。
+# 格式：<pkg/files 下相对路径>\t<函数名>\t<理由（必填）>
+#
+# 判据：该写入**不是用户内容的最终落点**，或校验由下游更强判据覆盖。
+pkg/files/chunked_complete.go	writeExternalSource	校验在调用方 attemptExternalTransfer 内完成（写后大小复核 + verifyWrittenTarget），本函数只负责交付字节

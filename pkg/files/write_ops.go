@@ -345,6 +345,17 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 		logger.WarnContext(ctx, "外部卷文件 SHA-256 校验失败", "server", serverChecksum, "client", a.input.ExpectedChecksum, "file_name", a.remotePath)
 		return WriteFileResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgChecksumMismatch}
 	}
+	// **写后校验目标内容**（2026-12-03，与 writeTargetExternalSettle 同一收口）：
+	// 上面只比的是**源流哈希**，不证明**存下来的字节**对。有低成本能力（baidupcs
+	// md5/block_list、可信卷 sidecar）时校验目标；不符 ⇒ 删目标 + 失败。
+	// 「无法低成本校验」（无能力/超 32 MiB）不算失败。
+	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(a.route.Sink), a.rel,
+		serverChecksum, a.input.ClientSize, logger); verr != nil {
+		_ = a.route.Sink.Remove(ctx, a.rel)
+		a.route.Release()
+		logger.ErrorContext(ctx, "外部卷写后校验失败（已删除目标）", "rel", a.rel, "error", verr.Error())
+		return WriteFileResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+	}
 	// 双账本结算：覆盖写 Adjust(prev, written) + Release；新文件 Commit(written)。
 	// 口径：**实测物理足迹**优先（卷自报；secretdata 含 parity/meta pad）⇒ 与释放侧同口径。
 	a.route.Commit(prev, s.settleSize(a.route, a.input.Owner, a.remotePath, a.input.ClientSize))

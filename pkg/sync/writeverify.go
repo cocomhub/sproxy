@@ -61,6 +61,12 @@ type VerifyWant struct {
 	Size int64
 	// Mode 决定无低成本能力时的行为（空 = VerifyIfCheap）。
 	Mode WriteVerifyMode
+	// MaxCheapBytes 是「**低成本**校验」的尺寸上限（仅 VerifyIfCheap 生效；<=0 = 不限）。
+	//
+	// 为什么必须：`meta.Provider` 路径要**整文件读回**——secretdata 6 GiB 上传后再读一遍是
+	// 纯浪费（它写路径本就逐块复验）。写内核默认给一个小上限，超限按「未校验」处理
+	// （`ErrNotVerified`，非失败）。`VerifyStrict` 显式要求强校验时忽略本上限。
+	MaxCheapBytes int64
 }
 
 // VerifyAfterWrite 在写入成功后校验目标内容。
@@ -101,7 +107,11 @@ func VerifyAfterWrite(ctx context.Context, fs FS, rel string, want VerifyWant) e
 		}
 		// 结果长度不符 = 能力不可判定 ⇒ 继续走下一档。
 	}
-	// ② sidecar 分块摘要（一次读回，逐块定位）。
+	// ② sidecar 分块摘要（一次读回，逐块定位）。**成本护栏**：IfCheap 模式下超限直接
+	// 跳过（不读回），strict 忽略上限。
+	if mode == VerifyIfCheap && want.MaxCheapBytes > 0 && want.Size > want.MaxCheapBytes {
+		return fmt.Errorf("%w: %s 大小 %d 超过低成本校验上限 %d", ErrNotVerified, rel, want.Size, want.MaxCheapBytes)
+	}
 	if err := verifyByProvider(ctx, fs, rel, want); err == nil {
 		return nil
 	} else if !errors.Is(err, ErrNotVerified) {
