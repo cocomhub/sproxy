@@ -35,7 +35,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
-	"github.com/cocomhub/sproxy/pkg/volume"
+
 	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
@@ -154,25 +154,12 @@ type tagBackend interface {
 //     `pkg/volume/metastore` 在**该卷**写 `.meta`（原子 tmp→rename）；
 //  4. 都不行（只读卷等）⇒ 本地默认卷的 `.tags` 文件（功能兜底）。
 func (s *Service) tagBackendFor(owner string, tnt *storage.Tenant, rel string) tagBackend {
-	// 1. 卷自带原生 meta ⇒ 优先用卷能力。
-	if loc, found := s.locateForRead(owner, userRelKey(rel), ""); found && loc.Tenant == nil && loc.VolumeName != "" {
-		if p, ok := AssertExternalFS(s.rt.volSet()); ok {
-			if fs := p.ExternalFS(loc.VolumeName); fs != nil {
-				prov, hasProv := metaAssertProvider(fs)
-				upd, hasUpd := syncpkg.AssertMetaExtraUpdater(fs)
-				if hasProv && hasUpd {
-					return nativeMetaTags{prov: prov, upd: upd, rel: rel}
-				}
-				// 2. 无原生 meta 但有 FS ⇒ 通用逻辑（额外 .meta，原子）。
-				return fsMetaTags{st: metastore.NewFSStoreRaw(fs), rel: rel}
-			}
-		}
+	v, ok := s.resolveTagVolume(context.Background(), owner, userRelKey(rel))
+	if !ok && tnt != nil && tnt.Root() != nil {
+		// 索引与外部探测都不命中，但调用方明确给了本地租户 ⇒ 按本地卷处理（保持旧语义）。
+		v = tagVolume{Tnt: tnt}
 	}
-	// 3. 本地卷（或无法定位）⇒ meta 桶 / `.tags` 兜底。
-	if upd, ok := AssertMetaTagsUpdater(s.rt.fileMeta); ok && upd != nil && tnt != nil && tnt.Root() != nil {
-		return localMetaTags{upd: upd, policy: s.rt.fileMeta, root: tnt.Root(), owner: owner, rel: rel, fallback: fileTags{tnt: tnt, rel: rel}}
-	}
-	return fileTags{tnt: tnt, rel: rel}
+	return tagBackendForVolume(v, s.rt.fileMeta, owner, rel)
 }
 
 // nativeMetaTags 用卷自带的原生 meta 承载标签（`Extra["tags"]`）。
@@ -510,28 +497,16 @@ func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, ke
 // fileExistsForTag 探测 owner 视图内 userRel 是否已存在（目录不算——打标对象是文件）。
 // 经 locateForRead 全视图定位（AD-6 ACL 收口，默认卷被排除不得回落）。
 func (s *Service) fileExistsForTag(owner, userRel string) bool {
-	loc, found := s.locateForRead(owner, userRel, "")
-	if found && loc.Tenant != nil && loc.Tenant.Root() != nil {
-		if info, err := loc.Tenant.Root().Stat(userRel); err == nil && !info.IsDir() {
-			return true
-		}
+	v, ok := s.resolveTagVolume(context.Background(), owner, userRel)
+	if !ok {
+		return false
 	}
-	// **外部卷兜底**（2026-12 实测缺陷）：`locateForRead` 依赖**卷索引**，而 secretdata /
-	// 刚上传的文件可能尚未进索引（`ls` 可见但探测不到）⇒ 打标被误报 404。
-	// 这里对外部卷**直连后端**再探一次（`ExternalStat`，size>=0 = 存在），不依赖索引。
-	if ops := s.rt.externalVolOps(); ops != nil && s.rt.volSet() != nil {
-		// 注意：`ExternalStat` 取的是**用户可见相对路径**（不含 `user/` 桶前缀），
-		// 而本函数的 `userRel` 含前缀（`tnt.UserRel` 的结果）⇒ 必须剥掉，否则恒不命中
-		// （实测踩到：兜底写了但 ExternalStat 一次都没命中）。
-		visible := strings.TrimPrefix(userRel, "user/")
-		for _, v := range volume.AllowedVolumes(s.rt.volSet().All(), owner) {
-			sz, _, serr := ops.ExternalStat(context.Background(), owner, v.Name, visible)
-			if serr == nil && sz >= 0 {
-				return true
-			}
-		}
+	if v.Tnt != nil && v.Tnt.Root() != nil {
+		info, err := v.Tnt.Root().Stat(userRel)
+		return err == nil && !info.IsDir()
 	}
-	return false
+	// 外部卷：已由 ExternalStat 确认存在（且非目录无法区分，打标按文件处理）。
+	return true
 }
 
 // Tags 处理 POST /api/tags。
