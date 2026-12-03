@@ -5,6 +5,7 @@ package cloudtasks
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,7 +184,7 @@ func TestDeleteGroup_AuditsAndCleansArchive(t *testing.T) {
 
 	t.Run("delete failure maps 404 and audits error", func(t *testing.T) {
 		t.Parallel()
-		groups := &stubGroups{deleteErr: errors.New("group not found")}
+		groups := &stubGroups{deleteErr: fmt.Errorf("%w", cloud.ErrGroupNotFound)}
 		audit := &stubAudit{}
 		tenants := &recordingTenants{}
 		svc := New(Deps{Groups: groups, Audit: audit, Tenants: tenants})

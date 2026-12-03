@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -252,8 +253,8 @@ func TestGetTask_NotFoundMaps404(t *testing.T) {
 	}
 	var body map[string]string
 	decodeBody(t, rec, &body)
-	if body["error"] != "task not found" {
-		t.Fatalf("error = %q, want %q（文案是既有 HTTP 契约）", body["error"], "task not found")
+	if body["error"] != cloud.ErrTaskNotFound.Error() {
+		t.Fatalf("error = %q, want %q（判定走哨兵，文案可本地化）", body["error"], cloud.ErrTaskNotFound.Error())
 	}
 }
 
@@ -262,7 +263,7 @@ func TestGetTask_NotFoundMaps404(t *testing.T) {
 func TestCancelTask_NotFoundMaps404AndAuditsFailure(t *testing.T) {
 	t.Parallel()
 	audit := &stubAudit{}
-	svc := New(Deps{Tasks: &stubTasks{cancelErr: errors.New("task not found")}, Audit: audit})
+	svc := New(Deps{Tasks: &stubTasks{cancelErr: fmt.Errorf("%w", cloud.ErrTaskNotFound)}, Audit: audit})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/cloud/tasks/t1/cancel", nil)
 	req.SetPathValue("id", "t1")
@@ -276,7 +277,7 @@ func TestCancelTask_NotFoundMaps404AndAuditsFailure(t *testing.T) {
 		t.Fatalf("审计调用 %d 次，want 1", len(audit.calls))
 	}
 	got := audit.calls[0]
-	want := auditCall{action: "cloud_cancel", objectType: "task", object: "t1", result: auditResultError, detail: "task not found"}
+	want := auditCall{action: "cloud_cancel", objectType: "task", object: "t1", result: auditResultError, detail: cloud.ErrTaskNotFound.Error()}
 	if got != want {
 		t.Fatalf("审计 = %+v，want %+v", got, want)
 	}
@@ -413,3 +414,33 @@ var (
 	_ Audit   = (*stubAudit)(nil)
 	_ Volumes = stubVolumes{}
 )
+
+// TestTaskNotFound_JudgedBySentinel_NotByText 钉住「404 判定走哨兵，不走文案」。
+//
+// 背景（2026-12-03）：`CancelTask`/`ResumeTask`/`CancelGroup` 等此前用
+// `strings.Contains(err.Error(), "task not found")` 决定 404 —— 一旦文案变化（如本地化），
+// 就静默退化成 400（本轮实测：把 `not found` 改成「未找到」后两个用例立刻红）。
+// 现在判据是 `errors.Is(err, cloud.ErrTaskNotFound)`：**文案随便改，语义不变**。
+func TestTaskNotFound_JudgedBySentinel_NotByText(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		// 文案完全不含 "task not found"，但带哨兵 ⇒ 仍应 404。
+		{name: "哨兵 + 中文文案", err: fmt.Errorf("%w：任务 %s 不存在", cloud.ErrTaskNotFound, "t1"), want: http.StatusNotFound},
+		// 含旧文案但**没有哨兵** ⇒ 不得当 404（防止再次退化成文案匹配）。
+		{name: "旧文案但无哨兵", err: errors.New("task not found"), want: http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		svc := New(Deps{Tasks: &stubTasks{cancelErr: c.err}, Audit: &stubAudit{}})
+		req := httptest.NewRequest(http.MethodPost, "/api/cloud/tasks/t1/cancel", nil)
+		req.SetPathValue("id", "t1")
+		rec := httptest.NewRecorder()
+		svc.CancelTask(rec, req, "")
+		if rec.Code != c.want {
+			t.Fatalf("%s: status = %d, want %d（body=%s）", c.name, rec.Code, c.want, rec.Body.String())
+		}
+	}
+}

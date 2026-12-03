@@ -60,9 +60,8 @@ const (
 	headerContentType = "Content-Type"
 	contentTypeJSON   = "application/json"
 
-	msgInvalidRequestBody = "invalid request body"
+	msgInvalidRequestBody = "请求体不合法"
 	msgBadRequest         = "请求体校验失败"
-	msgNotFound           = "not found"
 
 	auditResultSuccess = "success"
 	auditResultError   = "error"
@@ -403,7 +402,7 @@ func (s *Service) GetTask(w http.ResponseWriter, r *http.Request, owner string) 
 	id := r.PathValue("id")
 	task, ok := s.deps.Tasks.SnapshotTask(id, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "task not found"}, http.StatusNotFound)
+		s.writeJSON(w, map[string]string{"error": cloud.ErrTaskNotFound.Error()}, http.StatusNotFound)
 		return
 	}
 	task.Actions = cloud.PlanTaskActions(task)
@@ -418,7 +417,7 @@ func (s *Service) GetTaskProgress(w http.ResponseWriter, r *http.Request, owner 
 	id := r.PathValue("id")
 	task, ok := s.deps.Tasks.SnapshotTask(id, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "task not found"}, http.StatusNotFound)
+		s.writeJSON(w, map[string]string{"error": cloud.ErrTaskNotFound.Error()}, http.StatusNotFound)
 		return
 	}
 	var since time.Time
@@ -475,7 +474,8 @@ func (s *Service) ApplyTaskAction(w http.ResponseWriter, r *http.Request, owner 
 	task, err := act.ApplyTaskActionRequest(id, cloud.TaskActionRequest{Action: action, URL: rawURL}, owner)
 	if err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "not found") {
+		// **按哨兵判定，不按文案**（文案本地化后仍要 404）。
+		if errors.Is(err, cloud.ErrTaskNotFound) || errors.Is(err, cloud.ErrGroupNotFound) {
 			status = http.StatusNotFound
 		}
 		s.deps.Audit.Record(r.Context(), "cloud_task_action", "task", id, auditResultError, err.Error())
@@ -563,7 +563,8 @@ func (s *Service) CancelTask(w http.ResponseWriter, r *http.Request, owner strin
 	id := r.PathValue("id")
 	if err := s.deps.Tasks.CancelTask(id, owner); err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), msgNotFound) {
+		// **按哨兵判定，不按文案**（文案一改（如本地化）就会静默退化成 400）。
+		if errors.Is(err, cloud.ErrTaskNotFound) {
 			status = http.StatusNotFound
 		}
 		s.deps.Audit.Record(r.Context(), "cloud_cancel", "task", id, auditResultError, err.Error())
@@ -610,7 +611,8 @@ func (s *Service) ResumeTask(w http.ResponseWriter, r *http.Request, owner strin
 
 	if err := s.deps.Tasks.ResumeTask(id, req.Force, owner); err != nil {
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), msgNotFound) {
+		// **按哨兵判定，不按文案**（文案一改（如本地化）就会静默退化成 400）。
+		if errors.Is(err, cloud.ErrTaskNotFound) {
 			status = http.StatusNotFound
 		}
 		s.writeJSON(w, map[string]string{"error": err.Error()}, status)

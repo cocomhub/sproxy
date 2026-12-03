@@ -47,20 +47,24 @@ const (
 	fileNameDedup     = "dedup.json"
 
 	// 高频错误消息（跨 handler 共享文案）
-	msgNotFound             = "not found"
-	msgInvalidRequestBody   = "invalid request body"
+	//
+	// **面向用户的必须中文**（2026-12-03 部署实测）：`volume not allowed` / `invalid request body`
+	// / `not found` 会被原样放进 JSON 的 `message`/`error` 与界面横幅 —— 中文界面里出现英文开发者
+	// 短语，用户既读不懂也判断不出下一步。仅**日志用**的（如 `msgJSONEncode`）保留英文。
+	msgNotFound             = "未找到"
+	msgInvalidRequestBody   = "请求体不合法"
 	msgBadRequest           = "请求体校验失败"
 	msgCredRingMissing      = "凭据 Ring 未装配"
-	msgArchiveDirFail       = "failed to create archive directory"
-	msgArchiveStatFail      = "failed to stat source file"
-	msgGroupNotFound        = "group not found"
+	msgArchiveDirFail       = "创建归档目录失败"
+	msgArchiveStatFail      = "读取源文件信息失败"
+	msgGroupNotFound        = "任务组不存在"
 	msgJSONEncode           = "JSON encode error"
 	msgShareInvalid         = "分享链接无效或已过期"
 	msgCredGenFailed        = "生成凭据失败"
 	msgNonceMissing         = "nonce 池未装配"
 	msgAdminLoopbackOnly    = "首个 admin 注册仅限回环"
 	msgStorageQuotaExceeded = "存储配额不足"
-	msgVolumeNotAllowed     = "volume not allowed"
+	msgVolumeNotAllowed     = "卷不可用或无权访问"
 	msgMoveFileFailed       = "移动文件失败"
 	msgVersionFileMissing   = "版本文件不存在"
 	msgVersionFileMissingPF = "版本文件不存在: "

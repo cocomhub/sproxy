@@ -237,7 +237,7 @@ func (h *Handlers) syncGetTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	task := h.syncMgr.Get(id, ActorFrom(r.Context()))
 	if task == nil {
-		sendJSONResponse(w, map[string]string{"error": "task not found"}, http.StatusNotFound)
+		sendJSONResponse(w, map[string]string{"error": "任务不存在"}, http.StatusNotFound)
 		return
 	}
 	// 扇出父任务：返回聚合视图（子任务明细由 FanoutChildren 承载）。

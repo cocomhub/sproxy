@@ -891,10 +891,23 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-meta-save").Click(); err != nil {
 		t.Fatalf("保存 extra: %v", err)
 	}
-	if _, err := page.WaitForFunction(
-		"() => { const p = document.querySelector('#v2-meta-json'); return p && p.textContent.includes('EXAMPLE-001'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+	// 等待「回读含新键」——**同时**监听错误态：只等成功会在失败时静默 8s 超时、
+	// 拿不到任何原因（本用例已在两次 CI 里以 `保存后回读未含新键: timeout` 出现，
+	// 无法判断是服务端拒绝还是界面没刷新）。
+	if _, err := page.WaitForFunction(`() => {
+		const p = document.querySelector('#v2-meta-json');
+		if (p && p.textContent.includes('EXAMPLE-001')) { return true; }
+		const st = document.getElementById('v2-meta-state');
+		if (st && !st.hidden && (st.textContent || '').trim()) {
+			window.__metaSaveErr = (st.textContent || '').trim();
+			return true;
+		}
+		return false;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("保存后回读未含新键: %v", err)
+	}
+	if e, _ := page.Evaluate(`() => window.__metaSaveErr || ''`, nil); fmt.Sprint(e) != "" {
+		t.Fatalf("保存 extra 失败（界面已显示错误）：%v", fmt.Sprint(e))
 	}
 	if err := page.Locator("#v2-dr-close").Click(); err != nil {
 		t.Fatalf("关闭检查器: %v", err)

@@ -70,7 +70,7 @@ func (m *CloudDownloadManager) ApplyTaskActionRequest(taskID string, req TaskAct
 	action := req.Action
 	snap, ok := m.SnapshotTask(taskID, owner)
 	if !ok {
-		return nil, fmt.Errorf("task not found: %s", taskID)
+		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 	}
 	opts, err := actionResumeOptions(req, snap)
 	if err == nil {
@@ -92,14 +92,14 @@ func (m *CloudDownloadManager) ApplyTaskActionRequest(taskID string, req TaskAct
 	if cur, ok := m.SnapshotTask(taskID, owner); ok {
 		return cur, nil
 	}
-	return nil, fmt.Errorf("task not found after action: %s", taskID)
+	return nil, fmt.Errorf("%w after action: %s", ErrTaskNotFound, taskID)
 }
 
 // actionResumeOptions 把动作映射为恢复选项（含前置条件校验）。
 func actionResumeOptions(req TaskActionRequest, t *CloudTask) (resumeOptions, error) {
 	action := req.Action
 	if t == nil {
-		return resumeOptions{}, fmt.Errorf("task not found")
+		return resumeOptions{}, ErrTaskNotFound
 	}
 	switch action {
 	case TaskActionRetryDownload:
@@ -273,7 +273,7 @@ func (m *CloudDownloadManager) mutateTaskForAction(taskID string, req TaskAction
 		t, ok := m.tasks[taskID]
 		if !ok || !ownerVisible(t.Owner, owner) {
 			m.mu.Unlock()
-			return fmt.Errorf("task not found: %s", taskID)
+			return fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 		}
 		if t.Transfer == nil {
 			m.mu.Unlock()
@@ -288,7 +288,7 @@ func (m *CloudDownloadManager) mutateTaskForAction(taskID string, req TaskAction
 		t, ok := m.tasks[taskID]
 		if !ok || !ownerVisible(t.Owner, owner) {
 			m.mu.Unlock()
-			return fmt.Errorf("task not found: %s", taskID)
+			return fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 		}
 		t.adoptURL(req.URL)
 		t.UpdatedAt = time.Now()
