@@ -129,7 +129,9 @@
     // 目的：让「地址/版本不对」与「功能未启用」有**可读**结论，而不是把英文样板丢给用户。
     {
       prefix: 'http 404',
-      kind: 'notfound',
+      // **`unsupported` 而不是 `notfound`**：数据层面的「找不到」（文件/任务）刷新后可能就有了，
+      // 而「接口不存在」是**服务端版本/能力问题**，刷新一万次也一样 ⇒ 不能给「重试」。
+      kind: 'unsupported',
       text: '该接口不存在',
       hint: '可能是服务端版本较旧、或该功能未启用；升级服务端或检查对应配置后重试。'
     },
@@ -230,8 +232,14 @@
 
   /** 是否属于「重试有意义」的失败（disabled/auth 重试无意义）。 */
   function retryable(kind) {
-    // `quota` 也**不可重试**：配额没变，重试必然同样失败（应引导用户清理/扩容）。
-    return kind !== 'disabled' && kind !== 'auth' && kind !== 'invalid' && kind !== 'quota';
+    // 四类**重试必然同样失败**：
+    //   disabled    能力未启用（要改配置+重启）
+    //   auth        凭据不足（要重新登录/换凭据）
+    //   invalid     入参/状态冲突（要改输入或先清理目标）
+    //   quota       配额不足（要清理或扩容）
+    //   unsupported 接口不存在（服务端版本/能力问题，刷新无济于事）
+    return kind !== 'disabled' && kind !== 'auth' && kind !== 'invalid' &&
+      kind !== 'quota' && kind !== 'unsupported';
   }
 
   /** 拼一条展示文案：text + hint（hint 放后面，简短）。 */

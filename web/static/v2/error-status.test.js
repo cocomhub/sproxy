@@ -43,7 +43,9 @@ test('messageFrom：服务端手写的中文提示保留原文（不编造）', 
 
 test('classify：按状态给出可读结论与 kind', () => {
   const want = {
-    404: { kind: 'notfound' },
+    // 404 = **接口不存在**（服务端版本/能力问题）⇒ unsupported，不可重试；
+    // 与数据层面的 notfound（文件/任务不见了）区分开。
+    404: { kind: 'unsupported' },
     405: { kind: 'invalid' },
     501: { kind: 'disabled' },
     503: { kind: 'disabled' },
@@ -60,7 +62,8 @@ test('classify：按状态给出可读结论与 kind', () => {
 
 test('describe：404 的完整结论包含「未启用」线索（用户能据此判断该查什么）', () => {
   const d = core.describe(new Error(core.messageFrom(404, '404 page not found')), '加载');
-  assert.strictEqual(d.kind, 'notfound');
+  assert.strictEqual(d.kind, 'unsupported');
+  assert.strictEqual(core.retryable(d.kind), false, '接口不存在 ⇒ 刷新/重试无济于事，不得给重试');
   assert.ok(d.text.indexOf('不存在') >= 0, `got ${d.text}`);
   assert.ok(d.text.indexOf('未启用') >= 0, `题意：要提示「可能未启用」，got ${d.text}`);
 });
@@ -79,7 +82,7 @@ test('存储配额（507）：归为 quota，且**不可重试**（重试必然�
 });
 
 test('不可重试的 kind 清单（回归：别把 quota 漏掉）', () => {
-  for (const k of ['disabled', 'auth', 'invalid', 'quota']) {
+  for (const k of ['disabled', 'auth', 'invalid', 'quota', 'unsupported']) {
     assert.strictEqual(core.retryable(k), false, `${k} 不应可重试`);
   }
   for (const k of ['error', 'notfound', 'ratelimit']) {
