@@ -87,6 +87,44 @@
     { prefix: 'manual 解决需显式 content', kind: 'invalid', text: '手动解决冲突时必须填写内容' },
     { prefix: '--delete 至少指定一个键', kind: 'invalid', text: '请至少选择一个要删除的键' },
     { prefix: 'rate limit exceeded', kind: 'ratelimit', text: '操作太频繁，请稍后再试' },
+    // ---- 存储配额（507）----
+    // 为什么单独一类：**重试没有任何用**（配额没变），必须明确告诉用户「该去清理/扩容」，
+    // 而不是给一个「重试」按钮让他反复点（部署实测：8KiB 配额实例上传 20KiB 时报 507，
+    // 行里只写「上传失败：存储配额不足」、且给了「重试」按钮）。
+    {
+      prefix: '存储配额不足',
+      kind: 'quota',
+      text: '存储配额不足',
+      hint: '清理回收站/历史版本，或联系管理员扩容后重试。'
+    },
+    {
+      prefix: '目标目录配额不足',
+      kind: 'quota',
+      text: '目标目录配额不足',
+      hint: '清理该目录下的文件或提高配额后重试。'
+    },
+    { prefix: 'insufficient storage', kind: 'quota', text: '存储配额不足', hint: '清理回收站/历史版本，或联系管理员扩容后重试。' },
+    // ---- 写路径的状态冲突（409）----
+    // 这些都是「参数合法，但与现状冲突」：文案要说清**下一步该做什么**，
+    // 否则用户只会反复点同一个按钮。
+    {
+      prefix: '目标路径已存在',
+      kind: 'invalid',
+      text: '目标已存在',
+      hint: '换一个名称，或先删除/重命名目标。'
+    },
+    {
+      prefix: '目标路径已被同名文件占用',
+      kind: 'invalid',
+      text: '该名称已被文件占用',
+      hint: '换一个目录名，或先删除同名文件。'
+    },
+    {
+      prefix: '源文件不存在',
+      kind: 'notfound',
+      text: '源文件不存在',
+      hint: '刷新列表后重试（可能已被移动或删除）。'
+    },
     // ---- HTTP 状态样板（`api.js` 把 `404 page not found` 这类框架原文归一成 `HTTP <status>`）----
     // 目的：让「地址/版本不对」与「功能未启用」有**可读**结论，而不是把英文样板丢给用户。
     {
@@ -192,7 +230,8 @@
 
   /** 是否属于「重试有意义」的失败（disabled/auth 重试无意义）。 */
   function retryable(kind) {
-    return kind !== 'disabled' && kind !== 'auth' && kind !== 'invalid';
+    // `quota` 也**不可重试**：配额没变，重试必然同样失败（应引导用户清理/扩容）。
+    return kind !== 'disabled' && kind !== 'auth' && kind !== 'invalid' && kind !== 'quota';
   }
 
   /** 拼一条展示文案：text + hint（hint 放后面，简短）。 */

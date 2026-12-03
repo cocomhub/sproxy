@@ -7506,3 +7506,70 @@ func TestV2Dialogs_EscClosesAndRestoresFocus(t *testing.T) {
 		}
 	}
 }
+
+// TestV2WriteErrors_QuotaShowsReasonAndNoRetry 锁「写入失败必须说清原因、且不给无效重试」。
+//
+// 背景（2026-12-03 独立端口部署实测，8KiB 配额实例上传 20KiB）：
+//
+//	· toast 只显示「上传失败：too-big.bin」——**原因被丢掉**，用户不知道是配额问题；
+//	· 行里给了「重试」按钮 —— 配额没变，重试必然同样失败（误导）。
+//
+// 判据（真实入口上传一个超配额文件）：
+//  1. toast 文案必须包含服务端原因（「配额」）；
+//  2. 上传行**不得**出现「重试」按钮（kind=quota 不可重试）；
+//  3. 行详情必须点明配额。
+func TestV2WriteErrors_QuotaShowsReasonAndNoRetry(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, func(c *server.Config) {
+		c.MaxStorageBytes = 8192 // 8 KiB：上传 20 KiB 必触发 507
+	})
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("列表未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "too-big.bin", MimeType: "application/octet-stream", Buffer: make([]byte, 20000),
+	}}); err != nil {
+		t.Fatalf("选择文件: %v", err)
+	}
+	// 等失败行出现（不写固定 sleep）。
+	if _, err := page.WaitForFunction(`() => !!document.querySelector('#v2-uploads .up-row[data-state="failed"]')`,
+		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(20000)}); err != nil {
+		t.Fatalf("未出现失败行（507 未触发？）: %v", err)
+	}
+	out, err := page.Evaluate(`() => {
+		const row = document.querySelector('#v2-uploads .up-row[data-state="failed"]');
+		const buttons = [...row.querySelectorAll('button')].map(b => (b.textContent||'').trim());
+		return JSON.stringify({
+			rowText: (row.textContent||'').replace(/\s+/g,' ').trim(),
+			hasRetry: buttons.indexOf('重试') >= 0,
+			toast: (document.getElementById('v2-toasts').textContent||'').replace(/\s+/g,' ').trim()
+		});
+	}`, nil)
+	if err != nil {
+		t.Fatalf("读取: %v", err)
+	}
+	var got struct {
+		RowText  string `json:"rowText"`
+		HasRetry bool   `json:"hasRetry"`
+		Toast    string `json:"toast"`
+	}
+	if uerr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); uerr != nil {
+		t.Fatalf("解析: %v (%v)", uerr, out)
+	}
+	if !strings.Contains(got.Toast, "配额") {
+		t.Fatalf("toast 未包含原因（用户只看到文件名会不知道为什么失败）：%q", got.Toast)
+	}
+	if got.HasRetry {
+		t.Fatalf("配额类失败给了「重试」按钮（配额没变，重试必然同样失败）：%q", got.RowText)
+	}
+	if !strings.Contains(got.RowText, "配额") {
+		t.Fatalf("行详情未点明配额：%q", got.RowText)
+	}
+}

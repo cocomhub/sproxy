@@ -267,3 +267,29 @@ func TestPaginateEntries_EmptySliceIsNotNull(t *testing.T) {
 		}
 	}
 }
+
+// TestMkdir_FileOccupiesPath_409Not500 钉住「目录名被同名文件占用」的状态码。
+//
+// 背景（2026-12-03 独立端口部署实测）：`POST /mkdir?dirname=<已存在的文件名>` 返回
+// `500 {"message":"创建目录失败"}` —— 客户端参数合法、什么都没做错，这是**状态冲突**（409）。
+// 500 会让界面显示「服务端内部错误」，也让监控把一次用户误操作算成服务端故障。
+func TestMkdir_FileOccupiesPath_409Not500(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	writeUserFile(t, env, "alice", "user/taken.txt", "x")
+	rr := env.serve(env.svc.Mkdir, "alice", "POST", "/mkdir?dirname=taken.txt")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("同名文件占用目录路径应 409，got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "同名文件") {
+		t.Fatalf("409 文案应说明「同名文件占用」，got %s", rr.Body.String())
+	}
+	// 目录已存在是**幂等成功**（MkdirAll 语义），不能被 409 误伤。
+	env2 := newDirsEnv(t)
+	if r2 := env2.serve(env2.svc.Mkdir, "alice", "POST", "/mkdir?dirname=dupdir"); r2.Code != http.StatusOK {
+		t.Fatalf("首次建目录应 200，got %d: %s", r2.Code, r2.Body.String())
+	}
+	if r3 := env2.serve(env2.svc.Mkdir, "alice", "POST", "/mkdir?dirname=dupdir"); r3.Code != http.StatusOK {
+		t.Fatalf("重复建同名目录应保持幂等 200，got %d: %s", r3.Code, r3.Body.String())
+	}
+}
