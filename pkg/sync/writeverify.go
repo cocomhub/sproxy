@@ -57,6 +57,15 @@ const (
 type VerifyWant struct {
 	// SHA256 是期望的**明文整文件** SHA-256（hex；空 = 不比对内容）。
 	SHA256 string
+	// MD5 是期望的**整对象 md5**（hex；空 = 该判据不可用）。
+	//
+	// 为什么必须单独传：baidupcs 的权威判据是「远端 ETag(**md5**) == 期望 md5」
+	// （`verifySmallObject`）；只给 Size 会退化成**只比大小** ⇒ 同大小内容错被放过。
+	// 写明「这里要的是 md5 而非 sha256」：跨算法比较必然 mismatch（历史缺陷 #1513）。
+	MD5 string
+	// BlockMD5s 是按 `BlockMD5Size`（4 MiB）切分的**逐块 md5**（大对象走远端 block_list 对账）。
+	// 大对象（≥4 MiB）的远端整文件 md5 不可靠（百度分片上传语义），必须以 block_list 为准。
+	BlockMD5s []string
 	// Size 是期望大小（<=0 = 不校验）。
 	Size int64
 	// Mode 决定无低成本能力时的行为（空 = VerifyIfCheap）。
@@ -93,7 +102,9 @@ func VerifyAfterWrite(ctx context.Context, fs FS, rel string, want VerifyWant) e
 	}
 	// ① 批量校验能力（零/低传输）：baidupcs 的 md5/block_list、secretdata 的逐块摘要。
 	if bv, ok := AssertBatchVerifier(fs); ok {
-		res := bv.VerifyMany(ctx, []VerifyItem{{Key: rel, MD5: "", Size: want.Size}})
+		res := bv.VerifyMany(ctx, []VerifyItem{{
+			Key: rel, MD5: want.MD5, Size: want.Size, BlockMD5s: want.BlockMD5s,
+		}})
 		if len(res) == 1 {
 			switch res[0].State {
 			case VerifyOK:

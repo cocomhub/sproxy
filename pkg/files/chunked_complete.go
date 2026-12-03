@@ -7,8 +7,6 @@ package files
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,7 +199,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	//  写 checksum store → 覆盖写 ReleaseUsage(old)；
 	//  校验失败 → 逐分片 seek 重算 → mismatch_chunks（失败保留 session+临时名+预留供重传，
 	//   不释放——重传还要写临时名；只有取消/过期/放弃才释放，见 DeleteSession/cleanupExpired）。
-	mismatch, err := s.prepareMergedTemp(mergeCtx, store, tnt, session)
+	mismatch, wd, err := s.prepareMergedTemp(mergeCtx, store, tnt, session)
 	if s.sendCompleteMergeError(w, uploadID, session, mismatch, err) {
 		return
 	}
@@ -211,7 +209,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	if session.ExternalTarget {
 		sink := s.externalSinkForSession(session, owner)
 		if sink != nil {
-			finalChecksum, ok := s.completeExternalTransfer(mergeCtx, w, session, owner, rel, tnt, sink)
+			finalChecksum, ok := s.completeExternalTransfer(mergeCtx, w, session, owner, rel, tnt, sink, wd)
 			if !ok {
 				return
 			}
@@ -340,7 +338,7 @@ func (s *Service) resolveExternalTransferSrc(w http.ResponseWriter, session *Chu
 //
 // 语义对齐普通上传外部卷（writeExternalSettle）：MakeDir + WriteFile 整流写 + 写后大小复核
 // （不符 → 删除产物 + 500）+ 双账本结算。内容正确性由转存前的 staging 全文件校验保证。
-func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseWriter, session *ChunkedUploadSession, owner string, rel string, tnt *storage.Tenant, sink UploadSink) (finalChecksum string, ok bool) {
+func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseWriter, session *ChunkedUploadSession, owner string, rel string, tnt *storage.Tenant, sink UploadSink, wd writeDigest) (finalChecksum string, ok bool) {
 	if sink == nil || tnt == nil || tnt.Root() == nil {
 		s.sendJSON(w, ChunkCompleteResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
 		return "", false
@@ -383,7 +381,7 @@ func (s *Service) completeExternalTransfer(ctx context.Context, w http.ResponseW
 		if attempt > 0 && !s.waitBeforeRetry(ctx, w, sink, rel, attempt) {
 			return "", false
 		}
-		if err := s.attemptExternalTransfer(ctx, session, rel, abs, sink); err != nil {
+		if err := s.attemptExternalTransfer(ctx, session, rel, abs, sink, wd); err != nil {
 			s.rt.logger().Warn("外部卷转存未成功（将重试）", "file_name", session.Filename,
 				"attempt", attempt+1, "error", err)
 			continue
@@ -452,7 +450,7 @@ func (s *Service) waitBeforeRetry(ctx context.Context, w http.ResponseWriter, si
 // （`WithStagedLocalPath`）：ctx 会被内层写面原样继承（`trusted` 写 `.meta` sidecar、
 // `secretdata` 上传密文块都用同一 ctx）⇒ 会把明文 staging 文件误当作它们的内容。
 // 写面未实现该能力 ⇒ 回落 `WriteFile`（读流），并且**不带**任何 staged ctx。
-func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedUploadSession, rel, abs string, sink UploadSink) error {
+func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedUploadSession, rel, abs string, sink UploadSink, wd writeDigest) error {
 	// 片 3（2026-10-26）：外部卷转存把 init 携带的 meta_extra 经 ctx 透传给写面
 	// （trusted/secretdata 写 meta 时合并），修「外部卷分块上传丢 extra」。未携带 = 零回归。
 	ctx = syncpkg.WithUploadMetaExtra(ctx, session.MetaExtra)
@@ -468,8 +466,7 @@ func (s *Service) attemptExternalTransfer(ctx context.Context, session *ChunkedU
 	// 「staging 已校验」只证明**送出去的字**对，不证明**存下来的字节**对（后端静默损坏/截断
 	// 补齐）。有低成本能力（baidupcs md5/block_list、可信卷 sidecar）时校验目标内容；
 	// 不符 ⇒ 删目标 + 失败（重试预算内重传）。无能力/超限 ⇒ 按未校验放行（不计失败）。
-	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(sink), rel, session.FileChecksum,
-		session.TotalSize, s.rt.logger()); verr != nil {
+	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(sink), rel, wd, s.rt.logger()); verr != nil {
 		_ = sink.Remove(ctx, rel)
 		return fmt.Errorf("写后内容校验失败: %w", verr)
 	}
@@ -611,9 +608,9 @@ func (s *Service) settleCompleteQuota(session *ChunkedUploadSession, owner, rel 
 // file_checksum —— 不匹配再逐分片 seek 重算（带长度语义 offset=i*ChunkSize、length=
 // chunkLenAt，与写侧/恢复侧一致）→ 精确定位坏分片 → ClearChunksReceived 落盘 bitmap
 // （status 亦反映需重传列表）。不复用上传期的独立 .chunk 文件（任务 4 起不存在）。
-func (s *Service) prepareMergedTemp(ctx context.Context, store *UploadStore, tnt *storage.Tenant, session *ChunkedUploadSession) ([]int, error) {
+func (s *Service) prepareMergedTemp(ctx context.Context, store *UploadStore, tnt *storage.Tenant, session *ChunkedUploadSession) ([]int, writeDigest, error) {
 	if tnt == nil || tnt.Root() == nil || session.TempPath == "" {
-		return nil, fmt.Errorf("会话缺少在途临时文件，无法完成上传")
+		return nil, writeDigest{}, fmt.Errorf("会话缺少在途临时文件，无法完成上传")
 	}
 	unlockMerge := store.LockChunkMerge(session.UploadID)
 	defer unlockMerge()
@@ -623,24 +620,26 @@ func (s *Service) prepareMergedTemp(ctx context.Context, store *UploadStore, tnt
 		// 任务 8 M-3：临时文件缺失/不可读 → findMismatchChunks 返回全部分片 index（客户端
 		// 整文件重传），而非 500（临时名命中 isInflightTempName 不入列表，此处按 mismatch 显式化）。
 		if os.IsNotExist(err) {
-			return allMismatchIndices(session), err
+			return allMismatchIndices(session), writeDigest{}, err
 		}
-		return nil, fmt.Errorf("打开在途临时文件失败: %w", err)
+		return nil, writeDigest{}, fmt.Errorf("打开在途临时文件失败: %w", err)
 	}
 	defer src.Close()
 
 	// 单遍整文件哈希。ctx 由 WithoutCancel 派生，永不 cancel；保守检查保留。
-	hf := sha256.New()
-	if _, err := io.Copy(hf, src); err != nil {
+	dg := syncpkg.NewWriteDigest()
+	if _, err := io.Copy(dg.Writer(), src); err != nil {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, writeDigest{}, ctx.Err()
 		default:
 		}
-		return nil, fmt.Errorf("读取在途临时文件失败: %w", err)
+		return nil, writeDigest{}, fmt.Errorf("读取在途临时文件失败: %w", err)
 	}
-	if hex.EncodeToString(hf.Sum(nil)) == session.FileChecksum {
-		return nil, nil // 全文件校验通过
+	shaHex, md5Hex, blocks, total := dg.Result()
+	if shaHex == session.FileChecksum {
+		// 全文件校验通过：把三摘要一并交回（写后校验用它做 baidupcs md5/block_list 对账）。
+		return nil, writeDigest{SHA256: shaHex, MD5: md5Hex, BlockMD5s: blocks, Size: total}, nil
 	}
 
 	// 全文件校验失败：逐分片 seek 重算 mismatch（I-2：重叠/越界写坏单片被精确定位）。
@@ -653,7 +652,7 @@ func (s *Service) prepareMergedTemp(ctx context.Context, store *UploadStore, tnt
 	if err := store.ClearChunksReceived(session.UploadID, mismatch); err != nil {
 		s.rt.logger().Error("complete mismatch 清位失败", "upload_id", session.UploadID, "error", err)
 	}
-	return mismatch, fmt.Errorf("分块校验失败：%d 个分片不匹配", len(mismatch))
+	return mismatch, writeDigest{}, fmt.Errorf("分块校验失败：%d 个分片不匹配", len(mismatch))
 }
 
 // sendUploadRouteError 把 RouteUpload 返回的错误映射为 HTTP 响应（403/409/507/400）。

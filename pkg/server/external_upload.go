@@ -55,6 +55,19 @@ func (s *externalUploadSink) ownerKey(rel string) (string, error) {
 }
 
 // MakeDir 实现 files.UploadSink：创建目录（含中间目录；后端幂等语义）。
+// MetaFS 实现 `files.UploadSinkFS`：暴露卷的 `sync.FS`，供
+//
+//	① 侧车 meta 经 metastore 做 tmp→rename 原子写（否则 meta 恒跳过）；
+//	② 写后校验经 `sync.VerifyAfterWrite` 走卷级 `BatchVerifier`（baidupcs md5/block_list）。
+//
+// **此前缺失的后果（2026-12-03 定位）**：`AssertUploadSinkFS` 恒 false ⇒
+//   - `writeExternalMetaSidecar` 恒 Warn+跳过 ⇒ 外部卷 sidecar meta 从未写；
+//   - `uploadSinkFS(route.Sink)` 恒 nil ⇒ 写后校验在外部卷上**完全不执行**（空转）。
+//
+// 暴露的 FS 是**卷视图**（含 capacity/cache/trusted 装饰链），因此校验与 meta 写入都走
+// 与读写同一装饰链（R27 口径一致）。
+func (s *externalUploadSink) MetaFS() syncpkg.FS { return s.fs }
+
 func (s *externalUploadSink) MakeDir(ctx context.Context, path string) error {
 	key, err := s.ownerKey(path)
 	if err != nil {

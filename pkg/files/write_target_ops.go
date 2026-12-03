@@ -307,13 +307,23 @@ const writeVerifyMaxCheapBytes = 32 << 20
 //
 // 返回 nil 表示「通过**或**无法低成本校验」（后者不算失败：写路径自身的 checksum 比对
 // 已通过，且多数后端在上传内部已复验）；返回非 nil **仅**表示目标内容确实不符。
+// digest 是写路径在**同一次流**里算出的摘要（sha256 + md5 + 逐块 md5）。
+// nil = 调用方未提供（此时回落到 size/Provider 判据）。
+type writeDigest struct {
+	SHA256    string
+	MD5       string
+	BlockMD5s []string
+	Size      int64
+}
+
 func (s *Service) verifyWrittenTarget(ctx context.Context, fsys syncpkg.FS, rel string,
-	checksum string, size int64, logger *slog.Logger) error {
-	if fsys == nil || checksum == "" {
+	d writeDigest, logger *slog.Logger) error {
+	if fsys == nil || d.SHA256 == "" {
 		return nil
 	}
 	err := syncpkg.VerifyAfterWrite(ctx, fsys, rel, syncpkg.VerifyWant{
-		SHA256: checksum, Size: size, Mode: syncpkg.VerifyIfCheap,
+		SHA256: d.SHA256, MD5: d.MD5, BlockMD5s: d.BlockMD5s,
+		Size: d.Size, Mode: syncpkg.VerifyIfCheap,
 		MaxCheapBytes: writeVerifyMaxCheapBytes,
 	})
 	if err != nil && !errors.Is(err, syncpkg.ErrNotVerified) {
@@ -447,8 +457,11 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 		logger.ErrorContext(ctx, errMsgCreateDirFailed, "error", derr.Error(), "file_name", remotePath)
 		return WriteTargetResult{}, dirCreateHTTPError(derr)
 	}
-	hasher := sha256.New()
-	passSrc, ferr := feedChecksumRewindable(src, hasher)
+	// **三摘要一次流过**（2026-12-03）：sha256（本仓权威）+ md5（baidupcs ETag 判据）
+	// + 逐 4 MiB 块 md5（大对象 block_list 对账）。只算 sha256 时写后校验在 baidupcs 上
+	// 只能比大小 ⇒ 同大小内容错被放过。
+	dg := syncpkg.NewWriteDigest()
+	passSrc, ferr := feedChecksumRewindable(src, dg.Writer())
 	if ferr != nil {
 		route.Release()
 		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
@@ -460,7 +473,8 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", remotePath)
 		return WriteTargetResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
 	}
-	serverChecksum := hex.EncodeToString(hasher.Sum(nil))
+	shaHex, md5Hex, blockMD5s, _ := dg.Result()
+	serverChecksum := shaHex
 	if input.Verify && serverChecksum != input.ExpectedChecksum {
 		_ = route.Sink.Remove(ctx, rel)
 		route.Release()
@@ -469,7 +483,8 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 	}
 	// **写后校验目标内容**（不只是源流哈希，2026-12-03 回接）：不一致 ⇒ 删目标 + 失败，
 	// 绝不交付坏数据。「无法低成本校验」不算失败（见 verifyWrittenTarget）。
-	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(route.Sink), rel, serverChecksum, input.ClientSize, logger); verr != nil {
+	wd := writeDigest{SHA256: serverChecksum, MD5: md5Hex, BlockMD5s: blockMD5s, Size: input.ClientSize}
+	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(route.Sink), rel, wd, logger); verr != nil {
 		_ = route.Sink.Remove(ctx, rel)
 		route.Release()
 		logger.ErrorContext(ctx, "外部卷写后校验失败（已删除目标）", "rel", rel, "error", verr.Error())
