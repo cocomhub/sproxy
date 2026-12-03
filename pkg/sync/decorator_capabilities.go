@@ -61,6 +61,10 @@ type DecoratorCapabilities interface {
 	// trusted 的写后校验必须以它为准，漏转发会让校验重新读到 CachedFS 的合成值。
 	SourceStatter
 
+	// CacheInvalidator（缓存条目失效）：**卷层**据此在检测到解密/校验失败时让缓存失效并回源。
+	// 必须转发：漏转发 ⇒ 上层 `AssertCacheInvalidator` 恒 false ⇒ 失效永不生效（静默降级）。
+	CacheInvalidator
+
 	// —— 跨包能力（`pkg/files/meta`）：**正是历史漏网点** ——
 	meta.Provider
 	meta.ChecksumProvider

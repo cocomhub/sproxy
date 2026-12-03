@@ -10,6 +10,8 @@ import (
 	stdfs "io/fs"
 	"log/slog"
 	"strings"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // storePart 把对齐窗口数据落为部分条目（fail-open：任何失败只放弃缓存）。
@@ -165,6 +167,19 @@ func (c *CachedFS) InvalidateObject(p string) error {
 	return err
 }
 
+// InvalidateCachedObject 实现 `syncpkg.CacheInvalidator`（带 ctx 的能力形态）：
+// 供**卷层**在检测到「缓存返回的数据解密/校验失败」时调用，使该对象缓存失效 ⇒
+// 下一次读必然 miss ⇒ 回源拿正确数据（缓存是加速层，损坏应表现为 miss 而非读失败）。
+//
+// 为什么单独一个方法：既有 `InvalidateObject(p string)` 无 ctx（历史 API，装配层已用），
+// 能力接口统一带 ctx；两者共用同一实现，不引入第二套语义。
+func (c *CachedFS) InvalidateCachedObject(ctx context.Context, p string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.InvalidateObject(p)
+}
+
 // invalidateObject 是 InvalidateObject 的 best-effort 版本（失败仅告警）。
 func (c *CachedFS) invalidateObject(p string) {
 	if err := c.InvalidateObject(p); err != nil {
@@ -183,3 +198,8 @@ func (c *CachedFS) wholeRef(p string) EntryRef {
 func refWithPart(ref EntryRef, win Part) EntryRef {
 	return EntryRef{Owner: ref.Owner, Volume: ref.Volume, Path: ref.Path, Part: &win}
 }
+
+// 编译期断言：本装饰器必须转发「缓存条目失效」（R21/R24：聚合接口强制，漏转发编译期失败）。
+var (
+	_ syncpkg.CacheInvalidator = (*CachedFS)(nil)
+)

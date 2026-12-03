@@ -382,8 +382,48 @@ func (s *SecretdataFS) readChunkRangeBySegments(ctx context.Context, rr syncpkg.
 		return fr.plain, true, nil
 	}
 	out, derr := decryptSegmentWindows(o, fr.span, fr.spanOff, offset, end, targets)
-	if derr != nil {
-		return nil, true, derr
+	if derr == nil {
+		return out, true, nil
+	}
+	// 解密失败 ⇒ 让下游缓存失效并重试一次（2026-12-03）：缓存是加速层，其密文窗口损坏
+	// 应表现为 miss（回源重取），而不是让读永久失败。判定权在卷层（它知道密文边界）。
+	return withCacheInvalidateRetry(ctx, segPath, syncpkg.AssertCacheInvalidator(s.inner),
+		func() ([]byte, error) {
+			fr2, ok2, err2 := s.segmentSpanFetch(ctx, rr, segPath, o, offset, end, targets)
+			if err2 != nil || !ok2 {
+				return nil, errCacheRetryUnavailable
+			}
+			if fr2.hit {
+				return fr2.plain, nil
+			}
+			return decryptSegmentWindows(o, fr2.span, fr2.spanOff, offset, end, targets)
+		}, derr)
+}
+
+// errCacheRetryUnavailable 表示「重试不可用」（拉取失败），调用方沿用原错误。
+var errCacheRetryUnavailable = errors.New("secretdata: 缓存失效后重试不可用")
+
+// withCacheInvalidateRetry 是「解密/校验失败 ⇒ 失效缓存 ⇒ 重试一次」的唯一实现。
+//
+// 语义（逐条可测）：
+//   - inv == nil（无缓存层）⇒ 直接返回原错误（不重试，避免无谓拉取）；
+//   - inv 失效失败 ⇒ 返回原错误（不重试：重试必然再命中同一坏条目）；
+//   - inv 失效成功 ⇒ 重试一次；成功即返回；失败返回重试的错误（真损坏）；
+//   - 重试不可用（拉取失败）⇒ 返回原错误。
+func withCacheInvalidateRetry(ctx context.Context, rel string, inv syncpkg.CacheInvalidator,
+	retry func() ([]byte, error), origErr error) ([]byte, bool, error) {
+	if inv == nil {
+		return nil, true, origErr
+	}
+	if ierr := inv.InvalidateCachedObject(ctx, rel); ierr != nil {
+		return nil, true, origErr
+	}
+	out, rerr := retry()
+	if rerr != nil {
+		if errors.Is(rerr, errCacheRetryUnavailable) {
+			return nil, true, origErr
+		}
+		return nil, true, rerr
 	}
 	return out, true, nil
 }
