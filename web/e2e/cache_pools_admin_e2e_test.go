@@ -35,7 +35,8 @@ const cacheAdminPoolsBody = `{"pools":[
 // cacheAdminEntriesBody 是条目列举响应（clean + local_only 各一条）。
 const cacheAdminEntriesBody = `{"pool":"ui-pool","total":2,"offset":0,"limit":50,"entries":[
  {"volume":"mydisk","path":"s/ab/blob-1","owner":"alice","size":262144,"state":"clean","storage":0,"access_at":1794000000},
- {"volume":"mydisk","path":"s/cd/blob-2","owner":"alice","size":4096,"state":"local_only","storage":0,"access_at":1794000100,"window_part":true}]}`
+ {"volume":"mydisk","path":"s/cd/blob-2","owner":"alice","size":4096,"state":"local_only","storage":0,"access_at":1794000100,
+  "window_part":true,"window":3,"part_off":12582912,"part_end":16777216}]}`
 
 // cacheAdminContentBody 是内容片段响应（4 字节：0x00 0x01 'a' 0x62）。
 const cacheAdminContentBody = `{"volume":"mydisk","path":"s/ab/blob-1","size":262144,"offset":0,"length":4,
@@ -135,6 +136,11 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	}
 	if txt, _ := page.Locator("#v2-cp-e-page").TextContent(); !strings.Contains(txt, "共 2 条") {
 		t.Fatalf("分页信息不符: %q", txt)
+	}
+	// **窗口条目必须显示区间**：只标「窗口」时同 blob 的多条窗口在列表里完全一样，
+	// 无法判断重复还是错位（2026-12-02 生产实测）。
+	if txt, _ := page.Locator("#v2-cp-e-body").TextContent(); !strings.Contains(txt, "w3 [12.0 MiB,16.0 MiB)") {
+		t.Fatalf("窗口条目应显示区间 w3 [12.0 MiB,16.0 MiB)：%q", txt)
 	}
 
 	// ③ 内容片段（hex + ASCII 16 字节行）。

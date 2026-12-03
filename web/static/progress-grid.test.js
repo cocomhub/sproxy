@@ -21,6 +21,7 @@ import {
   pgCachedSpans,
   pgMissingRanges,
   pgSpanText,
+  pgWindowRangeText,
 } from './progress-grid.js';
 
 const mib = 1024 * 1024;
@@ -261,4 +262,13 @@ test('pgCachedSpans：优先使用服务端权威 grid.spans（refs.offset 是�
   // 缺失区间同样吃权威 spans：0–1 MiB 与 2–4 MiB。
   assert.deepEqual(pgMissingRanges(cells, 0, 8, spans).spans,
     [{ start: 0, end: mib }, { start: 2 * mib, end: 4 * mib }]);
+});
+
+test('pgWindowRangeText：窗口条目区间文案（缺字段标未知，不猜）', () => {
+  assert.equal(pgWindowRangeText({ window: 3, part_off: 12582912, part_end: 16777216 }),
+    'w3 [12.0 MiB,16.0 MiB)');
+  // 缺任一字段 ⇒ 明确标「区间未知」，绝不显示成 w0 [0 B,0 B) 这类假值。
+  assert.equal(pgWindowRangeText({ window_part: true }), '（区间未知）');
+  assert.equal(pgWindowRangeText({ window: 0, part_off: 0 }), '（区间未知）');
+  assert.equal(pgWindowRangeText(null), '');
 });

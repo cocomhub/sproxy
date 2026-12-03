@@ -311,6 +311,24 @@
     return mergeSpanList(spans);
   }
 
+  /**
+   * pgWindowRangeText 返回窗口条目的区间文案 `w3 [12.0 MiB,16.0 MiB)`。
+   *
+   * 服务端 `window`/`part_off`/`part_end` 三者缺一（窗口位点无法判定）⇒ 返回「（区间未知）」，
+   * **绝不**用 `w0 [0 B,0 B)` 这类假值充数：运维据此判断「是否重复/错位」时，假值比空值危险。
+   *
+   * 背景（2026-12-02 生产实测）：同一密文 blob 有多个 4 MiB 窗口条目，只给 `window_part=true`
+   * 时它们在列表里**完全一样**，无法判断是重复还是错位。
+   */
+  function pgWindowRangeText(e) {
+    if (!e) { return ''; }
+    var hasWindow = e.window !== null && e.window !== undefined && e.window !== '';
+    var hasOff = e.part_off !== null && e.part_off !== undefined && e.part_off !== '';
+    var hasEnd = e.part_end !== null && e.part_end !== undefined && e.part_end !== '';
+    if (!hasWindow || !hasOff || !hasEnd) { return '（区间未知）'; }
+    return 'w' + num(e.window) + ' [' + pgBytes(num(e.part_off)) + ',' + pgBytes(num(e.part_end)) + ')';
+  }
+
   /** pgAuthoritativeSpans 归一化服务端权威区间；未提供 ⇒ null（调用方回退到 cells 推断）。 */
   function pgAuthoritativeSpans(gridSpans) {
     if (!Array.isArray(gridSpans) || gridSpans.length === 0) { return null; }
@@ -411,6 +429,7 @@
     pgChunkState: pgChunkState,
     pgMergeSpans: pgMergeSpans,
     pgCachedSpans: pgCachedSpans,
+    pgWindowRangeText: pgWindowRangeText,
     pgAuthoritativeSpans: pgAuthoritativeSpans,
     pgSubtractSpans: pgSubtractSpans,
     pgMissingRanges: pgMissingRanges,
@@ -433,6 +452,7 @@
     module.exports.pgMergeSpans = pgMergeSpans;
     module.exports.pgCachedSpans = pgCachedSpans;
     module.exports.pgAuthoritativeSpans = pgAuthoritativeSpans;
+    module.exports.pgWindowRangeText = pgWindowRangeText;
     module.exports.pgSubtractSpans = pgSubtractSpans;
     module.exports.pgMissingRanges = pgMissingRanges;
     module.exports.pgSpanText = pgSpanText;
