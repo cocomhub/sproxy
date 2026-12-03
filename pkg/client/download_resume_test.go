@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -135,6 +136,7 @@ func TestDownloadResumable_ContinuesFromPartial(t *testing.T) {
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: sum, MTime: testResumeMTime, Offset: 1000,
 	}
+	// 注：**单流**续传仍直接写最终路径（`.part` 只用于分块下载的原子提交）。
 	if err := writeDownloadResumeState(out, &st); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestDownloadResumable_ContinuesFromPartial(t *testing.T) {
 	if first != "bytes=1000-" {
 		t.Fatalf("首个请求应带 Range bytes=1000-，实际 %q（全部 %v）", first, ranges)
 	}
-	if _, serr := os.Stat(downloadResumePath(out)); !os.IsNotExist(serr) {
+	if _, serr := os.Stat(downloadResumePath(out + downloadPartialSuffix)); !os.IsNotExist(serr) {
 		t.Fatalf("成功后应删除 sidecar，stat err=%v", serr)
 	}
 }
@@ -279,8 +281,9 @@ func TestChunkedDownloadResumable_SkipsCompletedChunks(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	out := filepath.Join(t.TempDir(), "f.bin")
-	// 预置：文件已预分配到全长，第 0 块已写入正确内容。
-	f, cerr := os.Create(out)
+	partial := out + downloadPartialSuffix
+	// 预置：**工作文件**（.part）已预分配到全长，第 0 块已写入正确内容。
+	f, cerr := os.Create(partial)
 	if cerr != nil {
 		t.Fatal(cerr)
 	}
@@ -298,12 +301,12 @@ func TestChunkedDownloadResumable_SkipsCompletedChunks(t *testing.T) {
 		Checksum: sum, MTime: testResumeMTime, ChunkSize: chunkSize,
 		Completed: encodeChunkBitmap([]bool{true, false, false}),
 	}
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(partial, &st); err != nil {
 		t.Fatal(err)
 	}
 
 	c := NewFileClient(ts.URL)
-	c.logger = testLogger()
+	c.logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := c.ChunkedDownload(t.Context(), "f.bin", out,
 		WithChunkedChunkSize(chunkSize), WithChunkedResume(true)); err != nil {
 		t.Fatalf("ChunkedDownload 续传: %v", err)
@@ -438,12 +441,16 @@ func TestChunkedDownloadResumable_KeepsSidecarOnFailureThenResumes(t *testing.T)
 		t.Fatal("首轮应因块 1 持续失败而报错")
 	}
 	// 失败后必须保留 sidecar + 部分文件（可续传）。
-	if _, serr := os.Stat(downloadResumePath(out)); serr != nil {
+	partial := out + downloadPartialSuffix
+	if _, serr := os.Stat(downloadResumePath(partial)); serr != nil {
 		t.Fatalf("失败后应保留 sidecar 供续传，stat err=%v", serr)
 	}
-	fi, serr := os.Stat(out)
+	fi, serr := os.Stat(partial)
 	if serr != nil || fi.Size() != int64(len(content)) {
-		t.Fatalf("失败后应保留预分配的部分文件，size err=%v", serr)
+		t.Fatalf("失败后应保留预分配的部分工作文件，size err=%v", serr)
+	}
+	if _, serr := os.Stat(out); !os.IsNotExist(serr) {
+		t.Fatalf("中断时**最终名不得存在**（原子提交），实际 %v", serr)
 	}
 
 	// 恢复网络：再次调用应从断点续传（块 0 不再请求）并完成。
