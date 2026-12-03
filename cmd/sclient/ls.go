@@ -34,7 +34,7 @@ func NewCmdLs(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 				return fmt.Errorf(errFmtInitClient, err)
 			}
 
-			subdir := resolveListSubdir(args)
+			subdir := resolveListSubdir(cmd, args)
 
 			files, err := listFetchFiles(cmd, svc, st, subdir)
 			if err != nil {
@@ -64,8 +64,16 @@ func NewCmdLs(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 	return cmd
 }
 
-// resolveListSubdir 解析列目录目标：首个位置参数优先，缺省为空（顶层）。
-func resolveListSubdir(args []string) string {
+// resolveListSubdir 解析列目录目标：**`--subdir` flag 优先**（显式声明意图更强），
+// 其次首个位置参数，缺省为空（顶层）。
+//
+// 2026-12 修复：此前只读位置参数、**完全忽略 `--subdir`** —— 而 `docs/cli.md` 与命令
+// help 都承诺 `sclient list --subdir dir1`，用户传了 flag 会静默列出当前目录（功能失效
+// 且无任何提示）。flag 存在性测试（cmd_test.go）只查了 Lookup，未能发现。
+func resolveListSubdir(cmd *cobra.Command, args []string) string {
+	if s, _ := cmd.Flags().GetString("subdir"); s != "" {
+		return s
+	}
 	if len(args) > 0 {
 		return args[0]
 	}
