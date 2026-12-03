@@ -18,14 +18,15 @@ import (
 
 // cacheTestFile 是 cacheFilesResponse.Files 的元素类型别名（避免测试里重复匿名结构体）。
 type cacheTestFile = struct {
-	Volume        string `json:"volume"`
-	LogicalVolume string `json:"logical_volume"`
-	Path          string `json:"path"`
-	Size          int64  `json:"size"`
-	CachedBytes   int64  `json:"cached_bytes"`
-	CoverageBP    int    `json:"coverage_bp"`
-	Entries       int    `json:"entries"`
-	Unresolved    int    `json:"unresolved"`
+	Volume         string `json:"volume"`
+	LogicalVolume  string `json:"logical_volume"`
+	Path           string `json:"path"`
+	Size           int64  `json:"size"`
+	CachedBytes    int64  `json:"cached_bytes"`
+	CoverageBP     int    `json:"coverage_bp"`
+	Entries        int    `json:"entries"`
+	Unresolved     int    `json:"unresolved"`
+	SizeLowerBound bool   `json:"size_lower_bound,omitempty"`
 }
 
 // newCacheTestStreams 返回缓冲输出流。
@@ -81,5 +82,39 @@ func TestWriteCacheFiles_EmptyPool(t *testing.T) {
 	writeCacheFiles(ios, cacheFilesResponse{Pool: "p", Total: 0})
 	if !strings.Contains(out.String(), "没有缓存条目") {
 		t.Fatalf("空池应显式说明: %s", out.String())
+	}
+}
+
+// TestWriteCacheFiles_MarksSizeLowerBound 锁定「文件大小只是下界」的显式标注：
+// 无解析器卷上若只有满窗部分条目，服务端推不出真实文件长度（只能证明「至少到窗口末端」）
+// ⇒ `size`/`coverage_bp` 都是下界。CLI 必须把这一点显示出来，否则运维会把「≥50%」
+// 误读成「精确 50%」，据此判断缓存是否完整。
+func TestWriteCacheFiles_MarksSizeLowerBound(t *testing.T) {
+	t.Parallel()
+	ios, out, _ := newCacheTestStreams()
+	resp := cacheFilesResponse{Pool: "p", Total: 1}
+	resp.Files = append(resp.Files, cacheTestFile{
+		Volume: "ext", LogicalVolume: "ext", Path: "alice/user/big.bin",
+		Size: 8 << 20, CachedBytes: 4 << 20, CoverageBP: 5000, Entries: 1,
+		SizeLowerBound: true,
+	})
+	writeCacheFiles(ios, resp)
+	stdout := out.String()
+	// 大小与覆盖率都带「≥」前缀（既不是精确值，就不能按精确值展示）。
+	if !strings.Contains(stdout, "≥") {
+		t.Fatalf("下界行必须带 ≥ 标注：%s", stdout)
+	}
+	if !strings.Contains(stdout, "≥8.0 MiB") && !strings.Contains(stdout, "≥8388608 B") {
+		t.Fatalf("文件大小应标为下界：%s", stdout)
+	}
+	// 精确行不得出现 ≥（避免把精确值也标成下界，噪音化标注）。
+	ios2, out2, _ := newCacheTestStreams()
+	resp2 := cacheFilesResponse{Pool: "p", Total: 1}
+	resp2.Files = append(resp2.Files, cacheTestFile{
+		Volume: "ext", Path: "alice/user/exact.bin", Size: 100, CachedBytes: 100, CoverageBP: 10000, Entries: 1,
+	})
+	writeCacheFiles(ios2, resp2)
+	if strings.Contains(out2.String(), "≥") {
+		t.Fatalf("精确行不得出现 ≥ 标注：%s", out2.String())
 	}
 }
