@@ -41,6 +41,7 @@ var decoratorCapsExcluded = map[string]string{
 	"StagingProvider":         "**非共同**能力：本地 staging 路径提供者是注入到具体后端实现的**服务句柄**（缓存池/分块上传），装饰器不持有也不需要转发；消费方按「未注入 ⇒ 回退既有本地临时目录」处置",
 	"StagingProviderSettable": "**注入点**而非能力：装配层（pkg/server）经它向最内层实现注入 `StagingProvider`（不 import 具体后端模块）；装饰器不是注入目标，无转发语义",
 	"BlobToLogicalResolver":   "**内容处理层能力**（secretdata wrapper 实现）：映射依赖密文↔明文布局（chunks/blocklets），透明装饰器不得转发；装配层经 registry.RegisterBlobResolverForBackend 按物理卷登记",
+	"CacheInvalidator":        "**缓存层专属**能力（仅 CachedFS 实现）：让指定对象的缓存失效，供**卷层**在检测到解密/校验失败时调用。透明装饰器转发它没有语义（非缓存层转发后下层也无该能力）；消费方经 AssertCacheInvalidator 在**视图 FS** 上探测",
 }
 
 // capabilityDeclRe 匹配能力接口声明 `type X interface`（含注释尾）。
