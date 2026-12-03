@@ -1037,3 +1037,79 @@ master 缓存来自别的 commit 时，未变的包照样命中，只有改过�
 | --- | --- |
 | 只加日桶、不裁剪 | setup-go/playwright 的旧条目本就无人命中，仍会顶满 10GB |
 | 只裁剪、不加日桶 | 每次 master 合并都新增 571MB；一天几十次合并 → 每次裁剪前就已超限 |
+
+## 16. 缓存到位后的新格局，以及「本地测量不代表 CI」的教训（2026-12-03）
+
+### 16.1 结构：wall ≈ Sonar 起点 + Sonar 自身
+
+缓存生效后（run 47139636350，wall 471s）：
+
+```
+start  dur   end   job
+   24  306   330   Fuzz (bounded)
+   30   87   117   Test Sub-Modules        ← 缓存生效（曾 256s）
+   42   95   137   Test (ubuntu, +Vault)
+   50   80   130   Test Heavy (race)
+  105  110   215   Test Heavy Cache (race) ← Sonar 的 5 个 needs 里最晚 ⇒ 决定 Sonar 起点
+  63  137   200   Test Heavy Server (race)
+  253  217   470   SonarQube               ← Sonar 起点 253 = 215 + 38s 排队
+```
+
+⇒ `wall = max(needs end) + 排队 + Sonar 自身`。**优化其他 job 的时长对 wall 收益为 0**
+（除 Sonar 之外最晚的是 UI E2E 382s / windows heavy 369s，都不在 needs 链上）。
+
+Sonar 自身 217s 拆解：`checkout 43s`（`fetch-depth: 0`）+ `Scan 161s` + `Gate 6s`。
+Scan 的历史波动 57–161s 属 **SonarCloud 服务端负载**，不可控；`checkout` 23–43s 属 runner IO 抖动。
+
+### 16.2 ★★ 教训：Windows 本机测量对 Linux runner **不可代表**
+
+我原本判断 `pkg/server`（`test-heavy-server`，CI 162s）里也有 KDF 泄漏（确实有 9 处
+`secretdata.Options` 缺 `Algorithm:`），于是照既有 playbook 加 `mockkdf` —— **结果毫无收益**。
+
+用 Windows 本机 `-cpuprofile` 才看清：`pkg/server` 的 46% CPU 在 `syscall`，其中
+**`internal/syscall/windows.GetFileInformationByHandleEx` 30.3s** ——
+Windows 上 `os.ReadDir` 会对每个目录项做一次 stat；Linux 的 `getdents` 带 `d_type`，几乎免费。
+**Windows 的数字不能用来判断 Linux CI 的瓶颈。**
+
+⇒ 改用 **WSL（Ubuntu，Go 1.27.1，`taskset -c 0-3` 绑 4 核 + `GOMAXPROCS=4`）** 做 Linux 代表性测量，
+与 CI 对得上：
+
+| 包 | WSL 4 核 -race | CI 对应 job |
+| --- | --- | --- |
+| `pkg/volume/cache` | **115s** | `test-heavy-cache` 110s ✓ 吻合 |
+| `pkg/server`（单包） | 34.9s | — |
+| `pkg/server/...`（含 20 个子包） | 87s（含编译） | `test-heavy-server` 162s（CI 冷编译） |
+
+同时确认 `pkg/server` 那 9 处 `mockkdf` 改动**无收益且会破坏 `pkg/volume/capacity`/`pkg/cloud`
+（它们没有 `TestMain` 注册）** ⇒ **已回退**，不留无依据的改动。
+
+### 16.3 落地：`pkg/volume/cache` 115s → 56s（−51%）
+
+`pkg/volume/cache` 的 4 个串行重用例占绝大部分，其中最大的是
+`TestStore_LargePoolRestartKeepsEntriesAndAwaitingUpload`（**24.5s**，40 万条 `Put`）。
+
+看注释才发现 40 万条的理由是「**旧实现 >64 MiB 上限**」，而这条性质**已由另一个用例独家覆盖**：
+`TestStore_LoadsFileAboveLegacyByteLimit`（流式写 >64 MiB 分片并断言全量载入）。
+⇒ 本用例真正的独有价值是「大池重启后 **awaiting_upload 的补传判据字段**必须完整恢复」。
+
+改法：写入量 40 万 → **10 万**（awaiting 均匀铺开步长 16_000 → 4_000，仍是 25 条），
+并在注释里写清「体积性质由另一个用例负责」，避免后人误以为可以继续降。
+
+**实测（WSL 4 核 -race）：115s → 56–64s（−51%）**。
+
+**变异验证**（证明降规模后仍守得住该性质）：把 `s.resolveAwaitingUpload(main, side)` 改成空操作
+⇒ 该用例 FAIL（`awaiting_upload 条目必须全部恢复`）；恢复后全绿。
+
+### 16.4 预期效果
+
+`test-heavy-cache`：110s → ~60s ⇒ 其 end 从 215s 降到 ~165s < `test-heavy-server`(200s)
+⇒ **Sonar 起点提前约 35–50s**。
+
+### 16.5 剩余瓶颈（如实记录，均已超出「改测试」的范围）
+
+| 瓶颈 | 量级 | 可控性 |
+| --- | --- | --- |
+| SonarCloud `Scan` 波动 | 57–161s | ✗ 服务端 |
+| Sonar `checkout`（`fetch-depth: 0`） | 23–43s | △ 改浅克隆会牺牲 SCM blame/New Code 归因（用户已选 B 方案，未采纳 A） |
+| job 启动错峰（runner 分配） | 24–109s | ✗ 账号级并发共享 |
+| `test-heavy-server` 162s | — | 主要是冷编译 + 20 个子包，压测试收益有限 |
