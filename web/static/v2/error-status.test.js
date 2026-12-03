@@ -64,3 +64,45 @@ test('describe：404 的完整结论包含「未启用」线索（用户能据�
   assert.ok(d.text.indexOf('不存在') >= 0, `got ${d.text}`);
   assert.ok(d.text.indexOf('未启用') >= 0, `题意：要提示「可能未启用」，got ${d.text}`);
 });
+
+test('存储配额（507）：归为 quota，且**不可重试**（重试必然同样失败）', () => {
+  const cases = ['存储配额不足', '目标目录配额不足', 'insufficient storage for archive: x'];
+  for (const raw of cases) {
+    const d = core.describe(new Error(raw), '上传');
+    assert.strictEqual(d.kind, 'quota', `"${raw}" 应归为 quota，got ${d.kind}`);
+    assert.ok(/[\u4e00-\u9fa5]/.test(d.text), `"${raw}" 的文案应为中文`);
+    assert.ok(d.text.indexOf('配额') >= 0, `"${raw}" 的文案应点明配额，got ${d.text}`);
+    assert.ok(d.text.indexOf('清理') >= 0 || d.text.indexOf('扩容') >= 0,
+      `"${raw}" 应告诉用户下一步（清理/扩容），got ${d.text}`);
+    assert.strictEqual(core.retryable(d.kind), false, '配额类不得给「重试」');
+  }
+});
+
+test('不可重试的 kind 清单（回归：别把 quota 漏掉）', () => {
+  for (const k of ['disabled', 'auth', 'invalid', 'quota']) {
+    assert.strictEqual(core.retryable(k), false, `${k} 不应可重试`);
+  }
+  for (const k of ['error', 'notfound', 'ratelimit']) {
+    assert.strictEqual(core.retryable(k), true, `${k} 应可重试`);
+  }
+});
+
+test('写路径冲突（409）：文案必须指明下一步，且不可重试', () => {
+  const cases = {
+    目标路径已存在: 'invalid',
+    目标路径已被同名文件占用: 'invalid',
+  };
+  for (const [raw, kind] of Object.entries(cases)) {
+    const d = core.describe(new Error(raw), '重命名');
+    assert.strictEqual(d.kind, kind, `"${raw}" 应归为 ${kind}`);
+    assert.ok(d.text.length > 0 && d.text.indexOf(' —— ') > 0,
+      `"${raw}" 应给出「结论 —— 下一步」，got ${d.text}`);
+    assert.strictEqual(core.retryable(d.kind), false, `"${raw}" 不应可重试（重试必然同样冲突）`);
+  }
+});
+
+test('源文件不存在：归为 notfound 且可重试（刷新后可能就有了）', () => {
+  const d = core.describe(new Error('源文件不存在'), '重命名');
+  assert.strictEqual(d.kind, 'notfound');
+  assert.strictEqual(core.retryable(d.kind), true);
+});

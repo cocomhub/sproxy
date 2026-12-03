@@ -396,7 +396,12 @@
       item.cancel.parentNode.insertBefore(item.retry, item.cancel);
     }
     sumUploads();
-    toast('bad', T('toast.uploadFailed') + file.name);
+    // toast 必须带**原因**：行里的详情用户可能没看到（toast 是主动弹出的那个）。
+    // 部署实测：8KiB 配额实例上传 20KiB 只弹「上传失败：too-big.bin」，用户完全不知道是配额问题。
+    var reason = '';
+    var raw = (err && err.message) ? String(err.message).trim() : '';
+    if (raw && raw !== info.text) { reason = ' —— ' + raw.slice(0, 80); }
+    toast('bad', T('toast.uploadFailed') + file.name + reason);
   }
 
   /** 队列为空时隐藏容器（多点复用，避免各处重复判断）。 */

@@ -95,6 +95,13 @@ func (s *Service) mkdirLocalWithCharge(ctx context.Context, owner, rel, remotePa
 	if mkErr := root.MkdirAll(rel, 0755); mkErr != nil {
 		dirCharge.release()
 		s.rt.logger().Error(errMsgCreateDirFailed, "dir", remotePath, "error", mkErr)
+		// **路径已被同名文件占用 ⇒ 409（状态冲突），不是 500**。
+		// 部署实测（2026-12-03）：`POST /mkdir?dirname=<已存在的文件名>` 返回
+		// `500 {"message":"创建目录失败"}` —— 客户端什么都没做错（参数合法），
+		// 500 既让界面显示「服务端内部错误」，也让监控把用户误操作算成服务端故障。
+		if fi, serr := root.Lstat(rel); serr == nil && !fi.IsDir() {
+			return &HTTPError{Status: http.StatusConflict, Message: "目标路径已被同名文件占用"}
+		}
 		return &HTTPError{Status: http.StatusInternalServerError, Message: errMsgCreateDirFailed}
 	}
 	s.settleDirCharge(dirCharge)
