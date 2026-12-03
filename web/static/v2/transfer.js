@@ -78,10 +78,7 @@
    * 用户语言进正文，原文进 title（排障线索不丢），并按 kind 决定是否给重试。
    */
   // 错误映射：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
-  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function (e, op) {
-    var raw = (e && e.message) || (typeof e === 'string' ? e : '');
-    return { text: (op ? op + '失败：' : '操作失败：') + raw, tech: raw, retryable: true };
-  };
+  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
 
   function setState(kind, text, tech) {
     var box = el('v2-tf-state');

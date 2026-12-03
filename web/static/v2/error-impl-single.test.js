@@ -135,3 +135,27 @@ test('视图的 banner() 必须委托 v2banner.show（不得各写一份渲染�
     '状态横幅渲染必须委托 v2/banner.js（12 份逐份演化的实现已两次导致漂移）：\n  '
     + bad.join('\n  '));
 });
+
+test('别名兜底不得**伪造结果**（不得硬编码 retryable: true）', () => {
+  // 背景（2026-12-03 审计）：三个视图各写了一份 `retryable: true` 的兜底实现。
+  // 一旦加载顺序出错，它们会把「配额不足 / 接口不存在」也说成可重试 ——
+  // 正好复活刚修掉的缺陷（给了假出路）。兜底必须**响亮失败**（throw）或返回明确空值，
+  // 绝不能自己编一份"看起来正常"的结果。
+  const bad = [];
+  for (const f of sources()) {
+    const name = path.basename(f);
+    if (name === 'error-text.js') { continue; }
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (!ALIAS_RE.test(line)) { return; }
+      // 别名赋值可能跨行（兜底函数体写在后续几行）⇒ 看接下来的 4 行。
+      const window4 = lines.slice(i, i + 5).join('\n');
+      if (/retryable\s*:\s*true/.test(window4)) {
+        bad.push(`${name}:${i + 1} ${line.trim().slice(0, 70)}`);
+      }
+    });
+  }
+  assert.deepStrictEqual(bad, [],
+    '别名兜底不得伪造 `retryable: true`（会复活「给了假出路」缺陷）；'
+    + '缺依赖时应 throw 或显式返回空值：\n  ' + bad.join('\n  '));
+});
