@@ -271,6 +271,12 @@ func (s *Service) writeExternalMetaSidecar(ctx context.Context, logger *slog.Log
 		logger.WarnContext(ctx, "外部卷 sink 未暴露 FS（无原子 Rename），跳过 meta 写入", "file_name", rel)
 		return
 	}
+	// **自带原生 meta 的卷跳过额外 `.meta`**（2026-12 用户裁定：单一能力协商点）。
+	// secretdata / trusted 的标签与元信息由卷自身承载，写额外 `.meta` 必然失败
+	// （trusted meta 桶隔离 ⇒ 实测刷 `外部卷 meta 原子写入失败` WARN），且产生无人读取的垃圾。
+	if hasNativeMeta(fsSink.MetaFS()) {
+		return
+	}
 	fm := meta.NewSingleChunk(size, strings.ToLower(checksum), formatMetaTime(mtime), "", nil)
 	if verr := meta.Validate(fm); verr != nil {
 		logger.WarnContext(ctx, "外部卷 meta 校验失败（跳过，不写非法数据）", "file_name", rel, "error", verr.Error())

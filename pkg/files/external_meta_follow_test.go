@@ -162,3 +162,47 @@ func TestWriteExternalMetaSidecar_SkipWithoutFS(t *testing.T) {
 		t.Fatalf("无原子能力时应跳过，不得直写, got %v", sink.files)
 	}
 }
+
+// nativeMetaSink 的 `MetaFS` **自带原生 meta**（secretdata / trusted 形态）。
+type nativeMetaSink struct {
+	*metaCapableSink
+	nat *fakeNative
+}
+
+func (n *nativeMetaSink) MetaFS() syncpkg.FS { return fakeNativeFS{nat: n.nat} }
+
+// TestWriteExternalMetaSidecar_SkipsNativeMetaVolume 是**缺陷 2 的回归锁**（2026-12 真机实测）：
+// 卷自带原生 meta ⇒ 必须**跳过**额外 `.meta`，否则必然失败并刷
+// `外部卷 meta 原子写入失败（trusted: meta 桶不可达）` WARN，且留下无人读取的垃圾。
+func TestWriteExternalMetaSidecar_SkipsNativeMetaVolume(t *testing.T) {
+	t.Parallel()
+	base, dir := newMetaCapableSink(t)
+	sink := &nativeMetaSink{metaCapableSink: base, nat: &fakeNative{}}
+	env := newDirsEnv(t)
+	logger := testutil.DiscardLogger()
+
+	env.svc.writeExternalMetaSidecar(context.Background(), logger, sink, "user/testdata/x.bin",
+		strings.Repeat("a", 64), 3, 0)
+
+	mrel := meta.MetaPath("user/testdata/x.bin")
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(mrel))); err == nil {
+		t.Fatalf("原生 meta 卷不得写额外 .meta（%s 不应存在）", mrel)
+	}
+}
+
+// TestWriteExternalMetaSidecar_WritesForPlainExternalFS 反证：**无**原生 meta 的卷仍必须写
+// （否则"跳过"会退化成"全都不写"）。
+func TestWriteExternalMetaSidecar_WritesForPlainExternalFS(t *testing.T) {
+	t.Parallel()
+	sink, dir := newMetaCapableSink(t)
+	env := newDirsEnv(t)
+	logger := testutil.DiscardLogger()
+
+	env.svc.writeExternalMetaSidecar(context.Background(), logger, sink, "user/testdata/x.bin",
+		strings.Repeat("a", 64), 3, 0)
+
+	mrel := meta.MetaPath("user/testdata/x.bin")
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(mrel))); err != nil {
+		t.Fatalf("裸外部卷必须写 .meta（%s）: %v", mrel, err)
+	}
+}
