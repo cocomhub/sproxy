@@ -191,10 +191,24 @@
     if (!v) { return '统计不可用（该卷未启用缓存或池不可用）'; }
     var lo = v.local_only || {};
     var text = '条目 ' + num(v.entries) + ' · ' + formatCacheBytes(num(v.bytes));
+    // **按状态分桶**：服务端 `states` 一直有（clean/local_only/unverified 各自的条目与字节），
+    // 但此前只展示总数——运维看不出「这堆字节里有多少是尚未上传的唯一副本」。
+    var states = v.states || {};
+    var buckets = [];
+    var order = [
+      ['clean', '已一致'], ['local_only', '待补传'], ['unverified', '待核对'],
+    ];
+    order.forEach(function (kv) {
+      var st = states[kv[0]];
+      if (st && num(st.entries) > 0) {
+        buckets.push(kv[1] + ' ' + num(st.entries) + '（' + formatCacheBytes(num(st.bytes)) + '）');
+      }
+    });
+    if (buckets.length > 0) { text += ' · ' + buckets.join(' / '); }
     var pending = num(lo.count);
     if (pending > 0) {
       var reasons = localOnlyReasonText(lo.reasons);
-      text += ' · 待补传 ' + pending + (reasons ? '（' + reasons + '）' : '');
+      text += ' · 待补传原因 ' + (reasons || '未分类');
     }
     return text;
   }
