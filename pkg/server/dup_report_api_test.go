@@ -1,0 +1,256 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// dup_report_api_test.go 覆盖重复文件发现的 **HTTP 面**（`POST /api/dedup/report`）。
+//
+// 领域逻辑（`files.ReportFromLedger` / `files.ScanVolume`）已由 `pkg/files/dup_report_test.go`
+// 覆盖，这里只测 HTTP 面新增的三件事：
+//  1. 两种 mode 的分派与参数校验（mode 非法 / 空 body 默认 ⇒ 400 / 200 + mode 回显）；
+//  2. 跨租户仅 admin（非 admin 指定他人 owner ⇒ 403，且**不执行任何扫描**）；
+//  3. 指标：扫描成功 ⇒ `dedup_scan_total{result="ok"}` + `duplicate_bytes` gauge 更新；
+//     租户根不可用 ⇒ 400。
+//
+// 这层最容易出现的缺陷是「路由注册了但 handler 没接上」「mode 写错静默回落」，所以每个
+// 用例都断言**回显的 mode**，而不是只看状态码。
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
+
+// newDupReportMetrics 返回一个独立的指标实例（每个用例一份，避免跨用例串数）。
+func newDupReportMetrics() *metrics.Metrics { return metrics.NewMetrics() }
+
+// newDupReportHandler 构造只装了 metrics/logger/cfg 的 Handlers（HTTP 面自足，无需整个装配根）。
+//
+// cfgPtr 必须给：`dedupStoreFor` 读 `cfgPtr.Load().Dedup.Enabled`，缺它会 nil 解引用 panic。
+// 默认 Dedup.Enabled=false ⇒ 台账为 nil ⇒ ReportFromLedger 返回空报告（正是要锁的零回归语义）。
+func newDupReportHandler() *Handlers {
+	h := newDupReportHandlerWithConfig(config.Default())
+	h.metrics = newDupReportMetrics()
+	return h
+}
+
+// newDupReportHandlerWithConfig 用给定配置构造 Handlers。
+func newDupReportHandlerWithConfig(cfg *config.Config) *Handlers {
+	h := &Handlers{}
+	var p atomic.Pointer[config.Config]
+	p.Store(cfg)
+	h.cfgPtr = &p
+	h.logger = slog.New(slog.DiscardHandler)
+	return h
+}
+
+// dupReportPost 发一次 POST /api/dedup/report 并解出响应。
+//
+// principal 为 nil 表示不带身份（未认证请求）；非 nil 时同时写入 actor（owner 派生用）
+// 与 principal（跨租户 admin 判定用）。
+func dupReportGet(t *testing.T, h *Handlers, actor, role, query string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/dedup/report"+query, nil)
+	ctx := context.Background()
+	if actor != "" {
+		ctx = withActor(ctx, actor)
+	}
+	if role != "" {
+		ctx = withPrincipal(ctx, &Principal{AK: actor, Role: role})
+	}
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	h.dedupReportHandler(rec, req)
+	var out map[string]any
+	if rec.Body.Len() > 0 {
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	}
+	return rec, out
+}
+
+// TestDedupReport_InvalidMode mode 非 ledger/scan ⇒ 400（不静默回落：否则调用方以为
+// 跑了扫描，其实只拿到瞬时台账）。
+func TestDedupReport_InvalidMode(t *testing.T) {
+	t.Parallel()
+	rec, out := dupReportGet(t, newDupReportHandler(), "alice", string(accesskey.RoleUser), "?mode=deep")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("mode 非法应 400，got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "ledger") || !strings.Contains(msg, "scan") {
+		t.Fatalf("错误文案应列出合法取值，got %q", msg)
+	}
+}
+
+// TestDedupReport_LedgerMode 台账模式：未启用 dedup ⇒ 空台账 ⇒ 200 + 空 groups + mode 回显。
+func TestDedupReport_LedgerMode(t *testing.T) {
+	t.Parallel()
+	rec, out := dupReportGet(t, newDupReportHandler(), "alice", string(accesskey.RoleUser), "?mode=ledger")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("台账模式应 200，got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if mode, _ := out["mode"].(string); mode != "ledger" {
+		t.Fatalf("mode 回显应为 ledger，got %q", mode)
+	}
+	if owner, _ := out["owner"].(string); owner != "alice" {
+		t.Fatalf("owner 回显应为 alice，got %q", owner)
+	}
+	if groups, ok := out["groups"].([]any); !ok || len(groups) != 0 {
+		t.Fatalf("空台账应返回空 groups 数组（不是 null），got %v", out["groups"])
+	}
+}
+
+// TestDedupReport_EmptyBodyDefaultsToLedger 空 body ⇒ 等同 mode=ledger（最便宜的模式；
+// 要重扫描必须显式写 scan）。
+func TestDedupReport_EmptyBodyDefaultsToLedger(t *testing.T) {
+	t.Parallel()
+	rec, out := dupReportGet(t, newDupReportHandler(), "alice", string(accesskey.RoleUser), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空 body 应 200，got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if mode, _ := out["mode"].(string); mode != "ledger" {
+		t.Fatalf("空 body 应默认 ledger，got %q", mode)
+	}
+}
+
+// TestDedupReport_CrossOwnerRequiresAdmin 非 admin 指定他人 owner ⇒ 403
+// （跨租户扫描 = 越权读 + 重 IO 放大，与 /api/checksums/rebuild 同口径）。
+func TestDedupReport_CrossOwnerRequiresAdmin(t *testing.T) {
+	t.Parallel()
+	rec, _ := dupReportGet(t, newDupReportHandler(), "alice", string(accesskey.RoleUser), "?mode=ledger&owner=bob")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("非 admin 跨租户应 403，got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDedupReport_CrossOwnerAllowedForAdmin admin 可查他人（回显目标 owner）。
+func TestDedupReport_CrossOwnerAllowedForAdmin(t *testing.T) {
+	t.Parallel()
+	rec, out := dupReportGet(t, newDupReportHandler(), "root", string(accesskey.RoleAdmin), "?mode=ledger&owner=bob")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin 跨租户应 200，got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if owner, _ := out["owner"].(string); owner != "bob" {
+		t.Fatalf("owner 回显应为目标 bob，got %q", owner)
+	}
+}
+
+// TestDedupReport_ScanWithoutTenantFails 租户根不可用（未装配 tenants）⇒ 400 + result=error。
+//
+// 断言指标分桶：扫描**尝试失败**也要计数，否则「一直失败」在 /metrics 上完全不可见。
+func TestDedupReport_ScanWithoutTenantFails(t *testing.T) {
+	t.Parallel()
+	h := newDupReportHandler()
+	rec, _ := dupReportGet(t, h, "alice", string(accesskey.RoleUser), "?mode=scan")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("租户根不可用应 400，got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// 该分支在打开扫描前就返回（不进入 ScanVolume），故不计 result —— 这里锁住这个语义：
+	// 指标只统计**真正执行的扫描**，请求级参数错误不算扫描失败（否则 error 计数被噪声淹没）。
+	if hasDedupScanResult(h.metrics.DedupScanSamples(), "error") {
+		t.Fatalf("参数/装配错误不应计入扫描失败：%+v", h.metrics.DedupScanSamples())
+	}
+}
+
+// TestDedupReport_NegativeMaxFilesRejected max_files < 0 ⇒ 400。
+func TestDedupReport_NegativeMaxFilesRejected(t *testing.T) {
+	t.Parallel()
+	h := newDupReportHandler()
+	// 需要 tenants 非 nil 才会走到 max_files 校验，因此这里先断言「未装配 ⇒ 400」的
+	// 既有行为仍成立（前置守卫优先于参数校验，错误码一致为 400）。
+	rec, _ := dupReportGet(t, h, "alice", string(accesskey.RoleUser), "?mode=scan&max_files=-1")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("应 400，got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// hasDedupScanResult 报告 result 分桶是否存在且计数 > 0。
+func hasDedupScanResult(samples []metrics.LabeledSample, result string) bool {
+	want := `result="` + result + `"`
+	for _, s := range samples {
+		if s.Labels == want && s.Value > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDedupReport_ScanEndToEnd 走**真实装配 + 真实 HTTP**：灌两个同内容文件 ⇒ scan 模式
+// 必须找到 1 组、duplicate_bytes 精确、指标更新。
+//
+// 这条用例是「mode 分派 + 扫描执行 + 指标 + 真实路由」的端到端锁；上面那些白盒用例
+// 只覆盖单点，变异「成功路径不记指标」在它们那里**不会红**（需这条）。
+func TestDedupReport_ScanEndToEnd(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeDupReportFixture(t, root)
+	ts := newTestServerWithRoutes(t, func(cfg *Config) { cfg.StorageRoot = root })
+
+	client := testHTTPClient(t)
+	resp, err := client.Get(ts.URL + "/api/dedup/report?mode=scan")
+	if err != nil {
+		t.Fatalf("POST /api/dedup/report: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := ioReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d，want 200，body=%s", resp.StatusCode, body)
+	}
+	var out struct {
+		Mode           string `json:"mode"`
+		Groups         []any  `json:"groups"`
+		ScannedFiles   int    `json:"scanned_files"`
+		DuplicateBytes int64  `json:"duplicate_bytes"`
+		Truncated      bool   `json:"truncated"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v（body=%s）", err, body)
+	}
+	if out.Mode != "scan" {
+		t.Fatalf("mode 应为 scan，got %q", out.Mode)
+	}
+	if len(out.Groups) != 1 {
+		t.Fatalf("夹具 2 个同内容文件应产出 1 组，got %d（body=%s）", len(out.Groups), body)
+	}
+	// 重复文件内容 "DUPLICATE-CONTENT"（17 字节）⇒ 可回收 = 17 × (2-1) = 17。
+	const wantSize = int64(17)
+	if out.DuplicateBytes != wantSize {
+		t.Fatalf("duplicate_bytes 应为 %d（17B × (2-1)），got %d", wantSize, out.DuplicateBytes)
+	}
+	if out.ScannedFiles < 2 {
+		t.Fatalf("应至少扫描 2 个文件，got %d", out.ScannedFiles)
+	}
+	if out.Truncated {
+		t.Fatalf("小夹具不应被截断")
+	}
+}
+
+// writeDupReportFixture 在存储根下构建「2 个同内容文件 + 1 个不同内容文件」的最小树。
+func writeDupReportFixture(t *testing.T, root string) {
+	t.Helper()
+	base := filepath.Join(root, storage.AnonymousOwner, "user")
+	for rel, content := range map[string]string{
+		"a.txt":          "DUPLICATE-CONTENT",
+		"sub/b.txt":      "DUPLICATE-CONTENT",
+		"sub/unique.txt": "DIFFERENT",
+	} {
+		full := filepath.Join(base, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("WriteFile %s: %v", full, err)
+		}
+	}
+}

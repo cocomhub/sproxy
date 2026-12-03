@@ -312,6 +312,15 @@ func (h *Handlers) renderVolumeStateAndCache(b *strings.Builder, m *metrics.Metr
 
 // renderQuotaAndRuntime 输出配额账本健康面、备份任务计数、rebalance 进度与进程堆分配。
 func (h *Handlers) renderQuotaAndRuntime(b *strings.Builder, m *metrics.Metrics) {
+	// 重复文件发现（11.5-⑦）：扫描是重 IO 操作，必须能回答「有人在跑吗」「上次扫出多少」。
+	// 扫描计数恒输出 HELP/TYPE（counter 语义：累计量要可发现）；可回收字节只在扫过之后输出
+	// （gauge 语义：从未扫描 ⇒ 指标不存在，而不是显示 0 —— 0 是合法结果「确实没有重复」）。
+	metrics.WriteLabeledCounter(b, "sproxy_dedup_scan_total",
+		"Duplicate-finder scans by result (ok/truncated/error)", m.DedupScanSamples())
+	if n := m.DedupDuplicateBytes(); n >= 0 {
+		metrics.WriteMetric(b, "sproxy_dedup_duplicate_bytes", "gauge",
+			"Reclaimable bytes found by the last duplicate-finder scan", n)
+	}
 	// 配额账本（**唯一实现**）的健康面：分片损坏与「降级 ⇒ 拒写」都必须可告警
 	// （「限额被静默放宽」是本项目认定的最危险形态）。
 	metrics.WriteMetric(b, "sproxy_quota_ledger_corrupt_total", "counter",

@@ -575,6 +575,49 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 - 外部卷（无本地 Root）走同一可信链的外部 FS 递归统计，跳过 `.__` 元数据与
   `checksums.json`/`LAYOUT_VERSION`；响应 `data.path` 归一为 `/` 开头的用户可见路径。
 
+### GET /api/dedup/report?mode=&subdir=&max_files=&owner=
+
+重复文件发现（roadmap 11.5-⑦）：找出同内容的多个文件副本，报告可回收空间。
+
+**纯只读**（只遍历读数 + SHA-256，不改文件、不动台账）⇒ GET。
+
+- 认证：主 mux `auth`（SproxySig，已认证运维面，同 `/api/verify`）/ 隧道内层 `tunnel`
+- query 参数：
+  - `mode`：`ledger`（默认，**瞬时**）或 `scan`（**权威**，重 IO）
+  - `subdir`：`scan` 模式下的 user 桶内相对子目录（缺省 = user 桶根）
+  - `max_files`：文件数上限提示（缺省/0 = 默认 10 万；负值 → 400）
+  - `owner`：仅 **admin** 可指定（跨租户扫描）；缺省 = 请求者自身
+- 两种模式的取舍：
+
+  | 模式 | 耗时 | 给出 size/可回收字节 | 前提 |
+  | --- | --- | --- | --- |
+  | `ledger` | 毫秒级 | **否**（`duplicate_bytes` 恒 0） | `dedup.enabled=true` 时台账非空 |
+  | `scan` | 与文件数成正比（5 分钟硬超时） | **是**（`size × (refs-1)`） | 任意配置可用 |
+
+  台账只存 `checksum → [volume, rel]`，**不含 size**，所以「可回收多少字节」必须走 `scan`。
+- 响应：
+  ```json
+  {
+    "mode": "scan", "owner": "alice",
+    "groups": [
+      {"checksum": "<sha256>", "size": 17,
+       "refs": [{"volume": "", "rel": "user/a.txt", "mod_time": 1796000000000000000},
+                {"volume": "", "rel": "user/sub/b.txt", "mod_time": 1796000000000000000}]}
+    ],
+    "scanned_files": 3, "total_bytes": 44, "duplicate_bytes": 17,
+    "truncated": false, "errors": []
+  }
+  ```
+- `truncated=true` 表示 ctx 超时/取消（返回**已扫部分**，不当作完整结果）；
+  `errors[]` 记录单个文件的读/哈希失败（其余组仍完整）。
+- 跳过：symlink（不跟随）、`meta`/`cloud`/`archive`/`chunk`/`version`/`trash` 桶、
+  `.__` / `__` 前缀的魔法目录。
+- 错误：`400` mode 非法 / `max_files<0` / 租户根不可用；`403` 非 admin 指定他租户；
+  `500` 扫描失败（fail-closed，不把部分结果当完整结果）
+- 指标：`sproxy_dedup_scan_total{result}`（`ok`/`truncated`/`error`）+
+  `sproxy_dedup_duplicate_bytes`（gauge，**从未扫描过则不存在**——`0` 是合法结果「确实没有重复」，
+  两者必须可区分）。
+
 ## 回收站（trash）
 
 软删（`POST /delete?filename=…&soft=true`）把文件移入**文件所在卷**的 `trash` 桶，可在 TTL 内恢复。
