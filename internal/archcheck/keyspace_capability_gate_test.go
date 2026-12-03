@@ -43,6 +43,9 @@ var keyCarryingCaps = []string{
 	"Explain",
 	"TraceTree",
 	"CleanupStaleDirMeta",
+	// InvalidateCachedObject 携带**视图键**（缓存条目按桶键索引）⇒ 必须映射，
+	// 否则「日志显示已失效但重试仍读坏数据」（2026-12-03 真机实证）。
+	"InvalidateCachedObject",
 }
 
 const keyspaceExceptionsPath = "internal/archcheck/keyspace_capability_raw.tsv"

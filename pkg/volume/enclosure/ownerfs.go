@@ -649,12 +649,19 @@ func (o *ownerFS) CleanupStaleDirMeta(ctx context.Context, container string) (in
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+//
+// **必须映射键空间**（与 OpenRead/Delete 同源用 `o.key`）：本层键是调用方视图
+// `<owner>/<bucket>/<rel>`，缓存条目按源卷键索引 ⇒ 裸透传清不到真实条目。
 func (o *ownerFS) InvalidateCachedObject(ctx context.Context, rel string) error {
 	ci, ok := any(o.FS).(syncpkg.CacheInvalidator)
 	if !ok {
 		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
 	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	src, kerr := o.key(rel)
+	if kerr != nil {
+		return kerr // 键不可映射（越权/非法）⇒ fail-closed（不得裸透传到别人区域）
+	}
+	return ci.InvalidateCachedObject(ctx, src)
 }
 
 var (

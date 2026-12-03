@@ -166,15 +166,9 @@ func (f *FS) CleanupStaleDirMeta(ctx context.Context, container string) (int, er
 	return 0, syncpkg.ErrUnsupported
 }
 
-// InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
-// 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
-func (f *FS) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(f.FS).(syncpkg.CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
-}
+// 注：`InvalidateCachedObject`（缓存失效）由内嵌 `*PrefixFS` **提升**提供 ——
+// 不在此再写显式方法，否则会**遮蔽** PrefixFS 的键空间映射（`Key(rel)`），
+// 导致失效清不到真实条目（2026-12-03 真机实证：日志显示已失效但重试仍读坏数据）。
 
 var (
 	_ syncpkg.StorageInspector = (*FS)(nil)
