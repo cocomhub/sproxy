@@ -123,7 +123,7 @@ func TestFileExistsForTag_ExternalFallback(t *testing.T) {
 	env := newDirsEnv(t)
 	env.enableWriteDefaults()
 	env.enableVolumes(t, "main", "ext") // 多卷（文件不在任何本地卷 ⇒ locateForRead 未命中）
-	env.externalOps = fakeExternalOpsWithStat{exists: "user/remote.txt"}
+	env.externalOps = fakeExternalOpsWithStat{exists: "remote.txt"}
 	env.rebuild()
 
 	if !env.svc.fileExistsForTag("alice", "user/remote.txt") {
