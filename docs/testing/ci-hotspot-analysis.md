@@ -848,3 +848,55 @@ go.sum 不变 ⇒ **命中**且**命中后不再保存**（GitHub 行为），�
 `cmd/sclient` 的 KDF 修复 + R66 第三维扩面。这是本轮唯一**确定且无副作用**的收益：
 - 单例 43×、整包 CPU −19.8s；
 - 顺带把「测试不得付生产 KDF」这条约定覆盖到第三个目录。
+
+## 15. 构建缓存实验：净收益 −219s（已落地）
+
+### 15.1 实验设计（先定判据，再测）
+
+在 `test-submodules` 上显式缓存 `~/.cache/go-build`，key **固定**为 `gobuild-<os>-exp1`
+（只写一份缓存，不按 run 增殖，保护 10GB 配额）⇒ 同一个 PR 的两次 run 分别测到冷/暖两相。
+
+判据（事前写定）：
+| 结论 | 条件 |
+| --- | --- |
+| 采纳 | 暖 run 的 `go test` 比冷 run 少 ≥60s，且 restore+save < 40s |
+| 否决 | 净收益 < 20s，或缓存体积 > 6GB |
+| 折中 | 20–60s：只对 master 保存 |
+
+### 15.2 结果（PR #1590，两次 CI run）
+
+| 步骤 | 冷（miss） | 暖（hit） |
+| --- | --- | --- |
+| Restore | 0s | **9s** |
+| `go test` | **245s** | **36s（−209s，6.8×）** |
+| Save | 7s | 0s（跳过） |
+| **job 合计** | 293s | **74s（−219s）** |
+
+缓存归档体积 **437 MB**（GitHub `Cache Size: ~437 MB` 实证），远小于单仓 10GB 配额。
+
+⇒ 三条判据全部满足（远超 60s、额外开销 9s、「体积」只有 437MB）⇒ **采纳**。
+
+### 15.3 落地设计
+
+抽成复合 action `.github/actions/go-build-cache/action.yml`（避免 16 处重复）：
+
+- **restore 在所有 Go job**（16 个，`sonar`/`ui-e2e` 无 Go 构建除外）；
+- **save 只在 master，且每个 OS 只有一个 writer**：
+  - Linux → `test-submodules`（编译全部 20 个 module，覆盖面最广）
+  - Windows → `test-heavy-windows`
+- key：`gobuild-<os>-<go.sum hash>-<sha>`，`restore-keys` 前缀回退到「同一 go.sum 下最近一次保存」
+  ⇒ 缓存**每次合并都被刷新**，不会像 `setup-go` 那样只在首次保存后逐渐变旧；
+- 单一 writer 的理由：多 job 用同一 key 并发 `actions/cache/save` 会因「key 已存在」失败；
+- save 步骤 `continue-on-error: true`：缓存是优化，任何失败都不得让 job 变红
+  （例如同一 sha 重复运行）。
+
+### 15.4 与 setup-go 自带缓存的关系
+
+两者**并存**（setup-go 缓存 `GOMODCACHE` + 部分 build cache，本 action 缓存 `GOCACHE` 全量）。
+实测 setup-go 的归档也只有 438MB ⇒ 它显然没有覆盖 `-race + -cover` 的构建产物
+（本机对应目录 46GB，单模块冷构建就 200MB），所以两者叠加是必要的。
+
+### 15.5 预期效果
+
+`test-submodules` 从 256s 量级降到 ~75s ⇒ Sonar 起点大幅提前，wall 预计从 330s 降到
+**~200s 量级**（具体以 CI 实测为准，需在 master 积累若干 run）。
