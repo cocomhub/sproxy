@@ -350,7 +350,7 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	// 上面只比的是**源流哈希**，不证明**存下来的字节**对。有低成本能力（baidupcs
 	// md5/block_list、可信卷 sidecar）时校验目标；不符 ⇒ 删目标 + 失败。
 	// 「无法低成本校验」（无能力/超 32 MiB）不算失败。
-	if verr := s.verifyWrittenTarget(ctx, uploadSinkFS(a.route.Sink), a.rel,
+	if verr := s.verifyWrittenTargetBySink(ctx, a.route.Sink, a.rel,
 		writeDigest{SHA256: serverChecksum, MD5: md5Hex, BlockMD5s: blockMD5s, Size: a.input.ClientSize}, logger); verr != nil {
 		_ = a.route.Sink.Remove(ctx, a.rel)
 		a.route.Release()

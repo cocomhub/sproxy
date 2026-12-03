@@ -438,6 +438,28 @@ type UploadSinkFS interface { // NOSONAR: S8196 — 能力接口（非 -er 角�
 	MetaFS() syncpkg.FS
 }
 
+// UploadSinkVerifier 是 `UploadSink` 的**可选能力**：自报「写后校验应使用的卷内键」。
+//
+// 为什么必须：写入面把**域侧 rel**（`user/a/b.bin`）经 `ownerKey` 映射为**卷内键**
+// （`<owner>/user/a/b.bin`）后才写；写后校验若直接用域侧 rel 去卷 FS 上 Stat/VerifyMany，
+// 必然「不可见」⇒ 被误判 mismatch ⇒ **删掉正确文件 + 上传 500**（2026-12-03 真机实测）。
+// 单测替身不校验键时发现不了，故做成显式能力并由生产 sink 实现。
+type UploadSinkVerifier interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
+	VerifyKey(rel string) (key string, ok bool)
+}
+
+// AssertUploadSinkVerifier 查询写入面是否自报校验键（不支持 ⇒ nil，调用方跳过校验）。
+func AssertUploadSinkVerifier(s UploadSink) UploadSinkVerifier {
+	if s == nil {
+		return nil
+	}
+	v, ok := s.(UploadSinkVerifier)
+	if !ok {
+		return nil
+	}
+	return v
+}
+
 // ExternalFSProvider 是 `VolumeSet` 的**可选能力**：取外部卷的 `sync.FS`（只读或可写）。
 //
 // 用途（2026-12）：打标/读 meta 时需要访问文件**所在卷**的存储——本地卷经

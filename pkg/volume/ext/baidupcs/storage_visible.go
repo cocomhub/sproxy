@@ -234,6 +234,9 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 	case it.MD5 != "" && meta.ETag != "":
 		if strings.EqualFold(meta.ETag, it.MD5) {
 			res.State = syncpkg.VerifyOK
+			// **成功也给出判据**（2026-12-03）：否则「比了 md5」与「只比了 size」都是
+			// Reason="" ⇒ 线上无法证明 md5 一致性真的被校验（写后校验的判据日志依赖它）。
+			res.Reason = "远端 ETag(md5) 与期望 md5 一致"
 			return res
 		}
 		res.State = syncpkg.VerifyMismatch
@@ -241,6 +244,7 @@ func (s *Storage) verifySmallObject(ctx context.Context, it syncpkg.VerifyItem, 
 	case it.Size > 0 && meta.Size > 0:
 		if sizeNear(it.Size, meta.Size, meta.SizeSlack) {
 			res.State = syncpkg.VerifyOK
+			res.Reason = "仅 size 近似（无 md5 可比，降级判据）"
 			return res
 		}
 		res.State = syncpkg.VerifyMismatch
