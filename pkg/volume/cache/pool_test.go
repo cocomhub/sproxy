@@ -956,3 +956,51 @@ func writePlainFile(t *testing.T, root, rel string, size int) {
 		t.Fatalf("write %q: %v", full, err)
 	}
 }
+
+// TestPool_RangeEntriesMatchesSnapshotWithoutSorting 锁定「列举聚合」用的迭代入口：
+// 结果集合必须与 `Entries()` 完全一致（同条目、同顺序无关），但**不做全表排序**。
+//
+// 背景（2026-12-03）：`aggregateCacheFiles` 每个请求都调 `pool.Entries()` ⇒ `Snapshot()`
+// 在**状态库读锁内**构造全部键（O(n log n)）再排序；运维面在几十万条目的池上打开
+// 「按原始文件」视图会长时间占住读锁（写入/读命中都要等）。聚合本身不需要顺序
+// （结果按 `(logicalVolume, path)` 自己排序），因此改走 `Range`（未排序，不构造键）。
+func TestPool_RangeEntriesMatchesSnapshotWithoutSorting(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	refs := []cache.EntryRef{
+		{Owner: "o", Volume: "v", Path: "b/x.bin"},
+		{Owner: "o", Volume: "v", Path: "a/y.bin"},
+		{Owner: "o", Volume: "w", Path: "a/z.bin"},
+	}
+	for _, ref := range refs {
+		writeEntry(t, p, ref, "data-"+ref.Path)
+	}
+	want := p.Entries()
+	var got []cache.Entry
+	p.RangeEntries(func(e cache.Entry) bool {
+		got = append(got, e)
+		return true
+	})
+	if len(got) != len(want) {
+		t.Fatalf("RangeEntries 条数 = %d，Entries = %d", len(got), len(want))
+	}
+	byKey := make(map[string]cache.Entry, len(got))
+	for _, e := range got {
+		byKey[e.Volume+"|"+e.Path+"|"+e.Owner] = e
+	}
+	for _, e := range want {
+		other, ok := byKey[e.Volume+"|"+e.Path+"|"+e.Owner]
+		if !ok || other.Size != e.Size || other.State != e.State || other.Storage != e.Storage {
+			t.Fatalf("条目 %+v 与快照不一致：%+v ok=%v", e.Ref(), other, ok)
+		}
+	}
+	// 提前终止：回调返回 false 后不得继续回调。
+	n := 0
+	p.RangeEntries(func(cache.Entry) bool {
+		n++
+		return false
+	})
+	if n != 1 {
+		t.Fatalf("回调返回 false 应立即停止，实际回调 %d 次", n)
+	}
+}

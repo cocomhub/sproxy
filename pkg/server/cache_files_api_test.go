@@ -469,3 +469,28 @@ func TestCacheFileGridAPI_PlainVolumeTailWindow(t *testing.T) {
 		t.Fatalf("末端窗口的文件大小是精确值，不应置 size_lower_bound：%+v", *row)
 	}
 }
+
+// TestAggregateCacheFiles_DoesNotTakeFullSnapshot 锁定聚合路径**不再调用
+// `Pool.Entries()`/`Store.Snapshot()`**（后者在读锁内构造全部键 + 排序，O(n log n)）。
+//
+// 判据用行为而非实现：往池里放**足够多**的条目，然后断言一次列表请求的
+// `snapshot_calls` 指标**不增长**。这比"grep 有没有调 Entries"更稳（换实现也有效），
+// 且能防止将来有人为了"顺手排序"退回 Snapshot。
+func TestAggregateCacheFiles_DoesNotTakeFullSnapshot(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, false)
+	before := pool.Stats().SnapshotCalls
+
+	if rr := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50"); rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if after := pool.Stats().SnapshotCalls; after != before {
+		t.Fatalf("聚合列表不得调用全表快照：snapshot_calls %d → %d", before, after)
+	}
+}

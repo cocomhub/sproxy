@@ -218,12 +218,16 @@ func findCacheFileAgg(aggs []*cacheFileAgg, volume, path, logicalVolume string) 
 func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, volume, prefix string) ([]*cacheFileAgg, []cacheUnresolvedEntry) {
 	byKey := map[string]*cacheFileAgg{}
 	var unresolved []cacheUnresolvedEntry
-	for _, e := range pool.Entries() {
+	// **不用 `pool.Entries()`**：它是 `Store.Snapshot`（读锁内构造全部键 + 排序，O(n log n)）；
+	// 聚合结果本来就要按 (logicalVolume, path) 重排，那份排序纯属浪费，且大池上一次列表请求
+	// 会长时间占住状态库读锁（写入/读命中都被拖住）。`RangeEntries` 未排序、不构造键。
+	// 注意：回调在读锁内执行 ⇒ 只做投影，绝不回调池的写入口（见其注释）。
+	pool.RangeEntries(func(e cache.Entry) bool {
 		if volume != "" && e.Volume != volume {
-			continue
+			return true
 		}
 		if prefix != "" && !strings.HasPrefix(e.Path, prefix) {
-			continue
+			return true
 		}
 		binding, hasResolver := h.blobResolverFor(e.Volume)
 		if hasResolver {
@@ -235,10 +239,11 @@ func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, vo
 				agg.unresolved = append(agg.unresolved, *uerr)
 			}
 			mergeCacheFileAgg(byKey, agg)
-			continue
+			return true
 		}
 		mergeCacheFileAgg(byKey, plainAgg(e))
-	}
+		return true
+	})
 	out := make([]*cacheFileAgg, 0, len(byKey))
 	for _, a := range byKey {
 		out = append(out, a)
