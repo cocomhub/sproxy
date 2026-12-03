@@ -28,6 +28,8 @@ import (
 // cacheE2EPoolsBody 是 GET /api/cache/pools 的受控响应（非 admin：root 脱敏为空串）。
 const cacheE2EPoolsBody = `{"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"awaiting_upload":1,
   "hits":3,"misses":1,"ui_owned":false,
+  "config":{"default_action":"nocache","watermark":0.75,"reserve_min":0,"max_entry_bytes":0,"max_bytes":0,
+    "ttl_verify_seconds":0,"verify_budget":0,"policy_rules":1,"policy_match":["^s/"],"persisted":"ui"},
   "storages":[{"index":0,"root":"","used":1024,"max_bytes":4096,"available":3072,"available_known":true,"unavailable":false}]}]}`
 
 // cacheE2EVolumeStatsBody 是 GET /api/cache/volumes/ext 的受控响应（含 awaiting_upload 原因）。
@@ -105,7 +107,10 @@ func TestCachePools_ControlRoomRendersPools(t *testing.T) {
 		t.Fatalf("读取缓存池行: %v", err)
 	}
 	// 命中率必须来自池视图的 hits/misses（75.0%）：API 早就给了，UI 曾漏传 ⇒ 恒不显示。
-	for _, want := range []string{"default", "1.0 KiB / 4.0 KiB", "25%", "75.0%", "3", "1", "#0"} {
+	// 配置回显：持久化来源 + 技术名摘要（用户实测反馈「接口创建的重启后好像没了」⇒
+	// UI 必须显式告诉运维「这个池重启后会不会自动恢复」）。
+	for _, want := range []string{"default", "1.0 KiB / 4.0 KiB", "25%", "75.0%", "3", "1", "#0",
+		"重启自动恢复", "nocache", "1 rule ^s/", "wm 0.75"} {
 		if !strings.Contains(rowText, want) {
 			t.Fatalf("缓存池行缺少 %q: %s", want, rowText)
 		}

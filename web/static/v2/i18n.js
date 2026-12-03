@@ -73,6 +73,9 @@
   };
 
   var ZH2EN = {
+    "UI 创建 · 已持久化（重启自动恢复）": "UI-created · persisted (auto-restored on restart)",
+    "配置文件声明（改 sproxy.yaml）": "Declared in config file (edit sproxy.yaml)",
+    "来源未知": "source unknown",
     "名称": "Name",
     "状态": "Status",
     "卷": "Volume",

@@ -136,9 +136,66 @@
         ui_owned: p.ui_owned === true,
         // ops：性能观测（落盘/淘汰/核对的次数与峰值耗时）——原样透传，由 formatPoolOps 渲染。
         ops: p.ops && typeof p.ops === 'object' ? p.ops : null,
+        // config：池的**声明配置回显**（default_action/policy/watermark/持久化来源）。
+        // 此前只透传用量，UI 无法回答「这个池的规则是什么、重启后还在不在」。
+        config: normalizePoolConfig(p.config),
         storages: storages.filter(Boolean).map(normalizeStorage),
       };
     });
+  }
+
+  /** 池声明配置的归一化（snake_case → camelCase；缺字段 → 空/0，不编造）。 */
+  function normalizePoolConfig(c) {
+    var o = c && typeof c === 'object' ? c : {};
+    var matches = Array.isArray(o.policy_match) ? o.policy_match.map(String) : [];
+    return {
+      defaultAction: String(o.default_action == null ? '' : o.default_action),
+      watermark: Number(o.watermark) || 0,
+      reserveMin: num(o.reserve_min),
+      maxEntryBytes: num(o.max_entry_bytes),
+      maxBytes: num(o.max_bytes),
+      ttlVerifySec: num(o.ttl_verify_seconds),
+      verifyBudget: num(o.verify_budget),
+      policyRules: num(o.policy_rules),
+      policyMatch: matches,
+      // persisted：`ui` = Web UI 创建（覆盖文件，重启自动恢复）；`yaml` = 配置文件声明。
+      persisted: String(o.persisted == null ? '' : o.persisted),
+    };
+  }
+
+  /** 持久化来源文案：让运维一眼看出「重启后这个池还在不在、能不能从这里删」。 */
+  function formatPoolPersisted(cfg) {
+    var c = cfg || {};
+    switch (c.persisted) {
+      case 'ui': return 'UI 创建 · 已持久化（重启自动恢复）';
+      case 'yaml': return '配置文件声明（改 sproxy.yaml）';
+      case 'unknown': return '来源未知';
+      default: return '';
+    }
+  }
+
+  /** 声明配置摘要：`nocache · 1 条规则 ^s/ · 水位 0.75 · 单条上限 128 MiB`（缺项不占位）。 */
+  /**
+   * 声明配置摘要：`nocache · 1 rule ^s/ · wm 0.75 · entry≤128.0 MiB · verify 24h`。
+   *
+   * 为什么用**技术字段名**（default/wm/entry/verify）而不是中文标签：这行是动态拼接
+   * （多个前缀 + 变量），英文模式下 i18n 只能替换「最长前缀/后缀」，中间的 ` 条规则 `
+   * 会残留 ⇒ 用 ASCII 技术名既免翻译、又和配置文件里的键名一一对应，运维对照更容易。
+   * 中文语义放在 `formatPoolPersisted` 这类**整串可翻译**的位置。缺项不占位。
+   */
+  function formatPoolConfigLine(cfg) {
+    var c = cfg || {};
+    var parts = [];
+    if (c.defaultAction) { parts.push(c.defaultAction); }
+    if (c.policyRules > 0 || c.policyMatch.length > 0) {
+      var who = c.policyMatch.length > 0 ? ' ' + c.policyMatch.join(' / ') : '';
+      parts.push(c.policyRules + ' rule' + (c.policyRules === 1 ? '' : 's') + who);
+    }
+    if (c.watermark > 0) { parts.push('wm ' + c.watermark); }
+    if (c.reserveMin > 0) { parts.push('reserve ' + formatCacheBytes(c.reserveMin)); }
+    if (c.maxEntryBytes > 0) { parts.push('entry≤' + formatCacheBytes(c.maxEntryBytes)); }
+    if (c.ttlVerifySec > 0) { parts.push('verify ' + c.ttlVerifySec + 's'); }
+    return parts.join(' · ');
   }
 
   /** 单盘用量文案：`#0 · 3.0 KiB / 4.0 KiB · /cache/a`（不可用显式标注）。 */
@@ -371,6 +428,14 @@
       return { ok: false, error: '池名只能包含字母/数字/._-，且不能以符号开头' };
     }
     if (!path) { return { ok: false, error: '必须填写缓存目录（绝对路径）' }; }
+    // 绝对路径校验前置：服务端同样 fail-closed，但往返一次 400 的体验差（错误文案常在
+    // banner 里一闪而过）。Unix `/x`、Windows `C:\x` 或 `C:/x`、UNC `\\srv\share` 都算绝对。
+    var isAbs = path.charAt(0) === '/' ||
+      /^[A-Za-z]:[\\/]/.test(path) ||
+      (path.length >= 2 && path.charAt(0) === '\\' && path.charAt(1) === '\\');
+    if (!isAbs) {
+      return { ok: false, error: '缓存目录必须是绝对路径（如 /var/cache/sproxy 或 D:\\cache）' };
+    }
     var payload = {
       name: name,
       storages: [{ path: path, max_bytes: maxMiB * 1024 * 1024 }],
@@ -388,6 +453,9 @@
     formatCacheUsage: formatCacheUsage,
     formatCacheHitRate: formatCacheHitRate,
     formatPoolOps: formatPoolOps,
+    normalizePoolConfig: normalizePoolConfig,
+    formatPoolPersisted: formatPoolPersisted,
+    formatPoolConfigLine: formatPoolConfigLine,
     normalizePools: normalizePools,
     poolUsagePct: poolUsagePct,
     formatStorageText: formatStorageText,
@@ -444,6 +512,25 @@
     pools.forEach(function (p) {
       var tr = document.createElement('tr');
       var name = document.createElement('td'); name.className = 'mono'; name.textContent = p.name;
+      // 持久化来源：用户实测反馈「UI 创建的池重启后好像没了」——现在恢复已修，这里显式标注
+      // 来源，让运维不用猜（ui ⇒ 重启自动恢复；yaml ⇒ 改配置文件）。
+      var persistText = formatPoolPersisted(p.config);
+      if (persistText) {
+        var persistDiv = document.createElement('div');
+        persistDiv.className = 'muted';
+        persistDiv.style.fontSize = '10.5px';
+        persistDiv.style.marginTop = '2px';
+        persistDiv.textContent = persistText;
+        name.appendChild(persistDiv);
+      }
+      var cfgLine = formatPoolConfigLine(p.config);
+      if (cfgLine) {
+        var cfgDiv = document.createElement('div');
+        cfgDiv.className = 'muted';
+        cfgDiv.style.fontSize = '10.5px';
+        cfgDiv.textContent = cfgLine;
+        name.appendChild(cfgDiv);
+      }
       tr.appendChild(name);
 
       var usage = document.createElement('td');
@@ -826,7 +913,10 @@
       contentType: 'application/json',
     })
       .then(function (body) {
-        createBanner('已创建缓存池 ' + (body && body.name ? body.name : built.payload.name) + '（立即生效）', '');
+        // 明确「已持久化 + 重启自动恢复」：用户实测反馈过「接口创建的重启后好像没了」，
+        // 提示必须回答这个疑问（覆盖文件 = meta/cache-pools.ui.yaml）。
+        createBanner('已创建缓存池 ' + (body && body.name ? body.name : built.payload.name) +
+          '（立即生效；已持久化到 meta/cache-pools.ui.yaml，重启后自动恢复）', '');
         var box = el('v2-cp-create-box');
         if (box) { box.hidden = true; }
         return load();
@@ -1150,6 +1240,9 @@
     module.exports.formatCacheUsage = formatCacheUsage;
     module.exports.formatCacheHitRate = formatCacheHitRate;
     module.exports.formatPoolOps = formatPoolOps;
+    module.exports.normalizePoolConfig = normalizePoolConfig;
+    module.exports.formatPoolPersisted = formatPoolPersisted;
+    module.exports.formatPoolConfigLine = formatPoolConfigLine;
     module.exports.fmtNanos = fmtNanos;
     module.exports.normalizePools = normalizePools;
     module.exports.poolUsagePct = poolUsagePct;

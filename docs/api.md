@@ -1943,6 +1943,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
     "unavailable": false}],
+  "config": {"default_action": "nocache", "watermark": 0.9, "reserve_min": 0,
+    "max_entry_bytes": 0, "max_bytes": 0, "ttl_verify_seconds": 86400,
+    "verify_budget": 0, "policy_rules": 1, "policy_match": ["^s/"], "persisted": "ui"},
   "ops": {"flushes": 3, "access_flushes": 41, "flush_nanos_total": 8123400,
     "flush_nanos_max": 4100200, "snapshot_calls": 6, "snapshot_nanos_max": 1800300,
     "evict_rounds": 5, "evict_entries": 17, "evict_nanos_max": 2044000,
@@ -1957,6 +1960,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
 - `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
+- `config` 是池的**声明配置回显**（只读，不由 UI 修改）：`default_action`/`watermark`/
+  `reserve_min`/`max_entry_bytes`/`ttl_verify_seconds`/`verify_budget`/`policy_rules`+
+  `policy_match`；其中 **`persisted` 回答「重启后这个池还在不在」**：`ui` = 由
+  `POST /api/cache/pools` 创建、写在 `<storage_root>/meta/cache-pools.ui.yaml`，**重启自动恢复**；
+  `yaml` = 配置文件声明（改 `sproxy.yaml` 才生效，且不允许经 API 删除）；`unknown` = 未找到声明。
 - `ops` 是性能观测（与 `/metrics` 的 `sproxy_remote_cache_*` 同源，**Web UI 池卡片会渲染成一行诊断文本**）：`flushes`/`access_flushes`
   是主快照与 `accessAt` 侧文件的落盘次数（**纯读只推进后者，不重写主快照**）；
   `flush_nanos_max`/`snapshot_nanos_max` 是单次落盘/全表快照的峰值耗时（`snapshot_calls`
