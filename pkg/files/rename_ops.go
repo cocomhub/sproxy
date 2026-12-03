@@ -41,7 +41,7 @@ type RenameFileInput struct {
 	Origin string
 	// Force=true 显式允许**覆盖已存在的目标**（`mv -f`，默认 false ⇒ 目标存在 409）。
 	//
-	// 覆盖前会清理目标 rel 上属于**旧文件**的衍生数据：tags（`meta/tags/<sha256(rel)>`）与
+	// 覆盖前会清理目标 rel 上属于**旧文件**的衍生数据：tags（`meta/user/<rel>.tags`）与
 	// version（`version/<owner>/<rel>/`）都按 rel 键存储，否则会被新文件"继承"（看起来像
 	// 复制来的文件带着上一个文件的标签与历史版本）。checksum 台账 / meta sidecar 随 rename
 	// 自然刷新，无需单独处理。
@@ -616,7 +616,7 @@ func (s *Service) auditRename(ctx context.Context, from, to, origin, result, bas
 // clearOverwrittenDerived 清理被覆盖目标 rel 上属于**旧文件**的衍生数据（`mv -f` 专用）。
 //
 // 只需处理两个按 **rel 键**存储、否则会被新文件"继承"的桶：
-//   - 用户标签：`meta/tags/<sha256(纯rel)>.json`（复用 removeTagsByRel —— 标签清理唯一实现）；
+//   - 用户标签：`meta/user/<rel>.tags`（复用 removeTagsByRel —— 标签清理唯一实现）；
 //   - 版本目录：`version/<owner>/<rel>/`（不清则旧历史变成新文件的历史）。
 //
 // checksum 台账与 meta sidecar 随本次 rename 自然刷新（`checksumRename` / `renameFileMeta`
@@ -740,7 +740,7 @@ func (s *Service) renameChecksumIndex(a renameHomeArgs) {
 	// 搜索索引由 Root 事件维护（`MutationRename` + `IsDir` → `applyDirRename`：删源前缀 +
 	// 按磁盘重建目标子树，设计 2026-10-30 D2）——此处不再显式搬移。
 	s.renameFileMeta(a)
-	// 用户标签（`meta/tags/<sha256(rel)>.json`）**rel 参与哈希** ⇒ 必须迁移，
+	// 用户标签（`meta/user/<rel>.tags`，路径派生）随主文件改名（与 meta 同族），
 	// 否则新名查不到标签、旧文件成孤儿（2026-12 一致性核对实测）。
 	s.renameTagFile(a.root, a.logger, a.from, a.to)
 	// 版本桶（`version/<owner>/<rel>/`）同样按**路径**存储 ⇒ 必须随主文件改名，
@@ -773,7 +773,7 @@ func (s *Service) renameFileMeta(a renameHomeArgs) {
 
 // renameTagFile 把单个文件的标签文件从旧 rel 迁到新 rel（best-effort）。
 //
-// 存储路径 `meta/tags/<sha256(rel)>.json` 含 rel 哈希 ⇒ 改名必须显式迁移。
+// 存储路径 `meta/user/<rel>.tags` 为**路径派生** ⇒ 改名只需整文件改名（与 meta 同族）。
 // 先 Stat 探测：绝大多数文件未打标，探测不到即返回（不产生写放大）。
 func (s *Service) renameTagFile(root *storage.Root, logger *slog.Logger, from, to string) {
 	if root == nil || from == to {

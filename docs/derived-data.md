@@ -21,7 +21,7 @@
 |---|---|---|---|---|---|
 | meta sidecar | `meta/<rel>.meta` | 路径 | `renameFileMeta`（单文件）/ `renameDirMetaSubtree`（目录整棵） | `purge-on-hard-delete`（`removeFileMeta`；软删保留供恢复、硬链 unlink 必删） | 不复制（`not-copied`） |
 | meta 目录 | `meta/<dir>.meta` | 路径 | 同上 | 同上 | 不复制 |
-| 用户标签 | `meta/tags/<sha256(纯rel)>.json` | **哈希** | `renameTagFile`（逐文件，无法整目录搬） | `purge-on-hard-delete`（`removeTags`；软删保留） | **继承**（`copied`：`inheritTagsOnCopy`） |
+| 用户标签 | `meta/user/<rel>.tags` | **路径**（与 meta 同族） | `renameTagFile`（整文件改名） | `purge-on-hard-delete`（`removeTags`；软删保留） | **继承**（`copied`：`inheritTagsOnCopy`） |
 | 版本 | `version/<owner>/<rel>/<id>/` | 路径 | `renameVersionDirs`（整棵搬） | `retained-for-restore`（误删可恢复；`versioning.retention` 收敛） | 不复制（新文件无历史） |
 | checksum 台账 | StateStore 键 `(vol, user/<rel>)` | 路径 | `checksumRename` / `RenamePrefixInVolume`（前缀） | 删除时 `removeChecksum` | 不复制 |
 | 搜索索引 | 内存 | 路径 | Root 事件自动（`ApplyRootMutation`） | Root 事件自动 | 自动 |
@@ -46,8 +46,11 @@
 - **写入与删除必须同源**：标签的唯一权威根是 `tagsTenant(owner)`（默认卷租户根）。删除路径拿到的 `f.root` 可能是**非默认卷**租户根 ⇒ `removeat` 失败、标签静默残留。同理 `removeFileMeta` 跟随主文件所在卷（meta 按卷存储），两者**不能混用**。
 - **键口径必须与写入同源**：标签按**纯用户 rel**（`a.txt`）哈希，而删除路径的 `rel` 带桶前缀（`user/a.txt`）⇒ 必须 `TrimPrefix(rel, "user/")`，否则哈希完全对不上（实测 `18b7cb09` vs `f2aeaaa1`）。
 - **配额记账对称**：`meta` 写侧 `WriteMeta` 记账 ⇒ 删除侧必须 `ReleaseUsage`；标签走 `Root.OpenFileEncrypted` 裸写（未记账）⇒ 删除侧**不**释放。
-- **trash 条目名与标签键不同源**：trash 用 `flattenRel(原rel) + .__deleted__<nano>`，标签用
-  `sha256(原rel)` ⇒ 永久删除时必须经 `unflattenRel` 还原原 rel 再算哈希（`trashEntryOrigRel`）；
+- **标签已改为路径派生**（2026-12 用户裁定）：`meta/user/<rel>.tags`（与 `meta/user/<rel>.meta`
+  同族）。旧形态 `meta/tags/<sha256(rel)>.json` 的三类缺陷由此消除——rename 不必逐文件重算哈希、
+  删除与 meta 同一处、心智模型统一。存量标签在**首次读取时惰性迁移**（`legacyTagsStoreRel` 回落）。
+- **trash 条目名与标签键不同源**：trash 用 `flattenRel(原rel) + .__deleted__<nano>` ⇒ 永久删除时
+  必须经 `unflattenRel` 还原原 rel 再拼标签路径（`trashEntryOrigRel`）；
   meta 条目（`<flat>.meta.__deleted__`）跳过（meta 不产生标签）。
 - **两个永久删除入口都要接**：`PurgeTrashEntry`（单条）走 `purgeTrashAt`；`EmptyTrash` 走
   `emptyTrashAt` 的 `WalkDir`（**不经过** `purgeTrashAt`）——只在其中一处接线会漏另一处（实测踩到）。
