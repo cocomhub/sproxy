@@ -143,6 +143,14 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 			"（请把该记录改写为 wrapper 类型 + extra.source）", "volume", uv.Name, "owner", uv.Owner)
 		return false
 	}
+	// **幂等**（2026-12-04 真实数据）：同名卷若已由 config.yaml 注册，则持久化记录只作历史，
+	// 以**配置为准**跳过恢复（此前会走到 AddExternalVolume 撞「卷名必须唯一」⇒ 每次重启一条
+	// `用户卷恢复跳过（注册失败）` WARN，实测 3 天 57 次）。
+	if set.External(uv.Name) != nil {
+		log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
+			"volume", uv.Name, "owner", uv.Owner)
+		return true
+	}
 	v := volumeFromUserVolume(uv)
 	ctx := context.Background()
 	tv, nested := serverenclosure.TranslateNestedVolume(v)

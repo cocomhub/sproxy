@@ -333,3 +333,43 @@ func TestWarnOpenACLUserVolumes(t *testing.T) {
 	warnOpenACLUserVolumes(nil, log)
 	warnOpenACLUserVolumes([]server.UserVolume{legacyZero}, nil)
 }
+
+// TestRestoreUserVolumes_SkipsConfigDefinedVolume 配置已定义的同名卷 ⇒ 跳过持久化记录的恢复。
+//
+// 真实数据（WSL 部署实例，2026-12-01..04）：每次重启都出现
+//
+//	`用户卷恢复跳过（注册失败） … error="外部卷 \"mydisk\" 已存在（卷名必须唯一）"`
+//
+// 共 57 次。根因：该卷既在 config.yaml 定义（启动时已注册），又在 user_volumes 状态里留了
+// 一条记录 ⇒ 恢复流程重复注册必然失败。这是**幂等缺陷**：以配置为准静默跳过，不报失败。
+func TestRestoreUserVolumes_SkipsConfigDefinedVolume(t *testing.T) {
+	t.Parallel()
+	registerUVRestoreBackend()
+
+	set := registry.NewSet([]volume.Volume{}, nil, map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	// 配置侧先注册同名卷（模拟 config.yaml 提供的卷）。
+	if err := set.AddExternalVolume(volume.Volume{Name: "cfgvol", Type: uvRestoreTestType},
+		&fakeUVRestoreBackend{}); err != nil {
+		t.Fatalf("预注册失败：%v", err)
+	}
+	store := server.NewUserVolumeStore(t.TempDir())
+	if err := store.Create("alice", server.UserVolume{Name: "cfgvol", Type: uvRestoreTestType}); err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if err := restoreUserVolumes(set, store, log); err != nil {
+		t.Fatalf("restoreUserVolumes 不得整体失败：%v", err)
+	}
+	if strings.Contains(buf.String(), "注册失败") {
+		t.Fatalf("不得再报「注册失败」（真实日志里 57 次）：%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "已在配置中定义") {
+		t.Fatalf("必须给出「以配置为准」的可解释日志：%s", buf.String())
+	}
+	if set.External("cfgvol") == nil {
+		t.Fatal("配置卷必须仍在卷集中（跳过恢复不得移除它）")
+	}
+}
