@@ -2009,6 +2009,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
    "staging_files": 0, "orphan_files": 1}}
 ```
 
+- `files` **不含**盘根下的内部文件（`.sproxy-cache.lock` 等 `.sproxy-*` 普通文件），也不含符号链接；
 - `orphan_files = files - entries`：盘上多余的普通文件。**不要据此自动删除**——可能是历史遗留
   （旧布局迁移失败 / 重建跳过的非法名 / staging 残留），需结合 `cache entries` 与重建日志
   （`skipped_unparsed` / `skipped_invalid`）判断；
