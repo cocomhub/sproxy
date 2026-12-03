@@ -575,9 +575,13 @@ func removeEvictedFile(f evictedFile) error {
 	if f.mtime != 0 && info.ModTime().UnixNano() != f.mtime {
 		return nil
 	}
-	if rerr := f.root.h.Remove(f.rel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 淘汰删除 %q: %w", f.path(), rerr)
+	if rerr := f.root.h.Remove(f.rel); rerr != nil {
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			return fmt.Errorf("cache: 淘汰删除 %q: %w", f.path(), rerr)
+		}
 	}
+	// 删完文件后清理空父目录链（多层容器路径会留下 8–17 层空目录，长期累积即 inode 泄漏）。
+	f.root.pruneEmptyParents(f.rel)
 	return nil
 }
 
@@ -587,25 +591,39 @@ func removeEvictedFile(f evictedFile) error {
 // 存在的按复核结果删除或保留，不再继续下一个（同一条目只应有一份物理文件）。
 func removeEvictedAlt(f evictedFile) error {
 	for _, alt := range f.alts {
-		info, err := f.root.h.Lstat(alt)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		removed, err := removeEvictedName(f, alt)
+		if err != nil || removed {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("cache: 淘汰检查 %q: %w", f.root.abs(alt), err)
+		if _, lerr := f.root.h.Lstat(alt); lerr == nil {
+			return nil // 主名存在但不符复核判据 ⇒ 已被重新写入，保留且不再看备选
 		}
-		if !info.Mode().IsRegular() || info.Size() != f.size {
-			return nil
-		}
-		if f.mtime != 0 && info.ModTime().UnixNano() != f.mtime {
-			return nil
-		}
-		if rerr := f.root.h.Remove(alt); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			return fmt.Errorf("cache: 淘汰删除 %q: %w", f.root.abs(alt), rerr)
-		}
-		return nil
 	}
 	return nil
+}
+
+// removeEvictedName 对单个物理名做「复核 → 删除 → 清父目录」，返回是否已处理完该条目。
+//
+// removed=true 表示「删了」或「按复核判据决定保留」——两者都意味着不必再看下一个备选名。
+func removeEvictedName(f evictedFile, rel string) (bool, error) {
+	info, err := f.root.h.Lstat(rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("cache: 淘汰检查 %q: %w", f.root.abs(rel), err)
+	}
+	if !info.Mode().IsRegular() || info.Size() != f.size {
+		return true, nil
+	}
+	if f.mtime != 0 && info.ModTime().UnixNano() != f.mtime {
+		return true, nil
+	}
+	if rerr := f.root.h.Remove(rel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return true, fmt.Errorf("cache: 淘汰删除 %q: %w", f.root.abs(rel), rerr)
+	}
+	f.root.pruneEmptyParents(rel)
+	return true, nil
 }
 
 // budgetSnapshot 返回每块盘的后台巡检快照（已记账字节 + 淘汰目标）。

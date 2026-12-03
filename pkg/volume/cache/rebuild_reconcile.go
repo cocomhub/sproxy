@@ -178,10 +178,14 @@ func (p *Pool) removeStagingLeftover(idx int, rel string, st *rebuildStats) {
 		// 符号链接/目录等一律不删（它们不是本层创建的中间文件）。
 		return
 	}
-	if rerr := root.h.Remove(filepath.FromSlash(rel)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建删除中间文件 %q: %w", root.abs(rel), rerr))
-		return
+	if rerr := root.h.Remove(filepath.FromSlash(rel)); rerr != nil {
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			st.softErrs = append(st.softErrs, fmt.Errorf("cache: 重建删除中间文件 %q: %w", root.abs(rel), rerr))
+			return
+		}
 	}
+	// 启动重建清理残留中间文件后，同样清空其父目录链（否则每次崩溃都留一批空壳）。
+	root.pruneEmptyParents(filepath.ToSlash(rel))
 	st.stagingRemoved++
 }
 

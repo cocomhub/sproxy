@@ -84,6 +84,8 @@ func (h *WriteHandle) abortLocked() {
 	}
 	if h.stagingRel != "" {
 		_ = h.root.h.Remove(h.stagingRel)
+		// 中间文件删掉后其目录链通常变空（`.sproxy-staging/<卷>/<多层路径>.<nonce>.tmp`）。
+		h.root.pruneEmptyParents(h.stagingRel)
 	}
 	h.pool.releaseReservation(h.resID)
 	h.resID = 0

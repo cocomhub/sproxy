@@ -308,6 +308,8 @@ func (s *stagingProvider) finalizeStaging(idx int, p *Pool, root *cacheRoot, ere
 		s.discardStaging(root, stagingRel)
 		return fmt.Errorf("cache: 转正 staging 文件 %q: %w", root.abs(finalRel), err)
 	}
+	// rename 把文件搬走 ⇒ 源目录链通常变空（staging 与 parts 的层级不同，源侧必须清）。
+	root.pruneEmptyParents(stagingRel)
 	entry := Entry{
 		Owner:    eref.Owner,
 		Volume:   eref.Volume,
@@ -367,9 +369,12 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %q 不是普通文件", ErrStagingPathOutside, root.abs(stagingRel))
 	}
-	if rerr := root.h.Remove(stagingRel); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return fmt.Errorf("cache: 删除 staging 文件 %q: %w", root.abs(stagingRel), rerr)
+	if rerr := root.h.Remove(stagingRel); rerr != nil {
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			return fmt.Errorf("cache: 删除 staging 文件 %q: %w", root.abs(stagingRel), rerr)
+		}
 	}
+	root.pruneEmptyParents(stagingRel)
 	return nil
 }
 
@@ -377,6 +382,8 @@ func (s *stagingProvider) AbortStaging(ctx context.Context, ref syncpkg.StagingR
 // `defer forgetPending` 统一清理。
 func (s *stagingProvider) discardStaging(root *cacheRoot, stagingRel string) {
 	_ = root.h.Remove(stagingRel)
+	// 中间文件常在自己的目录链末端（`.sproxy-staging/<卷>/<路径>.<nonce>.tmp`）⇒ 删完要清空壳。
+	root.pruneEmptyParents(stagingRel)
 }
 
 // allocation 返回某 staging 路径的进程内分配记录（无则 ok=false：进程重启后的恢复期）。
