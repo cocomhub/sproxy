@@ -1213,3 +1213,48 @@ func TestPool_FSStatCountsAnchorDirs(t *testing.T) {
 		t.Fatalf("真残留 = %d，期望 1（w/s/a/b）", residual)
 	}
 }
+
+// TestPool_DeleteAutomaticallyPrunesDirsAndCounts 锁定「**删除即自动检查目录**」可观测：
+// 删掉某目录下**最后一条**条目后，整条空目录链立刻消失，且池计数 `EmptyDirsPruned` 增加。
+//
+// 用户口径（2026-12-03）：「只要删缓存就检查对应目录是否为空、是否要一起处理，自动触发」。
+// 行为本身在 #1572 已实现（`removeEvictedFile` → `pruneEmptyParents`）；本用例补的是
+// **可观测性**——运维删完缓存能直接看到「自动清理了几个目录」，不必手工 find 验证。
+func TestPool_DeleteAutomaticallyPrunesDirsAndCounts(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	ref := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/deep/a"}
+	partRef := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/deep/a",
+		Part: &cache.Part{Window: 0, Off: 0, End: 4 << 20}}
+	writeEntry(t, p, ref, "whole")
+	writeEntry(t, p, partRef, "part")
+	// 该文件独占 `v/v/user/deep` 与 `.sproxy-parts/v/v/user/deep` 两个目录。
+	for _, rel := range []string{"v/v/user/deep", ".sproxy-parts/v/v/user/deep"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("删除前应存在：%s: %v", rel, err)
+		}
+	}
+	before := p.Stats().EmptyDirsPruned
+
+	if _, err := p.InvalidateObject("v", "v/user/deep/a"); err != nil {
+		t.Fatalf("InvalidateObject: %v", err)
+	}
+
+	// ① 目录**立刻**消失（无需重启、无需手工清理）。
+	for _, rel := range []string{"v/v/user/deep", ".sproxy-parts/v/v/user/deep"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("删除后空目录应自动消失：%s（err=%v）", rel, err)
+		}
+	}
+	// ② 计数增加（可观测：doctor / pool stats 能证明自动行为发生过）。
+	if after := p.Stats().EmptyDirsPruned; after <= before {
+		t.Fatalf("EmptyDirsPruned 应增加：%d → %d", before, after)
+	}
+	// ③ 结构锚点保留（卷段与命名空间根不得被删）。
+	for _, rel := range []string{"v", ".sproxy-parts"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("%s 必须保留：%v", rel, err)
+		}
+	}
+}

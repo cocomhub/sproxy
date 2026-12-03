@@ -106,7 +106,9 @@ type cachePoolOpsView struct {
 	EvictEntries     int64  `json:"evict_entries"`
 	EvictNanosMax    int64  `json:"evict_nanos_max"`
 	VerifyRounds     int64  `json:"verify_rounds"`
-	VerifyNanosMax   int64  `json:"verify_nanos_max"`
+	// EmptyDirsPruned 是**删除后自动清理的空目录累计数**（证明「删除即检查」真的在发生）。
+	EmptyDirsPruned int64 `json:"empty_dirs_pruned"`
+	VerifyNanosMax  int64 `json:"verify_nanos_max"`
 }
 
 type cachePoolsResponse struct {
@@ -218,6 +220,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 			EvictEntries:     st.EvictEntries,
 			EvictNanosMax:    st.EvictMaxNanos,
 			VerifyRounds:     st.VerifyRounds,
+			EmptyDirsPruned:  st.EmptyDirsPruned,
 			VerifyNanosMax:   st.VerifyMaxNanos,
 		},
 	}

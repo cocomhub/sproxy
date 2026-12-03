@@ -116,6 +116,12 @@ type cacheRoot struct {
 	// （判定与打开同一次系统调用，不存在 Lstat→Open 的 TOCTOU 窗口）。与 h 同时打开、
 	// 同时关闭；上层写/改名/淘汰仍走 h（os.Root 的路径围栏）。
 	dir *os.File
+	// pool 是所属池（用于把「自动清理的空目录数」计入池级观测）。
+	//
+	// 为什么挂在 cacheRoot 上：pruneEmptyParents 是**每次删除后自动触发**的（evict/purge/
+	// 失效/staging abort/写句柄 abort/重建），调用点众多；把计数放在这里可以避免给每个
+	// 调用点加参数，且保持「删除即检查」的单一实现不被分散。
+	pool *Pool
 }
 
 // open 按 "/" 分隔的 root 相对名打开条目文件。
@@ -282,6 +288,13 @@ func Open(cfg Config) (*Pool, error) {
 	}
 	p.mu.Unlock()
 	p.StartFlusher(DefaultFlushInterval)
+	// 回填 cacheRoot.pool：`pruneEmptyParents` 是**每次删除后自动触发**的（evict/purge/失效/
+	// staging abort/写句柄 abort/重建），计数挂在这里可避免给每个调用点加参数。
+	for _, r := range p.roots {
+		if r != nil {
+			r.pool = p
+		}
+	}
 	return p, nil
 }
 

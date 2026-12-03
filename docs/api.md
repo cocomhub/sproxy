@@ -2016,6 +2016,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `empty_dirs`：全部空目录数；`anchor_empty_dirs` 是其中**结构锚点**（`<卷名>/`、
   `.sproxy-*/<卷名>/`，设计上永不删除）。**判读「是否收敛」要看 `empty_dirs - anchor_empty_dirs`**
   —— 生产实测收敛后 `empty_dirs=2` 但两者都是锚点，若只看总数会误以为还有残留、反复重启；
+- `summary.pruned_dirs` 是**本进程累计自动清理的空目录数**：条目一被删除（淘汰/失效/purge/
+  用户删文件/staging 收尾），对应空父目录**当即**逐级删除（无需重启、无需手工清理）；
+  该计数用于确认这个自动行为真的发生过；
 - `walk_errors > 0` ⇒ 统计不完整，结论需谨慎；
 - **开销 O(盘上文件数)**：只供运维显式调用，不要接进周期巡检；重建中 ⇒ `409`。
 - 本端点会回显盘根绝对路径 ⇒ **admin only**。

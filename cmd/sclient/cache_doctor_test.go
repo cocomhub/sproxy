@@ -64,3 +64,23 @@ func TestRenderCacheDoctor(t *testing.T) {
 		t.Errorf("子目录不可读时必须告警：%s", got)
 	}
 }
+
+// TestRenderCacheDoctor_ShowsAutoPruneCount 锁定「删除即自动清理」的**可观测**输出。
+//
+// 用户口径：只要删缓存就自动检查对应目录是否为空并一起处理。行为在 pool 层已实现，
+// 这里保证运维能从 doctor 输出看到「本进程累计自动清理了 N 个目录」，从而确认自动行为
+// 真的发生了（否则只能靠手工 find 验证）。
+func TestRenderCacheDoctor_ShowsAutoPruneCount(t *testing.T) {
+	t.Parallel()
+	resp := cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
+		Entries: 3, Files: 3, AnchorEmptyDirs: 1, PrunedDirs: 7}}
+	got := strings.Join(renderCacheDoctor(resp), "\n")
+	if !strings.Contains(got, "本进程累计自动清理空目录 7 个") {
+		t.Fatalf("应显示自动清理计数：\n%s", got)
+	}
+	// 0 时不显示（避免噪音）。
+	zero := cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{Entries: 1, Files: 1}}
+	if strings.Contains(strings.Join(renderCacheDoctor(zero), "\n"), "自动清理") {
+		t.Fatal("无自动清理时不应输出该行")
+	}
+}

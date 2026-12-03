@@ -497,8 +497,10 @@ type cacheFSStatSummary struct {
 	Dirs            int `json:"dirs"`
 	EmptyDirs       int `json:"empty_dirs"`
 	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
-	StagingFiles    int `json:"staging_files"`
-	OrphanFiles     int `json:"orphan_files"`
+	// PrunedDirs 是本进程**累计**自动清理的空目录数（删除即检查的观测证据）。
+	PrunedDirs   int64 `json:"pruned_dirs"`
+	StagingFiles int   `json:"staging_files"`
+	OrphanFiles  int   `json:"orphan_files"`
 }
 
 // cacheFSStatHandler 处理 GET /api/cache/pools/{name}/fs-stat（**只读自检**）。
@@ -531,6 +533,7 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := cacheFSStatResponse{Pool: r.PathValue("name"), Disks: disks}
+	resp.Summary.PrunedDirs = pool.Stats().EmptyDirsPruned
 	for _, d := range disks {
 		resp.Summary.Entries += d.Entries
 		resp.Summary.Files += d.Files
