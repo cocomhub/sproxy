@@ -20,7 +20,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
@@ -78,6 +80,7 @@ func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 	var (
 		volume  string
 		prefix  string
+		sortKey string
 		limit   int
 		offset  int
 		jsonOut bool
@@ -94,13 +97,13 @@ func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 				ios.WriteErrLine(errFmtInitClientPrint, err)
 				return fmt.Errorf(errFmtInitClient, err)
 			}
-			path := fmt.Sprintf("/api/cache/pools/%s/files?limit=%d&offset=%d", args[0], limit, offset)
-			if volume != "" {
-				path += "&volume=" + volume
-			}
-			if prefix != "" {
-				path += "&prefix=" + prefix
-			}
+			path := fmt.Sprintf("/api/cache/pools/%s/files?", args[0]) + buildCacheQuery(
+				[2]string{"volume", volume},
+				[2]string{"prefix", prefix},
+				[2]string{"sort", sortKey},
+				[2]string{"limit", strconv.Itoa(limit)},
+				[2]string{"offset", strconv.Itoa(offset)},
+			)
 			var resp cacheFilesResponse
 			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
 				ios.WriteErrLine("读取缓存文件列表失败: %v", derr)
@@ -117,8 +120,24 @@ func newCmdCacheFiles(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 	cmd.Flags().StringVar(&prefix, "prefix", "", "物理路径前缀过滤")
 	cmd.Flags().IntVar(&limit, "limit", 50, "返回条数（服务端上限 200）")
 	cmd.Flags().IntVar(&offset, "offset", 0, "偏移（分页）")
+	cmd.Flags().StringVar(&sortKey, "sort", "", "排序：coverage（覆盖率最低在前）/ size（最大在前）/ unresolved（未解析最多在前）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
 	return cmd
+}
+
+// buildCacheQuery 按给定顺序拼查询串（**空值不追加**，键值各自 URL 转义）。
+//
+// 抽成纯函数是为了让 `files` / `entries` 两个子命令共用同一实现（此前各写一遍字符串拼接，
+// 新增 `sort` 时极易只改一处）；同时便于单测断言「空 sort 不进请求」这类边界。
+func buildCacheQuery(pairs ...[2]string) string {
+	parts := make([]string, 0, len(pairs))
+	for _, kv := range pairs {
+		if kv[1] == "" {
+			continue
+		}
+		parts = append(parts, kv[0]+"="+url.QueryEscape(kv[1]))
+	}
+	return strings.Join(parts, "&")
 }
 
 // writeCacheFiles 打印聚合列表 + 汇总（含「是否已按原始文件聚合」的判定行）。

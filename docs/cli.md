@@ -478,6 +478,21 @@ sclient cache purge baidu --yes --force        # 连 local_only（唯一副本�
 「文件至少多大」（满窗证明不了更长的部分）⇒ 该行大小与覆盖率都带 `≥` 前缀
 （服务端字段 `size_lower_bound: true`）。此时覆盖率是**高估**，不要据此判断缓存是否完整。
 
+### cache entries / cache files 的排序
+
+两个列举子命令都支持 `--sort`（与服务端 `sort` 参数、Web UI 下拉**同一套取值**）：
+
+```bash
+# 条目：最久未访问在前（LRU 尾部 = 最先被淘汰的候选）
+sclient cache entries mydisk-cipher --sort access --limit 20
+# 条目：待处置在前（local_only > unverified > clean）
+sclient cache entries mydisk-cipher --sort state
+# 聚合：覆盖率最低在前（最缺的先补）
+sclient cache files mydisk-cipher --sort coverage
+```
+
+空/未知值 ⇒ 服务端退回默认序（条目/聚合都是「卷 + 路径」），不报错。
+
 ### cache grid（隐藏运维命令）
 
 按原始文件的**分块进度网格**（终端 ASCII；只读）。数据源 `GET /api/cache/pools/{name}/file`，
