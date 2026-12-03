@@ -229,6 +229,7 @@
     if (f.volume) { parts.push('volume=' + encodeURIComponent(String(f.volume))); }
     if (f.state) { parts.push('state=' + encodeURIComponent(String(f.state))); }
     if (f.prefix) { parts.push('prefix=' + encodeURIComponent(String(f.prefix))); }
+    if (f.sort) { parts.push('sort=' + encodeURIComponent(String(f.sort))); }
     parts.push('offset=' + num(offset));
     parts.push('limit=' + num(limit));
     return parts.join('&');
@@ -537,7 +538,7 @@
 
   // ---- 池管理 / 条目浏览器 DOM 装配（管理员操作；失败只改 banner，不清空已渲染数据）----
 
-  var entriesState = { pool: '', volume: '', state: '', prefix: '', offset: 0, limit: 50, total: 0 };
+  var entriesState = { pool: '', volume: '', state: '', prefix: '', sort: '', offset: 0, limit: 50, total: 0 };
   var detailState = { volume: '', path: '', size: 0, offset: 0, length: 4096 };
 
   function entriesBanner(text, kind) {
@@ -576,6 +577,7 @@
     entriesState.volume = valueOf('v2-cp-e-volume');
     entriesState.state = valueOf('v2-cp-e-state');
     entriesState.prefix = valueOf('v2-cp-e-prefix');
+    entriesState.sort = valueOf('v2-cp-e-sort');
     entriesBanner('');
     var q = buildEntriesQuery(entriesState, entriesState.offset, entriesState.limit);
     return a.json('GET', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entries?' + q)
@@ -811,6 +813,7 @@
       entriesState.pool = '';
     });
     on('v2-cp-e-refresh', 'click', function () { entriesState.offset = 0; loadEntries(); });
+    on('v2-cp-e-sort', 'change', function () { entriesState.offset = 0; loadEntries(); });
     on('v2-cp-e-prev', 'click', function () {
       entriesState.offset = Math.max(0, entriesState.offset - entriesState.limit);
       loadEntries();

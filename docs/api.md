@@ -2073,6 +2073,18 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   同一密文 blob 会有多个 4 MiB 窗口条目，只给 `window_part=true` 时它们在列表里完全一样
   （无法判断是否重复/错位）⇒ 运维面必须给区间。
 
+### GET /api/cache/pools/{name}/entries
+
+物理条目列举（**admin**）。参数：`volume`、`state`、`prefix`、`limit`（默认 50、上限 200）、
+`offset`、`sort`。
+
+- **分页只投影当前页**：`total` 精确（先按过滤条件计数），但只对 `[offset,end)` 构造响应对象；
+- `sort`（**默认按 卷 + 路径升序**）：`access` = 访问时间升序（**最久未访问在前**，即 LRU 尾部、
+  最先被淘汰的候选；未记录访问时间的排最前）、`size` = 字节降序、
+  `state` = 处置优先级（`local_only` > `unverified` > `clean`）；未知值退回默认序；
+  排序键相同回落「卷 + 路径」保证翻页稳定；
+- 窗口条目额外带 `window` / `part_off` / `part_end`（见上）。
+
 ### DELETE /api/cache/pools/{name}/entry
 
 删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。
