@@ -954,3 +954,55 @@ func TestRebuild_LegacyMigrationIdempotentAcrossRestart(t *testing.T) {
 		t.Fatal("旧布局文件不得复活")
 	}
 }
+
+// TestRebuild_PrunesEmptyDirs 锁定启动重建**回收历史空目录**（含 `.sproxy-staging` /
+// `.sproxy-parts` 子树里的空壳）。
+//
+// 为什么必须放在重建里：删除路径已经会清空父目录（prune.go），但**历史残留**（本修复前产生）
+// 永远不会再被访问到 ⇒ 只能靠一次全盘扫描收敛。重建期 `rebuilding=true`，池拒绝一切写入，
+// 因此「目录为空」的判断在此刻是**确定**的（运行期做不到，并发写入会误删刚建的目录）。
+func TestRebuild_PrunesEmptyDirs(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	// 造历史残留：多层空目录（模拟被删条目留下的壳）+ 一个真实条目。
+	for _, rel := range []string{
+		"v/s/c1/c2/c3",
+		".sproxy-parts/v/s/c1/c2/c3",
+		".sproxy-staging/v/s/c1/c2/c3",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", rel, err)
+		}
+	}
+	keep := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/keep"}
+	writeEntry(t, p, keep, "payload")
+
+	if err := p.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	// `.sproxy-parts` 与整块布局的历史空壳在重建期回收；staging 命名空间**不动**
+	// （重建对它的既有语义是「只清形状匹配的普通文件」，其余原样保留）。
+	for _, rel := range []string{"v/s/c1/c2/c3", ".sproxy-parts/v/s/c1/c2/c3"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("历史空目录应被回收：%s（err=%v）", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(".sproxy-staging/v/s/c1/c2/c3"))); err != nil {
+		t.Fatalf("staging 命名空间不得被重建删除：%v", err)
+	}
+	// 有内容的目录及其上级必须保留，条目必须仍在。
+	// 条目物理名 = `<卷名>/<Path>` ⇒ 实际落 `v/v/user/keep`（故有内容的目录是 `v/v/user`）。
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash("v/v/user"))); err != nil {
+		t.Fatalf("有内容的目录不得删除：%v", err)
+	}
+	if _, ok := p.Lookup(keep); !ok {
+		t.Fatal("条目必须仍在")
+	}
+	// 命名空间根与卷段本身保留（结构锚点）。
+	for _, rel := range []string{"v", ".sproxy-parts", ".sproxy-staging"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("%s 必须保留：%v", rel, err)
+		}
+	}
+}

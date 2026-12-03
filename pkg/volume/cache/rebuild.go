@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 const (
@@ -57,6 +58,9 @@ type rebuildStats struct {
 	// 无法归属的普通文件既不可读也不可补传，留着只会永久占盘）。
 	// 新布局（卷名为首段）的完整条目无需启发式归属；本计数主要覆盖**旧布局**迁移时的孤儿。
 	skippedNoVolume int
+	// emptyDirsPruned 是重建期回收的**空目录**数（历史残留：删除路径只清自己经过的链路，
+	// 更早遗留的空壳只能靠全盘扫描收敛）。
+	emptyDirsPruned int
 	// noVolumeRemoved 是其中实际被删除的文件数（删除失败/末段非普通文件不进这里）。
 	noVolumeRemoved int
 	// migrated / migratedAwaitingUpload / migrateKept 是旧布局一次性迁移的计数（见 migrateLayout）。
@@ -238,6 +242,11 @@ func (w *rebuildWalker) walkDir(rel string) error {
 		child := joinRootRel(rel, d.Name())
 		if d.IsDir() && !w.isLink(d) {
 			_ = w.walkDir(child) // 子目录错误已在内部计数（见上），不会向外传播
+			// 子目录处理完后**尝试回收空目录**：删除路径（prune.go）只会清自己经过的链路，
+			// 而历史残留（本能力上线前产生的壳）不会再被任何删除动作访问到 ⇒ 只能靠一次全盘
+			// 扫描收敛。此处 `rebuilding=true`（池拒绝写入）⇒「为空」的判定是确定的；
+			// 运行期不能这么做（并发写入可能刚建了目录，RemoveAll 会误删条目）。
+			w.pruneIfEmpty(child)
 			continue
 		}
 		w.processed++
@@ -247,6 +256,31 @@ func (w *rebuildWalker) walkDir(rel string) error {
 		w.pool.classifyRebuildFile(w.idx, filepath.ToSlash(child), w.known, w.claimed, w.preserveUnknown, w.seen, w.st)
 	}
 	return nil
+}
+
+// pruneIfEmpty 在重建期回收一个**空的**子目录（只删空目录：`Remove` 对非空返回 ENOTEMPTY）。
+//
+// 保留层级与运行期 pruneEmptyParents 一致：`<卷名>/` 与 `.sproxy-*/<卷名>/` 是结构锚点
+// （被「卷是否存在」「保留前缀」逻辑引用），不删。
+func (w *rebuildWalker) pruneIfEmpty(child string) {
+	rel := filepath.ToSlash(child)
+	if rel == "." || rel == "" {
+		return
+	}
+	// **不碰 staging 命名空间**：那里的目录可能与「中间文件位置的形态」同名（调用方/外部可能
+	// 放了个目录），重建对 staging 的既有语义是「只清形状匹配的**普通文件**，其余原样保留」。
+	// staging 的空目录由删除路径（prune.go 的 pruneEmptyParents）在文件消失时清理。
+	if strings.HasPrefix(rel, stagingNamespace+"/") || rel == stagingNamespace {
+		return
+	}
+	keep := pruneKeepSegments(rel)
+	if !pruneMayRemove(rel, keep) {
+		return // 已到保留层级：不动
+	}
+	if !w.root.removeDirIfEmpty(rel) {
+		return // 非空（有真实条目/子目录仍占用）或错误：保留
+	}
+	w.st.emptyDirsPruned++
 }
 
 // isLink 报告目录项是否为符号链接（目录链接不下探：不跟随被放入的链接）。
