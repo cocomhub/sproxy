@@ -13,7 +13,7 @@
   --border-strong: #90949b;
   --text: #0e1116;
   --text-2: #5b6472;
-  --text-3: #6c7582;
+  --text-3: #636c79;   /* WCAG AA on --surface-3（4.09 → 4.63） */
   --accent: #5b63e8;
   --accent-hover: #4a52d8;
   --accent-fg: #ffffff;
@@ -51,7 +51,7 @@
   --border-strong: rgba(255, 255, 255, 0.35);
   --text: #e7e9ee;
   --text-2: #9aa2af;
-  --text-3: #777e8c;
+  --text-3: #868e9c;   /* WCAG AA on --surface-3（4.05 → 4.63） */
   --accent: #7c86ff;
   --accent-hover: #8f97ff;
   --accent-fg: #0b0c10;

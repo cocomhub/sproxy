@@ -149,7 +149,10 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .table th.sortable { cursor: pointer; user-select: none; }
 .table th.sortable:hover { color: var(--text); background: var(--surface-3); }
 .table th.sortable:focus-visible { outline: none; box-shadow: var(--ring); }
-.sort-mark { margin-left: 4px; font-size: 10px; color: var(--accent); }
+/* 排序箭头：`--accent` 在白底上只有 4.78（10px 小字需要 4.5，勉强过），
+   但在 hover 行（`--surface-3` 底）上降到 4.46 ⇒ 差一点不合格。
+   `--accent-hover` 在两种底色上都 ≥5.4 ⇒ 小图标统一用它。 */
+.sort-mark { margin-left: 4px; font-size: 10px; color: var(--accent-hover); }
 
 /* 分页「加载更多」区（此前 limit=200 静默截断）。 */
 .load-more { display: flex; align-items: center; justify-content: center; gap: 10px;
