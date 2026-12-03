@@ -31,6 +31,17 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
+// LedgerRefSource 是台账快照需要的**唯一能力**（窄接口）。
+//
+// 为什么不直接收 *DedupStore：`ReportFromLedger` 只需要「checksum → 引用列表」的快照，
+// 而 *DedupStore 是带落盘/合并器的重量级对象。收窄成接口后测试可直接给几行 slice
+// （不必造临时目录 + 落盘），也让「将来从 StateStore / 集群台账取快照」无需改签名。
+// 生产侧 `*DedupStore` 原生实现它（`Snapshot()`），无需适配器。
+type LedgerRefSource interface {
+	// Snapshot 返回 checksum → 引用列表（读锁内深拷贝；nil 接收者 ⇒ 空）。
+	Snapshot() map[string][]DupRef
+}
+
 // DupRef 是重复组内单个文件引用：所在卷 + 租户根内相对路径（user/...）。
 type DupRef struct {
 	Volume string `json:"volume"`
@@ -94,12 +105,16 @@ func dupScanSkipDir(name string) bool {
 // 且签名无 Root 入参（设计文档固定），故 Size/DuplicateBytes 在台账模式为 0——
 // 可回收空间的精确值走 scan 模式（文档局限，测试按此断言）。
 // 台账为 nil（未启用/未装配）返回空报告（nil error）——沿用 dedup 关闭时台账为空的语义。
-func ReportFromLedger(ds *DedupStore) (*Report, error) {
+func ReportFromLedger(src LedgerRefSource) (*Report, error) {
 	rep := &Report{Groups: []DupGroup{}}
-	if ds == nil {
+	// typed-nil 归一：*DedupStore(nil) 装进接口后 != nil，必须显式判。
+	if ds, ok := src.(*DedupStore); ok && ds == nil {
 		return rep, nil
 	}
-	snap := ds.exportSnapshot()
+	if src == nil {
+		return rep, nil
+	}
+	snap := src.Snapshot()
 	for checksum, refs := range snap {
 		if len(refs) < 2 {
 			continue // refs<2 过滤（变异点：漏过滤 → 唯一文件成组 → 红）

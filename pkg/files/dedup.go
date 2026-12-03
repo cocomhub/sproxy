@@ -298,6 +298,14 @@ func (ds *DedupStore) save() error {
 	return nil
 }
 
+// Snapshot 是 LedgerRefSource 的实现：返回 checksum → 引用列表的深拷贝（读锁内）。
+//
+// 与 exportSnapshot 同构；后者保留为包内旧名（测试仍用）。nil 接收者 ⇒ 空 map（与
+// exportSnapshot 的 nil 安全一致），使 ReportFromLedger 不必提前判空。
+func (ds *DedupStore) Snapshot() map[string][]DupRef {
+	return ds.exportSnapshot()
+}
+
 // exportSnapshot 是 DedupStore 的全量快照（checksum → 引用副本），供重复报告
 // ReportFromLedger 枚举使用（读锁内深拷贝，与 save 的同构模式）。
 func (ds *DedupStore) exportSnapshot() map[string][]DupRef {

@@ -71,6 +71,13 @@ type Metrics struct {
 	// cloudFailedByClass 是云端下载失败按错误类别分桶（2026-11-21 P5）：
 	// 成功率治理的核心输入（哪类失败占多数 → 该换源 / 该扩磁盘 / 该修凭据）。
 	cloudFailedByClass *labeledCounters[string]
+	// dedupScan 是重复文件发现的扫描计数（result=ok/truncated/error）；
+	// dedupDuplicateBytes 是最近一次成功扫描发现的可回收字节（gauge）。
+	// 两者的意义：扫描是**重 IO 操作**，没有指标就无法回答「有人在高频跑吗」「上次扫出多少垃圾」。
+	dedupScan           *labeledCounters[string]
+	dedupDuplicateBytes atomic.Int64
+	// dedupScanned 报告是否至少完成过一次扫描（区分「没扫过」与「扫过但 0 重复」）。
+	dedupScanned atomic.Bool
 
 	// ---- W4：带标签的跨节点指标 ----
 	//
@@ -331,6 +338,9 @@ func NewMetrics() *Metrics {
 		}),
 		cloudFailedByClass: newLabeledCounters(func(k string) string {
 			return fmt.Sprintf(`reason="%s"`, EscapeLabel(k))
+		}),
+		dedupScan: newLabeledCounters(func(k string) string {
+			return fmt.Sprintf(`result="%s"`, EscapeLabel(k))
 		}),
 		meshDial: newLabeledCounters(func(k meshDialKey) string {
 			return fmt.Sprintf(`carrier="%s",node="%s",service="%s",path="%s",e2e="%t"`,
@@ -636,6 +646,45 @@ func (m *Metrics) RecordAuditRotate(reason string) {
 }
 
 // CloudTaskFailedSamples 暴露云端下载失败分桶样本（/metrics 渲染用）。
+// RecordDedupScan 记一次重复文件发现扫描的结果（result: ok / truncated / error）。
+func (m *Metrics) RecordDedupScan(result string) {
+	if m == nil {
+		return
+	}
+	m.dedupScan.add(result)
+}
+
+// SetDedupDuplicateBytes 设置最近一次成功扫描发现的可回收字节数。
+//
+// 语义是「最近一次的观测值」而非累计：重复文件会随删除/新增而增减，累计没有意义。
+// 扫描失败/取消时**不更新**（保留上次有效观测，避免 0 值误导）。
+func (m *Metrics) SetDedupDuplicateBytes(n int64) {
+	if m == nil {
+		return
+	}
+	m.dedupDuplicateBytes.Store(n)
+	m.dedupScanned.Store(true)
+}
+
+// DedupScanSamples 返回按 result 分桶的扫描计数（供 /metrics 渲染）。
+func (m *Metrics) DedupScanSamples() []LabeledSample {
+	if m == nil {
+		return nil
+	}
+	return m.dedupScan.samples()
+}
+
+// DedupDuplicateBytes 返回最近一次成功扫描发现的可回收字节；从未扫描过 ⇒ -1。
+//
+// 用 -1 而不是 0 表示「从未扫描」：0 是合法结果（确实没有重复），两者必须可区分，
+// 否则面板会把「没扫过」显示成「没有重复文件」。
+func (m *Metrics) DedupDuplicateBytes() int64 {
+	if m == nil || !m.dedupScanned.Load() {
+		return -1
+	}
+	return m.dedupDuplicateBytes.Load()
+}
+
 func (m *Metrics) CloudTaskFailedSamples() []LabeledSample {
 	if m == nil {
 		return nil
