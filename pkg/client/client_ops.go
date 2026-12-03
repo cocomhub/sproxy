@@ -396,9 +396,16 @@ func (c *FileClient) singleStreamDownload(ctx context.Context, filename, outputP
 		return fmt.Errorf("下载失败 (状态码: %d): %s", resp.StatusCode, string(body))
 	}
 	serverCS := resp.Header.Get(headerFileChecksum)
-	if err := c.writeBodyToOutput(outputPath, resp.Body, resp.ContentLength, serverCS); err != nil {
-		os.Remove(outputPath)
+	// **原子提交（2026-12-03，与分块下载同口径）**：先写 `<output>.part`，校验通过才
+	// rename 为最终名。否则覆盖下载失败会**先毁掉旧文件**、再把半成品留在最终路径上。
+	partialPath := outputPath + downloadPartialSuffix
+	if err := c.writeBodyToOutput(partialPath, resp.Body, resp.ContentLength, serverCS); err != nil {
+		os.Remove(partialPath)
 		return err
+	}
+	if rerr := os.Rename(partialPath, outputPath); rerr != nil {
+		os.Remove(partialPath)
+		return fmt.Errorf("原子提交输出文件失败: %w", rerr)
 	}
 	c.restoreFileMTimeAfterDownload(outputPath, resp)
 	return nil
@@ -407,35 +414,38 @@ func (c *FileClient) singleStreamDownload(ctx context.Context, filename, outputP
 // resumableStreamDownload 是单流断点续传下载：优先从既有 sidecar 断点续传，否则从头
 // 开始；中断时保留已收内容 + sidecar（下次调用可继续），并在本次调用内按退避自动重试。
 func (c *FileClient) resumableStreamDownload(ctx context.Context, filename, outputPath, kind string, rm remoteFileMeta) error {
-	rs := c.loadStreamResume(filename, kind, outputPath, rm)
-	rs, done := c.verifyOrResetIfComplete(ctx, filename, kind, outputPath, rm, rs)
+	// **原子提交（2026-12-03）**：续传的工作文件与 sidecar 都绑 `<output>.part`，
+	// 校验通过才 rename 为最终名（覆盖下载失败不会毁掉旧文件）。
+	partialPath := outputPath + downloadPartialSuffix
+	rs := c.loadStreamResume(filename, kind, partialPath, rm)
+	rs, done := c.verifyOrResetIfComplete(ctx, filename, kind, partialPath, rm, rs)
 	if done {
-		return nil
+		return c.commitStreamOutput(partialPath, outputPath)
 	}
 	var lastErr error
 	for attempt := range downloadStreamMaxAttempts {
 		if attempt > 0 && !chunkDownloadSleep(ctx, streamRetryDelay(attempt)) {
 			break
 		}
-		err := c.streamOnce(ctx, filename, outputPath, kind, rm, rs)
+		err := c.streamOnce(ctx, filename, partialPath, kind, rm, rs)
 		if err == nil {
-			if verr := c.verifyStreamedDownload(outputPath, rm); verr != nil {
+			if verr := c.verifyStreamedDownload(partialPath, rm); verr != nil {
 				// 校验不过 = 收到的不是「同一文件的完整内容」（换文件/错位/损坏）⇒
 				// 丢弃断点，交给 downloadTo 从零重下一次（绝不当作续传成功）。
-				os.Remove(outputPath)
-				removeDownloadResumeState(outputPath)
+				os.Remove(partialPath)
+				removeDownloadResumeState(partialPath)
 				return fmt.Errorf("%w: %w", errRemoteFileChanged, verr)
 			}
-			c.restoreResumeMTime(outputPath, rm)
+			c.restoreResumeMTime(partialPath, rm)
 			rs.finish()
-			return nil
+			return c.commitStreamOutput(partialPath, outputPath)
 		}
 		lastErr = err
 		if ctx.Err() != nil || isFatalDownloadError(err) {
 			break
 		}
 		rs.save()
-		c.logger.WarnContext(ctx, "下载中断，准备续传重试", "file_name", outputPath,
+		c.logger.WarnContext(ctx, "下载中断，准备续传重试", "file_name", partialPath,
 			"attempt", attempt+1, "offset", rs.offset(), "error", err.Error())
 	}
 	// 保留已收内容 + sidecar，便于下一次调用（或用户重跑）继续。
@@ -463,6 +473,18 @@ func (c *FileClient) verifyOrResetIfComplete(ctx context.Context, filename, kind
 	return newDownloadResume(outputPath, downloadResumeState{
 		Filename: filename, Kind: kind, Size: rm.Size, Checksum: rm.Checksum, MTime: rm.MTime,
 	}), false
+}
+
+// commitStreamOutput 把已校验的工作文件原子提交为最终名（同目录 rename，跨平台原子替换）。
+//
+// 为什么必须：单流（含续传）此前直接写最终路径 ⇒ 覆盖下载失败会**先毁旧文件**、再把
+// 半成品留在最终名上；与分块下载（#1539 已改 `.part` + rename）语义不一致。
+func (c *FileClient) commitStreamOutput(partialPath, outputPath string) error {
+	if rerr := os.Rename(partialPath, outputPath); rerr != nil {
+		os.Remove(partialPath)
+		return fmt.Errorf("原子提交输出文件失败: %w", rerr)
+	}
+	return nil
 }
 
 // streamOnce 执行一次单流下载（可从 rs 的断点起）。返回 nil 表示本次读完响应体。

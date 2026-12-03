@@ -129,15 +129,16 @@ func TestDownloadResumable_ContinuesFromPartial(t *testing.T) {
 	ts := newStreamResumeServer(t, content, &ranges, &mu, nil, nil)
 
 	out := filepath.Join(t.TempDir(), "f.bin")
-	if err := os.WriteFile(out, content[:1000], 0o644); err != nil {
+	// **原子提交（2026-12-03）**：单流续传的工作文件是 `<output>.part`。
+	partial := out + downloadPartialSuffix
+	if err := os.WriteFile(partial, content[:1000], 0o644); err != nil {
 		t.Fatal(err)
 	}
 	st := downloadResumeState{
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: sum, MTime: testResumeMTime, Offset: 1000,
 	}
-	// 注：**单流**续传仍直接写最终路径（`.part` 只用于分块下载的原子提交）。
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(out+downloadPartialSuffix, &st); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +211,7 @@ func TestDownloadResumable_MismatchRestarts(t *testing.T) {
 	ts := newStreamResumeServer(t, content, &ranges, &mu, nil, nil)
 
 	out := filepath.Join(t.TempDir(), "f.bin")
-	if err := os.WriteFile(out, resumeTestContent(500), 0o644); err != nil {
+	if err := os.WriteFile(out+downloadPartialSuffix, resumeTestContent(500), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// checksum 与远端不符 ⇒ 必须判为陈旧并从头下载。
@@ -218,7 +219,7 @@ func TestDownloadResumable_MismatchRestarts(t *testing.T) {
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: strings.Repeat("0", 64), MTime: testResumeMTime, Offset: 500,
 	}
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(out+downloadPartialSuffix, &st); err != nil {
 		t.Fatal(err)
 	}
 
@@ -576,14 +577,14 @@ func TestDownloadResumable_CheckpointLagResumesFromCheckpoint(t *testing.T) {
 
 	out := filepath.Join(t.TempDir(), "f.bin")
 	// 文件已写 1500B，但 sidecar 只记到 1000B（模拟 checkpoint 落后 500B）。
-	if err := os.WriteFile(out, content[:1500], 0o644); err != nil {
+	if err := os.WriteFile(out+downloadPartialSuffix, content[:1500], 0o644); err != nil {
 		t.Fatal(err)
 	}
 	st := downloadResumeState{
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: sum, MTime: testResumeMTime, Offset: 1000,
 	}
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(out+downloadPartialSuffix, &st); err != nil {
 		t.Fatal(err)
 	}
 	c := NewFileClient(ts.URL)
@@ -618,14 +619,14 @@ func TestDownloadResumable_CompleteButNotFinalized(t *testing.T) {
 	ts := newStreamResumeServer(t, content, &ranges, &mu, nil, &gets)
 
 	out := filepath.Join(t.TempDir(), "f.bin")
-	if err := os.WriteFile(out, content, 0o644); err != nil { // 已是完整内容
+	if err := os.WriteFile(out+downloadPartialSuffix, content, 0o644); err != nil { // 已是完整内容
 		t.Fatal(err)
 	}
 	st := downloadResumeState{
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: sum, MTime: testResumeMTime, Offset: 1000, // checkpoint 落后但文件已满
 	}
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(out+downloadPartialSuffix, &st); err != nil {
 		t.Fatal(err)
 	}
 	c := NewFileClient(ts.URL)
@@ -733,14 +734,16 @@ func TestDownloadResumable_SendsIfRange(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	out := filepath.Join(t.TempDir(), "f.bin")
-	if err := os.WriteFile(out, content[:1000], 0o644); err != nil {
+	// **原子提交（2026-12-03）**：单流续传的工作文件是 `<output>.part`。
+	partial := out + downloadPartialSuffix
+	if err := os.WriteFile(partial, content[:1000], 0o644); err != nil {
 		t.Fatal(err)
 	}
 	st := downloadResumeState{
 		Version: downloadResumeVersion, Filename: "f.bin", Size: int64(len(content)),
 		Checksum: sum, MTime: testResumeMTime, Offset: 1000,
 	}
-	if err := writeDownloadResumeState(out, &st); err != nil {
+	if err := writeDownloadResumeState(out+downloadPartialSuffix, &st); err != nil {
 		t.Fatal(err)
 	}
 
