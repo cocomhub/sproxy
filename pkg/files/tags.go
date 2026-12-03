@@ -118,6 +118,24 @@ func tagsStoreRel(rel string) string {
 // 的校验上限，1MiB 已远超正常体量）。超限 = 视为损坏 → 与「未打标」同语义。
 const maxTagsFileBytes = 1 << 20
 
+// tagRelKey 把用户可见路径归一为**纯用户 rel**（去 user/ 桶前缀），与打标的 relKey 同口径，
+// 但不做存在性探测（读取标签不需要——未打标即空）。
+func (s *Service) tagRelKey(tnt *storage.Tenant, filename string) (string, error) {
+	remotePath, verr := pathguard.ValidateFilePath(filename)
+	if verr != nil {
+		return "", verr
+	}
+	userRel, ok := tnt.UserRel(remotePath)
+	if !ok {
+		return "", errors.New(errMsgInvalidPath)
+	}
+	relKey := strings.TrimPrefix(userRel, tnt.UserRoot()+"/")
+	if relKey == userRel {
+		return "", errors.New(errMsgInvalidPath)
+	}
+	return relKey, nil
+}
+
 // tagBackend 是「某个文件的标签读写后端」——由 tagBackendFor 按**能力协商**选出。
 type tagBackend interface {
 	load(ctx context.Context) []string
@@ -520,25 +538,20 @@ func (s *Service) TagsRead(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
 		return
 	}
-	// 校验路径 + 存在性（与打标同一口径：目录不算打标对象）。
+	// **只做路径合法性校验，不做存在性校验**：读取是幂等的（未打标 = 空），
+	// 且存在性探测依赖卷索引——外部卷（baidupcs/secretdata）刚上传的文件可能尚未进索引，
+	// 用打标那套 `validateTagRels` 会把"存在但未索引"误报成 404（实测踩到）。
 	tnt := s.tagsTenant(owner)
 	if tnt == nil || tnt.Root() == nil {
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
 		return
 	}
-	rels, verr := s.validateTagRels(owner, tnt, []string{filename})
-	if verr != nil {
-		if he := asHTTPError(verr); he != nil {
-			s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
-			return
-		}
-		s.sendJSON(w, UploadResponse{Success: false, Message: "读取标签失败"}, http.StatusInternalServerError)
+	relKey, perr := s.tagRelKey(tnt, filename)
+	if perr != nil {
+		s.sendJSON(w, UploadResponse{Success: false, Message: perr.Error()}, http.StatusBadRequest)
 		return
 	}
-	tags := []string{}
-	if len(rels) > 0 {
-		tags = s.tagsFor(owner, tnt, rels[0])
-	}
+	tags := s.tagsFor(owner, tnt, relKey)
 	if tags == nil {
 		tags = []string{}
 	}
