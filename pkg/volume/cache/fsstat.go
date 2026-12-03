@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"strings"
 )
 
 // FSStat 是一块缓存盘的物理事实统计。
@@ -135,6 +136,12 @@ func (w *fsStatWalker) visit(rel string, d fs.DirEntry) {
 		w.countDir(child)
 		_ = w.walk(child)
 	case d.Type().IsRegular():
+		// 盘根下的 `.sproxy-*` 普通文件是**本层/装配层的内部文件**（如 `.sproxy-cache.lock`
+		// 跨进程锁），不是缓存条目 —— 计入会让 `orphan_files` 恒假阳性（生产实测：条目 107、
+		// 盘上 108，差的那个就是 0 字节锁文件）。
+		if rel == "." && hasReservedNamePrefix(d.Name()) {
+			return
+		}
 		w.st.Files++
 		if isStagingNamespaceRel(filepathToSlash(child)) {
 			w.st.StagingFiles++
@@ -149,6 +156,12 @@ func (w *fsStatWalker) countDir(rel string) {
 	if empty, ok := w.dirEmpty(rel); ok && empty {
 		w.st.EmptyDirs++
 	}
+}
+
+// hasReservedNamePrefix 报告名字是否以内部保留前缀开头（`.sproxy-`，大小写不敏感）。
+func hasReservedNamePrefix(name string) bool {
+	return len(name) >= len(reservedNamePrefix) &&
+		strings.EqualFold(name[:len(reservedNamePrefix)], reservedNamePrefix)
 }
 
 // dirEmpty 报告该目录是否为空（只读一次 ReadDir）；不可读时 ok=false。

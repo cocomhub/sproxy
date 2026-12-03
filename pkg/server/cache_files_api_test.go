@@ -724,11 +724,37 @@ func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
 	if resp.Summary.Entries != 1 {
 		t.Fatalf("summary.entries = %d，期望 1", resp.Summary.Entries)
 	}
-	if resp.Summary.Files != 1 {
-		t.Fatalf("summary.files = %d，期望 1（一个条目一个物理文件）", resp.Summary.Files)
+	// `commitCacheEntry` 只写状态库、**不落物理文件**（夹具如此）⇒ 盘上普通文件 0 个；
+	// 而装配层在盘根放的 `.sproxy-cache.lock` 是内部文件，**必须被排除**（否则 orphan 假阳性
+	// ——#1591 首版断言 `Files==1` 其实断的是这个锁文件，属误打误撞通过）。
+	if resp.Summary.Files != 0 {
+		t.Fatalf("summary.files = %d，期望 0（夹具不落磁盘文件；锁文件不计入）", resp.Summary.Files)
 	}
-	if resp.Summary.OrphanFiles != 0 {
-		t.Fatalf("orphan_files = %d，期望 0", resp.Summary.OrphanFiles)
+	if resp.Summary.OrphanFiles != -1 {
+		t.Fatalf("orphan_files = %d，期望 -1（状态库有 1 条、盘上 0 文件）", resp.Summary.OrphanFiles)
+	}
+	// 真实写盘一个条目后：文件数与条目数对齐、orphan 归零（这才是该端点的核心用途）。
+	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/b.bin"}
+	h2, herr := pool.BeginWrite(ref, 3)
+	if herr != nil {
+		t.Fatalf("BeginWrite: %v", herr)
+	}
+	t.Cleanup(h2.Abort)
+	if _, werr := h2.Write([]byte("abc")); werr != nil {
+		t.Fatalf("Write: %v", werr)
+	}
+	if cerr := h2.Commit(3, cache.StateClean); cerr != nil {
+		t.Fatalf("Commit: %v", cerr)
+	}
+	rr2 := doCacheFiles(t, h, string(accesskey.RoleAdmin),
+		"/api/cache/pools/"+cacheWiringTestPool+"/fs-stat")
+	var resp2 cacheFSStatResponse
+	if err := json.Unmarshal(rr2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("decode#2: %v", err)
+	}
+	if resp2.Summary.Entries != 2 || resp2.Summary.Files != 1 {
+		t.Fatalf("写入后 entries/files = %d/%d，期望 2/1（1 条只写状态库 + 1 条落盘）",
+			resp2.Summary.Entries, resp2.Summary.Files)
 	}
 	// 非 admin ⇒ 403（该端点会暴露盘上绝对路径）。
 	if rr := doCacheFiles(t, h, string(accesskey.RoleUser),

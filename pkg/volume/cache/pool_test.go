@@ -1151,3 +1151,29 @@ func TestPool_FSStatSkipsSymlinksAndRejectsRebuilding(t *testing.T) {
 		}
 	}
 }
+
+// TestPool_FSStatIgnoresInternalRootFiles 锁定盘根下的**内部文件不计入条目统计**。
+//
+// 生产实测（2026-12-03）：`cache doctor` 报「盘上 108 文件 / 条目 107 / 孤儿 1」——多出来的那个
+// 是装配层在盘根放的跨进程锁 `.sproxy-cache.lock`（0 字节）。它不是缓存条目，计入会让
+// `orphan_files` 恒假阳性，让「有没有真孤儿」这个判断失效。
+func TestPool_FSStatIgnoresInternalRootFiles(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	root := p.Root(0)
+	ref := cache.EntryRef{Owner: "v", Volume: "v", Path: "v/user/a"}
+	writeEntry(t, p, ref, "aa")
+	// 装配层的锁文件（0 字节）+ 一个未来的内部文件。
+	for _, name := range []string{".sproxy-cache.lock", ".sproxy-other-internal"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+			t.Fatalf("写 %s: %v", name, err)
+		}
+	}
+	stats, err := p.FSStat(context.Background())
+	if err != nil {
+		t.Fatalf("FSStat: %v", err)
+	}
+	if got := stats[0]; got.Files != 1 || got.OrphanFiles != 0 {
+		t.Fatalf("内部文件不得计入：files=%d orphan=%d（期望 1/0）", got.Files, got.OrphanFiles)
+	}
+}
