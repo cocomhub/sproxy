@@ -230,3 +230,55 @@ func TestFederatedUserQuota_IncludesWaitStats(t *testing.T) {
 		t.Fatalf("无等待/无超时/无背压时统计应为零: %+v", got.Wait)
 	}
 }
+
+// TestFederatedUserQuota_KindIsReadableName 钉住 `kind` 字段的**可读性**。
+//
+// 背景（2026-12-03 后端审计实测）：`volume.Kind` 是 `uint8` 枚举
+// （`KindStorage=1` / `KindWrapper=2`），而实现曾写 `string(registry.KindOf(v))`
+// ⇒ JSON 产出控制字符 `"\u0001"`（`docs/api.md` 承诺的是可读名）。
+// 消费者（Web UI 配额表「分类」列、sclient）因此拿到乱码，且**无法**据此判断卷类型。
+//
+// 判据：kind 必须是 `Kind.String()` 的可读名；**且不得含控制字符**（那就是枚举被当字节串）。
+func TestFederatedUserQuota_KindIsReadableName(t *testing.T) {
+	t.Parallel()
+	h, _ := federatedFixture(t, []volume.Volume{{Name: "v1"}, {Name: "v2"}}, 2, "v1")
+
+	got := h.federatedUserQuota("alice")
+	if len(got.Volumes) == 0 {
+		t.Fatal("应有卷视图（夹具为空 ⇒ 后续断言无意义）")
+	}
+	allowed := map[string]bool{"storage": true, "wrapper": true}
+	for _, v := range got.Volumes {
+		if !allowed[v.Kind] {
+			t.Fatalf("卷 %s 的 kind=%q，want storage 或 wrapper（`string(uint8枚举)` 会产出控制字符）", v.Volume, v.Kind)
+		}
+		for _, r := range v.Kind {
+			if r < 0x20 || r == 0x7f {
+				t.Fatalf("卷 %s 的 kind 含控制字符 %U ⇒ 枚举被当字节串序列化", v.Volume, r)
+			}
+		}
+	}
+
+	// JSON 层同样必须可读（避免只在 Go 结构体上正确、序列化后仍是乱码）。
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/quota", nil)
+	req = req.WithContext(withActor(req.Context(), "alice"))
+	h.userQuotaHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/quota 状态=%d，want 200", rec.Code)
+	}
+	var body struct {
+		Volumes []struct {
+			Volume string `json:"volume"`
+			Kind   string `json:"kind"`
+		} `json:"volumes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析 /api/quota 响应: %v", err)
+	}
+	for _, v := range body.Volumes {
+		if !allowed[v.Kind] {
+			t.Fatalf("JSON 中卷 %s 的 kind=%q，want storage 或 wrapper", v.Volume, v.Kind)
+		}
+	}
+}

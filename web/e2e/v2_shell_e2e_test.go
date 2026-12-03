@@ -5787,9 +5787,9 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 
 	const body = `{"owner":"anonymous","used":2048,"capacity":10485760,"unlimited":false,"partial":true,` +
 		`"volumes":[` +
-		`{"volume":"vault","kind":"local","used":1024,"capacity":10485760,"has_quota":true},` +
-		`{"volume":"remote","kind":"baidu","used":0,"capacity":0,"has_quota":false},` +
-		`{"volume":"unlimitedv","kind":"local","used":1024,"capacity":0,"has_quota":true}` +
+		`{"volume":"vault","kind":"storage","used":1024,"capacity":10485760,"has_quota":true},` +
+		`{"volume":"remote","kind":"wrapper","used":0,"capacity":0,"has_quota":false},` +
+		`{"volume":"unlimitedv","kind":"storage","used":1024,"capacity":0,"has_quota":true}` +
 		`],"wait":{"volumes":0}}`
 	if err := page.Route("**/api/quota*", func(r playwright.Route) {
 		_ = r.Fulfill(playwright.RouteFulfillOptions{
@@ -5808,19 +5808,22 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 	}
 	out, err := page.Evaluate(`() => {
 		const rows = {};
+		const kinds = {};
 		for (const tr of document.querySelectorAll('#v2-qt-body tr')) {
 			const tds = [...tr.children];
 			if (tds.length < 3) { continue; }
 			rows[tds[0].textContent.trim()] = tds[2].textContent.trim();
+			kinds[tds[0].textContent.trim()] = tds[1].textContent.trim();
 		}
 		const st = document.getElementById('v2-qt-state');
-		return JSON.stringify({ rows: rows, banner: st && !st.hidden ? st.textContent.trim() : '' });
+		return JSON.stringify({ rows: rows, kinds: kinds, banner: st && !st.hidden ? st.textContent.trim() : '' });
 	}`, nil)
 	if err != nil {
 		t.Fatalf("读取: %v", err)
 	}
 	var got struct {
 		Rows   map[string]string `json:"rows"`
+		Kinds  map[string]string `json:"kinds"`
 		Banner string            `json:"banner"`
 	}
 	if berr := json.Unmarshal([]byte(fmt.Sprint(out)), &got); berr != nil {
@@ -5847,6 +5850,20 @@ func TestV2Truth_QuotaViewHonorsBackendContract(t *testing.T) {
 	// ③ capacity<=0 ⇒ 不限
 	if !strings.Contains(got.Rows["unlimitedv"], "不限") {
 		t.Fatalf("capacity=0 应显示「不限」（不是零配额），got %q", got.Rows["unlimitedv"])
+	}
+	// ④ 分类列必须是**可读名**（后端 `string(uint8 枚举)` 曾产出控制字符 U+0001 ⇒ 整列空白）
+	if k := got.Kinds["vault"]; k != "存储卷" {
+		t.Fatalf("kind=storage 应显示「存储卷」，got %q（控制字符会渲染成空白）", k)
+	}
+	if k := got.Kinds["remote"]; k != "封装卷" {
+		t.Fatalf("kind=wrapper 应显示「封装卷」，got %q", k)
+	}
+	for name, k := range got.Kinds {
+		for _, r := range k {
+			if r < 0x20 {
+				t.Fatalf("卷 %s 的分类列含控制字符 %U ⇒ 后端枚举被当字节串序列化", name, r)
+			}
+		}
 	}
 }
 

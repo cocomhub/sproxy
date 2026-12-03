@@ -197,6 +197,14 @@
    *   - `unlimited=true` 或 `capacity<=0` ⇒ 「不限」，不计算百分比。
    * 这三条都是「未知 ≠ 0」的实例，v2 此前完全没有配额视图。
    */
+  /** quotaKindLabel 把后端卷分类可读名（storage / wrapper）翻成用户语言。 */
+  function quotaKindLabel(kind) {
+    if (!kind) { return '—'; }
+    if (kind === 'storage') { return '存储卷'; }
+    if (kind === 'wrapper') { return '封装卷'; }
+    return kind;
+  }
+
   function renderQuota(body) {
     var tbody = el('v2-qt-body');
     if (!tbody) { return; }
@@ -208,7 +216,11 @@
       var tr = document.createElement('tr');
       var name = document.createElement('td'); name.className = 'mono'; name.textContent = v.volume || '—';
       tr.appendChild(name);
-      var kind = document.createElement('td'); kind.className = 'muted'; kind.textContent = v.kind || '—';
+      var kind = document.createElement('td'); kind.className = 'muted';
+      // kind 是后端 `volume.Kind` 的**可读名**（storage / wrapper）。此前后端误用
+      // `string(uint8 枚举)` ⇒ 这里是控制字符（），整列渲染成空白 —— 现按可读名
+      // 显示为「存储卷 / 封装卷」；未知值原样显示（不编造）。
+      kind.textContent = quotaKindLabel(v.kind);
       tr.appendChild(kind);
       var cell = document.createElement('td'); cell.className = 'num';
       var pct = document.createElement('td'); pct.className = 'r num muted';

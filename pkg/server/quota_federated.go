@@ -26,7 +26,10 @@ import (
 // volumeQuotaView 是**单卷**的用户配额视图（诊断用：可定位是哪个卷贡献了用量/上限）。
 type volumeQuotaView struct {
 	Volume string `json:"volume"`
-	Kind   string `json:"kind,omitempty"`
+	// Kind 是卷的分类（`storage` / `wrapper`；`registry.KindOf` 的**可读名**）。
+	// 注意：`volume.Kind` 是 `uint8` 枚举 ⇒ **必须**走 `String()`；
+	// 曾误用 `string(kind)` ⇒ 产出控制字符 `""`（JSON 里是乱码，消费者不可用）。
+	Kind string `json:"kind,omitempty"`
 	// Used 是本卷上该 owner 的已用字节；`HasQuota=false` 时**语义为未知**（值恒 0）。
 	Used int64 `json:"used"`
 	// Capacity 是本卷上该 owner 的上限；**0 = 不限**（不是「零配额」✗）。
@@ -105,7 +108,7 @@ func (h *Handlers) federatedUserQuota(owner string) federatedQuotaResponse {
 		return resp
 	}
 	for _, v := range volume.AllowedVolumes(h.volSet.All(), owner) {
-		view := volumeQuotaView{Volume: v.Name, Kind: string(registry.KindOf(v))}
+		view := volumeQuotaView{Volume: v.Name, Kind: registry.KindOf(v).String()}
 		q := h.volumeQuotaLayer(v.Name)
 		if q == nil {
 			// 该卷无配额层 ⇒ 无每用户权威（**未知**，不是 0 ✗）。
