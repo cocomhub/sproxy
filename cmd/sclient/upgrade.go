@@ -81,7 +81,7 @@ func newUpgradeCmd(ios cli.IOStreams, deps upgradeDeps) *cobra.Command {
 
 	cmd.Flags().Bool("check", false, "只检查最新版本，不安装")
 	cmd.Flags().String("to", "", "指定目标版本（默认最新）")
-	cmd.Flags().Bool("force", false, "跳过版本比较强制升级（当前版本为快照/脏构建时必用）")
+	cmd.Flags().BoolP("force", "f", false, "跳过版本比较强制升级（当前版本为快照/脏构建时必用）")
 	cmd.Flags().String(flagAPIBase, selfupdate.DefaultAPIBase, "GitHub API 仓库基址（隐藏 flag，测试注入用）")
 	_ = cmd.Flags().MarkHidden(flagAPIBase)
 	cmd.Flags().String(flagReleaseBase, selfupdate.DefaultReleaseURL, "Release 页面/CDN 下载基址（隐藏 flag，测试注入用）")

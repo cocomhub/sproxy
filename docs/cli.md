@@ -188,10 +188,10 @@ sclient cp a.txt b.txt                  # 同卷复制（默认与源同卷）
 sclient cp disk1:/a.txt disk2:/a.txt      # 目标卷（两端卷 URI）
 sclient cp vault:/a.txt vault:/b.txt      # 卷 URI（同卷）
 sclient cp main:/a.txt vault:/a.txt       # 跨卷（两端 URI）
-sclient cp a.txt b.txt --force            # 允许覆盖已存在目标
+sclient cp a.txt b.txt --force            # 允许覆盖已存在目标（等价 -f）
 ```
 
-- **默认不覆盖**：目标已存在 → 409（绝不静默覆盖用户内容）；`--force` 才覆盖（先删后写，非原子）。
+- **默认不覆盖**：目标已存在 → 409（绝不静默覆盖用户内容）；`--force`（`-f`）才覆盖（先删后写，非原子）。
 - **同卷 + 卷支持底层 blob 直拷**（如 secretdata 加密卷）：复制**不重新加解密**——同容器直接共享
   分块（零 blob 写、O(meta)），跨容器则字节拷贝分块（内容零改动）；删源或删副本都安全（引用计数为
   「存在即引用」）。跨卷因目标卷独立密钥**必须重新加密**。
@@ -361,7 +361,7 @@ sclient mkdir <dirname>
 
 ```bash
 sclient rmdir <dirname>
-sclient rmdir --force <dirname>
+sclient rmdir -f <dirname>    # 等价 --force
 ```
 
 非空目录在没有 `--force` 时会有交互式确认提示；用户确认（或 `--force`）后 CLI 才把

@@ -521,7 +521,7 @@ func NewCmdCloudGroupResume(factory clientfactory.Factory, ios cli.IOStreams, cf
 			return nil
 		},
 	}
-	cmd.Flags().Bool("force", false, "强制删除后重新下载，不使用续传")
+	cmd.Flags().BoolP("force", "f", false, "强制删除后重新下载，不使用续传")
 	return cmd
 }
 

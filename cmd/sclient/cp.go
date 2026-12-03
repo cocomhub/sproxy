@@ -63,6 +63,6 @@ func NewCmdCp(factory clientfactory.Factory, ios cli.IOStreams, st *state.State)
 			return nil
 		},
 	}
-	cmd.Flags().Bool(flagForce, false, "覆盖已存在的目标（默认拒绝，绝不静默覆盖）")
+	cmd.Flags().BoolP(flagForce, "f", false, "覆盖已存在的目标（默认拒绝，绝不静默覆盖）")
 	return cmd
 }
