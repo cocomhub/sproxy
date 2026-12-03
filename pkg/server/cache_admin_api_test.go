@@ -375,3 +375,34 @@ func TestCachePoolEntriesAPI_DoesNotTakeFullSnapshot(t *testing.T) {
 		t.Fatalf("条目列举不得调用全表快照：snapshot_calls %d → %d", before, after)
 	}
 }
+
+// TestCacheEntriesAPI_RejectsUnknownState 锁定「非法 state 必须 400，不得静默返回 0 条」。
+//
+// 真实缺陷（2026-12-04 生产实测）：`sclient cache entries <pool> --state bogus` 返回
+// `total=0`，与「确实没有该状态的条目」**完全同形** ⇒ 运维会误判「缓存是空的/状态写错了」
+// 而实际是参数拼错。state 是**闭集**（awaiting_upload/unverified/clean），非法值必须显式拒绝。
+func TestCacheEntriesAPI_RejectsUnknownState(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr,
+		cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+			"/api/cache/pools/"+cacheWiringTestPool+"/entries?state=bogus", ""))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("非法 state = %d，want 400（静默 0 条会与「真没有」混淆）body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "awaiting_upload") {
+		t.Fatalf("400 响应应列出合法值，实际 %s", rr.Body.String())
+	}
+	// 合法值照常工作。
+	for _, st := range []string{"", "clean", "awaiting_upload", "unverified"} {
+		rr2 := httptest.NewRecorder()
+		cacheAdminRoutes(h).ServeHTTP(rr2,
+			cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+				"/api/cache/pools/"+cacheWiringTestPool+"/entries?state="+st, ""))
+		if rr2.Code != http.StatusOK {
+			t.Fatalf("state=%q = %d，want 200 body=%s", st, rr2.Code, rr2.Body.String())
+		}
+	}
+}
