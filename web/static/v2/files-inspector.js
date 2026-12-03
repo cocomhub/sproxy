@@ -93,9 +93,18 @@
   }
 
   /** 检查器内的状态条：渲染实现统一在 v2/banner.js（kind=error 视同 warn）。 */
-  function setPane(id, kind, text, tech) {
+  /**
+   * @param {string} id 横幅容器
+   * @param {string} kind 'error' | 'warn' | 'ok'
+   * @param {string} text 用户语言文案
+   * @param {string} [tech] 技术原文（挂 title）
+   * @param {HTMLElement} [field] 关联的输入（错误时设 aria-invalid + aria-describedby）
+   */
+  function setPane(id, kind, text, tech, field) {
     if (window.v2banner) {
-      window.v2banner.show(el(id), text, { kind: kind === 'error' ? 'warn' : kind, tech: tech });
+      window.v2banner.show(el(id), text, {
+        kind: kind === 'error' ? 'warn' : kind, tech: tech, fieldId: field || null
+      });
       return;
     }
     var box = el(id);
@@ -116,11 +125,17 @@
     var modeSel = el('v2-meta-mode');
     var mode = modeSel ? modeSel.value : 'merge';
     var text = (editor && editor.value || '').trim();
-    if (!text) { setPane('v2-meta-state', 'error', 'extra 不能为空'); return; }
+    if (!text) { setPane('v2-meta-state', 'error', 'extra 不能为空', '', editor); return; }
     var parsed;
-    try { parsed = JSON.parse(text); } catch (e) { setPane('v2-meta-state', 'error', 'JSON 非法：' + e.message); return; }
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      // `editor` 元素是可选获取的（见上方 var editor）⇒ 错误可被读屏关联到该输入。
+      setPane('v2-meta-state', 'error', 'JSON 非法：' + e.message, '', editor);
+      return;
+    }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      setPane('v2-meta-state', 'error', 'extra 必须是 JSON 对象');
+      setPane('v2-meta-state', 'error', 'extra 必须是 JSON 对象', '', editor);
       return;
     }
     var payload = { extra: parsed };
@@ -139,7 +154,7 @@
       state.loaded.meta = false;
       var ed = el('v2-meta-edit'); if (ed) { ed.value = ''; }
       loadMeta();
-    }).catch(function (e) { setPane('v2-meta-state', 'error', errText(e, '保存')); });
+    }).catch(function (e) { setPane('v2-meta-state', 'error', errText(e, '保存'), errTech(e), editor); });
   }
 
   function loadMeta() {

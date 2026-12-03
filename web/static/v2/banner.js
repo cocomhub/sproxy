@@ -48,6 +48,26 @@
     box.textContent = text;
     if (o.tech) { box.title = o.tech; }
     else if (box.removeAttribute) { box.removeAttribute('title'); }
+    // 横幅是**动态写入**的（保存失败 / 读取失败），必须让读屏能播报：
+    //  - `role="status"` 只在**初始**渲染时建立 live region；已存在的容器改文本**不一定**播报
+    //    （实测 `#v2-meta-state` 有 role=status 却 `aria-live=null`）；
+    //  - `aria-invalid` / `aria-describedby` 让"哪个字段错了"可被读屏关联（WCAG 3.3.1）。
+    //
+    // 仅在**错误**时挂 `aria-live="assertive"`（打断当前播报，比 polite 更快被注意到）；
+    // 成功/中性信息用 polite，避免打断用户。
+    if (box.setAttribute) {
+      box.setAttribute('aria-live', o.kind === 'warn' ? 'assertive' : 'polite');
+      box.setAttribute('aria-atomic', 'true');
+    }
+    // 可选：关联到具体输入（`aria-invalid` + `aria-describedby`）。
+    if (o.fieldId && o.fieldId.nodeType === 1) {
+      var field = o.fieldId;
+      var id = box.id || '';
+      if (id) {
+        field.setAttribute('aria-invalid', o.kind === 'warn' ? 'true' : 'false');
+        field.setAttribute('aria-describedby', id);
+      }
+    }
   }
 
   return { show: show };
