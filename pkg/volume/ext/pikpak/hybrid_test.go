@@ -2143,9 +2143,9 @@ func TestHybrid_DownloadDriveFile_ShareEndZero(t *testing.T) {
 	// 只验证请求组装与 shareEnd 语义（0 = 全账号区）——实际分片下载由 runChunks 覆盖。
 }
 
-// TestWorkDirSplit_零信息丢失 验证超长基名「从中间截断成多段目录」：目录段序列 + 文件段
+// TestWorkDirSplit_NoInfoLoss 验证超长基名「从中间截断成多段目录」：目录段序列 + 文件段
 // 拼接 == 原基名（首尾完整保留，不劈开 UTF-8，文件名+后缀 ≤255，每段 ≤255）。
-func TestWorkDirSplit_零信息丢失(t *testing.T) {
+func TestWorkDirSplit_NoInfoLoss(t *testing.T) {
 	t.Parallel()
 	// 极端超长（>600B）验证多段目录
 	long := "https_example.com_share1234567890_magnet-xt=urn:btih:8ACC5031111111111AAAA11111&dn=EXAMPLE-02203&spx_target=" +
@@ -2192,8 +2192,8 @@ func TestWorkDirSplit_零信息丢失(t *testing.T) {
 	}
 }
 
-// TestWorkPaths_多段目录承载 验证超长名时工作/清单文件落在多级子目录。
-func TestWorkPaths_多段目录承载(t *testing.T) {
+// TestWorkPaths_MultiSegmentDirs 验证超长名时工作/清单文件落在多级子目录。
+func TestWorkPaths_MultiSegmentDirs(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("segment_", 60) + ".mp4" // ~490B
 	w, m, dir := WorkPaths("/x/" + long)

@@ -11,9 +11,9 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 )
 
-// TestReconcileScanPresets_底层卷支持 锁定「能力作用域」：只有实现了
+// TestReconcileScanPresets_BaseVolumeSupported 锁定「能力作用域」：只有实现了
 // ReconcileCapable 的卷类型（目前是 baidupcs）才能作为扫描执行卷。
-func TestReconcileScanPresets_底层卷支持(t *testing.T) {
+func TestReconcileScanPresets_BaseVolumeSupported(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{"reconcile_scan_prefix": "s/root"}},
@@ -27,14 +27,14 @@ func TestReconcileScanPresets_底层卷支持(t *testing.T) {
 	}
 }
 
-// TestReconcileScanPresets_包装卷翻译到基础卷 锁定 P2 核心：`reconcile_scan_prefix`
+// TestReconcileScanPresets_WrapperTranslatedToBase 锁定 P2 核心：`reconcile_scan_prefix`
 // 配在**包装卷**（secretdata，target: "<基础卷>/<子路径>"）上时，自动翻译为
 //
 //	基础卷 + (子路径 / 前缀)，事项归属仍显示**基础卷**（物理 blob 属于基础卷）。
 //
 // 2026-12-02 实测坑：配在 secretdata 卷上时装配层从不注册其内层 baidupcs.Storage
 // ⇒ 扫描被静默跳过（日志「未发现不可靠对象」count=0）。
-func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T) {
+func TestReconcileScanPresets_WrapperTranslatedToBase(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs"},
@@ -53,9 +53,9 @@ func TestReconcileScanPresets_包装卷翻译到基础卷(t *testing.T) {
 	}
 }
 
-// TestReconcileScanPresets_包装卷与基础卷同前缀去重 锁定「同一物理扫描不重复」：
+// TestReconcileScanPresets_DedupesSamePrefix 锁定「同一物理扫描不重复」：
 // 基础卷已显式配置同一前缀 ⇒ 包装卷翻译出相同 (Volume, Prefix) 时**只保留一条**。
-func TestReconcileScanPresets_包装卷与基础卷同前缀去重(t *testing.T) {
+func TestReconcileScanPresets_DedupesSamePrefix(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs", Extra: map[string]any{"reconcile_scan_prefix": "s/ctr0"}},
@@ -74,10 +74,10 @@ func TestReconcileScanPresets_包装卷与基础卷同前缀去重(t *testing.T)
 	}
 }
 
-// TestReconcileScanPresets_不支持的类型给出可操作提示 锁定 P0「消除静默陷阱」：
+// TestReconcileScanPresets_UnsupportedTypeHasHint 锁定 P0「消除静默陷阱」：
 // 配在**无该能力**的卷类型（local/s3/secretdata 无 target 等）上 ⇒ 返回配置问题，
 // 并指出「该能力只作用于实现 ReconcileCapable 的底层存储卷」。
-func TestReconcileScanPresets_不支持的类型给出可操作提示(t *testing.T) {
+func TestReconcileScanPresets_UnsupportedTypeHasHint(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "main", Type: "local", Extra: map[string]any{"reconcile_scan_prefix": "jav"}},
@@ -95,9 +95,9 @@ func TestReconcileScanPresets_不支持的类型给出可操作提示(t *testing
 	}
 }
 
-// TestReconcileScanPresets_包装卷缺子路径报错 锁定「target 无子路径」的歧义：
+// TestReconcileScanPresets_WrapperMissingSubpath 锁定「target 无子路径」的歧义：
 // `target: "mydisk"`（没有 /子路径）无法把逻辑前缀映射到物理位置 ⇒ 明确报错而非猜。
-func TestReconcileScanPresets_包装卷缺子路径报错(t *testing.T) {
+func TestReconcileScanPresets_WrapperMissingSubpath(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Volumes: []config.VolumeConfig{
 		{Name: "mydisk", Type: "baidupcs"},

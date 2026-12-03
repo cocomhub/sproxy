@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// TestAllVerified_全绿才通过 锁定用户裁定（2026-11-12）：
+// TestAllVerified_PassesOnlyWhenAllGreen 锁定用户裁定（2026-11-12）：
 // 批量路径的"成功"必须 = **全部一致**；任一条非 VerifyOK ⇒ 必须失败。
 // 目的是**绝不允许出现「批量里有一条不一致却整体返回成功」**（使用方拿到成功却带着坏 md5）。
-func TestAllVerified_全绿才通过(t *testing.T) {
+func TestAllVerified_PassesOnlyWhenAllGreen(t *testing.T) {
 	t.Parallel()
 	ok := func(k string) VerifyResult {
 		return VerifyResult{Item: VerifyItem{Key: k, MD5: "aa"}, State: VerifyOK}
@@ -47,9 +47,9 @@ func TestAllVerified_全绿才通过(t *testing.T) {
 	}
 }
 
-// TestAllVerified_未知状态不得放过 锁定：任何非 VerifyOK 的（含未来新增态）都必须失败——
+// TestAllVerified_RejectsUnknownState 锁定：任何非 VerifyOK 的（含未来新增态）都必须失败——
 // 白名单式判定，避免"新状态没被识别 ⇒ 静默通过"。
-func TestAllVerified_未知状态不得放过(t *testing.T) {
+func TestAllVerified_RejectsUnknownState(t *testing.T) {
 	t.Parallel()
 	err := AllVerified([]VerifyResult{{Item: VerifyItem{Key: "x"}, State: VerifyState("weird")}}, 1)
 	if err == nil {

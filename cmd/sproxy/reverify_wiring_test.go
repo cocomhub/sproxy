@@ -31,14 +31,14 @@ type wrapperFake struct {
 
 func (w *wrapperFake) Inner() syncpkg.FS { return w.inner }
 
-// TestReverifyPendingBlob_穿透装饰器 锁定（2026-12-01 实测缺口）：
+// TestReverifyPendingBlob_ThroughDecorators 锁定（2026-12-01 实测缺口）：
 // `reverifyPendingBlob` 曾直接对 `VolumeView()` 结果做类型断言
 // ⇒ 视图被 `trusted.Guard/Wrap`、`capacity`、`cache` 等**装饰器**包住时断言失败
 // ⇒ 291 条 `blob_pending_verify` 全部报「卷不支持重校验能力（需人工处理）」、
 // attempts 涨到 4 却永远无法收敛（实测 last_error 分布 100% 是该错误）。
 //
 // 正确行为：沿 `Inner()` **逐层下探**到真正实现该能力的卷（`syncpkg.Innermost`）。
-func TestReverifyPendingBlob_穿透装饰器(t *testing.T) {
+func TestReverifyPendingBlob_ThroughDecorators(t *testing.T) {
 	t.Parallel()
 	leaf := &reverifyFake{}
 	wrapped := &wrapperFake{inner: &wrapperFake{inner: leaf}}
@@ -51,9 +51,9 @@ func TestReverifyPendingBlob_穿透装饰器(t *testing.T) {
 	}
 }
 
-// TestReverifyPendingBlob_能力不存在时明确报错 锁定 fail-closed：
+// TestReverifyPendingBlob_MissingCapabilityErrors 锁定 fail-closed：
 // 下探后仍无该能力 ⇒ **返回错误**（事项退避/转人工，绝不静默成功）。
-func TestReverifyPendingBlob_能力不存在时明确报错(t *testing.T) {
+func TestReverifyPendingBlob_MissingCapabilityErrors(t *testing.T) {
 	t.Parallel()
 	err := reverifyInto(&wrapperFake{inner: &reverifyFakeNoCap{}}, context.Background(), "x")
 	if err == nil {
@@ -61,8 +61,8 @@ func TestReverifyPendingBlob_能力不存在时明确报错(t *testing.T) {
 	}
 }
 
-// TestReverifyPendingBlob_错误原样上抛 锁定：下层错误必须传播（供 recordFailure 记录 last_error）。
-func TestReverifyPendingBlob_错误原样上抛(t *testing.T) {
+// TestReverifyPendingBlob_PropagatesError 锁定：下层错误必须传播（供 recordFailure 记录 last_error）。
+func TestReverifyPendingBlob_PropagatesError(t *testing.T) {
 	t.Parallel()
 	want := errors.New("下层不可见")
 	leaf := &reverifyFake{err: want}

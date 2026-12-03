@@ -49,7 +49,7 @@ func newVerifyCriteriaStorage(t *testing.T, ad *verifyCriteriaAdapter) *Storage 
 	}
 }
 
-// TestVerifyOne_判据按大小分派 锁定 2026-11-17 用户裁定：
+// TestVerifyOne_CriteriaDispatchBySize 锁定 2026-11-17 用户裁定：
 //   - **大对象（≥ md5ReliableMaxSize）不得以远端 md5 相等作为通过判据**（百度对 ≥4 MiB 的分片
 //     上传，`md5` 字段是分片组合值/「可能不正确」）⇒ 以远端 `block_list` 逐块对账（复用
 //     `reconcileBlockList` 单一实现）；不可判定时按「存在 + size 近似」通过；
@@ -57,7 +57,7 @@ func newVerifyCriteriaStorage(t *testing.T, ad *verifyCriteriaAdapter) *Storage 
 //
 // 变异：把大对象也走 md5 判据（删掉 verifyOne 里的分派）⇒ ①③ 红；把大对象判据改成读取
 // `meta.ETag` 相等 ⇒ ① 红。
-func TestVerifyOne_判据按大小分派(t *testing.T) {
+func TestVerifyOne_CriteriaDispatchBySize(t *testing.T) {
 	t.Parallel()
 	blkA := strings.Repeat("a", 32)
 	blkB := strings.Repeat("b", 32)
