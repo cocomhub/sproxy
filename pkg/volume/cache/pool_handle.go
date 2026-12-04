@@ -179,18 +179,26 @@ func (h *WriteHandle) finalizeLocked(state State, m *CommitMeta) error {
 	if state == StateAwaitingUpload && m.LocalHash == "" {
 		m.LocalHash = hashStagingFile(h.root, h.stagingRel)
 	}
-	if err := h.root.h.MkdirAll(path.Dir(h.finalRel), 0o700); err != nil {
+	// 建目录 + 冲突重探 + rename 必须整体重试：并发删除触发的空目录清理
+	// （prune.go，keep 层级之上都会被删）可能在 mkdir 之后把父目录删掉，
+	// 让 rename 报 ENOENT/EACCES —— 重建目录重试即可（见 retryMkdirThen）。
+	var probeErr error
+	if err := retryMkdirThen(h.root.h.MkdirAll, path.Dir(h.finalRel), func() error {
+		_, owned := h.pool.store.Get(h.ref)
+		if perr := probeConflict(h.root.h, h.ref.LocalName(), owned); perr != nil {
+			probeErr = perr
+			return perr // 语义拒绝：重试无意义，但 losing 循环会在首次即返回
+		}
+		if rerr := h.renameFn(h.stagingRel, h.finalRel); rerr != nil {
+			return fmt.Errorf("cache: 转正中间文件 %q: %w", h.root.abs(h.finalRel), rerr)
+		}
+		return nil
+	}); err != nil {
 		h.abortLocked()
-		return fmt.Errorf("cache: 创建目标目录: %w", err)
-	}
-	_, owned := h.pool.store.Get(h.ref)
-	if perr := probeConflict(h.root.h, h.ref.LocalName(), owned); perr != nil {
-		h.abortLocked()
-		return perr
-	}
-	if err := h.renameFn(h.stagingRel, h.finalRel); err != nil {
-		h.abortLocked()
-		return fmt.Errorf("cache: 转正中间文件 %q: %w", h.root.abs(h.finalRel), err)
+		if probeErr != nil {
+			return probeErr
+		}
+		return err
 	}
 	// 自此文件已转正：失败路径不得再删除它（否则数据丢失）。
 	h.done = true
