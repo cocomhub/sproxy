@@ -885,7 +885,7 @@ func TestBuildCachePools_ReportsOrphanStateBases(t *testing.T) {
 	// 已知池不得被误报为残留。
 	if strings.Contains(got, cacheWiringTestPool+"\"") && strings.Contains(got, "bases") {
 		// bases 列表里出现已知池名即误报（池名通常也会出现在其它日志行，故只查 bases 段）。
-		for _, line := range strings.Split(got, "\n") {
+		for line := range strings.SplitSeq(got, "\n") {
 			if strings.Contains(line, "bases=") && strings.Contains(line, cacheWiringTestPool) {
 				t.Fatalf("已知池被误报为残留：%s", line)
 			}
