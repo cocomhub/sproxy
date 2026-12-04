@@ -750,6 +750,8 @@ webrtc 打洞直连在对称 NAT 下需要 TURN 中继。以下命令均支持�
       覆盖全部选路路径；via-direct:X 出口拨号失败（X 未回结果帧）时 fail-closed 直接失败。
     - **升级顺序（默认开启后）**：先升级所有 T/叶子节点，再升级发起端 L——新叶子兼容旧客户端的
       明文；反过来（新 L → 旧 T）会因 E2E 帧不被识别而失败。
+    - **覆盖范围**：经 `DialOptions.E2E` 单一实现覆盖 hub 中继 / via-relay 多跳 / via-direct /
+      webrtc 直连；`--mdns` 纯局域网直连与 `--gateway` 本机链路复用不叠加 E2E（直连信任路径）。
   - `--trust-x <node-id>...`：中间节点白名单（可重复 / 逗号分隔，StringSlice）。仅白名单内的
     X 生成 `via-relay:X` / `via-direct:X` 候选（信任收敛，减少攻击面）；空 = 全部有
     `outbound-dial` 能力的在线节点均可选（兼容现状）。

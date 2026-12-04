@@ -186,17 +186,16 @@ func meshConnectSignaler(ctx context.Context, cmd *cobra.Command, cfgSvc ConfigP
 	return signaler, cleanup, localNode
 }
 
-// meshWrapDialE2E 在 E2E 开启时（默认开；--no-e2e 关闭）把 dial 包装为端到端加密：mesh.Dial
-// 的 RelayStream 分支包 DialE2EHandshake（ECDH + AES-256-GCM），X/hub 只透传密文。纯 ECDH 告警是
-// 提示非致命（防窃听仍生效）；身份加载失败才报错。返回包装后的 dial 与 e2e 选项
-// （供 --smart 竞速 via-relay 候选内部包 E2E 使用，避免多跳路径静默明文）。
-func meshWrapDialE2E(conn *meshconn.Conn, base meshDialFunc, ios cli.IOStreams) (meshDialFunc, *mesh.EndToEndOptions, error) {
+// meshE2EOpts 解析 mesh connect 的 E2E 选项（默认开；--no-e2e 关闭）并打印模式。
+//
+// 纯 ECDH 告警非致命（防窃听仍生效）；身份加载失败才报错。
+// 返回 nil = 显式 --no-e2e（不启用）。
+func meshE2EOpts(conn *meshconn.Conn, ios cli.IOStreams) (*mesh.EndToEndOptions, error) {
 	e2e, eerr := conn.E2EOpts()
 	if eerr != nil && !errors.Is(eerr, meshconn.ErrPureECDHOnly) {
-		return nil, nil, eerr
+		return nil, eerr
 	}
-	// 端到端加密启用可观测（用户红线：安全开关生效状态必须可观测，禁静默降级）：
-	// 打印启用模式（pinning 防 MITM / 纯 ECDH 防窃听），用户可确认生效。
+	// 端到端加密启用可观测（用户红线：安全开关生效状态必须可观测，禁静默降级）。
 	if e2e != nil {
 		mode := "指纹 pinning（防中间人）"
 		if len(e2e.PeerFingerprints) == 0 {
@@ -204,35 +203,25 @@ func meshWrapDialE2E(conn *meshconn.Conn, base meshDialFunc, ios cli.IOStreams) 
 		}
 		ios.WriteWarnLine("端到端加密已启用（%s）", mode)
 	}
-	dial := meshDialFunc(func(ctx context.Context, svc *client.FileClient, signaler webrtc.Signaler, target *client.MeshService, localNode string) (*mesh.Result, error) {
-		res, derr := base(ctx, svc, signaler, target, localNode)
-		if derr != nil {
-			return nil, derr
-		}
-		// 把返回的裸数据面连接包 E2E（仅 hub 中继路径；webrtc 直连一期不接，
-		// mux-over-mux 留二期）。via-relay 候选（KindViaNode）内部已包 E2E，
-		// 此处仅包主路径（KindRelay）结果——互斥，不双重包。
-		// hub 中继 E2E（hub-relay-e2e 设计）：RelayStreamE2E 已让 hub 写 e2e 首帧，
-		// 这里只需 DialE2EHandshake（不重复写帧）完成 ECDH 握手。
-		if res.Kind == mesh.KindRelay && e2e != nil {
-			e2eConn, derr := mesh.DialE2EHandshake(ctx, res.Conn, *e2e)
-			if derr != nil {
-				_ = res.Conn.Close()
-				return nil, fmt.Errorf("E2E 握手失败: %w", derr)
-			}
-			res.Conn = e2eConn
-			res.EndToEnd = true
-		}
-		return res, nil
-	})
-	return dial, e2e, nil
+	return e2e, nil
+}
+
+// e2eDialFunc 把 E2E 选项传入选路内核（DialWithOptions 在 relay 分支用
+// RelayStreamE2E + DialE2EHandshake、webrtc 分支用 DialE2EStream——单一实现，
+// 避免「外部包装漏写 e2e 首帧」导致对端按明文泵送）。
+func e2eDialFunc(e2e *mesh.EndToEndOptions) meshDialFunc {
+	return func(ctx context.Context, svc *client.FileClient, signaler webrtc.Signaler, target *client.MeshService, localNode string) (*mesh.Result, error) {
+		return mesh.DialWithOptions(ctx, svc, signaler, target, localNode,
+			mesh.DialOptions{AllowRelayFallback: true, E2E: e2e})
+	}
 }
 
 // meshWrapDialSmart 当 --smart 开启时把 dial 包装为并行竞速选路：直连/中继/经中间
 // 节点多跳按端到端建连耗时择优（默认关 = 现有固定顺序 webrtc→relay，零回归）。
 // --smart-ttl 覆盖默认缓存 TTL（30s）；--quality-routing 传输质量感知选路（候选按
 // 历史重传率加权，劣化候选延迟启动，健康候选先胜出）。竞速全部候选失败/无可选路径
-// 时优雅降级到固定顺序 mesh.Dial（FallbackDial，T3），连接仍可用而非报错。
+// 时优雅降级到固定顺序拨号（FallbackDial，T3）；**E2E 开启时 fallback 也必须保留
+// E2E**（裸 mesh.Dial 会在候选全失败时静默明文）。
 func meshWrapDialSmart(cmd *cobra.Command, base meshDialFunc, e2eVar *mesh.EndToEndOptions) meshDialFunc {
 	smart, _ := cmd.Flags().GetBool("smart")
 	if !smart {
@@ -240,7 +229,10 @@ func meshWrapDialSmart(cmd *cobra.Command, base meshDialFunc, e2eVar *mesh.EndTo
 	}
 	smartTTL, _ := cmd.Flags().GetDuration("smart-ttl")
 	qualityRouting, _ := cmd.Flags().GetBool("quality-routing")
-	fallback := meshDialFunc(mesh.Dial)
+	fallback := base
+	if e2eVar != nil {
+		fallback = e2eDialFunc(e2eVar)
+	}
 	return meshDialFunc(func(ctx context.Context, svc *client.FileClient, signaler webrtc.Signaler, target *client.MeshService, localNode string) (*mesh.Result, error) {
 		so := mesh.SmartOptions{FallbackDial: fallback}
 		if smartTTL > 0 {
@@ -576,17 +568,21 @@ func meshConnectDial(conn *meshconn.Conn, cmd *cobra.Command, svc *client.FileCl
 	// 选路 dial 装配链：默认 mesh.Dial → --e2e 端到端加密 → --smart 竞速 →
 	// --gateway 网关复用 → 虚拟 IP 解析（最外层）。
 	dial := meshDialFunc(mesh.Dial)
-	// 端到端加密（--e2e 显式开关）：RelayStream 分支包 DialE2EHandshake
-	// （ECDH + AES-256-GCM），X/hub 只透传密文。e2eVar 提升到外层作用域：
-	// --e2e + --smart 时 via-relay 候选需要把 E2E 配置传给 DialSmartWithOptions
+	// 端到端加密（默认开启；--no-e2e 关闭）：**经 DialWithOptions 把 E2E 传入选路内核**，
+	// 而不是在结果外层包 DialE2EHandshake——后者会漏掉 hub 的 e2e 首帧（RelayStreamE2E 才写），
+	// 导致叶子按普通 dial 帧明文泵送、客户端 E2E 握手后数据不通（默认开启后必须修正）。
+	// e2eVar 提升到外层作用域：--smart 竞速候选需要把 E2E 配置传给 DialSmartWithOptions
 	// （via_node 候选内部包 E2E）——否则 via-relay 多跳路径不加密（漏包即静默明文）。
 	var e2eVar *mesh.EndToEndOptions
-	var err error
 	if conn.E2E {
-		dial, e2eVar, err = meshWrapDialE2E(conn, dial, ios)
+		var err error
+		e2eVar, err = meshE2EOpts(conn, ios)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if e2eVar != nil {
+		dial = e2eDialFunc(e2eVar)
 	}
 	// --smart：并行竞速直连/中继/经中间节点多跳，按端到端建连耗时择优
 	// （默认关 = 现有固定顺序 webrtc→relay，零回归）。
