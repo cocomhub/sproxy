@@ -95,6 +95,10 @@ SPDX-License-Identifier: Apache-2.0
 | `web/static/v2/error-status.test.js` | 状态码 → kind/文案映射（404⇒unsupported、507⇒quota、502⇒error 等） |
 | `internal/archcheck/ignored_error_gate_test.go`（R68） | `_ = os.WriteFile/Rename/Sync()` 必须写明理由（数据落盘相关） |
 
+本文自身受 **R74**（`internal/archcheck/error_semantics_doc_gate_test.go`）守护：
+文中反引号引用的代码路径必须存在、引用的用例名必须能在全仓找到 `func Test…(` 声明、本文必须在
+`docs/README.md` 索引里 —— 改文件名/拆文件/用例改名忘了同步文档会直接红灯。
+
 两个门禁都带**合成样本自测**（`TestErrorTextDecisionGate_SelfTest` / `TestSentinelCompareGate_SelfTest`）——
 扫描型门禁自己坏了（正则写错、被注入不可见字符）不会有任何信号，自测是唯一兜底。
 
