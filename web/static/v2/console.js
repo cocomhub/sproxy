@@ -265,7 +265,7 @@
     renderNextSteps();
   }
 
-  function renderVolumes(body) {
+  function renderVolumes(body, userVolumesBody) {
     var tbody = el('v2-cs-volumes');
     if (!tbody) { return; }
     tbody.textContent = '';
@@ -282,9 +282,32 @@
       tr.appendChild(name); tr.appendChild(type); tr.appendChild(mode); tr.appendChild(cap); tr.appendChild(use);
       tbody.appendChild(tr);
     });
+    // 「记录存在但装配失败」的用户卷：单独成行（名称 + 不可用 pill + 原因）。
+    var disabled = ((userVolumesBody && userVolumesBody.volumes) || []).filter(function (v) {
+      return v && v.state === 'disabled';
+    });
+    disabled.forEach(function (v) {
+      var tr = document.createElement('tr');
+      var name = document.createElement('td'); name.className = 'mono'; name.textContent = v.name;
+      var pill = document.createElement('span');
+      pill.className = 'pill pill-warn';
+      pill.textContent = '不可用';
+      pill.style.marginLeft = '6px';
+      name.appendChild(pill);
+      var type = document.createElement('td'); type.textContent = v.type || '—';
+      var mode = document.createElement('td'); mode.className = 'muted'; mode.textContent = '—';
+      var cap = document.createElement('td'); cap.className = 'r num'; cap.textContent = '—';
+      var use = document.createElement('td');
+      use.className = 'muted';
+      use.style.fontSize = '11.5px';
+      use.textContent = String(v.reason || '装配失败');
+      use.title = String(v.reason || '');
+      tr.appendChild(name); tr.appendChild(type); tr.appendChild(mode); tr.appendChild(cap); tr.appendChild(use);
+      tbody.appendChild(tr);
+    });
     var empty = el('v2-cs-volumes-empty');
-    if (empty) { empty.hidden = list.length > 0; }
-    overviewState.volumes = list.length;
+    if (empty) { empty.hidden = list.length + disabled.length > 0; }
+    overviewState.volumes = list.length + disabled.length;
     renderNextSteps();
   }
 
@@ -1064,8 +1087,14 @@
         }
       });
 
-    api.json('GET', '/api/volumes')
-      .then(function (body) { renderVolumes(body); })
+    // 卷列表 + 「装配失败的用户卷」：后者**不在** /api/volumes 里（没有运行时实例），
+    // 只列前者会让运维以为「卷不存在」，而实际是配置冲突/后端构造失败（2026-12-05 生产实测：
+    // vault 与 baidu 争 mydisk:s，控制台完全看不到）。两路请求并行；用户卷请求失败不影响主列表。
+    Promise.all([
+      api.json('GET', '/api/volumes'),
+      api.json('GET', '/api/volumes/user').catch(function () { return null; }),
+    ])
+      .then(function (res) { renderVolumes(res[0], res[1]); })
       .catch(function (e) { banner('warn', errText(e, '卷加载'), errTech(e)); });
 
     api.json('GET', '/api/audit?limit=8')
