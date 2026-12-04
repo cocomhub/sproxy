@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -135,11 +136,27 @@ func countAwaitingUpload(entries []cache.Entry) int {
 	return n
 }
 
-// purgePoolEntries 逐条精确删除池内条目（失败即中止，保留池与剩余条目）。
+// purgePoolEntries 按卷批量清空池内条目（失败即中止，保留池与剩余条目）。
+// 为什么按卷批量而不是逐条 `DeleteEntry`：每次 `DeleteEntry` 都以一次 `store.Flush()`（fsync）
+// 收尾 ⇒ 10 万条目的池会做 10 万次 fsync（几十秒到分钟级），且中途失败留下「删了一半」的池。
+// `PurgePrefix(volume, "", true)` 在**单个临界区**完成「统计 + 守卫 + 摘除」，末只落盘一次
+// ⇒ 落盘次数从 O(条目数) 降到 O(卷数)。
+//
+// `force=true` 与逐条版的 `DeleteEntry(..., true)` 语义一致：调用方（DeletePoolRuntime）已在
+// preflight 里按同一 `force` 参数做过 awaiting_upload 守卫。
 func purgePoolEntries(pool *cache.Pool) error {
+	volumes := make(map[string]struct{}, 4)
 	for _, e := range pool.Entries() {
-		if _, err := pool.DeleteEntry(e.Volume, e.Path, true); err != nil && !errors.Is(err, cache.ErrEntryNotFound) {
-			return fmt.Errorf("清理缓存条目 %s/%s: %w", e.Volume, e.Path, err)
+		volumes[e.Volume] = struct{}{}
+	}
+	names := make([]string, 0, len(volumes))
+	for v := range volumes {
+		names = append(names, v)
+	}
+	sort.Strings(names) // 确定性：日志/测试断言不依赖 map 迭代顺序
+	for _, v := range names {
+		if _, _, _, err := pool.PurgePrefix(v, "", true); err != nil && !errors.Is(err, cache.ErrEntryNotFound) {
+			return fmt.Errorf("清空卷 %s 的缓存条目: %w", v, err)
 		}
 	}
 	return nil
