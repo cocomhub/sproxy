@@ -59,6 +59,11 @@ func (s *SecretdataFS) removeEmptyContainerLocked(ctx context.Context, container
 			s.dirPhysTotal += f.Size // 回滚上面的扣减（文件仍在盘上 ⇒ 真值必须与磁盘一致）
 			slog.Warn("secretdata: 删除容器内残留文件失败，跳过空容器回收（保留内存映射）",
 				"container", container, "dir", dirPath, "file", f.Name, "error", ferr)
+			// 上报可重试事项（2026-12-04 用户裁定「杜绝孤儿」）：残留 blob 无人引用，
+			// 只能靠删除重试或可选 GC；GC 默认禁用 ⇒ 必须让机制看见。
+			s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(container, f.Name),
+				"删除容器内残留文件失败（容器回收中止，内存映射保留）：dir="+dirPath+
+					" container="+container+" err="+ferr.Error(), true)
 			return
 		}
 	}

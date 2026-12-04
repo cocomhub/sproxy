@@ -823,7 +823,7 @@ func (s *SecretdataFS) rollbackWrite(ctx context.Context, uploaded []string, cre
 	cctx, cancel := boundedCleanupCtx(ctx)
 	defer cancel()
 	for _, p := range uploaded {
-		_ = s.inner.Delete(cctx, p)
+		s.deleteBlobOrReport(cctx, p)
 	}
 	s.pruneCreatedDirs(cctx, created)
 }

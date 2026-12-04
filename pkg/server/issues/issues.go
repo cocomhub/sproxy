@@ -41,6 +41,14 @@ const (
 	KindDirMetaAmbiguous Kind = "dir_meta_ambiguous"
 	// KindDirMetaCleanupFailed 改名/移动后旧目录 meta 删除失败——**可自动重试**。
 	KindDirMetaCleanupFailed Kind = "dir_meta_cleanup_failed"
+	// KindBlobCleanupFailed 删旧 blob 失败（打标换 meta / 改名删源 meta / 删除文件删分块 /
+	// dedup 归零与淘汰 / 回滚清理）——**可自动重试**（删指定路径直到成功）。
+	//
+	// 为什么单独建 Kind（用户裁定 2026-12-04「彻底杜绝孤儿」）：这些路径此前是
+	// `_ = inner.Delete(...)` 静默丢弃，而回收依赖 `GCInterval`（**默认 0 = 禁用**）⇒
+	// 只要没人配 `gc_interval`，孤儿就永久累积（远程卷直接吃网盘配额）。
+	// `Path` = **卷内 blob 路径**（`container/name`），执行器按卷原生 FS 删除该路径。
+	KindBlobCleanupFailed Kind = "blob_cleanup_failed"
 	// KindContainerNotIndexed dir-meta 的 dir_id 不在索引中（索引未重建）——**可自动重试**。
 	KindContainerNotIndexed Kind = "container_not_indexed"
 	// KindUploadFailed 上传/转存失败——**可自动重试**。
