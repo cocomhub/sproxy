@@ -323,6 +323,10 @@ func (s *SecretdataFS) updateMetaExtraOnce(ctx context.Context, rel string, extr
 	s.mu.Unlock()
 	// 锁外删旧 blob（best-effort：残留由 GC 上收）。
 	s.deleteBlobOrReport(context.Background(), path.Join(dirSeg, oldName))
+	// 写后「全块可见」断言：meta 重写**只换 meta blob**，不重写分块 ⇒ 若容器里已有块缺失
+	// （本轮真机问题的形态），这里能立刻发现并登记事项，而不是等用户读取失败。
+	// 容器必然已存在（dirSeg 来自既有条目）⇒ 无可见性延迟误报。
+	s.assertChunksPresent(ctx, rel, dirSeg, name, nm)
 	return nil
 }
 
