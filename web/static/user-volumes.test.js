@@ -131,3 +131,25 @@ test('backendOptionsHtml 转义类型名（防注入）', () => {
   assert.ok(!html.includes('<script>'));
   assert.ok(html.includes('&quot;'));
 });
+
+test('unavailableBadgeHtml：装配失败的卷可见 + 给出可操作建议', () => {
+  // 生产实测（2026-12-05）：vault 因「同一源路径被多个封装卷声明」装配失败，列表看不出异常。
+  const html = r.unavailableBadgeHtml({
+    name: 'vault', state: 'disabled',
+    reason: '封装卷装配失败：enclosure: 同一源路径被多个封装卷声明: baidu 与 vault 同时声明 "mydisk:s"',
+  });
+  assert.match(html, /不可用/);
+  assert.match(html, /修改本卷的 target，或删除本卷/, '必须把原因翻译成「怎么做」');
+  assert.match(html, /title="[^"]*同一源路径被多个封装卷声明/, '原文必须可悬停查看');
+  // active 卷不显示任何标记（不制造噪音）。
+  assert.equal(r.unavailableBadgeHtml({ name: 'ok', state: 'active' }), '');
+  assert.equal(r.unavailableBadgeHtml(null), '');
+});
+
+test('resolveTip：四类原因各有建议，未知原因不编造', () => {
+  assert.match(r.resolveTip('后端构造失败：xxx'), /检查该卷的 extra 配置/);
+  assert.match(r.resolveTip('注册失败：卷名重复'), /改卷名或先移除同名卷/);
+  assert.match(r.resolveTip('type=enclosure 不可持久化'), /改写为 wrapper 类型/);
+  assert.equal(r.resolveTip('某种未知错误'), '');
+  assert.equal(r.resolveTip(''), '');
+});
