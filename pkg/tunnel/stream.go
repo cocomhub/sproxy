@@ -256,13 +256,16 @@ func (e *StreamEncryptor) EncryptChunk(plaintext []byte, w io.Writer, aad []byte
 	nonceSize := e.gcm.NonceSize()
 	need := nonceSize + len(plaintext) + e.gcm.Overhead()
 	buf := getBuf(need)
-	nonce := buf[:nonceSize]
+	// nonce 单独生成后再拷入帧首：Seal 的 nonce 参数与 dst 分离（gosec G407 不以
+	// 「池化缓冲切片」作为 nonce 来源；nonce 仍由 crypto/rand 填充）。
+	nonce := make([]byte, nonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		putBufCipher(buf)
 		return 0, fmt.Errorf("encrypt stream: generate nonce: %w", err)
 	}
+	copy(buf[:nonceSize], nonce)
 	// Seal 将密文+tag 追加到 nonce 之后，返回 [nonce | ciphertext | tag]（buf 容量足够）。
-	sealed := e.gcm.Seal(nonce, nonce, plaintext, aad)
+	sealed := e.gcm.Seal(buf[:nonceSize], nonce, plaintext, aad)
 	total := 4 + len(sealed)
 	binary.BigEndian.PutUint32(e.lenBuf, uint32(len(sealed)))
 	if err := writeFull(w, e.lenBuf); err != nil {
