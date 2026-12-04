@@ -142,10 +142,13 @@ func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
 	defer cleanup()
 	page, stop := pageFixture(t)
 	defer stop()
-	const list = `{"pool":"ui-pool","total":1,"offset":0,"limit":50,"files":[
+	const list = `{"pool":"ui-pool","total":2,"offset":0,"limit":50,"files":[
 	 {"volume":"ext","logical_volume":"ext","path":"alice/user/big.bin",
 	  "size":8388608,"cached_bytes":4194304,"coverage_bp":5000,"entries":1,"unresolved":0,
-	  "size_lower_bound":true}]}`
+	  "size_lower_bound":true},
+	 {"volume":"mydisk","logical_volume":"mydisk","path":"s/ab/cd/orphan-blob",
+	  "size":1048576,"cached_bytes":1048576,"coverage_bp":10000,"entries":1,"unresolved":1,
+	  "unresolved_reasons":{"not_found":1}}]}`
 	for _, rt := range []struct{ pattern, body string }{
 		{"**/api/cache/pools", cacheFilesE2EPools},
 		// 路由**顺序敏感**：`**/*/file*` 也匹配 `files?…`，更具体的 `files*` 必须**后**注册
@@ -181,6 +184,10 @@ func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
 	}
 	if !strings.Contains(txt, "≥") {
 		t.Fatalf("下界行必须显示 ≥（否则会被误读成精确值）：%s", txt)
+	}
+	// 未解析列必须带**原因**（只给数字无法判断「文件已删」还是「meta 读不到」）。
+	if !strings.Contains(txt, "not_found=1") {
+		t.Fatalf("未解析列应显示原因分布：%s", txt)
 	}
 }
 

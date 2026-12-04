@@ -50,6 +50,7 @@ import {
   formatPoolPersisted,
   formatPoolConfigLine,
   formatPoolVolumes,
+  formatUnresolvedReasons,
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
@@ -423,4 +424,20 @@ test('renderDisabledPools：装配失败的池必须可见（否则只看到「�
   assert.match(src, /（已禁用，未生效）/, '文案必须明确「未生效」');
   // 空列表 ⇒ 隐藏（不占位）。
   assert.match(src, /if \(items\.length === 0\) \{ box\.hidden = true; return; \}/, '无禁用池时必须隐藏容器');
+});
+
+test('formatUnresolvedReasons：原因分布按名排序（与服务端/CLI 同口径）', () => {
+  assert.equal(formatUnresolvedReasons({ not_found: 40, meta_missing: 3 }), 'meta_missing=3 not_found=40');
+  assert.equal(formatUnresolvedReasons({ not_found: 1 }), 'not_found=1');
+  // 空/缺失 ⇒ 空串（不占位、不编造）。
+  assert.equal(formatUnresolvedReasons({}), '');
+  assert.equal(formatUnresolvedReasons(null), '');
+  assert.equal(formatUnresolvedReasons(undefined), '');
+});
+
+test('未解析列渲染原因（源码契约）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 老坑：服务端加了字段、UI 不接 ⇒ 用户永远只看到数字。
+  assert.match(src, /formatUnresolvedReasons\(f\.unresolved_reasons\)/, '未解析列必须消费 unresolved_reasons');
+  assert.match(src, /u\.title = reasons/, '原因必须可直接悬停查看');
 });
