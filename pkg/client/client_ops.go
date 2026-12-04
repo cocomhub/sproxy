@@ -204,7 +204,7 @@ func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response,
 		if cerr != nil {
 			return nil, cerr
 		}
-		return &UploadResult{Success: cr.Success, Message: cr.Message, Checksum: cr.FileChecksum}, nil
+		return &UploadResult{Success: cr.Success, Message: cr.Message, Checksum: cr.FileChecksum, Outcome: cr.Outcome}, nil
 	}
 	err := fmt.Errorf("上传失败 (HTTP %d): %s", resp.StatusCode, string(body))
 	// 存储不足（HTTP 507）映射为 ErrStorageFull 哨兵错误，供调用方 errors.Is 精确判断

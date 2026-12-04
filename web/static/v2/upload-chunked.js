@@ -103,7 +103,7 @@
           contentType: 'application/json'
         }).then(function (init) {
           if (!init.success) { throw new Error(init.message || '初始化失败'); }
-          if (init.upload_id === 'already_exists') { return { skipped: true }; }
+          if (init.upload_id === 'already_exists') { return { skipped: true, outcome: 'unchanged' }; }
           sessionId = init.upload_id;
           if (o.onSession) { o.onSession(sessionId); }
           if (window.v2pending) {
@@ -167,7 +167,9 @@
                   contentType: 'application/json'
                 }).then(function (done) {
                   if (!done.success) { throw new Error(done.message || '合并失败'); }
-                  return { skipped: false, uploadId: sessionId, checksum: done.file_checksum || checksum };
+                  // outcome 由服务端给出（created/replaced/unchanged）；旧服务端无此字段 ⇒ 留空，
+                  // 视图按「未标注」处理（绝不猜 created）。
+                  return { skipped: false, uploadId: sessionId, checksum: done.file_checksum || checksum, outcome: done.outcome || '' };
                 });
               });
             });

@@ -6978,6 +6978,52 @@ func TestV2I18n_UploadToastIsTranslated(t *testing.T) {
 	}
 }
 
+// TestV2Upload_ToastDistinguishesIdempotentResend 锁「上传三次成功语义在 UI 上可区分」。
+//
+// 背景（2026-12-04 成功路径契约）：服务端三种成功（新建 / 覆盖 / 未重传）此前只回一句
+// 「文件上传成功」或「文件已上传成功」，而**覆盖与新建文案完全相同** ⇒ 客户端/UI 无法区分，
+// 只能解析中文。服务端新增 `outcome` 枚举后，视图必须**按它**给不同结论：
+// 同名同内容重传应显示「已存在，跳过」而不是又一次「已上传」（后者会让用户以为传了两份）。
+func TestV2Upload_ToastDistinguishesIdempotentResend(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("文件页未就绪: %v", err)
+	}
+	payload := []byte("resend-same-bytes")
+	upload := func() {
+		t.Helper()
+		if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+			Name: "resend.txt", MimeType: "text/plain", Buffer: payload,
+		}}); err != nil {
+			t.Fatalf("上传: %v", err)
+		}
+	}
+	waitToast := func(needle string) {
+		t.Helper()
+		if _, err := page.WaitForFunction(`(needle) => {
+			const box = document.getElementById('v2-toasts');
+			return !!box && box.textContent.indexOf(needle) !== -1;
+		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+			out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
+			t.Fatalf("等 toast %q 超时（当前：%v）: %v", needle, out, err)
+		}
+	}
+
+	upload()
+	waitToast("已上传")
+	// 同名同内容重传：服务端返回 outcome=unchanged ⇒ 必须显示「已存在，跳过」。
+	upload()
+	waitToast("已存在，跳过")
+}
+
 // TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth 锁控制台分区栏的三个承诺。
 //
 // 背景（2026-12-03 交互审计，用户要求）：

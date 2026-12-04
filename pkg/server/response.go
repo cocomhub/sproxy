@@ -23,6 +23,9 @@ type UploadResponse struct {
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
 	Checksum string `json:"file_checksum,omitempty"`
+	// Outcome 与 pkg/files.UploadResponse 同形同义：created / replaced / unchanged。
+	// 三份定义（server / files / client）由 response_drift_test.go 逐字段钉住，改一处必须同步。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // 分块族的响应 DTO（ChunkedInitResponse / ChunkStatusResponse / UploadSessionInfo /

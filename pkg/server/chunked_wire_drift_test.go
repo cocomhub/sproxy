@@ -109,6 +109,7 @@ type frozenChunkCompleteResponse struct {
 	FileChecksum   string `json:"file_checksum,omitempty"`
 	Message        string `json:"message,omitempty"`
 	MismatchChunks []int  `json:"mismatch_chunks,omitempty"`
+	Outcome        string `json:"outcome,omitempty"`
 }
 
 type frozenChunkedInitRequest struct {

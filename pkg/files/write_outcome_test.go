@@ -1,0 +1,163 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package files
+
+// write_outcome_test.go 钉住 `POST /upload` 的**成功语义可机器判定**（2026-12-04）。
+//
+// 历史缺口：三种成功只靠中文 Message 区分（`文件上传成功` / `文件已上传成功`），而
+// **「覆盖」与「新建」的文案完全相同** ⇒ 客户端/UI 既无法区分，也只能解析文案才知道
+// 「是否真的传了字节」——正是本项目禁止的「判定绑文案」。本片在响应里加 `outcome`。
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// TestUpload_OutcomeCreatedForNewFile 新文件 ⇒ outcome=created。
+func TestUpload_OutcomeCreatedForNewFile(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("brand-new")
+	rr := env.upload(t, "alice", "new.txt", body, sha256Hex(body), 0)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeCreated {
+		t.Fatalf("新文件 outcome=%q want %q", got, UploadOutcomeCreated)
+	}
+}
+
+// TestUpload_OutcomeUnchangedForIdempotentRetry 同名同 checksum 重传 ⇒ outcome=unchanged（未写盘）。
+func TestUpload_OutcomeUnchangedForIdempotentRetry(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("same-content")
+	sum := sha256Hex(body)
+	if rr := env.upload(t, "alice", "same.txt", body, sum, 0); rr.Code != http.StatusOK {
+		t.Fatalf("首次上传应 200, got %d", rr.Code)
+	}
+	rr := env.upload(t, "alice", "same.txt", body, sum, 0)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("幂等重传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeUnchanged {
+		t.Fatalf("幂等命中 outcome=%q want %q（旧版与新建同文案，只能靠它判定）", got, UploadOutcomeUnchanged)
+	}
+}
+
+// TestUpload_OutcomeReplacedForVersionedOverwrite versioning 开启 + 内容不同 ⇒ outcome=replaced。
+func TestUpload_OutcomeReplacedForVersionedOverwrite(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	env.versioningEnabled = true
+
+	body1 := []byte("v1-content")
+	body2 := []byte("v2-content-different")
+	if rr := env.upload(t, "alice", "doc.txt", body1, sha256Hex(body1), 0); rr.Code != http.StatusOK {
+		t.Fatalf("首次上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := env.upload(t, "alice", "doc.txt", body2, sha256Hex(body2), 0)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("版本化覆盖应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeReplaced {
+		t.Fatalf("覆盖写 outcome=%q want %q", got, UploadOutcomeReplaced)
+	}
+}
+
+// TestUpload_OutcomeAlwaysPresentAndMachineReadable 成功响应必须带 outcome 且取值在枚举内
+// （空值会让客户端只能回落解析中文文案）。
+func TestUpload_OutcomeAlwaysPresentAndMachineReadable(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("enum-check")
+	rr := env.upload(t, "alice", "enum.txt", body, sha256Hex(body), 0)
+	got := uploadOutcome(t, rr)
+	switch got {
+	case UploadOutcomeCreated, UploadOutcomeReplaced, UploadOutcomeUnchanged:
+	default:
+		t.Fatalf("outcome=%q 不在枚举内（created/replaced/unchanged）", got)
+	}
+}
+
+// uploadOutcome 从响应体解出 outcome 字段（缺失即空串，由调用方断言）。
+func uploadOutcome(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应体: %v", err)
+	}
+	s, _ := resp["outcome"].(string)
+	return s
+}
+
+// TestUpload_ExplicitVolume_IdenticalResendIsIdempotent 显式 `?volume=` 下同名同 checksum 重传
+// 必须仍是**幂等成功**（outcome=unchanged），不得被唯一性检查判 409。
+//
+// 背景（2026-12-04）：`?volume=` 的语义是「目标卷限定」，不是「必须新文件」。此前显式卷整段
+// 跳过重复检测 ⇒ 重试被 409（`目标卷 "main" 已存在同名文件`）。而 Web UI **必须**带具体卷
+// （聚合视图无法确定目标）⇒ 幂等能力在唯一 UI 上不可达。
+func TestUpload_ExplicitVolume_IdenticalResendIsIdempotent(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main")
+	env.enableWriteDefaults()
+
+	body := []byte("explicit-volume-same")
+	sum := sha256Hex(body)
+	upload := func() *httptest.ResponseRecorder {
+		req := uploadReq(t, "alice", "ev.txt", body, sum, 0)
+		req.URL.RawQuery = "volume=main"
+		rr := httptest.NewRecorder()
+		env.svc.Upload(rr, req)
+		return rr
+	}
+	if rr := upload(); rr.Code != http.StatusOK {
+		t.Fatalf("首次上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := upload()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("显式卷下同名同内容重传应 200（幂等），got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeUnchanged {
+		t.Fatalf("显式卷幂等重传 outcome=%q want %q", got, UploadOutcomeUnchanged)
+	}
+}
+
+// TestUpload_ExplicitVolume_VersionedOverwriteReplaces 显式 `?volume=` + versioning 开启时，
+// 内容不同必须是**版本化覆盖**（outcome=replaced），而不是 409。
+func TestUpload_ExplicitVolume_VersionedOverwriteReplaces(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main")
+	env.enableWriteDefaults()
+	env.versioningEnabled = true
+
+	upload := func(body []byte) *httptest.ResponseRecorder {
+		req := uploadReq(t, "alice", "ev2.txt", body, sha256Hex(body), 0)
+		req.URL.RawQuery = "volume=main"
+		rr := httptest.NewRecorder()
+		env.svc.Upload(rr, req)
+		return rr
+	}
+	if rr := upload([]byte("ev-v1")); rr.Code != http.StatusOK {
+		t.Fatalf("首次上传应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := upload([]byte("ev-v2-different"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("显式卷下 versioning 覆盖应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeReplaced {
+		t.Fatalf("显式卷版本化覆盖 outcome=%q want %q", got, UploadOutcomeReplaced)
+	}
+}

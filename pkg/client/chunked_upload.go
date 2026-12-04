@@ -150,6 +150,7 @@ func (c *FileClient) tryResumeSession(ctx context.Context, p resumeSessionParams
 				Filename:     p.Filename,
 				FileChecksum: p.FileChecksum,
 				Message:      "文件已存在",
+				Outcome:      UploadOutcomeUnchanged, // 客户端短路：未传任何分块
 			}, shouldContinue: false}
 		}
 		c.logger.InfoContext(ctx, "目标路径已有不同内容的文件，继续上传（不短路）",

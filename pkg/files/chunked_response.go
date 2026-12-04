@@ -112,6 +112,9 @@ type ChunkCompleteResponse struct {
 	// 重算后的坏分片索引列表（升序）。客户端据此只重传这些分片再 complete；重传后再次
 	// complete 仍失败则继续收到更新后的列表。空（nil/无此字段）表示非 mismatch 类失败。
 	MismatchChunks []int `json:"mismatch_chunks,omitempty"`
+	// Outcome 同单次上传：created / replaced / unchanged（重复 complete = unchanged）。
+	// 与 `POST /upload` 同一枚举，客户端不需要解析中文 Message。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // formatContentDisposition 使用标准库安全地构造 Content-Disposition 头。

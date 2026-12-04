@@ -257,7 +257,7 @@
         item.row.remove();
         pruneUploadsBox();
         sumUploads();
-        toast('ok', res && res.skipped ? (T('toast.exists') + file.name) : (T('toast.uploaded') + file.name));
+        uploadOkToast(file.name, res && res.outcome);
         if (view()) { view().load(); }
       }).catch(function (err) {
         if (err && err.code === 'E_CANCELLED') {
@@ -272,6 +272,19 @@
       });
     };
     return run();
+  }
+
+  /**
+   * 上传成功 toast：按服务端 `outcome` 区分「新传 / 覆盖 / 未重传」。
+   *
+   * 背景（2026-12-04）：三种成功此前只有一句「已上传」，而**覆盖与新建的服务端文案完全相同**
+   * ⇒ 用户无法知道「我这次是不是真的覆盖了别人的旧版本」。`outcome` 是机器可判定的枚举，
+   * 视图只按它分支（**不解析** message 文案）；空值 = 旧服务端未标注 ⇒ 回落「已上传」。
+   */
+  function uploadOkToast(name, outcome) {
+    if (outcome === 'replaced') { toast('ok', T('toast.replaced') + name); return; }
+    if (outcome === 'unchanged') { toast('ok', T('toast.exists') + name); return; }
+    toast('ok', T('toast.uploaded') + name);
   }
 
   /** 供「未完成上传」续传复用：按指定目录上传（分块走既有断点逻辑）。 */
@@ -292,7 +305,7 @@
           .then(function (resp) { return resp.json().catch(function () { return {}; }); })
           .then(function (body) {
             if (body && body.success === false) { throw new Error(body.message || '上传失败'); }
-            toast('ok', '已上传 ' + file.name);
+            uploadOkToast(file.name, body && body.outcome);
           });
       });
     });

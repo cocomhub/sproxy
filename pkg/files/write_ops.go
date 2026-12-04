@@ -71,12 +71,26 @@ type WriteFileResult struct {
 	Size int64
 	// Idempotent 表示「同名同 checksum 已存在、未写盘」（历史语义：200 成功）。
 	Idempotent bool
+	// Outcome 是**机器可判定**的成功语义（历史缺口：三种成功只靠中文文案区分，调用方
+	// 只能解析文案——正是本项目禁止的「判定绑文案」；且「覆盖」与「新建」文案完全相同，
+	// 解析也区分不出来）。取值见 UploadOutcome* 常量；空 = 未标注（调用方不得当 created）。
+	Outcome string
 	// Message 是面向客户端的成功文案。
 	//
 	// **刻意由域侧给出**：两条成功路径的历史文案不同（幂等为「文件已上传成功，size: N」，
 	// 正常为「文件上传成功，size: N」），把它们留在域侧可避免调用方各自拼文案而分叉。
 	Message string
 }
+
+// 上传成功语义（机器可判定，禁止让调用方解析中文文案）。
+const (
+	// UploadOutcomeCreated 表示新条目（此前该路径不存在）。
+	UploadOutcomeCreated = "created"
+	// UploadOutcomeReplaced 表示覆盖既有条目（versioning 开启，旧内容已存版本）。
+	UploadOutcomeReplaced = "replaced"
+	// UploadOutcomeUnchanged 表示幂等命中：已存在且 checksum 相同，**未写盘**。
+	UploadOutcomeUnchanged = "unchanged"
+)
 
 // WriteFile 把 src 写入目标卷租户根内的 `input.RemotePath`（原子写 + 流式哈希）。
 //
@@ -135,6 +149,9 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	if handled {
 		return dupRes, dupErr
 	}
+	// dupRes.Outcome=="replaced" 表示 home 卷命中且将覆盖既有条目（versioning 开启）：
+	// 该事实只在此处可得（后续各写路径都只看到「写成功」），故由本函数补齐到最终结果。
+	overwrote := dupRes.Outcome == UploadOutcomeReplaced
 
 	// 卷路由 + 双账本预留（T4/T5）：RouteUpload 按 ACL/placement 选目标卷，在 owner 全局
 	// Scope + 卷容量池双 TryReserve；显式 volume= 时做 ACL 校验与唯一性查重（403/409）；
@@ -158,7 +175,7 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 		res.VolumeName = route.VolumeName
 		// 审计：外部/远端 sink 直写路径上传成功。
 		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" sink=true")
-		return res, nil
+		return normalizeUploadOutcome(res, overwrote), nil
 	}
 	root := route.Tenant.Root()
 
@@ -188,7 +205,10 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	if res, handled, dedupErr := s.tryDedupUploadHandled(f, rel, prev, input, route); handled {
 		// 审计：去重命中（零拷贝硬链）也属成功上传，必须可追溯（与主路径同 action）。
 		s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName+" dedup=true")
-		return res, dedupErr
+		if dedupErr != nil {
+			return res, dedupErr
+		}
+		return normalizeUploadOutcome(res, overwrote), nil
 	}
 
 	// 原子写入 + 流式哈希（目标卷 root）+ SHA-256 比对 + 双账本结算 + 成功副作用。
@@ -199,7 +219,7 @@ func (s *Service) WriteFile(ctx context.Context, input WriteFileInput, src io.Re
 	res.VolumeName = route.VolumeName
 	// 审计（域层 ⇒ 覆盖 HTTP/DAV/S3/CLI）：新文件上传成功（含物理占用与卷归属）。
 	s.rt.recordFileAudit(ctx, "upload", remotePath, auditResultSuccess, "volume="+route.VolumeName)
-	return res, nil
+	return normalizeUploadOutcome(res, overwrote), nil
 }
 
 // fileOp 是单文件写/删操作（upload dedup / delete）的共享上下文（S107：收敛 write_ops
@@ -540,11 +560,31 @@ type duplicateOutcome struct {
 	Message  string
 }
 
-// resolveWriteHome 写前视图定位 + 重复检测/版本管理（自动路由）：
+// normalizeUploadOutcome 给成功结果补齐机器可判定的 `outcome`：各写路径（普通/外部卷/去重）
+// 只知道自己「写成功了」，唯一分叉点是「是否覆盖了既有条目」（由写前重复检测给出）。
+func normalizeUploadOutcome(res WriteFileResult, overwrote bool) WriteFileResult {
+	if res.Outcome != "" {
+		return res
+	}
+	if overwrote {
+		res.Outcome = UploadOutcomeReplaced
+		return res
+	}
+	res.Outcome = UploadOutcomeCreated
+	return res
+}
+
+// resolveWriteHome 写前视图定位 + 重复检测/版本管理：
 // 只在 home 命中时对其根做幂等/冲突/版本检查——幂等同 checksum 重传在容量/配额检查前
 // 直接 200（不因卷满误拒）；命中 → 覆盖写必须 stay-home 到 home 卷（容量路由只用于新文件，
-// 否则同 rel 跨卷双份 + owner 双计）。显式 volume 不做此检查：其语义是新文件定位，同名已
-// 存在（含同 checksum）一律由 routeUpload 唯一性 409。
+// 否则同 rel 跨卷双份 + owner 双计）。
+//
+// **显式 volume 也跑同一检查，但只在该卷内**（2026-12-04 修正）：
+// `?volume=` 的语义是「目标卷限定」，**不是**「必须新文件」。此前它对显式卷整段跳过检查 ⇒
+// ① 同名同 checksum 重传被 routeUpload 唯一性判 409（用户只是重试，什么都没变）；
+// ② versioning 开启时也无法版本化覆盖 —— 而 Web UI **必须**带具体卷（聚合视图无法定目标）
+// ⇒ 幂等/版本化两条既有能力**在唯一 UI 上不可达**。
+// 判据：仅当「同名文件确实位于该显式卷」时才做检查（在别的卷 ⇒ 与目标卷无关，交路由）。
 //
 // F-1（AD-6 写侧闭合）：home 以 owner 卷视图为界（LocateOwnerFile 只搜 AllowedVolumes）。
 // locate miss（rel 不在 owner 视图任何卷，含「默认卷被 ACL 排除但仍留 owner 遗留」）→
@@ -552,16 +592,20 @@ type duplicateOutcome struct {
 // 遗留做版本化覆盖写（泄漏到无权卷 version/）或假 409/假幂等（误伤新写入）。
 // 返回 (forceHomeVol, handled, result, err)——handled=true 表示已产出最终结果。
 func (s *Service) resolveWriteHome(ctx context.Context, owner, rel, remotePath string, input WriteFileInput, logger *slog.Logger) (string, bool, WriteFileResult, error) {
-	if input.ExplicitVol != "" {
+	loc, found := s.rt.locateOwnerFile(owner, rel)
+	if input.ExplicitVol != "" && (!found || loc.VolumeName != input.ExplicitVol) {
+		// 显式卷里没有同名文件 ⇒ 与重复检测无关（交路由；唯一性检查不会命中）。
 		return "", false, WriteFileResult{}, nil
 	}
-	loc, found := s.rt.locateOwnerFile(owner, rel)
 	if !found || loc.Tenant == nil {
 		// locate miss → 新文件：交容量路由（无 dup-check；VolSet==nil 唯一根下 stat miss
 		// 等价旧行为——handleDuplicateFile 在 miss 时本就返回 false）。
 		return "", false, WriteFileResult{}, nil
 	}
 	forceHomeVol := loc.VolumeName
+	if input.ExplicitVol != "" {
+		forceHomeVol = input.ExplicitVol // 显式卷 = 用户指定的目标（上面已确认同名就在该卷）
+	}
 	idem, existed, dupErr := s.handleDuplicateFile(ctx, owner, loc.Tenant, rel, input.ExpectedChecksum, remotePath)
 	if dupErr != nil {
 		return "", true, WriteFileResult{}, dupErr
@@ -572,6 +616,7 @@ func (s *Service) resolveWriteHome(ctx context.Context, owner, rel, remotePath s
 			Checksum:   idem.Checksum,
 			Size:       idem.Size,
 			Idempotent: true,
+			Outcome:    UploadOutcomeUnchanged,
 			Message:    idem.Message,
 		}, nil
 	}
@@ -579,9 +624,11 @@ func (s *Service) resolveWriteHome(ctx context.Context, owner, rel, remotePath s
 	// 容量不足 RouteUpload 直接 507 不换卷）。existed=false 是 locate 命中与 dup-check
 	// 间 TOCTOU 的防御（理论竞态）→ 交容量路由。
 	if !existed {
-		forceHomeVol = ""
+		// locate 命中与 dup-check 之间的 TOCTOU 防御（理论竞态）→ 交容量路由（视为新文件）。
+		return "", false, WriteFileResult{}, nil
 	}
-	return forceHomeVol, false, WriteFileResult{}, nil
+	// existed=true 且非幂等命中 ⇒ 版本化覆盖写（handleDuplicateFile 已保存旧版本 + 记审计）。
+	return forceHomeVol, false, WriteFileResult{Outcome: UploadOutcomeReplaced}, nil
 }
 
 // resolveWriteHomeHandled 写前 home 定位 + 重复检测/版本管理（WriteFile 步骤 3）的
@@ -590,7 +637,8 @@ func (s *Service) resolveWriteHome(ctx context.Context, owner, rel, remotePath s
 func (s *Service) resolveWriteHomeHandled(ctx context.Context, owner, rel, remotePath string, input WriteFileInput, logger *slog.Logger) (string, bool, WriteFileResult, error) {
 	forceHomeVol, handled, dupRes, dupErr := s.resolveWriteHome(ctx, owner, rel, remotePath, input, logger)
 	if !handled {
-		return forceHomeVol, false, WriteFileResult{}, nil
+		// 未处理：dupRes 只承载「将覆盖」这一事实（Outcome=replaced），供调用方标注最终结果。
+		return forceHomeVol, false, dupRes, nil
 	}
 	return forceHomeVol, true, dupRes, dupErr
 }
