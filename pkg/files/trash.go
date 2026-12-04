@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -483,8 +484,33 @@ func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) err
 		return err
 	}
 	// 删除后清空可能残留的空目录（分层树剪枝）。
-	_ = os.RemoveAll(trashAbs)
+	pruneEmptyTrashDirs(trashAbs)
 	return nil
+}
+
+// pruneEmptyTrashDirs 只删**空目录**（自深向浅），**绝不** RemoveAll。
+//
+// 为什么不能用 RemoveAll（2026-12-04 竞态审计）：清空回收站是「WalkDir 快照 → 逐条删 →
+// 收尾清目录」，期间可能有**并发软删除**把新条目移进同一 trash 桶（快照里没有它，条目名
+// 形如 `<flat>.__deleted__<nano>`）。`RemoveAll(trashAbs)` 会把那条**唯一副本**一起删掉——
+// 而它的原文件早已被 rename 走 ⇒ 数据永久丢失（用户只是点了「清空回收站」，不涉及这份文件）。
+// 用 `os.Remove`：非空返回 ENOTEMPTY ⇒ 停在该层，把并发写入的目录整条保留。
+func pruneEmptyTrashDirs(trashAbs string) {
+	var dirs []string
+	_ = filepath.WalkDir(trashAbs, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil // 不存在/权限：无可删
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	// 自深向浅：先删叶子，父目录才可能变空。
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+	for _, d := range dirs {
+		_ = os.Remove(d) // 非空（ENOTEMPTY）⇒ 保留（含并发写入的条目）
+	}
 }
 
 // trashEntryRel 把 WalkDir 的绝对路径映射为「含 trash/ 前缀的完整条目相对路径」
