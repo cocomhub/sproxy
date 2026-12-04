@@ -77,6 +77,27 @@ func (s *SecretdataFS) writeFileFromStagedPath(ctx context.Context, relPath, sta
 //
 // 内层未实现 `StagedPathReuse` ⇒ 保持既有 ctx 通道（`WriteFile` + ctx 里的本层密文暂存
 // 路径）：那些内层（自定义包装/测试替身）只认 ctx，剥离会让它们二次拷贝。
+// skipExistingConvergentBlob 报告「可以跳过上传」：**仅收敛档**且目标 blob 已存在且大小一致。
+//
+// 为什么安全（2026-12-04，回答「重传能否只传缺失分块」）：
+//   - 收敛档（AlgoV2GCM）下分块密文与名字都由 (卷密钥, 明文 CID, 序号) 确定性派生 ⇒
+//     **同名 ⇔ 同内容**；名字本身还编码了密文哈希的首尾段（Hash48Pair）⇒ 同名但内容不同概率可忽略；
+//   - 再加**大小一致**这道廉价校验（防止极端截断/占位目录）。
+//
+// 因此重传同一源文件时，已存在的分块**零传输**（只传缺失的那块），修复成本从整文件降到缺块。
+//
+// 非收敛档（v1 随机）**一律不跳过**：随机名不会命中，且跳过语义没有「同名=同内容」的保证。
+func (s *SecretdataFS) skipExistingConvergentBlob(ctx context.Context, dst string, size int64) bool {
+	if s == nil || !s.convergent {
+		return false
+	}
+	st, err := s.inner.Stat(ctx, dst)
+	if err != nil || st == nil || st.IsDir {
+		return false
+	}
+	return st.Size == size
+}
+
 func deliverStaged(ctx context.Context, inner syncpkg.FS, dst, stagedPath string, f *os.File, size, mtime int64) error {
 	sp, ok := inner.(syncpkg.StagedPathReuse)
 	if !ok {

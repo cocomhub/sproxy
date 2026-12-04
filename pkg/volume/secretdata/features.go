@@ -397,7 +397,11 @@ func (s *SecretdataFS) uploadBlobStagedDeferred(ctx context.Context, rel, contai
 		Path:          tmp,
 		DeferVerify:   true,
 	})
-	if derr := deliverStaged(wctx, s.inner, path.Join(container, name), tmp, f, int64(len(data)), mt); derr != nil {
+	dstMeta := path.Join(container, name)
+	if s.skipExistingConvergentBlob(wctx, dstMeta, int64(len(data))) {
+		return nil // 收敛档：同名同内容 ⇒ 已存在即零传输
+	}
+	if derr := deliverStaged(wctx, s.inner, dstMeta, tmp, f, int64(len(data)), mt); derr != nil {
 		return derr
 	}
 	// **与 uploadBlob 同副作用**（2026-12 收敛）：meta blob 上传成功后写精简缓存。
