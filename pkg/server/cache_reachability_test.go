@@ -154,7 +154,7 @@ func TestCacheReachabilityJudge_BudgetCapsResolvesPerSecond(t *testing.T) {
 	judge := h.cacheReachabilityJudge()
 	// 对 200 个**不同**路径判定（绕过 TTL 缓存），配额应把真实解析限制在 32 次左右。
 	reachable := 0
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		if judge(testBlobVolume, "s/a/b/blob-"+strconv.Itoa(i)) {
 			reachable++
 		}

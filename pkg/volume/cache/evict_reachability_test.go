@@ -74,9 +74,7 @@ func TestEvict_ReachabilityJudgeConcurrentWithSetter(t *testing.T) {
 	stop := make(chan struct{})
 
 	// A：持续写条目 + 触发淘汰（每次都会走到「源可达性」判定）。
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -91,17 +89,15 @@ func TestEvict_ReachabilityJudgeConcurrentWithSetter(t *testing.T) {
 			_, _ = p.EvictTo(1) // target=1 ⇒ 有 overage ⇒ 走候选收集（读判定）
 			runtime.Gosched()
 		}
-	}()
+	})
 	// B：反复注入/撤销判定。
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < 200; i++ {
+	wg.Go(func() {
+		for i := range 200 {
 			p.SetReachabilityJudge(func(cache.EntryRef) bool { return i%2 == 0 })
 			p.SetReachabilityJudge(nil)
 			runtime.Gosched()
 		}
 		close(stop)
-	}()
+	})
 	wg.Wait()
 }
