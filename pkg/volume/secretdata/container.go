@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -229,9 +230,6 @@ func (s *SecretdataFS) dirContainers(ctx context.Context, root []syncpkg.Entry) 
 				continue
 			}
 			p := path.Join(prefix, e.Name)
-			mu.Lock()
-			out = append(out, p)
-			mu.Unlock()
 			wg.Add(1)
 			go s.walkContainerChild(ctx, p, depth, sem, &wg, walk, setErr, &mu, &out)
 		}
@@ -243,6 +241,10 @@ func (s *SecretdataFS) dirContainers(ctx context.Context, root []syncpkg.Entry) 
 	if firstEr != nil {
 		return nil, firstEr
 	}
+	// **确定性顺序**（2026-12-04）：容器由并发遍历收集 ⇒ 完成顺序随机；而「重复容器选权威」
+	// 在两个容器**完全等价**（同目录 meta / 同 dirID / 同 mtime）时按扫描顺序决胜 ⇒
+	// 顺序随机会让每次启动选中的权威不同（真机表现为"有时能读有时不能"）。排序后稳定。
+	sort.Strings(out)
 	return out, nil
 }
 
