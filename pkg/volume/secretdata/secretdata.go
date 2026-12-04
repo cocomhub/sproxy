@@ -337,6 +337,10 @@ const (
 	// issueKindVolumeMetaUndecryptable：**卷级**——卷非空但所有容器目录 meta 都解不开
 	// （错密钥或密文损坏）⇒ 该卷所有读取必然失败。不可自动重试，需人工核对密钥/恢复 meta。
 	issueKindVolumeMetaUndecryptable = "volume_meta_undecryptable"
+	// issueKindDirContainerDuplicate：同一逻辑目录存在**多个容器**（历史随机命名遗留）——
+	// 保留权威容器，其余**数据保留但未挂载**；落选容器可能有权威容器不存在的内容 ⇒ 需人工核对
+	// （比对/导出）后清理，禁止自动删除 ⇒ 直接 needs_human。
+	issueKindDirContainerDuplicate = "dir_container_duplicate"
 )
 
 // reportStorageIssue 是 nil-safe 的上报封装（未装配 reporter ⇒ 静默 no-op，零回归）。
