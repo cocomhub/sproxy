@@ -1336,6 +1336,20 @@ func (rt *runServerRuntime) setupClusterWriteGuard() error {
 
 // setupServerCore 完成 RegisterRoutes 与全部 handler 级装配（StateStore/AI/集群注册表/
 // xfer/远端读写面/mesh node 角色/文件同步），并把对应析构闭包按「注册顺序」收进 rt.cleanups。
+// registerMetaAuditTask 注册周期元数据审计（interval<=0 ⇒ 不注册）。
+//
+// 把「分块在远端丢失」这类只能手动发现的问题变成周期自动检测 + 事项；
+// 失败只告警，不影响启动（审计是运维能力，不该阻断服务）。
+func (rt *runServerRuntime) registerMetaAuditTask(h *server.Handlers, interval time.Duration, logger *slog.Logger) {
+	if err := h.RegisterMetaAuditTask(interval); err != nil {
+		logger.Warn("注册周期元数据审计任务失败（不影响启动）", "error", err.Error())
+		return
+	}
+	if interval > 0 {
+		logger.Info("周期元数据审计已启用", "interval", interval.String())
+	}
+}
+
 func (rt *runServerRuntime) setupServerCore() error {
 	ctx, cfg, logger := rt.ctx, rt.cfg, rt.logger
 	// secret 加密卷后端类型注册：必须早于 RegisterRoutes → assembleVolumes（config 声明
@@ -1468,6 +1482,9 @@ func (rt *runServerRuntime) setupServerCore() error {
 	if rerr := h.RegisterIssuesRetryTask(issuesExecs); rerr != nil {
 		logger.Warn("注册待处理事项重试任务失败（不影响启动）", "error", rerr.Error())
 	}
+	// 周期元数据审计（默认关闭；`meta_audit_interval` > 0 才注册）。
+	// 抽成独立方法：`setupServerCore` 的认知复杂度已在门禁红线（gocognit 15）附近。
+	rt.registerMetaAuditTask(h, cfg.MetaAuditInterval, logger)
 	// 「待复查副本」专用配额作用域（方案 A）：h 就绪后注入（见 blob_reconcile_wiring.go
 	// 的 pendingReconcileQuotaOwner 说明）。与"用户上传在途"分账 ⇒ 保留期占用受配额约束，
 	// 磁盘将满时**不保留**（上传仍成功）。

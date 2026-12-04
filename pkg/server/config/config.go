@@ -982,6 +982,15 @@ type Config struct {
 	// MirrorInterval 是卷镜像周期任务间隔（volumes[].mirror_to 非空时启用；0 = 关闭，
 	// 零回归）。与 versioning.gc_interval 同构（ticker + stop channel + WaitGroup）。
 	MirrorInterval time.Duration `yaml:"mirror_interval" mapstructure:"mirror_interval"`
+	// MetaAuditInterval 是**周期元数据审计**间隔（0 = 关闭，默认；零回归）。
+	//
+	// 开启后调度器按该周期对每个支持 `MetaAuditor` 的卷跑一次审计，把
+	// `missing_chunks`（数据分块在远端丢失）等结论登记为事项（`blob_chunk_missing`，
+	// needs_human）——否则这类问题只能靠**手动** CLI 发现，直到用户读取失败。
+	//
+	// 代价：全卷审计要遍历所有容器 meta（外部网盘上有分钟级成本）⇒ 默认关闭，
+	// 由运维显式设置（如 `meta_audit_interval: "24h"`）。
+	MetaAuditInterval time.Duration `yaml:"meta_audit_interval" mapstructure:"meta_audit_interval"`
 	// TierPolicy 是冷热分层自动降级策略（roadmap 3.3 P1）。Interval=0 = 关闭
 	// （默认，零回归）：不启动自动降级任务。启用后周期扫描 hot 卷 user 桶，
 	// 把 mtime 超过 MaxAgeHot 且 size 超过 MinSizeHot 的文件迁移到同 owner 视图内
