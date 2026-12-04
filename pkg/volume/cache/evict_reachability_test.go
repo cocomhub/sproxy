@@ -13,7 +13,10 @@ package cache_test
 // 淘汰候选排序中，「不可达」优先于 priority/LRU。
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -57,4 +60,48 @@ func TestEvict_NoJudgeKeepsLRUOrder(t *testing.T) {
 	if len(res.Paths) == 0 || !strings.Contains(res.Paths[0], "oldest") {
 		t.Fatalf("未注入判定时应按 LRU（最早访问先删），实际 paths=%v", res.Paths)
 	}
+}
+
+// TestEvict_ReachabilityJudgeConcurrentWithSetter 锁定「注入判定与淘汰并发安全」。
+//
+// 缺陷面（我自己引入的）：`collectEvictableGroups` 在**池锁外**执行，若在里面直接读
+// `p.reachability`，就与持锁写的 `SetReachabilityJudge` 构成数据竞争（-race 必报）。
+// 正确做法：解锁前把判定函数**快照**成局部变量，锁外只用快照。
+func TestEvict_ReachabilityJudgeConcurrentWithSetter(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// A：持续写条目 + 触发淘汰（每次都会走到「源可达性」判定）。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			ref := cache.EntryRef{Owner: "v", Volume: "v", Path: fmt.Sprintf("v/f%d", i%4)}
+			_ = p.Commit(cache.Entry{
+				Volume: ref.Volume, Path: ref.Path, Owner: ref.Owner,
+				Size: 4, State: cache.StateClean, AccessAt: int64(i),
+			})
+			_, _ = p.EvictTo(1) // target=1 ⇒ 有 overage ⇒ 走候选收集（读判定）
+			runtime.Gosched()
+		}
+	}()
+	// B：反复注入/撤销判定。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			p.SetReachabilityJudge(func(cache.EntryRef) bool { return i%2 == 0 })
+			p.SetReachabilityJudge(nil)
+			runtime.Gosched()
+		}
+		close(stop)
+	}()
+	wg.Wait()
 }
