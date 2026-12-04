@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,11 +58,16 @@ type Report struct {
 // maxAge <= 0 时用 DefaultMaxAge。只处理系统临时目录的**直接子项**（不递归任意路径），
 // 且必须命中已知前缀/固定父目录，避免误删其它程序的文件。
 func CleanupStale(maxAge time.Duration) Report {
+	return CleanupStaleAt(os.TempDir(), maxAge)
+}
+
+// CleanupStaleAt 在**指定**临时根下执行清理（生产传 os.TempDir()；测试传独立目录以避免
+// 依赖进程级 env）。
+func CleanupStaleAt(root string, maxAge time.Duration) Report {
 	if maxAge <= 0 {
 		maxAge = DefaultMaxAge
 	}
 	cutoff := time.Now().Add(-maxAge)
-	root := os.TempDir()
 	rep := Report{}
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -92,35 +98,119 @@ func matchesLegacy(name string) bool {
 // cleanupDirAged 清理单一路径：recursive=true 时对其**直接子项**逐个按 mtime 判定
 // （用于固定父目录）；false 时按路径自身 mtime 判定（用于历史散落项）。
 func cleanupDirAged(path string, cutoff time.Time, recursive bool) Report {
-	rep := Report{Scanned: 1}
 	if !recursive {
-		if fi, err := os.Stat(path); err == nil && fi.ModTime().Before(cutoff) {
-			size := dirSize(path)
-			if os.RemoveAll(path) == nil {
-				rep.Removed++
-				rep.FreedBytes += size
-			}
-		}
+		return cleanupSingleAged(path, cutoff)
+	}
+	return cleanupChildrenAged(path, cutoff)
+}
+
+// cleanupSingleAged 处理历史散落项：按路径自身 mtime 判定。
+func cleanupSingleAged(path string, cutoff time.Time) Report {
+	rep := Report{Scanned: 1}
+	fi, err := os.Stat(path)
+	if err != nil || !fi.ModTime().Before(cutoff) {
 		return rep
 	}
+	if os.RemoveAll(path) == nil {
+		rep.Removed++
+		rep.FreedBytes += dirSize(path)
+	}
+	return rep
+}
+
+// cleanupChildrenAged 处理固定父目录：逐个子项判定（保留活跃/本进程的子项）。
+func cleanupChildrenAged(path string, cutoff time.Time) Report {
+	rep := Report{Scanned: 1}
 	children, err := os.ReadDir(path)
 	if err != nil {
 		return rep
 	}
 	for _, c := range children {
-		p := filepath.Join(path, c.Name())
-		fi, ierr := c.Info()
-		if ierr != nil || !fi.ModTime().Before(cutoff) {
-			continue
-		}
-		rep.Scanned++
-		size := dirSize(p)
-		if os.RemoveAll(p) == nil {
-			rep.Removed++
-			rep.FreedBytes += size
-		}
+		rep.merge(cleanupChildAged(path, c, cutoff))
 	}
 	return rep
+}
+
+// cleanupChildAged 清理固定父目录下的**一个**子项（不满足丢弃条件时返回零值报告）。
+func cleanupChildAged(parent string, c os.DirEntry, cutoff time.Time) Report {
+	fi, ierr := c.Info()
+	if ierr != nil || !fi.ModTime().Before(cutoff) {
+		return Report{}
+	}
+	p := filepath.Join(parent, c.Name())
+	if keepLiveDir(c.Name(), p, cutoff) {
+		return Report{}
+	}
+	size := dirSize(p) // 必须在删除**之前**统计（删完就 0 了）
+	rep := Report{Scanned: 1}
+	if os.RemoveAll(p) == nil {
+		rep.Removed++
+		rep.FreedBytes += size
+	}
+	return rep
+}
+
+// dirIsActive 报告目录**子树内**是否存在 cutoff 之后的 mtime（或子树过大无法判定的保守
+// 结论为「活跃」）。只被判定的目录会因此保留——少删一点（残留）远比删掉在途任务安全。
+func dirIsActive(path string, cutoff time.Time) bool {
+	const maxDepth, maxEntries = 8, 4096
+	type frame struct {
+		dir   string
+		depth int
+	}
+	stack := []frame{{path, 0}}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		active, subdirs, tooBig := scanDirActivity(cur.dir, cutoff)
+		if active || tooBig || cur.depth >= maxDepth || len(subdirs) > maxEntries {
+			return true // 有近期写入 / 读不到 / 过深过大 ⇒ 保守按活跃处理
+		}
+		for _, d := range subdirs {
+			stack = append(stack, frame{d, cur.depth + 1})
+		}
+	}
+	return false
+}
+
+// scanDirActivity 扫描**单个目录**：返回是否有 cutoff 之后 mtime 的条目、子目录列表、
+// 以及「无法判定」（列举失败或条目过多）。
+func scanDirActivity(dir string, cutoff time.Time) (active bool, subdirs []string, tooBig bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) > 4096 {
+		return false, nil, true
+	}
+	for _, e := range entries {
+		fi, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if !fi.ModTime().Before(cutoff) {
+			return true, nil, false
+		}
+		if e.IsDir() {
+			subdirs = append(subdirs, filepath.Join(dir, e.Name()))
+		}
+	}
+	return false, subdirs, false
+}
+
+// isCurrentProcessDir 报告临时子目录是否属于**当前进程**（命名 `<pid>-<rand>`，见
+// secretdata 的 `newDefaultTempDir`）。周期清理必须跳过它。
+func isCurrentProcessDir(name string) bool {
+	return strings.HasPrefix(name, strconv.Itoa(os.Getpid())+"-")
+}
+
+// keepLiveDir 报告该临时子目录是否必须保留（不可清理）。
+//
+// 两条判据（2026-12-04 竞态审计）：
+//  1. **绝不删当前进程自己的临时根**：`sproxy-secretdata/<pid>-<rand>` 是**进程级**目录
+//     （启动时建一次），里面的 `sd-ch-*` 才是单任务工作目录。服务端周期清理跑在自己进程里
+//     ⇒ 一旦顶层 mtime 超龄就会把**在途上传的暂存分块**整锅删掉。
+//  2. **超龄看子树最新 mtime**：写文件发生在更深层，顶层目录只在新建子目录时刷新
+//     （一次长上传可能远超 6h）⇒ 只看顶层会误判为孤儿。
+func keepLiveDir(name, path string, cutoff time.Time) bool {
+	return isCurrentProcessDir(name) || dirIsActive(path, cutoff)
 }
 
 func (r *Report) merge(o Report) {
