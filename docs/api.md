@@ -1938,7 +1938,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 返回各缓存池的用量与条目数（未装配任何池 ⇒ `{"pools": []}`）。
 
 ```json
-{"pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
+{"can_manage": true,
+ "pools": [{"name": "default", "used": 1048576, "capacity": 1073741824,
   "entries": 12, "awaiting_upload": 2, "hits": 941, "misses": 37,
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
@@ -1953,6 +1954,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
     "verify_rounds": 2, "verify_nanos_max": 1500000}}]}
 ```
 
+- `can_manage` 报告当前请求者是否 admin（决定能否 `POST/DELETE /api/cache/pools`、删条目、
+  `fs-stat`；UI 据此隐藏管理入口，避免非 admin 填完表单才被 403）；
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
 - `entries` 是完整条目 + 区间窗口部分条目总数；`awaiting_upload` 是其中待补传的条数；

@@ -139,6 +139,12 @@ type cachePoolOpsView struct {
 
 type cachePoolsResponse struct {
 	Pools []cachePoolView `json:"pools"`
+	// CanManage 报告当前请求者是否**能管理缓存池**（admin）：只有 admin 允许
+	// `POST|DELETE /api/cache/pools` 与条目删除。
+	//
+	// 为什么由服务端给出（2026-12-04）：前端没有「当前角色」的来源，此前管理按钮对所有登录
+	// 用户可见 ⇒ 非 admin 完整填完表单后才被 403。能力位随列表一起下发，UI 直接据此隐藏入口。
+	CanManage bool `json:"can_manage"`
 }
 
 type cacheStateView struct {
@@ -193,7 +199,7 @@ const cachePurgeResidualWarning = "entries_detached_residual_files"
 // 一律脱敏为空串（字段仍存在，形状稳定）。路由分类是 reader，不做角色门 → 脱敏在 handler 内。
 func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, r *http.Request) {
 	showRoots := roleOfRequest(r) == string(accesskey.RoleAdmin)
-	resp := cachePoolsResponse{Pools: []cachePoolView{}}
+	resp := cachePoolsResponse{Pools: []cachePoolView{}, CanManage: showRoots}
 	for _, hp := range h.cacheWiring.poolHandles() {
 		resp.Pools = append(resp.Pools, h.cachePoolView(hp, showRoots))
 	}

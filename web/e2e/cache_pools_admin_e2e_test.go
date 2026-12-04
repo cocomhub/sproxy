@@ -26,7 +26,7 @@ import (
 )
 
 // cacheAdminPoolsBody 含一个 UI 池与一个 YAML 池（验证操作列差异）。
-const cacheAdminPoolsBody = `{"pools":[
+const cacheAdminPoolsBody = `{"can_manage":true,"pools":[
  {"name":"ui-pool","used":0,"capacity":536870912,"entries":0,"awaiting_upload":0,"hits":2,"misses":1,"ui_owned":true,
   "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,"available":1,"available_known":true,"unavailable":false}]},
  {"name":"yaml-pool","used":1024,"capacity":4096,"entries":1,"awaiting_upload":0,"hits":0,"misses":0,"ui_owned":false,
