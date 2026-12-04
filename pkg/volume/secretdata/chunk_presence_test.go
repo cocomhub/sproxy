@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -180,4 +181,90 @@ func TestUpdateMetaExtra_AssertsChunks(t *testing.T) {
 	if len(got) != 1 || got[0].kind != "blob_chunk_missing" {
 		t.Fatalf("meta 重写后必须断言到缺失并登记事项：%+v", got)
 	}
+}
+
+// TestAssertChunksPresent_RetriesTransientInvisibility 锁定「疑似缺失先重试，避免可见性延迟误报」。
+//
+// 生产实测（2026-12-04）：容器**已存在**时列举仍看不到刚写的块（`AAAin49e…` 断言时缺、
+// 数分钟后 `BaiduPCS-Go ls` 可见）⇒ 立即报会刷 ERROR，并把 `blob_chunk_missing`
+// （needs_human、不可自愈）写进运维清单，**掩盖真正丢失**。
+//
+// 设计：正常路径（块可见）零额外开销；只有**疑似缺失**才做有界重试（2s/5s）。
+func TestAssertChunksPresent_RetriesTransientInvisibility(t *testing.T) {
+	// 不能并行：临时缩短重试间隔（包级变量）。
+	prev := chunkPresenceRetryDelays
+	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
+
+	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{
+		{FileName: "chunk-a"}, {FileName: "chunk-b"},
+	}}
+	// 第一次列举只见 chunk-a（模拟可见性延迟），之后完整。
+	lister := &flakyNameLister{missingFirstN: 1, names: []string{"chunk-a", "chunk-b", "meta-x"}}
+	fs := newChunkPresenceFS(t, lister)
+
+	rep := &recordingReporter{}
+	fs.opts.IssueReporter = rep
+	fs.assertChunksPresent(context.Background(), "a/b.bin", "c/d", "meta-x", meta)
+
+	if len(rep.snapshot()) != 0 {
+		t.Fatalf("可见性延迟不得登记缺失事项（重试后已可见），实际登记 %d 条", len(rep.snapshot()))
+	}
+	if lister.calls != 2 {
+		t.Fatalf("列举次数 = %d，want 2（首次缺 ⇒ 重试一次）", lister.calls)
+	}
+}
+
+// TestAssertChunksPresent_ReportsAfterRetriesExhausted 锁定「重试后仍缺 ⇒ 上报」。
+func TestAssertChunksPresent_ReportsAfterRetriesExhausted(t *testing.T) {
+	prev := chunkPresenceRetryDelays
+	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
+
+	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{{FileName: "chunk-a"}, {FileName: "chunk-b"}}}
+	// 始终只见 chunk-a ⇒ chunk-b 真缺失。
+	lister := &flakyNameLister{missingFirstN: 1 << 20, names: []string{"chunk-a", "meta-x"}}
+	fs := newChunkPresenceFS(t, lister)
+	rep := &recordingReporter{}
+	fs.opts.IssueReporter = rep
+
+	fs.assertChunksPresent(context.Background(), "a/b.bin", "c/d", "meta-x", meta)
+	if len(rep.snapshot()) != 1 {
+		t.Fatalf("重试耗尽后应登记 1 条缺失事项，实际 %d", len(rep.snapshot()))
+	}
+	// 首次 + 两次重试 = 3 次列举。
+	if lister.calls != 3 {
+		t.Fatalf("列举次数 = %d，want 3", lister.calls)
+	}
+}
+
+// flakyNameLister 是「前 N 次列举少返回一个名字」的假 FS（模拟上传可见性延迟）。
+type flakyNameLister struct {
+	syncpkg.FS    // 嵌入接口：只实现用到的方法（其余调用即 panic，测试不会走到）
+	names         []string
+	missingFirstN int
+	calls         int
+}
+
+func (f *flakyNameLister) ListDirNames(_ context.Context, _ string) ([]syncpkg.Entry, error) {
+	f.calls++
+	out := make([]syncpkg.Entry, 0, len(f.names))
+	for i, n := range f.names {
+		// 前 missingFirstN 次少返回**最后一个**名字，模拟「刚写还没可见」。
+		if i == len(f.names)-1 && f.calls <= f.missingFirstN {
+			continue
+		}
+		out = append(out, syncpkg.Entry{Name: n})
+	}
+	return out, nil
+}
+
+func (f *flakyNameLister) ListDir(ctx context.Context, dir string) ([]syncpkg.Entry, error) {
+	return f.ListDirNames(ctx, dir)
+}
+
+// newChunkPresenceFS 构造一个只用于断言的 SecretdataFS（inner 注入假列举器）。
+func newChunkPresenceFS(t *testing.T, lister *flakyNameLister) *SecretdataFS {
+	t.Helper()
+	return &SecretdataFS{inner: lister, opts: Options{VolumeName: "vol1", Algorithm: testAlgo}}
 }
