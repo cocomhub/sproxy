@@ -105,6 +105,7 @@ func (h *Handlers) SetIssueCenter(c *IssueCenter, scanner func(ctx context.Conte
 		return
 	}
 	h.issuesAPI.SetCenter(c)
+	h.issueCenter = c // 供异步审计等内部路径登记事项（nil = 未装配 ⇒ 静默跳过）
 	h.issuesAPI.SetScanner(scanner)
 	// 业务审计：人工 resolve / 手动扫描必须留业务语义审计（R35-b）。
 	h.issuesAPI.SetAuditor(h.RecordAudit)

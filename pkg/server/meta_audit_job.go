@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -37,7 +38,16 @@ func (h *Handlers) metaAuditHandler(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
 	st := job.snapshot()
 	if refresh || (!st.running && st.startedAt.IsZero()) {
-		job.start("元数据审计", a.AuditMeta, h.logger)
+		// 审计完成即把「分块缺失」登记为事项（needs_human）——否则清单只存在于本次响应里，
+		// 运维在 `/api/issues` 看不到「哪些文件需要重传」（2026-12-04 真机：28 个文件）。
+		run := func(ctx context.Context) (syncpkg.MetaAuditReport, error) {
+			rep, aerr := a.AuditMeta(ctx)
+			if aerr == nil {
+				h.reportMissingChunkIssues(name, rep)
+			}
+			return rep, aerr
+		}
+		job.start("元数据审计", run, h.logger)
 		st = job.snapshot()
 	}
 	if st.running {

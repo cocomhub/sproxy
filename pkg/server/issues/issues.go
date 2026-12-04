@@ -87,6 +87,17 @@ const (
 	//
 	// 登记约定：`Path` **留空**（卷级，每卷一条；不随文件数膨胀）；`Detail` 写容器数与处置建议。
 	KindVolumeMetaUndecryptable Kind = "volume_meta_undecryptable"
+	// KindBlobChunkMissing **数据分块缺失**：存活 meta 引用的数据分块在盘上不存在
+	// （元数据审计 `meta-audit` 的 `missing_chunks` 信号）——文件**不可读/不完整**，直接 `needs_human`。
+	//
+	// 为什么需要（2026-12-04 真机）：某卷审计报 `missing_chunks=28`（28 个文件），但结果只在
+	// 手动 CLI/HTTP 响应里 ⇒ `/api/issues` 看不到「哪些文件需要重传」，运维得自己翻 audit JSON。
+	//
+	// 为什么 retryable=false：分块缺失无法自愈（没有源就没有数据），修复只能**从源重传**；
+	// 自动重试只会制造假进展。
+	//
+	// 登记约定：`Path`=**逻辑文件 rel**（来自审计的 `missing_owners`，稳定去重）。
+	KindBlobChunkMissing Kind = "blob_chunk_missing"
 	// KindDirContainerDuplicate 同一逻辑目录存在**多个容器**（历史随机命名遗留的重复容器）——
 	// 保留权威容器，其余**数据保留但未挂载**；直接 `needs_human`。
 	//

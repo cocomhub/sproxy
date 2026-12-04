@@ -190,3 +190,11 @@ test('issueKindLabel: dir_container_duplicate 有可读标签', () => {
   assert.ok(label.includes('未挂载'), '标签必须点明数据未挂载：' + label);
   assert.ok(m.issueKindOptions().includes('dir_container_duplicate'));
 });
+
+// blob_chunk_missing（2026-12-04）：分块缺失的文件**不可读**，标签必须点明「需重传」。
+test('issueKindLabel: blob_chunk_missing 有可读标签', () => {
+  const label = m.issueKindLabel('blob_chunk_missing');
+  assert.notStrictEqual(label, 'blob_chunk_missing');
+  assert.ok(label.includes('重传'), '标签必须给出处置（需重传）：' + label);
+  assert.ok(m.issueKindOptions().includes('blob_chunk_missing'));
+});

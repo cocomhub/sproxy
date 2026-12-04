@@ -58,6 +58,7 @@ const ISSUE_KIND_LABELS = {
   blob_read_failed: '文件不可读（需重传）',
   volume_meta_undecryptable: '卷密钥/密文异常（整卷不可读）',
   dir_container_duplicate: '目录重复容器（数据未挂载）',
+  blob_chunk_missing: '文件分块缺失（需重传）',
   cloud_download_failed: '云端下载失败',
   other: '其它',
 };
