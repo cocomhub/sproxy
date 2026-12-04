@@ -528,7 +528,10 @@ func (s *SecretdataFS) resolveContainerPaths(ctx context.Context, byID map[strin
 	// `s.dirSegs[rel] = sc.container` **静默覆盖** ⇒ 映射与物理不一致（实测 jav 卷：
 	// `ContainerAAAAAA` 与 `ContainerBBBBBB` 都声明同一目录，覆盖后嵌套校验拿旧容器校验新容器 ⇒
 	// 卷拒绝挂载）。此处**确定性选权威容器**，其余标记忽略（**数据保留不删**）并显著告警。
-	s.registerCanonicalContainers(scans, byRel, res)
+	if groups, containers := s.registerCanonicalContainers(scans, byRel, res); groups > 0 {
+		slog.Warn(dupContainersSummary(groups, containers),
+			"volume", s.opts.VolumeName, "groups", groups, "containers", containers)
+	}
 	return res
 }
 
@@ -544,8 +547,7 @@ type dupContainerGroup struct {
 
 // registerCanonicalContainers 为每个逻辑路径登记**唯一权威容器**（重复容器：选权威 + 告警，
 // 其余容器数据保留但不加载）。拆出以控认知复杂度。
-func (s *SecretdataFS) registerCanonicalContainers(scans []dirScan, byRel map[string][]int, res []dirRes) {
-	dupGroups, dupContainers := 0, 0
+func (s *SecretdataFS) registerCanonicalContainers(scans []dirScan, byRel map[string][]int, res []dirRes) (dupGroups, dupContainers int) {
 	for rel, idxs := range byRel {
 		keep := pickCanonicalContainer(scans, idxs)
 		sc := scans[keep]
@@ -567,13 +569,14 @@ func (s *SecretdataFS) registerCanonicalContainers(scans []dirScan, byRel map[st
 			s.dirs[rel] = struct{}{}
 			s.dirParents[rel] = parentDirOf(rel)
 		}
-		ignored := s.reportIgnoredContainers(rel, scans, idxs, keep)
-		dupGroups++
-		dupContainers += ignored
+		// 只有真的存在落选容器才计为“重复组”（2026-12-04 真机抓到：无条件自增导致汇总
+		// 报出 `1091 个目录 / 363 个落选容器`，与实际 363 组不符 ⇒ 数字会误导排查）。
+		if ignored := s.reportIgnoredContainers(rel, scans, idxs, keep); ignored > 0 {
+			dupGroups++
+			dupContainers += ignored
+		}
 	}
-	if txt := dupContainersSummary(dupGroups, dupContainers); txt != "" {
-		slog.Warn(txt, "volume", s.opts.VolumeName, "groups", dupGroups, "containers", dupContainers)
-	}
+	return dupGroups, dupContainers
 }
 
 // reportIgnoredContainers 处理同一逻辑路径的**落选容器**（数据保留、暂不挂载）。

@@ -40,8 +40,9 @@ func TestRegisterCanonicalContainers_ReportsOneIssuePerGroup(t *testing.T) {
 	byRel := map[string][]int{"dirA": {0, 1}, "dirB": {2, 3}}
 	res := make([]dirRes, len(scans))
 
-	s.registerCanonicalContainers(scans, byRel, res)
-
+	if groups, containers := s.registerCanonicalContainers(scans, byRel, res); groups != 2 || containers != 2 {
+		t.Fatalf("计数应为 2 组 / 2 个落选容器，实际 %d/%d", groups, containers)
+	}
 	got := rep.snapshot()
 	if len(got) != 2 {
 		t.Fatalf("每组必须登记 1 条事项（共 2 组）：%+v", got)
@@ -106,4 +107,36 @@ func mustName(t *testing.T, meta bool) string {
 		t.Fatalf("ChunkNameConv: %v", err)
 	}
 	return n
+}
+
+// TestRegisterCanonicalContainers_SummaryCountsOnlyDupGroups 汇总的组数必须只统计**真有落选**的组。
+//
+// 真机抓到（2026-12-04）：无条件 `dupGroups++` 让汇总报出 `1091 个目录 / 363 个落选容器`，
+// 而实际是 363 组 × 1 个落选 ⇒ 数字自相矛盾，会把排查引向错误方向。
+func TestRegisterCanonicalContainers_SummaryCountsOnlyDupGroups(t *testing.T) {
+	t.Parallel()
+	rep := &recordingReporter{}
+	s := &SecretdataFS{opts: Options{VolumeName: "vol1", Algorithm: testAlgo, IssueReporter: rep},
+		dirSegs: map[string]string{}, dirIDs: map[string]string{}, dirMTime: map[string]int64{},
+		dirs: map[string]struct{}{}, dirParents: map[string]string{}}
+	dm := func(id string) *dirMeta {
+		return &dirMeta{Version: 1, Type: "dir", DirID: id, Name: "x", MTime: "2026-12-01T00:00:00Z"}
+	}
+	// 组 A 有两个容器（1 个落选）；组 B、C 各一个（无重复）。
+	scans := []dirScan{{container: "Aa", dm: dm("id1")}, {container: "Ab", dm: dm("id1")},
+		{container: "Bc", dm: dm("id2")}, {container: "Cd", dm: dm("id3")}}
+	byRel := map[string][]int{"dirA": {0, 1}, "dirB": {2}, "dirC": {3}}
+	res := make([]dirRes, len(scans))
+
+	groups, containers := s.registerCanonicalContainers(scans, byRel, res)
+	// 3 个逻辑目录里只有 1 组真有落选容器 ⇒ 汇总必须报 1/1（不是 3/1）。
+	if groups != 1 || containers != 1 {
+		t.Fatalf("汇总计数应只统计真有落选的组：groups=%d containers=%d（逻辑目录总数=3）", groups, containers)
+	}
+	if got := rep.snapshot(); len(got) != 1 {
+		t.Fatalf("只有 1 组真有落选容器 ⇒ 应登记 1 条：%+v", got)
+	}
+	if txt := dupContainersSummary(groups, containers); txt == "" {
+		t.Fatal("有重复时汇总不得为空")
+	}
 }
