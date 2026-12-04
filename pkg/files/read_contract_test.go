@@ -23,12 +23,14 @@ package files
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -360,5 +362,48 @@ func TestMkdir_ExplicitVolumeAnonymousOwner_Not404(t *testing.T) {
 	rr := env.serve(env.svc.Mkdir, "", "POST", "/mkdir?dirname=dd&volume=own-anon")
 	if rr.Code == http.StatusNotFound {
 		t.Fatalf("匿名 owner 被误判为无权（owner 未归一）: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestSealedRegionWrite_409Not500 钉住「写封装卷占用的源区间 ⇒ 409（语义冲突）」。
+//
+// 背景（2026-12-04 独立端口部署实测）：创建封装卷
+// `type: secrets, target: default/<owner>/user/sealed` 后，往该区间 upload / mkdir：
+//
+//	· upload → `500 创建目录失败: storage: 路径 "user\sealed" 由封装卷 "w2" 管理，禁止直接写入`
+//	· mkdir  → `500 创建目录失败`（**原因都丢了**）
+//
+// 封印是**语义性拒绝**（客户端请求了被占用区间），不是服务端故障 —— 500 会让界面说
+// 「服务端内部错误」，也让监控把用户误操作算成事故。
+//
+// 两条写面（mkdir / upload）共用 `dirCreateHTTPError`，所以这里既测映射函数、也测 mkdir 端到端。
+func TestSealedRegionWrite_409Not500(t *testing.T) {
+	t.Parallel()
+
+	// ① 映射函数：封印 ⇒ 409 + 明确文案（upload 与 mkdir 共用）。
+	if he := dirCreateHTTPError(fmt.Errorf("mkdir: %w", storage.ErrSealed)); he.Status != http.StatusConflict {
+		t.Fatalf("封印应映射 409，got %d（%s）", he.Status, he.Message)
+	} else if !strings.Contains(he.Message, "封装卷") {
+		t.Fatalf("409 文案应点明「由封装卷管理」，got %s", he.Message)
+	}
+
+	// ② mkdir 端到端：封印区间 ⇒ 409（此前 500 且丢原因）。
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main")
+	rt := env.volSet.Root("main")
+	if err := rt.SetSeals([]storage.SealRule{{Path: "alice/user/sealed", Wrapper: "w1", Mode: storage.SealHidden}}); err != nil {
+		t.Fatalf("SetSeals: %v", err)
+	}
+	rr := env.serve(env.svc.Mkdir, "alice", "POST", "/mkdir?dirname=sealed/sub&volume=main")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("封印区间 mkdir 应 409，got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "封装卷") {
+		t.Fatalf("409 文案应点明「由封装卷管理」，got %s", rr.Body.String())
+	}
+
+	// ③ 未封印路径仍可建（防「一封全封」回归）。
+	if r2 := env.serve(env.svc.Mkdir, "alice", "POST", "/mkdir?dirname=normal&volume=main"); r2.Code != http.StatusOK {
+		t.Fatalf("未封印路径应 200，got %d: %s", r2.Code, r2.Body.String())
 	}
 }
