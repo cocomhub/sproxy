@@ -381,6 +381,9 @@
     配套落地时**优先复用既有能力**（`pkg/server/issues` 的 `Kind*`/执行器/`RegisterIssuesRetryTask`、
     `pkg/tempclean`、`pkg/sync` 的能力接口），**不要**为单个功能另造一套同类机制（违反收敛原则）。
 
+    审计方法论与「九类高发模式 + 判据 + 反例」见 **`docs/auditing-playbook.md`**：审计前先过那张表，
+    按「信号 → 判据 → 反例」三步走，**避免把设计取舍误判成缺陷**（该文档同时列出了被证伪的 6 个「假缺陷」）。
+
 ## 常用命令
 
 ```bash
