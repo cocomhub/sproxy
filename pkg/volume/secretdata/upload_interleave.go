@@ -751,7 +751,12 @@ func (s *SecretdataFS) uploadLocalChunk(ctx context.Context, container, name, lo
 	if uploaded != nil { // 并发 worker 不传回滚集合（sink 已先登记）⇒ 允许 nil
 		*uploaded = append(*uploaded, dst)
 	}
-	werr := deliverStaged(wctx, s.inner, dst, local, f, size, mt)
+	werr := error(nil)
+	if s.skipExistingConvergentBlob(wctx, dst, size) {
+		// 收敛档：同名同内容 ⇒ 已存在即零传输（重传只补缺失块，见 skipExistingConvergentBlob 注释）。
+	} else {
+		werr = deliverStaged(wctx, s.inner, dst, local, f, size, mt)
+	}
 	f.Close()
 	if werr != nil {
 		return fmt.Errorf("secretdata: 上传分块 %s 失败: %w", name, werr)
