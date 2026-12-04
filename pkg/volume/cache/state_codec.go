@@ -302,24 +302,6 @@ func RemoveStateFiles(statePath string) error {
 	return errors.Join(errs...)
 }
 
-// RemoveStateFilesIfPresent 与 RemoveStateFiles 相同，但**报告是否真的删除了东西**。
-//
-// 用途：运行期新建池前清「同名残留」。调用方需要区分「本来就没有残留」（静默）与
-// 「清理了历史残留」（必须告警 —— 说明此前有池被删除时漏清了侧文件）。
-func RemoveStateFilesIfPresent(statePath string) (bool, error) {
-	found := false
-	for _, p := range stateFileTargets(statePath) {
-		if _, err := os.Stat(p); err == nil {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return false, nil
-	}
-	return true, RemoveStateFiles(statePath)
-}
-
 // stateFileTargets 返回某池状态产物的全部路径（主清单 + 分片目录 + 两个侧文件）。
 // 路径一律从 `stateBasePath` 派生，避免手写后缀漂移。
 func stateFileTargets(statePath string) []string {
