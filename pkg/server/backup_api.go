@@ -198,11 +198,19 @@ func (h *Handlers) backupSelfTarget(owner, target, srcUserRootAbs string) bool {
 	return dst == filepath.Dir(src)
 }
 
-// sendBackupFSError 写备份目标卷装配错误（远端不可达/拨号失败映射 502 Bad Gateway，显式报错）。
+// errBackupTargetUnreachable 标记「备份目标卷远端不可达/拨号失败」。
+//
+// 为什么用哨兵（2026-12-03）：此前 `sendBackupFSError` 靠
+// `strings.Contains(err.Error(), "不可达") || strings.Contains(err.Error(), "拨号")` 判定 502 ——
+// 文案一改（本地化/润色）就静默退化成 400。判据与文案必须解耦。
+var errBackupTargetUnreachable = errors.New("backup target unreachable")
+
+// sendBackupFSError 写备份目标卷装配错误（远端不可达/拨号失败 → 502，显式报错不静默）。
 func (h *Handlers) sendBackupFSError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
-	if strings.Contains(err.Error(), "不可达") || strings.Contains(err.Error(), "拨号") {
-		status = http.StatusBadGateway // 远端写面装配失败（无远端可达）显式报错，不静默
+	// 判据：本包哨兵 / 底层网络错误链（不再按文案）。
+	if errors.Is(err, errBackupTargetUnreachable) || files.IsBackendUnreachable(err) {
+		status = http.StatusBadGateway
 	}
 	sendJSONResponse(w, UploadResponse{Success: false, Message: err.Error()}, status)
 }
@@ -290,12 +298,12 @@ func (h *Handlers) backupTargetFSBase(ctx context.Context, owner, target string)
 	if be := h.volSet.External(target); be != nil {
 		if probe, ok := be.(registry.HealthProbe); ok {
 			if perr := probe.Ping(ctx); perr != nil && !errors.Is(perr, syncpkg.ErrUnsupported) {
-				return nil, nil, fmt.Errorf("备份目标卷 %q 远端不可达: %w", target, perr)
+				return nil, nil, fmt.Errorf("%w: 备份目标卷 %q 探测失败: %w", errBackupTargetUnreachable, target, perr)
 			}
 		}
 		raw := be.FS()
 		if raw == nil {
-			return nil, nil, fmt.Errorf("备份目标卷 %q 无文件系统视图（装配错误）", target)
+			return nil, nil, fmt.Errorf("%w: 备份目标卷 %q 无文件系统视图（装配错误）", errBackupTargetUnreachable, target)
 		}
 		// P1-9 修复：备份写外部卷也须 Wrap（meta 恒生成，与上传/转存一致）；
 		// P1-4 修复：Guard 现透传 StagingQuotaExempt/Capable，s3 豁免/baidupcs 自管可命中。

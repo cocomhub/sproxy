@@ -296,10 +296,10 @@ func TestCreateGroup_MapsErrorsAndPassesNormalizedURLs(t *testing.T) {
 		err  error
 		want int
 	}{
-		{"filename conflict", errors.New("filename conflict: a"), http.StatusConflict},
-		{"duplicate url", errors.New("duplicate URL: https://example.org/a"), http.StatusConflict},
-		{"语义空洞", errors.New("语义空洞：无任何产出"), http.StatusBadRequest},
-		{"未装配", errors.New("转存目标卷未装配"), http.StatusBadRequest},
+		{"filename conflict", fmt.Errorf("%w: a", cloud.ErrFilenameConflict), http.StatusConflict},
+		{"duplicate url", fmt.Errorf("%w: https://example.org/a", cloud.ErrDuplicateURL), http.StatusConflict},
+		{"语义空洞", cloud.ErrNoOutput, http.StatusBadRequest},
+		{"未装配", cloud.ErrVolumeNotAssembled, http.StatusBadRequest},
 		{"unknown", errors.New("boom"), http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

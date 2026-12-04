@@ -185,26 +185,36 @@ func TestDeleteGroupArchive_ParseError(t *testing.T) {
 	}
 }
 
-// TestGroupErrorStatus_RemainingContracts 组创建错误映射的剩余字符串契约：
-// 协议未声明 / secrets 密钥卷属配置或输入错误（400），其余未知错误 500。
+// TestGroupErrorStatus_RemainingContracts 组创建错误映射：**按哨兵判定，不按文案**。
+//
+// 2026-12-03：此函数曾用 `strings.Contains(err.Error(), "协议未声明")` 之类决定 400/409 ——
+// 文案一改（本地化/润色）就静默退化成 500。现在只认哨兵；纯文案错误必须落到 500，
+// 这一条也钉住（防止有人把文案匹配偷偷加回来）。
 func TestGroupErrorStatus_RemainingContracts(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		msg  string
+		name string
+		err  error
 		want int
 	}{
-		{"转存协议未声明", http.StatusBadRequest},
-		{"目标是 secrets 密钥卷，不可转存", http.StatusBadRequest},
-		{"boom", http.StatusInternalServerError},
+		{"协议未声明（哨兵）", cloud.ErrVolumeProtocolUndeclared, http.StatusBadRequest},
+		{"secrets 目标卷（哨兵）", cloud.ErrSecretsVolumeTarget, http.StatusBadRequest},
+		{"无任何产出（哨兵）", cloud.ErrNoOutput, http.StatusBadRequest},
+		{"未装配（哨兵）", cloud.ErrVolumeNotAssembled, http.StatusBadRequest},
+		{"文件名冲突（哨兵）", cloud.ErrFilenameConflict, http.StatusConflict},
+		{"重复 URL（哨兵）", cloud.ErrDuplicateURL, http.StatusConflict},
+		// **文案相似但没有哨兵 ⇒ 必须 500**（钉住「判据不绑文案」）。
+		{"只有文案", errString("转存协议未声明"), http.StatusInternalServerError},
+		{"未知错误", errString("boom"), http.StatusInternalServerError},
 	}
 	for _, c := range cases {
-		if got := groupErrorStatus(errString(c.msg)); got != c.want {
-			t.Errorf("groupErrorStatus(%q) = %d，want %d", c.msg, got, c.want)
+		if got := groupErrorStatus(c.err); got != c.want {
+			t.Errorf("%s: groupErrorStatus(%v) = %d，want %d", c.name, c.err, got, c.want)
 		}
 	}
 }
 
-// errString 是仅承载文案的错误（映射函数按子串判定，不依赖错误类型）。
+// errString 是仅承载文案的错误（用来证明「文案不再参与判定」）。
 type errString string
 
 func (e errString) Error() string { return string(e) }

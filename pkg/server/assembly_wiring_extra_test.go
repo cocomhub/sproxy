@@ -10,6 +10,8 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,23 +80,29 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 	}
 }
 
-// TestSendBackupFSError_MapsRemoteUnreachable 钉住备份目标装配错误映射：远端不可达/拨号失败
-// ⇒ 502（显式暴露），其余 ⇒ 400。
+// TestSendBackupFSError_MapsRemoteUnreachable 钉住备份目标装配错误映射：
+// 远端不可达（本包哨兵 / 网络错误链）⇒ 502（显式暴露），纯文案错误 ⇒ 400。
+//
+// 2026-12-03：判据从「文案含『不可达』/『拨号』」改为**哨兵 + errors.Is**；
+// 因此「文案像但无哨兵」的输入必须落到 400（这一条也钉住，防止文案匹配被加回来）。
 func TestSendBackupFSError_MapsRemoteUnreachable(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{logger: testLogger()}
+	dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
 	for _, tc := range []struct {
-		msg  string
+		name string
+		err  error
 		want int
 	}{
-		{"备份目标卷 \"x\" 远端不可达: dial tcp", http.StatusBadGateway},
-		{"拨号失败", http.StatusBadGateway},
-		{"备份目标卷 \"x\" 不可用", http.StatusBadRequest},
+		{"哨兵（探测失败）", fmt.Errorf("%w: 备份目标卷 \"x\" 探测失败", errBackupTargetUnreachable), http.StatusBadGateway},
+		{"网络错误链", fmt.Errorf("包装: %w", dialErr), http.StatusBadGateway},
+		{"只有文案（无哨兵）", errors.New("备份目标卷 \"x\" 远端不可达: dial tcp"), http.StatusBadRequest},
+		{"普通错误", errors.New("备份目标卷 \"x\" 不可用"), http.StatusBadRequest},
 	} {
 		rec := httptest.NewRecorder()
-		h.sendBackupFSError(rec, errors.New(tc.msg))
+		h.sendBackupFSError(rec, tc.err)
 		if rec.Code != tc.want {
-			t.Fatalf("%q ⇒ %d want %d", tc.msg, rec.Code, tc.want)
+			t.Fatalf("%s ⇒ %d want %d（err=%v）", tc.name, rec.Code, tc.want, tc.err)
 		}
 	}
 }

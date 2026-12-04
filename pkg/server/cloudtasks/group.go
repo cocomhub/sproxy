@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
@@ -112,24 +111,19 @@ func normalizeGroupURLs(urls []cloudfilename.Entry, allowPrivate bool) ([]cloudf
 
 // groupErrorStatus 把组创建错误映射为 HTTP 状态码（与单条/批量路径一致；未知错误 → 500）。
 func groupErrorStatus(err error) int {
-	// 文件名冲突与重复 URL 均属客户端输入错误，映射 409 而非 500
-	if strings.Contains(err.Error(), "filename conflict") ||
-		strings.Contains(err.Error(), "duplicate URL") {
+	// **全部按哨兵判定，不按文案**（2026-12-03）：此前这里是 `strings.Contains(err.Error(),
+	// "语义空洞")` 之类 —— 文案一改（本地化/润色）就静默退化成 500，而且测试会红在错误的地方。
+	switch {
+	case errors.Is(err, cloud.ErrFilenameConflict) || errors.Is(err, cloud.ErrDuplicateURL):
+		// 客户端输入错误 → 409（不是服务端故障）
 		return http.StatusConflict
-	}
-	// 存储不足映射 507（与单条/批量路径一致）
-	if IsStorageFull(err) {
+	case IsStorageFull(err):
 		return http.StatusInsufficientStorage
-	}
-	// 语义空洞（save=false + download_local=false + 无 transfer = 无任何产出）是客户端
-	// 输入错误 → 400（与单条路径一致：单条 CreateTask 语义空洞 fail-closed 也映射 400）。
-	if strings.Contains(err.Error(), "语义空洞") {
-		return http.StatusBadRequest
-	}
-	// 转存目标卷未装配/协议未声明/secrets 卷拒绝是配置/输入错误 → 400。
-	if strings.Contains(err.Error(), "未装配") ||
-		strings.Contains(err.Error(), "协议未声明") ||
-		strings.Contains(err.Error(), "是 secrets 密钥卷") {
+	case errors.Is(err, cloud.ErrNoOutput), // 无任何产出（save=false + 不下载 + 无转存）
+		errors.Is(err, cloud.ErrVolumeNotAssembled),
+		errors.Is(err, cloud.ErrVolumeProtocolUndeclared),
+		errors.Is(err, cloud.ErrSecretsVolumeTarget):
+		// 输入/配置错误 → 400
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError

@@ -32,7 +32,7 @@ import (
 func (m *CloudDownloadManager) CreateTask(method, url, filename string, totalSize int64, owner string, params TaskParams) (*CloudTask, error) {
 	// 真空洞校验：不下载本地 + 不转存 + 不保留 cloud 桶 = 无任何产出 → 拒绝（fail-closed）。
 	if !params.DownloadLocal && params.Transfer == nil && !params.Save {
-		return nil, fmt.Errorf("cloud download: 语义空洞（download_local=false + 无 transfer + save=false 无任何产出）")
+		return nil, fmt.Errorf("%w：download_local=false + 无 transfer + save=false（无任何产出）", ErrNoOutput)
 	}
 	// 前置判断（避免浪费资源下载）：转存目标卷须在创建时已可解析（装配 + 协议声明）。
 	if err := m.checkTransferVolumePreflight(params.Transfer, owner); err != nil {

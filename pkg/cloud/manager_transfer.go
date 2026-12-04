@@ -138,12 +138,12 @@ func (m *CloudDownloadManager) checkTransferVolumePreflight(transfer *TransferSp
 	}
 	tfs, scheme := m.transferFS(transfer.Volume)
 	if tfs == nil {
-		return fmt.Errorf("cloud download: 转存目标卷 %q 未装配（创建即拒，避免浪费下载）", transfer.Volume)
+		return fmt.Errorf("%w: %q（创建即拒，避免浪费下载）", ErrVolumeNotAssembled, transfer.Volume)
 	}
 	// NM6：secrets 卷是密钥管理卷（secret 名禁路径分隔符），非通用转存目标——
 	// 转存 rel 恒含 /，secrets:// 无法解析且写路径绕过 Secrets Manager 校验 → 拒绝。
 	if scheme == "secrets" {
-		return fmt.Errorf("cloud download: 转存目标卷 %q 是 secrets 密钥卷（非转存目标，请用 secretdata/普通卷）", transfer.Volume)
+		return fmt.Errorf("%w: %q（请用 secretdata/普通卷）", ErrSecretsVolumeTarget, transfer.Volume)
 	}
 	// 转存路径**创建期**校验（2026-11-26 实测：`../escape.bin` 创建返回 200，直到转存阶段才失败）：
 	// 路径穿越/绝对路径/非法段在创建时就应 400，避免用户等到下载完成后才发现目标非法（白跑）。

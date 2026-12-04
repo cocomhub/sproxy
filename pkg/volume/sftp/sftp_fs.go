@@ -275,6 +275,7 @@ func (f *SFTPFS) Delete(ctx context.Context, relPath string) error {
 func (f *SFTPFS) MakeDir(ctx context.Context, relPath string) error {
 	err := f.client.Mkdir(f.abs(relPath))
 	if err != nil {
+		// sproxy:errtext-ok — SFTP 服务端返回的是**RFC 4254 状态文本**（无类型化错误），只能按文案判存在性。
 		if osIsNotExist(err) || strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "file exists") {
 			return nil // 已存在（mkdir EEXIST：sftp 报 SSH_FX_FAILURE + already exists）
 		}
@@ -284,6 +285,8 @@ func (f *SFTPFS) MakeDir(ctx context.Context, relPath string) error {
 }
 
 // osIsNotExist 判断错误是否为「不存在」（sftp 包错误经 os 语义包装）。
+//
+// sproxy:errtext-ok — SFTP 只返回 RFC 4254 状态文本，**没有类型化错误**可判。
 func osIsNotExist(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "does not exist")
 }
