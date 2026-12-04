@@ -33,12 +33,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/recovery"
+	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -152,6 +155,26 @@ func (r *closeAtSizeReader) Close() error {
 // 入口；入口内部按池各建 `RecoverManager`（各扫自己的状态库，避免跨池条目被上传到别的
 // 卷），逐个执行并汇总。StatFunc 按条目 `ref.Volume` 解析对应卷视图（同池多卷也能路由）。
 func (w *cacheWiring) cacheRecoverLegacies(views cacheVerifyViews) []recovery.Legacy {
+	managers := w.cacheRecoverManagers(views)
+	if managers == nil {
+		return nil
+	}
+	return []recovery.Legacy{{
+		Kind:    "cache",
+		Recover: func(ctx context.Context) (int, error) { return runCacheRecover(ctx, managers) },
+	}}
+}
+
+// cacheRecoverManagers 构造各池的补传管理器（**唯一构造点**：启动恢复与周期补传共用）。
+//
+// 为什么周期化（2026-12-04 用户裁定）：此前补传**只在进程启动时跑一轮** ⇒ 远端瞬时写失败
+// 后若长期不重启，远端会持续缺数据（本地副本 `awaiting_upload` 占空间且不可淘汰）。
+// `Recover` 本身已幂等、单条有 uploadTimeout、单条失败不中断其余，且 `pendingUploads`
+// 只查 awaiting 条目（无条目时开销极低）⇒ 可安全周期执行。
+//
+// 每次调用**重新快照**池集合（运行期新建/删除池都能被下一轮看到），故返回的 managers
+// 只对当轮有效。
+func (w *cacheWiring) cacheRecoverManagers(views cacheVerifyViews) []*cache.RecoverManager {
 	names, pools, ok := w.recoverPools()
 	if !ok || views == nil {
 		return nil
@@ -166,10 +189,7 @@ func (w *cacheWiring) cacheRecoverLegacies(views cacheVerifyViews) []recovery.Le
 		mgr.SetRemoteHashFunc(hash)
 		managers = append(managers, mgr)
 	}
-	return []recovery.Legacy{{
-		Kind:    "cache",
-		Recover: func(ctx context.Context) (int, error) { return runCacheRecover(ctx, managers) },
-	}}
+	return managers
 }
 
 // recoverPools 快照当前已打开且 wiring 未关闭的池（按名排序，结果确定）。
@@ -349,5 +369,45 @@ func cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
 			return "", err
 		}
 		return hash, nil
+	}
+}
+
+// cacheRecoverInterval 是 `awaiting_upload` 周期补传的间隔（用户裁定 2026-12-04 周期化）。
+//
+// 取值理由：补传的目标是「远端瞬时失败后尽快收敛」，但重传成本高（大文件）；
+// 10 分钟既能在一轮失败后较快重试，又不会对远端造成持续压力。
+// 无 awaiting 条目时每轮只做一次内存查询（`Pool.pendingUploads`），开销可忽略。
+const cacheRecoverInterval = 10 * time.Minute
+
+// registerCacheRecoverTask 注册缓存 `awaiting_upload` 的**周期补传**任务。
+//
+// 与启动恢复（`cacheRecoverLegacies` → `recovery.Legacy`）**共用** `cacheRecoverManagers`，
+// 不存在第二套构造；`Run` 每轮重新快照池集合 ⇒ 运行期新建的池也会被补传。
+func registerCacheRecoverTask(h *Handlers, cachePools *cacheWiring, log *slog.Logger) {
+	if h == nil || cachePools == nil || log == nil {
+		return
+	}
+	if h.scheduler == nil {
+		h.scheduler = scheduler.NewScheduler(log.With("component", "scheduler"))
+	}
+	if regErr := h.scheduler.Register(scheduler.Task{
+		Name:     "cache-recover",
+		Interval: cacheRecoverInterval,
+		Run: func(ctx context.Context) {
+			managers := cachePools.cacheRecoverManagers(cachePools.verifyViewsSnapshot())
+			if len(managers) == 0 {
+				return // 无池/未装配 ⇒ 本轮无事可做
+			}
+			n, err := runCacheRecover(ctx, managers)
+			if err != nil {
+				log.Warn("缓存等待上传条目的周期补传部分失败（条目保留待下轮）", "recovered", n, "error", err.Error())
+				return
+			}
+			if n > 0 {
+				log.Info("缓存等待上传条目已周期补传", "recovered", n)
+			}
+		},
+	}); regErr != nil {
+		log.Error("cache-recover 任务注册失败（补传仍会在下次启动时执行）", "error", regErr.Error())
 	}
 }

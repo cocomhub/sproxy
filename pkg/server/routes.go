@@ -346,6 +346,10 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)
 	legacies = append(legacies, cachePools.cacheRecoverLegacies(cachePools.verifyViewsSnapshot())...)
+	// **周期补传**（2026-12-04 用户裁定）：启动补传只跑一轮，远端瞬时写失败后若长期不重启，
+	// `awaiting_upload` 条目会一直滞留（本地占空间、远端缺数据）。周期任务与启动恢复
+	// **共用** `cacheRecoverManagers`，无第二套构造。
+	registerCacheRecoverTask(h, cachePools, log)
 	if coord := setupRecovery(auditSvc, log, nil, legacies); coord != nil {
 		// **同步**执行：与「云任务构造期恢复」的既有语义一致（恢复完成再对外服务），
 		// 且不留下跨生命周期的后台 goroutine（否则 Close 后仍可能持有存储文件句柄 ✗——
