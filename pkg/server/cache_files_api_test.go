@@ -797,3 +797,41 @@ func TestCacheFSStatAPI_DisabledPoolReturnsConflict(t *testing.T) {
 		t.Fatalf("不存在的池 = %d，want 404", rr2.Code)
 	}
 }
+
+// TestCacheFilesAPI_ExposesUnresolvedReasons 锁定「未解析条目必须给出分类原因」。
+//
+// 生产实测（2026-12-04）：一个 145 条目的池里 43 条 `unresolved`，运维只看到数字，无法判断是
+// 「文件已在远端删除（缓存残留）」还是「meta 读不到（该查卷/权限）」还是「候选超限（该加前缀）」。
+// 聚合内部**已经**算出每条的 `Reason`（`not_found`/`meta_missing`/`too_many_candidates`/`ambiguous`），
+// 但 API 只输出计数 ⇒ 信息被丢弃。
+func TestCacheFilesAPI_ExposesUnresolvedReasons(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheFilesFixture(t)
+	pool := w.pool(cacheWiringTestPool)
+	commitCacheEntry(t, pool, cache.Entry{
+		Volume: testBlobVolume, Path: "s/zz/yy/bad", Size: 1 << 20, State: cache.StateClean,
+	})
+	h := newCacheFilesHandlers(t, w, true)
+
+	rr := doCacheFiles(t, h, string(accesskey.RoleAdmin), "/api/cache/pools/"+cacheWiringTestPool+"/files?limit=50")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("files = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cacheFilesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var found bool
+	for _, f := range resp.Files {
+		if f.Unresolved == 0 {
+			continue
+		}
+		found = true
+		if f.UnresolvedReasons["not_found"] != f.Unresolved {
+			t.Fatalf("原因分布与计数不一致：unresolved=%d reasons=%v", f.Unresolved, f.UnresolvedReasons)
+		}
+	}
+	if !found {
+		t.Fatalf("夹具应产生未解析条目：%+v", resp.Files)
+	}
+}

@@ -42,6 +42,12 @@ type cacheFileView struct {
 	CoverageBP    int    `json:"coverage_bp"`
 	Entries       int    `json:"entries"`
 	Unresolved    int    `json:"unresolved"`
+	// UnresolvedReasons 是未解析条目的**分类原因分布**（`not_found`/`meta_missing`/
+	// `too_many_candidates`/`ambiguous`）。
+	//
+	// 为什么必须给（2026-12-04 生产实测：145 条目里 43 条未解析）：只给数字时运维无法判断是
+	// 「文件已在远端删除（缓存残留，可清）」还是「meta 读不到（查卷/权限）」还是「候选超限（加前缀）」。
+	UnresolvedReasons map[string]int `json:"unresolved_reasons,omitempty"`
 	// SizeLowerBound 表示 size 只是**下界**：无解析器的卷上，只有窗口部分条目时文件真实
 	// 长度未知（满窗只能证明「文件至少到窗口末端」）。此时 coverage_bp 是**高估**，
 	// 调用方应按「≥」解读，不要据此判断缓存是否完整。
@@ -112,7 +118,8 @@ func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 		view := cacheFileView{
 			Volume: a.volume, LogicalVolume: a.logicalVolume, Path: a.path, Size: a.size,
 			Entries: a.entries, Unresolved: len(a.unresolved),
-			SizeLowerBound: a.sizeLowerBound,
+			UnresolvedReasons: countUnresolvedReasons(a.unresolved),
+			SizeLowerBound:    a.sizeLowerBound,
 		}
 		// **并集口径**（与单文件网格一致）：piece 之间可能重叠（整文件条目 + 后续窗口回填），
 		// 直接长度相加会虚高（生产实测列表 337411861 B vs 网格 337408781 B；极端可超文件大小，
@@ -561,4 +568,20 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 		resp.Summary.Bytes += d.Bytes
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
+}
+
+// countUnresolvedReasons 统计未解析条目的原因分布（空原因归入 "unresolved"）。
+func countUnresolvedReasons(items []cacheUnresolvedEntry) map[string]int {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(items))
+	for _, it := range items {
+		reason := it.Reason
+		if reason == "" {
+			reason = "unresolved"
+		}
+		out[reason]++
+	}
+	return out
 }

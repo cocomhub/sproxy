@@ -1976,6 +1976,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
 - `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
+- `unresolved_reasons` 是未解析条目的**原因分布**（`not_found`/`meta_missing`/
+  `too_many_candidates`/`ambiguous`）：只给计数时无法判断是「文件已在远端删除（缓存残留，可清）」、
+  「容器 meta 读不到（查卷时空权限）」还是「同层候选超限（加长 `--prefix`）」；
 - `volumes` 是引用该池的卷名（声明集合 ∪ 已装饰卷，与删除守卫**同一实现**）——
   删除池会因「仍被引用」返回 `409`，列出引用方后「能不能删 / 删了影响谁」一眼可见；
 - `config` 是池的**声明配置回显**（只读，不由 UI 修改）：`default_action`/`watermark`/

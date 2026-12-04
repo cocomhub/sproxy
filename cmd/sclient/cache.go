@@ -43,6 +43,8 @@ type cacheFilesResponse struct {
 		CoverageBP    int    `json:"coverage_bp"`
 		Entries       int    `json:"entries"`
 		Unresolved    int    `json:"unresolved"`
+		// UnresolvedReasons 是未解析条目的原因分布（服务端给出）。
+		UnresolvedReasons map[string]int `json:"unresolved_reasons,omitempty"`
 		// SizeLowerBound 见服务端：`size` 只是**下界**（无解析器卷上只有满窗窗口条目时，
 		// 文件真实长度未知）⇒ 大小与覆盖率都必须按「≥」展示。
 		SizeLowerBound bool `json:"size_lower_bound,omitempty"`
@@ -162,12 +164,16 @@ func writeCacheFiles(ios cli.IOStreams, resp cacheFilesResponse) {
 		return
 	}
 	aggregated, unresolved := 0, 0
+	reasons := map[string]int{}
 	rows := make([]string, 0, len(resp.Files))
 	for _, f := range resp.Files {
 		if f.LogicalVolume != "" && f.LogicalVolume != f.Volume {
 			aggregated++
 		}
 		unresolved += f.Unresolved
+		for r, n := range f.UnresolvedReasons {
+			reasons[r] += n
+		}
 		// **下界标注**：无解析器卷上只有满窗窗口条目时，服务端只能推出「文件至少多大」
 		// （满窗证明不了更长的部分）⇒ 大小与覆盖率都是下界，必须显示 `≥`；否则运维会把
 		// 「≥50%」误读成「精确 50%」，据此判断缓存是否完整。
@@ -194,7 +200,9 @@ func writeCacheFiles(ios cli.IOStreams, resp cacheFilesResponse) {
 		ios.WriteOutLine("已聚合到原始文件：%d / %d 行（解析器生效）", aggregated, len(resp.Files))
 	}
 	if unresolved > 0 {
-		ios.WriteWarnLine("提示：有 %d 条物理条目无法解析到原始文件（UI 标 unknown，原因见 /file 端点）", unresolved)
+		ios.WriteWarnLine("提示：有 %d 条物理条目无法解析到原始文件（原因：%s）",
+			unresolved, formatUnresolvedReasons(reasons))
+		ios.WriteOutLine("  %s", unresolvedReasonHint(reasons))
 	}
 }
 
@@ -204,4 +212,44 @@ func orDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+// formatUnresolvedReasons 把原因分布渲染成 `not_found=43`（按原因名排序，结果确定）。
+func formatUnresolvedReasons(reasons map[string]int) string {
+	if len(reasons) == 0 {
+		return "未知"
+	}
+	keys := make([]string, 0, len(reasons))
+	for k := range reasons {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, reasons[k]))
+	}
+	return strings.Join(parts, " ")
+}
+
+// unresolvedReasonHint 按原因给出**可操作的下一步**（否则数字仍然无用）。
+//
+// 判读口径（与服务端 `BlobResolveError.Reason` 一一对应）：
+//   - not_found：索引里没有任何文件的 chunk 名等于该 blob ⇒ 文件很可能已在远端删除（缓存残留），
+//     或该 blob 是更早布局的历史遗留 ⇒ 可 `cache purge --path <前缀>` 清理；
+//   - meta_missing：候选文件的 meta 读不到（容器 meta 缺失/无法解密）⇒ 先查该卷能否正常读；
+//   - too_many_candidates：同层候选 > 64 ⇒ 加更长的 `--prefix` 缩小范围；
+//   - ambiguous：同名 chunk 出现在多个文件 ⇒ 需要人工确认。
+func unresolvedReasonHint(reasons map[string]int) string {
+	switch {
+	case reasons["too_many_candidates"] > 0:
+		return "下一步：用更长的 --prefix 缩小范围后重查（同层候选超过上限）。"
+	case reasons["meta_missing"] > 0:
+		return "下一步：该卷的容器 meta 读不到，先确认卷可正常 list/read（容器 meta 缺失或无法解密）。"
+	case reasons["ambiguous"] > 0:
+		return "下一步：同名 chunk 命中多个文件，需人工确认归属（检查是否有重复上传）。"
+	case reasons["not_found"] > 0:
+		return "下一步：文件很可能已在远端删除（缓存残留）或属更早布局；确认后可 `cache purge <volume> --path <前缀> --yes` 清理。"
+	default:
+		return ""
+	}
 }
