@@ -367,7 +367,7 @@ func DialE2EHandshake(ctx context.Context, outer net.Conn, opts EndToEndOptions)
 		if r.err != nil {
 			return nil, fmt.Errorf("endtoend: ECDH 握手失败: %w", r.err)
 		}
-		sc, cerr := newE2EStreamConn(outer, r.key)
+		sc, cerr := newE2EStreamConn(outer, r.key, true)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -474,7 +474,7 @@ func e2eHandshake(ctx context.Context, outer net.Conn, opts EndToEndOptions, sta
 		if r.err != nil {
 			return nil, fmt.Errorf("endtoend: ECDH 握手失败: %w", r.err)
 		}
-		return newE2EStreamConn(outer, r.key)
+		return newE2EStreamConn(outer, r.key, isClient)
 	case <-hctx.Done():
 		_ = outer.Close() // 解除握手 goroutine 的 ReadFull 阻塞
 		return nil, fmt.Errorf("endtoend: ECDH 握手超时/取消: %w", hctx.Err())
@@ -548,12 +548,18 @@ type e2eStreamConn struct {
 	writeMu sync.Mutex
 }
 
-func newE2EStreamConn(outer net.Conn, sessionKey []byte) (*e2eStreamConn, error) {
-	enc, err := tunnel.NewStreamEncryptor(sessionKey, tunnel.DefaultChunkSize)
+func newE2EStreamConn(outer net.Conn, sessionKey []byte, dialer bool) (*e2eStreamConn, error) {
+	// v2 流帧绑定：拨号侧写 c2s / 读 s2c；接受侧相反。方向子密钥 + 单调序号
+	// 使不可信中继 X 无法重放/乱序/反射密文块（v1 无此保证）。
+	encDir, decDir := tunnel.DirServerToClient, tunnel.DirClientToServer
+	if dialer {
+		encDir, decDir = tunnel.DirClientToServer, tunnel.DirServerToClient
+	}
+	enc, err := tunnel.NewBoundStreamEncryptor(sessionKey, tunnel.DefaultChunkSize, encDir)
 	if err != nil {
 		return nil, fmt.Errorf("endtoend: 创建加密器失败: %w", err)
 	}
-	dec, err := tunnel.NewStreamDecryptor(sessionKey, tunnel.DefaultChunkSize+64)
+	dec, err := tunnel.NewBoundStreamDecryptor(sessionKey, tunnel.DefaultChunkSize+64, decDir)
 	if err != nil {
 		return nil, fmt.Errorf("endtoend: 创建解密器失败: %w", err)
 	}

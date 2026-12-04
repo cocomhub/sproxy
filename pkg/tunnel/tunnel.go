@@ -77,6 +77,17 @@ const (
 	// AADStream 是流式 body 加密使用的 AAD 上下文标签。
 	// 将密文绑定到"隧道流式 body"这一特定上下文，防止密文被重放到其他上下文（如 metadata 帧）。
 	AADStream = "tunnel:stream:v1"
+
+	// TunnelProtoV2 是流帧绑定协议的版本号（v2）：方向子密钥 + 单调块序号入 AAD。
+	//
+	// 语义：
+	//   - Request.V 是客户端体帧版本（1/缺省 = v1；2 = 绑定式）；
+	//   - Response.V 是服务端支持的最大版本（能力广告，恒为 2）；
+	//   - 响应体帧版本与**请求体版本**一致（服务端按客户端所请求的版本回应）。
+	//
+	// 兼容：旧服务端忽略未知的 "v" 字段 ⇒ 固定 v1；新客户端首请求走 v1，
+	// 看到 Response.V=2 后对后续请求升级 v2（无需额外握手 / 额外 RTT）。
+	TunnelProtoV2 = 2
 )
 
 // ErrMetadataTooLarge 表示 metadata 帧长度超过 MaxMetadataBytes。
@@ -93,6 +104,9 @@ type Request struct {
 	Headers map[string]string `json:"headers"`
 	IAT     int64             `json:"iat,omitempty"` // 签发时间（Unix 秒），用于重放保护
 	JTI     string            `json:"jti,omitempty"` // 请求唯一 ID（hex 16 字节），用于重放保护
+	// V 是请求体流帧版本（1/缺省 = v1；TunnelProtoV2 = 绑定式）。
+	// 旧服务端忽略本字段 ⇒ 固定 v1（新客户端兼容回落）。
+	V int `json:"v,omitempty"`
 }
 
 // Response 表示加密隧道响应，包含目标服务器返回的 HTTP 响应信息。
@@ -101,6 +115,9 @@ type Response struct {
 	Status        int         `json:"status"`
 	Headers       http.Header `json:"headers"`
 	ContentLength int64       `json:"content_length"`
+	// V 是服务端支持的最大流帧版本（能力广告，新服务端恒为 TunnelProtoV2）。
+	// 旧客户端忽略本字段；新客户端据此对**后续请求**升级，当前响应体按请求的 V 解。
+	V int `json:"v,omitempty"`
 }
 
 // ParseKey 将十六进制字符串解析为 32 字节的 AES-256 密钥。

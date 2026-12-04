@@ -44,6 +44,33 @@ SPDX-License-Identifier: Apache-2.0
 - nonce 排列：拼接在密文前（`nonce || ciphertext || tag`），由 `Decrypt` 自动提取
 - 同一明文每次加密的密文不同（nonce 随机），且 GCM 提供完整性验证（tag 校验失败 → `Decrypt` 报错）
 
+### 流帧版本 v2（绑定式）
+
+v1 每块独立随机 nonce + 固定 AAD，块与块之间**无序号绑定**：单个块被重放或与相邻块
+交换时，每块的 GCM 校验仍然通过（无法发现）；上下行共用同一密钥也允许密文反射。
+
+v2 保持帧格式不变（仍是 `[4B len][nonce|ct|tag]`），只改密码学语义：
+
+- **方向子密钥**：`HKDF(baseKey, "sproxy-tunnel-dir-v2-{c2s|s2c}")`——上下行密钥不同；
+- **单调块序号**：`AAD = baseAAD || direction || seq(8B BE)`——重放/乱序使序号不匹配，
+  GCM 认证失败；方向不同也解不开（防反射）。
+
+协商（零额外 RTT）：
+
+| 字段 | 语义 |
+|---|---|
+| `Request.v` | 客户端请求体帧版本（缺省/1 = v1，`2` = v2） |
+| `Response.v` | 服务端支持的最大版本（新服务端恒为 `2`，能力广告） |
+
+- 新客户端**首请求走 v1**（旧服务端可互通），看到 `Response.v >= 2` 后对后续请求升级；
+- 响应体版本与**请求体版本**一致（服务端按客户端请求的版本回应）；
+- 请求 `v` 高于服务端支持 → 400（不静默降级）；
+- 旧客户端（不带 `v`）访问新服务端：请求/响应均走 v1，忽略 `Response.v`（零回归）。
+
+> raw E2E 字节流形态（`DialE2EStream` / `ServeE2EStream`）没有 metadata 协商通道，
+> 本版固定 v2 ⇒ **两端需同版本**；mux 形态 E2E（`DialE2E` / `ServeE2EListener`）走
+> `Tunnel` 的 metadata 协商，与旧对端兼容。
+
 ## 两种路由模式
 
 `pkg/tunnel.NewLocalHandler` 是 `POST /tunnel` 的唯一构造入口，按**请求 URL** 决定
@@ -144,7 +171,8 @@ mesh 多跳（`via-node` / `via-direct`）的数据面端到端加密**与 Sprox
 ## 安全性要点
 
 - **完整性**：GCM tag 保证密文不被篡改，单字节翻转即触发 `Decrypt` 失败；伪造的 metadata
-  长度超过 `MaxMetadataBytes` 直接 400（防远程 OOM）。
+  长度超过 `MaxMetadataBytes` 直接 400（防远程 OOM）。v2 额外把**方向 + 单调块序号**
+  绑定进 AAD：重放/乱序/反射密文块都会认证失败（v1 无此保证，仅用于兼容旧对端）。
 - **抗重放（请求级）**：`Request` metadata 携带 `iat`（Unix 秒）与 `jti`（16 字节随机 hex），
   服务端 `ReplayProtector` 校验 ±5 分钟窗口 + jti 去重（上限 10 万条，按窗口清理），
   重复/过期请求返回 425 Too Early；因此重放整条 `POST /tunnel` 请求会被拒绝。
