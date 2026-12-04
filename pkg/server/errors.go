@@ -64,8 +64,12 @@ const (
 	msgNonceMissing         = "nonce 池未装配"
 	msgAdminLoopbackOnly    = "首个 admin 注册仅限回环"
 	msgStorageQuotaExceeded = "存储配额不足"
-	msgVolumeNotAllowed     = "卷不可用或无权访问"
-	msgMoveFileFailed       = "移动文件失败"
-	msgVersionFileMissing   = "版本文件不存在"
-	msgVersionFileMissingPF = "版本文件不存在: "
+	// msgVolumeCapacityExceeded 是**卷级**容量不足（区别于 owner 全局配额）。
+	// 部署实测（2026-12-04）：卷 vol_capacity=1KiB 上传 2KB 回「存储配额不足」——
+	// 与 owner 配额满同文案，用户不知道是该清理该卷还是整个账号。
+	msgVolumeCapacityExceeded = "卷 %q 容量不足"
+	msgVolumeNotAllowed       = "卷不可用或无权访问"
+	msgMoveFileFailed         = "移动文件失败"
+	msgVersionFileMissing     = "版本文件不存在"
+	msgVersionFileMissingPF   = "版本文件不存在: "
 )

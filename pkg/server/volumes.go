@@ -690,7 +690,8 @@ func (h *Handlers) reserveVolumePool(ctx context.Context, route *volumeRoute, vo
 		if route.scopeRes != nil {
 			route.scopeRes.Release()
 		}
-		return newRouteError(routeErrVolFull, http.StatusInsufficientStorage, msgStorageQuotaExceeded, err)
+		return newRouteError(routeErrVolFull, http.StatusInsufficientStorage,
+			fmt.Sprintf(msgVolumeCapacityExceeded, volName), err)
 	}
 	if external != nil {
 		// 外部卷：卷级容量由 FS 层 CapacityFS 权威记账（本次仅探测用于路由/快速失败，立即释放防

@@ -108,6 +108,11 @@ func (s *Service) mkdirLocalWithCharge(ctx context.Context, owner, rel, remotePa
 		if errors.Is(mkErr, storage.ErrSealed) {
 			return &HTTPError{Status: http.StatusConflict, Message: "该路径由封装卷管理，禁止直接写入"}
 		}
+		// 权限拒绝 / 只读文件系统：仍是 500（服务端存储配置），但**必须点明原因类别**——
+		// 部署实测（2026-12-04）只读卷上 mkdir 只回「创建目录失败」，运维无从下手。
+		if IsTargetUnwritable(mkErr) {
+			return &HTTPError{Status: http.StatusInternalServerError, Message: "目标不可写（权限拒绝或只读文件系统）"}
+		}
 		if fi, serr := root.Lstat(rel); serr == nil && !fi.IsDir() {
 			return &HTTPError{Status: http.StatusConflict, Message: "目标路径已被同名文件占用"}
 		}

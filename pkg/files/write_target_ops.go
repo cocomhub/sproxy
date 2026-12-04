@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/iocopy"
@@ -482,7 +484,33 @@ func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath strin
 	if IsBackendUnreachable(wErr) {
 		return &HTTPError{Status: http.StatusBadGateway, Message: "外部存储不可达（连接失败或超时）"}
 	}
+	// **目标不可写（权限拒绝 / 只读文件系统）单独成类**：部署实测（2026-12-04）把卷目录
+	// 设为只读后上传返回 `500 保存文件失败` —— 运维无法判断是「盘满」「盘坏」还是「权限/只读」。
+	// 仍是 500（这是**服务端**存储配置问题，不是客户端做错），但必须点明原因类别。
+	if IsTargetUnwritable(wErr) {
+		return &HTTPError{Status: http.StatusInternalServerError, Message: "目标不可写（权限拒绝或只读文件系统）"}
+	}
 	return &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
+}
+
+// IsTargetUnwritable 判断错误链是否属于「目标不可写」（权限拒绝 / 只读文件系统）。
+//
+// 判据用**错误链**（`fs.ErrPermission` / `EACCES` / `EPERM` / `EROFS`），不是文案。
+// 与 `IsBackendUnreachable` 分开：一个是「连不上」（502，可重试），一个是「连上了但不让写」
+// （500，服务端存储配置问题，重试同样失败）。
+func IsTargetUnwritable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	for _, target := range []error{syscall.EACCES, syscall.EPERM, syscall.EROFS} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsBackendUnreachable 判断错误链是否属于「后端连不上/超时」（而非本地 IO 或校验失败）。
