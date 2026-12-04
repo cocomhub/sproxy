@@ -208,6 +208,18 @@
     return parts.join(' · ');
   }
 
+  /**
+   * 未解析原因文案：`not_found=43`（按名排序；空/未知 ⇒ 空串，不占位）。
+   *
+   * 与服务端 `unresolved_reasons`、CLI `formatUnresolvedReasons` 同口径。
+   */
+  function formatUnresolvedReasons(reasons) {
+    if (!reasons || typeof reasons !== 'object') { return ''; }
+    var keys = Object.keys(reasons).sort();
+    if (keys.length === 0) { return ''; }
+    return keys.map(function (k) { return k + '=' + num(reasons[k]); }).join(' ');
+  }
+
   /** 单盘用量文案：`#0 · 3.0 KiB / 4.0 KiB · /cache/a`（不可用显式标注）。 */
   function formatStorageText(s) {
     var st = s || {};
@@ -464,6 +476,7 @@
     formatCacheHitRate: formatCacheHitRate,
     formatPoolOps: formatPoolOps,
     formatPoolVolumes: formatPoolVolumes,
+    formatUnresolvedReasons: formatUnresolvedReasons,
     applyCanManage: applyCanManage,
     renderDisabledPools: renderDisabledPools,
     normalizePoolConfig: normalizePoolConfig,
@@ -1176,7 +1189,20 @@
       tr.appendChild(n);
       var u = document.createElement('td'); u.className = 'r num';
       u.textContent = String(f.unresolved || 0);
-      if (num(f.unresolved) > 0) { u.style.color = '#d29922'; }
+      if (num(f.unresolved) > 0) {
+        u.style.color = '#d29922';
+        // 原因分布：只给数字时运维无法判断是「文件已删（可清）」还是「meta 读不到（查卷）」。
+        // 27 字符空间有限 ⇒ 主格只放数字，原因作为 title + 小字（可读不占列宽）。
+        var reasons = formatUnresolvedReasons(f.unresolved_reasons);
+        if (reasons) {
+          u.title = reasons;
+          var hint = document.createElement('div');
+          hint.className = 'muted';
+          hint.style.fontSize = '10px';
+          hint.textContent = reasons;
+          u.appendChild(hint);
+        }
+      }
       tr.appendChild(u);
       tr.addEventListener('click', function () { openFileGrid(f); });
       tbody.appendChild(tr);
@@ -1310,6 +1336,7 @@
     module.exports.formatCacheHitRate = formatCacheHitRate;
     module.exports.formatPoolOps = formatPoolOps;
     module.exports.formatPoolVolumes = formatPoolVolumes;
+    module.exports.formatUnresolvedReasons = formatUnresolvedReasons;
     module.exports.applyCanManage = applyCanManage;
     module.exports.renderDisabledPools = renderDisabledPools;
     module.exports.normalizePoolConfig = normalizePoolConfig;
