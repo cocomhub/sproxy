@@ -497,6 +497,8 @@ type cacheFSStatSummary struct {
 	Dirs            int `json:"dirs"`
 	EmptyDirs       int `json:"empty_dirs"`
 	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
+	// MissingFiles 是「账本有条目但盘上没有文件」的数量（缓存文件被外部删除/盘部分损坏）。
+	MissingFiles int `json:"missing_files"`
 	// PrunedDirs 是本进程**累计**自动清理的空目录数（删除即检查的观测证据）。
 	PrunedDirs   int64 `json:"pruned_dirs"`
 	StagingFiles int   `json:"staging_files"`
@@ -542,6 +544,7 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 		resp.Summary.AnchorEmptyDirs += d.AnchorEmptyDirs
 		resp.Summary.StagingFiles += d.StagingFiles
 		resp.Summary.OrphanFiles += d.OrphanFiles
+		resp.Summary.MissingFiles += d.MissingFiles
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
 }

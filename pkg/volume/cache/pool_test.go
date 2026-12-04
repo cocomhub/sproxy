@@ -1258,3 +1258,44 @@ func TestPool_DeleteAutomaticallyPrunesDirsAndCounts(t *testing.T) {
 		}
 	}
 }
+
+// TestPool_FSStatReportsMissingFiles 锁定「账本有条目但盘上没有文件」被正确报出。
+//
+// 缺陷面：`OrphanFiles` 定义为 `Files - Entries`，账本多于盘上时是**负数**；CLI 只有
+// 「盘上比状态库多 N 个」一条分支 ⇒ 输出「盘上比状态库多 -2 个普通文件」。这个场景恰恰是
+// **缓存文件被外部删掉/盘部分损坏**（读会 miss 回源自愈，但值得显式报出），文案却是反的。
+func TestPool_FSStatReportsMissingFiles(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	// 只登记记录、不落物理文件 ⇒ entries=2 / files=0。
+	commitCacheEntryForTest(t, p, "v", "v/a")
+	commitCacheEntryForTest(t, p, "v", "v/b")
+	stats, err := p.FSStat(t.Context())
+	if err != nil {
+		t.Fatalf("FSStat: %v", err)
+	}
+	if len(stats) != 1 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	st := stats[0]
+	if st.Entries != 2 || st.Files != 0 {
+		t.Fatalf("夹具形态 = entries %d / files %d，want 2/0", st.Entries, st.Files)
+	}
+	if st.MissingFiles != 2 {
+		t.Fatalf("missing_files = %d，want 2（账本有、盘上无）", st.MissingFiles)
+	}
+	if st.OrphanFiles != 0 {
+		t.Fatalf("orphan_files = %d，want 0（不得为负数）", st.OrphanFiles)
+	}
+}
+
+// commitCacheEntryForTest 只写状态库、不落物理文件（用于造「账本有、盘上无」）。
+func commitCacheEntryForTest(t *testing.T, p *cache.Pool, volume, path string) {
+	t.Helper()
+	if err := p.Commit(cache.Entry{
+		Volume: volume, Path: path, Owner: volume, Size: 4,
+		State: cache.StateClean, AccessAt: 1,
+	}); err != nil {
+		t.Fatalf("Commit %s/%s: %v", volume, path, err)
+	}
+}

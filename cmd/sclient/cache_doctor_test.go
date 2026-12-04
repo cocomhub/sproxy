@@ -109,3 +109,23 @@ func TestRenderCacheDoctor_WalkErrorsDowngradeConclusion(t *testing.T) {
 		t.Fatal("无 walk_errors 时应仍报干净")
 	}
 }
+
+// TestRenderCacheDoctor_MissingFilesConclusion 锁定「账本多于盘上」的文案。
+//
+// 缺陷面：账本 2 条、盘上 0 个文件时，旧输出是「盘上比状态库多 -2 个普通文件」—— 与事实相反。
+// 这个场景恰是缓存文件被外部删除/盘部分损坏。
+func TestRenderCacheDoctor_MissingFilesConclusion(t *testing.T) {
+	t.Parallel()
+	resp := cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
+		Entries: 2, Files: 0, MissingFiles: 2,
+	}}
+	got := strings.Join(renderCacheDoctor(resp), "\n")
+	if strings.Contains(got, "多 -") {
+		t.Fatalf("不得输出负数「多 -N」文案：\n%s", got)
+	}
+	for _, want := range []string{"比**账本少** 2 个", "miss 回源并自愈"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("结论缺少 %q：\n%s", want, got)
+		}
+	}
+}

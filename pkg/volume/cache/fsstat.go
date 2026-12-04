@@ -46,12 +46,19 @@ type FSStat struct {
 	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
 	// StagingFiles 是 `.sproxy-staging/` 下残留的中间文件数（正常应接近 0：上传结束即删）。
 	StagingFiles int `json:"staging_files"`
-	// OrphanFiles 是「盘上文件数 - 状态库条目数」（负数表示状态库记录了盘上没有的文件）。
+	// OrphanFiles 是「盘上多出来的普通文件数」（`max(0, Files-Entries)`，**不为负**）。
 	//
 	// 判读（**不要当精确值**）：一个条目对应一个物理文件，但盘上还可能有未登记的历史遗留
 	// （旧布局迁移失败、重建跳过的非法名）。非 0 时结合 `cache entries` 与重建日志
 	// （`skipped_unparsed` / `skipped_invalid`）判断，而不是据此自动删除。
 	OrphanFiles int `json:"orphan_files"`
+	// MissingFiles 是「账本有条目但盘上没有对应文件」的数量（`max(0, Entries-Files)`）。
+	//
+	// 为什么与 OrphanFiles 分开（2026-12-04）：旧实现只有一个有符号差值，账本多于盘上时
+	// `orphan_files` 为**负数**，而 CLI 只有「盘上比状态库多 N 个」一条分支 ⇒ 输出
+	// 「多 -2 个普通文件」（文案与事实相反）。这个场景恰是**缓存文件被外部删除/盘部分损坏**，
+	// 读会 miss 回源自愈，但运维需要看见它。
+	MissingFiles int `json:"missing_files"`
 	// Walk errors 是本盘遍历中跳过的子树数（权限/IO）：>0 表示统计不完整，结论需谨慎。
 	WalkErrors int `json:"walk_errors"`
 }
@@ -104,7 +111,11 @@ func (p *Pool) FSStat(ctx context.Context) ([]FSStat, error) {
 			// 只有盘根不可读才算硬错误；子目录问题已在内部计 walkErrors。
 			return out, fmt.Errorf("cache: 统计存储盘 %d: %w", idx, err)
 		}
-		st.OrphanFiles = st.Files - st.Entries
+		if diff := st.Files - st.Entries; diff > 0 {
+			st.OrphanFiles = diff
+		} else {
+			st.MissingFiles = -diff
+		}
 		out = append(out, st)
 	}
 	return out, nil
