@@ -248,6 +248,18 @@ func (s *SecretdataFS) beginWrite(expected int64) (int64, int64, func(), error) 
 	return sv, newVer, func() { s.endWrite() }, nil
 }
 
+// beginInflightWrite 登记「在途写」但不做版本 CAS —— 供**锁外做多步 I/O 的非写路径**使用
+// （如 CopyFile：它要上传分块/meta 但不推进卷版本、也不分配 newVer）。
+//
+// 为什么要单独登记（2026-12-04 反向审计）：`pruneEmptyDirsLocked` 只保证「删除那一刻目录为空」，
+// 判据是 `s.index`/`s.dirs`。锁外上传期间的容器在索引里**还没有条目** ⇒ 会被并发删除当成空目录
+// 回收，随后提交出「条目存在但 blob 不在」的幽灵条目。`writesInFlight > 0` 时删除/GC 一律不回收。
+func (s *SecretdataFS) beginInflightWrite() {
+	s.mu.Lock()
+	s.writesInFlight++
+	s.mu.Unlock()
+}
+
 // writeFileStream 流式写路径（可 seek 源）：逐块加密 + 流式哈希 + **块级交错上传**，内存峰值
 // O(单块上限)、本地临时峰值 O(1 块)。与 writeFileEncrypted 同构（临时目录 → 加密 → 上传 →
 // commit），差别在：
