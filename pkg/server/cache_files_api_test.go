@@ -767,3 +767,33 @@ func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
 		t.Fatalf("非 admin 应 403，实际 %d", rr.Code)
 	}
 }
+
+// TestCacheFSStatAPI_DisabledPoolReturnsConflict 锁定「禁用池」不被报成「不存在」。
+//
+// 缺陷面：`cachePoolByName` 只查运行时实例 ⇒ 装配失败的池返回 404「缓存池不存在或未装配」，
+// 与 `GET /api/cache/pools` 的 `disabled[]`（明明列出了该池与原因）**自相矛盾**；运维会以为
+// 「池名写错了」，而不是「盘被占用/重建失败」。
+func TestCacheFSStatAPI_DisabledPoolReturnsConflict(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	w.markPoolDisabled("broken", "启动重建失败：状态库损坏")
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.cacheFSStatHandler)
+	mux.ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/broken/fs-stat", ""))
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("禁用池 = %d，want 409 body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "状态库损坏") {
+		t.Fatalf("409 应带禁用原因：%s", rr.Body.String())
+	}
+	// 真不存在的池仍是 404（不放大成 409）。
+	rr2 := httptest.NewRecorder()
+	mux.ServeHTTP(rr2, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
+		"/api/cache/pools/nope/fs-stat", ""))
+	if rr2.Code != http.StatusNotFound {
+		t.Fatalf("不存在的池 = %d，want 404", rr2.Code)
+	}
+}

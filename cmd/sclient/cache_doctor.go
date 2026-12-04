@@ -41,9 +41,12 @@ type cacheDoctorDisk struct {
 
 // cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
 type cacheDoctorResp struct {
-	Pool    string            `json:"pool"`
-	Disks   []cacheDoctorDisk `json:"disks"`
-	Summary cacheDoctorDisk   `json:"summary"`
+	Pool string `json:"pool"`
+	// Disabled/Reason 在池被禁用（配置存在但装配失败）时由服务端 409 响应带回。
+	Disabled bool              `json:"disabled"`
+	Reason   string            `json:"reason"`
+	Disks    []cacheDoctorDisk `json:"disks"`
+	Summary  cacheDoctorDisk   `json:"summary"`
 }
 
 func newCmdCacheDoctor(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
@@ -72,6 +75,11 @@ func newCmdCacheDoctor(factory clientfactory.Factory, ios cli.IOStreams) *cobra.
 			path := fmt.Sprintf("/api/cache/pools/%s/fs-stat", args[0])
 			var resp cacheDoctorResp
 			if derr := svc.DoJSON(cmd.Context(), "GET", path, nil, &resp); derr != nil {
+				// 409 = 池已禁用（配置存在但装配失败）：直接给出原因，别让人以为「池名写错」。
+				if resp.Disabled {
+					ios.WriteErrLine("该缓存池已禁用（配置存在但装配失败）：%s", resp.Reason)
+					return derr
+				}
 				ios.WriteErrLine("缓存盘自检失败: %v", derr)
 				return derr
 			}

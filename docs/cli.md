@@ -496,6 +496,9 @@ sclient cache pool-create big --path /data/c1 --path /data/c2 --max-mib 0   # �
 sclient cache pool-delete mydisk-cipher --yes
 ```
 
+建池成功后会输出可直接粘贴的 YAML 片段（`volumes[].extra.cache.pool`）—— 池是**静态声明**，
+卷要**重启**才生效；Web UI 的卷详情只能开关缓存，**不能改池**。
+
 判读要点：
 - `persisted=ui` ⇒ 由 CLI/Web UI 创建，**重启自动恢复**，可经 `pool-delete` 删除；
 - `persisted=yaml` ⇒ 配置文件 `cache_pools` 声明，只能改配置文件（API/CLI 删除会被 403 拒绝）；

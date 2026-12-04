@@ -303,7 +303,9 @@ func newCmdCachePoolCreate(factory clientfactory.Factory, ios cli.IOStreams) *co
 			}
 			ios.WriteOutLine("已创建缓存池 %s（立即生效；已持久化到 %s，重启后自动恢复）",
 				resp.Name, resp.Overlay)
-			ios.WriteOutLine("下一步：在卷的 extra.cache.pool 指向该池，或用 Web UI 的卷设置启用缓存")
+			for _, line := range renderPoolCreateNextStep(resp.Name) {
+				ios.WriteOutLine("%s", line)
+			}
 			return nil
 		},
 	}
@@ -460,4 +462,21 @@ func newCmdCachePoolDelete(factory clientfactory.Factory, ios cli.IOStreams) *co
 	cmd.Flags().BoolVar(&yes, "yes", false, "确认删除（必须显式给出）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
 	return cmd
+}
+
+// renderPoolCreateNextStep 返回建池后的「下一步」提示（纯函数，便于单测）。
+//
+// 为什么必须给出 YAML 片段（2026-12-04）：旧提示说「或用 Web UI 的卷设置启用缓存」—— 但卷设置
+// 只能**开关**缓存，不能选/换池（运行期覆盖只有 `enabled`；池是 `extra.cache.pool` 静态声明）。
+// 照提示去 UI 的运维会找不到入口，最后仍要改配置文件重启。
+func renderPoolCreateNextStep(poolName string) []string {
+	return []string{
+		"下一步（卷要**重启**才生效：池是 extra.cache.pool 静态声明）：",
+		"  volumes:",
+		"    - name: <目标卷名>",
+		"      extra:",
+		"        cache:",
+		"          pool: " + poolName,
+		"说明：Web UI 的卷详情只能开关缓存，**不能改池**；改池请改上面的 YAML 后重启。",
+	}
 }
