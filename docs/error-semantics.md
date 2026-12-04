@@ -131,3 +131,9 @@ SPDX-License-Identifier: Apache-2.0
 | 封印区间写路径 500 | owner 限定封装卷 + 写 `sealed/…`（#1651） |
 | 卷容量与 owner 配额同文案；只读卷回 generic 500 | `vol_capacity: 1KiB` / Windows deny-Write 卷目录（#1658） |
 | 抽样读失败一律 404「文件不存在」 | `== ErrNotTextFile` 审计（#1654） |
+
+## 9. 相关文档
+
+- **成功面**（HTTP 200 到底发生了什么、`outcome` 枚举与数量口径）：
+  [success-contracts.md](./success-contracts.md)
+- 并发与清理类不变量：[concurrency-invariants.md](./concurrency-invariants.md)
