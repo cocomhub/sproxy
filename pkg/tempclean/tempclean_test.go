@@ -32,8 +32,12 @@ func TestCleanupStale_FixedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := time.Now().Add(-DefaultMaxAge - time.Hour)
-	if err := os.Chtimes(oldDir, stale, stale); err != nil {
-		t.Fatal(err)
+	// 目录**与其中的文件**都必须超龄：活跃判定看子树最新 mtime（长任务的文件写在深层，
+	// 顶层目录只在新建子目录时刷新）。
+	for _, p := range []string{oldDir, filepath.Join(oldDir, "chunk")} {
+		if err := os.Chtimes(p, stale, stale); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	rep := CleanupStale(DefaultMaxAge)
