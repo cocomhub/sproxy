@@ -33,12 +33,10 @@ func ClassifyError(err error) string {
 		return ErrClassNetwork
 	}
 	// 连接类：net.OpError 覆盖 dial/read/write 的绝大多数瞬时故障；DNS 也算。
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
 		return ErrClassNetwork
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return ErrClassNetwork
 	}
 	// 网络栈的常见 errno（部分实现只包 syscall.Errno，不包 net.OpError）。
