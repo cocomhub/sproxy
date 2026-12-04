@@ -12,10 +12,12 @@ package secretdata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -215,7 +217,39 @@ func (s *SecretdataFS) BlockletMode(ctx context.Context, rel string) (string, er
 // 目标卷 meta；D-MAJOR-2 修复：secretdata 走 Provider 短路不包装饰器，须自带该能力）。
 // 实现：锁内克隆当前 shardseal.Meta → 合并 extra → 重新加密写新 blob（metaName 由
 // blob 内容派生，Extra 变更后换名）→ 更新索引 metaName/meta → 锁外删旧 blob。
+// metaUpdateRetryLimit 是「并发冲突」的重试上限：并发打标同一文件时后到者会因条目已被
+// 改写而冲突——merge 模式下把**同一份 extra** 重新合并到**最新** meta 是安全且幂等的
+// （不会丢他人的键），因此按有界重试处理，而不是把冲突抛给调用方（那会变成 500）。
+const metaUpdateRetryLimit = 24
+
+// ErrMetaUpdateConflict 表示更新 meta 时条目被并发改写（内部重试耗尽后仍冲突）。
+var ErrMetaUpdateConflict = errors.New("secretdata: 更新 meta 并发冲突（条目已被改写）")
+
+// UpdateMetaExtra 更新已落盘 meta 的 Extra（有界重试版入口，见 metaUpdateRetryLimit）。
 func (s *SecretdataFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
+	var lastErr error
+	for attempt := range metaUpdateRetryLimit {
+		err := s.updateMetaExtraOnce(ctx, rel, extra)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrMetaUpdateConflict) {
+			return err
+		}
+		lastErr = err
+		// 指数退避（1/2/4/…ms，**封顶 64ms**）：让并发写入错开，避免活锁；
+		// 上限 24 次 × ≤64ms ⇒ 总等待有界（且 ctx 可提前取消）。
+		shift := min(attempt, 6)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(1<<shift) * time.Millisecond):
+		}
+	}
+	return lastErr
+}
+
+func (s *SecretdataFS) updateMetaExtraOnce(ctx context.Context, rel string, extra map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -273,7 +307,7 @@ func (s *SecretdataFS) UpdateMetaExtra(ctx context.Context, rel string, extra ma
 	if !ok || cur.metaName != oldName || cur.meta != e.meta {
 		s.mu.Unlock()
 		_ = s.inner.Delete(ctx, path.Join(dirSeg, name))
-		return fmt.Errorf("secretdata: 更新 meta 并发冲突（条目已被改写）: %s", rel)
+		return fmt.Errorf("%w: %s", ErrMetaUpdateConflict, rel)
 	}
 	// copy-on-write（P2 并发）：**不得**就地改已发布条目的 meta/metaName——读路径（OpenRangeRead/
 	// openRead）先取 *metaEntry 指针、RUnlock 后才解引用，就地改会与之构成 data race（Go UB，
