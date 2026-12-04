@@ -31,10 +31,20 @@ import (
 // 错误语义：源不存在 / 目标已是文件或目录 / 目标父目录不存在 → 普通 error；
 // 成功返回 nil（调用方负责 usage/事件/审计等上层语义）。
 func (s *SecretdataFS) CopyFile(ctx context.Context, from, to string) error {
-	tgt, src, shareContent, cpBase, cerr := s.copyPrep(ctx, from, to)
+	tgt, src, shareContent, cpBase, noop, cerr := s.copyPrep(ctx, from, to)
 	if cerr != nil {
 		return cerr
 	}
+	if noop {
+		return nil // 源与目标相同：幂等成功，不做任何 I/O
+	}
+	// **锁外在途登记**（与 writeFile 同一判据，2026-12-04 反向审计缺口）：
+	// copyPrep 释放锁后到锁内提交之前，本函数要上传分块/meta；期间目标目录若被并发删除
+	// 触发 pruneEmptyDirsLocked 判为「空」并回收容器 ⇒ 副本 meta 落进已删容器、提交出
+	// 「条目存在但 blob 不在」的幽灵条目（与 2026-10-21 P0 同源，那条修复只覆盖了
+	// writeFile，复制路径漏登记）。
+	s.beginInflightWrite()
+	defer s.endWrite()
 
 	// ---- 锁外：跨容器分块字节拷贝（流式 + staging 配额 + 路径复用）----
 	uploaded := []string{}
@@ -100,14 +110,17 @@ type copyTarget struct {
 // copyPrep 锁内快照 + 预检（CopyFile 第一步）：返回目标/源快照/共享判定/新版本号。
 // 快照条目只是**引用**（meta 指针只读使用：copyContentBlobs 只读 Chunks/Parity/dirSeg）——
 // 并发删/盖 src 时失败报错或成功提交均无半态（与写路径并发覆盖语义一致）。
-func (s *SecretdataFS) copyPrep(ctx context.Context, from, to string) (copyTarget, *metaEntry, bool, int64, error) {
+// copyPrep 解析复制两端并做前置校验；noop 为真表示「源与目标相同」——调用方必须**直接
+// 返回成功**，不得当成「有源可复制」（历史缺陷：这里返回零值 src 而 CopyFile 未识别哨兵
+// ⇒ `copyContentBlobs(ctx, nil, "")` nil 解引用 panic，2026-12-04 修复）。
+func (s *SecretdataFS) copyPrep(ctx context.Context, from, to string) (copyTarget, *metaEntry, bool, int64, bool, error) {
 	f := strings.Trim(strings.TrimPrefix(from, "/"), "/")
 	t := strings.Trim(strings.TrimPrefix(to, "/"), "/")
 	if f == "" || t == "" {
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: CopyFile 路径不能为空")
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: CopyFile 路径不能为空")
 	}
 	if f == t {
-		return copyTarget{}, nil, false, 0, nil
+		return copyTarget{}, nil, false, 0, true, nil
 	}
 	// P5（2026-11-12）：复制需要源 meta（Chunks），而 P1 后 `meta` 常态为 nil
 	// ⇒ 先**锁外**确保已加载（不能放在持锁区内：ensure 内部要拿写锁）。
@@ -116,7 +129,7 @@ func (s *SecretdataFS) copyPrep(ctx context.Context, from, to string) (copyTarge
 	s.mu.RUnlock()
 	if sok {
 		if merr := s.ensureEntryMeta(ctx, se); merr != nil {
-			return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 源文件元信息不可读 %q: %w", f, merr)
+			return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 源文件元信息不可读 %q: %w", f, merr)
 		}
 	}
 	s.mu.Lock()
@@ -124,25 +137,25 @@ func (s *SecretdataFS) copyPrep(ctx context.Context, from, to string) (copyTarge
 	src, ok := s.index[f]
 	if !ok {
 		s.mu.Unlock()
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 源文件 %q 不存在", f)
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 源文件 %q 不存在", f)
 	}
 	if src.meta == nil {
 		// 并发淘汰窗口（ensure 后又立即被 L1b 推出）：与“不存在”区分开，便于定位。
 		s.mu.Unlock()
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 源文件 %q 元信息缺失（不可复制）", f)
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 源文件 %q 元信息缺失（不可复制）", f)
 	}
 	if _, exists := s.index[t]; exists {
 		s.mu.Unlock()
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 目标 %q 已是文件", t)
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 目标 %q 已是文件", t)
 	}
 	if _, isDir := s.dirs[t]; isDir {
 		s.mu.Unlock()
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 目标 %q 已是目录", t)
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 目标 %q 已是目录", t)
 	}
 	targetContainer := s.dirSegs[parentDirOf(t)]
 	if targetContainer == "" {
 		s.mu.Unlock()
-		return copyTarget{}, nil, false, 0, fmt.Errorf("secretdata: 目标目录 %q 不存在或无容器", parentDirOf(t))
+		return copyTarget{}, nil, false, 0, false, fmt.Errorf("secretdata: 目标目录 %q 不存在或无容器", parentDirOf(t))
 	}
 	// 同容器 ⇒ 分块**原地共享**（存在即引用；零 blob 写）；跨容器 ⇒ 分块字节拷贝（零加解密）。
 	// 两种情形都**不写任何标记/dataDir**：布局事实由「meta 所在容器 vs 分块所在容器」表达，
@@ -157,7 +170,7 @@ func (s *SecretdataFS) copyPrep(ctx context.Context, from, to string) (copyTarge
 	}
 	cpBase := s.volVersion + 1
 	s.mu.Unlock()
-	return copyTarget{to: t, container: targetContainer}, snap, shareContent, cpBase, nil
+	return copyTarget{to: t, container: targetContainer}, snap, shareContent, cpBase, false, nil
 }
 
 // CopyCapable 编译期断言：本卷支持「同卷复制」可选能力（见 syncpkg.CopyCapable）。
