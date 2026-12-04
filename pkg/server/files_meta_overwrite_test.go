@@ -254,3 +254,51 @@ func TestLocalMetaPolicy_UpdateMetaTags(t *testing.T) {
 		t.Fatalf("meta 缺失应返回 ErrMetaUnavailable, got %v", err)
 	}
 }
+
+// TestWriteMeta_OverwriteKeepsTags 钉住「覆盖写必须保留文件标签」（2026-12-04 发现）。
+//
+// 语义：标签是**文件级属性**，不属于某一次内容版本 ⇒ 覆盖写（版本恢复 / 重传 / S3/DAV 写）
+// 后必须保留。
+//
+// 为什么必须用**真实** `filesMetaPolicy` 测：`pkg/files` 的测试夹具把 tags 存在独立 map，
+// 覆盖写不经过它 ⇒ 缺陷被掩盖（典型的「fake 掩盖真 bug」，实测 confirm）。
+//
+// 变异：删掉 `inheritOldExtra` 里的 `fm.Tags = oldFM.Tags` → 本用例红。
+func TestWriteMeta_OverwriteKeepsTags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	p := filesMetaPolicy{h: &Handlers{}}
+	ctx := context.Background()
+	const rel = "user/tagged.txt"
+
+	// 第一次写 → 打标 → 覆盖写。
+	writeMetaProbeFile(t, root, rel, "v1")
+	if err := p.WriteMeta(ctx, "alice", root, rel, nil); err != nil {
+		t.Fatalf("WriteMeta#1: %v", err)
+	}
+	if err := p.UpdateMetaTags(ctx, "alice", root, rel, []string{"important", "keep"}); err != nil {
+		t.Fatalf("UpdateMetaTags: %v", err)
+	}
+	writeMetaProbeFile(t, root, rel, "v2")
+	if err := p.WriteMeta(ctx, "alice", root, rel, nil); err != nil {
+		t.Fatalf("WriteMeta#2(覆盖): %v", err)
+	}
+
+	raw, rerr := p.ReadMetaRaw(ctx, root, meta.MetaPath(rel))
+	if rerr != nil {
+		t.Fatalf("ReadMetaRaw: %v", rerr)
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil {
+		t.Fatalf("Unmarshal: %v", uerr)
+	}
+	if len(fm.Tags) != 2 || fm.Tags[0] != "important" || fm.Tags[1] != "keep" {
+		t.Fatalf("覆盖写后标签必须保留, got %v（标签是文件级属性，不属于内容版本）", fm.Tags)
+	}
+}

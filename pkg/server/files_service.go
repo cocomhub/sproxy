@@ -1185,16 +1185,28 @@ func (p filesMetaPolicy) ReadMetaRaw(ctx context.Context, root *storage.Root, mr
 // FileMeta ⇒ Extra 为空；若直接 applyMetaExtra，覆盖写会把旧 KV 整体丢掉。
 // 旧 sidecar 缺失/不可读/损坏 → 静默跳过（缺失 = 无旧 KV；主文件已写成功，不因 meta
 // 问题阻断上传），并将旧 Extra 赋给 fm（后续 applyMetaExtra 在其上合并本次新增键）。
+// inheritOldExtra 在覆盖写时继承旧 sidecar 的**文件级属性**（Extra + Tags）。
+//
+// 语义（用户裁定 2026-10-26 默认新增而非覆盖；2026-12-04 补 Tags）：
+// 标签是**文件级属性**，不属于某一次内容版本 ⇒ 覆盖写（版本恢复 / 重传 / S3/DAV 写）
+// 后必须保留。此前只继承 `Extra` 而**漏了 `Tags`**：`fm.Tags` 仅由 `UpdateMetaTags` 设置，
+// 写路径不设置 ⇒ 覆盖写后 tags 恒丢（`pkg/files` 的测试夹具把 tags 存在独立 map 里，
+// 掩盖了这个缺陷 —— 典型的「fake 掩盖真 bug」）。
 func inheritOldExtra(ctx context.Context, p filesMetaPolicy, root *storage.Root, mrel string, fm *meta.FileMeta) {
 	oldRaw, oerr := p.ReadMetaRaw(ctx, root, mrel)
 	if oerr != nil {
 		return
 	}
 	oldFM, uerr := meta.Unmarshal(oldRaw)
-	if uerr != nil || len(oldFM.Extra) == 0 {
+	if uerr != nil {
 		return
 	}
-	fm.Extra = oldFM.Extra
+	if len(oldFM.Extra) > 0 {
+		fm.Extra = oldFM.Extra
+	}
+	if len(oldFM.Tags) > 0 {
+		fm.Tags = oldFM.Tags
+	}
 }
 
 // UpdateMetaExtra 旁路更新本地卷文件 meta 的 Extra（读-校验-合并-写 sidecar）。
