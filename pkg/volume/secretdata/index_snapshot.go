@@ -311,14 +311,14 @@ func (s *SecretdataFS) writeIndexSnapshot(snap *indexSnapshot) {
 	if p == "" {
 		return
 	}
-	// **本进程已发生写/迁移 ⇒ 放弃落盘**（2026-11-07 实测竞态）：装配期快照写入是**异步**
-	// goroutine，而「容器名规范化」等写动作在其后**同步**执行并删快照 ⇒ 异步写入随后又把
-	// **迁移前**的 dirSegs 写回 ⇒ 下次启动载入陈旧名字（实测：采样校验 8/8 全漂移）。
-	if s.snapshotWriteDisabled.Load() {
-		slog.Debug("secretdata: 索引快照落盘已抑制（本进程发生过写操作）")
-		return
-	}
-	gen := s.snapshotGen.Load() // 代际快照：提交前比对（见 finalizeSnapshotFile）
+	// 旧实现有 `snapshotWriteDisabled` 进程级闩锁（本进程写过就永不落盘）——那是 2026-11-07
+	// 修「异步写入把迁移前 dirSegs 写回」时的手段，但它把「写后重建」也一并杀掉了 ⇒ 每次写后
+	// 下次启动都全量重建（实测 320s vs 快照命中 20s）。
+	//
+	// 现在正确的保证是 **代际比对**（`finalizeSnapshotFile`）：写操作自增 `snapshotGen`，
+	// 在途写入提交前发现代际变化即放弃 ⇒ 陈旧覆盖不可能发生（比闩锁更精确：闩锁是永久放弃，
+	// 代际只放弃那一轮）。
+	gen := s.snapshotGen.Load()
 	raw, jerr := json.Marshal(snap)
 	if jerr != nil {
 		slog.Warn("secretdata: 索引快照序列化失败（忽略）", "error", jerr)
@@ -408,11 +408,13 @@ func (s *SecretdataFS) invalidateIndexSnapshot() {
 	if s.opts.IndexSnapshotPath == "" {
 		return
 	}
-	s.snapshotWriteDisabled.Store(true) // 抑制装配期**异步**落盘（进程级闩锁，见字段注释）
-	s.snapshotGen.Add(1)                // 代际自增 ⇒ 在途的慢路径写入提交前会放弃
+	s.snapshotGen.Add(1) // 代际自增 ⇒ 在途的慢路径写入提交前会放弃
 	if err := os.Remove(s.opts.IndexSnapshotPath); err == nil {
 		slog.Debug("secretdata: 索引快照已失效（写操作后需重建）")
 	}
+	// **调度一次 debounce 重建**（取代旧的永久闩锁）：让下次启动仍能命中快照。
+	// 快照实测仅 **256 KB**（P1 剥离 `Meta` 后），重建成本可忽略。
+	s.scheduleSnapshotRebuild()
 }
 
 // snapshotRootMatches 校验快照容器树的**顶层目录集合**与本次卷根列举一致。
@@ -470,12 +472,11 @@ func (s *SecretdataFS) tryLoadIndexSnapshotFast(ctx context.Context, root []sync
 	slog.Info("secretdata: 索引快照命中（跳过全量 meta 扫描与容器列举）",
 		"entries", len(snap.Entries), "containers", len(snap.Containers))
 	// 旧格式（未压缩）命中后后台重写为 gzip 格式：下次启动解密量降一个数量级。
+	// 记录容器列表（异步重建快照要用；快照命中场景下它是权威来源）。
+	s.setSnapshotContainers(snap.Containers)
 	if !snap.isGzip {
 		containers := append([]string(nil), snap.Containers...)
 		go func() {
-			if s.snapshotWriteDisabled.Load() {
-				return
-			}
 			s.writeIndexSnapshot(s.buildIndexSnapshot(containers))
 		}()
 	}
@@ -548,4 +549,61 @@ func decodeSnapshotInto(plain []byte, isGzip bool, snap *indexSnapshot, maxBytes
 	}
 	// 防解压炸弹：解码**实际消费**的字节数超上限即拒绝（原先对物化 buffer 长度做同样限制）。
 	return cr.n < maxBytes
+}
+
+// snapshotRebuildDelay 是写操作后**重建快照**的 debounce 延迟。
+//
+// 取值理由：快照实测仅 **256 KB**（P1 剥离 Meta 后），重建=序列化+gzip+GCM+写盘，成本毫秒级；
+// 但频繁写时没必要每次都重建 ⇒ 5 分钟静默窗口。若期间又有写，`snapshotGen` 让本次提交放弃，
+// 由那一次写重新调度。
+const defaultSnapshotRebuildDelay = 5 * time.Minute
+
+// snapshotRebuildDelay 返回实际延迟（0 ⇒ 默认 5 分钟；测试经 Options 注入短值）。
+func (s *SecretdataFS) snapshotRebuildDelay() time.Duration {
+	if s.opts.SnapshotRebuildDelay > 0 {
+		return s.opts.SnapshotRebuildDelay
+	}
+	return defaultSnapshotRebuildDelay
+}
+
+// setSnapshotContainers 记录装配期/快照载入时得到的物理容器列表（供异步重建复用）。
+func (s *SecretdataFS) setSnapshotContainers(c []string) {
+	if len(c) == 0 {
+		return
+	}
+	cp := append([]string(nil), c...)
+	s.snapshotContainers.Store(&cp)
+}
+
+// scheduleSnapshotRebuild 在写操作后**有界去抖地**重建快照（取代旧的「永久闩锁」）。
+//
+// 正确性依赖两条既有机制：
+//  1. `snapshotGen` 代际比对（`finalizeSnapshotFile`）⇒ 重建窗口内的新写会让本次提交放弃；
+//  2. 载入时的 `snapshotRootMatches` / `verifySnapshotSample` ⇒ 外部改动卷时回退全量扫描。
+//
+// 因此「重建出一份与当前索引一致、但容器列表可能略旧」的快照是**安全**的。
+func (s *SecretdataFS) scheduleSnapshotRebuild() {
+	if s.opts.IndexSnapshotPath == "" || s.snapshotRebuildStop == nil {
+		return
+	}
+	if s.snapshotContainers.Load() == nil {
+		return // 尚无容器列表（首次全量扫描未完成）⇒ 装配期那次写入会负责
+	}
+	// 同一时刻只保留一个重建 goroutine（多次写只触发一次重建）。
+	if !s.snapshotRebuildPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.snapshotRebuildPending.Store(false)
+		select {
+		case <-s.snapshotRebuildStop:
+			return // 卷已关闭
+		case <-time.After(s.snapshotRebuildDelay()):
+		}
+		pt := s.snapshotContainers.Load()
+		if pt == nil || len(*pt) == 0 {
+			return
+		}
+		s.writeIndexSnapshot(s.buildIndexSnapshot(*pt))
+	}()
 }

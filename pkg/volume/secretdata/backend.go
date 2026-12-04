@@ -74,6 +74,11 @@ func (b *backend) Close() error {
 	if b.fs.gcCancel != nil {
 		b.fs.gcCancel() // 停止后台 GC goroutine
 	}
+	b.fs.snapshotRebuildOnce.Do(func() {
+		if b.fs.snapshotRebuildStop != nil {
+			close(b.fs.snapshotRebuildStop) // 停止写后异步快照重建（避免关闭后仍写盘）
+		}
+	})
 	if b.fs.stageDL != nil {
 		_ = b.fs.stageDL.close() // 窗口级缓存下载器（池由装配层所有，本层不关闭）
 	}
