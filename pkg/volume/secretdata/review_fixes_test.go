@@ -250,7 +250,7 @@ func TestP1_3_CleanupInvalidatesSnapshot(t *testing.T) {
 	if werr := os.WriteFile(snapPath, []byte("stale"), 0o600); werr != nil {
 		t.Fatalf("写占位快照: %v", werr)
 	}
-	removed, _, cerr := sfs.CleanupEmptyDuplicateContainers(ctx, "", false)
+	removed, _, _, cerr := sfs.CleanupEmptyDuplicateContainers(ctx, "", false)
 	if cerr != nil {
 		t.Fatalf("CleanupEmptyDuplicateContainers: %v", cerr)
 	}

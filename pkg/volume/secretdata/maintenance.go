@@ -38,13 +38,13 @@ func (s *SecretdataFS) runAuditAction(ctx context.Context) {
 // 证据（目录 meta 解密 JSON）写 `NormalizeExportDir`（同 export 的隔离结构）。
 func (s *SecretdataFS) runCleanupEmptyAction(ctx context.Context) {
 	evidence := strings.TrimSpace(s.opts.NormalizeExportDir)
-	removed, skipped, err := s.CleanupEmptyDuplicateContainers(ctx, evidence, false)
+	removed, skipped, failed, err := s.CleanupEmptyDuplicateContainers(ctx, evidence, false)
 	if err != nil {
 		slog.Error("secretdata: 空落选容器清理失败", "error", err)
 		return
 	}
 	slog.Warn("secretdata: 空落选容器清理完成",
-		"removed", removed, "skipped_has_files", skipped, "evidence_dir", evidence)
+		"removed", removed, "skipped_has_files", skipped, "failed", failed, "evidence_dir", evidence)
 }
 
 // runCleanupSafeAction 清理**无争议**重复组的落选容器（争议组跳过，需人工）。

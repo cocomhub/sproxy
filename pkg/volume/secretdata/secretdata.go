@@ -469,6 +469,9 @@ type SecretdataFS struct {
 	// keyCache 是派生密钥小容量 LRU 缓存（(salt)→key；并行 loadIndex 缓解重复 scrypt，
 	// 去重克隆 meta 共享 salt）。
 	keyCache *deriveCache
+	// deleteFaultForTest 是**测试注入**的删除故障钩子（生产恒 nil）：nil = 正常删除。
+	// 走结构体私有字段而非包级变量（AGENTS 7b：禁止运行期替换全局 seam）；运行期只读 ⇒ 并发安全。
+	deleteFaultForTest func(container string) error
 	// loadGate 是 loadIndex 并行派生并发上界（Imp-C）：并发 = maxParallelLoads(alg)，随
 	// KDF 档位**真实 scrypt 内存**（high 128MiB、standard 16MiB、low 4MiB）自适应，使
 	// 并发×单次派生内存 ≤ maxLoadMemBudget（512MiB），无界并行不炸内存、低档不被拖慢。
