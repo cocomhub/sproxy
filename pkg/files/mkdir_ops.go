@@ -26,6 +26,12 @@ import (
 type MakeDirResult struct {
 	// RemotePath 是校验后的用户可见相对路径（调用方据此组文案/回包）。
 	RemotePath string
+	// Outcome 是机器可判定的结果：created（本次真的建了）/ unchanged（目录已存在，MkdirAll 幂等）。
+	//
+	// 为什么必须有（2026-12-04）：`MkdirAll` 对已存在目录**静默成功** ⇒ 此前一律回
+	// 「目录已创建」，用户点「新建目录」用一个已有名字时，界面声称「创建了」而实际什么都没发生
+	// （与上传的 `outcome` 同一类缺陷）。判据只读本字段，不解析文案。
+	Outcome string
 }
 
 // MakeDir 在 owner 视图内**首个卷**（默认卷优先）创建目录树。
@@ -76,17 +82,30 @@ func (s *Service) MakeDir(ctx context.Context, owner, dirname, volName string) (
 	// 目录足迹预留/结算（配额模型 v3）：secretdata 的 dir meta blob pad 到 1–2MB/级，且 MkdirAll
 	// 会**递归创建祖先链** ⇒ 预留物理上界，成功后按链差分结算（多预留自动归还）；无能力 ⇒ 零回归。
 	mkVol := s.volumeNameForRoot(target.Root())
+	// 是否「本来就是这个目录」：MkdirAll 幂等，不探测就无法区分 created / unchanged。
+	existed := dirExistsAt(target.Root(), rel)
 	if mkErr := s.mkdirLocalWithCharge(ctx, owner, rel, remotePath, mkVol, target.Root()); mkErr != nil {
 		return MakeDirResult{}, mkErr
 	}
 	// 索引由 Root 事件维护（`MutationMkdir` → `ApplyRootMutation`，唯一入口）。
-	s.rt.logger().Info("目录已创建", "dir", remotePath)
+	s.rt.logger().Info("目录已创建", "dir", remotePath, "existed", existed)
 	// 文件变更事件：mkdir 成功。
 	s.rt.publishFileEvent(EventMkdir, owner, rel, 0)
 	// 审计（域层 ⇒ 覆盖 HTTP/DAV/S3/CLI）：本地默认路径建目录成功
 	// （显式卷分支在 makeDirExplicitVolume 内单独记，两分支互斥不重复）。
 	s.rt.recordFileAudit(ctx, "mkdir", remotePath, auditResultSuccess, "volume="+volName)
-	return MakeDirResult{RemotePath: remotePath}, nil
+	outcome := UploadOutcomeCreated
+	if existed {
+		outcome = UploadOutcomeUnchanged
+	}
+	return MakeDirResult{RemotePath: remotePath, Outcome: outcome}, nil
+}
+
+// dirExistsAt 报告该 rel 是否已是目录（仅本层判据：存在且是目录）。
+// 读错误 ⇒ 视为不存在（随后 MkdirAll 会给出真正的错误，方向安全）。
+func dirExistsAt(root *storage.Root, rel string) bool {
+	fi, err := root.Lstat(rel)
+	return err == nil && fi.IsDir()
 }
 
 // mkdirLocalWithCharge 在本地卷上建目录并按**目录足迹**记账（预留 → MkdirAll → 结算）。
@@ -152,6 +171,11 @@ func (s *Service) makeDirExplicitVolume(ctx context.Context, owner, remotePath, 
 	if dcErr != nil {
 		return MakeDirResult{}, true, dcErr
 	}
+	// 外部卷同口径探测（契约：size<0 = 不存在）。读错误按「不存在」处理，方向安全。
+	existed := false
+	if sz, _, serr := ops.ExternalStat(ctx, owner, volName, remotePath); serr == nil && sz >= 0 {
+		existed = true
+	}
 	created, err := ops.ExternalMkdir(ctx, owner, volName, remotePath)
 	if err != nil {
 		dirCharge.release()
@@ -166,7 +190,11 @@ func (s *Service) makeDirExplicitVolume(ctx context.Context, owner, remotePath, 
 	s.rt.publishFileEvent(EventMkdir, owner, remotePath, 0)
 	// 审计（**服务层** ⇒ 覆盖 HTTP/DAV/S3/CLI 全部写面）：目录创建成功。
 	s.rt.recordFileAudit(ctx, "mkdir", remotePath, auditResultSuccess, "volume="+volName)
-	return MakeDirResult{RemotePath: remotePath}, true, nil
+	outcome := UploadOutcomeCreated
+	if existed {
+		outcome = UploadOutcomeUnchanged
+	}
+	return MakeDirResult{RemotePath: remotePath, Outcome: outcome}, true, nil
 }
 
 // RemoveDirResult 是删目录的领域结果。
