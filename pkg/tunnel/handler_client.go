@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/httpc"
@@ -152,7 +153,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.logger.Debug("隧道请求 metadata", "method", req.Method, "url", req.URL)
+	// 流帧版本协商：服务端支持到 TunnelProtoV2；请求版本过高 → 400，不静默降级。
+	if req.V > TunnelProtoV2 {
+		h.logger.Warn("隧道请求版本不受支持", "v", req.V, "max", TunnelProtoV2)
+		http.Error(w, "unsupported tunnel proto", http.StatusBadRequest)
+		return
+	}
+	proto := 1
+	if req.V >= TunnelProtoV2 {
+		proto = TunnelProtoV2
+	}
+
+	h.logger.Debug("隧道请求 metadata", "method", req.Method, "url", req.URL, "proto", proto)
 
 	// 3. 重放保护检查：如果 metadata 中包含 IAT/JTI，则验证
 	if req.IAT > 0 || req.JTI != "" {
@@ -165,23 +177,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. r.Body 剩余部分为流式加密 body，通过 Pipe + DecryptStream 流式解密
+	// 4. r.Body 剩余部分为流式加密 body，通过 Pipe + 流式解密（版本按协商）
 	bodyPr, bodyPw := io.Pipe()
 	go func() {
-		_, decErr := DecryptStream(resolvedKey, r.Body, bodyPw, []byte(AADStream))
+		_, decErr := decryptStreamByProto(resolvedKey, r.Body, bodyPw, []byte(AADStream), DirClientToServer, proto)
 		bodyPw.CloseWithError(decErr)
 	}()
 
 	// 分支：本地路由 vs 外部转发
 	if h.localHandler != nil && isRelativePath(req.URL) {
-		h.dispatchLocal(w, r, &req, bodyPr, resolvedKey)
+		h.dispatchLocal(w, r, &req, bodyPr, resolvedKey, proto)
 	} else {
-		h.forwardExternal(w, r, &req, bodyPr, resolvedKey)
+		h.forwardExternal(w, r, &req, bodyPr, resolvedKey, proto)
 	}
 }
 
 // dispatchLocal 将加密请求路由到本地 handler，响应体通过 Pipe 流式加密。
-func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte) {
+func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte, proto int) {
 	localReq, err := http.NewRequestWithContext(r.Context(), req.Method, req.URL, body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -217,13 +229,14 @@ func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Req
 			Status:        code,
 			Headers:       hdrs,
 			ContentLength: -1,
+			V:             TunnelProtoV2,
 		})
 		metaFrame, _ := encodeMetadataFrame(encKey, respMetaJSON)
 
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(metaFrame)
-		_, _ = EncryptStream(encKey, bodyPr, w, []byte(AADStream))
+		_, _ = encryptStreamByProto(encKey, bodyPr, w, []byte(AADStream), DirServerToClient, proto)
 	}()
 
 	// 同步运行本地 handler。
@@ -244,7 +257,7 @@ func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Req
 }
 
 // forwardExternal 将加密请求转发到外部目标 URL（绝对 URL 分支）。
-func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte) {
+func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte, proto int) {
 	// 只允许 http/https 绝对 URL：其它 scheme（file:// 等）不属于外部转发语义，
 	// 且部分 scheme 由标准库按各自规则处理，提前拒绝避免进入非预期代码路径。
 	target, perr := url.Parse(req.URL)
@@ -265,12 +278,12 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 
 	resp, err := h.httpClient.Do(proxyReq)
 	if err != nil {
-		errMetaJSON, _ := json.Marshal(Response{Status: 502, Headers: make(http.Header)})
+		errMetaJSON, _ := json.Marshal(Response{Status: 502, Headers: make(http.Header), V: TunnelProtoV2})
 		errMetaFrame, _ := encodeMetadataFrame(encKey, errMetaJSON)
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(errMetaFrame)
-		if _, err = EncryptStream(encKey, strings.NewReader(err.Error()), w, []byte(AADStream)); err != nil {
+		if _, err = encryptStreamByProto(encKey, strings.NewReader(err.Error()), w, []byte(AADStream), DirServerToClient, proto); err != nil {
 			h.logger.Error("隧道错误响应加密失败", "error", err)
 		}
 		return
@@ -282,6 +295,7 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 		Status:        resp.StatusCode,
 		Headers:       resp.Header.Clone(),
 		ContentLength: resp.ContentLength,
+		V:             TunnelProtoV2,
 	})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -296,7 +310,7 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 	w.Header().Set(headerContentType, frameContentType)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(metaFrame)
-	if _, err := EncryptStream(encKey, resp.Body, w, []byte(AADStream)); err != nil {
+	if _, err := encryptStreamByProto(encKey, resp.Body, w, []byte(AADStream), DirServerToClient, proto); err != nil {
 		h.logger.Error("隧道响应加密失败", "error", err)
 	}
 }
@@ -309,6 +323,9 @@ type Client struct {
 	TunnelURL  string
 	HTTPClient *http.Client
 	logger     *slog.Logger
+	// proto 是已学习的流帧版本（0/1 = v1，>= TunnelProtoV2 = v2）。
+	// 首请求走 v1（与旧服务端互通），看到 Response.V >= 2 后对后续请求升级。
+	proto atomic.Int32
 }
 
 // NewClient 创建一个加密隧道客户端。
@@ -345,6 +362,23 @@ func NewClient(hexKey, tunnelURL string, timeout time.Duration, logger *slog.Log
 		}),
 		logger: log,
 	}, nil
+}
+
+// wireProto 返回本次请求使用的体帧版本（客户端已学习的版本）。
+func (c *Client) wireProto() int {
+	if c.proto.Load() >= TunnelProtoV2 {
+		return TunnelProtoV2
+	}
+	return 1
+}
+
+// learnProto 按服务端能力广告更新后续请求的版本（幂等：>=2 升级，否则回落 v1）。
+func (c *Client) learnProto(serverMax int) {
+	if serverMax >= TunnelProtoV2 {
+		c.proto.Store(TunnelProtoV2)
+		return
+	}
+	c.proto.Store(0)
 }
 
 // noTimeoutKey 是 ctx 私有键：标记「本次隧道请求跳过 Client.HTTPClient.Timeout」。
@@ -389,7 +423,11 @@ func (c *Client) tunnelHTTPClient(ctx context.Context) *http.Client {
 // 所有请求/响应统一使用流式帧协议，内存占用恒定（不超过单个加密块大小）。
 // 返回的 *http.Response.Body 为流式 Reader，调用方可边读边消费，关闭时自动释放底层连接。
 // 目标返回非 2xx 状态码时，仍返回 *http.Response（非 error），StatusCode 正确反映目标状态。
+//
+// 流帧版本：首次请求用 v1（旧服务端可互通），服务端在响应 meta 广告 V>=2 后，
+// 后续请求自动升级 v2（方向子密钥 + 单调序号；防重放/乱序/反射）。
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	ver := c.wireProto()
 	headers := make(map[string]string)
 	for k := range req.Header {
 		headers[k] = req.Header.Get(k)
@@ -403,6 +441,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		Headers: headers,
 		IAT:     now,
 		JTI:     jti,
+		V:       ver,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal metadata: %w", err)
@@ -419,7 +458,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
 			src = req.Body
 		}
-		_, encErr := EncryptStream(c.Key, src, pw, []byte(AADStream))
+		_, encErr := encryptStreamByProto(c.Key, src, pw, []byte(AADStream), DirClientToServer, ver)
 		pw.CloseWithError(encErr)
 	}()
 
@@ -465,10 +504,12 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		httpResp.Body.Close()
 		return nil, fmt.Errorf("unmarshal response metadata: %w", err)
 	}
+	// 服务端能力广告：V>=2 ⇒ 后续请求可升级（当前响应体仍按本次请求的 ver 解）。
+	c.learnProto(tunnelResp.V)
 
 	rpr, rpw := io.Pipe()
 	go func() {
-		_, decErr := DecryptStream(c.Key, httpResp.Body, rpw, []byte(AADStream))
+		_, decErr := decryptStreamByProto(c.Key, httpResp.Body, rpw, []byte(AADStream), DirServerToClient, ver)
 		rpw.CloseWithError(decErr)
 		httpResp.Body.Close()
 	}()

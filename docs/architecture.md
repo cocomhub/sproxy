@@ -222,6 +222,10 @@ func init() {
 - `Tunnel.Do(req)` → 在 mux 上分配一条新流，通过流完成 HTTP 请求-响应交换
 - `Tunnel.Serve(ctx, handler)` → 接受流并路由到本地 handler
 
+流帧版本由 metadata 协商（`Request.v` / `Response.v`，零额外 RTT）：新客户端首请求 v1
+兼容旧服务端，看到 `Response.v>=2` 后升级 v2（方向子密钥 + 单调序号进 AAD，防重放/乱序/反射）。
+详见 `docs/tunnel.md`「流帧版本 v2」。
+
 ### hub 层（`pkg/tunnel/hub`）
 
 星型中继网络的 Hub 端实现。

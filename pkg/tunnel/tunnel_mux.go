@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
@@ -41,6 +42,10 @@ type Tunnel struct {
 	peerFP string
 	// handshakeTimeout 是本次隧道握手的超时（WithHandshakeTimeout 覆写，默认 30s）。
 	handshakeTimeout time.Duration
+
+	// proto 是已学习的流帧版本（0/1 = v1，>= TunnelProtoV2 = v2）。
+	// 首请求走 v1（与旧对端互通），看到 Response.V >= 2 后对后续请求升级。
+	proto atomic.Int32
 }
 
 // TunnelOption 配置 Tunnel 的可选参数。
@@ -186,17 +191,18 @@ func (t *Tunnel) Do(req *http.Request) (*http.Response, error) {
 	}
 
 	ctx := req.Context()
+	ver := t.wireProto()
 	stream, err := t.mux.Open(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: open stream: %w", err)
 	}
 
-	if err = t.sendRequestMeta(stream, req); err != nil {
+	if err = t.sendRequestMeta(stream, req, ver); err != nil {
 		stream.Close()
 		return nil, err
 	}
 
-	if err = t.sendRequestBody(stream, req); err != nil {
+	if err = t.sendRequestBody(stream, req, ver); err != nil {
 		stream.Close()
 		return nil, err
 	}
@@ -211,24 +217,44 @@ func (t *Tunnel) Do(req *http.Request) (*http.Response, error) {
 		stream.Close()
 		return nil, err
 	}
+	// 服务端能力广告：V>=2 ⇒ 后续请求升级（当前响应体仍按本次请求的 ver 解）。
+	t.learnProto(respMeta.V)
 
 	return &http.Response{
 		Status:        fmt.Sprintf("%d %s", respMeta.Status, http.StatusText(respMeta.Status)),
 		StatusCode:    respMeta.Status,
 		Proto:         respMeta.Proto,
 		Header:        respMeta.Headers.Clone(),
-		Body:          &streamBody{stream: stream, key: t.encryptionKey()},
+		Body:          &streamBody{stream: stream, key: t.encryptionKey(), proto: ver},
 		ContentLength: respMeta.ContentLength,
 	}, nil
 }
 
+// wireProto 返回本次请求使用的体帧版本（已学习的版本）。
+func (t *Tunnel) wireProto() int {
+	if t.proto.Load() >= TunnelProtoV2 {
+		return TunnelProtoV2
+	}
+	return 1
+}
+
+// learnProto 按对端能力广告更新后续请求的版本（幂等）。
+func (t *Tunnel) learnProto(peerMax int) {
+	if peerMax >= TunnelProtoV2 {
+		t.proto.Store(TunnelProtoV2)
+		return
+	}
+	t.proto.Store(0)
+}
+
 // sendRequestMeta 将请求元数据序列化、加密并写入流。
-func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request) error {
+func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) error {
 	encKey := t.encryptionKey()
 	reqMeta := &Request{
 		Method:  req.Method,
 		URL:     req.URL.RequestURI(),
 		Headers: flattenHeaders(req.Header),
+		V:       ver,
 	}
 	// 有密钥时填充重放保护字段
 	if encKey != nil {
@@ -261,8 +287,8 @@ func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request) error {
 	return nil
 }
 
-// sendRequestBody 将请求体写入流。
-func (t *Tunnel) sendRequestBody(stream mux.Stream, req *http.Request) error {
+// sendRequestBody 将请求体写入流（帧版本按协商的 ver）。
+func (t *Tunnel) sendRequestBody(stream mux.Stream, req *http.Request, ver int) error {
 	if req.Body == nil {
 		return nil
 	}
@@ -271,7 +297,7 @@ func (t *Tunnel) sendRequestBody(stream mux.Stream, req *http.Request) error {
 	defer stream.CloseWrite()
 	encKey := t.encryptionKey()
 	if encKey != nil {
-		if _, err := EncryptStream(encKey, req.Body, stream, []byte(AADStream)); err != nil {
+		if _, err := encryptStreamByProto(encKey, req.Body, stream, []byte(AADStream), DirClientToServer, ver); err != nil {
 			return fmt.Errorf("tunnel: encrypt body: %w", err)
 		}
 	} else {
@@ -392,17 +418,24 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 	if t.key != nil && (reqMeta.IAT > 0 || reqMeta.JTI != "") {
 		if vErr := t.replayProtector.Validate(reqMeta.JTI, reqMeta.IAT); vErr != nil {
 			errResp := bytes.NewBufferString(vErr.Error())
-			t.writeEncryptedResponse(stream, http.StatusTooEarly, make(http.Header), errResp)
+			t.writeEncryptedResponse(stream, http.StatusTooEarly, make(http.Header), errResp, t.requestProto(reqMeta))
 			return
 		}
 	}
+	// 流帧版本协商：服务端支持到 TunnelProtoV2；请求版本过高 → 400（不静默降级）。
+	if reqMeta.V > TunnelProtoV2 {
+		errResp := bytes.NewBufferString("unsupported tunnel proto")
+		t.writeEncryptedResponse(stream, http.StatusBadRequest, make(http.Header), errResp, 1)
+		return
+	}
+	proto := t.requestProto(reqMeta)
 	var bodyReader io.ReadCloser
 	encKey := t.encryptionKey()
 	if encKey != nil {
 		pr, pw := io.Pipe()
 		bodyReader = pr
 		go func() {
-			_, decErr := DecryptStream(encKey, stream, pw, []byte(AADStream))
+			_, decErr := decryptStreamByProto(encKey, stream, pw, []byte(AADStream), DirClientToServer, proto)
 			pw.CloseWithError(decErr)
 		}()
 	} else {
@@ -435,7 +468,7 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 		code := sr.statusCode
 		hdrs := sr.sentHeader.Clone()
 		sr.mu.Unlock()
-		t.writeEncryptedStream(stream, encKey, responseJSON(code, hdrs), bodyPr)
+		t.writeEncryptedStream(stream, encKey, responseJSON(code, hdrs), bodyPr, proto)
 	}()
 	t.serveLocalStreaming(ctx, sr, handler, localReq, bodyPw, reqMeta.URL)
 	bodyReader.Close()
@@ -449,6 +482,7 @@ func responseJSON(code int, hdrs http.Header) []byte {
 		Status:        code,
 		Headers:       hdrs,
 		ContentLength: -1,
+		V:             TunnelProtoV2,
 	})
 	return respMetaJSON
 }
@@ -468,7 +502,7 @@ func (t *Tunnel) serveLocalStreaming(ctx context.Context, sr *streamRecorder, ha
 }
 
 // writeEncryptedStream 写响应元数据帧 + 流式加密 body（handleStreamStreaming 用）。
-func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMetaJSON []byte, body io.Reader) {
+func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMetaJSON []byte, body io.Reader, proto int) {
 	var metaBytes []byte
 	if encKey != nil {
 		metaBytes, _ = Encrypt(encKey, respMetaJSON, []byte(AADMeta))
@@ -484,10 +518,18 @@ func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMeta
 		return
 	}
 	if encKey != nil {
-		_, _ = EncryptStream(encKey, body, stream, []byte(AADStream))
+		_, _ = encryptStreamByProto(encKey, body, stream, []byte(AADStream), DirServerToClient, proto)
 	} else {
 		_, _ = iostream.CopyFull(stream, body)
 	}
+}
+
+// requestProto 返回请求体帧版本（1/缺省 = v1；>= TunnelProtoV2 = v2）。
+func (t *Tunnel) requestProto(req *Request) int {
+	if req != nil && req.V >= TunnelProtoV2 {
+		return TunnelProtoV2
+	}
+	return 1
 }
 
 // readAndDecryptMeta 从流中读取请求元数据。
@@ -523,13 +565,14 @@ func (t *Tunnel) readAndDecryptMeta(stream mux.Stream) (*Request, error) {
 	return &reqMeta, nil
 }
 
-// writeEncryptedResponse 将响应 metadata 和 body 写入流。
-func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.Header, buf *bytes.Buffer) {
+// writeEncryptedResponse 将响应 metadata 和 body 写入流（proto 为响应体帧版本）。
+func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.Header, buf *bytes.Buffer, proto int) {
 	respMetaJSON, _ := json.Marshal(Response{
 		Proto:         "HTTP/1.1",
 		Status:        code,
 		Headers:       hdrs,
 		ContentLength: -1,
+		V:             TunnelProtoV2,
 	})
 
 	encKey := t.encryptionKey()
@@ -555,7 +598,7 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 	}
 
 	if encKey != nil {
-		EncryptStream(encKey, buf, stream, []byte(AADStream))
+		_, _ = encryptStreamByProto(encKey, buf, stream, []byte(AADStream), DirServerToClient, proto)
 	} else {
 		// iostream.CopyFull 而非 io.Copy：mux.Stream.Write 是窗口受限短写（见 CopyFull
 		// 文档），io.Copy 会在首次短写处返回 io.ErrShortWrite 并提前结束——本调用点曾
@@ -571,6 +614,7 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 type streamBody struct {
 	stream    mux.Stream
 	key       []byte
+	proto     int       // 响应体帧版本（与本次请求的 Request.V 一致）
 	initOnce  sync.Once // 仅用于 pipe 初始化
 	closeOnce sync.Once // 仅用于关闭
 	pr        *io.PipeReader
@@ -598,7 +642,7 @@ func (b *streamBody) readEncrypted(p []byte) (int, error) {
 		b.initOnce.Do(func() {
 			b.pr, b.pw = io.Pipe()
 			go func() {
-				_, err := DecryptStream(b.key, b.stream, b.pw, []byte(AADStream))
+				_, err := decryptStreamByProto(b.key, b.stream, b.pw, []byte(AADStream), DirServerToClient, b.proto)
 				b.pw.CloseWithError(err)
 			}()
 		})

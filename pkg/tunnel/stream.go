@@ -6,7 +6,9 @@ package tunnel
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -111,14 +113,59 @@ func DecryptStreamWithChunkSize(key []byte, r io.Reader, w io.Writer, maxChunkSi
 	return dec.DecryptStream(r, w, aad)
 }
 
+// Direction 是流帧方向（v2 绑定用）：方向参与子密钥派生与 AAD，防止同一密钥下
+// 上下行密文互相反射。
+type Direction byte
+
+const (
+	// DirClientToServer 是客户端 → 服务端方向（请求体）。
+	DirClientToServer Direction = 1
+	// DirServerToClient 是服务端 → 客户端方向（响应体）。
+	DirServerToClient Direction = 2
+)
+
+// streamDirSalt / streamDirInfo 是方向子密钥派生的域分离标签（v2）。
+var (
+	streamDirSalt = []byte("sproxy-tunnel-dir-v2-salt")
+	streamDirInfo = map[Direction]string{
+		DirClientToServer: "sproxy-tunnel-dir-v2:c2s",
+		DirServerToClient: "sproxy-tunnel-dir-v2:s2c",
+	}
+)
+
+// deriveDirectionalKey 由基础密钥派生方向子密钥（HKDF-SHA256）。
+// 两端对同一方向派生结果一致；方向不同则密钥不同（防反射）。
+func deriveDirectionalKey(base []byte, dir Direction) ([]byte, error) {
+	info, ok := streamDirInfo[dir]
+	if !ok {
+		return nil, fmt.Errorf("stream v2: 非法方向 %d", dir)
+	}
+	return hkdf.Key(sha256.New, base, streamDirSalt, info, 32)
+}
+
+// boundStreamAAD 在基础 AAD 后追加方向 + 单调块序号（v2）：
+// 乱序/重放会使序号不匹配 → GCM 认证失败；方向不同 → AAD 也不同。
+func boundStreamAAD(base []byte, dir Direction, seq uint64) []byte {
+	out := make([]byte, 0, len(base)+9)
+	out = append(out, base...)
+	out = append(out, byte(dir))
+	var s [8]byte
+	binary.BigEndian.PutUint64(s[:], seq)
+	return append(out, s[:]...)
+}
+
 // StreamEncryptor 封装 AES-256-GCM 流式加密。
 type StreamEncryptor struct {
 	gcm       cipher.AEAD
 	chunkSize int
 	lenBuf    []byte
+	// v2 绑定：方向 + 已加密块序号；bound=false 时保持 v1 行为（零回归）。
+	bound bool
+	dir   Direction
+	seq   uint64
 }
 
-// NewStreamEncryptor 创建流加密器。
+// NewStreamEncryptor 创建流加密器（v1 帧：每块随机 nonce + 固定 AAD，无块序号绑定）。
 func NewStreamEncryptor(key []byte, chunkSize int) (*StreamEncryptor, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -129,6 +176,24 @@ func NewStreamEncryptor(key []byte, chunkSize int) (*StreamEncryptor, error) {
 		return nil, fmt.Errorf("encrypt stream: create gcm: %w", err)
 	}
 	return &StreamEncryptor{gcm: gcm, chunkSize: chunkSize, lenBuf: make([]byte, 4)}, nil
+}
+
+// NewBoundStreamEncryptor 创建 v2 绑定流加密器：方向子密钥 + 单调块序号进 AAD。
+//
+// 安全语义：同一方向内重放/乱序密文块会使序号不匹配（GCM 认证失败）；
+// 上下行用不同子密钥 + AAD，响应密文无法反射成请求密文。
+func NewBoundStreamEncryptor(key []byte, chunkSize int, dir Direction) (*StreamEncryptor, error) {
+	sub, err := deriveDirectionalKey(key, dir)
+	if err != nil {
+		return nil, err
+	}
+	e, err := NewStreamEncryptor(sub, chunkSize)
+	if err != nil {
+		return nil, err
+	}
+	e.bound = true
+	e.dir = dir
+	return e, nil
 }
 
 // writeFull 把 b 全部写入 w，循环处理短写。
@@ -176,6 +241,10 @@ func writeFull(w io.Writer, b []byte) error {
 //
 // 长度前缀与密文体都经 writeFull 写足（w 短写时不静默截断）。
 func (e *StreamEncryptor) EncryptChunk(plaintext []byte, w io.Writer, aad []byte) (int, error) {
+	if e.bound {
+		aad = boundStreamAAD(aad, e.dir, e.seq)
+		e.seq++
+	}
 	nonce := make([]byte, e.gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return 0, fmt.Errorf("encrypt stream: generate nonce: %w", err)
@@ -227,9 +296,13 @@ type StreamDecryptor struct {
 	gcm         cipher.AEAD
 	maxChunkLen int
 	lenBuf      []byte
+	// v2 绑定：方向 + 已解密块序号；bound=false 时保持 v1 行为（零回归）。
+	bound bool
+	dir   Direction
+	seq   uint64
 }
 
-// NewStreamDecryptor 创建流解密器。
+// NewStreamDecryptor 创建流解密器（v1 帧）。
 func NewStreamDecryptor(key []byte, maxChunkLen int) (*StreamDecryptor, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -240,6 +313,22 @@ func NewStreamDecryptor(key []byte, maxChunkLen int) (*StreamDecryptor, error) {
 		return nil, fmt.Errorf("decrypt stream: create gcm: %w", err)
 	}
 	return &StreamDecryptor{gcm: gcm, maxChunkLen: maxChunkLen, lenBuf: make([]byte, 4)}, nil
+}
+
+// NewBoundStreamDecryptor 创建 v2 绑定流解密器（方向子密钥 + 单调块序号）。
+// 与 NewBoundStreamEncryptor 的 dir 必须一致；乱序/重放/反射均认证失败。
+func NewBoundStreamDecryptor(key []byte, maxChunkLen int, dir Direction) (*StreamDecryptor, error) {
+	sub, err := deriveDirectionalKey(key, dir)
+	if err != nil {
+		return nil, err
+	}
+	d, err := NewStreamDecryptor(sub, maxChunkLen)
+	if err != nil {
+		return nil, err
+	}
+	d.bound = true
+	d.dir = dir
+	return d, nil
 }
 
 // DecryptChunk 从 r 中读取一个加密块并使用 aad 解密，将明文写入 w。
@@ -272,10 +361,19 @@ func (d *StreamDecryptor) DecryptChunk(r io.Reader, w io.Writer, aad []byte) (in
 	}
 
 	nonce, ciphertext := chunk[:nonceSize], chunk[nonceSize:]
+	if d.bound {
+		aad = boundStreamAAD(aad, d.dir, d.seq)
+	}
 	plaintext, err := d.gcm.Open(nil, nonce, ciphertext, aad)
 	putBuf(chunk, len(chunk))
 	if err != nil {
+		if d.bound {
+			return 0, fmt.Errorf("decrypt stream v2 (dir=%d seq=%d): %w", d.dir, d.seq, err)
+		}
 		return 0, fmt.Errorf("decrypt stream: decrypt chunk: %w", err)
+	}
+	if d.bound {
+		d.seq++
 	}
 
 	nw, err := w.Write(plaintext)
@@ -299,4 +397,29 @@ func (d *StreamDecryptor) DecryptStream(r io.Reader, w io.Writer, aad []byte) (i
 			return written, err
 		}
 	}
+}
+
+// encryptStreamByProto 按协商的流帧版本加密：proto >= TunnelProtoV2 用绑定式
+// （方向子密钥 + 单调序号），否则 v1。dir 仅 v2 使用。
+func encryptStreamByProto(key []byte, r io.Reader, w io.Writer, aad []byte, dir Direction, proto int) (int64, error) {
+	if proto >= TunnelProtoV2 {
+		e, err := NewBoundStreamEncryptor(key, DefaultChunkSize, dir)
+		if err != nil {
+			return 0, err
+		}
+		return e.EncryptStream(r, w, aad)
+	}
+	return EncryptStream(key, r, w, aad)
+}
+
+// decryptStreamByProto 按协商的流帧版本解密（与 encryptStreamByProto 对称）。
+func decryptStreamByProto(key []byte, r io.Reader, w io.Writer, aad []byte, dir Direction, proto int) (int64, error) {
+	if proto >= TunnelProtoV2 {
+		d, err := NewBoundStreamDecryptor(key, DefaultChunkSize+64, dir)
+		if err != nil {
+			return 0, err
+		}
+		return d.DecryptStream(r, w, aad)
+	}
+	return DecryptStream(key, r, w, aad)
 }
