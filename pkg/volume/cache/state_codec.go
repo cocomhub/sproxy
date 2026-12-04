@@ -280,3 +280,30 @@ func cloneEntry(e Entry) Entry {
 	}
 	return e
 }
+
+// RemoveStateFiles 删除某池的**全部**状态产物（主清单 + 分片目录 + 两个侧文件）。
+//
+// 为什么必须成组删（2026-12-04 生产实测）：只删 `<pool>.json` 会留下
+// `<pool>.d/`、`<pool>.awaiting_upload.json`、`<pool>.access.json`。生产取证：删除 `probe-cli`
+// 池后 `<meta/cache>/probe-cli.awaiting_upload.json` 仍在。后果不只是磁盘泄漏 ——
+// **重建同名池**时会读到旧 `awaiting_upload.json`，把早已不存在的文件当成「待补传唯一副本」
+// ⇒ 删除守卫永久 409、待补传计数虚高。
+//
+// 路径一律从 `stateBasePath` 派生（与 codec 同源，避免手写后缀漂移）；幂等：不存在即视为成功。
+// 只命中本池产物（`p.*` 不会碰到 `p2.*` 或历史平铺名 `p.s0.json`）。
+func RemoveStateFiles(statePath string) error {
+	base := stateBasePath(statePath)
+	targets := []string{
+		statePath,
+		filepath.Join(filepath.Dir(base), filepath.Base(base)+shardDirSuffix),
+		base + ".awaiting_upload.json",
+		base + ".access.json",
+	}
+	var errs []error
+	for _, p := range targets {
+		if err := os.RemoveAll(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("删除状态文件 %q: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
+}

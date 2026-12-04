@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -404,5 +406,54 @@ func TestCacheEntriesAPI_RejectsUnknownState(t *testing.T) {
 		if rr2.Code != http.StatusOK {
 			t.Fatalf("state=%q = %d，want 200 body=%s", st, rr2.Code, rr2.Body.String())
 		}
+	}
+}
+
+// TestDeletePoolRuntime_RemovesAllStateFiles 锁定「删池带走该池的**全部**状态产物」。
+//
+// 真实缺陷（2026-12-04 生产实测）：`teardownPool` 只删 `<pool>.json`，留下
+// `<pool>.d/`、`<pool>.awaiting_upload.json`、`<pool>.access.json`。生产取证：删除 `probe-cli`
+// 池后 `<meta/cache>/probe-cli.awaiting_upload.json` 仍在。
+//
+// 后果不只是磁盘泄漏 —— **重建同名池**时会读到旧 `awaiting_upload.json`，把早已不存在的
+// 文件当成「待补传唯一副本」⇒ 删除守卫永久 409、待补传计数虚高。
+func TestDeletePoolRuntime_RemovesAllStateFiles(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.MarkUICachePool(cacheWiringTestPool, true)
+	})
+	storeDir := w.storeDir
+	base := filepath.Join(storeDir, cacheWiringTestPool)
+
+	// 造齐四类产物（模拟一次真实落盘后的形态）。
+	artifacts := []string{
+		base + ".json",
+		filepath.Join(storeDir, cacheWiringTestPool+".d", "0.json"),
+		base + ".awaiting_upload.json",
+		base + ".access.json",
+	}
+	for _, f := range artifacts {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", f, err)
+		}
+	}
+	sibling := filepath.Join(storeDir, cacheWiringTestPool+"x.json")
+	if err := os.WriteFile(sibling, []byte("{}"), 0o600); err != nil {
+		t.Fatalf("WriteFile sibling: %v", err)
+	}
+
+	if err := w.DeletePoolRuntime(cacheWiringTestPool, false); err != nil {
+		t.Fatalf("DeletePoolRuntime: %v", err)
+	}
+	for _, f := range artifacts {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("删除池后仍有残留：%s（err=%v）", f, err)
+		}
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("兄弟池文件不得被删：%v", err)
 	}
 }

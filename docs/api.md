@@ -2003,8 +2003,11 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - YAML 声明的池 ⇒ `403`（只能改配置文件删除）；
 - 仍被卷引用（`extra.cache.pool` 或已装饰卷）⇒ `409`；
 - 含 `awaiting_upload` 且未 `force` ⇒ `409`（不删除任何条目）；
-- 成功：逐条精确摘除缓存条目 → 停淘汰/核对 worker → 关闭池 → 释放盘锁 → 删状态库 →
-  覆盖文件收缩；审计 `cache_pool_delete`。
+- 成功：逐条精确摘除缓存条目 → 停淘汰/核对 worker → 关闭池 → 释放盘锁 →
+  **删该池的全部状态产物**（主清单 / `<pool>.d/` 分片目录 / `<pool>.awaiting_upload.json` /
+  `<pool>.access.json`）→ 覆盖文件收缩；审计 `cache_pool_delete`。
+  只删主清单会留下侧文件 —— **重建同名池**时读到旧 `awaiting_upload.json`，把早已不存在的
+  文件当成「待补传唯一副本」，表现为待补传计数虚高、删除守卫永久 409（2026-12-04 生产实测）。
 
 ### GET /api/cache/pools/{name}/fs-stat
 
