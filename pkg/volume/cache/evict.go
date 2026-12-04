@@ -70,6 +70,8 @@ type evictionGroup struct {
 	priority int
 	accessAt int64
 	bytes    int64
+	// unreachable 表示「源不可达」（可选判定给出 false）：淘汰时排在 LRU 之前。
+	unreachable bool
 }
 
 // evictedFile 是待删的物理文件及其删除前复核依据。
@@ -344,6 +346,12 @@ func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int,
 		g.priority = p.cfg.Policy.priorityOf(key.path)
 		g.accessAt = groupAccessAt(g.entries)
 		g.bytes = groupBytes(g.entries)
+		// 源可达性（可选）：不可达 ⇒ 抢先淘汰。整组取「任一条目不可达」即不可达 —— 同文件的
+		// 多个条目共享同一逻辑对象，一条不可达通常意味着该对象的副本已无归属。
+		if p.reachability != nil {
+			ref := EntryRef{Owner: key.owner, Volume: key.volume, Path: key.path}
+			g.unreachable = !p.reachable(ref)
+		}
 		groups = append(groups, *g)
 	}
 	return groups
@@ -521,6 +529,10 @@ func (p *Pool) detachGroupEntriesLocked(entries []Entry, batch *evictionBatch, t
 func sortEvictionGroups(groups []evictionGroup) {
 	sort.Slice(groups, func(i, j int) bool {
 		a, b := groups[i], groups[j]
+		// 不可达（源已无法解析）优先：它们不可读、纯占容量，没必要等 LRU。
+		if a.unreachable != b.unreachable {
+			return a.unreachable
+		}
 		if a.priority != b.priority {
 			return a.priority < b.priority
 		}

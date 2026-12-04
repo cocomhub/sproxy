@@ -189,6 +189,13 @@ type Pool struct {
 	// 根目录打开失败的盘（启动时未挂载/不可访问）**不在此表内**：该盘整体禁用（选盘器已
 	// 标记不可用），其状态库记录由重建原样保留（与 Rebuild 的盘级容错一致）。
 	roots map[int]*cacheRoot
+	// reachability 是**可选**的「源可达性」判定（未注入 ⇒ 全部可达，零回归）。
+	//
+	// 用途：淘汰时让「源已不可解析」的条目**优先于 LRU** 被清掉。生产背景（2026-12-04）：
+	// 重复容器/外部删除会留下「无归属」的缓存副本（`unresolved`），它们不可读、纯占容量，
+	// 但旧实现只按 LRU 等容量压力慢慢挤，缓存长期不满水位时一直驻留。
+	// 见 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
+	reachability ReachabilityJudge
 
 	mu        sync.Mutex
 	closed    bool

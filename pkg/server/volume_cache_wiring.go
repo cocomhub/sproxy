@@ -126,8 +126,11 @@ type cacheWiring struct {
 	// `w.pools` 也不在任何响应里 ⇒ 运维改了 `cache_pools` 却发现「池不存在」，只能翻启动日志
 	// （可能已轮转）。记下来后 `GET /api/cache/pools` 的 `disabled[]` 直接给出原因。
 	disabledPools map[string]string
-	pools         map[string]*cache.Pool
-	workers       []*cache.EvictWorker
+	// reachability 是可选「源可达性」判定（未注入 ⇒ 不启用，零回归）。
+	// 见 cache_reachability.go 与 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
+	reachability cache.ReachabilityJudge
+	pools        map[string]*cache.Pool
+	workers      []*cache.EvictWorker
 	// workersByPool 是「池名 → 淘汰 worker」（运行期删池时精确停止；Close 仍走 workers 全量）。
 	workersByPool map[string]*cache.EvictWorker
 	// cfgMu 串行化运行期缓存池的增删（cfg.CachePools 的追加/移除 + 池装配/关闭），
@@ -1801,4 +1804,23 @@ func (w *cacheWiring) disabledReason(name string) (string, bool) {
 	defer w.mu.Unlock()
 	reason, ok := w.disabledPools[name]
 	return reason, ok
+}
+
+// SetPoolReachabilityJudge 注入「源可达性」判定并**应用到全部已装配池**（新建池同样继承）。
+//
+// 未调用 ⇒ 不启用（淘汰行为与旧版一致）。判定只影响「先淘汰谁」，不影响读写语义。
+func (w *cacheWiring) SetPoolReachabilityJudge(judge cache.ReachabilityJudge) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.reachability = judge
+	pools := make([]*cache.Pool, 0, len(w.pools))
+	for _, p := range w.pools {
+		pools = append(pools, p)
+	}
+	w.mu.Unlock()
+	for _, p := range pools {
+		p.SetReachabilityJudge(judge)
+	}
 }
