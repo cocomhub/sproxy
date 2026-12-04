@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -134,7 +135,9 @@ func (c *Conn) E2EOpts() (*mesh.EndToEndOptions, error) {
 	}
 	if identity == nil && len(c.E2EPeerFP) == 0 {
 		// 纯 ECDH（无身份无 pin）——防窃听不防 MITM，明确告警（可观测）。
-		return opts, fmt.Errorf("端到端加密纯 ECDH 模式（未配置 --e2e-identity / --e2e-peer-fp）——防窃听但无 MITM 防护，建议配置指纹 pinning")
+		// 用**哨兵**表达「这是告警不是失败」：调用方必须 `errors.Is` 判定，
+		// 不能靠 `strings.Contains(err.Error(), "纯 ECDH")`（文案一改就静默变致命错误）。
+		return opts, ErrPureECDHOnly
 	}
 	return opts, nil
 }
@@ -641,12 +644,19 @@ func smartFallbackDial(c *Conn) func(ctx context.Context, svc *client.FileClient
 	}
 }
 
+// ErrPureECDHOnly 表示「端到端加密只做了纯 ECDH（无身份/pin）」——**告警而非失败**。
+//
+// 语义：防窃听已生效、但无 MITM 防护；调用方应继续执行并提示用户，不得当成致命错误。
+// 判定必须用 `errors.Is`（2026-12-03 起；此前两处调用方按文案子串匹配）。
+var ErrPureECDHOnly = errors.New(
+	"端到端加密纯 ECDH 模式（未配置 --e2e-identity / --e2e-peer-fp）——防窃听但无 MITM 防护，建议配置指纹 pinning")
+
 // exitE2EOpts 获取 E2E 选项（--e2e 显式开关）。纯 ECDH 告警是提示非致命（防窃听仍
 // 生效）；仅身份加载失败才报错（禁止静默降级明文）。
 func (c *Conn) exitE2EOpts() (*mesh.EndToEndOptions, error) {
 	e2e, eerr := c.E2EOpts()
 	if eerr != nil {
-		if !strings.Contains(eerr.Error(), "纯 ECDH") {
+		if !errors.Is(eerr, ErrPureECDHOnly) {
 			return nil, eerr
 		}
 	}

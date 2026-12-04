@@ -136,7 +136,7 @@ func validateGroupFilenameConflicts(urls []cloudfilename.Entry) error {
 		}
 	}
 	if len(conflicts) > 0 {
-		return fmt.Errorf("filename conflicts detected: %s; please specify unique filenames via request", strings.Join(conflicts, ", "))
+		return fmt.Errorf("%w: %s（请为每个链接指定唯一文件名）", ErrFilenameConflict, strings.Join(conflicts, ", "))
 	}
 	return nil
 }
@@ -172,11 +172,11 @@ func (m *CloudDownloadManager) createGroupEntry(entry cloudfilename.Entry, owner
 	// 去重命中：同组重复 URL 或已属其他组的活跃任务不允许重复入组
 	if stored.GroupID != "" && stored.GroupID != groupID {
 		m.mu.Unlock()
-		return nil, false, fmt.Errorf("duplicate URL %s already belongs to group %s", entry.URL, stored.GroupID)
+		return nil, false, fmt.Errorf("%w: %s 已属于组 %s", ErrDuplicateURL, entry.URL, stored.GroupID)
 	}
 	if seen[stored.ID] {
 		m.mu.Unlock()
-		return nil, false, fmt.Errorf("duplicate URL in group: %s", entry.URL)
+		return nil, false, fmt.Errorf("%w: 组内重复 %s", ErrDuplicateURL, entry.URL)
 	}
 	stored.GroupID = groupID
 	m.mu.Unlock()
@@ -282,7 +282,7 @@ func (m *CloudDownloadManager) CancelGroup(groupID, owner string) error {
 	for _, tid := range group.TaskIDs {
 		if err := m.CancelTask(tid, owner); err != nil {
 			// 已完成/已失败任务不可取消、任务已被单独删除，均不视为组取消失败
-			if strings.Contains(err.Error(), "cannot cancel") || errors.Is(err, ErrTaskNotFound) {
+			if errors.Is(err, ErrCannotCancel) || errors.Is(err, ErrTaskNotFound) {
 				continue
 			}
 			errs = append(errs, err)

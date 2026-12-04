@@ -192,7 +192,7 @@ func meshConnectSignaler(ctx context.Context, cmd *cobra.Command, cfgSvc ConfigP
 // （供 --smart 竞速 via-relay 候选内部包 E2E 使用，避免多跳路径静默明文）。
 func meshWrapDialE2E(conn *meshconn.Conn, base meshDialFunc, ios cli.IOStreams) (meshDialFunc, *mesh.EndToEndOptions, error) {
 	e2e, eerr := conn.E2EOpts()
-	if eerr != nil && !strings.Contains(eerr.Error(), "纯 ECDH") {
+	if eerr != nil && !errors.Is(eerr, meshconn.ErrPureECDHOnly) {
 		return nil, nil, eerr
 	}
 	// 端到端加密启用可观测（用户红线：安全开关生效状态必须可观测，禁静默降级）：

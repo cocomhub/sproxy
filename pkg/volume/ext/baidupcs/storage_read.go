@@ -125,7 +125,8 @@ func (s *Storage) Exists(ctx context.Context, key string) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "不存在") {
+	// 上游库（BaiduPCS-Go）**没有类型化错误**，只能按文案判「不存在」（库文案即协议）。
+	if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "不存在") { // sproxy:errtext-ok 上游无类型化错误
 		return false, nil
 	}
 	return false, err

@@ -118,7 +118,7 @@ func (m *CloudDownloadManager) CancelTask(id, owner string) error {
 		// 注意：status 须在解锁前捕获——fmt.Errorf 若直接引用 t.Status 会在 m.mu 释放后
 		// 读共享字段，与 ResumeTask 的 task.Status = "pending"（持锁写）构成数据竞争。
 		m.mu.Unlock()
-		return fmt.Errorf("cannot cancel task in status %q", status)
+		return fmt.Errorf("%w: 当前状态 %q", ErrCannotCancel, status)
 	}
 	t.Status = "cancelled"
 	t.UpdatedAt = time.Now()

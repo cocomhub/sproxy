@@ -436,6 +436,7 @@ func (a *API) RestoreShare(ctx context.Context, shareID string, fileIDs []string
 		// 自己分享的文件（file_restore_own，错误码 9）：已在个人网盘，无需转存。
 		// 返回**源文件 ID**（fileIDs[0]）+ owned=true——调用方直接定位下载且
 		// AutoDelete 跳过（源文件非 restore 副本，NH-P1 防数据丢失）。
+		// sproxy:errtext-ok — `file_restore_own` 是**上游 API 的错误码**（协议字段），不是自由文案。
 		if strings.Contains(err.Error(), "file_restore_own") && len(fileIDs) > 0 {
 			return fileIDs[0], true, nil
 		}

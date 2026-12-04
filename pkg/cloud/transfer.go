@@ -105,13 +105,13 @@ func (m *CloudDownloadManager) transferDone(ctx context.Context, task *CloudTask
 	}
 	targetFS, scheme := m.transferFS(task.Transfer.Volume)
 	if targetFS == nil {
-		return nil, result, fmt.Errorf("transfer: 目标卷 %q 未装配", task.Transfer.Volume)
+		return nil, result, fmt.Errorf("%w: %q", ErrVolumeNotAssembled, task.Transfer.Volume)
 	}
 	// 本地 staging 配额强制接线（用户裁定 2026-10-10）：外部卷转存写本地暂存统一过
 	// 独立 staging 配额（防本地磁盘打满）。
 	targetFS = m.stagingQuotaWrap(task.Owner, targetFS)
 	if scheme == "" {
-		return nil, result, fmt.Errorf("transfer: 目标卷 %q 协议未声明（无法生成 ResolveURL 可解析的 URL）", task.Transfer.Volume)
+		return nil, result, fmt.Errorf("%w: %q（无法生成 ResolveURL 可解析的 URL）", ErrVolumeProtocolUndeclared, task.Transfer.Volume)
 	}
 	// 目标路径派生：经 volume.ResolveLocation 唯一入口（权限门 + 路径安全 + 键空间
 	// 自动适配）——共享卷自动加 owner 前缀、独享卷无前缀；../ 逃逸/绝对路径/非法段
