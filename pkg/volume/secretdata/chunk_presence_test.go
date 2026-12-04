@@ -266,5 +266,5 @@ func (f *flakyNameLister) ListDir(ctx context.Context, dir string) ([]syncpkg.En
 // newChunkPresenceFS 构造一个只用于断言的 SecretdataFS（inner 注入假列举器）。
 func newChunkPresenceFS(t *testing.T, lister *flakyNameLister) *SecretdataFS {
 	t.Helper()
-	return &SecretdataFS{inner: lister, opts: Options{VolumeName: "vol1"}}
+	return &SecretdataFS{inner: lister, opts: Options{VolumeName: "vol1", Algorithm: testAlgo}}
 }
