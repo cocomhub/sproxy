@@ -1960,7 +1960,13 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
     "verify_rounds": 2, "verify_nanos_max": 1500000}}]}
 ```
 
-- `can_manage` 报告当前请求者是否 admin（决定能否 `POST/DELETE /api/cache/pools`、删条目、
+- `disabled` 列出「配置了但装配失败被禁用」的池（`{name, reason}`）：它们**不在 `pools[]` 里**
+'
+     '  （没有运行时实例），但必须可见 —— 否则运维改了 `cache_pools` 只看到「池不存在」，只能翻可能已
+'
+     '  轮转的启动日志。典型原因：缓存盘被另一个进程占用（`filelock` 忙）、启动重建失败。
+'
+     '- `can_manage` 报告当前请求者是否 admin（决定能否 `POST/DELETE /api/cache/pools`、删条目、
   `fs-stat`；UI 据此隐藏管理入口，避免非 admin 填完表单才被 403）；
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；

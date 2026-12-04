@@ -46,6 +46,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,9 +119,15 @@ type cacheWiring struct {
 	cfg *Config
 	log *slog.Logger
 
-	mu      sync.Mutex
-	pools   map[string]*cache.Pool
-	workers []*cache.EvictWorker
+	mu sync.Mutex
+	// disabledPools 是「配置了但装配失败被禁用」的池 → 原因（fail-open 不阻断启动）。
+	//
+	// 为什么必须记（2026-12-04）：`openCachePool` 重建失败返回 `(nil, nil)`，该池既不在
+	// `w.pools` 也不在任何响应里 ⇒ 运维改了 `cache_pools` 却发现「池不存在」，只能翻启动日志
+	// （可能已轮转）。记下来后 `GET /api/cache/pools` 的 `disabled[]` 直接给出原因。
+	disabledPools map[string]string
+	pools         map[string]*cache.Pool
+	workers       []*cache.EvictWorker
 	// workersByPool 是「池名 → 淘汰 worker」（运行期删池时精确停止；Close 仍走 workers 全量）。
 	workersByPool map[string]*cache.EvictWorker
 	// cfgMu 串行化运行期缓存池的增删（cfg.CachePools 的追加/移除 + 池装配/关闭），
@@ -245,6 +252,7 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		pools:          map[string]*cache.Pool{},
 		declared:       map[string]map[string]struct{}{},
 		volList:        map[string][]string{},
+		disabledPools:  map[string]string{},
 		cfgVolumes:     map[string]volumeCacheInfo{},
 		cipherSources:  map[string][]string{},
 		explicitCipher: map[string][]string{},
@@ -354,6 +362,8 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 	if lerr := w.lockPoolDisks(name, cc.Storages); lerr != nil {
 		_ = pool.Close()
 		w.unlockDisksForPool(name)
+		// 盘锁被占用（另一个 sproxy 进程/实例正在用同一缓存盘）。
+		w.markPoolDisabled(name, "缓存盘加锁失败："+lerr.Error())
 		return nil, nil
 	}
 	if err := pool.Rebuild(); err != nil {
@@ -362,6 +372,7 @@ func (w *cacheWiring) openCachePool(ctx context.Context, name, storeDir string) 
 			"pool", name, "error", err)
 		_ = pool.Close()
 		w.unlockDisksForPool(name)
+		w.markPoolDisabled(name, "启动重建失败："+err.Error())
 		return nil, nil
 	}
 	worker := pool.NewEvictWorker(cache.DefaultEvictInterval)
@@ -1740,5 +1751,43 @@ func (w *cacheWiring) declaredNames() []string {
 	for name := range w.declared {
 		out = append(out, name)
 	}
+	return out
+}
+
+// markPoolDisabled 记录「该池被禁用」及原因（幂等覆盖）。
+func (w *cacheWiring) markPoolDisabled(name, reason string) {
+	if w == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	w.mu.Lock()
+	if w.disabledPools == nil {
+		w.disabledPools = map[string]string{}
+	}
+	w.disabledPools[name] = reason
+	w.mu.Unlock()
+}
+
+// unmarkPoolDisabled 清除禁用记录（池成功装配或已删除时调用）。
+func (w *cacheWiring) unmarkPoolDisabled(name string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	delete(w.disabledPools, name)
+	w.mu.Unlock()
+}
+
+// disabledPoolList 返回被禁用的池（按池名排序，结果确定）。
+func (w *cacheWiring) disabledPoolList() []cacheDisabledPoolView {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	out := make([]cacheDisabledPoolView, 0, len(w.disabledPools))
+	for name, reason := range w.disabledPools {
+		out = append(out, cacheDisabledPoolView{Name: name, Reason: reason})
+	}
+	w.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

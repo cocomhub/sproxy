@@ -516,3 +516,31 @@ func TestCachePoolsAPI_ReportsCanManage(t *testing.T) {
 		}
 	}
 }
+
+// TestCachePoolsAPI_ReportsDisabledPools 锁定「配置了但装配失败」的池在列表里可见并带原因。
+//
+// 缺陷面：`openCachePool` 重建失败时返回 `(nil, nil)`（fail-open，不阻断启动），但该池
+// **既不在 `w.pools` 也不在任何响应里** ⇒ `GET /api/cache/pools` 完全看不到它。运维改了
+// `cache_pools` 却发现「池不存在」，只能翻启动日志找原因（而日志可能早已轮转）。
+func TestCachePoolsAPI_ReportsDisabledPools(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	// 模拟装配失败：登记禁用原因（生产由 openCachePool 在 Rebuild 失败时写入）。
+	w.markPoolDisabled("broken-pool", "重建失败：状态库损坏")
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAPIRoutes(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cachePoolsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+	}
+	if len(resp.Disabled) != 1 {
+		t.Fatalf("disabled = %+v，want 1 项", resp.Disabled)
+	}
+	if resp.Disabled[0].Name != "broken-pool" || !strings.Contains(resp.Disabled[0].Reason, "重建失败") {
+		t.Fatalf("disabled 项 = %+v", resp.Disabled[0])
+	}
+}

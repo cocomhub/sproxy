@@ -99,8 +99,14 @@ type cachePoolListItem struct {
 	Storages       []cachePoolListStorage `json:"storages"`
 }
 
+type cachePoolDisabled struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
 type cachePoolListResp struct {
-	Pools []cachePoolListItem `json:"pools"`
+	Pools    []cachePoolListItem `json:"pools"`
+	Disabled []cachePoolDisabled `json:"disabled"`
 }
 
 // newCmdCachePools 创建 `cache pools`（列出池 + 配置回显）。
@@ -144,10 +150,17 @@ persisted 回答「重启后这个池还在不在」：
 
 // renderCachePools 渲染池列表（纯函数，便于单测）。
 func renderCachePools(resp cachePoolListResp) []string {
+	out := make([]string, 0, len(resp.Pools)*3+len(resp.Disabled))
+	// 被禁用的池先报：它们**不在 pools 里**（没有运行时实例），但配置存在 ⇒ 必须先看见。
+	for _, d := range resp.Disabled {
+		out = append(out, fmt.Sprintf("%s：（已禁用，未生效）%s", d.Name, d.Reason))
+	}
 	if len(resp.Pools) == 0 {
+		if len(resp.Disabled) > 0 {
+			return out
+		}
 		return []string{"没有缓存池（用 `sclient cache pool-create` 或在配置文件的 cache_pools 中声明）"}
 	}
-	out := make([]string, 0, len(resp.Pools)*3)
 	for _, p := range resp.Pools {
 		out = append(out, renderPoolHead(p))
 		out = append(out, renderPoolBody(p)...)

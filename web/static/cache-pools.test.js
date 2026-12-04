@@ -414,3 +414,13 @@ test('applyCanManage：非 admin 隐藏新建入口并给只读说明（源码�
   // 切回可管理时要恢复按钮（不能单向隐藏）。
   assert.match(src, /note\.textContent = can \? '' :/, '可管理时必须清空只读说明');
 });
+
+test('renderDisabledPools：装配失败的池必须可见（否则只看到「没有缓存池」）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 服务端 disabled[] 必须被消费，且渲染到独立容器（不能混进池表）。
+  assert.match(src, /renderDisabledPools\(body && body\.disabled\)/, 'load() 必须消费 disabled[]');
+  assert.match(src, /v2-cp-disabled/, '必须有独立容器显示被禁用的池');
+  assert.match(src, /（已禁用，未生效）/, '文案必须明确「未生效」');
+  // 空列表 ⇒ 隐藏（不占位）。
+  assert.match(src, /if \(items\.length === 0\) \{ box\.hidden = true; return; \}/, '无禁用池时必须隐藏容器');
+});

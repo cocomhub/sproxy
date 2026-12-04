@@ -63,6 +63,8 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 	w.mu.Lock()
 	w.pools[name] = pool
 	w.mu.Unlock()
+	// 同名池此前可能因装配失败被禁用；现在成功建起来了，清掉禁用记录。
+	w.unmarkPoolDisabled(name)
 	// 池若已有声明卷（YAML 中引用但此前未声明池）⇒ 尝试为已装饰卷启动核对。
 	w.tryStartVerifyVolumeForPool(name)
 	return nil
@@ -180,6 +182,7 @@ func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
 	w.unlockDisksForPool(name)
 	w.mu.Lock()
 	delete(w.pools, name)
+	delete(w.disabledPools, name)
 	delete(w.volList, name)
 	delete(w.declared, name)
 	delete(w.verifyPools, name)

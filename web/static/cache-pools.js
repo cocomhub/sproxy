@@ -465,6 +465,7 @@
     formatPoolOps: formatPoolOps,
     formatPoolVolumes: formatPoolVolumes,
     applyCanManage: applyCanManage,
+    renderDisabledPools: renderDisabledPools,
     normalizePoolConfig: normalizePoolConfig,
     formatPoolPersisted: formatPoolPersisted,
     formatPoolConfigLine: formatPoolConfigLine,
@@ -639,6 +640,7 @@
         // can_manage 由服务端权威给出（前端拿不到当前角色）：非 admin 藏掉「新建」入口，
         // 否则用户会完整填完表单才被 403。
         applyCanManage(body && body.can_manage === true);
+        renderDisabledPools(body && body.disabled);
         render(normalizePools(body));
       })
       .catch(function (e) {
@@ -646,6 +648,28 @@
         // （把服务端故障伪装成「未配置」）。
         banner('缓存池列表读取失败：' + (e && e.message ? e.message : e), 'warn');
       });
+  }
+
+  /**
+   * 渲染「配置了但装配失败」的池（服务端 `disabled[]`）。
+   *
+   * 这些池**不在池表里**（没有运行时实例）⇒ 不单独显示的话，运维改了 `cache_pools` 只会看到
+   * 「没有缓存池」，只能翻启动日志找原因（日志可能已轮转）。
+   */
+  function renderDisabledPools(list) {
+    var box = el('v2-cp-disabled');
+    if (!box) { return; }
+    var items = Array.isArray(list) ? list.filter(Boolean) : [];
+    box.textContent = '';
+    if (items.length === 0) { box.hidden = true; return; }
+    box.hidden = false;
+    items.forEach(function (d) {
+      var line = document.createElement('div');
+      line.className = 'mono';
+      line.style.fontSize = '11.5px';
+      line.textContent = String(d.name || '') + '：（已禁用，未生效）' + String(d.reason || '');
+      box.appendChild(line);
+    });
   }
 
   /**
@@ -1287,6 +1311,7 @@
     module.exports.formatPoolOps = formatPoolOps;
     module.exports.formatPoolVolumes = formatPoolVolumes;
     module.exports.applyCanManage = applyCanManage;
+    module.exports.renderDisabledPools = renderDisabledPools;
     module.exports.normalizePoolConfig = normalizePoolConfig;
     module.exports.formatPoolPersisted = formatPoolPersisted;
     module.exports.formatPoolConfigLine = formatPoolConfigLine;
