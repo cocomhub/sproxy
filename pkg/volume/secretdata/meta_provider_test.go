@@ -234,11 +234,9 @@ func TestUpdateMetaExtra_ConcurrentNoLostUpdate(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			errs[i] = fs.UpdateMetaExtra(ctx, "c.bin", map[string]any{fmt.Sprintf("k%d", i): "v"})
-		}()
+		})
 	}
 	wg.Wait()
 	for i, e := range errs {

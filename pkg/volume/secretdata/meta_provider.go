@@ -239,10 +239,7 @@ func (s *SecretdataFS) UpdateMetaExtra(ctx context.Context, rel string, extra ma
 		lastErr = err
 		// 指数退避（1/2/4/…ms，**封顶 64ms**）：让并发写入错开，避免活锁；
 		// 上限 24 次 × ≤64ms ⇒ 总等待有界（且 ctx 可提前取消）。
-		shift := attempt
-		if shift > 6 {
-			shift = 6
-		}
+		shift := min(attempt, 6)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
