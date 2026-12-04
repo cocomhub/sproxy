@@ -53,8 +53,18 @@ func TestCleanupNonConflicted_RemovesSubsetDuplicate(t *testing.T) {
 	if removed == 0 {
 		t.Fatal("无争议落选容器应被清理")
 	}
-	if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(dup))); !os.IsNotExist(serr) {
-		t.Fatalf("落选容器应已删除，stat err=%v", serr)
+	// **语义断言**（不绑定"哪个名字胜出"）：两个等价容器只能留一个。
+	_, dupErr := os.Stat(filepath.Join(root, filepath.FromSlash(dup)))
+	_, canErr := os.Stat(filepath.Join(root, filepath.FromSlash(cA)))
+	remain := 0
+	if dupErr == nil {
+		remain++
+	}
+	if canErr == nil {
+		remain++
+	}
+	if remain != 1 {
+		t.Fatalf("两个等价容器必须只保留一个（remain=%d, dup=%v, canonical=%v）", remain, dupErr, canErr)
 	}
 	// 权威容器与文件不受影响。
 	rc, rerr := sfs2.OpenRead(ctx, "a/keep.bin")

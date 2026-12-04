@@ -350,9 +350,20 @@ func (s *SecretdataFS) walkContainerChild(ctx context.Context, p string, depth i
 		setErr(err)
 		return
 	}
-	if skip || len(sub) == 0 {
+	if skip {
 		return
 	}
+	// **完全空的目录不是容器**（2026-12-04 真机）：新布局的「空容器」也含目录 meta 文件 ⇒
+	// 0 条目目录只能是遗留空壳（如内部凭据存储里 2026-10-14 的 `meta/`）。若把它当容器，
+	// 就会走到「卷非空但**无任何容器目录 meta 可解密**」⇒ 误报整卷密钥错误。
+	if len(sub) == 0 {
+		slog.Debug("secretdata: 跳过完全空的目录（非容器，遗留空壳）", "dir", p)
+		return
+	}
+	// 登记在**确认非空之后**（此前是先登记再列举 ⇒ 空壳也会进容器集合）。
+	mu.Lock()
+	*out = append(*out, p)
+	mu.Unlock()
 	walk(p, sub, depth+1)
 }
 
