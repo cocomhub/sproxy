@@ -75,6 +75,9 @@ type Options struct {
 	// 多进程场景作为孤儿兜底，不再作为默认正确性依赖；调用方显式 fs.GC() 触发或
 	// >0 时 NewFS 启动后台 goroutine 周期清理）。
 	GCInterval time.Duration
+	// SnapshotRebuildDelay 是**写操作后重建索引快照**的 debounce 延迟（0 = 默认 5 分钟）。
+	// 仅供测试注入更短值；生产不需要配置（快照 256 KB，重建成本可忽略）。
+	SnapshotRebuildDelay time.Duration
 
 	// UploadConcurrency 是**块级上传并发度**（≤0 = DefaultUploadConcurrency）。
 	// 背景（2026-11-04 实测）：外部卷 blocklet=256KiB，交错上传原本**逐块串行**，
@@ -498,12 +501,18 @@ type SecretdataFS struct {
 	// （账本与磁盘漂移）。三处维护：目录 meta 写入 +、容器回收 −（列目录时顺带求和，零额外 I/O）、
 	// 挂载扫描 +（Phase 1 已读每个 dir meta blob）。
 	dirPhysTotal int64
-	// snapshotWriteDisabled 在**本进程发生任何写操作**（含容器名规范化）后置位 ⇒ 禁止**异步/
-	// 慢路径**快照落盘（否则它会用陈旧 dirSegs 覆盖刚失效的快照）。
-	// 这是**进程级**闩锁（置位后不复位）：写操作本就会删除快照文件，而该异步写入只发生在
-	// 装配期一次，故语义正确；闩锁置位**之后**才进入写流程的竞态由 snapshotGen 兜（见
-	// writeIndexSnapshot / finalizeSnapshotFile）。
-	snapshotWriteDisabled atomic.Bool
+	// snapshotContainers 缓存**装配期列举到的物理容器列表**：异步重建快照需要它，而全量扫描
+	// 只在装配期做一次。存只读切片（atomic.Pointer）。
+	//
+	// 为什么可以缓存（正确性）：外部改动卷（增删容器）⇒ 下次启动 `snapshotRootMatches` /
+	// `verifySnapshotSample` 会发现不一致 ⇒ **回退全量扫描**（安全方向，不会误用陈旧快照）。
+	snapshotContainers atomic.Pointer[[]string]
+	// snapshotRebuildPending 保证**同一时刻只有一个**重建 goroutine（debounce）。
+	snapshotRebuildPending atomic.Bool
+	// snapshotRebuildStop 在 backend.Close 时关闭 ⇒ 后台重建 goroutine 立即退出（避免关闭后写盘）。
+	// 用 stop channel 而非 context.Context 字段（后者违反 `containedctx`，且这里只需「关闭信号」）。
+	snapshotRebuildStop chan struct{}
+	snapshotRebuildOnce sync.Once
 	// snapshotGen 是快照**代际号**：每次 `invalidateIndexSnapshot` 自增。慢路径写入在提交
 	// （rename）**前**比对代际 ⇒ gzip+GCM+写盘窗口内发生的写操作不会被陈旧快照覆盖（批次 16 P1-2）。
 	snapshotGen atomic.Uint64
@@ -642,6 +651,8 @@ func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
 	if err := fs.loadIndex(context.Background()); err != nil {
 		return nil, err
 	}
+	// 快照异步重建的停止信号（**总是**创建：写操作后需要它；Close 负责 close）
+	fs.snapshotRebuildStop = make(chan struct{})
 	if opts.GCInterval > 0 {
 		// 后台 GC 用可取消 ctx：backend.Close 负责 cancel，避免 ticker 无法停止。
 		ctx, cancel := context.WithCancel(context.Background())

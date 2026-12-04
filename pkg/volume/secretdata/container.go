@@ -191,6 +191,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	if lerr := loadAllFileMetas(ctx, s, res); lerr != nil {
 		return lerr
 	}
+	s.setSnapshotContainers(containers) // 供写后异步重建复用（全量扫描只做一次）
 	s.writeIndexSnapshot(s.buildIndexSnapshot(containers))
 	return nil
 }

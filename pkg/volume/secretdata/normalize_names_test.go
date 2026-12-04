@@ -19,6 +19,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func newNormalizeFS(t *testing.T, root string) *SecretdataFS {
@@ -327,8 +328,12 @@ func TestNormalizeNames_GatesBothSnapshotPaths(t *testing.T) {
 // TestSnapshotWrite_SuppressedAfterInvalidate 钉住**异步快照落盘的抑制**（2026-11-07 实测竞态）：
 // 装配期快照写入是 **goroutine**，而容器名规范化等写动作在其后**同步**执行并删快照 ⇒
 // 异步写入随后把**迁移前**的 dirSegs 写回 ⇒ 下次启动载入陈旧名字（实测采样校验 8/8 全漂移）。
-// 修复：invalidateIndexSnapshot 置位抑制标记，writeIndexSnapshot 见标记即放弃落盘。
-func TestSnapshotWrite_SuppressedAfterInvalidate(t *testing.T) {
+// TestSnapshotWrite_InvalidateCancelsInflightAndSchedulesRebuild 钉住 2026-12-04 的新语义：
+// `invalidateIndexSnapshot` **不再**设永久闩锁（那会杀掉写后重建 ⇒ 每次写后启动全量重建 320s），
+// 而是「代际自增（作废在途写入）+ 删旧快照 + 调度一次 debounce 重建」。
+//
+// 正确性依赖：`finalizeSnapshotFile` 的代际比对 ⇒ 写操作后**在途/后续的陈旧写入必被放弃**。
+func TestSnapshotWrite_InvalidateCancelsInflightAndSchedulesRebuild(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	snapPath := filepath.Join(t.TempDir(), "snap.enc")
@@ -340,18 +345,65 @@ func TestSnapshotWrite_SuppressedAfterInvalidate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
-	if sfs.snapshotWriteDisabled.Load() {
-		t.Fatal("初始不应处于抑制态")
-	}
+	t.Cleanup(func() {
+		sfs.snapshotRebuildOnce.Do(func() {
+			if sfs.snapshotRebuildStop != nil {
+				close(sfs.snapshotRebuildStop)
+			}
+		})
+	})
+
+	// 模拟「在途写入已捕获旧代际」：先取 gen，再让写操作失效快照。
+	staleGen := sfs.snapshotGen.Load()
 	sfs.invalidateIndexSnapshot()
-	if !sfs.snapshotWriteDisabled.Load() {
-		t.Fatal("invalidateIndexSnapshot 必须置位抑制标记（否则异步写入会用陈旧 dirSegs 覆盖）")
+
+	// 关键正确性：用**陈旧代际**提交必须被放弃（否则会用写操作前的索引覆盖）。
+	// tmp 必须**真实存在**：否则 rename 也会失败，测试会因错误原因通过（假绿）。
+	tmp := filepath.Join(t.TempDir(), "x")
+	if werr := os.WriteFile(tmp, []byte("stale"), 0o600); werr != nil {
+		t.Fatalf("写 tmp: %v", werr)
 	}
-	// 抑制后写入不得落盘
-	sfs.writeIndexSnapshot(sfs.buildIndexSnapshot(nil))
+	if sfs.finalizeSnapshotFile(tmp, snapPath, staleGen) {
+		t.Fatal("陈旧代际的提交必须被放弃（否则写后可能载入写前索引）")
+	}
 	if _, serr := os.Stat(snapPath); !os.IsNotExist(serr) {
-		t.Fatalf("抑制态下不得写快照文件，stat err=%v", serr)
+		t.Fatalf("陈旧提交不得落盘, stat err=%v", serr)
 	}
+}
+
+// TestSnapshotWrite_RebuildScheduledAfterInvalidate 写操作后必须**调度**重建（而非永久放弃）。
+func TestSnapshotWrite_RebuildScheduledAfterInvalidate(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	snapPath := filepath.Join(t.TempDir(), "snap2.enc")
+	sfs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
+		Secret: []byte("test-secret-key-001"), Algorithm: testAlgo, TempDir: t.TempDir(),
+		Block:             shardseal.BlockPolicy{Min: 32 << 10, Max: 32 << 10},
+		IndexSnapshotPath: snapPath,
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		sfs.snapshotRebuildOnce.Do(func() {
+			if sfs.snapshotRebuildStop != nil {
+				close(sfs.snapshotRebuildStop)
+			}
+		})
+	})
+
+	// 无容器列表 ⇒ 不调度（装配期那次写入负责）；有 ⇒ 调度。
+	sfs.setSnapshotContainers([]string{"c1"})
+	sfs.invalidateIndexSnapshot()
+	if !sfs.snapshotRebuildPending.Load() {
+		t.Fatal("有容器列表时，写后必须调度重建（否则下次启动仍全量重建）")
+	}
+	// 关闭后丢弃，避免测试结束时后台 goroutine 写盘。
+	sfs.snapshotRebuildOnce.Do(func() {
+		if sfs.snapshotRebuildStop != nil {
+			close(sfs.snapshotRebuildStop)
+		}
+	})
 }
 
 // TestContainerMovedByPeer_RequiresListing 钉住**幂等判定必须用父目录列举**：
@@ -658,4 +710,40 @@ func TestNormalizeContainerNames_BatchedLimit(t *testing.T) {
 	if moved3 != 0 {
 		t.Fatalf("全部完成后应幂等（moved=0），got %d", moved3)
 	}
+}
+
+// TestSnapshotWrite_RebuildActuallyWrites 端到端：写操作后经过 debounce 延迟，**快照文件真的被重建**。
+//
+// 为什么必须测「真的写出来」：`TestSnapshotWrite_RebuildScheduledAfterInvalidate` 只验证了
+// 「调度了」（pending=true）；若 goroutine 内部逻辑有误（如 containers 取空、写完被代际放弃），
+// 用户侧表现仍是「下次启动全量重建 320s」，而单测会假绿。
+func TestSnapshotWrite_RebuildActuallyWrites(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	snapPath := filepath.Join(t.TempDir(), "snap3.enc")
+	sfs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
+		Secret: []byte("test-secret-key-002"), Algorithm: testAlgo, TempDir: t.TempDir(),
+		Block:                shardseal.BlockPolicy{Min: 32 << 10, Max: 32 << 10},
+		IndexSnapshotPath:    snapPath,
+		SnapshotRebuildDelay: 20 * time.Millisecond, // 测试注入短延迟（生产 5 分钟）
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	t.Cleanup(func() {
+		sfs.snapshotRebuildOnce.Do(func() {
+			if sfs.snapshotRebuildStop != nil {
+				close(sfs.snapshotRebuildStop)
+			}
+		})
+	})
+
+	sfs.setSnapshotContainers([]string{"c1"})
+	sfs.invalidateIndexSnapshot()
+
+	// 等重建完成：用 `testutil.WaitFor`（R14 睡眠棘轮要求，禁裸 time.Sleep）。
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		fi, serr := os.Stat(snapPath)
+		return serr == nil && fi.Size() > 0
+	}, "写操作后应在 debounce 延迟内重建出快照文件（否则下次启动仍全量重建）")
 }
