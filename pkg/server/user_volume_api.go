@@ -52,7 +52,17 @@ type createUserVolumeRequest struct {
 
 // userVolumesListResponse 是 GET /api/volumes/user 响应。
 type userVolumesListResponse struct {
-	Volumes []UserVolume `json:"volumes"`
+	Volumes []userVolumeView `json:"volumes"`
+}
+
+// userVolumeView 是用户卷的对外投影：持久化字段 + **运行时装配状态**。
+//
+// `state` ∈ {`active`, `disabled`}：`disabled` 表示记录存在但本次启动装配失败（原因见 `reason`）——
+// 只列记录会让运维以为卷可用（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
+type userVolumeView struct {
+	UserVolume
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // validateWrapperVolumeReq 校验封装卷建卷请求（防成环 fail-closed，不落盘）：
@@ -456,7 +466,7 @@ func enclosureErrStatus(err error) int {
 func (h *Handlers) listUserVolumesHandler(w http.ResponseWriter, r *http.Request) {
 	owner := normalizeOwner(ownerFromRequest(r))
 	if h.userVolumes == nil {
-		sendJSONResponse(w, userVolumesListResponse{Volumes: []UserVolume{}}, http.StatusOK)
+		sendJSONResponse(w, userVolumesListResponse{Volumes: []userVolumeView{}}, http.StatusOK)
 		return
 	}
 	vols, err := h.userVolumes.ListByOwner(owner)
@@ -478,10 +488,16 @@ func (h *Handlers) listUserVolumesHandler(w http.ResponseWriter, r *http.Request
 		// 列表响应只暴露非敏感配置（root/capacity/binary_path），凭据键剔除。
 		vols[i].Extra = redactVolumeExtra(vols[i].Extra)
 	}
-	if vols == nil {
-		vols = []UserVolume{} // 空集合是 `[]`，不是 `null`（跨层 JSON 契约，见 #1599）
+	views := make([]userVolumeView, 0, len(vols))
+	for _, v := range vols {
+		view := userVolumeView{UserVolume: v, State: "active"}
+		if reason, disabled := h.UserVolumeDisabledReason(v.Name); disabled {
+			view.State = "disabled"
+			view.Reason = reason
+		}
+		views = append(views, view)
 	}
-	sendJSONResponse(w, userVolumesListResponse{Volumes: vols}, http.StatusOK)
+	sendJSONResponse(w, userVolumesListResponse{Volumes: views}, http.StatusOK)
 }
 
 // sensitiveVolumeExtraKeys 是卷 Extra 中的凭据/敏感键（回显时剔除）。

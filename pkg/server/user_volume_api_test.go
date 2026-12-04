@@ -709,3 +709,46 @@ func TestListUserVolumes_EmptyIsEmptyArrayNotNull(t *testing.T) {
 		t.Fatalf("body 应为 {\"volumes\":[]}，got %s", body)
 	}
 }
+
+// TestListUserVolumes_ReportsDisabledState 锁定「记录存在但装配失败」的卷必须标注状态与原因。
+//
+// 生产实测（2026-12-05）：用户卷 `vault` 因 `enclosure: 同一源路径被多个封装卷声明: baidu 与
+// vault 同时声明 "mydisk:s"` 装配失败，恢复流程只打一条启动 WARN 就跳过；而
+// `GET /api/volumes/user` 仍把它列出来 ⇒ 运维看到「卷存在」却读不到数据，日志可能已轮转。
+func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := NewUserVolumeStore(root)
+	owner := "ak-test-owner"
+	for _, name := range []string{"broken", "healthy"} {
+		if err := store.Create(owner, UserVolume{Name: name, Type: "secretdata", Owner: owner}); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	h := &Handlers{userVolumes: store}
+	h.MarkUserVolumeDisabled("broken", "封装卷装配失败：同一源路径被多个封装卷声明")
+	h.MarkUserVolumeDisabled("healthy", "先前失败") // 之后清除 ⇒ 应为 active
+	h.ClearUserVolumeDisabled("healthy")
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)
+	req = req.WithContext(settingsCtx(owner, "admin"))
+	h.listUserVolumesHandler(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp userVolumesListResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+	}
+	byName := map[string]userVolumeView{}
+	for _, v := range resp.Volumes {
+		byName[v.Name] = v
+	}
+	if v, ok := byName["broken"]; !ok || v.State != "disabled" || v.Reason == "" {
+		t.Fatalf("失败卷应标注 disabled + reason：%+v（全部=%+v）", v, byName)
+	}
+	if v, ok := byName["healthy"]; !ok || v.State != "active" {
+		t.Fatalf("清除后应为 active：%+v", v)
+	}
+}

@@ -2483,8 +2483,18 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 列出当前 owner 的用户自有卷（按认证过滤，只返回自己的）。
 
+每条带**运行时装配状态**：`state` ∈ {`active`, `disabled`}；`disabled` 表示记录存在但本次启动装配
+失败，`reason` 给出原因（如源路径与其它封装卷冲突）。
+
+> 为什么必须有（2026-12-05 生产实测）：卷 `vault` 声明 `target: mydisk/s`，与 YAML 卷 `baidu` 争同一源目录
+> ⇒ 恢复流程只打一条启动 WARN 就跳过，而本端点仍把它列出来 ⇒ 运维看到「卷存在」却读不到数据，
+> 且日志可能已轮转。
+
 ```json
-{"volumes": [{"name": "my-disk-1", "type": "baidupcs", "capacity": 0, "extra": {...}}]}
+{"volumes": [{"name": "my-disk-1", "type": "baidupcs", "capacity": 0, "extra": {...},
+  "state": "active"},
+ {"name": "vault", "type": "secretdata", "extra": {"target": "mydisk/s"},
+  "state": "disabled", "reason": "封装卷装配失败：同一源路径被多个封装卷声明"}]}
 ```
 
 ### DELETE /api/volumes/user?name=<name>

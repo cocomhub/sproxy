@@ -379,3 +379,39 @@ func TestRestoreUserVolumes_SkipsConfigDefinedVolume(t *testing.T) {
 		t.Fatal("配置卷必须仍在卷集中（跳过恢复不得移除它）")
 	}
 }
+
+// TestRestoreUserVolumes_ReportsFailureToObserver 是**接线守卫**：装配失败必须把原因交给观察者。
+//
+// 生产实测（2026-12-05）：用户卷 `vault` 因 `enclosure: 同一源路径被多个封装卷声明:
+// baidu 与 vault 同时声明 "mydisk:s"` 装配失败，只打一条启动 WARN；而 `GET /api/volumes/user`
+// 仍列出该卷 ⇒ 运维看到「卷存在」却读不到数据。观察者把原因同步到 API 后才可见。
+func TestRestoreUserVolumes_ReportsFailureToObserver(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := server.NewUserVolumeStore(root)
+	const owner = "ak-test-owner"
+	// 未注册的 type ⇒ 装配必失败（生产等价于「封装卷装配失败」）。
+	for _, name := range []string{"broken-a", "broken-b"} {
+		if err := store.Create(owner, server.UserVolume{Name: name, Type: "no-such-backend", Owner: owner}); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	set := registry.NewSet(nil, nil, nil, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+
+	var failed []string
+	err := restoreUserVolumes(set, store, discardLoggerMain(), restoreObserver{
+		failed: func(name, reason string) {
+			if reason == "" {
+				t.Fatalf("失败原因不得为空：%s", name)
+			}
+			failed = append(failed, name)
+		},
+	})
+	if err != nil {
+		t.Fatalf("restoreUserVolumes: %v", err)
+	}
+	if len(failed) != 2 {
+		t.Fatalf("观察者应收到 2 条失败，实际 %v", failed)
+	}
+}
