@@ -28,13 +28,3 @@ func (p *Pool) SetReachabilityJudge(judge ReachabilityJudge) {
 	p.reachability = judge
 	p.mu.Unlock()
 }
-
-// reachable 报告条目是否可达（未注入判定 ⇒ true）。
-//
-// 调用方须持有 p.mu（与 reachability 写入同锁），避免读到半更新的函数值。
-func (p *Pool) reachable(ref EntryRef) bool {
-	if p.reachability == nil {
-		return true
-	}
-	return p.reachability(ref)
-}

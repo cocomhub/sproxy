@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -139,5 +140,30 @@ func TestRegisterRoutes_InstallsReachabilityJudge(t *testing.T) {
 	}
 	if handlerLine >= 0 && callLine < handlerLine {
 		t.Fatal("installCacheReachability 必须在 h.handler 装配之后调用（否则解析器可能还没就绪）")
+	}
+}
+
+// TestCacheReachabilityJudge_BudgetCapsResolvesPerSecond 锁定「每秒解析次数有上限」。
+//
+// 为什么需要：淘汰候选收集会对每个文件调一次判定；上万个文件时即使单次 3s 超时，一轮也可能
+// 拖到分钟级（淘汰 worker 卡住 ⇒ 缓存不再回收容量）。超出配额的判定保守返回「可达」。
+func TestCacheReachabilityJudge_BudgetCapsResolvesPerSecond(t *testing.T) {
+	t.Parallel()
+	r := &countingResolver{reason: "not_found"}
+	h := newReachabilityHandlers(t, r)
+	judge := h.cacheReachabilityJudge()
+	// 对 200 个**不同**路径判定（绕过 TTL 缓存），配额应把真实解析限制在 32 次左右。
+	reachable := 0
+	for i := range 200 {
+		if judge(testBlobVolume, "s/a/b/blob-"+strconv.Itoa(i)) {
+			reachable++
+		}
+	}
+	if got := r.calls.Load(); got > int64(reachabilityBudget)+2 {
+		t.Fatalf("单秒解析次数 = %d，应受配额限制（≈%d）", got, reachabilityBudget)
+	}
+	// 配额耗尽后的判定必须**保守**（可达），不能把未判定的当成不可达（那会误删）。
+	if reachable < 200-reachabilityBudget-2 {
+		t.Fatalf("可达数量 = %d，配额耗尽后应一律视为可达", reachable)
 	}
 }

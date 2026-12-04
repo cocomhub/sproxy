@@ -279,9 +279,12 @@ func (p *Pool) detachForEviction(ctx context.Context, fromStorage int, targetByt
 	}
 	roots := p.roots
 	epoch := p.rebuildEpoch.Load()
+	// **锁内快照**「源可达性」判定：候选收集在锁外执行，直接读 p.reachability 会与
+	// SetReachabilityJudge（持锁写）构成数据竞争（-race 实测）。
+	judge := p.reachability
 	p.mu.Unlock()
 
-	groups := p.collectEvictableGroups(roots, fromStorage, pinned)
+	groups := p.collectEvictableGroups(roots, fromStorage, pinned, judge)
 	sortEvictionGroups(groups)
 	if p.evictWindowHook != nil {
 		// 窗口注入点：候选已汇总、尚未重新上锁（供测试制造「收集后组发生变化」的竞态）。
@@ -322,7 +325,7 @@ func (p *Pool) usedLocked(fromStorage int) int64 {
 //
 // 用 Store.Range（未排序、不构造键）而非 Snapshot：候选汇总不再把 O(n log n) 的键构造与
 // 排序压进池锁，命中读的抖动随之消失（P0-2）。
-func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int, pinned map[affinityKey]struct{}) []evictionGroup {
+func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int, pinned map[affinityKey]struct{}, judge ReachabilityJudge) []evictionGroup {
 	byKey := make(map[affinityKey]*evictionGroup)
 	p.store.Range(func(e Entry) bool {
 		key := affinityKey{owner: e.Owner, volume: e.Volume, path: e.Path}
@@ -348,9 +351,9 @@ func (p *Pool) collectEvictableGroups(roots map[int]*cacheRoot, fromStorage int,
 		g.bytes = groupBytes(g.entries)
 		// 源可达性（可选）：不可达 ⇒ 抢先淘汰。整组取「任一条目不可达」即不可达 —— 同文件的
 		// 多个条目共享同一逻辑对象，一条不可达通常意味着该对象的副本已无归属。
-		if p.reachability != nil {
+		if judge != nil {
 			ref := EntryRef{Owner: key.owner, Volume: key.volume, Path: key.path}
-			g.unreachable = !p.reachable(ref)
+			g.unreachable = !judge(ref)
 		}
 		groups = append(groups, *g)
 	}
