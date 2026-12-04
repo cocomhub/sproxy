@@ -1342,3 +1342,21 @@ func TestPool_FSStat_StagingFilesAreNotOrphans(t *testing.T) {
 		t.Fatalf("bytes = %d，want %d", st.Bytes, len("data")+len("xyz"))
 	}
 }
+
+// writeEntryAt 写一条 clean 条目并指定 AccessAt（用于 LRU 排序测试）。
+func writeEntryAt(t *testing.T, p *cache.Pool, ref cache.EntryRef, data string, accessAt int64) {
+	t.Helper()
+	h := beginWrite(t, p, ref, int64(len(data)))
+	if _, err := h.Write([]byte(data)); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := h.Commit(int64(len(data)), cache.StateClean); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := p.Commit(cache.Entry{
+		Volume: ref.Volume, Path: ref.Path, Owner: ref.Owner,
+		Size: int64(len(data)), State: cache.StateClean, AccessAt: accessAt,
+	}); err != nil {
+		t.Fatalf("Commit(accessAt): %v", err)
+	}
+}

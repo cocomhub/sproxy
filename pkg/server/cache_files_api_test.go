@@ -75,6 +75,18 @@ func newCacheFilesHandlers(t *testing.T, w *cacheWiring, withResolver bool) *Han
 	return &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
 }
 
+// newCacheFilesHandlersWithResolver 用**自定义**解析器构造 handler（可达性判定测试用）。
+func newCacheFilesHandlersWithResolver(t *testing.T, w *cacheWiring, r syncpkg.BlobToLogicalResolver) *Handlers {
+	t.Helper()
+	vs := registry.NewSet([]volume.Volume{
+		{Name: "main"},
+		{Name: testBlobVolume, Type: "baidupcs"},
+	}, map[string]*storage.Root{}, nil, nil, "main")
+	t.Cleanup(func() { _ = vs.Close() })
+	vs.RegisterBlobResolver(testBlobVolume, testBlobPrefix, r)
+	return &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+}
+
 // cacheFilesRoutes 注册两条只读路由（裸 mux，聚焦响应契约）。
 func cacheFilesRoutes(h *Handlers) http.Handler {
 	mux := http.NewServeMux()

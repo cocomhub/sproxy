@@ -380,6 +380,11 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.handler = h.recoverMiddleware(h.metricsMiddleware(h.requestLogMiddleware(GzipMiddleware(log.With("component", "gzip"))(
 		h.auditVolumeMiddleware(h.auditMiddleware(h.writeGuardMiddleware(srvMux, srvMux)))))))
 
+	// 缓存淘汰的「源可达性」判定：此时路由/解析器装配已完成，可安全注入。
+	// 只在**淘汰候选排序**里用（不可达优先），不参与读写语义；解析器未装配 ⇒ 判定恒真。
+	// 见 cache_reachability.go 与 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
+	h.installCacheReachability()
+
 	return h
 }
 
