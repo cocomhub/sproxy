@@ -58,7 +58,26 @@ func TestRelayStart_QUICTransport_NoWS_RelayDial(t *testing.T) {
 	testutil.WaitFor(t, 30*time.Second, func() bool { return rt.Has("leaf-cli-quic") },
 		"leaf-cli-quic not registered in time")
 
-	assertRelayStreamEcho(t, rt, "leaf-cli-quic", echoAddr, []byte("cli-quic-relay-dial-ok"))
+	// **QUIC 在 CI（低核 + UDP）下握手偶发慢**：`assertRelayStreamEcho` 现在自带 30s IO deadline
+	// （此前无 deadline ⇒ 卡死到 go test 的 5 分钟硬超时，实测 4m59s）。这里再给 2 次重试：
+	// 首轮因握手未就绪而失败时，隔 1s 再试 —— 让"偶发慢"收敛为通过，而不是让整个 job 失败。
+	var echoErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		echoErr = tryRelayStreamEcho(rt, "leaf-cli-quic", echoAddr, []byte("cli-quic-relay-dial-ok"))
+		if echoErr == nil {
+			break // 成功：继续走收尾（cancel + 等 leaf 退出）
+		}
+		if attempt < 3 {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("relay 回显失败（ctx 已取消）: %v", echoErr)
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	if echoErr != nil {
+		t.Fatalf("relay 回显失败（已重试 3 次）: %v", echoErr)
+	}
 
 	cancel()
 	select {
