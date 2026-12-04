@@ -163,10 +163,27 @@ func (e *Engine) dispatchDiffEntry(ctx context.Context, dst FS, job *Job, d *Dif
 		}
 		return false
 	case ActionError:
-		rec(FileResult{Path: e.dstPathOf(job, d), Action: ActionError, Error: diffErrString(d)})
+		rec(failResult(e.dstPathOf(job, d), diffErrString(d), d.Err))
 		return false
 	}
 	return false
+}
+
+// failResult 构造一条 `ActionError` 结果：**文案与分类同源**（分类在还有 error 时算出）。
+//
+// 为什么统一走这里（2026-12-03）：此前 14 处各自 `FileResult{... Error: fmt.Sprintf("…: %v", err)}`，
+// `%v` 把错误链压成文本 ⇒ 上游只能按文案判定「是否可重试」（R72 门禁要拦的形态）。
+// 现在每条失败都带上 `ErrClass`，消费方读字段。
+func failResult(dstPath, msg string, err error) FileResult {
+	r := FileResult{Path: dstPath, Action: ActionError, ErrClass: ClassifyError(err)}
+	if err != nil {
+		r.Error = msg + ": " + err.Error()
+	} else {
+		// 没有底层错误的失败 = 确定性拒绝（如「拒绝用文件覆盖同名目录」）⇒ fatal。
+		r.Error = msg
+		r.ErrClass = ErrClassFatal
+	}
+	return r
 }
 
 // diffErrString 返回 diff 条目的错误文本（nil Err = 空串）。
@@ -186,14 +203,14 @@ func (e *Engine) transferFiles(ctx context.Context, src, dst FS, job *Job, fileT
 		// 审查 R1：进入 select 前先查 ctx，避免取消后 select 仍随机选到 sem 分支
 		// 启动本已取消的传输（LocalFS 不查 ctx 会写完再返回）。
 		if err := ctx.Err(); err != nil {
-			rec(FileResult{Path: e.dstPathOf(job, d), Action: ActionError, Error: err.Error()})
+			rec(failResult(e.dstPathOf(job, d), "", err))
 			continue
 		}
 		wg.Go(func() {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				rec(FileResult{Path: e.dstPathOf(job, d), Action: ActionError, Error: ctx.Err().Error()})
+				rec(failResult(e.dstPathOf(job, d), "", ctx.Err()))
 				return
 			}
 			defer func() { <-sem }()
@@ -235,7 +252,7 @@ func (e *Engine) propagateDeletes(ctx context.Context, src, dst FS, job *Job, re
 			if d.Err != nil {
 				errMsg = d.Err.Error()
 			}
-			rec(FileResult{Path: e.deleteDstPathOf(job, d), Action: ActionError, Error: errMsg})
+			rec(failResult(e.deleteDstPathOf(job, d), errMsg, d.Err))
 		}
 	}
 	return nil
@@ -266,7 +283,7 @@ func (e *Engine) deletePropagated(ctx context.Context, dst FS, job *Job, d *Diff
 		return
 	}
 	if err := dst.Delete(ctx, dstPath); err != nil {
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("删除目标失败: %v", err)})
+		rec(failResult(dstPath, "删除目标失败", err))
 		return
 	}
 	rec(FileResult{Path: dstPath, Action: ActionDeleted})
@@ -285,7 +302,7 @@ func (e *Engine) syncFile(ctx context.Context, src, dst FS, job *Job, d *DiffEnt
 	if d.Action == ActionConflictRenamed {
 		// conflict-rename：目标改名保留，再写新文件
 		if err := dst.Rename(ctx, dstPath, d.RenameDstTo); err != nil {
-			rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("冲突改名失败: %v", err)})
+			rec(failResult(dstPath, "冲突改名失败", err))
 			return
 		}
 	}
@@ -293,7 +310,7 @@ func (e *Engine) syncFile(ctx context.Context, src, dst FS, job *Job, d *DiffEnt
 	rc, err := src.OpenRead(ctx, d.Path)
 	if err != nil {
 		e.restoreTmp(ctx, dst, dstPath, tmpPath)
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("打开源文件失败: %v", err)})
+		rec(failResult(dstPath, "打开源文件失败", err))
 		return
 	}
 	defer rc.Close() // 统一关闭源 reader（merge3/block 成功路径也关——防 Windows 句柄泄漏）
@@ -311,7 +328,7 @@ func (e *Engine) syncFile(ctx context.Context, src, dst FS, job *Job, d *DiffEnt
 	werr := dst.WriteFile(ctx, LogicalKey{}, dstPath, rc, srcE.Size, srcE.MTime)
 	if werr != nil {
 		e.restoreTmp(ctx, dst, dstPath, tmpPath)
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("写入目标失败: %v", werr)})
+		rec(failResult(dstPath, "写入目标失败", werr))
 		return
 	}
 	if tmpPath != "" {
@@ -334,7 +351,7 @@ func (e *Engine) stageSyncTmp(ctx context.Context, dst FS, job *Job, d *DiffEntr
 		return "", false
 	}
 	if d.Dst != nil && d.Dst.IsDir {
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: "拒绝用文件覆盖同名目录"})
+		rec(failResult(dstPath, "拒绝用文件覆盖同名目录", nil))
 		return "", true
 	}
 	// overwrite/lww 覆盖：先把目标改名到 .sync-tmp，再写新文件，成功后删除 tmp。
@@ -342,7 +359,7 @@ func (e *Engine) stageSyncTmp(ctx context.Context, dst FS, job *Job, d *DiffEntr
 	// 可能互相踩踏；case-insensitive 的远程 FS 上更明显，文档已标注。
 	tmpPath := dstPath + ".sync-tmp"
 	if err := dst.Rename(ctx, dstPath, tmpPath); err != nil {
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("重命名目标到临时名失败: %v", err)})
+		rec(failResult(dstPath, "重命名目标到临时名失败", err))
 		return "", true
 	}
 	return tmpPath, false
@@ -544,20 +561,20 @@ func (e *Engine) syncDir(ctx context.Context, dst FS, job *Job, d *DiffEntry, ds
 	switch d.Action {
 	case ActionConflictRenamed:
 		if err := dst.Rename(ctx, dstPath, d.RenameDstTo); err != nil {
-			rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("冲突改名失败: %v", err)})
+			rec(failResult(dstPath, "冲突改名失败", err))
 			return
 		}
 	case ActionUpdated:
 		// 目录覆盖文件：先删除冲突文件
 		if d.Dst != nil && !d.Dst.IsDir {
 			if err := dst.Delete(ctx, dstPath); err != nil {
-				rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("删除冲突文件失败: %v", err)})
+				rec(failResult(dstPath, "删除冲突文件失败", err))
 				return
 			}
 		}
 	}
 	if err := dst.MakeDir(ctx, dstPath); err != nil {
-		rec(FileResult{Path: dstPath, Action: ActionError, Error: fmt.Sprintf("创建目录失败: %v", err)})
+		rec(failResult(dstPath, "创建目录失败", err))
 		return
 	}
 	rec(FileResult{Path: dstPath, Action: d.Action})

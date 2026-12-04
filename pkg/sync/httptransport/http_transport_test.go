@@ -1076,3 +1076,50 @@ func TestHTTPTransport_Delete_AlreadyMissing(t *testing.T) {
 		t.Fatalf("删除不存在的文件应幂等返回 nil，got %v", err)
 	}
 }
+
+// TestIsRetryableFileFailure_PrefersErrClass 钉住「整批失败可重试」判定**优先读分类字段**。
+//
+// 背景（2026-12-03）：此前只看 `Error` 文本（`connection refused` 等）。文案一改就失灵。
+// 现在 engine 在还有 error 时算好 `ErrClass`，这里读字段；只有**历史持久化任务**
+// （`ErrClass` 为空）才回落到文本启发式。
+func TestIsRetryableFileFailure_PrefersErrClass(t *testing.T) {
+	t.Parallel()
+	mk := func(results ...syncpkg.FileResult) *syncpkg.Job {
+		return &syncpkg.Job{Status: syncpkg.StatusCompleted, Results: results,
+			Stats: syncpkg.Progress{FilesTotal: int64(len(results)), FilesDone: 0}}
+	}
+	cases := []struct {
+		name string
+		job  *syncpkg.Job
+		want bool
+	}{
+		{
+			// 分类=network：**文案完全不含网络关键词**也必须判可重试（证明不再看文案）。
+			name: "network 分类优先于文案",
+			job:  mk(syncpkg.FileResult{Action: syncpkg.ActionError, Error: "写入失败", ErrClass: syncpkg.ErrClassNetwork}),
+			want: true,
+		},
+		{
+			// 分类=fatal：即使文案里有 "connection refused" 也必须判不可重试。
+			name: "fatal 分类压过文本特征",
+			job:  mk(syncpkg.FileResult{Action: syncpkg.ActionError, Error: "connection refused", ErrClass: syncpkg.ErrClassFatal}),
+			want: false,
+		},
+		{
+			// 历史任务（无分类）⇒ 回落文本启发式。
+			name: "旧数据回落文本",
+			job:  mk(syncpkg.FileResult{Action: syncpkg.ActionError, Error: "dial tcp: connection refused"}),
+			want: true,
+		},
+		{
+			name: "全部 fatal",
+			job:  mk(syncpkg.FileResult{Action: syncpkg.ActionError, Error: "checksum mismatch", ErrClass: syncpkg.ErrClassFatal}),
+			want: false,
+		},
+	}
+	for _, c := range cases {
+		if got := IsRetryableFileFailure(c.job); got != c.want {
+			t.Fatalf("%s: IsRetryableFileFailure = %v，want %v", c.name, got, c.want)
+		}
+	}
+}

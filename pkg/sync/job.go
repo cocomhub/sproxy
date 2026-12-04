@@ -80,13 +80,30 @@ const (
 
 // FileResult 表示单个文件的同步结果。
 type FileResult struct {
-	Path     string // 目标侧路径
-	Action   Action
-	Error    string
+	Path   string // 目标侧路径
+	Action Action
+	Error  string
+	// ErrClass 是失败的**分类**（`ErrClassNetwork` / `ErrClassFatal`；空 = 未知/历史数据）。
+	//
+	// 为什么必须有（2026-12-03）：`Error` 是字符串，错误链在 engine 用 `%v` 拼文案时就丢了，
+	// 于是「整批失败是否可重试」只能靠 `strings.Contains(errText, "connection refused")` 之类
+	// 文本特征判定 —— 文案一改（本地化/润色）判定就静默失灵。分类在**还有 error 的时候**
+	// 算出来存在这里，消费方用字段而不是文案。
+	//
+	// 兼容：历史持久化任务没有该字段（空串）⇒ 消费方回落到旧的文本启发式。
+	ErrClass string
 	Size     int64
 	MTime    int64
 	Checksum string
 }
+
+// FileResult.ErrClass 的取值。
+const (
+	// ErrClassNetwork 传输层瞬时故障（连接拒绝/重置/超时/DNS/5xx）——**可重试**。
+	ErrClassNetwork = "network"
+	// ErrClassFatal 确定性失败（权限/校验/目标非法/覆盖目录等）——重试无用。
+	ErrClassFatal = "fatal"
+)
 
 // RemoteRef 描述远程节点与寻址信息（供任务展示/持久化；Engine 不感知网络）。
 type RemoteRef struct {
