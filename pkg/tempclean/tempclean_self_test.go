@@ -109,3 +109,33 @@ func TestCleanupStaleAt_RemovesFullyStaleDir(t *testing.T) {
 		t.Fatalf("应删除 1 项，got %+v", rep)
 	}
 }
+
+// TestCleanupStaleAt_RemovesAgedFileChild 固定父目录下的**超龄文件**（不是目录）也必须清掉。
+//
+// 这一条来自实测回归：为「长上传」加子树活跃判定后，把「列目录失败」当成活跃 ⇒ 文件项永不
+// 被清（`pkg/client` 的 `TestMaybeCleanupClientTemp_RemovesAgedOrphanE2E` 在 CI 上先红）。
+// 判据：非目录项没有子树，只按自身 mtime 判定。
+func TestCleanupStaleAt_RemovesAgedFileChild(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	parent := filepath.Join(root, RootClient)
+	mkdir(t, parent)
+	aged := filepath.Join(parent, "sproxy-sig-body-aged")
+	if err := os.WriteFile(aged, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	age(t, aged, 30*24*time.Hour)
+	live := filepath.Join(parent, "sproxy-sig-body-live")
+	if err := os.WriteFile(live, []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupStaleAt(root, 6*time.Hour)
+
+	if _, err := os.Stat(aged); !os.IsNotExist(err) {
+		t.Fatalf("固定父目录下的超龄文件应被清理（err=%v）", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("活跃文件不得被清理: %v", err)
+	}
+}

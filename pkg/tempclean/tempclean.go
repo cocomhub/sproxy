@@ -138,7 +138,7 @@ func cleanupChildAged(parent string, c os.DirEntry, cutoff time.Time) Report {
 		return Report{}
 	}
 	p := filepath.Join(parent, c.Name())
-	if keepLiveDir(c.Name(), p, cutoff) {
+	if keepLiveDir(c, p, cutoff) {
 		return Report{}
 	}
 	size := dirSize(p) // 必须在删除**之前**统计（删完就 0 了）
@@ -209,8 +209,13 @@ func isCurrentProcessDir(name string) bool {
 //     ⇒ 一旦顶层 mtime 超龄就会把**在途上传的暂存分块**整锅删掉。
 //  2. **超龄看子树最新 mtime**：写文件发生在更深层，顶层目录只在新建子目录时刷新
 //     （一次长上传可能远超 6h）⇒ 只看顶层会误判为孤儿。
-func keepLiveDir(name, path string, cutoff time.Time) bool {
-	return isCurrentProcessDir(name) || dirIsActive(path, cutoff)
+func keepLiveDir(c os.DirEntry, path string, cutoff time.Time) bool {
+	if isCurrentProcessDir(c.Name()) {
+		return true
+	}
+	// 非目录项（如 `sproxy-client` 下的临时文件）没有「子树」，只按自身 mtime 判定；
+	// 交给 dirIsActive 会把「列目录失败」误当活跃 ⇒ 永不清理。
+	return c.IsDir() && dirIsActive(path, cutoff)
 }
 
 func (r *Report) merge(o Report) {
