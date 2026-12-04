@@ -51,3 +51,12 @@ test('formatRetention：Go duration → 人类可读；坏值返回空（不编�
   assert.strictEqual(m.formatRetention('-1h0m0s'), '');
   assert.strictEqual(m.formatRetention('30 days'), '');
 });
+
+test('emptyToastText：0 条必须说「本来就是空的」，不得声称已清空', () => {
+  // 服务端 removed=0（回收站本来就空）⇒ 不能说「已清空」（用户无从判断是空还是没生效）。
+  assert.strictEqual(m.emptyToastText(0), '回收站本来就是空的');
+  assert.strictEqual(m.emptyToastText(3), '已清空 3 个条目');
+  // 旧服务端无 removed ⇒ 回落通用文案（不猜数量）。
+  assert.strictEqual(m.emptyToastText(null), '回收站已清空');
+  assert.strictEqual(m.emptyToastText(undefined), '回收站已清空');
+});

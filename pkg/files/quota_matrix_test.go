@@ -166,7 +166,7 @@ func TestQuotaLedgerMatrix_CopyTrashDir(t *testing.T) {
 					t.Fatalf("本地卷软删应成功: %v", err)
 				}
 				assertUsage("soft delete", 2*one)
-				if err := e.svc.EmptyTrash(ctx, "alice"); err != nil {
+				if _, err := e.svc.EmptyTrash(ctx, "alice"); err != nil {
 					t.Fatalf("empty trash: %v", err)
 				}
 				assertUsage("empty trash", one)

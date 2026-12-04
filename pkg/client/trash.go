@@ -53,6 +53,9 @@ func (c *FileClient) RestoreTrash(ctx context.Context, trashRel, volume string) 
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
+		// Removed 是**本次真正删除的条目数**（0 = 回收站本来就是空的）。
+		// 旧服务端无此字段 ⇒ 零值（调用方据此回落通用文案，不得当成「删了 0 条」下结论）。
+		Removed int `json:"removed"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, &resp); err != nil {
 		return fmt.Errorf("恢复回收站条目: %w", err)
@@ -67,7 +70,7 @@ func (c *FileClient) RestoreTrash(ctx context.Context, trashRel, volume string) 
 //
 // **安全默认**：volume 空且 all=false ⇒ 服务端只清**默认卷**（既有语义，破坏性默认不扩大）；
 // 要清全部卷必须显式 all=true（CLI 用 --all，或 --volume 指定单卷）。
-func (c *FileClient) EmptyTrash(ctx context.Context, volume string, all bool) error {
+func (c *FileClient) EmptyTrash(ctx context.Context, volume string, all bool) (int, error) {
 	apiPath := "/api/trash/empty"
 	switch {
 	case all:
@@ -78,14 +81,16 @@ func (c *FileClient) EmptyTrash(ctx context.Context, volume string, all bool) er
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
+		// Removed 是**本次真正删除的条目数**（0 = 回收站本来就是空的；旧服务端无此字段）。
+		Removed int `json:"removed"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, apiPath, nil, &resp); err != nil {
-		return fmt.Errorf("清空回收站: %w", err)
+		return 0, fmt.Errorf("清空回收站: %w", err)
 	}
 	if !resp.Success {
-		return fmt.Errorf("清空回收站: 服务端返回 success=false: %s", resp.Message)
+		return 0, fmt.Errorf("清空回收站: 服务端返回 success=false: %s", resp.Message)
 	}
-	return nil
+	return resp.Removed, nil
 }
 
 // QuotaStats 是 /api/stats quota 段（roadmap 11.8-A3：usage/max_bytes/watermark）。

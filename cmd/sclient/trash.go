@@ -132,17 +132,22 @@ func newCmdTrashEmpty(factory clientfactory.Factory, ios cli.IOStreams) *cobra.C
 				ios.WriteErrLine(errFmtInitClientPrint, err)
 				return fmt.Errorf(errFmtInitClient, err)
 			}
-			if err := svc.EmptyTrash(cmd.Context(), volume, all); err != nil {
+			removed, err := svc.EmptyTrash(cmd.Context(), volume, all)
+			if err != nil {
 				return err
 			}
-			switch {
-			case all:
-				ios.WriteOutLine("全部卷回收站已清空")
-			case volume != "":
-				ios.WriteOutLine("卷 %s 的回收站已清空", volume)
-			default:
-				ios.WriteOutLine("回收站已清空（默认卷；--all 清全部卷）")
+			// 说真话：用服务端返回的**实际删除条数**；0 条时不得声称「已清空」。
+			scope := "（默认卷；--all 清全部卷）"
+			if all {
+				scope = "（全部卷）"
+			} else if volume != "" {
+				scope = "（卷 " + volume + "）"
 			}
+			if removed == 0 {
+				ios.WriteOutLine("回收站本来就是空的%s", scope)
+				return nil
+			}
+			ios.WriteOutLine("已清空 %d 个条目%s", removed, scope)
 			return nil
 		},
 	}

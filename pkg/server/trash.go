@@ -18,6 +18,7 @@ package server
 // 域实现见 pkg/files/trash.go（softDeleteToTrash/RestoreTrash/EmptyTrash/CleanupTrash）。
 
 import (
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -148,7 +149,8 @@ func (h *Handlers) emptyTrashHandler(w http.ResponseWriter, r *http.Request) {
 	// volume=<卷> ⇒ 只清该卷；all=1 ⇒ 清全部卷；二者皆无 ⇒ 只清默认卷（既有语义，零回归）。
 	volumeName := r.URL.Query().Get("volume")
 	all := r.URL.Query().Get("all") == "1"
-	if err := h.fileService().EmptyTrashIn(r.Context(), ownerFromRequest(r), volumeName, all); err != nil {
+	removed, err := h.fileService().EmptyTrashIn(r.Context(), ownerFromRequest(r), volumeName, all)
+	if err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
 			sendJSONResponse(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
 			return
@@ -156,13 +158,25 @@ func (h *Handlers) emptyTrashHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: "清空失败"}, http.StatusInternalServerError)
 		return
 	}
-	msg := "回收站已清空"
-	if all {
-		msg = "全部卷回收站已清空"
-	} else if volumeName != "" {
-		msg = "该卷回收站已清空"
+	// 说真话：删除 0 条时不得声称「已清空」——用户无从判断是「本来就没有」还是「清了但没生效」。
+	msg := fmt.Sprintf("已清空 %d 个条目", removed)
+	if removed == 0 {
+		msg = "回收站本来就是空的"
 	}
-	sendJSONResponse(w, UploadResponse{Success: true, Message: msg}, http.StatusOK)
+	if all && removed > 0 {
+		msg = fmt.Sprintf("全部卷回收站已清空（%d 个条目）", removed)
+	} else if volumeName != "" && removed > 0 {
+		msg = fmt.Sprintf("该卷回收站已清空（%d 个条目）", removed)
+	}
+	sendJSONResponse(w, trashEmptyResponse{Success: true, Message: msg, Removed: removed}, http.StatusOK)
+}
+
+// trashEmptyResponse 是「清空回收站」的响应：除成功与文案外，给出**本次真正删除的条目数**
+// （机器可判定；0 = 回收站本来就是空的，此时文案不得声称「已清空」）。
+type trashEmptyResponse struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+	Removed int    `json:"removed"`
 }
 
 var _ = filepath.Join

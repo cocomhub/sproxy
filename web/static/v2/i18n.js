@@ -914,6 +914,7 @@
     "启用（保留": "Enabled (keep ",
     "响应不是合法 JSON": "Response is not valid JSON",
     "回收站已清空": "Trash emptied",
+    "回收站本来就是空的": "Trash was already empty",
     "回收站读取": "Trash read",
     "在预览器中打开已完成文件": "Open finished file in the previewer",
     "处理": "Process",
@@ -972,6 +973,9 @@
     "已暂停 ·": "Paused · ",
     "已标记解决": "Marked resolved",
     "已清空": "Emptied",
+    "已清空 # 个条目": "Emptied # items",
+    // 片段词条：视图里以 `已清空 N 个条目` 拼接（N 是变量）⇒ 门禁按片段校验。
+    "个条目": " items",
     "已登录": "Signed in",
     "已触发存储审查": "Storage audit triggered",
     "已踢出节点": "Node kicked",
