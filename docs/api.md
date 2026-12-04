@@ -2052,7 +2052,10 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `summary.pruned_dirs` 是**本进程累计自动清理的空目录数**：条目一被删除（淘汰/失效/purge/
   用户删文件/staging 收尾），对应空父目录**当即**逐级删除（无需重启、无需手工清理）；
   该计数用于确认这个自动行为真的发生过；
-- `orphan_files` 是「盘上**多出来**的普通文件数」（`max(0, files-entries)`，不为负）；
+- `bytes` 是盘上普通文件**总字节**（含 staging，与 `files` 同口径）—— 与 `GET /api/cache/pools`
+  的 `used` 对比可发现**记账漂移**（两者应大致相等；差得远说明记账与实际不符）；
+- `orphan_files` 是「盘上**多出来**的普通文件数」（`max(0, files - staging_files - entries)`，
+  不为负；**staging 残留不算孤儿** —— 它由 `staging_files` 单列，混在一起会让结论需要人工相减）；
   `missing_files` 是「账本有条目但盘上没有文件」的数量（缓存被外部删除/盘部分损坏 ——
   读会 miss 回源自愈，但需可见）；
 - `walk_errors > 0` ⇒ 统计不完整（有子树不可读），`files`/`dirs`/`empty_dirs` 都只是**下界**；

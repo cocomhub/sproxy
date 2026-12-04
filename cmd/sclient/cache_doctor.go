@@ -36,7 +36,9 @@ type cacheDoctorDisk struct {
 	OrphanFiles  int   `json:"orphan_files"`
 	// MissingFiles 是「账本有条目但盘上没有文件」的数量（缓存被外部删除/盘部分损坏）。
 	MissingFiles int `json:"missing_files"`
-	WalkErrors   int `json:"walk_errors"`
+	// Bytes 是盘上普通文件总字节（含 staging）；与 `cache pools` 的 used 对比可发现记账漂移。
+	Bytes      int64 `json:"bytes"`
+	WalkErrors int   `json:"walk_errors"`
 }
 
 // cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
@@ -152,8 +154,8 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 // appendDiskDetailLines 渲染每盘明细 + 不可读子目录告警（两条结论路径共用，避免重复实现）。
 func appendDiskDetailLines(out []string, disks []cacheDoctorDisk) []string {
 	for _, d := range disks {
-		line := fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
-			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs,
+		line := fmt.Sprintf("  disk#%d %s：文件 %d（%s）/ 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
+			d.Index, orDash(d.Root), d.Files, humanBytes(d.Bytes), d.Entries, d.Dirs,
 			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles)
 		if d.MissingFiles > 0 {
 			line += fmt.Sprintf(" / 缺失 %d", d.MissingFiles)

@@ -46,6 +46,9 @@ type FSStat struct {
 	AnchorEmptyDirs int `json:"anchor_empty_dirs"`
 	// StagingFiles 是 `.sproxy-staging/` 下残留的中间文件数（正常应接近 0：上传结束即删）。
 	StagingFiles int `json:"staging_files"`
+	// Bytes 是盘上普通文件**总字节**（含 staging 中间文件，与 Files 同口径），用于与池的
+	// 记账字节（`GET /api/cache/pools` 的 `used`）对比 —— 两者差得远就是记账漂移。
+	Bytes int64 `json:"bytes"`
 	// OrphanFiles 是「盘上多出来的普通文件数」（`max(0, Files-Entries)`，**不为负**）。
 	//
 	// 判读（**不要当精确值**）：一个条目对应一个物理文件，但盘上还可能有未登记的历史遗留
@@ -111,7 +114,8 @@ func (p *Pool) FSStat(ctx context.Context) ([]FSStat, error) {
 			// 只有盘根不可读才算硬错误；子目录问题已在内部计 walkErrors。
 			return out, fmt.Errorf("cache: 统计存储盘 %d: %w", idx, err)
 		}
-		if diff := st.Files - st.Entries; diff > 0 {
+		// staging 中间文件**不是**孤儿：它们不属于任何条目，但也未被登记（上传结束即删）。
+		if diff := st.Files - st.StagingFiles - st.Entries; diff > 0 {
 			st.OrphanFiles = diff
 		} else {
 			st.MissingFiles = -diff
@@ -161,6 +165,9 @@ func (w *fsStatWalker) visit(rel string, d fs.DirEntry) {
 			return
 		}
 		w.st.Files++
+		if info, ierr := d.Info(); ierr == nil {
+			w.st.Bytes += info.Size()
+		}
 		if isStagingNamespaceRel(filepathToSlash(child)) {
 			w.st.StagingFiles++
 		}

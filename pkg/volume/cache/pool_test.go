@@ -1118,8 +1118,15 @@ func TestPool_FSStatReportsDiskTruth(t *testing.T) {
 	if got.StagingFiles != 1 {
 		t.Fatalf("StagingFiles = %d，期望 1", got.StagingFiles)
 	}
-	if got.OrphanFiles != 2 {
-		t.Fatalf("OrphanFiles = %d，期望 2（孤儿 + staging 残留）", got.OrphanFiles)
+	// 口径（2026-12-04 收紧）：`orphan` **不含** staging 残留 —— staging 文件不属于任何条目，
+	// 但也不是「未登记的历史遗留」，且 `StagingFiles` 已单独列出。把两者混在一起会让结论
+	// 「盘上多 2 个」与明细「staging 1」需要人工相减。
+	if got.OrphanFiles != 1 {
+		t.Fatalf("OrphanFiles = %d，期望 1（只有真孤儿；staging 由 StagingFiles 单列）", got.OrphanFiles)
+	}
+	// bytes 与 files 同口径（含 staging）：2 条目 + 1 孤儿 + 1 staging。
+	if got.Bytes <= 0 {
+		t.Fatalf("Bytes = %d，期望 >0（盘上普通文件总字节）", got.Bytes)
 	}
 	// 空目录：`v/user/stale/deep` 与 `v/user/stale` 两层。
 	if got.EmptyDirs < 2 {
@@ -1297,5 +1304,41 @@ func commitCacheEntryForTest(t *testing.T, p *cache.Pool, volume, path string) {
 		State: cache.StateClean, AccessAt: 1,
 	}); err != nil {
 		t.Fatalf("Commit %s/%s: %v", volume, path, err)
+	}
+}
+
+// TestPool_FSStat_StagingFilesAreNotOrphans 锁定「staging 中间文件不得算作孤儿」。
+//
+// 缺陷面（口径混淆）：`Files` 含 `.sproxy-staging/` 下的中间文件，而
+// `OrphanFiles = Files - Entries` ⇒ 上传进行中/中断残留时，结论会把 staging 文件说成
+// 「盘上比状态库多 N 个普通文件（孤儿）」，运维据此以为有脏数据。
+// 正确口径：`orphan = Files - StagingFiles - Entries`。
+func TestPool_FSStat_StagingFilesAreNotOrphans(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t)
+	writeEntry(t, p, cache.EntryRef{Owner: "v", Volume: "v", Path: "v/a"}, "data")
+	// 造一个 staging 中间文件（上传中断的典型残留）。
+	stRoot := p.Root(0)
+	stDir := filepath.Join(stRoot, ".sproxy-staging", "v", "v")
+	if err := os.MkdirAll(stDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stDir, "part.tmp"), []byte("xyz"), 0o600); err != nil {
+		t.Fatalf("WriteFile staging: %v", err)
+	}
+	stats, err := p.FSStat(t.Context())
+	if err != nil {
+		t.Fatalf("FSStat: %v", err)
+	}
+	st := stats[0]
+	if st.StagingFiles != 1 {
+		t.Fatalf("staging_files = %d，want 1", st.StagingFiles)
+	}
+	if st.OrphanFiles != 0 {
+		t.Fatalf("orphan_files = %d，want 0（staging 文件不是孤儿）", st.OrphanFiles)
+	}
+	// bytes 是盘上普通文件总字节（含 staging）：4 + 3。
+	if st.Bytes != int64(len("data")+len("xyz")) {
+		t.Fatalf("bytes = %d，want %d", st.Bytes, len("data")+len("xyz"))
 	}
 }
