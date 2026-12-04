@@ -39,7 +39,7 @@ func (f *fakeRepairer) RepairChunksFromLocalSource(_ context.Context, rel, sourc
 func newRepairTestHandlers(t *testing.T, be registry.ExternalBackend) *Handlers {
 	t.Helper()
 	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
-	return &Handlers{volumeDeps: volumeDeps{volSet: set}}
+	return &Handlers{volSet: set}
 }
 
 func postRepair(h *Handlers, body string) *httptest.ResponseRecorder {
