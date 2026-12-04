@@ -3,7 +3,7 @@
 
 package archcheck
 
-// secretdata_meta_upload_gate_test.go（R68）防止「meta blob 上传能力再次分叉」。
+// secretdata_meta_upload_gate_test.go（R75）防止「meta blob 上传能力再次分叉」。
 //
 // 教训（2026-12-04）：`secretdata` 有两条上传路径——`uploadBlob`（内存直传）与
 // `uploadBlobStagedDeferred`（暂存 + DeferVerify）。两者**语义不同**：百度卷远端可见性
@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-// metaUploadRegistry 是 R68 的登记文件（相对仓库根）。
+// metaUploadRegistry 是 R75 的登记文件（相对仓库根）。
 const metaUploadRegistry = "internal/archcheck/secretdata_meta_upload.tsv"
 
 // metaTokenRe 匹配「该 uploadBlob 调用与 meta blob 有关」的行内特征（变量命名线索）。
@@ -121,7 +121,7 @@ type funcBlock struct {
 	firstUploadLine string // 首个 uploadBlob 调用行（报错定位用）
 }
 
-// sourceFuncBlocks 把源码切成函数块并聚合判据（R68 的函数级扫描）。
+// sourceFuncBlocks 把源码切成函数块并聚合判据（R75 的函数级扫描）。
 func sourceFuncBlocks(lines []string) []funcBlock {
 	var out []funcBlock
 	cur := funcBlock{}
