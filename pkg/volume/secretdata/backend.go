@@ -43,6 +43,23 @@ func (b *backend) BlobResolver() syncpkg.BlobToLogicalResolver {
 // 装配层经**后端句柄**断言本能力即可，**无需 `FS()`**（避免 R27 直连点）。
 func (b *backend) StartMetaPrewarm(ctx context.Context) { b.fs.StartMetaPrewarm(ctx) }
 
+// RepairChunksFromLocalSource 实现 `registry.ChunkRepairer`（可选后端能力）：
+// **转发**给内部 FS（装配/API 层经后端句柄断言即可，无需 `FS()`）。
+func (b *backend) RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	rep, err := b.fs.RepairChunksFromLocalSource(ctx, rel, sourcePath, backupDir, dryRun)
+	if err != nil {
+		return registry.ChunkRepairReport{}, err
+	}
+	return registry.ChunkRepairReport{
+		Rel: rep.Rel, Container: rep.Container, SourcePath: rep.SourcePath,
+		BackupDir: rep.BackupDir, Missing: rep.Missing, Repaired: rep.Repaired,
+		StillMissing: rep.StillMissing, DryRun: rep.DryRun,
+	}, nil
+}
+
+// 编译期断言：secretdata 后端必须提供「只修缺失分块」能力。
+var _ registry.ChunkRepairer = (*backend)(nil)
+
 // 编译期断言：secretdata 后端必须提供该可选能力。
 var _ registry.MetaPrewarmer = (*backend)(nil)
 

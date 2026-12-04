@@ -143,3 +143,132 @@ func TestRepairMissingChunks_UnsupportedForV1(t *testing.T) {
 		t.Fatal("非收敛档必须返回不支持（v1 密文不可复现）")
 	}
 }
+
+// TestRepairChunksFromLocalSource_BacksUpThenRepairs 先备份（meta blob + 清单）再修；
+// 源文件本身只读（备份内容可回滚）。
+func TestRepairChunksFromLocalSource_BacksUpThenRepairs(t *testing.T) {
+	t.Parallel()
+	fs, root, payload := writeConvMultiChunk(t)
+	srcPath := filepath.Join(t.TempDir(), "source.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatalf("写源文件: %v", err)
+	}
+	backupRoot := t.TempDir()
+	fs.mu.RLock()
+	e := fs.index["a/b.bin"]
+	container, metaName := e.dirSeg, e.metaName
+	mm := e.meta
+	fs.mu.RUnlock()
+	victim := mm.Chunks[1]
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(container), victim.FileName)); err != nil {
+		t.Fatalf("删除分块: %v", err)
+	}
+
+	rep, err := fs.RepairChunksFromLocalSource(context.Background(), "a/b.bin", srcPath, backupRoot, false)
+	if err != nil {
+		t.Fatalf("RepairChunksFromLocalSource: %v", err)
+	}
+	if len(rep.Repaired) != 1 || rep.Repaired[0] != victim.Index {
+		t.Fatalf("应只修缺失块：%+v", rep)
+	}
+	if len(rep.StillMissing) != 0 {
+		t.Fatalf("复核应无残留：%+v", rep.StillMissing)
+	}
+	// 备份必须存在：meta blob + manifest
+	if rep.BackupDir == "" {
+		t.Fatal("必须返回备份目录（用户要求原始文件不能丢失）")
+	}
+	if _, serr := os.Stat(filepath.Join(rep.BackupDir, "meta.blob.bak")); serr != nil {
+		t.Fatalf("备份缺 meta blob: %v", serr)
+	}
+	mf, merr := os.ReadFile(filepath.Join(rep.BackupDir, "manifest.json"))
+	if merr != nil {
+		t.Fatalf("备份缺清单: %v", merr)
+	}
+	if !bytes.Contains(mf, []byte(victim.FileName)) {
+		t.Fatal("清单必须含分块计划（含缺失块名）")
+	}
+	// 源文件字节不得被修改（只读使用）
+	after, aerr := os.ReadFile(srcPath)
+	if aerr != nil || !bytes.Equal(after, payload) {
+		t.Fatal("源文件不得被修改")
+	}
+	// 数据恢复可读
+	rc, rerr := fs.OpenRead(context.Background(), "a/b.bin")
+	if rerr != nil {
+		t.Fatalf("修复后应可读：%v", rerr)
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(rc, got); err != nil {
+		t.Fatalf("读回失败: %v", err)
+	}
+	_ = rc.Close()
+	if !bytes.Equal(got, payload) {
+		t.Fatal("修复后内容不一致")
+	}
+	_ = metaName
+}
+
+// TestRepairChunksFromLocalSource_AbortsOnSizeMismatch 源大小不符 ⇒ 中止（不备份不写）。
+func TestRepairChunksFromLocalSource_AbortsOnSizeMismatch(t *testing.T) {
+	t.Parallel()
+	fs, root, payload := writeConvMultiChunk(t)
+	bad := filepath.Join(t.TempDir(), "bad.bin")
+	if err := os.WriteFile(bad, payload[:len(payload)-1], 0o600); err != nil {
+		t.Fatalf("写错源: %v", err)
+	}
+	fs.mu.RLock()
+	e := fs.index["a/b.bin"]
+	container := e.dirSeg
+	mm := e.meta
+	fs.mu.RUnlock()
+	victimPath := filepath.Join(root, filepath.FromSlash(container), mm.Chunks[1].FileName)
+	if err := os.Remove(victimPath); err != nil {
+		t.Fatalf("删除分块: %v", err)
+	}
+	backupRoot := t.TempDir()
+	_, err := fs.RepairChunksFromLocalSource(context.Background(), "a/b.bin", bad, backupRoot, false)
+	if err == nil {
+		t.Fatal("源大小不符必须中止")
+	}
+	// 未写任何块 + 未产生备份
+	if _, serr := os.Stat(victimPath); !os.IsNotExist(serr) {
+		t.Fatal("中止后不得写入分块")
+	}
+	ents, _ := os.ReadDir(backupRoot)
+	if len(ents) != 0 {
+		t.Fatalf("中止后不应产生备份目录: %d", len(ents))
+	}
+}
+
+// TestRepairChunksFromLocalSource_DryRunNoWrite dry-run 只报计划。
+func TestRepairChunksFromLocalSource_DryRunNoWrite(t *testing.T) {
+	t.Parallel()
+	fs, root, payload := writeConvMultiChunk(t)
+	srcPath := filepath.Join(t.TempDir(), "s.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatalf("写源: %v", err)
+	}
+	fs.mu.RLock()
+	e := fs.index["a/b.bin"]
+	container, victimName := e.dirSeg, e.meta.Chunks[1].FileName
+	fs.mu.RUnlock()
+	victimPath := filepath.Join(root, filepath.FromSlash(container), victimName)
+	if err := os.Remove(victimPath); err != nil {
+		t.Fatalf("删除分块: %v", err)
+	}
+	backupRoot := t.TempDir()
+	rep, err := fs.RepairChunksFromLocalSource(context.Background(), "a/b.bin", srcPath, backupRoot, true)
+	if err != nil {
+		t.Fatalf("dry-run 不应报错：%v", err)
+	}
+	if len(rep.Missing) != 1 || len(rep.Repaired) != 0 {
+		t.Fatalf("dry-run 应只报计划：%+v", rep)
+	}
+	if _, serr := os.Stat(victimPath); !os.IsNotExist(serr) {
+		t.Fatal("dry-run 不得写入")
+	}
+	if ents, _ := os.ReadDir(backupRoot); len(ents) != 0 {
+		t.Fatal("dry-run 不得备份（不写）")
+	}
+}

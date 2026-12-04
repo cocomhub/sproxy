@@ -71,6 +71,8 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/api/volumes/export", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).exportVolumeHandler},
 		// 真实存储审查（只读；设计 docs/archive/2026-11-04-secretdata-storage-inspection.md）：
 		// 正向落点 + 反向解释。仅实现 StorageInspector 的卷可用（其它卷 501）。
+		// 「只修复缺失分块」：写操作（会写 blob）⇒ ClassWriter + Mutating。
+		{Method: "POST", Path: "/api/volumes/{name}/repair-chunks", Server: router.ClassAdmin, Local: router.ClassTunnel, H: (*Handlers).chunkRepairHandler, Mutating: true},
 		{Method: "GET", Path: "/api/volumes/{name}/meta-audit", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).metaAuditHandler},
 		{Method: "GET", Path: "/api/volumes/{name}/orphans", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).orphansHandler},
 		{Method: "GET", Path: "/api/volumes/{name}/trace", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).volumeTraceHandler},

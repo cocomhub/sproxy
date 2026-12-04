@@ -1,0 +1,114 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+// volume_repair_chunks.go：`sclient volume repair-chunks`（只修缺失分块，2026-12-04）。
+//
+// 用途：某文件缺 1 个数据分块（读取在该区间失败）时，**只重新下载/上传这一块**：
+// 服务端从 `--source` 源文件读该块区间 → 重算同名同字节密文（收敛档）→ 只上传这些块。
+//
+// 安全默认：**dry-run 默认开启**（只报告缺哪些块）；写必须显式 `--dry-run=false` 且给
+// `--backup-dir`（服务端会先把 meta blob + 分块计划 + 容器清单备份到该目录，备份失败即中止）。
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/spf13/cobra"
+)
+
+// NewCmdVolumeRepairChunks 创建 `volume repair-chunks` 命令。
+func NewCmdVolumeRepairChunks(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	var (
+		volume    string
+		source    string
+		backupDir string
+		dryRun    bool
+		jsonOut   bool
+	)
+	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
+		Use:   "repair-chunks <卷>:<路径>",
+		Short: "只修复缺失的数据分块（先备份 meta，再只上传缺失块）",
+		Long: `只修复**缺失的数据分块**（其它分块零传输、meta 不改）。
+
+背景：文件缺 1 个分块时，全量重传要传整个文件。收敛档（AlgoV2GCM）下每块的密文与名字
+都由 (卷密钥, 整文件 CID, 块序号) 确定性派生 ⇒ 拿到**该块明文**（源文件对应区间）即可重算出
+同名同字节密文，只上传这一块。
+
+安全约束（写死）：
+  - **默认 dry-run**（只列出缺哪些块）；
+  - 写必须显式 --dry-run=false，且必须给 --backup-dir：服务端会先把 **meta blob（密文原样）
+    + 分块计划 + 容器当前清单** 备份到该目录，**备份失败即中止**（原始数据绝不冒险）；
+  - --source 源文件**只读**（只读取缺失块的区间），大小必须与 meta 记录一致。`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runRepairChunks(cmd, args, ios, factory, repairOpts{volume: volume, source: source, backupDir: backupDir, dryRun: dryRun, jsonOut: jsonOut})
+		},
+	}
+	cmd.Flags().StringVar(&volume, "volume", "", "卷名（也可用 <卷>:<路径> 形式）")
+	cmd.Flags().StringVar(&source, "source", "", "本机源文件路径（只读，大小须与 meta 一致）")
+	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "修复前备份目录（写模式**必填**）")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", true, "只报告计划（默认 true；写须显式 --dry-run=false）")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	return cmd
+}
+
+// repairOpts 是 repair-chunks 的参数集合（S107：参数过多收敛为结构体）。
+type repairOpts struct {
+	volume    string
+	source    string
+	backupDir string
+	dryRun    bool
+	jsonOut   bool
+}
+
+// runRepairChunks 是命令执行体（拆出以控认知复杂度）。
+func runRepairChunks(cmd *cobra.Command, args []string, ios cli.IOStreams,
+	factory clientfactory.Factory, o repairOpts) error {
+	vol, rel, ok := splitVolumeURI(args[0])
+	if !ok || rel == "" || rel == "/" {
+		return fmt.Errorf("参数应为 <卷>:<路径>（如 baidu:jav/a/x.mp4）：%q", args[0])
+	}
+	if o.volume != "" {
+		vol = o.volume
+	}
+	if vol == "" {
+		return fmt.Errorf("必须指定卷名（<卷>:<路径> 或 --volume）")
+	}
+	c, err := factory.NewClient(cmd)
+	if err != nil {
+		return err
+	}
+	rep, rerr := c.RepairChunks(cmd.Context(), vol, client.ChunkRepairRequest{
+		Path: rel, Source: o.source, BackupDir: o.backupDir, DryRun: o.dryRun,
+	})
+	if rerr != nil {
+		return rerr
+	}
+	if o.jsonOut {
+		body, _ := json.MarshalIndent(rep, "", "  ")
+		ios.WriteOutLine("%s", string(body))
+		return nil
+	}
+	mode := "APPLY"
+	if rep.DryRun {
+		mode = "dry-run"
+	}
+	ios.WriteOutLine("卷 %s  文件 %s  模式 %s", vol, rep.Rel, mode)
+	ios.WriteOutLine("  缺失分块: %v", rep.Missing)
+	if !rep.DryRun {
+		ios.WriteOutLine("  已修复:   %v", rep.Repaired)
+		ios.WriteOutLine("  仍缺失:   %v", rep.StillMissing)
+		if rep.BackupDir != "" {
+			ios.WriteOutLine("  备份目录: %s（meta.blob.bak + manifest.json）", rep.BackupDir)
+		}
+	}
+	if len(rep.StillMissing) > 0 {
+		return fmt.Errorf("仍有 %d 个分块未修复（见 still_missing）", len(rep.StillMissing))
+	}
+	return nil
+}

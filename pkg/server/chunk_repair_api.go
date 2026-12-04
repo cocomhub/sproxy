@@ -1,0 +1,92 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// chunk_repair_api.go：「只修复缺失分块」HTTP 面（2026-12-04）。
+//
+// 背景：某卷若干文件各缺 1 个数据分块，全量重传 1.6 GB 才能补 144 MB。meta 里每块都有
+// `OrigSHA256/EncSHA256/EncMD5`，收敛档下可**重算同名同字节密文** ⇒ 只上传缺失块即可
+// （实现见 `pkg/volume/secretdata.RepairChunksFromLocalSource`）。
+//
+// 安全前提（用户要求「原始文件不能丢失」）：修复前**先备份** meta blob + 分块计划 + 容器清单，
+// 备份失败即中止；源文件**只读**；默认 dry-run，需显式 `dry_run=false` 才写。
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
+)
+
+// chunkRepairRequest 是 POST /api/volumes/{name}/repair-chunks 的请求体。
+type chunkRepairRequest struct {
+	// Path 是**卷内 rel**（可带或不带 `<owner>/user/` 前缀；服务端按调用者 owner 归一）。
+	Path string `json:"path"`
+	// Source 是本机源文件路径（只读取该文件对应区间；**绝不修改**）。
+	Source string `json:"source"`
+	// BackupDir 是备份根目录（必填；**空 = 拒绝修复**，防「无备份就动数据」）。
+	BackupDir string `json:"backup_dir"`
+	// DryRun 为 true 时只报告计划（默认 false 以保持与其他写接口一致；CLI 默认传 true）。
+	DryRun bool `json:"dry_run"`
+}
+
+// chunkRepairHandler 处理 POST /api/volumes/{name}/repair-chunks。
+func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" || h.volSet == nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少卷名"}, http.StatusBadRequest)
+		return
+	}
+	var req chunkRepairRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
+	if derr := json.NewDecoder(r.Body).Decode(&req); derr != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": msgInvalidRequestBody},
+			http.StatusBadRequest)
+		return
+	}
+	if req.Path == "" {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少 path"}, http.StatusBadRequest)
+		return
+	}
+	be := h.volSet.External(name)
+	rep, ok := any(be).(registry.ChunkRepairer)
+	if !ok || rep == nil {
+		sendJSONResponse(w, map[string]any{"success": false,
+			"message": "该卷不支持只修缺失分块（不支持，非无异常）"}, http.StatusNotImplemented)
+		return
+	}
+	if !req.DryRun && req.BackupDir == "" {
+		// fail-closed：没有备份目录就不允许写（用户要求「原始文件不能丢失」）。
+		sendJSONResponse(w, map[string]any{"success": false,
+			"message": "backup_dir 必填（修复前必须先备份 meta 与分块计划）"}, http.StatusBadRequest)
+		return
+	}
+	rel := userRelForRequest(r, req.Path)
+	out, err := rep.RepairChunksFromLocalSource(r.Context(), rel, req.Source, req.BackupDir, req.DryRun)
+	if err != nil {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "修复分块失败", "error": err.Error()},
+			http.StatusInternalServerError)
+		return
+	}
+	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
+}
+
+// userRelForRequest 把客户端给的路径归一为**服务端索引键**（`<owner>/user/<rel>`）。
+//
+// 客户端习惯用 `jav/...`（owner 由认证派生）；索引键是 `<owner>/user/jav/...`。
+// 已是 `<owner>/user/...` 形态时原样返回（幂等）。
+func userRelForRequest(r *http.Request, p string) string {
+	owner := normalizeOwner(ownerFromRequest(r))
+	rel := strings.Trim(strings.TrimPrefix(p, "/"), "/")
+	prefix := owner + "/user/"
+	switch {
+	case strings.HasPrefix(rel, prefix):
+		return rel
+	case strings.HasPrefix(rel, "user/"):
+		return owner + "/" + rel
+	default:
+		return prefix + rel
+	}
+}
