@@ -152,8 +152,9 @@ func (s *SecretdataFS) writeFileEncrypted(ctx context.Context, wc writeCtx) (err
 		return uerr
 	}
 	mt := s.blobMTime(wc.mtime)
-	// 内存态 meta 经 uploadBlob（2026-10-21：顺带算 md5/crc32 经 UploadHints，内层免整块重扫）。
-	if werr := s.uploadBlob(ctx, path.Join(wc.container, metaName), metaBlob, mt); werr != nil {
+	// **统一走暂存 + DeferVerify**（2026-12 收敛，用户裁定接受本地暂存）：内存直传无法延迟，
+	// 百度新目录树上即时 ETag 复核必然失败（3 次重试后 500）。
+	if werr := s.uploadBlobStagedDeferred(ctx, wc.rel, wc.container, metaName, metaBlob, mt); werr != nil {
 		s.rollbackWrite(ctx, uploaded, wc.created)
 		return fmt.Errorf("secretdata: 上传 meta 失败: %w", werr)
 	}

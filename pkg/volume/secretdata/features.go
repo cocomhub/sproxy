@@ -302,7 +302,9 @@ func (s *SecretdataFS) writeFileDedupMiss(ctx context.Context, wc writeCtx, key,
 	// （否则永久孤儿）。登记后下方两处显式 `Delete(metaPath)` 由 rollbackWrite 统一承担
 	// （单一机制，避免“同一清理写两遍”）。
 	uploaded = append(uploaded, metaPath)
-	if werr := s.uploadBlob(ctx, metaPath, metaBlob, mt); werr != nil {
+	// **统一走暂存 + DeferVerify**（2026-12 收敛，用户裁定接受本地暂存）：内存直传满足不了
+	// 延迟上传的双断言 ⇒ 百度新目录树上即时 ETag 复核必然失败（3 次重试后 500）。
+	if werr := s.uploadBlobStagedDeferred(ctx, wc.rel, wc.container, name, metaBlob, mt); werr != nil {
 		s.rollbackWrite(ctx, uploaded, nil)
 		return fmt.Errorf("secretdata: 上传去重 meta 失败: %w", werr)
 	}
