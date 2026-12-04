@@ -457,3 +457,62 @@ func TestDeletePoolRuntime_RemovesAllStateFiles(t *testing.T) {
 		t.Fatalf("兄弟池文件不得被删：%v", err)
 	}
 }
+
+// TestDeletePoolRuntime_BatchesPurgePerVolume 锁定「删池不按条目逐个落盘」。
+//
+// 背景：`purgePoolEntries` 逐条 `pool.DeleteEntry(...)`，而每次 `DeleteEntry` 都会
+// `store.Flush()`（fsync）。10 万条目的池 ⇒ 10 万次 fsync（几十秒到分钟级），且中途失败会
+// 留下「删了一半」的池。
+//
+// `PurgePrefix(volume, "", force)` 在**单个临界区**完成「统计 + 守卫 + 摘除」，末尾只落盘一次
+// ⇒ 删池的落盘次数从 O(条目数) 降到 O(卷数)。
+func TestDeletePoolRuntime_BatchesPurgePerVolume(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.MarkUICachePool(cacheWiringTestPool, true)
+	})
+	pool := w.pool(cacheWiringTestPool)
+	for _, vol := range []string{"ext", "ext2"} {
+		for i := 0; i < 5; i++ {
+			commitCacheEntry(t, pool, cache.Entry{
+				Volume: vol, Path: "alice/user/f" + string(rune('a'+i)), Size: 4, State: cache.StateClean,
+			})
+		}
+	}
+	before := pool.Stats().Flushes
+	if err := w.DeletePoolRuntime(cacheWiringTestPool, false); err != nil {
+		t.Fatalf("DeletePoolRuntime: %v", err)
+	}
+	delta := pool.Stats().Flushes - before
+	if delta > 5 {
+		t.Fatalf("删池落盘次数 = %d，按条目逐条落盘（条目 10）；应按卷批量（≤5）", delta)
+	}
+}
+
+// TestDeletePoolRuntime_PurgeBatchCoversAllVolumes 锁定批量清空**覆盖全部卷**（不只看落盘次数）。
+//
+// 批量化的风险是「漏卷」：只清第一个卷就返回 ⇒ 池删掉了但另一个卷的条目还在（泄漏）。
+func TestDeletePoolRuntime_PurgeBatchCoversAllVolumes(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *Config) {
+		cfg.MarkUICachePool(cacheWiringTestPool, true)
+	})
+	pool := w.pool(cacheWiringTestPool)
+	vols := []string{"ext", "ext2", "ext3"}
+	for _, vol := range vols {
+		for i := 0; i < 3; i++ {
+			commitCacheEntry(t, pool, cache.Entry{
+				Volume: vol, Path: "alice/user/" + vol + "-" + string(rune('a'+i)), Size: 4, State: cache.StateClean,
+			})
+		}
+	}
+	if n := len(pool.Entries()); n != 9 {
+		t.Fatalf("夹具条目 = %d，want 9", n)
+	}
+	if err := w.DeletePoolRuntime(cacheWiringTestPool, false); err != nil {
+		t.Fatalf("DeletePoolRuntime: %v", err)
+	}
+	if n := len(pool.Entries()); n != 0 {
+		t.Fatalf("删池后仍有条目残留：%d，want 0（漏清某个卷）", n)
+	}
+}
