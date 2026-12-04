@@ -2028,6 +2028,10 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 
 缓存盘**物理事实自检**（admin；**只读**，不删不修不登记）。
 
+池被禁用（配置存在但装配失败，见 `GET /api/cache/pools` 的 `disabled[]`）⇒ **409**
+`{disabled:true, reason}`（不是 404「不存在」，否则会与 `disabled[]` 自相矛盾）；
+池名确实不存在 ⇒ 404。
+
 回答「删了缓存之后盘上是否真的干净」：盘上普通文件数 vs 状态库条目数、空目录数、staging 残留。
 
 ```json

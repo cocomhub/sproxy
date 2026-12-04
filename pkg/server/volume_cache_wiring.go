@@ -1791,3 +1791,14 @@ func (w *cacheWiring) disabledPoolList() []cacheDisabledPoolView {
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
+
+// disabledReason 返回「该池被禁用」的原因（未禁用 ⇒ false）。
+func (w *cacheWiring) disabledReason(name string) (string, bool) {
+	if w == nil {
+		return "", false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	reason, ok := w.disabledPools[name]
+	return reason, ok
+}

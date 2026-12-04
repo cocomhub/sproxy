@@ -170,3 +170,22 @@ func TestRenderCachePools_ShowsDisabled(t *testing.T) {
 		t.Fatalf("共存时应都显示：\n%s", mixed)
 	}
 }
+
+// TestRenderPoolCreateNextStep 锁定建池后的「下一步」提示必须准确。
+//
+// 缺陷面：旧提示说「或用 Web UI 的卷设置启用缓存」—— 但卷设置**只能开关缓存**，不能选/换池
+// （`cacheRuntimeOverride` 只有 `enabled`；池是 `extra.cache.pool` 静态声明，改动需重启）。
+// 照提示去 UI 的用户会找不到入口。提示必须给出可直接粘贴的 YAML 片段。
+func TestRenderPoolCreateNextStep(t *testing.T) {
+	t.Parallel()
+	lines := renderPoolCreateNextStep("mydisk-cipher")
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "用 Web UI 的卷设置") && !strings.Contains(joined, "不能改池") {
+		t.Fatalf("不得把「启用缓存」当成「选池」，需说明 UI 不能改池：\n%s", joined)
+	}
+	for _, want := range []string{"extra:", "cache:", "pool: mydisk-cipher", "重启"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("提示缺少 %q：\n%s", want, joined)
+		}
+	}
+}

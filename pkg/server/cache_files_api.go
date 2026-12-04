@@ -519,8 +519,19 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCacheAdmin(w, r, "cache_fs_stat") {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
-	if !ok {
+	// 池名存在但装配失败（禁用）时，404「不存在」会与 `cache pools` 的 `disabled[]` 矛盾 ——
+	// 会让人以为「配置没生效是因为池名写错了」。先查禁用，再退回通用 404。
+	name := strings.TrimSpace(r.PathValue("name"))
+	pool := h.CachePool(name)
+	if pool == nil {
+		if reason, disabled := h.cacheWiring.disabledReason(name); disabled {
+			sendJSONResponse(w, map[string]any{
+				"success": false, "disabled": true, "reason": reason,
+				"message": "缓存池已禁用（配置存在但装配失败）：" + reason,
+			}, http.StatusConflict)
+			return
+		}
+		sendJSONResponse(w, map[string]any{"success": false, "message": "缓存池不存在或未装配"}, http.StatusNotFound)
 		return
 	}
 	disks, err := pool.FSStat(r.Context())
