@@ -210,6 +210,19 @@ xfer 传输层指标）、Webhook 通用插件 + `/api/notify/test`、Grafana �
 quality/RTT + WebUI 拓扑）、mesh 集群化深化（跨 hub 服务发现 + 数据面中继）。**残余**：VPN 真设备
 tun/tap（P2/P3）——见 §10 Backlog。
 
+### 8.3 已裁定不做（2026-12，避免重复讨论）
+
+| 项 | 理由（详见 `docs/archive/architecture-decisions.md` §9） |
+|---|---|
+| 用 Tailscale/frp 替换 tunnel | frp 功能不对位；Tailscale 引入外部控制面与身份体系，破坏单二进制零依赖；都替代不了文件域耦合 |
+| 自研 tun/tap | 需 root/驱动，与产品定位冲突；需要 L3 时引 `wireguard-go`/`tsnet` |
+| 节点级 ACL（当前阶段） | mesh + 出口目标策略已压缩横向面，等真实多用户 mesh 需求 |
+| 单跳隧道补 PFS | 外层 TLS 1.3 已覆盖；nonce 预算 ~256 TiB 不可达，只保留 SK 轮换 |
+| mux 全量迁 QUIC | 重写级，先 spike 出 p95/维护成本对照再决定 |
+
+> 本轮已落地（非 Backlog）：外部转发默认仅公网单播 + `tunnel_egress_allow_cidrs`；
+> 流帧 v2（方向子密钥 + 单调序号，防重放/乱序/反射）；非回环明文暴露启动告警。
+
 ---
 
 ## 9. 演进原则（长期约束）
