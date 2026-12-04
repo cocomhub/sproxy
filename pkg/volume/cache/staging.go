@@ -84,6 +84,10 @@ type stagingProvider struct {
 
 	mu      sync.Mutex
 	pending map[string]stagingAllocation
+
+	// renameHook 是**可选**的转正实现注入：仅测试用它模拟「目标父目录在 mkdir 之后、
+	// rename 之前被并发清理」（实例字段，创建后可设，production 恒 nil ⇒ 用盘根句柄 Rename）。
+	renameHook func(root *cacheRoot, oldRel, newRel string) error
 }
 
 // stagingAllocation 是一次已分配 staging 文件的进程内事实：目标身份、声明大小与**容量
@@ -295,18 +299,9 @@ func (s *stagingProvider) finalizeStaging(idx int, p *Pool, root *cacheRoot, ere
 		}
 	}
 	finalRel := eref.LocalName()
-	if err := root.h.MkdirAll(path.Dir(finalRel), 0o700); err != nil {
+	if err := s.promoteStaging(p, root, eref, stagingRel, finalRel); err != nil {
 		s.discardStaging(root, stagingRel)
-		return fmt.Errorf("cache: 创建目标目录: %w", err)
-	}
-	_, owned := p.store.Get(eref)
-	if perr := probeConflict(root.h, finalRel, owned); perr != nil {
-		s.discardStaging(root, stagingRel)
-		return perr
-	}
-	if err := root.h.Rename(stagingRel, finalRel); err != nil {
-		s.discardStaging(root, stagingRel)
-		return fmt.Errorf("cache: 转正 staging 文件 %q: %w", root.abs(finalRel), err)
+		return err
 	}
 	// rename 把文件搬走 ⇒ 源目录链通常变空（staging 与 parts 的层级不同，源侧必须清）。
 	root.pruneEmptyParents(stagingRel)
@@ -324,6 +319,34 @@ func (s *stagingProvider) finalizeStaging(idx int, p *Pool, root *cacheRoot, ere
 	// unverified 兜底），只把错误交给调用方（其按「本次未缓存」处理）。resID 非零 ⇒
 	// commitEntry 消费容量预留并按实测大小入账（与 BeginWrite 同一记账内核）。
 	return p.commitEntry(entry, alloc.resID)
+}
+
+// promoteStaging 把 staging 文件转正到 finalRel：**建目录 + 冲突重探 + rename 整体重试**。
+//
+// 为什么整体重试：并发删除触发的空目录回收（prune.go）会在 mkdir 之后、rename 之前把刚建的
+// 父目录删掉 ⇒ rename 报 ENOENT/EACCES。重建目录重试即可（见 retryMkdirThen）。
+// 语义拒绝（probeConflict 命中）**不重试**、原样返回。
+func (s *stagingProvider) promoteStaging(p *Pool, root *cacheRoot, eref EntryRef, stagingRel, finalRel string) error {
+	var probeErr error
+	err := retryMkdirThen(root.h.MkdirAll, path.Dir(finalRel), func() error {
+		_, owned := p.store.Get(eref)
+		if perr := probeConflict(root.h, finalRel, owned); perr != nil {
+			probeErr = perr
+			return perr
+		}
+		rename := root.h.Rename
+		if s.renameHook != nil {
+			rename = func(oldRel, newRel string) error { return s.renameHook(root, oldRel, newRel) }
+		}
+		if rerr := rename(stagingRel, finalRel); rerr != nil {
+			return fmt.Errorf("cache: 转正 staging 文件 %q: %w", root.abs(finalRel), rerr)
+		}
+		return nil
+	})
+	if probeErr != nil {
+		return probeErr
+	}
+	return err
 }
 
 // AbortStaging 删除 staging 文件（幂等：不存在视为成功）。

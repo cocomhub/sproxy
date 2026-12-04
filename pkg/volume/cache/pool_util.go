@@ -75,38 +75,54 @@ func createStaging(dirHandle *os.Root, localName string) (string, *os.File, erro
 	return createStagingWith(dirHandle.MkdirAll, dirHandle.OpenFile, localName)
 }
 
-// createStagingWith 是 createStaging 的可注入内核。
+// retryMkdirThen 先建目录、再执行 op；op 因**目录被并发清理**失败时重建目录重试（有界）。
 //
 // 为什么要重试（2026-12-04，CI `TestPool_WriteHandleCommitFailures` 在 windows/race 上偶发）：
-// 「删除条目即自动清理空目录」（#1604）会删掉**刚被另一个写者创建、尚未落文件**的
-// `.sproxy-staging/<dir>` —— 两个并发写者共用同一 staging 父目录时就会撞上：
+// 「删除条目即自动清理空目录」（#1604）会删掉**刚被另一个写者创建、尚未落文件**的目录 ——
+// 两个并发写者共用同一父目录时就会撞上：
 //
 //	mkdirat .sproxy-staging\v\o\user: Access is denied.   （Windows；Unix 上是 ENOENT）
 //
-// 这是**产品层竞态**（不是测试问题）：写者只要「重建目录 + 重试」即可，代价极小。重试有界（3 次）。
+// 这是**产品层竞态**（不是测试问题）：写者重建目录 + 重试即可，代价极小。
+// 所有「先建目录、再在目录里建/搬文件」的缓存写路径都必须经这里（staging 建文件、
+// 写句柄转正、staging namespace 转正三处），否则同一竞态会以别的错误形态复现。
+func retryMkdirThen(mkdirAll stagingMkdirAll, dir string, op func() error) error {
+	var lastErr error
+	for range dirOpAttempts {
+		if mkErr := mkdirAll(dir, 0o700); mkErr != nil {
+			lastErr = mkErr
+			continue // 目录刚被并发清理：重建后立刻重试
+		}
+		opErr := op()
+		if opErr == nil {
+			return nil
+		}
+		lastErr = opErr
+	}
+	return lastErr
+}
+
+// dirOpAttempts 是「目录被并发清理」时重建+重试的上界（正常路径只跑 1 次）。
+const dirOpAttempts = 3
+
+// createStagingWith 是 createStaging 的可注入内核。
 func createStagingWith(mkdirAll stagingMkdirAll, openFile stagingOpenFile, localName string) (string, *os.File, error) {
 	nonce, err := newStagingNonce()
 	if err != nil {
 		return "", nil, err
 	}
 	rel := stagingRelPath(localName, nonce)
-	var lastErr error
-	for range stagingCreateAttempts {
-		if mkErr := mkdirAll(path.Dir(rel), 0o700); mkErr != nil {
-			lastErr = fmt.Errorf("cache: 创建中间目录: %w", mkErr)
-			continue // 目录刚被并发清理：重建后立刻重试
-		}
-		f, openErr := openFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if openErr == nil {
-			return rel, f, nil
-		}
-		lastErr = fmt.Errorf("cache: 创建中间文件 %q: %w", rel, openErr)
+	var f *os.File
+	opErr := retryMkdirThen(mkdirAll, path.Dir(rel), func() error {
+		var openErr error
+		f, openErr = openFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		return openErr
+	})
+	if opErr != nil {
+		return "", nil, fmt.Errorf("cache: 创建中间文件 %q: %w", rel, opErr)
 	}
-	return "", nil, lastErr
+	return rel, f, nil
 }
-
-// stagingCreateAttempts 是「目录被并发清理」时重建+重试的上界（正常路径只跑 1 次）。
-const stagingCreateAttempts = 3
 
 // newStagingNonce 生成 16 个 hex 字符的随机名。
 func newStagingNonce() (string, error) {

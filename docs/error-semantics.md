@@ -68,8 +68,10 @@ SPDX-License-Identifier: Apache-2.0
 
 「删除条目即自动清理空目录」（#1604）会删掉**另一个写者刚创建、尚未落文件**的
 `.sproxy-staging/<dir>` ⇒ 并发写者会看到 `mkdirat …: Access is denied`（Windows）或 `ENOENT`（Unix）。
-处理：`createStagingWith` 重建目录 + **有界重试 3 次**（`pkg/volume/cache/pool_util.go`），
-不把内部竞态暴露给用户（仍保持 500 语义，正常路径只跑 1 次）。
+处理：缓存包内**所有**「先建目录、再建/搬文件」的写路径统一经 `retryMkdirThen`
+（`pkg/volume/cache/pool_util.go`）—— staging 建文件、写句柄转正、staging namespace 转正三处，
+**重建目录 + 有界重试 3 次**；不把内部竞态暴露给用户（仍保持 500 语义，正常路径只跑 1 次）。
+同形先例：`pkg/volume/secretdata` 用 `writesInFlight` 在有在途写时**不回收容器**。
 
 > 「有没有重试按钮」是 **kind 的函数**。给一个必然失败的重试按钮，等于鼓励用户撞同一堵墙。
 
