@@ -64,6 +64,13 @@ SPDX-License-Identifier: Apache-2.0
 | `ratelimit` | 429 | 是 |
 | `error` | 500 / 502 及其它 | 是 |
 
+### 3.1 缓存 staging 目录的并发竞态（服务端内部，不改状态码）
+
+「删除条目即自动清理空目录」（#1604）会删掉**另一个写者刚创建、尚未落文件**的
+`.sproxy-staging/<dir>` ⇒ 并发写者会看到 `mkdirat …: Access is denied`（Windows）或 `ENOENT`（Unix）。
+处理：`createStagingWith` 重建目录 + **有界重试 3 次**（`pkg/volume/cache/pool_util.go`），
+不把内部竞态暴露给用户（仍保持 500 语义，正常路径只跑 1 次）。
+
 > 「有没有重试按钮」是 **kind 的函数**。给一个必然失败的重试按钮，等于鼓励用户撞同一堵墙。
 
 ## 4. 同步失败分类（后端）

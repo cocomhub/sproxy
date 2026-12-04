@@ -65,23 +65,48 @@ func stagingRelPath(localName, nonce string) string {
 	return stagingNamespace + "/" + dir + "/" + staged
 }
 
+// stagingMkdirAll / stagingOpenFile 是 createStaging 的两个原语（便于单测注入竞态）。
+type stagingMkdirAll func(string, os.FileMode) error
+type stagingOpenFile func(string, int, os.FileMode) (*os.File, error)
+
 // createStaging 在盘根句柄下创建中间文件（目录按需创建，文件 O_EXCL 0600）。
 // 返回 root 相对路径（"/" 分隔）与已打开的写句柄。
 func createStaging(dirHandle *os.Root, localName string) (string, *os.File, error) {
+	return createStagingWith(dirHandle.MkdirAll, dirHandle.OpenFile, localName)
+}
+
+// createStagingWith 是 createStaging 的可注入内核。
+//
+// 为什么要重试（2026-12-04，CI `TestPool_WriteHandleCommitFailures` 在 windows/race 上偶发）：
+// 「删除条目即自动清理空目录」（#1604）会删掉**刚被另一个写者创建、尚未落文件**的
+// `.sproxy-staging/<dir>` —— 两个并发写者共用同一 staging 父目录时就会撞上：
+//
+//	mkdirat .sproxy-staging\v\o\user: Access is denied.   （Windows；Unix 上是 ENOENT）
+//
+// 这是**产品层竞态**（不是测试问题）：写者只要「重建目录 + 重试」即可，代价极小。重试有界（3 次）。
+func createStagingWith(mkdirAll stagingMkdirAll, openFile stagingOpenFile, localName string) (string, *os.File, error) {
 	nonce, err := newStagingNonce()
 	if err != nil {
 		return "", nil, err
 	}
 	rel := stagingRelPath(localName, nonce)
-	if mkErr := dirHandle.MkdirAll(path.Dir(rel), 0o700); mkErr != nil {
-		return "", nil, fmt.Errorf("cache: 创建中间目录: %w", mkErr)
+	var lastErr error
+	for attempt := 0; attempt < stagingCreateAttempts; attempt++ {
+		if mkErr := mkdirAll(path.Dir(rel), 0o700); mkErr != nil {
+			lastErr = fmt.Errorf("cache: 创建中间目录: %w", mkErr)
+			continue // 目录刚被并发清理：重建后立刻重试
+		}
+		f, openErr := openFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr == nil {
+			return rel, f, nil
+		}
+		lastErr = fmt.Errorf("cache: 创建中间文件 %q: %w", rel, openErr)
 	}
-	f, openErr := dirHandle.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if openErr != nil {
-		return "", nil, fmt.Errorf("cache: 创建中间文件 %q: %w", rel, openErr)
-	}
-	return rel, f, nil
+	return "", nil, lastErr
 }
+
+// stagingCreateAttempts 是「目录被并发清理」时重建+重试的上界（正常路径只跑 1 次）。
+const stagingCreateAttempts = 3
 
 // newStagingNonce 生成 16 个 hex 字符的随机名。
 func newStagingNonce() (string, error) {
