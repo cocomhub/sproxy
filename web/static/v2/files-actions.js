@@ -552,7 +552,11 @@
         // （见 pkg/files/write_ops.go RemoveDir 注释与 TestRmdir_LocalVolumeDeletesLogicalDir）。
         var path = isDir ? '/rmdir?dirname=' + enc(rel) + '&force=true'
           : '/delete?filename=' + enc(rel) + '&soft=' + (deleteMode() === 'hard' ? 'false' : 'true');
-        run(api.json('POST', path, { headers: ops.checksumHeader(checksum) }), T('toast.deleted') + name);
+        run(api.json('POST', path, { headers: ops.checksumHeader(checksum) }), function (body) {
+          // 服务端 outcome=absent（幂等删除）⇒ 不得声称「已删除」。
+          if (body && body.outcome === 'absent') { return T('toast.deleteAbsent') + name; }
+          return T('toast.deleted') + name;
+        });
       }
     });
   }
@@ -570,7 +574,12 @@
         var to = String(newName || '').indexOf('/') >= 0 ? f.joinSubdir('', newName) : f.joinSubdir(dir, newName);
         // 目录没有单一 checksum：不带校验头（服务端按 Lstat 分派到目录重命名）。
         var opts = isDir ? {} : { headers: ops.checksumHeader(checksum) };
-        run(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to), opts), T('toast.renamed') + ' ' + newName);
+        run(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to), opts),
+          function (body) {
+            // 服务端 outcome=unchanged 表示「源与目标相同，什么都没做」⇒ 不得说「已重命名」。
+            if (body && body.outcome === 'unchanged') { return T('toast.renameNoop'); }
+            return T('toast.renamed') + ' ' + newName;
+          });
       }
     });
   }

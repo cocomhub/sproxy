@@ -194,3 +194,93 @@ func TestMkdir_OutcomeDistinguishesCreatedFromExisting(t *testing.T) {
 		t.Fatalf("目录已存在时文案不得声称「已创建」: %q", msg)
 	}
 }
+
+// TestRename_OutcomeDistinguishesNoOp 源=目标的重命名必须标 `unchanged`（历史只靠中文文案区分）。
+func TestRename_OutcomeDistinguishesNoOp(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("rename-me")
+	sum := sha256Hex(body)
+	if rr := env.upload(t, "alice", "rn.txt", body, sum, 0); rr.Code != http.StatusOK {
+		t.Fatalf("上传应 200, got %d", rr.Code)
+	}
+	// 同源同目标 ⇒ 短路成功：outcome=unchanged，且**未发生改名**。
+	req := httptest.NewRequest("POST", "/rename?from=rn.txt&to=rn.txt", nil)
+	req.Header.Set(headerFileChecksum, sum)
+	req.Header.Set("X-Test-Actor", "alice")
+	rr := httptest.NewRecorder()
+	env.svc.Rename(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("同源同目标重命名应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != RenameOutcomeUnchanged {
+		t.Fatalf("同源同目标 outcome=%q want %q", got, RenameOutcomeUnchanged)
+	}
+	// 真正改名 ⇒ renamed。
+	req2 := httptest.NewRequest("POST", "/rename?from=rn.txt&to=rn2.txt", nil)
+	req2.Header.Set(headerFileChecksum, sum)
+	req2.Header.Set("X-Test-Actor", "alice")
+	rr2 := httptest.NewRecorder()
+	env.svc.Rename(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("改名应 200, got %d: %s", rr2.Code, rr2.Body.String())
+	}
+	if got := uploadOutcome(t, rr2); got != RenameOutcomeRenamed {
+		t.Fatalf("改名 outcome=%q want %q", got, RenameOutcomeRenamed)
+	}
+}
+
+// TestDelete_OutcomeDistinguishesAbsent 单条删除对不存在的文件是 **404**（不伪造成「已删除」）；
+// 批量族用 `AllowMissing` 幂等成功，并以 `outcome=absent` 明确「本来就不存在」。
+func TestDelete_OutcomeDistinguishesAbsent(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("delete-me")
+	sum := sha256Hex(body)
+	if rr := env.upload(t, "alice", "del.txt", body, sum, 0); rr.Code != http.StatusOK {
+		t.Fatalf("上传应 200, got %d", rr.Code)
+	}
+	del := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/delete?filename=del.txt", nil)
+		req.Header.Set(headerFileChecksum, sum)
+		req.Header.Set("X-Test-Actor", "alice")
+		rr := httptest.NewRecorder()
+		env.svc.Delete(rr, req)
+		return rr
+	}
+	rr := del()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("首次删除应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != DeleteOutcomeDeleted {
+		t.Fatalf("首次删除 outcome=%q want %q", got, DeleteOutcomeDeleted)
+	}
+	// 单条族：已不存在 ⇒ 404（不谎称「已删除」）。
+	if rr = del(); rr.Code != http.StatusNotFound {
+		t.Fatalf("删除不存在的文件应 404, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 批量族：AllowMissing ⇒ 幂等成功，且 outcome=absent（机器可判定）。
+	batch := `{"files":[{"filename":"del.txt","checksum":"` + sum + `"}]}`
+	req := httptest.NewRequest("POST", "/api/batch/delete", strings.NewReader(batch))
+	req.Header.Set("X-Test-Actor", "alice")
+	rrc := httptest.NewRecorder()
+	env.svc.BatchDelete(rrc, req)
+	if rrc.Code != http.StatusOK {
+		t.Fatalf("批量删除应 200, got %d: %s", rrc.Code, rrc.Body.String())
+	}
+	var resp BatchResponse
+	if err := json.Unmarshal(rrc.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析批量响应: %v", err)
+	}
+	if len(resp.Results) != 1 || !resp.Results[0].Success {
+		t.Fatalf("缺失文件在批量族应幂等成功, got %+v", resp.Results)
+	}
+	if resp.Results[0].Outcome != DeleteOutcomeAbsent {
+		t.Fatalf("批量删除缺失项 outcome=%q want %q", resp.Results[0].Outcome, DeleteOutcomeAbsent)
+	}
+}

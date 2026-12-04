@@ -63,7 +63,8 @@ func (s *Service) Delete(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgDeleteFile}, http.StatusInternalServerError)
 		return
 	}
-	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message}, http.StatusOK)
+	// outcome：deleted / absent（幂等删除也说真话，客户端无需解析中文）。
+	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message, Outcome: res.Outcome}, http.StatusOK)
 }
 
 // processBatchDeleteItem 处理单条批量删除：**在域方法之上**循环（P2-c）。
@@ -86,6 +87,7 @@ func (s *Service) processBatchDeleteItem(ctx context.Context, owner string, f Ba
 		return result
 	}
 	result.Success = true
+	result.Outcome = res.Outcome
 	if res.Idempotent {
 		result.Message = res.Message // 「文件不存在（幂等删除）」
 		return result

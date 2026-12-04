@@ -61,6 +61,7 @@ func (s *Service) processBatchRenameItem(ctx context.Context, owner string, op B
 		return result
 	}
 	result.Success = true
+	result.Outcome = res.Outcome
 	if res.NoOp {
 		result.Message = res.Message // 「源与目标相同，无需移动」
 		return result
@@ -141,5 +142,6 @@ func (s *Service) Rename(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "重命名失败"}, http.StatusInternalServerError)
 		return
 	}
-	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message, Checksum: res.Checksum}, http.StatusOK)
+	// outcome：renamed / unchanged（源=目标短路）。历史 Message 文案保持不变（调用方按需读 outcome）。
+	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message, Checksum: res.Checksum, Outcome: res.Outcome}, http.StatusOK)
 }
