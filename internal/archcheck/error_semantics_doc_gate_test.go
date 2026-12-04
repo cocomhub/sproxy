@@ -28,6 +28,7 @@ import (
 // docDriftDocs 是纳入本门禁的「引用代码位置」的权威文档。
 var docDriftDocs = []string{
 	"docs/error-semantics.md",
+	"docs/concurrency-invariants.md",
 }
 
 // docPathRefRe 匹配文档里以反引号包起来的源码路径。
