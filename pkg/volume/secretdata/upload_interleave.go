@@ -261,6 +261,9 @@ func (s *SecretdataFS) commitLocked(ctx context.Context, wc writeCtx, e *metaEnt
 		s.invalidateBlockletCache(prev)
 	}
 	s.mu.Unlock()
+	// 写后「全块可见」断言（best-effort，不改变提交结果）：只在**容器已存在**时做，
+	// 避免新容器树的 5–10 分钟可见性延迟造成误报。见 chunk_presence.go。
+	s.assertEntryChunksPresent(ctx, wc, e)
 	return nil
 }
 

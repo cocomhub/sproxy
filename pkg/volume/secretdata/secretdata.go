@@ -361,6 +361,10 @@ const (
 	// 保留权威容器，其余**数据保留但未挂载**；落选容器可能有权威容器不存在的内容 ⇒ 需人工核对
 	// （比对/导出）后清理，禁止自动删除 ⇒ 直接 needs_human。
 	issueKindDirContainerDuplicate = "dir_container_duplicate"
+	// issueKindBlobChunkMissing：**写后断言**发现 meta 声明的分块在容器里找不到
+	// （写入已提交，但块缺失）⇒ 文件不可读/不完整，**不可自愈**，只能从源重传。
+	// 与 `pkg/server/issues.KindBlobChunkMissing` 同值（两侧各有常量；值由测试锁定）。
+	issueKindBlobChunkMissing = "blob_chunk_missing"
 )
 
 // reportStorageIssue 是 nil-safe 的上报封装（未装配 reporter ⇒ 静默 no-op，零回归）。
