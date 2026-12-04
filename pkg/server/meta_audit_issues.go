@@ -1,0 +1,79 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// meta_audit_issues.go：把「元数据审计发现的**分块缺失**」登记成事项（2026-12-04）。
+//
+// 真机背景：某卷 `meta-audit` 报告 `missing_chunks=28`（28 个文件的分块 blob 已不在盘上，
+// 对应文件**不可读**），但该报告只出现在**手动 CLI/HTTP** 响应里：
+//   - `/api/issues` 看不到「哪些文件需要重传」；
+//   - 需要运维自己去翻 audit JSON 并逐个核对。
+// ⇒ 审计完成时按文件登记事项（needs_human：修复只能从源重传），让清单进入既有事项面/导出。
+
+import (
+	"fmt"
+	"strings"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// missingChunkIssueDetailMaxSamples 限制单个事项 detail 里列出的分块样例数（防止超长）。
+const missingChunkIssueDetailMaxSamples = 5
+
+// missingChunkIssue 是一条待登记事项（纯数据，便于测试；不直接依赖 issues 包）。
+type missingChunkIssue struct {
+	Path   string // 逻辑文件 rel（来自审计的 MissingOwners）
+	Detail string
+}
+
+// missingChunkIssues 把审计报告映射成「逐文件事项」（纯函数，可测）。
+//
+// 语义：
+//   - 只为 `MissingOwners`（缺失分块所属的**文件**）登记；报告没有 owner 信息时不虚构路径；
+//   - detail 含缺失总数 + 前 N 个分块样例 + 处置建议（从源重传）；
+//   - 去重（同一文件多次出现只登记一条）。
+func missingChunkIssues(rep syncpkg.MetaAuditReport) []missingChunkIssue {
+	if rep.MissingChunks <= 0 || len(rep.MissingOwners) == 0 {
+		return nil
+	}
+	samples := rep.MissingSamples
+	if len(samples) > missingChunkIssueDetailMaxSamples {
+		samples = samples[:missingChunkIssueDetailMaxSamples]
+	}
+	detail := fmt.Sprintf("元数据审计发现 %d 个分块在盘上缺失（该文件不可读/不完整）；"+
+		"分块缺失无法自愈，必须从源重传该文件", rep.MissingChunks)
+	if len(samples) > 0 {
+		detail += "；分块样例: " + strings.Join(samples, ", ")
+	}
+	seen := make(map[string]struct{}, len(rep.MissingOwners))
+	out := make([]missingChunkIssue, 0, len(rep.MissingOwners))
+	for _, p := range rep.MissingOwners {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue // 无逻辑归属 ⇒ 不虚构路径（宁可少报，不可错报）
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, missingChunkIssue{Path: p, Detail: detail})
+	}
+	return out
+}
+
+// reportMissingChunkIssues 把审计结果中的分块缺失按文件登记为事项（nil 安全）。
+//
+// 未装配事项中枢 ⇒ 静默跳过（零回归）；重试策略 retryable=false（缺失无法自愈，只能重传）。
+func (h *Handlers) reportMissingChunkIssues(volume string, rep syncpkg.MetaAuditReport) {
+	if h == nil || h.issueCenter == nil {
+		return
+	}
+	for _, it := range missingChunkIssues(rep) {
+		h.issueCenter.ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, false)
+	}
+}
+
+// issuesKindBlobChunkMissing 与 `pkg/server/issues.KindBlobChunkMissing` 同值
+// （服务器包内引用避免为单个常量引入循环/命名冲突；取值由测试锁定）。
+const issuesKindBlobChunkMissing = "blob_chunk_missing"

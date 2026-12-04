@@ -1,0 +1,104 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+// meta_audit_issues_test.go 钉住「分块缺失必须登记为可定位的事项」（2026-12-04 真机）。
+//
+// 真机：`meta-audit` 报 `missing_chunks=28`（28 个文件不可读），此前只存在于手动响应里
+// ⇒ `/api/issues` 看不到「哪些文件需要重传」。
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/issues"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// TestMissingChunkIssues_MapsOwnersToItems 每个缺失文件一条事项（去重 + 带处置建议）。
+func TestMissingChunkIssues_MapsOwnersToItems(t *testing.T) {
+	t.Parallel()
+	rep := syncpkg.MetaAuditReport{
+		MissingChunks:  3,
+		MissingSamples: []string{"ctr/AAA", "ctr/BBB"},
+		MissingOwners:  []string{"a/one.mp4", "a/two.mp4", "a/one.mp4", "  "},
+	}
+	items := missingChunkIssues(rep)
+	if len(items) != 2 {
+		t.Fatalf("应按文件去重登记 2 条（空路径跳过）：%+v", items)
+	}
+	if items[0].Path != "a/one.mp4" || items[1].Path != "a/two.mp4" {
+		t.Fatalf("路径映射不符：%+v", items)
+	}
+	for _, it := range items {
+		if !strings.Contains(it.Detail, "重传") {
+			t.Fatalf("detail 必须给出处置方式（从源重传）：%q", it.Detail)
+		}
+		if !strings.Contains(it.Detail, "ctr/AAA") {
+			t.Fatalf("detail 应含分块样例便于核对：%q", it.Detail)
+		}
+	}
+}
+
+// TestMissingChunkIssues_NoMissingNoItems 没有缺失 ⇒ 不产生事项（不得空报）。
+func TestMissingChunkIssues_NoMissingNoItems(t *testing.T) {
+	t.Parallel()
+	if got := missingChunkIssues(syncpkg.MetaAuditReport{MissingOwners: []string{"a/x"}}); len(got) != 0 {
+		t.Fatalf("missing_chunks=0 时不得登记事项：%+v", got)
+	}
+	if got := missingChunkIssues(syncpkg.MetaAuditReport{MissingChunks: 3}); len(got) != 0 {
+		t.Fatalf("没有 owner 信息时不得虚构路径：%+v", got)
+	}
+}
+
+// TestMissingChunkIssueKind_MatchesIssuesPackage 服务器包内常量必须与 issues.Kind 同值
+// （否则事项面按 kind 过滤/UI 标签全部错位）。
+func TestMissingChunkIssueKind_MatchesIssuesPackage(t *testing.T) {
+	t.Parallel()
+	if string(issues.KindBlobChunkMissing) != issuesKindBlobChunkMissing {
+		t.Fatalf("常量漂移：issues.Kind=%q vs server=%q",
+			issues.KindBlobChunkMissing, issuesKindBlobChunkMissing)
+	}
+}
+
+// TestReportMissingChunkIssues_RegistersViaCenter 接线用例：审计结果 → 事项中枢（真实 Manager）。
+//
+// 只测纯函数发现不了「忘记调用」的接线缺陷（变异：把循环改成空集合 ⇒ 纯函数用例仍绿）。
+func TestReportMissingChunkIssues_RegistersViaCenter(t *testing.T) {
+	t.Parallel()
+	center := NewIssueCenter("") // 内存 store（不落盘）
+	h := &Handlers{}
+	h.issueCenter = center
+
+	h.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{
+		MissingChunks:  2,
+		MissingSamples: []string{"ctr/AAA"},
+		MissingOwners:  []string{"a/one.mp4", "a/two.mp4"},
+	})
+
+	got := center.Manager().List(issues.ListFilter{Kind: issues.KindBlobChunkMissing})
+	if len(got) != 2 {
+		t.Fatalf("必须登记 2 条分块缺失事项：%+v", got)
+	}
+	for _, it := range got {
+		if it.Volume != "vol1" {
+			t.Fatalf("必须带卷名：%+v", it)
+		}
+		if it.Status != issues.StatusNeedsHuman {
+			t.Fatalf("分块缺失不可自动重试 ⇒ needs_human：%+v", it)
+		}
+		if it.Retryable {
+			t.Fatalf("retryable 必须 false（缺失无法自愈）：%+v", it)
+		}
+	}
+}
+
+// TestReportMissingChunkIssues_NilCenterSafe 未装配事项中枢 ⇒ 不得 panic（零回归）。
+func TestReportMissingChunkIssues_NilCenterSafe(t *testing.T) {
+	t.Parallel()
+	h := &Handlers{}
+	h.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{MissingChunks: 1, MissingOwners: []string{"a/x"}})
+	var nilH *Handlers
+	nilH.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{MissingChunks: 1, MissingOwners: []string{"a/x"}})
+}
