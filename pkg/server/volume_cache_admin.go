@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -169,8 +168,9 @@ func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
 	delete(w.verifyPools, name)
 	delete(w.verifyVolume, name)
 	w.mu.Unlock()
-	storePath := filepath.Join(storeDir, name+".json")
-	if err := os.Remove(storePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// 删**全部**状态产物（主清单 + `.d` 分片目录 + awaiting_upload/access 侧文件）。
+	// 只删主清单会留下 awaiting_upload.json ⇒ 重建同名池时读到旧「唯一副本」清单。
+	if err := cache.RemoveStateFiles(filepath.Join(storeDir, name+".json")); err != nil {
 		if w.log != nil {
 			w.log.Warn("删除缓存池状态库失败（残留由下次启动重建收敛）", "pool", name, "error", err)
 		}
