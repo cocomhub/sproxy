@@ -52,6 +52,22 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 	if storeDir == "" {
 		return fmt.Errorf("缓存状态库目录未初始化")
 	}
+	// 清掉**同名残留**状态产物再打开。
+	//
+	// 为什么必须（2026-12-04 生产实测）：修复前的 `teardownPool` 只删主清单，删除过的池会留下
+	// `<pool>.awaiting_upload.json`（生产：`probe-cli.awaiting_upload.json`）。此后任何人用同名
+	// 重建池，`cache.Open` 就把它读成「待补传唯一副本」⇒ 待补传计数虚高、删除守卫永远 409，
+	// 而界面完全看不出原因。
+	//
+	// 判据安全：本函数只在**运行期新建**时调用，且上面已确认 `w.pools[name]` 不存在 ⇒ 该名字
+	// 此刻没有任何活池，同名文件必然无主。（YAML 池走启动装配，**不能**这样做 —— 那是它的
+	// 正常持久状态。）
+	if removed, rerr := cache.RemoveStateFilesIfPresent(filepath.Join(storeDir, name+".json")); rerr != nil {
+		return fmt.Errorf("清理缓存池 %q 的同名残留状态文件: %w", name, rerr)
+	} else if removed && w.log != nil {
+		w.log.Warn("检测到同名残留状态文件并已清理（此前删池时漏清的侧文件，避免重建池继承旧条目）",
+			"pool", name)
+	}
 	pool, err := w.openCachePool(runCtx, name, storeDir)
 	if err != nil {
 		return err

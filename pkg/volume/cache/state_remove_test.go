@@ -70,3 +70,30 @@ func TestRemoveStateFiles_CoversAllArtifacts(t *testing.T) {
 		t.Fatalf("第二次调用应幂等：%v", err)
 	}
 }
+
+// TestRemoveStateFilesIfPresent_ReportsWhetherAnythingRemoved 锁定「有无残留」的区分。
+//
+// 调用方（运行期建池）要区分两种情形：本来就没有残留（静默）与清理了历史残留（必须告警，
+// 说明此前删池漏清了侧文件）。若该函数一律返回 true，日志就会被无意义告警淹没。
+func TestRemoveStateFilesIfPresent_ReportsWhetherAnythingRemoved(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "p.json")
+
+	removed, err := RemoveStateFilesIfPresent(statePath)
+	if err != nil || removed {
+		t.Fatalf("无残留时 = (%v, %v)，want (false, nil)", removed, err)
+	}
+	// 只放一个侧文件，也应被判为「有残留」并清掉。
+	side := filepath.Join(dir, "p.awaiting_upload.json")
+	if werr := os.WriteFile(side, []byte("{}"), 0o600); werr != nil {
+		t.Fatalf("WriteFile: %v", werr)
+	}
+	removed, err = RemoveStateFilesIfPresent(statePath)
+	if err != nil || !removed {
+		t.Fatalf("有侧文件时 = (%v, %v)，want (true, nil)", removed, err)
+	}
+	if _, serr := os.Stat(side); !os.IsNotExist(serr) {
+		t.Fatalf("侧文件应已删除：%v", serr)
+	}
+}
