@@ -313,6 +313,13 @@ func buildCachePoolsWith(ctx context.Context, cfg *Config, storageRoot string, l
 		cancel()
 		w.cancel = nil
 	}
+	// 报告「无主状态产物」（历史删池漏清的残留）。只告警不删：删除权在
+	// CreatePoolRuntime（重建同名池时自动清理）或人工。
+	//
+	// 为什么要报（2026-12-04 生产实测）：`<meta/cache>/legacy-mydisk.*`、
+	// `probe-cli.awaiting_upload.json` 长期存在且完全静默 —— 运维既不知道有残留，也不知道
+	// 「用同名重建池会继承旧唯一副本清单」。
+	w.reportOrphanStateBases(storeDir)
 	return w, nil
 }
 
@@ -1698,4 +1705,40 @@ func boolKey(b bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+// reportOrphanStateBases 记录无主状态产物（只读扫描，不删除）。
+func (w *cacheWiring) reportOrphanStateBases(storeDir string) {
+	known := make(map[string]struct{}, len(w.pools))
+	w.mu.Lock()
+	for name := range w.pools {
+		known[name] = struct{}{}
+	}
+	w.mu.Unlock()
+	// 声明了但因重建失败被禁用的池也要算「已知」：它们的状态文件是正常持久状态，
+	// 不是残留（否则每次启动都会误报）。
+	for _, name := range w.declaredNames() {
+		known[name] = struct{}{}
+	}
+	orphans, err := cache.ListOrphanStateBases(storeDir, known)
+	if err != nil {
+		w.log.Warn("扫描缓存状态库残留失败（不影响缓存能力）", "dir", storeDir, "error", err)
+		return
+	}
+	if len(orphans) == 0 {
+		return
+	}
+	w.log.Warn("检测到无主缓存状态产物（历史删池漏清的残留；用同名重建池时会自动清理）",
+		"dir", storeDir, "count", len(orphans), "bases", orphans)
+}
+
+// declaredNames 返回全部已声明的池名（含因重建失败被禁用的）。
+func (w *cacheWiring) declaredNames() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]string, 0, len(w.declared))
+	for name := range w.declared {
+		out = append(out, name)
+	}
+	return out
 }

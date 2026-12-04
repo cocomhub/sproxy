@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -329,4 +330,69 @@ func stateFileTargets(statePath string) []string {
 		base + ".awaiting_upload.json",
 		base + ".access.json",
 	}
+}
+
+// stateArtifactSuffixes 是状态产物相对基名的后缀（主清单为空后缀）。
+//
+// 与 `stateFileTargets` 必须保持同一份清单：那边是「删」，这边是「认出」，
+// 两处不一致就会出现「删了却仍被报为孤儿」或反之。
+var stateArtifactSuffixes = []string{"", ".awaiting_upload.json", ".access.json"}
+
+// ListOrphanStateBases 返回状态库目录里**不属于任何已知池**的状态产物基名（去重、升序）。
+//
+// 用途（2026-12-04）：让「历史删池漏清的残留」可见。生产长期存在
+// `legacy-mydisk.json` / `legacy-mydisk.awaiting_upload.json` / `probe-cli.awaiting_upload.json`
+// —— 完全静默，运维既不知道存在，也不知道「重建同名池会继承它们」。
+//
+// **只报告不删除**：目录里的文件可能对应正在使用的池（调用方给的 known 不全时会误读），
+// 删除权留给「重建同名池时的自动清理」（CreatePoolRuntime）或人工。
+// 目录不存在 ⇒ (nil, nil)。
+func ListOrphanStateBases(storeDir string, known map[string]struct{}) ([]string, error) {
+	entries, err := os.ReadDir(storeDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("读取缓存状态库目录 %q: %w", storeDir, err)
+	}
+	seen := map[string]struct{}{}
+	for _, e := range entries {
+		base := stateBaseOfDirEntry(e)
+		if base == "" {
+			continue
+		}
+		if _, ok := known[base]; ok {
+			continue
+		}
+		seen[base] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for base := range seen {
+		out = append(out, base)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// stateBaseOfDirEntry 从目录项还原「状态产物所属池的基名」；非状态产物 ⇒ 空串。
+//
+// 后缀顺序很重要：先试较长的侧文件后缀，否则 `.json` 会把 `p.awaiting_upload.json`
+// 切成 `p.awaiting_upload`，报出一个不存在的池。
+func stateBaseOfDirEntry(e os.DirEntry) string {
+	name := e.Name()
+	if e.IsDir() {
+		if trimmed, ok := strings.CutSuffix(name, shardDirSuffix); ok {
+			return trimmed
+		}
+		return ""
+	}
+	for _, suffix := range stateArtifactSuffixes[1:] {
+		if trimmed, ok := strings.CutSuffix(name, suffix); ok {
+			return trimmed
+		}
+	}
+	if trimmed, ok := strings.CutSuffix(name, ".json"); ok {
+		return trimmed
+	}
+	return ""
 }

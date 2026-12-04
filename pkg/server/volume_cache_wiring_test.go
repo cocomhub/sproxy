@@ -842,3 +842,57 @@ func TestWiring_ExplicitCipherPrefixes(t *testing.T) {
 		t.Fatal("非密文目标卷声明 cipher_prefixes 必须 fail-closed")
 	}
 }
+
+// TestBuildCachePools_ReportsOrphanStateBases 锁定「无主状态产物在启动时可见」。
+//
+// 生产实测（2026-12-04）：`<meta/cache>/legacy-mydisk.*`、`probe-cli.awaiting_upload.json`
+// 长期静默存在。运维既不知道有残留，也不知道「用同名重建池会继承旧唯一副本清单」。
+// 本用例只断言**告警文案与基名**（不删文件：删除权在重建或人工）。
+func TestBuildCachePools_ReportsOrphanStateBases(t *testing.T) {
+	t.Parallel()
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	root := t.TempDir()
+	cfg := Default()
+	cfg.StorageRoot = root
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: root}}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     cacheWiringTestPool,
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	// 造两个「历史残留」：一个完整主清单、一个只剩侧文件。
+	storeDir := filepath.Join(root, "meta", cacheStateDirName)
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	for _, name := range []string{"legacy.json", "legacy.awaiting_upload.json", "orphan.awaiting_upload.json"} {
+		if err := os.WriteFile(filepath.Join(storeDir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", name, err)
+		}
+	}
+	w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot, logger)
+	if err != nil {
+		t.Fatalf("buildCachePools: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	got := buf.String()
+	for _, want := range []string{"无主缓存状态产物", "legacy", "orphan"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("启动日志缺少 %q:\n%s", want, got)
+		}
+	}
+	// 已知池不得被误报为残留。
+	if strings.Contains(got, cacheWiringTestPool+"\"") && strings.Contains(got, "bases") {
+		// bases 列表里出现已知池名即误报（池名通常也会出现在其它日志行，故只查 bases 段）。
+		for _, line := range strings.Split(got, "\n") {
+			if strings.Contains(line, "bases=") && strings.Contains(line, cacheWiringTestPool) {
+				t.Fatalf("已知池被误报为残留：%s", line)
+			}
+		}
+	}
+	// 文件仍在（只报告不删）。
+	if _, serr := os.Stat(filepath.Join(storeDir, "legacy.json")); serr != nil {
+		t.Fatalf("残留文件不得被自动删除：%v", serr)
+	}
+}
