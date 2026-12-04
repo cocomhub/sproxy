@@ -494,16 +494,52 @@ func IsRetryableFileFailure(job *syncpkg.Job) bool {
 	if job.Stats.FilesTotal <= 0 || job.Stats.FilesDone > 0 {
 		return false // 无待传输文件 / 有成功传输（部分失败不整体重试）
 	}
-	for _, r := range job.Results {
-		if r.Action != syncpkg.ActionError || r.Error == "" {
-			continue
-		}
+	failed := failedResults(job)
+	if len(failed) == 0 {
+		return false
+	}
+	// **优先读分类字段**（2026-12-03）：`ErrClass` 在 engine 里「还有 error」时算出，
+	// 与文案解耦；只有全部为空（历史持久化任务）才回落到文本启发式。
+	if class, ok := aggregateErrClass(failed); ok {
+		return class == syncpkg.ErrClassNetwork
+	}
+	for _, r := range failed {
 		if isRetryableErrText(r.Error) {
 			return true
 		}
 	}
 	// 全部失败但都无网络特征：业务性失败（权限/校验等确定性错误），不整体重试。
 	return false
+}
+
+// failedResults 返回带错误文案的 ActionError 结果（其余类别与空文案不算失败样本）。
+func failedResults(job *syncpkg.Job) []syncpkg.FileResult {
+	out := make([]syncpkg.FileResult, 0, len(job.Results))
+	for _, r := range job.Results {
+		if r.Action == syncpkg.ActionError && r.Error != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// aggregateErrClass 归并各失败条目的分类：任一 network ⇒ ("network", true)；
+// 全部都有分类且无 network ⇒ ("fatal", true)；**有任一条缺分类** ⇒ ("", false)（回落文本）。
+func aggregateErrClass(failed []syncpkg.FileResult) (string, bool) {
+	sawClass := false
+	for _, r := range failed {
+		if r.ErrClass == "" {
+			return "", false
+		}
+		sawClass = true
+		if r.ErrClass == syncpkg.ErrClassNetwork {
+			return syncpkg.ErrClassNetwork, true
+		}
+	}
+	if !sawClass {
+		return "", false
+	}
+	return syncpkg.ErrClassFatal, true
 }
 
 // isRetryableErrText 判断单文件错误文本是否含可重试瞬时网络故障特征。
