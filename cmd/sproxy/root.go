@@ -762,6 +762,21 @@ func warnStaleLoggingKeys() {
 		"migrate_to", "logging.level / logging.format")
 }
 
+// reportPlaintextExposure 在启动日志中显式暴露「非回环明文」配置（不阻断启动）。
+//
+// 判据集中在 config.PlaintextExposures（可单测）；这里只负责把每条结论打成 Warn，
+// 让「tls.enabled=false / hub raw TCP / xfer_tcp 明文」这类静默降级在启动日志可见。
+// logger 作参数注入（而非直接 slog.Default），便于用例捕获输出、避免全局日志变量 seam。
+func reportPlaintextExposure(logger *slog.Logger, cfg *server.Config) {
+	if logger == nil || cfg == nil {
+		return
+	}
+	for _, detail := range cfg.PlaintextExposures() {
+		logger.Warn("明文暴露：非回环监听且未启用 TLS（建议 tls.enabled=true，或仅在 loopback 监听/前置 TLS 终结）",
+			"detail", detail)
+	}
+}
+
 // initLoggerStrict 构建进程日志管线（`logging` 段：级别/格式/落盘/轮转）并设为默认
 // logger。**启动期调用**：管线构建失败（如日志目录不可创建 / 文件不可打开）直接返回
 // 错误由调用方拒绝启动 —— fail-closed，绝不静默降级为只写 stdout（否则运维以为日志
@@ -920,6 +935,7 @@ func runServerMain(cmd *cobra.Command, args []string) error {
 		"log_level", levelString(cfg.Logging.Level), "log_format", formatString(cfg.Logging.Format),
 		"log_file", cfg.Logging.File, "log_max_size", int64(cfg.Logging.MaxSize), "log_max_archives", cfg.Logging.MaxArchives)
 	warnStaleLoggingKeys()
+	reportPlaintextExposure(logger, cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -108,3 +108,19 @@ ansible-playbook deploy/ansible/playbook.yml -i inventory
 | 已有云基础设施 | Terraform module |
 | 裸机/VM/边缘 | Ansible role |
 | 开发/测试 | 直接 `make run` 或 docker run |
+
+## 5. 启动自检：明文暴露告警（默认不阻断）
+
+服务端启动时检查「非回环监听且未启用 TLS」的配置，并以 `WARN` 输出（字段 `detail`）。
+覆盖范围（判据实现在 `pkg/server/config.PlaintextExposures`，有单测）：
+
+| 配置 | 告警含义 |
+|------|----------|
+| `tls.enabled=false` + `addr` 非回环 | 文件 API 与 `POST /tunnel` 外层均为明文 |
+| 上述 + `hub.transports.ws.enabled=true` | hub 节点注册/中继控制面也跟着明文 |
+| `hub.transports.tcp.enabled=true` + 非回环 `listen` | hub raw TCP 中继无 TLS 变体，数据面明文 |
+| `hub.transports.xfer_tcp.enabled=true` + `tls_enabled=false` + 非回环 | 隧道会话明文 |
+
+**只告警不拒绝**：反代/CDN 终止 TLS 是合法部署（源站 loopback 明文）；此时监听应绑
+`127.0.0.1` 或让告警可见即可。远程可达且无上游 TLS 时，请启用 `tls.enabled` / `xfer_tls`
+或改用 `ws`/`quic`/`gRPC`（自带 TLS）。
