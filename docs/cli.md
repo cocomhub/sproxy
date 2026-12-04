@@ -589,6 +589,10 @@ sclient tunnel --xfer tcp+tls --hub 127.0.0.1:18087 --ca-file ./sproxy-cert.pem 
 
 通过加密隧道发送任意 HTTP 请求。可用于调试或转发到其他服务。
 
+> 服务端对外部转发的目标有出站策略：默认仅允许公网单播（回环/私网/链路本地/CGNAT 一律拒绝，
+> 重定向逐跳校验）；需要转发到本机/内网调试服务时，服务端配置
+> `tunnel_egress_allow_cidrs`（如 `127.0.0.1/32`）显式放行。被拒时返回 502。
+
 **xfer/mux 隧道模式（P1 身份 pinning）**：加 `--xfer <name> --hub <addr>` 走
 xfer/mux 隧道（如 `tcp`、`tcp+tls`、`ws`）。该模式在 ECDH 握手时交换 Ed25519 长时身份并做
 对端指纹 pin 校验：

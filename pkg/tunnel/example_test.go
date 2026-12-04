@@ -84,7 +84,8 @@ func ExampleNewLocalHandler() {
 
 	mux := http.NewServeMux()
 	// 认证驱动：key 由中间件放入 ctx（等价 authMiddleware 派生）
-	h := tunnel.NewLocalHandler(nil, nil, nil)
+	// 示例用 httptest 回环目标，故显式放行回环（生产默认仅公网）。
+	h := tunnel.NewLocalHandler(nil, nil, nil, tunnel.WithEgressAllowCIDRs([]string{"127.0.0.1/32"}))
 	mux.Handle("POST /tunnel", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(tunnel.SetTunnelKey(r.Context(), key)))
 	}))
@@ -195,7 +196,8 @@ func ExampleClient_Do() {
 
 	mux := http.NewServeMux()
 	// 认证驱动：key 由中间件放入 ctx（等价 authMiddleware 派生）
-	h := tunnel.NewLocalHandler(nil, nil, nil)
+	// 示例用 httptest 回环目标，故显式放行回环（生产默认仅公网）。
+	h := tunnel.NewLocalHandler(nil, nil, nil, tunnel.WithEgressAllowCIDRs([]string{"127.0.0.1/32"}))
 	mux.Handle("POST /tunnel", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(tunnel.SetTunnelKey(r.Context(), key)))
 	}))
@@ -241,7 +243,8 @@ func ExampleClient_Do_largeBody() {
 
 	mux := http.NewServeMux()
 	// 认证驱动：key 由中间件放入 ctx（等价 authMiddleware 派生）
-	h := tunnel.NewLocalHandler(nil, nil, nil)
+	// 示例用 httptest 回环目标，故显式放行回环（生产默认仅公网）。
+	h := tunnel.NewLocalHandler(nil, nil, nil, tunnel.WithEgressAllowCIDRs([]string{"127.0.0.1/32"}))
 	mux.Handle("POST /tunnel", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(tunnel.SetTunnelKey(r.Context(), key)))
 	}))
@@ -297,7 +300,8 @@ func ExampleClient_Do_streamResponse() {
 
 	mux := http.NewServeMux()
 	// 认证驱动：key 由中间件放入 ctx（等价 authMiddleware 派生）
-	h := tunnel.NewLocalHandler(nil, nil, nil)
+	// 示例用 httptest 回环目标，故显式放行回环（生产默认仅公网）。
+	h := tunnel.NewLocalHandler(nil, nil, nil, tunnel.WithEgressAllowCIDRs([]string{"127.0.0.1/32"}))
 	mux.Handle("POST /tunnel", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(tunnel.SetTunnelKey(r.Context(), key)))
 	}))

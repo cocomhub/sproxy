@@ -46,13 +46,14 @@ SPDX-License-Identifier: Apache-2.0
 
 ## 两种路由模式
 
-`pkg/tunnel.NewLocalHandler` 是 `POST /tunnel` 的唯一构造入口，按请求 URL 决定
-如何处理（密钥由认证层按 AK→SK 派生后放入请求 ctx，构造参数 `key` 仅占位）：
+`pkg/tunnel.NewLocalHandler` 是 `POST /tunnel` 的唯一构造入口，按**请求 URL** 决定
+如何处理（与是否传 `local` handler 无关；密钥由认证层按 AK→SK 派生后放入请求 ctx，
+构造参数 `key` 仅占位）：
 
-| 模式 | 适用 |
+| 条件 | 行为 |
 |---|---|
-| **外部转发**（`NewLocalHandler(key, nil, logger)`） | 请求 URL 是绝对 URL（如 `https://api.example.com/x`），解密后通过 `http.Client` 转发到目标 |
-| **本地路由**（`NewLocalHandler(key, localMux, logger)`） | 请求 URL 是相对路径（如 `/upload`），不走外部网络，直接在本进程内路由到 sproxy 自己的文件 handler |
+| URL 是相对路径（以 `/` 开头且不含 `://`），且构造时传了 `local` handler | **本地路由**：不走外部网络，直接在本进程内路由到 sproxy 自己的文件 handler |
+| 其它（绝对 URL，或构造时未传 `local` handler） | **外部转发**：解密后通过 `http.Client` 转发到目标（默认仅公网，见下节） |
 
 sproxy 默认使用 `NewLocalHandler(nil, localMux, ...)`：`key` 参数被忽略，
 真实密钥来自认证层写入请求 ctx 的派生密钥；让 sclient 通过隧道
@@ -60,6 +61,26 @@ sproxy 默认使用 `NewLocalHandler(nil, localMux, ...)`：`key` 参数被忽�
 
 > 注意：本地路由模式下 handler 的 panic 不会让整个隧道 goroutine 阻塞——
 > dispatchLocal 用 `defer + recover()` 兜底，保证响应 metadata channel 一定被关闭。
+
+### 外部转发的出站目标策略（SSRF 防护）
+
+绝对 URL 分支会把服务端当作 HTTP 客户端使用，因此默认**只允许公网单播目标**：
+回环、RFC1918/IPv6 ULA 私网、链路本地（含云元数据 `169.254.169.254`）、CGNAT（`100.64/10`，
+也是 mesh 虚拟 IP 段）、组播、TEST-NET 与保留段一律拒绝（`tunnel.EgressAllowedIP`）。
+
+策略在**连接建立时**按解析后的 IP 判定（`http.Transport.DialContext`），因此重定向、
+DNS rebinding、多 A 记录（任一私网即整体拒绝）都被同一道闸覆盖；外部转发 client 的
+`Transport.Proxy` 显式置 `nil`，防止环境 `HTTP(S)_PROXY` 让校验只看到代理地址而绕过。
+
+需要「转发到本机/内网调试服务」时**显式**配置白名单（默认空 = 仅公网；非法条目启动期 fail-closed）：
+
+```yaml
+tunnel_egress_allow_cidrs:
+  - 127.0.0.1/32
+  - 192.168.0.0/16
+```
+
+该白名单只作用于外部转发，不影响本地路由分支与 relay 出口策略（后者用 `--dial-allow`）。
 
 ## 客户端使用
 
@@ -122,10 +143,17 @@ mesh 多跳（`via-node` / `via-direct`）的数据面端到端加密**与 Sprox
 
 ## 安全性要点
 
-- **完整性**：GCM tag 保证密文不被篡改，单字节翻转即触发 `Decrypt` 失败。
-- **抗重放**：每帧使用随机 nonce + 一次性 stream，不保留服务器端状态，因此对单帧重放无防御；
-  但每个 sclient 请求都会触发新的 nonce / chunk，重放整个会话会复用相同密文 → 服务端解密成功
-  并产生新的副作用。如果担心重放攻击，请在前置 reverse proxy 层加 TLS + 时间戳鉴权。
-- **明文 fallback**：sproxy 的文件 API 路径（`/upload` / `/download` / ...）默认通过明文 HTTP 提供。
-  如果客户端绕开 `POST /tunnel` 直接调用文件 API，则没有加密。要强制全加密，
-  应在前置 reverse proxy 启用 TLS（`tls.enabled: true`）+ `auth_token` 限制访问。
+- **完整性**：GCM tag 保证密文不被篡改，单字节翻转即触发 `Decrypt` 失败；伪造的 metadata
+  长度超过 `MaxMetadataBytes` 直接 400（防远程 OOM）。
+- **抗重放（请求级）**：`Request` metadata 携带 `iat`（Unix 秒）与 `jti`（16 字节随机 hex），
+  服务端 `ReplayProtector` 校验 ±5 分钟窗口 + jti 去重（上限 10 万条，按窗口清理），
+  重复/过期请求返回 425 Too Early；因此重放整条 `POST /tunnel` 请求会被拒绝。
+  外层 HTTP 另有 SproxySig v2 的 body hash + nonce 池（见 `docs/architecture.md` 认证段）。
+- **单跳无前向保密**：单跳隧道密钥由 SK 经 HKDF 派生（`DeriveTunnelKey`），属**长期密钥**；
+  SK 或服务端被攻破可解密历史录制的流量。需要前向保密时依赖外层 TLS 1.3
+  （`tls.enabled: true`，默认开启）或使用 mux/多跳的 ECDH 会话密钥。
+  AES-GCM 随机 96-bit nonce 的预算约 2³² 条消息/密钥（64 KiB/块 ≈ 256 TiB），
+  超大规模部署应通过 SK 轮换换密钥（`sclient trust` / 凭据 Ring 轮换）。
+- **外层传输**：`POST /tunnel` 的机密性只覆盖隧道内层；外层仍是普通 HTTP。生产应开启
+  TLS（默认开启）或经 CDN/反代终结 TLS；明文监听的非 loopback 部署会在启动日志告警。
+- **外部转发目标**：默认仅公网单播（含重定向逐跳校验），见上节「出站目标策略」。

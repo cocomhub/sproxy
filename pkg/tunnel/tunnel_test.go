@@ -50,7 +50,7 @@ func TestNewLocalHandlerForwardsAbsoluteURL(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil))
+	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil, testAllowLoopback))
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -202,7 +202,7 @@ func TestNewLocalHandler_forwardsAbsoluteURL(t *testing.T) {
 		_, _ = w.Write([]byte("should-not-reach"))
 	})
 
-	handler := withTunnelKey(testKey, NewLocalHandler(nil, local, nil))
+	handler := withTunnelKey(testKey, NewLocalHandler(nil, local, nil, testAllowLoopback))
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -235,7 +235,7 @@ func TestNewLocalHandler_withNil_actsLikeExternalForward(t *testing.T) {
 	defer backend.Close()
 
 	// NewLocalHandler with nil localHandler
-	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil))
+	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil, testAllowLoopback))
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 

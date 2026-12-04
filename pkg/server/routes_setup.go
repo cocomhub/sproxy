@@ -771,7 +771,8 @@ func (h *Handlers) buildTunnelHandlers(localMux *http.ServeMux, cfg *Config, log
 	// localHandler 供 xfer listener 直接使用（请求体已解密为明文）；tunnelHandler
 	// 是传统 POST /tunnel 的外层帧解密器（期望 ctx 带派生密钥 + body 为帧协议）。
 	h.localHandler = h.requestLogMiddleware(apiHandler)
-	h.tunnelHandler = tunnel.NewLocalHandler(nil, h.localHandler, log.With("component", "tunnel"))
+	h.tunnelHandler = tunnel.NewLocalHandler(nil, h.localHandler, log.With("component", "tunnel"),
+		tunnel.WithEgressAllowCIDRs(cfg.TunnelEgressAllowCIDRs))
 }
 
 // registerHubRoutes 装配 Hub 中继管理 API（需鉴权）：任意 TCP 流中继、WebRTC 信令桥、

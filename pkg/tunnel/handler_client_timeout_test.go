@@ -31,7 +31,7 @@ func TestClient_WithNoTimeoutSkipsClientTimeout(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil))
+	handler := withTunnelKey(testKey, NewLocalHandler(nil, nil, nil, testAllowLoopback))
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 

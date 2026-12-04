@@ -902,10 +902,8 @@ func NewServiceDialPolicy(allowCIDRs, serviceAddrs []string) func(string) (strin
 	}
 }
 
+// ipAllowed 委托 tunnel.EgressAllowedIP（单一策略实现）：默认仅公网单播，
+// 拒绝回环/私网/链路本地/CGNAT/组播/保留段。
 func ipAllowed(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	return true
+	return tunnel.EgressAllowedIP(ip)
 }

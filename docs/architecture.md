@@ -212,8 +212,10 @@ func init() {
 在 mux 之上构建 HTTP 请求-响应语义。提供两种隧道模式：
 
 **传统模式：**
-- `NewLocalHandler(key, localMux)` → 标准 `http.Handler`（`key` 参数占位，真实密钥由认证层放入请求 ctx）
+- `NewLocalHandler(key, localMux, opts...)` → 标准 `http.Handler`（`key` 参数占位，真实密钥由认证层放入请求 ctx）
 - `Client.Do(req)` → 每个请求创建一个 HTTP POST，适合短连接场景
+- 绝对 URL 走外部转发，默认**仅公网单播**（`tunnel.EgressAllowedIP`，连接建立时校验 +
+  重定向逐跳生效）；本机/内网目标需 `WithEgressAllowCIDRs` / `tunnel_egress_allow_cidrs` 显式放行
 
 **多路复用模式（推荐）：**
 - `NewTunnel(mux, key)` → 在已有 mux 连接上创建隧道

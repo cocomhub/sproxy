@@ -79,6 +79,10 @@ func (c *Config) Validate() error {
 	if err := c.validateObservability(); err != nil {
 		return err
 	}
+	// 隧道外部转发白名单（tunnel_egress_allow_cidrs）：非法条目启动期 fail-closed。
+	if err := c.validateTunnelEgress(); err != nil {
+		return err
+	}
 	return c.validateRemainder(seen)
 }
 
@@ -197,6 +201,17 @@ func (c *Config) validateRemainder(seen map[string]bool) error {
 	// fail-closed（非法值响亮拒绝，对齐配置校验整体策略）；未启用时忽略（零回归）。
 	if err := c.validateSchedulerAndNotify(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateTunnelEgress 校验隧道外部转发白名单条目（CIDR 或纯 IP）。
+//
+// 非法条目若不拒绝，会在 Handler 构造期被回落为「不放行」——配置写了却不生效，
+// 属于「静默失效」形态（B4 同族），故启动期 fail-closed。
+func (c *Config) validateTunnelEgress() error {
+	if _, err := tunnel.ParseEgressAllowCIDRs(c.TunnelEgressAllowCIDRs); err != nil {
+		return fmt.Errorf("tunnel_egress_allow_cidrs: %w", err)
 	}
 	return nil
 }

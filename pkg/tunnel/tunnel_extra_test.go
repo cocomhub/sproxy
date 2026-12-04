@@ -55,7 +55,7 @@ func TestForwardExternal_HTTPClientError(t *testing.T) {
 
 	absURL := closedSrv.URL + "/api/test"
 
-	ts := httptest.NewServer(withTunnelKey(testKey, NewLocalHandler(nil, nil, nil)))
+	ts := httptest.NewServer(withTunnelKey(testKey, NewLocalHandler(nil, nil, nil, testAllowLoopback)))
 	defer ts.Close()
 
 	client, err := NewClient(testHexKey, ts.URL, 0, nil)

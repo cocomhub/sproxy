@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -36,34 +37,75 @@ type Handler struct {
 	replayProtector *ReplayProtector
 }
 
+// HandlerOption 配置隧道 Handler 的可选行为（变参保证既有调用零改动）。
+type HandlerOption func(*handlerOptions)
+
+// handlerOptions 是 Handler 构造期的可注入依赖（实例级，不依赖包级全局）。
+type handlerOptions struct {
+	egressAllowCIDRs []string
+	egressResolver   egressResolver
+}
+
+// WithEgressAllowCIDRs 为隧道外部转发显式放行 CIDR（如 127.0.0.1/32、192.168.0.0/16）。
+//
+// 默认（不配置）仅允许公网单播目标：回环/私网/链路本地/CGNAT 一律拒绝，防止任何持有
+// 有效凭据的调用方把 sproxy 当作内网 SSRF 跳板。白名单只应用于外部转发（绝对 URL 分支），
+// 不影响本地路由分支与 relay 出口策略（后者有自己的 --dial-allow）。
+func WithEgressAllowCIDRs(cidrs []string) HandlerOption {
+	return func(o *handlerOptions) {
+		o.egressAllowCIDRs = append([]string(nil), cidrs...)
+	}
+}
+
 // NewLocalHandler 创建加密隧道处理器：支持本地路由和外部转发两种模式。
 //
 // 当请求 URL 为相对路径（如 /upload，经 isRelativePath 判定）且在 local 中注册时，直接在当前
 // 进程中转发到 local handler；否则走外部转发（绝对 URL 目标）。**本地路由传 nil 即为纯外部转发**
 // ——本函数是唯一构造入口。
 //
+// 外部转发默认只允许公网单播目标（见 egress.go）；需要访问本机/内网调试服务时经
+// WithEgressAllowCIDRs 显式放行。
+//
 // 密钥不在此构造（由 authMiddleware 派生后放入请求 ctx），key 参数仅占位（旧签名兼容）。
 // logger 为 nil 时使用 slog.Default()。
-func NewLocalHandler(key []byte, local http.Handler, logger *slog.Logger) http.Handler {
+func NewLocalHandler(key []byte, local http.Handler, logger *slog.Logger, opts ...HandlerOption) http.Handler {
 	log := logger
 	if log == nil {
 		log = slog.Default()
 	}
+	var ho handlerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&ho)
+		}
+	}
+	allow, err := ParseEgressAllowCIDRs(ho.egressAllowCIDRs)
+	if err != nil {
+		// 配置校验已在启动期 fail-closed；此处兜底为「不放行」并告警（安全方向）。
+		log.Warn("隧道外部转发白名单解析失败，回落仅公网策略", "error", err)
+		allow = nil
+	}
 	return &Handler{
-		httpClient: httpc.NewHTTPClient(httpc.Options{
-			// IsolatedTransport 基座（保留默认调校）+ 显式连接池调优覆写。
-			Transport: func() *http.Transport {
-				tr := netutil.IsolatedTransport()
-				tr.MaxIdleConns = 100
-				tr.MaxIdleConnsPerHost = 10
-				tr.IdleConnTimeout = 90 * time.Second
-				return tr
-			}(),
-		}),
+		httpClient:      newForwardHTTPClient(newEgressPolicy(allow, ho.egressResolver)),
 		localHandler:    local,
 		logger:          log,
 		replayProtector: NewReplayProtector(),
 	}
+}
+
+// newForwardHTTPClient 构造外部转发专用 client：连接建立时按 egress 策略校验目标 IP。
+//
+// 注意 Proxy 显式置 nil：环境 HTTP(S)_PROXY 会让 DialContext 只看到代理地址，从而
+// 绕过目标 IP 校验；外部转发是安全边界，禁止环境代理隐式改道（需要代理的部署应在
+// 上游显式配置并自行承担目标校验）。
+func newForwardHTTPClient(policy *egressPolicy) *http.Client {
+	tr := netutil.IsolatedTransport()
+	tr.MaxIdleConns = 100
+	tr.MaxIdleConnsPerHost = 10
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.Proxy = nil
+	tr.DialContext = policy.dialContext
+	return httpc.NewHTTPClient(httpc.Options{Transport: tr})
 }
 
 // resolveKey 从请求体解析 metadata 帧并解密。
@@ -203,6 +245,15 @@ func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Req
 
 // forwardExternal 将加密请求转发到外部目标 URL（绝对 URL 分支）。
 func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte) {
+	// 只允许 http/https 绝对 URL：其它 scheme（file:// 等）不属于外部转发语义，
+	// 且部分 scheme 由标准库按各自规则处理，提前拒绝避免进入非预期代码路径。
+	target, perr := url.Parse(req.URL)
+	if perr != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
+		h.logger.Warn("隧道外部转发目标非法", "url", req.URL, "error", perr)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
 	proxyReq, err := http.NewRequestWithContext(r.Context(), req.Method, req.URL, body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
