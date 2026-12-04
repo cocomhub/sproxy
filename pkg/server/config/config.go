@@ -1110,6 +1110,13 @@ type Config struct {
 	// 填充帧（与 30s 心跳 Ping 独立共存），DPI 难判断连接空闲。生效状态启动日志可观测。
 	IdlePadding bool `yaml:"idle_padding" mapstructure:"idle_padding"`
 
+	// TunnelEgressAllowCIDRs 是**隧道外部转发**（POST /tunnel 的绝对 URL 分支）允许
+	// 访问的额外 CIDR/IP 白名单。默认空 = 仅公网单播目标（回环/私网/链路本地/
+	// CGNAT/TEST-NET/保留段一律拒绝），防止任何持有有效凭据的调用方把 sproxy 当作
+	// 内网 SSRF 跳板。需要「转发到本机/内网调试服务」时显式加入对应网段
+	// （如 127.0.0.1/32、192.168.0.0/16）。非法条目启动期 fail-closed。
+	TunnelEgressAllowCIDRs []string `yaml:"tunnel_egress_allow_cidrs" mapstructure:"tunnel_egress_allow_cidrs"`
+
 	// DebugPprofEnabled 是受认证保护的 /debug/pprof 端点开关（roadmap 6.3 P2
 	// 内存观测；默认 false 零回归）。显式开启才暴露 pprof 索引/profile（heap/
 	// goroutine/allocs/block/mutex + cmdline/symbol/trace），且必须经
