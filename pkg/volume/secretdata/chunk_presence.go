@@ -21,6 +21,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -33,35 +34,33 @@ func (s *SecretdataFS) assertChunksPresent(ctx context.Context, rel, container, 
 	if s == nil || mm == nil || container == "" || len(mm.Chunks) == 0 {
 		return
 	}
-	entries, err := s.listInner(ctx, container)
+	missing, err := s.missingChunksOnce(ctx, container, metaName, mm)
 	if err != nil {
 		// 无法判定（网络/限流/后端不支持）⇒ 跳过：断言只报「确认缺失」。
 		slog.Debug("secretdata: 写后全块断言跳过（容器列举失败，无法判定）",
 			"rel", rel, "container", container, "error", err)
 		return
 	}
-	have := make(map[string]struct{}, len(entries))
-	for _, e := range entries {
-		if !e.IsDir {
-			have[e.Name] = struct{}{}
-		}
-	}
-	missing := make([]string, 0, 4)
-	for _, ch := range mm.Chunks {
-		if ch.FileName == "" {
-			continue
-		}
-		if _, ok := have[ch.FileName]; !ok {
-			missing = append(missing, ch.FileName)
-		}
-	}
-	if metaName != "" {
-		if _, ok := have[metaName]; !ok {
-			missing = append(missing, metaName)
-		}
-	}
 	if len(missing) == 0 {
 		return
+	}
+	// **疑似缺失 ⇒ 有界重试**（生产实测 2026-12-04）：容器**已存在**时列举仍可能看不到刚写的块
+	// （上传可见性最终一致，实测「断言时缺、数分钟后在」）⇒ 立即报会刷 ERROR 并把 `blob_chunk_missing`
+	// （needs_human，不可自愈）事项写进运维清单，掩盖真正丢失。
+	// 正常路径（块可见）**零额外开销**；只有疑似缺失才付这几秒。
+	for _, delay := range chunkPresenceRetryDelays {
+		if !sleepCtx(ctx, delay) {
+			return // 请求已取消：放弃断言（写本身已成功）
+		}
+		missing, err = s.missingChunksOnce(ctx, container, metaName, mm)
+		if err != nil {
+			slog.Debug("secretdata: 写后全块断言重试无法判定，放弃",
+				"rel", rel, "container", container, "error", err)
+			return
+		}
+		if len(missing) == 0 {
+			return
+		}
 	}
 	s.reportMissingChunks(rel, container, missing)
 }
@@ -109,3 +108,38 @@ func (s *SecretdataFS) assertEntryChunksPresent(ctx context.Context, wc writeCtx
 
 // 编译期确认：断言用到的列举能力存在（防未来把 listInner 改名后静默失效）。
 var _ = syncpkg.Entry{}
+
+// chunkPresenceRetryDelays 是「疑似缺失」后的重试间隔（指数退避，总量 ≈7s）。
+//
+// 依据：生产实测某块在断言时刻不可见、数分钟后可见 ⇒ 需要一个短窗口让上传可见性收敛。
+// 只在**已发现疑似缺失**时生效，正常写入零开销。
+var chunkPresenceRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// missingChunksOnce 列举一次容器并返回缺失的分块名（含 meta blob）。
+func (s *SecretdataFS) missingChunksOnce(ctx context.Context, container, metaName string, mm *shardseal.Meta) ([]string, error) {
+	entries, err := s.listInner(ctx, container)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if !e.IsDir {
+			have[e.Name] = struct{}{}
+		}
+	}
+	missing := make([]string, 0, 4)
+	for _, ch := range mm.Chunks {
+		if ch.FileName == "" {
+			continue
+		}
+		if _, ok := have[ch.FileName]; !ok {
+			missing = append(missing, ch.FileName)
+		}
+	}
+	if metaName != "" {
+		if _, ok := have[metaName]; !ok {
+			missing = append(missing, metaName)
+		}
+	}
+	return missing, nil
+}
