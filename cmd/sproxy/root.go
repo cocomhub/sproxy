@@ -1440,6 +1440,9 @@ func (rt *runServerRuntime) setupServerCore() error {
 		ReconcileBlobMD5: func(ctx context.Context, volume, rel string) error {
 			return reconcileWiring.retry(ctx, volume, rel)
 		},
+		// 「删除残留 blob」（KindBlobCleanupFailed）：按卷原生 FS 删指定物理 blob 路径
+		// （secretdata 上报的是容器内 blob，不是逻辑 rel ⇒ 必须 Innermost）。
+		DeleteBlob: server.BlobCleanupDeleter(h.Volumes()),
 		// 「写入时远端不可见」待复核（KindBlobPendingVerify）重试（见 reverifyPendingBlob）。
 		ReverifyPendingBlob: reverifyPendingBlob(h.Volumes()),
 		// 「云端下载失败」（KindCloudDownloadFailed）：按转存目标 (卷, rel) 定位任务并重试，

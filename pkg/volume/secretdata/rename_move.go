@@ -345,7 +345,7 @@ func (s *SecretdataFS) renameFileLocked(ctx context.Context, from, to string) er
 	if rerr := s.relocateRenamedBlobsLocked(ctx, from, e, targetContainer, sameBase); rerr != nil {
 		if !sameBase {
 			// 回滚刚写的新 meta（避免重启后新路径出现重影条目）。
-			_ = s.inner.Delete(ctx, path.Join(targetContainer, moved.metaName))
+			s.deleteBlobOrReport(ctx, path.Join(targetContainer, moved.metaName))
 		}
 		return rerr
 	}
@@ -386,7 +386,7 @@ func (s *SecretdataFS) writeRenamedMetaLocked(ctx context.Context, e *metaEntry,
 // 删源为 best-effort（残留孤儿交 GC）；调用方持有 s.mu。
 func (s *SecretdataFS) relocateRenamedBlobsLocked(ctx context.Context, from string, e *metaEntry, targetContainer string, sameBase bool) error {
 	if e.dirSeg == targetContainer {
-		_ = s.inner.Delete(ctx, path.Join(e.dirSeg, e.metaName))
+		s.deleteBlobOrReport(ctx, path.Join(e.dirSeg, e.metaName))
 		return nil
 	}
 	// **共享集合搬不动，只能复制一份**（独立审核 P1，2026-10-18）：同容器复制会让两份 meta
@@ -408,7 +408,7 @@ func (s *SecretdataFS) relocateRenamedBlobsLocked(ctx context.Context, from stri
 			}
 		} else {
 			// 新 meta 已由 writeRenamedMetaLocked 写好 ⇒ 删源 meta（**只删 meta**，不碰分块）。
-			_ = s.inner.Delete(ctx, srcMeta)
+			s.deleteBlobOrReport(ctx, srcMeta)
 		}
 		return nil
 	}
@@ -438,7 +438,7 @@ func (s *SecretdataFS) relocateRenamedBlobsLocked(ctx context.Context, from stri
 		}
 	} else {
 		// 新 meta 已由 writeRenamedMetaLocked 写好 ⇒ 删源 meta（**只删 meta**，不碰分块）。
-		_ = s.inner.Delete(ctx, path.Join(e.dirSeg, e.metaName))
+		s.deleteBlobOrReport(ctx, path.Join(e.dirSeg, e.metaName))
 	}
 	// **最后**删源内容分块（+parity）：此刻目标已自洽 ⇒ 删除失败/崩溃只留下孤儿分块
 	// （可选 GC 上收），不会造成任何一侧不可读。

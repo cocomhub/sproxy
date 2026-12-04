@@ -179,6 +179,10 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 			// 安全失败语义（分块全保留 ⇒ 重启重建完整文件），只补告警。
 			slog.Warn("secretdata: 删除条目 meta 失败（条目已移出索引，物理残留待重启后重试/由 GC 上收）",
 				"key", ownerKey, "meta", e.metaName, "container", e.dirSeg, "error", err)
+			// 上报可重试事项（2026-12-04）：用户看到「删除成功」但密文仍在盘上 ⇒ 必须可见。
+			s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(e.dirSeg, e.metaName),
+				"删除文件时删 meta 失败（条目已移出索引，物理残留）：key="+ownerKey+
+					" container="+e.dirSeg+" err="+err.Error(), true)
 		}
 		return // meta 删失败：分块保留（反幽灵：meta 声明的 size 与分块俱在）
 	}
@@ -194,10 +198,10 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 	}
 	dir := s.dataSeg(e)
 	for _, ci := range e.meta.Chunks {
-		_ = s.inner.Delete(cctx, path.Join(dir, ci.FileName))
+		s.deleteBlobOrReport(cctx, path.Join(dir, ci.FileName))
 	}
 	if p := e.meta.Parity; p != nil && p.FileName != "" {
-		_ = s.inner.Delete(cctx, path.Join(dir, p.FileName))
+		s.deleteBlobOrReport(cctx, path.Join(dir, p.FileName))
 	}
 }
 
@@ -261,7 +265,7 @@ func (s *SecretdataFS) unrefPoolEntry(ctx context.Context, e *metaEntry) {
 		if s.dedupDir != "" {
 			// 与其它锁内远端删除同口径：**有界且不被调用方取消打断**（P2 修复，2026-10-19）。
 			cctx, cancel := boundedCleanupCtx(ctx)
-			_ = s.inner.Delete(cctx, path.Join(s.dedupDir, b.name))
+			s.deleteBlobOrReport(cctx, path.Join(s.dedupDir, b.name))
 			cancel()
 		}
 		delete(s.dedupPool, key)

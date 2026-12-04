@@ -345,7 +345,7 @@ func (s *SecretdataFS) releasePoolRef(key string) {
 	b.refs--
 	if b.refs <= 0 {
 		if s.dedupDir != "" {
-			_ = s.inner.Delete(gcCleanupCtx(), path.Join(s.dedupDir, b.name))
+			s.deleteBlobOrReport(gcCleanupCtx(), path.Join(s.dedupDir, b.name))
 		}
 		delete(s.dedupPool, key)
 	}

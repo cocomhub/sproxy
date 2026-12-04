@@ -20,6 +20,7 @@ import (
 	"context" //nolint:gosec // 密文块 md5（baidupcs ETag 复核/秒传基准），非安全用途
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/rand"
 	"os"
@@ -337,6 +338,15 @@ type IssueReporter interface {
 // 上报用的稳定类型码（与 pkg/server/issues.Kind 对齐）。
 const (
 	issueKindDirMetaCleanupFailed = "dir_meta_cleanup_failed"
+	// issueKindBlobCleanupFailed：**删旧 blob 失败**（打标换 meta、改名删源 meta、删除文件删分块、
+	// dedup 引用归零等）⇒ 远端留下无人引用的孤儿 ⇒ 占用卷容量/网盘配额。
+	// **可自动重试**（删指定路径直到成功），复用 `KindDirMetaCleanupFailed` 的既有模式。
+	//
+	// 为什么必须上报而不是 best-effort 吞掉（用户裁定 2026-12-04）：
+	// 「删除等失败记录 issue 后续重试维护就行 —— 应该杜绝孤儿」。此前这 6 处直接丢弃错误，
+	// 而回收依赖 `GCInterval`（**默认 0 = 禁用**，注释自承「可选维护工具」）⇒ 只要没人工配
+	// `gc_interval`，孤儿就永久累积（远程卷上直接吃网盘配额）。
+	issueKindBlobCleanupFailed = "blob_cleanup_failed"
 	// issueKindBlobPendingVerify：块已按 inner 成功落盘，但**远端可见性尚未收敛**（百度新目录树
 	// Stat 延迟 5–10 分钟，见 uploadLocalChunk 内注释）⇒ 无法在写路径内确认。属「待复核」，
 	// 交后台机制复核（**不是内容错误**，不得回 500 —— 用户 2026-11-17 实测口径）。
@@ -359,6 +369,33 @@ func (s *SecretdataFS) reportStorageIssue(kind, p, detail string, retryable bool
 		return
 	}
 	s.opts.IssueReporter.ReportStorageIssue(s.opts.VolumeName, kind, p, detail, retryable)
+}
+
+// deleteBlobOrReport 删除一个远端 blob：成功或对象本就不存在 ⇒ 静默返回；**其它失败**
+// ⇒ 上报 `blob_cleanup_failed`（可自动重试）并 Warn。
+//
+// 这是全仓**删除远端 blob 的唯一收口点**：此前各处 `_ = s.inner.Delete(...)` 直接丢弃错误
+// （共 6 处高风险位点：打标换 meta、改名删源 meta、删除文件删分块、dedup 归零/淘汰）。
+//
+// 为什么不只用 GC：`GCInterval` 默认 0（禁用）且需人工配置 ⇒ 不能作为「孤儿必然被回收」的
+// 依赖。上报 + 周期重试把「留孤儿」变成「有记录、会自动收敛」。
+//
+// ctx 约定：调用方负责传入**有界且不被其自身取消打断**的 ctx（`boundedCleanupCtx`），
+// 否则远端 Delete 挂起会拖住调用链（既有 P2 口径）。
+func (s *SecretdataFS) deleteBlobOrReport(ctx context.Context, p string) {
+	if s == nil {
+		return
+	}
+	derr := s.inner.Delete(ctx, p)
+	if derr == nil || errors.Is(derr, fs.ErrNotExist) {
+		return
+	}
+	slog.Warn("secretdata: 删除旧 blob 失败，已登记可重试事项（暂无孤儿回收）",
+		"volume", s.opts.VolumeName, "blob", p, "error", derr)
+	s.reportStorageIssue(issueKindBlobCleanupFailed, p,
+		"删除旧 blob 失败 ⇒ 远端残留无人引用的孤儿（占用卷容量/配额）。应重试删除该路径直到成功"+
+			"（成功后本事项自动解除）；若长期失败请检查后端权限/配额。err="+derr.Error(),
+		true)
 }
 
 // VolumeName 返回本 FS 归属的卷名（Options.VolumeName；空 = 内部匿名 FS）。

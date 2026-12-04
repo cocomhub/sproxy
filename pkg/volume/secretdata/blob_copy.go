@@ -78,10 +78,10 @@ func (s *SecretdataFS) deleteContentBlobs(ctx context.Context, e *metaEntry) {
 	cctx, cancel := boundedCleanupCtx(ctx)
 	defer cancel()
 	for _, ci := range e.meta.Chunks {
-		_ = s.inner.Delete(cctx, path.Join(e.dirSeg, ci.FileName))
+		s.deleteBlobOrReport(cctx, path.Join(e.dirSeg, ci.FileName))
 	}
 	if p := e.meta.Parity; p != nil && p.FileName != "" {
-		_ = s.inner.Delete(cctx, path.Join(e.dirSeg, p.FileName))
+		s.deleteBlobOrReport(cctx, path.Join(e.dirSeg, p.FileName))
 	}
 }
 

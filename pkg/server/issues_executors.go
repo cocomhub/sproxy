@@ -72,6 +72,11 @@ type ExecutorDeps struct {
 	// 返回 nil ⇒ 已收敛（`RunDue` 会 markResolved）；返回错误 ⇒ 退避重试，达上限转人工。
 	// 未注入（nil）⇒ 该类型不注册（转人工）。
 	ReconcileBlobMD5 func(ctx context.Context, volume, rel string) error
+	// DeleteBlob 执行一次「删除残留 blob」重试（`KindBlobCleanupFailed`）：
+	// 参数 volume=卷名、path=**卷内 blob 路径**（`container/name`）。返回 nil ⇒ 已删除/本就
+	// 不存在（`RunDue` 会 markResolved）；返回错误 ⇒ 退避重试，达上限转人工。
+	// 未注入（nil）⇒ 该类型不注册（转人工）。
+	DeleteBlob func(ctx context.Context, volume, path string) error
 	// ReverifyPendingBlob 执行一次「写入时远端不可见」的重新校验（`KindBlobPendingVerify`）：
 	// 参数 volume=卷名、rel=卷内相对路径。返回 nil ⇒ 已确认可见（`RunDue` 会 markResolved）；
 	// 返回错误 ⇒ 退避重试，达上限**转人工**（真丢块绝不静默）。
@@ -109,6 +114,9 @@ func NewIssuesExecutors(d ExecutorDeps) map[issues.Kind]issues.RetryFunc {
 		},
 		issues.KindBlobPendingVerify: func(ctx context.Context, it issues.Item) error {
 			return runPendingVerify(ctx, d, it)
+		},
+		issues.KindBlobCleanupFailed: func(ctx context.Context, it issues.Item) error {
+			return runBlobCleanup(ctx, d, it)
 		},
 		issues.KindCloudDownloadFailed: func(ctx context.Context, it issues.Item) error {
 			return runCloudDownloadRetry(ctx, d, it)
@@ -184,6 +192,43 @@ func runDirMetaCleanup(ctx context.Context, d ExecutorDeps, it issues.Item) erro
 	// 幂等成功：removed 可能为 0（前一次已清干净，或本就无残留）——两者都算"已解决"。
 	d.log().Info("待处理事项重试成功：已清理非权威目录 meta",
 		"volume", it.Volume, "container", it.Path, "removed", removed, "kind", string(it.Kind))
+	return nil
+}
+
+// BlobCleanupDeleter 构造「删除残留 blob」的能力（`KindBlobCleanupFailed` 执行器用）。
+//
+// **必须解包到最内层物理 FS**：secretdata 上报的 `Path` 是**容器内 blob 路径**
+// （`container/name`，物理密文），而非用户逻辑 rel ⇒ 走 `ViewUser`（逻辑删除）会找不到该路径。
+// `syncpkg.Innermost` 沿装饰链取原生 FS，正是"物理对象"的正确视图（与补传的
+// `cacheRecoverStat` 同一口径）。
+func BlobCleanupDeleter(l VolumeLister) func(ctx context.Context, volume, path string) error {
+	return func(ctx context.Context, volume, path string) error {
+		fsys, ok := l.VolumeView(volume, registry.ViewUser)
+		if !ok || fsys == nil {
+			return fmt.Errorf("卷 %q 当前不可用（可能未装配/已移除）", volume)
+		}
+		return syncpkg.Innermost(fsys).Delete(ctx, path)
+	}
+}
+
+// runBlobCleanup 执行一次「删除残留 blob」重试（`KindBlobCleanupFailed`）。
+//
+// 登记约定：`Volume`=卷名、`Path`=**卷内 blob 路径**（`container/name`，由 secretdata 的
+// `deleteBlobOrReport` 写入）。缺一即返回错误转人工（不静默成功，避免"看起来在重试"）。
+//
+// 幂等：对象已不存在也算成功（`RunDue` markResolved）——这正是"孤儿已被别人清掉"的正常收敛。
+func runBlobCleanup(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+	if it.Volume == "" || it.Path == "" {
+		return fmt.Errorf("事项缺少卷名或 blob 路径，无法定位清理目标（需人工处理）")
+	}
+	if d.DeleteBlob == nil {
+		return fmt.Errorf("未注入 blob 删除能力（DeleteBlob 为空），无法执行清理")
+	}
+	if err := d.DeleteBlob(ctx, it.Volume, it.Path); err != nil {
+		return err
+	}
+	d.log().Info("待处理事项重试成功：已删除残留 blob",
+		"volume", it.Volume, "blob", it.Path, "kind", string(it.Kind))
 	return nil
 }
 
