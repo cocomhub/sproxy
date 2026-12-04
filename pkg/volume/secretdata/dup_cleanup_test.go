@@ -57,7 +57,10 @@ func TestCleanupEmptyDuplicateContainers_RemovesEmptyKeepsAuthority(t *testing.T
 		t.Fatalf("夹具异常：空落选容器未被登记为 others，groups=%+v", groups)
 	}
 
-	removed, skipped, err := sfs2.CleanupEmptyDuplicateContainers(ctx, evidence, false)
+	removed, skipped, failed, err := sfs2.CleanupEmptyDuplicateContainers(ctx, evidence, false)
+	if failed != 0 {
+		t.Fatalf("不应有失败：%d", failed)
+	}
 	if err != nil {
 		t.Fatalf("CleanupEmptyDuplicateContainers: %v", err)
 	}
@@ -133,7 +136,7 @@ func TestCleanupEmptyDuplicateContainers_SkipsWhenFilesPresent(t *testing.T) {
 		t.Fatal("应给出「含文件」原因")
 	}
 
-	removed, skipped, err := sfs2.CleanupEmptyDuplicateContainers(ctx, "", false)
+	removed, skipped, _, err := sfs2.CleanupEmptyDuplicateContainers(ctx, "", false)
 	if err != nil {
 		t.Fatalf("CleanupEmptyDuplicateContainers: %v", err)
 	}

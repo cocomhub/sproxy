@@ -34,18 +34,24 @@ import (
 //
 // evidenceDir 非空时把目录 meta 解密 JSON 写该目录留证（同 dup-export 的隔离结构）。
 // 返回 (已清理容器数, 因含文件而跳过数, error)。
-func (s *SecretdataFS) CleanupEmptyDuplicateContainers(ctx context.Context, evidenceDir string, dryRun bool) (removed, skipped int, err error) {
+func (s *SecretdataFS) CleanupEmptyDuplicateContainers(ctx context.Context, evidenceDir string, dryRun bool) (removed, skipped, failed int, err error) {
 	groups := s.dupGroupsSnapshot()
 	for _, g := range groups {
 		for _, o := range g.others {
-			did, err := s.cleanupOneEmptyContainer(ctx, g.rel, o, evidenceDir, dryRun)
-			if err != nil {
-				return removed, skipped, err
-			}
-			if did {
+			// **单个容器失败不得中止整轮**（2026-12-04 真机实测）：外部网盘删除偶发失败
+			// （`baidupcs delete: 二进制失败`、限流）会让整轮在第 121/363 个容器处中止 ⇒
+			// 一次性清理永远跑不完。改为逐条记录 + 继续，整轮结束后由调用方汇总；
+			// 重复执行是幂等的（已删的容器不会再出现在 dupGroups）。
+			out := s.cleanupEmptyGroupItem(ctx, g.rel, o, evidenceDir, dryRun)
+			switch out {
+			case cleanOutRemoved:
 				removed++
-			} else {
+			case cleanOutSkipped:
 				skipped++
+			case cleanOutFailed:
+				failed++
+			case cleanOutCanceled:
+				return removed, skipped, failed, ctx.Err() // 上下文取消才真正中止
 			}
 		}
 	}
@@ -54,7 +60,7 @@ func (s *SecretdataFS) CleanupEmptyDuplicateContainers(ctx context.Context, evid
 	if removed > 0 && !dryRun {
 		s.invalidateIndexSnapshot()
 	}
-	return removed, skipped, nil
+	return removed, skipped, failed, nil
 }
 
 // CleanupNonConflictedDuplicateContainers 删除**无争议**重复组的落选容器（一次性收敛）。
@@ -117,6 +123,33 @@ func (s *SecretdataFS) cleanupOneNonConflictedContainer(ctx context.Context, gro
 	return nil
 }
 
+// cleanOutcome 是单条清理的结论（用于把「逐条容错」与计数解耦，控复杂度）。
+type cleanOutcome int
+
+const (
+	cleanOutRemoved  cleanOutcome = iota // 已删除
+	cleanOutSkipped                      // 跳过（有文件 / dry-run 不删）
+	cleanOutFailed                       // 本轮失败（已记录，可重跑）
+	cleanOutCanceled                     // ctx 取消（整轮中止）
+)
+
+// cleanupEmptyGroupItem 处理**一个**落选容器并归一化结论（容错：失败只记录不中止）。
+func (s *SecretdataFS) cleanupEmptyGroupItem(ctx context.Context, groupRel, o, evidenceDir string, dryRun bool) cleanOutcome {
+	did, cerr := s.cleanupOneEmptyContainer(ctx, groupRel, o, evidenceDir, dryRun)
+	if cerr != nil {
+		if ctx.Err() != nil {
+			return cleanOutCanceled
+		}
+		slog.Warn("secretdata: 该落选容器本轮删除失败（已跳过，可重跑续跑）",
+			"rel", groupRel, "container", o, "error", cerr)
+		return cleanOutFailed
+	}
+	if did {
+		return cleanOutRemoved
+	}
+	return cleanOutSkipped
+}
+
 // cleanupOneEmptyContainer 清理单个落选容器（**空**才删，否则跳过）。返回 (是否清理, error)。
 func (s *SecretdataFS) cleanupOneEmptyContainer(ctx context.Context, groupRel, o, evidenceDir string, dryRun bool) (bool, error) {
 	ok, reason, cerr := s.containerTreeIsEmpty(ctx, o)
@@ -167,6 +200,11 @@ func (s *SecretdataFS) containerTreeIsEmpty(ctx context.Context, root string) (b
 
 // deleteContainerTree 自底向上删除整棵容器树（叶子先 ⇒ 根目录删时空目录状态）。
 func (s *SecretdataFS) deleteContainerTree(ctx context.Context, root string) error {
+	if s.deleteFaultForTest != nil {
+		if ferr := s.deleteFaultForTest(root); ferr != nil {
+			return ferr
+		}
+	}
 	nodes, err := s.collectContainerTree(ctx, root)
 	if err != nil {
 		return err
