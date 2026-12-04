@@ -226,6 +226,13 @@ var ErrMaxFileBytes = fmt.Errorf("secretdata: 文件超过单文件大小上限"
 
 // ErrVersionConflict 是乐观锁版本冲突哨兵错误：WriteFileIfVersion/DeleteIfVersion 传入的
 // 期望版本与卷当前版本不一致（多进程写前 CAS 失败）。
+// ErrEmptyFileUnsupported 表示目标卷不支持零字节文件（加密分块要求 size>0）。
+//
+// 为什么单独建哨兵（2026-12-04）：此前直接抛出内部错误 `shardseal: 空文件不可分块（size=0）`
+// ⇒ 上层只能映射 **500「保存文件失败」**，对客户端是误导（这不是服务器故障，是卷能力边界）。
+// 上层据此返回 **400** 并给出可执行指引。完整支持空文件需同时改 写/读/加载 三处加密核心
+// （含向兼容风险），单独排期。
+var ErrEmptyFileUnsupported = errors.New("secretdata: 该卷不支持零字节文件（加密分块要求 size>0）")
 var ErrVersionConflict = fmt.Errorf("secretdata: 乐观锁版本冲突")
 
 // ErrUnknownSourceSize 报告「可 seek 源 + 未知长度（size<0）」的流式写被拒绝：分块规划需要
