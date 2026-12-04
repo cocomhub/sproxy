@@ -48,6 +48,7 @@ func (s *Service) validateCompleteSession(w http.ResponseWriter, store *UploadSt
 			Filename:     session.Filename,
 			FileChecksum: session.FileChecksum,
 			Message:      "上传已完成",
+			Outcome:      UploadOutcomeUnchanged,
 		}, http.StatusOK)
 		return nil, false
 	}
@@ -266,11 +267,17 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
 
 	s.rt.logger().Info("文件合并完成", "file_name", session.Filename, "checksum", shortid.ShortHash(finalChecksum), "size", session.TotalSize)
+	// 成功语义：`overwrote` 在合并前已由版本检查得出（同一事实也用于覆盖写审计）。
+	outcome := UploadOutcomeCreated
+	if overwrote {
+		outcome = UploadOutcomeReplaced
+	}
 	s.sendJSON(w, ChunkCompleteResponse{
 		Success:      true,
 		Filename:     session.Filename,
 		FileChecksum: finalChecksum,
 		Message:      "文件合并并校验通过",
+		Outcome:      outcome,
 	}, http.StatusOK)
 }
 

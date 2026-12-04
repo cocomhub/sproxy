@@ -149,7 +149,7 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(headerVolume, res.VolumeName)
 	}
 	w.Header().Set(headerFileChecksum, res.Checksum)
-	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message, Checksum: res.Checksum}, http.StatusOK)
+	s.sendJSON(w, UploadResponse{Success: true, Message: res.Message, Checksum: res.Checksum, Outcome: res.Outcome}, http.StatusOK)
 	if s.rt.metricsRecorder() != nil {
 		s.rt.metricsRecorder().RecordUpload(handler.Size)
 		// 计量报告 owner 维度（roadmap 11.10-⑩ 片 2）：成功上传按请求主体记 per-owner 字节。

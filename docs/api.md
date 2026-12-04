@@ -106,10 +106,28 @@ BuildAt: 2026-06-01T12:00:00Z
 
 响应（成功 200）：
 ```json
-{"success": true, "message": "文件上传成功, size: 12345", "file_checksum": "abc..."}
+{"success": true, "message": "文件上传成功, size: 12345", "file_checksum": "abc...", "outcome": "created"}
 ```
 
-幂等：如果目标已存在且 checksum 一致，返回 200；如果存在且 checksum 不一致，返回 409。
+**`outcome` 是成功语义的唯一机器可判定字段**（2026-12-04 新增）：
+
+| 值 | 含义 |
+|---|---|
+| `created` | 新条目（此前该路径不存在） |
+| `replaced` | 覆盖既有条目（`versioning.enabled` 为真，旧内容已存版本） |
+| `unchanged` | **幂等命中**：已存在且 checksum 一致，**未写盘** |
+
+> 历史缺口：这三种语义此前只能靠中文 `message` 区分，而「覆盖」与「新建」的文案**完全相同**
+> ⇒ 客户端只能解析文案（本项目禁止的判定方式），且解析也区分不出覆盖。旧服务端无此字段 ⇒
+> 客户端不得把空值当 `created`。
+
+幂等：如果目标已存在且 checksum 一致，返回 200（`outcome=unchanged`）；如果存在且 checksum
+不一致：`versioning.enabled` 为真 ⇒ 200 版本化覆盖（`outcome=replaced`），否则 409。
+
+> **`?volume=<卷>` 的语义是「目标卷限定」，不是「必须新文件」**（2026-12-04 修正）：显式卷下
+> **同一卷内**的同名文件同样走上面的幂等/版本化判定；只有当同名文件在**别的卷**时才与本卷无关。
+> 此前显式卷整段跳过重复检测 ⇒ 重试被 409、版本化覆盖不可用，而唯一 UI 必须带具体卷
+> ⇒ 两条既有能力在 UI 上不可达。
 
 | 状态码 | 含义 |
 |---|---|
@@ -541,6 +559,9 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 > （幂等）；已被回收后返回 **404**（会话不存在）。
 > 另：`upload_id` 已被新会话复用（同 `filename|size|mtime|checksum` 重试即同 id）时，绑定旧会话的
 > 清理会**整项跳过**，不会误删新会话的会话目录与在途临时文件。
+
+成功响应体带与单次上传**同一枚举**的 `outcome`（`created` / `replaced` / `unchanged`）：
+重复 `complete`（会话已完成）返回 `unchanged`；版本化覆盖返回 `replaced`。
 
 ### GET /download/chunk?filename=&offset=&length=
 

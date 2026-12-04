@@ -57,6 +57,9 @@ type ChunkedUploadResult struct {
 	FileChecksum string `json:"file_checksum,omitempty"`
 	TotalChunks  int    `json:"total_chunks,omitempty"`
 	Message      string `json:"message,omitempty"`
+	// Outcome 是服务端给出的机器可判定成功语义（created/replaced/unchanged）；
+	// 旧服务端无此字段（空串）⇒ 调用方不得当 created，也不得解析 Message。
+	Outcome string `json:"outcome,omitempty"`
 	// MismatchChunks 是服务端 complete 全文件校验失败后逐分片 seek 重算出的坏分片索引
 	// （协议字段 mismatch_chunks，客户端据此只重传这些分片而不清空整个会话）。服务器端
 	// 任务 5 起返回；旧服务端无此字段（保持省略）。

@@ -820,6 +820,10 @@ type UploadResponse struct {
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
 	Checksum string `json:"file_checksum,omitempty"`
+	// Outcome 是**机器可判定**的成功语义：created / replaced / unchanged。
+	// 历史缺口：这三种语义此前只能靠中文 Message 区分，而 replaced 与 created 文案完全相同
+	// ⇒ 客户端/UI 无法判断「是否覆盖了旧版本」「是否真的传了字节」。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // BatchOperationResult 批量操作单条结果（批量删除与批量重命名共用同一响应形状）。

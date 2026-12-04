@@ -73,9 +73,21 @@ type UploadResult struct {
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
 	Checksum string `json:"file_checksum,omitempty"`
+	// Outcome 是服务端给出的**机器可判定**成功语义：created / replaced / unchanged。
+	// 旧服务端无此字段（空串）⇒ 调用方不得把空当 created（且**不得**解析 Message 文案）。
+	// 字段顺序与服务端/领域侧定义一致（response_drift_test.go 逐字段比对）。
+	Outcome string `json:"outcome,omitempty"`
 	// Volume 是上传落盘的目标卷名（服务端 X-Volume 响应头；旧服务端/无卷语义为空）。
+	// **仅客户端扩展**：来自响应头，从不出现在 JSON 体里（登记在 uploadResultClientOnlyFields）。
 	Volume string `json:"volume,omitempty"`
 }
+
+// 上传成功语义（与服务端 pkg/files.UploadOutcome* 取值一致，跨 module 无法直接引用常量）。
+const (
+	UploadOutcomeCreated   = "created"
+	UploadOutcomeReplaced  = "replaced"
+	UploadOutcomeUnchanged = "unchanged"
+)
 
 // ProgressReader 是一个带进度回调的 io.Reader 包装。
 type ProgressReader struct {
