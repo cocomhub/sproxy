@@ -464,6 +464,7 @@
     formatCacheHitRate: formatCacheHitRate,
     formatPoolOps: formatPoolOps,
     formatPoolVolumes: formatPoolVolumes,
+    applyCanManage: applyCanManage,
     normalizePoolConfig: normalizePoolConfig,
     formatPoolPersisted: formatPoolPersisted,
     formatPoolConfigLine: formatPoolConfigLine,
@@ -634,12 +635,37 @@
     banner('');
     loadHitLine();
     return a.json('GET', '/api/cache/pools')
-      .then(function (body) { render(normalizePools(body)); })
+      .then(function (body) {
+        // can_manage 由服务端权威给出（前端拿不到当前角色）：非 admin 藏掉「新建」入口，
+        // 否则用户会完整填完表单才被 403。
+        applyCanManage(body && body.can_manage === true);
+        render(normalizePools(body));
+      })
       .catch(function (e) {
         // 失败只显 banner：不 render([])，否则刷新失败会把已渲染的池表清空并显示「没有缓存池」
         // （把服务端故障伪装成「未配置」）。
         banner('缓存池列表读取失败：' + (e && e.message ? e.message : e), 'warn');
       });
+  }
+
+  /**
+   * 按「是否可管理」切换管理入口：非 admin 隐藏「新建缓存池」并给出只读说明。
+   *
+   * 只隐藏按钮不改数据：`GET /api/cache/pools` 对 reader 开放（存根仍可见），
+   * 但 `POST|DELETE`、条目删除是 admin 专属。
+   */
+  function applyCanManage(can) {
+    var btn = el('v2-cp-new');
+    if (btn) { btn.hidden = !can; }
+    var note = el('v2-cp-ro-note');
+    if (note) {
+      note.hidden = can;
+      note.textContent = can ? '' : '只读：需要管理员才能创建/删除缓存池、清空缓存与查看条目内容。';
+    }
+    if (!can) {
+      var box = el('v2-cp-create-box');
+      if (box) { box.hidden = true; }
+    }
   }
 
   /** 从 /metrics 取全局命中/未命中计数（失败静默降级为「—」，不影响池表）。 */
@@ -1260,6 +1286,7 @@
     module.exports.formatCacheHitRate = formatCacheHitRate;
     module.exports.formatPoolOps = formatPoolOps;
     module.exports.formatPoolVolumes = formatPoolVolumes;
+    module.exports.applyCanManage = applyCanManage;
     module.exports.normalizePoolConfig = normalizePoolConfig;
     module.exports.formatPoolPersisted = formatPoolPersisted;
     module.exports.formatPoolConfigLine = formatPoolConfigLine;

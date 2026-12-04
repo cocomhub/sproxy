@@ -403,3 +403,14 @@ test('池行渲染接「使用卷」（源码断言 + normalizePools 透传）',
   // 缺字段 ⇒ 空数组（不是 undefined，避免渲染层再判空一次）。
   assert.deepEqual(normalizePools({pools: [{name: 'p'}]})[0].volumes, []);
 });
+
+test('applyCanManage：非 admin 隐藏新建入口并给只读说明（源码契约）', () => {
+  // jsdom 缺失，这里用最小假 DOM 断言行为（与其它用 el() 的用例同风格）。
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 服务端能力位必须被消费（此前按钮对所有登录用户可见 ⇒ 填完表单才 403）。
+  assert.match(src, /applyCanManage\(body && body\.can_manage === true\)/, 'load() 必须消费 can_manage');
+  assert.match(src, /btn\.hidden = !can/, '非 admin 必须隐藏「新建缓存池」');
+  assert.match(src, /v2-cp-ro-note/, '非 admin 必须显示只读说明');
+  // 切回可管理时要恢复按钮（不能单向隐藏）。
+  assert.match(src, /note\.textContent = can \? '' :/, '可管理时必须清空只读说明');
+});

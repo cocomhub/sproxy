@@ -482,3 +482,37 @@ func TestCachePoolsAPI_ExposesUsingVolumes(t *testing.T) {
 		t.Fatalf("volumes = %v，want [ext]（声明并已装饰）", got)
 	}
 }
+
+// TestCachePoolsAPI_ReportsCanManage 锁定「能力位由服务端给出」。
+//
+// 缺陷面（UI 侧）：控制台「新建缓存池 / 删除」按钮此前对**所有登录用户**可见，但
+// `POST|DELETE /api/cache/pools` 是 admin 专属 ⇒ 非 admin 完整填完表单后才被 403。
+// UI 自己拿不到当前角色（前端没有 whoami 来源），所以能力位必须由服务端权威给出。
+func TestCachePoolsAPI_ReportsCanManage(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	for _, tc := range []struct {
+		role string
+		want bool
+	}{
+		{string(accesskey.RoleAdmin), true},
+		{string(accesskey.RoleUser), false},
+		{string(accesskey.RoleReader), false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil)
+		req = req.WithContext(settingsCtx("boss", tc.role))
+		rr := httptest.NewRecorder()
+		cacheAPIRoutes(h).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("role=%s GET = %d body=%s", tc.role, rr.Code, rr.Body.String())
+		}
+		var resp cachePoolsResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.CanManage != tc.want {
+			t.Fatalf("role=%s can_manage = %v，want %v", tc.role, resp.CanManage, tc.want)
+		}
+	}
+}

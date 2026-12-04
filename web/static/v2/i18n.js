@@ -73,6 +73,7 @@
   };
 
   var ZH2EN = {
+    "只读：需要管理员才能创建/删除缓存池、清空缓存与查看条目内容。": "Read-only: admin required to create/delete pools, purge cache, and view entry contents.",
     "未被任何卷引用（可安全删除）": "Not referenced by any volume (safe to delete)",
     "UI 创建 · 已持久化（重启自动恢复）": "UI-created · persisted (auto-restored on restart)",
     "配置文件声明（改 sproxy.yaml）": "Declared in config file (edit sproxy.yaml)",

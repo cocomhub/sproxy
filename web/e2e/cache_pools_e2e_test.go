@@ -26,7 +26,7 @@ import (
 )
 
 // cacheE2EPoolsBody 是 GET /api/cache/pools 的受控响应（非 admin：root 脱敏为空串）。
-const cacheE2EPoolsBody = `{"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"awaiting_upload":1,
+const cacheE2EPoolsBody = `{"can_manage":true,"pools":[{"name":"default","used":1024,"capacity":4096,"entries":3,"awaiting_upload":1,
   "hits":3,"misses":1,"ui_owned":false,
   "volumes":["ext"],
   "config":{"default_action":"nocache","watermark":0.75,"reserve_min":0,"max_entry_bytes":0,"max_bytes":0,
