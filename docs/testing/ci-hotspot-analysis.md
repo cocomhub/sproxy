@@ -1170,3 +1170,42 @@ PR 分析是**增量**的：日志明确写 `Sensor EnterpriseTextAndSecretsSens
   「A/B/C 三选一」时已选 B，未采纳 A）；
 - `filter: blob:none`（部分克隆）：`git checkout` 仍需拉工作树 blob，收益不确定，且 blame 依赖
   惰性网络拉取，风险高于收益 —— **未尝试**。
+
+### 15.11 事故复盘：sonar 缓存 22 条 / 8.5GB 把配额顶爆（2026-12-04）
+
+**现象**：治理后第二天复查缓存总量 **10.33 GB / 10GB（31 条）**：
+
+| 前缀 | 条数 | 占用 |
+| --- | --- | --- |
+| **`sonar-cache-*`** | **22** | **8510 MB** |
+| `gobuild-*` | 3 | 959 MB |
+| `setup-go-*` | 2 | 802 MB |
+| `ms-playwright-*` | 1 | 280 MB |
+
+**两个原因叠加**：
+
+1. **我给 sonar 缓存用了 `<os>-<github.sha>` 且 master 每次 success 就 save**
+   ⇒ **每次 master 合并新增一条 ~390MB**（一天 22 次合并 = 8.5GB）。
+   这正是 §15.10 给 gobuild 加日桶时**漏掉的那一类键**——同一个错误我犯了两遍。
+2. **`schedule` 从未触发**：`cache-prune.yml` 上线后 24 小时内只有手动 dispatch 记录，
+   `state=active` 说明不是被禁用，而是 GitHub 的 cron 在高频合并期被丢弃/延迟。
+   ⇒ **「靠定时任务守配额」不可靠**。
+
+**修法**：
+
+1. sonar 缓存 key 改为**日桶** `sonar-cache-<os>-<UTC 日期>` + `restore-keys` 前缀回退
+   ⇒ 每 OS 每天最多 1 条；`save` 增加 `steps.sonarcache.outputs.cache-hit != 'true'` 守卫
+   （今日桶已存在就不再写）；
+2. `cache-prune` 的保留策略加入 `sonar-cache` = **2**（今天+昨天）；
+3. **触发器从「只靠 schedule」改为绑事件**：`workflow_run`（`CI` completed，且
+   `head_branch == master`、`conclusion == success`）⇒ **每次 master 合并后立刻修剪**，
+   `schedule` 保留作兜底。
+
+**用真实清单干跑验证**（桩 `gh`）：删除 **20 条**、释放 **~7.7GB** ⇒ 10.33GB → **~2.6GB**。
+
+**教训（通用）**：
+- **同一个键设计错误会在下一个新键上重犯**——加日桶时只改了 gobuild，没检查同一 PR 里
+  新引入的 `sonar-cache-<sha>`；
+- **配额守卫不能只依赖 cron**：GitHub 的 `schedule` 在高负载/高频合并期会被丢弃，
+  必须绑到确定性事件（`workflow_run`）上；
+- 治理上线后**第二天要复查一次真实总量**，否则「设计好的预算」只是纸面数字。

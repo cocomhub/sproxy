@@ -19,6 +19,7 @@
 # | `setup-go-` | 1 | key 只含 go.sum hash ⇒ 旧条目对应旧依赖树，永远用不到 |
 # | `ms-playwright-` | 1 | key 含 playwright-go 版本 ⇒ 同上 |
 # | `golangci-lint.cache-` | 4 | 很小（0–13MB）；有 root 与 web/e2e 两种变体，各留 2 |
+# | `sonar-cache-` | 2 | ~390MB/条；**日桶 key** ⇒ 今天+昨天。2026-12-04 曾因 key 含 sha 而一天涨到 22 条 / 8.5GB |
 #
 # 稳态预算 ≈ gobuild 1.1GB + setup-go 0.7GB + playwright 0.6GB + golangci 0.05GB ≈ **2.5GB**，
 # 给未来留足余量（其余 7GB 可被临时条目/其它缓存使用）。
@@ -32,6 +33,13 @@
 name: Cache prune
 
 on:
+  # **不依赖 schedule 的可靠性**（2026-12-04 实测教训）：上线后 24 小时内
+  # `schedule` 那次 **从未触发**（该 workflow 只有手动 dispatch 记录，state=active）。
+  # GitHub 的 cron 在高负载/高频合并期会被丢弃或大幅延迟，而缓存增长是按「每次 master 合并
+  # +571MB」走的 ⇒ 必须绑到事件上。改为「master 的 CI 成功后立刻修剪」+ 每日 schedule 兜底。
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -48,6 +56,12 @@ jobs:
   prune:
     name: Prune GitHub Actions caches
     runs-on: ubuntu-latest
+    # workflow_run 会在**每个** CI 完成时触发（含 PR）⇒ 只对 master 的成功运行执行；
+    # schedule / dispatch 不受此限（github.event_name 不同）。
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.head_branch == 'master'
+          && github.event.workflow_run.conclusion == 'success')
     steps:
       - name: Prune caches by prefix (keep newest N per OS)
         env:
@@ -63,6 +77,7 @@ jobs:
               setup-go)            echo 1 ;;
               ms-playwright)       echo 1 ;;
               golangci-lint.cache) echo 4 ;;
+              sonar-cache)         echo 2 ;;
               *)                   echo 2 ;;
             esac
           }
@@ -91,6 +106,7 @@ jobs:
               if (p=="setup-go")            return 1
               if (p=="ms-playwright")       return 1
               if (p=="golangci-lint.cache") return 4
+              if (p=="sonar-cache")         return 2
               return 2
             }
             {

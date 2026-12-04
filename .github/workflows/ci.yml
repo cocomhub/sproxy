@@ -623,6 +623,9 @@ jobs:
     # （artifact 下载失败）。故保留双 needs。
     needs: [test, test-submodules, test-heavy, test-heavy-cache, test-heavy-server]
     steps:
+      - name: Compute sonar cache bucket (UTC date)
+        shell: bash
+        run: echo "SONAR_CACHE_BUCKET=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 0
@@ -638,12 +641,16 @@ jobs:
       # restore 在这一步、**save 在 Scan 之后**：与 gobuild 同一策略（PR 只读不写，
       # 否则每个 PR 都会新增一份条目、把 10GB 配额顶满 —— 首次实现用 actions/cache
       # 默认行为是「任何 run 都保存」，实测 post-cache 步就花了 3s，已改为单向 restore）。
+      # **日桶 key**（2026-12-04 修正）：最初用 `<os>-<sha>`，结果每次 master 合并都新增一份
+      # ~390MB —— 一天之内 22 条 / 8.5GB，直接把 10GB 配额顶满（与 gobuild 当初同样的问题，
+      # 修 gobuild 时漏了这个新引入的键）。改为 `<os>-<UTC 日期>` ⇒ 每 OS **每天最多 1 条**，
+      # 跨天由 restore-keys 前缀回退到昨天的条目（sensor cache 只是提示性数据，陈旧无害）。
       - name: Restore sonar-scanner sensor cache
         id: sonarcache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.sonar/cache
-          key: sonar-cache-${{ runner.os }}-${{ github.sha }}
+          key: sonar-cache-${{ runner.os }}-${{ env.SONAR_CACHE_BUCKET }}
           restore-keys: |
             sonar-cache-${{ runner.os }}-
 
@@ -685,12 +692,12 @@ jobs:
 
       # 保存 sensor cache：只有 master 保存（PR 只读），失败不影响 job。
       - name: Save sonar-scanner sensor cache
-        if: success() && github.ref == 'refs/heads/master'
+        if: success() && github.ref == 'refs/heads/master' && steps.sonarcache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ~/.sonar/cache
-          key: sonar-cache-${{ runner.os }}-${{ github.sha }}
+          key: sonar-cache-${{ runner.os }}-${{ env.SONAR_CACHE_BUCKET }}
 
       # 质量门禁：扫描后等待 SonarCloud 的 New Code gate 结果（sonarqube-scan-action
       # 本身不等待 gate，必须走独立 quality-gate-action 回流 report-task.txt）。
