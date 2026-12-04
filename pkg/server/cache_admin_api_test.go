@@ -473,7 +473,7 @@ func TestDeletePoolRuntime_BatchesPurgePerVolume(t *testing.T) {
 	})
 	pool := w.pool(cacheWiringTestPool)
 	for _, vol := range []string{"ext", "ext2"} {
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			commitCacheEntry(t, pool, cache.Entry{
 				Volume: vol, Path: "alice/user/f" + string(rune('a'+i)), Size: 4, State: cache.StateClean,
 			})
@@ -500,7 +500,7 @@ func TestDeletePoolRuntime_PurgeBatchCoversAllVolumes(t *testing.T) {
 	pool := w.pool(cacheWiringTestPool)
 	vols := []string{"ext", "ext2", "ext3"}
 	for _, vol := range vols {
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			commitCacheEntry(t, pool, cache.Entry{
 				Volume: vol, Path: "alice/user/" + vol + "-" + string(rune('a'+i)), Size: 4, State: cache.StateClean,
 			})
