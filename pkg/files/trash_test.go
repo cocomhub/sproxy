@@ -84,7 +84,7 @@ func TestTrash_Empty(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("soft delete: %v", err)
 	}
-	if err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
+	if _, err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
 		t.Fatalf("EmptyTrash: %v", err)
 	}
 	trashAbs, _ := tnt.Root().Abs("trash")
@@ -184,7 +184,7 @@ func TestTrash_MetaFollowsFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DeleteFile soft 2nd: %v", err)
 	}
-	if err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
+	if _, err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
 		t.Fatalf("EmptyTrash: %v", err)
 	}
 	entries2, _ := os.ReadDir(trashAbs)
@@ -496,7 +496,7 @@ func TestTrash_EmptyEncryptedVolume_ReleasesSameAsWrite(t *testing.T) {
 	if got := scope.Usage(); got != wantAll {
 		t.Fatalf("软删应保留配额 %d, got %d", wantAll, got)
 	}
-	if err := e.svc.EmptyTrash(ctx, "alice"); err != nil {
+	if _, err := e.svc.EmptyTrash(ctx, "alice"); err != nil {
 		t.Fatalf("EmptyTrash: %v", err)
 	}
 	wantSmall := storage.EncryptedPhysicalSize(int64(len(small)))

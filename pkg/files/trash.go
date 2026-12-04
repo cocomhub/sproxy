@@ -418,74 +418,94 @@ func trashRelMetaSibling(trashRel string) string {
 // （可恢复），清空即永久删除，磁盘字节释放但配额键仍在原 user/meta 路径 → 必须
 // ReleaseUsage 对称（否则 owner Scope 永久虚高直至重启）。
 // C-MAJOR-2：trash 条目为**分层树**（逐段 base64 保留目录层级）——递归遍历清理。
-func (s *Service) EmptyTrash(ctx context.Context, owner string) error {
+// 返回值是**本次真正删除的条目数**（0 = 回收站本来就是空的）。调用方据此说真话：
+// 「已清空 N 个条目」/「回收站本来就是空的」，而不是对空回收站也回一句「已清空」。
+func (s *Service) EmptyTrash(ctx context.Context, owner string) (int, error) {
 	return s.EmptyTrashIn(ctx, owner, "", false)
 }
 
 // EmptyTrashIn 清空回收站：volume != "" ⇒ 只清该卷；all ⇒ **汇总清空全部卷**；
 // 二者皆无 ⇒ 只清**默认卷**（既有语义，零回归——破坏性默认不静默扩大）。
-func (s *Service) EmptyTrashIn(ctx context.Context, owner, volumeName string, all bool) error {
+func (s *Service) EmptyTrashIn(ctx context.Context, owner, volumeName string, all bool) (int, error) {
 	if volumeName == "" && !all {
 		tnt := s.rt.tenantOf(normalizeOwner(owner))
 		if tnt == nil || tnt.Root() == nil {
-			return &HTTPError{Status: 400, Message: "无效的路径"}
+			return 0, &HTTPError{Status: 400, Message: "无效的路径"}
 		}
 		vol := volumeNameForTenant(s.rt.volSet(), tnt)
-		if err := s.emptyTrashAt(owner, vol, tnt.Root()); err != nil {
+		n, err := s.emptyTrashAt(owner, vol, tnt.Root())
+		if err != nil {
 			s.auditTrash(ctx, "trash_empty", owner, auditResultError, "volume="+vol)
-			return err
+			return 0, err
 		}
 		s.auditTrash(ctx, "trash_empty", owner, auditResultSuccess, "volume="+vol+" scope=default")
-		return nil
+		return n, nil
 	}
 	roots, rerr := s.TrashRoots(owner, volumeName)
 	if rerr != nil {
-		return rerr
+		return 0, rerr
 	}
+	total := 0
 	for _, vr := range roots {
-		if err := s.emptyTrashAt(owner, vr.Volume, vr.Root); err != nil {
+		n, err := s.emptyTrashAt(owner, vr.Volume, vr.Root)
+		if err != nil {
 			s.auditTrash(ctx, "trash_empty", owner, auditResultError, "volume="+vr.Volume)
-			return err
+			return total, err
 		}
+		total += n
 		s.auditTrash(ctx, "trash_empty", owner, auditResultSuccess, "volume="+vr.Volume+" all=true")
 	}
-	return nil
+	return total, nil
 }
 
 // emptyTrashAt 清空给定卷根的 trash 桶（原 EmptyTrash 主体；volumeName 供配额释放同口径）。
-func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) error {
+func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) (int, error) {
 	trashAbs, ok := root.Abs("trash")
 	if !ok {
-		return nil
+		return 0, nil
 	}
+	removed := 0
 	// 递归清理（分层树：目录先递归删内容，文件删除条目 + 释放配额）。
 	err := filepath.WalkDir(trashAbs, func(absPath string, d os.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil // 目录内容由子条目处理，目录自身由 RemoveAll 收尾
-		}
-		entryRel := trashEntryRel(trashAbs, absPath)
-		// 释放量必须与**预留量**同口径（用户可见逻辑长度，非磁盘密文长度）——见
-		// trashEntryReleaseSize；文件仍存在（下面才 Remove）故 LogicalSize 可取。
-		s.releaseTrashEntryQuota(owner, volumeName, root, entryRel)
-		_ = root.Remove(entryRel)
-		// 标签按原 rel 派生（与 trash 条目名不同源）⇒ 逐条目还原后清理（meta 条目自动跳过）。
-		if origRel := trashEntryOrigRel(entryRel); origRel != "" {
-			s.removeTagsByRel(owner, origRel)
-		}
-		return nil
+		rm, werr := s.emptyOneTrashEntry(absPath, d, err, owner, volumeName, root, trashAbs)
+		removed += rm
+		return werr
 	})
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return removed, err
 	}
 	// 删除后清空可能残留的空目录（分层树剪枝）。
 	pruneEmptyTrashDirs(trashAbs)
-	return nil
+	return removed, nil
+}
+
+// emptyOneTrashEntry 处理 walk 命中的单个路径：目录跳过；文件删条目 + 释放配额 + 清标签。
+// 返回 (计为删除的条目数, 错误)：计数口径与 `GET /api/trash` 一致——只数**主文件条目**
+// （meta sidecar `<flat>.meta.__deleted__<nano>` 不列、也不计）。
+func (s *Service) emptyOneTrashEntry(absPath string, d os.DirEntry, walkErr error, owner, volumeName string, root *storage.Root, trashAbs string) (int, error) {
+	if walkErr != nil {
+		if os.IsNotExist(walkErr) {
+			return 0, nil
+		}
+		return 0, walkErr
+	}
+	if d.IsDir() {
+		return 0, nil // 目录内容由子条目处理，目录自身由收尾剪枝处理
+	}
+	entryRel := trashEntryRel(trashAbs, absPath)
+	origRel := trashEntryOrigRel(entryRel)
+	// 释放量必须与**预留量**同口径（用户可见逻辑长度，非磁盘密文长度）——见
+	// trashEntryReleaseSize；文件仍存在（下面才 Remove）故 LogicalSize 可取。
+	s.releaseTrashEntryQuota(owner, volumeName, root, entryRel)
+	counted := 0
+	if rmErr := root.Remove(entryRel); (rmErr == nil || os.IsNotExist(rmErr)) && origRel != "" {
+		counted = 1 // 不存在也算「不在了」（删除幂等；且该条目已在 walk 快照里）
+	}
+	// 标签按原 rel 派生（与 trash 条目名不同源）⇒ 逐条目还原后清理（meta 条目自动跳过）。
+	if origRel != "" {
+		s.removeTagsByRel(owner, origRel)
+	}
+	return counted, nil
 }
 
 // pruneEmptyTrashDirs 只删**空目录**（自深向浅），**绝不** RemoveAll。

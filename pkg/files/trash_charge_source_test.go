@@ -56,7 +56,7 @@ func TestEmptyTrash_ReleaseUsesVolumeFootprintNotFormula(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DeleteFile soft: %v", err)
 	}
-	if err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
+	if _, err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
 		t.Fatalf("EmptyTrash: %v", err)
 	}
 

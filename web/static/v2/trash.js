@@ -249,6 +249,18 @@
       .catch(function () { /* 保留通用文案 */ });
   }
 
+  /**
+   * emptyToastText 决定「清空回收站」后的提示文案。
+   *
+   * 服务端回 `removed`（**本次真正删除的条目数**，机器可判定）：0 条时必须说「本来就是空的」，
+   * 否则用户无法区分「本来就没有」与「清了但没生效」。`removed` 缺失（旧服务端）⇒ 通用文案。
+   */
+  function emptyToastText(removed) {
+    if (removed === 0) { return '回收站本来就是空的'; }
+    if (typeof removed === 'number' && removed > 0) { return '已清空 ' + removed + ' 个条目'; }
+    return '回收站已清空';
+  }
+
   function emptyAll() {
     if (!window.v2confirm) { return; }
     window.v2confirm({
@@ -257,8 +269,11 @@
       okText: '清空', danger: true
     }, function () {
     api.json('POST', '/api/trash/empty?all=1', {})
-      .then(function () {
-        if (window.v2toast) { window.v2toast('ok', '回收站已清空'); }
+      .then(function (body) {
+        // 说真话：用服务端的 `removed` 数量，而不是对空回收站也回一句「已清空」。
+        if (window.v2toast) {
+          window.v2toast('ok', emptyToastText(body && typeof body.removed === 'number' ? body.removed : null));
+        }
         load();
       })
       .catch(function (e) { banner(errText(e, '清空'), 'warn', errTech(e)); });
@@ -297,7 +312,8 @@
       normalizeEntries: normalizeEntries,
       volumeOptions: volumeOptions,
       filterByVolume: filterByVolume,
-      formatRetention: formatRetention
+      formatRetention: formatRetention,
+      emptyToastText: emptyToastText
     };
   }
 })();

@@ -10,10 +10,13 @@ package files
 // 判据：收尾只能删**空**目录（`os.Remove`，非空即停）。
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestPruneEmptyTrashDirs_KeepsConcurrentEntry 模拟「快照后被写进 trash 的新条目」：
@@ -72,4 +75,72 @@ func TestEmptyTrash_CallSiteDoesNotRemoveAll(t *testing.T) {
 	if !strings.Contains(src, "pruneEmptyTrashDirs(trashAbs)") {
 		t.Fatal("emptyTrashAt 收尾必须调用 pruneEmptyTrashDirs（只删空目录）")
 	}
+}
+
+// TestEmptyTrash_CountsOnlyMainEntries 计数口径必须与 `GET /api/trash` 一致：meta sidecar
+// 不列、也不计（一次软删会产生「主文件 + meta」两个 trash 文件）。
+func TestEmptyTrash_CountsOnlyMainEntries(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	tnt := env.tenantFor("alice")
+	userAbs, _ := tnt.Root().Abs("user")
+	if err := os.MkdirAll(userAbs, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(userAbs, "cnt.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := env.svc.DeleteFile(context.Background(), DeleteFileInput{
+		Owner: "alice", RemotePath: "cnt.txt", ExpectedChecksum: testutil.SHA256Hex([]byte("x")), SoftDelete: true,
+	}); err != nil {
+		t.Fatalf("软删: %v", err)
+	}
+	// 手工补一条**同代 meta sidecar**（可信卷软删会随主文件一起进 trash）：它不计入条目数。
+	trashAbs, _ := tnt.Root().Abs("trash")
+	mainName, mainDir := findMainTrashEntry(t, trashAbs)
+	idx := strings.LastIndex(mainName, trashDeletedSuffix)
+	if idx < 0 {
+		t.Fatalf("主条目名不含软删后缀: %q", mainName)
+	}
+	metaName := mainName[:idx] + trashMetaMarker + mainName[idx:]
+	if err := os.WriteFile(filepath.Join(mainDir, metaName), []byte("m"), 0o644); err != nil {
+		t.Fatalf("写 meta sidecar: %v", err)
+	}
+
+	n, err := env.svc.EmptyTrash(context.Background(), "alice")
+	if err != nil {
+		t.Fatalf("EmptyTrash: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("一次软删应计 1 条（meta sidecar 不计），got %d", n)
+	}
+	if left, _ := os.ReadDir(trashAbs); len(left) != 0 {
+		t.Fatalf("清空后 trash 应空（含 sidecar），got %d", len(left))
+	}
+	n2, err := env.svc.EmptyTrash(context.Background(), "alice")
+	if err != nil {
+		t.Fatalf("EmptyTrash(2nd): %v", err)
+	}
+	if n2 != 0 {
+		t.Fatalf("空回收站应计 0 条，got %d", n2)
+	}
+}
+
+// findMainTrashEntry 返回 trash 树下**主条目**的文件名与其所在目录（跳过 meta sidecar/目录）。
+func findMainTrashEntry(t *testing.T, trashAbs string) (name, dir string) {
+	t.Helper()
+	_ = filepath.WalkDir(trashAbs, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || name != "" {
+			return nil
+		}
+		if strings.Contains(d.Name(), trashMetaMarker+trashDeletedSuffix) {
+			return nil
+		}
+		name, dir = d.Name(), filepath.Dir(p)
+		return nil
+	})
+	if name == "" {
+		t.Fatalf("未找到主条目（trash=%s）", trashAbs)
+	}
+	return name, dir
 }

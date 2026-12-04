@@ -94,7 +94,7 @@ func TestTags_ClearedOnEmptyTrash(t *testing.T) {
 	softDeleteAndTagged(t, env, "sub/empty2.txt", "gone3")
 	tnt := env.tenantFor("alice")
 
-	if err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
+	if _, err := env.svc.EmptyTrash(context.Background(), "alice"); err != nil {
 		t.Fatalf("EmptyTrash: %v", err)
 	}
 	for _, rel := range []string{"empty.txt", "sub/empty2.txt"} {
