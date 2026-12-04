@@ -32,6 +32,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `addr` | string | `:18083` | HTTP 监听地址（`host:port` 或 `:port`） |
 | `storage_root` | string | `./storage` | 多租户存储根目录，自动创建 |
 | `owner_quotas` | map[string]ByteSize | (空) | 按 owner 配额上限：显式 owner > `"*"` 默认 > 0（不限制）。值支持人类可读大小（`"5GiB"`/`"2GB"`）或纯数字字节 |
+| `meta_audit_interval` | duration | `0`（关闭） | **周期元数据审计**间隔：>0 时调度器按周期对每个支持 `MetaAuditor` 的卷跑 `meta-audit`，把 `missing_chunks`（数据分块在远端丢失）/`unreadable` 结论登记为事项（`blob_chunk_missing`，`needs_human`）。**默认关闭**：全卷审计要遍历所有容器 meta，外部网盘上有分钟级成本。典型值 `24h` |
 | `max_upload_bytes` | ByteSize | `1 GiB` | 普通（非分块）上传请求体上限（roadmap P0 恢复可配；`0`/缺省 = 1 GiB 默认，超过 413） |
 
 | `resolve_ffprobe_path` | string | 空（走 PATH 的 `ffprobe`） | `/api/resolve` 媒体探测所用的 ffprobe 路径；探测失败只让 `width/height/resolution` 留空，**不影响**解析 |
