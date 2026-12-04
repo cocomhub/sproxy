@@ -1,0 +1,145 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package secretdata
+
+// chunk_repair_test.go 钉住「只修复缺失分块」（2026-12-04 用户要求）。
+//
+// 前提：meta 里每块都有 OrigSHA256 / EncSHA256 / EncMD5（真实 meta 已存）。
+// 语义：读该块明文 → 双摘要校验 → 重算同名同字节密文 → 只上传这一块。
+// 安全：明文不符/重算不符 ⇒ 拒绝写入（绝不写错块）；v1 随机档 ⇒ 不支持。
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// writeConvMultiChunk 写一个多分块文件，返回 (fs, root, payload, 分块名列表)。
+func writeConvMultiChunk(t *testing.T) (*SecretdataFS, string, []byte) {
+	t.Helper()
+	root := t.TempDir()
+	fs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
+		Secret:    convTestSecret,
+		Algorithm: shardseal.AlgorithmNameConvergent,
+		Block:     shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
+		TempDir:   t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	payload := bytes.Repeat([]byte("repair-one-chunk-"), 40<<10)
+	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "a/b.bin", bytes.NewReader(payload), int64(len(payload)), 0); werr != nil {
+		t.Fatalf("WriteFile: %v", werr)
+	}
+	return fs, root, payload
+}
+
+// TestRepairMissingChunks_RepairsOnlyMissing 删一个分块 ⇒ 只修复它，其余不变，数据可读。
+func TestRepairMissingChunks_RepairsOnlyMissing(t *testing.T) {
+	t.Parallel()
+	rep := &recordingReporter{}
+	_ = rep
+	fs, root, payload := writeConvMultiChunk(t)
+	fs.mu.RLock()
+	e := fs.index["a/b.bin"]
+	container := e.dirSeg
+	mm := e.meta
+	fs.mu.RUnlock()
+	if len(mm.Chunks) < 2 {
+		t.Fatalf("夹具应多分块（got %d）", len(mm.Chunks))
+	}
+	victim := mm.Chunks[1]
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(container), victim.FileName)); err != nil {
+		t.Fatalf("删除分块: %v", err)
+	}
+
+	repaired, still, err := fs.RepairMissingChunks(context.Background(), "a/b.bin",
+		func(off, size int64) ([]byte, error) { return payload[off : off+size], nil })
+	if err != nil {
+		t.Fatalf("RepairMissingChunks: %v", err)
+	}
+	if len(repaired) != 1 || repaired[0] != victim.Index {
+		t.Fatalf("应只修复缺失的那块（got %+v want index %d）", repaired, victim.Index)
+	}
+	if len(still) != 0 {
+		t.Fatalf("复核应无残留缺失：%+v", still)
+	}
+	// 全块回归 + 数据可读。
+	if again, _ := fs.missingChunkIdx(context.Background(), container, mm); len(again) != 0 {
+		t.Fatalf("修复后仍缺块：%+v", again)
+	}
+	rc, rerr := fs.OpenRead(context.Background(), "a/b.bin")
+	if rerr != nil {
+		t.Fatalf("修复后应可读：%v", rerr)
+	}
+	defer func() { _ = rc.Close() }()
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(rc, got); err != nil {
+		t.Fatalf("读回失败：%v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("修复后内容与原始不一致")
+	}
+}
+
+// TestRepairMissingChunks_RefusesWrongPlaintext 明文不是该块 ⇒ 拒绝（不写错块）。
+func TestRepairMissingChunks_RefusesWrongPlaintext(t *testing.T) {
+	t.Parallel()
+	fs, root, payload := writeConvMultiChunk(t)
+	fs.mu.RLock()
+	e := fs.index["a/b.bin"]
+	container := e.dirSeg
+	mm := e.meta
+	fs.mu.RUnlock()
+	victim := mm.Chunks[1]
+	victimPath := filepath.Join(root, filepath.FromSlash(container), victim.FileName)
+	if err := os.Remove(victimPath); err != nil {
+		t.Fatalf("删除分块: %v", err)
+	}
+
+	_, _, err := fs.RepairMissingChunks(context.Background(), "a/b.bin",
+		func(off, size int64) ([]byte, error) {
+			bad := make([]byte, size)
+			copy(bad, payload[off:off+size])
+			bad[0] ^= 0xFF // 篡改一字节
+			return bad, nil
+		})
+	if err == nil {
+		t.Fatal("明文摘要不符必须拒绝（fail-closed）")
+	}
+	if _, serr := os.Stat(victimPath); !os.IsNotExist(serr) {
+		t.Fatalf("拒绝时不得写入任何块：%v", serr)
+	}
+}
+
+// TestRepairMissingChunks_UnsupportedForV1 v1 随机档 ⇒ 不支持（不得假装可复现）。
+func TestRepairMissingChunks_UnsupportedForV1(t *testing.T) {
+	t.Parallel()
+	// 直接用 secretdata 构造一个非收敛 FS（convergent=false）体现语义。
+	root := t.TempDir()
+	fs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
+		Secret: convTestSecret, Algorithm: testAlgo, TempDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	if fs.convergent {
+		t.Fatal("夹具前提：testAlgo 应为非收敛")
+	}
+	payload := bytes.Repeat([]byte("v1-"), 4000)
+	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "v1.bin", bytes.NewReader(payload), int64(len(payload)), 0); werr != nil {
+		t.Fatalf("WriteFile: %v", werr)
+	}
+	_, _, rerr := fs.RepairMissingChunks(context.Background(), "v1.bin",
+		func(off, size int64) ([]byte, error) { return payload[off : off+size], nil })
+	if rerr == nil {
+		t.Fatal("非收敛档必须返回不支持（v1 密文不可复现）")
+	}
+}
