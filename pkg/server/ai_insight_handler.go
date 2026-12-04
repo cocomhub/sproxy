@@ -12,8 +12,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,6 +28,26 @@ import (
 
 // sampleLimit 是抽样字节上限（首 4KiB，成本有界）。
 const sampleLimit = 4 << 10
+
+// writeAISampleError 把「抽样读文件」的失败映射成状态码。
+//
+// 为什么需要（2026-12-04 审计）：此前两个 handler 都写成
+//
+//	if err == ErrNotTextFile { 400 } else { 404 "文件不存在" }
+//
+// 两个问题：① 哨兵用 `==` 比较，任何包装（`%w`）都会让它静默失效；
+// ② **其余所有错误（权限/IO/后端不可达）全被说成「文件不存在」** —— 用户会去刷新列表找文件，
+// 而真实原因是读不了。现在：`errors.Is` 判哨兵；`fs.ErrNotExist` → 404；其余 → 500 带原因。
+func writeAISampleError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotTextFile):
+		writeAIError(w, http.StatusBadRequest, "非文本文件")
+	case errors.Is(err, fs.ErrNotExist):
+		writeAIError(w, http.StatusNotFound, "文件不存在")
+	default:
+		writeAIError(w, http.StatusInternalServerError, "读取文件失败: "+err.Error())
+	}
+}
 
 // aiSample 读取文件首 4KiB（**卷感知**：本地卷走 OpenDecrypted，外部卷/加密卷走卷 FS
 // 的透明解密读）。缺陷修复（2026-10-21）：此前只用 `tenantFor(owner)` 的默认租户根 ⇒
@@ -81,11 +103,7 @@ func (h *Handlers) handleAISummarize(w http.ResponseWriter, r *http.Request, own
 	}
 	text, mtime, err := h.aiSample(r.Context(), owner, filename, volName)
 	if err != nil {
-		if err == ErrNotTextFile {
-			writeAIError(w, http.StatusBadRequest, "非文本文件")
-			return
-		}
-		writeAIError(w, http.StatusNotFound, "文件不存在")
+		writeAISampleError(w, err)
 		return
 	}
 	// 缓存命中（mtime 未变）
@@ -147,11 +165,7 @@ func (h *Handlers) handleAITag(w http.ResponseWriter, r *http.Request, owner str
 	}
 	text, mtime, err := h.aiSample(r.Context(), owner, filename, volName)
 	if err != nil {
-		if err == ErrNotTextFile {
-			writeAIError(w, http.StatusBadRequest, "非文本文件")
-			return
-		}
-		writeAIError(w, http.StatusNotFound, "文件不存在")
+		writeAISampleError(w, err)
 		return
 	}
 	if got, _, ok, _ := ai.Cache().Get(r.Context(), owner, cacheKey, "tag", mtime); ok {

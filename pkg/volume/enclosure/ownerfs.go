@@ -58,7 +58,7 @@ func (e *errOwnerMismatch) Error() string {
 	return fmt.Sprintf("enclosure: 键首段 owner %q 与声明 owner %q 不符（越权访问被拒）", e.got, e.want)
 }
 
-func (e *errOwnerMismatch) Is(target error) bool { return target == fs.ErrNotExist }
+func (e *errOwnerMismatch) Is(target error) bool { return target == fs.ErrNotExist } // sproxy:err-eq-ok Is(target) 实现内部比较
 
 // errBadKey 表示键不满足「调用方面」契约（段非法 / 根键 / 非保留桶）：一律按不存在拒绝。
 type errBadKey struct {
@@ -71,7 +71,7 @@ func (e *errBadKey) Error() string {
 	return fmt.Sprintf("enclosure: 卷 %q 的键 %q 非法（%s）", e.vol, e.key, e.reason)
 }
 
-func (e *errBadKey) Is(target error) bool { return target == fs.ErrNotExist }
+func (e *errBadKey) Is(target error) bool { return target == fs.ErrNotExist } // sproxy:err-eq-ok Is(target) 实现内部比较
 
 // validSegments 把键切成段并做**严格校验**（不变式 3）：空段/`.`/`..`/反斜杠/控制字符一律拒绝。
 // 刻意不使用 `path.Join`（它会静默折叠 `..` ⇒ 越界）。
