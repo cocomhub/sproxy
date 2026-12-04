@@ -101,6 +101,11 @@ func itoa(n int) string {
 // assertEntryChunksPresent 是 commitLocked 的便捷入口：仅在**本次写没有新建容器**时断言
 // （新建容器树存在 5–10 分钟可见性延迟 ⇒ 立即断言会把「还没可见」误报成「缺失」）。
 func (s *SecretdataFS) assertEntryChunksPresent(ctx context.Context, wc writeCtx, e *metaEntry) {
+	// **仅收敛档**：v1 随机档的 blob 名每次重写都不同，「按名核对」没有修复意义，
+	// 且会给每次写都加一次容器列举（真机 windows 高并发写测试曾因此暴露 rename 竞态噪声）。
+	if !s.convergent {
+		return
+	}
 	if len(wc.created) > 0 {
 		return
 	}
