@@ -994,10 +994,12 @@ config.yaml 的 user 段（不再有平铺形态）。
 > **mesh 端到端加密（L↔T 数据面，与 SproxySig SK 解耦）**：数据面加密**与 SproxySig SK 解耦**——
 > 会话密钥由 ECDH（L/T 各自的 Ed25519 身份经握手派生，前向保密）+ 公开指纹派生的静态密钥
 > 构成，**不是**由 SK 派生（SK 是群准入凭证：L/X/T 三节点都持有；中间节点即使持有 SK
-> 也无法派生会话密钥，读不到 L⇄T 明文，只能透传密文）。启用：`sclient mesh connect --e2e`
-> 显式开关（默认关）+ 本端身份（`--e2e-identity`，默认 XDG 目录 `sproxy/identity.json`，
-> 或 `NodeConfig.Identity` 字段）+ 对端指纹 pinning（`--e2e-peer-fp` 白名单；无 pin = 纯
-> ECDH 防窃听，显式 pinning 防 MITM——安全开关生效状态可观测，禁静默降级）。X 侧只做
+> 也无法派生会话密钥，读不到 L⇄T 明文，只能透传密文）。**默认启用**（`sclient mesh connect`
+> 不传 flag 即开；`--no-e2e` 关闭，旧脚本 `--e2e=false` 亦生效）+ 本端身份
+> （`--e2e-identity`，默认 XDG 目录 `sproxy/identity.json`，或 `NodeConfig.Identity` 字段）
+> + 对端指纹 pinning（`--e2e-peer-fp` 白名单；无 pin = 纯 ECDH 防窃听、无 MITM 防护并告警，
+> 显式 pinning 防 MITM——安全开关生效状态可观测，禁静默降级）。升级顺序：先升级所有 T/叶子
+> 节点，再升级发起端 L（新叶子兼容旧客户端的明文）。X 侧只做
 > 字节泵（`ServeE2ERelayStream` / `ServeE2ERelay`），不建隧道不解密。当前接入范围
 > （#406/#408/#410/#412 已全量落地，覆盖全部选路路径）：**① hub 中继 L 直连 T**
 > （mesh.Dial + DialE2EStream + leaf.go DetectE2E + Result.EndToEnd）；**② via-relay:X

@@ -359,6 +359,13 @@ func resolveRunNodeCredentials(cfg NodeConfig) (ak, sk, id string) {
 // 一并注入 E2EServe 端到端解密（本端身份 + 对端指纹白名单，未配置仍注入纯 ECDH）。
 func newRunNodeServeOptions(cfg NodeConfig, reg *TempRegistration, logger *slog.Logger) (relayOpts, directOpts []relay.ServeOptions) {
 	subnet := parseVirtualSubnet(cfg.VirtualSubnet)
+	// E2E 接受端可观测（安全开关生效状态必须可见）：本节点恒接受 E2E 帧，
+	// 这里报告 pinning 强度（无 pin = 纯 ECDH，防窃听但无 MITM 防护）。
+	e2eMode := "纯 ECDH（防窃听，无 MITM——建议配置 --e2e-peer-fp）"
+	if len(cfg.AllowedPeerFingerprints) > 0 {
+		e2eMode = "指纹 pinning（防中间人）"
+	}
+	logger.Info("端到端加密接受模式", "mode", e2eMode, "identity", cfg.Identity != nil)
 	if reg.VirtualIP.IsValid() && !subnet.Contains(reg.VirtualIP) {
 		logger.Warn("本节点虚拟 IP 不在配置的虚拟子网内（请检查 hub.virtual_subnet 与 --virtual-subnet 是否一致；不一致时虚拟 IP 拨号 fail-closed 拒绝）", "self_vip", reg.VirtualIP, "subnet", subnet)
 	}

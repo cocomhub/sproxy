@@ -221,10 +221,16 @@ func runRelayOnce(ctx context.Context, p *relayStartParams, wsUpgradeHeader, vir
 	// 始终传入包含宣告服务地址的拨号策略（--dial-allow=false 时 Serve 在咨询
 	// 策略前就拒绝 dial 帧，策略不生效）。无服务宣告且无 CIDR 时等价默认
 	// DialAllowed（仅公网）。
-	opts, oerr := relayServeOpts(virtualSubnet, selfVIP, p.dialAllowCIDRs, serviceAddrs)
+	opts, oerr := relayServeOpts(virtualSubnet, selfVIP, p.dialAllowCIDRs, serviceAddrs, p.e2eIdentity, p.e2ePeerFP)
 	if oerr != nil {
 		return oerr
 	}
+	// 端到端加密接受模式可观测（安全开关生效状态必须可见，禁静默降级）。
+	e2eMode := "纯 ECDH（防窃听，无 MITM——建议配置 --e2e-peer-fp）"
+	if len(p.e2ePeerFP) > 0 {
+		e2eMode = "指纹 pinning（防中间人）"
+	}
+	logger.Info("端到端加密接受模式", "mode", e2eMode)
 	// 契约：relay.Serve「ctx 取消 → nil，真错误 → 非 nil」（见 pkg/tunnel/relay/leaf.go）。
 	// 故判空守卫有意义：ctx 取消是优雅退出（由上层 runRelayWithRetry 的 ctx.Err() 门禁
 	// 拦下，不再重连），只有真错误需要在此告警。
@@ -306,14 +312,24 @@ func relayBuildMeta(dialAllow bool, services []string, logger *slog.Logger) (hub
 // DialResultFrames=true：经 hub 中继时向 hub 回写拨号结果帧，使 hub 在写 200 前能
 // 确认数据面就绪（I27）。注意 p2p listen（webrtc 直连）必须保持 false，否则结果帧
 // 会污染数据流。
-func relayServeOpts(virtualSubnet string, selfVIP netip.Addr, dialAllowCIDRs, serviceAddrs []string) ([]relay.ServeOptions, error) {
+func relayServeOpts(virtualSubnet string, selfVIP netip.Addr, dialAllowCIDRs, serviceAddrs []string, e2eIdentityPath string, e2ePins []string) ([]relay.ServeOptions, error) {
 	vipSubnet, vperr := netip.ParsePrefix(virtualSubnet)
 	if vperr != nil || !vipSubnet.Addr().Is4() {
 		return nil, fmt.Errorf("--virtual-subnet %q 非法（应为 IPv4 CIDR）", virtualSubnet)
 	}
 	vipSubnet = vipSubnet.Masked()
+	// T 侧端到端解密（默认开启的客户端会向本节点发 E2E dial 帧；无 E2EServe 会 fail-closed）。
+	// 身份可选：空 = 纯 ECDH；配置 pin 时请求端必须提供对应身份。
+	identity, ierr := loadE2EIdentity(e2eIdentityPath)
+	if ierr != nil {
+		return nil, ierr
+	}
 	return []relay.ServeOptions{
-		{DialPolicy: relay.NewVirtualIPDialPolicy(vipSubnet, selfVIP, nil, dialAllowCIDRs, serviceAddrs), DialResultFrames: true},
+		{
+			DialPolicy:       relay.NewVirtualIPDialPolicy(vipSubnet, selfVIP, nil, dialAllowCIDRs, serviceAddrs),
+			DialResultFrames: true,
+			E2EServe:         mesh.E2EServeClosure(identity, e2ePins),
+		},
 	}, nil
 }
 
@@ -379,6 +395,8 @@ func NewCmdRelayStart(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc C
 	cmd.Flags().StringArray("service", nil, "宣告一个 mesh 服务（格式 name:addr，可重复；供 sclient mesh connect 发现）")
 	cmd.Flags().StringArray("dial-allow-cidr", nil, "出口拨号白名单网段（如 192.168.0.0/16；配合 --dial-allow 放行内网服务，默认仅公网）")
 	cmd.Flags().String(flagVirtualSubnet, hub.DefaultVirtualSubnet, "虚拟 IP 子网（CIDR，仅 IPv4；需与 hub.virtual_subnet 配置一致；默认 CGNAT 100.64.0.0/10）")
+	cmd.Flags().String("e2e-identity", "", "端到端加密本端身份文件路径（本节点作为 T 解密端；空 = 不提供身份，纯 ECDH）")
+	cmd.Flags().StringSlice("e2e-peer-fp", nil, "端到端加密对端指纹白名单（非空时握手 fail-closed 校验——显式 pinning 防 MITM；空 = 纯 ECDH 防窃听）")
 	return cmd
 }
 
@@ -396,6 +414,8 @@ type relayStartParams struct {
 	dialAllow       bool
 	services        []string
 	dialAllowCIDRs  []string
+	e2eIdentity     string
+	e2ePeerFP       []string
 	creds           *credrotate.Credentials // 动态凭据（运行中自动轮换；renew 热替换）
 }
 
@@ -416,6 +436,8 @@ func relayStartFromFlags(cmd *cobra.Command, cfgSvc ConfigProvider) *relayStartP
 	p.dialAllow, _ = cmd.Flags().GetBool("dial-allow")
 	p.services, _ = cmd.Flags().GetStringArray("service")
 	p.dialAllowCIDRs, _ = cmd.Flags().GetStringArray("dial-allow-cidr")
+	p.e2eIdentity, _ = cmd.Flags().GetString("e2e-identity")
+	p.e2ePeerFP, _ = cmd.Flags().GetStringSlice("e2e-peer-fp")
 	// 先补齐配置回落（CLI > 配置文件），再建动态凭据容器：否则配置提供的 AK/SK
 	// 不会进入轮换容器（注册 proof 用空 SK 计算 ⇒ 注册失败）。
 	p.applyConfigFallback(cfgSvc)

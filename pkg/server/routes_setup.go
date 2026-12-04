@@ -789,6 +789,7 @@ func registerHubRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts Regist
 		// 联邦转发器由 SetFederationClient 装配（注入联邦客户端时联动）；在此之前
 		// 目标未本地命中即 404（与旧行为一致）。
 		h.relayStream = streamHandler
+		streamHandler.SetMetrics(h.metrics)
 		srvMux.HandleFunc("POST /api/relay/stream", h.authMiddleware(streamHandler.ServeHTTP))
 		// NOTE(I29，属设计定位而非遗留项)：若要「经隧道做原始 TCP 中继」（链式中继/多跳），
 		// 正确定位是 mux 层 raw-stream（复用 hub relay 模式），而非 http.Hijacker。见

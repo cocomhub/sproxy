@@ -196,7 +196,7 @@ xfer 传输层指标）、Webhook 通用插件 + `/api/notify/test`、Grafana �
 
 - **虚拟 IP**：hub 权威分配 CGNAT 子网（`hub.virtual_subnet`）+ VipTable 防注入 + REG_OK 下发 VIP + 出口 NAT + 端口白名单；sclient `mesh connect` 支持 VIP 寻址。
 - **发现与组网**：mDNS/DHT 发现、WebRTC 打洞（STUN/TURN）、hub 中继、SmartDial 竞速（直连超时回退出口 + 质量加权）。
-- **多跳与安全**：via-relay/via-direct 多跳、端到端加密字节流（X 只透传密文）、Ed25519 指纹 pinning。
+- **多跳与安全**：via-relay/via-direct 多跳、端到端加密字节流（**默认开启**，`--no-e2e` 关闭；X 只透传密文）、Ed25519 指纹 pinning。
 - **联邦卷**：mesh 载体只读挂载远端卷（federated 后端；`extra.conflict_mode` 支持回写冲突语义）。
 - **多 hub 联邦**：`FederationClient`（跨 hub 节点/路由表交换，peer 周期同步，可持久化）——多 hub 集群互联。
 - **出口应用形态**：SOCKS5 出口代理（`sclient socks --exit`）、UDP 端口映射（`sclient udp map --exit --remote`）、

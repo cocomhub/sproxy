@@ -186,8 +186,8 @@ func meshConnectSignaler(ctx context.Context, cmd *cobra.Command, cfgSvc ConfigP
 	return signaler, cleanup, localNode
 }
 
-// meshWrapDialE2E 当 --e2e 开启时把 dial 包装为端到端加密：mesh.Dial 的 RelayStream
-// 分支包 DialE2EHandshake（ECDH + AES-256-GCM），X/hub 只透传密文。纯 ECDH 告警是
+// meshWrapDialE2E 在 E2E 开启时（默认开；--no-e2e 关闭）把 dial 包装为端到端加密：mesh.Dial
+// 的 RelayStream 分支包 DialE2EHandshake（ECDH + AES-256-GCM），X/hub 只透传密文。纯 ECDH 告警是
 // 提示非致命（防窃听仍生效）；身份加载失败才报错。返回包装后的 dial 与 e2e 选项
 // （供 --smart 竞速 via-relay 候选内部包 E2E 使用，避免多跳路径静默明文）。
 func meshWrapDialE2E(conn *meshconn.Conn, base meshDialFunc, ios cli.IOStreams) (meshDialFunc, *mesh.EndToEndOptions, error) {
