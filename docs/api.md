@@ -23,6 +23,9 @@ SPDX-License-Identifier: Apache-2.0
     "file_checksum": "..."
   }
   ```
+- **错误语义 / 状态码**：各失败类别的状态码与用户文案见
+  [error-semantics.md](./error-semantics.md)（含「4xx = 客户端 / 5xx = 服务端」划分、
+  封印/配额/后端不可达/接口不存在等特殊类别，以及「判定不绑文案」的门禁）。
 - **路径校验**：所有 `filename` / `from` / `to` / `dirname` / `subdir` 参数都会经过
   `ValidateFilePath`：拒绝 `..`、绝对路径、空字节、Windows 非法字符 `<>:"|?*`，
   但允许 `/` 作为子目录分隔符（如 `sub/dir/file.txt`）。
