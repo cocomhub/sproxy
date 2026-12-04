@@ -84,3 +84,28 @@ func TestRenderCacheDoctor_ShowsAutoPruneCount(t *testing.T) {
 		t.Fatal("无自动清理时不应输出该行")
 	}
 }
+
+// TestRenderCacheDoctor_WalkErrorsDowngradeConclusion 锁定「统计不完整时结论必须降级」。
+//
+// 缺陷面（与「结构锚点」同类）：`walk_errors > 0` 表示有子树不可读 ⇒ `files`/`dirs`/`empty_dirs`
+// 都只是**下界**，此时「文件数 == 条目数」可能是巧合（不可读子树里正好没有文件，也可能有一堆）。
+// 旧实现只在明细行提示「该盘统计不完整」，**结论行仍说「干净」** —— 运维会拿这个结论当定论，
+// 于是「盘上真有问题」被一句「干净」盖过去。
+func TestRenderCacheDoctor_WalkErrorsDowngradeConclusion(t *testing.T) {
+	t.Parallel()
+	resp := cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{
+		Entries: 3, Files: 3, WalkErrors: 2,
+	}}
+	got := strings.Join(renderCacheDoctor(resp), "\n")
+	if strings.Contains(got, "结论：干净") {
+		t.Fatalf("存在不可读子树时不得给出「干净」结论：\n%s", got)
+	}
+	if !strings.Contains(got, "统计不完整") {
+		t.Fatalf("结论应显式说明统计不完整：\n%s", got)
+	}
+	// 无不可读子树时结论保持原样（不制造噪音）。
+	ok := cacheDoctorResp{Pool: "p", Summary: cacheDoctorDisk{Entries: 3, Files: 3}}
+	if !strings.Contains(strings.Join(renderCacheDoctor(ok), "\n"), "结论：干净") {
+		t.Fatal("无 walk_errors 时应仍报干净")
+	}
+}

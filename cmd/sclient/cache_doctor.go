@@ -100,6 +100,18 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 	// 设计上永不删除的结构，把它们算成「残留、重启会回收」会误导运维反复重启（生产实测：
 	// 收敛后仍报 2 个空目录，两个都是锚点）。
 	residualDirs := s.EmptyDirs - s.AnchorEmptyDirs
+	// `walk_errors > 0` ⇒ 有子树不可读，files/dirs/empty_dirs 都只是**下界**：
+	// 「文件数 == 条目数」可能只是巧合（不可读子树里恰好没有文件，也可能有一堆）。
+	// 此时**不给干净/残留结论**，否则运维会把「统计不可信」当成「盘上没问题」。
+	if s.WalkErrors > 0 {
+		out = append(out, fmt.Sprintf("结论：统计不完整（%d 个子目录不可读，下面的比较只是下界，勿作定论）；"+
+			"可先 `cache doctor --json` 看具体盘，或检查盘根权限/挂载", s.WalkErrors))
+		if s.PrunedDirs > 0 {
+			out = append(out, fmt.Sprintf("本进程累计自动清理空目录 %d 个（删除条目后立即执行，无需重启）",
+				s.PrunedDirs))
+		}
+		return appendDiskDetailLines(out, resp.Disks)
+	}
 	switch {
 	case s.Files == s.Entries && residualDirs <= 0 && s.StagingFiles == 0:
 		if s.AnchorEmptyDirs == 0 {
@@ -120,7 +132,12 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 		out = append(out, fmt.Sprintf("本进程累计自动清理空目录 %d 个（删除条目后立即执行，无需重启）",
 			s.PrunedDirs))
 	}
-	for _, d := range resp.Disks {
+	return appendDiskDetailLines(out, resp.Disks)
+}
+
+// appendDiskDetailLines 渲染每盘明细 + 不可读子目录告警（两条结论路径共用，避免重复实现）。
+func appendDiskDetailLines(out []string, disks []cacheDoctorDisk) []string {
+	for _, d := range disks {
 		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
 			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs,
 			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles))
