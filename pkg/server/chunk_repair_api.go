@@ -15,10 +15,14 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
+
+// auditActionChunkRepair 是「只修缺失分块」的业务审计动作名（R35-b）。
+const auditActionChunkRepair = "chunk_repair"
 
 // chunkRepairRequest 是 POST /api/volumes/{name}/repair-chunks 的请求体。
 type chunkRepairRequest struct {
@@ -70,6 +74,12 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 			http.StatusInternalServerError)
 		return
 	}
+	// 业务审计（R35-b）：修复是**写数据**的动作，必须留痕（谁、哪卷、哪文件、修了几块）。
+	h.RecordAudit(r.Context(), AuditEvent{
+		Action: auditActionChunkRepair, ObjectType: "file", Object: name + ":" + rel,
+		Result: AuditResultSuccess,
+		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
+	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
 }
 

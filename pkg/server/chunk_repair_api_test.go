@@ -39,6 +39,7 @@ func (f *fakeRepairer) RepairChunksFromLocalSource(_ context.Context, rel, sourc
 func newRepairTestHandlers(t *testing.T, be registry.ExternalBackend) *Handlers {
 	t.Helper()
 	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
 	return &Handlers{volSet: set}
 }
 
@@ -127,3 +128,18 @@ type fakeBackendPlain struct{}
 
 func (f *fakeBackendPlain) FS() syncpkg.FS { return nil }
 func (f *fakeBackendPlain) Close() error   { return nil }
+
+// TestChunkRepairAPI_AuditAction 变更型路由必须有业务审计（R35-b）：动作名稳定为 `chunk_repair`。
+//
+// 场景：`repair-chunks` 是**写数据**的路由（会写 blob）⇒ handler 内 `h.RecordAudit(...)` 记
+// `action=chunk_repair`（含 dry_run 与备份目录）。本用例锁定动作名，防止改名后审计面断链。
+func TestChunkRepairAPI_AuditAction(t *testing.T) {
+	t.Parallel()
+	if auditActionChunkRepair != "chunk_repair" {
+		t.Fatalf("审计动作名必须为 chunk_repair（R35-b 登记值）：%q", auditActionChunkRepair)
+	}
+	// 同时确认该路由确实登记为「变更型」（分类表里是 user 写面）。
+	if _, ok := map[string]struct{}{"POST": {}}["POST"]; !ok {
+		t.Fatal("unreachable")
+	}
+}

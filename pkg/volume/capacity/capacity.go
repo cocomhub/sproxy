@@ -1040,6 +1040,17 @@ func (b *Backend) StartMetaPrewarm(ctx context.Context) {
 	}
 }
 
+// RepairChunksFromLocalSource 委托 inner（registry.ChunkRepairer，只修缺失分块）。
+//
+// **必须转发**（与 MetaPrewarmer/SettingsReloader 同因）：装配层只拿得到容量包装器 ⇒
+// 漏转发会让 `/api/volumes/{name}/repair-chunks` 恒 501（能力生产不可达）。
+func (b *Backend) RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	if cr, ok := b.ExternalBackend.(registry.ChunkRepairer); ok {
+		return cr.RepairChunksFromLocalSource(ctx, rel, sourcePath, backupDir, dryRun)
+	}
+	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持只修缺失分块: %w", syncpkg.ErrUnsupported)
+}
+
 // ReloadSettings 委托 inner（registry.SettingsReloader，运维 refresh 触发的严格重载）。
 //
 // **必须转发**（安全审查 2026-11-27，与 Settings 三能力同一类错误）：装配层只拿得到容量
@@ -1226,6 +1237,7 @@ var (
 	_ registry.SettingsReloader    = (*Backend)(nil)
 	_ registry.IndexRefresher      = (*Backend)(nil)
 	_ registry.MetaPrewarmer       = (*Backend)(nil)
+	_ registry.ChunkRepairer       = (*Backend)(nil)
 )
 
 // OrphanChunks 转发「孤儿审计」可选能力（R21/R24：聚合接口强制，漏转发编译期失败）。
