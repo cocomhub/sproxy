@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1979,5 +1980,30 @@ func (m *mockTracer) StartSpan(ctx context.Context, name string) (context.Contex
 func (m *mockTracer) Inject(ctx context.Context, c telemetry.Carrier) {
 	if m.injectFn != nil {
 		m.injectFn(ctx, c)
+	}
+}
+
+// TestNotFoundError_IsErrNotFound 钉住「目标不存在」的错误链（不是文案）。
+//
+// 背景（2026-12-03）：`Delete` 的 stat 404 分支曾直接 `fmt.Errorf("文件不存在: …")`，**丢掉错误链**
+// ⇒ 上层只能 `strings.Contains(err.Error(), "文件不存在")` 判断删除幂等。现在改为
+// `*NotFoundError`（Unwrap → ErrNotFound），判定回到 `errors.Is`。
+func TestNotFoundError_IsErrNotFound(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Stat 恒 404 ⇒ Delete 走「文件不存在」分支。
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	err := NewFileClient(srv.URL).Delete(context.Background(), "gone.txt", "")
+	if err == nil {
+		t.Fatal("删除不存在的文件应返回错误")
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("错误链必须含 ErrNotFound（否则上层只能按文案判定）：%v", err)
+	}
+	if !strings.Contains(err.Error(), "文件不存在") {
+		t.Fatalf("用户文案应保留「文件不存在」，got %v", err)
 	}
 }

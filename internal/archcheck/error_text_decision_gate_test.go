@@ -30,7 +30,14 @@ import (
 )
 
 // errorTextDecisionRe 匹配「用 Error() 文案做判断」的形态。
-var errorTextDecisionRe = regexp.MustCompile(`strings\.(?:Contains|HasPrefix|HasSuffix)\(\s*\w+\.Error\(\)`)
+//
+// 覆盖两种：
+//  1. `strings.Contains/HasPrefix/HasSuffix(<x>.Error(), …)` —— 直接按文案分支；
+//  2. `isXxxNotFound(<x>.Error())` / `classify…(<x>.Error())` —— **把文案交给分类 helper**
+//     （形态更隐蔽：`isNotFoundText(err.Error())` 就是在按文案判定，只是藏进了函数）。
+var errorTextDecisionRe = regexp.MustCompile(
+	`strings\.(?:Contains|HasPrefix|HasSuffix)\(\s*\w+\.Error\(\)` +
+		`|\w*(?i:NotFound|Retryable|Transient|Fatal|Exists|Classif)\w*\(\s*(?:\[\]byte\()?\s*\w+\.Error\(\)`)
 
 // errorTextDecisionAllow 是白名单文件（上游无类型化错误）。
 var errorTextDecisionAllow = map[string]string{
@@ -116,5 +123,37 @@ func TestNoErrorTextDecisions(t *testing.T) {
 			"正确姿势：定义哨兵错误 + `%%w` 包装 + `errors.Is`。\n"+
 			"确属上游库无类型化错误的，加白名单（errorTextDecisionAllow）或行尾标记 `// sproxy:errtext-ok <理由>`。",
 			strings.Join(bad, "\n  "))
+	}
+}
+
+// TestErrorTextDecisionGate_SelfTest 门禁**自身**的识别能力（合成样本，不依赖当前代码库）。
+//
+// 为什么必须有（2026-12-03 实证）：这条门禁的正则曾在写入时混进一个 **0x08（退格符）**
+// （`\b` 被当成转义写进了源码），于是第二种形态**永远匹配不到**，而门禁本身仍然"绿"。
+// 合成样本自测能立刻发现这类「门禁失效但不报错」。
+func TestErrorTextDecisionGate_SelfTest(t *testing.T) {
+	t.Parallel()
+	mustMatch := []string{
+		`if strings.Contains(err.Error(), "task not found") {`,
+		`if strings.HasPrefix(err.Error(), "x") {`,
+		`if isNotFoundText(err.Error()) {`,
+		`if isBinaryNotFound([]byte(err.Error())) {`,
+		`if classifyFromErr(err.Error()) {`,
+	}
+	for _, s := range mustMatch {
+		if !errorTextDecisionRe.MatchString(s) {
+			t.Fatalf("门禁应识别但漏了：%q", s)
+		}
+	}
+	mustNotMatch := []string{
+		`if errors.Is(err, ErrNotFound) {`,
+		`logger.Warn("失败", "error", err.Error())`, // 展示而非判定
+		`return fmt.Errorf("包装: %w", err)`,
+		`if strings.Contains(msg, "x") {`, // 参数是字符串，不是错误链
+	}
+	for _, s := range mustNotMatch {
+		if errorTextDecisionRe.MatchString(s) {
+			t.Fatalf("门禁误报（这不是文案判定）：%q", s)
+		}
 	}
 }
