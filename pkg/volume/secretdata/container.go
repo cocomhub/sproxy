@@ -397,10 +397,21 @@ func maxParallelLoads(alg *shardseal.Algorithm) int {
 // NumCPU)）全并行，1.2 万 blob 规模的卷挂载时必被限流 ⇒ 卷装配 fail-closed ⇒ 服务起不来。
 const maxContainerScanParallel = 4
 
-// defaultListInnerRetryBase 是 listInner 退避重试的**基数**（第 n 轮等待 n² × base ⇒ 5s、 20s）。
+// defaultListInnerRetryBase 是 listInner 退避重试的**基数**（第 n 轮等待 n² × base）。
 // 仅用于装配期对外部卷限流/抖动容忍；本地（LocalFS 注入失败）虽然也走这条路径，但那是
 // **测试**场景 ⇒ 测试用 `Options.listRetryBase` 注入短基数，不靠缩短生产窗口。
 const defaultListInnerRetryBase = 5 * time.Second
+
+// defaultListInnerAttempts 是装配期单容器列举的**总尝试次数**（含首次）。
+//
+// 为什么从 3 提到 6（2026-12-04 真机，一天内 2 次服务起不来）：
+//
+//	`secretdata: 列容器 "<path>" 失败（拒绝不完整视图挂载）: 获取目录下的文件列表`
+//	3 次（等待 5s+20s ≈ 25s）在外部网盘的长抖动窗口下不够 ⇒ boot fail-closed ⇒ **服务起不来**，
+//	人工重试几分钟后才能启动。等待序列（5,20,45,80,125 秒，累计 ≈ 4.6 分钟）覆盖该窗口；
+//	成功路径**零额外延迟**（首次即成功直接返回），失败才付出时间。
+//	安全语义不变：**重试耗尽仍 fail-closed**（绝不挂载不完整视图）。
+const defaultListInnerAttempts = 6
 
 // listInnerEntries 做一次装配期列举：优先轻量列举（只取名字，不补 size），其余回退 ListDir。
 func (s *SecretdataFS) listInnerEntries(ctx context.Context, container string) ([]syncpkg.Entry, error) {
@@ -427,9 +438,13 @@ func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncp
 	if base <= 0 {
 		base = defaultListInnerRetryBase
 	}
+	attempts := s.opts.listRetryAttempts
+	if attempts <= 0 {
+		attempts = defaultListInnerAttempts
+	}
 	var lastErr error
-	for attempt := range 3 {
-		// 第 n 轮前等待 n² × base（默认 5s、20s）。
+	for attempt := range attempts {
+		// 第 n 轮前等待 n² × base（默认 5s、20s、45s、80s、125s）。
 		if attempt > 0 && !sleepCtx(ctx, time.Duration(attempt*attempt)*base) {
 			return nil, ctx.Err()
 		}
@@ -441,6 +456,10 @@ func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncp
 			return nil, err
 		}
 		lastErr = err
+		// **重试必须可见**（2026-12-04）：此前静默重试，真机 boot fail 时无法判断「没重试」还是
+		// 「重试仍失败」。这里逐次 Warn（含尝试号/预算/容器），耗尽后由调用方 fail-closed。
+		slog.Warn("secretdata: 装配期列容器失败，退避后重试（外部卷抖动/限流）",
+			"container", container, "attempt", attempt+1, "attempts", attempts, "error", err)
 	}
 	return nil, lastErr
 }

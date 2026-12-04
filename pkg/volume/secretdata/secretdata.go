@@ -180,6 +180,9 @@ type Options struct {
 	// 同 ContainerMoveRetryBase：结构体私有字段，仅供测试注入短退避——否则任一
 	// 「注入 ListDir 失败」的用例都要真实等 5s+20s（实测单例 50s，是分包前 Test(windows) 的大头）。
 	listRetryBase time.Duration
+	// listRetryAttempts 是装配期列举的**总尝试次数**（0 ⇒ defaultListInnerAttempts）；
+	// 同样仅供测试注入（否则持续失败用例要真实等 ≈4.6 分钟）。
+	listRetryAttempts int
 
 	// MetaCacheDir 是装配期 meta blob 的**本机磁盘密文缓存**目录（空 = 禁用，默认零回归）。
 	// 外部卷每读一个 meta 都要起一次下载 CLI 并落随机临时目录（Close 即删）⇒ 每次重启
