@@ -72,28 +72,36 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 //
 // 顺序（fail-closed）：引用检查 → awaiting_upload 守卫 → 逐条摘除物理缓存 → 停 worker/核对 →
 // 关闭池 → 释放盘锁 → 内存/状态库清理。任何前置拒绝都发生在**删除之前**（不改状态）。
+//
+// **全程持 cfgMu**（2026-12-04 修复）：此前 preflight 与 teardown 各自加锁，两个并发 DELETE
+// 都能通过守卫，随后各自 teardown —— `pool.Close()` 被调用多次仍返回 nil，于是**全部返回成功**
+// （审计写出多条 cache_pool_delete，客户端以为删了多次）；若期间有同名池重建，旧 Close 还可能
+// 覆盖新池状态库。现在「检查 + 执行」在同一临界区 ⇒ 恰好一次成功，其余幂等返回未找到。
 func (w *cacheWiring) DeletePoolRuntime(name string, force bool) error {
-	pool, err := w.deletePoolPreflight(name, force)
+	if w == nil {
+		return ErrCachePoolNotFound
+	}
+	w.cfgMu.Lock()
+	defer w.cfgMu.Unlock()
+	pool, err := w.deletePoolPreflightLocked(name, force)
 	if err != nil {
 		return err
 	}
 	if err := purgePoolEntries(pool); err != nil {
 		return err
 	}
-	if err := w.teardownPool(name, pool); err != nil {
+	if err := w.teardownPoolLocked(name, pool); err != nil {
 		return err
 	}
 	w.cfg.RemoveCachePool(name)
 	return nil
 }
 
-// deletePoolPreflight 做删除前的全部守卫并返回目标池（不改任何状态）。
-func (w *cacheWiring) deletePoolPreflight(name string, force bool) (*cache.Pool, error) {
+// deletePoolPreflightLocked 做删除前的全部守卫并返回目标池（调用方必须持 cfgMu）。
+func (w *cacheWiring) deletePoolPreflightLocked(name string, force bool) (*cache.Pool, error) {
 	if w == nil {
 		return nil, ErrCachePoolNotFound
 	}
-	w.cfgMu.Lock()
-	defer w.cfgMu.Unlock()
 	w.mu.Lock()
 	closed := w.closed
 	pool := w.pools[name]
@@ -110,8 +118,9 @@ func (w *cacheWiring) deletePoolPreflight(name string, force bool) (*cache.Pool,
 	if used := w.poolUsers(name); len(used) > 0 {
 		return nil, fmt.Errorf("%w: %v", ErrCachePoolInUse, used)
 	}
-	if !force && countAwaitingUpload(pool.Entries()) > 0 {
-		return nil, fmt.Errorf("%w（%d 条）", cache.ErrAwaitingUploadPending, countAwaitingUpload(pool.Entries()))
+	// 只取**一次**快照：`Entries()` 是全量拷贝，同一表达式调两次等于在锁内做两遍 O(n) 分配。
+	if n := countAwaitingUpload(pool.Entries()); !force && n > 0 {
+		return nil, fmt.Errorf("%w（%d 条）", cache.ErrAwaitingUploadPending, n)
 	}
 	return pool, nil
 }
@@ -137,10 +146,9 @@ func purgePoolEntries(pool *cache.Pool) error {
 	return nil
 }
 
-// teardownPool 停后台 → 关池 → 释放盘锁 → 摘除内存登记 → 删状态库文件（幂等收敛）。
-func (w *cacheWiring) teardownPool(name string, pool *cache.Pool) error {
-	w.cfgMu.Lock()
-	defer w.cfgMu.Unlock()
+// teardownPoolLocked 停后台 → 关池 → 释放盘锁 → 摘除内存登记 → 删状态产物（幂等收敛）。
+// 调用方必须持 cfgMu（由 DeletePoolRuntime 统一持有，见其注释）。
+func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
 	w.mu.Lock()
 	worker := w.workersByPool[name]
 	delete(w.workersByPool, name)
