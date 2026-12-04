@@ -57,6 +57,66 @@ func (s *SecretdataFS) CleanupEmptyDuplicateContainers(ctx context.Context, evid
 	return removed, skipped, nil
 }
 
+// CleanupNonConflictedDuplicateContainers 删除**无争议**重复组的落选容器（一次性收敛）。
+//
+// 与 `CleanupEmptyDuplicateContainers` 的区别：后者只删**空**容器；本方法删**无争议**组的全部
+// 落选容器——即 `AuditDuplicateContainers` 判定 `Conflicted=false`（落选容器的每个逻辑文件都能在
+// 权威容器里找到，因此删掉不丢用户可见数据）。**争议组一律跳过**（落选容器有权威容器没有的内容
+// ⇒ 必须人工核对，禁止自动删除）。
+//
+// 安全约束（逐条有测试）：
+//   - 争议组（Conflicted=true）**不删**，计入 skippedConflict 并逐条告警；
+//   - 权威容器**不碰**（只处理 others）；
+//   - `evidenceDir` 非空时**先导出/留证**（落选容器的解码文件 + 目录 meta JSON），再删除；
+//   - `dryRun` 只打印计划，不删；
+//   - 真删后失效索引快照（否则陈旧快照指向已删容器 ⇒ 读 not found）。
+func (s *SecretdataFS) CleanupNonConflictedDuplicateContainers(ctx context.Context, evidenceDir string, dryRun bool) (removed, skippedConflict int, err error) {
+	conflicts, aerr := s.AuditDuplicateContainers(ctx)
+	if aerr != nil {
+		return 0, 0, aerr
+	}
+	for _, c := range conflicts {
+		if c.Conflicted {
+			skippedConflict++
+			slog.Warn("secretdata: 重复容器组存在**争议内容**，跳过清理（需人工核对后再处置）",
+				"rel", c.Rel, "canonical", c.Canonical, "others", c.Others, "details", c.Details)
+			continue
+		}
+		for _, o := range c.Others {
+			if derr := s.cleanupOneNonConflictedContainer(ctx, c.Rel, o, evidenceDir, dryRun); derr != nil {
+				return removed, skippedConflict, derr
+			}
+			removed++
+		}
+	}
+	if removed > 0 && !dryRun {
+		s.invalidateIndexSnapshot()
+	}
+	return removed, skippedConflict, nil
+}
+
+// cleanupOneNonConflictedContainer 处理单个**无争议**的落选容器：留证 → 删除。
+func (s *SecretdataFS) cleanupOneNonConflictedContainer(ctx context.Context, groupRel, o, evidenceDir string, dryRun bool) error {
+	if dryRun {
+		slog.Info("[dry-run] 将清理无争议落选容器", "rel", groupRel, "container", o)
+		return nil
+	}
+	if evidenceDir != "" {
+		if _, _, eerr := s.ExportDuplicateContainer(ctx, groupRel, o, evidenceDir); eerr != nil {
+			return fmt.Errorf("secretdata: 导出落选容器 %s 失败（不删除，避免无证据的丢弃）: %w", o, eerr)
+		}
+		if werr := s.writeCleanupEvidence(ctx, groupRel, o, evidenceDir); werr != nil {
+			return fmt.Errorf("secretdata: 写清理留证失败（不删除）: %w", werr)
+		}
+	}
+	if derr := s.deleteContainerTree(ctx, o); derr != nil {
+		return derr
+	}
+	slog.Warn("secretdata: 已清理无争议落选容器（内容均被权威容器覆盖；已留证）",
+		"rel", groupRel, "container", o)
+	return nil
+}
+
 // cleanupOneEmptyContainer 清理单个落选容器（**空**才删，否则跳过）。返回 (是否清理, error)。
 func (s *SecretdataFS) cleanupOneEmptyContainer(ctx context.Context, groupRel, o, evidenceDir string, dryRun bool) (bool, error) {
 	ok, reason, cerr := s.containerTreeIsEmpty(ctx, o)

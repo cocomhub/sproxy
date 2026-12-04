@@ -47,6 +47,19 @@ func (s *SecretdataFS) runCleanupEmptyAction(ctx context.Context) {
 		"removed", removed, "skipped_has_files", skipped, "evidence_dir", evidence)
 }
 
+// runCleanupSafeAction 清理**无争议**重复组的落选容器（争议组跳过，需人工）。
+// 证据（解码文件 + 目录 meta JSON）写 `NormalizeExportDir`（同 export 的隔离结构）。
+func (s *SecretdataFS) runCleanupSafeAction(ctx context.Context) {
+	evidence := strings.TrimSpace(s.opts.NormalizeExportDir)
+	removed, skippedConflict, err := s.CleanupNonConflictedDuplicateContainers(ctx, evidence, false)
+	if err != nil {
+		slog.Error("secretdata: 无争议落选容器清理失败", "error", err)
+		return
+	}
+	slog.Warn("secretdata: 无争议落选容器清理完成",
+		"removed", removed, "skipped_conflicted", skippedConflict, "evidence_dir", evidence)
+}
+
 // runExportAction 把重复容器组的落选容器解码导出到本地（供人工核对争议内容）。
 func (s *SecretdataFS) runExportAction(ctx context.Context) {
 	dst := strings.TrimSpace(s.opts.NormalizeExportDir)

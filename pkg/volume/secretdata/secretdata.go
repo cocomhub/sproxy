@@ -729,6 +729,8 @@ func (s *SecretdataFS) runNormalizeNamesAction(action string) {
 		s.runExportAction(ctx)
 	case "cleanup-empty":
 		s.runCleanupEmptyAction(ctx)
+	case "cleanup-safe":
+		s.runCleanupSafeAction(ctx)
 	case "apply":
 		s.runApplyAction(ctx)
 	}
