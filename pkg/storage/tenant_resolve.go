@@ -190,6 +190,17 @@ func ListOwners(parent *Root) []string {
 		if strings.HasPrefix(name, ".__") || strings.HasPrefix(name, "__") {
 			continue
 		}
+		// 跳过点号开头的隐藏目录（`.hidden` 之类，同属内部/系统目录，不是租户根）。
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		// **跳过保留功能桶**（`meta` / `anonymous` / `user` / …）——它们与租户目录同层，
+		// 但 `NewTenant` 明确禁止同名的租户 ⇒ 若当租户返回，消费方（sync/cloud 启动恢复）
+		// 逐个 OpenTenant 会失败并刷 WARN（2026-12-04 真机：3 条/启动，owner=meta）。
+		// 判据复用 `IsReservedBucketName`（与 `NewTenant` 同一事实源，避免两处名单漂移）。
+		if IsReservedBucketName(name) {
+			continue
+		}
 		out = append(out, name)
 	}
 	sort.Strings(out)
