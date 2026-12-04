@@ -455,3 +455,30 @@ func TestCachePoolsAPI_ExposesPoolConfig(t *testing.T) {
 		t.Fatalf("persisted = %q，want ui（UI 创建的池重启后自动恢复）", cfgView.Persisted)
 	}
 }
+
+// TestCachePoolsAPI_ExposesUsingVolumes 锁定池列表回显「哪些卷在用这个池」。
+//
+// 为什么需要（缓存卷管理闭环）：删池守卫会因「仍被卷引用」返回 409，但 UI/CLI 在**删除之前**
+// 看不到「谁在用」—— 运维只能改配置试错、或从 409 的错误文案里反推。把引用关系显式列出来，
+// 「这个池能不能删 / 删了影响谁」就一眼可见（与 `poolUsers` 同一实现，不另算一套）。
+func TestCachePoolsAPI_ExposesUsingVolumes(t *testing.T) {
+	t.Parallel()
+	w, _ := newCacheOpsFixture(t, nil)
+	h := newCacheOpsHandlers(t, w)
+	rr := httptest.NewRecorder()
+	cacheAPIRoutes(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/cache/pools = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp cachePoolsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
+	}
+	if len(resp.Pools) != 1 {
+		t.Fatalf("pools = %+v", resp.Pools)
+	}
+	// 夹具里 ext 卷声明了本池 ⇒ 必须出现在 volumes 里（排序稳定）。
+	if got := resp.Pools[0].Volumes; len(got) != 1 || got[0] != "ext" {
+		t.Fatalf("volumes = %v，want [ext]（声明并已装饰）", got)
+	}
+}

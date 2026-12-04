@@ -85,7 +85,9 @@ type cachePoolListStorage struct {
 }
 
 type cachePoolListItem struct {
-	Name           string                 `json:"name"`
+	Name string `json:"name"`
+	// Volumes 是引用该池的卷（声明 ∪ 已装饰），与删除守卫同源。
+	Volumes        []string               `json:"volumes"`
 	Used           int64                  `json:"used"`
 	Capacity       int64                  `json:"capacity"`
 	Entries        int                    `json:"entries"`
@@ -173,7 +175,7 @@ func formatPoolHitRate(hits, misses int64) string {
 
 // renderPoolBody 渲染池的持久化来源、配置摘要与各盘明细。
 func renderPoolBody(p cachePoolListItem) []string {
-	out := []string{"  " + renderPoolPersisted(p.Config)}
+	out := []string{"  " + renderPoolPersisted(p.Config), "  " + renderPoolVolumes(p.Volumes)}
 	if line := renderPoolConfigLine(p.Config); line != "" {
 		out = append(out, "  "+line)
 	}
@@ -194,6 +196,14 @@ func renderPoolStorageLine(st cachePoolListStorage) string {
 		line += "（不可用）"
 	}
 	return line
+}
+
+// renderPoolVolumes 说明「谁在用这个池 / 能不能删」（与 UI 同一措辞口径）。
+func renderPoolVolumes(vols []string) string {
+	if len(vols) == 0 {
+		return "未被任何卷引用（可安全删除）"
+	}
+	return fmt.Sprintf("被 %d 个卷使用：%s", len(vols), strings.Join(vols, ", "))
 }
 
 // renderPoolPersisted 把持久化来源翻成可操作结论（与 UI 同一措辞口径）。

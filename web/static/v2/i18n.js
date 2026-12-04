@@ -73,6 +73,7 @@
   };
 
   var ZH2EN = {
+    "未被任何卷引用（可安全删除）": "Not referenced by any volume (safe to delete)",
     "UI 创建 · 已持久化（重启自动恢复）": "UI-created · persisted (auto-restored on restart)",
     "配置文件声明（改 sproxy.yaml）": "Declared in config file (edit sproxy.yaml)",
     "来源未知": "source unknown",
