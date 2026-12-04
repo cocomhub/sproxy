@@ -181,3 +181,12 @@ test('issueKindLabel: volume_meta_undecryptable 有可读标签', () => {
   assert.ok(label.includes('卷'), '标签必须点明是卷级问题：' + label);
   assert.ok(m.issueKindOptions().includes('volume_meta_undecryptable'));
 });
+
+// dir_container_duplicate（2026-12-04）：影子容器里的数据**未挂载**，标签必须说清后果，
+// 否则运维只看到一个 kind，不会去核对落选容器里是否有未挂载内容。
+test('issueKindLabel: dir_container_duplicate 有可读标签', () => {
+  const label = m.issueKindLabel('dir_container_duplicate');
+  assert.notStrictEqual(label, 'dir_container_duplicate');
+  assert.ok(label.includes('未挂载'), '标签必须点明数据未挂载：' + label);
+  assert.ok(m.issueKindOptions().includes('dir_container_duplicate'));
+});

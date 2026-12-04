@@ -87,6 +87,18 @@ const (
 	//
 	// 登记约定：`Path` **留空**（卷级，每卷一条；不随文件数膨胀）；`Detail` 写容器数与处置建议。
 	KindVolumeMetaUndecryptable Kind = "volume_meta_undecryptable"
+	// KindDirContainerDuplicate 同一逻辑目录存在**多个容器**（历史随机命名遗留的重复容器）——
+	// 保留权威容器，其余**数据保留但未挂载**；直接 `needs_human`。
+	//
+	// 为什么需要（2026-12-04 部署实测）：某实例每次启动打 **363 条** WARN（363 个目录各多出
+	// 1 个容器），但只有日志 ⇒ 运维看不到「哪些目录有影子容器」，而落选容器里可能有权威容器
+	// 不存在的内容（未挂载 = 用户看不到）。登记事项后可在 `/api/issues` 按目录逐条核对/导出。
+	//
+	// 为什么 retryable=false：清理必须人工比对（导出/对比后再删），自动重试无意义、自动删除
+	// 有数据风险。
+	//
+	// 登记约定：`Path` = **逻辑目录 rel**（稳定 ⇒ 同一目录重复上报合并为一条）。
+	KindDirContainerDuplicate Kind = "dir_container_duplicate"
 	// KindCloudDownloadFailed 云端下载任务失败（源不可达/限流/内容不一致等）——**可自动重试**。
 	//
 	// 为什么需要（2026-11-21 实测）：任务失败后仅留一条日志，且默认 1h 即被清理 ⇒

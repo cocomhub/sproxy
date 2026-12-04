@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -544,6 +545,7 @@ type dupContainerGroup struct {
 // registerCanonicalContainers 为每个逻辑路径登记**唯一权威容器**（重复容器：选权威 + 告警，
 // 其余容器数据保留但不加载）。拆出以控认知复杂度。
 func (s *SecretdataFS) registerCanonicalContainers(scans []dirScan, byRel map[string][]int, res []dirRes) {
+	dupGroups, dupContainers := 0, 0
 	for rel, idxs := range byRel {
 		keep := pickCanonicalContainer(scans, idxs)
 		sc := scans[keep]
@@ -565,21 +567,58 @@ func (s *SecretdataFS) registerCanonicalContainers(scans []dirScan, byRel map[st
 			s.dirs[rel] = struct{}{}
 			s.dirParents[rel] = parentDirOf(rel)
 		}
-		warnIgnoredContainers(rel, scans, idxs, keep)
+		ignored := s.reportIgnoredContainers(rel, scans, idxs, keep)
+		dupGroups++
+		dupContainers += ignored
+	}
+	if txt := dupContainersSummary(dupGroups, dupContainers); txt != "" {
+		slog.Warn(txt, "volume", s.opts.VolumeName, "groups", dupGroups, "containers", dupContainers)
 	}
 }
 
-// warnIgnoredContainers 对同一逻辑路径的**落选容器**逐条告警（数据保留、暂不挂载）。
-func warnIgnoredContainers(rel string, scans []dirScan, idxs []int, keep int) {
+// reportIgnoredContainers 处理同一逻辑路径的**落选容器**（数据保留、暂不挂载）。
+//
+// 行为（2026-12-04 部署实测收敛）：
+//   - **每组登记一条事项** `dir_container_duplicate`（needs_human）：真实实例有 363 个目录
+//     各多出 1 个容器，此前只有逐条 WARN ⇒ 运维看不到「哪些目录有影子容器」；
+//   - 逐条降为 **Debug**（保留排障细节，不再淹没其它告警）；
+//   - 返回落选容器数，供装配末尾输出**一条**汇总（见 `dupContainersSummary`）。
+//
+// 为什么 retryable=false：落选容器里可能有权威容器不存在的内容 ⇒ 需人工核对（导出/比对）
+// 后才能清理，自动重试或自动删除都可能造成数据丢失。
+func (s *SecretdataFS) reportIgnoredContainers(rel string, scans []dirScan, idxs []int, keep int) int {
+	ignored := 0
+	var names []string
 	for _, i := range idxs {
 		if i == keep {
 			continue
 		}
-		slog.Warn("secretdata: 同一逻辑目录存在**多个容器**（重复容器）——保留权威容器，"+
-			"其余容器数据保留但暂不挂载（请核对后清理）",
-			"rel", rel, "keep", scans[keep].container, "ignored", scans[i].container,
+		ignored++
+		names = append(names, scans[i].container)
+		slog.Debug("secretdata: 重复容器（落选，数据保留、未挂载）",
+			"volume", s.opts.VolumeName, "rel", rel, "keep", scans[keep].container,
+			"ignored", scans[i].container,
 			"keep_mtime", scans[keep].dm.MTime, "ignored_mtime", scans[i].dm.MTime)
 	}
+	if ignored == 0 {
+		return 0
+	}
+	s.reportStorageIssue(issueKindDirContainerDuplicate, rel,
+		fmt.Sprintf("同一逻辑目录存在 %d 个容器：保留 %s（mtime=%s），其余 %s 数据保留但**未挂载**；"+
+			"落选容器内可能有权威容器不存在的内容 ⇒ 需人工核对（比对/导出）后再清理，禁止自动删除",
+			ignored+1, scans[keep].container, scans[keep].dm.MTime, strings.Join(names, ",")), false)
+	return ignored
+}
+
+// dupContainersSummary 返回重复容器的**单条汇总**文案（无重复返回空串）。
+//
+// 单独成函数的原因：汇总文案是「363 条 WARN 收敛为 1 条」的可测试载体。
+func dupContainersSummary(groups, containers int) string {
+	if groups <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("secretdata: 存在重复容器（同一逻辑目录多个容器）：%d 个目录 / %d 个落选容器，"+
+		"数据保留但未挂载；已按目录登记事项（`dir_container_duplicate`），请核对后清理", groups, containers)
 }
 
 // NormalizeContainerNames 把容器**物理名**规范化为 `DirNameFor` 派生名（一次性迁移，
