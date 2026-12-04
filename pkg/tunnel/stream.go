@@ -143,15 +143,21 @@ func deriveDirectionalKey(base []byte, dir Direction) ([]byte, error) {
 	return hkdf.Key(sha256.New, base, streamDirSalt, info, 32)
 }
 
-// boundStreamAAD 在基础 AAD 后追加方向 + 单调块序号（v2）：
+// boundStreamAADInto 在基础 AAD 后追加方向 + 单调块序号（v2），写入 dst 并返回。
+//
 // 乱序/重放会使序号不匹配 → GCM 认证失败；方向不同 → AAD 也不同。
-func boundStreamAAD(base []byte, dir Direction, seq uint64) []byte {
-	out := make([]byte, 0, len(base)+9)
-	out = append(out, base...)
-	out = append(out, byte(dir))
+// 用调用方传入的缓冲（通常是栈上数组）避免每块一次堆分配——64 KiB/块的热路径。
+func boundStreamAADInto(dst, base []byte, dir Direction, seq uint64) []byte {
+	dst = append(dst[:0], base...)
+	dst = append(dst, byte(dir))
 	var s [8]byte
 	binary.BigEndian.PutUint64(s[:], seq)
-	return append(out, s[:]...)
+	return append(dst, s[:]...)
+}
+
+// putBufCipher 归还**只含密文/nonce**的池化缓冲（无需清零：不影响敏感数据，且下次使用会覆写）。
+func putBufCipher(buf []byte) {
+	chunkPool.Put(&buf)
 }
 
 // StreamEncryptor 封装 AES-256-GCM 流式加密。
@@ -241,24 +247,34 @@ func writeFull(w io.Writer, b []byte) error {
 //
 // 长度前缀与密文体都经 writeFull 写足（w 短写时不静默截断）。
 func (e *StreamEncryptor) EncryptChunk(plaintext []byte, w io.Writer, aad []byte) (int, error) {
+	var aadBuf [64]byte
 	if e.bound {
-		aad = boundStreamAAD(aad, e.dir, e.seq)
+		aad = boundStreamAADInto(aadBuf[:0], aad, e.dir, e.seq)
 		e.seq++
 	}
-	nonce := make([]byte, e.gcm.NonceSize())
+	// 复用池化缓冲承载 [nonce | ciphertext | tag]（避免每块一次 ~64 KiB 堆分配）。
+	nonceSize := e.gcm.NonceSize()
+	need := nonceSize + len(plaintext) + e.gcm.Overhead()
+	buf := getBuf(need)
+	nonce := buf[:nonceSize]
 	if _, err := rand.Read(nonce); err != nil {
+		putBufCipher(buf)
 		return 0, fmt.Errorf("encrypt stream: generate nonce: %w", err)
 	}
-	// Seal 将密文+tag 追加到 nonce 之后，返回 [nonce | ciphertext | tag]
+	// Seal 将密文+tag 追加到 nonce 之后，返回 [nonce | ciphertext | tag]（buf 容量足够）。
 	sealed := e.gcm.Seal(nonce, nonce, plaintext, aad)
+	total := 4 + len(sealed)
 	binary.BigEndian.PutUint32(e.lenBuf, uint32(len(sealed)))
 	if err := writeFull(w, e.lenBuf); err != nil {
+		putBufCipher(buf)
 		return 0, fmt.Errorf("encrypt stream: write length: %w", err)
 	}
 	if err := writeFull(w, sealed); err != nil {
+		putBufCipher(buf)
 		return 4, fmt.Errorf("encrypt stream: write chunk: %w", err)
 	}
-	return 4 + len(sealed), nil
+	putBufCipher(buf)
+	return total, nil
 }
 
 // EncryptStream 使用流加密器从 r 中分块读取数据并加密写入 w。
@@ -350,23 +366,28 @@ func (d *StreamDecryptor) DecryptChunk(r io.Reader, w io.Writer, aad []byte) (in
 
 	chunk := getBuf(int(chunkLen))
 	if _, err := io.ReadFull(r, chunk); err != nil {
-		putBuf(chunk, len(chunk))
+		putBufCipher(chunk)
 		return 0, fmt.Errorf("decrypt stream: read chunk: %w", err)
 	}
 
 	nonceSize := d.gcm.NonceSize()
-	if len(chunk) < nonceSize {
-		putBuf(chunk, len(chunk))
+	if len(chunk) < nonceSize || len(chunk)-nonceSize < d.gcm.Overhead() {
+		putBufCipher(chunk)
 		return 0, fmt.Errorf("decrypt stream: chunk too short")
 	}
 
 	nonce, ciphertext := chunk[:nonceSize], chunk[nonceSize:]
+	var aadBuf [64]byte
 	if d.bound {
-		aad = boundStreamAAD(aad, d.dir, d.seq)
+		aad = boundStreamAADInto(aadBuf[:0], aad, d.dir, d.seq)
 	}
-	plaintext, err := d.gcm.Open(nil, nonce, ciphertext, aad)
-	putBuf(chunk, len(chunk))
+	// 复用池化缓冲承载明文（避免每块一次 ~64 KiB 堆分配）；明文缓冲归还前清零。
+	ptSize := len(ciphertext) - d.gcm.Overhead()
+	ptBuf := getBuf(ptSize)
+	plaintext, err := d.gcm.Open(ptBuf[:0], nonce, ciphertext, aad)
+	putBufCipher(chunk)
 	if err != nil {
+		putBuf(ptBuf, ptSize)
 		if d.bound {
 			return 0, fmt.Errorf("decrypt stream v2 (dir=%d seq=%d): %w", d.dir, d.seq, err)
 		}
@@ -377,6 +398,7 @@ func (d *StreamDecryptor) DecryptChunk(r io.Reader, w io.Writer, aad []byte) (in
 	}
 
 	nw, err := w.Write(plaintext)
+	putBuf(ptBuf, ptSize)
 	if err != nil {
 		return nw, fmt.Errorf("decrypt stream: write: %w", err)
 	}
