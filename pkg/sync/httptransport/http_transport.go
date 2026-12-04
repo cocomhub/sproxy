@@ -361,7 +361,8 @@ func (t *HTTPTransport) Delete(ctx context.Context, relPath string) error {
 		return err
 	}
 	if err := t.client.Delete(ctx, clean, ""); err != nil {
-		if isNotFoundText(err.Error()) {
+		// 判定走错误链（`client.ErrNotFound`），不再按文案（2026-12-03）。
+		if errors.Is(err, client.ErrNotFound) {
 			return nil
 		}
 		return fmt.Errorf("删除远程文件 %q 失败: %w", relPath, err)
@@ -505,15 +506,12 @@ func IsRetryableFileFailure(job *syncpkg.Job) bool {
 	return false
 }
 
-// isNotFoundText 判断错误文本是否为「目标文件不存在」（删除传播幂等判定）。
-// client.Delete 对 stat 404 返回「文件不存在: <name>」（未 %w 包装 ErrNotFound），
-// 此处用稳定文本前缀匹配——与 IsRetryableFileFailure 的 isRetryableErrText 同款风格。
-func isNotFoundText(msg string) bool {
-	return strings.Contains(msg, "文件不存在")
-}
-
 // isRetryableErrText 判断单文件错误文本是否含可重试瞬时网络故障特征。
 // 覆盖 syncFile/engine 用 %v 包装后的错误文本常见形态：连接拒绝/重置/超时/EOF/5xx。
+//
+// sproxy:errtext-ok — 输入是 `syncpkg.FileResult.Error`（**字符串字段**，错误链在 engine
+// 用 %v 包装时已丢失），且历史持久化任务里没有分类字段 ⇒ 只能按文本特征判定。
+// 新增判定**不要**照抄这里：新代码应传 `error` 并用 `errors.Is/As`（门禁 R72 会拦文案匹配）。
 func isRetryableErrText(msg string) bool {
 	lower := strings.ToLower(msg)
 	for _, kw := range []string{

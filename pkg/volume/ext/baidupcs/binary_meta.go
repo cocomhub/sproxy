@@ -144,6 +144,7 @@ func (a *binaryAdapter) classifyMetaExecError(_ context.Context, err error) (not
 		}
 		return false, fmt.Errorf("baidupcs: 执行 BaiduPCS-Go 失败（二进制不可用，非路径不存在）: %w", err)
 	}
+	// sproxy:errtext-ok — 判定的是**上游 CLI（BaiduPCS-Go）的 stdout 文本**，不是我们自己的错误链。
 	if isBinaryNotFound([]byte(err.Error())) {
 		return true, nil
 	}

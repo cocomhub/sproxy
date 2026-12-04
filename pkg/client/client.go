@@ -49,6 +49,20 @@ const (
 // ErrNotFound 表示请求的资源不存在（HTTP 404）。
 var ErrNotFound = errors.New("not found")
 
+// NotFoundError 是「目标不存在」的具体错误：文案保持用户可读（`文件不存在: <name>`），
+// 同时通过 Unwrap 满足 `errors.Is(err, ErrNotFound)`。
+//
+// 为什么需要（2026-12-03）：此前 `Delete` 的 stat 404 分支直接 `fmt.Errorf("文件不存在: %s")`，
+// **丢了错误链** ⇒ 上层（`pkg/sync/httptransport`）只能靠 `strings.Contains(err.Error(), "文件不存在")`
+// 判断「删除传播幂等」。有了它，判定可以回到 `errors.Is`。
+type NotFoundError struct{ Name string }
+
+// Error 实现 error（文案与历史逐字一致）。
+func (e *NotFoundError) Error() string { return "文件不存在: " + e.Name }
+
+// Unwrap 让 `errors.Is(err, ErrNotFound)` 成立。
+func (e *NotFoundError) Unwrap() error { return ErrNotFound }
+
 // ErrUnauthorized 表示请求未经认证（HTTP 401）。
 // 供调用方 errors.Is 精确判断签名失效 / 凭据过期，仅 401 才触发 SK 轮换（避免
 // 5xx/网络错误误触发凭据轮换风暴）。

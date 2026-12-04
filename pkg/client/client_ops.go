@@ -774,7 +774,7 @@ func (c *FileClient) resolveDeleteChecksum(ctx context.Context, filename string)
 	}
 	if statErr != nil {
 		if errors.Is(statErr, ErrNotFound) {
-			return "", fmt.Errorf("文件不存在: %s", filename)
+			return "", &NotFoundError{Name: filename}
 		}
 		return "", fmt.Errorf("获取文件信息失败: %w", statErr)
 	}
