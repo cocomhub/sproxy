@@ -12,6 +12,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"sync"
 	"testing"
 
 	"strings"
@@ -202,5 +204,56 @@ func TestSecretdata_OriginalCTime_Recorded(t *testing.T) {
 	}
 	if fm2.CTime != fm.CTime {
 		t.Fatalf("覆盖写应保留 CTime（%q → %q）", fm.CTime, fm2.CTime)
+	}
+}
+
+// TestUpdateMetaExtra_ConcurrentNoLostUpdate 并发打标同一文件：**全部成功且不丢更新**。
+//
+// 真机场景（2026-12-04 分析）：批量脚本并发 `tag add` 同一文件时，旧实现里后到者因
+// `cur.metaName != oldName` 直接报「并发冲突」⇒ 调用方 500（`标签保存失败`）。
+// 语义上 merge 模式的重试是安全的：把**同一份 extra** 重新合并到**最新** meta 即可，
+// 不会丢他人的键。
+func TestUpdateMetaExtra_ConcurrentNoLostUpdate(t *testing.T) {
+	t.Parallel()
+	inner := mkLocalFS(t, "backing-conc")
+	fs, err := NewFS(inner, Options{
+		Secret:    []byte("test-secret-key-111"),
+		Algorithm: testAlgo,
+		Block:     shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
+		TempDir:   t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	ctx := context.Background()
+	content := bytes.Repeat([]byte("conc "), 40)
+	if wErr := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "c.bin", bytes.NewReader(content), int64(len(content)), 0); wErr != nil {
+		t.Fatalf("WriteFile: %v", wErr)
+	}
+	const n = 6
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = fs.UpdateMetaExtra(ctx, "c.bin", map[string]any{fmt.Sprintf("k%d", i): "v"})
+		}()
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("并发更新 %d 不应失败（应有界重试）: %v", i, e)
+		}
+	}
+	fm, fErr := fs.FileMeta(ctx, "c.bin")
+	if fErr != nil {
+		t.Fatalf("FileMeta: %v", fErr)
+	}
+	for i := range n {
+		key := fmt.Sprintf("k%d", i)
+		if _, ok := fm.Extra[key]; !ok {
+			t.Fatalf("并发更新不得丢键: 缺 %s（现有 %v）", key, fm.Extra)
+		}
 	}
 }
