@@ -1,0 +1,31 @@
+# 远端持久化删除点的「静默删除」登记表（R76 扩展，2026-12-04）
+#
+# 背景：R76 先在 `pkg/volume/secretdata` 内做到 0 静默删除（14 处全改 `deleteBlobOrReport`，
+# 失败上报 `blob_cleanup_failed` 由 5 分钟周期任务重试）。本表把同一判据推广到**全仓**：
+# 任何 `_ = <recv>.Delete(...)` / `.Remove(...)`（远端/持久化对象）都必须在此登记并写明理由。
+#
+# 只认「远端/持久化对象」；**不**匹配 `os.Remove/RemoveAll`（本地临时文件由 `pkg/tempclean` 兜底）
+# 与内存容器（如 `ord.Remove(el)`）。
+#
+# 纪律：**只减不增**。新增未登记即红灯；理由必须说明「为什么删失败可以接受」。
+#
+# 列：<文件> <次数> <理由>   —— 次数是**棘轮**（只减不增）：同文件新增即红灯
+pkg/cloud/manager_persist.go	4	原子写失败的 tmp 清理 + 旧分组文件清理（tmp 由 tempclean 兜底，正式文件保持旧版本不损坏）
+pkg/files/block_write.go	1	块写失败清理 tmpRel（临时文件，tempclean 兜底）
+pkg/files/chunked_complete.go	5	分块上传失败/取消时清理目标卷上的半截对象（调用方已收到错误，用户会重试）
+pkg/files/index_persist.go	3	原子写失败的 tmpRel 清理（rename 失败路径；tmp 由 sweep/ tempclean 兜底）
+pkg/files/mkdir_ops.go	1	目录创建失败回滚（调用方收到错误）
+pkg/files/runtime.go	1	运行时接缝的副作用清理（未装配即无操作）
+pkg/files/tags.go	3	标签原子写失败的 tmpRel 清理（同上，tmp 兜底）
+pkg/files/transform_cache.go	2	变换缓存原子写失败的 tmpRel 清理（缓存可重建，tmp 兜底）
+pkg/files/trash.go	2	永久删除路径（条目已移出索引；失败由 GC 与卷级巡检兜底）
+pkg/files/version_store.go	2	版本保留策略清理旧版本（失败仅多占空间，不影响读取正确性）
+pkg/files/write_target_ops.go	1	覆盖写前的旧派生清理（与 #1662 同路径，主内容已由写路径保证）
+pkg/server/cloud_archive_handler.go	1	归档请求失败清理（用户收到错误）
+pkg/server/cloudtasks/archive.go	2	归档中间产物清理（同上）
+pkg/server/cloudtasks/archive_tar.go	2	归档中间产物清理（任务已失败，用户可见）
+pkg/server/cloudtasks/group_archive.go	1	分组归档中间产物清理（同上）
+pkg/server/files_service.go	8	原子写失败的 sidecar 清理（主文件已换新，旧 sidecar 必须失效；删不掉则读侧退化为不校验，安全方向）
+pkg/server/s3/multipart.go	3	S3 multipart 失败清理半截目标 + 旧 sidecar（调用方收到 5xx，客户端会重试）
+pkg/server/sync_handler.go	1	同步失败清理（用户收到错误）
+pkg/transfer/transfer.go	2	转存校验失败时删除不一致目标（**必须删**：留着会让用户读到坏数据；失败则调用方错误上抛，下一步重试会覆盖）
