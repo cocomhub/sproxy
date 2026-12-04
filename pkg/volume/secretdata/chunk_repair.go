@@ -26,10 +26,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 )
@@ -192,3 +198,210 @@ func verifyChunkDigests(ci shardseal.ChunkInfo, blob []byte) error {
 
 // mustSecret 返回卷密钥（NewFS 已校验非空）。
 func (s *SecretdataFS) mustSecret() []byte { return s.secret }
+
+// RepairReport 是一次「只修复缺失分块」的结果（API/工具直接序列化）。
+type RepairReport struct {
+	Rel          string `json:"rel"`
+	Container    string `json:"container"`
+	SourcePath   string `json:"source_path"`
+	BackupDir    string `json:"backup_dir,omitempty"`
+	Missing      []int  `json:"missing"`       // 修复前缺失的分块序号
+	Repaired     []int  `json:"repaired"`      // 本次实际修复的序号
+	StillMissing []int  `json:"still_missing"` // 复核后仍缺失的序号
+	DryRun       bool   `json:"dry_run"`
+}
+
+// RepairChunksFromLocalSource 从**本机源文件**只修复缺失分块（含**修复前备份**）。
+//
+// 安全前提（用户要求「原始文件不能丢失」）：
+//   - **先备份再写**：把该文件的 meta blob（密文原样）+ 分块计划 + 当前容器列举写入
+//     `<backupDir>/<rel 编码>-<时间戳>/`；备份失败 ⇒ **直接中止**，不做任何写入；
+//   - 只上传**缺失**的那些块（存在的块绝不覆盖）；
+//   - 每块写入前校验明文 `OrigSHA256`、重算密文 `EncSHA256/EncMD5/EncSize`（不符即拒绝）；
+//   - `dryRun=true` 只报告计划（missing/dry_run），不备份、不写。
+func (s *SecretdataFS) RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (RepairReport, error) {
+	rep := RepairReport{Rel: rel, SourcePath: sourcePath, DryRun: dryRun}
+	rel = strings.TrimPrefix(rel, "/")
+	rep.Rel = rel
+	m, container, mtime, cid, salt, merr := s.repairContext(ctx, rel)
+	if merr != nil {
+		return rep, merr
+	}
+	rep.Container = container
+	missingIdx, merr := s.missingChunkIdx(ctx, container, m)
+	if merr != nil {
+		return rep, merr
+	}
+	for _, i := range missingIdx {
+		rep.Missing = append(rep.Missing, m.Chunks[i].Index)
+	}
+	if len(missingIdx) == 0 || dryRun {
+		return rep, nil
+	}
+	if sourcePath == "" {
+		return rep, fmt.Errorf("secretdata: 修复分块失败（未提供源文件路径）: %s", rel)
+	}
+	src, oerr := openRepairSource(sourcePath, m.Original.Size)
+	if oerr != nil {
+		return rep, oerr
+	}
+	defer func() { _ = src.Close() }()
+	// **先备份**（meta blob + 计划 + 容器列举）；失败 ⇒ 中止，不做任何写入。
+	rep.BackupDir, merr = s.backupEntryForRepair(ctx, rel, container, m, backupDir)
+	if merr != nil {
+		return rep, fmt.Errorf("secretdata: 修复分块失败（备份失败，已中止以免原始数据丢失）: %w", merr)
+	}
+	readPlain := func(off, size int64) ([]byte, error) {
+		buf := make([]byte, size)
+		if _, rerr := src.ReadAt(buf, off); rerr != nil {
+			return nil, fmt.Errorf("读取源区间 [%d,+%d) 失败: %w", off, size, rerr)
+		}
+		return buf, nil
+	}
+	rep.Repaired, merr = s.repairMissingIdx(ctx, rel, container, mtime, m.AlgoVersion, cid, salt, m, missingIdx, readPlain)
+	if merr != nil {
+		return rep, merr
+	}
+	remaining, rerr := s.missingChunkIdx(ctx, container, m)
+	if rerr != nil {
+		return rep, rerr
+	}
+	for _, i := range remaining {
+		rep.StillMissing = append(rep.StillMissing, m.Chunks[i].Index)
+	}
+	return rep, nil
+}
+
+// repairManifest 是备份清单（**只含事实与摘要**，绝不含明文）。
+type repairManifest struct {
+	Rel         string                `json:"rel"`
+	Container   string                `json:"container"`
+	MetaName    string                `json:"meta_name"`
+	Size        int64                 `json:"size"`
+	CID         string                `json:"cid"`
+	Salt        string                `json:"salt"`
+	Missing     []int                 `json:"missing"`
+	Chunks      []shardseal.ChunkInfo `json:"chunks"`
+	BlobsOnDisk []blobFact            `json:"blobs_on_disk"`
+	BackedAt    string                `json:"backed_at"`
+}
+
+// blobFact 是备份时刻容器里的一个条目（名字 + 大小），用于事后核对「修复前后差异」。
+type blobFact struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// backupEntryForRepair 在**任何写入之前**备份该文件的恢复要素。
+//
+// 内容：`meta.blob.bak`（**加密 meta 原样**，可直接覆盖回去）+ `manifest.json`（分块计划、
+// 当前容器条目清单、缺失块序号）。返回备份目录。
+func (s *SecretdataFS) backupEntryForRepair(ctx context.Context, rel, container string, m *shardseal.Meta, backupRoot string) (string, error) {
+	if backupRoot == "" {
+		return "", fmt.Errorf("备份目录为空（拒绝在无备份的情况下修复）")
+	}
+	dir := filepath.Join(backupRoot, sanitizeBackupName(rel)+"-"+time.Now().Format("20060102-150405"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	entries, lerr := s.listInner(ctx, container)
+	if lerr != nil {
+		return "", fmt.Errorf("备份时列容器失败: %w", lerr)
+	}
+	facts := make([]blobFact, 0, len(entries))
+	metaName := ""
+	s.mu.RLock()
+	if e, ok := s.index[rel]; ok {
+		metaName = e.metaName
+	}
+	s.mu.RUnlock()
+	for _, en := range entries {
+		if en.IsDir {
+			continue
+		}
+		facts = append(facts, blobFact{Name: en.Name, Size: en.Size})
+	}
+	if metaName != "" {
+		if berr := s.backupMetaBlob(ctx, container, metaName, dir); berr != nil {
+			return "", berr
+		}
+	}
+	mf := repairManifest{
+		Rel: rel, Container: container, MetaName: metaName,
+		Size: m.Original.Size, CID: m.Original.SHA256, Salt: m.Salt,
+		Chunks: m.Chunks, BlobsOnDisk: facts,
+		BackedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	blob, jerr := json.MarshalIndent(mf, "", "  ")
+	if jerr != nil {
+		return "", jerr
+	}
+	if werr := os.WriteFile(filepath.Join(dir, "manifest.json"), blob, 0o600); werr != nil {
+		return "", werr
+	}
+	slog.Info("secretdata: 修复前备份完成（meta blob + 清单）", "rel", rel, "dir", dir,
+		"blobs", len(facts))
+	return dir, nil
+}
+
+// sanitizeBackupName 把 rel 编码成安全目录名（保留可读性，去掉路径分隔）。
+func sanitizeBackupName(rel string) string {
+	r := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "..", "_")
+	out := r.Replace(rel)
+	if len(out) > 120 {
+		out = out[:120]
+	}
+	return out
+}
+
+// openRepairSource 打开源文件并校验大小（不符即拒绝：防止用错文件修复）。
+func openRepairSource(sourcePath string, wantSize int64) (*os.File, error) {
+	if sourcePath == "" {
+		return nil, fmt.Errorf("secretdata: 修复分块失败（未提供源文件路径）")
+	}
+	f, err := os.Open(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("secretdata: 修复分块失败（打开源文件）: %w", err)
+	}
+	if st, serr := f.Stat(); serr == nil && wantSize > 0 && st.Size() != wantSize {
+		_ = f.Close()
+		return nil, fmt.Errorf("secretdata: 修复分块失败（源文件大小不符）: got %d want %d（拒绝用错文件修复）",
+			st.Size(), wantSize)
+	}
+	return f, nil
+}
+
+// backupMetaBlob 把该文件的**加密 meta blob 原样**备份到 dir（可直接覆盖回滚）。
+func (s *SecretdataFS) backupMetaBlob(ctx context.Context, container, metaName, dir string) error {
+	rc, oerr := s.inner.OpenRead(ctx, path.Join(container, metaName))
+	if oerr != nil {
+		return fmt.Errorf("备份 meta blob 失败: %w", oerr)
+	}
+	buf, rerr := io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr != nil {
+		return fmt.Errorf("读 meta blob 失败: %w", rerr)
+	}
+	if werr := os.WriteFile(filepath.Join(dir, "meta.blob.bak"), buf, 0o600); werr != nil {
+		return werr
+	}
+	return nil
+}
+
+// repairMissingIdx 逐块修复（拆出以控认知复杂度）。
+func (s *SecretdataFS) repairMissingIdx(ctx context.Context, rel, container string, mtime int64,
+	v shardseal.AlgoVersion, cid, salt []byte, m *shardseal.Meta, idxs []int,
+	readPlain func(offset, size int64) ([]byte, error)) ([]int, error) {
+	repaired := make([]int, 0, len(idxs))
+	for _, idx := range idxs {
+		if err := ctx.Err(); err != nil {
+			return repaired, err
+		}
+		ci := m.Chunks[idx]
+		if rerr := s.repairOneChunk(ctx, rel, container, mtime, v, cid, salt, ci, readPlain); rerr != nil {
+			return repaired, rerr
+		}
+		repaired = append(repaired, ci.Index)
+	}
+	return repaired, nil
+}

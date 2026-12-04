@@ -337,3 +337,5 @@ localMux	GET /api/issues/stats	tunnel	pkg/server/issues_api.go
 localMux	GET /api/issues/detail	tunnel	pkg/server/issues_api.go
 localMux	POST /api/issues/resolve	tunnel	pkg/server/issues_api.go
 localMux	POST /api/issues/scan	tunnel	pkg/server/issues_api.go
+localMux	POST /api/volumes/{name}/repair-chunks	tunnel	pkg/server/routes_files.go
+srvMux	POST /api/volumes/{name}/repair-chunks	user	pkg/server/routes_files.go

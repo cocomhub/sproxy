@@ -43,6 +43,30 @@ type Presigner interface {
 	PresignedURL(ctx context.Context, relPath, method string, expires int64) (string, error)
 }
 
+// ChunkRepairer 是可选**后端**能力：只修复**缺失的数据分块**（从本机源文件读该块区间，
+// 重算同名同字节密文后只上传这些块）。
+//
+// 为什么放在后端级（而非 FS 级可选能力）：修复需要 secretdata 的**内容层派生**
+// （CID/salt/blocklet 计划），而 FS 链上的透明装饰器改的是键空间/缓存语义 ⇒ 经后端句柄断言
+// 最直接（先例：MetaPrewarmer / Presigner / URLResolver）。不支持的后端由 API 回 501。
+type ChunkRepairer interface {
+	// RepairChunksFromLocalSource 只修复 rel 缺失的分块：**先备份**（meta blob + 分块计划 +
+	// 容器清单）再写；dryRun 只报告计划。源文件只读，绝不修改。
+	RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (ChunkRepairReport, error)
+}
+
+// ChunkRepairReport 是「只修复缺失分块」的结果（API 直接序列化）。
+type ChunkRepairReport struct {
+	Rel          string `json:"rel"`
+	Container    string `json:"container"`
+	SourcePath   string `json:"source_path"`
+	BackupDir    string `json:"backup_dir,omitempty"`
+	Missing      []int  `json:"missing"`
+	Repaired     []int  `json:"repaired"`
+	StillMissing []int  `json:"still_missing"`
+	DryRun       bool   `json:"dry_run"`
+}
+
 // URLResolver 是可选能力接口：后端支持用 URL 寻址内容（scheme://卷/路径）。
 // 与 Presigner/VolumeStatsProvider 同模式——registry 通用层**不提及任何具体后端
 // 类型**（secrets/secretdata/pikpak/s3 是各自后端的实现者，本接口仅定义能力）。

@@ -284,3 +284,51 @@ func (c *FileClient) RefreshVolume(ctx context.Context, volName string) error {
 	}
 	return nil
 }
+
+// ChunkRepairRequest 是「只修复缺失分块」的请求（POST /api/volumes/{name}/repair-chunks）。
+type ChunkRepairRequest struct {
+	// Path 是卷内 rel（`jav/...` 或 `<owner>/user/...` 均可，服务端归一）。
+	Path string `json:"path"`
+	// Source 是本机源文件路径（**只读**：只取缺失块的区间）。
+	Source string `json:"source"`
+	// BackupDir 是修复前的备份根目录（非 dry-run 时**必填**，否则服务端 400）。
+	BackupDir string `json:"backup_dir,omitempty"`
+	DryRun    bool   `json:"dry_run"`
+}
+
+// ChunkRepairReport 是修复结果（逐块序号）。
+type ChunkRepairReport struct {
+	Rel          string `json:"rel"`
+	Container    string `json:"container"`
+	SourcePath   string `json:"source_path"`
+	BackupDir    string `json:"backup_dir,omitempty"`
+	Missing      []int  `json:"missing"`
+	Repaired     []int  `json:"repaired"`
+	StillMissing []int  `json:"still_missing"`
+	DryRun       bool   `json:"dry_run"`
+}
+
+// RepairChunks 只修复缺失的数据分块（读源文件对应区间 → 重算同名密文 → 只上传这些块）。
+//
+// 服务端语义：**先备份**（meta blob + 分块计划 + 容器清单）再写；无 backup_dir 且非 dry-run
+// ⇒ 400；卷不支持该能力 ⇒ 501。
+func (c *FileClient) RepairChunks(ctx context.Context, volName string, req ChunkRepairRequest) (ChunkRepairReport, error) {
+	var out struct {
+		Success bool              `json:"success"`
+		Message string            `json:"message"`
+		Error   string            `json:"error"`
+		Report  ChunkRepairReport `json:"report"`
+	}
+	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/repair-chunks"
+	if err := c.doJSON(ctx, "POST", apiPath, req, &out); err != nil {
+		return ChunkRepairReport{}, fmt.Errorf("修复分块失败: %w", err)
+	}
+	if !out.Success {
+		msg := out.Message
+		if out.Error != "" {
+			msg = msg + ": " + out.Error
+		}
+		return ChunkRepairReport{}, fmt.Errorf("修复分块失败: %s", msg)
+	}
+	return out.Report, nil
+}

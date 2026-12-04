@@ -291,6 +291,23 @@ BuildAt: 2026-06-01T12:00:00Z
 | `X-File-Checksum` | SHA-256 hex（目录不返回） |
 | `X-File-IsDir` | `true` 仅当目标为目录 |
 
+### POST /api/volumes/{name}/repair-chunks
+
+**只修复缺失的数据分块**（不重传整文件；`meta` 不改）。请求体：
+
+```json
+{"path":"jav/a/x.mp4","source":"/path/to/original.mp4","backup_dir":"/backup","dry_run":false}
+```
+
+- `path`：卷内 rel（`jav/...` 或 `<owner>/user/...`，服务端按调用者 owner 归一）；
+- `source`：**本机源文件**（只读；大小须与 meta 一致，否则拒绝）；
+- `backup_dir`：**非 dry-run 时必填**——服务端先备份该文件的 `meta.blob.bak`（加密 meta 原样）
+  + `manifest.json`（CID/salt/分块计划/容器清单），**备份失败即中止**；
+- `dry_run=true`：只报告 `missing`，不备份不写。
+
+响应：`{success:true, report:{rel,container,missing,repaired,still_missing,backup_dir,dry_run}}`。
+卷不支持该能力 ⇒ **501**（不支持，非无异常）。CLI：`sclient volume repair-chunks <卷>:<路径> --source <本机源> [--backup-dir <dir> --dry-run=false]`。
+
 ### GET /api/volumes/{name}/meta-audit
 
 **只读**审计元数据层（跑 GC 清理墓碑前确认健康）。异步任务，状态码语义与 `/orphans` 一致：

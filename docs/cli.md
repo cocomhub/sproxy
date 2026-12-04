@@ -1187,6 +1187,27 @@ sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
 - `volume delete` 删除用户卷：被**活跃同步任务引用**时服务端返回 409（需先取消任务）
 - 用户卷寻址：同步任务 `remote.volume` 填用户卷名，任务 owner 必须匹配卷 owner（跨用户 404 防枚举）
 
+#### 只修缺失分块（`volume repair-chunks`）
+
+文件缺 **1 个数据分块**时（读取在该区间失败），不必整文件重传：收敛档（AlgoV2GCM）下每块的
+密文与名字都由 `(卷密钥, 整文件 CID, 块序号)` 确定性派生 ⇒ 拿到**该块明文**即可重算出**同名同字节**
+密文，只上传这一块（meta 不改）。
+
+```bash
+# 1) 计划（默认 dry-run，只报告缺哪些块）
+sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4
+
+# 2) 写（必须给备份目录；服务端先备份再写，备份失败即中止）
+sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   --backup-dir ~/sproxy-local/repair-backup --dry-run=false
+```
+
+**安全约束**：
+- 修复前**先备份**该文件的 `meta.blob.bak`（加密 meta 原样）+ `manifest.json`（CID/salt/分块计划/容器清单）
+  到 `<backup-dir>/<rel>-<时间戳>/`；**备份失败即中止**（绝不无备份动数据）；
+- `--source` 只读，大小必须与 meta 一致（防用错文件）；
+- 每块写入前校验明文 `OrigSHA256`、重算密文 `EncSHA256/EncMD5/EncSize`，不符即拒绝；
+- 只上传**缺失**块（已存在的块绝不覆盖）；返回 `repaired` / `still_missing`。
+
 #### 重复容器的一次性收敛（服务端 `normalize_names`）
 
 `secretdata` 卷在 **2026-11-06 之前**用**随机**容器名 ⇒ 同一逻辑目录被创建两次（并发/重试/崩溃后
