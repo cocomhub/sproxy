@@ -46,7 +46,15 @@ func volumeFromUserVolume(uv server.UserVolume) volume.Volume {
 // （`enclosure.SourceFS` 取源特权视图）。原实现依赖 ScanRestore 的 (owner,name) 序，源卷名序在
 // 封装卷之后时装配早失败。故按依赖分轮：每轮只恢复「源卷已就绪」的卷，无进展轮对剩余卷逐卷
 // 落旧行为（单卷跳过 + 告警，避免死循环）。
-func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger) error {
+// restoreObserver 是可选的「装配状态」观察者（nil 字段安全）：装配层用它把每个用户卷的
+// 成功/失败原因同步给 API（`GET /api/volumes/user` 的 state/reason），避免「记录存在但不可用」
+// 只在启动日志里出现（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
+type restoreObserver struct {
+	failed func(name, reason string)
+	ok     func(name string)
+}
+
+func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, obs ...restoreObserver) error {
 	if set == nil || store == nil {
 		return nil // 防御：未装配卷集合/用户卷 store 时不恢复
 	}
@@ -58,10 +66,11 @@ func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *s
 	// 只在**创建/恢复时注入**；**旧 store 文件无 acl 字段** ⇒ 读回零值 ACL（Mode=="" =
 	// 默认开放）⇒ 该卷对**任意 owner** 可枚举/可写，而此前**无任何提示**（静默 ✗）。
 	warnOpenACLUserVolumes(uvs, log)
+	onFailed, onOK := bindRestoreObserver(obs)
 	pending := uvs
 	for {
 		var next []server.UserVolume
-		progress := restoreReadyRound(set, store, log, pending, &next)
+		progress := restoreReadyRound(set, store, log, pending, &next, onFailed, onOK)
 		if len(next) == 0 {
 			return nil
 		}
@@ -69,7 +78,7 @@ func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *s
 			// 无进展：剩余卷源卷不可恢复（被跳过/缺失）→ 逐个落位（单卷失败即告警跳过），
 			// 避免死循环（兼容旧行为，装配容忍单盘坏）。
 			for _, uv := range next {
-				restoreOneUserVolume(set, store, log, uv)
+				restoreOneUserVolume(set, store, log, uv, onFailed, onOK)
 			}
 			return nil
 		}
@@ -79,7 +88,7 @@ func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *s
 
 // restoreReadyRound 处理一轮依赖恢复：把「源卷已就绪」的卷恢复进 set，源卷未就绪（嵌套依赖）
 // 的卷放入 next 待下轮。返回本轮是否有进展（任一卷被处理）。
-func restoreReadyRound(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, pending []server.UserVolume, next *[]server.UserVolume) bool {
+func restoreReadyRound(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, pending []server.UserVolume, next *[]server.UserVolume, markFailed func(name, reason string), markOK func(name string)) bool {
 	progress := false
 	for _, uv := range pending {
 		base, _, nested := splitNestedUVTarget(uv)
@@ -87,7 +96,7 @@ func restoreReadyRound(set *registry.Set, store *server.UserVolumeStore, log *sl
 			*next = append(*next, uv) // 源卷未就绪 → 暂缓本轮（依赖后置）。
 			continue
 		}
-		restoreOneUserVolume(set, store, log, uv)
+		restoreOneUserVolume(set, store, log, uv, markFailed, markOK)
 		progress = true
 	}
 	return progress
@@ -133,7 +142,7 @@ func setVolumeReady(set *registry.Set, base string) bool {
 // 翻译与建卷路径共用 `serverenclosure.TranslateNestedVolume`（单一实现）；持久化仍是原形态
 // （store 字节零变化：同一份 store 在迁移前后都能恢复）。返回是否恢复成功（false = 单卷跳过，
 // 不阻塞其余卷）。
-func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, uv server.UserVolume) bool {
+func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, uv server.UserVolume, markFailed func(name, reason string), markOK func(name string)) bool {
 	// 存量记录显式拒绝（决策④，2026-10-15）：`type: enclosure` 自 f97e9346a 起不是可写卷类型，
 	// 且**历史实现也从不持久化该 type**（翻译层只在内存改写 Type，store 恒存用户面原形态
 	// `wrapper 类型 + extra.target`；建卷 API 对该 type 在落盘前即失败）。故正常 store 不会出现
@@ -152,6 +161,7 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 	if _, exists := set.ByName(uv.Name); exists {
 		log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
 			"volume", uv.Name, "owner", uv.Owner)
+		markOK(uv.Name) // 配置已注册 ⇒ 对用户而言可用
 		return true
 	}
 	v := volumeFromUserVolume(uv)
@@ -162,14 +172,17 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 		// 内包 CapacityFS），与本进程内建卷路径同源 ⇒ 重启前后额度口径一致。
 		if err := serverenclosure.AttachEnclosureVolume(ctx, set, log, store.Root(), tv); err != nil {
 			log.Warn("用户卷恢复跳过（封装卷装配失败）", "volume", uv.Name, "owner", uv.Owner, "error", err)
+			markFailed(uv.Name, "封装卷装配失败："+err.Error())
 			return false
 		}
 		log.Info("用户卷已恢复", "volume", uv.Name, "owner", uv.Owner, "type", uv.Type, "capacity", uv.Capacity, "enclosure", true)
+		markOK(uv.Name)
 		return true
 	}
 	be, bErr := registry.NewBackend(ctx, v)
 	if bErr != nil {
 		log.Warn("用户卷恢复跳过（后端构造失败）", "volume", uv.Name, "owner", uv.Owner, "error", bErr)
+		markFailed(uv.Name, "后端构造失败："+bErr.Error())
 		return false
 	}
 	// C2 卷级计数：包 CapacityFS。计数器是**唯一实现**（分片日志账本，建在**原始**卷 FS 上
@@ -192,9 +205,11 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 	if aErr := set.AddExternalVolume(v, be); aErr != nil {
 		log.Warn("用户卷恢复跳过（注册失败）", "volume", uv.Name, "owner", uv.Owner, "error", aErr)
 		_ = be.Close()
+		markFailed(uv.Name, "注册失败："+aErr.Error())
 		return false
 	}
 	log.Info("用户卷已恢复", "volume", uv.Name, "owner", uv.Owner, "type", uv.Type, "capacity", uv.Capacity, "enclosure", false)
+	markOK(uv.Name)
 	return true
 }
 
@@ -203,4 +218,24 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 func splitNestedUVTarget(uv server.UserVolume) (base, subdir string, ok bool) {
 	target, _ := uv.Extra["target"].(string)
 	return serverenclosure.ParseNestedTarget(target)
+}
+
+// bindRestoreObserver 把（可选的）观察者解包成 nil-safe 回调（拆出来以控制认知复杂度）。
+func bindRestoreObserver(obs []restoreObserver) (failed func(name, reason string), ok func(name string)) {
+	var rawFailed func(name, reason string)
+	var rawOK func(name string)
+	if len(obs) > 0 {
+		rawFailed, rawOK = obs[0].failed, obs[0].ok
+	}
+	failed = func(name, reason string) {
+		if rawFailed != nil {
+			rawFailed(name, reason)
+		}
+	}
+	ok = func(name string) {
+		if rawOK != nil {
+			rawOK(name)
+		}
+	}
+	return failed, ok
 }

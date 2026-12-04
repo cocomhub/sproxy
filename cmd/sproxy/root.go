@@ -1815,7 +1815,8 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
 	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
 	h.SetUserVolumeStore(uvStore)
-	if rErr := restoreUserVolumes(h.Volumes(), uvStore, logger.With("component", "user_volumes")); rErr != nil {
+	if rErr := restoreUserVolumes(h.Volumes(), uvStore, logger.With("component", "user_volumes"),
+		restoreObserver{failed: h.MarkUserVolumeDisabled, ok: h.ClearUserVolumeDisabled}); rErr != nil {
 		logger.Warn("用户卷恢复扫描失败（用户卷功能降级为不可用）", "error", rErr)
 	}
 	return uvStore

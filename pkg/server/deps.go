@@ -283,6 +283,9 @@ type volumeDeps struct {
 	// cache_pools / 旧装配路径）。装配期在 assembleVolumes 之前安装 decorator；Close 时
 	// 停止 worker、关闭池并清除装饰器（见 volume_cache_wiring.go）。
 	cacheWiring *cacheWiring
+	// userVolumeStatus 是用户卷的**运行时**装配状态（失败原因），见 user_volume_status.go。
+	// 不落盘：重启由恢复流程重新计算。
+	userVolumeStatus userVolumeStatus
 }
 
 // cloudDeps 是云下载域（任务管理器/URL 解析）域依赖。
