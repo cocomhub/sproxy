@@ -452,6 +452,18 @@ func (s *Service) TagFiles(owner string, rels, tags []string) error {
 	return s.applyTagsToStoreAndIndex(owner, tnt, keys, normTags)
 }
 
+// tagSaveHTTPError 把「标签写入失败」映射为 HTTP 错误（**唯一实现**，纯函数便于单测）。
+//
+// 并发语义（2026-12-04）：打标与 rename/delete 并发时条目可能已被移走 ⇒ 这是客户端可见的
+// 「文件不存在」（404），不是服务器内部错误（500）。判据用标准哨兵 `fs.ErrNotExist`
+// （`syncpkg.IsNotExist`），不新增私有哨兵。
+func tagSaveHTTPError(err error) *HTTPError {
+	if syncpkg.IsNotExist(err) {
+		return &HTTPError{Status: http.StatusNotFound, Message: errMsgTagsFileNotFound}
+	}
+	return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
+}
+
 // validateTagRels 校验 + 规范化打标文件列表（路径校验 + UserRel + 存在性检查），
 // 整批拒绝：任一非法/不存在 → 整体失败，不部分成功。存在性经卷定位（locateForRead
 // 语义：owner 视图内任意卷命中即存在）。返回相对 user 桶的 key 列表。
@@ -488,13 +500,7 @@ func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, ke
 			// **不得丢弃真实原因**（2026-12-03 真机教训：只回「标签保存失败」导致无法定位，
 			// 实际是 `UpdateMetaExtra 文件不存在` 来自卷内路径口径错误）。
 			s.rt.logger().Error("标签保存失败", "rel", key, "error", err.Error())
-			// **并发语义**（2026-12-04）：打标与 rename/delete 并发时条目可能已被移走
-			// ⇒ 这是客户端可见的「文件不存在」（404），不是服务器内部错误（500）。
-			// 判据用标准哨兵 `fs.ErrNotExist`（`syncpkg.IsNotExist`），不新增私有哨兵。
-			if syncpkg.IsNotExist(err) {
-				return &HTTPError{Status: http.StatusNotFound, Message: errMsgTagsFileNotFound}
-			}
-			return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
+			return tagSaveHTTPError(err)
 		}
 	}
 	if s.index != nil {
