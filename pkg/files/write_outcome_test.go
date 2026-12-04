@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,37 @@ func TestUpload_ExplicitVolume_VersionedOverwriteReplaces(t *testing.T) {
 	}
 	if got := uploadOutcome(t, rr); got != UploadOutcomeReplaced {
 		t.Fatalf("显式卷版本化覆盖 outcome=%q want %q", got, UploadOutcomeReplaced)
+	}
+}
+
+// TestMkdir_OutcomeDistinguishesCreatedFromExisting `MkdirAll` 幂等 ⇒ 必须区分「真建了」与
+// 「本来就有」，否则界面在用户复用一个已有目录名时声称「已创建」。
+func TestMkdir_OutcomeDistinguishesCreatedFromExisting(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableVolumes(t, "main")
+	env.enableWriteDefaults()
+
+	rr := env.post("alice", "/mkdir?dirname=mk1&volume=main")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("首次 mkdir 应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeCreated {
+		t.Fatalf("首次 mkdir outcome=%q want %q", got, UploadOutcomeCreated)
+	}
+	// 第二次同路径：MkdirAll 幂等 ⇒ unchanged，且文案不得声称「已创建」。
+	rr = env.post("alice", "/mkdir?dirname=mk1&volume=main")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("重复 mkdir 应 200（幂等）, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if got := uploadOutcome(t, rr); got != UploadOutcomeUnchanged {
+		t.Fatalf("重复 mkdir outcome=%q want %q", got, UploadOutcomeUnchanged)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析: %v", err)
+	}
+	if msg, _ := resp["message"].(string); strings.Contains(msg, "已创建") {
+		t.Fatalf("目录已存在时文案不得声称「已创建」: %q", msg)
 	}
 }

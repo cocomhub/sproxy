@@ -7024,6 +7024,54 @@ func TestV2Upload_ToastDistinguishesIdempotentResend(t *testing.T) {
 	waitToast("已存在，跳过")
 }
 
+// TestV2Mkdir_ToastDistinguishesExistingFolder 锁「新建目录」的成功语义在 UI 上可区分。
+//
+// 背景（2026-12-04）：`MkdirAll` 对已存在目录**静默成功**，服务端此前一律回「目录已创建」
+// ⇒ 用户复用一个已有目录名时，界面声称「创建了」而实际什么都没发生（与上传 outcome 同一类）。
+// 服务端新增 `outcome`（created/unchanged）后，视图必须按它给结论。
+func TestV2Mkdir_ToastDistinguishesExistingFolder(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-mkdir", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("文件页未就绪: %v", err)
+	}
+	mk := func() {
+		t.Helper()
+		if err := page.Locator("#v2-mkdir").Click(); err != nil {
+			t.Fatalf("打开新建目录: %v", err)
+		}
+		if err := page.Locator("#v2-dlg-input").Fill("dupfolder"); err != nil {
+			t.Fatalf("填写目录名: %v", err)
+		}
+		if err := page.Locator("[data-dlg=ok]").Click(); err != nil {
+			t.Fatalf("提交新建目录: %v", err)
+		}
+	}
+	waitToast := func(needle string) {
+		t.Helper()
+		if _, err := page.WaitForFunction(`(needle) => {
+			const box = document.getElementById('v2-toasts');
+			return !!box && box.textContent.indexOf(needle) !== -1;
+		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+			out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
+			t.Fatalf("等 toast %q 超时（当前：%v）: %v", needle, out, err)
+		}
+	}
+
+	mk()
+	waitToast("已创建目录")
+	// 同名再建：什么都没发生 ⇒ 必须说「目录已存在」，不得再声称「已创建」。
+	mk()
+	waitToast("目录已存在")
+}
+
 // TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth 锁控制台分区栏的三个承诺。
 //
 // 背景（2026-12-03 交互审计，用户要求）：

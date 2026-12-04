@@ -146,9 +146,15 @@
   }
 
   // ---------- 操作 ----------
+  /**
+   * run 执行一次写操作并提示结果。
+   *
+   * `okMsg` 可以是函数：`(body) => 文案`。用于「同一成功状态码、不同实际结果」的写面
+   * （如 mkdir 已存在 ⇒ 什么都没建），避免界面替服务端编造结论。
+   */
   function run(promise, okMsg) {
-    return promise.then(function () {
-      toast('ok', okMsg);
+    return promise.then(function (body) {
+      toast('ok', typeof okMsg === 'function' ? okMsg(body) : okMsg);
       if (view()) { view().load(); }
     }).catch(function (err) {
       // 走统一映射（用户语言进正文，服务端原文进 title 而非正文）。
@@ -521,7 +527,11 @@
         var rel = relOf(name);
         // **必须带 volume**：否则目录落到默认卷，用户在选中的卷上「建完看不到」。
         run(api.json('POST', '/mkdir?dirname=' + enc(rel) + '&volume=' + enc(vol)),
-          '已创建目录 ' + name);
+          function (body) {
+            // 目录已存在（MkdirAll 幂等）⇒ 说真话：什么都没建。
+            if (body && body.outcome === 'unchanged') { return T('toast.dirExists') + name; }
+            return T('toast.dirCreated') + name;
+          });
       }
     });
   }

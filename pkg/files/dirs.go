@@ -114,7 +114,12 @@ func (s *Service) Mkdir(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
 		return
 	}
-	s.sendJSON(w, UploadResponse{Success: true, Message: fmt.Sprintf("目录已创建: %s", res.RemotePath)}, http.StatusOK)
+	// 文案按结果分支：MkdirAll 幂等 ⇒ 已存在时**不得**声称「已创建」（与上传 outcome 同一判据）。
+	msg := fmt.Sprintf("目录已创建: %s", res.RemotePath)
+	if res.Outcome == UploadOutcomeUnchanged {
+		msg = fmt.Sprintf("目录已存在: %s", res.RemotePath)
+	}
+	s.sendJSON(w, UploadResponse{Success: true, Message: msg, Outcome: res.Outcome}, http.StatusOK)
 }
 
 // Rmdir 删除指定目录（含所有内容）。?dirname=path&force=true
