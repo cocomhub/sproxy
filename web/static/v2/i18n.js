@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "装配失败": "assembly failed",
+    "不可用": "Unavailable",
     "（已禁用，未生效）": " (disabled, not active)",
     "只读：需要管理员才能创建/删除缓存池、清空缓存与查看条目内容。": "Read-only: admin required to create/delete pools, purge cache, and view entry contents.",
     "未被任何卷引用（可安全删除）": "Not referenced by any volume (safe to delete)",
