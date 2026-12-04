@@ -2036,6 +2036,9 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 - `summary.pruned_dirs` 是**本进程累计自动清理的空目录数**：条目一被删除（淘汰/失效/purge/
   用户删文件/staging 收尾），对应空父目录**当即**逐级删除（无需重启、无需手工清理）；
   该计数用于确认这个自动行为真的发生过；
+- `orphan_files` 是「盘上**多出来**的普通文件数」（`max(0, files-entries)`，不为负）；
+  `missing_files` 是「账本有条目但盘上没有文件」的数量（缓存被外部删除/盘部分损坏 ——
+  读会 miss 回源自愈，但需可见）；
 - `walk_errors > 0` ⇒ 统计不完整（有子树不可读），`files`/`dirs`/`empty_dirs` 都只是**下界**；
   `sclient cache doctor` 此时**不给干净/残留结论**，而是显式声明「统计不完整，勿作定论」。
 - **开销 O(盘上文件数)**：只供运维显式调用，不要接进周期巡检；重建中 ⇒ `409`。

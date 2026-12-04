@@ -730,8 +730,13 @@ func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
 	if resp.Summary.Files != 0 {
 		t.Fatalf("summary.files = %d，期望 0（夹具不落磁盘文件；锁文件不计入）", resp.Summary.Files)
 	}
-	if resp.Summary.OrphanFiles != -1 {
-		t.Fatalf("orphan_files = %d，期望 -1（状态库有 1 条、盘上 0 文件）", resp.Summary.OrphanFiles)
+	if resp.Summary.OrphanFiles != 0 {
+		t.Fatalf("orphan_files = %d，期望 0（盘上多出的文件数不得为负）", resp.Summary.OrphanFiles)
+	}
+	// “账本有、盘上无”由独立字段表达（旧实现用 orphan_files 的负值，CLI 文案因此变成
+	// “盘上比状态库多 -1 个”，与事实相反）。
+	if resp.Summary.MissingFiles != 1 {
+		t.Fatalf("missing_files = %d，期望 1（状态库有 1 条、盘上 0 文件）", resp.Summary.MissingFiles)
 	}
 	// 真实写盘一个条目后：文件数与条目数对齐、orphan 归零（这才是该端点的核心用途）。
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/b.bin"}

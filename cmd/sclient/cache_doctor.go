@@ -34,7 +34,9 @@ type cacheDoctorDisk struct {
 	PrunedDirs   int64 `json:"pruned_dirs"`
 	StagingFiles int   `json:"staging_files"`
 	OrphanFiles  int   `json:"orphan_files"`
-	WalkErrors   int   `json:"walk_errors"`
+	// MissingFiles 是「账本有条目但盘上没有文件」的数量（缓存被外部删除/盘部分损坏）。
+	MissingFiles int `json:"missing_files"`
+	WalkErrors   int `json:"walk_errors"`
 }
 
 // cacheDoctorResp 是 `/api/cache/pools/{name}/fs-stat` 的响应。
@@ -123,6 +125,10 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 	case s.Files == s.Entries:
 		out = append(out, fmt.Sprintf("结论：文件与条目一致；仍有 %d 个空目录 / %d 个 staging 残留"+
 			"（重启一次或等待下一轮重建会自动回收）", residualDirs, s.StagingFiles))
+	case s.MissingFiles > 0:
+		// 账本有条目、盘上没有文件（旧实现只说「多 -N 个」，文案与事实相反）。
+		out = append(out, fmt.Sprintf("结论：盘上比**账本少** %d 个文件（记录在、物理文件不在）；"+
+			"读取时会 miss 回源并自愈，持续出现请查盘（外部删除/盘部分损坏）", s.MissingFiles))
 	default:
 		out = append(out, fmt.Sprintf("结论：盘上比状态库多 %d 个普通文件（见下明细；"+
 			"**不要**据此自动删除，先结合 cache entries 与重建日志判断）", s.OrphanFiles))
@@ -138,9 +144,13 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 // appendDiskDetailLines 渲染每盘明细 + 不可读子目录告警（两条结论路径共用，避免重复实现）。
 func appendDiskDetailLines(out []string, disks []cacheDoctorDisk) []string {
 	for _, d := range disks {
-		out = append(out, fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
+		line := fmt.Sprintf("  disk#%d %s：文件 %d / 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
 			d.Index, orDash(d.Root), d.Files, d.Entries, d.Dirs,
-			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles))
+			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles)
+		if d.MissingFiles > 0 {
+			line += fmt.Sprintf(" / 缺失 %d", d.MissingFiles)
+		}
+		out = append(out, line)
 		if d.WalkErrors > 0 {
 			out = append(out, fmt.Sprintf("    警告：%d 个子目录不可读，统计不完整", d.WalkErrors))
 		}
