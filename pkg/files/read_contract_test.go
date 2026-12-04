@@ -21,6 +21,7 @@ package files
 // 旧装配路径（VolSet 未装配）复用同一套用例：`dirsEnv.svc.rt.volSet()` 为 nil 时即该路径。
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -405,5 +407,51 @@ func TestSealedRegionWrite_409Not500(t *testing.T) {
 	// ③ 未封印路径仍可建（防「一封全封」回归）。
 	if r2 := env.serve(env.svc.Mkdir, "alice", "POST", "/mkdir?dirname=normal&volume=main"); r2.Code != http.StatusOK {
 		t.Fatalf("未封印路径应 200，got %d: %s", r2.Code, r2.Body.String())
+	}
+}
+
+// TestTargetUnwritable_ClassifiedNotGeneric 钉住「目标不可写（权限/只读）」的错误分类。
+//
+// 背景（2026-12-04 部署实测）：把卷目录设为只读（Windows deny Write）后：
+//
+//	· upload → `500 保存文件失败`（原因丢失）
+//	· mkdir  → `500 创建目录失败`（原因丢失）
+//
+// 仍是 500（这是**服务端**存储配置问题，不是客户端做错），但必须点明「权限拒绝/只读」，
+// 否则运维无法区分「盘满」「盘坏」「权限」「只读」。
+//
+// 判据必须是**错误链**（`fs.ErrPermission` / `EACCES` / `EPERM` / `EROFS`），不是文案。
+func TestTargetUnwritable_ClassifiedNotGeneric(t *testing.T) {
+	t.Parallel()
+	// ① 判据：错误链（含包装）命中，其它错误不命中。
+	wrapped := fmt.Errorf("写入: %w", os.ErrPermission)
+	if !IsTargetUnwritable(wrapped) {
+		t.Fatalf("包装后的 ErrPermission 应判为「不可写」")
+	}
+	if !IsTargetUnwritable(fmt.Errorf("mkdir: %w", syscall.EROFS)) {
+		t.Fatalf("EROFS（只读文件系统）应判为「不可写」")
+	}
+	if IsTargetUnwritable(errors.New("permission denied")) {
+		t.Fatalf("纯文案**不应**被判为不可写（判定不绑文案）")
+	}
+	if IsTargetUnwritable(context.Canceled) {
+		t.Fatalf("取消不是「不可写」")
+	}
+
+	// ② 映射：写入路径与 mkdir 都必须给出明确文案（不得是 generic）。
+	werr := writeTargetError(testLogger(), t.Context(), "a.bin", false, wrapped)
+	whe, ok := werr.(*HTTPError)
+	if !ok {
+		t.Fatalf("writeTargetError 应返回 *HTTPError，got %T", werr)
+	}
+	if whe.Status != http.StatusInternalServerError {
+		t.Fatalf("服务端存储不可写应 500，got %d", whe.Status)
+	}
+	if !strings.Contains(whe.Message, "不可写") {
+		t.Fatalf("文案应点明「不可写」，got %q", whe.Message)
+	}
+	he2 := dirCreateHTTPError(wrapped)
+	if !strings.Contains(he2.Message, "不可写") {
+		t.Fatalf("mkdir 映射文案应点明「不可写」，got %q", he2.Message)
 	}
 }

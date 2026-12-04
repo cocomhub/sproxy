@@ -29,7 +29,9 @@ SPDX-License-Identifier: Apache-2.0
 | 接口不存在 | 404 / 501 | `该接口不存在` / `该功能未启用` | 版本旧或能力未装配；**不可重试**（见 §3） |
 | 名称/权限冲突 | 409 | `目标已存在` / `目标路径已被同名文件占用` | |
 | **封装卷封印区间** | **409** | `该路径由封装卷管理，禁止直接写入` | 语义性拒绝，**不是 500**；upload 与 mkdir 共用同一映射 |
-| 存储配额不足 | 507 | `存储配额不足` + 清理/扩容指引 | 整卷/owner 配额；**不可重试** |
+| 存储配额不足（owner） | 507 | `存储配额不足` + 清理/扩容指引 | owner 全局配额；**不可重试** |
+| **卷容量不足** | **507** | `卷 "<name>" 容量不足` | **点名卷**（与 owner 配额区分：处置不同）；不可重试 |
+| **目标不可写**（权限/只读） | **500** | `目标不可写（权限拒绝或只读文件系统）` | 服务端存储配置问题；**不可重试** |
 | 后端不可达 | 502 | `外部存储不可达（卷 <name> 连接失败或超时）` | 外部卷（webdav/s3/baidupcs…）连接失败/超时；**可重试**（链路恢复后会成功） |
 | 未装配 / 未启用 | 501 / 503 | `该功能未启用` / `该功能当前不可用` | |
 | 内部错误 | 500 | `服务端内部错误` + 原因摘要 | 只有真正的服务端故障 |
@@ -40,6 +42,7 @@ SPDX-License-Identifier: Apache-2.0
 | --- | --- |
 | 写路径错误 → HTTPError | `pkg/files/write_target_ops.go`（`writeTargetError`）、`pkg/files/dirs.go`（`dirCreateHTTPError`） |
 | 后端不可达判据 | `pkg/files.IsBackendUnreachable`（错误链：`*net.OpError` / `*net.DNSError` / `context.DeadlineExceeded`） |
+| 目标不可写判据 | `pkg/files.IsTargetUnwritable`（错误链：`fs.ErrPermission` / `EACCES` / `EPERM` / `EROFS`） |
 | 卷路由错误 | `pkg/server/volumes.go`（`checkVolumeUniqueness` / `reserveVolume`） |
 | 列表错误（含 5xx 带原因） | `pkg/files/read.go`（`writeListError`） |
 | 任务/组不存在 | 哨兵 `cloud.ErrTaskNotFound` / `ErrGroupNotFound` |
@@ -113,4 +116,5 @@ SPDX-License-Identifier: Apache-2.0
 | 后端不可达 200 空列表 / 500 / 404 | 建 url 指向 `127.0.0.1:1` 的 webdav 卷（#1625） |
 | 状态行样板体被当用户文案 | 默认配置部署逐分区扫（#1605） |
 | 封印区间写路径 500 | owner 限定封装卷 + 写 `sealed/…`（#1651） |
+| 卷容量与 owner 配额同文案；只读卷回 generic 500 | `vol_capacity: 1KiB` / Windows deny-Write 卷目录（#1658） |
 | 抽样读失败一律 404「文件不存在」 | `== ErrNotTextFile` 审计（#1654） |

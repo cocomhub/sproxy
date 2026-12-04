@@ -8,7 +8,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,5 +102,36 @@ func waitSpin(t *testing.T, timeout time.Duration, cond func() bool) {
 			t.Fatalf("等待超时（%s）：条件未成立（等待者未入队，用例无效）", timeout)
 		}
 		runtime.Gosched()
+	}
+}
+
+// TestReserveVolumePool_CapacityMessageNamesVolume 钉住「卷容量不足」的文案**点名卷**。
+//
+// 背景（2026-12-04 部署实测）：卷 `vol_capacity: 1KiB` 上传 2KB 回「存储配额不足」——
+// 与 owner 全局配额满同文案，用户不知道该清理该卷还是整个账号（处置完全不同）。
+//
+// 为什么必须测**调用点**：只断言常量格式的用例在「调用点回退成共享文案」时仍然绿（实测）。
+func TestReserveVolumePool_CapacityMessageNamesVolume(t *testing.T) {
+	t.Parallel()
+	vs := poolWaitSet(10)
+	h := &Handlers{volSet: vs, quotaWaitTimeout: 100 * time.Millisecond}
+
+	route := &volumeRoute{volumeName: "v1"}
+	err := h.reserveVolumePool(context.Background(), route, "v1", nil, "user/big.bin", 999)
+	if err == nil {
+		t.Fatal("超过卷容量应失败")
+	}
+	var re *routeError
+	if !errors.As(err, &re) {
+		t.Fatalf("应返回 *routeError，got %T", err)
+	}
+	if re.kind != routeErrVolFull {
+		t.Fatalf("kind = %v，want routeErrVolFull", re.kind)
+	}
+	if !strings.Contains(re.msg, "v1") {
+		t.Fatalf("卷容量不足文案应点名卷名，got %q", re.msg)
+	}
+	if re.msg == msgStorageQuotaExceeded {
+		t.Fatalf("卷容量不足不得与 owner 配额同文案（用户无法区分处置）")
 	}
 }

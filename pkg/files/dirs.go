@@ -31,6 +31,10 @@ func dirCreateHTTPError(derr error) *HTTPError {
 		// 写入封装卷占用的源区间返回 `500 创建目录失败` —— 用户/监控都会当成故障。
 		return &HTTPError{Status: http.StatusConflict,
 			Message: "该路径由封装卷管理，禁止直接写入"}
+	case IsTargetUnwritable(derr):
+		// 权限拒绝 / 只读文件系统：500（服务端存储配置），但点明原因类别。
+		return &HTTPError{Status: http.StatusInternalServerError,
+			Message: "目标不可写（权限拒绝或只读文件系统）"}
 	case errors.Is(derr, volume.ErrInvalidUserPath):
 		return &HTTPError{Status: http.StatusBadRequest,
 			Message: errMsgCreateDirFailed + ": " + derr.Error(), Reason: reasonPathInvalid}
