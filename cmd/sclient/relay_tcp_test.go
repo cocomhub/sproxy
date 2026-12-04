@@ -117,11 +117,17 @@ func assertRelayStreamEcho(t *testing.T, rt *hub.MeshRouteTable, target, echoAdd
 	defer tsrv.Close()
 
 	srvAddr := strings.TrimPrefix(tsrv.URL, "http://")
-	conn, err := net.Dial("tcp", srvAddr)
+	// **必须带超时**（2026-12-04 修 CI flake）：此前 `net.Dial` 与后续读写**都没有 deadline**，
+	// 一旦对端（QUIC 传输的 hub）在 CI 的低核/竞态环境下握手卡住，这里会**永久阻塞**，
+	// 只能等 `go test` 的 5 分钟硬超时（实测 `panic: test timed out after 5m0s`，卡在 4m59s）。
+	// 加 deadline 后：卡住会以明确的错误快速失败，不再拖垮整个 Test Sub-Modules job。
+	conn, err := net.DialTimeout("tcp", srvAddr, 10*time.Second)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("连接 relay 流端点失败: %v", err)
 	}
 	defer conn.Close()
+	// 整体 IO 上限（含 QUIC 握手 + 回显往返）：失败要快、原因要明确。
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	body, _ := json.Marshal(server.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
 	reqLine := fmt.Sprintf("POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", srvAddr, len(body))
@@ -218,4 +224,59 @@ func TestRelayStartCmd_TransportFlag_Quic(t *testing.T) {
 	if err := cmd2.RunE(cmd2, nil); err == nil {
 		t.Fatal("expected error for invalid transport value sctp")
 	}
+}
+
+// tryRelayStreamEcho 是 `assertRelayStreamEcho` 的**可重试**版本：返回错误而不是 Fatal，
+// 供"QUIC 握手偶发慢"的用例重试（见 relay_quic_test.go 的说明）。
+func tryRelayStreamEcho(rt *hub.MeshRouteTable, target, echoAddr string, payload []byte) error {
+	h := server.NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	tsrv := httptest.NewServer(h)
+	defer tsrv.Close()
+
+	srvAddr := strings.TrimPrefix(tsrv.URL, "http://")
+	conn, err := net.DialTimeout("tcp", srvAddr, 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("连接 relay 流端点: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+
+	body, _ := json.Marshal(server.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
+	reqLine := fmt.Sprintf("POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", srvAddr, len(body))
+	if _, werr := io.WriteString(conn, reqLine); werr != nil {
+		return werr
+	}
+	if _, werr := conn.Write(body); werr != nil {
+		return werr
+	}
+
+	br := bufio.NewReader(conn)
+	statusLine, rerr := br.ReadString('\n')
+	if rerr != nil {
+		return fmt.Errorf("读状态行: %w", rerr)
+	}
+	if !strings.Contains(statusLine, " 200 ") {
+		rest, _ := io.ReadAll(io.LimitReader(br, 4<<10))
+		return fmt.Errorf("hub 返回 %s%s", strings.TrimSpace(statusLine), rest)
+	}
+	for {
+		line, lerr := br.ReadString('\n')
+		if lerr != nil {
+			return lerr
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	if _, werr := conn.Write(payload); werr != nil {
+		return fmt.Errorf("写失败: %w", werr)
+	}
+	got := make([]byte, len(payload))
+	if _, rerr2 := io.ReadFull(conn, got); rerr2 != nil {
+		return fmt.Errorf("读失败: %w", rerr2)
+	}
+	if string(got) != string(payload) {
+		return fmt.Errorf("echo 不匹配: got %q want %q", got, payload)
+	}
+	return nil
 }
