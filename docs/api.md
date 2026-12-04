@@ -96,6 +96,9 @@ BuildAt: 2026-06-01T12:00:00Z
 
 上传单文件（multipart）。
 
+> 所有写端点的**成功语义（`outcome` / `removed` 等机器字段）汇总见
+> [success-contracts.md](./success-contracts.md)** —— 那里是唯一事实源，本节只列该端点细节。
+
 | 项 | 内容 |
 |---|---|
 | Content-Type | `multipart/form-data` |

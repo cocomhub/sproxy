@@ -29,6 +29,7 @@ import (
 var docDriftDocs = []string{
 	"docs/error-semantics.md",
 	"docs/concurrency-invariants.md",
+	"docs/success-contracts.md",
 }
 
 // docPathRefRe 匹配文档里以反引号包起来的源码路径。
@@ -95,6 +96,13 @@ func TestErrorSemanticsDoc_IndexedInReadme(t *testing.T) {
 	}
 }
 
+// docGateSkipDirs 是本门禁扫描时跳过的目录。
+//
+// **刻意不含 `web`**：权威文档会引用 `web/e2e` 里的真实浏览器用例
+// （`TestV2Upload_ToastDistinguishesIdempotentResend` 等），跳过 `web` 会把这些用例判成
+// 「不存在」。`web/static` 下没有 .go 文件，扫描它没有额外成本。
+var docGateSkipDirs = []string{".git", "build", "node_modules", "testdata", ".worktrees", "docs"}
+
 // declaredTests 返回全仓 `func TestXxx(` 的用例名集合。
 func declaredTests(t *testing.T) map[string]bool {
 	t.Helper()
@@ -111,7 +119,7 @@ func declaredTests(t *testing.T) map[string]bool {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			for _, skip := range errorTextDecisionSkipDirs {
+			for _, skip := range docGateSkipDirs {
 				if d.Name() == skip || rel == skip {
 					return filepath.SkipDir
 				}
