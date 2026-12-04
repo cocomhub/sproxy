@@ -64,6 +64,13 @@ SPDX-License-Identifier: Apache-2.0
 | `ratelimit` | 429 | 是 |
 | `error` | 500 / 502 及其它 | 是 |
 
+### 3.1 缓存 staging 目录的并发竞态（服务端内部，不改状态码）
+
+「删除条目即自动清理空目录」（#1604）会删掉**另一个写者刚创建、尚未落文件**的
+`.sproxy-staging/<dir>` ⇒ 并发写者会看到 `mkdirat …: Access is denied`（Windows）或 `ENOENT`（Unix）。
+处理：`createStagingWith` 重建目录 + **有界重试 3 次**（`pkg/volume/cache/pool_util.go`），
+不把内部竞态暴露给用户（仍保持 500 语义，正常路径只跑 1 次）。
+
 > 「有没有重试按钮」是 **kind 的函数**。给一个必然失败的重试按钮，等于鼓励用户撞同一堵墙。
 
 ## 4. 同步失败分类（后端）
@@ -94,6 +101,10 @@ SPDX-License-Identifier: Apache-2.0
 | `web/static/v2/error-impl-single.test.js` | 视图不得直连错误映射实现（必须走 `window.v2err` 别名）；**别名兜底不得伪造 `retryable`** |
 | `web/static/v2/error-status.test.js` | 状态码 → kind/文案映射（404⇒unsupported、507⇒quota、502⇒error 等） |
 | `internal/archcheck/ignored_error_gate_test.go`（R68） | `_ = os.WriteFile/Rename/Sync()` 必须写明理由（数据落盘相关） |
+
+本文自身受 **R74**（`internal/archcheck/error_semantics_doc_gate_test.go`）守护：
+文中反引号引用的代码路径必须存在、引用的用例名必须能在全仓找到 `func Test…(` 声明、本文必须在
+`docs/README.md` 索引里 —— 改文件名/拆文件/用例改名忘了同步文档会直接红灯。
 
 两个门禁都带**合成样本自测**（`TestErrorTextDecisionGate_SelfTest` / `TestSentinelCompareGate_SelfTest`）——
 扫描型门禁自己坏了（正则写错、被注入不可见字符）不会有任何信号，自测是唯一兜底。
