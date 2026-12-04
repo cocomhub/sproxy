@@ -12,7 +12,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"sync"
 	"testing"
 
@@ -253,5 +255,28 @@ func TestUpdateMetaExtra_ConcurrentNoLostUpdate(t *testing.T) {
 		if _, ok := fm.Extra[key]; !ok {
 			t.Fatalf("并发更新不得丢键: 缺 %s（现有 %v）", key, fm.Extra)
 		}
+	}
+}
+
+// TestUpdateMetaExtra_AbsentIsNotExist 打标与 rename/delete 并发：条目已不存在时
+// 必须返回满足 `fs.ErrNotExist` 的错误 ⇒ 上层映射 404（而非 500「标签保存失败」）。
+func TestUpdateMetaExtra_AbsentIsNotExist(t *testing.T) {
+	t.Parallel()
+	inner := mkLocalFS(t, "backing-absent")
+	fsVC, err := NewFS(inner, Options{
+		Secret:    []byte("test-secret-key-222"),
+		Algorithm: testAlgo,
+		Block:     shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
+		TempDir:   t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	uErr := fsVC.UpdateMetaExtra(context.Background(), "nope.bin", map[string]any{"k": "v"})
+	if uErr == nil {
+		t.Fatal("不存在的文件应报错")
+	}
+	if !errors.Is(uErr, fs.ErrNotExist) {
+		t.Fatalf("错误必须满足 fs.ErrNotExist（上层才能映射 404）, got %v", uErr)
 	}
 }

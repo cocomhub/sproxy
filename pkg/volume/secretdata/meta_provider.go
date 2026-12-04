@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path"
 	"strings"
@@ -258,7 +259,10 @@ func (s *SecretdataFS) updateMetaExtraOnce(ctx context.Context, rel string, extr
 	e, ok := s.index[key]
 	s.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("secretdata: UpdateMetaExtra 文件不存在: %s", rel)
+		// **标准哨兵**（2026-12-04）：打标与 rename/delete 并发时条目可能已被移走 ⇒ 调用方
+		// 需要据此返回 404（而不是 500「标签保存失败」）。`fs.ErrNotExist` 是跨层通用判据
+		// （`pkg/sync.IsNotExist`），避免为「不存在」再造一个项目私有哨兵。
+		return fmt.Errorf("secretdata: UpdateMetaExtra 文件不存在: %s: %w", rel, fs.ErrNotExist)
 	}
 	// P5（2026-11-12）：meta 常态为 nil（P1 按需加载）⇒ 必须**锁外** ensure；
 	// 旧写法在持锁时判 `e.meta == nil` 会直接把**存在的文件**报成「不存在」（功能失效）。
