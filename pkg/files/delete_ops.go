@@ -64,7 +64,16 @@ type DeleteFileResult struct {
 	Message string
 	// Idempotent 表示「文件不存在、按幂等成功返回」（仅 AllowMissing=true 时可能为 true）。
 	Idempotent bool
+	// Outcome 是机器可判定的删除结果：`deleted`（真的删了）/ `absent`（本来就不存在）。
+	// 与 Idempotent 同源（后者保留给既有调用方），供 UI/CLI 不解析中文即可给出结论。
+	Outcome string
 }
+
+// 删除结果语义（机器可判定）。
+const (
+	DeleteOutcomeDeleted = "deleted"
+	DeleteOutcomeAbsent  = "absent"
+)
 
 // DeleteFile 删除单个文件（含 checksum 门禁、文件级互斥、跨卷定位、配额/卷池/台账释放）。
 //
@@ -214,7 +223,8 @@ func (s *Service) renameToDeleteQuarantine(ctx context.Context, root *storage.Ro
 func (s *Service) idempotentMissingDelete(ctx context.Context, remotePath string) (DeleteFileResult, error) {
 	s.rt.logger().WarnContext(ctx, "删除：文件不存在（幂等删除）", "file_name", remotePath)
 	s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultSuccess, "文件不存在（幂等删除）")
-	return DeleteFileResult{RemotePath: remotePath, Message: "文件不存在（幂等删除）", Idempotent: true}, nil
+	return DeleteFileResult{RemotePath: remotePath, Message: "文件不存在（幂等删除）", Idempotent: true,
+		Outcome: DeleteOutcomeAbsent}, nil
 }
 
 // locateDeleteTarget 跨卷定位删除目标（任务 5）：locateForRead 命中 → 用该卷租户根；
@@ -258,7 +268,7 @@ func (s *Service) deleteExternalVolume(ctx context.Context, owner, rel, remotePa
 			continue
 		}
 		s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultSuccess, "外部卷硬删 volume="+name)
-		return true, DeleteFileResult{RemotePath: remotePath,
+		return true, DeleteFileResult{RemotePath: remotePath, Outcome: DeleteOutcomeDeleted,
 			Message: fmt.Sprintf("文件删除成功: %s", remotePath)}, nil
 	}
 	// 候选外部卷都未命中。
@@ -505,9 +515,11 @@ func (s *Service) deleteQuarantinedFile(f *fileOp, homeVol, rel, quarRel string,
 	// 文件变更事件：delete 成功（幂等删除不推送——无实际变更）。
 	s.rt.publishFileEvent(EventDelete, f.owner, rel, 0)
 	if input.SoftDelete {
-		return DeleteFileResult{RemotePath: f.remotePath, Message: "文件已移入回收站"}, nil
+		return DeleteFileResult{RemotePath: f.remotePath, Outcome: DeleteOutcomeDeleted,
+			Message: "文件已移入回收站"}, nil
 	}
-	return DeleteFileResult{RemotePath: f.remotePath, Message: fmt.Sprintf("文件删除成功: %s", f.remotePath)}, nil
+	return DeleteFileResult{RemotePath: f.remotePath, Outcome: DeleteOutcomeDeleted,
+		Message: fmt.Sprintf("文件删除成功: %s", f.remotePath)}, nil
 }
 
 // metaShouldClean 判定删除收尾是否清理 meta sidecar（C-MAJOR-2/gocognit 抽离）：
@@ -534,7 +546,8 @@ func (s *Service) removeOrSoftDelete(f *fileOp, homeVol, rel, quarRel string, in
 		}
 		s.rt.recordFileAudit(f.ctx, "delete", f.remotePath, auditResultSuccess, "软删到回收站")
 		f.logger.InfoContext(f.ctx, "文件已软删到回收站", "file_name", f.remotePath, "trash", trashRel)
-		return DeleteFileResult{RemotePath: f.remotePath, Message: "文件已移入回收站"}, true, nil
+		return DeleteFileResult{RemotePath: f.remotePath, Outcome: DeleteOutcomeDeleted,
+			Message: "文件已移入回收站"}, true, nil
 	}
 	// **删除前**取记账字节：卷自报实测足迹（secretdata 的 parity/meta pad 只能实测）优先，
 	// 否则回落「解密视图逻辑长度 → 所在卷物理」折算。删除后索引已无该对象 ⇒ 必须在此取。

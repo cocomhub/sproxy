@@ -831,6 +831,11 @@ type BatchOperationResult struct {
 	Filename string `json:"filename"`
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
+	// Outcome 是机器可判定的单条结果（**成功时**才有意义）：
+	//   - 批量删除：`deleted` / `absent`（文件本来就不存在，幂等成功）
+	//   - 批量重命名：`renamed` / `unchanged`（源=目标短路）
+	// 空 = 未标注（失败项或历史服务端）⇒ 调用方按 Success/失败文案处理。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // BatchResponse 批量操作的响应体（批量删除与批量重命名共用）。

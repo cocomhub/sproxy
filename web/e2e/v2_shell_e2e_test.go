@@ -7072,6 +7072,57 @@ func TestV2Mkdir_ToastDistinguishesExistingFolder(t *testing.T) {
 	waitToast("目录已存在")
 }
 
+// TestV2Rename_NoOpToastSaysUnchanged 锁「重命名成同名」的文案说真话。
+//
+// 背景（2026-12-04 成功契约）：服务端此前只靠中文文案区分「改名成功」与「源=目标短路」，
+// 视图一律提示「已重命名」⇒ 用户以为发生了改名。现在服务端给 `outcome`，视图按它分支。
+func TestV2Rename_NoOpToastSaysUnchanged(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-upload-input", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+		t.Fatalf("文件页未就绪: %v", err)
+	}
+	if err := page.Locator("#v2-upload-input").SetInputFiles([]playwright.InputFile{{
+		Name: "same.txt", MimeType: "text/plain", Buffer: []byte("noop-rename"),
+	}}); err != nil {
+		t.Fatalf("上传: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr[data-name=\"same.txt\"]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("文件未出现: %v", err)
+	}
+	// 行内重命名，故意填同名。
+	if err := page.Locator("#v2-file-body tr[data-name=\"same.txt\"] [data-action=rename]").Click(); err != nil {
+		t.Fatalf("打开重命名: %v", err)
+	}
+	if err := page.Locator("#v2-dlg-input").Fill("same.txt"); err != nil {
+		t.Fatalf("填同名: %v", err)
+	}
+	if err := page.Locator("[data-dlg=ok]").Click(); err != nil {
+		t.Fatalf("提交: %v", err)
+	}
+	if _, err := page.WaitForFunction(`() => {
+		const box = document.getElementById('v2-toasts');
+		return !!box && box.textContent.indexOf('名称未变') !== -1;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
+		t.Fatalf("同名重命名应提示「名称未变」，实际 toast：%v（%v）", out, err)
+	}
+	if _, err := page.Evaluate(`() => {
+		const box = document.getElementById('v2-toasts');
+		if (box && box.textContent.indexOf('已重命名') !== -1) { throw new Error('已重命名'); }
+		return true;
+	}`, nil); err != nil {
+		t.Fatalf("同名重命名不得提示「已重命名」: %v", err)
+	}
+}
+
 // TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth 锁控制台分区栏的三个承诺。
 //
 // 背景（2026-12-03 交互审计，用户要求）：

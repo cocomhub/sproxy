@@ -177,8 +177,11 @@ BuildAt: 2026-06-01T12:00:00Z
 |---|---|
 | 200 | 删除成功 |
 | 400 | filename 无效 / 缺少 checksum / checksum 不匹配 |
-| 404 | 文件不存在 |
+| 404 | 文件不存在（**单条族不伪造幂等成功**） |
 | 409 | 外部卷：sidecar 记录的内容校验和与 `X-File-Checksum` 不一致（文件已变更，请刷新后重试） |
+
+- 成功响应带 **`outcome`**：`deleted`（真的删了）/ `absent`（本来就不存在 —— 仅批量族
+  `AllowMissing` 会出现；单条族对不存在的文件一律 **404**）。
 
 - **作用卷（`?volume=`）**：未指定 → 先在 owner 视图内的**外部卷**上按 rel 查找（删到即返回），
   未命中再走本地卷（跨卷定位）；显式指定外部卷 → 只在该卷上删。
@@ -211,7 +214,14 @@ BuildAt: 2026-06-01T12:00:00Z
 | 404 | 源文件不存在 |
 | 409 | 目标已存在 |
 
+- 成功响应带 **`outcome`**：`renamed`（真的改名/移动了）/ `unchanged`（源=目标短路，什么都没做）。
+  `force=true` 覆盖已存在目标目前仍为 `renamed`（未细分为 replaced —— 不提供未被区分出的值）。
+
 ### POST /api/batch/delete
+
+每个成功条目带 **`outcome`**：`deleted` / `absent`（文件本来就不存在，`AllowMissing` 幂等成功）；
+批量重命名的成功条目带 `renamed` / `unchanged`（源=目标短路）。失败条目无 `outcome`。
+
 
 批量删除文件（continue-on-error 模式）。请求体 JSON：
 

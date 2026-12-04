@@ -60,7 +60,19 @@ type RenameFileResult struct {
 	// NoOp 表示「源与目标相同，无需移动」的短路成功：此时 Message 即历史专属文案，
 	// 调用方应**原样透传**（批量族也不再改写为「重命名成功」）。
 	NoOp bool
+	// Outcome 是机器可判定的结果：`renamed`（真的改名了）/ `unchanged`（源=目标，什么都没做）。
+	//
+	// 为什么必须有（2026-12-04，与 upload/mkdir 同一类）：此前只有中文 Message 区分这两种
+	// 成功，客户端/UI 只能解析文案。**注意**：`force=true` 覆盖已存在目标这一情形目前仍为
+	// `renamed`（未细分为 replaced）—— 不提供没被区分出来的值。
+	Outcome string
 }
+
+// 重命名结果语义（机器可判定）。
+const (
+	RenameOutcomeRenamed   = "renamed"
+	RenameOutcomeUnchanged = "unchanged"
+)
 
 // RenameFile 在源文件所在 home 卷内完成重命名（同卷移动；跨卷移动走 move API）。
 //
@@ -82,7 +94,8 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 		return RenameFileResult{}, err
 	}
 	if from == to {
-		return RenameFileResult{From: from, To: to, Message: "源与目标相同，无需移动", NoOp: true}, nil
+		return RenameFileResult{From: from, To: to, Message: "源与目标相同，无需移动", NoOp: true,
+			Outcome: RenameOutcomeUnchanged}, nil
 	}
 	owner := normalizeOwner(input.Owner)
 	fromRel, toRel, tnt, ok := s.resolveRenamePaths(owner, from, to)
@@ -172,6 +185,7 @@ func (s *Service) renameFileInHome(ctx context.Context, a renameHomeArgs) (Renam
 		From:     from,
 		To:       to,
 		Checksum: input.ExpectedChecksum,
+		Outcome:  RenameOutcomeRenamed,
 		Message:  fmt.Sprintf("文件已重命名: %s -> %s", from, to),
 	}, nil
 }
@@ -215,6 +229,7 @@ func (s *Service) renameExternalVolume(ctx context.Context, owner, from, to stri
 		s.rt.logger().InfoContext(ctx, "外部卷文件已重命名", "volume", name, "from", from, "to", to)
 		return true, RenameFileResult{
 			From: from, To: to, Checksum: input.ExpectedChecksum,
+			Outcome: RenameOutcomeRenamed,
 			Message: fmt.Sprintf("文件已重命名: %s -> %s", from, to),
 		}, nil
 	}
@@ -447,7 +462,8 @@ func (s *Service) renameDirectory(ctx context.Context, owner, volName string, ro
 	}
 	s.auditRename(ctx, from, to, origin, auditResultSuccess, "目录已重命名")
 	s.rt.publishFileEvent(EventRename, owner, to, 0)
-	return RenameFileResult{From: from, To: to, Message: fmt.Sprintf("目录已重命名: %s -> %s", from, to)}, nil
+	return RenameFileResult{From: from, To: to, Outcome: RenameOutcomeRenamed,
+		Message: fmt.Sprintf("目录已重命名: %s -> %s", from, to)}, nil
 }
 
 // isDirAt 报告 rel 在给定 root 内是否为目录（不存在/错误一律 false，不改变既有错误语义）。
