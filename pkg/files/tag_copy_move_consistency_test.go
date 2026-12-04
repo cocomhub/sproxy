@@ -99,3 +99,36 @@ func TestTags_MigratedOnMoveToNewRel(t *testing.T) {
 		t.Fatalf("源路径标签应清理, got %v", old)
 	}
 }
+
+// TestTags_CopyForceReplacesTargetTags **force 覆盖复制**：目标已是另一个文件（带自己的标签），
+// `CopyFile(Force=true)` 后目标标签必须变成**源的标签**，不得残留旧目标的标签。
+//
+// 语义依据（与 #1662「覆盖写保留标签」区分）：覆盖写是「同一路径换内容」⇒ 标签属于文件
+// 本身、应保留；而 force 复制是「**源的内容 + 源的属性**覆盖目标」⇒ 目标旧标签属于被替换
+// 掉的那个文件，必须由源的标签替换（否则会出现「内容是 A、标签是 B 的」错配）。
+func TestTags_CopyForceReplacesTargetTags(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	srcBody := []byte("force-copy-source")
+	env.upload(t, "alice", "fsrc.txt", srcBody, sha256Hex(srcBody), 0)
+	dstBody := []byte("force-copy-target")
+	env.upload(t, "alice", "fdst.txt", dstBody, sha256Hex(dstBody), 0)
+
+	if err := env.svc.TagFiles("alice", []string{"fsrc.txt"}, []string{"from-src"}); err != nil {
+		t.Fatalf("源打标: %v", err)
+	}
+	if err := env.svc.TagFiles("alice", []string{"fdst.txt"}, []string{"old-dst"}); err != nil {
+		t.Fatalf("目标打标: %v", err)
+	}
+	if _, err := env.svc.CopyFile(context.Background(), CopyFileInput{
+		Owner: "alice", From: "fsrc.txt", To: "fdst.txt", Force: true,
+	}); err != nil {
+		t.Fatalf("force 复制: %v", err)
+	}
+	got := env.svc.tagsFor("alice", env.tenantFor("alice"), "fdst.txt")
+	if len(got) != 1 || got[0] != "from-src" {
+		t.Fatalf("force 复制后目标标签应为源的 [from-src]（不得残留 old-dst）, got %v", got)
+	}
+}
