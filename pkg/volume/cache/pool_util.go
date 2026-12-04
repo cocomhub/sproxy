@@ -91,7 +91,7 @@ func createStagingWith(mkdirAll stagingMkdirAll, openFile stagingOpenFile, local
 	}
 	rel := stagingRelPath(localName, nonce)
 	var lastErr error
-	for attempt := 0; attempt < stagingCreateAttempts; attempt++ {
+	for range stagingCreateAttempts {
 		if mkErr := mkdirAll(path.Dir(rel), 0o700); mkErr != nil {
 			lastErr = fmt.Errorf("cache: 创建中间目录: %w", mkErr)
 			continue // 目录刚被并发清理：重建后立刻重试
