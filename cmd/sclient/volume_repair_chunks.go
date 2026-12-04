@@ -14,6 +14,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
+	"strings"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
@@ -69,9 +71,9 @@ type repairOpts struct {
 // runRepairChunks 是命令执行体（拆出以控认知复杂度）。
 func runRepairChunks(cmd *cobra.Command, args []string, ios cli.IOStreams,
 	factory clientfactory.Factory, o repairOpts) error {
-	vol, rel, ok := splitVolumeURI(args[0])
+	vol, rel, ok := parseVolumePathArg(args[0])
 	if !ok || rel == "" || rel == "/" {
-		return fmt.Errorf("参数应为 <卷>:<路径>（如 baidu:jav/a/x.mp4）：%q", args[0])
+		return fmt.Errorf("参数应为 <卷>:<路径>（如 baidu:jav/a/x.mp4 或 baidu:/jav/a/x.mp4）：%q", args[0])
 	}
 	if o.volume != "" {
 		vol = o.volume
@@ -111,4 +113,18 @@ func runRepairChunks(cmd *cobra.Command, args []string, ios cli.IOStreams,
 		return fmt.Errorf("仍有 %d 个分块未修复（见 still_missing）", len(rep.StillMissing))
 	}
 	return nil
+}
+
+// parseVolumePathArg 解析 `<卷>:<路径>`（兼容 `baidu:jav/...` 与 `baidu:/jav/...` 两种写法）。
+//
+// 为什么放宽：仓库既有 splitVolumeURI 要求 `:/`（避免误判 Windows 盘符 `C:/x`），
+// 但运维直觉常写 `baidu:jav/...` ⇒ 本命令在 **非盘符** 前提下补一个斜杠再交给 splitVolumeURI。
+func parseVolumePathArg(arg string) (vol, rel string, ok bool) {
+	if v, r, ok := splitVolumeURI(arg); ok {
+		return v, r, true
+	}
+	if idx := strings.Index(arg, ":"); idx > 0 && !isWindowsDrivePath(arg, runtime.GOOS == "windows") {
+		return splitVolumeURI(arg[:idx] + ":/" + strings.TrimPrefix(arg[idx+1:], "/"))
+	}
+	return "", "", false
 }
