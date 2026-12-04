@@ -43,6 +43,40 @@
     return p && p.cacheExtraText ? p.cacheExtraText(extra) : '-';
   }
 
+  /**
+   * unavailableBadgeHtml 渲染「记录存在但装配失败」的徽标 + 原因 + 可操作建议。
+   *
+   * 为什么必须有（2026-12-05 生产实测）：用户卷 `vault` 因源路径与另一个卷冲突装配失败，
+   * 服务端只打一条启动 WARN，列表里看不出任何异常 ⇒ 用户以为卷可用、读不到数据还查不出原因。
+   * 服务端现已返回 `state`/`reason`，此处把原因**翻译成可操作建议**（原文太长且是内部术语）。
+   */
+  function unavailableBadgeHtml(v) {
+    if (!v || v.state !== 'disabled') { return ''; }
+    const tip = resolveTip(v.reason);
+    const title = escHtml(String(v.reason || '装配失败'));
+    return '<span title="' + title + '" style="margin-left:6px;padding:1px 6px;border-radius:8px;' +
+      'font-size:11px;font-weight:500;color:#d29922;border:1px solid #d29922;">不可用</span>' +
+      (tip ? '<div style="font-weight:400;font-size:11px;color:#d29922;margin-top:2px;">' + escHtml(tip) + '</div>' : '');
+  }
+
+  /** resolveTip 把服务端原因映射成「怎么做」（未匹配 ⇒ 空串，不编造）。 */
+  function resolveTip(reason) {
+    const r = String(reason || '');
+    if (r.indexOf('同一源路径被多个封装卷声明') >= 0) {
+      return '与另一个卷争用同一源目录：修改本卷的 target，或删除本卷';
+    }
+    if (r.indexOf('后端构造失败') >= 0) {
+      return '后端配置/凭据可能失效：检查该卷的 extra 配置后重建';
+    }
+    if (r.indexOf('注册失败') >= 0) {
+      return '与现有卷重名或已存在：改卷名或先移除同名卷';
+    }
+    if (r.indexOf('type=enclosure') >= 0) {
+      return '该类型不可持久化：改写为 wrapper 类型 + extra.source';
+    }
+    return '';
+  }
+
   function userVolumesTableHtml(vols) {
     if (!vols || vols.length === 0) {
       return '<div class="empty-msg">暂无用户卷，点击上方「创建用户卷」添加。</div>';
@@ -60,7 +94,8 @@
       const capTxt = v.capacity > 0 ? formatSize(v.capacity) : '不限';
       const usageTxt = (v.usage || 0) > 0 ? formatSize(v.usage) : '0';
       html += '<tr>';
-      html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-weight:600;">' + escHtml(v.name) + '</td>';
+      html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-weight:600;">' +
+        escHtml(v.name) + unavailableBadgeHtml(v) + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-secondary);">' + escHtml(v.type || '-') + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);">' + capTxt + '</td>';
       html += '<td style="padding:6px 8px;border-bottom:1px solid var(--border-color);font-size:12px;color:var(--text-secondary);">' + usageTxt + '</td>';
@@ -124,6 +159,8 @@
 
   return {
     userVolumesTableHtml,
+    unavailableBadgeHtml,
+    resolveTip,
     createUserVolumeFormHtml,
     backendOptionsHtml,
     parseExtra,
