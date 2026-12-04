@@ -16,6 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 | [api.md](./api.md) | HTTP API 参考：文件/目录/分块上传下载/批量/搜索/分享/版本/云端下载/存档/隧道/hub/凭据/mesh 端点与错误码 |
 | [webui-capabilities.md](./webui-capabilities.md) | **v2 前端能力矩阵与收敛纪律**：能力表（最新请求胜出/防重复提交/数量三态/空态门控/错误文案/i18n/焦点陷阱…）、门禁清单、历史教训 |
 | [error-semantics.md](./error-semantics.md) | **错误语义与状态码权威对照**：三条硬规则（判定不绑文案 / 用户文案必须中文 / 4xx vs 5xx）、状态码矩阵（400/401/403/404/409/501/502/503/507）、前端 kind→可重试、同步失败分类（network/fatal）、集合契约、四道门禁（R72/R73/error-impl-single/error-status）与「新增错误 checklist」 |
+| [concurrency-invariants.md](./concurrency-invariants.md) | **清理动作与并发写者的不变量**：`Remove`/`RemoveAll` 只保证「那一刻」；四个实例（缓存空目录回收 / secretdata 空容器回收 / 清空回收站 / 孤儿临时目录清理）的解法、已确认安全清单、新增清理动作的 5 条检查清单 |
 | [architecture.md](./architecture.md) | 分层传输架构（xfer / mux / tunnel / hub）、正向 HTTP 代理数据流与多租户存储布局 |
 | [cli.md](./cli.md) | sclient 全部子命令参考（upload/download/list/stat/mv/cd/tunnel/relay/sync/socks/udp/mesh/http-proxy/cloud-download/context/identity 等） |
 | [config.md](./config.md) | 服务端配置字段（含 cloud_downloader 配置族 / hub 传输）、优先级、SIGHUP 热重载、备份/恢复、WebDAV 网关、客户端 context 模型 |
