@@ -26,6 +26,11 @@ const errMsgCreateDirFailed = "创建目录失败"
 // 便于运维定位；这些文本是内核/卷层错误串，不含凭据）。
 func dirCreateHTTPError(derr error) *HTTPError {
 	switch {
+	case errors.Is(derr, storage.ErrSealed):
+		// **封印是语义性拒绝（409），不是服务端故障（500）**：部署实测（2026-12-04）
+		// 写入封装卷占用的源区间返回 `500 创建目录失败` —— 用户/监控都会当成故障。
+		return &HTTPError{Status: http.StatusConflict,
+			Message: "该路径由封装卷管理，禁止直接写入"}
 	case errors.Is(derr, volume.ErrInvalidUserPath):
 		return &HTTPError{Status: http.StatusBadRequest,
 			Message: errMsgCreateDirFailed + ": " + derr.Error(), Reason: reasonPathInvalid}
