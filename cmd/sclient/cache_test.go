@@ -19,15 +19,17 @@ import (
 
 // cacheTestFile 是 cacheFilesResponse.Files 的元素类型别名（避免测试里重复匿名结构体）。
 type cacheTestFile = struct {
-	Volume         string `json:"volume"`
-	LogicalVolume  string `json:"logical_volume"`
-	Path           string `json:"path"`
-	Size           int64  `json:"size"`
-	CachedBytes    int64  `json:"cached_bytes"`
-	CoverageBP     int    `json:"coverage_bp"`
-	Entries        int    `json:"entries"`
-	Unresolved     int    `json:"unresolved"`
-	SizeLowerBound bool   `json:"size_lower_bound,omitempty"`
+	Volume        string `json:"volume"`
+	LogicalVolume string `json:"logical_volume"`
+	Path          string `json:"path"`
+	Size          int64  `json:"size"`
+	CachedBytes   int64  `json:"cached_bytes"`
+	CoverageBP    int    `json:"coverage_bp"`
+	Entries       int    `json:"entries"`
+	Unresolved    int    `json:"unresolved"`
+	// UnresolvedReasons 与服务端响应同构（原因分布）。
+	UnresolvedReasons map[string]int `json:"unresolved_reasons,omitempty"`
+	SizeLowerBound    bool           `json:"size_lower_bound,omitempty"`
 }
 
 // newCacheTestStreams 返回缓冲输出流。
@@ -186,5 +188,36 @@ func TestCacheSubcommandsExposeSort(t *testing.T) {
 		if !strings.Contains(f.Usage, "coverage") && !strings.Contains(f.Usage, "access") {
 			t.Fatalf("%s --sort 的 usage 未列出可选值：%q", name, f.Usage)
 		}
+	}
+}
+
+// TestFormatUnresolvedReasons_AndHint 锁定未解析原因的渲染与可操作建议。
+//
+// 生产实测（2026-12-04）：145 条目里 43 条未解析，CLI 只说「有 43 条无法解析（原因见 /file 端点）」
+// —— 用户不知道是「文件已删」还是「卷有问题」，也不知道下一步做什么。
+func TestFormatUnresolvedReasons_AndHint(t *testing.T) {
+	t.Parallel()
+	got := formatUnresolvedReasons(map[string]int{"not_found": 40, "meta_missing": 3})
+	if got != "meta_missing=3 not_found=40" {
+		t.Fatalf("原因渲染 = %q（需按名排序、确定性）", got)
+	}
+	if formatUnresolvedReasons(nil) != "未知" {
+		t.Fatalf("空分布应显式说明未知")
+	}
+	// 建议按「更能指导排查」的优先级：候选超限 > meta 缺失 > 歧义 > 未找到。
+	if h := unresolvedReasonHint(map[string]int{"too_many_candidates": 1, "not_found": 9}); !strings.Contains(h, "--prefix") {
+		t.Fatalf("候选超限应建议缩小前缀：%s", h)
+	}
+	if h := unresolvedReasonHint(map[string]int{"meta_missing": 1}); !strings.Contains(h, "容器 meta") {
+		t.Fatalf("meta 缺失应指向卷读取：%s", h)
+	}
+	if h := unresolvedReasonHint(map[string]int{"ambiguous": 1}); !strings.Contains(h, "人工确认") {
+		t.Fatalf("歧义应要求人工确认：%s", h)
+	}
+	if h := unresolvedReasonHint(map[string]int{"not_found": 43}); !strings.Contains(h, "cache purge") {
+		t.Fatalf("未找到应给出清理命令：%s", h)
+	}
+	if unresolvedReasonHint(map[string]int{"weird": 1}) != "" {
+		t.Fatal("未知原因不应编造建议")
 	}
 }
