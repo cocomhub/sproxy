@@ -90,6 +90,11 @@ type cachePoolView struct {
 	// YAML 声明的池必须改配置文件）。
 	UIOwned  bool               `json:"ui_owned"`
 	Storages []cacheStorageView `json:"storages"`
+	// Volumes 是引用该池的卷名（声明集合 ∪ 已装饰卷，与删除守卫 `poolUsers` 同源）。
+	//
+	// 为什么必须回显：删池会因「仍被卷引用」409，但**删除之前**看不到「谁在用」⇒ 运维只能
+	// 试错或从 409 文案反推。列出来之后「能不能删 / 删了影响谁」一眼可见。
+	Volumes []string `json:"volumes"`
 	// Config 是该池的**声明配置回显**（UI 用它回答「这个池的规则是什么、重启后还在不在」）。
 	Config cachePoolConfigView `json:"config"`
 	// Ops 是状态库/淘汰/核对的性能观测（Flush 次数与耗时、Snapshot 调用与耗时、
@@ -229,6 +234,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, AwaitingUpload: u.localOnly,
 		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.cfg.UICachePool(hp.name),
+		Volumes:  h.cachePoolVolumes(hp.name),
 		Config:   h.cachePoolConfigView(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
 		Ops: cachePoolOpsView{
@@ -663,4 +669,17 @@ func (h *Handlers) cachePoolConfigView(name string) cachePoolConfigView {
 		PolicyMatch:   matches,
 		Persisted:     persisted,
 	}
+}
+
+// cachePoolVolumes 返回引用该池的卷（排序稳定，与删除守卫同一实现 `poolUsers`）。
+func (h *Handlers) cachePoolVolumes(name string) []string {
+	if h.cacheWiring == nil {
+		return nil
+	}
+	users := h.cacheWiring.poolUsers(name)
+	sort.Strings(users)
+	if users == nil {
+		return []string{}
+	}
+	return users
 }

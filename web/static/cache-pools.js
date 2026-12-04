@@ -136,12 +136,22 @@
         ui_owned: p.ui_owned === true,
         // ops：性能观测（落盘/淘汰/核对的次数与峰值耗时）——原样透传，由 formatPoolOps 渲染。
         ops: p.ops && typeof p.ops === 'object' ? p.ops : null,
+        // volumes：引用该池的卷（声明 ∪ 已装饰）。删池会因「仍被引用」409，所以删除前
+        // 必须先能看到「谁在用」——否则只能靠 409 文案反推。
+        volumes: Array.isArray(p.volumes) ? p.volumes.map(String).filter(Boolean) : [],
         // config：池的**声明配置回显**（default_action/policy/watermark/持久化来源）。
         // 此前只透传用量，UI 无法回答「这个池的规则是什么、重启后还在不在」。
         config: normalizePoolConfig(p.config),
         storages: storages.filter(Boolean).map(normalizeStorage),
       };
     });
+  }
+
+  /** 使用该池的卷摘要：`被 2 个卷使用：a, b` / `未被任何卷引用（可安全删除）`。 */
+  function formatPoolVolumes(vols) {
+    var list = Array.isArray(vols) ? vols : [];
+    if (list.length === 0) { return '未被任何卷引用（可安全删除）'; }
+    return '被 ' + list.length + ' 个卷使用：' + list.join(', ');
   }
 
   /** 池声明配置的归一化（snake_case → camelCase；缺字段 → 空/0，不编造）。 */
@@ -453,6 +463,7 @@
     formatCacheUsage: formatCacheUsage,
     formatCacheHitRate: formatCacheHitRate,
     formatPoolOps: formatPoolOps,
+    formatPoolVolumes: formatPoolVolumes,
     normalizePoolConfig: normalizePoolConfig,
     formatPoolPersisted: formatPoolPersisted,
     formatPoolConfigLine: formatPoolConfigLine,
@@ -522,6 +533,14 @@
         persistDiv.style.marginTop = '2px';
         persistDiv.textContent = persistText;
         name.appendChild(persistDiv);
+      }
+      var volLine = formatPoolVolumes(p.volumes);
+      if (volLine) {
+        var volDiv = document.createElement('div');
+        volDiv.className = 'muted';
+        volDiv.style.fontSize = '10.5px';
+        volDiv.textContent = volLine;
+        name.appendChild(volDiv);
       }
       var cfgLine = formatPoolConfigLine(p.config);
       if (cfgLine) {
@@ -1240,6 +1259,7 @@
     module.exports.formatCacheUsage = formatCacheUsage;
     module.exports.formatCacheHitRate = formatCacheHitRate;
     module.exports.formatPoolOps = formatPoolOps;
+    module.exports.formatPoolVolumes = formatPoolVolumes;
     module.exports.normalizePoolConfig = normalizePoolConfig;
     module.exports.formatPoolPersisted = formatPoolPersisted;
     module.exports.formatPoolConfigLine = formatPoolConfigLine;

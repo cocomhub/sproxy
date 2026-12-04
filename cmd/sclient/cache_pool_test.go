@@ -125,3 +125,21 @@ func TestIsAbsPath(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderPoolVolumes 锁定「谁在用 / 能不能删」的 CLI 提示（与 UI 同一口径）。
+func TestRenderPoolVolumes(t *testing.T) {
+	t.Parallel()
+	if got := renderPoolVolumes(nil); got != "未被任何卷引用（可安全删除）" {
+		t.Fatalf("空引用提示 = %q", got)
+	}
+	if got := renderPoolVolumes([]string{"ext", "v2"}); got != "被 2 个卷使用：ext, v2" {
+		t.Fatalf("多卷提示 = %q", got)
+	}
+	// 池列表必须真的渲染这一行（防止字段解析了却不展示）。
+	out := strings.Join(renderCachePools(cachePoolListResp{Pools: []cachePoolListItem{
+		{Name: "p", Volumes: []string{"ext"}},
+	}}), "\n")
+	if !strings.Contains(out, "被 1 个卷使用：ext") {
+		t.Fatalf("列表缺少使用卷行：\n%s", out)
+	}
+}

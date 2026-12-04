@@ -1943,6 +1943,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   "storages": [{"index": 0, "root": "/var/cache/sproxy", "used": 1048576,
     "max_bytes": 1073741824, "available": 536870912, "available_known": true,
     "unavailable": false}],
+  "volumes": ["mydisk"],
   "config": {"default_action": "nocache", "watermark": 0.9, "reserve_min": 0,
     "max_entry_bytes": 0, "max_bytes": 0, "ttl_verify_seconds": 86400,
     "verify_budget": 0, "policy_rules": 1, "policy_match": ["^s/"], "persisted": "ui"},
@@ -1960,6 +1961,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
   Web UI 的缓存池卡片直接由此渲染（2026-12-01 起暴露，此前只能显示「—」）；
 - `storages[].available` 仅在 `available_known=true` 时可信（探测失败时保持未知，不伪装 0）；
 - `storages[].root` 是服务端物理拓扑，**仅 admin 回显**；其他角色恒为空串（字段保留，形状稳定）；
+- `volumes` 是引用该池的卷名（声明集合 ∪ 已装饰卷，与删除守卫**同一实现**）——
+  删除池会因「仍被引用」返回 `409`，列出引用方后「能不能删 / 删了影响谁」一眼可见；
 - `config` 是池的**声明配置回显**（只读，不由 UI 修改）：`default_action`/`watermark`/
   `reserve_min`/`max_entry_bytes`/`ttl_verify_seconds`/`verify_budget`/`policy_rules`+
   `policy_match`；其中 **`persisted` 回答「重启后这个池还在不在」**：`ui` = 由

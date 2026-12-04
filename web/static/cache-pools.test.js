@@ -49,6 +49,7 @@ import {
   normalizePoolConfig,
   formatPoolPersisted,
   formatPoolConfigLine,
+  formatPoolVolumes,
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
@@ -92,6 +93,8 @@ test('normalizePools：snake_case 视图归一 + 丢弃空项', () => {
   assert.deepEqual(pools[0], {
     name: 'default', used: 5, capacity: 100, entries: 2, localOnly: 1,
     hits: 0, misses: 0, ui_owned: false, ops: null,
+    // volumes：使用该池的卷（缺省空数组，删除前必须能看到「谁在用」）
+    volumes: [],
     // config：声明配置回显（缺省时全空，不编造）——新增字段，非「丢字段」
     config: {
       defaultAction: '', watermark: 0, reserveMin: 0, maxEntryBytes: 0, maxBytes: 0,
@@ -381,4 +384,22 @@ test('池行渲染接配置回显（源码断言）', () => {
   assert.match(src, /formatPoolPersisted\(p\.config\)/, '池行必须渲染持久化来源');
   assert.match(src, /formatPoolConfigLine\(p\.config\)/, '池行必须渲染配置摘要');
   assert.match(src, /config: normalizePoolConfig\(p\.config\)/, 'normalizePools 必须透传 config（字段白暴露老坑）');
+});
+
+test('formatPoolVolumes：显式说明「谁在用 / 能不能删」', () => {
+  // 删池会因「仍被卷引用」409，但删除之前必须能看到「谁在用」——否则只能靠 409 文案反推。
+  assert.equal(formatPoolVolumes([]), '未被任何卷引用（可安全删除）');
+  assert.equal(formatPoolVolumes(null), '未被任何卷引用（可安全删除）');
+  assert.equal(formatPoolVolumes(['ext']), '被 1 个卷使用：ext');
+  assert.equal(formatPoolVolumes(['a', 'b']), '被 2 个卷使用：a, b');
+});
+
+test('池行渲染接「使用卷」（源码断言 + normalizePools 透传）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  assert.match(src, /formatPoolVolumes\(p\.volumes\)/, '池行必须渲染使用卷');
+  assert.match(src, /volumes: Array\.isArray\(p\.volumes\)/, 'normalizePools 必须透传 volumes（字段白暴露老坑）');
+  const pools = normalizePools({pools: [{name: 'p', volumes: ['ext', 'v2']}]});
+  assert.deepEqual(pools[0].volumes, ['ext', 'v2']);
+  // 缺字段 ⇒ 空数组（不是 undefined，避免渲染层再判空一次）。
+  assert.deepEqual(normalizePools({pools: [{name: 'p'}]})[0].volumes, []);
 });
