@@ -168,6 +168,15 @@ mesh 多跳（`via-node` / `via-direct`）的数据面端到端加密**与 Sprox
 **安全论证一句话**：SK 是「群准入凭证」不是「端到端数据面密钥」——两件事拆开
 （ECDH 会话密钥 + 指纹 pinning），X 有 SK 也只能中转密文，读不到 L⇄T 明文。
 
+**默认策略（2026-12）**：mesh 多跳数据面**默认启用 E2E**（`--no-e2e` 关闭；旧脚本
+`--e2e=false` 仍生效）。未配置 `--e2e-peer-fp` 时为纯 ECDH——防窃听但**无 MITM 防护**，
+启动时输出告警。升级顺序：**先升级所有 T/叶子节点，再升级发起端 L**（新叶子兼容旧客户端的
+明文；反向不成立，新 L → 旧 T 会因 E2E 帧不被识别而失败）。
+
+> raw E2E 字节流（`DialE2EStream/ServeE2EStream`）自流帧 v2 起固定绑定式加密（方向子密钥 +
+> 单调序号），新旧版本混跑需两端同版本；mux 形态 E2E（`DialE2E/ServeE2EListener`）走 metadata
+> 协商，与旧对端兼容。
+
 ## 安全性要点
 
 - **完整性**：GCM tag 保证密文不被篡改，单字节翻转即触发 `Decrypt` 失败；伪造的 metadata

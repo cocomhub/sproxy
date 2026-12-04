@@ -33,6 +33,7 @@ func TestAddFlags_Registered(t *testing.T) {
 	for _, name := range []string{
 		"exit", "exit-auto", "exit-only", "exit-exclude", "local-timeout",
 		"gateway", "smart", "smart-ttl", "mdns", "mdns-secret",
+		"e2e", "no-e2e", "e2e-identity", "e2e-peer-fp",
 		"webrtc", "hub", "node-id", "insecure", "stun", "turn",
 		"turn-user", "turn-pass",
 	} {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
 	"github.com/cocomhub/sproxy/pkg/server/federation"
+	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 )
@@ -77,6 +78,8 @@ type RelayStreamHandler struct {
 	// forwarder 是跨 hub 中继转发器（nil = 不启用联邦转发，目标未本地命中即 404）。
 	// 由 SetFederation 装配（Handlers.SetFederationClient 注入联邦客户端时联动）。
 	forwarder *federation.FederationForwarder
+	// metrics 记录中继建链（含 e2e 标签；nil 安全）。
+	metrics *metrics.Metrics
 }
 
 // NewRelayStreamHandler 创建流中继处理器。
@@ -85,6 +88,11 @@ func NewRelayStreamHandler(rt *hub.MeshRouteTable, logger *slog.Logger) *RelaySt
 		logger = slog.Default()
 	}
 	return &RelayStreamHandler{routeTable: rt, logger: logger, idleTimeout: relayStreamIdleTimeout}
+}
+
+// SetMetrics 注入指标记录器（nil = 不记录）。
+func (h *RelayStreamHandler) SetMetrics(m *metrics.Metrics) {
+	h.metrics = m
 }
 
 // SetFederation 装配/清除跨 hub 联邦转发器。fc 为 nil 时清除（目标未本地命中即 404）。
@@ -247,6 +255,13 @@ func (h *RelayStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// I27：写 200 前带超时读叶子拨号结果帧，使 200 语义变为「数据面就绪」。
 	if !h.awaitRelayDialResult(w, r, stream, req) {
 		return
+	}
+	// 建链成功：记指标（e2e 标签让「是否真的走了端到端加密」可观测，禁静默降级）。
+	h.metrics.RecordMeshDialE2E("relay", req.Target, "", req.Path, false, req.E2E)
+	if req.E2E {
+		h.logger.Debug("中继流已建立（端到端加密）", "target", req.Target, "path", req.Path)
+	} else {
+		h.logger.Debug("中继流已建立（明文中继）", "target", req.Target)
 	}
 
 	// 升级为原始 TCP 流，做双向泵送（客户端连接 <-> 中继流）。

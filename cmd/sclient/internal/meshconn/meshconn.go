@@ -55,17 +55,18 @@ type Conn struct {
 	TrustX             []string
 	MDNS               bool
 	MDNSSecret         string
-	E2E                bool
-	E2EIdentity        string
-	E2EPeerFP          []string
-	WebRTC             bool
-	HubURL             string
-	NodeID             string
-	Insecure           bool
-	STUN               []string
-	TURN               []string
-	TURNUser           string
-	TURNPass           string
+	// E2E 是最终生效值：默认 true（多跳 relay 默认 E2E）；--no-e2e 或旧 --e2e=false 关闭。
+	E2E         bool
+	E2EIdentity string
+	E2EPeerFP   []string
+	WebRTC      bool
+	HubURL      string
+	NodeID      string
+	Insecure    bool
+	STUN        []string
+	TURN        []string
+	TURNUser    string
+	TURNPass    string
 	// UpstreamProxy 是上游 HTTP 代理（如 http://user:pass@host:port）——本地 mesh
 	// 拨号失败/超时后经它 CONNECT 转发（线路B：mac→国内 dev-live→SG 出口）。
 	// 空 = 不启用（仅本地 mesh 路径）。
@@ -104,14 +105,16 @@ const DefaultLocalTimeout = mesh.DefaultLocalDialTimeout
 // flagLocalTimeout 是 --local-timeout 旗标名（注册/读取共享常量，防拼写漂移）。
 const flagLocalTimeout = "local-timeout"
 
-// e2eOpts 构造端到端加密配置（--e2e 显式开关）：未启用返回 nil（不静默启用）。
+// e2eOpts 构造端到端加密配置：**默认启用**（多跳 relay 默认走 E2E，禁静默明文），
+// `--no-e2e`（或旧写法 `--e2e=false`）显式关闭。
 // identity 来源：--e2e-identity 文件路径（默认 XDG 配置目录 sproxy/identity.json，
-// 经 clientfactory.LoadIdentityOptional 加载；无身份文件 = 自动生成临时身份——纯 ECDH）。
+// 经 clientfactory.LoadIdentityOptional 加载；无身份文件 = 无身份，纯 ECDH）。
 // peerFPs 是对端指纹白名单（--e2e-peer-fp，显式 pinning 防 MITM；空 = 纯 ECDH 防窃听）。
-// 安全语义（可观测）：启用后日志告警说明模式（纯 ECDH vs pinning），禁静默降级。
+// 安全语义（可观测）：未配置 pinning 时返回 ErrPureECDHOnly（告警非失败），
+// 调用方必须打出「纯 ECDH，无 MITM 防护」提示。
 func (c *Conn) E2EOpts() (*mesh.EndToEndOptions, error) {
 	if !c.E2E {
-		return nil, nil // 显式开关未开 = 不启用（默认关）
+		return nil, nil // 显式 --no-e2e 关闭
 	}
 	var identity *tunnel.Identity
 	var err error
@@ -133,8 +136,8 @@ func (c *Conn) E2EOpts() (*mesh.EndToEndOptions, error) {
 		PeerFingerprints: append([]string(nil), c.E2EPeerFP...),
 		HandshakeTimeout: 30 * time.Second, // Minor-1：显式握手超时，防裸 ctx 无限阻塞
 	}
-	if identity == nil && len(c.E2EPeerFP) == 0 {
-		// 纯 ECDH（无身份无 pin）——防窃听不防 MITM，明确告警（可观测）。
+	if len(c.E2EPeerFP) == 0 {
+		// 未 pinning：即使有身份也只能防窃听，不能防 MITM（中间人可自带身份）。
 		// 用**哨兵**表达「这是告警不是失败」：调用方必须 `errors.Is` 判定，
 		// 不能靠 `strings.Contains(err.Error(), "纯 ECDH")`（文案一改就静默变致命错误）。
 		return opts, ErrPureECDHOnly
@@ -152,6 +155,7 @@ const (
 	flagMdnsSecret  = "mdns-secret"
 	flagE2EIdentity = "e2e-identity"
 	flagE2EPeerFP   = "e2e-peer-fp"
+	flagNoE2E       = "no-e2e"
 	flagNodeID      = "node-id"
 	flagTurnUser    = "turn-user"
 )
@@ -165,9 +169,10 @@ func AddFlags(cmd *cobra.Command) {
 	f.StringSlice(flagTrustX, nil, "via-node 中间节点白名单（配合 --smart；可重复/逗号分隔；非空时仅白名单内节点 X 作为多跳中间节点——信任收敛；空 = 全部可信）")
 	f.Bool("mdns", false, "纯 mDNS 直连（不经 hub）")
 	f.String(flagMdnsSecret, "", "mDNS 模式共享密钥（为空回落 access_key_secret）")
-	f.Bool("e2e", false, "端到端加密（显式开关，默认关）：RelayStream 数据面包 DialE2EStream（ECDH + AES-256-GCM），X/hub 只透传密文（持 SK 读不到明文）。需配合 --e2e-identity 与 --e2e-peer-fp（至少一个对端指纹；无指纹 = 纯 ECDH 防窃听，显式 pinning 防 MITM）")
-	f.String(flagE2EIdentity, "", "端到端加密本端身份文件路径（默认 XDG 配置目录 sproxy/identity.json；无 = 自动生成临时身份）")
-	f.StringSlice(flagE2EPeerFP, nil, "端到端加密对端指纹白名单（可重复/逗号分隔；非空时握手 fail-closed 校验对端指纹——显式 pinning 防 MITM；空 = 纯 ECDH 防窃听）")
+	f.Bool("e2e", true, "【已弃用】端到端加密现默认开启；保留仅为兼容旧脚本（--e2e=false 等价 --no-e2e），用 --no-e2e 关闭）")
+	f.Bool(flagNoE2E, false, "关闭端到端加密（默认开启）：默认对 mesh relay/多跳数据面包 DialE2EStream（ECDH + AES-256-GCM），X/hub 只透传密文。关闭后中继节点可见明文（仅应在可信 hub/排障时使用；需两端同版本）")
+	f.String(flagE2EIdentity, "", "端到端加密本端身份文件路径（默认 XDG 配置目录 sproxy/identity.json；无 = 不提供身份，纯 ECDH）")
+	f.StringSlice(flagE2EPeerFP, nil, "端到端加密对端指纹白名单（可重复/逗号分隔；非空时握手 fail-closed 校验对端指纹——显式 pinning 防 MITM；空 = 纯 ECDH 防窃听，无 MITM 防护并告警）")
 	f.Bool("webrtc", true, "优先 webrtc 打洞直连，失败回落 hub 中继")
 	f.Duration("renew-interval", 24*time.Hour, "运行中凭据自动轮换间隔（0=关闭；默认 24h 自动 renew SK 并热替换，常驻无需重启）")
 	f.String("hub", "", "hub 地址（http(s)/ws(s)；默认取配置 hub_url，再回落 server_url）")
@@ -238,7 +243,6 @@ func (c *Conn) meshFlagsFromCmd(cmd *cobra.Command) error {
 	}{
 		{"smart", cliflag.Bool},
 		{"mdns", cliflag.Bool},
-		{"e2e", cliflag.Bool},
 		{"webrtc", cliflag.Bool},
 		{"insecure", cliflag.Bool},
 	} {
@@ -246,6 +250,16 @@ func (c *Conn) meshFlagsFromCmd(cmd *cobra.Command) error {
 			return err
 		}
 	}
+	// 端到端加密：默认开启；--no-e2e 关闭。兼容旧脚本：显式 --e2e=false 也视为关闭
+	// （--e2e=true 无额外效果）。硬规则 7c：能力默认开启用反义 flag 表达。
+	var noE2E, e2eFlag bool
+	if err := cliflag.Bool(cmd, flagNoE2E, &noE2E); err != nil {
+		return err
+	}
+	if err := cliflag.Bool(cmd, "e2e", &e2eFlag); err != nil {
+		return err
+	}
+	c.E2E = !noE2E && (!cliflag.Changed(cmd, "e2e") || e2eFlag)
 	if err := cliflag.Duration(cmd, "smart-ttl", &c.SmartTTL); err != nil {
 		return err
 	}
@@ -649,9 +663,9 @@ func smartFallbackDial(c *Conn) func(ctx context.Context, svc *client.FileClient
 // 语义：防窃听已生效、但无 MITM 防护；调用方应继续执行并提示用户，不得当成致命错误。
 // 判定必须用 `errors.Is`（2026-12-03 起；此前两处调用方按文案子串匹配）。
 var ErrPureECDHOnly = errors.New(
-	"端到端加密纯 ECDH 模式（未配置 --e2e-identity / --e2e-peer-fp）——防窃听但无 MITM 防护，建议配置指纹 pinning")
+	"端到端加密纯 ECDH 模式（未配置 --e2e-peer-fp）——防窃听但无 MITM 防护，建议配置指纹 pinning")
 
-// exitE2EOpts 获取 E2E 选项（--e2e 显式开关）。纯 ECDH 告警是提示非致命（防窃听仍
+// exitE2EOpts 获取 E2E 选项（默认开启；--no-e2e 关闭）。纯 ECDH 告警是提示非致命（防窃听仍
 // 生效）；仅身份加载失败才报错（禁止静默降级明文）。
 func (c *Conn) exitE2EOpts() (*mesh.EndToEndOptions, error) {
 	e2e, eerr := c.E2EOpts()

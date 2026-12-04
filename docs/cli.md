@@ -735,17 +735,23 @@ webrtc 打洞直连在对称 NAT 下需要 TURN 中继。以下命令均支持�
     健康候选（零重传）优先启动，高重传候选**延迟启动**（避免劣化载体抢先），无历史候选中性
     不歧视。质量数据复用 #430 指标（`sproxy_mux_retransmits_total` 等计数器聚合）；
     开启时日志输出各候选质量分（可观测，`--verbose` 可见）。默认关 = 纯延迟竞速零回归。
-  - `--e2e`：**端到端加密（显式开关，默认关）**——mesh.Dial 的 hub 中继数据面包
-    `DialE2EStream`（ECDH 握手 + AES-256-GCM 字节流），中间节点 X / hub 只透传密文
-    （即使持有 SproxySig SK 也读不到 L⇄T 明文，与 SK 解耦）。启用时输出实际加密模式
+  - `--e2e` / `--no-e2e`：**端到端加密（默认开启，`--no-e2e` 关闭）**——mesh.Dial 的 hub 中继数据面
+    默认包 `DialE2EStream`（ECDH 握手 + AES-256-GCM 字节流），中间节点 X / hub 只透传密文
+    （即使持有 SproxySig SK 也读不到 L⇄T 明文，与 SK 解耦）。默认开启时输出实际加密模式
     （指纹 pinning 防 MITM / 纯 ECDH 防窃听）——**安全开关生效状态可观测，禁静默降级**。
+    - `--no-e2e`：关闭端到端加密（中继节点可见明文；仅可信 hub / 排障时使用）。
+      兼容旧脚本：显式 `--e2e=false` 等价于 `--no-e2e`；`--e2e=true` 无额外效果。
     - `--e2e-identity <file>`：本端身份文件路径（默认 XDG 目录 `sproxy/identity.json`，
-      经 `sclient identity generate` 生成；无身份文件 = 自动生成临时身份，纯 ECDH 防窃听）。
+      经 `sclient identity generate` 生成；无身份文件 = 不提供身份，纯 ECDH）。
     - `--e2e-peer-fp <fp>...`：对端指纹白名单（可重复 / 逗号分隔，StringSlice）——非空时
       握手 fail-closed 校验对端指纹（**显式 pinning 防 MITM**）；空 = 纯 ECDH 防窃听
-      （建议配置 pinning）。接线范围（#406/#408/#410 已全量落地）：hub 中继 L 直连 T、
+      （无 MITM 防护并告警，建议配置 pinning）。接线范围（#406/#408/#410 已全量落地）：hub 中继 L 直连 T、
       via-relay:X 多跳（X 中间节点纯字节泵透传，不见明文）、webrtc/mDNS 直连——`--e2e`
       覆盖全部选路路径；via-direct:X 出口拨号失败（X 未回结果帧）时 fail-closed 直接失败。
+    - **升级顺序（默认开启后）**：先升级所有 T/叶子节点，再升级发起端 L——新叶子兼容旧客户端的
+      明文；反过来（新 L → 旧 T）会因 E2E 帧不被识别而失败。
+    - **覆盖范围**：经 `DialOptions.E2E` 单一实现覆盖 hub 中继 / via-relay 多跳 / via-direct /
+      webrtc 直连；`--mdns` 纯局域网直连与 `--gateway` 本机链路复用不叠加 E2E（直连信任路径）。
   - `--trust-x <node-id>...`：中间节点白名单（可重复 / 逗号分隔，StringSlice）。仅白名单内的
     X 生成 `via-relay:X` / `via-direct:X` 候选（信任收敛，减少攻击面）；空 = 全部有
     `outbound-dial` 能力的在线节点均可选（兼容现状）。
