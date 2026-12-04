@@ -143,3 +143,30 @@ func TestRenderPoolVolumes(t *testing.T) {
 		t.Fatalf("列表缺少使用卷行：\n%s", out)
 	}
 }
+
+// TestRenderCachePools_ShowsDisabled 锁定「配置了但装配失败的池」必须出现在列表里。
+//
+// 缺陷面：`openCachePool` 重建失败返回 `(nil,nil)`，池既不在 `w.pools` 也不在响应里 ⇒
+// CLI 输出「没有缓存池」，而配置里明明写着。运维只能翻（可能已轮转的）启动日志。
+func TestRenderCachePools_ShowsDisabled(t *testing.T) {
+	t.Parallel()
+	out := strings.Join(renderCachePools(cachePoolListResp{
+		Disabled: []cachePoolDisabled{{Name: "broken", Reason: "启动重建失败：状态库损坏"}},
+	}), "\n")
+	if !strings.Contains(out, "broken：（已禁用，未生效）") ||
+		!strings.Contains(out, "状态库损坏") {
+		t.Fatalf("应报出被禁用的池与原因：\n%s", out)
+	}
+	// 只有禁用池时不能说「没有缓存池」（那与配置自相矛盾）。
+	if strings.Contains(out, "没有缓存池") {
+		t.Fatalf("有禁用池时不得输出「没有缓存池」：\n%s", out)
+	}
+	// 正常池与禁用池共存时两者都要显示。
+	mixed := strings.Join(renderCachePools(cachePoolListResp{
+		Pools:    []cachePoolListItem{{Name: "ok"}},
+		Disabled: []cachePoolDisabled{{Name: "broken", Reason: "x"}},
+	}), "\n")
+	if !strings.Contains(mixed, "ok：") || !strings.Contains(mixed, "broken：") {
+		t.Fatalf("共存时应都显示：\n%s", mixed)
+	}
+}

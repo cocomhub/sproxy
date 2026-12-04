@@ -145,6 +145,15 @@ type cachePoolsResponse struct {
 	// 为什么由服务端给出（2026-12-04）：前端没有「当前角色」的来源，此前管理按钮对所有登录
 	// 用户可见 ⇒ 非 admin 完整填完表单后才被 403。能力位随列表一起下发，UI 直接据此隐藏入口。
 	CanManage bool `json:"can_manage"`
+	// Disabled 是「配置了但装配失败被禁用」的池（含原因）。这些池**不在 pools[] 里**
+	// （没有运行时实例），但必须可见：否则运维改了 cache_pools 只看到「池不存在」。
+	Disabled []cacheDisabledPoolView `json:"disabled"`
+}
+
+// cacheDisabledPoolView 是被禁用池的投影（池名 + 原因）。
+type cacheDisabledPoolView struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 type cacheStateView struct {
@@ -199,7 +208,10 @@ const cachePurgeResidualWarning = "entries_detached_residual_files"
 // 一律脱敏为空串（字段仍存在，形状稳定）。路由分类是 reader，不做角色门 → 脱敏在 handler 内。
 func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, r *http.Request) {
 	showRoots := roleOfRequest(r) == string(accesskey.RoleAdmin)
-	resp := cachePoolsResponse{Pools: []cachePoolView{}, CanManage: showRoots}
+	resp := cachePoolsResponse{
+		Pools: []cachePoolView{}, CanManage: showRoots,
+		Disabled: h.cacheWiring.disabledPoolList(),
+	}
 	for _, hp := range h.cacheWiring.poolHandles() {
 		resp.Pools = append(resp.Pools, h.cachePoolView(hp, showRoots))
 	}

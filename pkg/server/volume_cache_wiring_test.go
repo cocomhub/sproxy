@@ -896,3 +896,39 @@ func TestBuildCachePools_ReportsOrphanStateBases(t *testing.T) {
 		t.Fatalf("残留文件不得被自动删除：%v", serr)
 	}
 }
+
+// TestBuildCachePools_RecordsDisabledPoolReason 是**接线守卫**：`markPoolDisabled` 单测不够，
+// 必须验证「盘锁拿不到」这条真实路径真的写入原因（否则 UI/CLI 拿到的永远是空列表）。
+//
+// 用 `buildCachePoolsWith` 的 locker 注入点（生产传 nil 走 flock），避免依赖跨平台文件锁。
+func TestBuildCachePools_RecordsDisabledPoolReason(t *testing.T) {
+	t.Parallel()
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	root := t.TempDir()
+	cfg := Default()
+	cfg.StorageRoot = root
+	cfg.Volumes = []VolumeConfig{{Name: "main", Root: root}}
+	cfg.CachePools = []config.CachePoolConfig{{
+		Name:     "locked-pool",
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	}}
+	// 注入「加锁总是失败」（模拟另一个 sproxy 进程占着同一缓存盘）。
+	locker := func(*os.File) error { return filelock.ErrBusy }
+	w, err := buildCachePoolsWith(t.Context(), cfg, cfg.StorageRoot, logger, locker)
+	if err != nil {
+		t.Fatalf("buildCachePoolsWith 不得因单池禁盘而失败：%v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	list := w.disabledPoolList()
+	if len(list) != 1 || list[0].Name != "locked-pool" {
+		t.Fatalf("被禁用的池必须记录：%+v（日志：%s）", list, buf.String())
+	}
+	if !strings.Contains(list[0].Reason, "缓存盘加锁失败") {
+		t.Fatalf("原因应说明加锁失败：%q", list[0].Reason)
+	}
+	// 成功装配的池不得出现在 disabled 里（避免误报）。
+	if _, ok := w.pools["locked-pool"]; ok {
+		t.Fatal("加锁失败的池不应有运行时实例")
+	}
+}
