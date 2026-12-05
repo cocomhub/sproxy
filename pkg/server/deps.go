@@ -288,7 +288,18 @@ type volumeDeps struct {
 	// ReleaseUsage 广播无法唤醒等待者（只能干等满 deadline，甚至误报「空间不足」；
 	// P2 对抗评审）。tenantMu 保护。
 	stagingTrackers map[string]*quota.StagingTracker
-	tenantMu        sync.Mutex // 串行化 checksumStores/uploadStores/quotaScopes/quotaBuckets 懒创建
+	// stagingMu 串行化 **staging 专用** lazy 创建（stagingScopes/stagingTrackers/stagingPool）。
+	//
+	// **独立于 tenantMu**（2026-12-05 拆锁第一步）：staging 与「租户/配额树/checksum/upload」
+	// 完全无关（见 stagingQuotaScope 的注释：它挂**独立根池** stagingPool，不挂 globalPool），
+	// 共用一把锁只会让慢速外部卷上传的暂存等待阻塞无关的租户解析。
+	//
+	// 取锁顺序：**先 stagingMu 后 tenantMu**（当前无任何路径同时持有两者；
+	// stagingQuotaTrackerFor 先调 stagingQuotaScope 再取 stagingMu，无嵌套）。
+	stagingMu sync.Mutex
+	// tenantMu 串行化 checksumStores/uploadStores/quotaScopes/quotaBuckets 懒创建
+	// （staging 已拆出独立锁，见 stagingMu）。
+	tenantMu sync.Mutex
 	// quotaWaitTimeout 是写路径「配额不足 ⇒ 排队重试」的等待上限（**0 = quota.DefaultWaitTimeout**，
 	// 即用户裁定 2026-10-14 的 30s 语义）。**仅供测试夹具注入小值**（生产恒 0，语义不变）——否则
 	// 大量「请求能放下、但当前用量不够」的用例各自白等 30s，CI 实测累计触发 5min 包超时。
