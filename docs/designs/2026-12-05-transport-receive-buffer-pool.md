@@ -57,6 +57,32 @@
 3. 竞态/损坏测试：并发 256 流 × 随机帧大小 + payload 校验（每帧内容哈希），`-race -count=100`；
 4. 失败回退：无 `ReceiveInto` 的传输走原 `Receive`，行为不变（契约测试两路都跑）。
 
+### 4.1 初步剖析（2026-12-05，**证据不足，门禁未过**）
+
+复现：
+
+```bash
+go test ./pkg/tunnel/mux/ -run '^$' -bench 'BenchmarkMuxThroughput'   -benchtime=300ms -benchmem -memprofile=/tmp/mux.mem
+go tool pprof -top -alloc_space /tmp/mux.mem
+```
+
+结果（本机，64 KiB payload）：`226 µs/op`、`392,711 B/op`、`36 allocs/op`；1 MiB payload：
+`2,849 MB/s`、`1,437,018 B/op`、`39 allocs/op`。
+
+`alloc_space` top（flat）：**测试 harness** `mux_test.echoAcceptedStream` 65.5%、
+`mux_test.benchStreamRoundTrip` 13.9%、`xfertest.(*pipeConn).Send` 8.4%、`mux.newStream` 4.7%、
+`getFrameBuf` 3.4%、`getWriteBuf` 2.3%。
+
+**结论：该 benchmark 不能用于门禁判定**——它跑在 `xfertest.Pipe` 上（测试替身的 `Send`
+自身分配，回显侧 `echoAcceptedStream` 每轮 `make`），生产 `Receive` 的 `make` 根本不在
+top 中。需要**真实传输**的端到端 profile 才能回答「Receive 占比是否 ≥30%」：
+
+1. 用 `tcp.FromNetConn`（或真实 xfer listener）+ 回显端构造 benchmark；
+2. 或在服务端进程开 pprof（`debug_pprof_enabled`）跑真实 relay 压测，取 `alloc_space`；
+3. 采样 ≥30s、64 KiB 帧、满速，过滤测试/装配噪声后再算占比。
+
+在拿到该数据前，本设计**保持未排期**（不实施）。
+
 ## 5. 测试与迁移
 
 - `xfertest` 新增契约：`ReceiveIntoRespectsCallerBuffer`（short dst ⇒ 明确错误，不得截断）、
