@@ -247,6 +247,18 @@
     });
     var all = el('v2-select-all');
     if (all) { all.checked = n > 0 && n === state.files.length; }
+    // 「全选」只覆盖**已加载**的行（列表是请求分页的）—— 必须把这个范围写出来，
+    // 否则用户以为选中了整个目录（批量删除的作用面与认知不符）。
+    if (all && f.selectAllHint) {
+      var hint = f.selectAllHint({ loaded: state.files.length, total: state.total, hasMore: state.hasMore });
+      all.setAttribute('aria-label', hint.title);
+      all.title = hint.title;
+      var cell = all.parentNode;
+      if (cell && cell.firstChild === all) {
+        // 用 title 说明（表头宽度只有 34px，放不下文字标签）。
+        if (hint.warn) { all.setAttribute('data-scope-warn', '1'); } else { all.removeAttribute('data-scope-warn'); }
+      }
+    }
     var count = el('v2-count');
     if (count) { count.textContent = countText(n); }
     // 选择工具条：有选中项时出现，并给出「取消选择」入口（v1 有、v2 此前缺）。
@@ -566,6 +578,10 @@
     var all = el('v2-select-all');
     if (all) {
       all.addEventListener('change', function () {
+        if (all.checked && state.hasMore && window.v2toast) {
+          // 静默只选已加载部分是「假全选」：明确告知范围（数字见 #v2-count 与「加载更多」提示）。
+          window.v2toast('warn', '只选中已加载的文件；点「加载更多」可扩大范围');
+        }
         state.selected = Object.create(null);
         Array.prototype.forEach.call(document.querySelectorAll('#v2-file-body .cb'), function (cb) {
           cb.checked = all.checked;

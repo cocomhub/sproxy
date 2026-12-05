@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "只选中已加载的文件；点「加载更多」可扩大范围": "Only loaded files are selected; click \"Load more\" to widen the scope",
+    "全选已加载": "Select loaded",
     "没有匹配的结果": "No matching results",
     "清除搜索或筛选条件可查看全部。": "Clear the search or filters to see everything.",
     "（回车打开网格）": " (press Enter to open the grid)",
