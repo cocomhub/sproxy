@@ -53,6 +53,14 @@ type fakePath struct {
 	gate     <-chan struct{}
 	gateDone chan struct{}
 	gateOnce sync.Once
+	// gateSlack 是 gate 打开之后、真正拨号之前的**确定性让位窗口**（2026-12-05 flake 修复）。
+	//
+	// 为什么需要：gate 只能保证「谁先**开始**」，不能保证「谁先**交付** outcome」——
+	// 先开始的一方 close(gateDone) 后还要经过 return → 发送 outcome 两步，而等待方被唤醒后
+	// 可能在另一核上抢先发送（实测 -count=200 出现 1 次 `首次胜者 = relay`）。
+	// 让等待方在 gate 之后再让位一个远大于调度抖动的窗口（10ms 对「几微秒」的操作），
+	// 使「先开始者先交付」变成实际确定性（等待方在其窗口内会被 raceCancel 取消，不拖慢用例）。
+	gateSlack time.Duration
 }
 
 func (f *fakePath) Name() string  { return f.name }
@@ -86,6 +94,13 @@ func (f *fakePath) dial(ctx context.Context, _ *client.FileClient, _ webrtc.Sign
 		case <-f.gate:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+		if f.gateSlack > 0 {
+			select {
+			case <-time.After(f.gateSlack):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 	}
 	if f.gateDone != nil {
@@ -600,11 +615,12 @@ func drainCalls(ch chan string) int {
 // 用例8：缓存路径瞬时故障 → 删缓存重新竞速（Important-1 回归）
 func TestDialSmart_CacheFailFallback(t *testing.T) {
 	// sproxy:serial: SmartPathRegistry 全局注册表注入冲突（smartWithProviders 清/注册/恢复），不可并行
-	// 顺序由 gate 决定（**不用墙钟**）：relay 必须等 direct 拨完才出发 ⇒ direct 必先胜出。
-	// 两条路径 delay 都是 0 ⇒ 若 gate 失效，胜者就是随机的（本断言会红）。
+	// 顺序由 gate + 让位窗口决定（**不靠随机墙钟竞速**）：relay 等 direct 拨完再出发，
+	// 并额外让位 10ms ⇒ direct 必先胜出。若两者都失效，胜者随机（本断言会红）。
 	directDone := make(chan struct{})
 	direct := &fakePath{name: "direct", kind: "webrtc", priority: 100, enabled: true, gateDone: directDone}
-	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone}
+	// gateSlack：gate 之后让位（见 fakePath.gateSlack 注释——只靠 gate 无法保证 outcome 交付顺序）。
+	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone, gateSlack: 10 * time.Millisecond}
 	smartWithProviders(t, direct, relay)
 	smartCacheClear()
 
@@ -844,10 +860,11 @@ func TestDialSmart_CacheKeyUsesCandidateID(t *testing.T) {
 // 删缓存重新竞速（Minor-2 回归：缓存候选失效不静默失败、不卡死，故障转移到剩余候选）。
 func TestDialSmart_CacheCandidateGone(t *testing.T) {
 	// sproxy:serial: SmartPathRegistry 全局注册表注入冲突（smartWithProviders 清/注册/恢复），不可并行
-	// 同 TestDialSmart_CacheFailFallback：顺序由 gate 决定，两条 delay 都是 0。
+	// 同 TestDialSmart_CacheFailFallback：顺序由 gate + 让位窗口决定，两条 delay 都是 0。
 	directDone := make(chan struct{})
 	direct := &fakePath{name: "direct", kind: "webrtc", priority: 100, enabled: true, gateDone: directDone}
-	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone}
+	// gateSlack：gate 之后让位（见 fakePath.gateSlack 注释——只靠 gate 无法保证 outcome 交付顺序）。
+	relay := &fakePath{name: "relay", kind: "relay", priority: 50, enabled: true, gate: directDone, gateSlack: 10 * time.Millisecond}
 	smartWithProviders(t, direct, relay)
 	smartCacheClear()
 
