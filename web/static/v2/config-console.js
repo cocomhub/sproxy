@@ -81,20 +81,17 @@
   var original = null;
 
   /**
-   * configPrefillAllowed 决定「拿到 /api/config 后能否写进表单」。
-   *
-   * 判据：`dirty=false` 或显式 `force`。**有未保存改动时不得覆盖**——历史缺陷
-   * （2026-12-04，与 meta 编辑框同一类）：`console.js` 每次进入「配置」分区都调
-   * `v2config.init()` ⇒ 每进一次就发一次 GET 并无条件 `fill()`；用户改了
-   * 「日志文件 / 存储上限」后切走再切回，输入**被服务端旧值静默覆盖**。
+   * 回填判据与编辑态跟踪：**唯一实现**在 v2/dirty-guard.js（三处消费方同一判据）。
+   * 未加载时退化为「有改动就不覆盖」的保守实现（不阻塞功能）。
    */
-  function configPrefillAllowed(dirty, force) {
-    return !dirty || !!force;
-  }
+  var cfgEdits = (typeof window !== 'undefined' && window.v2dirty)
+    ? window.v2dirty.track()
+    : { mark: function () { dirty = true; }, reset: function () { dirty = false; }, dirty: function () { return dirty; } };
 
-  // 纯函数导出（node --test）：放在 window 守卫之前不影响浏览器路径。
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { diffConfig: diffConfig, parseBytes: parseBytes, configPrefillAllowed: configPrefillAllowed };
+  function configPrefillAllowed(force) {
+    var d = (typeof window !== 'undefined') ? window.v2dirty : null;
+    if (d) { return d.allowPrefill(cfgEdits.dirty(), { force: !!force }); }
+    return !cfgEdits.dirty() || !!force;
   }
 
   function fill(cfg) {
@@ -154,13 +151,13 @@
     api.json('GET', '/api/config')
       .then(function (cfg) {
         if (tok.stale()) { return; }
-        if (!configPrefillAllowed(dirty, force)) {
+        if (!configPrefillAllowed(force)) {
           // 用户有未保存改动 ⇒ 保留输入，并明确告知「没有把服务端值刷进来」。
           banner('有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）', 'warn');
           return;
         }
         banner('');
-        dirty = false;
+        cfgEdits.reset();
         fill(cfg || {});
       })
       .catch(function (e) { banner(errText(e, '配置读取'), 'warn', errTech(e)); });
@@ -192,17 +189,11 @@
       .then(function () {
         banner('');
         if (window.v2toast) { window.v2toast('ok', '配置已更新'); }
-        dirty = false; // 已落盘 ⇒ 下一次刷新是权威值
+        cfgEdits.reset(); // 已落盘 ⇒ 下一次刷新是权威值
         load(true);
       })
       .catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); });
   }
-
-  // dirty = 用户改过表单且尚未保存（只有保存成功或显式「重新载入」才复位）。
-  var dirty = false;
-
-  /** 把表单内的 input/change 都记为「用户改动」。 */
-  function markDirty() { dirty = true; }
 
   var inited = false;
 
@@ -212,14 +203,14 @@
     var btn = el('v2-cfg-save'); if (btn) { btn.addEventListener('click', save); }
     // 「重新载入」= 用户显式丢弃改动 ⇒ force。
     var reset = el('v2-cfg-reset'); if (reset) {
-      reset.addEventListener('click', function () { dirty = false; load(true); });
+      reset.addEventListener('click', function () { cfgEdits.reset(); load(true); });
     }
     // 任一字段被编辑即置 dirty：此后的自动刷新不得覆盖（见 configPrefillAllowed）。
     Array.prototype.forEach.call(
       document.querySelectorAll('[data-cspane="config"] input, [data-cspane="config"] select'),
       function (n) {
-        n.addEventListener('input', markDirty);
-        n.addEventListener('change', markDirty);
+        n.addEventListener('input', function () { cfgEdits.mark(); });
+        n.addEventListener('change', function () { cfgEdits.mark(); });
       });
     ['v2-cfg-max-storage', 'v2-cfg-max-upload', 'v2-cfg-max-meta'].forEach(function (id) {
       var n = el(id); if (n) { n.addEventListener('input', updateHints); }
@@ -228,4 +219,7 @@
   }
 
   if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes }; }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { diffConfig: diffConfig, parseBytes: parseBytes };
+  }
 })();

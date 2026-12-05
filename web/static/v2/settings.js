@@ -206,8 +206,12 @@
       });
   }
 
-  // prefsDirty：用户已在本次打开里改过选择 ⇒ 异步回填**不得**覆盖（否则会静默把 hard 改回 soft）。
-  var prefsDirty = false;
+  // 编辑态跟踪（唯一实现 v2/dirty-guard.js）：用户改过选择 ⇒ 异步回填**不得**覆盖
+  // （否则会静默把 hard 改回 soft）。判据本身与 meta 编辑框 / 配置表单同源。
+  var prefsEdits = (typeof window !== 'undefined' && window.v2dirty)
+    ? window.v2dirty.track()
+    : { mark: function () { prefsDirty = true; }, reset: function () { prefsDirty = false; }, dirty: function () { return prefsDirty; } };
+  var prefsDirty = false; // 仅作为 v2dirty 未加载时的退化存储
 
   /** 读取用户维度页面配置（默认删除方式）。 */
   function loadPrefs() {
@@ -215,14 +219,14 @@
     if (!sel) { return; }
     api.json('GET', '/api/ui/prefs')
       .then(function (body) {
-        if (prefsDirty) { return; }
+        if (prefsEdits.dirty()) { return; }
         var del = body && body.prefs && body.prefs['delete'];
         sel.value = (del && del.default_mode === 'hard') ? 'hard' : 'soft';
         var skip = el('v2-set-skip-confirm');
         if (skip) { skip.checked = !!(del && del.skip_confirm); }
       })
       .catch(function () {
-        if (prefsDirty) { return; }
+        if (prefsEdits.dirty()) { return; }
         sel.value = 'soft';
         var skip = el('v2-set-skip-confirm');
         if (skip) { skip.checked = false; }
@@ -242,7 +246,7 @@
       })),
       contentType: 'application/json'
     }).then(function () {
-      prefsDirty = false;
+      prefsEdits.reset();
       // 让文件页的删除默认值立即跟上（避免刷新才生效）。
       if (window.v2deleteMode && window.v2deleteMode.reload) { void window.v2deleteMode.reload(); }
       if (window.v2toast) {
@@ -283,7 +287,7 @@
     if (!box) { return; }
     box.hidden = false;
     banner('');
-    prefsDirty = false;
+    prefsEdits.reset();
     fillCreds();
     loadTunnel();
     loadPrefs();
@@ -312,7 +316,7 @@
     var rs = el('v2-reg-submit'); if (rs) { rs.addEventListener('click', register); }
     var dmSave = el('v2-set-delete-save'); if (dmSave) { dmSave.addEventListener('click', savePrefs); }
     var dmSel = el('v2-set-delete-mode');
-    if (dmSel) { dmSel.addEventListener('change', function () { prefsDirty = true; }); }
+    if (dmSel) { dmSel.addEventListener('change', function () { prefsEdits.mark(); }); }
     // 只在**面板打开时**响应 Esc（此前无条件调用 close()：焦点/事件语义都含糊）。
     document.addEventListener('keydown', function (e) {
       var box = el('v2-settings');

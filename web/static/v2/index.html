@@ -1152,6 +1152,8 @@
 </div>
 <!-- error-text.js 必须最先：各视图在求值期就取其别名（window.v2err） -->
 <script src="util.js"></script>
+<!-- dirty-guard.js：异步回填不得冲掉用户输入（唯一实现；三处消费方） -->
+<script src="dirty-guard.js"></script>
 <script src="dom.js"></script>
 <script src="count.js"></script>
 <script src="error-text.js"></script>
