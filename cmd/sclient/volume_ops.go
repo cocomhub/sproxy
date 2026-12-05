@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
@@ -90,13 +91,9 @@ func newCmdVolumeRefresh(factory clientfactory.Factory, ios cli.IOStreams) *cobr
 		本地卷同样适用（自 2026-10-28 起本地卷也走状态缓存）；幂等、随时可重复执行。`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vol := ""
-			if len(args) == 1 {
-				name, _, ok := splitVolumeURI(args[0])
-				if !ok {
-					return fmt.Errorf("卷名或卷 URI 无效: %q", args[0])
-				}
-				vol = name
+			vol, verr := parseRefreshVolumeArg(args)
+			if verr != nil {
+				return verr
 			}
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
@@ -165,6 +162,21 @@ func runVolumeXfer(cmd *cobra.Command, args []string, st *state.State,
 	}
 	ios.WriteOutLine("%s完成: %s（%s → %s）", verb, filename, fromVol, toVol)
 	return nil
+}
+
+// parseRefreshVolumeArg 解析 `volume refresh` 的目标卷：无参 ⇒ 全部卷（空串）；
+// 裸卷名（文档既有形态 `vault`）与卷 URI（`vault:/`）都接受；含 `:` 但非 URI ⇒ 明确报错。
+func parseRefreshVolumeArg(args []string) (string, error) {
+	if len(args) != 1 {
+		return "", nil
+	}
+	if name, _, ok := splitVolumeURI(args[0]); ok {
+		return name, nil
+	}
+	if strings.Contains(args[0], ":") {
+		return "", fmt.Errorf("卷名或卷 URI 无效: %q", args[0])
+	}
+	return args[0], nil
 }
 
 // runVolumeRefresh 执行刷新：外部卷默认异步+轮询（大卷同步会被客户端超时误判失败），

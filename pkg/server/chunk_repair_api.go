@@ -14,6 +14,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // auditActionChunkRepair 是「只修缺失分块」的业务审计动作名（R35-b）。
@@ -81,8 +83,12 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 	rel := userRelForRequest(r, req.Path)
 	out, err := repairChunksFromRequest(h, r, req, rel, rep)
 	if err != nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "修复分块失败", "error": err.Error()},
-			http.StatusInternalServerError)
+		// 远端源参数不可用属**调用方错误**（URL/协议/白名单）⇒ 400，不能伪装成服务端故障。
+		status := http.StatusInternalServerError
+		if errors.Is(err, secretdata.ErrRepairSourceInvalid) {
+			status = http.StatusBadRequest
+		}
+		sendJSONResponse(w, map[string]any{"success": false, "message": "修复分块失败", "error": err.Error()}, status)
 		return
 	}
 	// 业务审计（R35-b）：修复是**写数据**的动作，必须留痕（谁、哪卷、哪文件、修了几块）。

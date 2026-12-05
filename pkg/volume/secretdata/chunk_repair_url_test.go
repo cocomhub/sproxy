@@ -31,7 +31,7 @@ func TestValidateRemoteSource_Defaults(t *testing.T) {
 		allow   []string
 		wantErr string
 	}{
-		{"空清单禁用", "https://example.com/f.bin", nil, "未配置远端源允许主机"},
+		{"空清单禁用", "https://example.com/f.bin", nil, "未配置允许主机"},
 		{"非 https 拒绝", "http://example.com/f.bin", []string{"example.com"}, "必须是 https"},
 		{"主机不在清单", "https://evil.example/f.bin", []string{"example.com"}, "不在允许清单"},
 		{"命中清单", "https://example.com/f.bin", []string{"example.com"}, ""},
