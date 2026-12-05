@@ -17,6 +17,10 @@
   }
   root.volHints = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
+  // NL 用常量拼接：本文件是 classic script（浏览器）且被 Node 测试 require，
+  // 直接写字面量换行会让语法错误（历史上踩过一次）。
+  var NL = '\n';
+
   /** disabledVolumeTip 把服务端原因映射成可操作建议（未知原因 ⇒ 空串）。 */
   function disabledVolumeTip(reason) {
     var r = String(reason == null ? '' : reason);
@@ -36,5 +40,24 @@
     return '';
   }
 
-  return { disabledVolumeTip: disabledVolumeTip };
+  /**
+   * deleteUserVolumeConfirmMessage 返回删除用户卷的**准确**确认文案。
+   *
+   * 为什么必须统一（2026-12-05）：两个 UI 的文案都与事实不符 ——
+   *   - v2 写「会一并移除卷内文件，不可恢复」⇒ **错**（服务端语义：只移除元数据/句柄，
+   *     `本系统不删远端数据`；封装卷另外会解除源目录封印）；
+   *   - v1 只问「确认删除用户卷 X？」⇒ 信息不足，用户无法判断会不会丢数据。
+   * 两条错误方向相反（一个吓人、一个没信息），都会导致误判。
+   */
+  function deleteUserVolumeConfirmMessage(name) {
+    var n = String(name == null ? '' : name);
+    return '删除用户卷 ' + n + '？' + NL +
+      '只移除本系统的卷配置与访问入口，不会删除远端/源目录中的数据。' + NL +
+      '若是封装卷，源目录会解除封印（之后可被直接访问）。';
+  }
+
+  return {
+    disabledVolumeTip: disabledVolumeTip,
+    deleteUserVolumeConfirmMessage: deleteUserVolumeConfirmMessage,
+  };
 });

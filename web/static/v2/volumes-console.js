@@ -490,7 +490,12 @@
   function deleteUserVolume(name) {
     if (!window.v2confirm) { return; }
     window.v2confirm({
-      title: '删除用户卷？', message: '删除用户卷 ' + name + ' 会一并移除卷内文件，不可恢复。',
+      // 文案必须准确：服务端语义是「只移除元数据/句柄，不删远端数据；封装卷解除源封印」。
+      // 旧文案「会一并移除卷内文件，不可恢复」与事实相反（2026-12-05 修正）。
+      title: '删除用户卷？',
+      message: (typeof volHints !== 'undefined' && volHints && typeof volHints.deleteUserVolumeConfirmMessage === 'function')
+        ? volHints.deleteUserVolumeConfirmMessage(name)
+        : ('删除用户卷 ' + name + '？（只移除配置与访问入口，不删远端数据）'),
       okText: '删除', danger: true
     }, function () {
     return api.json('DELETE', '/api/volumes/user?name=' + encodeURIComponent(name))

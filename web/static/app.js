@@ -2008,7 +2008,12 @@ async function onUserVolumeListClick(ev) {
   const btn = ev.target.closest('[data-action="delete-user-volume"]');
   if (!btn) return;
   const name = btn.dataset.name;
-  if (!name || !window.confirm('确认删除用户卷 ' + name + '？')) return;
+  // 文案走共享模块（与服务端语义一致：只删配置/入口，不删远端数据）——此前只有一句
+  // 「确认删除用户卷 X？」，用户无法判断会不会丢数据。
+  const confirmMsg = (typeof volHints !== 'undefined' && volHints && typeof volHints.deleteUserVolumeConfirmMessage === 'function')
+    ? volHints.deleteUserVolumeConfirmMessage(name)
+    : ('确认删除用户卷 ' + name + '？（只移除配置与访问入口，不删远端数据）');
+  if (!name || !window.confirm(confirmMsg)) return;
   const msg = document.getElementById('user-volumes-msg');
   if (msg) msg.textContent = '';
   try {
