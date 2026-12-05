@@ -37,6 +37,18 @@ go test ./internal/archcheck/
 go test ./internal/archcheck/ -run TestRecoveryGate_R37 -v
 ```
 
+### 巡检：哪些门禁缺少自测
+
+「扫描型门禁必须有合成样本自测」是判据，但**不是门禁**（存量 50+ 文件未加，硬性要求会逼出
+50+ 条白名单理由）。需要人工巡检时用这条命令：
+
+```bash
+grep -L '_SelfTest' internal/archcheck/*_test.go   # 没有任何 _SelfTest 的门禁文件
+grep -l  'regexp.MustCompile' internal/archcheck/*_test.go   # 只有这些才「需要」自测
+```
+
+判读：**同时出现在两条输出里**的文件 = 用正则扫描但没有自测样本 ⇒ 补自测优先于补功能。
+
 门禁目录扫描口径统一为**根 module**：遍历 `pkg/` `cmd/` `internal/`，下探遇到自带 `go.mod` 的
 嵌套 module 即停（`pkg/volume/ext/*` 是独立 module，不在根 module 构建面内）。
 
