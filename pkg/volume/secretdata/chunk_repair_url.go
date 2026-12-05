@@ -17,6 +17,7 @@ package secretdata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,17 +108,22 @@ func probeRemoteSize(ctx context.Context, client httpDoer, rawURL string) (int64
 	return n, nil
 }
 
+// ErrRepairSourceInvalid 表示「远端源参数不可用」（URL 非法 / 非 https / 主机未在白名单）。
+//
+// 这是**调用方错误**（不是服务端故障）⇒ API 映射 400，而不是 500。
+var ErrRepairSourceInvalid = errors.New("secretdata: 远端源不可用")
+
 // validateRemoteSource 校验 URL 形态与主机允许清单（安全默认：空清单 = 禁用）。
 func validateRemoteSource(rawURL string, allowHosts []string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("secretdata: 源 URL 非法: %w", err)
+		return fmt.Errorf("%w: URL 非法: %v", ErrRepairSourceInvalid, err)
 	}
 	if u.Scheme != "https" {
-		return fmt.Errorf("secretdata: 远端源必须是 https（当前 %q）", u.Scheme)
+		return fmt.Errorf("%w: 必须是 https（当前 %q）", ErrRepairSourceInvalid, u.Scheme)
 	}
 	if len(allowHosts) == 0 {
-		return fmt.Errorf("secretdata: 未配置远端源允许主机（repair_source_allow_hosts 为空 ⇒ 禁用远端源）")
+		return fmt.Errorf("%w: 未配置允许主机（repair_source_allow_hosts 为空 ⇒ 禁用远端源）", ErrRepairSourceInvalid)
 	}
 	host := strings.ToLower(u.Hostname())
 	for _, a := range allowHosts {
@@ -125,7 +131,7 @@ func validateRemoteSource(rawURL string, allowHosts []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("secretdata: 远端源主机不在允许清单: %q", host)
+	return fmt.Errorf("%w: 主机不在允许清单: %q", ErrRepairSourceInvalid, host)
 }
 
 // RepairChunksFromURL 从远端直链补缺失分块（只读远端；写回流程与本地源完全一致）。

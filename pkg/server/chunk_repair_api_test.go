@@ -8,6 +8,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // fakeRepairer 是 registry.ChunkRepairer 的替身：记录调用参数。
@@ -122,11 +124,23 @@ func TestChunkRepairAPI_ReturnsReport(t *testing.T) {
 // fakeBackendWithRepair 同时实现 ExternalBackend 与 registry.ChunkRepairer。
 type fakeBackendWithRepair struct{ *fakeRepairer }
 
-// fakeBackendWithURLRepair 同时提供本地源与远端源两种修复能力。
-type fakeBackendWithURLRepair struct{ *fakeURLRepairer }
+// fakeBackendWithURLRepair 同时提供本地源与远端源两种修复能力（URL 行为可替换）。
+type fakeBackendWithURLRepair struct {
+	*fakeURLRepairer
+	urlURL registry.ChunkURLRepairer
+}
 
 func (f *fakeBackendWithURLRepair) FS() syncpkg.FS { return nil }
 func (f *fakeBackendWithURLRepair) Close() error   { return nil }
+
+// RepairChunksFromURL 让测试能替换 URL 行为（错误注入）。
+func (f *fakeBackendWithURLRepair) RepairChunksFromURL(ctx context.Context, rel, u string, hosts []string,
+	backup string, dry bool) (registry.ChunkRepairReport, error) {
+	if f.urlURL != nil {
+		return f.urlURL.RepairChunksFromURL(ctx, rel, u, hosts, backup, dry)
+	}
+	return f.fakeURLRepairer.RepairChunksFromURL(ctx, rel, u, hosts, backup, dry)
+}
 
 func (f *fakeBackendWithRepair) FS() syncpkg.FS { return nil }
 func (f *fakeBackendWithRepair) Close() error   { return nil }
@@ -204,4 +218,25 @@ func TestChunkRepairAPI_SourceURLUsesAllowHosts(t *testing.T) {
 	if rep.calls != 0 {
 		t.Fatal("有 source_url 时不得走本地源路径")
 	}
+}
+
+// TestChunkRepairAPI_SourceURLInvalidIsBadRequest 远端源参数不可用（白名单空/非 https）⇒ 400（调用方错误）。
+func TestChunkRepairAPI_SourceURLInvalidIsBadRequest(t *testing.T) {
+	t.Parallel()
+	rf := &fakeURLRepairerErr{err: fmt.Errorf("%w: 未配置允许主机", secretdata.ErrRepairSourceInvalid)}
+	h2 := newRepairTestHandlers(t, &fakeBackendWithURLRepair{fakeURLRepairer: &rf.fakeURLRepairer, urlURL: rf})
+	rec := postRepair(h2, `{"path":"jav/a/x.mp4","source_url":"https://example.com/x","dry_run":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("远端源参数错误应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// fakeURLRepairerErr 固定返回给定错误（验证状态码映射）。
+type fakeURLRepairerErr struct {
+	fakeURLRepairer
+	err error
+}
+
+func (f *fakeURLRepairerErr) RepairChunksFromURL(context.Context, string, string, []string, string, bool) (registry.ChunkRepairReport, error) {
+	return registry.ChunkRepairReport{}, f.err
 }
