@@ -13,6 +13,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -49,7 +51,7 @@ func (l auditFakeLister) UserFS(name string) (syncpkg.FS, bool) {
 // TestAuditVolumesOnce_ReportsMissingAndSkipsUnsupported 汇总 + 事项登记 + 不支持计入 Skipped。
 func TestAuditVolumesOnce_ReportsMissingAndSkipsUnsupported(t *testing.T) {
 	t.Parallel()
-	center := NewIssueCenter("")
+	center := issuesapi.NewIssueCenter("")
 	h := &Handlers{}
 	h.issueCenter = center
 

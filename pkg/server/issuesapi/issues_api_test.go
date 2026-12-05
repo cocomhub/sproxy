@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package issuesapi
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 )
 
 // newIssuesAPIForTest 构造带两条事项的 API（一条需人工、一条可自动重试）。
-func newIssuesAPIForTest(t *testing.T) (*IssuesAPI, *IssueCenter) {
+func newIssuesAPIForTest(t *testing.T) (*API, *Center) {
 	t.Helper()
 	c := NewIssueCenter(filepath.Join(t.TempDir(), "issues.json"))
 	c.ReportStorageIssue("baidu", string(issues.KindDirMetaAmbiguous), "OypE/abc",
@@ -36,7 +36,7 @@ func doReq(h http.HandlerFunc, method, target string) *httptest.ResponseRecorder
 }
 
 // handlerFor 从 Routes() 里取指定 method+path 的 handler（保证测试走**注册表**而不是绕过）。
-func handlerFor(t *testing.T, a *IssuesAPI, method, path string) http.HandlerFunc {
+func handlerFor(t *testing.T, a *API, method, path string) http.HandlerFunc {
 	t.Helper()
 	for _, r := range a.Routes() {
 		if r.Method == method && r.Path == path {
@@ -215,8 +215,11 @@ func TestIssuesAPI_Unwired(t *testing.T) {
 func TestIssuesAPI_AuditOnMutations(t *testing.T) {
 	t.Parallel()
 	a, _ := newIssuesAPIForTest(t)
-	var got []AuditEvent
-	a.SetAuditor(func(_ context.Context, evt AuditEvent) { got = append(got, evt) })
+	type auditCall struct{ action, objectType, object, result string }
+	var got []auditCall
+	a.SetAuditor(func(_ context.Context, action, objectType, object, result, _ string) {
+		got = append(got, auditCall{action, objectType, object, result})
+	})
 	a.SetScanner(func(context.Context) ScanStats { return ScanStats{Volumes: 2, Reported: 3} })
 
 	// resolve：先取一条待处理事项的 id。
@@ -243,14 +246,14 @@ func TestIssuesAPI_AuditOnMutations(t *testing.T) {
 	// 断言两条业务动作都发了审计（用**动作字面量**匹配：登记表与实现同源）。
 	var sawResolve, sawScan bool
 	for _, evt := range got {
-		switch evt.Action {
+		switch evt.action {
 		case "issue_resolve":
 			sawResolve = true
 		case "issue_scan":
 			sawScan = true
 		}
-		if evt.ObjectType != "issue" {
-			t.Errorf("审计 ObjectType = %q，期望 issue", evt.ObjectType)
+		if evt.objectType != "issue" {
+			t.Errorf("审计 ObjectType = %q，期望 issue", evt.objectType)
 		}
 	}
 	if !sawResolve {

@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package issuesapi
 
 // issues_api.go 是「待处理事项」的 **HTTP 面**（唯一实现）。
 //
@@ -25,13 +25,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/audit"
+
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
-// issuesRoutePrefix 是本域路由组前缀（R38 门禁依赖该常量的字面量）。
-const issuesRoutePrefix = "/api"
+// RoutePrefix 是本域路由组前缀（R38 门禁依赖该常量的字面量）。
+const RoutePrefix = "/api"
 
 // 事项操作的**业务语义审计动作**（R35-b：变更型路由必须留下业务审计）。
 // 2026-12 接线审计发现这两条 POST 路由此前只登记了「审计」的措辞却没有实际埋点
@@ -41,26 +43,30 @@ const (
 	auditActionIssueScan    = "issue_scan"
 )
 
-// IssuesAPI 是事项的 HTTP 接口层（持有 IssueCenter 与可选的**手动扫描**回调）。
+// API 是事项的 HTTP 接口层（持有 Center 与可选的**手动扫描**回调）。
 //
 // 并发语义：路由在 `RegisterRoutes` 期注册（此时 center 尚未就绪——它依赖卷装配结果），
 // 随后由装配根 `SetCenter`/`SetScanner` 注入；请求期只读 ⇒ 用 RWMutex 保护这次**一次性发布**，
 // 既避免 data race，也不必让装配根倒序依赖。
-type IssuesAPI struct {
+type API struct {
 	mu      sync.RWMutex
-	center  *IssueCenter
+	center  *Center
 	scanner func(ctx context.Context) ScanStats
-	// auditor 是业务审计记录回调（装配根注入 Handlers.RecordAudit；nil = 不记审计）。
-	auditor func(ctx context.Context, evt AuditEvent)
+	// auditor 是业务审计记录回调（装配根注入；nil = 不记审计）。
+	//
+	// **窄函数签名**（照 pkg/server/verify.Deps 模板）：本包不定义审计事件类型，
+	// 也不依赖装配根的 AuditEvent —— 否则会反向依赖 `pkg/server`（R6）。
+	// 结果值复用 `pkg/audit.Result*`（跨包唯一来源，不在此另造）。
+	auditor func(ctx context.Context, action, objectType, object, result, detail string)
 }
 
 // NewIssuesAPI 构造 HTTP 面（center 为 nil 时所有端点返回 503，便于"未装配"可观测）。
-func NewIssuesAPI(center *IssueCenter) *IssuesAPI {
-	return &IssuesAPI{center: center}
+func NewIssuesAPI(center *Center) *API {
+	return &API{center: center}
 }
 
 // SetAuditor 注入业务审计记录回调（装配根调用；nil = 不记审计）。
-func (a *IssuesAPI) SetAuditor(fn func(ctx context.Context, evt AuditEvent)) {
+func (a *API) SetAuditor(fn func(ctx context.Context, action, objectType, object, result, detail string)) {
 	if a == nil {
 		return
 	}
@@ -70,17 +76,17 @@ func (a *IssuesAPI) SetAuditor(fn func(ctx context.Context, evt AuditEvent)) {
 }
 
 // audit 在持有锁的快照上发审计（未注入 = 静默跳过）。
-func (a *IssuesAPI) audit(ctx context.Context, evt AuditEvent) {
+func (a *API) audit(ctx context.Context, action, objectType, object, result, detail string) {
 	a.mu.RLock()
 	fn := a.auditor
 	a.mu.RUnlock()
 	if fn != nil {
-		fn(ctx, evt)
+		fn(ctx, action, objectType, object, result, detail)
 	}
 }
 
 // SetCenter 发布事项中枢（装配根在卷装配完成后调用）。
-func (a *IssuesAPI) SetCenter(c *IssueCenter) {
+func (a *API) SetCenter(c *Center) {
 	if a == nil {
 		return
 	}
@@ -90,7 +96,7 @@ func (a *IssuesAPI) SetCenter(c *IssueCenter) {
 }
 
 // SetScanner 注入"立即扫描"实现（nil = 不支持，端点回 501）。
-func (a *IssuesAPI) SetScanner(fn func(ctx context.Context) ScanStats) {
+func (a *API) SetScanner(fn func(ctx context.Context) ScanStats) {
 	if a == nil {
 		return
 	}
@@ -100,7 +106,7 @@ func (a *IssuesAPI) SetScanner(fn func(ctx context.Context) ScanStats) {
 }
 
 // snapshot 读取当前 center/scanner（请求期各取一次，保证同一次请求内一致）。
-func (a *IssuesAPI) snapshot() (*IssueCenter, func(ctx context.Context) ScanStats) {
+func (a *API) Snapshot() (*Center, func(ctx context.Context) ScanStats) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.center, a.scanner
@@ -110,7 +116,7 @@ func (a *IssuesAPI) snapshot() (*IssueCenter, func(ctx context.Context) ScanStat
 //
 // 分类说明：事项是**运维只读/审计面**（暴露失败原因与路径），故服务端走 `auth`（已认证即读）；
 // 写操作（resolve/scan）标 `Mutating`，供集群只读副本的写面门拒绝。
-func (a *IssuesAPI) Routes() []router.Route[http.HandlerFunc] {
+func (a *API) Routes() []router.Route[http.HandlerFunc] {
 	return []router.Route[http.HandlerFunc]{
 		{Method: "GET", Path: "/issues", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleList},
 		{Method: "GET", Path: "/issues/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleStats},
@@ -130,8 +136,8 @@ type issuesListView struct {
 	Kind   string         `json:"kind,omitempty"`
 }
 
-func (a *IssuesAPI) handleList(w http.ResponseWriter, r *http.Request) {
-	c, _ := a.snapshot()
+func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
 		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
 		return
@@ -162,8 +168,8 @@ func (a *IssuesAPI) handleList(w http.ResponseWriter, r *http.Request) {
 // `GET /api/issues/stats`（取 `{stats: {...}}` 渲染「待处理/需人工」两张卡），
 // 但服务端**从未实现该端点** —— 调用恒 404，卡片永远显示 0（有未处理事项也看不到）。
 // 直接改为拉 `/issues` 全量列表代价更大（可能上千条 item），故补一个只回计数的轻端点。
-func (a *IssuesAPI) handleStats(w http.ResponseWriter, r *http.Request) {
-	c, _ := a.snapshot()
+func (a *API) handleStats(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
 		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
 		return
@@ -175,8 +181,8 @@ func (a *IssuesAPI) handleStats(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{"stats": stats})
 }
 
-func (a *IssuesAPI) handleDetail(w http.ResponseWriter, r *http.Request) {
-	c, _ := a.snapshot()
+func (a *API) handleDetail(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
 		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
 		return
@@ -194,8 +200,8 @@ func (a *IssuesAPI) handleDetail(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, it)
 }
 
-func (a *IssuesAPI) handleResolve(w http.ResponseWriter, r *http.Request) {
-	c, _ := a.snapshot()
+func (a *API) handleResolve(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
 		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
 		return
@@ -212,17 +218,11 @@ func (a *IssuesAPI) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !c.Manager().Resolve(id, note) {
-		a.audit(r.Context(), AuditEvent{
-			Action: auditActionIssueResolve, ObjectType: "issue", Object: id,
-			Result: AuditResultError, Detail: "事项不存在",
-		})
+		a.audit(r.Context(), auditActionIssueResolve, "issue", id, string(audit.ResultError), "事项不存在")
 		httpjson.SendError(w, http.StatusNotFound, "事项不存在")
 		return
 	}
-	a.audit(r.Context(), AuditEvent{
-		Action: auditActionIssueResolve, ObjectType: "issue", Object: id,
-		Result: AuditResultSuccess, Detail: note,
-	})
+	a.audit(r.Context(), auditActionIssueResolve, "issue", id, string(audit.ResultSuccess), note)
 	httpjson.Send(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -237,13 +237,13 @@ type scanView struct {
 	At        time.Time `json:"at"`
 }
 
-func (a *IssuesAPI) handleScan(w http.ResponseWriter, r *http.Request) {
-	c, _ := a.snapshot()
+func (a *API) handleScan(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
 	if a == nil || c == nil || c.Manager() == nil {
 		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
 		return
 	}
-	_, scanner := a.snapshot()
+	_, scanner := a.Snapshot()
 	if scanner == nil {
 		httpjson.SendError(w, http.StatusNotImplemented, "本实例未装配存储审查目标（scanner 未注入）")
 		return
@@ -251,12 +251,9 @@ func (a *IssuesAPI) handleScan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	st := scanner(ctx)
-	a.audit(r.Context(), AuditEvent{
-		Action: auditActionIssueScan, ObjectType: "issue", Object: "manual-scan",
-		Result: AuditResultSuccess,
-		Detail: fmt.Sprintf("volumes=%d skipped=%d nodes=%d reported=%d truncated=%t",
-			st.Volumes, st.Skipped, st.Nodes, st.Reported, st.Truncated),
-	})
+	a.audit(r.Context(), auditActionIssueScan, "issue", "manual-scan", string(audit.ResultSuccess),
+		fmt.Sprintf("volumes=%d skipped=%d nodes=%d reported=%d truncated=%t",
+			st.Volumes, st.Skipped, st.Nodes, st.Reported, st.Truncated))
 	httpjson.Send(w, http.StatusOK, scanView{
 		OK: true, Volumes: st.Volumes, Skipped: st.Skipped, Nodes: st.Nodes,
 		Reported: st.Reported, Truncated: st.Truncated, At: time.Now().UTC(),
