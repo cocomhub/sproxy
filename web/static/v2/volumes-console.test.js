@@ -23,7 +23,8 @@ test('normalizeVolumes：坏载荷返回空数组', () => {
 
 test('normalizeUserVolumes：剔除无名条目', () => {
   const out = m.normalizeUserVolumes({ volumes: [{ name: 'u1', type: 'baidupcs', capacity: 0, usage: 5 }, {}] });
-  assert.deepStrictEqual(out, [{ name: 'u1', type: 'baidupcs', capacity: 0, usage: 5 }]);
+  // state/reason 也透传（缺字段 ⇒ active 且 reason 为空）。
+  assert.deepStrictEqual(out, [{ name: 'u1', type: 'baidupcs', capacity: 0, usage: 5, state: 'active', reason: '' }]);
   assert.deepStrictEqual(m.normalizeUserVolumes(null), []);
 });
 
