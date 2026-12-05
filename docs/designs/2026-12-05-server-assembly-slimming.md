@@ -97,9 +97,40 @@
 ### 3.1 可拆条件（**四条同时满足**）
 
 1. **URL 前缀独立**：该域独占 `/api/<x>/*` 或 `/s/*` 等前缀（`router.Routes()` 能完整表达）；
-2. **`Deps` ≤ 3 个分组**：依赖超过 3 组说明它是**横切能力**（如卷路由、审计、响应），应留在更低层而非包；
+2. **`h.xxx` 引用数 ≤ 8**（**2026-12-05 实测修正**：原判据是「`Deps` ≤ 3 个分组」，
+   实测**严重低估** —— `backup_api.go` 只落在 2 个分组却引用 **16** 个字段，
+   `stats.go`+`usage_report.go` 同理 23 个）；
 3. **无反向依赖**：不 import `pkg/server` 根包（R6 已强制）；
 4. **≥ 300 非测试行**：低于此拆包只增加跳转成本。
+
+### 3.1b 难度因子（**字段数不足，必须逐项核查** —— 实测血泪）
+
+`h.xxx` 字段数只是**必要条件**。真实难度还要看下面五项，**缺一项都可能让「易拆」变「难拆」**：
+
+| # | 因子 | 为什么致命 | 实测案例 |
+|---|---|---|---|
+| 1 | **装配器 setter**（`func (h *Handlers) SetX(...)` 写字段） | 该状态**必须留在装配根**，新包只能经 `Deps` 读 ⇒ 无法整体搬迁 | `hub` 的 `SetDHT`、`SetMeshRuntimeInfo`、`SetSyncMgr` |
+| 2 | **根包私有函数被调用** | 每个都要额外注入；漏一个就编译失败 | `hub` 调 `meshFromRequest`（mesh 隔离关键） |
+| 3 | **被调方法的真实签名** | 按名字猜到参数形态，实测不符就要返工 | `RouteTable.List(mesh)` 实际报 `want ()` |
+| 4 | **路由是否条件注册** | `Routes()` 需 `Options` 参数，`router.Register` 调用形态随之变化 | `hub` 的联邦两条仅 `cfg.Hub.Federation.Enabled` 时注册 |
+| 5 | **实现是否跨多文件** | 按单文件估规模会漏 | `federationServicesHandler` 在另一个文件 |
+
+⇒ **正确做法：先读每个 `h.xxx` 的定义与签名，再估难度**（不能只看名字）。
+
+### 3.1c 天然阻力点：`opsRoutes()` 方法表达式表
+
+`pkg/server/routes_ops.go` 用 **`(*Handlers).method` 方法表达式**声明路由：
+
+```go
+{Method: "GET", Path: "/api/mesh/status", …, H: (*Handlers).meshStatusHandler}
+```
+
+⇒ 这些路由**天然无法下放**（表达式绑定了 `*Handlers` 接收者）。
+每搬一个域，必须把它的路由从 `opsRoutes()` 改为**子包 `Routes()`**（数据化表），
+并在 `route_class_index.go` 加 `for _, rt := range <pkg>.Routes()` 派生写面索引。
+
+**已改造**：`meshview`（#1756）、`trash`（#1766）。
+**未改造**：`hub`、`metrics`、`backup`、`config`、`audit`、`cluster_*` 等仍在 `opsRoutes()`。
 
 ### 3.2 粒度目标
 
@@ -126,6 +157,57 @@ func (s *Service) Routes() []router.Route[Handler]
 - **函数类型**而非接口类型：无需 mock、无 typed-nil 陷阱、调用点零适配；
 - **`Deps` 只收该域要用的**（当前 `deps.go` 114 字段是「全包共享」，子包应收窄到 3~10 个）；
 - 装配根负责「把 `Handlers` 的字段/方法折叠成 `Deps` 函数」并 `router.Register`。
+
+## 3.5 实施进度（2026-12-05 更新）
+
+| 刀 | PR | 内容 | 搬迁行数 |
+|---|---|---|---|
+| P0 | #1725 | 方案 + 判据 + **R78 棘轮** | — |
+| P1-1 | #1732 | `issues`（领域 + HTTP 面合并） | 831 |
+| P1-2 | #1745 | `ops` 基础设施（带宽协调 / 用量存储 / 磁盘容量） | 579 |
+| P2-1 | #1751 | `clustercoord`（凭证池 + 索引同步） | 425 |
+| P2-2 | #1756 | `meshview`（status / acl） | 247 |
+| — | #1762 | **命名收敛 + R79 门禁**（合并 `xxxapi` 到领域包、职责后缀消歧） | — |
+| P2-3 | #1766 | `trash`（回收站用户面） | 181 |
+
+装配根：**153 → 141 文件**、**38,746 → 36,754 行**（-1,992 行）。
+
+反回退：R78 棘轮（`assembly_budget.tsv`）已逐刀下调，数值只减不增。
+
+### 命名规范（#1762，R79 门禁强制）
+
+| 规则 | 内容 |
+|---|---|
+| 1 | **包名全仓唯一**（Go 同文件引用同名包必须起别名 = 长期摩擦源） |
+| 2 | **禁止 `api` 后缀**（HTTP 面是域的一部分，先例 `ai`/`share`/`verify`/`cloudtasks`） |
+| 3 | 有既有领域包时必须**并入同包**，不得新建 `pkg/server/<x>api` |
+
+撞名时用**职责后缀**：`clustercoord`（协调）vs `cluster`（存储后端）、`meshview`（视图）vs `mesh`（隧道）、
+`hubview`（待拆；`hub` 被 `pkg/tunnel/hub` 占用）。
+
+### 剩余域的真实评估（逐项核过签名后）
+
+| 域 | `h` 字段 | 行数 | 主要阻力 |
+|---|---|---|---|
+| `hub` | 7 | 316 | **`SetDHT` 是装配器** + `meshFromRequest` 需注入 + `RouteTable.List` 签名 + 联邦条件注册 + 跨 2 文件 ⇒ **实测比预估难，已回滚** |
+| `meta` | 10 | 411 | `auditVolumesOnce`/`externalFSFor`/`issueCenter` 需注入 |
+| `relay` | 12 | 671 | `forwardWithFailover`/`forwarder`（数据面，与 `hubview` 边界重叠） |
+| `cloud` | 13 | 292 | `cloudServiceOnce`（sync.Once 装配器） |
+| `backup` | 16 | 644 | `backupTargetFS*`/`trustedWrapOpts`（存储装配态） |
+| `audit` | 17 | 880 | `Hijack`/`auditJournal`/`auditColdFS`（审计子系统全量） |
+| `config` | 17 | 522 | `applyConfigUpdates` 等（配置变更编排） |
+| `cache` | 19 | 2,141 | `CachePool` + 聚合/审计系列 |
+| `quota` | 20 | 547 | `adjustVolumePool`/`calibrateQuotaKey`（配额引擎内部） |
+| `user` | 22 | 1,272 | 卷/缓存/审计多子系统交叉 |
+| `ops`(stats+usage) | 23 | 517 | `fillAdminStatsUsage` 等方法需一并搬迁 |
+| `external` | 25 | 986 | 25 个后端/直传/缓存失效能力 |
+| `version` | 29 | 665 | 文件锁 + 版本桶 + 备份恢复 |
+| `auth` | **56** | 3,368 | **横切能力**：应上移到 `pkg/` 域而非成包 |
+| `volumes` | **131** | 8,689 | **横切能力**：卷路由被 11 个文件依赖，应先上移解析层 |
+
+⇒ 结论：**易拆域已全部完成**（`issues`/`ops` 基础设施/`clustercoord`/`meshview`/`trash`）；
+剩余 12 域每域都需要**先设计 Deps 契约**（不是搬文件），且都要改造 `opsRoutes()`。
+`auth`/`volumes` 属**架构动作**（能力上移），与本方案的「搬文件」性质不同。
 
 ## 4. 分期（按耦合升序，每期都是可发布的完整状态）
 
