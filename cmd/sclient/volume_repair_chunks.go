@@ -26,12 +26,13 @@ import (
 // NewCmdVolumeRepairChunks 创建 `volume repair-chunks` 命令。
 func NewCmdVolumeRepairChunks(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
 	var (
-		volume    string
-		source    string
-		sourceURL string
-		backupDir string
-		dryRun    bool
-		jsonOut   bool
+		volume     string
+		source     string
+		sourceURL  string
+		fromParity bool
+		backupDir  string
+		dryRun     bool
+		jsonOut    bool
 	)
 	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
 		Use:   "repair-chunks <卷>:<路径>",
@@ -47,16 +48,18 @@ func NewCmdVolumeRepairChunks(factory clientfactory.Factory, ios cli.IOStreams) 
   - 写必须显式 --dry-run=false，且必须给 --backup-dir：服务端会先把 **meta blob（密文原样）
     + 分块计划 + 容器当前清单** 备份到该目录，**备份失败即中止**（原始数据绝不冒险）；
   - --source 源文件**只读**（只读取缺失块的区间），大小必须与 meta 记录一致；
+  - 卷启用 erasure 时可用 --from-parity：**无需任何外部源**，由 parity ^ 其余分块复原并写回；
   - 本地没有原件时可用 --source-url <https 直链>：服务端只按区间拉取缺失块覆盖的范围，
     且必须满足「服务端 repair_source_allow_hosts 白名单 + 支持 Range + 长度与 meta 一致」。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runRepairChunks(cmd, args, ios, factory, repairOpts{volume: volume, source: source, sourceURL: sourceURL, backupDir: backupDir, dryRun: dryRun, jsonOut: jsonOut})
+			return runRepairChunks(cmd, args, ios, factory, repairOpts{volume: volume, source: source, sourceURL: sourceURL, fromParity: fromParity, backupDir: backupDir, dryRun: dryRun, jsonOut: jsonOut})
 		},
 	}
 	cmd.Flags().StringVar(&volume, "volume", "", "卷名（也可用 <卷>:<路径> 形式）")
 	cmd.Flags().StringVar(&source, "source", "", "本机源文件路径（只读，大小须与 meta 一致）")
 	cmd.Flags().StringVar(&sourceURL, "source-url", "", "远端直链（https；服务端须白名单该主机且须支持 Range）")
+	cmd.Flags().BoolVar(&fromParity, "from-parity", false, "从 erasure parity 自愈（无需外部源；卷须启用 erasure）")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "修复前备份目录（写模式**必填**）")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", true, "只报告计划（默认 true；写须显式 --dry-run=false）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
@@ -65,12 +68,13 @@ func NewCmdVolumeRepairChunks(factory clientfactory.Factory, ios cli.IOStreams) 
 
 // repairOpts 是 repair-chunks 的参数集合（S107：参数过多收敛为结构体）。
 type repairOpts struct {
-	volume    string
-	source    string
-	sourceURL string
-	backupDir string
-	dryRun    bool
-	jsonOut   bool
+	volume     string
+	source     string
+	sourceURL  string
+	fromParity bool
+	backupDir  string
+	dryRun     bool
+	jsonOut    bool
 }
 
 // runRepairChunks 是命令执行体（拆出以控认知复杂度）。
@@ -91,7 +95,7 @@ func runRepairChunks(cmd *cobra.Command, args []string, ios cli.IOStreams,
 		return err
 	}
 	rep, rerr := c.RepairChunks(cmd.Context(), vol, client.ChunkRepairRequest{
-		Path: rel, Source: o.source, SourceURL: o.sourceURL, BackupDir: o.backupDir, DryRun: o.dryRun,
+		Path: rel, Source: o.source, SourceURL: o.sourceURL, FromParity: o.fromParity, BackupDir: o.backupDir, DryRun: o.dryRun,
 	})
 	if rerr != nil {
 		return rerr

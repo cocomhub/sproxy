@@ -1208,7 +1208,10 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4
 # 2) 写（必须给备份目录；服务端先备份再写，备份失败即中止）
 sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 
-# 3) 本地没有原件、只有 https 直链时（服务端须配 repair_source_allow_hosts；只拉缺失块区间）
+# 3) 卷启用 erasure 时：从 parity 自愈（无需外部源）
+sclient volume repair-chunks baidu:jav/a/x.mp4 --from-parity         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
+
+# 4) 本地没有原件、只有 https 直链时（服务端须配 repair_source_allow_hosts；只拉缺失块区间）
 sclient volume repair-chunks baidu:jav/a/x.mp4 --source-url https://example.com/x.mp4         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 ```
 
