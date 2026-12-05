@@ -98,8 +98,28 @@ func encodeFrameInto(dst []byte, streamID StreamID, ftype FrameType, payload []b
 	return dst[:n]
 }
 
-// DecodeFrame 解码一个完整帧。
+// DecodeFrame 解码一个完整帧。payload 是**独立副本**（调用方可自由保留/修改）；
+// 热路径（mux readLoop）用 DecodeFrameView 免拷贝。
 func DecodeFrame(raw []byte) (StreamID, FrameType, []byte, error) {
+	sid, ftype, payload, err := DecodeFrameView(raw)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if len(payload) == 0 {
+		return sid, ftype, payload, nil
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	return sid, ftype, cp, nil
+}
+
+// DecodeFrameView 解码一个完整帧，payload 是 raw 的**子切片（零拷贝）**。
+//
+// 调用方必须保证 raw 在 payload 被消费完之前不被复用/修改（xfer.Conn.Receive 契约：
+// 返回的 []byte 所有权归调用方，传输实现不得跨 Receive 复用缓冲；xfertest 的
+// ReceiveOwnsBuffer 对每个传输锁定该契约）。mux readLoop 利用此契约把 payload 直接
+// 推给流，省掉每帧一次 64 KiB 拷贝。
+func DecodeFrameView(raw []byte) (StreamID, FrameType, []byte, error) {
 	if len(raw) < headerSize {
 		return 0, 0, nil, fmt.Errorf("%w: got %d bytes, need %d", ErrFrameTooShort, len(raw), headerSize)
 	}
@@ -109,7 +129,5 @@ func DecodeFrame(raw []byte) (StreamID, FrameType, []byte, error) {
 	if len(raw) < headerSize+length {
 		return 0, 0, nil, fmt.Errorf("%w: declared %d, got %d", ErrFrameTruncated, length, len(raw)-headerSize)
 	}
-	payload := make([]byte, length)
-	copy(payload, raw[headerSize:headerSize+length])
-	return sid, ftype, payload, nil
+	return sid, ftype, raw[headerSize : headerSize+length], nil
 }
