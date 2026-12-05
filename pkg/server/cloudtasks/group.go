@@ -222,12 +222,7 @@ func (s *Service) DeleteGroup(w http.ResponseWriter, r *http.Request, owner stri
 
 // ResumeGroup 处理 POST /api/cloud/groups/{id}/resume。
 func (s *Service) ResumeGroup(w http.ResponseWriter, r *http.Request, owner string) {
-	id := r.PathValue("id")
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // 1 KiB
-	var req struct {
-		Force bool `json:"force"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	id, req := parseResumeRequest(w, r)
 	if err := drainBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
@@ -242,4 +237,23 @@ func (s *Service) ResumeGroup(w http.ResponseWriter, r *http.Request, owner stri
 		return
 	}
 	s.writeJSON(w, map[string]string{"status": "resumed"}, http.StatusOK)
+}
+
+// resumeRequestBody 是「恢复」类端点的请求体（当前只有 force）。
+type resumeRequestBody struct {
+	Force bool `json:"force"`
+}
+
+// parseResumeRequest 解析「恢复」类端点的公共入参（task / group 共用）。
+//
+// 收敛理由（2026-12-05，dupl 检出）：`ResumeTask` 与 `ResumeGroup` 此前各自重复
+// 「取 PathValue("id") + MaxBytesReader(1 KiB) + 解析 {force}」共 6 行。
+// 体积上限 1 KiB 是刻意的小额度（该端点只接受一个布尔）；
+// 解析失败使用默认 false（保持既有宽松语义，不因此拒绝请求）。
+func parseResumeRequest(w http.ResponseWriter, r *http.Request) (string, resumeRequestBody) {
+	var req resumeRequestBody
+	id := r.PathValue("id")
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // 1 KiB
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	return id, req
 }

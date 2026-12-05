@@ -18,6 +18,7 @@ package server
 // 域实现见 pkg/files/trash.go（softDeleteToTrash/RestoreTrash/EmptyTrash/CleanupTrash）。
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -105,43 +106,41 @@ func (h *Handlers) listTrashWalk(trashAbs, volumeName string, out *[]trashEntry)
 
 // restoreTrashHandler 恢复回收站条目。
 func (h *Handlers) restoreTrashHandler(w http.ResponseWriter, r *http.Request) {
+	h.trashEntryOp(w, r, h.fileService().RestoreTrashIn, "已恢复", "恢复失败", "恢复回收站条目失败")
+}
+
+func (h *Handlers) purgeTrashHandler(w http.ResponseWriter, r *http.Request) {
+	h.trashEntryOp(w, r, h.fileService().PurgeTrashEntry, "已彻底删除", "删除失败", "彻底删除回收站条目失败")
+}
+
+// trashEntryOp 是回收站「单条目操作」handler 的**唯一实现**（restore / purge 共用）。
+//
+// 收敛理由（2026-12-05，dupl 检出）：两个 handler 此前是**同构的 20 行**——参数校验 → 调领域
+// 方法 → HTTPError 透传 → 非 HTTPError 留痕 + 500 → 成功文案。差异只有「调哪个方法 / 三处文案」
+// ⇒ 抽成本函数，新增操作（如「按规则批量恢复」）只需一行。
+//
+// op 的签名与 restic 的领域方法一致：(ctx, owner, volume, file) → error。
+func (h *Handlers) trashEntryOp(w http.ResponseWriter, r *http.Request,
+	op func(ctx context.Context, owner, volume, file string) error,
+	okMsg, failMsg, logMsg string) {
 	file := r.URL.Query().Get("file")
 	if file == "" {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: "file 不能为空"}, http.StatusBadRequest)
 		return
 	}
-	// volume 缺省 ⇒ 跨卷定位（条目只存在于软删时所在卷）。
-	if err := h.fileService().RestoreTrashIn(r.Context(), ownerFromRequest(r), r.URL.Query().Get("volume"), file); err != nil {
+	volume := r.URL.Query().Get("volume")
+	if err := op(r.Context(), ownerFromRequest(r), volume, file); err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
 			sendJSONResponse(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
 			return
 		}
 		// 非 HTTPError 的真实失败必须留痕（此前只回通用文案 ⇒ 排查无线索；多卷跨卷定位后
 		// 更易出现「某个卷上不可预期的错误」，需可诊断）。
-		h.logger.Error("恢复回收站条目失败", "file", file, "volume", r.URL.Query().Get("volume"), "error", err.Error())
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "恢复失败"}, http.StatusInternalServerError)
+		h.logger.Error(logMsg, "file", file, "volume", volume, "error", err.Error())
+		sendJSONResponse(w, UploadResponse{Success: false, Message: failMsg}, http.StatusInternalServerError)
 		return
 	}
-	sendJSONResponse(w, UploadResponse{Success: true, Message: "已恢复"}, http.StatusOK)
-}
-
-// purgeTrashHandler 彻底删除单个回收站条目（回收站内删除恒为硬删）。
-func (h *Handlers) purgeTrashHandler(w http.ResponseWriter, r *http.Request) {
-	file := r.URL.Query().Get("file")
-	if file == "" {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "file 不能为空"}, http.StatusBadRequest)
-		return
-	}
-	if err := h.fileService().PurgeTrashEntry(r.Context(), ownerFromRequest(r), r.URL.Query().Get("volume"), file); err != nil {
-		if he, ok := err.(*files.HTTPError); ok {
-			sendJSONResponse(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
-			return
-		}
-		h.logger.Error("彻底删除回收站条目失败", "file", file, "volume", r.URL.Query().Get("volume"), "error", err.Error())
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "删除失败"}, http.StatusInternalServerError)
-		return
-	}
-	sendJSONResponse(w, UploadResponse{Success: true, Message: "已彻底删除"}, http.StatusOK)
+	sendJSONResponse(w, UploadResponse{Success: true, Message: okMsg}, http.StatusOK)
 }
 
 // emptyTrashHandler 清空回收站。

@@ -164,7 +164,7 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 	// 文件级互斥（T6c move 锁架构延伸）：restore 会写回 user 文件（可能与其 home 卷不同），
 	// 与并发 move（复制→删源）共用同 rel 锁——无锁时 move 删源后 restore 可能把文件写回源卷，
 	// 与目标卷副本并存（AD-4 破坏）；持锁后并发 move 期间 restore 409。
-	release, locked := h.acquireVersionFileLock(w, r, owner, targetRel, remotePath)
+	release, locked := h.acquireVersionFileLock(w, r, owner, targetRel, remotePath, "version_restore")
 	if !locked {
 		return
 	}
@@ -245,7 +245,7 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 	sendJSONResponse(w, UploadResponse{Success: true, Message: fmt.Sprintf("已恢复版本 %s", versionIDStr), Checksum: checksum}, http.StatusOK)
 }
 
-// resolveVersionRestoreTarget 解析并校验版本恢复请求（filename / version_id / 路径 / 版本
+// resolveVersionRestoreTarget 解析并校验**版本操作**请求（filename / version_id / 路径 / 版本
 // 特性 / 租户视图），任一失败已回包并返回 ok=false。
 func (h *Handlers) resolveVersionRestoreTarget(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
 	filename := r.URL.Query().Get("filename")
@@ -284,11 +284,11 @@ func (h *Handlers) resolveVersionRestoreTarget(w http.ResponseWriter, r *http.Re
 // acquireVersionFileLock 获取文件级互斥（T6c move 锁架构延伸）：restore 会写回 user 文件
 // （可能与其 home 卷不同），与并发 move（复制→删源）共用同 rel 锁——无锁时 move 删源后
 // restore 可能把文件写回源卷，与目标卷副本并存（AD-4 破坏）；持锁后并发 move 期间 409。
-func (h *Handlers) acquireVersionFileLock(w http.ResponseWriter, r *http.Request, owner, targetRel, remotePath string) (func(), bool) {
+func (h *Handlers) acquireVersionFileLock(w http.ResponseWriter, r *http.Request, owner, targetRel, remotePath, auditAction string) (func(), bool) {
 	release, locked := h.acquireFileLock(owner, targetRel)
 	if !locked {
 		h.RecordAudit(r.Context(), AuditEvent{
-			Action: "version_restore", ObjectType: "file", Object: remotePath,
+			Action: auditAction, ObjectType: "file", Object: remotePath,
 			Result: AuditResultDenied, Detail: "文件正在移动/上传中",
 		})
 		sendJSONResponse(w, UploadResponse{Success: false, Message: "文件正在移动/上传中，请稍后重试"}, http.StatusConflict)
@@ -544,14 +544,14 @@ func (h *Handlers) gcAllExpiredVersionsPass() {
 
 // deleteVersionHandler 处理 DELETE /api/versions?filename=xxx&version_id=xxx。
 func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) {
-	owner, remotePath, userRel, ok := h.resolveVersionDeleteTarget(w, r)
+	owner, remotePath, userRel, ok := h.resolveVersionRestoreTarget(w, r)
 	if !ok {
 		return
 	}
 
 	// 文件级互斥（T6c move 锁架构延伸）：版本删除与同 rel 的 move/上传/恢复共用锁，
 	// 避免与并发 restore（恢复前备份）等操作交错。
-	release, locked := h.acquireVersionDeleteLock(w, r, owner, userRel, remotePath)
+	release, locked := h.acquireVersionFileLock(w, r, owner, userRel, remotePath, "version_delete")
 	if !locked {
 		return
 	}
@@ -593,57 +593,6 @@ func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) 
 	// 感知版本历史变化（WebUI 版本面板 / 连续同步 watch 需要）。
 	h.eventBus().Publish(files.EventVersion, normalizeOwner(owner), strings.TrimPrefix(userRel, "user/"), 0)
 	sendJSONResponse(w, UploadResponse{Success: true, Message: "版本已删除"}, http.StatusOK)
-}
-
-// resolveVersionDeleteTarget 解析并校验版本删除请求（filename / version_id / 路径 / 版本
-// 特性 / 租户视图），任一失败已回包并返回 ok=false。
-func (h *Handlers) resolveVersionDeleteTarget(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
-	filename := r.URL.Query().Get("filename")
-	versionIDStr := r.URL.Query().Get("version_id")
-	if filename == "" || versionIDStr == "" {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "filename 和 version_id 不能为空"}, http.StatusBadRequest)
-		return "", "", "", false
-	}
-
-	remotePath, err := pathguard.ValidateFilePath(filename)
-	if err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
-		return "", "", "", false
-	}
-
-	cfg := h.cfgPtr.Load()
-	if !cfg.Versioning.Enabled {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgVersioningDisabled}, http.StatusNotImplemented)
-		return "", "", "", false
-	}
-
-	owner := ownerFromRequest(r)
-	baseTnt := h.tenantFor(owner)
-	if baseTnt == nil || baseTnt.Root() == nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
-		return "", "", "", false
-	}
-	userRel, relOK := baseTnt.UserRel(remotePath)
-	if !relOK {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
-		return "", "", "", false
-	}
-	return owner, remotePath, userRel, true
-}
-
-// acquireVersionDeleteLock 获取文件级互斥（T6c move 锁架构延伸）：版本删除与同 rel 的
-// move/上传/恢复共用锁，避免与并发 restore（恢复前备份）等操作交错。
-func (h *Handlers) acquireVersionDeleteLock(w http.ResponseWriter, r *http.Request, owner, userRel, remotePath string) (func(), bool) {
-	release, locked := h.acquireFileLock(owner, userRel)
-	if !locked {
-		h.RecordAudit(r.Context(), AuditEvent{
-			Action: "version_delete", ObjectType: "file", Object: remotePath,
-			Result: AuditResultDenied, Detail: "文件正在移动/上传中",
-		})
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "文件正在移动/上传中，请稍后重试"}, http.StatusConflict)
-		return nil, false
-	}
-	return release, true
 }
 
 // findDeleteVersionFile 跨卷定位版本文件（A2-D：版本文件可能留在 user 文件曾所在的卷，
