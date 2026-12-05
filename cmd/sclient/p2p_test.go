@@ -147,10 +147,10 @@ func TestNewCmdP2PListen_ManualSameOfferAnswer(t *testing.T) {
 func TestBuildP2PServeOpts_EmptyNil(t *testing.T) {
 	t.Parallel()
 	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
-	if opts := buildP2PServeOpts(nil, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios); opts != nil {
+	if opts := buildP2PServeOpts(nil, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios, 0); opts != nil {
 		t.Fatalf("无配置应返回 nil: %v", opts)
 	}
-	if opts := buildP2PServeOpts([]string{"invalid-no-colon"}, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios); opts != nil {
+	if opts := buildP2PServeOpts([]string{"invalid-no-colon"}, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios, 0); opts != nil {
 		t.Fatalf("全部无效服务应返回 nil: %v", opts)
 	}
 }
@@ -160,7 +160,7 @@ func TestBuildP2PServeOpts_EmptyNil(t *testing.T) {
 func TestBuildP2PServeOpts_ServiceAllowsExact(t *testing.T) {
 	t.Parallel()
 	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
-	opts := buildP2PServeOpts([]string{"ssh:127.0.0.1:22"}, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios)
+	opts := buildP2PServeOpts([]string{"ssh:127.0.0.1:22"}, nil, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios, 0)
 	if len(opts) != 1 || opts[0].DialPolicy == nil {
 		t.Fatalf("应构造带 DialPolicy 的 ServeOptions: %v", opts)
 	}
@@ -181,7 +181,7 @@ func TestBuildP2PServeOpts_ServiceAllowsExact(t *testing.T) {
 func TestBuildP2PServeOpts_CIDRAllowsPrivate(t *testing.T) {
 	t.Parallel()
 	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
-	opts := buildP2PServeOpts(nil, []string{"192.168.0.0/16"}, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios)
+	opts := buildP2PServeOpts(nil, []string{"192.168.0.0/16"}, netip.Addr{}, netip.MustParsePrefix("100.64.0.0/10"), ios, 0)
 	if len(opts) != 1 || opts[0].DialPolicy == nil {
 		t.Fatalf("CIDR 应构造 DialPolicy: %v", opts)
 	}
@@ -244,5 +244,35 @@ func TestNewCmdP2PListen_VirtualSubnetFlag(t *testing.T) {
 	}
 	if got.DefValue != hub.DefaultVirtualSubnet {
 		t.Fatalf("--virtual-subnet 默认值 = %q, want %q", got.DefValue, hub.DefaultVirtualSubnet)
+	}
+}
+
+func TestBuildP2PServeOpts_MaxStreams(t *testing.T) {
+	t.Parallel()
+	var ios cli.IOStreams
+	subnet := netip.MustParsePrefix("100.64.0.0/10")
+	opts := buildP2PServeOpts(nil, nil, netip.Addr{}, subnet, ios, 9)
+	if len(opts) != 1 || opts[0].MaxConcurrentStreams != 9 {
+		t.Fatalf("MaxConcurrentStreams want 9, got %+v", opts)
+	}
+	// 无放行策略时 DialPolicy 保持 nil（Serve 回落默认 DialAllowed，仅公网）。
+	if opts[0].DialPolicy != nil {
+		t.Fatal("无放行配置时 DialPolicy 应为 nil")
+	}
+	// 0 且无策略 ⇒ nil（保持既有「空 opts 回落默认」语义）
+	if got := buildP2PServeOpts(nil, nil, netip.Addr{}, subnet, ios, 0); got != nil {
+		t.Fatalf("无策略且 maxStreams=0 应返回 nil, got %+v", got)
+	}
+}
+
+func TestCmdP2PListen_MaxStreamsFlag(t *testing.T) {
+	t.Parallel()
+	cmd := newCmdP2PListen(clientfactory.NewMock(nil, nil), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	f := cmd.Flags().Lookup("max-streams")
+	if f == nil {
+		t.Fatal("p2p listen 缺少 --max-streams")
+	}
+	if f.DefValue != "0" {
+		t.Fatalf("--max-streams 默认值 = %q, want \"0\"", f.DefValue)
 	}
 }
