@@ -727,11 +727,11 @@ func (h *Handlers) quotaScopeFor(owner, rel string) *quota.Scope {
 // 上传（长期占本地暂存）抬高 `max_storage_bytes` 的全局 usage，从而**误拒无关 owner 的
 // 正常写**（跨租户干扰）；「staging 占物理盘」的保护改由运维显式配置 `staging_quota_bytes`
 // 承担（建议按本地盘余量设置）。globalPool 未装配时仍返回 nil（无配额能力零回归）。
-// 懒建缓存（tenantMu 保护），装配期硬配置不重建。
+// 懒建缓存（**stagingMu** 保护，2026-12-05 从 tenantMu 拆出），装配期硬配置不重建。
 func (h *Handlers) stagingQuotaScope(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.stagingMu.Lock()
+	defer h.stagingMu.Unlock()
 	if h.globalPool == nil {
 		return nil
 	}
@@ -774,8 +774,8 @@ func (h *Handlers) stagingQuotaTrackerFor(owner string) syncpkg.StagingQuotaTrac
 		return nil
 	}
 	// 按 owner 复用同一 tracker（含 cond）——跨请求 ReleaseUsage 广播才能唤醒等待者。
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.stagingMu.Lock()
+	defer h.stagingMu.Unlock()
 	if h.stagingTrackers == nil {
 		h.stagingTrackers = make(map[string]*quota.StagingTracker)
 	}
