@@ -22,6 +22,8 @@ import (
 	"io"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -157,7 +159,7 @@ func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, 
 	if raw == nil {
 		return nil, false
 	}
-	if !egressOwnerMatch(v, owner) {
+	if !externalsource.EgressOwnerMatch(v, owner) {
 		return nil, false
 	}
 	fsys := trusted.Guard(trusted.Wrap(raw, h.trustedWrapOpts()))

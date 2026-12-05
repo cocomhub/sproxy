@@ -66,9 +66,9 @@ func TestClusterEgress_CredentialEndToEnd(t *testing.T) {
 	}
 	h := &Handlers{volSet: vs, logger: testLogger()}
 
-	// A 态：/download → resolveExternalDownload → externalDownloadSource（RangeSeeker）
+	// A 态：/download → resolveExternalDownload → externalsource.ExternalDownloadSource（RangeSeeker）
 	// → clusterFS.OpenRangeRead → remoteFS（Range）→ 持有 delegateDownload → 隧道回传。
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/video.bin", "video.bin", "")
 	if dp == nil || dp.Source == nil {
 		t.Fatal("出口侧 egress 卷应命中 A 态 source")
@@ -150,7 +150,7 @@ func TestClusterEgress_DirectURL_302NoLoop(t *testing.T) {
 	h := &Handlers{volSet: vs, logger: testLogger()}
 
 	// B 态（无 egress_forward）：DirectURL → 302 出口 URL（含 egress_forward=1）。
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/f.bin", "f.bin", "")
 	if dp == nil || dp.RedirectURL == "" {
 		t.Fatal("B 态应返回 302 出口 URL")
@@ -159,7 +159,7 @@ func TestClusterEgress_DirectURL_302NoLoop(t *testing.T) {
 		t.Fatalf("302 应含 egress_forward=1（环打破）: %q", dp.RedirectURL)
 	}
 	// 二次进入带 egress_forward=1 → 强制 A 态（无 redirectURL，source 服务端转发）。
-	dp2 := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download?egress_forward=1", nil),
+	dp2 := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download?egress_forward=1", nil),
 		"alice", "user/docs/f.bin", "f.bin", "")
 	if dp2 == nil || dp2.RedirectURL != "" || dp2.Source == nil {
 		t.Fatal("egress_forward 应强制 A 态（source，无 redirectURL）")
@@ -198,7 +198,7 @@ func TestClusterEgress_StatSize(t *testing.T) {
 	}
 	h := &Handlers{volSet: vs, logger: testLogger()}
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/stat.bin", "stat.bin", "")
 	if dp == nil || dp.Source == nil {
 		t.Fatal("应命中 source")

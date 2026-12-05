@@ -42,6 +42,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -649,5 +651,5 @@ func (h *Handlers) externalReadSource(ctx context.Context, owner, volName, remot
 	if serr != nil || e == nil || e.IsDir {
 		return nil
 	}
-	return newExternalSource(fsys, key, e, h.verifySkipped())
+	return externalsource.NewExternalSource(fsys, key, e, h.verifySkipped())
 }

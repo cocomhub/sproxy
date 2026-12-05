@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package externalsource
 
 // external_source_meta_memo_test.go 钉住「一次下载请求只读一次 sidecar」。
 //
@@ -10,7 +10,7 @@ package server
 // 的 `Stat` 与 `Open` 各要一次 FileMeta（`Stat` 取逻辑 mtime、`Open` 包装逐分块校验）
 // ⇒ 内容全命中本地缓存时仍付两次远端往返。请求内的 memo 把它压到一次。
 //
-// 注意 memo 的作用域：`externalDownloadSource` 每次解析下载路径时新建（`newExternalSource`
+// 注意 memo 的作用域：`ExternalDownloadSource` 每次解析下载路径时新建（`newExternalSource`
 // 在 `resolveDownloadPath` 内调用），所以缓存只在**本次请求**内有效——不会跨请求陈旧
 // （跨请求的 sidecar 缓存需要与主条目同寿命的绑定语义，属另一件事）。
 
@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 )
@@ -27,13 +28,10 @@ func TestExternalDownloadSource_FileMetaReadOncePerRequest(t *testing.T) {
 	t.Parallel()
 	var calls int
 	want := &meta.FileMeta{Size: 3, MTime: "2026-11-30T00:00:00Z", TotalSHA256: "abc"}
-	src := &externalDownloadSource{
-		rel: "a.bin", size: 3,
-		fileMeta: func(context.Context, string) (*meta.FileMeta, error) {
-			calls++
-			return want, nil
-		},
-	}
+	src := NewForTest(nil, "a.bin", 3, time.Time{}, func(context.Context, string) (*meta.FileMeta, error) {
+		calls++
+		return want, nil
+	})
 	if _, err := src.Stat(context.Background()); err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -53,7 +51,7 @@ func TestExternalDownloadSource_FileMetaErrorAlsoMemoized(t *testing.T) {
 	t.Parallel()
 	var calls int
 	boom := errors.New("sidecar 不可读")
-	src := &externalDownloadSource{
+	src := &ExternalDownloadSource{
 		rel: "a.bin", size: 1,
 		fileMeta: func(context.Context, string) (*meta.FileMeta, error) {
 			calls++
@@ -73,7 +71,7 @@ func TestExternalDownloadSource_FileMetaErrorAlsoMemoized(t *testing.T) {
 // TestExternalDownloadSource_NoFileMetaReaderIsNoop 无 meta 能力时不得触碰 memo（保持 nil 直通）。
 func TestExternalDownloadSource_NoFileMetaReaderIsNoop(t *testing.T) {
 	t.Parallel()
-	src := &externalDownloadSource{rel: "a.bin", size: 1}
+	src := &ExternalDownloadSource{rel: "a.bin", size: 1}
 	if fm, err := src.cachedFileMeta(context.Background()); fm != nil || err != nil {
 		t.Fatalf("无 fileMeta 时应返回 (nil,nil)：%+v %v", fm, err)
 	}

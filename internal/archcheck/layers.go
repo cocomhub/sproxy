@@ -52,19 +52,20 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/config": true,
 	// P1-c S1：云下载/云归档编排核心的 Deps 与 7 个窄接口（无编排逻辑、不依赖装配根）。
 	// 依赖 pkg/cloud(L1)/quota(0)/storage(0)/sync(0)/volume(0) ⇒ G2，与 pkg/server 同层。
-	"github.com/cocomhub/sproxy/pkg/server/cloudtasks":    true,
-	"github.com/cocomhub/sproxy/pkg/jobreg":               true,
-	"github.com/cocomhub/sproxy/pkg/server/issues":        true,
-	"github.com/cocomhub/sproxy/pkg/server/ops":           true,
-	"github.com/cocomhub/sproxy/pkg/server/clustercoord":  true,
-	"github.com/cocomhub/sproxy/pkg/server/meshview":      true,
-	"github.com/cocomhub/sproxy/pkg/server/trash":         true,
-	"github.com/cocomhub/sproxy/pkg/server/metaaudit":     true,
-	"github.com/cocomhub/sproxy/pkg/server/hubview":       true,
-	"github.com/cocomhub/sproxy/pkg/server/relaystream":   true,
-	"github.com/cocomhub/sproxy/pkg/server/backends":      true,
-	"github.com/cocomhub/sproxy/pkg/sync/httptransport":   true,
-	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil": true,
+	"github.com/cocomhub/sproxy/pkg/server/cloudtasks":     true,
+	"github.com/cocomhub/sproxy/pkg/jobreg":                true,
+	"github.com/cocomhub/sproxy/pkg/server/issues":         true,
+	"github.com/cocomhub/sproxy/pkg/server/ops":            true,
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord":   true,
+	"github.com/cocomhub/sproxy/pkg/server/meshview":       true,
+	"github.com/cocomhub/sproxy/pkg/server/trash":          true,
+	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      true,
+	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
+	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
+	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
+	"github.com/cocomhub/sproxy/pkg/server/externalsource": true,
+	"github.com/cocomhub/sproxy/pkg/sync/httptransport":    true,
+	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil":  true,
 	// S14：跨 hub 中继转发（向联邦对端逐条拨号 + 防环）。装配面（HTTP 解析/故障转移）
 	// 留在 pkg/server，本包只依赖 hub/sproxysig ⇒ 零反向依赖。
 	"github.com/cocomhub/sproxy/pkg/server/federation": true,
@@ -240,12 +241,13 @@ var Levels = map[string]int{
 	// 集群协调（凭证下发 + 索引同步）：与 pkg/volume/ext/cluster（存储后端）**包名区分**。
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord": 2,
 	// mesh 只读视图（status/acl）：与 pkg/tunnel/mesh（隧道多路复用）**包名区分**。
-	"github.com/cocomhub/sproxy/pkg/server/meshview":    2,
-	"github.com/cocomhub/sproxy/pkg/server/trash":       2,
-	"github.com/cocomhub/sproxy/pkg/server/metaaudit":   2,
-	"github.com/cocomhub/sproxy/pkg/server/hubview":     2,
-	"github.com/cocomhub/sproxy/pkg/server/relaystream": 2,
-	"github.com/cocomhub/sproxy/pkg/server/backends":    2,
+	"github.com/cocomhub/sproxy/pkg/server/meshview":       2,
+	"github.com/cocomhub/sproxy/pkg/server/trash":          2,
+	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      2,
+	"github.com/cocomhub/sproxy/pkg/server/hubview":        2,
+	"github.com/cocomhub/sproxy/pkg/server/relaystream":    2,
+	"github.com/cocomhub/sproxy/pkg/server/backends":       2,
+	"github.com/cocomhub/sproxy/pkg/server/externalsource": 2,
 	// 阈值告警引擎（server 作用域）：依赖 config/notify/ai ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/alerts": 2,
 	// 归档打包纯助手（server 作用域）：依赖 rootfs/storage ⇒ G2。

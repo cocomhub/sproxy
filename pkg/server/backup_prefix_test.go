@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -40,11 +42,11 @@ func TestPrefixFS_KeySpaceMapping(t *testing.T) {
 func TestNewExternalSource_SkipVerifyDisablesFileMeta(t *testing.T) {
 	t.Parallel()
 	e := &syncpkg.Entry{Size: 1}
-	s := newExternalSource(&extFS{files: map[string]string{}}, "k", e, true)
-	if s.fileMeta != nil {
+	s := externalsource.NewExternalSource(&extFS{files: map[string]string{}}, "k", e, true)
+	if s.HasFileMeta() {
 		t.Fatal("skip_verify=true 应禁用 FileMeta 注入")
 	}
-	s2 := newExternalSource(&extFS{files: map[string]string{}}, "k", e, false)
+	s2 := externalsource.NewExternalSource(&extFS{files: map[string]string{}}, "k", e, false)
 	if s2 == nil {
 		t.Fatal("非 skip 应返回 source")
 	}

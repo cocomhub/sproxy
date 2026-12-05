@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/server/backends"
 
 	"github.com/cocomhub/sproxy/pkg/server/relaystream"
@@ -191,12 +193,11 @@ type filesDeps struct {
 	// 用于 TTL 回收：持锁者异常退出（panic 逃出 defer / 无超时的远端写永久阻塞）时锁条目
 	// 永不被释放 ⇒ 该 rel 后续所有写请求持续 409 至重启（评审 P2）。仅锁标记写入本表；
 	// 分块会话条目（value=upload_id）不写（它们由 session 存在性判定过期）。
-	uploadingLockAt  sync.Map                               // map[string]time.Time
-	directLinkWarned sync.Map                               // map[string]struct{} — 已告警「direct_link 被完整性承诺抑制」的卷名
-	uploadingStop    chan struct{}                          // 关闭后通知 uploadingFiles 定期清理 goroutine 退出（兼容旧装配路径）
-	checksumStores   map[string]checksum.ChecksumStoreIface // 按 owner 缓存 checksum 台账（本地/集群后端同缓存）
-	uploadStores     map[string]*files.UploadStore          // 按 owner 缓存 per-tenant 分块上传存储（懒创建）
-	dedupStores      map[string]*files.DedupStore           // 按 owner 缓存 per-tenant 去重台账（懒创建）
+	uploadingLockAt sync.Map                               // map[string]time.Time
+	uploadingStop   chan struct{}                          // 关闭后通知 uploadingFiles 定期清理 goroutine 退出（兼容旧装配路径）
+	checksumStores  map[string]checksum.ChecksumStoreIface // 按 owner 缓存 checksum 台账（本地/集群后端同缓存）
+	uploadStores    map[string]*files.UploadStore          // 按 owner 缓存 per-tenant 分块上传存储（懒创建）
+	dedupStores     map[string]*files.DedupStore           // 按 owner 缓存 per-tenant 去重台账（懒创建）
 	// filesSvc 是文件服务域实例（pkg/files）。经 fileService() 懒装配：文件服务域只
 	// 依赖 h 的窄能力（见 filesRuntime），构造时机不影响语义，而 *Handlers 有多条构造
 	// 路径（RegisterRoutes 正式装配、测试手工构造），懒装配让两条路径都无需改动。
@@ -236,6 +237,8 @@ type volumeDeps struct {
 	hubViewSvc *hubview.Service
 	// backendsSvc 是外部后端运维面（P3 下放）
 	backendsSvc *backends.Service
+	// externalSrcSvc 是外部卷下载解析器（P3 下放）
+	externalSrcSvc *externalsource.Service
 
 	// externalHealth 是外部卷健康探测缓存（roadmap 3.3 P1 后端健康探针）：
 	// map[卷名]{state, at}，30s TTL 内复用上次探测结果（惰性：列表触发，无后台 goroutine）。

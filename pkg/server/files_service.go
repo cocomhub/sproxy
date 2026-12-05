@@ -28,6 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/volume"
 
@@ -482,7 +484,7 @@ func (h *Handlers) externalRemotePath(ctx context.Context, owner, volName, rel0,
 	}
 	return files.DownloadPath{
 		Filename: remotePath, VolumeName: volName,
-		Rel: ownerKey, Source: newExternalSource(fsys, ownerKey, e, h.verifySkipped()),
+		Rel: ownerKey, Source: externalsource.NewExternalSource(fsys, ownerKey, e, h.verifySkipped()),
 	}, nil
 }
 

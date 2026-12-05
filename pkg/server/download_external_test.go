@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -148,7 +150,7 @@ func TestResolveExternalDownload_BState302RequiresSkipVerify(t *testing.T) {
 	cfg.TrustedVolume.SkipVerify = true // 显式放弃服务端校验 → 直链可用
 	h.cfgPtr.Store(cfg)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
@@ -173,7 +175,7 @@ func TestResolveExternalDownload_DirectLinkSuppressedWhenVerifyOn(t *testing.T) 
 	cfg.TrustedVolume.SkipVerify = false // 校验开启（默认）
 	h.cfgPtr.Store(cfg)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
@@ -197,13 +199,13 @@ func TestResolveExternalDownload_EgressForwardForcesA(t *testing.T) {
 	h := newExternalTestEnv(t, v, fs)
 
 	// 无 egress_forward → B 态（302 直链）。
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp == nil || dp.RedirectURL == "" {
 		t.Fatal("无 egress_forward 应 B 态 302")
 	}
 	// 带 egress_forward=1 → 强制 A 态（source，无 redirectURL——环打破）。
 	req := httptest.NewRequest(http.MethodGet, "/download?egress_forward=1", nil)
-	dp2 := h.resolveExternalDownload(req, "alice", "user/f.bin", "f.bin", "")
+	dp2 := h.ensureExternalSourceService().ResolveExternalDownload(req, "alice", "user/f.bin", "f.bin", "")
 	if dp2 == nil {
 		t.Fatal("egress_forward 命中应返回 downloadPath")
 	}
@@ -223,7 +225,7 @@ func TestResolveExternalDownload_AStateSecretdata(t *testing.T) {
 	fs := &extFS{files: map[string]string{"alice/user/movie.bin": "ciphertext"}, dlink: "https://d.example/x"}
 	h := newExternalTestEnv(t, v, fs)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/movie.bin", "movie.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/movie.bin", "movie.bin", "")
 	if dp == nil {
 		t.Fatal("secretdata 命中应返回 downloadPath")
 	}
@@ -243,7 +245,7 @@ func TestResolveExternalDownload_CStatePrivate(t *testing.T) {
 	fs := &extFS{files: map[string]string{"alice/user/f.bin": "hello"}, dlink: "https://d.example/x"}
 	h := newExternalTestEnv(t, v, fs)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
@@ -263,7 +265,7 @@ func TestResolveExternalDownload_DLinkUnavailableFallsBack(t *testing.T) {
 	fs := &extFS{files: map[string]string{"alice/user/f.bin": "hello"}} // dlink 空 = 无直链会话
 	h := newExternalTestEnv(t, v, fs)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
@@ -286,12 +288,12 @@ func TestResolveExternalDownload_EgressOwnerIsolation(t *testing.T) {
 	h := newExternalTestEnv(t, v, fs)
 
 	// bob 请求 → 不命中（owner 与 holder_owner 不匹配，防跨 owner 读 alice 凭证数据）。
-	if dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	if dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"bob", "user/f.bin", "f.bin", ""); dp != nil {
 		t.Fatalf("bob 请求 egress 卷应不命中（跨 owner 越权面）, got %+v", dp)
 	}
 	// alice（持有 owner）请求 → 命中（服务端转发）。
-	dp2 := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp2 := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/f.bin", "f.bin", "")
 	if dp2 == nil || dp2.Source == nil {
 		t.Fatal("alice（holder_owner）请求应命中 source")
@@ -372,7 +374,7 @@ func TestResolveExternalDownload_Missing(t *testing.T) {
 	fs := &extFS{files: map[string]string{"alice/user/other.bin": "x"}, dlink: "https://d.example/x"}
 	h := newExternalTestEnv(t, v, fs)
 
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/missing.bin", "missing.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/missing.bin", "missing.bin", "")
 	if dp != nil {
 		t.Fatalf("缺失文件应 nil，got %+v", dp)
 	}
@@ -387,12 +389,12 @@ func TestResolveExternalDownload_OwnerIsolation(t *testing.T) {
 	h := newExternalTestEnv(t, v, fs)
 
 	// bob 请求 filename=f.bin → UserRel → user/f.bin → ownerKey=bob/user/f.bin（不存在）→ nil。
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "bob", "user/f.bin", "f.bin", "")
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "bob", "user/f.bin", "f.bin", "")
 	if dp != nil {
 		t.Fatalf("bob 读 alice 文件应不命中（owner 键隔离），got %+v", dp)
 	}
 	// alice 自己可读。
-	dp2 := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
+	dp2 := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
 	if dp2 == nil {
 		t.Fatal("alice 读自己文件应命中（alice/user/f.bin）")
 	}
@@ -413,8 +415,8 @@ func TestExternalDownloadSource_VerifyMeta(t *testing.T) {
 	pfs.fm = calc.Finish()
 
 	// 装配注入 FileMeta 读取器（模拟 newExternalSource 的 fileMetaReaderFor）。
-	src := newExternalSource(pfs, "alice/user/f.bin", &syncpkg.Entry{Size: int64(len(content)), MTime: 0}, false)
-	if src.fileMeta == nil {
+	src := externalsource.NewExternalSource(pfs, "alice/user/f.bin", &syncpkg.Entry{Size: int64(len(content)), MTime: 0}, false)
+	if !src.HasFileMeta() {
 		t.Fatal("meta.Provider fsys 应注入 FileMeta 读取器")
 	}
 
