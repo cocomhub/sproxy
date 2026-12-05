@@ -54,7 +54,7 @@ func TestAuditScenario_SyncConflictResolve(t *testing.T) {
 		t.Fatalf("resolve status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "sync_conflict_resolve"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "sync_conflict_resolve"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("缺少 sync_conflict_resolve 审计行（冲突解决会写数据，必须可追溯 ✗）")
 	}

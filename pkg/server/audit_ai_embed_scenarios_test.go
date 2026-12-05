@@ -55,7 +55,7 @@ func TestAuditScenario_AIEmbed(t *testing.T) {
 		t.Fatalf("请求体应包含被嵌入文本（客户端契约）, got %q", gotBody)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: ActionAIEmbed}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: ActionAIEmbed}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("缺少 ai.embed 审计行（外部 API 调用 + 用户内容，必须可追溯 ✗）")
 	}

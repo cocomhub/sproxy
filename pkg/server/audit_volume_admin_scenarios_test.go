@@ -63,7 +63,7 @@ func TestAuditScenario_VolumeRebalanceAndCopy(t *testing.T) {
 		t.Fatalf("rebalance status = %d, want 200", rresp.StatusCode)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	var sawCopy, sawRebalance bool
 	for _, ev := range entries {
 		switch ev.Action {

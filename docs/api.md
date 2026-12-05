@@ -2809,6 +2809,11 @@ query 参数：`path`（必填）、**`size`**（直传对象字节数，非负�
              "request_id": "…", "source_ip": "10.0.0.2", "ts": "2026-09-01T12:00:00Z"}], "total": 1}
 ```
 
+- **历史不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
+  热段（journal）或冷段（归档）读取失败会被跳过（失败隔离），响应置 `"partial": true` 并给出原因。
+  审计尤其危险：**少一段历史会被当成「当时没发生」**（UI 在列表上方提示）。
+  `GET /api/audit/export` 是流式数组、无法塞字段 ⇒ 用响应头 `X-Audit-Partial: 1` 标注。
+
 query 参数：
 - `limit`：非负整数（默认 100，>500 clamp 到 500；非法回落默认）
 - `action` / `actor` / `mesh` / **`volume`**：过滤（`action` 支持前缀匹配，其余精确相等；空值不过滤）

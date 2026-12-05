@@ -30,6 +30,7 @@ var docDriftDocs = []string{
 	"docs/error-semantics.md",
 	"docs/concurrency-invariants.md",
 	"docs/success-contracts.md",
+	"docs/read-contracts.md",
 }
 
 // docPathRefRe 匹配文档里以反引号包起来的源码路径。

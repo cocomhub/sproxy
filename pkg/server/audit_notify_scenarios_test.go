@@ -42,7 +42,7 @@ func TestAuditScenario_NotifyTest(t *testing.T) {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "notify_test"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "notify_test"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("通知渠道自检必须留审计（会外发真实消息，必须可追溯 ✗）")
 	}

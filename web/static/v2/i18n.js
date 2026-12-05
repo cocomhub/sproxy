@@ -929,6 +929,11 @@
       "Search hit the result limit and was truncated; narrow the query or pick a volume",
     "（统计不完整，实际可能更多）": " (incomplete statistics — actual may be higher)",
     "统计不完整：": "Statistics incomplete: ",
+    "审计历史读取不完整": "Audit history is incomplete",
+    "（结果可能缺少部分事件）": " (some events may be missing)",
+    "审计历史读取不完整：": "Audit history is incomplete: ",
+    "审计历史读取不完整（结果可能缺少部分事件）":
+      "Audit history is incomplete (some events may be missing)",
     "有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）":
       "Unsaved changes kept — your input was not overwritten (use \"Reload\" to discard and refresh)",
     "回收站读取": "Trash read",

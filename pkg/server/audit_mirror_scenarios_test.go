@@ -45,7 +45,7 @@ func TestAuditScenario_VolumeMirror(t *testing.T) {
 		t.Fatalf("镜像 pass 应至少复制 1 个文件, got %+v", st)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_mirror"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_mirror"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("缺少 volume_mirror 审计行（多副本复制必须可追溯 ✗）")
 	}

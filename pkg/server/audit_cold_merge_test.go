@@ -62,7 +62,7 @@ func TestReadAuditEvents_MergesHotAndCold(t *testing.T) {
 	h := &Handlers{auditJournal: j, cfgPtr: &cfgp}
 
 	// ① 升序全量：冷 + 热 合并后应覆盖全部写入条目。
-	events := h.readAuditEvents(ctx, audit.EntryFilter{}, 0, false)
+	events, _ := h.readAuditEvents(ctx, audit.EntryFilter{}, 0, false)
 	if len(events) != total {
 		t.Fatalf("冷+热应合计 %d 条, got %d（冷段可能未被读到 ✗）", total, len(events))
 	}
@@ -74,7 +74,7 @@ func TestReadAuditEvents_MergesHotAndCold(t *testing.T) {
 
 	// ② 最新优先 + limit：应取到**最新**的 N 条（来自热段）。
 	const n = 3
-	newest := h.readAuditEvents(ctx, audit.EntryFilter{}, n, true)
+	newest, _ := h.readAuditEvents(ctx, audit.EntryFilter{}, n, true)
 	if len(newest) != n {
 		t.Fatalf("limit=%d ⇒ %d 条, got %d", n, n, len(newest))
 	}
@@ -87,7 +87,7 @@ func TestReadAuditEvents_MergesHotAndCold(t *testing.T) {
 
 	// ③ 时间过滤（Since）也要作用到冷段：只保留晚于阈值的条目。
 	since := time.Unix(int64(1700000000+total-2), 0).UTC()
-	filtered := h.readAuditEvents(ctx, audit.EntryFilter{Since: since}, 0, false)
+	filtered, _ := h.readAuditEvents(ctx, audit.EntryFilter{Since: since}, 0, false)
 	if len(filtered) == 0 || len(filtered) >= total {
 		t.Fatalf("Since 过滤应显著减少条数: got %d (total %d)", len(filtered), total)
 	}

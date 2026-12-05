@@ -65,7 +65,7 @@ func TestAuditScenario_Presign(t *testing.T) {
 		t.Fatalf("complete 未注册类型 status = %d, want 404", st)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("presign 操作应产生审计行（埋点缺失或读面不通 ✗）")
 	}

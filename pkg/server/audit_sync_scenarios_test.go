@@ -37,7 +37,7 @@ func TestAuditScenario_SyncTaskCreate(t *testing.T) {
 		t.Fatalf("创建同步任务 = %d, want 201/200 (body: %s)", rec.Code, rec.Body.String())
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "sync_task_create"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "sync_task_create"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("缺少 sync_task_create 审计行（同步任务会持续改数据 ✗）")
 	}
