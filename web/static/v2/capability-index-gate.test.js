@@ -129,3 +129,55 @@ test('能力矩阵「关键 API」门禁自测：解析与匹配都有效', () =
   assert.ok(new RegExp('\\brun\\s*[:=]').test('  run: function () {}'), '应识别对象成员定义');
   assert.ok(!new RegExp('\\brun\\s*[:=]').test('  runner: 1'), '相似前缀不算');
 });
+
+/** definitions 收集「某全局在哪些文件里被赋值」（`root.v2X =` / `window.v2X =` / `g().v2X =`）。 */
+function definitions() {
+  const map = new Map();
+  for (const f of fs.readdirSync(DIR)) {
+    if (!f.endsWith('.js') || f.endsWith('.test.js')) { continue; }
+    const src = fs.readFileSync(path.join(DIR, f), 'utf8');
+    const re = /(?:window|root|self|globalThis)\.(v2[A-Za-z]+)\s*=(?!=)/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const name = m[1];
+      if (!map.has(name)) { map.set(name, []); }
+      const list = map.get(name);
+      if (list.indexOf(f) === -1) { list.push(f); }
+    }
+  }
+  return map;
+}
+
+test('公共全局（v2xxx）只能有一个定义文件（防「同一能力两份实现，后加载者生效」）', () => {
+  const defs = definitions();
+  assert.ok(defs.size >= 10, '扫描到的公共全局过少（' + defs.size + '），扫描面可疑');
+  const dup = [];
+  for (const [name, files] of defs) {
+    if (files.length <= 1) { continue; }
+    if (Object.prototype.hasOwnProperty.call(GLOBAL_DEF_ALLOW, name)) { continue; }
+    dup.push(name + ' ← ' + files.join(', '));
+  }
+  assert.deepStrictEqual(dup, [],
+    '这些公共全局被多个文件定义（同一能力两份实现 ⇒ 谁后加载谁生效，且没人知道用的是哪份）：'
+    + NL + '  ' + dup.join(NL + '  ')
+    + NL + '修法：只保留能力模块里的那一份定义；消费方调用内部局部函数即可。');
+});
+
+/**
+ * GLOBAL_DEF_ALLOW 是「允许多处定义」的白名单（必须写理由）。
+ * 例：同一模块的 UMD 双导出（`root.v2x = factory()` + `module.exports = factory()` 不算重复）。
+ */
+const GLOBAL_DEF_ALLOW = {
+  // `v2toastCore` 由 toast.js 同时挂 `v2toast` 与 `v2toastCore` 两个名字（不同语义：展示 vs 内核），
+  // 同一文件内多次赋值不算重复（本门禁按文件去重）。
+};
+
+test('公共全局唯一性门禁自测：识别重复定义、放行同名同文件', () => {
+  const tmp = 'window.v2a = 1;' + NL + 'root.v2a = 2;' + NL + 'window.v2b = 3;'
+    + NL + "if (window.v2c === 'function') {}" + NL + 'if (root.v2d == 1) {}';
+  const names = [...tmp.matchAll(/(?:window|root|self|globalThis)\.(v2[A-Za-z]+)\s*=(?!=)/g)].map((m) => m[1]);
+  assert.deepStrictEqual(names, ['v2a', 'v2a', 'v2b'], '应识别多种挂载前缀；`===`/`==` 比较不算定义');
+  // 按文件去重：同一文件多次赋值只算一次。
+  const uniq = [...new Set(names)];
+  assert.deepStrictEqual(uniq, ['v2a', 'v2b']);
+});

@@ -29,7 +29,10 @@
 | `GET /api/audit/export` | 响应头 `X-Audit-Partial: 1` | 同上；导出是流式数组，无法塞字段 ⇒ 用响应头 | 导出脚本 |
 | `GET /api/volumes` | `usage_known` | `false` ⇒ 该卷**没有任何用量来源**（配额层/容量池/后端 UsageProvider 都没报）⇒ `usage` 的 0 是占位值，UI 必须显示「未知」 | v2 卷分区 |
 | `GET /api/quota` | `partial` | 某可访问卷无每用户配额权威（`used/capacity` 不含它） | v2 配额视图、`sclient quota`（已有「汇总不完整」提示） |
-| `GET /api/issues` | `truncated` | 事项清单达上限 | v2 事项分区 |
+| `GET /api/issues` | `truncated` / `skipped` | 清单达上限（`truncated`）/ 扫描中被跳过的对象数（`skipped`，读不到的不计入） | v2 事项分区 |
+| `GET /api/cache/pools` | `available_known` | `false` ⇒ 该盘可用空间**探测失败**（`available` 保持未知，不伪装 0） | 控制台缓存分区 |
+| `GET /api/quota` | `has_quota` | `false` ⇒ 该卷**无每用户配额权威**（`used`/`capacity` 未知，禁当 0 消费） | v2 配额视图、`sclient quota` |
+
 
 ### 已核实无需改
 
