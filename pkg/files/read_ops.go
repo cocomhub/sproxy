@@ -63,6 +63,9 @@ type ListResult struct {
 	Partial bool
 	// FailedVolumes 是列举失败、被跳过的卷名（供 UI 明示「哪张卷没读到」）。
 	FailedVolumes []string
+	// Truncated 表示**搜索结果被预算截断**（外部卷遍历达到条目数/超时上限）。
+	// 与 Partial 的区别：Partial = 某卷读不到（失败）；Truncated = 读得到但没读完（成本上限）。
+	Truncated bool
 }
 
 // SearchQuery 是搜索的领域入参（搜索无常规分页：Offset/Limit 回填为结果总数）。
@@ -479,7 +482,8 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (ListResult, error)
 	}
 	results := s.index.search(owner, qLower, tag, cs)
 
-	results = s.appendExternalVolumeHits(ctx, owner, qLower, tag, results)
+	var truncated bool
+	results, truncated = s.appendExternalVolumeHits(ctx, owner, qLower, tag, results)
 
 	// 可选分页（默认 0/0 = 返回全部，兼容既有契约）：Total 恒为全部命中数。
 	total := len(results)
@@ -488,25 +492,25 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (ListResult, error)
 	if limit <= 0 {
 		limit = total // 不分页 ⇒ Limit = Total（既有契约 TestReadContract_SearchLimitEqualsTotal）
 	}
-	return ListResult{Files: page, Total: total, Offset: q.Offset, Limit: limit}, nil
+	return ListResult{Files: page, Total: total, Offset: q.Offset, Limit: limit, Truncated: truncated}, nil
 }
 
 // appendExternalVolumeHits 把 owner 可见**外部卷**的命中项并入 results（设计 2026-10-30 D4）：
 // 经 `VolumeViewLister`（装配层视图，含卷状态缓存）递归列举并聚合；缓存命中后为内存遍历。
 // 标签是本地卷元数据（外部卷无标签语义）⇒ tag 非空时不遍历外部卷。
-func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, tag string, results []FileInfo) []FileInfo {
+func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, tag string, results []FileInfo) ([]FileInfo, bool) {
 	// 远端卷递归搜索**默认开启**（功能完整性：远端卷文件必须能被搜到）；仅当运维显式
 	// 配置 `volume_state.disable_remote_search: true` 时跳过。成本由
 	// search_external.go 的目录缓存 + 深度/条目/超时三重上限控制。
 	if s.rt.remoteSearchDisabled() {
-		return results
+		return results, false
 	}
 	if tag != "" {
-		return results
+		return results, false
 	}
 	lister, ok := s.rt.volSet().(VolumeViewLister)
 	if !ok || lister == nil {
-		return results
+		return results, false
 	}
 	seenDirs := make(map[string]bool, len(results))
 	for _, f := range results {
@@ -514,9 +518,10 @@ func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, t
 			seenDirs[f.Name] = true
 		}
 	}
-	results = append(results, s.searchExternalVolumes(ctx, lister, owner, "", qLower, seenDirs)...)
+	ext, truncated := s.searchExternalVolumes(ctx, lister, owner, "", qLower, seenDirs)
+	results = append(results, ext...)
 	sortSearchResults(results)
-	return results
+	return results, truncated
 }
 
 // StatPath 对**已解析**的下载路径取元信息。

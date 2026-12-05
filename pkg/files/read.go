@@ -67,6 +67,9 @@ type ListResponse struct {
 	// 「读不到」与「本来没有」在界面上无法区分。显式 `?volume=` 的失败仍走 502。
 	Partial       bool     `json:"partial,omitempty"`
 	FailedVolumes []string `json:"failed_volumes,omitempty"`
+	// Truncated 表示搜索结果**被预算截断**（外部卷遍历条目数/超时上限）。与 partial 不同：
+	// partial = 某卷读不到（失败）；truncated = 读得到但没读完（成本上限）。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // parsePagination 从请求查询参数中解析 offset 和 limit。
