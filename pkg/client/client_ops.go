@@ -29,6 +29,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/shortid"
 )
 
@@ -1013,9 +1015,9 @@ func (c *FileClient) Stat(ctx context.Context, filename string) (*FileInfo, erro
 	info := &FileInfo{
 		Name:     filename,
 		Checksum: resp.Header.Get(headerFileChecksum),
-		IsDir:    resp.Header.Get("X-File-IsDir") == "true",
+		IsDir:    resp.Header.Get(httpx.HeaderFileIsDir) == "true",
 	}
-	if s := resp.Header.Get("X-File-Size"); s != "" {
+	if s := resp.Header.Get(httpx.HeaderFileSize); s != "" {
 		_, _ = fmt.Sscanf(s, "%d", &info.Size)
 	}
 	if s := resp.Header.Get(headerFileMTime); s != "" {
@@ -1238,7 +1240,7 @@ func buildUploadHeaders(mw *multipart.Writer, checksum, remoteClean string, mtim
 	headers := make(http.Header)
 	headers.Set(headerContentType, mw.FormDataContentType())
 	headers.Set(headerFileChecksum, checksum)
-	headers.Set("X-File-Path", remoteClean)
+	headers.Set(httpx.HeaderFilePath, remoteClean)
 	headers.Set(headerFileMTime, fmt.Sprintf("%d", mtimeUnix))
 	if len(metaExtra) > 0 {
 		if hdr, herr := encodeMetaExtraHeader(metaExtra); herr == nil {

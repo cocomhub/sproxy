@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/shortid"
 	"github.com/cocomhub/sproxy/internal/size"
 )
@@ -450,7 +452,7 @@ func getFileStat(ctx context.Context, c *FileClient, filename, kind string) (fil
 	}
 	statResp, err := c.doRequest(ctx, "HEAD", statPath, nil, nil)
 	if err == nil && statResp.StatusCode == http.StatusOK {
-		if s := statResp.Header.Get("X-File-Size"); s != "" {
+		if s := statResp.Header.Get(httpx.HeaderFileSize); s != "" {
 			fileSize, _ = strconv.ParseInt(s, 10, 64)
 		}
 		checksum = statResp.Header.Get(headerFileChecksum)

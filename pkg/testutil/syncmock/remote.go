@@ -18,10 +18,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
 // headerFileChecksum 是校验和响应头名（mock 镜像生产契约）。
-const headerFileChecksum = "X-File-Checksum"
+const headerFileChecksum = httpx.HeaderFileChecksum
 
 // msgChecksumMismatch / msgNoSession 是 mock 端点错误文案。
 const (
@@ -204,15 +206,15 @@ func (m *Remote) handleStat(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if f, ok := m.files[name]; ok {
-		w.Header().Set("X-File-Size", strconv.Itoa(len(f.Data)))
+		w.Header().Set(httpx.HeaderFileSize, strconv.Itoa(len(f.Data)))
 		w.Header().Set(headerFileChecksum, f.Checksum)
-		w.Header().Set("X-File-MTime", strconv.FormatInt(f.MTime, 10))
-		w.Header().Set("X-File-IsDir", "false")
+		w.Header().Set(httpx.HeaderFileMTime, strconv.FormatInt(f.MTime, 10))
+		w.Header().Set(httpx.HeaderFileIsDir, "false")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	if m.dirs[name] {
-		w.Header().Set("X-File-IsDir", "true")
+		w.Header().Set(httpx.HeaderFileIsDir, "true")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -239,7 +241,7 @@ func (m *Remote) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mtime int64
-	if s := r.Header.Get("X-File-MTime"); s != "" {
+	if s := r.Header.Get(httpx.HeaderFileMTime); s != "" {
 		_, _ = strconv.ParseInt(s, 10, 64)
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20) // mock 服务：固定 32 MiB 请求体上限

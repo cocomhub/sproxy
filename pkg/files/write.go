@@ -28,6 +28,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -39,7 +41,7 @@ var hashPool = sync.Pool{
 }
 
 // headerVolume 是上传成功响应头：落盘目标卷名（多卷路由断言/客户端定位用；单卷向后兼容）。
-const headerVolume = "X-Volume"
+const headerVolume = httpx.HeaderVolume
 
 // uploadingLockUpload 是 FileLocks 锁池中「单次（非分块）上传」条目的值标记。
 // 与 pkg/server.uploadingLockUpload 同值——该字面量是**跨层值契约**：装配层的
@@ -113,7 +115,7 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = file.Close() }()
 
 	// 路径来源：优先 X-File-Path 头（保留子目录），回退 multipart 文件名。
-	remotePathStr := r.Header.Get("X-File-Path")
+	remotePathStr := r.Header.Get(httpx.HeaderFilePath)
 	if remotePathStr == "" {
 		remotePathStr = handler.Filename
 	}

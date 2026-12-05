@@ -3,13 +3,17 @@
 
 package remotefs
 
+import "github.com/cocomhub/sproxy/internal/httpx"
+
 // HTTP 头与响应文案常量：跨节点面自己的线上契约（消费者是 pkg/remote 客户端）。
-// 与装配层同名常量刻意各持一份——它们是**跨进程协议**的字段名，不是内部共享配置；
-// 绑定到装配根会让本包反向依赖（R6）。
+//
+// 头名本身**收敛到 **（2026-12-05）：此前本包与  /
+// 各持一份同值常量，改一处漏一处就会让跨进程协议两端不一致。 是纯常量包（零依赖），
+// 引用它**不引入反向依赖**（R6 约束仍成立）。
 const (
 	headerContentType  = "Content-Type"
-	headerFileChecksum = "X-File-Checksum"
-	headerFileMTime    = "X-File-MTime"
+	headerFileChecksum = httpx.HeaderFileChecksum
+	headerFileMTime    = httpx.HeaderFileMTime
 
 	contentTypeJSON        = "application/json"
 	contentTypeOctetStream = "application/octet-stream"
