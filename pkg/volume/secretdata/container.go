@@ -419,6 +419,27 @@ const maxContainerScanParallel = 4
 // **测试**场景 ⇒ 测试用 `Options.listRetryBase` 注入短基数，不靠缩短生产窗口。
 const defaultListInnerRetryBase = 5 * time.Second
 
+// defaultListInnerRetryCap 是**单次等待的上限**（2026-12-05）。
+//
+// 原序列 n²×5s = 5/20/45/80/125 秒，累计 ≈ 4.6 分钟**每容器**——真机远端 `31034` 抖动时，
+// 多波容器重试会把启动拖到 20–40 分钟。封顶后序列为 5/20/20/20/20（累计 ≈ 85 秒），
+// 尝试次数不变（仍 6 次，覆盖分钟级抖动），但**最坏等待缩短约 3 倍**；
+// 长时间宕机仍 fail-closed（绝不挂载不完整视图）。
+const defaultListInnerRetryCap = 20 * time.Second
+
+// listInnerRetryDelay 计算第 attempt 轮（1-based，0 = 首次不等待）前的等待时长：
+// min(attempt² × base, cap)。抽成纯函数便于用例锁定序列。
+func listInnerRetryDelay(attempt int, base, cap time.Duration) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	d := time.Duration(attempt*attempt) * base
+	if cap > 0 && d > cap {
+		return cap
+	}
+	return d
+}
+
 // defaultListInnerAttempts 是装配期单容器列举的**总尝试次数**（含首次）。
 //
 // 为什么从 3 提到 6（2026-12-04 真机，一天内 2 次服务起不来）：
@@ -426,6 +447,8 @@ const defaultListInnerRetryBase = 5 * time.Second
 //	`secretdata: 列容器 "<path>" 失败（拒绝不完整视图挂载）: 获取目录下的文件列表`
 //	3 次（等待 5s+20s ≈ 25s）在外部网盘的长抖动窗口下不够 ⇒ boot fail-closed ⇒ **服务起不来**，
 //	人工重试几分钟后才能启动。等待序列（5,20,45,80,125 秒，累计 ≈ 4.6 分钟）覆盖该窗口；
+//	**2026-12-05 调整为单次封顶 20s**（见 defaultListInnerRetryCap）：累计 ≈ 85 秒，避免多波重试
+//	把启动拖到 20–40 分钟；
 //	成功路径**零额外延迟**（首次即成功直接返回），失败才付出时间。
 //	安全语义不变：**重试耗尽仍 fail-closed**（绝不挂载不完整视图）。
 const defaultListInnerAttempts = 6
@@ -461,8 +484,8 @@ func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncp
 	}
 	var lastErr error
 	for attempt := range attempts {
-		// 第 n 轮前等待 n² × base（默认 5s、20s、45s、80s、125s）。
-		if attempt > 0 && !sleepCtx(ctx, time.Duration(attempt*attempt)*base) {
+		// 第 n 轮前等待 n² × base，但**单次封顶**（默认 5s、20s、20s、20s、20s）。
+		if attempt > 0 && !sleepCtx(ctx, listInnerRetryDelay(attempt, base, defaultListInnerRetryCap)) {
 			return nil, ctx.Err()
 		}
 		entries, err := s.listInnerEntries(ctx, container)
