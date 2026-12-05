@@ -393,9 +393,20 @@ func TestECDHHandshake_KeyedListenerNilDialerFails(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 
-	cancel()
-	if err := <-srvErr; err == nil {
-		t.Fatal("keyed listener Serve 应返回 error（握手失败 fail-closed），而非 nil")
+	// **先断开客户端 mux**（2026-12-05 修）：服务端 keyed listener 正在把客户端发来的数据当
+	// 握手流解析；若客户端既不补齐字节也不关闭连接，它会一直等待 —— 只能等到 ctx 超时，而
+	// 「父 ctx 取消 ⇒ 归一化为 nil」的优雅停机契约会把**真握手失败**吞成 nil（此前测试先
+	// cancel 再读结果，靠时序偶尔通过，属固有 flake：本仓 master 与 #1731 上 `-count=5` 均复现）。
+	// 真实场景里客户端放弃时会断开连接 ⇒ 服务端握手读得 EOF 立即 fail-closed。
+	_ = muxA.Close()
+	select {
+	case err := <-srvErr:
+		if err == nil {
+			t.Fatal("keyed listener Serve 应返回 error（握手失败 fail-closed），而非 nil")
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("keyed listener Serve 未在握手失败后返回（超时）")
 	}
 }
 
