@@ -951,6 +951,19 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 | **Assembly** | 只做装配、路由注册与生命周期 | `pkg/server`（根包，精确匹配） | 全部 |
 | **Private** | 单个二进制私有 | `cmd/<bin>/internal/...` | 该二进制子树 |
 
+### 装配根瘦身（分期进行中）
+
+`pkg/server` 根包是**装配层**，只应承担：Deps 聚合、路由注册、中间件、生命周期。
+2026-12-05 实测它仍有 **153 非测试文件 / 38,746 行 / 630 个 `func (h *Handlers)` 方法**，
+域边界只靠文件名约定。拆包机制（`router.Register` / `Deps` 窄接口 / R2 / R6）**早已就绪**，
+缺的是把剩余域搬完。
+
+- **方案与分期**：`docs/designs/2026-12-05-server-assembly-slimming.md`（可拆判据、域清单、
+  P0–P5 分期、不做清单、每期验收）
+- **反回退门禁 R78**：`internal/archcheck/assembly_ratchet_test.go` +
+  `assembly_budget.tsv` —— 装配根的文件数 / 行数 / `Handlers` 方法数**只减不增**；
+  每拆完一个域须下调对应上限。
+
 ### 命名规则（新增包必须遵守）
 
 1. 被 `cmd/sclient` 或 `cmd/sproxy-mcp` 可达 ⇒ 才可放 `pkg/<capability>`（Global）；
