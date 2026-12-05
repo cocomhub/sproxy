@@ -18,3 +18,6 @@ const (
 //
 // 导出是为了让装配层（`pkg/server/s3_wiring.go`）复用同一常量（否则两处字面量会漂移）。
 const MetaETagKey = "s3_etag"
+
+// msgS3BucketLifecycleUnsupported 说明「桶 = 已装配卷」：Create/Delete Bucket 一律 501。
+const msgS3BucketLifecycleUnsupported = "s3: 不支持创建/删除桶（桶 = 已装配卷，请用卷管理接口）"
