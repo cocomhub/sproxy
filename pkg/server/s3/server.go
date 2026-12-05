@@ -15,6 +15,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/md5" //nolint:gosec // G501: S3 ETag 协议要求 MD5（非安全用途）
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -354,7 +355,7 @@ func (s *Service) s3ServeObjectPrepare(w http.ResponseWriter, r *http.Request, k
 func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, root *storage.Root, rel string, owner string, body []byte) {
 	switch r.Method {
 	case http.MethodGet:
-		s.s3GetObject(w, root, rel)
+		s.s3GetObject(w, r, root, rel)
 	case http.MethodPut:
 		s.s3PutWithQuota(w, r, owner, tnt, root, rel, body)
 	case http.MethodDelete:
@@ -430,6 +431,11 @@ func (s *Service) s3PutWithQuota(w http.ResponseWriter, r *http.Request, owner s
 		return
 	}
 	_ = res
+	// **ETag = 内容 md5**（AWS 单对象 PUT 语义）：此前 PUT 完全不设 ETag ⇒ S3 客户端做
+	// 完整性/条件请求时拿不到校验器（空对象尤其明显：`d41d8cd9…` 是唯一可验证的产物）。
+	// multipart 完成的对象走各自的 `"<md5>-<n>"` 形态（见 complete 路径），这里只覆盖单 PUT。
+	sum := md5.Sum(body) //nolint:gosec // G401/G501: S3 ETag 协议要求 MD5（非安全用途）
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -456,7 +462,7 @@ func (s *Service) s3HeadObject(w http.ResponseWriter, root *storage.Root, rel st
 // s3GetObject 返回对象内容（application/octet-stream；不存在 404）。
 // P2 对抗评审：S3 网关 GET 与 /download 同口径接本地卷读校验（meta.VerifyReadSeeker
 // 逐分块比对，损坏 fail-closed）——此前直读 storage.Root 绕过校验。
-func (s *Service) s3GetObject(w http.ResponseWriter, root *storage.Root, rel string) {
+func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
 	// 加密卷：走**用户可见**入口（透明解密）——raw Open 会下发密文（评审 P0：静默损坏）。
 	// 加密卷完整性由卷内 GCM 认证保证，sidecar 逐分块校验不适用（filesMetaPolicy 亦已跳过）。
 	if root.IsEncrypted() {
@@ -497,11 +503,105 @@ func (s *Service) s3GetObject(w http.ResponseWriter, root *storage.Root, rel str
 	}
 	defer rc.Close()
 	w.Header().Set(headerContentType, "application/octet-stream")
-	if _, cerr := io.Copy(w, rc); cerr != nil {
-		// 校验失败/底层读错时 io.Copy 会先写出部分字节再回错；响应头已发出，无法改状态码。
-		// 必须中断连接（否则 chunked 会以**合法**终止块结束 → 客户端 200 + 静默截断对象）。
+	// **Range 必须真正生效**（2026-12-04 审计）：此前 GET 忽略 `Range` 头、一律整对象 200 ——
+	// S3 客户端（SDK 分段下载 / `mc cat --range` / 断点续传）会拿到全量响应，甚至把整对象当作
+	// 自己请求的区间。改由 `http.ServeContent` 按 RFC 7233 处理：无 Range ⇒ 200 全量、
+	// 有 Range ⇒ 206 + `Content-Range`、不可满足 ⇒ 416、带 `If-Range` 且校验器不匹配 ⇒ 200。
+	// 它还需要 `Content-Length`/`Accept-Ranges`/`Last-Modified`：由 ServeContent 依 name/modtime 填写。
+	w.Header().Set("Accept-Ranges", "bytes")
+	st, serr := root.Stat(rel)
+	if serr != nil {
+		// stat 失败不阻断内容下发（句柄已开）：退化为整对象流式（无 Range）。
+		if _, cerr := io.Copy(w, rc); cerr != nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
+	// 空对象 + 任何 Range ⇒ 416（`bytes */0`）：ServeContent 对 size=0 会直接 200 全量，
+	// 而 RFC 7233 要求「不可满足」返回 416 —— 小对象/SDK 探针依赖该结论。
+	if st.Size() == 0 && r.Header.Get("Range") != "" {
+		w.Header().Set("Content-Range", "bytes */0")
+		http.Error(w, "s3: 请求区间不可满足", http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	// 校验流的 Range 端点提示（与 /download 同一实现）：块边界对齐的单区间请求在 Close 收尾
+	// 补验尾部半块；多区间/非法 Range 不设提示（避免误报）。
+	_ = armVerify(r.Header.Get("Range"), st.Size(), rc)
+	// **读取错误必须中断连接**：`http.ServeContent` 会**吞掉** io.Copy 错误且响应头已发出
+	// ⇒ 客户端只收到短包（200 + 静默截断对象）。包一层「非 EOF 即 panic(ErrAbortHandler)」，
+	// 与 /download 的 firstErrReadSeeker 同语义（测试 TestGetObject_VerifyFailureAbortsConnection）。
+	http.ServeContent(w, r, st.Name(), st.ModTime(), abortOnReadError{inner: rc, size: st.Size()})
+}
+
+// abortOnReadError 是 `http.ServeContent` 的输入包装，解决两件事：
+//
+//  1. **读取错误必须中断连接**：ServeContent 会**吞掉** io.Copy 的错误且响应头已发出 ⇒
+//     客户端只收到短包（200 + 静默截断对象）。非 EOF 错误 ⇒ panic(ErrAbortHandler)
+//     （与 `/download` 的 firstErrReadSeeker 同语义）。
+//  2. **尺寸由已知 stat 提供**：ServeContent 用 `Seek(0, io.SeekEnd)` 探测长度；校验流的
+//     Seek 可能是桩实现（返回 0）⇒ 它会把对象当 0 字节、直接 200 空体。这里拦下该探测，
+//     返回**真实 size**（`root.Stat` 已给出），其余 Seek 透传。
+type abortOnReadError struct {
+	inner io.ReadSeeker
+	size  int64
+}
+
+func (a abortOnReadError) Read(p []byte) (int, error) {
+	n, err := a.inner.Read(p)
+	if err != nil && err != io.EOF {
 		panic(http.ErrAbortHandler)
 	}
+	return n, err
+}
+
+func (a abortOnReadError) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd && offset == 0 {
+		return a.size, nil // ServeContent 的尺寸探测：用 stat 的真值，别信流的 Seek 桩
+	}
+	return a.inner.Seek(offset, whence)
+}
+
+// armVerify 为**校验流**装配 Range 端点提示（与 `pkg/files` 的 armRangeVerify 同语义：
+// 只对单区间请求设 expectedEnd，Close 时补验尾部半块；多区间/非法 Range 不设提示以免误报）。
+func armVerify(rangeHeader string, size int64, f io.ReadCloser) bool {
+	rv, ok := f.(interface {
+		SetExpectedEnd(int64)
+	})
+	if !ok {
+		return false
+	}
+	if end, ok2 := singleRangeEnd(rangeHeader, size); ok2 {
+		rv.SetExpectedEnd(end)
+	}
+	return true
+}
+
+// singleRangeEnd 解析**单区间** Range 头（`bytes=start-end` / `bytes=start-`），返回独占结束
+// 偏移（`/download` 的同名函数是包内私有 ⇒ S3 网关这里保留一份最小实现，语义逐条一致）。
+func singleRangeEnd(header string, size int64) (int64, bool) {
+	raw, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
+	if !ok || strings.Contains(raw, ",") || size <= 0 {
+		return 0, false
+	}
+	startS, endS, ok := strings.Cut(raw, "-")
+	if !ok || strings.TrimSpace(startS) == "" {
+		return 0, false
+	}
+	start, serr := strconv.ParseInt(strings.TrimSpace(startS), 10, 64)
+	if serr != nil || start < 0 || start >= size {
+		return 0, false
+	}
+	if strings.TrimSpace(endS) == "" {
+		return size, true
+	}
+	end, eerr := strconv.ParseInt(strings.TrimSpace(endS), 10, 64)
+	if eerr != nil || end < start {
+		return 0, false
+	}
+	if end >= size-1 {
+		return size, true
+	}
+	return end + 1, true
 }
 
 // splitS3Bucket 解析 key 首段：'vol/rest' → (vol, rest, true)；单段 → (_, key, false)。

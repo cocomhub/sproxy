@@ -3174,6 +3174,20 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   **用户可见（明文）长度**；不支持 CreateBucket / DeleteBucket
 - 错误：`400` key 为空 / 卷不可用；`403` 验签失败；`500` 列目录/读写失败
 
+### S3 网关单对象读写（Range / ETag / 空对象）
+
+| 情形 | 响应 |
+| --- | --- |
+| `PUT` 对象（含 0 字节） | `201` + **`ETag: "<内容 md5>"`**（空对象即 `d41d8cd98f00b204e9800998ecf8427e`） |
+| `GET` 无 `Range` | `200` 全量 + `Accept-Ranges: bytes` |
+| `GET` 命中 `Range` | **`206`** + `Content-Range: bytes a-b/size`（只下发该段） |
+| `GET` `Range` 不可满足 | **`416`** + `Content-Range: bytes */size` |
+| `GET` 空对象 + 任意 `Range` | **`416`** + `Content-Range: bytes */0`（0 字节对象没有可满足区间） |
+| 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
+
+> 2026-12-04 修正：S3 GET 此前**完全忽略 `Range`**（一律 200 全量），SDK 分段下载/断点续传会拿到全量；
+> `PUT` 也不设 `ETag`。两者都已按 AWS 语义补齐，并由 `empty_boundary_test.go` 锁定。
+
 ### S3 分块上传语义（Multipart）
 
 `POST ?uploads`（init）→ `PUT ?partNumber=&uploadId=`（part）→ `POST ?uploadId=`（complete）→
