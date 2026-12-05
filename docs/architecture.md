@@ -226,6 +226,8 @@ func init() {
 - `Client.Do(req)` → 每个请求创建一个 HTTP POST，适合短连接场景
 - 绝对 URL 走外部转发，默认**仅公网单播**（`tunnel.EgressAllowedIP`，连接建立时校验 +
   重定向逐跳生效）；本机/内网目标需 `WithEgressAllowCIDRs` / `tunnel_egress_allow_cidrs` 显式放行
+- **响应体 `Close` 同时关闭外层 HTTP 响应体**（`clientResponseBody`）：仅关本地解密管道
+  无法解除解密 goroutine 阻塞在 `httpResp.Body.Read`（对端停发），会挂到外层请求超时。
 
 **多路复用模式（推荐）：**
 - `NewTunnel(mux, key)` → 在已有 mux 连接上创建隧道
