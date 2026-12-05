@@ -117,6 +117,12 @@
           var b = e.querySelector('b');
           if (b) { b.textContent = o.text; }
         }
+        // subtext：副说明（`.muted`）。筛选无结果时「提交下载链接后在此查看」这类默认副文案
+        // 同样是错的（用户明明已经提交过任务），需要一起换掉。
+        if (o.subtext) {
+          var sub = e.querySelector('.muted');
+          if (sub) { sub.textContent = o.subtext; }
+        }
         e.hidden = n > 0;
       },
       unknown: function () {
@@ -126,5 +132,29 @@
     };
   }
 
-  return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate };
+  /**
+   * emptyFilterHint 按「当前是否有搜索/筛选」给出空态文案（纯函数，便于单测）。
+   *
+   * 为什么（2026-12-05）：列表的空态默认写「暂无 X / 提交链接后在此查看」—— 但**筛选后无结果**
+   * 沿用同一句就是错的：用户明明有数据，只是不匹配。实测控制台任务搜索与回收站按卷筛选都会
+   * 显示「暂无/为空」，让人以为数据没了。
+   *
+   * @param {string} label 名词（如「任务」「事项」「文件」）
+   * @param {{query?:string, filtered?:boolean}} state query=搜索词；filtered=是否有其它筛选
+   * @returns {{text:string, subtext:string}|null} 无筛选返回 null（调用方用默认文案）
+   */
+  function emptyFilterHint(label, state) {
+    var st = state || {};
+    var q = String(st.query || '').trim();
+    if (!q && !st.filtered) { return null; }
+    // 文案**不含变量**（不拼接 label/query）：v2 的 i18n 是整串查表，拼接出的片段会漏翻，
+    // 而且中英序不同无法用前缀拼。搜索词本身在搜索框里可见，无需再写进空态。
+    return {
+      text: '没有匹配的结果',
+      subtext: '清除搜索或筛选条件可查看全部。'
+    };
+  }
+
+  return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
+    emptyFilterHint: emptyFilterHint };
 });

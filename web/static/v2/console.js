@@ -551,8 +551,20 @@
         });
       }
     });
+    // 空态要区分「真的没有任务」与「筛选后无结果」（后者不能写「暂无云端任务」）。
     var empty = el('v2-cs-tasks-empty');
-    if (empty) { empty.hidden = list.length > 0; }
+    if (empty) {
+      // 守卫与调用写在同一行/同一表达式里（门禁按行扫描 window.v2dom）。
+      var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
+      var tHint = (tDom && tDom.emptyFilterHint)
+        ? tDom.emptyFilterHint('任务', { query: tasks.q, filtered: !!(tasks.status || tasks.vol) })
+        : null;
+      if (tHint) {
+        var tb = empty.querySelector('b'); if (tb) { tb.textContent = tHint.text; }
+        var ts = empty.querySelector('.muted'); if (ts) { ts.textContent = tHint.subtext; }
+      }
+      empty.hidden = list.length > 0;
+    }
     syncTaskActions();
   }
 
@@ -926,7 +938,18 @@
       tbody.appendChild(tr);
     });
     var empty = el('v2-cs-issues-empty');
-    if (empty) { empty.hidden = items.length > 0; }
+    if (empty) {
+      // 同任务表：筛选后无结果不能显示「暂无待处理事项」。
+      var iDom = (typeof window !== 'undefined') ? window.v2dom : null;
+      var iHint = (iDom && iDom.emptyFilterHint)
+        ? iDom.emptyFilterHint('待处理事项', { query: issues.q, filtered: !!issues.status })
+        : null;
+      if (iHint) {
+        var ib = empty.querySelector('b'); if (ib) { ib.textContent = iHint.text; }
+        var is = empty.querySelector('.muted'); if (is) { is.textContent = iHint.subtext; }
+      }
+      empty.hidden = items.length > 0;
+    }
   }
 
   function issueBtn(text, handler) {
