@@ -46,6 +46,25 @@ type Tunnel struct {
 	// proto 是已学习的流帧版本（0/1 = v1，>= TunnelProtoV2 = v2）。
 	// 首请求走 v1（与旧对端互通），看到 Response.V >= 2 后对后续请求升级。
 	proto atomic.Int32
+
+	// maxConcurrentStreams 是 Serve 同时处理的流上限（0 = defaultMaxConcurrentStreams）。
+	// 每流 = 一个 goroutine + 窗口缓冲（最多 ~64 KiB），单连接无限开流会放大资源；
+	// xfer listener 的 Hub.MaxConnections 只限连接数，不限单连接的流数。
+	maxConcurrentStreams int
+}
+
+// defaultMaxConcurrentStreams 是 Serve 的默认并发流上限（与 Hub.MaxConnections 默认 256
+// 同一量级）。正常文件 API 并发（CLI/SDK 批量）远低于该值；超出走**背压**（暂停 Accept），
+// 不直接报错。
+const defaultMaxConcurrentStreams = 256
+
+// WithMaxConcurrentStreams 覆写 Serve 的同时处理流上限（<=0 忽略，保持默认）。
+func WithMaxConcurrentStreams(n int) TunnelOption {
+	return func(t *Tunnel) {
+		if n > 0 {
+			t.maxConcurrentStreams = n
+		}
+	}
 }
 
 // TunnelOption 配置 Tunnel 的可选参数。
@@ -389,6 +408,17 @@ func (t *Tunnel) Serve(ctx context.Context, handler http.Handler) error {
 		t.skMu.Unlock()
 	}
 
+	maxStreams := t.maxConcurrentStreams
+	if maxStreams <= 0 {
+		maxStreams = defaultMaxConcurrentStreams
+	}
+	return t.serveLoop(ctx, make(chan struct{}, maxStreams), handler)
+}
+
+// serveLoop 是 Serve 的 accept 循环（从 Serve 抽出以控制认知复杂度）：并发流上限
+// 通过信号量实现——达到上限时暂停 Accept（mux acceptCh 继续缓冲，超出由 mux 拒绝），
+// 是背压而非直接报错。
+func (t *Tunnel) serveLoop(ctx context.Context, sem chan struct{}, handler http.Handler) error {
 	for {
 		stream, err := t.mux.Accept(ctx)
 		if err != nil {
@@ -399,9 +429,18 @@ func (t *Tunnel) Serve(ctx context.Context, handler http.Handler) error {
 			}
 			return fmt.Errorf("tunnel: accept: %w", err)
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			_ = stream.Close()
+			return nil
+		}
 		// 流式响应路径（大文件内存优化）：本地 handler 输出经 Pipe 流式加密回传，
 		// 避免整段缓冲。ctx 贯穿（停机取消中断流式 goroutine）。
-		go t.handleStreamStreaming(ctx, stream, handler)
+		go func() {
+			defer func() { <-sem }()
+			t.handleStreamStreaming(ctx, stream, handler)
+		}()
 	}
 }
 
