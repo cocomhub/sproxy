@@ -20,15 +20,16 @@ package secretdata
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync/atomic"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // ErrRefreshInProgress 表示该卷正在重建索引（写操作被屏障拒绝）。
 //
 // 语义：**可重试**（HTTP 侧 503 + Retry-After）。读操作不受影响。
-var ErrRefreshInProgress = errors.New("secretdata: 卷索引重建中（写操作暂不可用，请稍后重试）")
+var ErrRefreshInProgress = fmt.Errorf("secretdata: 卷索引重建中（写操作暂不可用，请稍后重试）: %w", syncpkg.ErrVolumeBusy)
 
 // refreshPhase 表示重建阶段（供状态端点展示）。
 type refreshPhase int32

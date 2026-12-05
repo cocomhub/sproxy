@@ -19,6 +19,12 @@ import (
 // 断言失败一致（不把「未实现」当配额拒绝/写失败）。
 var ErrUnsupported = errors.New("sync: 底层未实现该可选能力")
 
+// ErrVolumeBusy 表示**卷暂时不可写**（正在重建索引等维护动作），调用方可稍后重试。
+//
+// 语义：与 ErrUnsupported（永久不支持）区分——busy 是**暂时**状态，HTTP 面应回
+// 503 + Retry-After，而不是 500（后者会被监控当成故障，也会让客户端放弃重试）。
+var ErrVolumeBusy = errors.New("sync: 卷暂时不可写（维护中，可重试）")
+
 // Entry 表示一个文件系统条目。
 type Entry struct {
 	Name      string // 文件名（Path 最后一段）
