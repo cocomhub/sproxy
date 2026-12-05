@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/xfertest"
 )
@@ -404,7 +405,7 @@ func TestECDHHandshake_KeyedListenerNilDialerFails(t *testing.T) {
 		if err == nil {
 			t.Fatal("keyed listener Serve 应返回 error（握手失败 fail-closed），而非 nil")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		cancel()
 		t.Fatal("keyed listener Serve 未在握手失败后返回（超时）")
 	}
