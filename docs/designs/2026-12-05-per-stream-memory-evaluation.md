@@ -32,6 +32,17 @@
 - 结论：**保留 cap 64**；若未来要做自适应，需要把 `dataCh` 换成可增长环形缓冲
   （Redis 式），属独立设计。
 
+## 1.1 采用项：`streamChunk` 32B → 24B（cap 哨兵，无溢出副作用）
+
+- 原 `dataCh` 元素 `streamChunk{b []byte; pooled bool}` 因对齐占 **32B**（slice 24B + bool 补齐）；
+  改为 `chan []byte`（24B/元素），池化块用 **cap 哨兵**识别：池化缓冲恒 `cap == MaxFramePayload+1`
+  （65536），收帧缓冲子切片的 cap ≤ MaxFramePayload（65535），不可能混淆；
+- 省 8B × 64 slots × 2 流 ≈ **1 KB/请求**；`StreamOverflowSpills` 不变（容量仍 64）；
+- 实测（真实 TCP 加密隧道，1 KiB 请求）：**24.5–25.2 KB/op → 22.5–24.2 KB/op（−5%）**；
+  xfertest 基线 −2.5%；allocs 不变。
+- 不变量由 `TestPayloadPoolSentinel` 锁定（池化块 cap=65536；最大帧解出的 payload cap≤65535；
+  普通切片不误判）。
+
 ## 2. 候选 B：池化 `stream`（含通道）
 
 ### 阻塞点（代码事实）
