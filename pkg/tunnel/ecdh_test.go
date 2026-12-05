@@ -352,10 +352,14 @@ func TestECDHHandshake_KeyedDialerNilListenerFails(t *testing.T) {
 }
 
 func TestECDHHandshake_KeyedListenerNilDialerFails(t *testing.T) {
-	// 反向（审查 Minor #2）：keyed listener + nil dialer（无密钥模式）。keyed listener
-	// 握手失败即 fail-closed 拒绝整个隧道（Important #1 修复后 Serve 返回 error）——
-	// 不回退静态密钥，避免固定密钥加密丧失前向保密。同时断言服务端 handler 未执行
-	// （客户端请求被拒、零访问）。
+	// 反向（审查 Minor #2）：keyed listener + 不会发起 ECDH 的对端（nil dialer / 无密钥模式）。
+	// keyed listener 必须在握手阶段 fail-closed（Serve 返回 error），绝不进入 accept 循环
+	// 服务请求——不回退静态密钥，避免固定密钥加密丧失前向保密。
+	//
+	// 防 flake（windows CI 实测过一次）：原实现让 nil dialer 的 Do 挂起，再 `cancel()`
+	// 期望 Serve 返回 error——但 ctx 取消按契约返回 nil，且 mux 流 Read 不受 req ctx 取消；
+	// 判定取决于握手/取消的竞态。改为**确定性**路径：对端不握手直接关闭连接，keyed
+	// listener 的握手读/写立即失败，Serve 在 ctx 存活时必返回非 nil error。
 	t.Parallel()
 	key, _ := ParseKey(testHexKey)
 	a, b := xfertest.Pipe()
@@ -364,13 +368,13 @@ func TestECDHHandshake_KeyedListenerNilDialerFails(t *testing.T) {
 	defer muxA.Close()
 	defer muxB.Close()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// ctx 只作全局兜底（远大于 5s 判定窗口）：ctx 存活时 Serve 的失败必须来自握手。
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	handled := make(chan struct{}, 1)
 	srvErr := make(chan error, 1)
 	go func() {
-		// keyed listener：握手失败（nil dialer 不参与 ECDH，读流即失败）→ Serve fail-closed。
 		tunB := NewTunnel(muxB, key)
 		srvErr <- tunB.Serve(ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handled <- struct{}{}
@@ -378,24 +382,24 @@ func TestECDHHandshake_KeyedListenerNilDialerFails(t *testing.T) {
 			w.Write(body)
 		}))
 	}()
-	// nil dialer：无密钥，不握手，直接发请求流（被 keyed listener 当握手流消费 → 握手失败）。
-	tunA := NewTunnel(muxA, nil)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/mixed", strings.NewReader("mixed-test"))
-	if resp, err := tunA.Do(req); err == nil {
-		resp.Body.Close()
-		t.Fatal("nil dialer + keyed listener 请求应失败（keyed listener fail-closed）")
-	}
 
-	// 服务端 handler 不得执行（客户端零访问）。
+	// nil dialer（无密钥）不会发起 ECDH 握手；直接关闭拨号侧连接，等价于对端在握手中消失。
+	_ = muxA.Close()
+
+	select {
+	case err := <-srvErr:
+		if err == nil {
+			t.Fatal("keyed listener Serve 应返回 error（握手失败 fail-closed），而非 nil")
+		}
+	case <-time.After(5 * time.Second):
+		_ = muxB.Close()
+		t.Fatal("keyed listener Serve 未在 5s 内返回 fail-closed error（握手未失败）")
+	}
+	// 服务端 handler 不得执行（Serve 已在握手阶段失败，accept 循环未进入）。
 	select {
 	case <-handled:
 		t.Fatal("keyed listener 拒绝握手后服务端 handler 不应执行")
-	case <-time.After(500 * time.Millisecond):
-	}
-
-	cancel()
-	if err := <-srvErr; err == nil {
-		t.Fatal("keyed listener Serve 应返回 error（握手失败 fail-closed），而非 nil")
+	default:
 	}
 }
 
