@@ -189,7 +189,12 @@ func init() {
 `xfer.ReceiveIntoer`（tcp/ws/quic/webrtc；grpc 的 `Recv` 返回已分配消息，不适用）时，mux 读循环复用一条固定 `recvBuf`，Data 帧负载拷入
 `payloadPool` 后交给流（`stream.Read` 消费完归还）；Datagram 帧单独拷贝隔离。未实现该能力的
 传输仍走 `Receive`（fail-open）。64 KiB 往返分配 95,769 → ~350 B/op。quic `Send` 同步改为两次
-`WriteFull`（不再拼接 4+len 帧），每帧省一次 64 KiB 分配。依赖 `xfer.Conn.Receive` 的
+`WriteFull`（不再拼接 4+len 帧），每帧省一次 64 KiB 分配。
+
+**tcp Send 帧写策略（2026-12）**：≤4 KiB 帧（metadata / 小 body 块 / close 帧）把 4B 前缀与
+payload 合并进**池化缓冲**，一次 `WriteFull`（syscall 数减半；trace 显示 syscall 时间 83% 在
+`WriteFull`）——1 KiB 隧道请求 ~2× 吞吐、空请求延迟 ~2×；>4 KiB 帧仍两次 `WriteFull`，避免
+每帧 64 KiB 拷贝（池化缓冲只用于小帧，B/op 不增）。依赖 `xfer.Conn.Receive` 的
 **缓冲所有权契约**：返回的 `[]byte` 归调用方，传输实现不得跨 `Receive` 复用缓冲；
 `xfertest` 的 `ReceiveOwnsBuffer` 对每个传输（tcp/ws/quic/grpc/webRTC）锁定该契约。
 

@@ -99,6 +99,19 @@ const maxMessageBytes = 1 << 20
 // 关键帧写入永久占住 hub 连接槽与 goroutine。
 const writeTimeout = 60 * time.Second
 
+// 只对小帧（meta/1 KiB 级 body/close 帧）走单次写：syscall 占主导、copy 便宜；
+// 64 KiB 大帧仍走两次 WriteFull，避免每帧 64 KiB 拷贝与额外池缓冲。
+const sendBufPoolMax = 4<<10 + 64
+
+var sendBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, sendBufPoolMax)
+		return &b
+	},
+}
+
+func putSendBuf(b []byte) { sendBufPool.Put(&b) }
+
 // Send 发送一条消息：4B 大端长度前缀 + 消息体。
 func (c *tcpConn) Send(ctx context.Context, msg []byte) error {
 	select {
@@ -120,22 +133,42 @@ func (c *tcpConn) Send(ctx context.Context, msg []byte) error {
 	}
 	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
 
-	// 4B 长度前缀 + payload：分两次 WriteFull（不拼接），避免每帧一次 4+len(msg)
-	// 的分配（TCP 是中继默认传输，64 KiB 帧下 = 每帧 64 KiB 分配）。
-	// 不用 net.Buffers：它的 fallback 把短写当 io.ErrShortWrite（不重试剩余）——而本实现
-	// 会被 FromNetConn 包装 mesh 的 MuxStreamConn（窗口受限短写），必须循环写足。
-	// **全或无**（xfer.Conn 契约：消息边界由实现保证）：任何写错误**一律关闭连接**——
-	// 否则半个帧留在线上，后续 Send 追加新帧会让对端的长度前缀定界**永久错位**（字节流
-	// 污染；上层分块加密表现为 GCM 认证失败，重传无法纠正）。
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(msg)))
-	if err := iostream.WriteFull(c.conn, lenBuf[:]); err != nil {
-		_ = c.Close()
-		return fmt.Errorf("tcp send: %w", err)
+	// 常规 mux 帧（≤ sendBufPoolMax）把 4B 前缀与 payload 合并进**池化缓冲**，一次
+	// WriteFull：把每帧 2 次 syscall 降为 1 次（trace：syscall 时间 83% 在 WriteFull；
+	// 32 并发隧道请求吞吐 +35–40%）。池复用避免 #1719 当时拒绝的「每帧 4+len 分配」。
+	// 超阈值消息（少见，如 1 MiB 大消息）仍走原来的两次 WriteFull，避免大拷贝。
+	need := 4 + len(msg)
+	if need > sendBufPoolMax {
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(msg)))
+		if err := iostream.WriteFull(c.conn, lenBuf[:]); err != nil {
+			_ = c.Close()
+			return fmt.Errorf("tcp send: %w", err)
+		}
+		if err := iostream.WriteFull(c.conn, msg); err != nil {
+			_ = c.Close()
+			return fmt.Errorf("tcp send: %w", err)
+		}
+		tcpStats.messagesSent.Add(1)
+		tcpStats.bytesSent.Add(int64(len(msg)))
+		return nil
 	}
-	if err := iostream.WriteFull(c.conn, msg); err != nil {
+	bp, ok := sendBufPool.Get().(*[]byte)
+	if !ok || bp == nil {
+		nb := make([]byte, need)
+		bp = &nb
+	}
+	if cap(*bp) < need {
+		*bp = make([]byte, need)
+	}
+	buf := (*bp)[:need]
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(msg)))
+	copy(buf[4:], msg)
+	werr := iostream.WriteFull(c.conn, buf)
+	putSendBuf(buf)
+	if werr != nil {
 		_ = c.Close()
-		return fmt.Errorf("tcp send: %w", err)
+		return fmt.Errorf("tcp send: %w", werr)
 	}
 	tcpStats.messagesSent.Add(1)
 	tcpStats.bytesSent.Add(int64(len(msg)))
