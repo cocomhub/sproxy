@@ -283,3 +283,70 @@ func TestS3Head_ETagMatchesMultipartComplete(t *testing.T) {
 		t.Fatalf("HEAD ETag = %q, want %q（必须与 complete 响应一致）", got, `"`+want+`"`)
 	}
 }
+
+// TestS3_ConditionalWrites 条件写/条件删（乐观并发）必须按 S3 语义拒绝。
+//
+// `If-None-Match: *` 是 S3 上唯一**原子**的「不存在才创建」；缺了它两个客户端同时写同一键
+// 会静默互相覆盖、双方都收到 200。
+func TestS3_ConditionalWrites(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+
+	// ① 对象不存在 + If-None-Match:* ⇒ 创建成功，ETag 与随后 HEAD 一致。
+	rec := f.doWithHeader(http.MethodPut, "/s3/c1.bin", []byte("v1"), true, "If-None-Match", "*")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("If-None-Match:* 首次创建应 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	etag1 := rec.Header().Get("ETag")
+	head := f.do(http.MethodHead, "/s3/c1.bin", nil, true)
+	if head.Header().Get("ETag") != etag1 {
+		t.Fatalf("条件创建后 HEAD ETag = %q, want %q（必须一致）", head.Header().Get("ETag"), etag1)
+	}
+
+	// ② 对象已存在 + If-None-Match:* ⇒ 412（且不覆盖原内容）。
+	rec = f.doWithHeader(http.MethodPut, "/s3/c1.bin", []byte("v2-should-not-land"), true, "If-None-Match", "*")
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("已存在时 If-None-Match:* 应 412, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.do(http.MethodGet, "/s3/c1.bin", nil, true).Body.String(); got != "v1" {
+		t.Fatalf("412 不得覆盖原内容, got %q", got)
+	}
+
+	// ③ If-Match 匹配 ⇒ 允许覆盖；不匹配 ⇒ 412。
+	rec = f.doWithHeader(http.MethodPut, "/s3/c1.bin", []byte("v3"), true, "If-Match", etag1)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("If-Match 匹配应 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	etag3 := rec.Header().Get("ETag")
+	rec = f.doWithHeader(http.MethodPut, "/s3/c1.bin", []byte("v4"), true, "If-Match", etag1)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("If-Match 过期应 412, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.do(http.MethodGet, "/s3/c1.bin", nil, true).Body.String(); got != "v3" {
+		t.Fatalf("412 后内容应为 v3, got %q", got)
+	}
+
+	// ④ 条件删除：If-Match 不匹配 ⇒ 412（对象仍在）；匹配 ⇒ 204。
+	rec = f.doWithHeader(http.MethodDelete, "/s3/c1.bin", nil, true, "If-Match", etag1)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("删除时 If-Match 过期应 412, got %d", rec.Code)
+	}
+	if f.do(http.MethodHead, "/s3/c1.bin", nil, true).Code != http.StatusOK {
+		t.Fatal("412 后对象必须仍存在")
+	}
+	rec = f.doWithHeader(http.MethodDelete, "/s3/c1.bin", nil, true, "If-Match", etag3)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("删除时 If-Match 匹配应 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// ⑤ ETag **不可知**（对象由非 S3 路径写入，无 sidecar）⇒ If-Match 必须 fail-closed 拒绝：
+	// 无法证明匹配时放行，条件写就退化成无条件写（并发保护归零）。
+	f.writeUserFile("EXAMPLE-no-etag.bin", []byte("raw"))
+	rec = f.doWithHeader(http.MethodPut, "/s3/EXAMPLE-no-etag.bin", []byte("overwrite"), true, "If-Match", `"unknown"`)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("ETag 不可知时 If-Match 应 412, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := f.readUserFile(t, "EXAMPLE-no-etag.bin"); got != "raw" {
+		t.Fatalf("412 不得覆盖, got %q", got)
+	}
+}

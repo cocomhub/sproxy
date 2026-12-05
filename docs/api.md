@@ -3228,6 +3228,12 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
 | `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
 | 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变 ⇒ **`304`**（无 body） |
+| 条件写（PUT） | `If-None-Match: *` ⇒ **仅当对象不存在时创建**（原子 O_EXCL；已存在 ⇒ **412**）；`If-Match: "<etag>"` 不匹配 ⇒ **412** |
+| 条件删除（DELETE） | `If-Match: "<etag>"` 不匹配 ⇒ **412**（不静默删掉别人刚写的新版本） |
+
+> **条件写的原子性**：`If-None-Match: *` 走写内核 `Exclusive`（`O_EXCL` 新建，由内核保证），
+> 成功后补写 sidecar（含 `s3_etag`）。`If-Match` 读 sidecar ETag 比对后再写；**ETag 不可知时
+> fail-closed 拒绝**（无法证明匹配时放行等于放弃并发保护）。
 
 > 2026-12-04 修正（两轮）：
 > ① GET 此前**完全忽略 `Range`**（一律 200 全量），SDK 分段下载/断点续传会拿到全量；`PUT` 也不设 `ETag`。

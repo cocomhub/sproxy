@@ -1,0 +1,124 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// conditional.go 实现 S3 的**条件写与条件删除**（乐观并发控制）：
+//
+//   - `PUT` + `If-None-Match: *`：**仅当对象不存在时**创建（并发上传同一键时只有一个成功）；
+//   - `PUT` + `If-None-Match: "<etag>"`：当前 ETag 与之相同则拒绝（412）；
+//   - `PUT` / `DELETE` + `If-Match: "<etag>"`：当前 ETag 不匹配（或不可知）则拒绝（412）。
+//
+// 为什么必须：这是 S3 上唯一的**原子并发保护**。缺了它，两个客户端同时写同一键时
+// 后写者静默覆盖前写者，而且双方都收到 200 —— 谁也不知道自己覆盖了别人。
+//
+// 实现方式：
+//   - 创建语义用写内核的 `Exclusive`（O_EXCL 新建，**由内核保证原子性**），已存在 ⇒ 412；
+//     由于 `Exclusive` 不建 sidecar，成功后像 multipart complete 一样显式补 `WriteMeta`
+//     （并带上 `s3_etag`，保证 HEAD/GET 的 ETag 与本次响应一致）。
+//   - `If-Match` 走「读 sidecar ETag → 比对 → 再写/删」；ETag 不可知（无 sidecar）时
+//     **fail-closed 拒绝**（不能假装匹配——那等于放弃并发保护）。
+package s3
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
+
+// errPreconditionFailed 是条件请求不满足时的哨兵（调用方据此回 412）。
+var errPreconditionFailed = errors.New("s3: 前置条件不满足")
+
+// checkIfMatch 校验 `If-Match`（当前 ETag 必须等于其中之一）。空头 ⇒ 不约束。
+func (s *Service) checkIfMatch(r *http.Request, tnt *storage.Tenant, rel string) error {
+	want := strings.TrimSpace(r.Header.Get("If-Match"))
+	if want == "" {
+		return nil
+	}
+	current := s.s3ObjectETag(r.Context(), tnt.Root(), rel)
+	if current == "" {
+		// 当前对象没有可信 ETag ⇒ 无法证明匹配 ⇒ 拒绝（否则条件写退化为无条件写）。
+		return errPreconditionFailed
+	}
+	for cand := range strings.SplitSeq(want, ",") {
+		tok := strings.TrimSpace(cand)
+		if tok == "*" || NormalizeETag(tok) == NormalizeETag(current) {
+			return nil
+		}
+	}
+	return errPreconditionFailed
+}
+
+// checkIfNoneMatch 校验 `If-None-Match`（当前 ETag 不得等于其中之一；`*` 表示「必须不存在」）。
+//
+// 返回 (mustCreateOnly, error)：`*` 时调用方应走 O_EXCL 创建路径。
+func (s *Service) checkIfNoneMatch(r *http.Request, tnt *storage.Tenant, rel string) (bool, error) {
+	raw := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	if raw == "" {
+		return false, nil
+	}
+	current := s.s3ObjectETag(r.Context(), tnt.Root(), rel)
+	exists := s.s3ObjectExists(tnt.Root(), rel)
+	if strings.Contains(raw, "*") {
+		if exists {
+			return false, errPreconditionFailed
+		}
+		return true, nil // 必须走原子创建路径
+	}
+	if current != "" {
+		for cand := range strings.SplitSeq(raw, ",") {
+			if NormalizeETag(strings.TrimSpace(cand)) == NormalizeETag(current) {
+				return false, errPreconditionFailed
+			}
+		}
+	}
+	return false, nil
+}
+
+// s3ObjectExists 判断 bucket 内对象是否存在（目录不算对象）。
+func (s *Service) s3ObjectExists(root *storage.Root, rel string) bool {
+	fi, err := root.Stat(rel)
+	return err == nil && fi != nil && !fi.IsDir()
+}
+
+// isConflictError 判断写内核是否因「已存在」返回 409（O_EXCL 语义）。
+//
+// 判定用 **HTTPError.Status**（类型化字段），不绑文案：`Exclusive` 的已存在错误是
+// 写内核的固定 409 分支。
+func isConflictError(err error) bool {
+	he, ok := err.(*files.HTTPError)
+	return ok && he.Status == http.StatusConflict
+}
+
+// writePutPreconditionFailed 回 412（PreconditionFailed）。
+func writePutPreconditionFailed(w http.ResponseWriter) {
+	http.Error(w, "s3: 前置条件不满足（If-Match/If-None-Match）", http.StatusPreconditionFailed)
+}
+
+// writeObjectWithMeta 写对象并在 `Exclusive` 模式下补 sidecar（含 `s3_etag`）。
+//
+// 为什么需要：`Exclusive`（O_EXCL）是唯一**原子**的「不存在才创建」原语，但它按归档语义
+// **不建 sidecar**；S3 的对象必须有 sidecar（HEAD/GET 的 ETag 与读校验都依赖它）⇒ 成功后
+// 显式补写，与 multipart complete 的「到达即建」同一模式。
+func (s *Service) writeObjectWithMeta(r *http.Request, owner string, tnt *storage.Tenant, rel string, body []byte, etag string, exclusive bool) error {
+	volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
+	remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
+	_, werr := s.d.FileService().WriteTarget(r.Context(), files.WriteTargetInput{
+		Owner: owner, RemotePath: remotePath, Volume: volName,
+		Verify: false, ClientSize: int64(len(body)), Exclusive: exclusive,
+		MetaExtra: map[string]any{MetaETagKey: etag},
+	}, bytes.NewReader(body))
+	if werr != nil {
+		return werr
+	}
+	if !exclusive {
+		return nil // 普通写由写内核落 sidecar
+	}
+	if mErr := s.d.Meta.WriteMeta(r.Context(), owner, tnt.Root(), rel, map[string]any{MetaETagKey: etag}); mErr != nil {
+		// 与 multipart complete 同口径：meta 失败不阻断成功响应（读侧将不校验）。
+		s.d.Logger.Warn("s3: 条件创建后 sidecar 落盘失败（读侧将不校验）", "rel", rel, "error", mErr)
+	}
+	return nil
+}
