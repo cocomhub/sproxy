@@ -13,9 +13,11 @@ package server
 // 备份失败即中止；源文件**只读**；默认 dry-run，需显式 `dry_run=false` 才写。
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -155,4 +157,59 @@ func userRelForRequest(r *http.Request, p string) string {
 	default:
 		return prefix + rel
 	}
+}
+
+// ===== 缺失分块事项的自动修复执行器（2026-12-06；见本节注释）======
+
+// chunk_repair_exec.go：缺失分块事项的**自动修复执行器**（2026-12-06）。
+//
+// 事项 `blob_chunk_missing` 过去恒为 needs_human（「没有源就没有数据」）。现在有第三条源：
+// **erasure parity**（`repair-chunks --from-parity`）⇒ 配了备份目录的部署可以让引擎自动自愈，
+// 失败达上限再转人工（与其它 kind 同一套重试/退避/审计）。
+//
+// 为什么放装配层：需要「卷后端能力 + 备份目录配置」等装配态；领域包不持有（R6）。
+
+// chunkMissingAutoRepairEnabled 报告该卷的缺失分块是否可被**自动修复**：
+// 配置了备份目录（非空）且卷后端实现了 parity 自愈能力。
+func (h *Handlers) chunkMissingAutoRepairEnabled(volume string) bool {
+	if h == nil || h.cfgPtr == nil || h.volSet == nil || volume == "" {
+		return false
+	}
+	if h.cfgPtr.Load().RepairAutoBackupDir == "" {
+		return false
+	}
+	be := h.volSet.External(volume)
+	pr, ok := any(be).(registry.ChunkParityRepairer)
+	return ok && pr != nil
+}
+
+// RepairChunkMissing 执行一次缺失分块修复（事项执行器入口；装配层注入 `issues.ExecutorDeps`）。
+//
+// 当前只用 parity 源（唯一不依赖外部源的自愈路径）：未配置备份目录/后端不支持 ⇒ 返回错误，
+// 让引擎按重试策略推进，达上限转人工（绝不静默成功）。
+func (h *Handlers) RepairChunkMissing(ctx context.Context, volume, rel string) error {
+	if h == nil || h.volSet == nil || h.cfgPtr == nil {
+		return fmt.Errorf("执行器未装配（缺卷集合或配置），无法修复")
+	}
+	backupDir := h.cfgPtr.Load().RepairAutoBackupDir
+	if backupDir == "" {
+		return fmt.Errorf("未配置 repair_auto_backup_dir（自动修复需先指定备份目录）")
+	}
+	be := h.volSet.External(volume)
+	pr, ok := any(be).(registry.ChunkParityRepairer)
+	if !ok || pr == nil {
+		return fmt.Errorf("卷 %q 的后端不支持从 parity 自愈（未启用 erasure 或未实现该能力）", volume)
+	}
+	rep, err := pr.RepairChunksFromParity(ctx, rel, backupDir, false)
+	if err != nil {
+		return fmt.Errorf("从 parity 修复失败: %w", err)
+	}
+	if len(rep.StillMissing) > 0 {
+		return fmt.Errorf("修复后仍有 %d 个分块缺失（需从外部源重传）", len(rep.StillMissing))
+	}
+	if len(rep.Repaired) == 0 {
+		return fmt.Errorf("没有可修复的分块（可能已被清理或能力未生效）")
+	}
+	slog.Info("缺失分块已自动修复", "volume", volume, "rel", rel, "repaired", len(rep.Repaired))
+	return nil
 }

@@ -58,6 +58,13 @@ type ExecutorDeps struct {
 	// Resolve 返回指定卷的「可修复对象」（生产由 `cmd/sproxy` 装配注入，取后端视图并交给领域能力）。
 	// 返回 nil 表示该卷不可用/不存在 ⇒ 按"暂时失败"处理（退避重试，达上限转人工）。
 	Resolve func(volume string) any
+	// RepairChunkMissing 执行一次「缺失数据分块」修复（`KindBlobChunkMissing`）：
+	// 参数为卷名与**索引键 rel**（`<owner>/user/...`）。实现应按能力挑源（当前：erasure parity）。
+	// 返回 nil ⇒ 修复成功（事项 resolve）；返回错误 ⇒ 退避重试，达上限转人工。
+	//
+	// 为什么放装配层：修复源选择需要「卷后端能力 + 备份目录配置 + 解析器」等装配态，
+	// 领域包不持有这些（R6）。
+	RepairChunkMissing func(ctx context.Context, volume, rel string) error
 	// Log 可选（nil ⇒ 不记日志）。
 	Log *slog.Logger
 	// ReconcileBlobMD5 执行一次「内容一致但 md5 未权威」的重试：**连续上传 2 次**（第 2 次几近必为
@@ -120,7 +127,27 @@ func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
 		KindCloudDownloadFailed: func(ctx context.Context, it Item) error {
 			return runCloudDownloadRetry(ctx, d, it)
 		},
+		KindBlobChunkMissing: func(ctx context.Context, it Item) error {
+			return runBlobChunkMissingRepair(ctx, d, it)
+		},
 	}
+}
+
+// runBlobChunkMissingRepair 执行一次「缺失数据分块」修复（`KindBlobChunkMissing`）。
+//
+// 契约：`Volume`/`Path` 缺一 ⇒ 错误（转人工）；未注入能力 ⇒ 错误（不静默成功）。
+// 返回 nil ⇒ 已修复（事项 resolve）。
+func runBlobChunkMissingRepair(ctx context.Context, d ExecutorDeps, it Item) error {
+	if it.Volume == "" {
+		return fmt.Errorf("事项缺少卷名，无法定位卷（需人工处理）")
+	}
+	if it.Path == "" {
+		return fmt.Errorf("事项缺少卷内路径 rel，无法定位修复目标（需人工处理）")
+	}
+	if d.RepairChunkMissing == nil {
+		return fmt.Errorf("未注入缺失分块修复执行器（RepairChunkMissing 为空），无法执行")
+	}
+	return d.RepairChunkMissing(ctx, it.Volume, it.Path)
 }
 
 // runBlobMD5Reconcile 执行一次「blob md5 未收敛」重试（连续上传 2 次 + 重新对账）。
