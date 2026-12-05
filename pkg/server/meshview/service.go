@@ -8,7 +8,7 @@
 //
 // 依赖经 `Deps` 以**函数类型**注入（照 pkg/server/verify 模板）：本包不持有 `*Handlers`，
 // 也不 import `pkg/server`（R6）。
-package meshapi
+package meshview
 
 import (
 	"net/http"

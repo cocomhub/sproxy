@@ -4,7 +4,7 @@
 package server
 
 // issuesapi_wiring_test.go 锁**装配根接线**：`Handlers.SetIssueCenter` 必须把
-// 事项中枢 / 扫描器 / **业务审计回调**三件都发布到 `issuesapi.API` 上。
+// 事项中枢 / 扫描器 / **业务审计回调**三件都发布到 `issues.API` 上。
 //
 // 为什么要这一条（2026-12-05，P1 下放实测教训）：
 // `TestIssuesAPI_AuditOnMutations` 随 `IssuesAPI` 搬到了 `pkg/server/issuesapi`，它测的是

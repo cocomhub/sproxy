@@ -1,14 +1,13 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 import (
 	"context"
 	"fmt"
 	"strings"
 
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -105,7 +104,7 @@ func reportTrace(c *Center, volName string, tr *syncpkg.PathTrace, st *ScanStats
 		if a.RealPath != "" {
 			loc = loc + " [" + a.RealPath + "]"
 		}
-		c.manager.Report(issues.Item{
+		c.manager.Report(Item{
 			Kind:      kind,
 			Volume:    volName,
 			Path:      loc,
@@ -162,17 +161,17 @@ func anomalyAdvice(code string) string {
 //
 // 只登记「需要人处理」或「可自动重试」的差异；提示类（dedup_shared / upload_in_progress /
 // probe_failed 的临时态等）不登记，避免把正常状态当成问题（噪声会淹没真实告警）。
-func issueAnomalyKind(code string) (issues.Kind, bool, bool) {
+func issueAnomalyKind(code string) (Kind, bool, bool) {
 	switch code {
 	case syncpkg.AnomalyDirMetaAmbiguous:
 		// 需要人工仲裁（引擎不能自行决定保留哪一份 meta）⇒ 不自动重试。
-		return issues.KindDirMetaAmbiguous, false, true
+		return KindDirMetaAmbiguous, false, true
 	case syncpkg.AnomalyContainerNotIndexed:
 		// 索引未重建 ⇒ 可自动重试（重建/刷新索引）。
-		return issues.KindContainerNotIndexed, true, true
+		return KindContainerNotIndexed, true, true
 	case syncpkg.AnomalyParentUnresolved, syncpkg.AnomalyMetaUnreadable,
 		syncpkg.AnomalyBlobMissing, syncpkg.AnomalySizeMismatch:
-		return issues.KindOther, false, true
+		return KindOther, false, true
 	default:
 		// blob_orphan（疑似孤儿，GC 会复核）/ dedup_shared（提示）/ upload_in_progress（在途）/
 		// probe_failed（无法判定，非缺失）/ truncated（本次扫描被截断，由 ScanStats 体现）/ not_found
@@ -181,7 +180,7 @@ func issueAnomalyKind(code string) (issues.Kind, bool, bool) {
 }
 
 // IssueKindForAnomaly 暴露异常码 → 事项类型的映射（供 API/诊断复用，避免两处硬编码）。
-func IssueKindForAnomaly(code string) (issues.Kind, bool, bool) { return issueAnomalyKind(code) }
+func IssueKindForAnomaly(code string) (Kind, bool, bool) { return issueAnomalyKind(code) }
 
 // VolumeLister 是卷集的**最小读取接口**（便于测试注入替身；生产传 `*registry.Set`）。
 type VolumeLister interface {

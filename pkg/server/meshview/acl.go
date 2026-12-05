@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package meshapi
+package meshview
 
 // mesh_acl.go 提供 `GET /api/mesh/acl`：回答「**谁**被授权读写**我的**命名空间」的只读视图（W3）。
 //

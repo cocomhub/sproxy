@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package clusterapi
+package clustercoord
 
 // cluster_index_sync.go 是集群索引一致性装配层（roadmap 11.11 方案 A-④）：
 //   - IndexSyncLoop：订阅 StateStore.Watch("index/") → Load → ReloadIndex（rev 幂等）；

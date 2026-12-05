@@ -48,4 +48,4 @@ pkg/server/volume_settings_api.go	1	卷设置分区写入的业务审计（volum
 pkg/server/cache_api.go	2	# 缓存清空成功/拒绝（action=cache_purge）
 pkg/server/cache_admin_api.go	5	# 缓存池运维面：建池/删池/删条目 成功与拒绝 + 非 admin 拒绝（cache_pool_create/cache_pool_delete/cache_entry_delete）
 pkg/server/chunk_repair_api.go	1	
-pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issuesapi 不得依赖装配根的 AuditEvent 类型，故在装配层转换）
+pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issues 不得依赖装配根的 AuditEvent 类型，故在装配层转换）

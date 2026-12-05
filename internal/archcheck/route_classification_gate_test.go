@@ -156,8 +156,8 @@ var routeTableFiles = []string{
 	"pkg/server/verify/routes.go",
 	// 2026-12 补登：IssuesAPI.Routes() 是数据化路由表，此前遗漏 ⇒ issues 5 条路由的
 	// 鉴权分类从未被 R38 校验（同时前端 /api/issues/stats 调用在服务端不存在）。
-	"pkg/server/issuesapi/api.go",
-	"pkg/server/meshapi/service.go",
+	"pkg/server/issues/api.go",
+	"pkg/server/meshview/service.go",
 }
 
 // routeTablePrefixRe 匹配路由表文件里的组前缀常量字面量（允许空串 = 根组）。

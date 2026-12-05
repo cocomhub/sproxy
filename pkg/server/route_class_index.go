@@ -23,8 +23,8 @@ package server
 import (
 	"net/http"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
-	"github.com/cocomhub/sproxy/pkg/server/meshapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/server/meshview"
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
@@ -97,12 +97,12 @@ func buildMutatingIndex() map[string]bool {
 	for _, rt := range verify.Routes(nil) {
 		add(rt.Method, verify.RoutePrefix+rt.Path, rt.Mutating)
 	}
-	for _, rt := range issuesapi.NewIssuesAPI(nil).Routes() {
-		add(rt.Method, issuesapi.RoutePrefix+rt.Path, rt.Mutating)
+	for _, rt := range issues.NewIssuesAPI(nil).Routes() {
+		add(rt.Method, issues.RoutePrefix+rt.Path, rt.Mutating)
 	}
 	// mesh 视图（P2 收尾下放到 pkg/server/meshapi）：两条均为只读。
-	for _, rt := range meshapi.New(meshapi.Deps{}).Routes() {
-		add(rt.Method, meshapi.RoutePrefix+rt.Path, rt.Mutating)
+	for _, rt := range meshview.New(meshview.Deps{}).Routes() {
+		add(rt.Method, meshview.RoutePrefix+rt.Path, rt.Mutating)
 	}
 	for _, rt := range syncRoutes() {
 		add(rt.Method, syncRoutePrefix+rt.Path, rt.Mutating)

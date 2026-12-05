@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
-	"github.com/cocomhub/sproxy/pkg/server/meshapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/server/meshview"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -199,7 +199,7 @@ type filesDeps struct {
 	bwBuckets sync.Map
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。
 	bwCoordOnce sync.Once
-	bwCoord     *opsapi.ByteFileCoordinator
+	bwCoord     *ops.ByteFileCoordinator
 	// uiPrefs 是用户维度页面配置存储（懒构造，见 uiprefs.go）。
 	uiPrefs     *uiPrefsStore
 	uiPrefsOnce sync.Once
@@ -332,7 +332,7 @@ type hubDeps struct {
 	hubPersist   *hub.Persister // hub 状态持久化器（配置 hub.persist_file 时注入；nil = 不持久化）
 	// meshRuntimeInfo 是跨节点面/角色的**运行态**提供者（装配层注入，见 mesh_status.go）。
 	// nil = 未注入（视图只反映配置态）。
-	meshRuntimeInfo func() meshapi.MeshRuntimeInfo
+	meshRuntimeInfo func() meshview.MeshRuntimeInfo
 	// writeGuard 是集群写面门（roadmap 12.1-2 只读副本接入；nil = 未装配写面全放行
 	// 零回归）。由 RegisterRoutesOpts.WriteGuard 注入（cmd/sproxy cluster.enabled 时）。
 	writeGuard *leader.WriteGuard
@@ -372,7 +372,7 @@ type aiDeps struct {
 	// aiPrivacy 是 AI 派生数据隐私（roadmap 11.9-⑧；cfg 装配，nil = 未启用零回归）。
 	aiPrivacy *AIPrivacy
 	// meshSvc 是 mesh 视图 HTTP 面（P2 收尾下放；装配后经 Routes() 注册）
-	meshSvc *meshapi.Service
+	meshSvc *meshview.Service
 	// aiEventConsumer 是 AI 事件流水线消费端（roadmap 12.2-4；cfg 装配，nil = 未启用零回归）。
 	aiEventConsumer *AIEventConsumer
 	// alertEngine 是阈值告警引擎（roadmap P1；cfg.Alerts.Enabled 时由 RegisterRoutes
@@ -395,14 +395,14 @@ type opsDeps struct {
 	verifyBusy atomic.Bool
 	// verifyHook 是测试注入的巡检执行钩子（生产恒 nil；并发用例阻塞制造重入窗口）。
 	verifyHook func()
-	// opsapi.UsageStore 是计量报告 per-owner 周期用量聚合存储（roadmap 11.10-⑩ 片 2；
+	// ops.UsageStore 是计量报告 per-owner 周期用量聚合存储（roadmap 11.10-⑩ 片 2；
 	// usage.enabled=true 时由 setupUsageReport 装配，nil = 未启用零回归——
 	// /api/usage/report 400、/metrics 仅 owner 计数不落盘）。
-	usageStore *opsapi.UsageStore
+	usageStore *ops.UsageStore
 	// issuesAPI 是「待处理事项」HTTP 面（用户裁定 2026-11-10）：列表/详情/人工解决/手动扫描。
 	// 由 RegisterRoutes 创建（center 先为空），装配根在卷装配完成后经 SetIssueCenter 注入。
-	issuesAPI *issuesapi.API
+	issuesAPI *issues.API
 	// issueCenter 是**同一**事项中枢实例（SetIssueCenter 注入）；供后台任务（如元数据审计）
 	// 登记事项 —— 与 HTTP 面共用，避免第二份状态。nil = 未装配（静默跳过）。
-	issueCenter *issuesapi.Center
+	issueCenter *issues.Center
 }

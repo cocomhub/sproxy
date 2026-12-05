@@ -14,7 +14,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -115,7 +115,7 @@ func (r remoteRuntime) IdentityPath() string { return XferIdentityPath(r.cfg) }
 func (r remoteRuntime) MuxOptions() []mux.Option { return MuxIdlePaddingOptions(r.cfg) }
 
 func (r remoteRuntime) CredentialSource() (remotefs.CredentialSource, error) {
-	creds, err := clusterapi.NewCredentialSet(r.cfg, r.log)
+	creds, err := clustercoord.NewCredentialSet(r.cfg, r.log)
 	if err != nil || creds == nil {
 		return nil, err
 	}
@@ -128,5 +128,5 @@ var (
 	_ remotefs.Audit            = remoteAudit{}
 	_ remotefs.Meta             = remoteMeta{}
 	_ remotefs.ListenerRuntime  = remoteRuntime{}
-	_ remotefs.CredentialSource = (*clusterapi.CredentialSet)(nil)
+	_ remotefs.CredentialSource = (*clustercoord.CredentialSet)(nil)
 )

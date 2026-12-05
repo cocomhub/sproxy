@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/mxschmitt/playwright-go"
 )
@@ -82,7 +82,7 @@ func TestIssuesTab_ScanRequest(t *testing.T) {
 	// 此前这里用 t.Skip 兜过（实测每跑必 SKIP）—— 即该用例长期是**空跑**。
 	baseURL, h, _, cleanup := testServerCfgWithHandlers(t, nil)
 	defer cleanup()
-	center := issuesapi.NewIssueCenter("") // 空路径 ⇒ 内存账本
+	center := issues.NewIssueCenter("") // 空路径 ⇒ 内存账本
 	h.SetIssueCenter(center, nil)
 	if center.Manager() == nil {
 		t.Fatalf("事项 Manager 未构造")

@@ -967,6 +967,29 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 | **Assembly** | 只做装配、路由注册与生命周期 | `pkg/server`（根包，精确匹配） | 全部 |
 | **Private** | 单个二进制私有 | `cmd/<bin>/internal/...` | 该二进制子树 |
 
+### `pkg/server/<domain>` 命名规范（R79 门禁）
+
+装配根瘦身会持续新增子包，**命名必须一次定准**，否则每次都要返工改名。实测踩过的坑：
+`clusterapi` 与 `pkg/volume/ext/cluster` 撞名、`meshapi` 与 `pkg/tunnel/mesh` 撞名、
+`issuesapi` 与既有 `pkg/server/issues` 语义重叠。
+
+**三条规则（`internal/archcheck/server_pkg_shape_test.go` 强制）**：
+
+| # | 规则 | 理由 |
+|---|---|---|
+| 1 | **包名全仓唯一** | Go 在同一文件引用两个同名包必须起别名，是长期摩擦源 |
+| 2 | **禁止 `api` 后缀** | HTTP 面是**域的一部分**（先例 `ai`/`share`/`verify`/`cloudtasks`），不是独立层；`xapi` 会诱使「领域包 + api 包」双份状态 |
+| 3 | **有既有领域包时必须并入** | `pkg/server/<x>` 已存在 ⇒ HTTP 面放同包，不得新建 `pkg/server/<x>api` |
+
+**撞名时的正确做法 = 职责后缀**（不是 `api`）：
+
+| 场景 | 命名 |
+|---|---|
+| 集群**协调**（凭证下发/索引同步） vs 集群**存储后端** | `clustercoord` vs `cluster` |
+| mesh **只读视图** vs 隧道 **多路复用** | `meshview` vs `mesh` |
+
+白名单 `pkgNameCollisionBaseline` 冻结两处**既有**冲突（`enclosure`、`s3`），棘轮只减不增。
+
 ### 装配根瘦身（分期进行中）
 
 `pkg/server` 根包是**装配层**，只应承担：Deps 聚合、路由注册、中间件、生命周期。

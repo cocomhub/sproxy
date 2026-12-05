@@ -12,9 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
-
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -69,7 +68,7 @@ func TestMissingChunkIssueKind_MatchesIssuesPackage(t *testing.T) {
 // 只测纯函数发现不了「忘记调用」的接线缺陷（变异：把循环改成空集合 ⇒ 纯函数用例仍绿）。
 func TestReportMissingChunkIssues_RegistersViaCenter(t *testing.T) {
 	t.Parallel()
-	center := issuesapi.NewIssueCenter("") // 内存 store（不落盘）
+	center := issues.NewIssueCenter("") // 内存 store（不落盘）
 	h := &Handlers{}
 	h.issueCenter = center
 

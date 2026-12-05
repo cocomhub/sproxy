@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 )
@@ -56,9 +56,9 @@ func newCredentialedReadHandler(t *testing.T, peerFP string) (http.Handler, *Con
 	credCfg := Default()
 	credCfg.Cluster.Credentials = []ClusterCredentialConfig{{Encoded: enc}}
 	credCfg.Cluster.CredentialSignKey = hex.EncodeToString(sk)
-	set, err := clusterapi.NewCredentialSet(credCfg, testLogger())
+	set, err := clustercoord.NewCredentialSet(credCfg, testLogger())
 	if err != nil {
-		return nil, nil, fmt.Errorf("clusterapi.NewCredentialSet: %w", err)
+		return nil, nil, fmt.Errorf("clustercoord.NewCredentialSet: %w", err)
 	}
 	// 装配 Handlers（main 卷入 volSet）。
 	h := newRemoteReadHandlers(t, cfg, &bytes.Buffer{})

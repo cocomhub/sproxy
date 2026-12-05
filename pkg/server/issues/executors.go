@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
-// issues_executors.go 把领域侧的**修复能力**组装成 `issues.RetryFunc`（待处理事项的自动重试执行器）。
+// issues_executors.go 把领域侧的**修复能力**组装成 `RetryFunc`（待处理事项的自动重试执行器）。
 //
 // 用户裁定 2026-11-10：「记录失败事件审计重试能力，后续定期重试处理，**最终必须成功**」。
 // 机制侧（`pkg/server/issues`）已具备「指数退避 + 有界 + 达上限转人工 + 无执行器转人工」；
@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -104,21 +103,21 @@ func (d ExecutorDeps) log() *slog.Logger {
 //
 // 未覆盖的类型**不注册**（`RunDue` 会把它们转 `needs_human` 并写明原因）——
 // 这比"注册一个什么都不做的执行器"诚实：后者会让人误以为在自动重试。
-func NewIssuesExecutors(d ExecutorDeps) map[issues.Kind]issues.RetryFunc {
-	return map[issues.Kind]issues.RetryFunc{
-		issues.KindDirMetaCleanupFailed: func(ctx context.Context, it issues.Item) error {
+func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
+	return map[Kind]RetryFunc{
+		KindDirMetaCleanupFailed: func(ctx context.Context, it Item) error {
 			return runDirMetaCleanup(ctx, d, it)
 		},
-		issues.KindBlobMD5Unconverged: func(ctx context.Context, it issues.Item) error {
+		KindBlobMD5Unconverged: func(ctx context.Context, it Item) error {
 			return runBlobMD5Reconcile(ctx, d, it)
 		},
-		issues.KindBlobPendingVerify: func(ctx context.Context, it issues.Item) error {
+		KindBlobPendingVerify: func(ctx context.Context, it Item) error {
 			return runPendingVerify(ctx, d, it)
 		},
-		issues.KindBlobCleanupFailed: func(ctx context.Context, it issues.Item) error {
+		KindBlobCleanupFailed: func(ctx context.Context, it Item) error {
 			return runBlobCleanup(ctx, d, it)
 		},
-		issues.KindCloudDownloadFailed: func(ctx context.Context, it issues.Item) error {
+		KindCloudDownloadFailed: func(ctx context.Context, it Item) error {
 			return runCloudDownloadRetry(ctx, d, it)
 		},
 	}
@@ -126,12 +125,12 @@ func NewIssuesExecutors(d ExecutorDeps) map[issues.Kind]issues.RetryFunc {
 
 // runBlobMD5Reconcile 执行一次「blob md5 未收敛」重试（连续上传 2 次 + 重新对账）。
 //
-// 登记约定（见 `issues.KindBlobMD5Unconverged`）：`Volume`=卷名、**`Path`=卷内 rel**（稳定，
+// 登记约定（见 `KindBlobMD5Unconverged`）：`Volume`=卷名、**`Path`=卷内 rel**（稳定，
 // 保证同文件重复上报合并为一条事项）。缺一即**返回错误转人工**（不静默成功，避免“看起来在重试”）。
 //
 // 保留的本地副本**不由事项携带**（Path 取稳定的 rel）；实现方按 (volume, rel) 自行反查
 // ——见 `cmd/sproxy/blob_reconcile_wiring.go`。
-func runBlobMD5Reconcile(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+func runBlobMD5Reconcile(ctx context.Context, d ExecutorDeps, it Item) error {
 	if it.Volume == "" {
 		return fmt.Errorf("事项缺少卷名，无法定位卷（需人工处理）")
 	}
@@ -148,7 +147,7 @@ func runBlobMD5Reconcile(ctx context.Context, d ExecutorDeps, it issues.Item) er
 //
 // 契约：`Volume`/`Path` 缺一即返回错误（转人工，不静默成功）；未注入能力同样返回错误。
 // 返回 nil ⇒ 已确认（事项 resolve）；返回错误 ⇒ 退避重试，达上限转人工。
-func runPendingVerify(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+func runPendingVerify(ctx context.Context, d ExecutorDeps, it Item) error {
 	if it.Volume == "" {
 		return fmt.Errorf("事项缺少卷名，无法定位卷（需人工处理）")
 	}
@@ -162,7 +161,7 @@ func runPendingVerify(ctx context.Context, d ExecutorDeps, it issues.Item) error
 }
 
 // runDirMetaCleanup 执行一次「清理非权威目录 meta」重试。
-func runDirMetaCleanup(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+func runDirMetaCleanup(ctx context.Context, d ExecutorDeps, it Item) error {
 	if it.Volume == "" {
 		return fmt.Errorf("事项缺少卷名，无法定位修复目标（需人工处理）")
 	}
@@ -217,7 +216,7 @@ func BlobCleanupDeleter(l VolumeLister) func(ctx context.Context, volume, path s
 // `deleteBlobOrReport` 写入）。缺一即返回错误转人工（不静默成功，避免"看起来在重试"）。
 //
 // 幂等：对象已不存在也算成功（`RunDue` markResolved）——这正是"孤儿已被别人清掉"的正常收敛。
-func runBlobCleanup(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+func runBlobCleanup(ctx context.Context, d ExecutorDeps, it Item) error {
 	if it.Volume == "" || it.Path == "" {
 		return fmt.Errorf("事项缺少卷名或 blob 路径，无法定位清理目标（需人工处理）")
 	}
@@ -236,7 +235,7 @@ func runBlobCleanup(ctx context.Context, d ExecutorDeps, it issues.Item) error {
 //
 // 契约：`Volume`/`Path` 缺一 ⇒ 返回错误转人工（无法唯一定位目标）；
 // 未注入能力 ⇒ 返回错误（不静默成功）。
-func runCloudDownloadRetry(ctx context.Context, d ExecutorDeps, it issues.Item) error {
+func runCloudDownloadRetry(ctx context.Context, d ExecutorDeps, it Item) error {
 	if it.Volume == "" || it.Path == "" {
 		return fmt.Errorf("事项缺少转存目标（卷或路径），无法自动重试（需人工处理）")
 	}

@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package clusterapi
+package clustercoord
 
 // cluster_credential.go 是集群出口凭证在目标节点侧的授权（2026-10-05 用户裁定）：
 // 持有节点签发自包含短效凭证（HMAC+时效+scope+范围），目标节点 remote_read 授权层
