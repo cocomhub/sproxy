@@ -186,14 +186,25 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 
 // s3ResolveBucket 把 key 首段解析为 bucket 卷名（相等卷已装配时映射该卷 relativ 路径并注入 ctx）。
 func (s *Service) s3ResolveBucket(r *http.Request, key string) (string, *http.Request) {
-	if vol, rest, ok := splitS3Bucket(key); ok && s.d.Volumes != nil {
-		if _, exist := s.d.Volumes.ByName(vol); exist {
-			key = rest
-			r = r.WithContext(s.d.WithAuditVolume(
-				WithBucket(r.Context(), vol), vol))
-		}
+	if s.d.Volumes == nil {
+		return key, r
 	}
-	return key, r
+	// 两种形态都识别命名桶（2026-12-04 审计）：
+	//   ① `/s3/<vol>/<key>`  → 桶 = vol，对象 key = rest；
+	//   ② `/s3/<vol>`（单段）→ **桶级请求**（HEAD/GET/PUT/DELETE bucket）。
+	// 此前只识别 ①，于是 `HEAD /s3/<已装配卷名>` 落到对象路径 ⇒ 404「文件不存在」，
+	// 客户端据此认为桶不存在；`GET /s3/<vol>` 也拿不到对象列表。
+	vol, rest, ok := splitS3Bucket(key)
+	if !ok {
+		vol, rest = strings.TrimSuffix(strings.TrimPrefix(key, "/"), "/"), ""
+	}
+	if vol == "" {
+		return key, r
+	}
+	if _, exist := s.d.Volumes.ByName(vol); !exist {
+		return key, r
+	}
+	return rest, r.WithContext(s.d.WithAuditVolume(WithBucket(r.Context(), vol), vol))
 }
 
 // s3DispatchMultipart 分发 S3 分块上传的四个阶段（init/part/complete/abort）与
@@ -238,18 +249,43 @@ func (s *Service) s3DispatchMultipart(w http.ResponseWriter, r *http.Request, ke
 
 // s3HandleEmptyKey 处理空 key 的桶级操作：HEAD = 桶存在性（200），GET = ListBuckets。
 func (s *Service) s3HandleEmptyKey(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodHead {
+	// 走到这里 key 必为空 ⇒ 只有两种可能：`/s3/`（默认桶）或 `/s3/<已装配卷名>`（命名桶，
+	// `s3ResolveBucket` 已把桶名注入 ctx 并把 key 清空）。因此**不需要**再判存在性——
+	// 不存在的桶名不会被解析成桶（它会作为默认桶里的对象键继续走对象路径，得到 404）。
+	//
+	// 语义按方法定（2026-12-04 审计）：此前 HEAD 恒 200、GET 恒 ListBuckets、其余 400
+	// 「key 不能为空」——Create/Delete Bucket 回 400 会让工具把「不支持」误读成「参数错误」。
+	bucket := bucketSegmentOf(r)
+	switch r.Method {
+	case http.MethodHead:
 		w.WriteHeader(http.StatusOK)
-		return
+	case http.MethodGet:
+		if bucket == "" {
+			s.s3ListBuckets(w, r) // `GET /s3/`：ListBuckets（卷即桶）
+			return
+		}
+		// `GET /s3/<bucket>`（无 list-type=2，即 ListObjects v1）：复用 v2 实现——两者的
+		// `<Contents>/<IsTruncated>` 同名，v1 客户端可解析（多出的 KeyCount 被忽略）。
+		s.s3ListObjectsV2(w, r)
+	case http.MethodPut, http.MethodDelete:
+		// CreateBucket / DeleteBucket：**显式 501**（不是 400 参数错误）。桶 = 已装配卷，
+		// 生命周期由卷管理负责（配置文件 / `sclient volume`），S3 面不提供。
+		http.Error(w, msgS3BucketLifecycleUnsupported, http.StatusNotImplemented)
+	default:
+		http.Error(w, "s3: 方法不支持", http.StatusMethodNotAllowed)
 	}
-	if r.Method == http.MethodGet {
-		// ListBuckets（roadmap 11.5-④）：GET /s3/（无 list-type）→
-		// ListAllMyBucketsResult XML，枚举请求者 ACL 可见的本地卷名
-		// （卷即桶，rclone/aws s3 ls 可发现）。不做 Create/DeleteBucket。
-		s.s3ListBuckets(w, r)
-		return
+}
+
+// bucketSegmentOf 返回请求路径的桶段（`/s3/<bucket>/...` 的首段；空 = 默认桶）。
+func bucketSegmentOf(r *http.Request) string {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/")
+	if rest == "" {
+		return ""
 	}
-	http.Error(w, "s3: key 不能为空", http.StatusBadRequest)
+	if before, _, ok := strings.Cut(rest, "/"); ok {
+		return before
+	}
+	return rest
 }
 
 // s3ServeObject 校验 SproxySig 后按方法分发对象级操作（HEAD/GET/PUT/DELETE）。

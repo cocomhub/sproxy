@@ -3184,8 +3184,13 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 - 认证：`Authorization: AWS4-HMAC-SHA256 …`，AccessKey = sproxy 凭据 AK → 凭据 Ring 查 SK
   → HMAC 重算签名恒定时间比对；缺失 `Authorization` → `401`；验签失败 → `403`
 - 支持的操作：
-  - `GET /s3/`：ListBuckets（`ListAllMyBucketsResult` XML，枚举请求者 ACL 可见本地卷）
-  - `HEAD /s3/`：桶存在性（`200`）
+  - `GET /s3/`：ListBuckets（`ListAllMyBucketsResult` XML，枚举请求者 ACL 可见本地卷）。
+    注意：`/s3/<已装配卷名>` 单段路径被识别为**桶级请求**（不是默认桶里的对象键）——
+    卷名优先于同名对象键（与多段路径的 `bucket/key` 语义一致）。
+  - `HEAD /s3/` / `HEAD /s3/<bucket>`：桶存在性（`200`）。
+  - `GET /s3/<bucket>`（无 `list-type`，即 ListObjects v1）：列该桶对象（复用 v2 渲染）。
+  - `PUT` / `DELETE /s3/<bucket>`：**`501`** —— 不支持 CreateBucket / DeleteBucket
+    （桶 = 已装配卷，生命周期由卷管理负责）。其它桶级方法 ⇒ `405`。
   - `GET /s3/?list-type=2[&prefix=][&delimiter=][&max-keys=][&continuation-token=][&start-after=]`：
     ListObjectsV2（`ListBucketResult` XML）。**键空间扁平且递归**（无 delimiter ⇒ 子目录对象也在结果里）；
     `delimiter=/` ⇒ 目录聚合为 `<CommonPrefixes>`；`max-keys` 默认/上限 1000；截断时

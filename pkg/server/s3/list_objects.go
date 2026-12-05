@@ -290,12 +290,6 @@ func (s *Service) s3ListAuth(w http.ResponseWriter, r *http.Request) (string, *h
 		}
 		return "", r, false
 	}
-	if s.d.Volumes != nil {
-		if vol := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/"); vol != "" {
-			if v, exist := s.d.Volumes.ByName(vol); exist && v.Authorize(ak) {
-				r = r.WithContext(s.d.WithAuditVolume(WithBucket(r.Context(), vol), vol))
-			}
-		}
-	}
+	// 桶 ctx 由 `s3ResolveBucket` 统一注入（同一实现，不再在此重复解析）。
 	return ak, r, true
 }

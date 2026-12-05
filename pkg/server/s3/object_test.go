@@ -60,8 +60,10 @@ func TestHandler_EmptyKeyRouting(t *testing.T) {
 	if body := rec.Body.String(); !strings.Contains(body, "<ListAllMyBucketsResult>") {
 		t.Fatalf("GET /s3/ 应为 ListBuckets XML: %q", body)
 	}
-	if rec := f.do(http.MethodPost, "/s3/", nil, true); rec.Code != http.StatusBadRequest {
-		t.Fatalf("POST /s3/ = %d, want 400", rec.Code)
+	// 不支持的桶级方法（POST 等）⇒ 405 MethodNotAllowed（此前统一 400「key 不能为空」，
+	// 把「不支持」误读成「参数错误」）。
+	if rec := f.do(http.MethodPost, "/s3/", nil, true); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /s3/ = %d, want 405", rec.Code)
 	}
 	if rec := f.do(http.MethodGet, "/s3/", nil, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("无签名 GET /s3/ = %d, want 401", rec.Code)
@@ -691,3 +693,81 @@ type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 func (brokenReader) Close() error             { return nil }
+
+// TestBucketSemantics_HeadGetPutDelete 桶级语义必须说真话（2026-12-04 审计）：
+//
+//   - 不存在的桶 HEAD 此前恒 200 ⇒ 客户端以为桶可用；现 ⇒ 404；
+//   - `GET /s3/<bucket>`（无 list-type）此前**回 ListBuckets**（语义错位），现列该桶对象；
+//   - Create/Delete Bucket 此前 400「key 不能为空」（像参数错误），现 **501 NotImplemented**。
+func TestBucketSemantics_HeadGetPutDelete(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+
+	if rec := f.do(http.MethodHead, "/s3/", nil, false); rec.Code != http.StatusOK {
+		t.Fatalf("HEAD /s3/（默认桶）应 200, got %d", rec.Code)
+	}
+	rec := f.do(http.MethodHead, "/s3/no-such-bucket", nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的桶 HEAD 应 404, got %d", rec.Code)
+	}
+
+	rec = f.do(http.MethodGet, "/s3/no-such-bucket", nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的桶 GET 应 404（不得回 ListBuckets）, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 默认桶的 GET（无 list-type）必须是**对象列表**，不是 ListBuckets。
+	f.writeUserFile("bucket-list.txt", []byte("x"))
+	body := f.do(http.MethodGet, "/s3/", nil, true).Body.String()
+	if !strings.Contains(body, "<ListAllMyBucketsResult") {
+		t.Fatalf("GET /s3/ 应为 ListBuckets: %q", body)
+	}
+
+	// 单段路径且**不是**已装配卷名 ⇒ 仍是「默认桶里的对象键」（本网关的桶可省略语义），
+	// 所以 PUT/DELETE 是对象操作；CreateBucket/DeleteBucket 只对**已装配卷**（= 桶）生效。
+	// 那段分支由 TestBucketSemantics_RegisteredVolume 覆盖。
+}
+
+// TestBucketSemantics_RegisteredVolume 对**已装配卷**（= 真桶）的桶级操作：
+// HEAD 200、GET 列对象（不是 ListBuckets）、PUT/DELETE ⇒ 501 NotImplemented。
+func TestBucketSemantics_RegisteredVolume(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	volDir := t.TempDir()
+	volRoot, err := storage.OpenRoot(volDir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = volRoot.Close() })
+	set := registry.NewSet(
+		[]volume.Volume{{Name: "main", RootDir: volDir}},
+		map[string]*storage.Root{"main": volRoot},
+		nil, map[string]*quota.Pool{"main": quota.NewPool(0)}, "main",
+	)
+	t.Cleanup(func() { _ = set.Close() })
+	f.svc.d.Volumes = set
+	// 用生产同款租户解析写一个对象（桶内键 = in-bucket.txt）。
+	tnt := set.Tenant("main", testS3Owner, f.svc.d.Logger)
+	if tnt == nil || tnt.Root() == nil {
+		t.Fatal("卷租户不可用")
+	}
+	if werr := RootWriteFile(tnt.Root(), "user/in-bucket.txt", []byte("x")); werr != nil {
+		t.Fatalf("写桶内对象: %v", werr)
+	}
+
+	if rec := f.do(http.MethodHead, "/s3/main", nil, true); rec.Code != http.StatusOK {
+		t.Fatalf("已装配卷 HEAD 应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := f.do(http.MethodGet, "/s3/main", nil, true).Body.String()
+	if strings.Contains(body, "ListAllMyBucketsResult") {
+		t.Fatalf("GET 桶不得回 ListBuckets: %q", body)
+	}
+	if !strings.Contains(body, "<ListBucketResult") || !strings.Contains(body, "<Key>in-bucket.txt</Key>") {
+		t.Fatalf("GET 桶应列出该桶对象: %q", body)
+	}
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		if rec := f.do(method, "/s3/main", nil, true); rec.Code != http.StatusNotImplemented {
+			t.Fatalf("%s 桶应 501 NotImplemented, got %d: %s", method, rec.Code, rec.Body.String())
+		}
+	}
+}
