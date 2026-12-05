@@ -168,3 +168,31 @@ func extractXMLTag(t *testing.T, body, tag string) string {
 	}
 	return before0
 }
+
+// TestListObjectsV2_EncodingTypeURL `encoding-type=url` 时必须 URL 编码键/前缀。
+//
+// 缺陷：忽略该参数会把键**原样**返回，而 aws-cli 等客户端默认带该参数并会做一次 URL 解码
+// ⇒ 键里本来就有 `%20` 的对象会被解码成空格，**键被篡改**（后续 GET 404）。
+func TestListObjectsV2_EncodingTypeURL(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	f.writeUserFile("a%20b.txt", []byte("x"))
+	f.writeUserFile("dir c/plain.txt", []byte("y"))
+
+	body := f.do(http.MethodGet, "/s3/?list-type=2&encoding-type=url&delimiter=/", nil, true).Body.String()
+	if !strings.Contains(body, "<EncodingType>url</EncodingType>") {
+		t.Fatalf("应回显 EncodingType: %q", body)
+	}
+	// 键 `a%20b.txt` ⇒ 百分号本身编码成 %2520；前缀 `dir c/` ⇒ `dir%20c/`（S3 保留 `/`，空格用 %20）。
+	if !strings.Contains(body, "<Key>a%2520b.txt</Key>") {
+		t.Fatalf("键应按 URL 编码: %q", body)
+	}
+	if !strings.Contains(body, "<Prefix>dir%20c/</Prefix>") {
+		t.Fatalf("公共前缀应按 URL 编码: %q", body)
+	}
+	// 不带该参数 ⇒ 原样返回（零回归）。
+	body = f.do(http.MethodGet, "/s3/?list-type=2&delimiter=/", nil, true).Body.String()
+	if !strings.Contains(body, "<Key>a%20b.txt</Key>") || strings.Contains(body, "EncodingType") {
+		t.Fatalf("无 encoding-type 时应原样返回且不回显: %q", body)
+	}
+}

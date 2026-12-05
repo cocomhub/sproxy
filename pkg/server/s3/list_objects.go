@@ -49,16 +49,20 @@ type listObjectsQuery struct {
 	Token      string // continuation-token（上一页最后一个键）
 	StartAfter string
 	BucketName string
+	// EncodingType = "url" 时，响应里的键/前缀必须 URL 编码（否则客户端二次解码会破坏含
+	// `%`/特殊字符的键：我们返回原始 `%20`，客户端解码成空格 ⇒ 键被篡改）。
+	EncodingType string
 }
 
 // parseListObjectsQuery 解析并归一 query 参数（非法 max-keys 回落默认值，与 AWS 一致）。
 func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery {
 	q := listObjectsQuery{
-		Prefix:     r.URL.Query().Get("prefix"),
-		Delimiter:  r.URL.Query().Get("delimiter"),
-		Token:      r.URL.Query().Get("continuation-token"),
-		StartAfter: r.URL.Query().Get("start-after"),
-		BucketName: bucketName,
+		Prefix:       r.URL.Query().Get("prefix"),
+		Delimiter:    r.URL.Query().Get("delimiter"),
+		Token:        r.URL.Query().Get("continuation-token"),
+		StartAfter:   r.URL.Query().Get("start-after"),
+		BucketName:   bucketName,
+		EncodingType: r.URL.Query().Get("encoding-type"),
 	}
 	q.MaxKeys = s3ListDefaultMaxKeys
 	if raw := r.URL.Query().Get("max-keys"); raw != "" {
@@ -231,6 +235,47 @@ func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
 	s.writeListObjectsResult(w, q, page)
 }
 
+// keyEncoder 返回键渲染函数：`encoding-type=url` ⇒ S3 口径的 URL 编码（RFC 3986：保留
+// 未保留字符 + `/`，空格编码为 `%20`），再 XML 转义；其它情况只做 XML 转义（原样）。
+//
+// 为什么不用 `url.QueryEscape`：它把空格编码成 `+`、把 `/` 编码成 `%2F`——与 S3 不一致
+// （客户端按 S3 口径解码，`+` 会变成字面加号、`%2F` 变成斜杠但语义已漂移）。
+func keyEncoder(encodingType string) func(string) string {
+	if encodingType != "url" {
+		return XMLEscapeText
+	}
+	return func(s string) string { return XMLEscapeText(s3URLEncodeKey(s)) }
+}
+
+// s3URLEncodeKey 按 S3 的 encoding-type=url 口径编码：未保留字符与 `/` 原样，其余百分号编码。
+func s3URLEncodeKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isUnreservedURLByte(c) || c == '/' {
+			b.WriteByte(c)
+			continue
+		}
+		const hexDigits = "0123456789ABCDEF"
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0f])
+	}
+	return b.String()
+}
+
+// isUnreservedURLByte 判断 RFC 3986 的未保留字符（A-Z a-z 0-9 - . _ ~）。
+func isUnreservedURLByte(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	case c == '-', c == '.', c == '_', c == '~':
+		return true
+	}
+	return false
+}
+
 // bucketNameOf 返回请求的桶名（路径首段；空 = 默认桶）。
 func bucketNameOf(r *http.Request) string {
 	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/")
@@ -245,12 +290,16 @@ func bucketNameOf(r *http.Request) string {
 
 // writeListObjectsResult 渲染 `<ListBucketResult>`（含 IsTruncated/NextContinuationToken/KeyCount）。
 func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQuery, page listObjectsPage) {
+	enc := keyEncoder(q.EncodingType)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
 	fmt.Fprintf(&b, `<Name>%s</Name><Prefix>%s</Prefix><KeyCount>%d</KeyCount><MaxKeys>%d</MaxKeys>`,
-		XMLEscapeText(q.BucketName), XMLEscapeText(q.Prefix), len(page.Contents)+len(page.Prefixes), q.MaxKeys)
+		XMLEscapeText(q.BucketName), enc(q.Prefix), len(page.Contents)+len(page.Prefixes), q.MaxKeys)
+	if q.EncodingType != "" {
+		fmt.Fprintf(&b, `<EncodingType>%s</EncodingType>`, XMLEscapeText(q.EncodingType))
+	}
 	if q.Delimiter != "" {
-		fmt.Fprintf(&b, `<Delimiter>%s</Delimiter>`, XMLEscapeText(q.Delimiter))
+		fmt.Fprintf(&b, `<Delimiter>%s</Delimiter>`, enc(q.Delimiter))
 	}
 	if q.Token != "" {
 		fmt.Fprintf(&b, `<ContinuationToken>%s</ContinuationToken>`, XMLEscapeText(q.Token))
@@ -263,10 +312,10 @@ func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQue
 	}
 	for _, e := range page.Contents {
 		fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>`,
-			XMLEscapeText(e.Key), e.Size, e.Modified.UTC().Format("2006-01-02T15:04:05.000Z"))
+			enc(e.Key), e.Size, e.Modified.UTC().Format("2006-01-02T15:04:05.000Z"))
 	}
 	for _, p := range page.Prefixes {
-		fmt.Fprintf(&b, `<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>`, XMLEscapeText(p))
+		fmt.Fprintf(&b, `<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>`, enc(p))
 	}
 	b.WriteString(`</ListBucketResult>`)
 	w.Header().Set(headerContentType, "application/xml")
