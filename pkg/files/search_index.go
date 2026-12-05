@@ -364,7 +364,10 @@ func (ix *searchIndex) deleteAllSnapshots() {
 		return
 	}
 	for _, e := range ents {
-		if e.IsDir() {
+		// **只对真正的租户根**动作（与 storage.ListOwners 同一判据）：卷根下同层还有
+		// `meta`/`user`/`cloud` 等保留功能桶，对它们 `TenantFor` 会 fail-closed 并刷
+		// `创建租户失败 owner=meta` 的误导 WARN（2026-12-05 真机定位）。
+		if e.IsDir() && storage.IsTenantDirName(e.Name()) {
 			ix.deleteTenantSnapshots(e.Name())
 		}
 	}

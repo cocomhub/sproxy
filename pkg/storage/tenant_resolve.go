@@ -179,32 +179,29 @@ func ListOwners(parent *Root) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || !IsTenantDirName(e.Name()) {
 			continue
 		}
-		name := e.Name()
-		if !ValidSegmentName(name) {
-			continue
-		}
-		// 跳过遗留服务端内部目录（.__ 魔法目录 / __ 遗留前缀等）——它们不是租户根。
-		if strings.HasPrefix(name, ".__") || strings.HasPrefix(name, "__") {
-			continue
-		}
-		// 跳过点号开头的隐藏目录（`.hidden` 之类，同属内部/系统目录，不是租户根）。
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		// **跳过保留功能桶**（`meta` / `anonymous` / `user` / …）——它们与租户目录同层，
-		// 但 `NewTenant` 明确禁止同名的租户 ⇒ 若当租户返回，消费方（sync/cloud 启动恢复）
-		// 逐个 OpenTenant 会失败并刷 WARN（2026-12-04 真机：3 条/启动，owner=meta）。
-		// 判据复用 `IsReservedBucketName`（与 `NewTenant` 同一事实源，避免两处名单漂移）。
-		if IsReservedBucketName(name) {
-			continue
-		}
-		out = append(out, name)
+		out = append(out, e.Name())
 	}
 	sort.Strings(out)
 	return out
+}
+
+// IsTenantDirName 报告目录名是否可视为**租户根**（与卷根同层的 owner 目录）。
+//
+// 单一事实源：`ListOwners`（启动恢复扫描）与「按卷根枚举 owner 快照」（searchIndex
+// 索引清理）必须用同一判据，否则会出现「一处跳过、另一处仍当租户」——实测症状是
+// `POST /api/volumes/refresh` 对保留功能桶调用 `TenantFor`，得到
+// `创建租户失败（fail-closed） owner=meta` 的误导 WARN（2026-12-05 真机）。
+func IsTenantDirName(name string) bool {
+	if !ValidSegmentName(name) {
+		return false
+	}
+	if strings.HasPrefix(name, ".__") || strings.HasPrefix(name, "__") || strings.HasPrefix(name, ".") {
+		return false
+	}
+	return !IsReservedBucketName(name)
 }
 
 // ---- 租户缓存 ----
