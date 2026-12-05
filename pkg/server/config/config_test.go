@@ -102,6 +102,22 @@ func TestConfig_Defaults_HubMaxConnections(t *testing.T) {
 	}
 }
 
+func TestConfig_Defaults_HubMaxStreams(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	cfg.SetDefaults()
+	if cfg.Hub.MaxStreams != 256 {
+		t.Fatalf("Hub.MaxStreams default want 256, got %d", cfg.Hub.MaxStreams)
+	}
+	// 显式配置非零值应保留
+	cfg2 := Default()
+	cfg2.Hub.MaxStreams = 32
+	cfg2.SetDefaults()
+	if cfg2.Hub.MaxStreams != 32 {
+		t.Fatalf("Hub.MaxStreams want preserved 32, got %d", cfg2.Hub.MaxStreams)
+	}
+}
+
 func TestConfig_Validate_HubEnabledNoTokenRequired(t *testing.T) {
 	t.Parallel()
 	// hub.enabled=true 不再要求任何 hub 级 token（准入改由顶层 access_keys 提供，

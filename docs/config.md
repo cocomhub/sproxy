@@ -664,6 +664,7 @@ mesh / relay / p2p 的中继与传输配置：
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `hub.max_connections` | int | `0`（= 256） | Hub 同时处理的中继节点连接数上限 |
+| `hub.max_streams` | int | `0`（= 256） | 每条 xfer 隧道连接的并发流上限（达上限暂停 Accept 背压；防单连接无限开流） |
 | `hub.dht_seeds` | []string | (空) | DHT 引导种子地址（仅 `dht: kad` 时消费；空 = 不引导） |
 | `hub.xfer_identity_file` | string | (空) | 服务端 xfer listener 的 Ed25519 身份文件（握手指纹 pinning）。空 = `<os.UserConfigDir()>/sproxy/server-identity.json`（**绝不放 storage_root**） |
 | `hub.federation.peers` | []object | (空) | 联邦对端 hub 列表（出站拉取）；空 = 本 hub 仅作被拉取方 |

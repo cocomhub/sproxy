@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -357,5 +358,36 @@ func TestApplyWSPath(t *testing.T) {
 				t.Fatalf("applyWSPath(%q, %q) = %q, want %q", c.hub, c.wsPath, got, c.want)
 			}
 		})
+	}
+}
+
+func TestRelayServeOpts_MaxStreams(t *testing.T) {
+	t.Parallel()
+	opts, err := relayServeOpts(hub.DefaultVirtualSubnet, netip.Addr{}, nil, nil, "", nil, 7)
+	if err != nil {
+		t.Fatalf("relayServeOpts: %v", err)
+	}
+	if len(opts) != 1 || opts[0].MaxConcurrentStreams != 7 {
+		t.Fatalf("MaxConcurrentStreams want 7, got %+v", opts)
+	}
+	// 0 = 交回 Serve 的默认 256（不在这里硬编码第二份默认值）
+	opts0, err := relayServeOpts(hub.DefaultVirtualSubnet, netip.Addr{}, nil, nil, "", nil, 0)
+	if err != nil {
+		t.Fatalf("relayServeOpts(0): %v", err)
+	}
+	if len(opts0) != 1 || opts0[0].MaxConcurrentStreams != 0 {
+		t.Fatalf("MaxConcurrentStreams want 0 (Serve default), got %+v", opts0)
+	}
+}
+
+func TestRelayStartCmd_MaxStreamsFlag(t *testing.T) {
+	t.Parallel()
+	cmd := NewCmdRelayStart(clientfactory.NewMock(nil, nil), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	f := cmd.Flags().Lookup("max-streams")
+	if f == nil {
+		t.Fatal("relay start 缺少 --max-streams")
+	}
+	if f.DefValue != "0" {
+		t.Fatalf("--max-streams 默认值 = %q, want \"0\"（0 = Serve 默认 256）", f.DefValue)
 	}
 }

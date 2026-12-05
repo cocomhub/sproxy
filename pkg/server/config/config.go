@@ -388,8 +388,11 @@ type HubConfig struct {
 	// （节点注册/信令收件箱在重启间保留）；为空则持久化关闭（现有行为）。
 	PersistFile string `yaml:"persist_file" mapstructure:"persist_file"`
 	// MaxConnections 是 Hub 同时处理的中继节点连接数上限（I30），0 或不填使用默认 256。
-	MaxConnections int              `yaml:"max_connections" mapstructure:"max_connections"`
-	Transports     TransportConfigs `yaml:"transports" mapstructure:"transports"`
+	MaxConnections int `yaml:"max_connections" mapstructure:"max_connections"`
+	// MaxStreams 是每条 xfer 隧道连接同时处理的流上限（0 或不填使用默认 256）。
+	// 达上限暂停 Accept（背压）；每流 = goroutine + 窗口缓冲，防单连接无限开流。
+	MaxStreams int              `yaml:"max_streams" mapstructure:"max_streams"`
+	Transports TransportConfigs `yaml:"transports" mapstructure:"transports"`
 	// VirtualSubnet 是虚拟 IP 分配的 IPv4 子网（CIDR）。默认 CGNAT 100.64.0.0/10
 	// （RFC 6598，Tailscale 同款）；空值由 SetDefaults 填默认。Validate 限定 IPv4。
 	// 子网首地址（.1）保留为网关/默认，实际分配从 .2 起。

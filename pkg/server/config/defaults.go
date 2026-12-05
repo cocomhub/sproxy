@@ -423,6 +423,9 @@ func (c *Config) applyDefaultHub() {
 	if c.Hub.MaxConnections <= 0 {
 		c.Hub.MaxConnections = 256
 	}
+	if c.Hub.MaxStreams <= 0 {
+		c.Hub.MaxStreams = 256
+	}
 	if c.Hub.VirtualSubnet == "" {
 		c.Hub.VirtualSubnet = hub.DefaultVirtualSubnet
 	}
