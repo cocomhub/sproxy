@@ -133,6 +133,28 @@
   }
 
   /**
+   * scrollListIntoView 把列表滚回可见区域顶部。
+   *
+   * 为什么需要（2026-12-05）：列表切到**另一页**（或换了筛选/排序）时内容整体替换，但滚动位置
+   * 不变 —— 用户看到的还是"底部那几行"，以为按钮没生效。「加载更多」是**追加**，则不应滚动
+   * （保留阅读位置），所以调用方要区分这两类操作。
+   *
+   * 用 `scrollIntoView({block:'start'})` 而不是直接改 `.content.scrollTop`：列表可能在任意
+   * 滚动容器里（控制台分区 / 抽屉），由浏览器找最近的可滚动祖先最稳。
+   *
+   * @param {HTMLElement|null} node 列表容器或表格
+   */
+  function scrollListIntoView(node) {
+    if (!node || !node.scrollIntoView) { return; }
+    try {
+      node.scrollIntoView({ block: 'start' });
+    } catch (err) {
+      // 老浏览器/测试替身不支持 options 形式：退化为无参调用。
+      node.scrollIntoView();
+    }
+  }
+
+  /**
    * emptyFilterHint 按「当前是否有搜索/筛选」给出空态文案（纯函数，便于单测）。
    *
    * 为什么（2026-12-05）：列表的空态默认写「暂无 X / 提交链接后在此查看」—— 但**筛选后无结果**
@@ -156,5 +178,5 @@
   }
 
   return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
-    emptyFilterHint: emptyFilterHint };
+    emptyFilterHint: emptyFilterHint, scrollListIntoView: scrollListIntoView };
 });

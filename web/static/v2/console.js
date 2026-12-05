@@ -89,7 +89,7 @@
     var st = el('v2-cs-tasks-status'); if (st) { st.value = tasks.status; }
     var sz = el('v2-cs-tasks-size'); if (sz) { sz.value = tasks.size; }
     var szSel = el('v2-cs-tasks-size');
-    if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
+    if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
     var so = el('v2-cs-tasks-sort'); if (so) { so.value = tasks.sort; }
     var od = el('v2-cs-tasks-order'); if (od) { od.value = tasks.order; }
   }
@@ -467,6 +467,14 @@
     return list;
   }
 
+  /** resetTaskScroll 翻页/筛选/排序后把任务表滚回顶部（内容整体被替换，停在底部会让人以为没生效）。 */
+  function resetTaskScroll() {
+    var tbody = el('v2-cs-tasks');
+    var table = tbody ? tbody.closest('table') : null;
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (table && d && d.scrollListIntoView) { d.scrollListIntoView(table); }
+  }
+
   function visibleTasks() {
     var list = filteredTasks();
     var start = (tasks.page - 1) * tasks.pageSize;
@@ -492,7 +500,7 @@
       b.textContent = label + ' ' + n;
       b.addEventListener('click', function () {
         tasks.vol = value; tasks.page = 1;
-        renderTaskGroups(); renderTaskRows(); syncTaskHash();
+        renderTaskGroups(); renderTaskRows(); syncTaskHash(); resetTaskScroll();
       });
       box.appendChild(b);
     };
@@ -1215,7 +1223,7 @@
       });
     }
     var ts = el('v2-cs-tasks-status');
-    if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
+    if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
     var szSel = el('v2-cs-tasks-size');
     if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
     var so = el('v2-cs-tasks-sort');
@@ -1223,9 +1231,9 @@
     var od = el('v2-cs-tasks-order');
     if (od) { od.addEventListener('change', function () { tasks.order = od.value; renderTaskRows(); syncTaskHash(); }); }
     var prev = el('v2-cs-tasks-prev');
-    if (prev) { prev.addEventListener('click', function () { tasks.page = Math.max(1, tasks.page - 1); renderTaskRows(); syncTaskHash(); }); }
+    if (prev) { prev.addEventListener('click', function () { tasks.page = Math.max(1, tasks.page - 1); renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
     var next = el('v2-cs-tasks-next');
-    if (next) { next.addEventListener('click', function () { tasks.page += 1; renderTaskRows(); syncTaskHash(); }); }
+    if (next) { next.addEventListener('click', function () { tasks.page += 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
     var bRetry = el('v2-cs-tasks-retry'); if (bRetry) { bRetry.addEventListener('click', function () { batchTasks('retry'); }); }
     var bCancel = el('v2-cs-tasks-cancel'); if (bCancel) { bCancel.addEventListener('click', function () { batchTasks('cancel'); }); }
     var bExport = el('v2-cs-tasks-export'); if (bExport) { bExport.addEventListener('click', exportTasks); }
