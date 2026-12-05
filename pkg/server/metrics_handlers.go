@@ -226,8 +226,23 @@ func (h *Handlers) renderXferMetrics(b *strings.Builder) {
 	metrics.WriteMetric(b, "sproxy_xfer_quic_bytes_recv_total", "counter", "QUIC xfer payload bytes received", qm.BytesRecv)
 }
 
-// renderMuxMetrics 输出 mux 级指标（从 RouteTable 实时聚合；无 RouteTable ⇒ 整组不输出）。
+// renderMuxRejectMetrics 输出进程级拒流计数（total / acceptCh 满 / maxStreams）。
+// 单独 helper 便于单测精确断言字节输出，不依赖 RouteTable 装配。
+func renderMuxRejectMetrics(b *strings.Builder, total, acceptChFull, maxStreams int64) {
+	metrics.WriteMetric(b, "sproxy_mux_streams_rejected_total", "counter",
+		"Mux streams rejected in this process (acceptCh full + max streams + peer reject)", total)
+	metrics.WriteMetric(b, "sproxy_mux_streams_rejected_accept_ch_total", "counter",
+		"Mux streams rejected because acceptCh was full", acceptChFull)
+	metrics.WriteMetric(b, "sproxy_mux_streams_rejected_max_streams_total", "counter",
+		"Mux streams rejected because maxStreams was reached", maxStreams)
+}
+
+// renderMuxMetrics 输出 mux 级指标（从 RouteTable 实时聚合；无 RouteTable ⇒ 聚合组不输出）。
+// 拒流计数是**进程级**（含不在 RouteTable 的 xfer listener mux），故无条件输出。
 func (h *Handlers) renderMuxMetrics(b *strings.Builder) {
+	total, accChFull, maxStreams := mux.ProcessStreamRejections()
+	renderMuxRejectMetrics(b, total, accChFull, maxStreams)
+
 	// Mux 级指标（从 RouteTable 实时聚合）
 	if mm := h.aggregateMuxMetrics(); mm != nil {
 		metrics.WriteMetric(b, "sproxy_mux_streams_opened", "counter", "Mux streams opened", mm.Streams.Opened.Load())

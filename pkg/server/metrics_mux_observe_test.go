@@ -101,14 +101,31 @@ func TestMetricsHandler_ReadLoopObservability(t *testing.T) {
 	}
 }
 
-// TestMetricsHandler_NoMuxMetricsSection：无 mux 实例时不得渲染该段（保持既有行为）。
+// TestMetricsHandler_NoMuxMetricsSection：无 mux 实例时不得渲染 **per-mux 聚合**段；
+// 进程级拒流计数（覆盖不在 RouteTable 的 xfer listener mux）仍须输出。
 func TestMetricsHandler_NoMuxMetricsSection(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{metrics: metrics.NewMetrics(), logger: testutil.DiscardLogger()}
 	w := httptest.NewRecorder()
 	h.MetricsHandler(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if strings.Contains(w.Body.String(), "sproxy_mux_") {
-		t.Error("无 mux 实例时不应渲染 mux 指标段")
+	body := w.Body.String()
+	for _, banned := range []string{
+		"sproxy_mux_streams_active",
+		"sproxy_mux_frames_sent",
+		"sproxy_mux_retransmits",
+	} {
+		if strings.Contains(body, banned) {
+			t.Errorf("无 mux 实例时不应渲染 per-mux 聚合指标 %q", banned)
+		}
+	}
+	for _, want := range []string{
+		"sproxy_mux_streams_rejected_total",
+		"sproxy_mux_streams_rejected_accept_ch_total",
+		"sproxy_mux_streams_rejected_max_streams_total",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("无 mux 实例时进程级拒流指标 %q 仍应输出（xfer listener 场景）", want)
+		}
 	}
 }
 

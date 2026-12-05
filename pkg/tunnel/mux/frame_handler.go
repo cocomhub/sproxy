@@ -87,6 +87,7 @@ func handleOpenFrame(m *Mux, sid StreamID, payload []byte) {
 		m.rejectStream(sid, false)
 		m.metrics.StreamsRejected.Add(1)
 		m.metrics.StreamsRejectedMaxStr.Add(1)
+		recordStreamRejectedProcess(rejectReasonMaxStreams)
 		return
 	}
 	s := newStream(sid, m)
@@ -101,6 +102,7 @@ func handleOpenFrame(m *Mux, sid StreamID, payload []byte) {
 		m.rejectStream(sid, true)
 		m.metrics.StreamsRejected.Add(1)
 		m.metrics.StreamsRejectedAccCh.Add(1)
+		recordStreamRejectedProcess(rejectReasonAcceptChFull)
 		m.mu.Lock()
 		delete(m.streams, sid)
 		s.reject()
@@ -122,6 +124,7 @@ func handleRejectFrame(m *Mux, sid StreamID, payload []byte) {
 		s.reject()
 	}
 	m.metrics.StreamsRejected.Add(1)
+	recordStreamRejectedProcess(rejectReasonPeer)
 }
 
 // handleCloseFrame 处理 Close 帧：移除流并关闭通道。
