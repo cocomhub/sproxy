@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
@@ -134,7 +136,7 @@ func (w *cacheWiring) probeAvailable(ctx context.Context, root string) (int64, e
 	}
 	// 复用服务端既有的平台探测（Unix Statfs / Windows GetDiskFreeSpaceEx）：
 	// 同一实现避免两份平台分支漂移（R19 无关；这是本地磁盘调用，不是 HTTP）。
-	_, free, _, err := diskStats(ctx, root, w.log)
+	_, free, _, err := opsapi.DiskStats(ctx, root, w.log)
 	if err != nil {
 		return 0, err
 	}

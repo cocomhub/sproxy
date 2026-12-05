@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -786,7 +788,7 @@ func (h *Handlers) stagingQuotaTrackerFor(owner string) syncpkg.StagingQuotaTrac
 }
 
 // bwBucketFor 返回 owner 的带宽令牌桶（懒建缓存；限速关闭/无速率时 nil = 不限速）。
-// CoordBackend=file 时桶装配跨实例协调器（byteFileCoordinator，按 owner 共享字节配额）。
+// CoordBackend=file 时桶装配跨实例协调器（opsapi.ByteFileCoordinator，按 owner 共享字节配额）。
 func (h *Handlers) bwBucketFor(owner string, bps, burst int64) *files.TokenBucket {
 	if bps <= 0 {
 		return nil
@@ -807,14 +809,14 @@ func (h *Handlers) bwBucketFor(owner string, bps, burst int64) *files.TokenBucke
 
 // bwCoordinatorFor 构造带宽跨实例协调器（coord_backend=file）：按 owner 字节预算的
 // 文件原子计数后端。协调器单例缓存（bwCoordOnce）；未启用/后端 local → nil。
-func (h *Handlers) bwCoordinatorFor(cfg *Config) *byteFileCoordinator {
+func (h *Handlers) bwCoordinatorFor(cfg *Config) *opsapi.ByteFileCoordinator {
 	h.bwCoordOnce.Do(func() {
 		dir := cfg.StorageRoot
 		if dir == "" {
 			h.bwCoord = nil
 			return
 		}
-		h.bwCoord = newByteFileCoordinator(cfg.RateLimit.Bandwidth.PerOwnerBPS, time.Second, dir, h.logger)
+		h.bwCoord = opsapi.NewByteFileCoordinator(cfg.RateLimit.Bandwidth.PerOwnerBPS, time.Second, dir, h.logger)
 	})
 	return h.bwCoord
 }

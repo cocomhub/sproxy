@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
@@ -120,8 +122,8 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 磁盘统计（默认卷根——分叉配置下 stats 反映默认卷所在磁盘，而非 cfg.StorageRoot）
-	// h.log()：直接构造的 Handlers（测试）logger 可能为 nil，归一后再传给 diskStats。
-	total, free, used, err := diskStats(r.Context(), resolveDefaultVolumeRoot(cfg), h.log())
+	// h.log()：直接构造的 Handlers（测试）logger 可能为 nil，归一后再传给 opsapi.DiskStats。
+	total, free, used, err := opsapi.DiskStats(r.Context(), resolveDefaultVolumeRoot(cfg), h.log())
 	if err != nil {
 		h.log().WarnContext(r.Context(), "stats: 获取磁盘统计失败", "error", err)
 		applyStatsPartial(&resp, 0, err)

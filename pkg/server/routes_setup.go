@@ -488,7 +488,7 @@ func (h *Handlers) registerPeriodicTasks(cfg *Config, log *slog.Logger) {
 		mustRegister(h.verifyPeriodicTask(cfg))
 	}
 	h.scheduler.Start()
-	// 计量报告装配（roadmap 11.10-⑩ 片 2）：usage.enabled=true 时懒建 usageStore + 周期
+	// 计量报告装配（roadmap 11.10-⑩ 片 2）：usage.enabled=true 时懒建 opsapi.UsageStore + 周期
 	// 落盘（scheduler 已 Start，故在此注册后需 Start 一次——见 setupUsageReport 内注释）。
 	h.setupUsageReport(cfg, log)
 	if h.scheduler != nil {

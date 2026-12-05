@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 )
 
@@ -46,9 +48,9 @@ func usageReportGet(t *testing.T, url, query, ak, sk string) (int, []byte) {
 
 // usageReportBody 是报告响应体（from/to/reports）。
 type usageReportBody struct {
-	From    string         `json:"from"`
-	To      string         `json:"to"`
-	Reports []usageSummary `json:"reports"`
+	From    string                `json:"from"`
+	To      string                `json:"to"`
+	Reports []opsapi.UsageSummary `json:"reports"`
 }
 
 func decodeUsageReport(t *testing.T, body []byte) usageReportBody {
@@ -243,7 +245,7 @@ func TestUsageReport_EmptyReports(t *testing.T) {
 	}
 }
 
-// TestUsageReport_UploadFeedsUsageStore 真实上传 → usageStore 有数据 + /metrics 暴露 owner 序列。
+// TestUsageReport_UploadFeedsUsageStore 真实上传 → opsapi.UsageStore 有数据 + /metrics 暴露 owner 序列。
 func TestUsageReport_UploadFeedsUsageStore(t *testing.T) {
 	t.Parallel()
 	url := newUsageReportServer(t)
@@ -257,7 +259,7 @@ func TestUsageReport_UploadFeedsUsageStore(t *testing.T) {
 	}
 	rep := decodeUsageReport(t, body)
 	if len(rep.Reports) != 1 || rep.Reports[0].Kinds["upload_bytes"] != int64(len("rbac upload body")) {
-		t.Fatalf("上传应入 usageStore: %+v", rep)
+		t.Fatalf("上传应入 opsapi.UsageStore: %+v", rep)
 	}
 
 	// Prometheus 面（/metrics 匿名可读）同步暴露 owner 序列。
