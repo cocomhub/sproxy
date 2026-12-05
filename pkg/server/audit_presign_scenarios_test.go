@@ -43,8 +43,8 @@ func TestAuditScenario_Presign(t *testing.T) {
 	h := &Handlers{}
 	attachTestAudit(t, h)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign", h.backendPresignHandler)
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign", h.ensureBackendsService().PresignHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 
 	post := func(target string) int {
 		rec := httptest.NewRecorder()

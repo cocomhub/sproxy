@@ -34,7 +34,7 @@ func TestBackendsAPI(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/backends", h.backendsHandler)
+	mux.HandleFunc("GET /api/backends", h.ensureBackendsService().BackendsHandler)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/backends", nil)
 	rec := httptest.NewRecorder()
@@ -98,7 +98,7 @@ func TestBackendsAPI_SchemaDriven(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/backends", h.backendsHandler)
+	mux.HandleFunc("GET /api/backends", h.ensureBackendsService().BackendsHandler)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/backends", nil)
 	rec := httptest.NewRecorder()
@@ -155,7 +155,7 @@ func TestBackendsAPI_NoVolSet(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{} // volSet nil
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/backends", h.backendsHandler)
+	mux.HandleFunc("GET /api/backends", h.ensureBackendsService().BackendsHandler)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/backends", nil)
 	rec := httptest.NewRecorder()
