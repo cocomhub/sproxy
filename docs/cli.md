@@ -1205,7 +1205,15 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4
 
 # 2) 写（必须给备份目录；服务端先备份再写，备份失败即中止）
 sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   --backup-dir ~/sproxy-local/repair-backup --dry-run=false
+
+# 3) 本地没有原件、只有 https 直链时（服务端须配 repair_source_allow_hosts；只拉缺失块区间）
+sclient volume repair-chunks baidu:jav/a/x.mp4 --source-url https://example.com/x.mp4         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 ```
+
+**何时用哪条**：`blob_chunk_missing` 事项（`sclient issues`）的 detail 会给出同样指引——
+有本地原件用 `--source`（零网络，优先），只有直链用 `--source-url`。远端源的安全默认：
+仅 https、主机必须在 `repair_source_allow_hosts` 白名单（**默认空 = 禁用**）、必须支持 Range
+（非 `206` 一律拒绝，**绝不整文件下载**）、`Content-Range` 总长度必须与 meta 一致。
 
 **安全约束**：
 - 修复前**先备份**该文件的 `meta.blob.bak`（加密 meta 原样）+ `manifest.json`（CID/salt/分块计划/容器清单）
