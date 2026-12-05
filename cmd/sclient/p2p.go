@@ -258,14 +258,15 @@ func newCmdP2PListen(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc Co
 			// 无任何配置时 opts 为空 → Serve 回落默认 DialAllowed（仅公网），向后兼容。
 			// 虚拟 IP 子网：--virtual-subnet 覆盖默认 CGNAT（S-1 审查修复，匹配自定义 hub 子网）。
 			vipSubnet := parseVIPSubnetFlag(cmd, ios, cfgSvc)
-			serveOpts := buildP2PServeOpts(services, dialAllowCIDRs, netip.Addr{}, vipSubnet, ios)
+			maxStreams, _ := cmd.Flags().GetInt("max-streams")
+			serveOpts := buildP2PServeOpts(services, dialAllowCIDRs, netip.Addr{}, vipSubnet, ios, maxStreams)
 
 			// 选信令器：--manual 用文件或 stdin/stdout 交换（单次连接，不循环）；
 			// 否则经 hub 信令桥（B17 自动注册，exact node 供 --peer 寻址）。
 			sig, reg, serveOpts, err := p2pListenSignaler(ctx, cmd, &f, factory, cfgSvc, p2pListenParams{
 				manual: manual, offerFile: offerFile, answerFile: answerFile,
 				services: services, dialAllowCIDRs: dialAllowCIDRs, vipSubnet: vipSubnet,
-				initialOpts: serveOpts, serveLogger: serveLogger, ios: ios,
+				maxStreams: maxStreams, initialOpts: serveOpts, serveLogger: serveLogger, ios: ios,
 			})
 			if err != nil {
 				return err
@@ -287,7 +288,8 @@ func newCmdP2PListen(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc Co
 				ctx: ctx, cmd: cmd, f: &f, factory: factory, cfgSvc: cfgSvc,
 				manual: manual, sig: sig, reg: reg,
 				services: services, dialAllowCIDRs: dialAllowCIDRs, vipSubnet: vipSubnet,
-				serveOpts: serveOpts, httpClient: httpClient, logger: serveLogger, ios: ios,
+				maxStreams: maxStreams,
+				serveOpts:  serveOpts, httpClient: httpClient, logger: serveLogger, ios: ios,
 			}
 			return loop.run()
 		},
@@ -299,6 +301,7 @@ func newCmdP2PListen(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc Co
 		"出口拨号白名单：宣告的服务地址（格式 name:addr，可重复；仅取 addr 精确放行，不注册到 hub）")
 	cmd.Flags().StringArray("dial-allow-cidr", nil,
 		"出口拨号白名单网段（如 192.168.0.0/16；配合放行内网服务，默认仅公网）")
+	cmd.Flags().Int("max-streams", 0, "每条 Serve mux 的并发流上限（0 = 默认 256；达上限暂停 Accept 背压）")
 	cmd.Flags().String(flagVirtualSubnet, hub.DefaultVirtualSubnet, "虚拟 IP 子网（CIDR，仅 IPv4；需与 hub.virtual_subnet 配置一致；默认 CGNAT 100.64.0.0/10）")
 	f.add(cmd)
 	return cmd
@@ -367,6 +370,7 @@ type p2pListenParams struct {
 	services       []string
 	dialAllowCIDRs []string
 	vipSubnet      netip.Prefix
+	maxStreams     int
 	initialOpts    []relay.ServeOptions
 	serveLogger    *slog.Logger
 	ios            cli.IOStreams
@@ -397,7 +401,7 @@ func p2pListenSignaler(ctx context.Context, cmd *cobra.Command, f *p2pFlags, fac
 		return nil, nil, nil, rerr
 	}
 	// 虚拟 IP NAT：selfVIP 由 REG_OK 下发（稳定常驻注册），更新出口拨号策略。
-	opts := buildP2PServeOpts(lp.services, lp.dialAllowCIDRs, reg.VirtualIP, lp.vipSubnet, lp.ios)
+	opts := buildP2PServeOpts(lp.services, lp.dialAllowCIDRs, reg.VirtualIP, lp.vipSubnet, lp.ios, lp.maxStreams)
 	return reg.Signaler, reg, opts, nil
 }
 
@@ -416,6 +420,7 @@ type p2pListenLoop struct {
 	services       []string
 	dialAllowCIDRs []string
 	vipSubnet      netip.Prefix
+	maxStreams     int
 	serveOpts      []relay.ServeOptions
 	httpClient     *http.Client
 	logger         *slog.Logger
@@ -470,7 +475,7 @@ func (l *p2pListenLoop) handleListenFailure(err error) (bool, error) {
 		_ = l.reg.Closer()
 		l.reg, l.sig = reg2, reg2.Signaler
 		// selfVIP 随重注册可能轮换，同步更新出口拨号策略。
-		l.serveOpts = buildP2PServeOpts(l.services, l.dialAllowCIDRs, l.reg.VirtualIP, l.vipSubnet, l.ios)
+		l.serveOpts = buildP2PServeOpts(l.services, l.dialAllowCIDRs, l.reg.VirtualIP, l.vipSubnet, l.ios, l.maxStreams)
 	} else {
 		l.ios.WriteWarnLine("p2p 重注册失败: %v", rerr2)
 	}
@@ -523,7 +528,7 @@ func (l *p2pListenLoop) serveConn(conn *webrtc.Conn) bool {
 //
 // 注意：--service 仅作拨号白名单，不宣告到 hub（p2p listen 不注册节点），
 // 语义与 relay start 的注册宣告解耦（I45 子决策）。
-func buildP2PServeOpts(services, dialAllowCIDRs []string, selfVIP netip.Addr, vipSubnet netip.Prefix, ios cli.IOStreams) []relay.ServeOptions {
+func buildP2PServeOpts(services, dialAllowCIDRs []string, selfVIP netip.Addr, vipSubnet netip.Prefix, ios cli.IOStreams, maxStreams int) []relay.ServeOptions {
 	var serviceAddrs []string
 	for _, svc := range services {
 		_, addr, ok := strings.Cut(svc, ":")
@@ -537,12 +542,14 @@ func buildP2PServeOpts(services, dialAllowCIDRs []string, selfVIP netip.Addr, vi
 		}
 		serviceAddrs = append(serviceAddrs, addr)
 	}
-	if len(serviceAddrs) == 0 && len(dialAllowCIDRs) == 0 && !selfVIP.IsValid() {
+	if len(serviceAddrs) == 0 && len(dialAllowCIDRs) == 0 && !selfVIP.IsValid() && maxStreams <= 0 {
 		return nil
 	}
-	return []relay.ServeOptions{
-		{DialPolicy: relay.NewVirtualIPDialPolicy(vipSubnet.Masked(), selfVIP, nil, dialAllowCIDRs, serviceAddrs)},
+	opts := relay.ServeOptions{MaxConcurrentStreams: maxStreams}
+	if len(serviceAddrs) > 0 || len(dialAllowCIDRs) > 0 || selfVIP.IsValid() {
+		opts.DialPolicy = relay.NewVirtualIPDialPolicy(vipSubnet.Masked(), selfVIP, nil, dialAllowCIDRs, serviceAddrs)
 	}
+	return []relay.ServeOptions{opts}
 }
 
 // parseVIPSubnetFlag 解析 --virtual-subnet（非法/非 IPv4 回落默认 CGNAT 并告警）。

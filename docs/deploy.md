@@ -137,9 +137,9 @@ ansible-playbook deploy/ansible/playbook.yml -i inventory
 | 中继叶子 | `relay.Serve`（`pkg/tunnel/relay`） | 256 流 / 节点 mux | `relay.ServeOptions.MaxConcurrentStreams` | 同上；hub 侧新开 relay 流可能 502 |
 
 > **可配置**：服务端 xfer 连接用 `hub.max_streams`（默认 256，0/缺省 = 256）；
-> 中继叶子用 `sclient relay start --max-streams`，mesh 常驻节点用
-> `sclient mesh node --max-streams`（均默认 0 = 256）。其它装配仍用默认值
-> （需要时传 `relay.ServeOptions.MaxConcurrentStreams`）。
+> 叶子侧 `sclient relay start` / `sclient mesh node` / `sclient p2p listen` 均支持
+> `--max-streams`（默认 0 = 256）。传统 `/tunnel` 的 `Handler` 等其它装配仍用默认值
+> （需要时传 `relay.ServeOptions.MaxConcurrentStreams` / `tunnel.WithMaxConcurrentStreams`）。
 
 ### 6.1 与其他上限的关系
 

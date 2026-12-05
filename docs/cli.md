@@ -769,6 +769,8 @@ webrtc 打洞直连在对称 NAT 下需要 TURN 中继。以下命令均支持�
   - `--virtual-subnet`：虚拟 IP 子网（需与 `hub.virtual_subnet` 一致，默认 CGNAT 100.64.0.0/10）；
     出口侧仅放行 `--service` 宣告端口或 `--vip-allow-port`（端口白名单红线）。
 - `sclient p2p connect --peer <id> --tcp <addr>` — WebRTC 打洞直连对端
+- `sclient p2p listen` — 接受 WebRTC 直连；`--max-streams N` 限制每条 Serve mux 的并发流
+  （0 = 默认 256；达上限暂停 Accept 背压）。
 - `sclient socks -l :port --exit <node>` — SOCKS 代理出口
 - `sclient udp map -l :udp --exit <node> --remote <host:port>` — UDP 端口映射
 - `sclient mesh node ...` — 常驻 mesh 节点（自动对等发现 + 本地网关）
