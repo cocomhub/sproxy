@@ -79,6 +79,9 @@ type NodeConfig struct {
 	// VIPAllowPorts 是虚拟 IP 开放的额外端口白名单（--vip-allow-port，可多次）。
 	// 缺省 = --service 宣告端口自动开放；此处可额外开放未宣告的本机服务端口。
 	VIPAllowPorts []int
+	// MaxStreams 是每条 Serve mux（中继 + 直连）的并发流上限（0 = relay.Serve 默认 256）。
+	// 达上限暂停 Accept（背压），防单连接无限开流。
+	MaxStreams int
 	// LocalAddr 是 HTTP 中继转发目标（空回落 http://127.0.0.1:8080）。
 	LocalAddr string
 	// Insecure 注册 WS + 信令 HTTP 跳过证书校验（自签 wss hub）。
@@ -371,10 +374,10 @@ func newRunNodeServeOptions(cfg NodeConfig, reg *TempRegistration, logger *slog.
 	}
 	vipPolicy := relay.NewVirtualIPDialPolicy(subnet, reg.VirtualIP, cfg.VIPAllowPorts, cfg.DialAllowCIDRs, cfg.ServiceAddrs)
 	relayOpts = []relay.ServeOptions{
-		{DialPolicy: vipPolicy, DialResultFrames: true, E2EServe: E2EServeClosure(cfg.Identity, cfg.AllowedPeerFingerprints)},
+		{DialPolicy: vipPolicy, DialResultFrames: true, E2EServe: E2EServeClosure(cfg.Identity, cfg.AllowedPeerFingerprints), MaxConcurrentStreams: cfg.MaxStreams},
 	}
 	directOpts = []relay.ServeOptions{
-		{DialPolicy: vipPolicy, DialResultFrames: true, E2EServe: E2EServeClosure(cfg.Identity, cfg.AllowedPeerFingerprints)},
+		{DialPolicy: vipPolicy, DialResultFrames: true, E2EServe: E2EServeClosure(cfg.Identity, cfg.AllowedPeerFingerprints), MaxConcurrentStreams: cfg.MaxStreams},
 	}
 	return relayOpts, directOpts
 }
