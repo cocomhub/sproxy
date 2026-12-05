@@ -84,3 +84,38 @@ func TestRefreshVolumeAndWait_ContextCanceled(t *testing.T) {
 		t.Fatal("ctx 超时必须返回错误")
 	}
 }
+
+// TestRefreshVolumeAndWait_ReportsPhases 回调收到阶段变化（scanning → swapping → 完成）。
+func TestRefreshVolumeAndWait_ReportsPhases(t *testing.T) {
+	t.Parallel()
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/volumes/refresh" {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
+		n++
+		phase, running := "scanning", true
+		switch n {
+		case 2:
+			phase, running = "swapping", true
+		case 3:
+			phase, running = "", false
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true, "volume": "ext", "running": running, "phase": phase,
+			"message": "ok", "status_code": 200,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	c := NewFileClient(srv.URL)
+	var got []string
+	if err := c.RefreshVolumeAndWaitWithProgress(context.Background(), "ext", time.Millisecond,
+		func(st RefreshVolumeStatus) { got = append(got, st.Phase) }); err != nil {
+		t.Fatalf("应成功：%v", err)
+	}
+	if len(got) != 3 || got[0] != "scanning" || got[1] != "swapping" || got[2] != "" {
+		t.Fatalf("回调相位序列错误：%v", got)
+	}
+}

@@ -296,6 +296,8 @@ type RefreshVolumeStatus struct {
 	Error      string `json:"error"`
 	StartedAt  string `json:"started_at"`
 	EndedAt    string `json:"ended_at"`
+	// Phase 是后端可选上报的重建阶段（`scanning` / `swapping`；空 = 未实现该能力）。
+	Phase string `json:"phase"`
 }
 
 // RefreshVolumeAndWait 以**异步 + 轮询**方式刷新卷索引（大卷 > 5 分钟也不会被客户端误判失败）。
@@ -308,6 +310,15 @@ type RefreshVolumeStatus struct {
 //   - 服务端最终状态码 >= 400 或带 error ⇒ 返回错误（不谎报成功）；
 //   - 老服务端不支持 async ⇒ 仍返回 200 + 同步结果，本方法直接成功返回。
 func (c *FileClient) RefreshVolumeAndWait(ctx context.Context, volName string, poll time.Duration) error {
+	return c.RefreshVolumeAndWaitWithProgress(ctx, volName, poll, nil)
+}
+
+// RefreshVolumeAndWaitWithProgress 同 RefreshVolumeAndWait，但每次状态轮询后回调 onStatus
+// （可为 nil）。用途：CLI 展示 `phase`（scanning/swapping）——把「慢」与「卡住」分开。
+//
+// 回调在**调用方 goroutine** 内执行，不得阻塞（CLI 只做一次相位变化打印）。
+func (c *FileClient) RefreshVolumeAndWaitWithProgress(ctx context.Context, volName string, poll time.Duration,
+	onStatus func(RefreshVolumeStatus)) error {
 	if poll <= 0 {
 		poll = 2 * time.Second
 	}
@@ -328,6 +339,9 @@ func (c *FileClient) RefreshVolumeAndWait(ctx context.Context, volName string, p
 		st, err := c.refreshStatusOnce(ctx, volName)
 		if err != nil {
 			return err
+		}
+		if onStatus != nil {
+			onStatus(st)
 		}
 		if !st.Running {
 			return refreshFinalError(st)
