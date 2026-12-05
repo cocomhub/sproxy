@@ -995,6 +995,28 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 
 白名单 `pkgNameCollisionBaseline` 冻结两处**既有**冲突（`enclosure`、`s3`），棘轮只减不增。
 
+### 运行时依赖治理（是否建中央 `runtime` 包）
+
+结论：**不建**。实测 116 个聚合字段里，被 ≥5 个文件使用的只有 15 个，且**其中 14 个的类型
+已定义在合适的层**（`volSet`→`pkg/volume/registry`、`credentialRing`→`pkg/accesskey`、
+`cloudMgr`→`pkg/cloud` …）。真正未解的是**共享容器的实例归属与生命周期**，不是类型放在哪。
+
+推荐形态（三层，各司其职）：
+
+| 层 | 职责 |
+|---|---|
+| 容器层 | 持有**有生命周期**的共享实例（卷集合 / 存储管理 / 凭据环 / 缓存池 / 作业注册表 / 调度器） |
+| 域层 | 每域私有 `Deps`（**函数类型**窄接口，3~10 项）+ 实现 + `Routes()` |
+| 装配层 | 构造容器 → 按序 Start/Close → 把容器**折叠成每域 Deps 的函数** |
+
+**反面**：`pkg/server/runtime` 中央结构体会成为 god object —— 把「装配根单点耦合」
+扩散成「每个域包 → runtime → 所有兄弟域包」的**全图耦合**，且 `cacheWiring`(有 Close)、
+`scheduler`(有 Start/Stop)、`cloudMgr`(有 Shutdown) 生命周期不同，塞在一起必然退化为
+「装配根仍要管」。
+
+详见 `docs/designs/2026-12-05-runtime-dependency-governance.md`（含三方案对比、判据表、
+P1–P4 路径、5 条反模式）。
+
 ### 装配根瘦身（分期进行中）
 
 `pkg/server` 根包是**装配层**，只应承担：Deps 聚合、路由注册、中间件、生命周期。
