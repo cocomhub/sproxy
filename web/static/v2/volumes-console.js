@@ -68,7 +68,11 @@
     return list.filter(function (v) { return v && v.name; }).map(function (v) {
       return {
         name: v.name, type: v.type || '', capacity: Number(v.capacity) || 0,
-        usage: Number(v.usage) || 0
+        usage: Number(v.usage) || 0,
+        // state/reason 是运行时装配状态（服务端 #1699 起提供）：**必须透传**，
+        // 否则「装配失败」的卷在列表里与正常卷无异（归一化丢字段是本仓的老坑）。
+        state: v.state || 'active',
+        reason: v.reason || ''
       };
     });
   }
@@ -139,7 +143,27 @@
       [v.name, v.type].forEach(function (text, i) {
         var td = document.createElement('td');
         td.textContent = text || '—';
-        if (i === 0) { td.className = 'mono'; }
+        if (i === 0) {
+          td.className = 'mono';
+          // 装配失败的卷（`state=disabled`）：徽标 + 建议放名称格；原文放 title。
+          // 只列记录会让用户以为卷可用（2026-12-05 生产实测：vault 与 baidu 争 mydisk:s）。
+          if (v.state === 'disabled') {
+            var pill = document.createElement('span');
+            pill.className = 'pill pill-warn';
+            pill.textContent = '不可用';
+            pill.style.marginLeft = '6px';
+            td.appendChild(pill);
+            var tip = (typeof volHints !== 'undefined' && volHints && typeof volHints.disabledVolumeTip === 'function')
+              ? volHints.disabledVolumeTip(v.reason) : '';
+            var note = document.createElement('div');
+            note.className = 'muted';
+            note.style.fontSize = '11px';
+            note.style.color = 'var(--warn, #d29922)';
+            note.textContent = tip || String(v.reason || '');
+            note.title = String(v.reason || '');
+            td.appendChild(note);
+          }
+        }
         tr.appendChild(td);
       });
       var cap = document.createElement('td'); cap.className = 'r num';
