@@ -205,10 +205,7 @@ func paginateWindow(items []listItem, q listObjectsQuery) (start, end int) {
 	if q.Token != "" {
 		start = sort.Search(len(items), func(i int) bool { return items[i].key > q.Token })
 	}
-	end = start + q.MaxKeys
-	if end > len(items) {
-		end = len(items)
-	}
+	end = min(start+q.MaxKeys, len(items))
 	return start, end
 }
 

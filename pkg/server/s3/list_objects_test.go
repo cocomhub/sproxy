@@ -157,14 +157,14 @@ func TestListObjectsV2_StartAfter(t *testing.T) {
 func extractXMLTag(t *testing.T, body, tag string) string {
 	t.Helper()
 	open, close := "<"+tag+">", "</"+tag+">"
-	i := strings.Index(body, open)
-	if i < 0 {
+	_, after, ok := strings.Cut(body, open)
+	if !ok {
 		return ""
 	}
-	rest := body[i+len(open):]
-	j := strings.Index(rest, close)
-	if j < 0 {
+	rest := after
+	before0, _, ok0 := strings.Cut(rest, close)
+	if !ok0 {
 		return ""
 	}
-	return rest[:j]
+	return before0
 }
