@@ -41,8 +41,14 @@
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech, boxId) {
-    var id = boxId || 'v2-vl-state';
-    if (window.v2banner) { window.v2banner.show(el(id), text, { kind: kind, tech: tech }); return; }
+    // 第 4 参既可是 boxId（string，历史用法），也可是 opts（object，如 `{retry}`）。
+    var boxArg = boxId;
+    var opts = (boxArg && typeof boxArg === 'object') ? boxArg : {};
+    var id = (typeof boxArg === 'string' && boxArg) ? boxArg : 'v2-vl-state';
+    if (window.v2banner) {
+      window.v2banner.show(el(id), text, { kind: kind, tech: tech, retry: opts.retry });
+      return;
+    }
     var box = el(id);
     if (!box) { return; }
     box.hidden = !text;
@@ -215,7 +221,8 @@
         render([]);
         // 失败 ≠ 没有卷：隐藏空态（否则用户会以为卷都没了）。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-vl-empty').unknown(); }
-        banner(errText(e, '卷列表读取'), 'warn', errTech(e));
+        // 带「重试」：网络抖动后不必切走再切回。
+        banner(errText(e, '卷列表读取'), 'warn', errTech(e), { retry: function () { return load(); } });
       });
   }
 

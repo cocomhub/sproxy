@@ -46,6 +46,26 @@
     box.hidden = false;
     box.className = 'banner' + (o.kind === 'warn' ? ' banner-warn' : '');
     box.textContent = text;
+    // 可选「重试」动作：读取失败后用户只能切走再切回（或找页内刷新按钮）才能重试。
+    // 注意仍用 textContent 写入文案（防 XSS），按钮是 createElement 构造的。
+    var doc = box.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && typeof o.retry === 'function') {
+      box.textContent = '';
+      var span = doc.createElement('span');
+      span.textContent = text;
+      box.appendChild(span);
+      var retry = doc.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-ghost btn-sm';
+      retry.style.marginLeft = '8px';
+      retry.textContent = '重试';
+      retry.addEventListener('click', function () {
+        box.hidden = true;
+        box.textContent = '';
+        o.retry();
+      });
+      box.appendChild(retry);
+    }
     if (o.tech) { box.title = o.tech; }
     else if (box.removeAttribute) { box.removeAttribute('title'); }
     // 横幅是**动态写入**的（保存失败 / 读取失败），必须让读屏能播报：

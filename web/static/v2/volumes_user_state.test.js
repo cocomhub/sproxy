@@ -48,3 +48,10 @@ test('disabled 卷的「详情」按钮必须禁用（否则点击必然 404）'
   const delIdx = src.indexOf('function () { deleteUserVolume(');
   assert.ok(delIdx > 0, '删除入口必须存在');
 });
+
+test('卷列表读取失败必须提供「重试」（网络抖动后不必切页）', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'volumes-console.js'), 'utf8');
+  assert.match(src, /retry: function \(\) \{ return load\(\); \}/, '失败横幅必须带重试回调');
+  // banner 包装必须把 opts.retry 透传给 v2banner（否则按钮不会出现）。
+  assert.match(src, /retry: opts\.retry/, 'banner 包装必须透传 retry');
+});
