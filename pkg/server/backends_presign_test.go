@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/backends"
+
 	"github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -38,7 +40,7 @@ func TestBackendsPresign(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign", h.backendPresignHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign", h.ensureBackendsService().PresignHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/"+presignTestType+"/presign?path=dir/a.txt&method=PUT", nil)
 	rec := httptest.NewRecorder()
@@ -77,7 +79,7 @@ func TestPresignOwnerKey(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := presignOwnerKey(c.owner, c.in)
+			got, err := backends.PresignOwnerKey(normalizeOwner, c.owner, c.in)
 			if c.wantErr {
 				if err == nil {
 					t.Fatalf("应拒绝 %q，得到 %q", c.in, got)
@@ -85,7 +87,7 @@ func TestPresignOwnerKey(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("presignOwnerKey(%q, %q) = %v", c.owner, c.in, err)
+				t.Fatalf("backends.PresignOwnerKey(normalizeOwner, %q, %q) = %v", c.owner, c.in, err)
 			}
 			if got != c.want {
 				t.Fatalf("got %q want %q", got, c.want)
@@ -99,7 +101,7 @@ func TestBackendsPresign_NotFound(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign", h.backendPresignHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign", h.ensureBackendsService().PresignHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/no-such-type/presign?path=a.txt&method=PUT", nil)
 	rec := httptest.NewRecorder()
@@ -120,7 +122,7 @@ func TestBackendsPresign_Unsupported(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign", h.backendPresignHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign", h.ensureBackendsService().PresignHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/"+plainTestType+"/presign?path=a.txt&method=PUT", nil)
 	rec := httptest.NewRecorder()

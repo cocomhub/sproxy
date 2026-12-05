@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package backends
 
 // backends_api.go 实现 backend 列表 API（V4）：GET /api/backends 返回已注册卷后端类型 +
 // per-type schema（registry.BackendSchemas()），供 Web UI「我的用户卷」创建表单 type 下拉
@@ -10,11 +10,14 @@ package server
 
 import (
 	"context"
+
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/cocomhub/sproxy/internal/httpjson"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 
@@ -58,43 +61,40 @@ func (w *presignStatusWriter) Write(b []byte) (int, error) {
 //
 // 设计 §9.1 要求 denied/error 也留痕：presign 是「用服务端凭据换直传 URL」的高危面，
 // 403（ACL/占用/封印）与 400（参数篡改）恰恰是**攻击信号**，此刻无审计 ⇒ 事后不可追。
-func (h *Handlers) auditPresignFailed(r *http.Request, action, typ string, status int) {
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: action, ObjectType: "backend", Object: typ, Result: AuditResultError,
-		Detail: fmt.Sprintf("失败（HTTP %d）", status),
-	})
+func (s *Service) auditPresignFailed(r *http.Request, action, typ string, status int) {
+	s.audit(r.Context(), action, "backend", typ, "error", fmt.Sprintf("失败（HTTP %d）", status))
 }
 
 type backendsListResponse struct {
 	Backends []registry.BackendSchemaInfo `json:"backends"`
 }
 
-// backendsHandler 处理 GET /api/backends。返回 registry 已注册后端类型的
+// BackendsHandler 处理 GET /api/backends。返回 registry 已注册后端类型的
 // type→(category, fields) schema 列表（动态）。Label 留空缺省（前端按 type 显示）；
 // 未实现 SchemaProvider 的类型 fields 为空数组。不依赖 volSet（注册表是包级状态，
 // 与卷集合装配无关）——未装配卷集合也返回已注册类型。
-func (h *Handlers) backendsHandler(w http.ResponseWriter, r *http.Request) {
-	sendJSONResponse(w, backendsListResponse{Backends: registry.BackendSchemas()}, http.StatusOK)
+func (s *Service) BackendsHandler(w http.ResponseWriter, r *http.Request) {
+	httpjson.Send(w, http.StatusOK, backendsListResponse{Backends: registry.BackendSchemas()})
 }
 
-// backendPresignHandler 处理 POST /api/backends/{type}/presign?path=&method=&expires=：
+// PresignHandler 处理 POST /api/backends/{type}/presign?path=&method=&expires=：
 // 按 type 从注册表构造临时后端 → 断言 Presigner → 返回签名 URL（签名 v4 直传）。
 // 未注册 type → 404；后端不支持 Presign → 405；缺 path / method 非法 → 400。
-func (h *Handlers) backendPresignHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) PresignHandler(w http.ResponseWriter, r *http.Request) {
 	sw := &presignStatusWriter{ResponseWriter: w}
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			h.auditPresignFailed(r, "backend_presign", r.PathValue("type"), sw.status)
+			s.auditPresignFailed(r, "backend_presign", r.PathValue("type"), sw.status)
 		}
 	}()
-	h.backendPresignCore(sw, r)
+	s.backendPresignCore(sw, r)
 }
 
 // backendPresignCore 是 presign 的实际逻辑（失败审计由包装层按最终状态码统一补）。
-func (h *Handlers) backendPresignCore(w http.ResponseWriter, r *http.Request) {
+func (s *Service) backendPresignCore(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	owner := normalizeOwner(ownerFromRequest(r))
-	path, perr := h.presignPathFor(r)
+	owner := s.d.NormalizeOwner(s.d.Owner(r))
+	path, perr := s.presignPathFor(r)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusForbidden)
 		return
@@ -108,14 +108,14 @@ func (h *Handlers) backendPresignCore(w http.ResponseWriter, r *http.Request) {
 	// ⇒ 占用判定只能在签发期做（complete 的登记拦截虽有纵深，但那时「只读」目录里已经躺了一个
 	// 未登记、不计配额的游离对象）。GET 不拦——占用目录是只读而非不可读。
 	if method == http.MethodPut {
-		if gerr := h.presignPutGuards(typ, owner, path); gerr != nil {
+		if gerr := s.presignPutGuards(typ, owner, path); gerr != nil {
 			http.Error(w, gerr.Error(), http.StatusForbidden)
 			return
 		}
 	}
-	be, err := h.presignBackendFor(r.Context(), typ, owner)
+	be, err := s.presignBackendFor(r.Context(), typ, owner)
 	if err != nil {
-		h.presignBackendError(w, typ, err)
+		s.presignBackendError(w, typ, err)
 		return
 	}
 	defer be.Close()
@@ -133,24 +133,21 @@ func (h *Handlers) backendPresignCore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "预签名失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "backend_presign", ObjectType: "backend", Object: typ, Result: AuditResultSuccess,
-		Detail: "presign 直传 URL 已签发",
-	})
-	sendJSONResponse(w, map[string]string{"url": u}, http.StatusOK)
+	s.audit(r.Context(), "backend_presign", "backend", typ, "success", "presign 直传 URL 已签发")
+	httpjson.Send(w, http.StatusOK, map[string]string{"url": u})
 }
 
 // presignBackendFor 解析预签名目标后端：**优先取已配置的该类型卷**（携带凭证 Extra）
 // ——直接用 `volume.Volume{Type: typ}` 构造对 s3/baidupcs 等一切需配置的后端必失败
 // （真实类型被错报 404「未注册」，生产上直传端点实际不可用）。无配置卷时回落按 type
 // 构造（纯内存/测试后端可用）。
-func (h *Handlers) presignBackendFor(ctx context.Context, typ, owner string) (registry.ExternalBackend, error) {
+func (s *Service) presignBackendFor(ctx context.Context, typ, owner string) (registry.ExternalBackend, error) {
 	// **用户可创建类型**守卫（M1b）：`local` 已注册为普通后端，但预签名面只服务
 	// 用户可创建的外部/封装类型 ✓（否则 `typ=local` 会从 404 变为可构造 ⇒ 行为变更 ✗）。
 	if !registry.IsUserCreatableBackendType(typ) {
 		return nil, errPresignTypeUnregistered
 	}
-	if v, ok, err := h.presignVolumeFor(typ, owner); err != nil {
+	if v, ok, err := s.presignVolumeFor(typ, owner); err != nil {
 		return nil, err
 	} else if ok {
 		return registry.NewBackend(ctx, v)
@@ -161,12 +158,12 @@ func (h *Handlers) presignBackendFor(ctx context.Context, typ, owner string) (re
 // presignVolumeFor 解析该类型下**已配置且授权给 owner** 的卷（预签名与登记的记账/ACL 依据）。
 // 返回 (卷, true, nil) = 命中；该类型无已配置卷 = (零值, false, nil)；有卷但 ACL 拒绝 =
 // (零值, false, errPresignForbidden)。
-func (h *Handlers) presignVolumeFor(typ, owner string) (volume.Volume, bool, error) {
-	if h.volSet == nil {
+func (s *Service) presignVolumeFor(typ, owner string) (volume.Volume, bool, error) {
+	if s.d.VolSet() == nil {
 		return volume.Volume{}, false, nil
 	}
 	matched := false
-	for _, v := range h.volSet.All() {
+	for _, v := range s.d.VolSet().All() {
 		if v.Type != typ {
 			continue
 		}
@@ -189,7 +186,7 @@ var errPresignTypeUnregistered = errors.New("后端类型未注册")
 var errPresignForbidden = errors.New("后端类型对当前用户不可用（卷 ACL 拒绝）")
 
 // presignBackendError 分档映射：未注册 → 404；ACL 拒绝 → 403；其余构造失败 → 500。
-func (h *Handlers) presignBackendError(w http.ResponseWriter, typ string, err error) {
+func (s *Service) presignBackendError(w http.ResponseWriter, typ string, err error) {
 	switch {
 	case errors.Is(err, errPresignTypeUnregistered):
 		http.Error(w, "后端类型未注册: "+typ, http.StatusNotFound)
@@ -200,23 +197,23 @@ func (h *Handlers) presignBackendError(w http.ResponseWriter, typ string, err er
 	}
 }
 
-// backendPresignCompleteHandler 处理 POST /api/backends/{type}/presign/complete?path=：
+// PresignCompleteHandler 处理 POST /api/backends/{type}/presign/complete?path=：
 // 客户端直传完成后登记——服务端确认对象已存在（sync.FS.Stat）。
 // 未注册 type → 404；对象不存在 → 404（fail-closed）。
-func (h *Handlers) backendPresignCompleteHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) PresignCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	sw := &presignStatusWriter{ResponseWriter: w}
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			h.auditPresignFailed(r, "backend_presign_complete", r.PathValue("type"), sw.status)
+			s.auditPresignFailed(r, "backend_presign_complete", r.PathValue("type"), sw.status)
 		}
 	}()
-	h.backendPresignCompleteCore(sw, r)
+	s.backendPresignCompleteCore(sw, r)
 }
 
 // backendPresignCompleteCore 是 complete 的实际逻辑（失败审计由包装层统一补）。
-func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Request) {
+func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	path, perr := h.presignPathFor(r)
+	path, perr := s.presignPathFor(r)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusForbidden)
 		return
@@ -229,7 +226,7 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 	// 2026-10-14 P0（评审 §158 记档）：直传对象必须**登记**——否则 presign 是容量/配额旁路
 	// （对象对 owner 配额与卷容量池完全不可见，且无 sidecar/台账）。客户端须声明 size 与
 	// sha256（服务端无法在直传后廉价读取对象内容）；缺任一/非法 ⇒ 400（不静默跳过登记）。
-	owner := normalizeOwner(ownerFromRequest(r))
+	owner := s.d.NormalizeOwner(s.d.Owner(r))
 	size, sizeErr := presignSizeParam(r)
 	sha := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
 	if sizeErr != nil || !files.IsSHA256Hex(sha) {
@@ -241,41 +238,38 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 		http.Error(w, "meta-extra 无效: "+merr.Error(), http.StatusBadRequest)
 		return
 	}
-	vol, matched, verr := h.presignVolumeFor(typ, owner)
+	vol, matched, verr := s.presignVolumeFor(typ, owner)
 	if verr != nil {
-		h.presignBackendError(w, typ, verr)
+		s.presignBackendError(w, typ, verr)
 		return
 	}
 	if matched {
-		// path 形态 = `<owner>/user/<rel>`（presignOwnerKey 保证桶为 user）⇒ RemotePath 取
+		// path 形态 = `<owner>/user/<rel>`（PresignOwnerKey 保证桶为 user）⇒ RemotePath 取
 		// **user 桶相对路径**（与 HTTP 上传/远程写面同一约定：Tenant.UserRel 会补 user/ 前缀）。
 		rel := presignRemoteRel(owner, path)
-		if _, rerr := h.fileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
+		if _, rerr := s.d.FileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
 			Owner: owner, RemotePath: rel, Volume: vol.Name, Size: size, SHA256: sha,
 			MTime: files.ParseUploadMTime(r.Header.Get(httpx.HeaderFileMTime)), MetaExtra: metaExtra,
 		}); rerr != nil {
 			// 登记失败（size 不符 409 / 配额 507 等）≠ 直传没发生：客户端已经**真实覆盖**了
 			// 对象存储里的内容 ⇒ 本地缓存同样是旧副本，必须一并失效，否则拒绝登记后仍读到
 			// 上一版本（与成功路径同一坐标）。
-			h.cacheInvalidatePresignTarget(vol.Name, owner, path)
-			h.presignRegisterError(w, rerr)
+			s.d.CacheInvalidatePresignTarget(vol.Name, owner, path)
+			s.presignRegisterError(w, rerr)
 			return
 		}
-		h.RecordAudit(r.Context(), AuditEvent{
-			Action: "backend_presign_complete", ObjectType: "backend", Object: typ, Result: AuditResultSuccess,
-			Detail: "直传对象已登记",
-		})
+		s.audit(r.Context(), "backend_presign_complete", "backend", typ, "success", "直传对象已登记")
 		// 直传内容由客户端**绕过一切 FS 装饰器**写进对象存储（设计 §8.5）：本进程的缓存
 		// 层看不到那次写 ⇒ 必须显式失效该路径，否则覆盖直传后最长一个 ttl_verify 窗口内
 		// 仍读到旧副本。`path` 已是卷根相对键（`<owner>/user/<rel>`，与读路径同一坐标）。
-		h.cacheInvalidatePresignTarget(vol.Name, owner, path)
-		sendJSONResponse(w, map[string]string{"ok": "registered"}, http.StatusOK)
+		s.d.CacheInvalidatePresignTarget(vol.Name, owner, path)
+		httpjson.Send(w, http.StatusOK, map[string]string{"ok": "registered"})
 		return
 	}
 	// 无已配置卷（裸后端：纯内存/测试）：无卷语义可登记（不存在容量旁路）⇒ 沿用存在性确认。
-	be, err := h.presignBackendFor(r.Context(), typ, owner)
+	be, err := s.presignBackendFor(r.Context(), typ, owner)
 	if err != nil {
-		h.presignBackendError(w, typ, err)
+		s.presignBackendError(w, typ, err)
 		return
 	}
 	defer be.Close()
@@ -291,11 +285,8 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 		http.Error(w, "对象不存在（直传未完成或路径错误）", http.StatusNotFound)
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "backend_presign_complete", ObjectType: "backend", Object: typ, Result: AuditResultSuccess,
-		Detail: "直传对象已登记",
-	})
-	sendJSONResponse(w, map[string]string{"ok": "registered"}, http.StatusOK)
+	s.audit(r.Context(), "backend_presign_complete", "backend", typ, "success", "直传对象已登记")
+	httpjson.Send(w, http.StatusOK, map[string]string{"ok": "registered"})
 }
 
 // presignSealedGuard 在**签发期**对「落在封装封印区间内」的目标 fail-closed 拒绝：
@@ -307,12 +298,12 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 //
 // 无已配置卷（裸后端）或该类型对调用方不可用（ACL 拒绝）时返回 nil——后者由
 // presignBackendError 统一分档 403，不得在此抢先改变错误码。
-func (h *Handlers) presignSealedGuard(typ, owner, path string) error {
-	vol, matched, err := h.presignVolumeFor(typ, owner)
+func (s *Service) presignSealedGuard(typ, owner, path string) error {
+	vol, matched, err := s.presignVolumeFor(typ, owner)
 	if err != nil || !matched {
 		return nil
 	}
-	return h.enclosureSealedAt(vol.Name, path)
+	return s.d.EnclosureSealedAt(vol.Name, path)
 }
 
 // presignRequestParams 解析并校验 presign 请求的 query 参数（method / expires）。
@@ -337,11 +328,11 @@ func presignRequestParams(r *http.Request) (method string, expires int64, err er
 //
 //	① 封印区间（`presignSealedGuard`）——直传绕过一切 FS 装饰器与 storage.Root 封印；
 //	② 卷目标默认禁（`presignVolumeWriteGuard`）——未调 complete 即留未记账对象（评审 §158 收口 ②）。
-func (h *Handlers) presignPutGuards(typ, owner, path string) error {
-	if err := h.presignSealedGuard(typ, owner, path); err != nil {
+func (s *Service) presignPutGuards(typ, owner, path string) error {
+	if err := s.presignSealedGuard(typ, owner, path); err != nil {
 		return err
 	}
-	return h.presignVolumeWriteGuard(typ, owner)
+	return s.presignVolumeWriteGuard(typ, owner)
 }
 
 // presignVolumeWriteGuard 对**卷目标**的 PUT 直传 fail-closed **默认拒绝**（评审 §158 收口 ②）。
@@ -355,8 +346,8 @@ func (h *Handlers) presignPutGuards(typ, owner, path string) error {
 // （与 `extra.encrypt` 同款卷级布尔，读法复用 `vcExtraBool`）。
 // 无已配置卷（裸后端，无卷语义）或 ACL 拒绝 ⇒ 返回 nil（后者由 presignBackendError 统一分档
 // 403，不得在此抢先改变错误码——与 presignSealedGuard 同纪律）。
-func (h *Handlers) presignVolumeWriteGuard(typ, owner string) error {
-	v, matched, err := h.presignVolumeFor(typ, owner)
+func (s *Service) presignVolumeWriteGuard(typ, owner string) error {
+	v, matched, err := s.presignVolumeFor(typ, owner)
 	if err != nil || !matched {
 		return nil
 	}
@@ -369,7 +360,7 @@ func (h *Handlers) presignVolumeWriteGuard(typ, owner string) error {
 }
 
 // presignRemoteRel 从收敛后的预签名路径（`<owner>/user/<rel>`）取出**用户桶相对路径**
-// （无 `user/` 前缀）——签发期占用判定（presignOccupiedGuard）与登记（backendPresignCompleteHandler
+// （无 `user/` 前缀）——签发期占用判定（presignOccupiedGuard）与登记（PresignCompleteHandler
 // → DirectUploadInput.RemotePath）共用同一映射，防两处键口径漂移。
 func presignRemoteRel(owner, path string) string {
 	rel, _ := strings.CutPrefix(strings.TrimPrefix(path, owner+"/"), "user/")
@@ -391,7 +382,7 @@ func presignSizeParam(r *http.Request) (int64, error) {
 
 // presignRegisterError 把域侧登记错误映射为 HTTP：*files.HTTPError 自带状态码与文案
 // （400 参数 / 403 ACL / 404 对象不存在 / 409 size 不符 / 507 配额不足），其余 500。
-func (h *Handlers) presignRegisterError(w http.ResponseWriter, err error) {
+func (s *Service) presignRegisterError(w http.ResponseWriter, err error) {
 	if he, ok := errors.AsType[*files.HTTPError](err); ok {
 		http.Error(w, he.Message, he.Status)
 		return
@@ -432,17 +423,17 @@ var (
 //
 // 这样对象落点与文件 API（`externalUploadSink.ownerKey` → `FSPath`）一致——此前
 // 直传对象落在裸 key、文件 API 根本看不到。
-func (h *Handlers) presignPathFor(r *http.Request) (string, error) {
+func (s *Service) presignPathFor(r *http.Request) (string, error) {
 	clean, err := guardPresignPath(r.URL.Query().Get("path"))
 	if err != nil {
 		return "", err
 	}
-	return presignOwnerKey(normalizeOwner(ownerFromRequest(r)), clean)
+	return PresignOwnerKey(s.d.NormalizeOwner, s.d.Owner(r), clean)
 }
 
-// presignOwnerKey 把已清洗的卷内路径收敛为 `<owner>/user/<rel>`（纯函数，便于测试）。
-func presignOwnerKey(owner, clean string) (string, error) {
-	owner = normalizeOwner(owner)
+// PresignOwnerKey 把已清洗的卷内路径收敛为 `<owner>/user/<rel>`（纯函数，便于测试）。
+func PresignOwnerKey(normalize func(string) string, owner, clean string) (string, error) {
+	owner = normalize(owner)
 	seg := strings.Split(clean, "/")
 	// 共享卷形态 `<owner>/<bucket>/<rel...>`：次段为保留桶名。
 	if len(seg) >= 2 && storage.IsReservedBucketName(seg[1]) {
@@ -463,4 +454,17 @@ func presignOwnerKey(owner, clean string) (string, error) {
 		return "", errors.New("预签名路径不能为 user 桶根")
 	}
 	return owner + "/user/" + rel, nil
+}
+
+// vcExtraBool 读取卷配置 Extra 的布尔键（缺省 false）。
+//
+// 为什么自带：它是**纯函数**（无依赖、6 行），为本包的一处调用单独注入一个 Deps 项
+// 不划算（不为抽离而抽离）；装配层 `volumes.go` 有一份同义实现，两处都是同一语义，
+// 一旦出现第三种用法应上移到公共类型包。
+func vcExtraBool(extra map[string]any, key string) bool {
+	if extra == nil {
+		return false
+	}
+	b, ok := extra[key].(bool)
+	return ok && b
 }

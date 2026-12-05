@@ -316,7 +316,7 @@ func TestPresignComplete_RealChainInvalidates(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 	sha := strings.Repeat("a", 64)
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/backends/"+typ+"/presign/complete?path="+rel+"&size=4&sha256="+sha, nil)
@@ -376,7 +376,7 @@ func TestPresignComplete_409StillInvalidates(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 	sha := strings.Repeat("a", 64)
 	// 声明 size=9（与实测 4 不符）⇒ 409，但缓存仍必须失效。
 	req := httptest.NewRequest(http.MethodPost,

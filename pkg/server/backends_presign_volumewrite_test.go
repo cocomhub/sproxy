@@ -51,7 +51,7 @@ func presignVolWriteMux(t *testing.T, extra map[string]any) *http.ServeMux {
 
 	h := &Handlers{volSet: presignVolWriteSet(extra)}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign", h.backendPresignHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign", h.ensureBackendsService().PresignHandler)
 	return mux
 }
 

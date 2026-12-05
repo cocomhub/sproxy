@@ -60,7 +60,7 @@ func TestBackendsPresignComplete(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/"+completeTestType+"/presign/complete?path=dir/a.txt&size=9&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	rec := httptest.NewRecorder()
@@ -82,7 +82,7 @@ func TestBackendsPresignComplete_MissingParams(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 
 	for _, q := range []string{"", "&size=9", "&sha256=" + strings.Repeat("a", 64), "&size=abc&sha256=" + strings.Repeat("a", 64), "&size=-1&sha256=" + strings.Repeat("a", 64), "&size=9&sha256=short"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/backends/"+completeTestType3+"/presign/complete?path=dir/a.txt"+q, nil)
@@ -104,7 +104,7 @@ func TestBackendsPresignComplete_NotFound(t *testing.T) {
 
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/"+completeTestType2+"/presign/complete?path=dir/nope.txt&size=9&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	rec := httptest.NewRecorder()
@@ -120,7 +120,7 @@ func TestBackendsPresignComplete_Unregistered(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.backendPresignCompleteHandler)
+	mux.HandleFunc("POST /api/backends/{type}/presign/complete", h.ensureBackendsService().PresignCompleteHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/backends/no-such/presign/complete?path=a.txt&size=9&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	rec := httptest.NewRecorder()
