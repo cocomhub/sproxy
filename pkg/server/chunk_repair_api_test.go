@@ -253,7 +253,17 @@ func (f *fakeParityRepairer) RepairChunksFromParity(_ context.Context, rel, back
 }
 
 // fakeBackendWithParityRepair 提供 parity 修复能力。
-type fakeBackendWithParityRepair struct{ *fakeParityRepairer }
+type fakeBackendWithParityRepair struct {
+	*fakeParityRepairer
+	parityURL registry.ChunkParityRepairer // 非 nil ⇒ 覆盖默认行为（错误注入）
+}
+
+func (f *fakeBackendWithParityRepair) RepairChunksFromParity(ctx context.Context, rel, backup string, dry bool) (registry.ChunkRepairReport, error) {
+	if f.parityURL != nil {
+		return f.parityURL.RepairChunksFromParity(ctx, rel, backup, dry)
+	}
+	return f.fakeParityRepairer.RepairChunksFromParity(ctx, rel, backup, dry)
+}
 
 func (f *fakeBackendWithParityRepair) FS() syncpkg.FS { return nil }
 func (f *fakeBackendWithParityRepair) Close() error   { return nil }
@@ -280,4 +290,32 @@ func TestChunkRepairAPI_FromParityRoutesToParity(t *testing.T) {
 	if rep.parityCalls != 1 {
 		t.Fatal("互斥时不得再调用 parity 修复")
 	}
+}
+
+// TestChunkRepairAPI_ParityUnavailableIsBadRequest 卷未启用 erasure ⇒ 400（调用方前置条件）。
+func TestChunkRepairAPI_ParityUnavailableIsBadRequest(t *testing.T) {
+	t.Parallel()
+	rep := &fakeParityRepairerErr{err: secretdata.ErrParityRepairUnavailable}
+	h := newRepairTestHandlers(t, &fakeBackendWithParityRepair{fakeParityRepairer: &rep.fakeParityRepairer})
+	h2 := newRepairTestHandlers(t, &fakeBackendWithParityRepair{fakeParityRepairer: &rep.fakeParityRepairer})
+	_ = h
+	// 让 backend 的 parity 路径返回该错误（复用 URL 变体的注入方式）。
+	b := &fakeBackendWithParityRepair{fakeParityRepairer: &rep.fakeParityRepairer}
+	b.parityURL = rep
+	h3 := newRepairTestHandlers(t, b)
+	rec := postRepair(h3, `{"path":"jav/a/x.mp4","from_parity":true,"dry_run":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("parity 不可用应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	_ = h2
+}
+
+// fakeParityRepairerErr 固定返回给定错误（验证状态码映射）。
+type fakeParityRepairerErr struct {
+	fakeParityRepairer
+	err error
+}
+
+func (f *fakeParityRepairerErr) RepairChunksFromParity(context.Context, string, string, bool) (registry.ChunkRepairReport, error) {
+	return registry.ChunkRepairReport{}, f.err
 }

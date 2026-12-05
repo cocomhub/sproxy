@@ -95,11 +95,8 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 	out, err := repairChunksFromRequest(h, r, req, rel, rep)
 	if err != nil {
 		// 远端源参数不可用属**调用方错误**（URL/协议/白名单）⇒ 400，不能伪装成服务端故障。
-		status := http.StatusInternalServerError
-		if errors.Is(err, secretdata.ErrRepairSourceInvalid) {
-			status = http.StatusBadRequest
-		}
-		sendJSONResponse(w, map[string]any{"success": false, "message": "修复分块失败", "error": err.Error()}, status)
+		status, msg := repairErrorStatus(err)
+		sendJSONResponse(w, map[string]any{"success": false, "message": msg, "error": err.Error()}, status)
 		return
 	}
 	// 业务审计（R35-b）：修复是**写数据**的动作，必须留痕（谁、哪卷、哪文件、修了几块）。
@@ -109,6 +106,17 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
+}
+
+// repairErrorStatus 把修复失败映射为 (状态码, 文案)：调用方前置条件 ⇒ 400，其余 500。
+//
+// 抽成纯函数（控 gocognit）：与远端源非法同类的「卷未启用 erasure」也是**调用方前置条件**，
+// 不应伪装成服务端故障（真机 2026-12-06：`--from-parity` 在非 erasure 卷上返回 500）。
+func repairErrorStatus(err error) (int, string) {
+	if errors.Is(err, secretdata.ErrRepairSourceInvalid) || errors.Is(err, secretdata.ErrParityRepairUnavailable) {
+		return http.StatusBadRequest, "修复分块失败"
+	}
+	return http.StatusInternalServerError, "修复分块失败"
 }
 
 // repairChunksFromRequest 按请求形态选择修复来源（本机文件 / 远端直链）。
