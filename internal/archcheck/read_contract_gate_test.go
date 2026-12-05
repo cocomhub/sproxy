@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,59 @@ var readContractRowRe = regexp.MustCompile(`(?m)^\|\s*` + "`" + `GET [^` + "`" +
 
 // backtickNameRe 抽取反引号里的标识符（字段名）。
 var backtickNameRe = regexp.MustCompile("`([a-z][a-z0-9_]*)`")
+
+// incompletenessFieldRe 匹配「表达结果不完整/未知」的 json 字段名（R78 的**反向**判据）。
+var incompletenessFieldRe = regexp.MustCompile(`^(?:partial|partial_reasons|truncated|failed_[a-z_]+|[a-z_]*_known|has_quota|skipped)$`)
+
+// TestReadContract_IncompletenessFieldsDocumented 代码里新增「不完整/未知」字段必须登记到读面文档。
+//
+// 为什么反向也要有：R78 只保证「文档登记的字段两端在线」；但如果**代码里新加了一个
+// `xxx_known` / `partial` 却没登记**，读者根本不知道它存在（下一个人会再造一个同义字段）。
+func TestReadContract_IncompletenessFieldsDocumented(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	jsonTags := goJSONTags(t, root)
+
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(readContractDoc)))
+	if err != nil {
+		t.Fatalf("读取 %s: %v", readContractDoc, err)
+	}
+	doc := string(raw)
+
+	var missing []string
+	for tag := range jsonTags {
+		if !incompletenessFieldRe.MatchString(tag) {
+			continue
+		}
+		if !strings.Contains(doc, "`"+tag+"`") {
+			missing = append(missing, tag)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	sort.Strings(missing)
+	t.Fatalf("%s 未登记这些「结果不完整/未知」字段：%v\n"+
+		"改法：在读面契约表加一行（端点 / 字段 / 语义 / 用户该做什么）——否则没人知道它存在，下一个人会再造一个同义字段。",
+		readContractDoc, missing)
+}
+
+// TestReadContract_IncompletenessGate_SelfTest 反向判据的自测（合成样本）。
+func TestReadContract_IncompletenessGate_SelfTest(t *testing.T) {
+	t.Parallel()
+	yes := []string{"partial", "partial_reasons", "truncated", "failed_volumes", "usage_known", "has_quota", "skipped"}
+	for _, f := range yes {
+		if !incompletenessFieldRe.MatchString(f) {
+			t.Fatalf("应识别为「不完整/未知」字段：%s", f)
+		}
+	}
+	no := []string{"usage", "outcome", "total", "known_but_reversed", "partialx"}
+	for _, f := range no {
+		if incompletenessFieldRe.MatchString(f) {
+			t.Fatalf("不应误判：%s", f)
+		}
+	}
+}
 
 // readContractNonJSON 是**不要求有 json tag** 的字段白名单（必须写理由）：响应头、CLI-only 等。
 var readContractNonJSON = map[string]string{}
@@ -134,28 +188,40 @@ func goJSONTags(t *testing.T, root string) map[string]bool {
 	return out
 }
 
-// v2JSSource 拼接全部 v2 视图 JS（不含 *.test.js）。
+// v2JSSource 拼接**前端全部** JS（`web/static/**`，不含 vendor 与 *.test.js）。
+//
+// 为什么包含根级 v1 面板：部分读面字段只有 v1 面板在消费（如 `/api/cache/pools` 的
+// `available_known` 由 `web/static/cache-pools.js` 渲染）⇒ 只看 `v2/` 会误报「没人消费」。
 func v2JSSource(t *testing.T, root string) string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(root, "web", "static", "v2", "*.js"))
-	if err != nil {
-		t.Fatalf("Glob v2 js: %v", err)
-	}
 	var b strings.Builder
 	n := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, ".test.js") {
-			continue
+	err := filepath.WalkDir(filepath.Join(root, "web", "static"), func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
 		}
-		data, rerr := os.ReadFile(f)
+		if d.IsDir() {
+			if d.Name() == "vendor" || d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".test.js") {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
 		if rerr != nil {
-			t.Fatalf("读取 %s: %v", f, rerr)
+			return nil
 		}
 		b.Write(data)
 		n++
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("扫描 web/static: %v", err)
 	}
-	if n < 20 {
-		t.Fatalf("扫描面过窄（只读到 %d 个 v2 JS，下限 20）—— 门禁失效", n)
+	if n < 40 {
+		t.Fatalf("扫描面过窄（只读到 %d 个前端 JS，下限 40）—— 门禁失效", n)
 	}
 	return b.String()
 }

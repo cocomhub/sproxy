@@ -46,8 +46,10 @@
   var errTech = (typeof window !== 'undefined' && window.v2err) ? window.v2err.tech : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
   var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
 
-
-  window.v2toast = toast;
+  // **不要在这里再赋值 `window.v2toast`**（2026-12-04 门禁 R80 抓到）：toast 的公共全局
+  // 由 `v2/toast.js` 唯一定义。此处曾把内部**委派垫片**赋给同名全局 ⇒ 同一能力两份定义、
+  // 谁后加载谁生效，且垫片在 toast.js 未加载时只 console.warn（静默失败）而掩盖装配错误。
+  // 本文件自己的调用走上面的局部 `toast()`（已委派 v2toastShow），不需要动全局。
 
   // ---------- 对话框 ----------
   var dlg = null;
