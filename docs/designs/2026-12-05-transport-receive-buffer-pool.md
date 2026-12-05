@@ -81,7 +81,39 @@ top 中。需要**真实传输**的端到端 profile 才能回答「Receive 占�
 2. 或在服务端进程开 pprof（`debug_pprof_enabled`）跑真实 relay 压测，取 `alloc_space`；
 3. 采样 ≥30s、64 KiB 帧、满速，过滤测试/装配噪声后再算占比。
 
-在拿到该数据前，本设计**保持未排期**（不实施）。
+### 4.2 真实 TCP 传输剖析（2026-12-05，**门禁 1 已过**）
+
+新增 benchmark `BenchmarkTCPMuxRoundTrip64K`（`pkg/tunnel/bench_real_transport_test.go`）：
+真实 `builtin.FromNetConn`（`tcpConn`）+ mux 回显，每轮 64 KiB 写 + 回读。
+
+```bash
+go test ./pkg/tunnel/ -run '^$' -bench BenchmarkTCPMuxRoundTrip64K   -benchtime=2s -benchmem -memprofile=/tmp/mux-real.mem
+go tool pprof -top -alloc_space /tmp/mux-real.mem
+```
+
+结果：`157 MB/s`、`208 µs/op`、`95,821 B/op`、`19 allocs/op`；`alloc_space` top：
+
+| 位置 | flat % |
+|---|---|
+| `xfer/internal/tcp.(*tcpConn).Receive`（`make([]byte, n)`） | **85.8%** |
+| `mux.(*Mux).getFrameBuf` | 8.9% |
+| `mux.(*Mux).getWriteBuf` | 4.3% |
+| 其它（测试/pool） | <1% |
+
+**结论：门禁 1 通过**（Receive 的 `make` 在真实传输 + mux 热路径占 85.8% ≥ 30%）。
+注意这是**合成** benchmark（无加密/HTTP 层）；生产 relay 还叠加 TLS/加密/HTTP，占比会稀释。
+
+### 4.3 当前状态（2026-12-05）
+
+| 门禁 | 状态 |
+|---|---|
+| 1. Receive `make` ≥30% 总分配 | ✅ 85.8%（真实 TCP，见 §4.2） |
+| 2. 方案 A 原型：分配降 ≥50% 且吞吐不回退 ±3% | ⬜ 未做（需实现「ReceiveInto + 流级池化」原型） |
+| 3. 并发 256 流 + 内容哈希 + `-race -count=100` | ⬜ 未做 |
+| 4. 无能力传输 fail-open 回退 | ⬜ 未做 |
+
+⇒ **门禁 1 已过，但 2–4 未完成**：本设计保持「未实施」，实施须作为独立 PR
+（含原型 benchmark 数据 + 内容哈希并发测试），不在观测/容量收口批次里夹带。
 
 ## 5. 测试与迁移
 
