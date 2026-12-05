@@ -1,0 +1,301 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// list_objects.go 实现 **完整的 ListObjectsV2**（`GET /s3/<bucket>?list-type=2`）。
+//
+// 为什么重写：此前实现只 `ReadDir("user")` 顶层 + `IsTruncated` 恒 false + 忽略
+// `delimiter`/`max-keys`/`continuation-token` ⇒ **子目录里的对象完全不可见**。这让
+// `rclone lsf`/`aws s3 ls`/`mc ls` 看到「桶几乎是空的」，`rclone sync` 据此做出错误决策
+// ——读面撒谎，比报错危险。
+//
+// 实现要点（对齐 S3 语义）：
+//   - 键空间 = 用户桶内相对路径（`user/` 前缀之后），**递归**枚举；
+//   - `prefix` 过滤；`delimiter`（通常 `/`）把「prefix 之后第一个 delimiter」之前的部分
+//     聚成 `<CommonPrefixes>`，其余进 `<Contents>`；
+//   - 结果按键字典序排序，`max-keys` 默认/上限 1000，`continuation-token` 为**上一页最后
+//     一个键**（客户端原样回传即下一页）；有更多结果时 `IsTruncated=true` + `NextContinuationToken`；
+//   - `KeyCount` = Contents + CommonPrefixes 条目数；
+//   - `start-after` 支持（与 continuation-token 互斥，AWS 亦如此）。
+package s3
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/rootfs"
+	"github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+)
+
+const (
+	// s3ListDefaultMaxKeys 是 ListObjectsV2 的默认/最大页大小（AWS 上限 1000）。
+	s3ListDefaultMaxKeys = 1000
+	// s3ListMaxScan 是单次请求的**扫描上限**（防御性：桶内对象极多时不做无界内存累积）。
+	// 超过即按「已完成扫描的部分」返回并置 `IsTruncated=true`（**不**悄悄少给）。
+	s3ListMaxScan = 200_000
+)
+
+// listObjectsQuery 是一次 ListObjectsV2 的规范化参数。
+type listObjectsQuery struct {
+	Prefix     string
+	Delimiter  string
+	MaxKeys    int
+	Token      string // continuation-token（上一页最后一个键）
+	StartAfter string
+	BucketName string
+}
+
+// parseListObjectsQuery 解析并归一 query 参数（非法 max-keys 回落默认值，与 AWS 一致）。
+func parseListObjectsQuery(r *http.Request, bucketName string) listObjectsQuery {
+	q := listObjectsQuery{
+		Prefix:     r.URL.Query().Get("prefix"),
+		Delimiter:  r.URL.Query().Get("delimiter"),
+		Token:      r.URL.Query().Get("continuation-token"),
+		StartAfter: r.URL.Query().Get("start-after"),
+		BucketName: bucketName,
+	}
+	q.MaxKeys = s3ListDefaultMaxKeys
+	if raw := r.URL.Query().Get("max-keys"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			q.MaxKeys = n
+		}
+	}
+	if q.MaxKeys > s3ListDefaultMaxKeys {
+		q.MaxKeys = s3ListDefaultMaxKeys
+	}
+	return q
+}
+
+// listEntry 是一个候选对象（键 + 展示用元信息）。
+type listEntry struct {
+	Key      string
+	Size     int64
+	Modified time.Time
+}
+
+// listObjectsPage 是一页结果。
+type listObjectsPage struct {
+	Contents   []listEntry
+	Prefixes   []string
+	Truncated  bool
+	NextToken  string
+	ScanCapped bool // 扫描触达 s3ListMaxScan（结果可能不完整）
+}
+
+// gatherObjects 递归枚举用户桶内的对象（键 = 桶内相对路径）。
+//
+// 用 `syncpkg.WalkEntries`（能力包唯一实现）而不是手写 walk：内部目录（`.__*`）跳过、
+// 符号链接不跟随等语义都由它统一处理。
+func (s *Service) gatherObjects(ctx context.Context, root *storage.Root, tnt *storage.Tenant) ([]listEntry, bool, error) {
+	fs := syncpkg.NewPrefixFS(rootfs.New(root), tnt.UserRoot()+"/")
+	// 桶根必须是目录：`user` 位置被普通文件占据时 `WalkEntries` 会把它当**单个文件**返回
+	// （不报错），结果是「列表返回一个假键」。这里显式判目录，保持 500 列目录失败语义。
+	st, serr := fs.Stat(ctx, "")
+	if serr != nil {
+		return nil, false, serr
+	}
+	if st == nil || !st.IsDir {
+		return nil, false, fmt.Errorf("s3: 桶根不是目录")
+	}
+	entries, err := syncpkg.WalkEntries(ctx, fs, "", true, false, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]listEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir || e.IsSymlink {
+			continue
+		}
+		if e.Path == "" {
+			continue
+		}
+		capped := len(out) >= s3ListMaxScan
+		if capped {
+			return out, true, nil
+		}
+		out = append(out, listEntry{
+			Key:      e.Path,
+			Size:     e.Size,
+			Modified: time.Unix(0, e.MTime),
+		})
+	}
+	return out, false, nil
+}
+
+// listItem 是「键」或「公共前缀」二选一的展示单元。
+type listItem struct {
+	key      string
+	entry    *listEntry
+	isPrefix bool
+}
+
+// buildListPage 把候选键按 prefix/delimiter/分页规则切成**一页**结果（纯函数，无 I/O）。
+func buildListPage(keys []listEntry, q listObjectsQuery) listObjectsPage {
+	items := collapseDelimiter(sortAndFilter(keys, q), q)
+	start, end := paginateWindow(items, q)
+	page := listObjectsPage{Truncated: end < len(items)}
+	for _, it := range items[start:end] {
+		if it.isPrefix {
+			page.Prefixes = append(page.Prefixes, it.key)
+			continue
+		}
+		page.Contents = append(page.Contents, *it.entry)
+	}
+	if page.Truncated && end > start {
+		page.NextToken = items[end-1].key
+	}
+	return page
+}
+
+// sortAndFilter 应用 prefix / start-after 过滤并按键字典序排序（S3 保证按键序返回）。
+func sortAndFilter(keys []listEntry, q listObjectsQuery) []listEntry {
+	out := make([]listEntry, 0, len(keys))
+	for _, k := range keys {
+		if q.Prefix != "" && !strings.HasPrefix(k.Key, q.Prefix) {
+			continue
+		}
+		if k.Key <= q.StartAfter {
+			continue
+		}
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// collapseDelimiter 把「prefix 之后第一个 delimiter」之前的部分聚成公共前缀。
+func collapseDelimiter(sorted []listEntry, q listObjectsQuery) []listItem {
+	items := make([]listItem, 0, len(sorted))
+	seen := map[string]bool{}
+	for i := range sorted {
+		key := sorted[i].Key
+		if cp, ok := commonPrefixOf(key, q.Prefix, q.Delimiter); ok {
+			if !seen[cp] {
+				seen[cp] = true
+				items = append(items, listItem{key: cp, isPrefix: true})
+			}
+			continue
+		}
+		items = append(items, listItem{key: key, entry: &sorted[i]})
+	}
+	return items
+}
+
+// commonPrefixOf 判断 key 是否应被聚合：返回 (公共前缀, true)。
+func commonPrefixOf(key, prefix, delimiter string) (string, bool) {
+	if delimiter == "" {
+		return "", false
+	}
+	rest := strings.TrimPrefix(key, prefix)
+	idx := strings.Index(rest, delimiter)
+	if idx < 0 {
+		return "", false
+	}
+	return prefix + rest[:idx+len(delimiter)], true
+}
+
+// paginateWindow 按 continuation-token（= 上一页最后一个键）+ max-keys 计算本页窗口。
+func paginateWindow(items []listItem, q listObjectsQuery) (start, end int) {
+	if q.Token != "" {
+		start = sort.Search(len(items), func(i int) bool { return items[i].key > q.Token })
+	}
+	end = min(start+q.MaxKeys, len(items))
+	return start, end
+}
+
+// s3ListObjectsV2 处理 `GET /s3/<bucket>?list-type=2`。
+func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
+	ak, r, ok := s.s3ListAuth(w, r)
+	if !ok {
+		return
+	}
+	tnt := s.TenantFor(ak, r)
+	if tnt == nil || tnt.Root() == nil {
+		http.Error(w, msgS3VolumeUnavailable, http.StatusBadRequest)
+		return
+	}
+	q := parseListObjectsQuery(r, bucketNameOf(r))
+	objects, capped, err := s.gatherObjects(r.Context(), tnt.Root(), tnt)
+	if err != nil {
+		http.Error(w, "s3: 列目录失败", http.StatusInternalServerError)
+		return
+	}
+	page := buildListPage(objects, q)
+	page.ScanCapped = capped
+	s.writeListObjectsResult(w, q, page)
+}
+
+// bucketNameOf 返回请求的桶名（路径首段；空 = 默认桶）。
+func bucketNameOf(r *http.Request) string {
+	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/")
+	if name == "" {
+		return "default"
+	}
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		name = name[:i]
+	}
+	return name
+}
+
+// writeListObjectsResult 渲染 `<ListBucketResult>`（含 IsTruncated/NextContinuationToken/KeyCount）。
+func (s *Service) writeListObjectsResult(w http.ResponseWriter, q listObjectsQuery, page listObjectsPage) {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+	fmt.Fprintf(&b, `<Name>%s</Name><Prefix>%s</Prefix><KeyCount>%d</KeyCount><MaxKeys>%d</MaxKeys>`,
+		XMLEscapeText(q.BucketName), XMLEscapeText(q.Prefix), len(page.Contents)+len(page.Prefixes), q.MaxKeys)
+	if q.Delimiter != "" {
+		fmt.Fprintf(&b, `<Delimiter>%s</Delimiter>`, XMLEscapeText(q.Delimiter))
+	}
+	if q.Token != "" {
+		fmt.Fprintf(&b, `<ContinuationToken>%s</ContinuationToken>`, XMLEscapeText(q.Token))
+	}
+	b.WriteString(`<IsTruncated>`)
+	b.WriteString(strconv.FormatBool(page.Truncated))
+	b.WriteString(`</IsTruncated>`)
+	if page.NextToken != "" {
+		fmt.Fprintf(&b, `<NextContinuationToken>%s</NextContinuationToken>`, XMLEscapeText(page.NextToken))
+	}
+	for _, e := range page.Contents {
+		fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>`,
+			XMLEscapeText(e.Key), e.Size, e.Modified.UTC().Format("2006-01-02T15:04:05.000Z"))
+	}
+	for _, p := range page.Prefixes {
+		fmt.Fprintf(&b, `<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>`, XMLEscapeText(p))
+	}
+	b.WriteString(`</ListBucketResult>`)
+	w.Header().Set(headerContentType, "application/xml")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		s.d.Logger.Warn("s3: 列表响应写出失败", "error", err)
+	}
+}
+
+// s3ListAuth 验签 + 命名桶 ctx 绑定，返回**可能已改写**的请求（桶 ctx 供 TenantFor 定卷）。
+//
+// 列表请求的桶名在路径首段（无对象 key）⇒ 不能用 s3ResolveBucket；这里按同一口径
+// `ByName` + `Authorize` 绑定，未授权时**不绑定**（TenantFor 随后回落默认卷 ACL 判定）。
+func (s *Service) s3ListAuth(w http.ResponseWriter, r *http.Request) (string, *http.Request, bool) {
+	ak, err := s.sigV4Verify(r, nil)
+	if err != nil {
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, msgS3Unauth, http.StatusUnauthorized)
+		} else {
+			http.Error(w, msgS3AuthFailed, http.StatusForbidden)
+		}
+		return "", r, false
+	}
+	if s.d.Volumes != nil {
+		if vol := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/"); vol != "" {
+			if v, exist := s.d.Volumes.ByName(vol); exist && v.Authorize(ak) {
+				r = r.WithContext(s.d.WithAuditVolume(WithBucket(r.Context(), vol), vol))
+			}
+		}
+	}
+	return ak, r, true
+}
