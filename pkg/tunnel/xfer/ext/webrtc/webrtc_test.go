@@ -1,12 +1,11 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
-// Use of this source code is governed by an Apache-2.0 style license that
-// can be found in the LICENSE file.
 // SPDX-License-Identifier: Apache-2.0
 
 package webrtc
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"sync"
@@ -705,5 +704,63 @@ func TestConn_RemotePeerID(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("等待 listen RemotePeerID 超时")
+	}
+}
+
+// scriptedRaw 是 connReadWriter 的脚本化替身：按队列返回「消息级」读结果，
+// 模拟 pion DetachDataChannel 的 Read 语义（p 不足 ⇒ io.ErrShortBuffer 且丢弃该消息）。
+type scriptedRaw struct {
+	msgs [][]byte
+	pos  int
+}
+
+func (r *scriptedRaw) Write(p []byte) (int, error) { return len(p), nil }
+func (r *scriptedRaw) Close() error                { return nil }
+
+func (r *scriptedRaw) Read(p []byte) (int, error) {
+	if r.pos >= len(r.msgs) {
+		return 0, io.EOF
+	}
+	m := r.msgs[r.pos]
+	r.pos++
+	if len(p) < len(m) {
+		return 0, io.ErrShortBuffer
+	}
+	copy(p, m)
+	return len(m), nil
+}
+
+// TestWebrtcReceiveInto 锁定 webrtc 的 ReceiveInto：直接读入调用方缓冲、就地去掉 4B 长度
+// 前缀；dst 不足（pion ErrShortBuffer）映射为 ErrReceiveBufferTooSmall。
+func TestWebrtcReceiveInto(t *testing.T) {
+	t.Parallel()
+
+	newRaw := func(body []byte) *scriptedRaw {
+		msg := make([]byte, 4+len(body))
+		binary.BigEndian.PutUint32(msg[:4], uint32(len(body)))
+		copy(msg[4:], body)
+		return &scriptedRaw{msgs: [][]byte{msg}}
+	}
+
+	body := []byte("hello-webrtc")
+	c := &webrtcXferConn{raw: newRaw(body)}
+	ri := xfer.AssertReceiveInto(c)
+	if ri == nil {
+		t.Fatal("webrtcXferConn 未实现 xfer.ReceiveIntoer")
+	}
+
+	dst := make([]byte, 64)
+	n, err := ri.ReceiveInto(t.Context(), dst)
+	if err != nil {
+		t.Fatalf("ReceiveInto: %v", err)
+	}
+	if n != len(body) || string(dst[:n]) != string(body) {
+		t.Fatalf("got n=%d %q, want %q", n, dst[:n], body)
+	}
+
+	// dst 不足：4+len(body) > 8 ⇒ io.ErrShortBuffer ⇒ ErrReceiveBufferTooSmall。
+	c2 := &webrtcXferConn{raw: newRaw(body)}
+	if _, rerr := c2.ReceiveInto(t.Context(), make([]byte, 8)); !errors.Is(rerr, xfer.ErrReceiveBufferTooSmall) {
+		t.Fatalf("ReceiveInto(small) err = %v, want ErrReceiveBufferTooSmall", rerr)
 	}
 }

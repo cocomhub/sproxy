@@ -9,6 +9,7 @@ package ws
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -252,6 +253,39 @@ func (c *wsConn) Receive(ctx context.Context) ([]byte, error) {
 	wsStats.messagesRecv.Add(1)
 	wsStats.bytesRecv.Add(int64(len(msg)))
 	return msg, nil
+}
+
+// ReceiveInto 实现 xfer.ReceiveIntoer：用 websocket Reader 直接读入 dst，避免
+// conn.Read 为整条消息分配 []byte。消息大于 dst 时**不截断**：关闭连接并返回
+// xfer.ErrReceiveBufferTooSmall（消息边界已无法安全续读）。
+func (c *wsConn) ReceiveInto(ctx context.Context, dst []byte) (int, error) {
+	_, r, err := c.conn.Reader(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n, rerr := io.ReadFull(r, dst)
+	if rerr == io.ErrUnexpectedEOF {
+		// 消息短于 dst：ReadFull 已读到整条消息（EOF 早于填满 dst），n 即消息长度。
+		rerr = nil
+	}
+	if rerr != nil {
+		return 0, rerr
+	}
+	if n == len(dst) {
+		// 恰好填满：可能刚好读完，也可能还有剩余 —— 再读 1 字节判定。
+		var probe [1]byte
+		m, perr := r.Read(probe[:])
+		if m > 0 {
+			_ = c.Close()
+			return 0, xfer.ErrReceiveBufferTooSmall
+		}
+		if perr != nil && perr != io.EOF {
+			return 0, perr
+		}
+	}
+	wsStats.messagesRecv.Add(1)
+	wsStats.bytesRecv.Add(int64(n))
+	return n, nil
 }
 
 // maxMessageBytes 是单条 WebSocket 消息的最大字节数（1 MiB），作为本传输的

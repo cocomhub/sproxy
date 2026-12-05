@@ -5,6 +5,7 @@ package ws_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -136,4 +137,40 @@ func listenerAddr(l xfer.Listener) string {
 		return a.Addr()
 	}
 	return ""
+}
+
+// TestWSReceiveInto 锁定 ws 的 ReceiveInto 可选能力（Reader 直读调用方缓冲）：
+// 正常读入、短消息返回实际长度、dst 不足时返回 ErrReceiveBufferTooSmall（不截断）。
+func TestWSReceiveInto(t *testing.T) {
+	t.Parallel()
+	client, server, cleanup := newWSPair(t)
+	defer cleanup()
+
+	ri := xfer.AssertReceiveInto(server)
+	if ri == nil {
+		t.Fatal("wsConn 未实现 xfer.ReceiveIntoer")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	payload := []byte("hello-receive-into")
+	if err := client.Send(ctx, payload); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	dst := make([]byte, 64)
+	n, err := ri.ReceiveInto(ctx, dst)
+	if err != nil {
+		t.Fatalf("ReceiveInto: %v", err)
+	}
+	if n != len(payload) || string(dst[:n]) != string(payload) {
+		t.Fatalf("got n=%d %q, want %q", n, dst[:n], payload)
+	}
+
+	// dst 不足：消息 10 字节，dst 只有 4 ⇒ 不截断，返回 ErrReceiveBufferTooSmall。
+	if err := client.Send(ctx, []byte("0123456789")); err != nil {
+		t.Fatalf("Send(small): %v", err)
+	}
+	if _, rerr := ri.ReceiveInto(ctx, make([]byte, 4)); !errors.Is(rerr, xfer.ErrReceiveBufferTooSmall) {
+		t.Fatalf("ReceiveInto(small) err = %v, want ErrReceiveBufferTooSmall", rerr)
+	}
 }

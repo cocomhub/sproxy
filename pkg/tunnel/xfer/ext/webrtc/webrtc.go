@@ -1083,6 +1083,27 @@ func (c *webrtcXferConn) Send(ctx context.Context, msg []byte) error {
 }
 
 func (c *webrtcXferConn) Receive(ctx context.Context) ([]byte, error) {
+	msg, err := c.receive(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return msg, nil
+}
+
+// ReceiveInto 实现 xfer.ReceiveIntoer：DataChannel 的 Read 是消息级且可写入调用方缓冲
+// （pion：p 小于消息时返回 io.ErrShortBuffer）。这里直接读入 dst，省掉每帧一次 1 MiB
+// 收帧缓冲分配；消息带 4B 长度前缀，读出后就地左移 4B 返回消息体。
+func (c *webrtcXferConn) ReceiveInto(ctx context.Context, dst []byte) (int, error) {
+	msg, err := c.receive(ctx, dst)
+	if err != nil {
+		return 0, err
+	}
+	return len(msg), nil
+}
+
+// receive 是 Receive/ReceiveInto 的共同实现：dst==nil 时用 1 MiB 缓冲再拷贝出精确消息；
+// 否则直接读入 dst 并就地去前缀（dst 必须 ≥ 4+消息长度，否则 ErrReceiveBufferTooSmall）。
+func (c *webrtcXferConn) receive(ctx context.Context, dst []byte) ([]byte, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1091,9 +1112,15 @@ func (c *webrtcXferConn) Receive(ctx context.Context) ([]byte, error) {
 	// pion DetachDataChannel 的 Read 是「消息级」：一次返回一整条应用消息，
 	// 若 p 小于消息则返回 io.ErrShortBuffer。因此必须先读整帧到足够大的缓冲，
 	// 再解析前 4 字节长度（不能先读 4B 再读体——那会把整个帧当一条消息）。
-	buf := make([]byte, maxFrameBytes)
+	buf := dst
+	if buf == nil {
+		buf = make([]byte, maxFrameBytes)
+	}
 	n, err := c.raw.Read(buf)
 	if err != nil {
+		if errors.Is(err, io.ErrShortBuffer) {
+			return nil, fmt.Errorf("webrtc recv: %w", xfer.ErrReceiveBufferTooSmall)
+		}
 		return nil, err
 	}
 	if n < 4 {
@@ -1102,6 +1129,10 @@ func (c *webrtcXferConn) Receive(ctx context.Context) ([]byte, error) {
 	msgLen := binary.BigEndian.Uint32(buf[:4])
 	if int(msgLen) != n-4 {
 		return nil, fmt.Errorf("webrtc: frame length mismatch: header=%d got=%d", msgLen, n-4)
+	}
+	if dst != nil {
+		copy(dst, dst[4:n])
+		return dst[:msgLen], nil
 	}
 	msg := make([]byte, msgLen)
 	copy(msg, buf[4:n])
