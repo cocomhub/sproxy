@@ -300,7 +300,10 @@
       var use = document.createElement('td');
       use.className = 'muted';
       use.style.fontSize = '11.5px';
-      use.textContent = String(v.reason || '装配失败');
+      // 原因 → 可操作建议（共享模块 volHints，与老 UI 同一份措辞）；原文放 title。
+      var tip = (typeof volHints !== 'undefined' && volHints && typeof volHints.disabledVolumeTip === 'function')
+        ? volHints.disabledVolumeTip(v.reason) : '';
+      use.textContent = tip || String(v.reason || '装配失败');
       use.title = String(v.reason || '');
       tr.appendChild(name); tr.appendChild(type); tr.appendChild(mode); tr.appendChild(cap); tr.appendChild(use);
       tbody.appendChild(tr);

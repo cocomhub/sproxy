@@ -1,0 +1,42 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// vol-hints.test.js 锁定「用户卷不可用原因 → 可操作建议」的**唯一实现**。
+//
+// 为什么抽共享（2026-12-05）：老 UI 与 v2 控制台都要把服务端 reason（内部术语）翻译成「怎么做」；
+// 各写一份会让同一条原因出现两种措辞（本仓「同语义两实现」的教训）。
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { disabledVolumeTip } = require('./vol-hints.js');
+
+test('disabledVolumeTip：四类原因各有可操作建议', () => {
+  assert.match(disabledVolumeTip('封装卷装配失败：enclosure: 同一源路径被多个封装卷声明: a 与 b 同时声明 "x:y"'),
+    /修改本卷的 target，或删除本卷/);
+  assert.match(disabledVolumeTip('后端构造失败：invalid credential'), /检查该卷的 extra 配置/);
+  assert.match(disabledVolumeTip('注册失败：duplicate'), /改卷名或先移除同名卷/);
+  assert.match(disabledVolumeTip('type=enclosure 不可持久化'), /改写为 wrapper 类型/);
+});
+
+test('disabledVolumeTip：未知/空原因不编造建议', () => {
+  assert.equal(disabledVolumeTip('某种未知错误'), '');
+  assert.equal(disabledVolumeTip(''), '');
+  assert.equal(disabledVolumeTip(null), '');
+  assert.equal(disabledVolumeTip(undefined), '');
+});
+
+test('两个 UI 共用同一实现（源码契约）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const oldUi = fs.readFileSync(path.join(__dirname, 'user-volumes.js'), 'utf8');
+  const v2 = fs.readFileSync(path.join(__dirname, 'v2', 'console.js'), 'utf8');
+  // 老 UI 的 resolveTip 必须委托共享模块（不得自带规则）。
+  assert.match(oldUi, /volHints\.disabledVolumeTip|require\('\.\/vol-hints\.js'\)/, '老 UI 必须复用 volHints');
+  // v2 也必须用共享模块（此前只显示原始 reason）。
+  assert.match(v2, /volHints\.disabledVolumeTip/, 'v2 必须复用 volHints');
+  // 两个页面都必须加载该脚本。
+  const v1Html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const v2Html = fs.readFileSync(path.join(__dirname, 'v2', 'index.html'), 'utf8');
+  assert.match(v1Html, /vol-hints\.js/, '老 UI 页面必须加载 vol-hints.js');
+  assert.match(v2Html, /\.\.\/vol-hints\.js/, 'v2 页面必须加载 vol-hints.js');
+});
