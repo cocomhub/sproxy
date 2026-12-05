@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/pkg/server/hubview"
 
 	"github.com/cocomhub/sproxy/pkg/jobreg"
@@ -337,7 +339,7 @@ type hubDeps struct {
 	fedClient *hub.FederationClient
 	// relayStream 是 /api/relay/stream 处理器（RegisterRoutes 创建）。SetFederationClient
 	// 注入联邦客户端时联动装配其跨 hub 转发器（路由表未命中 → 联邦转发）。
-	relayStream *RelayStreamHandler
+	relayStream *relaystream.RelayStreamHandler
 	// hubID 是本 hub 身份（config hub.node_id），跨 hub 转发防环路径记录用。
 	hubID        string
 	signalBroker *SignalBroker

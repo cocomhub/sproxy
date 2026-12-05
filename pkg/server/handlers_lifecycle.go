@@ -137,8 +137,8 @@ func (h *Handlers) stopRemainingServices() {
 	if h.shareStore != nil {
 		h.shareStore.Stop()
 	}
-	if h.relayStream != nil && h.relayStream.forwarder != nil {
-		h.relayStream.forwarder.Close()
+	if h.relayStream != nil {
+		h.relayStream.Close()
 	}
 }
 

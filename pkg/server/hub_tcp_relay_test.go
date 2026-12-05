@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
@@ -30,7 +32,7 @@ import (
 //
 // 拓扑（全部 in-process，127.0.0.1，无任何 WS 端点）：
 //
-//	caller(原始 TCP CONNECT 风格 ⇄ RelayStreamHandler)
+//	caller(原始 TCP CONNECT 风格 ⇄ relaystream.RelayStreamHandler)
 //	   ⇄ hub 路由表（节点经裸 TCP 注册）
 //	   ⇄ leaf mux（xfer/tcp 传输）
 //	   ⇄ relay.Serve 出口拨号 ⇄ TCP echo
@@ -125,8 +127,8 @@ func helperTCPRelayNoWSSetup(t *testing.T, nodeID, ak, sk string, timeout time.D
 	// 4. 等待节点注册进路由表
 	testutil.WaitFor(t, 30*time.Second, func() bool { return rt.Has(hub.NodeID(nodeID)) }, nodeID+" not registered in time")
 
-	// 5. caller 侧：RelayStreamHandler 服务 /api/relay/stream
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	// 5. caller 侧：relaystream.RelayStreamHandler 服务 /api/relay/stream
+	h := relaystream.New(rt, testutil.DiscardLogger())
 	tsrv := httptest.NewServer(h)
 	t.Cleanup(tsrv.Close)
 
@@ -148,7 +150,7 @@ func relayStreamRoundtrip(srvAddr, nodeID, echoAddr string, payload []byte) erro
 	}
 	defer conn.Close()
 
-	body, _ := json.Marshal(RelayStreamRequest{Target: nodeID, Type: "tcp", Addr: echoAddr})
+	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: nodeID, Type: "tcp", Addr: echoAddr})
 	reqLine := fmt.Sprintf("POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", srvAddr, len(body))
 	if _, werr := io.WriteString(conn, reqLine); werr != nil {
 		return werr
@@ -244,11 +246,11 @@ func TestTCPRelay_NoWS_TargetNotFound(t *testing.T) {
 	defer cancel()
 
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := relaystream.New(rt, testutil.DiscardLogger())
 	tsrv := httptest.NewServer(h)
 	defer tsrv.Close()
 
-	body, _ := json.Marshal(RelayStreamRequest{Target: "ghost", Type: "tcp", Addr: "127.0.0.1:1"})
+	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: "ghost", Type: "tcp", Addr: "127.0.0.1:1"})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tsrv.URL+"/api/relay/stream", strings.NewReader(string(body)))
 	resp, err := testHTTPClient(t).Do(req)
 	if err != nil {

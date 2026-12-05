@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 
 	"sync"
@@ -785,7 +787,7 @@ func registerHubRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts Regist
 		// 仅支持直连（srvMux + Bearer）：handler 依赖 http.Hijacker 升级为原始 TCP，
 		// 而隧道的 ResponseWriter 包装链（streamRecorder/gzipResponseWriter）不实现
 		// Hijacker——经隧道访问必 500（旧版误注册到 localMux 的死路由，已删除）。
-		streamHandler := NewRelayStreamHandler(opts.RouteTable, log.With("component", "relay_stream"))
+		streamHandler := relaystream.New(opts.RouteTable, log.With("component", "relay_stream"))
 		// 联邦转发器由 SetFederationClient 装配（注入联邦客户端时联动）；在此之前
 		// 目标未本地命中即 404（与旧行为一致）。
 		h.relayStream = streamHandler
