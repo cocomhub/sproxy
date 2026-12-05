@@ -621,17 +621,62 @@ type streamBody struct {
 	// 普通字段的「initOnce 内写 / Close 读」会构成数据竞争。
 	pr atomic.Pointer[io.PipeReader]
 
+	// mu 保护 rdBuf：Read 使用预读缓冲，Close 归还缓冲到池。
+	// 锁范围是「整个 Read」而非仅缓冲访问——Close 先关闭管道/流解除 Read 的阻塞，
+	// 再拿锁归还缓冲，因此不会与阻塞中的 Read 死锁。
+	mu     sync.Mutex
+	closed atomic.Bool // Close 后 Read 直接返回 io.ErrClosedPipe（不再分配/读流）
+
 	rdBuf []byte
 	rdOff int
 }
 
-const streamBodyBufSize = 65536 // 64 KB 预读缓冲
+const streamBodyBufSize = 65536 // 64 KB 预读缓冲（池化复用）
+
+// streamBodyBufPool 复用响应体预读缓冲：每个响应体原本要分配 64 KiB（即使 body 只有几百字节，
+// 如 xfer 隧道上的 /api 列表类请求）。缓冲在 Read 持锁期间独占，Close 持锁归还，无并发共享。
+var streamBodyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, streamBodyBufSize)
+		return &b
+	},
+}
 
 func (b *streamBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
 	if b.key != nil {
 		return b.readEncrypted(p)
 	}
 	return b.readPlain(p)
+}
+
+// ensureBuf 在 Read 持锁期间取得预读缓冲（池化复用；未命中时分配 64 KiB）。
+func (b *streamBody) ensureBuf() {
+	if b.rdBuf != nil {
+		return
+	}
+	bp, _ := streamBodyBufPool.Get().(*[]byte)
+	if bp == nil || cap(*bp) < streamBodyBufSize {
+		b.rdBuf = make([]byte, streamBodyBufSize)
+		return
+	}
+	b.rdBuf = (*bp)[:streamBodyBufSize]
+}
+
+// releaseBuf 在 Read/Close 互斥下归还预读缓冲（清零已用字节：内存卫生）。
+func (b *streamBody) releaseBuf() {
+	if b.rdBuf == nil {
+		return
+	}
+	full := b.rdBuf[:cap(b.rdBuf)]
+	clear(b.rdBuf)
+	b.rdBuf = nil
+	b.rdOff = 0
+	streamBodyBufPool.Put(&full)
 }
 
 // readEncrypted 解密读路径：经 io.Pipe 从 DecryptStream 均匀取解密字节并按 64 KB 预读。
@@ -642,9 +687,7 @@ func (b *streamBody) Read(p []byte) (int, error) {
 // 阻塞（pw.Write / stream.Read）都会立即解除，不再泄漏。
 func (b *streamBody) readEncrypted(p []byte) (int, error) {
 	if len(b.rdBuf) == 0 || b.rdOff >= len(b.rdBuf) {
-		if b.rdBuf == nil {
-			b.rdBuf = make([]byte, streamBodyBufSize)
-		}
+		b.ensureBuf()
 		b.initOnce.Do(func() {
 			pr, pw := io.Pipe()
 			b.pr.Store(pr)
@@ -657,7 +700,8 @@ func (b *streamBody) readEncrypted(p []byte) (int, error) {
 		if pr == nil {
 			return 0, io.ErrClosedPipe
 		}
-		n, err := pr.Read(b.rdBuf)
+		buf := b.rdBuf[:cap(b.rdBuf)]
+		n, err := pr.Read(buf)
 		if err != nil && err != io.EOF {
 			return 0, err
 		}
@@ -675,10 +719,9 @@ func (b *streamBody) readEncrypted(p []byte) (int, error) {
 // readPlain 明文读路径：直接从流上读取并按 64 KB 预读缓冲。
 func (b *streamBody) readPlain(p []byte) (int, error) {
 	if b.rdOff >= len(b.rdBuf) {
-		if b.rdBuf == nil {
-			b.rdBuf = make([]byte, streamBodyBufSize)
-		}
-		n, err := io.ReadAtLeast(b.stream, b.rdBuf, 1)
+		b.ensureBuf()
+		buf := b.rdBuf[:cap(b.rdBuf)]
+		n, err := io.ReadAtLeast(b.stream, buf, 1)
 		if err != nil && err != io.EOF {
 			return 0, err
 		}
@@ -700,10 +743,16 @@ func (b *streamBody) readPlain(p []byte) (int, error) {
 // goroutine 的 Read 立即返回错误并退出（pr.Close 同时解除其在 pw.Write 上的阻塞）。
 func (b *streamBody) Close() error {
 	b.closeOnce.Do(func() {
+		b.closed.Store(true)
 		if pr := b.pr.Load(); pr != nil {
 			_ = pr.Close()
 		}
 		_ = b.stream.Close()
+		// 先关管道/流（解除在途 Read 的阻塞），再拿锁归还缓冲——顺序反了会与阻塞的
+		// Read 死锁。
+		b.mu.Lock()
+		b.releaseBuf()
+		b.mu.Unlock()
 	})
 	return nil
 }
