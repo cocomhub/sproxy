@@ -507,6 +507,9 @@
         del.type = 'button';
         del.className = 'btn btn-ghost btn-sm';
         del.textContent = '删除';
+        // 规则表每行一个「删除」⇒ 用**行内容**（路径正则）作可辨识名称。
+        // 不用「第 N 条」：中英语序不同（英 Delete rule N），拼接片段没法翻译。
+        del.setAttribute('aria-label', '删除规则 ' + String(row.path_regex || '').trim());
         del.addEventListener('click', function () {
           if (!settings()) { return; }
           state.rows = settings().removeRule(state.rows, i);

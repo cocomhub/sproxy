@@ -77,6 +77,9 @@
   };
 
   var ZH2EN = {
+    "恢复版本 v": "Restore version v",
+    "删除版本 v": "Delete version v",
+    "删除规则": "Delete rule",
     "只选中已加载的文件；点「加载更多」可扩大范围": "Only loaded files are selected; click \"Load more\" to widen the scope",
     "全选已加载": "Select loaded",
     "没有匹配的结果": "No matching results",
