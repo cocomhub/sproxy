@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "该卷未装配（不可用），暂无详情；可删除后重新创建": "This volume is not assembled (unavailable) and has no details; delete and recreate it to fix.",
     "？（只移除配置与访问入口，不删远端数据）": "? (removes only the config and access entry; remote data is kept)",
     "装配失败": "assembly failed",
     "不可用": "Unavailable",

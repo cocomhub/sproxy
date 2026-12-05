@@ -177,7 +177,14 @@
       detU.type = 'button'; detU.className = 'btn btn-ghost btn-sm'; detU.textContent = '详情';
       detU.setAttribute('data-volume', v.name);
       detU.setAttribute('data-action', 'detail');
-      detU.addEventListener('click', function () { openDetail(v.name); });
+      if (v.state === 'disabled') {
+        // 装配失败的卷没有运行时实例 ⇒ `GET /api/volumes/{name}/detail` 必然 404。
+        // 与其让用户点出一个错误，不如禁用按钮并说明原因（删除仍可用 —— 那是修复路径）。
+        detU.disabled = true;
+        detU.title = '该卷未装配（不可用），暂无详情；可删除后重新创建';
+      } else {
+        detU.addEventListener('click', function () { openDetail(v.name); });
+      }
       act.appendChild(detU);
       var del = document.createElement('button');
       del.type = 'button'; del.className = 'btn btn-ghost btn-sm'; del.textContent = '删除';
