@@ -3173,6 +3173,12 @@ WebDAV 子树挂载（RFC 4918）：把请求者 owner 的 `user` 桶暴露为 W
   封装卷封印生效（被封源目录直连读写恒拒 409 / 读视为 404）
 - 错误：`400` 卷集未装配 / 卷不存在；`403` 卷不可用（ACL）；`500` user 桶预建失败；其它状态码由
   WebDAV handler 按 RFC 4918 返回
+- **条件请求**（2026-12-04 补齐）：写方法（`PUT`/`DELETE`/`COPY`/`MOVE`/`PROPPATCH`/`MKCOL`）
+  支持 `If-Match` / `If-None-Match` / `If-Unmodified-Since`，不满足 ⇒ **412**。
+  > 上游 `golang.org/x/net/webdav` 的 PUT **不处理**这两个头（源码 TODO）⇒ 客户端用 `PROPFIND`
+  > 的 `getetag` 做乐观并发会**静默失效**（后写者覆盖前写者、双方都成功）。本面在 handler 外包一层
+  > 条件校验，并让 `getetag` 与条件请求**用同一 ETag**：条目有内容校验和时用**强 ETag**
+  > （`"<checksum>"`），否则回退上游 `mtime+size` 启发式（弱校验器，与上游一致）。
 - **内存边界**（2026-12-04 修复）：读路径**流式**（后端可随机读就直通 `http.ServeContent`；
   只能顺序读时用 `Entry.Size` 回答总长、向前 `Seek` 用丢弃实现 ⇒ 内存 O(1)，`Range` 仍按
   RFC 返回 206/416）；写路径小对象内存缓冲、**超过 1 MiB spool 到临时文件**。此前两侧都
