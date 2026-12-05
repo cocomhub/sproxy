@@ -318,6 +318,7 @@ tun/tap（P2/P3）——见 §10 Backlog。
 | 分享 ACL 细化 | `allow_upload`/目录级授权（分享天然只读；需先补设计） | — | P3（不排期） |
 | RBAC operator 档 | operator 只读运维档（reader 档已落地） | [archive/rbac-roles](./archive/2026-09-24-rbac-roles.md) | P3 |
 | 端到端带宽基准残余 | relay 全链路（经 hub 中继段）吞吐基准（tcp/ws/quic 已落地） | — | P3 |
+| 传输层 Receive 缓冲池 | 消除 mux 读路径每帧 64 KiB `make`；方案/决策门禁/数据损坏风险见设计文档（**设计，未排期**） | [designs/transport-receive-buffer-pool](./designs/2026-12-05-transport-receive-buffer-pool.md) | P2（设计） |
 | sclient 版本自检 | CLI 升级提示（低频，价值低） | [archive/sclient-version-check](./archive/2026-09-24-sclient-version-check.md) | P3 |
 
 **已裁定不做**：WebSocket 服务端推送（SSE 已满足实时刷新）、S3 生命周期策略（回收站 TTL / 版本 GC + 冷热分层已覆盖）。
