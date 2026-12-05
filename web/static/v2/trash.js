@@ -150,6 +150,7 @@
       act.className = 'r actions';
       var btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'btn btn-ghost btn-sm'; btn.textContent = '恢复';
+      btn.setAttribute('aria-label', '恢复 ' + e.rel);
       btn.setAttribute('data-trash-restore', e.rel);
       btn.addEventListener('click', function () { restore(e); });
       act.appendChild(btn);

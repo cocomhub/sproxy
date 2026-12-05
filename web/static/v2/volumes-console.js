@@ -139,6 +139,8 @@
       var act = document.createElement('td'); act.className = 'r actions';
       var det = document.createElement('button');
       det.type = 'button'; det.className = 'btn btn-ghost btn-sm'; det.textContent = '详情';
+      // 表格里每行都有「详情/删除」⇒ 只读文本时读屏听到一串同名按钮，必须带对象名。
+      det.setAttribute('aria-label', '详情 ' + v.name);
       det.setAttribute('data-volume', v.name);
       det.setAttribute('data-action', 'detail');
       det.addEventListener('click', function () { openDetail(v.name); });
@@ -196,6 +198,7 @@
       var act = document.createElement('td'); act.className = 'r actions';
       var detU = document.createElement('button');
       detU.type = 'button'; detU.className = 'btn btn-ghost btn-sm'; detU.textContent = '详情';
+      detU.setAttribute('aria-label', '详情 ' + v.name);
       detU.setAttribute('data-volume', v.name);
       detU.setAttribute('data-action', 'detail');
       if (v.state === 'disabled') {
@@ -209,6 +212,7 @@
       act.appendChild(detU);
       var del = document.createElement('button');
       del.type = 'button'; del.className = 'btn btn-ghost btn-sm'; del.textContent = '删除';
+      del.setAttribute('aria-label', '删除 ' + v.name);
       del.addEventListener('click', function () { deleteUserVolume(v.name); });
       act.appendChild(del);
       tr.appendChild(act);
@@ -420,6 +424,7 @@
       var act = document.createElement('td'); act.className = 'r actions';
       var del = document.createElement('button');
       del.type = 'button'; del.className = 'btn btn-ghost btn-sm'; del.textContent = '删除';
+      del.setAttribute('aria-label', '删除 ' + name);
       del.addEventListener('click', function () { deleteSecret(name); });
       act.appendChild(del);
       tr.appendChild(act);

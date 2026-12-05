@@ -227,6 +227,7 @@
           restore.className = 'btn btn-sm';
           restore.type = 'button';
           restore.textContent = '恢复';
+          restore.setAttribute('aria-label', '恢复版本 v' + id);
           restore.addEventListener('click', inflightGuard(restore, function () {
             return api.json('POST', '/api/versions/restore?filename=' + enc(relPath()) + '&version_id=' + enc(id), {})
               .then(function () { if (window.v2toast) { window.v2toast('ok', '已恢复 v' + id); } state.loaded.ver = false; loadVersions(); })
@@ -236,6 +237,7 @@
           del.className = 'btn btn-sm btn-ghost';
           del.type = 'button';
           del.textContent = '删除';
+          del.setAttribute('aria-label', '删除版本 v' + id);
           del.addEventListener('click', inflightGuard(del, function () {
             // **破坏性动作必须显式确认**（版本历史删除不可恢复）。
             // 此前这里直接发请求：同类的「撤销分享」在分享控制台有确认，在检查器里却没有 ——
