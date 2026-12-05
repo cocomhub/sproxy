@@ -59,22 +59,23 @@
       (tip ? '<div style="font-weight:400;font-size:11px;color:#d29922;margin-top:2px;">' + escHtml(tip) + '</div>' : '');
   }
 
-  /** resolveTip 把服务端原因映射成「怎么做」（未匹配 ⇒ 空串，不编造）。 */
+  /**
+   * resolveTip 把服务端原因映射成「怎么做」（未匹配 ⇒ 空串，不编造）。
+   *
+   * 实现委托 `volHints.disabledVolumeTip`（共享模块）：v2 控制台用同一份 —— 避免两个 UI
+   * 对同一条原因的措辞漂移（本仓「同语义两实现」的教训）。
+   */
   function resolveTip(reason) {
-    const r = String(reason || '');
-    if (r.indexOf('同一源路径被多个封装卷声明') >= 0) {
-      return '与另一个卷争用同一源目录：修改本卷的 target，或删除本卷';
+    var h = null;
+    if (typeof volHints !== 'undefined' && volHints) {
+      h = volHints; // 浏览器：<script> 先加载 vol-hints.js
+    } else if (typeof require === 'function') {
+      try { h = require('./vol-hints.js'); } catch (e) { h = null; } // Node 测试
     }
-    if (r.indexOf('后端构造失败') >= 0) {
-      return '后端配置/凭据可能失效：检查该卷的 extra 配置后重建';
+    if (h && typeof h.disabledVolumeTip === 'function') {
+      return h.disabledVolumeTip(reason);
     }
-    if (r.indexOf('注册失败') >= 0) {
-      return '与现有卷重名或已存在：改卷名或先移除同名卷';
-    }
-    if (r.indexOf('type=enclosure') >= 0) {
-      return '该类型不可持久化：改写为 wrapper 类型 + extra.source';
-    }
-    return '';
+    return ''; // 共享模块未加载：不给建议（宁缺勿编造）
   }
 
   function userVolumesTableHtml(vols) {
