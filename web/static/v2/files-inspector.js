@@ -6,21 +6,18 @@
 
 (function () {
   /**
-   * metaPrefillAllowed 决定「拿到服务端 meta 后能否写进编辑框」。
-   *
-   * 判据（三条都要满足）：① 用户**没动过**编辑框（dirty=false）；② 编辑框当前为空；
-   * ③ 本次打开该文件**还没预填过**（prefilled=false）。任一不满足即表示「框里可能有人
-   * 正在写的东西」——任何迟到/并发的渲染都不许覆盖它。
+   * 回填判据与编辑态跟踪：**唯一实现**在 v2/dirty-guard.js（三处消费方同一判据）。
+   * 未加载时退化为「只判空」的保守实现（不阻塞功能）。
    */
-  function metaPrefillAllowed(dirty, currentValue, alreadyPrefilled) {
-    if (dirty || alreadyPrefilled) { return false; }
-    return !currentValue;
+  function prefillAllowed(isDirty, opts) {
+    var d = (typeof window !== 'undefined') ? window.v2dirty : null;
+    if (!d) { return !(opts && opts.value); }
+    return d.allowPrefill(isDirty, opts);
   }
 
-  // 纯函数导出（node --test 用）：放在 document 守卫之前，模块在无 DOM 环境下也能测。
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { metaPrefillAllowed: metaPrefillAllowed };
-  }
+  var metaEdits = (typeof window !== 'undefined' && window.v2dirty)
+    ? window.v2dirty.track()
+    : { mark: function () {}, reset: function () {}, dirty: function () { return false; } };
 
   if (typeof document === 'undefined') { return; }
 
@@ -34,7 +31,7 @@
   var api = window.v2api, f = window.v2files;
   if (!api || !f) { return; }
 
-  var state = { name: '', file: null, tab: 'info', loaded: {}, metaDirty: false, metaPrefilled: false };
+  var state = { name: '', file: null, tab: 'info', loaded: {}, metaPrefilled: false };
 
   // 「最新请求胜出」统一走 `v2/latest.js`（唯一实现）。
   //
@@ -169,7 +166,7 @@
     }).then(function () {
       if (window.v2toast) { window.v2toast('ok', 'meta 已保存（' + mode + '）'); }
       state.loaded.meta = false;
-      state.metaDirty = false;
+      metaEdits.reset();
       state.metaPrefilled = false;
       var ed = el('v2-meta-edit'); if (ed) { ed.value = ''; }
       loadMeta();
@@ -192,7 +189,9 @@
         // `!editor.value` —— 用户清空重输的瞬间、或测试 Fill 与迟到渲染交错时，会把默认
         // `{}` 写进半输入态（CI 实测 `JSON 非法：Unexpected non-whitespace character after
         // JSON at position 2`，即 `{}` 与已输入文本拼接）。判据补上「用户没动过」。
-        if (metaPrefillAllowed(state.metaDirty, editor && editor.value, state.metaPrefilled)) {
+        if (prefillAllowed(metaEdits.dirty(), {
+          value: editor && editor.value, prefilled: state.metaPrefilled
+        })) {
           state.metaPrefilled = true;
           try { editor.value = JSON.stringify(extra || {}, null, 2); } catch (e) { editor.value = '{}'; }
         }
@@ -391,7 +390,7 @@
     // 切换文件：清空 meta 编辑框，防止把上一个文件的 extra 写进新文件。
     var ed = el('v2-meta-edit');
     if (ed) { ed.value = ''; }
-    state.metaDirty = false; // 换文件 = 换编辑目标，上一份的「已改动」不得继承
+    metaEdits.reset(); // 换文件 = 换编辑目标，上一份的「已改动」不得继承
     state.metaPrefilled = false;
     var drawer = el('v2-drawer');
     if (!drawer) { return; }
@@ -428,17 +427,14 @@
     });
     var save = el('v2-meta-save');
     if (save) { save.addEventListener('click', saveMeta); }
-    // 用户一动手就置 dirty：此后任何迟到的 loadMeta 都不得覆盖输入（见 metaPrefillAllowed）。
+    // 用户一动手就置 dirty：此后任何迟到的 loadMeta 都不得覆盖输入（见 v2dirty.allowPrefill）。
     var metaEd = el('v2-meta-edit');
-    if (metaEd) { metaEd.addEventListener('input', function () { state.metaDirty = true; }); }
+    if (metaEd) { metaEd.addEventListener('input', function () { metaEdits.mark(); }); }
     el('v2-share-create').addEventListener('click', createShare);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { close(); } });
   }
 
   window.v2inspector = { open: open, close: close };
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { metaPrefillAllowed: metaPrefillAllowed };
-  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

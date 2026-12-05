@@ -27,11 +27,3 @@ test('parseBytes：仅接受非负整数字节串', () => {
   assert.strictEqual(m.parseBytes('1.5'), null);
 });
 
-test('configPrefillAllowed：有未保存改动时不得用服务端值覆盖表单', () => {
-  // 正常：没改过 ⇒ 允许刷新（进入分区时的首次填充）。
-  assert.strictEqual(m.configPrefillAllowed(false, false), true);
-  // 核心回归：改过 ⇒ 自动刷新必须让路（否则切走再切回就把用户输入冲掉）。
-  assert.strictEqual(m.configPrefillAllowed(true, false), false);
-  // 显式「重新载入」/保存成功后 ⇒ force 允许覆盖（用户自己要求丢弃改动）。
-  assert.strictEqual(m.configPrefillAllowed(true, true), true);
-});

@@ -29,7 +29,7 @@ const DIR = __dirname;
 const NL = String.fromCharCode(10);
 
 /** L0：零依赖纯函数工具（必须能独立 require、任意加载顺序）。 */
-const L0 = ['banner.js', 'inflight.js', 'latest.js', 'paging.js', 'poll-gate.js', 'error-text.js', 'count.js'];
+const L0 = ['banner.js', 'inflight.js', 'latest.js', 'paging.js', 'poll-gate.js', 'error-text.js', 'count.js', 'dirty-guard.js'];
 /** L0b：浏览器纯工具（可用 document，但不得直连其它工具全局；经 v2util 取依赖）。 */
 const L0B = ['dom.js'];
 /** L1：组合工具（允许经 v2util 取依赖）。 */
@@ -83,7 +83,8 @@ test('L0 纯函数工具不得引用任何 window.v2*（零依赖）', () => {
     'latest.js': 'v2latest',
     'paging.js': 'v2paging',
     'poll-gate.js': 'v2pollGate',
-    'count.js': 'v2count'
+    'count.js': 'v2count',
+    'dirty-guard.js': 'v2dirty'
   };
   var bad = [];
   L0.forEach(function (n) {
@@ -127,7 +128,7 @@ test('L1 组合工具不得直接引用其它工具的全局（必须经 v2util.
 test('工具层新增文件必须登记（防事实上的多份实现）', () => {
   var known = {};
   L0.concat(L0B, L1, ASSEMBLY).forEach(function (n) { known[n] = true; });
-  var looksLikeTool = /^(util|error|banner|toast|copy|inflight|latest|poll|paging|focus|confirm)[a-z-]*\.js$/;
+  var looksLikeTool = /^(util|error|banner|toast|copy|inflight|latest|poll|paging|focus|confirm|dirty)[a-z-]*\.js$/;
   var bad = [];
   fs.readdirSync(DIR).forEach(function (n) {
     if (n.indexOf('.test.js') >= 0) { return; }
