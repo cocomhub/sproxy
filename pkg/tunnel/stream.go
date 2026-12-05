@@ -280,34 +280,58 @@ func (e *StreamEncryptor) EncryptChunk(plaintext []byte, w io.Writer, aad []byte
 	return total, nil
 }
 
-// EncryptStream 使用流加密器从 r 中分块读取数据并加密写入 w。
+// EncryptStream 使用流加密器从 r 中逐次读取并加密写入 w。
 // 每个块使用 aad 作为 GCM 的额外认证数据。
 // 返回写入 w 的总字节数。
+//
+// **分块语义**：每次 Read 的返回值就是一个密文块（≤ chunkSize），不再用
+// io.ReadFull 聚合成固定 64 KiB 块。这样上游一次小写入（SSE event / handler
+// Flush 后的一小段）会立即成为独立块送达对端，而不是等凑满 64 KiB 或 EOF；
+// 大流量源（文件/网卡）一次 Read 仍会填满 chunkSize，吞吐路径不变。
 func (e *StreamEncryptor) EncryptStream(r io.Reader, w io.Writer, aad []byte) (int64, error) {
 	var written int64
 	for {
-		buf := getBuf(e.chunkSize)
-		n, readErr := io.ReadFull(r, buf)
-		if n == 0 && readErr == io.EOF {
-			putBuf(buf, 0)
-			break
-		}
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			putBuf(buf, n)
-			return written, fmt.Errorf("encrypt stream: read: %w", readErr)
-		}
-
-		nw, err := e.EncryptChunk(buf[:n], w, aad)
-		written += int64(nw)
-		putBuf(buf, n)
+		done, err := e.encryptNextChunk(r, w, aad, &written)
 		if err != nil {
 			return written, err
 		}
-		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
-			break
+		if done {
+			return written, nil
 		}
 	}
-	return written, nil
+}
+
+// encryptNextChunk 读取一次（≤ chunkSize）并加密；done=true 表示流已结束。
+// 拆出该 helper 只为把 gocognit 保持在阈值内（读/加密/EOF 三种收尾各自独立）。
+func (e *StreamEncryptor) encryptNextChunk(r io.Reader, w io.Writer, aad []byte, written *int64) (bool, error) {
+	buf := getBuf(e.chunkSize)
+	n, readErr := r.Read(buf)
+	if n == 0 {
+		putBuf(buf, 0)
+		switch {
+		case readErr == io.EOF:
+			return true, nil
+		case readErr != nil:
+			return false, fmt.Errorf("encrypt stream: read: %w", readErr)
+		default:
+			// Read 允许返回 (0, nil)：重试，避免空块。
+			return false, nil
+		}
+	}
+
+	nw, err := e.EncryptChunk(buf[:n], w, aad)
+	*written += int64(nw)
+	putBuf(buf, n)
+	if err != nil {
+		return false, err
+	}
+	if readErr != nil {
+		if readErr == io.EOF {
+			return true, nil
+		}
+		return false, fmt.Errorf("encrypt stream: read: %w", readErr)
+	}
+	return false, nil
 }
 
 // StreamDecryptor 封装 AES-256-GCM 流式解密。

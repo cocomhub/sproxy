@@ -34,8 +34,13 @@ SPDX-License-Identifier: Apache-2.0
 - `encrypted metadata`：`Encrypt(key, metadataJSON)`，明文是 JSON：
   - 请求：`{"method": "...", "url": "...", "headers": {...}}`
   - 响应：`{"proto": "HTTP/1.1", "status": 200, "headers": {...}, "content_length": -1}`
-- `stream chunks`：body 的流式加密，逐块 `[2B chunkLen][nonce|ciphertext|tag]`，
-  默认 64 KiB / 块。每块独立加密，可以边接收边解密、边发送边加密，内存占用恒定。
+- `stream chunks`：body 的流式加密，逐块 `[4B chunkLen][nonce|ciphertext|tag]`。
+  每块 = 一次 `Read` 的返回（**≤ `chunkSize` 默认 64 KiB**），**不做 64 KiB 聚合**：
+  上游小写入（SSE event / handler `Flush`）立即形成独立块送达对端，大流量源仍一次读满
+  64 KiB。每块独立加密，可以边接收边解密、边发送边加密，内存占用恒定。
+- **Flush / SSE**：本地 handler 的 `http.ResponseWriter` 实现 `http.Flusher`
+  （`streamRecorder.Flush`），SSE / 长轮询 / 逐条推送可增量下发；无显式 Flush 时
+  也按每次 `Write` 分块（pipe 无缓冲，写端返回即已交给加密循环）。
 
 ### 加密参数
 

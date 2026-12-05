@@ -381,3 +381,12 @@ func (sr *streamRecorder) Write(data []byte) (int, error) {
 	})
 	return sr.bodyWriter.Write(data)
 }
+
+// Flush 实现 http.Flusher：本地 handler（SSE/长轮询/逐条推送）据此判断响应可增量下发。
+// body 经**无缓冲** io.Pipe 交给加密 goroutine：Write 返回时数据已被读取，加密循环
+// 逐次 Read 立即成块（见 StreamEncryptor.EncryptStream 的分块语义），因此这里无需
+// 额外缓冲/等待；真正的背压仍由 pipe 与流控窗口提供（不会无限缓存）。
+func (sr *streamRecorder) Flush() {}
+
+// 编译期断言：SSE/流式 handler 通过 http.ResponseController 检测 Flusher。
+var _ http.Flusher = (*streamRecorder)(nil)
