@@ -29,7 +29,7 @@ func TestTagSaveHTTPError_AbsentIs404(t *testing.T) {
 	if he == nil || he.Status != http.StatusNotFound {
 		t.Fatalf("条目已消失应 404, got %+v", he)
 	}
-	if he.Message != errMsgTagsFileNotFound {
+	if he.Message != errMsgFileNotFound {
 		t.Fatalf("文案应为「文件不存在」, got %q", he.Message)
 	}
 }
