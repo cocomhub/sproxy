@@ -80,14 +80,14 @@ func TestExternalUploadReadRoundtrip(t *testing.T) {
 	if dp == nil {
 		t.Fatal("外部卷读路径未命中 alice/user/movie.bin（键空间仍断连）")
 	}
-	if dp.redirectURL != "" {
+	if dp.RedirectURL != "" {
 		t.Fatal("secretdata 恒私密不应有直链")
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("secretdata 应走服务端 source")
 	}
 	// 3. Source 打开能读到写的内容（RangeSeeker 消费）。
-	info, serr := dp.source.Stat(context.Background())
+	info, serr := dp.Source.Stat(context.Background())
 	if serr != nil || info.Size() != 12 {
 		t.Fatalf("Source.Stat size=%d err=%v want 12", info.Size(), serr)
 	}

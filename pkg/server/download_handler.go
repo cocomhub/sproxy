@@ -82,26 +82,20 @@ func validateCloudArchiveName(name string) *downloadPathError {
 }
 
 // downloadPath 是 resolveDownloadPath 的解析结果。
-// 所有 kind 均返回 tnt + 租户根内相对路径 rel，后续经 tenant.Root().Open/Stat 打开
-// （os.Root 防符号链接逃逸）：
-//   - kind 为空 → user/<path>
-//   - kind=cloud_task → cloud/<taskID>/<file>
-//   - kind=cloud_archive → archive/<name>
-type downloadPath struct {
-	filename string          // 用户可见文件名（Content-Disposition / 日志 / checksum key）
-	volName  string          // 文件所在卷名（locate 命中时；空 = 旧路径/回落默认租户）
-	tnt      *storage.Tenant // 非 nil = 经 Tenant.Root 定位（防符号链接逃逸）
-	rel      string          // 租户根内相对路径（如 user/dir/f.txt、cloud/<taskID>/<file>、archive/<name>）
-	// redirectURL 是 302 直链目标（B 态：明文外部卷且未私密，2026-10-05 通用文件获取）。
-	// 非空时 Download/DownloadChunk 打开前直接 302；Stat 不据此重定向（经 source）。
-	redirectURL string
-	// source 是外部卷服务端读取源（A/C 态：secretdata 加密卷 / 私密明文外部卷）。
-	// 非 nil 时 OpenPath/StatPath 经它打开/stat（绕过 Tenant.Root）。
-	source files.DownloadSource
-	// ciphertext = 请求 at-rest 加密卷的存储原样字节（?ciphertext=1，不解密）。
-	// 加密只在存储层，用户常规访问恒为明文；此开关供备份/迁移/带外校验。
-	ciphertext bool
-}
+//
+// **别名到领域类型（2026-12-05 收敛，非「为抽离而抽离」）**。
+//
+// 判断依据（为什么是**真重复**而非合理分叉）：
+//  1. 字段集合**完全相同**（Filename / VolumeName / Tenant / Rel / RedirectURL / Source / Ciphertext），
+//     且**没有任何一方独有字段** —— 不存在「各自演进」的事实证据；
+//  2. 语义层次一致：都是「已解析的下载目标」（装配层解析 HTTP 参数 → 领域层消费）；
+//  3. 保留两份的成本是**每次改字段要改两处**，且两处之间要写转换代码（此前是逐字段拷贝） 。
+//
+// 若将来**确实需要分叉**（例如装配层要多带请求态、领域层要多带统计态），
+// 正确做法是**在此处改为独立 struct 并写清分叉理由**，而不是继续维持同构副本。
+//
+// `pkg/files` 是 Global 层（`pkg/` 非 `pkg/server/`）⇒ 装配层 import 它不违反 R4。
+type downloadPath = files.DownloadPath
 
 // resolveDownloadPath 解析 /download、/download/chunk 与 /api/files/stat 的文件路径。
 // 返回 downloadPath：
@@ -141,7 +135,7 @@ func (h *Handlers) resolveDownloadPath(r *http.Request) (*downloadPath, error) {
 	}
 	if r.URL.Query().Get("ciphertext") == "1" {
 		// at-rest 加密卷请求存储原样字节（不解密）；非加密卷无副作用。
-		dp.ciphertext = true
+		dp.Ciphertext = true
 	}
 	return dp, nil
 }
@@ -191,7 +185,7 @@ func (h *Handlers) resolveDownloadPathDefault(r *http.Request, name string) (*do
 		if !h.defaultVolumeAllows(owner) {
 			return nil, &downloadPathError{status: http.StatusNotFound, message: errMsgFileNotFound}
 		}
-		return &downloadPath{filename: remotePath, tnt: tnt0, rel: rel}, nil
+		return &downloadPath{Filename: remotePath, Tenant: tnt0, Rel: rel}, nil
 	}
 	// 冷热分层读时回迁（roadmap 3.3 P1 + warm 档细化）：普通下载命中 cold/warm 卷文件
 	// → 自动迁移回 hot 卷（API 无感；审计 volume_tier_promote）。无 hot 卷/回迁失败
@@ -199,7 +193,7 @@ func (h *Handlers) resolveDownloadPathDefault(r *http.Request, name string) (*do
 	if promoted := h.resolveTierPromote(r, owner, remotePath, rel, loc); promoted != nil {
 		return promoted, nil
 	}
-	return &downloadPath{filename: remotePath, volName: loc.volumeName, tnt: loc.tenant, rel: rel}, nil
+	return &downloadPath{Filename: remotePath, VolumeName: loc.volumeName, Tenant: loc.tenant, Rel: rel}, nil
 }
 
 // resolveTierPromote 冷热分层读时回迁：命中 cold/warm 卷文件 → 自动迁移回 hot 卷
@@ -216,7 +210,7 @@ func (h *Handlers) resolveTierPromote(r *http.Request, owner, remotePath, rel st
 				})
 				// 回迁成功后目标租户为 hot 卷租户。
 				if tnt := h.volumeTenant(hot, owner); tnt != nil {
-					return &downloadPath{filename: remotePath, volName: hot, tnt: tnt, rel: rel}
+					return &downloadPath{Filename: remotePath, VolumeName: hot, Tenant: tnt, Rel: rel}
 				}
 				_ = resp
 			}
@@ -235,7 +229,7 @@ func (h *Handlers) resolveCloudArchivePath(r *http.Request, name string) (*downl
 	if tnt == nil || rel == "" {
 		return nil, &downloadPathError{status: http.StatusBadRequest, message: errMsgInvalidPath}
 	}
-	return &downloadPath{filename: name, tnt: tnt, rel: rel}, nil
+	return &downloadPath{Filename: name, Tenant: tnt, Rel: rel}, nil
 }
 
 // resolveCloudTaskPath 解析 kind=cloud_task 云任务文件路径：校验任务对请求者可见 +
@@ -283,7 +277,7 @@ func (h *Handlers) resolveCloudTaskPath(r *http.Request, name string) (*download
 	if !ok {
 		return nil, &downloadPathError{status: http.StatusNotFound, message: errMsgFileNotFound}
 	}
-	return &downloadPath{filename: remotePath, tnt: tnt, rel: rel}, nil
+	return &downloadPath{Filename: remotePath, Tenant: tnt, Rel: rel}, nil
 }
 
 // ---- 路由注册引用的薄适配（路由 pattern 与处理器名逐字不变） ----

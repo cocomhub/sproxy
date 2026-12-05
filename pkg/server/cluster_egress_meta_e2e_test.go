@@ -90,12 +90,12 @@ func readEgress(t *testing.T, h *Handlers, name string) ([]byte, error) {
 	t.Helper()
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		testDualOwner, "user/docs/verified.bin", name, "")
-	if dp == nil || dp.source == nil {
+	if dp == nil || dp.Source == nil {
 		t.Fatal("出口侧 egress 卷应命中 A 态 source")
 	}
 	svc := h.fileService()
 	rc, oerr := svc.OpenPath(context.Background(), files.DownloadPath{
-		Source: dp.source, Filename: name, Rel: testDualOwner + "/user/docs/verified.bin",
+		Source: dp.Source, Filename: name, Rel: testDualOwner + "/user/docs/verified.bin",
 	})
 	if oerr != nil {
 		return nil, oerr
@@ -118,7 +118,7 @@ func TestClusterEgress_MetaVerifiedDownload(t *testing.T) {
 	// 1. meta 能力确实注入（修复前恒 nil = 零校验回归）。
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		testDualOwner, "user/docs/verified.bin", "verified.bin", "")
-	src, ok := dp.source.(*externalDownloadSource)
+	src, ok := dp.Source.(*externalDownloadSource)
 	if !ok || src.fileMeta == nil {
 		t.Fatal("egress 下载源必须注入 FileMeta 读取器（否则零校验）")
 	}

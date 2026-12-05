@@ -361,7 +361,7 @@ func (h *Handlers) resolveDownloadPathForFiles(r *http.Request) (files.DownloadP
 	if err != nil {
 		return files.DownloadPath{}, toFilesHTTPError(err)
 	}
-	return files.DownloadPath{Filename: dp.filename, VolumeName: dp.volName, Tenant: dp.tnt, Rel: dp.rel, RedirectURL: dp.redirectURL, Source: dp.source, Ciphertext: dp.ciphertext}, nil
+	return files.DownloadPath{Filename: dp.Filename, VolumeName: dp.VolumeName, Tenant: dp.Tenant, Rel: dp.Rel, RedirectURL: dp.RedirectURL, Source: dp.Source, Ciphertext: dp.Ciphertext}, nil
 }
 
 // locateOwnerFileForFiles 把 locateOwnerFile 的结果适配为子包的值类型。

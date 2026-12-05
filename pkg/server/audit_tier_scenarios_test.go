@@ -61,8 +61,8 @@ func TestAuditScenario_TierDowngradeAndPromote(t *testing.T) {
 	if dp == nil {
 		t.Fatal("冷层文件应被回迁到 hot 卷（resolveTierPromote 返回 nil ⇒ 未回迁 ✗）")
 	}
-	if dp.volName != "hot" {
-		t.Errorf("回迁目标卷 = %q, want hot", dp.volName)
+	if dp.VolumeName != "hot" {
+		t.Errorf("回迁目标卷 = %q, want hot", dp.VolumeName)
 	}
 	promoted, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_promote"}, 0, false)
 	if len(promoted) == 0 {
