@@ -925,6 +925,8 @@
       "Some volumes could not be read; results may be incomplete (retry with Refresh later)",
     "搜索结果达到上限已截断，可缩小关键词或指定卷后重试":
       "Search hit the result limit and was truncated; narrow the query or pick a volume",
+    "（统计不完整，实际可能更多）": " (incomplete statistics — actual may be higher)",
+    "统计不完整：": "Statistics incomplete: ",
     "有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）":
       "Unsaved changes kept — your input was not overwritten (use \"Reload\" to discard and refresh)",
     "回收站读取": "Trash read",

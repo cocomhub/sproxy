@@ -4,6 +4,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -72,7 +73,7 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 
 	owner := ActorFrom(r.Context())
 	root := h.statsRootFor(owner)
-	totalFiles, totalSize := ops.WalkUploadStats(root, h.logger)
+	totalFiles, totalSize, skipped := ops.WalkUploadStats(root, h.logger)
 
 	resp := StatsResponse{
 		DiskUsage: DiskUsageStats{
@@ -81,6 +82,9 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 			TotalSize:   totalSize,
 		},
 	}
+
+	// 读面契约：遍历有跳过 ⇒ 数字偏小，必须标 partial（否则用户把少算当真实占用）。
+	applyStatsPartial(&resp, skipped, nil)
 
 	if scannedAt, ok := h.statsScannedAt(); !ok {
 		sendJSONResponse(w, map[string]any{
@@ -120,6 +124,7 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 	total, free, used, err := diskStats(r.Context(), resolveDefaultVolumeRoot(cfg), h.log())
 	if err != nil {
 		h.log().WarnContext(r.Context(), "stats: 获取磁盘统计失败", "error", err)
+		applyStatsPartial(&resp, 0, err)
 	} else {
 		resp.DiskTotal = total
 		resp.DiskFree = free
@@ -127,6 +132,26 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sendJSONResponse(w, resp, http.StatusOK)
+}
+
+// applyStatsPartial 把「本次统计不完整」的事实写进响应（读面契约，唯一实现）：
+//   - skipped>0：遍历有路径读不到 ⇒ 文件数/大小偏小；
+//   - diskErr!=nil：磁盘容量统计失败 ⇒ `disk_*` 为零值（不是真实容量）。
+//
+// 纯函数（便于单测）：调用方只负责把真实事实传进来，措辞在这里统一。
+func applyStatsPartial(resp *StatsResponse, skipped int, diskErr error) {
+	if resp == nil {
+		return
+	}
+	if skipped > 0 {
+		resp.Partial = true
+		resp.PartialReasons = append(resp.PartialReasons,
+			fmt.Sprintf("有 %d 个路径读取失败被跳过，文件数与大小可能偏小", skipped))
+	}
+	if diskErr != nil {
+		resp.Partial = true
+		resp.PartialReasons = append(resp.PartialReasons, "磁盘容量统计失败（disk_* 字段为零值，非真实容量）")
+	}
 }
 
 // statsScannedAt 返回最近一次存储扫描时间与可用标记（storageMgr 未装配 → 可用但无时间）。

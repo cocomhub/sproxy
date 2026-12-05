@@ -55,6 +55,12 @@ type StatsResponse struct {
 
 	// 配额水位（roadmap P2 配额预警残余）：认证用户 → 本租户使用量/上限/水位。
 	Quota QuotaStatus `json:"quota"`
+
+	// Partial 表示**本次统计不完整**（2026-12-04 读面契约）：遍历有路径读不到、或磁盘统计失败。
+	// 此时数字是**偏小/为零**的近似值，UI 不得当成真值展示。
+	Partial bool `json:"partial,omitempty"`
+	// PartialReasons 是具体原因（用户可读，供 UI/排障直接展示）。
+	PartialReasons []string `json:"partial_reasons,omitempty"`
 }
 
 // QuotaStatus 是 per-owner 配额水位（admin 空 owner = 全局聚合）。
@@ -107,18 +113,22 @@ func BucketOf(rel string) string {
 // 新布局桶语义（storage.Root）：只统计 user/ 桶内的文件；跳过其它功能桶（cloud/archive/
 // chunk/version/meta）、遗留 .__ 魔法目录、.checksums.json 与 LAYOUT_VERSION。
 // 旧布局平铺文件（无桶结构）按用户文件计入。
-func WalkUploadStats(root string, logger *slog.Logger) (totalFiles int, totalSize int64) {
+// 返回 (files, size, skippedPaths)：skippedPaths>0 表示**遍历有跳过**（读不到/出错）⇒ 数字偏小，
+// 调用方必须据此标记「统计不完整」（否则用户把少算的数当成真值）。
+func WalkUploadStats(root string, logger *slog.Logger) (totalFiles int, totalSize int64, skippedPaths int) {
 	acc := &uploadStatsAccumulator{}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		return walkUploadStatsEntry(logger, root, path, d, err, acc)
 	})
-	return acc.files, acc.size
+	return acc.files, acc.size, acc.skipped
 }
 
 // uploadStatsAccumulator 是 walkUploadStats 的累计器（文件数 + 字节）。
 type uploadStatsAccumulator struct {
 	files int
 	size  int64
+	// skipped 是遍历中「读不到而跳过」的路径数（非用户内容跳过，如内部桶）。
+	skipped int
 }
 
 // walkUploadStatsEntry 是 walkUploadStats 的 WalkDir 回调实现：按桶/文件类型判定是否
@@ -126,6 +136,7 @@ type uploadStatsAccumulator struct {
 func walkUploadStatsEntry(logger *slog.Logger, root, path string, d os.DirEntry, err error, acc *uploadStatsAccumulator) error {
 	if err != nil {
 		logger.Warn("stats: WalkDir 遍历错误，跳过", "path", path, "error", err)
+		acc.skipped++
 		return nil
 	}
 	rel, relErr := filepath.Rel(root, path)
