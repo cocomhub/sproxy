@@ -634,7 +634,7 @@ func (s *Service) OpenPath(ctx context.Context, dp DownloadPath) (OpenedFile, er
 		if os.IsNotExist(err) {
 			return OpenedFile{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
-		logReadFailure(s.rt.logger(), dp.Filename, "", err)
+		s.logReadFailureThrottled(dp.Filename, "", err)
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
 	if file == nil {
@@ -709,7 +709,7 @@ func (s *Service) openExternalSource(ctx context.Context, dp DownloadPath) (Open
 	}
 	seeker, oerr := dp.Source.Open(ctx)
 	if oerr != nil {
-		logReadFailure(s.rt.logger(), dp.Filename, dp.VolumeName, oerr)
+		s.logReadFailureThrottled(dp.Filename, dp.VolumeName, oerr)
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
 	return OpenedFile{File: seeker, Info: info}, nil

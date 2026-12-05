@@ -664,6 +664,10 @@ type Service struct {
 	// vectorTopKDefault 是语义搜索的默认返回条数（配置 `notify.ai_search.topk`；
 	// <=0 = 用内置默认 10）。经 SetVectorTopKDefault 在装配期注入。
 	vectorTopKDefault int
+	// readFail / readFailMu：读取失败日志的去抖状态（见 log_read_failure_throttle.go）。
+	// 惰性初始化 ⇒ 不改变任何构造函数。
+	readFail   *readFailureThrottle
+	readFailMu sync.Mutex
 	// checksumRebuild 记录「已尝试过从 meta 重建台账」的 owner（每 owner 仅一次，防列表路径
 	// 反复全量遍历）。值为 struct{}。
 	checksumRebuild sync.Map
