@@ -1223,6 +1223,7 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   
 | `cleanup-empty` | 只删**空**落选容器（含文件的跳过并留证） | 是（仅空容器） |
 | `cleanup-safe` | 删**无争议**组（`Conflicted=false`，落选内容全被权威覆盖）的全部落选容器；**争议组一律跳过**并告警；删除前先导出+留证 | 是（有争议的不动） |
 | `apply` | 把历史随机名容器**改名**到确定性名（分批、限速、幂等、可续跑） | 是（只改名） |
+| `cleanup-superseded-meta` | 收敛「同 rel 落选 meta」：**先复核再删**（保留者必须在盘；同版本必须内容相同），单条失败可重跑续跑；同版本不同内容 ⇒ 真冲突，登记 `meta_superseded_conflict` 事项交人工 | 是（只删落选 meta） |
 
 推荐顺序（每步都可停下检查）：`audit` → （`export` 核对争议组）→ `cleanup-safe` → `apply` → 再跑
 一次 `audit` 确认 `groups=0`。

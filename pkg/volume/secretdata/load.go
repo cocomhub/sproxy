@@ -217,6 +217,9 @@ func (s *SecretdataFS) loadContainerFileMeta(ctx context.Context, container, dir
 	// 静默旧覆盖新」的旧版本复活吞新（narrow 双故障窗口；反幽灵排序未根治此窗口）。
 	prev, keep := s.resolveSameRelConflict(rel, container, f.Name, mm)
 	if !keep {
+		// **落选 meta 必须留痕**（用户要求：任何清理动作都要可审计、可中断续跑）：
+		// 记录 (rel, 容器, 保留名, 落选名, 版本)，供 `cleanup-superseded-meta` 幂等收敛。
+		s.recordSupersededMetaLocked(rel, container, prev, f.Name, mm)
 		s.mu.Unlock()
 		return
 	}

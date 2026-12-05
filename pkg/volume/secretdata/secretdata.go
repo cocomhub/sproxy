@@ -368,6 +368,9 @@ const (
 	// （写入已提交，但块缺失）⇒ 文件不可读/不完整，**不可自愈**，只能从源重传。
 	// 与 `pkg/server/issues.KindBlobChunkMissing` 同值（两侧各有常量；值由测试锁定）。
 	issueKindBlobChunkMissing = "blob_chunk_missing"
+	// issueKindSupersededMetaConflict：同 rel 存在**同版本但内容不同**的 meta（两个写者）——
+	// 真冲突，禁止自动删除，需人工确认；`needs_human`。
+	issueKindSupersededMetaConflict = "meta_superseded_conflict"
 )
 
 // reportStorageIssue 是 nil-safe 的上报封装（未装配 reporter ⇒ 静默 no-op，零回归）。
@@ -529,6 +532,11 @@ type SecretdataFS struct {
 	// keyCache 是派生密钥小容量 LRU 缓存（(salt)→key；并行 loadIndex 缓解重复 scrypt，
 	// 去重克隆 meta 共享 salt）。
 	keyCache *deriveCache
+	// supersededMetaGroups 记录加载期发现的「同 rel 多 meta」中的**落选** meta blob
+	// （保留最高 BaseVersion 者）。用于可审计的收敛清理：**只删确认落选且内容不更新的**，
+	// 中断后重跑可继续（幂等）。
+	supersededMetaGroups []supersededMetaGroup
+
 	// deleteFaultForTest 是**测试注入**的删除故障钩子（生产恒 nil）：nil = 正常删除。
 	// 走结构体私有字段而非包级变量（AGENTS 7b：禁止运行期替换全局 seam）；运行期只读 ⇒ 并发安全。
 	deleteFaultForTest func(container string) error
@@ -796,6 +804,8 @@ func (s *SecretdataFS) runNormalizeNamesAction(action string) {
 		s.runCleanupEmptyAction(ctx)
 	case "cleanup-safe":
 		s.runCleanupSafeAction(ctx)
+	case "cleanup-superseded-meta":
+		s.runCleanupSupersededMetaAction(ctx)
 	case "apply":
 		s.runApplyAction(ctx)
 	}
