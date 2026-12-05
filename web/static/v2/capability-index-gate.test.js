@@ -181,3 +181,41 @@ test('公共全局唯一性门禁自测：识别重复定义、放行同名同�
   const uniq = [...new Set(names)];
   assert.deepStrictEqual(uniq, ['v2a', 'v2b']);
 });
+
+test('视图不得**重新定义**能力模块的公共全局（兜底请放调用点）', () => {
+  // 反面教材（#1767）：`files-actions.js` 把内部**委派垫片**赋给 `window.v2toast`，
+  // 于是 toast 有了两份实现 —— 谁后加载谁生效，且垫片在 toast.js 未加载时只 console.warn
+  // （静默失败，掩盖装配错误）。
+  //
+  // 注意：视图**实例句柄**（如 `window.v2filesView`，只此一处定义、供其它视图调用）是合法的；
+  // 本用例只禁止「能力模块已拥有的全局」被视图再次赋值。
+  const capGlobals = new Set();
+  for (const f of fs.readdirSync(DIR)) {
+    if (!f.endsWith('.js') || f.endsWith('.test.js') || VIEWS.has(f)) { continue; }
+    const src = fs.readFileSync(path.join(DIR, f), 'utf8');
+    for (const m of src.matchAll(/(?:window|root|self|globalThis)\.(v2[A-Za-z]+)\s*=(?!=)/g)) {
+      capGlobals.add(m[1]);
+    }
+  }
+  assert.ok(capGlobals.size >= 10, '能力模块导出的全局过少（' + capGlobals.size + '），扫描面可疑');
+
+  const bad = [];
+  for (const f of VIEWS) {
+    const file = path.join(DIR, f);
+    if (!fs.existsSync(file)) { continue; }
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/(?:window|root|self|globalThis)\.(v2[A-Za-z]+)\s*=(?!=)/g)) {
+      if (capGlobals.has(m[1])) { bad.push(f + ' → ' + m[1]); }
+    }
+  }
+  assert.deepStrictEqual(bad, [],
+    '视图重新定义了能力模块的公共全局（同一能力两份实现，后加载者生效）：' + NL + '  ' + bad.join(NL + '  ')
+    + NL + '修法：删掉赋值，调用本地 helper（多数已委派到能力模块）。');
+});
+
+test('视图全局赋值门禁自测：识别赋值、放行比较', () => {
+  const re = /(?:window|root|self|globalThis)\.(v2[A-Za-z]+)\s*=(?!=)/g;
+  assert.deepStrictEqual([...`window.v2toast = x;`.matchAll(re)].map((m) => m[1]), ['v2toast']);
+  assert.deepStrictEqual([...`if (window.v2toast === f) {}`.matchAll(re)], [], '比较不算赋值');
+  assert.deepStrictEqual([...`if (window.v2toast == null) {}`.matchAll(re)], [], '宽松比较也不算');
+});
