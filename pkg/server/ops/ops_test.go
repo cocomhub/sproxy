@@ -97,7 +97,7 @@ func TestWalkUploadStats_CategorySplit(t *testing.T) {
 			t.Fatalf("write: %v", wErr)
 		}
 	}
-	uf, ch, ve, cl := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
+	uf, ch, ve, cl, _ := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
 	if uf != 4 || cl != 8 || ch != 4 || ve != 4 {
 		t.Fatalf("分类用量 = user=%d cloud=%d chunk=%d version=%d，want 4/8/4/4", uf, cl, ch, ve)
 	}
@@ -344,7 +344,7 @@ func TestWalkUploadStats_NotFound(t *testing.T) {
 	if files, size, _ := WalkUploadStats(missing, logger); files != 0 || size != 0 {
 		t.Fatalf("WalkUploadStats = %d/%d，want 0/0", files, size)
 	}
-	uf, ch, ve, cl := WalkUploadStatsByCategory(missing, logger)
+	uf, ch, ve, cl, _ := WalkUploadStatsByCategory(missing, logger)
 	if uf != 0 || ch != 0 || ve != 0 || cl != 0 {
 		t.Fatalf("ByCategory = %d/%d/%d/%d，want 全 0", uf, ch, ve, cl)
 	}
@@ -395,7 +395,7 @@ func TestWalkUploadStatsByCategory_Skips(t *testing.T) {
 	} {
 		writeFixtureFile(t, dir, p, "1234")
 	}
-	uf, ch, ve, cl := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
+	uf, ch, ve, cl, _ := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
 	if uf != 8 || ch != 0 || ve != 0 || cl != 0 {
 		t.Fatalf("ByCategory = user=%d chunk=%d version=%d cloud=%d，want 8/0/0/0", uf, ch, ve, cl)
 	}
@@ -409,7 +409,7 @@ func TestWalkUploadStatsByCategory_FlatBucketNamedFiles(t *testing.T) {
 	for _, p := range []string{"meta", "backup", "old.txt"} {
 		writeFixtureFile(t, dir, p, "1234")
 	}
-	uf, ch, ve, cl := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
+	uf, ch, ve, cl, _ := WalkUploadStatsByCategory(dir, slog.New(slog.DiscardHandler))
 	if uf != 4 || ch != 0 || ve != 0 || cl != 0 {
 		t.Fatalf("ByCategory = user=%d chunk=%d version=%d cloud=%d，want 4/0/0/0", uf, ch, ve, cl)
 	}
@@ -537,5 +537,19 @@ func TestWalkUploadStats_CountsSkippedPaths(t *testing.T) {
 	}
 	if acc.files != 0 || acc.size != 0 {
 		t.Fatalf("跳过的路径不得计入文件数/大小: files=%d size=%d", acc.files, acc.size)
+	}
+}
+
+// TestWalkUploadStatsByCategory_CountsSkippedPaths 分类遍历的「跳过」也必须计数。
+//
+// 读面契约：分类用量（storage_user_files 等）与 files/size 同源统计 ⇒ 跳过同样让数字偏小，
+// 只对 files/size 标 partial 而漏掉分类，会让配额判断依据一半可信一半不可信。
+func TestWalkUploadStatsByCategory_CountsSkippedPaths(t *testing.T) {
+	t.Parallel()
+	acc := &uploadCategoryAccum{}
+	walkUploadStatsCategoryEntry(slog.New(slog.DiscardHandler), "/root", "/root/boom", nil,
+		errors.New("permission denied"), acc)
+	if acc.skipped != 1 {
+		t.Fatalf("分类遍历的读不到路径必须计入 skipped，got %d", acc.skipped)
 	}
 }

@@ -1246,7 +1246,8 @@ Hub 统计。
 服务端统计信息（文件数/大小/存储用量等；隧道内层裸注册，隧道加密即认证）。
 
 - **统计不完整必须显式**（`partial` + `partial_reasons`，2026-12-04 读面契约）：
-  - 轻量遍历有路径读不到被跳过 ⇒ `disk_usage.total_files/total_size` **偏小**；
+  - 轻量遍历有路径读不到被跳过 ⇒ `disk_usage.total_files/total_size` **偏小**（未装配配额层时
+    的按分类回退遍历同样计入：`storage_user_files` 等分类数字一并偏小，同一 `partial` 标记）；
   - 磁盘容量探测失败 ⇒ `disk_total/disk_free/disk_used` 为零值（**不是真实容量**）。
   两种情形都会置 `"partial": true` 并给出可读原因；UI 在 KPI 上标注「统计不完整，实际可能更多」，
   避免用户拿「少算的数」做配额决策。

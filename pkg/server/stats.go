@@ -180,8 +180,11 @@ func (h *Handlers) fillOwnerStatsUsage(resp *StatsResponse, owner, root string) 
 		resp.Quota = ops.QuotaStatusOf(scope)
 		return
 	}
-	// 未装配 quota：回退磁盘遍历分类。
-	uf, ch, ve, cl := ops.WalkUploadStatsByCategory(root, h.logger)
+	// 未装配 quota：回退磁盘遍历分类（遍历跳过同样让分类数字偏小 ⇒ 一并标 partial）。
+	uf, ch, ve, cl, skipped := ops.WalkUploadStatsByCategory(root, h.logger)
+	if skipped > 0 && !resp.Partial {
+		applyStatsPartial(resp, skipped, nil)
+	}
 	resp.StorageUserFiles = uf
 	resp.StorageCloud = cl
 	resp.StorageChunked = ch
