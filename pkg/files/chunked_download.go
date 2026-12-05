@@ -161,6 +161,16 @@ func setChunkResponseHeaders(w http.ResponseWriter, filename string, offset, len
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", length))
 }
 
+// setEmptyChunkHeaders 设置**零长度**分块响应的头（不带 Content-Range）。
+//
+// 为什么不发 Content-Range：`bytes 0--1/0` 非法（first>last）；而 `bytes */0` 只允许出现在
+// 416 响应里。零长度 200 响应按 RFC 只需 Content-Length: 0。
+func setEmptyChunkHeaders(w http.ResponseWriter, filename string) {
+	w.Header().Set(headerContentType, contentTypeOctetStream)
+	w.Header().Set("Content-Disposition", formatContentDisposition(filename))
+	w.Header().Set("Content-Length", "0")
+}
+
 // DownloadChunk 下载文件的指定分块。
 //
 // 参数：
@@ -337,8 +347,12 @@ func (s *Service) chunkReadParams(w http.ResponseWriter, root *storage.Root, dp 
 	}
 	if offset >= fileSize {
 		if fileSize == 0 && offset == 0 {
-			// 空文件：返回 200 和 0 字节
-			setChunkResponseHeaders(w, dp.Filename, 0, 0, 0)
+			// 空文件：200 + 0 字节，**不发 Content-Range**。
+			//
+			// 历史缺陷（2026-12-04 实测）：这里曾调 `setChunkResponseHeaders(…,0,0,0)` ⇒
+			// `Content-Range: bytes 0--1/0`（first > last，且 `/0` 是零长度）—— RFC 7233 非法，
+			// 部分客户端会解析失败或把它当成「有 0 字节区间」。零长度响应不需要 Content-Range。
+			setEmptyChunkHeaders(w, dp.Filename)
 			w.WriteHeader(http.StatusOK)
 			return 0, 0, false
 		}
