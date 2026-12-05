@@ -3178,6 +3178,10 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删
   - 分块上传：`POST ?uploads`（init）/ `PUT ?partNumber=&uploadId=`（part）/ `POST ?uploadId=`（complete）/
     `DELETE ?uploadId=`（abort）
+  - **批量删除**：`POST /s3/<bucket>?delete`（`DeleteObjects`，≤ 1000 键）。响应恒 **200** + `<DeleteResult>`：
+    成功键 `<Deleted>`（`Quiet=true` 时省略）、失败键 `<Error>`（**部分成功是合法结果**，不影响其它键）；
+    **不存在的键按成功处理**（DeleteObject 幂等）。空列表 / 畸形 XML / 超 1000 键 ⇒ 400。
+    这是 `aws s3 rm --recursive` / `rclone purge` / `mc rm --recursive` 的必需入口。
 - 语义：写路径经统一写内核（配额双账本 + 元数据/台账）；加密卷透明加解密，`HEAD`/`GET` 的 size 为
   **用户可见（明文）长度**；不支持 CreateBucket / DeleteBucket
 - 错误：`400` key 为空 / 卷不可用；`403` 验签失败；`500` 列目录/读写失败
