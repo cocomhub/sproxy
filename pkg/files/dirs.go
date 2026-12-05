@@ -111,7 +111,7 @@ func (s *Service) Mkdir(w http.ResponseWriter, r *http.Request) {
 	res, err := s.MakeDir(r.Context(), s.rt.actorOf(r), r.URL.Query().Get("dirname"), r.URL.Query().Get("volume"))
 	if err != nil {
 		he := asHTTPError(err)
-		s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
+		s.writeHTTPError(w, he)
 		return
 	}
 	// 文案按结果分支：MkdirAll 幂等 ⇒ 已存在时**不得**声称「已创建」（与上传 outcome 同一判据）。
@@ -136,7 +136,7 @@ func (s *Service) Rmdir(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("volume"), r.URL.Query().Get("force") == "true")
 	if err != nil {
 		he := asHTTPError(err)
-		s.sendJSON(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
+		s.writeHTTPError(w, he)
 		return
 	}
 	s.sendJSON(w, UploadResponse{Success: true, Message: fmt.Sprintf("目录已删除: %s", res.RemotePath)}, http.StatusOK)

@@ -179,7 +179,7 @@ func (s *Service) makeDirExplicitVolume(ctx context.Context, owner, remotePath, 
 	created, err := ops.ExternalMkdir(ctx, owner, volName, remotePath)
 	if err != nil {
 		dirCharge.release()
-		return MakeDirResult{}, true, err
+		return MakeDirResult{}, true, asVolumeBusyHTTPError(err)
 	}
 	if !created {
 		dirCharge.release()

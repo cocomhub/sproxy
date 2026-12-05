@@ -420,6 +420,14 @@ func (s *Service) ensureExternalDir(ctx context.Context, w http.ResponseWriter, 
 		// **必须带出详情**：此前只回「创建目录失败」⇒ 生产故障无法定位（实测多条上传因此
 		// 只看到无信息量的 500）。
 		s.rt.logger().Warn("外部卷创建目标目录失败", "dir", dir, "error", derr)
+		// **暂时不可写（索引重建中）⇒ 503 + Retry-After**，而不是 500：这是可重试状态，
+		// 500 会被监控当故障、也会让客户端放弃重试（2026-12-05 真机实测）。
+		if errors.Is(derr, syncpkg.ErrVolumeBusy) {
+			w.Header().Set("Retry-After", volumeBusyRetryAfterValue)
+			s.sendJSON(w, ChunkCompleteResponse{Success: false,
+				Message: errMsgCreateDirFailed + ": " + derr.Error()}, http.StatusServiceUnavailable)
+			return false
+		}
 		s.sendJSON(w, ChunkCompleteResponse{Success: false,
 			Message: errMsgCreateDirFailed + ": " + derr.Error()}, http.StatusInternalServerError)
 		return false

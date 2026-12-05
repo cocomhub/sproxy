@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
@@ -482,10 +483,22 @@ func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncp
 
 // scanAllContainerDirMetas Phase 1：按容器并行扫描目录 meta（解密 + 旧格式 fail-closed）。
 // 经 s.loadGate 限并发（Imp-C：单次 scrypt 派生内存随 KDF 档位，无界并行会内存爆炸）。
+// logShadowScanProgress 打「影子重建扫描进度」（每 20 个容器一条，避免刷屏）。
+// 只在重建期（shadowScan）生效 ⇒ 启动扫描零噪声。
+func (s *SecretdataFS) logShadowScanProgress(done *atomic.Int64, total int) {
+	if !s.shadowScan {
+		return
+	}
+	if n := done.Add(1); n%20 == 0 || int(n) == total {
+		slog.Info("secretdata: 索引重建扫描进度", "done", n, "total", total)
+	}
+}
+
 func scanAllContainerDirMetas(ctx context.Context, s *SecretdataFS, containers []string) ([]dirScan, error) {
 	scans := make([]dirScan, len(containers))
 	errs := make([]error, len(containers))
 	var wg sync.WaitGroup
+	var done atomic.Int64
 	listGate := make(chan struct{}, maxContainerScanParallel)
 	for i, c := range containers {
 		wg.Add(1)
@@ -493,6 +506,7 @@ func scanAllContainerDirMetas(ctx context.Context, s *SecretdataFS, containers [
 			defer wg.Done()
 			listGate <- struct{}{} // 外部卷 ListDir 并发上限（限流保护）
 			defer func() { <-listGate }()
+			s.logShadowScanProgress(&done, len(containers))
 			s.loadGate <- struct{}{} // 派生并发上界（scrypt 内存）
 			defer func() { <-s.loadGate }()
 			scans[i] = dirScan{container: c}
