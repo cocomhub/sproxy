@@ -56,7 +56,7 @@
       '<p id="v2-confirm-msg"></p>' +
       '<label class="field" id="v2-confirm-field"><span id="v2-confirm-label"></span>' +
       '<input id="v2-confirm-input" autocomplete="off"></label>' +
-      '<p id="v2-confirm-err" class="muted" hidden></p>' +
+      '<p id="v2-confirm-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
       '<div class="modal-actions">' +
       '<button type="button" class="btn" data-act="cancel"></button>' +
       '<button type="button" class="btn" data-act="ok"></button>' +
@@ -87,8 +87,21 @@
   /** 校验失败时显示原因并保持打开（不静默丢输入）。 */
   function showErr(msg) {
     var err = boxEl('v2-confirm-err');
+    if (!err) { return; }
     err.textContent = msg || '';
     err.hidden = !msg;
+    // 把错误与**输入框**关联（WCAG 3.3.1）：`role="alert"` 只让读屏播报文本，
+    // 不告诉用户是哪个字段错了；`aria-invalid` + `aria-describedby` 才能让「这个输入框无效、
+    // 原因见错误块」被读屏正确朗读（焦点仍在输入框上时尤其重要）。
+    var input = boxEl('v2-confirm-input');
+    if (!input || !input.setAttribute) { return; }
+    if (msg) {
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', 'v2-confirm-err');
+    } else {
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+    }
   }
 
   /**
