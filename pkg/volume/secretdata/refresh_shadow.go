@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -74,11 +75,13 @@ func (s *SecretdataFS) newScanShadow() *SecretdataFS {
 		index: map[string]*metaEntry{}, dirs: map[string]struct{}{}, dirSegs: map[string]string{},
 		dirIDs: map[string]string{}, dirParents: map[string]string{}, dirMTime: map[string]int64{},
 		keyCache: newDeriveCache(64),
-		loadGate: make(chan struct{}, refreshShadowParallelism), dedupPool: map[string]*dedupBlob{},
+		// 派生并发上界与 NewFS **同源**（scrypt 内存决定）：写死小值会让大卷重建比启动扫描慢数倍。
+		loadGate: make(chan struct{}, s.scanParallelism()), dedupPool: map[string]*dedupBlob{},
 		// 元数据 L1b 必须有：扫描登记路径会 `Put` 并回收被淘汰的 meta 引用（nil 会 panic）。
 		// 影子用**独立**缓存，避免与 live 缓存互相淘汰；扫描结束后整体丢弃。
 		metaCache:       newMetaEntryCache(metaCacheBudget(s.opts.MetaCacheBytes.Bytes())),
 		disableSnapshot: true,
+		shadowScan:      true,
 	}
 	sh.basePolicy = s.basePolicy
 	return sh
@@ -112,6 +115,14 @@ func (s *SecretdataFS) rebuildViaShadow(ctx context.Context) error {
 	s.refreshPhase.Store(int32(refreshSwapping))
 	s.swapFrom(sh)
 	return nil
+}
+
+// scanParallelism 与 NewFS 的 loadGate 上界同源（按已注册算法的 KDF 档位派生）。
+func (s *SecretdataFS) scanParallelism() int {
+	if alg, ok := shardseal.AlgoByVersion(s.algoVer); ok {
+		return maxParallelLoads(&alg)
+	}
+	return 4
 }
 
 var _ = atomic.Bool{}

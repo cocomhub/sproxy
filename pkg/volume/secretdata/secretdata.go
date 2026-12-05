@@ -339,10 +339,6 @@ type IssueReporter interface {
 }
 
 // 上报用的稳定类型码（与 pkg/server/issues.Kind 对齐）。
-// refreshShadowParallelism 是影子扫描的 meta 解密并发上界（与 NewFS 的派生同量级：
-// 保守取 4，避免与被服务中的读共享内存峰值）。
-const refreshShadowParallelism = 4
-
 const (
 	issueKindDirMetaCleanupFailed = "dir_meta_cleanup_failed"
 	// issueKindBlobCleanupFailed：**删旧 blob 失败**（打标换 meta、改名删源 meta、删除文件删分块、
@@ -488,6 +484,8 @@ type SecretdataFS struct {
 	refreshPhase atomic.Int32
 	// disableSnapshot 让扫描路径**忽略索引快照**（影子重建必须真扫；构造期为 false）。
 	disableSnapshot bool
+	// shadowScan 标记当前实例是**影子重建**用的扫描镜像（进度日志只在重建时打）。
+	shadowScan bool
 
 	mu      sync.RWMutex
 	index   map[string]*metaEntry
