@@ -4,6 +4,29 @@
 > `docs/archive/2026-10-19-audit-wal-program.md`（R37）。本文件是**索引**：编号 → 断言所在的测试位置；
 > 每个门禁的**准确语义**以该测试的文档注释为准（本文件不重复描述，避免两处漂移）。
 
+## 0. 门禁成对原则（2026-12-04 沉淀）
+
+**一份契约需要两条门禁**：一条查「文档 → 代码/前端」，一条查「代码 → 文档」。
+单向时一定有一侧会漂移 —— 而且**不报错**：
+
+| 契约 | 正向 | 反向 |
+| --- | --- | --- |
+| 写面成功语义 | R79（文档的枚举值后端在产出 + 前端在分支） | R81（代码的成功语义常量必须登记） |
+| 读面「结果不完整」 | R78（文档的字段后端在产出 + 前端在消费） | R80（代码的 `*_known`/`partial`/`truncated` 必须登记） |
+| 能力矩阵 | 模块已登记 + 文件存在 + **关键 API 必须定义** | **公共全局只能有一个定义文件**；视图不得重定义能力全局 |
+| 端点文档 | R55（路径存在）/ R57（query 参数被读取）/ R58（JSON 字段存在） | **R82（契约页字段必须出现在端点页）** |
+
+**为什么单向不够**（本仓实例）：
+- 只查「文档 → 代码」时，代码新增 `foo_known` 没人知道（R80 一次抓到 3 个）；
+- 只查「代码 → 文档」时，文档写了个不存在的方法名可以活很久（`v2pollGate.shouldPollNow()` 实际是
+  `shouldPoll`，因为没人照着表调它）。
+
+**判据措辞决定可用性**：规则的表述必须能**区分合法与违规**。例：
+「视图不得赋任何全局」会误伤视图实例句柄 `window.v2filesView`；
+「视图不得**重定义能力模块已拥有**的全局」才既精确又可执行。
+
+**扫描型门禁必须有合成样本自测**，且解析面要有下限（防「两边都解析出 0 条 ⇒ 恒真」）。
+
 ## 1. 运行方式
 
 ```bash
@@ -214,6 +237,7 @@ ARCHCHECK_WRITE_BASELINE=1 go test ./internal/archcheck/ -run '<门禁测试名>
 | `secretdata_meta_upload_gate_test.go` | R75 | **meta blob 上传能力不得分叉**：`secretdata` 的 `uploadBlob`（内存直传）与 `uploadBlobStagedDeferred`（暂存 + `DeferVerify`）语义不同——百度卷远端可见性延迟 5–10 分钟 ⇒ 只有后者能避免「即时 ETag 复核必然失败 ⇒ 3 次重试 ⇒ 500」。门禁**按函数级**判定：函数体内既调用 `uploadBlob(...)`、又满足任一条件（① `uploadBlob` 调用行含 meta 命名线索 `metaName|metaPath|metaBlob…`；② 函数体内出现 meta 产出调用 `EncryptMetaJSON|encryptMetaBlob|dirMetaNameFor`）⇒ 必须登记 `secretdata_meta_upload.tsv`（含理由），否则红；带扫描面下限（≥20 文件）防门禁空转。**为什么升级为函数级**（2026-12-04 实证）：行内命名启发式可被命名绕过——`rename_move.go` 的 `createContainerLocked` 写 dir meta 但变量名叫 `blob` ⇒ 旧门禁扫不到，收敛后变成「延迟且永不校验」的静默窗口。（教训：打标路径误用内存直传 ⇒ tags 永远写不进卷原生 meta。） |
 | `silent_delete_gate_test.go` | R76 | **删除失败不得静默吞掉（孤儿来源）**：卷层删除远端 blob 一律 best-effort，而回收依赖 `GCInterval`（**默认 0 = 禁用**）⇒ 只要没人配 `gc_interval`，孤儿就永久累积（远程卷直接吃网盘配额）。判据：`pkg/volume/secretdata` 内**禁止** `_ = <recv>.Delete(`（已全量收敛到 `deleteBlobOrReport`：失败 ⇒ 上报 `blob_cleanup_failed`，由既有 5 分钟周期任务重试删除）；**只认** `inner.Delete`（远端 blob），**不匹配** `os.Remove/RemoveAll`（本地 staging 临时文件由 `pkg/tempclean` 兜底）；带扫描面下限（≥20 文件）防门禁空转。**变异**：把一处 `deleteBlobOrReport` 退回 `_ = s.inner.Delete` ⇒ 红。 |
 | `silent_delete_scope.tsv` | R76 扩展 | **全仓「远端静默删除」次数棘轮**：把 secretdata 内已收敛的判据推广到全仓——任何 `_ = <root|sink|dest|fs|inner|st>.Delete/Remove(...)` 都必须登记上限并写明理由，**同文件新增即超限红灯（只减不增）**。只认**存储句柄**（不匹配 `os.Remove` 本地临时与内存容器）；另有覆盖探针（≥400 文件）与**防陈旧登记**（登记文件已不存在即红）。**变异**：同文件新增一处未登记的 `_ = root.Remove(...)` ⇒ 红。 |
+| `contract_fields_in_api_gate_test.go` | R82 | **契约页登记的字段必须也出现在端点文档页**（2026-12-04）。`success-contracts.md` / `read-contracts.md` 是跨端点汇总，`api.md` 是按端点参考，两者会分叉：契约页加了 `xxx_known`/`truncated` 而端点章节没写 ⇒ 只看 api.md 的人以为响应只有原字段。判据：契约页**表格行**的反引号字段必须在 `docs/api.md` 出现（反引号或 JSON 键形态）；只取表格行（正文反引号常是内部变量名，如 `overwrote`）；例外登记 `contractFieldsAPIFree` 并写理由。含**自测**。 |
 | `success_contract_gate_test.go`（反向 · 同文件另一用例） | R81 | **代码新增的成功语义常量必须登记契约表**（2026-12-04）。正向（R79）只保证「文档写的值后端在产出」；若代码新加 `XxxOutcomeYyy = "yyy"` 却没写进 `docs/success-contracts.md`，读者不知道它存在（下一个人会给同一语义起第二个名字）。判据：`pkg/**` 中 `[A-Za-z]*Outcome[A-Za-z]*\s*=\s*"([a-z_]+)"` 的每个取值必须在契约表出现（反引号形态）；扫描面下限 5 个取值。含**自测**。 |
 | `success_contract_gate_test.go` | R79 | **写面成功契约的枚举两端都必须在线**（2026-12-04，与 R78 读面成对）。`docs/success-contracts.md` 契约表登记的枚举值失效有两种**都不会报错**的方式：① 后端不再产出 ⇒ 前端永远命中不到；② 前端不再按值分支 ⇒ 后端白算、用户退化成「都一样」。判据：字段必须在 `pkg/**` 有 `json:"<name>"`；每个枚举值必须在 `pkg/**` 有字符串字面量**且**在 `web/static/v2/*.js` 被比较（`'created'` 等）；「UI 用 else 分支表达的默认成功值」登记 `successContractDefaultValues`（含理由），其余例外登记 `successContractNoUI`。端点路径词（`complete`）不算枚举值。含**自测** + 扫描面下限。 |
 | `read_contract_gate_test.go`（反向 · 同文件另一用例） | R80 | **代码新增「不完整/未知」字段必须登记读面文档**（2026-12-04）。R78 只保证「文档登记的字段两端在线」，但若代码里新加 `xxx_known` / `partial` / `truncated` / `skipped` / `has_quota` 而**没登记**，读者根本不知道它存在（下一个人会再造一个同义字段）。判据：`pkg/**` 的 json 字段名匹配 `partial|partial_reasons|truncated|failed_*|*_known|has_quota|skipped` ⇒ 必须在 `docs/read-contracts.md` 出现（反引号形态）。含**自测**（7 正例 / 5 反例）。 |
