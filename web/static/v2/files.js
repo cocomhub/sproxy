@@ -187,6 +187,33 @@
     return String(volume || '').trim() !== '';
   }
 
+  /**
+   * selectAllHint 说明「全选」的真实范围（2026-12-05）。
+   *
+   * 为什么需要：文件列表是**请求分页**的（每页 200），`#v2-select-all` 只勾选**已加载**的行。
+   * 此前它没有任何说明 ⇒ 用户以为选中了整个目录，实际只选中前 200 项；批量删除/归档的作用面
+   * 与认知不符（比「没做全选」更危险）。
+   *
+   * @param {{loaded:number, total:number, hasMore:boolean}} st loaded=已加载条数；total=-1 表示未知
+   * @returns {{label:string, title:string, warn:boolean}}
+   */
+  function selectAllHint(st) {
+    var s = st || {};
+    var loaded = Math.max(0, Number(s.loaded) || 0);
+    var total = (typeof s.total === 'number' && s.total >= 0) ? s.total : -1;
+    var hasMore = !!s.hasMore || (total > loaded);
+    // 文案**不含变量**：v2 的 i18n 是整串查表，拼接片段会漏翻（本轮已踩过两次）。
+    // 具体数字由 `#v2-count`（已加载 X / 共 Y）与「加载更多」提示承担，这里只说**范围语义**。
+    if (!hasMore) {
+      return { label: '全选', title: '全选', warn: false };
+    }
+    return {
+      label: '全选已加载',
+      title: '只选中已加载的文件；点「加载更多」可扩大范围',
+      warn: true
+    };
+  }
+
   return {
     formatSize: formatSize,
     formatTime: formatTime,
@@ -201,6 +228,7 @@
     neighborFile: neighborFile,
     listURL: listURL,
     normalizeSort: normalizeSort,
-    canUploadTo: canUploadTo
+    canUploadTo: canUploadTo,
+    selectAllHint: selectAllHint
   };
 });

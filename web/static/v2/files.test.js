@@ -138,3 +138,29 @@ test('canUploadTo：必须有具体卷（全部卷是聚合视图，不可上传
   assert.strictEqual(m.canUploadTo(null), false);
   assert.strictEqual(m.canUploadTo(undefined), false);
 });
+
+// ── selectAllHint（2026-12-05）：全选必须说明真实范围 ──
+//
+// 缺陷：文件列表请求分页（每页 200），`#v2-select-all` 只勾已加载行，但 UI 没有任何说明
+// ⇒ 用户以为选中整个目录，批量删除的作用面与认知不符（比「没做全选」更危险）。
+test('selectAllHint：全部已加载 ⇒ 普通「全选」（文案不含变量，靠 #v2-count 报数字）', () => {
+  const h = m.selectAllHint({ loaded: 30, total: 30, hasMore: false });
+  assert.equal(h.warn, false);
+  assert.equal(h.label, '全选');
+  assert.equal(h.title, '全选');
+});
+
+test('selectAllHint：还有更多 ⇒ 标明「只选已加载」并指路「加载更多」', () => {
+  const h = m.selectAllHint({ loaded: 200, total: 5000, hasMore: true });
+  assert.equal(h.warn, true);
+  assert.equal(h.label, '全选已加载');
+  assert.match(h.title, /已加载/);
+  assert.match(h.title, /加载更多/);
+});
+
+test('selectAllHint：total 未知（-1）仍按 hasMore 判定范围', () => {
+  const more = m.selectAllHint({ loaded: 200, total: -1, hasMore: true });
+  assert.equal(more.warn, true, 'hasMore=true ⇒ 必须标警');
+  const done = m.selectAllHint({ loaded: 200, total: -1, hasMore: false });
+  assert.equal(done.warn, false, '没更多且总数未知 ⇒ 无需警告');
+});
