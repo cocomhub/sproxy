@@ -218,14 +218,22 @@ func (t *Tunnel) Do(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("tunnel: open stream: %w", err)
 	}
 
-	if err = t.sendRequestMeta(stream, req, ver); err != nil {
-		stream.Close()
-		return nil, err
-	}
-
-	if err = t.sendRequestBody(stream, req, ver); err != nil {
-		stream.Close()
-		return nil, err
+	encKey := t.encryptionKey()
+	if encKey != nil {
+		// 加密路径：meta 与 body 首块合并为一次写（少一个 mux 帧/唤醒）。
+		if err = t.sendEncryptedRequest(stream, req, ver); err != nil {
+			stream.Close()
+			return nil, err
+		}
+	} else {
+		if err = t.sendRequestMeta(stream, req, ver); err != nil {
+			stream.Close()
+			return nil, err
+		}
+		if err = t.sendRequestBody(stream, req, ver); err != nil {
+			stream.Close()
+			return nil, err
+		}
 	}
 
 	if err = stream.CloseWrite(); err != nil {
@@ -279,9 +287,8 @@ func writeMetaFrame(w io.Writer, metaBytes []byte) error {
 	return writeFull(w, buf)
 }
 
-// sendRequestMeta 将请求元数据序列化、加密并写入流。
-func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) error {
-	encKey := t.encryptionKey()
+// buildRequestMeta 序列化（并按需加密）请求元数据。
+func (t *Tunnel) buildRequestMeta(req *http.Request, ver int, encKey []byte) ([]byte, error) {
 	reqMeta := &Request{
 		Method:  req.Method,
 		URL:     req.URL.RequestURI(),
@@ -295,18 +302,24 @@ func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) 
 	}
 	reqMetaJSON, err := json.Marshal(reqMeta)
 	if err != nil {
-		return fmt.Errorf("tunnel: marshal request: %w", err)
+		return nil, fmt.Errorf("tunnel: marshal request: %w", err)
 	}
-	var metaBytes []byte
-	if encKey != nil {
-		metaBytes, err = t.crypto.encryptMeta(encKey, reqMetaJSON, []byte(AADMeta))
-	} else {
-		metaBytes = reqMetaJSON
+	if encKey == nil {
+		return reqMetaJSON, nil
 	}
+	metaBytes, err := t.crypto.encryptMeta(encKey, reqMetaJSON, []byte(AADMeta))
 	if err != nil {
-		return fmt.Errorf("tunnel: encrypt: %w", err)
+		return nil, fmt.Errorf("tunnel: encrypt: %w", err)
 	}
+	return metaBytes, nil
+}
 
+// sendRequestMeta 将请求元数据序列化、加密并写入流（明文/兼容入口）。
+func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) error {
+	metaBytes, err := t.buildRequestMeta(req, ver, t.encryptionKey())
+	if err != nil {
+		return err
+	}
 	// writeMetaFrame：len+meta 合并成一次写（少一个 mux 帧/唤醒）；内部 writeFull
 	// 处理 mux.Stream 的窗口受限短写，不得忽略返回的 n。
 	if err := writeMetaFrame(stream, metaBytes); err != nil {
@@ -315,13 +328,25 @@ func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) 
 	return nil
 }
 
+// sendEncryptedRequest 写加密请求：meta 与 body 首块合并成一次写，其余 body 继续
+// 流式加密（同一加密器，v2 序号连续）。CloseWrite 由 Do 统一收尾。
+func (t *Tunnel) sendEncryptedRequest(stream mux.Stream, req *http.Request, ver int) error {
+	encKey := t.encryptionKey()
+	metaBytes, err := t.buildRequestMeta(req, ver, encKey)
+	if err != nil {
+		return err
+	}
+	if req.Body == nil {
+		return writeFull(stream, metaPrefix(metaBytes))
+	}
+	return t.writeMetaAndEncryptedBody(stream, metaBytes, req.Body, encKey, DirClientToServer, ver)
+}
+
 // sendRequestBody 将请求体写入流（帧版本按协商的 ver）。
 func (t *Tunnel) sendRequestBody(stream mux.Stream, req *http.Request, ver int) error {
 	if req.Body == nil {
 		return nil
 	}
-	// 兜底：请求体写完后即使出错也必须让对端感知写入已结束,
-	// 否则对端在 handleStream 停读后, 这里可能永久阻塞（断流死锁）。
 	defer stream.CloseWrite()
 	encKey := t.encryptionKey()
 	if encKey != nil {
@@ -588,14 +613,16 @@ func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMeta
 	} else {
 		metaBytes = respMetaJSON
 	}
+	if encKey != nil {
+		if err := t.writeMetaAndEncryptedBody(stream, metaBytes, body, encKey, DirServerToClient, proto); err != nil {
+			return
+		}
+		return
+	}
 	if err := writeMetaFrame(stream, metaBytes); err != nil {
 		return
 	}
-	if encKey != nil {
-		_, _ = t.crypto.encryptStream(encKey, body, stream, []byte(AADStream), DirServerToClient, proto)
-	} else {
-		_, _ = iostream.CopyFull(stream, body)
-	}
+	_, _ = iostream.CopyFull(stream, body)
 }
 
 // requestProto 返回请求体帧版本（1/缺省 = v1；>= TunnelProtoV2 = v2）。

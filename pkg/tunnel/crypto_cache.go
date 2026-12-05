@@ -184,6 +184,29 @@ func (c *tunnelCrypto) decodeMetaFrame(r io.Reader, key []byte) ([]byte, error) 
 	return c.decryptMeta(key, encMeta, []byte(AADMeta))
 }
 
+// newEncryptor 创建（未开始加密的）流加密器，供「meta + 首块 body 合并写」复用，
+// 后续块用同一个实例继续（v2 序号连续）。nil 接收者回退包级构造。
+func (c *tunnelCrypto) newEncryptor(key []byte, dir Direction, proto int) (*StreamEncryptor, error) {
+	if c == nil {
+		if proto >= TunnelProtoV2 {
+			return NewBoundStreamEncryptor(key, DefaultChunkSize, dir)
+		}
+		return NewStreamEncryptor(key, DefaultChunkSize)
+	}
+	if proto >= TunnelProtoV2 {
+		gcm, err := c.dirAEAD(key, dir)
+		if err != nil {
+			return nil, err
+		}
+		return newBoundStreamEncryptorAEAD(gcm, dir, DefaultChunkSize), nil
+	}
+	gcm, err := c.baseAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	return newStreamEncryptorAEAD(gcm, DefaultChunkSize), nil
+}
+
 // sealWithAEAD / openWithAEAD 是 Encrypt/Decrypt 的 AEAD 版本（随机 nonce 前置）。
 func sealWithAEAD(gcm cipher.AEAD, plaintext, aad []byte) ([]byte, error) {
 	nonce := make([]byte, gcm.NonceSize())
