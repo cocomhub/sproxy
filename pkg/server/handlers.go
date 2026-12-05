@@ -638,8 +638,8 @@ func mountBucketLimitScopes(buckets map[string]*quota.Scope, bucketLimits map[st
 // anonymous 用 OwnerQuotaFor("anonymous")）。globalPool 未装配时返回 nil。
 func (h *Handlers) quotaFor(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
 	s, _ := h.ensureTenantQuotaLocked(owner)
 	return s
 }
@@ -651,8 +651,8 @@ func (h *Handlers) quotaFor(owner string) *quota.Scope {
 // 缺失/globalPool 未装配）。子 Scope 操作沿父链聚合到功能桶 → 租户 Scope → globalPool。
 func (h *Handlers) quotaBucketFor(owner, bucket string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
 	_, buckets := h.ensureTenantQuotaLocked(owner)
 	if buckets == nil {
 		return nil
@@ -684,8 +684,8 @@ func (h *Handlers) quotaBucketFor(owner, bucket string) *quota.Scope {
 // **根节点 committed = 该 owner 全子树用量** ✓、`MaxBytes()` = 该 owner 的配额上限 ✓。
 func (h *Handlers) ownerQuotaScope(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
 	root, _ := h.ensureTenantQuotaLocked(owner)
 	return root
 }
@@ -697,8 +697,8 @@ func (h *Handlers) ownerQuotaScope(owner string) *quota.Scope {
 // 所有写路径（上传/分块/版本/删除/rmdir/sync pull）统一走本函数，子目录配额即封顶。
 func (h *Handlers) quotaScopeFor(owner, rel string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
 	_, buckets := h.ensureTenantQuotaLocked(owner)
 	if buckets == nil {
 		return nil

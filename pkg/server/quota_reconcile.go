@@ -34,7 +34,11 @@ func (h *Handlers) reconcileQuotaScopes(tenantBuckets map[string]map[string]int6
 	// configuredBucketLimitKeys 前为空，导致子目录键缺失、校准退化为功能桶级）。装配由
 	// ensureTenantQuotaLocked 完成（含 BucketLimits 子 Scope 懒建）。
 	for tenant := range tenantBuckets {
-		h.ensureTenantQuotaLocked(tenant)
+		func() {
+			h.quotaMu.Lock()
+			defer h.quotaMu.Unlock()
+			h.ensureTenantQuotaLocked(tenant)
+		}()
 	}
 	for tenant, buckets := range tenantBuckets {
 		// 仅校准合法租户（避免 legacy 目录/非法段名被当作租户建 Scope）。
@@ -85,8 +89,8 @@ func (h *Handlers) calibrateQuotaKey(tenant, key string, buckets map[string]int6
 // configuredBucketLimitKeys 返回该租户装配的 BucketLimits 路径键（仅 user 子树，按
 // quotaBuckets map 中路径键集合；未装配租户返回空）。
 func (h *Handlers) configuredBucketLimitKeys(tenant string) []string {
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
 	buckets := h.quotaBuckets[tenant]
 	if buckets == nil {
 		return nil

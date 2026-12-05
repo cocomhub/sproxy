@@ -297,8 +297,19 @@ type volumeDeps struct {
 	// 取锁顺序：**先 stagingMu 后 tenantMu**（当前无任何路径同时持有两者；
 	// stagingQuotaTrackerFor 先调 stagingQuotaScope 再取 stagingMu，无嵌套）。
 	stagingMu sync.Mutex
-	// tenantMu 串行化 checksumStores/uploadStores/quotaScopes/quotaBuckets 懒创建
-	// （staging 已拆出独立锁，见 stagingMu）。
+	// quotaMu 串行化 **quota 专用** 懒建（quotaScopes/quotaBuckets/globalPool 派生树）。
+	//
+	// **独立于 tenantMu**（2026-12-05 拆锁第二步）：`ensureTenantQuotaLocked` 只读
+	// `globalPool` + `cfgPtr`，**不触碰 `tenants` 缓存** ⇒ 与租户解析无依赖。
+	// 共用一把锁会让「配额树懒建」阻塞「租户解析」，反之亦然。
+	//
+	// 取锁顺序：quota 系列函数**只取 quotaMu**（不嵌套 tenantMu）；
+	// `configuredBucketLimitKeys` 也归 quotaMu（它只读 quotaBuckets）。
+	// **注意**：`reconcileQuotaScopes` 不得在外层整体持锁（它会经 reconcileTenantQuota →
+	// configuredBucketLimitKeys 再次取锁，sync.Mutex 不可重入）。
+	quotaMu sync.Mutex
+	// tenantMu 串行化 checksumStores/uploadStores 懒创建
+	// （staging 与 quota 已各自拆出独立锁，见 stagingMu / quotaMu）。
 	tenantMu sync.Mutex
 	// quotaWaitTimeout 是写路径「配额不足 ⇒ 排队重试」的等待上限（**0 = quota.DefaultWaitTimeout**，
 	// 即用户裁定 2026-10-14 的 30s 语义）。**仅供测试夹具注入小值**（生产恒 0，语义不变）——否则
