@@ -114,17 +114,23 @@
     tbody.textContent = '';
     vols.forEach(function (v) {
       var tr = document.createElement('tr');
+      // 窄屏（≤760px）表格会卡片化：值前面要贴列名，否则用户只看到一串值不知道是什么。
       var name = document.createElement('td'); name.className = 'mono'; name.textContent = v.name;
+      name.setAttribute('data-label', '名称');
       tr.appendChild(name);
       var type = document.createElement('td'); type.textContent = v.type;
+      type.setAttribute('data-label', '类型');
       tr.appendChild(type);
       var mode = document.createElement('td'); mode.className = 'muted'; mode.textContent = v.mode || '—';
+      mode.setAttribute('data-label', '模式');
       tr.appendChild(mode);
       var cap = document.createElement('td'); cap.className = 'r num';
       cap.textContent = v.capacity > 0 ? fmt.formatSize(v.capacity) : '不限';
+      cap.setAttribute('data-label', '容量');
       tr.appendChild(cap);
 
       var usage = document.createElement('td');
+      usage.setAttribute('data-label', '用量');
       if (!v.usageKnown) {
         // 未知用量：只给「未知」，不画 0% 的条（画出来会让人以为卷是空的）。
         usage.className = 'muted';
@@ -135,6 +141,7 @@
       }
 
       var st = document.createElement('td'); st.appendChild(statePill(v.state));
+      st.setAttribute('data-label', '状态');
       tr.appendChild(st);
       var act = document.createElement('td'); act.className = 'r actions';
       var det = document.createElement('button');
@@ -166,6 +173,7 @@
       [v.name, v.type].forEach(function (text, i) {
         var td = document.createElement('td');
         td.textContent = text || '—';
+        td.setAttribute('data-label', i === 0 ? '名称' : '类型');
         if (i === 0) {
           td.className = 'mono';
           // 装配失败的卷（`state=disabled`）：徽标 + 建议放名称格；原文放 title。
