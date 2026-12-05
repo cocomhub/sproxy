@@ -98,12 +98,16 @@
   function renderPalette() {
     var list = el('v2-cmdk-list');
     if (!list) { return; }
+    var input = el('v2-cmdk-input');
     list.textContent = '';
     if (!palette.items.length) {
       var none = document.createElement('div');
       none.className = 'cmdk-empty';
+      // 空结果也要播报（读屏用户按键后若无反馈，会以为面板卡住）。
+      none.setAttribute('role', 'status');
       none.textContent = '没有匹配的命令';
       list.appendChild(none);
+      if (input && input.removeAttribute) { input.removeAttribute('aria-activedescendant'); }
       return;
     }
     palette.items.forEach(function (it, i) {
@@ -111,12 +115,21 @@
       row.type = 'button';
       row.className = 'cmdk-item' + (i === palette.index ? ' active' : '');
       row.setAttribute('role', 'option');
+      // 每行必须有稳定 id，`aria-activedescendant` 才能指向它（combobox 标准模式）。
+      row.id = 'v2-cmdk-opt-' + i;
       row.setAttribute('aria-selected', i === palette.index ? 'true' : 'false');
       row.textContent = it.label;
       row.addEventListener('mousedown', function (ev) { ev.preventDefault(); palette.index = i; runCommand(); });
       list.appendChild(row);
     });
     var active = list.children[palette.index];
+    // 焦点始终在输入框（combobox 模式）⇒ 必须用 aria-activedescendant 告诉读屏「当前高亮的是哪一项」，
+    // 否则按 ↑↓ 时读屏没有任何反馈（aria-selected 只是状态，不会被主动朗读）。
+    if (input && active && active.id) {
+      input.setAttribute('aria-activedescendant', active.id);
+    } else if (input && input.removeAttribute) {
+      input.removeAttribute('aria-activedescendant');
+    }
     if (active && active.scrollIntoView) { active.scrollIntoView({ block: 'nearest' }); }
   }
 
