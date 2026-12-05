@@ -1164,7 +1164,7 @@ sclient volume delete <name>
 sclient volume copy <file> --from-volume <a> --to-volume <b>
 sclient volume move <file> --from-volume <a> --to-volume <b>
 sclient volume rebalance --from-volume <a> --to-volume <b> [--max-bytes <n>]
-sclient volume refresh [<卷名>]        # 强制刷新卷缓存（无参 = 全部卷）
+sclient volume refresh [<卷名>] [--no-wait]  # 强制刷新卷缓存（无参 = 全部卷）
 sclient volume trace   <逻辑路径> [--volume <v>] [--depth N] [--disk] [--json]
 sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
 ```
@@ -1174,6 +1174,8 @@ sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
   备份恢复 / 网盘 App 直改**不会**被自动感知。无参 = 清空**全部卷**缓存；带卷名 = 只清该卷
   （secretdata 等外部卷还会重扫内存索引）。幂等，可随时重复执行。等价入口：`POST /api/volumes/refresh`、
   Web UI 工具栏「强制刷新」按钮。
+- 带卷名时**默认异步 + 轮询**（2026-12-05）：大卷全量重扫 > 5 分钟，同步请求会被客户端超时误判为失败；
+  命令会先提交后台任务再轮询状态，直到拿到最终结果（中断可重跑，重扫幂等）。`--no-wait` 回到同步一次性语义。
 - 管理当前用户的**用户自有卷**（网盘盘，仅外部类型）：create 创建 / list 列出我的 / delete 删除
 - 卷间操作：`copy` 跨卷复制（保留源）、`move` 跨卷移动（源被移除）、`rebalance` 卷再平衡（异步提交）
 - `copy`/`move` 的 `--from-volume` 缺省取当前 `--vol` 卷上下文；`--to-volume` 必填

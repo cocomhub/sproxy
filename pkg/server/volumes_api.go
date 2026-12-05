@@ -1035,6 +1035,11 @@ func (h *Handlers) refreshVolumeHandler(w http.ResponseWriter, r *http.Request) 
 	if !h.clearVolumeStateCache(w, r, volName) {
 		return // 失败响应已写
 	}
+	// 异步形态（2026-12-05）：大卷全量重扫 > 5 分钟，同步请求必然被客户端超时误判为失败。
+	if h.refreshAsyncRequested(r, volName) {
+		h.refreshVolumeAsync(w, r, volName)
+		return
+	}
 	// 搜索索引同步失效（审计 2026-10-29）：索引是 owner 维度、无法按卷精确失效 ⇒ 保守全清；
 	// 否则 refresh 后 list 已更新而 search 仍返回陈旧结果（无任何入口可纠正）。
 	h.invalidateSearchIndexes()
@@ -1126,6 +1131,16 @@ func (h *Handlers) refreshExternalVolume(w http.ResponseWriter, r *http.Request,
 	}
 	h.auditVolumeRefreshWithResult(r, volName, "状态缓存已清空 + "+settingsDetail, settingsResult)
 	sendJSONResponse(w, refreshVolumeResponse{Success: true, Message: "卷状态缓存已清空: " + volName + settingsNote}, http.StatusOK)
+}
+
+// refreshAsyncRequested 判定本次刷新是否走异步形态：
+//   - 显式 `async=true`（客户端 opt-in，默认同步不变）；
+//   - 外部卷（本地卷刷新是清缓存，毫秒级 —— 不为此引入作业状态）。
+func (h *Handlers) refreshAsyncRequested(r *http.Request, volName string) bool {
+	if r.URL.Query().Get("async") != "true" || volName == "" {
+		return false
+	}
+	return !h.volSet.HasLocalRoot(volName)
 }
 
 // reloadVolumeSettingsNote 重载卷设置并返回 (响应附加说明, 审计 detail, 审计 result)。
