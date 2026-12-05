@@ -55,6 +55,16 @@ type ChunkRepairer interface {
 	RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (ChunkRepairReport, error)
 }
 
+// ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
+//
+// 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），
+// 差异只是「源从哪里读」；拆成独立可选能力，未实现该能力的后端照旧只提供本地源修复。
+// 安全由实现方保证（https + 主机允许清单 + 必须支持区间读 + 长度与 meta 一致）。
+type ChunkURLRepairer interface {
+	RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
+		backupDir string, dryRun bool) (ChunkRepairReport, error)
+}
+
 // ChunkRepairReport 是「只修复缺失分块」的结果（API 直接序列化）。
 type ChunkRepairReport struct {
 	Rel          string `json:"rel"`

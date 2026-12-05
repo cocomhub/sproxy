@@ -14,10 +14,12 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -30,6 +32,10 @@ type chunkRepairRequest struct {
 	Path string `json:"path"`
 	// Source 是本机源文件路径（只读取该文件对应区间；**绝不修改**）。
 	Source string `json:"source"`
+	// SourceURL 是远端直链（本地无原件时用）：**只允许 https + 命中服务端
+	// `repair_source_allow_hosts` 白名单**，且必须支持区间读取（否则拒绝，绝不整文件下载）。
+	// 与 Source 互斥（同时给 ⇒ 400）。
+	SourceURL string `json:"source_url"`
 	// BackupDir 是备份根目录（必填；**空 = 拒绝修复**，防「无备份就动数据」）。
 	BackupDir string `json:"backup_dir"`
 	// DryRun 为 true 时只报告计划（默认 false 以保持与其他写接口一致；CLI 默认传 true）。
@@ -67,8 +73,13 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "backup_dir 必填（修复前必须先备份 meta 与分块计划）"}, http.StatusBadRequest)
 		return
 	}
+	if req.Source != "" && req.SourceURL != "" {
+		sendJSONResponse(w, map[string]any{"success": false, "message": "source 与 source_url 只能给一个"},
+			http.StatusBadRequest)
+		return
+	}
 	rel := userRelForRequest(r, req.Path)
-	out, err := rep.RepairChunksFromLocalSource(r.Context(), rel, req.Source, req.BackupDir, req.DryRun)
+	out, err := repairChunksFromRequest(h, r, req, rel, rep)
 	if err != nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "修复分块失败", "error": err.Error()},
 			http.StatusInternalServerError)
@@ -81,6 +92,29 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
+}
+
+// repairChunksFromRequest 按请求形态选择修复来源（本机文件 / 远端直链）。
+//
+// 远端源需要后端实现 `registry.ChunkURLRepairer`（未实现 ⇒ 501，不静默降级成本地路径修复）。
+func repairChunksFromRequest(h *Handlers, r *http.Request, req chunkRepairRequest, rel string,
+	rep registry.ChunkRepairer) (registry.ChunkRepairReport, error) {
+	if req.SourceURL == "" {
+		return rep.RepairChunksFromLocalSource(r.Context(), rel, req.Source, req.BackupDir, req.DryRun)
+	}
+	ur, ok := any(rep).(registry.ChunkURLRepairer)
+	if !ok || ur == nil {
+		return registry.ChunkRepairReport{}, fmt.Errorf("该卷后端不支持远端源修复（501）: %w", syncpkg.ErrUnsupported)
+	}
+	return ur.RepairChunksFromURL(r.Context(), rel, req.SourceURL, repairSourceAllowHosts(h), req.BackupDir, req.DryRun)
+}
+
+// repairSourceAllowHosts 读取远端源主机白名单（配置默认空 = 禁用远端源，fail-closed）。
+func repairSourceAllowHosts(h *Handlers) []string {
+	if h.cfgPtr == nil {
+		return nil
+	}
+	return h.cfgPtr.Load().RepairSourceAllowHosts
 }
 
 // userRelForRequest 把客户端给的路径归一为**服务端索引键**（`<owner>/user/<rel>`）。

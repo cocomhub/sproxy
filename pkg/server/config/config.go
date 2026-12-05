@@ -1015,6 +1015,11 @@ type Config struct {
 	// 用户裁定（2026-11-10）：自定义扩展支持嵌套结构，只限制大小；默认 10 MiB。
 	// <=0 时由 SetDefaults 回落默认值。
 	MaxFileMetaBytes ByteSize `yaml:"max_file_meta_bytes" mapstructure:"max_file_meta_bytes"`
+	// RepairSourceAllowHosts 是「从远端直链补缺失分块」允许的主机白名单。
+	// **默认空 = 禁用远端源**（fail-closed：服务端不替用户向任意主机发起请求）；
+	// 只允许 https，且远端必须支持 Range（绝不整文件下载），长度必须与 meta 一致。
+	RepairSourceAllowHosts []string `yaml:"repair_source_allow_hosts" mapstructure:"repair_source_allow_hosts"`
+
 	// MaxChunkUploadBytes 已移至 internal/size.DefaultChunkBodyLimit（64 MiB 硬限制），不可配置。
 	ServerTimeouts ServerTimeouts `yaml:"server_timeouts" mapstructure:"server_timeouts"`
 	// Logging 是进程级日志管线配置（`logging` 段，2026-12 新增）：级别 / 格式 / 落盘文件 /

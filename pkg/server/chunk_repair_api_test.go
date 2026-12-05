@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -120,6 +122,12 @@ func TestChunkRepairAPI_ReturnsReport(t *testing.T) {
 // fakeBackendWithRepair 同时实现 ExternalBackend 与 registry.ChunkRepairer。
 type fakeBackendWithRepair struct{ *fakeRepairer }
 
+// fakeBackendWithURLRepair 同时提供本地源与远端源两种修复能力。
+type fakeBackendWithURLRepair struct{ *fakeURLRepairer }
+
+func (f *fakeBackendWithURLRepair) FS() syncpkg.FS { return nil }
+func (f *fakeBackendWithURLRepair) Close() error   { return nil }
+
 func (f *fakeBackendWithRepair) FS() syncpkg.FS { return nil }
 func (f *fakeBackendWithRepair) Close() error   { return nil }
 
@@ -141,5 +149,59 @@ func TestChunkRepairAPI_AuditAction(t *testing.T) {
 	// 同时确认该路由确实登记为「变更型」（分类表里是 user 写面）。
 	if _, ok := map[string]struct{}{"POST": {}}["POST"]; !ok {
 		t.Fatal("unreachable")
+	}
+}
+
+// fakeURLRepairer 是 registry.ChunkURLRepairer 的替身（记录 URL 与白名单）。
+type fakeURLRepairer struct {
+	fakeRepairer
+	urlCalls int
+	lastURL  string
+	lastHost []string
+}
+
+func (f *fakeURLRepairer) RepairChunksFromURL(_ context.Context, rel, rawURL string, hosts []string,
+	backup string, dry bool) (registry.ChunkRepairReport, error) {
+	f.urlCalls++
+	f.lastURL, f.lastHost = rawURL, hosts
+	return registry.ChunkRepairReport{Rel: rel, Missing: []int{1}, DryRun: dry}, nil
+}
+
+// TestChunkRepairAPI_SourceAndURLMutuallyExclusive 同时给 source 与 source_url ⇒ 400（不猜意图）。
+func TestChunkRepairAPI_SourceAndURLMutuallyExclusive(t *testing.T) {
+	t.Parallel()
+	rep := &fakeURLRepairer{}
+	h := newRepairTestHandlers(t, &fakeBackendWithURLRepair{fakeURLRepairer: rep})
+	rec := postRepair(h, `{"path":"jav/a/x.mp4","source":"/tmp/x","source_url":"https://example.com/x","dry_run":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("应 400（互斥）：%d %s", rec.Code, rec.Body.String())
+	}
+	if rep.urlCalls != 0 || rep.calls != 0 {
+		t.Fatal("互斥时不得调用任何修复入口")
+	}
+}
+
+// TestChunkRepairAPI_SourceURLUsesAllowHosts source_url ⇒ 走 URL 能力并带上配置白名单。
+func TestChunkRepairAPI_SourceURLUsesAllowHosts(t *testing.T) {
+	t.Parallel()
+	rep := &fakeURLRepairer{}
+	h := newRepairTestHandlers(t, &fakeBackendWithURLRepair{fakeURLRepairer: rep})
+	cfg := config.Default()
+	cfg.RepairSourceAllowHosts = []string{"example.com"}
+	var cp atomic.Pointer[Config]
+	cp.Store(cfg)
+	h.cfgPtr = &cp
+	rec := postRepair(h, `{"path":"jav/a/x.mp4","source_url":"https://example.com/x","dry_run":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200：%d %s", rec.Code, rec.Body.String())
+	}
+	if rep.urlCalls != 1 {
+		t.Fatalf("应调用 URL 修复一次，实际 %d", rep.urlCalls)
+	}
+	if len(rep.lastHost) != 1 || rep.lastHost[0] != "example.com" {
+		t.Fatalf("必须把配置白名单原样传下去：%v", rep.lastHost)
+	}
+	if rep.calls != 0 {
+		t.Fatal("有 source_url 时不得走本地源路径")
 	}
 }

@@ -221,6 +221,44 @@ type RepairReport struct {
 //   - `dryRun=true` 只报告计划（missing/dry_run），不备份、不写。
 func (s *SecretdataFS) RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (RepairReport, error) {
 	rep := RepairReport{Rel: rel, SourcePath: sourcePath, DryRun: dryRun}
+	return s.repairFromSource(ctx, rep, rel, backupDir, dryRun, func(size int64) (repairSource, error) {
+		if sourcePath == "" {
+			return nil, fmt.Errorf("secretdata: 修复分块失败（未提供源文件路径）: %s", rel)
+		}
+		f, oerr := openRepairSource(sourcePath, size)
+		if oerr != nil {
+			return nil, oerr
+		}
+		return localRepairSource{f: f}, nil
+	})
+}
+
+// repairSource 是修复所需的**只读明文源**（区间读 + 关闭）。
+//
+// 抽象点：本地文件与远端 range 下载共用同一修复流程（备份 → 逐块重加密写入 → 复核），
+// 差异只在「怎么读区间」。
+type repairSource interface {
+	// ReadAt 读取 [off, off+len(p)) 区间（ctx 显式传递：远端源需要按请求取消，且
+	// **不得**把 ctx 存进结构体——长期驻留 ctx 会被 lint/Sonar 判为缺陷）。
+	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	io.Closer
+}
+
+// localRepairSource 把 *os.File 适配成 repairSource（本地读不受 ctx 影响）。
+type localRepairSource struct{ f *os.File }
+
+func (l localRepairSource) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
+	return l.f.ReadAt(p, off)
+}
+
+func (l localRepairSource) Close() error { return l.f.Close() }
+
+// repairFromSource 执行「只修缺失分块」的完整流程（本地/远端源共用，唯一实现）。
+//
+// 调用方负责构造 rep（Rel/SourcePath/DryRun 等展示字段）；open 在**真正需要读写**时才被
+// 调用（dry-run 或无需修复时不触碰源，避免无谓的网络往返/文件打开）。
+func (s *SecretdataFS) repairFromSource(ctx context.Context, rep RepairReport, rel, backupDir string, dryRun bool,
+	open func(size int64) (repairSource, error)) (RepairReport, error) {
 	rel = strings.TrimPrefix(rel, "/")
 	rep.Rel = rel
 	m, container, mtime, cid, salt, merr := s.repairContext(ctx, rel)
@@ -238,10 +276,7 @@ func (s *SecretdataFS) RepairChunksFromLocalSource(ctx context.Context, rel, sou
 	if len(missingIdx) == 0 || dryRun {
 		return rep, nil
 	}
-	if sourcePath == "" {
-		return rep, fmt.Errorf("secretdata: 修复分块失败（未提供源文件路径）: %s", rel)
-	}
-	src, oerr := openRepairSource(sourcePath, m.Original.Size)
+	src, oerr := open(m.Original.Size)
 	if oerr != nil {
 		return rep, oerr
 	}
@@ -253,7 +288,7 @@ func (s *SecretdataFS) RepairChunksFromLocalSource(ctx context.Context, rel, sou
 	}
 	readPlain := func(off, size int64) ([]byte, error) {
 		buf := make([]byte, size)
-		if _, rerr := src.ReadAt(buf, off); rerr != nil {
+		if _, rerr := src.ReadAt(ctx, buf, off); rerr != nil {
 			return nil, fmt.Errorf("读取源区间 [%d,+%d) 失败: %w", off, size, rerr)
 		}
 		return buf, nil
