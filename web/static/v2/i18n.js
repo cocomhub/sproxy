@@ -919,6 +919,8 @@
     "响应不是合法 JSON": "Response is not valid JSON",
     "回收站已清空": "Trash emptied",
     "回收站本来就是空的": "Trash was already empty",
+    "有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）":
+      "Unsaved changes kept — your input was not overwritten (use \"Reload\" to discard and refresh)",
     "回收站读取": "Trash read",
     "在预览器中打开已完成文件": "Open finished file in the previewer",
     "处理": "Process",
