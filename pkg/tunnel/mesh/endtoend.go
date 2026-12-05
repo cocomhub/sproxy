@@ -612,6 +612,23 @@ func (c *e2eStreamConn) Close() error {
 }
 
 // LocalAddr 透传外层连接地址。
+// CloseWrite 半关闭写侧（可选能力，io.ReadWriterCloser 的扩展）：把写半关闭转发给
+// 外层连接，让对端读到干净 EOF，同时保留读方向。
+//
+// 必要性：relay/iostream.Pump 在一个方向结束后调用 CloseWrite；若本类型不实现，
+// iostream.CloseWrite 会退化为 conn.Close()（**整关**）——反向在途数据被截断
+// （如上传未结束时的响应、SSH 等双向流）。外层无半关闭能力时保持写侧打开（返回 nil），
+// 同样不得整关；最终由 Close 收尾。
+func (c *e2eStreamConn) CloseWrite() error {
+	if c == nil || c.outer == nil {
+		return nil
+	}
+	if cw, ok := c.outer.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 func (c *e2eStreamConn) LocalAddr() net.Addr                { return c.outer.LocalAddr() }
 func (c *e2eStreamConn) RemoteAddr() net.Addr               { return c.outer.RemoteAddr() }
 func (c *e2eStreamConn) SetDeadline(t time.Time) error      { return c.outer.SetDeadline(t) }
