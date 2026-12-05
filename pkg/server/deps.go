@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/hubview"
+
 	"github.com/cocomhub/sproxy/pkg/jobreg"
 
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit"
@@ -226,6 +228,8 @@ type volumeDeps struct {
 	jobs jobreg.Registry
 	// metaAuditSvc 是卷元数据/孤儿审计面（P3 下放，自持作业表）。
 	metaAuditSvc *metaaudit.Service
+	// hubViewSvc 是 hub 视图面（P3 下放）
+	hubViewSvc *hubview.Service
 
 	// externalHealth 是外部卷健康探测缓存（roadmap 3.3 P1 后端健康探针）：
 	// map[卷名]{state, at}，30s TTL 内复用上次探测结果（惰性：列表触发，无后台 goroutine）。

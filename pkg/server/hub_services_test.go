@@ -32,7 +32,7 @@ func TestHubServicesHandler(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/services", nil)
 	w := httptest.NewRecorder()
-	h.hubServicesHandler(w, req)
+	h.ensureHubViewService().ServicesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
@@ -63,7 +63,7 @@ func TestHubServicesHandler_NotEnabled(t *testing.T) {
 	h := &Handlers{logger: testutil.DiscardLogger()} // routeTable nil
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/services", nil)
 	w := httptest.NewRecorder()
-	h.hubServicesHandler(w, req)
+	h.ensureHubViewService().ServicesHandler(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", w.Code)
 	}

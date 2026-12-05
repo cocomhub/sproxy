@@ -38,7 +38,7 @@ func TestHubNodesHandler_MergesDHT(t *testing.T) {
 	h.SetDHT(dht)
 
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
+	h.ensureHubViewService().NodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
@@ -87,7 +87,7 @@ func TestHubNodesHandler_DHTMeshIsolation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil)
 	req = req.WithContext(withMesh(req.Context(), "B"))
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, req)
+	h.ensureHubViewService().NodesHandler(w, req)
 	var resp []struct {
 		ID string `json:"id"`
 	}
@@ -115,7 +115,7 @@ func TestHubNodesHandler_NoDHT_Unchanged(t *testing.T) {
 	h := &Handlers{routeTable: rt, logger: testutil.DiscardLogger()} // dht nil
 
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
+	h.ensureHubViewService().NodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
 	var resp []struct {
 		ID string `json:"id"`
 	}
@@ -136,7 +136,7 @@ func TestHubNodesHandler_VirtualIP(t *testing.T) {
 
 	h := &Handlers{routeTable: rt, logger: testutil.DiscardLogger()}
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
+	h.ensureHubViewService().NodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
@@ -172,7 +172,7 @@ func TestHubNodesHandler_ExposesCapabilities(t *testing.T) {
 
 	h := &Handlers{routeTable: rt, logger: testutil.DiscardLogger()}
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
+	h.ensureHubViewService().NodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}

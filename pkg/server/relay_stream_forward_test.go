@@ -786,7 +786,7 @@ func TestFederationNodesHandler_MergesCandidates(t *testing.T) {
 
 	h := &Handlers{routeTable: rt, fedClient: fc, logger: testutil.DiscardLogger()}
 	w := httptest.NewRecorder()
-	h.federationNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil))
+	h.ensureHubViewService().FederationNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}

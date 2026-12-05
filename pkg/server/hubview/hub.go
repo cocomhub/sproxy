@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package hubview
 
 import (
 	"context"
@@ -14,28 +14,22 @@ import (
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
-// SetDHT 注入节点发现表（DHT）。nil 清除（恢复不合并 DHT 候选）。
-// 由 cmd/sproxy 装配 Kademlia 时调用（hub.dht: kad）。
-func (h *Handlers) SetDHT(dht hub.DHT) {
-	h.dht = dht
-}
-
-// hubNodesHandler 返回在线节点列表（按调用方 mesh 过滤，M-9）。
+// NodesHandler 返回在线节点列表（按调用方 mesh 过滤，M-9）。
 // 发现源 = 路由表（hub 权威）+ DHT 候选节点（SetDHT 注入时合并）+ 联邦候选节点
 // （SetFederationClient 注入时合并），逐层去重（路由表优先），均只提供发现/可达性。
 // 满足"路由表仍 hub 权威；DHT/联邦只提供候选节点/发现，不改状态"。
-func (h *Handlers) hubNodesHandler(w http.ResponseWriter, r *http.Request) {
-	if h.routeTable == nil {
+func (s *Service) NodesHandler(w http.ResponseWriter, r *http.Request) {
+	if s.routeTable() == nil {
 		http.Error(w, errMsgHubNotEnabled, http.StatusNotFound)
 		return
 	}
-	mesh := meshFromRequest(r)
-	nodes := h.routeTable.List(mesh)
-	if h.dht != nil {
-		nodes = h.mergeDHTNodes(nodes, mesh)
+	mesh := s.mesh(r)
+	nodes := s.routeTable().List(mesh)
+	if s.dht() != nil {
+		nodes = s.mergeDHTNodes(nodes, mesh)
 	}
-	if h.fedClient != nil {
-		nodes = h.mergeFederationNodes(nodes, mesh)
+	if s.fedClient() != nil {
+		nodes = s.mergeFederationNodes(nodes, mesh)
 	}
 	type nodeResp struct {
 		ID   string `json:"id"`
@@ -64,14 +58,14 @@ func (h *Handlers) hubNodesHandler(w http.ResponseWriter, r *http.Request) {
 		resp = append(resp, nodeResp{
 			ID:           string(n.ID),
 			Addr:         n.Addr,
-			Quality:      h.nodeQuality(string(n.ID), mesh),
+			Quality:      s.QualityFor(string(n.ID), mesh),
 			VirtualIP:    vipStr,
 			Connected:    n.Connected,
 			Capabilities: n.Capabilities,
 			RTTMs:        nodeRTTMs(n),
 		})
 	}
-	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: h.logger, Handler: "hubNodesHandler", Msg: msgJSONEncode})
+	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: s.logger(), Handler: "NodesHandler", Msg: errMsgJSONEncode})
 }
 
 // nodeRTTMs 返回节点 RTT 毫秒（-1 = 无采样，显式未知；禁静默当 0 假报健康）。
@@ -89,8 +83,8 @@ func nodeRTTMs(n hub.NodeInfo) int64 {
 // mergeDHTNodes 把 DHT 候选节点合并进发现列表：按调用方 mesh 过滤（PeerInfo.Meta
 // ["mesh"]），按 node-id 去重（路由表权威优先）。DHT 查询失败/为空时原样返回。
 // 对端候选节点的 Connected 时间未知，用零值（客户端仅按 id 寻址，不依赖时间）。
-func (h *Handlers) mergeDHTNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeInfo {
-	candidates, err := h.dht.GetClosestNodes(context.Background(), "hub-discovery", 1000)
+func (s *Service) mergeDHTNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeInfo {
+	candidates, err := s.dht().GetClosestNodes(context.Background(), "hub-discovery", 1000)
 	if err != nil {
 		return nodes
 	}
@@ -119,7 +113,7 @@ func (h *Handlers) mergeDHTNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeIn
 	return nodes
 }
 
-// federationNodesHandler 返回本 hub 路由表节点 + 联邦候选（带 mesh），供联邦对端同步。
+// FederationNodesHandler 返回本 hub 路由表节点 + 联邦候选（带 mesh），供联邦对端同步。
 // 按调用方 mesh 过滤（M-9）：拉取方用哪个 mesh 的凭据，只能拿到该 mesh 的节点，
 // 联邦同步不破坏 mesh 隔离。
 //
@@ -130,21 +124,21 @@ func (h *Handlers) mergeDHTNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeIn
 //   - 候选的**转发**链路由 X-Relay-Hop/Path 防环（上限 4 + 回源拒绝）保护；
 //   - A↔B 互配时 hub-B 可能返回 A 的节点（来自 A 的候选）——无实际危害（转发时
 //     本 hub 路由表命中优先），且候选仅作发现/可达性，不进入路由表。
-func (h *Handlers) federationNodesHandler(w http.ResponseWriter, r *http.Request) {
-	if h.routeTable == nil {
+func (s *Service) FederationNodesHandler(w http.ResponseWriter, r *http.Request) {
+	if s.routeTable() == nil {
 		http.Error(w, errMsgHubNotEnabled, http.StatusNotFound)
 		return
 	}
-	mesh := meshFromRequest(r)
+	mesh := s.mesh(r)
 	type fedNodeResp struct {
 		ID        string    `json:"id"`
 		Addr      string    `json:"addr,omitempty"`
 		Mesh      string    `json:"mesh,omitempty"`
 		Connected time.Time `json:"connected,omitzero"`
 	}
-	nodes := h.routeTable.List(mesh)
-	if h.fedClient != nil {
-		nodes = h.mergeFederationNodes(nodes, mesh)
+	nodes := s.routeTable().List(mesh)
+	if s.fedClient() != nil {
+		nodes = s.mergeFederationNodes(nodes, mesh)
 	}
 	resp := make([]fedNodeResp, 0, len(nodes))
 	for _, n := range nodes {
@@ -155,7 +149,7 @@ func (h *Handlers) federationNodesHandler(w http.ResponseWriter, r *http.Request
 			Connected: n.Connected,
 		})
 	}
-	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: h.logger, Handler: "federationNodesHandler", Msg: msgJSONEncode})
+	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: s.logger(), Handler: "FederationNodesHandler", Msg: errMsgJSONEncode})
 }
 
 // mergeFederationNodes 把联邦候选节点合并进发现列表：按调用方 mesh 严格过滤
@@ -164,8 +158,8 @@ func (h *Handlers) federationNodesHandler(w http.ResponseWriter, r *http.Request
 // 本 hub 路由表（本 hub 无法转发到远程节点），仅提供发现/可达性。
 // 注意：候选 Addr 来自对端上报（信息面，与 mergeDHTNodes 一致，客户端自行决定
 // 连接）；若未来联邦候选用于自动拨号，需在此处增加地址合法性校验。
-func (h *Handlers) mergeFederationNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeInfo {
-	candidates := h.fedClient.Candidates()
+func (s *Service) mergeFederationNodes(nodes []hub.NodeInfo, mesh string) []hub.NodeInfo {
+	candidates := s.fedClient().Candidates()
 	if len(candidates) == 0 {
 		return nodes
 	}
@@ -191,9 +185,9 @@ func (h *Handlers) mergeFederationNodes(nodes []hub.NodeInfo, mesh string) []hub
 	return nodes
 }
 
-// hubRemoveNodeHandler 踢出指定节点。
-func (h *Handlers) hubRemoveNodeHandler(w http.ResponseWriter, r *http.Request) {
-	if h.routeTable == nil {
+// RemoveNodeHandler 踢出指定节点。
+func (s *Service) RemoveNodeHandler(w http.ResponseWriter, r *http.Request) {
+	if s.routeTable() == nil {
 		http.Error(w, errMsgHubNotEnabled, http.StatusNotFound)
 		return
 	}
@@ -203,36 +197,36 @@ func (h *Handlers) hubRemoveNodeHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// 先检查节点是否存在
-	if !h.routeTable.Has(id) {
+	if !s.routeTable().Has(id) {
 		http.Error(w, fmt.Sprintf("节点 %s 不存在", id), http.StatusNotFound)
 		return
 	}
-	h.routeTable.Remove(id)
+	s.routeTable().Remove(id)
 	// 同步从发现表（DHT）移除，防管理端踢出后节点仍出现在 /api/hub/nodes。
-	if h.dht != nil {
-		if rerr := h.dht.Remove(context.Background(), string(id)); rerr != nil {
-			h.logger.Debug("DHT 节点移除失败（忽略）", "node", id, "error", rerr)
+	if s.dht() != nil {
+		if rerr := s.dht().Remove(context.Background(), string(id)); rerr != nil {
+			s.logger().Debug("DHT 节点移除失败（忽略）", "node", id, "error", rerr)
 		}
 	}
 	body := map[string]string{"status": "removed", "node": string(id)}
-	httpjson.SendOpt(w, http.StatusOK, body, httpjson.Opt{Logger: h.logger, Handler: "hubRemoveNodeHandler", Msg: msgJSONEncode})
+	httpjson.SendOpt(w, http.StatusOK, body, httpjson.Opt{Logger: s.logger(), Handler: "RemoveNodeHandler", Msg: errMsgJSONEncode})
 }
 
-// hubStatsHandler 返回中继统计（按调用方 mesh 统计节点数，M-9）。
-func (h *Handlers) hubStatsHandler(w http.ResponseWriter, r *http.Request) {
-	if h.routeTable == nil {
+// StatsHandler 返回中继统计（按调用方 mesh 统计节点数，M-9）。
+func (s *Service) StatsHandler(w http.ResponseWriter, r *http.Request) {
+	if s.routeTable() == nil {
 		http.Error(w, errMsgHubNotEnabled, http.StatusNotFound)
 		return
 	}
-	count := h.routeTable.NodeCount(meshFromRequest(r))
+	count := s.routeTable().NodeCount(s.mesh(r))
 	body := map[string]any{"nodes_connected": count}
-	httpjson.SendOpt(w, http.StatusOK, body, httpjson.Opt{Logger: h.logger, Handler: "hubStatsHandler", Msg: msgJSONEncode})
+	httpjson.SendOpt(w, http.StatusOK, body, httpjson.Opt{Logger: s.logger(), Handler: "StatsHandler", Msg: errMsgJSONEncode})
 }
 
-// hubServicesHandler 返回调用方 mesh 内节点宣告的服务（mesh 选路用）。
+// ServicesHandler 返回调用方 mesh 内节点宣告的服务（mesh 选路用）。
 // 使用 RouteTable.ListServices 按 (node, name) 稳定排序，客户端可确定性选路（I3）。
-func (h *Handlers) hubServicesHandler(w http.ResponseWriter, r *http.Request) {
-	if h.routeTable == nil {
+func (s *Service) ServicesHandler(w http.ResponseWriter, r *http.Request) {
+	if s.routeTable() == nil {
 		http.Error(w, errMsgHubNotEnabled, http.StatusNotFound)
 		return
 	}
@@ -242,21 +236,21 @@ func (h *Handlers) hubServicesHandler(w http.ResponseWriter, r *http.Request) {
 		Addr    string `json:"addr,omitempty"`
 		Quality string `json:"quality,omitempty"` // healthy|degraded|stale（链路质量分档）
 	}
-	mesh := meshFromRequest(r)
+	mesh := s.mesh(r)
 	var resp []svcResp
-	for _, ns := range h.routeTable.ListServices(mesh) {
+	for _, ns := range s.routeTable().ListServices(mesh) {
 		resp = append(resp, svcResp{
 			Name: ns.Service.Name, Node: string(ns.Node), Addr: ns.Service.Addr,
-			Quality: h.nodeQuality(string(ns.Node), mesh),
+			Quality: s.QualityFor(string(ns.Node), mesh),
 		})
 	}
 	// 跨 hub 服务发现（roadmap P2 mesh 集群化 F1）：聚合联邦候选服务。
-	if h.fedClient != nil {
+	if s.fedClient() != nil {
 		seen := make(map[string]bool, len(resp))
 		for _, r := range resp {
 			seen[r.Node+string([]byte{0})+r.Name] = true
 		}
-		for _, fs := range h.fedClient.CandidateServices() {
+		for _, fs := range s.fedClient().CandidateServices() {
 			if fs.Mesh != mesh || seen[string(fs.Node)+string([]byte{0})+fs.Name] {
 				continue
 			}
@@ -266,23 +260,23 @@ func (h *Handlers) hubServicesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// 按质量排序（healthy < degraded < stale 升序 = 质量优者在前）；同档按 node 名稳定。
 	sort.SliceStable(resp, func(i, j int) bool {
-		if q := qualityRank(resp[i].Quality) - qualityRank(resp[j].Quality); q != 0 {
+		if q := QualityRank(resp[i].Quality) - QualityRank(resp[j].Quality); q != 0 {
 			return q < 0
 		}
 		return resp[i].Node < resp[j].Node
 	})
-	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: h.logger, Handler: "hubServicesHandler", Msg: msgJSONEncode})
+	httpjson.SendOpt(w, http.StatusOK, resp, httpjson.Opt{Logger: s.logger(), Handler: "ServicesHandler", Msg: errMsgJSONEncode})
 }
 
 // nodeQuality 返回节点链路质量分档（基于 mux Metrics + 连接时间）。
 //   - stale：节点连接超过 staleThreshold（心跳 30s 的 3 倍 = 90s 未活跃）；
 //   - degraded：链路质量劣化（重传率高 / 错误多）；
 //   - healthy：默认。
-func (h *Handlers) nodeQuality(nodeID, mesh string) string {
-	if h.routeTable == nil {
+func (s *Service) QualityFor(nodeID, mesh string) string {
+	if s.routeTable() == nil {
 		return "stale"
 	}
-	info, ok := h.routeTable.LookupInfo(hub.NodeID(nodeID))
+	info, ok := s.routeTable().LookupInfo(hub.NodeID(nodeID))
 	if !ok {
 		return "stale"
 	}
@@ -304,7 +298,7 @@ func (h *Handlers) nodeQuality(nodeID, mesh string) string {
 const staleThreshold = 90 * time.Second
 
 // qualityRank 返回质量分档的排序权重（越小越优）。
-func qualityRank(q string) int {
+func QualityRank(q string) int {
 	switch q {
 	case "healthy":
 		return 0

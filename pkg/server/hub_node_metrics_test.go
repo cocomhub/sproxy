@@ -111,7 +111,7 @@ func TestHubNodes_QualityDetail(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil)
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, req)
+	h.ensureHubViewService().NodesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
@@ -144,7 +144,7 @@ func TestHubNodesAPI_RTTField(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil)
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, req)
+	h.ensureHubViewService().NodesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
