@@ -319,6 +319,11 @@ func (t *Tunnel) readResponseMeta(stream mux.Stream) (*Response, error) {
 		return nil, fmt.Errorf("tunnel: read resp meta len: %w", err)
 	}
 	metaLen := binary.BigEndian.Uint32(lenBuf[:])
+	// 长度上限：与 readAndDecryptMeta / readEncMeta 保持一致。对端可伪造 4B 长度前缀，
+	// 不校验会 make([]byte, metaLen)（最大 4 GiB）⇒ 远程 OOM。
+	if metaLen > MaxMetadataBytes {
+		return nil, ErrMetadataTooLarge
+	}
 	respMetaRaw := make([]byte, metaLen)
 	if _, err := io.ReadFull(stream, respMetaRaw); err != nil {
 		return nil, fmt.Errorf("tunnel: read resp meta: %w", err)
