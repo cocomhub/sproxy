@@ -159,3 +159,45 @@ func TestVolumeOps_RefreshCmdSingleVolume(t *testing.T) {
 		t.Fatalf("应清空 vault（卷 URI 需归一），got %q", gotVol)
 	}
 }
+
+// TestVolumeOps_RefreshCmdBareVolumeName 裸卷名（文档既有形态 `volume refresh vault`）必须可用。
+//
+// 回归背景（2026-12-05 真机）：文档写 `sclient volume refresh vault`，实现却只接受 `vault:/`
+// ⇒ 报「卷名或卷 URI 无效」。
+func TestVolumeOps_RefreshCmdBareVolumeName(t *testing.T) {
+	t.Parallel()
+	var gotVol, gotAsync string
+	var sawStatus bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/volumes/refresh":
+			gotVol = r.URL.Query().Get("volume")
+			gotAsync = r.URL.Query().Get("async")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "message": "已开始"})
+		case "/api/volumes/refresh/status":
+			sawStatus = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true, "volume": "vault", "running": false, "message": "ok", "status_code": 200,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	cmd := newCmdVolumeRefresh(clientfactory.NewMock(newTestClient(t, ts.URL), nil),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard})
+	cmd.SetArgs([]string{"vault"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("裸卷名 refresh 失败: %v", err)
+	}
+	if gotVol != "vault" {
+		t.Fatalf("应把裸卷名归一为 volume=vault，got %q", gotVol)
+	}
+	if gotAsync != "true" || !sawStatus {
+		t.Fatalf("应走异步+轮询（async=%q sawStatus=%v）", gotAsync, sawStatus)
+	}
+}
