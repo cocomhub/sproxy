@@ -311,6 +311,22 @@ BuildAt: 2026-06-01T12:00:00Z
 响应：`{success:true, report:{rel,container,missing,repaired,still_missing,backup_dir,dry_run}}`。
 卷不支持该能力 ⇒ **501**（不支持，非无异常）。CLI：`sclient volume repair-chunks <卷>:<路径> --source <本机源> [--backup-dir <dir> --dry-run=false]`。
 
+#### 远端直链源（`source_url`，2026-12-05）
+
+本地没有原件时可用 `source_url`（与 `source` 互斥，同时给 ⇒ `400`）：
+
+```json
+{"path":"jav/a/x.mp4","source_url":"https://example.com/x.mp4","backup_dir":"/backup","dry_run":false}
+```
+
+- **安全默认**：服务端必须配置 `repair_source_allow_hosts`（默认空 = **禁用远端源**，fail-closed）；
+  只允许 `https`；主机必须命中白名单；
+- **只按区间拉取缺失块覆盖的范围**：远端必须返回 `206 Partial Content`，否则报错
+  （**绝不静默整文件下载**）；
+- 首次探测必须校验远端 `Content-Range` 总长度与 meta 记录一致（不一致 ⇒ 拒绝，防用错源写出错数据）；
+- 后端未实现该可选能力 ⇒ `501`（不静默降级成本地源修复）；
+- 写回流程与本地源**完全一致**（同一实现）：先备份 → 逐块重算密文 → 写回 → 复核。
+
 ### GET /api/volumes/{name}/meta-audit
 
 **只读**审计元数据层（跑 GC 清理墓碑前确认健康）。异步任务，状态码语义与 `/orphans` 一致：

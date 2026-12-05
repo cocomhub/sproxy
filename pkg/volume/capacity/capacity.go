@@ -1040,6 +1040,15 @@ func (b *Backend) StartMetaPrewarm(ctx context.Context) {
 	}
 }
 
+// RepairChunksFromURL 委托 inner（registry.ChunkURLRepairer，远端直链补缺失分块）。
+func (b *Backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
+	backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	if cr, ok := b.ExternalBackend.(registry.ChunkURLRepairer); ok {
+		return cr.RepairChunksFromURL(ctx, rel, rawURL, allowHosts, backupDir, dryRun)
+	}
+	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: backend 未实现远端源修复: %w", syncpkg.ErrUnsupported)
+}
+
 // RepairChunksFromLocalSource 委托 inner（registry.ChunkRepairer，只修缺失分块）。
 //
 // **必须转发**（与 MetaPrewarmer/SettingsReloader 同因）：装配层只拿得到容量包装器 ⇒

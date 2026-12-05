@@ -366,6 +366,9 @@ type ChunkRepairRequest struct {
 	Path string `json:"path"`
 	// Source 是本机源文件路径（**只读**：只取缺失块的区间）。
 	Source string `json:"source"`
+	// SourceURL 是远端直链（本地无原件时用）：服务端须配置 `repair_source_allow_hosts`
+	// 且只允许 https + 支持 Range（否则 400/500，绝不整文件下载）。与 Source 互斥。
+	SourceURL string `json:"source_url,omitempty"`
 	// BackupDir 是修复前的备份根目录（非 dry-run 时**必填**，否则服务端 400）。
 	BackupDir string `json:"backup_dir,omitempty"`
 	DryRun    bool   `json:"dry_run"`

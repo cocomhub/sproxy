@@ -36,7 +36,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `max_upload_bytes` | ByteSize | `1 GiB` | 普通（非分块）上传请求体上限（roadmap P0 恢复可配；`0`/缺省 = 1 GiB 默认，超过 413） |
 
 | `resolve_ffprobe_path` | string | 空（走 PATH 的 `ffprobe`） | `/api/resolve` 媒体探测所用的 ffprobe 路径；探测失败只让 `width/height/resolution` 留空，**不影响**解析 |
-| `disable_resolve_probe` | bool | false（= **默认启用**） | 显式关闭解析时的媒体探测；用 `disable_` 反义命名以保证零值即默认开启 || `max_file_meta_bytes` | ByteSize | `10 MiB` | 文件自定义 meta（`FileMeta.Extra`）完整 JSON 序列化后的上限；`x_` 自定义字段支持嵌套 map/array，只受此大小限制；`0`/缺省 = 10 MiB |
+| `disable_resolve_probe` | bool | false（= **默认启用**） | 显式关闭解析时的媒体探测；用 `disable_` 反义命名以保证零值即默认开启 
+| `repair_source_allow_hosts` | []string | `[]`（禁用） | 允许作为「补缺失分块」远端源的主机白名单；空 = 禁用（fail-closed），只允许 https 且必须支持 Range |
+| `max_file_meta_bytes` | ByteSize | `10 MiB` | 文件自定义 meta（`FileMeta.Extra`）完整 JSON 序列化后的上限；`x_` 自定义字段支持嵌套 map/array，只受此大小限制；`0`/缺省 = 10 MiB |
 | `registration` | {disable: bool} | `disable: false` | 注册开关：`false`=允许注册（默认）；`true`=禁止注册（仅存量用户，无法新增） |
 | `registration.force_totp` | bool | `false` | `true` 时 register 走 TOTP 分支——注册不生成 SK 条目，用户须经 `sclient trust login` 录入 GA 密钥后登录拿短命 session SK（DEC-B） |
 | `registration.session_ttl` | duration | `7d` | TOTP 登录（`login_type=web`，缺省）签发的 session SK 有效期（D3 服务端控） |

@@ -1,0 +1,152 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package secretdata
+
+// chunk_repair_url.go：从**远端直链**按区间取明文来补缺失分块（2026-12-05）。
+//
+// 用途：存量缺块文件的源在外部（原分享直链），本地没有原件。已有流程（备份 → 重算密文 →
+// 写回 → 复核）与本地源完全相同，差别只在「怎么读区间」⇒ 复用 `repairFromSource`，
+// 这里只提供一个 `io.ReaderAt` 的 HTTP Range 实现。
+//
+// 安全默认（fail-closed）：
+//   - **只允许 https**；
+//   - 必须命中调用方给定的**主机允许清单**（空清单 ⇒ 一律拒绝，即默认禁用远端源）；
+//   - 响应必须支持 `Range`（单区间 206）；不支持 ⇒ 报错（**绝不静默整文件下载**）；
+//   - 首次请求校验 `Content-Range` 总长度与 meta 记录一致（防错源/版本不符导致写出错数据）。
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/httpc"
+	"github.com/cocomhub/sproxy/pkg/netutil"
+)
+
+// httpDoer 是「执行一个请求」的最小抽象：`*http.Client`（测试）与 httpc 适配器（生产）都满足。
+type httpDoer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
+
+// httpcDoer 把统一 HTTP 基座（`httpc.Client`，ctx 在调用时给出）适配成 httpDoer。
+type httpcDoer struct{ c *httpc.Client }
+
+func (d httpcDoer) Do(req *http.Request) (*http.Response, error) {
+	return d.c.Do(req.Context(), req) //nolint:bodyclose // 响应体由调用方关闭
+}
+
+// httpRangeSource 用 HTTP Range 读取远端明文的任意区间（只读）。
+type httpRangeSource struct {
+	client httpDoer
+	url    string
+	size   int64
+}
+
+// Close 无连接需要释放（每次 Range 都是独立请求，响应体读完即关）。
+func (h *httpRangeSource) Close() error { return nil }
+
+// ReadAt 实现 io.ReaderAt（用单个 Range 请求）。支持并发调用（http.Client 安全）。
+func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off < 0 || off+int64(len(p)) > h.size {
+		return 0, io.EOF
+	}
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, h.url, nil)
+	if rerr != nil {
+		return 0, rerr
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+int64(len(p))-1))
+	resp, derr := h.client.Do(req)
+	if derr != nil {
+		return 0, fmt.Errorf("secretdata: 远端源区间读取失败: %w", derr)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, fmt.Errorf("secretdata: 远端源不支持区间读取（status=%d），拒绝整文件下载", resp.StatusCode)
+	}
+	n, cerr := io.ReadFull(resp.Body, p)
+	if cerr != nil {
+		return n, fmt.Errorf("secretdata: 远端源区间读取不完整（要 %d，得 %d）: %w", len(p), n, cerr)
+	}
+	return n, nil
+}
+
+// probeRemoteSize 用一次 `Range: bytes=0-0` 探测远端对象的**总长度**并确认支持区间读。
+func probeRemoteSize(ctx context.Context, client httpDoer, rawURL string) (int64, error) {
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if rerr != nil {
+		return 0, rerr
+	}
+	req.Header.Set("Range", "bytes=0-0")
+	resp, derr := client.Do(req)
+	if derr != nil {
+		return 0, fmt.Errorf("secretdata: 探测远端源失败: %w", derr)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, fmt.Errorf("secretdata: 远端源不支持区间读取（status=%d）", resp.StatusCode)
+	}
+	// Content-Range: bytes 0-0/12345
+	cr := resp.Header.Get("Content-Range")
+	idx := strings.LastIndex(cr, "/")
+	if idx < 0 {
+		return 0, fmt.Errorf("secretdata: 远端源 Content-Range 缺失或非法: %q", cr)
+	}
+	n, perr := strconv.ParseInt(strings.TrimSpace(cr[idx+1:]), 10, 64)
+	if perr != nil || n <= 0 {
+		return 0, fmt.Errorf("secretdata: 远端源长度不可解析: %q", cr)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return n, nil
+}
+
+// validateRemoteSource 校验 URL 形态与主机允许清单（安全默认：空清单 = 禁用）。
+func validateRemoteSource(rawURL string, allowHosts []string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("secretdata: 源 URL 非法: %w", err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("secretdata: 远端源必须是 https（当前 %q）", u.Scheme)
+	}
+	if len(allowHosts) == 0 {
+		return fmt.Errorf("secretdata: 未配置远端源允许主机（repair_source_allow_hosts 为空 ⇒ 禁用远端源）")
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, a := range allowHosts {
+		if strings.EqualFold(strings.TrimSpace(a), host) {
+			return nil
+		}
+	}
+	return fmt.Errorf("secretdata: 远端源主机不在允许清单: %q", host)
+}
+
+// RepairChunksFromURL 从远端直链补缺失分块（只读远端；写回流程与本地源完全一致）。
+//
+// allowHosts 来自配置（默认空 = 禁用）。来源只读取**缺失块**覆盖的区间，不整文件下载。
+func (s *SecretdataFS) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
+	backupDir string, dryRun bool) (RepairReport, error) {
+	rep := RepairReport{Rel: rel, SourcePath: rawURL, DryRun: dryRun}
+	if verr := validateRemoteSource(rawURL, allowHosts); verr != nil {
+		return rep, verr
+	}
+	// 统一 HTTP 基座（统一超时/取消/重试分类；禁用自动重试以外的裸 Transport 构造）。
+	client := httpcDoer{c: httpc.New(httpc.Options{Transport: netutil.IsolatedTransport(), Retry: httpc.PolicyFor(httpc.PolicyFast)})}
+	return s.repairFromSource(ctx, rep, rel, backupDir, dryRun, func(size int64) (repairSource, error) {
+		got, perr := probeRemoteSize(ctx, client, rawURL)
+		if perr != nil {
+			return nil, perr
+		}
+		if got != size {
+			return nil, fmt.Errorf("secretdata: 远端源长度与 meta 不一致（远端 %d，期望 %d）——拒绝用错源修复", got, size)
+		}
+		return &httpRangeSource{client: client, url: rawURL, size: size}, nil
+	})
+}
