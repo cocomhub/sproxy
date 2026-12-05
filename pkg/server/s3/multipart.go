@@ -408,15 +408,18 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 	settle.CommitTarget(plan.root, plan.rel, total)
 
 	_ = plan.root.Remove(storage.ChunkPrefix + MultipartPartPrefix + plan.uploadID + ".meta")
-	// M1 修复：multipart complete 是本地旁路写（root 直写不经 files.Service）——补
-	// 「到达即建」meta（与单次 s3 PUT/上传一致）；失败 Warn 兜底不阻断成功响应。
-	if mErr := s.d.Meta.WriteMeta(r.Context(), plan.owner, plan.root, plan.rel, nil); mErr != nil {
-		s.d.Logger.Warn("s3 multipart 写后 meta 落盘失败（读侧将不校验）", "key", key, "error", mErr)
-	}
-	// 响应：Key（XML 转义防注入）+ 复合 ETag（S3 分块标准形态，可选增强；哈希已在循环内）。
-	w.Header().Set(headerContentType, "application/xml")
+	// 复合 ETag **必须先算**：它是本响应与后续 HEAD 的共同事实，要随 sidecar 一起落盘。
 	comp := md5.Sum(partMd5s) //nolint:gosec // G401: S3 复合 ETag 协议要求 MD5（非安全用途）
 	compositeETag := hex.EncodeToString(comp[:]) + "-" + strconv.Itoa(len(plan.parts))
+	// M1 修复：multipart complete 是本地旁路写（root 直写不经 files.Service）——补
+	// 「到达即建」meta（与单次 s3 PUT/上传一致）；失败 Warn 兜底不阻断成功响应。
+	// `s3_etag` 一并落盘（带引号的 HTTP 形态）：否则 HEAD 只能现算 md5（读全对象）或给不出
+	// ETag，与本次响应矛盾。XML body 里的 ETag 按 S3 惯例**不带**引号。
+	if mErr := s.d.Meta.WriteMeta(r.Context(), plan.owner, plan.root, plan.rel, map[string]any{MetaETagKey: `"` + compositeETag + `"`}); mErr != nil {
+		s.d.Logger.Warn("s3 multipart 写后 meta 落盘失败（读侧将不校验）", "key", key, "error", mErr)
+	}
+	// 响应：Key（XML 转义防注入）+ 复合 ETag（S3 分块标准形态；哈希已在循环内）。
+	w.Header().Set(headerContentType, "application/xml")
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Key>%s</Key><ETag>%s</ETag></CompleteMultipartUploadResult>`, XMLEscapeText(key), compositeETag)
 }
 

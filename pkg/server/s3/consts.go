@@ -12,3 +12,9 @@ const (
 	msgS3Unauth            = "s3: 未认证"
 	msgS3AuthFailed        = "s3: 认证失败"
 )
+
+// MetaETagKey 是 sidecar `extra` 里存 S3 ETag 的键：写侧（单 PUT / multipart complete）
+// 落盘、读侧（HEAD / GET）取用 —— 让 HEAD 与 PUT 响应**恒一致**且无需重算摘要。
+//
+// 导出是为了让装配层（`pkg/server/s3_wiring.go`）复用同一常量（否则两处字面量会漂移）。
+const MetaETagKey = "s3_etag"
