@@ -919,6 +919,10 @@
     "响应不是合法 JSON": "Response is not valid JSON",
     "回收站已清空": "Trash emptied",
     "回收站本来就是空的": "Trash was already empty",
+    "部分卷读取失败，结果可能不完整：": "Some volumes could not be read; results may be incomplete: ",
+    "（可稍后点「刷新」重试）": " (retry with Refresh later)",
+    "部分卷读取失败，结果可能不完整（可稍后点「刷新」重试）":
+      "Some volumes could not be read; results may be incomplete (retry with Refresh later)",
     "有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）":
       "Unsaved changes kept — your input was not overwritten (use \"Reload\" to discard and refresh)",
     "回收站读取": "Trash read",

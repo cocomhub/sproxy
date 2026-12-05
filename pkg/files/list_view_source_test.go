@@ -42,13 +42,33 @@ type viewListSet struct {
 	calls atomic.Int64
 	// unsupported=true 模拟「缓存被 disable」⇒ 能力不可用，必须回落实时扫描。
 	unsupported bool
+	// failVols 按卷名注入列举失败（读面 partial 语义用；nil = 不注入）。
+	failVols map[string]error
 	// viewChecksum 非 nil 时，为每条返回值填上「卷自报 checksum」（模拟 secretdata/S3
 	// 的 O(1) 自报），用于验证 list 路径是否优先采用自报值而非台账。
 	viewChecksum func(name string) string
 }
 
+// failListViewVolume 让指定卷的视图列举**恒失败**（读面 partial 语义测试用）。
+// e.viewList 存的是接口类型（VolumeViewLister），故经类型断言取回具体替身。
+func (e *dirsEnv) failListViewVolume(vol string, err error) {
+	vl, ok := e.viewList.(*viewListSet)
+	if !ok || vl == nil {
+		vl = &viewListSet{Set: e.volSet, env: e}
+		e.viewList = vl
+	}
+	if vl.failVols == nil {
+		vl.failVols = map[string]error{}
+	}
+	vl.failVols[vol] = err
+	e.rebuild()
+}
+
 func (v *viewListSet) ListDirView(_ context.Context, volName, owner, subdir string) ([]ExternalEntry, bool, error) {
 	v.calls.Add(1)
+	if err, ok := v.failVols[volName]; ok && err != nil {
+		return nil, true, err
+	}
 	if v.unsupported {
 		return nil, false, nil
 	}

@@ -62,6 +62,11 @@ type ListResponse struct {
 	Total  int        `json:"total"`
 	Offset int        `json:"offset"`
 	Limit  int        `json:"limit"`
+	// Partial / FailedVolumes 表达「结果不完整」（读面契约，2026-12-04）：
+	// 聚合视图下某卷列举失败 ⇒ 该卷被跳过（失败隔离），但**必须**告诉调用方，否则
+	// 「读不到」与「本来没有」在界面上无法区分。显式 `?volume=` 的失败仍走 502。
+	Partial       bool     `json:"partial,omitempty"`
+	FailedVolumes []string `json:"failed_volumes,omitempty"`
 }
 
 // parsePagination 从请求查询参数中解析 offset 和 limit。
