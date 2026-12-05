@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 )
 
 // VolumeInfo 是 GET /api/volumes 返回的单个卷描述（仅 owner 允许卷；allowed 恒 true）。
@@ -281,6 +282,80 @@ func (c *FileClient) RefreshVolume(ctx context.Context, volName string) error {
 	}
 	if !result.Success {
 		return fmt.Errorf("卷刷新失败: %s", result.Message)
+	}
+	return nil
+}
+
+// RefreshVolumeStatus 是异步刷新的状态快照（GET /api/volumes/refresh/status）。
+type RefreshVolumeStatus struct {
+	Success    bool   `json:"success"`
+	Volume     string `json:"volume"`
+	Running    bool   `json:"running"`
+	Message    string `json:"message"`
+	StatusCode int    `json:"status_code"`
+	Error      string `json:"error"`
+	StartedAt  string `json:"started_at"`
+	EndedAt    string `json:"ended_at"`
+}
+
+// RefreshVolumeAndWait 以**异步 + 轮询**方式刷新卷索引（大卷 > 5 分钟也不会被客户端误判失败）。
+//
+// 背景（2026-12-05）：`POST /api/volumes/refresh` 同步执行时，1451 容器的全量重扫 > 5 分钟，
+// 客户端先超时（`Client.Timeout exceeded while awaiting headers`），用户看到「失败」而服务端仍在跑，
+// 审计也不落。异步形态：服务端立即 202 并在后台执行，本方法轮询到 `running=false` 后返回最终结果。
+//
+//   - poll <= 0 ⇒ 默认 2s；ctx 需自带总超时（CLI 默认 2h）；
+//   - 服务端最终状态码 >= 400 或带 error ⇒ 返回错误（不谎报成功）；
+//   - 老服务端不支持 async ⇒ 仍返回 200 + 同步结果，本方法直接成功返回。
+func (c *FileClient) RefreshVolumeAndWait(ctx context.Context, volName string, poll time.Duration) error {
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	q := url.Values{}
+	q.Set("volume", volName)
+	q.Set("async", "true")
+	var first struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := c.doJSON(ctx, "POST", "/api/volumes/refresh?"+q.Encode(), nil, &first); err != nil {
+		return fmt.Errorf("卷刷新失败: %w", err)
+	}
+	if !first.Success {
+		return fmt.Errorf("卷刷新失败: %s", first.Message)
+	}
+	for {
+		st, err := c.refreshStatusOnce(ctx, volName)
+		if err != nil {
+			return err
+		}
+		if !st.Running {
+			return refreshFinalError(st)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("等待卷刷新完成: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// refreshStatusOnce 查一次刷新状态。
+func (c *FileClient) refreshStatusOnce(ctx context.Context, volName string) (RefreshVolumeStatus, error) {
+	var st RefreshVolumeStatus
+	if err := c.doJSON(ctx, "GET", "/api/volumes/refresh/status?volume="+url.QueryEscape(volName), nil, &st); err != nil {
+		return st, fmt.Errorf("查询刷新状态失败: %w", err)
+	}
+	return st, nil
+}
+
+// refreshFinalError 把最终状态转成错误（成功返回 nil）。
+func refreshFinalError(st RefreshVolumeStatus) error {
+	if st.Error != "" {
+		return fmt.Errorf("卷刷新失败: %s", st.Error)
+	}
+	if st.StatusCode >= 400 {
+		return fmt.Errorf("卷刷新失败: %s", st.Message)
 	}
 	return nil
 }

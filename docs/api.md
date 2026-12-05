@@ -1854,6 +1854,30 @@ POST /api/volumes/refresh?volume=<卷名>   # 只清该卷状态缓存（本地�
 - 审计：`action=volume_refresh`（`object` = 卷名，全部卷形态为 `*`）
 - 等价入口：CLI `sclient volume refresh [<卷名>]`、Web UI 工具栏「强制刷新」按钮
 
+### GET /api/volumes/refresh/status
+
+异步刷新形态（`POST ...?async=true` ⇒ 202 + 本端点轮询，2026-12-05）。
+
+大卷全量重扫实测 **> 5 分钟**（1451 容器），同步请求会被客户端超时（`Client.Timeout exceeded
+while awaiting headers`）误判为失败——服务端仍在跑，审计也不落。因此提供**异步 + 轮询**：
+
+```bash
+POST /api/volumes/refresh?volume=<卷名>&async=true      # ⇒ 202，后台执行（同卷单飞）
+GET  /api/volumes/refresh/status?volume=<卷名>          # ⇒ 状态，轮询到 running=false 拿最终结果
+```
+
+- **202** + `{"success":true,"message":"已开始后台重建卷索引（…轮询）"}`；运行中重复 POST **不并发重扫**
+  （单飞：直接返回当前状态，仍 202）
+- 状态体：`{success, volume, running, message, status_code, error, started_at, ended_at}`；
+  `message`/`status_code` 与同步路径**完全一致**（复用同一实现，非两套代码）
+- 后台 ctx 与客户端断开解耦（`context.WithoutCancel` 保留 actor/凭据，但客户端断开不中止），
+  总时限沿用审计任务的 2 小时上限；**中断后续跑**：重新 POST 即可（重扫幂等）
+- 审计仍为 `action=volume_refresh`（详情/结果同同步路径；**提交时**只打服务端日志，**完成**才落审计——
+  刷新是纯读重建、不写用户数据 ⇒ 进程中途崩溃**不产生脏数据**，重新 POST 即可；重启后状态端点的
+  `started_at/ended_at` 为空即「未运行过」，不会伪造上次结果
+- 仅外部卷支持（本地卷刷新只是清缓存，毫秒级）；`async=true` 是 opt-in，缺省仍同步（向后兼容）
+- CLI 默认使用异步+轮询（`sclient volume refresh <卷名>`；`--no-wait` 回到同步一次性语义）
+
 ## 卷详情与设置分区
 
 通用容器：卷详情列出一个卷的**可调配置分区**，每个分区自带字段 schema 与当前值。当前分区：

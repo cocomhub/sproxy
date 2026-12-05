@@ -9,6 +9,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/spf13/cobra"
 )
 
@@ -101,9 +102,11 @@ func newCmdVolumeRefresh(factory clientfactory.Factory, ios cli.IOStreams) *cobr
 			if err != nil {
 				return fmt.Errorf(errFmtInitClient, err)
 			}
-			if rerr := svc.RefreshVolume(cmd.Context(), vol); rerr != nil {
-				ios.WriteErrLine("卷刷新失败: %v", rerr)
-				return fmt.Errorf("卷刷新失败: %w", rerr)
+			// 外部卷默认走**异步 + 轮询**（大卷全量重扫 > 5 分钟，同步会被客户端超时误判为失败）；
+			// `--no-wait` 保留旧的同步一次性语义（快速场景 / 排障对照）。
+			noWait, _ := cmd.Flags().GetBool("no-wait")
+			if err := runVolumeRefresh(cmd, svc, ios, vol, noWait); err != nil {
+				return err
 			}
 			if vol == "" {
 				ios.WriteOutLine("全部卷状态缓存已清空（下次读取将回源）")
@@ -113,6 +116,7 @@ func newCmdVolumeRefresh(factory clientfactory.Factory, ios cli.IOStreams) *cobr
 			return nil
 		},
 	}
+	cmd.Flags().Bool("no-wait", false, "同步执行（不等后台完成；排障对照用，默认异步+轮询）")
 	return cmd
 }
 
@@ -160,5 +164,29 @@ func runVolumeXfer(cmd *cobra.Command, args []string, st *state.State,
 		return fmt.Errorf("跨卷%s失败: %w", verb, xerr)
 	}
 	ios.WriteOutLine("%s完成: %s（%s → %s）", verb, filename, fromVol, toVol)
+	return nil
+}
+
+// runVolumeRefresh 执行刷新：外部卷默认异步+轮询（大卷同步会被客户端超时误判失败），
+// noWait 或「全部卷」形态走同步一次性请求。
+func runVolumeRefresh(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, vol string, noWait bool) error {
+	if vol != "" && !noWait {
+		ios.WriteErrLine("已提交后台刷新，等待完成（大卷可能需要数分钟）…")
+		if rerr := svc.RefreshVolumeAndWait(cmd.Context(), vol, 0); rerr != nil {
+			ios.WriteErrLine("卷刷新失败: %v", rerr)
+			return fmt.Errorf("卷刷新失败: %w", rerr)
+		}
+		ios.WriteOutLine("卷索引已重建: %s", vol)
+		return nil
+	}
+	if rerr := svc.RefreshVolume(cmd.Context(), vol); rerr != nil {
+		ios.WriteErrLine("卷刷新失败: %v", rerr)
+		return fmt.Errorf("卷刷新失败: %w", rerr)
+	}
+	if vol == "" {
+		ios.WriteOutLine("全部卷状态缓存已清空（下次读取将回源）")
+		return nil
+	}
+	ios.WriteOutLine("卷缓存已刷新: %s", vol)
 	return nil
 }

@@ -47,6 +47,7 @@ localMux	GET /api/volumes	tunnel	pkg/server/routes.go:247
 localMux	POST /api/volumes/move	tunnel	pkg/server/routes.go:248
 localMux	POST /api/volumes/rebalance	tunnel	pkg/server/routes.go:249
 localMux	POST /api/volumes/copy	tunnel	pkg/server/routes.go:250
+localMux	GET /api/volumes/refresh/status	tunnel	pkg/server/routes_files.go（异步刷新状态：只读，隧道内已有同等权限的 refresh 触发）
 localMux	POST /api/volumes/refresh	tunnel	pkg/server/routes.go:251
 localMux	GET /api/volumes/{name}/detail	tunnel	pkg/server/routes_files.go
 localMux	GET /api/volumes/{name}/settings	tunnel	pkg/server/routes_files.go
@@ -146,6 +147,7 @@ srvMux	GET /api/volumes	reader	pkg/server/routes.go:400
 srvMux	POST /api/volumes/move	user	pkg/server/routes.go:401
 srvMux	POST /api/volumes/rebalance	user	pkg/server/routes.go:402
 srvMux	POST /api/volumes/copy	user	pkg/server/routes.go:403
+srvMux	GET /api/volumes/refresh/status	user	pkg/server/routes_files.go（异步刷新状态：与 refresh 同一用户权限面）
 srvMux	POST /api/volumes/refresh	user	pkg/server/routes.go:404
 srvMux	GET /api/volumes/{name}/detail	reader	pkg/server/routes_files.go
 srvMux	GET /api/volumes/{name}/settings	reader	pkg/server/routes_files.go
