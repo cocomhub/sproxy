@@ -51,6 +51,8 @@ SPDX-License-Identifier: Apache-2.0
 - nonce：每次加密随机生成 12 字节
 - nonce 排列：拼接在密文前（`nonce || ciphertext || tag`），由 `Decrypt` 自动提取
 - 同一明文每次加密的密文不同（nonce 随机），且 GCM 提供完整性验证（tag 校验失败 → `Decrypt` 报错）
+- **AEAD 实例缓存**：mux 隧道按当前 key 缓存 base AEAD（meta/v1 流）与 v2 方向子密钥
+  （`Tunnel.crypto`）；每个流的序号仍独立从 0 开始，key 变化（轮换）时整组重建。
 
 ### 流帧版本 v2（绑定式）
 

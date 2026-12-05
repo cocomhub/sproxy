@@ -27,6 +27,7 @@ const defaultHandshakeTimeout = 30 * time.Second
 type Tunnel struct {
 	mux             *mux.Mux
 	key             []byte
+	crypto          *tunnelCrypto
 	handshake       sync.Once
 	sessionKey      []byte
 	skMu            sync.Mutex
@@ -103,6 +104,7 @@ func NewTunnel(m *mux.Mux, key []byte, opts ...TunnelOption) *Tunnel {
 	t := &Tunnel{
 		mux:              m,
 		key:              key,
+		crypto:           newTunnelCrypto(),
 		replayProtector:  NewReplayProtector(),
 		handshakeTimeout: defaultHandshakeTimeout,
 	}
@@ -244,7 +246,7 @@ func (t *Tunnel) Do(req *http.Request) (*http.Response, error) {
 		StatusCode:    respMeta.Status,
 		Proto:         respMeta.Proto,
 		Header:        respMeta.Headers.Clone(),
-		Body:          &streamBody{stream: stream, key: t.encryptionKey(), proto: ver},
+		Body:          &streamBody{stream: stream, key: t.encryptionKey(), proto: ver, crypto: t.crypto},
 		ContentLength: respMeta.ContentLength,
 	}, nil
 }
@@ -286,7 +288,7 @@ func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) 
 	}
 	var metaBytes []byte
 	if encKey != nil {
-		metaBytes, err = Encrypt(encKey, reqMetaJSON, []byte(AADMeta))
+		metaBytes, err = t.crypto.encryptMeta(encKey, reqMetaJSON, []byte(AADMeta))
 	} else {
 		metaBytes = reqMetaJSON
 	}
@@ -316,7 +318,7 @@ func (t *Tunnel) sendRequestBody(stream mux.Stream, req *http.Request, ver int) 
 	defer stream.CloseWrite()
 	encKey := t.encryptionKey()
 	if encKey != nil {
-		if _, err := encryptStreamByProto(encKey, req.Body, stream, []byte(AADStream), DirClientToServer, ver); err != nil {
+		if _, err := t.crypto.encryptStream(encKey, req.Body, stream, []byte(AADStream), DirClientToServer, ver); err != nil {
 			return fmt.Errorf("tunnel: encrypt body: %w", err)
 		}
 	} else {
@@ -351,7 +353,7 @@ func (t *Tunnel) readResponseMeta(stream mux.Stream) (*Response, error) {
 	var respMeta Response
 	encKey := t.encryptionKey()
 	if encKey != nil {
-		plainMeta, err := Decrypt(encKey, respMetaRaw, []byte(AADMeta))
+		plainMeta, err := t.crypto.decryptMeta(encKey, respMetaRaw, []byte(AADMeta))
 		if err != nil {
 			return nil, fmt.Errorf("tunnel: decrypt resp: %w", err)
 		}
@@ -484,7 +486,7 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 		pr, pw := io.Pipe()
 		bodyReader = pr
 		go func() {
-			_, decErr := decryptStreamByProto(encKey, stream, pw, []byte(AADStream), DirClientToServer, proto)
+			_, decErr := t.crypto.decryptStream(encKey, stream, pw, []byte(AADStream), DirClientToServer, proto)
 			pw.CloseWithError(decErr)
 		}()
 	} else {
@@ -575,7 +577,7 @@ func (t *Tunnel) serveLocalStreaming(ctx context.Context, sr *streamRecorder, ha
 func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMetaJSON []byte, body io.Reader, proto int) {
 	var metaBytes []byte
 	if encKey != nil {
-		metaBytes, _ = Encrypt(encKey, respMetaJSON, []byte(AADMeta))
+		metaBytes, _ = t.crypto.encryptMeta(encKey, respMetaJSON, []byte(AADMeta))
 	} else {
 		metaBytes = respMetaJSON
 	}
@@ -588,7 +590,7 @@ func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMeta
 		return
 	}
 	if encKey != nil {
-		_, _ = encryptStreamByProto(encKey, body, stream, []byte(AADStream), DirServerToClient, proto)
+		_, _ = t.crypto.encryptStream(encKey, body, stream, []byte(AADStream), DirServerToClient, proto)
 	} else {
 		_, _ = iostream.CopyFull(stream, body)
 	}
@@ -620,7 +622,7 @@ func (t *Tunnel) readAndDecryptMeta(stream mux.Stream) (*Request, error) {
 	var reqMeta Request
 	encKey := t.encryptionKey()
 	if encKey != nil {
-		plain, err := Decrypt(encKey, metaRaw, []byte(AADMeta))
+		plain, err := t.crypto.decryptMeta(encKey, metaRaw, []byte(AADMeta))
 		if err != nil {
 			return nil, err
 		}
@@ -648,7 +650,7 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 	encKey := t.encryptionKey()
 	var metaBytes []byte
 	if encKey != nil {
-		metaBytes, _ = Encrypt(encKey, respMetaJSON, []byte(AADMeta))
+		metaBytes, _ = t.crypto.encryptMeta(encKey, respMetaJSON, []byte(AADMeta))
 	} else {
 		metaBytes = respMetaJSON
 	}
@@ -668,7 +670,7 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 	}
 
 	if encKey != nil {
-		_, _ = encryptStreamByProto(encKey, buf, stream, []byte(AADStream), DirServerToClient, proto)
+		_, _ = t.crypto.encryptStream(encKey, buf, stream, []byte(AADStream), DirServerToClient, proto)
 	} else {
 		// iostream.CopyFull 而非 io.Copy：mux.Stream.Write 是窗口受限短写（见 CopyFull
 		// 文档），io.Copy 会在首次短写处返回 io.ErrShortWrite 并提前结束——本调用点曾
@@ -684,6 +686,7 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 type streamBody struct {
 	stream    mux.Stream
 	key       []byte
+	crypto    *tunnelCrypto
 	proto     int       // 响应体帧版本（与本次请求的 Request.V 一致）
 	initOnce  sync.Once // 仅用于 pipe 初始化
 	closeOnce sync.Once // 仅用于关闭
@@ -762,7 +765,7 @@ func (b *streamBody) readEncrypted(p []byte) (int, error) {
 			pr, pw := io.Pipe()
 			b.pr.Store(pr)
 			go func() {
-				_, err := decryptStreamByProto(b.key, b.stream, pw, []byte(AADStream), DirServerToClient, b.proto)
+				_, err := b.crypto.decryptStream(b.key, b.stream, pw, []byte(AADStream), DirServerToClient, b.proto)
 				pw.CloseWithError(err)
 			}()
 		})
