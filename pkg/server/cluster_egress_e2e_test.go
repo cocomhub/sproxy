@@ -70,12 +70,12 @@ func TestClusterEgress_CredentialEndToEnd(t *testing.T) {
 	// → clusterFS.OpenRangeRead → remoteFS（Range）→ 持有 delegateDownload → 隧道回传。
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/video.bin", "video.bin", "")
-	if dp == nil || dp.source == nil {
+	if dp == nil || dp.Source == nil {
 		t.Fatal("出口侧 egress 卷应命中 A 态 source")
 	}
 	// Range 206：经 RangeSeeker → ServeContent。
 	svc := h.fileService()
-	rc, oerr := svc.OpenPath(context.Background(), files.DownloadPath{Source: dp.source, Filename: "video.bin", Rel: "alice/user/docs/video.bin"})
+	rc, oerr := svc.OpenPath(context.Background(), files.DownloadPath{Source: dp.Source, Filename: "video.bin", Rel: "alice/user/docs/video.bin"})
 	if oerr != nil {
 		t.Fatalf("OpenPath: %v", oerr)
 	}
@@ -96,7 +96,7 @@ func TestClusterEgress_CredentialEndToEnd(t *testing.T) {
 	}
 
 	// 全文件 SHA-256 一致。
-	rc2, _ := svc.OpenPath(context.Background(), files.DownloadPath{Source: dp.source, Filename: "video.bin", Rel: "alice/user/docs/video.bin"})
+	rc2, _ := svc.OpenPath(context.Background(), files.DownloadPath{Source: dp.Source, Filename: "video.bin", Rel: "alice/user/docs/video.bin"})
 	full, _ := io.ReadAll(rc2.File)
 	rc2.File.Close()
 	if !bytes.Equal(full, body) {
@@ -152,16 +152,16 @@ func TestClusterEgress_DirectURL_302NoLoop(t *testing.T) {
 	// B 态（无 egress_forward）：DirectURL → 302 出口 URL（含 egress_forward=1）。
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/f.bin", "f.bin", "")
-	if dp == nil || dp.redirectURL == "" {
+	if dp == nil || dp.RedirectURL == "" {
 		t.Fatal("B 态应返回 302 出口 URL")
 	}
-	if !bytes.Contains([]byte(dp.redirectURL), []byte("egress_forward=1")) {
-		t.Fatalf("302 应含 egress_forward=1（环打破）: %q", dp.redirectURL)
+	if !bytes.Contains([]byte(dp.RedirectURL), []byte("egress_forward=1")) {
+		t.Fatalf("302 应含 egress_forward=1（环打破）: %q", dp.RedirectURL)
 	}
 	// 二次进入带 egress_forward=1 → 强制 A 态（无 redirectURL，source 服务端转发）。
 	dp2 := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download?egress_forward=1", nil),
 		"alice", "user/docs/f.bin", "f.bin", "")
-	if dp2 == nil || dp2.redirectURL != "" || dp2.source == nil {
+	if dp2 == nil || dp2.RedirectURL != "" || dp2.Source == nil {
 		t.Fatal("egress_forward 应强制 A 态（source，无 redirectURL）")
 	}
 }
@@ -200,10 +200,10 @@ func TestClusterEgress_StatSize(t *testing.T) {
 
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/stat.bin", "stat.bin", "")
-	if dp == nil || dp.source == nil {
+	if dp == nil || dp.Source == nil {
 		t.Fatal("应命中 source")
 	}
-	info, serr := dp.source.Stat(context.Background())
+	info, serr := dp.Source.Stat(context.Background())
 	if serr != nil {
 		t.Fatalf("Stat: %v", serr)
 	}

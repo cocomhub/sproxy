@@ -297,15 +297,15 @@ func (h *Handlers) externalStateFor(v volume.Volume, forceForward bool, fsys syn
 			h.warnDirectLinkSuppressed(v.Name)
 		}
 		// A/C 态：服务端转发（解密/整流）。filename 用用户原始名（无 user/ 前缀）。
-		return &downloadPath{filename: filename, volName: v.Name, rel: ownerKey, source: src}
+		return &downloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, Source: src}
 	}
 	// B 态：明文外部卷未私密 → 尝试 302 直链；失败回落服务端转发。
 	if d, ok, derr := syncpkg.AssertDirectURL(fsys).DirectURL(r.Context(), ownerKey); derr == nil && ok && d != "" {
 		// 直链与 source 并存：Download 走 302；Stat 经 source 回元信息。
-		return &downloadPath{filename: filename, volName: v.Name, rel: ownerKey, redirectURL: d, source: src}
+		return &downloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, RedirectURL: d, Source: src}
 	}
 	// 直链不可得（adapter 不支持 / 定位失败）：回落服务端转发，绝不半截 302。
-	return &downloadPath{filename: filename, volName: v.Name, rel: ownerKey, source: src}
+	return &downloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, Source: src}
 }
 
 // warnDirectLinkSuppressed 对「配置了 direct_link 但因完整性承诺被强制服务端转发」的卷

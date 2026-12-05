@@ -130,12 +130,12 @@ func TestClusterEgress_CredentialIssued_Authorizes(t *testing.T) {
 	// A 态：/download → resolveExternalDownload → clusterFS → 持有侧凭证授权 → 真读取。
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/docs/movie.bin", "movie.bin", "")
-	if dp == nil || dp.source == nil {
+	if dp == nil || dp.Source == nil {
 		t.Fatal("凭证授权应命中 A 态 source（无 mesh_readers，纯凭证）")
 	}
 	svc := h.fileService()
 	rc, oerr := svc.OpenPath(context.Background(),
-		files.DownloadPath{Source: dp.source, Filename: "movie.bin", Rel: "alice/user/docs/movie.bin"})
+		files.DownloadPath{Source: dp.Source, Filename: "movie.bin", Rel: "alice/user/docs/movie.bin"})
 	if oerr != nil {
 		t.Fatalf("OpenPath: %v", oerr)
 	}
@@ -186,10 +186,10 @@ func TestClusterEgress_CredentialIssued_RejectsUnlisted(t *testing.T) {
 		"alice", "user/docs/secret.bin", "secret.bin", "")
 	// 未授指纹：resolve 可能命中（Stat 走远程但授权 deny → 错误），或干脆不命中。
 	// 断言：**绝不能读到正文**（无论 404 还是 error）。
-	if dp != nil && dp.source != nil {
+	if dp != nil && dp.Source != nil {
 		svc := h.fileService()
 		rc, oerr := svc.OpenPath(context.Background(),
-			files.DownloadPath{Source: dp.source, Filename: "secret.bin", Rel: "alice/user/docs/secret.bin"})
+			files.DownloadPath{Source: dp.Source, Filename: "secret.bin", Rel: "alice/user/docs/secret.bin"})
 		if oerr == nil {
 			defer rc.File.Close()
 			if got, _ := io.ReadAll(rc.File); bytes.Equal(got, []byte("must-not-leak")) {

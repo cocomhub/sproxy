@@ -152,10 +152,10 @@ func TestResolveExternalDownload_BState302RequiresSkipVerify(t *testing.T) {
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
-	if dp.redirectURL != "https://d.pcs.baidu.com/f.bin?sign=x" {
-		t.Fatalf("B 态 redirectURL=%q want 百度直链", dp.redirectURL)
+	if dp.RedirectURL != "https://d.pcs.baidu.com/f.bin?sign=x" {
+		t.Fatalf("B 态 redirectURL=%q want 百度直链", dp.RedirectURL)
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("B 态应同时携带 source（Stat 回元信息）")
 	}
 }
@@ -177,10 +177,10 @@ func TestResolveExternalDownload_DirectLinkSuppressedWhenVerifyOn(t *testing.T) 
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
-	if dp.redirectURL != "" {
-		t.Fatalf("校验开启时不得下发 302 直链（绕过校验）, got %q", dp.redirectURL)
+	if dp.RedirectURL != "" {
+		t.Fatalf("校验开启时不得下发 302 直链（绕过校验）, got %q", dp.RedirectURL)
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("强制 A 态应携带服务端转发 source")
 	}
 }
@@ -198,7 +198,7 @@ func TestResolveExternalDownload_EgressForwardForcesA(t *testing.T) {
 
 	// 无 egress_forward → B 态（302 直链）。
 	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil), "alice", "user/f.bin", "f.bin", "")
-	if dp == nil || dp.redirectURL == "" {
+	if dp == nil || dp.RedirectURL == "" {
 		t.Fatal("无 egress_forward 应 B 态 302")
 	}
 	// 带 egress_forward=1 → 强制 A 态（source，无 redirectURL——环打破）。
@@ -207,10 +207,10 @@ func TestResolveExternalDownload_EgressForwardForcesA(t *testing.T) {
 	if dp2 == nil {
 		t.Fatal("egress_forward 命中应返回 downloadPath")
 	}
-	if dp2.redirectURL != "" {
-		t.Fatalf("egress_forward 应强制 A 态（无 redirectURL），got %q", dp2.redirectURL)
+	if dp2.RedirectURL != "" {
+		t.Fatalf("egress_forward 应强制 A 态（无 redirectURL），got %q", dp2.RedirectURL)
 	}
-	if dp2.source == nil {
+	if dp2.Source == nil {
 		t.Fatal("egress_forward 应携带 source（服务端转发）")
 	}
 }
@@ -227,10 +227,10 @@ func TestResolveExternalDownload_AStateSecretdata(t *testing.T) {
 	if dp == nil {
 		t.Fatal("secretdata 命中应返回 downloadPath")
 	}
-	if dp.redirectURL != "" {
-		t.Fatalf("secretdata 恒私密不应有直链，got %q", dp.redirectURL)
+	if dp.RedirectURL != "" {
+		t.Fatalf("secretdata 恒私密不应有直链，got %q", dp.RedirectURL)
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("secretdata 应走服务端 source")
 	}
 }
@@ -247,10 +247,10 @@ func TestResolveExternalDownload_CStatePrivate(t *testing.T) {
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
-	if dp.redirectURL != "" {
-		t.Fatalf("私密卷不应有直链，got %q", dp.redirectURL)
+	if dp.RedirectURL != "" {
+		t.Fatalf("私密卷不应有直链，got %q", dp.RedirectURL)
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("私密卷应走服务端 source")
 	}
 }
@@ -267,10 +267,10 @@ func TestResolveExternalDownload_DLinkUnavailableFallsBack(t *testing.T) {
 	if dp == nil {
 		t.Fatal("外部卷命中应返回 downloadPath")
 	}
-	if dp.redirectURL != "" {
-		t.Fatalf("直链不可得应回落无直链，got %q", dp.redirectURL)
+	if dp.RedirectURL != "" {
+		t.Fatalf("直链不可得应回落无直链，got %q", dp.RedirectURL)
 	}
-	if dp.source == nil {
+	if dp.Source == nil {
 		t.Fatal("回落应携带 source")
 	}
 }
@@ -293,7 +293,7 @@ func TestResolveExternalDownload_EgressOwnerIsolation(t *testing.T) {
 	// alice（持有 owner）请求 → 命中（服务端转发）。
 	dp2 := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		"alice", "user/f.bin", "f.bin", "")
-	if dp2 == nil || dp2.source == nil {
+	if dp2 == nil || dp2.Source == nil {
 		t.Fatal("alice（holder_owner）请求应命中 source")
 	}
 }
