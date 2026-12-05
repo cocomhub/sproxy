@@ -40,6 +40,33 @@ import (
 // MultipartPartPrefix 是 part 文件前缀（chunk 桶内）。
 const MultipartPartPrefix = "s3mp-"
 
+// MultipartPartETagPrefix 是 **part ETag sidecar** 前缀（chunk 桶内，形如 `s3etag-<id>-<N>`）。
+//
+// 为什么要落盘：`ListParts` 必须给出**当初返回给客户端**的 part ETag（断点续传靠它判断
+// 「这个分块还要不要重传」）。重算 md5 要读回全部 part（5 GiB 上传 = 读 5 GiB），不可接受。
+// 用独立前缀而不复用 `s3mp-<id>.part.` 前缀：后者会被 `removeSessionParts` 按前缀整批删除
+// 并**按文件大小释放记账**——ETag sidecar 从未计入账本，混进去会造成账本漂移。
+const MultipartPartETagPrefix = "s3etag-"
+
+// MultipartPartETagRel 返回某个 part 的 ETag sidecar 路径（chunk 桶内相对路径）。
+func MultipartPartETagRel(uploadID, partNum string) string {
+	return storage.ChunkPrefix + MultipartPartETagPrefix + uploadID + "-" + partNum
+}
+
+// removePartETags 清理某会话的 part ETag sidecar（不计账：它们从未被计入）。
+// 删除失败只 Warn（会话主件已清，残留 sidecar 是无害小文件；但**不外静默**）。
+func (s *Service) removePartETags(root *storage.Root, entries []os.DirEntry, uploadID string) {
+	prefix := MultipartPartETagPrefix + uploadID + "-"
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if err := root.Remove(storage.ChunkPrefix + e.Name()); err != nil {
+			s.d.Logger.Warn("s3: 清理 part ETag sidecar 失败", "session", uploadID, "entry", e.Name(), "error", err)
+		}
+	}
+}
+
 // MaxParts 是单个分块会话允许的最大 part 数（对齐分块上传 maxTotalChunks 语义，
 // 防 partNum 无上限 DoS：partNum 任意大 → 无数量上限，磁盘/内存耗尽）。
 const MaxParts = 10000
@@ -144,6 +171,7 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 	resv.Commit(led, int64(len(body)))
 	led.ReleaseCommitted(prev)
 	etag := md5Hex(body)
+	s.storePartETag(tnt.Root(), uploadID, partNum, etag)
 	w.Header().Set("ETag", `"`+etag+`"`)
 	w.WriteHeader(http.StatusOK)
 }
@@ -469,6 +497,7 @@ func staleMultipartSession(e os.DirEntry, now time.Time) (string, bool) {
 // 并对**删除成功**的 part 逐个释放双账本记账（owner 从会话 meta 解析：chunk 桶 Scope 是
 // per-owner 的；旧格式 meta 无 owner 行 ⇒ 账本为 no-op，只清文件不误扣他人账）。
 func (s *Service) removeMultipartSession(root *storage.Root, entries []os.DirEntry, uploadID string) {
+	s.removePartETags(root, entries, uploadID)
 	owner, _, _ := ReadMultipartMeta(root, uploadID)
 	var led *PartLedger
 	if owner != "" {
@@ -482,6 +511,42 @@ func (s *Service) removeMultipartSession(root *storage.Root, entries []os.DirEnt
 	metaRel := storage.ChunkPrefix + MultipartPartPrefix + uploadID + ".meta"
 	if rerr := root.Remove(metaRel); rerr != nil {
 		s.d.Logger.Warn("s3: 清理孤儿分块会话 meta 失败", "meta", metaRel, "error", rerr)
+	}
+}
+
+// readRootFile 读取 root 内的小文件（storage.Root 只暴露 Open，无 ReadFile）。
+func readRootFile(root *storage.Root, rel string) ([]byte, error) {
+	rc, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return io.ReadAll(io.LimitReader(rc, 4096))
+}
+
+// partETagOf 读 ETag sidecar；缺失（旧会话）时**重算该 part 的 md5**（单块 ≤ 64 MiB，有界）。
+func (s *Service) partETagOf(root *storage.Root, uploadID, numStr, partRel string) string {
+	if b, err := readRootFile(root, MultipartPartETagRel(uploadID, numStr)); err == nil && len(b) > 0 {
+		return string(b)
+	}
+	rc, oerr := root.Open(partRel)
+	if oerr != nil {
+		return ""
+	}
+	defer func() { _ = rc.Close() }()
+	b, rerr := io.ReadAll(io.LimitReader(rc, size.DefaultChunkBodyLimit))
+	if rerr != nil {
+		return ""
+	}
+	return md5Hex(b)
+}
+
+// storePartETag 落 part 的 ETag sidecar（ListParts 原样回读；见 MultipartPartETagPrefix）。
+// 失败只 Warn：ListParts 会回退到「重算该 part 的 md5」（正确性不受影响，只是更慢）。
+func (s *Service) storePartETag(root *storage.Root, uploadID, partNum, etag string) {
+	if err := RootWriteFile(root, MultipartPartETagRel(uploadID, partNum), []byte(etag)); err != nil {
+		s.d.Logger.Warn("s3: part ETag sidecar 写入失败（ListParts 将回退重算）",
+			"session", uploadID, "part", partNum, "error", err)
 	}
 }
 
@@ -509,6 +574,7 @@ func (s *Service) s3AbortMultipart(w http.ResponseWriter, r *http.Request, key s
 		if n, bytes := led.removeSessionParts(root, entries, uploadID); n > 0 {
 			s.d.Logger.Info("s3: abort 释放 part 记账", "session", uploadID, "parts", n, "bytes", bytes)
 		}
+		s.removePartETags(root, entries, uploadID)
 	}
 	_ = root.Remove(storage.ChunkPrefix + MultipartPartPrefix + uploadID + ".meta")
 	w.WriteHeader(http.StatusNoContent)

@@ -202,6 +202,16 @@ func (s *Service) s3DispatchMultipart(w http.ResponseWriter, r *http.Request, ke
 	// S3 分块上传（roadmap P2 S3 服务端扩展）：POST ?uploads（init）/
 	// PUT ?partNumber&uploadId（upload part）/ POST ?uploadId（complete）/
 	// DELETE ?uploadId（abort）。
+	// ListMultipartUploads（GET ?uploads）与 ListParts（GET ?uploadId=）：断点续传/清理残留
+	// 会话的唯一入口——缺失时客户端只能整文件重传。
+	if r.Method == http.MethodGet && r.URL.Query().Has("uploads") {
+		s.s3ListMultipartUploads(w, r)
+		return true
+	}
+	if r.Method == http.MethodGet && r.URL.Query().Get("uploadId") != "" {
+		s.s3ListParts(w, r, key)
+		return true
+	}
 	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
 		s.s3InitiateMultipart(w, r, key)
 		return true
