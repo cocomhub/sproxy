@@ -159,7 +159,11 @@ ansible-playbook deploy/ansible/playbook.yml -i inventory
 
 - hub 中继面：`sproxy_mux_streams_active` / `sproxy_mux_streams_active_max`
   （RouteTable 聚合）、`sproxy_mux_stream_longest_idle_nanos`（疑似滞留流）。
-- xfer listener 的 mux 不在 RouteTable，**暂未进入上述聚合**；背压主要通过
-  「并发高时变慢 / accept 处理速率」判断（拒绝计数当前也未单独暴露）。
+- 拒流计数：`sproxy_mux_streams_rejected_total`（进程级，含 acceptCh 满 / maxStreams /
+  对端 reject），并拆分 `sproxy_mux_streams_rejected_accept_ch_total` /
+  `sproxy_mux_streams_rejected_max_streams_total`；**xfer listener 的 mux 也计入**
+  （不依赖 RouteTable）。
+- xfer listener 的 mux 不在 RouteTable，**不参与 per-node 的 active/idle 聚合**
+  （那组指标只覆盖 hub 节点 mux）。
 - 背压（暂停 Accept）**不是错误**：客户端只是变慢；只有 `acceptCh` 满才出现
   `stream rejected`（或 relay 502）。不要把「并发高时变慢」误判为故障。

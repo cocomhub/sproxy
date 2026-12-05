@@ -52,3 +52,23 @@ func TestRequestPathLabel_NormalizesInstances(t *testing.T) {
 		t.Fatalf("有 Pattern 时应直接用模板：got %q", got)
 	}
 }
+
+// TestRenderMuxRejectMetrics 锁定拒流指标的三行输出（进程级，覆盖 xfer listener mux）。
+func TestRenderMuxRejectMetrics(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	renderMuxRejectMetrics(&b, 5, 3, 2)
+	out := b.String()
+	for _, want := range []string{
+		"# TYPE sproxy_mux_streams_rejected_total counter",
+		"sproxy_mux_streams_rejected_total 5",
+		"# TYPE sproxy_mux_streams_rejected_accept_ch_total counter",
+		"sproxy_mux_streams_rejected_accept_ch_total 3",
+		"# TYPE sproxy_mux_streams_rejected_max_streams_total counter",
+		"sproxy_mux_streams_rejected_max_streams_total 2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/metrics 拒流输出缺少 %q:\n%s", want, out)
+		}
+	}
+}
