@@ -359,7 +359,22 @@ func (h *Handlers) volumeSettingsStateDir() string {
 	return filepath.Join(root, "state", "volume-settings")
 }
 
-// settingsStoreInjected 记录「已注入过持久化后端的后端」。
+// settingsInjectState 是注入结果的三态（值类型见下方常量）。
+//
+// 为什么要三态：「后端未实现该可选能力」与「注入真失败」必须区别对待——
+//   - 未实现（`sync.ErrUnsupported`）：**能力缺口不是故障**，记一次后不再重试、不再 WARN
+//     （真机每天 10 条 `注入持久化后端失败 volume=mykeys` 就是这类噪声）；
+//   - 真失败：不缓存结果，下次刷新继续重试并保留 WARN（可观测故障）。
+type settingsInjectState int
+
+const (
+	// settingsInjectApplied 表示持久化后端已成功注入。
+	settingsInjectApplied settingsInjectState = iota + 1
+	// settingsInjectUnsupported 表示后端明确未实现该可选能力（只读是设计内行为）。
+	settingsInjectUnsupported
+)
+
+// settingsStoreInjected 记录「已注入过持久化后端的后端」及其结果状态。
 //
 // 键 = `<卷名> + 后端实例指针`：只按卷名会让「卷被删除后重建」（新后端实例）复用旧的
 // 「已注入」标记而**跳过注入**（该卷设置永久只读）。包级 map 在测试间也会串味。
@@ -500,12 +515,20 @@ func (h *Handlers) ensureSettingsStoreInjected(name string, be registry.External
 		return
 	}
 	key := settingsInjectKey(name, be)
-	if _, done := settingsStoreInjected.Load(key); done {
+	if v, done := settingsStoreInjected.Load(key); done {
+		// 已注入 / 已知不支持 ⇒ 都是终态（不重试）。真失败不落缓存 ⇒ 下次仍会重试。
+		_ = v
 		return
 	}
 	if err := setter.SetSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore())); err != nil {
+		if errors.Is(err, syncpkg.ErrUnsupported) {
+			// 能力缺口（如 mykeys 后端没有设置存储）：只读是设计内行为，记一次即止。
+			settingsStoreInjected.Store(key, settingsInjectUnsupported)
+			slog.Debug("volume settings: 该卷后端不支持持久化设置（分区只读）", "volume", name)
+			return
+		}
 		slog.Warn("volume settings: 注入持久化后端失败（该卷设置将只读）", "volume", name, "error", err)
 		return
 	}
-	settingsStoreInjected.Store(key, struct{}{})
+	settingsStoreInjected.Store(key, settingsInjectApplied)
 }
