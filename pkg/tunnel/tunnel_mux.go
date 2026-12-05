@@ -268,6 +268,17 @@ func (t *Tunnel) learnProto(peerMax int) {
 	t.proto.Store(0)
 }
 
+// writeMetaFrame 把 [4B big-endian len][meta] 合并为**一次** writeFull。
+// mux.Stream.Write 每次调用生成一个数据帧（writeLoop 一次唤醒 + 一次 conn.Send）：
+// 分开写 len 与 meta 会让每个请求/响应多一个帧、多一次调度与系统调用（真实 TCP 空
+// 请求的固定延迟对此敏感）。meta 通常仅数百字节，合并的 copy 成本远低于一帧开销。
+func writeMetaFrame(w io.Writer, metaBytes []byte) error {
+	buf := make([]byte, 4+len(metaBytes))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(metaBytes)))
+	copy(buf[4:], metaBytes)
+	return writeFull(w, buf)
+}
+
 // sendRequestMeta 将请求元数据序列化、加密并写入流。
 func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) error {
 	encKey := t.encryptionKey()
@@ -296,13 +307,9 @@ func (t *Tunnel) sendRequestMeta(stream mux.Stream, req *http.Request, ver int) 
 		return fmt.Errorf("tunnel: encrypt: %w", err)
 	}
 
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(metaBytes)))
-	// writeFull：mux.Stream.Write 短写（窗口受限）时循环写足，不得忽略返回的 n。
-	if err := writeFull(stream, lenBuf[:]); err != nil {
-		return fmt.Errorf("tunnel: write meta len: %w", err)
-	}
-	if err := writeFull(stream, metaBytes); err != nil {
+	// writeMetaFrame：len+meta 合并成一次写（少一个 mux 帧/唤醒）；内部 writeFull
+	// 处理 mux.Stream 的窗口受限短写，不得忽略返回的 n。
+	if err := writeMetaFrame(stream, metaBytes); err != nil {
 		return fmt.Errorf("tunnel: write meta: %w", err)
 	}
 	return nil
@@ -581,12 +588,7 @@ func (t *Tunnel) writeEncryptedStream(stream mux.Stream, encKey []byte, respMeta
 	} else {
 		metaBytes = respMetaJSON
 	}
-	var lb [4]byte
-	binary.BigEndian.PutUint32(lb[:], uint32(len(metaBytes)))
-	if err := writeFull(stream, lb[:]); err != nil {
-		return
-	}
-	if err := writeFull(stream, metaBytes); err != nil {
+	if err := writeMetaFrame(stream, metaBytes); err != nil {
 		return
 	}
 	if encKey != nil {
@@ -655,17 +657,10 @@ func (t *Tunnel) writeEncryptedResponse(stream mux.Stream, code int, hdrs http.H
 		metaBytes = respMetaJSON
 	}
 
-	var lb [4]byte
-	binary.BigEndian.PutUint32(lb[:], uint32(len(metaBytes)))
-	// writeFull：mux.Stream.Write 短写（窗口受限）时循环写足。此处曾直接忽略 n，
-	// 大响应体（> 流控窗口 64 KB）会与元数据/密文错位，对端解密报 GCM 认证失败。
-	//
-	// 写失败（对端已关流）在此静默返回：本函数无错误返回位，且调用方
-	// handleStream 的收尾路径对「对端已走」不做处理（与既有语义一致）。
-	if err := writeFull(stream, lb[:]); err != nil {
-		return
-	}
-	if err := writeFull(stream, metaBytes); err != nil {
+	// writeMetaFrame：len+meta 合并成一次写（少一个 mux 帧/唤醒）。写失败（对端已关流）
+	// 在此静默返回：本函数无错误返回位，且调用方 handleStream 的收尾路径对「对端已走」
+	// 不做处理（与既有语义一致）。
+	if err := writeMetaFrame(stream, metaBytes); err != nil {
 		return
 	}
 
