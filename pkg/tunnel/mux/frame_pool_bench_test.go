@@ -30,3 +30,35 @@ func BenchmarkFrameEncodePooled(b *testing.B) {
 		m.releaseFrameBuf(f)
 	}
 }
+
+// BenchmarkDecodeFrameCopy / View 对比接收侧解码：View 是 mux readLoop 的实际路径
+// （payload 为 raw 子切片，零拷贝），Copy 保留独立副本语义供外部调用方使用。
+func BenchmarkDecodeFrameCopy(b *testing.B) {
+	raw, err := EncodeFrame(1, FrameData, make([]byte, MaxFramePayload))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(MaxFramePayload))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, _, derr := DecodeFrame(raw); derr != nil {
+			b.Fatal(derr)
+		}
+	}
+}
+
+func BenchmarkDecodeFrameView(b *testing.B) {
+	raw, err := EncodeFrame(1, FrameData, make([]byte, MaxFramePayload))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(MaxFramePayload))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, _, derr := DecodeFrameView(raw); derr != nil {
+			b.Fatal(derr)
+		}
+	}
+}

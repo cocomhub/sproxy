@@ -10,7 +10,7 @@ import (
 
 func (m *Mux) handleFrame(raw []byte) {
 	m.metrics.FramesReceived.Add(1)
-	sid, ftype, payload, err := DecodeFrame(raw)
+	sid, ftype, payload, err := DecodeFrameView(raw)
 	if err != nil {
 		m.metrics.Errors.Add(1)
 		m.logger.Warn("mux: invalid frame", "err", err)

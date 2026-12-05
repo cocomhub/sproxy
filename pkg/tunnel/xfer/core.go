@@ -34,6 +34,11 @@ type Conn interface {
 	Send(ctx context.Context, msg []byte) error
 
 	// Receive 阻塞接收一条消息。ctx 用于超时和取消。
+	//
+	// **所有权契约**：返回的 []byte 归**调用方**所有；实现**不得**在下一次
+	// Receive（或 Send/Close）中复用/修改该缓冲——上层 mux 会保留 payload 子切片
+	// 直到应用消费（零拷贝解码，DecodeFrameView）。xfertest 的 ReceiveOwnsBuffer
+	// 对每个传输锁定该契约。
 	Receive(ctx context.Context) ([]byte, error)
 
 	// Close 关闭连接。关闭后 Send/Receive 应返回 ErrConnClosed。

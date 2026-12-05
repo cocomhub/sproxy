@@ -179,6 +179,11 @@ func init() {
 
 **心跳机制：** 30s 发送 Ping，90s 内未收到 Pong 则判定断开，自动清理。
 
+**接收零拷贝：** `readLoop` 用 `frame.DecodeFrameView` 直接把帧负载（`raw` 子切片）推给流，
+省掉每帧一次 ~64 KiB 拷贝（与发送侧 `framePool` 对称）。依赖 `xfer.Conn.Receive` 的
+**缓冲所有权契约**：返回的 `[]byte` 归调用方，传输实现不得跨 `Receive` 复用缓冲；
+`xfertest` 的 `ReceiveOwnsBuffer` 对每个传输（tcp/ws/quic/grpc/webRTC）锁定该契约。
+
 **接收侧：不阻塞的帧分发 + 以窗口为上界的溢出缓冲。** `readLoop` 是**单 goroutine 串行**
 处理所有帧（包内常驻 goroutine 只有 readLoop / writeLoop / pingLoop），因此任何帧处理器里的
 同步阻塞都会停摆**整条连接**（含其它健康流），并因收不到对端 Pong 而在 90–120s 后被心跳

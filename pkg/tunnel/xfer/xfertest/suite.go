@@ -30,6 +30,7 @@ func ConnSuite(t *testing.T, factory ConnFactory) {
 	t.Run("OrderedDelivery", func(t *testing.T) { testOrderedDelivery(t, factory) })
 	t.Run("EmptyMessage", func(t *testing.T) { testEmptyMessage(t, factory) })
 	t.Run("SendAfterClose", func(t *testing.T) { testSendAfterClose(t, factory) })
+	t.Run("ReceiveOwnsBuffer", func(t *testing.T) { testReceiveOwnsBuffer(t, factory) })
 }
 
 func testRoundTrip(t *testing.T, factory ConnFactory) {
@@ -269,5 +270,41 @@ func testSendAfterClose(t *testing.T, factory ConnFactory) {
 	err := client.Send(context.Background(), []byte("after close"))
 	if err == nil {
 		t.Fatal("expected error when sending after close")
+	}
+}
+
+// testReceiveOwnsBuffer 锁定 Receive 的**缓冲所有权契约**：每次返回的 []byte 归调用方，
+// 实现不得跨 Receive 复用。mux 接收路径用 DecodeFrameView 零拷贝（payload 是 raw 的子切片），
+// 若某个传输复用读缓冲，已交付给应用的 payload 会被后续帧静默覆盖。
+func testReceiveOwnsBuffer(t *testing.T, factory ConnFactory) {
+	t.Helper()
+	t.Parallel()
+	client, server, cleanup := factory(t)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	first := bytes.Repeat([]byte("A"), 1024)
+	second := bytes.Repeat([]byte("B"), 1024)
+	if err := client.Send(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	got1, rerr := server.Receive(ctx)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err := client.Send(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	got2, rerr := server.Receive(ctx)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if !bytes.Equal(got1, first) {
+		t.Fatal("第二次 Receive 后首个返回缓冲被修改——传输复用了读缓冲，违反所有权契约（mux 零拷贝解码依赖此契约）")
+	}
+	if !bytes.Equal(got2, second) {
+		t.Fatalf("第二条消息内容不符: got %x...", got2[:min(8, len(got2))])
 	}
 }
