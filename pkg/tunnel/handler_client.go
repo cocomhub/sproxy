@@ -36,6 +36,7 @@ type Handler struct {
 	localHandler    http.Handler
 	logger          *slog.Logger
 	replayProtector *ReplayProtector
+	crypto          *tunnelCrypto
 }
 
 // HandlerOption 配置隧道 Handler 的可选行为（变参保证既有调用零改动）。
@@ -91,6 +92,7 @@ func NewLocalHandler(key []byte, local http.Handler, logger *slog.Logger, opts .
 		localHandler:    local,
 		logger:          log,
 		replayProtector: NewReplayProtector(),
+		crypto:          newTunnelCrypto(),
 	}
 }
 
@@ -121,7 +123,7 @@ func (h *Handler) resolveKey(r io.Reader, key []byte) ([]byte, []byte, error) {
 	if len(key) == 0 {
 		return nil, nil, ErrTunnelKeyMissing
 	}
-	data, err := Decrypt(key, encMeta, []byte(AADMeta))
+	data, err := h.crypto.decryptMeta(key, encMeta, []byte(AADMeta))
 	if err != nil {
 		return nil, nil, fmt.Errorf("decrypt metadata: %w", err)
 	}
@@ -180,7 +182,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 4. r.Body 剩余部分为流式加密 body，通过 Pipe + 流式解密（版本按协商）
 	bodyPr, bodyPw := io.Pipe()
 	go func() {
-		_, decErr := decryptStreamByProto(resolvedKey, r.Body, bodyPw, []byte(AADStream), DirClientToServer, proto)
+		_, decErr := h.crypto.decryptStream(resolvedKey, r.Body, bodyPw, []byte(AADStream), DirClientToServer, proto)
 		bodyPw.CloseWithError(decErr)
 	}()
 
@@ -255,13 +257,13 @@ func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Req
 			ContentLength: -1,
 			V:             TunnelProtoV2,
 		})
-		metaFrame, _ := encodeMetadataFrame(encKey, respMetaJSON)
+		metaFrame, _ := h.crypto.encodeMetaFrame(encKey, respMetaJSON)
 
 		out := flushAwareWriter(w)
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = out.Write(metaFrame)
-		_, _ = encryptStreamByProto(encKey, bodyPr, out, []byte(AADStream), DirServerToClient, proto)
+		_, _ = h.crypto.encryptStream(encKey, bodyPr, out, []byte(AADStream), DirServerToClient, proto)
 	}()
 
 	// 同步运行本地 handler。
@@ -304,12 +306,12 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 	resp, err := h.httpClient.Do(proxyReq)
 	if err != nil {
 		errMetaJSON, _ := json.Marshal(Response{Status: 502, Headers: make(http.Header), V: TunnelProtoV2})
-		errMetaFrame, _ := encodeMetadataFrame(encKey, errMetaJSON)
+		errMetaFrame, _ := h.crypto.encodeMetaFrame(encKey, errMetaJSON)
 		out := flushAwareWriter(w)
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = out.Write(errMetaFrame)
-		if _, err = encryptStreamByProto(encKey, strings.NewReader(err.Error()), out, []byte(AADStream), DirServerToClient, proto); err != nil {
+		if _, err = h.crypto.encryptStream(encKey, strings.NewReader(err.Error()), out, []byte(AADStream), DirServerToClient, proto); err != nil {
 			h.logger.Error("隧道错误响应加密失败", "error", err)
 		}
 		return
@@ -327,7 +329,7 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	metaFrame, err := encodeMetadataFrame(encKey, respMetaJSON)
+	metaFrame, err := h.crypto.encodeMetaFrame(encKey, respMetaJSON)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -337,7 +339,7 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 	w.Header().Set(headerContentType, frameContentType)
 	w.WriteHeader(http.StatusOK)
 	_, _ = out.Write(metaFrame)
-	if _, err := encryptStreamByProto(encKey, resp.Body, out, []byte(AADStream), DirServerToClient, proto); err != nil {
+	if _, err := h.crypto.encryptStream(encKey, resp.Body, out, []byte(AADStream), DirServerToClient, proto); err != nil {
 		h.logger.Error("隧道响应加密失败", "error", err)
 	}
 }
@@ -353,6 +355,8 @@ type Client struct {
 	// proto 是已学习的流帧版本（0/1 = v1，>= TunnelProtoV2 = v2）。
 	// 首请求走 v1（与旧服务端互通），看到 Response.V >= 2 后对后续请求升级。
 	proto atomic.Int32
+
+	crypto *tunnelCrypto
 }
 
 // NewClient 创建一个加密隧道客户端。
@@ -388,6 +392,7 @@ func NewClient(hexKey, tunnelURL string, timeout time.Duration, logger *slog.Log
 			}(),
 		}),
 		logger: log,
+		crypto: newTunnelCrypto(),
 	}, nil
 }
 
@@ -473,7 +478,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal metadata: %w", err)
 	}
-	metaFrame, err := encodeMetadataFrame(c.Key, metaJSON)
+	metaFrame, err := c.crypto.encodeMetaFrame(c.Key, metaJSON)
 	if err != nil {
 		return nil, fmt.Errorf("encode metadata frame: %w", err)
 	}
@@ -485,7 +490,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
 			src = req.Body
 		}
-		_, encErr := encryptStreamByProto(c.Key, src, pw, []byte(AADStream), DirClientToServer, ver)
+		_, encErr := c.crypto.encryptStream(c.Key, src, pw, []byte(AADStream), DirClientToServer, ver)
 		pw.CloseWithError(encErr)
 	}()
 
@@ -518,7 +523,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("tunnel error (HTTP %d): %s", httpResp.StatusCode, string(errBody))
 	}
 
-	respMetaJSON, err := decodeMetadataFrame(httpResp.Body, c.Key)
+	respMetaJSON, err := c.crypto.decodeMetaFrame(httpResp.Body, c.Key)
 	if err != nil {
 		httpResp.Body.Close()
 		// 解码响应 metadata 失败同样意味着响应已结束, 上行 pipe 不再被消费,
@@ -536,7 +541,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 
 	rpr, rpw := io.Pipe()
 	go func() {
-		_, decErr := decryptStreamByProto(c.Key, httpResp.Body, rpw, []byte(AADStream), DirServerToClient, ver)
+		_, decErr := c.crypto.decryptStream(c.Key, httpResp.Body, rpw, []byte(AADStream), DirServerToClient, ver)
 		rpw.CloseWithError(decErr)
 		httpResp.Body.Close()
 	}()

@@ -6,8 +6,10 @@ package tunnel
 import (
 	"bytes"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestTunnelCrypto_KeyRotationRebuilds 锁定缓存按 key 失效：切换 key 后旧 AEAD 不得继续
@@ -65,5 +67,25 @@ func TestTunnelCrypto_DirIsolation(t *testing.T) {
 	}
 	if got.String() != "hello" {
 		t.Fatalf("plaintext = %q, want hello", got.String())
+	}
+}
+
+// TestLocalHandlerAndClient_EnableCryptoCache 锁定经典 /tunnel 路径也启用 AEAD 缓存
+// （与 mux Tunnel 共用 tunnelCrypto）；零值 Handler/Client 的回退语义保持不变。
+func TestLocalHandlerAndClient_EnableCryptoCache(t *testing.T) {
+	t.Parallel()
+	h, ok := NewLocalHandler(nil, http.NotFoundHandler(), nil).(*Handler)
+	if !ok {
+		t.Fatal("NewLocalHandler 返回类型不是 *Handler")
+	}
+	if h.crypto == nil {
+		t.Fatal("经典 Handler 未启用 AEAD 缓存")
+	}
+	c, err := NewClient(strings.Repeat("ab", 32), "http://127.0.0.1:1", time.Second, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if c.crypto == nil {
+		t.Fatal("经典 Client 未启用 AEAD 缓存")
 	}
 }
