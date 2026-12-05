@@ -166,12 +166,16 @@ func (c *quicConn) Send(ctx context.Context, msg []byte) error {
 	if c.closed.Load() {
 		return xfer.ErrConnClosed
 	}
-	frame := make([]byte, 4+len(msg))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(msg)))
-	copy(frame[4:], msg)
+	// 4B 长度前缀 + payload 分两次写足（不拼接，避免每帧一次 4+len(msg) 分配）。
 	// **全或无**（xfer.Conn 契约：消息边界由实现保证）：循环写足 + 出错即关连接。
 	// 单次 Write 的短写会留下半截帧，后续帧被追加后对端定界永久错位（详见 tcp.go 同处注释）。
-	if err := iostream.WriteFull(c.stream, frame); err != nil {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(msg)))
+	if err := iostream.WriteFull(c.stream, lenBuf[:]); err != nil {
+		_ = c.Close()
+		return fmt.Errorf("quic send: %w", err)
+	}
+	if err := iostream.WriteFull(c.stream, msg); err != nil {
 		_ = c.Close()
 		return fmt.Errorf("quic send: %w", err)
 	}
@@ -184,6 +188,21 @@ func (c *quicConn) Send(ctx context.Context, msg []byte) error {
 // 有 deadline 时以该 deadline 限读，ctx 取消时由 watcher goroutine 立即解除阻塞；
 // 读结束后清理 deadline。读取因 ctx 结束时返回 ctx 的错误。
 func (c *quicConn) Receive(ctx context.Context) ([]byte, error) {
+	return c.receive(ctx, nil)
+}
+
+// ReceiveInto 实现 xfer.ReceiveIntoer：把一条消息读入调用方缓冲（零分配收帧）。
+// 缓冲不足时**不截断**：fail-close 并返回 xfer.ErrReceiveBufferTooSmall。
+func (c *quicConn) ReceiveInto(ctx context.Context, dst []byte) (int, error) {
+	msg, err := c.receive(ctx, dst)
+	if err != nil {
+		return 0, err
+	}
+	return len(msg), nil
+}
+
+// receive 是 Receive/ReceiveInto 的共同实现：dst==nil 时分配精确大小；否则写入 dst[:msgLen]。
+func (c *quicConn) receive(ctx context.Context, dst []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -192,27 +211,9 @@ func (c *quicConn) Receive(ctx context.Context) ([]byte, error) {
 	}
 	var msg []byte
 	err := withReadDeadline(ctx, c.stream, 0, func() error {
-		lenBuf := make([]byte, 4)
-		n, rerr := io.ReadFull(c.stream, lenBuf)
+		body, rerr := c.readOneMessage(dst)
 		if rerr != nil {
-			if n > 0 {
-				// 长度前缀被部分消费：流已错位，必须废弃连接（与 tcp 传输一致）。
-				c.failConn()
-			}
-			return fmt.Errorf("quic recv length: %w", rerr)
-		}
-		msgLen := binary.BigEndian.Uint32(lenBuf)
-		if msgLen > maxMessageBytes {
-			// 帧协议破坏：废弃连接并返回 ErrConnClosed，避免巨型分配，也避免上层
-			// mux readLoop 把已错位的流当瞬时错误重试而读入垃圾帧（同 tcp failConn）。
-			c.failConn()
-			return fmt.Errorf("quic recv: message too large: %d bytes (max %d): %w", msgLen, maxMessageBytes, xfer.ErrConnClosed)
-		}
-		body := make([]byte, msgLen)
-		if _, rerr := io.ReadFull(c.stream, body); rerr != nil {
-			// 长度前缀已被消费，body 读取失败意味着流错位，必须废弃连接。
-			c.failConn()
-			return fmt.Errorf("quic recv body: %w", rerr)
+			return rerr
 		}
 		msg = body
 		return nil
@@ -227,6 +228,43 @@ func (c *quicConn) Receive(ctx context.Context) ([]byte, error) {
 	quicStats.messagesRecv.Add(1)
 	quicStats.bytesRecv.Add(int64(len(msg)))
 	return msg, nil
+}
+
+// readOneMessage 读 4B 前缀 + 消息体（dst==nil 分配；否则直读 dst[:msgLen]）。
+// 任何前缀/body 读失败或缓冲不足都 fail-close（流已错位，不能继续复用连接）。
+func (c *quicConn) readOneMessage(dst []byte) ([]byte, error) {
+	var lenBuf [4]byte
+	n, rerr := io.ReadFull(c.stream, lenBuf[:])
+	if rerr != nil {
+		if n > 0 {
+			// 长度前缀被部分消费：流已错位，必须废弃连接（与 tcp 传输一致）。
+			c.failConn()
+		}
+		return nil, fmt.Errorf("quic recv length: %w", rerr)
+	}
+	msgLen := binary.BigEndian.Uint32(lenBuf[:])
+	if msgLen > maxMessageBytes {
+		// 帧协议破坏：废弃连接并返回 ErrConnClosed，避免巨型分配，也避免上层
+		// mux readLoop 把已错位的流当瞬时错误重试而读入垃圾帧（同 tcp failConn）。
+		c.failConn()
+		return nil, fmt.Errorf("quic recv: message too large: %d bytes (max %d): %w", msgLen, maxMessageBytes, xfer.ErrConnClosed)
+	}
+	var body []byte
+	if dst != nil {
+		if int(msgLen) > len(dst) {
+			c.failConn()
+			return nil, fmt.Errorf("quic recv: dst too small: %d < %d: %w", len(dst), msgLen, xfer.ErrReceiveBufferTooSmall)
+		}
+		body = dst[:msgLen]
+	} else {
+		body = make([]byte, msgLen)
+	}
+	if _, rerr := io.ReadFull(c.stream, body); rerr != nil {
+		// 长度前缀已被消费，body 读取失败意味着流错位，必须废弃连接。
+		c.failConn()
+		return nil, fmt.Errorf("quic recv body: %w", rerr)
+	}
+	return body, nil
 }
 
 // withReadDeadline 在 f 执行期间把 ctx 的 deadline/取消映射为 stream 的读 deadline，

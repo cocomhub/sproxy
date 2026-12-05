@@ -140,8 +140,18 @@ go tool pprof -top -alloc_space /tmp/mux-real.mem
   `New` 计数或测试专用计数断言「借出=归还」）。
 - 迁移顺序：tcp（最简单）→ ws → quic/grpc/webrtc；每步独立 PR + 契约测试。
 
-## 6. 为什么现在不做
+**执行状态（2026-12）**：
 
-- 现有 #1709 已消除 decode 拷贝；剩余成本是**帧数据本身**，池化必然引入流级缓冲所有权；
-- 一旦归还时机错误，表现为**静默数据损坏**（比崩溃更难定位），需要独立设计与充分测试预算；
-- 先完成本轮已交付的 DoS/观测/SSE 低延迟收口，等真实吞吐剖析数据再决定是否投入。
+| 传输 | 状态 | 说明 |
+|---|---|---|
+| tcp | ✅ #1783 | 前缀 + body 直读 dst；`Send` 已是两次 `WriteFull` |
+| ws | ✅ | `conn.Reader` 直读 dst（不再整条 `Read` 分配）；dst 不足 ⇒ Close + `ErrReceiveBufferTooSmall` |
+| quic | ✅ | 前缀 + body 直读 dst；`Send` 同步改为两次 `WriteFull`（去掉 4+len 拼接分配） |
+| webrtc | ✅ | DataChannel `Read(dst)` 直读（省掉每帧 1 MiB 缓冲）+ 就地去除 4B 前缀；`ErrShortBuffer` ⇒ `ErrReceiveBufferTooSmall` |
+| grpc | ⛔ 不适用 | `stream.Recv()` 返回已分配消息；`ReceiveInto` 只能额外拷贝、不会减少分配 |
+
+## 6. 决策回顾与维护约束
+
+- 原「暂不做」理由（归还时机错误 = 静默数据损坏）**仍是维护约束**：任何归还点改动必须保持
+  「只在确认消费完后归还」；丢弃/关闭路径宁可漏归（池命中率下降）也不得提前归还。
+- 收益主要在分配/GC；同步 RTT 型 benchmark 无法体现高并发吞吐，真实 relay 压测另测。

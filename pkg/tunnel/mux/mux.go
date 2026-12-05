@@ -367,6 +367,10 @@ func New(conn xfer.Conn, role Role) *Mux {
 }
 
 // NewWithOpts 创建 Mux 并应用选项。
+// recvIntoSlack 是 xfer 传输内部定界开销的上限：webrtc 的 datachannel 消息含 4B 长度
+// 前缀（tcp/quic 在 Receive 内部剥离，ws 无）；多给 4B 对其它传输无副作用。
+const recvIntoSlack = 4
+
 func NewWithOpts(conn xfer.Conn, role Role, opts ...Option) *Mux {
 	m := &Mux{
 		conn:      conn,
@@ -386,7 +390,7 @@ func NewWithOpts(conn xfer.Conn, role Role, opts ...Option) *Mux {
 	m.recvInto = xfer.AssertReceiveInto(conn)
 	if m.recvInto != nil {
 		// 单条消息 = 帧头 + 最大负载；ReceiveInto 不含 4B xfer 长度前缀。
-		m.recvBuf = make([]byte, FrameHeaderSize+MaxFramePayload)
+		m.recvBuf = make([]byte, FrameHeaderSize+MaxFramePayload+recvIntoSlack)
 	}
 	m.lastPongNano.Store(time.Now().UnixNano())
 	if role == RoleDialer {

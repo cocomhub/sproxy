@@ -186,9 +186,10 @@ func init() {
 
 **接收零拷贝：** `readLoop` 用 `frame.DecodeFrameView` 直接把帧负载（`raw` 子切片）推给流，
 省掉每帧一次 ~64 KiB 拷贝（与发送侧 `framePool` 对称）。**收帧零分配（2026-12）**：连接实现
-`xfer.ReceiveIntoer`（当前 tcp）时，mux 读循环复用一条固定 `recvBuf`，Data 帧负载拷入
+`xfer.ReceiveIntoer`（tcp/ws/quic/webrtc；grpc 的 `Recv` 返回已分配消息，不适用）时，mux 读循环复用一条固定 `recvBuf`，Data 帧负载拷入
 `payloadPool` 后交给流（`stream.Read` 消费完归还）；Datagram 帧单独拷贝隔离。未实现该能力的
-传输仍走 `Receive`（fail-open）。64 KiB 往返分配 95,769 → ~350 B/op。依赖 `xfer.Conn.Receive` 的
+传输仍走 `Receive`（fail-open）。64 KiB 往返分配 95,769 → ~350 B/op。quic `Send` 同步改为两次
+`WriteFull`（不再拼接 4+len 帧），每帧省一次 64 KiB 分配。依赖 `xfer.Conn.Receive` 的
 **缓冲所有权契约**：返回的 `[]byte` 归调用方，传输实现不得跨 `Receive` 复用缓冲；
 `xfertest` 的 `ReceiveOwnsBuffer` 对每个传输（tcp/ws/quic/grpc/webRTC）锁定该契约。
 
