@@ -197,6 +197,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	router.Register(srvMux, localMux, opsRoutePrefix, opsRoutes(),
 		hz,
 		h.routeWrapper)
+	// mesh 视图（P2 收尾下放至 pkg/server/meshapi）：/api/mesh/status、/api/mesh/acl。
+	h.registerMeshRoutes(srvMux, localMux, func(fn http.HandlerFunc) http.HandlerFunc { return fn })
 
 	// Hub 中继管理 API（需鉴权）：中继流 / WebRTC 信令 / 节点与统计 / 联邦端点，
 	// 以及隧道内层用户面裸注册。详细语义见 registerHubRoutes。

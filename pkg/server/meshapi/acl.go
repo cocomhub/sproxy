@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package meshapi
 
 // mesh_acl.go 提供 `GET /api/mesh/acl`：回答「**谁**被授权读写**我的**命名空间」的只读视图（W3）。
 //
@@ -21,6 +21,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -45,12 +47,12 @@ type MeshACLResponse struct {
 	Entries []MeshACLEntry `json:"entries"`
 }
 
-// meshACLEntriesForOwner 返回 cfg 中 owner 命中目标值的全部 mesh_readers 条目。
+// EntriesForOwner 返回 cfg 中 owner 命中目标值的全部 mesh_readers 条目。
 //
 // 顺序 = 卷声明序 × 条目声明序（稳定，便于测试与 UI diff）；无授权返回**空切片**（非 nil，
 // JSON 序列化为 `[]`）。scope 经 `volume.NormalizeMeshScope` 归一（缺省 read；非法值在配置
 // Validate 期已被拒绝，这里再兜底为 read 而不是静默丢弃条目——**不隐藏**比「少一条」更安全）。
-func meshACLEntriesForOwner(cfg *Config, owner string) []MeshACLEntry {
+func EntriesForOwner(cfg *config.Config, owner string) []MeshACLEntry {
 	out := make([]MeshACLEntry, 0, 4)
 	if cfg == nil {
 		return out
@@ -81,10 +83,10 @@ func meshACLEntriesForOwner(cfg *Config, owner string) []MeshACLEntry {
 }
 
 // meshACLHandler 处理 GET /api/mesh/acl（口径见文件头）。
-func (h *Handlers) meshACLHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
-	sendJSONResponse(w, MeshACLResponse{
+func (s *Service) ACLHandler(w http.ResponseWriter, r *http.Request) {
+	owner := s.d.NormalizeOwner(s.d.Owner(r))
+	httpjson.Send(w, http.StatusOK, MeshACLResponse{
 		Owner:   owner,
-		Entries: meshACLEntriesForOwner(h.cfgPtr.Load(), owner),
-	}, http.StatusOK)
+		Entries: EntriesForOwner(s.d.Cfg(), owner),
+	})
 }
