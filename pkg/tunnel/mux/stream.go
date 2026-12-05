@@ -123,6 +123,27 @@ func (m *Mux) getWriteBuf(size int) []byte {
 	return make([]byte, size)
 }
 
+// getFrameBuf 从 mux 级 framePool 取一块至少 size 字节的帧编码缓冲。
+// 由 writeLoop 在 Send 返回后归还（sendDataFrame / sendCloseFrame / scanRetransmitQ）；
+// 重传队列持有期间不归还。
+func (m *Mux) getFrameBuf(size int) []byte {
+	bp, _ := m.framePool.Get().(*[]byte)
+	if bp != nil && cap(*bp) >= size {
+		return (*bp)[:size]
+	}
+	if bp != nil {
+		m.framePool.Put(bp)
+	}
+	return make([]byte, size)
+}
+
+// releaseFrameBuf 归还帧编码缓冲（调用方保证此后不再引用；不归零，与 writePool 同约定）。
+func (m *Mux) releaseFrameBuf(b []byte) {
+	if cap(b) >= headerSize {
+		m.framePool.Put(&b)
+	}
+}
+
 func newStream(id StreamID, m *Mux) *stream {
 	s := &stream{
 		id:     id,

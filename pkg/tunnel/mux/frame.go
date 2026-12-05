@@ -76,17 +76,26 @@ func EncodeFrame(streamID StreamID, ftype FrameType, payload []byte) ([]byte, er
 	if payload == nil {
 		payload = []byte{}
 	}
-	length := len(payload)
-	if length > MaxFramePayload {
-		return nil, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, length, MaxFramePayload)
+	if len(payload) > MaxFramePayload {
+		return nil, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(payload), MaxFramePayload)
 	}
-	buf := make([]byte, headerSize+length)
-	binary.BigEndian.PutUint32(buf[headerStreamIDOff:], uint32(streamID))
-	buf[headerTypeOff] = byte(ftype)
-	buf[headerFlagsOff] = 0
-	binary.BigEndian.PutUint16(buf[headerLengthOff:], uint16(length))
-	copy(buf[headerSize:], payload)
-	return buf, nil
+	buf := make([]byte, headerSize+len(payload))
+	return encodeFrameInto(buf, streamID, ftype, payload), nil
+}
+
+// encodeFrameInto 把帧头 + payload 写入 dst（调用方保证 cap(dst) >= headerSize+len(payload)），
+// 返回长度为 headerSize+len(payload) 的切片。
+//
+// 抽成独立函数的原因：writeLoop 用池化帧缓冲编码（m.encodeFrame）与公开的 EncodeFrame
+// 必须共用同一份帧头布局，避免两处手写 offset 漂移。
+func encodeFrameInto(dst []byte, streamID StreamID, ftype FrameType, payload []byte) []byte {
+	n := headerSize + len(payload)
+	binary.BigEndian.PutUint32(dst[headerStreamIDOff:], uint32(streamID))
+	dst[headerTypeOff] = byte(ftype)
+	dst[headerFlagsOff] = 0
+	binary.BigEndian.PutUint16(dst[headerLengthOff:], uint16(len(payload)))
+	copy(dst[headerSize:n], payload)
+	return dst[:n]
 }
 
 // DecodeFrame 解码一个完整帧。

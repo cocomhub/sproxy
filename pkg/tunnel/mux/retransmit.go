@@ -154,62 +154,64 @@ func (m *Mux) sendRawFrame(msg writeMsg) {
 }
 
 // encodeFrame 按负载内容把 writeMsg 编码为发送帧：nil → CloseWrite、空 → Close、
-// 其余 → Data。编码失败返回 ok=false（数据帧负载超限时记录指标并关闭该 mux）。
+// 其余 → Data。帧缓冲取自 mux.framePool（writeLoop 单写者，Send 返回后归还）。
+// 编码失败返回 ok=false（数据帧负载超限时记录指标并关闭该 mux）。
 func (m *Mux) encodeFrame(msg writeMsg) ([]byte, bool) {
 	switch {
 	case msg.data == nil:
-		if f, fErr := EncodeFrame(msg.streamID, FrameCloseWrite, nil); fErr == nil {
-			return f, true
-		}
-		return nil, false
+		return encodeFrameInto(m.getFrameBuf(headerSize), msg.streamID, FrameCloseWrite, nil), true
 	case len(msg.data) == 0:
-		if f, fErr := EncodeFrame(msg.streamID, FrameClose, nil); fErr == nil {
-			return f, true
-		}
-		return nil, false
+		return encodeFrameInto(m.getFrameBuf(headerSize), msg.streamID, FrameClose, nil), true
 	default:
-		f, fErr := EncodeFrame(msg.streamID, FrameData, msg.data)
-		if fErr != nil {
+		if len(msg.data) > MaxFramePayload {
 			// 负载超限说明上游未按 MaxFramePayload 收敛（编程错误）：记指标并关闭该 mux，
 			// 绝不截断发送（截断=静默丢字节 → 对端定界错位）。
 			m.metrics.Errors.Add(1)
-			m.logger.Error("mux: frame payload too large, closing mux", "stream", msg.streamID, "len", len(msg.data), "err", fErr)
+			m.logger.Error("mux: frame payload too large, closing mux", "stream", msg.streamID, "len", len(msg.data), "max", MaxFramePayload)
 			go m.Close()
 			return nil, false
 		}
-		return f, true
+		return encodeFrameInto(m.getFrameBuf(headerSize+len(msg.data)), msg.streamID, FrameData, msg.data), true
 	}
 }
 
-// sendDataFrame 发送数据帧：Send 成功后归还池化缓冲；瞬时失败按连接状态收口或排队重传。
+// sendDataFrame 发送数据帧：Send 成功后归还负载/帧缓冲；瞬时失败按连接状态收口或排队重传
+// （重传队列接管帧缓冲所有权，成功/耗尽后由 scanRetransmitQ 归还）。
 func (m *Mux) sendDataFrame(msg writeMsg, frame []byte) {
 	if err := m.conn.Send(m.Context(), frame); err != nil {
 		m.releaseWriteBuf(msg.data)
 		if errors.Is(err, xfer.ErrConnClosed) {
 			// 连接已关：重传必然失败（实现已按全或无关闭连接），立即收口，
 			// 不必等 maxRetries 的退避窗口。
+			m.releaseFrameBuf(frame)
 			m.metrics.Errors.Add(1)
 			m.logger.Error("mux: send error（连接已关）", "stream", msg.streamID, "err", err)
 			go m.Close()
 			return
 		}
 		m.logger.Warn("mux: send failed, queued for retransmit", "stream", msg.streamID, "err", err)
-		m.enqueueRetransmit(frame, 0)
+		if !m.enqueueRetransmit(frame, 0) {
+			// 队列满 = mux 已关闭，帧未入队 ⇒ 归还。
+			m.releaseFrameBuf(frame)
+		}
 		return
 	}
-	// Send 成功：frame 已是全新切片（负载已拷贝），池化缓冲可安全归还。
+	// Send 返回 nil = 消息已写出/已被传输层拷贝（xfer.Conn 契约）⇒ 两个缓冲都可归还。
 	m.releaseWriteBuf(msg.data)
+	m.releaseFrameBuf(frame)
 }
 
 // sendCloseFrame 发送控制帧（CloseWrite/Close）：失败直接关闭 mux，成功且为 Close
-// 帧时移除对应流。
+// 帧时移除对应流。帧缓冲在 Send 返回后归还（控制帧不重传）。
 func (m *Mux) sendCloseFrame(msg writeMsg, frame []byte) {
 	if err := m.conn.Send(m.Context(), frame); err != nil {
+		m.releaseFrameBuf(frame)
 		m.metrics.Errors.Add(1)
 		m.logger.Error("mux: send error, closing mux", "stream", msg.streamID, "err", err)
 		m.Close()
 		return
 	}
+	m.releaseFrameBuf(frame)
 	if len(msg.data) == 0 && msg.data != nil {
 		m.removeStream(msg.streamID, true)
 	}
@@ -228,7 +230,8 @@ func (m *Mux) releaseWriteBuf(data []byte) {
 	}
 }
 
-// enqueueRetransmit 将失败帧加入重传队列。
+// enqueueRetransmit 将失败帧加入重传队列；返回 false 表示**未入队**（队列满 ⇒ mux 已关闭，
+// 调用方需归还帧缓冲）。
 //
 // 队列满时**不得**静默丢弃最旧的帧（2026-09-16 审计确认的代码路径）：入队者都是**数据帧**，
 // 丢弃它等于上层已 `Write` 的字节永久消失（上层分块加密表现为 AEAD 认证失败，重传无法纠正）；
@@ -238,7 +241,7 @@ func (m *Mux) releaseWriteBuf(data []byte) {
 // 与「重传重试耗尽」（maxRetries）路径后果一致，但**可能更早**（队列满即关，而耗尽路径要等完
 // 100+200+400+800+1600ms 退避，最坏早约 3.1s），且**最可能在 gRPC 传输上触达**（不映射
 // ErrConnClosed，量化依据见 maxRetransmitQ）。
-func (m *Mux) enqueueRetransmit(frame []byte, retries int) {
+func (m *Mux) enqueueRetransmit(frame []byte, retries int) bool {
 	entry := retransmitEntry{
 		frame:    frame,
 		retries:  retries,
@@ -251,10 +254,11 @@ func (m *Mux) enqueueRetransmit(frame []byte, retries int) {
 		m.metrics.Errors.Add(1)
 		m.logger.Error("mux: retransmit queue full, closing mux", "queued", maxRetransmitQ)
 		go m.Close()
-		return
+		return false
 	}
 	m.retransmitQ = append(m.retransmitQ, entry)
 	m.retransmitMu.Unlock()
+	return true
 }
 
 // scanRetransmitQ 扫描重传队列，重试到期的条目。
@@ -275,6 +279,7 @@ func (m *Mux) scanRetransmitQ() {
 		}
 		if err := m.conn.Send(m.Context(), entry.frame); err == nil {
 			m.metrics.Retransmits.Add(1) // 重传成功：传输瞬时故障已自愈
+			m.releaseFrameBuf(entry.frame)
 			continue
 		}
 		entry.retries++
@@ -282,6 +287,7 @@ func (m *Mux) scanRetransmitQ() {
 			m.metrics.RetransmitExhausted.Add(1)
 			m.metrics.Errors.Add(1)
 			m.logger.Error("mux: retransmit exhausted", "retries", entry.retries)
+			m.releaseFrameBuf(entry.frame)
 			m.retransmitMu.Unlock()
 			go m.Close()
 			return
