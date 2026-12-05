@@ -91,6 +91,10 @@
     }
     box.hidden = false;
     box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
+    // 本视图自带 `#v2-files-retry` 重试按钮（e2e 契约），因此不走 v2banner.show 的按钮渲染；
+    // 但**播报语义不能少**：错误必须 assertive，否则读屏用户不知道加载失败。
+    box.setAttribute('aria-live', (kind === 'warn' || kind === 'error') ? 'assertive' : 'polite');
+    box.setAttribute('aria-atomic', 'true');
     if (text) { text.textContent = message; } else { box.textContent = message; }
     if (btn) { btn.hidden = !retry; }
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }

@@ -100,3 +100,18 @@ test('show：不带 retry ⇒ 行为不变（只有文本）', () => {
   assert.strictEqual(b.textContent, '保存失败');
   assert.strictEqual(b.children.length, 0, '不带 retry 时不得追加任何子元素');
 });
+
+test('show：kind="error" 与 "warn" 同属警示（样式 + assertive）', () => {
+  // 各视图历史上有两种写法（'warn' / 'error'）；若只认 warn，`kind:'error'` 的失败提示
+  // 会渲染成普通中性横幅且 aria-live=polite（读屏不打断）—— 实测 transfer/files-view 都传 'error'。
+  for (const kind of ['warn', 'error']) {
+    const b = fakeBox();
+    banner.show(b, '加载失败', { kind });
+    assert.strictEqual(b.className, 'banner banner-warn', kind + ' 必须有警示样式');
+    assert.strictEqual(b.attrs['aria-live'], 'assertive', kind + ' 必须 assertive');
+  }
+  const neutral = fakeBox();
+  banner.show(neutral, '已加载', { kind: 'info' });
+  assert.strictEqual(neutral.className, 'banner');
+  assert.strictEqual(neutral.attrs['aria-live'], 'polite');
+});

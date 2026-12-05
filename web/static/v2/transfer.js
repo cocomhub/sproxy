@@ -84,8 +84,16 @@
     var box = el('v2-tf-state');
     if (!box) { return; }
     if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
+    // 委托 v2/banner.js（唯一实现）：拿到 aria-live 播报 + 统一的 kind 语义 + 「重试」按钮。
+    if (window.v2banner) {
+      window.v2banner.show(box, text, {
+        kind: kind, tech: tech,
+        retry: kind === 'error' ? function () { load(false); } : null
+      });
+      return;
+    }
     box.hidden = false;
-    box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
+    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
     box.textContent = text;
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
@@ -388,10 +396,19 @@
   function setGroupState(kind, text, tech) {
     var box = el('v2-grp-state');
     if (!box) { return; }
-    if (!kind) { box.hidden = true; box.textContent = ''; return; }
+    if (!kind) { box.hidden = true; box.textContent = ''; if (box.removeAttribute) { box.removeAttribute('title'); } return; }
+    // 同上：委托唯一实现（此前这里是手写渲染 ⇒ 读屏不播报、也没有重试入口）。
+    if (window.v2banner) {
+      window.v2banner.show(box, text, {
+        kind: kind, tech: tech,
+        retry: kind === 'error' ? function () { loadGroups(false); } : null
+      });
+      return;
+    }
     box.hidden = false;
-    box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
+    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
     box.textContent = text;
+    if (tech) { box.title = tech; }
   }
 
   function openGroupDialog() {
@@ -609,8 +626,15 @@
     var box = el('v2-sync-state');
     if (!box) { return; }
     if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
+    if (window.v2banner) {
+      window.v2banner.show(box, text, {
+        kind: kind, tech: tech,
+        retry: kind === 'error' ? function () { loadSyncs(); } : null
+      });
+      return;
+    }
     box.hidden = false;
-    box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
+    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
     box.textContent = text;
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }

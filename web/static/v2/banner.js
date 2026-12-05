@@ -44,7 +44,10 @@
       return;
     }
     box.hidden = false;
-    box.className = 'banner' + (o.kind === 'warn' ? ' banner-warn' : '');
+    // `error` 与 `warn` 是**同一语义的两种调用写法**（各视图历史遗留）：两者都必须拿到警示样式，
+    // 否则 `kind:'error'` 的失败提示会渲染成普通中性横幅（实测 files-view/transfer 都传 'error'）。
+    var alarm = o.kind === 'warn' || o.kind === 'error';
+    box.className = 'banner' + (alarm ? ' banner-warn' : '');
     box.textContent = text;
     // 可选「重试」动作：读取失败后用户只能切走再切回（或找页内刷新按钮）才能重试。
     // 注意仍用 textContent 写入文案（防 XSS），按钮是 createElement 构造的。
@@ -76,7 +79,7 @@
     // 仅在**错误**时挂 `aria-live="assertive"`（打断当前播报，比 polite 更快被注意到）；
     // 成功/中性信息用 polite，避免打断用户。
     if (box.setAttribute) {
-      box.setAttribute('aria-live', o.kind === 'warn' ? 'assertive' : 'polite');
+      box.setAttribute('aria-live', alarm ? 'assertive' : 'polite');
       box.setAttribute('aria-atomic', 'true');
     }
     // 可选：关联到具体输入（`aria-invalid` + `aria-describedby`）。
@@ -84,7 +87,7 @@
       var field = o.fieldId;
       var id = box.id || '';
       if (id) {
-        field.setAttribute('aria-invalid', o.kind === 'warn' ? 'true' : 'false');
+        field.setAttribute('aria-invalid', alarm ? 'true' : 'false');
         field.setAttribute('aria-describedby', id);
       }
     }
