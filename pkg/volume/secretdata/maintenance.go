@@ -60,6 +60,20 @@ func (s *SecretdataFS) runCleanupSafeAction(ctx context.Context) {
 		"removed", removed, "skipped_conflicted", skippedConflict, "evidence_dir", evidence)
 }
 
+// runCleanupSupersededMetaAction 收敛「同 rel 落选 meta」（先复核再删；单条失败可重跑续跑）。
+func (s *SecretdataFS) runCleanupSupersededMetaAction(ctx context.Context) {
+	rep, err := s.CleanupSupersededMetas(ctx, false)
+	if err != nil {
+		slog.Error("secretdata: 落选 meta 收敛失败", "error", err)
+		return
+	}
+	slog.Warn("secretdata: 落选 meta 收敛完成",
+		"groups", rep.Groups, "removed", rep.Removed, "skipped_conflict", rep.Skipped, "failed", rep.Failed)
+	for _, d := range rep.Details {
+		slog.Warn("secretdata: 落选 meta 收敛明细", "detail", d)
+	}
+}
+
 // runExportAction 把重复容器组的落选容器解码导出到本地（供人工核对争议内容）。
 func (s *SecretdataFS) runExportAction(ctx context.Context) {
 	dst := strings.TrimSpace(s.opts.NormalizeExportDir)
