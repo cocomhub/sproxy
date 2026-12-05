@@ -146,6 +146,16 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table .r { text-align: right; }
 /* 可排序列头：点击切换 asc/desc，箭头由 JS 写入 .sort-mark。 */
+/* 长表格滚动时表头吸顶（2026-12-05）：列表可能有 200+ 行（分页一页），滚到中段就看不到列名，
+   用户得靠猜哪列是大小/时间。`.content` 是纵向滚动容器 ⇒ `top:0` 相对它吸顶。
+   前提：th 背景必须**不透明**（`--surface-2` 已是实体色），否则滚动内容会透出来。
+   窄屏（≤900px）`.table` 变 `display:block; overflow-x:auto`，sticky 无意义 ⇒ 用 min-width 排除。 */
+@media (min-width: 901px) {
+  .table thead th { position: sticky; top: 0; z-index: 2; }
+  /* 吸顶时给一条底线：纯 border-bottom 在 sticky 下会随行滚走，改用内阴影常驻。 */
+  .table thead th { box-shadow: inset 0 -1px 0 var(--border); }
+}
+
 .table th.sortable { cursor: pointer; user-select: none; }
 .table th.sortable:hover { color: var(--text); background: var(--surface-3); }
 .table th.sortable:focus-visible { outline: none; box-shadow: var(--ring); }
