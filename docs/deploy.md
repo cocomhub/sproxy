@@ -124,3 +124,41 @@ ansible-playbook deploy/ansible/playbook.yml -i inventory
 **只告警不拒绝**：反代/CDN 终止 TLS 是合法部署（源站 loopback 明文）；此时监听应绑
 `127.0.0.1` 或让告警可见即可。远程可达且无上游 TLS 时，请启用 `tls.enabled` / `xfer_tls`
 或改用 `ws`/`quic`/`gRPC`（自带 TLS）。
+
+## 6. 隧道并发容量口径（运维）
+
+两条隧道面各自有「单连接 / 单节点 mux **同时处理流**」的上限，默认 **256**；语义是
+**背压**（达上限暂停 `Accept`，不是直接报错），`mux` 的 `acceptCh`（默认 64）会再缓冲
+一批，超出后才拒绝新流：
+
+| 面 | 实现 | 上限 | 可覆写（代码） | 超限表现 |
+|----|------|------|----------------|----------|
+| 入口 xfer listener | `Tunnel.Serve`（`pkg/tunnel`） | 256 流 / 连接 | `tunnel.WithMaxConcurrentStreams(n)` | 暂停 Accept（客户端排队/变慢）；`acceptCh` 满后客户端收到 stream rejected |
+| 中继叶子 | `relay.Serve`（`pkg/tunnel/relay`） | 256 流 / 节点 mux | `relay.ServeOptions.MaxConcurrentStreams` | 同上；hub 侧新开 relay 流可能 502 |
+
+> **当前没有 YAML 配置项**：装配层（`serveXferConn` / `sclient relay start` / `mesh node`）
+> 使用默认值。需要按部署调优时，在对应装配处传入上述选项（补配置项属独立改动）。
+
+### 6.1 与其他上限的关系
+
+- `hub.max_connections`（默认 256）限**每个监听/实例的连接数**，**不限单连接的流数**；
+  两者相乘是单进程理论流并发上界（xfer：256 连接 × 256 流/连接）。
+- `mux.acceptCh` 默认 64：背压期间继续缓冲 64 条；再超出由 mux 拒绝
+  （日志/客户端表现为 `mux: stream rejected`）。
+- 中继面每个叶子节点一条 mux（`relay.Serve`），256 是该节点**同时被中继**的流数上限。
+
+### 6.2 内存口径（估算）
+
+每活跃流 ≈ goroutine 栈（KB 级）+ 至多 ~64 KiB 未消费流控窗口缓冲 + 业务缓冲
+（文件块 64 KiB / 中继出口连接与泵送）。按 `上限 × (64 KiB + 业务缓冲)` 估算：
+256 流约「十几 MB 量级」。受限主机可下调；出口节点高并发可上调（同时核对
+`hub.max_connections` 与出口 FD 上限）。
+
+### 6.3 观测与排障
+
+- hub 中继面：`sproxy_mux_streams_active` / `sproxy_mux_streams_active_max`
+  （RouteTable 聚合）、`sproxy_mux_stream_longest_idle_nanos`（疑似滞留流）。
+- xfer listener 的 mux 不在 RouteTable，**暂未进入上述聚合**；背压主要通过
+  「并发高时变慢 / accept 处理速率」判断（拒绝计数当前也未单独暴露）。
+- 背压（暂停 Accept）**不是错误**：客户端只是变慢；只有 `acceptCh` 满才出现
+  `stream rejected`（或 relay 502）。不要把「并发高时变慢」误判为故障。
