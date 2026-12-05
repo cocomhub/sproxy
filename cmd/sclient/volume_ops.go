@@ -184,7 +184,21 @@ func parseRefreshVolumeArg(args []string) (string, error) {
 func runVolumeRefresh(cmd *cobra.Command, svc *client.FileClient, ios cli.IOStreams, vol string, noWait bool) error {
 	if vol != "" && !noWait {
 		ios.WriteErrLine("已提交后台刷新，等待完成（大卷可能需要数分钟）…")
-		if rerr := svc.RefreshVolumeAndWait(cmd.Context(), vol, 0); rerr != nil {
+		// 阶段变化只在**变化时**打印一次（scanning → swapping），避免轮询刷屏。
+		lastPhase := ""
+		onStatus := func(st client.RefreshVolumeStatus) {
+			if st.Phase == "" || st.Phase == lastPhase {
+				return
+			}
+			lastPhase = st.Phase
+			switch st.Phase {
+			case "scanning":
+				ios.WriteErrLine("重建阶段: 扫描容器/解密元信息中…")
+			case "swapping":
+				ios.WriteErrLine("重建阶段: 换入新索引（毫秒级）…")
+			}
+		}
+		if rerr := svc.RefreshVolumeAndWaitWithProgress(cmd.Context(), vol, 0, onStatus); rerr != nil {
 			ios.WriteErrLine("卷刷新失败: %v", rerr)
 			return fmt.Errorf("卷刷新失败: %w", rerr)
 		}
