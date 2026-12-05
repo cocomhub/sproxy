@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package metaaudit
 
 // meta_audit_schedule_test.go 钉住「周期元数据审计」的语义（2026-12-04）。
 //
@@ -51,8 +51,8 @@ func (l auditFakeLister) UserFS(name string) (syncpkg.FS, bool) {
 func TestAuditVolumesOnce_ReportsMissingAndSkipsUnsupported(t *testing.T) {
 	t.Parallel()
 	center := issues.NewIssueCenter("")
-	h := &Handlers{}
-	h.issueCenter = center
+	h := New(Deps{})
+	h.d.IssueCenter = func() *issues.Center { return center }
 
 	l := auditFakeLister{
 		order: []string{"vol-broken", "vol-plain", "vol-err", "vol-missing"},
@@ -91,7 +91,7 @@ func TestAuditVolumesOnce_ReportsMissingAndSkipsUnsupported(t *testing.T) {
 // TestRegisterMetaAuditTask_DisabledByZero 间隔 <=0 ⇒ 不注册（默认关闭，零回归）。
 func TestRegisterMetaAuditTask_DisabledByZero(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := New(Deps{})
 	if err := h.RegisterMetaAuditTask(0); err != nil {
 		t.Fatalf("未装配/间隔 0 时不得报错：%v", err)
 	}

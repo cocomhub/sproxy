@@ -1,13 +1,14 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package metaaudit
 
 import (
 	"context"
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpjson"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -20,26 +21,26 @@ import (
 //   - 任务完成：**200** `{success:true, report:{...}}`；
 //   - 任务失败：**503** `{success:false, message}`（可用 `refresh=1` 重试）；
 //   - 卷不支持该能力：**501**（不得当作"无孤儿"✗）。
-func (h *Handlers) orphansHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || h.volSet == nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少卷名"}, http.StatusBadRequest)
+	if name == "" || s.d.VolSet() == nil {
+		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "缺少卷名"})
 		return
 	}
-	fsys, ok := h.volSet.VolumeView(name, registry.ViewUser)
+	fsys, ok := s.d.VolSet().VolumeView(name, registry.ViewUser)
 	if !ok || fsys == nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "卷不存在或视图不可用"}, http.StatusNotFound)
+		httpjson.Send(w, http.StatusNotFound, map[string]any{"success": false, "message": "卷不存在或视图不可用"})
 		return
 	}
 	a := syncpkg.AssertOrphanAuditor(fsys)
 	if a == nil {
-		sendJSONResponse(w, map[string]any{"success": false,
-			"message": "该卷不支持孤儿审计（不支持，非无孤儿）"}, http.StatusNotImplemented)
+		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
+			"message": "该卷不支持孤儿审计（不支持，非无孤儿）"})
 		return
 	}
-	job := h.orphanAuditJobFor(name)
+	job := s.orphanAuditJobFor(name)
 	if job == nil {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "审计任务未装配"}, http.StatusServiceUnavailable)
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "审计任务未装配"})
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
@@ -47,41 +48,40 @@ func (h *Handlers) orphansHandler(w http.ResponseWriter, r *http.Request) {
 	if refresh || (!st.Running && st.StartedAt.IsZero()) {
 		job.Start("孤儿审计", func(ctx context.Context) (syncpkg.OrphanReport, error) {
 			return a.OrphanChunks(ctx)
-		}, h.logger)
+		}, s.d.Logger)
 		st = job.Snapshot()
 	}
 	if st.Running {
-		sendJSONResponse(w, map[string]any{"success": true, "state": "running",
-			"started_at": st.StartedAt.UTC().Format(time.RFC3339)}, http.StatusAccepted)
+		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
+			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return
 	}
 	if st.Err != "" {
-		sendJSONResponse(w, map[string]any{"success": false, "state": "failed", "message": st.Err},
-			http.StatusServiceUnavailable)
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "state": "failed", "message": st.Err})
 		return
 	}
-	sendJSONResponse(w, map[string]any{"success": true, "state": "done",
+	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "state": "done",
 		"started_at": st.StartedAt.UTC().Format(time.RFC3339),
 		"ended_at":   st.EndedAt.UTC().Format(time.RFC3339),
-		"report":     st.Result}, http.StatusOK)
+		"report":     st.Result})
 }
 
 // jobFor 取（或惰性创建）某 key 的后台审计任务。同一进程内按 key **单飞**。
 //
 // 容器已抽到 `pkg/server/jobreg`（装配根瘦身 P2）：本方法只做 nil 兜底与转发，
 // 让两个审计域（孤儿 / 元数据）在搬包时不必再依赖 `*Handlers` 的私有字段。
-func (h *Handlers) jobFor(key string, mk func() any) any {
-	return h.jobs.GetOrCreate(key, mk)
+func (s *Service) jobFor(key string, mk func() any) any {
+	return s.jobs.GetOrCreate(key, mk)
 }
 
 // orphanAuditJobFor 取某卷的孤儿审计任务（同卷单飞、结果缓存）。
-func (h *Handlers) orphanAuditJobFor(name string) *orphanAuditJob {
-	j, _ := h.jobFor(name+"|orphans", func() any { return &orphanAuditJob{} }).(*orphanAuditJob)
+func (s *Service) orphanAuditJobFor(name string) *orphanAuditJob {
+	j, _ := s.jobFor(name+"|orphans", func() any { return &orphanAuditJob{} }).(*orphanAuditJob)
 	return j
 }
 
 // metaAuditJobFor 取某卷的元数据审计任务（同卷单飞、结果缓存）。
-func metaAuditJobFor(h *Handlers, name string) *metaAuditJob {
-	j, _ := h.jobFor(name+"|meta", func() any { return &metaAuditJob{} }).(*metaAuditJob)
+func (s *Service) metaAuditJobFor(name string) *metaAuditJob {
+	j, _ := s.jobFor(name+"|meta", func() any { return &metaAuditJob{} }).(*metaAuditJob)
 	return j
 }
