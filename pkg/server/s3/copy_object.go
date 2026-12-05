@@ -1,0 +1,125 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// copy_object.go 实现 S3 的 **CopyObject**（`PUT /s3/<bucket>/<key>` 带
+// `x-amz-copy-source`）：服务端直接复制，不经过客户端往返。
+//
+// 为什么必须有：`rclone copy`/`mc cp`/`aws s3 cp s3://a s3://b` 在**同一 remote 内**
+// 都优先用它（服务端复制 = 零客户端带宽）；缺失时它们退化为「下载再上传」（大文件即
+// 双倍流量 + 双倍时间），`aws s3 cp` 甚至直接报错。
+//
+// 复用关系：复制语义**全部来自领域层** `files.Service.CopyFile`（卷内 blob 直拷 / 跨卷
+// 重加密 / 双账本 / sidecar / 唯一性查重都在里面），本文件只做 HTTP 形态适配。
+package s3
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
+
+// copySource 是解析后的 `x-amz-copy-source`（桶语义与请求侧一致：首段是已装配卷名即桶）。
+type copySource struct {
+	Volume string // 源卷名（空 = 默认卷）
+	Key    string // 桶内键（用户可见相对路径）
+}
+
+// parseCopySource 解析 `x-amz-copy-source`：允许前导 `/`，键部分按 URL 编码解码
+// （AWS 规定该头是 URL 编码的路径）。
+func (s *Service) parseCopySource(raw string) (copySource, error) {
+	if raw == "" {
+		return copySource{}, errors.New("s3: x-amz-copy-source 为空")
+	}
+	dec, err := url.PathUnescape(strings.TrimPrefix(raw, "/"))
+	if err != nil {
+		return copySource{}, fmt.Errorf("s3: x-amz-copy-source 不是合法 URL 编码: %w", err)
+	}
+	dec = strings.TrimPrefix(dec, "/")
+	if vol, rest, ok := splitS3Bucket(dec); ok && s.d.Volumes != nil {
+		if _, exist := s.d.Volumes.ByName(vol); exist {
+			if rest == "" {
+				return copySource{}, errors.New("s3: x-amz-copy-source 缺少键")
+			}
+			return copySource{Volume: vol, Key: rest}, nil
+		}
+	}
+	if dec == "" {
+		return copySource{}, errors.New("s3: x-amz-copy-source 缺少键")
+	}
+	return copySource{Key: dec}, nil
+}
+
+// s3CopyObject 执行服务端复制并把结果写成 `<CopyObjectResult>`。
+//
+// dstRel 是目标文件的**租户内相对路径**（含 `user/` 前缀），dstVol 是目标卷名。
+func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, dstRel, owner string) {
+	src, perr := s.parseCopySource(r.Header.Get("x-amz-copy-source"))
+	if perr != nil {
+		http.Error(w, perr.Error(), http.StatusBadRequest)
+		return
+	}
+	// 源桶 ACL：命名桶存在但 owner 无权 ⇒ 403（**不回落**默认卷，避免语义漂移/越权）。
+	if src.Volume != "" && s.d.Volumes != nil {
+		if v, ok := s.d.Volumes.ByName(src.Volume); ok && !v.Authorize(owner) {
+			http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
+			return
+		}
+	}
+	srcRel, ok := tnt.UserRel(src.Key)
+	if !ok {
+		http.Error(w, "s3: x-amz-copy-source 路径非法", http.StatusBadRequest)
+		return
+	}
+	dstVol, _ := r.Context().Value(s3BucketCtxKey{}).(string)
+	from := strings.TrimPrefix(srcRel, tnt.UserRoot()+"/")
+	to := strings.TrimPrefix(dstRel, tnt.UserRoot()+"/")
+	// AWS：源与目标完全相同 ⇒ 400 InvalidRequest（不是「静默成功」）。
+	if from == to && src.Volume == dstVol {
+		http.Error(w, "s3: 源与目标相同", http.StatusBadRequest)
+		return
+	}
+	res, cerr := s.d.FileService().CopyFile(r.Context(), files.CopyFileInput{
+		Owner: owner, From: from, To: to,
+		FromVol: src.Volume, ToVol: dstVol,
+		Force: true, // S3 CopyObject 默认覆盖目标（与 PutObject 一致）
+	})
+	if cerr != nil {
+		s.s3WriteError(w, cerr, "s3: 复制失败")
+		return
+	}
+	s.writeCopyObjectResult(w, r, tnt, dstRel, res)
+}
+
+// writeCopyObjectResult 输出 `<CopyObjectResult>`：ETag（可用时）+ LastModified。
+//
+// ETag 取自与 HEAD 相同的读取路径（sidecar `s3_etag`，未记录则省略）——**同一事实源**，
+// 否则「复制返回的校验器」与「随后 HEAD 的校验器」会不一致。
+func (s *Service) writeCopyObjectResult(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, dstRel string, res files.CopyFileResult) {
+	etag := s.s3ObjectETag(r.Context(), tnt.Root(), dstRel)
+	var lm string
+	if fi, err := tnt.Root().Stat(dstRel); err == nil && fi != nil {
+		lm = fi.ModTime().UTC().Format(time.RFC3339)
+	}
+	var out strings.Builder
+	out.WriteString(`<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult>`)
+	if etag != "" {
+		out.WriteString(`<ETag>` + XMLEscapeText(etag) + `</ETag>`)
+	}
+	if lm != "" {
+		out.WriteString(`<LastModified>` + lm + `</LastModified>`)
+	}
+	out.WriteString(`</CopyObjectResult>`)
+	w.Header().Set(headerContentType, "application/xml")
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprint(w, out.String())
+	_ = res // 复制的校验值（SHA-256）已落在目标 sidecar，HTTP 面按 S3 只回 ETag/时间
+}

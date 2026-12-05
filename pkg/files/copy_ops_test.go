@@ -81,3 +81,30 @@ func (e *dirsEnv) readFile(t *testing.T, owner, rel string) []byte {
 	}
 	return data
 }
+
+// TestCopyFile_ForceToNewTarget 强制复制到**不存在**的目标必须成功（2026-12-04 修正）。
+//
+// 缺陷：`Force` 分支无条件预删目标，而 `DeleteFile` 在定位之前校验 `ExpectedChecksum`
+// ⇒ 目标不存在时 checksum 为空 → 400「缺少 X-File-Checksum 请求头」。S3 CopyObject
+// （默认覆盖语义）把这个组合变成主路径，才暴露出来。
+func TestCopyFile_ForceToNewTarget(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+	const body = "force-new"
+	if err := os.MkdirAll(filepath.Join(env.root, "alice", "user"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.root, "alice", "user", "src.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := env.svc.CopyFile(context.Background(), CopyFileInput{
+		Owner: "alice", From: "src.txt", To: "brand-new.txt", Force: true,
+	}); err != nil {
+		t.Fatalf("Force 复制到不存在目标应成功, got %v", err)
+	}
+	if got := env.readFile(t, "alice", "user/brand-new.txt"); !bytes.Equal(got, []byte(body)) {
+		t.Fatalf("目标内容不一致: %q", got)
+	}
+}

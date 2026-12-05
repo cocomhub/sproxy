@@ -196,6 +196,31 @@ type copyArgs struct {
 	uniqueExemptVol string
 }
 
+// removeExistingCopyTarget 在 force 覆盖前移除**已存在**的目标（不存在 ⇒ 直接返回 nil）。
+//
+// 为什么不无条件预删：`DeleteFile` 先校验 `ExpectedChecksum` 再定位文件，目标不存在时
+// 拿不到 checksum（空）⇒ 400「缺少 X-File-Checksum 请求头」，把「force 复制到新目标」
+// 变成了恒失败（S3 CopyObject 默认覆盖语义暴露了它）。
+func (s *Service) removeExistingCopyTarget(ctx context.Context, owner string, a copyArgs) error {
+	exists, xerr := s.copyTargetExists(ctx, owner, a)
+	if xerr != nil || !exists {
+		return xerr
+	}
+	// 删除门禁要求 expectedChecksum ⇒ 带上目标**当前**的明文 checksum（顺带把「目标在我们
+	// 读过之后被改动」也拦下，TOCTOU 窗口最小化）。
+	if root, ok := s.localDstRoot(owner, a); ok {
+		sum, _ := fileChecksumRoot(root, a.toRel)
+		_, derr := s.DeleteFile(ctx, DeleteFileInput{
+			Owner: owner, RemotePath: a.to, ExplicitVol: a.dstVol,
+			ExpectedChecksum: sum, AllowMissing: true,
+		})
+		return derr
+	}
+	// **外部卷目标也必须预删**（2026-12-01 修正）：显式卷写路径的 AD-4 唯一性查重修好之后，
+	// 不预删会让 `--force` 直接被 409 拒掉（`TestE2E_CLI_Cp_OverwritePolicy`）。
+	return s.deleteExternalCopyTarget(ctx, owner, a)
+}
+
 // copyViaKernel 读源 → 统一写内核写目标。
 func (s *Service) copyViaKernel(ctx context.Context, owner string, a copyArgs) (CopyFileResult, error) {
 	size, checksum, err := s.copySourceFacts(ctx, a)
@@ -224,16 +249,13 @@ func (s *Service) copyViaKernel(ctx context.Context, owner string, a copyArgs) (
 		// 修好 AD-4 之后，不预删会让 `--force` 直接被 409 拒掉（实测
 		// `TestE2E_CLI_Cp_OverwritePolicy` 失败：`目标卷 "vault" 已存在同名文件`）。
 		// force 语义就是覆盖 ⇒ 先删再写；用 ExternalStat 取目标当前 checksum 做删除门禁。
-		if root, ok := s.localDstRoot(owner, a); ok {
-			sum, _ := fileChecksumRoot(root, a.toRel)
-			if _, derr := s.DeleteFile(ctx, DeleteFileInput{
-				Owner: owner, RemotePath: a.to, ExplicitVol: a.dstVol,
-				ExpectedChecksum: sum, AllowMissing: true,
-			}); derr != nil {
-				return CopyFileResult{}, derr
-			}
-		} else if err := s.deleteExternalCopyTarget(ctx, owner, a); err != nil {
-			return CopyFileResult{}, err
+		//
+		// **目标不存在时必须跳过预删**（2026-12-04 修正）：`DeleteFile` 在**定位文件之前**
+		// 校验 `ExpectedChecksum`，而「目标不存在」时拿不到目标 checksum（空）⇒ 恒 400
+		// 「缺少 X-File-Checksum 请求头」。表现为「force 复制到一个不存在的目标直接失败」——
+		// S3 CopyObject（默认覆盖语义）把这个组合变成了主路径。
+		if rerr := s.removeExistingCopyTarget(ctx, owner, a); rerr != nil {
+			return CopyFileResult{}, rerr
 		}
 	}
 	// 写目标：

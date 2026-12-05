@@ -362,6 +362,11 @@ func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *
 	case http.MethodGet:
 		s.s3GetObject(w, r, root, rel)
 	case http.MethodPut:
+		// CopyObject：`x-amz-copy-source` 存在即服务端复制（不再读 body 落盘）。
+		if r.Header.Get("x-amz-copy-source") != "" {
+			s.s3CopyObject(w, r, tnt, rel, owner)
+			return
+		}
 		s.s3PutWithQuota(w, r, owner, tnt, root, rel, body)
 	case http.MethodDelete:
 		// **统一删内核**（DeleteFile）：锁 + rename-to-quarantine TOCTOU 加固 + sidecar/配额对称
