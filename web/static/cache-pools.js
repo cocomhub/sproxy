@@ -514,6 +514,28 @@
   }
 
   /** copyText 复制到剪贴板（复用 `v2copy` 唯一实现；未装配时静默失败不崩）。 */
+  /**
+   * makeActivatable 让**非按钮**的可点击元素也能用键盘操作。
+   *
+   * 背景（2026-12-05）：v1 老 UI 里「点击复制完整路径」的单元格只是 <td> + click 监听 ——
+   * 既不聚焦也不响应 Enter，键盘用户无法复制路径（运维高频动作）。三要素缺一不可：
+   * `tabIndex=0`（可聚焦）、`role="button"`（读屏宣告语义）、`keydown`（Enter/空格）。
+   * 空格必须 `preventDefault()`，否则会滚动页面。
+   */
+  function makeActivatable(node, activate) {
+    if (!node || typeof activate !== 'function') { return node; }
+    node.tabIndex = 0;
+    node.setAttribute('role', 'button');
+    node.addEventListener('keydown', function (ev) {
+      if (!ev) { return; }
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+        ev.preventDefault();
+        activate(ev);
+      }
+    });
+    return node;
+  }
+
   function copyText(text) {
     if (typeof window === 'undefined' || !window.v2copy || !window.v2copy.text) { return; }
     window.v2copy.text(String(text || ''));
@@ -842,11 +864,13 @@
       path.textContent = p3 && p3.pgClipText ? p3.pgClipText(fullPath, 56) : fullPath;
       path.title = fullPath + '\n' + T('点击复制完整路径');
       path.style.cursor = 'copy';
-      path.addEventListener('click', function (ev) {
+      function copyPath(ev) {
         // 点行内其它控件（徽标/按钮）时不触发复制。
         if (ev && ev.target && ev.target !== path && ev.target.parentNode !== path) { return; }
         copyText(fullPath);
-      });
+      }
+      path.addEventListener('click', copyPath);
+      makeActivatable(path, copyPath);
       if (e.window_part) {
         // **必须显示窗口区间**：同一密文 blob 有多个 4 MiB 窗口条目，只标「窗口」时
         // 几条在列表里完全一样，无法判断是重复还是错位（2026-12-02 生产实测）。
@@ -1159,11 +1183,13 @@
       var fullLabel = String(f.logical_volume || f.volume || '') + ':' + String(f.path || '');
       pathLine.title = fullLabel + '\n' + T('点击复制完整路径');
       pathCell.style.cursor = 'copy';
-      pathCell.addEventListener('click', function (ev) {
+      function onPathActivate(ev) {
         if (ev && ev.target !== pathCell && ev.target !== pathLine) { return; }
         copyText(fullLabel);
         openFileGrid(f);
-      });
+      }
+      pathCell.addEventListener('click', onPathActivate);
+      makeActivatable(pathCell, onPathActivate);
       pathLine.textContent = (f.logical_volume && f.logical_volume !== f.volume ? f.logical_volume + ':' : '') +
         String(f.path || '');
       pathCell.appendChild(pathLine);

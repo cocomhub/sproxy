@@ -451,3 +451,16 @@ test('缓存文件行必须键盘可达（只绑 click 会把键盘用户挡在�
   assert.match(src, /ev\.key === 'Enter' \|\| ev\.key === ' '/, '必须支持 Enter 与空格');
   assert.match(src, /ev\.preventDefault\(\)/, '空格必须 preventDefault（否则页面滚动）');
 });
+
+// ── 键盘可达（2026-12-05）：非按钮的可点击单元格也必须能聚焦并用 Enter/空格触发 ──
+test('makeActivatable：tabIndex/role/keydown 三要素齐全，空格被 preventDefault', () => {
+  const src = fsMod.readFileSync(pathMod.join(pathMod.dirname(fileURLToPath(import.meta.url)), 'cache-pools.js'), 'utf8');
+  assert.match(src, /function makeActivatable\(node, activate\)/, '必须有统一的可激活化 helper');
+  assert.match(src, /node\.tabIndex = 0;/, '可聚焦');
+  assert.match(src, /node\.setAttribute\('role', 'button'\)/, '读屏宣告语义');
+  assert.match(src, /ev\.key === 'Enter' \|\| ev\.key === ' '/, 'Enter 与空格都要触发');
+  assert.match(src, /ev\.preventDefault\(\)/, '空格必须阻止页面滚动');
+  // 两处「点击复制完整路径」的单元格必须走 helper（纯 click 会让键盘用户无法复制）。
+  assert.match(src, /makeActivatable\(path, copyPath\)/, '条目路径单元格');
+  assert.match(src, /makeActivatable\(pathCell, onPathActivate\)/, '文件路径单元格');
+});
