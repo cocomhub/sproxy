@@ -125,7 +125,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 	}
 	data, rerr := io.ReadAll(io.LimitReader(seeker, length))
 	if rerr != nil {
-		logReadFailure(s.rt.logger(), dp.Filename, "", rerr)
+		s.logReadFailureThrottled(dp.Filename, "", rerr)
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return
 	}
@@ -366,7 +366,7 @@ func (s *Service) readChunkData(w http.ResponseWriter, dp DownloadPath, file io.
 		data, serverChecksum, err = s.seekAndReadFile(file, offset, length)
 	}
 	if err != nil {
-		logReadFailure(s.rt.logger(), dp.Filename, "", err)
+		s.logReadFailureThrottled(dp.Filename, "", err)
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return nil, "", false
 	}
