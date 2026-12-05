@@ -58,3 +58,45 @@ test('show：box 为空/null 不抛错（视图切换期间元素可能不存在
   assert.doesNotThrow(() => banner.show(null, 'x'));
   assert.doesNotThrow(() => banner.show(undefined, 'x', { kind: 'warn' }));
 });
+
+// fakeDocBox 支持 appendChild（retry 按钮路径用），其余同 fakeBox。
+function fakeDocBox() {
+  const b = fakeBox();
+  b.children = [];
+  b.appendChild = function (n) { b.children.push(n); return n; };
+  // 最小假 document：只实现 createElement（banner 用 ownerDocument 取，不依赖全局）。
+  b.ownerDocument = {
+    createElement(tag) {
+      return {
+        tag, type: '', textContent: '', className: '', style: {},
+        listeners: {},
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        click() { if (this.listeners.click) { this.listeners.click(); } }
+      };
+    }
+  };
+  return b;
+}
+
+test('show：带 retry ⇒ 追加「重试」按钮，点击后调用回调并清空', () => {
+  const b = fakeDocBox();
+  let clicked = 0;
+  banner.show(b, '卷列表读取失败', { kind: 'warn', retry: () => { clicked += 1; } });
+  assert.strictEqual(b.hidden, false);
+  // 文案仍以 textContent 写入（防 XSS），不是 innerHTML。
+  assert.strictEqual(b.children.length, 2);
+  assert.strictEqual(b.children[0].textContent, '卷列表读取失败');
+  const btn = b.children[1];
+  assert.strictEqual(btn.textContent, '重试');
+  assert.strictEqual(btn.type, 'button');
+  btn.click();
+  assert.strictEqual(clicked, 1, '点击重试必须调用回调');
+  assert.strictEqual(b.hidden, true, '点击后先隐藏横幅');
+});
+
+test('show：不带 retry ⇒ 行为不变（只有文本）', () => {
+  const b = fakeDocBox();
+  banner.show(b, '保存失败', { kind: 'warn' });
+  assert.strictEqual(b.textContent, '保存失败');
+  assert.strictEqual(b.children.length, 0, '不带 retry 时不得追加任何子元素');
+});
