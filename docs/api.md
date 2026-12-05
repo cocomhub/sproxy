@@ -1905,7 +1905,8 @@ GET  /api/volumes/refresh/status?volume=<卷名>          # ⇒ 状态，轮询�
 
 - **202** + `{"success":true,"message":"已开始后台重建卷索引（…轮询）"}`；运行中重复 POST **不并发重扫**
   （单飞：直接返回当前状态，仍 202）
-- 状态体：`{success, volume, running, message, status_code, error, started_at, ended_at}`；
+- 状态体：`{success, volume, running, message, status_code, error, started_at, ended_at}`，
+  后端实现 `RefreshPhaseReporter` 时额外带 `phase`（`scanning` / `swapping`：把「慢」与「卡住」分开）；
   `message`/`status_code` 与同步路径**完全一致**（复用同一实现，非两套代码）
 - 后台 ctx 与客户端断开解耦（`context.WithoutCancel` 保留 actor/凭据，但客户端断开不中止），
   总时限沿用审计任务的 2 小时上限；**中断后续跑**：重新 POST 即可（重扫幂等）

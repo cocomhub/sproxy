@@ -1040,6 +1040,14 @@ func (b *Backend) StartMetaPrewarm(ctx context.Context) {
 	}
 }
 
+// RefreshPhase 转发 inner 的重建阶段（未实现 ⇒ 空串，端点只报 running）。
+func (b *Backend) RefreshPhase() string {
+	if rp, ok := b.ExternalBackend.(registry.RefreshPhaseReporter); ok {
+		return rp.RefreshPhase()
+	}
+	return ""
+}
+
 // RepairChunksFromURL 委托 inner（registry.ChunkURLRepairer，远端直链补缺失分块）。
 func (b *Backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {

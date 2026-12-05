@@ -131,6 +131,14 @@ type dirRes struct {
 // 视为空卷（首次使用，返回 nil 空索引）；其它错误（瞬时 IO/云盘故障）→ 记 Error 日志并返回
 // 错误使 NewFS fail-closed——GC 复用内存索引（gcMarkIndex）依赖索引完整性，若底层故障被吞
 // 为空卷，GC 会把全部 meta 当孤儿清扫（数据丢失）。挂载失败比静默空视图安全。
+// snapshotAllowed 报告本次扫描是否允许命中索引快照。
+//
+// 两个前提：未配置 normalize_names（快照不含重复容器组信息，命中会让审计恒报 0 组），
+// 且不是**影子重建**（重建必须真扫，命中旧快照等于没刷新）。
+func (s *SecretdataFS) snapshotAllowed() bool {
+	return s.opts.NormalizeNames == "" && !s.disableSnapshot
+}
+
 func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	root, err := s.inner.ListDir(ctx, "")
 	if err != nil {
@@ -149,7 +157,7 @@ func (s *SecretdataFS) loadIndex(ctx context.Context) error {
 	// **两条快照路径都必须让路**（2026-11-07 实测踩坑）：`tryLoadIndexSnapshotFast`（不列举
 	// 容器树）与 `tryLoadIndexSnapshot`（先列举再套快照）**都**会跳过扫描 ⇒ 必须一并短路，
 	// 否则审计/导出仍拿到空 dupGroups（实测：导出 files=0）。
-	allowSnapshot := s.opts.NormalizeNames == ""
+	allowSnapshot := s.snapshotAllowed()
 	if s.trySnapshotFastPath(ctx, root, allowSnapshot) {
 		return nil
 	}

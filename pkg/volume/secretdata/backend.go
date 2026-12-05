@@ -63,6 +63,9 @@ func toRegistryRepairReport(rep RepairReport) registry.ChunkRepairReport {
 	}
 }
 
+// RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
+func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
+
 // RepairChunksFromURL 实现 registry.ChunkURLRepairer（远端直链补缺失分块）。
 func (b *backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
@@ -75,6 +78,9 @@ func (b *backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, a
 
 // 编译期断言：secretdata 后端必须提供「只修缺失分块」能力。
 var _ registry.ChunkRepairer = (*backend)(nil)
+
+// 编译期断言：secretdata 后端提供「重建阶段可观测」的可选能力。
+var _ registry.RefreshPhaseReporter = (*backend)(nil)
 
 // 编译期断言：secretdata 后端提供「从远端直链补缺失分块」的可选能力。
 var _ registry.ChunkURLRepairer = (*backend)(nil)
