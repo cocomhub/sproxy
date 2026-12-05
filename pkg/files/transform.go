@@ -6,6 +6,8 @@ package files
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +16,52 @@ import (
 	"strings"
 	"sync"
 )
+
+// 图片变换的**资源上限**（2026-12-04 审计）。
+//
+// 缺陷：`image.Decode` 按**头部声明**的宽高分配像素缓冲 ⇒ 几 KB 的「解压炸弹」图片
+// （声明 50000×50000）会尝试分配 ~10 GB，一次 GET 就能 OOM；`?width=` 又是用户可控且
+// 无上限（`?width=100000` 同样能造出巨大的缩放缓冲）。
+//
+// 判据：像素数上限取 50 MP（≈ 8000×6000，覆盖单反/手机原图），宽度上限 2048（缩略图
+// 语义本就不需要更大）。超限 ⇒ `errImageTooLarge`（HTTP 层映射 413，明确告知而不是
+// 悄悄回退原文件）。
+const (
+	maxTransformPixels = 50_000_000
+	maxTransformWidth  = 2048
+)
+
+// errImageTooLarge 表示图片头声明的像素数/目标宽度超出变换上限（客户端可换参数或直取原图）。
+var errImageTooLarge = errors.New("transform: 图片像素超出变换上限")
+
+// clampTransformWidth 把用户传入的宽度夹到 [1, maxTransformWidth]（<=0 ⇒ 默认宽度）。
+func clampTransformWidth(width int) int {
+	if width <= 0 {
+		return defaultThumbWidth
+	}
+	if width > maxTransformWidth {
+		return maxTransformWidth
+	}
+	return width
+}
+
+// guardImageDecode 在真正解码前用 `image.DecodeConfig` 校验头部声明的像素数：
+// DecodeConfig 只解析头部、不分配像素缓冲，因此「炸弹图片」在这里就结束。
+//
+// 返回的 Reader **回放了 DecodeConfig 已消费的头字节**（io.TeeReader 记录 + MultiReader），
+// 所以调用方可以直接继续 `image.Decode`，无需可 Seek 的源。
+func guardImageDecode(src io.Reader) (io.Reader, error) {
+	var head bytes.Buffer
+	tee := io.TeeReader(src, &head)
+	cfg, _, err := image.DecodeConfig(tee)
+	if err != nil {
+		return nil, err
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxTransformPixels {
+		return nil, fmt.Errorf("%w: %dx%d", errImageTooLarge, cfg.Width, cfg.Height)
+	}
+	return io.MultiReader(bytes.NewReader(head.Bytes()), src), nil
+}
 
 // TransformFunc 是上传管线变换函数：把 src（原文件内容）变换为派生内容。
 // 返回派生内容的 Reader + 大小 + Content-Type；错误时返回 error（调用方回退原文件）。
@@ -85,8 +133,10 @@ func thumbnailTransform(ctx context.Context, src io.Reader, size int64, width in
 	if err := ctx.Err(); err != nil {
 		return nil, 0, "", err
 	}
-	if width <= 0 {
-		width = defaultThumbWidth
+	width = clampTransformWidth(width)
+	src, err := guardImageDecode(src)
+	if err != nil {
+		return nil, 0, "", err
 	}
 	img, _, err := image.Decode(src)
 	if err != nil {
@@ -118,6 +168,12 @@ func watermarkTransform(ctx context.Context, src io.Reader, size int64, width in
 	// 再 image.Decode 解码 → 水印 → 再编码——**双重有损压缩**（画质二次损失）。
 	// 现改为：解码原图 → 邻近采样缩放（与 thumbnailTransform 同逻辑）→ 水印 → 单次编码。
 	// 抽公共缩放为 scaleImage（thumbnailTransform 与 watermarkTransform 共用）。
+	// 与 thumbnailTransform 同口径：先按头部校验像素数（解压炸弹在此拦下），再夹宽度。
+	width = clampTransformWidth(width)
+	src, err := guardImageDecode(src)
+	if err != nil {
+		return nil, 0, "", err
+	}
 	img, _, err := image.Decode(src)
 	if err != nil {
 		return nil, 0, "", err
@@ -126,9 +182,7 @@ func watermarkTransform(ctx context.Context, src io.Reader, size int64, width in
 	if b.Dx() <= 0 || b.Dy() <= 0 {
 		return nil, 0, "", errInvalidTransformImage
 	}
-	if width <= 0 {
-		width = defaultThumbWidth
-	}
+	width = clampTransformWidth(width)
 	dst := scaleImage(img, width)
 	drawWatermark(dst, seed)
 	var buf bytes.Buffer

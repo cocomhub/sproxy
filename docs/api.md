@@ -883,6 +883,9 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 - **派生内容**：支持 `?transform=thumb&width=N`（缩略图）与 `?watermark=<seed>`（水印）——
   与 `/download` 共用同一派生管线与缓存；仅**本地卷**文件可用（外部卷 ⇒ 501，不静默回原文件）。
   分享级响应头（`X-Share-ReadOnly` / `X-Share-Watermark` / no-store / no-referrer）在派生响应上同样存在。
+- **派生资源上限**（2026-12-04）：图片头部声明的像素数 > **50 MP**（或 `width` > **2048**，超出静默夹取）
+  ⇒ **413** + 「图片像素过大…」。此前 `image.Decode` 直接按头部声明分配像素缓冲（几 KB 的「解压炸弹」
+  图片 ≈ 10 GB 分配），`width` 也无上界。
 - 分享文件已删除/移走/卷 ACL 收紧 ⇒ 410；一次性/超额 ⇒ 409。
 
 ### GET /api/shares
