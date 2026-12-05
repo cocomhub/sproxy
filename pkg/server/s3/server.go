@@ -501,9 +501,9 @@ func notModified(r *http.Request, etag string) bool {
 		if etag == "" {
 			return false
 		}
-		for _, cand := range strings.Split(inm, ",") {
-			cand = strings.TrimSpace(cand)
-			if cand == "*" || NormalizeETag(cand) == NormalizeETag(etag) {
+		for cand := range strings.SplitSeq(inm, ",") {
+			tok := strings.TrimSpace(cand)
+			if tok == "*" || NormalizeETag(tok) == NormalizeETag(etag) {
 				return true
 			}
 		}
