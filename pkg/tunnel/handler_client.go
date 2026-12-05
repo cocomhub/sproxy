@@ -192,6 +192,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// flushWriter 在每次写入后刷新外层 http.ResponseWriter。传统 `/tunnel` 的响应外层是
+// net/http（bufio）：不 Flush 时 metaFrame 与 SSE 小块会一直缓冲到 handler 返回才发出。
+// mux 路径直接写 mux.Stream，无此层缓冲，因此只需在此包装。
+type flushWriter struct {
+	w io.Writer
+	f http.Flusher
+}
+
+func (fw flushWriter) Write(p []byte) (int, error) {
+	n, err := fw.w.Write(p)
+	if err == nil {
+		fw.f.Flush()
+	}
+	return n, err
+}
+
+// flushAwareWriter 返回带逐写 Flush 的 writer（外层不支持 Flusher 时原样返回）。
+func flushAwareWriter(w http.ResponseWriter) io.Writer {
+	if fl, ok := w.(http.Flusher); ok {
+		return flushWriter{w: w, f: fl}
+	}
+	return w
+}
+
 // dispatchLocal 将加密请求路由到本地 handler，响应体通过 Pipe 流式加密。
 func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Request, body io.Reader, encKey []byte, proto int) {
 	localReq, err := http.NewRequestWithContext(r.Context(), req.Method, req.URL, body)
@@ -233,10 +257,11 @@ func (h *Handler) dispatchLocal(w http.ResponseWriter, r *http.Request, req *Req
 		})
 		metaFrame, _ := encodeMetadataFrame(encKey, respMetaJSON)
 
+		out := flushAwareWriter(w)
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(metaFrame)
-		_, _ = encryptStreamByProto(encKey, bodyPr, w, []byte(AADStream), DirServerToClient, proto)
+		_, _ = out.Write(metaFrame)
+		_, _ = encryptStreamByProto(encKey, bodyPr, out, []byte(AADStream), DirServerToClient, proto)
 	}()
 
 	// 同步运行本地 handler。
@@ -280,10 +305,11 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 	if err != nil {
 		errMetaJSON, _ := json.Marshal(Response{Status: 502, Headers: make(http.Header), V: TunnelProtoV2})
 		errMetaFrame, _ := encodeMetadataFrame(encKey, errMetaJSON)
+		out := flushAwareWriter(w)
 		w.Header().Set(headerContentType, frameContentType)
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(errMetaFrame)
-		if _, err = encryptStreamByProto(encKey, strings.NewReader(err.Error()), w, []byte(AADStream), DirServerToClient, proto); err != nil {
+		_, _ = out.Write(errMetaFrame)
+		if _, err = encryptStreamByProto(encKey, strings.NewReader(err.Error()), out, []byte(AADStream), DirServerToClient, proto); err != nil {
 			h.logger.Error("隧道错误响应加密失败", "error", err)
 		}
 		return
@@ -307,10 +333,11 @@ func (h *Handler) forwardExternal(w http.ResponseWriter, r *http.Request, req *R
 		return
 	}
 
+	out := flushAwareWriter(w)
 	w.Header().Set(headerContentType, frameContentType)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(metaFrame)
-	if _, err := encryptStreamByProto(encKey, resp.Body, w, []byte(AADStream), DirServerToClient, proto); err != nil {
+	_, _ = out.Write(metaFrame)
+	if _, err := encryptStreamByProto(encKey, resp.Body, out, []byte(AADStream), DirServerToClient, proto); err != nil {
 		h.logger.Error("隧道响应加密失败", "error", err)
 	}
 }

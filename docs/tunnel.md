@@ -41,6 +41,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Flush / SSE**：本地 handler 的 `http.ResponseWriter` 实现 `http.Flusher`
   （`streamRecorder.Flush`），SSE / 长轮询 / 逐条推送可增量下发；无显式 Flush 时
   也按每次 `Write` 分块（pipe 无缓冲，写端返回即已交给加密循环）。
+  传统 `/tunnel` 外层是 net/http（bufio）⇒ `dispatchLocal` / `forwardExternal`
+  对 meta 帧与每个密文块**逐写 Flush**（否则小块被缓冲到 handler 返回才发出）；
+  mux 路径直接写 `mux.Stream`，无此层。
 
 ### 加密参数
 
