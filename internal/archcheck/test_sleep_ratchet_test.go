@@ -71,6 +71,7 @@ var testSleepBudgets = map[string]int{
 	"pkg/tunnel/p2p/manual_signal_test.go":                1,
 	"pkg/tunnel/relay/leaf_contract_test.go":              2,
 	"pkg/tunnel/relay/leaf_test.go":                       1,
+	"pkg/tunnel/streambody_test.go":                       1, // 有意占位：让 ReadAll 进入阻塞读后再 Close（验证 Close 解除阻塞；「Read 已阻塞」无事件可轮询）
 	"pkg/tunnel/tunnel_longlived_test.go":                 1,
 	"pkg/tunnel/xfer/ext/quic/quic_conn_internal_test.go": 3,
 	"pkg/tunnel/xfer/ext/webrtc/turnrest_test.go":         1,
