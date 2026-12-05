@@ -157,3 +157,21 @@ test('emptyGate 支持 subtext（副说明也要换，否则「提交链接后�
   assert.ok(gate && typeof gate.rows === 'function');
   assert.ok(el && b && sub);
 });
+
+// ── scrollListIntoView（2026-12-05）：翻页/排序后列表要回到顶部 ──
+test('scrollListIntoView：调用 scrollIntoView(block:start)，缺失节点静默', () => {
+  let called = null;
+  const node = { scrollIntoView: (opts) => { called = opts; } };
+  dom.scrollListIntoView(node);
+  assert.deepEqual(called, { block: 'start' });
+  // 无节点 / 无方法：不得抛错（调用点在渲染路径上，抛错会中断整次渲染）。
+  assert.doesNotThrow(() => dom.scrollListIntoView(null));
+  assert.doesNotThrow(() => dom.scrollListIntoView({}));
+});
+
+test('scrollListIntoView：老浏览器不支持 options 形式时退化无参调用', () => {
+  let plain = 0;
+  const legacy = { scrollIntoView: function () { if (arguments.length) { throw new Error('no options'); } plain += 1; } };
+  dom.scrollListIntoView(legacy);
+  assert.equal(plain, 1);
+});

@@ -38,6 +38,9 @@
   var state = {
     subdir: '', volume: '', query: '', files: [], selected: Object.create(null),
     sort: 'name', order: 'asc', limit: PAGE, offset: 0, total: -1, hasMore: false, loading: false,
+    // 排序/搜索/刷新会**整体替换**列表 ⇒ 渲染后应滚回顶部（翻到第 5 页再点排序，停在原处会以为没生效）。
+    // 「加载更多」是追加，不置位。
+    resetScroll: false,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
     booted: false
   };
@@ -366,6 +369,12 @@
         state.files = append ? state.files.concat(page) : page;
         state.loading = false;
         if (append) { appendRows(subdir, page); } else { renderRows(subdir, state.files); }
+        if (!append && state.resetScroll) {
+          state.resetScroll = false;
+          var tbl = el('v2-file-body') ? el('v2-file-body').closest('table') : null;
+          var d = (typeof window !== 'undefined') ? window.v2dom : null;
+          if (tbl && d && d.scrollListIntoView) { d.scrollListIntoView(tbl); }
+        }
         syncSelection();
         renderLoadMore();
         // 读面契约：聚合视图下某卷列举失败 ⇒ 服务端标 `partial` + 失败卷名。
@@ -483,6 +492,7 @@
     state.sort = next.sort;
     state.order = next.order;
     writeSort();
+    state.resetScroll = true;
     load();
   }
 
@@ -535,6 +545,7 @@
     function runSearch() {
       state.query = ((search && search.value) || '').trim();
       if (searchClear) { searchClear.hidden = !state.query; }
+      state.resetScroll = true;
       load();
     }
     if (search) {
