@@ -248,7 +248,9 @@ func init() {
 **流式低延迟（SSE / Flush）**：`streamRecorder` 实现 `http.Flusher`，流加密按**每次 Read**
 成块（不再用 `io.ReadFull` 聚合到 64 KiB）——handler 的小段输出（SSE event）在 Flush 后
 立即成为独立密文块送达客户端；大流量源一次仍读满 `chunkSize`（默认 64 KiB），吞吐路径不变。
-无显式 Flush 时也按每次 `Write` 分块（pipe 无缓冲）。
+无显式 Flush 时也按每次 `Write` 分块（pipe 无缓冲）。传统 `/tunnel` 的响应外层是 net/http
+（bufio）⇒ `dispatchLocal`/`forwardExternal` 用 `flushAwareWriter` 对 meta 与每个密文块
+逐写 Flush；mux 路径直接写 `mux.Stream`，无此层。
 
 **早拒绝不死锁**：mux 服务端在 handler 返回后**有界 drain 未消费请求体**（8 MiB；
 超限则关流）。`Tunnel.Do` 先写完 body 再读响应；若服务端不读，mux 流控窗口耗尽后
