@@ -54,6 +54,7 @@ var Managed = map[string]bool{
 	// 依赖 pkg/cloud(L1)/quota(0)/storage(0)/sync(0)/volume(0) ⇒ G2，与 pkg/server 同层。
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks":    true,
 	"github.com/cocomhub/sproxy/pkg/server/issuesapi":     true,
+	"github.com/cocomhub/sproxy/pkg/server/opsapi":        true,
 	"github.com/cocomhub/sproxy/pkg/sync/httptransport":   true,
 	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil": true,
 	// S14：跨 hub 中继转发（向联邦对端逐条拨号 + 防环）。装配面（HTTP 解析/故障转移）
@@ -203,6 +204,7 @@ var Levels = map[string]int{
 	// 装配根 import 它，同层合法。S1 只声明接口/适配器断言，未接调用点。
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks": 2,
 	"github.com/cocomhub/sproxy/pkg/server/issuesapi":  2,
+	"github.com/cocomhub/sproxy/pkg/server/opsapi":     2,
 	// 通知域（注册表/规则路由/去抖/重试/渠道/feed 渲染）：依赖 config(L2) 与 G0 ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/notify": 2,
 	// 通用周期任务调度器（零 pkg/* 依赖）⇒ G0。

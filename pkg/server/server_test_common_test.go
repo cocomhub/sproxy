@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/storage"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"gopkg.in/yaml.v3"
@@ -158,4 +159,16 @@ func (p mapProvider) Unmarshal(obj any) error {
 		return err
 	}
 	return yaml.Unmarshal(data, obj)
+}
+
+// testRootAt 在 dir 上打开一个 storage.Root（本包测试辅助；`usage_store_test.go` 下放到
+// pkg/server/opsapi 后带走了一份同名辅助，各包独立）。
+func testRootAt(t *testing.T, dir string) *storage.Root {
+	t.Helper()
+	r, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot(%s): %v", dir, err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
 }

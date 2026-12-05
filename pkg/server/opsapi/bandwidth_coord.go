@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package opsapi
 
 // bandwidth_coord.go 是带宽限速的跨实例协调后端（rate_limit.bandwidth.coord_backend=file）。
 //
@@ -10,7 +10,7 @@ package server
 // 总量 N×bps）。coord_backend=file 让字节配额落到共享后端：多实例共享同一 per_owner
 // 字节预算。
 //
-// 语义（裁决：等待不拒绝）：byteFileCoordinator 按 owner 记「固定窗口字节预算」——
+// 语义（裁决：等待不拒绝）：ByteFileCoordinator 按 owner 记「固定窗口字节预算」——
 // 窗口（默认 1s）内累计字节 ≤ per_owner_bps 则放行（Consume 成功累加），超限返回
 // false（领域层 TokenBucket.waitCoord 轮询等待窗口刷新，有界 5s 超时按未限速继续）。
 // 与单实例 token 桶行为一致（慢速传输），只是配额跨实例共享。
@@ -35,9 +35,9 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/filelock"
 )
 
-// byteFileCoordinator 是按 owner 字节预算的跨进程协调后端。
+// ByteFileCoordinator 是按 owner 字节预算的跨进程协调后端。
 // 实现 files.QuotaCoordinator（Consume 语义）。
-type byteFileCoordinator struct {
+type ByteFileCoordinator struct {
 	mu     sync.Mutex // 进程内互斥（Windows 降级路径 + 本进程内串行化）
 	quota  int64      // 窗口内字节上限（= per_owner_bps）
 	window time.Duration
@@ -49,29 +49,29 @@ type byteFileCoordinator struct {
 	now func() time.Time
 }
 
-// newByteFileCoordinator 创建带宽字节预算协调后端。quota<=0 → 不限额（Consume 恒放行，
+// NewByteFileCoordinator 创建带宽字节预算协调后端。quota<=0 → 不限额（Consume 恒放行，
 // 行为退化为纯内存 token 桶）；dir 为计数文件根目录（storage 根，bandwidth/ 子目录），
 // 必须非空。
-// byteCoordOption 是构造期选项（只允许在创建时注入；运行期不可变 ⇒ 并发安全）。
-type byteCoordOption func(*byteFileCoordinator)
+// ByteCoordOption 是构造期选项（只允许在创建时注入；运行期不可变 ⇒ 并发安全）。
+type ByteCoordOption func(*ByteFileCoordinator)
 
-// withByteCoordClock 注入可测时钟。仅供测试使用：把「窗口过期」从墙钟依赖改为确定性推进。
-func withByteCoordClock(fn func() time.Time) byteCoordOption {
-	return func(c *byteFileCoordinator) {
+// WithByteCoordClock 注入可测时钟。仅供测试使用：把「窗口过期」从墙钟依赖改为确定性推进。
+func WithByteCoordClock(fn func() time.Time) ByteCoordOption {
+	return func(c *ByteFileCoordinator) {
 		if fn != nil {
 			c.now = fn
 		}
 	}
 }
 
-func newByteFileCoordinator(quota int64, window time.Duration, dir string, logger *slog.Logger, opts ...byteCoordOption) *byteFileCoordinator {
+func NewByteFileCoordinator(quota int64, window time.Duration, dir string, logger *slog.Logger, opts ...ByteCoordOption) *ByteFileCoordinator {
 	if quota <= 0 {
 		quota = 1 << 60 // 近似不限额（1 EiB）
 	}
 	if window <= 0 {
 		window = time.Second
 	}
-	c := &byteFileCoordinator{
+	c := &ByteFileCoordinator{
 		quota:  quota,
 		window: window,
 		dir:    dir,
@@ -88,7 +88,7 @@ func newByteFileCoordinator(quota int64, window time.Duration, dir string, logge
 
 // Consume 尝试在协调后端消耗 n 字节配额：窗口内累计 + n ≤ quota 则累加并返回 true；
 // 超限返回 false（调用方等待重试）。key 为 owner（经 coordkey.Sanitize 归一为安全文件名）。
-func (c *byteFileCoordinator) Consume(key string, n int64) bool {
+func (c *ByteFileCoordinator) Consume(key string, n int64) bool {
 	if n <= 0 {
 		return true
 	}

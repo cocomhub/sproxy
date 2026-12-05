@@ -1,10 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package opsapi
 
 // bandwidth_coord_test.go 验证带宽限速跨实例协调后端（coord_backend=file）：
-//  1. 跨实例共享：两个 byteFileCoordinator 实例共用同一 storage 目录，同一 owner 字节
+//  1. 跨实例共享：两个 ByteFileCoordinator 实例共用同一 storage 目录，同一 owner 字节
 //     预算不超 per_owner_bps（总量 N 实例合计 ≤ 配额）；
 //  2. 等待不拒绝：配额耗尽 Consume 返回 false（不拒绝请求，由领域层 WaitN 轮询等待）；
 //  3. 窗口刷新：超 window 后配额重置（新窗口可继续消耗）；
@@ -22,8 +22,8 @@ import (
 func TestByteFileCoordinator_CrossInstanceShared(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c1 := newByteFileCoordinator(1000, time.Minute, dir, testutil.DiscardLogger())
-	c2 := newByteFileCoordinator(1000, time.Minute, dir, testutil.DiscardLogger())
+	c1 := NewByteFileCoordinator(1000, time.Minute, dir, testutil.DiscardLogger())
+	c2 := NewByteFileCoordinator(1000, time.Minute, dir, testutil.DiscardLogger())
 	// c1 消耗 600 字节，c2 再消耗 500 → 总量 1100 > 1000，c2 应被拒（共享预算）。
 	if !c1.Consume("alice", 600) {
 		t.Fatal("c1 600B should pass")
@@ -39,7 +39,7 @@ func TestByteFileCoordinator_CrossInstanceShared(t *testing.T) {
 func TestByteFileCoordinator_KeyIsolated(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := newByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger())
+	c := NewByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger())
 	if !c.Consume("alice", 100) {
 		t.Fatal("alice 100B should pass")
 	}
@@ -78,7 +78,7 @@ func TestByteFileCoordinator_WindowRefill(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	clock := &fakeCoordClock{t: time.Now()}
-	c := newByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger(), withByteCoordClock(clock.Now))
+	c := NewByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger(), WithByteCoordClock(clock.Now))
 	if !c.Consume("k", 100) {
 		t.Fatal("first window 100B should pass")
 	}
@@ -94,7 +94,7 @@ func TestByteFileCoordinator_WindowRefill(t *testing.T) {
 func TestByteFileCoordinator_MkdirLayout(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := newByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger())
+	c := NewByteFileCoordinator(100, time.Minute, dir, testutil.DiscardLogger())
 	if !c.Consume("k", 10) {
 		t.Fatal("first consume should pass")
 	}

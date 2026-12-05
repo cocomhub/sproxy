@@ -174,7 +174,7 @@ type cacheWiring struct {
 	verifyPoolMu map[string]*sync.Mutex
 	// verifyViews 是核对接线的卷视图来源（bindVolumeSet 时注入；运行期新建卷复用）。
 	verifyViews cacheVerifyViews
-	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 diskStats）；仅测试注入。
+	// probeFn 是动态盘可用空间探测原语（nil = 平台实现 opsapi.DiskStats）；仅测试注入。
 	probeFn func(context.Context, string) (int64, error)
 	// probeTargets 是需周期探测的动态盘（`max_bytes<=0`，装配期一次计算、之后只读）。
 	probeTargets []cacheProbeTarget

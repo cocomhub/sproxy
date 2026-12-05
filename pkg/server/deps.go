@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
@@ -196,7 +198,7 @@ type filesDeps struct {
 	bwBuckets sync.Map
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。
 	bwCoordOnce sync.Once
-	bwCoord     *byteFileCoordinator
+	bwCoord     *opsapi.ByteFileCoordinator
 	// uiPrefs 是用户维度页面配置存储（懒构造，见 uiprefs.go）。
 	uiPrefs     *uiPrefsStore
 	uiPrefsOnce sync.Once
@@ -390,10 +392,10 @@ type opsDeps struct {
 	verifyBusy atomic.Bool
 	// verifyHook 是测试注入的巡检执行钩子（生产恒 nil；并发用例阻塞制造重入窗口）。
 	verifyHook func()
-	// usageStore 是计量报告 per-owner 周期用量聚合存储（roadmap 11.10-⑩ 片 2；
+	// opsapi.UsageStore 是计量报告 per-owner 周期用量聚合存储（roadmap 11.10-⑩ 片 2；
 	// usage.enabled=true 时由 setupUsageReport 装配，nil = 未启用零回归——
 	// /api/usage/report 400、/metrics 仅 owner 计数不落盘）。
-	usageStore *usageStore
+	usageStore *opsapi.UsageStore
 	// issuesAPI 是「待处理事项」HTTP 面（用户裁定 2026-11-10）：列表/详情/人工解决/手动扫描。
 	// 由 RegisterRoutes 创建（center 先为空），装配根在卷装配完成后经 SetIssueCenter 注入。
 	issuesAPI *issuesapi.API

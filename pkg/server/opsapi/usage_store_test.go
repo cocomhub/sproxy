@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package opsapi
 
 import (
 	"os"
@@ -24,7 +24,7 @@ func testRootAt(t *testing.T, dir string) *storage.Root {
 	return root
 }
 
-// usage_store_test.go 验证计量报告 P1（roadmap 11.10-⑩）usageStore 纯逻辑层：
+// usage_store_test.go 验证计量报告 P1（roadmap 11.10-⑩）UsageStore 纯逻辑层：
 //  1. 日轮转：跨日 RecordUsage 生成新日桶（同日累计，跨日分桶）。
 //  2. 月轮转：跨月 RecordUsage 桶归属正确（月边界不混桶）。
 //  3. 跨周期求和：Summary 跨日/跨月聚合正确（含单日子集）。
@@ -32,11 +32,11 @@ func testRootAt(t *testing.T, dir string) *storage.Root {
 //  5. 内存环：超过保留窗口的最旧日桶被弹出（保留最近 N 周期）。
 //  6. CSV 转义：逗号/引号/换行注入用例被正确包裹/翻倍。
 
-// newTestUsageStore 创建指向 t.TempDir 的 usageStore（helper）。
-func newTestUsageStore(t *testing.T) *usageStore {
+// newTestUsageStore 创建指向 t.TempDir 的 UsageStore（helper）。
+func newTestUsageStore(t *testing.T) *UsageStore {
 	t.Helper()
 	dir := t.TempDir()
-	return newUsageStore(testRootAt(t, dir), "", testLogger())
+	return NewUsageStore(testRootAt(t, dir), "", testLogger())
 }
 
 // TestUsageStore_DailyRotation 验证日轮转：同日累计进同一日桶，跨日生成新日桶。
@@ -119,7 +119,7 @@ func TestUsageStore_SnapshotRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	s1 := newUsageStore(testRootAt(t, dir), "", testLogger())
+	s1 := NewUsageStore(testRootAt(t, dir), "", testLogger())
 	s1.RecordUsageAt("owner-a", "upload_bytes", 100, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
 	s1.RecordUsageAt("owner-a", "download_bytes", 50, time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
 	if err := s1.Flush(); err != nil {
@@ -132,7 +132,7 @@ func TestUsageStore_SnapshotRoundTrip(t *testing.T) {
 	}
 
 	// 重启：新实例载入同一持久化目录。
-	s2 := newUsageStore(testRootAt(t, dir), "", testLogger())
+	s2 := NewUsageStore(testRootAt(t, dir), "", testLogger())
 	got := s2.Summary("owner-a", "2026-09-01", "2026-09-02")
 	if got.Kinds["upload_bytes"] != 100 {
 		t.Fatalf("重载后 upload_bytes = %d, want 100", got.Kinds["upload_bytes"])
@@ -146,19 +146,19 @@ func TestUsageStore_SnapshotRoundTrip(t *testing.T) {
 }
 
 // TestUsageStore_RingRetention 验证内存环：超过保留窗口的最旧日桶被弹出
-// （内存只保留最近 usageRingRetention 个日桶）。
+// （内存只保留最近 UsageRingRetention 个日桶）。
 func TestUsageStore_RingRetention(t *testing.T) {
 	t.Parallel()
 	s := newTestUsageStore(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for i := 0; i <= usageRingRetention; i++ {
+	for i := 0; i <= UsageRingRetention; i++ {
 		s.RecordUsageAt("owner-a", "requests", 1, base.AddDate(0, 0, i))
 	}
 	firstDay := base.Format(timeLayoutDate)
 	if d := s.Daily("owner-a", firstDay); len(d) != 0 {
 		t.Fatalf("最旧日桶应被弹出: Daily(%s) = %+v, want 空", firstDay, d)
 	}
-	lastDay := base.AddDate(0, 0, usageRingRetention).Format(timeLayoutDate)
+	lastDay := base.AddDate(0, 0, UsageRingRetention).Format(timeLayoutDate)
 	if d := s.Daily("owner-a", lastDay); d["requests"] != 1 {
 		t.Fatalf("最新日桶应保留: Daily(%s)[requests] = %d, want 1", lastDay, d["requests"])
 	}
@@ -182,8 +182,8 @@ func TestUsageCSVEscape(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := usageCSVEscape(tc.input); got != tc.want {
-				t.Fatalf("usageCSVEscape(%q) = %q, want %q", tc.input, got, tc.want)
+			if got := UsageCSVEscape(tc.input); got != tc.want {
+				t.Fatalf("UsageCSVEscape(%q) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
 	}
