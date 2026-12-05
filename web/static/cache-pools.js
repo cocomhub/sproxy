@@ -1204,7 +1204,20 @@
         }
       }
       tr.appendChild(u);
-      tr.addEventListener('click', function () { openFileGrid(f); });
+      // 行可点击（打开该文件的网格）：必须**键盘可达** —— 只绑 click 会让键盘用户完全打不开
+      // （本仓 v2 有 keyboard.js 处理列表导航，说明键盘可达是一等要求）。
+      tr.tabIndex = 0;
+      tr.setAttribute('role', 'button');
+      tr.title = String(f.logical_volume || f.volume || '') + ':' + String(f.path || '') +
+        '（回车打开网格）';
+      var openRow = function () { openFileGrid(f); };
+      tr.addEventListener('click', openRow);
+      tr.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault(); // 空格默认会滚动页面
+          openRow();
+        }
+      });
       tbody.appendChild(tr);
     });
     if (files.length === 0) {
