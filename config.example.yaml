@@ -586,6 +586,7 @@ tls:
 #   enabled: true
 #   node_id: "node-a"               # 本节点 ID（mesh connect / relay dial 的目标）
 #   max_connections: 256             # 同时处理的中继连接数上限（0/缺省默认 256；I30 防连接洪泛）
+#   max_streams: 256                 # 每条 xfer 隧道连接的并发流上限（0/缺省默认 256；达上限暂停 Accept 背压）
 #   persist_file: ""                # hub 状态持久化文件路径（节点注册/信令收件箱重启间保留）；空=关闭（默认）
 #   xfer_identity_file: ""          # 服务端 xfer listener 的 Ed25519 身份文件路径（握手指纹 pinning）。
 #                                   # 空=回落 XDG 用户配置目录（Linux ~/.config/sproxy/、macOS

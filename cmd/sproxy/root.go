@@ -327,7 +327,7 @@ func serveXferAcceptLoop(ctx context.Context, ln xfer.Listener, xc xferListenerC
 func serveXferConn(ctx context.Context, conn xfer.Conn, xc xferListenerCtx, name string, sem chan struct{}) {
 	defer func() { <-sem }()
 	m := mux.NewWithOpts(conn, mux.RoleListener, server.MuxIdlePaddingOptions(xc.cfg)...)
-	tun := tunnel.NewTunnel(m, xc.key, tunnel.WithIdentity(xc.identity))
+	tun := tunnel.NewTunnel(m, xc.key, tunnel.WithIdentity(xc.identity), tunnel.WithMaxConcurrentStreams(xc.cfg.Hub.MaxStreams))
 	if sErr := tun.Serve(ctx, xc.tunnelHandler); sErr != nil && ctx.Err() == nil {
 		xc.logger.Warn("xfer 隧道 Serve 退出", "name", name, "error", sErr)
 	}

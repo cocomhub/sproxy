@@ -136,8 +136,9 @@ ansible-playbook deploy/ansible/playbook.yml -i inventory
 | 入口 xfer listener | `Tunnel.Serve`（`pkg/tunnel`） | 256 流 / 连接 | `tunnel.WithMaxConcurrentStreams(n)` | 暂停 Accept（客户端排队/变慢）；`acceptCh` 满后客户端收到 stream rejected |
 | 中继叶子 | `relay.Serve`（`pkg/tunnel/relay`） | 256 流 / 节点 mux | `relay.ServeOptions.MaxConcurrentStreams` | 同上；hub 侧新开 relay 流可能 502 |
 
-> **当前没有 YAML 配置项**：装配层（`serveXferConn` / `sclient relay start` / `mesh node`）
-> 使用默认值。需要按部署调优时，在对应装配处传入上述选项（补配置项属独立改动）。
+> **可配置**：服务端 xfer 连接用 `hub.max_streams`（默认 256，0/缺省 = 256）；
+> 中继叶子用 `sclient relay start --max-streams`（默认 0 = 256）。`mesh node` 与其它
+> 装配目前仍用默认值（需要时传 `relay.ServeOptions.MaxConcurrentStreams`）。
 
 ### 6.1 与其他上限的关系
 

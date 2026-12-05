@@ -889,6 +889,7 @@ sclient mesh up --tun --vip <addr>           # tun/tap 内核 VPN（需特权）
   `--discover` 自动对等发现（full-mesh 拓扑）、`--mdns` 纯 mDNS 局域网模式。
 - 安全边界：hub 注册准入由凭据 Ring 的 SproxySig AK + HMAC proof 提供；`--dial-allow-cidr` 显式放行网段，
   默认仅公网目标；`--service` 精确放行宣告地址（防 SSRF）。
+- 容量：`relay start --max-streams N` 限制同时处理的中继流（0 = 默认 256；达上限暂停 Accept 背压）。
 - `mesh up`：虚拟子网接入。**默认形态**（无 `--tun`）= 用户态 SOCKS5 代理（复用 `socks` 命令的 mesh
   路由，零回归，无内核特权要求）；**`--tun --vip <addr>`** = tun/tap 内核 VPN（整网段透明路由，路由逻辑复用
   hub 权威 VipTable，与 `mesh connect` 同源）：先 `PlatformProbe` 探测平台/特权，通过后 `TUNDevice.Open` +
