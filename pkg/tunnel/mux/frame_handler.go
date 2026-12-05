@@ -87,7 +87,7 @@ func (m *Mux) dispatchPooledData(sid StreamID, payload []byte) {
 	}
 	buf := getPayloadBuf(len(payload))
 	copy(buf, payload)
-	s.pushPooledData(buf)
+	s.pushData(buf)
 }
 
 // handleDataFrame 处理 Data 帧：将负载推送到对应流。

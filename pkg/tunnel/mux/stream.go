@@ -57,21 +57,12 @@ const pendingEntryLimit = int(DefaultWindowSize) + 2
 const pendingCompactOff = 4096
 
 // stream 是 Stream 接口的内部实现。
-// streamChunk 是一块待消费的负载；pooled 表示来自 mux 的 payload 池（消费后必须归还）。
-// 非池化块（旧 Receive 路径/测试直接 pushData）从不为 true，避免误归还。
-type streamChunk struct {
-	b      []byte
-	pooled bool
-}
-
 type stream struct {
 	id   StreamID
 	mux  *Mux
 	rBuf []byte
 	rOff int
-	// rBufPooled 表示当前 rBuf 来自 payload 池；消费完换块/关闭时归还。
-	rBufPooled bool
-	rMu        sync.Mutex
+	rMu  sync.Mutex
 
 	// lastActivity 是最近一次「本地活动」的 UnixNano：创建（newStream）与 Read/Write 时更新。
 	// 用途：采样当前流的最久空闲时长（见 Mux.StreamStats / Metrics.LongestIdle）——acceptor
@@ -80,7 +71,7 @@ type stream struct {
 	lastActivity atomic.Int64
 
 	closeMu sync.Mutex
-	dataCh  chan streamChunk
+	dataCh  chan []byte
 	done    chan struct{}
 
 	// buffered 是「已从对端收到、应用尚未消费」的字节数，含 dataCh、溢出缓冲与 rBuf 未读余量。
@@ -98,7 +89,7 @@ type stream struct {
 	//   - 与 dataCh 一样**从不关闭**（见 closeChannels 的说明）。
 	//   - 条目数同样有界（pendingEntryLimit）：零字节帧不增字节只增条目，需单独判据。
 	pendingMu  sync.Mutex
-	pending    []streamChunk
+	pending    [][]byte
 	pendingOff int
 	// pendingEOF 表示已有一个 EOF 标记在溢出缓冲中（重复的 FrameCloseWrite 语义幂等，
 	// Read 在首个标记处即返回 io.EOF）⇒ 去重以保住条目数有界。
@@ -157,7 +148,7 @@ func newStream(id StreamID, m *Mux) *stream {
 	s := &stream{
 		id:     id,
 		mux:    m,
-		dataCh: make(chan streamChunk, 64),
+		dataCh: make(chan []byte, 64),
 		done:   make(chan struct{}),
 	}
 	s.windowSize.Store(DefaultWindowSize)
@@ -201,14 +192,11 @@ func (s *stream) takePendingWindowUpdate() int32 {
 	}
 }
 
-// pushData 把一帧数据交给流（生产中由 readLoop 调用；非池化，兼容旧路径/测试）。
-func (s *stream) pushData(payload []byte) { s.pushChunk(streamChunk{b: payload}) }
+// pushData 把一帧数据交给流（生产中由 readLoop 调用；池化/非池化由 cap 哨兵区分）。
+func (s *stream) pushData(payload []byte) { s.pushFrame(payload) }
 
-// pushPooledData 投递一块**来自 payload 池**的数据：消费完由 Read 归还（见 releaseRBufLocked）。
-func (s *stream) pushPooledData(payload []byte) { s.pushChunk(streamChunk{b: payload, pooled: true}) }
-
-// pushEOF 把 EOF 标记（对端 FrameCloseWrite）交给流；顺序与数据帧一致（见 pushChunk）。
-func (s *stream) pushEOF() { s.pushChunk(streamChunk{}) }
+// pushEOF 把 EOF 标记（对端 FrameCloseWrite）交给流；顺序与数据帧一致（见 pushFrame）。
+func (s *stream) pushEOF() { s.pushFrame(nil) }
 
 // pushFrame 投递一帧（payload==nil 表示 EOF 标记）。**绝不阻塞调用方**。
 //
@@ -225,8 +213,7 @@ func (s *stream) pushEOF() { s.pushChunk(streamChunk{}) }
 //   - dataCh 满 ⇒ 落**溢出缓冲**（FIFO、有界，见 pendingOverflowLimit），不再等待读者；
 //   - 流已终止（done 关闭）⇒ 帧一律丢弃（与改造前 select 可能选中 done 分支的效果一致）；
 //   - 对端超出窗口（buffered 越过上界）⇒ 丢弃该帧并 **Abort 该流**（fail-closed）。
-func (s *stream) pushChunk(c streamChunk) {
-	payload := c.b
+func (s *stream) pushFrame(payload []byte) {
 	select {
 	case <-s.done:
 		return
@@ -243,7 +230,7 @@ func (s *stream) pushChunk(c streamChunk) {
 	// 溢出模式：pending 尚有未消费项 ⇒ 必须继续追加（保住 FIFO，见 pending 字段的说明）。
 	s.pendingMu.Lock()
 	if s.pendingOff < len(s.pending) {
-		ok := s.appendPendingLocked(c)
+		ok := s.appendPendingLocked(payload)
 		s.pendingMu.Unlock()
 		if !ok {
 			s.abortWindowViolation()
@@ -260,7 +247,7 @@ func (s *stream) pushChunk(c streamChunk) {
 		start = s.mux.metrics.ReadLoopPush.enter()
 	}
 	select {
-	case s.dataCh <- c:
+	case s.dataCh <- payload:
 		if payload != nil {
 			s.buffered.Add(int64(len(payload)))
 			s.trackBufferedMax()
@@ -269,7 +256,7 @@ func (s *stream) pushChunk(c streamChunk) {
 	default:
 		// dataCh 满：落溢出缓冲——**不再阻塞 readLoop**。
 		s.pendingMu.Lock()
-		ok := s.appendPendingLocked(c)
+		ok := s.appendPendingLocked(payload)
 		s.pendingMu.Unlock()
 		if !ok {
 			s.abortWindowViolation()
@@ -285,8 +272,8 @@ func (s *stream) pushChunk(c streamChunk) {
 
 // appendPendingLocked 追加一帧到溢出缓冲（须持 pendingMu）。payload==nil 是 EOF 标记（不计字节）。
 // 返回 false 表示**条目数越界**（对端在用零字节帧涌填充缓冲）⇒ 调用方按违约处理。
-func (s *stream) appendPendingLocked(c streamChunk) bool {
-	if c.b == nil {
+func (s *stream) appendPendingLocked(payload []byte) bool {
+	if payload == nil {
 		if s.pendingEOF { // 重复的 EOF 标记语义幂等（去重，保住条目数有界）
 			return true
 		}
@@ -294,11 +281,11 @@ func (s *stream) appendPendingLocked(c streamChunk) bool {
 	} else if len(s.pending)-s.pendingOff >= pendingEntryLimit {
 		return false
 	}
-	s.pending = append(s.pending, c)
-	if c.b == nil {
+	s.pending = append(s.pending, payload)
+	if payload == nil {
 		return true
 	}
-	s.buffered.Add(int64(len(c.b)))
+	s.buffered.Add(int64(len(payload)))
 	s.trackBufferedMax()
 	s.mux.metrics.StreamOverflowSpills.Add(1)
 	return true
@@ -340,14 +327,14 @@ const (
 //
 // 顺序不变式：溢出模式下新帧只进 pending（见 pushFrame），故 dataCh 中的帧在顺序上总是早于
 // pending 中的帧 ⇒ 「先取 dataCh」即得 FIFO。
-func (s *stream) tryPull() (streamChunk, pullResult) {
+func (s *stream) tryPull() ([]byte, pullResult) {
 	select {
 	case data, ok := <-s.dataCh:
 		if !ok { // dataCh 从不关闭（见 closeChannels），仅防御
-			return streamChunk{}, pullNone
+			return nil, pullNone
 		}
-		if data.b == nil {
-			return data, pullEOF
+		if data == nil {
+			return nil, pullEOF
 		}
 		return data, pullData
 	default:
@@ -356,12 +343,12 @@ func (s *stream) tryPull() (streamChunk, pullResult) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if s.pendingOff >= len(s.pending) {
-		return streamChunk{}, pullNone
+		return nil, pullNone
 	}
 	data := s.pending[s.pendingOff]
-	s.pending[s.pendingOff] = streamChunk{} // 释放引用：避免已消费帧被底层数组长期持有
+	s.pending[s.pendingOff] = nil // 释放引用：避免已消费帧被底层数组长期持有
 	s.pendingOff++
-	if data.b == nil {
+	if data == nil {
 		s.pendingEOF = false // 标记已被取走，后续（异常的）重复标记可再入队一次
 	}
 	if s.pendingOff == len(s.pending) { // 排空即整体释放（下次溢出重新分配）
@@ -375,12 +362,12 @@ func (s *stream) tryPull() (streamChunk, pullResult) {
 		// 为何可在此处做：本函数持 pendingMu，与「判空」「追加」互斥 ⇒ 压缩期间不会有生产者
 		// 观察到中间态；FIFO 语义不变（只改变同一序列的存储位置，pendingOff 同步归零），
 		// pendingEOF（独立 bool）不受影响。已消费条目在下面逐条置 nil，故旧数组不持有负载引用。
-		rest := make([]streamChunk, len(s.pending)-s.pendingOff)
+		rest := make([][]byte, len(s.pending)-s.pendingOff)
 		copy(rest, s.pending[s.pendingOff:])
 		s.pending, s.pendingOff = rest, 0
 	}
-	if data.b == nil {
-		return data, pullEOF
+	if data == nil {
+		return nil, pullEOF
 	}
 	return data, pullData
 }
@@ -401,10 +388,10 @@ func (s *stream) rejectedOrClosedErr() error {
 // 注意：流关闭/丢弃时**不**强制归还——未消费的池化块随流被 GC，最多是池命中率下降，
 // 绝不会出现「归还后仍被读」的数据损坏（归还只发生在确认消费完之后）。
 func (s *stream) releaseRBufLocked() {
-	if s.rBufPooled && s.rBuf != nil {
+	if s.rBuf != nil {
 		putPayloadBuf(s.rBuf)
 	}
-	s.rBuf, s.rBufPooled = nil, false
+	s.rBuf = nil
 }
 
 func (s *stream) Read(p []byte) (n int, err error) {
@@ -437,9 +424,9 @@ func (s *stream) Read(p []byte) (n int, err error) {
 		if kind == pullEOF {
 			return 0, io.EOF
 		}
-		s.rBuf, s.rBufPooled = data.b, data.pooled
+		s.rBuf = data
 		s.rOff = 0
-		s.mux.sendWindowUpdateUnsafe(s, int32(len(data.b)))
+		s.mux.sendWindowUpdateUnsafe(s, int32(len(data)))
 	}
 
 	n = copy(p, s.rBuf[s.rOff:])
@@ -456,20 +443,20 @@ func (s *stream) Read(p []byte) (n int, err error) {
 // 随机选取），必须优先非阻塞清空两条队列，仅当确无数据才报关闭——否则已投递的
 // 数据帧有 ~50% 概率被丢弃（I27 拨号结果帧读取在叶子"接受后立即关"场景的可靠性
 // 依赖此行为）。
-func (s *stream) waitForData() (streamChunk, pullResult, error) {
+func (s *stream) waitForData() ([]byte, pullResult, error) {
 	select {
 	case d, ok := <-s.dataCh:
 		if !ok {
-			return streamChunk{}, pullNone, s.rejectedOrClosedErr()
+			return nil, pullNone, s.rejectedOrClosedErr()
 		}
-		if d.b == nil {
-			return d, pullEOF, nil
+		if d == nil {
+			return nil, pullEOF, nil
 		}
 		return d, pullData, nil
 	case <-s.done:
 		data, kind := s.tryPull()
 		if kind == pullNone {
-			return streamChunk{}, pullNone, s.rejectedOrClosedErr()
+			return nil, pullNone, s.rejectedOrClosedErr()
 		}
 		return data, kind, nil
 	}
