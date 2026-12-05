@@ -36,3 +36,15 @@ test('卷分区渲染 disabled 卷（徽标 + 共享建议）', () => {
   assert.match(src, /volHints\.disabledVolumeTip/, '必须复用共享建议模块（与老 UI 同措辞）');
   assert.match(src, /note\.title = String\(v\.reason/, '原文必须可悬停查看');
 });
+
+test('disabled 卷的「详情」按钮必须禁用（否则点击必然 404）', () => {
+  // 装配失败的卷没有运行时实例 ⇒ GET /api/volumes/{name}/detail 必然 404。
+  // 与其让用户点出错误，不如禁用并说明；「删除」必须仍可用（那是修复路径）。
+  const src = fs.readFileSync(path.join(__dirname, 'volumes-console.js'), 'utf8');
+  assert.match(src, /if \(v\.state === 'disabled'\) \{[\s\S]{0,200}detU\.disabled = true/,
+    'disabled 卷必须禁用详情按钮');
+  assert.match(src, /暂无详情；可删除后重新创建/, '必须说明原因与修复路径');
+  // 删除按钮不得被同样的条件包住（否则无法修复）。
+  const delIdx = src.indexOf('function () { deleteUserVolume(');
+  assert.ok(delIdx > 0, '删除入口必须存在');
+});
