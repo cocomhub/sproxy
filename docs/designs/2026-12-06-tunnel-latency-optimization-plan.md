@@ -16,6 +16,7 @@
 | 1 KiB 请求（conc=8） | 3.1–3.2 MB/s（≈3200 req/s） | — |
 | 1 KiB 请求（conc=32） | 2.7–2.9 MB/s（不再增长） | — |
 | 64 KiB 请求 | —（body 主导） | ~575 KB/op，~330 allocs |
+| 1 MiB 请求 | 25.4–32.9 ms（31.9–41.2 MB/s） | ~6.6 MB/op，~2.6k allocs |
 | 裸 mux 流 Open+Close | **48–52 µs** | 4.87 KB，24 allocs |
 
 ### 已落地的第一项（P0）：meta 帧合并
@@ -51,10 +52,14 @@
 - `Do` 的请求 `CloseWrite` 与 body 末帧合并；
 - 判据：`FramesSent/op` 下降，空请求 bench ≥15% 改善；大 body 吞吐 ±3%。
 
-### P2 服务端请求体解密去 pipe（中风险）
-- 用 lazy `decryptReader`（`Read` 时解密一块）替代 `io.Pipe` + goroutine；
-- 保留 `drainUnreadRequestBody` 语义（handler 不读 body 时快照排空）；
-- 判据：1 KiB/1 MiB 请求吞吐不回退；早拒绝/断连/race 用例全绿。
+### P2 服务端请求体解密去 pipe（**已评估，不采用**）
+- 原型：lazy `decryptReader`（`Read` 时解密一块，池化明文块）替代 `io.Pipe` + goroutine；
+- 结果（真实 TCP，同机 A/B）：
+  - 小 body（空/1 KiB）：延迟在噪声内，B/op 仅小幅下降（~7%），无收益；
+  - **1 MiB 请求：31.9–41.2 MB/s → 26.5–31.3 MB/s（−20–25%）**——解密与 handler
+    读取失去重叠，大 body 吞吐明显回退；
+- 结论：**回退**，保留 pipe（解密 goroutine 与读取重叠）。P3（响应体加密）同理，
+  只能做「按 body 大小自适应」，不能对大 body 去掉流水线。
 
 ### P3 响应体加密去 pipe / 自适应（中高风险）
 - 小 body（< 64 KiB）同步加密；大 body 保留 pipe 流水线（避免 #1714 的吞吐回退）；

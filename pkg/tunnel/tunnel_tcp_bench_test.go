@@ -23,7 +23,7 @@ import (
 // 作为生产形态（网络 + 加密 + mux）的分配/CPU 基线；与 xfertest.Pipe 版本对照可区分
 // 「测试替身成本」与「真实成本」。
 func BenchmarkTunnelTCPRequest(b *testing.B) {
-	for _, size := range []int{1 << 10, 64 << 10} {
+	for _, size := range []int{1 << 10, 64 << 10, 1 << 20} {
 		b.Run(fmt.Sprintf("body_%d", size), func(b *testing.B) {
 			benchTunnelTCPRequest(b, size, 1)
 		})
