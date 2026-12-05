@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/trash"
+
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
@@ -53,8 +55,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 
 	// 回收站（roadmap P2）：列表/恢复/清空（隧道内层裸注册同版本管理）。
 	// 回收站 API：单一声明点见 routes_trash.go（3 条 × 2 个 mux → 一份表）。
-	router.Register(srvMux, localMux, trashRoutePrefix, trashRoutes(),
-		hz,
+	h.ensureTrashService()
+	router.Register(srvMux, localMux, trash.RoutePrefix, h.trashSvc.Routes(),
+		func(fn http.HandlerFunc) http.HandlerFunc { return fn },
 		h.routeWrapper)
 	// 卷 API（隧道内层裸注册：隧道加密即认证，与版本/share 同模式）
 	// 卷备份/导出（roadmap 11.3-②）：导出 = 只读（fileRouteRead / 只读子组）；

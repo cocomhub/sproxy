@@ -57,6 +57,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/ops":           true,
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord":  true,
 	"github.com/cocomhub/sproxy/pkg/server/meshview":      true,
+	"github.com/cocomhub/sproxy/pkg/server/trash":         true,
 	"github.com/cocomhub/sproxy/pkg/sync/httptransport":   true,
 	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil": true,
 	// S14：跨 hub 中继转发（向联邦对端逐条拨号 + 防环）。装配面（HTTP 解析/故障转移）
@@ -234,6 +235,7 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord": 2,
 	// mesh 只读视图（status/acl）：与 pkg/tunnel/mesh（隧道多路复用）**包名区分**。
 	"github.com/cocomhub/sproxy/pkg/server/meshview": 2,
+	"github.com/cocomhub/sproxy/pkg/server/trash":    2,
 	// 阈值告警引擎（server 作用域）：依赖 config/notify/ai ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/alerts": 2,
 	// 归档打包纯助手（server 作用域）：依赖 rootfs/storage ⇒ G2。
