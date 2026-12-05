@@ -5,6 +5,25 @@
 'use strict';
 
 (function () {
+  /** partialHintText 生成「结果不完整」提示文案（纯函数，便于单测；卷名去空、去重、保序）。 */
+  function partialHintText(vols) {
+    var seen = {};
+    var names = [];
+    (vols || []).forEach(function (v) {
+      var n = String(v == null ? '' : v).trim();
+      if (!n || seen[n]) { return; }
+      seen[n] = true;
+      names.push(n);
+    });
+    if (!names.length) { return '部分卷读取失败，结果可能不完整（可稍后点「刷新」重试）'; }
+    return '部分卷读取失败，结果可能不完整：' + names.join('、') + '（可稍后点「刷新」重试）';
+  }
+
+  // 纯函数导出（node --test）：放在 document 守卫之前，无 DOM 环境也能测。
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { partialHintText: partialHintText };
+  }
+
   if (typeof document === 'undefined') { return; }
 
   var auth = window.v2auth;
@@ -75,6 +94,16 @@
     if (text) { text.textContent = message; } else { box.textContent = message; }
     if (btn) { btn.hidden = !retry; }
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
+  }
+
+  /**
+   * showPartial 提示「本次列表不完整」：某卷列举失败被跳过（服务端 `partial` + `failed_volumes`）。
+   *
+   * 为什么不静默：失败隔离（一个坏卷不藏起其它卷内容）是对的，但**必须**告诉用户
+   * 「这张卷没读到」——否则用户会以为那卷没有这些文件（与「读不到」= 「没有」是同一类缺陷）。
+   */
+  function showPartial(vols) {
+    setState('error', partialHintText(vols), true, 'partial=true');
   }
 
   function renderCrumbs(subdir) {
@@ -318,6 +347,9 @@
         if (append) { appendRows(subdir, page); } else { renderRows(subdir, state.files); }
         syncSelection();
         renderLoadMore();
+        // 读面契约：聚合视图下某卷列举失败 ⇒ 服务端标 `partial` + 失败卷名。
+        // 不提示的话，「读不到」与「本来没有」在界面上完全一样（历史缺陷）。
+        if (payload && payload.partial) { showPartial(payload.failed_volumes || []); }
         if (!state.files.length) {
           setState('empty', state.query ? ('没有匹配「' + state.query + '」的文件。') : '此目录为空，可上传文件或新建目录。');
         }

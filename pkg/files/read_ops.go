@@ -55,6 +55,14 @@ type ListResult struct {
 	Total  int
 	Offset int
 	Limit  int
+	// Partial 表示「本次结果不完整」：聚合视图下**至少一个卷列举失败**（已记 Warn 后跳过）。
+	//
+	// 为什么必须有（2026-12-04 读面契约）：聚合视图的失败隔离此前只写日志 —— 用户看到的是
+	// 一个更短的列表，与「真的只有这些文件」完全无法区分（把「读不到」显示成「没有」）。
+	// 显式单卷（`?volume=`）仍走 502，不走本标记（单卷失败必须整体失败，见 mergeVolumeViewError）。
+	Partial bool
+	// FailedVolumes 是列举失败、被跳过的卷名（供 UI 明示「哪张卷没读到」）。
+	FailedVolumes []string
 }
 
 // SearchQuery 是搜索的领域入参（搜索无常规分页：Offset/Limit 回填为结果总数）。
@@ -215,7 +223,7 @@ func (s *Service) volumeViewTargets(owner, volFilter string) []volume.Volume {
 // 文件不对外可见。handled=false 表示「本层不提供该能力」⇒ 调用方回落索引路径。
 func (s *Service) listViaVolumeViews(ctx context.Context, q ListQuery, owner, subdir, volFilter string,
 	lister VolumeViewLister) (ListResult, bool, error) {
-	allFiles, ok, lerr := s.collectVolumeViewEntries(ctx, lister, s.volumeViewTargets(owner, volFilter),
+	allFiles, failed, ok, lerr := s.collectVolumeViewEntries(ctx, lister, s.volumeViewTargets(owner, volFilter),
 		owner, subdir, volFilter != "")
 	if !ok {
 		return ListResult{}, false, nil
@@ -239,6 +247,7 @@ func (s *Service) listViaVolumeViews(ctx context.Context, q ListQuery, owner, su
 	return ListResult{
 		Files: paginateEntries(allFiles, q.Offset, q.Limit), Total: len(allFiles),
 		Offset: q.Offset, Limit: q.Limit,
+		Partial: len(failed) > 0, FailedVolumes: failed,
 	}, true, nil
 }
 
@@ -258,7 +267,7 @@ const listVolumeConcurrency = 4
 // 「后端不可达」看成「目录是空的」）；聚合视图（多卷）保持失败隔离——一个坏卷不该
 // 藏起其它卷的内容。
 func (s *Service) collectVolumeViewEntries(ctx context.Context, lister VolumeViewLister,
-	vols []volume.Volume, owner, subdir string, explicit bool) ([]FileInfo, bool, error) {
+	vols []volume.Volume, owner, subdir string, explicit bool) ([]FileInfo, []string, bool, error) {
 	type volResult struct {
 		entries   []ExternalEntry
 		supported bool
@@ -284,20 +293,23 @@ func (s *Service) collectVolumeViewEntries(ctx context.Context, lister VolumeVie
 	// 按 vols 顺序串行归并（确定性：去重先到先得、输出顺序与串行实现一致）。
 	seenDirs := make(map[string]bool)
 	var out []FileInfo
+	var failed []string
 	for i := range vols {
 		r := results[i]
 		if !r.supported {
-			return nil, false, nil
+			return nil, nil, false, nil
 		}
 		if r.err != nil {
 			if err := s.mergeVolumeViewError(vols[i].Name, subdir, r.err, explicit); err != nil {
-				return nil, true, err
+				return nil, nil, true, err
 			}
+			// 聚合视图：该卷被跳过 ⇒ 结果不完整（调用方据此置 Partial）。
+			failed = append(failed, vols[i].Name)
 			continue
 		}
 		out = append(out, s.fileInfosFromViewEntries(ctx, owner, r.entries, vols[i].Name, subdir, seenDirs)...)
 	}
-	return out, true, nil
+	return out, failed, true, nil
 }
 
 // mergeVolumeViewError 决定「某卷列举失败」如何处置：返回 error ⇒ 整次列举失败（上抛）；
