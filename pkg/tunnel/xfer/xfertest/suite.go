@@ -31,6 +31,7 @@ func ConnSuite(t *testing.T, factory ConnFactory) {
 	t.Run("EmptyMessage", func(t *testing.T) { testEmptyMessage(t, factory) })
 	t.Run("SendAfterClose", func(t *testing.T) { testSendAfterClose(t, factory) })
 	t.Run("ReceiveOwnsBuffer", func(t *testing.T) { testReceiveOwnsBuffer(t, factory) })
+	t.Run("SendDoesNotRetain", func(t *testing.T) { testSendDoesNotRetain(t, factory) })
 }
 
 func testRoundTrip(t *testing.T, factory ConnFactory) {
@@ -306,5 +307,35 @@ func testReceiveOwnsBuffer(t *testing.T, factory ConnFactory) {
 	}
 	if !bytes.Equal(got2, second) {
 		t.Fatalf("第二条消息内容不符: got %x...", got2[:min(8, len(got2))])
+	}
+}
+
+// testSendDoesNotRetain 锁定 Send 的**所有权契约**：返回 nil 后实现不得再引用 msg。
+// mux 发送后立即把帧缓冲归还 framePool 并可能被后续帧覆写；异步传输若未拷贝，
+// 对端会收到被改写的消息（静默数据损坏）。
+func testSendDoesNotRetain(t *testing.T, factory ConnFactory) {
+	t.Helper()
+	t.Parallel()
+	client, server, cleanup := factory(t)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	original := bytes.Repeat([]byte("A"), 1024)
+	msg := append([]byte(nil), original...)
+	if err := client.Send(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	// Send 返回后按契约复用调用方缓冲（模拟 mux 归还 framePool 后被覆写）。
+	for i := range msg {
+		msg[i] = 'B'
+	}
+	got, err := server.Receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("Send 返回后仍引用调用方缓冲（异步路径未拷贝）：收到 %x...，期望全 A", got[:min(8, len(got))])
 	}
 }

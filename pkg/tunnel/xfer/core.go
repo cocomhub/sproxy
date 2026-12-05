@@ -31,6 +31,10 @@ type Conn interface {
 	// （如 WebSocket）异步缓冲，Send 返回后消息可能尚未写出到对端；需要确认
 	// 对端已收到的关键帧应断言 xfer.Flusher 并调用 Flush。具体是否缓冲由各
 	// 实现的文档说明。
+	//
+	// **所有权契约**：返回 nil 后实现**不得**再引用 msg——调用方可能立即复用/归还
+	// 池化缓冲（如 mux 的 framePool）；异步实现必须在返回前拷贝消息。xfertest 的
+	// SendDoesNotRetain 对每个传输锁定该契约。
 	Send(ctx context.Context, msg []byte) error
 
 	// Receive 阻塞接收一条消息。ctx 用于超时和取消。

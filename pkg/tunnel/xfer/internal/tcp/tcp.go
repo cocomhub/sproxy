@@ -120,16 +120,20 @@ func (c *tcpConn) Send(ctx context.Context, msg []byte) error {
 	}
 	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
 
-	// 4B 长度前缀 + payload
-	frame := make([]byte, 4+len(msg))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(msg)))
-	copy(frame[4:], msg)
-
-	// **全或无**（xfer.Conn 契约：消息边界由实现保证）：必须循环写足处理短写，
-	// 且任何写错误**一律关闭连接**——否则半个帧留在线上，后续 Send 追加新帧会让对端的
-	// 长度前缀定界**永久错位**（字节流污染；上层隧道流是分块加密的，表现为 GCM 认证失败，
-	// 且重传无法纠正）。曾经直接单次 Write 且失败不关连接，正是该缺陷。
-	if err := iostream.WriteFull(c.conn, frame); err != nil {
+	// 4B 长度前缀 + payload：分两次 WriteFull（不拼接），避免每帧一次 4+len(msg)
+	// 的分配（TCP 是中继默认传输，64 KiB 帧下 = 每帧 64 KiB 分配）。
+	// 不用 net.Buffers：它的 fallback 把短写当 io.ErrShortWrite（不重试剩余）——而本实现
+	// 会被 FromNetConn 包装 mesh 的 MuxStreamConn（窗口受限短写），必须循环写足。
+	// **全或无**（xfer.Conn 契约：消息边界由实现保证）：任何写错误**一律关闭连接**——
+	// 否则半个帧留在线上，后续 Send 追加新帧会让对端的长度前缀定界**永久错位**（字节流
+	// 污染；上层分块加密表现为 GCM 认证失败，重传无法纠正）。
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(msg)))
+	if err := iostream.WriteFull(c.conn, lenBuf[:]); err != nil {
+		_ = c.Close()
+		return fmt.Errorf("tcp send: %w", err)
+	}
+	if err := iostream.WriteFull(c.conn, msg); err != nil {
 		_ = c.Close()
 		return fmt.Errorf("tcp send: %w", err)
 	}
@@ -165,8 +169,8 @@ func (c *tcpConn) Receive(ctx context.Context) ([]byte, error) {
 	if err := c.conn.SetReadDeadline(readDeadlineFrom(ctx)); err != nil {
 		return nil, fmt.Errorf("tcp recv set deadline: %w", err)
 	}
-	lenBuf := make([]byte, 4)
-	n, err := io.ReadFull(c.conn, lenBuf)
+	var lenBuf [4]byte
+	n, err := io.ReadFull(c.conn, lenBuf[:])
 	if err != nil {
 		if n > 0 {
 			// 部分读取长度前缀：流已错位（残余字节会被后续帧解析误读），必须关闭连接。
@@ -175,7 +179,7 @@ func (c *tcpConn) Receive(ctx context.Context) ([]byte, error) {
 		_ = c.conn.SetReadDeadline(time.Time{})
 		return nil, fmt.Errorf("tcp recv length: %w", err)
 	}
-	msgLen := binary.BigEndian.Uint32(lenBuf)
+	msgLen := binary.BigEndian.Uint32(lenBuf[:])
 	if msgLen > maxMessageBytes {
 		// 超大长度前缀：帧协议破坏，必须关闭连接（否则未读的 body 字节会破坏后续帧
 		// 对齐，mux readLoop 会把它当瞬时错误重试，读入垃圾帧）。返回 ErrConnClosed
