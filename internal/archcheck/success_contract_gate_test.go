@@ -111,7 +111,7 @@ func successContractEntries(doc string) (fields []string, values []string) {
 	// 取值列的说明文字里（「重复 `complete` ⇒ `unchanged`」）⇒ 必须先排除。
 	endpointWords := map[string]bool{}
 	for _, m := range rows {
-		for _, w := range strings.Split(m[1], "/") {
+		for w := range strings.SplitSeq(m[1], "/") {
 			w = strings.TrimSpace(w)
 			if w != "" {
 				endpointWords[strings.ToLower(w)] = true
