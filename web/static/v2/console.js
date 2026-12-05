@@ -271,6 +271,31 @@
     renderNextSteps();
   }
 
+  /**
+   * showTableLoading 在表格 body 放一行「加载中…」（跨全部列）。
+   *
+   * 为什么需要（2026-12-05）：console 的表格初始 tbody 为空且空态是 hidden ⇒ 数据到达前是
+   * **纯空白**，与「确实没有数据」不可区分。加载态要显式，且与空态互斥。
+   */
+  function showTableLoading(tbodyId, cols) {
+    var tbody = el(tbodyId);
+    if (!tbody) { return; }
+    tbody.textContent = '';
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols || 5;
+    td.className = 'muted';
+    td.textContent = '加载中…';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  /** clearTableBody 清空表格 body（失败时用：不留「加载中…」的假象）。 */
+  function clearTableBody(tbodyId) {
+    var tbody = el(tbodyId);
+    if (tbody) { tbody.textContent = ''; }
+  }
+
   function renderVolumes(body, userVolumesBody) {
     var tbody = el('v2-cs-volumes');
     if (!tbody) { return; }
@@ -1099,12 +1124,18 @@
     // 卷列表 + 「装配失败的用户卷」：后者**不在** /api/volumes 里（没有运行时实例），
     // 只列前者会让运维以为「卷不存在」，而实际是配置冲突/后端构造失败（2026-12-05 生产实测：
     // vault 与 baidu 争 mydisk:s，控制台完全看不到）。两路请求并行；用户卷请求失败不影响主列表。
+    // 加载态：表格初始为空 + 空态隐藏 ⇒ 加载完成前是**纯空白**，用户会以为「没有卷」。
+    // 先放一行「加载中…」（与 `v2-cs-storage` 的文案同口径），成功/失败后再替换。
+    showTableLoading('v2-cs-volumes', 5);
     Promise.all([
       api.json('GET', '/api/volumes'),
       api.json('GET', '/api/volumes/user').catch(function () { return null; }),
     ])
       .then(function (res) { renderVolumes(res[0], res[1]); })
-      .catch(function (e) { banner('warn', errText(e, '卷加载'), errTech(e)); });
+      .catch(function (e) {
+        clearTableBody('v2-cs-volumes'); // 失败：清掉加载行（让横幅说明原因，不留半截表）
+        banner('warn', errText(e, '卷加载'), errTech(e));
+      });
 
     api.json('GET', '/api/audit?limit=8')
       .then(function (body) { renderAudit(body); })
