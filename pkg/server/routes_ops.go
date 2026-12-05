@@ -43,8 +43,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		{Method: "GET", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).configHandler},
 		{Method: "PUT", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).updateConfigHandler, Mutating: true},
 		// mesh 只读视图（owner 过滤即边界，不挂 fileRoute 角色门禁）。
-		{Method: "GET", Path: "/api/mesh/status", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).meshStatusHandler},
-		{Method: "GET", Path: "/api/mesh/acl", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).meshACLHandler},
 		// 统计 / 用量 / 备份 / checksum 台账 / URL 解析 / 事件流。
 		{Method: "GET", Path: "/api/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).statsHandler},
 		{Method: "GET", Path: "/api/usage/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).usageReportHandler},

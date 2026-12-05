@@ -10,6 +10,6 @@
 # 不含子目录），与设计文档 §1 口径一致。
 #
 # 列：指标 <TAB> 上限 <TAB> 理由/备注
-files	143	顶层非测试文件数
-lines	37012	非测试代码行数
+files	142	顶层非测试文件数
+lines	36851	非测试代码行数
 handler_methods	630	`func (h *Handlers)` 方法数

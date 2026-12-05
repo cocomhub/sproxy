@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package meshapi
 
 // mesh_status.go 提供 `GET /api/mesh/status`：跨节点（mesh）面的**只读运维视图**（W1）。
 //
@@ -19,6 +19,7 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -66,20 +67,20 @@ type MeshRuntimeInfo struct {
 
 // SetMeshRuntimeInfo 注入运行态信息提供者（装配层在 listener / 角色启动后调用）。
 // 未注入时视图只反映配置态（Addr 回落配置值、Running=false）。
-func (h *Handlers) SetMeshRuntimeInfo(fn func() MeshRuntimeInfo) {
-	h.meshRuntimeInfo = fn
+func (s *Service) SetRuntimeInfo(fn func() MeshRuntimeInfo) {
+	s.d.RuntimeInfo = fn
 }
 
 // meshStatus 汇总配置态 + 运行态。
-func (h *Handlers) meshStatus() MeshStatus {
-	cfg := h.cfgPtr.Load()
+func (s *Service) StatusView() MeshStatus {
+	cfg := s.d.Cfg()
 	st := MeshStatus{}
 	if cfg == nil {
 		return st
 	}
 	var rt MeshRuntimeInfo
-	if h.meshRuntimeInfo != nil {
-		rt = h.meshRuntimeInfo()
+	if s.d.RuntimeInfo != nil {
+		rt = s.d.RuntimeInfo()
 	}
 
 	if cfg.RemoteRead.Enabled {
@@ -121,7 +122,7 @@ func (h *Handlers) meshStatus() MeshStatus {
 // meshNodeDeclaredServices 返回 node 角色将要宣告的服务名（读面/写面 + extra_services 的名字部分）。
 //
 // 只给**名字**（不含地址）：地址已在对应面里显示，这里回答的是「宣告了哪些服务」。
-func meshNodeDeclaredServices(cfg *Config) []string {
+func meshNodeDeclaredServices(cfg *config.Config) []string {
 	out := make([]string, 0, 3)
 	if cfg.RemoteRead.Enabled {
 		out = append(out, "volread")
@@ -149,8 +150,8 @@ func indexByte(s string, b byte) int {
 }
 
 // meshStatusHandler 处理 GET /api/mesh/status。
-func (h *Handlers) meshStatusHandler(w http.ResponseWriter, _ *http.Request) {
-	sendJSONResponse(w, h.meshStatus(), http.StatusOK)
+func (s *Service) StatusHandler(w http.ResponseWriter, _ *http.Request) {
+	httpjson.Send(w, http.StatusOK, s.StatusView())
 }
 
 // 编译期：MeshFaceStatus 的 Pinned 口径与 volume 包的 scope 判定同源（防将来漂移）。
