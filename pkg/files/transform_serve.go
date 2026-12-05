@@ -6,6 +6,7 @@ package files
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,7 +42,7 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 	width := defaultThumbWidth
 	if wq := r.URL.Query().Get("width"); wq != "" {
 		if n, err := strconv.Atoi(wq); err == nil && n > 0 {
-			width = n
+			width = clampTransformWidth(n) // 用户可控 ⇒ 必须有上界（否则 ?width=100000 造巨大缓冲）
 		}
 	}
 	seeker, ok := of.File.(io.ReadSeeker)
@@ -62,6 +63,14 @@ func (s *Service) serveTransform(w http.ResponseWriter, r *http.Request, dp Down
 		return
 	}
 	out, _, ct, err := applyTransform(r.Context(), ext, of.File, of.Info.Size(), name, width, watermark)
+	if errors.Is(err, errImageTooLarge) {
+		// **像素超限 = 明确的客户端结论**（2026-12-04 审计）：此前会落到下面的「回退原文件」，
+		// 用户请求 `transform=thumb` 却收到整张原图（无声降级）。这里直接 413 + 中文原因，
+		// 让调用方知道「这张图太大，不能生成缩略图」，而不是以为变换生效了。
+		s.rt.logger().Info("transform 拒绝：图片像素超限", "file", dp.Filename, "error", err)
+		http.Error(w, fmt.Sprintf("图片像素过大，无法生成缩略图（上限 %d 万像素，宽 ≤ %d）", maxTransformPixels/10000, maxTransformWidth), http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		// 无匹配/失败：回退原文件——**走主链同口径收尾**（首错中断 + 失败指标 + Warn），
 		// 不得裸 ServeContent（会静默截断损坏内容为 200，评审 P1）。
