@@ -412,6 +412,8 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 		if t.key != nil {
 			slog.Warn("隧道请求元数据解密失败（可能密钥不匹配/版本不一致）", "error", err)
 		}
+		// 请求体未被读取：关闭流给客户端发 FrameClose，解除其 Write 阻塞。
+		_ = stream.Close()
 		return
 	}
 	// 重放保护。
@@ -419,6 +421,8 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 		if vErr := t.replayProtector.Validate(reqMeta.JTI, reqMeta.IAT); vErr != nil {
 			errResp := bytes.NewBufferString(vErr.Error())
 			t.writeEncryptedResponse(stream, http.StatusTooEarly, make(http.Header), errResp, t.requestProto(reqMeta))
+			// 请求体未读：关闭流，解除客户端先写后读造成的互等。
+			_ = stream.Close()
 			return
 		}
 	}
@@ -426,6 +430,7 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 	if reqMeta.V > TunnelProtoV2 {
 		errResp := bytes.NewBufferString("unsupported tunnel proto")
 		t.writeEncryptedResponse(stream, http.StatusBadRequest, make(http.Header), errResp, 1)
+		_ = stream.Close()
 		return
 	}
 	proto := t.requestProto(reqMeta)
@@ -446,6 +451,8 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 	// 与 dispatchLocal（handler_client.go:197）一致。
 	localReq, err := http.NewRequestWithContext(ctx, reqMeta.Method, reqMeta.URL, bodyReader)
 	if err != nil {
+		// 请求体未被读取：关闭流解除客户端 Write 阻塞。
+		_ = stream.Close()
 		return
 	}
 	for k, v := range reqMeta.Headers {
@@ -471,8 +478,27 @@ func (t *Tunnel) handleStreamStreaming(ctx context.Context, stream mux.Stream, h
 		t.writeEncryptedStream(stream, encKey, responseJSON(code, hdrs), bodyPr, proto)
 	}()
 	t.serveLocalStreaming(ctx, sr, handler, localReq, bodyPw, reqMeta.URL)
+	// handler 可能未消费请求体（早拒绝/门禁/直接返回）：有界丢弃剩余 body。
+	// 否则客户端仍在本方向写入，mux 流控窗口耗尽后永久阻塞在 Write——而客户端要先
+	// 写完 body 才会读响应，双方互等（xfer 隧道没有 net/http 的 256 KiB drain 兜底）。
+	drainUnreadRequestBody(stream, bodyReader)
 	bodyReader.Close()
 	<-done
+}
+
+// maxRequestBodyDrain 是 handler 早返回后最多丢弃的未消费请求体字节数（8 MiB）。
+// 超过上限则关闭流（无界 drain 会被巨型 body 拖住；关闭流可让客户端 Write 立即失败）。
+const maxRequestBodyDrain = 8 << 20
+
+// drainUnreadRequestBody 有界读掉 handler 未消费的请求体（丢弃）。
+func drainUnreadRequestBody(stream mux.Stream, r io.Reader) {
+	if r == nil {
+		return
+	}
+	n, err := io.CopyN(io.Discard, r, maxRequestBodyDrain)
+	if err == nil && n == maxRequestBodyDrain {
+		_ = stream.Close()
+	}
 }
 
 // responseJSON 构造流式响应元数据（与 handler_client.go dispatchLocal 同构）。
