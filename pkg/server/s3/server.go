@@ -237,6 +237,12 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 	// 映射该卷 user 桶（rclone/aws bucket 名 = 卷名，多卷共存）；否则普通 key（默认卷）。
 	// bucket 卷名经 ctx 注入（不动 URL/query → 不影响 SigV4 验签 canonicalRequest）。
 	key, r = s.s3ResolveBucket(r, key)
+	// DeleteObjects（`POST /s3/<bucket>?delete`）：aws-cli `s3 rm --recursive` / `rclone purge`
+	// 的批量删除入口——缺失时它们不是慢一点，而是整条命令失败。
+	if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+		s.s3DeleteObjects(w, r)
+		return
+	}
 	// S3 分块上传（init/part/complete/abort）与 ListObjectsV2 前置分发。
 	if s.s3DispatchMultipart(w, r, key) {
 		return
