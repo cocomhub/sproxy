@@ -40,7 +40,7 @@ var contractFieldsAPIFree = map[string]string{}
 func contractTableText(doc string) string {
 	nl := string(rune(10))
 	var b strings.Builder
-	for _, ln := range strings.Split(doc, nl) {
+	for ln := range strings.SplitSeq(doc, nl) {
 		if strings.HasPrefix(strings.TrimSpace(ln), "|") {
 			b.WriteString(ln)
 			b.WriteString(nl)
