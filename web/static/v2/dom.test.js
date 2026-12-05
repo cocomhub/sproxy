@@ -175,3 +175,74 @@ test('scrollListIntoView：老浏览器不支持 options 形式时退化无参�
   dom.scrollListIntoView(legacy);
   assert.equal(plain, 1);
 });
+
+// ── syncTableLabels / autoLabelTables（2026-12-05）：窄屏卡片列名从表头派生 ──
+function fakeTable(headers, rows) {
+  const th = (t) => ({
+    cloneNode: () => ({ textContent: t, querySelectorAll: () => [] }),
+    textContent: t
+  });
+  return {
+    querySelectorAll: (sel) => {
+      if (sel === 'thead th') { return headers.map(th); }
+      if (sel === 'tbody tr') { return rows; }
+      return [];
+    }
+  };
+}
+function fakeTd(cls) {
+  const attrs = {};
+  return {
+    cls: cls || [], attrs,
+    classList: { contains: (c) => (cls || []).indexOf(c) !== -1 },
+    hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+    setAttribute: (k, v) => { attrs[k] = v; }
+  };
+}
+function fakeRow(cells) {
+  const kids = {};
+  cells.forEach((c, i) => { kids[i] = c; });
+  return { children: Object.assign({ length: cells.length }, kids) };
+}
+
+test('syncTableLabels：按表头给每格补 data-label', () => {
+  const a = fakeTd(), b = fakeTd();
+  dom.syncTableLabels(fakeTable(['名称', '大小'], [fakeRow([a, b])]));
+  assert.equal(a.attrs['data-label'], '名称');
+  assert.equal(b.attrs['data-label'], '大小');
+});
+
+test('syncTableLabels：显式 label 不被覆盖、操作列与空表头跳过', () => {
+  const keep = fakeTd();
+  keep.attrs['data-label'] = '修改';           // files-view 用简写
+  const act = fakeTd(['actions']);
+  const blank = fakeTd();
+  dom.syncTableLabels(fakeTable(['名称', '时间', '', '大小'], [fakeRow([keep, act, blank, fakeTd()])]));
+  assert.equal(keep.attrs['data-label'], '修改', '显式值优先');
+  assert.equal(act.attrs['data-label'], undefined, '操作列跨整行，不要 label');
+  assert.equal(blank.attrs['data-label'], undefined, '空表头不写空 label');
+});
+
+test('syncTableLabels：勾选框表头被剥离（不会把「全选」当列名）', () => {
+  const th = {
+    cloneNode: () => ({
+      textContent: '',
+      querySelectorAll: () => [{ parentNode: { removeChild: () => {} } }]
+    })
+  };
+  const td = fakeTd();
+  dom.syncTableLabels({
+    querySelectorAll: (sel) => (sel === 'thead th' ? [th] : [fakeRow([td])])
+  });
+  assert.equal(td.attrs['data-label'], undefined, '空表头（勾选框列）不写');
+});
+
+// 接线守卫：实现再好，没接进启动流程也等于没有（与 focus-trap.auto 同在 wireUtils）。
+test('shell.js 的 wireUtils 必须调用 autoLabelTables（否则窄屏仍是一串裸值）', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'shell.js'), 'utf8');
+  assert.match(src, /window\.v2dom\.autoLabelTables\(\)/, '启动流程必须启用自动列名');
+  // 必须与焦点陷阱同在 wireUtils（所有脚本求值后、视图初始化前）。
+  const at = src.indexOf('function wireUtils()');
+  const call = src.indexOf('autoLabelTables()');
+  assert.ok(at > 0 && call > at, 'autoLabelTables 必须在 wireUtils 内调用');
+});

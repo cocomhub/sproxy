@@ -115,6 +115,9 @@
     // 按 `aria-modal="true"` 声明**自动**挂焦点陷阱（此前 7 个静态模态一个都没挂，
     // Tab 一按就逃到背景页面 —— WCAG 2.4.3）。
     if (window.v2focusTrap && window.v2focusTrap.auto) { window.v2focusTrap.auto(); }
+    // 窄屏（≤760px）`cards-narrow` 表变卡片、`thead` 隐藏 ⇒ 列名靠 `td[data-label]`。按**表头**
+    // 自动补，一处覆盖全部 19 张表（此前只有 3 张手写，其余手机上是一串裸值）。
+    if (window.v2dom && window.v2dom.autoLabelTables) { window.v2dom.autoLabelTables(); }
     if (!window.v2util) { return; }
     window.v2util.configure({
       toast: window.v2toast,
