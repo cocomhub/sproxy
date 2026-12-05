@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -620,6 +622,11 @@ func runSignalLoop(signalChan chan os.Signal, stopSigCh, shutdownDone chan struc
 				handleSighup(sc.cfg, sc.h)
 				continue
 			}
+			if sig == syscall.SIGQUIT {
+				// SIGQUIT 语义：**先打 goroutine 快照再关停**（此前被当普通关停，真机关停卡死时
+				// 完全拿不到栈信息，只能 kill -9）。快照写 stderr，成本可忽略。
+				dumpGoroutines(os.Stderr)
+			}
 			if isRestartSignal(sig) {
 				handleSignalRestart(sc.cancel, sc.s, sc.h, sc.logger, sc.cfg)
 				return
@@ -648,8 +655,29 @@ func handleSignalShutdown(cancel context.CancelFunc, s *http.Server, h *server.H
 	shutdownCancel()
 	// 集群：标 leaving（真正离开）。必须在 h.Close() 释放 StateStore **之前**。
 	h.MarkNodeLeaving(context.Background())
-	if err := h.Close(); err != nil {
-		slog.Warn(logHandlersCloseErr, "error", err.Error())
+	// **有界关闭**（2026-12-05 真机修复）：h.Close() 内部有多个 wg.Wait（周期任务、镜像、
+	// 分层、保留清理、索引落盘…），任一任务卡在外部 IO 就会让**进程关停挂死**——实测两次
+	// 部署均 >120s 不退出，只能 kill -9（连带索引快照失效 ⇒ 下次启动 20–40 分钟）。
+	// 现在：关闭在预算内完成则正常返回；超时则打印 goroutine 快照并强制退出（fail-fast），
+	// 让「关停卡住」变成**可见且可诊断**，而不是无界等待。
+	closed := make(chan error, 1)
+	go func() { closed <- h.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			slog.Warn(logHandlersCloseErr, "error", err.Error())
+		}
+	case <-time.After(shutdownTimeout):
+		slog.Error("优雅关闭超时：Handlers.Close 未在预算内完成，强制退出（goroutine 快照见下）",
+			"timeout", shutdownTimeout.String())
+		dumpGoroutines(os.Stderr)
+	}
+}
+
+// dumpGoroutines 把全部 goroutine 栈写到 w（诊断关停卡死用；只在超时/QUIT 路径调用）。
+func dumpGoroutines(w io.Writer) {
+	if p := pprof.Lookup("goroutine"); p != nil {
+		_ = p.WriteTo(w, 2) // 2 = 带栈帧的完整快照
 	}
 }
 

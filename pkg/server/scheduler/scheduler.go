@@ -26,7 +26,14 @@ import (
 	"time"
 )
 
-// TaskFunc 任务执行体（ctx 供未来超时/取消扩展；本期恒 Background）。
+// defaultStopTimeout 是 Stop 等待在跑任务的默认时限。
+//
+// 取值权衡：正常任务一次 tick 通常 < 数秒；设为 20s 足以让「恰好正在跑」的常规任务收尾，
+// 又不至于让关停拖过 http.Server.Shutdown(30s) 的总预算。
+const defaultStopTimeout = 20 * time.Second
+
+// TaskFunc 任务执行体。ctx 由调度器提供：**Stop 时会被取消** ⇒ 长任务应检查 ctx 并尽快退出
+// （不检查也不会让停服无限挂起：Stop 的等待是**有界**的，超时后放弃等待并告警）。
 type TaskFunc func(ctx context.Context)
 
 // Task 是注册到 Scheduler 的周期任务描述。
@@ -67,6 +74,16 @@ type Scheduler struct {
 	started bool
 	stopped bool
 
+	// taskCtx / taskCancel 是任务执行体的统一 ctx：Stop 时取消，让遵守 ctx 的长任务尽快退出。
+	//nolint:containedctx // 调度器生命周期与进程同寿；该 ctx 只用于「Stop 时取消在跑任务」
+	taskCtx    context.Context // NOSONAR: S8242 — 长驻上下文，设计保留（生命周期=进程）
+	taskCancel context.CancelFunc
+	// stopTimeout 是 Stop **等待在跑任务的时限**（默认 defaultStopTimeout）。
+	// 为什么必须有界：任务执行体是同步的（runOnce 在循环 goroutine 内），若某任务卡在
+	// 外部 IO（网盘列举 / 全卷审计，实测可达数十分钟），无界 wg.Wait 会让进程**关停挂死**
+	// ——真机两次部署均 >120s 不退出，只能 kill -9（连带索引快照失效、下次启动 20–40 分钟）。
+	stopTimeout time.Duration
+
 	// inWindow 是维护窗口判定（nil = 关闭窗口，恒执行）。SetMaintenanceWindow 设置。
 	inWindow func(time.Time) bool
 }
@@ -76,10 +93,14 @@ func NewScheduler(logger *slog.Logger) *Scheduler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
-		tasks:  make(map[string]*taskEntry),
-		logger: logger,
-		stopCh: make(chan struct{}),
+		tasks:       make(map[string]*taskEntry),
+		logger:      logger,
+		stopCh:      make(chan struct{}),
+		taskCtx:     ctx,
+		taskCancel:  cancel,
+		stopTimeout: defaultStopTimeout,
 	}
 }
 
@@ -149,9 +170,14 @@ func (s *Scheduler) Start() {
 	})
 }
 
-// Stop 停止全部任务 goroutine（关 stopCh → wg.Wait），FinalRunOnStop 任务补跑一次。
-// 幂等（closeOnce + finalOnce）：重复调用安全。
-// 无超时：任务挂死阻塞停服——与现状逐循环 wg.Wait 语义一致（设计文档明示）。
+// Stop 停止全部任务 goroutine，FinalRunOnStop 任务补跑一次。幂等。
+//
+// **有界等待**（2026-12-05 真机修复）：任务执行体在循环 goroutine 内同步运行，若卡在外部 IO
+// （网盘列举 / 全卷审计）则无界 `wg.Wait()` 会把**进程关停挂死**（实测两次部署 >120s 不退出，
+// 只能 kill -9 ⇒ 索引快照失效 ⇒ 下次启动 20–40 分钟）。现在：
+//  1. 先取消 taskCtx（遵守 ctx 的长任务尽快退出）；
+//  2. 最多等 `stopTimeout`；超时则**放弃等待并告警**（列出仍在跑的任务名）；
+//  3. 再补跑 FinalRunOnStop 任务（各自在超时预算内，失败/超时只记日志）。
 func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
@@ -159,7 +185,11 @@ func (s *Scheduler) Stop() {
 		s.mu.Unlock()
 		close(s.stopCh)
 	})
-	s.wg.Wait()
+	s.taskCancel()
+	if !s.waitLoops(s.stopTimeout) {
+		s.logger.Warn("scheduler: 停止超时，放弃等待仍在运行的任务（其工作可能被中断）",
+			"timeout", s.stopTimeout.String(), "running", s.runningTaskNames())
+	}
 	s.finalOnce.Do(func() {
 		s.mu.Lock()
 		entries := make([]*taskEntry, 0, len(s.tasks))
@@ -169,10 +199,52 @@ func (s *Scheduler) Stop() {
 		s.mu.Unlock()
 		for _, e := range entries {
 			if e.t.FinalRunOnStop {
-				s.runOnce(e)
+				s.runFinalBounded(e)
 			}
 		}
 	})
+}
+
+// waitLoops 在 timeout 内等待全部任务循环退出；返回 false 表示超时。
+func (s *Scheduler) waitLoops(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// runningTaskNames 返回仍在执行的任务名（仅超时告警用，便于定位是谁卡住）。
+func (s *Scheduler) runningTaskNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, 4)
+	for name, e := range s.tasks {
+		if e.running.Load() {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// runFinalBounded 在 stopTimeout 内补跑一次 FinalRunOnStop 任务（超时只告警）。
+func (s *Scheduler) runFinalBounded(e *taskEntry) {
+	done := make(chan struct{})
+	go func() {
+		s.runOnce(e)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(s.stopTimeout):
+		s.logger.Warn("scheduler: 退出前补跑任务超时，已放弃", "task", e.t.Name, "timeout", s.stopTimeout.String())
+	}
 }
 
 // runLoop 是每个任务的 goroutine 形状（与既有循环同构：ticker + stopCh）：
@@ -208,5 +280,5 @@ func (s *Scheduler) runOnce(e *taskEntry) {
 			s.logger.Error("scheduler task panic", "task", e.t.Name, "panic", r)
 		}
 	}()
-	e.t.Run(context.Background())
+	e.t.Run(s.taskCtx)
 }
