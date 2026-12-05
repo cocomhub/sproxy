@@ -7123,6 +7123,55 @@ func TestV2Rename_NoOpToastSaysUnchanged(t *testing.T) {
 	}
 }
 
+// TestV2Config_UnsavedEditsSurviveSectionSwitch 锁「切走再切回不得冲掉未保存的配置输入」。
+//
+// 背景（2026-12-04）：`console.js` 每次进入「配置」分区都调 `v2config.init()` ⇒ 每进一次就
+// GET /api/config 并**无条件** fill 表单。用户改了「日志文件 / 存储上限」后切到别的分区再切回，
+// 输入被服务端旧值静默覆盖（与 meta 编辑框同一类竞态）。
+// 修法：dirty 判据（`configPrefillAllowed`）——有未保存改动时自动刷新让路，「重新载入」才强制。
+func TestV2Config_UnsavedEditsSurviveSectionSwitch(t *testing.T) {
+	// sproxy:serial: Playwright 单浏览器上下文 + 真实服务端
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+
+	if _, err := page.Goto(baseURL + "/ui/v2/#/console"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := consoleSectionClick(page, "config"); err != nil {
+		t.Fatalf("切到配置分区: %v", err)
+	}
+	if err := waitLoc(page, "#v2-cfg-log-file", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("配置分区未渲染: %v", err)
+	}
+	const typed = "/tmp/e2e-unsaved-edits.log"
+	if err := page.Locator("#v2-cfg-log-file").Fill(typed); err != nil {
+		t.Fatalf("填写日志路径: %v", err)
+	}
+	// 切走再切回（会再次触发 init() → GET /api/config → 曾经无条件 fill）。
+	if err := consoleSectionClick(page, "overview"); err != nil {
+		t.Fatalf("切到概览: %v", err)
+	}
+	if err := consoleSectionClick(page, "config"); err != nil {
+		t.Fatalf("切回配置: %v", err)
+	}
+	// 等服务端值回来（提示条出现即说明发生了「有改动、跳过刷新」分支）。
+	if _, err := page.WaitForFunction(`() => {
+		const st = document.getElementById('v2-cfg-state');
+		return !!st && !st.hidden && (st.textContent || '').indexOf('未保存') !== -1;
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("切回后应提示「有未保存改动、已跳过刷新」: %v", err)
+	}
+	got, err := page.Locator("#v2-cfg-log-file").InputValue()
+	if err != nil {
+		t.Fatalf("读取输入框: %v", err)
+	}
+	if got != typed {
+		t.Fatalf("未保存的输入被服务端值覆盖：got %q want %q", got, typed)
+	}
+}
+
 // TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth 锁控制台分区栏的三个承诺。
 //
 // 背景（2026-12-03 交互审计，用户要求）：
