@@ -35,3 +35,17 @@ test('调用点：列表响应带 partial 时必须提示（不得静默）', ()
   assert.ok(src.indexOf('payload.partial') !== -1, 'load() 必须判断 payload.partial');
   assert.ok(src.indexOf('showPartial(') !== -1, 'load() 必须调用 showPartial(...)');
 });
+
+test('truncatedHintText：截断必须说清「没读完」（与 partial 区分）', () => {
+  const t = m.truncatedHintText();
+  assert.ok(t.indexOf('截断') !== -1, '文案必须点明截断: ' + t);
+  assert.ok(t.indexOf('缩小关键词') !== -1, '文案必须给可执行建议: ' + t);
+});
+
+test('调用点：列表响应带 truncated 时必须提示', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, 'files-view.js'), 'utf8');
+  assert.ok(src.indexOf('payload.truncated') !== -1, 'load() 必须判断 payload.truncated');
+  assert.ok(src.indexOf('truncatedHintText()') !== -1, 'load() 必须调用 truncatedHintText()');
+});

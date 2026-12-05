@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -275,5 +276,43 @@ func TestSearch_ExternalVolumesRunInParallel(t *testing.T) {
 	}
 	if got["hit-a.txt"] != "ext-a" || got["hit-b.txt"] != "ext-b" {
 		t.Fatalf("两卷命中应各自带卷名，got=%v", got)
+	}
+}
+
+// TestSearch_TruncatedFlagWhenBudgetExhausted 外部卷遍历达到条目预算时必须标 `truncated`。
+//
+// 背景（2026-12-04 读面契约）：预算截断此前只写 Warn 日志 ⇒ 用户看到「就这些结果」，
+// 与「真的只有这些命中」无法区分（读面：没读完的不得显示成读完）。
+func TestSearch_TruncatedFlagWhenBudgetExhausted(t *testing.T) {
+	t.Parallel()
+	env, _, ext := searchEnv(t)
+	// 造出超过预算的条目：单目录放 searchExternalMaxEntries+1 个同名匹配文件。
+	// 直接构造大切片即可（假后端零成本）。
+	entries := make([]ExternalEntry, 0, searchExternalMaxEntries+8)
+	for i := 0; i <= searchExternalMaxEntries+4; i++ {
+		entries = append(entries, ExternalEntry{Name: "hit-" + strconv.Itoa(i) + ".bin"})
+	}
+	ext.tree[""] = entries
+
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "hit-"})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("达到预算上限时必须标 truncated（否则「没读完」= 「只有这些」）；命中 %d 条", len(res.Files))
+	}
+}
+
+// TestSearch_NotTruncatedWithinBudget 未触达预算时不得误报 truncated。
+func TestSearch_NotTruncatedWithinBudget(t *testing.T) {
+	t.Parallel()
+	env, _, ext := searchEnv(t)
+	ext.tree[""] = []ExternalEntry{{Name: "one.bin"}, {Name: "two.bin"}}
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: ".bin"})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if res.Truncated {
+		t.Fatalf("未达预算不应标 truncated: %+v", res)
 	}
 }

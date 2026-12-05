@@ -59,16 +59,18 @@ func (b *searchBudget) take() bool {
 // 子串匹配（不区分大小写）返回聚合结果；目录条目只记一次（Volume 空）。
 //
 // `seenDirs` 由调用方预填**本地卷**的目录命中项 ⇒ 跨本地/外部卷的目录去重与 List 语义一致。
+// 返回 (hits, truncated)：truncated=true 表示**遍历预算/超时**导致结果被截断（调用方必须
+// 把它透出给客户端——否则用户以为「就这些结果」）。
 func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLister,
 	owner, volFilter, qLower string, seenDirs map[string]bool,
-) []FileInfo {
+) ([]FileInfo, bool) {
 	vs := s.rt.volSet()
 	if vs == nil || lister == nil {
-		return nil
+		return nil, false
 	}
 	candidates := s.externalVolumeCandidates(vs, owner, volFilter)
 	if len(candidates) == 0 {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, searchExternalTimeout)
 	defer cancel()
@@ -78,7 +80,7 @@ func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLi
 		s.rt.logger().Warn("外部卷搜索达到上限，结果被截断",
 			"owner", normalizeOwner(owner), "entries", hits.used, "max_entries", searchExternalMaxEntries)
 	}
-	return hits.files
+	return hits.files, hits.truncated
 }
 
 // externalVolumeCandidates 返回本次搜索要遍历的**外部卷**（ACL 视图 ∩ 可选 ?volume= 过滤，

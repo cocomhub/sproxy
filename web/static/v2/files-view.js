@@ -21,7 +21,7 @@
 
   // 纯函数导出（node --test）：放在 document 守卫之前，无 DOM 环境也能测。
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { partialHintText: partialHintText };
+    module.exports = { partialHintText: partialHintText, truncatedHintText: truncatedHintText };
   }
 
   if (typeof document === 'undefined') { return; }
@@ -102,6 +102,11 @@
    * 为什么不静默：失败隔离（一个坏卷不藏起其它卷内容）是对的，但**必须**告诉用户
    * 「这张卷没读到」——否则用户会以为那卷没有这些文件（与「读不到」= 「没有」是同一类缺陷）。
    */
+  /** truncatedHintText：搜索结果被预算截断时的提示（与 partial 区分：读得到但没读完）。 */
+  function truncatedHintText() {
+    return '搜索结果达到上限已截断，可缩小关键词或指定卷后重试';
+  }
+
   function showPartial(vols) {
     setState('error', partialHintText(vols), true, 'partial=true');
   }
@@ -349,7 +354,12 @@
         renderLoadMore();
         // 读面契约：聚合视图下某卷列举失败 ⇒ 服务端标 `partial` + 失败卷名。
         // 不提示的话，「读不到」与「本来没有」在界面上完全一样（历史缺陷）。
-        if (payload && payload.partial) { showPartial(payload.failed_volumes || []); }
+        if (payload && payload.partial) {
+          showPartial(payload.failed_volumes || []);
+        } else if (payload && payload.truncated) {
+          // 读面：**读得到但没读完**也要说（否则用户以为这就是全部命中）。
+          setState('error', truncatedHintText(), true, 'truncated=true');
+        }
         if (!state.files.length) {
           setState('empty', state.query ? ('没有匹配「' + state.query + '」的文件。') : '此目录为空，可上传文件或新建目录。');
         }
