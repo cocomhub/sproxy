@@ -150,7 +150,6 @@ const (
 	errMsgSrcNotExist      = "源文件不存在"
 	errMsgDestExists       = "目标路径已存在"
 	errMsgFileChecksum     = "文件校验失败"
-	errMsgOpenFile         = "打开文件失败"
 	// errMsgChecksumMismatch 是上传 SHA-256 比对不一致响应文案（本地/外部卷共用，
 	// Sonar S1192 收敛：此前散落 "文件 SHA-256 校验失败" 3 处）。
 	errMsgChecksumMismatch = "文件 SHA-256 校验失败"

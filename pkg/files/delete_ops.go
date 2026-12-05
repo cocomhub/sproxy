@@ -207,7 +207,7 @@ func (s *Service) renameToDeleteQuarantine(ctx context.Context, root *storage.Ro
 				return "", true, res, missErr
 			}
 			s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultError, "文件不存在")
-			return "", true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: "文件不存在"}
+			return "", true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
 		s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultError, errMsgDeleteFile)
 		logger.ErrorContext(ctx, errMsgDeleteFile, "file_name", remotePath, "error", err.Error())
@@ -279,7 +279,7 @@ func (s *Service) deleteExternalVolume(ctx context.Context, owner, rel, remotePa
 		res, err := s.idempotentMissingDelete(ctx, input.RemotePath)
 		return true, res, err
 	}
-	return true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: "文件不存在"}
+	return true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 }
 
 // deleteExternalObject 在外部卷 volName 上硬删 owner 的 remotePath（经装配层接缝），**成功删除
@@ -375,14 +375,14 @@ func (s *Service) locateDeleteTarget(ctx context.Context, owner, rel string, inp
 			res, err := s.idempotentMissingDelete(ctx, input.RemotePath)
 			return "", nil, true, res, err
 		}
-		return "", nil, true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: "文件不存在"}
+		return "", nil, true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	if !s.defaultVolumeAllows(owner) {
 		if input.AllowMissing {
 			res, err := s.idempotentMissingDelete(ctx, input.RemotePath)
 			return "", nil, true, res, err
 		}
-		return "", nil, true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: "文件不存在"}
+		return "", nil, true, DeleteFileResult{}, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	tnt := s.rt.tenantOf(owner)
 	if tnt == nil || tnt.Root() == nil {
@@ -410,9 +410,9 @@ func (s *Service) verifyDeleteQuarantine(ctx context.Context, root *storage.Root
 	qf, qErr := root.OpenDecrypted(quarRel)
 	if qErr != nil {
 		s.restoreQuarantine(ctx, root, quarRel, rel, remotePath) // 尽力恢复：quarantine 已在手，rel 必可回写
-		s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultError, errMsgOpenFile)
-		s.rt.logger().ErrorContext(ctx, errMsgOpenFile, "file_name", remotePath, "error", qErr.Error())
-		return nil, "", &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFile}
+		s.rt.recordFileAudit(ctx, "delete", remotePath, auditResultError, errMsgOpenFileFailed)
+		s.rt.logger().ErrorContext(ctx, errMsgOpenFileFailed, "file_name", remotePath, "error", qErr.Error())
+		return nil, "", &HTTPError{Status: http.StatusInternalServerError, Message: errMsgOpenFileFailed}
 	}
 	stater, ok := qf.(interface{ Stat() (os.FileInfo, error) })
 	if !ok {

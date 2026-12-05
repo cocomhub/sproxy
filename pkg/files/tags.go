@@ -39,11 +39,10 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/metastore"
 )
 
-// errMsgTagsInvalid / errMsgTagsTooMany / errMsgTagsFileNotFound 是标签族的失败响应文案。
+// errMsgTagsInvalid / errMsgTagsTooMany / errMsgFileNotFound 是标签族的失败响应文案。
 const (
-	errMsgTagsInvalid      = "标签非法：仅允许字母/数字/下划线/中划线/Unicode 字母，长度 1-32"
-	errMsgTagsTooMany      = "标签数量超限：每个文件最多 20 个标签"
-	errMsgTagsFileNotFound = "文件不存在"
+	errMsgTagsInvalid = "标签非法：仅允许字母/数字/下划线/中划线/Unicode 字母，长度 1-32"
+	errMsgTagsTooMany = "标签数量超限：每个文件最多 20 个标签"
 )
 
 // maxTagsPerFile 是每个文件的最大标签数（设计文档：≤20）。
@@ -459,7 +458,7 @@ func (s *Service) TagFiles(owner string, rels, tags []string) error {
 // （`syncpkg.IsNotExist`），不新增私有哨兵。
 func tagSaveHTTPError(err error) *HTTPError {
 	if syncpkg.IsNotExist(err) {
-		return &HTTPError{Status: http.StatusNotFound, Message: errMsgTagsFileNotFound}
+		return &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
 }
@@ -483,7 +482,7 @@ func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []stri
 			return nil, &HTTPError{Status: http.StatusBadRequest, Message: errMsgInvalidPath}
 		}
 		if !s.fileExistsForTag(owner, userRel) {
-			return nil, &HTTPError{Status: http.StatusNotFound, Message: errMsgTagsFileNotFound}
+			return nil, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
 		keys = append(keys, relKey)
 	}
