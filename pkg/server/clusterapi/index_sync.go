@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package clusterapi
 
 // cluster_index_sync.go 是集群索引一致性装配层（roadmap 11.11 方案 A-④）：
 //   - IndexSyncLoop：订阅 StateStore.Watch("index/") → Load → ReloadIndex（rev 幂等）；
@@ -22,15 +22,15 @@ import (
 	"github.com/cocomhub/sproxy/pkg/state"
 )
 
-// indexSyncAdapter 把 Watcher 适配 files.IndexSync（主节点 Publish/Load）。
-type indexSyncAdapter struct {
+// IndexSyncAdapter 把 Watcher 适配 files.IndexSync（主节点 Publish/Load）。
+type IndexSyncAdapter struct {
 	st     state.StateStore
 	logger *slog.Logger
 	prefix string
 }
 
 // Publish 序列化信封 → StateStore.Put(index/<owner>, envelope)。
-func (a *indexSyncAdapter) Publish(ctx context.Context, owner string, entries map[string]*files.IndexSnapshotEntry) error {
+func (a *IndexSyncAdapter) Publish(ctx context.Context, owner string, entries map[string]*files.IndexSnapshotEntry) error {
 	env := &files.IndexEnvelope{
 		Rev:     time.Now().UnixNano(), // 主节点 rev：时间戳单调（简化；正式按 per-owner 计数）
 		Node:    "local",
@@ -45,7 +45,7 @@ func (a *indexSyncAdapter) Publish(ctx context.Context, owner string, entries ma
 }
 
 // Load 从 StateStore Get 读信封。
-func (a *indexSyncAdapter) Load(ctx context.Context, owner string) (*files.IndexEnvelope, error) {
+func (a *IndexSyncAdapter) Load(ctx context.Context, owner string) (*files.IndexEnvelope, error) {
 	data, err := a.st.Get(ctx, a.prefix+owner)
 	if err != nil {
 		return nil, err
@@ -62,7 +62,7 @@ type indexSyncLoop struct {
 	//nolint:containedctx // S8242 已评估：长期驻留循环持有 ctx（生命周期=循环），逐方法传参反而劣化——与下行 NOSONAR 双抑制
 	ctx      context.Context // NOSONAR: S8242 — 长期驻留循环持有 ctx（生命周期=循环），逐方法传参反而劣化
 	st       state.Watcher
-	svc      indexSyncTarget
+	svc      IndexSyncTarget
 	prefix   string
 	logger   *slog.Logger
 	stop     chan struct{}
@@ -71,14 +71,14 @@ type indexSyncLoop struct {
 	ready    chan struct{} // Start 后订阅成功即关闭（测试同步）
 }
 
-// indexSyncTarget 是装配层需要的 files.Service 窄接口（测试探针注入）。
-type indexSyncTarget interface {
+// IndexSyncTarget 是装配层需要的 files.Service 窄接口（测试探针注入）。
+type IndexSyncTarget interface {
 	ReloadIndex(owner string, env *files.IndexEnvelope) bool
 	InvalidateIndex(owner string)
 }
 
 // newIndexSyncLoop 构造 Watch 循环（ctx 取消停止）。
-func newIndexSyncLoop(ctx context.Context, st state.Watcher, svc indexSyncTarget, prefix string, logger *slog.Logger) *indexSyncLoop {
+func newIndexSyncLoop(ctx context.Context, st state.Watcher, svc IndexSyncTarget, prefix string, logger *slog.Logger) *indexSyncLoop {
 	l := &indexSyncLoop{ctx: ctx, st: st, svc: svc, prefix: prefix, logger: logger, stop: make(chan struct{})}
 	l.ready = make(chan struct{})
 	return l
@@ -106,7 +106,7 @@ func (l *indexSyncLoop) run() {
 			case <-l.ctx.Done():
 				return
 			case <-time.After(backoff):
-				backoff = minDuration(backoff*2, 10*time.Second)
+				backoff = MinDuration(backoff*2, 10*time.Second)
 				continue
 			}
 		}
@@ -159,7 +159,7 @@ func (l *indexSyncLoop) handleChange(owner string) {
 		l.logger.Warn("Watcher 不实现 StateStore（装配错）", "owner", owner)
 		return
 	}
-	adapter := &indexSyncAdapter{st: ss, logger: l.logger, prefix: l.prefix}
+	adapter := &IndexSyncAdapter{st: ss, logger: l.logger, prefix: l.prefix}
 	env, err := adapter.Load(l.ctx, owner)
 	if err != nil {
 		l.logger.Warn("索引信封载入失败", "owner", owner, "error", err)
@@ -178,8 +178,8 @@ func (l *indexSyncLoop) Stop() {
 	l.wg.Wait()
 }
 
-// minDuration 返回较小值。
-func minDuration(a, b time.Duration) time.Duration {
+// MinDuration 返回较小值。
+func MinDuration(a, b time.Duration) time.Duration {
 	if a < b {
 		return a
 	}
@@ -192,7 +192,7 @@ type resyncLoop struct {
 	//nolint:containedctx // S8242 已评估：同 indexSyncLoop——循环级 ctx，双抑制
 	ctx      context.Context // NOSONAR: S8242 — 同 62 行：循环级 ctx
 	st       state.StateStore
-	svc      indexSyncTarget
+	svc      IndexSyncTarget
 	prefix   string
 	interval time.Duration
 	logger   *slog.Logger
@@ -221,7 +221,7 @@ func StartClusterIndexSync(ctx context.Context, st state.StateStore, svc *files.
 	if logger == nil {
 		logger = slog.Default()
 	}
-	adapter := &indexSyncAdapter{st: st, logger: logger, prefix: indexSyncPrefix}
+	adapter := &IndexSyncAdapter{st: st, logger: logger, prefix: indexSyncPrefix}
 	svc.AttachIndexSync(adapter)
 
 	var stops []func()
@@ -249,7 +249,7 @@ func StartClusterIndexSync(ctx context.Context, st state.StateStore, svc *files.
 const indexSyncPrefix = files.IndexStatePrefix
 
 // newResyncLoop 构造 resync 循环。
-func newResyncLoop(ctx context.Context, st state.StateStore, svc indexSyncTarget, prefix string, interval time.Duration, logger *slog.Logger) *resyncLoop {
+func newResyncLoop(ctx context.Context, st state.StateStore, svc IndexSyncTarget, prefix string, interval time.Duration, logger *slog.Logger) *resyncLoop {
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
@@ -291,7 +291,7 @@ func (r *resyncLoop) resyncOnce() {
 		if owner == "" || owner == k {
 			continue
 		}
-		adapter := &indexSyncAdapter{st: r.st, logger: r.logger, prefix: r.prefix}
+		adapter := &IndexSyncAdapter{st: r.st, logger: r.logger, prefix: r.prefix}
 		env, err := adapter.Load(r.ctx, owner)
 		if err != nil {
 			continue

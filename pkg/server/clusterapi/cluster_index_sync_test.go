@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package clusterapi
 
 import (
 	"context"
@@ -112,13 +112,6 @@ func (f *fakeIndexService) InvalidateIndex(owner string) {
 }
 
 func (f *fakeIndexService) invalidatedCount() int32 { return f.invalidated.Load() }
-
-func (f *fakeIndexService) invalidatedOwner() string {
-	if v := f.lastInvalidated.Load(); v != nil {
-		return v.(string)
-	}
-	return ""
-}
 
 func (f *fakeIndexService) reloadedOwner() string {
 	if v := f.lastOwner.Load(); v != nil {

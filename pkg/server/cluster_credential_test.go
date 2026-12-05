@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
+
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 )
 
@@ -70,7 +72,7 @@ func newClusterCredentialConfig(t *testing.T, sk []byte, creds []ClusterCredenti
 // TestClusterCredentialSet_EmptyReturnNil：凭证池空 → nil（装配零回归）。
 func TestClusterCredentialSet_EmptyReturnNil(t *testing.T) {
 	t.Parallel()
-	s, err := newClusterCredentialSet(Default(), testLogger())
+	s, err := clusterapi.NewCredentialSet(Default(), testLogger())
 	if err != nil || s != nil {
 		t.Fatalf("空凭证池应返回 (nil, nil)，got %v, %v", s, err)
 	}
@@ -92,7 +94,7 @@ func TestClusterCredentialSet_SignKeyRequired(t *testing.T) {
 			cfg := Default()
 			cfg.Cluster.CredentialSignKey = tc.sk
 			cfg.Cluster.Credentials = []ClusterCredentialConfig{{Encoded: "{}"}}
-			if _, err := newClusterCredentialSet(cfg, testLogger()); err == nil {
+			if _, err := clusterapi.NewCredentialSet(cfg, testLogger()); err == nil {
 				t.Fatalf("signKey=%q 应拒绝（fail-closed）", tc.sk)
 			}
 		})
@@ -108,9 +110,9 @@ func TestClusterCredentialSet_ByRecipient(t *testing.T) {
 		{Encoded: mustEncodedCredential(t, sk, "eg-fp-1", "main")},
 		{Encoded: mustEncodedCredential(t, sk, "eg-fp-2", "arch")},
 	})
-	s, err := newClusterCredentialSet(cfg, testLogger())
+	s, err := clusterapi.NewCredentialSet(cfg, testLogger())
 	if err != nil {
-		t.Fatalf("newClusterCredentialSet: %v", err)
+		t.Fatalf("clusterapi.NewCredentialSet: %v", err)
 	}
 	// 对端指纹命中（凭证.Recipient）——核心 C1 断言。
 	cred, ok := s.CredentialFor("main", "eg-fp-1")
@@ -142,7 +144,7 @@ func TestClusterCredentialSet_DupRecipient(t *testing.T) {
 	cfg := newClusterCredentialConfig(t, sk, []ClusterCredentialConfig{
 		{Encoded: c1}, {Encoded: c2enc},
 	})
-	if _, err := newClusterCredentialSet(cfg, testLogger()); err == nil {
+	if _, err := clusterapi.NewCredentialSet(cfg, testLogger()); err == nil {
 		t.Fatal("同 Recipient 重复应拒绝（不静默覆盖）")
 	}
 }
@@ -154,7 +156,7 @@ func TestClusterCredentialSet_BadSign(t *testing.T) {
 	badSK := make([]byte, 32) // 全 0，不同 SK
 	encoded := mustEncodedCredential(t, goodSK, "eg-fp-x", "main")
 	cfg := newClusterCredentialConfig(t, badSK, []ClusterCredentialConfig{{Encoded: encoded}})
-	if _, err := newClusterCredentialSet(cfg, testLogger()); err == nil {
+	if _, err := clusterapi.NewCredentialSet(cfg, testLogger()); err == nil {
 		t.Fatal("错 SK 签发凭证装配应验签拒绝（防伪）")
 	}
 }
@@ -170,7 +172,7 @@ func TestClusterCredentialSet_Expired(t *testing.T) {
 	cred.Sign(sk)
 	enc, _ := cred.Marshal()
 	cfg := newClusterCredentialConfig(t, sk, []ClusterCredentialConfig{{Encoded: enc}})
-	s, err := newClusterCredentialSet(cfg, testLogger())
+	s, err := clusterapi.NewCredentialSet(cfg, testLogger())
 	if err != nil {
 		t.Fatalf("过期凭证应可装配（装配期只验签名/格式，防篡改）: %v", err)
 	}
@@ -190,7 +192,7 @@ func TestClusterCredentialSet_RecipientTrimmed(t *testing.T) {
 	cred := signTestCredential(t, sk, " eg-fp-t ", "main")
 	enc, _ := cred.Marshal()
 	cfg := newClusterCredentialConfig(t, sk, []ClusterCredentialConfig{{Encoded: enc}})
-	s, err := newClusterCredentialSet(cfg, testLogger())
+	s, err := clusterapi.NewCredentialSet(cfg, testLogger())
 	if err != nil {
 		t.Fatalf("装配: %v", err)
 	}
