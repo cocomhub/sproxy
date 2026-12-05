@@ -282,8 +282,8 @@ func bucketSegmentOf(r *http.Request) string {
 	if rest == "" {
 		return ""
 	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		return rest[:i]
+	if before, _, ok := strings.Cut(rest, "/"); ok {
+		return before
 	}
 	return rest
 }
