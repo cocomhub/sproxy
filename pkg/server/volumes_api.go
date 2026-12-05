@@ -1280,6 +1280,14 @@ func (h *Handlers) refreshVolumeStatusHandler(w http.ResponseWriter, r *http.Req
 	if !snap.EndedAt.IsZero() {
 		resp["ended_at"] = snap.EndedAt.UTC().Format(time.RFC3339)
 	}
+	// 阶段（可选能力）：running 期间区分「正在扫」与「正在换入」，把「慢」与「卡住」分开。
+	if be := h.volSet.External(volName); be != nil {
+		if rp, ok := be.(registry.RefreshPhaseReporter); ok {
+			if ph := rp.RefreshPhase(); ph != "" {
+				resp["phase"] = ph
+			}
+		}
+	}
 	sendJSONResponse(w, resp, http.StatusOK)
 }
 

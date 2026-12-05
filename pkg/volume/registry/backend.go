@@ -55,6 +55,14 @@ type ChunkRepairer interface {
 	RepairChunksFromLocalSource(ctx context.Context, rel, sourcePath, backupDir string, dryRun bool) (ChunkRepairReport, error)
 }
 
+// RefreshPhaseReporter 是可选**后端**能力：报告索引重建阶段（"idle"/"scanning"/"swapping"）。
+//
+// 用途：异步刷新（`?async=true`）的状态端点据此给出「正在扫 / 正在换入」，运维能区分
+// 「慢」与「卡住」；未实现 ⇒ 端点只报 running（零回归）。
+type RefreshPhaseReporter interface {
+	RefreshPhase() string
+}
+
 // ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
 //
 // 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），

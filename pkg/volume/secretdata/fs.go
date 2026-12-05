@@ -277,6 +277,9 @@ func decryptRangeBlocklet(keyBytes, salt, blob []byte, blockOffset int64, bl sha
 }
 
 func (s *SecretdataFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, rel string, r io.Reader, size, mtime int64) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	return s.writeFile(ctx, strings.TrimPrefix(rel, "/"), r, size, mtime, -1)
 }
 
@@ -298,6 +301,9 @@ func (s *SecretdataFS) IsLocalVolume() bool {
 // 并发双写者恰好一胜一败——败者在提交时刻发现 rel 已被他人写入，回滚本次上传的
 // blob 并返回 (false,nil)，不留孤儿、不覆盖他人。目标已存在返回 (false,nil) 不覆盖。
 func (s *SecretdataFS) WriteIfAbsent(ctx context.Context, rel string, r io.Reader, size, mtime int64) (bool, error) {
+	if err := s.guardWritable(); err != nil {
+		return false, err
+	}
 	rel = strings.TrimPrefix(rel, "/")
 	// 快速路径：目标已存在则直接拒绝（免做加密/上传开销；最终以提交时刻为准）。
 	s.mu.RLock()
@@ -323,6 +329,9 @@ func (s *SecretdataFS) WriteIfAbsent(ctx context.Context, rel string, r io.Reade
 // 版本（writeFile 落盘 meta.BaseVersion = newVer，单实例写路径天然版本单调，无需外部
 // expected 参与）。未验证的并发多写者不在单实例承诺内。
 func (s *SecretdataFS) WriteFileIfVersion(ctx context.Context, rel string, r io.Reader, size, mtime, expected int64) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	return s.writeFile(ctx, strings.TrimPrefix(rel, "/"), r, size, mtime, expected)
 }
 
@@ -336,6 +345,9 @@ func (s *SecretdataFS) WriteFileIfVersion(ctx context.Context, rel string, r io.
 // 目标容器（内容零改动）→ 删源副本 → 索引迁移，重启后在新容器路径解析。文件改名
 // （basename 变）仍返回错误，引导走 delete+write。
 func (s *SecretdataFS) Rename(ctx context.Context, from, to string) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	f := strings.Trim(strings.TrimPrefix(from, "/"), "/")
 	t := strings.Trim(strings.TrimPrefix(to, "/"), "/")
 	if f == "" || t == "" {
@@ -376,12 +388,18 @@ func (s *SecretdataFS) Rename(ctx context.Context, from, to string) error {
 // 工具仍保留对磁盘既有墓碑 meta / 孤儿分块的清理能力（见 features.go），但正确性不再
 // 依赖 GC——删即释放。
 func (s *SecretdataFS) Delete(ctx context.Context, rel string) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	return s.deleteFile(ctx, strings.TrimPrefix(rel, "/"), -1)
 }
 
 // DeleteIfVersion 带乐观锁的删除：expected ≥ 0 时须匹配该条目 baseVersion，否则
 // ErrVersionConflict。expected < 0 不校验。
 func (s *SecretdataFS) DeleteIfVersion(ctx context.Context, rel string, expected int64) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	return s.deleteFile(ctx, strings.TrimPrefix(rel, "/"), expected)
 }
 
@@ -425,6 +443,9 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 // 显式删空目录必须走本方法：删掉该目录自己的容器（目录 meta + 残留文件）并向上回收变空的祖先。
 // 这是 `syncpkg.FS` 之外的**可选能力**（Delete 的删除语义只对文件成立），调用方按类型断言使用。
 func (s *SecretdataFS) RemoveDir(ctx context.Context, rel string) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	key := strings.TrimPrefix(rel, "/")
 	if key == "" {
 		return fmt.Errorf("secretdata: 不允许删除卷根目录")
@@ -448,6 +469,9 @@ func (s *SecretdataFS) RemoveDir(ctx context.Context, rel string) error {
 // MakeDir 创建逻辑空目录：递归创建随机容器目录 + 目录 meta（q 标记，{name, parent_dir_id}
 // 父引用模型），不再提若干层（旧 inner.MakeDir(rel) 会向底层泄漏目录名，违背目录名保密）。
 func (s *SecretdataFS) MakeDir(ctx context.Context, rel string) error {
+	if err := s.guardWritable(); err != nil {
+		return err
+	}
 	key := strings.TrimPrefix(rel, "/")
 	// 目录 mtime = 创建时刻（与 LocalFS 新建目录语义一致，P2 修复 2026-10-18）：此前传 0 ⇒ 目录
 	// meta 的 mtime 为空串 ⇒ Stat/ListDir 的目录条目 mod_time 恒 0（`list --json` 目录行不可读）。

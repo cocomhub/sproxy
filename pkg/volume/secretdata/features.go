@@ -55,59 +55,16 @@ func (s *SecretdataFS) CurrentVersion() int64 {
 // 已删除/改名的对象，缓存与索引必须同批失效（删除三段式 ③）。失败则**保持旧索引不动**
 // （fail-closed：瞬时底层故障不能把 vol 变成空视图，否则 GC 会把全部 meta 当孤儿清扫）。
 func (s *SecretdataFS) RefreshIndex(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// ① 清空派生缓存（key 空间随索引重建变化）。
-	s.invalidateAllBlockCachesLocked()
-	// ② 造全新镜像：map 初始化后走既有扫描路径（loadIndex 是增量化登记，不能直接复用）。
-	//    用 cloneFS 结构保持扫描函数签名不变（s 还是自身，但先把状态归零）。
-	// 简化实现：把状态重置后调用 loadIndex（它内部只做登记）——先备份旧状态以回滚。
-	if err := s.reindexLocked(ctx); err != nil {
-		return err
+	// 写屏障：重建期间写操作快速失败（而不是无声挂在锁上）。
+	if !s.refreshing.CompareAndSwap(false, true) {
+		return ErrRefreshInProgress
 	}
-	return nil
-}
-
-// reindexLocked 在持锁下重建索引：先状态归零，跑同一条扫描管线，任一失败回滚旧状态。
-func (s *SecretdataFS) reindexLocked(ctx context.Context) error {
-	// 保存旧状态（回滚用）。
-	old := struct {
-		index        map[string]*metaEntry
-		dirs         map[string]struct{}
-		dirSegs      map[string]string
-		dirIDs       map[string]string
-		dirParents   map[string]string
-		dirMTime     map[string]int64
-		usage        int64
-		volVersion   int64
-		dedupPool    map[string]*dedupBlob
-		dirPhysTotal int64
-	}{
-		index: s.index, dirs: s.dirs, dirSegs: s.dirSegs, dirIDs: s.dirIDs,
-		dirParents: s.dirParents, dirMTime: s.dirMTime, usage: s.usage,
-		volVersion: s.volVersion, dedupPool: s.dedupPool, dirPhysTotal: s.dirPhysTotal,
-	}
-	// 归零后跑扫描管线（其结果登记进归零后的 map）。
-	s.index = map[string]*metaEntry{}
-	s.dirs = map[string]struct{}{}
-	s.dirSegs = map[string]string{}
-	s.dirIDs = map[string]string{}
-	s.dirParents = map[string]string{}
-	s.dirMTime = map[string]int64{}
-	s.usage = 0
-	s.volVersion = 0
-	s.dedupPool = map[string]*dedupBlob{}
-	s.dirPhysTotal = 0
-	if err := s.loadIndex(ctx); err != nil {
-		// 失败：回滚旧状态（绝不让瞬时故障把卷变成空视图）。
-		s.index, s.dirs = old.index, old.dirs
-		s.dirSegs, s.dirIDs = old.dirSegs, old.dirIDs
-		s.dirParents, s.dirMTime = old.dirParents, old.dirMTime
-		s.usage, s.volVersion = old.usage, old.volVersion
-		s.dedupPool, s.dirPhysTotal = old.dedupPool, old.dirPhysTotal
-		return fmt.Errorf("secretdata: 重建索引失败（已回滚旧索引）: %w", err)
-	}
-	return nil
+	defer func() {
+		s.refreshPhase.Store(int32(refreshIdle))
+		s.refreshing.Store(false)
+	}()
+	// 影子构建 + 原子换入（读请求全程照常命中旧索引；失败则旧索引继续服务）。
+	return s.rebuildViaShadow(ctx)
 }
 
 // invalidateAllBlockCachesLocked 清空全部内存派生缓存 + 本卷在缓存池中的窗口条目
