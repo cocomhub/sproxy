@@ -125,8 +125,15 @@ func TestListObjectsV2_FiltersAndEscapes(t *testing.T) {
 			t.Fatalf("响应缺 %q: %q", want, body)
 		}
 	}
-	if strings.Contains(body, "EXAMPLE-c.txt") {
-		t.Fatalf("子目录对象不应出现在顶层列表: %q", body)
+	// S3 的键空间是**扁平**的：无 delimiter 时必须递归列出子目录对象
+	// （旧实现只列顶层 ⇒ 子目录对象完全不可见，本断言曾把那个缺陷钉成「期望行为」）。
+	if !strings.Contains(body, "<Key>sub/EXAMPLE-c.txt</Key>") {
+		t.Fatalf("无 delimiter 时应递归列出子目录对象（键=sub/EXAMPLE-c.txt）: %q", body)
+	}
+	// 带 delimiter=/ 时，子目录聚合为 CommonPrefixes，不再逐个列出。
+	if got := f.do(http.MethodGet, "/s3/?list-type=2&delimiter=/", nil, true).Body.String(); !strings.Contains(got, "<CommonPrefixes><Prefix>sub/</Prefix></CommonPrefixes>") ||
+		strings.Contains(got, "<Key>sub/EXAMPLE-c.txt</Key>") {
+		t.Fatalf("delimiter 聚合不符: %q", got)
 	}
 
 	prefixed := f.do(http.MethodGet, "/s3/?list-type=2&prefix=EXAMPLE-a.", nil, true)

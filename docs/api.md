@@ -3174,7 +3174,11 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 - 支持的操作：
   - `GET /s3/`：ListBuckets（`ListAllMyBucketsResult` XML，枚举请求者 ACL 可见本地卷）
   - `HEAD /s3/`：桶存在性（`200`）
-  - `GET /s3/?list-type=2[&prefix=]`：ListObjectsV2（`ListBucketResult` XML）
+  - `GET /s3/?list-type=2[&prefix=][&delimiter=][&max-keys=][&continuation-token=][&start-after=]`：
+    ListObjectsV2（`ListBucketResult` XML）。**键空间扁平且递归**（无 delimiter ⇒ 子目录对象也在结果里）；
+    `delimiter=/` ⇒ 目录聚合为 `<CommonPrefixes>`；`max-keys` 默认/上限 1000；截断时
+    `IsTruncated=true` + `NextContinuationToken`（= 上页最后一个键，客户端原样回传即可）。
+    `KeyCount` = Contents + CommonPrefixes 条目数。
   - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删
   - 分块上传：`POST ?uploads`（init）/ `PUT ?partNumber=&uploadId=`（part）/ `POST ?uploadId=`（complete）/
     `DELETE ?uploadId=`（abort）

@@ -22,8 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -38,75 +36,6 @@ import (
 
 // s3ServiceName 是 SigV4 签名服务名（S3）。
 const s3ServiceName = "s3"
-
-// s3ListObjectsV2 处理 GET /s3/?list-type=2（S3 列表，roadmap P2 S3 服务端扩展）。
-// 验签同 s3Handler；列出 owner user 桶根下对象，返回 ListBucketResult XML。
-func (s *Service) s3ListObjectsV2(w http.ResponseWriter, r *http.Request) {
-	ak, err := s.sigV4Verify(r, nil)
-	if err != nil {
-		if r.Header.Get("Authorization") == "" {
-			http.Error(w, msgS3Unauth, http.StatusUnauthorized)
-			return
-		}
-		http.Error(w, msgS3AuthFailed, http.StatusForbidden)
-		return
-	}
-	// 命名桶（/s3/<卷名>?list-type=2）须列出**目标桶**：与对象操作同口径注入 bucket ctx
-	// （评审 P2：此前恒用 tenantFor(默认卷)，命名桶返回默认卷顶层，与 rclone/aws 预期不符）。
-	// 列表请求的桶名在**路径首段**（无对象 key，故不能用 s3ResolveBucket）。
-	if s.d.Volumes != nil {
-		if vol := strings.Trim(strings.TrimPrefix(r.URL.Path, "/s3/"), "/"); vol != "" {
-			if v, exist := s.d.Volumes.ByName(vol); exist && v.Authorize(ak) {
-				// 审计第 6 维（评审 R13）：S3 的卷来自 bucket ⇒ 解析即绑定。
-				r = r.WithContext(s.d.WithAuditVolume(
-					WithBucket(r.Context(), vol), vol))
-			}
-		}
-	}
-	tnt := s.TenantFor(ak, r)
-	if tnt == nil || tnt.Root() == nil {
-		http.Error(w, msgS3VolumeUnavailable, http.StatusBadRequest)
-		return
-	}
-	prefix := r.URL.Query().Get("prefix")
-	root := tnt.Root()
-	entries, err := root.ReadDir("user")
-	if err != nil {
-		http.Error(w, "s3: 列目录失败", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set(headerContentType, "application/xml")
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>default</Name><IsTruncated>false</IsTruncated><Contents>%s</Contents></ListBucketResult>`, s.s3ContentsXML(root, entries, prefix))
-}
-
-// s3ContentsXML 生成 <Contents> 对象条目（key/size/last-modified）。
-// s3ContentsXML 生成 <Contents> 条目；size 用**用户可见**长度（加密卷 = 明文长度，与
-// HEAD/GET 同口径——评审 P2：此前用密文长度会让 rclone/aws 判 size 不一致而反复重传）。
-func (s *Service) s3ContentsXML(root *storage.Root, entries []os.DirEntry, prefix string) string {
-	var b strings.Builder
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if prefix != "" && !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		// XML 转义（审查 P2 修复）：文件名可能含 <>&"' —— 直接拼接会注入 XML
-		// （S3 客户端 rclone/aws 解析 ListBucketResult 时被注入伪造条目）。
-		size := info.Size()
-		if ls, lerr := rootfs.UserVisibleSize(root, path.Join("user", name)); lerr == nil {
-			size = ls
-		}
-		fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>`,
-			XMLEscapeText(name), size, info.ModTime().UTC().Format("2006-01-02T15:04:05.000Z"))
-	}
-	return b.String()
-}
 
 // XMLEscapeText 转义 XML 文本特殊字符（& < > " '）。
 func XMLEscapeText(s string) string {
