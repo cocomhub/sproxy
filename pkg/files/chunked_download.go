@@ -21,6 +21,17 @@ import (
 
 // parseChunkRange 从查询参数中解析 offset 和 length。
 // 返回解析后的 offset、length 和是否解析成功的标志。
+// 分块下载的**用户可见错误文案**（唯一来源）。
+//
+// 为什么提常量：`offset 超出文件大小` 曾在 3 个函数里各写一份 —— 文案重复本身是 S1192 问题，
+// 更麻烦的是**变异验证会打错站点**（2026-12-04 实测：改了一个站点测试仍绿，因为被测路径用的是
+// 另一处）。列请求的失败面只有这几个结论，集中定义后调用点不会漂移。
+const (
+	msgChunkOffsetBeyondEOF = "offset 超出文件大小"
+	msgChunkBadRange        = "无效的 offset 或 length"
+	msgChunkIsDir           = "不能下载目录"
+)
+
 func parseChunkRange(r *http.Request, cfgChunkSize int64) (offset, length int64, ok bool) {
 	offset = int64(0)
 	length = cfgChunkSize
@@ -93,7 +104,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 		return
 	}
 	if info.IsDir() {
-		s.sendJSON(w, UploadResponse{Success: false, Message: "不能下载目录"}, http.StatusBadRequest)
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkIsDir}, http.StatusBadRequest)
 		return
 	}
 	fileSize := info.Size()
@@ -103,7 +114,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		s.sendJSON(w, UploadResponse{Success: false, Message: "offset 超出文件大小"}, http.StatusRequestedRangeNotSatisfiable)
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkOffsetBeyondEOF}, http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 	if offset+length > fileSize {
@@ -193,7 +204,7 @@ func (s *Service) DownloadChunk(w http.ResponseWriter, r *http.Request) {
 	// 解析 offset 和 length
 	offset, length, ok := parseChunkRange(r, s.rt.chunkSize())
 	if !ok {
-		s.sendJSON(w, UploadResponse{Success: false, Message: "无效的 offset 或 length"}, http.StatusBadRequest)
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkBadRange}, http.StatusBadRequest)
 		return
 	}
 
@@ -294,7 +305,7 @@ func (s *Service) openEncryptedChunkSource(w http.ResponseWriter, root *storage.
 	// Discard offset 字节。偏移超出明文长度（并发截断/越界）→ 416（与 chunkReadParams 同语义）。
 	if _, derr := io.CopyN(io.Discard, rc, offset); derr != nil {
 		_ = rc.Close()
-		s.sendJSON(w, UploadResponse{Success: false, Message: "offset 超出文件大小"}, http.StatusRequestedRangeNotSatisfiable)
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkOffsetBeyondEOF}, http.StatusRequestedRangeNotSatisfiable)
 		return nil, nil, false
 	}
 	// encReadCloser 实现 Seek（仅 0 重开），满足 io.ReadSeeker 接口。
@@ -356,7 +367,7 @@ func (s *Service) chunkReadParams(w http.ResponseWriter, root *storage.Root, dp 
 			w.WriteHeader(http.StatusOK)
 			return 0, 0, false
 		}
-		s.sendJSON(w, UploadResponse{Success: false, Message: "offset 超出文件大小"}, http.StatusRequestedRangeNotSatisfiable)
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkOffsetBeyondEOF}, http.StatusRequestedRangeNotSatisfiable)
 		return 0, 0, false
 	}
 	// 截断 length 使其不超过文件剩余长度和保护上限

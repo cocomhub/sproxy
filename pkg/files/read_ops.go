@@ -622,7 +622,7 @@ func (s *Service) OpenPath(ctx context.Context, dp DownloadPath) (OpenedFile, er
 	// 审查 P3：目录不可下载——显式 400（此前 ServeContent 对目录 seek 失败返回
 	// 平台相关的 403/500，语义不统一）。目录下载是用户误操作，明确拒绝。
 	if info.IsDir() {
-		return OpenedFile{}, &HTTPError{Status: http.StatusBadRequest, Message: "不能下载目录"}
+		return OpenedFile{}, &HTTPError{Status: http.StatusBadRequest, Message: msgChunkIsDir}
 	}
 	// 显式请求密文（?ciphertext=1）：at-rest 加密卷返回**存储原样**字节（不解密）——
 	// 加密只在存储层，用户常规访问恒为明文；此开关供备份/迁移/带外校验。
@@ -705,7 +705,7 @@ func (s *Service) openExternalSource(ctx context.Context, dp DownloadPath) (Open
 		return OpenedFile{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgStatFailed}
 	}
 	if info.IsDir() {
-		return OpenedFile{}, &HTTPError{Status: http.StatusBadRequest, Message: "不能下载目录"}
+		return OpenedFile{}, &HTTPError{Status: http.StatusBadRequest, Message: msgChunkIsDir}
 	}
 	seeker, oerr := dp.Source.Open(ctx)
 	if oerr != nil {
