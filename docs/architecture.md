@@ -243,6 +243,10 @@ func init() {
 **池化复用**：`Read` 全程持锁、`Close` 先关管道/流解除阻塞再持锁归还（顺序不可反），
 小响应体不再每请求分配 64 KiB（1 KiB body：73.7 KB → 3.8 KB B/op，~3× 更快）。
 
+**早拒绝不死锁**：mux 服务端在 handler 返回后**有界 drain 未消费请求体**（8 MiB；
+超限则关流）。`Tunnel.Do` 先写完 body 再读响应；若服务端不读，mux 流控窗口耗尽后
+客户端永久阻塞在 Write、双方互等（xfer 隧道没有 net/http 的 256 KiB drain 兜底）。
+
 ### hub 层（`pkg/tunnel/hub`）
 
 星型中继网络的 Hub 端实现。
