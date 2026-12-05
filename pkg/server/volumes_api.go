@@ -54,9 +54,12 @@ type VolumeStatus struct {
 	Type     string `json:"type"`     // 卷类型（"local"/外部类型；前端据 type 派生 category 过滤封装候选）
 	Mode     string `json:"mode"`     // 卷 ACL 模式（allow|deny）
 	Capacity int64  `json:"capacity"` // 卷容量上限（0 = 不限）
-	Usage    int64  `json:"usage"`    // 卷容量池当前已用字节
-	Allowed  bool   `json:"allowed"`  // owner 是否允许使用（列表内恒 true）
-	State    string `json:"state"`    // 健康状态：healthy|degraded|unknown（外部卷探针）
+	Usage    int64  `json:"usage"`    // 卷容量池当前已用字节（`usage_known=false` 时是零值占位）
+	// UsageKnown 表示 `usage` 是否**有权威来源**（2026-12-04 读面契约）：false ⇒ 没有任何
+	// 配额层/容量池/后端 UsageProvider 报出用量 ⇒ UI 必须显示「未知」而不是「已用 0」。
+	UsageKnown bool   `json:"usage_known"`
+	Allowed    bool   `json:"allowed"` // owner 是否允许使用（列表内恒 true）
+	State      string `json:"state"`   // 健康状态：healthy|degraded|unknown（外部卷探针）
 }
 
 type volumesListResponse struct {
@@ -76,15 +79,16 @@ func (h *Handlers) listVolumesHandler(w http.ResponseWriter, r *http.Request) {
 	view := egressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
 	out := make([]VolumeStatus, 0, len(view))
 	for _, v := range view {
-		usage, state := h.volumeStatusMeta(v, owner)
+		usage, usageKnown, state := h.volumeStatusMeta(v, owner)
 		out = append(out, VolumeStatus{
-			Name:     v.Name,
-			Type:     v.Type,
-			Mode:     string(v.ACL.Mode),
-			Capacity: volumeDisplayCapacity(h.volSet, v),
-			Usage:    usage,
-			Allowed:  true,
-			State:    state,
+			Name:       v.Name,
+			Type:       v.Type,
+			Mode:       string(v.ACL.Mode),
+			Capacity:   volumeDisplayCapacity(h.volSet, v),
+			Usage:      usage,
+			UsageKnown: usageKnown,
+			Allowed:    true,
+			State:      state,
 		})
 	}
 	sendJSONResponse(w, volumesListResponse{Volumes: out}, http.StatusOK)
@@ -92,15 +96,15 @@ func (h *Handlers) listVolumesHandler(w http.ResponseWriter, r *http.Request) {
 
 // volumeStatusMeta 返回单卷的 usage + 健康状态（列表循环内收敛 gocognit）：
 // usage 优先取容量池；外部卷（type != local）优先卷级计数（UsageProvider），状态走探针缓存。
-func (h *Handlers) volumeStatusMeta(v volume.Volume, owner string) (int64, string) {
-	usage := h.volumeUsage(v)   // 单一查询面（配额层 → 容量池 → 后端 UsageProvider；**唯一实现**）
-	state := volumeStateHealthy // 本地卷恒 healthy
+func (h *Handlers) volumeStatusMeta(v volume.Volume, owner string) (int64, bool, string) {
+	usage, usageKnown := h.volumeUsage(v) // 单一查询面（配额层 → 容量池 → 后端 UsageProvider；**唯一实现**）
+	state := volumeStateHealthy           // 本地卷恒 healthy
 	if v.Type != "" && v.Type != volume.TypeLocal {
 		if be := h.volSet.External(v.Name); be != nil {
 			state = h.externalVolumeState(v.Name, be)
 		}
 	}
-	return usage, state
+	return usage, usageKnown, state
 }
 
 // volumeDisplayCapacity 返回卷的展示容量（B3-I1，2026-10-06）：委托卷 = Pool.MaxBytes()

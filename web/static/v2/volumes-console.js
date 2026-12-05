@@ -64,6 +64,8 @@
       return {
         name: v.name || '', type: v.type || 'local', mode: v.mode || '',
         capacity: Number(v.capacity) || 0, usage: Number(v.usage) || 0,
+        // usage_known=false ⇒ 没有任何权威来源报出用量 ⇒ **未知 ≠ 0**（读面契约）。
+        usageKnown: v.usage_known !== false,
         state: v.state || 'healthy'
       };
     });
@@ -81,6 +83,22 @@
         reason: v.reason || ''
       };
     });
+  }
+
+  /** appendUsageCell 渲染「已用」单元格（用量 + 比例条）；未知由调用方单独处理。 */
+  function appendUsageCell(tr, v) {
+    var usage = document.createElement('td');
+    var p = pct(v.usage, v.capacity);
+    var bar = document.createElement('div');
+    bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : '') + (p == null ? ' unknown' : '');
+    var fill = document.createElement('i');
+    fill.style.width = (p == null ? 0 : p) + '%';
+    bar.appendChild(fill);
+    var txt = document.createElement('div');
+    txt.className = 'muted'; txt.style.fontSize = '11px';
+    txt.textContent = fmt.formatSize(v.usage) + (p == null ? '' : ' · ' + p + '%');
+    usage.appendChild(bar); usage.appendChild(txt);
+    tr.appendChild(usage);
   }
 
   function statePill(state) {
@@ -107,17 +125,14 @@
       tr.appendChild(cap);
 
       var usage = document.createElement('td');
-      var p = pct(v.usage, v.capacity);
-      var bar = document.createElement('div');
-      bar.className = 'bar' + (p != null && p >= 90 ? ' bad' : '') + (p == null ? ' unknown' : '');
-      var fill = document.createElement('i');
-      fill.style.width = (p == null ? 0 : p) + '%';
-      bar.appendChild(fill);
-      var txt = document.createElement('div');
-      txt.className = 'muted'; txt.style.fontSize = '11px';
-      txt.textContent = fmt.formatSize(v.usage) + (p == null ? '' : ' · ' + p + '%');
-      usage.appendChild(bar); usage.appendChild(txt);
-      tr.appendChild(usage);
+      if (!v.usageKnown) {
+        // 未知用量：只给「未知」，不画 0% 的条（画出来会让人以为卷是空的）。
+        usage.className = 'muted';
+        usage.textContent = '未知（该卷暂无用量来源）';
+        tr.appendChild(usage);
+      } else {
+        appendUsageCell(tr, v);
+      }
 
       var st = document.createElement('td'); st.appendChild(statePill(v.state));
       tr.appendChild(st);

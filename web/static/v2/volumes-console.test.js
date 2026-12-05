@@ -8,12 +8,17 @@ const m = require('./volumes-console.js');
 
 test('normalizeVolumes：字段归一 + 坏条目过滤', () => {
   const out = m.normalizeVolumes({ volumes: [
-    { name: 'default', type: 'local', mode: 'allow', capacity: 100, usage: 30, state: 'healthy' },
+    { name: 'default', type: 'local', mode: 'allow', capacity: 100, usage: 30, usage_known: true, state: 'healthy' },
     { name: 'ext', usage: 'x' }, null
   ] });
   assert.strictEqual(out.length, 2);
-  assert.deepStrictEqual(out[0], { name: 'default', type: 'local', mode: 'allow', capacity: 100, usage: 30, state: 'healthy' });
-  assert.deepStrictEqual(out[1], { name: 'ext', type: 'local', mode: '', capacity: 0, usage: 0, state: 'healthy' });
+  assert.deepStrictEqual(out[0], { name: 'default', type: 'local', mode: 'allow', capacity: 100, usage: 30, usageKnown: true, state: 'healthy' });
+  // 旧服务端无 usage_known ⇒ 视为已知（不改变既有展示）；坏 usage 归一为 0。
+  assert.deepStrictEqual(out[1], { name: 'ext', type: 'local', mode: '', capacity: 0, usage: 0, usageKnown: true, state: 'healthy' });
+
+  // usage_known=false ⇒ usageKnown 必须为 false（UI 据此显示「未知」而不是 0）。
+  const unknown = m.normalizeVolumes({ volumes: [{ name: 'v', usage: 0, usage_known: false }] });
+  assert.strictEqual(unknown[0].usageKnown, false);
 });
 
 test('normalizeVolumes：坏载荷返回空数组', () => {

@@ -481,7 +481,7 @@ func (h *Handlers) listUserVolumesHandler(w http.ResponseWriter, r *http.Request
 	// 双链 ⇒ **多漂移面**），已收敛为唯一实现（门禁 R30 钉住）。
 	for i := range vols {
 		if h.volSet != nil {
-			vols[i].Usage = h.volumeUsage(volume.Volume{Name: vols[i].Name, Type: vols[i].Type})
+			vols[i].Usage, _ = h.volumeUsage(volume.Volume{Name: vols[i].Name, Type: vols[i].Type})
 		}
 		// 敏感信息防护（D-CRITICAL 修复）：store.Get 已把 ExtraEnc 解密回填 Extra——
 		// 直接序列化会把凭据（bduss/stoken/access_key/secret_key 等）明文回传给浏览器。
@@ -582,7 +582,7 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 「delete+recreate 不得归零绕过限额」必须由本地状态兜住（设计 §3.6.3）✓。
 	if lerr := capacity.WriteVolumeState(
 		capacity.VolumeLimitPath(h.userVolumes.Root(), owner, name),
-		v.Capacity, h.volumeUsage(volumeFromUserVolume(*v))); lerr != nil {
+		v.Capacity, usageIgnoringKnown(h.volumeUsage(volumeFromUserVolume(*v)))); lerr != nil {
 		h.logger.Warn("用户卷删除：用量基线持久化失败（重建将无法继承用量）",
 			"volume", name, "owner", owner, "error", lerr)
 	}
@@ -754,3 +754,7 @@ func (h *Handlers) cacheInvalidatePresignTarget(name, owner, path string) {
 	}
 	h.cacheInvalidatePath(name, target)
 }
+
+// usageIgnoringKnown 取用量值、忽略「未知」标记：用于**只写数值**的场景（如删除前落盘的
+// 用量基线）。未知时返回 0 是既有语义（基线 0 = 不继承），与「显示」无关。
+func usageIgnoringKnown(usage int64, _ bool) int64 { return usage }

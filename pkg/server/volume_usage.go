@@ -41,21 +41,22 @@ func (h *Handlers) volumeQuotaLayer(name string) *registry.QuotaVolume {
 // 优先级：① **配额层**（`QuotaVolume.VolumeUsed`，其 counter 即卷容量池 ⇒ 与 ② 同值 ✓）；
 // ② 容量池 `Pool.Usage()`（本地卷 / 未接线卷）；③ 外部卷后端 `UsageProvider.Usage()`
 // （后端真值优先，覆盖前两者 —— 与既有语义一致 ✓）。
-func (h *Handlers) volumeUsage(v volume.Volume) int64 {
-	var usage int64
+// 返回 (usage, known)：`known=false` 表示**没有任何权威来源报出用量** ⇒ usage 的 0 是零值
+// 占位，调用方必须显示「未知」而不是「已用 0 B」（读面契约：未知 ≠ 0）。
+func (h *Handlers) volumeUsage(v volume.Volume) (usage int64, known bool) {
 	if q := h.volumeQuotaLayer(v.Name); q != nil {
 		if used, ok := q.VolumeUsed(); ok {
-			usage = used
+			usage, known = used, true
 		}
 	} else if p := h.volSet.Pool(v.Name); p != nil {
-		usage = p.Usage()
+		usage, known = p.Usage(), true
 	}
 	if v.Type != "" && v.Type != volume.TypeLocal {
 		if be := h.volSet.External(v.Name); be != nil {
 			if up, ok := be.(registry.UsageProvider); ok {
-				usage = up.Usage()
+				usage, known = up.Usage(), true
 			}
 		}
 	}
-	return usage
+	return usage, known
 }
