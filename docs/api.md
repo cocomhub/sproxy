@@ -3185,9 +3185,19 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 | `GET` `Range` 不可满足 | **`416`** + `Content-Range: bytes */size` |
 | `GET` 空对象 + 任意 `Range` | **`416`** + `Content-Range: bytes */0`（0 字节对象没有可满足区间） |
 | 读校验失败 | 连接中断（`http.ErrAbortHandler`）—— 避免 `200` + 静默截断对象 |
+| `HEAD` 对象 | `200` + `Content-Length` + **`Last-Modified`** + `Accept-Ranges: bytes` + `ETag`（仅当写过 sidecar `s3_etag`） |
+| 条件请求（GET/HEAD） | `If-None-Match` 命中 或 `If-Modified-Since` 未变 ⇒ **`304`**（无 body） |
 
-> 2026-12-04 修正：S3 GET 此前**完全忽略 `Range`**（一律 200 全量），SDK 分段下载/断点续传会拿到全量；
-> `PUT` 也不设 `ETag`。两者都已按 AWS 语义补齐，并由 `empty_boundary_test.go` 锁定。
+> 2026-12-04 修正（两轮）：
+> ① GET 此前**完全忽略 `Range`**（一律 200 全量），SDK 分段下载/断点续传会拿到全量；`PUT` 也不设 `ETag`。
+> ② `HEAD` 此前只有 `Content-Length` ⇒ `rclone` / `aws s3 sync` 这类「size + modtime 决定是否复制」的工具
+> 拿不到时间（表现为每次重传 / no modtime 警告），也拿不到与 PUT 一致的 ETag；`If-None-Match` /
+> `If-Modified-Since` 一律 200。
+>
+> 都按 AWS 语义补齐。**ETag 的来源**：写侧（单 PUT / multipart complete）把 ETag 落进 sidecar 的
+> `extra.s3_etag`，读侧（HEAD / GET）取用 —— 不现算（现算要读全对象，且派生值与 multipart 的复合
+> ETag `<md5>-<n>` 不一致，会给客户端一个与 PUT 响应矛盾的校验器）。未经 S3 写入的对象没有该字段
+> ⇒ HEAD **省略** ETag（不猜不造）。由 `empty_boundary_test.go` 锁定。
 
 ### S3 分块上传语义（Multipart）
 

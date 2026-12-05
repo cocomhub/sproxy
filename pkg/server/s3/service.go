@@ -41,6 +41,10 @@ type Deps struct {
 	FileService func() *files.Service
 	// Meta 是 sidecar 元信息策略（写后建/下载前校验；nil = 不校验零回归）。
 	Meta MetaPolicy
+	// MetaETag 读出 PUT/complete 落进 sidecar 的 ETag（nil = 无 ETag 能力，HEAD 省略该头）。
+	// 为什么要读 sidecar 而不是现算：HEAD 现算 md5 要读全对象，且派生值与 multipart 的
+	// 复合 ETag（`<md5>-<n>`）不一致 ⇒ 会给客户端一个与 PUT 响应矛盾的校验器。
+	MetaETag func(ctx context.Context, root *storage.Root, rel string) (string, error)
 	// WithAuditVolume 把「本次请求作用的卷」绑定进 ctx（审计第 6 维）。
 	WithAuditVolume func(ctx context.Context, name string) context.Context
 }

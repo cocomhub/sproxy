@@ -152,3 +152,134 @@ func TestS3_RangeRequest_206And416(t *testing.T) {
 		t.Fatalf("无 Range 应 200 全量, got %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// TestS3Head_ReportsLastModifiedAndETag HEAD 必须给出「同步判定所需的两个值」。
+//
+// 缺陷（2026-12-04 审计）：HEAD 此前只有 `Content-Length` ⇒ `rclone`/`aws s3 sync`
+// 这类「size+modtime 决定是否复制」的工具拿不到时间（表现为每次重传 / no modtime 警告），
+// 也拿不到与 PUT 响应一致的 ETag。
+func TestS3Head_ReportsLastModifiedAndETag(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+
+	put := f.do(http.MethodPut, "/s3/bucket/h.bin", []byte("hello"), true)
+	if put.Code != http.StatusCreated {
+		t.Fatalf("PUT 应 201, got %d: %s", put.Code, put.Body.String())
+	}
+	wantETag := put.Header().Get("ETag")
+	if wantETag == "" {
+		t.Fatal("PUT 应返回 ETag")
+	}
+
+	rec := f.do(http.MethodHead, "/s3/bucket/h.bin", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD 应 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("ETag"); got != wantETag {
+		t.Fatalf("HEAD ETag = %q, want %q（必须与 PUT 一致）", got, wantETag)
+	}
+	lm := rec.Header().Get("Last-Modified")
+	if lm == "" {
+		t.Fatal("HEAD 必须返回 Last-Modified（同步工具的判定依据）")
+	}
+	if _, err := http.ParseTime(lm); err != nil {
+		t.Fatalf("Last-Modified 不可解析: %q", lm)
+	}
+	if got := rec.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("Accept-Ranges = %q, want bytes", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "5" {
+		t.Fatalf("Content-Length = %q, want 5", got)
+	}
+}
+
+// TestS3Head_NoETagWhenUnknown 没有落过 sidecar ETag 的对象**不得**编一个出来。
+func TestS3Head_NoETagWhenUnknown(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	f.writeUserFile("EXAMPLE-plain.txt", []byte("body")) // 绕过 S3 PUT ⇒ 无 s3_etag
+
+	rec := f.do(http.MethodHead, "/s3/EXAMPLE-plain.txt", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD 应 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("ETag"); got != "" {
+		t.Fatalf("未记录过 ETag 的对象 HEAD 不得返回 ETag, got %q", got)
+	}
+}
+
+// TestS3_ConditionalRequests_304 `If-None-Match` / `If-Modified-Since` 命中 ⇒ 304（GET 与 HEAD）。
+func TestS3_ConditionalRequests_304(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+
+	put := f.do(http.MethodPut, "/s3/bucket/c.bin", []byte("conditional"), true)
+	etag := put.Header().Get("ETag")
+	head := f.do(http.MethodHead, "/s3/bucket/c.bin", nil, true)
+	lastMod := head.Header().Get("Last-Modified")
+
+	// GET + If-None-Match ⇒ 304
+	rec := f.doWithHeader(http.MethodGet, "/s3/bucket/c.bin", nil, true, "If-None-Match", etag)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("GET If-None-Match 应 304, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("304 不得带 body, got %d 字节", rec.Body.Len())
+	}
+
+	// HEAD + If-None-Match ⇒ 304
+	rec = f.doWithHeader(http.MethodHead, "/s3/bucket/c.bin", nil, true, "If-None-Match", etag)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("HEAD If-None-Match 应 304, got %d", rec.Code)
+	}
+
+	// GET + If-Modified-Since（= Last-Modified）⇒ 304
+	rec = f.doWithHeader(http.MethodGet, "/s3/bucket/c.bin", nil, true, "If-Modified-Since", lastMod)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("GET If-Modified-Since 应 304, got %d", rec.Code)
+	}
+
+	// 不匹配的 ETag ⇒ 200 全量（不得误判 304）
+	rec = f.doWithHeader(http.MethodGet, "/s3/bucket/c.bin", nil, true, "If-None-Match", `"deadbeef"`)
+	if rec.Code != http.StatusOK || rec.Body.String() != "conditional" {
+		t.Fatalf("ETag 不匹配应 200 全量, got %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestS3Head_ETagMatchesMultipartComplete multipart 完成后的 HEAD ETag 必须等于
+// CompleteMultipartUpload 返回的**复合 ETag**（`<md5>-<n>`）。
+//
+// 为什么需要专门锁：复合 ETag 无法从内容 md5 反推（`-n` 与「对 part-md5 列表再做 md5」
+// 都是协议细节）⇒ 不在完成时落盘就只能在 HEAD 里说谎（给一个与 PUT/complete 矛盾的校验器）。
+func TestS3Head_ETagMatchesMultipartComplete(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+	key := "dir/EXAMPLE-mphead.bin"
+	uploadID := f.initiate(key)
+
+	parts := map[int][]byte{1: []byte("hello "), 2: []byte("world")}
+	etags := map[int]string{}
+	for _, num := range []int{1, 2} {
+		rec := f.putPart(key, uploadID, num, parts[num])
+		if rec.Code != http.StatusOK {
+			t.Fatalf("part%d = %d body=%q", num, rec.Code, rec.Body.String())
+		}
+		etags[num] = NormalizeETag(rec.Header().Get("ETag"))
+	}
+	rec := f.complete(key, uploadID, []CompletePart{
+		{PartNumber: 1, ETag: `"` + etags[1] + `"`},
+		{PartNumber: 2, ETag: etags[2]},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete = %d body=%q", rec.Code, rec.Body.String())
+	}
+	want := md5Hex(append([]byte(mustMD5Bytes(t, parts[1])), mustMD5Bytes(t, parts[2])...)) + "-2"
+
+	head := f.do(http.MethodHead, "/s3/"+key, nil, true)
+	if head.Code != http.StatusOK {
+		t.Fatalf("HEAD 应 200, got %d", head.Code)
+	}
+	if got := head.Header().Get("ETag"); got != `"`+want+`"` {
+		t.Fatalf("HEAD ETag = %q, want %q（必须与 complete 响应一致）", got, `"`+want+`"`)
+	}
+}

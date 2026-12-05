@@ -15,7 +15,6 @@ package s3
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint:gosec // G501: S3 ETag 协议要求 MD5（非安全用途）
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -316,7 +315,7 @@ func (s *Service) s3ServeObject(w http.ResponseWriter, r *http.Request, key stri
 		return
 	}
 	if r.Method == http.MethodHead {
-		s.s3HeadObject(w, tnt.Root(), rel)
+		s.s3HeadObject(w, r, tnt.Root(), rel)
 		return
 	}
 	s.s3DispatchObject(w, r, tnt, tnt.Root(), rel, owner, body)
@@ -422,9 +421,14 @@ func (s *Service) s3PutWithQuota(w http.ResponseWriter, r *http.Request, owner s
 	// 显式卷 = bucket 卷名（从 ctx 取，s3ResolveBucket 已注入；bucket 语义 = 固定卷）。
 	volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
 	remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
+	// **ETag 落进 sidecar**：单 PUT 的 ETag（= 内容 md5）在 HEAD 时不可能再廉价重算
+	// （读全对象），且派生值会与 multipart 的复合 ETag（`<md5>-<n>`）矛盾 ⇒ 写时落盘、
+	// 读时取用，HEAD/GET 与 PUT 响应**恒一致**。
+	etagSingle := `"` + md5Hex(body) + `"`
 	res, werr := s.d.FileService().WriteTarget(r.Context(), files.WriteTargetInput{
 		Owner: owner, RemotePath: remotePath, Volume: volName,
 		Verify: false, ClientSize: int64(len(body)),
+		MetaExtra: map[string]any{MetaETagKey: etagSingle},
 	}, bytes.NewReader(body))
 	if werr != nil {
 		s.s3WriteError(w, werr, "s3: 写入失败")
@@ -434,8 +438,7 @@ func (s *Service) s3PutWithQuota(w http.ResponseWriter, r *http.Request, owner s
 	// **ETag = 内容 md5**（AWS 单对象 PUT 语义）：此前 PUT 完全不设 ETag ⇒ S3 客户端做
 	// 完整性/条件请求时拿不到校验器（空对象尤其明显：`d41d8cd9…` 是唯一可验证的产物）。
 	// multipart 完成的对象走各自的 `"<md5>-<n>"` 形态（见 complete 路径），这里只覆盖单 PUT。
-	sum := md5.Sum(body) //nolint:gosec // G401/G501: S3 ETag 协议要求 MD5（非安全用途）
-	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
+	w.Header().Set("ETag", etagSingle)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -449,14 +452,77 @@ func (s *Service) s3WriteError(w http.ResponseWriter, err error, fallback string
 	http.Error(w, fallback, http.StatusInternalServerError)
 }
 
-func (s *Service) s3HeadObject(w http.ResponseWriter, root *storage.Root, rel string) {
+func (s *Service) s3HeadObject(w http.ResponseWriter, r *http.Request, root *storage.Root, rel string) {
 	size, serr := rootfs.UserVisibleSize(root, rel)
 	if serr != nil {
 		http.Error(w, "s3: 文件不存在", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Accept-Ranges", "bytes")
+	// **Last-Modified 必须给**（2026-12-04 审计）：此前 HEAD 只有 Content-Length ⇒
+	// `rclone`/`aws s3 sync` 这类「按 size+modtime 判断是否需要复制」的工具拿不到时间，
+	// 表现为「每次都重传/每次都警告 no modtime」。S3 的 HEAD 是**同步判定的唯一来源**。
+	if fi, ferr := root.Stat(rel); ferr == nil && fi != nil {
+		stamp := fi.ModTime().UTC().Format(http.TimeFormat)
+		w.Header().Set("Last-Modified", stamp)
+	}
+	// ETag 只在**我们确实存过**的时候给（PUT/complete 写进 sidecar 的 `s3_etag`）：
+	// 再算一次 md5 要读全对象，而派生值可能与当初返回的复合 ETag（`<md5>-<n>`）不一致 ⇒
+	// 「不知道就不说」，而不是给一个和 PUT 响应矛盾的校验器。
+	etag := s.s3ObjectETag(r.Context(), root, rel)
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	// 条件请求（S3 支持 HEAD 304）：If-None-Match 命中 / If-Modified-Since 未变 ⇒ 304。
+	if notModified(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// s3ObjectETag 读取 PUT/complete 落进 sidecar 的 `s3_etag`（未装配/未写入 ⇒ 空）。
+func (s *Service) s3ObjectETag(ctx context.Context, root *storage.Root, rel string) string {
+	if s.d.MetaETag == nil {
+		return ""
+	}
+	v, err := s.d.MetaETag(ctx, root, rel)
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
+// notModified 判断条件请求是否应回 304（`If-None-Match` 优先于 `If-Modified-Since`，同 RFC 7232）。
+func notModified(r *http.Request, etag string) bool {
+	if inm := r.Header.Get("If-None-Match"); inm != "" {
+		if etag == "" {
+			return false
+		}
+		for _, cand := range strings.Split(inm, ",") {
+			cand = strings.TrimSpace(cand)
+			if cand == "*" || NormalizeETag(cand) == NormalizeETag(etag) {
+				return true
+			}
+		}
+		return false
+	}
+	ims := r.Header.Get("If-Modified-Since")
+	if ims == "" {
+		return false
+	}
+	t, perr := http.ParseTime(ims)
+	if perr != nil {
+		return false
+	}
+	lm := r.Header.Get("Last-Modified")
+	if lm == "" {
+		return false
+	}
+	modt, merr := http.ParseTime(lm)
+	return merr == nil && !modt.Truncate(time.Second).After(t)
 }
 
 // s3GetObject 返回对象内容（application/octet-stream；不存在 404）。
@@ -509,6 +575,10 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	// 有 Range ⇒ 206 + `Content-Range`、不可满足 ⇒ 416、带 `If-Range` 且校验器不匹配 ⇒ 200。
 	// 它还需要 `Content-Length`/`Accept-Ranges`/`Last-Modified`：由 ServeContent 依 name/modtime 填写。
 	w.Header().Set("Accept-Ranges", "bytes")
+	// ETag 与 HEAD 同源（sidecar 的 s3_etag）：ServeContent 据此处理 `If-None-Match` ⇒ 304。
+	if etag := s.s3ObjectETag(r.Context(), root, rel); etag != "" {
+		w.Header().Set("ETag", etag)
+	}
 	st, serr := root.Stat(rel)
 	if serr != nil {
 		// stat 失败不阻断内容下发（句柄已开）：退化为整对象流式（无 Range）。

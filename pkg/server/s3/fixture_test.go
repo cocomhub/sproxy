@@ -70,14 +70,32 @@ type testMetaPolicy struct {
 	verifyErr   error
 	// wrapper 非 nil 时 VerifyDownload 返回该包装（用于断言 GET 走校验流）。
 	wrapper files.SeekReadCloser
+	// extras 按 rel 记录写过的 sidecar extra（模拟装配层落 meta，供 MetaETag 读回）。
+	extras map[string]map[string]any
 }
 
-func (p *testMetaPolicy) WriteMeta(_ context.Context, owner string, _ *storage.Root, rel string, _ map[string]any) error {
+func (p *testMetaPolicy) WriteMeta(_ context.Context, owner string, _ *storage.Root, rel string, extra map[string]any) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.writeCalls++
 	p.lastOwner, p.lastRel = owner, rel
+	if extra != nil {
+		if p.extras == nil {
+			p.extras = map[string]map[string]any{}
+		}
+		p.extras[rel] = extra
+	}
 	return p.writeErr
+}
+
+// readETag 模拟装配层的 `s3MetaETag`（读 sidecar 的 `s3_etag`）。
+func (p *testMetaPolicy) readETag(_ context.Context, _ *storage.Root, rel string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v, ok := p.extras[rel][MetaETagKey].(string); ok {
+		return v, nil
+	}
+	return "", nil
 }
 
 func (p *testMetaPolicy) VerifyDownload(_ context.Context, _ *storage.Root, rel string, r files.SeekReadCloser) (files.SeekReadCloser, error) {
@@ -92,6 +110,29 @@ func (p *testMetaPolicy) VerifyDownload(_ context.Context, _ *storage.Root, rel 
 		return p.wrapper, nil
 	}
 	return nil, nil
+}
+
+// recordingFileMeta 是 `files.FileMetaPolicy` 的**记录桩**：把 WriteTarget 传来的
+// `MetaExtra` 记进 extras（生产里由装配层的 filesMetaPolicy 落 sidecar）。
+// 目的：让「PUT 落 ETag → HEAD 读回」这条链路在包内可测，而不动生产的写入语义。
+type recordingFileMeta struct{ inner *testMetaPolicy }
+
+func (r recordingFileMeta) Enabled() bool { return true }
+
+func (r recordingFileMeta) WriteMeta(ctx context.Context, owner string, root *storage.Root, rel string, extra map[string]any) error {
+	return r.inner.WriteMeta(ctx, owner, root, rel, extra)
+}
+
+func (r recordingFileMeta) VerifyDownload(context.Context, *storage.Root, string, files.SeekReadCloser) (files.SeekReadCloser, error) {
+	return nil, nil
+}
+
+func (r recordingFileMeta) ReadMetaRaw(context.Context, *storage.Root, string) ([]byte, error) {
+	return nil, os.ErrNotExist
+}
+
+func (r recordingFileMeta) UpdateMetaExtra(context.Context, string, *storage.Root, string, map[string]any) error {
+	return nil
 }
 
 // testFixture 是一个可直接驱动 Service 的包内装配夹具。
@@ -144,7 +185,11 @@ func newTestFixtureWith(t *testing.T, modify func(cfg *config.Config, lim *testL
 		t.Fatalf("AddKey: %v", addErr)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fsvc, err := files.New(testTenantResolver{tnt: tnt}, files.WithLogger(func() *slog.Logger { return logger }))
+	// meta 桩先建：既要注入 s3.Deps（HEAD 读 ETag），也要注入 files.Service（写 MetaExtra）。
+	meta := &testMetaPolicy{}
+	fsvc, err := files.New(testTenantResolver{tnt: tnt},
+		files.WithLogger(func() *slog.Logger { return logger }),
+		files.WithFileMeta(recordingFileMeta{inner: meta}))
 	if err != nil {
 		t.Fatalf("files.New: %v", err)
 	}
@@ -155,7 +200,6 @@ func newTestFixtureWith(t *testing.T, modify func(cfg *config.Config, lim *testL
 	}
 	cfgPtr := &atomic.Pointer[config.Config]{}
 	cfgPtr.Store(cfg)
-	meta := &testMetaPolicy{}
 	f := &testFixture{
 		t: t, root: root, tenant: tnt, ring: ring, meta: meta,
 		chunk: quota.NewPool(lim.chunk), owner: quota.NewPool(lim.owner), volPool: quota.NewPool(lim.volume),
@@ -177,6 +221,7 @@ func newTestFixtureWith(t *testing.T, modify func(cfg *config.Config, lim *testL
 		},
 		FileService: func() *files.Service { return fsvc },
 		Meta:        meta,
+		MetaETag:    meta.readETag,
 		WithAuditVolume: func(ctx context.Context, name string) context.Context {
 			f.mu.Lock()
 			f.auditVol = append(f.auditVol, name)
