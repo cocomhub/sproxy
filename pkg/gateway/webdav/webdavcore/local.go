@@ -29,10 +29,13 @@ func NewHandler(fs sync.FS) http.Handler {
 	if fs == nil {
 		return nil
 	}
-	return &webdav.Handler{
+	base := &webdav.Handler{
 		FileSystem: &webdavFS{fs: fs},
 		LockSystem: webdav.NewMemLS(),
 	}
+	// 上游 handler **不处理** `If-Match`/`If-None-Match`（源码里是 TODO）⇒ 包一层条件校验，
+	// 否则客户端用 PROPFIND 的 ETag 做乐观并发会**静默失效**（后写者覆盖前写者）。
+	return conditionalHandler{next: base, fs: fs}
 }
 
 // webdavFS 把 sync.FS 桥接为 x/net/webdav 的 FileSystem。
@@ -228,6 +231,12 @@ func (f *webdavFileInfo) Mode() os.FileMode  { return modeOf(f.entry) }
 func (f *webdavFileInfo) ModTime() time.Time { return time.Unix(0, f.entry.MTime) }
 func (f *webdavFileInfo) IsDir() bool        { return f.entry.IsDir }
 func (f *webdavFileInfo) Sys() any           { return nil }
+
+// ETag 实现上游 `webdav.ETager`：有内容校验和时给**强 ETag**（PROPFIND 的 `<getetag>` 与
+// 条件请求用同一值）；没有则返回 ErrNotImplemented，回退上游 `mtime+size` 启发式。
+func (f *webdavFileInfo) ETag(ctx context.Context) (string, error) {
+	return webdavETag{entry: f.entry}.ETag(ctx)
+}
 
 // modeOf 由 Entry 派生 os.FileMode（目录加 ModeDir 位）。
 func modeOf(e sync.Entry) os.FileMode {

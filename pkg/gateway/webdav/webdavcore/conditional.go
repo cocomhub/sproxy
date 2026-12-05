@@ -1,0 +1,199 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// conditional.go 给 WebDAV 面补上**条件请求**（RFC 7232）与**强 ETag**。
+//
+// 缺口（2026-12-04 审计）：
+//   - `golang.org/x/net/webdav` 的 PUT **不处理** `If-Match` / `If-None-Match`
+//     （上游源码里是明确的 TODO）⇒ 两个客户端同时写同一文件时后写者**静默覆盖**前写者；
+//     客户端从 PROPFIND 拿到 ETag 后用 `If-Match` 提交的做法完全失效。
+//   - ETag 默认由 `mtime+size` 派生（上游 `findETag` 的启发式）⇒ 同大小且同 mtime 的不同内容
+//     得到同一个 ETag，`If-Match`/`304` 会**误判为同一版本**。
+//
+// 实现：
+//   - `webdavFileInfo` 实现上游的 `webdav.ETager`：有内容校验和时返回**强 ETag**（来自
+//     `sync.Entry.Checksum`），没有则回退上游启发式（保持零回归）。
+//   - `conditionalHandler` 包装 `webdav.Handler`：对**不安全方法**（PUT/DELETE/COPY/MOVE/
+//     PROPPATCH）先校验 `If-Match` / `If-None-Match` / `If-Unmodified-Since`，不满足 ⇒ 412，
+//     满足或未携带则原样交给上游 handler（锁、路径、响应形状都仍由上游负责）。
+package webdavcore
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"golang.org/x/net/webdav"
+
+	"github.com/cocomhub/sproxy/pkg/sync"
+)
+
+// ErrPreconditionFailed 是本包的条件请求失败哨兵（测试与调用方断言用）。
+var ErrPreconditionFailed = errors.New("webdav: 前置条件不满足")
+
+// conditionalHandler 在委托上游 handler 之前校验条件请求头。
+type conditionalHandler struct {
+	next http.Handler
+	fs   sync.FS
+}
+
+func (h conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if isUnsafeMethod(r.Method) && hasPreconditions(r.Header) {
+		if err := h.checkPreconditions(r); err != nil {
+			http.Error(w, "412 前置条件不满足（If-Match / If-None-Match / If-Unmodified-Since）",
+				http.StatusPreconditionFailed)
+			return
+		}
+	}
+	h.next.ServeHTTP(w, r)
+}
+
+// isUnsafeMethod 判断方法是否可能修改资源（条件请求只对这些方法有意义）。
+func isUnsafeMethod(method string) bool {
+	switch method {
+	case http.MethodPut, http.MethodDelete, http.MethodPost, "COPY", "MOVE", "PROPPATCH", "MKCOL":
+		return true
+	}
+	return false
+}
+
+// hasPreconditions 判断请求是否携带本包装关心的条件头。
+func hasPreconditions(h http.Header) bool {
+	return h.Get("If-Match") != "" || h.Get("If-None-Match") != "" || h.Get("If-Unmodified-Since") != ""
+}
+
+// checkPreconditions 按 RFC 7232 校验条件头；返回 ErrPreconditionFailed 表示应回 412。
+//
+// 语义（与 HTTP 一致）：
+//   - `If-Match: *` 要求资源**存在**；`If-Match: "<etag>"` 要求当前 ETag 匹配（不匹配/不可知 ⇒ 失败）；
+//   - `If-None-Match: *` 要求资源**不存在**；`"<etag>"` 要求当前 ETag 不匹配；
+//   - `If-Unmodified-Since` 要求当前 mtime **不晚于**该时间。
+func (h conditionalHandler) checkPreconditions(r *http.Request) error {
+	entry, err := h.fs.Stat(r.Context(), cleanRel(r.URL.Path))
+	exists := err == nil && entry != nil
+	current := ""
+	if exists {
+		current = etagOfEntry(entry)
+	}
+	if err := checkIfMatch(r, exists, current); err != nil {
+		return err
+	}
+	if err := checkIfNoneMatch(r, exists, current); err != nil {
+		return err
+	}
+	return checkIfUnmodifiedSince(r, exists, entry)
+}
+
+// checkIfMatch 校验 `If-Match`：要求资源存在且当前 ETag 匹配其中之一（`*` = 任意存在资源）。
+func checkIfMatch(r *http.Request, exists bool, current string) error {
+	im := strings.TrimSpace(r.Header.Get("If-Match"))
+	if im == "" {
+		return nil
+	}
+	if !exists || !etagListMatches(im, current) {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+
+// checkIfNoneMatch 校验 `If-None-Match`：`*` 要求不存在；`"<etag>"` 要求当前 ETag 不匹配。
+func checkIfNoneMatch(r *http.Request, exists bool, current string) error {
+	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	if inm == "" {
+		return nil
+	}
+	if strings.Contains(inm, "*") {
+		if exists {
+			return ErrPreconditionFailed
+		}
+		return nil
+	}
+	if current != "" && etagListMatches(inm, current) {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+
+// checkIfUnmodifiedSince 校验 `If-Unmodified-Since`：资源 mtime 不得晚于该时间。
+func checkIfUnmodifiedSince(r *http.Request, exists bool, entry *sync.Entry) error {
+	ius := r.Header.Get("If-Unmodified-Since")
+	if ius == "" || !exists || entry == nil {
+		return nil
+	}
+	t, perr := http.ParseTime(ius)
+	if perr != nil {
+		return nil // 非法时间按「忽略」处理（RFC 7232 §3.4）
+	}
+	if time.Unix(0, entry.MTime).Truncate(time.Second).After(t) {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+
+// etagListMatches 判断逗号分隔的 ETag 列表是否匹配当前 ETag（`*` 视为匹配任意存在资源）。
+//
+// 注意：`etagOfEntry` 对**已存在**的条目恒返回非空值（强 checksum 或 mtime+size 启发式），
+// 因此这里不需要「不可知」分支——但同理，无 checksum 时校验器是**弱**的（不同内容若 mtime+size
+// 相同会得到同一 ETag）。这一点与上游 `findETag` 一致，属于协议适配的已知取舍。
+func etagListMatches(list, current string) bool {
+	for cand := range strings.SplitSeq(list, ",") {
+		tok := strings.TrimSpace(cand)
+		if tok == "*" || normalizeETag(tok) == normalizeETag(current) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeETag 去掉弱校验前缀与引号，便于比较（客户端常省略引号或被中间层改写）。
+func normalizeETag(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "W/")
+	return strings.Trim(s, `"`)
+}
+
+// etagOfEntry 返回条目的 ETag：有内容校验和 ⇒ 强 ETag（`"<checksum>"`），否则回退
+// 上游 `mtime+size` 启发式（保证与 PROPFIND 的 getetag 完全同源）。
+func etagOfEntry(e *sync.Entry) string {
+	if e == nil {
+		return ""
+	}
+	if e.Checksum != "" {
+		return `"` + e.Checksum + `"`
+	}
+	return legacyETag(e.MTime, e.Size)
+}
+
+// legacyETag 复刻上游 `findETag` 的启发式：`"<mtime ns hex><size hex>"`。
+func legacyETag(mtimeNano, size int64) string {
+	const hexDigits = "0123456789abcdef"
+	buf := make([]byte, 0, 20)
+	for _, v := range []int64{mtimeNano, size} {
+		var tmp [16]byte
+		i := len(tmp)
+		if v == 0 {
+			i--
+			tmp[i] = '0'
+		}
+		for v > 0 {
+			i--
+			tmp[i] = hexDigits[v&0xf]
+			v >>= 4
+		}
+		buf = append(buf, tmp[i:]...)
+	}
+	return `"` + string(buf) + `"`
+}
+
+// webdavETag 是上游 `webdav.ETager` 的实现：让 PROPFIND 的 `<getetag>` 与条件请求用同一值。
+type webdavETag struct{ entry sync.Entry }
+
+// ETag 实现 webdav.ETager。
+func (w webdavETag) ETag(context.Context) (string, error) {
+	if w.entry.Checksum == "" {
+		return "", webdav.ErrNotImplemented // 交回上游启发式（零回归）
+	}
+	return `"` + w.entry.Checksum + `"`, nil
+}
