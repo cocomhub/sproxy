@@ -212,6 +212,11 @@
     errs.className = 'banner banner-warn';
     errs.id = 'v2-vd-rule-errors';
     errs.hidden = true;
+    // 保存表单的错误块：`role="alert"` + assertive 保证读屏立即播报（否则键盘/读屏用户提交后
+    // 完全不知道失败原因 —— 它默认 hidden，只在失败时填入文本）。
+    errs.setAttribute('role', 'alert');
+    errs.setAttribute('aria-live', 'assertive');
+    errs.setAttribute('aria-atomic', 'true');
     card.appendChild(errs);
 
     box.appendChild(card);
@@ -335,6 +340,10 @@
     errs.className = 'banner banner-warn';
     errs.id = 'v2-vd-cache-state';
     errs.hidden = true;
+    // 同保存表单：缓存操作失败必须被读屏立即播报。
+    errs.setAttribute('role', 'alert');
+    errs.setAttribute('aria-live', 'assertive');
+    errs.setAttribute('aria-atomic', 'true');
     card.appendChild(errs);
 
     box.appendChild(card);
