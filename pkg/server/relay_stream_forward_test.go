@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/server/federation"
 	"github.com/cocomhub/sproxy/pkg/testutil"
@@ -118,7 +120,7 @@ func relayConnectRaw(t *testing.T, baseURL, target, addr string, headers map[str
 	if err != nil {
 		return nil, err
 	}
-	body, _ := json.Marshal(RelayStreamRequest{Target: target, Type: "tcp", Addr: addr})
+	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: target, Type: "tcp", Addr: addr})
 	var b strings.Builder
 	fmt.Fprintf(&b, "POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n", host, len(body))
 	for k, v := range headers {
@@ -579,7 +581,7 @@ func TestRelayStreamHandler_ForwardOversizedPath_400(t *testing.T) {
 	}
 	hA.SetFederationClient(fcA)
 
-	bigPath := strings.Repeat("a,", (maxRelayPathBytes+1024)/2) // 远超 64KiB
+	bigPath := strings.Repeat("a,", (relaystream.MaxRelayPathBytes+1024)/2) // 远超 64KiB
 	conn, err := relayConnectRaw(t, tsA.URL, "node-x", "1.2.3.4:80", map[string]string{federation.RelayForwardPathHeader: bigPath})
 	if err == nil {
 		_ = conn.Close()
@@ -649,7 +651,7 @@ func TestRelayStreamHandler_ForwardMeshIsolation_404(t *testing.T) {
 	}
 
 	// 直接构造 mesh=A 的请求（绕过 authMiddleware，直接测 handler 的 mesh 校验）。
-	h := NewRelayStreamHandler(rtA, testutil.DiscardLogger())
+	h := relaystream.New(rtA, testutil.DiscardLogger())
 	h.SetFederation(fcA, "hubA")
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"node-x","type":"tcp","addr":"1.2.3.4:80"}`))

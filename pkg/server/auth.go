@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -25,19 +27,16 @@ import (
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
-// meshCtxKey 是请求 ctx 中 mesh 的私有 key 类型（避免与其他包/库的 string key 碰撞）。
-type meshCtxKey struct{}
-
 // withMesh 把 mesh 写入请求 ctx。
 func withMesh(ctx context.Context, mesh string) context.Context {
-	return context.WithValue(ctx, meshCtxKey{}, mesh)
+	return relaystream.WithMesh(ctx, mesh)
 }
 
 // MeshFrom 返回请求 ctx 中的 mesh（未设置时返回 ""）。
 // authMiddleware 在 SproxySig 验签成功后按命中 AK 派生 mesh 写入 ctx；
 // 供 /api/hub/nodes、信令、metrics 按 mesh 过滤。
 func MeshFrom(ctx context.Context) string {
-	mesh, _ := ctx.Value(meshCtxKey{}).(string)
+	mesh := relaystream.MeshFrom(ctx)
 	return mesh
 }
 

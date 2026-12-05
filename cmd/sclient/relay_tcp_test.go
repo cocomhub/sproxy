@@ -16,10 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/relaystream"
+
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/cli"
-	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	_ "github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin" // 注册内置 tcp 传输
@@ -112,7 +113,7 @@ func startTestRelayLeaf(ctx context.Context, transport, nodeID, hubAddr, echoAdd
 // dial 的 HTTP 面 /api/relay/stream）验证双向字节流回显。
 func assertRelayStreamEcho(t *testing.T, rt *hub.MeshRouteTable, target, echoAddr string, payload []byte) {
 	t.Helper()
-	h := server.NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := relaystream.New(rt, testutil.DiscardLogger())
 	tsrv := httptest.NewServer(h)
 	defer tsrv.Close()
 
@@ -129,7 +130,7 @@ func assertRelayStreamEcho(t *testing.T, rt *hub.MeshRouteTable, target, echoAdd
 	// 整体 IO 上限（含 QUIC 握手 + 回显往返）：失败要快、原因要明确。
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
-	body, _ := json.Marshal(server.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
+	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
 	reqLine := fmt.Sprintf("POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", srvAddr, len(body))
 	if _, werr := io.WriteString(conn, reqLine); werr != nil {
 		t.Fatal(werr)
@@ -229,7 +230,7 @@ func TestRelayStartCmd_TransportFlag_Quic(t *testing.T) {
 // tryRelayStreamEcho 是 `assertRelayStreamEcho` 的**可重试**版本：返回错误而不是 Fatal，
 // 供"QUIC 握手偶发慢"的用例重试（见 relay_quic_test.go 的说明）。
 func tryRelayStreamEcho(rt *hub.MeshRouteTable, target, echoAddr string, payload []byte) error {
-	h := server.NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := relaystream.New(rt, testutil.DiscardLogger())
 	tsrv := httptest.NewServer(h)
 	defer tsrv.Close()
 
@@ -241,7 +242,7 @@ func tryRelayStreamEcho(rt *hub.MeshRouteTable, target, echoAddr string, payload
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
-	body, _ := json.Marshal(server.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
+	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: target, Type: "tcp", Addr: echoAddr})
 	reqLine := fmt.Sprintf("POST /api/relay/stream HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", srvAddr, len(body))
 	if _, werr := io.WriteString(conn, reqLine); werr != nil {
 		return werr

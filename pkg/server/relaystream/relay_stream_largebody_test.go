@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package relaystream
 
 import (
 	"bufio"
@@ -104,7 +104,7 @@ func TestPumpRelayConn_ShortWriteStreamNotTruncated(t *testing.T) {
 	}()
 
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	stream := newShortWriteRelayStream(1024)
 	rw := bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))
 	h.pumpRelayConn(rw, server, stream, 0) // idleTimeout=0 ⇒ 不启用 watchdog
@@ -203,7 +203,7 @@ func newRelayStreamTopology(t *testing.T, idleTimeout time.Duration, e2eServe fu
 
 	rt := hub.NewMeshRouteTable()
 	rt.AddNode("", "leaf-node", callerMux)
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	if idleTimeout > 0 {
 		h.idleTimeout = idleTimeout
 	}

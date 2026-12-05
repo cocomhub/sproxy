@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package relaystream
 
 import (
 	"bufio"
@@ -30,7 +30,7 @@ import (
 func TestRelayStreamHandler_BadJSON(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream", strings.NewReader("{bad json"))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -46,7 +46,7 @@ func TestRelayStreamHandler_BadJSON(t *testing.T) {
 func TestRelayStreamHandler_OversizedBody_413(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 
 	// JSON 值本身超过 1MiB（大 pad 字段），json.Decoder 解析时必读穿上限。
 	body := `{"target":"leaf","type":"tcp","addr":"127.0.0.1:22","pad":"` + strings.Repeat("x", 1<<20) + `"}`
@@ -61,7 +61,7 @@ func TestRelayStreamHandler_OversizedBody_413(t *testing.T) {
 func TestRelayStreamHandler_MissingFields(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	for _, body := range []string{
 		`{"target":"n","type":"tcp","addr":""}`,
 		`{"target":"","type":"tcp","addr":"1.2.3.4:80"}`,
@@ -275,7 +275,7 @@ func TestRelayStreamDialRequest_Framing(t *testing.T) {
 func TestRelayStreamHandler_UnknownTarget(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"missing","type":"tcp","addr":"1.2.3.4:80"}`))
 	w := httptest.NewRecorder()
@@ -325,12 +325,12 @@ func TestRelayStreamHandler_CrossMeshTargetNotFound(t *testing.T) {
 	callerMux := mux.New(pipeA, mux.RoleDialer)
 	defer callerMux.Close()
 	rt.AddNode("mesh-b", "node-b", callerMux)
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 
 	// 跨 mesh：mesh-a 调用方 → mesh-b 节点 → 404（不可见）。
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"node-b","type":"tcp","addr":"1.2.3.4:80"}`))
-	req = req.WithContext(withMesh(req.Context(), "mesh-a"))
+	req = req.WithContext(withMeshForTest(req.Context(), "mesh-a"))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
@@ -340,7 +340,7 @@ func TestRelayStreamHandler_CrossMeshTargetNotFound(t *testing.T) {
 	// 对照：同 mesh（mesh-b）→ 通过 mesh 校验并进入转发（叶子回拨号失败 → 502）。
 	req2 := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"node-b","type":"tcp","addr":"1.2.3.4:80"}`))
-	req2 = req2.WithContext(withMesh(req2.Context(), "mesh-b"))
+	req2 = req2.WithContext(withMeshForTest(req2.Context(), "mesh-b"))
 	w2 := httptest.NewRecorder()
 	h.ServeHTTP(w2, req2)
 	if w2.Code != http.StatusBadGateway {
@@ -352,7 +352,7 @@ func TestRelayStreamHandler_CrossMeshTargetNotFound(t *testing.T) {
 func TestRelayStreamHandler_NilLogger(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, nil)
+	h := New(rt, nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"missing","type":"tcp","addr":"1.2.3.4:80"}`))
 	w := httptest.NewRecorder()
@@ -365,7 +365,7 @@ func TestRelayStreamHandler_NilLogger(t *testing.T) {
 // TestRelayStreamHandler_NilRouteTable 验证 routeTable nil 守卫返回 404 而非 panic（I65/S34）。
 func TestRelayStreamHandler_NilRouteTable(t *testing.T) {
 	t.Parallel()
-	h := NewRelayStreamHandler(nil, testutil.DiscardLogger())
+	h := New(nil, testutil.DiscardLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"n","type":"tcp","addr":"1.2.3.4:80"}`))
 	w := httptest.NewRecorder()
@@ -379,7 +379,7 @@ func TestRelayStreamHandler_NilRouteTable(t *testing.T) {
 func TestRelayStreamHandler_BadAddr(t *testing.T) {
 	t.Parallel()
 	rt := hub.NewMeshRouteTable()
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 	for _, body := range []string{
 		`{"target":"n","type":"tcp","addr":"garbage"}`,       // 无端口
 		`{"target":"n","type":"tcp","addr":"127.0.0.1"}`,     // 无端口
@@ -434,7 +434,7 @@ func TestRelayStreamHandler_NoHijacker(t *testing.T) {
 
 	rt := hub.NewMeshRouteTable()
 	rt.AddNode("", "node-a", callerMux)
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream",
 		strings.NewReader(`{"target":"node-a","type":"tcp","addr":"1.2.3.4:80"}`))
@@ -469,7 +469,7 @@ func TestRelayStream_DialFailure_Returns502(t *testing.T) {
 
 	rt := hub.NewMeshRouteTable()
 	rt.AddNode("", "leaf-node", callerMux)
-	h := NewRelayStreamHandler(rt, testutil.DiscardLogger())
+	h := New(rt, testutil.DiscardLogger())
 
 	body, _ := json.Marshal(RelayStreamRequest{Target: "leaf-node", Type: "tcp", Addr: "1.2.3.4:80"})
 	req := httptest.NewRequest(http.MethodPost, "/api/relay/stream", strings.NewReader(string(body)))
@@ -622,3 +622,8 @@ type bufferedNetConnForTest struct {
 }
 
 func (c *bufferedNetConnForTest) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+// withMeshForTest 直接用本包导出的 key 写 mesh（等价装配层 withMesh）。
+func withMeshForTest(ctx context.Context, mesh string) context.Context {
+	return WithMesh(ctx, mesh)
+}

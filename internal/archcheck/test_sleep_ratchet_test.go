@@ -46,15 +46,15 @@ const testSleepTotalBudget = 58
 // testSleepBudgets 是每文件预算（冻结值）。未列出的测试文件预算为 0。
 // 数字对应 2026-09-14 的实测快照；转换掉一处就顺手下调，勿上调。
 var testSleepBudgets = map[string]int{
-	"cmd/sproxy/mesh_node_test.go":             1,
-	"cmd/sproxy/root_extra_test.go":            1,
-	"cmd/sproxy/graceful_restart_unix_test.go": 1, // fd helper 子进程 accept 轮询（10s 有界；子进程启动不可条件化）
-	"pkg/audit/audit_test.go":                  1, // 有意计时：Begin/End 间隔 2ms 使 DurMS≥1 可断言（无事件可条件轮询，不能换 testutil.WaitFor）
-	"pkg/client/mesh_refresh_test.go":          1,
-	"pkg/cloud/manager_test.go":                4,
-	"pkg/cloud/quota_writer_test.go":           3,
-	"pkg/downloader/http_downloader_test.go":   1,
-	"pkg/server/relay_stream_test.go":          1,
+	"cmd/sproxy/mesh_node_test.go":                1,
+	"cmd/sproxy/root_extra_test.go":               1,
+	"cmd/sproxy/graceful_restart_unix_test.go":    1, // fd helper 子进程 accept 轮询（10s 有界；子进程启动不可条件化）
+	"pkg/audit/audit_test.go":                     1, // 有意计时：Begin/End 间隔 2ms 使 DurMS≥1 可断言（无事件可条件轮询，不能换 testutil.WaitFor）
+	"pkg/client/mesh_refresh_test.go":             1,
+	"pkg/cloud/manager_test.go":                   4,
+	"pkg/cloud/quota_writer_test.go":              3,
+	"pkg/downloader/http_downloader_test.go":      1,
+	"pkg/server/relaystream/relay_stream_test.go": 1,
 	// 有意计时：WriteTimeout（整响应挂钟 vs 滑动停滞窗口）语义回归，见 testSleepTotalBudget 注释。
 	"pkg/server/write_deadline_test.go":  1,
 	"pkg/server/notify/center_test.go":   4,

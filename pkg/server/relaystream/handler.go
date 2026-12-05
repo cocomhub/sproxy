@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package relaystream
 
 import (
 	"bufio"
@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/httpjson"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
 	"github.com/cocomhub/sproxy/pkg/server/federation"
@@ -45,10 +47,10 @@ const relayStreamIdleTimeout = 15 * time.Minute
 // maxDialResultFrameBytes 是拨号结果帧（[4B len][JSON]）的 JSON 部分长度上限。
 const maxDialResultFrameBytes = 4096
 
-// maxRelayPathBytes 是跨 hub 转发路径头 X-Relay-Path 的最大字节数。
+// MaxRelayPathBytes 是跨 hub 转发路径头 X-Relay-Path 的最大字节数。
 // 防头部放大：恶意客户端可发 MB 级路径头让本 hub 原样写回对端（对端仅靠
 // max_header_bytes 兜底）；超限直接拒绝（fail-closed，不截断静默放行）。
-const maxRelayPathBytes = 64 << 10 // 64 KiB
+const MaxRelayPathBytes = 64 << 10 // 64 KiB
 
 // RelayStreamRequest 是任意 TCP 流中继请求（对应 hub.DialRequest）。
 // E2E/Path 透传端到端加密标记（hub-relay-e2e 设计）：E2E=true 时写 e2e dial 帧，
@@ -83,7 +85,28 @@ type RelayStreamHandler struct {
 }
 
 // NewRelayStreamHandler 创建流中继处理器。
-func NewRelayStreamHandler(rt *hub.MeshRouteTable, logger *slog.Logger) *RelayStreamHandler {
+// 本包自带的文案与 helper（R6：server 作用域包不得 import 装配根）。
+//
+// 逐字与装配层 errors.go / auth.go 同值；对外 JSON 契约只取决于字段名与文案，
+// 与 Go 类型无关（`relaystream_test.go` 锁定字面量）。
+const (
+	errMsgHubNotEnabled = "hub 未启用"
+	msgBadRequest       = "请求体校验失败"
+)
+
+// response 是本域通用回包体（字段名与装配层 UploadResponse 一致）。
+type response struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}
+
+// drainAndVerifyBody 读空并丢弃请求体（与装配层同名函数同义：排空以复用连接）。
+func drainAndVerifyBody(r *http.Request) error {
+	_, err := io.Copy(io.Discard, r.Body)
+	return err
+}
+
+func New(rt *hub.MeshRouteTable, logger *slog.Logger) *RelayStreamHandler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -215,7 +238,7 @@ func (h *RelayStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
 	if err := drainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		httpjson.Send(w, http.StatusBadRequest, response{Success: false, Message: msgBadRequest})
 		return
 	}
 	if code, body, ok := validateRelayRequest(req); !ok {
@@ -499,7 +522,7 @@ func relayPathFrom(r *http.Request) ([]string, bool) {
 	if v == "" {
 		return nil, true
 	}
-	if len(v) > maxRelayPathBytes {
+	if len(v) > MaxRelayPathBytes {
 		return nil, false
 	}
 	parts := strings.Split(v, ",")
@@ -667,4 +690,36 @@ func (a *activityReader) Read(p []byte) (int, error) {
 		a.lastActive.Store(time.Now().UnixNano())
 	}
 	return n, err
+}
+
+// MeshCtxKey 是本包读取 mesh 的 **ctx key 类型**（导出 ⇒ 装配层写入时用同一 key）。
+//
+// 为什么用固定类型而不是「包级 var + 注入」：后者是**包级可变状态**
+// （装配期写、测试并发读 ⇒ data race，AGENTS.md 硬规则 7b 明令禁止）。
+type MeshCtxKey struct{}
+
+// WithMesh 把 mesh 写入 ctx（装配层的 authMiddleware 用同一 key 写入）。
+func WithMesh(ctx context.Context, mesh string) context.Context {
+	return context.WithValue(ctx, MeshCtxKey{}, mesh)
+}
+
+// MeshFrom 从 ctx 取 mesh（未设置 ⇒ 空串 = 默认 mesh）。
+func MeshFrom(ctx context.Context) string {
+	v, _ := ctx.Value(MeshCtxKey{}).(string)
+	return v
+}
+
+func meshFromRequest(r *http.Request) string {
+	return MeshFrom(r.Context())
+}
+
+// Close 关闭底层联邦转发器（nil 安全；装配根的生命周期收尾调用）。
+//
+// 为什么由本包提供：`forwarder` 是本包的私有字段，装配根不应直接触达
+// （「领域数据领域自持」：谁持有谁负责关闭）。
+func (h *RelayStreamHandler) Close() {
+	if h == nil || h.forwarder == nil {
+		return
+	}
+	h.forwarder.Close()
 }
