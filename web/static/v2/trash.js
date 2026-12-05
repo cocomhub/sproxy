@@ -163,7 +163,17 @@
       tbody.appendChild(tr);
     });
     var hint = el('v2-trash-empty-hint');
-    if (hint) { hint.hidden = rows.length > 0; }
+    if (hint) {
+      // 按卷筛选后为空 ≠ 回收站为空（用户会以为已被清空）。
+      var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
+      var tHint = (vol && tDom && tDom.emptyFilterHint)
+        ? tDom.emptyFilterHint('条目', { filtered: true }) : null;
+      if (tHint) {
+        var hb = hint.querySelector('b'); if (hb) { hb.textContent = tHint.text; }
+        var hs = hint.querySelector('.muted'); if (hs) { hs.textContent = tHint.subtext; }
+      }
+      hint.hidden = rows.length > 0;
+    }
     var count = el('v2-trash-count');
     if (count) {
       count.textContent = vol

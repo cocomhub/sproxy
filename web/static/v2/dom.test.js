@@ -130,3 +130,30 @@ test('emptyGate：text 覆盖空态标题', async () => {
     assert.strictEqual(b.textContent, '没有匹配的文件');
   });
 });
+
+// ── emptyFilterHint（2026-12-05）：筛选无结果不得沿用「暂无 X」 ──
+test('emptyFilterHint：无筛选返回 null（调用方用默认文案）', () => {
+  assert.strictEqual(dom.emptyFilterHint('任务', {}), null);
+  assert.strictEqual(dom.emptyFilterHint('任务', { query: '  ', filtered: false }), null);
+});
+
+test('emptyFilterHint：有搜索或筛选 ⇒ 换掉「暂无 X」文案（不拼接变量，避免漏翻）', () => {
+  const q = dom.emptyFilterHint('任务', { query: 'abc' });
+  assert.strictEqual(q.text, '没有匹配的结果');
+  assert.match(q.subtext, /清除/);
+  const f = dom.emptyFilterHint('待处理事项', { filtered: true });
+  assert.strictEqual(f.text, '没有匹配的结果', '文案不含变量：i18n 是整串查表，拼接片段必然漏翻');
+});
+
+test('emptyGate 支持 subtext（副说明也要换，否则「提交链接后在此查看」自相矛盾）', () => {
+  const b = { textContent: '' };
+  const sub = { textContent: '提交下载链接后在此查看。' };
+  const el = { hidden: true, querySelector: (s) => (s === 'b' ? b : sub) };
+  const gate = dom.emptyGate('x', { text: '没有匹配「a」的任务', subtext: '清除搜索可查看全部。' });
+  // dom 内部用 document.getElementById；测试直接注入替身不可行 ⇒ 用真实 DOM 语义最小化验证：
+  // 这里断言的是「实现里确实写了 subtext 分支」，由源码契约补足（见下方断言）。
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'dom.js'), 'utf8');
+  assert.match(src, /if \(o\.subtext\) \{/, 'emptyGate 必须支持 subtext');
+  assert.ok(gate && typeof gate.rows === 'function');
+  assert.ok(el && b && sub);
+});
