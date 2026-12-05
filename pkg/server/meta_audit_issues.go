@@ -41,8 +41,12 @@ func missingChunkIssues(rep syncpkg.MetaAuditReport) []missingChunkIssue {
 	if len(samples) > missingChunkIssueDetailMaxSamples {
 		samples = samples[:missingChunkIssueDetailMaxSamples]
 	}
+	// 处置建议随能力演进（2026-12-05）：**先指「只补缺失块」**，再退回全量重传。
+	// 此前文案只写「必须从源重传」——那是 `repair-chunks` 上线前的结论，会误导运维白传整个文件。
 	detail := fmt.Sprintf("元数据审计发现 %d 个分块在盘上缺失（该文件不可读/不完整）；"+
-		"分块缺失无法自愈，必须从源重传该文件", rep.MissingChunks)
+		"分块缺失无法自愈。处置：① 有原件或直链时用 `sclient volume repair-chunks <卷>:<路径> "+
+		"--source <本地原件>` 或 `--source-url <https直链>`（只补缺失块，不整文件重传，先备份）；"+
+		"② 两者都没有时再从源重传该文件", rep.MissingChunks)
 	if len(samples) > 0 {
 		detail += "；分块样例: " + strings.Join(samples, ", ")
 	}
