@@ -108,7 +108,7 @@ func TestRefreshAsync_SingleFlight(t *testing.T) {
 	be := &blockingIndexRefresher{started: make(chan struct{}), release: make(chan struct{})}
 	h := newAsyncRefreshHandlers(t, be)
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		rec := httptest.NewRecorder()
 		h.refreshVolumeAsync(rec, httptest.NewRequest(http.MethodPost, "/api/volumes/refresh?volume=ext&async=true", nil).
 			WithContext(settingsCtx("boss", "admin")), "ext")
