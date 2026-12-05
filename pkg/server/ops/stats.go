@@ -185,17 +185,21 @@ func walkUploadStatsEntry(logger *slog.Logger, root, path string, d os.DirEntry,
 // （chunked/versions/cloud）。user/→userFiles、cloud/+archive/→cloud、chunk/→chunked、
 // version/→versions；meta/ 与遗留 .__ 魔法目录跳过。无桶结构的旧布局平铺文件按
 // 用户文件计入。
-func WalkUploadStatsByCategory(root string, logger *slog.Logger) (userFiles, chunked, versions, cloud int64) {
+// 返回 (四类字节, skipped)：skipped>0 表示遍历有跳过 ⇒ 分类数字同样偏小（读面契约：
+// 统计不完整必须可判定，不能只对「文件数/总大小」标 partial 而漏掉分类用量）。
+func WalkUploadStatsByCategory(root string, logger *slog.Logger) (userFiles, chunked, versions, cloud int64, skipped int) {
 	acc := &uploadCategoryAccum{}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		return walkUploadStatsCategoryEntry(logger, root, path, d, err, acc)
 	})
-	return acc.userFiles, acc.chunked, acc.versions, acc.cloud
+	return acc.userFiles, acc.chunked, acc.versions, acc.cloud, acc.skipped
 }
 
 // uploadCategoryAccum 是 walkUploadStatsByCategory 的累计器（四类用量字节）。
 type uploadCategoryAccum struct {
 	userFiles, chunked, versions, cloud int64
+	// skipped 是遍历中「读不到而跳过」的路径数（分类数字同样偏小）。
+	skipped int
 }
 
 // walkUploadStatsCategoryEntry 是 walkUploadStatsByCategory 的 WalkDir 回调：按桶前缀
@@ -203,6 +207,7 @@ type uploadCategoryAccum struct {
 func walkUploadStatsCategoryEntry(logger *slog.Logger, root, path string, d os.DirEntry, err error, acc *uploadCategoryAccum) error {
 	if err != nil {
 		logger.Warn("stats: WalkDir 遍历错误，跳过", "path", path, "error", err)
+		acc.skipped++
 		return nil
 	}
 	if d.IsDir() {

@@ -216,7 +216,7 @@ func TestStats_OwnerScopedCategories(t *testing.T) {
 	cfg.Store(&Config{StorageRoot: dir})
 	h := &Handlers{cfgPtr: &cfg, logger: testLogger()}
 
-	userFiles, chunked, versions, cloud := ops.WalkUploadStatsByCategory(ownerRoot, h.logger)
+	userFiles, chunked, versions, cloud, _ := ops.WalkUploadStatsByCategory(ownerRoot, h.logger)
 	// user=4, versions=3, chunked=5, cloud=3（archive 并入 cloud）
 	if userFiles != 4 {
 		t.Fatalf("userFiles = %d, want 4", userFiles)
@@ -337,7 +337,7 @@ func TestStats_CategoryWalker_SkipsTaskStateDirs(t *testing.T) {
 	var cfg atomic.Pointer[Config]
 	cfg.Store(&Config{StorageRoot: dir})
 	h := &Handlers{cfgPtr: &cfg, logger: testLogger()}
-	userFiles, chunked, versions, cloud := ops.WalkUploadStatsByCategory(root, h.logger)
+	userFiles, chunked, versions, cloud, _ := ops.WalkUploadStatsByCategory(root, h.logger)
 	if userFiles != 5 {
 		t.Fatalf("userFiles = %d, want 5（任务状态目录跳过）", userFiles)
 	}
