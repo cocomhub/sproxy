@@ -83,7 +83,7 @@ func TestListTasks_Q_EmptyDoesNotSearch(t *testing.T) {
 func TestListTasks_Q_FallbackFiltersWholeSet(t *testing.T) {
 	t.Parallel()
 	all := make([]*cloud.CloudTask, 0, 21)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		all = append(all, &cloud.CloudTask{ID: "noise-" + string(rune('a'+i%26)), Filename: "noise.mp4"})
 	}
 	all = append(all, &cloud.CloudTask{ID: "target-1", Filename: "Needle-Report.mp4"})
