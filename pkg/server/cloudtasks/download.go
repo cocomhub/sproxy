@@ -598,12 +598,7 @@ func (s *Service) DeleteTask(w http.ResponseWriter, r *http.Request, owner strin
 
 // ResumeTask 处理 POST /api/cloud/tasks/{id}/resume。
 func (s *Service) ResumeTask(w http.ResponseWriter, r *http.Request, owner string) {
-	id := r.PathValue("id")
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<10) // 1 KiB
-	var req struct {
-		Force bool `json:"force"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req) // 解析失败使用默认 false
+	id, req := parseResumeRequest(w, r) // 解析失败使用默认 false
 	if err := drainBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return

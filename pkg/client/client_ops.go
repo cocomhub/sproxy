@@ -901,12 +901,21 @@ func (c *FileClient) SetTags(ctx context.Context, filename string, tags []string
 // Stat 通过 HEAD /api/files/stat?filename=<name> 获取远端单个文件元信息。
 // 响应来源于 X-File-Size、X-File-Checksum、X-File-MTime 三个响应头；不返回 body。
 // 文件不存在时返回错误（HTTP 404 包装为 error）。
-// VolumeMetaAudit 触发/查询卷的**元数据审计后台任务**（异步；202/200 语义同 VolumeOrphans）。
-func (c *FileClient) VolumeMetaAudit(ctx context.Context, volume string, refresh bool) ([]byte, int, error) {
+// volumeAuditGet 是**卷审计类只读端点**（meta-audit / orphans / 未来同类）的**唯一实现**。
+//
+// 收敛理由（2026-12-05）：`VolumeMetaAudit` 与 `VolumeOrphans` 此前是**两段 26 行的重复代码**
+// （dupl 检出），只差 URL 后缀 / 响应上限 / 错误文案。这类端点会随运维能力增长继续增加
+// ⇒ 收敛成一个实现，新增端点只需一行（`refresh` 也内联进来，不再另写一份）。
+//
+// 返回 (raw, statusCode, err)：
+//   - 200 / 202 ⇒ 成功（202 = 后台任务进行中）；
+//   - 501 ⇒ 该卷不支持该能力（**不得**当作"空结果"，调用方须按"不支持"处理）；
+//   - 其它 ⇒ 错误（附响应体便于定位）。
+func (c *FileClient) volumeAuditGet(ctx context.Context, volume, suffix, label string, refresh bool, maxBytes int64) ([]byte, int, error) {
 	if volume == "" {
 		return nil, 0, fmt.Errorf("volume 不能为空")
 	}
-	p := "/api/volumes/" + url.PathEscape(volume) + "/meta-audit"
+	p := "/api/volumes/" + url.PathEscape(volume) + "/" + suffix
 	if refresh {
 		p += "?refresh=1"
 	}
@@ -915,9 +924,9 @@ func (c *FileClient) VolumeMetaAudit(ctx context.Context, volume string, refresh
 		return nil, 0, fmt.Errorf(errFmtRequestFailed, err)
 	}
 	defer resp.Body.Close()
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if rerr != nil {
-		return nil, resp.StatusCode, fmt.Errorf("读取元数据审计响应: %w", rerr)
+		return nil, resp.StatusCode, fmt.Errorf("读取%s响应: %w", label, rerr)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusAccepted:
@@ -925,8 +934,13 @@ func (c *FileClient) VolumeMetaAudit(ctx context.Context, volume string, refresh
 	case http.StatusNotImplemented:
 		return nil, resp.StatusCode, nil
 	default:
-		return nil, resp.StatusCode, fmt.Errorf("元数据审计失败 (HTTP %d): %s", resp.StatusCode, string(body))
+		return nil, resp.StatusCode, fmt.Errorf("%s失败 (HTTP %d): %s", label, resp.StatusCode, string(body))
 	}
+}
+
+// VolumeMetaAudit 触发/查询卷的**元数据审计后台任务**（异步；202/200 语义同 VolumeOrphans）。
+func (c *FileClient) VolumeMetaAudit(ctx context.Context, volume string, refresh bool) ([]byte, int, error) {
+	return c.volumeAuditGet(ctx, volume, "meta-audit", "元数据审计", refresh, 32<<20)
 }
 
 // VolumeOrphans 触发/查询卷的**孤儿审计后台任务**（异步）。
@@ -937,30 +951,7 @@ func (c *FileClient) VolumeMetaAudit(ctx context.Context, volume string, refresh
 //   - 501 ⇒ 该卷不支持审计（**不得**当作"无孤儿"✗）；
 //   - 503 ⇒ 任务失败（可 `refresh=true` 重试）。
 func (c *FileClient) VolumeOrphans(ctx context.Context, volume string, refresh bool) ([]byte, int, error) {
-	if volume == "" {
-		return nil, 0, fmt.Errorf("volume 不能为空")
-	}
-	path := "/api/volumes/" + url.PathEscape(volume) + "/orphans"
-	if refresh {
-		path += "?refresh=1"
-	}
-	resp, err := c.doRequest(ctx, "GET", path, nil, nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf(errFmtRequestFailed, err)
-	}
-	defer resp.Body.Close()
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if rerr != nil {
-		return nil, resp.StatusCode, fmt.Errorf("读取孤儿审计响应: %w", rerr)
-	}
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusAccepted:
-		return body, resp.StatusCode, nil
-	case http.StatusNotImplemented:
-		return nil, resp.StatusCode, nil
-	default:
-		return nil, resp.StatusCode, fmt.Errorf("孤儿审计失败 (HTTP %d): %s", resp.StatusCode, string(body))
-	}
+	return c.volumeAuditGet(ctx, volume, "orphans", "孤儿审计", refresh, 64<<20)
 }
 
 // LocateByChecksum 按**内容 sha256** 反查卷内路径（返回卷内 rel 列表；无命中 ⇒ 空）。
