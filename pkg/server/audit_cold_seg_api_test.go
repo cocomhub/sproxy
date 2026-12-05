@@ -148,7 +148,7 @@ func TestReadAuditEvents_NewestFirstUsesColdTail(t *testing.T) {
 	// 单段 5 条：最新一条是 ...-4。limit=1 必须拿到它。
 	writeColdAuditSegment(t, dir, "audit.log.1.aaaaaaaaaaaaaaaa", base, 5)
 
-	evs := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "cold_probe"}, 1, true)
+	evs, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "cold_probe"}, 1, true)
 	if len(evs) != 1 {
 		t.Fatalf("应返回 1 条, got %d", len(evs))
 	}

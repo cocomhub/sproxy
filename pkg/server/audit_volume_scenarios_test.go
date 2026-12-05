@@ -50,7 +50,7 @@ func TestAuditScenario_VolumeMove(t *testing.T) {
 	}
 	moveSuccess(t, url, "vol-a", "vol-b", "mv-audit.txt")
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_move"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_move"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("跨卷移动后应有 volume_move 审计行（埋点缺失或读面不通 ✗）")
 	}
@@ -79,7 +79,7 @@ func TestAuditScenario_VolumeMoveDenied(t *testing.T) {
 		t.Fatalf("move 不存在的文件应失败, got 200")
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_move"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_move"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("失败的 move 也应留痕（volume_move 失败埋点缺失 ✗）")
 	}

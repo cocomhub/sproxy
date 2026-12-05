@@ -84,7 +84,7 @@ func TestAuditScenario_CloudGroup(t *testing.T) {
 		t.Fatalf("delete group status = %d", delResp.StatusCode)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	var sawCreate, sawDelete bool
 	for _, ev := range entries {
 		switch ev.Action {

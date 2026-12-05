@@ -34,7 +34,7 @@ func volumeDimSet(names ...string) *registry.Set {
 // auditVolumeOf 读回最近一条审计事件的卷维度（走 `/api/audit` 同一读入口）。
 func auditVolumeOf(t *testing.T, h *Handlers, f audit.EntryFilter) []string {
 	t.Helper()
-	evs := h.readAuditEvents(context.Background(), f, 50, false)
+	evs, _ := h.readAuditEvents(context.Background(), f, 50, false)
 	out := make([]string, 0, len(evs))
 	for _, e := range evs {
 		out = append(out, e.Volume)
@@ -155,7 +155,7 @@ func TestAuditVolume_ReadFaceFilterAndProjection(t *testing.T) {
 	}
 
 	// 投影必须含 volume（Web UI / 导出消费该字段）。
-	evs := h.readAuditEvents(ctx, audit.EntryFilter{Volume: "v2"}, 10, false)
+	evs, _ := h.readAuditEvents(ctx, audit.EntryFilter{Volume: "v2"}, 10, false)
 	if len(evs) != 1 || evs[0].Volume != "v2" {
 		t.Fatalf("读面投影应带 volume, got %+v", evs)
 	}

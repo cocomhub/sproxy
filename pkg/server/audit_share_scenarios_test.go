@@ -60,7 +60,7 @@ func TestAuditScenario_Share(t *testing.T) {
 		t.Fatalf("revoke status = %d, want 200", delResp.StatusCode)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	var sawCreate, sawRevoke bool
 	for _, ev := range entries {
 		if ev.Object != created.Token {

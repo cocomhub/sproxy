@@ -68,7 +68,7 @@ func TestAuditScenario_VolumeExportImport(t *testing.T) {
 	}
 
 	// ③ 断言源端 volume_export。
-	srcEvents := srcH.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	srcEvents, _ := srcH.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	sawExport := false
 	for _, ev := range srcEvents {
 		if ev.Action != "volume_export" {
@@ -91,7 +91,7 @@ func TestAuditScenario_VolumeExportImport(t *testing.T) {
 	}
 
 	// ④ 断言目标端 volume_import。
-	dstEvents := dstH.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	dstEvents, _ := dstH.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	sawImport := false
 	for _, ev := range dstEvents {
 		if ev.Action != "volume_import" {

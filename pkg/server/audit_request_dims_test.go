@@ -27,7 +27,7 @@ func TestAuditEntry_RequestDimsFilled(t *testing.T) {
 		t.Fatalf("上传失败 status=%d body=%s", st, resp)
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "upload"}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("上传应产生 upload 审计行")
 	}

@@ -36,7 +36,7 @@ func TestAuditScenario_Login(t *testing.T) {
 		t.Fatalf("未知 nonce 登录 status = %d, want 401 (body=%s)", st, body)
 	}
 
-	entries := hh.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := hh.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	var sawLogin, sawDenied bool
 	for _, ev := range entries {
 		switch ev.Action {

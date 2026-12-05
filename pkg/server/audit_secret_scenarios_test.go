@@ -57,7 +57,7 @@ func TestAuditScenario_Secrets(t *testing.T) {
 		t.Fatalf("delete status=%d body=%s", st, body)
 	}
 
-	entries := h.readAuditEvents(ctx, audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(ctx, audit.EntryFilter{}, 0, false)
 	if len(entries) == 0 {
 		t.Fatal("密钥操作应产生审计行（埋点缺失或读面不通 ✗）")
 	}

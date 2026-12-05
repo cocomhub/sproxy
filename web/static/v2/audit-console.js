@@ -76,6 +76,15 @@
     box.textContent = text || '';
   }
 
+  /** showPartial 提示「审计历史不完整」（服务端 partial + partial_reasons）。 */
+  function showPartial(reasons) {
+    var extra = (reasons || []).join('；');
+    var msg = extra
+      ? ('审计历史读取不完整：' + extra + '（结果可能缺少部分事件）')
+      : '审计历史读取不完整（结果可能缺少部分事件）';
+    banner(msg, 'warn');
+  }
+
   function render(events) {
     var tbody = el('v2-au-body');
     if (!tbody) { return; }
@@ -135,6 +144,9 @@
     api.json('GET', '/api/audit' + (q ? '?' + q : ''))
       .then(function (body) {
       if (tok.stale()) { return; }
+      // 读面契约：服务端标 partial ⇒ 历史不完整（热段/冷段读取失败被跳过）。
+      // 审计场景尤其危险：少一段会被当成「当时没发生」，所以必须在列表上方说清。
+      if (body && body.partial) { showPartial(body.partial_reasons || []); }
       render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);

@@ -39,7 +39,7 @@ func TestAuditScenario_UserVolumeLifecycle(t *testing.T) {
 		t.Fatalf("删卷 = %d, want 200 (body: %s)", delRec.Code, delRec.Body.String())
 	}
 
-	entries := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
+	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{}, 0, false)
 	seen := map[string]bool{}
 	for _, ev := range entries {
 		if ev.Object != volName {

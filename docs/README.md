@@ -16,6 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 | [api.md](./api.md) | HTTP API 参考：文件/目录/分块上传下载/批量/搜索/分享/版本/云端下载/存档/隧道/hub/凭据/mesh 端点与错误码 |
 | [webui-capabilities.md](./webui-capabilities.md) | **v2 前端能力矩阵与收敛纪律**：能力表（最新请求胜出/防重复提交/数量三态/空态门控/错误文案/i18n/焦点陷阱…）、门禁清单、历史教训 |
 | [error-semantics.md](./error-semantics.md) | **错误语义与状态码权威对照**：三条硬规则（判定不绑文案 / 用户文案必须中文 / 4xx vs 5xx）、状态码矩阵（400/401/403/404/409/501/502/503/507）、前端 kind→可重试、同步失败分类（network/fatal）、集合契约、四道门禁（R72/R73/error-impl-single/error-status）与「新增错误 checklist」 |
+| [read-contracts.md](./read-contracts.md) | **读操作的「结果不完整」契约**：`partial`（读不到）/ `truncated`（没读完）/ `partial_reasons`（统计偏小）三者分开命名；含全部读端点契约表、「已核实无需改」清单与新增读接口检查清单 |
 | [success-contracts.md](./success-contracts.md) | **写操作的「成功契约」**：成功语义必须机器可判定（`outcome` 枚举 / `removed` 数量）、不得提供未被区分出的值、数量口径与列表接口一致；含全部写端点的契约表、三个陷阱与新增端点检查清单 |
 | [concurrency-invariants.md](./concurrency-invariants.md) | **清理动作与并发写者的不变量**：`Remove`/`RemoveAll` 只保证「那一刻」；四个实例（缓存空目录回收 / secretdata 空容器回收 / 清空回收站 / 孤儿临时目录清理）的解法、已确认安全清单、新增清理动作的 5 条检查清单 |
 | [architecture.md](./architecture.md) | 分层传输架构（xfer / mux / tunnel / hub）、正向 HTTP 代理数据流与多租户存储布局 |
