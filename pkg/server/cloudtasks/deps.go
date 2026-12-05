@@ -59,6 +59,16 @@ type Tasks interface {
 	RetryTasks(sel cloud.RetrySelector, force bool) ([]string, map[string]error)
 }
 
+// TaskSearcher 是**可选**的「全量文本搜索」能力（2026-12-05）。
+//
+// 为什么做成可选接口而不是给 Tasks 加方法：Tasks 有多处测试替身，加方法会全部编译失败；
+// 且搜索只是列表的一个可选参数。实现方（`cloud.CloudDownloadManager`）直接满足；
+// handler 在未实现时**回落到「取全量 + 本地过滤」**（行为仍正确，只是把过滤搬到 handler）。
+type TaskSearcher interface {
+	// SearchTasks 在**全量**任务上按 q 过滤（文件名/ID/URL/状态，大小写不敏感），再分页。
+	SearchTasks(q, status string, offset, limit int, owner string) ([]*cloud.CloudTask, int)
+}
+
 // Groups 是云任务组面（覆设计文档 §5.2）。
 //
 // UpdateGroupStatus 有刷新副作用，调用顺序是语义的一部分：

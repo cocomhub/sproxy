@@ -75,6 +75,11 @@ func (a *cloudTasksAdapter) ListTasks(status string, offset, limit int, owner st
 	return a.h.cloudMgr.ListTasks(status, offset, limit, owner)
 }
 
+// SearchTasks 实现 cloudtasks.TaskSearcher（可选能力）：搜索在全量上做，而非已加载子集。
+func (a *cloudTasksAdapter) SearchTasks(q, status string, offset, limit int, owner string) ([]*cloud.CloudTask, int) {
+	return a.h.cloudMgr.SearchTasks(q, status, offset, limit, owner)
+}
+
 func (a *cloudTasksAdapter) CancelTask(id, owner string) error {
 	return a.h.cloudMgr.CancelTask(id, owner)
 }
