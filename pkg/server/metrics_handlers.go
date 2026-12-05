@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/hubview"
+
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 
@@ -65,7 +67,7 @@ func hubNodesForRequest(rt *hub.MeshRouteTable, mesh string) []hub.NodeInfo {
 // writeHubNodeGauge 输出单个节点的质量分档与链路指标明细（质量/重传/错误/连接时长/RTT）。
 func writeHubNodeGauge(b *strings.Builder, h *Handlers, n hub.NodeInfo, mesh string) {
 	node := string(n.ID)
-	q := qualityRank(h.nodeQuality(node, mesh))
+	q := hubview.QualityRank(h.ensureHubViewService().QualityFor(node, mesh))
 	metrics.WriteLabeledGauge(b, "sproxy_hub_node_quality", "Per-node link quality tier (0=healthy 1=degraded 2=stale)", map[string]string{"node": node}, int64(q))
 	metrics.WriteHubNodeLinkGauge(b, n, node)
 }

@@ -830,27 +830,27 @@ func registerHubRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts Regist
 		})
 		localMux.HandleFunc("GET /api/signal/poll/{peer}", broker.handleSignalPoll)
 
-		srvMux.HandleFunc("GET /api/hub/nodes", h.authMiddleware(h.hubNodesHandler))
-		srvMux.HandleFunc("DELETE /api/hub/nodes/{id}", h.authMiddleware(h.hubRemoveNodeHandler))
-		srvMux.HandleFunc("GET /api/hub/stats", h.authMiddleware(h.hubStatsHandler))
-		srvMux.HandleFunc("GET /api/hub/services", h.authMiddleware(h.hubServicesHandler))
+		srvMux.HandleFunc("GET /api/hub/nodes", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubNodesRoute(h, w, r) }))
+		srvMux.HandleFunc("DELETE /api/hub/nodes/{id}", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubRemoveNodeRoute(h, w, r) }))
+		srvMux.HandleFunc("GET /api/hub/stats", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubStatsRoute(h, w, r) }))
+		srvMux.HandleFunc("GET /api/hub/services", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubServicesRoute(h, w, r) }))
 		if cfg.Hub.Federation.Enabled {
 			// 联邦节点表端点（hub-to-hub peering 入站面）：返回本 hub 路由表节点
 			// （带 mesh），供对端 hub 周期拉取同步。走 authMiddleware（SproxySig
 			// fail-closed：凭据 Ring 非空后无凭据请求 401），不注册 localMux
 			// （联邦是 hub 间直连 HTTP 同步，不经隧道）。
-			srvMux.HandleFunc("GET /api/hub/federation/nodes", h.authMiddleware(h.federationNodesHandler))
-			srvMux.HandleFunc("GET /api/hub/federation/services", h.authMiddleware(h.federationServicesHandler))
+			srvMux.HandleFunc("GET /api/hub/federation/nodes", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubFederationNodesRoute(h, w, r) }))
+			srvMux.HandleFunc("GET /api/hub/federation/services", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubFederationServicesRoute(h, w, r) }))
 		}
 		// hub 用户面查询统一暴露 localMux：节点列表/统计/服务发现/移除在隧道内部
 		// 均可调用（handler 按 routeTable==nil 返回 404 语义不变），保证浏览器隧道
 		// 模式下 sclient.hub.* 全部可达；nodes/stats/remove 在 srvMux 侧仍是
 		// authMiddleware 保护（直连面无降权）。本组在 opts.RouteTable != nil 内注册
 		// （注册依赖 handler.signalBroker/routeTable 就位）。
-		localMux.HandleFunc("GET /api/hub/nodes", h.hubNodesHandler)
-		localMux.HandleFunc("DELETE /api/hub/nodes/{id}", h.hubRemoveNodeHandler)
-		localMux.HandleFunc("GET /api/hub/stats", h.hubStatsHandler)
-		localMux.HandleFunc("GET /api/hub/services", h.hubServicesHandler)
+		localMux.HandleFunc("GET /api/hub/nodes", func(w http.ResponseWriter, r *http.Request) { hubNodesRoute(h, w, r) })
+		localMux.HandleFunc("DELETE /api/hub/nodes/{id}", func(w http.ResponseWriter, r *http.Request) { hubRemoveNodeRoute(h, w, r) })
+		localMux.HandleFunc("GET /api/hub/stats", func(w http.ResponseWriter, r *http.Request) { hubStatsRoute(h, w, r) })
+		localMux.HandleFunc("GET /api/hub/services", func(w http.ResponseWriter, r *http.Request) { hubServicesRoute(h, w, r) })
 	}
 }
 

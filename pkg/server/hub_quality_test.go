@@ -35,7 +35,7 @@ func TestHubServices_QualityField(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/services", nil)
 	w := httptest.NewRecorder()
-	h.hubServicesHandler(w, req)
+	h.ensureHubViewService().ServicesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
@@ -79,7 +79,7 @@ func TestHubServices_QualitySorted(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/services", nil)
 	w := httptest.NewRecorder()
-	h.hubServicesHandler(w, req)
+	h.ensureHubViewService().ServicesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}

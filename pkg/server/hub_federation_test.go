@@ -53,7 +53,7 @@ func TestHubNodesHandler_MergesFederation(t *testing.T) {
 	h.SetFederationClient(fc)
 
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
+	h.ensureHubViewService().NodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
@@ -90,7 +90,7 @@ func TestHubNodesHandler_FederationMeshIsolation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/nodes", nil)
 	req = req.WithContext(withMesh(req.Context(), "B"))
 	w := httptest.NewRecorder()
-	h.hubNodesHandler(w, req)
+	h.ensureHubViewService().NodesHandler(w, req)
 	var resp []struct {
 		ID string `json:"id"`
 	}
@@ -122,7 +122,7 @@ func TestFederationNodesEndpoint_ByMesh(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil)
 	req = req.WithContext(withMesh(req.Context(), "B"))
 	w := httptest.NewRecorder()
-	h.federationNodesHandler(w, req)
+	h.ensureHubViewService().FederationNodesHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
@@ -143,7 +143,7 @@ func TestFederationNodesEndpoint_NoRouteTable(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{logger: testutil.DiscardLogger()} // routeTable nil
 	w := httptest.NewRecorder()
-	h.federationNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil))
+	h.ensureHubViewService().FederationNodesHandler(w, httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", w.Code)
 	}
