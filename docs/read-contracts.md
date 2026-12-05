@@ -24,6 +24,7 @@
 | `GET /api/files` | `partial` / `failed_volumes` | 多卷聚合时某卷列举失败被跳过；显式 `?volume=` 的失败**仍整体 502** | v2 文件列表横幅 + 重试 |
 | `GET /api/files/search` | `truncated` | 外部卷遍历触达条目（50000）/超时（10s）上限 | v2 搜索横幅 |
 | `GET /api/stats` | `partial` / `partial_reasons` | 遍历跳过路径（数字偏小）或磁盘探测失败（`disk_*` 零值） | v2 概览 KPI 副标题 + title |
+| `GET /api/audit` | `truncated` | 结果被 `limit` 截断（还有更早的历史）；`total` 只是本次返回条数 |
 | `GET /api/audit` | `partial` / `partial_reasons` | 热段（journal）或冷段（归档）读取失败被跳过 —— 少一段历史会被当成「当时没发生」 | v2 审计分区横幅 |
 | `GET /api/audit/export` | 响应头 `X-Audit-Partial: 1` | 同上；导出是流式数组，无法塞字段 ⇒ 用响应头 | 导出脚本 |
 | `GET /api/volumes` | `usage_known` | `false` ⇒ 该卷**没有任何用量来源**（配额层/容量池/后端 UsageProvider 都没报）⇒ `usage` 的 0 是占位值，UI 必须显示「未知」 | v2 卷分区 |

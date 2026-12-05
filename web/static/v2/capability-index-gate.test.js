@@ -73,3 +73,59 @@ test('能力矩阵里提到的 v2 文件必须存在（防表漂移）', () => {
   assert.deepStrictEqual(gone, [],
     '能力矩阵登记了不存在的文件（表已漂移）：' + NL + '  ' + gone.join(NL + '  '));
 });
+
+/** parseCapabilityRows 解析能力表数据行：{ provider, api }（provider 取该行第一个 v2 文件）。 */
+function parseCapabilityRows(doc) {
+  const rows = [];
+  const lineRe = /^\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.*?)\s*\|\s*$/gm;
+  let m;
+  while ((m = lineRe.exec(doc)) !== null) {
+    const providerCell = m[2];
+    const apiCell = m[3];
+    const pm = providerCell.match(/web\/static\/v2\/([\w.-]+\.js)/);
+    if (!pm) { continue; } // 非 v2 模块行（如 pkg/** 能力或表头/分隔行）
+    rows.push({ provider: pm[1], api: apiCell });
+  }
+  return rows;
+}
+
+test('能力矩阵的「关键 API」必须真的在提供方里定义（防表与实现漂移）', () => {
+  const doc = fs.readFileSync(DOC, 'utf8');
+  const rows = parseCapabilityRows(doc);
+  assert.ok(rows.length >= 10, '解析到的能力行过少（' + rows.length + '），表格格式可能变了');
+  const bad = [];
+  for (const r of rows) {
+    const file = path.join(DIR, r.provider);
+    if (!fs.existsSync(file)) { continue; } // 由另一条用例负责报「文件不存在」
+    const src = fs.readFileSync(file, 'utf8');
+    // 只校验 `v2Xxx.member` 形态（`v2Xxx` 单独出现 = 全局名，无需再查成员）。
+    const refs = [...r.api.matchAll(/`(v2[A-Za-z]+)\.([A-Za-z_][\w]*)/g)];
+    for (const [, global, member] of refs) {
+      if (!src.includes(global)) {
+        bad.push(r.provider + ': 缺全局 ' + global);
+        continue;
+      }
+      const defined = new RegExp('\\b' + member + '\\s*[:=]|function\\s+' + member + '\\b').test(src);
+      if (!defined) { bad.push(r.provider + ': 未定义成员 ' + member); }
+    }
+  }
+  assert.deepStrictEqual(bad, [],
+    '能力矩阵登记的关键 API 在提供方里找不到（表已漂移，下一个人会照着表去找一个不存在的方法）：'
+    + NL + '  ' + bad.join(NL + '  '));
+});
+
+test('能力矩阵「关键 API」门禁自测：解析与匹配都有效', () => {
+  const rows = parseCapabilityRows(
+    '| 能力 | 提供方 | 关键 API | 约定 |' + NL +
+    '| --- | --- | --- | --- |' + NL +
+    '| 甲 | `web/static/v2/x.js` | `v2x.run(a)` / `.stale()` | 说明 |' + NL +
+    '| 乙 | `pkg/server/y` | 不是前端能力 | 说明 |' + NL);
+  assert.strictEqual(rows.length, 1, '只应解析出 v2 提供方的行');
+  assert.strictEqual(rows[0].provider, 'x.js');
+  const refs = [...rows[0].api.matchAll(/`(v2[A-Za-z]+)\.([A-Za-z_][\w]*)/g)];
+  assert.strictEqual(refs.length, 1, '只应抓第一个 `v2Xxx.member` 形态');
+  assert.strictEqual(refs[0][1], 'v2x');
+  assert.strictEqual(refs[0][2], 'run');
+  assert.ok(new RegExp('\\brun\\s*[:=]').test('  run: function () {}'), '应识别对象成员定义');
+  assert.ok(!new RegExp('\\brun\\s*[:=]').test('  runner: 1'), '相似前缀不算');
+});

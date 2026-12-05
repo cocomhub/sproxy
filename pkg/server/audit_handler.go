@@ -33,6 +33,8 @@ type auditResponse struct {
 	Partial bool `json:"partial,omitempty"`
 	// PartialReasons 是具体原因（用户可读）。
 	PartialReasons []string `json:"partial_reasons,omitempty"`
+	// Truncated 表示**本次结果被 limit 截断**（更早的历史还有，继续缩小 since/加大 limit 可取）。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // auditFilterFromQuery 把 query 参数映射为统一过滤条件（唯一映射点，两端点共用）。
@@ -238,9 +240,15 @@ func (h *Handlers) auditHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	events, degraded := h.readAuditEvents(r.Context(), f, limit, true)
+	// 多读 1 条判断「是否还有更早的历史」（读面契约，2026-12-04）：
+	// 此前 `total` 恒等于本次返回条数 ⇒ limit 截断时客户端无法区分「就这么多」与「还有更多」。
+	events, degraded := h.readAuditEvents(r.Context(), f, limit+1, true)
+	truncated := len(events) > limit
+	if truncated {
+		events = events[:limit]
+	}
 	sendJSONResponse(w, auditResponse{
-		Events: events, Total: len(events),
+		Events: events, Total: len(events), Truncated: truncated,
 		Partial: len(degraded) > 0, PartialReasons: degraded,
 	}, http.StatusOK)
 }
