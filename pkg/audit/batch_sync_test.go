@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestSyncBatch_FlushesByTime 定时器必须把「未满批次」的条目刷盘。
@@ -43,9 +45,11 @@ func TestSyncBatch_FlushesByTime(t *testing.T) {
 		}
 	}
 
+	// 等待窗口按 -race/负载放大（R14：硬编码窗口在 CI 负载下会被误判）。定时器 20ms，
+	// 只要时间内任何一次 fsync 到达即满足契约；放大不改判据强度。
 	select {
 	case <-syncedCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.ScaleTimeout(2 * time.Second)):
 		t.Fatal("SyncBatch 未按时间刷盘（kill -9 会丢未满批次证据）")
 	}
 }

@@ -121,38 +121,16 @@ func TestV2_ConsoleTableShowsLoadingPlaceholder(t *testing.T) {
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	// 在 600ms 窗口内轮询：占位行必须出现（「加载中…」）。
-	found := false
-	for i := 0; i < 12; i++ {
-		txt, err := page.Locator("#v2-cs-volumes").TextContent(playwright.LocatorTextContentOptions{Timeout: playwright.Float(200)})
-		if err == nil && containsAny(txt, "加载中") {
-			found = true
-			break
-		}
-		// 轮询由 Locator 的 200ms 超时自然形成间隔（不用 WaitForTimeout：已弃用且易 flaky）。
-	}
+	// 占位行必须出现（「加载中…」）。响应被 `hold` 挂住 ⇒ 占位**必然**一直可见，
+	// 因此这里可以放心等到上限（`waitTextVisible` 用 testutil.WaitFor，≥30s 下限）：
+	// 原来的「12×200ms ≈ 2.4s」在 CI 负载下会在渲染前耗尽 ⇒ 偶发红（实测两次 PR）。
+	// 这不会掩盖回归：若占位真的缺失，等待会在上限后失败。
+	waitTextVisible(t, page, "#v2-cs-volumes", "加载中", 8000)
 	close(hold) // 放行响应
-	if !found {
-		t.Fatal("慢网络下卷表必须先显示「加载中…」占位（此前是纯空白，与「没有卷」不可区分）")
-	}
 	// 返回后占位被真实内容替换（空态出现）。
 	if err := waitLoc(page, "#v2-cs-volumes-empty", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("数据到达后应显示空态: %v", err)
 	}
-}
-
-// containsAny 是极简子串判定（避免为一个断言引入 strings 依赖歧义）。
-func containsAny(s, sub string) bool {
-	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 // TestV2_ModalLocksBodyScroll 锁定「模态打开锁背景滚动、关闭恢复」。
