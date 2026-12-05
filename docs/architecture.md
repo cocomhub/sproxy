@@ -234,7 +234,9 @@ func init() {
 **响应体读取（`streamBody`）**：经 `io.Pipe` + 后台 goroutine 预解密（实测改为 Read 内同步
 解密吞吐不升反降，故保留流水线重叠）；`Close` **同时关闭管道与底层流**（旧实现只关管道，
 对端继续写时解密 goroutine 会卡在 `stream.Read` 直到 mux 关闭 ⇒ 流/goroutine 泄漏）；
-`pr` 用原子指针，使 `Close` 与在途 `Read` 可并发（HTTP 取消/放弃响应体）。
+`pr` 用原子指针，使 `Close` 与在途 `Read` 可并发（HTTP 取消/放弃响应体）。64 KiB 预读缓冲
+**池化复用**：`Read` 全程持锁、`Close` 先关管道/流解除阻塞再持锁归还（顺序不可反），
+小响应体不再每请求分配 64 KiB（1 KiB body：73.7 KB → 3.8 KB B/op，~3× 更快）。
 
 ### hub 层（`pkg/tunnel/hub`）
 
