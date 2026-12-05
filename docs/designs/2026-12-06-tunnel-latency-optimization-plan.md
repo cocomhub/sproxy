@@ -46,11 +46,17 @@
 ### P0（已落地）meta 帧合并
 - 收益：空请求 −30% 延迟、−16 allocs；风险低；无协议变化。
 
-### P1 帧/唤醒继续收敛（低风险，预期空请求 < 200 µs）
-- `CloseWrite` 与最后一帧合并（mux 帧头已有 Flags：在末帧置 close 标志，省一个帧）；
-- 响应 meta 与首块 body 合并写（同一 `Stream.Write`，需处理短写/窗口）；
-- `Do` 的请求 `CloseWrite` 与 body 末帧合并；
-- 判据：`FramesSent/op` 下降，空请求 bench ≥15% 改善；大 body 吞吐 ±3%。
+### P1 帧/唤醒继续收敛（**部分已落地**）
+- ✅ **meta 与首块 body 合并写**（2026-12-06）：请求（`sendEncryptedRequest`）与响应
+  （`writeEncryptedStream`）把 `[len][meta]` 与第一个加密块合并为一次 `writeFull`，其余
+  body 用同一加密器续写（v2 序号连续）。协议字节流不变。
+  - 实测（真实 TCP 加密隧道，1 KiB 请求，同机 A/B）：**565–707 µs（1.45–1.81 MB/s）
+    → 238–303 µs（3.4–4.2 MB/s）**，allocs 183 → 157；空 body 请求无合并对象，延迟持平；
+    1 MiB 请求在噪声内（未回退）。
+- ⬜ `CloseWrite` 与末帧合并（mux Flags + 版本门控）：**暂缓**——原型去掉重复
+  `CloseWrite` 后 nil-key 路径出现阻塞（双重 close 帧虽然冗余但幂等），需协议级
+  flag + 版本协商与完整双端测试，风险高于收益，留待 P4 之后评估。
+- 判据：帧计数下降、空/小 body 延迟改善、大 body 吞吐 ±3%。
 
 ### P2 服务端请求体解密去 pipe（**已评估，不采用**）
 - 原型：lazy `decryptReader`（`Read` 时解密一块，池化明文块）替代 `io.Pipe` + goroutine；
