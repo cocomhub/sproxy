@@ -157,7 +157,7 @@ func (h *Handlers) volumeDetailHandler(w http.ResponseWriter, r *http.Request) {
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	usage, state := h.volumeStatusMeta(acc.vol, normalizeOwner(ownerFromRequest(r)))
+	usage, _, state := h.volumeStatusMeta(acc.vol, normalizeOwner(ownerFromRequest(r)))
 	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷的惰性补注入
 	caps := []string{}
 	settings, ok, serr := h.collectAllVolumeSettings(r.Context(), name, acc.be)

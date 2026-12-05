@@ -930,6 +930,7 @@
     "（统计不完整，实际可能更多）": " (incomplete statistics — actual may be higher)",
     "统计不完整：": "Statistics incomplete: ",
     "审计历史读取不完整": "Audit history is incomplete",
+    "未知（该卷暂无用量来源）": "Unknown (no usage source for this volume)",
     "（结果可能缺少部分事件）": " (some events may be missing)",
     "审计历史读取不完整：": "Audit history is incomplete: ",
     "审计历史读取不完整（结果可能缺少部分事件）":

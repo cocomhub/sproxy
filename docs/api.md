@@ -1821,6 +1821,10 @@ Hub 中转 WebRTC 的信令投递面。仅 `hub.enabled` 且路由表装配时�
 
 - `state` 取值：`healthy`（探针通过）/ `degraded`（后端不可达）/ `unknown`（后端未实现探针）
 - 本地卷恒 `healthy`；外部卷（baidupcs/webdav/s3/sftp）探针缓存 30s（列表触发惰性探测）
+- **`usage_known`**（读面契约，2026-12-04）：`false` ⇒ 该卷**没有任何用量来源**
+  （配额层 / 容量池 / 后端 `UsageProvider` 都没报）⇒ `usage` 的 0 是占位值，**未知 ≠ 0**，
+  UI 显示「未知（该卷暂无用量来源）」而不是 0%；`/metrics` 的卷用量指标也不输出该卷
+  （写 0 会让水位告警误以为卷是空的）。
 
 ### 冷热分层（roadmap §3 P1：卷 `tier` + 自动降级 + 读时回迁）
 

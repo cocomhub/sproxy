@@ -26,6 +26,7 @@
 | `GET /api/stats` | `partial` / `partial_reasons` | 遍历跳过路径（数字偏小）或磁盘探测失败（`disk_*` 零值） | v2 概览 KPI 副标题 + title |
 | `GET /api/audit` | `partial` / `partial_reasons` | 热段（journal）或冷段（归档）读取失败被跳过 —— 少一段历史会被当成「当时没发生」 | v2 审计分区横幅 |
 | `GET /api/audit/export` | 响应头 `X-Audit-Partial: 1` | 同上；导出是流式数组，无法塞字段 ⇒ 用响应头 | 导出脚本 |
+| `GET /api/volumes` | `usage_known` | `false` ⇒ 该卷**没有任何用量来源**（配额层/容量池/后端 UsageProvider 都没报）⇒ `usage` 的 0 是占位值，UI 必须显示「未知」 | v2 卷分区 |
 | `GET /api/quota` | `partial` | 某可访问卷无每用户配额权威（`used/capacity` 不含它） | v2 配额视图、`sclient quota`（已有「汇总不完整」提示） |
 | `GET /api/issues` | `truncated` | 事项清单达上限 | v2 事项分区 |
 
