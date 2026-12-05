@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 )
 
@@ -30,7 +29,7 @@ import (
 const issuesRetryInterval = 5 * time.Minute
 
 // IssueCenter 返回事项中枢（未装配 ⇒ nil）。
-func (h *Handlers) IssueCenter() *issuesapi.Center {
+func (h *Handlers) IssueCenter() *issues.Center {
 	if h == nil || h.issuesAPI == nil {
 		return nil
 	}

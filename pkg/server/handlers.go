@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -104,7 +104,7 @@ func (h *Handlers) SetNodeRegistry(r *NodeRegistry) { h.nodeRegistry = r }
 
 // SetIssueCenter 注入「待处理事项」中枢与可选的手动扫描实现（装配根在**卷装配完成后**调用；
 // 路由已在 RegisterRoutes 期注册，本方法只发布依赖 → 见 IssuesAPI 的并发语义注释）。
-func (h *Handlers) SetIssueCenter(c *issuesapi.Center, scanner func(ctx context.Context) issuesapi.ScanStats) {
+func (h *Handlers) SetIssueCenter(c *issues.Center, scanner func(ctx context.Context) issues.ScanStats) {
 	if h.issuesAPI == nil {
 		return
 	}
@@ -120,7 +120,7 @@ func (h *Handlers) SetIssueCenter(c *issuesapi.Center, scanner func(ctx context.
 }
 
 // IssuesAPI 返回事项 HTTP 面（供 API/UI 装配与测试；未创建时为 nil）。
-func (h *Handlers) IssuesAPI() *issuesapi.API { return h.issuesAPI }
+func (h *Handlers) IssuesAPI() *issues.API { return h.issuesAPI }
 
 // SetShareStore 注入分享存储后端（statestore.md §5.2 装配层改动：nil = 未装配，
 // RegisterRoutes 已装配 *share.Store 本地形态；非 nil = 分享切 StateStore 后端
@@ -788,7 +788,7 @@ func (h *Handlers) stagingQuotaTrackerFor(owner string) syncpkg.StagingQuotaTrac
 }
 
 // bwBucketFor 返回 owner 的带宽令牌桶（懒建缓存；限速关闭/无速率时 nil = 不限速）。
-// CoordBackend=file 时桶装配跨实例协调器（opsapi.ByteFileCoordinator，按 owner 共享字节配额）。
+// CoordBackend=file 时桶装配跨实例协调器（ops.ByteFileCoordinator，按 owner 共享字节配额）。
 func (h *Handlers) bwBucketFor(owner string, bps, burst int64) *files.TokenBucket {
 	if bps <= 0 {
 		return nil
@@ -809,14 +809,14 @@ func (h *Handlers) bwBucketFor(owner string, bps, burst int64) *files.TokenBucke
 
 // bwCoordinatorFor 构造带宽跨实例协调器（coord_backend=file）：按 owner 字节预算的
 // 文件原子计数后端。协调器单例缓存（bwCoordOnce）；未启用/后端 local → nil。
-func (h *Handlers) bwCoordinatorFor(cfg *Config) *opsapi.ByteFileCoordinator {
+func (h *Handlers) bwCoordinatorFor(cfg *Config) *ops.ByteFileCoordinator {
 	h.bwCoordOnce.Do(func() {
 		dir := cfg.StorageRoot
 		if dir == "" {
 			h.bwCoord = nil
 			return
 		}
-		h.bwCoord = opsapi.NewByteFileCoordinator(cfg.RateLimit.Bandwidth.PerOwnerBPS, time.Second, dir, h.logger)
+		h.bwCoord = ops.NewByteFileCoordinator(cfg.RateLimit.Bandwidth.PerOwnerBPS, time.Second, dir, h.logger)
 	})
 	return h.bwCoord
 }

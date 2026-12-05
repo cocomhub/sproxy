@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package opsapi
+package ops
 
 // bandwidth_coord.go 是带宽限速的跨实例协调后端（rate_limit.bandwidth.coord_backend=file）。
 //

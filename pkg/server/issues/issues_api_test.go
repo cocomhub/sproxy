@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
@@ -21,9 +20,9 @@ import (
 func newIssuesAPIForTest(t *testing.T) (*API, *Center) {
 	t.Helper()
 	c := NewIssueCenter(filepath.Join(t.TempDir(), "issues.json"))
-	c.ReportStorageIssue("baidu", string(issues.KindDirMetaAmbiguous), "OypE/abc",
+	c.ReportStorageIssue("baidu", string(KindDirMetaAmbiguous), "OypE/abc",
 		"容器内有 2 个 dir-meta；建议：人工仲裁后经 GC 清理旧 blob", false)
-	c.ReportStorageIssue("baidu", string(issues.KindContainerNotIndexed), "OypE/def",
+	c.ReportStorageIssue("baidu", string(KindContainerNotIndexed), "OypE/def",
 		"dir_id 不在索引；建议：重建索引", true)
 	return NewIssuesAPI(c), c
 }
@@ -96,14 +95,14 @@ func TestIssuesAPI_ListAndFilters(t *testing.T) {
 	if v.Total != 2 {
 		t.Fatalf("total = %d，期望 2", v.Total)
 	}
-	if v.Stats[string(issues.StatusNeedsHuman)] != 1 || v.Stats[string(issues.StatusOpen)] != 1 {
+	if v.Stats[string(StatusNeedsHuman)] != 1 || v.Stats[string(StatusOpen)] != 1 {
 		t.Fatalf("stats 不符：%+v", v.Stats)
 	}
 
 	// 按状态筛
 	rec = doReq(h, "GET", "/api/issues?status=needs_human")
 	_ = json.Unmarshal(rec.Body.Bytes(), &v)
-	if len(v.Items) != 1 || v.Items[0].Kind != issues.KindDirMetaAmbiguous {
+	if len(v.Items) != 1 || v.Items[0].Kind != KindDirMetaAmbiguous {
 		t.Fatalf("按状态筛选不符：%+v", v.Items)
 	}
 	// 按未解决筛
@@ -119,13 +118,13 @@ func TestIssuesAPI_Detail(t *testing.T) {
 	t.Parallel()
 	a, c := newIssuesAPIForTest(t)
 	h := handlerFor(t, a, "GET", "/issues/detail")
-	id := c.Manager().List(issues.ListFilter{Kind: issues.KindDirMetaAmbiguous})[0].ID
+	id := c.Manager().List(ListFilter{Kind: KindDirMetaAmbiguous})[0].ID
 
 	rec := doReq(h, "GET", "/api/issues/detail?id="+id)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 = %d，body=%s", rec.Code, rec.Body.String())
 	}
-	var it issues.Item
+	var it Item
 	if err := json.Unmarshal(rec.Body.Bytes(), &it); err != nil {
 		t.Fatalf("解析: %v", err)
 	}
@@ -146,7 +145,7 @@ func TestIssuesAPI_Resolve(t *testing.T) {
 	t.Parallel()
 	a, c := newIssuesAPIForTest(t)
 	h := handlerFor(t, a, "POST", "/issues/resolve")
-	id := c.Manager().List(issues.ListFilter{Kind: issues.KindDirMetaAmbiguous})[0].ID
+	id := c.Manager().List(ListFilter{Kind: KindDirMetaAmbiguous})[0].ID
 
 	// 缺 note ⇒ 400（强制人工写明处置方式）
 	if rec := doReq(h, "POST", "/api/issues/resolve?id="+id); rec.Code != http.StatusBadRequest {
@@ -158,7 +157,7 @@ func TestIssuesAPI_Resolve(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 = %d，body=%s", rec.Code, rec.Body.String())
 	}
-	if n := len(c.Manager().List(issues.ListFilter{UnresolvedOnly: true})); n != 1 {
+	if n := len(c.Manager().List(ListFilter{UnresolvedOnly: true})); n != 1 {
 		t.Fatalf("解决后未解决应剩 1 条，got %d", n)
 	}
 	it, _ := c.Manager().Get(id)

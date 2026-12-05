@@ -23,9 +23,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+	clusvol "github.com/cocomhub/sproxy/pkg/volume/ext/cluster"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
 	"github.com/cocomhub/sproxy/internal/logging"
@@ -61,7 +62,6 @@ import (
 	quic "github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/quic"
 	wsxfer "github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/ws"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
-	"github.com/cocomhub/sproxy/pkg/volume/ext/cluster"
 	s3ext "github.com/cocomhub/sproxy/pkg/volume/ext/s3"
 	"github.com/cocomhub/sproxy/pkg/volume/federated"
 	"github.com/cocomhub/sproxy/pkg/volume/ftp"
@@ -904,7 +904,7 @@ type runServerRuntime struct {
 	// issueCenter 是**待处理事项中枢**（用户裁定 2026-11-10）：登记「引擎无法自主决策 / 需重试」
 	// 的存储问题（如改名后旧目录 meta 删除失败、dir_id 不在索引）。持有于 runtime ⇒
 	// 启动扫描、定期重试与 API/Web UI 共享**同一份**账本。
-	issueCenter *issuesapi.Center
+	issueCenter *issues.Center
 	cleanups    []func()
 }
 
@@ -1365,7 +1365,7 @@ func (rt *runServerRuntime) setupServerCore() error {
 	// Web UI 查看与处理，并由调度器定期重试。账本落 <storage_root>/meta/state/issues.json。
 	//
 	// 注意：IssueCenter 必须在 secret 后端**注册之前**创建，因为注册即注入（否则上报是 no-op）。
-	issueCenter := issuesapi.NewIssueCenter(issuesapi.DefaultIssuesStorePath(cfg.StorageRoot))
+	issueCenter := issues.NewIssueCenter(issues.DefaultIssuesStorePath(cfg.StorageRoot))
 	rt.issueCenter = issueCenter
 	// 「blob md5 未收敛」待复查接线：**必须在卷后端类型注册/卷装配之前**建立，
 	// 否则 baidupcs 后端构造时读到的接线器仍为 nil（能力静默关闭）。
@@ -1446,8 +1446,8 @@ func (rt *runServerRuntime) setupServerCore() error {
 	// 「特别是启动时发现残留数据无法自主决策的情况必须能人工感知到问题并接入处理」。
 	// 设计约束：绝不用 start-up 阻塞（审查要访问远端后端）⇒ goroutine + 超时；失败只记日志。
 	// 同一实现也提供**手动触发**入口（POST /api/issues/scan）⇒ 与启动扫描共用一份逻辑。
-	scan := func(sctx context.Context) issuesapi.ScanStats {
-		return issueCenter.ScanVolumesOnce(sctx, issuesapi.ScanTargetsFromSet(h.Volumes()), 1)
+	scan := func(sctx context.Context) issues.ScanStats {
+		return issueCenter.ScanVolumesOnce(sctx, issues.ScanTargetsFromSet(h.Volumes()), 1)
 	}
 	go func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -1465,9 +1465,9 @@ func (rt *runServerRuntime) setupServerCore() error {
 	// **定期重试**（用户裁定 2026-11-10：「后续定期重试处理，最终必须成功」）：
 	// 执行器把领域侧修复能力（当前：清理非权威目录 meta）按事项类型分流；未覆盖的类型由
 	// Manager 转 needs_human（绝不静默跳过）。调度器未装配时注册为 no-op（零回归）。
-	issuesExecs := issuesapi.NewIssuesExecutors(issuesapi.ExecutorDeps{
+	issuesExecs := issues.NewIssuesExecutors(issues.ExecutorDeps{
 		// 取修复目标经统一卷视图直接断言装饰后的 FS（不再直连后端 FS 视图，也不再解包，见 R27）。
-		Resolve: issuesapi.CleanupTargetResolver(h.Volumes()),
+		Resolve: issues.CleanupTargetResolver(h.Volumes()),
 		Log:     logger,
 		// 「blob md5 未收敛」重试：**迟绑定**读接线器（此时已建立）——
 		// 副本由接线器按 (volume, rel) 反查，避免事项携带随机路径导致 ID 不稳定。
@@ -1476,7 +1476,7 @@ func (rt *runServerRuntime) setupServerCore() error {
 		},
 		// 「删除残留 blob」（KindBlobCleanupFailed）：按卷原生 FS 删指定物理 blob 路径
 		// （secretdata 上报的是容器内 blob，不是逻辑 rel ⇒ 必须 Innermost）。
-		DeleteBlob: issuesapi.BlobCleanupDeleter(h.Volumes()),
+		DeleteBlob: issues.BlobCleanupDeleter(h.Volumes()),
 		// 「写入时远端不可见」待复核（KindBlobPendingVerify）重试（见 reverifyPendingBlob）。
 		ReverifyPendingBlob: reverifyPendingBlob(h.Volumes()),
 		// 「云端下载失败」（KindCloudDownloadFailed）：按转存目标 (卷, rel) 定位任务并重试，
@@ -1557,11 +1557,11 @@ func (rt *runServerRuntime) startClusterIndexSync(h *server.Handlers) {
 	}
 	interval := cfg.Cluster.ResyncInterval
 	if interval < 0 {
-		interval = -1 // 显式关闭：clusterapi.StartClusterIndexSync 内部按 <0 跳过 resync
+		interval = -1 // 显式关闭：clustercoord.StartClusterIndexSync 内部按 <0 跳过 resync
 	} else if interval == 0 {
 		interval = 5 * time.Minute
 	}
-	stop := clusterapi.StartClusterIndexSync(rt.ctx, st, h.FilesService(), interval, logger)
+	stop := clustercoord.StartClusterIndexSync(rt.ctx, st, h.FilesService(), interval, logger)
 	rt.addCleanup(stop)
 	logger.Info("集群索引同步已装配", "resync_interval", interval.String())
 }
@@ -1792,7 +1792,7 @@ func (rt *runServerRuntime) setupSyncVolumeBackends(exec *syncexec.Executor, h *
 		// 在持有节点本地（cluster.credentials + cluster.credential_sign_key），出口侧
 		// 不持有签发 SK（评审 I1：此前传 64-hex 串致装配恒失败，且扩大 SK 泄露面）。
 		if id, idErr := server.LoadXferIdentity(cfg); idErr == nil {
-			cluster.RegisterBackend(remote.NewRelayDialer(hubC, remote.ServiceName), id)
+			clusvol.RegisterBackend(remote.NewRelayDialer(hubC, remote.ServiceName), id)
 		} else {
 			// **评审 I8（静默不注册）**：身份加载失败时 egress 后端不注册，随后任何
 			// `type: egress` 卷会在装配层以混乱错误失败——显式告警，避免运维把

@@ -3,7 +3,7 @@
 
 //go:build unix
 
-package opsapi
+package ops
 
 import (
 	"context"

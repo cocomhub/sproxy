@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 // issues_api.go 是「待处理事项」的 **HTTP 面**（唯一实现）。
 //
@@ -28,7 +28,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/audit"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
@@ -130,7 +129,7 @@ func (a *API) Routes() []router.Route[http.HandlerFunc] {
 type issuesListView struct {
 	Total  int            `json:"total"`
 	Stats  map[string]int `json:"stats"`
-	Items  []issues.Item  `json:"items"`
+	Items  []Item         `json:"items"`
 	Status string         `json:"status,omitempty"`
 	Volume string         `json:"volume,omitempty"`
 	Kind   string         `json:"kind,omitempty"`
@@ -143,9 +142,9 @@ func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	f := issues.ListFilter{
-		Status: issues.Status(strings.TrimSpace(q.Get("status"))),
-		Kind:   issues.Kind(strings.TrimSpace(q.Get("kind"))),
+	f := ListFilter{
+		Status: Status(strings.TrimSpace(q.Get("status"))),
+		Kind:   Kind(strings.TrimSpace(q.Get("kind"))),
 		Volume: strings.TrimSpace(q.Get("volume")),
 	}
 	if v := strings.TrimSpace(q.Get("unresolved")); v == "1" || strings.EqualFold(v, "true") {

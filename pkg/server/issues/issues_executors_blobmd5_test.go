@@ -1,15 +1,13 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 import (
 	"context"
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 )
 
 // TestRunBlobMD5ReconcileArgs 锁定「blob md5 未收敛」重试执行器的契约：
@@ -22,16 +20,16 @@ import (
 // (volume, rel) 自行反查副本 —— 见 cmd/sproxy/blob_reconcile_wiring.go。
 func TestRunBlobMD5ReconcileArgs(t *testing.T) {
 	t.Parallel()
-	base := issues.Item{Volume: "baidu", Path: "jav/a/b.bin"}
+	base := Item{Volume: "baidu", Path: "jav/a/b.bin"}
 
 	// ① 缺任一要素 ⇒ 错误
 	for _, tc := range []struct {
 		name string
-		item issues.Item
+		item Item
 		want string
 	}{
-		{"缺卷名", issues.Item{Path: base.Path}, "卷名"},
-		{"缺 rel", issues.Item{Volume: base.Volume}, "rel"},
+		{"缺卷名", Item{Path: base.Path}, "卷名"},
+		{"缺 rel", Item{Volume: base.Volume}, "rel"},
 	} {
 		err := runBlobMD5Reconcile(context.Background(), ExecutorDeps{
 			ReconcileBlobMD5: func(context.Context, string, string) error { return nil },
@@ -70,7 +68,7 @@ func TestNewIssuesExecutorsRegistersBlobMD5(t *testing.T) {
 	execs := NewIssuesExecutors(ExecutorDeps{
 		ReconcileBlobMD5: func(context.Context, string, string) error { return nil },
 	})
-	fn, ok := execs[issues.KindBlobMD5Unconverged]
+	fn, ok := execs[KindBlobMD5Unconverged]
 	if !ok || fn == nil {
 		t.Fatalf("KindBlobMD5Unconverged 未注册执行器（会被转人工）：%v", execs)
 	}
@@ -79,8 +77,8 @@ func TestNewIssuesExecutorsRegistersBlobMD5(t *testing.T) {
 	execs = NewIssuesExecutors(ExecutorDeps{
 		ReconcileBlobMD5: func(context.Context, string, string) error { called = true; return nil },
 	})
-	if err := execs[issues.KindBlobMD5Unconverged](context.Background(),
-		issues.Item{Volume: "v", Path: "r"}); err != nil || !called {
+	if err := execs[KindBlobMD5Unconverged](context.Background(),
+		Item{Volume: "v", Path: "r"}); err != nil || !called {
 		t.Fatalf("执行器未调用注入动作：err=%v called=%v", err, called)
 	}
 }

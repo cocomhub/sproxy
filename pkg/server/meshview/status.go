@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package meshapi
+package meshview
 
 // mesh_status.go 提供 `GET /api/mesh/status`：跨节点（mesh）面的**只读运维视图**（W1）。
 //

@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package opsapi
+package ops
 
 // bandwidth_coord_test.go 验证带宽限速跨实例协调后端（coord_backend=file）：
 //  1. 跨实例共享：两个 ByteFileCoordinator 实例共用同一 storage 目录，同一 owner 字节

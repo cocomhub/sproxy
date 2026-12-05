@@ -17,11 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 
 	"github.com/cocomhub/sproxy/pkg/server"
 	serverconfig "github.com/cocomhub/sproxy/pkg/server/config"
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
@@ -2697,7 +2696,7 @@ func TestV2Issues_HasActionablePerItem(t *testing.T) {
 
 	// 事项中枢由装配根注入（RegisterRoutes 只建 HTTP 面）。测试里自行构造并注入，
 	// 这样用例不依赖"默认装配是否有 center"，同时走**生产同一套** Manager/Report 路径。
-	center := issuesapi.NewIssueCenter("") // 空路径 ⇒ 内存账本（测试用，不落盘）
+	center := issues.NewIssueCenter("") // 空路径 ⇒ 内存账本（测试用，不落盘）
 	h.SetIssueCenter(center, nil)
 	mgr := center.Manager()
 	if mgr == nil {

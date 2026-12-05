@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/meshapi"
+	"github.com/cocomhub/sproxy/pkg/server/meshview"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -55,7 +55,7 @@ func meshACLTestConfig(t *testing.T) *Config {
 func TestMeshACL_OwnerScoped(t *testing.T) {
 	cfg := meshACLTestConfig(t)
 
-	got := meshapi.EntriesForOwner(cfg, "alice")
+	got := meshview.EntriesForOwner(cfg, "alice")
 	if len(got) != 2 {
 		t.Fatalf("alice 应看到 2 条（两卷各一），得到 %d: %+v", len(got), got)
 	}
@@ -76,13 +76,13 @@ func TestMeshACL_OwnerScoped(t *testing.T) {
 		}
 	}
 	// 其它 owner 视角：bob 只 1 条，carol 只 1 条，无人可见的 owner 为空。
-	if n := len(meshapi.EntriesForOwner(cfg, "bob")); n != 1 {
+	if n := len(meshview.EntriesForOwner(cfg, "bob")); n != 1 {
 		t.Errorf("bob 应看到 1 条，得到 %d", n)
 	}
-	if n := len(meshapi.EntriesForOwner(cfg, "carol")); n != 1 {
+	if n := len(meshview.EntriesForOwner(cfg, "carol")); n != 1 {
 		t.Errorf("carol 应看到 1 条，得到 %d", n)
 	}
-	if n := len(meshapi.EntriesForOwner(cfg, "dave")); n != 0 {
+	if n := len(meshview.EntriesForOwner(cfg, "dave")); n != 0 {
 		t.Errorf("无授权的 owner 应看到 0 条，得到 %d", n)
 	}
 }
@@ -109,7 +109,7 @@ func newMeshACLHandlers(t *testing.T, cfg *Config) *Handlers {
 }
 
 // doMeshACL 发一次 GET /api/mesh/acl（可带查询串）并解析响应。
-func doMeshACL(t *testing.T, h *Handlers, query string) meshapi.MeshACLResponse {
+func doMeshACL(t *testing.T, h *Handlers, query string) meshview.MeshACLResponse {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/mesh/acl"+query, nil)
 	req.Body = http.NoBody // 真实服务端请求经 net/http 规范化后 Body 恒非 nil
@@ -123,7 +123,7 @@ func doMeshACL(t *testing.T, h *Handlers, query string) meshapi.MeshACLResponse 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var out meshapi.MeshACLResponse
+	var out meshview.MeshACLResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("解析响应: %v body=%s", err, rec.Body.String())
 	}
@@ -163,7 +163,7 @@ func TestMeshACL_HandlerUsesActorOwner(t *testing.T) {
 
 // TestMeshACL_EmptyWhenNoConfig 钉住未装配配置时不 panic，返回空数组（`[]` 而非 `null`）。
 func TestMeshACL_EmptyWhenNoConfig(t *testing.T) {
-	entries := meshapi.EntriesForOwner(nil, "alice")
+	entries := meshview.EntriesForOwner(nil, "alice")
 	if entries == nil {
 		t.Fatal("应返回空切片而非 nil（nil 序列化为 null，客户端渲染不友好）")
 	}
@@ -173,7 +173,7 @@ func TestMeshACL_EmptyWhenNoConfig(t *testing.T) {
 	// 卷无 ACL（nil）时同样安全跳过。
 	cfg := Default()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: t.TempDir()}}
-	if got := meshapi.EntriesForOwner(cfg, "alice"); len(got) != 0 {
+	if got := meshview.EntriesForOwner(cfg, "alice"); len(got) != 0 {
 		t.Fatalf("无 ACL 卷应无条目: %+v", got)
 	}
 }
@@ -188,7 +188,7 @@ func TestMeshACL_AnonymousActor(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
-	if got := meshapi.EntriesForOwner(cfg, "anonymous"); len(got) != 1 {
+	if got := meshview.EntriesForOwner(cfg, "anonymous"); len(got) != 1 {
 		t.Fatalf("anonymous 应看到 1 条: %+v", got)
 	}
 	// 无认证部署经主 mux 请求（actor 为空 ⇒ owner=anonymous）：
@@ -203,7 +203,7 @@ func TestMeshACL_AnonymousActor(t *testing.T) {
 		t.Fatalf("GET /api/mesh/acl: %v", err)
 	}
 	defer resp.Body.Close()
-	var body meshapi.MeshACLResponse
+	var body meshview.MeshACLResponse
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("JSON 解析失败: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestMeshACL_RouteRegistered(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("状态码 = %d, want 200（路由未注册会 404）", resp.StatusCode)
 	}
-	var body meshapi.MeshACLResponse
+	var body meshview.MeshACLResponse
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("JSON 解析失败: %v", err)
 	}

@@ -85,7 +85,7 @@ var testSleepBudgets = map[string]int{
 	"test/chaos/chaos_test.go":                            1, // NetPartition 恢复轮询 200ms（条件轮询替代；分区恢复无事件可轮询）
 	"test/chaos/net_chaos.go":                             2, // Pause 挂起轮询 50ms + Delay 注入（网络混沌必需固定等待）
 	"test/chaos/node.go":                                  1, // waitReady 就绪轮询 200ms（条件轮询替代）
-	"pkg/server/clusterapi/cluster_index_sync_test.go":    1, // 负例断言（旧 rev 不得触发 reload）需有界等待窗口；其余 3 处已改 testutil.WaitForBool（2026-11-11）
+	"pkg/server/clustercoord/cluster_index_sync_test.go":  1, // 负例断言（旧 rev 不得触发 reload）需有界等待窗口；其余 3 处已改 testutil.WaitForBool（2026-11-11）
 	"pkg/server/event_index_bridge_test.go":               3, // 桥接条件轮询 50ms + 非文件事件负例 200ms + owner 可见性等待 20ms（事件驱动失效无固定等待替代）
 	"web/e2e/owner_login_e2e_test.go":                     1, // 结果区条件轮询 200ms 间隔（Playwright 等待必需）
 }

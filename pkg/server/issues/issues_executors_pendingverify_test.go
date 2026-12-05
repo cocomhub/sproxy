@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 import (
 	"context"
@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 )
 
 // 2026-11-17 实测缺口：`KindBlobPendingVerify`（写入时远端可见性未收敛 ⇒ 计入待复核）
@@ -35,7 +33,7 @@ func TestIssuesExecutors_PendingVerifyRegistered(t *testing.T) {
 			return nil // 已确认可见 ⇒ resolve
 		},
 	})
-	center.ReportStorageIssue("baidu", string(issues.KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
+	center.ReportStorageIssue("baidu", string(KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
 
 	res := center.RunIssuesOnce(context.Background(), time.Now().Add(time.Hour), execs)
 	if called != 1 {
@@ -56,12 +54,12 @@ func TestIssuesExecutors_PendingVerifyStillInvisibleRetries(t *testing.T) {
 			return errors.New("重校验 codeblob 仍有 1/3 项未通过（invisible）")
 		},
 	})
-	center.ReportStorageIssue("baidu", string(issues.KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
+	center.ReportStorageIssue("baidu", string(KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
 
 	if res := center.RunIssuesOnce(context.Background(), time.Now().Add(time.Hour), execs); res.Failed != 1 {
 		t.Fatalf("仍不可见应记为失败（退避重试）：%+v", res)
 	}
-	it := center.Manager().List(issues.ListFilter{})[0]
+	it := center.Manager().List(ListFilter{})[0]
 	if it.Attempts != 1 || it.LastError == "" {
 		t.Fatalf("应累计次数并保留失败原因：%+v", it)
 	}
@@ -77,12 +75,12 @@ func TestIssuesExecutors_PendingVerifyExhaustedNeedsHuman(t *testing.T) {
 			return errors.New("blob 仍不可见（远端 31066）")
 		},
 	})
-	center.ReportStorageIssue("baidu", string(issues.KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
+	center.ReportStorageIssue("baidu", string(KindBlobPendingVerify), "user/st.bin", "可见性未收敛", true)
 
 	now := time.Now()
 	for i := range 40 {
 		center.RunIssuesOnce(context.Background(), now.Add(time.Duration(i+1)*time.Hour), execs)
-		if it := center.Manager().List(issues.ListFilter{})[0]; it.Status == issues.StatusNeedsHuman {
+		if it := center.Manager().List(ListFilter{})[0]; it.Status == StatusNeedsHuman {
 			if !strings.Contains(it.LastError, "31066") {
 				t.Fatalf("转人工时应保留最后失败原因，got %q", it.LastError)
 			}
@@ -100,11 +98,11 @@ func TestIssuesExecutors_PendingVerifyMissingFieldsNeedsHuman(t *testing.T) {
 	execs := NewIssuesExecutors(ExecutorDeps{
 		ReverifyPendingBlob: func(context.Context, string, string) error { return nil },
 	})
-	center.ReportStorageIssue("", string(issues.KindBlobPendingVerify), "", "缺字段", true)
+	center.ReportStorageIssue("", string(KindBlobPendingVerify), "", "缺字段", true)
 	if res := center.RunIssuesOnce(context.Background(), time.Now().Add(time.Hour), execs); res.Failed != 1 {
 		t.Fatalf("缺字段应失败并转人工：%+v", res)
 	}
-	if it := center.Manager().List(issues.ListFilter{})[0]; !strings.Contains(it.LastError, "缺少") {
+	if it := center.Manager().List(ListFilter{})[0]; !strings.Contains(it.LastError, "缺少") {
 		t.Fatalf("失败原因应说明缺什么，got %q", it.LastError)
 	}
 }
@@ -113,12 +111,12 @@ func TestIssuesExecutors_PendingVerifyMissingFieldsNeedsHuman(t *testing.T) {
 // 缺卷/路径 ⇒ 报错转人工；未注入能力 ⇒ 报错；注入 ⇒ 按 (volume, rel) 调用一次。
 func TestRunCloudDownloadRetry(t *testing.T) {
 	t.Parallel()
-	it := issues.Item{Kind: issues.KindCloudDownloadFailed, Volume: "v", Path: "a/b.mp4"}
+	it := Item{Kind: KindCloudDownloadFailed, Volume: "v", Path: "a/b.mp4"}
 	if err := runCloudDownloadRetry(t.Context(), ExecutorDeps{}, it); err == nil {
 		t.Fatal("未注入执行器必须报错（不静默成功）")
 	}
 	if err := runCloudDownloadRetry(t.Context(), ExecutorDeps{RetryCloudDownload: func(context.Context, string, string) error { return nil }},
-		issues.Item{Kind: issues.KindCloudDownloadFailed, Path: "x"}); err == nil {
+		Item{Kind: KindCloudDownloadFailed, Path: "x"}); err == nil {
 		t.Fatal("缺少卷名必须报错")
 	}
 	var gotV, gotR string

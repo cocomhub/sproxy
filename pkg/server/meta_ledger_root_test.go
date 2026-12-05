@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -90,7 +90,7 @@ func TestUsageStore_EncryptedVolumeCiphertextAndReload(t *testing.T) {
 	}
 	const kind = "confidential_kind"
 	at := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-	s1 := opsapi.NewUsageStore(root, usageRel, testLogger())
+	s1 := ops.NewUsageStore(root, usageRel, testLogger())
 	s1.RecordUsageAt("owner-a", kind, 7, at)
 	if err := s1.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
@@ -99,7 +99,7 @@ func TestUsageStore_EncryptedVolumeCiphertextAndReload(t *testing.T) {
 		t.Fatalf("加密卷上计量台账不得明文落盘（命中 %v）", hits)
 	}
 	// 重启（新实例，同一卷句柄）→ 经卷句柄解密读回。
-	s2 := opsapi.NewUsageStore(root, usageRel, testLogger())
+	s2 := ops.NewUsageStore(root, usageRel, testLogger())
 	if got := s2.Daily("owner-a", "2026-09-01"); got[kind] != 7 {
 		t.Fatalf("重启后应恢复计量数据（经 Root 解密）, got %+v", got)
 	}
@@ -121,7 +121,7 @@ func TestMetaLedger_SealedPathsRejected(t *testing.T) {
 	if hits := scanLedgerPlaintext(t, dir, "a.txt"); len(hits) > 0 {
 		t.Fatalf("封印区间不得被绕过写入（命中 %v）", hits)
 	}
-	s := opsapi.NewUsageStore(root, usageRel, testLogger())
+	s := ops.NewUsageStore(root, usageRel, testLogger())
 	s.RecordUsageAt("owner-a", "requests", 1, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
 	if err := s.Flush(); err == nil {
 		t.Fatal("封印区间上计量台账写入应报错（Flush 返回错误）")

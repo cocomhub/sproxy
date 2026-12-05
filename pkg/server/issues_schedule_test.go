@@ -6,8 +6,6 @@ package server
 import (
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
-
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 )
 
@@ -36,7 +34,7 @@ func TestIssueCenter_NilSafePaths(t *testing.T) {
 func TestRegisterIssuesRetryTask_NoSchedulerNoop(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{}
-	h.issuesAPI = issuesapi.NewIssuesAPI(issuesapi.NewIssueCenter(""))
+	h.issuesAPI = issues.NewIssuesAPI(issues.NewIssueCenter(""))
 	if err := h.RegisterIssuesRetryTask(map[issues.Kind]issues.RetryFunc{}); err != nil {
 		t.Fatalf("无调度器应 no-op，got %v", err)
 	}

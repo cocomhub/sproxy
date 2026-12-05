@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package issuesapi
+package issues
 
 import (
 	"context"
@@ -10,8 +10,6 @@ import (
 	"testing"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
-
-	"github.com/cocomhub/sproxy/pkg/server/issues"
 )
 
 // fakeInspector 是审查能力测试替身（同时实现 StorageInspector + TreeInspector）。
@@ -57,20 +55,20 @@ func TestScanVolumesOnce_ReportsNeedsHumanAndRetryable(t *testing.T) {
 		t.Fatalf("统计不符：%+v", st)
 	}
 
-	got := c.Manager().List(issues.ListFilter{Volume: "baidu"})
+	got := c.Manager().List(ListFilter{Volume: "baidu"})
 	if len(got) != 2 {
 		t.Fatalf("应登记 2 条，got %d", len(got))
 	}
-	byKind := map[issues.Kind]issues.Item{}
+	byKind := map[Kind]Item{}
 	for _, it := range got {
 		byKind[it.Kind] = it
 	}
-	amb, ok := byKind[issues.KindDirMetaAmbiguous]
-	if !ok || amb.Status != issues.StatusNeedsHuman || amb.Retryable {
+	amb, ok := byKind[KindDirMetaAmbiguous]
+	if !ok || amb.Status != StatusNeedsHuman || amb.Retryable {
 		t.Fatalf("dir_meta_ambiguous 应为 needs_human 且不可自动重试：%+v", amb)
 	}
-	nidx, ok := byKind[issues.KindContainerNotIndexed]
-	if !ok || nidx.Status != issues.StatusOpen || !nidx.Retryable {
+	nidx, ok := byKind[KindContainerNotIndexed]
+	if !ok || nidx.Status != StatusOpen || !nidx.Retryable {
 		t.Fatalf("container_not_indexed 应为 open 且可自动重试：%+v", nidx)
 	}
 	// Detail 必须面向人工（含异常码、位置、处置建议）
@@ -98,7 +96,7 @@ func TestScanVolumesOnce_IgnoresAdvisoryAnomalies(t *testing.T) {
 	if st.Reported != 0 {
 		t.Fatalf("提示类异常不应登记，got %d", st.Reported)
 	}
-	if n := len(c.Manager().List(issues.ListFilter{})); n != 0 {
+	if n := len(c.Manager().List(ListFilter{})); n != 0 {
 		t.Fatalf("不应有事项，got %d", n)
 	}
 }
@@ -121,7 +119,7 @@ func TestScanVolumesOnce_RecursesChildren(t *testing.T) {
 	if st.Reported != 1 || st.Nodes < 2 {
 		t.Fatalf("应递归扫到子节点并登记 1 条：%+v", st)
 	}
-	got := c.Manager().List(issues.ListFilter{})
+	got := c.Manager().List(ListFilter{})
 	if len(got) != 1 || !containsSub(got[0].Path, "jav/makers") {
 		t.Fatalf("应记录子节点逻辑路径：%+v", got)
 	}
@@ -169,7 +167,7 @@ func TestScanVolumesOnce_IdempotentMerge(t *testing.T) {
 	_ = c.ScanVolumesOnce(context.Background(), targets, 1)
 	_ = c.ScanVolumesOnce(context.Background(), targets, 1)
 
-	got := c.Manager().List(issues.ListFilter{})
+	got := c.Manager().List(ListFilter{})
 	if len(got) != 1 {
 		t.Fatalf("重复扫描应合并为 1 条，got %d", len(got))
 	}
@@ -183,14 +181,14 @@ func TestIssueKindForAnomaly_StableMapping(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		code      string
-		kind      issues.Kind
+		kind      Kind
 		retryable bool
 		report    bool
 	}{
-		{syncpkg.AnomalyDirMetaAmbiguous, issues.KindDirMetaAmbiguous, false, true},
-		{syncpkg.AnomalyContainerNotIndexed, issues.KindContainerNotIndexed, true, true},
-		{syncpkg.AnomalyParentUnresolved, issues.KindOther, false, true},
-		{syncpkg.AnomalyMetaUnreadable, issues.KindOther, false, true},
+		{syncpkg.AnomalyDirMetaAmbiguous, KindDirMetaAmbiguous, false, true},
+		{syncpkg.AnomalyContainerNotIndexed, KindContainerNotIndexed, true, true},
+		{syncpkg.AnomalyParentUnresolved, KindOther, false, true},
+		{syncpkg.AnomalyMetaUnreadable, KindOther, false, true},
 		{syncpkg.AnomalyBlobOrphan, "", false, false},
 		{syncpkg.AnomalyDedupShared, "", false, false},
 	}

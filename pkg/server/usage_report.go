@@ -12,9 +12,9 @@ package server
 //     Key.Role==RoleAdmin，与 /api/credentials 同源）；越权 403。
 //   - 错误处理：owner 不存在/无数据 → 200 + 空数组（报告语义不 404）；from/to
 //     非法或缺失 → 400；format 非法 → 400；未启用（usage.enabled=false）→ 400。
-//   - 数据流：upload/download 成功路径 → RecordUsageForOwner → opsapi.UsageStore 日桶累计
+//   - 数据流：upload/download 成功路径 → RecordUsageForOwner → ops.UsageStore 日桶累计
 //     → 报告端点读 store 聚合（日/月桶求和）→ CSV/JSON 序列化（CSV 经 RFC 4180
-//     转义，复用 opsapi.UsageCSVEscape）。
+//     转义，复用 ops.UsageCSVEscape）。
 //   - 周期落盘：usage.interval > 0 时经统一调度器周期 Flush（零回归：0 = 关闭，
 //     优雅停服 Close 仍 Flush 一次）；落盘失败仅记 Warn（内存仍可读，降级为不持久）。
 
@@ -27,12 +27,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/opsapi"
+	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 )
 
-// usageKindsUpload 是上传成功路径的用量 kind（opsapi.UsageStore 日桶 key）。
+// usageKindsUpload 是上传成功路径的用量 kind（ops.UsageStore 日桶 key）。
 const usageKindUpload = "upload_bytes"
 
 // usageKindsDownload 是下载成功路径的用量 kind。
@@ -43,9 +43,9 @@ const usageEarliestDate = "2000-01-01"
 
 // usageReportResponse 是 GET /api/usage/report 的 JSON 响应体。
 type usageReportResponse struct {
-	From    string                `json:"from"`
-	To      string                `json:"to"`
-	Reports []opsapi.UsageSummary `json:"reports"`
+	From    string             `json:"from"`
+	To      string             `json:"to"`
+	Reports []ops.UsageSummary `json:"reports"`
 }
 
 // isUsageAdmin 判定请求主体是否为计量报告管理员（与 /api/credentials 同源：账号级
@@ -127,13 +127,13 @@ func (h *Handlers) usageReportHandler(w http.ResponseWriter, r *http.Request) {
 // usageReports 按目标 owner 汇总报告：显式 owner → 单条；全部 → 磁盘扫描租户
 // （与 verify/mirror 同源：listTenantIDs + anonymous 兜底）逐 owner 汇总。
 // 无数据返回空切片（报告语义，非 404）。
-func (h *Handlers) usageReports(owner string, all bool, from, to string) []opsapi.UsageSummary {
+func (h *Handlers) usageReports(owner string, all bool, from, to string) []ops.UsageSummary {
 	if !all {
 		sum := h.usageStore.Summary(owner, from, to)
 		if len(sum.Kinds) == 0 {
-			return []opsapi.UsageSummary{}
+			return []ops.UsageSummary{}
 		}
-		return []opsapi.UsageSummary{sum}
+		return []ops.UsageSummary{sum}
 	}
 	owners := h.listTenantIDs()
 	if len(owners) == 0 {
@@ -142,7 +142,7 @@ func (h *Handlers) usageReports(owner string, all bool, from, to string) []opsap
 	if !slicesContains(owners, anonymousOwner) {
 		owners = append(owners, anonymousOwner)
 	}
-	var out []opsapi.UsageSummary
+	var out []ops.UsageSummary
 	for _, o := range owners {
 		sum := h.usageStore.Summary(o, from, to)
 		if len(sum.Kinds) == 0 {
@@ -151,7 +151,7 @@ func (h *Handlers) usageReports(owner string, all bool, from, to string) []opsap
 		out = append(out, sum)
 	}
 	if len(out) == 0 {
-		return []opsapi.UsageSummary{}
+		return []ops.UsageSummary{}
 	}
 	return out
 }
@@ -161,10 +161,10 @@ func slicesContains(list []string, s string) bool {
 	return slices.Contains(list, s)
 }
 
-// renderUsageCSV 把报告渲染为 CSV（RFC 4180：逗号/引号/换行经 opsapi.UsageCSVEscape）。
+// renderUsageCSV 把报告渲染为 CSV（RFC 4180：逗号/引号/换行经 ops.UsageCSVEscape）。
 // 每 kind 一行：owner,from,to,days,kind,value（kind 固定顺序 upload→download→其余
 // 按 kind 名排序，输出稳定便于 diff）。
-func renderUsageCSV(reports []opsapi.UsageSummary) string {
+func renderUsageCSV(reports []ops.UsageSummary) string {
 	var b strings.Builder
 	b.WriteString("owner,from,to,days,kind,value\r\n")
 	for _, rep := range reports {
@@ -182,8 +182,8 @@ func renderUsageCSV(reports []opsapi.UsageSummary) string {
 		}
 		for _, k := range kindOrder {
 			fmt.Fprintf(&b, "%s,%s,%s,%d,%s,%d\r\n",
-				opsapi.UsageCSVEscape(rep.Owner), opsapi.UsageCSVEscape(rep.From), opsapi.UsageCSVEscape(rep.To),
-				rep.Days, opsapi.UsageCSVEscape(k), rep.Kinds[k])
+				ops.UsageCSVEscape(rep.Owner), ops.UsageCSVEscape(rep.From), ops.UsageCSVEscape(rep.To),
+				rep.Days, ops.UsageCSVEscape(k), rep.Kinds[k])
 		}
 	}
 	return b.String()
@@ -194,8 +194,8 @@ func renderUsageCSV(reports []opsapi.UsageSummary) string {
 const usageRel = "meta/usage"
 
 // setupUsageReport 装配计量报告（RegisterRoutes 调用）：
-//   - usage.enabled=false（缺省）→ 不装配（opsapi.UsageStore 保持 nil，端点 400 零回归）；
-//   - 启用 → 懒建 opsapi.UsageStore（默认卷句柄 + usageRel 相对目录，载入历史）、
+//   - usage.enabled=false（缺省）→ 不装配（ops.UsageStore 保持 nil，端点 400 零回归）；
+//   - 启用 → 懒建 ops.UsageStore（默认卷句柄 + usageRel 相对目录，载入历史）、
 //     Metrics.usageRecorder 转发、scheduler 周期 Flush（interval>0）；
 //   - 落盘失败仅记 Warn（内存仍可读，降级为不持久）。
 func (h *Handlers) setupUsageReport(cfg *Config, log *slog.Logger) {
@@ -207,7 +207,7 @@ func (h *Handlers) setupUsageReport(cfg *Config, log *slog.Logger) {
 	}
 	// 台账经**默认卷句柄**落盘：卷自己决定是否加密（使用方不理解是否加密卷），
 	// 并天然继承封印判定。
-	store := opsapi.NewUsageStore(h.globalRoot, usageRel, log.With("component", "usage"))
+	store := ops.NewUsageStore(h.globalRoot, usageRel, log.With("component", "usage"))
 	h.usageStore = store
 	if h.metrics != nil {
 		h.metrics.SetUsageRecorder(func(owner, kind string, n int64) {
