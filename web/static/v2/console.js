@@ -102,11 +102,17 @@
    * 实测 500 时这两页既不显示错误也不显示空态，纯一片空白）。
    */
   function banner(kind, text, tech, boxId) {
-    var box = el(boxId || 'v2-cs-state');
-    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
+    // 第 4 参兼容 `boxId`（string，历史用法）与 `opts`（object，如 `{retry}`）——同在 volumes-console.js。
+    var opts = (boxId && typeof boxId === 'object') ? boxId : {};
+    var id = (typeof boxId === 'string' && boxId) ? boxId : (opts.boxId || 'v2-cs-state');
+    var box = el(id);
+    if (window.v2banner) {
+      window.v2banner.show(box, text, { kind: kind, tech: tech, retry: opts.retry });
+      return;
+    }
     if (!box) { return; }
     box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
+    box.className = 'banner' + ((kind === 'warn' || kind === 'error') ? ' banner-warn' : '');
     box.textContent = text || '';
   }
 
@@ -560,7 +566,11 @@
         tasks.selected = Object.create(null);
         renderTaskRows();
       })
-      .catch(function (e) { banner('warn', errText(e, '云端任务加载'), errTech(e), 'v2-cs-tasks-state'); });
+      .catch(function (e) {
+      // `boxId` 走 opts：分区内就地显示（切到该分区才看得见），与概览横幅互不干扰。
+      banner('warn', errText(e, '云端任务加载'), errTech(e),
+        { boxId: 'v2-cs-tasks-state', retry: function () { loadTasks(); } });
+    });
   }
 
   /**
@@ -1041,7 +1051,10 @@
         overviewState.issues = issues.all.length;
         renderNextSteps();
       })
-      .catch(function (e) { banner('warn', errText(e, '待处理事项加载'), errTech(e), 'v2-cs-issues-state'); });
+      .catch(function (e) {
+      banner('warn', errText(e, '待处理事项加载'), errTech(e),
+        { boxId: 'v2-cs-issues-state', retry: function () { loadIssues(); } });
+    });
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
@@ -1115,9 +1128,9 @@
       if (tok.stale()) { return; } renderStats(s); loadTrend(); })
       .catch(function (e) {
         if (String(e.message || '').indexOf('尚未完成') !== -1 || String(e.message || '').indexOf('503') !== -1) {
-          banner('warn', '存储统计尚未完成首次扫描，稍后刷新。');
+          banner('warn', '存储统计尚未完成首次扫描，稍后刷新。', '', { retry: function () { load(); } });
         } else {
-          banner('warn', errText(e, '统计加载'), errTech(e));
+          banner('warn', errText(e, '统计加载'), errTech(e), { retry: function () { load(); } });
         }
       });
 
@@ -1134,7 +1147,7 @@
       .then(function (res) { renderVolumes(res[0], res[1]); })
       .catch(function (e) {
         clearTableBody('v2-cs-volumes'); // 失败：清掉加载行（让横幅说明原因，不留半截表）
-        banner('warn', errText(e, '卷加载'), errTech(e));
+        banner('warn', errText(e, '卷加载'), errTech(e), { retry: function () { load(); } });
       });
 
     api.json('GET', '/api/audit?limit=8')
@@ -1186,7 +1199,7 @@
     var iex = el('v2-cs-issues-export'); if (iex) { iex.addEventListener('click', exportIssues); }
     var iscan = el('v2-cs-issues-scan');
     if (iscan) {
-      iscan.addEventListener('click', function () {
+      var triggerScan = function () {
         iscan.disabled = true;
         api.json('POST', '/api/issues/scan', {})
           .then(function (res) {
@@ -1195,9 +1208,13 @@
             }
             loadIssues();
           })
-          .catch(function (e) { banner('warn', errText(e, '扫描'), errTech(e)); })
+          .catch(function (e) {
+            // 操作失败也带「重试」：用户不必再找一次按钮。
+            banner('warn', errText(e, '扫描'), errTech(e), { retry: triggerScan });
+          })
           .then(function () { iscan.disabled = false; });
-      });
+      };
+      iscan.addEventListener('click', triggerScan);
     }
     var h = parseConsoleHash();
     if (h) { setPane(h.section, h.params, true); }
