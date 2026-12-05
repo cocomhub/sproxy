@@ -18,6 +18,7 @@ package scheduler
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,5 +291,60 @@ func TestScheduler_RegisterAfterStopDoesNotRun(t *testing.T) {
 	// 反向断言：给足观察窗（条件等待「是否曾经运行」）——不用 time.Sleep。
 	if testutil.WaitForBool(testutil.ScaleTimeout(200*time.Millisecond), func() bool { return ran.Load() > 0 }) {
 		t.Fatalf("Stop 之后注册的任务不应运行，实际运行 %d 次", ran.Load())
+	}
+}
+
+// TestStop_BoundedWaitingWhenTaskBlocks 任务卡死（忽略 ctx）时 Stop 必须**有界返回**并告警。
+//
+// 真机背景（2026-12-05）：任务执行体在循环 goroutine 内同步运行，无界 wg.Wait 让进程关停
+// 挂死 >120s，只能 kill -9（索引快照失效 ⇒ 下次启动 20–40 分钟）。
+func TestStop_BoundedWaitingWhenTaskBlocks(t *testing.T) {
+	t.Parallel()
+	s := NewScheduler(nil)
+	s.stopTimeout = 50 * time.Millisecond
+	blocked := make(chan struct{}) // 故意永不关闭（模拟卡在外部 IO）
+	// Interval 取极小值：让**循环 goroutine 自己**进入阻塞的 Run —— 这才是真机场景
+	// （runOnce 在循环内同步执行，wg.Wait 才会被卡住）。若用 go runOnce 手动触发，
+	// 该 goroutine 不在 wg 内 ⇒ 测不出无界等待。
+	if err := s.Register(Task{Name: "stuck", Interval: time.Millisecond,
+		Run: func(context.Context) { <-blocked }}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	s.Start()
+	s.mu.Lock()
+	e := s.tasks["stuck"]
+	s.mu.Unlock()
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second), func() bool { return e.running.Load() },
+		"任务未开始执行（用例前置失败）")
+
+	start := time.Now()
+	s.Stop()
+	if elapsed := time.Since(start); elapsed > testutil.ScaleTimeout(2*time.Second) {
+		t.Fatalf("Stop 应在有界时间内返回，实际 %v", elapsed)
+	}
+}
+
+// TestStop_CancelsTaskContext Stop 会取消任务 ctx（遵守 ctx 的任务应立即退出）。
+func TestStop_CancelsTaskContext(t *testing.T) {
+	t.Parallel()
+	s := NewScheduler(nil)
+	s.stopTimeout = testutil.ScaleTimeout(2 * time.Second)
+	started := make(chan struct{})
+	exited := make(chan struct{})
+	var once sync.Once
+	if err := s.Register(Task{Name: "ctx-aware", Interval: time.Millisecond, Run: func(ctx context.Context) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		close(exited)
+	}}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	s.Start()
+	<-started
+	s.Stop()
+	select {
+	case <-exited:
+	case <-time.After(testutil.ScaleTimeout(2 * time.Second)):
+		t.Fatal("Stop 后任务 ctx 应被取消并退出")
 	}
 }
