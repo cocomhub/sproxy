@@ -12,9 +12,9 @@ const { disabledVolumeTip, deleteUserVolumeConfirmMessage } = require('./vol-hin
 
 test('disabledVolumeTip：四类原因各有可操作建议', () => {
   assert.match(disabledVolumeTip('封装卷装配失败：enclosure: 同一源路径被多个封装卷声明: a 与 b 同时声明 "x:y"'),
-    /修改本卷的 target，或删除本卷/);
-  assert.match(disabledVolumeTip('后端构造失败：invalid credential'), /检查该卷的 extra 配置/);
-  assert.match(disabledVolumeTip('注册失败：duplicate'), /改卷名或先移除同名卷/);
+    /修改本卷的 target 或删除本卷/);
+  assert.match(disabledVolumeTip('后端构造失败：invalid credential'), /修正 extra 后重建/);
+  assert.match(disabledVolumeTip('注册失败：duplicate'), /改卷名后重建/);
   assert.match(disabledVolumeTip('type=enclosure 不可持久化'), /改写为 wrapper 类型/);
 });
 
@@ -61,4 +61,13 @@ test('两个 UI 的删除确认都走共享文案（源码契约）', () => {
   assert.match(v1, /volHints\.deleteUserVolumeConfirmMessage\(name\)/, 'v1 必须真的调用共享文案');
   // 旧错误文案不得**作为提示使用**（注释里引用说明不算）。
   assert.doesNotMatch(v2, /message:\s*'[^']*会一并移除/, 'v2 旧文案必须删除');
+});
+
+test('disabledVolumeTip：可修复的三类必须说明「删重建即时生效、无需重启」', () => {
+  // 用户卷没有 PUT 更新接口 ⇒ 改配置的实际操作是「删除 + 重新创建」；不写明会让人等重启。
+  for (const reason of ['同一源路径被多个封装卷声明', '后端构造失败', '注册失败']) {
+    const tip = disabledVolumeTip(reason);
+    if (tip === '') { continue; } // 该原因无建议时跳过（本用例只验证有建议的）
+    assert.match(tip, /无需重启/, reason + ' 的建议必须说明无需重启：' + tip);
+  }
 });

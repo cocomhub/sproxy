@@ -25,14 +25,18 @@
   function disabledVolumeTip(reason) {
     var r = String(reason == null ? '' : reason);
     if (!r) { return ''; }
+    // 修复路径统一说明（2026-12-05）：用户卷**没有 PUT 更新接口**（只有 POST/GET/DELETE），
+    // 所以「改配置」的实际操作是「删除该卷 → 用正确配置重新创建」，**即时生效、无需重启**。
+    // 不写明这一点，用户改完会等重启（或以为改错了）。
+    var recreate = '（删除后重新创建即可即时生效，无需重启）';
     if (r.indexOf('同一源路径被多个封装卷声明') >= 0) {
-      return '与另一个卷争用同一源目录：修改本卷的 target，或删除本卷';
+      return '与另一个卷争用同一源目录：修改本卷的 target 或删除本卷' + recreate;
     }
     if (r.indexOf('后端构造失败') >= 0) {
-      return '后端配置/凭据可能失效：检查该卷的 extra 配置后重建';
+      return '后端配置/凭据可能失效：修正 extra 后重建' + recreate;
     }
     if (r.indexOf('注册失败') >= 0) {
-      return '与现有卷重名或已存在：改卷名或先移除同名卷';
+      return '与现有卷重名或已存在：改卷名后重建' + recreate;
     }
     if (r.indexOf('type=enclosure') >= 0) {
       return '该类型不可持久化：改写为 wrapper 类型 + extra.source';
