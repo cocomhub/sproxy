@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -60,10 +61,23 @@ func (m *CloudDownloadManager) SnapshotTasks(ids []string, owner string) []*Clou
 	return out
 }
 
+// ListTasks 列出任务（status 过滤 + 分页）。等价于 SearchTasks("", status, ...)。
 func (m *CloudDownloadManager) ListTasks(status string, offset, limit int, owner string) ([]*CloudTask, int) {
+	return m.SearchTasks("", status, offset, limit, owner)
+}
+
+// SearchTasks 在**全量**任务上做文本过滤（文件名 / ID / URL / 状态，大小写不敏感），再分页。
+//
+// 为什么需要（2026-12-05）：Web UI 的任务搜索此前是前端本地过滤，而列表只取前 200 条 ⇒ 更早的
+// 任务搜不到却显示「检索」。搜索必须由服务端在全量上做（过滤 → 排序 → 分页），`total` 是
+// **匹配总数**（与 status 过滤同口径，前端据此算页数）。
+//
+// 与 ListTasks 共用同一条「过滤 → 排序 → 分页」实现（q 为空时行为完全一致），避免两份漂移。
+func (m *CloudDownloadManager) SearchTasks(q, status string, offset, limit int, owner string) ([]*CloudTask, int) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	needle := strings.ToLower(strings.TrimSpace(q))
 	var all []*CloudTask
 	for _, t := range m.tasks {
 		// damaged 是完整性状态过滤（completed 任务的子集），非任务状态：
@@ -73,7 +87,7 @@ func (m *CloudDownloadManager) ListTasks(status string, offset, limit int, owner
 		if status == "damaged" {
 			match = t.Status == "completed" && t.IntegrityStatus == "damaged"
 		}
-		if match && ownerVisible(t.Owner, owner) {
+		if match && taskMatchesTextIfAny(t, needle) && ownerVisible(t.Owner, owner) {
 			// **必须深拷贝**（与 SnapshotTask 同源，2026-11-27 审查补漏）：浅拷贝
 			// `c := *t` 会与活动任务共享 `Chunks` 底层数组（`recordChunkState` **原地改写**
 			// `Chunks[i]`）与 `*Diagnostics`（`recordKeptPartial` 锁内写）。调用方（HTTP 层）
@@ -103,6 +117,25 @@ func (m *CloudDownloadManager) ListTasks(status string, offset, limit int, owner
 	// all[offset:end] slice bounds panic）。先钳制 limit 到剩余条数再相加。
 	end := offset + min(limit, total-offset)
 	return all[offset:end], total
+}
+
+// taskMatchesTextIfAny 在 needle 非空时判断是否命中文本查询；needle 为空恒真（零开销）。
+func taskMatchesTextIfAny(t *CloudTask, needle string) bool {
+	return needle == "" || taskMatchesText(t, needle)
+}
+
+// taskMatchesText 判断任务是否命中文本查询（needle 已是小写）。
+//
+// 口径与前端 `taskMatches` 一致（filename + id + url），另外把 status 也纳入 ——
+// 用户在搜索框里输入 "failed" 通常是找失败任务。
+func taskMatchesText(t *CloudTask, needle string) bool {
+	if t == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(t.Filename), needle) ||
+		strings.Contains(strings.ToLower(t.ID), needle) ||
+		strings.Contains(strings.ToLower(t.URL), needle) ||
+		strings.Contains(strings.ToLower(t.Status), needle)
 }
 
 // CancelTask 取消正在进行的任务。

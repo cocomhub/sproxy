@@ -559,7 +559,11 @@
   function loadTasks() {
     if (!el('v2-cs-tasks')) { return Promise.resolve(); }
     var tok = latestToken('console:tasks');
-    return api.json('GET', '/api/cloud/tasks?limit=200')
+    // 搜索**下推服务端**（2026-12-05）：此前只在已加载的 200 条里本地过滤 ⇒ 更早的任务
+    // 搜不到，UI 却显示「检索」。`total` 现在是**匹配总数**（服务端在全量上过滤后分页）。
+    var qs = '/api/cloud/tasks?limit=200';
+    if (tasks.q) { qs += '&q=' + encodeURIComponent(tasks.q); }
+    return api.json('GET', qs)
       .then(function (body) {
              if (tok.stale()) { return; }
         tasks.all = (body && (body.tasks || body.items)) || [];
@@ -1172,7 +1176,21 @@
     });
     var tr = el('v2-cs-tasks-refresh'); if (tr) { tr.addEventListener('click', loadTasks); }
     var tq = el('v2-cs-tasks-q');
-    if (tq) { tq.addEventListener('input', function () { tasks.q = tq.value.trim(); tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
+    if (tq) {
+      // 输入 250ms 无变化才请求：逐键请求会打满服务端并让结果闪烁（本地渲染仍即时）。
+      var qTimer = null;
+      tq.addEventListener('input', function () {
+        tasks.q = tq.value.trim();
+        tasks.page = 1;
+        renderTaskRows();   // 先就地重渲染（已加载子集上的即时反馈）
+        syncTaskHash();
+        if (qTimer) { clearTimeout(qTimer); }
+        qTimer = setTimeout(function () {
+          qTimer = null;
+          loadTasks();      // 再拉服务端的全量搜索结果
+        }, 250);
+      });
+    }
     var ts = el('v2-cs-tasks-status');
     if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
     var szSel = el('v2-cs-tasks-size');

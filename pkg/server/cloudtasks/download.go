@@ -381,8 +381,20 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 // 返回 {tasks, total} 容器；total 为按 status 过滤后的任务总数（不受分页影响）。
 func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string) {
 	status := r.URL.Query().Get("status")
+	// q：全量文本搜索（2026-12-05）。此前 UI 只在已加载的前 200 条里过滤 —— 更早的任务
+	// 搜不到却显示「检索」。搜索必须由服务端在全量上做（过滤 → 排序 → 分页）。
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	offset, limit := ParseOffsetLimit(r)
-	tasks, total := s.deps.Tasks.ListTasks(status, offset, limit, owner)
+	var tasks []*cloud.CloudTask
+	var total int
+	if q == "" {
+		tasks, total = s.deps.Tasks.ListTasks(status, offset, limit, owner)
+	} else if searcher, ok := s.deps.Tasks.(TaskSearcher); ok {
+		tasks, total = searcher.SearchTasks(q, status, offset, limit, owner)
+	} else {
+		// 替身未实现可选能力：取全量后本地过滤（不静默退化成分页内搜索）。
+		tasks, total = searchTasksFallback(s.deps.Tasks, q, status, offset, limit, owner)
+	}
 	// 列表**不返回进度采样**（每任务最多 240 点，会把列表响应放大一个数量级）；
 	// 进度按需经 GET /api/cloud/tasks/{id}/progress 增量拉取。
 	for i := range tasks {
@@ -395,6 +407,37 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 		tasks = []*cloud.CloudTask{} // 空集合是 `[]`，不是 `null`
 	}
 	s.writeJSON(w, map[string]any{"tasks": tasks, "total": total}, http.StatusOK)
+}
+
+// searchTasksFallback 在未实现 TaskSearcher 时按同一口径过滤（仅供测试替身/降级路径）。
+//
+// 语义必须与 `cloud.CloudDownloadManager.SearchTasks` 一致：先过滤，再按同一 offset/limit
+// 切片，`total` 返回**匹配总数**。
+func searchTasksFallback(t Tasks, q, status string, offset, limit int, owner string) ([]*cloud.CloudTask, int) {
+	all, _ := t.ListTasks(status, 0, 0, owner)
+	needle := strings.ToLower(q)
+	var matched []*cloud.CloudTask
+	for _, task := range all {
+		if task == nil {
+			continue
+		}
+		hay := strings.ToLower(task.Filename + " " + task.ID + " " + task.URL + " " + task.Status)
+		if strings.Contains(hay, needle) {
+			matched = append(matched, task)
+		}
+	}
+	total := len(matched)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return nil, total
+	}
+	end := offset + limit
+	if limit <= 0 || end > total {
+		end = total
+	}
+	return matched[offset:end], total
 }
 
 // GetTask 处理 GET /api/cloud/tasks/{id}。

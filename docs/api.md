@@ -969,6 +969,8 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
   只按固定 limit 拉取会静默截断，筛选计数也随之低估 —— UI 必须读 total。
 - 状态筛选：`status=` 支持 `pending|downloading|completed|failed|cancelled` 与 `damaged`
   （= 已完成且完整性校验失败的子集，非任务状态）。列表**不返回进度采样**。
+- 文本搜索：`q=` 在**全量**任务上匹配文件名 / ID / URL / 状态（大小写不敏感），过滤后再分页，
+  `total` 是**匹配总数**。前端必须把搜索词下推本参数（只在已加载页内过滤 = 假搜索，2026-12-05 修）。
 管理员可见全部）。
 
 ### GET /api/cloud/tasks/{id}
