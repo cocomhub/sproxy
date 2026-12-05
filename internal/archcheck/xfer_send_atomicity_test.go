@@ -73,14 +73,17 @@ func findSendImpls(t *testing.T, root string) []string {
 	return out
 }
 
-// manualFramingRe 判定「该 Send 实现**自己手工组帧**」：出现 `PutUint32(...)` 写长度前缀
-// 即说明它把消息边界**自己**维护在一条裸字节流上——这正是短写会静默截断的场景。
+// manualFramingRe 判定「该 Send 实现**自己手工组帧**」：出现 `binary.BigEndian.PutUint32(`
+// 写 4B 长度前缀即说明它把消息边界**自己**维护在一条裸字节流上——这正是短写会静默截断的场景。
+//
+// 不绑定变量名（历史上有 `PutUint32(frame[:4], ...)`，tcp 改为免分配的两段写后是
+// `PutUint32(lenBuf[:], ...)`）：只认「写长度前缀」这个语义动作，避免实现改写后门禁空转。
 //
 // 用它而非「所有 Send 都必须 WriteFull」：把消息原子性**委托给库**的实现（gRPC 的
 // `client.Send(&XferMsg{...})`、WebSocket 库的消息级 Write、测试用 channel pipe）本就没有
 // 手工组帧，天然满足「消息边界由实现保证」；对它们要求 WriteFull 是误判（首版即如此误判，
 // 被本判据当场纠正）。
-var manualFramingRe = regexp.MustCompile(`PutUint32\(frame`)
+var manualFramingRe = regexp.MustCompile(`binary\.BigEndian\.PutUint32\(`)
 
 // TestXferSendUsesWriteFull 断言**手工组帧**的 `xfer.Conn.Send` 实现必须经 `iostream.WriteFull`
 // 写足帧，且不出现直接 `.Write(frame)` 的单次写（#215 的缺陷形态）。

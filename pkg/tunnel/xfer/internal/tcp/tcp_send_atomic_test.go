@@ -13,14 +13,15 @@ import (
 	"time"
 )
 
-// partialWriteConn 是「写 k 字节后失败」的 net.Conn 测试替身：
-// 模拟 TCP 短写（部分字节已上线、随后返回错误）。
+// partialWriteConn 是「累计写 k 字节后失败」的 net.Conn 测试替身：
+// 模拟 TCP 短写（部分字节已上线、随后返回错误）。limit 是**累计**字节预算，
+// 与实现分几次 Write 无关（长度前缀 + payload 可能分两次写）。
 type partialWriteConn struct {
 	mu       sync.Mutex
 	wrote    []byte
 	closeErr error
 	closed   bool
-	limit    int // 允许成功写出的字节数；0 = 首次写即失败
+	limit    int // 剩余可成功写出的总字节数；0 = 首次写即失败
 }
 
 func (c *partialWriteConn) Write(p []byte) (int, error) {
@@ -30,6 +31,7 @@ func (c *partialWriteConn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 	n := min(c.limit, len(p))
+	c.limit -= n
 	c.wrote = append(c.wrote, p[:n]...)
 	if n < len(p) {
 		return n, errors.New("simulated partial write failure")

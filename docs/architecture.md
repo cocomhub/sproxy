@@ -135,6 +135,11 @@ type Transport struct {
 }
 ```
 
+**缓冲所有权（两个方向，均有 conformance 测试锁定）：**
+- `Send` 返回 nil 后实现**不得**再引用 `msg`（mux 会立即归还 framePool；WebSocket 等异步实现在返回前拷贝）；
+- `Receive` 返回的 `[]byte` 归调用方，实现**不得**跨 `Receive` 复用（mux 零拷贝解码持有其子切片）；
+- 对应门禁：`xfertest` 的 `SendDoesNotRetain` / `ReceiveOwnsBuffer`。
+
 **内置实现：** TCP（`pkg/tunnel/xfer/internal/tcp`，含 `tcp+tls` 变体）——长度前缀帧协议。
 
 **扩展方式：** 第三方传输层通过 `init()` 注册到全局注册表：
