@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -394,8 +396,8 @@ type opsDeps struct {
 	usageStore *usageStore
 	// issuesAPI 是「待处理事项」HTTP 面（用户裁定 2026-11-10）：列表/详情/人工解决/手动扫描。
 	// 由 RegisterRoutes 创建（center 先为空），装配根在卷装配完成后经 SetIssueCenter 注入。
-	issuesAPI *IssuesAPI
+	issuesAPI *issuesapi.API
 	// issueCenter 是**同一**事项中枢实例（SetIssueCenter 注入）；供后台任务（如元数据审计）
 	// 登记事项 —— 与 HTTP 面共用，避免第二份状态。nil = 未装配（静默跳过）。
-	issueCenter *IssueCenter
+	issueCenter *issuesapi.Center
 }

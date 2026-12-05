@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package issuesapi
 
 import (
 	"context"
@@ -45,7 +45,7 @@ type ScanStats struct {
 //   - **只登记需要人处理或可自动重试的差异**（见 `issueAnomalyKind`）；提示类异常
 //     （`dedup_shared`/`upload_in_progress`/`truncated` 等）**不登记**，避免噪声淹没真实问题；
 //   - 单卷审查失败只记 `Skipped`，**不中断**其它卷。
-func (c *IssueCenter) ScanVolumesOnce(ctx context.Context, targets []ScanTarget, depth int) ScanStats {
+func (c *Center) ScanVolumesOnce(ctx context.Context, targets []ScanTarget, depth int) ScanStats {
 	var st ScanStats
 	if c == nil || c.manager == nil {
 		return st
@@ -85,7 +85,7 @@ func traceVolume(ctx context.Context, target any, insp syncpkg.StorageInspector,
 }
 
 // reportTrace 递归遍历落点树，把异常登记为事项。
-func reportTrace(c *IssueCenter, volName string, tr *syncpkg.PathTrace, st *ScanStats) {
+func reportTrace(c *Center, volName string, tr *syncpkg.PathTrace, st *ScanStats) {
 	if tr == nil {
 		return
 	}

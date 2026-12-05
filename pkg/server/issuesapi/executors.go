@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package issuesapi
 
 // issues_executors.go 把领域侧的**修复能力**组装成 `issues.RetryFunc`（待处理事项的自动重试执行器）。
 //
@@ -96,7 +96,7 @@ func (d ExecutorDeps) log() *slog.Logger {
 	return slog.Default()
 }
 
-// NewIssuesExecutors 组装「事项类型 → 重试执行器」映射，交给 `IssueCenter.RunIssuesOnce` 使用。
+// NewIssuesExecutors 组装「事项类型 → 重试执行器」映射，交给 `Center.RunIssuesOnce` 使用。
 //
 // 当前覆盖：
 //   - `kind=dir_meta_cleanup_failed`：调用卷的 `CleanupStaleDirMeta(container)`。

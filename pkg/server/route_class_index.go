@@ -23,6 +23,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
@@ -94,8 +96,8 @@ func buildMutatingIndex() map[string]bool {
 	for _, rt := range verify.Routes(nil) {
 		add(rt.Method, verify.RoutePrefix+rt.Path, rt.Mutating)
 	}
-	for _, rt := range NewIssuesAPI(nil).Routes() {
-		add(rt.Method, issuesRoutePrefix+rt.Path, rt.Mutating)
+	for _, rt := range issuesapi.NewIssuesAPI(nil).Routes() {
+		add(rt.Method, issuesapi.RoutePrefix+rt.Path, rt.Mutating)
 	}
 	for _, rt := range syncRoutes() {
 		add(rt.Method, syncRoutePrefix+rt.Path, rt.Mutating)

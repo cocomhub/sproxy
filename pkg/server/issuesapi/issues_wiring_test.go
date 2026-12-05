@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package issuesapi
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func TestIssueCenter_ReportStorageIssue(t *testing.T) {
 // TestIssueCenter_NilSafe 锁定：nil 接收者/nil manager 不得 panic（未装配即 no-op，零回归）。
 func TestIssueCenter_NilSafe(t *testing.T) {
 	t.Parallel()
-	var c *IssueCenter
+	var c *Center
 	c.ReportStorageIssue("v", "k", "p", "d", true) // 不应 panic
 	if c.Manager() != nil {
 		t.Fatal("nil center 的 Manager 应为 nil")
@@ -45,7 +45,7 @@ func TestIssueCenter_NilSafe(t *testing.T) {
 	}
 }
 
-// TestIssueCenter_SatisfiesSecretdataReporter 锁定：IssueCenter **可被直接注入**给
+// TestIssueCenter_SatisfiesSecretdataReporter 锁定：Center **可被直接注入**给
 // secretdata 卷（结构上满足其最小接口）——这是"装配层把 Manager 适配进领域包"的契约。
 func TestIssueCenter_SatisfiesSecretdataReporter(t *testing.T) {
 	t.Parallel()

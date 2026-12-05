@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
@@ -130,9 +132,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// `GET /api/issues/detail`、`POST /api/issues/resolve`（人工处置闭环，记录说明供审计）、
 	// `POST /api/issues/scan`（立即触发存储审查）。分类 auth（已认证的运维面，同 /api/verify）。
 	if h.issuesAPI == nil {
-		h.issuesAPI = NewIssuesAPI(nil) // center 由装配根在卷装配完成后注入（见 SetIssueCenter）
+		h.issuesAPI = issuesapi.NewIssuesAPI(nil) // center 由装配根在卷装配完成后注入（见 SetIssueCenter）
 	}
-	router.Register(srvMux, localMux, issuesRoutePrefix, h.issuesAPI.Routes(), bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, issuesapi.RoutePrefix, h.issuesAPI.Routes(), bindHandler, h.routeWrapper)
 	// checksum 台账运维修复面（§15.1 步骤②）：从对象 meta 重建台账（部分缺失时显式触发）。
 	// 元数据补录（写面：fileRoute 写子组；读面：fileRouteRead 只读子组）。
 	// 卷 API（主 mux：fileRoute[Read] = authMiddleware + requireRole，per-owner 文件面）。

@@ -329,15 +329,15 @@ localMux	GET /api/cache/pools/{name}/fs-stat	tunnel	pkg/server/routes_files.go
 localMux	DELETE /api/cache/pools/{name}/entry	tunnel	pkg/server/routes_files.go
 
 localMux	POST /api/cache/purge	tunnel	pkg/server/routes_files.go
-srvMux	GET /api/issues	auth	pkg/server/issues_api.go
-srvMux	GET /api/issues/stats	auth	pkg/server/issues_api.go
-srvMux	GET /api/issues/detail	auth	pkg/server/issues_api.go
-srvMux	POST /api/issues/resolve	auth	pkg/server/issues_api.go
-srvMux	POST /api/issues/scan	auth	pkg/server/issues_api.go
-localMux	GET /api/issues	tunnel	pkg/server/issues_api.go
-localMux	GET /api/issues/stats	tunnel	pkg/server/issues_api.go
-localMux	GET /api/issues/detail	tunnel	pkg/server/issues_api.go
-localMux	POST /api/issues/resolve	tunnel	pkg/server/issues_api.go
-localMux	POST /api/issues/scan	tunnel	pkg/server/issues_api.go
+srvMux	GET /api/issues	auth	pkg/server/issuesapi/api.go
+srvMux	GET /api/issues/stats	auth	pkg/server/issuesapi/api.go
+srvMux	GET /api/issues/detail	auth	pkg/server/issuesapi/api.go
+srvMux	POST /api/issues/resolve	auth	pkg/server/issuesapi/api.go
+srvMux	POST /api/issues/scan	auth	pkg/server/issuesapi/api.go
+localMux	GET /api/issues	tunnel	pkg/server/issuesapi/api.go
+localMux	GET /api/issues/stats	tunnel	pkg/server/issuesapi/api.go
+localMux	GET /api/issues/detail	tunnel	pkg/server/issuesapi/api.go
+localMux	POST /api/issues/resolve	tunnel	pkg/server/issuesapi/api.go
+localMux	POST /api/issues/scan	tunnel	pkg/server/issuesapi/api.go
 localMux	POST /api/volumes/{name}/repair-chunks	tunnel	pkg/server/routes_files.go
 srvMux	POST /api/volumes/{name}/repair-chunks	user	pkg/server/routes_files.go
