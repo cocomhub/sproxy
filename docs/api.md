@@ -3178,6 +3178,10 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
   - `GET` / `HEAD` / `PUT` / `DELETE /s3/<bucket>/<key>`：对象读/元信息/写/删
   - 分块上传：`POST ?uploads`（init）/ `PUT ?partNumber=&uploadId=`（part）/ `POST ?uploadId=`（complete）/
     `DELETE ?uploadId=`（abort）
+  - **服务端复制**：`PUT /s3/<bucket>/<key>` + `x-amz-copy-source: /<srcBucket>/<srcKey>`（键为 URL 编码）。
+    200 + `<CopyObjectResult>`（`ETag` 可用时）+ 目标写入/源保留；**默认覆盖**目标（与 PutObject 一致）；
+    源不存在 404、**源=目标 400**（AWS 语义，不静默成功）。复制语义全部复用领域层 `CopyFile`
+    （卷内 blob 直拷 / 跨卷重加密 / 双账本 / 唯一性查重）。
   - **批量删除**：`POST /s3/<bucket>?delete`（`DeleteObjects`，≤ 1000 键）。响应恒 **200** + `<DeleteResult>`：
     成功键 `<Deleted>`（`Quiet=true` 时省略）、失败键 `<Error>`（**部分成功是合法结果**，不影响其它键）；
     **不存在的键按成功处理**（DeleteObject 幂等）。空列表 / 畸形 XML / 超 1000 键 ⇒ 400。
