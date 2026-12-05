@@ -242,8 +242,8 @@ func init() {
 兼容旧服务端，看到 `Response.v>=2` 后升级 v2（方向子密钥 + 单调序号进 AAD，防重放/乱序/反射）。
 详见 `docs/tunnel.md`「流帧版本 v2」。
 
-**AEAD 缓存（2026-12）**：`Tunnel` 按当前 key 缓存 v1 base AEAD 与 v2 方向子密钥
-（HKDF 每方向一次，`tunnelCrypto`）；**每个流的序号仍从 0 独立计**，key 轮换时整组重建。
+**AEAD 缓存（2026-12）**：mux `Tunnel` 与经典 `Handler`/`Client` 共用 `tunnelCrypto`：按当前 key
+缓存 v1 base AEAD 与 v2 方向子密钥（HKDF 每方向一次）；**每个流的序号仍从 0 独立计**，key 轮换时整组重建。
 短请求（API/小文件）每请求的 AES key schedule + GCM 初始化由 ~8 次降到 ~2 次
 （基准：1 KiB 回声请求 43–48 KB/op → 27.5–28.5 KB/op）。
 

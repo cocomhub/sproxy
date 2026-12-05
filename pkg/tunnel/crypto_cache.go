@@ -8,6 +8,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"sync"
@@ -153,6 +154,34 @@ func (c *tunnelCrypto) decryptStream(key []byte, r io.Reader, w io.Writer, aad [
 		return 0, err
 	}
 	return newStreamDecryptorAEAD(gcm, DefaultChunkSize+64).DecryptStream(r, w, aad)
+}
+
+// encodeMetaFrame 用缓存的 base AEAD 生成 metadata 帧（[4B len][nonce|ct|tag]），
+// 与 encodeMetadataFrame 逐字节同格式。nil 接收者回退包级实现。
+func (c *tunnelCrypto) encodeMetaFrame(key, metadataJSON []byte) ([]byte, error) {
+	if c == nil {
+		return encodeMetadataFrame(key, metadataJSON)
+	}
+	encMeta, err := c.encryptMeta(key, metadataJSON, []byte(AADMeta))
+	if err != nil {
+		return nil, fmt.Errorf("encrypt metadata: %w", err)
+	}
+	buf := make([]byte, 4+len(encMeta))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(encMeta)))
+	copy(buf[4:], encMeta)
+	return buf, nil
+}
+
+// decodeMetaFrame 读取 [4B len][nonce|ct|tag] 并用缓存的 base AEAD 解密。
+func (c *tunnelCrypto) decodeMetaFrame(r io.Reader, key []byte) ([]byte, error) {
+	if c == nil {
+		return decodeMetadataFrame(r, key)
+	}
+	encMeta, err := readEncMeta(r)
+	if err != nil {
+		return nil, err
+	}
+	return c.decryptMeta(key, encMeta, []byte(AADMeta))
 }
 
 // sealWithAEAD / openWithAEAD 是 Encrypt/Decrypt 的 AEAD 版本（随机 nonce 前置）。
