@@ -623,6 +623,20 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
 自定义分块下载端点。响应头包含 `Content-Range`、`X-Chunk-Checksum`。
 
+**区间响应契约**（2026-12-04 实测固定）：
+
+| 情形 | 响应 |
+| --- | --- |
+| 正常分块 | `200` + `Content-Range: bytes <offset>-<end>/<size>` + `X-Chunk-Checksum`（本块 SHA-256）+ `X-File-Checksum`（整文件，若有台账） |
+| `length` 超过剩余长度 | 截断到文件尾；`Content-Range` 的 `end` 与**实发字节**一致 |
+| `length` 超过服务端上限（`MaxChunkHashBuf`） | 按上限截断 |
+| **空文件**（`size=0`） | `200` + `Content-Length: 0`，**不发 `Content-Range`**（`bytes 0--1/0` 非法：first>last 且 `/0`） |
+| `offset >= size`（非空文件） | **416** `offset 超出文件大小` |
+| `offset < 0` / `length <= 0` / 非数字 | **400** `无效的 offset 或 length` |
+
+> 与标准 `Range` 的关系：`offset >= size` 在 `GET /download`（`http.ServeContent`）同样是 416，
+> 但本端点是**自定义参数**（不是 `Range` 头），故错误体是 JSON 而非空体。
+
 支持与 `GET /download` 同名的 `ciphertext=1`：at-rest 加密卷按**密文坐标**
 （`offset`/`length`/`size` 均为密文字节）返回存储原样字节；缺省返回明文。
 
