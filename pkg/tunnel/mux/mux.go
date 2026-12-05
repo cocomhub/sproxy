@@ -287,6 +287,11 @@ type Mux struct {
 	// 仅用于单帧负载 ≤ maxCachedWriteLen 的常规小写入；大写入/直接模式走原路径。
 	writePool sync.Pool
 
+	// framePool 复用帧编码缓冲（header + payload；writeLoop 编码后由 Send 路径归还）。
+	// 与 writePool 同一生命周期约定：Send 返回后帧不再被引用；重传队列持有期间不归还，
+	// 重传成功/耗尽后再归还（见 sendDataFrame / scanRetransmitQ）。
+	framePool sync.Pool
+
 	// datagramHandler 处理 UDP 数据报帧（FrameDatagram）。readLoop 读、relay
 	// SetDatagramHandler 写（运行期异步设置），用 RWMutex 保护（勿在热路径持有写锁）。
 	datagramMu      sync.RWMutex
