@@ -519,7 +519,28 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		StatusCode:    tunnelResp.Status,
 		Proto:         tunnelResp.Proto,
 		Header:        tunnelResp.Headers.Clone(),
-		Body:          rpr,
+		Body:          &clientResponseBody{pr: rpr, outer: httpResp.Body},
 		ContentLength: tunnelResp.ContentLength,
 	}, nil
+}
+
+// clientResponseBody 是传统 /tunnel 客户端的响应体：Close 时同时关闭**外层 HTTP
+// 响应体**。
+//
+// 必要性：解密 goroutine 可能阻塞在 httpResp.Body.Read（对端停发）；只关闭本地管道
+// 不会解除该阻塞，goroutine 与连接会挂到外层请求超时（默认 300s）。关闭外层后
+// transport 取消请求，Read 立即返回（与 mux 隧道 streamBody.Close 同一语义）。
+type clientResponseBody struct {
+	pr    *io.PipeReader
+	outer io.Closer
+}
+
+func (b *clientResponseBody) Read(p []byte) (int, error) { return b.pr.Read(p) }
+
+func (b *clientResponseBody) Close() error {
+	err := b.pr.Close()
+	if cerr := b.outer.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
