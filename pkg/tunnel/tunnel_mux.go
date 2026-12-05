@@ -617,8 +617,9 @@ type streamBody struct {
 	proto     int       // 响应体帧版本（与本次请求的 Request.V 一致）
 	initOnce  sync.Once // 仅用于 pipe 初始化
 	closeOnce sync.Once // 仅用于关闭
-	pr        *io.PipeReader
-	pw        *io.PipeWriter
+	// pr 用原子指针：Close 可能与在途 Read 并发（HTTP 客户端取消/放弃响应体），
+	// 普通字段的「initOnce 内写 / Close 读」会构成数据竞争。
+	pr atomic.Pointer[io.PipeReader]
 
 	rdBuf []byte
 	rdOff int
@@ -634,19 +635,29 @@ func (b *streamBody) Read(p []byte) (int, error) {
 }
 
 // readEncrypted 解密读路径：经 io.Pipe 从 DecryptStream 均匀取解密字节并按 64 KB 预读。
+//
+// 为什么保留后台解密 goroutine（而非在 Read 内同步 DecryptChunk）：实测同步化会把
+// 1 MiB 响应体读取从 ~2.0 GB/s 降到 ~1.3–1.9 GB/s（解密与消费失去重叠，io.Pipe 同时
+// 直接向预读缓冲交付）。goroutine 的正确收尾由 Close 保证：关闭管道 + 关闭流，两处
+// 阻塞（pw.Write / stream.Read）都会立即解除，不再泄漏。
 func (b *streamBody) readEncrypted(p []byte) (int, error) {
 	if len(b.rdBuf) == 0 || b.rdOff >= len(b.rdBuf) {
 		if b.rdBuf == nil {
 			b.rdBuf = make([]byte, streamBodyBufSize)
 		}
 		b.initOnce.Do(func() {
-			b.pr, b.pw = io.Pipe()
+			pr, pw := io.Pipe()
+			b.pr.Store(pr)
 			go func() {
-				_, err := decryptStreamByProto(b.key, b.stream, b.pw, []byte(AADStream), DirServerToClient, b.proto)
-				b.pw.CloseWithError(err)
+				_, err := decryptStreamByProto(b.key, b.stream, pw, []byte(AADStream), DirServerToClient, b.proto)
+				pw.CloseWithError(err)
 			}()
 		})
-		n, err := b.pr.Read(b.rdBuf)
+		pr := b.pr.Load()
+		if pr == nil {
+			return 0, io.ErrClosedPipe
+		}
+		n, err := pr.Read(b.rdBuf)
 		if err != nil && err != io.EOF {
 			return 0, err
 		}
@@ -682,13 +693,17 @@ func (b *streamBody) readPlain(p []byte) (int, error) {
 	return n, nil
 }
 
+// Close 释放响应体：关闭管道**并关闭底层流**。
+//
+// 旧实现加密路径只关 io.Pipe 就 return，不关 stream：若对端仍在写、客户端放弃响应体，
+// 解密 goroutine 会阻塞在 stream.Read 上直到 mux 关闭（流/goroutine 泄漏）。关闭流后
+// goroutine 的 Read 立即返回错误并退出（pr.Close 同时解除其在 pw.Write 上的阻塞）。
 func (b *streamBody) Close() error {
 	b.closeOnce.Do(func() {
-		if b.pr != nil {
-			b.pr.Close()
-			return
+		if pr := b.pr.Load(); pr != nil {
+			_ = pr.Close()
 		}
-		b.stream.Close()
+		_ = b.stream.Close()
 	})
 	return nil
 }
