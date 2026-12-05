@@ -441,3 +441,13 @@ test('未解析列渲染原因（源码契约）', () => {
   assert.match(src, /formatUnresolvedReasons\(f\.unresolved_reasons\)/, '未解析列必须消费 unresolved_reasons');
   assert.match(src, /u\.title = reasons/, '原因必须可直接悬停查看');
 });
+
+test('缓存文件行必须键盘可达（只绑 click 会把键盘用户挡在外面）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 行可点击 → 必须有 tabindex + role + Enter/Space 处理。
+  assert.match(src, /tr\.tabIndex = 0/, '可点击行必须可聚焦');
+  assert.match(src, /setAttribute\('role', 'button'\)/, '必须声明 role=button');
+  assert.match(src, /keydown/, '必须处理键盘事件');
+  assert.match(src, /ev\.key === 'Enter' \|\| ev\.key === ' '/, '必须支持 Enter 与空格');
+  assert.match(src, /ev\.preventDefault\(\)/, '空格必须 preventDefault（否则页面滚动）');
+});
