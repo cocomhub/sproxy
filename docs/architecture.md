@@ -266,6 +266,11 @@ func init() {
   `pkg/server/federation/forward.go`；HTTP 装配面与故障转移在
   `pkg/server/relay_stream.go`）。
 
+**叶子并发流上限：** `relay.Serve` 同时处理的中继流默认上限 **256**
+（`ServeOptions.MaxConcurrentStreams` 可覆写）；达上限暂停 `Accept`（mux acceptCh
+继续缓冲，超出由 mux 拒绝）——**背压**，防单连接无限开流（每流 = goroutine + 出口
+连接/窗口缓冲）。
+
 #### 多路径自动选路（SmartDial，2026-09-19，`pkg/tunnel/mesh`）
 
 `sclient mesh connect --smart` 并行竞速「直连 / hub 中继 / 经中间节点多跳」三类候选，

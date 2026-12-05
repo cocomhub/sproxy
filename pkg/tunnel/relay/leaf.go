@@ -87,6 +87,11 @@ type ServeOptions struct {
 	Identity *tunnel.Identity
 	// Pins 是端到端加密对端指纹白名单（传给 E2EServe 回调；空 = 纯 ECDH 防窃听）。
 	Pins []string
+
+	// MaxConcurrentStreams 是同时处理的中继流上限（0 = defaultMaxConcurrentStreams）。
+	// 每流 = goroutine + 出口连接/窗口缓冲；达上限暂停 Accept（mux acceptCh 继续缓冲，
+	// 超出由 mux 拒绝）——背压，防单连接无限开流。
+	MaxConcurrentStreams int
 }
 
 // Serve 是叶子侧的流接收循环。
@@ -124,6 +129,11 @@ func Serve(ctx context.Context, m *mux.Mux, localAddr string, dialAllow bool, ht
 	if sOpts.DialPolicy != nil {
 		dialPolicy = sOpts.DialPolicy
 	}
+	maxStreams := sOpts.MaxConcurrentStreams
+	if maxStreams <= 0 {
+		maxStreams = defaultMaxConcurrentStreams
+	}
+	sem := make(chan struct{}, maxStreams)
 	for {
 		stream, err := m.Accept(ctx)
 		if err != nil {
@@ -134,9 +144,24 @@ func Serve(ctx context.Context, m *mux.Mux, localAddr string, dialAllow bool, ht
 			// ctx 仍存活：mux 被关闭等终止性错误，如实上报。
 			return err
 		}
-		go serveStream(ctx, m, stream, serveCtx{localAddr: localAddr, dialAllow: dialAllow, dialPolicy: dialPolicy, httpClient: httpClient, logger: logger}, sOpts)
+		// 并发流上限（DoS 背压）：每流一个 goroutine + 出口连接/窗口缓冲；达上限暂停
+		// Accept，由 mux acceptCh（64）继续缓冲，超出后 mux 拒绝新流。
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			_ = stream.Close()
+			return nil
+		}
+		go func() {
+			defer func() { <-sem }()
+			serveStream(ctx, m, stream, serveCtx{localAddr: localAddr, dialAllow: dialAllow, dialPolicy: dialPolicy, httpClient: httpClient, logger: logger}, sOpts)
+		}()
 	}
 }
+
+// defaultMaxConcurrentStreams 是 Serve 的默认并发流上限（与 hub/tunnel 的 256 同量级）。
+// 正常 relay 并发远低于该值；超出走背压（暂停 Accept），不直接报错。
+const defaultMaxConcurrentStreams = 256
 
 // mergeServeOptions 合并调用方传入的可选 Serve 配置：后者覆盖前者（逐字段判定）。
 func mergeServeOptions(opts []ServeOptions) ServeOptions {
@@ -156,6 +181,9 @@ func mergeServeOptions(opts []ServeOptions) ServeOptions {
 		}
 		if len(o.Pins) > 0 {
 			sOpts.Pins = o.Pins
+		}
+		if o.MaxConcurrentStreams > 0 {
+			sOpts.MaxConcurrentStreams = o.MaxConcurrentStreams
 		}
 	}
 	return sOpts
