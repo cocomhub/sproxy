@@ -249,6 +249,11 @@ func init() {
 超限则关流）。`Tunnel.Do` 先写完 body 再读响应；若服务端不读，mux 流控窗口耗尽后
 客户端永久阻塞在 Write、双方互等（xfer 隧道没有 net/http 的 256 KiB drain 兜底）。
 
+**并发流上限**：`Tunnel.Serve` 同时处理的流默认上限 **256**（`WithMaxConcurrentStreams`
+可覆写）；达上限暂停 `Accept`（mux acceptCh 继续缓冲，超出由 mux 拒绝），防单连接无限
+开流放大 goroutine/窗口缓冲——是**背压**而非直接报错（xfer listener 的 `max_connections`
+只限连接数，不限单连接流数）。
+
 ### hub 层（`pkg/tunnel/hub`）
 
 星型中继网络的 Hub 端实现。
