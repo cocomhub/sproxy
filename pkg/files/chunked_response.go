@@ -6,6 +6,8 @@ package files
 import (
 	"mime"
 	"net/url"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
 // ---- 分块族 HTTP 契约（DTO / 请求体 / 响应头工具 / 错误文案） ----
@@ -164,11 +166,11 @@ const (
 	// 成功文案（进度可视化二期 T4）：与「文件已存在」完成态区分，供上层进度页识别「进行中」。
 	msgServerWriteInProgress = "服务端写入进行中"
 
-	headerContentType  = "Content-Type"
-	headerFileChecksum = "X-File-Checksum"
+	headerContentType  = httpx.HeaderContentType
+	headerFileChecksum = httpx.HeaderFileChecksum
 	// headerAutoChunk 是普通上传超限（> max_upload_bytes）时 413 响应的标记头：
 	// 客户端据此自动转分块上传（roadmap 2.3 P0 大文件上限演进）。
-	headerAutoChunk        = "X-Auto-Chunked"
+	headerAutoChunk        = httpx.HeaderAutoChunk
 	contentTypeOctetStream = "application/octet-stream"
 
 	// mimeJPEG 是缩略图/变换固定输出 MIME（内建 JPEG 变换）。

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/pkg/client"
 )
 
@@ -302,11 +304,11 @@ func (t *fileTools) writeFile(ctx context.Context, args json.RawMessage) (string
 	}()
 	headers := make(http.Header)
 	headers.Set("Content-Type", mw.FormDataContentType())
-	headers.Set("X-File-Checksum", sha256Hex([]byte(p.Data)))
-	headers.Set("X-File-Path", cleanRemoteName(p.Filename))
-	headers.Set("X-File-MTime", fmt.Sprintf("%d", time.Now().UnixNano()))
+	headers.Set(httpx.HeaderFileChecksum, sha256Hex([]byte(p.Data)))
+	headers.Set(httpx.HeaderFilePath, cleanRemoteName(p.Filename))
+	headers.Set(httpx.HeaderFileMTime, fmt.Sprintf("%d", time.Now().UnixNano()))
 	if t.volume != "" {
-		headers.Set("X-Volume", t.volume)
+		headers.Set(httpx.HeaderVolume, t.volume)
 	}
 	resp, err := t.fc.RequestRaw(ctx, "POST", "/upload", pr, headers)
 	if err != nil {
@@ -446,7 +448,7 @@ func (t *fileTools) delete(ctx context.Context, args json.RawMessage) (string, e
 		query.Set("volume", t.volume)
 	}
 	headers := make(http.Header)
-	headers.Set("X-File-Checksum", p.Checksum)
+	headers.Set(httpx.HeaderFileChecksum, p.Checksum)
 	resp, err := t.fc.RequestRaw(ctx, "POST", "/delete?"+query.Encode(), nil, headers)
 	if err != nil {
 		return "", fmt.Errorf("删除失败: %w", err)

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -292,9 +294,9 @@ func (rh *remoteReadHandler) delegateStat(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if st.IsDir {
-		w.Header().Set("X-File-IsDir", "true")
+		w.Header().Set(httpx.HeaderFileIsDir, "true")
 	}
-	w.Header().Set("X-File-Size", strconv.FormatInt(st.Size, 10))
+	w.Header().Set(httpx.HeaderFileSize, strconv.FormatInt(st.Size, 10))
 	w.Header().Set(headerFileMTime, strconv.FormatInt(st.MTime, 10))
 	if st.Checksum != "" {
 		w.Header().Set(headerFileChecksum, st.Checksum)

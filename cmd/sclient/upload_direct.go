@@ -6,6 +6,8 @@ package main
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,7 +144,7 @@ func completeDirectUpload(ctx context.Context, svc *client.FileClient, backend, 
 	completeURL := "/api/backends/" + backend + "/presign/complete?path=" + rel +
 		"&size=" + strconv.FormatInt(fileSize, 10) + "&sha256=" + sha
 	headers := make(http.Header)
-	headers.Set("X-File-MTime", strconv.FormatInt(mtime.UnixNano(), 10))
+	headers.Set(httpx.HeaderFileMTime, strconv.FormatInt(mtime.UnixNano(), 10))
 	if encoded, encErr := client.EncodeMetaExtraHeader(metaExtra); encErr != nil {
 		return fmt.Errorf("meta-extra 编码: %w", encErr)
 	} else if encoded != "" {

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -37,7 +38,7 @@ import (
 // headerFileMTime 是文件元信息响应头（下载 / stat 读，upload 写）。
 // 写面迁入后本包是本常量的**唯一定义**（pkg/server 侧的同名常量已随上传族删除，本包不再
 // 存在第二份定义 ⇒ 无跨侧漂移面）。
-const headerFileMTime = "X-File-MTime"
+const headerFileMTime = httpx.HeaderFileMTime
 
 // FileInfo 是文件列表中的条目结构。
 type FileInfo struct {
@@ -570,9 +571,9 @@ func (s *Service) Stat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.IsDir {
-		w.Header().Set("X-File-IsDir", "true")
+		w.Header().Set(httpx.HeaderFileIsDir, "true")
 	}
-	w.Header().Set("X-File-Size", fmt.Sprintf("%d", st.Size))
+	w.Header().Set(httpx.HeaderFileSize, fmt.Sprintf("%d", st.Size))
 	w.Header().Set(headerFileMTime, fmt.Sprintf("%d", st.MTime))
 	if st.Checksum != "" {
 		w.Header().Set(headerFileChecksum, st.Checksum)

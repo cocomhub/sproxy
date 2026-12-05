@@ -51,6 +51,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
@@ -66,10 +68,10 @@ const ServiceName = "volread"
 
 // 只读面的响应头名（与对端 pkg/files.Stat 的设置保持一致）。
 const (
-	headerFileSize     = "X-File-Size"
-	headerFileMTime    = "X-File-MTime"
-	headerFileChecksum = "X-File-Checksum"
-	headerFileIsDir    = "X-File-IsDir"
+	headerFileSize     = httpx.HeaderFileSize
+	headerFileMTime    = httpx.HeaderFileMTime
+	headerFileChecksum = httpx.HeaderFileChecksum
+	headerFileIsDir    = httpx.HeaderFileIsDir
 )
 
 // Dialer 建立到 mesh 节点的**已认证字节流连接**（封装后再叠 mux + Tunnel）。

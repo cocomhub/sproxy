@@ -3,7 +3,10 @@
 
 package server
 
-import "github.com/cocomhub/sproxy/pkg/storage"
+import (
+	"github.com/cocomhub/sproxy/internal/httpx"
+	"github.com/cocomhub/sproxy/pkg/storage"
+)
 
 // 通用错误消息常量（跨文件共享，避免字符串重复）
 //
@@ -26,8 +29,8 @@ const (
 	// 这些头名是**跨端契约**（pkg/client 与 pkg/remote 各自持有同名常量；A 侧按字面读取），
 	// 故本包保留自己的副本——与"每端自持协议常量"的既有做法一致。
 	headerContentType  = "Content-Type"
-	headerFileChecksum = "X-File-Checksum"
-	headerFileMTime    = "X-File-MTime" // stat/download 的修改时间（UnixNano）
+	headerFileChecksum = httpx.HeaderFileChecksum
+	headerFileMTime    = httpx.HeaderFileMTime // stat/download 的修改时间（UnixNano）
 	// headerContentDisposition 是下载响应文件名头（archive 下载共用）。
 	headerContentDisposition = "Content-Disposition"
 

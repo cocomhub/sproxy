@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -250,7 +252,7 @@ func (h *Handlers) backendPresignCompleteCore(w http.ResponseWriter, r *http.Req
 		rel := presignRemoteRel(owner, path)
 		if _, rerr := h.fileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
 			Owner: owner, RemotePath: rel, Volume: vol.Name, Size: size, SHA256: sha,
-			MTime: files.ParseUploadMTime(r.Header.Get("X-File-MTime")), MetaExtra: metaExtra,
+			MTime: files.ParseUploadMTime(r.Header.Get(httpx.HeaderFileMTime)), MetaExtra: metaExtra,
 		}); rerr != nil {
 			// 登记失败（size 不符 409 / 配额 507 等）≠ 直传没发生：客户端已经**真实覆盖**了
 			// 对象存储里的内容 ⇒ 本地缓存同样是旧副本，必须一并失效，否则拒绝登记后仍读到

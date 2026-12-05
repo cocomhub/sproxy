@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
@@ -38,12 +39,12 @@ const (
 	// DefaultDownloadProxy 是下载直连失败时的默认回退代理地址（本地常驻 sproxy 代理）。
 	DefaultDownloadProxy = "http://127.0.0.1:1080"
 	errFmtParseResponse  = "解析响应失败: %w"
-	headerFileChecksum   = "X-File-Checksum"
+	headerFileChecksum   = httpx.HeaderFileChecksum
 	// headerAutoChunk 是服务端 413 超限标记头（跨层值契约：服务端 files 包同值）。
-	headerAutoChunk   = "X-Auto-Chunked"
-	headerFileMTime   = "X-File-MTime"
-	headerContentType = "Content-Type"
-	headerVolume      = "X-Volume"
+	headerAutoChunk   = httpx.HeaderAutoChunk
+	headerFileMTime   = httpx.HeaderFileMTime
+	headerContentType = httpx.HeaderContentType
+	headerVolume      = httpx.HeaderVolume
 )
 
 // ErrNotFound 表示请求的资源不存在（HTTP 404）。
