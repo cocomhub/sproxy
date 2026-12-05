@@ -132,6 +132,76 @@
     };
   }
 
+  /** 表头纯文本（去掉排序标记 / 按钮 / 勾选框）。 */
+  function headerLabelOf(th) {
+    if (!th || !th.cloneNode) { return ''; }
+    var clone = th.cloneNode(true);
+    var junk = clone.querySelectorAll('.sort-mark, button, input, svg');
+    Array.prototype.forEach.call(junk, function (n) { if (n && n.parentNode) { n.parentNode.removeChild(n); } });
+    return String(clone.textContent || '').trim();
+  }
+
+  /**
+   * syncTableLabels 给 `table.cards-narrow` 的每一格按**表头**补 `data-label`。
+   *
+   * 为什么需要（2026-12-05）：窄屏（≤760px）这些表会变成卡片，`thead` 隐藏，列名完全靠
+   * `td[data-label]::before`。19 张表里此前只有 3 张手写了 label ⇒ 其余在手机上是一串裸值
+   * （「demo / local / rw / 512 MiB / 1 KiB」不知道哪个是容量）。
+   *
+   * 为什么从表头派生而不是逐视图手写：表头是**唯一事实源**（列改名自动同步），也不会有
+   * 13 个视图各写一份、漏一处就静默退化。已显式设置 `data-label` 的格子（如 files-view 的
+   * `cell(..., '修改')` 用简写）**不覆盖**；操作列（`.actions`，CSS 里跨整行）与空表头跳过。
+   *
+   * @param {HTMLTableElement} table
+   */
+  function syncTableLabels(table) {
+    if (!table || !table.querySelectorAll) { return; }
+    var ths = table.querySelectorAll('thead th');
+    if (!ths || !ths.length) { return; }
+    var labels = Array.prototype.map.call(ths, headerLabelOf);
+    var rows = table.querySelectorAll('tbody tr');
+    Array.prototype.forEach.call(rows, function (tr) {
+      var tds = tr ? tr.children : null;
+      if (!tds) { return; }
+      for (var i = 0; i < tds.length && i < labels.length; i++) {
+        var td = tds[i];
+        if (!td || !td.setAttribute) { continue; }
+        if (td.hasAttribute && td.hasAttribute('data-label')) { continue; }   // 显式优先
+        if (td.classList && td.classList.contains('actions')) { continue; }    // 跨整行
+        if (!labels[i]) { continue; }
+        td.setAttribute('data-label', labels[i]);
+      }
+    });
+  }
+
+  /**
+   * autoLabelTables 让**所有** `table.cards-narrow` 在内容变化后自动补列名。
+   *
+   * 用 MutationObserver（只观察 childList：我们只**读**结构并**写**属性，不会自激）。
+   * 一处接线覆盖全部视图 —— 逐个渲染函数调用会再漏（13 张表）。
+   *
+   * @param {Document} [doc]
+   * @returns {function()} 停止监听
+   */
+  function autoLabelTables(doc) {
+    var d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || typeof MutationObserver === 'undefined') { return function () {}; }
+    var tables = d.querySelectorAll('table.cards-narrow');
+    Array.prototype.forEach.call(tables, syncTableLabels);
+    var mo = new MutationObserver(function (recs) {
+      var touched = [];
+      recs.forEach(function (r) {
+        var node = r.target;
+        if (!node) { return; }
+        var table = node.closest ? node.closest('table.cards-narrow') : null;
+        if (table && touched.indexOf(table) === -1) { touched.push(table); }
+      });
+      touched.forEach(syncTableLabels);
+    });
+    mo.observe(d.body || d.documentElement, { childList: true, subtree: true });
+    return function stop() { mo.disconnect(); };
+  }
+
   /**
    * scrollListIntoView 把列表滚回可见区域顶部。
    *
@@ -178,5 +248,6 @@
   }
 
   return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
-    emptyFilterHint: emptyFilterHint, scrollListIntoView: scrollListIntoView };
+    emptyFilterHint: emptyFilterHint, scrollListIntoView: scrollListIntoView,
+    syncTableLabels: syncTableLabels, autoLabelTables: autoLabelTables };
 });
