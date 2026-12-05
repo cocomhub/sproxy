@@ -177,6 +177,11 @@ mesh 多跳（`via-node` / `via-direct`）的数据面端到端加密**与 Sprox
 > 单调序号），新旧版本混跑需两端同版本；mux 形态 E2E（`DialE2E/ServeE2EListener`）走 metadata
 > 协商，与旧对端兼容。
 
+**半关闭（`CloseWrite`）**：E2E 字节流 conn 实现 `CloseWrite` 并把写半关闭**转发到外层**
+（mux 流 / TCP）。`relay`/`iostream.Pump` 在一个方向结束后调用 `CloseWrite` 传播 EOF；若
+不转发，会退化为整连接 `Close`——反向在途数据（上传未完成时的响应、SSH 双向流）被截断。
+外层无半关闭能力时保持写侧打开（不整关），由 `Close` 最终收尾。
+
 ## 安全性要点
 
 - **完整性**：GCM tag 保证密文不被篡改，单字节翻转即触发 `Decrypt` 失败；伪造的 metadata
