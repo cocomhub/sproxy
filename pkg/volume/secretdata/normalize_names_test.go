@@ -313,8 +313,14 @@ func packageSourceBody(t *testing.T) string {
 func TestNormalizeNames_GatesBothSnapshotPaths(t *testing.T) {
 	t.Parallel()
 	body := packageSourceBody(t)
-	if !strings.Contains(body, "allowSnapshot := s.opts.NormalizeNames == \"\"") {
-		t.Fatal("缺少 allowSnapshot 定义（normalize_names 非空时必须让路快照）")
+	// 判据已收敛到 snapshotAllowed()（2026-12-05 影子重建：额外加「重建必须真扫」条件）。
+	// 意图不变：normalize_names 非空时**两条快照路径都必须让路**。
+	if !strings.Contains(body, "func (s *SecretdataFS) snapshotAllowed() bool {") ||
+		!strings.Contains(body, "s.opts.NormalizeNames == \"\" && !s.disableSnapshot") {
+		t.Fatal("缺少 snapshotAllowed 判据（normalize_names 非空 / 影子重建时必须让路快照）")
+	}
+	if !strings.Contains(body, "allowSnapshot := s.snapshotAllowed()") {
+		t.Fatal("缺少 allowSnapshot 定义（须由 snapshotAllowed() 派生）")
 	}
 	// 快路径经 trySnapshotFastPath(allow) 门控；容器树路径经 allowSnapshot 直接门控。
 	if !strings.Contains(body, "s.trySnapshotFastPath(ctx, root, allowSnapshot)") {
