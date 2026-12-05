@@ -13,7 +13,6 @@ package s3
 // 纯标准库实现 SigV4 验签（crypto/hmac + sha256 + crypto/subtle），不引第三方。
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -350,6 +349,11 @@ func (s *Service) s3DispatchObject(w http.ResponseWriter, r *http.Request, tnt *
 		// **SkipChecksumVerify**：S3 的 DeleteObject **没有 checksum 语义**（客户端不发
 		// X-File-Checksum）——不显式跳过会让既有对象恒 400「缺少 X-File-Checksum 请求头」
 		// （#765 归口时引入的回归）。安全由同 rel 文件锁 + 本地卷 quarantine 承担。
+		// 条件删除：`If-Match` 不匹配 ⇒ 412（不得静默删掉别人刚写的新版本）。
+		if cerr := s.checkIfMatch(r, tnt, rel); cerr != nil {
+			writePutPreconditionFailed(w)
+			return
+		}
 		volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
 		remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
 		_, derr := s.d.FileService().DeleteFile(r.Context(), files.DeleteFileInput{
@@ -403,24 +407,32 @@ func (s *Service) s3ReadBody(w http.ResponseWriter, r *http.Request) ([]byte, bo
 // 此前的手工样板（s3PutReserve/s3PutReservation/s3PutObject/s3WriteMetaAfter）删除——
 // 语义对齐 files 域上传（409/507/400 文案、失败保留旧文件、meta 恒生成）。
 func (s *Service) s3PutWithQuota(w http.ResponseWriter, r *http.Request, owner string, tnt *storage.Tenant, root *storage.Root, rel string, body []byte) {
-	// 目标 rel（user/<key>）→ WriteTarget 的 RemotePath（去 user/ 前缀的桶内路径）。
-	// 显式卷 = bucket 卷名（从 ctx 取，s3ResolveBucket 已注入；bucket 语义 = 固定卷）。
-	volName, _ := r.Context().Value(s3BucketCtxKey{}).(string)
-	remotePath := strings.TrimPrefix(rel, tnt.UserRoot()+"/")
+	// 目标 rel（user/<key>）→ WriteTarget 的 RemotePath（去 user/ 前缀的桶内路径）由
+	// `writeObjectWithMeta` 统一计算（显式卷 = bucket 卷名，s3ResolveBucket 已注入）。
 	// **ETag 落进 sidecar**：单 PUT 的 ETag（= 内容 md5）在 HEAD 时不可能再廉价重算
 	// （读全对象），且派生值会与 multipart 的复合 ETag（`<md5>-<n>`）矛盾 ⇒ 写时落盘、
 	// 读时取用，HEAD/GET 与 PUT 响应**恒一致**。
 	etagSingle := `"` + md5Hex(body) + `"`
-	res, werr := s.d.FileService().WriteTarget(r.Context(), files.WriteTargetInput{
-		Owner: owner, RemotePath: remotePath, Volume: volName,
-		Verify: false, ClientSize: int64(len(body)),
-		MetaExtra: map[string]any{MetaETagKey: etagSingle},
-	}, bytes.NewReader(body))
-	if werr != nil {
+	// **条件写**（乐观并发，2026-12-04）：`If-Match` / `If-None-Match` 是 S3 上唯一的原子
+	// 并发保护。缺了它，两个客户端同时写同一键时后写者静默覆盖前写者、双方都收到 200。
+	createOnly, cerr := s.checkIfNoneMatch(r, tnt, rel)
+	if cerr != nil {
+		writePutPreconditionFailed(w)
+		return
+	}
+	if cerr := s.checkIfMatch(r, tnt, rel); cerr != nil {
+		writePutPreconditionFailed(w)
+		return
+	}
+	if werr := s.writeObjectWithMeta(r, owner, tnt, rel, body, etagSingle, createOnly); werr != nil {
+		if createOnly && isConflictError(werr) {
+			// O_EXCL 命中「已存在」⇒ 前置条件不满足（不是 409 冲突语义）。
+			writePutPreconditionFailed(w)
+			return
+		}
 		s.s3WriteError(w, werr, "s3: 写入失败")
 		return
 	}
-	_ = res
 	// **ETag = 内容 md5**（AWS 单对象 PUT 语义）：此前 PUT 完全不设 ETag ⇒ S3 客户端做
 	// 完整性/条件请求时拿不到校验器（空对象尤其明显：`d41d8cd9…` 是唯一可验证的产物）。
 	// multipart 完成的对象走各自的 `"<md5>-<n>"` 形态（见 complete 路径），这里只覆盖单 PUT。
