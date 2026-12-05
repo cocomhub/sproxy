@@ -273,6 +273,12 @@ type Mux struct {
 	logger  *slog.Logger
 	metrics Metrics
 
+	// recvInto / recvBuf 是零分配收帧（可选能力）：连接实现 xfer.ReceiveIntoer 时，
+	// readLoop 复用同一块 recvBuf 收消息，负载拷进 payload 池后再交给流异步消费。
+	// 未实现该能力的传输保持旧 Receive 路径（fail-open，零行为变化）。
+	recvInto xfer.ReceiveIntoer
+	recvBuf  []byte
+
 	mu      sync.Mutex
 	streams map[StreamID]*stream
 	nextID  StreamID
@@ -377,6 +383,11 @@ func NewWithOpts(conn xfer.Conn, role Role, opts ...Option) *Mux {
 		opt(m)
 	}
 	m.metrics = Metrics{}
+	m.recvInto = xfer.AssertReceiveInto(conn)
+	if m.recvInto != nil {
+		// 单条消息 = 帧头 + 最大负载；ReceiveInto 不含 4B xfer 长度前缀。
+		m.recvBuf = make([]byte, FrameHeaderSize+MaxFramePayload)
+	}
 	m.lastPongNano.Store(time.Now().UnixNano())
 	if role == RoleDialer {
 		m.nextID = 1

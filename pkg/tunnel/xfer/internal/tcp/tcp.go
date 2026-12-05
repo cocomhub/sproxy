@@ -162,12 +162,47 @@ func writeDeadlineFrom(ctx context.Context) time.Time {
 //
 // 单条消息上限 maxMessageBytes：超过返回错误（防恶意超大长度前缀触发巨型分配）。
 func (c *tcpConn) Receive(ctx context.Context) ([]byte, error) {
+	msgLen, err := c.recvPrefix(ctx)
+	if err != nil {
+		return nil, err
+	}
+	msg := make([]byte, msgLen)
+	if rerr := c.readBody(ctx, msg); rerr != nil {
+		return nil, rerr
+	}
+	tcpStats.messagesRecv.Add(1)
+	tcpStats.bytesRecv.Add(int64(msgLen))
+	return msg, nil
+}
+
+// ReceiveInto 实现 xfer.ReceiveIntoer：把一条消息读入调用方缓冲（零分配收帧）。
+// 缓冲不足时**不截断**：关闭连接并返回 xfer.ErrReceiveBufferTooSmall（未读 body 会破坏
+// 后续帧边界，不能继续复用连接）。
+func (c *tcpConn) ReceiveInto(ctx context.Context, dst []byte) (int, error) {
+	msgLen, err := c.recvPrefix(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if msgLen > len(dst) {
+		c.failConn()
+		return 0, fmt.Errorf("tcp recv: dst too small: %d < %d: %w", len(dst), msgLen, xfer.ErrReceiveBufferTooSmall)
+	}
+	if rerr := c.readBody(ctx, dst[:msgLen]); rerr != nil {
+		return 0, rerr
+	}
+	tcpStats.messagesRecv.Add(1)
+	tcpStats.bytesRecv.Add(int64(msgLen))
+	return msgLen, nil
+}
+
+// recvPrefix 读 4B 长度前缀并做协议破坏判定（超长/半读 ⇒ fail-close）。
+func (c *tcpConn) recvPrefix(ctx context.Context) (int, error) {
 	if c.closed.Load() {
-		return nil, xfer.ErrConnClosed
+		return 0, xfer.ErrConnClosed
 	}
 	// 读长度前缀：受 ctx deadline 约束
 	if err := c.conn.SetReadDeadline(readDeadlineFrom(ctx)); err != nil {
-		return nil, fmt.Errorf("tcp recv set deadline: %w", err)
+		return 0, fmt.Errorf("tcp recv set deadline: %w", err)
 	}
 	var lenBuf [4]byte
 	n, err := io.ReadFull(c.conn, lenBuf[:])
@@ -177,7 +212,7 @@ func (c *tcpConn) Receive(ctx context.Context) ([]byte, error) {
 			c.failConn()
 		}
 		_ = c.conn.SetReadDeadline(time.Time{})
-		return nil, fmt.Errorf("tcp recv length: %w", err)
+		return 0, fmt.Errorf("tcp recv length: %w", err)
 	}
 	msgLen := binary.BigEndian.Uint32(lenBuf[:])
 	if msgLen > maxMessageBytes {
@@ -185,24 +220,26 @@ func (c *tcpConn) Receive(ctx context.Context) ([]byte, error) {
 		// 对齐，mux readLoop 会把它当瞬时错误重试，读入垃圾帧）。返回 ErrConnClosed
 		// 包装错误，让 mux readLoop 经 errors.Is 判终态干净退出。
 		c.failConn()
-		return nil, fmt.Errorf("tcp recv: message too large: %d bytes (max %d): %w", msgLen, maxMessageBytes, xfer.ErrConnClosed)
+		return 0, fmt.Errorf("tcp recv: message too large: %d bytes (max %d): %w", msgLen, maxMessageBytes, xfer.ErrConnClosed)
 	}
+	return int(msgLen), nil
+}
+
+// readBody 读取一条消息体到 dst（长度已由前缀确定）。失败即 fail-close（流错位）。
+func (c *tcpConn) readBody(ctx context.Context, dst []byte) error {
 	// 读消息体：前缀可能跨 ctx deadline 边界，重新应用 deadline
 	if err := c.conn.SetReadDeadline(readDeadlineFrom(ctx)); err != nil {
-		return nil, fmt.Errorf("tcp recv set deadline: %w", err)
+		return fmt.Errorf("tcp recv set deadline: %w", err)
 	}
-	msg := make([]byte, msgLen)
-	if _, err := io.ReadFull(c.conn, msg); err != nil {
+	if _, err := io.ReadFull(c.conn, dst); err != nil {
 		// body 读取失败（长度前缀已消费）：流错位，必须关闭连接。
 		c.failConn()
 		_ = c.conn.SetReadDeadline(time.Time{})
-		return nil, fmt.Errorf("tcp recv body: %w", err)
+		return fmt.Errorf("tcp recv body: %w", err)
 	}
 	// 清除读 deadline：长连接数据面（mux 心跳/中继泵送）不受残留 deadline 影响。
 	_ = c.conn.SetReadDeadline(time.Time{})
-	tcpStats.messagesRecv.Add(1)
-	tcpStats.bytesRecv.Add(int64(len(msg)))
-	return msg, nil
+	return nil
 }
 
 // failConn 原子标记连接已关闭并关闭底层 socket（幂等）。

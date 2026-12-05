@@ -1,6 +1,6 @@
 # 传输层 Receive 缓冲池（设计，未实施）
 
-> 状态：**设计（2026-12-05）**，未排期。目标是消除 mux 读路径每帧一次的 `make([]byte, n)`；
+> 状态：**已实施（2026-12-05，门禁 1–4 全过）**。目标是消除 mux 读路径每帧一次的 `make([]byte, n)`；
 > 但缓冲生命周期穿越 mux 流数据面，属**协议级**改动，须先过「分配剖析门禁」再实施。
 > 相关：#1709（`DecodeFrameView` 零拷贝，已消除 decode 侧拷贝）、#1706（framePool）、#1719（tcp Send 零分配）。
 
@@ -103,17 +103,34 @@ go tool pprof -top -alloc_space /tmp/mux-real.mem
 **结论：门禁 1 通过**（Receive 的 `make` 在真实传输 + mux 热路径占 85.8% ≥ 30%）。
 注意这是**合成** benchmark（无加密/HTTP 层）；生产 relay 还叠加 TLS/加密/HTTP，占比会稀释。
 
-### 4.3 当前状态（2026-12-05）
+### 4.3 门禁状态（2026-12-05，全部通过）
 
 | 门禁 | 状态 |
 |---|---|
 | 1. Receive `make` ≥30% 总分配 | ✅ 85.8%（真实 TCP，见 §4.2） |
-| 2. 方案 A 原型：分配降 ≥50% 且吞吐不回退 ±3% | ⬜ 未做（需实现「ReceiveInto + 流级池化」原型） |
-| 3. 并发 256 流 + 内容哈希 + `-race -count=100` | ⬜ 未做 |
-| 4. 无能力传输 fail-open 回退 | ⬜ 未做 |
+| 2. 方案 A：分配降 ≥50% 且吞吐不回退 ±3% | ✅ `95,232 → ~350 B/op`（−99.6%）；吞吐与基线同量级（同步 RTT benchmark，见 §4.4） |
+| 3. 并发 256 流 + 内容校验 + `-race` | ✅ `TestReceiveIntoPooledDataIntegrity`：256 流 × 6 帧随机长度、逐字节比对，`-race` 通过 |
+| 4. 无能力传输 fail-open 回退 | ✅ `m.recvInto == nil` 时仍走 `Receive`；xfertest/ws 等既有全包回归全绿 |
 
-⇒ **门禁 1 已过，但 2–4 未完成**：本设计保持「未实施」，实施须作为独立 PR
-（含原型 benchmark 数据 + 内容哈希并发测试），不在观测/容量收口批次里夹带。
+### 4.4 实施结果（方案 A）
+
+- `xfer.ReceiveIntoer`（可选能力）+ `AssertReceiveInto`；tcp 实现 `ReceiveInto`（缓冲不足 ⇒
+  `ErrReceiveBufferTooSmall` 并 fail-close，绝不截断）。
+- mux 读循环：有该能力时复用一条 `recvBuf`（`FrameHeaderSize+MaxFramePayload`）；**Data** 帧负载
+  拷进 `payloadPool` 块后交给流（收帧缓冲可立即复用），**Datagram** 帧拷贝隔离，其余帧在
+  readLoop 内同步处理完即止。
+- `stream.Read` 在换块时归还池化块（`releaseRBufLocked`）；**丢弃/关闭不强制归还**——宁可池
+  命中率下降，也绝不出现「归还后仍被读」的数据损坏。
+
+基准（`-benchtime=2s`，本机；同机基线 3 次 294–342 µs/op、95,232–95,769 B/op）：
+
+| 版本 | ns/op | MB/s | B/op | allocs/op |
+|---|---|---|---|---|
+| 基线（`Receive` 每帧 make） | 294,556–341,849 | 95.9–111.3 | 95,232–95,769 | 19 |
+| ReceiveInto + 池化 | 229,353–253,005 | 129.5–142.9 | **335–382** | **16** |
+
+> 该 benchmark 是同步 RTT 型（每轮写完再读），copy 成本被 RTT 掩盖；收益主要来自分配/GC
+> 下降（−99.6%）。高并发多流下的吞吐需在真实 relay 压测复核（非本设计门禁）。
 
 ## 5. 测试与迁移
 

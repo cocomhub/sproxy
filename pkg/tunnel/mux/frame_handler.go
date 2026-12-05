@@ -4,6 +4,7 @@
 package mux
 
 import (
+	"bytes"
 	"encoding/binary"
 	"time"
 )
@@ -15,6 +16,17 @@ func (m *Mux) handleFrame(raw []byte) {
 		m.metrics.Errors.Add(1)
 		m.logger.Warn("mux: invalid frame", "err", err)
 		return
+	}
+	// ReceiveInto 模式下 raw 是 mux 复用的收帧缓冲：负载若会被**异步保留**（Data 帧进
+	// 流的 dataCh/溢出缓冲；Datagram 交给 handler 后不能再引用）必须先拷贝；其余帧
+	// （Open/Close/WindowUpdate/Ping/Pong/Padding/Reject）在 readLoop 内同步处理完即止，
+	// 可直接使用子切片（下一帧才会覆盖）。
+	if ftype == FrameData && m.recvInto != nil {
+		m.dispatchPooledData(sid, payload)
+		return
+	}
+	if ftype == FrameDatagram && m.recvInto != nil {
+		payload = bytes.Clone(payload)
 	}
 	handler, ok := frameHandlers[ftype]
 	if !ok {
@@ -62,6 +74,20 @@ func handleDatagramFrame(m *Mux, sid StreamID, payload []byte) {
 	start := m.metrics.ReadLoopDatagram.enter()
 	h(flowID, data)
 	m.metrics.ReadLoopDatagram.leave(start)
+}
+
+// dispatchPooledData 是 ReceiveInto 模式的 Data 帧路径：把负载拷贝进 payload 池块后
+// 交给流（readLoop 的收帧缓冲可立即复用），块在 stream.Read 消费完后归还。
+func (m *Mux) dispatchPooledData(sid StreamID, payload []byte) {
+	m.mu.Lock()
+	s, ok := m.streams[sid]
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	buf := getPayloadBuf(len(payload))
+	copy(buf, payload)
+	s.pushPooledData(buf)
 }
 
 // handleDataFrame 处理 Data 帧：将负载推送到对应流。
