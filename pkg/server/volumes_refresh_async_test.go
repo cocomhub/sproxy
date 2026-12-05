@@ -64,10 +64,10 @@ func TestRefreshAsync_202ThenStatus(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/refresh?volume=ext&async=true", nil).
 		WithContext(settingsCtx("boss", "admin"))
-	if !h.refreshAsyncRequested(req, "ext") {
+	if !refreshAsyncRequested(h, req, "ext") {
 		t.Fatal("async=true 且外部卷必须走异步")
 	}
-	h.refreshVolumeAsync(rec, req, "ext")
+	refreshVolumeAsync(h, rec, req, "ext")
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("异步刷新必须立即 202，实际 %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -82,7 +82,7 @@ func TestRefreshAsync_202ThenStatus(t *testing.T) {
 	}
 
 	close(be.release)
-	if !h.volumeRefreshJobFor("ext").waitDone(5 * time.Second) {
+	if !volumeRefreshJobFor(h, "ext").WaitDone(5 * time.Second) {
 		t.Fatal("后台任务未在 5s 内结束")
 	}
 
@@ -110,7 +110,7 @@ func TestRefreshAsync_SingleFlight(t *testing.T) {
 
 	for i := range 2 {
 		rec := httptest.NewRecorder()
-		h.refreshVolumeAsync(rec, httptest.NewRequest(http.MethodPost, "/api/volumes/refresh?volume=ext&async=true", nil).
+		refreshVolumeAsync(h, rec, httptest.NewRequest(http.MethodPost, "/api/volumes/refresh?volume=ext&async=true", nil).
 			WithContext(settingsCtx("boss", "admin")), "ext")
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("第 %d 次 POST 应 202：%d %s", i+1, rec.Code, rec.Body.String())
@@ -118,7 +118,7 @@ func TestRefreshAsync_SingleFlight(t *testing.T) {
 	}
 	<-be.started
 	close(be.release)
-	if !h.volumeRefreshJobFor("ext").waitDone(5 * time.Second) {
+	if !volumeRefreshJobFor(h, "ext").WaitDone(5 * time.Second) {
 		t.Fatal("后台任务未结束")
 	}
 }
@@ -131,7 +131,7 @@ func TestRefreshAsync_SyncPathUnchanged(t *testing.T) {
 	h := newAsyncRefreshHandlers(t, be)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/refresh?volume=ext", nil)
-	if h.refreshAsyncRequested(req, "ext") {
+	if refreshAsyncRequested(h, req, "ext") {
 		t.Fatal("未显式 async=true 必须保持同步（向后兼容）")
 	}
 	rec := httptest.NewRecorder()

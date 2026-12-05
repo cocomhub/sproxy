@@ -34,10 +34,10 @@ func (h *Handlers) metaAuditHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "该卷不支持元数据审计（不支持，非无异常）"}, http.StatusNotImplemented)
 		return
 	}
-	job := h.metaAuditJobFor(name)
+	job := metaAuditJobFor(h, name)
 	refresh := r.URL.Query().Get("refresh") == "1"
-	st := job.snapshot()
-	if refresh || (!st.running && st.startedAt.IsZero()) {
+	st := job.Snapshot()
+	if refresh || (!st.Running && st.StartedAt.IsZero()) {
 		// 审计完成即把「分块缺失」登记为事项（needs_human）——否则清单只存在于本次响应里，
 		// 运维在 `/api/issues` 看不到「哪些文件需要重传」（2026-12-04 真机：28 个文件）。
 		run := func(ctx context.Context) (syncpkg.MetaAuditReport, error) {
@@ -47,21 +47,21 @@ func (h *Handlers) metaAuditHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			return rep, aerr
 		}
-		job.start("元数据审计", run, h.logger)
-		st = job.snapshot()
+		job.Start("元数据审计", run, h.logger)
+		st = job.Snapshot()
 	}
-	if st.running {
+	if st.Running {
 		sendJSONResponse(w, map[string]any{"success": true, "state": "running",
-			"started_at": st.startedAt.UTC().Format(time.RFC3339)}, http.StatusAccepted)
+			"started_at": st.StartedAt.UTC().Format(time.RFC3339)}, http.StatusAccepted)
 		return
 	}
-	if st.err != "" {
-		sendJSONResponse(w, map[string]any{"success": false, "state": "failed", "message": st.err},
+	if st.Err != "" {
+		sendJSONResponse(w, map[string]any{"success": false, "state": "failed", "message": st.Err},
 			http.StatusServiceUnavailable)
 		return
 	}
 	sendJSONResponse(w, map[string]any{"success": true, "state": "done",
-		"started_at": st.startedAt.UTC().Format(time.RFC3339),
-		"ended_at":   st.endedAt.UTC().Format(time.RFC3339),
-		"report":     st.result}, http.StatusOK)
+		"started_at": st.StartedAt.UTC().Format(time.RFC3339),
+		"ended_at":   st.EndedAt.UTC().Format(time.RFC3339),
+		"report":     st.Result}, http.StatusOK)
 }

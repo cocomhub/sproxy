@@ -37,20 +37,20 @@ func TestOrphanAuditJob_AsyncLifecycle(t *testing.T) {
 	a := &fakeAuditor{block: block, result: syncpkg.OrphanReport{Containers: 3,
 		Chunks: []syncpkg.OrphanBlob{{Container: "c1", Name: "n1"}}}}
 	job := &orphanAuditJob{}
-	job.start("孤儿审计", a.OrphanChunks, nil)
-	if st := job.snapshot(); !st.running {
+	job.Start("孤儿审计", a.OrphanChunks, nil)
+	if st := job.Snapshot(); !st.Running {
 		t.Fatal("启动后应处于 running")
 	}
 	close(block)
-	if !job.waitDone(5 * time.Second) {
+	if !job.WaitDone(5 * time.Second) {
 		t.Fatal("后台任务未在 5s 内完成")
 	}
-	st := job.snapshot()
-	if st.running || st.err != "" {
-		t.Fatalf("应完成且无错误: running=%v err=%s", st.running, st.err)
+	st := job.Snapshot()
+	if st.Running || st.Err != "" {
+		t.Fatalf("应完成且无错误: running=%v err=%s", st.Running, st.Err)
 	}
-	if len(st.result.Chunks) != 1 || st.result.Containers != 3 {
-		t.Fatalf("结果未缓存: %+v", st.result)
+	if len(st.Result.Chunks) != 1 || st.Result.Containers != 3 {
+		t.Fatalf("结果未缓存: %+v", st.Result)
 	}
 }
 
@@ -60,11 +60,11 @@ func TestOrphanAuditJob_SingleFlight(t *testing.T) {
 	block := make(chan struct{})
 	a := &fakeAuditor{block: block}
 	job := &orphanAuditJob{}
-	job.start("孤儿审计", a.OrphanChunks, nil)
-	job.start("孤儿审计", a.OrphanChunks, nil) // 运行中：应被忽略
-	job.start("孤儿审计", a.OrphanChunks, nil)
+	job.Start("孤儿审计", a.OrphanChunks, nil)
+	job.Start("孤儿审计", a.OrphanChunks, nil) // 运行中：应被忽略
+	job.Start("孤儿审计", a.OrphanChunks, nil)
 	close(block)
-	if !job.waitDone(5 * time.Second) {
+	if !job.WaitDone(5 * time.Second) {
 		t.Fatal("任务未结束")
 	}
 	if got := a.calls.Load(); got != 1 {
@@ -77,12 +77,12 @@ func TestOrphanAuditJob_FailureRecorded(t *testing.T) {
 	t.Parallel()
 	a := &fakeAuditor{err: errors.New("index not ready")}
 	job := &orphanAuditJob{}
-	job.start("孤儿审计", a.OrphanChunks, nil)
-	if !job.waitDone(5 * time.Second) {
+	job.Start("孤儿审计", a.OrphanChunks, nil)
+	if !job.WaitDone(5 * time.Second) {
 		t.Fatal("任务未结束")
 	}
-	if st := job.snapshot(); st.running || st.err == "" {
-		t.Fatalf("失败必须记录错误信息: running=%v err=%q", st.running, st.err)
+	if st := job.Snapshot(); st.Running || st.Err == "" {
+		t.Fatalf("失败必须记录错误信息: running=%v err=%q", st.Running, st.Err)
 	}
 }
 
@@ -91,22 +91,22 @@ func TestMetaAuditJob_AsyncLifecycle(t *testing.T) {
 	t.Parallel()
 	block := make(chan struct{})
 	job := &metaAuditJob{}
-	job.start("元数据审计", func(context.Context) (syncpkg.MetaAuditReport, error) {
+	job.Start("元数据审计", func(context.Context) (syncpkg.MetaAuditReport, error) {
 		<-block
 		return syncpkg.MetaAuditReport{FileMetas: 5, Live: 4, Tombstones: 1}, nil
 	}, nil)
-	if !job.snapshot().running {
+	if !job.Snapshot().Running {
 		t.Fatal("启动后应处于 running")
 	}
 	close(block)
-	if !job.waitDone(5 * time.Second) {
+	if !job.WaitDone(5 * time.Second) {
 		t.Fatal("任务未结束")
 	}
-	st := job.snapshot()
-	if st.running || st.err != "" {
-		t.Fatalf("应完成且无错误: %v %s", st.running, st.err)
+	st := job.Snapshot()
+	if st.Running || st.Err != "" {
+		t.Fatalf("应完成且无错误: %v %s", st.Running, st.Err)
 	}
-	if st.result.FileMetas != 5 || st.result.Tombstones != 1 {
-		t.Fatalf("结果未缓存: %+v", st.result)
+	if st.Result.FileMetas != 5 || st.Result.Tombstones != 1 {
+		t.Fatalf("结果未缓存: %+v", st.Result)
 	}
 }

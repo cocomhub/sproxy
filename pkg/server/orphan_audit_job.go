@@ -43,27 +43,27 @@ func (h *Handlers) orphansHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
-	st := job.snapshot()
-	if refresh || (!st.running && st.startedAt.IsZero()) {
-		job.start("孤儿审计", func(ctx context.Context) (syncpkg.OrphanReport, error) {
+	st := job.Snapshot()
+	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+		job.Start("孤儿审计", func(ctx context.Context) (syncpkg.OrphanReport, error) {
 			return a.OrphanChunks(ctx)
 		}, h.logger)
-		st = job.snapshot()
+		st = job.Snapshot()
 	}
-	if st.running {
+	if st.Running {
 		sendJSONResponse(w, map[string]any{"success": true, "state": "running",
-			"started_at": st.startedAt.UTC().Format(time.RFC3339)}, http.StatusAccepted)
+			"started_at": st.StartedAt.UTC().Format(time.RFC3339)}, http.StatusAccepted)
 		return
 	}
-	if st.err != "" {
-		sendJSONResponse(w, map[string]any{"success": false, "state": "failed", "message": st.err},
+	if st.Err != "" {
+		sendJSONResponse(w, map[string]any{"success": false, "state": "failed", "message": st.Err},
 			http.StatusServiceUnavailable)
 		return
 	}
 	sendJSONResponse(w, map[string]any{"success": true, "state": "done",
-		"started_at": st.startedAt.UTC().Format(time.RFC3339),
-		"ended_at":   st.endedAt.UTC().Format(time.RFC3339),
-		"report":     st.result}, http.StatusOK)
+		"started_at": st.StartedAt.UTC().Format(time.RFC3339),
+		"ended_at":   st.EndedAt.UTC().Format(time.RFC3339),
+		"report":     st.Result}, http.StatusOK)
 }
 
 // jobFor 取（或惰性创建）某 key 的后台审计任务。同一进程内按 key **单飞**。
@@ -88,7 +88,7 @@ func (h *Handlers) orphanAuditJobFor(name string) *orphanAuditJob {
 }
 
 // metaAuditJobFor 取某卷的元数据审计任务（同卷单飞、结果缓存）。
-func (h *Handlers) metaAuditJobFor(name string) *metaAuditJob {
+func metaAuditJobFor(h *Handlers, name string) *metaAuditJob {
 	j, _ := h.jobFor(name+"|meta", func() any { return &metaAuditJob{} }).(*metaAuditJob)
 	return j
 }
