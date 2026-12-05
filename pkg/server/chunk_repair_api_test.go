@@ -240,3 +240,44 @@ type fakeURLRepairerErr struct {
 func (f *fakeURLRepairerErr) RepairChunksFromURL(context.Context, string, string, []string, string, bool) (registry.ChunkRepairReport, error) {
 	return registry.ChunkRepairReport{}, f.err
 }
+
+// fakeParityRepairer 是 registry.ChunkParityRepairer 的替身。
+type fakeParityRepairer struct {
+	fakeRepairer
+	parityCalls int
+}
+
+func (f *fakeParityRepairer) RepairChunksFromParity(_ context.Context, rel, backup string, dry bool) (registry.ChunkRepairReport, error) {
+	f.parityCalls++
+	return registry.ChunkRepairReport{Rel: rel, Missing: []int{2}, Repaired: []int{2}, DryRun: dry}, nil
+}
+
+// fakeBackendWithParityRepair 提供 parity 修复能力。
+type fakeBackendWithParityRepair struct{ *fakeParityRepairer }
+
+func (f *fakeBackendWithParityRepair) FS() syncpkg.FS { return nil }
+func (f *fakeBackendWithParityRepair) Close() error   { return nil }
+
+// TestChunkRepairAPI_FromParityRoutesToParity from_parity ⇒ 走 parity 能力，且与其它源互斥。
+func TestChunkRepairAPI_FromParityRoutesToParity(t *testing.T) {
+	t.Parallel()
+	rep := &fakeParityRepairer{}
+	h := newRepairTestHandlers(t, &fakeBackendWithParityRepair{fakeParityRepairer: rep})
+
+	rec := postRepair(h, `{"path":"jav/a/x.mp4","from_parity":true,"dry_run":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200：%d %s", rec.Code, rec.Body.String())
+	}
+	if rep.parityCalls != 1 || rep.calls != 0 {
+		t.Fatalf("应只走 parity（parityCalls=%d localCalls=%d）", rep.parityCalls, rep.calls)
+	}
+
+	// 与 source 同时给 ⇒ 400（不猜意图）。
+	rec2 := postRepair(h, `{"path":"jav/a/x.mp4","from_parity":true,"source":"/tmp/x","dry_run":true}`)
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("互斥应 400：%d %s", rec2.Code, rec2.Body.String())
+	}
+	if rep.parityCalls != 1 {
+		t.Fatal("互斥时不得再调用 parity 修复")
+	}
+}

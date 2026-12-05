@@ -311,6 +311,18 @@ BuildAt: 2026-06-01T12:00:00Z
 响应：`{success:true, report:{rel,container,missing,repaired,still_missing,backup_dir,dry_run}}`。
 卷不支持该能力 ⇒ **501**（不支持，非无异常）。CLI：`sclient volume repair-chunks <卷>:<路径> --source <本机源> [--backup-dir <dir> --dry-run=false]`。
 
+#### 从 erasure parity 自愈（`from_parity`，2026-12-05）
+
+卷启用 `erasure` 时可用 `from_parity: true`（与 `source` / `source_url` 互斥，三者只能给一个）：
+
+```json
+{"path":"jav/a/x.mp4","from_parity":true,"backup_dir":"/backup","dry_run":false}
+```
+
+- **无需任何外部源**：parity ^ 其余分块复原缺失块明文 → 重算同名同字节密文 → 写回（先备份）；
+- 复原结果必须通过 `OrigSHA256` 校验（XOR 只能恢复**一块**，多块缺失会得到垃圾 ⇒ fail-closed）；
+- 未启用 erasure / 文件无 parity 记录 ⇒ 明确报错（不猜、不静默成功）；后端不支持该能力 ⇒ `501`。
+
 #### 远端直链源（`source_url`，2026-12-05）
 
 本地没有原件时可用 `source_url`（与 `source` 互斥，同时给 ⇒ `400`）：

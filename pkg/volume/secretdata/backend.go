@@ -63,6 +63,15 @@ func toRegistryRepairReport(rep RepairReport) registry.ChunkRepairReport {
 	}
 }
 
+// RepairChunksFromParity 实现 registry.ChunkParityRepairer（无外部源自愈）。
+func (b *backend) RepairChunksFromParity(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	rep, err := b.fs.RepairChunksFromParity(ctx, rel, backupDir, dryRun)
+	if err != nil {
+		return registry.ChunkRepairReport{}, err
+	}
+	return toRegistryRepairReport(rep), nil
+}
+
 // RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
 func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
 
@@ -78,6 +87,9 @@ func (b *backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, a
 
 // 编译期断言：secretdata 后端必须提供「只修缺失分块」能力。
 var _ registry.ChunkRepairer = (*backend)(nil)
+
+// 编译期断言：secretdata 后端提供「从 parity 自愈缺失分块」的可选能力。
+var _ registry.ChunkParityRepairer = (*backend)(nil)
 
 // 编译期断言：secretdata 后端提供「重建阶段可观测」的可选能力。
 var _ registry.RefreshPhaseReporter = (*backend)(nil)

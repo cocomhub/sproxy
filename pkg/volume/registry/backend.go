@@ -63,6 +63,13 @@ type RefreshPhaseReporter interface {
 	RefreshPhase() string
 }
 
+// ChunkParityRepairer 是可选**后端**能力：从 **erasure parity** 复原缺失分块并写回。
+//
+// 唯一**不需要外部源**的修复路径（卷须启用 `erasure`）；未启用/无 parity ⇒ 明确报错。
+type ChunkParityRepairer interface {
+	RepairChunksFromParity(ctx context.Context, rel, backupDir string, dryRun bool) (ChunkRepairReport, error)
+}
+
 // ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
 //
 // 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），

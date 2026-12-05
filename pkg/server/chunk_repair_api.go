@@ -34,6 +34,9 @@ type chunkRepairRequest struct {
 	Path string `json:"path"`
 	// Source 是本机源文件路径（只读取该文件对应区间；**绝不修改**）。
 	Source string `json:"source"`
+	// FromParity 表示**从 erasure parity 自愈**（无需外部源；卷须启用 erasure）。
+	// 与 Source/SourceURL 互斥（三者只能给一个）。
+	FromParity bool `json:"from_parity,omitempty"`
 	// SourceURL 是远端直链（本地无原件时用）：**只允许 https + 命中服务端
 	// `repair_source_allow_hosts` 白名单**，且必须支持区间读取（否则拒绝，绝不整文件下载）。
 	// 与 Source 互斥（同时给 ⇒ 400）。
@@ -75,9 +78,15 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "backup_dir 必填（修复前必须先备份 meta 与分块计划）"}, http.StatusBadRequest)
 		return
 	}
-	if req.Source != "" && req.SourceURL != "" {
-		sendJSONResponse(w, map[string]any{"success": false, "message": "source 与 source_url 只能给一个"},
-			http.StatusBadRequest)
+	given := 0
+	for _, set := range []bool{req.Source != "", req.SourceURL != "", req.FromParity} {
+		if set {
+			given++
+		}
+	}
+	if given > 1 {
+		sendJSONResponse(w, map[string]any{"success": false,
+			"message": "source / source_url / from_parity 三者只能给一个"}, http.StatusBadRequest)
 		return
 	}
 	rel := userRelForRequest(r, req.Path)
@@ -105,6 +114,13 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 // 远端源需要后端实现 `registry.ChunkURLRepairer`（未实现 ⇒ 501，不静默降级成本地路径修复）。
 func repairChunksFromRequest(h *Handlers, r *http.Request, req chunkRepairRequest, rel string,
 	rep registry.ChunkRepairer) (registry.ChunkRepairReport, error) {
+	if req.FromParity {
+		pr, ok := any(rep).(registry.ChunkParityRepairer)
+		if !ok || pr == nil {
+			return registry.ChunkRepairReport{}, fmt.Errorf("该卷后端不支持从 parity 修复（501）: %w", syncpkg.ErrUnsupported)
+		}
+		return pr.RepairChunksFromParity(r.Context(), rel, req.BackupDir, req.DryRun)
+	}
 	if req.SourceURL == "" {
 		return rep.RepairChunksFromLocalSource(r.Context(), rel, req.Source, req.BackupDir, req.DryRun)
 	}

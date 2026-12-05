@@ -1048,6 +1048,14 @@ func (b *Backend) RefreshPhase() string {
 	return ""
 }
 
+// RepairChunksFromParity 委托 inner（registry.ChunkParityRepairer，从 parity 自愈）。
+func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	if cr, ok := b.ExternalBackend.(registry.ChunkParityRepairer); ok {
+		return cr.RepairChunksFromParity(ctx, rel, backupDir, dryRun)
+	}
+	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持从 parity 修复: %w", syncpkg.ErrUnsupported)
+}
+
 // RepairChunksFromURL 委托 inner（registry.ChunkURLRepairer，远端直链补缺失分块）。
 func (b *Backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
