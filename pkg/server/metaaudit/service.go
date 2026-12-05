@@ -33,6 +33,9 @@ type Deps struct {
 	Logger *slog.Logger
 	// Log 返回带请求上下文的日志器（装配层 `h.log()`）。
 	Log func() *slog.Logger
+	// ChunkRepairEnabled 报告该卷的缺失分块是否**可被自动修复**（装配层判定：备份目录已配置
+	// 且后端实现 parity 自愈能力）。nil ⇒ 一律按「不可自动修复」（needs_human，零回归）。
+	ChunkRepairEnabled func(volume string) bool
 }
 
 // Service 是审计面处理器与周期任务集合。

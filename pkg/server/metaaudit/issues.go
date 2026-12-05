@@ -68,13 +68,32 @@ func missingChunkIssues(rep syncpkg.MetaAuditReport) []missingChunkIssue {
 
 // reportMissingChunkIssues 把审计结果中的分块缺失按文件登记为事项（nil 安全）。
 //
-// 未装配事项中枢 ⇒ 静默跳过（零回归）；重试策略 retryable=false（缺失无法自愈，只能重传）。
+// 重试策略**随能力**（2026-12-06）：配置了自动修复（备份目录 + 卷支持 parity 自愈）时
+// retryable=true（引擎自动重试，达上限转人工）；否则 needs_human（缺失无法自愈，只能外部源）。
 func (s *Service) reportMissingChunkIssues(volume string, rep syncpkg.MetaAuditReport) {
-	if s == nil || s.d.IssueCenter == nil || s.d.IssueCenter() == nil {
+	if s == nil || s.d.IssueCenter == nil {
 		return
 	}
+	c := s.d.IssueCenter()
+	if c == nil {
+		return
+	}
+	s.reportMissingChunkIssuesTo(c, volume, rep)
+}
+
+// issueReporter 是「登记一条存储事项」的最小能力（真实实现为 *issues.Center）。
+type issueReporter interface {
+	ReportStorageIssue(volume, kind, path, detail string, retryable bool)
+}
+
+// reportMissingChunkIssuesTo 是可注入 reporter 的实现（测试用；生产经 IssueCenter）。
+func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep syncpkg.MetaAuditReport) {
+	if c == nil {
+		return
+	}
+	retryable := s.d.ChunkRepairEnabled != nil && s.d.ChunkRepairEnabled(volume)
 	for _, it := range missingChunkIssues(rep) {
-		s.d.IssueCenter().ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, false)
+		c.ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, retryable)
 	}
 }
 

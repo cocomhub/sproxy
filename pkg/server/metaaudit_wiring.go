@@ -25,6 +25,8 @@ func (h *Handlers) ensureMetaAuditService() *metaaudit.Service {
 			Scheduler:   func() *scheduler.Scheduler { return h.scheduler },
 			Logger:      h.logger,
 			Log:         h.log,
+			// 缺失分块能否自动修复（配置了备份目录 + 后端有 parity 自愈能力）。
+			ChunkRepairEnabled: h.chunkMissingAutoRepairEnabled,
 		})
 	}
 	return h.metaAuditSvc
