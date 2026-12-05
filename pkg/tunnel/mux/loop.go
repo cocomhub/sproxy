@@ -33,10 +33,23 @@ func (m *Mux) writeLoop() {
 	}
 }
 
+// receiveRaw 接收一条原始帧消息：连接支持 ReceiveInto 时复用 m.recvBuf（零分配），
+// 否则回退 conn.Receive（返回的缓冲归调用方；readLoop 处理完即可释放）。
+func (m *Mux) receiveRaw() ([]byte, error) {
+	if m.recvInto == nil {
+		return m.conn.Receive(m.Context())
+	}
+	n, err := m.recvInto.ReceiveInto(m.Context(), m.recvBuf)
+	if err != nil {
+		return nil, err
+	}
+	return m.recvBuf[:n], nil
+}
+
 func (m *Mux) readLoop() {
 	retries := 0
 	for {
-		raw, err := m.conn.Receive(m.Context())
+		raw, err := m.receiveRaw()
 		if err != nil {
 			// context.Canceled 是本 mux 被关闭的信号（Close→done→ctx cancel），不是瞬时
 			// 传输错误 ⇒ 立即退出，不重试不退避（否则关闭阶段每个 mux 都打

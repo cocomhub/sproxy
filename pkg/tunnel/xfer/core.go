@@ -5,6 +5,7 @@ package xfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -47,6 +48,32 @@ type Conn interface {
 
 	// Close 关闭连接。关闭后 Send/Receive 应返回 ErrConnClosed。
 	io.Closer
+}
+
+// ErrReceiveBufferTooSmall 是 ReceiveInto 的目标缓冲不足错误。
+// 实现**不得**截断消息：无法完整放入 dst 时必须返回该错误（并关闭连接，
+// 因为未读的 body 会破坏后续帧边界）。
+var ErrReceiveBufferTooSmall = errors.New("xfer: receive buffer too small")
+
+// ReceiveIntoer 是可选能力：把下一条消息读入调用方缓冲 dst，返回字节数 n（n ≤ len(dst)）。
+//
+// 语义与 Receive 完全一致（消息边界、ctx、错误），差别只在缓冲所有权：
+//   - 实现**不得**保留 dst；返回后调用方可立即复用（下一次 ReceiveInto 覆盖它）；
+//   - 实现**不得**写入 dst 之外；消息放不下时返回 ErrReceiveBufferTooSmall（不截断）。
+//
+// 用途：mux 读循环用固定缓冲接收帧，消除每帧一次 `make([]byte, n)`（见
+// docs/designs/2026-12-05-transport-receive-buffer-pool.md）。未实现该能力的传输
+// 继续走 Receive，行为不变（fail-open）。
+type ReceiveIntoer interface {
+	ReceiveInto(ctx context.Context, dst []byte) (int, error)
+}
+
+// AssertReceiveInto 断言连接实现 ReceiveIntoer；未实现返回 nil（调用方回退 Receive）。
+func AssertReceiveInto(c Conn) ReceiveIntoer {
+	if ri, ok := c.(ReceiveIntoer); ok {
+		return ri
+	}
+	return nil
 }
 
 // Flusher 是可选接口：实现该接口的连接可确保之前 Send 的消息已真正写出。
