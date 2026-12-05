@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package trash
 
 // trash.go 是回收站 HTTP 端点（roadmap P2 回收站）：
 //   - GET /api/trash[?volume=<卷>]：列出回收站条目（trash 桶内文件 + 解析原路径）。
@@ -30,28 +30,28 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files"
 )
 
-// listTrashHandler 列出回收站条目。
-// trashEntry 是回收站列表条目（TrashRel 含分层路径、Name 解码原 rel）。
-type trashEntry struct {
+// ListHandler 列出回收站条目。
+// Entry 是回收站列表条目（TrashRel 含分层路径、Name 解码原 rel）。
+type Entry struct {
 	TrashRel string `json:"trash_rel"`
 	Name     string `json:"name"`
 	// Volume 是条目所在卷（多卷汇总视图必需；单卷客户端可忽略——纯新增字段，向后兼容）。
 	Volume string `json:"volume"`
 }
 
-func (h *Handlers) listTrashHandler(w http.ResponseWriter, r *http.Request) {
-	owner := ownerFromRequest(r)
+func (s *Service) ListHandler(w http.ResponseWriter, r *http.Request) {
+	owner := s.d.Owner(r)
 	volumeName := r.URL.Query().Get("volume")
-	roots, rerr := h.fileService().TrashRoots(owner, volumeName)
+	roots, rerr := s.d.Files().TrashRoots(owner, volumeName)
 	if rerr != nil {
 		if he, ok := rerr.(*files.HTTPError); ok {
-			sendJSONResponse(w, map[string]any{"entries": []string{}, "message": he.Message}, he.Status)
+			httpjson.Send(w, he.Status, map[string]any{"entries": []string{}, "message": he.Message})
 			return
 		}
-		sendJSONResponse(w, map[string]any{"entries": []string{}}, http.StatusInternalServerError)
+		httpjson.Send(w, http.StatusInternalServerError, map[string]any{"entries": []string{}})
 		return
 	}
-	var out []trashEntry
+	var out []Entry
 	// C-MAJOR-2（用户裁定）：trash 条目为**目录镜像 + 文件名编码**（trash/user/<目录>/
 	// <文件名>.__deleted__，目录段保留原文、文件名 base64）——递归遍历收集文件条目
 	// （跳过 meta sidecar 条目；目录不列）。**逐卷遍历**（缺省 = 汇总全部本地卷）。
@@ -60,17 +60,17 @@ func (h *Handlers) listTrashHandler(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		_ = filepath.WalkDir(trashAbs, h.listTrashWalk(trashAbs, vr.Volume, &out))
+		_ = filepath.WalkDir(trashAbs, s.walkEntries(trashAbs, vr.Volume, &out))
 	}
 	if out == nil {
-		out = []trashEntry{} // 契约同 /api/files：空集合是 `[]`，不是 `null`
+		out = []Entry{} // 契约同 /api/files：空集合是 `[]`，不是 `null`
 	}
 	httpjson.Send(w, http.StatusOK, map[string]any{"entries": out})
 }
 
-// listTrashWalk 是 listTrashHandler 的 WalkDir 回调（S107 拆分降 gocognit）：收集
+// walkEntries 是 ListHandler 的 WalkDir 回调（S107 拆分降 gocognit）：收集
 // 主文件条目（跳过 meta sidecar 与目录），TrashRel 含分层路径、Name 解码原 rel。
-func (h *Handlers) listTrashWalk(trashAbs, volumeName string, out *[]trashEntry) fs.WalkDirFunc {
+func (s *Service) walkEntries(trashAbs, volumeName string, out *[]Entry) fs.WalkDirFunc {
 	return func(absPath string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -95,7 +95,7 @@ func (h *Handlers) listTrashWalk(trashAbs, volumeName string, out *[]trashEntry)
 		if strings.Contains(rel[:idx], files.TrashMetaMarker()) {
 			return nil
 		}
-		*out = append(*out, trashEntry{
+		*out = append(*out, Entry{
 			TrashRel: "trash/" + rel,
 			Name:     files.UnflattenTrashRel(rel[:idx]),
 			Volume:   volumeName,
@@ -104,13 +104,13 @@ func (h *Handlers) listTrashWalk(trashAbs, volumeName string, out *[]trashEntry)
 	}
 }
 
-// restoreTrashHandler 恢复回收站条目。
-func (h *Handlers) restoreTrashHandler(w http.ResponseWriter, r *http.Request) {
-	h.trashEntryOp(w, r, h.fileService().RestoreTrashIn, "已恢复", "恢复失败", "恢复回收站条目失败")
+// RestoreHandler 恢复回收站条目。
+func (s *Service) RestoreHandler(w http.ResponseWriter, r *http.Request) {
+	s.trashEntryOp(w, r, s.d.Files().RestoreTrashIn, "已恢复", "恢复失败", "恢复回收站条目失败")
 }
 
-func (h *Handlers) purgeTrashHandler(w http.ResponseWriter, r *http.Request) {
-	h.trashEntryOp(w, r, h.fileService().PurgeTrashEntry, "已彻底删除", "删除失败", "彻底删除回收站条目失败")
+func (s *Service) PurgeHandler(w http.ResponseWriter, r *http.Request) {
+	s.trashEntryOp(w, r, s.d.Files().PurgeTrashEntry, "已彻底删除", "删除失败", "彻底删除回收站条目失败")
 }
 
 // trashEntryOp 是回收站「单条目操作」handler 的**唯一实现**（restore / purge 共用）。
@@ -120,41 +120,41 @@ func (h *Handlers) purgeTrashHandler(w http.ResponseWriter, r *http.Request) {
 // ⇒ 抽成本函数，新增操作（如「按规则批量恢复」）只需一行。
 //
 // op 的签名与 restic 的领域方法一致：(ctx, owner, volume, file) → error。
-func (h *Handlers) trashEntryOp(w http.ResponseWriter, r *http.Request,
+func (s *Service) trashEntryOp(w http.ResponseWriter, r *http.Request,
 	op func(ctx context.Context, owner, volume, file string) error,
 	okMsg, failMsg, logMsg string) {
 	file := r.URL.Query().Get("file")
 	if file == "" {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "file 不能为空"}, http.StatusBadRequest)
+		httpjson.Send(w, http.StatusBadRequest, response{Success: false, Message: "file 不能为空"})
 		return
 	}
 	volume := r.URL.Query().Get("volume")
-	if err := op(r.Context(), ownerFromRequest(r), volume, file); err != nil {
+	if err := op(r.Context(), s.d.Owner(r), volume, file); err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
-			sendJSONResponse(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
+			httpjson.Send(w, he.Status, response{Success: false, Message: he.Message})
 			return
 		}
 		// 非 HTTPError 的真实失败必须留痕（此前只回通用文案 ⇒ 排查无线索；多卷跨卷定位后
 		// 更易出现「某个卷上不可预期的错误」，需可诊断）。
-		h.logger.Error(logMsg, "file", file, "volume", volume, "error", err.Error())
-		sendJSONResponse(w, UploadResponse{Success: false, Message: failMsg}, http.StatusInternalServerError)
+		s.d.Logger.Error(logMsg, "file", file, "volume", volume, "error", err.Error())
+		httpjson.Send(w, http.StatusInternalServerError, response{Success: false, Message: failMsg})
 		return
 	}
-	sendJSONResponse(w, UploadResponse{Success: true, Message: okMsg}, http.StatusOK)
+	httpjson.Send(w, http.StatusOK, response{Success: true, Message: okMsg})
 }
 
-// emptyTrashHandler 清空回收站。
-func (h *Handlers) emptyTrashHandler(w http.ResponseWriter, r *http.Request) {
+// EmptyHandler 清空回收站。
+func (s *Service) EmptyHandler(w http.ResponseWriter, r *http.Request) {
 	// volume=<卷> ⇒ 只清该卷；all=1 ⇒ 清全部卷；二者皆无 ⇒ 只清默认卷（既有语义，零回归）。
 	volumeName := r.URL.Query().Get("volume")
 	all := r.URL.Query().Get("all") == "1"
-	removed, err := h.fileService().EmptyTrashIn(r.Context(), ownerFromRequest(r), volumeName, all)
+	removed, err := s.d.Files().EmptyTrashIn(r.Context(), s.d.Owner(r), volumeName, all)
 	if err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
-			sendJSONResponse(w, UploadResponse{Success: false, Message: he.Message}, he.Status)
+			httpjson.Send(w, he.Status, response{Success: false, Message: he.Message})
 			return
 		}
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "清空失败"}, http.StatusInternalServerError)
+		httpjson.Send(w, http.StatusInternalServerError, response{Success: false, Message: "清空失败"})
 		return
 	}
 	// 说真话：删除 0 条时不得声称「已清空」——用户无从判断是「本来就没有」还是「清了但没生效」。
@@ -167,15 +167,24 @@ func (h *Handlers) emptyTrashHandler(w http.ResponseWriter, r *http.Request) {
 	} else if volumeName != "" && removed > 0 {
 		msg = fmt.Sprintf("该卷回收站已清空（%d 个条目）", removed)
 	}
-	sendJSONResponse(w, trashEmptyResponse{Success: true, Message: msg, Removed: removed}, http.StatusOK)
+	httpjson.Send(w, http.StatusOK, EmptyResponse{Success: true, Message: msg, Removed: removed})
 }
 
-// trashEmptyResponse 是「清空回收站」的响应：除成功与文案外，给出**本次真正删除的条目数**
+// EmptyResponse 是「清空回收站」的响应：除成功与文案外，给出**本次真正删除的条目数**
 // （机器可判定；0 = 回收站本来就是空的，此时文案不得声称「已清空」）。
-type trashEmptyResponse struct {
+type EmptyResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message"`
 	Removed int    `json:"removed"`
 }
 
 var _ = filepath.Join
+
+// response 是本域的通用回包体（与服务端 `UploadResponse` 字段同名同义）。
+//
+// 为什么自带一份而不用装配层的：`pkg/server` 是本包的**上层**，引用它即违反 R6
+// （server 作用域包不得 import 装配根）。HTTP 契约只取决于 JSON 字段，与 Go 类型无关。
+type response struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}

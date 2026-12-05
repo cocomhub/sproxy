@@ -24,6 +24,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/meshview"
+	"github.com/cocomhub/sproxy/pkg/server/trash"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -373,6 +374,8 @@ type aiDeps struct {
 	aiPrivacy *AIPrivacy
 	// meshSvc 是 mesh 视图 HTTP 面（P2 收尾下放；装配后经 Routes() 注册）
 	meshSvc *meshview.Service
+	// trashSvc 是回收站用户面（P2 收尾下放）
+	trashSvc *trash.Service
 	// aiEventConsumer 是 AI 事件流水线消费端（roadmap 12.2-4；cfg 装配，nil = 未启用零回归）。
 	aiEventConsumer *AIEventConsumer
 	// alertEngine 是阈值告警引擎（roadmap P1；cfg.Alerts.Enabled 时由 RegisterRoutes

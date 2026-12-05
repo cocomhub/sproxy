@@ -23,6 +23,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/trash"
+
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/meshview"
 
@@ -107,8 +109,8 @@ func buildMutatingIndex() map[string]bool {
 	for _, rt := range syncRoutes() {
 		add(rt.Method, syncRoutePrefix+rt.Path, rt.Mutating)
 	}
-	for _, rt := range trashRoutes() {
-		add(rt.Method, trashRoutePrefix+rt.Path, rt.Mutating)
+	for _, rt := range trash.New(trash.Deps{}).Routes() {
+		add(rt.Method, trash.RoutePrefix+rt.Path, rt.Mutating)
 	}
 	for _, rt := range opsRoutes() {
 		add(rt.Method, rt.Path, rt.Mutating)
