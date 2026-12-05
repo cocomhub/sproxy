@@ -24,7 +24,7 @@ func TestReadFailureThrottle_WindowSuppressesRepeats(t *testing.T) {
 	if ok, sup := th.log(key, now); !ok || sup != 0 {
 		t.Fatalf("首次必须上报：ok=%v sup=%d", ok, sup)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if ok, sup := th.log(key, now.Add(time.Second)); ok || sup != i+1 {
 			t.Fatalf("窗口内第 %d 次应被抑制：ok=%v sup=%d", i+1, ok, sup)
 		}
