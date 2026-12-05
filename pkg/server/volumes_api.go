@@ -34,6 +34,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -76,7 +78,7 @@ func (h *Handlers) listVolumesHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, volumesListResponse{Volumes: []VolumeStatus{}}, http.StatusOK)
 		return
 	}
-	view := egressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
+	view := externalsource.EgressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
 	out := make([]VolumeStatus, 0, len(view))
 	for _, v := range view {
 		usage, usageKnown, state := h.volumeStatusMeta(v, owner)

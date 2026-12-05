@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/state"
@@ -60,7 +62,7 @@ type volumeSettingsAccess struct {
 
 // resolveVolumeSettingsAccess 执行权限门（顺序不可交换，见设计 §8.1）：
 //
-//	① 可见性：卷必须在 egressVisibleView(AllowedVolumes(all, owner), owner) 内，否则 404
+//	① 可见性：卷必须在 externalsource.EgressVisibleView(AllowedVolumes(all, owner), owner) 内，否则 404
 //	   （他人私有卷是 owner-only ACL ⇒ 在这里就 404，不泄露「该卷存在且属于别人」）；
 //	② 写权限：卷在**请求者自己的**用户卷内 ⇒ 允许；否则需 admin ⇒ 否则 403。
 //
@@ -70,7 +72,7 @@ func (h *Handlers) resolveVolumeSettingsAccess(r *http.Request, name string, wri
 	if h.volSet == nil {
 		return volumeSettingsAccess{}, http.StatusServiceUnavailable, "卷功能未装配"
 	}
-	visible := egressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
+	visible := externalsource.EgressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
 	var vol volume.Volume
 	found := false
 	for _, v := range visible {

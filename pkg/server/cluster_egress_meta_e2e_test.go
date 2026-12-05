@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -88,7 +90,7 @@ func newEgressHandlers(t *testing.T, aID *tunnel.Identity, bFP string, lnAddr st
 // readEgress 经出口侧服务端转发读取整文件（返回内容与读错误）。
 func readEgress(t *testing.T, h *Handlers, name string) ([]byte, error) {
 	t.Helper()
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		testDualOwner, "user/docs/verified.bin", name, "")
 	if dp == nil || dp.Source == nil {
 		t.Fatal("出口侧 egress 卷应命中 A 态 source")
@@ -116,10 +118,10 @@ func TestClusterEgress_MetaVerifiedDownload(t *testing.T) {
 	h := newEgressHandlers(t, aID, bFP, ln.Addr())
 
 	// 1. meta 能力确实注入（修复前恒 nil = 零校验回归）。
-	dp := h.resolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
+	dp := h.ensureExternalSourceService().ResolveExternalDownload(httptest.NewRequest(http.MethodGet, "/download", nil),
 		testDualOwner, "user/docs/verified.bin", "verified.bin", "")
-	src, ok := dp.Source.(*externalDownloadSource)
-	if !ok || src.fileMeta == nil {
+	src, ok := dp.Source.(*externalsource.ExternalDownloadSource)
+	if !ok || !src.HasFileMeta() {
 		t.Fatal("egress 下载源必须注入 FileMeta 读取器（否则零校验）")
 	}
 
