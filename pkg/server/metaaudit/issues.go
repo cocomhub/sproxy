@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package metaaudit
 
 // meta_audit_issues.go：把「元数据审计发现的**分块缺失**」登记成事项（2026-12-04）。
 //
@@ -69,12 +69,12 @@ func missingChunkIssues(rep syncpkg.MetaAuditReport) []missingChunkIssue {
 // reportMissingChunkIssues 把审计结果中的分块缺失按文件登记为事项（nil 安全）。
 //
 // 未装配事项中枢 ⇒ 静默跳过（零回归）；重试策略 retryable=false（缺失无法自愈，只能重传）。
-func (h *Handlers) reportMissingChunkIssues(volume string, rep syncpkg.MetaAuditReport) {
-	if h == nil || h.issueCenter == nil {
+func (s *Service) reportMissingChunkIssues(volume string, rep syncpkg.MetaAuditReport) {
+	if s == nil || s.d.IssueCenter == nil || s.d.IssueCenter() == nil {
 		return
 	}
 	for _, it := range missingChunkIssues(rep) {
-		h.issueCenter.ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, false)
+		s.d.IssueCenter().ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, false)
 	}
 }
 

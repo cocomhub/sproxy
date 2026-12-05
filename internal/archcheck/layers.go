@@ -53,12 +53,13 @@ var Managed = map[string]bool{
 	// P1-c S1：云下载/云归档编排核心的 Deps 与 7 个窄接口（无编排逻辑、不依赖装配根）。
 	// 依赖 pkg/cloud(L1)/quota(0)/storage(0)/sync(0)/volume(0) ⇒ G2，与 pkg/server 同层。
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks":    true,
+	"github.com/cocomhub/sproxy/pkg/jobreg":               true,
 	"github.com/cocomhub/sproxy/pkg/server/issues":        true,
 	"github.com/cocomhub/sproxy/pkg/server/ops":           true,
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord":  true,
 	"github.com/cocomhub/sproxy/pkg/server/meshview":      true,
 	"github.com/cocomhub/sproxy/pkg/server/trash":         true,
-	"github.com/cocomhub/sproxy/pkg/server/jobreg":        true,
+	"github.com/cocomhub/sproxy/pkg/server/metaaudit":     true,
 	"github.com/cocomhub/sproxy/pkg/sync/httptransport":   true,
 	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil": true,
 	// S14：跨 hub 中继转发（向联邦对端逐条拨号 + 防环）。装配面（HTTP 解析/故障转移）
@@ -228,6 +229,7 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/verify": 2,
 	// 待处理事项（用户裁定 2026-11-10）：只依赖标准库 ⇒ 与 verify 同层（G2）。
 	// 下放后含 Manager/Store/Kind + HTTP 面（api/center/executors/scan）。
+	"github.com/cocomhub/sproxy/pkg/jobreg":        0,
 	"github.com/cocomhub/sproxy/pkg/server/issues": 2,
 	// 用量统计（server 作用域）：依赖 quota/storage/capacity ⇒ G2。
 	// 下放后含 walks/统计纯函数 + 用量存储 + 带宽协调 + 磁盘容量探测。
@@ -235,9 +237,9 @@ var Levels = map[string]int{
 	// 集群协调（凭证下发 + 索引同步）：与 pkg/volume/ext/cluster（存储后端）**包名区分**。
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord": 2,
 	// mesh 只读视图（status/acl）：与 pkg/tunnel/mesh（隧道多路复用）**包名区分**。
-	"github.com/cocomhub/sproxy/pkg/server/meshview": 2,
-	"github.com/cocomhub/sproxy/pkg/server/trash":    2,
-	"github.com/cocomhub/sproxy/pkg/server/jobreg":   2,
+	"github.com/cocomhub/sproxy/pkg/server/meshview":  2,
+	"github.com/cocomhub/sproxy/pkg/server/trash":     2,
+	"github.com/cocomhub/sproxy/pkg/server/metaaudit": 2,
 	// 阈值告警引擎（server 作用域）：依赖 config/notify/ai ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/alerts": 2,
 	// 归档打包纯助手（server 作用域）：依赖 rootfs/storage ⇒ G2。

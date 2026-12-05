@@ -1211,7 +1211,7 @@ type volumeRefreshJob = asyncjob.Job[refreshJobResult]
 
 // volumeRefreshJobFor 取某卷的刷新任务（同卷单飞）。
 func volumeRefreshJobFor(h *Handlers, name string) *volumeRefreshJob {
-	j, _ := h.jobFor("refresh|"+name, func() any { return &volumeRefreshJob{} }).(*volumeRefreshJob)
+	j, _ := h.jobs.GetOrCreate("refresh|"+name, func() any { return &volumeRefreshJob{} }).(*volumeRefreshJob)
 	return j
 }
 

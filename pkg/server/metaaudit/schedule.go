@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package metaaudit
 
 // meta_audit_schedule.go：**周期元数据审计**（2026-12-04）。
 //
@@ -43,12 +43,12 @@ type metaAuditSummary struct {
 //   - 不支持 `MetaAuditor` 的卷 ⇒ 计入 Skipped（**不是**「无异常」）；
 //   - 单个卷审计失败 ⇒ 记 Warn 后继续下一个卷（周期任务不得因一个卷拖垮全局）；
 //   - 缺分块 ⇒ 走 `reportMissingChunkIssues`（needs_human；缺失不可自愈，只能重传）。
-func (h *Handlers) auditVolumesOnce(ctx context.Context, l metaAuditLister) metaAuditSummary {
+func (s *Service) auditVolumesOnce(ctx context.Context, l metaAuditLister) metaAuditSummary {
 	var sum metaAuditSummary
-	if h == nil || l == nil {
+	if s == nil || l == nil {
 		return sum
 	}
-	log := h.log()
+	log := s.logger()
 	for _, name := range l.Names() {
 		if err := ctx.Err(); err != nil {
 			return sum
@@ -70,7 +70,7 @@ func (h *Handlers) auditVolumesOnce(ctx context.Context, l metaAuditLister) meta
 		sum.Volumes++
 		sum.Missing += rep.MissingChunks
 		sum.Unreadable += rep.Unreadable + rep.DirUnreadable
-		h.reportMissingChunkIssues(name, rep)
+		s.reportMissingChunkIssues(name, rep)
 		if rep.MissingChunks > 0 || rep.Unreadable > 0 || rep.DirUnreadable > 0 {
 			log.Warn("周期元数据审计发现数据问题",
 				"volume", name, "missing_chunks", rep.MissingChunks,
@@ -84,17 +84,17 @@ func (h *Handlers) auditVolumesOnce(ctx context.Context, l metaAuditLister) meta
 // RegisterMetaAuditTask 把周期元数据审计注册到调度器（interval <= 0 ⇒ 不注册，默认关闭）。
 //
 // 依赖没装配（scheduler / 卷集）⇒ 返回 nil（零回归）。
-func (h *Handlers) RegisterMetaAuditTask(interval time.Duration) error {
-	if h == nil || h.scheduler == nil || h.volSet == nil || interval <= 0 {
+func (s *Service) RegisterMetaAuditTask(interval time.Duration) error {
+	if s == nil || s.d.Scheduler == nil || s.d.VolSet == nil || interval <= 0 {
 		return nil
 	}
-	l := setMetaAuditLister{h.volSet}
-	log := h.log()
-	return h.scheduler.Register(scheduler.Task{
+	l := setMetaAuditLister{s.d.VolSet()}
+	log := s.logger()
+	return s.d.Scheduler().Register(scheduler.Task{
 		Name:     "meta-audit",
 		Interval: interval,
 		Run: func(ctx context.Context) {
-			sum := h.auditVolumesOnce(ctx, l)
+			sum := s.auditVolumesOnce(ctx, l)
 			if sum.Volumes == 0 {
 				return // 全都不支持/未就绪：静默（避免每轮刷日志）
 			}

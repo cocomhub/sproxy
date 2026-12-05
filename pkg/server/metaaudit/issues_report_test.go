@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package metaaudit
 
 // meta_audit_issues_test.go 钉住「分块缺失必须登记为可定位的事项」（2026-12-04 真机）。
 //
@@ -69,8 +69,8 @@ func TestMissingChunkIssueKind_MatchesIssuesPackage(t *testing.T) {
 func TestReportMissingChunkIssues_RegistersViaCenter(t *testing.T) {
 	t.Parallel()
 	center := issues.NewIssueCenter("") // 内存 store（不落盘）
-	h := &Handlers{}
-	h.issueCenter = center
+	h := New(Deps{})
+	h.d.IssueCenter = func() *issues.Center { return center }
 
 	h.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{
 		MissingChunks:  2,
@@ -98,8 +98,8 @@ func TestReportMissingChunkIssues_RegistersViaCenter(t *testing.T) {
 // TestReportMissingChunkIssues_NilCenterSafe 未装配事项中枢 ⇒ 不得 panic（零回归）。
 func TestReportMissingChunkIssues_NilCenterSafe(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := New(Deps{})
 	h.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{MissingChunks: 1, MissingOwners: []string{"a/x"}})
-	var nilH *Handlers
+	var nilH *Service
 	nilH.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{MissingChunks: 1, MissingOwners: []string{"a/x"}})
 }
