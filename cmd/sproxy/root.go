@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
+
 	"github.com/cocomhub/sproxy/pkg/server/issuesapi"
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
@@ -1555,11 +1557,11 @@ func (rt *runServerRuntime) startClusterIndexSync(h *server.Handlers) {
 	}
 	interval := cfg.Cluster.ResyncInterval
 	if interval < 0 {
-		interval = -1 // 显式关闭：StartClusterIndexSync 内部按 <0 跳过 resync
+		interval = -1 // 显式关闭：clusterapi.StartClusterIndexSync 内部按 <0 跳过 resync
 	} else if interval == 0 {
 		interval = 5 * time.Minute
 	}
-	stop := server.StartClusterIndexSync(rt.ctx, st, h.FilesService(), interval, logger)
+	stop := clusterapi.StartClusterIndexSync(rt.ctx, st, h.FilesService(), interval, logger)
 	rt.addCleanup(stop)
 	logger.Info("集群索引同步已装配", "resync_interval", interval.String())
 }

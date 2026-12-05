@@ -9,7 +9,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/files"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -171,4 +174,37 @@ func testRootAt(t *testing.T, dir string) *storage.Root {
 	}
 	t.Cleanup(func() { _ = r.Close() })
 	return r
+}
+
+// fakeIndexService 是装配层探针（记录 ReloadIndex 调用）。
+type fakeIndexService struct {
+	reloaded        atomic.Int32
+	invalidated     atomic.Int32
+	lastOwner       atomic.Value
+	lastInvalidated atomic.Value
+	applyRev        bool // true = ReloadIndex 返回 true（模拟领域校验通过）
+}
+
+func (f *fakeIndexService) ReloadIndex(owner string, env *files.IndexEnvelope) bool {
+	if f.applyRev {
+		f.reloaded.Add(1)
+		f.lastOwner.Store(owner)
+		return true
+	}
+	// 模拟领域校验：旧 rev 返回 false（不记录 reload）
+	return false
+}
+
+func (f *fakeIndexService) InvalidateIndex(owner string) {
+	f.invalidated.Add(1)
+	f.lastInvalidated.Store(owner)
+}
+
+func (f *fakeIndexService) invalidatedCount() int32 { return f.invalidated.Load() }
+
+func (f *fakeIndexService) invalidatedOwner() string {
+	if v := f.lastInvalidated.Load(); v != nil {
+		return v.(string)
+	}
+	return ""
 }

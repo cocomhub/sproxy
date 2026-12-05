@@ -3,7 +3,7 @@
 
 package server
 
-// cluster_index_sync_wiring_test.go 锁定 `StartClusterIndexSync` 的装配语义
+// cluster_index_sync_wiring_test.go 锁定 `clusterapi.StartClusterIndexSync` 的装配语义
 // （2026-12，设计 §3：`cluster.index_resync_interval` 此前**完全未接线**）。
 //
 // 缺陷本质：`newIndexSyncLoop` / `newResyncLoop` / `AttachIndexSync` 三个入口实现完整、
@@ -11,7 +11,7 @@ package server
 // ⇒ 集群模式下各节点索引各自增量、副本 built 后永不重读（索引过期），
 // 而 `cluster.index_resync_interval` 改了也没用。
 //
-// 本用例的判据在**装配层**：未装配时 `StartClusterIndexSync` 是 no-op；
+// 本用例的判据在**装配层**：未装配时 `clusterapi.StartClusterIndexSync` 是 no-op；
 // 装配后（StateStore + Service 就绪）必须真的把索引快照 Publish 到 `index/<owner>`。
 
 import (
@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/clusterapi"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/state"
@@ -30,8 +32,8 @@ func TestStartClusterIndexSync_NilDisables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// 都不应 panic，且返回的 stop 可安全调用。
-	StartClusterIndexSync(ctx, nil, nil, -1, nil)()
-	StartClusterIndexSync(ctx, nil, &files.Service{}, -1, nil)()
+	clusterapi.StartClusterIndexSync(ctx, nil, nil, -1, nil)()
+	clusterapi.StartClusterIndexSync(ctx, nil, &files.Service{}, -1, nil)()
 }
 
 // TestStartClusterIndexSync_AttachAndStop 锁定装配的**结构语义**：
@@ -62,7 +64,7 @@ func TestStartClusterIndexSync_AttachAndStop(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	stop := StartClusterIndexSync(ctx, st, svc, -1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stop := clusterapi.StartClusterIndexSync(ctx, st, svc, -1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// Stop 必须幂等且干净（loop 各自 wg.Wait）。
 	stop()
 	cancel()
@@ -91,7 +93,7 @@ func TestStartClusterIndexSync_DetachesOnEmpty(t *testing.T) {
 	if svc == nil {
 		t.Fatal("fileService 未装配")
 	}
-	// 不调用 StartClusterIndexSync（等价于单节点）：
+	// 不调用 clusterapi.StartClusterIndexSync（等价于单节点）：
 	if resp, err := testHTTPClient(t).Post(url+"/upload?filename=no-sync.txt",
 		"text/plain", strings.NewReader("x")); err == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)

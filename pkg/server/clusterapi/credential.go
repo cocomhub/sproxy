@@ -1,14 +1,14 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package clusterapi
 
 // cluster_credential.go 是集群出口凭证在目标节点侧的授权（2026-10-05 用户裁定）：
 // 持有节点签发自包含短效凭证（HMAC+时效+scope+范围），目标节点 remote_read 授权层
 // 在静态 mesh_readers 未命中时按对端指纹验签——**下发端控制时效/白名单/范围**。
 //
 // 装配：持有节点配置 `cluster.credentials`（签发方 SK + 凭证池），启动期解析 →
-// clusterCredentialSet 注入 remote_read listener（每连接授权判定用）。
+// CredentialSet 注入 remote_read listener（每连接授权判定用）。
 
 import (
 	"encoding/hex"
@@ -17,12 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
+
 	"github.com/cocomhub/sproxy/pkg/clustercred"
 )
 
-// clusterCredentialSet 是目标节点持有的集群出口凭证池（装配期解析，运行期只读）。
-// clusterCredentialSet 是目标节点持有的集群出口凭证池（装配期解析，运行期只读）。
-type clusterCredentialSet struct {
+// CredentialSet 是目标节点持有的集群出口凭证池（装配期解析，运行期只读）。
+// CredentialSet 是目标节点持有的集群出口凭证池（装配期解析，运行期只读）。
+type CredentialSet struct {
 	// signKey 是签发方 SK（验签本节点签发的全部凭证；32B）。
 	signKey []byte
 	// creds 是凭证池：**按对端 xfer 指纹索引**（与 CredentialFor 的查询键一致——
@@ -36,7 +38,7 @@ type clusterCredentialSet struct {
 //
 // **volName 早拒（评审 C2 纵深）**：凭证限定的 Volume 与请求卷不符时直接返回
 // (zero, false)——授权分支的 Authorizes 还会再校验（volume/path_prefix 双保险）。
-func (s *clusterCredentialSet) CredentialFor(volName, fingerprint string) (clustercred.Credential, bool) {
+func (s *CredentialSet) CredentialFor(volName, fingerprint string) (clustercred.Credential, bool) {
 	if s == nil {
 		return clustercred.Credential{}, false
 	}
@@ -58,10 +60,10 @@ func (s *clusterCredentialSet) CredentialFor(volName, fingerprint string) (clust
 	return cred, true
 }
 
-// newClusterCredentialSet 解析配置的集群出口凭证池（cluster.credentials 段）。
+// NewCredentialSet 解析配置的集群出口凭证池（cluster.credentials 段）。
 // signKey 必填（32B）；凭证池空 → nil（未装配，零回归）。解析失败 → 返回错误（装配
 // fail-closed——下发凭证语义不可静默丢弃）。
-func newClusterCredentialSet(cfg *Config, log *slog.Logger) (*clusterCredentialSet, error) {
+func NewCredentialSet(cfg *config.Config, log *slog.Logger) (*CredentialSet, error) {
 	if len(cfg.Cluster.Credentials) == 0 {
 		// 未配置凭证池：无集群出口授权（静态 mesh_readers 照常，零回归）——
 		// 即使 credential_sign_key 未配也不报错（只有配置了凭证才需要密钥）。
@@ -105,7 +107,7 @@ func newClusterCredentialSet(cfg *Config, log *slog.Logger) (*clusterCredentialS
 		}
 		creds[recipient] = c
 	}
-	return &clusterCredentialSet{signKey: sk, creds: creds, log: log}, nil
+	return &CredentialSet{signKey: sk, creds: creds, log: log}, nil
 }
 
 // 装配哨兵错误（cluster.credentials 配置非法时 fail-closed）。
