@@ -321,6 +321,11 @@ func (s *SecretdataFS) updateMetaExtraOnce(ctx context.Context, rel string, extr
 	next.meta = nm
 	s.index[key] = &next
 	s.mu.Unlock()
+	// **metaName 已变 ⇒ 索引快照必须失效/重算**（2026-12-05 真机事故）：
+	// 快照记录的是 `dirSeg + metaName`；重写 meta 后若不失效，进程重启会从**旧快照**加载旧
+	// metaName（旧 blob 已按流程删除）⇒ 读 meta 报 `not found` ⇒ 该文件所有读/修都 500，
+	// 直到全量重扫。其余写路径（commitLocked 等）都调用了 invalidateIndexSnapshot。
+	s.invalidateIndexSnapshot()
 	// 锁外删旧 blob（best-effort：残留由 GC 上收）。
 	s.deleteBlobOrReport(context.Background(), path.Join(dirSeg, oldName))
 	// 写后「全块可见」断言：meta 重写**只换 meta blob**，不重写分块 ⇒ 若容器里已有块缺失
