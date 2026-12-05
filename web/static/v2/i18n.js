@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "？（只移除配置与访问入口，不删远端数据）": "? (removes only the config and access entry; remote data is kept)",
     "装配失败": "assembly failed",
     "不可用": "Unavailable",
     "（已禁用，未生效）": " (disabled, not active)",
@@ -648,7 +649,6 @@
     "条尚未补传远端的本地副本？不可恢复。": " local copies not yet uploaded? This cannot be undone.",
     "的本地缓存？远端数据不受影响。": " local cache? Remote data is unaffected.",
     "后不可恢复；引用它的卷将无法解锁。": " is permanent; volumes referencing it can no longer be unlocked.",
-    "会一并移除卷内文件，不可恢复。": " also removes the files inside; this cannot be undone.",
     "的历史副本将被永久删除，当前文件不受影响。": " previous versions will be deleted permanently; the current file is unaffected.",
     "条；编辑并保存后将生成运行期规则并覆盖基线）": " entries; editing and saving creates runtime rules that override the baseline)",
     "条）。保存后将以运行期规则覆盖基线：基线中未在此列出的规则将不再生效（可从配置文件恢复）。": " entries). Saving overrides the baseline with runtime rules: rules not listed here stop taking effect (recoverable from the config file).",

@@ -8,7 +8,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { disabledVolumeTip } = require('./vol-hints.js');
+const { disabledVolumeTip, deleteUserVolumeConfirmMessage } = require('./vol-hints.js');
 
 test('disabledVolumeTip：四类原因各有可操作建议', () => {
   assert.match(disabledVolumeTip('封装卷装配失败：enclosure: 同一源路径被多个封装卷声明: a 与 b 同时声明 "x:y"'),
@@ -39,4 +39,26 @@ test('两个 UI 共用同一实现（源码契约）', () => {
   const v2Html = fs.readFileSync(path.join(__dirname, 'v2', 'index.html'), 'utf8');
   assert.match(v1Html, /vol-hints\.js/, '老 UI 页面必须加载 vol-hints.js');
   assert.match(v2Html, /\.\.\/vol-hints\.js/, 'v2 页面必须加载 vol-hints.js');
+});
+
+test('deleteUserVolumeConfirmMessage：文案必须与服务端语义一致', () => {
+  const msg = deleteUserVolumeConfirmMessage('vault');
+  assert.match(msg, /vault/, '必须含卷名');
+  // 服务端语义：只移除元数据/句柄，不删远端数据。
+  assert.match(msg, /不会删除远端\/源目录中的数据/);
+  assert.doesNotMatch(msg, /不可恢复/, '旧文案「不可恢复」与事实相反，不得出现');
+  // 封装卷额外提示（解除封印 = 之后可被直接访问）。
+  assert.match(msg, /解除封印/);
+});
+
+test('两个 UI 的删除确认都走共享文案（源码契约）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const v2 = fs.readFileSync(path.join(__dirname, 'v2', 'volumes-console.js'), 'utf8');
+  const v1 = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  // 必须断言**调用点**（`typeof x.y === 'function'` 的类型检查不算使用）。
+  assert.match(v2, /\?\s*volHints\.deleteUserVolumeConfirmMessage\(name\)/, 'v2 必须真的调用共享文案');
+  assert.match(v1, /volHints\.deleteUserVolumeConfirmMessage\(name\)/, 'v1 必须真的调用共享文案');
+  // 旧错误文案不得**作为提示使用**（注释里引用说明不算）。
+  assert.doesNotMatch(v2, /message:\s*'[^']*会一并移除/, 'v2 旧文案必须删除');
 });
