@@ -14,9 +14,11 @@
 // 实现说明：`golang.org/x/net/webdav.Handler` 需要 `webdav.FileSystem` 接口
 // （Mkdir/OpenFile/RemoveAll/Rename/Stat），本包用 `webdavFS` 把 `sync.FS` 的 7 方法
 // 适配过去。读路径（GET/PROPFIND）要求 File 支持 Seek（http.ServeContent 用
-// Seek(0, end) 取大小、Seek(0, start) 定位），故 readFile 全量读入内存 bytes.Reader；
-// 写路径（PUT/COPY/MKCOL 后 Copy）先缓冲到内存，Stat() 触发 flush 落盘（webdav
-// handler 在 io.Copy 后先 Stat 再 Close，故 Stat 必须此时已落盘并返回有效元数据）。
+// Seek(0, end) 取大小、Seek(0, start) 定位）：**后端可随机读就直通**，顺序流则由
+// streamFile 用 `Entry.Size` 回答总长、用丢弃实现向前 Seek（内存 O(1)，不再整对象读入）。
+// 写路径（PUT/COPY/MKCOL 后 Copy）小对象内存缓冲、超阈值 spool 到临时文件；Stat() 触发
+// flush 落盘（webdav handler 在 io.Copy 后先 Stat 再 Close，故 Stat 必须此时已落盘并返回
+// 有效元数据）。
 package webdav
 
 // 本包只保留 **remote:// 适配**（`remote.go`）：把 `sync.FS → WebDAV` 的 RFC 4918 桥接

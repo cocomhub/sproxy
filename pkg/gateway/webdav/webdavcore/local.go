@@ -81,10 +81,11 @@ func (w *webdavFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 }
 
 // OpenFile 按 flag 分派读写。
-//   - 读（无 O_CREATE/O_TRUNC/O_WRONLY）：文件走 fs.OpenRead 全量读入内存（支持 Seek），
+//   - 读（无 O_CREATE/O_TRUNC/O_WRONLY）：文件**流式**返回（见 openStream），
 //     目录返回目录条目快照（PROPFIND 列举用 Readdir）。
-//   - 写（含 O_CREATE/O_TRUNC/O_WRONLY 之一）：返回内存缓冲 writeFile，
-//     io.Copy 写入后由 Stat()/Close() 经 fs.WriteFile 落盘（sync.FS 语义为全量覆盖）。
+//   - 写（含 O_CREATE/O_TRUNC/O_WRONLY 之一）：返回 writeFile（小对象内存缓冲，
+//     超过阈值落临时文件），io.Copy 写入后由 Stat()/Close() 经 fs.WriteFile 落盘
+//     （sync.FS 语义为全量覆盖）。
 func (w *webdavFS) OpenFile(ctx context.Context, name string, flag int, _ os.FileMode) (webdav.File, error) {
 	rel := cleanRel(name)
 	isWrite := flag&(os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_RDWR) != 0
@@ -102,22 +103,104 @@ func (w *webdavFS) OpenFile(ctx context.Context, name string, flag int, _ os.Fil
 		if entry.IsDir {
 			return newDirFile(ctx, w.fs, rel, *entry), nil
 		}
-		rc, err := w.fs.OpenRead(ctx, rel)
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		data, err := io.ReadAll(rc)
-		if err != nil {
-			return nil, err
-		}
-		// 流式读取长度以实际读入为准（sync.FS.Entry.Size 仅作元信息，不用于裁剪——
-		// 远端传输可能截断/多传，实际读到的才是 GET 应返回的内容）。
-		return &readFile{Reader: bytes.NewReader(data), info: &webdavFileInfo{entry: *entry}}, nil
+		return w.openStream(ctx, rel, *entry)
 	}
 
 	// 写路径：内存缓冲，Stat()/Close() 时落盘。
 	return &writeFile{ctx: ctx, fs: w.fs, rel: rel, info: entry}, nil
+}
+
+// openStream 以**流式**方式返回可读文件（2026-12-04 审计修复）。
+//
+// 缺陷：此前读路径 `io.ReadAll(rc)` 把整个对象读进内存再交给 `http.ServeContent` ——
+// 一次 6 GiB 的 DAV 下载 = 6 GiB 堆（外部可触发 OOM），而且「Range 只取 1 MiB」也要先
+// 把全文件读完。DAV 是**挂载面**（Explorer / rclone mount / 编辑器都会整目录读），
+// 这条路径的可被触发性很高。
+//
+// 现在的两条分支：
+//   - 后端支持随机读（本地卷 `*os.File` 等）⇒ 直接转交（ServeContent 自己 Seek，
+//     206/416/Content-Range 全按 RFC，零拷贝）；
+//   - 只能顺序读 ⇒ 包成 streamFile：用 `Entry.Size` 回答「总长」探测，向前的 Seek 用
+//     **丢弃**实现（内存 O(1)，代价是区间起点之前的字节要读过去）。
+func (w *webdavFS) openStream(ctx context.Context, rel string, entry sync.Entry) (webdav.File, error) {
+	rc, err := w.fs.OpenRead(ctx, rel)
+	if err != nil {
+		return nil, err
+	}
+	info := &webdavFileInfo{entry: entry}
+	if rs, ok := rc.(io.ReadSeeker); ok {
+		return &seekFile{ReadSeeker: rs, closer: rc, info: info}, nil
+	}
+	return &streamFile{c: rc, size: entry.Size, info: info}, nil
+}
+
+// seekFile 是「后端本身可随机读」的直通包装（Close 交回底层）。
+type seekFile struct {
+	io.ReadSeeker
+	closer io.Closer
+	info   os.FileInfo
+}
+
+func (f *seekFile) Stat() (os.FileInfo, error)           { return f.info, nil }
+func (f *seekFile) Close() error                         { return f.closer.Close() }
+func (f *seekFile) Write(_ []byte) (int, error)          { return 0, fmt.Errorf("webdav seekFile: 只读") }
+func (f *seekFile) Readdir(_ int) ([]os.FileInfo, error) { return nil, os.ErrInvalid }
+
+// streamFile 把**顺序读**流伪装成可 Seek 的文件（http.ServeContent 需要 io.Seeker）：
+//   - `Seek(0, io.SeekEnd)` 直接回答已知总长（不读流）；
+//   - 向前 Seek 用 `io.CopyN(io.Discard, …)` 丢弃中间字节（内存恒定，无缓冲）；
+//   - 向后 Seek 返回 `os.ErrInvalid`（ServeContent 的调用序列不会向后，除非上面的总长
+//     探测被误当成真实位置——本实现探测不移动 pos，所以不会发生）。
+type streamFile struct {
+	c    io.ReadCloser
+	size int64
+	pos  int64
+	info os.FileInfo
+}
+
+func (f *streamFile) Read(p []byte) (int, error) {
+	n, err := f.c.Read(p)
+	f.pos += int64(n)
+	return n, err
+}
+
+func (f *streamFile) Stat() (os.FileInfo, error)           { return f.info, nil }
+func (f *streamFile) Close() error                         { return f.c.Close() }
+func (f *streamFile) Write(_ []byte) (int, error)          { return 0, fmt.Errorf("webdav streamFile: 只读") }
+func (f *streamFile) Readdir(_ int) ([]os.FileInfo, error) { return nil, os.ErrInvalid }
+
+func (f *streamFile) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekEnd:
+		if offset == 0 {
+			return f.size, nil // 总长探测：回答元信息，且**不改变读取位置**
+		}
+		return 0, os.ErrInvalid
+	case io.SeekStart:
+		return f.seekTo(offset)
+	case io.SeekCurrent:
+		return f.seekTo(f.pos + offset)
+	default:
+		return 0, os.ErrInvalid
+	}
+}
+
+func (f *streamFile) seekTo(target int64) (int64, error) {
+	if target < 0 {
+		return 0, os.ErrInvalid
+	}
+	if target == f.pos {
+		return f.pos, nil
+	}
+	if target < f.pos {
+		return 0, os.ErrInvalid // 顺序流不可回退
+	}
+	skip := target - f.pos
+	if _, err := io.CopyN(io.Discard, f.c, skip); err != nil {
+		return f.pos, err
+	}
+	f.pos = target
+	return f.pos, nil
 }
 
 // cleanRel 归一 WebDAV 路径为 sync.FS 相对路径（去掉前导 /，拒绝空与 .. 逃逸）。
@@ -153,21 +236,6 @@ func modeOf(e sync.Entry) os.FileMode {
 	}
 	return 0o644
 }
-
-// readFile 全量读入内存的 http.File（支持 Seek，GET/Range 用）。
-type readFile struct {
-	*bytes.Reader
-	info os.FileInfo
-}
-
-func (f *readFile) Stat() (os.FileInfo, error) { return f.info, nil }
-func (f *readFile) Write(_ []byte) (int, error) {
-	return 0, fmt.Errorf("webdav readFile: 只读")
-}
-func (f *readFile) Readdir(_ int) ([]os.FileInfo, error) {
-	return nil, os.ErrInvalid // 文件不是目录
-}
-func (f *readFile) Close() error { return nil }
 
 // dirFile 表示目录条目的读打开（PROPFIND 列举）。
 type dirFile struct {
@@ -222,7 +290,12 @@ func (d *dirFile) Readdir(count int) ([]os.FileInfo, error) {
 	return out, nil
 }
 
-// writeFile 是写路径的内存缓冲文件：io.Copy 写入缓冲，Stat()/Close() 时经 fs.WriteFile 落盘。
+// davWriteMemLimit 是写路径的内存缓冲阈值：小于它留在内存（DAV 客户端大量写小文件），
+// 超过即**落临时文件**（否则一次 6 GiB 的 PUT 会把整个对象放进 RSS —— 与读路径同一类缺陷）。
+const davWriteMemLimit = 1 << 20
+
+// writeFile 是写路径的缓冲文件：小对象在内存、大对象 spool 到临时文件，
+// Stat()/Close() 时经 fs.WriteFile 落盘（sync.FS.WriteFile 为全量覆盖语义）。
 type writeFile struct {
 	flushed bool
 	//nolint:containedctx // S8242 已评估：同 dirFile——webdav.File 无 ctx 参数，双抑制
@@ -231,10 +304,42 @@ type writeFile struct {
 	rel  string
 	info *sync.Entry // 已存在条目（nil = 新建）
 	buf  bytes.Buffer
+	// spool 非 nil 表示已溢出到临时文件（此时 buf 已被清空，唯一副本在 spool）。
+	spool *os.File
+	size  int64
 }
 
-func (w *writeFile) Write(p []byte) (int, error) { return w.buf.Write(p) }
-func (w *writeFile) Read(_ []byte) (int, error)  { return 0, os.ErrInvalid }
+func (w *writeFile) Write(p []byte) (int, error) {
+	w.size += int64(len(p))
+	if w.spool == nil && w.buf.Len()+len(p) <= davWriteMemLimit {
+		return w.buf.Write(p)
+	}
+	if err := w.spill(); err != nil {
+		return 0, err
+	}
+	return w.spool.Write(p)
+}
+
+// spill 把内存缓冲转入临时文件（幂等）。临时文件在 flush 结束时删除。
+func (w *writeFile) spill() error {
+	if w.spool != nil {
+		return nil
+	}
+	f, err := os.CreateTemp("", "sproxy-dav-put-*")
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(w.buf.Bytes()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return err
+	}
+	w.buf.Reset()
+	w.spool = f
+	return nil
+}
+
+func (w *writeFile) Read(_ []byte) (int, error) { return 0, os.ErrInvalid }
 func (w *writeFile) Seek(offset int64, whence int) (int64, error) {
 	if offset == 0 && whence == io.SeekStart {
 		return 0, nil
@@ -273,10 +378,24 @@ func (w *writeFile) flush() error {
 	if w.info != nil {
 		mtime = w.info.MTime
 	}
-	return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, bytes.NewReader(w.buf.Bytes()), int64(w.buf.Len()), mtime)
+	if w.spool == nil {
+		return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, bytes.NewReader(w.buf.Bytes()), w.size, mtime)
+	}
+	// 大对象：从临时文件流式转写（内存恒定）。
+	name := w.spool.Name()
+	defer func() {
+		_ = w.spool.Close()
+		_ = os.Remove(name)
+		w.spool = nil
+	}()
+	if _, err := w.spool.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return w.fs.WriteFile(w.ctx, sync.LogicalKey{}, w.rel, w.spool, w.size, mtime)
 }
 
 // 编译期断言。
-var _ webdav.File = (*readFile)(nil)
+var _ webdav.File = (*seekFile)(nil)
+var _ webdav.File = (*streamFile)(nil)
 var _ webdav.File = (*dirFile)(nil)
 var _ webdav.File = (*writeFile)(nil)
