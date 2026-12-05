@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -166,7 +167,7 @@ func TestStats_SkipsInternalDirsAtAnyDepth(t *testing.T) {
 	h := &Handlers{cfgPtr: &cfg, logger: testLogger()}
 
 	// 复用 statsHandler 的 WalkDir 逻辑：以空 owner 全局视角统计，验证内部目录被跳过
-	totalFiles, totalSize := ops.WalkUploadStats(dir, h.logger)
+	totalFiles, totalSize, _ := ops.WalkUploadStats(dir, h.logger)
 	if totalFiles != 2 { // user.txt + sub/foo.__bar.txt
 		t.Fatalf("全局统计文件数 = %d, want 2（用户文件 + 深层 .__ 普通文件）", totalFiles)
 	}
@@ -545,5 +546,58 @@ func TestStats_UsageByBucket_SubdirNoDoubleCount(t *testing.T) {
 	// 子目录键 30。
 	if got := m["/tenant/alice/user/videos/hd"]; got != 30 {
 		t.Fatalf("hd 子键 UsageByBucket=%d want 30", got)
+	}
+}
+
+// TestApplyStatsPartial_SkippedPathsAndDiskError 统计不完整必须标 partial 并给可读原因。
+//
+// 读面契约（2026-12-04）：遍历跳过 / 磁盘统计失败都会让数字**偏小或为零**，
+// 不标 partial 的话，界面把「少算」当真实占用（配额决策直接受影响）。
+func TestApplyStatsPartial_SkippedPathsAndDiskError(t *testing.T) {
+	t.Parallel()
+	// ① 完全干净 ⇒ 不标 partial（不得误报）。
+	clean := &StatsResponse{}
+	applyStatsPartial(clean, 0, nil)
+	if clean.Partial || len(clean.PartialReasons) != 0 {
+		t.Fatalf("没有跳过/错误时不得标 partial: %+v", clean)
+	}
+
+	// ② 遍历跳过 ⇒ partial + 点名个数。
+	skipped := &StatsResponse{}
+	applyStatsPartial(skipped, 3, nil)
+	if !skipped.Partial || len(skipped.PartialReasons) != 1 || !strings.Contains(skipped.PartialReasons[0], "3") {
+		t.Fatalf("跳过路径必须标 partial 并点名个数: %+v", skipped)
+	}
+
+	// ③ 磁盘统计失败 ⇒ partial + 说明 disk_* 是零值（不是真实容量）。
+	disk := &StatsResponse{}
+	applyStatsPartial(disk, 0, errors.New("disk probe failed"))
+	if !disk.Partial || len(disk.PartialReasons) != 1 || !strings.Contains(disk.PartialReasons[0], "磁盘") {
+		t.Fatalf("磁盘统计失败必须标 partial: %+v", disk)
+	}
+
+	// ④ 两者同时 ⇒ 两条原因都在（不互相覆盖）。
+	both := &StatsResponse{}
+	applyStatsPartial(both, 1, errors.New("boom"))
+	if len(both.PartialReasons) != 2 {
+		t.Fatalf("两个原因都要保留，got %+v", both.PartialReasons)
+	}
+}
+
+// TestStatsHandler_CallSiteMarksPartial 调用点断言：handler 必须把真实事实交给 applyStatsPartial。
+//
+// 纯函数用例保护不了调用点（本会话已踩两次）：这里直接读源码断言两处调用形态。
+func TestStatsHandler_CallSiteMarksPartial(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("stats.go")
+	if err != nil {
+		t.Fatalf("读 stats.go: %v", err)
+	}
+	text := string(src)
+	if !strings.Contains(text, "applyStatsPartial(&resp, skipped, nil)") {
+		t.Fatal("statsHandler 必须用遍历跳过的真实计数调用 applyStatsPartial")
+	}
+	if !strings.Contains(text, "applyStatsPartial(&resp, 0, err)") {
+		t.Fatal("磁盘统计失败分支必须调用 applyStatsPartial（否则 disk_* 零值被当真）")
 	}
 }

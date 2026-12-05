@@ -157,10 +157,16 @@
     var size = du && typeof du.total_size === 'number' ? du.total_size : null;
     overviewState.files = files == null ? 0 : files;
     var numOrDash = function (v) { return typeof v === 'number' && isFinite(v) ? String(v) : '—'; };
+    // 读面契约：服务端标 partial ⇒ 这些数字是**偏小的近似值**，必须说清（否则用户拿它做配额决策）。
+    var partialTag = (s && s.partial) ? '（统计不完整，实际可能更多）' : '';
     // 用户语言在前，技术口径收进 title（维护者 hover 仍可见，不再占用户视线）。
-    box.appendChild(kpi('文件数', numOrDash(files), '已保存的文件',
-      '口径：用户桶（不含 chunk/version/cloud 等内部桶）', '#/files'));
-    box.appendChild(kpi('总大小', size == null ? '—' : fmt.formatSize(size), '文件占用空间',
+    box.appendChild(kpi('文件数', numOrDash(files),
+      '已保存的文件' + partialTag,
+      (s && s.partial && (s.partial_reasons || []).length)
+        ? ('统计不完整：' + (s.partial_reasons || []).join('；'))
+        : '口径：用户桶（不含 chunk/version/cloud 等内部桶）', '#/files'));
+    box.appendChild(kpi('总大小', size == null ? '—' : fmt.formatSize(size),
+      '文件占用空间' + partialTag,
       '口径：轻量遍历（disk_usage.total_size），不含回收站与历史版本'));
     box.appendChild(kpi('活跃连接', numOrDash(s && s.active_connections), '正在进行的连接',
       '口径：当前 HTTP 与隧道连接数', '#/console/audit'));

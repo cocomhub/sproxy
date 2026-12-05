@@ -462,7 +462,7 @@ func TestSecretsBucket_NotCountedAsUserUsage(t *testing.T) {
 	if _, err := os.Stat(secretsOnDisk(tmpDir, "alice", "k")); err != nil {
 		t.Fatalf("secret 未落盘（后续统计断言无意义）: %v", err)
 	}
-	files, size := ops.WalkUploadStats(tmpDir, h.logger)
+	files, size, _ := ops.WalkUploadStats(tmpDir, h.logger)
 	if files != 0 || size != 0 {
 		t.Errorf("secret 属服务端内部账本（meta 桶），不得计入用户用量：files=%d size=%d", files, size)
 	}

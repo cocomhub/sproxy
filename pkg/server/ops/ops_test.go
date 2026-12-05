@@ -101,7 +101,7 @@ func TestWalkUploadStats_CategorySplit(t *testing.T) {
 	if uf != 4 || cl != 8 || ch != 4 || ve != 4 {
 		t.Fatalf("分类用量 = user=%d cloud=%d chunk=%d version=%d，want 4/8/4/4", uf, cl, ch, ve)
 	}
-	files, size := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
+	files, size, _ := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
 	if files != 1 || size != 4 {
 		t.Fatalf("WalkUploadStats = %d files / %d bytes，want 1/4（只统计 user 桶）", files, size)
 	}
@@ -341,7 +341,7 @@ func TestWalkUploadStats_NotFound(t *testing.T) {
 	dir := testutil.MkdirTemp(t, "sproxy-ops-stats-")
 	missing := filepath.Join(dir, "missing")
 	logger := slog.New(slog.DiscardHandler)
-	if files, size := WalkUploadStats(missing, logger); files != 0 || size != 0 {
+	if files, size, _ := WalkUploadStats(missing, logger); files != 0 || size != 0 {
 		t.Fatalf("WalkUploadStats = %d/%d，want 0/0", files, size)
 	}
 	uf, ch, ve, cl := WalkUploadStatsByCategory(missing, logger)
@@ -362,7 +362,7 @@ func TestWalkUploadStats_Skips(t *testing.T) {
 	} {
 		writeFixtureFile(t, dir, p, "1234")
 	}
-	files, size := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
+	files, size, _ := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
 	// 只有 user/a.txt 与旧布局 old.txt 计入（各 4 字节）。
 	if files != 2 || size != 8 {
 		t.Fatalf("WalkUploadStats = %d files / %d bytes，want 2/8", files, size)
@@ -377,7 +377,7 @@ func TestWalkUploadStats_FlatBucketNamedFiles(t *testing.T) {
 	for _, p := range []string{"cloud", "meta", "backup", "old.txt"} {
 		writeFixtureFile(t, dir, p, "1234")
 	}
-	files, size := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
+	files, size, _ := WalkUploadStats(dir, slog.New(slog.DiscardHandler))
 	if files != 1 || size != 4 {
 		t.Fatalf("WalkUploadStats = %d files / %d bytes，want 1/4（只计 old.txt）", files, size)
 	}
@@ -520,5 +520,22 @@ func TestQuotaStatusOf_Boundaries(t *testing.T) {
 	shrunk.Pool().SetMaxBytes(20)
 	if got := QuotaStatusOf(shrunk); got.Watermark != 250 || got.Usage != 50 || got.MaxBytes != 20 {
 		t.Fatalf("超配额 → %+v，want usage=50 max=20 watermark=250（现状未截断）", got)
+	}
+}
+
+// TestWalkUploadStats_CountsSkippedPaths 遍历中「读不到而跳过」必须被计数（不是静默）。
+//
+// 读面契约：跳过的路径让 files/size 偏小 ⇒ 调用方（/api/stats）据此标 partial。
+func TestWalkUploadStats_CountsSkippedPaths(t *testing.T) {
+	t.Parallel()
+	acc := &uploadStatsAccumulator{}
+	logger := slog.New(slog.DiscardHandler)
+	// 直接驱动 walk 回调的「错误分支」：真实不可读目录在 Windows 上难以稳定构造。
+	walkUploadStatsEntry(logger, "/root", "/root/boom", nil, errors.New("permission denied"), acc)
+	if acc.skipped != 1 {
+		t.Fatalf("读不到的路径必须计入 skipped，got %d", acc.skipped)
+	}
+	if acc.files != 0 || acc.size != 0 {
+		t.Fatalf("跳过的路径不得计入文件数/大小: files=%d size=%d", acc.files, acc.size)
 	}
 }
