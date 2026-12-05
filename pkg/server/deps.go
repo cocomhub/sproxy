@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/jobreg"
+
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -217,8 +219,10 @@ type volumeDeps struct {
 	rebalanceProg *metrics.RebalanceProgress
 	// auditJobs 是卷审计（孤儿 / 元数据）后台任务状态，键 = 卷名+审计类型（进程内单飞）。
 	// 为什么异步见 audit_job.go 顶部注释（生产实测同步请求必超时）。
-	auditJobs   map[string]any
-	auditJobsMu sync.Mutex
+	// 共享容器：作业注册表（孤儿审计 / 元数据审计共用；进程内单飞）。
+	// **值类型**（零值可用）⇒ 直接 `&Handlers{}` 构造的测试路径也能正常缓存，
+	// 不需要装配根显式初始化（曾用指针导致 `TestRefreshAsync_202ThenStatus` 回归）。
+	jobs jobreg.Registry
 
 	// externalHealth 是外部卷健康探测缓存（roadmap 3.3 P1 后端健康探针）：
 	// map[卷名]{state, at}，30s TTL 内复用上次探测结果（惰性：列表触发，无后台 goroutine）。

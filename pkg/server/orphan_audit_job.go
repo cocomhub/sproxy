@@ -67,18 +67,11 @@ func (h *Handlers) orphansHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // jobFor 取（或惰性创建）某 key 的后台审计任务。同一进程内按 key **单飞**。
+//
+// 容器已抽到 `pkg/server/jobreg`（装配根瘦身 P2）：本方法只做 nil 兜底与转发，
+// 让两个审计域（孤儿 / 元数据）在搬包时不必再依赖 `*Handlers` 的私有字段。
 func (h *Handlers) jobFor(key string, mk func() any) any {
-	h.auditJobsMu.Lock()
-	defer h.auditJobsMu.Unlock()
-	if h.auditJobs == nil {
-		h.auditJobs = map[string]any{}
-	}
-	j, ok := h.auditJobs[key]
-	if !ok {
-		j = mk()
-		h.auditJobs[key] = j
-	}
-	return j
+	return h.jobs.GetOrCreate(key, mk)
 }
 
 // orphanAuditJobFor 取某卷的孤儿审计任务（同卷单飞、结果缓存）。
