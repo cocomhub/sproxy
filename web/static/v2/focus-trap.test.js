@@ -43,6 +43,7 @@ function makeDoc() {
   doc = {
     activeElement: null,
     defaultView: null,
+    body: { style: { overflow: '' } },
     addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
     removeEventListener: (t, fn) => { listeners[t] = (listeners[t] || []).filter((f) => f !== fn); },
     dispatch: (t, ev) => (listeners[t] || []).forEach((f) => f(ev)),
@@ -119,4 +120,41 @@ test('trap：容器内无可聚焦元素时把焦点留在容器（不逃到背�
   doc.activeElement = box;   // 焦点在容器上（容器内无可聚焦元素）
   doc.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: () => { prevented += 1; } });
   assert.strictEqual(prevented, 1, '必须阻止默认行为');
+});
+
+// ── 背景滚动锁（2026-12-05）：模态打开时背景不得滚动，关闭后恢复 ──
+//
+// 缺陷背景：修前全仓没有一处设 body.style.overflow ⇒ 触控板在模态内滚动会滚走背后页面，
+// 关闭后位置错乱。锁放在 trap/release（auto() 给所有 aria-modal 自动挂）⇒ 一处覆盖全部。
+test('trap 锁背景滚动，release 恢复原值', () => {
+  const d = makeDoc();
+  d.body.style.overflow = 'auto';
+  const box = fakeEl({});
+  const release = trap(box, d);
+  assert.strictEqual(d.body.style.overflow, 'hidden', '模态打开时必须锁住背景滚动');
+  release();
+  assert.strictEqual(d.body.style.overflow, 'auto', '关闭后恢复原值（不是清空）');
+});
+
+test('嵌套模态：关内层不解锁外层，全部关闭才恢复', () => {
+  const d = makeDoc();
+  d.body.style.overflow = 'scroll';
+  const releaseOuter = trap(fakeEl({}), d);
+  const releaseInner = trap(fakeEl({}), d);
+  assert.strictEqual(d.body.style.overflow, 'hidden');
+  releaseInner();
+  assert.strictEqual(d.body.style.overflow, 'hidden', '外层仍开着 ⇒ 必须保持锁定');
+  releaseOuter();
+  assert.strictEqual(d.body.style.overflow, 'scroll', '全部关闭才恢复');
+});
+
+test('release 幂等：重复调用不会提前解锁/计数变负', () => {
+  const d = makeDoc();
+  d.body.style.overflow = '';
+  const r1 = trap(fakeEl({}), d);
+  const r2 = trap(fakeEl({}), d);
+  r1(); r1();                       // 重复释放同一个
+  assert.strictEqual(d.body.style.overflow, 'hidden', 'r2 仍持锁 ⇒ 不得解锁');
+  r2();
+  assert.strictEqual(d.body.style.overflow, '', '归零后恢复为空');
 });

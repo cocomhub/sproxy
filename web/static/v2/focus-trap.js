@@ -64,6 +64,51 @@
     return n;
   }
 
+  // ── 背景滚动锁（引用计数）──
+  //
+  // 为什么（2026-12-05 扫描）：全仓**没有一处**设 `body.style.overflow`。模态/抽屉打开时背景
+  // 仍可滚动 —— 触控板在模态内滚动会滚走背后的页面（模态内容不动，用户以为卡住），关闭后
+  // 页面位置也错乱。
+  //
+  // 为什么放这里而不是每个 open() 里写：`auto()` 已按 `aria-modal="true"` 给**所有**模态
+  // 自动挂 trap（7+ 个静态模态），在 trap/release 里成对加锁 ⇒ 一处实现覆盖全部。
+  // 为什么用**计数**而不是布尔：嵌套（抽屉里再开确认框）时，先关内层不能解锁外层。
+  // 状态**按 document 分桶**（WeakMap）：生产只有一个 document，但测试会用多个替身，
+  // 共用一份全局计数会互相干扰（实测：第二个用例拿不到 hidden，因为上例的计数还没归零）。
+  var scrollStates = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  /**
+   * lockScroll 锁背景滚动（按 document 引用计数 +1）。
+   * @param {Document} d
+   */
+  function lockScroll(d) {
+    if (!scrollStates || !d || !d.body || !d.body.style) { return; }
+    var st = scrollStates.get(d);
+    if (!st) {
+      st = { count: 0, saved: d.body.style.overflow };
+      scrollStates.set(d, st);
+    }
+    if (st.count === 0) {
+      st.saved = d.body.style.overflow;
+      d.body.style.overflow = 'hidden';
+    }
+    st.count += 1;
+  }
+
+  /**
+   * unlockScroll 解锁背景滚动（引用计数 -1；归零时恢复原值并丢弃状态）。
+   * @param {Document} d
+   */
+  function unlockScroll(d) {
+    if (!scrollStates || !d) { return; }
+    var st = scrollStates.get(d);
+    if (!st || st.count <= 0) { return; }
+    st.count -= 1;
+    if (st.count > 0) { return; }
+    if (d.body && d.body.style) { d.body.style.overflow = st.saved || ''; }
+    scrollStates.delete(d);
+  }
+
   /**
    * trap 在容器内建立焦点陷阱，返回 release()。
    *
@@ -76,6 +121,8 @@
     var d = doc || (typeof document !== 'undefined' ? document : null);
     if (!el || !d) { return function () {}; }
     var previous = restoreTo || d.activeElement;
+    lockScroll(d);
+    var released = false;
 
     // ★ 必须监听**文档级** keydown，而不是容器级 `el`。
     //
@@ -103,6 +150,9 @@
 
     d.addEventListener('keydown', onKey, true);
     return function release() {
+      if (released) { return; }   // 幂等：重复 release 不得把计数减成负数（会提前解锁别的模态）
+      released = true;
+      unlockScroll(d);
       d.removeEventListener('keydown', onKey, true);
       // 恢复到打开前的焦点（元素可能已被移除 ⇒ 检查 isConnected）。
       if (previous && previous.focus && previous.isConnected !== false) {
@@ -229,5 +279,6 @@
   }
 
   return { trap: trap, markRestore: markRestore, clearRestore: clearRestore,
-    focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE, auto: auto };
+    focusables: focusables, nextIndex: nextIndex, FOCUSABLE: FOCUSABLE, auto: auto,
+    lockScroll: lockScroll, unlockScroll: unlockScroll };
 });
