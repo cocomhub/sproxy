@@ -171,6 +171,19 @@ type StreamEncryptor struct {
 	seq   uint64
 }
 
+// newStreamEncryptorAEAD 用已初始化的 AEAD 构造 v1 流加密器（避免重复 key schedule）。
+func newStreamEncryptorAEAD(aead cipher.AEAD, chunkSize int) *StreamEncryptor {
+	return &StreamEncryptor{gcm: aead, chunkSize: chunkSize, lenBuf: make([]byte, 4)}
+}
+
+// newBoundStreamEncryptorAEAD 用已派生的方向 AEAD 构造 v2 绑定流加密器；seq 从 0 开始。
+func newBoundStreamEncryptorAEAD(aead cipher.AEAD, dir Direction, chunkSize int) *StreamEncryptor {
+	e := newStreamEncryptorAEAD(aead, chunkSize)
+	e.bound = true
+	e.dir = dir
+	return e
+}
+
 // NewStreamEncryptor 创建流加密器（v1 帧：每块随机 nonce + 固定 AAD，无块序号绑定）。
 func NewStreamEncryptor(key []byte, chunkSize int) (*StreamEncryptor, error) {
 	block, err := aes.NewCipher(key)
@@ -181,7 +194,7 @@ func NewStreamEncryptor(key []byte, chunkSize int) (*StreamEncryptor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encrypt stream: create gcm: %w", err)
 	}
-	return &StreamEncryptor{gcm: gcm, chunkSize: chunkSize, lenBuf: make([]byte, 4)}, nil
+	return newStreamEncryptorAEAD(gcm, chunkSize), nil
 }
 
 // NewBoundStreamEncryptor 创建 v2 绑定流加密器：方向子密钥 + 单调块序号进 AAD。
@@ -345,6 +358,19 @@ type StreamDecryptor struct {
 	seq   uint64
 }
 
+// newStreamDecryptorAEAD 用已初始化的 AEAD 构造 v1 流解密器。
+func newStreamDecryptorAEAD(aead cipher.AEAD, maxChunkLen int) *StreamDecryptor {
+	return &StreamDecryptor{gcm: aead, maxChunkLen: maxChunkLen, lenBuf: make([]byte, 4)}
+}
+
+// newBoundStreamDecryptorAEAD 用已派生的方向 AEAD 构造 v2 绑定流解密器；seq 从 0 开始。
+func newBoundStreamDecryptorAEAD(aead cipher.AEAD, dir Direction, maxChunkLen int) *StreamDecryptor {
+	d := newStreamDecryptorAEAD(aead, maxChunkLen)
+	d.bound = true
+	d.dir = dir
+	return d
+}
+
 // NewStreamDecryptor 创建流解密器（v1 帧）。
 func NewStreamDecryptor(key []byte, maxChunkLen int) (*StreamDecryptor, error) {
 	block, err := aes.NewCipher(key)
@@ -355,7 +381,7 @@ func NewStreamDecryptor(key []byte, maxChunkLen int) (*StreamDecryptor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decrypt stream: create gcm: %w", err)
 	}
-	return &StreamDecryptor{gcm: gcm, maxChunkLen: maxChunkLen, lenBuf: make([]byte, 4)}, nil
+	return newStreamDecryptorAEAD(gcm, maxChunkLen), nil
 }
 
 // NewBoundStreamDecryptor 创建 v2 绑定流解密器（方向子密钥 + 单调块序号）。
