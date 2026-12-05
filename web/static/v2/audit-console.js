@@ -147,6 +147,10 @@
       // 读面契约：服务端标 partial ⇒ 历史不完整（热段/冷段读取失败被跳过）。
       // 审计场景尤其危险：少一段会被当成「当时没发生」，所以必须在列表上方说清。
       if (body && body.partial) { showPartial(body.partial_reasons || []); }
+      // 读面契约：limit 截断 ⇒ 还有更早的历史（`total` 只是本次条数，别让人以为「就这些」）。
+      if (body && body.truncated) {
+        banner('还有更早的审计记录（当前只显示最近 ' + (body.total || 0) + ' 条）——可缩小时间范围或增大 limit', 'warn');
+      }
       render(normalizeEvents(body)); })
       .catch(function (e) {
         render([]);
