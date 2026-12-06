@@ -314,6 +314,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `cache_pools[].storages[].max_bytes` | ByteSize | `0` | 该盘缓存占用硬上限；`0` = **动态盘**（按物理可用量选盘，`watermark` 不适用；每 1m 探测一次可用量，探测失败按「未知」处理而非「已满」） |
 | `cache_pools[].max_bytes` | ByteSize | `0` | **池级总量口径**（0 = 各固定盘之和）：**仅用于 `max_entry_bytes` 的缺省推导**（池容量 1/4），**不进选盘、也不参与用量展示**——`GET /api/cache/pools` 的 `capacity` 按各盘 `max_bytes` 累加。需要池总量硬约束时请把额度分摊到各盘 |
 | `cache_pools[].watermark` | float | `0.9` | 每块**固定盘**水位（已用/上限）：选盘要求 `< watermark`，淘汰目标 = `floor(max_bytes × watermark) − reserve_min`。必须 ∈ (0,1)（显式 `0` 与「未配置」不可区分 ⇒ 归一为 0.9） |
+| `cache_pools[].storages[].max_bytes`（满水位） | — | — | 选盘要求 `Used+size+reserve_min ≤ max_bytes×watermark`；**达到水位后新窗口不落盘**（读取仍回源，后台淘汰 1m 周期释放后再回填），日志每分钟 WARN「无可写缓存盘」。真机案例（2026-12-06）：512 MiB 池用到 90% 后重复 4 MiB 读恒 miss；把 `max_bytes` 提到 8 GiB 后第 2 次读命中（5.37 s → 0.57 s）。 |
 | `cache_pools[].reserve_min` | ByteSize | `0` | 每次分配额外保留字节（非负）。每块固定盘还要求 `reserve_min < floor(max_bytes × watermark)`（否则淘汰目标为 0 = 会清空该盘，启动 fail-closed） |
 | `cache_pools[].max_entry_bytes` | ByteSize | `0` | 单条目上限；`0` = 池容量 1/4（池容量为 0 = 全动态盘 ⇒ 不限）。超限条目**直传不缓存** |
 | `cache_pools[].ttl_verify` | duration | `24h` | 后台抽样核对周期（worker ticker）；`0`/缺省 = 24h，负值非法。**没有「关闭核对」的零值语义**（显式 0 无法与缺省区分）。条目级 `policy[].ttl` 只改变「该条目何时到期核对」，worker 仍按本周期巡检 ⇒ **短 TTL（< `ttl_verify`）最多晚一个周期**才被核对 |

@@ -87,6 +87,8 @@ type CachedFS struct {
 	stagingOnce sync.Once
 	// flights 是读 miss 的单飞表（per 条目、进程内）。
 	flights *flights
+	// storeWarnAt 是「无可写缓存盘」WARN 的节流时间戳（UnixNano；每分钟最多一条）。
+	storeWarnAt atomic.Int64
 	// panicHook 在指定缓存侧操作入口注入一次 panic（生产恒 nil）。仅测试用来确定性覆盖
 	// P1-8 的 recover 路径：注入点选定在**不持锁**的位置，避免把池/状态库的互斥量留在
 	// 锁定状态（那会让测试自身的清理死锁，而不是验证 recover）。

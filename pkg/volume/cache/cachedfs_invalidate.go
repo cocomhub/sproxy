@@ -10,6 +10,7 @@ import (
 	stdfs "io/fs"
 	"log/slog"
 	"strings"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -18,9 +19,21 @@ import (
 func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 	h, err := c.pool.BeginWrite(partRef, int64(len(data)))
 	if err != nil {
+		slog.Debug("cache: 窗口落盘分配失败（本次不缓存）", "volume", c.opts.Volume,
+			"path", partRef.Path, "bytes", len(data), "error", err)
+		if errors.Is(err, ErrNoStorage) {
+			now := time.Now().UnixNano()
+			last := c.storeWarnAt.Load()
+			if now-last > int64(time.Minute) && c.storeWarnAt.CompareAndSwap(last, now) {
+				slog.Warn("cache: 无可写缓存盘（窗口不落盘，读取将持续回源；提高 cache_pools max_bytes 或等待淘汰）",
+					"volume", c.opts.Volume, "path", partRef.Path, "error", err)
+			}
+		}
 		return
 	}
 	if _, werr := h.Write(data); werr != nil {
+		slog.Debug("cache: 窗口落盘写失败（本次不缓存）", "volume", c.opts.Volume,
+			"path", partRef.Path, "bytes", len(data), "error", werr)
 		if isStorageUnavailableErr(werr) {
 			_ = c.pool.MarkStorageUnavailable(h.storage)
 		}
@@ -28,7 +41,10 @@ func (c *CachedFS) storePart(partRef EntryRef, data []byte) {
 		return
 	}
 	// Commit 失败时数据可能已转正（由启动重建兜底），Abort 幂等。
-	_ = h.Commit(int64(len(data)), StateClean)
+	if cerr := h.Commit(int64(len(data)), StateClean); cerr != nil {
+		slog.Debug("cache: 窗口落盘提交失败（本次不缓存）", "volume", c.opts.Volume,
+			"path", partRef.Path, "bytes", len(data), "error", cerr)
+	}
 }
 
 // 写路径（WriteFile / WriteIfAbsent / WriteFromStagedPath）是**同步写穿**，见
