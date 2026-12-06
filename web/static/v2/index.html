@@ -850,7 +850,6 @@
               </div>
               <div id="v2-cs-issues-state" class="banner" hidden role="status"></div>
               <div class="card">
-                <div class="muted" id="v2-cs-issues-cap" hidden style="padding:6px 12px;font-size:12px"></div>
                 <table class="table cards-narrow">
                   <thead><tr><th scope="col" style="width:130px">类型</th><th scope="col" style="width:110px">卷</th><th scope="col">路径 / 说明</th>
                     <th scope="col" style="width:70px" class="r">尝试</th><th scope="col" style="width:120px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
@@ -858,6 +857,11 @@
                 </table>
                 <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
                   <div class="muted">存储审查与上传/重命名会自动登记。</div></div>
+                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                  <span class="muted" id="v2-cs-issues-page" style="font-size:12px"></span>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-prev" type="button">上一页</button>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-next" type="button">下一页</button>
+                </div>
               </div>
             </div>
 

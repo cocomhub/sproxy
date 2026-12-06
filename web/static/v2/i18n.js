@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "第 # / # 页 · 共 # 项": "Page # / # · # items",
     "列表过长，仅显示前 200 条；用筛选缩小范围（导出 CSV 含全部）。": "List is long; showing the first 200 rows. Narrow it with filters (CSV export includes everything).",
     "导出模块未加载（shared/csv.js）": "Export module not loaded (shared/csv.js)",
     "处置说明": "Resolution note",
@@ -1553,6 +1554,23 @@
     return (d && d[key] != null) ? d[key] : key;
   }
 
+  /**
+   * pagingText 生成「第 X / Y 页 · 共 N 项」。
+   *
+   * 为什么放在 i18n 里而不是视图里（2026-12-05）：这句文案由**多段 + 多个数字**组成，
+   * 在视图里写会被拆成 `'第 '` / `' 页 · 共 '` / `' 项'` 这类碎片字面量 —— 既无法整句查表，
+   * 也无法翻译（中英语序不同）。让 i18n 拥有这句话，视图只传数字。
+   */
+  function pagingText(page, pages, total) {
+    if (!isFinite(page) || page < 1) { page = 1; }
+    if (!isFinite(pages) || pages < 1) { pages = 1; }
+    if (!isFinite(total) || total < 0) { total = 0; }
+    if (lang() === 'en') {
+      return 'Page ' + page + ' / ' + pages + ' · ' + total + ' items';
+    }
+    return '第 ' + page + ' / ' + pages + ' 页 · 共 ' + total + ' 项';
+  }
+
   function routeOf() {
     var raw = String(window.location.hash || '').replace(/^#\/?/, '');
     var first = raw.split('/')[0];
@@ -1620,7 +1638,8 @@
   if (typeof window !== 'undefined') {
     // `text(s)` 供**运行时拼接文案**的模块用（如 error-text 的 `text + ' —— ' + hint`）：
     // 整串查不到，但两段各自都有词条 ⇒ 让调用方分段翻译再拼。
-    window.v2i18n = { t: t, tp: tp, text: lookup, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs };
+    window.v2i18n = { t: t, tp: tp, text: lookup, lang: lang, setLang: setLang, apply: apply, applyAttrs: applyAttrs,
+    pagingText: pagingText };
     window.addEventListener('hashchange', function () {
       var title = document.getElementById('v2-title');
       if (title) { title.textContent = t('title.' + routeOf()); }

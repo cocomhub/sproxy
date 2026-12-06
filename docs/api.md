@@ -826,11 +826,17 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 >
 > 审计：`resolve` / `scan` 属变更型操作，分别写业务审计 `issue_resolve` / `issue_scan`。
 
-### GET /api/issues?status=&kind=&volume=&unresolved=1
+### GET /api/issues?status=&kind=&volume=&unresolved=1&q=&offset=&limit=
 
-列出事项（可按状态 / 类型 / 卷 / 仅未解决筛选）。
+列出事项（可按状态 / 类型 / 卷 / 仅未解决 / **文本**筛选，并**分页**）。
 
-响应：`{total, stats, items, status?, volume?, kind?}`，其中 `stats` 为状态计数。
+- `q=`：在**全量**上做大小写不敏感的子串匹配（`id` / `volume` / `path` / `kind` / `status` /
+  `detail` / `last_error`）。**过滤在服务端**——前端只在已取回子集上过滤会变成「假筛选」。
+- `offset=` / `limit=`：**过滤之后**再分页；`limit<=0` ⇒ 全部（向后兼容），上界 1000。
+- 响应：`{total, stats, items, status?, volume?, kind?, q?, offset, limit, has_more}`。
+  `total` 是**匹配总数**（不受分页影响），`has_more` 供分页 UI 判断；`items` 空集合是 `[]` 不是 `null`。
+- 导出全量：`?limit=0`（保留筛选参数）——Web UI 的「导出 CSV」即如此取数（否则只导出当前页，
+  而提示承诺「含全部」）。
 
 ### GET /api/issues/stats
 

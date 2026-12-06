@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -188,6 +189,12 @@ type ListFilter struct {
 	Kind           Kind
 	Volume         string
 	UnresolvedOnly bool
+	// Query 是大小写不敏感的**文本搜索**（匹配 id / volume / path / kind / status / detail / last_error）。
+	//
+	// 为什么放在服务端（2026-12-05）：Web UI 原先把关键字过滤放在前端，但列表是一次性取回的
+	// —— 数据量一大就只能对**已取回的子集**过滤（"假筛选"），而且服务端一旦引入 limit，
+	// 前端过滤会直接漏数据。过滤必须与分页在同一侧。
+	Query string
 }
 
 // Options 是 Manager 的可注入依赖（**不使用包级可变状态**）。
@@ -613,7 +620,25 @@ func (f ListFilter) match(it *Item) bool {
 	if f.UnresolvedOnly && it.Status == StatusResolved {
 		return false
 	}
+	if f.Query != "" && !itemMatchesQuery(it, f.Query) {
+		return false
+	}
 	return true
+}
+
+// itemMatchesQuery 判断事项是否命中文本查询（大小写不敏感）。
+//
+// 覆盖用户在 UI 上看得见的字段：id / 卷 / 路径 / 类型 / 状态 / 说明 / 最近错误。
+// 用简单的子串匹配（不需要分词；数据量是"待人工处理"量级）。
+func itemMatchesQuery(it *Item, q string) bool {
+	needle := strings.ToLower(strings.TrimSpace(q))
+	if needle == "" {
+		return true
+	}
+	hay := strings.ToLower(strings.Join([]string{
+		it.ID, it.Volume, it.Path, string(it.Kind), string(it.Status), it.Detail, it.LastError,
+	}, " "))
+	return strings.Contains(hay, needle)
 }
 
 // sortItems 排序：未解决优先（needs_human → open/retrying → resolved），同组按最近发现倒序。

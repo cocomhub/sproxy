@@ -857,48 +857,28 @@
     return 'pill-warn';
   }
 
-  var issues = { all: [], q: '', status: '' };
+  /**
+   * 事项表状态：**服务端分页 + 服务端过滤**（2026-12-05 重做）。
+   *
+   * 为什么不在前端过滤：`/api/issues` 是"待人工处理"量级但可能上千条；前端过滤只能作用于
+   * **已取回的子集**（一旦服务端分页就变成"假筛选"）。因此 q/status 与 offset/limit 一起下发，
+   * `total` 由服务端返回（真总数，不受分页影响）。
+   */
+  var ISSUES_PAGE_SIZE = 50;
+  var issues = { items: [], total: 0, offset: 0, q: '', status: '' };
 
-  function issueMatches(it) {
-    if (issues.status && it.status !== issues.status) { return false; }
-    if (!issues.q) { return true; }
-    var q = issues.q.toLowerCase();
-    return ((it.path || '') + ' ' + (it.detail || '') + ' ' + (it.kind || '') + ' ' + (it.volume || ''))
-      .toLowerCase().indexOf(q) !== -1;
+  /** issuesPages 总页数（至少 1，便于 UI 显示"第 1 / 1 页"）。 */
+  function issuesPages() {
+    return Math.max(1, Math.ceil(issues.total / ISSUES_PAGE_SIZE));
   }
 
-  function visibleIssues() { return issues.all.filter(issueMatches); }
-
-  /**
-   * 渲染上限：超过就只渲染前 N 条。
-   *
-   * 为什么需要（2026-12-05）：`/api/issues` 全量返回（无分页），事项可能上千条 ⇒ 每次刷新都重建
-   * 全部 <tr>，主线程卡顿、表格无法滚动阅读。上限必须**显式告知**（下面的提示条），
-   * 绝不静默截断 —— 否则就是「假全选 / 假搜索」同族缺陷（UI 呈现的范围 ≠ 实际数据）。
-   * 提示文案里的「200」是**字面量**（与下面的常量保持一致，由单测锁定），避免拼接漏翻。
-   */
-  var ISSUES_RENDER_CAP = 200;
+  function issuesPageNo() { return Math.floor(issues.offset / ISSUES_PAGE_SIZE) + 1; }
 
   function renderIssues(items) {
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
     tbody.textContent = '';
-    var total = items.length;
-    var shown = items;
-    if (total > ISSUES_RENDER_CAP) { shown = items.slice(0, ISSUES_RENDER_CAP); }
-    var cap = el('v2-cs-issues-cap');
-    if (cap) {
-      if (total > ISSUES_RENDER_CAP) {
-        cap.hidden = false;
-        // 文案**不含拼接**（i18n 是整串查表）：只写出上限这一个数字（词典里归一为 `#`）。
-        // 精确总数在 KPI 与导出里都有，这里只需要让用户知道「被截了、怎么缩小范围」。
-        cap.textContent = '列表过长，仅显示前 200 条；用筛选缩小范围（导出 CSV 含全部）。';
-      } else {
-        cap.hidden = true;
-        cap.textContent = '';
-      }
-    }
-    shown.forEach(function (it) {
+    items.forEach(function (it) {
       var tr = document.createElement('tr');
       var kind = document.createElement('td');
       var kp = document.createElement('span');
@@ -1081,9 +1061,26 @@
       .catch(function (e) { if (window.v2toast) { window.v2toast('warn', e.message || String(e)); } });
   }
 
+  /**
+   * exportIssues 导出**当前筛选下的全部**匹配项（不是当前页）。
+   *
+   * 2026-12-05：分页上移到服务端后，导出必须自己再取一次全量（`limit=0` ⇒ 全部），
+   * 否则只会导出当前页 50 条 —— 而提示文案承诺的是「导出 CSV 含全部」。
+   */
   function exportIssues() {
-    var list = visibleIssues();
-    if (!list.length) { if (window.v2toast) { window.v2toast('warn', '没有可导出的条目'); } return; }
+    var qs = '/api/issues?limit=0' +
+      (issues.status ? ('&status=' + encodeURIComponent(issues.status)) : '') +
+      (issues.q ? ('&q=' + encodeURIComponent(issues.q)) : '');
+    api.json('GET', qs).then(function (body) {
+      var list = (body && body.items) || [];
+      if (!list.length) { if (window.v2toast) { window.v2toast('warn', '没有可导出的条目'); } return; }
+      writeIssuesCSV(list);
+    }).catch(function (e) {
+      if (window.v2toast) { window.v2toast('bad', errText(e, '导出'), errTech(e)); }
+    });
+  }
+
+  function writeIssuesCSV(list) {
     var head = ['id', 'kind', 'volume', 'path', 'status', 'attempts', 'last_seen', 'detail'];
     // 转义走 `shared/csv.js`（唯一实现）：既处理引号/分隔符，又**防公式注入**
     // （文件路径来自用户，`=cmd|...` 这类名字导出后用 Excel 打开会执行）。
@@ -1130,22 +1127,51 @@
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
     var tok = latestToken('console:issues');
-    // 注意：`/api/issues` **不支持** `limit` 参数（服务端一次性返回全部匹配项 + total）。
-    // 此前这里写 `?limit=100`，只是让读代码的人以为被截断 —— 服务端一直忽略它（2026-12-05 核对）。
-    // 真正的上限在**渲染层**（见 ISSUES_RENDER_CAP）：超过就只渲染前 N 条并显式说明，
-    // 既不静默截断（那会变成「假全选/假搜索」同族缺陷），也不会因上万条把 DOM 拖死。
-    api.json('GET', '/api/issues')
+    // 服务端分页 + 服务端过滤（`q`/`status` 与 `offset`/`limit` 一起下发）：
+    // 前端过滤只作用于已取回子集 = 假筛选，因此过滤必须在与分页同一侧。
+    var qs = '/api/issues?limit=' + ISSUES_PAGE_SIZE +
+      (issues.offset > 0 ? ('&offset=' + issues.offset) : '') +
+      (issues.status ? ('&status=' + encodeURIComponent(issues.status)) : '') +
+      (issues.q ? ('&q=' + encodeURIComponent(issues.q)) : '');
+    return api.json('GET', qs)
       .then(function (body) {
       if (tok.stale()) { return; }
-        issues.all = (body && body.items) || [];
-        renderIssues(visibleIssues());
-        overviewState.issues = issues.all.length;
+        issues.items = (body && body.items) || [];
+        issues.total = (body && typeof body.total === 'number') ? body.total : issues.items.length;
+        // 越界（数据变少后停在末页）⇒ 回到最后一页重取一次。
+        if (!issues.items.length && issues.offset > 0 && issues.total > 0) {
+          issues.offset = Math.max(0, (issuesPages() - 1) * ISSUES_PAGE_SIZE);
+          return loadIssues();
+        }
+        renderIssues(issues.items);
+        renderIssuesPaging();
+        overviewState.issues = issues.total;
         renderNextSteps();
       })
       .catch(function (e) {
       banner('warn', errText(e, '待处理事项加载'), errTech(e),
         { boxId: 'v2-cs-issues-state', retry: function () { loadIssues(); } });
     });
+  }
+
+  /** renderIssuesPaging 渲染「第 X / Y 页 · 共 N 项」与上/下页可用性。 */
+  function renderIssuesPaging() {
+    var label = el('v2-cs-issues-page');
+    var prev = el('v2-cs-issues-prev');
+    var next = el('v2-cs-issues-next');
+    var pages = issuesPages();
+    var page = issuesPageNo();
+    if (label) {
+      // 用 i18n 的**数字模板**（整句查表，词典里是 `第 # / # 页 · 共 # 项`，
+      // `tp()` 会把 `#` 按顺序换成实际数字）。逐段拼接既进不了词典也无法翻译（中英语序不同）。
+      // 文案归 i18n 所有（`pagingText`）：多段 + 多数字的句子在视图里拼会产生
+      // 无法翻译的碎片字面量（中英语序不同）。视图只传数字。
+      label.textContent = (window.v2i18n && window.v2i18n.pagingText)
+        ? window.v2i18n.pagingText(page, pages, issues.total)
+        : '';
+    }
+    if (prev) { prev.disabled = issues.offset <= 0; }
+    if (next) { next.disabled = issues.offset + ISSUES_PAGE_SIZE >= issues.total; }
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
@@ -1298,9 +1324,39 @@
     renderRecentOps();
     var ir = el('v2-cs-issues-refresh'); if (ir) { ir.addEventListener('click', loadIssues); }
     var iq = el('v2-cs-issues-q');
-    if (iq) { iq.addEventListener('input', function () { issues.q = iq.value.trim(); renderIssues(visibleIssues()); }); }
+    if (iq) {
+      // 搜索走**服务端**（前端过滤只作用于已取回子集 = 假筛选）；250ms 防抖避免逐键请求。
+      var iTimer = null;
+      iq.addEventListener('input', function () {
+        issues.q = iq.value.trim();
+        issues.offset = 0;
+        if (iTimer) { clearTimeout(iTimer); }
+        iTimer = setTimeout(function () { iTimer = null; loadIssues(); }, 250);
+      });
+    }
     var ist = el('v2-cs-issues-status');
-    if (ist) { ist.addEventListener('change', function () { issues.status = ist.value; renderIssues(visibleIssues()); }); }
+    if (ist) {
+      ist.addEventListener('change', function () {
+        issues.status = ist.value;
+        issues.offset = 0;   // 过滤变了 ⇒ 回到第一页（否则可能停在越界页）
+        loadIssues();
+      });
+    }
+    var iprev = el('v2-cs-issues-prev');
+    if (iprev) {
+      iprev.addEventListener('click', function () {
+        issues.offset = Math.max(0, issues.offset - ISSUES_PAGE_SIZE);
+        loadIssues();
+      });
+    }
+    var inext = el('v2-cs-issues-next');
+    if (inext) {
+      inext.addEventListener('click', function () {
+        if (issues.offset + ISSUES_PAGE_SIZE >= issues.total) { return; }
+        issues.offset += ISSUES_PAGE_SIZE;
+        loadIssues();
+      });
+    }
     var iex = el('v2-cs-issues-export'); if (iex) { iex.addEventListener('click', exportIssues); }
     var iscan = el('v2-cs-issues-scan');
     if (iscan) {
