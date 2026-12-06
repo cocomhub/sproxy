@@ -108,6 +108,15 @@ func (s *SecretdataFS) assertEntryChunksPresent(ctx context.Context, wc writeCtx
 	if len(wc.created) > 0 {
 		return
 	}
+	// 容器可能由**更早的失败写/并发写**创建（本次 wc.created 为空，但仍在可见性窗口内）——
+	// 真机实测会因此把「还没可见」误报成缺块（t3.txt 案例）。窗口内跳过，交由周期审计复核。
+	s.mu.RLock()
+	inWindow := s.inContainerVisibilityWindow(wc.container)
+	s.mu.RUnlock()
+	if inWindow {
+		slog.Debug("secretdata: 写后全块断言跳过（容器仍在远端可见性宽限期）", "container", wc.container)
+		return
+	}
 	s.assertChunksPresent(ctx, wc.rel, e.dirSeg, e.metaName, e.meta)
 }
 
