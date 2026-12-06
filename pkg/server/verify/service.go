@@ -39,3 +39,26 @@ type Service struct{ d Deps }
 
 // New 构造巡检器。
 func New(d Deps) *Service { return &Service{d: d} }
+
+// hook / tenantFor / checksumStoreFor 是 **nil 安全访问器**（Deps 字段为函数类型，
+// 未注入时字段本身为 nil，直接调用会 panic）。
+func (s *Service) hook() {
+	if s.d.Hook == nil {
+		return
+	}
+	s.d.Hook()
+}
+
+func (s *Service) tenantFor(owner string) *storage.Tenant {
+	if s.d.TenantFor == nil {
+		return nil
+	}
+	return s.d.TenantFor(owner)
+}
+
+func (s *Service) checksumStoreFor(owner string) checksum.ChecksumStoreIface {
+	if s.d.ChecksumStoreFor == nil {
+		return nil
+	}
+	return s.d.ChecksumStoreFor(owner)
+}

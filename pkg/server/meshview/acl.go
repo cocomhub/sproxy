@@ -84,9 +84,9 @@ func EntriesForOwner(cfg *config.Config, owner string) []MeshACLEntry {
 
 // meshACLHandler 处理 GET /api/mesh/acl（口径见文件头）。
 func (s *Service) ACLHandler(w http.ResponseWriter, r *http.Request) {
-	owner := s.d.NormalizeOwner(s.d.Owner(r))
+	owner := s.normalizeOwner(s.owner(r))
 	httpjson.Send(w, http.StatusOK, MeshACLResponse{
 		Owner:   owner,
-		Entries: EntriesForOwner(s.d.Cfg(), owner),
+		Entries: EntriesForOwner(s.cfg(), owner),
 	})
 }

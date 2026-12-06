@@ -93,7 +93,7 @@ func (s *Service) PresignHandler(w http.ResponseWriter, r *http.Request) {
 // backendPresignCore 是 presign 的实际逻辑（失败审计由包装层按最终状态码统一补）。
 func (s *Service) backendPresignCore(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	owner := s.d.NormalizeOwner(s.d.Owner(r))
+	owner := s.normalizeOwner(s.owner(r))
 	path, perr := s.presignPathFor(r)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusForbidden)
@@ -159,11 +159,11 @@ func (s *Service) presignBackendFor(ctx context.Context, typ, owner string) (reg
 // 返回 (卷, true, nil) = 命中；该类型无已配置卷 = (零值, false, nil)；有卷但 ACL 拒绝 =
 // (零值, false, errPresignForbidden)。
 func (s *Service) presignVolumeFor(typ, owner string) (volume.Volume, bool, error) {
-	if s.d.VolSet() == nil {
+	if s.volSet() == nil {
 		return volume.Volume{}, false, nil
 	}
 	matched := false
-	for _, v := range s.d.VolSet().All() {
+	for _, v := range s.volSet().All() {
 		if v.Type != typ {
 			continue
 		}
@@ -226,7 +226,7 @@ func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Requ
 	// 2026-10-14 P0（评审 §158 记档）：直传对象必须**登记**——否则 presign 是容量/配额旁路
 	// （对象对 owner 配额与卷容量池完全不可见，且无 sidecar/台账）。客户端须声明 size 与
 	// sha256（服务端无法在直传后廉价读取对象内容）；缺任一/非法 ⇒ 400（不静默跳过登记）。
-	owner := s.d.NormalizeOwner(s.d.Owner(r))
+	owner := s.normalizeOwner(s.owner(r))
 	size, sizeErr := presignSizeParam(r)
 	sha := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
 	if sizeErr != nil || !files.IsSHA256Hex(sha) {
@@ -247,14 +247,14 @@ func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Requ
 		// path 形态 = `<owner>/user/<rel>`（PresignOwnerKey 保证桶为 user）⇒ RemotePath 取
 		// **user 桶相对路径**（与 HTTP 上传/远程写面同一约定：Tenant.UserRel 会补 user/ 前缀）。
 		rel := presignRemoteRel(owner, path)
-		if _, rerr := s.d.FileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
+		if _, rerr := s.fileService().RegisterDirectUpload(r.Context(), files.DirectUploadInput{
 			Owner: owner, RemotePath: rel, Volume: vol.Name, Size: size, SHA256: sha,
 			MTime: files.ParseUploadMTime(r.Header.Get(httpx.HeaderFileMTime)), MetaExtra: metaExtra,
 		}); rerr != nil {
 			// 登记失败（size 不符 409 / 配额 507 等）≠ 直传没发生：客户端已经**真实覆盖**了
 			// 对象存储里的内容 ⇒ 本地缓存同样是旧副本，必须一并失效，否则拒绝登记后仍读到
 			// 上一版本（与成功路径同一坐标）。
-			s.d.CacheInvalidatePresignTarget(vol.Name, owner, path)
+			s.cacheInvalidatePresignTarget(vol.Name, owner, path)
 			s.presignRegisterError(w, rerr)
 			return
 		}
@@ -262,7 +262,7 @@ func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Requ
 		// 直传内容由客户端**绕过一切 FS 装饰器**写进对象存储（设计 §8.5）：本进程的缓存
 		// 层看不到那次写 ⇒ 必须显式失效该路径，否则覆盖直传后最长一个 ttl_verify 窗口内
 		// 仍读到旧副本。`path` 已是卷根相对键（`<owner>/user/<rel>`，与读路径同一坐标）。
-		s.d.CacheInvalidatePresignTarget(vol.Name, owner, path)
+		s.cacheInvalidatePresignTarget(vol.Name, owner, path)
 		httpjson.Send(w, http.StatusOK, map[string]string{"ok": "registered"})
 		return
 	}
@@ -303,7 +303,7 @@ func (s *Service) presignSealedGuard(typ, owner, path string) error {
 	if err != nil || !matched {
 		return nil
 	}
-	return s.d.EnclosureSealedAt(vol.Name, path)
+	return s.enclosureSealedAt(vol.Name, path)
 }
 
 // presignRequestParams 解析并校验 presign 请求的 query 参数（method / expires）。
@@ -428,7 +428,7 @@ func (s *Service) presignPathFor(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return PresignOwnerKey(s.d.NormalizeOwner, s.d.Owner(r), clean)
+	return PresignOwnerKey(s.d.NormalizeOwner, s.owner(r), clean)
 }
 
 // PresignOwnerKey 把已清洗的卷内路径收敛为 `<owner>/user/<rel>`（纯函数，便于测试）。

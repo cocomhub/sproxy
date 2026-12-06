@@ -79,3 +79,17 @@ func (s *Service) logger() *slog.Logger {
 	}
 	return s.d.Logger
 }
+
+func (s *Service) externalVolumeKey(v volume.Volume, owner, remotePath string) (string, bool) {
+	if s.d.ExternalVolumeKey == nil {
+		return "", false
+	}
+	return s.d.ExternalVolumeKey(v, owner, remotePath)
+}
+
+func (s *Service) isPrivateVolume(v volume.Volume) bool {
+	if s.d.IsPrivateVolume == nil {
+		return false
+	}
+	return s.d.IsPrivateVolume(v)
+}

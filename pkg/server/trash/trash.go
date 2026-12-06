@@ -40,9 +40,13 @@ type Entry struct {
 }
 
 func (s *Service) ListHandler(w http.ResponseWriter, r *http.Request) {
-	owner := s.d.Owner(r)
+	if s.files() == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, response{Success: false, Message: "文件服务未装配"})
+		return
+	}
+	owner := s.owner(r)
 	volumeName := r.URL.Query().Get("volume")
-	roots, rerr := s.d.Files().TrashRoots(owner, volumeName)
+	roots, rerr := s.files().TrashRoots(owner, volumeName)
 	if rerr != nil {
 		if he, ok := rerr.(*files.HTTPError); ok {
 			httpjson.Send(w, he.Status, map[string]any{"entries": []string{}, "message": he.Message})
@@ -106,11 +110,19 @@ func (s *Service) walkEntries(trashAbs, volumeName string, out *[]Entry) fs.Walk
 
 // RestoreHandler 恢复回收站条目。
 func (s *Service) RestoreHandler(w http.ResponseWriter, r *http.Request) {
-	s.trashEntryOp(w, r, s.d.Files().RestoreTrashIn, "已恢复", "恢复失败", "恢复回收站条目失败")
+	if s.files() == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, response{Success: false, Message: "文件服务未装配"})
+		return
+	}
+	s.trashEntryOp(w, r, s.files().RestoreTrashIn, "已恢复", "恢复失败", "恢复回收站条目失败")
 }
 
 func (s *Service) PurgeHandler(w http.ResponseWriter, r *http.Request) {
-	s.trashEntryOp(w, r, s.d.Files().PurgeTrashEntry, "已彻底删除", "删除失败", "彻底删除回收站条目失败")
+	if s.files() == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, response{Success: false, Message: "文件服务未装配"})
+		return
+	}
+	s.trashEntryOp(w, r, s.files().PurgeTrashEntry, "已彻底删除", "删除失败", "彻底删除回收站条目失败")
 }
 
 // trashEntryOp 是回收站「单条目操作」handler 的**唯一实现**（restore / purge 共用）。
@@ -129,7 +141,7 @@ func (s *Service) trashEntryOp(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	volume := r.URL.Query().Get("volume")
-	if err := op(r.Context(), s.d.Owner(r), volume, file); err != nil {
+	if err := op(r.Context(), s.owner(r), volume, file); err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
 			httpjson.Send(w, he.Status, response{Success: false, Message: he.Message})
 			return
@@ -145,10 +157,14 @@ func (s *Service) trashEntryOp(w http.ResponseWriter, r *http.Request,
 
 // EmptyHandler 清空回收站。
 func (s *Service) EmptyHandler(w http.ResponseWriter, r *http.Request) {
+	if s.files() == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, response{Success: false, Message: "文件服务未装配"})
+		return
+	}
 	// volume=<卷> ⇒ 只清该卷；all=1 ⇒ 清全部卷；二者皆无 ⇒ 只清默认卷（既有语义，零回归）。
 	volumeName := r.URL.Query().Get("volume")
 	all := r.URL.Query().Get("all") == "1"
-	removed, err := s.d.Files().EmptyTrashIn(r.Context(), s.d.Owner(r), volumeName, all)
+	removed, err := s.files().EmptyTrashIn(r.Context(), s.owner(r), volumeName, all)
 	if err != nil {
 		if he, ok := err.(*files.HTTPError); ok {
 			httpjson.Send(w, he.Status, response{Success: false, Message: he.Message})

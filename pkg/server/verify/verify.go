@@ -50,7 +50,7 @@ func (s *Service) VerifyOnce(ctx context.Context, volName, owner string) Report 
 	}
 	defer s.d.Busy.Store(false)
 	if s.d.Hook != nil {
-		s.d.Hook()
+		s.hook()
 	}
 	return s.verifyPass(ctx, volName, owner)
 }
@@ -89,12 +89,12 @@ func (r *Report) Normalize() {
 
 // verifyOneOwner 校验单个租户的所有台账条目（租户不可用 / 台账为空 / store 缺失则跳过）。
 func (s *Service) VerifyOneOwner(owner string, rep *Report, volName string) {
-	tnt := s.d.TenantFor(owner)
+	tnt := s.tenantFor(owner)
 	if tnt == nil || tnt.Root() == nil {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("租户 %s 不可用", owner))
 		return
 	}
-	cs := s.d.ChecksumStoreFor(owner)
+	cs := s.checksumStoreFor(owner)
 	if cs == nil {
 		rep.Skipped++
 		return
