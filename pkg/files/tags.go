@@ -30,6 +30,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -489,18 +491,82 @@ func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []stri
 	return keys, nil
 }
 
+// tagWriteConcurrency 是批量打标的并发上限：远端 meta 原子写是延迟大头，4 路足以隐藏
+// 单次 RTT，又不会对网盘/后端造成明显压力（并发过大反而触发限流）。
+const tagWriteConcurrency = 4
+
+// dedupeTagKeys 按首次出现顺序去重（客户端可能重复提交同一文件）。
+func dedupeTagKeys(keys []string) []string {
+	if len(keys) < 2 {
+		return keys
+	}
+	seen := make(map[string]struct{}, len(keys))
+	out := keys[:0]
+	for _, k := range keys {
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
+}
+
+// tagWriteParallel 以最多 limit 路并发执行 fn，返回**首个**错误；出错后不再启动新任务
+// （已在跑的任务让它们自然结束，避免半途取消远端写导致状态不明）。
+func tagWriteParallel(keys []string, limit int, fn func(string) error) error {
+	if limit < 1 {
+		limit = 1
+	}
+	var (
+		wg       sync.WaitGroup
+		once     sync.Once
+		firstErr error
+		stop     atomic.Bool
+	)
+	sem := make(chan struct{}, limit)
+	for _, key := range keys {
+		if stop.Load() {
+			break
+		}
+		sem <- struct{}{}
+		if stop.Load() { // 等待令牌期间已有任务失败 ⇒ 不再启动
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func(k string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := fn(k); err != nil {
+				once.Do(func() { firstErr = err })
+				stop.Store(true)
+			}
+		}(key)
+	}
+	wg.Wait()
+	return firstErr
+}
+
 // applyTagsToStoreAndIndex 批量写 store（每文件原子写）与索引写路径增量（COW 替换指针）：
 // 任一 store 写失败 → 500（已写的不回滚：索引未更新，下次构建以 store 为准——与设计
 // 文档「索引只是缓存」一致）；索引未构建（nil 索引）时跳过——首次搜索会全量构建并从
 // store 合并。
 func (s *Service) applyTagsToStoreAndIndex(owner string, tnt *storage.Tenant, keys, normTags []string) error {
-	for _, key := range keys {
-		if err := s.setTagsFor(owner, tnt, key, normTags); err != nil {
+	keys = dedupeTagKeys(keys)
+	// 并行写不同文件的 meta（远端原子写 ~0.2-0.5s/个；串行会让批量打标 5s+）。
+	// 任一失败 ⇒ 停止启动新写入（已写不回滚，与既有语义一致）。
+	err := tagWriteParallel(keys, tagWriteConcurrency, func(key string) error {
+		if werr := s.setTagsFor(owner, tnt, key, normTags); werr != nil {
 			// **不得丢弃真实原因**（2026-12-03 真机教训：只回「标签保存失败」导致无法定位，
 			// 实际是 `UpdateMetaExtra 文件不存在` 来自卷内路径口径错误）。
-			s.rt.logger().Error("标签保存失败", "rel", key, "error", err.Error())
-			return tagSaveHTTPError(err)
+			s.rt.logger().Error("标签保存失败", "rel", key, "error", werr.Error())
+			return werr
 		}
+		return nil
+	})
+	if err != nil {
+		return tagSaveHTTPError(err)
 	}
 	if s.index != nil {
 		for _, key := range keys {
