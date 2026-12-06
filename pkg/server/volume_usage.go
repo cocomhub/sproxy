@@ -59,11 +59,28 @@ func (h *Handlers) volumeUsage(v volume.Volume) (usage int64, known bool) {
 
 // volumeUsageCached 是 `volumeUsage` 的带 TTL 版本：指标面用更长 TTL（账本扫描昂贵），
 // 普通 API 用短 TTL（兼顾上传后可见性）。缓存只作用于**报告查询**，强制路径不受影响。
+//
+// **stale-while-revalidate**：过期但未超 maxStale（ttl×4）时立即返回旧值，并触发一次
+// 后台刷新（单飞）。否则「2s TTL + 轮询间隔 5s」会让每次 API 调用都重新等 3.9s 扫描。
 func (h *Handlers) volumeUsageCached(v volume.Volume, ttl time.Duration) (usage int64, known bool) {
-	if cached, cachedKnown, ok := h.usage.Get(v.Name, ttl); ok {
+	return h.volumeUsageCachedWith(v, ttl, func() (int64, bool) { return h.volumeUsageUncached(v) })
+}
+
+// volumeUsageCachedWith 允许注入加载函数（测试确定性；生产恒为 volumeUsageUncached）。
+func (h *Handlers) volumeUsageCachedWith(v volume.Volume, ttl time.Duration, load func() (int64, bool)) (usage int64, known bool) {
+	if cached, cachedKnown, fresh, stale := h.usage.Read(v.Name, ttl, ttl*4); fresh {
+		return cached, cachedKnown
+	} else if stale {
+		if h.usage.TryBeginRefresh(v.Name) {
+			go func() {
+				defer h.usage.EndRefresh(v.Name)
+				u, k := load()
+				h.usage.Put(v.Name, u, k)
+			}()
+		}
 		return cached, cachedKnown
 	}
-	usage, known = h.volumeUsageUncached(v)
+	usage, known = load()
 	h.usage.Put(v.Name, usage, known)
 	return usage, known
 }
