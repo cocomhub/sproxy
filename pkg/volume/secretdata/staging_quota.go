@@ -197,12 +197,15 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 		return
 	}
 	dir := s.dataSeg(e)
+	paths := make([]string, 0, len(e.meta.Chunks)+1)
 	for _, ci := range e.meta.Chunks {
-		s.deleteBlobOrReport(cctx, path.Join(dir, ci.FileName))
+		paths = append(paths, path.Join(dir, ci.FileName))
 	}
 	if p := e.meta.Parity; p != nil && p.FileName != "" {
-		s.deleteBlobOrReport(cctx, path.Join(dir, p.FileName))
+		paths = append(paths, path.Join(dir, p.FileName))
 	}
+	// meta 已删（安全锚点已断）⇒ 分块/parity 删除彼此独立，可并行隐藏远端 RTT。
+	deletePathsParallel(paths, deleteBlobConcurrency, func(p string) { s.deleteBlobOrReport(cctx, p) })
 }
 
 // chunkSetStillReferenced 判定「该条目的分块集合是否仍被**其他**条目共享引用」
