@@ -79,7 +79,7 @@ func (s *SecretdataFS) enforceMetaCacheQuota() metaCacheEviction {
 		return res // 未装配 / 显式不限制（负值）
 	}
 	var files []metaCacheFile
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error { // 缓存是加速器：淘汰不足只影响命中率，未扫到的下轮再淘汰
 		if err != nil || d.IsDir() {
 			return nil
 		}

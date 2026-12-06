@@ -517,7 +517,7 @@ func (s *Service) emptyOneTrashEntry(absPath string, d os.DirEntry, walkErr erro
 // 用 `os.Remove`：非空返回 ENOTEMPTY ⇒ 停在该层，把并发写入的目录整条保留。
 func pruneEmptyTrashDirs(trashAbs string) {
 	var dirs []string
-	_ = filepath.WalkDir(trashAbs, func(p string, d os.DirEntry, werr error) error {
+	_ = filepath.WalkDir(trashAbs, func(p string, d os.DirEntry, werr error) error { // 只尽力删空目录：少删几个无害
 		if werr != nil {
 			return nil // 不存在/权限：无可删
 		}

@@ -117,7 +117,7 @@ func BucketOf(rel string) string {
 // 调用方必须据此标记「统计不完整」（否则用户把少算的数当成真值）。
 func WalkUploadStats(root string, logger *slog.Logger) (totalFiles int, totalSize int64, skippedPaths int) {
 	acc := &uploadStatsAccumulator{}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error { // 错误已逐项计入 acc.skipped ⇒ 调用方标 partial
 		return walkUploadStatsEntry(logger, root, path, d, err, acc)
 	})
 	return acc.files, acc.size, acc.skipped
@@ -189,7 +189,7 @@ func walkUploadStatsEntry(logger *slog.Logger, root, path string, d os.DirEntry,
 // 统计不完整必须可判定，不能只对「文件数/总大小」标 partial 而漏掉分类用量）。
 func WalkUploadStatsByCategory(root string, logger *slog.Logger) (userFiles, chunked, versions, cloud int64, skipped int) {
 	acc := &uploadCategoryAccum{}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error { // 错误已逐项计入 acc.skipped（分类用量同标 partial）
 		return walkUploadStatsCategoryEntry(logger, root, path, d, err, acc)
 	})
 	return acc.userFiles, acc.chunked, acc.versions, acc.cloud, acc.skipped

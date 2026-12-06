@@ -234,7 +234,7 @@ func dirSize(path string) int64 {
 	if !fi.IsDir() {
 		return fi.Size()
 	}
-	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, werr error) error {
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, werr error) error { // 只用于日志 freed_bytes 估算，不参与清理判据
 		if werr != nil || d.IsDir() {
 			return nil
 		}
