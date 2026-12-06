@@ -23,11 +23,11 @@ import (
 //   - 卷不支持该能力：**501**（不得当作"无孤儿"✗）。
 func (s *Service) OrphansHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || s.d.VolSet() == nil {
+	if name == "" || s.volSet() == nil {
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "缺少卷名"})
 		return
 	}
-	fsys, ok := s.d.VolSet().VolumeView(name, registry.ViewUser)
+	fsys, ok := s.volSet().VolumeView(name, registry.ViewUser)
 	if !ok || fsys == nil {
 		httpjson.Send(w, http.StatusNotFound, map[string]any{"success": false, "message": "卷不存在或视图不可用"})
 		return

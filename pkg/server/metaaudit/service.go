@@ -59,3 +59,24 @@ func (s *Service) logger() *slog.Logger {
 	}
 	return slog.Default()
 }
+
+func (s *Service) issueCenter() *issues.Center {
+	if s.d.IssueCenter == nil {
+		return nil
+	}
+	return s.d.IssueCenter()
+}
+
+func (s *Service) volSet() *registry.Set {
+	if s.d.VolSet == nil {
+		return nil
+	}
+	return s.d.VolSet()
+}
+
+func (s *Service) scheduler() *scheduler.Scheduler {
+	if s.d.Scheduler == nil {
+		return nil
+	}
+	return s.d.Scheduler()
+}

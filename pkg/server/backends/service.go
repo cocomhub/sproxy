@@ -72,3 +72,24 @@ func (s *Service) audit(ctx context.Context, action, objectType, object, result,
 	}
 	s.d.Audit(ctx, action, objectType, object, result, detail)
 }
+
+func (s *Service) owner(r *http.Request) string {
+	if s.d.Owner == nil {
+		return ""
+	}
+	return s.d.Owner(r)
+}
+
+func (s *Service) normalizeOwner(v string) string {
+	if s.d.NormalizeOwner == nil {
+		return v
+	}
+	return s.d.NormalizeOwner(v)
+}
+
+func (s *Service) cacheInvalidatePresignTarget(name, owner, path string) {
+	if s.d.CacheInvalidatePresignTarget == nil {
+		return
+	}
+	s.d.CacheInvalidatePresignTarget(name, owner, path)
+}

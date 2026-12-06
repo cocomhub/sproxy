@@ -233,7 +233,7 @@ func (s *Service) resolveCandidateVolume(r *http.Request, v volume.Volume, owner
 	fsys := trusted.Guard(trusted.Wrap(raw, s.trustedWrap()))
 	// 键 = 用户可见路径经**唯一映射入口**（externalVolumeKey：ResolveUserLocation +
 	// FSPath，恒 `<owner>/user/<rel>`）——与上传/删除/列举/转存同口径。
-	ownerKey, kOK := s.d.ExternalVolumeKey(v, owner, stripped)
+	ownerKey, kOK := s.externalVolumeKey(v, owner, stripped)
 	if !kOK {
 		// 路径非法（域侧已校验应不可达）或无权（candidates 已 ACL 过滤）——fail-closed。
 		return nil, "", nil, false
@@ -292,8 +292,8 @@ func (s *Service) externalStateFor(v volume.Volume, forceForward bool, fsys sync
 	// 其余情形（默认校验开启的普通外部卷）强制 A 态服务端转发；被抑制的直链显式告警一次
 	// （禁静默降级：安全开关生效状态必须可观测）。
 	directAllowed := s.verifySkipped() || v.Type == clustercred.TypeEgress
-	if s.d.IsPrivateVolume(v) || forceForward || !directAllowed {
-		if !s.d.IsPrivateVolume(v) && !forceForward && !directAllowed {
+	if s.isPrivateVolume(v) || forceForward || !directAllowed {
+		if !s.isPrivateVolume(v) && !forceForward && !directAllowed {
 			s.warnDirectLinkSuppressed(v.Name)
 		}
 		// A/C 态：服务端转发（解密/整流）。filename 用用户原始名（无 user/ 前缀）。

@@ -74,7 +74,7 @@ func (s *Service) reportMissingChunkIssues(volume string, rep syncpkg.MetaAuditR
 	if s == nil || s.d.IssueCenter == nil {
 		return
 	}
-	c := s.d.IssueCenter()
+	c := s.issueCenter()
 	if c == nil {
 		return
 	}
