@@ -829,6 +829,20 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
   }
 
+  // 事项 `kind` / `status` 是**协议枚举**：唯一实现（含映射与 i18n）在 v2/issue-labels.js，
+  // 未加载时退化为原样显示（不吞值）。
+  function issueKindLabel(kind) {
+    var L = (typeof window !== 'undefined') ? window.v2issueLabels : null;
+    if (L && L.kind) { return L.kind(kind); }
+    return kind || '—';
+  }
+
+  function issueStatusLabel(status) {
+    var L = (typeof window !== 'undefined') ? window.v2issueLabels : null;
+    if (L && L.status) { return L.status(status); }
+    return status || '—';
+  }
+
   function issueStatusClass(st) {
     if (st === 'resolved') { return 'pill-ok'; }
     if (st === 'ignored') { return 'pill-mute'; }
@@ -856,7 +870,7 @@
       var kind = document.createElement('td');
       var kp = document.createElement('span');
       kp.className = 'pill pill-bad';
-      kp.textContent = it.kind || '—';
+      kp.textContent = issueKindLabel(it.kind);
       kind.appendChild(kp);
       tr.appendChild(kind);
 
@@ -911,7 +925,7 @@
       var st = document.createElement('td');
       var sp = document.createElement('span');
       sp.className = 'pill ' + issueStatusClass(it.status);
-      sp.textContent = it.status || '—';
+      sp.textContent = issueStatusLabel(it.status);
       st.appendChild(sp);
       tr.appendChild(st);
 
