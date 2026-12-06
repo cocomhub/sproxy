@@ -2997,7 +2997,9 @@ AI 端点默认关闭（`notify.ai_insight.enabled` / `notify.ai_quota.enabled` 
 
 - 认证：主 mux `auth`（SproxySig）/ 隧道内层 `tunnel`
 - query 参数：`limit`（默认 100；仅接受正整数，非法/非正回落默认）
-- 响应：`{"entries": [...]}`；条目字段**无 JSON tag**，键为 Go 字段名：
+- 响应：`{"entries": [...], "total": N, "truncated": bool}`；`entries` 恒为数组（空 ⇒ `[]`）。
+  `total` 是**快照总量**，`truncated=true` 表示本次被 `limit` 截断（更早的记录未返回）。
+  条目字段**无 JSON tag**，键为 Go 字段名：
   `TS`（RFC3339）、`Action`、`Object`、`Channel`、`Status`（`sent`/`debounced`/`failed`/`skipped`）、`Detail`
 
 ### POST /api/notify/test?channel=
