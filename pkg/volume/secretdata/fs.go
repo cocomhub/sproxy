@@ -410,20 +410,20 @@ func (s *SecretdataFS) DeleteIfVersion(ctx context.Context, rel string, expected
 // 无墓碑 → 无「先写后删失败漂台账本」路径，账本与索引原子切换，重试幂等不重复扣）。
 func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int64) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	e, ok := s.index[key]
 	if !ok {
+		s.mu.Unlock()
 		return nil // 幂等：不存在视为已删
 	}
 	if expected >= 0 && expected != e.baseVersion {
+		s.mu.Unlock()
 		return fmt.Errorf("secretdata: 删除版本冲突：条目版本 %d，调用方期望 %d: %w", e.baseVersion, expected, ErrVersionConflict)
 	}
-	// 即时物理删（删即释放）：meta + 全部分块 + parity 一次删完（best-effort；去重文件
-	// 释放去重池引用 + 删本容器 meta）。
-	s.removeVersionMeta(ctx, key, e)
+	// meta（重启锚点）与去重引用在锁内处理；分块/parity 的物理删除延后到锁外（见下）。
+	blobPaths := s.removeVersionMetaDeferred(ctx, key, e)
 	// 失效该文件全部 blocklet 缓存（防陈旧明文被后续读命中）。
 	s.invalidateBlockletCache(e)
-	// 一次性提交内存态：移出索引、扣 usage、推进版本、回收空目录（原子，无半态）。
+	// 一次性提交内存态：移出索引、扣 usage、推进版本（原子，无半态）。
 	delete(s.index, key)
 	s.volVersion++
 	// 删除改变了卷内容 ⇒ 索引快照必须失效（否则重启后该文件"复活"）。
@@ -433,6 +433,18 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 		s.usage = 0
 	}
 	s.pruneEmptyDirsLocked(ctx, parentDirOf(key))
+	s.mu.Unlock()
+
+	// **锁外**并行删除分块（best-effort）：物理删可能耗时数秒，锁内执行会阻塞整卷读写。
+	if len(blobPaths) > 0 {
+		cctx, cancel := boundedCleanupCtx(ctx)
+		deletePathsParallel(blobPaths, deleteBlobConcurrency, func(p string) { s.deleteBlobOrReport(cctx, p) })
+		cancel()
+		// 分块删除后再回收一次空目录（此前容器非空 ⇒ 第一次 prune 是 no-op）。
+		s.mu.Lock()
+		s.pruneEmptyDirsLocked(ctx, parentDirOf(key))
+		s.mu.Unlock()
+	}
 	return nil
 }
 
