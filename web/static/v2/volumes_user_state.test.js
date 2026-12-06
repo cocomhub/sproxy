@@ -25,9 +25,10 @@ test('normalizeUserVolumes 必须透传 state/reason', () => {
     state: 'disabled', reason: '同一源路径被多个封装卷声明' }] });
   assert.equal(out[0].state, 'disabled');
   assert.match(out[0].reason, /同一源路径/);
-  // 缺字段 ⇒ active（不把未知当失败）。
+  // 缺字段 ⇒ **unknown**：`active` 是「可用」结论，不能凭空给（未知是独立状态；
+  // 服务端恒下发该字段，缺字段只可能来自旧服务端/中间层 —— 猜成 active 就是替它撒谎）。
   const ok = fn({ volumes: [{ name: 'ok' }] });
-  assert.equal(ok[0].state, 'active');
+  assert.equal(ok[0].state, 'unknown');
 });
 
 test('卷分区渲染 disabled 卷（徽标 + 共享建议）', () => {
