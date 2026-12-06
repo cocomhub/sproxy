@@ -29,35 +29,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 			output 指定本地保存路径，省略时使用文件名。`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 卷 URI 寻址（`<卷名>:/<路径>` ⇒ --volume + 纯路径；用户要求 2026-10-13）。
-			if err := applyVolumeContext(cmd, st, args); err != nil {
-				return err
-			}
-			svc, err := factory.NewClient(cmd)
-			if err != nil {
-				// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
-				return fmt.Errorf(errFmtInitClient, err)
-			}
-
-			filename, err := st.ResolveRemotePathOrErr(args[0])
-			if err != nil {
-				return err
-			}
-
-			outputPath := resolveOutputDest(cmd, args)
-
-			if resolveChunkedMode(cmd, svc, filename) {
-				if err := runChunkedDownload(cmd, ios, svc, filename, outputPath); err != nil {
-					return err
-				}
-			} else {
-				if err := runPlainDownload(cmd, ios, svc, filename, outputPath); err != nil {
-					return err
-				}
-			}
-
-			fmt.Fprintf(ios.Out, "文件已下载到: %s\n", outputPath)
-			return nil
+			return runDownload(cmd, ios, factory, st, args)
 		},
 	}
 	cmd.Flags().Bool("chunked", false, "启用分块下载模式")
@@ -65,6 +37,8 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().String("e2ee-key", "", "客户端 E2EE 密钥（64 hex 字符 = 32B）")
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
 	cmd.Flags().Int("concurrency", 0, "下载并发数 (默认 4)")
+	cmd.Flags().Int64("offset", 0, "区间下载起点（字节；需配合 --length，优先于 --chunked）")
+	cmd.Flags().Int64("length", 0, "区间下载长度（字节；>0 启用区间模式，输出到文件或 stdout）")
 	return cmd
 }
 
@@ -218,4 +192,90 @@ func renameReplaceWith(rename func(string, string) error, tmp, dst string) error
 		}
 	}
 	return lastErr
+}
+
+// resolveRangeFlags 解析区间下载参数：length>0 启用区间模式（offset 默认 0）；
+// 只给 offset 不给 length 视为用法错误；负值拒绝。
+func resolveRangeFlags(cmd *cobra.Command) (offset, length int64, enabled bool, err error) {
+	offset, _ = cmd.Flags().GetInt64("offset")
+	length, _ = cmd.Flags().GetInt64("length")
+	if offset < 0 || length < 0 {
+		return 0, 0, false, fmt.Errorf("--offset/--length 不能为负（offset=%d length=%d）", offset, length)
+	}
+	if length == 0 {
+		if offset != 0 {
+			return 0, 0, false, fmt.Errorf("指定 --offset 时必须同时给 --length")
+		}
+		return 0, 0, false, nil
+	}
+	return offset, length, true, nil
+}
+
+// runRangeDownload 执行区间下载：无输出路径时写 stdout（纯字节，不打印附加信息），
+// 有路径时原子写（.tmp → rename），失败清理临时文件。
+func runRangeDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename string, offset, length int64, outputPath string) error {
+	ctx := cmd.Context()
+	if outputPath == "" {
+		return svc.DownloadRange(ctx, filename, offset, length, ios.Out)
+	}
+	tmp := outputPath + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	if derr := svc.DownloadRange(ctx, filename, offset, length, out); derr != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return derr
+	}
+	if cerr := out.Close(); cerr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("关闭文件失败: %w", cerr)
+	}
+	if rerr := os.Rename(tmp, outputPath); rerr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("重命名文件失败: %w", rerr)
+	}
+	fmt.Fprintf(ios.Out, "已下载区间 [%d, %d) 到: %s\n", offset, offset+length, outputPath)
+	return nil
+}
+
+// runDownload 是 download 命令的执行体（与 cobra 解耦以控制认知复杂度）。
+func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Factory, st *state.State, args []string) error {
+	// 卷 URI 寻址（`<卷名>:/<路径>` ⇒ --volume + 纯路径；用户要求 2026-10-13）。
+	if err := applyVolumeContext(cmd, st, args); err != nil {
+		return err
+	}
+	svc, err := factory.NewClient(cmd)
+	if err != nil {
+		// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
+		return fmt.Errorf(errFmtInitClient, err)
+	}
+
+	filename, err := st.ResolveRemotePathOrErr(args[0])
+	if err != nil {
+		return err
+	}
+	outputPath := resolveOutputDest(cmd, args)
+
+	offset, length, rangeMode, rerr := resolveRangeFlags(cmd)
+	if rerr != nil {
+		return rerr
+	}
+	if rangeMode {
+		return runRangeDownload(cmd, ios, svc, filename, offset, length, outputPath)
+	}
+
+	if resolveChunkedMode(cmd, svc, filename) {
+		if err := runChunkedDownload(cmd, ios, svc, filename, outputPath); err != nil {
+			return err
+		}
+	} else {
+		if err := runPlainDownload(cmd, ios, svc, filename, outputPath); err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(ios.Out, "文件已下载到: %s\n", outputPath)
+	return nil
 }
