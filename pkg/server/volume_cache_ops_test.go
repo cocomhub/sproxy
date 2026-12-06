@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/state"
@@ -556,9 +558,9 @@ func TestWiring_VerifyStartsForDecoratedVolumes(t *testing.T) {
 // 解析视图，绝不能用别的卷的远端事实判它。
 func TestWiring_VerifyMultiVolumeRoutesByVolume(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	for _, name := range []string{"uv-a", "uv-b"} {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
@@ -641,8 +643,8 @@ func TestWiring_VerifyUsesDecoratedSet(t *testing.T) {
 // 经 tryStartVerifyVolume 启动核对（重启恢复/运行期新建路径）。
 func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
-	if err := store.Create("alice", UserVolume{
+	store := uservolume.New(t.TempDir())
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "uv-verify", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -667,9 +669,9 @@ func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
 // 装饰（布局 v1 物理路径含卷名段，同池多卷受支持，无「跳过」守卫）。
 func TestWiring_SecondVolumeSamePoolDecorated(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	for _, name := range []string{"uv-a", "uv-b"} {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
@@ -696,13 +698,13 @@ func TestWiring_SecondVolumeSamePoolDecorated(t *testing.T) {
 func TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins(t *testing.T) {
 	t.Parallel()
 	const pool2 = "pool2"
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	extras := map[string]map[string]any{
 		"uv-a": {"cache": map[string]any{"enabled": true, "pool": cacheWiringTestPool, "persist_private": true}},
 		"uv-b": {"cache": map[string]any{"enabled": true, "pool": pool2, "persist_private": true}},
 	}
 	for _, name := range []string{"uv-a", "uv-b"} {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: extras[name],
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
@@ -750,9 +752,9 @@ func TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins(t *testing.T) {
 // 0 卷停、1 卷按当前 FS 视图（重新）绑定启动、>1 停。
 func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	for _, name := range []string{"uv-a", "uv-b"} {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
@@ -824,7 +826,7 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
-	h.SetUserVolumeStore(NewUserVolumeStore(cfg.StorageRoot))
+	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
 		_ = w.Close()
@@ -874,10 +876,10 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 // 支持多卷共池，不再有「独占名额」守卫）；核对登记最终绑定完整卷集合。
 func TestWiring_MultiVolumeAllDecoratedUnderConcurrency(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	names := []string{"uv-1", "uv-2", "uv-3", "uv-4"}
 	for _, name := range names {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
@@ -983,7 +985,7 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
 	h.SetUserVolumeStore(store)
@@ -1015,12 +1017,12 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 	}
 
 	// 注入「非重名」存储失败（MkdirAll/Marshal 失败的等价替身）。
-	store.createFailHook = func(_, name string) error {
+	store.SetCreateFailHook(func(_, name string) error {
 		if name == "uv-bad" {
 			return errors.New("注入的存储写入失败")
 		}
 		return nil
-	}
+	})
 	if rec := post("uv-bad"); rec.Code != http.StatusConflict {
 		t.Fatalf("注错建卷 = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -1050,7 +1052,7 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
-	h.SetUserVolumeStore(NewUserVolumeStore(cfg.StorageRoot))
+	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
 		_ = w.Close()
@@ -1156,7 +1158,7 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
 	h.SetUserVolumeStore(store)
@@ -1176,12 +1178,12 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	}
 
 	// A 的同名建卷进入装饰后才失败（存储注入失败）。
-	store.createFailHook = func(_, name string) error {
+	store.SetCreateFailHook(func(_, name string) error {
 		if name == "shared" {
 			return errors.New("注入的存储写入失败")
 		}
 		return nil
-	}
+	})
 	mux := userVolWrap(h, "alice")
 	body := `{"name":"shared","type":"` + userVolumeTestType + `","extra":{"cache":{"pool":"` +
 		cacheWiringTestPool + `","persist_private":true}}}`

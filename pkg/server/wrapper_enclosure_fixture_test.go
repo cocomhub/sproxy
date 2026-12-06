@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
@@ -201,7 +203,7 @@ func (e errString) Error() string { return string(e) }
 
 // newNestedWrapperAPIHandlers 装配封装卷测试 Handlers（main 本地卷 + 用户卷 store +
 // 可作嵌套底层的用户卷类型 + 封装处理层）。
-func newNestedWrapperAPIHandlers(t *testing.T) (*Handlers, *UserVolumeStore) {
+func newNestedWrapperAPIHandlers(t *testing.T) (*Handlers, *uservolume.Store) {
 	t.Helper()
 	registerUserVolWrapBackend()
 	registerNestedRootBackend()
@@ -213,7 +215,7 @@ func newNestedWrapperAPIHandlers(t *testing.T) (*Handlers, *UserVolumeStore) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	return h, store
 }

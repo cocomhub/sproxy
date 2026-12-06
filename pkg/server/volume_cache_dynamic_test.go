@@ -14,6 +14,8 @@ package server
 import (
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
@@ -74,9 +76,9 @@ func TestWiring_CipherPrefixRegisteredAfterDecorateTakesEffect(t *testing.T) {
 func TestWiring_CipherPrefixOwnerScopeEnforced(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, nil)
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	// bob 拥有的目标卷（同 owner 存在 ⇒ 只有前缀 owner 段判定会拒绝）。
-	if err := store.Create("bob", UserVolume{Name: "bobbucket", Owner: "bob", Type: "webdav", Extra: cacheWiringExtra(true)}); err != nil {
+	if err := store.Create("bob", uservolume.Volume{Name: "bobbucket", Owner: "bob", Type: "webdav", Extra: cacheWiringExtra(true)}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	w.bindUserVolumeStore(store)

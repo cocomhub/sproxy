@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/testutil"
@@ -349,7 +351,7 @@ func TestUserVolumeE2E_FullChain(t *testing.T) {
 }
 
 // newUserVolE2EEnv 建立用户卷 e2e 测试环境（register backend + cfg + volset handlers + store）。
-func newUserVolE2EEnv(t *testing.T) (h *Handlers, store *UserVolumeStore, volSet *registry.Set, cfg *Config) {
+func newUserVolE2EEnv(t *testing.T) (h *Handlers, store *uservolume.Store, volSet *registry.Set, cfg *Config) {
 	t.Helper()
 	registerUserVolE2EBackend()
 
@@ -360,14 +362,14 @@ func newUserVolE2EEnv(t *testing.T) (h *Handlers, store *UserVolumeStore, volSet
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h = buildVolSetHandlers(t, cfg)
-	store = NewUserVolumeStore(cfg.StorageRoot)
+	store = uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	return h, store, h.Volumes(), cfg
 }
 
 // newUserVolE2EOwnerClosure 构造 mgr.SetUserVolumeOwner 的归属性判定闭包：
 // 用户卷归属 / 系统盘 / 拒绝（404 防枚举语义）。
-func newUserVolE2EOwnerClosure(store *UserVolumeStore, volSet *registry.Set) func(owner, volumeName string) bool {
+func newUserVolE2EOwnerClosure(store *uservolume.Store, volSet *registry.Set) func(owner, volumeName string) bool {
 	return func(owner, volumeName string) bool {
 		// 1. 用户卷：store 有且 Owner == owner → 归属。
 		if userVolE2EStoreOwns(store, owner, volumeName) {
@@ -385,13 +387,13 @@ func newUserVolE2EOwnerClosure(store *UserVolumeStore, volSet *registry.Set) fun
 }
 
 // userVolE2EStoreOwns 报告该卷是否为 owner 名下的用户卷（store 有且 Owner 匹配）。
-func userVolE2EStoreOwns(store *UserVolumeStore, owner, volumeName string) bool {
+func userVolE2EStoreOwns(store *uservolume.Store, owner, volumeName string) bool {
 	v, gErr := store.Get(owner, volumeName)
 	return gErr == nil && v != nil && v.Owner == owner
 }
 
 // userVolE2EIsUserVol 报告 volumeName 是否属于任意用户卷（全局 ScanRestore）。
-func userVolE2EIsUserVol(store *UserVolumeStore, volumeName string) bool {
+func userVolE2EIsUserVol(store *uservolume.Store, volumeName string) bool {
 	if allUVs, sErr := store.ScanRestore(); sErr == nil {
 		for _, uv := range allUVs {
 			if uv.Name == volumeName {

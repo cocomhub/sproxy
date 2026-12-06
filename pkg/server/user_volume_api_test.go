@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -60,7 +62,7 @@ func registerUserVolTestBackend() {
 var registerUserVolTestBackendOnce sync.Once
 
 // newUserVolumeAPIHandlers 装配用户卷 API 测试 Handlers（volSet + store + syncMgr 可注入）。
-func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *UserVolumeStore) {
+func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *uservolume.Store) {
 	t.Helper()
 	registerUserVolTestBackend()
 	registerUserVolWrapBackend()
@@ -71,7 +73,7 @@ func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *UserVolu
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	if withSync {
 		mgr := newUserVolTestManager(t, cfg.StorageRoot)
@@ -276,7 +278,7 @@ func TestUserVolumeAPI_List_OwnerFilter(t *testing.T) {
 		t.Fatalf("GET = %d, want 200", rec.Code)
 	}
 	var resp struct {
-		Volumes []UserVolume `json:"volumes"`
+		Volumes []uservolume.Volume `json:"volumes"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -469,7 +471,7 @@ func TestCreateUserVolume_Wrapper_OwnerIsolation(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	muxAlice := userVolWrap(h, "alice")
 	muxBob := userVolWrap(h, "bob")
@@ -687,14 +689,14 @@ func TestUserVolumeAPI_Create_EnclosureTypeRejected(t *testing.T) {
 // TestListUserVolumes_EmptyIsEmptyArrayNotNull 钉住空用户卷列表的 JSON 形状。
 //
 // 背景（2026-12-03 独立端口部署实测）：全新实例上 `GET /api/volumes/user` 返回
-// `{"volumes":null}`。根因：`UserVolumeStore.ListByOwner` 在**目录不存在**时返回 `nil, nil`
+// `{"volumes":null}`。根因：`uservolume.Store.ListByOwner` 在**目录不存在**时返回 `nil, nil`
 // （部署首启正是这个状态），而 handler 直接序列化。
 //
 // 为什么进程内端到端用例抓不到：`TestCollectionEndpoints_EmptyIsArrayNotNull` 的夹具里
-// 该目录已被创建 ⇒ `make([]UserVolume, 0, n)` 非 nil，恒绿。这里直接构造**空目录** store。
+// 该目录已被创建 ⇒ `make([]uservolume.Volume, 0, n)` 非 nil，恒绿。这里直接构造**空目录** store。
 func TestListUserVolumes_EmptyIsEmptyArrayNotNull(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{userVolumes: NewUserVolumeStore(t.TempDir())}
+	h := &Handlers{userVolumes: uservolume.New(t.TempDir())}
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)
 	h.listUserVolumesHandler(rr, req)
@@ -718,10 +720,10 @@ func TestListUserVolumes_EmptyIsEmptyArrayNotNull(t *testing.T) {
 func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := NewUserVolumeStore(root)
+	store := uservolume.New(root)
 	owner := "ak-test-owner"
 	for _, name := range []string{"broken", "healthy"} {
-		if err := store.Create(owner, UserVolume{Name: name, Type: "secretdata", Owner: owner}); err != nil {
+		if err := store.Create(owner, uservolume.Volume{Name: name, Type: "secretdata", Owner: owner}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}

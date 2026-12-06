@@ -9,18 +9,20 @@ package server
 // 同一封装卷重启前后键分道，旧数据在新索引下不可见。
 //
 // 历史：该不变量原由 `config_writer_acl_test.go` 经 config YAML 写回路径锁定（C4 CRITICAL）。
-// 阶段 2 迁移移除 config 写回后，持久化唯一事实源是 `UserVolumeStore` 台账——本用例改走
-// 真实重启数据路径（ScanRestore，与 cmd/sproxy restoreUserVolumes + volumeFromUserVolume 同源）。
+// 阶段 2 迁移移除 config 写回后，持久化唯一事实源是 `uservolume.Store` 台账——本用例改走
+// 真实重启数据路径（ScanRestore，与 cmd/sproxy restoreUserVolumes + uservolume.VolumeFrom 同源）。
 
 import (
 	"net/http"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // volumeFromStored 按装配层重启路径（cmd/sproxy.volumeFromUserVolume）等价重建纯域卷。
-func volumeFromStored(uv UserVolume) volume.Volume {
+func volumeFromStored(uv uservolume.Volume) volume.Volume {
 	return volume.Volume{
 		Name:     uv.Name,
 		Type:     uv.Type,
@@ -73,7 +75,7 @@ func TestCreateUserVolume_StoreRestore_KeyspaceStable(t *testing.T) {
 	if serr != nil {
 		t.Fatalf("ScanRestore: %v", serr)
 	}
-	var stored *UserVolume
+	var stored *uservolume.Volume
 	for i := range vols {
 		if vols[i].Name == "userdisk1" {
 			stored = &vols[i]

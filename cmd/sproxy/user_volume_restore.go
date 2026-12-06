@@ -18,7 +18,8 @@ import (
 	"log/slog"
 	"path/filepath"
 
-	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/capacity"
@@ -29,7 +30,7 @@ import (
 // volumeFromUserVolume 把 UserVolume（store 持久化模型）转换为 volume.Volume（registry 消费）。
 // Owner 不落入 volume.Volume（Set 无 owner 字段）；owner 归属校验由装配层 SetUserVolumeOwner
 // 闭包查 store（Get(owner,name)）完成。
-func volumeFromUserVolume(uv server.UserVolume) volume.Volume {
+func volumeFromUserVolume(uv uservolume.Volume) volume.Volume {
 	return volume.Volume{
 		Name:     uv.Name,
 		Type:     uv.Type,
@@ -54,7 +55,7 @@ type restoreObserver struct {
 	ok     func(name string)
 }
 
-func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, obs ...restoreObserver) error {
+func restoreUserVolumes(set *registry.Set, store *uservolume.Store, log *slog.Logger, obs ...restoreObserver) error {
 	if set == nil || store == nil {
 		return nil // 防御：未装配卷集合/用户卷 store 时不恢复
 	}
@@ -69,7 +70,7 @@ func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *s
 	onFailed, onOK := bindRestoreObserver(obs)
 	pending := uvs
 	for {
-		var next []server.UserVolume
+		var next []uservolume.Volume
 		progress := restoreReadyRound(set, store, log, pending, &next, onFailed, onOK)
 		if len(next) == 0 {
 			return nil
@@ -88,7 +89,7 @@ func restoreUserVolumes(set *registry.Set, store *server.UserVolumeStore, log *s
 
 // restoreReadyRound 处理一轮依赖恢复：把「源卷已就绪」的卷恢复进 set，源卷未就绪（嵌套依赖）
 // 的卷放入 next 待下轮。返回本轮是否有进展（任一卷被处理）。
-func restoreReadyRound(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, pending []server.UserVolume, next *[]server.UserVolume, markFailed func(name, reason string), markOK func(name string)) bool {
+func restoreReadyRound(set *registry.Set, store *uservolume.Store, log *slog.Logger, pending []uservolume.Volume, next *[]uservolume.Volume, markFailed func(name, reason string), markOK func(name string)) bool {
 	progress := false
 	for _, uv := range pending {
 		base, _, nested := splitNestedUVTarget(uv)
@@ -107,7 +108,7 @@ func restoreReadyRound(set *registry.Set, store *server.UserVolumeStore, log *sl
 // 判据与 `volume.Authorize` 同源：非 `ModeAllow`（零值/ModeDeny）即「默认开放 + 黑名单」语义
 // ⇒ 对任意 owner 放行；即 ModeAllow 但白名单为空也同样无有效授权（属配置异常）。
 // 单条聚合日志（数量 + 前若干个卷名），避免多卷部署启动刷屏。
-func warnOpenACLUserVolumes(uvs []server.UserVolume, log *slog.Logger) {
+func warnOpenACLUserVolumes(uvs []uservolume.Volume, log *slog.Logger) {
 	if log == nil || len(uvs) == 0 {
 		return
 	}
@@ -142,7 +143,7 @@ func setVolumeReady(set *registry.Set, base string) bool {
 // 翻译与建卷路径共用 `serverenclosure.TranslateNestedVolume`（单一实现）；持久化仍是原形态
 // （store 字节零变化：同一份 store 在迁移前后都能恢复）。返回是否恢复成功（false = 单卷跳过，
 // 不阻塞其余卷）。
-func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log *slog.Logger, uv server.UserVolume, markFailed func(name, reason string), markOK func(name string)) bool {
+func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.Logger, uv uservolume.Volume, markFailed func(name, reason string), markOK func(name string)) bool {
 	// 存量记录显式拒绝（决策④，2026-10-15）：`type: enclosure` 自 f97e9346a 起不是可写卷类型，
 	// 且**历史实现也从不持久化该 type**（翻译层只在内存改写 Type，store 恒存用户面原形态
 	// `wrapper 类型 + extra.target`；建卷 API 对该 type 在落盘前即失败）。故正常 store 不会出现
@@ -215,7 +216,7 @@ func restoreOneUserVolume(set *registry.Set, store *server.UserVolumeStore, log 
 
 // splitNestedUVTarget 从 UserVolume.Extra 解析嵌套封装 target（`<卷>/<子目录>`）的**源卷段**
 // （依赖排序只需源卷名）。非嵌套 / 无 target → ok=false。
-func splitNestedUVTarget(uv server.UserVolume) (base, subdir string, ok bool) {
+func splitNestedUVTarget(uv uservolume.Volume) (base, subdir string, ok bool) {
 	target, _ := uv.Extra["target"].(string)
 	return serverenclosure.ParseNestedTarget(target)
 }

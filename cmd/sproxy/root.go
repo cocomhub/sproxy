@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 	clusvol "github.com/cocomhub/sproxy/pkg/volume/ext/cluster"
 
@@ -1835,7 +1837,7 @@ func (rt *runServerRuntime) setupSyncVolumeBackends(exec *syncexec.Executor, h *
 }
 
 // setupSyncUserStore 装配用户卷 store 并恢复重启前的用户卷（单卷失败跳过 + 告警）。
-func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) *server.UserVolumeStore {
+func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.Logger) *uservolume.Store {
 	cfg := rt.cfg
 	var uvMasterKey []byte
 	if cfg.CredentialStore.Encrypt {
@@ -1845,7 +1847,7 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 			logger.Warn("credential_store.encrypt=true 但解析 master key 失败，用户卷 Extra 保持明文（建议修复配置后重启）", "error", mkErr)
 		}
 	}
-	uvStore := server.NewUserVolumeStore(cfg.StorageRoot, uvMasterKey)
+	uvStore := uservolume.New(cfg.StorageRoot, uvMasterKey)
 	// store 必须在**恢复之前**注入 Handlers：缓存装饰器在 WrapStorageVolume 内部按卷名
 	// 解析用户卷 extra.cache，其卷事实来源就是本 store 的按名索引（见
 	// pkg/server/volume_cache_wiring.go 的 volumeInfo）。
@@ -1858,7 +1860,7 @@ func (rt *runServerRuntime) setupSyncUserStore(h *server.Handlers, logger *slog.
 }
 
 // buildSyncManager 构造 SyncManager 并装配配额/告警/用户卷归属校验（析构闭包收进 rt.cleanups）。
-func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *server.UserVolumeStore, logger *slog.Logger) error {
+func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncmgr.RemoteConfig, exec *syncexec.Executor, uvStore *uservolume.Store, logger *slog.Logger) error {
 	cfg := rt.cfg
 	syncMgr := syncmgr.NewManager(syncmgr.ManagerOptions{TenantRoot: h.SyncTenantResolver(), ListTenants: h.SyncTenantList(), Quota: nil, QuotaCat: int(capacity.CategoryUserFiles), Remotes: remotes, Executor: exec, Logger: logger.With("component", "sync"), Config: &syncmgr.Config{
 		MaxConcurrent:  cfg.Sync.MaxConcurrent,
@@ -1883,7 +1885,7 @@ func (rt *runServerRuntime) buildSyncManager(h *server.Handlers, remotes []syncm
 }
 
 // syncUserVolumeOwnerFunc 构造 SyncManager 的用户卷 owner 归属校验闭包。
-func syncUserVolumeOwnerFunc(volSet *registry.Set, uvStore *server.UserVolumeStore) func(owner, volumeName string) bool {
+func syncUserVolumeOwnerFunc(volSet *registry.Set, uvStore *uservolume.Store) func(owner, volumeName string) bool {
 	return func(owner, volumeName string) bool {
 		// 1. 用户卷：store 有且 Owner == owner → 归属。
 		v, gErr := uvStore.Get(owner, volumeName)

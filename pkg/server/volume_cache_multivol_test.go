@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -48,9 +50,9 @@ func newMultivolFixture(t *testing.T) *cacheWiring {
 		t.Fatalf("buildCachePools: %v", err)
 	}
 	t.Cleanup(func() { _ = w.Close() })
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	for _, name := range []string{"uv-a", "uv-b"} {
-		if err := store.Create("alice", UserVolume{
+		if err := store.Create("alice", uservolume.Volume{
 			Name: name, Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 		}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)

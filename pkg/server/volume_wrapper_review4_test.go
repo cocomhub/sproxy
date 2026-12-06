@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 )
 
 // newWrapperReview4API 装配第四轮评审封装卷测试服务（main 本地卷 + 真实 FS 封装后端 + 用户卷
@@ -38,7 +40,7 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {

@@ -14,8 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
-	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -83,11 +84,11 @@ func TestRestoreUserVolumes_PartialFail(t *testing.T) {
 	registerBadUVBackend()
 
 	root := t.TempDir()
-	store := server.NewUserVolumeStore(root)
-	if err := store.Create("alice", server.UserVolume{Name: "good-disk", Type: uvRestoreTestType}); err != nil {
+	store := uservolume.New(root)
+	if err := store.Create("alice", uservolume.Volume{Name: "good-disk", Type: uvRestoreTestType}); err != nil {
 		t.Fatalf("store.Create(good): %v", err)
 	}
-	if err := store.Create("alice", server.UserVolume{Name: "bad-disk", Type: badUVType}); err != nil {
+	if err := store.Create("alice", uservolume.Volume{Name: "bad-disk", Type: badUVType}); err != nil {
 		t.Fatalf("store.Create(bad): %v", err)
 	}
 
@@ -114,11 +115,11 @@ func TestRestoreUserVolumes(t *testing.T) {
 	registerUVRestoreBackend()
 
 	root := t.TempDir()
-	store := server.NewUserVolumeStore(root)
-	if err := store.Create("alice", server.UserVolume{Name: "disk-1", Type: uvRestoreTestType, Capacity: 100}); err != nil {
+	store := uservolume.New(root)
+	if err := store.Create("alice", uservolume.Volume{Name: "disk-1", Type: uvRestoreTestType, Capacity: 100}); err != nil {
 		t.Fatalf("store.Create: %v", err)
 	}
-	if err := store.Create("bob", server.UserVolume{Name: "disk-2", Type: uvRestoreTestType, Capacity: 200}); err != nil {
+	if err := store.Create("bob", uservolume.Volume{Name: "disk-2", Type: uvRestoreTestType, Capacity: 200}); err != nil {
 		t.Fatalf("store.Create: %v", err)
 	}
 
@@ -164,15 +165,15 @@ func TestRestoreUserVolumes_NestedInheritsSourcePool(t *testing.T) {
 	}
 	// os.Root 持目录 fd 且无 finalizer：不关会让 t.TempDir() 的 RemoveAll 在 Windows 上失败。
 	t.Cleanup(func() { _ = rt.Close() })
-	store := server.NewUserVolumeStore(t.TempDir())
-	if err := store.Create("alice", server.UserVolume{
+	store := uservolume.New(t.TempDir())
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "wrap", Type: uvRestoreTestType, Capacity: 50,
 		Extra: map[string]any{"target": "base/xyz"},
 	}); err != nil {
 		t.Fatalf("store.Create(wrap): %v", err)
 	}
 	// 非嵌套用户卷（不受影响：按普通外部卷 + CapacityFS 计数器恢复）。
-	if err := store.Create("alice", server.UserVolume{Name: "plain", Type: uvRestoreTestType, Capacity: 30}); err != nil {
+	if err := store.Create("alice", uservolume.Volume{Name: "plain", Type: uvRestoreTestType, Capacity: 30}); err != nil {
 		t.Fatalf("store.Create(plain): %v", err)
 	}
 
@@ -237,15 +238,15 @@ func TestRestoreUserVolumes_ChainedPoolOrder(t *testing.T) {
 	}
 	// os.Root 持目录 fd 且无 finalizer：不关会让 t.TempDir() 的 RemoveAll 在 Windows 上失败。
 	t.Cleanup(func() { _ = rt.Close() })
-	store := server.NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	// 名称序：aaa < zzz（ScanRestore 升序返回 aaa 先），zzz 是 aaa 的底层。
-	if err := store.Create("alice", server.UserVolume{
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "aaa", Type: uvRestoreTestType, Capacity: 20,
 		Extra: map[string]any{"target": "zzz/xyz"},
 	}); err != nil {
 		t.Fatalf("store.Create(aaa): %v", err)
 	}
-	if err := store.Create("alice", server.UserVolume{
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "zzz", Type: uvRestoreTestType, Capacity: 30,
 		Extra: map[string]any{"target": "base/x1"},
 	}); err != nil {
@@ -299,23 +300,23 @@ func TestRestoreUserVolumes_ChainedPoolOrder(t *testing.T) {
 // 可枚举/写）⇒ 必须启动时汇总告警（此前完全静默）。判据与 volume.Authorize 同源。
 func TestWarnOpenACLUserVolumes(t *testing.T) {
 	t.Parallel()
-	ownerOnly := server.UserVolume{Name: "v1", Owner: "alice",
+	ownerOnly := uservolume.Volume{Name: "v1", Owner: "alice",
 		ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}}
-	legacyZero := server.UserVolume{Name: "v2", Owner: "bob"}                                           // 旧文件：零值 ACL
-	legacyDeny := server.UserVolume{Name: "v3", Owner: "carol", ACL: volume.ACL{Mode: volume.ModeDeny}} // 默认开放
-	allowEmpty := server.UserVolume{Name: "v4", Owner: "dave", ACL: volume.ACL{Mode: volume.ModeAllow}} // 白名单空
+	legacyZero := uservolume.Volume{Name: "v2", Owner: "bob"}                                           // 旧文件：零值 ACL
+	legacyDeny := uservolume.Volume{Name: "v3", Owner: "carol", ACL: volume.ACL{Mode: volume.ModeDeny}} // 默认开放
+	allowEmpty := uservolume.Volume{Name: "v4", Owner: "dave", ACL: volume.ACL{Mode: volume.ModeAllow}} // 白名单空
 
 	// 全 owner-only ⇒ 不告警。
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
-	warnOpenACLUserVolumes([]server.UserVolume{ownerOnly}, log)
+	warnOpenACLUserVolumes([]uservolume.Volume{ownerOnly}, log)
 	if buf.Len() != 0 {
 		t.Fatalf("owner-only 卷不应告警，got: %s", buf.String())
 	}
 
 	// 含未收紧卷 ⇒ 单条聚合告警，含数量与卷名样本。
 	buf.Reset()
-	warnOpenACLUserVolumes([]server.UserVolume{ownerOnly, legacyZero, legacyDeny, allowEmpty}, log)
+	warnOpenACLUserVolumes([]uservolume.Volume{ownerOnly, legacyZero, legacyDeny, allowEmpty}, log)
 	got := buf.String()
 	if !strings.Contains(got, "ACL 未收紧") {
 		t.Fatalf("应告警 ACL 未收紧，got: %s", got)
@@ -331,7 +332,7 @@ func TestWarnOpenACLUserVolumes(t *testing.T) {
 
 	// 空列表 / nil logger：安全 no-op。
 	warnOpenACLUserVolumes(nil, log)
-	warnOpenACLUserVolumes([]server.UserVolume{legacyZero}, nil)
+	warnOpenACLUserVolumes([]uservolume.Volume{legacyZero}, nil)
 }
 
 // TestRestoreUserVolumes_SkipsConfigDefinedVolume 配置已定义的同名卷 ⇒ 跳过持久化记录的恢复。
@@ -359,8 +360,8 @@ func TestRestoreUserVolumes_SkipsConfigDefinedVolume(t *testing.T) {
 	if set.External("cfgvol") != nil {
 		t.Fatal("夹具失效：配置卷不应出现在 external 映射（否则测不出判据用错表）")
 	}
-	store := server.NewUserVolumeStore(t.TempDir())
-	if err := store.Create("alice", server.UserVolume{Name: "cfgvol", Type: uvRestoreTestType}); err != nil {
+	store := uservolume.New(t.TempDir())
+	if err := store.Create("alice", uservolume.Volume{Name: "cfgvol", Type: uvRestoreTestType}); err != nil {
 		t.Fatalf("store.Create: %v", err)
 	}
 
@@ -388,11 +389,11 @@ func TestRestoreUserVolumes_SkipsConfigDefinedVolume(t *testing.T) {
 func TestRestoreUserVolumes_ReportsFailureToObserver(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := server.NewUserVolumeStore(root)
+	store := uservolume.New(root)
 	const owner = "ak-test-owner"
 	// 未注册的 type ⇒ 装配必失败（生产等价于「封装卷装配失败」）。
 	for _, name := range []string{"broken-a", "broken-b"} {
-		if err := store.Create(owner, server.UserVolume{Name: name, Type: "no-such-backend", Owner: owner}); err != nil {
+		if err := store.Create(owner, uservolume.Volume{Name: name, Type: "no-such-backend", Owner: owner}); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}

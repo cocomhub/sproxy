@@ -10,7 +10,7 @@ package server
 //
 // 用户卷语义（用户 2026-09-17 定案）：
 //   - 仅外部类型（baidupcs 等 backend 插件注册的）——本地卷归系统卷（config volumes[]）；
-//   - 独立卷容量（UserVolume.Capacity，不计 owner 配额）；
+//   - 独立卷容量（uservolume.Volume.Capacity，不计 owner 配额）；
 //   - 运行中引用删除 → 409（syncmgr 活跃任务引用检查）；
 //   - owner 校验：所有操作以请求主体（ownerFromRequest）为准，跨 owner 404 防枚举。
 
@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -60,7 +62,7 @@ type userVolumesListResponse struct {
 // `state` ∈ {`active`, `disabled`}：`disabled` 表示记录存在但本次启动装配失败（原因见 `reason`）——
 // 只列记录会让运维以为卷可用（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
 type userVolumeView struct {
-	UserVolume
+	uservolume.Volume
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -298,7 +300,7 @@ func (h *Handlers) createNestedUserVolume(
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, enclosureErrStatus(err))
 		return
 	}
-	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	uv := uservolume.Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
 	if err := h.userVolumes.Create(owner, uv); err != nil {
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
@@ -357,13 +359,13 @@ func (h *Handlers) createPlainUserVolume(
 	}
 	// store 落盘（重名拒绝）——**store 是运行时用户卷的唯一事实源**（重启由 ScanRestore
 	// 恢复；历史 config YAML 写回机制已随阶段 2 迁移移除）。
-	// Owner 一并设置（C4 CRITICAL 复测补直）：owner 以参数为准，使本链产出的 UserVolume
+	// Owner 一并设置（C4 CRITICAL 复测补直）：owner 以参数为准，使本链产出的 uservolume.Volume
 	// 同时携带正确 Owner 与 ACL（ACL 是键空间稳定性的载体：owner-only ⇒ 重启后 Shared()
 	// 与键空间不变，见 user_volume_store 的 ACL 持久化用例），Owner 字段供任何以
-	// UserVolume.Owner 为键的消费方读取。
+	// uservolume.Volume.Owner 为键的消费方读取。
 	// 生效上限（可能来自继承）落元数据（master F6）——否则重启 restore 会用请求里的 0 把
 	// 继承的上限抹掉。
-	uv := UserVolume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
+	uv := uservolume.Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if cerr := h.userVolumes.Create(owner, uv); cerr != nil {
 		// 回滚要**分因 + 按全局 name 键空间**（审查第 4/5 轮）：只有 `!existed`（本次尝试
 		// 才登记的事实）才撤销；既有同名卷（任何 owner，含并发重名）的事实/liveCFS/核对
@@ -490,7 +492,7 @@ func (h *Handlers) listUserVolumesHandler(w http.ResponseWriter, r *http.Request
 	}
 	views := make([]userVolumeView, 0, len(vols))
 	for _, v := range vols {
-		view := userVolumeView{UserVolume: v, State: "active"}
+		view := userVolumeView{Volume: v, State: "active"}
 		if reason, disabled := h.UserVolumeDisabledReason(v.Name); disabled {
 			view.State = "disabled"
 			view.Reason = reason
@@ -582,7 +584,7 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 「delete+recreate 不得归零绕过限额」必须由本地状态兜住（设计 §3.6.3）✓。
 	if lerr := capacity.WriteVolumeState(
 		capacity.VolumeLimitPath(h.userVolumes.Root(), owner, name),
-		v.Capacity, usageIgnoringKnown(h.volumeUsage(volumeFromUserVolume(*v)))); lerr != nil {
+		v.Capacity, usageIgnoringKnown(h.volumeUsage(uservolume.VolumeFrom(*v)))); lerr != nil {
 		h.logger.Warn("用户卷删除：用量基线持久化失败（重建将无法继承用量）",
 			"volume", name, "owner", owner, "error", lerr)
 	}
@@ -607,7 +609,7 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	// 删除成功：若本卷是嵌套封装卷（用户面 target 语法），拆除底座侧的落地物——回收源卷封印
 	// （否则源区间永久只读）、归还并摘除继承容量池、擦除独占区间内容（阶段 2 迁移：取代过渡层
 	// 的 clearWrapperLinks/clearWrapperQuota/cleanupWrapperBaseDir）。
-	if tv, nested := serverenclosure.TranslateNestedVolume(volumeFromUserVolume(*v)); nested {
+	if tv, nested := serverenclosure.TranslateNestedVolume(uservolume.VolumeFrom(*v)); nested {
 		serverenclosure.DetachEnclosureVolume(h.volSet, h.logger, tv)
 	}
 	// 卷设置（分块规则）随卷一起回收：持久化键只按卷名，残留会让**同名重建**的卷静默
@@ -644,7 +646,7 @@ func (h *Handlers) enclosureRefsOf(name string) []string {
 }
 
 // SetUserVolumeStore 注入用户卷 store（装配层 new 后调用；nil 清除，路由返回 400）。
-func (h *Handlers) SetUserVolumeStore(s *UserVolumeStore) {
+func (h *Handlers) SetUserVolumeStore(s *uservolume.Store) {
 	h.userVolumes = s
 	if h.cacheWiring != nil {
 		h.cacheWiring.bindUserVolumeStore(s)

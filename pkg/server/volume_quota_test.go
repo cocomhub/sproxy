@@ -17,11 +17,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 )
 
 // newNestedWrapperQuotaHandlers 装配封装卷配额委托测试 Handlers（main 本地卷 capacity 由
 // 调用方给定，用于「底层池满 / 余量校验」场景）。
-func newNestedWrapperQuotaHandlers(t *testing.T, mainCapacity int64) (*Handlers, *UserVolumeStore) {
+func newNestedWrapperQuotaHandlers(t *testing.T, mainCapacity int64) (*Handlers, *uservolume.Store) {
 	t.Helper()
 	registerUserVolWrapBackend() // wrapper 类型（Schema target, allow_wrapper）
 	registerNestedRootBackend()  // 可读写底层 backend（FS = LocalFS(root)）
@@ -32,7 +34,7 @@ func newNestedWrapperQuotaHandlers(t *testing.T, mainCapacity int64) (*Handlers,
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	return h, store
 }

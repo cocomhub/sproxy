@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package uservolume
 
 // user_volume_store.go 实现用户自有卷（per-owner volume）的持久化：每 owner 的
 // volume 元数据存 `<storage_root>/<owner>/meta/volume/<name>.json`（仿凭据 store
@@ -28,8 +28,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-// UserVolume 是用户自有卷的持久化描述（JSON 友好）。
-type UserVolume struct {
+// Volume 是用户自有卷的持久化描述（JSON 友好）。
+type Volume struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"` // 卷后端类型（仅外部类型：baidupcs 等已注册 backend）
 	Owner    string `json:"owner"`
@@ -47,9 +47,9 @@ type UserVolume struct {
 	ACL volume.ACL `json:"acl"`
 }
 
-// volumeFromUserVolume 把 store 持久化模型转换为 pkg/volume.Volume（装配/拆除共用）。
+// VolumeFrom 把 store 持久化模型转换为 pkg/volume.Volume（装配/拆除共用）。
 // Owner 不落入 volume.Volume（卷集无 owner 字段）；owner 归属校验由装配层闭包查 store 完成。
-func volumeFromUserVolume(uv UserVolume) volume.Volume {
+func VolumeFrom(uv Volume) volume.Volume {
 	return volume.Volume{
 		Name:     uv.Name,
 		Type:     uv.Type,
@@ -59,7 +59,7 @@ func volumeFromUserVolume(uv UserVolume) volume.Volume {
 	}
 }
 
-// UserVolumeStore 把每 owner 的卷元数据持久化到
+// Store 把每 owner 的卷元数据持久化到
 // `<root>/<owner>/meta/volume/<name>.json`。
 //
 // 敏感字段保护（审查 P2，2026-09-23）：Extra 可能含后端凭据（bduss/access_key_secret 等），
@@ -69,7 +69,7 @@ func volumeFromUserVolume(uv UserVolume) volume.Volume {
 //   - masterKey 为 nil（旧装配/未启用 credential_store.encrypt）时保持明文兼容
 //     （旧文件可读；新写仍明文——运维应配 master_key_file 后重启启用加密）。
 //   - 权限：目录 0755、文件 0600（此前 0644）——未启用加密时也降低暴露面。
-type UserVolumeStore struct {
+type Store struct {
 	root      string
 	masterKey []byte     // 32B AES-256 master key（nil = 不加密，旧行为）
 	muMu      sync.Mutex // 守卫 ownerLocks map
@@ -85,27 +85,27 @@ type UserVolumeStore struct {
 	// 消费方 fail-open 不缓存）。
 	indexOnce sync.Once
 	// byName 的值是**卷事实副本**（含 owner）：nil = 卷名冲突（无法唯一归属）。
-	byName map[string]*indexedVolume
+	byName map[string]*IndexedVolume
 	// createFailHook 是测试注入的 Create 失败点（生产恒 nil；参数 owner/name）。
 	// 用于覆盖「非重名失败必须撤销缓存登记」的分支（MkdirAll/原子写等真实失败难以
 	// 跨平台稳定构造）。
 	createFailHook func(owner, name string) error
 }
 
-// indexedVolume 是按名索引条目：卷事实 + 所属 owner。
+// IndexedVolume 是按名索引条目：卷事实 + 所属 owner。
 //
 // 为什么额外记 owner：删除只需要摘掉**同一 owner** 的条目——不同 owner 的同名卷是
 // 两条独立记录，按名字删除会把别人的卷从索引里抹掉。
-type indexedVolume struct {
+type IndexedVolume struct {
 	owner string
-	vol   UserVolume
+	vol   Volume
 }
 
-// NewUserVolumeStore 创建绑定到存储根（storage_root）的 store。owner 目录在
+// New 创建绑定到存储根（storage_root）的 store。owner 目录在
 // <root>/<owner>/meta/volume/ 下（meta 桶仿凭据布局）。masterKey 可选：非 nil 时
 // Extra 加密落盘（对齐凭据 store），nil 时明文（旧行为/未启用加密）。
-func NewUserVolumeStore(root string, masterKey ...[]byte) *UserVolumeStore {
-	s := &UserVolumeStore{root: root, ownerLocks: map[string]*sync.Mutex{}}
+func New(root string, masterKey ...[]byte) *Store {
+	s := &Store{root: root, ownerLocks: map[string]*sync.Mutex{}}
 	if len(masterKey) > 0 && len(masterKey[0]) == 32 {
 		s.masterKey = masterKey[0]
 	}
@@ -113,7 +113,7 @@ func NewUserVolumeStore(root string, masterKey ...[]byte) *UserVolumeStore {
 }
 
 // lockFor 返回 owner 的写锁（懒创建）。
-func (s *UserVolumeStore) lockFor(owner string) *sync.Mutex {
+func (s *Store) lockFor(owner string) *sync.Mutex {
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
 	l, ok := s.ownerLocks[owner]
@@ -125,21 +125,21 @@ func (s *UserVolumeStore) lockFor(owner string) *sync.Mutex {
 }
 
 // dirFor 返回 owner 的卷目录（<root>/<owner>/meta/volume/）。
-func (s *UserVolumeStore) dirFor(owner string) string {
+func (s *Store) dirFor(owner string) string {
 	return filepath.Join(s.root, owner, "meta", "volume")
 }
 
 // Root 返回用户卷 store 的存储根（counter 持久化用：<root>/<owner>/meta/volume/<name>.capacity（非 .json，避开 store 扫描））。
-func (s *UserVolumeStore) Root() string { return s.root }
+func (s *Store) Root() string { return s.root }
 
-// pathFor 返回 owner 的卷文件路径。
-func (s *UserVolumeStore) pathFor(owner, name string) string {
+// PathFor 返回 owner 的卷文件路径。
+func (s *Store) PathFor(owner, name string) string {
 	return filepath.Join(s.dirFor(owner), name+".json")
 }
 
 // validate 校验卷描述（创建时）：owner/name 非空且为合法段名（无路径穿越），
 // type 非空（外部类型校验在 API 层）。
-func (s *UserVolumeStore) validate(owner string, v UserVolume) error {
+func (s *Store) validate(owner string, v Volume) error {
 	if !storage.ValidSegmentName(owner) {
 		return fmt.Errorf("用户卷 store: 非法 owner %q", owner)
 	}
@@ -154,7 +154,7 @@ func (s *UserVolumeStore) validate(owner string, v UserVolume) error {
 
 // Create 持久化新卷（原子写）。重名 → 明确错误；owner 目录自动创建。
 // masterKey 非 nil 时 Extra 加密落盘（extra_enc），明文 Extra 不落盘。
-func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
+func (s *Store) Create(owner string, v Volume) error {
 	if err := s.validate(owner, v); err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	if err := os.MkdirAll(s.dirFor(owner), 0o755); err != nil {
 		return fmt.Errorf("用户卷 store: 创建目录失败: %w", err)
 	}
-	path := s.pathFor(owner, v.Name)
+	path := s.PathFor(owner, v.Name)
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("用户卷 store: 卷 %q（owner %q）已存在", v.Name, owner)
 	}
@@ -178,7 +178,7 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 	// 落盘不含明文 Extra（对齐凭据 store EncryptWithKey）。nil 时明文兼容（旧装配）。
 	// 索引副本在加密**之前**取：加密时 v.Extra 被置 nil（落盘只留 extra_enc），
 	// 索引必须保留明文 Extra，否则缓存装饰按名解析时看不到 extra.cache。
-	indexed := UserVolume{Name: v.Name, Type: v.Type, Owner: v.Owner, Capacity: v.Capacity,
+	indexed := Volume{Name: v.Name, Type: v.Type, Owner: v.Owner, Capacity: v.Capacity,
 		Extra: v.Extra, ACL: v.ACL}
 	if s.masterKey != nil && len(v.Extra) > 0 {
 		if enc, err := s.encryptExtra(v.Extra); err != nil {
@@ -203,7 +203,7 @@ func (s *UserVolumeStore) Create(owner string, v UserVolume) error {
 // indexVolume 把卷登记进按名索引（索引尚未建立时先建立；建立失败则跳过）。
 //
 // 同名（不同 owner）已存在 ⇒ 置 nil 哨兵（查不到），与 buildIndex 的重名口径一致。
-func (s *UserVolumeStore) indexVolume(owner string, v UserVolume) {
+func (s *Store) indexVolume(owner string, v Volume) {
 	s.indexOnce.Do(s.buildIndex)
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
@@ -214,7 +214,7 @@ func (s *UserVolumeStore) indexVolume(owner string, v UserVolume) {
 		s.byName[v.Name] = nil // 重名：无法唯一归属（含既有 nil 哨兵）
 		return
 	}
-	s.byName[v.Name] = &indexedVolume{owner: owner, vol: v}
+	s.byName[v.Name] = &IndexedVolume{owner: owner, vol: v}
 }
 
 // IndexedVolume 按**卷名**返回用户卷（进程内只读索引，首次调用时建立）。
@@ -225,7 +225,7 @@ func (s *UserVolumeStore) indexVolume(owner string, v UserVolume) {
 //
 // 索引只在首次调用时扫描一次（`ScanRestore`），之后只读；运行期新建卷由 `Create` 补登。
 // 索引建立失败 ⇒ 返回 (nil, false)（缓存是加速层，绝不因索引问题阻断业务）。
-func (s *UserVolumeStore) IndexedVolume(name string) (*UserVolume, bool) {
+func (s *Store) IndexedVolume(name string) (*Volume, bool) {
 	s.indexOnce.Do(s.buildIndex)
 	s.muMu.Lock()
 	entry, ok := s.byName[name]
@@ -238,19 +238,19 @@ func (s *UserVolumeStore) IndexedVolume(name string) (*UserVolume, bool) {
 }
 
 // buildIndex 扫描全部用户卷并建立「卷名 → 卷事实」索引（重名记为 nil 哨兵 ⇒ 查不到）。
-func (s *UserVolumeStore) buildIndex() {
+func (s *Store) buildIndex() {
 	uvs, err := s.ScanRestore()
 	if err != nil {
 		return // 索引不可用：IndexedVolume 恒 miss（fail-open）
 	}
-	idx := make(map[string]*indexedVolume, len(uvs))
+	idx := make(map[string]*IndexedVolume, len(uvs))
 	for i := range uvs {
 		uv := uvs[i]
 		if _, dup := idx[uv.Name]; dup {
 			idx[uv.Name] = nil // 重名：无法唯一归属（查不到）
 			continue
 		}
-		idx[uv.Name] = &indexedVolume{owner: uv.Owner, vol: uv}
+		idx[uv.Name] = &IndexedVolume{owner: uv.Owner, vol: uv}
 	}
 	s.muMu.Lock()
 	s.byName = idx
@@ -260,20 +260,20 @@ func (s *UserVolumeStore) buildIndex() {
 // Get 读取指定卷；不存在返回 (nil, nil)。
 // masterKey 非 nil 且落盘含 extra_enc 时解密回填 Extra；无 extra_enc（明文旧文件）
 // 直接读 Extra（旧装配兼容）；解密失败 fail-closed（返回错误，不静默返回明文）。
-func (s *UserVolumeStore) Get(owner, name string) (*UserVolume, error) {
+func (s *Store) Get(owner, name string) (*Volume, error) {
 	if !storage.ValidSegmentName(owner) || !storage.ValidSegmentName(name) {
 		return nil, nil
 	}
-	data, err := os.ReadFile(s.pathFor(owner, name))
+	data, err := os.ReadFile(s.PathFor(owner, name))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("用户卷 store: 读取 %s 失败: %w", s.pathFor(owner, name), err)
+		return nil, fmt.Errorf("用户卷 store: 读取 %s 失败: %w", s.PathFor(owner, name), err)
 	}
-	var v UserVolume
+	var v Volume
 	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("用户卷 store: 解析 %s 失败（文件损坏，拒绝静默覆盖）: %w", s.pathFor(owner, name), err)
+		return nil, fmt.Errorf("用户卷 store: 解析 %s 失败（文件损坏，拒绝静默覆盖）: %w", s.PathFor(owner, name), err)
 	}
 	if v.ExtraEnc != "" {
 		if s.masterKey == nil {
@@ -289,7 +289,7 @@ func (s *UserVolumeStore) Get(owner, name string) (*UserVolume, error) {
 }
 
 // encryptExtra 把 Extra（map）JSON 序列化后用 masterKey 加密为 base64 信封。
-func (s *UserVolumeStore) encryptExtra(extra map[string]any) (string, error) {
+func (s *Store) encryptExtra(extra map[string]any) (string, error) {
 	data, err := json.Marshal(extra)
 	if err != nil {
 		return "", err
@@ -302,7 +302,7 @@ func (s *UserVolumeStore) encryptExtra(extra map[string]any) (string, error) {
 }
 
 // decryptExtra 解密 extra_enc（base64 信封 → JSON → map）。
-func (s *UserVolumeStore) decryptExtra(enc string) (map[string]any, error) {
+func (s *Store) decryptExtra(enc string) (map[string]any, error) {
 	raw, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
 		return nil, fmt.Errorf("base64 解码失败: %w", err)
@@ -319,7 +319,7 @@ func (s *UserVolumeStore) decryptExtra(enc string) (map[string]any, error) {
 }
 
 // ListByOwner 返回 owner 的全部卷（按名排序）。
-func (s *UserVolumeStore) ListByOwner(owner string) ([]UserVolume, error) {
+func (s *Store) ListByOwner(owner string) ([]Volume, error) {
 	if !storage.ValidSegmentName(owner) {
 		return nil, nil
 	}
@@ -331,7 +331,7 @@ func (s *UserVolumeStore) ListByOwner(owner string) ([]UserVolume, error) {
 		}
 		return nil, fmt.Errorf("用户卷 store: 扫描 %s 失败: %w", dir, err)
 	}
-	out := make([]UserVolume, 0, len(entries))
+	out := make([]Volume, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
@@ -350,33 +350,33 @@ func (s *UserVolumeStore) ListByOwner(owner string) ([]UserVolume, error) {
 }
 
 // Delete 删除指定卷；不存在 → 明确错误（fail-closed：静默 no-op 会掩盖调用方卷名笔误）。
-func (s *UserVolumeStore) Delete(owner, name string) error {
+func (s *Store) Delete(owner, name string) error {
 	if !storage.ValidSegmentName(owner) || !storage.ValidSegmentName(name) {
 		return fmt.Errorf("用户卷 store: 非法 owner/卷名 %q/%q", owner, name)
 	}
 	lock := s.lockFor(owner)
 	lock.Lock()
 	defer lock.Unlock()
-	path := s.pathFor(owner, name)
+	path := s.PathFor(owner, name)
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("用户卷 store: 卷 %q（owner %q）不存在", name, owner)
 		}
 		return fmt.Errorf("用户卷 store: 检查 %s 失败: %w", path, err)
 	}
-	// path 由 pathFor 从入口 242 行 ValidSegmentName 校验后的 owner/name 段构造，
+	// path 由 PathFor 从入口 242 行 ValidSegmentName 校验后的 owner/name 段构造，
 	// Sonar 无法建模该自定义消毒函数（Create/List 同构防护）。
 	if err := os.Remove(path); err != nil { // NOSONAR
 		return fmt.Errorf("用户卷 store: 删除 %s 失败: %w", path, err)
 	}
-	s.forgetIndexedVolume(owner, name)
+	s.ForgetIndexedVolume(owner, name)
 	return nil
 }
 
-// forgetIndexedVolume 把**本 owner** 的卷从按名索引中移除（删除成功后调用；索引未建立
+// ForgetIndexedVolume 把**本 owner** 的卷从按名索引中移除（删除成功后调用；索引未建立
 // 时为空操作）。不同 owner 的同名卷不受影响；若该名字此前是重名哨兵，删除后已无从得知
 // 剩余唯一 owner ⇒ 保持 nil（下次重建索引时恢复）。
-func (s *UserVolumeStore) forgetIndexedVolume(owner, name string) {
+func (s *Store) ForgetIndexedVolume(owner, name string) {
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
 	entry, ok := s.byName[name]
@@ -388,7 +388,7 @@ func (s *UserVolumeStore) forgetIndexedVolume(owner, name string) {
 
 // ScanRestore 扫描全部 owner 的 meta/volume/，返回全部用户卷（重启装配恢复用）。
 // 扫描过滤内部目录（.__ / __ 前缀，仿 storage.ListOwners）。
-func (s *UserVolumeStore) ScanRestore() ([]UserVolume, error) {
+func (s *Store) ScanRestore() ([]Volume, error) {
 	baseEntries, err := os.ReadDir(s.root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -396,7 +396,7 @@ func (s *UserVolumeStore) ScanRestore() ([]UserVolume, error) {
 		}
 		return nil, fmt.Errorf("用户卷 store: 扫描根 %s 失败: %w", s.root, err)
 	}
-	var out []UserVolume
+	var out []Volume
 	for _, e := range baseEntries {
 		if !e.IsDir() {
 			continue
@@ -425,7 +425,7 @@ func (s *UserVolumeStore) ScanRestore() ([]UserVolume, error) {
 
 // writeFileAtomic 用「临时文件 + fsync + rename」原子写（防 Windows 并发 rename 覆盖）。
 // 调用方须已持有 owner 锁。文件权限 0600（审查 P2：Extra 可能含凭据，收紧默认权限）。
-func (s *UserVolumeStore) writeFileAtomic(path string, data []byte) error {
+func (s *Store) writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	// path 由 Create 入口 validate（101 行 ValidSegmentName）后的段构造；
 	// 临时文件亦落在该目录内，Sonar 无法建模消毒函数。
@@ -455,4 +455,15 @@ func (s *UserVolumeStore) writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("用户卷 store: 原子重命名失败: %w", err)
 	}
 	return nil
+}
+
+// SetCreateFailHook 注入 Create 的失败点（**仅供测试**：跨平台难以稳定构造真实写失败）。
+//
+// 名字前缀 Set + 参数文档说明「仅测试」，与 `NewForTest` 同一策略：
+// 不导出私有字段（会破坏不变量），而提供一个**明确用途**的入口。
+func (s *Store) SetCreateFailHook(fn func(owner, name string) error) {
+	if s == nil {
+		return
+	}
+	s.createFailHook = fn
 }
