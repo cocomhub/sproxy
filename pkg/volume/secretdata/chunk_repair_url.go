@@ -140,11 +140,20 @@ func validateRemoteSource(rawURL string, allowHosts []string) error {
 func (s *SecretdataFS) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool) (RepairReport, error) {
 	rep := RepairReport{Rel: rel, SourcePath: rawURL, DryRun: dryRun}
+	return s.repairFromURLWithHosts(ctx, rel, rawURL, allowHosts, backupDir, dryRun, rep)
+}
+
+// repairFromURLWithHosts 是 URL 修复的实现主体（`rep` 由调用方给定，便于标注来源）。
+func (s *SecretdataFS) repairFromURLWithHosts(ctx context.Context, rel, rawURL string, allowHosts []string,
+	backupDir string, dryRun bool, rep RepairReport) (RepairReport, error) {
 	if verr := validateRemoteSource(rawURL, allowHosts); verr != nil {
 		return rep, verr
 	}
-	// 统一 HTTP 基座（统一超时/取消/重试分类；禁用自动重试以外的裸 Transport 构造）。
-	client := httpcDoer{c: httpc.New(httpc.Options{Transport: netutil.IsolatedTransport(), Retry: httpc.PolicyFor(httpc.PolicyFast)})}
+	client := s.repairHTTP
+	if client == nil {
+		// 统一 HTTP 基座（统一超时/取消/重试分类；禁用自动重试以外的裸 Transport 构造）。
+		client = httpcDoer{c: httpc.New(httpc.Options{Transport: netutil.IsolatedTransport(), Retry: httpc.PolicyFor(httpc.PolicyFast)})}
+	}
 	return s.repairFromSource(ctx, rep, rel, backupDir, dryRun, func(size int64) (repairSource, error) {
 		got, perr := probeRemoteSize(ctx, client, rawURL)
 		if perr != nil {

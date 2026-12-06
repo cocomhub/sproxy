@@ -63,6 +63,15 @@ type RefreshPhaseReporter interface {
 	RefreshPhase() string
 }
 
+// ChunkMetaSourceRepairer 是可选**后端**能力：按 meta 记录的 `source_url` **自动解析直链**后修复。
+//
+// 与 ChunkURLRepairer 的分工：URL 修复要求调用方给直链；本能力把「分享地址 → 直链」的解析
+// 交给调用方注入（解析器属装配层/业务），领域只负责「用解析结果修块」。
+type ChunkMetaSourceRepairer interface {
+	RepairChunksFromMetaSource(ctx context.Context, rel, backupDir string, dryRun bool,
+		resolve func(ctx context.Context, sourceURL string, size int64, name string) (string, error)) (ChunkRepairReport, error)
+}
+
 // ChunkParityRepairer 是可选**后端**能力：从 **erasure parity** 复原缺失分块并写回。
 //
 // 唯一**不需要外部源**的修复路径（卷须启用 `erasure`）；未启用/无 parity ⇒ 明确报错。

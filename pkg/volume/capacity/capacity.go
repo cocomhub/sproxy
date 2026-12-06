@@ -1048,6 +1048,15 @@ func (b *Backend) RefreshPhase() string {
 	return ""
 }
 
+// RepairChunksFromMetaSource 委托 inner（解析 meta.source_url 后修复）。
+func (b *Backend) RepairChunksFromMetaSource(ctx context.Context, rel, backupDir string, dryRun bool,
+	resolve func(ctx context.Context, sourceURL string, size int64, name string) (string, error)) (registry.ChunkRepairReport, error) {
+	if cr, ok := b.ExternalBackend.(registry.ChunkMetaSourceRepairer); ok {
+		return cr.RepairChunksFromMetaSource(ctx, rel, backupDir, dryRun, resolve)
+	}
+	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持按 meta 来源修复: %w", syncpkg.ErrUnsupported)
+}
+
 // RepairChunksFromParity 委托 inner（registry.ChunkParityRepairer，从 parity 自愈）。
 func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
 	if cr, ok := b.ExternalBackend.(registry.ChunkParityRepairer); ok {

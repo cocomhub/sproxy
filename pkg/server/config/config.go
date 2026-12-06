@@ -1015,6 +1015,12 @@ type Config struct {
 	// 用户裁定（2026-11-10）：自定义扩展支持嵌套结构，只限制大小；默认 10 MiB。
 	// <=0 时由 SetDefaults 回落默认值。
 	MaxFileMetaBytes ByteSize `yaml:"max_file_meta_bytes" mapstructure:"max_file_meta_bytes"`
+	// RepairResolveSource 允许自动修复时**把 meta.source_url 解析成直链**（默认 false = 只允许
+	// parity 自愈）。开启前提：本卷写入路径已记录可靠来源、且解析器已注册（如 pikpak）。
+	// 安全：解析由服务端进行、直链主机免白名单（来源是 meta 而非用户参数），但仍强制 https +
+	// Range + 长度一致。
+	RepairResolveSource bool `yaml:"repair_resolve_source" mapstructure:"repair_resolve_source"`
+
 	// RepairAutoBackupDir 是「缺失分块自动修复」的备份根目录（**空 = 关闭自动修复**）。
 	// 开启条件（全部满足才自动重试）：本项非空 + 卷后端实现 parity 自愈能力（erasure 卷）。
 	// 修复前会把该文件的 meta blob + 分块计划 + 容器清单备份到 `<本目录>/<rel>-<时间戳>/`。
