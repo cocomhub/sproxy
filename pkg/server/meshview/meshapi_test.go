@@ -53,3 +53,71 @@ func TestEntriesForOwner_FiltersByOwner(t *testing.T) {
 		t.Errorf("条目卷 = %q，期望 v1", got[0].Volume)
 	}
 }
+
+// ── StatusView（配置态 + 运行态合成）─────────────────────────────────────
+
+// TestStatusView_NilCfg 无配置 ⇒ 空状态（不 panic、不伪造启用）。
+func TestStatusView_NilCfg(t *testing.T) {
+	t.Parallel()
+	st := New(Deps{}).StatusView()
+	if st.RemoteRead != nil || st.RemoteWrite != nil || st.Node != nil {
+		t.Fatalf("nil cfg 应返回空状态，got %+v", st)
+	}
+}
+
+// TestStatusView_RuntimeOverridesConfig 运行态地址优先于配置（真的在监听哪个端口）。
+func TestStatusView_RuntimeOverridesConfig(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	cfg.RemoteRead.Enabled = true
+	cfg.RemoteRead.Listen = "127.0.0.1:1111"
+	s := New(Deps{
+		Cfg:         func() *config.Config { return cfg },
+		RuntimeInfo: func() MeshRuntimeInfo { return MeshRuntimeInfo{RemoteReadAddr: "127.0.0.1:2222"} },
+	})
+	st := s.StatusView()
+	if st.RemoteRead == nil || st.RemoteRead.Addr != "127.0.0.1:2222" {
+		t.Fatalf("应优先运行态地址，got %+v", st.RemoteRead)
+	}
+}
+
+// TestStatusView_FallsBackToConfigAddr 运行态为空 ⇒ 回落到配置的监听地址。
+func TestStatusView_FallsBackToConfigAddr(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	cfg.RemoteWrite.Enabled = true
+	cfg.RemoteWrite.Listen = "127.0.0.1:3333"
+	st := New(Deps{Cfg: func() *config.Config { return cfg }}).StatusView()
+	if st.RemoteWrite == nil || st.RemoteWrite.Addr != "127.0.0.1:3333" {
+		t.Fatalf("应回落到配置地址，got %+v", st.RemoteWrite)
+	}
+}
+
+// TestStatusView_DisabledFacesOmitted 未启用的面不得出现在视图里（不泄露"已配置但没启"）。
+func TestStatusView_DisabledFacesOmitted(t *testing.T) {
+	t.Parallel()
+	st := New(Deps{Cfg: func() *config.Config { return &config.Config{} }}).StatusView()
+	if st.RemoteRead != nil || st.RemoteWrite != nil {
+		t.Fatalf("未启用的面不应出现，got read=%v write=%v", st.RemoteRead, st.RemoteWrite)
+	}
+}
+
+// TestStatusView_NodeRunningFromRuntime node 角色的 Running 来自**运行态**（不是配置）。
+//
+// 关键区分：「配置了 node」≠「node 真的起来了」—— 视图必须反映后者。
+func TestStatusView_NodeRunningFromRuntime(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	cfg.Mesh.Node.Enabled = true
+	s := New(Deps{
+		Cfg:         func() *config.Config { return cfg },
+		RuntimeInfo: func() MeshRuntimeInfo { return MeshRuntimeInfo{NodeRoleRunning: false} },
+	})
+	st := s.StatusView()
+	if st.Node == nil {
+		t.Fatal("已配置 node 时应有 Node 段")
+	}
+	if st.Node.Running {
+		t.Error("运行态未起 ⇒ Running 必须为 false（不得按配置冒充）")
+	}
+}

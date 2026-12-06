@@ -88,9 +88,9 @@ func (s *Service) RegisterMetaAuditTask(interval time.Duration) error {
 	if s == nil || s.d.Scheduler == nil || s.d.VolSet == nil || interval <= 0 {
 		return nil
 	}
-	l := setMetaAuditLister{s.d.VolSet()}
+	l := setMetaAuditLister{s.volSet()}
 	log := s.logger()
-	return s.d.Scheduler().Register(scheduler.Task{
+	return s.scheduler().Register(scheduler.Task{
 		Name:     "meta-audit",
 		Interval: interval,
 		Run: func(ctx context.Context) {

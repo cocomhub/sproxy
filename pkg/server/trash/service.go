@@ -46,3 +46,17 @@ func (s *Service) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "POST", Path: "/empty", Server: router.ClassAuth, Local: router.ClassTunnel, H: s.EmptyHandler, Mutating: true},
 	}
 }
+
+func (s *Service) owner(r *http.Request) string {
+	if s.d.Owner == nil {
+		return ""
+	}
+	return s.d.Owner(r)
+}
+
+func (s *Service) files() *files.Service {
+	if s.d.Files == nil {
+		return nil
+	}
+	return s.d.Files()
+}

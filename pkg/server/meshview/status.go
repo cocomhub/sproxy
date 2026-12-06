@@ -73,7 +73,7 @@ func (s *Service) SetRuntimeInfo(fn func() MeshRuntimeInfo) {
 
 // meshStatus 汇总配置态 + 运行态。
 func (s *Service) StatusView() MeshStatus {
-	cfg := s.d.Cfg()
+	cfg := s.cfg()
 	st := MeshStatus{}
 	if cfg == nil {
 		return st

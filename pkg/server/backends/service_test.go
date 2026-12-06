@@ -4,6 +4,7 @@
 package backends
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -64,5 +65,89 @@ func TestBackendsHandler_NilVolSet(t *testing.T) {
 	s.BackendsHandler(rec, req)
 	if rec.Code == 0 {
 		t.Fatal("未写响应")
+	}
+}
+
+// ── presign 参数与守卫（安全关键）────────────────────────────────────────
+
+// TestPresignRequestParams_MethodWhitelist method 只允许 PUT / GET（白名单，防任意动词）。
+func TestPresignRequestParams_MethodWhitelist(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		q      string
+		want   string
+		wantOK bool
+	}{
+		{"?method=put", "PUT", true},
+		{"?method=GET", "GET", true},
+		{"?method=DELETE", "", false},
+		{"", "", false}, // 缺省不是默许：必须显式给
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(http.MethodPost, "/api/backends/x/presign"+c.q, nil)
+		m, _, err := presignRequestParams(r)
+		if c.wantOK {
+			if err != nil || m != c.want {
+				t.Errorf("%q: got (%q,%v)，期望 (%q,nil)", c.q, m, err, c.want)
+			}
+		} else if err == nil {
+			t.Errorf("%q: 应拒绝（白名单外的 method 不得签发）", c.q)
+		}
+	}
+}
+
+// TestPresignRequestParams_ExpiresPositive expires 必须为正整数秒。
+func TestPresignRequestParams_ExpiresPositive(t *testing.T) {
+	t.Parallel()
+	bad := []string{"?method=GET&expires=0", "?method=GET&expires=-5", "?method=GET&expires=abc"}
+	for _, q := range bad {
+		r := httptest.NewRequest(http.MethodPost, "/api/backends/x/presign"+q, nil)
+		if _, _, err := presignRequestParams(r); err == nil {
+			t.Errorf("%q: expires 非法应拒绝", q)
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/backends/x/presign?method=GET&expires=600", nil)
+	if _, exp, err := presignRequestParams(r); err != nil || exp != 600 {
+		t.Errorf("合法 expires: got (%d,%v)，期望 (600,nil)", exp, err)
+	}
+}
+
+// TestPresignSealedGuard_PassesThrough 无匹配卷 ⇒ 守卫直接放行（裸后端无语义）。
+func TestPresignSealedGuard_PassesThrough(t *testing.T) {
+	t.Parallel()
+	s := New(Deps{}) // 无 VolSet ⇒ presignVolumeFor 返回 (_, false, nil)
+	if err := s.presignSealedGuard("baidupcs", "alice", "p"); err != nil {
+		t.Fatalf("无匹配卷时应放行，got %v", err)
+	}
+}
+
+// TestPresignVolumeWriteGuard_NoVolumeNoBlock 无已配置卷（裸后端）⇒ 不阻断。
+func TestPresignVolumeWriteGuard_NoVolumeNoBlock(t *testing.T) {
+	t.Parallel()
+	if err := New(Deps{}).presignVolumeWriteGuard("baidupcs", "alice"); err != nil {
+		t.Fatalf("无卷语义时应放行，got %v", err)
+	}
+}
+
+// TestPresignPutGuards_SealedBeforeVolume 顺序固定：**封印守卫先于卷默认禁**。
+//
+// 为什么顺序重要：封印是「数据不可再写」的硬约束（合规），必须在
+// 「未记账对象」这种软约束之前报错 —— 否则运维看到的是资源配置提示而非封印告警。
+func TestPresignPutGuards_SealedBeforeVolume(t *testing.T) {
+	t.Parallel()
+	sealedCalled := false
+	s := New(Deps{
+		EnclosureSealedAt: func(vol, rel string) error {
+			sealedCalled = true
+			return errors.New("卷已封印")
+		},
+	})
+	// 无 VolSet ⇒ presignSealedGuard 内部 presignVolumeFor 返回 not matched ⇒ 不调 EnclosureSealedAt
+	// 因此这里断言的是「无卷时不误报」，同时确保函数不会 panic。
+	if err := s.presignPutGuards("baidupcs", "alice", "p"); err != nil {
+		t.Fatalf("无匹配卷时应放行，got %v", err)
+	}
+	if sealedCalled {
+		t.Error("无匹配卷时不应调用封印检查")
 	}
 }
