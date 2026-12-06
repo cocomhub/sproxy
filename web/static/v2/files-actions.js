@@ -784,17 +784,30 @@
               if (info && info.isDir) { dirs.push(rel); return; }
               files.push({ filename: rel, checksum: info ? info.checksum : '' });
             });
+            // 进度：目录必须**逐个** /rmdir（无批量族），50 个目录 = 50 次串行请求。
+            // 此前 `onOk` 不返回 Promise ⇒ 对话框立刻关闭、之后长时间无任何反馈（用户以为没生效）。
+            var total = dirs.length + (files.length ? 1 : 0);
+            var done = 0;
+            var msgEl = document.getElementById('v2-confirm-msg');
+            var tick = function () {
+              // 只有多步时才打扰（单文件删除没必要显示进度）。
+              if (!msgEl || total < 2) { return; }
+              msgEl.textContent = '删除中 ' + done + '/' + total;
+            };
             var chain = Promise.resolve();
             if (dirs.length) {
               // 目录必须逐个 /rmdir（无批量族）；不需要 checksum 头。**带 volume** 锁定单卷。
               dirs.forEach(function (rel) {
                 chain = chain.then(function () {
-                  return api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true', {});
+                  tick();
+                  return api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true', {})
+                    .then(function () { done += 1; });
                 });
               });
             }
             if (files.length) {
               chain = chain.then(function () {
+                tick();
                 // 批量族同样按页面配置**显式**传 soft（与单条一致）。
                 return api.json('POST', '/api/batch/delete', {
                   body: new TextEncoder().encode(JSON.stringify({ soft: deleteMode() !== 'hard', files: files })),
@@ -808,7 +821,9 @@
                 });
               });
             }
-            run(chain, T('toast.deleted') + names.length);
+            // **必须返回**：`v2confirm` 见到 Promise 会保持对话框打开、Ok 按钮变「处理中…」
+            // 并阻止二次提交；之前在请求发出前就把框关了，用户看不到任何进展。
+            return run(chain, T('toast.deleted') + names.length);
           }
         });
       });
