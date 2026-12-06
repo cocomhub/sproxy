@@ -69,6 +69,20 @@ type TaskSearcher interface {
 	SearchTasks(q, status string, offset, limit int, owner string) ([]*cloud.CloudTask, int)
 }
 
+// TaskQuerier 是**可选**的「服务端过滤 + 分页」能力（2026-12-05）。
+//
+// 为什么需要：`TaskSearcher` 只管文本搜索；卷 / 大小这类筛选项此前留在前端，只作用于
+// 已取回的前 N 条（"假筛选"）。过滤必须与分页同侧 ⇒ 通过本接口在**全量**上过滤。
+//
+// 未实现时 handler 回落到既有行为并**显式**告知（响应里不带 `volume_counts`），
+// 但不会假装筛选生效 —— 见 ListTasks 的降级分支。
+type TaskQuerier interface {
+	// QueryTasks 按 cloud.TaskFilter 过滤 + 分页，返回（页内任务, 匹配总数）。
+	QueryTasks(f cloud.TaskFilter, owner string) ([]*cloud.CloudTask, int)
+	// VolumeCounts 返回按卷计数（忽略 Volume 过滤；尊重其它条件）。
+	VolumeCounts(f cloud.TaskFilter, owner string) map[string]int
+}
+
 // Groups 是云任务组面（覆设计文档 §5.2）。
 //
 // UpdateGroupStatus 有刷新副作用，调用顺序是语义的一部分：
