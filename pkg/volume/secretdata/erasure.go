@@ -311,9 +311,11 @@ func (s *SecretdataFS) reportChunkMissingOnRead(rel, container string, chunk int
 	slog.Warn("secretdata: 读取发现分块缺失（后端不存在）", "rel", rel, "chunk", chunk, "container", container, "error", err)
 	// detail 只留可操作事实（缺哪个分块 + 处置建议）：容器与后端原始错误在 WARN 日志里
 	// （含完整远端路径，直接拼进事项会到 600+ 字符，淹没 `sclient issues` 输出）。
+	// retryable 随部署能力：配置了自动修复时交给引擎自动重试（parity / meta 来源解析），
+	// 否则保持 needs_human（零回归）。域内**不知道**具体修复源，只表达「能否尝试自动修复」。
 	s.reportStorageIssue(issueKindBlobChunkMissing, rel, truncateIssueDetail(
 		"读取时后端确认分块不存在（该文件不可读）；需从源重传或 `sclient volume repair-chunks`；chunk="+
-			itoa(chunk)+"（容器与错误详情见服务端日志）"), false)
+			itoa(chunk)+"（容器与错误详情见服务端日志）"), s.opts.AutoRepairChunks)
 }
 
 // readChunkRangeBytesUncached 是 readChunkRangeBytes 的无缓存本体（原实现，零回归）。

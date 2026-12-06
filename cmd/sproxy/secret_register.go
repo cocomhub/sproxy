@@ -239,6 +239,14 @@ func vcExtraBlockRules(v volume.Volume) ([]policy.Rule, error) {
 	return rules, nil
 }
 
+// autoRepairConfigured 报告本部署是否配置了「缺失分块自动修复」的后备条件。
+func autoRepairConfigured() bool {
+	if c := cfgPtr.Load(); c != nil {
+		return c.RepairAutoBackupDir != ""
+	}
+	return false
+}
+
 // 用户裁定 2026-11-10：改名/移动后旧目录 meta 删除失败等「引擎无法自主决策或需要重试」的问题，
 // 必须能被人工感知并可定期重试 ⇒ 装配根把 `issues.Center` 注入到这里（见 root.go）。
 // secretdataOptionsFromVolume 解析 secretdata 卷的 Options：`extra.*` 逐项映射 + 静态规则基线
@@ -277,6 +285,11 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 		// 块级上传并发（0/缺省 = 默认 4）：外部卷 blocklet 仅 256KiB，逐块串行时
 		// 上游调用开销（含 baidupcs 每块 exec 一次二进制）远大于传输本身。
 		UploadConcurrency: vcExtraInt(v, "upload_concurrency"),
+		// 自动修复能力：**部署级**判定（配了 `repair_auto_backup_dir`）。
+		// 具体卷是否真能修（未启用 erasure 且未开启来源解析）由执行器返回
+		// `issues.ErrNotApplicable` 处理 ⇒ 立即转人工、不消耗重试额度。
+		// 这样读路径/写后断言发现的事项也能进入自动修复链路（此前硬编码 false，永远人工）。
+		AutoRepairChunks: autoRepairConfigured(),
 	}
 	if merr := validateBlockPolicyMode(v, opts.Block.Mode); merr != nil {
 		return opts, merr

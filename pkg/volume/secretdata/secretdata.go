@@ -86,6 +86,13 @@ type Options struct {
 	// 开销重叠（并发 4-8 实测提升 3-6 倍），与「单文件内块顺序无关」的 meta 语义一致。
 	// 上限 MaxUploadConcurrency（防下游限流/本地磁盘压力）。
 	UploadConcurrency int
+	// AutoRepairChunks 表示「本部署能自动修复缺失分块」（装配层按 `repair_auto_backup_dir`
+	// 非空 + 卷支持 parity/来源解析 判定）。为 true 时，域内上报的 `blob_chunk_missing` 事项
+	// 会标记 `retryable=true` ⇒ 进入事项引擎的自动修复链路；false 时仍 needs_human（零回归）。
+	//
+	// 为什么必须在域内判定：读路径/写后断言是最早发现缺块的地方（比周期审计更早），
+	// 若它们硬编码 retryable=false，则即便配了自动修复，这些事项也永远不会被自动处理。
+	AutoRepairChunks bool
 
 	// OrphanAuditConcurrency 是**孤儿审计**（`OrphanChunks`）的并发度（≤0 = 默认 16）。
 	//

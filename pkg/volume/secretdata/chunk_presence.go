@@ -77,9 +77,11 @@ func (s *SecretdataFS) reportMissingChunks(rel, container string, missing []stri
 	slog.Error("secretdata: 写后断言发现分块缺失（写入已提交，但容器里找不到这些块）",
 		"rel", rel, "container", container, "missing", len(missing),
 		"samples", strings.Join(samples, ","))
+	// retryable 随部署能力（同读路径）：配了自动修复 ⇒ 让引擎尝试自愈；否则 needs_human。
 	s.reportStorageIssue(issueKindBlobChunkMissing, rel, truncateIssueDetail(
 		"写入提交后容器列举确认缺失 "+itoa(len(missing))+" 个分块（该文件将不可读/不完整）；"+
-			"分块缺失无法自愈，需从源重传或 `sclient volume repair-chunks`；样例: "+strings.Join(samples, ",")), false)
+			"分块缺失无法自愈，需从源重传或 `sclient volume repair-chunks`；样例: "+strings.Join(samples, ",")),
+		s.opts.AutoRepairChunks)
 }
 
 // itoa 避免为单个数字引入 strconv 依赖（值域极小）。

@@ -268,6 +268,16 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 （仍覆盖分钟级抖动）；长时间宕机仍 fail-closed。`Options.listRetryBase` / `listRetryAttempts`
 仍可覆盖；封顶是常量（不做配置，避免又一个可漂移参数）。
 
+#### 3.6.8 缺块事项的 retryable 随部署能力（2026-12-06）
+
+`blob_chunk_missing` 由三处上报：周期元数据审计、**读路径**（后端 not-found）、**写后断言**。
+此前只有审计那一条会按能力标记 `retryable`，读/写路径硬编码 `false` ⇒ 即便配了
+`repair_auto_backup_dir`，这些（通常是最早发现的）事项也永远人工。
+
+现统一由 `Options.AutoRepairChunks`（装配层按 `repair_auto_backup_dir` 判定）决定：
+配了 ⇒ `retryable=true` 进入引擎自动链路；卷级真不可修（未启用 erasure 且未开来源解析）由执行器
+返回 `issues.ErrNotApplicable` ⇒ 立即转人工、不消耗额度（见 #1868）。
+
 #### 3.6.9 事项 detail 的长度约定（2026-12-06）
 
 真机：`blob_chunk_missing` / `blob_read_failed` 的 detail 曾拼接**完整容器路径** + 后端原始错误
