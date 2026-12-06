@@ -480,3 +480,28 @@ func (c *FileClient) ListIssues(ctx context.Context, q IssueListQuery) (*IssueLi
 	}
 	return &out, nil
 }
+
+// ResolveIssue 标记事项为已处置（人工闭环；`note` 必填，写入审计）。
+//
+// 语义：只标记状态，**不改存储数据**；真正的修复仍由人工/自动修复完成。id 取自 `ListIssues`。
+func (c *FileClient) ResolveIssue(ctx context.Context, id, note string) error {
+	if id == "" {
+		return fmt.Errorf("缺少事项 id")
+	}
+	if note == "" {
+		return fmt.Errorf("缺少 note（必须写明人工处置方式，供审计）")
+	}
+	q := url.Values{}
+	q.Set("id", id)
+	q.Set("note", note)
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := c.doJSON(ctx, "POST", "/api/issues/resolve?"+q.Encode(), nil, &out); err != nil {
+		return fmt.Errorf("标记事项失败: %w", err)
+	}
+	if !out.OK {
+		return fmt.Errorf("标记事项失败（服务端未确认）")
+	}
+	return nil
+}
