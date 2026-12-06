@@ -15,6 +15,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +141,59 @@ func TestHTTPRangeSource_WindowsLargeReads(t *testing.T) {
 		if len(rg) == 0 {
 			t.Fatal("每个窗口都必须带 Range 头")
 		}
+	}
+}
+
+// TestHTTPRangeSource_RefreshesOnTruncation 链接被掐断（unexpected EOF）⇒ 换新链接续读同一窗口。
+//
+// 真机依据（2026-12-06 NHDTB-035）：pikpak 直链在**累计 140 MiB** 处稳定 EOF（同偏移必现），
+// 151 MB 的块必须中途换链才能读完。
+func TestHTTPRangeSource_RefreshesOnTruncation(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("Q"), repairReadWindow*2)
+	var calls int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		// 第一次请求（窗口 0）：只给一半就断开 ⇒ 触发 unexpected EOF。
+		if calls == 1 {
+			w.Header().Set("Content-Range", "bytes 0-0/"+strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:len(payload)/4]) // 故意短给
+			return
+		}
+		http.ServeContent(w, r, "f.bin", timeZero, bytes.NewReader(payload))
+	}))
+	t.Cleanup(srv.Close)
+
+	refreshed := 0
+	src := &httpRangeSource{client: srv.Client(), url: srv.URL + "/f.bin", size: int64(len(payload)),
+		refresh: func(context.Context) (string, error) {
+			refreshed++
+			return srv.URL + "/f.bin?v=2", nil
+		}}
+	buf := make([]byte, len(payload))
+	if _, err := src.ReadAt(context.Background(), buf, 0); err != nil {
+		t.Fatalf("ReadAt: %v", err)
+	}
+	if !bytes.Equal(buf, payload) {
+		t.Fatal("换链续读后内容不一致")
+	}
+	if refreshed != 1 {
+		t.Fatalf("应换链 1 次，实际 %d", refreshed)
+	}
+}
+
+// TestHTTPRangeSource_NoRefreshNoRetry 无 refresh（显式 --source-url）⇒ 错误直接上抛。
+func TestHTTPRangeSource_NoRefreshNoRetry(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-0/100")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("short")) // 短给
+	}))
+	t.Cleanup(srv.Close)
+	src := &httpRangeSource{client: srv.Client(), url: srv.URL + "/f.bin", size: 100}
+	if _, err := src.ReadAt(context.Background(), make([]byte, 32), 0); err == nil {
+		t.Fatal("无 refresh 时应报错（不静默重试）")
 	}
 }
