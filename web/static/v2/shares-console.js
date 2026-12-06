@@ -162,7 +162,8 @@
       message: '分享 ' + (s.filename || s.token) + ' 撤销后链接立即失效。',
       okText: '撤销', danger: true
     }, function () {
-      api.json('DELETE', '/api/shares/' + encodeURIComponent(s.token))
+      // **返回 Promise**：`v2confirm` 据此保持对话框打开、禁用 Ok（防重复撤销）。
+      return api.json('DELETE', '/api/shares/' + encodeURIComponent(s.token))
         .then(function () {
           if (window.v2toast) { window.v2toast('ok', '已撤销'); }
           load();
