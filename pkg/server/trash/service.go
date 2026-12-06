@@ -60,3 +60,15 @@ func (s *Service) files() *files.Service {
 	}
 	return s.d.Files()
 }
+
+// logger 是 nil 安全的日志器（未注入 ⇒ slog.Default）。
+//
+// 为什么需要它（2026-12-05）：`trashEntryOp` 的「非 HTTPError 真实失败」分支
+// 直接写 `s.d.Logger.Error(...)` —— Deps.Logger 为 nil 时 panic（判据 16：
+// 写了访问器 ≠ 用了访问器；本包此前漏了这一处）。
+func (s *Service) logger() *slog.Logger {
+	if s.d.Logger == nil {
+		return slog.Default()
+	}
+	return s.d.Logger
+}

@@ -178,7 +178,7 @@ func (s *Service) trashEntryOp(w http.ResponseWriter, r *http.Request,
 		}
 		// 非 HTTPError 的真实失败必须留痕（此前只回通用文案 ⇒ 排查无线索；多卷跨卷定位后
 		// 更易出现「某个卷上不可预期的错误」，需可诊断）。
-		s.d.Logger.Error(logMsg, "file", file, "volume", volume, "error", err.Error())
+		s.logger().Error(logMsg, "file", file, "volume", volume, "error", err.Error())
 		httpjson.Send(w, http.StatusInternalServerError, response{Success: false, Message: failMsg})
 		return
 	}
