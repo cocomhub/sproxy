@@ -111,9 +111,18 @@
    * 未装配 confirm（脚本缺失）时**直接执行**：确认是体验保障，不应让功能不可用
    * （既有 `v2confirm` 调用点同此语义）。
    */
+  /**
+   * confirmDo 统一包装破坏性确认。
+   *
+   * **必须返回 Promise**：`v2confirm` 见到 Promise 才保持对话框打开、把 Ok 变「处理中…」并阻止二次提交。
+   * 此前这里丢弃了返回值，且下面三个调用点的回调也不返回 ⇒ 点「删除」框秒关，请求在途时毫无反馈
+   * （与 #1837/#1842 同一契约，只是多了一层 `confirmDo` 间接）。
+   *
+   * @returns {Promise|undefined}
+   */
   function confirmDo(title, message, okText, fn) {
-    if (typeof window.v2confirm !== 'function') { fn(); return; }
-    window.v2confirm({ title: title, message: message, okText: okText, danger: true }, fn);
+    if (typeof window.v2confirm !== 'function') { return Promise.resolve(fn()); }
+    return window.v2confirm({ title: title, message: message, okText: okText, danger: true }, fn);
   }
 
   function run(promise, okMsg) {
@@ -294,7 +303,7 @@
         actTd.appendChild(actionBtn('删除', function () {
           // 破坏性动作显式确认（此前直接删组：误点一次即丢失组内任务的组织关系）。
           confirmDo('删除任务组？', '组内任务不会被删除，但组本身与链式关系将移除。', '删除',
-            function () { run(api.json('DELETE', '/api/cloud/groups/' + encodeURIComponent(g.id)), '已删除组'); });
+            function () { return run(api.json('DELETE', '/api/cloud/groups/' + encodeURIComponent(g.id)), '已删除组'); });
         }));
       }
       tr.appendChild(actTd);
@@ -506,7 +515,7 @@
       actTd.appendChild(actionBtn('删除', function () {
         // 破坏性动作显式确认（同步任务的冲突记录会一并清理，不可恢复）。
         confirmDo('删除同步任务？', '任务与已记录的冲突项将一并删除，不可恢复。', '删除',
-          function () { run(api.json('DELETE', '/api/sync/tasks/' + encodeURIComponent(t.id)), '已删除同步任务'); });
+          function () { return run(api.json('DELETE', '/api/sync/tasks/' + encodeURIComponent(t.id)), '已删除同步任务'); });
       }));
       tr.appendChild(actTd);
       body.appendChild(tr);
@@ -566,7 +575,7 @@
           confirmDo('解决冲突？',
             '采用' + (choice === 'ours' ? '我方' : '对方') + '版本覆盖：' + (c.path || ''),
             '采用', function () {
-              run(api.json('POST', '/api/sync/conflicts/' + encodeURIComponent(c.id) + '/resolve', {
+              return run(api.json('POST', '/api/sync/conflicts/' + encodeURIComponent(c.id) + '/resolve', {
                 body: new TextEncoder().encode(JSON.stringify({ choice: choice })),
                 contentType: 'application/json'
               }), '冲突 ' + c.id + ' 已解决');   // run() 成功后统一 load() 会连带刷新冲突列表

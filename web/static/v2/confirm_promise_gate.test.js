@@ -51,7 +51,12 @@ test('确认回调里发写请求必须返回 Promise（v2confirm 契约）', ()
     const lines = fs.readFileSync(path.join(DIR, f), 'utf8').split('\n');
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
-      if (l.indexOf('v2confirm(') === -1 && l.indexOf('confirmDanger(') === -1) { continue; }
+      // 覆盖三类入口：直接 v2confirm、项目内的 confirmDanger 包装、以及**自定义包装**
+      // （如 transfer.js 的 confirmDo —— 它此前丢弃返回值，导致下面三个调用点即使写了 onOk 也不生效）。
+      if (l.indexOf('v2confirm(') === -1 && l.indexOf('confirmDanger(') === -1 &&
+          l.indexOf('confirmDo(') === -1) {
+        continue;
+      }
       const blk = blockFrom(lines, i);
       // 只关心「回调里发写请求」的场景（GET 读不需要防重复）。
       if (!/api\.json\(\s*'(POST|PUT|DELETE)'/.test(blk)) { continue; }
@@ -59,6 +64,8 @@ test('确认回调里发写请求必须返回 Promise（v2confirm 契约）', ()
       if (Object.prototype.hasOwnProperty.call(ALLOW, key)) { continue; }
       // 允许三种返回形态：return api.json(...) / return run(...) / return commit()。
       if (/return\s+(api\.json|run|commit|window\.)/.test(blk)) { continue; }
+      // 包装函数**定义行**（`function confirmDo(...)`）不是调用点，由下面那条专用断言守。
+      if (/function\s+confirmDo\s*\(/.test(l)) { continue; }
       bad.push(key + '  ' + l.trim().slice(0, 60));
     }
   }
@@ -70,4 +77,13 @@ test('ALLOW 每一条都必须有理由', () => {
   for (const [k, v] of Object.entries(ALLOW)) {
     assert.ok(v && v.trim().length >= 4, `ALLOW["${k}"] 必须写明理由`);
   }
+});
+
+test('包装函数 confirmDo 必须把 v2confirm 的 Promise 返回出去', () => {
+  // 说明（2026-12-05 实测）：对话框开/关由**回调的返回值**决定（confirm.js 见 Promise 才保持打开），
+  // 因此 `confirmDo` 丢返回值本身不会让框秒关 —— 但它让调用方无法串联/等待，
+  // 且是「返回值不重要」这一误解的源头（三处调用点因此都没 return）。仍要求返回。
+  const src = fs.readFileSync(path.join(DIR, 'transfer.js'), 'utf8');
+  assert.match(src, /return window\.v2confirm\(\{ title: title/,
+    'confirmDo 必须 return v2confirm(...)：否则它包装的三处删除/解决冲突都无法保持对话框打开');
 });
