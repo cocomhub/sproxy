@@ -8,7 +8,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
@@ -193,4 +196,76 @@ func TestMergeFederationNodes_NoClient(t *testing.T) {
 // testLogger 返回丢弃输出的日志器。
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// ── handlers（未装配 / 已装配两态）───────────────────────────────────────
+
+// TestHandlers_HubNotEnabled 路由表为 nil ⇒ 全部端点 404（不 panic、不伪装空列表）。
+//
+// 关键：**404 而非 200 空列表** —— 「hub 没启用」与「hub 启用但没节点」是两回事，
+// 前者应显式告知，后者才是空数组。
+func TestHandlers_HubNotEnabled(t *testing.T) {
+	t.Parallel()
+	s := New(Deps{})
+	cases := []struct {
+		name string
+		fn   func(http.ResponseWriter, *http.Request)
+	}{
+		{"nodes", s.NodesHandler},
+		{"remove", s.RemoveNodeHandler},
+		{"stats", s.StatsHandler},
+		{"services", s.ServicesHandler},
+		{"federation-nodes", s.FederationNodesHandler},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		c.fn(rec, httptest.NewRequest(http.MethodGet, "/api/hub/x", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: 未启用时应 404，got %d", c.name, rec.Code)
+		}
+	}
+}
+
+// TestStatsHandler_CountsByMesh 统计按**调用方 mesh** 过滤（M-9）。
+func TestStatsHandler_CountsByMesh(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	s := New(Deps{
+		RouteTable: func() *hub.MeshRouteTable { return rt },
+		Mesh:       func(*http.Request) string { return "a" },
+	})
+	rec := httptest.NewRecorder()
+	s.StatsHandler(rec, httptest.NewRequest(http.MethodGet, "/api/hub/stats", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "nodes_connected") {
+		t.Fatalf("响应缺 nodes_connected: %s", rec.Body.String())
+	}
+}
+
+// TestRemoveNodeHandler_MissingID 缺 id ⇒ 400（参数错误先于存在性）。
+func TestRemoveNodeHandler_MissingID(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	s := New(Deps{RouteTable: func() *hub.MeshRouteTable { return rt }})
+	rec := httptest.NewRecorder()
+	s.RemoveNodeHandler(rec, httptest.NewRequest(http.MethodDelete, "/api/hub/nodes/", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 id 应 400，got %d", rec.Code)
+	}
+}
+
+// TestRemoveNodeHandler_UnknownNode 不存在的节点 ⇒ 404。
+func TestRemoveNodeHandler_UnknownNode(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	s := New(Deps{RouteTable: func() *hub.MeshRouteTable { return rt }})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/hub/nodes/x", nil)
+	req.SetPathValue("id", "nope")
+	s.RemoveNodeHandler(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的节点应 404，got %d", rec.Code)
+	}
 }
