@@ -590,6 +590,10 @@ func statusForRetryable(retryable bool) Status {
 }
 
 // itemID 由 (Kind,Volume,Path) 派生**稳定 ID**（同事项重复登记必须合并）。
+// ItemID 返回事项的稳定 ID（Kind+Volume+Path 派生）。供装配层在「已用其它手段修好」时
+// 定位并 resolve 对应事项（例如 `repair-chunks` 成功后闭环 `blob_chunk_missing`）。
+func ItemID(k Kind, vol, p string) string { return itemID(k, vol, p) }
+
 func itemID(k Kind, vol, p string) string {
 	sum := sha256.Sum256([]byte(string(k) + "\x00" + vol + "\x00" + p))
 	return string(k) + ":" + hex.EncodeToString(sum[:])[:16]
