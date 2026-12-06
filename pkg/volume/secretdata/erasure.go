@@ -309,9 +309,11 @@ func (s *SecretdataFS) reportChunkMissingOnRead(rel, container string, chunk int
 		return
 	}
 	slog.Warn("secretdata: 读取发现分块缺失（后端不存在）", "rel", rel, "chunk", chunk, "container", container, "error", err)
-	s.reportStorageIssue(issueKindBlobChunkMissing, rel,
-		"读取时后端确认分块不存在（该文件不可读）；需从源重传或 repair-chunks；chunk="+
-			itoa(chunk)+" 容器="+container+" 错误: "+err.Error(), false)
+	// detail 只留可操作事实（缺哪个分块 + 处置建议）：容器与后端原始错误在 WARN 日志里
+	// （含完整远端路径，直接拼进事项会到 600+ 字符，淹没 `sclient issues` 输出）。
+	s.reportStorageIssue(issueKindBlobChunkMissing, rel, truncateIssueDetail(
+		"读取时后端确认分块不存在（该文件不可读）；需从源重传或 `sclient volume repair-chunks`；chunk="+
+			itoa(chunk)+"（容器与错误详情见服务端日志）"), false)
 }
 
 // readChunkRangeBytesUncached 是 readChunkRangeBytes 的无缓存本体（原实现，零回归）。
@@ -465,8 +467,8 @@ func (s *SecretdataFS) withCacheInvalidateRetry(ctx context.Context, rel string,
 // `blob_pending_verify` 同一纪律（**绝不静默**），区别是：MAC 失败是**确定性**的，
 // 自动重试必然复现同一结果 ⇒ 直接 `needs_human`（修复只能从源重传）。
 func (s *SecretdataFS) reportReadFailure(rel string, err error) {
-	detail := "读取解密失败（缓存失效重试后仍失败）：" + errString(err) +
-		" ⇒ 该文件当前不可读；确定性 MAC 失败无法靠重试修复，需从源重传（可用上传清单/本地副本定位）"
+	detail := truncateIssueDetail("读取解密失败（缓存失效重试后仍失败）：" + errString(err) +
+		" ⇒ 该文件当前不可读；确定性 MAC 失败无法靠重试修复，需从源重传（可用上传清单/本地副本定位）")
 	s.reportStorageIssue(issueKindBlobReadFailed, rel, detail, false)
 }
 
