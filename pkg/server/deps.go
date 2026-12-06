@@ -242,6 +242,10 @@ type volumeDeps struct {
 	// externalSrcSvc 是外部卷下载解析器（P3 下放）
 	externalSrcSvc *externalsource.Service
 
+	// usage 是卷用量**报告值**的短时缓存（见 volume_usage_cache.go）：指标 30s、API 2s。
+	// 仅避免重复扫描账本；配额强制路径仍走实时 Counter.Used()。
+	usage metrics.UsageCache
+
 	// externalHealth 是外部卷健康探测缓存（roadmap 3.3 P1 后端健康探针）：
 	// map[卷名]{state, at}，30s TTL 内复用上次探测结果（惰性：列表触发，无后台 goroutine）。
 	// healthMu 串行化读写（列表并发安全）。nil = 未装配探针（零回归）。
