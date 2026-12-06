@@ -11,6 +11,7 @@ package secretdata
 //   - 远端长度与 meta 不一致 ⇒ 拒绝（防用错源写出错数据）。
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -107,5 +108,37 @@ func TestProbeRemoteSize_ParsesTotal(t *testing.T) {
 	}
 	if n != 1234 {
 		t.Fatalf("总长度应为 1234，实际 %d", n)
+	}
+}
+
+// TestHTTPRangeSource_WindowsLargeReads 大区间必须**分窗**请求（2026-12-06 真机）：
+// 单请求 151 MB 会被单次超时打断（实测「要 151223564，得 34119669: deadline exceeded」）。
+func TestHTTPRangeSource_WindowsLargeReads(t *testing.T) {
+	t.Parallel()
+	const total = repairReadWindow*2 + 12345
+	payload := bytes.Repeat([]byte("Z"), total)
+	var ranges []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		http.ServeContent(w, r, "big.bin", timeZero, bytes.NewReader(payload))
+	}))
+	t.Cleanup(srv.Close)
+
+	src := &httpRangeSource{client: srv.Client(), url: srv.URL + "/big.bin", size: total}
+	buf := make([]byte, total)
+	if _, err := src.ReadAt(context.Background(), buf, 0); err != nil {
+		t.Fatalf("ReadAt: %v", err)
+	}
+	if !bytes.Equal(buf, payload) {
+		t.Fatal("分窗读取内容不一致")
+	}
+	// 3 个窗口 ⇒ 3 个 Range 请求（而不是 1 个巨请求）。
+	if len(ranges) != 3 {
+		t.Fatalf("应分 3 窗请求，实际 %d 个：%v", len(ranges), ranges)
+	}
+	for _, rg := range ranges {
+		if len(rg) == 0 {
+			t.Fatal("每个窗口都必须带 Range 头")
+		}
 	}
 }

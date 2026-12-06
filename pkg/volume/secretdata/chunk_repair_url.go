@@ -52,6 +52,15 @@ type httpRangeSource struct {
 func (h *httpRangeSource) Close() error { return nil }
 
 // ReadAt 实现 io.ReaderAt（用单个 Range 请求）。支持并发调用（http.Client 安全）。
+// repairReadWindow 是远端源单次 Range 请求的窗口大小（2026-12-06 真机修复）。
+//
+// 为什么必须分窗：修复按**整块**读明文（真机 NHDTB-035 单块 151 MB）——一次请求 151 MB
+// 会被单次请求超时打断（实测「要 151223564，得 34119669: context deadline exceeded」），
+// 且要在内存里攒满整块。分窗后每个请求只 ~4 MiB（1–4 s 量级），既有超时语义成立，
+// 失败也能快速定位到具体窗口。
+const repairReadWindow = 4 << 20
+
+// ReadAt 分窗读取 [off, off+len(p))：每窗一个 Range 请求，逐窗写入 p。
 func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -59,24 +68,45 @@ func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int,
 	if off < 0 || off+int64(len(p)) > h.size {
 		return 0, io.EOF
 	}
+	written := 0
+	for written < len(p) {
+		if err := ctx.Err(); err != nil {
+			return written, fmt.Errorf("secretdata: 远端源读取被取消（已读 %d/%d）: %w", written, len(p), err)
+		}
+		n := len(p) - written
+		if n > repairReadWindow {
+			n = repairReadWindow
+		}
+		cur := off + int64(written)
+		if rerr := h.readWindow(ctx, p[written:written+n], cur); rerr != nil {
+			return written, rerr
+		}
+		written += n
+	}
+	return written, nil
+}
+
+// readWindow 读取单个窗口（一次 Range 请求）。
+func (h *httpRangeSource) readWindow(ctx context.Context, dst []byte, off int64) error {
 	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, h.url, nil)
 	if rerr != nil {
-		return 0, rerr
+		return rerr
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+int64(len(p))-1))
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+int64(len(dst))-1))
 	resp, derr := h.client.Do(req)
 	if derr != nil {
-		return 0, fmt.Errorf("secretdata: 远端源区间读取失败: %w", derr)
+		return fmt.Errorf("secretdata: 远端源区间读取失败（off=%d len=%d）: %w", off, len(dst), derr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusPartialContent {
-		return 0, fmt.Errorf("secretdata: 远端源不支持区间读取（status=%d），拒绝整文件下载", resp.StatusCode)
+		return fmt.Errorf("secretdata: 远端源不支持区间读取（status=%d），拒绝整文件下载", resp.StatusCode)
 	}
-	n, cerr := io.ReadFull(resp.Body, p)
-	if cerr != nil {
-		return n, fmt.Errorf("secretdata: 远端源区间读取不完整（要 %d，得 %d）: %w", len(p), n, cerr)
+	if _, cerr := io.ReadFull(resp.Body, dst); cerr != nil {
+		return fmt.Errorf("secretdata: 远端源区间读取不完整（off=%d 要 %d）: %w", off, len(dst), cerr)
 	}
-	return n, nil
+	// 读尽余量（部分服务端会多给一点），避免连接无法复用。
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
 }
 
 // probeRemoteSize 用一次 `Range: bytes=0-0` 探测远端对象的**总长度**并确认支持区间读。
