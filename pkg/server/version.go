@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,7 +62,40 @@ func (h *Handlers) listVersionsHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sendJSONResponse(w, map[string]any{"versions": versions}, http.StatusOK)
+	// **分页与截断**（2026-12-04 读面契约）：版本数量受 `versioning.max_versions`/保留期约束，
+	// 但**配置为 0（不限）时**可以无限增长；此前整个列表一次返回，既不限流也不标注。
+	// 现在：`limit`（默认 200）截取最近 N 个，`total` 给快照总量，`truncated` 明确「还有更早的」
+	// ——「只给了 N 个」不得被读成「只有 N 个」。
+	page, total, truncated, offset := pageVersions(versions, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
+	sendJSONResponse(w, map[string]any{
+		"versions": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
+	}, http.StatusOK)
+}
+
+// defaultVersionsLimit 是版本列表的默认页大小（可用 `limit` 覆盖，上限 1000）。
+const defaultVersionsLimit = 200
+
+// pageVersions 按 `limit`/`offset` 切页并给出总量与是否截断（纯函数，便于单测）。
+//
+// `versions` 已按 version id **倒序**（最近在前，见 buildVersionList 的上游排序），因此
+// `truncated` 表示「还有更早的版本没返回」。
+func pageVersions(all []VersionInfo, rawLimit, rawOffset string) (page []VersionInfo, total int, truncated bool, offset int) {
+	total = len(all)
+	limit := defaultVersionsLimit
+	if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+		limit = n
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if n, err := strconv.Atoi(rawOffset); err == nil && n > 0 {
+		offset = n
+	}
+	if offset >= total {
+		return []VersionInfo{}, total, false, offset
+	}
+	end := min(offset+limit, total)
+	return all[offset:end], total, end < total, offset
 }
 
 // resolveVersionListTarget 解析并校验版本列表请求（filename / 路径 / 版本特性 / 租户视图 /
