@@ -279,7 +279,8 @@
       message: '将清空**全部卷**的回收站条目，此操作不可撤销。',
       okText: '清空', danger: true
     }, function () {
-    api.json('POST', '/api/trash/empty?all=1', {})
+    // **返回 Promise**：清空全部卷的回收站可能删除大量文件，期间对话框保持打开并禁用 Ok。
+    return api.json('POST', '/api/trash/empty?all=1', {})
       .then(function (body) {
         // 说真话：用服务端的 `removed` 数量，而不是对空回收站也回一句「已清空」。
         if (window.v2toast) {

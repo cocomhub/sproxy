@@ -554,7 +554,8 @@
         // （见 pkg/files/write_ops.go RemoveDir 注释与 TestRmdir_LocalVolumeDeletesLogicalDir）。
         var path = isDir ? '/rmdir?dirname=' + enc(rel) + '&force=true'
           : '/delete?filename=' + enc(rel) + '&soft=' + (deleteMode() === 'hard' ? 'false' : 'true');
-        run(api.json('POST', path, { headers: ops.checksumHeader(checksum) }), function (body) {
+        // **返回**：大目录 rmdir 可能较慢，对话框保持打开（Ok 变「处理中…」）并阻止重复提交。
+        return run(api.json('POST', path, { headers: ops.checksumHeader(checksum) }), function (body) {
           // 服务端 outcome=absent（幂等删除）⇒ 不得声称「已删除」。
           if (body && body.outcome === 'absent') { return T('toast.deleteAbsent') + name; }
           return T('toast.deleted') + name;
