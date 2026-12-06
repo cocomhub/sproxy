@@ -406,16 +406,63 @@
   var describeError = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
 
   /** 强制刷新（清卷状态缓存）后重载列表；可针对当前卷。 */
+  /**
+   * pollRefresh 轮询异步刷新状态，结束后刷新列表。
+   *
+   * 为什么需要（2026-12-05）：大卷全量重扫实测 > 5 分钟（1451 容器），同步 POST 会被客户端超时
+   * 误判为失败（服务端仍在跑）。服务端早已支持 `?async=true` + 状态端点（CLI 已在用），
+   * 只有 Web UI 还在发同步请求 —— 这里把 UI 接上。
+   *
+   * 轮询上限按服务端 2 小时任务上限的粗粒度兜底（600 次 × 3s = 30 分钟），超时只提示不重试
+   * （重扫幂等，用户可再点一次）。
+   */
+  function pollRefresh(vol, doneMsg) {
+    var tries = 0;
+    var tick = function () {
+      return window.v2api.json('GET', '/api/volumes/refresh/status?volume=' + encodeURIComponent(vol))
+        .then(function (st) {
+          if (st && st.running) {
+            tries += 1;
+            if (tries > 600) { throw new Error('刷新状态轮询超时（可稍后刷新页面查看结果）'); }
+            return new Promise(function (r) { setTimeout(r, 3000); }).then(tick);
+          }
+          if (window.v2toast) {
+            var failed = !!(st && st.error);
+            window.v2toast(failed ? 'bad' : 'ok',
+              failed ? ('刷新失败：' + st.error) : ((st && st.message) || doneMsg || '卷索引已重建'));
+          }
+          load();
+        });
+    };
+    return tick();
+  }
+
   function forceRefresh() {
     var api = window.v2api;
     if (!api) { return; }
-    var path = '/api/volumes/refresh' + (state.volume ? '?volume=' + encodeURIComponent(state.volume) : '');
-    api.json('POST', path).then(function () {
-      if (window.v2toast) { window.v2toast('ok', '已刷新卷状态'); }
-      load();
+    var btn = el('v2-vol-refresh');
+    // busy 态：大卷重建期间按钮不可重复点（服务端同卷单飞，但重复点会让人以为"没生效"）。
+    var restore = (window.v2inflight && window.v2inflight.enter) ? window.v2inflight.enter(btn, '刷新中…') : function () {};
+    var q = state.volume ? ('?volume=' + encodeURIComponent(state.volume) + '&async=true') : '';
+    api.request('POST', '/api/volumes/refresh' + q).then(function (resp) {
+      var accepted = resp.status === 202;
+      return resp.text().then(function (txt) {
+        var body = {};
+        try { body = txt ? JSON.parse(txt) : {}; } catch (e) { body = {}; }
+        // 选定具体卷时**总是**轮询状态（不靠 202 判定控制流）：异步重建第一次查询就是
+        // running=false ⇒ 立即结束；本地卷（同步、毫秒级）也只多一次 GET。少一个分支少一类漂移。
+        if (state.volume) {
+          if (window.v2toast && accepted) {
+            window.v2toast('ok', '已开始后台重建卷索引（可离开本页，完成后自动刷新）');
+          }
+          return pollRefresh(state.volume, body && body.message);
+        }
+        if (window.v2toast) { window.v2toast('ok', (body && body.message) || '已刷新卷状态'); }
+        load();
+      });
     }).catch(function (e) {
       if (window.v2toast) { window.v2toast('bad', describeError(e, '刷新').text); }
-    });
+    }).then(function () { restore(); });
   }
 
   /**
