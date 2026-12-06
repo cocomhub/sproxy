@@ -322,6 +322,9 @@ BuildAt: 2026-06-01T12:00:00Z
 - **无需任何外部源**：parity ^ 其余分块复原缺失块明文 → 重算同名同字节密文 → 写回（先备份）；
 - 复原结果必须通过 `OrigSHA256` 校验（XOR 只能恢复**一块**，多块缺失会得到垃圾 ⇒ fail-closed）；
 - 未启用 erasure / 文件无 parity 记录 ⇒ 明确报错（不猜、不静默成功）；后端不支持该能力 ⇒ `501`；
+- **修复成功即闭环事项**：`repair-chunks` 实际修复了分块且无残留时，对应的
+  `blob_chunk_missing` 事项自动标记为 `resolved`（`note` 记录 repaired 数量）；
+  dry-run / 未修任何块 / 仍有残留**不闭环**（清单必须反映真实状态）。
 - 事项状态语义：执行器返回「不适用自动处理」（如该卷未启用 erasure 且未开启来源解析）时，
   事项**立即转 `needs_human`**（`last_error` 写明原因），**不消耗重试额度、不计失败**；
 - **自动修复**：配置 `repair_auto_backup_dir` 后，元数据审计发现的 `blob_chunk_missing` 事项会

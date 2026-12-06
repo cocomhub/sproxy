@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
@@ -99,6 +100,9 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, map[string]any{"success": false, "message": msg, "error": err.Error()}, status)
 		return
 	}
+	// **闭环事项**：修复成功（已修块 >0 且无残留）时把对应的 `blob_chunk_missing` 标记为已处置，
+	// 否则运维还得手工 `issues-resolve`（修复与事项脱节 = 清单永远不收敛）。
+	h.resolveChunkMissingIssue(r.Context(), name, rel, out)
 	// 业务审计（R35-b）：修复是**写数据**的动作，必须留痕（谁、哪卷、哪文件、修了几块）。
 	h.RecordAudit(r.Context(), AuditEvent{
 		Action: auditActionChunkRepair, ObjectType: "file", Object: name + ":" + rel,
@@ -106,6 +110,26 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
+}
+
+// resolveChunkMissingIssue 在修复成功后闭环 `blob_chunk_missing` 事项（nil 安全）。
+//
+// 只在「确有修复 + 无残留」时闭环：部分成功/未修任何块都不算解决（清单必须反映真实状态）。
+func (h *Handlers) resolveChunkMissingIssue(ctx context.Context, volume, rel string, rep registry.ChunkRepairReport) {
+	if h == nil || h.issueCenter == nil || rep.DryRun {
+		return
+	}
+	if len(rep.Repaired) == 0 || len(rep.StillMissing) > 0 {
+		return
+	}
+	mgr := h.issueCenter.Manager()
+	if mgr == nil {
+		return
+	}
+	id := issues.ItemID(issues.KindBlobChunkMissing, volume, rel)
+	if mgr.Resolve(id, "已通过 repair-chunks 修复（repaired="+strconv.Itoa(len(rep.Repaired))+"）") {
+		slog.Info("缺失分块修复成功，事项已闭环", "volume", volume, "rel", rel, "issue", id)
+	}
 }
 
 // repairErrorStatus 把修复失败映射为 (状态码, 文案)：调用方前置条件 ⇒ 400，其余 500。
