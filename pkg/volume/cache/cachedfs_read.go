@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	stdfs "io/fs"
+	"log/slog"
 	"math"
 	"time"
 
@@ -25,10 +26,14 @@ func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) 
 	}
 	remoteSize, ok := c.remoteFileSize(ctx, p)
 	if !ok {
+		slog.Debug("cache: 整文件远端大小不可判定（fail-open 直读）", "volume", c.opts.Volume, "path", p, "private", c.opts.Entry.Private)
 		c.recordMiss()
 		return c.inner.OpenRead(ctx, p)
 	}
 	if !c.cacheable(ref, remoteSize) {
+		d := c.decisionFor(ref, remoteSize)
+		slog.Debug("cache: 整文件策略判定不缓存", "volume", c.opts.Volume, "path", p,
+			"size", remoteSize, "reason", d.Reason, "private", c.opts.Entry.Private)
 		return c.inner.OpenRead(ctx, p)
 	}
 	// 单飞：同一文件同一时刻只有一个读者回源，其余排队后重新查本地（命中即用）。
@@ -136,6 +141,8 @@ func (c *CachedFS) openRange(ctx context.Context, p string, offset, size int64) 
 	}
 	fileSize, err := c.remoteRangeSize(ctx, p)
 	if err != nil {
+		slog.Debug("cache: 区间读远端大小不可判定（fail-open 直读）", "volume", c.opts.Volume,
+			"path", p, "offset", offset, "size", size, "error", err)
 		// 远端大小不可判定（Stat 瞬时失败等）但请求区间**已被本地窗口完整覆盖**：fail-open
 		// 按本地读（缓存是加速层，元信息探测失败不得让本来可读的本地数据变成读失败）。
 		// 此时没有可信的远端大小，窗口裁剪取本轮请求终点 `end`（只会少读、不会读到窗口外）。

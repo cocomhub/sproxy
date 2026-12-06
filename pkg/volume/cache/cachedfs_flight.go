@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,8 @@ func (c *CachedFS) cacheableRef(p string, size int64) (EntryRef, Decision, bool)
 	}
 	decision := c.decisionFor(ref, size)
 	if decision.Action != ActionCache {
+		slog.Debug("cache: 策略判定不缓存", "volume", c.opts.Volume, "path", ref.Path,
+			"size", size, "reason", decision.Reason, "private", c.opts.Entry.Private)
 		return EntryRef{}, Decision{}, false
 	}
 	return ref, decision, true

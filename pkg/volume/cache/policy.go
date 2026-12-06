@@ -93,6 +93,8 @@ type Decision struct {
 	// 由 `Pool` 的核对侧经 `TTLFunc` 消费；**不直接删条目**（删除只由核对不一致 / LRU /
 	// 显式 purge 触发）。
 	TTL time.Duration
+	// Reason 是判定原因（诊断用；空 = rule/default 命中，见 decisionFor 的日志）。
+	Reason string
 }
 
 // BuiltinContext 是策略的**卷级内置上下文**（构造期注入，运行期不变）。
@@ -195,16 +197,16 @@ func NewPolicy(cfg PolicyConfig, b BuiltinContext) (*Policy, error) {
 // 忽略用户规则的体积约束、只按路径匹配。
 func (p *Policy) Decide(rel string, size int64, ctx EntryContext) Decision {
 	if p == nil {
-		return Decision{Action: ActionNoCache}
+		return Decision{Action: ActionNoCache, Reason: "nil_policy"}
 	}
-	if p.builtinExcludes(rel, ctx) {
-		return Decision{Action: ActionNoCache}
+	if excluded, reason := p.builtinExcludes(rel, ctx); excluded {
+		return Decision{Action: ActionNoCache, Reason: reason}
 	}
 	if idx, ok := p.compiled.ResolveIndex(rel, size); ok {
 		r := p.rules[idx]
-		return Decision{Action: r.Action, Part: r.Part, TTL: r.TTL}
+		return Decision{Action: r.Action, Part: r.Part, TTL: r.TTL, Reason: "rule"}
 	}
-	return Decision{Action: p.defaultAction}
+	return Decision{Action: p.defaultAction, Reason: "default"}
 }
 
 // priorityOf 返回 rel 命中的**用户规则**的 Priority（未命中返回 0）；仅供淘汰排序使用。
@@ -225,9 +227,9 @@ func (p *Policy) priorityOf(rel string) int {
 //
 // 判据（全部先于用户规则）：非法路径；私密卷且未显式允许；`.meta` sidecar 后缀；
 // 任一 `.sproxy-` 预留路径段；非 user 桶（含无桶段键，靠 volume.BucketOf 结构判定）。
-func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
+func (p *Policy) builtinExcludes(rel string, ctx EntryContext) (bool, string) {
 	if ctx.IllegalPath {
-		return true
+		return true, "illegal_path"
 	}
 	// 密文容器前缀：按**前缀自身**的桶归属决定是否放行；命中后整棵密文子树可缓存
 	// （容器内是随机/hash 目录 + blob，没有 `<owner>/<bucket>` 段，按后缀判定会恒失败）。
@@ -240,22 +242,25 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	cipherSubtree := p.builtin.explicitPrefixAllows(rel) ||
 		(ctx.Private && p.builtin.autoPrefixAllows(rel))
 	if ctx.Private && !p.builtin.AllowPrivate && !cipherSubtree {
-		return true
+		return true, "private_not_allowed"
 	}
 	// 内置排除恒按**原始路径**判定：前缀放行不得放过 sidecar/预留命名空间。
 	if strings.HasSuffix(rel, ".meta") {
-		return true
+		return true, "meta_suffix"
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
 		if hasReservedPrefix(seg) {
-			return true
+			return true, "reserved_segment"
 		}
 	}
 	if cipherSubtree {
-		return false
+		return false, ""
 	}
 	bucket, _, ok := volume.BucketOf(rel)
-	return !ok || bucket != cacheableBucket
+	if !ok || bucket != cacheableBucket {
+		return true, "non_user_bucket"
+	}
+	return false, ""
 }
 
 // autoPrefixAllows 是**自动推导**通道（secretdata target/source）：前缀自身必须是 user 桶。
