@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -107,7 +109,7 @@ func newNestedSecretWrapperHandlers(t *testing.T, mainCap int64, extra ...Volume
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	h.SetUserVolumeStore(NewUserVolumeStore(mainDir))
+	h.SetUserVolumeStore(uservolume.New(mainDir))
 	// 装配期只登记元数据 + 池（推迟装配）；后端补装与生产 setupServerCore 同层。
 	if aerr := enclosure.AttachAll(context.Background(), h.volSet, testLogger(), enclosure.AttachOptions{}); aerr != nil {
 		t.Fatalf("AttachAll: %v", aerr)

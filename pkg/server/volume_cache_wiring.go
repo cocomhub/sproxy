@@ -52,6 +52,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
@@ -216,7 +218,7 @@ type cacheWiring struct {
 	policies sync.Map // map[string]*cache.Policy
 
 	volSet  atomic.Pointer[registry.Set]
-	uvStore atomic.Pointer[UserVolumeStore]
+	uvStore atomic.Pointer[uservolume.Store]
 
 	// recoverMu/recoverInflight 是「按卷补传」的单飞表（键 = 卷名）：晚装配卷被装饰后触发
 	// 的补传与启动期整体补传可能重叠，单飞避免同一卷被两轮并发扫描（两轮都幂等，重叠只是
@@ -537,7 +539,7 @@ func (w *cacheWiring) bindVolumeSet(set *registry.Set) {
 // 绑定时机在生产是「用户卷恢复之前」（cmd/sproxy 先 SetUserVolumeStore 再
 // restoreUserVolumes）⇒ 这里先扫一遍已持久化声明，把密文目标卷登记好，使**恢复期**
 // 包装目标卷时即按「密文可缓存」判定（否则目标卷先被包装、secretdata 后登记就晚了）。
-func (w *cacheWiring) bindUserVolumeStore(store *UserVolumeStore) {
+func (w *cacheWiring) bindUserVolumeStore(store *uservolume.Store) {
 	if w == nil {
 		return
 	}
@@ -931,12 +933,12 @@ func (w *cacheWiring) volumeInfo(name string) (volumeCacheInfo, bool) {
 // 索引缺失（store 未装配索引文件/首次运行）时**放弃缓存**而不是退化为全量扫描：
 // `volumeInfo` 在请求热路径上被调用（首个请求触发），扫描全部 owner 的目录读文件是
 // O(卷数) 的 IO 放大。缓存是加速层 ⇒ fail-open（宁可不加速）。
-func (w *cacheWiring) userVolumeInfoFromStore(store *UserVolumeStore, name string) (volumeCacheInfo, bool) {
+func (w *cacheWiring) userVolumeInfoFromStore(store *uservolume.Store, name string) (volumeCacheInfo, bool) {
 	uv, ok := store.IndexedVolume(name)
 	if !ok || uv == nil {
 		return volumeCacheInfo{}, false
 	}
-	// UserVolume 不持久化 DirectLink（volumeFromUserVolume 亦不设置）⇒ 恒按非直链
+	// uservolume.Volume 不持久化 DirectLink（uservolume.VolumeFrom 亦不设置）⇒ 恒按非直链
 	// （私密）处理，与恢复路径的 volumePrivate 判定一致。
 	return volumeCacheInfo{typ: uv.Type, extra: uv.Extra}, true
 }

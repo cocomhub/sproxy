@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/filelock"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -161,9 +163,9 @@ func TestWiring_PrivateVolumeNotCached(t *testing.T) {
 // TestWiring_UserVolumeGetsCachedFS 运行期用户卷经 store 的按名索引解析 extra.cache。
 func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir())
+	store := uservolume.New(t.TempDir())
 	// persist_private=true：用户卷不持久化 DirectLink ⇒ 恒按私密处理。
-	if err := store.Create("alice", UserVolume{
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "uv1", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -178,8 +180,8 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 	//
 	// 用**独立 wiring**：同一池已被 uv1 占用时，多卷止血守卫会让 uv2 返回 raw（见
 	// TestWiring_SecondVolumeSamePoolSkipped），本用例只验证私密卷的装饰/策略语义。
-	store2 := NewUserVolumeStore(t.TempDir())
-	if err := store2.Create("alice", UserVolume{
+	store2 := uservolume.New(t.TempDir())
+	if err := store2.Create("alice", uservolume.Volume{
 		Name: "uv2", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(false),
 	}); err != nil {
 		t.Fatalf("Create uv2: %v", err)
@@ -332,7 +334,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 
 	// 装配缓存池 + 装饰器（真实 wiring）。
@@ -629,8 +631,8 @@ func TestWiring_SourceFormRegistersPrefix(t *testing.T) {
 // Extra（否则缓存装饰看不到 extra.cache）；跨 owner 同名 ⇒ 无法唯一归属（查不到）。
 func TestUserVolumeStore_IndexedVolumeKeepsExtraAndOwner(t *testing.T) {
 	t.Parallel()
-	store := NewUserVolumeStore(t.TempDir(), bytes.Repeat([]byte{7}, 32))
-	if err := store.Create("alice", UserVolume{
+	store := uservolume.New(t.TempDir(), bytes.Repeat([]byte{7}, 32))
+	if err := store.Create("alice", uservolume.Volume{
 		Name: "uvx", Owner: "alice", Type: "webdav", Extra: cacheWiringExtra(true),
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -643,12 +645,12 @@ func TestUserVolumeStore_IndexedVolumeKeepsExtraAndOwner(t *testing.T) {
 		t.Fatal("加密落盘不应清空索引里的明文 Extra（缓存装饰按它解析 extra.cache）")
 	}
 	// 另一个 owner 删除同名卷不得摘掉 alice 的索引条目。
-	store.forgetIndexedVolume("bob", "uvx")
+	store.ForgetIndexedVolume("bob", "uvx")
 	if _, ok := store.IndexedVolume("uvx"); !ok {
 		t.Fatal("删除其它 owner 的同名卷不应移除本 owner 的索引条目")
 	}
 	// 跨 owner 同名 ⇒ nil 哨兵 ⇒ 查不到（无法唯一归属）。
-	if err := store.Create("bob", UserVolume{
+	if err := store.Create("bob", uservolume.Volume{
 		Name: "uvx", Owner: "bob", Type: "webdav", Extra: cacheWiringExtra(true),
 	}); err != nil {
 		t.Fatalf("Create bob: %v", err)

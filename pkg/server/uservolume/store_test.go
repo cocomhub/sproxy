@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package uservolume
 
 // user_volume_store_test.go 钉住用户卷 meta store（U2）：每 owner 的 volume 持久化
 // （<storage_root>/<owner>/meta/volume/<name>.json，原子写）+ 扫描恢复。
@@ -18,16 +18,16 @@ import (
 )
 
 // newTestUserVolumeStore 构造绑定到 t.TempDir() 的 store（owner 目录隔离）。
-func newTestUserVolumeStore(t *testing.T) *UserVolumeStore {
+func newTestUserVolumeStore(t *testing.T) *Store {
 	t.Helper()
-	return NewUserVolumeStore(t.TempDir())
+	return New(t.TempDir())
 }
 
 // TestUserVolumeStore_CreateGet 验证 Create → Get 往返（内容一致）。
 func TestUserVolumeStore_CreateGet(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
-	v := UserVolume{Name: "my-disk-1", Type: "baidupcs", Owner: "alice", Capacity: 1 << 30,
+	v := Volume{Name: "my-disk-1", Type: "baidupcs", Owner: "alice", Capacity: 1 << 30,
 		Extra: map[string]any{"bduss": "test", "baidu_root": "/disk1"}}
 	if err := s.Create("alice", v); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -65,7 +65,7 @@ func TestUserVolumeStore_Create_InvalidName(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
 	for _, name := range []string{"", ".", "..", "../x", "a/b", `a\b`, "a:b"} {
-		v := UserVolume{Name: name, Type: "baidupcs", Owner: "alice"}
+		v := Volume{Name: name, Type: "baidupcs", Owner: "alice"}
 		if err := s.Create("alice", v); err == nil {
 			t.Fatalf("Create(name=%q) 应拒绝，got nil", name)
 		}
@@ -76,7 +76,7 @@ func TestUserVolumeStore_Create_InvalidName(t *testing.T) {
 func TestUserVolumeStore_Create_Duplicate(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
-	v := UserVolume{Name: "d1", Type: "baidupcs", Owner: "alice"}
+	v := Volume{Name: "d1", Type: "baidupcs", Owner: "alice"}
 	if err := s.Create("alice", v); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestUserVolumeStore_ListByOwner(t *testing.T) {
 	for _, tc := range []struct{ owner, name string }{
 		{"alice", "a1"}, {"alice", "a2"}, {"bob", "b1"},
 	} {
-		if err := s.Create(tc.owner, UserVolume{Name: tc.name, Type: "baidupcs", Owner: tc.owner}); err != nil {
+		if err := s.Create(tc.owner, Volume{Name: tc.name, Type: "baidupcs", Owner: tc.owner}); err != nil {
 			t.Fatalf("Create(%s/%s): %v", tc.owner, tc.name, err)
 		}
 	}
@@ -121,7 +121,7 @@ func TestUserVolumeStore_ListByOwner(t *testing.T) {
 func TestUserVolumeStore_Delete(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
-	v := UserVolume{Name: "del-me", Type: "baidupcs", Owner: "alice"}
+	v := Volume{Name: "del-me", Type: "baidupcs", Owner: "alice"}
 	if err := s.Create("alice", v); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -150,8 +150,8 @@ func TestUserVolumeStore_Delete_Missing(t *testing.T) {
 func TestUserVolumeStore_AtomicWrite(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s := NewUserVolumeStore(root)
-	v := UserVolume{Name: "atomic-1", Type: "baidupcs", Owner: "alice", Capacity: 10}
+	s := New(root)
+	v := Volume{Name: "atomic-1", Type: "baidupcs", Owner: "alice", Capacity: 10}
 	if err := s.Create("alice", v); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestUserVolumeStore_AtomicWrite(t *testing.T) {
 		t.Fatalf("落盘 JSON 缺字段: %s", data)
 	}
 	// 重新 New store 加载（模拟重启后新实例读取既有文件）
-	s2 := NewUserVolumeStore(root)
+	s2 := New(root)
 	got, err := s2.Get("alice", "atomic-1")
 	if err != nil {
 		t.Fatalf("新实例 Get: %v", err)
@@ -181,7 +181,7 @@ func TestUserVolumeStore_ACLPersistAndRestore(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
 	acl := volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}
-	if err := s.Create("alice", UserVolume{Name: "disk", Type: "baidupcs", ACL: acl}); err != nil {
+	if err := s.Create("alice", Volume{Name: "disk", Type: "baidupcs", ACL: acl}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	got, err := s.ScanRestore()
@@ -204,7 +204,7 @@ func TestUserVolumeStore_ACLPersistAndRestore(t *testing.T) {
 func TestUserVolumeStore_ACLZeroValueCompat(t *testing.T) {
 	t.Parallel()
 	s := newTestUserVolumeStore(t)
-	if err := s.Create("alice", UserVolume{Name: "legacy", Type: "baidupcs"}); err != nil {
+	if err := s.Create("alice", Volume{Name: "legacy", Type: "baidupcs"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	got, err := s.Get("alice", "legacy")
@@ -220,16 +220,16 @@ func TestUserVolumeStore_ACLZeroValueCompat(t *testing.T) {
 func TestUserVolumeStore_ScanRestore(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s := NewUserVolumeStore(root)
+	s := New(root)
 	for _, tc := range []struct{ owner, name string }{
 		{"alice", "a1"}, {"alice", "a2"}, {"bob", "b1"},
 	} {
-		if err := s.Create(tc.owner, UserVolume{Name: tc.name, Type: "baidupcs", Owner: tc.owner}); err != nil {
+		if err := s.Create(tc.owner, Volume{Name: tc.name, Type: "baidupcs", Owner: tc.owner}); err != nil {
 			t.Fatalf("Create(%s/%s): %v", tc.owner, tc.name, err)
 		}
 	}
 	// 新实例扫描恢复
-	s2 := NewUserVolumeStore(root)
+	s2 := New(root)
 	vols, err := s2.ScanRestore()
 	if err != nil {
 		t.Fatalf("ScanRestore: %v", err)
@@ -256,14 +256,14 @@ func TestUserVolumeStore_ExtraEncrypted(t *testing.T) {
 	for i := range key {
 		key[i] = byte(i)
 	}
-	s := NewUserVolumeStore(root, key)
-	v := UserVolume{Name: "enc-disk", Type: "baidupcs", Owner: "alice",
+	s := New(root, key)
+	v := Volume{Name: "enc-disk", Type: "baidupcs", Owner: "alice",
 		Extra: map[string]any{"bduss": "secret-token", "baidu_root": "/enc"}}
 	if err := s.Create("alice", v); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	// 落盘 JSON 不得含明文 bduss，必须含 extra_enc。
-	raw, err := os.ReadFile(s.pathFor("alice", "enc-disk"))
+	raw, err := os.ReadFile(s.PathFor("alice", "enc-disk"))
 	if err != nil {
 		t.Fatalf("读落盘文件: %v", err)
 	}
@@ -302,13 +302,13 @@ func TestUserVolumeStore_ExtraEncrypted_NoKeyFailClosed(t *testing.T) {
 	for i := range key {
 		key[i] = byte(i)
 	}
-	s := NewUserVolumeStore(root, key)
-	if err := s.Create("alice", UserVolume{Name: "enc2", Type: "baidupcs", Owner: "alice",
+	s := New(root, key)
+	if err := s.Create("alice", Volume{Name: "enc2", Type: "baidupcs", Owner: "alice",
 		Extra: map[string]any{"bduss": "x"}}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	// 无 key 读取：fail-closed 报错。
-	plain := NewUserVolumeStore(root)
+	plain := New(root)
 	if _, err := plain.Get("alice", "enc2"); err == nil {
 		t.Fatal("无 key 读加密卷应报错（fail-closed），got nil")
 	}

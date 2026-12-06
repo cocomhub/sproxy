@@ -13,9 +13,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -350,8 +351,8 @@ func TestVolumeSettings_PrivateUserVolumeOfOthersIs404(t *testing.T) {
 		Key: "block_policy", Value: json.RawMessage(`{"rules":[]}`),
 	}}})
 	// 把该卷登记成 alice 的用户卷（owner-only ACL：Mode=allow + 单 owner 白名单）
-	uv := &UserVolumeStore{root: t.TempDir(), ownerLocks: map[string]*sync.Mutex{}}
-	if err := uv.Create("alice", UserVolume{
+	uv := uservolume.New(t.TempDir())
+	if err := uv.Create("alice", uservolume.Volume{
 		Name: "alice-vault", Type: "secretdata",
 		ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}},
 	}); err != nil {

@@ -27,7 +27,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -81,7 +82,7 @@ func userVolumeE2EServer(t *testing.T) (string, func()) {
 	baseURL, h, cfg, cleanup := testServerCfgWithHandlers(t, nil)
 	t.Cleanup(cleanup)
 	registerFakeBackend()
-	h.SetUserVolumeStore(server.NewUserVolumeStore(cfg.StorageRoot))
+	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	return baseURL, func() {}
 }
 

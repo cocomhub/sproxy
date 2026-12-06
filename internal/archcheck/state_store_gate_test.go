@@ -76,7 +76,7 @@ var stateWriteExemptFiles = []string{
 	"test/chaos/node.go",
 	"pkg/server/share.go",
 	// 用户卷 meta（P2）：<meta>/volume/<name>.json。
-	"pkg/server/user_volume_store.go",
+	"pkg/server/uservolume/store.go",
 	// 卷级容量**本地状态**（配额唯一实现，2026-10-17）：<meta>/volume/<name>.limit（两行 limit/used）。
 	// 与 `user_volume_store.go` 同域（同目录、同生命周期）：上限是**配置**、用量是**基线种子**，
 	// 二者都须落**节点本地**（不依赖卷 FS 能力 ⇒ F6 与「用量不归零」恒成立）⇒ 不由 StateStore 承载。

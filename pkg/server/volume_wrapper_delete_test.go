@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -40,7 +42,7 @@ func newWrapperDeleteAPI(t *testing.T, volumes []VolumeConfig) (string, *Handler
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
-	store := NewUserVolumeStore(cfg.StorageRoot)
+	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {

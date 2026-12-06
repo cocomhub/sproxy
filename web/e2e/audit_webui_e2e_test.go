@@ -38,6 +38,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/server"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -96,7 +98,7 @@ func auditVaultE2EServer(t *testing.T, vaultRoot string) (string, func()) {
 		c.Volumes = []server.VolumeConfig{{Name: "main", Root: mainRoot}}
 	})
 	t.Cleanup(cleanup)
-	h.SetUserVolumeStore(server.NewUserVolumeStore(cfg.StorageRoot))
+	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	return baseURL, func() {}
 }
 
