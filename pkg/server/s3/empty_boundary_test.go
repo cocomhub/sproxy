@@ -92,15 +92,11 @@ func TestS3_EmptyPartAllowed_EmptyPartsListRejected(t *testing.T) {
 	t.Parallel()
 	f := newTestFixture(t)
 
-	uploadID := "up-empty-part"
-	target := "/s3/bucket/mp.bin?uploads&uploadId=" + uploadID
-	rec := f.do(http.MethodPost, target, nil, true)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("CreateMultipartUpload 应 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	// 用夹具的 initiate（服务端**自己**生成 uploadId；客户端传入的会被忽略）。
+	uploadID := f.initiate("bucket/mp.bin")
 
 	// 0 字节 part：应被接受（AWS 语义：最后一块可小于 5 MiB）。
-	rec = f.do(http.MethodPut, "/s3/bucket/mp.bin?uploadId="+uploadID+"&partNumber=1", nil, true)
+	rec := f.do(http.MethodPut, "/s3/bucket/mp.bin?uploadId="+uploadID+"&partNumber=1", nil, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("0 字节 part 应 200, got %d: %s", rec.Code, rec.Body.String())
 	}

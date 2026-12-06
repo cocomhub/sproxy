@@ -3277,6 +3277,12 @@ S3 兼容网关（SigV4 验签）：bucket = 已装配卷名（映射该卷 user
 `POST ?uploads`（init）→ `PUT ?partNumber=&uploadId=`（part）→ `POST ?uploadId=`（complete）→
 `DELETE ?uploadId=`（abort）；编码与响应 XML 遵循 S3 协议，下面只列额外语义。
 
+- **uploadId 由服务端生成**（init 响应里的 `<UploadId>`；客户端传入的值被忽略）。
+- **part 上传要求会话存在且属于本 owner、且 key 一致**，否则 **404**。缺这条校验时，任意
+  `uploadId` 都会写出 part，而这些 part 不与任何会话 meta 关联 ⇒ **永久残留**（孤儿清扫与
+  abort 都以 meta 为入口，没有任何路径能回收）。
+- 参数非法（缺 `partNumber`/非正整数/超 `MaxParts`）仍回 **400**（参数错误优先于存在性）。
+
 - **part**：`partNumber` ∈ `[1, 10000]`，非法 → `400`；part 落 chunk 桶；响应 `ETag` 为该 part
   内容的 MD5（带引号）。**在途 part 当场入双账本**（owner 配额 Scope + 卷容量池：写前 `TryReserve`、
   写成功 `Commit`、失败回滚；同 partNumber 重传按差分释放）——额度/容量不足时 **`507`
