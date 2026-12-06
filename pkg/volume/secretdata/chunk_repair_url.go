@@ -73,10 +73,7 @@ func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int,
 		if err := ctx.Err(); err != nil {
 			return written, fmt.Errorf("secretdata: 远端源读取被取消（已读 %d/%d）: %w", written, len(p), err)
 		}
-		n := len(p) - written
-		if n > repairReadWindow {
-			n = repairReadWindow
-		}
+		n := min(len(p)-written, repairReadWindow)
 		cur := off + int64(written)
 		if rerr := h.readWindow(ctx, p[written:written+n], cur); rerr != nil {
 			return written, rerr
