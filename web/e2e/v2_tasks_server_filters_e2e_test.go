@@ -67,11 +67,6 @@ func TestV2_TasksFiltersGoToServer(t *testing.T) {
 	if !has("limit=50") || !has("sort=updated") {
 		t.Fatalf("首屏必须带 limit/sort（实际请求 %v）", urls)
 	}
-	dbg, _ := page.Evaluate(`() => ({ label: (document.querySelector('#v2-cs-tasks-page')||{}).textContent,
-	  hasI18n: !!(window.v2i18n && window.v2i18n.pagingText),
-	  pgText: (window.v2i18n && window.v2i18n.pagingText) ? window.v2i18n.pagingText(1,3,130) : 'no-fn',
-	  rows: document.querySelectorAll('#v2-cs-tasks tr').length })`, nil)
-	t.Logf("dbg=%v", dbg)
 	raw, _ := page.Evaluate(`() => (document.querySelector('#v2-cs-tasks-page') || {}).textContent || ''`, nil)
 	if pg, _ := raw.(string); !strings.Contains(pg, "3") {
 		t.Fatalf("页码应显示共 3 页（total=130 / 50），实际 %q", pg)
