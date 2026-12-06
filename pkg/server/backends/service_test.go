@@ -151,3 +151,76 @@ func TestPresignPutGuards_SealedBeforeVolume(t *testing.T) {
 		t.Error("无匹配卷时不应调用封印检查")
 	}
 }
+
+// ── guardPresignPath（安全关键）──────────────────────────────────────────
+
+// TestGuardPresignPath_RejectsMetaBucket **阻止直传到内部功能桶**。
+//
+// 安全判据：预签名直接签发对象键、不经 MetaBucketGuard 的 keyspace ⇒
+// 必须在此拦死，否则客户端可 PUT/GET `<owner>/meta/...`（侧车/凭据）。
+func TestGuardPresignPath_RejectsMetaBucket(t *testing.T) {
+	t.Parallel()
+	// 注意 `BucketOf` 取**首段**（或共享卷形态 `<owner>/<bucket>` 的次段）：
+	// `meta/...` ⇒ bucket=meta（拒绝）；`alice/meta/...` ⇒ bucket=meta（拒绝）；
+	// 而 `user/meta/x` 属 **user 桶内的 meta 目录**（合法，用户可用该目录名）。
+	for _, p := range []string{"meta/cred.json", "alice/meta/cred.json", "meta"} {
+		if _, err := guardPresignPath(p); err == nil {
+			t.Errorf("%q: 命中内部功能桶必须拒绝（否则可直传侧车/凭据）", p)
+		}
+	}
+}
+
+// TestGuardPresignPath_RejectsTraversal 路径穿越/绝对路径/空值一律拒绝。
+func TestGuardPresignPath_RejectsTraversal(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"../x", "/abs/x", "", "a/../../b"} {
+		if _, err := guardPresignPath(p); err == nil {
+			t.Errorf("%q: 非法路径必须拒绝", p)
+		}
+	}
+}
+
+// TestGuardPresignPath_AcceptsUserBucket 合法 user 桶路径放行。
+func TestGuardPresignPath_AcceptsUserBucket(t *testing.T) {
+	t.Parallel()
+	got, err := guardPresignPath("user/dir/a.txt")
+	if err != nil {
+		t.Fatalf("合法路径被拒: %v", err)
+	}
+	if got != "user/dir/a.txt" {
+		t.Fatalf("归一结果 = %q，期望 user/dir/a.txt", got)
+	}
+}
+
+// ── presignSizeParam / presignRemoteRel ────────────────────────────────
+
+// TestPresignSizeParam 必须是非负整数，缺省/负数/非数字全部拒绝。
+func TestPresignSizeParam(t *testing.T) {
+	t.Parallel()
+	bad := []string{"", "?size=", "?size=-1", "?size=abc"}
+	for _, q := range bad {
+		r := httptest.NewRequest(http.MethodPost, "/api/backends/x/presign/complete"+q, nil)
+		if _, err := presignSizeParam(r); err == nil {
+			t.Errorf("%q: 应拒绝", q)
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/backends/x/presign/complete?size=0", nil)
+	if n, err := presignSizeParam(r); err != nil || n != 0 {
+		t.Errorf("size=0 合法: got (%d,%v)", n, err)
+	}
+}
+
+// TestPresignRemoteRel 去掉 owner 前缀与 user/ 桶段（登记用 rel）。
+func TestPresignRemoteRel(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ owner, path, want string }{
+		{"alice", "alice/user/a/b.txt", "a/b.txt"},
+		{"alice", "user/a.txt", "a.txt"},
+		{"alice", "a.txt", "a.txt"},
+	}
+	for _, c := range cases {
+		if got := presignRemoteRel(c.owner, c.path); got != c.want {
+			t.Errorf("presignRemoteRel(%q,%q) = %q，期望 %q", c.owner, c.path, got, c.want)
+		}
+	}
+}
