@@ -82,7 +82,7 @@ type cacheSettingsView struct {
 // 用户卷专用池（declared==0）没有静态声明可证明「本卷会被装饰」，因此追加
 // `cachedFS != nil`：只有**确实已装配装饰器**的卷才暴露分区。否则守卫跳过的卷会
 // 「GET 列出可写分区、PUT 却 405」——违反 GET 列出 ⇔ 装饰器存在的不变式。
-func (w *cacheWiring) cacheBaseline(name string) (config.VolumeCacheExtra, bool) {
+func (w *cacheWiring) CacheBaseline(name string) (config.VolumeCacheExtra, bool) {
 	ex, ok := w.cacheBaselineShape(name)
 	if !ok {
 		return config.VolumeCacheExtra{}, false
@@ -115,7 +115,7 @@ func (w *cacheWiring) cacheBaselineShape(name string) (config.VolumeCacheExtra, 
 		return config.VolumeCacheExtra{}, false
 	}
 	// 池必须**已打开且未关闭**（重建失败/被其它进程占用而禁用的池：开关没有对象可控制）。
-	if w.pool(ex.Pool) == nil {
+	if w.PoolByName(ex.Pool) == nil {
 		return config.VolumeCacheExtra{}, false
 	}
 	declared, ok := w.poolVolumeSet(ex.Pool)
@@ -180,7 +180,7 @@ func (w *cacheWiring) loadCacheOverride(ctx context.Context, name string) (cache
 
 // cacheSettingsView 计算某卷 `cache` 分区的回显值。
 func (w *cacheWiring) cacheSettingsView(ctx context.Context, name string) (cacheSettingsView, error) {
-	ex, ok := w.cacheBaseline(name)
+	ex, ok := w.CacheBaseline(name)
 	if !ok {
 		return cacheSettingsView{}, fmt.Errorf("%w: %q", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
@@ -213,7 +213,7 @@ func (w *cacheWiring) applyRuntimeFor(name string, cfs *cache.CachedFS) {
 	if cfs == nil {
 		return
 	}
-	ex, ok := w.cacheBaseline(name)
+	ex, ok := w.CacheBaseline(name)
 	if !ok {
 		return
 	}
@@ -257,7 +257,7 @@ func (w *cacheWiring) setCacheEnabled(name string, enabled bool) bool {
 // 未配置 `purge_on_disable` 或本次为开启 ⇒ 空串）。清理失败**不影响**本次写入结果——设置
 // 已经生效，条目残留只是缓存卫生问题（下一次重建/核对兜底）。
 func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
-	ex, ok := w.cacheBaseline(name)
+	ex, ok := w.CacheBaseline(name)
 	if !ok {
 		return 0, "", w.cacheSectionUnsupportedErr(name)
 	}
@@ -325,7 +325,7 @@ func (w *cacheWiring) purgeOnDisableIfConfigured(ctx context.Context, name strin
 	if !ex.PurgeOnDisable {
 		return ""
 	}
-	pool := w.pool(ex.Pool)
+	pool := w.PoolByName(ex.Pool)
 	if pool == nil {
 		w.log.WarnContext(ctx, "关闭缓存时清理本地条目失败：缓存池不可用（设置已生效）",
 			"volume", name, "pool", ex.Pool)
@@ -382,7 +382,7 @@ func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) 
 	if h.cacheWiring == nil {
 		return registry.VolumeSettings{}, false, nil
 	}
-	if _, ok := h.cacheWiring.cacheBaseline(name); !ok {
+	if _, ok := h.cacheWiring.CacheBaseline(name); !ok {
 		return registry.VolumeSettings{}, false, nil
 	}
 	h.ensureCacheSettingsStore()

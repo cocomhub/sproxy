@@ -58,7 +58,7 @@ func commitCacheEntry(t *testing.T, pool *cache.Pool, e cache.Entry) {
 func TestCachePoolsAPI_ReportsStorageUsage(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 5, State: cache.StateClean,
 	})
@@ -109,7 +109,7 @@ func TestCachePoolsAPI_ReportsStorageUsage(t *testing.T) {
 func TestCacheVolumeAPI_ReportsAwaitingUploadReasons(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/remote-existed.bin", Size: 3,
 		State: cache.StateAwaitingUpload, RemoteExisted: true,
@@ -166,7 +166,7 @@ func TestCacheVolumeAPI_ReportsAwaitingUploadReasons(t *testing.T) {
 func TestCachePurge_RejectsWhenAwaitingUpload(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/pending.bin", Size: 7,
 		State: cache.StateAwaitingUpload, RemoteExisted: true,
@@ -223,7 +223,7 @@ func TestCachePurge_RejectsWhenAwaitingUpload(t *testing.T) {
 func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitAwaitingUpload := func() {
 		commitCacheEntry(t, pool, cache.Entry{
 			Volume: "ext", Path: "alice/user/secret.bin", Size: 11,
@@ -272,7 +272,7 @@ func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 func TestCachePurge_PathPrefixIsObjectPrecise(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a", Size: 1, State: cache.StateClean,
 	})
@@ -327,7 +327,7 @@ func TestCacheAPI_UnconfiguredIsExplicit(t *testing.T) {
 func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/c.bin", Size: 9, State: cache.StateClean,
 	})
@@ -373,7 +373,7 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 func TestCachePoolsAPI_ExposesHitRate(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 用真实 CachedFS 造一次命中 + 一次未命中（计数只在 CachedFS 侧发生）。
 	inner := &extFS{files: map[string]string{"alice/user/h.bin": "payload"}}
 	cfs, err := cache.NewCachedFS(inner, pool, cache.FSOptions{Volume: "ext"})

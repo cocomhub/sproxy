@@ -46,7 +46,7 @@ type cachePoolHandle struct {
 }
 
 // poolHandles 返回已装配且未关闭的池（按池名排序，结果确定）。
-func (w *cacheWiring) poolHandles() []cachePoolHandle {
+func (w *cacheWiring) PoolHandles() []cachePoolHandle {
 	if w == nil {
 		return nil
 	}
@@ -210,9 +210,9 @@ func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, r *http.Request) {
 	showRoots := roleOfRequest(r) == string(accesskey.RoleAdmin)
 	resp := cachePoolsResponse{
 		Pools: []cachePoolView{}, CanManage: showRoots,
-		Disabled: h.cacheWiring.disabledPoolList(),
+		Disabled: h.cacheWiring.DisabledPoolList(),
 	}
-	for _, hp := range h.cacheWiring.poolHandles() {
+	for _, hp := range h.cacheWiring.PoolHandles() {
 		resp.Pools = append(resp.Pools, h.cachePoolView(hp, showRoots))
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
@@ -308,11 +308,11 @@ func (h *Handlers) cachePoolForVolume(name string) (string, *cache.Pool) {
 	if h.cacheWiring == nil || name == "" {
 		return "", nil
 	}
-	ex, ok := h.cacheWiring.cacheBaseline(name)
+	ex, ok := h.cacheWiring.CacheBaseline(name)
 	if !ok {
 		return "", nil
 	}
-	pool := h.cacheWiring.pool(ex.Pool)
+	pool := h.cacheWiring.PoolByName(ex.Pool)
 	if pool == nil {
 		return "", nil
 	}
@@ -492,7 +492,7 @@ func (h *Handlers) auditCachePurgeDenied(r *http.Request, volume, detail string)
 
 // renderRemoteCacheMetrics 输出缓存池的累计计数、逐池用量与 awaiting_upload 积压。
 func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
-	handles := h.cacheWiring.poolHandles()
+	handles := h.cacheWiring.PoolHandles()
 	if len(handles) == 0 {
 		return
 	}
@@ -694,7 +694,7 @@ func (h *Handlers) cachePoolVolumes(name string) []string {
 	if h.cacheWiring == nil {
 		return nil
 	}
-	users := h.cacheWiring.poolUsers(name)
+	users := h.cacheWiring.PoolUsers(name)
 	sort.Strings(users)
 	if users == nil {
 		return []string{}

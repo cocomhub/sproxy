@@ -74,7 +74,7 @@ func TestCachePoolsCreateAPI_PersistsAndOpens(t *testing.T) {
 		t.Fatalf("缺少 cache_pool_create 审计：%s", buf.String())
 	}
 
-	if w.pool("ui-pool") == nil {
+	if w.PoolByName("ui-pool") == nil {
 		t.Fatal("运行期应已打开 ui-pool")
 	}
 	if !w.cfg.UICachePool("ui-pool") {
@@ -126,7 +126,7 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	var buf bytes.Buffer
 	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
 	createUICachePool(t, h, "ui-del", t.TempDir())
-	pool := w.pool("ui-del")
+	pool := w.PoolByName("ui-del")
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/only.bin", Size: 3, State: cache.StateAwaitingUpload,
 	})
@@ -136,7 +136,7 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("含 awaiting_upload 删除 = %d, want 409 body=%s", rr.Code, rr.Body.String())
 	}
-	if w.pool("ui-del") == nil {
+	if w.PoolByName("ui-del") == nil {
 		t.Fatal("拒绝后池必须保留")
 	}
 	rr = httptest.NewRecorder()
@@ -145,7 +145,7 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("force 删除 = %d body=%s", rr.Code, rr.Body.String())
 	}
-	if w.pool("ui-del") != nil {
+	if w.PoolByName("ui-del") != nil {
 		t.Fatal("删除后运行期不得再有该池")
 	}
 	if !strings.Contains(buf.String(), "cache_pool_delete") {
@@ -164,7 +164,7 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 func TestCachePoolEntriesAPI_FilterAndPaginate(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/b.bin", Size: 2, State: cache.StateClean})
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/a.bin", Size: 1, State: cache.StateClean})
 	commitCacheEntry(t, pool, cache.Entry{Volume: "other", Path: "alice/user/c.bin", Size: 3, State: cache.StateAwaitingUpload})
@@ -211,7 +211,7 @@ func TestCachePoolEntriesAPI_FilterAndPaginate(t *testing.T) {
 func TestCachePoolEntryContentAPI_HexAndASCII(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/x.bin", Size: 10, State: cache.StateClean})
 	// 写入真实物理内容（Commit 只登记状态；内容读取走物理文件）。
 	ref := cache.EntryRef{Owner: "alice", Volume: "ext", Path: "alice/user/x.bin"}
@@ -263,7 +263,7 @@ func TestCachePoolEntryContentAPI_HexAndASCII(t *testing.T) {
 func TestCachePoolEntryDeleteAPI_AwaitingUploadGuardAndAudit(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/lo.bin", Size: 3, State: cache.StateAwaitingUpload})
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/ok.bin", Size: 3, State: cache.StateClean})
 	h := newCacheOpsHandlers(t, w)
@@ -316,7 +316,7 @@ func writeCacheEntryBytes(t *testing.T, pool *cache.Pool, ref cache.EntryRef, da
 func TestCachePoolEntriesAPI_ExposesWindowRange(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/w.bin", Size: 16 << 20, State: cache.StateClean,
 		Part: &cache.Part{Window: 3, Off: 12 << 20, End: 16 << 20},
@@ -360,7 +360,7 @@ func TestCachePoolEntriesAPI_ExposesWindowRange(t *testing.T) {
 func TestCachePoolEntriesAPI_DoesNotTakeFullSnapshot(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
 	})
@@ -471,7 +471,7 @@ func TestDeletePoolRuntime_BatchesPurgePerVolume(t *testing.T) {
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	for _, vol := range []string{"ext", "ext2"} {
 		for i := range 5 {
 			commitCacheEntry(t, pool, cache.Entry{
@@ -497,7 +497,7 @@ func TestDeletePoolRuntime_PurgeBatchCoversAllVolumes(t *testing.T) {
 	w := newCacheWiringFixture(t, func(cfg *Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	vols := []string{"ext", "ext2", "ext3"}
 	for _, vol := range vols {
 		for i := range 3 {

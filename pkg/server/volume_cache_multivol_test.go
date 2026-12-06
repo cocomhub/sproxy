@@ -58,7 +58,7 @@ func newMultivolFixture(t *testing.T) *cacheWiring {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	return w
 }
 
@@ -95,7 +95,7 @@ func TestMultivol_BothVolumesExposeSettingsSection(t *testing.T) {
 		if _, ok := w.decorate(name, &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
 			t.Fatalf("%s 应被装饰", name)
 		}
-		if _, ok := w.cacheBaseline(name); !ok {
+		if _, ok := w.CacheBaseline(name); !ok {
 			t.Fatalf("%s 应暴露 cache 基线（同池多卷受支持）", name)
 		}
 	}

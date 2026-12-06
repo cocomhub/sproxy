@@ -113,7 +113,7 @@ func TestCacheRecoverLegacies_NilSafe(t *testing.T) {
 func TestCacheRecoverLegacy_UploadsAwaitingUploadThroughView(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -146,7 +146,7 @@ func TestCacheRecoverLegacy_UploadsAwaitingUploadThroughView(t *testing.T) {
 func TestCacheRecoverStat_BypassesAwaitingUploadSynthesis(t *testing.T) {
 	t.Parallel()
 	w, cfs := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -252,7 +252,7 @@ func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
 	})
 	// bindVolumeSet 之前视图不可用 ⇒ 触发是安全 no-op（启动恢复阶段即此形态）。
 	w.tryRecoverVolume("ext")
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}

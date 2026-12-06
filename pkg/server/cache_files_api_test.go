@@ -108,7 +108,7 @@ func doCacheFiles(t *testing.T, h *Handlers, role, target string) *httptest.Resp
 func TestCacheFilesAPI_AggregatesSecretdataToOriginalFile(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 整块（8 MiB，覆盖整个原始文件）。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 8 << 20, State: cache.StateClean,
@@ -172,7 +172,7 @@ func TestCacheFilesAPI_AggregatesSecretdataToOriginalFile(t *testing.T) {
 func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 只缓存了 blob 的前 4 MiB（窗口 Part）⇒ 原始文件前 4 MiB done，其余 pending。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 8 << 20, State: cache.StateClean,
@@ -230,7 +230,7 @@ func TestCacheFileGridAPI_MapsLogicalRanges(t *testing.T) {
 func TestCacheFileGridAPI_PlainVolumeWithoutResolver(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
 	})
@@ -296,7 +296,7 @@ func TestParseTargetSpec(t *testing.T) {
 func TestCacheFilesAPI_CachedBytesMatchesGridCovered(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 同一原始文件：整文件条目（0–4 MiB）+ 与之重叠的窗口条目（0–4 MiB 的前 2 MiB）。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: testBlobVolume, Path: "s/ab/cd/good", Size: 4 << 20, State: cache.StateClean,
@@ -381,7 +381,7 @@ func TestUnionBytes_OverlapAndBoundary(t *testing.T) {
 func TestCacheFileGridAPI_PlainVolumeWindowBeyondFirstWindow(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 12 MiB 文件的 W1（4–8 MiB）已缓存：满窗 ⇒ 条目 Size = 4 MiB，Part=[4MiB,8MiB)。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/big.bin", Size: 4 << 20, State: cache.StateClean,
@@ -443,7 +443,7 @@ func TestCacheFileGridAPI_PlainVolumeWindowBeyondFirstWindow(t *testing.T) {
 func TestCacheFileGridAPI_PlainVolumeTailWindow(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 文件 6 MiB：W1 是末端窗口，只有 2 MiB。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/tail.bin", Size: 2 << 20, State: cache.StateClean,
@@ -493,7 +493,7 @@ func TestCacheFileGridAPI_PlainVolumeTailWindow(t *testing.T) {
 func TestAggregateCacheFiles_DoesNotTakeFullSnapshot(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
 	})
@@ -517,7 +517,7 @@ func TestAggregateCacheFiles_DoesNotTakeFullSnapshot(t *testing.T) {
 func TestCacheFilesAPI_SortOrder(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 路径序 与 覆盖率序/大小序 **刻意相反**，否则测试无法区分。
 	// 无解析器卷上窗口条目推出的 size 是「窗口末端」（下界），故用**窗口位点**造不同大小：
 	//   aaa-small: 整文件 4 MiB，覆盖率 100%
@@ -584,7 +584,7 @@ func TestCacheFilesAPI_SortOrder(t *testing.T) {
 func TestCacheFilesAPI_PagingDoesNotWalkAllGroups(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	for i := range 50 {
 		commitCacheEntry(t, pool, cache.Entry{
 			Volume: "ext", Path: "alice/user/f" + strconv.Itoa(i) + ".bin",
@@ -620,7 +620,7 @@ func TestCacheFilesAPI_PagingDoesNotWalkAllGroups(t *testing.T) {
 func TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	const n = 5000
 	for i := range n {
 		commitCacheEntry(t, pool, cache.Entry{
@@ -648,7 +648,7 @@ func TestFilterCacheEntriesPage_ProjectsOnlyCurrentPage(t *testing.T) {
 func TestCachePoolEntriesAPI_Sort(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	// 路径序与访问时间序 / 大小序**刻意相反**。
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/aaa-small.bin", Size: 16, State: cache.StateClean,
@@ -713,7 +713,7 @@ func TestCachePoolEntriesAPI_Sort(t *testing.T) {
 func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 10, State: cache.StateClean,
 	})
@@ -819,7 +819,7 @@ func TestCacheFSStatAPI_DisabledPoolReturnsConflict(t *testing.T) {
 func TestCacheFilesAPI_ExposesUnresolvedReasons(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheFilesFixture(t)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: testBlobVolume, Path: "s/zz/yy/bad", Size: 1 << 20, State: cache.StateClean,
 	})

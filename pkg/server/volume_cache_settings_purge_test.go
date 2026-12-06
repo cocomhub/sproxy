@@ -87,7 +87,7 @@ func TestPurgeOnDisable_CleansCleanAndUnverifiedKeepsAwaitingUpload(t *testing.T
 	h := newCacheOpsHandlers(t, w)
 	w.bindSettingsStore(registry.NewStateSettingsStore(localStateStoreForTest(t)))
 	buf := captureAudit(t, h)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -130,7 +130,7 @@ func TestPurgeOnDisable_NotConfiguredKeepsEntries(t *testing.T) {
 	h := newCacheOpsHandlers(t, w)
 	w.bindSettingsStore(registry.NewStateSettingsStore(localStateStoreForTest(t)))
 	buf := captureAudit(t, h)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	seedCacheEntry(t, pool, "ext", "alice/user/a.bin", cache.StateClean)
 
 	rr := doSettingsReq(t, settingsRoutes(h), settingsCtx("boss", string(accesskey.RoleAdmin)),
@@ -151,7 +151,7 @@ func TestPurgeOnDisable_NotConfiguredKeepsEntries(t *testing.T) {
 func TestPurgeOnDisable_StartupBindingDoesNotPurge(t *testing.T) {
 	t.Parallel()
 	w, cfs := newPurgeFixture(t, true)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	seedCacheEntry(t, pool, "ext", "alice/user/a.bin", cache.StateClean)
 
 	// 持久化「已关闭」覆盖：绑定时 applyRuntimeSettings → applyRuntimeFor 会 SetEnabled(false)。
@@ -177,7 +177,7 @@ func TestPurgeOnDisable_FailureKeepsPutSuccessful(t *testing.T) {
 	h := newCacheOpsHandlers(t, w)
 	w.bindSettingsStore(registry.NewStateSettingsStore(localStateStoreForTest(t)))
 	buf := captureAudit(t, h)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	seedCacheEntry(t, pool, "ext", "alice/user/a.bin", cache.StateClean)
 
 	if err := pool.Close(); err != nil {

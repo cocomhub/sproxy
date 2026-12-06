@@ -51,7 +51,7 @@ func TestWiring_CipherPrefixRegisteredAfterDecorateTakesEffect(t *testing.T) {
 	}
 
 	// ② 运行期新建 secretdata 指向 base ⇒ 前缀立即生效（装饰链不重建）。
-	w.noteVolume("", volume.Volume{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
+	w.NoteVolume("", volume.Volume{Name: "sd", Type: volume.TypeSecretdata, Extra: map[string]any{
 		"target": "base/alice/user/docs",
 	}})
 	if d := livePrefixPolicy(t, w, "base", false).Decide(rel, 10, priv); d.Action != cache.ActionCache {
@@ -63,7 +63,7 @@ func TestWiring_CipherPrefixRegisteredAfterDecorateTakesEffect(t *testing.T) {
 	}
 
 	// ③ 删除 secretdata ⇒ 前缀撤销，目标卷回到 nocache。
-	w.forgetVolume("sd")
+	w.ForgetVolume("sd")
 	if got := w.cipherPrefixes("base"); len(got) != 0 {
 		t.Fatalf("删除 wrapper 后前缀应被撤销，got %v", got)
 	}
@@ -81,16 +81,16 @@ func TestWiring_CipherPrefixOwnerScopeEnforced(t *testing.T) {
 	if err := store.Create("bob", uservolume.Volume{Name: "bobbucket", Owner: "bob", Type: "webdav", Extra: cacheWiringExtra(true)}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	// 跨 owner 前缀：目标卷存在，但子路径首段是 alice。
-	w.noteVolume("bob", volume.Volume{Name: "sd-cross", Type: volume.TypeSecretdata, Extra: map[string]any{
+	w.NoteVolume("bob", volume.Volume{Name: "sd-cross", Type: volume.TypeSecretdata, Extra: map[string]any{
 		"target": "bobbucket/alice/user/docs",
 	}})
 	if got := w.cipherPrefixes("bobbucket"); len(got) != 0 {
 		t.Fatalf("跨 owner 前缀必须被拒绝，got %v", got)
 	}
 	// 同 owner 前缀正常登记。
-	w.noteVolume("bob", volume.Volume{Name: "sd-ok", Type: volume.TypeSecretdata, Extra: map[string]any{
+	w.NoteVolume("bob", volume.Volume{Name: "sd-ok", Type: volume.TypeSecretdata, Extra: map[string]any{
 		"target": "bobbucket/bob/user/docs",
 	}})
 	if got := w.cipherPrefixes("bobbucket"); len(got) != 1 || got[0] != "bob/user/docs" {
@@ -108,19 +108,19 @@ func TestWiring_CipherPrefixReferenceCounted(t *testing.T) {
 		)
 	})
 	extra := map[string]any{"target": "base/alice/user/docs"}
-	w.noteVolume("", volume.Volume{Name: "sd1", Type: volume.TypeSecretdata, Extra: extra})
-	w.noteVolume("", volume.Volume{Name: "sd2", Type: volume.TypeSecretdata, Extra: extra})
+	w.NoteVolume("", volume.Volume{Name: "sd1", Type: volume.TypeSecretdata, Extra: extra})
+	w.NoteVolume("", volume.Volume{Name: "sd2", Type: volume.TypeSecretdata, Extra: extra})
 	// 重复登记同一 wrapper 不得抬高计数。
-	w.noteVolume("", volume.Volume{Name: "sd1", Type: volume.TypeSecretdata, Extra: extra})
+	w.NoteVolume("", volume.Volume{Name: "sd1", Type: volume.TypeSecretdata, Extra: extra})
 	if got := w.cipherPrefixes("base"); len(got) != 1 || got[0] != "alice/user/docs" {
 		t.Fatalf("前缀登记不符: %v", got)
 	}
 
-	w.forgetVolume("sd1")
+	w.ForgetVolume("sd1")
 	if got := w.cipherPrefixes("base"); len(got) != 1 {
 		t.Fatalf("仍有 wrapper 引用时不得撤销前缀，got %v", got)
 	}
-	w.forgetVolume("sd2")
+	w.ForgetVolume("sd2")
 	if got := w.cipherPrefixes("base"); len(got) != 0 {
 		t.Fatalf("最后一个引用删除后应撤销前缀，got %v", got)
 	}
