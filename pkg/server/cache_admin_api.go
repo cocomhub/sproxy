@@ -166,7 +166,7 @@ func (h *Handlers) cachePoolsCreateHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, cachePoolCreateResponse{Message: err.Error()}, http.StatusBadRequest)
 		return
 	}
-	cfg := h.cacheWiring.cfg
+	cfg := h.cacheWiring.Cfg()
 	if _, exists := cfg.CachePoolByName(decl.Name); exists {
 		h.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, ErrCachePoolExists)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "同名缓存池已存在（含配置文件声明）"}, http.StatusConflict)
@@ -227,10 +227,10 @@ func (h *Handlers) cachePoolsDeleteHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]any{"success": false, "message": cachePoolErrorText(err)}, cachePoolErrorStatus(err))
 		return
 	}
-	overlayPath := config.CachePoolsOverlayPath(h.cacheWiring.cfg.StorageRoot)
-	if perr := config.SaveCachePoolsOverlay(overlayPath, h.cacheWiring.cfg.UICachePools()); perr != nil {
+	overlayPath := config.CachePoolsOverlayPath(h.cacheWiring.Cfg().StorageRoot)
+	if perr := config.SaveCachePoolsOverlay(overlayPath, h.cacheWiring.Cfg().UICachePools()); perr != nil {
 		// 池已关闭并移除：持久化失败只影响「重启后是否复活该池」，如实告警。
-		h.cacheWiring.log.Warn("缓存池已删除但覆盖文件写入失败（重启后可能复活）", "pool", name, "error", perr)
+		h.cacheWiring.Log().Warn("缓存池已删除但覆盖文件写入失败（重启后可能复活）", "pool", name, "error", perr)
 	}
 	h.RecordAudit(r.Context(), AuditEvent{
 		Action: auditActionCachePoolDelete, ObjectType: "cache_pool", Object: name,
