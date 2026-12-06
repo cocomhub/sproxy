@@ -486,6 +486,9 @@ type SecretdataFS struct {
 	disableSnapshot bool
 	// shadowScan 标记当前实例是**影子重建**用的扫描镜像（进度日志只在重建时打）。
 	shadowScan bool
+	// repairHTTP 是「远端源修复」的 HTTP 执行器注入点（nil ⇒ 生产默认 `httpc` + 隔离传输）。
+	// 只在**创建时**注入（测试用 httptest TLS 服务端；运行期不可变 ⇒ 并发安全）。
+	repairHTTP httpDoer
 
 	mu      sync.RWMutex
 	index   map[string]*metaEntry

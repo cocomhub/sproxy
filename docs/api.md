@@ -323,7 +323,9 @@ BuildAt: 2026-06-01T12:00:00Z
 - 复原结果必须通过 `OrigSHA256` 校验（XOR 只能恢复**一块**，多块缺失会得到垃圾 ⇒ fail-closed）；
 - 未启用 erasure / 文件无 parity 记录 ⇒ 明确报错（不猜、不静默成功）；后端不支持该能力 ⇒ `501`；
 - **自动修复**：配置 `repair_auto_backup_dir` 后，元数据审计发现的 `blob_chunk_missing` 事项会
-  按既有重试策略自动调用本路径（先备份 → 修复 → 复核）；失败达上限转人工。
+  按既有重试策略自动修复（先备份 → 修复 → 复核；失败达上限转人工）。源优先级：
+  ① erasure parity（无需外部源，本路径）→ ② 配了 `repair_resolve_source` 时，把 meta 记录的
+  `source_url` 经解析器换成直链再修（分享含多文件时按 `name+size` **唯一命中**才用，否则拒绝猜）。
 
 #### 远端直链源（`source_url`，2026-12-05）
 

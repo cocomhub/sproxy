@@ -1,0 +1,73 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package secretdata
+
+// chunk_repair_metasource.go：按 meta 里记录的 `source_url` **自动解析直链**后修复（2026-12-06）。
+//
+// 背景：缺块文件的源头信息已经写在 meta（`Meta.SourceURL`，上传/转存时记录）。若能把它解析成
+// 直链（分享页 → 直链），修复就**完全不需要人工介入**——这是缺块自动恢复的最后一块拼图。
+//
+// 信任边界（关键）：`source_url` 由**本卷写入路径**记录（不是用户请求参数），解析又由服务端
+// 注册的解析器完成 ⇒ 解析出的直链主机**无需**走 `repair_source_allow_hosts` 白名单；
+// 但仍强制 https + 支持 Range + 长度必须与 meta 一致（与远端源修复同一套 fail-closed 校验）。
+//
+// 解析器经参数注入（`ResolveDirect`）：领域层不依赖 `pkg/downloader`/业务解析器（R6）。
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+)
+
+// ErrMetaSourceMissing 表示 meta 未记录 `source_url`（无自动来源可用）。
+var ErrMetaSourceMissing = errors.New("secretdata: meta 未记录 source_url，无法自动解析来源")
+
+// ResolveDirect 把 meta 记录的来源地址解析成**直链**。
+//
+// size/name 来自 meta，供实现方在「一个分享含多个文件」时精确挑选（必须唯一命中，否则报错）。
+type ResolveDirect func(ctx context.Context, sourceURL string, size int64, name string) (string, error)
+
+// RepairChunksFromMetaSource 解析 meta.SourceURL 为直链后修复缺失分块。
+//
+// 流程：读 meta → resolve(来源, size, name) → 校验直链 https/主机取自该直链 →
+// 复用 `RepairChunksFromURL`（区间读 + 长度必须与 meta 一致 + 先备份 + 复核）。
+func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel string, backupDir string, dryRun bool,
+	resolve ResolveDirect) (RepairReport, error) {
+	rep := RepairReport{Rel: rel, DryRun: dryRun}
+	if resolve == nil {
+		return rep, fmt.Errorf("secretdata: 未注入来源解析器，无法按 meta.source_url 修复")
+	}
+	m, _, _, _, _, merr := s.repairContext(ctx, rel) // 复用「能不能修」的全部判据
+	if merr != nil {
+		return rep, merr
+	}
+	src := m.SourceURL
+	if src == "" {
+		return rep, ErrMetaSourceMissing
+	}
+	direct, rerr := resolve(ctx, src, m.Original.Size, m.Original.Name)
+	if rerr != nil {
+		return rep, fmt.Errorf("secretdata: 解析来源失败（%s）: %w", src, rerr)
+	}
+	host, herr := hostOfURL(direct)
+	if herr != nil {
+		return rep, herr
+	}
+	rep.SourcePath = "meta-source"
+	// 直链来自服务端解析（可信）⇒ 白名单只放行这一个主机。
+	return s.repairFromURLWithHosts(ctx, rel, direct, []string{host}, backupDir, dryRun, rep)
+}
+
+// hostOfURL 取 https URL 的主机（非 https/非法 ⇒ 错误）。
+func hostOfURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("secretdata: 解析器返回的直链非法: %w", err)
+	}
+	if u.Scheme != "https" {
+		return "", fmt.Errorf("%w: 解析器返回的直链必须是 https（当前 %q）", ErrRepairSourceInvalid, u.Scheme)
+	}
+	return u.Hostname(), nil
+}

@@ -1509,7 +1509,7 @@ func (rt *runServerRuntime) setupServerCore() error {
 		ReverifyPendingBlob: reverifyPendingBlob(h.Volumes()),
 		// 「缺失数据分块」（KindBlobChunkMissing）：配置了 `repair_auto_backup_dir` 且卷支持
 		// parity 自愈时自动修复（否则事项保持 needs_human，见 metaaudit 的 retryable 判定）。
-		RepairChunkMissing: h.RepairChunkMissing,
+		RepairChunkMissing: chunkRepairExecutor(h, cfgPtr.Load),
 		// 「云端下载失败」（KindCloudDownloadFailed）：按转存目标 (卷, rel) 定位任务并重试，
 		// 与人工 `cloud-download retry --transfer-path` 同一内核（2026-11-21）。
 		RetryCloudDownload: h.RetryCloudDownload,

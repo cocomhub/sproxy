@@ -37,6 +37,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 
 | `resolve_ffprobe_path` | string | 空（走 PATH 的 `ffprobe`） | `/api/resolve` 媒体探测所用的 ffprobe 路径；探测失败只让 `width/height/resolution` 留空，**不影响**解析 |
 | `disable_resolve_probe` | bool | false（= **默认启用**） | 显式关闭解析时的媒体探测；用 `disable_` 反义命名以保证零值即默认开启 
+| `repair_resolve_source` | bool | `false` | 自动修复时允许把 `meta.source_url` **解析成直链**（需注册解析器，如 pikpak）。仅当 `repair_auto_backup_dir` 非空时生效 |
 | `repair_auto_backup_dir` | string | 空（**关闭自动修复**） | 缺失分块自动修复的备份根目录；非空 + 卷支持 parity 自愈（erasure）时，`blob_chunk_missing` 事项自动重试（先备份再写，失败达上限转人工） |
 | `repair_source_allow_hosts` | []string | `[]`（禁用） | 允许作为「补缺失分块」远端源的主机白名单；空 = 禁用（fail-closed），只允许 https 且必须支持 Range |
 | `max_file_meta_bytes` | ByteSize | `10 MiB` | 文件自定义 meta（`FileMeta.Extra`）完整 JSON 序列化后的上限；`x_` 自定义字段支持嵌套 map/array，只受此大小限制；`0`/缺省 = 10 MiB |
