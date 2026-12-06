@@ -268,6 +268,17 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 （仍覆盖分钟级抖动）；长时间宕机仍 fail-closed。`Options.listRetryBase` / `listRetryAttempts`
 仍可覆盖；封顶是常量（不做配置，避免又一个可漂移参数）。
 
+#### 3.6.7 来源地址的读取优先级（2026-12-06 真机）
+
+按 `meta.source_url` 自动修复时，来源地址按下列优先级读取（只读不猜，全空 ⇒ `ErrMetaSourceMissing`）：
+
+1. `Meta.SourceURL`（顶层字段）；
+2. **`Meta.Extra["source_url"]`** —— **实际数据最常见的落点**。真机 `NHDTB-035` 实测：
+   顶层为空，来源在 `extra.source_url`（keepshare 分享页），另有 `extra.share_url`；
+3. `Meta.Extra["share_url"]`（转存场景）。
+
+若只读顶层，则该功能在真实数据上**恒报「未记录来源」**（能力形同未接通）。
+
 #### 3.6.8 缺块事项的 retryable 随部署能力（2026-12-06）
 
 `blob_chunk_missing` 由三处上报：周期元数据审计、**读路径**（后端 not-found）、**写后断言**。
