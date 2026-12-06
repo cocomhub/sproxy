@@ -43,6 +43,7 @@ const ALLOW = {
   'console.js|archiveCloudIssue': '动作（非加载）',
   'console.js|previewCloudIssue': '动作（非加载）',
   'transfer.js|chainRun': '轮询单组状态的内部读（结果直接喂给本轮编排）',
+  'files-view.js|pollRefresh': '异步刷新状态的轮询（串行自驱动，结果只用于决定何时 load；load 自身有守卫）',
   'upload-chunked.js|uploadChunked': '上传会话状态查询（单会话内串行）',
   'volume-drawer.js|openDetail': '按卷名打开抽屉（一次一个卷）',
   'files-view.js|loadVolumes': '卷下拉选项（初始化一次）',
