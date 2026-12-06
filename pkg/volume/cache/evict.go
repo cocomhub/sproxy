@@ -780,6 +780,26 @@ func (w *EvictWorker) clearRun(done chan struct{}) {
 // （P1-7：Close/Stop 不被在途淘汰拖住）。
 //
 // 后台循环与运维手动触发共用这一个实现（`Start` 立即执行一轮，之后按周期调用）。
+// evictTrigger 返回该盘的淘汰触发点：used > trigger 时一轮淘汰压到 trigger。
+//
+// 未配置 ReserveMin 时，limit 与「可分配上限」相等 ⇒ 必须额外留头空间，否则 used 落在
+// (limit-size, limit] 的**死区**时永久无法分配、worker 也永不淘汰（真机 2026-12-06：
+// 512MB 池 483MB=90%，重复读 0 命中）。headroom 取单条目上限，且不超过 limit/10。
+func (w *EvictWorker) evictTrigger(limit int64) int64 {
+	if limit <= 0 {
+		return 0
+	}
+	headroom := int64(0)
+	if w.pool.cfg.ReserveMin <= 0 {
+		headroom = w.pool.cfg.MaxEntryBytes
+		if headroom <= 0 || headroom > limit/10 {
+			headroom = limit / 10
+		}
+	}
+	trigger := max(limit-headroom, 0)
+	return trigger
+}
+
 func (w *EvictWorker) RunOnce(ctx context.Context) {
 	if w.roundHook != nil {
 		defer w.roundHook()
@@ -788,10 +808,16 @@ func (w *EvictWorker) RunOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return // 取消：不再开新一轮磁盘淘汰（P1-7）
 		}
-		if !d.capped || d.used <= d.limit {
+		// 预留「一条新条目」的头部空间再触发淘汰：选盘要求 used+size+reserve ≤ limit
+		// （limit = max_bytes×watermark−reserve_min），而旧逻辑只在 used > limit 时淘汰——
+		// used 落在 (limit-size, limit] 的**死区**时，新窗口永远分配失败、worker 也永不淘汰
+		// （2026-12-06 真机：483MB/512MB=90%，重复读 0 命中）。headroom 取单条目上限，
+		// 上限不超过 limit/10（防 MaxEntryBytes=池 1/4 时淘汰过激）。
+		trigger := w.evictTrigger(d.limit)
+		if !d.capped || d.used <= trigger {
 			continue
 		}
-		res, err := w.pool.evictToCtx(ctx, d.index, d.limit)
+		res, err := w.pool.evictToCtx(ctx, d.index, trigger)
 		if err != nil {
 			slog.Warn("缓存淘汰失败", "storage", d.index, "error", err)
 			continue

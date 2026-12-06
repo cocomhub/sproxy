@@ -935,3 +935,23 @@ func TestEvict_UnverifiedSiblingDoesNotBlockClean(t *testing.T) {
 	mustGone(t, p, whole)
 	mustExist(t, p, part)
 }
+
+// TestEvictWorker_HeadroomDeadZone 锁定「水位死区」修复：used 未超过 limit、但已不足以放下
+// 一条新条目（used > limit−headroom）时，worker 也必须淘汰——否则新窗口永远分配失败且
+// 永不触发淘汰（真机：512MB 池 483MB=90%、重复读 0 命中）。
+func TestEvictWorker_HeadroomDeadZone(t *testing.T) {
+	t.Parallel()
+	env := newEvictEnvDisks(t, []cache.Storage{
+		{Index: 0, MaxBytes: 1 << 20},
+	}, cache.Config{Watermark: 0.5, MaxEntryBytes: 64 << 10}) // limit=512K，headroom=64K ⇒ trigger=448K
+	p := env.pool
+	e := cache.Entry{
+		Owner: "o", Volume: "v", Path: "o/user/deadzone", Size: 480 << 10,
+		State: cache.StateClean, Storage: 0, AccessAt: 100,
+	}
+	if err := p.Commit(e); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	p.NewEvictWorker(time.Hour).RunOnce(context.Background())
+	mustNotRecorded(t, env, evictRef("o/user/deadzone"))
+}
