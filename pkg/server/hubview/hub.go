@@ -284,7 +284,10 @@ func (s *Service) QualityFor(nodeID, mesh string) string {
 		return "stale"
 	}
 	if info.Mux == nil {
-		return "healthy"
+		// **没有 mux = 没有观测面**（老协议节点/未接 mux）：此前返回 "healthy" ⇒ 在
+		// 「重传/错误」这些判据完全缺席时伪造健康结论。同一视图的 `rtt_ms` 已用 -1
+		// 表达「未采样」，这里必须同口径 ⇒ unknown（UI 显示「未知」，排序与 stale 同档）。
+		return "unknown"
 	}
 	mm := info.Mux.Metrics()
 	// 劣化判定：重传累计 > 0（链路质量降级信号）或错误累计 > 0。
