@@ -82,20 +82,71 @@ func pickSingle(info *downloader.ResolveInfo, size int64) (string, error) {
 	return info.URL, nil
 }
 
-// matchingFiles 按 name+size 过滤分享内文件，返回候选直链。
+// matchingFiles 在分享内挑候选直链。判据顺序（2026-12-06 真机修正）：
+//
+//  1. **size 唯一命中优先**：size 由 meta 记录、内容派生、实际唯一；真机实测 meta 里存的是
+//     **归档后的展示名**（`NHDTB-035 ….avi`），而分享内是**原始名**（`…/nhdtb-035.avi`）
+//     ⇒ 严格按 name 匹配会 0 命中，自动修复永远失败。
+//  2. size 命中不唯一（或未给 size）⇒ 再按 name（大小写不敏感，允许只比 basename）。
+//
+// 0 条 / 多条仍报错（拒绝猜）。
 func matchingFiles(files []downloader.ResolvedFile, size int64, name string) []string {
+	if size > 0 {
+		var bySize []string
+		for _, f := range files {
+			if f.DirectLink != "" && f.Size == size {
+				bySize = append(bySize, f.DirectLink)
+			}
+		}
+		if len(bySize) == 1 {
+			return bySize
+		}
+		if len(bySize) > 1 {
+			files = filterBySize(files, size) // 继续用 name 在等大候选里挑
+		}
+	}
+	return byName(files, name)
+}
+
+// filterBySize 只保留 size 相等的条目。
+func filterBySize(files []downloader.ResolvedFile, size int64) []downloader.ResolvedFile {
+	out := make([]downloader.ResolvedFile, 0, len(files))
+	for _, f := range files {
+		if f.Size == size {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// byName 按 name（大小写不敏感；允许只比 basename）过滤出直链。
+func byName(files []downloader.ResolvedFile, name string) []string {
 	var hits []string
 	for _, f := range files {
 		if f.DirectLink == "" {
 			continue
 		}
-		if name != "" && !strings.EqualFold(f.Name, name) {
-			continue
-		}
-		if size > 0 && f.Size > 0 && f.Size != size {
+		if name != "" && !nameMatches(f.Name, name) {
 			continue
 		}
 		hits = append(hits, f.DirectLink)
 	}
 	return hits
+}
+
+// nameMatches 比较分享内名与 meta 名：忽略大小写，且允许任一方只比 basename
+// （分享常带一层目录前缀 `…/nhdtb-035.avi`）。
+func nameMatches(shareName, metaName string) bool {
+	if strings.EqualFold(shareName, metaName) {
+		return true
+	}
+	sb := shareName
+	if i := strings.LastIndex(sb, "/"); i >= 0 {
+		sb = sb[i+1:]
+	}
+	mb := metaName
+	if i := strings.LastIndex(mb, "/"); i >= 0 {
+		mb = mb[i+1:]
+	}
+	return strings.EqualFold(sb, mb)
 }
