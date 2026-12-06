@@ -160,8 +160,19 @@ func addDirKeysLocked(dirs map[string]struct{}, rel string) {
 //     分块已删 → 重启把非 Deleted 的 meta 重建为条目（meta 声明 size、分块已缺、OpenRead
 //     失败），且 GC 视非 Deleted meta 为存活而永久保护不清理。**故 meta 恒最先删**。
 func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e *metaEntry) {
+	s.removeVersionMetaPaths(ctx, ownerKey, e, false)
+}
+
+// removeVersionMetaDeferred 是 removeVersionMeta 的**分片删除延后**变体：meta/unref/共享判定
+// 仍在调用方锁内完成，返回待删分块路径，由调用方在**释放 s.mu 后**并行删除（避免物理删
+// 分块期间阻塞整卷）。仅用于 Delete（commit/覆盖路径仍走同步版本）。
+func (s *SecretdataFS) removeVersionMetaDeferred(ctx context.Context, ownerKey string, e *metaEntry) []string {
+	return s.removeVersionMetaPaths(ctx, ownerKey, e, true)
+}
+
+func (s *SecretdataFS) removeVersionMetaPaths(ctx context.Context, ownerKey string, e *metaEntry, deferBlobs bool) []string {
 	if e == nil || e.meta == nil {
-		return
+		return nil
 	}
 	// 远端删除一律走**有界且不被调用方取消打断**的清理 ctx（P2 修复，2026-10-19）：本函数
 	// 在 s.mu **写锁内**被调用（commitEntry / deleteFile / dedup 提交），远端 Delete 挂起会
@@ -184,7 +195,7 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 				"删除文件时删 meta 失败（条目已移出索引，物理残留）：key="+ownerKey+
 					" container="+e.dirSeg+" err="+err.Error(), true)
 		}
-		return // meta 删失败：分块保留（反幽灵：meta 声明的 size 与分块俱在）
+		return nil // meta 删失败：分块保留（反幽灵：meta 声明的 size 与分块俱在）
 	}
 	if e.dataDir != "" {
 		// 预留去重池记账（opts.Dedup 时生效；池 blob 的物理删由下方存在性判定统一裁决）。
@@ -194,7 +205,7 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 	// (数据容器, 分块名集合) ⇒ 不删（源与副本谁先删都安全）；否则物理删分块 + parity。
 	// 不以 dataDir/标记为前提（布局事实由 `dataSeg` 表达；重启后由索引天然恢复）。
 	if s.chunkSetStillReferenced(ownerKey, e) {
-		return
+		return nil
 	}
 	dir := s.dataSeg(e)
 	paths := make([]string, 0, len(e.meta.Chunks)+1)
@@ -204,8 +215,12 @@ func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e
 	if p := e.meta.Parity; p != nil && p.FileName != "" {
 		paths = append(paths, path.Join(dir, p.FileName))
 	}
+	if deferBlobs {
+		return paths
+	}
 	// meta 已删（安全锚点已断）⇒ 分块/parity 删除彼此独立，可并行隐藏远端 RTT。
 	deletePathsParallel(paths, deleteBlobConcurrency, func(p string) { s.deleteBlobOrReport(cctx, p) })
+	return nil
 }
 
 // chunkSetStillReferenced 判定「该条目的分块集合是否仍被**其他**条目共享引用」
