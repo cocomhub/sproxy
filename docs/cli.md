@@ -1212,6 +1212,12 @@ sclient issues --volume baidu --json  # 脚本消费
 - 每条显示 `retryable`（**自动重试** / **人工**）、尝试次数、重复出现次数与详细原因；
 - `--limit 0` 显示全部。
 
+修复完成后用 `issues-resolve` 闭环（只改状态，不动数据；`--note` 必填并落审计）：
+
+```bash
+sclient issues-resolve <id> --note "已用 repair-chunks --from-parity 修复并复核"
+```
+
 #### 只修缺失分块（`volume repair-chunks`）
 
 文件缺 **1 个数据分块**时（读取在该区间失败），不必整文件重传：收敛档（AlgoV2GCM）下每块的
