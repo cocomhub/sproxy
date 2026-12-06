@@ -630,6 +630,7 @@
     "仅显示最近一批通知记录（更早的未显示）": "Showing only the most recent notification entries",
     "仅显示最近一批历史版本（更早的未列出）": "Showing only the most recent versions",
     "仅显示最近一批分享链接（更早的未列出；筛选作用于已加载的条目）": "Showing only the most recent share links (the filter applies to loaded entries)",
+    "部分卷的回收站读取失败，下列条目可能不完整（可稍后刷新重试）": "Some volumes could not be read; the list below may be incomplete",
     "云端任务 · ": "Cloud task · ",
     "· 目录": "· folder",
     "任务尚未完成，暂无可预览文件": "Task not finished, no artifact to preview yet",

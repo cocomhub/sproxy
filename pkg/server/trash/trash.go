@@ -56,20 +56,50 @@ func (s *Service) ListHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []Entry
-	// C-MAJOR-2（用户裁定）：trash 条目为**目录镜像 + 文件名编码**（trash/user/<目录>/
-	// <文件名>.__deleted__，目录段保留原文、文件名 base64）——递归遍历收集文件条目
-	// （跳过 meta sidecar 条目；目录不列）。**逐卷遍历**（缺省 = 汇总全部本地卷）。
-	for _, vr := range roots {
-		trashAbs, ok := vr.Root.Abs("trash")
-		if !ok {
-			continue
-		}
-		_ = filepath.WalkDir(trashAbs, s.walkEntries(trashAbs, vr.Volume, &out))
-	}
+	// **失败隔离 + 标注**（读面契约，2026-12-04；与 `/api/files` 的 partial 同口径）：
+	// 逐卷遍历时某卷读不到（Abs 失败 / WalkDir 出错）此前是**静默跳过**——响应仍 200 且
+	// 无任何标记 ⇒ 用户以为「回收站里只有这些」（可能误以为已彻底删干净，或找不到要恢复的
+	// 文件）。回收站是「还剩什么」的唯一视图，漏卷必须说出来。
+	failed := s.collectTrash(roots, &out)
 	if out == nil {
 		out = []Entry{} // 契约同 /api/files：空集合是 `[]`，不是 `null`
 	}
-	httpjson.Send(w, http.StatusOK, map[string]any{"entries": out})
+	resp := map[string]any{"entries": out}
+	if len(failed) > 0 {
+		resp["partial"] = true
+		resp["failed_volumes"] = failed
+	}
+	httpjson.Send(w, http.StatusOK, resp)
+}
+
+// collectTrash 逐卷收集回收站条目，返回**读不到的卷名**（失败隔离：不影响其它卷）。
+func (s *Service) collectTrash(roots []files.TrashVolumeRoot, out *[]Entry) []string {
+	return collectTrashWith(roots, out, filepath.WalkDir, s.walkEntries)
+}
+
+// collectTrashWith 是 collectTrash 的实现，遍历函数与回调工厂经参数注入。
+//
+// 为什么参数化 walk：失败分支（权限/IO 导致 WalkDir 中止）在真实文件系统上难以确定性
+// 制造，注入后可用「返回错误的 walk」精确验证「保留已收集条目 + 报出卷名」两条判据
+// （禁全局可变 seam，见 AGENTS.md 测试注入纪律）。
+func collectTrashWith(
+	roots []files.TrashVolumeRoot,
+	out *[]Entry,
+	walk func(string, fs.WalkDirFunc) error,
+	makeEntries func(trashAbs, volumeName string, out *[]Entry) fs.WalkDirFunc,
+) (failed []string) {
+	for _, vr := range roots {
+		trashAbs, ok := vr.Root.Abs("trash")
+		if !ok {
+			failed = append(failed, vr.Volume)
+			continue
+		}
+		if werr := walk(trashAbs, makeEntries(trashAbs, vr.Volume, out)); werr != nil {
+			// 该卷遍历中止（权限/IO）：已收集的条目保留，但卷名必须报上去。
+			failed = append(failed, vr.Volume)
+		}
+	}
+	return failed
 }
 
 // walkEntries 是 ListHandler 的 WalkDir 回调（S107 拆分降 gocognit）：收集

@@ -772,7 +772,10 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
 - `trash_rel`：回收站内路径（恢复时作为 `file` 参数）；`name`：解码后的原相对路径；
   `volume`：条目所在卷
-- 只列主文件条目（目录与服务端 meta sidecar 条目不列）；无条目时 `entries` 为 `null`
+- 只列主文件条目（目录与服务端 meta sidecar 条目不列）；**无条目时 `entries` 为 `[]`**（不是 `null`）
+- **结果完整性**：汇总多卷时若某卷回收站读不到（`Abs` 失败 / 遍历中止），响应仍是 `200`
+  并带 `"partial": true` + `"failed_volumes": ["<卷名>", …]`；已读到的条目照常返回。
+  回收站是「还剩什么」的唯一视图，漏卷必须让用户看见（不标注 ⇒ 会被读成「已彻底删干净」）。
 - 错误：卷不存在/无权限 → 该状态码（错误体 `{"entries": [], "message": "…"}`）；其它失败 `500`
 
 ### POST /api/trash/restore?file=&volume=
