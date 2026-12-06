@@ -55,6 +55,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/server/slo"
+	"github.com/cocomhub/sproxy/pkg/server/volumehealth"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -246,14 +247,11 @@ type volumeDeps struct {
 	// 仅避免重复扫描账本；配额强制路径仍走实时 Counter.Used()。
 	usage metrics.UsageCache
 
-	// externalHealth 是外部卷健康探测缓存（roadmap 3.3 P1 后端健康探针）：
-	// map[卷名]{state, at}，30s TTL 内复用上次探测结果（惰性：列表触发，无后台 goroutine）。
-	// healthMu 串行化读写（列表并发安全）。nil = 未装配探针（零回归）。
-	externalHealth map[string]externalHealthEntry
-	healthMu       sync.Mutex
-	// healthRefreshing 是外部卷健康探测的单飞标记（stale-while-revalidate）。
-	healthRefreshing map[string]bool
-	storageMgr       *capacity.StorageManager
+	// healthProber 是外部卷健康探测缓存（volumehealth：TTL/SWR/单飞/告警）。
+	// 惰性构造（healthOnce）⇒ 无探针需求的装配零开销。
+	healthProber *volumehealth.Prober
+	healthOnce   sync.Once
+	storageMgr   *capacity.StorageManager
 	// mirrorStop / mirrorWg 是卷镜像周期 goroutine 的停止信号与等待组
 	// （仅 cfg.MirrorInterval > 0 时挂载；与 versionGC 同构）。
 	mirrorStop chan struct{}

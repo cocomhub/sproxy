@@ -43,8 +43,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/server/asyncjob"
+	"github.com/cocomhub/sproxy/pkg/server/volumehealth"
 	"github.com/cocomhub/sproxy/pkg/storage"
-	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -126,97 +126,41 @@ func volumeDisplayCapacity(vs *registry.Set, v volume.Volume) int64 {
 
 // 外部卷健康状态字面量。
 const (
-	volumeStateHealthy  = "healthy"
-	volumeStateDegraded = "degraded"
-	volumeStateUnknown  = "unknown"
+	volumeStateHealthy  = volumehealth.Healthy
+	volumeStateDegraded = volumehealth.Degraded
+	volumeStateUnknown  = volumehealth.Unknown
 )
 
-// externalVolumeState 返回外部卷健康状态（探针缓存：30s TTL 内复用上次结果，避免
-// 每次列表都拨号探测）。后端未实现 HealthProbe → unknown（不误报 degraded）。
+// externalVolumeState 返回外部卷健康状态：缓存/单飞/告警全部下沉到 volumehealth（R78 瘦身）。
 func (h *Handlers) externalVolumeState(name string, be registry.ExternalBackend) string {
 	probe, ok := be.(registry.HealthProbe)
 	if !ok {
 		return volumeStateUnknown
 	}
-	h.healthMu.Lock()
-	e, hit := h.externalHealth[name]
-	h.healthMu.Unlock()
-	if hit {
-		age := time.Since(e.at)
-		if age < externalHealthTTL {
-			return e.state
-		}
-		// stale-while-revalidate：过期未超 maxStale ⇒ 立即返回旧状态 + 后台单飞刷新（旧实现持 healthMu 同步探测，慢探针阻塞整个列表）。
-		if age < externalHealthStaleTTL {
-			h.startHealthProbe(name, probe)
-			return e.state
-		}
-	}
-	return h.probeExternalVolume(name, probe)
+	return h.volumeHealthProber().State(name, probe)
 }
 
-func (h *Handlers) startHealthProbe(name string, probe registry.HealthProbe) {
-	h.healthMu.Lock()
-	if h.healthRefreshing == nil {
-		h.healthRefreshing = make(map[string]bool)
-	}
-	if h.healthRefreshing[name] {
-		h.healthMu.Unlock()
-		return
-	}
-	h.healthRefreshing[name] = true
-	h.healthMu.Unlock()
-	go func() {
-		defer func() {
-			h.healthMu.Lock()
-			delete(h.healthRefreshing, name)
-			h.healthMu.Unlock()
-		}()
-		_ = h.probeExternalVolume(name, probe)
-	}()
+// volumeHealthProber 惰性构造探测缓存（告警回调在调用时读取 h.alertEngine，支持后注入）。
+func (h *Handlers) volumeHealthProber() *volumehealth.Prober {
+	h.healthOnce.Do(func() {
+		h.healthProber = volumehealth.New(volumehealth.Options{
+			TTL:      30 * time.Second,
+			StaleTTL: 5 * time.Minute,
+			Timeout:  5 * time.Second,
+			OnDegraded: func(ctx context.Context, name, msg string) {
+				if h.alertEngine != nil {
+					h.alertEngine.OnVolumeDegraded(ctx, name, msg)
+				}
+			},
+			OnRecovered: func(ctx context.Context, name string) {
+				if h.alertEngine != nil {
+					h.alertEngine.OnVolumeRecovered(ctx, name)
+				}
+			},
+		})
+	})
+	return h.healthProber
 }
-
-// probeExternalVolume 执行一次有界探测并写缓存（不在持锁状态下拨号）。
-func (h *Handlers) probeExternalVolume(name string, probe registry.HealthProbe) string {
-	ctx, cancel := context.WithTimeout(context.Background(), externalProbeTimeout)
-	defer cancel()
-	state := volumeStateHealthy
-	if err := probe.Ping(ctx); err != nil {
-		if errors.Is(err, syncpkg.ErrUnsupported) {
-			return volumeStateUnknown // 记账包装层转发，内层未实现探针 → 不误报 degraded
-		}
-		state = volumeStateDegraded
-		// 告警引擎挂点（roadmap P1 阈值告警）：卷 degraded 即时告警（nil = 未启用）。
-		if h.alertEngine != nil {
-			h.alertEngine.OnVolumeDegraded(ctx, name, err.Error())
-		}
-	} else if h.alertEngine != nil {
-		h.alertEngine.OnVolumeRecovered(ctx, name)
-	}
-	h.healthMu.Lock()
-	if h.externalHealth == nil {
-		h.externalHealth = make(map[string]externalHealthEntry)
-	}
-	h.externalHealth[name] = externalHealthEntry{state: state, at: time.Now()}
-	h.healthMu.Unlock()
-	return state
-}
-
-// externalHealthEntry 是外部卷健康状态缓存条目。
-// at 是最近探测时刻；state 是结果。
-type externalHealthEntry struct {
-	state string
-	at    time.Time
-}
-
-// externalHealthTTL 是健康探测结果缓存有效期（30s，roadmap 3.3 P1 探针周期）。
-const externalHealthTTL = 30 * time.Second
-
-// externalProbeTimeout 是单次健康探测超时（拨号/握手有界，防列表挂起）。
-const externalProbeTimeout = 5 * time.Second
-
-// externalHealthStaleTTL 是 stale-while-revalidate 的旧值上限（超期同步探测，防无限旧值）。
-const externalHealthStaleTTL = 5 * time.Minute
 
 // removeMovedSourceOrDefault 返回 move 删源实现：实例字段（构造时注入）优先，nil → 默认
 // storage.Root.Remove。**运行期不可变**——无包级 seam，并发安全（用户裁定 2026-10-07）。
