@@ -251,7 +251,9 @@ type volumeDeps struct {
 	// healthMu 串行化读写（列表并发安全）。nil = 未装配探针（零回归）。
 	externalHealth map[string]externalHealthEntry
 	healthMu       sync.Mutex
-	storageMgr     *capacity.StorageManager
+	// healthRefreshing 是外部卷健康探测的单飞标记（stale-while-revalidate）。
+	healthRefreshing map[string]bool
+	storageMgr       *capacity.StorageManager
 	// mirrorStop / mirrorWg 是卷镜像周期 goroutine 的停止信号与等待组
 	// （仅 cfg.MirrorInterval > 0 时挂载；与 versionGC 同构）。
 	mirrorStop chan struct{}
