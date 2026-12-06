@@ -33,7 +33,8 @@ import (
 // 拓扑：echo server ⇄ leaf(relay.Serve, 出口模式, 服务宣告 echo) ⇄ hub(裸 TCP)
 // ⇄ RelayStreamHandler ⇄ caller(原始 TCP CONNECT 风格)。
 func TestRelayStart_TCPTransport_NoWS_RelayDial(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	// 60s = 正常预算的 3 倍（AGENTS.md：`-race` 下含 goroutine 的用例耗时显著增加）。
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
 	const (
