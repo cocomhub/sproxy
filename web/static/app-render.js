@@ -1070,11 +1070,24 @@
       (grouped[k] = grouped[k] || []).push(it);
     }
     let html = '';
+    const rendered = {};
     for (const k of orderedKinds) {
       const group = grouped[k] || [];
+      rendered[k] = true;
       if (group.length === 0) continue;
       html += _groupSummaryHtml(k, group.length, 'group-detail-' + k);
       html += group.map(buildTransferRowHtml).join('');
+      html += '</div></details>';
+    }
+    // **兜底：白名单外的 kind（含缺省 'other'）必须照样成组渲染**。
+    // 历史缺陷（2026-12-06）：只遍历上面 5 个 kind ⇒ 任何新 kind / 缺 kind 的已完成项
+    // **在界面上完全消失**（既不在运行区、也不在已完成分组里）——用户会以为任务丢了。
+    // 这里按 kind 名排序兜底渲染，保证「已完成项一个都不少」。
+    const leftovers = Object.keys(grouped).filter(function (k) { return !rendered[k] && grouped[k].length > 0; });
+    leftovers.sort();
+    for (const k of leftovers) {
+      html += _groupSummaryHtml(k, grouped[k].length, 'group-detail-' + k);
+      html += grouped[k].map(buildTransferRowHtml).join('');
       html += '</div></details>';
     }
     return html;

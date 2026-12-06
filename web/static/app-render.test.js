@@ -717,3 +717,26 @@ test('cloudTaskActions completed + artifacts_removed ⇒ 不提供下载，仍�
   assert.ok(!noTransfer.includes('cloud-download-btn'));
   assert.match(noTransfer, /cloud 桶临时目录|产物已清理/);
 });
+
+// ---- 已完成分组：白名单外 kind 不得被丢弃（2026-12-06 缺陷） ----
+test('buildTransferListHtml 已完成项按 kind 分组，白名单外 kind 也渲染', () => {
+  const items = [
+    { id: 'u1', kind: 'upload', filename: 'a.bin', status: 'completed' },
+    { id: 'o1', filename: 'no-kind.bin', status: 'completed' },          // 缺 kind ⇒ 'other'
+    { id: 'x1', kind: 'brand_new_kind', filename: 'new.bin', status: 'completed' },
+  ];
+  const html = r.buildTransferListHtml(items, 'all');
+  // 白名单内（upload）照常成组
+  assert.ok(html.includes('group-detail-upload'), 'upload 组必须渲染');
+  // **历史缺陷**：缺 kind 与未知 kind 的已完成项此前**完全不出现**在列表里
+  assert.ok(html.includes('no-kind.bin'), '缺 kind 的已完成项必须可见（曾被静默丢弃）');
+  assert.ok(html.includes('new.bin'), '未知 kind 的已完成项必须可见（曾被静默丢弃）');
+  assert.ok(html.includes('group-detail-other'), "缺 kind 应归入 other 组");
+  assert.ok(html.includes('group-detail-brand_new_kind'), '未知 kind 应自成一组');
+});
+
+test('buildTransferListHtml 只有未知 kind 时也必须有分组（不能整块消失）', () => {
+  const html = r.buildTransferListHtml([{ id: 'o', filename: 'only.bin', status: 'completed' }], 'all');
+  assert.ok(html.includes('only.bin'));
+  assert.ok(html.includes('✅ 已完成'), '应出现「已完成」分组标题');
+});
