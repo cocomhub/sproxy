@@ -278,9 +278,14 @@ sclient upload --chunked --concurrency 8 large.bin
 ```bash
 sclient download <filename> [output]
 sclient download --chunked --concurrency 8 large.bin
+sclient download --offset 33554432 --length 4194304 big.bin chunk8.bin  # 精准区间读
 ```
 
 - 默认走 `GET /download`（支持标准 Range header）
+- **精准区间读**：`--offset <字节>` + `--length <字节>`（length>0 启用，优先于 `--chunked`）走
+  `/download/chunk`；有 `[output]` 时原子写文件，无 output 时**只写纯字节到 stdout**（不打印附加行）。
+  用于校验单块、定位缺失分块、诊断后端 range 行为，不必下载整文件（真机案例：`repair-chunks`
+  报 `缺失分块 [8]` 后，用 `--offset 33554432 --length 4194304` 精准复现）。
 - `--chunked` 启用并发分块下载（走 `/download/chunk`）；超过 100 MiB 自动启用
 - **断点续传恒开启**（无 `--resume` flag）：弱网中断时**保留**已收内容与同目录 sidecar
   `<输出文件>.sproxy-resume.json`（记录远端身份 + 已收偏移/分块位图）；单次调用内自动退避重试，
