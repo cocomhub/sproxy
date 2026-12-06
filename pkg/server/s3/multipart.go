@@ -121,8 +121,7 @@ func (s *Service) readPartBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 	if err == nil {
 		return body, true
 	}
-	var mbe *http.MaxBytesError
-	if errors.As(err, &mbe) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		http.Error(w, "s3: part 过大", http.StatusRequestEntityTooLarge)
 		return nil, false
 	}
