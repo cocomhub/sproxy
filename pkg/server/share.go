@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -395,93 +394,19 @@ func (h *Handlers) streamShareFile(w http.ResponseWriter, r *http.Request, token
 	}
 }
 
-// shareItem 是 `/api/shares` 的对外投影（列表是运维视图：只暴露「有无口令」，
-// **绝不暴露哈希**）。包级声明是为了让 `pageShares` 纯函数可独立单测。
-type shareItem struct {
-	Token        string `json:"token"`
-	Filename     string `json:"filename"`
-	Volume       string `json:"volume,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	ExpiresAt    string `json:"expires_at"`
-	MaxDownloads int    `json:"max_downloads"`
-	Downloads    int    `json:"downloads"`
-	OneTime      bool   `json:"one_time"`
-	ReadOnly     bool   `json:"readonly,omitempty"`
-	Watermark    string `json:"watermark,omitempty"`
-	// PasswordProtected 只暴露「有无口令」，**绝不暴露哈希**。
-	PasswordProtected bool `json:"password_protected,omitempty"`
-	Expired           bool `json:"expired"`
-}
-
-// orderShareLinks 按「创建时间倒序 + token 升序」就地排序并返回同一切片。
+// listSharesHandler 处理 GET /api/shares，返回分享链接（排序 + 分页 + 截断标注）。
 //
-// 为什么必须排序（2026-12-04 审计）：`share.Store.List` 遍历内存 map ⇒ 每次返回顺序不同，
-// UI 每次刷新行都在跳（用户无法连续操作）。token 作 tie-break 保证同秒创建也稳定。
-func orderShareLinks(links []*share.Link) []*share.Link {
-	sort.SliceStable(links, func(i, j int) bool {
-		if !links[i].CreatedAt.Equal(links[j].CreatedAt) {
-			return links[i].CreatedAt.After(links[j].CreatedAt)
-		}
-		return links[i].Token < links[j].Token
-	})
-	return links
-}
-
-// listSharesHandler 处理 GET /api/shares，返回所有分享链接。
+// 投影/排序/分页是**纯逻辑**，实现在 `pkg/server/share/list_view.go`（域包），装配层只做
+// 「取数据 → 调域函数 → 写响应」。棘轮 `assembly_budget.tsv` 的意图正是把这类规则下放。
 func (h *Handlers) listSharesHandler(w http.ResponseWriter, r *http.Request) {
-	links := h.shareStore.List(ActorFrom(r.Context()))
-
-	links = orderShareLinks(links)
-
-	now := time.Now()
-	items := make([]shareItem, 0, len(links))
-	for _, l := range links {
-		expired := now.After(l.ExpiresAt) || (l.MaxDownloads > 0 && l.Downloads >= l.MaxDownloads)
-		items = append(items, shareItem{
-			Token:             l.Token,
-			Filename:          l.Filename,
-			Volume:            l.Volume,
-			CreatedAt:         l.CreatedAt.Format(time.RFC3339),
-			ExpiresAt:         l.ExpiresAt.Format(time.RFC3339),
-			MaxDownloads:      l.MaxDownloads,
-			Downloads:         l.Downloads,
-			OneTime:           l.OneTime,
-			ReadOnly:          l.ReadOnly,
-			Watermark:         l.WatermarkSeed,
-			PasswordProtected: l.PasswordHash != "",
-			Expired:           expired,
-		})
-	}
-
-	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享链接数量没有服务端上限，
+	links := share.OrderLinks(h.shareStore.List(ActorFrom(r.Context())))
+	items := share.BuildItems(links, time.Now())
+	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享数量没有服务端上限，
 	// 一次全量返回既不设限、也让 UI 无法区分「只有这些」与「只给了这些」。
-	page, total, truncated, offset := pageShares(items, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
+	page, total, truncated, offset := share.PageItems(items, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
 	sendJSONResponse(w, map[string]any{
 		"shares": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
 	}, http.StatusOK)
-}
-
-// defaultSharesLimit 是分享列表的默认页大小（可用 `limit` 覆盖，上限 1000）。
-const defaultSharesLimit = 200
-
-// pageShares 按 `limit`/`offset` 切页并给出总量与是否截断（纯函数，便于单测）。
-func pageShares(all []shareItem, rawLimit, rawOffset string) (page []shareItem, total int, truncated bool, offset int) {
-	total = len(all)
-	limit := defaultSharesLimit
-	if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
-		limit = n
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if n, err := strconv.Atoi(rawOffset); err == nil && n > 0 {
-		offset = n
-	}
-	if offset >= total {
-		return []shareItem{}, total, false, offset
-	}
-	end := min(offset+limit, total)
-	return all[offset:end], total, end < total, offset
 }
 
 // revokeShareHandler 处理 DELETE /api/shares/{token}，撤销指定分享链接。
