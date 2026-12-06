@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -127,12 +128,18 @@ func (a *API) Routes() []router.Route[http.HandlerFunc] {
 
 // issuesListView 是列表响应（含状态汇总，便于 UI 直接渲染概览）。
 type issuesListView struct {
+	// Total 是**过滤后**的匹配总数（不受分页影响）—— 前端据此算页数。
 	Total  int            `json:"total"`
 	Stats  map[string]int `json:"stats"`
 	Items  []Item         `json:"items"`
 	Status string         `json:"status,omitempty"`
 	Volume string         `json:"volume,omitempty"`
 	Kind   string         `json:"kind,omitempty"`
+	Query  string         `json:"q,omitempty"`
+	Offset int            `json:"offset"`
+	Limit  int            `json:"limit"`
+	// HasMore 表示后面还有（等于 offset+len(Items) < Total）。分页 UI 只需要它。
+	HasMore bool `json:"has_more"`
 }
 
 func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
@@ -150,15 +157,47 @@ func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(q.Get("unresolved")); v == "1" || strings.EqualFold(v, "true") {
 		f.UnresolvedOnly = true
 	}
-	items := c.Manager().List(f)
+	f.Query = strings.TrimSpace(q.Get("q"))
+	matched := c.Manager().List(f)
 	stats := map[string]int{}
 	for st, n := range c.Manager().Stats() {
 		stats[string(st)] = n
 	}
+	// 分页在**过滤之后**做（与 `/api/cloud/tasks?q=` 同一语义）：`total` 是匹配总数，
+	// `has_more` 供分页 UI 判断。`limit<=0` ⇒ 全部（向后兼容；CLI 的 `--limit` 是打印侧限制）。
+	offset, limit := parseOffsetLimit(q.Get("offset"), q.Get("limit"))
+	page := matched
+	if offset > 0 || limit > 0 {
+		start := min(offset, len(matched))
+		end := len(matched)
+		if limit > 0 && start+limit < end {
+			end = start + limit
+		}
+		page = matched[start:end]
+	}
+	if page == nil {
+		page = []Item{} // 空集合是 `[]` 不是 `null`（列表契约）
+	}
 	httpjson.Send(w, http.StatusOK, issuesListView{
-		Total: len(items), Stats: stats, Items: items,
+		Total: len(matched), Stats: stats, Items: page,
 		Status: string(f.Status), Volume: f.Volume, Kind: string(f.Kind),
+		Query: f.Query, Offset: offset, Limit: limit,
+		HasMore: offset+len(page) < len(matched),
 	})
+}
+
+// parseOffsetLimit 解析分页参数（非法/负数按 0 处理；limit 上界防滥用）。
+//
+// 上界 1000：单次响应不该无界增长（事项 Detail 可能较长）。需要更多请翻页。
+func parseOffsetLimit(rawOffset, rawLimit string) (offset, limit int) {
+	const maxLimit = 1000
+	if v, err := strconv.Atoi(strings.TrimSpace(rawOffset)); err == nil && v > 0 {
+		offset = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(rawLimit)); err == nil && v > 0 {
+		limit = min(v, maxLimit)
+	}
+	return offset, limit
 }
 
 // handleStats 返回事项状态计数（供概览卡片）。
