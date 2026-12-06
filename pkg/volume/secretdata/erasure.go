@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
@@ -297,6 +298,22 @@ func (s *SecretdataFS) invalidateBlockletCache(e *metaEntry) {
 	}
 }
 
+// reportChunkMissingOnRead 在**读取时**后端明确报告「不存在」的情况下登记
+// `blob_chunk_missing` 事项：把「反复 500 + 只能 grep 日志」变成可操作事项
+// （真机数据：同一 baidu blob not found 在 10 分钟内出现 114 次）。
+//
+// 只对 `errors.Is(err, os.ErrNotExist)`（baidupcs 的 not-found 同时包装 os.ErrNotExist）
+// 上报；瞬时网络/限流错误不上报（避免把抖动固化成人工事项）。
+func (s *SecretdataFS) reportChunkMissingOnRead(rel, container string, chunk int, err error) {
+	if s == nil || err == nil || !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	slog.Warn("secretdata: 读取发现分块缺失（后端不存在）", "rel", rel, "chunk", chunk, "container", container, "error", err)
+	s.reportStorageIssue(issueKindBlobChunkMissing, rel,
+		"读取时后端确认分块不存在（该文件不可读）；需从源重传或 repair-chunks；chunk="+
+			itoa(chunk)+" 容器="+container+" 错误: "+err.Error(), false)
+}
+
 // readChunkRangeBytesUncached 是 readChunkRangeBytes 的无缓存本体（原实现，零回归）。
 func (s *SecretdataFS) readChunkRangeBytesUncached(ctx context.Context, e *metaEntry, keyBytes, salt []byte, ci shardseal.ChunkInfo, rel string, offset, end int64) ([]byte, error) {
 	if rr := syncpkg.AssertRangeReader(s.inner); rr != nil {
@@ -312,6 +329,7 @@ func (s *SecretdataFS) readChunkRangeBytesUncached(ctx context.Context, e *metaE
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("secretdata: 范围读取被取消（不回落整块，避免把 Range 放大成整文件下载）: %w", ctxErr)
 		} else if !s.opts.Erasure || e.meta.Parity == nil {
+			s.reportChunkMissingOnRead(rel, e.dirSeg, ci.Index, rerr)
 			return nil, fmt.Errorf("secretdata: 范围读取失败（无 parity 可恢复，不回落整块）: %w", rerr)
 		}
 		// 其余（Erasure + parity 存在）：继续走下方整块回落 → parity 恢复。
@@ -321,6 +339,7 @@ func (s *SecretdataFS) readChunkRangeBytesUncached(ctx context.Context, e *metaE
 		return s.decryptChunkRangeBlob(keyBytes, salt, ci, offset, end, blob)
 	}
 	if !s.opts.Erasure || e.meta.Parity == nil {
+		s.reportChunkMissingOnRead(rel, e.dirSeg, ci.Index, berr)
 		return nil, berr
 	}
 	plain, perr := s.recoverMissingPlaintext(ctx, e, ci)

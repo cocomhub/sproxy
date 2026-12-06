@@ -242,6 +242,11 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 | parity 自身丢失的可见性 | ❌ 缺（应登记事项，不能被当成「有冗余」） |
 | 单块/parity 丢失的真机验证 | ⚠️ 单测已覆盖「删 1 块 ⇒ parity 复原写回、内容一致」「parity 缺失 ⇒ fail-closed」；真机矩阵仍待做 |
 
+**读取期缺失可见性（2026-12-07）**：范围读命中后端 `not found` 且无 parity 时，除返回错误外
+还会登记 `blob_chunk_missing` 事项（`retryable=false`，detail 含 chunk / 容器 / 原始错误）。
+依据真机数据：同一 baidu blob `not found` 在 10 分钟内触发 **114 次** `/download/chunk` 500，
+此前只能 grep 日志定位；现在可在 `sclient issues` 直接看到并按 detail 的指引从源重传。
+
 **建议（默认仍关闭）**：把 `erasure` 作为**按卷 opt-in**，仅用于归档型卷（写入后极少改写），
 并补齐三件事后再默认开启评估：
 
