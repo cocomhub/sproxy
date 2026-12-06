@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "删除中": "Deleting",
     "刷新状态轮询超时（可稍后刷新页面查看结果）": "Refresh status polling timed out (reload later to see the result)",
     "刷新失败：": "Refresh failed: ",
     "卷索引已重建": "Volume index rebuilt",
