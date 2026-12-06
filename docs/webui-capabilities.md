@@ -111,6 +111,7 @@ SPDX-License-Identifier: Apache-2.0
 | 7 个模态 Tab 逃出对话框 | `aria-modal` 只声明不强制；且 `trap()` 监听的是容器级（焦点离开后收不到事件） |
 | `role="link"` 元素按 Enter 无反应 | 补了 `role` + `tabindex` 却忘了 `keydown` |
 | 进度条 5 个视图全部不可见 | `.bar` 在 CSS 里**只有一条** `grid-column`，从未有基础样式 |
+| 枚举的中文展示（审计 result） | `/audit-console.js` | `window.v2audit.resultLabel` / `.resultClass` | 协议枚举（`pkg/audit` 的 success/denied/error/pending）翻中文；**未知结果按失败着色**（fail-loud）；汇总表与控制台审计表共用同一判据 |
 | 枚举的中文展示（事项 kind/status） | `/issue-labels.js` | `window.v2issueLabels.kind` / `.status` | 协议枚举**不得**直接上界面；未登记取值原样返回（新增 Kind 立刻可见）；与后端 `pkg/server/issues` 的双向一致性由 Go 门禁 `issues_kind_label_gate_test.go` 守护 |
 | 枚举的中文展示（卷 state / 节点 quality） | `volumes-console.js#stateLabel`（+ 卷详情复用）/ `mesh-console.js#qualityLabel` | `stateLabel(q)` / `qualityLabel(q)` | 机器枚举**不得**直接上界面；**缺字段 ⇒ unknown**（不得默认 healthy/active）；未登记取值原样返回（新增分档立刻可见） |
 

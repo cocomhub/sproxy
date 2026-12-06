@@ -365,8 +365,11 @@
       var obj = document.createElement('td'); obj.className = 'mono'; obj.style.fontSize = '11.5px'; obj.textContent = e.object || '—';
       var res = document.createElement('td');
       var pill = document.createElement('span');
-      pill.className = 'pill ' + (e.result === 'success' ? 'pill-ok' : e.result === 'failed' ? 'pill-bad' : 'pill-mute');
-      pill.textContent = e.result || '—';
+      // 结果样式与文案走**唯一实现**（v2/audit-console.js）：此前这里判 `'failed'`，而服务端
+      // 的失败值是 `error` ⇒ 真正的失败被渲染成中性灰（看起来像没发生），且文案是英文。
+      var A = (typeof window !== 'undefined') ? window.v2audit : null;
+      pill.className = 'pill ' + (A && A.resultClass ? A.resultClass(e.result) : (e.result === 'success' ? 'pill-ok' : 'pill-bad'));
+      pill.textContent = (A && A.resultLabel) ? A.resultLabel(e.result) : (e.result || '—');
       res.appendChild(pill);
       tr.appendChild(ts); tr.appendChild(action); tr.appendChild(actor); tr.appendChild(obj); tr.appendChild(res);
       tbody.appendChild(tr);

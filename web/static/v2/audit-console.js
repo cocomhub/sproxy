@@ -55,11 +55,32 @@
     return body.events.filter(function (e) { return e && e.ts; });
   }
 
+  // 审计结果是**协议枚举**（`pkg/audit` 的 Result：success/denied/error/pending）：
+  // 唯一实现 + 中文文案（2026-12-04 审计：此前原样显示英文，且汇总表把 `error` 当「其它」
+  // 渲染成中性灰 —— 失败看得像没发生）。未登记取值原样返回（新增结果立刻可见）。
+  var RESULT_LABELS = { success: '成功', denied: '已拒绝', error: '失败', pending: '进行中' };
+
+  function resultLabel(result) {
+    if (!result) { return '—'; }
+    var zh = RESULT_LABELS[result];
+    return zh ? T(zh) : String(result);
+  }
+
+  // resultClass 返回徽标样式类：成功=绿 / 拒绝=黄 / 失败与未知=红 / 进行中=中性。
+  function resultClass(result) {
+    if (result === 'success') { return 'pill-ok'; }
+    if (result === 'denied') { return 'pill-warn'; }
+    if (result === 'pending') { return 'pill-mute'; }
+    return 'pill-bad';
+  }
+
+  // T 走 i18n 词典（无 v2i18n 时原样返回中文，便于 node 单测）。
+  function T(k) { return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(k) : k; }
+
   function resultPill(result) {
     var span = document.createElement('span');
-    var cls = result === 'success' ? 'pill-ok' : (result === 'denied' ? 'pill-warn' : 'pill-bad');
-    span.className = 'pill ' + cls;
-    span.textContent = result || '—';
+    span.className = 'pill ' + resultClass(result);
+    span.textContent = resultLabel(result);
     return span;
   }
 
@@ -201,8 +222,8 @@
     if (tbody) { load(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents }; }
+  if (typeof window !== 'undefined') { window.v2audit = { init: init, load: load, buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents };
+    module.exports = { buildQuery: buildQuery, normalizeEvents: normalizeEvents, resultLabel: resultLabel, resultClass: resultClass };
   }
 })();
