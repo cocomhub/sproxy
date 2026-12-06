@@ -1826,3 +1826,26 @@ func (w *cacheWiring) SetPoolReachabilityJudge(judge cache.ReachabilityJudge) {
 		p.SetReachabilityJudge(judge)
 	}
 }
+
+// Cfg 返回装配时的配置快照（nil 安全：nil receiver 或未持 cfg ⇒ nil）。
+//
+// **为什么要有它**（2026-12-05）：api 层（`cache_api.go` / `cache_admin_api.go`）
+// 此前直接读 `h.cacheWiring.cfg`（私有字段）⇒ 搬包后无法编译。
+// 暴露「行为」（取配置）而不是「结构」（字段），是域包可搬迁的前提。
+func (w *cacheWiring) Cfg() *Config {
+	if w == nil {
+		return nil
+	}
+	return w.cfg
+}
+
+// Log 返回装配时的日志器（nil 安全）。
+func (w *cacheWiring) Log() *slog.Logger {
+	if w == nil {
+		return slog.Default()
+	}
+	if w.log == nil {
+		return slog.Default()
+	}
+	return w.log
+}

@@ -251,7 +251,7 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 	v := cachePoolView{
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, AwaitingUpload: u.localOnly,
-		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.cfg.UICachePool(hp.name),
+		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.Cfg().UICachePool(hp.name),
 		Volumes:  h.cachePoolVolumes(hp.name),
 		Config:   h.cachePoolConfigView(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
@@ -660,15 +660,15 @@ func appendVolumeStateSamples(entries, bytes *[]metrics.LabeledSample, pool stri
 //
 // 只读：配置的权威来源始终是 YAML/覆盖文件，本投影仅供 UI 展示与运维判断「重启后是否还在」。
 func (h *Handlers) cachePoolConfigView(name string) cachePoolConfigView {
-	if h.cacheWiring == nil || h.cacheWiring.cfg == nil {
+	if h.cacheWiring == nil || h.cacheWiring.Cfg() == nil {
 		return cachePoolConfigView{Persisted: "unknown"}
 	}
-	decl, ok := h.cacheWiring.cfg.CachePoolByName(name)
+	decl, ok := h.cacheWiring.Cfg().CachePoolByName(name)
 	if !ok {
 		return cachePoolConfigView{Persisted: "unknown"}
 	}
 	persisted := "yaml"
-	if h.cacheWiring.cfg.UICachePool(name) {
+	if h.cacheWiring.Cfg().UICachePool(name) {
 		persisted = "ui"
 	}
 	matches := make([]string, 0, len(decl.Policy))
