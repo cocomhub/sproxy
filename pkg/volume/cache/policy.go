@@ -232,7 +232,13 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	// 密文容器前缀：按**前缀自身**的桶归属决定是否放行；命中后整棵密文子树可缓存
 	// （容器内是随机/hash 目录 + blob，没有 `<owner>/<bucket>` 段，按后缀判定会恒失败）。
 	// 空前缀**不自动放行**（整卷足迹未经形态校验），整卷缓存须显式 persist_private。
-	cipherSubtree := ctx.Private && p.builtin.privatePrefixAllows(rel)
+	// 显式密文前缀（extra.cache.cipher_prefixes）**不受 Private 限制**：装配层已校验它落在
+	// 某 secretdata 封印子树内（只有 wrapper 能写 ⇒ 只可能是密文）。外部卷若具备直链能力
+	// （baidupcs/S3 等），volumeTypePrivate 会判为非私密 ⇒ 若仍把显式前缀挂在 Private 上，
+	// `target: <卷>/s` 的密文缓存**永不生效**（2026-12-06 真机实测：cache_hits=0）。
+	// 自动推导前缀（AllowPrivatePrefixes / PrivatePrefixProvider）仍要求 Private（保持原安全口径）。
+	cipherSubtree := p.builtin.explicitPrefixAllows(rel) ||
+		(ctx.Private && p.builtin.autoPrefixAllows(rel))
 	if ctx.Private && !p.builtin.AllowPrivate && !cipherSubtree {
 		return true
 	}
@@ -250,19 +256,6 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) bool {
 	}
 	bucket, _, ok := volume.BucketOf(rel)
 	return !ok || bucket != cacheableBucket
-}
-
-// privatePrefixAllows 报告 rel 是否命中某个「可缓存密文前缀」。
-//
-// 判据：rel 等于前缀或以 `前缀/` 开头；前缀必须**非空且自身**属于 user 桶
-// （`volume.BucketOf(prefix)`）——owner 限定嵌套 `target: main/alice/user/docs` ⇒ 前缀桶 =
-// user ⇒ 放行；指向 `alice/meta/...` 的前缀不放行。空前缀**恒不放行**：整卷足迹（`<卷>:`）
-// 不做形态校验，不能据此宣称整卷密文专用；整卷缓存须显式 `persist_private`。
-func (b BuiltinContext) privatePrefixAllows(rel string) bool {
-	if b.autoPrefixAllows(rel) {
-		return true
-	}
-	return b.explicitPrefixAllows(rel)
 }
 
 // autoPrefixAllows 是**自动推导**通道（secretdata target/source）：前缀自身必须是 user 桶。

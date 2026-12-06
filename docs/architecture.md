@@ -725,8 +725,9 @@ VolumeView(name, ViewUser)
 - 结构约束：非空、相对路径（无 `.`/`..`）、不以 `.meta` 结尾、不命中 `.sproxy-` 预留段；
   空前缀（整卷）不放行（整卷请用 `persist_private`）；
 - 策略侧走**独立通道**（`BuiltinContext.ExplicitCipherPrefixesProvider`）：不查 user 桶形态，
-  但保留 sidecar / 预留段拒绝；自动推导通道语义不变。前缀经 provider 实时查询（运行期新建
-  wrapper 立即生效），与自动推导同口径。
+  **也不要求 `Private`**（直链外部卷如 baidupcs 的 `volumeTypePrivate=false` 时同样生效），
+  但保留 sidecar / 预留段拒绝；自动推导通道仍要求 `Private`（语义不变）。前缀经 provider
+  实时查询（运行期新建 wrapper 立即生效）。
 
 **推荐策略收紧**：`default_action: nocache` + 一条 `match: "^s/"` 的 `cache` 规则 ⇒ 只有密文子树
 被缓存，明文路径零缓存。
