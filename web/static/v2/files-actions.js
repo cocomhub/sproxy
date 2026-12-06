@@ -58,9 +58,12 @@
     var wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.hidden = true;
+    // 校验失败必须显示在**框内**并关联到输入框（与 `v2confirm` 同一契约）：
+    // 此前只弹一个全局 toast ⇒ 读屏不知道哪个字段错了，而且框已关掉无法就地改正。
     wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
       '<h3 id="v2-dlg-title"></h3><p id="v2-dlg-msg"></p>' +
       '<label class="field" id="v2-dlg-field">名称<input id="v2-dlg-input" autocomplete="off"></label>' +
+      '<p id="v2-dlg-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
       '<div class="modal-actions">' +
       '<button type="button" class="btn" data-dlg="cancel">取消</button>' +
       '<button type="button" class="btn btn-primary" data-dlg="ok">确定</button></div></div>';
@@ -71,6 +74,7 @@
       msg: wrap.querySelector('#v2-dlg-msg'),
       field: wrap.querySelector('#v2-dlg-field'),
       input: wrap.querySelector('#v2-dlg-input'),
+      err: wrap.querySelector('#v2-dlg-err'),
       ok: wrap.querySelector('[data-dlg=ok]'),
       cancel: wrap.querySelector('[data-dlg=cancel]'),
       onOk: null
@@ -93,6 +97,21 @@
     if (typeof dlg.release === 'function') { dlg.release(); dlg.release = null; }
   }
 
+  /** showDialogErr 在框内显示校验错误并把它关联到输入框（空串 = 清除）。 */
+  function showDialogErr(msg) {
+    if (!dlg || !dlg.err) { return; }
+    dlg.err.textContent = msg || '';
+    dlg.err.hidden = !msg;
+    if (msg) {
+      dlg.input.setAttribute('aria-invalid', 'true');
+      dlg.input.setAttribute('aria-describedby', 'v2-dlg-err');
+      dlg.input.focus();
+    } else {
+      dlg.input.removeAttribute('aria-invalid');
+      dlg.input.removeAttribute('aria-describedby');
+    }
+  }
+
   function submitDialog() {
     if (!dlg || !dlg.onOk) { return; }
     var cfg = dlg.cfg;
@@ -100,9 +119,10 @@
     if (cfg.input) {
       // 重命名/移动允许相对路径（a/b/new）；建目录仍是单段名称。
       var v = cfg.allowPath ? ops.validateRelativePath(value) : ops.validateName(value);
-      if (!v.ok) { toast('warn', v.reason); return; }
+      if (!v.ok) { showDialogErr(v.reason); return; }
       value = v.name;
     }
+    showDialogErr('');
     var cb = dlg.onOk;
     closeDialog();
     cb(value);
@@ -140,6 +160,7 @@
     dlg.ok.textContent = cfg.okText || '确定';
     dlg.ok.className = 'btn ' + (cfg.danger ? 'btn-danger' : 'btn-primary');
     dlg.onOk = cfg.onOk;
+    showDialogErr('');   // 清掉上一次会话遗留的错误（否则「名称不能为空」会出现在下一次新建目录）
     dlg.wrap.hidden = false;
     dlg.wrap.setAttribute('aria-hidden', 'false');
     // 焦点陷阱（WCAG 2.4.3）：aria-modal 只是声明，Tab 必须留在模态内。
