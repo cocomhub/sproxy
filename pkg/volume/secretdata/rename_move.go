@@ -37,6 +37,7 @@ func (s *SecretdataFS) createContainerLocked(ctx context.Context, dirPath, paren
 	if merr := s.inner.MakeDir(ctx, c); merr != nil {
 		return "", "", "", 0, fmt.Errorf("secretdata: 创建容器目录 %s 失败: %w", c, merr)
 	}
+	s.noteRecentContainerLocked(c)
 	// 确定性 dir_id（2026-11-18）：同一密钥 + 同一逻辑目录 ⇒ 同一 ID（否则目录 meta 字节/名字
 	// 每次不同 ⇒ 两卷产物不一致 ✗）。dir_id 只存于**加密**的目录 meta 内，HMAC 派生无泄露。
 	dirID, iderr := shardseal.DirIDFor(s.secret, dirNameOf(dirPath))

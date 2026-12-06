@@ -486,6 +486,10 @@ type SecretdataFS struct {
 	disableSnapshot bool
 	// shadowScan 标记当前实例是**影子重建**用的扫描镜像（进度日志只在重建时打）。
 	shadowScan bool
+	// recentContainers 记录**本进程新建容器**的时间（容器路径 → 创建时刻），供写后断言判断
+	// 「是否仍在远端可见性窗口内」——新容器树 5–10 分钟才完全可见（docs/external-dependencies §7.9），
+	// 立即断言会把「还没可见」误报成 `blob_chunk_missing`（needs_human）。受 s.mu 保护。
+	recentContainers map[string]time.Time
 	// repairHTTP 是「远端源修复」的 HTTP 执行器注入点（nil ⇒ 生产默认 `httpc` + 隔离传输）。
 	// 只在**创建时**注入（测试用 httptest TLS 服务端；运行期不可变 ⇒ 并发安全）。
 	repairHTTP httpDoer
