@@ -65,3 +65,35 @@ func (e *notFoundWithPath) Error() string { return "baidupcs: not found: " + e.p
 func (e *notFoundWithPath) Is(target error) bool {
 	return target == os.ErrNotExist
 }
+
+// TestReportChunkMissingOnRead_RetryableFollowsOption 域内上报的 retryable 随部署能力（2026-12-06）：
+// 配了自动修复 ⇒ retryable=true（进入引擎自动链路）；否则 needs_human（零回归）。
+//
+// 为什么重要：读路径/写后断言是最早发现缺块的地方；此前硬编码 false ⇒ 即便配置了自动修复，
+// 这些事项也永远不会被自动处理（只有周期审计发现的那部分才会）。
+func TestReportChunkMissingOnRead_RetryableFollowsOption(t *testing.T) {
+	t.Parallel()
+	mk := func(auto bool) []recordedIssue {
+		rep := &recordingReporter{}
+		s := &SecretdataFS{opts: Options{Algorithm: testAlgo, VolumeName: "v1", IssueReporter: rep, AutoRepairChunks: auto}}
+		s.reportChunkMissingOnRead("a/x.bin", "c1", 3, &notFoundWithPath{p: "/p"})
+		return rep.snapshot()
+	}
+	if got := mk(true); len(got) != 1 || !got[0].retryable {
+		t.Fatalf("配置了自动修复 ⇒ 应 retryable=true：%+v", got)
+	}
+	if got := mk(false); len(got) != 1 || got[0].retryable {
+		t.Fatalf("未配置 ⇒ 应保持 needs_human（retryable=false）：%+v", got)
+	}
+}
+
+// TestReportMissingChunks_RetryableFollowsOption 写后断言同样随能力。
+func TestReportMissingChunks_RetryableFollowsOption(t *testing.T) {
+	t.Parallel()
+	rep := &recordingReporter{}
+	s := &SecretdataFS{opts: Options{Algorithm: testAlgo, VolumeName: "v1", IssueReporter: rep, AutoRepairChunks: true}}
+	s.reportMissingChunks("a/x.bin", "c1", []string{"blob1"})
+	if got := rep.snapshot(); len(got) != 1 || !got[0].retryable {
+		t.Fatalf("写后断言应 retryable=true：%+v", got)
+	}
+}
