@@ -1195,6 +1195,18 @@ sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
 - `volume delete` 删除用户卷：被**活跃同步任务引用**时服务端返回 409（需先取消任务）
 - 用户卷寻址：同步任务 `remote.volume` 填用户卷名，任务 owner 必须匹配卷 owner（跨用户 404 防枚举）
 
+#### 待处理事项（`issues`）
+
+```bash
+sclient issues                        # 全部（默认前 50 条 + 状态汇总）
+sclient issues --kind blob_chunk_missing --status needs_human
+sclient issues --volume baidu --json  # 脚本消费
+```
+
+- 只读运维面（`GET /api/issues`）：缺块、读失败、md5 未收敛、待复核、目录 meta 残留、云端失败等；
+- 每条显示 `retryable`（**自动重试** / **人工**）、尝试次数、重复出现次数与详细原因；
+- `--limit 0` 显示全部。
+
 #### 只修缺失分块（`volume repair-chunks`）
 
 文件缺 **1 个数据分块**时（读取在该区间失败），不必整文件重传：收敛档（AlgoV2GCM）下每块的
