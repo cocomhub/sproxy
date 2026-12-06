@@ -209,6 +209,65 @@ func (s *Service) Routes() []router.Route[Handler]
 剩余 12 域每域都需要**先设计 Deps 契约**（不是搬文件），且都要改造 `opsRoutes()`。
 `auth`/`volumes` 属**架构动作**（能力上移），与本方案的「搬文件」性质不同。
 
+## 3.6 搬迁前的**三类 grep**（本会话 6 次回滚的最终沉淀）
+
+只看 `h.xxx` **必然漏**。搬迁前必须同时做三类检查：
+
+| # | 检查 | 命令 | 漏了会怎样 |
+|---|---|---|---|
+| 1 | 字段/方法引用 | `grep -oE 'h\.[a-zA-Z_]+' <file> \| sort -u` | 低估依赖数 |
+| 2 | **包内自由函数/类型** | `grep -oE '[A-Za-z_]\w*\(' <file> \| sort -u` 与包内定义求差集 | **编译才发现**（`isEnclosureDecl`/`volumeTypePrivate`/`cacheDisabledPoolView`…） |
+| 3 | **接收者类型混用** | `grep -c 'func (w \*X)' <file>` vs `grep -c 'func (h \*Handlers)' <file>` | 同文件混用 ⇒ **必须先拆文件**，否则搬不动 |
+
+> **判据 7**：「零 `h` 引用」≠「零外部符号」。
+> **判据 8**：同文件混用两种接收者 ⇒ 先按接收者拆分，再搬。
+
+## 3.7 已完成的下放（13 域 + 1 容器，-4,299 行）
+
+| # | 包 | 行数 | PR |
+|---|---|---|---|
+| 1 | `issues`（含 HTTP 面） | 831 | #1732 |
+| 2 | `ops` 基础设施 | 579 | #1745 |
+| 3 | `clustercoord` | 425 | #1751 |
+| 4 | `meshview` | 247 | #1756 |
+| 5 | `trash` | 181 | #1766 |
+| 6 | `metaaudit`（含 orphans） | ~330 | #1782 |
+| 7 | `hubview` | 316 | #1790 |
+| 8 | `relaystream` | 671 | #1796 |
+| 9 | `backends` | 411 | #1814 |
+| 10 | `externalsource` | 311 | #1819 |
+| 11 | `uservolume`（前置） | 361 | #1836 |
+| — | 容器 `jobreg`（Global） | — | #1776 |
+| — | 类型收敛 `downloadPath` → `files.DownloadPath` | — | #1809 |
+| — | 拆锁 `stagingMu` / `quotaMu` | — | #1826 / #1831 |
+
+装配根：**153 → 134 文件**、**38,746 → 34,447 行**。
+
+## 3.8 cache 域：唯一剩余的大块（**已实测完整清单**）
+
+```bash
+grep -rln "func (w \*cacheWiring)" pkg/server/*.go
+```
+
+| 文件 | 行数 | `*Wiring` 方法 | `*Handlers` 方法 |
+|---|---|---|---|
+| `volume_cache_wiring.go` | 1,826 | 60 | 1 |
+| `cache_api.go` | 703 | 1 | ? |
+| `volume_cache_settings.go` | 476 | 12 | **4** |
+| `volume_cache_background.go` | 459 | 19 | 0 |
+| `volume_cache_recover.go` | 413 | 7 | **1+** |
+| `volume_cache_admin.go` | 227 | 6 | ? |
+| **合计** | **4,104** | **105** | 若干 |
+
+**执行步骤**（下个会话）：
+1. 6 个文件逐个**按接收者拆分**（`*Wiring` ↔ `*Handlers`）；
+2. 搬 `*Wiring` 部分到 `pkg/server/cachewiring/`（≈3,500 行）；
+3. 处理外部符号：`IsEnclosureDecl`（3 行纯函数）、`volumeTypePrivate`、`cacheDisabledPoolView`、
+   `auditResultDenied` / `volumeSettingsMaxBody`（常量，可复制）；
+4. `cacheVerifyViews` → `VerifyViews` 随文件搬；`config.Config` / `uservolume.Store` 直接 import。
+
+**已就位的前置**：`uservolume`（#1836）、`quotaMu`（#1831，配额懒建不再与租户解析争锁）。
+
 ## 4. 分期（按耦合升序，每期都是可发布的完整状态）
 
 ### P0 — 基线与判据（无代码搬迁）
