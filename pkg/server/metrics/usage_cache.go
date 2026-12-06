@@ -1,0 +1,55 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package metrics
+
+import (
+	"sync"
+	"time"
+)
+
+// UsageCache 是「卷用量报告值」的短时 TTL 缓存（按卷名）。
+//
+// 为什么需要：某些后端（vaultlocal 的 Ledger 账本）计算一次用量要扫描全部分片；真机实测
+// `/metrics` 单次 3.9 s、`/api/volumes` p50 4.4 s ⇒ 面板每 15 s 抓一次持续烧 CPU。
+//
+// 只缓存**报告值**：配额强制路径（`Counter.Used()` / `Ledger.Total()`）保持实时，不受影响。
+// 零值可用；nil 安全；并发安全。
+type UsageCache struct {
+	mu      sync.Mutex
+	entries map[string]UsageEntry
+}
+
+// UsageEntry 是一次用量采样。
+type UsageEntry struct {
+	Usage int64
+	Known bool
+	At    time.Time
+}
+
+// Get 返回 TTL 内的缓存值；ttl<=0 视为不缓存。
+func (c *UsageCache) Get(name string, ttl time.Duration) (usage int64, known, ok bool) {
+	if c == nil {
+		return 0, false, false
+	}
+	c.mu.Lock()
+	e, hit := c.entries[name]
+	c.mu.Unlock()
+	if !hit || ttl <= 0 || time.Since(e.At) > ttl {
+		return 0, false, false
+	}
+	return e.Usage, e.Known, true
+}
+
+// Put 记录一次采样。
+func (c *UsageCache) Put(name string, usage int64, known bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]UsageEntry)
+	}
+	c.entries[name] = UsageEntry{Usage: usage, Known: known, At: time.Now()}
+	c.mu.Unlock()
+}

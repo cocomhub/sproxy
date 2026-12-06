@@ -15,6 +15,8 @@ package server
 // 与旧路径同值 ✓，但**查询面统一** ✓，为后续「整卷 + 每用户」查询收敛到一处铺路 ✓）。
 
 import (
+	"time"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -43,7 +45,30 @@ func (h *Handlers) volumeQuotaLayer(name string) *registry.QuotaVolume {
 // （后端真值优先，覆盖前两者 —— 与既有语义一致 ✓）。
 // 返回 (usage, known)：`known=false` 表示**没有任何权威来源报出用量** ⇒ usage 的 0 是零值
 // 占位，调用方必须显示「未知」而不是「已用 0 B」（读面契约：未知 ≠ 0）。
+// 卷用量是**报告值**，不是写入判定依据（配额强制走 counter 的实时路径）。某些后端
+// （vaultlocal 的 Ledger 账本）一次用量扫描要 3.9 s ⇒ 按调用场景给不同 TTL：
+// 指标 60 s（面板容忍采样滞后）、普通 API 2 s（上传后很快可见，突发只扫一次）。
+const (
+	metricsVolumeUsageTTL = 60 * time.Second
+	apiVolumeUsageTTL     = 2 * time.Second
+)
+
 func (h *Handlers) volumeUsage(v volume.Volume) (usage int64, known bool) {
+	return h.volumeUsageCached(v, apiVolumeUsageTTL)
+}
+
+// volumeUsageCached 是 `volumeUsage` 的带 TTL 版本：指标面用更长 TTL（账本扫描昂贵），
+// 普通 API 用短 TTL（兼顾上传后可见性）。缓存只作用于**报告查询**，强制路径不受影响。
+func (h *Handlers) volumeUsageCached(v volume.Volume, ttl time.Duration) (usage int64, known bool) {
+	if cached, cachedKnown, ok := h.usage.Get(v.Name, ttl); ok {
+		return cached, cachedKnown
+	}
+	usage, known = h.volumeUsageUncached(v)
+	h.usage.Put(v.Name, usage, known)
+	return usage, known
+}
+
+func (h *Handlers) volumeUsageUncached(v volume.Volume) (usage int64, known bool) {
 	if q := h.volumeQuotaLayer(v.Name); q != nil {
 		if used, ok := q.VolumeUsed(); ok {
 			usage, known = used, true

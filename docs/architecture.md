@@ -1174,6 +1174,10 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 - `/metrics` HTTP 面、中间件与需要装配态的渲染段（卷水位/索引缓存/hub 节点）留在装配层，
   直接使用 `metrics.Metrics` 与导出的渲染辅助（`metrics.WriteMetric` 等）；迁移期别名
   `metrics_alias.go` 已删除。
+- **卷用量报告缓存**（`volume_usage_cache.go`）：`/metrics` 水位用 **60 s**、普通 API 用 **2 s**
+  的短时缓存；只缓存**报告值**，配额强制仍走实时 `Counter.Used()`/`Ledger.Total()`。
+  真机 `vaultlocal` 账本一次用量扫描 3.9 s ⇒ `/metrics` 3.87 s → **2.9 ms**、
+  `/api/volumes` 同量级下降（2026-12-06）。
 
 **S10：checksum 巡检（`pkg/server/verify`）**
 

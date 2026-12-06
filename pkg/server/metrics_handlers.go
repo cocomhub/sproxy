@@ -121,7 +121,7 @@ func (h *Handlers) renderVolumeWatermarks(b *strings.Builder, m *metrics.Metrics
 	if h != nil && h.volSet != nil {
 		for _, v := range h.volSet.All() {
 			// 未知用量不写指标（写 0 会让水位告警误以为卷是空的）。
-			if usage, known := h.volumeUsage(v); known {
+			if usage, known := h.volumeUsageCached(v, metricsVolumeUsageTTL); known {
 				m.SetVolumeUsage(v.Name, usage, v.Capacity)
 			}
 			// 上传内核路径计数（仅当后端提供该能力时输出；本地卷/未实现后端不产生噪声）。
