@@ -145,7 +145,8 @@ func runBlobChunkMissingRepair(ctx context.Context, d ExecutorDeps, it Item) err
 		return fmt.Errorf("事项缺少卷内路径 rel，无法定位修复目标（需人工处理）")
 	}
 	if d.RepairChunkMissing == nil {
-		return fmt.Errorf("未注入缺失分块修复执行器（RepairChunkMissing 为空），无法执行")
+		// 未注入能力同样属「本部署不适用自动修复」⇒ 直接转人工（不重试）。
+		return fmt.Errorf("%w: 未注入缺失分块修复执行器（RepairChunkMissing 为空）", ErrNotApplicable)
 	}
 	return d.RepairChunkMissing(ctx, it.Volume, it.Path)
 }

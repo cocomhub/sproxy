@@ -256,6 +256,15 @@ func New(opts Options) *Manager {
 	return m
 }
 
+// ErrNotApplicable 由**执行器**返回，表示「本事项不适用自动修复」（如该卷未启用 erasure、
+// 或该卷没有可用于解析的来源）。语义：
+//   - **立即转 needs_human**（不再退避重试）——继续重试只会产生同样的结论；
+//   - **不累加 Attempts**（不算失败，避免把「配置不适用」显示成「反复失败」）。
+//
+// 为什么需要（2026-12-06）：`blob_chunk_missing` 的执行器在「卷未启用 parity 且未开启来源解析」
+// 时只能返回普通错误 ⇒ 引擎按退避重试到上限才转人工（白跑 N 轮、日志噪声、`attempts` 虚高）。
+var ErrNotApplicable = errors.New("issues: 该事项不适用自动处理")
+
 // Report 登记（或合并）一条事项并返回其当前状态。
 //
 // 语义：
@@ -366,23 +375,35 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]Retr
 		res.Ran++
 		m.markRetrying(it.ID)
 		if err := fn(ctx, it); err != nil {
-			// ★ 「仍不可见」≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的元数据/列举
-			// 可见性可能长期滞后（实测 `ls -l` 报 31066，但文件完整可读、SHA-256 与 meta 一致）。
-			// ⇒ 只退避重排、**不累加 Attempts**，避免被"迟迟不可见"耗尽重试额度后永久弃置。
-			//   真不一致（Mismatch）仍走 recordFailure（语义不放宽 ✗）。
-			if errors.Is(err, syncpkg.ErrStillInvisible) {
-				res.Deferred++
-				m.deferStillInvisible(it.ID, err, now)
-				continue
-			}
-			res.Failed++
-			m.recordFailure(it.ID, err, now)
+			m.classifyRunError(it.ID, err, now, &res)
 			continue
 		}
 		res.Succeeded++
 		m.markResolved(it.ID, "自动重试成功")
 	}
 	return res
+}
+
+// classifyRunError 把执行器错误分三类（抽成方法以控 RunDue 的认知复杂度）：
+//
+//  1. **仍不可见**（`syncpkg.ErrStillInvisible`）≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的
+//     元数据/列举可见性可能长期滞后（实测 `ls -l` 报 31066，但文件完整可读、SHA-256 与 meta 一致）
+//     ⇒ 只退避重排、**不累加 Attempts**，避免被「迟迟不可见」耗尽额度后永久弃置；
+//  2. **不适用自动处理**（`ErrNotApplicable`）⇒ 立即转人工（不计失败、不消耗额度）；
+//  3. 其余 ⇒ 真失败，累加 attempts 并退避（达上限转人工）。
+func (m *Manager) classifyRunError(id string, err error, now time.Time, res *RetryResult) {
+	if errors.Is(err, syncpkg.ErrStillInvisible) {
+		res.Deferred++
+		m.deferStillInvisible(id, err, now)
+		return
+	}
+	if errors.Is(err, ErrNotApplicable) {
+		res.Deferred++
+		m.markNeedsHuman(id, err.Error())
+		return
+	}
+	res.Failed++
+	m.recordFailure(id, err, now)
 }
 
 // Get 按 ID 取事项。

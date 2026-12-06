@@ -15,12 +15,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // chunkRepairExecutor 构造事项执行器（注入 `issues.ExecutorDeps.RepairChunkMissing`）。
@@ -28,13 +31,18 @@ func chunkRepairExecutor(h *server.Handlers, cfg func() *server.Config) func(ctx
 	return func(ctx context.Context, volume, rel string) error {
 		c := cfg()
 		if c == nil || c.RepairAutoBackupDir == "" {
-			return fmt.Errorf("未配置 repair_auto_backup_dir（自动修复需先指定备份目录）")
+			return fmt.Errorf("%w: 未配置 repair_auto_backup_dir（自动修复需先指定备份目录）", issues.ErrNotApplicable)
 		}
 		be := h.Volumes().External(volume)
 		if be == nil {
 			return fmt.Errorf("卷 %q 不存在或未装配后端", volume)
 		}
-		return repairBySources(ctx, be, volume, rel, c.RepairAutoBackupDir, c.RepairResolveSource)
+		err := repairBySources(ctx, be, volume, rel, c.RepairAutoBackupDir, c.RepairResolveSource)
+		if err != nil && errors.Is(err, secretdata.ErrParityRepairUnavailable) {
+			// 卷未启用 erasure ⇒ 本事项对这种卷**不适用** parity 自愈，转人工（不消耗重试额度）。
+			return fmt.Errorf("%w: %v", issues.ErrNotApplicable, err)
+		}
+		return err
 	}
 }
 
@@ -49,11 +57,12 @@ func repairBySources(ctx context.Context, be registry.ExternalBackend, volume, r
 		}
 	}
 	if !resolveSource {
-		return fmt.Errorf("该卷未启用 parity 自愈，且未配置 repair_resolve_source")
+		return fmt.Errorf("%w: 该卷未启用 parity 自愈，且未配置 repair_resolve_source",
+			secretdata.ErrParityRepairUnavailable)
 	}
 	mr, ok := any(be).(registry.ChunkMetaSourceRepairer)
 	if !ok || mr == nil {
-		return fmt.Errorf("卷 %q 的后端不支持按 meta 来源修复", volume)
+		return fmt.Errorf("%w: 卷 %q 的后端不支持按 meta 来源修复", secretdata.ErrParityRepairUnavailable, volume)
 	}
 	return runMetaSourceRepair(ctx, mr, rel, backup)
 }
