@@ -240,7 +240,8 @@
     var mode = sel.value === 'hard' ? 'hard' : 'soft';
     var skipEl = el('v2-set-skip-confirm');
     var skipConfirm = !!(skipEl && skipEl.checked);
-    var commit = function () { api.json('PUT', '/api/ui/prefs', {
+    // 返回 Promise：确认框会保持打开并禁用 Ok（避免重复提交），保存失败也能在框内看到。
+    var commit = function () { return api.json('PUT', '/api/ui/prefs', {
       body: new TextEncoder().encode(JSON.stringify({
         'delete': { default_mode: mode, skip_confirm: skipConfirm }
       })),
