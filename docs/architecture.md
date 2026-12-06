@@ -1174,6 +1174,10 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 - `/metrics` HTTP 面、中间件与需要装配态的渲染段（卷水位/索引缓存/hub 节点）留在装配层，
   直接使用 `metrics.Metrics` 与导出的渲染辅助（`metrics.WriteMetric` 等）；迁移期别名
   `metrics_alias.go` 已删除。
+- **账本分片求和缓存**（`pkg/volume/capacity/ledger.go` 的 `shardSums`）：`Total()` 对每个分片
+  只做 `Stat`（size+mtime），未变化即复用行和；分片只追加 ⇒ size 单调增，跨进程追加也能检出。
+  真机 285 个小分片全读 3.9 s，而配额 `TryAdd` 每次都要读全量 ⇒ 写入路径同被拖慢；
+  缓存后只有变化的分片需要重读。
 - **卷用量报告缓存**（`pkg/server/metrics/UsageCache`）：`/metrics` 水位用 **60 s**、普通 API 用 **2 s**；
   过期但未超 `maxStale`（ttl×4）时走 **stale-while-revalidate**：立即返回旧值 + 单飞后台刷新，
   避免「TTL 2 s + 轮询 5 s」每次都重新等账本扫描。只缓存**报告值**，配额强制仍走实时

@@ -227,6 +227,18 @@ func (s *osStore) deleteFile(name string) error {
 
 func (s *osStore) close() error { return nil }
 
+// statFile 实现 ledgerStatter（本地盘 stat，代价可忽略）。
+func (s *osStore) statFile(name string) (int64, time.Time, bool, error) {
+	info, err := os.Stat(filepath.Join(s.dir, name)) //nolint:gosec // 账本目录由调用方给定
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, time.Time{}, false, nil
+		}
+		return 0, time.Time{}, false, err
+	}
+	return info.Size(), info.ModTime(), true, nil
+}
+
 // ---- memStore：内存实现（**降级兜底**）----
 
 // memStore 是账本的**内存**实现：当卷 FS 无法承载账本（不支持建目录/列目录，如测试替身或
@@ -392,6 +404,34 @@ func (s *fsStore) path(name string) string {
 		return name
 	}
 	return strings.TrimSuffix(s.dir, "/") + "/" + name
+}
+
+// statFile 实现 ledgerStatter：用卷 FS 的 Stat（secretdata 等为内存索引级，不读内容）。
+// 已降级到内存账本 ⇒ 返回 ok=false（调用方回落逐文件读取，保持内存态语义）。
+func (s *fsStore) statFile(name string) (int64, time.Time, bool, error) {
+	s.mu.Lock()
+	degraded := s.mem != nil
+	s.mu.Unlock()
+	if degraded {
+		return 0, time.Time{}, false, nil
+	}
+	// 仅本地卷启用：外部卷（baidu 等）的 Stat 可能是一次远端往返，逐分片 stat 反而更慢。
+	// 未自述本地性 ⇒ 返回不支持 ⇒ 回落逐文件读取（零回归）。
+	if lv, ok := s.fs.(syncpkg.LocalVolume); !ok || !lv.IsLocalVolume() {
+		return 0, time.Time{}, false, nil
+	}
+	e, err := s.fs.Stat(context.Background(), s.path(name))
+	if err != nil {
+		// Stat 只有 error（无 reader）⇒ 用 IsNotExist；读路径的「(nil,nil) 不存在」走 syncpkg.Absent。
+		if syncpkg.IsNotExist(err) {
+			return 0, time.Time{}, false, nil
+		}
+		return 0, time.Time{}, false, err
+	}
+	if e == nil || e.IsDir {
+		return 0, time.Time{}, false, nil
+	}
+	return e.Size, time.Unix(0, e.MTime), true, nil
 }
 
 func (s *fsStore) readFile(name string) ([]byte, bool, error) {
@@ -601,6 +641,23 @@ type Ledger struct {
 	corrupt bool
 	// registered 记录本进程分片是否已登记进索引（进程内一次即可 ⇒ 避免每次追加都读+写索引）。
 	registered bool
+	// shardSums 缓存「分片 → (size,mtime) → 行和」：账本只追加，未变化的分片无需重新读取。
+	// 真机 vaultlocal 285 个小分片全扫一次 3.9s（每次 TryAdd/Total 都扫 ⇒ 上传/用量查询都慢）；
+	// 缓存后只做 Stat（内存索引级）即可。size+mtime 任一变化 ⇒ 重新读取。
+	shardSums map[string]shardSum
+}
+
+// shardSum 是分片行的缓存：size/mtime 作为失效判据（分片只追加 ⇒ size 单调增）。
+type shardSum struct {
+	size  int64
+	mtime time.Time
+	total int64
+}
+
+// ledgerStatter 是**可选**能力：能提供文件 size/mtime 的 store 才启用分片求和缓存；
+// 未实现（如 memStore / 测试替身）⇒ 行为与旧版完全一致（每次读取）。
+type ledgerStatter interface {
+	statFile(name string) (size int64, mtime time.Time, ok bool, err error)
 }
 
 // OpenLedger 打开本地目录上的账本（测试与本地场景）。
@@ -785,6 +842,34 @@ func indexNames(b []byte) []string {
 	return out
 }
 
+// shardTotalLocked 返回单个分片的行和：stat 判据命中 ⇒ 直接复用（不读内容）。
+func (l *Ledger) shardTotalLocked(name string) (int64, bool) {
+	st, ok := l.store.(ledgerStatter)
+	if !ok {
+		return l.readShardLocked(name)
+	}
+	size, mtime, exists, serr := st.statFile(name)
+	if serr != nil {
+		return 0, false
+	}
+	if exists {
+		if c, hit := l.shardSums[name]; hit && c.size == size && c.mtime.Equal(mtime) {
+			return c.total, true
+		}
+	}
+	total, ok2 := l.readShardLocked(name)
+	if !ok2 {
+		return 0, false
+	}
+	if exists {
+		if l.shardSums == nil {
+			l.shardSums = make(map[string]shardSum)
+		}
+		l.shardSums[name] = shardSum{size: size, mtime: mtime, total: total}
+	}
+	return total, true
+}
+
 func (l *Ledger) scanLocked() (int64, bool) {
 	names, err := l.shardNamesLocked()
 	if err != nil {
@@ -813,7 +898,7 @@ func (l *Ledger) scanLocked() (int64, bool) {
 			}
 			total += n
 		case strings.HasPrefix(name, ledgerShardPrefix) && strings.HasSuffix(name, ledgerShardSuffix):
-			n, ok := l.readShardLocked(raw)
+			n, ok := l.shardTotalLocked(raw)
 			if !ok {
 				corrupt = true
 				continue
