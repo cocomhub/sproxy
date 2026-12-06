@@ -619,6 +619,9 @@
       .catch(function (e) {
         var info = errInfo(e, '同步任务加载');
         setSyncState('error', info.text, info.tech);
+        // 失败 ≠ 没有（同上）：否则上一次成功时的「暂无同步任务」会残留。
+        var sDom = (typeof window !== 'undefined') ? window.v2dom : null;
+        if (sDom) { sDom.emptyGate('v2-sync-empty').unknown(); }
       });
   }
 
@@ -688,6 +691,10 @@
       .catch(function (e) {
         var info = errInfo(e, '云端任务加载');
         setState('error', info.text, info.tech);
+        // 失败 ≠ 没有：隐藏空态，否则「云端任务加载失败」与「暂无云端任务」两个矛盾结论并存
+        //（与任务组/冲突两处同一处理，此前这两处漏了）。
+        var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
+        if (tDom) { tDom.emptyGate('v2-tf-empty').unknown(); }
       })
       .then(function () { state.loading = false; });
     loadGroups(append);
