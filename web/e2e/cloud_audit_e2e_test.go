@@ -69,9 +69,7 @@ func TestCloudDownload_SubmitCompleteRemove(t *testing.T) {
 		t.Fatalf("stopCloudPolling: %v", sErr)
 	}
 	// 已完成项被折叠在 <details> 内；展开后行文本才可读、操作按钮才可点。
-	if cerr := page.Locator("#transfer-body summary").First().Click(); cerr != nil {
-		t.Fatalf("展开已完成分组: %v", cerr)
-	}
+	expandCompletedGroup(t, page)
 	waitTextVisible(t, page, "#transfer-body", "cloud-src.bin", 10000)
 
 	// Go 侧佐证任务终态（网络证据）。
@@ -79,7 +77,7 @@ func TestCloudDownload_SubmitCompleteRemove(t *testing.T) {
 
 	// 删除：DELETE /api/cloud/tasks/{id} → 行消失。
 	req2, err := page.ExpectRequest("**/api/cloud/tasks/*", func() error {
-		return clickFirstCloudRemove(page)
+		return clickFirstCloudRemove(t, page)
 	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(10000)})
 	if err != nil {
 		t.Fatalf("未观察到 DELETE /api/cloud/tasks/{id}（删除未接线？）: %v", err)
@@ -135,13 +133,13 @@ func confirmCloudDownload(t *testing.T, page playwright.Page) playwright.Request
 }
 
 // clickFirstCloudRemove 点击首个 .cloud-remove-btn；不可见则先展开 <details>（幂等兜底，
-// 防任何残余重建导致按钮不可点）。
-func clickFirstCloudRemove(page playwright.Page) error {
+// 防任何残余重建导致按钮不可点）。展开走 `expandCompletedGroup`（同步重渲染 + 等元素），
+// 不再「注入完立刻点 summary」那样赌时序。
+func clickFirstCloudRemove(t *testing.T, page playwright.Page) error {
+	t.Helper()
 	btn := page.Locator("#transfer-body .cloud-remove-btn").First()
 	if vis, verr := btn.IsVisible(); verr != nil || !vis {
-		if cerr := page.Locator("#transfer-body summary").First().Click(); cerr != nil {
-			return cerr
-		}
+		expandCompletedGroup(t, page)
 	}
 	return btn.Click()
 }
@@ -275,9 +273,7 @@ func TestCloudDownload_DamagedBadge_RealLink(t *testing.T) {
 	// completed 任务被折叠在分组 <details> 内（summary 文本可读、行文本不可读），先展开
 	// 分组再断言徽章（同 ui_e2e_test.go 注入变体的展开模式）。
 	waitTextVisible(t, page, "#transfer-body", "已完成", 15000)
-	if cerr := page.Locator("#transfer-body summary").First().Click(); cerr != nil {
-		t.Fatalf("展开已完成分组: %v", cerr)
-	}
+	expandCompletedGroup(t, page)
 	waitTextVisible(t, page, "#transfer-body", "damaged.png", 15000)
 	waitTextVisible(t, page, "#transfer-body", "完整性异常", 15000)
 }

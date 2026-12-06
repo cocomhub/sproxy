@@ -174,6 +174,23 @@
 
   var all = [];
 
+  // sharesNotice 是纯函数：列表被 `limit` 截断时给出提示（否则空串）。
+  //
+  // 两个必须说清的事实：
+  //   1. 只返回了**最近一批**（更早的没列出来）；
+  //   2. 分区顶部的状态筛选是**客户端过滤** ⇒ 它只作用于已加载的条目。
+  // 不说的话，用户会以为「筛选出 3 条 = 只有 3 条」（与本仓「假全选」同一类缺陷）。
+  function T(k) {
+    var root = (typeof window !== 'undefined') ? window : null;
+    return (root && root.v2i18n && root.v2i18n.t) ? root.v2i18n.t(k) : k;
+  }
+
+  function sharesNotice(body) {
+    return body && body.truncated === true
+      ? '仅显示最近一批分享链接（更早的未列出；筛选作用于已加载的条目）'
+      : '';
+  }
+
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
@@ -183,6 +200,8 @@
              if (tok.stale()) { return; }
         all = normalizeShares(body);
         render(all);
+        var notice = sharesNotice(body);
+        if (notice) { banner(T? T(notice) : notice); }
       })
       .catch(function (e) {
         all = [];
@@ -205,6 +224,6 @@
 
   if (typeof window !== 'undefined') { window.v2shares = { init: init, load: load }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeShares: normalizeShares, statusOf: statusOf, matches: matches };
+    module.exports = { normalizeShares: normalizeShares, statusOf: statusOf, matches: matches, sharesNotice: sharesNotice };
   }
 })();
