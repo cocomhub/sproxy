@@ -71,9 +71,17 @@ func (s *Service) UpdateMeta(ctx context.Context, input UpdateMetaInput) error {
 	// （secretdata/baidupcs/s3 无本地 root）经 ExternalMetaUpdate 接缝。
 	loc, ok := s.locateForRead(owner, mustRel(s, owner, input.RemotePath), "")
 	if ok && loc.Tenant != nil {
-		return s.updateMetaLocal(ctx, owner, input.RemotePath, loc, input.Extra)
+		err := s.updateMetaLocal(ctx, owner, input.RemotePath, loc, input.Extra)
+		if err == nil {
+			s.invalidateMetaInfo(owner, input.RemotePath)
+		}
+		return err
 	}
-	return s.updateMetaExternal(ctx, owner, input.RemotePath, input.Extra)
+	err := s.updateMetaExternal(ctx, owner, input.RemotePath, input.Extra)
+	if err == nil {
+		s.invalidateMetaInfo(owner, input.RemotePath)
+	}
+	return err
 }
 
 // updateMetaLocal 本地卷分支（2026-10-26 修复 P0）：委派装配层 FileMetaPolicy.UpdateMetaExtra
@@ -156,6 +164,18 @@ func (s *Service) GetMetaInfo(ctx context.Context, input GetMetaInput) (MetaInfo
 // getMetaExternalInfo 外部卷：优先用 ExternalMetaInfoReader（含 mtime/ctime），
 // 未实现则回落 ExternalMeta（无时间信息——向后兼容旧装配）。
 func (s *Service) getMetaExternalInfo(ctx context.Context, owner, remotePath string) (map[string]any, string, string, error) {
+	key := metaInfoCacheKey(owner, remotePath)
+	if info, ok := s.cachedMetaInfo(key); ok {
+		return info.Extra, info.MTime, info.CTime, nil
+	}
+	extra, mtime, ctime, err := s.getMetaExternalInfoUncached(ctx, owner, remotePath)
+	if err == nil {
+		s.putMetaInfo(key, MetaInfo{Extra: extra, MTime: mtime, CTime: ctime})
+	}
+	return extra, mtime, ctime, err
+}
+
+func (s *Service) getMetaExternalInfoUncached(ctx context.Context, owner, remotePath string) (map[string]any, string, string, error) {
 	ops := s.rt.externalVolOps()
 	if ops != nil {
 		if mir, ok := ops.(ExternalMetaInfoReader); ok {
