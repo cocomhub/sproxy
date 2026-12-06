@@ -204,10 +204,10 @@
   function confirmDestructive(kind, task, then) {
     var msg = [destructiveHint(kind), '', '任务：' + ((task && (task.filename || task.id)) || '')].join(String.fromCharCode(10));
     if (typeof window.v2confirm === 'function') {
-      window.v2confirm({ title: '确认覆盖写入？', message: msg, okText: '覆盖写入', danger: true }, then);
-      return;
+      // **返回**包装 Promise：调用方可据此串联/等待；对话框开关由 `then` 的返回值决定。
+      return window.v2confirm({ title: '确认覆盖写入？', message: msg, okText: '覆盖写入', danger: true }, then);
     }
-    if (typeof window.confirm === 'function' && window.confirm(msg)) { then(); }
+    if (typeof window.confirm === 'function' && window.confirm(msg)) { return then(); }
   }
 
   /** 统一执行任务动作（取消 / 服务端 plan 动作 / 重试 / 删除），供传输页与控制台复用。 */
@@ -215,8 +215,10 @@
     if (DESTRUCTIVE.indexOf(kind) >= 0) {
       // 确认后才真正执行（取消/删除不是本层判据的一部分，保持原语义）。
       if (!extraURL && !(task && task.__confirmed)) {
+        // **回调返回 Promise**：`v2confirm` 见到 Promise 才保持对话框打开、Ok 变「处理中…」
+        // 并阻止二次提交（否则覆盖写入/删除点一次看不到任何反馈，很容易再点一次）。
         confirmDestructive(kind, task, function () {
-          perform(kind, Object.assign({}, task, { __confirmed: true }), api, done);
+          return perform(kind, Object.assign({}, task, { __confirmed: true }), api, done);
         });
         return Promise.resolve();
       }

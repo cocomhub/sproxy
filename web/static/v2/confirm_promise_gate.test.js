@@ -54,18 +54,24 @@ test('确认回调里发写请求必须返回 Promise（v2confirm 契约）', ()
       // 覆盖三类入口：直接 v2confirm、项目内的 confirmDanger 包装、以及**自定义包装**
       // （如 transfer.js 的 confirmDo —— 它此前丢弃返回值，导致下面三个调用点即使写了 onOk 也不生效）。
       if (l.indexOf('v2confirm(') === -1 && l.indexOf('confirmDanger(') === -1 &&
-          l.indexOf('confirmDo(') === -1) {
+          l.indexOf('confirmDo(') === -1 && l.indexOf('confirmDestructive(') === -1) {
         continue;
       }
       const blk = blockFrom(lines, i);
       // 只关心「回调里发写请求」的场景（GET 读不需要防重复）。
-      if (!/api\.json\(\s*'(POST|PUT|DELETE)'/.test(blk)) { continue; }
+      //
+      // ★ 写请求的判据必须包含**间接调用**：`perform(...)`（cloud-table 的动作分发）与
+      // `run(...)`（各视图的「发请求 + toast + reload」）内部才发 POST/DELETE ——
+      // 只看 `api.json(...)` 会让「回调里调 perform 却不 return」这种形态全部逃逸
+      // （2026-12-05 实测：confirmDestructive 的调用点就是这么漏的）。
+      if (!/api\.json\(\s*'(POST|PUT|DELETE)'|perform\(|run\(/.test(blk)) { continue; }
       const key = f + ':' + (i + 1);
       if (Object.prototype.hasOwnProperty.call(ALLOW, key)) { continue; }
       // 允许三种返回形态：return api.json(...) / return run(...) / return commit()。
-      if (/return\s+(api\.json|run|commit|window\.)/.test(blk)) { continue; }
+      // 允许的返回形态：直接把请求/动作/包装的 Promise 交回去（`perform` 是 cloud-table 的动作分发）。
+      if (/return\s+(api\.json|run|perform|commit|window\.)/.test(blk)) { continue; }
       // 包装函数**定义行**（`function confirmDo(...)`）不是调用点，由下面那条专用断言守。
-      if (/function\s+confirmDo\s*\(/.test(l)) { continue; }
+      if (/function\s+confirm\w*\s*\(/.test(l)) { continue; }
       bad.push(key + '  ' + l.trim().slice(0, 60));
     }
   }
@@ -79,11 +85,14 @@ test('ALLOW 每一条都必须有理由', () => {
   }
 });
 
-test('包装函数 confirmDo 必须把 v2confirm 的 Promise 返回出去', () => {
+test('包装函数 confirmDo / confirmDestructive 必须把 v2confirm 的 Promise 返回出去', () => {
   // 说明（2026-12-05 实测）：对话框开/关由**回调的返回值**决定（confirm.js 见 Promise 才保持打开），
   // 因此 `confirmDo` 丢返回值本身不会让框秒关 —— 但它让调用方无法串联/等待，
   // 且是「返回值不重要」这一误解的源头（三处调用点因此都没 return）。仍要求返回。
   const src = fs.readFileSync(path.join(DIR, 'transfer.js'), 'utf8');
   assert.match(src, /return window\.v2confirm\(\{ title: title/,
-    'confirmDo 必须 return v2confirm(...)：否则它包装的三处删除/解决冲突都无法保持对话框打开');
+    'confirmDo 必须 return v2confirm(...)：便于调用方串联（对话框开关由回调返回值决定）');
+  const ct = fs.readFileSync(path.join(DIR, 'cloud-table.js'), 'utf8');
+  assert.match(ct, /return window\.v2confirm\(\{ title: '确认覆盖写入？'/,
+    'confirmDestructive 必须 return v2confirm(...)');
 });
