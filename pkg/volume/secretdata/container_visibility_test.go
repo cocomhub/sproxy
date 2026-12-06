@@ -50,7 +50,7 @@ func TestNoteRecentContainer_BoundedGrowth(t *testing.T) {
 	s := &SecretdataFS{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := 0; i < recentContainerCap+10; i++ {
+	for i := range recentContainerCap + 10 {
 		s.noteRecentContainerLocked("c" + itoa(i))
 	}
 	if len(s.recentContainers) > recentContainerCap {
