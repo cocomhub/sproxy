@@ -1074,6 +1074,8 @@
     var input = document.createElement('input');
     input.type = 'text';
     input.placeholder = '处置说明（必填）';
+    // placeholder 不是 label（输入后即消失、部分读屏不读）⇒ 补可访问名称。
+    input.setAttribute('aria-label', '处置说明');
     input.style.cssText = 'height:26px;padding:0 6px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;width:150px';
     var ok = document.createElement('button');
     ok.type = 'button'; ok.className = 'btn btn-sm'; ok.textContent = '确认';

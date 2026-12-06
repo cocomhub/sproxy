@@ -77,6 +77,11 @@
   };
 
   var ZH2EN = {
+    "处置说明": "Resolution note",
+    "路径匹配（正则）": "Path regex",
+    "最小大小": "Min size",
+    "最大大小": "Max size",
+    "分块模式": "Chunk mode",
     "删除中": "Deleting",
     "刷新状态轮询超时（可稍后刷新页面查看结果）": "Refresh status polling timed out (reload later to see the result)",
     "刷新失败：": "Refresh failed: ",

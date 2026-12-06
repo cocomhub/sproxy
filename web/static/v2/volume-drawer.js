@@ -497,11 +497,11 @@
     }
     state.rows.forEach(function (row, i) {
       var tr = document.createElement('tr');
-      tr.appendChild(cell(input('text', row.path_regex, readOnly, function (v) { row.path_regex = v; }), 'mono'));
-      tr.appendChild(cell(input('text', fmtSize(row.min_size), readOnly, function (v) { row.min_size = v; })));
-      tr.appendChild(cell(input('text', fmtSize(row.max_size), readOnly, function (v) { row.max_size = v; })));
+      tr.appendChild(cell(input('text', row.path_regex, readOnly, function (v) { row.path_regex = v; }, '路径匹配（正则）'), 'mono'));
+      tr.appendChild(cell(input('text', fmtSize(row.min_size), readOnly, function (v) { row.min_size = v; }, '最小大小'), 'r'));
+      tr.appendChild(cell(input('text', fmtSize(row.max_size), readOnly, function (v) { row.max_size = v; }, '最大大小'), 'r'));
       tr.appendChild(modeCell(row, readOnly));
-      tr.appendChild(cell(input('number', String(row.priority || 0), readOnly, function (v) { row.priority = Number(v) || 0; })));
+      tr.appendChild(cell(input('number', String(row.priority || 0), readOnly, function (v) { row.priority = Number(v) || 0; }, '优先级')));
       var act = document.createElement('td');
       act.className = 'r';
       if (!readOnly) {
@@ -527,6 +527,7 @@
   function modeCell(row, readOnly) {
     var td = document.createElement('td');
     var sel = document.createElement('select');
+    sel.setAttribute('aria-label', '分块模式');
     ['single', 'random'].forEach(function (m) {
       var o = document.createElement('option');
       o.value = m;
@@ -547,11 +548,13 @@
     return td;
   }
 
-  function input(type, value, readOnly, onChange) {
+  function input(type, value, readOnly, onChange, label) {
     var n = document.createElement('input');
     n.type = type;
     n.value = value === null || value === undefined ? '' : String(value);
     n.disabled = !!readOnly;
+    // 规则表每行有 4 个无标签输入框 ⇒ 读屏用户不知道在填哪一列；用列名作可访问名称。
+    if (label) { n.setAttribute('aria-label', label); }
     n.addEventListener('input', function () { onChange(n.value); });
     return n;
   }
