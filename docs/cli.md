@@ -1200,6 +1200,17 @@ sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
 - `volume delete` 删除用户卷：被**活跃同步任务引用**时服务端返回 409（需先取消任务）
 - 用户卷寻址：同步任务 `remote.volume` 填用户卷名，任务 owner 必须匹配卷 owner（跨用户 404 防枚举）
 
+#### 解析分享为直链（`resolve`）
+
+```bash
+sclient resolve "https://keepshare.org/pXXXXX/magnet:?xt=urn:btih:..."        # 摘要 + 文件清单
+sclient resolve "<url>" --json                                              # 原始 JSON
+sclient resolve "<url>" --pick-name "x.avi" --pick-size 1695755534 --direct-only   # 只出直链
+```
+
+用途：排障，以及为 `volume repair-chunks --source-url` 取直链。多文件分享必须
+`--pick-name`（可加 `--pick-size`）**唯一命中**，0 条或多条都报错（不猜）。
+
 #### 待处理事项（`issues`）
 
 ```bash
