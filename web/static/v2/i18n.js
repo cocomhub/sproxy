@@ -745,6 +745,8 @@
     "存储": "Storage",
     "健康": "Health",
     "降级": "Degraded",
+    "可用": "Available",
+    "不可用": "Unavailable",
     "陈旧": "Stale",
     "网络": "Network",
     "分享链接": "Shared links",

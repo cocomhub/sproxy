@@ -66,7 +66,9 @@
         capacity: Number(v.capacity) || 0, usage: Number(v.usage) || 0,
         // usage_known=false ⇒ 没有任何权威来源报出用量 ⇒ **未知 ≠ 0**（读面契约）。
         usageKnown: v.usage_known !== false,
-        state: v.state || 'healthy'
+        // 缺 `state` ⇒ **unknown**：不得默认 healthy（未知 ≠ 健康；服务端恒下发该字段，
+        // 缺字段只可能来自旧服务端/中间层 —— 猜成 healthy 等于替它撒谎）。
+        state: v.state || 'unknown'
       };
     });
   }
@@ -79,7 +81,8 @@
         usage: Number(v.usage) || 0,
         // state/reason 是运行时装配状态（服务端 #1699 起提供）：**必须透传**，
         // 否则「装配失败」的卷在列表里与正常卷无异（归一化丢字段是本仓的老坑）。
-        state: v.state || 'active',
+        // 同理：缺 `state` ⇒ unknown（`active` 是「可用」结论，不能凭空给）。
+        state: v.state || 'unknown',
         reason: v.reason || ''
       };
     });
@@ -101,12 +104,32 @@
     tr.appendChild(usage);
   }
 
+  // VOLUME_STATE_LABELS 把服务端枚举翻成中文（v2 界面不展示英文机器值）。
+  // 未登记的取值**原样返回**（新增分档立刻可见，不吞）。
+  var VOLUME_STATE_LABELS = {
+    'healthy': '健康', 'degraded': '降级', 'unknown': '未知',
+    'active': '可用', 'disabled': '不可用'
+  };
+
+  function stateLabel(state) {
+    if (!state) { return '—'; }
+    var zh = VOLUME_STATE_LABELS[state];
+    return zh ? T(zh) : String(state);
+  }
+
+  // statePill 渲染状态徽标：healthy/active 绿，degraded/disabled 黄，unknown 中性（灰）。
   function statePill(state) {
     var span = document.createElement('span');
-    span.className = 'pill ' + (state === 'healthy' ? 'pill-ok' : 'pill-warn');
-    span.textContent = state || '—';
+    var kind = 'pill-warn';
+    if (state === 'healthy' || state === 'active') { kind = 'pill-ok'; }
+    else if (state === 'unknown' || !state) { kind = 'pill-mute'; }
+    span.className = 'pill ' + kind;
+    span.textContent = stateLabel(state);
     return span;
   }
+
+  // T 走 i18n 词典（无 v2i18n 时原样返回中文，便于 node 单测）。
+  function T(k) { return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(k) : k; }
 
   function render(vols) {
     var tbody = el('v2-vl-body');
@@ -636,8 +659,8 @@
     if (el('v2-vl-body')) { load(); loadUser(); loadSecrets(); loadQuota(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
+  if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, stateLabel: stateLabel };
   }
 })();

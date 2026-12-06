@@ -111,6 +111,7 @@ SPDX-License-Identifier: Apache-2.0
 | 7 个模态 Tab 逃出对话框 | `aria-modal` 只声明不强制；且 `trap()` 监听的是容器级（焦点离开后收不到事件） |
 | `role="link"` 元素按 Enter 无反应 | 补了 `role` + `tabindex` 却忘了 `keydown` |
 | 进度条 5 个视图全部不可见 | `.bar` 在 CSS 里**只有一条** `grid-column`，从未有基础样式 |
+| 枚举的中文展示（卷 state / 节点 quality） | `volumes-console.js#stateLabel`（+ 卷详情复用）/ `mesh-console.js#qualityLabel` | `stateLabel(q)` / `qualityLabel(q)` | 机器枚举**不得**直接上界面；**缺字段 ⇒ unknown**（不得默认 healthy/active）；未登记取值原样返回（新增分档立刻可见） |
 
 > 共同特征：**每一处都是"已有能力没被用上"或"能力有了但只接了一半"**。
 > 这张表 + 门禁就是为了让"能力存在"和"能力被用"之间没有缝。

@@ -84,7 +84,9 @@
         ['模式', vol.mode || '—'],
         ['容量', Number(vol.capacity) > 0 ? size(vol.capacity) : '不限'],
         ['已用', size(Number(vol.usage) || 0)],
-        ['状态', vol.state || '—']
+        // 状态是机器枚举（healthy/degraded/unknown…）⇒ 复用卷控制台的唯一映射（v2volumes.stateLabel），
+        // 不另写一份；未加载时原样（不猜）。
+        ['状态', (window.v2volumes && window.v2volumes.stateLabel) ? window.v2volumes.stateLabel(vol.state) : (vol.state || '—')]
       ].forEach(function (p) {
         var dt = document.createElement('dt'); dt.textContent = p[0];
         var dd = document.createElement('dd'); dd.textContent = p[1];
