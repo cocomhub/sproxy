@@ -59,12 +59,31 @@
     return box;
   }
 
+  // isSkippedReport 是纯函数：busy 时服务端返回 `concurrent:true` 的**空报告**。
+  //
+  // 为什么必须单列（2026-12-04）：空报告与「巡检完成、0 个核对项、全部一致」在数据上
+  // 完全同形（total/ok/mismatched 全 0/空）⇒ 直接照常渲染会显示「0 个核对项 · 一切正常」，
+  // **而本次巡检根本没跑**（这正是「空 ≠ 干净」的典型）。
+  function isSkippedReport(rep) {
+    return !!(rep && rep.concurrent === true);
+  }
+
   function render(rep) {
     var kpis = el('v2-vf-kpis');
     if (!kpis) { return; }
     // 有报告 ⇒ 隐藏「尚未运行巡检」空态。
     var emptyBox = el('v2-vf-empty');
     if (emptyBox) { emptyBox.hidden = true; }
+    var detail0 = el('v2-vf-detail');
+    if (isSkippedReport(rep)) {
+      // 本次被跳过：**不得**渲染全 0 的 KPI（那会被读成「巡检通过」）。
+      kpis.textContent = '';
+      kpis.hidden = true;
+      if (detail0) { detail0.textContent = ''; detail0.hidden = true; }
+      banner('已有巡检在进行中，本次请求被跳过——请稍后重试。', 'warn');
+      return;
+    }
+    kpis.hidden = false;
     kpis.textContent = '';
     kpis.appendChild(stat('核对项', rep.total));
     kpis.appendChild(stat('一致', rep.ok));
@@ -95,9 +114,7 @@
       });
       detail.hidden = rows.length === 0;
     }
-    if (rep.concurrent) {
-      banner('已有巡检在进行中，本次请求被跳过——请稍后重试。', 'warn');
-    }
+
   }
 
   function run() {
@@ -128,6 +145,6 @@
 
   if (typeof window !== 'undefined') { window.v2verify = { init: init, run: run }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeReport: normalizeReport };
+    module.exports = { isSkippedReport: isSkippedReport, normalizeReport: normalizeReport };
   }
 })();
