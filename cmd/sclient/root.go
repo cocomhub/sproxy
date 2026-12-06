@@ -191,6 +191,7 @@ func NewRootCmd() *cobra.Command {
 	// cache 是**隐藏**运维命令族（缓存池巡检：按原始文件聚合视图 / 解析器生效判定）。
 	root.AddCommand(NewCmdCache(factory, ios))
 	root.AddCommand(newCmdTrash(factory, ios))
+	root.AddCommand(NewCmdIssues(factory, ios))
 	root.AddCommand(newCmdQuota(factory, ios))
 	root.AddCommand(NewCmdConfig(factory, ios, &cfgFile, cfgSvc))
 	root.AddCommand(newCmdContext(&cfgFile))

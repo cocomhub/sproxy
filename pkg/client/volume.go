@@ -426,3 +426,57 @@ func (c *FileClient) RepairChunks(ctx context.Context, volName string, req Chunk
 	}
 	return out.Report, nil
 }
+
+// IssueListQuery 是 `GET /api/issues` 的过滤条件（空字段 = 不过滤）。
+type IssueListQuery struct {
+	Status string
+	Kind   string
+	Volume string
+}
+
+// IssueItem 是待处理事项（服务端 `issues.Item` 的只读视图）。
+type IssueItem struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Volume      string `json:"volume"`
+	Path        string `json:"path"`
+	Detail      string `json:"detail"`
+	Source      string `json:"source"`
+	Status      string `json:"status"`
+	Attempts    int    `json:"attempts"`
+	Retryable   bool   `json:"retryable"`
+	Occurrences int64  `json:"occurrences"`
+}
+
+// IssueListResponse 是 `GET /api/issues` 的响应。
+type IssueListResponse struct {
+	Total  int            `json:"total"`
+	Stats  map[string]int `json:"stats"`
+	Items  []IssueItem    `json:"items"`
+	Status string         `json:"status,omitempty"`
+	Volume string         `json:"volume,omitempty"`
+	Kind   string         `json:"kind,omitempty"`
+}
+
+// ListIssues 列出待处理事项（只读运维面）。
+func (c *FileClient) ListIssues(ctx context.Context, q IssueListQuery) (*IssueListResponse, error) {
+	v := url.Values{}
+	if q.Status != "" {
+		v.Set("status", q.Status)
+	}
+	if q.Kind != "" {
+		v.Set("kind", q.Kind)
+	}
+	if q.Volume != "" {
+		v.Set("volume", q.Volume)
+	}
+	apiPath := "/api/issues"
+	if enc := v.Encode(); enc != "" {
+		apiPath += "?" + enc
+	}
+	var out IssueListResponse
+	if err := c.doJSON(ctx, "GET", apiPath, nil, &out); err != nil {
+		return nil, fmt.Errorf("查询事项失败: %w", err)
+	}
+	return &out, nil
+}
