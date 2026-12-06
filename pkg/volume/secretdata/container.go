@@ -517,37 +517,93 @@ func (s *SecretdataFS) logShadowScanProgress(done *atomic.Int64, total int) {
 	}
 }
 
+// scanFailFastThreshold 是**系统性失败熔断**阈值（2026-12-06）。
+//
+// 背景（真机）：远端整体性故障时，每个容器都要跑满 6 次重试（封顶后 ≤85s），
+// 292 个容器 × 每波 8 并发 ⇒ 启动可以拖到 **20–40 分钟**，最后仍然 fail-closed 起不来。
+// 由于「任一容器失败即整卷拒绝挂载」是既有语义（安全方向不变），提前中止**不改变结果**，
+// 只把「磨到最后一波」变成「尽快报出同一条错误」。
+const scanFailFastThreshold = 4
+
+// scanRunCtx 是一次装配期扫描的并发编排状态（抽出来控 scanAllContainerDirMetas 复杂度）。
+type scanRunCtx struct {
+	//nolint:containedctx // 单次扫描的编排状态（生命周期 = 该次扫描，非长期驻留）
+	ctx    context.Context // NOSONAR: S8242 — 扫描期短生命周期上下文，设计保留
+	cancel context.CancelFunc
+	fails  *atomic.Int64
+	done   *atomic.Int64
+	total  int
+	gate   chan struct{}
+	scans  []dirScan
+	errs   []error
+}
+
+// runOne 处理一个容器：限并发取令牌 → 熔断检查 → 扫描 → 失败计数/触发熔断。
+func (r scanRunCtx) runOne(s *SecretdataFS, i int, c string) {
+	r.gate <- struct{}{} // 外部卷 ListDir 并发上限（限流保护）
+	defer func() { <-r.gate }()
+	// 熔断已触发 ⇒ 排队中的容器直接放弃（不依赖底层 FS 是否响应 ctx 取消）。
+	if r.ctx.Err() != nil {
+		r.errs[i] = r.ctx.Err()
+		return
+	}
+	s.logShadowScanProgress(r.done, r.total)
+	s.loadGate <- struct{}{} // 派生并发上界（scrypt 内存）
+	defer func() { <-s.loadGate }()
+	sc, ferr := s.scanOneContainer(r.ctx, c)
+	r.scans[i] = sc
+	if ferr == nil {
+		return
+	}
+	r.errs[i] = ferr
+	// **系统性失败熔断**：累计失败达阈值 ⇒ 立即取消其余容器（语义不变，只是更快）。
+	if r.fails.Add(1) >= scanFailFastThreshold {
+		r.cancel()
+	}
+}
+
+// scanOneContainer 扫单个容器（失败返回 error；成功时把 dm/dirPhys/hasFiles 填进返回值）。
+//
+// 抽成方法以控 scanAllContainerDirMetas 的认知复杂度（并发编排 + 熔断已足够复杂）。
+func (s *SecretdataFS) scanOneContainer(ctx context.Context, c string) (dirScan, error) {
+	sc := dirScan{container: c}
+	dm, blobLen, hasFiles, ok, serr := s.scanContainerDirMeta(ctx, c)
+	if serr != nil {
+		return sc, serr
+	}
+	if ok {
+		sc.dm = dm
+		sc.dirPhys = blobLen
+	}
+	sc.hasFiles = hasFiles
+	return sc, nil
+}
+
 func scanAllContainerDirMetas(ctx context.Context, s *SecretdataFS, containers []string) ([]dirScan, error) {
+	// 熔断用小 ctx：失败数达阈值即 cancel，让其余容器的重试退避立即退出（sleepCtx 感知）。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	scans := make([]dirScan, len(containers))
 	errs := make([]error, len(containers))
 	var wg sync.WaitGroup
 	var done atomic.Int64
+	var fails atomic.Int64
 	listGate := make(chan struct{}, maxContainerScanParallel)
+	scanCtx := scanRunCtx{ctx: ctx, cancel: cancel, fails: &fails, done: &done,
+		total: len(containers), gate: listGate, scans: scans, errs: errs}
 	for i, c := range containers {
 		wg.Add(1)
 		go func(i int, c string) {
 			defer wg.Done()
-			listGate <- struct{}{} // 外部卷 ListDir 并发上限（限流保护）
-			defer func() { <-listGate }()
-			s.logShadowScanProgress(&done, len(containers))
-			s.loadGate <- struct{}{} // 派生并发上界（scrypt 内存）
-			defer func() { <-s.loadGate }()
-			scans[i] = dirScan{container: c}
-			dm, blobLen, hasFiles, ok, serr := s.scanContainerDirMeta(ctx, c)
-			if serr != nil {
-				errs[i] = serr
-				return
-			}
-			if ok {
-				scans[i].dm = dm
-				scans[i].dirPhys = blobLen
-			}
-			scans[i].hasFiles = hasFiles
+			scanCtx.runOne(s, i, c)
 		}(i, c)
 	}
 	wg.Wait()
 	for _, e := range errs {
 		if e != nil {
+			if n := fails.Load(); n >= scanFailFastThreshold {
+				return nil, fmt.Errorf("secretdata: %d 个容器列举失败（远端系统性故障，已提前中止以免启动拖到数十分钟）: %w", n, e)
+			}
 			return nil, e
 		}
 	}
