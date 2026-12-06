@@ -94,13 +94,25 @@
     if (empty) { empty.hidden = entries.length > 0; }
   }
 
+  // T 走 i18n 词典（无 v2i18n 时原样返回中文，便于 node 单测）。
+  function T(k) { return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(k) : k; }
+
+  // historyNotice 是纯函数：仅在服务端标注 truncated 时给出提示文案（否则空串）。
+  // 为什么必须提示：历史是有界 ring（最近 200 条），limit 只截取本页 —— 不提示的话
+  // 「只给了最近 N 条」会被读成「这就是全部」。
+  function historyNotice(body) {
+    return body && body.truncated === true ? '仅显示最近一批通知记录（更早的未显示）' : '';
+  }
+
   function load(keepBanner) {
     if (!keepBanner) { banner(''); }
     var tok = latestToken('notify');
     return api.json('GET', '/api/notify/history?limit=100')
       .then(function (body) {
              if (tok.stale()) { return; }
-             render(normalizeEntries(body)); })
+             render(normalizeEntries(body));
+             var notice = historyNotice(body);
+             if (notice) { banner(T(notice)); } })
       .catch(function (e) { render([]);
         // 失败 ≠ 没有记录：隐藏空态，避免「读取失败 + 暂无数据」两个矛盾结论并存。
         if (typeof window !== 'undefined' && window.v2dom) { window.v2dom.emptyGate('v2-nt-empty').unknown(); } banner(errText(e, '通知读取'), 'warn', errTech(e)); });
@@ -132,6 +144,6 @@
 
   if (typeof window !== 'undefined') { window.v2notify = { init: init, load: load }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeEntries: normalizeEntries, field: field };
+    module.exports = { normalizeEntries: normalizeEntries, field: field, historyNotice: historyNotice };
   }
 })();

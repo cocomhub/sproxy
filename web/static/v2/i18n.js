@@ -616,6 +616,7 @@
     "该视频格式浏览器不支持播放，请下载后用本地播放器打开。": "The browser cannot play this video format, download and use a local player.",
     "无法生成预览链接：": "Cannot create a preview link: ",
     "…（已截断）": "... (truncated)",
+    "仅显示最近一批通知记录（更早的未显示）": "Showing only the most recent notification entries",
     "云端任务 · ": "Cloud task · ",
     "· 目录": "· folder",
     "任务尚未完成，暂无可预览文件": "Task not finished, no artifact to preview yet",

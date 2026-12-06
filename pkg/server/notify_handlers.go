@@ -21,6 +21,10 @@ import (
 // ---- 运维端点 ----
 
 // notifyHistoryHandler 返回通知历史（GET /api/notify/history?limit=N）。
+//
+// 响应：`{"entries":[...],"total":N,"truncated":bool}`。**`truncated` 必须给**：历史是
+// 有界 ring（200 条），`limit` 只是本页截断——不标注的话 UI 会把「只给了最近 N 条」显示成
+// 「这就是全部」（读面说谎，与 `/api/audit`/`/api/files/search` 的 truncated 同一契约）。
 func (h *Handlers) notifyHistoryHandler(w http.ResponseWriter, r *http.Request) {
 	if h.notifyCenter == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
@@ -32,11 +36,23 @@ func (h *Handlers) notifyHistoryHandler(w http.ResponseWriter, r *http.Request) 
 			limit = n
 		}
 	}
-	hist := h.notifyCenter.History()
-	if len(hist) > limit {
-		hist = hist[:limit]
+	entries, total, truncated := sliceNotifyHistory(h.notifyCenter.History(), limit)
+	httpjson.Send(w, http.StatusOK, map[string]any{
+		"entries": entries, "total": total, "truncated": truncated,
+	})
+}
+
+// sliceNotifyHistory 按 limit 截取历史快照并给出**总量与是否截断**。
+// `entries` 恒非 nil（空 ⇒ `[]`，与集合契约一致）。
+func sliceNotifyHistory(all []notify.HistoryEntry, limit int) (entries []notify.HistoryEntry, total int, truncated bool) {
+	total = len(all)
+	if limit > 0 && total > limit {
+		return all[:limit], total, true
 	}
-	httpjson.Send(w, http.StatusOK, map[string]any{"entries": hist})
+	if all == nil {
+		return []notify.HistoryEntry{}, total, false
+	}
+	return all, total, false
 }
 
 // notifyTestHandler 触发渠道自检（POST /api/notify/test?channel=wecom）。
