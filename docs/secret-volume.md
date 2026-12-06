@@ -268,6 +268,15 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 （仍覆盖分钟级抖动）；长时间宕机仍 fail-closed。`Options.listRetryBase` / `listRetryAttempts`
 仍可覆盖；封顶是常量（不做配置，避免又一个可漂移参数）。
 
+#### 3.6.9 事项 detail 的长度约定（2026-12-06）
+
+真机：`blob_chunk_missing` / `blob_read_failed` 的 detail 曾拼接**完整容器路径** + 后端原始错误
+（`baidupcs: not found: <完整远端路径>`）⇒ 单条 600–900 字符，`sclient issues` 输出被淹没。
+
+约定：detail 只留**可操作事实**（缺几块、哪个分块、怎么处置），容器与后端错误详情留在服务端
+**WARN 日志**（按 rel 可检索），需要时用 `sclient volume trace "卷:/路径"` 下钻；统一上限
+`issueDetailMaxRunes = 320`（按 rune 截断，避免中文被切半）。
+
 #### 3.7.0 写后「全块可见」断言的可见性宽限期（2026-12-06）
 
 新目录树在远端 5–10 分钟可能列举不全（`docs/external-dependencies.md` §7.9）。写后断言原先只跳过
