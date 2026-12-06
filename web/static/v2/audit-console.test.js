@@ -25,3 +25,33 @@ test('normalizeEvents：过滤坏条目、坏载荷返回空数组', () => {
   assert.strictEqual(out.length, 1);
   assert.strictEqual(out[0].action, 'a');
 });
+
+// ---- 审计结果的展示口径（2026-12-04）----
+//
+// 缺陷：`console.js` 的汇总表把失败判成 `'failed'`，而服务端 `pkg/audit` 的失败值是
+// **`error`** ⇒ 真正的失败被渲染成中性灰（看起来像没发生），且文案是英文。
+
+test('resultLabel：协议枚举翻中文，未知取值原样', () => {
+  assert.strictEqual(m.resultLabel('success'), '成功');
+  assert.strictEqual(m.resultLabel('denied'), '已拒绝');
+  assert.strictEqual(m.resultLabel('error'), '失败');
+  assert.strictEqual(m.resultLabel('pending'), '进行中');
+  assert.strictEqual(m.resultLabel(''), '—');
+  assert.strictEqual(m.resultLabel('weird'), 'weird');
+});
+
+test('resultClass：error 必须是红色（pill-bad），不得落进中性色', () => {
+  assert.strictEqual(m.resultClass('success'), 'pill-ok');
+  assert.strictEqual(m.resultClass('denied'), 'pill-warn');
+  assert.strictEqual(m.resultClass('error'), 'pill-bad');
+  assert.strictEqual(m.resultClass('pending'), 'pill-mute');
+  // 未知结果按失败处理（fail-loud：不要让异常结果看起来「没事」）。
+  assert.strictEqual(m.resultClass('zzz'), 'pill-bad');
+});
+
+test('所有中文词条必须登记进 i18n 词典', () => {
+  const i18nSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, 'i18n.js'), 'utf8');
+  for (const zh of ['成功', '已拒绝', '失败', '进行中']) {
+    assert.ok(i18nSrc.includes('"' + zh + '"'), '词条缺失: ' + zh);
+  }
+});
