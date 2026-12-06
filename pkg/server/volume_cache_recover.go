@@ -268,11 +268,11 @@ func (w *cacheWiring) tryRecoverVolume(name string) {
 	if closed || views == nil || ctx == nil {
 		return
 	}
-	ex, ok := w.cacheBaseline(name)
+	ex, ok := w.CacheBaseline(name)
 	if !ok {
 		return
 	}
-	pool := w.pool(ex.Pool)
+	pool := w.PoolByName(ex.Pool)
 	if pool == nil {
 		return
 	}

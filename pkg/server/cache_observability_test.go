@@ -23,7 +23,7 @@ import (
 func TestCachePoolsAPI_ExposesOpsObservability(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 5, State: cache.StateClean,
 	})
@@ -60,7 +60,7 @@ func TestCachePoolsAPI_ExposesOpsObservability(t *testing.T) {
 func TestMetricsHandler_RemoteCacheObservability(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	commitCacheEntry(t, pool, cache.Entry{
 		Volume: "ext", Path: "alice/user/a.bin", Size: 5, State: cache.StateClean,
 	})

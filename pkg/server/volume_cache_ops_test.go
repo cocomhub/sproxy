@@ -199,7 +199,7 @@ func TestDynamicToggle_DisableStopsCacheWrites(t *testing.T) {
 	if ok := w.setCacheEnabled("ext", false); !ok {
 		t.Fatal("setCacheEnabled 应命中已装配的装饰器")
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -220,7 +220,7 @@ func TestPresignCompleteInvalidatesCachePath(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	h := newCacheOpsHandlers(t, w)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -301,7 +301,7 @@ func TestPresignComplete_RealChainInvalidates(t *testing.T) {
 	fsPath := "anonymous/user/" + rel
 	// 直传对象已存在（presign complete 的存在性 + size 校验）。
 	shared.FS().(*extFS).files[fsPath] = "new!"
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -364,7 +364,7 @@ func TestPresignComplete_409StillInvalidates(t *testing.T) {
 	const rel = "dir/a.bin"
 	fsPath := "anonymous/user/" + rel
 	shared.FS().(*extFS).files[fsPath] = "new!" // 实测 4 字节
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	ref := cache.EntryRef{Owner: "anonymous", Volume: "ext", Path: fsPath}
 	handle, err := pool.BeginWrite(ref, 4)
 	if err != nil {
@@ -405,7 +405,7 @@ func TestWiring_StartsAndStopsVerify(t *testing.T) {
 	if started != 1 {
 		t.Fatalf("单卷池应启动核对 worker，got %d", started)
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -545,7 +545,7 @@ func TestWiring_VerifyStartsForDecoratedVolumes(t *testing.T) {
 		if bound, running, _ := w.verifyBinding(pool); !running || bound != want {
 			t.Fatalf("池 %q 的核对应启动并登记 %q（bound=%q running=%v）", pool, want, bound, running)
 		}
-		if p := w.pool(pool); p == nil || !p.VerifyRunning() {
+		if p := w.PoolByName(pool); p == nil || !p.VerifyRunning() {
 			t.Fatalf("池 %q 的核对 worker 必须真正运行", pool)
 		}
 	}
@@ -567,7 +567,7 @@ func TestWiring_VerifyMultiVolumeRoutesByVolume(t *testing.T) {
 		}
 	}
 	w := newCacheWiringFixture(t, nil)
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	views := &stubVerifyViews{byVolume: map[string]*extFS{
 		"uv-a": {files: map[string]string{"alice/user/a.bin": "aaaaa"}},
 		"uv-b": {files: map[string]string{"alice/user/b.bin": "bbbbbbb"}},
@@ -576,7 +576,7 @@ func TestWiring_VerifyMultiVolumeRoutesByVolume(t *testing.T) {
 	if _, ok := w.decorate("uv-a", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
 		t.Fatal("uv-a 应被装饰")
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -650,7 +650,7 @@ func TestWiring_VerifyUserPoolStartsOnDecorate(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	w := newCacheWiringFixture(t, nil) // 声明集合为空（只有本地卷，不计入池）
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
 	w.startVerify(views) // 绑定视图（此刻无装饰卷）
 	raw := &extFS{files: map[string]string{}}
@@ -678,7 +678,7 @@ func TestWiring_SecondVolumeSamePoolDecorated(t *testing.T) {
 		}
 	}
 	w := newCacheWiringFixture(t, nil)
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
 
 	if _, ok := w.decorate("uv-a", &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
@@ -716,7 +716,7 @@ func TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins(t *testing.T) {
 			Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
 		})
 	})
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	views := &stubVerifyViews{byVolume: map[string]*extFS{
 		"uv-a": {files: map[string]string{}},
 		"uv-b": {files: map[string]string{}},
@@ -742,7 +742,7 @@ func TestWiring_VerifyKeepsRunningWhenSecondVolumeJoins(t *testing.T) {
 		t.Fatalf("首池核对应保持运行（bound=%q running=%v）", bound, running)
 	}
 	for _, pool := range []string{cacheWiringTestPool, pool2} {
-		if p := w.pool(pool); p == nil || !p.VerifyRunning() {
+		if p := w.PoolByName(pool); p == nil || !p.VerifyRunning() {
 			t.Fatalf("池 %q 的 worker 必须仍在运行", pool)
 		}
 	}
@@ -761,7 +761,7 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 		}
 	}
 	w := newCacheWiringFixture(t, nil)
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	views := &stubVerifyViews{byVolume: map[string]*extFS{
 		"uv-a": {files: map[string]string{}},
 		"uv-b": {files: map[string]string{}},
@@ -776,11 +776,11 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	}
 
 	// ① 删除唯一装饰卷 ⇒ 0 卷，worker 停止。
-	w.forgetVolume("uv-a")
+	w.ForgetVolume("uv-a")
 	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
 		t.Fatal("0 个装饰卷时核对登记必须注销")
 	}
-	if pool := w.pool(cacheWiringTestPool); pool == nil || pool.VerifyRunning() {
+	if pool := w.PoolByName(cacheWiringTestPool); pool == nil || pool.VerifyRunning() {
 		t.Fatal("0 个装饰卷时 worker 必须真正退出")
 	}
 
@@ -791,12 +791,12 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-a" {
 		t.Fatalf("重建后应重新启动并绑定 uv-a（bound=%q running=%v）", bound, running)
 	}
-	if pool := w.pool(cacheWiringTestPool); pool == nil || !pool.VerifyRunning() {
+	if pool := w.PoolByName(cacheWiringTestPool); pool == nil || !pool.VerifyRunning() {
 		t.Fatal("重建后 worker 必须真正运行")
 	}
 
 	// ③ 卷删除后同池名额释放 ⇒ 另一个卷可以装饰并接管核对（守卫不残留）。
-	w.forgetVolume("uv-a")
+	w.ForgetVolume("uv-a")
 	if _, running, _ := w.verifyBinding(cacheWiringTestPool); running {
 		t.Fatal("卷删除后核对登记必须注销")
 	}
@@ -806,7 +806,7 @@ func TestWiring_VerifyReevaluatesAfterForgetVolume(t *testing.T) {
 	if bound, running, _ := w.verifyBinding(cacheWiringTestPool); !running || bound != "uv-b" {
 		t.Fatalf("uv-b 接管后核对应重新启动并绑定它（bound=%q running=%v）", bound, running)
 	}
-	if pool := w.pool(cacheWiringTestPool); pool == nil || !pool.VerifyRunning() {
+	if pool := w.PoolByName(cacheWiringTestPool); pool == nil || !pool.VerifyRunning() {
 		t.Fatal("uv-b 接管后 worker 必须仍在运行")
 	}
 }
@@ -848,7 +848,7 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 	if rec := post(); rec.Code != http.StatusOK {
 		t.Fatalf("首次建卷 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：建卷后核对 worker 应已启动")
 	}
@@ -886,7 +886,7 @@ func TestWiring_MultiVolumeAllDecoratedUnderConcurrency(t *testing.T) {
 		}
 	}
 	w := newCacheWiringFixture(t, nil)
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	views := &stubVerifyViews{byVolume: map[string]*extFS{}}
 	for _, name := range names {
 		views.byVolume[name] = &extFS{files: map[string]string{}}
@@ -905,7 +905,7 @@ func TestWiring_MultiVolumeAllDecoratedUnderConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -936,7 +936,7 @@ func TestWiring_VerifyReconcileConvergesUnderConcurrency(t *testing.T) {
 			VolumeConfig{Name: "v2", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
 		)
 	})
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -1011,7 +1011,7 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 	if rec := post("uv-ok"); rec.Code != http.StatusOK {
 		t.Fatalf("建 uv-ok = %d body=%s", rec.Code, rec.Body.String())
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：uv-ok 的核对 worker 应已启动")
 	}
@@ -1074,7 +1074,7 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 		t.Fatalf("bob 建卷 = %d body=%s", rec.Code, rec.Body.String())
 	}
 	before := w.cachedFS("shared-vol")
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if before == nil || pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：B 的装饰器与核对 worker 应就绪")
 	}
@@ -1104,28 +1104,28 @@ func TestWiring_SnapshotRestoreKeepsExistingVolume(t *testing.T) {
 	views := &stubVerifyViews{view: &extFS{files: map[string]string{}}}
 	w.startVerify(views)
 
-	w.noteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
+	w.NoteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
 	before := w.decorate("shared", &extFS{files: map[string]string{}}).(*cache.CachedFS)
 	if before == nil {
 		t.Fatal("前置：既有卷应被装饰")
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：既有卷核对 worker 应运行")
 	}
-	snap := w.snapshotVolume("shared")
+	snap := w.SnapshotVolume("shared")
 	if snap == nil {
 		t.Fatal("既有登记应产生非空快照")
 	}
 
 	// 模拟失败尝试：覆盖卷事实并换一个装饰器实例（liveCFS 被替换）。
-	w.noteVolume("alice", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(false)})
+	w.NoteVolume("alice", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(false)})
 	if got := w.decorate("shared", &extFS{files: map[string]string{}}); got == syncpkg.FS(before) {
 		t.Fatal("前置：失败尝试应替换装饰器实例")
 	}
 
 	// 回滚：恢复既有事实/装饰器，并保留 worker。
-	w.restoreVolume("shared", snap)
+	w.RestoreVolume("shared", snap)
 	if got := w.cachedFS("shared"); got != before {
 		t.Fatal("恢复后装饰器必须是既有实例")
 	}
@@ -1170,9 +1170,9 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	w.startVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
 
 	// B 的缓存登记（不落 store/卷集，等价于并发窗口里「登记已完成、注册尚未完成」）。
-	w.noteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
+	w.NoteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
 	before := w.decorate("shared", &extFS{files: map[string]string{}}).(*cache.CachedFS)
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if before == nil || pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：B 的装饰器与核对应就绪")
 	}
@@ -1272,7 +1272,7 @@ func TestSetAvailable_UpdatesSelector(t *testing.T) {
 		// 动态盘：max_bytes<=0（按物理可用量）。
 		cfg.CachePools[0].Storages[0].MaxBytes = 0
 	})
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("池未打开")
 	}
@@ -1496,7 +1496,7 @@ func TestExternalDelete_PurgesAwaitingUploadCache(t *testing.T) {
 	h, _ := newOpsEnv(t, fs)
 	w, _ := newCacheOpsFixture(t, nil)
 	h.cacheWiring = w
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -1544,7 +1544,7 @@ func TestExternalDelete_PurgesAwaitingUploadCache(t *testing.T) {
 	h2, _ := newOpsEnv(t, fs2)
 	w2, _ := newCacheOpsFixture(t, nil)
 	h2.cacheWiring = w2
-	pool2 := w2.pool(cacheWiringTestPool)
+	pool2 := w2.PoolByName(cacheWiringTestPool)
 	if pool2 == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -1574,7 +1574,7 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 	h, _ := newOpsEnv(t, fs)
 	w, _ := newCacheOpsFixture(t, nil)
 	h.cacheWiring = w
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -1603,11 +1603,11 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 func TestWiring_DisableRecyclesResources(t *testing.T) {
 	t.Parallel()
 	w := newCacheWiringFixture(t, nil)
-	if w.pool(cacheWiringTestPool) == nil {
+	if w.PoolByName(cacheWiringTestPool) == nil {
 		t.Fatal("前置：池应已打开")
 	}
 	w.Disable()
-	if w.pool(cacheWiringTestPool) != nil {
+	if w.PoolByName(cacheWiringTestPool) != nil {
 		t.Fatal("Disable 后池应已关闭并从 wiring 摘除")
 	}
 	w.mu.Lock()

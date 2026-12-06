@@ -109,7 +109,7 @@ func (w *cacheWiring) probeLoop(ctx context.Context) {
 // probeDynamicOnce 对全部动态盘探测一次并回填选盘器（探测失败 ⇒ 未知）。
 func (w *cacheWiring) probeDynamicOnce(ctx context.Context) {
 	for _, t := range w.probeTargets {
-		pool := w.pool(t.pool)
+		pool := w.PoolByName(t.pool)
 		if pool == nil {
 			continue
 		}
@@ -221,7 +221,7 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 	if closed || views == nil {
 		return
 	}
-	ex, ok := w.cacheBaseline(name)
+	ex, ok := w.CacheBaseline(name)
 	if !ok {
 		return
 	}
@@ -245,7 +245,7 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 	if w == nil || views == nil {
 		return
 	}
-	pool := w.pool(poolName)
+	pool := w.PoolByName(poolName)
 	if pool == nil {
 		return
 	}

@@ -649,7 +649,7 @@ func (h *Handlers) enclosureRefsOf(name string) []string {
 func (h *Handlers) SetUserVolumeStore(s *uservolume.Store) {
 	h.userVolumes = s
 	if h.cacheWiring != nil {
-		h.cacheWiring.bindUserVolumeStore(s)
+		h.cacheWiring.BindUserVolumeStore(s)
 	}
 }
 
@@ -658,7 +658,7 @@ func (h *Handlers) SetUserVolumeStore(s *uservolume.Store) {
 // owner 用于密文目标/secret_url 的归属校验（只允许同 owner 的卷互相标记）。
 func (h *Handlers) cacheNoteVolume(owner string, v volume.Volume) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.noteVolume(owner, v)
+		h.cacheWiring.NoteVolume(owner, v)
 	}
 }
 
@@ -672,7 +672,7 @@ func (h *Handlers) cacheSnapshotVolume(name string) *volumeCacheSnapshot {
 	if h.cacheWiring == nil {
 		return nil
 	}
-	return h.cacheWiring.snapshotVolume(name)
+	return h.cacheWiring.SnapshotVolume(name)
 }
 
 // cacheRestoreVolume 把卷名的缓存登记恢复到建卷尝试前的快照。
@@ -684,10 +684,10 @@ func (h *Handlers) cacheRestoreVolume(name string, snap *volumeCacheSnapshot) {
 		return
 	}
 	if snap == nil {
-		h.cacheWiring.forgetVolume(name)
+		h.cacheWiring.ForgetVolume(name)
 		return
 	}
-	h.cacheWiring.restoreVolume(name, snap)
+	h.cacheWiring.RestoreVolume(name, snap)
 }
 
 // cacheForgetVolume 清除缓存的卷事实（建卷失败回滚 / 卷删除时调用；未装配缓存时为空操作）。
@@ -697,7 +697,7 @@ func (h *Handlers) cacheRestoreVolume(name string, snap *volumeCacheSnapshot) {
 // 跨 owner 同名卷会误伤——改用 `cacheSnapshotVolume` + `cacheRestoreVolume`。
 func (h *Handlers) cacheForgetVolume(name string) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.forgetVolume(name)
+		h.cacheWiring.ForgetVolume(name)
 	}
 }
 
@@ -706,7 +706,7 @@ func (h *Handlers) cacheForgetVolume(name string) {
 // 幂等重建的风险：同名重建可能指向不同远端，旧条目若保留会被当成新卷的缓存命中。
 func (h *Handlers) cacheInvalidateVolume(name string) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.invalidateVolume(name)
+		h.cacheWiring.InvalidateVolume(name)
 	}
 }
 
@@ -715,7 +715,7 @@ func (h *Handlers) cacheInvalidateVolume(name string) {
 // 直传内容绕过 FS 装饰器写进对象存储 ⇒ 缓存层看不到该次写，必须按同一坐标显式失效。
 func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.invalidatePath(name, fsPath)
+		h.cacheWiring.InvalidatePath(name, fsPath)
 	}
 }
 
@@ -724,7 +724,7 @@ func (h *Handlers) cacheInvalidatePath(name, fsPath string) {
 // 用户显式动作（delete / rmdir），防 awaiting_upload 残留可读与补传复活。
 func (h *Handlers) cacheInvalidateObject(name, fsPath string) {
 	if h.cacheWiring != nil {
-		h.cacheWiring.invalidateObject(name, fsPath)
+		h.cacheWiring.InvalidateObject(name, fsPath)
 	}
 }
 

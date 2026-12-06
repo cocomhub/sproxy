@@ -171,7 +171,7 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	w := newCacheWiringFixture(t, nil)
-	w.bindUserVolumeStore(store)
+	w.BindUserVolumeStore(store)
 	raw := &extFS{files: map[string]string{}}
 	if _, ok := w.decorate("uv1", raw).(*cache.CachedFS); !ok {
 		t.Fatal("用户卷（persist_private=true）应被缓存装饰")
@@ -187,7 +187,7 @@ func TestWiring_UserVolumeGetsCachedFS(t *testing.T) {
 		t.Fatalf("Create uv2: %v", err)
 	}
 	w2 := newCacheWiringFixture(t, nil)
-	w2.bindUserVolumeStore(store2)
+	w2.BindUserVolumeStore(store2)
 	raw2 := &extFS{files: map[string]string{}}
 	if !privateCachedButDenied(t, w2, "uv2", raw2) {
 		t.Error("未 persist_private 的用户卷应保留装饰器但策略 nocache")
@@ -217,7 +217,7 @@ func TestWiring_PoolVolumesDeclared(t *testing.T) {
 	if got := w.volList[cacheWiringTestPool]; !reflect.DeepEqual(got, []string{"ext"}) {
 		t.Fatalf("池声明卷列表 = %v, want [ext]", got)
 	}
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -310,7 +310,7 @@ func TestWiring_DiskBusyDisablesPool(t *testing.T) {
 		t.Fatalf("磁盘被占用时装配应继续（缓存可选），got error: %v", err)
 	}
 	t.Cleanup(func() { _ = w.Close() })
-	if w.pool(cacheWiringTestPool) != nil {
+	if w.PoolByName(cacheWiringTestPool) != nil {
 		t.Fatal("磁盘被其它进程占用时该池应被禁用")
 	}
 	// 禁用的池不得留下半开资源：worker 未启动、锁未持有。
@@ -364,7 +364,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	w.markCipherSource(volName, volName, "alice/user") // 模拟密文源登记（wrapper=卷自身），断言删除时被清除
 
 	// 写一条 clean 缓存条目。
-	pool := w.pool(cacheWiringTestPool)
+	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
@@ -733,7 +733,7 @@ func TestWiring_AllCacheDisksUnopenableStillServes(t *testing.T) {
 		t.Fatalf("全盘不可打开不得使装配失败（否则启动 panic）: %v", err)
 	}
 	t.Cleanup(func() { _ = w.Close() })
-	if got := w.pool(cacheWiringTestPool); got == nil {
+	if got := w.PoolByName(cacheWiringTestPool); got == nil {
 		t.Fatal("降级池仍应登记（供装饰器/统计复用）")
 	}
 	// 装饰器照常挂载；写入路径由池内部 ErrNoStorage fail-open，不影响业务读写。
@@ -922,7 +922,7 @@ func TestBuildCachePools_RecordsDisabledPoolReason(t *testing.T) {
 		t.Fatalf("buildCachePoolsWith 不得因单池禁盘而失败：%v", err)
 	}
 	t.Cleanup(func() { _ = w.Close() })
-	list := w.disabledPoolList()
+	list := w.DisabledPoolList()
 	if len(list) != 1 || list[0].Name != "locked-pool" {
 		t.Fatalf("被禁用的池必须记录：%+v（日志：%s）", list, buf.String())
 	}

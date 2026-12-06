@@ -117,7 +117,7 @@ func (w *cacheWiring) deletePoolPreflightLocked(name string, force bool) (*cache
 	if !w.cfg.UICachePool(name) {
 		return nil, ErrCachePoolNotOwned
 	}
-	if used := w.poolUsers(name); len(used) > 0 {
+	if used := w.PoolUsers(name); len(used) > 0 {
 		return nil, fmt.Errorf("%w: %v", ErrCachePoolInUse, used)
 	}
 	// 只取**一次**快照：`Entries()` 是全量拷贝，同一表达式调两次等于在锁内做两遍 O(n) 分配。
@@ -199,7 +199,7 @@ func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
 }
 
 // poolUsers 返回引用该池的卷（声明集合 ∪ 已装饰卷）；非空即不可删除。
-func (w *cacheWiring) poolUsers(name string) []string {
+func (w *cacheWiring) PoolUsers(name string) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, 4)
 	for _, v := range w.cfg.CachePoolVolumes(name) {

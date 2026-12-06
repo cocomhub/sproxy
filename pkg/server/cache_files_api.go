@@ -533,7 +533,7 @@ func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PathValue("name"))
 	pool := h.CachePool(name)
 	if pool == nil {
-		if reason, disabled := h.cacheWiring.disabledReason(name); disabled {
+		if reason, disabled := h.cacheWiring.DisabledReason(name); disabled {
 			sendJSONResponse(w, map[string]any{
 				"success": false, "disabled": true, "reason": reason,
 				"message": "缓存池已禁用（配置存在但装配失败）：" + reason,

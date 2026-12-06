@@ -539,7 +539,7 @@ func (w *cacheWiring) bindVolumeSet(set *registry.Set) {
 // 绑定时机在生产是「用户卷恢复之前」（cmd/sproxy 先 SetUserVolumeStore 再
 // restoreUserVolumes）⇒ 这里先扫一遍已持久化声明，把密文目标卷登记好，使**恢复期**
 // 包装目标卷时即按「密文可缓存」判定（否则目标卷先被包装、secretdata 后登记就晚了）。
-func (w *cacheWiring) bindUserVolumeStore(store *uservolume.Store) {
+func (w *cacheWiring) BindUserVolumeStore(store *uservolume.Store) {
 	if w == nil {
 		return
 	}
@@ -681,7 +681,7 @@ func (w *cacheWiring) poolVolumeSet(name string) (map[string]struct{}, bool) {
 }
 
 // pool 返回已打开且未关闭的池（不存在/已关闭 ⇒ nil）。
-func (w *cacheWiring) pool(name string) *cache.Pool {
+func (w *cacheWiring) PoolByName(name string) *cache.Pool {
 	if w == nil {
 		return nil
 	}
@@ -726,7 +726,7 @@ func (h *Handlers) CachePool(name string) *cache.Pool {
 	if h == nil || h.cacheWiring == nil {
 		return nil
 	}
-	return h.cacheWiring.pool(name)
+	return h.cacheWiring.PoolByName(name)
 }
 
 // decorate 是 `capacity.FSDecorator` 的实现：按卷事实与 `extra.cache` 决定是否包装。
@@ -825,7 +825,7 @@ func (w *cacheWiring) buildCachedFS(name string, info volumeCacheInfo, ex config
 	// 密文可缓存」），无需 persist_private；仍受内置规则（user 桶 / 非 .meta / 非预留前缀）
 	// 约束，私密性不降低。
 	provider := w.cipherPrefixesProvider(name)
-	pool := w.pool(ex.Pool)
+	pool := w.PoolByName(ex.Pool)
 	if pool == nil {
 		w.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
 		return nil, false
@@ -1452,13 +1452,13 @@ func cacheExplicitlyDisabled(extra map[string]any) bool {
 //
 // **密文前缀按 wrapper 撤销**（Important-3）：被删卷可能正是某目标卷前缀的引用方；删除后
 // 目标卷必须回到 nocache（引用计数归零时真正摘除前缀）。
-func (w *cacheWiring) forgetVolume(name string) {
+func (w *cacheWiring) ForgetVolume(name string) {
 	if w == nil {
 		return
 	}
 	// 先取池名（下面会删除卷事实，之后 cacheBaseline 查不到）。
 	poolName := ""
-	if ex, ok := w.cacheBaseline(name); ok {
+	if ex, ok := w.CacheBaseline(name); ok {
 		poolName = ex.Pool
 	}
 	w.infos.Delete(name)
@@ -1482,11 +1482,11 @@ func (w *cacheWiring) forgetVolume(name string) {
 // 因此按卷名整卷失效即可覆盖该卷的全部路径与窗口条目。
 //
 // 失败（池已关闭/正在重建）只告警：重建本身会把盘上与状态库不一致的条目清理掉。
-func (w *cacheWiring) invalidateVolume(name string) {
+func (w *cacheWiring) InvalidateVolume(name string) {
 	if w == nil {
 		return
 	}
-	w.forgetVolume(name)
+	w.ForgetVolume(name)
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -1509,7 +1509,7 @@ func (w *cacheWiring) invalidateVolume(name string) {
 // 优先走该卷已装配装饰器的 `CachedFS.Invalidate`（强一致入口，并已是「路径前缀失效」的
 // 唯一实现）；装饰器尚未登记（如装配期之外的时间窗）时回落到该卷所在池的直接失效。
 // 失败只告警——缓存是可丢弃的加速层，下一次重建会兜底。
-func (w *cacheWiring) invalidatePath(name, fsPath string) {
+func (w *cacheWiring) InvalidatePath(name, fsPath string) {
 	w.invalidate(name, fsPath, false)
 }
 
@@ -1519,7 +1519,7 @@ func (w *cacheWiring) invalidatePath(name, fsPath string) {
 // 用于「该对象的远端内容已由本层之外的写入决定」：presign 直传完成、以及**用户显式删除**
 // （delete / rmdir 成功后该对象在用户视图已不存在——其 `awaiting_upload` 副本必须一并清掉，否则
 // 仍可被 Stat 合成/OpenRead 命中，补传还会把它回写 = 删除后复活）。
-func (w *cacheWiring) invalidateObject(name, fsPath string) {
+func (w *cacheWiring) InvalidateObject(name, fsPath string) {
 	w.invalidate(name, fsPath, true)
 }
 
@@ -1548,10 +1548,10 @@ func (w *cacheWiring) invalidate(name, fsPath string, object bool) {
 		return
 	}
 	poolName := ""
-	if ex, ok := w.cacheBaseline(name); ok {
+	if ex, ok := w.CacheBaseline(name); ok {
 		poolName = ex.Pool
 	}
-	pool := w.pool(poolName)
+	pool := w.PoolByName(poolName)
 	if pool == nil {
 		return
 	}
@@ -1581,7 +1581,7 @@ type volumeCacheSnapshot struct {
 }
 
 // snapshotVolume 快照某卷名当前的缓存登记（无任何登记 ⇒ 返回 nil）。
-func (w *cacheWiring) snapshotVolume(name string) *volumeCacheSnapshot {
+func (w *cacheWiring) SnapshotVolume(name string) *volumeCacheSnapshot {
 	if w == nil {
 		return nil
 	}
@@ -1603,12 +1603,12 @@ func (w *cacheWiring) snapshotVolume(name string) *volumeCacheSnapshot {
 //
 // 恢复后按**全部池**重估核对接线：本次失败尝试可能把卷指向了别的池（noteVolume 覆盖了
 // extra/pool），恢复旧事实后需要让旧池保留 worker、新池撤掉可能被错误启动的 worker。
-func (w *cacheWiring) restoreVolume(name string, snap *volumeCacheSnapshot) {
+func (w *cacheWiring) RestoreVolume(name string, snap *volumeCacheSnapshot) {
 	if w == nil {
 		return
 	}
 	if snap == nil {
-		w.forgetVolume(name)
+		w.ForgetVolume(name)
 		return
 	}
 	if snap.hasInfo {
@@ -1653,7 +1653,7 @@ func (w *cacheWiring) restoreVolume(name string, snap *volumeCacheSnapshot) {
 // 为什么需要显式登记：运行期建卷时 `capacity.WrapStorageVolume` 早于 store 落盘与
 // `Set` 注册 ⇒ 装饰器此刻既查不到卷集合也查不到 store；不登记会让新卷在**本进程内**
 // 到重启前都不缓存（配置了 `extra.cache` 却无声不生效）。
-func (w *cacheWiring) noteVolume(owner string, v volume.Volume) {
+func (w *cacheWiring) NoteVolume(owner string, v volume.Volume) {
 	if w == nil {
 		return
 	}
@@ -1783,7 +1783,7 @@ func (w *cacheWiring) unmarkPoolDisabled(name string) {
 }
 
 // disabledPoolList 返回被禁用的池（按池名排序，结果确定）。
-func (w *cacheWiring) disabledPoolList() []cacheDisabledPoolView {
+func (w *cacheWiring) DisabledPoolList() []cacheDisabledPoolView {
 	if w == nil {
 		return nil
 	}
@@ -1798,7 +1798,7 @@ func (w *cacheWiring) disabledPoolList() []cacheDisabledPoolView {
 }
 
 // disabledReason 返回「该池被禁用」的原因（未禁用 ⇒ false）。
-func (w *cacheWiring) disabledReason(name string) (string, bool) {
+func (w *cacheWiring) DisabledReason(name string) (string, bool) {
 	if w == nil {
 		return "", false
 	}
