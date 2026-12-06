@@ -183,3 +183,33 @@ func TestListParts_ForeignSession404(t *testing.T) {
 		t.Fatalf("列表不得包含他人会话: %q", body)
 	}
 }
+
+// TestUploadPart_UnknownSession404 **未知会话的 part 上传必须 404**（2026-12-04 真机 E2E 抓到）。
+//
+// 缺陷：`PUT ?partNumber&uploadId` 此前只校验参数形态 ⇒ 对任意 uploadId 都写 part。
+// 这些 part 不与任何会话 meta 关联，而孤儿清扫与 abort 都以 meta 为入口
+// ⇒ **永久残留**（占磁盘与配额，没有任何路径能回收）。
+func TestUploadPart_UnknownSession404(t *testing.T) {
+	t.Parallel()
+	f := newTestFixture(t)
+
+	rec := f.do(http.MethodPut, "/s3/dir/x.bin?uploadId=never-inited&partNumber=1", []byte("data"), true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未知会话的 part 上传应 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if f.exists("chunk/" + MultipartPartPrefix + "never-inited" + storage.PartSuffix + "1") {
+		t.Fatal("未知会话不得落盘 part（会成为无法回收的孤儿）")
+	}
+
+	// 会话存在但 key 不匹配 ⇒ 同样 404（防止把 part 写到别的对象名下）。
+	uploadID := f.initiate("dir/real.bin")
+	rec = f.do(http.MethodPut, "/s3/dir/other.bin?uploadId="+uploadID+"&partNumber=1", []byte("data"), true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("key 不匹配应 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// 正确 key ⇒ 200。
+	rec = f.do(http.MethodPut, "/s3/dir/real.bin?uploadId="+uploadID+"&partNumber=1", []byte("data"), true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("匹配会话应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

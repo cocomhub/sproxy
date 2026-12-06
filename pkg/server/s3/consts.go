@@ -3,6 +3,8 @@
 
 package s3
 
+import "errors"
+
 // 本包私有的协议/布局常量（原定义在 pkg/server/errors.go，唯一消费者是本网关）。
 const (
 	headerContentType = "Content-Type"
@@ -21,3 +23,7 @@ const MetaETagKey = "s3_etag"
 
 // msgS3BucketLifecycleUnsupported 说明「桶 = 已装配卷」：Create/Delete Bucket 一律 501。
 const msgS3BucketLifecycleUnsupported = "s3: 不支持创建/删除桶（桶 = 已装配卷，请用卷管理接口）"
+
+// errS3SessionNotFound 表示分块会话不存在 / 不属于请求者 / 与 key 不匹配（统一 404，
+// 不泄露他人会话存在性）。
+var errS3SessionNotFound = errors.New("s3: 分块会话不存在")

@@ -111,19 +111,28 @@ func (s *Service) s3InitiateMultipart(w http.ResponseWriter, r *http.Request, ke
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>default</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, XMLEscapeText(key), uploadID)
 }
 
-// s3UploadPart 上传一个 part（PUT ?partNumber&uploadId）。
-func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key string) {
-	// 请求体限流（审查批次10 P1 修复）：io.ReadAll 无上限 = OOM DoS。对齐分块上传
-	// DefaultChunkBodyLimit（64 MiB）。
+// readPartBody 有界读取 part 请求体（超限 413 / 读失败 400），返回 ok=false 表示已回包。
+//
+// 为什么必须有界（审查批次10 P1）：`io.ReadAll` 无上限 = OOM DoS；上限对齐分块上传
+// `size.DefaultChunkBodyLimit`（64 MiB）。
+func (s *Service) readPartBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, size.DefaultChunkBodyLimit)
 	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		httpsError := &http.MaxBytesError{}
-		if errors.As(err, &httpsError) {
-			http.Error(w, "s3: part 过大", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "s3: part 读取失败", http.StatusBadRequest)
-		}
+	if err == nil {
+		return body, true
+	}
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		http.Error(w, "s3: part 过大", http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	http.Error(w, "s3: part 读取失败", http.StatusBadRequest)
+	return nil, false
+}
+
+// s3UploadPart 上传一个 part（PUT ?partNumber&uploadId）。
+func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key string) {
+	body, ok := s.readPartBody(w, r)
+	if !ok {
 		return
 	}
 	owner := s.s3AuthOwner(w, r, body)
@@ -147,6 +156,13 @@ func (s *Service) s3UploadPart(w http.ResponseWriter, r *http.Request, key strin
 	pn, perr := strconv.Atoi(partNum)
 	if perr != nil || pn <= 0 || pn > MaxParts {
 		http.Error(w, "s3: 非法 partNumber", http.StatusBadRequest)
+		return
+	}
+	// **会话必须存在且属于本 owner、且 key 一致**（2026-12-04 真机 E2E 抓到）：
+	// 此前只校验参数形态 ⇒ 对**任意** uploadId 都写 part。这些 part 不与任何会话 meta 关联，
+	// 而孤儿清扫与 abort 都以 meta 为入口 ⇒ **永久残留**（占磁盘与配额，没有任何路径能回收）。
+	// 放在 partNumber 校验**之后**：参数非法仍是 400（参数错误优先于存在性）。
+	if !s.requireMultipartSession(w, tnt.Root(), owner, key, uploadID) {
 		return
 	}
 	partRel := storage.ChunkPrefix + MultipartPartPrefix + uploadID + storage.PartSuffix + partNum
@@ -548,6 +564,29 @@ func (s *Service) storePartETag(root *storage.Root, uploadID, partNum, etag stri
 		s.d.Logger.Warn("s3: part ETag sidecar 写入失败（ListParts 将回退重算）",
 			"session", uploadID, "part", partNum, "error", err)
 	}
+}
+
+// requireMultipartSession 校验会话归属并写 404；返回 false 表示已回包。
+func (s *Service) requireMultipartSession(w http.ResponseWriter, root *storage.Root, owner, key, uploadID string) bool {
+	if err := s.assertMultipartSession(root, owner, key, uploadID); err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+// assertMultipartSession 校验分块会话存在、属于 owner、且与本请求 key 一致。
+//
+// 返回 error 时调用方回 404（不泄露他人会话存在性：不存在/不属于自己/不匹配一律同一结论）。
+func (s *Service) assertMultipartSession(root *storage.Root, owner, key, uploadID string) error {
+	metaOwner, metaKey, err := ReadMultipartMeta(root, uploadID)
+	if err != nil || metaOwner != owner {
+		return errS3SessionNotFound
+	}
+	if key != "" && metaKey != key {
+		return errS3SessionNotFound
+	}
+	return nil
 }
 
 // s3AbortMultipart 中止分块上传（DELETE ?uploadId → 清 parts + meta）。
