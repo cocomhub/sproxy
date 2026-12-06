@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "列表过长，仅显示前 200 条；用筛选缩小范围（导出 CSV 含全部）。": "List is long; showing the first 200 rows. Narrow it with filters (CSV export includes everything).",
     "导出模块未加载（shared/csv.js）": "Export module not loaded (shared/csv.js)",
     "处置说明": "Resolution note",
     "路径匹配（正则）": "Path regex",

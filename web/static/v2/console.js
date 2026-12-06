@@ -869,11 +869,36 @@
 
   function visibleIssues() { return issues.all.filter(issueMatches); }
 
+  /**
+   * 渲染上限：超过就只渲染前 N 条。
+   *
+   * 为什么需要（2026-12-05）：`/api/issues` 全量返回（无分页），事项可能上千条 ⇒ 每次刷新都重建
+   * 全部 <tr>，主线程卡顿、表格无法滚动阅读。上限必须**显式告知**（下面的提示条），
+   * 绝不静默截断 —— 否则就是「假全选 / 假搜索」同族缺陷（UI 呈现的范围 ≠ 实际数据）。
+   * 提示文案里的「200」是**字面量**（与下面的常量保持一致，由单测锁定），避免拼接漏翻。
+   */
+  var ISSUES_RENDER_CAP = 200;
+
   function renderIssues(items) {
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
     tbody.textContent = '';
-    items.forEach(function (it) {
+    var total = items.length;
+    var shown = items;
+    if (total > ISSUES_RENDER_CAP) { shown = items.slice(0, ISSUES_RENDER_CAP); }
+    var cap = el('v2-cs-issues-cap');
+    if (cap) {
+      if (total > ISSUES_RENDER_CAP) {
+        cap.hidden = false;
+        // 文案**不含拼接**（i18n 是整串查表）：只写出上限这一个数字（词典里归一为 `#`）。
+        // 精确总数在 KPI 与导出里都有，这里只需要让用户知道「被截了、怎么缩小范围」。
+        cap.textContent = '列表过长，仅显示前 200 条；用筛选缩小范围（导出 CSV 含全部）。';
+      } else {
+        cap.hidden = true;
+        cap.textContent = '';
+      }
+    }
+    shown.forEach(function (it) {
       var tr = document.createElement('tr');
       var kind = document.createElement('td');
       var kp = document.createElement('span');
@@ -1105,7 +1130,11 @@
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
     var tok = latestToken('console:issues');
-    api.json('GET', '/api/issues?limit=100')
+    // 注意：`/api/issues` **不支持** `limit` 参数（服务端一次性返回全部匹配项 + total）。
+    // 此前这里写 `?limit=100`，只是让读代码的人以为被截断 —— 服务端一直忽略它（2026-12-05 核对）。
+    // 真正的上限在**渲染层**（见 ISSUES_RENDER_CAP）：超过就只渲染前 N 条并显式说明，
+    // 既不静默截断（那会变成「假全选/假搜索」同族缺陷），也不会因上万条把 DOM 拖死。
+    api.json('GET', '/api/issues')
       .then(function (body) {
       if (tok.stale()) { return; }
         issues.all = (body && body.items) || [];
