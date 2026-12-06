@@ -88,8 +88,8 @@
     var q = el('v2-cs-tasks-q'); if (q) { q.value = tasks.q; }
     var st = el('v2-cs-tasks-status'); if (st) { st.value = tasks.status; }
     var sz = el('v2-cs-tasks-size'); if (sz) { sz.value = tasks.size; }
-    var szSel = el('v2-cs-tasks-size');
-    if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
+    // 注意：**不要**在这里再绑 change 监听 —— 真正的绑定在 init() 里。此前这里有一段复制粘贴，
+    // 每应用一次 hash 参数就多挂一个监听器（重复触发 + 与 init 版本行为不一致）。
     var so = el('v2-cs-tasks-sort'); if (so) { so.value = tasks.sort; }
     var od = el('v2-cs-tasks-order'); if (od) { od.value = tasks.order; }
   }
@@ -420,7 +420,17 @@
     if (name === 'hub' && window.v2mesh) { window.v2mesh.initHub(); }
   }
 
-  var tasks = { all: [], selected: Object.create(null), q: '', status: '', vol: '', size: '', sort: 'updated', order: 'desc', page: 1, pageSize: 50 };
+  /**
+   * 任务表状态：**服务端过滤 + 服务端排序 + 服务端分页**（2026-12-05 重做）。
+   *
+   * 此前 `all` 是"已取回的前 200 条"，q/status/vol/size 与排序、分页全在前端做 ——
+   * 一旦任务超过 200 条，筛选/排序/计数都只对那个子集成立（"假筛选"），用户看到的是错的结论。
+   * 现在：过滤、排序、分页都由服务端在**全量**上完成，前端只渲染 `items` 与 `total`。
+   */
+  var tasks = {
+    items: [], total: 0, volumeCounts: {}, selected: Object.create(null),
+    q: '', status: '', vol: '', size: '', sort: 'updated', order: 'desc', page: 1, pageSize: 50
+  };
   var SIZE_RANGES = {
     'lt100m': [0, 100 * 1024 * 1024],
     '100m-1g': [100 * 1024 * 1024, 1024 * 1024 * 1024],
@@ -428,47 +438,25 @@
     'gt10g': [10 * 1024 * 1024 * 1024, Number.MAX_SAFE_INTEGER]
   };
 
-  /** 体积区间判定（unknown = total_size <= 0，服务端以 -1 表示未知）。 */
-  function sizeMatches(t) {
-    if (!tasks.size) { return true; }
-    var size = Number(t.total_size) || 0;
-    if (tasks.size === 'unknown') { return size <= 0; }
-    var r = SIZE_RANGES[tasks.size];
-    if (!r) { return true; }
-    return size >= r[0] && size < r[1];
+  /**
+   * sizeQuery 把体积下拉的取值翻译成**服务端**参数。
+   *
+   * 为什么不再在前端比较：前端只能过滤"已取回的一页"（假筛选）。服务端接受
+   * `min_size`/`max_size`（区间，上界不含）与 `unknown_size=1`（未知大小是独立筛选项，
+   * 不参与区间判定 —— 把 0 当成"小于 100 MiB"是编造结论）。
+   */
+  function sizeQuery(size) {
+    if (!size) { return ''; }
+    if (size === 'unknown') { return '&unknown_size=1'; }
+    var r = SIZE_RANGES[size];
+    if (!r) { return ''; }
+    var qs = '&min_size=' + r[0];
+    // MAX_SAFE_INTEGER 表示"无上界"⇒ 不传 max_size（服务端 >0 才生效）。
+    if (r[1] < Number.MAX_SAFE_INTEGER) { qs += '&max_size=' + r[1]; }
+    return qs;
   }
+
   var CS_ORDER = ['overview', 'tasks', 'issues', 'audit', 'config', 'notify', 'verify', 'access', 'volumes', 'cache', 'mesh', 'hub', 'shares'];
-
-  function taskVolume(t) { return (t.transfer && t.transfer.volume) || ''; }
-
-  function taskMatches(t) {
-    if (tasks.status && t.status !== tasks.status) { return false; }
-    if (tasks.vol) {
-      var v = taskVolume(t) || '__none__';
-      if (v !== tasks.vol) { return false; }
-    }
-    if (!sizeMatches(t)) { return false; }
-    if (!tasks.q) { return true; }
-    var q = tasks.q.toLowerCase();
-    return ((t.filename || '') + ' ' + (t.id || '') + ' ' + (t.url || '')).toLowerCase().indexOf(q) !== -1;
-  }
-
-  function taskSortValue(t, key) {
-    if (key === 'size') { return Number(t.total_size) || 0; }
-    if (key === 'name') { return (t.filename || '').toLowerCase(); }
-    return Date.parse(t.updated_at || t.created_at || '') || 0;
-  }
-
-  function filteredTasks() {
-    var list = tasks.all.filter(taskMatches);
-    var dir = tasks.order === 'asc' ? 1 : -1;
-    if (tasks.sort === 'name') {
-      list.sort(function (a, b) { return String(taskSortValue(a, 'name')).localeCompare(String(taskSortValue(b, 'name'))) * dir; });
-    } else {
-      list.sort(function (a, b) { return (taskSortValue(a, tasks.sort) - taskSortValue(b, tasks.sort)) * dir; });
-    }
-    return list;
-  }
 
   /** resetTaskScroll 翻页/筛选/排序后把任务表滚回顶部（内容整体被替换，停在底部会让人以为没生效）。 */
   function resetTaskScroll() {
@@ -478,21 +466,15 @@
     if (table && d && d.scrollListIntoView) { d.scrollListIntoView(table); }
   }
 
-  function visibleTasks() {
-    var list = filteredTasks();
-    var start = (tasks.page - 1) * tasks.pageSize;
-    return list.slice(start, start + tasks.pageSize);
-  }
-
   function renderTaskGroups() {
     var box = el('v2-cs-tasks-groups');
     if (!box) { return; }
     box.textContent = '';
-    var counts = { '': tasks.all.length, '__none__': 0 };
-    tasks.all.forEach(function (t) {
-      var v = taskVolume(t);
-      if (!v) { counts.__none__ += 1; return; }
-      counts[v] = (counts[v] || 0) + 1;
+    // 计数来自**服务端全量统计**（`volume_counts`，忽略卷过滤本身）—— 前端只能数当前页，
+    // 那会让"全部卷 12 / 未指定卷 0"随翻页变化（假计数）。
+    var counts = { '': tasks.total };
+    Object.keys(tasks.volumeCounts || {}).forEach(function (k) {
+      counts[k] = tasks.volumeCounts[k];
     });
     var add = function (value, label, n) {
       var b = document.createElement('button');
@@ -503,7 +485,7 @@
       b.textContent = label + ' ' + n;
       b.addEventListener('click', function () {
         tasks.vol = value; tasks.page = 1;
-        renderTaskGroups(); renderTaskRows(); syncTaskHash(); resetTaskScroll();
+        renderTaskGroups(); renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
       });
       box.appendChild(b);
     };
@@ -514,19 +496,24 @@
     });
   }
 
-  function renderPager(filteredTotal) {
+  /** renderPager 用**服务端** `total` 渲染页码（clientTotal 已被服务端过滤取代）。 */
+  function renderPager() {
     var label = el('v2-cs-tasks-page');
     var prev = el('v2-cs-tasks-prev');
     var next = el('v2-cs-tasks-next');
-    var pages = Math.max(1, Math.ceil(filteredTotal / tasks.pageSize));
+    var pages = Math.max(1, Math.ceil(tasks.total / tasks.pageSize));
     if (tasks.page > pages) { tasks.page = pages; }
-    if (label) { label.textContent = '第 ' + tasks.page + ' / ' + pages + ' 页 · ' + filteredTotal + ' 项'; }
+    if (label) {
+      label.textContent = (window.v2i18n && window.v2i18n.pagingText)
+        ? window.v2i18n.pagingText(tasks.page, pages, tasks.total) : '';
+    }
     if (prev) { prev.disabled = tasks.page <= 1; }
     if (next) { next.disabled = tasks.page >= pages; }
   }
 
+  /** selectedTaskList 当前页里被选中的任务（选择是按页的：跨页勾选会让人以为"选了全部"）。 */
   function selectedTaskList() {
-    return tasks.all.filter(function (t) { return tasks.selected[t.id]; });
+    return tasks.items.filter(function (t) { return tasks.selected[t.id]; });
   }
 
   function syncTaskActions() {
@@ -541,9 +528,8 @@
     var tbody = el('v2-cs-tasks');
     if (!tbody) { return; }
     renderTaskGroups();
-    var filtered = filteredTasks();
-    renderPager(filtered.length);
-    var list = visibleTasks();
+    renderPager();
+    var list = tasks.items;
     tasks.selected = tasks.selected || Object.create(null);
     window.v2cloudTable.render(tbody, list, {
       selectable: true,
@@ -582,14 +568,27 @@
   function loadTasks() {
     if (!el('v2-cs-tasks')) { return Promise.resolve(); }
     var tok = latestToken('console:tasks');
-    // 搜索**下推服务端**（2026-12-05）：此前只在已加载的 200 条里本地过滤 ⇒ 更早的任务
-    // 搜不到，UI 却显示「检索」。`total` 现在是**匹配总数**（服务端在全量上过滤后分页）。
-    var qs = '/api/cloud/tasks?limit=200';
-    if (tasks.q) { qs += '&q=' + encodeURIComponent(tasks.q); }
+    // **过滤 / 排序 / 分页全部在服务端**（2026-12-05 重做）：此前只取前 200 条，q/status/卷/大小
+    // 与排序、分页都在前端做 —— 任务一多，结论就只对那个子集成立（假筛选）。
+    var offset = Math.max(0, (tasks.page - 1) * tasks.pageSize);
+    var qs = '/api/cloud/tasks?limit=' + tasks.pageSize +
+      (offset > 0 ? ('&offset=' + offset) : '') +
+      '&sort=' + encodeURIComponent(tasks.sort) + '&order=' + encodeURIComponent(tasks.order) +
+      (tasks.status ? ('&status=' + encodeURIComponent(tasks.status)) : '') +
+      (tasks.vol ? ('&vol=' + encodeURIComponent(tasks.vol)) : '') +
+      sizeQuery(tasks.size) +
+      (tasks.q ? ('&q=' + encodeURIComponent(tasks.q)) : '');
     return api.json('GET', qs)
       .then(function (body) {
              if (tok.stale()) { return; }
-        tasks.all = (body && (body.tasks || body.items)) || [];
+        tasks.items = (body && (body.tasks || body.items)) || [];
+        tasks.total = (body && typeof body.total === 'number') ? body.total : tasks.items.length;
+        tasks.volumeCounts = (body && body.volume_counts) || {};
+        // 越界（任务被删/过滤后变少）⇒ 回到末页重取一次。
+        if (!tasks.items.length && tasks.page > 1 && tasks.total > 0) {
+          tasks.page = Math.max(1, Math.ceil(tasks.total / tasks.pageSize));
+          return loadTasks();
+        }
         tasks.selected = Object.create(null);
         renderTaskRows();
       })
@@ -816,7 +815,7 @@
 
   function exportTasks() {
     var list = selectedTaskList();
-    if (!list.length) { list = visibleTasks(); }
+    if (!list.length) { list = tasks.items; }
     var head = ['id', 'status', 'filename', 'total_size', 'url', 'updated_at'];
     // TSV 没有标准引号机制 ⇒ 必须**替换**分隔符/换行（否则含 TAB 的文件名让整行错列）。
     // 同样走 `shared/csv.js`（含公式注入防护）。
@@ -1304,18 +1303,20 @@
         }, 250);
       });
     }
+    // 过滤/排序变更 ⇒ **回到第一页并重新向服务端取数**（服务端过滤+分页后，纯重渲染没有意义）。
+    var reload = function () { renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll(); };
     var ts = el('v2-cs-tasks-status');
-    if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
+    if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; reload(); }); }
     var szSel = el('v2-cs-tasks-size');
-    if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; renderTaskRows(); syncTaskHash(); }); }
+    if (szSel) { szSel.addEventListener('change', function () { tasks.size = szSel.value; tasks.page = 1; reload(); }); }
     var so = el('v2-cs-tasks-sort');
-    if (so) { so.addEventListener('change', function () { tasks.sort = so.value; renderTaskRows(); syncTaskHash(); }); }
+    if (so) { so.addEventListener('change', function () { tasks.sort = so.value; tasks.page = 1; reload(); }); }
     var od = el('v2-cs-tasks-order');
-    if (od) { od.addEventListener('change', function () { tasks.order = od.value; renderTaskRows(); syncTaskHash(); }); }
+    if (od) { od.addEventListener('change', function () { tasks.order = od.value; tasks.page = 1; reload(); }); }
     var prev = el('v2-cs-tasks-prev');
-    if (prev) { prev.addEventListener('click', function () { tasks.page = Math.max(1, tasks.page - 1); renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
+    if (prev) { prev.addEventListener('click', function () { tasks.page = Math.max(1, tasks.page - 1); reload(); }); }
     var next = el('v2-cs-tasks-next');
-    if (next) { next.addEventListener('click', function () { tasks.page += 1; renderTaskRows(); syncTaskHash(); resetTaskScroll(); }); }
+    if (next) { next.addEventListener('click', function () { tasks.page += 1; reload(); }); }
     var bRetry = el('v2-cs-tasks-retry'); if (bRetry) { bRetry.addEventListener('click', function () { batchTasks('retry'); }); }
     var bCancel = el('v2-cs-tasks-cancel'); if (bCancel) { bCancel.addEventListener('click', function () { batchTasks('cancel'); }); }
     var bExport = el('v2-cs-tasks-export'); if (bExport) { bExport.addEventListener('click', exportTasks); }

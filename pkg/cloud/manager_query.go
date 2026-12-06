@@ -73,37 +73,54 @@ func (m *CloudDownloadManager) ListTasks(status string, offset, limit int, owner
 // **匹配总数**（与 status 过滤同口径，前端据此算页数）。
 //
 // 与 ListTasks 共用同一条「过滤 → 排序 → 分页」实现（q 为空时行为完全一致），避免两份漂移。
-func (m *CloudDownloadManager) SearchTasks(q, status string, offset, limit int, owner string) ([]*CloudTask, int) {
+// TaskFilter 是任务列表的**服务端**过滤条件（过滤与分页必须同侧）。
+//
+// 为什么需要（2026-12-05）：v2 控制台的「卷 / 大小」筛选项此前只作用于**前端已取回的前 200 条**
+// —— 数据一多，筛选结果就不是全量结论（"假筛选"），分页计数也随之低估。过滤必须由服务端在
+// 全量上做，前端只负责渲染与翻页。
+type TaskFilter struct {
+	// Q 是文本搜索（文件名 / ID / URL / 状态，大小写不敏感）。
+	Q string
+	// Status 为空 = 全部；"damaged" 是完整性状态子集（见 ListTasks 注释）。
+	Status string
+	// Volume 为空 = 全部卷；"__none__" = **未转存**（Transfer 为空或 Volume 为空）。
+	Volume string
+	// MinSize/MaxSize 是字节区间 [MinSize, MaxSize)；MaxSize<=0 表示不设上界。
+	MinSize int64
+	// MaxSize 是区间上界（不含）；<=0 表示不设上界。
+	MaxSize int64
+	// UnknownSize 为 true 时**只**匹配大小未知（TotalSize<=0）的任务，并忽略 Min/MaxSize。
+	UnknownSize bool
+	// Sort 是排序字段：""/"updated"（默认，UpdatedAt）/ "created" / "size" / "name"。
+	Sort string
+	// Order 是 "asc"/"desc"（默认 desc，与既有列表一致）。
+	Order  string
+	Offset int
+	Limit  int
+}
+
+// QueryTasks 按 TaskFilter 过滤 + 分页，返回（页内任务, **匹配总数**）。
+func (m *CloudDownloadManager) QueryTasks(f TaskFilter, owner string) ([]*CloudTask, int) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	needle := strings.ToLower(strings.TrimSpace(q))
+	needle := strings.ToLower(strings.TrimSpace(f.Q))
 	var all []*CloudTask
 	for _, t := range m.tasks {
-		// damaged 是完整性状态过滤（completed 任务的子集），非任务状态：
-		// status=="damaged" 匹配 IntegrityStatus==damaged（含未完成态？不——damaged
-		// 只在完成态写入，见 resolveIntegrityTaskErr/handleIntegrityExhausted）。
-		match := status == "" || t.Status == status
-		if status == "damaged" {
-			match = t.Status == "completed" && t.IntegrityStatus == "damaged"
+		if !taskPassesQuery(t, f, needle, owner) {
+			continue
 		}
-		if match && taskMatchesTextIfAny(t, needle) && ownerVisible(t.Owner, owner) {
-			// **必须深拷贝**（与 SnapshotTask 同源，2026-11-27 审查补漏）：浅拷贝
-			// `c := *t` 会与活动任务共享 `Chunks` 底层数组（`recordChunkState` **原地改写**
-			// `Chunks[i]`）与 `*Diagnostics`（`recordKeptPartial` 锁内写）。调用方（HTTP 层）
-			// 在**解锁后**才 json.Marshal；快照一旦逃逸到后续步骤，就与后续锁内写无同步 ⇒ DATA RACE。
-			// 直接调用（拿完即序列化）时 mutex 恰好提供了顺序，但"恰好"不能当契约。
-			all = append(all, deepCopyTask(t))
-		}
+		// **必须深拷贝**（与 SnapshotTask 同源，2026-11-27 审查补漏）：浅拷贝
+		// `c := *t` 会与活动任务共享 `Chunks` 底层数组（`recordChunkState` **原地改写**
+		// `Chunks[i]`）与 `*Diagnostics`（`recordKeptPartial` 锁内写）。调用方（HTTP 层）
+		// 在**解锁后**才 json.Marshal；快照一旦逃逸到后续步骤，就与后续锁内写无同步 ⇒ DATA RACE。
+		// 直接调用（拿完即序列化）时 mutex 恰好提供了顺序，但"恰好"不能当契约。
+		all = append(all, deepCopyTask(t))
 	}
-	// CreatedAt 降序，ID 降序 tie-break（保持稳定排序）
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
-			return all[i].ID > all[j].ID
-		}
-		return all[i].CreatedAt.After(all[j].CreatedAt)
-	})
+	sortTasks(all, f.Sort, f.Order)
 	total := len(all)
+	offset := f.Offset
+	limit := f.Limit
 	if offset < 0 {
 		offset = 0
 	}
@@ -117,6 +134,133 @@ func (m *CloudDownloadManager) SearchTasks(q, status string, offset, limit int, 
 	// all[offset:end] slice bounds panic）。先钳制 limit 到剩余条数再相加。
 	end := offset + min(limit, total-offset)
 	return all[offset:end], total
+}
+
+// VolumeCounts 返回**按卷的任务数**（对当前过滤条件生效，但**忽略** Volume 过滤 —— 供卷筛选条显示计数）。
+func (m *CloudDownloadManager) VolumeCounts(f TaskFilter, owner string) map[string]int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	needle := strings.ToLower(strings.TrimSpace(f.Q))
+	f.Volume = ""
+	out := map[string]int{}
+	for _, t := range m.tasks {
+		if !taskPassesQuery(t, f, needle, owner) {
+			continue
+		}
+		v := taskVolumeOf(t)
+		if v == "" {
+			v = "__none__"
+		}
+		out[v]++
+	}
+	return out
+}
+
+// taskVolumeOf 返回任务所属卷（未转存 ⇒ 空串）。与 Web UI 的 `taskVolume()` 同口径（`transfer.volume`）。
+func taskVolumeOf(t *CloudTask) string {
+	if t == nil || t.Transfer == nil {
+		return ""
+	}
+	return t.Transfer.Volume
+}
+
+// taskPassesQuery 判断任务是否通过「状态 / 文本 / 卷 / 大小 / owner」全部条件。
+func taskPassesQuery(t *CloudTask, f TaskFilter, needle, owner string) bool {
+	if !taskMatchesStatus(t, f.Status) || !ownerVisible(t.Owner, owner) {
+		return false
+	}
+	if !taskMatchesTextIfAny(t, needle) {
+		return false
+	}
+	if f.Volume != "" {
+		v := taskVolumeOf(t)
+		if v == "" {
+			v = "__none__"
+		}
+		if v != f.Volume {
+			return false
+		}
+	}
+	return taskMatchesSize(t, f)
+}
+
+// taskMatchesSize 实现大小区间过滤：UnknownSize 只匹配未知大小；否则按 [MinSize, MaxSize)。
+func taskMatchesSize(t *CloudTask, f TaskFilter) bool {
+	size := t.TotalSize
+	if f.UnknownSize {
+		return size <= 0
+	}
+	if f.MinSize <= 0 && f.MaxSize <= 0 {
+		return true // 未按大小筛选
+	}
+	// **大小未知（<=0）不参与任何区间判定**：把 0 当成"小于 100 MiB"是编造结论
+	// （服务端还没拿到大小时，它既可能很小也可能很大）。需要"未知"请用 UnknownSize。
+	if size <= 0 {
+		return false
+	}
+	if f.MinSize > 0 && size < f.MinSize {
+		return false
+	}
+	if f.MaxSize > 0 && size >= f.MaxSize {
+		return false
+	}
+	return true
+}
+
+// SearchTasks 是 QueryTasks 的简写（只保留文本 + 状态过滤），供既有调用方/测试零改动。
+func (m *CloudDownloadManager) SearchTasks(q, status string, offset, limit int, owner string) ([]*CloudTask, int) {
+	return m.QueryTasks(TaskFilter{Q: q, Status: status, Offset: offset, Limit: limit}, owner)
+}
+
+// sortTasks 按字段排序（默认 UpdatedAt 降序，与既有列表一致；同值时按 ID 降序保证稳定）。
+//
+// 为什么排序也在服务端（2026-12-05）：客户端只能对**已取回的一页**排序 —— 那只是"这一页的排序"，
+// 用户会以为整表按该字段排好了。排序必须与过滤/分页同侧。
+func sortTasks(all []*CloudTask, field, order string) {
+	asc := strings.EqualFold(order, "asc")
+	cmp := func(a, b *CloudTask) int {
+		switch field {
+		case "size":
+			switch {
+			case a.TotalSize < b.TotalSize:
+				return -1
+			case a.TotalSize > b.TotalSize:
+				return 1
+			}
+			return 0
+		case "name":
+			return strings.Compare(strings.ToLower(a.Filename), strings.ToLower(b.Filename))
+		case "created":
+			return a.CreatedAt.Compare(b.CreatedAt)
+		default: // updated
+			return a.UpdatedAt.Compare(b.UpdatedAt)
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		c := cmp(all[i], all[j])
+		if c == 0 {
+			// 同值：ID 降序（稳定、跨页不重叠）——与旧实现一致。
+			return all[i].ID > all[j].ID
+		}
+		if asc {
+			return c < 0
+		}
+		return c > 0
+	})
+}
+
+// taskMatchesStatus 实现状态过滤（含 damaged 的特例语义）。
+func taskMatchesStatus(t *CloudTask, status string) bool {
+	if status == "" {
+		return true
+	}
+	// damaged 是完整性状态过滤（completed 任务的子集），非任务状态：damaged 只在完成态写入，
+	// 见 resolveIntegrityTaskErr/handleIntegrityExhausted。
+	if status == "damaged" {
+		return t.Status == "completed" && t.IntegrityStatus == "damaged"
+	}
+	return t.Status == status
 }
 
 // taskMatchesTextIfAny 在 needle 非空时判断是否命中文本查询；needle 为空恒真（零开销）。

@@ -385,15 +385,42 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 	// 搜不到却显示「检索」。搜索必须由服务端在全量上做（过滤 → 排序 → 分页）。
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	offset, limit := ParseOffsetLimit(r)
+	// 卷 / 大小筛选同样必须在**全量**上做（2026-12-05）：此前它们只在已取回的前 N 条里生效，
+	// 数据一多筛选结论就不是全量结论（"假筛选"），分页计数也随之低估。
+	qv := r.URL.Query()
+	filter := cloud.TaskFilter{
+		Q:           q,
+		Status:      status,
+		Volume:      strings.TrimSpace(qv.Get("vol")),
+		MinSize:     parseInt64Param(qv.Get("min_size")),
+		MaxSize:     parseInt64Param(qv.Get("max_size")),
+		UnknownSize: qv.Get("unknown_size") == "1" || strings.EqualFold(qv.Get("unknown_size"), "true"),
+		// 排序也在服务端：客户端只能对已取回的一页排序（那只是"这一页的排序"）。
+		Sort:   strings.TrimSpace(qv.Get("sort")),
+		Order:  strings.TrimSpace(qv.Get("order")),
+		Offset: offset,
+		Limit:  limit,
+	}
 	var tasks []*cloud.CloudTask
 	var total int
-	if q == "" {
-		tasks, total = s.deps.Tasks.ListTasks(status, offset, limit, owner)
-	} else if searcher, ok := s.deps.Tasks.(TaskSearcher); ok {
-		tasks, total = searcher.SearchTasks(q, status, offset, limit, owner)
+	var counts map[string]int
+	if qr, ok := s.deps.Tasks.(TaskQuerier); ok {
+		tasks, total = qr.QueryTasks(filter, owner)
+		counts = qr.VolumeCounts(filter, owner)
+	} else if filter.Volume == "" && !filter.UnknownSize && filter.MinSize <= 0 && filter.MaxSize <= 0 {
+		// 只有 q/status 的形态走既有路径（向后兼容，测试替身零改动）。
+		if q == "" {
+			tasks, total = s.deps.Tasks.ListTasks(status, offset, limit, owner)
+		} else if searcher, ok2 := s.deps.Tasks.(TaskSearcher); ok2 {
+			tasks, total = searcher.SearchTasks(q, status, offset, limit, owner)
+		} else {
+			tasks, total = searchTasksFallback(s.deps.Tasks, q, status, offset, limit, owner)
+		}
 	} else {
-		// 替身未实现可选能力：取全量后本地过滤（不静默退化成分页内搜索）。
-		tasks, total = searchTasksFallback(s.deps.Tasks, q, status, offset, limit, owner)
+		// 替身未实现 TaskQuerier：**不假装筛选生效** —— 明说该能力不可用（fail-closed）。
+		s.writeJSON(w, map[string]string{"error": "该服务端不支持按卷/大小筛选任务（缺少 TaskQuerier 能力）"},
+			http.StatusNotImplemented)
+		return
 	}
 	// 列表**不返回进度采样**（每任务最多 240 点，会把列表响应放大一个数量级）；
 	// 进度按需经 GET /api/cloud/tasks/{id}/progress 增量拉取。
@@ -406,7 +433,26 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 	if tasks == nil {
 		tasks = []*cloud.CloudTask{} // 空集合是 `[]`，不是 `null`
 	}
-	s.writeJSON(w, map[string]any{"tasks": tasks, "total": total}, http.StatusOK)
+	body := map[string]any{"tasks": tasks, "total": total}
+	// `volume_counts` 让卷筛选条显示**真实**计数（服务端全量统计、忽略卷过滤本身）。
+	// 只有实现 TaskQuerier 时才有 —— 前端据此决定是否显示计数（不显示空对象冒充 0）。
+	if counts != nil {
+		body["volume_counts"] = counts
+	}
+	s.writeJSON(w, body, http.StatusOK)
+}
+
+// parseInt64Param 解析可选的 int64 查询参数（空/非法 ⇒ 0，由调用方按"未设置"处理）。
+func parseInt64Param(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }
 
 // searchTasksFallback 在未实现 TaskSearcher 时按同一口径过滤（仅供测试替身/降级路径）。

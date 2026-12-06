@@ -80,6 +80,16 @@ func (a *cloudTasksAdapter) SearchTasks(q, status string, offset, limit int, own
 	return a.h.cloudMgr.SearchTasks(q, status, offset, limit, owner)
 }
 
+// QueryTasks 实现 cloudtasks.TaskQuerier（可选能力）：卷/大小/文本过滤都在全量上做。
+func (a *cloudTasksAdapter) QueryTasks(f cloud.TaskFilter, owner string) ([]*cloud.CloudTask, int) {
+	return a.h.cloudMgr.QueryTasks(f, owner)
+}
+
+// VolumeCounts 实现 cloudtasks.TaskQuerier：卷筛选条的真实计数。
+func (a *cloudTasksAdapter) VolumeCounts(f cloud.TaskFilter, owner string) map[string]int {
+	return a.h.cloudMgr.VolumeCounts(f, owner)
+}
+
 func (a *cloudTasksAdapter) CancelTask(id, owner string) error {
 	return a.h.cloudMgr.CancelTask(id, owner)
 }
