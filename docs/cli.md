@@ -1216,7 +1216,14 @@ sclient issues --volume baidu --json  # 脚本消费
 
 ```bash
 sclient issues-resolve <id> --note "已用 repair-chunks --from-parity 修复并复核"
+
+# 批量闭环（范围必须显式限定；默认 dry-run，写须显式 --dry-run=false）
+sclient issues-resolve --all --kind blob_chunk_missing --note "已批量修复并复核"
+sclient issues-resolve --all --kind blob_chunk_missing --volume baidu --dry-run=false --note "…"
 ```
+
+批量模式默认只处理 `status=needs_human`（最常见场景），`--status` 可改；`--limit` 限制条数。
+列表输出里的「最近错误」列来自 `last_error`（自动处理失败/不适用的原因）。
 
 #### 只修缺失分块（`volume repair-chunks`）
 

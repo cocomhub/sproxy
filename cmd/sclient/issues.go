@@ -102,6 +102,10 @@ func printIssues(ios cli.IOStreams, resp *client.IssueListResponse, limit int) {
 		if it.Detail != "" {
 			ios.WriteOutLine("    %s", it.Detail)
 		}
+		// `last_error` 是「为什么没自动修好」的直接答案（不适用/失败原因），比 detail 更可操作。
+		if it.LastError != "" {
+			ios.WriteOutLine("    最近错误: %s", it.LastError)
+		}
 	}
 }
 
