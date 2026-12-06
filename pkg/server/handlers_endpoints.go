@@ -33,14 +33,14 @@ func (h *Handlers) livez(w http.ResponseWriter, r *http.Request) {
 // readinessCheck 执行就绪检查：探活 per-tenant UploadStore，任一已创建的 store 停止
 // 即判定不健康。返回 (healthy bool, detail string)。
 func (h *Handlers) readinessCheck() (bool, string) {
-	h.tenantMu.Lock()
+	h.uploadMu.Lock()
 	stores := make([]*files.UploadStore, 0, len(h.uploadStores))
 	for _, us := range h.uploadStores {
 		if us != nil {
 			stores = append(stores, us)
 		}
 	}
-	h.tenantMu.Unlock()
+	h.uploadMu.Unlock()
 	for _, us := range stores {
 		if err := us.Health(); err != nil {
 			return false, "UploadStore: " + err.Error()

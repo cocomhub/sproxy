@@ -43,9 +43,9 @@ func TestHandlersClose_ClosesCachedChecksumStores(t *testing.T) {
 	h, _ := newSecretsHandlers(t, nil)
 
 	fake := &fakeChecksumStore{}
-	h.tenantMu.Lock()
+	h.checksumMu.Lock()
 	h.checksumStores["alice"] = fake
-	h.tenantMu.Unlock()
+	h.checksumMu.Unlock()
 
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -53,9 +53,9 @@ func TestHandlersClose_ClosesCachedChecksumStores(t *testing.T) {
 	if !fake.closed {
 		t.Fatal("Close 未关闭缓存的校验台账实例（debounce 合并器会在 Close 后继续落盘）")
 	}
-	h.tenantMu.Lock()
+	h.checksumMu.Lock()
 	n := len(h.checksumStores)
-	h.tenantMu.Unlock()
+	h.checksumMu.Unlock()
 	if n != 0 {
 		t.Fatalf("Close 后缓存仍有 %d 个台账实例（应清空，防重复关闭/迟到写）", n)
 	}

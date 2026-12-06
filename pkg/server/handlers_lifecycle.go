@@ -102,13 +102,13 @@ func (h *Handlers) closeBackgroundOnce() {
 // 保留 uploadStores map（不清空）：/healthz 探活需能看到已停止的 store 并返回 503；
 // Stop 幂等（stopOnce），重复 Close 安全。
 func (h *Handlers) stopTenantUploadStores() {
-	h.tenantMu.Lock()
+	h.uploadMu.Lock()
 	for _, us := range h.uploadStores {
 		if us != nil {
 			us.Stop()
 		}
 	}
-	h.tenantMu.Unlock()
+	h.uploadMu.Unlock()
 }
 
 // stopRemainingServices 停止存储/云下载/分享等后台服务与 relay 转发。
