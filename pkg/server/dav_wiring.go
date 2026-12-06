@@ -6,7 +6,10 @@ package server
 
 import (
 	"context"
+	"errors"
+	"os"
 
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/server/dav"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -21,6 +24,7 @@ func (h *Handlers) davService() *dav.Service {
 		DefaultVolumeAllows: h.defaultVolumeAllows,
 		FileService:         h.fileServiceIfReady,
 		Meta:                davMetaPolicy{h: h},
+		MetaChecksum:        davMetaChecksum,
 		QuotaScopeFor:       h.quotaScopeFor,
 		WithAuditVolume:     withAuditVolume,
 	})
@@ -35,4 +39,24 @@ func (p davMetaPolicy) WriteMeta(ctx context.Context, owner string, root *storag
 
 func (p davMetaPolicy) SweepMetaTmp(root *storage.Root, mrel string) {
 	filesMetaPolicy(p).sweepMetaTmp(root, mrel)
+}
+
+// davMetaChecksum 从 sidecar 读内容 SHA-256（供 WebDAV 的强 ETag）。缺失/畸形 ⇒ ("", nil)。
+func davMetaChecksum(ctx context.Context, root *storage.Root, rel string) (string, error) {
+	if root == nil || rel == "" {
+		return "", nil
+	}
+	p := filesMetaPolicy{}
+	raw, err := p.ReadMetaRaw(ctx, root, meta.MetaPath(rel))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil || fm == nil {
+		return "", nil // 畸形 sidecar 不给 ETag（读侧校验另有 fail-closed 路径）
+	}
+	return fm.TotalSHA256, nil
 }

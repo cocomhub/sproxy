@@ -34,6 +34,13 @@ type Deps struct {
 	FileService func() *files.Service
 	// Meta 是 sidecar 元信息策略（写后建/删后清/临时清扫）。
 	Meta MetaPolicy
+	// MetaChecksum 读出 sidecar 记录的内容 SHA-256（**可选**；nil = 无强 ETag）。
+	//
+	// 为什么需要（2026-12-04 真机 E2E 抓到）：上游 `findETag` 的启发式是 `mtime+size`，
+	// 而 DAV 覆盖写**保留原 mtime**（`writeFile.flush` 传旧 mtime）⇒ 同大小覆盖后
+	// ETag 不变 ⇒ `If-Match`/`If-None-Match` 全部失效（客户端以为内容没变）。
+	// 有 sidecar 校验和时给**强 ETag**，与 PROPFIND 的 `getetag` 同源。
+	MetaChecksum func(ctx context.Context, root *storage.Root, rel string) (string, error)
 	// QuotaScopeFor 返回 owner 在 rel 上的配额 Scope（sidecar 释放）。
 	QuotaScopeFor func(owner, rel string) *quota.Scope
 	// WithAuditVolume 把本次请求作用的卷绑定进 ctx（审计第 6 维）。
