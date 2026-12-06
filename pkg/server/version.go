@@ -94,10 +94,7 @@ func pageVersions(all []VersionInfo, rawLimit, rawOffset string) (page []Version
 	if offset >= total {
 		return []VersionInfo{}, total, false, offset
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	end := min(offset+limit, total)
 	return all[offset:end], total, end < total, offset
 }
 
