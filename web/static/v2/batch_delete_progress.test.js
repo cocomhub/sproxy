@@ -24,3 +24,15 @@ test('目录逐个删除时更新进度文案', () => {
   const ticks = src.split('tick();').length - 1;
   assert.ok(ticks >= 2, '目录链与文件批次都应 tick，实际 ' + ticks);
 });
+
+// ── 输入对话框（新建目录/重命名）的校验错误（2026-12-05）──
+//
+// 缺陷：校验失败只弹全局 toast（不关联字段、框已关无法就地改正），与 v2confirm 的字段错误契约不一致。
+test('输入对话框的校验错误显示在框内并关联输入框', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'files-actions.js'), 'utf8');
+  assert.match(src, /id="v2-dlg-err" class="muted" role="alert" aria-live="assertive"/, '错误块必须是 alert');
+  assert.match(src, /dlg\.input\.setAttribute\('aria-invalid', 'true'\)/, '输入框要标无效');
+  assert.match(src, /dlg\.input\.setAttribute\('aria-describedby', 'v2-dlg-err'\)/, '错误要关联到输入框');
+  assert.match(src, /if \(!v\.ok\) \{ showDialogErr\(v\.reason\); return; \}/, '校验失败走框内错误而不是 toast');
+  assert.match(src, /showDialogErr\(''\);   \/\/ 清掉上一次会话遗留的错误/, '打开时要清上一次的错误');
+});
