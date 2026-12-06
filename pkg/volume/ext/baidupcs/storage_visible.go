@@ -304,6 +304,18 @@ func (s *Storage) waitPutVisible(ctx context.Context, key string) (*ObjectMeta, 
 	delay := 500 * time.Millisecond
 	dir, base := path.Split(strings.TrimSuffix(key, "/"))
 	dir = strings.TrimSuffix(dir, "/")
+	// **先列举、后 Stat**（2026-12-05 性能修正）：本函数只在**刚上传完**的路径上调用。
+	// 此时 Stat 对**新建目录树**必然报 31066 且可持续 >90s（实测，见下方循环内注释），
+	// 而**父目录列举立即可见**。此前顺序是「先 Stat 再列举」⇒ 每次新目录首次写入都要
+	// 先白等一次失败的 Stat（实测可达数秒~数十秒）才走到列举。
+	//
+	// 为什么不无条件改成「只列举」：Stat 是单对象查询（便宜），列举是整目录（大目录可能贵）
+	// ⇒ 保留 Stat 作为后续轮询手段，但**首次先试列举**（刚上传场景列举几乎必中）。
+	if meta, ok := s.visibleViaList(ctx, dir, base); ok {
+		s.log.Debug("上传后父目录列举即可见（新目录一致性延迟），按列举结果视为成功",
+			"key", key, "size", meta.Size)
+		return meta, true
+	}
 	for {
 		if meta, err := s.Stat(ctx, key); err == nil && meta != nil {
 			return meta, true
