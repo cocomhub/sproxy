@@ -22,6 +22,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
+	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -960,4 +961,57 @@ func writeRootFile(t *testing.T, dir, rel string) error {
 		return err
 	}
 	return os.WriteFile(full, []byte("{}"), 0o644)
+}
+
+// TestDavMetaFS_StatEnrichesChecksum Stat 必须把 sidecar 的内容校验和补进条目，
+// 让 `getetag` 成为**强 ETag**（2026-12-04 真机 E2E 抓到）。
+//
+// 缺陷背景：上游 `findETag` 回退到 `mtime+size`，而 DAV 覆盖写**保留原 mtime**
+// （writeFile.flush 传旧 mtime）⇒「同大小覆盖」后 ETag 不变 ⇒ `If-Match` 失效。
+func TestDavMetaFS_StatEnrichesChecksum(t *testing.T) {
+	t.Parallel()
+	root, _ := newTestRoot(t)
+	tnt := newTestTenant(t, root, "alice")
+	// 直接经租户根的 os.Root 写文件（DAV 相对路径 = user 桶内相对路径；先建 user 桶）。
+	if merr := tnt.Root().MkdirAll("user", 0o755); merr != nil {
+		t.Fatalf("建 user 桶: %v", merr)
+	}
+	f, ferr := tnt.Root().OpenFile("user/doc.txt", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if ferr != nil {
+		t.Fatalf("打开 user/doc.txt: %v", ferr)
+	}
+	if _, werr := f.Write([]byte("v1")); werr != nil {
+		t.Fatalf("写 user/doc.txt: %v", werr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatalf("关闭 user/doc.txt: %v", cerr)
+	}
+
+	const wantSum = "deadbeefcafe"
+	d := &davMetaFS{
+		FS:    syncpkg.NewPrefixFS(rootfs.New(tnt.Root()), tnt.UserRoot()+"/"),
+		owner: "alice",
+		root:  tnt.Root(),
+		deps:  Deps{MetaChecksum: func(context.Context, *storage.Root, string) (string, error) { return wantSum, nil }},
+	}
+	got, err := d.Stat(context.Background(), "doc.txt")
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if got.Checksum != wantSum {
+		t.Fatalf("Stat 应补 sidecar 校验和, got %q want %q", got.Checksum, wantSum)
+	}
+
+	// 无 MetaChecksum（未装配）⇒ 不补（沿用上游启发式，不阻断）。
+	d.deps.MetaChecksum = nil
+	if got2, err2 := d.Stat(context.Background(), "doc.txt"); err2 != nil || got2.Checksum != "" {
+		t.Fatalf("未装配时不得补校验和: %+v err=%v", got2, err2)
+	}
+
+	// 目录不补（目录没有内容校验和）。
+	if got3, err3 := d.Stat(context.Background(), ""); err3 != nil {
+		t.Fatalf("Stat 根: %v", err3)
+	} else if got3.Checksum != "" {
+		t.Fatalf("目录不应有 checksum, got %q", got3.Checksum)
+	}
 }

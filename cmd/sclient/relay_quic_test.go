@@ -44,7 +44,10 @@ func TestRelayStart_QUICTransport_NoWS_RelayDial(t *testing.T) {
 	}
 	setupQUICTestCertEnv(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	// 90s = 正常预算的 3 倍（AGENTS.md 测试注意事项：`-race` 下含 goroutine 的用例耗时显著增加）。
+	// 实测（2026-12-06 CI）：30s 预算在低核 runner 上会被「leaf 注册 + 首次 QUIC 握手」吃满，
+	// 表现为 30.04s 超时失败——不是产品缺陷，是预算不足。重试逻辑保留不变。
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
 	const (
