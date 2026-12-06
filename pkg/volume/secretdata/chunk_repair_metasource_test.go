@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -108,5 +109,79 @@ func TestRepairChunksFromMetaSource_ResolverReturnsHTTPIsInvalid(t *testing.T) {
 		func(context.Context, string, int64, string) (string, error) { return "http://insecure.example/x", nil })
 	if err == nil || !strings.Contains(err.Error(), "must be https") && !strings.Contains(err.Error(), "必须是 https") {
 		t.Fatalf("非 https 直链必须拒绝，实际 %v", err)
+	}
+}
+
+// TestMetaSourceURL_PrefersTopLevelThenExtra 来源地址读取优先级（2026-12-06 真机）：
+// NHDTB-035 的 meta 顶层 `source_url` 为空，实际在 `extra.source_url`（keepshare 分享页）。
+func TestMetaSourceURL_PrefersTopLevelThenExtra(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		m    *shardseal.Meta
+		want string
+	}{
+		{"nil", nil, ""},
+		{"顶层优先", &shardseal.Meta{SourceURL: "https://top", Extra: map[string]any{"source_url": "https://extra"}}, "https://top"},
+		{"回落 extra.source_url", &shardseal.Meta{Extra: map[string]any{"source_url": "https://extra"}}, "https://extra"},
+		{"再回落 extra.share_url", &shardseal.Meta{Extra: map[string]any{"share_url": "https://share"}}, "https://share"},
+		{"非字符串忽略", &shardseal.Meta{Extra: map[string]any{"source_url": 42}}, ""},
+		{"全空", &shardseal.Meta{Extra: map[string]any{}}, ""},
+		{"空白串视为空", &shardseal.Meta{SourceURL: "  ", Extra: map[string]any{"source_url": "  "}}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := metaSourceURL(c.m); got != c.want {
+				t.Fatalf("metaSourceURL=%q want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestRepairChunksFromMetaSource_UsesExtraSourceURL 端到端：只写 extra.source_url 也能修复。
+func TestRepairChunksFromMetaSource_UsesExtraSourceURL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := newErasureTestFS(t)
+	want := bytes.Repeat([]byte("extra-source-heal-"), 5000)
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a/e.bin", bytes.NewReader(want), int64(len(want)), 0); err != nil {
+		t.Fatalf("写入: %v", err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "e.bin", time.Unix(0, 0), bytes.NewReader(want))
+	}))
+	t.Cleanup(srv.Close)
+	fs.repairHTTP = srv.Client()
+
+	fs.mu.RLock()
+	e := fs.index["a/e.bin"]
+	fs.mu.RUnlock()
+	// **只写 extra**（顶层留空）—— 真机数据的形态。
+	fs.mu.Lock()
+	e.meta.Extra = map[string]any{"source_url": "https://share.example/p/REALSHAREID002"}
+	fs.mu.Unlock()
+
+	victim := e.meta.Chunks[1]
+	if err := fs.inner.Delete(ctx, path.Join(fs.dataSeg(e), victim.FileName)); err != nil {
+		t.Fatalf("删分块: %v", err)
+	}
+	var asked string
+	rep, err := fs.RepairChunksFromMetaSource(ctx, "a/e.bin", t.TempDir(), false,
+		func(_ context.Context, src string, _ int64, _ string) (string, error) {
+			asked = src
+			return srv.URL + "/e.bin", nil
+		})
+	if err != nil {
+		t.Fatalf("修复: %v", err)
+	}
+	if asked != "https://share.example/p/REALSHAREID002" {
+		t.Fatalf("应把 extra.source_url 交给解析器，实际 %q", asked)
+	}
+	if len(rep.Repaired) != 1 || len(rep.StillMissing) != 0 {
+		t.Fatalf("应修复 1 块：%+v", rep)
+	}
+	if got := readAllParity(t, fs, "a/e.bin"); !bytes.Equal(got, want) {
+		t.Fatal("修复后内容不一致")
 	}
 }

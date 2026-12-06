@@ -19,6 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 )
 
 // ErrMetaSourceMissing 表示 meta 未记录 `source_url`（无自动来源可用）。
@@ -43,7 +46,7 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 	if merr != nil {
 		return rep, merr
 	}
-	src := m.SourceURL
+	src := metaSourceURL(m)
 	if src == "" {
 		return rep, ErrMetaSourceMissing
 	}
@@ -58,6 +61,31 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 	rep.SourcePath = "meta-source"
 	// 直链来自服务端解析（可信）⇒ 白名单只放行这一个主机。
 	return s.repairFromURLWithHosts(ctx, rel, direct, []string{host}, backupDir, dryRun, rep)
+}
+
+// metaSourceURL 取「该文件的来源地址」，按优先级：
+//
+//  1. `Meta.SourceURL`（顶层字段，写入方显式设置时）；
+//  2. `Meta.Extra["source_url"]` —— **实际数据最常见的位置**：应用层把来源写进自定义 meta
+//     （真机实测 NHDTB-035：顶层为空，`extra.source_url` 是 keepshare 分享页）；
+//  3. `Meta.Extra["share_url"]`（转存场景的来源分享）。
+//
+// 只读不猜：三个都空 ⇒ 返回空串，由调用方报 `ErrMetaSourceMissing`。
+func metaSourceURL(m *shardseal.Meta) string {
+	if m == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(m.SourceURL); v != "" {
+		return v
+	}
+	for _, key := range []string{"source_url", "share_url"} {
+		if raw, ok := m.Extra[key]; ok {
+			if v, isStr := raw.(string); isStr && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 // hostOfURL 取 https URL 的主机（非 https/非法 ⇒ 错误）。
