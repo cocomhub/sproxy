@@ -178,7 +178,7 @@ func (s *SecretdataFS) auditAlgoName() string {
 // sumDirFileBytes 递归统计 dir 下所有常规文件字节和（审计密文体积用；目录不存在/不可读显式
 // 返回 0——加密失败路径本就由其它分支分类）。
 func sumDirFileBytes(dir string) (total int64) {
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error { // 仅审计明细里的体积近似值，不参与账本/配额判据
 		if err != nil {
 			return nil
 		}

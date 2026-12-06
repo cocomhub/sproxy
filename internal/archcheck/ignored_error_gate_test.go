@@ -33,9 +33,15 @@ import (
 	"testing"
 )
 
-// ignoredHighRiskRe 匹配高危三类「错误被显式丢弃」。
+// ignoredHighRiskRe 匹配高危「错误被显式丢弃」。
+//
+// 前三类（2026-12-01）：写文件 / 原子替换 / 刷盘 —— 决定「数据是否真的落盘」。
+// 第四类（2026-12-04）：**目录遍历** `_ = filepath.WalkDir(...)` / `_ = fs.WalkDir(...)` ——
+// walk 返回 error 意味着「没读完」，把它丢掉等于把**部分结果**当**全部结果**
+// （实测缺陷：`GET /api/trash` 某卷遍历失败时静默少给条目，用户会以为已彻底删干净）。
+// 允许忽略，但必须同行写明「为什么这里的部分结果是可接受的」。
 var ignoredHighRiskRe = regexp.MustCompile(
-	`^\s*_\s*=\s*(os\.(WriteFile|Rename)\(|[\w.]+\.[Ss]ync\(\))`)
+	`^\s*_\s*=\s*(os\.(WriteFile|Rename)\(|[\w.]+\.[Ss]ync\(|(filepath|fs)\.WalkDir\()`)
 
 // ignoredErrorSkipDirs 不参与扫描（测试数据 / 构建产物 / 前端）。
 var ignoredErrorSkipDirs = []string{
