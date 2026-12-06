@@ -818,9 +818,14 @@
     var list = selectedTaskList();
     if (!list.length) { list = visibleTasks(); }
     var head = ['id', 'status', 'filename', 'total_size', 'url', 'updated_at'];
-    var lines = [head.join('	')];
+    // TSV 没有标准引号机制 ⇒ 必须**替换**分隔符/换行（否则含 TAB 的文件名让整行错列）。
+    // 同样走 `shared/csv.js`（含公式注入防护）。
+    var tsv = window.sharedCsv;
+    if (!tsv) { if (window.v2toast) { window.v2toast('bad', '导出模块未加载（shared/csv.js）'); } return; }
+    var lines = [head.map(tsv.tsvCell).join('	')];
     list.forEach(function (t) {
-      lines.push([t.id || '', t.status || '', t.filename || '', String(t.total_size || 0), t.url || '', t.updated_at || ''].join('	'));
+      lines.push([t.id || '', t.status || '', t.filename || '', String(t.total_size || 0), t.url || '',
+        t.updated_at || ''].map(tsv.tsvCell).join('	'));
     });
     var nl = String.fromCharCode(10);
     var blob = new Blob([lines.join(nl) + nl], { type: 'text/tab-separated-values' });
@@ -1055,10 +1060,13 @@
     var list = visibleIssues();
     if (!list.length) { if (window.v2toast) { window.v2toast('warn', '没有可导出的条目'); } return; }
     var head = ['id', 'kind', 'volume', 'path', 'status', 'attempts', 'last_seen', 'detail'];
-    var rows = [head.join(',')];
-    var esc = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    // 转义走 `shared/csv.js`（唯一实现）：既处理引号/分隔符，又**防公式注入**
+    // （文件路径来自用户，`=cmd|...` 这类名字导出后用 Excel 打开会执行）。
+    var csv = window.sharedCsv;
+    if (!csv) { if (window.v2toast) { window.v2toast('bad', '导出模块未加载（shared/csv.js）'); } return; }
+    var rows = [csv.row(head)];
     list.forEach(function (it) {
-      rows.push([it.id, it.kind, it.volume, it.path, it.status, it.attempts, it.last_seen, it.detail].map(esc).join(','));
+      rows.push(csv.row([it.id, it.kind, it.volume, it.path, it.status, it.attempts, it.last_seen, it.detail]));
     });
     var blob = new Blob([rows.join(String.fromCharCode(10)) + String.fromCharCode(10)], { type: 'text/csv' });
     var url = URL.createObjectURL(blob);

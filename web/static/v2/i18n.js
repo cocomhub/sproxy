@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "导出模块未加载（shared/csv.js）": "Export module not loaded (shared/csv.js)",
     "处置说明": "Resolution note",
     "路径匹配（正则）": "Path regex",
     "最小大小": "Min size",

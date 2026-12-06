@@ -176,7 +176,15 @@ function issuesCloudRetryPayload(volume, path) {
 
 // issuesCSVField 按 RFC4180 转义单元格（含逗号/引号/换行 ⇒ 用双引号包裹并翻倍内部引号）。
 function issuesCSVField(v) {
-  const str = String(v === undefined || v === null ? '' : v);
+  // 唯一实现在 `shared/csv.js`（含**公式注入**防护：路径/文件名里的 `=cmd|...` 导出后用
+  // Excel 打开会执行）。未加载时回落到本地实现，但**同样**做公式防护，绝不裸插。
+  if (typeof window !== 'undefined' && window.sharedCsv) {
+    return window.sharedCsv.cell(v);
+  }
+  let str = String(v === undefined || v === null ? '' : v);
+  const first = str.charAt(0);
+  if (first === '=' || first === '+' || first === '-' || first === '@' ||
+      first === String.fromCharCode(9) || first === String.fromCharCode(13)) { str = "'" + str; }
   const needsQuote = str.indexOf(',') >= 0 || str.indexOf('"') >= 0 ||
     str.indexOf(String.fromCharCode(10)) >= 0 || str.indexOf(String.fromCharCode(13)) >= 0;
   if (needsQuote) return '"' + str.replace(/"/g, '""') + '"';
