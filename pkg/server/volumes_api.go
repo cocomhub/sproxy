@@ -139,14 +139,45 @@ func (h *Handlers) externalVolumeState(name string, be registry.ExternalBackend)
 		return volumeStateUnknown
 	}
 	h.healthMu.Lock()
-	defer h.healthMu.Unlock()
-	if h.externalHealth == nil {
-		h.externalHealth = make(map[string]externalHealthEntry)
+	e, hit := h.externalHealth[name]
+	h.healthMu.Unlock()
+	if hit {
+		age := time.Since(e.at)
+		if age < externalHealthTTL {
+			return e.state
+		}
+		// stale-while-revalidate：过期未超 maxStale ⇒ 立即返回旧状态 + 后台单飞刷新（旧实现持 healthMu 同步探测，慢探针阻塞整个列表）。
+		if age < externalHealthStaleTTL {
+			h.startHealthProbe(name, probe)
+			return e.state
+		}
 	}
-	now := time.Now()
-	if e, ok := h.externalHealth[name]; ok && now.Sub(e.at) < externalHealthTTL {
-		return e.state
+	return h.probeExternalVolume(name, probe)
+}
+
+func (h *Handlers) startHealthProbe(name string, probe registry.HealthProbe) {
+	h.healthMu.Lock()
+	if h.healthRefreshing == nil {
+		h.healthRefreshing = make(map[string]bool)
 	}
+	if h.healthRefreshing[name] {
+		h.healthMu.Unlock()
+		return
+	}
+	h.healthRefreshing[name] = true
+	h.healthMu.Unlock()
+	go func() {
+		defer func() {
+			h.healthMu.Lock()
+			delete(h.healthRefreshing, name)
+			h.healthMu.Unlock()
+		}()
+		_ = h.probeExternalVolume(name, probe)
+	}()
+}
+
+// probeExternalVolume 执行一次有界探测并写缓存（不在持锁状态下拨号）。
+func (h *Handlers) probeExternalVolume(name string, probe registry.HealthProbe) string {
 	ctx, cancel := context.WithTimeout(context.Background(), externalProbeTimeout)
 	defer cancel()
 	state := volumeStateHealthy
@@ -162,7 +193,12 @@ func (h *Handlers) externalVolumeState(name string, be registry.ExternalBackend)
 	} else if h.alertEngine != nil {
 		h.alertEngine.OnVolumeRecovered(ctx, name)
 	}
-	h.externalHealth[name] = externalHealthEntry{state: state, at: now}
+	h.healthMu.Lock()
+	if h.externalHealth == nil {
+		h.externalHealth = make(map[string]externalHealthEntry)
+	}
+	h.externalHealth[name] = externalHealthEntry{state: state, at: time.Now()}
+	h.healthMu.Unlock()
 	return state
 }
 
@@ -178,6 +214,9 @@ const externalHealthTTL = 30 * time.Second
 
 // externalProbeTimeout 是单次健康探测超时（拨号/握手有界，防列表挂起）。
 const externalProbeTimeout = 5 * time.Second
+
+// externalHealthStaleTTL 是 stale-while-revalidate 的旧值上限（超期同步探测，防无限旧值）。
+const externalHealthStaleTTL = 5 * time.Minute
 
 // removeMovedSourceOrDefault 返回 move 删源实现：实例字段（构造时注入）优先，nil → 默认
 // storage.Root.Remove。**运行期不可变**——无包级 seam，并发安全（用户裁定 2026-10-07）。
