@@ -135,8 +135,8 @@ func (h *Handlers) Metrics() *metrics.Metrics { return h.metrics }
 // 切 StateStore 后端——读旧 meta 回退 + 首写迁新路径的双读单写，见
 // state_ledger.go / state_share.go / pkg/files/state_index.go）。
 func (h *Handlers) SetStateStore(st state.StateStore) {
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.checksumMu.Lock()
+	defer h.checksumMu.Unlock()
 	// 切换后端 ⇒ 关闭并丢弃缓存实例（旧实例的最后写入先落盘，避免跨后端串值）。
 	for _, cs := range h.checksumStores {
 		if c, ok := cs.(checksum.Closer); ok {
@@ -152,13 +152,13 @@ func (h *Handlers) SetStateStore(st state.StateStore) {
 // closeChecksumStores 关闭并清空缓存的 per-owner 校验台账实例（幂等；与 SetStateStore
 // 切换后端时的处置同源）。台账落盘由 debounce 合并器驱动，Close 会先做最终落盘再停定时器。
 func (h *Handlers) closeChecksumStores() {
-	h.tenantMu.Lock()
+	h.checksumMu.Lock()
 	stores := make([]checksum.ChecksumStoreIface, 0, len(h.checksumStores))
 	for _, cs := range h.checksumStores {
 		stores = append(stores, cs)
 	}
 	clear(h.checksumStores)
-	h.tenantMu.Unlock()
+	h.checksumMu.Unlock()
 
 	for _, cs := range stores {
 		cl, ok := cs.(checksum.Closer)
@@ -257,8 +257,8 @@ func (h *Handlers) SetVectorTopKDefault(k int) {
 // 供装配层在 `setupStateStore` 之后做集群侧接线（索引同步等），避免装配层去摸
 // `h.stateStore` 私有字段（R7：Handlers 只暴露方法，不暴露分域 deps 内部）。
 func (h *Handlers) StateStore() state.StateStore {
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.checksumMu.Lock()
+	defer h.checksumMu.Unlock()
 	return h.stateStore
 }
 
@@ -401,8 +401,8 @@ func (h *Handlers) checksumStoreFor(owner string) checksum.ChecksumStoreIface {
 		h.logger.Warn("租户卷句柄不可用", "owner", owner)
 		return nil
 	}
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.checksumMu.Lock()
+	defer h.checksumMu.Unlock()
 	if cs, ok := h.checksumStores[owner]; ok {
 		return cs
 	}
@@ -430,8 +430,8 @@ func (h *Handlers) uploadStoreFor(owner string) *files.UploadStore {
 	if tnt == nil {
 		return nil
 	}
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.uploadMu.Lock()
+	defer h.uploadMu.Unlock()
 	if h.uploadStores == nil {
 		h.uploadStores = make(map[string]*files.UploadStore)
 	}
@@ -487,8 +487,8 @@ func (h *Handlers) dedupStoreFor(owner string) *files.DedupStore {
 		h.logger.Warn("派生租户 meta 路径失败", "owner", owner)
 		return nil
 	}
-	h.tenantMu.Lock()
-	defer h.tenantMu.Unlock()
+	h.dedupMu.Lock()
+	defer h.dedupMu.Unlock()
 	if h.dedupStores == nil {
 		h.dedupStores = make(map[string]*files.DedupStore)
 	}
@@ -514,7 +514,7 @@ func (h *Handlers) dedupStoreFor(owner string) *files.DedupStore {
 // uploadVolumeRootsFor 返回 owner 在各**非默认**卷的租户根绝对路径映射（供 UploadStore
 // recover/DeleteSession/cleanupExpired 按 session.Volume 解析目标卷 temp 路径）。
 // 默认卷（""）回落 UploadStore.baseDir 父目录，无需注册。Root.Abs 只推导不创建目录。
-// 调用方须已持 h.tenantMu（uploadStoreFor 内调用）。
+// 调用方须已持 h.dedupMu（uploadStoreFor 内调用）。
 func (h *Handlers) uploadVolumeRootsFor(owner string) map[string]string {
 	roots := map[string]string{}
 	if h.volSet == nil {

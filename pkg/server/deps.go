@@ -279,7 +279,7 @@ type volumeDeps struct {
 	quotaBuckets map[string]map[string]*quota.Scope // 按 owner 缓存功能桶配额子 Scope（user/cloud/archive/chunk/version）
 	// stagingScopes 按 owner 缓存**独立 staging 配额 Scope**（用户裁定 2026-10-10：
 	// 本地暂存独立记账，不与网盘 owner_quotas 混用——外部卷 WriteFile 先预留本地字节）。
-	// 上限 = trusted_volume.staging_quota_bytes；0 = 不限制但记账。tenantMu 保护。
+	// 上限 = trusted_volume.staging_quota_bytes；0 = 不限制但记账。checksumMu/uploadMu 保护（见下）。
 	stagingScopes map[string]*quota.Scope
 	// stagingPool 是 staging 的**独立根池**（M5，第 7 轮 MAJOR）：不挂 globalPool 之下，
 	// 只受 trusted_volume.staging_quota_bytes 约束（0 = 该维度不限）——否则慢速外部卷上传
@@ -288,7 +288,7 @@ type volumeDeps struct {
 	// stagingTrackers 按 owner 缓存 staging 等待队列（quota.StagingTracker，含 sync.Cond）。
 	// **必须复用同一实例**：每请求新建 tracker 会产生各自独立的 cond，其它请求的
 	// ReleaseUsage 广播无法唤醒等待者（只能干等满 deadline，甚至误报「空间不足」；
-	// P2 对抗评审）。tenantMu 保护。
+	// P2 对抗评审）。checksumMu/uploadMu 保护（见下）。
 	stagingTrackers map[string]*quota.StagingTracker
 	// stagingMu 串行化 **staging 专用** lazy 创建（stagingScopes/stagingTrackers/stagingPool）。
 	//
@@ -310,9 +310,16 @@ type volumeDeps struct {
 	// **注意**：`reconcileQuotaScopes` 不得在外层整体持锁（它会经 reconcileTenantQuota →
 	// configuredBucketLimitKeys 再次取锁，sync.Mutex 不可重入）。
 	quotaMu sync.Mutex
-	// tenantMu 串行化 checksumStores/uploadStores 懒创建
-	// （staging 与 quota 已各自拆出独立锁，见 stagingMu / quotaMu）。
-	tenantMu sync.Mutex
+	// checksumMu 串行化 **checksumStores + stateStore** 的读写。
+	//
+	// **独立于 uploadMu**（2026-12-05 拆锁第三步，tenantMu 拆分完毕）：
+	// checksum 台账与 upload 会话互不相干，共用一把锁会让「台账懒建」阻塞「上传会话懒建」。
+	// `SetStateStore` 同时清空 checksumStores ⇒ stateStore 与 checksumStores **必须同一把锁**。
+	checksumMu sync.Mutex
+	// uploadMu 串行化 **uploadStores**（分块上传会话）懒创建与 readiness 遍历。
+	uploadMu sync.Mutex
+	// dedupMu 串行化 **dedupStores**（去重台账）懒创建。
+	dedupMu sync.Mutex
 	// quotaWaitTimeout 是写路径「配额不足 ⇒ 排队重试」的等待上限（**0 = quota.DefaultWaitTimeout**，
 	// 即用户裁定 2026-10-14 的 30s 语义）。**仅供测试夹具注入小值**（生产恒 0，语义不变）——否则
 	// 大量「请求能放下、但当前用量不够」的用例各自白等 30s，CI 实测累计触发 5min 包超时。
