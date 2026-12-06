@@ -60,3 +60,27 @@ test('emptyToastText：0 条必须说「本来就是空的」，不得声称已�
   assert.strictEqual(m.emptyToastText(null), '回收站已清空');
   assert.strictEqual(m.emptyToastText(undefined), '回收站已清空');
 });
+
+// ---- 回收站列表的「结果是否完整」（2026-12-04 读面契约）----
+//
+// 缺陷：某卷遍历失败时后端静默跳过（`_ = WalkDir` + `continue`）⇒ 200 且无标记
+// ⇒ 用户以为「回收站里只有这些」。现在后端给 `partial`/`failed_volumes`，UI 必须说出来。
+test('trashPartialNotice: 仅 partial===true 时提示；其余空串', () => {
+  assert.strictEqual(m.trashPartialNotice({ partial: true }),
+    '部分卷的回收站读取失败，下列条目可能不完整（可稍后刷新重试）');
+  assert.strictEqual(m.trashPartialNotice({ partial: false }), '');
+  assert.strictEqual(m.trashPartialNotice({}), '');
+  assert.strictEqual(m.trashPartialNotice(null), '');
+  assert.strictEqual(m.trashPartialNotice({ partial: 'true' }), ''); // 弱类型不算
+});
+
+test('trashPartialNotice: 文案必须整句命中词典；load 必须真的显示它', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const notice = m.trashPartialNotice({ partial: true });
+  const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+  assert.ok(i18nSrc.includes('"' + notice + '"'), '词条缺失: ' + notice);
+  const src = fs.readFileSync(path.join(__dirname, 'trash.js'), 'utf8');
+  assert.match(src, /var notice = trashPartialNotice\(body\)/, 'load 必须调用 trashPartialNotice');
+  assert.match(src, /if \(notice\) \{ banner\(/, 'load 必须把提示显示出来');
+});

@@ -189,6 +189,16 @@
     } catch (e) { /* 忽略 */ }
   }
 
+  // trashPartialNotice 是纯函数：某卷读不到时给出提示（否则空串）。
+  //
+  // 为什么必须提示（2026-12-04 读面契约）：回收站是「还剩什么」的唯一视图。某卷遍历失败时
+  // 后端保留已收集条目并标 `partial` + `failed_volumes` —— 不提示的话，用户会以为
+  // 「回收站里只有这些」（误以为已彻底删干净，或找不到要恢复的文件）。
+  function trashPartialNotice(body) {
+    if (!body || body.partial !== true) { return ''; }
+    return '部分卷的回收站读取失败，下列条目可能不完整（可稍后刷新重试）';
+  }
+
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
@@ -198,6 +208,8 @@
       .then(function (body) {
         if (tok.stale()) { return; }
         render(normalizeEntries(body));
+        var notice = trashPartialNotice(body);
+        if (notice) { banner(notice, 'warn'); }
       })
       .catch(function (e) {
         if (tok.stale()) { return; }
@@ -325,7 +337,8 @@
       volumeOptions: volumeOptions,
       filterByVolume: filterByVolume,
       formatRetention: formatRetention,
-      emptyToastText: emptyToastText
+      emptyToastText: emptyToastText,
+      trashPartialNotice: trashPartialNotice
     };
   }
 })();
