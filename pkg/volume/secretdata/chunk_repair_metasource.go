@@ -59,8 +59,17 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 		return rep, herr
 	}
 	rep.SourcePath = "meta-source"
-	// 直链来自服务端解析（可信）⇒ 白名单只放行这一个主机。
-	return s.repairFromURLWithHosts(ctx, rel, direct, []string{host}, backupDir, dryRun, rep)
+	// 直链来自服务端解析（可信）⇒ 白名单只放行这一个主机；**块级续读**时允许换链
+	// （真机：单链接约 140 MiB 后被掐断，151 MB 的块必须中途换新链接）。
+	return s.repairFromURLWithHostsRefresh(ctx, rel, direct, []string{host}, backupDir, dryRun, rep,
+		func(ctx context.Context) (string, error) {
+			next, nerr := resolve(ctx, src, m.Original.Size, m.Original.Name)
+			if nerr != nil {
+				return "", nerr
+			}
+			// 主机由解析器决定（同一来源 ⇒ 同一提供方），首读时已校验过形态。
+			return next, nil
+		})
 }
 
 // metaSourceURL 取「该文件的来源地址」，按优先级：

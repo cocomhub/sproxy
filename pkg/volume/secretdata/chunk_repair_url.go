@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -46,7 +47,17 @@ type httpRangeSource struct {
 	client httpDoer
 	url    string
 	size   int64
+	// refresh 可选：链接失效/被配额掐断时**重新解析**出新直链（返回新 URL）。
+	//
+	// 真机实测（2026-12-06，NHDTB-035）：pikpak 直链在**累计 140 MiB** 处稳定 `unexpected EOF`
+	// （不是过期，同一偏移每次必现）⇒ 单链接无法覆盖 151 MB 的块。修复侧按窗重试时换成新链接即可续读。
+	refresh func(ctx context.Context) (string, error)
+	// refreshes 记录已刷新次数（bounded，防无限换链接）。
+	refreshes int
 }
+
+// maxSourceRefreshes 是单次修复允许的**换链次数**上限（每个新链接可再读一段）。
+const maxSourceRefreshes = 8
 
 // Close 无连接需要释放（每次 Range 都是独立请求，响应体读完即关）。
 func (h *httpRangeSource) Close() error { return nil }
@@ -83,8 +94,34 @@ func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int,
 	return written, nil
 }
 
-// readWindow 读取单个窗口（一次 Range 请求）。
+// readWindow 读取单个窗口（一次 Range 请求）；失败且可换链时**换新链接重试同一窗口**。
 func (h *httpRangeSource) readWindow(ctx context.Context, dst []byte, off int64) error {
+	err := h.readWindowOnce(ctx, dst, off)
+	if err == nil {
+		return nil
+	}
+	if h.refresh == nil || h.refreshes >= maxSourceRefreshes || !retryableSourceErr(err) {
+		return err
+	}
+	h.refreshes++
+	newURL, rerr := h.refresh(ctx)
+	if rerr != nil {
+		return fmt.Errorf("%w（换链失败: %v）", err, rerr)
+	}
+	slog.Info("secretdata: 远端源失效，换用新直链续读", "off", off, "refreshes", h.refreshes)
+	h.url = newURL
+	return h.readWindowOnce(ctx, dst, off)
+}
+
+// retryableSourceErr 判定「可换链重试」的错误：截断/提前 EOF/状态异常（链接级问题），
+// 而本地路径/参数错误不重试。
+func retryableSourceErr(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, ErrRemoteSourceUnusable)
+}
+
+// readWindowOnce 是一次 Range 请求的实际收发。
+func (h *httpRangeSource) readWindowOnce(ctx context.Context, dst []byte, off int64) error {
 	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, h.url, nil)
 	if rerr != nil {
 		return rerr
@@ -96,7 +133,8 @@ func (h *httpRangeSource) readWindow(ctx context.Context, dst []byte, off int64)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("secretdata: 远端源不支持区间读取（status=%d），拒绝整文件下载", resp.StatusCode)
+		// 非 206：可能是临时 403/过期 ⇒ 允许换链重试（仍是调用方需知的状态）。
+		return fmt.Errorf("%w: 状态 %d（拒绝整文件下载）", ErrRemoteSourceUnusable, resp.StatusCode)
 	}
 	if _, cerr := io.ReadFull(resp.Body, dst); cerr != nil {
 		return fmt.Errorf("secretdata: 远端源区间读取不完整（off=%d 要 %d）: %w", off, len(dst), cerr)
@@ -134,6 +172,9 @@ func probeRemoteSize(ctx context.Context, client httpDoer, rawURL string) (int64
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return n, nil
 }
+
+// ErrRemoteSourceUnusable 表示「远端源本次不可用」（链接被掐断/状态异常），**可换链重试**。
+var ErrRemoteSourceUnusable = errors.New("secretdata: 远端源本次不可用")
 
 // ErrRepairSourceInvalid 表示「远端源参数不可用」（URL 非法 / 非 https / 主机未在白名单）。
 //
@@ -173,6 +214,12 @@ func (s *SecretdataFS) RepairChunksFromURL(ctx context.Context, rel, rawURL stri
 // repairFromURLWithHosts 是 URL 修复的实现主体（`rep` 由调用方给定，便于标注来源）。
 func (s *SecretdataFS) repairFromURLWithHosts(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool, rep RepairReport) (RepairReport, error) {
+	return s.repairFromURLWithHostsRefresh(ctx, rel, rawURL, allowHosts, backupDir, dryRun, rep, nil)
+}
+
+// repairFromURLWithHostsRefresh 同 repairFromURLWithHosts，但支持**中途换链**（refresh 非 nil）。
+func (s *SecretdataFS) repairFromURLWithHostsRefresh(ctx context.Context, rel, rawURL string, allowHosts []string,
+	backupDir string, dryRun bool, rep RepairReport, refresh func(context.Context) (string, error)) (RepairReport, error) {
 	if verr := validateRemoteSource(rawURL, allowHosts); verr != nil {
 		return rep, verr
 	}
@@ -189,6 +236,6 @@ func (s *SecretdataFS) repairFromURLWithHosts(ctx context.Context, rel, rawURL s
 		if got != size {
 			return nil, fmt.Errorf("secretdata: 远端源长度与 meta 不一致（远端 %d，期望 %d）——拒绝用错源修复", got, size)
 		}
-		return &httpRangeSource{client: client, url: rawURL, size: size}, nil
+		return &httpRangeSource{client: client, url: rawURL, size: size, refresh: refresh}, nil
 	})
 }
