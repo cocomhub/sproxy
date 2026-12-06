@@ -446,6 +446,8 @@ type IssueItem struct {
 	Attempts    int    `json:"attempts"`
 	Retryable   bool   `json:"retryable"`
 	Occurrences int64  `json:"occurrences"`
+	// LastError 是最近一次自动处理失败/不适用的原因（`needs_human` 时最关键的可操作信息）。
+	LastError string `json:"last_error,omitempty"`
 }
 
 // IssueListResponse 是 `GET /api/issues` 的响应。
