@@ -24,7 +24,7 @@ import (
 func newIssuesAPIWithMany(t *testing.T, n int) *API {
 	t.Helper()
 	c := NewIssueCenter(t.TempDir() + "/issues.json")
-	for i := 0; i < n; i++ {
+	for i := range n {
 		c.ReportStorageIssue("demo", string(KindBlobChunkMissing),
 			"p/"+itoa3(i)+".bin", "缺失分块样例", false)
 	}

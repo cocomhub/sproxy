@@ -168,10 +168,7 @@ func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
 	offset, limit := parseOffsetLimit(q.Get("offset"), q.Get("limit"))
 	page := matched
 	if offset > 0 || limit > 0 {
-		start := offset
-		if start > len(matched) {
-			start = len(matched)
-		}
+		start := min(offset, len(matched))
 		end := len(matched)
 		if limit > 0 && start+limit < end {
 			end = start + limit
@@ -198,10 +195,7 @@ func parseOffsetLimit(rawOffset, rawLimit string) (offset, limit int) {
 		offset = v
 	}
 	if v, err := strconv.Atoi(strings.TrimSpace(rawLimit)); err == nil && v > 0 {
-		limit = v
-		if limit > maxLimit {
-			limit = maxLimit
-		}
+		limit = min(v, maxLimit)
 	}
 	return offset, limit
 }
