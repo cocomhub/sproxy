@@ -446,9 +446,7 @@ func TestCloudDownloadIntegrityBadge(t *testing.T) {
 	// 轮询断言完整性标记可见：注入项 completed 被折叠在分组 <details> 内，先展开分组
 	// （summary 文本出现在 InnerText、行文本不可读），再断言「完整性异常」。（同
 	// cloud_audit_e2e_test.go 的展开模式。）
-	if cerr := page.Locator("#transfer-body summary").First().Click(); cerr != nil {
-		t.Fatalf("展开已完成分组: %v", cerr)
-	}
+	expandCompletedGroup(t, page)
 	waitTextVisible(t, page, "#transfer-body", "完整性异常", 8000)
 }
 
@@ -496,9 +494,7 @@ func TestCloudDownloadUnverifiedBadge(t *testing.T) {
 	if _, err := page.Evaluate(script); err != nil {
 		t.Fatalf("注入 unverified 云任务失败: %v", err)
 	}
-	if cerr := page.Locator("#transfer-body summary").First().Click(); cerr != nil {
-		t.Fatalf("展开已完成分组: %v", cerr)
-	}
+	expandCompletedGroup(t, page)
 	waitTextVisible(t, page, "#transfer-body", "未校验", 8000)
 }
 

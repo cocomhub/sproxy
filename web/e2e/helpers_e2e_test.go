@@ -146,6 +146,34 @@ func testServerCfgWithHandlers(t *testing.T, mutate func(cfg *server.Config), op
 // waitLoc 用 locator-based 等待替代已废弃的 Page.WaitForSelector（strict=false：
 // First() 取首个，等价旧 Page.WaitForSelector 的多匹配语义）。state 传 nil 表示
 // Playwright 默认（visible）。
+// expandCompletedGroup 展开「已完成」分组（`#transfer-body summary`）并等待它出现。
+//
+// 为什么要这个 helper（2026-12-04 修 flake）：调用点此前是
+//
+//	page.Evaluate(`_cloudTasks.push(...); switchTransferChannel('cloud_tasks')`)
+//	page.Locator("#transfer-body summary").First().Click()
+//
+// —— 注入后立刻点。若此刻**还有在途的 refreshCloudTasks** 把 `_cloudTasks` 覆盖回服务端
+// 空列表，或渲染尚未落到 DOM，`summary` 就永远不出现，Click 以 30s 超时失败
+// （CI 实测：TestCloudDownloadUnverifiedBadge 偶发 30s timeout，重跑即过）。
+//
+// 先**同步**调用 `renderTransferChannel()`（按当前内存数组重建 DOM，无网络），再等元素出现，
+// 把「注入 → 渲染 → 点击」三步的顺序固定下来。
+func expandCompletedGroup(t *testing.T, page playwright.Page) {
+	t.Helper()
+	if _, err := page.Evaluate(`(() => { if (typeof renderTransferChannel === 'function') { renderTransferChannel(); } return true; })()`); err != nil {
+		t.Fatalf("重渲染传输频道: %v", err)
+	}
+	const summarySel = "#transfer-body summary"
+	if err := waitLoc(page, summarySel, playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		body, _ := page.Locator("#transfer-body").TextContent()
+		t.Fatalf("等待已完成分组 summary: %v (transfer-body=%q)", err, body)
+	}
+	if err := page.Locator(summarySel).First().Click(); err != nil {
+		t.Fatalf("展开已完成分组: %v", err)
+	}
+}
+
 func waitLoc(page playwright.Page, selector string, state *playwright.WaitForSelectorState, timeoutMs float64) error {
 	return page.Locator(selector).First().WaitFor(playwright.LocatorWaitForOptions{
 		State:   state,
