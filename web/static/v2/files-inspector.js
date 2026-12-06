@@ -203,6 +203,12 @@
       });
   }
 
+  // versionsNotice 是纯函数：服务端标注 truncated 时给出提示（否则空串）。
+  // 文案不带数字（v2 i18n 整串查表；具体条数由列表本身呈现）。
+  function versionsNotice(body) {
+    return body && body.truncated === true ? '仅显示最近一批历史版本（更早的未列出）' : '';
+  }
+
   function loadVersions() {
     state.loaded.ver = true;
     var tok = latestToken('ver');
@@ -215,6 +221,16 @@
         box.textContent = '';
         if (!list.length) { box.textContent = '暂无历史版本（需服务端开启 versioning）。'; box.className = 'muted'; return; }
         box.className = '';
+        // **结果是否完整**（读面契约）：列表被 `limit` 截断时明确提示还有更早的版本，
+        // 否则用户会以为「历史只有这些」，从而不敢删旧版本 / 找不到要回滚的那一版。
+        var notice = versionsNotice(body);
+        if (notice) {
+          var tip = document.createElement('div');
+          tip.className = 'muted';
+          tip.setAttribute('data-v2', 'ver-truncated');
+          tip.textContent = notice;
+          box.appendChild(tip);
+        }
         list.forEach(function (v) {
           var id = v.version_id || v.id || v.version;
           var row = document.createElement('div');
