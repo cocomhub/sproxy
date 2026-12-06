@@ -1582,7 +1582,10 @@ sproxy_hub_node_rtt_ms{node="node-a"} 12
 
 - `sproxy_hub_node_rtt_ms` 由 mux 心跳 Ping/Pong 采样（`mux.Metrics.LastRTTNanos`，**无在途 ping 跳过**
   不冒充）；**`-1` 显式标记无样本**（禁静默当 0 造成假健康）；
-- 节点质量分档（healthy/degraded/stale）与 `/api/hub/nodes` 的 `quality` 字段同源。
+- 节点质量分档与 `/api/hub/nodes` 的 `quality` 字段同源：`healthy`/`degraded`/`stale`/**`unknown`**。
+  `unknown` = 节点没有 mux（无观测面）：判据（重传/错误计数）完全缺席时不报 `healthy`
+  （同一视图的 `rtt_ms = -1` 表达「未采样」，两者口径一致）。v2 界面把四档渲染为
+  健康 / 降级 / 陈旧 / 未知。
 
 ### 卷健康指标（`GET /metrics`，roadmap §3 P1）
 

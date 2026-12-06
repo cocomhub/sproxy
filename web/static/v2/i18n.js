@@ -738,6 +738,8 @@
     "业务": "Business",
     "存储": "Storage",
     "健康": "Health",
+    "降级": "Degraded",
+    "陈旧": "Stale",
     "网络": "Network",
     "分享链接": "Shared links",
     "目标路径已存在": "Target path already exists",

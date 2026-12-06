@@ -79,7 +79,21 @@
       .catch(function (e) { banner('v2-mesh-state', errText(e, 'Mesh 状态读取'), 'warn', errTech(e)); });
   }
 
+  // T 走 i18n 词典（无 v2i18n 时原样返回中文，便于 node 单测）。
+  function T(k) { return (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(k) : k; }
+
   var hubAdmin = false;
+
+  // qualityLabel 把服务端质量分档翻成**中文状态词**（v2 界面不展示英文机器值）。
+  // healthy/degraded/stale/unknown 四个取值见 pkg/server/hubview 的 QualityFor；
+  // 未知取值原样返回（不猜、不吞）。
+  var QUALITY_LABELS = { healthy: '健康', degraded: '降级', stale: '陈旧', unknown: '未知' };
+  function qualityLabel(q) {
+    if (!q) { return '—'; }
+    var zh = QUALITY_LABELS[q];
+    if (!zh) { return String(q); }
+    return T(zh);
+  }
 
   function renderHub(nodes, stats) {
     var tbody = el('v2-hub-body');
@@ -88,7 +102,7 @@
     nodes.forEach(function (n) {
       var tr = row([
         n.id || n.node_id || '', (n.services || []).join(', ') || '—',
-        (n.quality || '—'), n.rtt_ms == null ? '—' : (n.rtt_ms < 0 ? '未采样' : n.rtt_ms + ' ms'),
+        qualityLabel(n.quality), n.rtt_ms == null ? '—' : (n.rtt_ms < 0 ? '未采样' : n.rtt_ms + ' ms'),
         (n.virtual_ip || '—')
       ]);
       if (hubAdmin) {
@@ -194,4 +208,8 @@
   }
 
   if (typeof window !== 'undefined') { window.v2mesh = { initMesh: initMesh, initHub: initHub }; }
+  // node --test 导出（纯函数判据；浏览器侧不参与）。
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { qualityLabel: qualityLabel };
+  }
 })();
