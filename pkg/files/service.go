@@ -674,6 +674,10 @@ type Service struct {
 	// checksumRebuild 记录「已尝试过从 meta 重建台账」的 owner（每 owner 仅一次，防列表路径
 	// 反复全量遍历）。值为 struct{}。
 	checksumRebuild sync.Map
+	// metaInfoMu / metaInfoCache 是外部卷 meta 读取的 5s 报告缓存（惰性初始化；
+	// 写入成功即失效，见 meta_info_cache.go）。
+	metaInfoMu    sync.Mutex
+	metaInfoCache map[string]metaInfoCacheEntry
 }
 
 // SetVectorTopKDefault 注入语义搜索的默认返回条数（配置 `notify.ai_search.topk`）。
