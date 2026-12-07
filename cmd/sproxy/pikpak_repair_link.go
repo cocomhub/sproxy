@@ -45,6 +45,7 @@ type pikpakRepairAPI interface { // NOSONAR: S8196 — 能力接口（非 -er �
 	ListRecursive(ctx context.Context, parentID string) ([]pikpak.FileMeta, error)
 	DownloadLink(ctx context.Context, fileID string) (string, error)
 	Delete(ctx context.Context, fileIDs []string) error
+	DeletePermanent(ctx context.Context, fileIDs []string) error
 }
 
 // pikpakAccountLinker 把「分享地址 + 文件名/大小」转成账号区直链，并返回清理函数。
@@ -78,6 +79,7 @@ func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, n
 	if rerr != nil {
 		return secretdata.AccountLink{}, fmt.Errorf("转存分享文件失败: %w", rerr)
 	}
+	_ = owned
 	// RestoreShare 对单文件可能返回**文件夹**（`Pack From Shared`）⇒ 必须定位到真实文件
 	// （复用 hybrid 的同一实现，避免第二份挑选逻辑）。
 	file, ferr := pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
@@ -86,6 +88,23 @@ func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, n
 	}
 	ownID = file.ID
 	link, lerr := api.DownloadLink(ctx, ownID)
+	if lerr != nil && errors.Is(lerr, pikpak.ErrFileInRecycleBin) {
+		// 转存幂等命中**已在回收站**的旧副本（此前修复的清理把它移入回收站）⇒ 永久删除后重转一次。
+		if perr := api.DeletePermanent(ctx, []string{ownID}); perr != nil {
+			return secretdata.AccountLink{}, fmt.Errorf("清理回收站副本失败: %w", perr)
+		}
+		ownID, owned, rerr = api.RestoreShare(ctx, shareID, []string{fileID}, "")
+		if rerr != nil {
+			return secretdata.AccountLink{}, fmt.Errorf("重新转存失败: %w", rerr)
+		}
+		_ = owned
+		file, ferr = pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
+		if ferr != nil {
+			return secretdata.AccountLink{}, fmt.Errorf("定位转存文件失败（重试）: %w", ferr)
+		}
+		ownID = file.ID
+		link, lerr = api.DownloadLink(ctx, ownID)
+	}
 	if lerr != nil {
 		return secretdata.AccountLink{}, fmt.Errorf("取账号区直链失败: %w", lerr)
 	}

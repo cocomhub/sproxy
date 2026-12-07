@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
@@ -16,6 +17,8 @@ import (
 type fakeRepairAPI struct {
 	restored   []string
 	deleted    []string
+	purged     []string
+	recycled   bool
 	ownedRet   bool
 	linkRet    string
 	restoreErr error
@@ -45,10 +48,21 @@ func (f *fakeRepairAPI) FindByID(_ context.Context, id string) (*pikpak.FileMeta
 	return &pikpak.FileMeta{ID: id, Name: "nhdtb-035.avi", Kind: "drive#file", Size: 1695755534}, nil
 }
 
-func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) { return f.linkRet, nil }
+func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) {
+	if f.recycled {
+		return "", fmt.Errorf("%w: file_in_recycle_bin", pikpak.ErrFileInRecycleBin)
+	}
+	return f.linkRet, nil
+}
 
 func (f *fakeRepairAPI) Delete(_ context.Context, ids []string) error {
 	f.deleted = append(f.deleted, ids...)
+	return nil
+}
+
+func (f *fakeRepairAPI) DeletePermanent(_ context.Context, ids []string) error {
+	f.purged = append(f.purged, ids...)
+	f.recycled = false
 	return nil
 }
 
@@ -116,5 +130,27 @@ func TestPikpakAccountLinker_AmbiguousFails(t *testing.T) {
 	}
 	if len(api.restored) != 0 {
 		t.Fatal("候选不唯一时不得转存")
+	}
+}
+
+// TestPikpakAccountLinker_PurgesRecycledCopyIdempotent 转存幂等命中**回收站副本** ⇒
+// 永久删除后重转一次（真机 2026-12-07：此前修复的清理把副本移入回收站，再转存即命中它）。
+func TestPikpakAccountLinker_PurgesRecycledCopyIdempotent(t *testing.T) {
+	t.Parallel()
+	api := &fakeRepairAPI{linkRet: "https://dl.example/own", recycled: true}
+	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10}), nil
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
+	if err != nil {
+		t.Fatalf("应自动清理回收站副本并重转成功：%v", err)
+	}
+	if len(api.purged) != 1 {
+		t.Fatalf("应永久删除回收站副本一次，实际 %v", api.purged)
+	}
+	if len(api.restored) != 2 {
+		t.Fatalf("应转存两次（首次 + 清理后重转），实际 %v", api.restored)
+	}
+	if link.URL != "https://dl.example/own" {
+		t.Fatalf("直链错误：%q", link.URL)
 	}
 }
