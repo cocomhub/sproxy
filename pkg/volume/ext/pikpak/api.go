@@ -6,6 +6,7 @@ package pikpak
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -613,6 +614,11 @@ func (a *API) DeletePermanent(ctx context.Context, fileIDs []string) error {
 	return nil
 }
 
+// ErrFileInRecycleBin 表示目标文件已在回收站（转存幂等命中已被删除的副本时会出现）。
+//
+// 处置：**永久删除该回收站条目后重新转存**（否则 DownloadLink 恒 400）。
+var ErrFileInRecycleBin = errors.New("pikpak: 文件在回收站")
+
 // DownloadLink 是个人网盘文件的官方下载链（经 /drive/v1/files/{id}?usage=FETCH）。
 func (a *API) DownloadLink(ctx context.Context, fileID string) (string, error) {
 	var resp struct {
@@ -621,6 +627,10 @@ func (a *API) DownloadLink(ctx context.Context, fileID string) (string, error) {
 	q := url.Values{}
 	q.Set("usage", "FETCH")
 	if err := a.doJSON(ctx, http.MethodGet, "/drive/v1/files/"+fileID, q, nil, &resp); err != nil {
+		// sproxy:errtext-ok — `file_in_recycle_bin` 是**上游 API 的错误码**（协议字段），不是自由文案。
+		if strings.Contains(err.Error(), "file_in_recycle_bin") {
+			return "", fmt.Errorf("%w: %v", ErrFileInRecycleBin, err)
+		}
 		return "", err
 	}
 	if resp.WebContentLink == "" {
