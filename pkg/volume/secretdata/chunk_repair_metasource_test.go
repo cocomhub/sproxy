@@ -243,25 +243,25 @@ func TestRepairChunksFromMetaSourceWith_UsesAccountArea(t *testing.T) {
 
 var errNotUsedAnon = errors.New("匿名直链不应被使用")
 
-// TestRepairChunksFromMetaSource_V1RejectedBeforeReading v1 随机档 ⇒ **不读源**就拒绝
-// （真机 2026-12-07：1.7 GB 文件每次 tick 白读 151 MB 到重算步才失败）。
-func TestRepairChunksFromMetaSource_V1RejectedBeforeReading(t *testing.T) {
+// TestRepairChunksFromMetaSource_UnknownAlgoRejectedBeforeReading 未知算法版本 ⇒ **读源前**拒绝
+// （无法判定能否重算，绝不白读整块；v1 已支持，见 TestRepairChunks_V1RandomFormat）。
+func TestRepairChunksFromMetaSource_UnknownAlgoRejectedBeforeReading(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fs := newErasureTestFS(t)
-	want := bytes.Repeat([]byte("v1-reject-"), 5000)
-	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "b/x.bin", bytes.NewReader(want), int64(len(want)), time.Now().UnixNano()); err != nil {
+	want := bytes.Repeat([]byte("unknown-algo-"), 5000)
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "c/x.bin", bytes.NewReader(want), int64(len(want)), time.Now().UnixNano()); err != nil {
 		t.Fatalf("写入: %v", err)
 	}
 	fs.mu.RLock()
-	e := fs.index["b/x.bin"]
+	e := fs.index["c/x.bin"]
 	fs.mu.RUnlock()
 	if e == nil || e.meta == nil || len(e.meta.Chunks) < 2 {
 		t.Fatalf("夹具应多分块")
 	}
 	fs.mu.Lock()
 	e.meta.SourceURL = "https://share.example/p/REALSHAREID001"
-	e.meta.AlgoVersion = shardseal.AlgoV1GCM // 伪造 v1 档
+	e.meta.AlgoVersion = shardseal.AlgoVersion(99) // 未注册
 	victim := e.meta.Chunks[1]
 	fs.mu.Unlock()
 	if err := fs.inner.Delete(ctx, path.Join(fs.dataSeg(e), victim.FileName)); err != nil {
@@ -272,17 +272,14 @@ func TestRepairChunksFromMetaSource_V1RejectedBeforeReading(t *testing.T) {
 		readCalled = true
 		return "https://127.0.0.1:1/unused", nil
 	}
-	_, err := fs.RepairChunksFromMetaSource(ctx, "b/x.bin", t.TempDir(), false, resolve)
+	_, err := fs.RepairChunksFromMetaSource(ctx, "c/x.bin", t.TempDir(), false, resolve)
 	if err == nil {
-		t.Fatal("v1 档必须拒绝修复")
+		t.Fatal("未知算法必须拒绝修复")
 	}
 	if !errors.Is(err, shardseal.ErrReencryptUnsupported) {
 		t.Fatalf("应返回 ErrReencryptUnsupported（可判不适用），实际 %v", err)
 	}
 	if readCalled {
-		t.Fatal("v1 档必须在**读源之前**拒绝（不得白读整个分块）")
-	}
-	if !strings.Contains(err.Error(), "整文件重写") {
-		t.Fatalf("错误须给出收尾路径：%v", err)
+		t.Fatal("未知算法必须在**读源之前**拒绝（不得白读整个分块）")
 	}
 }

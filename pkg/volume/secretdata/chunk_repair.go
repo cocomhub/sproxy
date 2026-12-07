@@ -69,7 +69,9 @@ func (s *SecretdataFS) RepairMissingChunks(ctx context.Context, rel string,
 		repaired = append(repaired, ci.Index)
 	}
 	// 复核：再列一次容器，返回仍缺失（上传静默失败/远端可见性异常都可见）。
-	remaining, rerr := s.missingChunkIdx(ctx, container, m)
+	// 复核必须用**最新 meta**：v1 修复会换掉分块名（回写 meta）⇒ 用旧 meta 会把刚修好的块
+	// 仍判成缺失（真机/单测都踩到）。
+	remaining, rerr := s.missingChunkIdx(ctx, container, s.metaForRecheck(rel, m))
 	if rerr != nil {
 		return repaired, nil, rerr
 	}
@@ -98,9 +100,6 @@ func (s *SecretdataFS) repairContext(ctx context.Context, rel string) (*shardsea
 	s.mu.RUnlock()
 	if m == nil || len(m.Chunks) == 0 {
 		return nil, "", 0, nil, nil, fmt.Errorf("secretdata: 修复分块失败（meta 无分块信息）: %s", rel)
-	}
-	if !s.convergent {
-		return nil, "", 0, nil, nil, fmt.Errorf("secretdata: 修复分块失败（%s）: %w", rel, shardseal.ErrReencryptUnsupported)
 	}
 	cid, derr := hex.DecodeString(m.Original.SHA256)
 	if derr != nil || len(cid) != 32 {
@@ -159,6 +158,10 @@ func (s *SecretdataFS) repairOneChunk(ctx context.Context, rel, container string
 	blocklets := make([]shardseal.Blocklet, 0, len(ci.Blocklets))
 	for _, b := range ci.Blocklets {
 		blocklets = append(blocklets, shardseal.Blocklet{Offset: b.Offset, Size: b.Size})
+	}
+	if v != shardseal.AlgoV2GCM {
+		// v1 随机档：nonce/gap 随机 ⇒ 密文无法复现；重新加密 + 回写 meta 的定位与摘要。
+		return s.repairOneChunkFresh(ctx, rel, container, mtime, v, cid, salt, ci, plain, blocklets)
 	}
 	name, blob, nerr := shardseal.ReencryptBlock(s.mustSecret(), v, cid, salt, int64(ci.Index), plain, blocklets)
 	if nerr != nil {
@@ -260,12 +263,12 @@ func (l localRepairSource) Close() error { return l.f.Close() }
 // 同一密文。必须在**读源之前**判掉：真机 2026-12-07 的 1.7 GB 文件每个 tick 都会白读
 // 151 MB 才在重算步失败。
 func assertRepairAlgoSupported(m *shardseal.Meta) error {
-	if m.AlgoVersion == shardseal.AlgoV2GCM {
+	switch m.AlgoVersion {
+	case shardseal.AlgoV2GCM, shardseal.AlgoV1GCM, shardseal.AlgoV1GCMHigh, shardseal.AlgoV1GCMLow:
+		// v2：逐字节复现 ⇒ meta 不变；v1：重新加密 + 回写 meta（见 repairOneChunkFresh）。
 		return nil
 	}
-	return fmt.Errorf("%w: secretdata: 该文件为 v1 随机档（AlgoVersion=%d），"+
-		"单块重加密仅支持收敛档（AlgoV2GCM）；收尾路径是**整文件重写**"+
-		"（sclient download 校验 → 重新 upload）",
+	return fmt.Errorf("%w: secretdata: 未知的算法版本 %d（无法确定能否重算分块）",
 		shardseal.ErrReencryptUnsupported, m.AlgoVersion)
 }
 
@@ -317,7 +320,9 @@ func (s *SecretdataFS) repairFromSource(ctx context.Context, rep RepairReport, r
 	if merr != nil {
 		return rep, merr
 	}
-	remaining, rerr := s.missingChunkIdx(ctx, container, m)
+	// 复核必须用**最新 meta**：v1 修复会换掉分块名（回写 meta）⇒ 用旧 meta 会把刚修好的块
+	// 仍判成缺失（真机/单测都踩到）。
+	remaining, rerr := s.missingChunkIdx(ctx, container, s.metaForRecheck(rel, m))
 	if rerr != nil {
 		return rep, rerr
 	}
@@ -325,6 +330,17 @@ func (s *SecretdataFS) repairFromSource(ctx context.Context, rep RepairReport, r
 		rep.StillMissing = append(rep.StillMissing, m.Chunks[i].Index)
 	}
 	return rep, nil
+}
+
+// metaForRecheck 取复核用的 meta：优先索引里的**最新**指针（并发被替换时回落到传入的 m）。
+func (s *SecretdataFS) metaForRecheck(rel string, m *shardseal.Meta) *shardseal.Meta {
+	s.mu.RLock()
+	e, ok := s.index[rel]
+	s.mu.RUnlock()
+	if ok && e != nil && e.meta != nil {
+		return e.meta
+	}
+	return m
 }
 
 // repairManifest 是备份清单（**只含事实与摘要**，绝不含明文）。
