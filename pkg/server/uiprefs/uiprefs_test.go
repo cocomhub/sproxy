@@ -69,17 +69,16 @@ func TestService_NilSafe(t *testing.T) {
 // newStoreFixture 构造带真实租户根的 store（storage.OpenRoot ⇒ 与生产同源）。
 func newStoreFixture(t *testing.T, owner string) (*uiPrefsStore, *storage.Tenant) {
 	t.Helper()
-	// Windows 下 t.TempDir 的 RemoveAll 会对仍被 storage 持有的目录句柄报错 ⇒
-	// 用 MkdirTemp + 忽略错误的清理，避免「测试逻辑正确但 cleanup 失败」。
-	dir, err := os.MkdirTemp("", "uiprefs")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// 用 t.TempDir（临时目录规范）：清理失败的唯一原因曾是对 root 漏关目录句柄，
+	// 已由下方的 t.Cleanup(Close) 解决。
+	dir := t.TempDir()
 	root, err := storage.OpenRoot(dir)
 	if err != nil {
 		t.Fatalf("storage.OpenRoot: %v", err)
 	}
+	// os.Root 持目录句柄且无 finalizer ⇒ 必须显式关闭（R60；漏关会让 Windows
+	// 上的目录清理失败，这正是本测试早先 cleanup 报错的根因）。
+	t.Cleanup(func() { _ = root.Close() })
 	tnt, err := storage.NewTenant(owner, root)
 	if err != nil {
 		t.Fatalf("storage.NewTenant: %v", err)
