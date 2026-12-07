@@ -511,17 +511,64 @@
     if (next) { next.disabled = tasks.page >= pages; }
   }
 
-  /** selectedTaskList 当前页里被选中的任务（选择是按页的：跨页勾选会让人以为"选了全部"）。 */
-  function selectedTaskList() {
-    return tasks.items.filter(function (t) { return tasks.selected[t.id]; });
+  /**
+   * selectedTaskList 用**选中 id → 状态**映射判断（不再局限当前页）。
+   *
+   * 2026-12-06（人工使用体验）：分页上移到服务端后，此前每次 `loadTasks()` 都会把选择清空 ——
+   * 用户勾了几项、翻页看其余任务，选择就**静默消失**，批量操作会少作用于几条（很危险）。
+   * 现在选择跨页保留，并在工具条显示「已选 N 项 · 清空选择」。
+   */
+  function selectedIds() { return Object.keys(tasks.selected || {}); }
+
+  /** selectedStatusList 返回 [{id, status}]（状态用于按钮可用性与批量动作的资格判定）。 */
+  function selectedStatusList() {
+    var out = [];
+    var sel = tasks.selected || {};
+    Object.keys(sel).forEach(function (id) { out.push({ id: id, status: sel[id] }); });
+    return out;
+  }
+
+  /**
+   * resolveSelectedTasks 取回被选中任务的**完整对象**（用于批量动作）。
+   *
+   * 当前页已有的直接用；跨页选中的再拉一次全量（`limit=0`）按 id 取 —— 只有点批量动作时才会发生，
+   * 且能拿到 `actions` plan（`pickRetryAction` 依赖它选对动作，不能拿半截对象去猜）。
+   */
+  function resolveSelectedTasks() {
+    var ids = selectedIds();
+    if (!ids.length) { return Promise.resolve([]); }
+    var have = Object.create(null);
+    tasks.items.forEach(function (t) { have[t.id] = t; });
+    var missing = ids.filter(function (id) { return !have[id]; });
+    var pick = function (map) {
+      return ids.map(function (id) { return map[id]; }).filter(Boolean);
+    };
+    if (!missing.length) { return Promise.resolve(pick(have)); }
+    return api.json('GET', '/api/cloud/tasks?limit=0').then(function (body) {
+      var map = Object.create(null);
+      ((body && (body.tasks || body.items)) || []).forEach(function (t) { map[t.id] = t; });
+      return pick(map);
+    });
   }
 
   function syncTaskActions() {
-    var sel = selectedTaskList();
+    var sel = selectedStatusList();
     var canRetry = sel.some(function (t) { return t.status === 'failed' || t.status === 'cancelled'; });
     var canCancel = sel.some(function (t) { return t.status === 'pending' || t.status === 'downloading'; });
     var r = el('v2-cs-tasks-retry'); if (r) { r.disabled = !canRetry; }
     var c = el('v2-cs-tasks-cancel'); if (c) { c.disabled = !canCancel; }
+    // 选择条：跨页选择必须可见（否则用户不知道"已选 3 项"里有两项在别的页）。
+    var label = el('v2-cs-tasks-sel');
+    var clear = el('v2-cs-tasks-sel-clear');
+    var n = sel.length;
+    if (label) {
+      label.hidden = n === 0;
+      // 用 i18n 的数字模板（`已选 # 项`）：英文模式下显示「3 selected」，
+      // 而不是把中文拼进页面（运行期 e2e `TestV2I18n_*` 会抓）。
+      var selTxt = n > 0 ? ('已选 ' + n + ' 项') : '';
+      label.textContent = (selTxt && window.v2i18n && window.v2i18n.tp) ? window.v2i18n.tp(selTxt) : selTxt;
+    }
+    if (clear) { clear.hidden = n === 0; }
   }
 
   function renderTaskRows() {
@@ -534,7 +581,10 @@
     window.v2cloudTable.render(tbody, list, {
       selectable: true,
       isSelected: function (t) { return !!tasks.selected[t.id]; },
-      onToggle: function (t, on) { if (on) { tasks.selected[t.id] = true; } else { delete tasks.selected[t.id]; } syncTaskActions(); },
+      onToggle: function (t, on) {
+        if (on) { tasks.selected[t.id] = t.status; } else { delete tasks.selected[t.id]; }
+        syncTaskActions();
+      },
       onDetail: showTaskDetail,
       onPreview: function (t) {
         if (window.v2preview && window.v2preview.openCloudTask) {
@@ -586,7 +636,7 @@
           tasks.page = Math.max(1, Math.ceil(tasks.total / tasks.pageSize));
           return loadTasks();
         }
-        tasks.selected = Object.create(null);
+        // **不清空选择**（跨页保留）：清空会让人在翻页后以为勾选还在、实际批量动作少作用于几条。
         renderTaskRows();
       })
       .catch(function (e) {
@@ -671,7 +721,14 @@
    * @returns {Promise<number>} 成功条数
    */
   function batchTasks(kind) {
-    var target = selectedTaskList().filter(function (t) {
+    // 先取回被选中任务的**完整对象**（可能跨页 ⇒ 需要时补一次全量请求），再按资格过滤。
+    return resolveSelectedTasks().then(function (all) {
+      return runBatchTasks(kind, all);
+    });
+  }
+
+  function runBatchTasks(kind, all) {
+    var target = (all || []).filter(function (t) {
       return kind === 'retry' ? (t.status === 'failed' || t.status === 'cancelled') : (t.status === 'pending' || t.status === 'downloading');
     });
     if (!target.length) { return Promise.resolve(0); }
@@ -1298,7 +1355,14 @@
       });
     }
     // 过滤/排序变更 ⇒ **回到第一页并重新向服务端取数**（服务端过滤+分页后，纯重渲染没有意义）。
-    var reload = function () { renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll(); };
+    // 同时**显式清空选择**：筛选变了还留着看不见的勾选，用户会以为批量动作只作用于眼前几条。
+    var reload = function () {
+      if (selectedIds().length && window.v2toast) {
+        window.v2toast('warn', '筛选已变更，已清空所选');
+      }
+      tasks.selected = Object.create(null);
+      renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
+    };
     var ts = el('v2-cs-tasks-status');
     if (ts) { ts.addEventListener('change', function () { tasks.status = ts.value; tasks.page = 1; reload(); }); }
     var szSel = el('v2-cs-tasks-size');
@@ -1307,10 +1371,22 @@
     if (so) { so.addEventListener('change', function () { tasks.sort = so.value; tasks.page = 1; reload(); }); }
     var od = el('v2-cs-tasks-order');
     if (od) { od.addEventListener('change', function () { tasks.order = od.value; tasks.page = 1; reload(); }); }
+    // 翻页**不清空选择**（跨页保留是明确的产品语义）：只换页 + 重新取数。
+    var goPage = function (p) {
+      tasks.page = Math.max(1, p);
+      renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
+    };
     var prev = el('v2-cs-tasks-prev');
-    if (prev) { prev.addEventListener('click', function () { tasks.page = Math.max(1, tasks.page - 1); reload(); }); }
+    if (prev) { prev.addEventListener('click', function () { goPage(tasks.page - 1); }); }
     var next = el('v2-cs-tasks-next');
-    if (next) { next.addEventListener('click', function () { tasks.page += 1; reload(); }); }
+    if (next) { next.addEventListener('click', function () { goPage(tasks.page + 1); }); }
+    var bSelClear = el('v2-cs-tasks-sel-clear');
+    if (bSelClear) {
+      bSelClear.addEventListener('click', function () {
+        tasks.selected = Object.create(null);
+        renderTaskRows();
+      });
+    }
     var bRetry = el('v2-cs-tasks-retry'); if (bRetry) { bRetry.addEventListener('click', function () { batchTasks('retry'); }); }
     var bCancel = el('v2-cs-tasks-cancel'); if (bCancel) { bCancel.addEventListener('click', function () { batchTasks('cancel'); }); }
     var bExport = el('v2-cs-tasks-export'); if (bExport) { bExport.addEventListener('click', exportTasks); }

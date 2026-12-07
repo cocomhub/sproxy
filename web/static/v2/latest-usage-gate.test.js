@@ -45,6 +45,7 @@ const ALLOW = {
   'transfer.js|chainRun': '轮询单组状态的内部读（结果直接喂给本轮编排）',
   'files-view.js|pollRefresh': '异步刷新状态的轮询（串行自驱动，结果只用于决定何时 load；load 自身有守卫）',
   'console.js|exportIssues': '导出是一次性动作（不渲染列表，结果直接写文件；没有可被覆盖的视图状态）',
+  'console.js|resolveSelectedTasks': '一次性动作（取回被选中任务对象供批量操作），不渲染列表 ⇒ 无过期覆盖问题',
   'upload-chunked.js|uploadChunked': '上传会话状态查询（单会话内串行）',
   'volume-drawer.js|openDetail': '按卷名打开抽屉（一次一个卷）',
   'files-view.js|loadVolumes': '卷下拉选项（初始化一次）',
