@@ -285,7 +285,7 @@ payload 合并进**池化缓冲**，一次 `WriteFull`（syscall 数减半；tra
 - **跨 hub 联邦（多跳链式中继）：** 本 hub 路由表未命中目标节点时，把 relay 拨号请求
   转发到「上报该节点的联邦对端 hub」，实现 `A→hub1→hub2→B` 链式中继（见
   `pkg/server/federation/forward.go`；HTTP 装配面与故障转移在
-  `pkg/server/relay_stream.go`）。
+  `pkg/server/relaystream/handler.go`）。
 
 **叶子并发流上限：** `relay.Serve` 同时处理的中继流默认上限 **256**
 （`ServeOptions.MaxConcurrentStreams` 可覆写）；达上限暂停 `Accept`（mux acceptCh
@@ -438,7 +438,7 @@ sproxy 文件服务采用**租户自包含存储布局**（`pkg/storage` 布局 
   判定单一入口（逐段 `ValidSegmentName`，拒绝 `.__` 前缀、Windows 保留设备名等）。
 - **配额**：`pkg/quota` Pool/Scope/Reservation；写路径 TryReserve→Commit，覆盖 Adjust，
   删除 ReleaseUsage；周期扫描 `reconcileQuotaScopes` 校准 Scope 到磁盘实际（重启不回溯）。
-- **历史路径**：`ValidateFilePath`（`pkg/server/validate.go`）保留做基础清洗，指向
+- **历史路径**：`ValidateFilePath`（`pkg/pathguard/validate.go`）保留做基础清洗，指向
   `pkg/storage.NormalizeRemote`；租户映射与段名校验以 `pkg/storage` 为准。
 
 ### 多卷布局（可选）
@@ -1273,7 +1273,7 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 **S13：归档打包助手（`pkg/server/archive`）**
 
 - 迁入：`AddFileToTar`（递归打包、符号链接拒绝、Lstat↔open TOCTOU 交叉验证）、`DefaultMaxArchiveSize`。
-- **删除 `pkg/server/user_visible_io.go`**：它只是 `pkg/rootfs` 的 6 个纯委托（收敛原则 #11 禁止薄封装），
+- **已删除**（历史记录，非现存文件 `server/user_visible_io.go`）：它只是 `pkg/rootfs` 的 6 个纯委托（收敛原则 #11 禁止薄封装），
   39 处调用点直接改为 `rootfs.*`。
 
 **S14：跨 hub 中继转发（`pkg/server/federation`）**
@@ -1436,6 +1436,76 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 3. 装配根通过构造参数注入依赖，**不**让切片反向 import `pkg/server`；
 4. 搬移对应测试；跨域测试改为经 `Register`/构造入口做黑盒；
 5. 更新按路径扫描的门禁清单（R38 路由文件、R25/R26 白名单、R43 目录等）。
+
+### 实施判据（实测沉淀，写完代码前先查）
+
+> 来源：2026-12 装配根瘦身 + 覆盖率补洼 + 逻辑收敛的实测事故。每一条都对应一次
+> 真实的回归/缺陷，不是风格建议。
+
+#### A. 搬域 / 拆包
+
+1. **可拆性看 `h.xxx` 引用数 ≤8**（不是 deps 分组数 —— 有用例只 2 组却 16 字段）。
+2. **必须同时 grep 三类**：`h.` 引用 · **包内自由函数/类型** · **接收者类型混用**
+   （零 `h` 引用 ≠ 零外部符号）。
+3. **同文件混用两种接收者 ⇒ 先按接收者拆文件再搬**。
+4. **>2,000 行且 API 层依赖其内部 ⇒ 先做「公开 API 表面」收敛 PR，再整包搬**。
+5. **同包内源码与测试不可分割**（Go `package` 决定搬走源码 ⇒ 同包测试立即失效）。
+6. **纯拆文件会触发按文件数的棘轮** ⇒ 棘轮无法区分「新增逻辑」与「拆分文件」时不做纯拆。
+7. **搬域后必须补「本包语义」单测**（根包测试通过 ≠ 新包有覆盖）：
+   下放后新包覆盖率常掉到 10~40%，而根包红灯掩盖了它。
+8. **搬 API 层若牵出的是「另一个域的核心类型」⇒ 停手，先下放那个域**。
+9. **搬迁后必须按「测试函数名」与 master 逐一 diff**（只看文件 rename 成功会丢测试：
+   实测一次丢了 20 个用例）。
+
+#### B. nil 安全（三层，缺一即 panic）
+
+10. **「nil 安全」必须覆盖两层 —— 接收者本身 与 Deps 字段**。
+    `if s.d.X == nil` 挡不住 `s == nil`（实测 meshview 三个访问器全踩）。
+11. **闭包里调 `X.Load()` / 调用 Deps 函数字段时，必须在闭包内判 nil** ——
+    外层守卫挡不住闭包被别处调用的路径（实测 `chunkrepair.buildDeps` 的 Cfg 闭包）。
+12. **`Deps` 用函数类型时，未注入 = 字段本身为 nil ⇒ 直调即 panic**；
+    一律经 nil 安全访问器（`hubview` / `meshview` / `externalsource` 均踩过）。
+
+#### C. 装配与接线
+
+13. **新增 `Handlers` 域服务字段必须在字面量里初始化**（R80 门禁）——
+    nil 传给路由适配器 ⇒ panic ⇒ 500，而**包内单测抓不到**（测试直接 `&Service{}`）。
+14. **`Set*` 注入生效必须做行为面验证**：注入后触发一次真实行为并断言结果；
+    只断言「字段被赋值」会漏掉「注入成功但使用点仍读旧字段」。
+15. **`cmd/*` 是独立 Go module** ⇒ 根目录 `go vet ./...` 不覆盖；
+    改导出符号后必须 `make check-format`（gofix-all 扫子 module）。
+
+#### D. 测试与断言
+
+16. **写断言前先读被调函数的判据语义**（实测两次：`jobreg` 是值类型零值可用、
+    `presignVolumeFor` 的 nil volSet 返回 `(zero,false,nil)` 而非 error）。
+17. **边界判据两侧都要锁**：若判据是「超过」上限，测试必须同时断言 `=上限`接受 /
+    `+1`拒绝（防将来把 `>` 写成 `>=`）。
+18. **安全默认必测**：bool 配置的 6 种形态（nil / 缺失 / true / false / 字符串"true" /
+    数字 1）—— 任何非 true 必须返回 false（AGENTS 7c）。
+19. **空集合契约**：空表必须 `[]` 而非 `null`（前端 `length` 会抛错）。
+20. **注入替身全绿 ≠ 真实路径被验证过**：薄包装（如 `collectTrash` 真实 `filepath.WalkDir`）
+    可能 0 覆盖 —— 必须补一条「真实路径」用例。
+21. **cleanup 报「文件被占用」先查谁没关句柄，不要改测试架构绕**：
+    `*storage.Root` 持 `os.Root` 句柄且无 finalizer ⇒ 漏关即 Windows 清理失败；
+    绕过去（改 `os.MkdirTemp`）会连踩 R60 + TempDirGate 两个门禁。
+
+#### E. 删代码
+
+22. **删「看起来无调用」的方法前，必须查它是否是某个接口的隐式实现**
+    （`interface{}` 断言 / 类型集合 / 泛型约束）。按方法名 grep 看不到这类断言。
+    实测：删 `trusted.MetaBucketGuard.Inner()`（注释自承「当前无调用」）⇒
+    `innermost()` 不再剥该装饰器 ⇒ 可信卷拿不到底层 FS ⇒ E2E 红 6 个用例。
+    **最可靠防再犯**：加 `var _ SomeIface = (*T)(nil)` 编译期断言。
+
+#### F. 失败语义
+
+23. **fail-safe 与 fail-closed 必须分清**：跳数头等「可自愈的计数」非法值按 0（fail-safe，
+    后续仍受上限约束）；而**写路径/配额/权限**一律 fail-closed。
+24. **能力不支持 ≠ 无异常**：`501 Not Implemented` 必须显式回，**不得**返回空结果
+    （「该卷不支持孤儿审计」与「该卷没有孤儿」是两回事）。
+25. **需人工介入的项用 `issues.ErrNotApplicable`**（引擎据此立即转人工、不消耗重试额度）；
+    返回普通 error 会让它被反复重试。
 
 ## Web UI 双轨与前端分层（2026-11-25）
 
