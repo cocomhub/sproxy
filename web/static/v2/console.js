@@ -1035,6 +1035,9 @@
       if (iHint && iDom) { iDom.applyEmptyHint(empty, iHint); }
       empty.hidden = items.length > 0;
     }
+    // 行内「解决/忽略」会让表格重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body，键盘用户要重新 Tab）。
+    var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (rDom && rDom.applyRefocus) { rDom.applyRefocus(); }
   }
 
   function issueBtn(text, handler) {
@@ -1165,6 +1168,9 @@
     ok.addEventListener('click', inflightGuard(ok, function () {
       var note = input.value.trim();
       if (!note) { if (window.v2toast) { window.v2toast('warn', '请填写处置说明'); } return; }
+      // 登记「重渲染后焦点回事项表」（动作会整体重渲染）。
+      var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
+      if (rDom && rDom.markRefocus) { rDom.markRefocus('#v2-cs-issues'); }
       return api.json('POST', '/api/issues/resolve?id=' + encodeURIComponent(it.id) + '&note=' + encodeURIComponent(note), {})
         .then(function () { if (window.v2toast) { window.v2toast('ok', '已标记解决'); } loadIssues(); })
         .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); } });

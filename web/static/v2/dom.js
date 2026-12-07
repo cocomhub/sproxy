@@ -159,6 +159,29 @@
     try { node.focus(); } catch (err) { /* 不可聚焦：忽略 */ }
   }
 
+  // ── 「重渲染后焦点归位」的登记机制 ──
+  //
+  // 契约：行内动作（解决/撤销/删除/恢复）会让列表**整体重渲染**，原来聚焦的按钮被销毁 ⇒ 焦点落回 body。
+  // 用法：动作处理函数里 `markRefocus('#v2-xx-body')`（在重新取数/渲染**之前**），
+  // 视图的 render 函数末尾 `applyRefocus()`（此时 DOM 已是新的）。
+  // 之所以做成"登记 + 应用"两步：渲染是异步到达的，动作里拿不到「渲染完成」这个时刻。
+  var pendingRefocusSelector = '';
+
+  /** markRefocus 登记「下次渲染完成后把焦点放到哪个容器」。 */
+  function markRefocus(selector) {
+    pendingRefocusSelector = String(selector || '');
+  }
+
+  /** applyRefocus 若已登记则聚焦该容器（不存在时静默跳过）。 */
+  function applyRefocus() {
+    var sel = pendingRefocusSelector;
+    if (!sel) { return; }
+    pendingRefocusSelector = '';
+    var node = null;
+    try { node = document.querySelector(sel); } catch (err) { node = null; }
+    if (node) { focusRegion(node); }
+  }
+
   /**
    * syncTableLabels 给 `table.cards-narrow` 的每一格按**表头**补 `data-label`。
    *
@@ -290,6 +313,7 @@
 
   return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
+    markRefocus: markRefocus, applyRefocus: applyRefocus,
     scrollListIntoView: scrollListIntoView,
     syncTableLabels: syncTableLabels, autoLabelTables: autoLabelTables };
 });

@@ -130,6 +130,9 @@
     });
     var empty = el('v2-sh-empty');
     if (empty) { empty.hidden = list.length > 0; }
+    // 撤销会让列表重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body）。
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.applyRefocus) { d.applyRefocus(); }
   }
 
   function btn(text, handler) {
@@ -156,6 +159,9 @@
   }
 
   function revoke(s) {
+    // 登记「重渲染后焦点回列表」（动作会让列表整体重渲染）。
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.markRefocus) { d.markRefocus('#v2-sh-body'); }
     if (!window.v2confirm) { return; }
     window.v2confirm({
       title: '撤销分享？',
