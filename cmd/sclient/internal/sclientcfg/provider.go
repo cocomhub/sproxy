@@ -8,10 +8,7 @@
 package sclientcfg
 
 import (
-	"errors"
-	"log/slog"
-	"os"
-
+	"github.com/cocomhub/sproxy/internal/viperload"
 	"github.com/cocomhub/sproxy/pkg/provider"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -25,19 +22,7 @@ type ViperProvider struct {
 // New 创建并初始化 ViperProvider。
 // cfgFile 是 YAML 配置文件路径；如果文件不存在则不报错。
 func New(cfgFile string) *ViperProvider {
-	v := viper.New()
-	v.SetConfigFile(cfgFile)
-	v.SetConfigType("yaml")
-	v.SetEnvPrefix("SCLIENT")
-	v.AutomaticEnv()
-
-	if err := v.ReadInConfig(); err != nil {
-		var cfnfe viper.ConfigFileNotFoundError
-		if !errors.As(err, &cfnfe) && !os.IsNotExist(err) {
-			slog.Warn("读取配置文件出错", "path", cfgFile, "error", err)
-		}
-	}
-	return &ViperProvider{v: v}
+	return &ViperProvider{v: viperload.New(cfgFile, "SCLIENT")}
 }
 
 // Unmarshal 解码 Viper 中的配置到目标结构体。

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cloud"
 )
 
@@ -39,7 +40,7 @@ func (s *Service) RetryTasks(w http.ResponseWriter, r *http.Request, owner strin
 		s.writeJSON(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
 		return
 	}
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, map[string]string{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}

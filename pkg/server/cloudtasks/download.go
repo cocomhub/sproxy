@@ -13,6 +13,7 @@
 package cloudtasks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,15 +177,6 @@ func (s *Service) checkTransferACL(owner string, transfer *cloud.TransferSpec) s
 	return TransferACLRejection(s.deps.Volumes, owner, transfer)
 }
 
-// drainBody 强制消费请求体剩余部分，触发 SproxySig bodyValidator 的 EOF 哈希比对（I-3）。
-// json.Decoder 读到自身需要的数据后即返回、不读到 EOF，导致哈希比对永不触发；此处兜底
-// 读完整个 body——body 被篡改（哈希不匹配）时返回错误，调用方应在响应前拒绝（400）。
-// 与装配层 drainAndVerifyBody 同一契约（HTTP 面属本包职责，函数体是两行 io.Copy）。
-func drainBody(r *http.Request) error {
-	_, err := io.Copy(io.Discard, r.Body)
-	return err
-}
-
 // withShareTarget 把 spx_target 参数叠加到分享 URL（已有则覆盖）。
 // 设计：目标文件以 URL query 表达（而非新增任务结构字段），免改 CloudTask/去重键，
 // 且不同 target 天然产生不同 URL ⇒ 云端任务去重不会把分卷 A/B 误吸收成同一任务。
@@ -235,7 +227,7 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
@@ -309,7 +301,7 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
@@ -690,22 +682,10 @@ func (s *Service) DeleteTask(w http.ResponseWriter, r *http.Request, owner strin
 
 // ResumeTask 处理 POST /api/cloud/tasks/{id}/resume。
 func (s *Service) ResumeTask(w http.ResponseWriter, r *http.Request, owner string) {
-	id, req := parseResumeRequest(w, r) // 解析失败使用默认 false
-	if err := drainBody(r); err != nil {
-		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
-		return
-	}
-
-	if err := s.deps.Tasks.ResumeTask(id, req.Force, owner); err != nil {
-		status := http.StatusBadRequest
-		// **按哨兵判定，不按文案**（文案一改（如本地化）就会静默退化成 400）。
-		if errors.Is(err, cloud.ErrTaskNotFound) {
-			status = http.StatusNotFound
-		}
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
-		return
-	}
-	s.writeJSON(w, map[string]string{"status": "resumed"}, http.StatusOK)
+	id := r.PathValue("id")
+	s.handleResume(w, r, cloud.ErrTaskNotFound, func(ctx context.Context, force bool) error {
+		return s.deps.Tasks.ResumeTask(id, force, owner)
+	})
 }
 
 // cloudDeleteAuditDetail 生成删除审计的取证摘要（JSON，超长截断）：文件名/大小/当时状态/

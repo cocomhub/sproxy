@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
@@ -345,7 +346,7 @@ func (s *Service) archivePrepare(w http.ResponseWriter, r *http.Request, owner, 
 		return task, req, nil, "", false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return task, req, nil, "", false
 	}
@@ -493,7 +494,7 @@ func (s *Service) archiveBatchParse(w http.ResponseWriter, r *http.Request) (req
 		return req, false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return req, false
 	}

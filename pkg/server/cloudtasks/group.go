@@ -13,11 +13,13 @@
 package cloudtasks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
 )
@@ -49,7 +51,7 @@ func (s *Service) CreateGroup(w http.ResponseWriter, r *http.Request, owner stri
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
@@ -222,21 +224,10 @@ func (s *Service) DeleteGroup(w http.ResponseWriter, r *http.Request, owner stri
 
 // ResumeGroup 处理 POST /api/cloud/groups/{id}/resume。
 func (s *Service) ResumeGroup(w http.ResponseWriter, r *http.Request, owner string) {
-	id, req := parseResumeRequest(w, r)
-	if err := drainBody(r); err != nil {
-		s.writeJSON(w, uploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
-		return
-	}
-
-	if err := s.deps.Groups.ResumeGroup(id, req.Force, owner); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, cloud.ErrGroupNotFound) {
-			status = http.StatusNotFound
-		}
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
-		return
-	}
-	s.writeJSON(w, map[string]string{"status": "resumed"}, http.StatusOK)
+	id := r.PathValue("id")
+	s.handleResume(w, r, cloud.ErrGroupNotFound, func(ctx context.Context, force bool) error {
+		return s.deps.Groups.ResumeGroup(id, force, owner)
+	})
 }
 
 // resumeRequestBody 是「恢复」类端点的请求体（当前只有 force）。
