@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 )
 
@@ -400,7 +401,7 @@ func (m *CloudDownloadManager) rebuiltResult(destPath string) *downloader.Result
 	if err != nil {
 		return &downloader.Result{}
 	}
-	sum, herr := sha256FileHex(destPath)
+	sum, herr := hashx.SHA256File(destPath)
 	if herr != nil {
 		m.logger.Warn("rebuilt file checksum failed", "dest", destPath, "err", herr)
 	}

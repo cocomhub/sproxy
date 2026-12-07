@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/integrity"
 )
@@ -330,7 +331,7 @@ func (d *HybridDownloader) runHybridWithShareEnd(ctx context.Context, dc *downlo
 		return nil, err
 	}
 	d.log.Info("hybrid chunks done")
-	checksum, err := sha256File(dc.working)
+	checksum, err := hashx.SHA256File(dc.working)
 	if err != nil {
 		return nil, fmt.Errorf("hybrid hash: %w", err)
 	}
