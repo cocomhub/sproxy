@@ -135,7 +135,7 @@
     if (!body) { return; }
     var rows = state.tasks.filter(matchFilter);
     window.v2cloudTable.render(body, rows, {
-      onAction: function (kind, t) { taskAction(kind, t); },
+      onAction: function (kind, t) { return taskAction(kind, t); },
       onPreview: function (t) {
         if (window.v2preview && window.v2preview.openCloudTask) {
           window.v2preview.openCloudTask(t.id, t.filename);
@@ -182,7 +182,7 @@
       // **回调形态**（与 createSecret 同一纪律）：Promise 形态会在点确定的瞬间关框，
       // 于是「请求已发出但框已消失、无任何反馈」⇒ 用户再点一次 ⇒ 重复提交（同一任务重试两次）。
       // 回调返回 Promise 时对话框保持打开、按钮禁用，失败原因显示在框里（可直接改链接重试）。
-      window.v2confirm.open({
+      return window.v2confirm.open({
         title: '换链接重试',
         message: '输入新的下载链接（同名文件；断点可能不适用）',
         label: '下载链接',
@@ -197,9 +197,8 @@
       }, function (url) {
         return runAction(kind, t, url);
       });
-      return;
     }
-    runAction(kind, t, '');
+    return runAction(kind, t, '');
   }
 
   /**

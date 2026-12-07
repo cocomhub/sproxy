@@ -50,10 +50,23 @@
     return span;
   }
 
+  /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：任务行的 plan 动作（取消 / 重试 / 删除 / 换源…）
+   * 点下去**按钮不禁用、也没有任何进行中提示** ⇒ 慢网络下连点会重复提交：第二次通常失败（已取消/
+   * 已不存在）⇒ toast 报「操作失败」，但第一次其实成功了（假失败）。
+   * 本层是传输页与控制台共用的渲染层 ⇒ 一处接线，两个页面的所有任务按钮都受保护。
+   */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
+
   function actionBtn(text, handler) {
     var b = document.createElement('button');
     b.type = 'button'; b.className = 'btn btn-sm btn-ghost'; b.textContent = text;
-    b.addEventListener('click', handler);
+    // 读类动作（详情/预览）不返回 Promise ⇒ guard 不改变行为；写类动作会自动禁用并忽略重复点击。
+    b.addEventListener('click', inflightGuard(b, handler));
     return b;
   }
 
@@ -128,7 +141,9 @@
       var actTd = document.createElement('td');
       actTd.className = 'r actions';
       var fire = function (kind) {
-        if (o.onAction) { o.onAction(kind, t); }
+        // **必须透传 Promise**：guard 只在拿到 thenable 时才禁用按钮并短路重复触发。
+        if (o.onAction) { return o.onAction(kind, t); }
+        return undefined;
       };
       if (o.onDetail) {
         actTd.appendChild(actionBtn('详情', function () { o.onDetail(t); }));
@@ -157,18 +172,18 @@
           } else if (plan.hint) {
             b.title = plan.hint;
           }
-          b.addEventListener('click', function () { fire(plan.action); });
+          b.addEventListener('click', inflightGuard(b, function () { return fire(plan.action); }));
           actTd.appendChild(b);
         });
       }
       if (!hasPlan && (t.status === 'pending' || t.status === 'downloading')) {
-        actTd.appendChild(actionBtn('取消', function () { fire('cancel'); }));
+        actTd.appendChild(actionBtn('取消', function () { return fire('cancel'); }));
       }
       if (!hasPlan && t.status === 'failed') {
-        actTd.appendChild(actionBtn('重试', function () { fire('retry'); }));
+        actTd.appendChild(actionBtn('重试', function () { return fire('retry'); }));
       }
       if (t.status === 'completed' || t.status === 'cancelled' || t.status === 'failed') {
-        actTd.appendChild(actionBtn('删除', function () { fire('delete'); }));
+        actTd.appendChild(actionBtn('删除', function () { return fire('delete'); }));
       }
       tr.appendChild(actTd);
       tbody.appendChild(tr);
