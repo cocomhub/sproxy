@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
@@ -24,8 +26,8 @@ func TestCacheRecoverTask_RegisteredWithInterval(t *testing.T) {
 	t.Parallel()
 	sch := scheduler.NewScheduler(testutil.DiscardLogger())
 	h := &Handlers{scheduler: sch}
-	// 无池（cacheWiring 为零值）⇒ 注册仍应成功，Run 空转不 panic。
-	registerCacheRecoverTask(h, &cacheWiring{}, testutil.DiscardLogger())
+	// 无池（volumecache.Service 为零值）⇒ 注册仍应成功，Run 空转不 panic。
+	registerCacheRecoverTask(h, &volumecache.Service{}, testutil.DiscardLogger())
 
 	// 二次注册同名任务会报错 ⇒ 证明第一次确实注册进去了（scheduler 无导出查询 API）。
 	err := sch.Register(scheduler.Task{
@@ -41,11 +43,11 @@ func TestCacheRecoverTask_RegisteredWithInterval(t *testing.T) {
 // TestCacheRecoverInterval_Reasonable 间隔必须是正数且不过短（避免对远端持续施压）。
 func TestCacheRecoverInterval_Reasonable(t *testing.T) {
 	t.Parallel()
-	if cacheRecoverInterval <= 0 {
-		t.Fatalf("周期必须为正, got %v", cacheRecoverInterval)
+	if volumecache.CacheRecoverInterval <= 0 {
+		t.Fatalf("周期必须为正, got %v", volumecache.CacheRecoverInterval)
 	}
-	if cacheRecoverInterval < time.Minute {
-		t.Fatalf("周期过短（会持续压远端）, got %v", cacheRecoverInterval)
+	if volumecache.CacheRecoverInterval < time.Minute {
+		t.Fatalf("周期过短（会持续压远端）, got %v", volumecache.CacheRecoverInterval)
 	}
 }
 
@@ -53,8 +55,8 @@ func TestCacheRecoverInterval_Reasonable(t *testing.T) {
 func TestCacheRecoverTask_NilArgsNoPanic(t *testing.T) {
 	t.Parallel()
 	registerCacheRecoverTask(nil, nil, nil)
-	registerCacheRecoverTask(&Handlers{}, nil, testutil.DiscardLogger())
-	registerCacheRecoverTask(&Handlers{}, &cacheWiring{}, nil)
+	registerCacheRecoverTask(nil, nil, testutil.DiscardLogger())
+	registerCacheRecoverTask(nil, &volumecache.Service{}, nil)
 }
 
 // TestCacheRecoverTask_WiredInRoutes **接线完整性**（防「定义了但没注册」）：

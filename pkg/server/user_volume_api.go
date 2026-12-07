@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
@@ -668,7 +670,7 @@ func (h *Handlers) cacheNoteVolume(owner string, v volume.Volume) {
 // `liveCFS`/`cipherSources` 是**全局 name 维度**，store 是 (owner,name) 维度。跨 owner
 // 同名卷场景下，仅凭本次请求的 owner 无法判断要撤销的登记是否属于既有卷 ⇒ 直接全撤销
 // 会误伤 A 失败尝试之外的 B 卷事实与核对 worker。
-func (h *Handlers) cacheSnapshotVolume(name string) *volumeCacheSnapshot {
+func (h *Handlers) cacheSnapshotVolume(name string) *volumecache.Snapshot {
 	if h.cacheWiring == nil {
 		return nil
 	}
@@ -679,7 +681,7 @@ func (h *Handlers) cacheSnapshotVolume(name string) *volumeCacheSnapshot {
 //
 // 快照为空（本次尝试才是登记来源）⇒ 整卷撤销（清理幻影事实，防同池多算一卷）；快照非空
 // （既有同名卷，任何 owner）⇒ 原样恢复事实/装饰器/密文前缀并按池重估（保持其核对 worker）。
-func (h *Handlers) cacheRestoreVolume(name string, snap *volumeCacheSnapshot) {
+func (h *Handlers) cacheRestoreVolume(name string, snap *volumecache.Snapshot) {
 	if h.cacheWiring == nil {
 		return
 	}

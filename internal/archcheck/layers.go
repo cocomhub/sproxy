@@ -60,6 +60,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/meshview":       true,
 	"github.com/cocomhub/sproxy/pkg/server/trash":          true,
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      true,
+	"github.com/cocomhub/sproxy/pkg/server/volumecache":    true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -243,8 +244,13 @@ var Levels = map[string]int{
 	// 集群协调（凭证下发 + 索引同步）：与 pkg/volume/ext/cluster（存储后端）**包名区分**。
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord": 2,
 	// mesh 只读视图（status/acl）：与 pkg/tunnel/mesh（隧道多路复用）**包名区分**。
-	"github.com/cocomhub/sproxy/pkg/server/meshview":       2,
-	"github.com/cocomhub/sproxy/pkg/server/trash":          2,
+	"github.com/cocomhub/sproxy/pkg/server/meshview":    2,
+	"github.com/cocomhub/sproxy/pkg/server/trash":       2,
+	"github.com/cocomhub/sproxy/pkg/server/volumecache": 2,
+	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
+	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
+	"github.com/cocomhub/sproxy/pkg/recovery":              1,
+	"github.com/cocomhub/sproxy/pkg/volume/secrets":        2,
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      2,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        2,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    2,

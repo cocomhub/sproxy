@@ -327,7 +327,7 @@ func (h *Handlers) renderVolumeStateAndCache(b *strings.Builder, m *metrics.Metr
 	// 远程卷本地缓存池（设计 §15）：命中率/淘汰/核对/降级与逐池用量。
 	// 与上方 `sproxy_volume_cache_*`（卷状态**内存**缓存，同为 "cache" 但另一子系统）
 	// 前缀刻意不同（`sproxy_remote_cache_*`），避免面板上两个语义混在一起。
-	h.renderRemoteCacheMetrics(b)
+	h.cacheWiring.RenderRemoteCacheMetrics(b)
 }
 
 // renderQuotaAndRuntime 输出配额账本健康面、备份任务计数、rebalance 进度与进程堆分配。

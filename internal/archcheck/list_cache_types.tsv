@@ -16,5 +16,5 @@ pkg/volumestate/cache.go	Cache	唯一提供方（list 级缓存的 MVP，R40 只
 pkg/volume/secretdata/inspect.go	containerIndex	**单次请求内的派生视图**（不是跨请求缓存、不持有状态）：为消除「每条 blob 各扫一遍全索引」的 O(条目数×全卷) 复杂度，Explain 时遍历一遍索引就地建映射，请求结束即释放 ⇒ 不属于 list 级缓存，不应复用 pkg/volumestate（2026-11-05 审查修复）
 pkg/volume/secretdata/meta_l1b.go	metaEntryCache	单个文件的 shardseal.Meta 冷结构内存缓存（含 blocklets/parity/windows）——语义只有 secretdata 卷能解释（体积加密/纠删恢复/parity 复算），且**必须与 metaEntry.meta 生命周期绑定**（淘汰时须回清条目引用，否则常驻量脱离字节预算约束 ⇒ 回到 OOM）；它不是「目录列举结果」缓存，无法外包给 pkg/volumestate。新增（P2，2026-11-12）
 pkg/volume/cache/cachedfs_sizes.go	sizeCache	区间读的**远端大小**短 TTL 缓存（路径→size）：非目录列举结果，无法复用 pkg/volumestate 的卷列表缓存；键为卷内相对路径，写/删/失效精确清（P2-1，2026-11-29）
-pkg/server/cache_reachability.go	reachabilityCache	淘汰判定的「源可达性」短周期结果缓存（30s TTL / ≤4096 项，只在淘汰候选收集期用；不承载内容事实，与 pkg/volumestate 的目录列举快照语义不同）
+pkg/server/volumecache/cache_reachability.go	reachabilityCache	淘汰判定的「源可达性」短周期结果缓存（30s TTL / ≤4096 项，只在淘汰候选收集期用；不承载内容事实，与 pkg/volumestate 的目录列举快照语义不同）
 pkg/server/metrics/usage_cache.go	UsageCache	卷用量报告值 TTL 缓存（仅报告面；配额强制路径保持实时）
