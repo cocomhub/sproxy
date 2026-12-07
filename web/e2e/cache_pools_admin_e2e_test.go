@@ -165,12 +165,19 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 		t.Fatalf("片段转储不符: %q banner=%q", dump, banner)
 	}
 
-	// ④ 单条目删除（confirm 必须接受，否则点击 inert）。
-	page.OnDialog(func(d playwright.Dialog) { _ = d.Accept() })
+	// ④ 单条目删除：确认已改为 **v2confirm 模态**（2026-12-07，v2 页面统一规范），
+	// 因此要显式点「删除」而不是靠原生 dialog 自动接受。
 	if err := page.Locator("#v2-cp-e-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "删除"}).Click(
 		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
 		t.Fatalf("点击删除条目: %v", err)
+	}
+	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+		t.Fatalf("删除条目应弹 v2confirm 模态: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(
+		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("确认删除: %v", err)
 	}
 	if deletes.Load() != 1 {
 		t.Fatalf("DELETE 次数 = %d, want 1", deletes.Load())

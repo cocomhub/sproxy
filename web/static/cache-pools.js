@@ -663,6 +663,7 @@
     });
     var empty = el('v2-cp-empty');
     if (empty) { empty.hidden = pools.length > 0; }
+    applyListRefocus();
   }
 
   function load() {
@@ -907,6 +908,7 @@
       var to = entriesState.offset + entries.length;
       page.textContent = '共 ' + entriesState.total + ' 条 · 当前 ' + from + '–' + to;
     }
+    applyListRefocus();
   }
 
   /** 打开单条目的内容片段查看器。 */
@@ -963,26 +965,71 @@
       .catch(function (e) { entriesBanner('片段读取失败：' + (e && e.message ? e.message : e), 'warn'); });
   }
 
+  /**
+   * confirmUI 统一确认入口。
+   *
+   * v2 页面对破坏性动作有**唯一实现** `v2confirm`（danger 样式 + 焦点陷阱 + 异步 onOk）；
+   * 本文件是 v1 根级脚本、也被 v2 的「缓存池」分区加载 ⇒ 优先 v2confirm，缺失时回落原生 confirm
+   * （v1 旧页面不保证有 v2 模块）。**不要**直接写 `window.confirm(...)`（门禁 cache_confirm_gate 守）。
+   *
+   * @param {{title:string, message:string, okText?:string, danger?:boolean}} opts
+   * @returns {Promise<boolean>}
+   */
+  function confirmUI(opts) {
+    if (window.v2confirm) {
+      return Promise.resolve(window.v2confirm({
+        title: opts.title, message: opts.message, okText: opts.okText || '确定', danger: opts.danger !== false
+      })).then(function (v) { return v === true; });
+    }
+    return Promise.resolve(!!window.confirm(opts.message));
+  }
+
+  /** markListRefocus 登记「重渲染后焦点回列表」（v2dom 缺失时静默跳过）。 */
+  function markListRefocus(selector) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.markRefocus) { d.markRefocus(selector); }
+  }
+
+  /** applyListRefocus 视图 render 末尾调用（v2dom 缺失时静默跳过）。 */
+  function applyListRefocus() {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.applyRefocus) { d.applyRefocus(); }
+  }
+
   /** 删除单条目（awaiting_upload 时提示可 force）。 */
   function deleteEntry(entry) {
     var a = api();
     if (!a) { return Promise.resolve(); }
-    if (!window.confirm('删除缓存条目 ' + entry.volume + ':' + entry.path + ' ？\n\n只删本地缓存副本，远端数据不受影响；awaiting_upload（唯一副本）会被拒绝。')) {
-      return Promise.resolve();
-    }
-    var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
-    return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q)
-      .then(function () { entriesBanner('已删除条目', ''); return loadEntries(); })
-      .catch(function (e) {
-        var msg = e && e.message ? e.message : String(e);
-        if (String(msg).indexOf('唯一副本') >= 0 && window.confirm(msg + '\n\n确认强制丢弃？')) {
-          return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q + '&force=true')
-            .then(function () { entriesBanner('已强制删除条目（awaiting_upload）', ''); return loadEntries(); })
-            .catch(function (e2) { entriesBanner('删除失败：' + (e2 && e2.message ? e2.message : e2), 'warn'); });
-        }
-        entriesBanner('删除失败：' + msg, 'warn');
-        return undefined;
-      });
+    var label = entry.volume + ':' + entry.path;
+    return confirmUI({
+      title: '删除缓存条目？',
+      message: '将删除本地缓存副本 ' + label + '。远端数据不受影响；awaiting_upload（唯一副本）会被拒绝。',
+      okText: '删除', danger: true
+    }).then(function (ok) {
+      if (!ok) { return undefined; }
+      var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
+      var base = '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q;
+      return a.json('DELETE', base)
+        .then(function () { markListRefocus('#v2-cp-e-body'); entriesBanner('已删除条目', ''); return loadEntries(); })
+        .catch(function (e) {
+          var msg = e && e.message ? e.message : String(e);
+          if (String(msg).indexOf('唯一副本') < 0) {
+            entriesBanner('删除失败：' + msg, 'warn');
+            return undefined;
+          }
+          // 唯一副本：**额外**一次危险确认，且必须说清代价（丢弃后不可恢复）。
+          return confirmUI({
+            title: '这是唯一副本，确认丢弃？',
+            message: msg + ' —— 丢弃后该内容无法从缓存恢复；远端若也已无此文件则彻底丢失。',
+            okText: '强制丢弃', danger: true
+          }).then(function (force) {
+            if (!force) { return undefined; }
+            return a.json('DELETE', base + '&force=true')
+              .then(function () { markListRefocus('#v2-cp-e-body'); entriesBanner('已强制删除条目（awaiting_upload）', ''); return loadEntries(); })
+              .catch(function (e2) { entriesBanner('删除失败：' + (e2 && e2.message ? e2.message : e2), 'warn'); });
+          });
+        });
+    });
   }
 
   /** 删除 UI 创建的池（YAML 池由服务端 403 拒绝）。 */
@@ -993,12 +1040,17 @@
       banner('该池由配置文件声明，只能修改 sproxy.yaml 后重启删除', 'warn');
       return Promise.resolve();
     }
-    if (!window.confirm('删除缓存池 "' + pool.name + '" ？\n\n将逐条删除其本地缓存文件并移除声明（远端数据不受影响）；池内 awaiting_upload 条目会导致拒绝，需先确认远端内容或强制删除。')) {
-      return Promise.resolve();
-    }
-    return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(pool.name))
-      .then(function () { banner('已删除缓存池 ' + pool.name, ''); return load(); })
-      .catch(function (e) { banner('删除缓存池失败：' + (e && e.message ? e.message : e), 'warn'); });
+    return confirmUI({
+      title: '删除缓存池？',
+      message: '将删除池「' + pool.name + '」的本地缓存文件并移除声明（远端数据不受影响）；' +
+        '池内 awaiting_upload 条目会导致拒绝，需先确认远端内容或强制删除。',
+      okText: '删除', danger: true
+    }).then(function (ok) {
+      if (!ok) { return undefined; }
+      return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(pool.name))
+        .then(function () { markListRefocus('#v2-cp-body'); banner('已删除缓存池 ' + pool.name, ''); return load(); })
+        .catch(function (e) { banner('删除缓存池失败：' + (e && e.message ? e.message : e), 'warn'); });
+    });
   }
 
   /** 提交「新建缓存池」表单。 */
