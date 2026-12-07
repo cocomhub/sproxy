@@ -101,8 +101,6 @@ type response struct {
 	Message string `json:"message"`
 }
 
-// drainAndVerifyBody 读空并丢弃请求体（与装配层同名函数同义：排空以复用连接）。
-
 func New(rt *hub.MeshRouteTable, logger *slog.Logger) *RelayStreamHandler {
 	if logger == nil {
 		logger = slog.Default()
