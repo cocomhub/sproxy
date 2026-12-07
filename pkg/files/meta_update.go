@@ -168,9 +168,14 @@ func (s *Service) getMetaExternalInfo(ctx context.Context, owner, remotePath str
 	if info, ok := s.cachedMetaInfo(key); ok {
 		return info.Extra, info.MTime, info.CTime, nil
 	}
+	if missErr, ok := s.cachedMetaMiss(key); ok {
+		return nil, "", "", missErr
+	}
 	extra, mtime, ctime, err := s.getMetaExternalInfoUncached(ctx, owner, remotePath)
 	if err == nil {
 		s.putMetaInfo(key, MetaInfo{Extra: extra, MTime: mtime, CTime: ctime})
+	} else {
+		s.putMetaMiss(key, err)
 	}
 	return extra, mtime, ctime, err
 }

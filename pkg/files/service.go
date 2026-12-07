@@ -681,6 +681,8 @@ type Service struct {
 	// tagCacheMu / tagCache 是标签读取的 5s 报告缓存（写/删/改名显式失效，见 tag_read_cache.go）。
 	tagCacheMu sync.Mutex
 	tagCache   map[string]tagReadCacheEntry
+	// metaInfoMiss 是外部卷 meta 404 的 2s 负缓存（避免反复扫全部卷）。
+	metaInfoMiss map[string]metaMissEntry
 }
 
 // SetVectorTopKDefault 注入语义搜索的默认返回条数（配置 `notify.ai_search.topk`）。
