@@ -49,6 +49,13 @@ func TestExternalSource_LightStatSkipsFullMeta(t *testing.T) {
 	if fsys.metaCalls != 0 {
 		t.Fatalf("轻量路径不得读整块 meta，calls=%d", fsys.metaCalls)
 	}
+	// 分块路径同样应跳过整文件校验包装（否则每 chunk 读一次 meta）。
+	if _, err := src.OpenChunk(context.Background()); err != nil {
+		t.Fatalf("OpenChunk: %v", err)
+	}
+	if fsys.metaCalls != 0 {
+		t.Fatalf("OpenChunk 不得读 meta，calls=%d", fsys.metaCalls)
+	}
 
 	// 条目无 mtime ⇒ 回落 meta（语义不变）。
 	e0 := &syncpkg.Entry{Size: 3, Checksums: map[string]string{"sha256": "hot"}}
