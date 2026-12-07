@@ -982,22 +982,16 @@ func (s *Service) defaultVolumeAllows(owner string) bool {
 func (s *Service) locateForRead(owner, rel, explicitVol string) (FileLocation, bool) {
 	owner = normalizeOwner(owner)
 	if explicitVol != "" {
-		if s.rt.volSet() == nil {
+		// 显式卷分支的唯一实现在 pkg/volume（与 pkg/server 同一函数，2026-12-05 收敛）。
+		vs := s.rt.volSet()
+		if vs == nil {
 			return FileLocation{}, false
 		}
-		v, ok := s.rt.volSet().ByName(explicitVol)
-		if !ok || !v.Authorize(owner) {
+		tnt, volName, ok := volume.LocateExplicitVolume(vs, owner, rel, explicitVol, s.rt.volumeTenant)
+		if !ok {
 			return FileLocation{}, false
 		}
-		exists, err := volumeFileExists(s.rt.volSet(), v.Name, owner, rel)
-		if err != nil || !exists {
-			return FileLocation{}, false
-		}
-		tnt := s.rt.volumeTenant(v.Name, owner)
-		if tnt == nil {
-			return FileLocation{}, false
-		}
-		return FileLocation{VolumeName: v.Name, Tenant: tnt}, true
+		return FileLocation{VolumeName: volName, Tenant: tnt}, true
 	}
 	return s.rt.locateOwnerFile(owner, rel)
 }
