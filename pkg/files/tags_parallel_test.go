@@ -77,3 +77,44 @@ func TestDedupeTagKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestParallelExists_BoundsAndAggregates 锁定存在性探测：并发不超上限、所有项都执行、
+// 任一项 false 汇总为 false。
+func TestParallelExists_BoundsAndAggregates(t *testing.T) {
+	t.Parallel()
+	const limit = 3
+	const n = 8
+	var active, maxSeen, calls atomic.Int64
+	started := make(chan struct{}, n)
+	release := make(chan struct{})
+	done := make(chan bool, 1)
+	go func() {
+		done <- parallelExists(n, limit, func(i int) bool {
+			nn := active.Add(1)
+			defer active.Add(-1)
+			for {
+				m := maxSeen.Load()
+				if nn <= m || maxSeen.CompareAndSwap(m, nn) {
+					break
+				}
+			}
+			calls.Add(1)
+			started <- struct{}{}
+			<-release
+			return i != 5 // 有一项不存在
+		})
+	}()
+	for range limit {
+		<-started
+	}
+	if got := maxSeen.Load(); got > limit {
+		t.Fatalf("并发上限被突破：maxSeen=%d > %d", got, limit)
+	}
+	close(release)
+	if ok := <-done; ok {
+		t.Fatal("存在 false 时必须汇总为 false")
+	}
+	if got := calls.Load(); got != n {
+		t.Fatalf("所有项都必须执行：calls=%d，want %d", got, n)
+	}
+}

@@ -470,6 +470,8 @@ func tagSaveHTTPError(err error) *HTTPError {
 // 语义：owner 视图内任意卷命中即存在）。返回相对 user 桶的 key 列表。
 func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []string) ([]string, error) {
 	keys := make([]string, 0, len(rels))
+	userRels := make([]string, 0, len(rels))
+	// 路径校验先串行完成（错误优先级：非法路径 > 不存在；保持原语义）。
 	for _, rel := range rels {
 		remotePath, vErr := pathguard.ValidateFilePath(rel)
 		if vErr != nil {
@@ -483,12 +485,46 @@ func (s *Service) validateTagRels(owner string, tnt *storage.Tenant, rels []stri
 		if relKey == userRel {
 			return nil, &HTTPError{Status: http.StatusBadRequest, Message: errMsgInvalidPath}
 		}
-		if !s.fileExistsForTag(owner, userRel) {
-			return nil, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
-		}
 		keys = append(keys, relKey)
+		userRels = append(userRels, userRel)
+	}
+	// 存在性检查并行（外部卷每次 ~0.5s RTT；批量打标 N 个文件串行会累加 N×RTT）。
+	if !parallelExists(len(userRels), tagProbeConcurrency, func(i int) bool {
+		return s.fileExistsForTag(owner, userRels[i])
+	}) {
+		return nil, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	return keys, nil
+}
+
+// tagProbeConcurrency 是打标前逐文件存在性探测的并发上限（与 rmdir 探测同量级）。
+const tagProbeConcurrency = 8
+
+// parallelExists 对 [0,n) 做有界并行判定，全部为 true 才返回 true。
+func parallelExists(n, limit int, fn func(int) bool) bool {
+	if n == 0 {
+		return true
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	var allTrue atomic.Bool
+	allTrue.Store(true)
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if !fn(i) {
+				allTrue.Store(false)
+			}
+		}(i)
+	}
+	wg.Wait()
+	return allTrue.Load()
 }
 
 // tagWriteConcurrency 是批量打标的并发上限：远端 meta 原子写是延迟大头，4 路足以隐藏
