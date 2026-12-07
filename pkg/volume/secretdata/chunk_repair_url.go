@@ -173,6 +173,38 @@ func (h *httpRangeSource) readWindowOnce(ctx context.Context, dst []byte, off in
 	return nil
 }
 
+// ErrRemoteSourceTruncated 表示「源的数据被截断」：元数据长度完整，但 CDN 只开放了前面一段
+// （真机：免费账号约 56.9%），越界请求恒 416。**换链无用**（同一对象同一配额），只能换源。
+var ErrRemoteSourceTruncated = errors.New("secretdata: 源数据被截断（只开放部分字节）")
+
+// probeTailAvailable 用 `Range: bytes=<size-1>-<size-1>` 探测**最后一个字节**可读性。
+//
+// 521? 不——只认 206（1 字节）；416 说明服务端认为对象比声明短 ⇒ 数据被截断。
+func probeTailAvailable(ctx context.Context, client httpDoer, rawURL string, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if rerr != nil {
+		return ErrRepairSourceInvalid
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", size-1, size-1))
+	resp, derr := client.Do(req)
+	if derr != nil {
+		return fmt.Errorf("%w: 尾部探测失败: %w", ErrRemoteSourceUnusable, derr)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	switch resp.StatusCode {
+	case http.StatusPartialContent: // 206：尾部可读
+		return nil
+	case http.StatusRequestedRangeNotSatisfiable: // 416：对象实际比声明短
+		return fmt.Errorf("%w: 尾部不可读（size=%d 请求 416）", ErrRemoteSourceTruncated, size)
+	default:
+		return fmt.Errorf("%w: 尾部探测状态 %d", ErrRemoteSourceUnusable, resp.StatusCode)
+	}
+}
+
 // probeRemoteSize 用一次 `Range: bytes=0-0` 探测远端对象的**总长度**并确认支持区间读。
 func probeRemoteSize(ctx context.Context, client httpDoer, rawURL string) (int64, error) {
 	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -267,6 +299,12 @@ func (s *SecretdataFS) repairFromURLWithHostsRefresh(ctx context.Context, rel, r
 			// 换账号区通道可拿到完整对象；参数/主机类错误仍走 ErrRepairSourceInvalid 不回落。
 			return nil, fmt.Errorf("%w: 远端源长度与 meta 不一致（远端 %d，期望 %d）——拒绝用错源修复",
 				ErrRemoteSourceUnusable, got, size)
+		}
+		// **尾部可用性探测**（1 字节）：元数据声明完整、但 CDN 只开放部分数据时（免费账号
+		// 56.9% 截断），越界请求恒 416 —— 提前一次探测就能判定「源拿不到该区间」，
+		// 不必等读到那一块才失败（真机 2026-12-07：每个 tick 都白读上百 MB 再 416）。
+		if terr := probeTailAvailable(ctx, client, rawURL, size); terr != nil {
+			return nil, terr
 		}
 		return &httpRangeSource{client: client, url: rawURL, size: size, refresh: refresh}, nil
 	})

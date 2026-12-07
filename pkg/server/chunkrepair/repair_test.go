@@ -17,6 +17,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 func TestPickResolvedDirect(t *testing.T) {
@@ -160,5 +161,20 @@ func TestRepairViaMetaSource_NotExistIsObsolete(t *testing.T) {
 	err := classifyRepairErr(fmt.Errorf("按 meta 来源修复失败: %w", fs.ErrNotExist))
 	if !errors.Is(err, issues.ErrObsolete) {
 		t.Fatalf("ErrNotExist 必须转 ErrObsolete：%v", err)
+	}
+}
+
+// TestWrapMetaSourceErr_TruncatedIsNotApplicable 源被截断（CDN 只开放部分字节）⇒ 判「不适用」
+// 转人工换源（换链/重试都不会成功；真机 2026-12-07：216? 不，是 416）。
+func TestWrapMetaSourceErr_TruncatedIsNotApplicable(t *testing.T) {
+	t.Parallel()
+	base := fmt.Errorf("按 meta 来源修复失败: %w: 尾部不可读（size=1024 请求 416）",
+		secretdata.ErrRemoteSourceTruncated)
+	err := wrapMetaSourceErr(base)
+	if !errors.Is(err, issues.ErrNotApplicable) {
+		t.Fatalf("截断源必须判不适用：%v", err)
+	}
+	if !errors.Is(err, secretdata.ErrRemoteSourceTruncated) {
+		t.Fatal("必须保留原始原因")
 	}
 }
