@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "放弃未保存的设置修改？": "Discard unsaved settings changes?",
+    "删除方式还没保存，关闭面板会丢失这次修改。": "The delete mode is not saved yet; closing will discard this change.",
     "放弃未保存的 Meta 修改？": "Discard unsaved Meta changes?",
     "Meta 编辑器里有未保存的修改，关闭抽屉会丢失这些改动。": "The Meta editor has unsaved changes; closing will discard them.",
     "放弃未保存的修改？": "Discard unsaved changes?",
