@@ -14,6 +14,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -137,9 +138,10 @@ func TestRepairMissingChunks_RefusesWrongPlaintext(t *testing.T) {
 }
 
 // TestRepairMissingChunks_UnsupportedForV1 v1 随机档 ⇒ 不支持（不得假装可复现）。
-func TestRepairMissingChunks_UnsupportedForV1(t *testing.T) {
+// TestRepairMissingChunks_SupportedForV1 非收敛档（v1 随机档）**也支持**只修缺失分块：
+// meta 记录了 blob 名与明文区间 ⇒ 重新加密 + 回写 meta（2026-12-07 用户指出）。
+func TestRepairMissingChunks_SupportedForV1(t *testing.T) {
 	t.Parallel()
-	// 直接用 secretdata 构造一个非收敛 FS（convergent=false）体现语义。
 	root := t.TempDir()
 	fs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
 		Secret: convTestSecret, Algorithm: testAlgo, TempDir: t.TempDir(),
@@ -154,10 +156,20 @@ func TestRepairMissingChunks_UnsupportedForV1(t *testing.T) {
 	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "v1.bin", bytes.NewReader(payload), int64(len(payload)), 0); werr != nil {
 		t.Fatalf("WriteFile: %v", werr)
 	}
-	_, _, rerr := fs.RepairMissingChunks(context.Background(), "v1.bin",
+	fs.mu.RLock()
+	e := fs.index["v1.bin"]
+	fs.mu.RUnlock()
+	victim := e.meta.Chunks[0]
+	if derr := fs.inner.Delete(context.Background(), path.Join(fs.dataSeg(e), victim.FileName)); derr != nil {
+		t.Fatalf("删分块: %v", derr)
+	}
+	repaired, still, rerr := fs.RepairMissingChunks(context.Background(), "v1.bin",
 		func(off, size int64) ([]byte, error) { return payload[off : off+size], nil })
-	if rerr == nil {
-		t.Fatal("非收敛档必须返回不支持（v1 密文不可复现）")
+	if rerr != nil {
+		t.Fatalf("v1 修复应成功：%v", rerr)
+	}
+	if len(repaired) != 1 || len(still) != 0 {
+		t.Fatalf("应修 1 块无残留：repaired=%v still=%v", repaired, still)
 	}
 }
 
