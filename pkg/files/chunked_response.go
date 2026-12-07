@@ -124,14 +124,31 @@ type ChunkCompleteResponse struct {
 //
 // 与 pkg/server.formatContentDisposition 同实现（该函数在 pkg/server 侧另有 4 个消费者，
 // 无法随本族迁走，故此处为等价本地实现——见包文档「跨族共享的纯函数」）。
+// formatContentDisposition 构造 Content-Disposition 头（RFC 6266 + RFC 5987）。
+//
+// **非 ASCII 文件名只发 `filename*`**（2026-12-04 实测修复）：同时传 `filename` 与
+// `filename*` 时 `mime.FormatMediaType` 会把无法编码成 token 的 `filename` 改名成第二个
+// `filename*` ⇒ 响应头出现**重复参数**（RFC 6266 只允许一个）；客户端「取首/取尾/整头拒绝」
+// 各不相同 ⇒ 中文/日文文件名的下载名不可预测。ASCII 名仍同时给两者（老客户端兼容）。
 func formatContentDisposition(filename string) string {
 	if filename == "" {
 		return "attachment"
 	}
-	return mime.FormatMediaType("attachment", map[string]string{
-		"filename":  filename,
-		"filename*": "UTF-8''" + url.PathEscape(filename),
-	})
+	params := map[string]string{"filename*": "UTF-8''" + url.PathEscape(filename)}
+	if isASCIIString(filename) {
+		params["filename"] = filename
+	}
+	return mime.FormatMediaType("attachment", params)
+}
+
+// isASCIIString 报告 s 是否全部为 ASCII（决定是否附加传统 `filename` 参数）。
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // 错误文案与协议常量。与 pkg/server/errors.go 中同名常量的字面量一致——其中多数在
