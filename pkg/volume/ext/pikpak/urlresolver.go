@@ -86,21 +86,9 @@ func (r *URLResolver) Supports(rawURL string) bool {
 
 // Resolve 解析分享内容为统一结构。
 func (r *URLResolver) Resolve(ctx context.Context, rawURL string) (*downloader.ResolveInfo, error) {
-	src := stripShareTarget(rawURL)
-	shareID, err := parseShareID(src)
+	src, shareID, err := NormalizeShareURL(ctx, r.httpClient(), rawURL)
 	if err != nil {
 		return nil, err
-	}
-	// keepshare 镜像：parts[0] 是 keepshare 容器 id 而非 PikPak 分享 id——
-	// 需 HTTP 跟随重定向链（keepshare.org→.cc→mypikpak.com/s/<真实id>）拿真实分享 id。
-	if strings.Contains(strings.ToLower(hostOf(src)), "keepshare") {
-		id, ferr := followKeepshareShareID(ctx, r.httpClient(), src)
-		if ferr != nil {
-			return nil, fmt.Errorf("keepshare follow %s: %w", src, ferr)
-		}
-		shareID = id
-		// 匿名解析需**真实分享 URL**（keepshare URL 会被再次解析成容器 id → NOT_FOUND）。
-		src = "https://mypikpak.com/s/" + id
 	}
 	// 归一后的真实分享 URL 回填（供下游直接提交下载；rawURL 保留供审计）：
 	// keepshare 镜像被归一为 mypikpak 真实 id——sdserver 选好目标文件后，把
@@ -135,6 +123,27 @@ func (r *URLResolver) httpClient() *http.Client {
 // 链路变长（同一批分享全部报「超过 5 跳」），提到 10 并加**循环检测**（重复 URL 立即失败，
 // 避免无意义重试）。
 const maxKeepshareRedirects = 10
+
+// NormalizeShareURL 把任意支持的分享地址归一为「**真实 PikPak 分享 URL** + share id」。
+//
+// keepshare 镜像（`keepshare.org/p<id>/magnet:…`）里的 id 是**容器 id**，必须先跟随
+// 重定向链拿到真实 pikpak share id，否则匿名解析恒 `NOT_FOUND`（真机 2026-12-07 踩到：
+// 账号区修复直接调 ShareResolver 时忘了这一步）。
+func NormalizeShareURL(ctx context.Context, client *http.Client, rawURL string) (url, shareID string, err error) {
+	src := stripShareTarget(rawURL)
+	id, perr := parseShareID(src)
+	if perr != nil {
+		return "", "", perr
+	}
+	if !strings.Contains(strings.ToLower(hostOf(src)), "keepshare") {
+		return src, id, nil
+	}
+	real, ferr := followKeepshareShareID(ctx, client, src)
+	if ferr != nil {
+		return "", "", fmt.Errorf("keepshare follow %s: %w", src, ferr)
+	}
+	return "https://mypikpak.com/s/" + real, real, nil
+}
 
 // followKeepshareShareID 跟随 keepshare 镜像重定向链，返回最终 mypikpak 分享 id。
 // keepshare.org/<容器id>/magnet:... → 301 keepshare.cc → 302 mypikpak.com/s/<真实id>。
