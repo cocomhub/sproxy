@@ -531,7 +531,8 @@ ERROR 上传 meta 失败: baidupcs: transient error: 上传后内容复核不匹
 因此 `repair-chunks` 对这类文件应尽快失败并转人工，而不是长时间重试。
 
 **sproxy 的应对（已实现）**
-- 4 MiB **分窗**读取（`repairReadWindow`，避免单请求过大）；
+- 4 MiB **分窗**读取（`repairReadWindow`），且**窗口被截断时自适应减半**（下限 1 MiB，
+  `repairReadMinSpan`）——真机实测 1–3 MiB 完整、4 MiB 被截断 ⇒ 减半即可读完，无需换链；
 - 窗口失败时**换新直链续读**（`httpRangeSource.refresh`，上限 8 次；对 `--source-url` 不换链）；
 - 分块/分档判定用**哨兵错误**（`ErrRemoteSourceUnusable`）而非错误文案；
 - 分享内选文件 **size 唯一命中优先**（meta 存归档展示名、分享内是原始名）。

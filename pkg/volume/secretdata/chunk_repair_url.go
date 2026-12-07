@@ -71,6 +71,13 @@ func (h *httpRangeSource) Close() error { return nil }
 // 失败也能快速定位到具体窗口。
 const repairReadWindow = 4 << 20
 
+// repairReadMinSpan 是**自适应拆分**的下限：窗口被截断时逐次减半，直到该尺寸；
+// 仍被截断才认为是链接级问题（走换链/报错）。
+//
+// 真机依据（2026-12-07）：pikpak 直链对**单次 Range 响应**有上限（请求 4 MiB 只回
+// 3,422,701 字节；1–3 MiB 则完整返回）⇒ 固定窗口必然在某些主机/时段失败。
+const repairReadMinSpan = 1 << 20
+
 // ReadAt 分窗读取 [off, off+len(p))：每窗一个 Range 请求，逐窗写入 p。
 func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if len(p) == 0 {
@@ -94,9 +101,10 @@ func (h *httpRangeSource) ReadAt(ctx context.Context, p []byte, off int64) (int,
 	return written, nil
 }
 
-// readWindow 读取单个窗口（一次 Range 请求）；失败且可换链时**换新链接重试同一窗口**。
+// readWindow 读取单个窗口：被截断时**自适应减半**（服务端单响应有上限）；
+// 仍失败且可换链时**换新链接重试同一窗口**。
 func (h *httpRangeSource) readWindow(ctx context.Context, dst []byte, off int64) error {
-	err := h.readWindowOnce(ctx, dst, off)
+	err := h.readSpan(ctx, dst, off)
 	if err == nil {
 		return nil
 	}
@@ -110,7 +118,24 @@ func (h *httpRangeSource) readWindow(ctx context.Context, dst []byte, off int64)
 	}
 	slog.Info("secretdata: 远端源失效，换用新直链续读", "off", off, "refreshes", h.refreshes)
 	h.url = newURL
-	return h.readWindowOnce(ctx, dst, off)
+	return h.readSpan(ctx, dst, off)
+}
+
+// readSpan 读取 [off, off+len(dst))：整段失败且可**减半**时拆成两半分别读（深度受
+// repairReadMinSpan 限制）。这样无论服务端单响应上限多少都能推进，且不牺牲正常时的吞吐。
+func (h *httpRangeSource) readSpan(ctx context.Context, dst []byte, off int64) error {
+	err := h.readWindowOnce(ctx, dst, off)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(dst) <= repairReadMinSpan {
+		return err
+	}
+	half := len(dst) / 2
+	if rerr := h.readSpan(ctx, dst[:half], off); rerr != nil {
+		return rerr
+	}
+	return h.readSpan(ctx, dst[half:], off+int64(half))
 }
 
 // retryableSourceErr 判定「可换链重试」的错误：截断/提前 EOF/状态异常（链接级问题），
