@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
@@ -146,9 +147,10 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return
 	}
-	// 精确分配 + ReadFull：`io.ReadAll` 会从 512B 起指数扩容并多次复制（4MiB 块 ≈ 2–3 次分配、
-	// 额外一份拷贝）；length 已在上面夹到 MaxChunkHashBuf（64MiB，int 安全）。
-	buf := make([]byte, length)
+	// 精确长度 + 池化缓冲：`io.ReadAll` 曾从 512B 指数扩容并多次复制（4MiB 块 ≈ 30 次分配）；
+	// 现在按 length 取缓冲（≤4MiB 从池复用，超出则精确分配），写完后清零归还（明文不跨请求残留）。
+	bufp, buf := acquireChunkBuf(length)
+	defer releaseChunkBuf(bufp, buf)
 	n, rerr := io.ReadFull(seeker, buf)
 	if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
 		s.logReadFailureThrottled(dp.Filename, "", rerr)
@@ -492,4 +494,37 @@ func (s *Service) checksumStoreForRead(dp DownloadPath) (checksum.ChecksumStoreI
 		return nil, ""
 	}
 	return cs, dp.Rel
+}
+
+// ---- 分块读取缓冲池（4MiB 窗口）----
+//
+// 4MiB 块在并发下载下频繁分配会造成 GC 压力；池化 + 归还前清零（明文不得跨请求残留）。
+// 超过池容量的块仍精确分配（不把超大块塞回池，避免常驻大内存）。
+const chunkBufPoolCap = 4 << 20
+
+var chunkBufPool = sync.Pool{New: func() any {
+	b := make([]byte, chunkBufPoolCap)
+	return &b
+}}
+
+func acquireChunkBuf(n int64) (*[]byte, []byte) {
+	p, ok := chunkBufPool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, chunkBufPoolCap)
+		p = &b
+	}
+	if int64(cap(*p)) < n {
+		return nil, make([]byte, n)
+	}
+	return p, (*p)[:n]
+}
+
+func releaseChunkBuf(p *[]byte, b []byte) {
+	if p == nil {
+		return
+	}
+	// 清零整个池块（不只是本次长度）：此前更长的读可能留下明文尾巴。
+	clear((*p)[:cap(*p)])
+	*p = (*p)[:cap(*p)]
+	chunkBufPool.Put(p)
 }
