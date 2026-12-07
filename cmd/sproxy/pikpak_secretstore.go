@@ -13,7 +13,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
@@ -102,7 +103,7 @@ func openPikpakSecretFS(secretRoot string, masterKey []byte) (*secretdata.Secret
 // 回调）；否则回落裸 LocalFS（与 `secretsFSFor` 的「独立目录」分支同口径）。
 func pikpakMasterKeyManager(volRoot *storage.Root, storageRoot string, log *slog.Logger) *secrets.Manager {
 	if volRoot != nil {
-		fs := server.NewRootSecretsFS(volRoot, "secrets", log)
+		fs := secretsview.NewRootSecretsFS(volRoot, "secrets", log)
 		opts := []secrets.ManagerOption{}
 		if c, ok := fs.(interface{ ChmodSecret(name string) error }); ok {
 			opts = append(opts, secrets.WithLocalChmod(c.ChmodSecret))
