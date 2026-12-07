@@ -6,8 +6,10 @@ package chunkrepair
 // repair_test.go 钉住「解析结果 → 直链」的唯一性判据与修复结论判定（2026-12-06）。
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -137,5 +139,26 @@ func TestOutcomeErr_NothingMissingIsSuccess(t *testing.T) {
 	}
 	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{3}, StillMissing: []int{3}}); err == nil {
 		t.Fatal("仍有残留必须报失败")
+	}
+}
+
+// TestExecute_NoCfgIsNotApplicable 未配置备份目录 ⇒ 判「不适用」（不是「失效」）。
+func TestExecute_NoCfgIsNotApplicable(t *testing.T) {
+	t.Parallel()
+	err := Execute(context.Background(), Deps{}, "vol", "gone/x.bin")
+	if err == nil || !errors.Is(err, issues.ErrNotApplicable) {
+		t.Fatalf("未装配应判不适用：%v", err)
+	}
+	if errors.Is(err, issues.ErrObsolete) {
+		t.Fatal("未装配不能当成「失效」")
+	}
+}
+
+// TestRepairViaMetaSource_NotExistIsObsolete 目标不在索引 ⇒ ErrNotExist ⇒ Execute 应转「失效」。
+func TestRepairViaMetaSource_NotExistIsObsolete(t *testing.T) {
+	t.Parallel()
+	err := classifyRepairErr(fmt.Errorf("按 meta 来源修复失败: %w", fs.ErrNotExist))
+	if !errors.Is(err, issues.ErrObsolete) {
+		t.Fatalf("ErrNotExist 必须转 ErrObsolete：%v", err)
 	}
 }

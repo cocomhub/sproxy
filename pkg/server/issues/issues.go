@@ -272,6 +272,13 @@ func New(opts Options) *Manager {
 // 时只能返回普通错误 ⇒ 引擎按退避重试到上限才转人工（白跑 N 轮、日志噪声、`attempts` 虚高）。
 var ErrNotApplicable = errors.New("issues: 该事项不适用自动处理")
 
+// ErrObsolete 由执行器返回，表示「该事项已不成立」（目标文件已被改名/移动/删除，
+// 或复核发现已无问题）⇒ Manager **自动闭环**（不是失败、不转人工、不占后续 tick）。
+//
+// 与 ErrNotApplicable 的区别：后者是「能力/配置层面做不了」需人工介入；本哨兵是
+// 「问题本身消失了」，闭环即可（真机 2026-12-07：`修复分块失败（文件不在索引）` 每轮空转）。
+var ErrObsolete = errors.New("issues: 该事项已失效")
+
 // Report 登记（或合并）一条事项并返回其当前状态。
 //
 // 语义：
@@ -396,10 +403,23 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]Retr
 //  1. **仍不可见**（`syncpkg.ErrStillInvisible`）≠ 失败（用户裁定 2026-12-01）：百度对已写入对象的
 //     元数据/列举可见性可能长期滞后（实测 `ls -l` 报 31066，但文件完整可读、SHA-256 与 meta 一致）
 //     ⇒ 只退避重排、**不累加 Attempts**，避免被「迟迟不可见」耗尽额度后永久弃置；
-//  2. **不适用自动处理**（`ErrNotApplicable`）⇒ 立即转人工（不计失败、不消耗额度）；
-//  3. 其余 ⇒ 真失败，累加 attempts 并退避（达上限转人工）。
+//  2. **已失效**（`ErrObsolete`）⇒ 自动闭环（问题已消失，不是失败）；
+//  3. **被取消/超时**（`context.Canceled/DeadlineExceeded`）⇒ 只延后，不累加 Attempts；
+//  4. **不适用自动处理**（`ErrNotApplicable`）⇒ 立即转人工（不计失败、不消耗额度）；
+//  5. 其余 ⇒ 真失败，累加 attempts 并退避（达上限转人工）。
 func (m *Manager) classifyRunError(id string, err error, now time.Time, res *RetryResult) {
 	if errors.Is(err, syncpkg.ErrStillInvisible) {
+		res.Deferred++
+		m.deferStillInvisible(id, err, now)
+		return
+	}
+	if errors.Is(err, ErrObsolete) {
+		res.Succeeded++
+		m.markResolved(id, "事项已失效（目标已不存在或问题已消失）")
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// 进程关停/重启打断 ⇒ 只延后，**不累加 Attempts**（否则几次重启就把重试额度烧光）。
 		res.Deferred++
 		m.deferStillInvisible(id, err, now)
 		return

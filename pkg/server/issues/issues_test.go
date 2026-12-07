@@ -6,6 +6,8 @@ package issues
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -337,5 +339,53 @@ func TestRunDue_RealMismatchStillCountsAsFailure(t *testing.T) {
 	}
 	if got.Status != StatusNeedsHuman {
 		t.Fatalf("达上限应转 needs_human，实际 %s", got.Status)
+	}
+}
+
+// TestRunDue_ObsoleteResolves 目标已不成立（文件被改名/移动/删除）⇒ 事项**自动闭环**，
+// 不再无限重试（真机 2026-12-07：`修复分块失败（文件不在索引）` 每轮都跑）。
+func TestRunDue_ObsoleteResolves(t *testing.T) {
+	t.Parallel()
+	m := New(Options{Store: NewMemStore(), Clock: func() time.Time { return time.Unix(1000, 0) }})
+	it := m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/b.bin", Retryable: true})
+	execs := map[Kind]RetryFunc{
+		KindBlobChunkMissing: func(context.Context, Item) error {
+			return fmt.Errorf("%w: 目标已不存在（改名/移动/删除）", ErrObsolete)
+		},
+	}
+	res := m.RunDue(context.Background(), time.Unix(1000+3600, 0), execs)
+	if res.Succeeded != 1 || res.Failed != 0 {
+		t.Fatalf("失效事项应按成功闭环：%+v", res)
+	}
+	got, _ := m.Get(it.ID)
+	if got.Status != StatusResolved {
+		t.Fatalf("状态应为 resolved，实际 %s", got.Status)
+	}
+	if !strings.Contains(got.Resolution, "失效") {
+		t.Fatalf("闭环原因应说明目标失效：%q", got.Resolution)
+	}
+}
+
+// TestRunDue_CanceledDoesNotBurnAttempts 执行器被 ctx 取消（重启/关停）⇒ 只延后，
+// **不累加 Attempts**（否则几次重启就把额度烧光，事项被误判为需人工）。
+func TestRunDue_CanceledDoesNotBurnAttempts(t *testing.T) {
+	t.Parallel()
+	m := New(Options{Store: NewMemStore(), Clock: func() time.Time { return time.Unix(1000, 0) }})
+	it := m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/b.go", Retryable: true})
+	execs := map[Kind]RetryFunc{
+		KindBlobChunkMissing: func(context.Context, Item) error {
+			return fmt.Errorf("读取源区间失败: %w", context.Canceled)
+		},
+	}
+	res := m.RunDue(context.Background(), time.Unix(1000+3600, 0), execs)
+	if res.Deferred != 1 || res.Failed != 0 {
+		t.Fatalf("取消应计延后而非失败：%+v", res)
+	}
+	got, _ := m.Get(it.ID)
+	if got.Attempts != 0 {
+		t.Fatalf("不得累加 attempts（实际 %d）", got.Attempts)
+	}
+	if got.Status != StatusOpen && got.Status != StatusRetrying {
+		t.Fatalf("应保持可重试状态，实际 %s", got.Status)
 	}
 }

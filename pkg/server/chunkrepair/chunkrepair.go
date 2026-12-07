@@ -13,7 +13,9 @@ package chunkrepair
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -79,7 +81,16 @@ func Execute(ctx context.Context, d Deps, volumeName, rel string) error {
 	if !ok || mr == nil {
 		return fmt.Errorf("%w: 卷 %q 的后端不支持按 meta 来源修复", issues.ErrNotApplicable, volumeName)
 	}
-	return repairViaMetaSource(ctx, mr, rel, backup)
+	return classifyRepairErr(repairViaMetaSource(ctx, mr, rel, backup))
+}
+
+// classifyRepairErr 把修复错误分流：目标已不存在（改名/移动/删除）⇒ 事项**失效**（自动闭环），
+// 其余原样返回（失败/不适用由上层继续按哨兵分类）。
+func classifyRepairErr(err error) error {
+	if err != nil && errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: 目标文件已不存在（改名/移动/删除）: %w", issues.ErrObsolete, err)
+	}
+	return err
 }
 
 // externalBackend 取外部卷后端（nil 安全）；非外部卷 ⇒ nil。
