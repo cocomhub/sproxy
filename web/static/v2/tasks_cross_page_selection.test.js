@@ -28,7 +28,8 @@ test('选择存「id → 状态」，批量动作能拿到跨页对象', () => {
 });
 
 test('选择条可见且可清空；筛选变更显式清空并提示', () => {
-  assert.match(src, /label\.textContent = n > 0 \? \('已选 ' \+ n \+ ' 项'\) : ''/, '必须显示已选数量');
+  assert.match(src, /var selTxt = n > 0 \? \('已选 ' \+ n \+ ' 项'\) : '';/, '必须显示已选数量');
+  assert.match(src, /window\.v2i18n\.tp\(selTxt\)/, '已选用数字模板翻译（英文模式不得残留中文）');
   assert.match(src, /'v2-cs-tasks-sel-clear'/, '必须有「清空选择」入口');
   assert.match(src, /'筛选已变更，已清空所选'/, '筛选变更必须显式告知（静默清空会让人误判作用范围）');
 });

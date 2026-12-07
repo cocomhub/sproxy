@@ -563,7 +563,10 @@
     var n = sel.length;
     if (label) {
       label.hidden = n === 0;
-      label.textContent = n > 0 ? ('已选 ' + n + ' 项') : '';
+      // 用 i18n 的数字模板（`已选 # 项`）：英文模式下显示「3 selected」，
+      // 而不是把中文拼进页面（运行期 e2e `TestV2I18n_*` 会抓）。
+      var selTxt = n > 0 ? ('已选 ' + n + ' 项') : '';
+      label.textContent = (selTxt && window.v2i18n && window.v2i18n.tp) ? window.v2i18n.tp(selTxt) : selTxt;
     }
     if (clear) { clear.hidden = n === 0; }
   }

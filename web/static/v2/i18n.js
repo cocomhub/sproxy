@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "清空选择": "Clear selection",
+    "已选 # 项": "# selected",
     "筛选已变更，已清空所选": "Filters changed; selection cleared",
     "没有匹配「{{q}}」的{{label}}": "No {{label}} matching \"{{q}}\"",
     "没有匹配当前筛选的{{label}}": "No {{label}} matching the current filters",
