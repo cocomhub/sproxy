@@ -72,7 +72,7 @@ func (s *Service) parseUploadMultipart(w http.ResponseWriter, r *http.Request, l
 		return nil, nil, "", false
 	}
 	// I-3：multipart 解析不读到 EOF，读完全部 body 触发 bodyValidator 哈希校验。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "请求体校验失败"}, http.StatusBadRequest)
 		return nil, nil, "", false
 	}

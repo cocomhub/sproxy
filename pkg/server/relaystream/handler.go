@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
 	"github.com/cocomhub/sproxy/pkg/server/federation"
@@ -101,10 +102,6 @@ type response struct {
 }
 
 // drainAndVerifyBody 读空并丢弃请求体（与装配层同名函数同义：排空以复用连接）。
-func drainAndVerifyBody(r *http.Request) error {
-	_, err := io.Copy(io.Discard, r.Body)
-	return err
-}
 
 func New(rt *hub.MeshRouteTable, logger *slog.Logger) *RelayStreamHandler {
 	if logger == nil {
@@ -237,7 +234,7 @@ func (h *RelayStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		httpjson.Send(w, http.StatusBadRequest, response{Success: false, Message: msgBadRequest})
 		return
 	}

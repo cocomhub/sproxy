@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
 // verifyHandler 处理 POST /api/verify。
@@ -26,7 +28,7 @@ func (h *Handlers) verifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}

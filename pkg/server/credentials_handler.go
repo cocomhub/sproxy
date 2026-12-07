@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 )
 
@@ -136,7 +137,7 @@ func (h *Handlers) renewCredentialHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}
@@ -436,7 +437,7 @@ func (h *Handlers) skExpireHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}
@@ -625,7 +626,7 @@ func (h *Handlers) readAKAddRequest(w http.ResponseWriter, r *http.Request) (*ak
 		sendJSONResponse(w, map[string]any{"error": credentialBodyDecodeError(err)}, http.StatusBadRequest)
 		return nil, false
 	}
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
 		return nil, false
 	}
@@ -721,7 +722,7 @@ func (h *Handlers) akDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, map[string]any{"error": credentialBodyDecodeError(err)}, http.StatusBadRequest)
 		return
 	}
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
 		return
 	}

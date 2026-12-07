@@ -140,7 +140,7 @@ func archiveDecodeBody(w http.ResponseWriter, r *http.Request) (ArchiveRequest, 
 		return req, false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return req, false
 	}

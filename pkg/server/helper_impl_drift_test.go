@@ -240,19 +240,14 @@ func TestUploadingLockMarker_NoDrift(t *testing.T) {
 	}
 }
 
-// ---- 补守卫：写面/只读面迁入后仍存在的四份同构双份实现（2026-09 补） ----
+// ---- 跨包纯函数：已收敛到单源，仅剩 locateForRead 的等价性守卫（2026-09 补，2026-12-05 收敛） ----
 //
-// 下列四份此前**逐字相同但无机械约束**（只有行为测试覆盖正常分支，判定分支走不到）：
-// `drainAndVerifyBody`、`formatContentDisposition` 与两个 `*ChecksumRoot`
-// 包装。补守卫的理由与前述一致：两份实现分处两包、无测试同时驱动二者，一旦分叉只会在
-// 特定边界（非 ASCII 文件名 / storage.Root 相对路径）才显形。
-// （`normalizeOwner` 原在此列，现已下沉为 L0 单源 + 委托守卫。）
-
-// drainProbeRe / dispositionProbeRe 是各守卫的正探针锚点
-// （两份实现归一化后都必须命中的语义标记）。
-var (
-	drainProbeRe = regexp.MustCompile(`io\.Discard`)
-)
+// `formatContentDisposition` → `internal/httpx.ContentDisposition`；
+// `defaultVolumeAllows` → `pkg/volume.DefaultVolumeAllows`；
+// `drainAndVerifyBody` → `internal/httpx.DrainAndVerifyBody` —— 三者都已是**单源实现**，
+// 原「函数体逐字一致」门禁随副本一起删除（没有两份就没有漂移）。
+//
+// 仍保留：`locateForRead` 在 `pkg/files` 与 `pkg/server` 各有一份（依赖各自的卷集合接缝）。
 
 // TestNormalizeOwner_DelegatesToStorage 守卫一条**委托契约**（原先守卫的是"两份实现等价"，
 // 现已改为单源下沉）：空 owner → anonymous 的判定单源在 G0 基础包 `storage.NormalizeOwner`，
@@ -266,13 +261,6 @@ func TestNormalizeOwner_DelegatesToStorage(t *testing.T) {
 			t.Errorf("%s 的 normalizeOwner 未委托 storage.NormalizeOwner（单源被破坏）：\n%s", path, body)
 		}
 	}
-}
-
-// TestDrainAndVerifyBody_ImplParity 断言两份 drainAndVerifyBody 的函数体逐字一致。
-// 该函数触发 SproxySig bodyValidator 的 EOF 哈希比对（I-3）：一侧漏读会让篡改的请求体
-// 在部分路径上绕过验签。
-func TestDrainAndVerifyBody_ImplParity(t *testing.T) {
-	assertImplParity(t, "drainAndVerifyBody", "pkg/files/service.go", "pkg/server/auth.go", 40, drainProbeRe)
 }
 
 // TestAtomicRenameRoot_DelegatesToStorage 守卫一条**委托契约**：`pkg/files` 与
