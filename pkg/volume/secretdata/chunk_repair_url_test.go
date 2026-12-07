@@ -286,3 +286,26 @@ func TestHTTPRangeSource_TransportErrorIsUnusable(t *testing.T) {
 		t.Fatalf("传输失败应归入 ErrRemoteSourceUnusable：%v", err)
 	}
 }
+
+// TestProbeTailAvailable 尾部探测：完整源 ⇒ nil；声明完整但实际截断（416）⇒ ErrRemoteSourceTruncated。
+// 真机 2026-12-07：免费账号只开放 ~56.9% 数据，越界恒 416；提前探测可避免每轮白读上百 MB。
+func TestProbeTailAvailable(t *testing.T) {
+	t.Parallel()
+	full := bytes.Repeat([]byte("x"), 4096)
+	okSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "a.bin", time.Unix(0, 0), bytes.NewReader(full))
+	}))
+	t.Cleanup(okSrv.Close)
+	if err := probeTailAvailable(context.Background(), okSrv.Client(), okSrv.URL+"/a.bin", int64(len(full))); err != nil {
+		t.Fatalf("完整源尾部应可读：%v", err)
+	}
+	// 声明 4096 但只提供 1024：ServeContent 对越界 Range 自动回 416。
+	short := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "a.bin", time.Unix(0, 0), bytes.NewReader(full[:1024]))
+	}))
+	t.Cleanup(short.Close)
+	err := probeTailAvailable(context.Background(), short.Client(), short.URL+"/a.bin", int64(len(full)))
+	if err == nil || !errors.Is(err, ErrRemoteSourceTruncated) {
+		t.Fatalf("截断源应返回 ErrRemoteSourceTruncated：%v", err)
+	}
+}
