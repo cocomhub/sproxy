@@ -33,3 +33,23 @@ func BenchmarkReadChunkBuffer(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkChunkBufAllocation 对比 4MiB 分块缓冲的两种来源：make vs 池化（含清零）。
+func BenchmarkChunkBufAllocation(b *testing.B) {
+	const n = 4 << 20
+	b.Run("make", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			buf := make([]byte, n)
+			_ = len(buf)
+		}
+	})
+	b.Run("pool", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			p, buf := acquireChunkBuf(n)
+			_ = len(buf)
+			releaseChunkBuf(p, buf)
+		}
+	})
+}
