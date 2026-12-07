@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -463,20 +464,54 @@ func (s *Service) collectRmdirTargets(owner, rel string, tnt0 *storage.Tenant) [
 		targets = append(targets, rmTarget{volName: "", tnt: tnt0})
 	} else {
 		view := volume.AllowedVolumes(s.rt.volSet().All(), owner)
-		for _, v := range view {
+		// 逐卷 Stat 探测改为**有界并行**（真机 404 需扫全部卷：7 卷串行 × ~0.5s = 3.5s）。
+		// 结果仍按 view 顺序收集 ⇒ 默认卷优先/删除顺序语义不变。
+		targets = probeVolumesOrdered(view, func(v volume.Volume) (rmTarget, bool) {
 			rt := s.rt.volSet().Root(v.Name)
 			if rt == nil {
-				continue
+				return rmTarget{}, false
 			}
 			// 探测用卷根相对 <owner>/<rel>（不创建租户目录）；确认存在再取租户操作。
 			if _, statErr := rt.Stat(owner + "/" + rel); statErr != nil {
-				continue
+				return rmTarget{}, false
 			}
 			tnt := s.rt.volumeTenant(v.Name, owner)
 			if tnt == nil || tnt.Root() == nil {
-				continue
+				return rmTarget{}, false
 			}
-			targets = append(targets, rmTarget{volName: v.Name, tnt: tnt})
+			return rmTarget{volName: v.Name, tnt: tnt}, true
+		})
+	}
+	return targets
+}
+
+// rmdirProbeConcurrency 是逐卷存在性探测的并发上限（远端 Stat 延迟大，8 路足以隐藏；
+// 过低仍串行累加 RTT，过高对网盘无谓施压）。
+const rmdirProbeConcurrency = 8
+
+// probeVolumesOrdered 有界并行探测各卷并**按 view 顺序**返回命中项（丢弃未命中）。
+func probeVolumesOrdered(view []volume.Volume, probe func(volume.Volume) (rmTarget, bool)) []rmTarget {
+	if len(view) == 0 {
+		return nil
+	}
+	found := make([]rmTarget, len(view))
+	ok := make([]bool, len(view))
+	sem := make(chan struct{}, rmdirProbeConcurrency)
+	var wg sync.WaitGroup
+	for i := range view {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			found[i], ok[i] = probe(view[i])
+		}(i)
+	}
+	wg.Wait()
+	targets := make([]rmTarget, 0, len(view))
+	for i := range found {
+		if ok[i] {
+			targets = append(targets, found[i])
 		}
 	}
 	return targets
