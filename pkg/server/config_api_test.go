@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/signaling"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel"
@@ -672,8 +674,8 @@ func doSignalPost(t *testing.T, url string) (int, string) {
 	}
 	r.Header.Set(headerContentType, contentTypeJSON)
 	// 已注册节点身份 + per-node secret，且与 testAccessKey mesh 一致。
-	r.Header.Set(signalNodeHeader, "peer-a")
-	r.Header.Set(signalNodeSecretHeader, "sec-a")
+	r.Header.Set(signaling.SignalNodeHeader, "peer-a")
+	r.Header.Set(signaling.SignalNodeSecretHeader, "sec-a")
 	signBodyRequest(r, testAccessKey, testAccessSecret, []byte(bodyStr))
 	resp, err := testHTTPClient(t).Do(r)
 	if err != nil {

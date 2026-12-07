@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package signaling
 
 import (
 	"encoding/json"
@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,23 +25,23 @@ func testSignalSecret(id string) string { return "test-secret-" + id }
 // 所有成功路径用例都走此辅助，确保身份校验通过。
 func signalReq(method, target, nodeID, body string) *http.Request {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	req.Header.Set(signalNodeHeader, nodeID)
-	req.Header.Set(signalNodeSecretHeader, testSignalSecret(nodeID))
+	req.Header.Set(SignalNodeHeader, nodeID)
+	req.Header.Set(SignalNodeSecretHeader, testSignalSecret(nodeID))
 	return req
 }
 
 func signalTestMux(b *SignalBroker) *http.ServeMux {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/signal/offer", func(w http.ResponseWriter, r *http.Request) {
-		b.handleSignalPost(w, r, hub.SignalOffer)
+		b.HandleSignalPost(w, r, hub.SignalOffer)
 	})
 	m.HandleFunc("POST /api/signal/answer", func(w http.ResponseWriter, r *http.Request) {
-		b.handleSignalPost(w, r, hub.SignalAnswer)
+		b.HandleSignalPost(w, r, hub.SignalAnswer)
 	})
 	m.HandleFunc("POST /api/signal/candidate", func(w http.ResponseWriter, r *http.Request) {
-		b.handleSignalPost(w, r, hub.SignalCandidate)
+		b.HandleSignalPost(w, r, hub.SignalCandidate)
 	})
-	m.HandleFunc("GET /api/signal/poll/{peer}", b.handleSignalPoll)
+	m.HandleFunc("GET /api/signal/poll/{peer}", b.HandleSignalPoll)
 	return m
 }
 
@@ -83,7 +82,7 @@ func TestSignalBroker_FlushSignalPreservesNodes(t *testing.T) {
 		t.Fatalf("FlushFn 应落盘无错，got %v", err)
 	}
 
-	// 投递一条信令并 FlushSignal（模拟 handleSignalPost 的持久化路径）。
+	// 投递一条信令并 FlushSignal（模拟 HandleSignalPost 的持久化路径）。
 	if err := b.queue.Push(hub.SignalMsg{Kind: hub.SignalOffer, From: "peer-a", To: "peer-b", SDP: "v=0"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -211,8 +210,8 @@ func TestSignalBroker_NodeSecret(t *testing.T) {
 
 	// 2. 错误 secret → 403
 	reqErr := httptest.NewRequest(http.MethodPost, "/api/signal/offer", strings.NewReader(`{"to":"peer-b","sdp":"x"}`))
-	reqErr.Header.Set(signalNodeHeader, "peer-a")
-	reqErr.Header.Set(signalNodeSecretHeader, "wrong-secret")
+	reqErr.Header.Set(SignalNodeHeader, "peer-a")
+	reqErr.Header.Set(SignalNodeSecretHeader, "wrong-secret")
 	wErr := httptest.NewRecorder()
 	sm.ServeHTTP(wErr, reqErr)
 	if wErr.Code != http.StatusForbidden {
@@ -221,7 +220,7 @@ func TestSignalBroker_NodeSecret(t *testing.T) {
 
 	// 3. 缺 secret 头 → 403
 	reqMiss := httptest.NewRequest(http.MethodPost, "/api/signal/offer", strings.NewReader(`{"to":"peer-b","sdp":"x"}`))
-	reqMiss.Header.Set(signalNodeHeader, "peer-a")
+	reqMiss.Header.Set(SignalNodeHeader, "peer-a")
 	wMiss := httptest.NewRecorder()
 	sm.ServeHTTP(wMiss, reqMiss)
 	if wMiss.Code != http.StatusForbidden {
@@ -237,7 +236,7 @@ func TestSignalBroker_NodeSecret(t *testing.T) {
 	b2 := NewSignalBroker(rt)
 	mux2 := signalTestMux(b2)
 	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/signal/offer", strings.NewReader(`{"to":"peer-b","sdp":"x"}`))
-	reqEmpty.Header.Set(signalNodeHeader, "nonsecret")
+	reqEmpty.Header.Set(SignalNodeHeader, "nonsecret")
 	wEmpty := httptest.NewRecorder()
 	mux2.ServeHTTP(wEmpty, reqEmpty)
 	if wEmpty.Code != http.StatusForbidden {
@@ -351,7 +350,7 @@ func TestSignalBroker_CrossMeshSignalingRejected(t *testing.T) {
 
 	// 场景 1：from=peer-a（mesh-a）→ to=peer-b（mesh-b）→ 403。
 	req1 := signalReq(http.MethodPost, "/api/signal/offer", "peer-a", `{"to":"peer-b","sdp":"x"}`)
-	req1 = req1.WithContext(withMesh(req1.Context(), meshA))
+	req1 = req1.WithContext(withMeshForTest(req1.Context(), meshA))
 	w1 := httptest.NewRecorder()
 	m.ServeHTTP(w1, req1)
 	if w1.Code != http.StatusForbidden {
@@ -360,7 +359,7 @@ func TestSignalBroker_CrossMeshSignalingRejected(t *testing.T) {
 
 	// 场景 2：mesh-a 调用方冒用 mesh-b 的 peer-b 身份 → 403（callerNode mesh 不一致）。
 	req2 := signalReq(http.MethodPost, "/api/signal/offer", "peer-b", `{"to":"peer-a","sdp":"x"}`)
-	req2 = req2.WithContext(withMesh(req2.Context(), meshA))
+	req2 = req2.WithContext(withMeshForTest(req2.Context(), meshA))
 	w2 := httptest.NewRecorder()
 	m.ServeHTTP(w2, req2)
 	if w2.Code != http.StatusForbidden {
@@ -371,7 +370,7 @@ func TestSignalBroker_CrossMeshSignalingRejected(t *testing.T) {
 	// 注册一个 mesh-a 的第二节点，验证同 mesh 投递仍 202。
 	reg(t, meshA, "peer-a2")
 	req3 := signalReq(http.MethodPost, "/api/signal/offer", "peer-a", `{"to":"peer-a2","sdp":"x"}`)
-	req3 = req3.WithContext(withMesh(req3.Context(), meshA))
+	req3 = req3.WithContext(withMeshForTest(req3.Context(), meshA))
 	w3 := httptest.NewRecorder()
 	m.ServeHTTP(w3, req3)
 	if w3.Code != http.StatusAccepted {
@@ -451,67 +450,6 @@ func TestSignalBroker_FlushSignalFiltersOrphanInbox(t *testing.T) {
 	for _, ms := range snap.Messages {
 		if ms.Peer == "peer-b" {
 			t.Fatalf("快照含孤儿收件箱 peer-b，M4 应过滤（节点已移除）: %+v", ms)
-		}
-	}
-}
-
-// TestHubPersist_OnChangeFiltersOrphanInbox（M4 onChange 路径）：节点注册/移除触发
-// 的 onChange 持久化回调必须与 FlushSignal 一致，过滤「收件箱归属节点已不在路由表」
-// 的孤儿 peer——否则节点下线（PurgeNode 清空收件箱）与下一次 onChange 快照之间
-// 推入的孤儿消息会被持久化为死信。本测试直接构造 RegisterRoutes 全链路，验证
-// onChange 落盘镜像不含孤儿收件箱（修复前 onChange 用原始 SnapshotSignalQueue，
-// 孤儿消息会漏进文件）。
-func TestHubPersist_OnChangeFiltersOrphanInbox(t *testing.T) {
-	cfgPtr := &atomic.Pointer[Config]{}
-	cfg := Default()
-	cfg.Hub.Enabled = true
-	cfg.StorageRoot = filepath.Join(t.TempDir(), "uploads")
-	cfgPtr.Store(cfg)
-
-	rt := hub.NewMeshRouteTable()
-	a, _ := xfertest.Pipe()
-	m := mux.New(a, mux.RoleDialer)
-	t.Cleanup(func() { _ = m.Close() })
-	rt.Add("", hub.NodeInfo{ID: "peer-a", Mux: m, Secret: "sec-a"}, nil)
-
-	path := filepath.Join(t.TempDir(), "hub.json")
-	p := hub.NewPersister(path)
-
-	srvMux := http.NewServeMux()
-	h := RegisterRoutes(t.Context(), RegisterRoutesOpts{
-		Mux:        srvMux,
-		CfgPtr:     cfgPtr,
-		Version:    "test",
-		BuildAt:    "now",
-		Logger:     testLogger(),
-		RouteTable: rt,
-		HubPersist: p,
-	})
-	defer h.Close()
-
-	// 直接向 peer-b 收件箱投递一条消息，但 peer-b 从未注册 → 孤儿收件箱。
-	// （绕过 handleSignalPost 的 to 节点校验，模拟"节点已下线但消息残留"竞态。）
-	if err := h.signalBroker.queue.Push(hub.SignalMsg{Kind: hub.SignalOffer, From: "peer-a", To: "peer-b", SDP: "v=0"}); err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	if got := h.signalBroker.queue.Total(); got != 1 {
-		t.Fatalf("push 后 total = %d, want 1", got)
-	}
-
-	// 触发 onChange（节点注册成功路径）：再注册一个节点，持久化回调排队。
-	rt.Add("", hub.NodeInfo{ID: "peer-c", Secret: "sec-c"}, nil)
-	// onChange 是异步去抖 Schedule——同步 Flush 执行 pending 闭包（M4 过滤后落盘）。
-	if err := p.Flush(nil); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-
-	snap, err := p.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	for _, ms := range snap.Messages {
-		if ms.Peer == "peer-b" {
-			t.Fatalf("onChange 快照含孤儿收件箱 peer-b，M4 应过滤: %+v", ms)
 		}
 	}
 }

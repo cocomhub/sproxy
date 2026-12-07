@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/signaling"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
@@ -271,7 +273,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		rebalanceProg:     metrics.NewRebalanceProgress(),
 		shareStore:        share.NewStore(log.With("component", "share")),
 		routeTable:        opts.RouteTable,
-		signalBroker:      NewSignalBroker(opts.RouteTable),
+		signalBroker:      signaling.NewSignalBroker(opts.RouteTable),
 		hubPersist:        opts.HubPersist,
 		hubID:             cfg.Hub.NodeID,
 		removeMovedSource: opts.RemoveMovedSource, // 测试注入 opt；nil = 默认 storage.Root.Remove

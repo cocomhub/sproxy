@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/signaling"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
@@ -389,7 +391,7 @@ type hubDeps struct {
 	relayStream *relaystream.RelayStreamHandler
 	// hubID 是本 hub 身份（config hub.node_id），跨 hub 转发防环路径记录用。
 	hubID        string
-	signalBroker *SignalBroker
+	signalBroker *signaling.SignalBroker
 	hubPersist   *hub.Persister // hub 状态持久化器（配置 hub.persist_file 时注入；nil = 不持久化）
 	// meshRuntimeInfo 是跨节点面/角色的**运行态**提供者（装配层注入，见 mesh_status.go）。
 	// nil = 未注入（视图只反映配置态）。
