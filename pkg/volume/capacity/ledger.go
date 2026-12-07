@@ -645,6 +645,9 @@ type Ledger struct {
 	// 真机 vaultlocal 285 个小分片全扫一次 3.9s（每次 TryAdd/Total 都扫 ⇒ 上传/用量查询都慢）；
 	// 缓存后只做 Stat（内存索引级）即可。size+mtime 任一变化 ⇒ 重新读取。
 	shardSums map[string]shardSum
+	// sumCacheLoaded / sumsDirty 是分片求和缓存的磁盘持久化状态（见 ledger_sumcache.go）。
+	sumCacheLoaded bool
+	sumsDirty      bool
 }
 
 // shardSum 是分片行的缓存：size/mtime 作为失效判据（分片只追加 ⇒ size 单调增）。
@@ -866,11 +869,13 @@ func (l *Ledger) shardTotalLocked(name string) (int64, bool) {
 			l.shardSums = make(map[string]shardSum)
 		}
 		l.shardSums[name] = shardSum{size: size, mtime: mtime, total: total}
+		l.sumsDirty = true
 	}
 	return total, true
 }
 
 func (l *Ledger) scanLocked() (int64, bool) {
+	l.loadShardSumCacheLocked()
 	names, err := l.shardNamesLocked()
 	if err != nil {
 		l.markCorruptLocked()
@@ -911,6 +916,7 @@ func (l *Ledger) scanLocked() (int64, bool) {
 		return 0, false
 	}
 	l.corrupt = false
+	l.saveShardSumCacheLocked()
 	return total, true
 }
 

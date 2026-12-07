@@ -109,3 +109,50 @@ func TestLedger_ShardSumCacheSeesOtherProcessAppend(t *testing.T) {
 		t.Fatalf("跨进程追加后 l1.Total=(%d,%v)，want (17,true)", v, ok)
 	}
 }
+
+// TestLedger_SumCachePersistsAcrossRestart 锁定分片求和缓存持久化：新进程实例首次 Total
+// 只做 Stat、不重读分片；分片变化后仍会重读并更新。
+func TestLedger_SumCachePersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "quota")
+	l1, err := OpenLedger(dir, "node-persist")
+	if err != nil {
+		t.Fatalf("OpenLedger l1: %v", err)
+	}
+	defer l1.Close()
+	if aerr := l1.Add(5); aerr != nil {
+		t.Fatalf("l1.Add: %v", aerr)
+	}
+	if v, _ := l1.Total(); v != 5 {
+		t.Fatalf("l1.Total=%d，want 5", v)
+	}
+
+	base, err := newOSStore(dir)
+	if err != nil {
+		t.Fatalf("newOSStore: %v", err)
+	}
+	cs := &countStatStore{osStore: base}
+	l2, err := newLedger(cs, "node-persist")
+	if err != nil {
+		t.Fatalf("newLedger l2: %v", err)
+	}
+	defer l2.Close()
+	if v, ok := l2.Total(); !ok || v != 5 {
+		t.Fatalf("l2.Total=(%d,%v)，want (5,true)", v, ok)
+	}
+	if got := cs.reads.Load(); got != 0 {
+		t.Fatalf("新实例应命中持久化求和缓存（不得重读分片）：reads=%d", got)
+	}
+	if cs.stats.Load() == 0 {
+		t.Fatal("应 stat 校验缓存")
+	}
+	if aerr := l2.Add(3); aerr != nil {
+		t.Fatalf("l2.Add: %v", aerr)
+	}
+	if v, _ := l2.Total(); v != 8 {
+		t.Fatalf("追加后 l2.Total=%d，want 8", v)
+	}
+	if cs.reads.Load() == 0 {
+		t.Fatal("分片变化后必须重读")
+	}
+}
