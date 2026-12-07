@@ -117,7 +117,7 @@ func (h *Handlers) usageReportHandler(w http.ResponseWriter, r *http.Request) {
 	reports := h.usageReports(owner, all, from, to)
 	if format == "csv" {
 		w.Header().Set(headerContentType, "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="usage-report.csv"`)
+		w.Header().Set(headerContentDisposition, formatContentDisposition("usage-report.csv"))
 		_, _ = w.Write([]byte(renderUsageCSV(reports)))
 		return
 	}
