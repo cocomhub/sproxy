@@ -10,6 +10,10 @@ package archcheck
 //   - 名字含 `"` 时提前截断参数值（卷名可来自配置文件，未经 ValidSegmentName 校验）；
 //   - 非 ASCII 名没有 `filename*` ⇒ 中文/日文下载名丢失。
 //
+// 2026-12-05 收敛后：实现唯一在 `internal/httpx.ContentDisposition`（此前 `pkg/server` 与
+// `pkg/files` 各一份、靠「函数体逐字一致」门禁维持同步 —— 现已删除副本与一致性门禁）。
+// 本门禁继续拦「又有人手写头值」。
+//
 // 判据：`pkg/` `internal/` `cmd/` 的非测试代码**不得**手写 `"attachment; filename"` 字面量
 // （必须调用 `formatContentDisposition`）。扫描面下限防「零命中即通过」。
 

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -172,7 +174,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 func setChunkResponseHeaders(w http.ResponseWriter, filename string, offset, length, fileSize int64) {
 	w.Header().Set(headerContentType, contentTypeOctetStream)
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, fileSize))
-	w.Header().Set("Content-Disposition", formatContentDisposition(filename))
+	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filename))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", length))
 }
 
@@ -182,7 +184,7 @@ func setChunkResponseHeaders(w http.ResponseWriter, filename string, offset, len
 // 416 响应里。零长度 200 响应按 RFC 只需 Content-Length: 0。
 func setEmptyChunkHeaders(w http.ResponseWriter, filename string) {
 	w.Header().Set(headerContentType, contentTypeOctetStream)
-	w.Header().Set("Content-Disposition", formatContentDisposition(filename))
+	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filename))
 	w.Header().Set("Content-Length", "0")
 }
 

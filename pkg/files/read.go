@@ -379,7 +379,7 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Disposition", formatContentDisposition(dp.Filename))
+	w.Header().Set("Content-Disposition", httpx.ContentDisposition(dp.Filename))
 	w.Header().Set(headerContentType, contentTypeOctetStream)
 	w.Header().Set("Accept-Ranges", "bytes")
 	if of.Checksum != "" {

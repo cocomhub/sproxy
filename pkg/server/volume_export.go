@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -113,7 +114,7 @@ func (h *Handlers) exportVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	// 遇到名字里的 `"` 会提前截断参数（`safeManifestName` 已把不安全字符换成 `_`，这里是
 	// 第二道防线）；非 ASCII 也能正确编码。
 	w.Header().Set(headerContentDisposition,
-		formatContentDisposition(fmt.Sprintf("volume-%s-%d.tar", safeManifestName(volName), time.Now().Unix())))
+		httpx.ContentDisposition(fmt.Sprintf("volume-%s-%d.tar", safeManifestName(volName), time.Now().Unix())))
 	w.WriteHeader(http.StatusOK)
 
 	tw := tar.NewWriter(w)

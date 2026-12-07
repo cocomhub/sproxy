@@ -258,8 +258,7 @@ func TestUploadingLockMarker_NoDrift(t *testing.T) {
 // drainProbeRe / dispositionProbeRe 是各守卫的正探针锚点
 // （两份实现归一化后都必须命中的语义标记）。
 var (
-	drainProbeRe       = regexp.MustCompile(`io\.Discard`)
-	dispositionProbeRe = regexp.MustCompile(`FormatMediaType|filename\*`)
+	drainProbeRe = regexp.MustCompile(`io\.Discard`)
 )
 
 // TestNormalizeOwner_DelegatesToStorage 守卫一条**委托契约**（原先守卫的是"两份实现等价"，
@@ -281,13 +280,6 @@ func TestNormalizeOwner_DelegatesToStorage(t *testing.T) {
 // 在部分路径上绕过验签。
 func TestDrainAndVerifyBody_ImplParity(t *testing.T) {
 	assertImplParity(t, "drainAndVerifyBody", "pkg/files/service.go", "pkg/server/auth.go", 40, drainProbeRe)
-}
-
-// TestFormatContentDisposition_ImplParity 断言两份 formatContentDisposition 的函数体逐字一致。
-// 非 ASCII 文件名的 RFC 5987 编码是 HTTP 契约，两侧分叉会让同一文件在不同端点上得到
-// 不同的 Content-Disposition（客户端另存文件名不一致）。
-func TestFormatContentDisposition_ImplParity(t *testing.T) {
-	assertImplParity(t, "formatContentDisposition", "pkg/files/chunked_response.go", "pkg/server/response.go", 100, dispositionProbeRe)
 }
 
 // TestAtomicRenameRoot_DelegatesToStorage 守卫一条**委托契约**：`pkg/files` 与
