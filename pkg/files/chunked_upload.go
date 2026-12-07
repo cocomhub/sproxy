@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/internal/shortid"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -180,7 +181,7 @@ func (s *Service) UploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "请求体校验失败"}, http.StatusBadRequest)
 		return
 	}

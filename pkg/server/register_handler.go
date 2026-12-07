@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/otp"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
@@ -469,7 +470,7 @@ func (h *Handlers) validateCredentialBody(w http.ResponseWriter, r *http.Request
 		}
 		// 空 body（EOF）允许：仅可选字段端点。
 	}
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		sendJSONResponse(w, map[string]any{"error": msgBadRequest}, http.StatusBadRequest)
 		return true
 	}

@@ -1042,19 +1042,15 @@ func (h *Handlers) volumePoolForTenant(tnt *storage.Tenant) *quota.Pool {
 // 文件门禁范围，§6「meta 单点权威 + 默认卷为元数据面」/§11「cloud/archive 产物落默认卷」）：
 //   - /api/stats 聚合（statsRootFor）：仍聚合默认卷 owner 根的**总量文件数/字节**（无文件名/内容）；
 //   - sync pull 目标（syncTenantRoot）：按 owner 解析默认卷 user 根，pull 产物写默认卷 user 桶；
-//   - cloud-archive 源/输出（cloud_archive_handler）：cloud 桶与 archive 桶均默认卷，owner 可经
-//     自建归档回读默认卷上自己生成的内容。
+//   - cloud-archive 源/输出：cloud 桶与 archive 桶均默认卷（owner 可回读自己生成的归档）。
 //
 // 若未来把「排除」理解为撤销 owner 对默认卷一切内容访问，需另行调整上述聚合/服务端桶例外。
 func (h *Handlers) defaultVolumeAllows(owner string) bool {
-	// 未装配（旧装配路径，无卷语义）⇒ 恒 true（唯一根即默认）。
-	// **必须在这里判具体指针**：`h.volSet` 是 nil 指针时传入接口参数会变成
-	// **typed-nil 非 nil 接口**（AGENTS.md 的 typed-nil 陷阱）⇒ 下游方法在 nil 接收者上 panic。
+	// 未装配 ⇒ 恒 true；**必须判具体指针**：nil 指针传入接口参数会成为 typed-nil（非 nil 接口）。
 	if h.volSet == nil {
 		return true
 	}
-	// 判据唯一实现在 pkg/volume（与 pkg/files 同一函数，2026-12-05 收敛）。
-	return volume.DefaultVolumeAllows(h.volSet, normalizeOwner(owner))
+	return volume.DefaultVolumeAllows(h.volSet, normalizeOwner(owner)) // 唯一实现（与 pkg/files 同一函数）
 }
 
 // 注：primaryViewTenant 已于文件服务抽取时下沉 pkg/files（领域内纯策略：只依赖

@@ -129,7 +129,7 @@
 //
 // # 跨族共享的纯函数
 //
-// `fileChecksumRoot`、`atomicRenameRoot`、`drainAndVerifyBody`、
+// `fileChecksumRoot`、`atomicRenameRoot`、`httpx.DrainAndVerifyBody`、
 // `defaultVolumeAllows`、`locateForRead`（五个都在本文件末尾，按此顺序）
 // 与 `formatContentDisposition`
 // （在 `chunked_response.go`）、`volumePoolForTenant`（在 `version_store.go`）、
@@ -138,7 +138,7 @@
 // 既不能随本族从那边删走、本包也无法 import `pkg/server`（规则③）。故本包持**语义等价的
 // 本地实现**，逐条注明对应实现，并由 `pkg/server` 的源码级等价断言守卫
 // `atomicRenameRoot`、`volumePoolForTenant`、`volumeFileExists`、`copyWithContext`、
-// `defaultVolumeAllows`、`locateForRead`、`drainAndVerifyBody`、`formatContentDisposition`、
+// `locateForRead`（其余已收敛到 `internal/httpx` / `pkg/volume`）、
 // `normalizeOwner` 与两个 `*ChecksumRoot` 包装。
 //
 // `checksumReader` **不属**此类：它已改为委托 G0 基础包 `checksum.Reader`（单一事实源），
@@ -877,7 +877,7 @@ func (s *Service) sendJSON(w http.ResponseWriter, response any, statusCode int) 
 }
 
 // 本文件末尾是**跨族共享纯函数**在本包内的等价实现（checksumReader / fileChecksumRoot /
-// atomicRenameRoot / drainAndVerifyBody / defaultVolumeAllows / locateForRead）与
+// atomicRenameRoot / locateForRead）与
 // 本包**独有**的 verifyFileWithChecksumRoot（其 pkg/server 副本已随写面删除，见各函数注释）。
 // 前六个在 pkg/server 侧各自另有消费者（读面/写面/版本族），既不能随本族迁走、本包也无法
 // import pkg/server（规则③），按接缝判据（纯计算/纯策略不进接缝）只能下沉为本地实现。
@@ -938,20 +938,6 @@ func verifyFileWithChecksumRoot(root *storage.Root, rel, expectedChecksum string
 // （任一侧重新内联重试循环即红）。
 func atomicRenameRoot(root *storage.Root, srcRel, dstRel string) error {
 	return root.AtomicRename(srcRel, dstRel)
-}
-
-// drainAndVerifyBody 强制消费请求体剩余部分，触发 SproxySig bodyValidator 的 EOF 哈希比对。
-// json.Decoder / ParseMultipartForm 读到自身需要的数据后即返回、不读到 EOF，导致 bodyValidator
-// 的哈希比对永不触发；此处兜底读完整个 body——body 被篡改（哈希不匹配）时返回错误，
-// 调用方应在响应前拒绝（400）。
-//
-// 对应 pkg/server.drainAndVerifyBody（该函数在 pkg/server 侧另有 **19 个消费者**——口径：
-// `grep -rn 'drainAndVerifyBody(' pkg/server/*.go` 去掉测试文件、注释行与函数声明行；
-// 写面迁入前为 **22** 个，迁走的 **3** 个已改为调用本包实现）：
-// 实现完全相同（io.Copy 到 io.Discard，返回其错误）。
-func drainAndVerifyBody(r *http.Request) error {
-	_, err := io.Copy(io.Discard, r.Body)
-	return err
 }
 
 // defaultVolumeAllows 判断 owner 是否被默认卷 ACL 放行（读/删/改名「未命中回落默认租户」前

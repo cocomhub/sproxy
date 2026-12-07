@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/internal/shortid"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -120,7 +121,7 @@ func (s *Service) parseChunkRequest(w http.ResponseWriter, r *http.Request) (upl
 		return "", 0, "", "", nil, nil, false
 	}
 	// I-3：multipart 解析不读到 EOF，读完全部 body 触发 bodyValidator 哈希校验。
-	if err := drainAndVerifyBody(r); err != nil {
+	if err := httpx.DrainAndVerifyBody(r); err != nil {
 		s.sendJSON(w, ChunkUploadResponse{Success: false, Message: "请求体校验失败"}, http.StatusBadRequest)
 		return "", 0, "", "", nil, nil, false
 	}

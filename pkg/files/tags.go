@@ -33,6 +33,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -729,7 +730,7 @@ func (s *Service) parseTagsBody(w http.ResponseWriter, r *http.Request) (rels, t
 		return nil, nil, false // body 解析失败但查询参数可兜底
 	}
 	// body 解析失败且无查询参数兜底 → 400（body 非空但非法）。
-	if err := drainAndVerifyBody(r); err == nil {
+	if err := httpx.DrainAndVerifyBody(r); err == nil {
 		s.sendJSON(w, UploadResponse{Success: false, Message: "无法解析请求体"}, http.StatusBadRequest)
 		return nil, nil, true
 	}

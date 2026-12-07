@@ -304,10 +304,6 @@ func (h *Handlers) authenticateAPIKey(w http.ResponseWriter, r *http.Request, cf
 // json.Decoder / ParseMultipartForm 读到自身需要的数据后即返回、不读到 EOF，导致 bodyValidator
 // 的哈希比对永不触发；此处兜底读完整个 body——body 被篡改（哈希不匹配）时返回错误，
 // 调用方应在响应前拒绝（400）。合法 body 读到 EOF 校验通过，无副作用。
-func drainAndVerifyBody(r *http.Request) error {
-	_, err := io.Copy(io.Discard, r.Body)
-	return err
-}
 
 // verifiedCredential 是 SproxySig 验签命中的凭据（AK + 匹配条目的 SK + mesh + 条目 ID）。
 type verifiedCredential struct {
