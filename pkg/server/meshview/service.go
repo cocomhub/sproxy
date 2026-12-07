@@ -51,21 +51,21 @@ const RoutePrefix = "/api/mesh"
 // cfg / owner / normalizeOwner 是 **nil 安全访问器**（Deps 字段为函数类型，
 // 未注入时字段本身为 nil，直接调用会 panic —— 搬迁时实测）。
 func (s *Service) cfg() *config.Config {
-	if s.d.Cfg == nil {
+	if s == nil || s.d.Cfg == nil {
 		return nil
 	}
 	return s.d.Cfg()
 }
 
 func (s *Service) owner(r *http.Request) string {
-	if s.d.Owner == nil {
+	if s == nil || s.d.Owner == nil {
 		return ""
 	}
 	return s.d.Owner(r)
 }
 
 func (s *Service) normalizeOwner(v string) string {
-	if s.d.NormalizeOwner == nil {
+	if s == nil || s.d.NormalizeOwner == nil {
 		return v
 	}
 	return s.d.NormalizeOwner(v)
