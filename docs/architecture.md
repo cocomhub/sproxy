@@ -816,6 +816,8 @@ VolumeView(name, ViewUser)
 - **加密卷（at-rest）**：默认下发**明文**（加密只在存储层，与 DAV/S3/分享/预览语义一致），
   `?ciphertext=1` 显式导出存储原样密文；尺寸/`Content-Range`/Range 一律按**明文坐标**
   （`storage.Root.LogicalSize`），密文坐标仅在 `ciphertext=1` 分支。
+  **分块下载定位必须用 `Seek`（`SeekPlain` 跳块）**，不得 `CopyN` 丢弃前缀——后者会解密
+  offset 之前的全部块（大文件末尾 4 MiB 分块 = O(offset) 解密）；`Seek` 失败按 416 处理。
 - **分块加密帧格式的唯一实现 = `pkg/cipherstream`**（`[magic][4B chunk]` + 逐块
   `[4B len][nonce|ct|tag]`）：服务端 at-rest 加密卷（`pkg/sync.EncryptedFS`、
   `pkg/storage.EncryptedRoot`）、归档 cipher、客户端 E2EE 共用**一份**实现，**仅魔数不同**
