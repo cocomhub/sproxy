@@ -553,10 +553,10 @@ func resolveFileMeta(t *FileMeta) *downloader.ResolvedFile {
 // 可能被模糊匹配误命中——故未命中精确 ID 才回退「按名字+大小」轮询。
 func (d *PikpakDownloader) locateRestoredFile(ctx context.Context, fileID string, target *FileMeta) (*FileMeta, error) {
 	if fileID != "" {
-		// 收敛：与 hybrid 共用 restore_idempotent.go 的 locateRestoredFileIn——
+		// 收敛：与 hybrid 共用 restore_idempotent.go 的 LocateRestoredFileIn——
 		// RestoreShare 对单文件返回「Pack From Shared」**文件夹** id（实测 2026-10-27），
 		// 须进文件夹找目标文件；旧实现直接用它做 CLI 下载 → "no download URL available"。
-		df, err := locateRestoredFileIn(ctx, d.api, fileID, target.Name)
+		df, err := LocateRestoredFileIn(ctx, d.api, fileID, target.Name)
 		if err != nil {
 			// not found → 回退按名字+大小轮询
 			if errors.Is(err, ErrFileNotFound) {

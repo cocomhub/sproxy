@@ -29,6 +29,22 @@ func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []stri
 	return "OWN1", f.ownedRet, nil
 }
 
+func (f *fakeRepairAPI) List(context.Context, string) ([]pikpak.FileMeta, error) {
+	return []pikpak.FileMeta{{ID: "OWN1", Name: "nhdtb-035.avi", Kind: "drive#file", Size: 1695755534}}, nil
+}
+
+func (f *fakeRepairAPI) ListRecursive(context.Context, string) ([]pikpak.FileMeta, error) {
+	return nil, nil
+}
+
+func (f *fakeRepairAPI) FindByID(_ context.Context, id string) (*pikpak.FileMeta, error) {
+	// RestoreShare 返回的是「Pack From Shared」文件夹 ⇒ 需要定位到内部真实文件。
+	if id == "OWN1" {
+		return &pikpak.FileMeta{ID: "OWN1", Name: "Pack From Shared", Kind: "drive#folder"}, nil
+	}
+	return &pikpak.FileMeta{ID: id, Name: "nhdtb-035.avi", Kind: "drive#file", Size: 1695755534}, nil
+}
+
 func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) { return f.linkRet, nil }
 
 func (f *fakeRepairAPI) Delete(_ context.Context, ids []string) error {
