@@ -422,9 +422,29 @@
     document.body.classList.add('dr-open');
   }
 
-  function close() {
+  /**
+   * close 关闭检查器抽屉（`force=true` 跳过未保存检查）。
+   *
+   * 为什么需要检查（2026-12-07，人工使用体验）：Meta 编辑框是**内存态**，用户改完没点保存就按 Esc /
+   * 点遮罩 / 点关闭 ⇒ 修改**静默丢失**（`metaEdits` 此前只用来防止异步回填覆盖输入，
+   * 没有用于「离开前提示」）。
+   */
+  function close(force) {
     var drawer = el('v2-drawer');
     if (!drawer) { return; }
+    if (!force && metaEdits.dirty() && window.v2confirm) {
+      // danger ⇒ 默认焦点在「取消」（#1947），误按回车不会丢修改。
+      window.v2confirm({
+        title: '放弃未保存的 Meta 修改？',
+        message: 'Meta 编辑器里有未保存的修改，关闭抽屉会丢失这些改动。',
+        okText: '放弃修改', danger: true
+      }, function () {
+        metaEdits.reset();
+        close(true);
+      });
+      return;
+    }
+    metaEdits.reset();
     drawer.classList.remove('show');
     drawer.setAttribute('aria-hidden', 'true');
     el('v2-dr-backdrop').hidden = true;
@@ -449,7 +469,12 @@
     var metaEd = el('v2-meta-edit');
     if (metaEd) { metaEd.addEventListener('input', function () { metaEdits.mark(); }); }
     el('v2-share-create').addEventListener('click', createShare);
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { close(); } });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || e.defaultPrevented) { return; }
+      // 确认框开着时把 Esc 让给它（它随后自行 preventDefault + close）。
+      if (window.v2confirm && window.v2confirm.isOpen && window.v2confirm.isOpen()) { return; }
+      close();
+    });
   }
 
   window.v2inspector = { open: open, close: close };

@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "放弃未保存的 Meta 修改？": "Discard unsaved Meta changes?",
+    "Meta 编辑器里有未保存的修改，关闭抽屉会丢失这些改动。": "The Meta editor has unsaved changes; closing will discard them.",
     "放弃未保存的修改？": "Discard unsaved changes?",
     "块规则尚未保存，关闭抽屉会丢失这些修改。": "Chunk rules are not saved yet; closing will discard them.",
     "放弃修改": "Discard changes",
