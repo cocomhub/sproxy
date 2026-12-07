@@ -19,6 +19,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
 
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
@@ -102,10 +104,10 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/api/backends", Server: router.ClassReader, Local: router.ClassTunnel, H: backendsRoute},
 		{Method: "POST", Path: "/api/backends/{type}/presign", Server: router.ClassUser, Local: router.ClassTunnel, H: backendPresignRoute},
 		{Method: "POST", Path: "/api/backends/{type}/presign/complete", Server: router.ClassUser, Local: router.ClassTunnel, H: backendPresignCompleteRoute},
-		{Method: "POST", Path: "/api/secrets", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).createSecretHandler},
-		{Method: "GET", Path: "/api/secrets", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).listSecretsHandler},
-		{Method: "GET", Path: "/api/secrets/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).exportSecretHandler},
-		{Method: "DELETE", Path: "/api/secrets/{name}", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).deleteSecretHandler},
+		{Method: "POST", Path: "/api/secrets", Server: router.ClassUser, Local: router.ClassTunnel, H: secretsViewRoute((*secretsview.Service).HandleCreateSecret)},
+		{Method: "GET", Path: "/api/secrets", Server: router.ClassReader, Local: router.ClassTunnel, H: secretsViewRoute((*secretsview.Service).HandleListSecrets)},
+		{Method: "GET", Path: "/api/secrets/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: secretsViewRoute((*secretsview.Service).HandleExportSecret)},
+		{Method: "DELETE", Path: "/api/secrets/{name}", Server: router.ClassUser, Local: router.ClassTunnel, H: secretsViewRoute((*secretsview.Service).HandleDeleteSecret)},
 		// 远程卷本地缓存池的运维面（设计 §15）：池/单卷只读状态 + 按卷清空。
 		// 清空是变更型：文件域的写面索引由 `Server==ClassUser` 派生（route_class_index.go），
 		// 故 `Mutating` 在本表**不参与写面判定**（保留仅为声明形态与其它域一致，并防未来

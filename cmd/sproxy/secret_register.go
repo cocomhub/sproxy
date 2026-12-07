@@ -32,6 +32,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/policy"
 	"github.com/cocomhub/sproxy/pkg/server"
@@ -59,7 +61,7 @@ func secretsLocalFS(rootDir string) syncpkg.FS {
 }
 
 // secretsFSFor 解析 secrets 目录（绝对路径 absDir）的 FS 视图：
-//   - **落在某个已装配卷根之内** → `server.NewRootSecretsFS(volRoot, <卷根相对目录>, logger)`：
+//   - **落在某个已装配卷根之内** → `secretsview.NewRootSecretsFS(volRoot, <卷根相对目录>, logger)`：
 //     经 Root ⇒ at-rest 透明加解密、封印、用户可见长度全部生效（加密卷上密钥密文落盘），
 //     权限 0600 经 `ChmodSecret` 回调保持（该回调由 `secrets.NewBackend` 依 FS 能力**自动**
 //     接线，见其文档；无兼容迁移：见 `pkg/server/secrets_fs.go` 文件头）；
@@ -70,7 +72,7 @@ func secretsLocalFS(rootDir string) syncpkg.FS {
 func secretsFSFor(set *registry.Set, absDir string, logger *slog.Logger) syncpkg.FS {
 	clean := filepath.Clean(absDir)
 	if rt, relDir, ok := owningVolumeRoot(set, clean); ok {
-		return server.NewRootSecretsFS(rt, relDir, logger)
+		return secretsview.NewRootSecretsFS(rt, relDir, logger)
 	}
 	// 独立目录：保持既有裸 LocalFS 语义（无卷语义可经 ⇒ 无加解密/封印可依附，R26 已登记）。
 	return syncpkg.NewLocalFS(clean, logger)

@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package secretsview
 
 // secrets_fs.go 是「**卷内 secrets/ 目录** → secrets 卷视图」的适配器：把 secrets 读写接回
 // `storage.Root`（而不是裸 `os` I/O 的 `sync.NewLocalFS`）。

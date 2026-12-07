@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
 
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
@@ -278,6 +280,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		clusterCoord:      &clustercoord.Service{},
 		chunkRepair:       &chunkrepair.Service{},
 		volumeInspect:     &volumeinspect.Service{},
+		secretsView:       &secretsview.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -418,6 +421,16 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.notifySvc.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
 	h.notifySvc.SetLogger(h.logger)
 	h.notifySvc.SetEventSink(func(c context.Context, evt notify.Record) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
+	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
+	h.secretsView.SetTenantResolver(h.tenantFor)
+	h.secretsView.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.secretsView.SetLogger(h.logger)
+	h.secretsView.SetEventSink(func(c context.Context, evt secretsview.Event) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
