@@ -28,8 +28,13 @@ func writeConvMultiChunk(t *testing.T) (*SecretdataFS, string, []byte) {
 	fs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
 		Secret:    convTestSecret,
 		Algorithm: shardseal.AlgorithmNameConvergent,
-		Block:     shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
-		TempDir:   t.TempDir(),
+		// **块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~680 KiB payload 意味着约 7000
+		// 个 blocklet；而本组用例断言的是「分块（chunk）级」修复语义（哪一块缺失、只修它、
+		// 其余不变），与 blocklet 粒度无关。
+		// 实测（各 2 次）：`TestRepairMissingChunks_RepairsOnlyMissing` 50.6/46.1s → 2.90/3.19s。
+		// 见 docs/testing/ci-hotspot-analysis.md §18。
+		Block:   shardseal.BlockPolicy{Mode: "random", Min: 4096, Max: 8192},
+		TempDir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)

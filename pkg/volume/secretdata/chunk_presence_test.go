@@ -31,9 +31,13 @@ func writeConvFile(t *testing.T, rep IssueReporter) (*SecretdataFS, *syncpkg.Loc
 	root := t.TempDir()
 	inner := syncpkg.NewLocalFS(root, nil)
 	fs, err := NewFS(inner, Options{
-		Secret:        convTestSecret,
-		Algorithm:     shardseal.AlgorithmNameConvergent,
-		Block:         shardseal.BlockPolicy{Mode: "random", Min: 64, Max: 128},
+		Secret:    convTestSecret,
+		Algorithm: shardseal.AlgorithmNameConvergent,
+		// **块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~660 KiB payload 意味着约 7000 个
+		// blocklet；本文件断言的是「分块（chunk）级可见性」，与 blocklet 粒度无关。
+		// 实测（各 2 次）：`TestAssertChunksPresent_DetectsMissing` 37.5/37.5s → 9.22/9.76s。
+		// 见 docs/testing/ci-hotspot-analysis.md §18。
+		Block:         shardseal.BlockPolicy{Mode: "random", Min: 4096, Max: 8192},
 		TempDir:       t.TempDir(),
 		IssueReporter: rep,
 		VolumeName:    "vol1",
