@@ -25,6 +25,9 @@ import (
 // pikpakRepairAPI 是本文件需要的最小账号区 API（便于测试用替身）。
 type pikpakRepairAPI interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
 	RestoreShare(ctx context.Context, shareID string, fileIDs []string, parentID string) (string, bool, error)
+	FindByID(ctx context.Context, fileID string) (*pikpak.FileMeta, error)
+	List(ctx context.Context, parentID string) ([]pikpak.FileMeta, error)
+	ListRecursive(ctx context.Context, parentID string) ([]pikpak.FileMeta, error)
 	DownloadLink(ctx context.Context, fileID string) (string, error)
 	Delete(ctx context.Context, fileIDs []string) error
 }
@@ -45,16 +48,23 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 		if perr != nil {
 			return secretdata.AccountLink{}, perr
 		}
-		return restoreAndLink(ctx, api, meta.ShareID, file.ID)
+		return restoreAndLink(ctx, api, meta.ShareID, file.ID, name)
 	}
 }
 
 // restoreAndLink 转存分享文件并取**账号区**直链；非 owned 时附带「删除副本」清理函数。
-func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID string) (secretdata.AccountLink, error) {
+func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string) (secretdata.AccountLink, error) {
 	ownID, owned, rerr := api.RestoreShare(ctx, shareID, []string{fileID}, "")
 	if rerr != nil {
 		return secretdata.AccountLink{}, fmt.Errorf("转存分享文件失败: %w", rerr)
 	}
+	// RestoreShare 对单文件可能返回**文件夹**（`Pack From Shared`）⇒ 必须定位到真实文件
+	// （复用 hybrid 的同一实现，避免第二份挑选逻辑）。
+	file, ferr := pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
+	if ferr != nil {
+		return secretdata.AccountLink{}, fmt.Errorf("定位转存文件失败: %w", ferr)
+	}
+	ownID = file.ID
 	link, lerr := api.DownloadLink(ctx, ownID)
 	if lerr != nil {
 		return secretdata.AccountLink{}, fmt.Errorf("取账号区直链失败: %w", lerr)

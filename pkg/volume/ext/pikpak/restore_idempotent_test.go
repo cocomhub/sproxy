@@ -187,9 +187,9 @@ func TestLocateRestoredFileIn_Folder(t *testing.T) {
 	// pack（id="pack"）内有 EXAMPLE-183.mp4 与另一个视频
 	api.pack = append(api.pack,
 		FileMeta{ID: "f-other", Name: "other.mp4", Size: 50, Kind: driveKindFile, ParentID: "pack"})
-	got, err := locateRestoredFileIn(context.Background(), api, "pack", "EXAMPLE-183.mp4")
+	got, err := LocateRestoredFileIn(context.Background(), api, "pack", "EXAMPLE-183.mp4")
 	if err != nil {
-		t.Fatalf("locateRestoredFileIn: %v", err)
+		t.Fatalf("LocateRestoredFileIn: %v", err)
 	}
 	if got.ID != "f1" {
 		t.Fatalf("应精确命中 EXAMPLE-183.mp4（f1），got %s", got.ID)
@@ -200,8 +200,8 @@ func TestLocateRestoredFileIn_Folder(t *testing.T) {
 func TestLocateRestoredFileIn_File(t *testing.T) {
 	t.Parallel()
 	api := newIdemAPI()
-	got, err := locateRestoredFileIn(context.Background(), api, "f1", "")
+	got, err := LocateRestoredFileIn(context.Background(), api, "f1", "")
 	if err != nil || got.ID != "f1" {
-		t.Fatalf("locateRestoredFileIn(file) = %+v, %v", got, err)
+		t.Fatalf("LocateRestoredFileIn(file) = %+v, %v", got, err)
 	}
 }
