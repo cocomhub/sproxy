@@ -1,0 +1,104 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+// pikpak_repair_link_test.go 钉住「账号区直链」构建契约（2026-12-07）：
+// 解析分享 → 挑唯一文件（size 优先）→ 转存 → 取直链；**只删本次转存副本**（owned 不删）。
+
+import (
+	"context"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
+)
+
+type fakeRepairAPI struct {
+	restored   []string
+	deleted    []string
+	ownedRet   bool
+	linkRet    string
+	restoreErr error
+}
+
+func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []string, _ string) (string, bool, error) {
+	if f.restoreErr != nil {
+		return "", false, f.restoreErr
+	}
+	f.restored = append(f.restored, fileIDs...)
+	return "OWN1", f.ownedRet, nil
+}
+
+func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) { return f.linkRet, nil }
+
+func (f *fakeRepairAPI) Delete(_ context.Context, ids []string) error {
+	f.deleted = append(f.deleted, ids...)
+	return nil
+}
+
+func shareMeta(files ...pikpak.ShareFile) *pikpak.ShareMeta {
+	return &pikpak.ShareMeta{ShareID: "SH1", Files: files}
+}
+
+func TestPikpakAccountLinker_RestoreLinkAndCleanup(t *testing.T) {
+	t.Parallel()
+	api := &fakeRepairAPI{linkRet: "https://dl.example/own"}
+	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(
+			pikpak.ShareFile{ID: "F_other", Name: "dir/other.avi", Size: 111},
+			pikpak.ShareFile{ID: "F_target", Name: "dir/nhdtb-035.avi", Size: 1695755534},
+		), nil
+	})(context.Background(), "https://share.example/p/X",
+		"NHDTB-035 万引きした…avi", 1695755534)
+	if err != nil {
+		t.Fatalf("accountLinker: %v", err)
+	}
+	if link.URL != "https://dl.example/own" {
+		t.Fatalf("直链错误：%q", link.URL)
+	}
+	if len(api.restored) != 1 || api.restored[0] != "F_target" {
+		t.Fatalf("应按 size 唯一命中转存 F_target，实际 %v", api.restored)
+	}
+	if link.Cleanup == nil {
+		t.Fatal("非 owned ⇒ 必须提供清理函数")
+	}
+	if err := link.Cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if len(api.deleted) != 1 || api.deleted[0] != "OWN1" {
+		t.Fatalf("应删除转存副本 OWN1，实际 %v", api.deleted)
+	}
+}
+
+// TestPikpakAccountLinker_OwnedFileNotDeleted 文件本就在自有网盘（owned=true）⇒ 绝不删。
+func TestPikpakAccountLinker_OwnedFileNotDeleted(t *testing.T) {
+	t.Parallel()
+	api := &fakeRepairAPI{linkRet: "https://dl.example/own", ownedRet: true}
+	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10}), nil
+	})(context.Background(), "u", "a.avi", 10)
+	if err != nil {
+		t.Fatalf("accountLinker: %v", err)
+	}
+	if link.Cleanup != nil {
+		t.Fatal("owned=true 不得提供清理函数（否则会删用户自己的源文件）")
+	}
+}
+
+// TestPikpakAccountLinker_AmbiguousFails 分享内多个候选 ⇒ 报错（拒绝猜）。
+func TestPikpakAccountLinker_AmbiguousFails(t *testing.T) {
+	t.Parallel()
+	api := &fakeRepairAPI{}
+	_, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(
+			pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10},
+			pikpak.ShareFile{ID: "F2", Name: "a.avi", Size: 10},
+		), nil
+	})(context.Background(), "u", "a.avi", 10)
+	if err == nil {
+		t.Fatal("多命中必须报错")
+	}
+	if len(api.restored) != 0 {
+		t.Fatal("候选不唯一时不得转存")
+	}
+}

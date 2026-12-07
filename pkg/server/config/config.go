@@ -1021,6 +1021,11 @@ type Config struct {
 	// Range + 长度一致。
 	RepairResolveSource bool `yaml:"repair_resolve_source" mapstructure:"repair_resolve_source"`
 
+	// RepairAccountArea 允许修复时走 **pikpak 账号区**（把分享转存到自有网盘再取直链）。
+	// **默认 false**：匿名分享直链只开放部分数据（实测 56.9%，越界 416）⇒ 大于该比例的文件
+	// 必须用账号区；但账号区会**临时转存副本**（修复后自动删除），故需显式开启。
+	RepairAccountArea bool `yaml:"repair_account_area" mapstructure:"repair_account_area"`
+
 	// RepairAutoBackupDir 是「缺失分块自动修复」的备份根目录（**空 = 关闭自动修复**）。
 	// 开启条件（全部满足才自动重试）：本项非空 + 卷后端实现 parity 自愈能力（erasure 卷）。
 	// 修复前会把该文件的 meta blob + 分块计划 + 容器清单备份到 `<本目录>/<rel>-<时间戳>/`。

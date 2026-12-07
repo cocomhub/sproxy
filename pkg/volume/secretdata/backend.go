@@ -66,7 +66,7 @@ func toRegistryRepairReport(rep RepairReport) registry.ChunkRepairReport {
 // RepairChunksFromMetaSource 实现 registry.ChunkMetaSourceRepairer（解析 meta.source_url 后修复）。
 func (b *backend) RepairChunksFromMetaSource(ctx context.Context, rel, backupDir string, dryRun bool,
 	resolve func(ctx context.Context, sourceURL string, size int64, name string) (string, error)) (registry.ChunkRepairReport, error) {
-	rep, err := b.fs.RepairChunksFromMetaSource(ctx, rel, backupDir, dryRun, resolve)
+	rep, err := b.fs.RepairChunksFromMetaSourceWith(ctx, rel, backupDir, dryRun, resolve, b.fs.opts.RepairAccountLinkResolver)
 	if err != nil {
 		return registry.ChunkRepairReport{}, err
 	}

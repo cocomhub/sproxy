@@ -24,6 +24,9 @@ func repairAndCheck(ctx context.Context, pr registry.ChunkParityRepairer, rel, b
 }
 
 // repairViaMetaSource 解析 meta.source_url 后修复并判定结论。
+//
+// 账号区直链（转存后取直链）由后端自行选用：`ChunkMetaSourceRepairer` 实现方（secretdata）
+// 在 Options 里注入了 `RepairAccountLinkResolver` 时会**优先**走账号区（匿名直链仅 56.9%）。
 func repairViaMetaSource(ctx context.Context, mr registry.ChunkMetaSourceRepairer, rel, backup string) error {
 	rep, err := mr.RepairChunksFromMetaSource(ctx, rel, backup, false, resolveDirect)
 	if err != nil {
