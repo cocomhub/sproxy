@@ -21,6 +21,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -290,8 +291,15 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 		// `issues.ErrNotApplicable` 处理 ⇒ 立即转人工、不消耗重试额度。
 		// 这样读路径/写后断言发现的事项也能进入自动修复链路（此前硬编码 false，永远人工）。
 		AutoRepairChunks: autoRepairConfigured(),
-		// 账号区直链（仅当装配层已启用 repair_account_area 且 pikpak 已登录时非 nil）。
-		RepairAccountLinkResolver: pikpakRepairLinker,
+		// 账号区直链：**懒读包级变量**（装配顺序：secretdata 卷先于 pikpak 下载器注册 ⇒
+		// 直接赋值会在装配期拿到 nil，导致修复退回匿名直链、在 56.9% 处 EOF）。
+		RepairAccountLinkResolver: func(ctx context.Context, sourceURL, name string, size int64) (secretdata.AccountLink, error) {
+			fn := pikpakRepairLinker
+			if fn == nil {
+				return secretdata.AccountLink{}, errors.New("账号区修复未启用（需 repair_account_area: true 且 pikpak 已登录）")
+			}
+			return fn(ctx, sourceURL, name, size)
+		},
 	}
 	if merr := validateBlockPolicyMode(v, opts.Block.Mode); merr != nil {
 		return opts, merr
