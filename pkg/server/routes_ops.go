@@ -20,6 +20,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
@@ -34,8 +36,8 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		{Method: "GET", Path: "/api/audit/export", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).auditExportHandler},
 		{Method: "GET", Path: "/api/audit/cold/seg", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).auditColdSegHandler},
 		// 跨节点只读视图：主 mux 公开（跨节点互访），隧道内层裸注册。
-		{Method: "GET", Path: "/api/cluster/nodes", Server: router.ClassPublic, Local: router.ClassTunnel, H: (*Handlers).handleClusterNodes},
-		{Method: "GET", Path: "/api/cluster/self", Server: router.ClassPublic, Local: router.ClassTunnel, H: (*Handlers).handleClusterSelf},
+		{Method: "GET", Path: "/api/cluster/nodes", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterNodes)},
+		{Method: "GET", Path: "/api/cluster/self", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterSelf)},
 		// 用户维度页面配置（按功能类别：删除默认方式）。
 		{Method: "GET", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).uiPrefsHandler},
 		{Method: "PUT", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).updateUIPrefsHandler, Mutating: true},

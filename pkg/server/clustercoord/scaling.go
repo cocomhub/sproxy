@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package clustercoord
 
 // cluster_scaling.go 是集群扩缩容管理（roadmap 11.11 方案 A-⑤）：
 //   - ClusterConfig：集群节点配置段（cluster.xxx；空 = 单节点零回归）；
@@ -133,48 +133,48 @@ func (r *NodeRegistry) Get(ctx context.Context, nodeID string) (nodeEntry, error
 //
 // 失败只记 Warn 不阻塞关闭：状态标记是**可观测性**增强，不能让它拖住进程退出
 // （最坏情况是节点停在 active，与接线前的行为一致）。
-func (h *Handlers) MarkNodeDraining(ctx context.Context) { h.markNodeStatus(ctx, "draining") }
+func (s *Service) MarkNodeDraining(ctx context.Context) { s.MarkNodeStatus(ctx, "draining") }
 
 // MarkNodeLeaving 把本节点标记为 `leaving`（进程即将退出）。
 // 必须在 `Handlers.Close()`（释放 StateStore）**之前**调用。
-func (h *Handlers) MarkNodeLeaving(ctx context.Context) { h.markNodeStatus(ctx, "leaving") }
+func (s *Service) MarkNodeLeaving(ctx context.Context) { s.MarkNodeStatus(ctx, "leaving") }
 
 // markNodeStatus 是上面两个入口的共同实现。
-func (h *Handlers) markNodeStatus(ctx context.Context, status string) {
-	if h == nil || h.nodeRegistry == nil || h.cfgPtr == nil {
+func (s *Service) MarkNodeStatus(ctx context.Context, status string) {
+	if s == nil || s.nodeRegistry == nil || s.cfgPtr == nil {
 		return
 	}
-	cfg := h.cfgPtr.Load()
+	cfg := s.cfgPtr.Load()
 	if cfg == nil || !cfg.Cluster.Enabled || cfg.Cluster.NodeID == "" {
 		return
 	}
-	if err := h.nodeRegistry.SetStatus(ctx, cfg.Cluster.NodeID, status); err != nil {
-		if h.logger != nil {
-			h.logger.Warn("cluster: 标记节点状态失败", "node", cfg.Cluster.NodeID, "status", status, "error", err)
+	if err := s.nodeRegistry.SetStatus(ctx, cfg.Cluster.NodeID, status); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("cluster: 标记节点状态失败", "node", cfg.Cluster.NodeID, "status", status, "error", err)
 		}
 	}
 }
 
 // handleClusterNodes 是 GET /api/cluster/nodes（受认证；未装配 → 400）。
-func (h *Handlers) handleClusterNodes(w http.ResponseWriter, r *http.Request) {
-	if h.nodeRegistry == nil {
-		writeAIError(w, http.StatusBadRequest, "集群未启用")
+func (s *Service) HandleClusterNodes(w http.ResponseWriter, r *http.Request) {
+	if s.nodeRegistry == nil {
+		sendError(w, http.StatusBadRequest, "集群未启用")
 		return
 	}
 	httpjson.Send(w, http.StatusOK, map[string]any{
-		"nodes": h.nodeRegistry.List(r.Context()),
+		"nodes": s.nodeRegistry.List(r.Context()),
 	})
 }
 
 // handleClusterSelf 是 GET /api/cluster/self（本节点信息）。
-func (h *Handlers) handleClusterSelf(w http.ResponseWriter, r *http.Request) {
-	if h.cfgPtr == nil {
-		writeAIError(w, http.StatusBadRequest, "集群未启用")
+func (s *Service) HandleClusterSelf(w http.ResponseWriter, r *http.Request) {
+	if s.cfgPtr == nil {
+		sendError(w, http.StatusBadRequest, "集群未启用")
 		return
 	}
-	cfg := h.cfgPtr.Load()
+	cfg := s.cfgPtr.Load()
 	if cfg == nil || !cfg.Cluster.Enabled {
-		writeAIError(w, http.StatusBadRequest, "集群未启用")
+		sendError(w, http.StatusBadRequest, "集群未启用")
 		return
 	}
 	httpjson.Send(w, http.StatusOK, map[string]any{

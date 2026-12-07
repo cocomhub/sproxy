@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
 	"github.com/cocomhub/sproxy/pkg/server/signaling"
 
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
@@ -405,7 +407,9 @@ type hubDeps struct {
 type clusterDeps struct {
 	stateStore state.StateStore // 状态存储后端（statestore.md §5.2；nil = 未装配零回归）
 	// nodeRegistry 是集群节点注册表（roadmap 11.11 方案 A-⑤；nil = 单节点零回归）。
-	nodeRegistry  *NodeRegistry
+	nodeRegistry *clustercoord.NodeRegistry
+	// clusterCoord 是集群协调面（节点注册表 + 扩缩容管理；nil = 单节点零回归）。
+	clusterCoord  *clustercoord.Service
 	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }
