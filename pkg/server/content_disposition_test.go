@@ -22,7 +22,7 @@ import (
 // countDispositionParam 统计头里指定参数名出现的次数（大小写不敏感）。
 func countDispositionParam(header, param string) int {
 	n := 0
-	for _, part := range strings.Split(header, ";") {
+	for part := range strings.SplitSeq(header, ";") {
 		kv := strings.TrimSpace(part)
 		if kv == "" {
 			continue
