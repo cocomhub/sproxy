@@ -581,11 +581,11 @@ func (k *Kademlia) FlushPersist() error {
 // writeKadFile 原子写快照到 path：同目录临时文件 + fsync + rename + 0600
 // （与 hub 路由表持久化 Persister.writeFile 同模式）。父目录不存在时返回 error。
 func writeKadFile(path string, snap kadSnap, logger *slog.Logger) error {
-	if err := atomicfile.Write(path, 0, func(w io.Writer) error {
-		return json.NewEncoder(w).Encode(&snap)
-	}); err != nil {
-		logger.Warn("写入 KAD 快照失败", "path", path, "error", err)
+	body, err := json.Marshal(&snap)
+	if err != nil {
+		logger.Warn("序列化 KAD 快照失败", "path", path, "error", err)
 		return err
 	}
-	return nil // 快照虽无敏感信息（仅 id/route/addr），atomicfile 仍按 0600 收紧
+	// 快照虽无敏感信息（仅 id/route/addr），atomicfile 仍按 0600 落盘。
+	return atomicfile.WriteFile(path, body, 0)
 }
