@@ -414,7 +414,9 @@ type clusterDeps struct {
 	// clusterCoord 是集群协调面（节点注册表 + 扩缩容管理；nil = 单节点零回归）。
 	clusterCoord *clustercoord.Service
 	// chunkRepair 是「只修复缺失分块」HTTP 面（nil = 未装配）。
-	chunkRepair   *chunkrepair.Service
+	chunkRepair *chunkrepair.Service
+	// notifySvc 是通知中心 HTTP 面（nil = 未装配）。
+	notifySvc     *notify.Service
 	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }

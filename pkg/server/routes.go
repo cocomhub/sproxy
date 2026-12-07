@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
@@ -292,6 +293,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		auditSvc:          auditSvc,
 		auditJournal:      auditJournal,
 		notifyCenter:      notify.NewFromConfig(cfg.Notify, log),
+		notifySvc:         &notify.Service{},
 		alertEngine:       alerts.NewFromConfig(cfg.Alerts, log),
 		sloRegistry:       sloRegistry,
 		// per-AK 失败锁定表（U4）：恒装配（登录端点存在即需；上限 + 惰性清理见
@@ -405,6 +407,16 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.chunkRepair.SetConfig(h.cfgPtr)
 	h.chunkRepair.SetIssueCenter(h.issueCenter)
 	h.chunkRepair.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	// 通知中心 HTTP 面：中心 + 配置读取 + 日志 + 审计映射。
+	h.notifySvc.SetCenter(h.notifyCenter)
+	h.notifySvc.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
+	h.notifySvc.SetLogger(h.logger)
+	h.notifySvc.SetEventSink(func(c context.Context, evt notify.Record) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
 	h.chunkRepair.SetEventSink(func(c context.Context, evt chunkrepair.Event) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
