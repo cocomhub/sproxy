@@ -13,12 +13,10 @@ package remotefs
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"sync"
 
-	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
@@ -66,35 +64,18 @@ func StartWriteListener(ctx context.Context, d Deps) (*WriteListener, error) {
 	if cfg == nil || !cfg.RemoteWrite.Enabled {
 		return nil, nil
 	}
-	log := d.Logger
-	if log == nil {
-		log = slog.Default()
-	}
-	ln, err := net.Listen("tcp", cfg.RemoteWrite.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("remote_write 监听失败: %w", err)
-	}
-	if host, _, sErr := net.SplitHostPort(ln.Addr().String()); sErr != nil || !netutil.IsLoopbackHost(host) {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_write 拒绝启动：实际监听地址非 loopback (%s)", ln.Addr())
-	}
-	id, err := d.Runtime.Identity()
-	if err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_write 身份加载失败: %w", err)
-	}
 	pins := config.MeshWriterFingerprints(cfg)
-	if len(pins) == 0 {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_write 拒绝启动：没有任何 mesh_readers 条目的 scope 授予写（fail-closed，无 pin 将接受任意对端）")
+	ln, log, id, staticKey, err := startListener(d, listenerPlan{
+		site:      "remote_write",
+		addr:      cfg.RemoteWrite.Listen,
+		pins:      pins,
+		pinsField: "pinned_writers",
+		pinsEmpty: "拒绝启动：没有任何 mesh_readers 条目的 scope 授权写（fail-closed）",
+	})
+	if err != nil {
+		return nil, err
 	}
-
 	l := &WriteListener{ln: ln, logger: log, cfg: cfg, d: d, acceptDone: make(chan struct{})}
-	staticKey := tunnel.DeriveRemoteStaticKey(id.Fingerprint())
-	log.Info("remote_write 写面已启动",
-		"listen", ln.Addr().String(), "fingerprint", id.Fingerprint(), "pinned_writers", len(pins),
-		"identity_file", d.Runtime.IdentityPath())
-
 	l.wg.Go(func() {
 		l.acceptLoop(ctx, id, staticKey, pins)
 	})
