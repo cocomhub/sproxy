@@ -50,13 +50,22 @@ func wrapMetaSourceErr(err error) error {
 	return fmt.Errorf("按 meta 来源修复失败: %w", err)
 }
 
-// outcomeErr 把修复报告转成执行器结论（无修复或仍有残留都算失败，绝不谎报成功）。
+// outcomeErr 把修复报告转成执行器结论。
+//
+// 判定（真机 2026-12-07 修正）：
+//   - 仍有残留 ⇒ 失败（需外部重传）；
+//   - **一个都不缺失**（`Missing` 为空）⇒ **成功**：事项已不成立（此前的审计快照过期/分块已被清理），
+//     继续报失败会让一条僵尸事项把 tick 预算永远占住；
+//   - 有缺失但一个也没修成 ⇒ 失败（绝不谎报成功）。
 func outcomeErr(rep registry.ChunkRepairReport) error {
 	if len(rep.StillMissing) > 0 {
 		return fmt.Errorf("修复后仍有 %d 个分块缺失（需从外部源重传）", len(rep.StillMissing))
 	}
+	if len(rep.Missing) == 0 {
+		return nil // 复核发现已无缺失 ⇒ 事项闭环
+	}
 	if len(rep.Repaired) == 0 {
-		return fmt.Errorf("没有可修复的分块（可能已被清理或能力未生效）")
+		return fmt.Errorf("没有可修复的分块（缺失 %d 个，可能已被清理或能力未生效）", len(rep.Missing))
 	}
 	return nil
 }

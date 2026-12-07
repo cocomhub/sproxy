@@ -50,13 +50,19 @@ func TestPickResolvedDirect(t *testing.T) {
 
 func TestOutcomeErr(t *testing.T) {
 	t.Parallel()
-	if err := outcomeErr(registry.ChunkRepairReport{}); err == nil {
-		t.Fatal("无可修分块应报错")
+	// 一个缺失都没有 ⇒ 复核发现事项已不成立（审计快照过期/分块已清理）⇒ 闭环。
+	if err := outcomeErr(registry.ChunkRepairReport{}); err != nil {
+		t.Fatalf("无缺失时应视为已闭环：%v", err)
 	}
-	if err := outcomeErr(registry.ChunkRepairReport{Repaired: []int{1}, StillMissing: []int{2}}); err == nil {
+	// 有缺失但一个也没修成 ⇒ 必须报错（绝不谎报成功）。
+	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{2}}); err == nil ||
+		!strings.Contains(err.Error(), "没有可修复的分块") {
+		t.Fatalf("有缺失却未修复必须报错：%v", err)
+	}
+	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{1, 2}, Repaired: []int{1}, StillMissing: []int{2}}); err == nil {
 		t.Fatal("仍有缺失应报错")
 	}
-	if err := outcomeErr(registry.ChunkRepairReport{Repaired: []int{1}}); err != nil {
+	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{1}, Repaired: []int{1}}); err != nil {
 		t.Fatalf("全部修复应成功：%v", err)
 	}
 }
@@ -112,5 +118,24 @@ func TestWrapMetaSourceErr_OtherStaysFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "按 meta 来源修复失败") {
 		t.Fatalf("应保留上下文：%v", err)
+	}
+}
+
+// TestOutcomeErr_NothingMissingIsSuccess 复核发现**已无缺失** ⇒ 视为已闭环
+// （否则僵尸事项会永久占用 tick 预算：真机 2026-12-07 有一条「没有可修复的分块」重试 3 次）。
+func TestOutcomeErr_NothingMissingIsSuccess(t *testing.T) {
+	t.Parallel()
+	if err := outcomeErr(registry.ChunkRepairReport{}); err != nil {
+		t.Fatalf("无缺失应闭环，实际 %v", err)
+	}
+	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{3}, Repaired: []int{3}}); err != nil {
+		t.Fatalf("全部修复应成功，实际 %v", err)
+	}
+	err := outcomeErr(registry.ChunkRepairReport{Missing: []int{3}})
+	if err == nil || !strings.Contains(err.Error(), "没有可修复的分块") {
+		t.Fatalf("有缺失但未修成必须报失败，实际 %v", err)
+	}
+	if err := outcomeErr(registry.ChunkRepairReport{Missing: []int{3}, StillMissing: []int{3}}); err == nil {
+		t.Fatal("仍有残留必须报失败")
 	}
 }
