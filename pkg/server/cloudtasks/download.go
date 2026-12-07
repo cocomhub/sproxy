@@ -59,7 +59,7 @@ func New(deps Deps) *Service {
 // pkg/audit，此处只承载值契约，不定义审计类型）。
 const (
 	headerContentType = httpx.HeaderContentType
-	contentTypeJSON   = "application/json"
+	contentTypeJSON   = httpx.ContentTypeJSON
 
 	msgInvalidRequestBody = "请求体不合法"
 	msgBadRequest         = "请求体校验失败"

@@ -15,8 +15,8 @@ const (
 	headerFileChecksum = httpx.HeaderFileChecksum
 	headerFileMTime    = httpx.HeaderFileMTime
 
-	contentTypeJSON        = "application/json"
-	contentTypeOctetStream = "application/octet-stream"
+	contentTypeJSON        = httpx.ContentTypeJSON
+	contentTypeOctetStream = httpx.ContentTypeOctetStream
 
 	msgNotFound = "not found"
 )

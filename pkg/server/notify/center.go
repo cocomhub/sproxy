@@ -767,5 +767,5 @@ func htmlEscape(s string) string { return html.EscapeString(s) }
 // HTTP 契约常量（协议字面量；pkg/client、pkg/remote 亦各自持有同名常量）。
 const (
 	headerContentType = httpx.HeaderContentType
-	contentTypeJSON   = "application/json"
+	contentTypeJSON   = httpx.ContentTypeJSON
 )

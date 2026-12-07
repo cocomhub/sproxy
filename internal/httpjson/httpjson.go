@@ -28,7 +28,7 @@ import (
 
 const (
 	headerContentType = httpx.HeaderContentType
-	contentTypeJSON   = "application/json"
+	contentTypeJSON   = httpx.ContentTypeJSON
 
 	// errMsgEncodeFailed 是序列化失败时回给客户端的固定文案（不泄漏内部错误）。
 	errMsgEncodeFailed = "internal server error"

@@ -54,3 +54,19 @@ const (
 	// HeaderLastModified 是资源修改时间（RFC 7232 日期格式）。
 	HeaderLastModified = "Last-Modified"
 )
+
+// 常用媒体类型（跨包共用；**唯一来源**）。
+//
+// 收敛背景（2026-12-05，与上面的头名同批）：`contentTypeJSON = "application/json"` 曾在
+// 5 个包（`internal/httpjson`、`pkg/server`、`pkg/server/{cloudtasks,notify,remotefs}`）各定义一次，
+// `contentTypeOctetStream` 在 3 个包各一份。改为 `const contentTypeX = httpx.ContentTypeX` 别名。
+const (
+	// ContentTypeJSON 是 JSON 响应/请求体类型。
+	ContentTypeJSON = "application/json"
+	// ContentTypeOctetStream 是二进制下载类型。
+	ContentTypeOctetStream = "application/octet-stream"
+	// ContentTypeXML 是 XML 响应类型（S3 网关等）。
+	ContentTypeXML = "application/xml"
+	// ContentTypeTextPlain 是纯文本响应类型（健康检查/指标）。
+	ContentTypeTextPlain = "text/plain; charset=UTF-8"
+)
