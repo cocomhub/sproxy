@@ -6,7 +6,7 @@ package archcheck
 // assembly_ratchet_test.go（R78）是**装配根瘦身棘轮**：`pkg/server`（装配层）
 // 的文件数 / 行数 / `func (h *Handlers)` 方法数**只减不增**。
 //
-// 为什么需要它：拆包（docs/designs/2026-12-05-server-assembly-slimming.md）是
+// 为什么需要它：拆包（docs/architecture.md §装配根瘦身）是
 // 长期工程，分段实施。若没有棘轮，任何新功能都会「顺手」塞进装配根——拆出去的
 // 收益被悄悄吃回去，而 CI 不会有任何反馈。棘轮把「不许回退」变成红灯。
 //
@@ -52,7 +52,7 @@ func TestAssemblyRootBudget(t *testing.T) {
 			continue
 		}
 		if got > r.limit {
-			t.Errorf("装配根 %s = %d 超过棘轮上限 %d —— 装配层只做装配，新增域请放 pkg/server/<domain>（见 docs/designs/2026-12-05-server-assembly-slimming.md）；拆完某个域时须下调本上限", r.metric, got, r.limit)
+			t.Errorf("装配根 %s = %d 超过棘轮上限 %d —— 装配层只做装配，新增域请放 pkg/server/<domain>（见 docs/architecture.md §装配根瘦身）；拆完某个域时须下调本上限", r.metric, got, r.limit)
 		}
 	}
 	// 覆盖探针：装配根文件数不可能低于 5（否则测量逻辑坏了）。
