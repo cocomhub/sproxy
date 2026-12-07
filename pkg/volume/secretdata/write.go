@@ -66,6 +66,14 @@ func (s *SecretdataFS) writeFileIfAbsent(ctx context.Context, rel string, r io.R
 // writeFileOpt 是 writeFile 的实现体；ifAbsent=true 时在 commit 持锁时刻判定目标不存在
 // 才提交（原子，无 TOCTOU），目标已存在则回滚本次上传并返回 errEntryExists。
 func (s *SecretdataFS) writeFileOpt(ctx context.Context, rel string, r io.Reader, size, mtime, expected int64, ifAbsent bool) error {
+	err := s.writeFileOptImpl(ctx, rel, r, size, mtime, expected, ifAbsent)
+	if err == nil {
+		s.clearMissingFile(rel)
+	}
+	return err
+}
+
+func (s *SecretdataFS) writeFileOptImpl(ctx context.Context, rel string, r io.Reader, size, mtime, expected int64, ifAbsent bool) error {
 	// 单文件上限拦截（读取全文前，按调用方 size 判定；0=不限制）。Imp-2 写路径为
 	// 内存明文变体（峰值 1× 文件），大文件用上限兜底，避免把任意大小文件整读进内存。
 	// **零字节文件**：加密分块规划要求 size>0（ 直接拒绝）⇒ 提前 fail-fast 给出

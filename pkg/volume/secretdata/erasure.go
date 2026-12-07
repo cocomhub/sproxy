@@ -225,6 +225,18 @@ func (s *SecretdataFS) fileLevelKey(e *metaEntry) ([]byte, []byte, error) {
 //
 // 无 RangeReader → 直接整块 io.ReadAll 回退（零回归）。
 func (s *SecretdataFS) readChunkRangeBytes(ctx context.Context, e *metaEntry, keyBytes, salt []byte, ci shardseal.ChunkInfo, rel string, offset, end int64) ([]byte, error) {
+	if s.chunkMarkedMissing(rel, ci.Index) {
+		return nil, fmt.Errorf("secretdata: 分块 %s 已知缺失（%s 内负缓存，重传/修复后自动恢复）: %w",
+			ci.FileName, missingChunkTTL, os.ErrNotExist)
+	}
+	out, err := s.readChunkRangeBytesImpl(ctx, e, keyBytes, salt, ci, rel, offset, end)
+	if err == nil {
+		s.clearChunkMissing(rel, ci.Index)
+	}
+	return out, err
+}
+
+func (s *SecretdataFS) readChunkRangeBytesImpl(ctx context.Context, e *metaEntry, keyBytes, salt []byte, ci shardseal.ChunkInfo, rel string, offset, end int64) ([]byte, error) {
 	// **设计定稿（2026-10-23 实测结论）**：
 	//   ① 小块（≤ blockCache 预算 64MiB）→ 整块明文缓存（一次拉取/解密，后续窗口直接切）；
 	//   ② 大块 → **逐窗口对齐拉取**：`readChunkRangeBySegments` 的 `alignSpanToWindow` 把
@@ -308,6 +320,7 @@ func (s *SecretdataFS) reportChunkMissingOnRead(rel, container string, chunk int
 	if s == nil || err == nil || !errors.Is(err, os.ErrNotExist) {
 		return
 	}
+	s.markChunkMissing(rel, chunk)
 	slog.Warn("secretdata: 读取发现分块缺失（后端不存在）", "rel", rel, "chunk", chunk, "container", container, "error", err)
 	// detail 只留可操作事实（缺哪个分块 + 处置建议）：容器与后端原始错误在 WARN 日志里
 	// （含完整远端路径，直接拼进事项会到 600+ 字符，淹没 `sclient issues` 输出）。
