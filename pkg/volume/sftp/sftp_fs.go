@@ -208,7 +208,7 @@ func (f *SFTPFS) OpenRead(ctx context.Context, relPath string) (io.ReadCloser, e
 // mtime 由服务端决定（SFTP 无标准 mtime 设置；需要时 backend 层可扩展）。
 func (f *SFTPFS) WriteFile(ctx context.Context, key sync.LogicalKey, relPath string, r io.Reader, size, mtime int64) error {
 	abs := f.abs(relPath)
-	if err := f.ensureParentDirs(ctx, relPath); err != nil {
+	if err := sync.EnsureParentDirs(ctx, relPath, f.MakeDir); err != nil {
 		return err
 	}
 	tmp := abs + ".sproxy-tmp"
@@ -232,25 +232,6 @@ func (f *SFTPFS) WriteFile(ctx context.Context, key sync.LogicalKey, relPath str
 }
 
 // ensureParentDirs 逐级确保 relPath 的父目录存在（MkdirAll，幂等）。
-func (f *SFTPFS) ensureParentDirs(ctx context.Context, relPath string) error {
-	parent := path.Dir(strings.TrimPrefix(relPath, "/"))
-	if parent == "." || parent == "/" {
-		return nil
-	}
-	// 逐级（从最浅到最深）。
-	var segs []string
-	for s := range strings.SplitSeq(parent, "/") {
-		if s == "" {
-			continue
-		}
-		segs = append(segs, s)
-		if err := f.MakeDir(ctx, strings.Join(segs, "/")); err != nil {
-			continue // 目录已存在或建目录失败（写文件本身会再报错）
-		}
-	}
-	return nil
-}
-
 // Rename 移动（服务端 rename；目标存在覆盖或失败由服务端决定）。
 func (f *SFTPFS) Rename(ctx context.Context, from, to string) error {
 	if err := f.client.Rename(f.abs(from), f.abs(to)); err != nil {

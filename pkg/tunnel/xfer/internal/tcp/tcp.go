@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
 )
 
@@ -358,8 +359,7 @@ func (l *TcpListener) Close() error {
 // Dial 创建到 TCP 服务器的连接。
 // addr 格式：host:port（如 "localhost:9000"）。
 func Dial(ctx context.Context, addr string) (xfer.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := netutil.DialDirect(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("tcp dial: %w", err)
 	}

@@ -362,11 +362,19 @@ func NewCmdCloudDownloadFile(factory clientfactory.Factory, ios cli.IOStreams, c
 	return cmd
 }
 
-// NewCmdCloudDownloadArchive 创建 download-archive 子命令，下载已归档的 tar.gz 文件到本地。
+// NewCmdCloudDownloadArchive 创建 download-archive 子命令，下载已归档的 tar.gz 文件。
 func NewCmdCloudDownloadArchive(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc ConfigProvider) *cobra.Command {
+	return newDownloadArchiveCommand(factory, ios, "下载已归档的 tar.gz 文件到本地")
+}
+
+// newDownloadArchiveCommand 是 `cloud download-archive` 与 `cloud group download-archive`
+// 的**唯一实现**（2026-12-05 收敛）：两个命令做同一件事——把归档名转成
+// `kind=cloud_archive` 的下载项（服务端按 owner 在 archive 桶内拼接，内部桶路径不透传），
+// 此前各写一份逐字相同的 RunE，差别只在 Short 文案。
+func newDownloadArchiveCommand(factory clientfactory.Factory, ios cli.IOStreams, short string) *cobra.Command {
 	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
 		Use:   "download-archive <archive-file> [archive-file...]",
-		Short: "下载已归档的 tar.gz 文件到本地",
+		Short: short,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := factory.NewClient(cmd)
@@ -379,17 +387,14 @@ func NewCmdCloudDownloadArchive(factory clientfactory.Factory, ios cli.IOStreams
 
 			items := make([]client.DownloadItem, 0, len(args))
 			for _, archiveFile := range args {
-				local := filepath.Join(outputDir, filepath.Base(archiveFile))
-				// 归档存服务端租户 archive 桶；download-archive 传归档名 + kind=cloud_archive，
-				// 服务端按 owner 在 archive 桶内拼接（内部桶路径不直接透传）。
-				// filepath.Base 同时中和用户输入的路径穿越组件。
+				// filepath.Base 同时中和用户输入的路径穿越组件；归档存服务端 archive 桶。
+				base := filepath.Base(archiveFile)
 				items = append(items, client.DownloadItem{
-					RemotePath: filepath.Base(archiveFile),
-					LocalPath:  local,
+					RemotePath: base,
+					LocalPath:  filepath.Join(outputDir, base),
 					Kind:       client.DownloadKindCloudArchive,
 				})
 			}
-
 			ios.WriteOutLine("下载 %d 个归档文件...", len(items))
 			opts := []client.DownloadOption{client.WithDownloadConcurrency(concurrency)}
 			if err := svc.DownloadItems(cmd.Context(), items, opts...); err != nil {

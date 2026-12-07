@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
@@ -31,8 +32,7 @@ const DefaultLocalDialTimeout = 3 * time.Second
 // 非 seam（用户裁定 2026-10-07：禁止测试依赖/修改包级全局；测试经 NewLocalOrExitDial
 // localDial 参数注入 slowLocalDial，不触碰本变量）。
 func defaultLocalDial(ctx context.Context, addr string) (net.Conn, error) {
-	var d net.Dialer
-	return d.DialContext(ctx, "tcp", addr)
+	return netutil.DialDirect(ctx, addr)
 }
 
 // result 是一次拨号候选的结果（raceDial 内部 channel 传递；包级供 closeLoserConn 用）。
