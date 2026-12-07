@@ -84,6 +84,10 @@ func Execute(ctx context.Context, d Deps, volumeName, rel string) error {
 
 // externalBackend 取外部卷后端（nil 安全）；非外部卷 ⇒ nil。
 func externalBackend(d Deps, volumeName string) registry.ExternalBackend {
+	if d.VolSet == nil {
+		// 未装配卷集合（测试/降级路径）⇒ 无后端。不加这一层会直接调用 nil 函数 panic。
+		return nil
+	}
 	set := d.VolSet()
 	if set == nil {
 		return nil
