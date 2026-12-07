@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package uiprefs
 
 // uiprefs.go 是**用户维度的页面配置**（按功能类别分组）：GET/PUT /api/ui/prefs。
 //
@@ -56,7 +56,7 @@ const (
 const uiPrefsRel = "meta/ui/prefs.json"
 
 // normalize 把零值/非法值归一为**安全默认**（soft）。
-func (p UIPrefs) normalize() UIPrefs {
+func (p UIPrefs) Normalize() UIPrefs {
 	out := UIPrefs{Delete: UIDeletePrefs{
 		DefaultMode: p.Delete.DefaultMode,
 		SkipConfirm: p.Delete.SkipConfirm, // 显式 true 保留；零值 false = 确认框开启（安全默认）
@@ -78,7 +78,10 @@ type uiPrefsStore struct {
 
 // Load 读取 owner 的配置；文件不存在/损坏/租户不可用 ⇒ **安全默认**（soft），绝不报错阻断删除。
 func (s *uiPrefsStore) Load(owner string) UIPrefs {
-	def := UIPrefs{}.normalize()
+	if s == nil {
+		return UIPrefs{}
+	}
+	def := UIPrefs{}.Normalize()
 	if s == nil || s.tenantFor == nil {
 		return def
 	}
@@ -94,7 +97,7 @@ func (s *uiPrefsStore) Load(owner string) UIPrefs {
 	if json.Unmarshal(raw, &p) != nil {
 		return def
 	}
-	return p.normalize()
+	return p.Normalize()
 }
 
 // Save 写入 owner 的配置（原子写：临时文件 + rename）。
@@ -106,7 +109,7 @@ func (s *uiPrefsStore) Save(owner string, p UIPrefs) error {
 	if tnt == nil || tnt.Root() == nil {
 		return errors.New("租户不可用")
 	}
-	norm := p.normalize()
+	norm := p.Normalize()
 	raw, err := json.MarshalIndent(norm, "", "  ")
 	if err != nil {
 		return err
@@ -166,28 +169,34 @@ func readRootFileLimited(root *storage.Root, rel string, maxBytes int64) ([]byte
 }
 
 // uiPrefsStoreFor 返回本 Handlers 的页面配置存储（惰性构造，只依赖 tenantFor 闭包）。
-func (h *Handlers) uiPrefsStoreFor() *uiPrefsStore {
-	h.uiPrefsOnce.Do(func() {
-		h.uiPrefs = &uiPrefsStore{tenantFor: h.tenantFor}
+func (s *Service) storeFor() *uiPrefsStore {
+	if s == nil {
+		return nil
+	}
+	s.once.Do(func() {
+		s.store = &uiPrefsStore{tenantFor: s.tenantFor}
 	})
-	return h.uiPrefs
+	return s.store
 }
 
 // DeleteDefaultSoft 报告 owner 的「默认删除」是否为软删（页面未显式指定时的行为）。
 // 配置损坏/租户不可用一律回落到 **soft**（安全默认）。
-func (h *Handlers) DeleteDefaultSoft(owner string) bool {
-	p := h.uiPrefsStoreFor().Load(owner)
+func (s *Service) DeleteDefaultSoft(owner string) bool {
+	if s == nil {
+		return true // nil Service ⇒ 安全默认（软删）
+	}
+	p := s.storeFor().Load(owner)
 	return p.Delete.DefaultMode != UIDeleteModeHard
 }
 
 // uiPrefsHandler 处理 GET /api/ui/prefs：返回请求者 owner 的页面配置（未配置 = 安全默认）。
-func (h *Handlers) uiPrefsHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
-	p := h.uiPrefsStoreFor().Load(owner)
+func (s *Service) HandleUIPrefs(w http.ResponseWriter, r *http.Request) {
+	owner := s.normalizeOwner(s.requestOwner(r))
+	p := s.storeFor().Load(owner)
 	httpjson.Send(w, http.StatusOK, map[string]any{
 		"prefs": p,
 		// defaults 回显服务端的**安全默认**，前端据此标注「未设置」。
-		"defaults": UIPrefs{}.normalize(),
+		"defaults": UIPrefs{}.Normalize(),
 	})
 }
 
@@ -203,8 +212,8 @@ type uiPrefsUpdateRequest struct {
 //
 // 校验：`default_mode` ∈ {soft, hard}（大小写不敏感，归一为小写）；其它值 400 不落盘
 // （fail-closed——破坏性行为的配置不接受"看不懂就随便存"）。
-func (h *Handlers) updateUIPrefsHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
+func (s *Service) HandleUpdateUIPrefs(w http.ResponseWriter, r *http.Request) {
+	owner := s.normalizeOwner(s.requestOwner(r))
 	var req uiPrefsUpdateRequest
 	if err := decodeSmallJSON(r, &req); err != nil {
 		httpjson.SendError(w, http.StatusBadRequest, msgInvalidRequestBody)
@@ -230,7 +239,7 @@ func (h *Handlers) updateUIPrefsHandler(w http.ResponseWriter, r *http.Request) 
 		mode = m
 		details = append(details, "delete.default_mode="+m)
 	}
-	store := h.uiPrefsStoreFor()
+	store := s.storeFor()
 	next := store.Load(owner)
 	if mode != "" {
 		next.Delete.DefaultMode = mode
@@ -243,11 +252,11 @@ func (h *Handlers) updateUIPrefsHandler(w http.ResponseWriter, r *http.Request) 
 		httpjson.SendError(w, http.StatusInternalServerError, "页面配置保存失败: "+err.Error())
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: "ui_prefs_update", ObjectType: "config", Object: "ui/prefs",
-		Result: AuditResultSuccess, Detail: strings.Join(details, " "),
+		Result: "success", Detail: strings.Join(details, " "),
 	})
-	httpjson.Send(w, http.StatusOK, map[string]any{"prefs": next.normalize()})
+	httpjson.Send(w, http.StatusOK, map[string]any{"prefs": next.Normalize()})
 }
 
 // decodeSmallJSON 解码 ≤4KiB 的 JSON 请求体（页面配置体量固定且很小）。

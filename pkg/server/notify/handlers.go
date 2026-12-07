@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package notify
 
 import (
 	"crypto/subtle"
@@ -10,8 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
+
 	"github.com/cocomhub/sproxy/internal/httpjson"
-	"github.com/cocomhub/sproxy/pkg/server/notify"
 )
 
 // notify_handlers.go 是通知域的 **HTTP 面**（历史/自检/feed 三个端点 + feed token 门禁）。
@@ -25,8 +26,8 @@ import (
 // 响应：`{"entries":[...],"total":N,"truncated":bool}`。**`truncated` 必须给**：历史是
 // 有界 ring（200 条），`limit` 只是本页截断——不标注的话 UI 会把「只给了最近 N 条」显示成
 // 「这就是全部」（读面说谎，与 `/api/audit`/`/api/files/search` 的 truncated 同一契约）。
-func (h *Handlers) notifyHistoryHandler(w http.ResponseWriter, r *http.Request) {
-	if h.notifyCenter == nil {
+func (s *Service) NotifyHistoryHandler(w http.ResponseWriter, r *http.Request) {
+	if s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
@@ -36,7 +37,7 @@ func (h *Handlers) notifyHistoryHandler(w http.ResponseWriter, r *http.Request) 
 			limit = n
 		}
 	}
-	entries, total, truncated := sliceNotifyHistory(h.notifyCenter.History(), limit)
+	entries, total, truncated := sliceNotifyHistory(s.center.History(), limit)
 	httpjson.Send(w, http.StatusOK, map[string]any{
 		"entries": entries, "total": total, "truncated": truncated,
 	})
@@ -44,27 +45,27 @@ func (h *Handlers) notifyHistoryHandler(w http.ResponseWriter, r *http.Request) 
 
 // sliceNotifyHistory 按 limit 截取历史快照并给出**总量与是否截断**。
 // `entries` 恒非 nil（空 ⇒ `[]`，与集合契约一致）。
-func sliceNotifyHistory(all []notify.HistoryEntry, limit int) (entries []notify.HistoryEntry, total int, truncated bool) {
+func sliceNotifyHistory(all []HistoryEntry, limit int) (entries []HistoryEntry, total int, truncated bool) {
 	total = len(all)
 	if limit > 0 && total > limit {
 		return all[:limit], total, true
 	}
 	if all == nil {
-		return []notify.HistoryEntry{}, total, false
+		return []HistoryEntry{}, total, false
 	}
 	return all, total, false
 }
 
 // notifyTestHandler 触发渠道自检（POST /api/notify/test?channel=wecom）。
 // 无 channel 参数 → 全部已注册渠道。返回各渠道测试结果。
-func (h *Handlers) notifyTestHandler(w http.ResponseWriter, r *http.Request) {
-	if h.notifyCenter == nil {
+func (s *Service) NotifyTestHandler(w http.ResponseWriter, r *http.Request) {
+	if s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
 	channel := r.URL.Query().Get("channel")
 	var names []string
-	channels := h.notifyCenter.Channels()
+	channels := s.center.Channels()
 	if channel != "" {
 		if _, ok := channels[channel]; ok {
 			names = []string{channel}
@@ -81,7 +82,7 @@ func (h *Handlers) notifyTestHandler(w http.ResponseWriter, r *http.Request) {
 	results := map[string]string{}
 	for _, name := range names {
 		ch := channels[name]
-		msg := notify.NotifyMessage{Title: "[sproxy] 通知渠道自检", Text: "channel test", Object: "test", Action: "test"}
+		msg := NotifyMessage{Title: "[sproxy] 通知渠道自检", Text: "channel test", Object: "test", Action: "test"}
 		if err := ch.Send(r.Context(), msg); err != nil {
 			results[name] = "failed: " + err.Error()
 		} else {
@@ -89,8 +90,8 @@ func (h *Handlers) notifyTestHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// 审计：通知渠道自检（可能外发真实消息 ⇒ 可追溯）。
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "notify_test", ObjectType: "notify", Object: strings.Join(names, ","), Result: AuditResultSuccess,
+	s.recordAudit(r.Context(), Record{
+		Action: "notify_test", ObjectType: "notify", Object: strings.Join(names, ","), Result: auditResultSuccess,
 	})
 	httpjson.Send(w, http.StatusOK, map[string]any{"results": results})
 }
@@ -108,7 +109,7 @@ func feedBaseURL(r *http.Request) string {
 }
 
 // feedMaxEntries 返回 feed 最大条目数（cfg 未配/<=0 → 20；>50 收敛到上限 50）。
-func feedMaxEntries(cfg *Config) int {
+func feedMaxEntries(cfg *config.Config) int {
 	maxN := 20
 	if cfg != nil && cfg.Notify.FeedMax > 0 {
 		maxN = cfg.Notify.FeedMax
@@ -121,12 +122,12 @@ func feedMaxEntries(cfg *Config) int {
 
 // notifyFeedHandler 返回最近通知 RSS/Atom（GET /api/notify/feed?format=rss|atom）。
 // feed_token 非空时强制 token 门禁（401 空 body）；notify 未启用 → 400。
-func (h *Handlers) notifyFeedHandler(w http.ResponseWriter, r *http.Request) {
-	if h.notifyCenter == nil {
+func (s *Service) NotifyFeedHandler(w http.ResponseWriter, r *http.Request) {
+	if s.center == nil {
 		http.Error(w, "notify 未启用", http.StatusBadRequest)
 		return
 	}
-	cfg := h.cfgPtr.Load()
+	cfg := s.cfg()
 	// token 门禁：feed_token 空 = 公开（默认零回归）；非空 = 必须携带
 	// `?token=<t>` 或 `Authorization: Bearer <t>`（常量时间比较），否则 401
 	// 空 body（不区分「未提供/错误」，防 token 枚举）。
@@ -144,8 +145,8 @@ func (h *Handlers) notifyFeedHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries := notify.FeedEntries(h.notifyCenter.History(), feedMaxEntries(cfg))
-	meta := notify.FeedMeta{
+	entries := FeedEntries(s.center.History(), feedMaxEntries(cfg))
+	meta := FeedMeta{
 		Title:   "sproxy 通知",
 		Link:    feedBaseURL(r) + "/api/notify/feed",
 		Desc:    "最近通知",
@@ -161,14 +162,14 @@ func (h *Handlers) notifyFeedHandler(w http.ResponseWriter, r *http.Request) {
 		ct   string
 	)
 	if format == "atom" {
-		body, err = notify.RenderAtom(entries, meta)
+		body, err = RenderAtom(entries, meta)
 		ct = "application/atom+xml; charset=utf-8"
 	} else {
-		body, err = notify.RenderRSS2(entries, meta)
+		body, err = RenderRSS2(entries, meta)
 		ct = "application/rss+xml; charset=utf-8"
 	}
 	if err != nil {
-		h.logger.Warn("渲染通知 feed 失败", "error", err)
+		s.loggerOrDefault().Warn("渲染通知 feed 失败", "error", err)
 		http.Error(w, "feed 渲染失败", http.StatusInternalServerError)
 		return
 	}
@@ -179,7 +180,7 @@ func (h *Handlers) notifyFeedHandler(w http.ResponseWriter, r *http.Request) {
 // feedTokenAllowed 校验 feed token 门禁：feed_token 非空时必须携带 `?token=<t>` 或
 // `Authorization: Bearer <t>`（crypto/subtle 常量时间比较，防时序侧信道）；feed_token
 // 空 = 公开（默认零回归）。
-func feedTokenAllowed(cfg *Config, r *http.Request) bool {
+func feedTokenAllowed(cfg *config.Config, r *http.Request) bool {
 	if cfg == nil || cfg.Notify.FeedToken == "" {
 		return true
 	}

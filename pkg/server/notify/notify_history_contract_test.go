@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package notify
 
 // notify_history_contract_test.go 钉住 `/api/notify/history` 的**结果完整性契约**（2026-12-04）：
 //
@@ -10,21 +10,19 @@ package server
 
 import (
 	"testing"
-
-	"github.com/cocomhub/sproxy/pkg/server/notify"
 )
 
 // TestSliceNotifyHistory_ReportsTruncation 纯函数判据：截断必须可被识别，空集合必须是 `[]`。
 func TestSliceNotifyHistory_ReportsTruncation(t *testing.T) {
 	t.Parallel()
-	all := make([]notify.HistoryEntry, 5)
+	all := make([]HistoryEntry, 5)
 	for i := range all {
-		all[i] = notify.HistoryEntry{Action: "x"}
+		all[i] = HistoryEntry{Action: "x"}
 	}
 
 	cases := []struct {
 		name          string
-		all           []notify.HistoryEntry
+		all           []HistoryEntry
 		limit         int
 		wantLen       int
 		wantTotal     int

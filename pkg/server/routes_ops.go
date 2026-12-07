@@ -20,6 +20,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
 	"github.com/cocomhub/sproxy/pkg/server/router"
@@ -39,8 +41,8 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		{Method: "GET", Path: "/api/cluster/nodes", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterNodes)},
 		{Method: "GET", Path: "/api/cluster/self", Server: router.ClassPublic, Local: router.ClassTunnel, H: clusterRoute((*clustercoord.Service).HandleClusterSelf)},
 		// 用户维度页面配置（按功能类别：删除默认方式）。
-		{Method: "GET", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).uiPrefsHandler},
-		{Method: "PUT", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).updateUIPrefsHandler, Mutating: true},
+		{Method: "GET", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: uiPrefsRoute((*uiprefs.Service).HandleUIPrefs)},
+		{Method: "PUT", Path: "/api/ui/prefs", Server: router.ClassAuth, Local: router.ClassTunnel, H: uiPrefsRoute((*uiprefs.Service).HandleUpdateUIPrefs), Mutating: true},
 		// 运行时配置（GET 读 / PUT 改；SIGHUP 只覆盖软配置）。
 		{Method: "GET", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).configHandler},
 		{Method: "PUT", Path: "/api/config", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).updateConfigHandler, Mutating: true},

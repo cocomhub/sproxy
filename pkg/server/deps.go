@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
 
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
@@ -222,9 +224,8 @@ type filesDeps struct {
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。
 	bwCoordOnce sync.Once
 	bwCoord     *ops.ByteFileCoordinator
-	// uiPrefs 是用户维度页面配置存储（懒构造，见 uiprefs.go）。
-	uiPrefs     *uiPrefsStore
-	uiPrefsOnce sync.Once
+	// uiPrefs 是用户维度页面配置（懒建存储在 uiprefs 包内）。
+	uiPrefs *uiprefs.Service
 }
 
 // volumeDeps 是卷域（卷集合/配额/容量/镜像/分层/保留/轮转）域依赖。
@@ -414,7 +415,9 @@ type clusterDeps struct {
 	// clusterCoord 是集群协调面（节点注册表 + 扩缩容管理；nil = 单节点零回归）。
 	clusterCoord *clustercoord.Service
 	// chunkRepair 是「只修复缺失分块」HTTP 面（nil = 未装配）。
-	chunkRepair   *chunkrepair.Service
+	chunkRepair *chunkrepair.Service
+	// notifySvc 是通知中心 HTTP 面（nil = 未装配）。
+	notifySvc     *notify.Service
 	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }

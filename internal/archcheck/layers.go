@@ -62,6 +62,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      true,
 	"github.com/cocomhub/sproxy/pkg/server/volumecache":    true,
 	"github.com/cocomhub/sproxy/pkg/server/signaling":      true,
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs":        true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -250,6 +251,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/volumecache": 2,
 	// hub 信令面（SignalBroker）：依赖 tunnel/hub(L1) + relaystream(L2) ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/signaling": 2,
+	// 用户维度页面配置（<meta>/ui/prefs.json）：依赖 storage ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs": 2,
 	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,

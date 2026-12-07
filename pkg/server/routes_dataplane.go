@@ -92,11 +92,8 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 		hz,
 		h.routeWrapper)
 
-	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(notify.Endpoints{
-		History: h.notifyHistoryHandler,
-		Test:    h.notifyTestHandler,
-		Feed:    h.notifyFeedHandler,
-	}), bindHandler, h.routeWrapper)
+	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
+		bindHandler, h.routeWrapper)
 
 	// AI 文件洞察端点（roadmap 11.9-⑤；未装配（ai.insight.enabled=false）→ 400 零回归）：
 	// 路由表由 pkg/server/ai 声明。summarize/tag 需要 ctx→owner 派生与 aiInsight

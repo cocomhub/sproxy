@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -25,7 +27,7 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 	attachTestAudit(t, h)
 	client := testHTTPClient(t)
 
-	get := func() UIPrefs {
+	get := func() uiprefs.UIPrefs {
 		t.Helper()
 		resp, err := client.Get(url + "/api/ui/prefs")
 		if err != nil {
@@ -33,7 +35,7 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		var out struct {
-			Prefs UIPrefs `json:"prefs"`
+			Prefs uiprefs.UIPrefs `json:"prefs"`
 		}
 		if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
 			t.Fatalf("解析: %v", derr)
@@ -65,7 +67,7 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 		t.Fatal("回读 skip_confirm 应为 true")
 	}
 	// 与 default_mode 互不影响（部分更新）。
-	if p := get(); p.Delete.DefaultMode != UIDeleteModeSoft {
+	if p := get(); p.Delete.DefaultMode != uiprefs.UIDeleteModeSoft {
 		t.Fatalf("改 skip_confirm 不应影响 default_mode，got %q", p.Delete.DefaultMode)
 	}
 	// 审计 detail 记录实际改动字段。
@@ -91,7 +93,7 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 	if code := put(`{"delete":{"default_mode":"hard","skip_confirm":true}}`); code != http.StatusOK {
 		t.Fatalf("PUT 两字段 status=%d", code)
 	}
-	if p := get(); !p.Delete.SkipConfirm || p.Delete.DefaultMode != UIDeleteModeHard {
+	if p := get(); !p.Delete.SkipConfirm || p.Delete.DefaultMode != uiprefs.UIDeleteModeHard {
 		t.Fatalf("两字段回读 = %+v", p.Delete)
 	}
 
@@ -109,11 +111,11 @@ func TestUIPrefs_DeleteSkipConfirm(t *testing.T) {
 func TestUIPrefs_SkipConfirmNormalize(t *testing.T) {
 	t.Parallel()
 	// 零值 ⇒ false（确认开启）。
-	if got := (UIPrefs{}).normalize(); got.Delete.SkipConfirm {
+	if got := (uiprefs.UIPrefs{}).Normalize(); got.Delete.SkipConfirm {
 		t.Fatal("零值归一后 skip_confirm 必须 false")
 	}
 	// 显式 true 保留。
-	if got := (UIPrefs{Delete: UIDeletePrefs{SkipConfirm: true}}).normalize(); !got.Delete.SkipConfirm {
+	if got := (uiprefs.UIPrefs{Delete: uiprefs.UIDeletePrefs{SkipConfirm: true}}).Normalize(); !got.Delete.SkipConfirm {
 		t.Fatal("显式 true 应保留")
 	}
 }

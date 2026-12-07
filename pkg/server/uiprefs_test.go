@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -32,7 +34,7 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 			t.Fatalf("GET prefs status=%d", resp.StatusCode)
 		}
 		var out struct {
-			Prefs UIPrefs `json:"prefs"`
+			Prefs uiprefs.UIPrefs `json:"prefs"`
 		}
 		if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
 			t.Fatalf("解析: %v", derr)
@@ -40,7 +42,7 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 		return out.Prefs.Delete.DefaultMode
 	}
 
-	if got := get(); got != UIDeleteModeSoft {
+	if got := get(); got != uiprefs.UIDeleteModeSoft {
 		t.Fatalf("未配置时默认应为 soft（安全默认），got %q", got)
 	}
 
@@ -71,7 +73,7 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 	if !found {
 		t.Fatal("审计中未记录 ui_prefs_update")
 	}
-	if got := get(); got != UIDeleteModeHard {
+	if got := get(); got != uiprefs.UIDeleteModeHard {
 		t.Fatalf("回读默认方式 = %q，期望 hard", got)
 	}
 
@@ -79,7 +81,7 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 	if code := put(`{"delete":{"default_mode":"purge"}}`); code != http.StatusBadRequest {
 		t.Fatalf("非法值应 400，got %d", code)
 	}
-	if got := get(); got != UIDeleteModeHard {
+	if got := get(); got != uiprefs.UIDeleteModeHard {
 		t.Fatalf("非法 PUT 不得改变配置，got %q", got)
 	}
 
@@ -87,7 +89,7 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 	if code := put(`{"delete":{"default_mode":"SOFT"}}`); code != http.StatusOK {
 		t.Fatalf("PUT SOFT（大小写不敏感）status=%d", code)
 	}
-	if got := get(); got != UIDeleteModeSoft {
+	if got := get(); got != uiprefs.UIDeleteModeSoft {
 		t.Fatalf("回读 = %q，期望 soft", got)
 	}
 }
@@ -96,16 +98,16 @@ func TestUIPrefs_DefaultDeleteMode(t *testing.T) {
 func TestUIPrefs_NormalizeZero(t *testing.T) {
 	t.Parallel()
 	for _, in := range []string{"", "weird", "HARD", "soft"} {
-		got := UIPrefs{Delete: UIDeletePrefs{DefaultMode: in}}.normalize().Delete.DefaultMode
-		want := UIDeleteModeSoft
+		got := uiprefs.UIPrefs{Delete: uiprefs.UIDeletePrefs{DefaultMode: in}}.Normalize().Delete.DefaultMode
+		want := uiprefs.UIDeleteModeSoft
 		if in == "soft" {
-			want = UIDeleteModeSoft
+			want = uiprefs.UIDeleteModeSoft
 		}
 		if got != want {
 			t.Fatalf("normalize(%q) = %q want %q", in, got, want)
 		}
 	}
-	if got := (UIPrefs{Delete: UIDeletePrefs{DefaultMode: "hard"}}).normalize().Delete.DefaultMode; got != UIDeleteModeHard {
+	if got := (uiprefs.UIPrefs{Delete: uiprefs.UIDeletePrefs{DefaultMode: "hard"}}).Normalize().Delete.DefaultMode; got != uiprefs.UIDeleteModeHard {
 		t.Fatalf("hard 应保留，got %q", got)
 	}
 }
