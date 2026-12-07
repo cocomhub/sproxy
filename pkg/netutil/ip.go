@@ -7,6 +7,7 @@ package netutil
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -68,4 +69,26 @@ func IsLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// IPv4ToU64 把 IPv4 地址转成 uint64，便于做地址算术（分配 VIP、算主机偏移）。
+//
+// 非 IPv4（含 IPv6）的输入由调用方保证；`As4` 对非 4 字节地址会返回零值，
+// 因此调用前应确认 `addr.Is4()`。
+//
+// 唯一实现（2026-12-05 收敛）：`pkg/tunnel/hub` 与 `pkg/tunnel/mesh` 的 VIP 分配器
+// 各自持有一份逐字相同的实现（`ipv4ToU64`/`u64ToIPv4`）。
+func IPv4ToU64(ip netip.Addr) uint64 {
+	b := ip.As4()
+	return uint64(b[0])<<24 | uint64(b[1])<<16 | uint64(b[2])<<8 | uint64(b[3])
+}
+
+// U64ToIPv4 把 uint64 的低 32 位转回 IPv4 地址（IPv4ToU64 的逆运算）。
+func U64ToIPv4(v uint64) netip.Addr {
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+}
+
+// IPv4Offset 返回 addr 相对 subnet 基址的主机偏移（`addr - subnet.Masked()`）。
+func IPv4Offset(subnet netip.Prefix, addr netip.Addr) uint64 {
+	return IPv4ToU64(addr) - IPv4ToU64(subnet.Masked().Addr())
 }

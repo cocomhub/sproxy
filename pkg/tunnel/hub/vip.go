@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+
+	"github.com/cocomhub/sproxy/pkg/netutil"
 )
 
 // DefaultVirtualSubnet 是虚拟 IP 分配的默认子网：RFC 6598 CGNAT 段 100.64.0.0/10。
@@ -64,7 +66,7 @@ func NewHubAllocator(subnet netip.Prefix) *hubAllocator {
 	}
 	subnet = subnet.Masked()
 	size := uint64(1) << (32 - subnet.Bits())
-	base := ipv4ToU64(subnet.Addr())
+	base := netutil.IPv4ToU64(subnet.Addr())
 	// 可分配 [base+2, base+size-2)：maxHost = size-1，扫描 i<maxHost 即 i<=size-2。
 	maxHost := max(size-1,
 		// 极小子网（/31 及更小）：无可分配地址，Alloc 必耗尽。
@@ -125,7 +127,7 @@ func (a *hubAllocator) nextFreeLocked() (netip.Addr, bool) {
 
 // addrAt 返回子网基址偏移 i 处的 IPv4 地址。
 func (a *hubAllocator) addrAt(i uint64) netip.Addr {
-	return u64ToIPv4(a.base + i)
+	return netutil.U64ToIPv4(a.base + i)
 }
 
 // Release 释放 (mesh, nodeID) 的虚拟 IP，回收复用。next 游标不回退（避免地址抖动），
@@ -203,7 +205,7 @@ func (a *hubAllocator) ReserveSnapshot(snap *Snapshot) error {
 
 // ipv4Offset 返回虚拟 IP 相对子网基址的主机偏移。
 func (a *hubAllocator) ipv4Offset(ip netip.Addr) uint64 {
-	return ipv4ToU64(ip) - a.base
+	return netutil.IPv4ToU64(ip) - a.base
 }
 
 // PreloadAllocator 把快照中带虚拟 IP 的节点灌回分配器（重启快照重建）。
@@ -217,15 +219,4 @@ func PreloadAllocator(a Allocator, snap *Snapshot) error {
 		return ha.ReserveSnapshot(snap)
 	}
 	return nil
-}
-
-// ipv4ToU64 把 IPv4 地址转为一个 uint64（便于算术）。
-func ipv4ToU64(ip netip.Addr) uint64 {
-	b := ip.As4()
-	return uint64(b[0])<<24 | uint64(b[1])<<16 | uint64(b[2])<<8 | uint64(b[3])
-}
-
-// u64ToIPv4 把一个 uint64 转回 IPv4 地址。
-func u64ToIPv4(v uint64) netip.Addr {
-	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }

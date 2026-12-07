@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
-	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -407,7 +406,7 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 	// 读取错误，随后**主动中断连接**（对齐 s3_server.go 的 ErrAbortHandler）。
 	// Range 端点提示（第 10 轮评审 P1）：块边界对齐且不读到 EOF 的 Range 此前整段零校验，
 	// 现由 Close 收尾补验尾部半块（多区间/非法 Range → 不设提示，维持既有行为不误报）。
-	closeErrIsVerify := armRangeVerify(of.File, r.Header.Get("Range"), of.Info.Size())
+	closeErrIsVerify := httpx.ArmExpectedEnd(of.File, r.Header.Get("Range"), of.Info.Size())
 	tracked := &firstErrReadSeeker{inner: seeker}
 	http.ServeContent(limited, r, of.Info.Name(), of.Info.ModTime(), tracked)
 	cerr := of.File.Close()
@@ -415,51 +414,6 @@ func (s *Service) Download(w http.ResponseWriter, r *http.Request) {
 		cerr = nil // 非校验流的 Close 错误与完整性无关，不得触发中断（避免误杀正常下载）
 	}
 	s.finishDownload(r, dp, start, cw, tracked, cerr)
-}
-
-// armRangeVerify 为**校验流**装配 Range 端点提示并报告其 Close 是否承载校验语义：
-// 仅 meta.RangeVerifier（读时逐分块校验流）才把 Close 错误视为「收尾补验失败」；其它形态
-// （含加密解密流）的 Close 错误与完整性无关（第 10 轮评审 P1）。
-func armRangeVerify(f io.Reader, rangeHeader string, size int64) bool {
-	rv, ok := f.(meta.RangeVerifier)
-	if !ok {
-		return false
-	}
-	if end, ok2 := singleRangeEnd(rangeHeader, size); ok2 {
-		rv.SetExpectedEnd(end)
-	}
-	return true
-}
-
-// singleRangeEnd 解析**单区间** Range 头（`bytes=start-end` / `bytes=start-`），返回独占结束
-// 偏移；多区间/非法/通配 → ok=false（不设端点提示 ⇒ Close 不补验，避免误报）。
-func singleRangeEnd(header string, size int64) (int64, bool) {
-	raw, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
-	if !ok || strings.Contains(raw, ",") || size <= 0 {
-		return 0, false
-	}
-	startS, endS, ok := strings.Cut(raw, "-")
-	if !ok {
-		return 0, false
-	}
-	if startS == "" { // suffix range（bytes=-N）：结束即文件尾，EOF 路径已覆盖
-		return 0, false
-	}
-	start, serr := strconv.ParseInt(strings.TrimSpace(startS), 10, 64)
-	if serr != nil || start < 0 || start >= size {
-		return 0, false
-	}
-	if strings.TrimSpace(endS) == "" {
-		return size, true
-	}
-	end, eerr := strconv.ParseInt(strings.TrimSpace(endS), 10, 64)
-	if eerr != nil || end < start {
-		return 0, false
-	}
-	if end >= size-1 {
-		return size, true
-	}
-	return end + 1, true
 }
 
 // finishDownload 收尾 /download：校验/读取失败 → 中断连接 + 记录失败（第 5 轮对抗评审

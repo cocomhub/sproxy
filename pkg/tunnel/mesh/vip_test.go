@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/netutil"
 )
 
 var testVIPSubnet = netip.MustParsePrefix("100.64.0.0/10")
@@ -77,7 +79,7 @@ func TestDeterministicAllocator_Properties(t *testing.T) {
 		if !vip.IsValid() || !vip.Is4() || !testVIPSubnet.Contains(vip) {
 			t.Fatalf("Alloc(%s) = %v 不在子网 %s 内", nodeID, vip, testVIPSubnet)
 		}
-		if off := ipv4Offset(testVIPSubnet, vip); off < 2 {
+		if off := netutil.IPv4Offset(testVIPSubnet, vip); off < 2 {
 			t.Fatalf("Alloc(%s) = %v 偏移 %d < 2（保留地址）", nodeID, vip, off)
 		}
 		// 稳定：重复 Alloc 返回相同值。
