@@ -40,16 +40,31 @@ func sendJSONResponse(w http.ResponseWriter, response any, statusCode int) {
 	httpjson.Send(w, statusCode, response)
 }
 
-// formatContentDisposition 使用标准库安全地构造 Content-Disposition 头。
-// 同时设置 filename（传统）和 filename*（RFC 5987）参数，以支持非 ASCII 文件名。
+// formatContentDisposition 构造 Content-Disposition 头（RFC 6266 + RFC 5987）。
+//
+// **非 ASCII 文件名只发 `filename*`**（2026-12-04 实测修复）：同时传 `filename` 与
+// `filename*` 时 `mime.FormatMediaType` 会把无法编码成 token 的 `filename` 改名成第二个
+// `filename*` ⇒ 响应头出现**重复参数**（RFC 6266 只允许一个）；客户端「取首/取尾/整头拒绝」
+// 各不相同 ⇒ 中文/日文文件名的下载名不可预测。ASCII 名仍同时给两者（老客户端兼容）。
 func formatContentDisposition(filename string) string {
 	if filename == "" {
 		return "attachment"
 	}
-	return mime.FormatMediaType("attachment", map[string]string{
-		"filename":  filename,
-		"filename*": "UTF-8''" + url.PathEscape(filename),
-	})
+	params := map[string]string{"filename*": "UTF-8''" + url.PathEscape(filename)}
+	if isASCIIString(filename) {
+		params["filename"] = filename
+	}
+	return mime.FormatMediaType("attachment", params)
+}
+
+// isASCIIString 报告 s 是否全部为 ASCII（决定是否附加传统 `filename` 参数）。
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // 批量删除 / 批量重命名的请求与响应 DTO（BatchDeleteRequest / BatchDeleteFile /
