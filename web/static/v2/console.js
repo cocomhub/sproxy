@@ -22,8 +22,8 @@
       : { stale: function () { return false; } };
   }
 
-  function inflightGuard(btn, fn) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  function inflightGuard(btn, fn, opts) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
   }
 
   var api = window.v2api, fmt = window.sharedFormat;
@@ -1394,8 +1394,20 @@
         renderTaskRows();
       });
     }
-    var bRetry = el('v2-cs-tasks-retry'); if (bRetry) { bRetry.addEventListener('click', function () { batchTasks('retry'); }); }
-    var bCancel = el('v2-cs-tasks-cancel'); if (bCancel) { bCancel.addEventListener('click', function () { batchTasks('cancel'); }); }
+    // 批量动作是**多次写请求**（按动作分组逐批发出）：连点会跑两遍 —— 第二批面对的已是「已取消/已重试」
+    // 的任务，逐项报错被当成「假失败」（第一次其实成功了）。按钮在途期间禁用并显示处理中文案。
+    var bRetry = el('v2-cs-tasks-retry');
+    if (bRetry) {
+      bRetry.addEventListener('click', inflightGuard(bRetry, function () {
+        return batchTasks('retry');
+      }, { label: '重试中…' }));
+    }
+    var bCancel = el('v2-cs-tasks-cancel');
+    if (bCancel) {
+      bCancel.addEventListener('click', inflightGuard(bCancel, function () {
+        return batchTasks('cancel');
+      }, { label: '取消中…' }));
+    }
     var bExport = el('v2-cs-tasks-export'); if (bExport) { bExport.addEventListener('click', exportTasks); }
     var imp = el('v2-cs-tasks-import');
     if (imp) { imp.addEventListener('change', function () { importTasks(imp.files && imp.files[0]); imp.value = ''; }); }
