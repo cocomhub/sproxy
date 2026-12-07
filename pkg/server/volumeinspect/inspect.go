@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumeinspect
 
 // volume_inspect.go 暴露「真实存储审查」的只读 HTTP 入口（设计
 // docs/archive/2026-11-04-secretdata-storage-inspection.md §5.2）。
@@ -30,19 +30,19 @@ import (
 const msgNotInspectable = "该卷不支持真实存储审查（仅 secretdata 等实现该能力的卷）"
 
 // volumeTraceHandler 处理 GET /api/volumes/{name}/trace?path=&disk=。
-func (h *Handlers) volumeTraceHandler(w http.ResponseWriter, r *http.Request) {
-	insp, ok := h.inspectorFor(w, r)
+func (s *Service) VolumeTraceHandler(w http.ResponseWriter, r *http.Request) {
+	insp, ok := s.inspectorFor(w, r)
 	if !ok {
 		return
 	}
-	pathArg, ok := h.traceKeyFor(w, r)
+	pathArg, ok := s.traceKeyFor(w, r)
 	if !ok {
 		return
 	}
 	mode := inspectModeFrom(r)
 	depth := inspectDepthFrom(r)
 	ck := traceCacheKey(r.PathValue("name"), pathArg, mode, depth)
-	if tr, ok := h.cachedTrace(ck); ok {
+	if tr, ok := s.cachedTrace(ck); ok {
 		httpjson.Send(w, http.StatusOK, struct {
 			Trace *syncpkg.PathTrace `json:"trace"`
 		}{Trace: tr})
@@ -59,18 +59,18 @@ func (h *Handlers) volumeTraceHandler(w http.ResponseWriter, r *http.Request) {
 		tr, err = insp.Trace(r.Context(), pathArg, mode)
 	}
 	if err != nil {
-		h.writeInspectError(w, r, "volume_trace", pathArg, err)
+		s.writeInspectError(w, r, "volume_trace", pathArg, err)
 		return
 	}
-	h.cacheTrace(ck, tr)
+	s.cacheTrace(ck, tr)
 	httpjson.Send(w, http.StatusOK, struct {
 		Trace *syncpkg.PathTrace `json:"trace"`
 	}{Trace: tr})
 }
 
 // volumeExplainHandler 处理 GET /api/volumes/{name}/explain?real=&disk=。
-func (h *Handlers) volumeExplainHandler(w http.ResponseWriter, r *http.Request) {
-	insp, ok := h.inspectorFor(w, r)
+func (s *Service) VolumeExplainHandler(w http.ResponseWriter, r *http.Request) {
+	insp, ok := s.inspectorFor(w, r)
 	if !ok {
 		return
 	}
@@ -82,7 +82,7 @@ func (h *Handlers) volumeExplainHandler(w http.ResponseWriter, r *http.Request) 
 	mode := inspectModeFrom(r)
 	ex, err := insp.Explain(r.Context(), realArg, mode)
 	if err != nil {
-		h.writeInspectError(w, r, "volume_explain", realArg, err)
+		s.writeInspectError(w, r, "volume_explain", realArg, err)
 		return
 	}
 	httpjson.Send(w, http.StatusOK, struct {
@@ -95,21 +95,21 @@ func (h *Handlers) volumeExplainHandler(w http.ResponseWriter, r *http.Request) 
 // 为什么必须映射：封装/加密卷的内部索引键含 owner/bucket 前缀（如
 // `ak-xxx/user/kv/a.bin`），而调用方只认 `kv/a.bin`；直接拼会把「用户路径」当键查 ⇒ 全部 404
 // （真实 baidu 卷实测）。空 path = **卷根**（不映射：卷根不属于任何用户桶）。
-func (h *Handlers) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *Service) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, bool) {
 	pathArg := strings.TrimSpace(r.URL.Query().Get("path"))
 	if pathArg == "" {
 		return "", true
 	}
-	if h.volSet == nil {
+	if s.set() == nil {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return "", false
 	}
-	v, ok := h.volSet.ByName(strings.TrimSpace(r.PathValue("name")))
+	v, ok := s.set().ByName(strings.TrimSpace(r.PathValue("name")))
 	if !ok {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return "", false
 	}
-	loc, lerr := v.ResolveUserLocation(normalizeOwner(ownerFromRequest(r)), pathArg)
+	loc, lerr := v.ResolveUserLocation(s.normalizeOwner(s.requestOwner(r)), pathArg)
 	if lerr != nil {
 		httpjson.SendError(w, http.StatusBadRequest, "路径非法")
 		return "", false
@@ -118,18 +118,18 @@ func (h *Handlers) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 // inspectorFor 解析卷名 + ACL + 能力断言；失败时已写出响应。
-func (h *Handlers) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg.StorageInspector, bool) {
+func (s *Service) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg.StorageInspector, bool) {
 	volName := strings.TrimSpace(r.PathValue("name"))
-	owner := normalizeOwner(ownerFromRequest(r))
+	owner := s.normalizeOwner(s.requestOwner(r))
 	if volName == "" {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false
 	}
-	if h.volSet == nil {
+	if s.set() == nil {
 		httpjson.SendError(w, http.StatusNotImplemented, msgNotInspectable)
 		return nil, false
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := s.set().ByName(volName)
 	if !ok {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false
@@ -138,7 +138,7 @@ func (h *Handlers) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg
 		httpjson.SendError(w, http.StatusForbidden, "无权访问该卷")
 		return nil, false
 	}
-	fsys, ok := h.externalFSFor(volName)
+	fsys, ok := s.externalFSFor(volName)
 	if !ok || fsys == nil {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false
@@ -182,7 +182,7 @@ func inspectModeFrom(r *http.Request) syncpkg.InspectMode {
 }
 
 // writeInspectError 映射审查错误到 HTTP 状态（越界 403 / 不存在 404 / 未实现 501 / 其它 500）。
-func (h *Handlers) writeInspectError(w http.ResponseWriter, r *http.Request, handler, arg string, err error) {
+func (s *Service) writeInspectError(w http.ResponseWriter, r *http.Request, handler, arg string, err error) {
 	switch {
 	case errors.Is(err, syncpkg.ErrOutsideVolume):
 		httpjson.SendError(w, http.StatusForbidden, "路径越出卷根")
@@ -192,7 +192,7 @@ func (h *Handlers) writeInspectError(w http.ResponseWriter, r *http.Request, han
 	case errors.Is(err, fs.ErrNotExist):
 		httpjson.SendError(w, http.StatusNotFound, "路径不存在")
 	default:
-		h.logger.Error("真实存储审查失败", "handler", handler, "volume", r.PathValue("name"), "arg", arg, "error", err)
+		s.loggerOrDefault().Error("真实存储审查失败", "handler", handler, "volume", r.PathValue("name"), "arg", arg, "error", err)
 		httpjson.SendError(w, http.StatusInternalServerError, "审查失败")
 	}
 }
@@ -216,35 +216,35 @@ func traceCacheKey(volName, pathArg string, mode syncpkg.InspectMode, depth int)
 	return volName + "\x00" + pathArg + "\x00" + strconv.Itoa(int(mode)) + "\x00" + strconv.Itoa(depth)
 }
 
-func (h *Handlers) cachedTrace(key string) (*syncpkg.PathTrace, bool) {
-	h.traceMu.Lock()
-	e, ok := h.traceCache[key]
-	h.traceMu.Unlock()
+func (s *Service) cachedTrace(key string) (*syncpkg.PathTrace, bool) {
+	s.traceMu.Lock()
+	e, ok := s.traceCache[key]
+	s.traceMu.Unlock()
 	if !ok || time.Since(e.at) > traceCacheTTL {
 		return nil, false
 	}
 	return e.trace, true
 }
 
-func (h *Handlers) cacheTrace(key string, tr *syncpkg.PathTrace) {
+func (s *Service) cacheTrace(key string, tr *syncpkg.PathTrace) {
 	if tr == nil {
 		return
 	}
-	h.traceMu.Lock()
-	if h.traceCache == nil {
-		h.traceCache = make(map[string]traceCacheEntry)
+	s.traceMu.Lock()
+	if s.traceCache == nil {
+		s.traceCache = make(map[string]traceCacheEntry)
 	}
-	if len(h.traceCache) >= traceCacheCap {
+	if len(s.traceCache) >= traceCacheCap {
 		now := time.Now()
-		for k, e := range h.traceCache {
+		for k, e := range s.traceCache {
 			if now.Sub(e.at) > traceCacheTTL {
-				delete(h.traceCache, k)
+				delete(s.traceCache, k)
 			}
 		}
-		if len(h.traceCache) >= traceCacheCap {
-			clear(h.traceCache)
+		if len(s.traceCache) >= traceCacheCap {
+			clear(s.traceCache)
 		}
 	}
-	h.traceCache[key] = traceCacheEntry{trace: tr, at: time.Now()}
-	h.traceMu.Unlock()
+	s.traceCache[key] = traceCacheEntry{trace: tr, at: time.Now()}
+	s.traceMu.Unlock()
 }

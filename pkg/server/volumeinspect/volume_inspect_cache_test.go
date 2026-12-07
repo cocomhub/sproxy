@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumeinspect
 
 import (
 	"context"
@@ -46,7 +46,7 @@ func TestVolumeInspect_TraceCacheTTLKey(t *testing.T) {
 	if err := vs.AddExternalVolume(volume.Volume{Name: "count", Type: "flat"}, inspectFakeBackend{fs: counting}); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handlers{volSet: vs, logger: testLogger()}
+	h := &Service{volSet: func() *registry.Set { return vs }, logger: testLogger()}
 	mux := newInspectMux(h)
 
 	// path 为空 = 卷根（traceKeyFor 不做用户桶映射）。

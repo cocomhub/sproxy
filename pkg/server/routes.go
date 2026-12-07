@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
+
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
 
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
@@ -275,6 +277,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		// 由 SetNodeRegistry 补上；未启用集群时全部 no-op，单节点零回归）。
 		clusterCoord:      &clustercoord.Service{},
 		chunkRepair:       &chunkrepair.Service{},
+		volumeInspect:     &volumeinspect.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -420,6 +423,10 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
 		})
 	})
+	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
+	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
+	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.volumeInspect.SetLogger(h.logger)
 	// 页面配置面：租户解析 + 归属解析 + 审计映射。
 	h.uiPrefs.SetTenantResolver(tenantResolver(h))
 	h.uiPrefs.SetOwnerResolver(ownerFromRequest, normalizeOwner)
