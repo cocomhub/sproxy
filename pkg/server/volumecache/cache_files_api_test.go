@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -24,13 +25,13 @@ import (
 // newCacheFilesFixture 是本文件专用夹具：**把池盘上限调大**再交给 newCacheOpsFixture。
 //
 // 为什么必须：newCacheWiringFixture 的池盘 MaxBytes = 1 MiB，而本文件提交的条目是 8 MiB；
-// `buildCachePools` 会 Start 一个淘汰 worker（**启动即刻跑一轮**），于是 8 MiB 条目可能在
+// `Build` 会 Start 一个淘汰 worker（**启动即刻跑一轮**），于是 8 MiB 条目可能在
 // 断言前被当成超限淘汰掉 ⇒ `GET .../file` 偶发 404「该文件在缓存中没有条目」
 // （实测 `-count=20 -race` 命中 7/20，属真实 flake 而非环境抖动；见
 // docs/testing/flake-ledger.md 条目 L）。调到 64 MiB 后 20 次全绿。
-func newCacheFilesFixture(t *testing.T) (*cacheWiring, *cache.CachedFS) {
+func newCacheFilesFixture(t *testing.T) (*Service, *cache.CachedFS) {
 	t.Helper()
-	return newCacheOpsFixture(t, func(cfg *Config) {
+	return newCacheOpsFixture(t, func(cfg *config.Config) {
 		cfg.CachePools[0].Storages[0].MaxBytes = 64 << 20
 	})
 }
@@ -61,7 +62,7 @@ func (f *fakeBlobResolver) ResolveBlob(_ context.Context, physicalPath string) (
 }
 
 // newCacheFilesHandlers 构造带解析器登记卷集的 handler（resolver 绑定物理卷 mydisk/s）。
-func newCacheFilesHandlers(t *testing.T, w *cacheWiring, withResolver bool) *Handlers {
+func newCacheFilesHandlers(t *testing.T, w *Service, withResolver bool) *Service {
 	t.Helper()
 	vs := registry.NewSet([]volume.Volume{
 		{Name: "main"},
@@ -72,11 +73,11 @@ func newCacheFilesHandlers(t *testing.T, w *cacheWiring, withResolver bool) *Han
 	if withResolver {
 		vs.RegisterBlobResolver(testBlobVolume, testBlobPrefix, &fakeBlobResolver{fileSize: 8 << 20})
 	}
-	return &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+	return withTestVolSet(w, vs)
 }
 
 // newCacheFilesHandlersWithResolver 用**自定义**解析器构造 handler（可达性判定测试用）。
-func newCacheFilesHandlersWithResolver(t *testing.T, w *cacheWiring, r syncpkg.BlobToLogicalResolver) *Handlers {
+func newCacheFilesHandlersWithResolver(t *testing.T, w *Service, r syncpkg.BlobToLogicalResolver) *Service {
 	t.Helper()
 	vs := registry.NewSet([]volume.Volume{
 		{Name: "main"},
@@ -84,19 +85,19 @@ func newCacheFilesHandlersWithResolver(t *testing.T, w *cacheWiring, r syncpkg.B
 	}, map[string]*storage.Root{}, nil, nil, "main")
 	t.Cleanup(func() { _ = vs.Close() })
 	vs.RegisterBlobResolver(testBlobVolume, testBlobPrefix, r)
-	return &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+	return withTestVolSet(w, vs)
 }
 
 // cacheFilesRoutes 注册两条只读路由（裸 mux，聚焦响应契约）。
-func cacheFilesRoutes(h *Handlers) http.Handler {
+func cacheFilesRoutes(h *Service) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/cache/pools/{name}/files", h.cacheFilesHandler)
-	mux.HandleFunc("GET /api/cache/pools/{name}/file", h.cacheFileGridHandler)
-	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.cacheFSStatHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/files", h.CacheFilesHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/file", h.CacheFileGridHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.CacheFSStatHandler)
 	return mux
 }
 
-func doCacheFiles(t *testing.T, h *Handlers, role, target string) *httptest.ResponseRecorder {
+func doCacheFiles(t *testing.T, h *Service, role, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	rr := httptest.NewRecorder()
 	cacheFilesRoutes(h).ServeHTTP(rr, cacheAdminReq(t, role, http.MethodGet, target, ""))
@@ -788,11 +789,11 @@ func TestCacheFSStatAPI_ReportsDiskTruth(t *testing.T) {
 func TestCacheFSStatAPI_DisabledPoolReturnsConflict(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
-	w.markPoolDisabled("broken", "启动重建失败：状态库损坏")
+	w.MarkPoolDisabled("broken", "启动重建失败：状态库损坏")
 	h := newCacheOpsHandlers(t, w)
 	rr := httptest.NewRecorder()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.cacheFSStatHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/fs-stat", h.CacheFSStatHandler)
 	mux.ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodGet,
 		"/api/cache/pools/broken/fs-stat", ""))
 	if rr.Code != http.StatusConflict {

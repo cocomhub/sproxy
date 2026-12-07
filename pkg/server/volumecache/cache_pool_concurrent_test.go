@@ -1,12 +1,14 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 import (
 	"errors"
 	"sync"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/config"
 )
 
 // TestDeletePoolRuntime_ConcurrentDeleteIsIdempotent 锁定「并发删除同名池」不产生 500/panic。
@@ -16,7 +18,7 @@ import (
 // `pool.Close()` 作用在已关闭的池上，返回关闭错误 ⇒ 客户端看到 500 而不是幂等的 404/成功。
 func TestDeletePoolRuntime_ConcurrentDeleteIsIdempotent(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
 	const n = 4

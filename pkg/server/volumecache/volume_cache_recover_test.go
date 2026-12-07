@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // volume_cache_recover_test.go 钉住任务 14 的装配接线：
 //   - 无池/无卷视图/nil wiring ⇒ 不注册恢复入口（不空转）；
@@ -22,13 +22,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// recoverViewsStub 是 cacheVerifyViews 的替身（固定返回同一卷视图，忽略卷名）。
+// recoverViewsStub 是 CacheVerifyViews 的替身（固定返回同一卷视图，忽略卷名）。
 type recoverViewsStub struct{ fs syncpkg.FS }
 
 func (s recoverViewsStub) VolumeView(string, registry.ViewUse) (syncpkg.FS, bool) {
@@ -38,7 +39,7 @@ func (s recoverViewsStub) VolumeView(string, registry.ViewUse) (syncpkg.FS, bool
 	return s.fs, true
 }
 
-var _ cacheVerifyViews = recoverViewsStub{}
+var _ CacheVerifyViews = recoverViewsStub{}
 
 // lockedRecoverFS 是并发安全的极简远端 FS（补传在后台 goroutine 写、测试在主 goroutine 读，
 // extFS 无锁 ⇒ 会触发 race）。
@@ -99,12 +100,12 @@ var _ syncpkg.FS = (*lockedRecoverFS)(nil)
 // TestCacheRecoverLegacies_NilSafe 无池/无视图 ⇒ nil（装配层不注册空恢复入口）。
 func TestCacheRecoverLegacies_NilSafe(t *testing.T) {
 	t.Parallel()
-	var nilWiring *cacheWiring
-	if got := nilWiring.cacheRecoverLegacies(recoverViewsStub{fs: &extFS{files: map[string]string{}}}); got != nil {
+	var nilWiring *Service
+	if got := nilWiring.CacheRecoverLegacies(recoverViewsStub{fs: &extFS{files: map[string]string{}}}); got != nil {
 		t.Fatalf("nil wiring 应返回 nil，got %d 项", len(got))
 	}
 	w := newCacheWiringFixture(t, nil)
-	if got := w.cacheRecoverLegacies(nil); got != nil {
+	if got := w.CacheRecoverLegacies(nil); got != nil {
 		t.Fatalf("无卷视图应返回 nil，got %d 项", len(got))
 	}
 }
@@ -122,7 +123,7 @@ func TestCacheRecoverLegacy_UploadsAwaitingUploadThroughView(t *testing.T) {
 	storeCacheAwaitingUpload(t, pool, ref, []byte("payload"))
 
 	raw := &extFS{files: map[string]string{}}
-	legacies := w.cacheRecoverLegacies(recoverViewsStub{fs: raw})
+	legacies := w.CacheRecoverLegacies(recoverViewsStub{fs: raw})
 	if len(legacies) != 1 || legacies[0].Kind != "cache" {
 		t.Fatalf("应注册唯一的 cache 恢复入口，got %+v", legacies)
 	}
@@ -245,8 +246,8 @@ func TestCloseAtSizeReader_EmptyFileEOFsWithoutSpin(t *testing.T) {
 // 在**装饰完成**后被按卷触发补传（这里用 stub 视图直接调用触发入口，断言上传与转 clean）。
 func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
-		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
+		cfg.Volumes = append(cfg.Volumes, config.VolumeConfig{
 			Name: "ext", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true),
 		})
 	})
@@ -266,7 +267,7 @@ func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
 	w.mu.Unlock()
 	// 关键：经**装饰入口**触发（buildCachedFS 末尾调用 tryRecoverVolume），不直接调触发函数
 	// ——否则测试无法证明「晚装配卷被装饰后自动补传」这条接线。
-	if got := w.decorate("ext", raw); got == nil {
+	if got := w.Decorate("ext", raw); got == nil {
 		t.Fatal("ext 应被缓存装饰")
 	}
 
@@ -280,8 +281,8 @@ func TestTryRecoverVolume_LateDecoratedVolume(t *testing.T) {
 // TestTryRecoverVolume_SingleFlight 同一卷并发触发只跑一轮（单飞；不重复远端写）。
 func TestTryRecoverVolume_SingleFlight(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
-		cfg.Volumes = append(cfg.Volumes, VolumeConfig{
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
+		cfg.Volumes = append(cfg.Volumes, config.VolumeConfig{
 			Name: "ext", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true),
 		})
 	})

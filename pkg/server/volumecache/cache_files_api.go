@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // 缓存「按原始文件聚合 + 分块进度网格」（设计
 // docs/designs/2026-12-01-cache-original-file-progress-grid.md）。
@@ -100,11 +100,11 @@ type cacheFileAgg struct {
 }
 
 // cacheFilesHandler 处理 GET /api/cache/pools/{name}/files。
-func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, "cache_file_list") {
+func (s *Service) CacheFilesHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, "cache_file_list") {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
+	pool, ok := s.cachePoolByName(w, r)
 	if !ok {
 		return
 	}
@@ -112,7 +112,7 @@ func (h *Handlers) cacheFilesHandler(w http.ResponseWriter, r *http.Request) {
 	volume := strings.TrimSpace(q.Get("volume"))
 	prefix := strings.Trim(strings.TrimSpace(q.Get("prefix")), "/")
 	limit, offset := parseCachePage(q)
-	aggs, unresolved := h.aggregateCacheFiles(r.Context(), pool, volume, prefix)
+	aggs, unresolved := s.aggregateCacheFiles(r.Context(), pool, volume, prefix)
 	files := make([]cacheFileView, 0, len(aggs))
 	for _, a := range aggs {
 		view := cacheFileView{
@@ -192,11 +192,11 @@ func sortCacheFileViews(files []cacheFileView, key string) {
 }
 
 // cacheFileGridHandler 处理 GET /api/cache/pools/{name}/file。
-func (h *Handlers) cacheFileGridHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, "cache_file_grid") {
+func (s *Service) CacheFileGridHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, "cache_file_grid") {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
+	pool, ok := s.cachePoolByName(w, r)
 	if !ok {
 		return
 	}
@@ -205,7 +205,7 @@ func (h *Handlers) cacheFileGridHandler(w http.ResponseWriter, r *http.Request) 
 		sendJSONResponse(w, map[string]any{"success": false, "message": perr.Error()}, http.StatusBadRequest)
 		return
 	}
-	aggs, _ := h.aggregateCacheFiles(r.Context(), pool, req.volume, "")
+	aggs, _ := s.aggregateCacheFiles(r.Context(), pool, req.volume, "")
 	target := findCacheFileAgg(aggs, req.volume, req.path, req.logicalVolume)
 	if target == nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "该文件在缓存中没有条目"}, http.StatusNotFound)
@@ -267,7 +267,7 @@ func findCacheFileAgg(aggs []*cacheFileAgg, volume, path, logicalVolume string) 
 // aggregateCacheFiles 把池内条目聚合到原始文件（按 volume/prefix 过滤）。
 //
 // 返回：按 (logicalVolume, path) 聚合的文件列表 + 全局未解析条目。
-func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, volume, prefix string) ([]*cacheFileAgg, []cacheUnresolvedEntry) {
+func (s *Service) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, volume, prefix string) ([]*cacheFileAgg, []cacheUnresolvedEntry) {
 	byKey := map[string]*cacheFileAgg{}
 	var unresolved []cacheUnresolvedEntry
 	// **不用 `pool.Entries()`**：它是 `Store.Snapshot`（读锁内构造全部键 + 排序，O(n log n)）；
@@ -281,9 +281,9 @@ func (h *Handlers) aggregateCacheFiles(ctx context.Context, pool *cache.Pool, vo
 		if prefix != "" && !strings.HasPrefix(e.Path, prefix) {
 			return true
 		}
-		binding, hasResolver := h.blobResolverFor(e.Volume)
+		binding, hasResolver := s.blobResolverFor(e.Volume)
 		if hasResolver {
-			agg, uerr := h.aggregateSecretdataEntry(ctx, binding, e)
+			agg, uerr := s.aggregateSecretdataEntry(ctx, binding, e)
 			if uerr != nil {
 				unresolved = append(unresolved, *uerr)
 				// 未解析条目仍归入「物理路径自身」的伪文件，避免从列表消失。
@@ -386,7 +386,7 @@ func plainAgg(e cache.Entry) *cacheFileAgg {
 }
 
 // aggregateSecretdataEntry 把一条密文条目映射到原始文件与逻辑区间。
-func (h *Handlers) aggregateSecretdataEntry(ctx context.Context, binding registry.BlobResolverBinding, e cache.Entry) (*cacheFileAgg, *cacheUnresolvedEntry) {
+func (s *Service) aggregateSecretdataEntry(ctx context.Context, binding registry.BlobResolverBinding, e cache.Entry) (*cacheFileAgg, *cacheUnresolvedEntry) {
 	rel := stripBlobPrefix(e.Path, binding.Prefix)
 	mapping, err := binding.Resolver.ResolveBlob(ctx, rel)
 	if err != nil {
@@ -463,8 +463,8 @@ func blobResolveReason(err error) string {
 }
 
 // blobResolverFor 返回物理卷的解析器绑定（未装配卷集/未登记 ⇒ false）。
-func (h *Handlers) blobResolverFor(volume string) (registry.BlobResolverBinding, bool) {
-	set := h.volSet
+func (s *Service) blobResolverFor(volume string) (registry.BlobResolverBinding, bool) {
+	set := s.boundVolSet()
 	if set == nil {
 		return registry.BlobResolverBinding{}, false
 	}
@@ -524,16 +524,16 @@ type cacheFSStatSummary struct {
 //     不要据此自动删除）；
 //   - O(盘上文件数)：只应被运维显式调用，**不要**接进周期巡检；
 //   - 重建进行中 ⇒ 409（盘正在被改写，统计无意义）；池不存在 ⇒ 404。
-func (h *Handlers) cacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, "cache_fs_stat") {
+func (s *Service) CacheFSStatHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, "cache_fs_stat") {
 		return
 	}
 	// 池名存在但装配失败（禁用）时，404「不存在」会与 `cache pools` 的 `disabled[]` 矛盾 ——
 	// 会让人以为「配置没生效是因为池名写错了」。先查禁用，再退回通用 404。
 	name := strings.TrimSpace(r.PathValue("name"))
-	pool := h.CachePool(name)
+	pool := s.CachePool(name)
 	if pool == nil {
-		if reason, disabled := h.cacheWiring.DisabledReason(name); disabled {
+		if reason, disabled := s.DisabledReason(name); disabled {
 			sendJSONResponse(w, map[string]any{
 				"success": false, "disabled": true, "reason": reason,
 				"message": "缓存池已禁用（配置存在但装配失败）：" + reason,

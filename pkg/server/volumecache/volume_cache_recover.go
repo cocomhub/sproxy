@@ -25,7 +25,7 @@
 // 恢复语义：单条/单池补传失败只影响该条（错误进统一恢复报告，条目原样保留，下次启动
 // 重试）；缓存是加速层，补传问题**不得**阻断启动。
 
-package server
+package volumecache
 
 import (
 	"context"
@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -41,7 +40,6 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/recovery"
-	"github.com/cocomhub/sproxy/pkg/server/scheduler"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -154,8 +152,8 @@ func (r *closeAtSizeReader) Close() error {
 // 为什么一个 Kind 覆盖全部池：`recovery.Legacy` 按 Kind 互斥注册，恢复点只允许一个缓存
 // 入口；入口内部按池各建 `RecoverManager`（各扫自己的状态库，避免跨池条目被上传到别的
 // 卷），逐个执行并汇总。StatFunc 按条目 `ref.Volume` 解析对应卷视图（同池多卷也能路由）。
-func (w *cacheWiring) cacheRecoverLegacies(views cacheVerifyViews) []recovery.Legacy {
-	managers := w.cacheRecoverManagers(views)
+func (s *Service) CacheRecoverLegacies(views cacheVerifyViews) []recovery.Legacy {
+	managers := s.CacheRecoverManagers(views)
 	if managers == nil {
 		return nil
 	}
@@ -174,8 +172,8 @@ func (w *cacheWiring) cacheRecoverLegacies(views cacheVerifyViews) []recovery.Le
 //
 // 每次调用**重新快照**池集合（运行期新建/删除池都能被下一轮看到），故返回的 managers
 // 只对当轮有效。
-func (w *cacheWiring) cacheRecoverManagers(views cacheVerifyViews) []*cache.RecoverManager {
-	names, pools, ok := w.recoverPools()
+func (s *Service) CacheRecoverManagers(views cacheVerifyViews) []*cache.RecoverManager {
+	names, pools, ok := s.recoverPools()
 	if !ok || views == nil {
 		return nil
 	}
@@ -193,17 +191,17 @@ func (w *cacheWiring) cacheRecoverManagers(views cacheVerifyViews) []*cache.Reco
 }
 
 // recoverPools 快照当前已打开且 wiring 未关闭的池（按名排序，结果确定）。
-func (w *cacheWiring) recoverPools() (names []string, pools map[string]*cache.Pool, ok bool) {
-	if w == nil {
+func (s *Service) recoverPools() (names []string, pools map[string]*cache.Pool, ok bool) {
+	if s == nil {
 		return nil, nil, false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || len(w.pools) == 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.pools) == 0 {
 		return nil, nil, false
 	}
-	pools = make(map[string]*cache.Pool, len(w.pools))
-	for name, pool := range w.pools {
+	pools = make(map[string]*cache.Pool, len(s.pools))
+	for name, pool := range s.pools {
 		pools[name] = pool
 		names = append(names, name)
 	}
@@ -256,62 +254,62 @@ func runCacheRecover(ctx context.Context, managers []*cache.RecoverManager) (int
 //
 // 单飞：同一卷同时只跑一轮（`recoverInflight`），重复触发直接跳过——两轮内容相同、互相
 // 幂等，重叠只白跑远端写。
-func (w *cacheWiring) tryRecoverVolume(name string) {
-	if w == nil || name == "" {
+func (s *Service) tryRecoverVolume(name string) {
+	if s == nil || name == "" {
 		return
 	}
-	w.mu.Lock()
-	views := w.verifyViews
-	closed := w.closed
-	ctx := w.runCtx
-	w.mu.Unlock()
+	s.mu.Lock()
+	views := s.verifyViews
+	closed := s.closed
+	ctx := s.runCtx
+	s.mu.Unlock()
 	if closed || views == nil || ctx == nil {
 		return
 	}
-	ex, ok := w.CacheBaseline(name)
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
 		return
 	}
-	pool := w.PoolByName(ex.Pool)
+	pool := s.PoolByName(ex.Pool)
 	if pool == nil {
 		return
 	}
-	if !w.beginRecover(name) {
+	if !s.beginRecover(name) {
 		return
 	}
-	// WaitGroup 的 Add 受 w.mu 串行化并与 closed 复检绑定：Close 在同一把锁内置 closed 后才
+	// WaitGroup 的 Add 受 s.mu 串行化并与 closed 复检绑定：Close 在同一把锁内置 closed 后才
 	// Wait ⇒ 这里若仍 closed==false，则 Add 必发生在 Wait 之前（不存在「Wait 之后 Add」）。
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		w.endRecover(name)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.endRecover(name)
 		return
 	}
-	w.recoverWG.Add(1)
-	w.mu.Unlock()
+	s.recoverWG.Add(1)
+	s.mu.Unlock()
 	mgr := cache.NewRecoverManager(pool, cacheRecoverUploader(views))
 	mgr.SetStatFunc(cacheRecoverStatFor(views))
 	mgr.SetRemoteHashFunc(cacheRemoteHashFor(views))
 	go func() {
-		defer w.recoverWG.Done()
-		defer w.endRecover(name)
+		defer s.recoverWG.Done()
+		defer s.endRecover(name)
 		n, err := mgr.RecoverVolume(ctx, name)
-		w.logRecoverResult(name, ex.Pool, n, err)
+		s.logRecoverResult(name, ex.Pool, n, err)
 	}()
 }
 
 // logRecoverResult 统一按卷补传的结果日志：关闭/取消类错误降为 Debug（P3），
 // 避免把正常收尾误报成远端错误；其余错误 Warn（条目保留，下次启动/装饰重试）。
-func (w *cacheWiring) logRecoverResult(name, poolName string, recovered int, err error) {
+func (s *Service) logRecoverResult(name, poolName string, recovered int, err error) {
 	switch {
 	case err == nil && recovered > 0:
-		w.log.Info("缓存 awaiting_upload 补传完成", "volume", name, "pool", poolName, "recovered", recovered)
+		s.log.Info("缓存 awaiting_upload 补传完成", "volume", name, "pool", poolName, "recovered", recovered)
 	case err == nil:
 	case isRecoverShutdownErr(err):
-		w.log.Debug("缓存补传被取消（关闭/超时，条目保留待下次重试）",
+		s.log.Debug("缓存补传被取消（关闭/超时，条目保留待下次重试）",
 			"volume", name, "pool", poolName, "error", err)
 	default:
-		w.log.Warn("缓存 awaiting_upload 补传失败（条目保留，下次启动/装饰重试）",
+		s.log.Warn("缓存 awaiting_upload 补传失败（条目保留，下次启动/装饰重试）",
 			"volume", name, "pool", poolName, "error", err)
 	}
 }
@@ -326,24 +324,24 @@ func isRecoverShutdownErr(err error) bool {
 }
 
 // beginRecover 尝试登记某卷的补传单飞名额；返回 false 表示已在跑（本次跳过）。
-func (w *cacheWiring) beginRecover(name string) bool {
-	w.recoverMu.Lock()
-	defer w.recoverMu.Unlock()
-	if w.recoverInflight == nil {
-		w.recoverInflight = map[string]struct{}{}
+func (s *Service) beginRecover(name string) bool {
+	s.recoverMu.Lock()
+	defer s.recoverMu.Unlock()
+	if s.recoverInflight == nil {
+		s.recoverInflight = map[string]struct{}{}
 	}
-	if _, running := w.recoverInflight[name]; running {
+	if _, running := s.recoverInflight[name]; running {
 		return false
 	}
-	w.recoverInflight[name] = struct{}{}
+	s.recoverInflight[name] = struct{}{}
 	return true
 }
 
 // endRecover 释放某卷的补传单飞名额。
-func (w *cacheWiring) endRecover(name string) {
-	w.recoverMu.Lock()
-	delete(w.recoverInflight, name)
-	w.recoverMu.Unlock()
+func (s *Service) endRecover(name string) {
+	s.recoverMu.Lock()
+	delete(s.recoverInflight, name)
+	s.recoverMu.Unlock()
 }
 
 // cacheRemoteHashFor 返回按卷路由的远端内容 hash 回调（补传的内容一致性校验）。
@@ -372,42 +370,9 @@ func cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
 	}
 }
 
-// cacheRecoverInterval 是 `awaiting_upload` 周期补传的间隔（用户裁定 2026-12-04 周期化）。
+// CacheRecoverInterval 是 `awaiting_upload` 周期补传的间隔（用户裁定 2026-12-04 周期化）。
 //
 // 取值理由：补传的目标是「远端瞬时失败后尽快收敛」，但重传成本高（大文件）；
 // 10 分钟既能在一轮失败后较快重试，又不会对远端造成持续压力。
 // 无 awaiting 条目时每轮只做一次内存查询（`Pool.pendingUploads`），开销可忽略。
-const cacheRecoverInterval = 10 * time.Minute
-
-// registerCacheRecoverTask 注册缓存 `awaiting_upload` 的**周期补传**任务。
-//
-// 与启动恢复（`cacheRecoverLegacies` → `recovery.Legacy`）**共用** `cacheRecoverManagers`，
-// 不存在第二套构造；`Run` 每轮重新快照池集合 ⇒ 运行期新建的池也会被补传。
-func registerCacheRecoverTask(h *Handlers, cachePools *cacheWiring, log *slog.Logger) {
-	if h == nil || cachePools == nil || log == nil {
-		return
-	}
-	if h.scheduler == nil {
-		h.scheduler = scheduler.NewScheduler(log.With("component", "scheduler"))
-	}
-	if regErr := h.scheduler.Register(scheduler.Task{
-		Name:     "cache-recover",
-		Interval: cacheRecoverInterval,
-		Run: func(ctx context.Context) {
-			managers := cachePools.cacheRecoverManagers(cachePools.verifyViewsSnapshot())
-			if len(managers) == 0 {
-				return // 无池/未装配 ⇒ 本轮无事可做
-			}
-			n, err := runCacheRecover(ctx, managers)
-			if err != nil {
-				log.Warn("缓存等待上传条目的周期补传部分失败（条目保留待下轮）", "recovered", n, "error", err.Error())
-				return
-			}
-			if n > 0 {
-				log.Info("缓存等待上传条目已周期补传", "recovered", n)
-			}
-		},
-	}); regErr != nil {
-		log.Error("cache-recover 任务注册失败（补传仍会在下次启动时执行）", "error", regErr.Error())
-	}
-}
+const CacheRecoverInterval = 10 * time.Minute

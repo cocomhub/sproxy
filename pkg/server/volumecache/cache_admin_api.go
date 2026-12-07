@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // 缓存池运维面（Web UI）：
 //
@@ -135,47 +135,47 @@ type cacheEntryDeleteResponse struct {
 }
 
 // requireCacheAdmin 返回 false 时已写出 403（统一文案，不区分「未认证」与「非 admin」）。
-func (h *Handlers) requireCacheAdmin(w http.ResponseWriter, r *http.Request, action string) bool {
-	if roleOfRequest(r) == string(accesskey.RoleAdmin) {
+func (s *Service) requireCacheAdmin(w http.ResponseWriter, r *http.Request, action string) bool {
+	if s.requestRole(r) == string(accesskey.RoleAdmin) {
 		return true
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: action, ObjectType: "cache_pool", Object: "",
-		Result: AuditResultDenied, Detail: "forbidden: not admin",
+		Result: auditResultDenied, Detail: "forbidden: not admin",
 	})
 	sendJSONResponse(w, map[string]any{"success": false, "message": "需要管理员权限"}, http.StatusForbidden)
 	return false
 }
 
 // cachePoolsCreateHandler 处理 POST /api/cache/pools。
-func (h *Handlers) cachePoolsCreateHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, auditActionCachePoolCreate) {
+func (s *Service) CachePoolsCreateHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, auditActionCachePoolCreate) {
 		return
 	}
 	req, ok := decodeCachePoolCreateRequest(w, r)
 	if !ok {
 		return
 	}
-	if h.cacheWiring == nil {
+	if s == nil {
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "缓存能力未装配"}, http.StatusServiceUnavailable)
 		return
 	}
 	decl, err := req.toDecl()
 	if err != nil {
-		h.auditCachePoolDenied(r, req.Name, auditActionCachePoolCreate, err)
+		s.auditCachePoolDenied(r, req.Name, auditActionCachePoolCreate, err)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: err.Error()}, http.StatusBadRequest)
 		return
 	}
-	cfg := h.cacheWiring.Cfg()
+	cfg := s.Cfg()
 	if _, exists := cfg.CachePoolByName(decl.Name); exists {
-		h.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, ErrCachePoolExists)
+		s.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, ErrCachePoolExists)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "同名缓存池已存在（含配置文件声明）"}, http.StatusConflict)
 		return
 	}
 	// 只校验「新增池」相关规则（与 YAML 声明同一 fail-closed 实现）；不重跑全量 Validate，
 	// 避免历史卷声明（如 webdav 的 extra.url）在运行期被二次拒绝。
 	if verr := cfg.ValidateNewCachePool(decl); verr != nil {
-		h.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, verr)
+		s.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, verr)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "缓存池配置非法: " + verr.Error()}, http.StatusBadRequest)
 		return
 	}
@@ -184,21 +184,21 @@ func (h *Handlers) cachePoolsCreateHandler(w http.ResponseWriter, r *http.Reques
 	overlayPath := config.CachePoolsOverlayPath(cfg.StorageRoot)
 	if perr := config.SaveCachePoolsOverlay(overlayPath, cfg.UICachePools()); perr != nil {
 		cfg.RemoveCachePool(decl.Name)
-		h.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, perr)
+		s.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, perr)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "持久化缓存池失败"}, http.StatusInternalServerError)
 		return
 	}
-	if rerr := h.cacheWiring.CreatePoolRuntime(r.Context(), decl.Name); rerr != nil {
+	if rerr := s.CreatePoolRuntime(r.Context(), decl.Name); rerr != nil {
 		// 回滚内存与覆盖文件（池未建成 ⇒ 不能留下「重启才失败」的声明）。
 		cfg.RemoveCachePool(decl.Name)
 		_ = config.SaveCachePoolsOverlay(overlayPath, cfg.UICachePools())
-		h.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, rerr)
+		s.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, rerr)
 		sendJSONResponse(w, cachePoolCreateResponse{Message: "缓存池打开失败（已回滚）"}, http.StatusInternalServerError)
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionCachePoolCreate, ObjectType: "cache_pool", Object: decl.Name,
-		Result: AuditResultSuccess,
+		Result: auditResultSuccess,
 		Detail: fmt.Sprintf("storages=%d default_action=%s policy=%d overlay=%s",
 			len(decl.Storages), decl.DefaultAction, len(decl.Policy), config.CachePoolsOverlayRelPath),
 	})
@@ -208,8 +208,8 @@ func (h *Handlers) cachePoolsCreateHandler(w http.ResponseWriter, r *http.Reques
 }
 
 // cachePoolsDeleteHandler 处理 DELETE /api/cache/pools/{name}。
-func (h *Handlers) cachePoolsDeleteHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, auditActionCachePoolDelete) {
+func (s *Service) CachePoolsDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, auditActionCachePoolDelete) {
 		return
 	}
 	name := strings.TrimSpace(r.PathValue("name"))
@@ -218,33 +218,33 @@ func (h *Handlers) cachePoolsDeleteHandler(w http.ResponseWriter, r *http.Reques
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少池名"}, http.StatusBadRequest)
 		return
 	}
-	if h.cacheWiring == nil {
+	if s == nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缓存能力未装配"}, http.StatusServiceUnavailable)
 		return
 	}
-	if err := h.cacheWiring.DeletePoolRuntime(name, force); err != nil {
-		h.auditCachePoolDenied(r, name, auditActionCachePoolDelete, err)
+	if err := s.DeletePoolRuntime(name, force); err != nil {
+		s.auditCachePoolDenied(r, name, auditActionCachePoolDelete, err)
 		sendJSONResponse(w, map[string]any{"success": false, "message": cachePoolErrorText(err)}, cachePoolErrorStatus(err))
 		return
 	}
-	overlayPath := config.CachePoolsOverlayPath(h.cacheWiring.Cfg().StorageRoot)
-	if perr := config.SaveCachePoolsOverlay(overlayPath, h.cacheWiring.Cfg().UICachePools()); perr != nil {
+	overlayPath := config.CachePoolsOverlayPath(s.Cfg().StorageRoot)
+	if perr := config.SaveCachePoolsOverlay(overlayPath, s.Cfg().UICachePools()); perr != nil {
 		// 池已关闭并移除：持久化失败只影响「重启后是否复活该池」，如实告警。
-		h.cacheWiring.Log().Warn("缓存池已删除但覆盖文件写入失败（重启后可能复活）", "pool", name, "error", perr)
+		s.Log().Warn("缓存池已删除但覆盖文件写入失败（重启后可能复活）", "pool", name, "error", perr)
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionCachePoolDelete, ObjectType: "cache_pool", Object: name,
-		Result: AuditResultSuccess, Detail: "forced=" + strconv.FormatBool(force),
+		Result: auditResultSuccess, Detail: "forced=" + strconv.FormatBool(force),
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "name": name}, http.StatusOK)
 }
 
 // cachePoolEntriesHandler 处理 GET /api/cache/pools/{name}/entries。
-func (h *Handlers) cachePoolEntriesHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, "cache_entry_list") {
+func (s *Service) CachePoolEntriesHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, "cache_entry_list") {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
+	pool, ok := s.cachePoolByName(w, r)
 	if !ok {
 		return
 	}
@@ -409,11 +409,11 @@ func paginateCacheEntries(total, limit, offset int) (int, int) {
 }
 
 // cachePoolEntryContentHandler 处理 GET /api/cache/pools/{name}/entry（内容片段）。
-func (h *Handlers) cachePoolEntryContentHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, "cache_entry_read") {
+func (s *Service) CachePoolEntryContentHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, "cache_entry_read") {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
+	pool, ok := s.cachePoolByName(w, r)
 	if !ok {
 		return
 	}
@@ -447,11 +447,11 @@ func (h *Handlers) cachePoolEntryContentHandler(w http.ResponseWriter, r *http.R
 }
 
 // cachePoolEntryDeleteHandler 处理 DELETE /api/cache/pools/{name}/entry。
-func (h *Handlers) cachePoolEntryDeleteHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.requireCacheAdmin(w, r, auditActionCacheEntryDelete) {
+func (s *Service) CachePoolEntryDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCacheAdmin(w, r, auditActionCacheEntryDelete) {
 		return
 	}
-	pool, ok := h.cachePoolByName(w, r)
+	pool, ok := s.cachePoolByName(w, r)
 	if !ok {
 		return
 	}
@@ -464,13 +464,13 @@ func (h *Handlers) cachePoolEntryDeleteHandler(w http.ResponseWriter, r *http.Re
 	}
 	deleted, err := pool.DeleteEntry(volume, path, parseCacheForce(r))
 	if err != nil {
-		h.auditCachePoolDenied(r, path, auditActionCacheEntryDelete, err)
+		s.auditCachePoolDenied(r, path, auditActionCacheEntryDelete, err)
 		sendJSONResponse(w, map[string]any{"success": false, "message": cacheEntryDeleteErrorText(err)}, cachePoolErrorStatus(err))
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionCacheEntryDelete, ObjectType: "cache_entry", Object: path,
-		Volume: volume, Result: AuditResultSuccess,
+		Volume: volume, Result: auditResultSuccess,
 		Detail: fmt.Sprintf("pool=%s state=%s size=%d", r.PathValue("name"), deleted.State, deleted.Size),
 	})
 	sendJSONResponse(w, cacheEntryDeleteResponse{
@@ -491,9 +491,9 @@ func cacheEntryDeleteErrorText(err error) string {
 }
 
 // cachePoolByName 解析路径里的池名；未装配/不存在 ⇒ 404（不伪造空结果）。
-func (h *Handlers) cachePoolByName(w http.ResponseWriter, r *http.Request) (*cache.Pool, bool) {
+func (s *Service) cachePoolByName(w http.ResponseWriter, r *http.Request) (*cache.Pool, bool) {
 	name := strings.TrimSpace(r.PathValue("name"))
-	pool := h.CachePool(name)
+	pool := s.CachePool(name)
 	if pool == nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缓存池不存在或未装配"}, http.StatusNotFound)
 		return nil, false
@@ -565,10 +565,10 @@ func cachePoolErrorText(err error) string {
 }
 
 // auditCachePoolDenied 记录被拒的池/条目变更（固定类别，不带原始错误文本）。
-func (h *Handlers) auditCachePoolDenied(r *http.Request, object, action string, err error) {
-	h.RecordAudit(r.Context(), AuditEvent{
+func (s *Service) auditCachePoolDenied(r *http.Request, object, action string, err error) {
+	s.recordAudit(r.Context(), Event{
 		Action: action, ObjectType: "cache_pool", Object: object,
-		Result: AuditResultDenied, Detail: "error=" + cachePoolErrorCategory(err),
+		Result: auditResultDenied, Detail: "error=" + cachePoolErrorCategory(err),
 	})
 }
 

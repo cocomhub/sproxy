@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // cache_api_partial_test.go 锁定 P3-4 的清空**部分失败**语义：条目摘除（状态库 + 记账）在
 // 锁内原子完成后，物理删除/状态快照落盘失败只代表「残留」，请求目标已达成 ⇒ 200 + 固定类别
@@ -35,7 +35,7 @@ func TestCachePurge_PartialFailureReturns200WithWarning(t *testing.T) {
 	// 让 PurgePrefix 末尾的 store.Flush 必然失败：状态库正式路径变成目录。
 	// Commit 只标脏、由合并 flusher 周期落盘 ⇒ 此刻状态库文件（及其父目录）可能尚未创建，
 	// 「不存在」是正常态；目录占位保证 rename(tmp, 目录) 在两个平台都失败。
-	stateDir := filepath.Join(w.cfg.StorageRoot, "meta", cacheStateDirName)
+	stateDir := filepath.Join(w.cfg.StorageRoot, "meta", CacheStateDirName)
 	statePath := filepath.Join(stateDir, cacheWiringTestPool+".json")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatalf("创建状态库目录: %v", err)
@@ -49,7 +49,7 @@ func TestCachePurge_PartialFailureReturns200WithWarning(t *testing.T) {
 
 	h := newCacheOpsHandlers(t, w)
 	var buf bytes.Buffer
-	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	w.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(&buf, nil)))
 
 	rr := doSettingsReq(t, cacheAPIRoutes(h), context.Background(), http.MethodPost,
 		"/api/cache/purge", []byte(`{"volume":"ext"}`))

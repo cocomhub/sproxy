@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // volume_cache_ttl_test.go 锁定 `policy[].ttl` 的**装配接线**：核对 worker 的 TTLFunc
 // 必须按条目所属卷的路由到该卷生效策略（`policyFor`）的 `Decision.TTL`，且每次现算
@@ -22,7 +22,7 @@ import (
 // 未命中规则（走默认动作）为 0（退回池核对周期）。
 func TestPolicyTTL_RoutesPerVolumeRule(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, func(cfg *Config) {
+	w, _ := newCacheOpsFixture(t, func(cfg *config.Config) {
 		cfg.CachePools[0].Policy = []config.CachePolicyConfig{{
 			Match:    `\.mp4$`,
 			Action:   "cache",
@@ -44,7 +44,7 @@ func TestPolicyTTL_RoutesPerVolumeRule(t *testing.T) {
 // 多卷共池止血守卫）各自规则独立；未知卷 / 未声明缓存的卷返回 0（fail-open）。
 func TestPolicyTTL_VolumeScopedAndUnknownVolumeZero(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		rule := []config.CachePolicyConfig{{
 			Match: `^alice/user/`, Action: "cache", TTL: 5 * time.Minute, Priority: 10,
 		}}
@@ -55,16 +55,16 @@ func TestPolicyTTL_VolumeScopedAndUnknownVolumeZero(t *testing.T) {
 			Policy:   rule,
 		})
 		cfg.Volumes = append(cfg.Volumes,
-			VolumeConfig{Name: "ext-a", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
-			VolumeConfig{Name: "ext-b", Type: "webdav", DirectLink: true, Extra: map[string]any{
+			config.VolumeConfig{Name: "ext-a", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)},
+			config.VolumeConfig{Name: "ext-b", Type: "webdav", DirectLink: true, Extra: map[string]any{
 				"cache": map[string]any{"enabled": true, "pool": "pool2"},
 			}},
 			// 未声明 extra.cache：不缓存 ⇒ TTL 恒 0。
-			VolumeConfig{Name: "ext-nocache", Type: "webdav"},
+			config.VolumeConfig{Name: "ext-nocache", Type: "webdav"},
 		)
 	})
 	for _, name := range []string{"ext-a", "ext-b"} {
-		if _, ok := w.decorate(name, &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
+		if _, ok := w.Decorate(name, &extFS{files: map[string]string{}}).(*cache.CachedFS); !ok {
 			t.Fatalf("卷 %q 应被缓存装饰", name)
 		}
 	}
@@ -84,15 +84,15 @@ func TestPolicyTTL_VolumeScopedAndUnknownVolumeZero(t *testing.T) {
 // 在内置规则下恒 nocache ⇒ 其规则 TTL 不生效（返回 0）；persist_private 的直链卷返回规则 TTL。
 func TestPolicyTTL_ReflectsVolumePrivateContext(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.CachePools[0].Policy = []config.CachePolicyConfig{{
 			Match: `\.bin$`, Action: "cache", TTL: 10 * time.Minute, Priority: 10,
 		}}
 		cfg.Volumes = append(cfg.Volumes,
 			// 非直链 ⇒ 私密；未 persist_private ⇒ 内置 nocache。
-			VolumeConfig{Name: "priv", Type: "webdav", Extra: cacheWiringExtra(false)},
+			config.VolumeConfig{Name: "priv", Type: "webdav", Extra: cacheWiringExtra(false)},
 			// 非直链 + persist_private ⇒ 允许缓存。
-			VolumeConfig{Name: "priv-ok", Type: "webdav", Extra: cacheWiringExtra(true)},
+			config.VolumeConfig{Name: "priv-ok", Type: "webdav", Extra: cacheWiringExtra(true)},
 		)
 	})
 	if got := w.policyTTL("priv", "alice/user/a.bin", 1); got != 0 {
@@ -107,7 +107,7 @@ func TestPolicyTTL_ReflectsVolumePrivateContext(t *testing.T) {
 // EntryRef 形态（按 ref.Volume 路由，size 原样透传）。
 func TestCacheTTLFunc_DelegatesToPolicyTTL(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, func(cfg *Config) {
+	w, _ := newCacheOpsFixture(t, func(cfg *config.Config) {
 		cfg.CachePools[0].Policy = []config.CachePolicyConfig{{
 			Match: `\.mp4$`, Action: "cache", TTL: time.Minute, Priority: 10,
 		}}

@@ -8,7 +8,7 @@
 //     （任务 14 审查 Ruling：运维出口必须能回答「为什么一直占着容量」）；
 //   - `POST /api/cache/purge` 默认拒绝丢弃 awaiting_upload（409 + pending 数），force=true 才清；
 //   - `/metrics` 的 `sproxy_remote_cache_*` 与既有 `sproxy_volume_cache_*` 不重名。
-package server
+package volumecache
 
 import (
 	"bytes"
@@ -32,11 +32,11 @@ import (
 // cacheAPIRoutes 只注册本任务的三条 handler（裸 mux，**不经过角色/包装器链**，聚焦响应
 // 契约）。路由分类、双 mux 注册与 R35-b 审计登记由 R38/R35-b 门禁静态解析
 // routes_files.go + TSV 兜底；本文件不重复验证包装器。
-func cacheAPIRoutes(h *Handlers) http.Handler {
+func cacheAPIRoutes(h *Service) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/cache/pools", h.cachePoolsHandler)
-	mux.HandleFunc("GET /api/cache/volumes/{name}", h.cacheVolumeHandler)
-	mux.HandleFunc("POST /api/cache/purge", h.cachePurgeHandler)
+	mux.HandleFunc("GET /api/cache/pools", h.CachePoolsHandler)
+	mux.HandleFunc("GET /api/cache/volumes/{name}", h.CacheVolumeHandler)
+	mux.HandleFunc("POST /api/cache/purge", h.CachePurgeHandler)
 	return mux
 }
 
@@ -176,7 +176,7 @@ func TestCachePurge_RejectsWhenAwaitingUpload(t *testing.T) {
 	})
 	h := newCacheOpsHandlers(t, w)
 	var buf bytes.Buffer
-	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	w.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(&buf, nil)))
 	mux := cacheAPIRoutes(h)
 
 	rr := doSettingsReq(t, mux, context.Background(), http.MethodPost, "/api/cache/purge", []byte(`{"volume":"ext"}`))
@@ -238,7 +238,7 @@ func TestCachePurge_RequiresOwnerOrAdmin(t *testing.T) {
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}},
 	}, map[string]*storage.Root{}, nil, nil, "main")
 	t.Cleanup(func() { _ = vs.Close() })
-	h := &Handlers{cacheWiring: w, logger: testLogger(), auditLogger: testLogger(), volSet: vs}
+	h := withTestVolSet(w, vs)
 	mux := cacheAPIRoutes(h)
 	body := []byte(`{"volume":"ext","force":true}`)
 
@@ -294,7 +294,7 @@ func TestCachePurge_PathPrefixIsObjectPrecise(t *testing.T) {
 // TestCacheAPI_UnconfiguredIsExplicit 锁定未装配缓存时的显式语义（不伪造池、不 200 假成功）。
 func TestCacheAPI_UnconfiguredIsExplicit(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger(), auditLogger: testLogger()}
+	h := &Service{log: testLogger()}
 	mux := cacheAPIRoutes(h)
 
 	rr := httptest.NewRecorder()
@@ -336,7 +336,7 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 		State: cache.StateAwaitingUpload, RemoteExisted: true,
 	})
 	h := newCacheOpsHandlers(t, w)
-	h.metrics = metrics.NewMetrics()
+	w.d.Metrics = metrics.NewMetrics
 
 	rr := httptest.NewRecorder()
 	h.MetricsHandler(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -360,7 +360,7 @@ func TestMetricsHandler_RemoteCacheMetrics(t *testing.T) {
 	}
 
 	// 未装配任何缓存池 ⇒ 整段不输出（不伪造 0，M6 断言）。
-	h2 := &Handlers{logger: testLogger(), auditLogger: testLogger(), metrics: metrics.NewMetrics()}
+	h2 := &Service{log: testLogger(), d: Deps{Metrics: metrics.NewMetrics}}
 	rr = httptest.NewRecorder()
 	h2.MetricsHandler(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if strings.Contains(rr.Body.String(), "sproxy_remote_cache_") {
@@ -415,7 +415,7 @@ func TestCachePoolsAPI_ExposesHitRate(t *testing.T) {
 // 重启自动恢复；YAML 声明的必须改配置文件）。
 func TestCachePoolsAPI_ExposesPoolConfig(t *testing.T) {
 	t.Parallel()
-	w, _ := newCacheOpsFixture(t, func(cfg *Config) {
+	w, _ := newCacheOpsFixture(t, func(cfg *config.Config) {
 		for i := range cfg.CachePools {
 			if cfg.CachePools[i].Name != cacheWiringTestPool {
 				continue
@@ -526,7 +526,7 @@ func TestCachePoolsAPI_ReportsDisabledPools(t *testing.T) {
 	t.Parallel()
 	w, _ := newCacheOpsFixture(t, nil)
 	// 模拟装配失败：登记禁用原因（生产由 openCachePool 在 Rebuild 失败时写入）。
-	w.markPoolDisabled("broken-pool", "重建失败：状态库损坏")
+	w.MarkPoolDisabled("broken-pool", "重建失败：状态库损坏")
 	h := newCacheOpsHandlers(t, w)
 	rr := httptest.NewRecorder()
 	cacheAPIRoutes(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/cache/pools", nil))

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -61,9 +63,9 @@ func TestWiring_InjectsStagingProviderIntoInnermost(t *testing.T) {
 	typ := registerStagingSettableBackend(t, fs)
 
 	root := t.TempDir()
-	cfg := Default()
+	cfg := config.Default()
 	cfg.StorageRoot = root
-	cfg.Volumes = []VolumeConfig{
+	cfg.Volumes = []config.VolumeConfig{
 		{Name: "main", Root: root},
 		{Name: "ext", Type: typ, DirectLink: true, Extra: cacheWiringExtra(false)},
 	}
@@ -71,21 +73,21 @@ func TestWiring_InjectsStagingProviderIntoInnermost(t *testing.T) {
 		Name:     cacheWiringTestPool,
 		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
 	}}
-	w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot, testLogger())
+	w, err := volumecache.Build(t.Context(), cfg, cfg.StorageRoot, testLogger())
 	if err != nil {
-		t.Fatalf("buildCachePools: %v", err)
+		t.Fatalf("volumecache.Build: %v", err)
 	}
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
 		_ = w.Close()
 	})
-	w.install()
+	w.Install()
 	vs, err := assembleVolumes(cfg, testLogger())
 	if err != nil {
 		t.Fatalf("assembleVolumes: %v", err)
 	}
 	t.Cleanup(func() { _ = vs.Close() })
-	w.bindVolumeSet(vs)
+	w.BindVolumeSet(vs)
 
 	if fs.sp == nil {
 		t.Fatal("开缓存的卷必须被注入 staging 提供者（中间态收敛）")
@@ -111,9 +113,9 @@ func TestWiring_StagingNotInjectedWithoutCache(t *testing.T) {
 	typ := registerStagingSettableBackend(t, fs)
 
 	root := t.TempDir()
-	cfg := Default()
+	cfg := config.Default()
 	cfg.StorageRoot = root
-	cfg.Volumes = []VolumeConfig{
+	cfg.Volumes = []config.VolumeConfig{
 		{Name: "main", Root: root},
 		{Name: "ext", Type: typ, DirectLink: true}, // 无 extra.cache
 	}
@@ -121,21 +123,21 @@ func TestWiring_StagingNotInjectedWithoutCache(t *testing.T) {
 		Name:     cacheWiringTestPool,
 		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
 	}}
-	w, err := buildCachePools(t.Context(), cfg, cfg.StorageRoot, testLogger())
+	w, err := volumecache.Build(t.Context(), cfg, cfg.StorageRoot, testLogger())
 	if err != nil {
-		t.Fatalf("buildCachePools: %v", err)
+		t.Fatalf("volumecache.Build: %v", err)
 	}
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
 		_ = w.Close()
 	})
-	w.install()
+	w.Install()
 	vs, err := assembleVolumes(cfg, testLogger())
 	if err != nil {
 		t.Fatalf("assembleVolumes: %v", err)
 	}
 	t.Cleanup(func() { _ = vs.Close() })
-	w.bindVolumeSet(vs)
+	w.BindVolumeSet(vs)
 
 	if fs.sp != nil {
 		t.Fatal("未开缓存的卷不得被注入 staging 提供者（零退化）")

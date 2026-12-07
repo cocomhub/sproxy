@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // cache_observability_test.go 锁定可观测性要求：Flush 次数/耗时、Snapshot 调用/耗时、
 // evictTo 每轮耗时与条数、VerifyOnce 单轮时长都渲染进 `/metrics`（sproxy_remote_cache_*）
@@ -72,7 +72,7 @@ func TestMetricsHandler_RemoteCacheObservability(t *testing.T) {
 		t.Fatalf("VerifyOnce: %v", err)
 	}
 	h := newCacheOpsHandlers(t, w)
-	h.metrics = metrics.NewMetrics()
+	w.d.Metrics = metrics.NewMetrics
 	rr := httptest.NewRecorder()
 	h.MetricsHandler(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := rr.Body.String()

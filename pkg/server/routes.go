@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -217,19 +219,19 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 装饰器——`WrapStorageVolume` 在 assembleVolumes 内取到 raw 就立即调用装饰器，
 	// 晚于本步安装会让本轮装配的配置卷漏接（装配顺序硬约束，见 volume_cache_wiring.go）。
 	// 未配置 cache_pools ⇒ install 为空操作（不触碰进程级全局，零回归）。
-	cachePools, cacheErr := buildCachePools(ctx, cfg, cfg.StorageRoot, log)
+	cachePools, cacheErr := volumecache.Build(ctx, cfg, cfg.StorageRoot, log)
 	if cacheErr != nil {
 		log.Error("缓存池装配失败", "error", cacheErr)
 		panic("缓存池装配失败: " + cacheErr.Error())
 	}
-	cachePools.install()
+	cachePools.Install()
 	vs, err := assembleVolumes(cfg, log)
 	if err != nil {
 		cachePools.Disable()
 		log.Error("卷集合装配失败", "error", err)
 		panic("卷集合装配失败: " + err.Error())
 	}
-	cachePools.bindVolumeSet(vs)
+	cachePools.BindVolumeSet(vs)
 	// 卷集合就绪 ⇒ 冷段归档装配（单一入口：解析目的地 + 配置校验 + 启动期归档一次）。
 	coldVolSet = vs
 	wireAuditColdArchive(cfg, vs, auditJournal, log)
@@ -251,7 +253,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	})
 
 	// SLO 错误预算（配置驱动；空 objectives ⇒ nil，请求热路径零成本）。配置非法 ⇒ panic
-	// 拒绝启动：与 assembleVolumes/buildCachePools 同一策略（不允许「配了但永不生效」）。
+	// 拒绝启动：与 assembleVolumes/volumecache.Build 同一策略（不允许「配了但永不生效」）。
 	sloRegistry, sloErr := newSLORegistry(cfg)
 	if sloErr != nil {
 		log.Error("SLO 配置非法", "error", sloErr)
@@ -345,7 +347,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	uploadSink := newUploadResumeSink(log)
 	legacies := append(cloudLegacies(h), ledgerLegacies(h)...)
 	legacies = append(legacies, uploadLegacies(h, uploadSink)...)
-	legacies = append(legacies, cachePools.cacheRecoverLegacies(cachePools.verifyViewsSnapshot())...)
+	legacies = append(legacies, cachePools.CacheRecoverLegacies(cachePools.VerifyViewsSnapshot())...)
 	// **周期补传**（2026-12-04 用户裁定）：启动补传只跑一轮，远端瞬时写失败后若长期不重启，
 	// `awaiting_upload` 条目会一直滞留（本地占空间、远端缺数据）。周期任务与启动恢复
 	// **共用** `cacheRecoverManagers`，无第二套构造。
@@ -383,7 +385,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 缓存淘汰的「源可达性」判定：此时路由/解析器装配已完成，可安全注入。
 	// 只在**淘汰候选排序**里用（不可达优先），不参与读写语义；解析器未装配 ⇒ 判定恒真。
 	// 见 cache_reachability.go 与 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
-	h.installCacheReachability()
+	h.cacheWiring.InstallCacheReachability()
 
 	return h
 }

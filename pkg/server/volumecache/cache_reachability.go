@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // cache_reachability.go —— 把「密文 blob 能否解析回逻辑文件」接到缓存池的**可选**淘汰判定。
 //
@@ -90,7 +90,7 @@ type cacheReachabilityFunc func(volume, physicalPath string) bool
 //   - 解析失败且原因为 `not_found` ⇒ **不可达**（索引里没有任何文件认领该 blob）；
 //   - 其它失败（`meta_missing` / `too_many_candidates` / `ambiguous` / 超时）⇒ **可达**
 //     —— 这些可能只是暂时不可读，删掉会丢一份仍可用的缓存。
-func (h *Handlers) cacheReachabilityJudge() cacheReachabilityFunc {
+func (s *Service) cacheReachabilityJudge() cacheReachabilityFunc {
 	cache := newReachabilityCache()
 	// 配额窗口：每秒最多 reachabilityBudget 次真实解析，超出直接视为可达。
 	var (
@@ -112,7 +112,7 @@ func (h *Handlers) cacheReachabilityJudge() cacheReachabilityFunc {
 		return true
 	}
 	return func(volume, physicalPath string) bool {
-		binding, ok := h.blobResolverFor(volume)
+		binding, ok := s.blobResolverFor(volume)
 		if !ok {
 			return true
 		}
@@ -135,12 +135,12 @@ func (h *Handlers) cacheReachabilityJudge() cacheReachabilityFunc {
 }
 
 // installCacheReachability 在装配完成时把判定注入缓存池（幂等；nil wiring 安全）。
-func (h *Handlers) installCacheReachability() {
-	if h == nil || h.cacheWiring == nil {
+func (s *Service) InstallCacheReachability() {
+	if s == nil {
 		return
 	}
-	judge := h.cacheReachabilityJudge()
-	h.cacheWiring.SetPoolReachabilityJudge(func(ref cache.EntryRef) bool {
+	judge := s.cacheReachabilityJudge()
+	s.SetPoolReachabilityJudge(func(ref cache.EntryRef) bool {
 		return judge(ref.Volume, ref.Path)
 	})
 }

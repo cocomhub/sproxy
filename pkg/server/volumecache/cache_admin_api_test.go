@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 import (
 	"bytes"
@@ -21,13 +21,13 @@ import (
 
 // cacheAdminRoutes 注册缓存池运维面的五条 handler（裸 mux，聚焦响应契约；
 // 路由分类/审计登记由 R38/R35-b 门禁静态解析 routes_files.go + TSV 兜底）。
-func cacheAdminRoutes(h *Handlers) http.Handler {
+func cacheAdminRoutes(h *Service) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/cache/pools", h.cachePoolsCreateHandler)
-	mux.HandleFunc("DELETE /api/cache/pools/{name}", h.cachePoolsDeleteHandler)
-	mux.HandleFunc("GET /api/cache/pools/{name}/entries", h.cachePoolEntriesHandler)
-	mux.HandleFunc("GET /api/cache/pools/{name}/entry", h.cachePoolEntryContentHandler)
-	mux.HandleFunc("DELETE /api/cache/pools/{name}/entry", h.cachePoolEntryDeleteHandler)
+	mux.HandleFunc("POST /api/cache/pools", h.CachePoolsCreateHandler)
+	mux.HandleFunc("DELETE /api/cache/pools/{name}", h.CachePoolsDeleteHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/entries", h.CachePoolEntriesHandler)
+	mux.HandleFunc("GET /api/cache/pools/{name}/entry", h.CachePoolEntryContentHandler)
+	mux.HandleFunc("DELETE /api/cache/pools/{name}/entry", h.CachePoolEntryDeleteHandler)
 	return mux
 }
 
@@ -45,7 +45,7 @@ func cacheAdminReq(t *testing.T, role, method, target string, body string) *http
 }
 
 // createUICachePool 经 handler 创建 UI 池并返回池名。
-func createUICachePool(t *testing.T, h *Handlers, name, diskPath string) {
+func createUICachePool(t *testing.T, h *Service, name, diskPath string) {
 	t.Helper()
 	body, err := json.Marshal(cachePoolCreateRequest{
 		Name:     name,
@@ -68,7 +68,7 @@ func TestCachePoolsCreateAPI_PersistsAndOpens(t *testing.T) {
 	h := newCacheOpsHandlers(t, w)
 	disk := t.TempDir()
 	var buf bytes.Buffer
-	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	w.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(&buf, nil)))
 	createUICachePool(t, h, "ui-pool", disk)
 	if !strings.Contains(buf.String(), "cache_pool_create") {
 		t.Fatalf("缺少 cache_pool_create 审计：%s", buf.String())
@@ -124,7 +124,7 @@ func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {
 	}
 	// ② UI 池：awaiting_upload 未 force ⇒ 409；force ⇒ 200 且条目/池/覆盖文件全部收敛。
 	var buf bytes.Buffer
-	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	w.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(&buf, nil)))
 	createUICachePool(t, h, "ui-del", t.TempDir())
 	pool := w.PoolByName("ui-del")
 	commitCacheEntry(t, pool, cache.Entry{
@@ -268,7 +268,7 @@ func TestCachePoolEntryDeleteAPI_AwaitingUploadGuardAndAudit(t *testing.T) {
 	commitCacheEntry(t, pool, cache.Entry{Volume: "ext", Path: "alice/user/ok.bin", Size: 3, State: cache.StateClean})
 	h := newCacheOpsHandlers(t, w)
 	var buf bytes.Buffer
-	h.auditLogger = slog.New(slog.NewJSONHandler(&buf, nil))
+	w.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(&buf, nil)))
 
 	base := "/api/cache/pools/" + cacheWiringTestPool + "/entry?volume=ext"
 	rr := httptest.NewRecorder()
@@ -419,7 +419,7 @@ func TestCacheEntriesAPI_RejectsUnknownState(t *testing.T) {
 // 文件当成「待补传唯一副本」⇒ 删除守卫永久 409、待补传计数虚高。
 func TestDeletePoolRuntime_RemovesAllStateFiles(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
 	storeDir := w.storeDir
@@ -468,7 +468,7 @@ func TestDeletePoolRuntime_RemovesAllStateFiles(t *testing.T) {
 // ⇒ 删池的落盘次数从 O(条目数) 降到 O(卷数)。
 func TestDeletePoolRuntime_BatchesPurgePerVolume(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
 	pool := w.PoolByName(cacheWiringTestPool)
@@ -494,7 +494,7 @@ func TestDeletePoolRuntime_BatchesPurgePerVolume(t *testing.T) {
 // 批量化的风险是「漏卷」：只清第一个卷就返回 ⇒ 池删掉了但另一个卷的条目还在（泄漏）。
 func TestDeletePoolRuntime_PurgeBatchCoversAllVolumes(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.MarkUICachePool(cacheWiringTestPool, true)
 	})
 	pool := w.PoolByName(cacheWiringTestPool)

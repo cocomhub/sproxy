@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // volume_cache_dynamic_test.go 锁定最终审查 Important-2/Important-3 的语义：
 //
@@ -14,6 +14,7 @@ package server
 import (
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -21,7 +22,7 @@ import (
 )
 
 // livePrefixPolicy 返回目标卷当前生效的策略（与生产装饰链同一构造入口）。
-func livePrefixPolicy(t *testing.T, w *cacheWiring, name string, allowPrivate bool) *cache.Policy {
+func livePrefixPolicy(t *testing.T, w *Service, name string, allowPrivate bool) *cache.Policy {
 	t.Helper()
 	policy, err := w.policyFor(cacheWiringTestPool, name, allowPrivate, w.cipherPrefixesProvider(name))
 	if err != nil {
@@ -34,14 +35,14 @@ func livePrefixPolicy(t *testing.T, w *cacheWiring, name string, allowPrivate bo
 // 删除 wrapper 后立即回到 nocache（Important-2：前缀是请求期实时判据）。
 func TestWiring_CipherPrefixRegisteredAfterDecorateTakesEffect(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.Volumes = append(cfg.Volumes,
-			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
+			config.VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
 		)
 	})
 	// ① 装饰在前（此刻无任何 secretdata 指向 base）。
 	raw := &extFS{files: map[string]string{}}
-	if _, ok := w.decorate("base", raw).(*cache.CachedFS); !ok {
+	if _, ok := w.Decorate("base", raw).(*cache.CachedFS); !ok {
 		t.Fatal("base 应被装饰（私密卷恒装饰，策略默认 nocache）")
 	}
 	priv := cache.EntryContext{Private: true}
@@ -102,9 +103,9 @@ func TestWiring_CipherPrefixOwnerScopeEnforced(t *testing.T) {
 // （Important-3：前缀登记按 wrapper 索引并引用计数）。
 func TestWiring_CipherPrefixReferenceCounted(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.Volumes = append(cfg.Volumes,
-			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
+			config.VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(false)},
 		)
 	})
 	extra := map[string]any{"target": "base/alice/user/docs"}

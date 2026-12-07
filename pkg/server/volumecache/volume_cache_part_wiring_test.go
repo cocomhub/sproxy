@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 // volume_cache_part_wiring_test.go 锁定 `policy[].part=whole` 的装配侧行为：
 //
@@ -24,12 +24,12 @@ import (
 // 把告警调用移回 cipherMu 临界区内，本用例在 5s 处失败。）
 func TestWiring_WholePartCipherRegistrationDoesNotDeadlock(t *testing.T) {
 	t.Parallel()
-	w := newCacheWiringFixture(t, func(cfg *Config) {
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
 		cfg.CachePools[0].Policy = []config.CachePolicyConfig{{
 			Match: ".", Action: "cache", Part: "whole", Priority: 10,
 		}}
 		cfg.Volumes = append(cfg.Volumes,
-			VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(true)})
+			config.VolumeConfig{Name: "base", Type: "webdav", Extra: cacheWiringExtra(true)})
 	})
 
 	done := make(chan struct{})

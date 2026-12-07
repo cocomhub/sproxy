@@ -15,7 +15,7 @@
 // `force=true` 才连同它一起丢弃。这条出口之所以必须存在：写穿收口时 `RemoteExisted` 保守
 // 记 true、且多数远端后端不提供 checksum 能力 ⇒ 部分 `awaiting_upload` 永不收敛也不可淘汰，
 // 运维需要一个「确认远端已有正确内容后显式放弃本地副本」的通道。
-package server
+package volumecache
 
 import (
 	"encoding/json"
@@ -46,20 +46,20 @@ type cachePoolHandle struct {
 }
 
 // poolHandles 返回已装配且未关闭的池（按池名排序，结果确定）。
-func (w *cacheWiring) PoolHandles() []cachePoolHandle {
-	if w == nil {
+func (s *Service) PoolHandles() []cachePoolHandle {
+	if s == nil {
 		return nil
 	}
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
-	out := make([]cachePoolHandle, 0, len(w.pools))
-	for name, pool := range w.pools {
+	out := make([]cachePoolHandle, 0, len(s.pools))
+	for name, pool := range s.pools {
 		out = append(out, cachePoolHandle{name: name, pool: pool})
 	}
-	w.mu.Unlock()
+	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
 }
@@ -206,14 +206,14 @@ const cachePurgeResidualWarning = "entries_detached_residual_files"
 //
 // 盘根绝对路径属于服务端拓扑信息：只对 admin 回显（`storages[].root`），其他角色
 // 一律脱敏为空串（字段仍存在，形状稳定）。路由分类是 reader，不做角色门 → 脱敏在 handler 内。
-func (h *Handlers) cachePoolsHandler(w http.ResponseWriter, r *http.Request) {
-	showRoots := roleOfRequest(r) == string(accesskey.RoleAdmin)
+func (s *Service) CachePoolsHandler(w http.ResponseWriter, r *http.Request) {
+	showRoots := s.requestRole(r) == string(accesskey.RoleAdmin)
 	resp := cachePoolsResponse{
 		Pools: []cachePoolView{}, CanManage: showRoots,
-		Disabled: h.cacheWiring.DisabledPoolList(),
+		Disabled: s.DisabledPoolList(),
 	}
-	for _, hp := range h.cacheWiring.PoolHandles() {
-		resp.Pools = append(resp.Pools, h.cachePoolView(hp, showRoots))
+	for _, hp := range s.PoolHandles() {
+		resp.Pools = append(resp.Pools, s.cachePoolView(hp, showRoots))
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
 }
@@ -245,15 +245,15 @@ func aggregatePoolUsage(pool *cache.Pool) cachePoolUsage {
 }
 
 // cachePoolView 把聚合结果投影为 JSON 视图。
-func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolView {
+func (s *Service) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolView {
 	u := aggregatePoolUsage(hp.pool)
 	st := hp.pool.Stats()
 	v := cachePoolView{
 		Name: hp.name, Used: u.used, Capacity: u.capacity,
 		Entries: u.entries, AwaitingUpload: u.localOnly,
-		Hits: st.Hits, Misses: st.Misses, UIOwned: h.cacheWiring != nil && h.cacheWiring.Cfg().UICachePool(hp.name),
-		Volumes:  h.cachePoolVolumes(hp.name),
-		Config:   h.cachePoolConfigView(hp.name),
+		Hits: st.Hits, Misses: st.Misses, UIOwned: s != nil && s.Cfg().UICachePool(hp.name),
+		Volumes:  s.cachePoolVolumes(hp.name),
+		Config:   s.CachePoolConfigView(hp.name),
 		Storages: make([]cacheStorageView, 0, len(u.storages)),
 		Ops: cachePoolOpsView{
 			Flushes:          st.Flushes,
@@ -292,9 +292,9 @@ func (h *Handlers) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVi
 //
 // 只对**实际被缓存装饰**的卷返回 200：未声明 extra.cache、池未就绪或被禁用的卷在此 404，
 // 避免运维误以为该卷正在缓存。
-func (h *Handlers) cacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) CacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	poolName, pool := h.cachePoolForVolume(name)
+	poolName, pool := s.cachePoolForVolume(name)
 	if pool == nil {
 		// 未启用/池不可用：404 且不伪造空统计（形状与 purge 的错误统一为 success=false + message）。
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
@@ -304,15 +304,15 @@ func (h *Handlers) cacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // cachePoolForVolume 解析卷当前生效的缓存池（未启用/池不可用 ⇒ nil）。
-func (h *Handlers) cachePoolForVolume(name string) (string, *cache.Pool) {
-	if h.cacheWiring == nil || name == "" {
+func (s *Service) cachePoolForVolume(name string) (string, *cache.Pool) {
+	if s == nil || name == "" {
 		return "", nil
 	}
-	ex, ok := h.cacheWiring.CacheBaseline(name)
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
 		return "", nil
 	}
-	pool := h.cacheWiring.PoolByName(ex.Pool)
+	pool := s.PoolByName(ex.Pool)
 	if pool == nil {
 		return "", nil
 	}
@@ -345,20 +345,20 @@ func composeCacheVolumeView(name, poolName string, pool *cache.Pool) cacheVolume
 }
 
 // cachePurgeHandler 处理 POST /api/cache/purge（变更型：登记业务审计 R35-b）。
-func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) CachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeCachePurgeRequest(w, r)
 	if !ok {
 		return
 	}
 	req.Volume = strings.TrimSpace(req.Volume)
 	if req.Volume == "" {
-		h.auditCachePurgeDenied(r, "", "missing volume")
+		s.auditCachePurgeDenied(r, "", "missing volume")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "必须指定 volume"}, http.StatusBadRequest)
 		return
 	}
-	poolName, pool := h.cachePoolForVolume(req.Volume)
+	poolName, pool := s.cachePoolForVolume(req.Volume)
 	if pool == nil {
-		h.auditCachePurgeDenied(r, req.Volume, "cache not enabled for volume")
+		s.auditCachePurgeDenied(r, req.Volume, "cache not enabled for volume")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
@@ -368,9 +368,9 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	// 已在上面返回 404（不进入授权判定）；池可用但调用者非归属者且非 admin ⇒ 403（同一文案，
 	// 不区分「卷存在但无权」与其它拒绝原因）。**不**把路由分类改成 ClassAdmin：
 	// `routeWrapper` 未注册 ClassAdmin/ClassNode 的包装策略（会 panic）。
-	owner := normalizeOwner(ownerFromRequest(r))
-	if roleOfRequest(r) != string(accesskey.RoleAdmin) && !h.volumeAllowedFor(owner, req.Volume) {
-		h.auditCachePurgeDenied(r, req.Volume, "forbidden: not owner or admin")
+	owner := s.normalizeOwner(s.requestOwner(r))
+	if s.requestRole(r) != string(accesskey.RoleAdmin) && !s.volumeAllowed(owner, req.Volume) {
+		s.auditCachePurgeDenied(r, req.Volume, "forbidden: not owner or admin")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "无权清空该卷的缓存"}, http.StatusForbidden)
 		return
 	}
@@ -382,7 +382,7 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// **未执行**（请求被前置拒绝，状态未改变）：409/500 + 审计记 denied。
 		if status, ok := cachePurgeRejectedStatus(err); ok {
-			h.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
+			s.auditCachePurgeDenied(r, req.Volume, "error="+cachePurgeErrorCategory(err))
 			if errors.Is(err, cache.ErrAwaitingUploadPending) {
 				sendJSONResponse(w, cachePurgeResponse{
 					Success: false,
@@ -399,11 +399,11 @@ func (h *Handlers) cachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		// 统计），请求目标已达成 ⇒ 200 + 固定类别 warning（残留由下次启动重建收敛），
 		// 审计记 **success**（状态确实改变了，记 denied 会误导排障）。
 		warn = cachePurgeResidualWarning
-		h.logCachePurgeError(req.Volume, err)
+		s.logCachePurgeError(req.Volume, err)
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionCachePurge, ObjectType: "volume", Object: req.Volume,
-		Volume: req.Volume, Result: AuditResultSuccess,
+		Volume: req.Volume, Result: auditResultSuccess,
 		Detail: "pool=" + poolName + " forced=" + strconv.FormatBool(req.Force) +
 			" removed=" + strconv.Itoa(removed) + " bytes=" + strconv.FormatInt(bytes, 10) +
 			cachePurgeWarnDetail(warn),
@@ -453,8 +453,8 @@ func cachePurgeErrorCategory(err error) string {
 }
 
 // logCachePurgeError 把清空的完整错误写入服务日志（审计只留固定类别）。
-func (h *Handlers) logCachePurgeError(volume string, err error) {
-	log := h.logger
+func (s *Service) logCachePurgeError(volume string, err error) {
+	log := s.log
 	if log == nil {
 		log = slog.Default()
 	}
@@ -473,10 +473,10 @@ func decodeCachePurgeRequest(w http.ResponseWriter, r *http.Request) (cachePurge
 }
 
 // auditCachePurgeDenied 记录一次清空被拒绝（主体/原因可追溯）。
-func (h *Handlers) auditCachePurgeDenied(r *http.Request, volume, detail string) {
-	h.RecordAudit(r.Context(), AuditEvent{
+func (s *Service) auditCachePurgeDenied(r *http.Request, volume, detail string) {
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionCachePurge, ObjectType: "volume", Object: volume,
-		Volume: volume, Result: AuditResultDenied, Detail: detail,
+		Volume: volume, Result: auditResultDenied, Detail: detail,
 	})
 }
 
@@ -491,8 +491,8 @@ func (h *Handlers) auditCachePurgeDenied(r *http.Request, volume, detail string)
 // `WriteGaugeSamples` 各输出一次 HELP/TYPE，逐序列调用会产出重复头）。
 
 // renderRemoteCacheMetrics 输出缓存池的累计计数、逐池用量与 awaiting_upload 积压。
-func (h *Handlers) renderRemoteCacheMetrics(b *strings.Builder) {
-	handles := h.cacheWiring.PoolHandles()
+func (s *Service) RenderRemoteCacheMetrics(b *strings.Builder) {
+	handles := s.PoolHandles()
 	if len(handles) == 0 {
 		return
 	}
@@ -659,16 +659,16 @@ func appendVolumeStateSamples(entries, bytes *[]metrics.LabeledSample, pool stri
 // cachePoolConfigView 回显池的声明配置（未找到声明 ⇒ 零值 + persisted="unknown"）。
 //
 // 只读：配置的权威来源始终是 YAML/覆盖文件，本投影仅供 UI 展示与运维判断「重启后是否还在」。
-func (h *Handlers) cachePoolConfigView(name string) cachePoolConfigView {
-	if h.cacheWiring == nil || h.cacheWiring.Cfg() == nil {
+func (s *Service) CachePoolConfigView(name string) cachePoolConfigView {
+	if s == nil || s.Cfg() == nil {
 		return cachePoolConfigView{Persisted: "unknown"}
 	}
-	decl, ok := h.cacheWiring.Cfg().CachePoolByName(name)
+	decl, ok := s.Cfg().CachePoolByName(name)
 	if !ok {
 		return cachePoolConfigView{Persisted: "unknown"}
 	}
 	persisted := "yaml"
-	if h.cacheWiring.Cfg().UICachePool(name) {
+	if s.Cfg().UICachePool(name) {
 		persisted = "ui"
 	}
 	matches := make([]string, 0, len(decl.Policy))
@@ -690,11 +690,11 @@ func (h *Handlers) cachePoolConfigView(name string) cachePoolConfigView {
 }
 
 // cachePoolVolumes 返回引用该池的卷（排序稳定，与删除守卫同一实现 `poolUsers`）。
-func (h *Handlers) cachePoolVolumes(name string) []string {
-	if h.cacheWiring == nil {
+func (s *Service) cachePoolVolumes(name string) []string {
+	if s == nil {
 		return nil
 	}
-	users := h.cacheWiring.PoolUsers(name)
+	users := s.PoolUsers(name)
 	sort.Strings(users)
 	if users == nil {
 		return []string{}

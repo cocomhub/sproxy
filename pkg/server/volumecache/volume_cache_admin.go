@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumecache
 
 import (
 	"context"
@@ -29,18 +29,18 @@ var (
 //
 // 与启动路径完全同构：openCachePool 内部完成 Open → 加盘锁 → Rebuild → 淘汰 worker，
 // 因此运行期新建的池具备与重启后相同的可用性语义（失败 ⇒ 池禁用并返回错误，不半装配）。
-func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error {
-	if w == nil {
+func (s *Service) CreatePoolRuntime(ctx context.Context, name string) error {
+	if s == nil {
 		return ErrCachePoolNotFound
 	}
-	w.cfgMu.Lock()
-	defer w.cfgMu.Unlock()
-	w.mu.Lock()
-	closed := w.closed
-	_, exists := w.pools[name]
-	storeDir := w.storeDir
-	runCtx := w.runCtx
-	w.mu.Unlock()
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	_, exists := s.pools[name]
+	storeDir := s.storeDir
+	runCtx := s.runCtx
+	s.mu.Unlock()
 	if closed {
 		return cache.ErrPoolClosed
 	}
@@ -53,20 +53,20 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 	if storeDir == "" {
 		return fmt.Errorf("缓存状态库目录未初始化")
 	}
-	pool, err := w.openCachePool(runCtx, name, storeDir)
+	pool, err := s.OpenCachePool(runCtx, name, storeDir)
 	if err != nil {
 		return err
 	}
 	if pool == nil {
 		return fmt.Errorf("缓存池 %q 打开失败（已禁用）", name)
 	}
-	w.mu.Lock()
-	w.pools[name] = pool
-	w.mu.Unlock()
+	s.mu.Lock()
+	s.pools[name] = pool
+	s.mu.Unlock()
 	// 同名池此前可能因装配失败被禁用；现在成功建起来了，清掉禁用记录。
-	w.unmarkPoolDisabled(name)
+	s.unmarkPoolDisabled(name)
 	// 池若已有声明卷（YAML 中引用但此前未声明池）⇒ 尝试为已装饰卷启动核对。
-	w.tryStartVerifyVolumeForPool(name)
+	s.tryStartVerifyVolumeForPool(name)
 	return nil
 }
 
@@ -79,45 +79,45 @@ func (w *cacheWiring) CreatePoolRuntime(ctx context.Context, name string) error 
 // 都能通过守卫，随后各自 teardown —— `pool.Close()` 被调用多次仍返回 nil，于是**全部返回成功**
 // （审计写出多条 cache_pool_delete，客户端以为删了多次）；若期间有同名池重建，旧 Close 还可能
 // 覆盖新池状态库。现在「检查 + 执行」在同一临界区 ⇒ 恰好一次成功，其余幂等返回未找到。
-func (w *cacheWiring) DeletePoolRuntime(name string, force bool) error {
-	if w == nil {
+func (s *Service) DeletePoolRuntime(name string, force bool) error {
+	if s == nil {
 		return ErrCachePoolNotFound
 	}
-	w.cfgMu.Lock()
-	defer w.cfgMu.Unlock()
-	pool, err := w.deletePoolPreflightLocked(name, force)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	pool, err := s.deletePoolPreflightLocked(name, force)
 	if err != nil {
 		return err
 	}
 	if err := purgePoolEntries(pool); err != nil {
 		return err
 	}
-	if err := w.teardownPoolLocked(name, pool); err != nil {
+	if err := s.teardownPoolLocked(name, pool); err != nil {
 		return err
 	}
-	w.cfg.RemoveCachePool(name)
+	s.cfg.RemoveCachePool(name)
 	return nil
 }
 
 // deletePoolPreflightLocked 做删除前的全部守卫并返回目标池（调用方必须持 cfgMu）。
-func (w *cacheWiring) deletePoolPreflightLocked(name string, force bool) (*cache.Pool, error) {
-	if w == nil {
+func (s *Service) deletePoolPreflightLocked(name string, force bool) (*cache.Pool, error) {
+	if s == nil {
 		return nil, ErrCachePoolNotFound
 	}
-	w.mu.Lock()
-	closed := w.closed
-	pool := w.pools[name]
-	w.mu.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	pool := s.pools[name]
+	s.mu.Unlock()
 	if closed {
 		return nil, cache.ErrPoolClosed
 	}
 	if pool == nil {
 		return nil, ErrCachePoolNotFound
 	}
-	if !w.cfg.UICachePool(name) {
+	if !s.cfg.UICachePool(name) {
 		return nil, ErrCachePoolNotOwned
 	}
-	if used := w.PoolUsers(name); len(used) > 0 {
+	if used := s.PoolUsers(name); len(used) > 0 {
 		return nil, fmt.Errorf("%w: %v", ErrCachePoolInUse, used)
 	}
 	// 只取**一次**快照：`Entries()` 是全量拷贝，同一表达式调两次等于在锁内做两遍 O(n) 分配。
@@ -166,12 +166,12 @@ func purgePoolEntries(pool *cache.Pool) error {
 
 // teardownPoolLocked 停后台 → 关池 → 释放盘锁 → 摘除内存登记 → 删状态产物（幂等收敛）。
 // 调用方必须持 cfgMu（由 DeletePoolRuntime 统一持有，见其注释）。
-func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
-	w.mu.Lock()
-	worker := w.workersByPool[name]
-	delete(w.workersByPool, name)
-	storeDir := w.storeDir
-	w.mu.Unlock()
+func (s *Service) teardownPoolLocked(name string, pool *cache.Pool) error {
+	s.mu.Lock()
+	worker := s.workersByPool[name]
+	delete(s.workersByPool, name)
+	storeDir := s.storeDir
+	s.mu.Unlock()
 	if worker != nil {
 		worker.Stop()
 	}
@@ -179,37 +179,37 @@ func (w *cacheWiring) teardownPoolLocked(name string, pool *cache.Pool) error {
 	if err := pool.Close(); err != nil {
 		return fmt.Errorf("关闭缓存池 %q: %w", name, err)
 	}
-	w.unlockDisksForPool(name)
-	w.mu.Lock()
-	delete(w.pools, name)
-	delete(w.disabledPools, name)
-	delete(w.volList, name)
-	delete(w.declared, name)
-	delete(w.verifyPools, name)
-	delete(w.verifyVolume, name)
-	w.mu.Unlock()
+	s.unlockDisksForPool(name)
+	s.mu.Lock()
+	delete(s.pools, name)
+	delete(s.disabledPools, name)
+	delete(s.volList, name)
+	delete(s.declared, name)
+	delete(s.verifyPools, name)
+	delete(s.verifyVolume, name)
+	s.mu.Unlock()
 	// 删**全部**状态产物（主清单 + `.d` 分片目录 + awaiting_upload/access 侧文件）。
 	// 只删主清单会留下 awaiting_upload.json ⇒ 重建同名池时读到旧「唯一副本」清单。
 	if err := cache.RemoveStateFiles(filepath.Join(storeDir, name+".json")); err != nil {
-		if w.log != nil {
-			w.log.Warn("删除缓存池状态库失败（残留由下次启动重建收敛）", "pool", name, "error", err)
+		if s.log != nil {
+			s.log.Warn("删除缓存池状态库失败（残留由下次启动重建收敛）", "pool", name, "error", err)
 		}
 	}
 	return nil
 }
 
 // poolUsers 返回引用该池的卷（声明集合 ∪ 已装饰卷）；非空即不可删除。
-func (w *cacheWiring) PoolUsers(name string) []string {
+func (s *Service) PoolUsers(name string) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, 4)
-	for _, v := range w.cfg.CachePoolVolumes(name) {
+	for _, v := range s.cfg.CachePoolVolumes(name) {
 		if _, ok := seen[v]; ok {
 			continue
 		}
 		seen[v] = struct{}{}
 		out = append(out, v)
 	}
-	for _, v := range w.decoratedVolumesForPool(name) {
+	for _, v := range s.decoratedVolumesForPool(name) {
 		if _, ok := seen[v]; ok {
 			continue
 		}
@@ -220,8 +220,8 @@ func (w *cacheWiring) PoolUsers(name string) []string {
 }
 
 // tryStartVerifyVolumeForPool 在池新建后，为「已装饰且声明该池」的卷尝试启动核对 worker。
-func (w *cacheWiring) tryStartVerifyVolumeForPool(poolName string) {
-	for _, vol := range w.decoratedVolumesForPool(poolName) {
-		w.tryStartVerifyVolume(vol)
+func (s *Service) tryStartVerifyVolumeForPool(poolName string) {
+	for _, vol := range s.decoratedVolumesForPool(poolName) {
+		s.tryStartVerifyVolume(vol)
 	}
 }

@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
@@ -235,9 +237,9 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷：首次保存前补注入
-	if section == cacheSettingsSection {
+	if section == volumecache.CacheSettingsSection {
 		// 缓存开关是**装配层**分区（策略/池/装饰器都在缓存装配里），不分派给后端。
-		h.handleCacheSettingsPut(w, r, name, section)
+		h.cacheWiring.HandleCacheSettingsPut(w, r, name, section)
 		return
 	}
 	sw, ok := acc.be.(registry.SettingsWriter)
@@ -342,7 +344,7 @@ func AttachVolumeSettingsStores(h *Handlers) {
 	// 缓存开关（装配层分区）同样需要持久化后端：此刻 StateStore/本地兜底已就绪，
 	// 绑定后立即把持久化的运行期开关应用到已装配的缓存装饰器（启动收敛）。
 	if h.cacheWiring != nil {
-		h.cacheWiring.bindSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore()))
+		h.cacheWiring.BindSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore()))
 	}
 }
 
@@ -396,7 +398,7 @@ func (h *Handlers) forgetVolumeSettings(ctx context.Context, name string) {
 		// 缓存开关的持久化键独立命名空间（`cache/<卷名>`）：不同卷型的分区载荷形状不同，
 		// 不能与 `volume_policy/<卷名>` 混存。它同样是**按卷名**的身份残留 ⇒ 卷删除必须
 		// 一并清掉（否则同名重建会继承旧的「已关闭缓存」开关）。
-		if err := store.Delete(ctx, cacheSettingsStoreKey(name)); err != nil {
+		if err := store.Delete(ctx, volumecache.SettingsStoreKey(name)); err != nil {
 			slog.Warn("volume settings: 删除缓存开关失败（同名重建可能继承旧开关）", "volume", name, "error", err)
 		}
 	}
@@ -533,4 +535,19 @@ func (h *Handlers) ensureSettingsStoreInjected(name string, be registry.External
 		return
 	}
 	settingsStoreInjected.Store(key, settingsInjectApplied)
+}
+
+// collectAllVolumeSettings 合并后端分区与缓存分区（缓存分区由缓存服务持有）。
+func (h *Handlers) collectAllVolumeSettings(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
+	sections, ok, err := h.collectVolumeSettings(ctx, be)
+	if err != nil {
+		return nil, ok, err
+	}
+	if h.cacheWiring != nil {
+		if sec, has, cerr := h.cacheWiring.CacheVolumeSettingsSection(ctx, name); cerr == nil && has {
+			sections = append(sections, sec)
+			ok = true
+		}
+	}
+	return sections, ok, nil
 }

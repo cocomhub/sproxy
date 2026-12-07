@@ -11,7 +11,7 @@
 //
 // 两者都由装配层显式启停（库内不拉裸 goroutine），Close 统一收回。
 
-package server
+package volumecache
 
 import (
 	"context"
@@ -43,23 +43,23 @@ type cacheVerifyViews interface {
 //
 // 供装配层在构造启动恢复入口（awaiting_upload 补传）时取同一视图句柄：补传的 Stat 与
 // WriteFile 必须与用户读路径同源，避免两套视图漂移。
-func (w *cacheWiring) verifyViewsSnapshot() cacheVerifyViews {
-	if w == nil {
+func (s *Service) VerifyViewsSnapshot() cacheVerifyViews {
+	if s == nil {
 		return nil
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.verifyViews
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.verifyViews
 }
 
 // dynamicProbeTargets 汇总需周期探测的动态盘（装配期一次计算，之后只读）。
-func (w *cacheWiring) dynamicProbeTargets() []cacheProbeTarget {
-	if w == nil || w.cfg == nil {
+func (s *Service) dynamicProbeTargets() []cacheProbeTarget {
+	if s == nil || s.cfg == nil {
 		return nil
 	}
 	var out []cacheProbeTarget
-	for i := range w.cfg.CachePools {
-		p := &w.cfg.CachePools[i]
+	for i := range s.cfg.CachePools {
+		p := &s.cfg.CachePools[i]
 		for j := range p.Storages {
 			if p.Storages[j].MaxBytes > 0 {
 				continue // 固定盘：限额已知，不需要探测
@@ -71,29 +71,29 @@ func (w *cacheWiring) dynamicProbeTargets() []cacheProbeTarget {
 }
 
 // startDiskProbe 启动动态盘探测循环（非阻塞、幂等）。无动态盘 ⇒ 空操作。
-func (w *cacheWiring) startDiskProbe() {
-	if w == nil {
+func (s *Service) StartDiskProbe() {
+	if s == nil {
 		return
 	}
-	w.mu.Lock()
-	if w.closed || w.probeStarted || len(w.probeTargets) == 0 {
-		w.mu.Unlock()
+	s.mu.Lock()
+	if s.closed || s.probeStarted || len(s.probeTargets) == 0 {
+		s.mu.Unlock()
 		return
 	}
-	w.probeStarted = true
+	s.probeStarted = true
 	ctx, cancel := context.WithCancel(context.Background())
-	w.probeCancel = cancel
-	w.probeWG.Add(1)
-	w.mu.Unlock()
+	s.probeCancel = cancel
+	s.probeWG.Add(1)
+	s.mu.Unlock()
 	go func() {
-		defer w.probeWG.Done()
-		w.probeLoop(ctx)
+		defer s.probeWG.Done()
+		s.probeLoop(ctx)
 	}()
 }
 
 // probeLoop 立即探测一轮，之后按 cacheProbeInterval 周期探测，ctx 取消即退出。
-func (w *cacheWiring) probeLoop(ctx context.Context) {
-	w.probeDynamicOnce(ctx)
+func (s *Service) probeLoop(ctx context.Context) {
+	s.probeDynamicOnce(ctx)
 	ticker := time.NewTicker(cacheProbeInterval)
 	defer ticker.Stop()
 	for {
@@ -101,15 +101,15 @@ func (w *cacheWiring) probeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.probeDynamicOnce(ctx)
+			s.probeDynamicOnce(ctx)
 		}
 	}
 }
 
 // probeDynamicOnce 对全部动态盘探测一次并回填选盘器（探测失败 ⇒ 未知）。
-func (w *cacheWiring) probeDynamicOnce(ctx context.Context) {
-	for _, t := range w.probeTargets {
-		pool := w.PoolByName(t.pool)
+func (s *Service) probeDynamicOnce(ctx context.Context) {
+	for _, t := range s.probeTargets {
+		pool := s.PoolByName(t.pool)
 		if pool == nil {
 			continue
 		}
@@ -117,26 +117,26 @@ func (w *cacheWiring) probeDynamicOnce(ctx context.Context) {
 			// 该盘启动时根目录不可打开（已从池中排除）：探测结果无处可记，跳过以免周期告警。
 			continue
 		}
-		available, err := w.probeAvailable(ctx, t.root)
+		available, err := s.probeAvailable(ctx, t.root)
 		if err != nil {
 			// 失败保持「未知」（-1）：绝不用 0 把「探测不到」误判为「已满」。
 			_ = pool.SetAvailable(t.index, -1)
 			continue
 		}
 		if serr := pool.SetAvailable(t.index, available); serr != nil {
-			w.log.Warn("缓存盘可用空间回填失败", "pool", t.pool, "storage", t.index, "error", serr)
+			s.log.Warn("缓存盘可用空间回填失败", "pool", t.pool, "storage", t.index, "error", serr)
 		}
 	}
 }
 
 // probeAvailable 返回目录所在盘的可用字节（物理可用量，非总空闲）。
-func (w *cacheWiring) probeAvailable(ctx context.Context, root string) (int64, error) {
-	if w.probeFn != nil {
-		return w.probeFn(ctx, root)
+func (s *Service) probeAvailable(ctx context.Context, root string) (int64, error) {
+	if s.probeFn != nil {
+		return s.probeFn(ctx, root)
 	}
 	// 复用服务端既有的平台探测（Unix Statfs / Windows GetDiskFreeSpaceEx）：
 	// 同一实现避免两份平台分支漂移（R19 无关；这是本地磁盘调用，不是 HTTP）。
-	_, free, _, err := ops.DiskStats(ctx, root, w.log)
+	_, free, _, err := ops.DiskStats(ctx, root, s.log)
 	if err != nil {
 		return 0, err
 	}
@@ -153,44 +153,44 @@ func (w *cacheWiring) probeAvailable(ctx context.Context, root string) (int64, e
 // （私密卷未 persist_private、池被禁用等）没有缓存条目，把它们计入会让同池的另一个可缓存
 // 卷被误判为「多卷」。运行期新建/恢复的用户卷在装饰登记时经 `tryStartVerifyVolume` 再次
 // 尝试（`declared==0` 的用户卷专用池因此也能收敛）。
-func (w *cacheWiring) startVerify(views cacheVerifyViews) {
-	if w == nil || views == nil {
+func (s *Service) StartVerify(views cacheVerifyViews) {
+	if s == nil || views == nil {
 		return
 	}
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
 		return
 	}
 	// 视图对象被替换（重绑卷集合）⇒ 已运行 worker 的 Stat 绑定旧对象，必须停掉重估。
-	restart := w.verifyViews != nil && !sameVerifyViews(w.verifyViews, views)
+	restart := s.verifyViews != nil && !sameVerifyViews(s.verifyViews, views)
 	var stopPools map[string]*cache.Pool
 	if restart {
-		stopPools = w.verifyPools
-		w.verifyPools = nil
-		w.verifyVolume = nil
+		stopPools = s.verifyPools
+		s.verifyPools = nil
+		s.verifyVolume = nil
 	}
-	w.verifyViews = views
-	names := make([]string, 0, len(w.liveCFS))
-	for name := range w.liveCFS {
+	s.verifyViews = views
+	names := make([]string, 0, len(s.liveCFS))
+	for name := range s.liveCFS {
 		names = append(names, name)
 	}
-	pools := make(map[string]struct{}, len(w.pools))
-	for name := range w.pools {
+	pools := make(map[string]struct{}, len(s.pools))
+	for name := range s.pools {
 		pools[name] = struct{}{}
 	}
-	w.mu.Unlock()
+	s.mu.Unlock()
 	for _, pool := range stopPools {
 		pool.StopVerify()
 	}
 	for _, name := range names {
-		w.tryStartVerifyVolume(name)
+		s.tryStartVerifyVolume(name)
 	}
 	// 没有任何「实际被装饰卷」的空池：显式说明不核对（否则运维会以为重启后 unverified
 	// 会自动收敛）。用户卷专用池（`declared==0`）之后随卷恢复/新建再尝试启动。
 	for poolName := range pools {
-		if len(w.decoratedVolumesForPool(poolName)) == 0 && len(w.volList[poolName]) == 0 {
-			w.warnVerifyOnce("empty:"+poolName,
+		if len(s.decoratedVolumesForPool(poolName)) == 0 && len(s.volList[poolName]) == 0 {
+			s.warnVerifyOnce("empty:"+poolName,
 				"缓存池未声明任何卷且当前没有已装饰卷：新鲜度核对不启动（重启后 unverified 不会自动收敛；卷恢复/新建后会自动尝试）",
 				"pool", poolName)
 		}
@@ -213,19 +213,19 @@ func sameVerifyViews(a, b cacheVerifyViews) bool {
 // tryStartVerifyVolume 在某个卷被缓存装饰后尝试为它所在的池启动核对（幂等）。
 //
 // 用于运行期新建卷与重启恢复的用户卷（它们晚于 `bindVolumeSet` 才被装饰）。
-func (w *cacheWiring) tryStartVerifyVolume(name string) {
-	w.mu.Lock()
-	views := w.verifyViews
-	closed := w.closed
-	w.mu.Unlock()
+func (s *Service) tryStartVerifyVolume(name string) {
+	s.mu.Lock()
+	views := s.verifyViews
+	closed := s.closed
+	s.mu.Unlock()
 	if closed || views == nil {
 		return
 	}
-	ex, ok := w.CacheBaseline(name)
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
 		return
 	}
-	w.reconcileVerifyPool(ex.Pool, views)
+	s.reconcileVerifyPool(ex.Pool, views)
 }
 
 // reconcileVerifyPool 按池**重估**核对接线（唯一判定入口，幂等、按池串行）。
@@ -239,22 +239,22 @@ func (w *cacheWiring) tryStartVerifyVolume(name string) {
 //
 // **按池互斥（审查 TOCTOU）**：`快照 → 决策 → Start/Stop → 登记` 全在同一把 per-pool 锁内。
 // 否则两次并发重估会各自看到旧快照或互相把对方刚启动的 worker 停掉。锁序：
-// poolVerifyMu → w.mu（持有验证锁时仍可安全取卷事实/登记，`cacheBaseline`/
-// `decoratedVolumesForPool` 内部再取 w.mu 不构成反向）。
-func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
-	if w == nil || views == nil {
+// poolVerifyMu → s.mu（持有验证锁时仍可安全取卷事实/登记，`cacheBaseline`/
+// `decoratedVolumesForPool` 内部再取 s.mu 不构成反向）。
+func (s *Service) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
+	if s == nil || views == nil {
 		return
 	}
-	pool := w.PoolByName(poolName)
+	pool := s.PoolByName(poolName)
 	if pool == nil {
 		return
 	}
-	mu := w.verifyPoolLock(poolName)
+	mu := s.verifyPoolLock(poolName)
 	mu.Lock()
 	defer mu.Unlock()
-	vols := w.decoratedVolumesForPool(poolName)
+	vols := s.decoratedVolumesForPool(poolName)
 	if len(vols) == 0 {
-		if w.unregisterVerifyPool(poolName) {
+		if s.unregisterVerifyPool(poolName) {
 			pool.StopVerify()
 		}
 		return
@@ -262,16 +262,16 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 	// 已运行的 worker 绑定的是同一组实际被装饰卷 ⇒ 保持不变；卷集合变化（晚加入/删除/
 	// 同名重建换了 FS 视图）⇒ 停旧启新（旧 worker 可能持旧视图 Stat 新卷路径而误删条目）。
 	boundVols := strings.Join(vols, ",")
-	if bound, running, ok := w.verifyBinding(poolName); running {
+	if bound, running, ok := s.verifyBinding(poolName); running {
 		if ok && bound == boundVols {
 			return
 		}
-		w.unregisterVerifyPool(poolName)
+		s.unregisterVerifyPool(poolName)
 		pool.StopVerify()
 	}
-	interval, budget := w.verifySchedule(poolName)
-	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views), w.cacheTTLFunc())
-	w.registerVerifyPool(poolName, pool, boundVols)
+	interval, budget := s.verifySchedule(poolName)
+	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views), s.cacheTTLFunc())
+	s.registerVerifyPool(poolName, pool, boundVols)
 }
 
 // cacheTTLFunc 构造核对用的**条目级到期周期**回调（`policy[].ttl` 的接线点）。
@@ -279,18 +279,18 @@ func (w *cacheWiring) reconcileVerifyPool(poolName string, views cacheVerifyView
 // 每次判定现算（不把 TTL 固化到 worker 启动时刻）：`policyFor` 按 (池, 卷, allowPrivate)
 // 缓存编译后的 Policy，命中判定是常量级热路径。未声明缓存 / 未知卷 / 本地卷 / 封装卷 /
 // 策略不可用 ⇒ 0（退回池核对周期，零回归）。
-func (w *cacheWiring) cacheTTLFunc() cache.TTLFunc {
+func (s *Service) cacheTTLFunc() cache.TTLFunc {
 	return func(ref cache.EntryRef, size int64) time.Duration {
-		return w.policyTTL(ref.Volume, ref.Path, size)
+		return s.policyTTL(ref.Volume, ref.Path, size)
 	}
 }
 
 // policyTTL 返回某卷条目在缓存策略层的 TTL（0 = 不额外限制：每轮都是候选，节流由池 `ttl_verify` 承担）。
-func (w *cacheWiring) policyTTL(volumeName, rel string, size int64) time.Duration {
-	if w == nil || w.cfg == nil {
+func (s *Service) policyTTL(volumeName, rel string, size int64) time.Duration {
+	if s == nil || s.cfg == nil {
 		return 0
 	}
-	info, ok := w.volumeInfo(volumeName)
+	info, ok := s.VolumeInfo(volumeName)
 	if !ok || info.typ == "" || info.typ == volume.TypeLocal || info.enclosure || isCacheWrapperType(info.typ) {
 		return 0
 	}
@@ -298,7 +298,7 @@ func (w *cacheWiring) policyTTL(volumeName, rel string, size int64) time.Duratio
 	if err != nil || !configured || strings.TrimSpace(ex.Pool) == "" {
 		return 0
 	}
-	policy, perr := w.policyFor(ex.Pool, volumeName, ex.PersistPrivate, w.cipherPrefixesProvider(volumeName))
+	policy, perr := s.policyFor(ex.Pool, volumeName, ex.PersistPrivate, s.cipherPrefixesProvider(volumeName))
 	if perr != nil {
 		return 0
 	}
@@ -307,48 +307,48 @@ func (w *cacheWiring) policyTTL(volumeName, rel string, size int64) time.Duratio
 }
 
 // verifyPoolLock 返回某池的核对接线互斥锁（懒建，按池名分片）。
-func (w *cacheWiring) verifyPoolLock(poolName string) *sync.Mutex {
-	w.verifyMu.Lock()
-	defer w.verifyMu.Unlock()
-	if w.verifyPoolMu == nil {
-		w.verifyPoolMu = map[string]*sync.Mutex{}
+func (s *Service) verifyPoolLock(poolName string) *sync.Mutex {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
+	if s.verifyPoolMu == nil {
+		s.verifyPoolMu = map[string]*sync.Mutex{}
 	}
-	mu := w.verifyPoolMu[poolName]
+	mu := s.verifyPoolMu[poolName]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		w.verifyPoolMu[poolName] = mu
+		s.verifyPoolMu[poolName] = mu
 	}
 	return mu
 }
 
 // verifyBinding 返回某池当前登记的 worker 绑定卷与是否在运行。
-func (w *cacheWiring) verifyBinding(poolName string) (volName string, running, known bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, running = w.verifyPools[poolName]
-	volName, known = w.verifyVolume[poolName]
+func (s *Service) verifyBinding(poolName string) (volName string, running, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, running = s.verifyPools[poolName]
+	volName, known = s.verifyVolume[poolName]
 	return volName, running, known
 }
 
 // unregisterVerifyPool 注销某池的核对登记；返回此前是否登记过。
-func (w *cacheWiring) unregisterVerifyPool(poolName string) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, running := w.verifyPools[poolName]; !running {
+func (s *Service) unregisterVerifyPool(poolName string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, running := s.verifyPools[poolName]; !running {
 		return false
 	}
-	delete(w.verifyPools, poolName)
-	delete(w.verifyVolume, poolName)
+	delete(s.verifyPools, poolName)
+	delete(s.verifyVolume, poolName)
 	return true
 }
 
 // verifySchedule 返回池的核对周期与预算（`ttl_verify<=0` 用缺省周期；budget 0 = 自动）。
-func (w *cacheWiring) verifySchedule(poolName string) (time.Duration, int) {
+func (s *Service) verifySchedule(poolName string) (time.Duration, int) {
 	interval, budget := cache.DefaultVerifyInterval, 0
-	if w.cfg == nil {
+	if s.cfg == nil {
 		return interval, budget
 	}
-	if pc, ok := w.cfg.CachePoolByName(poolName); ok {
+	if pc, ok := s.cfg.CachePoolByName(poolName); ok {
 		if pc.TTLVerify > 0 {
 			interval = pc.TTLVerify
 		}
@@ -358,34 +358,34 @@ func (w *cacheWiring) verifySchedule(poolName string) (time.Duration, int) {
 }
 
 // registerVerifyPool 登记已启动的核对池与它绑定的卷（已关闭则不登记）。
-func (w *cacheWiring) registerVerifyPool(poolName string, pool *cache.Pool, volName string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
+func (s *Service) registerVerifyPool(poolName string, pool *cache.Pool, volName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return
 	}
-	if w.verifyPools == nil {
-		w.verifyPools = map[string]*cache.Pool{}
+	if s.verifyPools == nil {
+		s.verifyPools = map[string]*cache.Pool{}
 	}
-	if w.verifyVolume == nil {
-		w.verifyVolume = map[string]string{}
+	if s.verifyVolume == nil {
+		s.verifyVolume = map[string]string{}
 	}
-	w.verifyPools[poolName] = pool
-	w.verifyVolume[poolName] = volName
+	s.verifyPools[poolName] = pool
+	s.verifyVolume[poolName] = volName
 }
 
 // decoratedVolumesForPool 返回「当前实际被缓存装饰且引用该池」的卷名快照（排序稳定）。
-func (w *cacheWiring) decoratedVolumesForPool(poolName string) []string {
-	w.mu.Lock()
-	names := make([]string, 0, len(w.liveCFS))
-	for name := range w.liveCFS {
+func (s *Service) decoratedVolumesForPool(poolName string) []string {
+	s.mu.Lock()
+	names := make([]string, 0, len(s.liveCFS))
+	for name := range s.liveCFS {
 		names = append(names, name)
 	}
-	w.mu.Unlock()
+	s.mu.Unlock()
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		// 用 shape 判定（不含多卷守卫）：守卫自身依赖本枚举，查守卫会无限递归。
-		if ex, ok := w.cacheBaselineShape(name); ok && ex.Pool == poolName {
+		if ex, ok := s.CacheBaselineShape(name); ok && ex.Pool == poolName {
 			out = append(out, name)
 		}
 	}
@@ -394,27 +394,27 @@ func (w *cacheWiring) decoratedVolumesForPool(poolName string) []string {
 }
 
 // warnVerifyOnce 是核对接线的一次性告警（按 key 去重）。
-func (w *cacheWiring) warnVerifyOnce(key, msg string, args ...any) {
-	if _, loaded := w.warned.LoadOrStore("verify:"+key, struct{}{}); loaded {
+func (s *Service) warnVerifyOnce(key, msg string, args ...any) {
+	if _, loaded := s.warned.LoadOrStore("verify:"+key, struct{}{}); loaded {
 		return
 	}
-	w.log.Warn(msg, args...)
+	s.log.Warn(msg, args...)
 }
 
 // stopVerify 停止全部核对 worker（幂等；Close 与 reconcile 前的收口共用这一实现）。
 //
 // 注销登记、停 worker、清卷视图三件事必须一起做：只停 worker 而留着 `verifyViews` 会让
 // 后续 `cacheBaseline`/重估分支误以为接线仍在（P3-3：Close 此前有第二份「只 StopVerify」循环）。
-func (w *cacheWiring) stopVerify() {
-	if w == nil {
+func (s *Service) stopVerify() {
+	if s == nil {
 		return
 	}
-	w.mu.Lock()
-	pools := w.verifyPools
-	w.verifyPools = nil
-	w.verifyVolume = nil
-	w.verifyViews = nil
-	w.mu.Unlock()
+	s.mu.Lock()
+	pools := s.verifyPools
+	s.verifyPools = nil
+	s.verifyVolume = nil
+	s.verifyViews = nil
+	s.mu.Unlock()
 	for _, pool := range pools {
 		pool.StopVerify()
 	}
@@ -457,3 +457,6 @@ func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
 		return e.Size, 0, nil
 	}
 }
+
+// CacheVerifyViews 是核对 worker 的卷视图依赖面（导出别名，供装配层与测试引用）。
+type CacheVerifyViews = cacheVerifyViews

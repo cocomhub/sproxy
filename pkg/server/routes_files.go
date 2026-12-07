@@ -19,6 +19,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
@@ -106,22 +108,22 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// 迁移到非文件域时静默丢失写面语义）；业务审计 action=cache_purge 由 R35-b 登记。
 		// 默认拒绝丢弃 awaiting_upload（409 + pending 数），只有 force=true 才连待补传副本一起清——
 		// 这是「远端已有正确内容但条目永不收敛」的唯一运维出口（任务 14 审查 Ruling）。
-		{Method: "GET", Path: "/api/cache/pools", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cachePoolsHandler},
-		{Method: "GET", Path: "/api/cache/volumes/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).cacheVolumeHandler},
-		{Method: "POST", Path: "/api/cache/purge", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePurgeHandler, Mutating: true},
+		{Method: "GET", Path: "/api/cache/pools", Server: router.ClassReader, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolsHandler)},
+		{Method: "GET", Path: "/api/cache/volumes/{name}", Server: router.ClassReader, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CacheVolumeHandler)},
+		{Method: "POST", Path: "/api/cache/purge", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePurgeHandler), Mutating: true},
 		// 缓存池运维面（Web UI）：创建/删除池 + 条目浏览/内容片段/单条删除。
 		// 全部 admin 专属（handler 内 `requireCacheAdmin`）：条目路径是跨租户远端路径，
 		// 内容片段是缓存原始字节（密文卷为密文），建/删池是服务端全局拓扑变更。
 		// 路由分类只能用 ClassUser（routeWrapper 未注册 ClassAdmin），因此角色门在 handler 内。
-		{Method: "POST", Path: "/api/cache/pools", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolsCreateHandler, Mutating: true},
-		{Method: "DELETE", Path: "/api/cache/pools/{name}", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolsDeleteHandler, Mutating: true},
-		{Method: "GET", Path: "/api/cache/pools/{name}/entries", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntriesHandler},
-		{Method: "GET", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryContentHandler},
-		{Method: "DELETE", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cachePoolEntryDeleteHandler, Mutating: true},
+		{Method: "POST", Path: "/api/cache/pools", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolsCreateHandler), Mutating: true},
+		{Method: "DELETE", Path: "/api/cache/pools/{name}", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolsDeleteHandler), Mutating: true},
+		{Method: "GET", Path: "/api/cache/pools/{name}/entries", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolEntriesHandler)},
+		{Method: "GET", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolEntryContentHandler)},
+		{Method: "DELETE", Path: "/api/cache/pools/{name}/entry", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CachePoolEntryDeleteHandler), Mutating: true},
 		// 按原始文件聚合 + 分块进度网格（设计 2026-12-01）：secretdata 的密文条目经装配期登记的
 		// BlobResolver 映射回原始文件与逻辑区间（纯算术，不解密）；只回显路径/偏移/状态，无内容。
-		{Method: "GET", Path: "/api/cache/pools/{name}/files", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFilesHandler},
-		{Method: "GET", Path: "/api/cache/pools/{name}/file", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFileGridHandler},
-		{Method: "GET", Path: "/api/cache/pools/{name}/fs-stat", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).cacheFSStatHandler},
+		{Method: "GET", Path: "/api/cache/pools/{name}/files", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CacheFilesHandler)},
+		{Method: "GET", Path: "/api/cache/pools/{name}/file", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CacheFileGridHandler)},
+		{Method: "GET", Path: "/api/cache/pools/{name}/fs-stat", Server: router.ClassUser, Local: router.ClassTunnel, H: cacheSvcRoute((*volumecache.Service).CacheFSStatHandler)},
 	}
 }

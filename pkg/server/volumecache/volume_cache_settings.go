@@ -15,7 +15,7 @@
 // （池引用与私密放行在 NewCachedFS 时固化），运行期改它们需要重建装饰链；而开关按
 // 设计只需「停止命中/回填/写穿」——装饰器恒存在，改一个原子开关即可。
 
-package server
+package volumecache
 
 import (
 	"bytes"
@@ -82,13 +82,13 @@ type cacheSettingsView struct {
 // 用户卷专用池（declared==0）没有静态声明可证明「本卷会被装饰」，因此追加
 // `cachedFS != nil`：只有**确实已装配装饰器**的卷才暴露分区。否则守卫跳过的卷会
 // 「GET 列出可写分区、PUT 却 405」——违反 GET 列出 ⇔ 装饰器存在的不变式。
-func (w *cacheWiring) CacheBaseline(name string) (config.VolumeCacheExtra, bool) {
-	ex, ok := w.cacheBaselineShape(name)
+func (s *Service) CacheBaseline(name string) (config.VolumeCacheExtra, bool) {
+	ex, ok := s.CacheBaselineShape(name)
 	if !ok {
 		return config.VolumeCacheExtra{}, false
 	}
-	if declared, _ := w.poolVolumeSet(ex.Pool); len(declared) == 0 {
-		if w.cachedFS(name) == nil {
+	if declared, _ := s.poolVolumeSet(ex.Pool); len(declared) == 0 {
+		if s.cachedFS(name) == nil {
 			return config.VolumeCacheExtra{}, false
 		}
 	}
@@ -99,11 +99,11 @@ func (w *cacheWiring) CacheBaseline(name string) (config.VolumeCacheExtra, bool)
 //
 // 供 `decoratedVolumesForPool` 等内部枚举使用：守卫本身依赖该枚举，这里若再查守卫会
 // 相互递归（declared==0 的池上无限下探）。
-func (w *cacheWiring) cacheBaselineShape(name string) (config.VolumeCacheExtra, bool) {
-	if w == nil {
+func (s *Service) CacheBaselineShape(name string) (config.VolumeCacheExtra, bool) {
+	if s == nil {
 		return config.VolumeCacheExtra{}, false
 	}
-	info, ok := w.volumeInfo(name)
+	info, ok := s.VolumeInfo(name)
 	if !ok || info.typ == "" || info.typ == volume.TypeLocal {
 		return config.VolumeCacheExtra{}, false
 	}
@@ -115,10 +115,10 @@ func (w *cacheWiring) cacheBaselineShape(name string) (config.VolumeCacheExtra, 
 		return config.VolumeCacheExtra{}, false
 	}
 	// 池必须**已打开且未关闭**（重建失败/被其它进程占用而禁用的池：开关没有对象可控制）。
-	if w.PoolByName(ex.Pool) == nil {
+	if s.PoolByName(ex.Pool) == nil {
 		return config.VolumeCacheExtra{}, false
 	}
-	declared, ok := w.poolVolumeSet(ex.Pool)
+	declared, ok := s.poolVolumeSet(ex.Pool)
 	if !ok {
 		return config.VolumeCacheExtra{}, false
 	}
@@ -136,11 +136,11 @@ func baselineEnabled(ex config.VolumeCacheExtra) bool {
 }
 
 // settingsStore 返回已绑定的设置持久化后端（未绑定 ⇒ nil）。
-func (w *cacheWiring) settingsStore() registry.SettingsStore {
-	if w == nil {
+func (s *Service) SettingsStore() registry.SettingsStore {
+	if s == nil {
 		return nil
 	}
-	if p := w.settings.Load(); p != nil && *p != nil {
+	if p := s.settings.Load(); p != nil && *p != nil {
 		return *p
 	}
 	return nil
@@ -150,17 +150,17 @@ func (w *cacheWiring) settingsStore() registry.SettingsStore {
 // 装饰器（启动收敛；运行期新建卷由 buildCachedFS 自行应用）。
 //
 // store 为 nil 表示「无持久化」：分区保持只读（明确拒绝写入，不静默只改内存）。
-func (w *cacheWiring) bindSettingsStore(store registry.SettingsStore) {
-	if w == nil {
+func (s *Service) BindSettingsStore(store registry.SettingsStore) {
+	if s == nil {
 		return
 	}
-	w.settings.Store(&store)
-	w.applyRuntimeSettings()
+	s.settings.Store(&store)
+	s.ApplyRuntimeSettings()
 }
 
 // loadCacheOverride 读取某卷的运行期覆盖（无记录 ⇒ 零值 + 当前版本 0）。
-func (w *cacheWiring) loadCacheOverride(ctx context.Context, name string) (cacheRuntimeOverride, int64, error) {
-	store := w.settingsStore()
+func (s *Service) loadCacheOverride(ctx context.Context, name string) (cacheRuntimeOverride, int64, error) {
+	store := s.SettingsStore()
 	if store == nil {
 		return cacheRuntimeOverride{}, 0, nil
 	}
@@ -179,12 +179,12 @@ func (w *cacheWiring) loadCacheOverride(ctx context.Context, name string) (cache
 }
 
 // cacheSettingsView 计算某卷 `cache` 分区的回显值。
-func (w *cacheWiring) cacheSettingsView(ctx context.Context, name string) (cacheSettingsView, error) {
-	ex, ok := w.CacheBaseline(name)
+func (s *Service) cacheSettingsView(ctx context.Context, name string) (cacheSettingsView, error) {
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
 		return cacheSettingsView{}, fmt.Errorf("%w: %q", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
-	o, version, err := w.loadCacheOverride(ctx, name)
+	o, version, err := s.loadCacheOverride(ctx, name)
 	if err != nil {
 		return cacheSettingsView{}, err
 	}
@@ -209,18 +209,18 @@ func (w *cacheWiring) cacheSettingsView(ctx context.Context, name string) (cache
 // applyRuntimeFor 把某卷的运行期开关应用到其装饰器（无覆盖 ⇒ 声明式基线）。
 //
 // 读 store 失败只告警并回落到基线（缓存是加速层；配置不可读不应阻断装配/请求）。
-func (w *cacheWiring) applyRuntimeFor(name string, cfs *cache.CachedFS) {
+func (s *Service) applyRuntimeFor(name string, cfs *cache.CachedFS) {
 	if cfs == nil {
 		return
 	}
-	ex, ok := w.CacheBaseline(name)
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
 		return
 	}
 	enabled := baselineEnabled(ex)
-	o, _, err := w.loadCacheOverride(context.Background(), name)
+	o, _, err := s.loadCacheOverride(context.Background(), name)
 	if err != nil {
-		w.log.Warn("读取缓存运行期开关失败（回落到声明式基线）", "volume", name, "error", err)
+		s.log.Warn("读取缓存运行期开关失败（回落到声明式基线）", "volume", name, "error", err)
 	} else if o.Enabled != nil {
 		enabled = *o.Enabled
 	}
@@ -228,19 +228,19 @@ func (w *cacheWiring) applyRuntimeFor(name string, cfs *cache.CachedFS) {
 }
 
 // applyRuntimeSettings 把持久化开关应用到全部已装配装饰器（绑定 store 时一次）。
-func (w *cacheWiring) applyRuntimeSettings() {
-	w.mu.Lock()
-	cfs := make(map[string]*cache.CachedFS, len(w.liveCFS))
-	maps.Copy(cfs, w.liveCFS)
-	w.mu.Unlock()
+func (s *Service) ApplyRuntimeSettings() {
+	s.mu.Lock()
+	cfs := make(map[string]*cache.CachedFS, len(s.liveCFS))
+	maps.Copy(cfs, s.liveCFS)
+	s.mu.Unlock()
 	for name, c := range cfs {
-		w.applyRuntimeFor(name, c)
+		s.applyRuntimeFor(name, c)
 	}
 }
 
 // setCacheEnabled 热更新某卷开关并**尽力**作用到已装配装饰器（返回是否命中装饰器）。
-func (w *cacheWiring) setCacheEnabled(name string, enabled bool) bool {
-	cfs := w.cachedFS(name)
+func (s *Service) SetCacheEnabled(name string, enabled bool) bool {
+	cfs := s.cachedFS(name)
 	if cfs == nil {
 		return false
 	}
@@ -256,17 +256,17 @@ func (w *cacheWiring) setCacheEnabled(name string, enabled bool) bool {
 // `purge` 是「关闭后的 clean/unverified 清理」审计摘要片段（`clean:<n>` / `error:<类别>`；
 // 未配置 `purge_on_disable` 或本次为开启 ⇒ 空串）。清理失败**不影响**本次写入结果——设置
 // 已经生效，条目残留只是缓存卫生问题（下一次重建/核对兜底）。
-func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
-	ex, ok := w.CacheBaseline(name)
+func (s *Service) updateCacheSettings(ctx context.Context, name string, payload []byte) (int64, string, error) {
+	ex, ok := s.CacheBaseline(name)
 	if !ok {
-		return 0, "", w.cacheSectionUnsupportedErr(name)
+		return 0, "", s.cacheSectionUnsupportedErr(name)
 	}
-	store := w.settingsStore()
+	store := s.SettingsStore()
 	if store == nil {
 		return 0, "", fmt.Errorf("%w: 本卷未装配设置持久化后端（需要 state_store）", registry.ErrSettingsPayloadInvalid)
 	}
 	// 没有装饰器就写开关会「保存成功但永不生效」⇒ 先按「该分区不适用」拒绝（405）。
-	if w.cachedFS(name) == nil {
+	if s.cachedFS(name) == nil {
 		return 0, "", fmt.Errorf("%w: %q（本卷当前未装配缓存装饰器：池被禁用或装配失败）",
 			registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 	}
@@ -283,17 +283,17 @@ func (w *cacheWiring) updateCacheSettings(ctx context.Context, name string, payl
 	if serr != nil {
 		return 0, "", serr // ErrSettingsVersionConflict 由装配层映射 409
 	}
-	w.setCacheEnabled(name, *o.Enabled)
+	s.SetCacheEnabled(name, *o.Enabled)
 	// 只在**本次 PUT 显式关闭**时清理：`applyRuntimeFor`/启动绑定走 `setCacheEnabled`
 	// 的等价路径，绝不调用这里（否则每次重启都会清掉已落盘条目）。
 	if !*o.Enabled {
-		return newVer, w.purgeOnDisableIfConfigured(ctx, name, ex), nil
+		return newVer, s.purgeOnDisableIfConfigured(ctx, name, ex), nil
 	}
 	return newVer, "", nil
 }
 
 // cacheSectionUnsupportedErr 生成「本卷无 cache 分区」的 405 错误。
-func (w *cacheWiring) cacheSectionUnsupportedErr(name string) error {
+func (s *Service) cacheSectionUnsupportedErr(name string) error {
 	return fmt.Errorf("%w: %q（本卷未声明缓存池）", registry.ErrSettingsSectionUnsupported, cacheSettingsSection)
 }
 
@@ -321,24 +321,24 @@ func decodeCacheRuntimeOverride(payload []byte) (cacheRuntimeOverride, error) {
 // 不把原始错误写进审计）。失败只记 Warn，不向上传播——调用方已落盘并生效开关。
 //
 // 只允许从「PUT 显式关闭」路径调用（见 updateCacheSettings）。
-func (w *cacheWiring) purgeOnDisableIfConfigured(ctx context.Context, name string, ex config.VolumeCacheExtra) string {
+func (s *Service) purgeOnDisableIfConfigured(ctx context.Context, name string, ex config.VolumeCacheExtra) string {
 	if !ex.PurgeOnDisable {
 		return ""
 	}
-	pool := w.PoolByName(ex.Pool)
+	pool := s.PoolByName(ex.Pool)
 	if pool == nil {
-		w.log.WarnContext(ctx, "关闭缓存时清理本地条目失败：缓存池不可用（设置已生效）",
+		s.log.WarnContext(ctx, "关闭缓存时清理本地条目失败：缓存池不可用（设置已生效）",
 			"volume", name, "pool", ex.Pool)
 		return "error:" + cachePurgeErrorClass(cache.ErrPoolClosed)
 	}
 	removed, err := pool.InvalidateCleanPrefix(name, "")
 	if err != nil {
 		// 原始错误只进服务端日志；审计只留固定类别（错误文本可能含物理路径）。
-		w.log.WarnContext(ctx, "关闭缓存时清理本地条目失败（设置已生效，条目可能残留到下次重建/核对）",
+		s.log.WarnContext(ctx, "关闭缓存时清理本地条目失败（设置已生效，条目可能残留到下次重建/核对）",
 			"volume", name, "pool", ex.Pool, "error", err)
 		return "error:" + cachePurgeErrorClass(err)
 	}
-	w.log.InfoContext(ctx, "关闭缓存时已清理本地缓存条目（保留 awaiting_upload）",
+	s.log.InfoContext(ctx, "关闭缓存时已清理本地缓存条目（保留 awaiting_upload）",
 		"volume", name, "pool", ex.Pool, "removed", removed)
 	return fmt.Sprintf("clean:%d", removed)
 }
@@ -361,32 +361,33 @@ func cachePurgeErrorClass(err error) string {
 //
 // 启动装配（`AttachVolumeSettingsStores`）已绑定时为空操作；手构的 Handlers/旧装配路径
 // 首次读写设置时补上，避免「分区恒只读」而无从下手的死路。
-func (h *Handlers) ensureCacheSettingsStore() {
-	if h.cacheWiring == nil || h.cacheWiring.settingsStore() != nil {
+func (s *Service) EnsureCacheSettingsStore() {
+	if s == nil || s.SettingsStore() != nil {
 		return
 	}
-	if h.settingsStateStore() == nil && h.volumeSettingsLocalStore == nil {
+	st := s.settingsState()
+	if st == nil && s.d.SettingsStateDir != nil {
 		// 默认单机部署（无 StateStore，也未跑过 AttachVolumeSettingsStores）：与后端分区
 		// 同一本地兜底目录 ⇒ 缓存开关在默认部署下同样可持久化。
-		h.volumeSettingsLocalStore = state.NewLocalStateStore(h.volumeSettingsStateDir(), nil)
+		st = state.NewLocalStateStore(s.settingsStateDir(), nil)
 	}
-	store := registry.NewStateSettingsStore(h.settingsStateStore())
+	store := registry.NewStateSettingsStore(st)
 	if store == nil {
 		return
 	}
-	h.cacheWiring.bindSettingsStore(store)
+	s.BindSettingsStore(store)
 }
 
 // cacheVolumeSettingsSection 返回某卷的 `cache` 分区（无缓存基线 ⇒ ok=false）。
-func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) (registry.VolumeSettings, bool, error) {
-	if h.cacheWiring == nil {
+func (s *Service) CacheVolumeSettingsSection(ctx context.Context, name string) (registry.VolumeSettings, bool, error) {
+	if s == nil {
 		return registry.VolumeSettings{}, false, nil
 	}
-	if _, ok := h.cacheWiring.CacheBaseline(name); !ok {
+	if _, ok := s.CacheBaseline(name); !ok {
 		return registry.VolumeSettings{}, false, nil
 	}
-	h.ensureCacheSettingsStore()
-	view, err := h.cacheWiring.cacheSettingsView(ctx, name)
+	s.EnsureCacheSettingsStore()
+	view, err := s.cacheSettingsView(ctx, name)
 	if err != nil {
 		return registry.VolumeSettings{}, true, err
 	}
@@ -403,7 +404,7 @@ func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) 
 			"池与私密策略由卷配置 extra.cache 决定。",
 		Fields:   []registry.FieldSchema{{Key: "enabled", Label: "启用本地缓存", Type: "bool"}},
 		Value:    raw,
-		ReadOnly: h.cacheWiring.settingsStore() == nil,
+		ReadOnly: s.SettingsStore() == nil,
 	}, true, nil
 }
 
@@ -411,12 +412,12 @@ func (h *Handlers) cacheVolumeSettingsSection(ctx context.Context, name string) 
 //
 // 后端分区语义不变（见 collectVolumeSettings）；`cache` 分区由缓存装配持有（策略/池/
 // 装饰器都在装配层），因此在此追加而不是要求每个后端都实现 SettingsProvider。
-func (h *Handlers) collectAllVolumeSettings(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
-	sections, ok, err := h.collectVolumeSettings(ctx, be)
+func (s *Service) CollectAllVolumeSettings(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
+	sections, ok, err := s.collectVolumeSettings(ctx, be)
 	if err != nil {
 		return nil, ok, err
 	}
-	sec, has, cerr := h.cacheVolumeSettingsSection(ctx, name)
+	sec, has, cerr := s.CacheVolumeSettingsSection(ctx, name)
 	if cerr != nil {
 		return nil, true, cerr
 	}
@@ -428,9 +429,9 @@ func (h *Handlers) collectAllVolumeSettings(ctx context.Context, name string, be
 }
 
 // handleCacheSettingsPut 处理 `PUT .../settings/cache`（装配层分区，不分派给后端）。
-func (h *Handlers) handleCacheSettingsPut(w http.ResponseWriter, r *http.Request, name, section string) {
-	if h.cacheWiring == nil {
-		h.auditSettings(r.Context(), name, section, auditResultDenied, "缓存未装配")
+func (s *Service) HandleCacheSettingsPut(w http.ResponseWriter, r *http.Request, name, section string) {
+	if s == nil {
+		_ = name
 		httpjson.Send(w, http.StatusMethodNotAllowed,
 			map[string]any{"success": false, "message": "该卷不支持缓存设置（缓存未装配）"})
 		return
@@ -438,24 +439,24 @@ func (h *Handlers) handleCacheSettingsPut(w http.ResponseWriter, r *http.Request
 	r.Body = http.MaxBytesReader(w, r.Body, volumeSettingsMaxBody)
 	payload, rerr := io.ReadAll(r.Body)
 	if rerr != nil {
-		h.auditSettings(r.Context(), name, section, auditResultError, "请求体读取失败")
+		s.auditSetting(r.Context(), name, section, auditResultError, "请求体读取失败")
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求体读取失败（超限或非法）"})
 		return
 	}
-	h.ensureCacheSettingsStore()
-	version, purge, uerr := h.cacheWiring.updateCacheSettings(r.Context(), name, payload)
+	s.EnsureCacheSettingsStore()
+	version, purge, uerr := s.updateCacheSettings(r.Context(), name, payload)
 	if uerr != nil {
 		code := settingsErrorStatus(uerr)
-		h.auditSettings(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
+		s.auditSetting(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
 		msg := uerr.Error()
 		if code >= http.StatusInternalServerError {
 			msg = "保存失败（服务端内部错误，详见服务端日志）"
-			h.logger.Warn("volume settings: 缓存开关写入失败", "volume", name, "error", uerr)
+			s.log.Warn("volume settings: 缓存开关写入失败", "volume", name, "error", uerr)
 		}
 		httpjson.Send(w, code, map[string]any{"success": false, "message": msg})
 		return
 	}
-	h.auditSettings(r.Context(), name, section, auditResultSuccess, cacheSettingsSummary(payload, purge))
+	s.auditSetting(r.Context(), name, section, auditResultSuccess, cacheSettingsSummary(payload, purge))
 	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "version": version})
 }
 
@@ -474,3 +475,6 @@ func cacheSettingsSummary(payload []byte, purge string) string {
 	}
 	return summary
 }
+
+// CacheSettingsView 是 `cache` 分区的回显形状（导出别名）。
+type CacheSettingsView = cacheSettingsView

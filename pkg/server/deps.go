@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumecache"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
@@ -346,7 +348,7 @@ type volumeDeps struct {
 	// cacheWiring 是远程卷本地缓存池与整卷 FS 装饰器的生命周期持有者（nil = 未配置
 	// cache_pools / 旧装配路径）。装配期在 assembleVolumes 之前安装 decorator；Close 时
 	// 停止 worker、关闭池并清除装饰器（见 volume_cache_wiring.go）。
-	cacheWiring *cacheWiring
+	cacheWiring *volumecache.Service
 	// userVolumeStatus 是用户卷的**运行时**装配状态（失败原因），见 user_volume_status.go。
 	// 不落盘：重启由恢复流程重新计算。
 	userVolumeStatus userVolumeStatus
