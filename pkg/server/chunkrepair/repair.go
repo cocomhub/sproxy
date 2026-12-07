@@ -7,10 +7,13 @@ package chunkrepair
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/downloader"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -30,9 +33,21 @@ func repairAndCheck(ctx context.Context, pr registry.ChunkParityRepairer, rel, b
 func repairViaMetaSource(ctx context.Context, mr registry.ChunkMetaSourceRepairer, rel, backup string) error {
 	rep, err := mr.RepairChunksFromMetaSource(ctx, rel, backup, false, resolveDirect)
 	if err != nil {
-		return fmt.Errorf("按 meta 来源修复失败: %w", err)
+		return wrapMetaSourceErr(err)
 	}
 	return outcomeErr(rep)
+}
+
+// wrapMetaSourceErr 把「按 meta 来源修复」的错误分流成执行器结论。
+//
+// **不适用 ≠ 失败**：v1 随机档无法复现同名同字节密文（`ErrReencryptUnsupported`），再重试一千次
+// 也不会成功 ⇒ 立即 `issues.ErrNotApplicable` 转人工（不消耗额度、不占 tick 预算），
+// 文案里已带收尾路径（整文件重写）。其余错误保持「失败」语义（退避重试）。
+func wrapMetaSourceErr(err error) error {
+	if errors.Is(err, shardseal.ErrReencryptUnsupported) {
+		return fmt.Errorf("%w: %w", issues.ErrNotApplicable, err) // 双 %w：既判「不适用」又保留原始原因
+	}
+	return fmt.Errorf("按 meta 来源修复失败: %w", err)
 }
 
 // outcomeErr 把修复报告转成执行器结论（无修复或仍有残留都算失败，绝不谎报成功）。
