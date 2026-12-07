@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -384,7 +386,7 @@ func (h *Handlers) resolveShareAccessSource(r *http.Request, link *share.Link) (
 func (h *Handlers) streamShareFile(w http.ResponseWriter, r *http.Request, token string, link *share.Link, f io.Reader, size int64) {
 	w.Header().Set(headerContentType, contentTypeOctetStream)
 	h.setShareHeaders(w, link)
-	w.Header().Set("Content-Disposition", formatContentDisposition(filepath.Base(link.Rel)))
+	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")

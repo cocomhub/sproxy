@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/pkg/compressx"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -176,10 +178,10 @@ func archiveSetContentDisposition(w http.ResponseWriter, validated []string, req
 		if req.Encrypt {
 			suffix += ".aes"
 		}
-		w.Header().Set(headerContentDisposition, formatContentDisposition(baseName+suffix))
+		w.Header().Set(headerContentDisposition, httpx.ContentDisposition(baseName+suffix))
 	} else {
 		name := commonArchiveName(validated)
-		w.Header().Set(headerContentDisposition, formatContentDisposition(name+".tar."+compAlgo.Ext()))
+		w.Header().Set(headerContentDisposition, httpx.ContentDisposition(name+".tar."+compAlgo.Ext()))
 	}
 }
 
@@ -406,7 +408,7 @@ func (h *Handlers) archiveDirHandler(w http.ResponseWriter, r *http.Request) {
 
 	archiveName := filepath.Base(relPath) + tarGZExt
 	w.Header().Set(headerContentType, "application/gzip")
-	w.Header().Set(headerContentDisposition, formatContentDisposition(archiveName))
+	w.Header().Set(headerContentDisposition, httpx.ContentDisposition(archiveName))
 	w.WriteHeader(http.StatusOK)
 
 	pr, pw := io.Pipe()

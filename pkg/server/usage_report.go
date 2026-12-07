@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
@@ -117,7 +118,7 @@ func (h *Handlers) usageReportHandler(w http.ResponseWriter, r *http.Request) {
 	reports := h.usageReports(owner, all, from, to)
 	if format == "csv" {
 		w.Header().Set(headerContentType, "text/csv; charset=utf-8")
-		w.Header().Set(headerContentDisposition, formatContentDisposition("usage-report.csv"))
+		w.Header().Set(headerContentDisposition, httpx.ContentDisposition("usage-report.csv"))
 		_, _ = w.Write([]byte(renderUsageCSV(reports)))
 		return
 	}

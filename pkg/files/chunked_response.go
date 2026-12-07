@@ -4,9 +4,6 @@
 package files
 
 import (
-	"mime"
-	"net/url"
-
 	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
@@ -117,36 +114,6 @@ type ChunkCompleteResponse struct {
 	// Outcome 同单次上传：created / replaced / unchanged（重复 complete = unchanged）。
 	// 与 `POST /upload` 同一枚举，客户端不需要解析中文 Message。
 	Outcome string `json:"outcome,omitempty"`
-}
-
-// formatContentDisposition 构造 Content-Disposition 头（RFC 6266 + RFC 5987）。
-//
-// **非 ASCII 文件名只发 `filename*`**（2026-12-04 实测修复）：同时传 `filename` 与
-// `filename*` 时 `mime.FormatMediaType` 会把无法编码成 token 的 `filename` 改名成第二个
-// `filename*` ⇒ 重复参数（RFC 6266 只允许一个）；客户端「取首/取尾/整头拒绝」不同
-// ⇒ 中文/日文下载名不可预测。ASCII 名仍同时给两者（老客户端兼容）。
-//
-// 与 `pkg/server.formatContentDisposition` **逐字同实现**（`TestFormatContentDisposition_ImplParity`
-// 守双侧一致，改一侧立刻红）。
-func formatContentDisposition(filename string) string {
-	if filename == "" {
-		return "attachment"
-	}
-	params := map[string]string{"filename*": "UTF-8''" + url.PathEscape(filename)}
-	if isASCIIString(filename) {
-		params["filename"] = filename
-	}
-	return mime.FormatMediaType("attachment", params)
-}
-
-// isASCIIString 报告 s 是否全部为 ASCII（决定是否附加传统 `filename` 参数）。
-func isASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }
 
 // 错误文案与协议常量。与 pkg/server/errors.go 中同名常量的字面量一致——其中多数在
