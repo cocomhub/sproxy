@@ -296,9 +296,29 @@
     if (ak) { ak.focus(); }
   }
 
-  function close() {
+  /**
+   * close 关闭设置面板（`force=true` 跳过未保存检查）。
+   *
+   * 为什么需要检查（2026-12-07，人工使用体验）：删除默认方式 / 跳过二次确认是**面板内的内存态选择**，
+   * 改完没点保存就按 Esc / 点关闭 / 点遮罩 ⇒ 选择**静默丢失**（面板下次打开又显示服务端的旧值）。
+   */
+  function close(force) {
     var box = el('v2-settings');
-    if (box) { box.hidden = true; }
+    if (!box) { return; }
+    if (!force && prefsEdits.dirty() && window.v2confirm) {
+      // danger ⇒ 默认焦点在「取消」（#1947），误按回车不会丢改动。
+      window.v2confirm({
+        title: '放弃未保存的设置修改？',
+        message: '删除方式还没保存，关闭面板会丢失这次修改。',
+        okText: '放弃修改', danger: true
+      }, function () {
+        prefsEdits.reset();
+        close(true);
+      });
+      return;
+    }
+    prefsEdits.reset();
+    box.hidden = true;
   }
 
   var inited = false;
@@ -318,10 +338,15 @@
     var dmSave = el('v2-set-delete-save'); if (dmSave) { dmSave.addEventListener('click', savePrefs); }
     var dmSel = el('v2-set-delete-mode');
     if (dmSel) { dmSel.addEventListener('change', function () { prefsEdits.mark(); }); }
+    // 跳过二次确认复选框同样标脏：否则打开面板时迟到的 GET /api/ui/prefs 会把用户刚勾的选项**改回去**。
+    var skipCb = el('v2-set-skip-confirm');
+    if (skipCb) { skipCb.addEventListener('change', function () { prefsEdits.mark(); }); }
     // 只在**面板打开时**响应 Esc（此前无条件调用 close()：焦点/事件语义都含糊）。
     document.addEventListener('keydown', function (e) {
       var box = el('v2-settings');
-      if (e.key !== 'Escape' || !box || box.hidden) { return; }
+      if (e.key !== 'Escape' || e.defaultPrevented || !box || box.hidden) { return; }
+      // 确认框开着时把 Esc 让给它（它随后自行 preventDefault + close）。
+      if (window.v2confirm && window.v2confirm.isOpen && window.v2confirm.isOpen()) { return; }
       close();
     });
   }
