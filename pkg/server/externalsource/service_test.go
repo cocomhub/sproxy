@@ -6,6 +6,8 @@ package externalsource
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -216,5 +218,74 @@ func TestEgressVisibleView_FiltersEgress(t *testing.T) {
 		if n == "bob-eg" {
 			t.Fatal("他人的 egress 卷必须被过滤（不得泄露存在性）")
 		}
+	}
+}
+
+// --- 访问器与候选卷选择的补充覆盖 ---
+
+// TestExternalVolumeKey_NotInjected 锁定未注入时的 (empty,false) 契约。
+//
+// 判据：外部卷键映射是**安全关键**（键空间错位会让读/写落到别的对象）⇒
+// 未注入必须显式「不可用」，绝不能回落到裸 rel 猜一个键。
+func TestExternalVolumeKey_NotInjected(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	if key, ok := s.externalVolumeKey(volume.Volume{Name: "ext"}, "alice", "user/a.bin"); ok || key != "" {
+		t.Fatalf("未注入应 (空,false), got (%q,%v)", key, ok)
+	}
+}
+
+// TestExternalVolumeKey_DelegatesToDeps 锁定注入后被如实调用（不缓存、不改写参数）。
+func TestExternalVolumeKey_DelegatesToDeps(t *testing.T) {
+	t.Parallel()
+	var gotOwner, gotPath string
+	s := &Service{d: Deps{ExternalVolumeKey: func(_ volume.Volume, owner, remotePath string) (string, bool) {
+		gotOwner, gotPath = owner, remotePath
+		return "alice/user/x", true
+	}}}
+	key, ok := s.externalVolumeKey(volume.Volume{Name: "ext"}, "alice", "user/x")
+	if !ok || key != "alice/user/x" {
+		t.Fatalf("got (%q,%v)", key, ok)
+	}
+	if gotOwner != "alice" || gotPath != "user/x" {
+		t.Fatalf("参数被改写: owner=%q path=%q", gotOwner, gotPath)
+	}
+}
+
+// TestIsPrivateVolume_NotInjected 锁定未注入 ⇒ false（调用方按明文处理）。
+func TestIsPrivateVolume_NotInjected(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	if s.isPrivateVolume(volume.Volume{Name: "ext"}) {
+		t.Fatal("未注入应返回 false")
+	}
+	s2 := &Service{d: Deps{IsPrivateVolume: func(v volume.Volume) bool { return v.Name == "enc" }}}
+	if !s2.isPrivateVolume(volume.Volume{Name: "enc"}) {
+		t.Fatal("注入后应按委托结果返回")
+	}
+	if s2.isPrivateVolume(volume.Volume{Name: "plain"}) {
+		t.Fatal("非目标卷应返回 false")
+	}
+}
+
+// TestExternalCandidates_NoVolSet 锁定未装配卷集 ⇒ nil（不伪造候选）。
+func TestExternalCandidates_NoVolSet(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	if got := s.ExternalCandidates(nil, "alice", ""); got != nil {
+		t.Fatalf("未装配应 nil, got %+v", got)
+	}
+	if got := s.ExternalCandidates(nil, "alice", "ext"); got != nil {
+		t.Fatalf("显式卷 + 未装配应 nil, got %+v", got)
+	}
+}
+
+// TestResolveExternalDownload_NoCandidates 锁定无候选卷 ⇒ nil（调用方走 404/默认租户）。
+func TestResolveExternalDownload_NoCandidates(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.bin", nil)
+	if got := s.ResolveExternalDownload(req, "alice", "user/a.bin", "a.bin", ""); got != nil {
+		t.Fatalf("无候选卷应 nil, got %+v", got)
 	}
 }
