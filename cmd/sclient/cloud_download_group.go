@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -569,19 +568,11 @@ func runCloudGroupDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fi
 		if task.Status != client.TaskStatusCompleted {
 			return fmt.Errorf("子任务 %s 未完成（当前 %s），无法下载原始文件", subID, task.Status)
 		}
-		// 审查 C1：云任务原始文件用 kind=cloud_task + <taskID>/<file>（服务端
-		// 校验任务 owner 后拼接内部路径，普通下载不开放 .__ 路径访问）。
-		remotePath := subID + "/" + task.Filename
-		items = append(items, client.DownloadItem{RemotePath: remotePath, LocalPath: filepath.Join(outputDir, task.Filename), Kind: client.DownloadKindCloudTask})
+		items = append(items, cloudTaskDownloadItem(&task, subID, outputDir))
 	}
 
 	ios.WriteOutLine("下载组 %s 中 %d 个子任务原始文件...", groupID, len(items))
-	opts := []client.DownloadOption{client.WithDownloadConcurrency(concurrency)}
-	if err := svc.DownloadItems(cmd.Context(), items, opts...); err != nil {
-		return fmt.Errorf("批量下载失败: %w", err)
-	}
-	ios.WriteOutLine("  ✓ 全部下载完成")
-	return nil
+	return downloadItemsAndReport(cmd, ios, svc, items, concurrency)
 }
 
 // NewCmdCloudGroupDownloadArchive 创建 group download-archive 子命令，下载归档文件。
