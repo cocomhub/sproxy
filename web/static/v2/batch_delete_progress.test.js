@@ -36,3 +36,18 @@ test('输入对话框的校验错误显示在框内并关联输入框', () => {
   assert.match(src, /if \(!v\.ok\) \{ showDialogErr\(v\.reason\); return; \}/, '校验失败走框内错误而不是 toast');
   assert.match(src, /showDialogErr\(''\);   \/\/ 清掉上一次会话遗留的错误/, '打开时要清上一次的错误');
 });
+
+// ── 输入对话框：失败时保留输入（2026-12-07）──
+test('输入对话框：动作异步完成、失败留在框内（不先关框）', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'files-actions.js'), 'utf8');
+  // 必须先拿回调结果再决定是否关框。
+  assert.match(src, /var out;\n    try \{\n      out = cb\(value\);/, '必须先执行回调拿到 Promise');
+  assert.match(src, /out\.then\(function \(msg\) \{\n      closeDialog\(\);/, '成功后才关框');
+  assert.match(src, /showDialogErr\(errText\(err, '操作'\)\)/, '失败原因显示在框内');
+  // rename / mkdir 必须把 Promise 交回对话框（否则 submitDialog 无从等待）。
+  assert.match(src, /return runDialog\(api\.json\('POST', '\/rename/, 'rename 要 return');
+  assert.match(src, /return runDialog\(api\.json\('POST', '\/mkdir/, 'mkdir 要 return');
+  // runDialog 成功要刷新列表（并登记焦点归位）。
+  assert.match(src, /function runDialog\(promise, okMsg\)/, '必须有 runDialog');
+  assert.match(src, /view\(\)\.load\(\);\n      \}\n      return msg;/, 'runDialog 成功后刷新列表');
+});
