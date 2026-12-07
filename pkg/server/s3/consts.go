@@ -3,11 +3,15 @@
 
 package s3
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
+)
 
 // 本包私有的协议/布局常量（原定义在 pkg/server/errors.go，唯一消费者是本网关）。
 const (
-	headerContentType = "Content-Type"
+	headerContentType = httpx.HeaderContentType
 
 	// S3 端点错误消息。
 	msgS3VolumeUnavailable = "s3: 卷不可用"

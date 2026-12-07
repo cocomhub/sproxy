@@ -3,7 +3,15 @@
 
 package httpx
 
-import "testing"
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 // TestHeaderValues_ProtocolContract 锁定**协议头名的值**：这些是客户端与服务端的线上契约，
 // 值一旦变化就是破坏性变更（老客户端/老服务端互不识别）。
@@ -55,4 +63,78 @@ func TestHeaderValues_Unique(t *testing.T) {
 	if len(vals) != 8 {
 		t.Fatalf("协议头名出现重复值（8 个常量只剩 %d 个唯一值）: %v", len(vals), vals)
 	}
+}
+
+// TestNoDuplicatedHeaderConsts 门禁：**不得**再在别处定义「HTTP 头名字面量常量」。
+//
+// 收敛背景（2026-12-05）：`headerContentType = "Content-Type"` 曾在 7 个包各定义一次，
+// `Content-Disposition` 也另有一份 —— 同一协议字面量多处独立定义，拼写漂移只会在联调/抓包
+// 时才暴露。现在唯一来源是本文件；其余包用 `const headerX = httpx.HeaderX` 别名（零调用点改动）。
+//
+// 允许：本文件（唯一来源）与测试文件；`internal/httpjson` 的同名常量也必须走 alias
+// （它有自己的一份历史副本，已改为 alias）。
+func TestNoDuplicatedHeaderConsts(t *testing.T) {
+	t.Parallel()
+	root := repoRootForTest(t)
+
+	// 覆盖常见请求/响应头名。
+	pat := regexp.MustCompile(`^\s*header[A-Za-z]*\s*=\s*"(?:Content-Type|Content-Disposition|Content-Encoding|Content-Range|Accept-Ranges|ETag|Last-Modified)"`)
+
+	var bad []string
+	scanned := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			for _, skip := range []string{".git", "build", "node_modules", "testdata", "web", ".worktrees", "docs", "tools"} {
+				if d.Name() == skip || rel == skip {
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		if rel == "internal/httpx/headers.go" { // 唯一来源
+			return nil
+		}
+		scanned++
+		data, rerr2 := os.ReadFile(path)
+		if rerr2 != nil {
+			return nil
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if pat.MatchString(line) {
+				bad = append(bad, fmt.Sprintf("%s:%d  %s", rel, i+1, strings.TrimSpace(line)))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+	if scanned < 400 {
+		t.Fatalf("扫描面过窄（只扫到 %d 个 .go 文件，下限 400）—— 门禁失效", scanned)
+	}
+	if len(bad) > 0 {
+		t.Fatalf("以下位置重新定义了 HTTP 头名字面量（必须用 `httpx.HeaderX` 或 `const headerX = httpx.HeaderX`）：\n  %s",
+			strings.Join(bad, "\n  "))
+	}
+}
+
+// repoRootForTest 返回模块根（本包位于 <root>/internal/httpx）。
+func repoRootForTest(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	return filepath.Dir(filepath.Dir(wd))
 }

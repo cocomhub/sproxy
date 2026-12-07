@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
 	"github.com/cocomhub/sproxy/pkg/downloader"
@@ -57,7 +58,7 @@ func New(deps Deps) *Service {
 // 审计结果的**值**与 pkg/server 的 AuditResult* 同源（审计类型/常量的唯一实现处是
 // pkg/audit，此处只承载值契约，不定义审计类型）。
 const (
-	headerContentType = "Content-Type"
+	headerContentType = httpx.HeaderContentType
 	contentTypeJSON   = "application/json"
 
 	msgInvalidRequestBody = "请求体不合法"

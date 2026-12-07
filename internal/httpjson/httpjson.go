@@ -22,10 +22,12 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
 const (
-	headerContentType = "Content-Type"
+	headerContentType = httpx.HeaderContentType
 	contentTypeJSON   = "application/json"
 
 	// errMsgEncodeFailed 是序列化失败时回给客户端的固定文案（不泄漏内部错误）。
