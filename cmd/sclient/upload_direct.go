@@ -6,11 +6,10 @@ package main
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/internal/httpx"
 
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -99,7 +98,7 @@ func directUpload(ctx context.Context, svc *client.FileClient, backend, localPat
 	fileSize := st.Size()
 	// 内容摘要：complete 登记必需（2026-10-14 P0）——服务端无法在直传后廉价读取对象内容，
 	// 故由客户端声明 size + sha256，服务端据此记账（双账本）并写入 checksum 台账。
-	sha, shaErr := fileSHA256(localPath)
+	sha, shaErr := hashx.SHA256File(localPath)
 	if shaErr != nil {
 		return fmt.Errorf("计算内容摘要: %w", shaErr)
 	}
@@ -159,18 +158,6 @@ func completeDirectUpload(ctx context.Context, svc *client.FileClient, backend, 
 
 // fileSHA256 计算本地文件 SHA-256（小写十六进制）。直传登记用：服务端据 size+sha256
 // 记账并写入 checksum 台账（服务端不重算——重算需完整下载对象，成本不可接受）。
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
 
 // directUploadAttempt 一次直传尝试：签发 PUT 预签名 URL（每次重试重新签发——防 URL
 // 过期）→ 直传 S3（普通 HTTP PUT；预签名 URL 自带鉴权）→ 判定结果。

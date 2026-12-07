@@ -5,8 +5,6 @@ package pikpak
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/integrity"
 	"github.com/cocomhub/sproxy/pkg/media"
@@ -632,7 +631,7 @@ func (d *PikpakDownloader) runCLI(ctx context.Context, fileID, destPath string, 
 		}
 		sink.Finish(true, 0)
 	}
-	checksum, err := sha256File(out)
+	checksum, err := hashx.SHA256File(out)
 	if err != nil {
 		return 0, "", err
 	}
@@ -664,18 +663,6 @@ func replayFileIntoSink(path string, sink downloader.QuotaSink) error {
 }
 
 // sha256File 计算文件的 SHA-256 十六进制。
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
 
 // deferredSinkWriter 是占位写盘目标：sink 记账用（Write 实际丢弃，字节已由 CLI 直写
 // destPath，此处仅作 committed 累加）。

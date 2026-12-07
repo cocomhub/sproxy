@@ -5,8 +5,6 @@ package cloud
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/storage"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -451,7 +450,7 @@ func (m *CloudDownloadManager) readbackVerify(env *transferEnv) error {
 	if rerr != nil {
 		return fmt.Errorf("%w: 读回校验失败（目标卷 %q）: %v", ErrTransferTarget, env.task.Transfer.Volume, rerr)
 	}
-	got, herr := hashReader(rc)
+	got, herr := hashx.SHA256Reader(rc)
 	rc.Close()
 	if herr != nil {
 		return fmt.Errorf("transfer: 读回校验 hash 失败: %w", herr)
@@ -607,31 +606,11 @@ func checksumMatches(destPath, want string) bool {
 	if want == "" {
 		return true // 无参考校验和，无法判定 → 视为一致（转存层错误归目标卷异常）
 	}
-	got, err := sha256File(destPath)
+	got, err := hashx.SHA256File(destPath)
 	if err != nil {
 		return false
 	}
 	return got == want
-}
-
-// sha256File 计算文件 SHA-256（hex）。E-m2：委托 hashReader（同一能力收敛——不再
-// 重复 os.Open+io.Copy 流式哈希，与 hashReader 单一实现）。
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	return hashReader(f)
-}
-
-// hashReader 计算 reader 的 SHA-256（hex）。
-func hashReader(r io.Reader) (string, error) {
-	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // sanitizeTransferName 净化转存文件名（去路径分隔符，防穿越）。
@@ -873,12 +852,12 @@ func idempotentMatch(env *transferEnv) (bool, error) {
 	if rerr != nil {
 		return false, fmt.Errorf("幂等判定读回失败: %w", rerr)
 	}
-	got, herr := hashReader(rc)
+	got, herr := hashx.SHA256Reader(rc)
 	rc.Close()
 	if herr != nil {
 		return false, fmt.Errorf("幂等判定哈希失败: %w", herr)
 	}
-	want, werr := sha256File(env.destPath)
+	want, werr := hashx.SHA256File(env.destPath)
 	if werr != nil {
 		return false, fmt.Errorf("幂等判定本地产物哈希失败: %w", werr)
 	}

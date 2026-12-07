@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -274,7 +275,7 @@ func TestTransferDone_FileCorrupt_RetryTwiceFails(t *testing.T) {
 	task := &CloudTask{ID: "task-3", Filename: "b.mp4", Transfer: &TransferSpec{Volume: "vol-y"}}
 	dest := filepath.Join(t.TempDir(), "b.mp4")
 	_ = os.WriteFile(dest, []byte("corrupt-data"), 0o600)
-	wantSum, _ := sha256File(dest)
+	wantSum, _ := hashx.SHA256File(dest)
 
 	_, _, err := mgr.transferDone(context.Background(), task, dest, &downloader.Result{Checksum: wantSum}, func(c context.Context) (*downloader.Result, error) {
 		t.Fatal("目标卷 I/O 异常不应触发重下载（先重试卷耗尽）")
@@ -1029,7 +1030,7 @@ func TestTransferDone_IdempotentSameContent(t *testing.T) {
 	task := &CloudTask{ID: "task-imp1", Filename: "imp1.mp4", Transfer: &TransferSpec{Volume: "vol-i"}}
 	dest := filepath.Join(t.TempDir(), "imp1.mp4")
 	_ = os.WriteFile(dest, []byte("identical-content"), 0o600)
-	sha, _ := sha256File(dest)
+	sha, _ := hashx.SHA256File(dest)
 	mgr.mu.Lock()
 	mgr.tasks[task.ID] = task
 	mgr.mu.Unlock()

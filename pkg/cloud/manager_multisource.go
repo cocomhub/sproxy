@@ -4,13 +4,10 @@
 package cloud
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 )
 
@@ -37,7 +34,7 @@ func (m *CloudDownloadManager) verifyExpectedChecksum(task *CloudTask, result *d
 		got = result.Checksum
 	}
 	if got == "" && destPath != "" {
-		sum, err := sha256FileHex(destPath)
+		sum, err := hashx.SHA256File(destPath)
 		if err != nil {
 			return fmt.Errorf("内容校验失败：无法计算产物 checksum（期望 %s）: %w", want, err)
 		}
@@ -92,18 +89,6 @@ func resultViewOf(r *downloader.Result) *downloaderResultView {
 }
 
 // sha256FileHex 流式计算文件 sha256（不整文件入内存）。
-func sha256FileHex(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, cerr := io.Copy(h, f); cerr != nil {
-		return "", cerr
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
 
 // forceRotateSourceLocked 强制轮换到下一个备选源（**人工**动作，不看失败归类）。
 // 与 rotateSourceLocked 的区别：后者只对源类失败自动触发；本函数由用户显式选择「换源重试」。

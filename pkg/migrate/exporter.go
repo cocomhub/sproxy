@@ -5,8 +5,6 @@ package migrate
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hashx"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
 
@@ -62,7 +61,7 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, error) {
 		if err := e.Client.Download(ctx, rel, local); err != nil {
 			return nil, fmt.Errorf("下载 %s 失败: %w", rel, err)
 		}
-		cs, err := fileSHA256(local)
+		cs, err := hashx.SHA256File(local)
 		if err != nil {
 			return nil, fmt.Errorf("校验 %s: %w", rel, err)
 		}
@@ -168,7 +167,7 @@ func (im *Importer) Import(ctx context.Context) (*ImportSummary, error) {
 // IgnoreErrors 已吞掉错误时返回 false（继续下一文件）。
 func (im *Importer) importFile(ctx context.Context, f FileEntry, sum *ImportSummary) bool {
 	local := filepath.Join(im.InDir, "files", filepath.FromSlash(f.Name))
-	cs, err := fileSHA256(local)
+	cs, err := hashx.SHA256File(local)
 	if err != nil {
 		im.recordFailure(sum, f.Name, fmt.Errorf("本地文件缺失或不可读: %w", err))
 		return !im.IgnoreErrors
@@ -244,15 +243,3 @@ func (im *Importer) recordFailure(sum *ImportSummary, name string, err error) {
 }
 
 // fileSHA256 计算本地文件 SHA-256 hex。
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
