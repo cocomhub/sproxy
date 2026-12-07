@@ -254,6 +254,21 @@ func (l localRepairSource) ReadAt(_ context.Context, p []byte, off int64) (int, 
 
 func (l localRepairSource) Close() error { return l.f.Close() }
 
+// assertRepairAlgoSupported 判定该文件**能否**做单块修复。
+//
+// 单块重加密只对收敛档（AlgoV2GCM）成立——v1 随机档每次加密随机 nonce/salt ⇒ 无法复现
+// 同一密文。必须在**读源之前**判掉：真机 2026-12-07 的 1.7 GB 文件每个 tick 都会白读
+// 151 MB 才在重算步失败。
+func assertRepairAlgoSupported(m *shardseal.Meta) error {
+	if m.AlgoVersion == shardseal.AlgoV2GCM {
+		return nil
+	}
+	return fmt.Errorf("%w: secretdata: 该文件为 v1 随机档（AlgoVersion=%d），"+
+		"单块重加密仅支持收敛档（AlgoV2GCM）；收尾路径是**整文件重写**"+
+		"（sclient download 校验 → 重新 upload）",
+		shardseal.ErrReencryptUnsupported, m.AlgoVersion)
+}
+
 // repairFromSource 执行「只修缺失分块」的完整流程（本地/远端源共用，唯一实现）。
 //
 // 调用方负责构造 rep（Rel/SourcePath/DryRun 等展示字段）；open 在**真正需要读写**时才被
@@ -276,6 +291,10 @@ func (s *SecretdataFS) repairFromSource(ctx context.Context, rep RepairReport, r
 	}
 	if len(missingIdx) == 0 || dryRun {
 		return rep, nil
+	}
+	// **档位前置判据**：单块修复只能在收敛档复现同一密文（详见 assertRepairAlgoSupported）。
+	if aerr := assertRepairAlgoSupported(m); aerr != nil {
+		return rep, aerr
 	}
 	src, oerr := open(m.Original.Size)
 	if oerr != nil {
