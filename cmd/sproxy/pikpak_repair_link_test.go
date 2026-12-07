@@ -95,8 +95,11 @@ func TestPikpakAccountLinker_RestoreLinkAndCleanup(t *testing.T) {
 	if err := link.Cleanup(); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
-	if len(api.deleted) != 1 || api.deleted[0] != "OWN1" {
-		t.Fatalf("应删除转存副本 OWN1，实际 %v", api.deleted)
+	if len(api.deleted) != 0 {
+		t.Fatalf("清理不得走软删（batchTrash 只进垃圾箱，仍占网盘配额）：%v", api.deleted)
+	}
+	if len(api.purged) != 1 || api.purged[0] != "OWN1" {
+		t.Fatalf("清理必须**永久删除**本次转存副本 OWN1，实际 %v", api.purged)
 	}
 }
 

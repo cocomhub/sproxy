@@ -147,7 +147,9 @@ func buildAccountLink(ctx context.Context, api pikpakRepairAPI, link, ownID stri
 		return out // 文件本就在自有网盘 ⇒ 绝不删
 	}
 	out.Cleanup = func() error {
-		if derr := api.Delete(context.WithoutCancel(ctx), []string{ownID}); derr != nil {
+		// **必须永久删除**：软删（batchTrash）只移垃圾箱，仍占网盘配额
+		// （真机 2026-12-07：6 份转存副本在垃圾箱占 9.3 GiB，免费账号仅 6 GB 可见空间）。
+		if derr := api.DeletePermanent(context.WithoutCancel(ctx), []string{ownID}); derr != nil {
 			slog.Warn("修复用的转存副本删除失败（请人工清理）", "file_id", ownID, "error", derr)
 			return derr
 		}
