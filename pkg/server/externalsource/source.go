@@ -103,20 +103,7 @@ func (s *ExternalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 // 信任保证演进：fsys 为可信卷（装配层注入 fileMeta 读取器）→ 包装 VerifyReadSeeker
 // 逐分块校验（下载比对 meta，静默损坏 fail-closed 不发损坏内容）。
 func (s *ExternalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser, error) {
-	// 无 RangeReader 的外部卷（如 S3 网关后端）：退**整流 seeker**（P1：此前直接报错 →
-	// /download 恒 500，本函数注释承诺的「调用方退整流 200」并不存在）。
-	var seeker files.SeekReadCloser
-	// **窗口对齐 maxRangeSpan（2026-10-24 实测优化）**：外部卷默认窗口 256KiB ⇒ 8MiB
-	// 的 /download/chunk 要串行重开 32 次窗口（每次 OpenRangeRead + 段定位 + 解密），
-	// 实测 chunk 中位 20s。提升到 4MiB（= 百度 CDN 单次 Range 上限，也是 blocklet
-	// 段跨度的自然上界）：8MiB chunk 只需 2 次窗口，本地 staging 命中时几乎无额外开销。
-	// seek 仍按窗口重开（4MiB 粒度对播放首帧足够）。
-	win := int64(4 << 20)
-	if rs, err := syncpkg.NewRangeSeekerWithHint(ctx, s.fs, s.rel, s.size, win); err == nil {
-		seeker = rs
-	} else {
-		seeker = syncpkg.NewStreamSeeker(ctx, s.fs, s.rel, s.size)
-	}
+	seeker := s.newSeeker(ctx)
 	if s.fileMeta != nil {
 		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil {
 			// meta 缺失/读取失败 → 直通（不误报）；meta 可用 → 逐分块校验。
@@ -142,6 +129,30 @@ func (s *ExternalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser
 	return seeker, nil
 }
 
+// OpenChunk 实现 files.ChunkSource：底层已有逐块校验的卷（ChecksumProvider：secretdata/
+// trusted）分块读取不再包整文件 VerifyReadSeeker（否则每个 chunk 请求读一次整块 meta）。
+// 其它卷回落到 Open（保持既有校验语义）。
+func (s *ExternalDownloadSource) OpenChunk(ctx context.Context) (files.SeekReadCloser, error) {
+	if _, ok := s.fs.(meta.ChecksumProvider); !ok {
+		return s.Open(ctx)
+	}
+	return s.newSeeker(ctx), nil
+}
+
+// newSeeker 构造 4MiB 窗口的 RangeSeeker（无 RangeReader 时整流回落）。
+//
+// **窗口对齐 maxRangeSpan（2026-10-24 实测优化）**：外部卷默认窗口 256KiB ⇒ 8MiB
+// 的 /download/chunk 要串行重开 32 次窗口（每次 OpenRangeRead + 段定位 + 解密），
+// 实测 chunk 中位 20s。提升到 4MiB（= 百度 CDN 单次 Range 上限，也是 blocklet
+// 段跨度的自然上界）：8MiB chunk 只需 2 次窗口，本地 staging 命中时几乎无额外开销。
+func (s *ExternalDownloadSource) newSeeker(ctx context.Context) files.SeekReadCloser {
+	win := int64(4 << 20)
+	if rs, err := syncpkg.NewRangeSeekerWithHint(ctx, s.fs, s.rel, s.size, win); err == nil {
+		return rs
+	}
+	return syncpkg.NewStreamSeeker(ctx, s.fs, s.rel, s.size)
+}
+
 // Checksum 实现 files.ChecksumSource：经 meta.Provider 取**明文**整文件 SHA-256。
 // secretdata 的 meta 置 `Original.SHA256` = 明文哈希（与客户端收到的解密字节一致）；
 // trusted.Wrap 的 sidecar 记录值同语义。无 meta 能力/读取失败/无记录值 → ok=false
@@ -162,6 +173,7 @@ func (s *ExternalDownloadSource) Checksum(ctx context.Context) (string, bool) {
 
 // _ 编译期断言：外部读取源实现可选 checksum 能力（Stat 据此填 checksum）。
 var _ files.ChecksumSource = (*ExternalDownloadSource)(nil)
+var _ files.ChunkSource = (*ExternalDownloadSource)(nil)
 
 // NewExternalSource 构造服务端读取源（从 sync.Entry 元信息填充）。skipVerify=true
 // （trusted_volume.skip_verify）时**不注入** meta 读取器 —— 外部卷下载与本地卷下载、

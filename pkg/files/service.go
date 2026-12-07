@@ -403,6 +403,15 @@ type ChecksumSource interface {
 	Checksum(ctx context.Context) (string, bool)
 }
 
+// ChunkSource 是可选的「分块下载专用读取源」能力：底层已具备逐块完整性校验（secretdata
+// 的 GCM/窗口摘要、trusted 的 sidecar 流式校验）时，分块读取无需再包整文件
+// VerifyReadSeeker（后者要读整块 FileMeta，真机 ~600ms/请求）。
+//
+// 未实现 ⇒ 调用方回落 DownloadSource.Open（保持旧行为）。
+type ChunkSource interface {
+	OpenChunk(ctx context.Context) (SeekReadCloser, error)
+}
+
 // FileLocation 是 `LocateOwnerFile` 的定位结果：目标文件所在卷名（空 = 默认卷）与该卷租户。
 type FileLocation struct {
 	VolumeName string

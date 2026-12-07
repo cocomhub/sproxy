@@ -4,6 +4,7 @@
 package files
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -94,6 +95,15 @@ func (s *Service) readFromStream(r io.Reader, length int64) (data []byte, checks
 	return data, hex.EncodeToString(chunkHash[:]), nil
 }
 
+// openChunkReader 优先使用底层的分块专用读取源（Capability：已有逐块校验 ⇒ 免整文件
+// VerifyReadSeeker/meta 读），未实现则回落通用 Open（语义不变）。
+func (s *Service) openChunkReader(ctx context.Context, dp DownloadPath) (SeekReadCloser, error) {
+	if cs, ok := dp.Source.(ChunkSource); ok {
+		return cs.OpenChunk(ctx)
+	}
+	return dp.Source.Open(ctx)
+}
+
 // serveExternalChunk 服务外部卷（secretdata/私密外部卷）的分块下载：经服务端读取源
 // Seek 到 offset 后读 length 字节（RangeSeeker 明文逻辑 offset，段级解密）。外部卷
 // 无 per-tenant checksum 台账，X-File-Checksum 不回（与本地卷语义差异，文档明示）。
@@ -125,7 +135,7 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 	if length > size.MaxChunkHashBuf {
 		length = size.MaxChunkHashBuf
 	}
-	seeker, oerr := dp.Source.Open(r.Context())
+	seeker, oerr := s.openChunkReader(r.Context(), dp)
 	if oerr != nil {
 		s.rt.logger().Error("外部卷 chunk 打开失败", "file_name", dp.Filename, "volume", dp.VolumeName, "error", oerr.Error())
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgOpenFileFailed}, http.StatusInternalServerError)
