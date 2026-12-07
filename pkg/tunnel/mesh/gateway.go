@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
@@ -136,7 +137,7 @@ func (g *Gateway) Serve(ctx context.Context, addr string) (string, error) {
 	if err != nil || port == "" {
 		return "", fmt.Errorf("mesh 本地网关监听地址非法（应为 host:port）: %q", addr)
 	}
-	if !isLoopbackHost(host) {
+	if !netutil.IsLoopbackHost(host) {
 		// fail-closed：绝不在非 loopback 上开放未认证控制面（防被用作开放 mesh 中继）。
 		return "", fmt.Errorf("mesh 本地网关仅允许 loopback 监听（禁用非 loopback 地址 %q；远程访问请经 mesh 本身）", host)
 	}
@@ -356,16 +357,6 @@ func QueryGatewayStatus(ctx context.Context, addr, token string) (*GatewayStatus
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	return &st, nil
-}
-
-// isLoopbackHost 报告 host 是否为回环地址（127.0.0.1 / ::1 / localhost）。
-// 网关 fail-closed 仅允许 loopback 监听，杜绝把未认证控制面暴露到 LAN/公网。
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // readGatewayFrame 读取一帧 [4B BE len][JSON]（maxBytes 长度有界，防超大帧占用内存；

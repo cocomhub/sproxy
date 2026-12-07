@@ -179,7 +179,7 @@ func (p *Pool) claimedLegacyNames() map[string]struct{} {
 // hasAnyReservedSegment 报告路径中任一非空段是否命中缓存保留前缀（大小写不敏感）。
 func hasAnyReservedSegment(segs []string) bool {
 	for _, seg := range segs {
-		if seg != "" && hasReservedPrefix(seg) {
+		if seg != "" && isReservedSegment(seg) {
 			return true
 		}
 	}

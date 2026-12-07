@@ -6,7 +6,6 @@ package hub
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/tlsx"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
@@ -206,7 +206,7 @@ func federationPeerClient(p FederationPeer, timeout time.Duration) (*httpc.Clien
 	tr := netutil.DefaultTransport().Clone() // 共享调校 + 独立实例（TLS 定制不改共享）
 	switch {
 	case p.CAFile != "":
-		pool, cerr := loadCertPool(p.CAFile)
+		pool, cerr := tlsx.CAPoolFromFile(p.CAFile)
 		if cerr != nil {
 			return nil, fmt.Errorf("peer %s: %w", p.ID, cerr)
 		}
@@ -251,19 +251,6 @@ const maxFederationCandidatesBytes = 64 << 20 // 64 MiB
 
 // federationSaveDebounce 是候选持久化的去抖窗口：变更密集时合并落盘。
 const federationSaveDebounce = 200 * time.Millisecond
-
-// loadCertPool 读取 PEM CA 文件并构建 x509 证书池。文件不存在/无有效证书返回错误。
-func loadCertPool(path string) (*x509.CertPool, error) {
-	pem, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取 CA 文件 %s: %w", path, err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("CA 文件 %s 无有效 PEM 证书", path)
-	}
-	return pool, nil
-}
 
 // Peers 返回归一化后的对端配置副本（URL 已回落默认、ID 已归一），供测试与诊断。
 func (fc *FederationClient) Peers() []FederationPeer {

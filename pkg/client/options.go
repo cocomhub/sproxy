@@ -12,14 +12,13 @@ package client
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/tlsx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
@@ -222,7 +221,7 @@ func WithInsecureTLS() Option {
 // TLS 由各自传输装配（clientfactory 按 --ca-file/--insecure 注入）。
 func WithCAFile(caFile string) Option {
 	return func(c *FileClient) {
-		pool, err := loadCAFilePool(caFile)
+		pool, err := tlsx.CAPoolFromFile(caFile)
 		if err != nil {
 			c.initError = err
 			return
@@ -242,20 +241,6 @@ func WithCAFile(caFile string) Option {
 		})
 		c.syncTunnelHTTPClient()
 	}
-}
-
-// loadCAFilePool 读取 PEM CA 文件并构建 x509 证书池（fail-closed：无有效 PEM 报错）。
-// 与 cmd/sclient/internal/clientfactory.loadCertPool 同构（SDK 侧独立实现，避免循环依赖）。
-func loadCAFilePool(path string) (*x509.CertPool, error) {
-	pemData, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取 CA 文件 %s: %w", path, err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf("CA 文件 %s 无有效 PEM 证书", path)
-	}
-	return pool, nil
 }
 
 // WithClientCert 设置客户端证书用于 mTLS 双向认证。
