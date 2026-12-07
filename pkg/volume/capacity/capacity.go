@@ -834,27 +834,21 @@ func (f *CapacityFS) ReserveSpace(ctx context.Context, p string, size int64) err
 }
 
 // IsLocalVolume 委托 inner（未实现默认外部）。
+
 func (f *CapacityFS) IsLocalVolume() bool {
-	if lv, ok := f.inner.(syncpkg.LocalVolume); ok {
-		return lv.IsLocalVolume()
-	}
-	return false
+	return syncpkg.IsLocalVolumeVia(f.inner)
 }
 
 // OpenRangeRead 委托 inner（RangeReader）。
+
 func (f *CapacityFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
-	if rr, ok := f.inner.(syncpkg.RangeReader); ok {
-		return rr.OpenRangeRead(ctx, p, offset, size)
-	}
-	return nil, fmt.Errorf("capacity: 底层未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OpenRangeReadVia(ctx, f.inner, p, offset, size)
 }
 
 // DirectURL 委托 inner（DirectURLProvider）。
+
 func (f *CapacityFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
-	if d, ok := f.inner.(syncpkg.DirectURLProvider); ok {
-		return d.DirectURL(ctx, relPath)
-	}
-	return "", false, fmt.Errorf("capacity: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
+	return syncpkg.DirectURLVia(ctx, f.inner, relPath)
 }
 
 // FileMeta 委托 inner（meta.Provider：卷自带/装饰器 meta）。

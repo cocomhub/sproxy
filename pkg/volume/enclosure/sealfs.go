@@ -130,15 +130,13 @@ func (s *SealFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) 
 }
 
 // OpenRangeRead 定点读（RangeReader）：与 OpenRead 同判据。
+
 func (s *SealFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
+	// 封印路径的读操作必须表现为「不存在」（与 OpenRead 同判据）。
 	if err := s.readErr(p); err != nil {
 		return nil, err
 	}
-	rr, ok := s.FS.(syncpkg.RangeReader)
-	if !ok {
-		return nil, fmt.Errorf("SealFS: 底层未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.OpenRangeRead(ctx, p, offset, size)
+	return syncpkg.OpenRangeReadVia(ctx, s.FS, p, offset, size)
 }
 
 // FileMeta 读 sidecar（meta.Provider）：与 OpenRead 同判据。
@@ -166,15 +164,13 @@ func (s *SealFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64
 }
 
 // DirectURL 直链：命中封印 ⇒ **抑制**（ok=false，与封装视图默认策略同口径）；未命中转发。
+
 func (s *SealFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
+	// **被封印路径不得给出直链**（否则调用方绕过封印直接读原对象）。
 	if storage.SealAt(s.rules, relPath) != nil {
 		return "", false, nil
 	}
-	d, ok := s.FS.(syncpkg.DirectURLProvider)
-	if !ok {
-		return "", false, fmt.Errorf("SealFS: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
-	}
-	return d.DirectURL(ctx, relPath)
+	return syncpkg.DirectURLVia(ctx, s.FS, relPath)
 }
 
 // WriteFile 写：被封印 ⇒ ErrSealed（409）。
@@ -318,9 +314,9 @@ func (s *SealFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[stri
 }
 
 // IsLocalVolume 转发本地性自述（不涉及路径）；底层未实现 = 外部卷（全仓「未实现默认外部」）。
+
 func (s *SealFS) IsLocalVolume() bool {
-	lv, ok := s.FS.(syncpkg.LocalVolume)
-	return ok && lv.IsLocalVolume()
+	return syncpkg.IsLocalVolumeVia(s.FS)
 }
 
 // WithStagingQuota 转发 staging 配额钩子（不涉及路径）。
@@ -447,6 +443,9 @@ func ApplyBackendSeals(be registry.ExternalBackend, rules []storage.SealRule) re
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免
 // 外部卷逐条补精确 size（1.2 万 blob ⇒ 数百次 meta CLI + 网盘限流）。
+
+// ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免
+// 外部卷逐条补精确 size（1.2 万 blob ⇒ 数百次 meta CLI + 网盘限流）。
 func (s *SealFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
 	if err := s.readErr(p); err != nil {
 		return nil, err
@@ -461,6 +460,9 @@ func (s *SealFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, e
 	}
 	return s.sealFilter(p, entries), nil
 }
+
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一过滤语义，
+// 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同一过滤语义，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。

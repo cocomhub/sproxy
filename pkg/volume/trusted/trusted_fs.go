@@ -359,11 +359,9 @@ func (t *TrustedVolumeFS) ReserveSpace(ctx context.Context, relPath string, size
 }
 
 // IsLocalVolume 委托 inner（内部/外部卷判定；inner 未实现 → 默认外部，与直接使用一致）。
+
 func (t *TrustedVolumeFS) IsLocalVolume() bool {
-	if lv, ok := t.inner.(syncpkg.LocalVolume); ok {
-		return lv.IsLocalVolume()
-	}
-	return false
+	return syncpkg.IsLocalVolumeVia(t.inner)
 }
 
 // WithStagingQuota 委托 inner（StagingQuotaCapable 能力——baidupcs_sync 装配层经通用
@@ -387,20 +385,16 @@ func (t *TrustedVolumeFS) ExemptStagingQuota() bool {
 // OpenRangeRead 委托 inner（RangeReader：secretdata 视频关键帧定点读 / baidupcs dlink
 // Range GET）。A7 修复：Wrap 装饰后不遮蔽 Range 能力，否则装配层 `Guard(Wrap(fs))`
 // 的 Range 读退化为整流。inner 未实现 → ErrUnsupported（与其它能力同口径）。
+
 func (t *TrustedVolumeFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
-	if rr, ok := t.inner.(syncpkg.RangeReader); ok {
-		return rr.OpenRangeRead(ctx, p, offset, size)
-	}
-	return nil, fmt.Errorf("trusted: 底层卷未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OpenRangeReadVia(ctx, t.inner, p, offset, size)
 }
 
 // DirectURL 委托 inner（DirectURLProvider：集群出口 302 直链）。A7 修复：Wrap 装饰后
 // 不遮蔽直链能力，否则 direct_link 外部卷 302 失效。inner 未实现 → ErrUnsupported。
+
 func (t *TrustedVolumeFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
-	if d, ok := t.inner.(syncpkg.DirectURLProvider); ok {
-		return d.DirectURL(ctx, relPath)
-	}
-	return "", false, fmt.Errorf("trusted: 底层卷未实现 DirectURL: %w", syncpkg.ErrUnsupported)
+	return syncpkg.DirectURLVia(ctx, t.inner, relPath)
 }
 
 // LookupByChecksum 委托 inner（可选能力 `syncpkg.ContentLocator`；未实现 ⇒ 返回 nil）。
@@ -1064,20 +1058,16 @@ func feedMetaRewindable(r io.Reader, w io.Writer) (io.Reader, error) {
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免外部卷
 // 逐条补精确 size（见 sync.NameLister）。
+
 func (t *TrustedVolumeFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	if nl, ok := syncpkg.AssertNameLister(t.inner); ok {
-		return nl.ListDirNames(ctx, p)
-	}
-	return t.inner.ListDir(ctx, p)
+	return syncpkg.ListDirNamesVia(ctx, t.inner, p, t.ListDir)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (t *TrustedVolumeFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
-	if ml, ok := syncpkg.AssertMD5Lister(t.inner); ok {
-		return ml.ListDirWithMD5(ctx, path)
-	}
-	return t.ListDir(ctx, path)
+	return syncpkg.ListDirWithMD5Via(ctx, t.inner, path, t.ListDir)
 }
 
 // _ 能力断言：漏转发会让上层静默降级（装配期退回高成本列举）。

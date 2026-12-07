@@ -318,9 +318,9 @@ func (d *davMetaFS) ReserveSpace(ctx context.Context, relPath string, size int64
 }
 
 // IsLocalVolume 转发本地性自述（未实现 = 外部卷，与全仓「未实现默认外部」一致）。
+
 func (d *davMetaFS) IsLocalVolume() bool {
-	lv, ok := d.FS.(syncpkg.LocalVolume)
-	return ok && lv.IsLocalVolume()
+	return syncpkg.IsLocalVolumeVia(d.FS)
 }
 
 // ExemptStagingQuota 转发 staging 豁免自述（未实现 = 不豁免，默认强制 gate）。
@@ -330,12 +330,9 @@ func (d *davMetaFS) ExemptStagingQuota() bool {
 }
 
 // OpenRangeRead 透传定点读（内层未实现 → ErrUnsupported，调用方整块回退）。
+
 func (d *davMetaFS) OpenRangeRead(ctx context.Context, p string, offset, size int64) (io.ReadCloser, error) {
-	rr, ok := d.FS.(syncpkg.RangeReader)
-	if !ok {
-		return nil, fmt.Errorf("dav: 底层未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.OpenRangeRead(ctx, p, offset, size)
+	return syncpkg.OpenRangeReadVia(ctx, d.FS, p, offset, size)
 }
 
 // DirectURL 透传直链（内层未实现 → ErrUnsupported，调用方回落服务端转发）。
@@ -343,17 +340,15 @@ func (d *davMetaFS) OpenRangeRead(ctx context.Context, p string, offset, size in
 // 封印优先：目标路径落在封装卷占用的源区间时**必须抑制直链**——302 直链意味着客户端
 // 直连源存储，与「封装后源目录禁止直连」冲突（会读到密文/原始存储形态）。此处按封印规则
 // 显式拒绝（返回 ok=false，不报错：抑制是正常策略非故障）。
+
 func (d *davMetaFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
+	// **封印路径必须抑制直链**（绕过本层会让调用方直接读底层明文/密文对象）。
 	if d.root != nil {
 		if rule := d.root.SealAt(d.bucketRel(relPath)); rule != nil {
 			return "", false, nil
 		}
 	}
-	dp, ok := d.FS.(syncpkg.DirectURLProvider)
-	if !ok {
-		return "", false, fmt.Errorf("dav: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
-	}
-	return dp.DirectURL(ctx, relPath)
+	return syncpkg.DirectURLVia(ctx, d.FS, relPath)
 }
 
 // UpdateMetaExtra 转发旁路 Extra 更新能力（R21 透明装饰器契约）。
@@ -419,20 +414,16 @@ var (
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免外部卷
 // 逐条补精确 size（见 sync.NameLister）。
+
 func (d *davMetaFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	if nl, ok := syncpkg.AssertNameLister(d.FS); ok {
-		return nl.ListDirNames(ctx, p)
-	}
-	return d.ListDir(ctx, p)
+	return syncpkg.ListDirNamesVia(ctx, d.FS, p, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (d *davMetaFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
-	if ml, ok := syncpkg.AssertMD5Lister(d.FS); ok {
-		return ml.ListDirWithMD5(ctx, path)
-	}
-	return d.ListDir(ctx, path)
+	return syncpkg.ListDirWithMD5Via(ctx, d.FS, path, nil)
 }
 
 // _ 能力断言：漏转发会让上层静默降级。

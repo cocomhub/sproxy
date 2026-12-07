@@ -24,9 +24,9 @@ func (c *CachedFS) ReserveSpace(ctx context.Context, relPath string, size int64)
 }
 
 // IsLocalVolume 转发本地性自述（未实现 = 外部卷，全仓「未实现默认外部」）。
+
 func (c *CachedFS) IsLocalVolume() bool {
-	lv, ok := c.inner.(syncpkg.LocalVolume)
-	return ok && lv.IsLocalVolume()
+	return syncpkg.IsLocalVolumeVia(c.inner)
 }
 
 // Move 转发同卷移动；目标前缀前置 + 后置双失效（TOCTOU 与 Rename 同因），成功后再做一次
@@ -83,20 +83,16 @@ func (c *CachedFS) Link(ctx context.Context, from, to string) error {
 // WriteFromStagedPath 是 staging 路径复用的**写穿**实现（复制进缓存 + inner），见 cachedfs_write.go。
 
 // ListDirNames 转发轻量列举（底层未实现时回落 ListDir）。
+
 func (c *CachedFS) ListDirNames(ctx context.Context, relPath string) ([]syncpkg.Entry, error) {
-	if nl, ok := syncpkg.AssertNameLister(c.inner); ok {
-		return nl.ListDirNames(ctx, relPath)
-	}
-	return c.inner.ListDir(ctx, relPath)
+	return syncpkg.ListDirNamesVia(ctx, c.inner, relPath, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (c *CachedFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
-	if ml, ok := syncpkg.AssertMD5Lister(c.inner); ok {
-		return ml.ListDirWithMD5(ctx, path)
-	}
-	return c.ListDir(ctx, path)
+	return syncpkg.ListDirWithMD5Via(ctx, c.inner, path, nil)
 }
 
 // DirectURL 转发直链；`awaiting_upload` 时拒绝直链（远端还没有该对象，签发的直链会 404）

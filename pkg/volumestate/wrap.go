@@ -349,27 +349,21 @@ func (f *CacheFS) ReserveSpace(ctx context.Context, path string, size int64) err
 }
 
 // IsLocalVolume 委托 inner（本地性自述）。
+
 func (f *CacheFS) IsLocalVolume() bool {
-	if lv, ok := f.inner.(syncpkg.LocalVolume); ok {
-		return lv.IsLocalVolume()
-	}
-	return false
+	return syncpkg.IsLocalVolumeVia(f.inner)
 }
 
 // OpenRangeRead 委托 inner。
+
 func (f *CacheFS) OpenRangeRead(ctx context.Context, path string, offset, size int64) (io.ReadCloser, error) {
-	if rr, ok := f.inner.(syncpkg.RangeReader); ok {
-		return rr.OpenRangeRead(ctx, path, offset, size)
-	}
-	return nil, fmt.Errorf("volumestate: 底层未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OpenRangeReadVia(ctx, f.inner, path, offset, size)
 }
 
 // DirectURL 委托 inner。
+
 func (f *CacheFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
-	if d, ok := f.inner.(syncpkg.DirectURLProvider); ok {
-		return d.DirectURL(ctx, relPath)
-	}
-	return "", false, fmt.Errorf("volumestate: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
+	return syncpkg.DirectURLVia(ctx, f.inner, relPath)
 }
 
 // FileMeta 委托 inner（meta.Provider：读侧分块校验 / 转存读回）。
