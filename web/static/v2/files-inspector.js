@@ -54,8 +54,8 @@
 
 
   /** 写操作在途保护（唯一实现 v2/inflight.js）；未加载时退化为直接调用。 */
-  function inflightGuard(btn, fn) {
-    return window.v2inflight ? window.v2inflight.guard(btn, fn) : fn;
+  function inflightGuard(btn, fn, opts) {
+    return window.v2inflight ? window.v2inflight.guard(btn, fn, opts) : fn;
   }
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
@@ -381,7 +381,7 @@
     if (pw) { body.password = pw; }
     var wm = ((el('v2-share-watermark') || {}).value || '').trim();
     if (wm) { body.watermark = wm; }
-    api.json('POST', '/api/shares', {
+    return api.json('POST', '/api/shares', {
       body: new TextEncoder().encode(JSON.stringify(body)),
       contentType: 'application/json'
     }).then(function (resp) {
@@ -479,7 +479,10 @@
     // 用户一动手就置 dirty：此后任何迟到的 loadMeta 都不得覆盖输入（见 v2dirty.allowPrefill）。
     var metaEd = el('v2-meta-edit');
     if (metaEd) { metaEd.addEventListener('input', function () { metaEdits.mark(); }); }
-    el('v2-share-create').addEventListener('click', createShare);
+    // 「创建分享」= **创建实体 + 真实副作用**（每次点击生成一条可访问链接）：连点会建出多条分享，
+    // 用户只能逐条撤销。按钮在途期间禁用并显示「创建中…」。
+    el('v2-share-create').addEventListener('click',
+      inflightGuard(el('v2-share-create'), createShare, { label: '创建中…' }));
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape' || e.defaultPrevented) { return; }
       // 确认框开着时把 Esc 让给它（它随后自行 preventDefault + close）。
