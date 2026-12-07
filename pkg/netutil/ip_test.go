@@ -5,6 +5,7 @@ package netutil
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 )
 
@@ -75,5 +76,26 @@ func TestIsLoopbackHost(t *testing.T) {
 		if got := IsLoopbackHost(tc.host); got != tc.want {
 			t.Fatalf("IsLoopbackHost(%q)=%v, want %v", tc.host, got, tc.want)
 		}
+	}
+}
+
+// TestIPv4Arithmetic 钉住 VIP 分配用的地址算术（2026-12-05 由 hub/mesh 两份副本收敛）。
+func TestIPv4Arithmetic(t *testing.T) {
+	t.Parallel()
+	netip.MustParseAddr("10.1.2.3")
+	a := netip.MustParseAddr("10.1.2.3")
+	if got := IPv4ToU64(a); got != 0x0A010203 {
+		t.Fatalf("IPv4ToU64 = %#x, want 0x0a010203", got)
+	}
+	if back := U64ToIPv4(IPv4ToU64(a)); back != a {
+		t.Fatalf("往返 = %v, want %v", back, a)
+	}
+	subnet := netip.MustParsePrefix("10.1.2.0/24")
+	if off := IPv4Offset(subnet, a); off != 3 {
+		t.Fatalf("IPv4Offset = %d, want 3", off)
+	}
+	// 基址本身偏移为 0；netip 会规范化 host bits，Masked() 必须参与。
+	if off := IPv4Offset(netip.MustParsePrefix("10.1.2.9/24"), netip.MustParseAddr("10.1.2.9")); off != 9 {
+		t.Fatalf("masked 基址偏移 = %d, want 9", off)
 	}
 }

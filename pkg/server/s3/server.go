@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/cryptox"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 
@@ -594,7 +595,7 @@ func (s *Service) s3GetObject(w http.ResponseWriter, r *http.Request, root *stor
 	}
 	// 校验流的 Range 端点提示（与 /download 同一实现）：块边界对齐的单区间请求在 Close 收尾
 	// 补验尾部半块；多区间/非法 Range 不设提示（避免误报）。
-	_ = armVerify(r.Header.Get("Range"), st.Size(), rc)
+	_ = httpx.ArmExpectedEnd(rc, r.Header.Get("Range"), st.Size())
 	// **读取错误必须中断连接**：`http.ServeContent` 会**吞掉** io.Copy 错误且响应头已发出
 	// ⇒ 客户端只收到短包（200 + 静默截断对象）。包一层「非 EOF 即 panic(ErrAbortHandler)」，
 	// 与 /download 的 firstErrReadSeeker 同语义（测试 TestGetObject_VerifyFailureAbortsConnection）。
@@ -627,49 +628,6 @@ func (a abortOnReadError) Seek(offset int64, whence int) (int64, error) {
 		return a.size, nil // ServeContent 的尺寸探测：用 stat 的真值，别信流的 Seek 桩
 	}
 	return a.inner.Seek(offset, whence)
-}
-
-// armVerify 为**校验流**装配 Range 端点提示（与 `pkg/files` 的 armRangeVerify 同语义：
-// 只对单区间请求设 expectedEnd，Close 时补验尾部半块；多区间/非法 Range 不设提示以免误报）。
-func armVerify(rangeHeader string, size int64, f io.ReadCloser) bool {
-	rv, ok := f.(interface {
-		SetExpectedEnd(int64)
-	})
-	if !ok {
-		return false
-	}
-	if end, ok2 := singleRangeEnd(rangeHeader, size); ok2 {
-		rv.SetExpectedEnd(end)
-	}
-	return true
-}
-
-// singleRangeEnd 解析**单区间** Range 头（`bytes=start-end` / `bytes=start-`），返回独占结束
-// 偏移（`/download` 的同名函数是包内私有 ⇒ S3 网关这里保留一份最小实现，语义逐条一致）。
-func singleRangeEnd(header string, size int64) (int64, bool) {
-	raw, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
-	if !ok || strings.Contains(raw, ",") || size <= 0 {
-		return 0, false
-	}
-	startS, endS, ok := strings.Cut(raw, "-")
-	if !ok || strings.TrimSpace(startS) == "" {
-		return 0, false
-	}
-	start, serr := strconv.ParseInt(strings.TrimSpace(startS), 10, 64)
-	if serr != nil || start < 0 || start >= size {
-		return 0, false
-	}
-	if strings.TrimSpace(endS) == "" {
-		return size, true
-	}
-	end, eerr := strconv.ParseInt(strings.TrimSpace(endS), 10, 64)
-	if eerr != nil || end < start {
-		return 0, false
-	}
-	if end >= size-1 {
-		return size, true
-	}
-	return end + 1, true
 }
 
 // splitS3Bucket 解析 key 首段：'vol/rest' → (vol, rest, true)；单段 → (_, key, false)。

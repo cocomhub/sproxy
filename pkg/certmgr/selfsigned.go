@@ -70,18 +70,7 @@ func newSelfSignedManager(cfg *Config) (*selfSignedManager, error) {
 
 // TLSConfig 返回 tls.Config，加载已生成的自签证书。
 func (m *selfSignedManager) TLSConfig() (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(m.certFile, m.keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("加载自签证书失败: %w", err)
-	}
-	tc := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
-	}
-	if m.mTLSFn != nil {
-		m.mTLSFn(tc)
-	}
-	return tc, nil
+	return loadTLSConfig(m.certFile, m.keyFile, "加载自签证书失败", m.mTLSFn)
 }
 
 // Ready 返回证书是否就绪。

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
@@ -220,7 +221,7 @@ func (a *deterministicAllocator) Alloc(mesh, nodeID string) (netip.Addr, error) 
 	// 可分配偏移 [2, size-2]（.0 网络/.1 网关/.尾 广播保留），共 size-3 个。
 	off := 2 + h%(size-3)
 	base := a.subnet.Masked().Addr()
-	return u64ToIPv4(ipv4ToU64(base) + off), nil
+	return netutil.U64ToIPv4(netutil.IPv4ToU64(base) + off), nil
 }
 
 // Release 是 no-op（无状态分配器，无需回收）。
@@ -257,22 +258,6 @@ func ParseVirtualAddr(host string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return addr, true
-}
-
-// ipv4ToU64 把 IPv4 地址转为一个 uint64（便于算术）。
-func ipv4ToU64(ip netip.Addr) uint64 {
-	b := ip.As4()
-	return uint64(b[0])<<24 | uint64(b[1])<<16 | uint64(b[2])<<8 | uint64(b[3])
-}
-
-// u64ToIPv4 把一个 uint64 转回 IPv4 地址。
-func u64ToIPv4(v uint64) netip.Addr {
-	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
-}
-
-// ipv4Offset 返回 addr 相对 subnet 基址的主机偏移。
-func ipv4Offset(subnet netip.Prefix, addr netip.Addr) uint64 {
-	return ipv4ToU64(addr) - ipv4ToU64(subnet.Masked().Addr())
 }
 
 // compile-time check：deterministicAllocator 实现 hub.Allocator。

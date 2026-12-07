@@ -4,8 +4,6 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/spf13/cobra"
@@ -33,23 +31,8 @@ func NewCmdStat(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc ConfigP
 }
 
 // NewCmdStatServer 创建 stat server 命令：查询远端服务统计。
+//
+// 与 `stats` 是同一能力的不同入口（唯一实现见 stats.go#newStatsCommand）。
 func NewCmdStatServer(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
-	return &cobra.Command{SilenceUsage: true, SilenceErrors: true,
-		Use:   "server",
-		Short: "显示远端服务状态",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := factory.NewClient(cmd)
-			if err != nil {
-				return err
-			}
-			stats, err := svc.GetStats(cmd.Context())
-			if err != nil {
-				return fmt.Errorf("获取服务器统计失败: %w", err)
-			}
-			fm := buildFormatterWithWriter(ios.Out, cmd)
-			fm.PrintStats(stats)
-			return nil
-		},
-	}
+	return newStatsCommand(factory, ios, "server", "显示远端服务状态", "获取服务器统计失败")
 }
