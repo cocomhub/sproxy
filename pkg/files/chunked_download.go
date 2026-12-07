@@ -134,12 +134,16 @@ func (s *Service) serveExternalChunk(w http.ResponseWriter, r *http.Request, dp 
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return
 	}
-	data, rerr := io.ReadAll(io.LimitReader(seeker, length))
-	if rerr != nil {
+	// 精确分配 + ReadFull：`io.ReadAll` 会从 512B 起指数扩容并多次复制（4MiB 块 ≈ 2–3 次分配、
+	// 额外一份拷贝）；length 已在上面夹到 MaxChunkHashBuf（64MiB，int 安全）。
+	buf := make([]byte, length)
+	n, rerr := io.ReadFull(seeker, buf)
+	if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
 		s.logReadFailureThrottled(dp.Filename, "", rerr)
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
 		return
 	}
+	data := buf[:n]
 	// **短读必须报错（2026-12-03 实测缺陷）**：`Content-Length` 写的是请求的 `length`，
 	// 若底层提前 EOF（窗口流结束/对象被截断）而这里放行，响应体就比头短 ⇒ 客户端在
 	// **末块**会按 EOF 收尾 ⇒ **静默产出损坏文件**（大小对、内容缺）。宁可 500 让客户端重试。
