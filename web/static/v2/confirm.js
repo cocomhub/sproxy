@@ -77,7 +77,16 @@
         if (!busy) { close(null); }
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+      // Enter 的语义必须是「执行**当前聚焦的按钮**」：
+      // 此前无条件 `submit()` ⇒ 即使焦点在「取消」上（破坏性确认的默认落点），
+      // 一次回车照样把东西删了（2026-12-07 实测：焦点在取消仍发出了 DELETE）。
+      // 焦点在取消 ⇒ 交回按钮原生点击（= 取消）；焦点在确定/输入框 ⇒ 正常的提交。
+      if (e.key === 'Enter' && !e.shiftKey) {
+        var cancelEl = box.querySelector('[data-act=cancel]');
+        if (cancelEl && d.activeElement === cancelEl) { return; }
+        e.preventDefault();
+        submit();
+      }
     });
   }
 
@@ -224,7 +233,15 @@
     // 焦点陷阱：aria-modal="true" 只是声明，不强制 —— Tab 必须留在模态内（WCAG 2.4.3）。
     var ft = depOf('focusTrap');
     if (ft && ft.trap) { state.release = ft.trap(box); }
-    if (state.mode === 'confirm') { ok.focus(); } else { input.focus(); if (o.value) { input.select(); } }
+    // 焦点落点（2026-12-07，人工使用体验 / 防误删）：
+    // **破坏性确认默认聚焦「取消」** —— 聚焦「确定」时一个回车就直接删了；
+    // 普通确认仍聚焦「确定」（用户本来就是来确认的）。
+    if (state.mode === 'confirm') {
+      if (o.danger) { cancelBtn.focus(); } else { ok.focus(); }
+    } else {
+      input.focus();
+      if (o.value) { input.select(); }
+    }
 
     return new Promise(function (resolve) { state.resolve = resolve; });
   }
