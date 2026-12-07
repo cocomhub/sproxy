@@ -16,12 +16,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -126,24 +126,7 @@ func (s *uiPrefsStore) Save(owner string, p UIPrefs) error {
 	if !ok {
 		return errors.New("页面配置路径非法")
 	}
-	tmp, terr := os.CreateTemp(filepath.Dir(abs), "prefs-*.json.tmp") // NOSONAR: dir 由已校验的 root 派生
-	if terr != nil {
-		return terr
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 no-op
-	if _, werr := tmp.Write(raw); werr != nil {
-		_ = tmp.Close()
-		return werr
-	}
-	if serr := tmp.Sync(); serr != nil {
-		_ = tmp.Close()
-		return serr
-	}
-	if cerr := tmp.Close(); cerr != nil {
-		return cerr
-	}
-	return os.Rename(tmpName, abs)
+	return atomicfile.WriteFile(abs, raw, 0)
 }
 
 // readRootFileLimited 读 root 内的相对文件（限长，防超大文件 OOM）。

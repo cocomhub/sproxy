@@ -19,11 +19,11 @@ import (
 	"log/slog"
 	"math/bits"
 	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
@@ -581,32 +581,11 @@ func (k *Kademlia) FlushPersist() error {
 // writeKadFile 原子写快照到 path：同目录临时文件 + fsync + rename + 0600
 // （与 hub 路由表持久化 Persister.writeFile 同模式）。父目录不存在时返回 error。
 func writeKadFile(path string, snap kadSnap, logger *slog.Logger) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*.json")
+	body, err := json.Marshal(&snap)
 	if err != nil {
+		logger.Warn("序列化 KAD 快照失败", "path", path, "error", err)
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // 失败路径清理；成功后 rename 使条目失效，Remove 报错无害。
-
-	if err := json.NewEncoder(tmp).Encode(&snap); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	// 快照虽无敏感信息（仅 id/route/addr），仍显式收紧为 0600 与 hub 路由表持久化
-	// 保持一致（统一权限策略，避免节点拓扑泄露给同机其他用户）。
-	if err := os.Chmod(path, 0o600); err != nil {
-		logger.Warn("kad: 设置持久化文件权限 0600 失败", "path", path, "err", err)
-	}
-	return nil
+	// 快照虽无敏感信息（仅 id/route/addr），atomicfile 仍按 0600 落盘。
+	return atomicfile.WriteFile(path, body, 0)
 }

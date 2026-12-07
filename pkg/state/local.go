@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/internal/slogutil"
 )
 
@@ -187,30 +188,9 @@ func (s *LocalStateStore) writeAtomic(path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("state: 创建目录失败: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*.json")
-	if err != nil {
-		return fmt.Errorf("state: 创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 no-op；失败时清理残留
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("state: 写临时文件失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("state: fsync 失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("state: 关闭临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		s.logger.Warn("原子重命名失败，回退到直接写入", "path", path, "error", err)
-		if writeErr := os.WriteFile(path, data, 0o644); writeErr != nil {
-			return fmt.Errorf("state: 回退写入失败: %w", writeErr)
-		}
-	}
-	return nil
+	// 重试已由 atomicfile 承担（Windows 句柄占用）；仍失败则**上抛**——
+	// 历史实现会回退到 os.WriteFile 直写，那会让读者看到半写文件（原子性丢失）。
+	return atomicfile.WriteFile(path, data, 0o644)
 }
 
 // Delete 删除 key（幂等：不存在静默成功）。

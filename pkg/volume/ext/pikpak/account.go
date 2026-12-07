@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // defaultFailCooldown 是失败账号冷却默认时长：下载失败（网络/配额）后暂不选
@@ -403,7 +405,7 @@ func (p *AccountPool) Use(ctx context.Context, name string, fn func() error) err
 	// CLI 会话文件统一路径 <CredentialsDir>/.credentials.json（0600，仅 owner 可读写）。
 	credPath := filepath.Join(p.credDir, ".credentials.json")
 	// 原子写（临时文件 + rename），避免 CLI 读到半写会话文件（R8）。
-	if err := writeFileAtomic(credPath, cred); err != nil {
+	if err := atomicfile.WriteFile(credPath, cred, 0); err != nil {
 		p.mu.Unlock()
 		return fmt.Errorf("pikpak account: write credentials: %w", err)
 	}
@@ -416,26 +418,6 @@ func (p *AccountPool) Use(ctx context.Context, name string, fn func() error) err
 }
 
 // writeFileAtomic 原子写文件：临时文件 + rename（0600），避免读者读到半写内容。
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
-}
 
 // SetDailyQuota 覆盖指定账号的每日配额并持久化（重启后仍生效；供配置装配调用）。
 func (p *AccountPool) SetDailyQuota(ctx context.Context, name string, quota int64) error {

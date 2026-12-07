@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -426,35 +427,9 @@ func (s *Store) ScanRestore() ([]Volume, error) {
 // writeFileAtomic 用「临时文件 + fsync + rename」原子写（防 Windows 并发 rename 覆盖）。
 // 调用方须已持有 owner 锁。文件权限 0600（审查 P2：Extra 可能含凭据，收紧默认权限）。
 func (s *Store) writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
 	// path 由 Create 入口 validate（101 行 ValidSegmentName）后的段构造；
 	// 临时文件亦落在该目录内，Sonar 无法建模消毒函数。
-	tmp, err := os.CreateTemp(dir, "*.json.tmp") // NOSONAR
-	if err != nil {
-		return fmt.Errorf("用户卷 store: 创建临时文件失败: %w", err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("用户卷 store: 设置临时文件权限失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 no-op；失败时清理残留
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("用户卷 store: 写入临时文件失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("用户卷 store: fsync 失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("用户卷 store: 关闭临时文件失败: %w", err)
-	}
-	// 同 CreateTemp：rename 目标 path 源自已校验段。
-	if err := os.Rename(tmpName, path); err != nil { // NOSONAR
-		return fmt.Errorf("用户卷 store: 原子重命名失败: %w", err)
-	}
-	return nil
+	return atomicfile.WriteFile(path, data, 0o600)
 }
 
 // SetCreateFailHook 注入 Create 的失败点（**仅供测试**：跨平台难以稳定构造真实写失败）。

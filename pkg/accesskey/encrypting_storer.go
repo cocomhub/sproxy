@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // encryptedCredentialsFile 是凭据文件明文 JSON 的磁盘格式（EncryptingStorer 加密态下
@@ -98,27 +100,7 @@ func (s *EncryptingStorer) Save(keys []Key) error {
 			return fmt.Errorf("credentials store: 加密失败: %w", err)
 		}
 	}
-	tmp, err := os.CreateTemp(dir, "credentials.json.tmp*")
-	if err != nil {
-		return fmt.Errorf("credentials store: 创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 no-op；失败时清理残留
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("credentials store: 写入临时文件失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("credentials store: fsync 失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("credentials store: 关闭临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		return fmt.Errorf("credentials store: 原子重命名失败: %w", err)
-	}
-	return nil
+	return atomicfile.WriteFile(s.path, data, 0)
 }
 
 // looksLikePlaintextJSON 廉价嗅探磁盘内容是否为明文凭据 JSON（首字节 '{' 且含 "keys"

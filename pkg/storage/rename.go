@@ -4,8 +4,7 @@
 package storage
 
 import (
-	"fmt"
-	"time"
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // AtomicRename 在 root 内把 srcRel 原子重命名为 dstRel（**替换**语义：目标已存在则被覆盖）。
@@ -27,21 +26,6 @@ import (
 // 任何领域的业务规则），故收敛到本方法；两侧保留同名薄包装（调用点零改动），由
 // `pkg/server/helper_impl_drift_test.go` 的委托守卫钉住「不得重新内联重试循环」。
 func (rt *Root) AtomicRename(srcRel, dstRel string) error {
-	// 快速路径：直接重命名（POSIX 与 Windows 的 os.Rename 均为替换语义）。
-	if err := rt.Rename(srcRel, dstRel); err == nil {
-		return nil
-	}
-	// 慢速路径：只重试 rename（见上方「绝不删除目标」）。
-	const maxAttempts = 5
-	const baseDelay = 2 * time.Millisecond
-	var lastErr error
-	for i := range maxAttempts {
-		if lastErr = rt.Rename(srcRel, dstRel); lastErr == nil {
-			return nil
-		}
-		if i < maxAttempts-1 {
-			time.Sleep(baseDelay << i)
-		}
-	}
-	return fmt.Errorf("重命名失败（已达最大重试次数 %d）: %w", maxAttempts, lastErr)
+	// 首试失败才退避重试（快路径零延迟），**绝不删除目标**。
+	return atomicfile.RenameWithRetry(rt.Rename, srcRel, dstRel)
 }
