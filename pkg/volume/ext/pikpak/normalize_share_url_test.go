@@ -44,3 +44,14 @@ func TestNormalizeShareURL_Invalid(t *testing.T) {
 		t.Fatalf("非法分享地址必须报错：%v", err)
 	}
 }
+
+// TestNormalizeShareURL_KeepshareNeedsClient keepshare 且 client=nil ⇒ 明确报错
+// （否则容器 id 被当 share id ⇒ 下游恒 NOT_FOUND，真机 2026-12-07 踩到）。
+func TestNormalizeShareURL_KeepshareNeedsClient(t *testing.T) {
+	t.Parallel()
+	_, _, err := NormalizeShareURL(context.Background(), nil,
+		"https://keepshare.org/pXXXXXXX/magnet:?xt=urn:btih:EXAMPLE")
+	if err == nil || !strings.Contains(err.Error(), "HTTP client") {
+		t.Fatalf("keepshare 缺 client 必须报错：%v", err)
+	}
+}

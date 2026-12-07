@@ -16,11 +16,26 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
+	"time"
+
+	"github.com/cocomhub/sproxy/pkg/httpc"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 
 	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
+
+// shareHTTPClient 是「归一分享地址（跟随 keepshare 重定向）」用的 HTTP client。
+//
+// 必须隔离连接池（R19）：不复用 DefaultTransport，避免与其它并行请求互相影响。
+func shareHTTPClient() *http.Client {
+	return httpc.NewHTTPClient(httpc.Options{
+		Transport:     netutil.IsolatedTransport(),
+		ClientTimeout: 30 * time.Second,
+	})
+}
 
 // pikpakRepairAPI 是本文件需要的最小账号区 API（便于测试用替身）。
 type pikpakRepairAPI interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
@@ -41,7 +56,7 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 			return secretdata.AccountLink{}, errors.New("账号区修复未装配（pikpak API 或解析器缺失）")
 		}
 		// keepshare 镜像需先跟随重定向拿**真实分享 URL**（否则 share 解析恒 NOT_FOUND）。
-		normURL, _, nerr := pikpak.NormalizeShareURL(ctx, nil, sourceURL)
+		normURL, _, nerr := pikpak.NormalizeShareURL(ctx, shareHTTPClient(), sourceURL)
 		if nerr != nil {
 			return secretdata.AccountLink{}, fmt.Errorf("归一分享地址失败: %w", nerr)
 		}
