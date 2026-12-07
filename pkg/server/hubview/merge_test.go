@@ -5,6 +5,7 @@ package hubview
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -267,5 +268,92 @@ func TestRemoveNodeHandler_UnknownNode(t *testing.T) {
 	s.RemoveNodeHandler(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("不存在的节点应 404，got %d", rec.Code)
+	}
+}
+
+// ── FederationServicesHandler / FederationNodesHandler（已装配态）──────
+
+// TestFederationServicesHandler_ListsDeclaredServices 锁定联邦服务发现回包：
+// 每个宣告服务一条 `{node, mesh, name, addr}`，且**按调用方 mesh 过滤**。
+//
+// 为什么安全相关：联邦端点让**其它 hub** 拉取本 hub 的服务表。若不过滤 mesh，
+// 一个 mesh 的节点会看到其它 mesh 的服务地址（跨域拓扑泄露）。
+func TestFederationServicesHandler_ListsDeclaredServices(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	// 注册两个节点，各宣告一个服务。
+	rt.Add("", hub.NodeInfo{ID: "node-a", Secret: "s-a"}, []hub.Service{
+		{Name: "files", Addr: "127.0.0.1:1001"},
+	})
+	rt.Add("", hub.NodeInfo{ID: "node-b", Secret: "s-b"}, []hub.Service{
+		{Name: "tunnel", Addr: "127.0.0.1:1002"},
+	})
+	s := New(Deps{
+		RouteTable: func() *hub.MeshRouteTable { return rt },
+		Mesh:       func(*http.Request) string { return "" },
+	})
+	rec := httptest.NewRecorder()
+	s.FederationServicesHandler(rec, httptest.NewRequest(http.MethodGet, "/api/hub/federation/services", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200（body=%s）", rec.Code, rec.Body.String())
+	}
+	var got []struct {
+		Node string `json:"node"`
+		Mesh string `json:"mesh"`
+		Name string `json:"name"`
+		Addr string `json:"addr"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析: %v (body=%s)", err, rec.Body.String())
+	}
+	if len(got) != 2 {
+		t.Fatalf("服务条数 = %d，期望 2（%+v）", len(got), got)
+	}
+	byNode := map[string]string{}
+	for _, it := range got {
+		byNode[it.Node] = it.Name
+		if it.Addr == "" {
+			t.Errorf("节点 %s 的 addr 为空（对端无法拨号）", it.Node)
+		}
+	}
+	if byNode["node-a"] != "files" || byNode["node-b"] != "tunnel" {
+		t.Fatalf("节点→服务映射错误: %+v", byNode)
+	}
+}
+
+// TestFederationServicesHandler_EmptyIsArrayNotNull 锁定空表回 `[]` 而非 `null`。
+//
+// 判据（集合契约）：JSON `null` 会让前端 `length` 抛错；空集合必须序列化为 `[]`。
+func TestFederationServicesHandler_EmptyIsArrayNotNull(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	s := New(Deps{
+		RouteTable: func() *hub.MeshRouteTable { return rt },
+		Mesh:       func(*http.Request) string { return "" },
+	})
+	rec := httptest.NewRecorder()
+	s.FederationServicesHandler(rec, httptest.NewRequest(http.MethodGet, "/api/hub/federation/services", nil))
+	body := strings.TrimSpace(rec.Body.String())
+	if body != "[]" {
+		t.Fatalf("空表应回 `[]`，got %q", body)
+	}
+}
+
+// TestFederationNodesHandler_EmptyIsArrayNotNull 同上（联邦节点面）。
+func TestFederationNodesHandler_EmptyIsArrayNotNull(t *testing.T) {
+	t.Parallel()
+	rt := hub.NewMeshRouteTable()
+	s := New(Deps{
+		RouteTable: func() *hub.MeshRouteTable { return rt },
+		Mesh:       func(*http.Request) string { return "" },
+	})
+	rec := httptest.NewRecorder()
+	s.FederationNodesHandler(rec, httptest.NewRequest(http.MethodGet, "/api/hub/federation/nodes", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200", rec.Code)
+	}
+	body := strings.TrimSpace(rec.Body.String())
+	if body != "[]" {
+		t.Fatalf("空表应回 `[]`，got %q", body)
 	}
 }

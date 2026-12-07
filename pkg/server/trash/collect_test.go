@@ -9,6 +9,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -120,3 +123,69 @@ func (f fakeDirEntry) Name() string               { return string(f) }
 func (f fakeDirEntry) IsDir() bool                { return false }
 func (f fakeDirEntry) Type() fs.FileMode          { return 0 }
 func (f fakeDirEntry) Info() (fs.FileInfo, error) { return nil, errors.New("not used") }
+
+// TestCollectTrash_RealWalk 走**真实** filepath.WalkDir（而非注入替身）收集条目。
+//
+// 为什么需要它：`collectTrashWith` 已有「遍历中止」的注入测试，但 `collectTrash`
+// 这层薄包装（真实 walk + 真实回调工厂）此前 0 覆盖 —— 而它才是生产路径。
+// 一个典型的「替身掩盖」缺口：注入版全绿 ≠ 真实路径被验证过。
+func TestCollectTrash_RealWalk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root, err := storage.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	// 造两级回收站内容（含分层路径）。
+	abs, ok := root.Abs("trash")
+	if !ok {
+		t.Fatal("Abs(trash) 失败")
+	}
+	deep := filepath.Join(abs, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(deep, "x.bin"+files.TrashDeletedSuffix()), []byte("hello"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	s := &Service{}
+	var out []Entry
+	failed := s.collectTrash([]files.TrashVolumeRoot{{Volume: "vol-a", Root: root}}, &out)
+	if len(failed) != 0 {
+		t.Fatalf("正常卷不应进 failed: %v", failed)
+	}
+	if len(out) != 1 {
+		t.Fatalf("条目数 = %d, want 1 (%+v)", len(out), out)
+	}
+	if out[0].Volume != "vol-a" {
+		t.Fatalf("条目卷名 = %q, want vol-a", out[0].Volume)
+	}
+	if !strings.Contains(out[0].TrashRel, "x.bin") {
+		t.Fatalf("TrashRel 应含文件名, got %q", out[0].TrashRel)
+	}
+}
+
+// TestCollectTrash_MissingTrashDirIsNotFailure 锁定「回收站目录尚不存在 ⇒ 空结果且不报失败」。
+//
+// 判据：新卷从未删过文件时 `trash/` 不存在是**正常态**，不能把它报成「卷读不到」
+// （否则前端会一直显示一个假的失败卷）。
+func TestCollectTrash_MissingTrashDirIsNotFailure(t *testing.T) {
+	t.Parallel()
+	root, err := storage.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	s := &Service{}
+	var out []Entry
+	failed := s.collectTrash([]files.TrashVolumeRoot{{Volume: "fresh", Root: root}}, &out)
+	if len(out) != 0 {
+		t.Fatalf("空回收站条目数 = %d, want 0", len(out))
+	}
+	if len(failed) != 0 {
+		t.Fatalf("回收站不存在属正常态，不应进 failed: %v", failed)
+	}
+}
