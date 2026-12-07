@@ -64,6 +64,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/signaling":      true,
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs":        true,
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect":  true,
+	"github.com/cocomhub/sproxy/pkg/server/secretsview":    true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -256,6 +257,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs": 2,
 	// 存储审查面（trace/explain/tree；只读，不含用户内容读写）：依赖 volume/registry ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect": 2,
+	// owner 默认 secrets 卷管理面（HTTP + 卷内 secrets/ 的 Root 适配器）：依赖 volume/secrets(L2) ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/secretsview": 2,
 	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,

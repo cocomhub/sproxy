@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package secretsview
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secrets"
@@ -50,9 +51,9 @@ import (
 // 不得计入该 owner 的用户用量/文件数（`stats`/`du`/容量扫描按功能桶分类，未知段会兜底成用户文件）。
 const secretsBucketDir = "meta/secrets"
 
-// errSecretsTenantUnavailable 标记「请求者租户不可用」（未装配存储根 / 非法 owner）——
+// ErrSecretsTenantUnavailable 标记「请求者租户不可用」（未装配存储根 / 非法 owner）——
 // handler 据此回 503（能力不可用）而非 500（服务端故障）。
-var errSecretsTenantUnavailable = errors.New("secrets: owner 租户不可用")
+var ErrSecretsTenantUnavailable = errors.New("secrets: owner 租户不可用")
 
 // ReadOwnerDefaultSecret 读取 **owner 默认 secrets 桶**里的一个 secret（一次性：打开租户 →
 // 归属校验/读取 → 关闭），供**服务级解析器**在有 owner 上下文时使用
@@ -60,19 +61,19 @@ var errSecretsTenantUnavailable = errors.New("secrets: owner 租户不可用")
 //
 // 与 `Handlers.secretsManagerFor` 的差别是租户来源：本函数经 `storage.OpenTenant` **临时**打开
 // `<默认卷根>/<owner>`（用完即关）——**刻意不建第二份租户缓存**：默认卷的租户缓存权威由
-// `h.tenants`（`Handlers.tenantFor`）单一持有（约定见 `registry.Set.Tenant` 与
+// `s.tenants`（`Handlers.tenantFor`）单一持有（约定见 `registry.Set.Tenant` 与
 // `Handlers.volumeTenant`：默认卷一律走 `tenantFor`，避免同路径双句柄/双缓存）。
 // 加解密态与封印规则继承自同一父根（`set.DefaultRoot()`）⇒ 与 HTTP 面读写的是同一批字节。
 //
-// 失败 fail-closed：卷集未装配 / 默认卷无本地根 / owner 非法 → `errSecretsTenantUnavailable`；
+// 失败 fail-closed：卷集未装配 / 默认卷无本地根 / owner 非法 → `ErrSecretsTenantUnavailable`；
 // 桶内无该 secret → 底层读错误（调用方包装）。
 func ReadOwnerDefaultSecret(ctx context.Context, set *registry.Set, owner, name string, logger *slog.Logger) ([]byte, error) {
 	if set == nil || set.DefaultRoot() == nil {
-		return nil, fmt.Errorf("%w: 卷集未装配或默认卷无本地根（owner %q）", errSecretsTenantUnavailable, normalizeOwner(owner))
+		return nil, fmt.Errorf("%w: 卷集未装配或默认卷无本地根（owner %q）", ErrSecretsTenantUnavailable, storage.NormalizeOwner(owner))
 	}
-	tnt, err := storage.OpenTenant(set.DefaultRoot(), normalizeOwner(owner))
+	tnt, err := storage.OpenTenant(set.DefaultRoot(), storage.NormalizeOwner(owner))
 	if err != nil {
-		return nil, fmt.Errorf("%w: owner %q: %w", errSecretsTenantUnavailable, normalizeOwner(owner), err)
+		return nil, fmt.Errorf("%w: owner %q: %w", ErrSecretsTenantUnavailable, storage.NormalizeOwner(owner), err)
 	}
 	defer func() { _ = tnt.Root().Close() }() // 临时句柄：用完即关（不参与默认卷租户缓存）
 	mgr, merr := secretsManagerFromTenant(tnt, logger)
@@ -87,6 +88,11 @@ func ReadOwnerDefaultSecret(ctx context.Context, set *registry.Set, owner, name 
 //  2. 经 `NewRootSecretsFS` 取视图（at-rest 透明加解密 + 封印 + 用户可见长度）并注入 0600
 //     加固回调 —— 与既有「卷内 secrets/ 目录」口径一致（R26 登记项闭环）。
 func secretsManagerFromTenant(tnt *storage.Tenant, logger *slog.Logger) (*secrets.Manager, error) {
+	// nil 安全（判据 16）：调用方有守卫，但本函数也可能被新调用点直接使用 ——
+	// 不判 nil 就是 `tnt.Root()` 解引用 panic（另一个 nil 租户形态还会在 err 路径解 tnt.ID）。
+	if tnt == nil || tnt.Root() == nil {
+		return nil, fmt.Errorf("%w: 租户根不可用", ErrSecretsTenantUnavailable)
+	}
 	rt := tnt.Root()
 	if err := rt.MkdirAll(secretsBucketDir, 0o700); err != nil {
 		return nil, fmt.Errorf("secrets: 派生 owner %q 的默认 secrets 桶失败: %w", tnt.ID, err)
@@ -100,46 +106,46 @@ func secretsManagerFromTenant(tnt *storage.Tenant, logger *slog.Logger) (*secret
 }
 
 // secretsManagerFor 返回 **owner 的默认 secrets 卷** Manager（HTTP 管理面：租户来自
-// `h.tenantFor`，空 owner 归一 anonymous）。解析步骤见 secretsManagerFromTenant。
-func (h *Handlers) secretsManagerFor(owner string) (*secrets.Manager, error) {
-	tnt := h.tenantFor(owner)
+// `s.tenantFor`，空 owner 归一 anonymous）。解析步骤见 secretsManagerFromTenant。
+func (s *Service) SecretsManagerFor(owner string) (*secrets.Manager, error) {
+	tnt := s.tenantFor(owner)
 	if tnt == nil || tnt.Root() == nil {
-		return nil, fmt.Errorf("%w: owner %q", errSecretsTenantUnavailable, normalizeOwner(owner))
+		return nil, fmt.Errorf("%w: owner %q", ErrSecretsTenantUnavailable, s.normalizeOwner(owner))
 	}
-	return secretsManagerFromTenant(tnt, h.logger)
+	return secretsManagerFromTenant(tnt, s.loggerOrDefault())
 }
 
 // secretManagerOrFail 解析**请求者 owner** 的默认 secrets 卷 Manager；失败时已写响应并返回 nil
 // （四个 handler 共用同一 owner 贯穿与错误分类，避免各写一份）。
-func (h *Handlers) secretManagerOrFail(w http.ResponseWriter, r *http.Request) *secrets.Manager {
-	owner := ownerFromRequest(r)
-	mgr, err := h.secretsManagerFor(owner)
+func (s *Service) secretManagerOrFail(w http.ResponseWriter, r *http.Request) *secrets.Manager {
+	owner := s.requestOwner(r)
+	mgr, err := s.SecretsManagerFor(owner)
 	if err == nil {
 		return mgr
 	}
-	if errors.Is(err, errSecretsTenantUnavailable) {
-		h.log().WarnContext(r.Context(), "secrets: 请求者租户不可用（默认 secrets 桶无法解析）",
-			"owner", normalizeOwner(owner), "err", err)
+	if errors.Is(err, ErrSecretsTenantUnavailable) {
+		s.loggerOrDefault().WarnContext(r.Context(), "secrets: 请求者租户不可用（默认 secrets 桶无法解析）",
+			"owner", s.normalizeOwner(owner), "err", err)
 		http.Error(w, msgSecretsUnavailable, http.StatusServiceUnavailable)
 		return nil
 	}
-	h.log().Error("secrets: 默认 secrets 桶派生失败", "owner", normalizeOwner(owner), "err", err)
+	s.loggerOrDefault().Error("secrets: 默认 secrets 桶派生失败", "owner", s.normalizeOwner(owner), "err", err)
 	http.Error(w, "secrets 卷不可用", http.StatusInternalServerError)
 	return nil
 }
 
-// createSecretRequest 是 POST /api/secrets 请求体。
+// CreateSecretRequest 是 POST /api/secrets 请求体。
 //   - mode: "random"（缺省）→ 服务端生成随机 secret（origin=random），响应返回 value 供备份；
 //   - mode: "import"/"passphrase" → 客户端传 `value`（32B hex 本地派生结果）到 secrets 卷。
-type createSecretRequest struct {
+type CreateSecretRequest struct {
 	Name   string `json:"name"`
 	Mode   string `json:"mode"`
 	Value  string `json:"value"`
 	Origin string `json:"origin"` // 来源标注（random/passphrase/import）；信息性，不影响落盘内容
 }
 
-// secretCreateResponse 是 POST /api/secrets 响应。
-type secretCreateResponse struct {
+// SecretCreateResponse 是 POST /api/secrets 响应。
+type SecretCreateResponse struct {
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"` // 仅 random 模式返回（供立即备份）
 	Origin  string `json:"origin"`
@@ -154,17 +160,17 @@ type secretCreateResponse struct {
 //   - 服务端 IO/落盘故障 → 500（不误归为客户端错误）。
 //
 // **响应脱敏 + 服务端日志记原始错误**（2026-10-04 用户要求可排障）：客户端只见
-// 脱敏文案（不泄漏 FS 路径/内部细节）；原始错误（含 %w 链）经 h.logger.Error 落服务端
+// 脱敏文案（不泄漏 FS 路径/内部细节）；原始错误（含 %w 链）经 s.loggerOrDefault().Error 落服务端
 // 日志——安全与可排查性兼得，不违反「禁止静默失败」纪律。
 // msgSecretsUnavailable 是默认 secrets 桶不可解析（请求者租户不可用）的共用错误文案（S1192 收敛）。
 const msgSecretsUnavailable = "secrets 卷不可用（请求者租户未装配存储根）"
 
-func (h *Handlers) createSecretHandler(w http.ResponseWriter, r *http.Request) {
-	mgr := h.secretManagerOrFail(w, r)
+func (s *Service) HandleCreateSecret(w http.ResponseWriter, r *http.Request) {
+	mgr := s.secretManagerOrFail(w, r)
 	if mgr == nil {
 		return
 	}
-	var req createSecretRequest
+	var req CreateSecretRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "请求体解析失败", http.StatusBadRequest)
 		return
@@ -172,9 +178,9 @@ func (h *Handlers) createSecretHandler(w http.ResponseWriter, r *http.Request) {
 	req.Name = strings.TrimSpace(req.Name)
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "random", "":
-		h.createSecretRandom(w, r, mgr, req.Name)
+		s.createSecretRandom(w, r, mgr, req.Name)
 	case "import", "passphrase":
-		h.createSecretImport(w, r, mgr, req)
+		s.createSecretImport(w, r, mgr, req)
 	default:
 		http.Error(w, fmt.Sprintf("未知 mode %q（random/import/passphrase）", strings.ToLower(strings.TrimSpace(req.Mode))), http.StatusBadRequest)
 	}
@@ -185,38 +191,38 @@ func (h *Handlers) createSecretHandler(w http.ResponseWriter, r *http.Request) {
 // 安全语义（设计 §9.1）：`secret_export` 的失败——尤其 400（非法名/路径穿越）——是**攻击信号**，
 // 必须留痕；反之 Detail **只写状态码**，绝不写入 secret 值或其派生（审计条目本身是低权限可读面
 // 的潜在扩散点，见 §5.7）。
-func (h *Handlers) auditSecretFailed(r *http.Request, action, name string, status int) {
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: action, ObjectType: "secret", Object: name, Result: AuditResultError,
+func (s *Service) auditSecretFailed(r *http.Request, action, name string, status int) {
+	s.recordAudit(r.Context(), Event{
+		Action: action, ObjectType: "secret", Object: name, Result: auditResultError,
 		Detail: fmt.Sprintf("失败（HTTP %d）", status),
 	})
 }
 
 // createSecretRandom 处理 mode=random：服务端生成随机 secret，返回 value 供备份。
-func (h *Handlers) createSecretRandom(w http.ResponseWriter, r *http.Request, mgr *secrets.Manager, name string) {
+func (s *Service) createSecretRandom(w http.ResponseWriter, r *http.Request, mgr *secrets.Manager, name string) {
 	key, err := mgr.Create(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, secrets.ErrInvalidSecretName) {
-			h.auditSecretFailed(r, "secret_create", name, http.StatusBadRequest)
+			s.auditSecretFailed(r, "secret_create", name, http.StatusBadRequest)
 			http.Error(w, "secret 创建失败", http.StatusBadRequest)
 			return
 		}
-		h.logger.Error("创建随机 secret 落盘失败", "name", name, "err", err)
-		h.auditSecretFailed(r, "secret_create", name, http.StatusInternalServerError)
+		s.loggerOrDefault().Error("创建随机 secret 落盘失败", "name", name, "err", err)
+		s.auditSecretFailed(r, "secret_create", name, http.StatusInternalServerError)
 		http.Error(w, "secret 创建失败", http.StatusInternalServerError)
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "secret_create", ObjectType: "secret", Object: name, Result: AuditResultSuccess,
+	s.recordAudit(r.Context(), Event{
+		Action: "secret_create", ObjectType: "secret", Object: name, Result: auditResultSuccess,
 		Detail: "mode=random",
 	})
-	sendJSONResponse(w, secretCreateResponse{
+	sendJSONResponse(w, SecretCreateResponse{
 		Name: name, Value: string(key), Origin: "random",
 	}, http.StatusOK)
 }
 
 // createSecretImport 处理 mode=import/passphrase：客户端上传本地派生结果，校验后落盘。
-func (h *Handlers) createSecretImport(w http.ResponseWriter, r *http.Request, mgr *secrets.Manager, req createSecretRequest) {
+func (s *Service) createSecretImport(w http.ResponseWriter, r *http.Request, mgr *secrets.Manager, req CreateSecretRequest) {
 	if strings.TrimSpace(req.Value) == "" {
 		http.Error(w, "import/passphrase 模式需提供 value（64 位小写 hex）", http.StatusBadRequest)
 		return
@@ -224,12 +230,12 @@ func (h *Handlers) createSecretImport(w http.ResponseWriter, r *http.Request, mg
 	_, err := mgr.Import(r.Context(), req.Name, []byte(req.Value))
 	if err != nil {
 		if errors.Is(err, secrets.ErrInvalidSecretName) || errors.Is(err, secrets.ErrInvalidSecretValue) {
-			h.auditSecretFailed(r, "secret_create", req.Name, http.StatusBadRequest)
+			s.auditSecretFailed(r, "secret_create", req.Name, http.StatusBadRequest)
 			http.Error(w, "secret 导入失败", http.StatusBadRequest)
 			return
 		}
-		h.logger.Error("导入 secret 落盘失败", "name", req.Name, "err", err)
-		h.auditSecretFailed(r, "secret_create", req.Name, http.StatusInternalServerError)
+		s.loggerOrDefault().Error("导入 secret 落盘失败", "name", req.Name, "err", err)
+		s.auditSecretFailed(r, "secret_create", req.Name, http.StatusInternalServerError)
 		http.Error(w, "secret 导入失败", http.StatusInternalServerError)
 		return
 	}
@@ -237,42 +243,42 @@ func (h *Handlers) createSecretImport(w http.ResponseWriter, r *http.Request, mg
 	if origin == "" {
 		origin = "import"
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "secret_create", ObjectType: "secret", Object: req.Name, Result: AuditResultSuccess,
+	s.recordAudit(r.Context(), Event{
+		Action: "secret_create", ObjectType: "secret", Object: req.Name, Result: auditResultSuccess,
 		Detail: "mode=" + origin,
 	})
-	sendJSONResponse(w, secretCreateResponse{
+	sendJSONResponse(w, SecretCreateResponse{
 		Name: req.Name, Origin: origin, Message: "ok",
 	}, http.StatusOK)
 }
 
-// secretsListResponse 是 GET /api/secrets 响应。
-type secretsListResponse struct {
+// SecretsListResponse 是 GET /api/secrets 响应。
+type SecretsListResponse struct {
 	Secrets []string `json:"secrets"`
 }
 
 // listSecretsHandler 处理 GET /api/secrets：列出卷内全部 secret 名（排序）。
-func (h *Handlers) listSecretsHandler(w http.ResponseWriter, r *http.Request) {
-	mgr := h.secretManagerOrFail(w, r)
+func (s *Service) HandleListSecrets(w http.ResponseWriter, r *http.Request) {
+	mgr := s.secretManagerOrFail(w, r)
 	if mgr == nil {
 		return
 	}
 	names, err := mgr.List(r.Context())
 	if err != nil {
-		h.logger.Error("secrets 列表失败", "err", err)
+		s.loggerOrDefault().Error("secrets 列表失败", "err", err)
 		http.Error(w, "secrets 列表失败", http.StatusInternalServerError)
 		return
 	}
 	if names == nil {
 		names = []string{} // 空集合是 `[]`，不是 `null`
 	}
-	sendJSONResponse(w, secretsListResponse{Secrets: names}, http.StatusOK)
+	sendJSONResponse(w, SecretsListResponse{Secrets: names}, http.StatusOK)
 }
 
 // exportSecretHandler 处理 GET /api/secrets/{name}：导出 secret 内容（明文 hex）。
 // 供备份/迁移（CLI secret export / web 下载）。不存在 fail-closed。
-func (h *Handlers) exportSecretHandler(w http.ResponseWriter, r *http.Request) {
-	mgr := h.secretManagerOrFail(w, r)
+func (s *Service) HandleExportSecret(w http.ResponseWriter, r *http.Request) {
+	mgr := s.secretManagerOrFail(w, r)
 	if mgr == nil {
 		return
 	}
@@ -285,26 +291,26 @@ func (h *Handlers) exportSecretHandler(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusBadRequest
 		} else if !errors.Is(err, secrets.ErrNotFound) {
 			status = http.StatusInternalServerError
-			h.logger.Error("读取 secret 失败", "name", name, "err", err)
+			s.loggerOrDefault().Error("读取 secret 失败", "name", name, "err", err)
 		}
-		h.auditSecretFailed(r, "secret_export", name, status)
+		s.auditSecretFailed(r, "secret_export", name, status)
 		http.Error(w, "读取 secret 失败", status)
 		return
 	}
 	// 明文返回（hex 文本）；调用方负责后续保护（默认加密/自保管）。
 	// 导出 = 明文外泄风险点（安全敏感，必须可追溯）。
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "secret_export", ObjectType: "secret", Object: name, Result: AuditResultSuccess,
+	s.recordAudit(r.Context(), Event{
+		Action: "secret_export", ObjectType: "secret", Object: name, Result: auditResultSuccess,
 	})
-	sendJSONResponse(w, secretCreateResponse{
+	sendJSONResponse(w, SecretCreateResponse{
 		Name: name, Value: string(data), Origin: "export",
 	}, http.StatusOK)
 }
 
 // deleteSecretHandler 处理 DELETE /api/secrets/{name}：删除 secret。
 // 不存在 fail-closed（不静默 no-op）。
-func (h *Handlers) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
-	mgr := h.secretManagerOrFail(w, r)
+func (s *Service) HandleDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	mgr := s.secretManagerOrFail(w, r)
 	if mgr == nil {
 		return
 	}
@@ -317,20 +323,25 @@ func (h *Handlers) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusBadRequest
 		}
 		if err != nil && !errors.Is(err, secrets.ErrInvalidSecretName) {
-			h.logger.Error("删除前探测 secret 失败", "name", name, "err", err)
+			s.loggerOrDefault().Error("删除前探测 secret 失败", "name", name, "err", err)
 		}
-		h.auditSecretFailed(r, "secret_delete", name, status)
+		s.auditSecretFailed(r, "secret_delete", name, status)
 		http.Error(w, "secret 不存在", status)
 		return
 	}
 	// secrets.Manager 唯一句柄经 fs.Delete 删除（name 已由 Exists 确认合法）。
 	if err := mgr.Remove(r.Context(), name); err != nil {
-		h.logger.Error("删除 secret 失败", "name", name, "err", err)
+		s.loggerOrDefault().Error("删除 secret 失败", "name", name, "err", err)
 		http.Error(w, "删除 secret 失败", http.StatusInternalServerError)
 		return
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "secret_delete", ObjectType: "secret", Object: name, Result: AuditResultSuccess,
+	s.recordAudit(r.Context(), Event{
+		Action: "secret_delete", ObjectType: "secret", Object: name, Result: auditResultSuccess,
 	})
 	sendJSONResponse(w, map[string]string{"name": name, "deleted": "true"}, http.StatusOK)
+}
+
+// sendJSONResponse 写出 JSON 响应（唯一实现 internal/httpjson；参数顺序 body→code）。
+func sendJSONResponse(w http.ResponseWriter, body any, code int) {
+	httpjson.Send(w, code, body)
 }

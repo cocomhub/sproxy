@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -160,8 +162,8 @@ func TestMigrateLegacyAuditDir_MovesOnlyAuditSegments(t *testing.T) {
 func TestReadOwnerDefaultSecret_FailsClosedWithoutVolumes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if _, err := ReadOwnerDefaultSecret(ctx, nil, "alice", "s", testLogger()); !errors.Is(err, errSecretsTenantUnavailable) {
-		t.Fatalf("未装配卷集应 errSecretsTenantUnavailable, got %v", err)
+	if _, err := ReadOwnerDefaultSecret(ctx, nil, "alice", "s", testLogger()); !errors.Is(err, secretsview.ErrSecretsTenantUnavailable) {
+		t.Fatalf("未装配卷集应 secretsview.ErrSecretsTenantUnavailable, got %v", err)
 	}
 
 	cfg := Default()

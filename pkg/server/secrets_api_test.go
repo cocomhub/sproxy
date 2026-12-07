@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -84,15 +86,15 @@ func callSecretsHandler(h *Handlers, owner, method, target, body string) (int, s
 	rec := httptest.NewRecorder()
 	switch {
 	case method == http.MethodPost:
-		h.createSecretHandler(rec, req)
+		h.secretsView.HandleCreateSecret(rec, req)
 	case method == http.MethodGet && strings.TrimPrefix(target, "/api/secrets") == "":
-		h.listSecretsHandler(rec, req)
+		h.secretsView.HandleListSecrets(rec, req)
 	case method == http.MethodGet:
 		req.SetPathValue("name", strings.TrimPrefix(target, "/api/secrets/"))
-		h.exportSecretHandler(rec, req)
+		h.secretsView.HandleExportSecret(rec, req)
 	case method == http.MethodDelete:
 		req.SetPathValue("name", strings.TrimPrefix(target, "/api/secrets/"))
-		h.deleteSecretHandler(rec, req)
+		h.secretsView.HandleDeleteSecret(rec, req)
 	default:
 		rec.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -160,7 +162,7 @@ func TestSecretsCreateRandom(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("创建随机 secret 状态=%d body=%s", code, body)
 	}
-	var resp secretCreateResponse
+	var resp secretsview.SecretCreateResponse
 	decJSON(t, body, &resp)
 	if resp.Name != "rand1" || resp.Origin != "random" {
 		t.Errorf("响应=%+v（应 name=rand1 origin=random）", resp)
@@ -173,7 +175,7 @@ func TestSecretsCreateRandom(t *testing.T) {
 		t.Errorf("磁盘值=%q 与返回 %q 不一致", got, resp.Value)
 	}
 	// Manager 链路可读回（同一 owner 解析出的句柄）。
-	mgr, err := h.secretsManagerFor("alice")
+	mgr, err := h.secretsView.SecretsManagerFor("alice")
 	if err != nil || mgr == nil {
 		t.Fatalf("secretsManagerFor(alice): mgr=%v err=%v", mgr, err)
 	}
@@ -207,10 +209,10 @@ func TestSecretsPerOwnerIsolation(t *testing.T) {
 
 	// 两名 owner 各建同名 secret。
 	_, aBody := callSecretsHandler(h, "alice", http.MethodPost, "/api/secrets", `{"name":"`+name+`","mode":"random"}`)
-	var aliceRes secretCreateResponse
+	var aliceRes secretsview.SecretCreateResponse
 	decJSON(t, aBody, &aliceRes)
 	_, bBody := callSecretsHandler(h, "bob", http.MethodPost, "/api/secrets", `{"name":"`+name+`","mode":"random"}`)
-	var bobRes secretCreateResponse
+	var bobRes secretsview.SecretCreateResponse
 	decJSON(t, bBody, &bobRes)
 
 	if aliceRes.Value == "" || bobRes.Value == "" || aliceRes.Value == bobRes.Value {
@@ -225,10 +227,10 @@ func TestSecretsPerOwnerIsolation(t *testing.T) {
 	}
 	// 导出各自独立。
 	_, aExp := callSecretsHandler(h, "alice", http.MethodGet, "/api/secrets/"+name, "")
-	var aE secretCreateResponse
+	var aE secretsview.SecretCreateResponse
 	decJSON(t, aExp, &aE)
 	_, bExp := callSecretsHandler(h, "bob", http.MethodGet, "/api/secrets/"+name, "")
-	var bE secretCreateResponse
+	var bE secretsview.SecretCreateResponse
 	decJSON(t, bExp, &bE)
 	if aE.Value != aliceRes.Value || bE.Value != bobRes.Value {
 		t.Errorf("导出串号：alice=%q bob=%q", aE.Value, bE.Value)
@@ -245,7 +247,7 @@ func TestSecretsPerOwnerIsolation(t *testing.T) {
 		t.Errorf("bob 列表应不含已删的 %s: code=%d body=%s", name, code, body)
 	}
 	_, aList := callSecretsHandler(h, "alice", http.MethodGet, "/api/secrets", "")
-	var lr secretsListResponse
+	var lr secretsview.SecretsListResponse
 	decJSON(t, aList, &lr)
 	if len(lr.Secrets) != 1 || lr.Secrets[0] != name {
 		t.Errorf("alice 列表=%v（应 [%s]）", lr.Secrets, name)
@@ -262,7 +264,7 @@ func TestSecretsCreateImport(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("导入 secret 状态=%d body=%s", code, body)
 	}
-	var resp secretCreateResponse
+	var resp secretsview.SecretCreateResponse
 	decJSON(t, body, &resp)
 	if resp.Name != "imp1" || resp.Origin != "passphrase" || resp.Value != "" {
 		t.Errorf("响应=%+v（应 name=imp1 origin=passphrase 无 value）", resp)
@@ -296,7 +298,7 @@ func TestSecretsListExportDelete(t *testing.T) {
 	h, _ := newSecretsHandlers(t, nil)
 	const owner = "alice"
 
-	mgr, err := h.secretsManagerFor(owner)
+	mgr, err := h.secretsView.SecretsManagerFor(owner)
 	if err != nil {
 		t.Fatalf("secretsManagerFor: %v", err)
 	}
@@ -312,7 +314,7 @@ func TestSecretsListExportDelete(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("列表状态=%d body=%s", code, body)
 	}
-	var lr secretsListResponse
+	var lr secretsview.SecretsListResponse
 	decJSON(t, body, &lr)
 	if len(lr.Secrets) != 2 || lr.Secrets[0] != "aaa" || lr.Secrets[1] != "bbb" {
 		t.Errorf("列表=%v（应 [aaa bbb]）", lr.Secrets)
@@ -323,7 +325,7 @@ func TestSecretsListExportDelete(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("导出状态=%d body=%s", code, body)
 	}
-	var er secretCreateResponse
+	var er secretsview.SecretCreateResponse
 	decJSON(t, body, &er)
 	if er.Name != "bbb" || er.Value != testSecretHex {
 		t.Errorf("导出=%+v（应 value=testSecretHex）", er)
@@ -376,7 +378,7 @@ func TestSecretsHandler_TenantUnavailable(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Errorf("租户不可用时创建应 503 得 %d", code)
 	}
-	if _, err := h.secretsManagerFor("alice"); err == nil {
+	if _, err := h.secretsView.SecretsManagerFor("alice"); err == nil {
 		t.Error("tenantFor 不可用时 secretsManagerFor 应返回错误")
 	}
 }
@@ -433,7 +435,7 @@ func TestSecretsDefaultIgnoresAssembledSecretsVolumes(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("创建状态=%d body=%s", code, body)
 	}
-	var resp secretCreateResponse
+	var resp secretsview.SecretCreateResponse
 	decJSON(t, body, &resp)
 	if got := readSecretOnDisk(t, tmpDir, "alice", "mine"); got != resp.Value {
 		t.Errorf("管理面应落 <root>/alice/meta/secrets/mine，磁盘=%q want %q", got, resp.Value)

@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/secretsview"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
 
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
@@ -261,6 +263,8 @@ type volumeDeps struct {
 
 	// volumeInspect 是存储审查面（nil = 未装配）；trace 短时缓存随包走。
 	volumeInspect *volumeinspect.Service
+	// secretsView 是「owner 默认 secrets 卷」管理面（nil = 未装配）。
+	secretsView *secretsview.Service
 	// healthProber 是外部卷健康探测缓存（volumehealth：TTL/SWR/单飞/告警）。
 	// 惰性构造（healthOnce）⇒ 无探针需求的装配零开销。
 	healthProber *volumehealth.Prober
