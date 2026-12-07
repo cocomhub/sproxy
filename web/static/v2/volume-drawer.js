@@ -33,7 +33,7 @@
   function settings() { return typeof window === 'undefined' ? null : window.v2volumeSettings; }
 
   // dirty：块规则是否被改过（关闭抽屉前要拦一下，否则**静默丢弃**用户刚敲的规则）。
-  var state = { name: '', sections: [], rows: [], dirty: false };
+  var state = { name: '', sections: [], rows: [], dirty: false, releaseTrap: null };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
@@ -52,6 +52,13 @@
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
     if (d) { d.classList.add('show'); d.setAttribute('aria-hidden', 'false'); }
     if (b) { b.hidden = false; }
+    // 同上（见 files-inspector）：抽屉是模态视觉但此前不陷阱、不归还焦点。
+    if (d && window.v2focusTrap && window.v2focusTrap.trap) {
+      if (state.releaseTrap) { state.releaseTrap(); }
+      state.releaseTrap = window.v2focusTrap.trap(d);
+      var closeBtn = el('v2-vd-close');
+      if (closeBtn) { closeBtn.focus(); }
+    }
   }
 
   /** markDirty 记录「块规则有未保存修改」。 */
@@ -77,6 +84,7 @@
       return;
     }
     state.dirty = false;
+    if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
     if (d) { d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); }
     if (b) { b.hidden = true; }
