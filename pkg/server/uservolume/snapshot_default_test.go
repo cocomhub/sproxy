@@ -4,6 +4,8 @@
 package uservolume
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -103,5 +105,91 @@ func TestEnsureDefaultSecretSnapshotPath_DoesNotMutateCallerMapOnNoop(t *testing
 	}
 	if got["a"] != "b" {
 		t.Fatal("原有键被改")
+	}
+}
+
+func TestRemoveDefaultSecretSnapshot_RemovesInjectedPath(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	p := secretdata.DefaultIndexSnapshotPath(root, "alice", "uv-a")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("snap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveDefaultSecretSnapshot(root, "alice", "uv-a", volume.TypeSecretdata, nil, true); err != nil {
+		t.Fatalf("RemoveDefaultSecretSnapshot: %v", err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("默认快照应被删除，stat err=%v", err)
+	}
+	// 幂等：不存在 ⇒ nil。
+	if err := RemoveDefaultSecretSnapshot(root, "alice", "uv-a", volume.TypeSecretdata, nil, true); err != nil {
+		t.Fatalf("重复删除应幂等: %v", err)
+	}
+}
+
+func TestRemoveDefaultSecretSnapshot_KeepsExplicitPath(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	explicit := filepath.Join(root, "custom.snap")
+	if err := os.WriteFile(explicit, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveDefaultSecretSnapshot(root, "alice", "uv-a", volume.TypeSecretdata,
+		map[string]any{"index_snapshot_path": explicit}, true); err != nil {
+		t.Fatalf("RemoveDefaultSecretSnapshot: %v", err)
+	}
+	if _, err := os.Stat(explicit); err != nil {
+		t.Fatalf("显式配置的快照不得删除: %v", err)
+	}
+}
+
+func TestRemoveDefaultSecretSnapshot_RemoteAndNonSecretNoop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		typ   string
+		local bool
+	}{
+		{volume.TypeSecretdata, false},
+		{"webdav", true},
+	} {
+		root := t.TempDir()
+		p := secretdata.DefaultIndexSnapshotPath(root, "alice", "uv-a")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("snap"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDefaultSecretSnapshot(root, "alice", "uv-a", tc.typ, nil, tc.local); err != nil {
+			t.Fatalf("RemoveDefaultSecretSnapshot(%s,%v): %v", tc.typ, tc.local, err)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("不适用卷不得删除快照: %v", err)
+		}
+	}
+}
+
+func TestStoreDelete_RemovesDefaultSnapshot(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	s := New(root)
+	if err := s.Create("alice", Volume{Name: "uv-a", Type: volume.TypeSecretdata}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	p := secretdata.DefaultIndexSnapshotPath(root, "alice", "uv-a")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("snap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("alice", "uv-a"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("Store.Delete 后默认快照应被回收，stat err=%v", err)
 	}
 }
