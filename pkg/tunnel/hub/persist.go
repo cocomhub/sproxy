@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // NodeSnap 是持久化快照中单个节点的离线表示。
@@ -167,7 +169,7 @@ func (p *Persister) writeFile(snap *Snapshot) error {
 		return err
 	}
 	// Windows 上覆盖被占用目标会 sharing violation（POSIX 恒成功）⇒ 有界重试（见 rename_retry.go）。
-	if err := renameWithRetry(os.Rename, tmpName, p.path); err != nil {
+	if err := atomicfile.RenameWithRetry(os.Rename, tmpName, p.path); err != nil {
 		return err
 	}
 	// M7：显式收紧为 0600——per-node secret 等敏感信息落盘不应被同机其他用户读取。

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/internal/tlsx"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
@@ -557,7 +558,7 @@ func (fc *FederationClient) writeCandidatesFile(path string, snap federationCand
 		return err
 	}
 	// Windows 上覆盖被占用目标会 sharing violation（POSIX 恒成功）⇒ 有界重试（见 rename_retry.go）。
-	if err := renameWithRetry(os.Rename, tmpName, path); err != nil {
+	if err := atomicfile.RenameWithRetry(os.Rename, tmpName, path); err != nil {
 		return err
 	}
 	// 联邦候选虽无敏感信息（仅 id/addr/mesh），仍显式收紧为 0600 与 hub 路由表持久化

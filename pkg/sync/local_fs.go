@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 	"github.com/cocomhub/sproxy/pkg/sync/internal/fsutil"
 )
 
@@ -376,7 +377,7 @@ func (l *LocalFS) writeFileAtomic(ctx context.Context, full string, r io.Reader,
 	}
 	// Windows：覆盖「正被其它句柄占用」的目标会报 sharing violation（POSIX 恒成功）⇒ 有界重试，
 	// 耗尽仍上抛（不吞失败）。见 fsutil/rename_retry.go 的动机说明。
-	if err := fsutil.RenameWithRetry(os.Rename, tmpPath, full); err != nil {
+	if err := atomicfile.RenameWithRetry(os.Rename, tmpPath, full); err != nil {
 		os.Remove(tmpPath)
 		return err
 	}

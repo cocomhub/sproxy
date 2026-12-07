@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // persistLoop 异步持久化 goroutine。
@@ -51,26 +53,7 @@ func (us *UploadStore) chunkChecksumSidecarPath(uploadID string, chunkIndex int)
 func (us *UploadStore) persistChunkChecksum(uploadID string, chunkIndex int, checksum string) error {
 	us.writeMu.Lock()
 	defer us.writeMu.Unlock()
-	dir := filepath.Join(us.baseDir, uploadID)
-	f, err := os.CreateTemp(dir, "chunk.sha256.tmp.*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.WriteString(checksum)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		if werr != nil {
-			return werr
-		}
-		return cerr
-	}
-	if err := os.Rename(tmp, us.chunkChecksumSidecarPath(uploadID, chunkIndex)); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(us.chunkChecksumSidecarPath(uploadID, chunkIndex), []byte(checksum), 0)
 }
 
 // loadChunkChecksumSidecars 用已落盘的每块校验值补齐/覆盖会话的 `ChunkChecksums`。
@@ -216,37 +199,7 @@ func (us *UploadStore) writeSessionJSON(s *ChunkedUploadSession) error {
 	// ⇒ 重启后该会话被复活，C-6 的 TTL 回收与会话删除都被抵消（实测：删除后目录仍存在）。
 	// 目录不存在时 CreateTemp 直接失败（返回错误、由调用方记日志），即期望的 fail-closed 行为。
 	finalPath := filepath.Join(dir, "session.json")
-	tmpFile, err := os.CreateTemp(dir, "session.json.tmp.*")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("写入临时文件失败: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("关闭临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		// Windows cannot rename over an existing file；先删除已存在的目标文件再重试。
-		// 若重试仍失败，回退到 os.WriteFile 覆盖写入，避免"目标文件已被删除但新文件未写入"
-		// 造成数据丢失（此时目标文件已不存在）。
-		removeErr := os.Remove(finalPath)
-		if removeErr == nil || os.IsNotExist(removeErr) {
-			if os.Rename(tmpPath, finalPath) == nil {
-				return nil
-			}
-			// 回退：直接覆盖写入目标路径（writeMu 已串行化，不会并发竞争同一文件）。
-			if os.WriteFile(finalPath, data, 0644) == nil {
-				os.Remove(tmpPath)
-				return nil
-			}
-		}
-		os.Remove(tmpPath)
-		return fmt.Errorf("重命名失败: %w", err)
-	}
-	return nil
+	// **不得**为了绕过 Windows rename 限制而先删目标：那在「删成功但 rename 仍失败」时
+	// 造成「新旧两不存」（静默丢会话）。atomicfile 用有界重试处理句柄占用，失败即上抛。
+	return atomicfile.WriteFile(finalPath, data, 0o644)
 }

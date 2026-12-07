@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // CredentialStore 把 Ring 快照持久化到 `<tenant>/meta/credentials.json`，
@@ -70,27 +72,7 @@ func (s *CredentialStore) Save(keys []Key) error {
 	if err != nil {
 		return fmt.Errorf("credentials store: 序列化失败: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), "credentials.json.tmp*")
-	if err != nil {
-		return fmt.Errorf("credentials store: 创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 no-op；失败时清理残留
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("credentials store: 写入临时文件失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("credentials store: fsync 失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("credentials store: 关闭临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		return fmt.Errorf("credentials store: 原子重命名失败: %w", err)
-	}
-	return nil
+	return atomicfile.WriteFile(s.path, data, 0)
 }
 
 // 编译期断言：*CredentialStore 满足 CredentialStorer（接口提取后

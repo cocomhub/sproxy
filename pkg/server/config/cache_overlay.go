@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/atomicfile"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -69,34 +71,7 @@ func SaveCachePoolsOverlay(path string, pools []CachePoolConfig) error {
 	}
 	header := "# 由 Web UI 创建/删除缓存池时自动维护（POST/DELETE /api/cache/pools）。\n" +
 		"# 同名池以 sproxy.yaml 的声明优先；手工编辑后重启生效。\n"
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cache-pools.ui-*.tmp")
-	if err != nil {
-		return fmt.Errorf("创建缓存池覆盖临时文件: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.WriteString(header); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("写入缓存池覆盖文件: %w", err)
-	}
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("写入缓存池覆盖文件: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("同步缓存池覆盖文件: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭缓存池覆盖文件: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return fmt.Errorf("设置缓存池覆盖文件权限: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("替换缓存池覆盖文件: %w", err)
-	}
-	return nil
+	return atomicfile.WriteFile(path, append([]byte(header), body...), 0o600)
 }
 
 // ApplyCachePoolsOverlay 把覆盖文件中的池并入配置（**YAML 同名优先**），并记录 UI 归属。

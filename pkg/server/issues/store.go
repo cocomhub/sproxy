@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/cocomhub/sproxy/internal/atomicfile"
 )
 
 // Store 是事项的持久化后端。
@@ -104,25 +106,5 @@ func (s *FileStore) Save(items []Item) error {
 	if merr := os.MkdirAll(dir, 0o700); merr != nil {
 		return fmt.Errorf("issues: 创建目录 %s: %w", dir, merr)
 	}
-	tmp, terr := os.CreateTemp(dir, ".issues-*.tmp")
-	if terr != nil {
-		return fmt.Errorf("issues: 创建临时文件: %w", terr)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后 Remove 会失败（无害）
-	if _, werr := tmp.Write(b); werr != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("issues: 写入临时文件: %w", werr)
-	}
-	if serr := tmp.Sync(); serr != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("issues: 同步临时文件: %w", serr)
-	}
-	if cerr := tmp.Close(); cerr != nil {
-		return fmt.Errorf("issues: 关闭临时文件: %w", cerr)
-	}
-	if rerr := os.Rename(tmpName, s.Path); rerr != nil {
-		return fmt.Errorf("issues: 原子替换 %s: %w", s.Path, rerr)
-	}
-	return nil
+	return atomicfile.WriteFile(s.Path, b, 0)
 }
