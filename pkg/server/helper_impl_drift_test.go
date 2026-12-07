@@ -80,7 +80,6 @@ var poolReceiverRe = regexp.MustCompile(`\b(?:h\.volSet|vs)\b`)
 var poolProbeRe = regexp.MustCompile(`filepath\.Clean\(|\.Pool\(v\.Name\)`)
 
 // existsProbeRe 是 volumeFileExists 的正探针锚点（两份实现都必须含这两处判定）。
-var existsProbeRe = regexp.MustCompile(`errors\.Is\(err, fs\.ErrNotExist\)|探测卷 %q 文件状态失败`)
 
 // volSetNormBody 返回函数体（自签名行的 `{` 之后开始，**丢弃形参列表**——两份的接收者形态
 // 不同，只有体可比），并把卷集合接收者归一为 `VS`。
@@ -117,100 +116,9 @@ func TestVolumePoolForTenant_ImplParity(t *testing.T) {
 	}
 }
 
-// TestVolumeFileExists_ImplParity 断言 pkg/files 与 pkg/server 两份 volumeFileExists 的
-// **归一化函数体逐字一致**（只归一化卷集合接收者名）。判据与 TestVolumePoolForTenant_ImplParity
-// 相同：整段体比对覆盖比较表达式与实参（只比调用序列会漏掉 `fs.ErrNotExist` 之类的判定细节）。
-func TestVolumeFileExists_ImplParity(t *testing.T) {
-	t.Parallel()
-	// 装配侧的 `volumeFileExists` 已不是纯本地探测：它对**外部卷**分派到外部存在性探测
-	// （2026-12-01 修 AD-4 对 s3 失效）。本地分支被抽到 `localVolumeFileExists`，
-	// 与领域侧 `volumeFileExists` 逐字同构 ⇒ 这里比对**本地分支**。
-	// 外部卷分派的正确性由 `ad4_external_volume_test.go` 的三个用例覆盖。
-	domain := volSetNormBody(t, readRepoFile(t, "pkg/files/read.go"), "volumeFileExists")
-	assembly := volSetNormBody(t, readRepoFile(t, "pkg/server/volumes.go"), "localVolumeFileExists")
-
-	if domain != assembly {
-		t.Fatalf("本地卷探测函数体漂移（pkg/files.volumeFileExists vs pkg/server.localVolumeFileExists）：pkg/files=%s pkg/server=%s", domain, assembly)
-	}
-	// 正探针：非平凡长度 + 含两份实现共有的判定标记（root 取用 + 不存在判定）。
-	if len(domain) < 150 || !existsProbeRe.MatchString(domain) || !strings.Contains(domain, "VS.Root(volName)") {
-		t.Fatalf("抽取结果过弱，守卫可能失效（len=%d）：%q", len(domain), domain)
-	}
-	// 探针：装配侧必须**仍对本地卷走本地探测**（分派没有被写反）。
-	src := readRepoFile(t, "pkg/server/volumes.go")
-	if !strings.Contains(src, "h.volSet.HasLocalRoot(volName)") {
-		t.Fatalf("volumeFileExists 必须按 HasLocalRoot 分派（本地走本地探测、外部走外部探测）")
-	}
-}
-
-// implNormRules 是**写面引入的四份实现**的归一化规则（按序应用）。
-// 两份实现只有书写形态不同，语义必须逐字一致；每条规则都对应一处**无法写成同一形态**：
-//
-//  1. 探测调用的额外实参——领域侧的 volumeFileExists 以形参收卷集合
-//     （`volumeFileExists(s.rt.volSet(), v.Name, …)`），装配侧是方法（`h.volumeFileExists(v.Name, …)`）；
-//  2. 定位结果的构造——领域侧是值类型 + 导出字段（`FileLocation{VolumeName: …, Tenant: …}`），
-//     装配侧是指针 + 小写字段（`&fileLocation{volumeName: …, tenant: …}`）；
-//  3. 定位结果的空值返回——领域侧零值（`FileLocation{}`），装配侧 `nil`；
-//     4~6. 卷集合 / 卷租户 / 读定位接缝的取用——领域侧 `s.rt.X()`（能力访问器），
-//     装配侧 `h.X`（或形参 `vs`）。
-//
-// 规则 1~3 **必须先于** 4~6 应用（1 与 2 的文本里含有 `s.rt.volSet()` / 字段名，先归一化
-// 才能被 4~6 正确折叠）。归一化只消除"同一语义的两种写法"，不隐藏任何判定：
-// 比较表达式、调用次序、错误分支全部原样进入比对。
-var implNormRules = []struct {
-	re   *regexp.Regexp
-	repl string
-}{
-	{regexp.MustCompile(`\b(?:h\.)?(?:local)?[vV]olumeFileExists\((?:s\.rt\.volSet\(\), )?`), ""},
-	{regexp.MustCompile(`&?[fF]ileLocation\{(?:volumeName|VolumeName): ([^,]+), (?:tenant|Tenant): ([^}]+)\}`), "LOC{$1,$2}"},
-	{regexp.MustCompile(`return (?:nil|FileLocation\{\}), false`), "return LOCNULL, false"},
-	{regexp.MustCompile(`\b(?:h\.volSet|vs)\b|s\.rt\.volSet\(\)`), "VS"},
-	{regexp.MustCompile(`\b(?:h\.volumeTenant|s\.rt\.volumeTenant)\b`), "VT"},
-	{regexp.MustCompile(`\b(?:h\.locateOwnerFile|s\.rt\.locateOwnerFile)\b`), "LOF"},
-}
-
-// implNormBody 返回函数体（自签名行的 `{` 之后开始，**丢弃形参列表**——两份的接收者形态
-// 与返回类型不同，只有体可比），并按 implNormRules 归一化书写形态差异。
-func implNormBody(t *testing.T, src, name string) string {
-	t.Helper()
-	extracted := funcBody(t, src, name)
-	_, body, ok := strings.Cut(extracted, "\n")
-	if !ok {
-		t.Fatalf("%s 的签名行未找到换行（funcBody 抽取结果异常）：%q", name, extracted)
-	}
-	for _, r := range implNormRules {
-		body = r.re.ReplaceAllString(body, r.repl)
-	}
-	return body
-}
-
-// assertImplParity 断言两份实现的归一化函数体逐字一致，并用探针确认抽取结果非空转
-// （minLen + 必须命中的语义锚点）。
-func assertImplParity(t *testing.T, name, domainFile, assemblyFile string, minLen int, probe *regexp.Regexp) {
-	t.Helper()
-	domain := implNormBody(t, readRepoFile(t, domainFile), name)
-	assembly := implNormBody(t, readRepoFile(t, assemblyFile), name)
-	if domain != assembly {
-		t.Fatalf("%s 函数体漂移：\n pkg/files(%s) =\n%s\n pkg/server(%s) =\n%s", name, domainFile, domain, assemblyFile, assembly)
-	}
-	if len(domain) < minLen || !probe.MatchString(domain) {
-		t.Fatalf("%s 抽取结果过弱，守卫可能失效（len=%d）：%q", name, len(domain), domain)
-	}
-}
-
 // defaultVolProbeRe / locateReadProbeRe 是各守卫的正探针锚点
 // （两份实现归一化后都必须命中的语义标记）。
-var (
-	locateReadProbeRe = regexp.MustCompile(`LOC\{v\.Name,tnt\}|LOF\(owner, rel\)|VS\.ByName\(explicitVol\)`)
-)
-
-// TestLocateForRead_ImplParity 断言两份 locateForRead 的归一化函数体逐字一致。
-// 该函数是读/删/改名路径的卷定位统一入口（显式卷的 ACL 门禁 + fail-closed 未命中），
-// 两份分叉会让「经显式 ?volume= 定位」在删/改名与下载之间出现 ACL 判定差异。
-func TestLocateForRead_ImplParity(t *testing.T) {
-	t.Parallel()
-	assertImplParity(t, "locateForRead", "pkg/files/service.go", "pkg/server/volumes.go", 150, locateReadProbeRe)
-}
+var ()
 
 // uploadingLockMarkerInDomainRe 抽取领域侧 uploadingLockUpload 常量的字面值：兼容独立
 // `const x = "…"` 与 const 块内两种写法（`(?:const\s+)?` + 容忍对齐空格）。
@@ -247,7 +155,9 @@ func TestUploadingLockMarker_NoDrift(t *testing.T) {
 // `drainAndVerifyBody` → `internal/httpx.DrainAndVerifyBody` —— 三者都已是**单源实现**，
 // 原「函数体逐字一致」门禁随副本一起删除（没有两份就没有漂移）。
 //
-// 仍保留：`locateForRead` 在 `pkg/files` 与 `pkg/server` 各有一份（依赖各自的卷集合接缝）。
+// `locateForRead` 的显式卷分支与 `*FileExists` 探针也已收敛（`pkg/volume.LocateExplicitVolume` /
+// `volume.ExistsOnLocalRoot`）⇒ **本文件的 parity 门禁已无剩余对象**，仅保留「委托单源」类守卫
+// （如 `TestNormalizeOwner_DelegatesToStorage`）。
 
 // TestNormalizeOwner_DelegatesToStorage 守卫一条**委托契约**（原先守卫的是"两份实现等价"，
 // 现已改为单源下沉）：空 owner → anonymous 的判定单源在 G0 基础包 `storage.NormalizeOwner`，

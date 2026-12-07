@@ -17,7 +17,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -883,19 +882,11 @@ func (h *Handlers) volumeTenant(volName, owner string) *storage.Tenant {
 // 唯一性查重；本函数保持「只要本地 root」的语义，供需要 `*storage.Tenant` 的调用点使用
 // （archive/export/router wiring —— 它们本来就不支持外部卷）。
 func (h *Handlers) localVolumeFileExists(volName, owner, rel string) (bool, error) {
-	owner = normalizeOwner(owner)
-	rt := h.volSet.Root(volName)
-	if rt == nil {
+	if h.volSet == nil {
 		return false, nil
 	}
-	_, err := rt.Stat(owner + "/" + rel)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return false, fmt.Errorf("探测卷 %q 文件状态失败: %w", volName, err)
+	// 唯一实现在 pkg/volume.ExistsOnLocalRoot（与 pkg/files 同一函数，2026-12-05 收敛）。
+	return volume.ExistsOnLocalRoot(h.volSet, volName, normalizeOwner(owner), rel)
 }
 
 func (h *Handlers) volumeFileExists(ctx context.Context, volName, owner, rel string) (bool, error) {
@@ -1066,22 +1057,16 @@ func (h *Handlers) defaultVolumeAllows(owner string) bool {
 func (h *Handlers) locateForRead(owner, rel, explicitVol string) (*fileLocation, bool) {
 	owner = normalizeOwner(owner)
 	if explicitVol != "" {
+		// 未装配卷集合 / nil 指针都必须在此判（typed-nil）。
 		if h.volSet == nil {
 			return nil, false
 		}
-		v, ok := h.volSet.ByName(explicitVol)
-		if !ok || !v.Authorize(owner) {
+		// 显式卷分支的唯一实现在 pkg/volume（与 pkg/files 同一函数，2026-12-05 收敛）。
+		tnt, volName, ok := volume.LocateExplicitVolume(h.volSet, owner, rel, explicitVol, h.volumeTenant)
+		if !ok {
 			return nil, false
 		}
-		exists, err := h.localVolumeFileExists(v.Name, owner, rel)
-		if err != nil || !exists {
-			return nil, false
-		}
-		tnt := h.volumeTenant(v.Name, owner)
-		if tnt == nil {
-			return nil, false
-		}
-		return &fileLocation{volumeName: v.Name, tenant: tnt}, true
+		return &fileLocation{volumeName: volName, tenant: tnt}, true
 	}
 	return h.locateOwnerFile(owner, rel)
 }

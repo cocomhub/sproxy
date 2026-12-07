@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // read.go 是文件服务**只读面**（列表 / 搜索 / 下载 / stat）的处理器与它们的私有辅助，
@@ -317,19 +317,8 @@ func (s *Service) SearchFiles(w http.ResponseWriter, r *http.Request) {
 // 不含 Handlers 私有状态——属**纯计算**，按接缝判据（纯计算不进接缝）下沉为本地实现。
 // 两份实现的等价性由 `pkg/server/helper_impl_drift_test.go` 的源码级断言守卫。
 func volumeFileExists(vs VolumeSet, volName, owner, rel string) (bool, error) {
-	owner = normalizeOwner(owner)
-	rt := vs.Root(volName)
-	if rt == nil {
-		return false, nil
-	}
-	_, err := rt.Stat(owner + "/" + rel)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return false, fmt.Errorf("探测卷 %q 文件状态失败: %w", volName, err)
+	// 唯一实现在 pkg/volume.ExistsOnLocalRoot（与 pkg/server 同一函数，2026-12-05 收敛）。
+	return volume.ExistsOnLocalRoot(vs, volName, normalizeOwner(owner), rel)
 }
 
 // countingWriter 包装 http.ResponseWriter 并追踪实际写入的字节数。
