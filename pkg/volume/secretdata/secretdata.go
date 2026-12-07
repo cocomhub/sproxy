@@ -475,6 +475,10 @@ type SecretdataFS struct {
 	// nil = 关闭缓存（各方法对 nil 安全 ⇒ 退化为每次直读，零回归）。
 	metaCache *metaEntryCache
 
+	// missingMu/missingChunks 是读路径缺失分块的 10s 负缓存（见 read_missing_cache.go）。
+	missingMu     sync.Mutex
+	missingChunks map[string]missingChunkMark
+
 	// metaLoadGate 限制「同时加载 meta」的并发数（P3，2026-11-13）：实测单条加载瞬时峰值
 	// 可达 ~350 MB（常驻 ~82 MB），并发雪崩会直接 OOM；L1b 的字节预算只管"已加载常驻量"，
 	// 管不了"正在加载的峰值" ⇒ 由本闸兜住（上限见 metaLoadConcurrency）。

@@ -76,6 +76,7 @@ func (s *SecretdataFS) RepairMissingChunks(ctx context.Context, rel string,
 	for _, i := range remaining {
 		stillMissing = append(stillMissing, m.Chunks[i].Index)
 	}
+	s.clearMissingFile(rel)
 	return repaired, stillMissing, nil
 }
 
