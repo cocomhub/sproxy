@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 
@@ -294,6 +296,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		auditJournal:      auditJournal,
 		notifyCenter:      notify.NewFromConfig(cfg.Notify, log),
 		notifySvc:         &notify.Service{},
+		uiPrefs:           &uiprefs.Service{},
 		alertEngine:       alerts.NewFromConfig(cfg.Alerts, log),
 		sloRegistry:       sloRegistry,
 		// per-AK 失败锁定表（U4）：恒装配（登录端点存在即需；上限 + 惰性清理见
@@ -412,6 +415,15 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.notifySvc.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
 	h.notifySvc.SetLogger(h.logger)
 	h.notifySvc.SetEventSink(func(c context.Context, evt notify.Record) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
+	// 页面配置面：租户解析 + 归属解析 + 审计映射。
+	h.uiPrefs.SetTenantResolver(tenantResolver(h))
+	h.uiPrefs.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.uiPrefs.SetEventSink(func(c context.Context, evt uiprefs.Event) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,

@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
+
 	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
 
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
@@ -222,9 +224,8 @@ type filesDeps struct {
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。
 	bwCoordOnce sync.Once
 	bwCoord     *ops.ByteFileCoordinator
-	// uiPrefs 是用户维度页面配置存储（懒构造，见 uiprefs.go）。
-	uiPrefs     *uiPrefsStore
-	uiPrefsOnce sync.Once
+	// uiPrefs 是用户维度页面配置（懒建存储在 uiprefs 包内）。
+	uiPrefs *uiprefs.Service
 }
 
 // volumeDeps 是卷域（卷集合/配额/容量/镜像/分层/保留/轮转）域依赖。

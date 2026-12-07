@@ -11,5 +11,5 @@
 #
 # 列：指标 <TAB> 上限 <TAB> 理由/备注
 files	125	顶层非测试文件数
-lines	28193	非测试代码行数
-handler_methods	565	`func (h *Handlers)` 方法数
+lines	27985	非测试代码行数
+handler_methods	562	`func (h *Handlers)` 方法数
