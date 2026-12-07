@@ -63,6 +63,10 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 		}
 		meta, err := resolveShare(ctx, normURL)
 		if err != nil {
+			// 分享已下架/删除是**永久条件** ⇒ 对齐成领域哨兵，执行器据此转人工（不再重试）。
+			if errors.Is(err, pikpak.ErrShareGone) {
+				return secretdata.AccountLink{}, fmt.Errorf("%w: %v", secretdata.ErrSourceGone, err)
+			}
 			return secretdata.AccountLink{}, fmt.Errorf("解析分享失败: %w", err)
 		}
 		file, perr := pickShareFile(meta, name, size)

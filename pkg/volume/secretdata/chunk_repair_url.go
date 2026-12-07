@@ -173,6 +173,9 @@ func (h *httpRangeSource) readWindowOnce(ctx context.Context, dst []byte, off in
 	return nil
 }
 
+// ErrSourceGone 表示「来源已不存在」（分享下架/删除）——永久条件，重试无用，只能换源。
+var ErrSourceGone = errors.New("secretdata: 来源已失效（分享不存在/已删除）")
+
 // ErrRemoteSourceTruncated 表示「源的数据被截断」：元数据长度完整，但 CDN 只开放了前面一段
 // （真机：免费账号约 56.9%），越界请求恒 416。**换链无用**（同一对象同一配额），只能换源。
 var ErrRemoteSourceTruncated = errors.New("secretdata: 源数据被截断（只开放部分字节）")

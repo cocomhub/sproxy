@@ -178,3 +178,16 @@ func TestWrapMetaSourceErr_TruncatedIsNotApplicable(t *testing.T) {
 		t.Fatal("必须保留原始原因")
 	}
 }
+
+// TestWrapMetaSourceErr_SourceGoneIsNotApplicable 来源分享已下架/删除（永久条件）⇒ 判「不适用」
+// 转人工换源（重试无用；真机 2026-12-07：分享 NOT_FOUND 每轮重试）。
+func TestWrapMetaSourceErr_SourceGoneIsNotApplicable(t *testing.T) {
+	t.Parallel()
+	err := wrapMetaSourceErr(fmt.Errorf("取账号区直链失败: %w", secretdata.ErrSourceGone))
+	if !errors.Is(err, issues.ErrNotApplicable) {
+		t.Fatalf("来源失效必须判不适用：%v", err)
+	}
+	if !errors.Is(err, secretdata.ErrSourceGone) {
+		t.Fatal("必须保留原始原因")
+	}
+}
