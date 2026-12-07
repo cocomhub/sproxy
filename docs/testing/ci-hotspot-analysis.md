@@ -1209,3 +1209,72 @@ PR 分析是**增量**的：日志明确写 `Sensor EnterpriseTextAndSecretsSens
 - **配额守卫不能只依赖 cron**：GitHub 的 `schedule` 在高负载/高频合并期会被丢弃，
   必须绑到确定性事件（`workflow_run`）上；
 - 治理上线后**第二天要复查一次真实总量**，否则「设计好的预算」只是纸面数字。
+
+## 18. 12-06 的 wall 暴涨到 1265s：repair/assert 用例的 blocklet 粒度太细（2026-12-07）
+
+### 18.1 现象
+
+12-06 的 master run wall **855–1265s**（中位 1012s），比 12-04 的 389–629s 明显恶化。
+逐 job 拆解发现 **wall 完全由 `Test Heavy (windows, race)` 决定**：
+
+| run | `Test Heavy (windows)` 的 `go test` |
+| --- | --- |
+| 12-04 08:50 | 169s（报文 147.6s）|
+| 12-04 09:52 | 256s（报文 227.4s）|
+| **12-06 20:14** | **1172s（报文 1140.5s，`-timeout=20m` 已近）** |
+
+其余 job 正常（Sonar 174s、UI E2E 299s、Fuzz 318s）。
+
+### 18.2 真因：两个夹具把 blocklet 切到 64–128 B
+
+`go test -v` 的 top-10 全部是 12-06/12-07 新增的 repair/assert 用例，合计 **1255s**（全包 1801s）：
+
+| 用例 | 耗时（未修，`-v` 汇总） |
+| --- | --- |
+| `TestRepairMissingChunks_RepairsOnlyMissing` | **217s** |
+| `TestRepairChunksFromLocalSource_BacksUpThenRepairs` | **211s** |
+| `TestUpdateMetaExtra_AssertsChunks` | 118s |
+| `TestAssertChunksPresent_DetectsMissing` | 90s |
+| `TestAssertEntryChunksPresent_SkipsWhenNewContainersCreated` | 105s |
+
+`writeConvMultiChunk` / `writeConvFile` 用 `Block:{random, 64, 128}` 配 **~680 KiB payload**
+⇒ **约 7000 个 blocklet**，单次写入上千次 AES-GCM 密封 + 元数据。
+而这两个文件断言的是**分块（chunk）级**语义（哪个 chunk 缺失、只修那一个、按 chunk 名比对可见性）
+—— **与 blocklet 粒度无关**；64–128 B 是误抄自「小 payload 夹具」的粒度。
+
+### 18.3 修法：只改两个夹具的 `Block` 策略（64–128 B → 4–8 KiB）
+
+payload / chunk 数量 / 断言全部不动。
+
+**隔离用例 A/B（同一次会话内，各 2 次，4 核 `-race`）**：
+
+| 用例 | 未修 | 已修 | 倍数 |
+| --- | --- | --- | --- |
+| `TestRepairMissingChunks_RepairsOnlyMissing` | 50.6s / 46.1s | **2.90s / 3.19s** | **≈16×** |
+| `TestAssertChunksPresent_DetectsMissing` | 37.5s / 37.5s | **9.22s / 9.76s** | **≈4×** |
+
+**整包 `-v` 汇总**（同一棵树）：用例耗时求和 **1801s → 483s（−73%）**。
+
+> **整包 wall 未给单值**：本机当时被其它负载严重干扰，复测出现 384s / 1389s / 216s 这种离群
+> （同一份代码差 6 倍）⇒ 不做单点声明。CI 才是权威度量（见 18.6 待验证项）。
+
+### 18.4 变异验证（降粒度后仍守得住原契约）
+
+| 变异 | 结果 |
+| --- | --- |
+| `assertChunksPresent` 直接 `return` | 红：`必须恰好登记 1 条缺失事项：[]` |
+| `RepairMissingChunks` 改成「修全部分块」 | 红：`应只修复缺失的那块（got [0..116] want index 1）` |
+
+### 18.5 ★ 两个测量方法教训（本轮都踩了）
+
+1. **`git checkout -- <file>` 恢复的是 HEAD，不是「修改前」**：提交之后再 `checkout --`
+   拿到的仍是含修改的版本。要做 A/B 必须显式取基线：`git show <base-commit>:<path> > <path>`。
+   本轮因此先得到「无收益」的错误结论（A/B 两边其实都是修复版）。
+2. **本机 A/B 必须重复 + 看区间**：同一份代码在本机测出过 384s / 1389s / 216s（差 6 倍）。
+   单值差异 <30% 一律视为噪声；只有「同一会话内交替重复且区间不重叠」才算证据。
+
+### 18.6 待验证（合并后）
+
+合并后核对 CI 的 `Test Heavy (windows, race)` 的 `go test` 步骤是否从 ~1140s 明显回落；
+若回落幅度小于收敛后的用例数比例，说明 CI 侧另有放大因素（如 2 核 + Defender 扫描），
+届时再按 §16 的 WSL/CI 对齐方法单独分析。
