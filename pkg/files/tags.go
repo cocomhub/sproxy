@@ -277,7 +277,12 @@ func (s *Service) tagsFor(owner string, tnt *storage.Tenant, rel string) []strin
 	if tnt == nil || tnt.Root() == nil {
 		return nil
 	}
-	return s.tagBackendFor(owner, tnt, rel).load(context.Background())
+	if tags, ok := s.cachedTagRead(owner, rel); ok {
+		return tags
+	}
+	tags := s.tagBackendFor(owner, tnt, rel).load(context.Background())
+	s.cacheTagRead(owner, rel, tags)
+	return tags
 }
 
 // setTagsFor 写入某文件的标签（**生产路径唯一入口**）。
@@ -285,7 +290,11 @@ func (s *Service) setTagsFor(owner string, tnt *storage.Tenant, rel string, tags
 	if tnt == nil || tnt.Root() == nil {
 		return errors.New("标签存储路径派生失败")
 	}
-	return s.tagBackendFor(owner, tnt, rel).store(context.Background(), tags)
+	if err := s.tagBackendFor(owner, tnt, rel).store(context.Background(), tags); err != nil {
+		return err
+	}
+	s.invalidateTagRead(owner, rel)
+	return nil
 }
 
 // metaAssertProvider 断言 FS 是否提供卷原生 meta 读取（secretdata / trusted 等）。

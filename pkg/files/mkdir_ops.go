@@ -416,6 +416,7 @@ func (s *Service) removeTags(f *fileOp, rel string) { s.removeTagsByRel(f.owner,
 // removeTagsByRel 按 owner + rel（可带 `user/` 前缀）清理标签文件——**标签清理的唯一实现**。
 // 供 delete 收尾（`removeTags`）与回收站永久删除（`purgeTrashAt`）共用，避免出现第二份实现。
 func (s *Service) removeTagsByRel(owner, rel string) {
+	s.invalidateTagRead(owner, rel)
 	tnt := s.tagsTenant(owner)
 	if tnt == nil || tnt.Root() == nil {
 		return
