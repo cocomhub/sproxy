@@ -308,7 +308,12 @@ func (s *Service) maybeWrapChunkVerify(w http.ResponseWriter, r *http.Request, r
 	return file, fcloser, true
 }
 
-// openEncryptedChunkSource 打开加密卷解密流并丢弃 offset 字节（解密流无任意 Seek）。
+// openEncryptedChunkSource 打开加密卷解密流并定位到明文 offset。
+//
+// 解密流现在支持正偏移 SeekStart（`encReadCloser.seekStart` 走 `SeekPlain`：只读每块 4B
+// 长度头并 Seek，不解密前缀块）。旧实现 `io.CopyN(io.Discard, rc, offset)` 会把 offset
+// 之前的所有块都解密——16 GiB 文件的末尾 4 MiB 分块要解密 16 GiB（O(offset)），分块下载
+// 在越靠后越慢。定位统一交给 Seek，保持与整文件 Range/播放器拖动同一快速路径。
 func (s *Service) openEncryptedChunkSource(w http.ResponseWriter, root *storage.Root, dp DownloadPath, offset int64) (io.ReadSeeker, io.Closer, bool) {
 	rc, oerr := root.OpenDecrypted(dp.Rel)
 	if oerr != nil {
@@ -319,21 +324,29 @@ func (s *Service) openEncryptedChunkSource(w http.ResponseWriter, root *storage.
 		}
 		return nil, nil, false
 	}
-	// 解密流无任意 Seek（现已支持正偏移 SeekStart，此处仍用 CopyN 保持 O(offset) 语义一致）：
-	// Discard offset 字节。偏移超出明文长度（并发截断/越界）→ 416（与 chunkReadParams 同语义）。
-	if _, derr := io.CopyN(io.Discard, rc, offset); derr != nil {
-		_ = rc.Close()
-		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkOffsetBeyondEOF}, http.StatusRequestedRangeNotSatisfiable)
-		return nil, nil, false
-	}
-	// encReadCloser 实现 Seek（仅 0 重开），满足 io.ReadSeeker 接口。
 	rs, ok := rc.(io.ReadSeeker)
 	if !ok {
 		_ = rc.Close()
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgAccessFile}, http.StatusInternalServerError)
 		return nil, nil, false
 	}
+	// 偏移超出明文长度（并发截断/越界）→ 416（与 chunkReadParams 同语义）。
+	if serr := seekDecryptedStart(rs, offset); serr != nil {
+		_ = rc.Close()
+		s.sendJSON(w, UploadResponse{Success: false, Message: msgChunkOffsetBeyondEOF}, http.StatusRequestedRangeNotSatisfiable)
+		return nil, nil, false
+	}
 	return rs, rc, true
+}
+
+// seekDecryptedStart 把解密流定位到明文 offset：offset<=0 不重开；正偏移走 Seek
+// （OpenDecrypted 实现为块头跳过），绝不能 Read/CopyN 丢弃前缀。
+func seekDecryptedStart(rs io.ReadSeeker, offset int64) error {
+	if offset <= 0 {
+		return nil
+	}
+	_, err := rs.Seek(offset, io.SeekStart)
+	return err
 }
 
 // openPlainChunkSource 打开普通（非加密）卷文件句柄。
