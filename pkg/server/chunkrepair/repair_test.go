@@ -58,25 +58,25 @@ func TestOutcomeErr(t *testing.T) {
 }
 
 // TestPickResolvedDirect_MatchesBySizeWhenNameDiffers 真机形态（2026-12-06）：
-// meta 存**归档展示名**（`NHDTB-035 ….avi`），分享内是**原始名**（`…/nhdtb-035.avi`）⇒
+// meta 存**归档展示名**（`EXAMPLE-035 ….avi`），分享内是**原始名**（`…/EXAMPLE-035.avi`）⇒
 // 严格按 name 匹配会 0 命中，自动修复永远失败。size 唯一即应命中。
 func TestPickResolvedDirect_MatchesBySizeWhenNameDiffers(t *testing.T) {
 	t.Parallel()
 	files := []downloader.ResolvedFile{
 		{Name: "dir/other.avi", Size: 111, DirectLink: "https://cdn/other"},
-		{Name: "dir/nhdtb-035.avi", Size: 1695755534, DirectLink: "https://cdn/target"},
+		{Name: "dir/EXAMPLE-035.avi", Size: 1073741824, DirectLink: "https://cdn/target"},
 	}
-	got, err := PickResolvedDirect(&downloader.ResolveInfo{Files: files}, 1695755534,
-		"NHDTB-035 万引きした女子校生に腰が抜けて立てなくなるほど潮吹き身体検査.avi")
+	got, err := PickResolvedDirect(&downloader.ResolveInfo{Files: files}, 1073741824,
+		"EXAMPLE-035 归档展示名.avi")
 	if err != nil || got != "https://cdn/target" {
 		t.Fatalf("size 唯一命中应直接用：%q %v", got, err)
 	}
 	// 等大候选多个 ⇒ 退回 name（basename、大小写不敏感）。
 	dup := []downloader.ResolvedFile{
-		{Name: "a/NHDTB-035.avi", Size: 100, DirectLink: "https://cdn/a"},
+		{Name: "a/EXAMPLE-035.avi", Size: 100, DirectLink: "https://cdn/a"},
 		{Name: "b/other.avi", Size: 100, DirectLink: "https://cdn/b"},
 	}
-	if got, err := PickResolvedDirect(&downloader.ResolveInfo{Files: dup}, 100, "NHDTB-035.avi"); err != nil || got != "https://cdn/a" {
+	if got, err := PickResolvedDirect(&downloader.ResolveInfo{Files: dup}, 100, "EXAMPLE-035.avi"); err != nil || got != "https://cdn/a" {
 		t.Fatalf("等大时应按 name 挑：%q %v", got, err)
 	}
 }

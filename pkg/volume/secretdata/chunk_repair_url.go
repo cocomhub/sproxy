@@ -49,7 +49,7 @@ type httpRangeSource struct {
 	size   int64
 	// refresh 可选：链接失效/被配额掐断时**重新解析**出新直链（返回新 URL）。
 	//
-	// 真机实测（2026-12-06，NHDTB-035）：pikpak 直链在**累计 140 MiB** 处稳定 `unexpected EOF`
+	// 真机实测（2026-12-06）：pikpak 匿名直链在**累计 140 MiB** 处稳定 `unexpected EOF`
 	// （不是过期，同一偏移每次必现）⇒ 单链接无法覆盖 151 MB 的块。修复侧按窗重试时换成新链接即可续读。
 	refresh func(ctx context.Context) (string, error)
 	// refreshes 记录已刷新次数（bounded，防无限换链接）。
@@ -65,7 +65,7 @@ func (h *httpRangeSource) Close() error { return nil }
 // ReadAt 实现 io.ReaderAt（用单个 Range 请求）。支持并发调用（http.Client 安全）。
 // repairReadWindow 是远端源单次 Range 请求的窗口大小（2026-12-06 真机修复）。
 //
-// 为什么必须分窗：修复按**整块**读明文（真机 NHDTB-035 单块 151 MB）——一次请求 151 MB
+// 为什么必须分窗：修复按**整块**读明文（真机单块可达 151 MB）——一次请求 151 MB
 // 会被单次请求超时打断（实测「要 151223564，得 34119669: context deadline exceeded」），
 // 且要在内存里攒满整块。分窗后每个请求只 ~4 MiB（1–4 s 量级），既有超时语义成立，
 // 失败也能快速定位到具体窗口。

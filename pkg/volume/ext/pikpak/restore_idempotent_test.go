@@ -207,7 +207,7 @@ func TestLocateRestoredFileIn_File(t *testing.T) {
 }
 
 // TestSameRestoredName 钉住「pikpak 去重重命名」判据（真机 2026-12-07：
-// 同目录同名副本被改名为 `nhdtb-035(1).avi`，按精确名匹配会漏 ⇒ 定位失败）。
+// 同目录同名副本被改名为 `EXAMPLE-035(1).avi`，按精确名匹配会漏 ⇒ 定位失败）。
 func TestSameRestoredName(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -199,7 +199,7 @@ func LocateRestoredFileIn(ctx context.Context, api restoreIdempotentAPI, fid, wa
 }
 
 // sameRestoredName 判定转存产物是否为期望文件：精确同名，或 pikpak 去重后重命名的
-// `<base>(N)<ext>`（同目录同名副本会被改名为 `nhdtb-035(1).avi`——真机 2026-12-07 实测）。
+// `<base>(N)<ext>`（同目录同名副本会被改名为 `EXAMPLE-035(1).avi`——真机 2026-12-07 实测）。
 func sameRestoredName(got, want string) bool {
 	if got == want {
 		return true

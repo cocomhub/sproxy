@@ -15,7 +15,7 @@ func TestIsTenantDirName(t *testing.T) {
 		name string
 		want bool
 	}{
-		{"ak-6c98ed25bcdc82096557df87c9c5ab07", true},
+		{"ak-0123456789abcdef0123456789abcdef", true},
 		{"anonymous", true}, // 匿名租户是**合法租户**（历史语义，非功能桶）
 		{"meta", false},     // 保留功能桶（真机 WARN 的 owner）
 		{"user", false},     // 保留功能桶

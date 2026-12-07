@@ -58,8 +58,8 @@ func (rt *followHopRT) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 const (
-	ksMagnet = "https://keepshare.org/p5uj7smo/magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=NHDTC-230"
-	ksCC     = "https://keepshare.cc/p5uj7smo/magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=NHDTC-230"
+	ksMagnet = "https://keepshare.org/pEXAMPLEID001/magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=EXAMPLE-230"
+	ksCC     = "https://keepshare.cc/pEXAMPLEID001/magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=EXAMPLE-230"
 	ksPIK    = "https://mypikpak.com/s/VP5omDbRWBLhBU15uGQcBGGNo2/TOKEN"
 )
 
@@ -85,7 +85,7 @@ func TestFollowKeepshareShareID_KeepsMagnetQuery(t *testing.T) {
 		t.Fatalf("应有 2 跳请求（org→cc, cc→mypikpak），got %d: %v", len(rt.seen), rt.seen)
 	}
 	for i, u := range rt.seen {
-		if !strings.Contains(u, "magnet:?xt=urn:btih:") || !strings.Contains(u, "dn=NHDTC-230") {
+		if !strings.Contains(u, "magnet:?xt=urn:btih:") || !strings.Contains(u, "dn=EXAMPLE-230") {
 			t.Fatalf("第 %d 跳请求丢失 magnet 参数（keepshare 会 404）：%s", i+1, u)
 		}
 	}
@@ -95,7 +95,7 @@ func TestFollowKeepshareShareID_KeepsMagnetQuery(t *testing.T) {
 // keepshare 返回 404（无 Location）⇒ 报「终点非 PikPak 分享」——这正是我此前误判"服务终止"的场景。
 func TestFollowKeepshareShareID_TruncatedMagnetWouldFail(t *testing.T) {
 	t.Parallel()
-	noMagnet := "https://keepshare.org/p5uj7smo"
+	noMagnet := "https://keepshare.org/pEXAMPLEID001"
 	rt := &followHopRT{hops: map[string]struct {
 		code int
 		loc  string
