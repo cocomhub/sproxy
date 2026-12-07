@@ -36,7 +36,12 @@ var readContractRowRe = regexp.MustCompile(`(?m)^\|\s*` + "`" + `GET [^` + "`" +
 var backtickNameRe = regexp.MustCompile("`([a-z][a-z0-9_]*)`")
 
 // incompletenessFieldRe 匹配「表达结果不完整/未知」的 json 字段名（R78 的**反向**判据）。
-var incompletenessFieldRe = regexp.MustCompile(`^(?:partial|partial_reasons|truncated|failed_[a-z_]+|[a-z_]*_known|has_quota|skipped)$`)
+// incompletenessFieldRe 匹配「结果不完整 / 不确定运行」类字段。
+//
+// `concurrent`（2026-12-04 补）：服务端 busy 时返回的空报告（`total:0` + 全空列表）
+// 与「真的跑完且没问题」**数据同形** ⇒ 它是「本次没跑」的唯一机器可判定信号，
+// 必须登记到 `docs/read-contracts.md`（并由 R78 强制有前端消费方）。
+var incompletenessFieldRe = regexp.MustCompile(`^(?:partial|partial_reasons|truncated|failed_[a-z_]+|[a-z_]*_known|has_quota|skipped|concurrent)$`)
 
 // TestReadContract_IncompletenessFieldsDocumented 代码里新增「不完整/未知」字段必须登记到读面文档。
 //
@@ -74,7 +79,7 @@ func TestReadContract_IncompletenessFieldsDocumented(t *testing.T) {
 // TestReadContract_IncompletenessGate_SelfTest 反向判据的自测（合成样本）。
 func TestReadContract_IncompletenessGate_SelfTest(t *testing.T) {
 	t.Parallel()
-	yes := []string{"partial", "partial_reasons", "truncated", "failed_volumes", "usage_known", "has_quota", "skipped"}
+	yes := []string{"partial", "partial_reasons", "truncated", "failed_volumes", "usage_known", "has_quota", "skipped", "concurrent"}
 	for _, f := range yes {
 		if !incompletenessFieldRe.MatchString(f) {
 			t.Fatalf("应识别为「不完整/未知」字段：%s", f)
