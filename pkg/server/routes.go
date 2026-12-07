@@ -21,6 +21,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
+
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
+	"github.com/cocomhub/sproxy/pkg/server/signaling"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
@@ -261,7 +267,11 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	}
 
 	h := &Handlers{
-		cfgPtr:            opts.CfgPtr,
+		cfgPtr: opts.CfgPtr,
+		// 集群协调面：配置指针与日志器在建 Handlers 时即注入（节点注册表随后
+		// 由 SetNodeRegistry 补上；未启用集群时全部 no-op，单节点零回归）。
+		clusterCoord:      &clustercoord.Service{},
+		chunkRepair:       &chunkrepair.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -271,7 +281,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		rebalanceProg:     metrics.NewRebalanceProgress(),
 		shareStore:        share.NewStore(log.With("component", "share")),
 		routeTable:        opts.RouteTable,
-		signalBroker:      NewSignalBroker(opts.RouteTable),
+		signalBroker:      signaling.NewSignalBroker(opts.RouteTable),
 		hubPersist:        opts.HubPersist,
 		hubID:             cfg.Hub.NodeID,
 		removeMovedSource: opts.RemoveMovedSource, // 测试注入 opt；nil = 默认 storage.Root.Remove
@@ -386,6 +396,21 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 只在**淘汰候选排序**里用（不可达优先），不参与读写语义；解析器未装配 ⇒ 判定恒真。
 	// 见 cache_reachability.go 与 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
 	h.cacheWiring.InstallCacheReachability()
+
+	// 集群协调面：配置指针 + 日志器（节点注册表已由 SetNodeRegistry 注入）。
+	h.clusterCoord.SetConfig(h.cfgPtr)
+	h.clusterCoord.SetLogger(h.logger)
+	// 缺失分块修复面：卷集合 + 配置 + 事项中心 + 审计/归属解析。
+	h.chunkRepair.SetVolSet(h.volSet)
+	h.chunkRepair.SetConfig(h.cfgPtr)
+	h.chunkRepair.SetIssueCenter(h.issueCenter)
+	h.chunkRepair.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.chunkRepair.SetEventSink(func(c context.Context, evt chunkrepair.Event) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
 
 	return h
 }

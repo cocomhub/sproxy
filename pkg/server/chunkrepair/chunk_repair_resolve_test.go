@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package chunkrepair
 
 // chunk_repair_resolve_test.go 钉住「修复成功后自动闭环事项」（2026-12-06）：
 // 修复与事项长期脱节 ⇒ 清单永不收敛，运维还得逐条 issues-resolve。
@@ -25,9 +25,9 @@ func TestResolveChunkMissingIssue_Success(t *testing.T) {
 	c := newIssueCenterForTest(t)
 	// 先登记一条缺块事项（与 domain 上报路径同形态）。
 	c.ReportStorageIssue("v1", string(issues.KindBlobChunkMissing), "a/x.bin", "缺 1 块", false)
-	h := &Handlers{issueCenter: c}
+	h := &Service{issueCenter: c}
 
-	h.resolveChunkMissingIssue(context.Background(), "v1", "a/x.bin",
+	h.ResolveChunkMissingIssue(context.Background(), "v1", "a/x.bin",
 		registry.ChunkRepairReport{Repaired: []int{3}})
 
 	got, ok := c.Manager().Get(issues.ItemID(issues.KindBlobChunkMissing, "v1", "a/x.bin"))
@@ -54,8 +54,8 @@ func TestResolveChunkMissingIssue_NotResolvedCases(t *testing.T) {
 			t.Parallel()
 			c := newIssueCenterForTest(t)
 			c.ReportStorageIssue("v1", string(issues.KindBlobChunkMissing), "a/x.bin", "缺 1 块", false)
-			h := &Handlers{issueCenter: c}
-			h.resolveChunkMissingIssue(context.Background(), "v1", "a/x.bin", tc.rep)
+			h := &Service{issueCenter: c}
+			h.ResolveChunkMissingIssue(context.Background(), "v1", "a/x.bin", tc.rep)
 			got, _ := c.Manager().Get(issues.ItemID(issues.KindBlobChunkMissing, "v1", "a/x.bin"))
 			if got.Status == issues.StatusResolved {
 				t.Fatalf("%s 时不得闭环（清单必须反映真实状态）", tc.name)

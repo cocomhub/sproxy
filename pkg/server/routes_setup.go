@@ -378,7 +378,7 @@ func (h *Handlers) restoreSignalAndSnapshot(opts RegisterRoutesOpts) {
 	// 启动时恢复持久化的信令收件箱（节点注册已在 cmd 层通过 RestoreFromSnapshot
 	// 灌入 routeTable；此处把 messages 灌入 SignalBroker 队列，重启不丢待投递信令）。
 	if len(opts.HubRestoredMessages) > 0 {
-		hub.RestoreSignalQueue(h.signalBroker.queue, opts.HubRestoredMessages)
+		hub.RestoreSignalQueue(h.signalBroker.Queue(), opts.HubRestoredMessages)
 	}
 
 	if h.routeTable != nil {
@@ -392,7 +392,7 @@ func (h *Handlers) restoreSignalAndSnapshot(opts RegisterRoutesOpts) {
 				snap := hub.SnapshotRouteTable(h.routeTable)
 				// M4：与 FlushSignal 一致，用 signalSnapshots 过滤孤儿收件箱
 				// （节点已不在路由表），避免 onChange 路径把死信写入持久化文件。
-				snap.Messages = h.signalBroker.signalSnapshots()
+				snap.Messages = h.signalBroker.SignalSnapshots()
 				return snap
 			})
 		})
@@ -808,7 +808,7 @@ func registerHubRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts Regist
 		}
 		signalPost := func(kind hub.SignalKind) http.HandlerFunc {
 			hf := func(w http.ResponseWriter, r *http.Request) {
-				broker.handleSignalPost(w, r, kind)
+				broker.HandleSignalPost(w, r, kind)
 			}
 			if signalPostRL == nil {
 				return hf
@@ -820,17 +820,17 @@ func registerHubRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts Regist
 		// candidate 端点为 trickle ICE 预留注入点（当前 non-trickle 全内联 SDP，
 		// 无生产 sender——保留兼容旧对端与未来增量，见 hub.SignalKind 注释）。
 		srvMux.HandleFunc("POST /api/signal/candidate", h.authMiddleware(signalPost(hub.SignalCandidate)))
-		srvMux.HandleFunc("GET /api/signal/poll/{peer}", h.authMiddleware(broker.handleSignalPoll))
+		srvMux.HandleFunc("GET /api/signal/poll/{peer}", h.authMiddleware(broker.HandleSignalPoll))
 		localMux.HandleFunc("POST /api/signal/offer", func(w http.ResponseWriter, r *http.Request) {
-			broker.handleSignalPost(w, r, hub.SignalOffer)
+			broker.HandleSignalPost(w, r, hub.SignalOffer)
 		})
 		localMux.HandleFunc("POST /api/signal/answer", func(w http.ResponseWriter, r *http.Request) {
-			broker.handleSignalPost(w, r, hub.SignalAnswer)
+			broker.HandleSignalPost(w, r, hub.SignalAnswer)
 		})
 		localMux.HandleFunc("POST /api/signal/candidate", func(w http.ResponseWriter, r *http.Request) {
-			broker.handleSignalPost(w, r, hub.SignalCandidate)
+			broker.HandleSignalPost(w, r, hub.SignalCandidate)
 		})
-		localMux.HandleFunc("GET /api/signal/poll/{peer}", broker.handleSignalPoll)
+		localMux.HandleFunc("GET /api/signal/poll/{peer}", broker.HandleSignalPoll)
 
 		srvMux.HandleFunc("GET /api/hub/nodes", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubNodesRoute(h, w, r) }))
 		srvMux.HandleFunc("DELETE /api/hub/nodes/{id}", h.authMiddleware(func(w http.ResponseWriter, r *http.Request) { hubRemoveNodeRoute(h, w, r) }))

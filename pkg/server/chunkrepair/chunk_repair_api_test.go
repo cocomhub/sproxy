@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package chunkrepair
 
 // chunk_repair_api_test.go 钉住「只修缺失分块」HTTP 面的安全门禁（2026-12-04）。
 
@@ -40,18 +40,18 @@ func (f *fakeRepairer) RepairChunksFromLocalSource(_ context.Context, rel, sourc
 	return registry.ChunkRepairReport{Rel: rel, Missing: []int{3}, Repaired: []int{3}, DryRun: dry}, nil
 }
 
-func newRepairTestHandlers(t *testing.T, be registry.ExternalBackend) *Handlers {
+func newRepairTestHandlers(t *testing.T, be registry.ExternalBackend) *Service {
 	t.Helper()
 	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
 	t.Cleanup(func() { _ = set.Close() })
-	return &Handlers{volSet: set}
+	return &Service{volSet: set}
 }
 
-func postRepair(h *Handlers, body string) *httptest.ResponseRecorder {
+func postRepair(h *Service, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/repair-chunks", strings.NewReader(body))
 	req.SetPathValue("name", "v1")
 	rec := httptest.NewRecorder()
-	h.chunkRepairHandler(rec, req)
+	h.ChunkRepairHandler(rec, req)
 	return rec
 }
 
@@ -202,7 +202,7 @@ func TestChunkRepairAPI_SourceURLUsesAllowHosts(t *testing.T) {
 	h := newRepairTestHandlers(t, &fakeBackendWithURLRepair{fakeURLRepairer: rep})
 	cfg := config.Default()
 	cfg.RepairSourceAllowHosts = []string{"example.com"}
-	var cp atomic.Pointer[Config]
+	var cp atomic.Pointer[config.Config]
 	cp.Store(cfg)
 	h.cfgPtr = &cp
 	rec := postRepair(h, `{"path":"jav/a/x.mp4","source_url":"https://example.com/x","dry_run":true}`)

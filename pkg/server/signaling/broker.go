@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package signaling
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
-// SignalBroker 封装 hub 端的信令队列，挂在 Handlers 上。
+// SignalBroker 封装 hub 端的信令队列（hub 信令面唯一实现）。
 // rt 用于校验信令消息的 from/to 必须是已注册节点（已准入节点信任域内的
 // 身份绑定：阻止向不存在/未注册节点投递或轮询）。
 type SignalBroker struct {
@@ -80,7 +80,7 @@ func (b *SignalBroker) FlushSignal(persist *hub.Persister) error {
 	return persist.FlushFn(func() *hub.Snapshot {
 		snap := &hub.Snapshot{
 			Nodes:    hub.SnapshotRouteTable(b.rt).Nodes,
-			Messages: b.signalSnapshots(),
+			Messages: b.SignalSnapshots(),
 		}
 		if len(snap.Nodes) == 0 && len(snap.Messages) == 0 {
 			return nil
@@ -94,7 +94,7 @@ func (b *SignalBroker) FlushSignal(persist *hub.Persister) error {
 // 也无人消费，只会白白占配额）。路由表为 nil（hub 未启用）时返回 nil。
 // 三条持久化路径共用：FlushSignal（信令入队/消费后）、onChange（节点注册/
 // 移除后）与停服 Flush（snapshotCurrent）——保证任何镜像都不含孤儿死信。
-func (b *SignalBroker) signalSnapshots() []hub.MessageSnap {
+func (b *SignalBroker) SignalSnapshots() []hub.MessageSnap {
 	if b.rt == nil {
 		return nil
 	}
@@ -114,15 +114,15 @@ func (b *SignalBroker) signalSnapshots() []hub.MessageSnap {
 // maxSignalBodyBytes 是单条信令消息体的最大字节数（SDP 通常 < 8 KiB）。
 const maxSignalBodyBytes = 8 << 10
 
-// signalNodeHeader 是客户端声明自身节点 ID 的请求头。
+// SignalNodeHeader 是客户端声明自身节点 ID 的请求头。
 // 身份绑定：post 的 From 与 poll 的 peer 必须等于调用方声明的 node-id，
 // 防止已准入节点互相冒充/窃听对方收件箱。
-const signalNodeHeader = "X-Node-ID"
+const SignalNodeHeader = "X-Node-ID"
 
-// signalNodeSecretHeader 是客户端声明自身 per-node secret 的请求头（I1）。
+// SignalNodeSecretHeader 是客户端声明自身 per-node secret 的请求头（I1）。
 // 服务端用 B1 下发的 NodeInfo.Secret 恒定时间比对，防止已准入节点以他人
 // node-id 窃听收件箱 / 投毒 SDP（零成本静默冒充被关闭）。
-const signalNodeSecretHeader = "X-Node-Secret"
+const SignalNodeSecretHeader = "X-Node-Secret"
 
 // signalPollBackoff 是 kind 过滤下队列积压其他 kind 消息时的轮询退避，
 // 避免 Wait 立即返回（有积压即唤醒）导致的空转忙等（I5/I9）。
@@ -137,7 +137,7 @@ func (b *SignalBroker) callerNode(r *http.Request) (hub.NodeID, error) {
 	if b.rt == nil {
 		return "", errSignalHubDisabled
 	}
-	node := r.Header.Get(signalNodeHeader)
+	node := r.Header.Get(SignalNodeHeader)
 	if node == "" {
 		return "", errSignalMissingNode
 	}
@@ -153,7 +153,7 @@ func (b *SignalBroker) callerNode(r *http.Request) (hub.NodeID, error) {
 		// 必须显式短路，否则空 header 对空 secret 会通过恒定时间比对。
 		return "", errSignalSecretMismatch
 	}
-	secret := r.Header.Get(signalNodeSecretHeader)
+	secret := r.Header.Get(SignalNodeSecretHeader)
 	if subtle.ConstantTimeCompare([]byte(secret), []byte(info.Secret)) != 1 {
 		return "", errSignalSecretMismatch
 	}
@@ -170,7 +170,7 @@ func signalErrorCode(err error) int {
 
 var (
 	errSignalHubDisabled       = &signalError{msg: errMsgHubNotEnabled, code: http.StatusNotFound}
-	errSignalMissingNode       = &signalError{msg: "缺少 " + signalNodeHeader + " 请求头", code: http.StatusBadRequest}
+	errSignalMissingNode       = &signalError{msg: "缺少 " + SignalNodeHeader + " 请求头", code: http.StatusBadRequest}
 	errSignalNodeNotRegistered = &signalError{msg: "节点未注册", code: http.StatusBadRequest}
 	errSignalPeerMismatch      = &signalError{msg: "poll peer 与调用方节点身份不一致", code: http.StatusForbidden}
 	errSignalSecretMismatch    = &signalError{msg: "节点信令 secret 不匹配", code: http.StatusForbidden}
@@ -188,7 +188,7 @@ func (e *signalError) Error() string { return e.msg }
 // kind ∈ offer|answer|candidate（candidate 为 trickle ICE 预留注入点，当前 ICE 全
 // 内联 SDP，未见生产 candidate 消息——保留端点兼容旧对端与未来增量）。
 // 身份绑定：msg.From 必须等于调用方声明的 node-id（X-Node-ID 头），且已注册。
-func (b *SignalBroker) handleSignalPost(w http.ResponseWriter, r *http.Request, kind hub.SignalKind) {
+func (b *SignalBroker) HandleSignalPost(w http.ResponseWriter, r *http.Request, kind hub.SignalKind) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSignalBodyBytes)
 	from, cerr := b.callerNode(r)
 	if cerr != nil {
@@ -207,7 +207,7 @@ func (b *SignalBroker) handleSignalPost(w http.ResponseWriter, r *http.Request, 
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		sendJSONResponse(w, response{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return
 	}
 	// 身份绑定：From 完全由服务端从 X-Node-ID 派生，忽略 body 里的 From。
@@ -258,7 +258,7 @@ func (b *SignalBroker) handleSignalPost(w http.ResponseWriter, r *http.Request, 
 // handleSignalPoll 处理 GET /api/signal/poll/{peer}：长轮询目标 peer 的收件箱。
 // 返回 [{...}] 数组（可能为空）。每条消息被取走即从队列删除。
 // 身份绑定：peer 必须等于调用方声明的 node-id（只能轮询自己的收件箱）。
-func (b *SignalBroker) handleSignalPoll(w http.ResponseWriter, r *http.Request) {
+func (b *SignalBroker) HandleSignalPoll(w http.ResponseWriter, r *http.Request) {
 	peer := r.PathValue("peer")
 	if peer == "" {
 		http.Error(w, "缺少 peer", http.StatusBadRequest)

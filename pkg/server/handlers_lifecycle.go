@@ -174,7 +174,7 @@ func (h *Handlers) snapshotCurrent() *hub.Snapshot {
 	}
 	snap := hub.SnapshotRouteTable(h.routeTable)
 	// M4：与 FlushSignal / onChange 一致，过滤孤儿收件箱，避免停服快照写入死信。
-	snap.Messages = h.signalBroker.signalSnapshots()
+	snap.Messages = h.signalBroker.SignalSnapshots()
 	return snap
 }
 

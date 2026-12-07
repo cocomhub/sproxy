@@ -20,6 +20,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
+
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
+	"github.com/cocomhub/sproxy/pkg/server/signaling"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
@@ -389,7 +395,7 @@ type hubDeps struct {
 	relayStream *relaystream.RelayStreamHandler
 	// hubID 是本 hub 身份（config hub.node_id），跨 hub 转发防环路径记录用。
 	hubID        string
-	signalBroker *SignalBroker
+	signalBroker *signaling.SignalBroker
 	hubPersist   *hub.Persister // hub 状态持久化器（配置 hub.persist_file 时注入；nil = 不持久化）
 	// meshRuntimeInfo 是跨节点面/角色的**运行态**提供者（装配层注入，见 mesh_status.go）。
 	// nil = 未注入（视图只反映配置态）。
@@ -403,7 +409,11 @@ type hubDeps struct {
 type clusterDeps struct {
 	stateStore state.StateStore // 状态存储后端（statestore.md §5.2；nil = 未装配零回归）
 	// nodeRegistry 是集群节点注册表（roadmap 11.11 方案 A-⑤；nil = 单节点零回归）。
-	nodeRegistry  *NodeRegistry
+	nodeRegistry *clustercoord.NodeRegistry
+	// clusterCoord 是集群协调面（节点注册表 + 扩缩容管理；nil = 单节点零回归）。
+	clusterCoord *clustercoord.Service
+	// chunkRepair 是「只修复缺失分块」HTTP 面（nil = 未装配）。
+	chunkRepair   *chunkrepair.Service
 	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }

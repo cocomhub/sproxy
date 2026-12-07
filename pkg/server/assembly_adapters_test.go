@@ -15,6 +15,8 @@ import (
 	"io"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -45,7 +47,7 @@ func TestHandlers_AssemblyAccessors(t *testing.T) {
 	if h.aiPrivacy != priv {
 		t.Fatal("SetAIPrivacy 应写入 aiPrivacy")
 	}
-	nr := NewNodeRegistry(nil, testLogger())
+	nr := clustercoord.NewNodeRegistry(nil, testLogger())
 	h.SetNodeRegistry(nr)
 	if h.nodeRegistry != nr {
 		t.Fatal("SetNodeRegistry 应写入 nodeRegistry")

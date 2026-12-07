@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
+
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -100,7 +102,13 @@ func (h *Handlers) SetAIInsight(a *AIInsight) { h.aiInsight = a }
 func (h *Handlers) SetAIPrivacy(p *AIPrivacy) { h.aiPrivacy = p }
 
 // SetNodeRegistry 注入集群节点注册表（装配层调用；nil = 单节点零回归）。
-func (h *Handlers) SetNodeRegistry(r *NodeRegistry) { h.nodeRegistry = r }
+func (h *Handlers) SetNodeRegistry(r *clustercoord.NodeRegistry) {
+	h.nodeRegistry = r
+	if h.clusterCoord == nil {
+		h.clusterCoord = &clustercoord.Service{}
+	}
+	h.clusterCoord.SetNodeRegistry(r)
+}
 
 // SetIssueCenter 注入「待处理事项」中枢与可选的手动扫描实现（装配根在**卷装配完成后**调用；
 // 路由已在 RegisterRoutes 期注册，本方法只发布依赖 → 见 IssuesAPI 的并发语义注释）。

@@ -1676,7 +1676,7 @@ func (rt *runServerRuntime) setupClusterNodeRegistry(h *server.Handlers) error {
 	}
 	stateDir := filepath.Join(filepath.Dir(cfg.StorageRoot), "cluster-state")
 	st := state.NewLocalStateStore(stateDir, logger)
-	h.SetNodeRegistry(server.NewNodeRegistry(st, logger))
+	h.SetNodeRegistry(clustercoord.NewNodeRegistry(st, logger))
 	server.NewEventIndexBridge(h.EventsBus(), h.FileService(), logger).Start()
 	return nil
 }
