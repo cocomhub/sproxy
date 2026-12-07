@@ -167,7 +167,7 @@ func repairChunksFromRequest(h *Handlers, r *http.Request, req chunkRepairReques
 	return ur.RepairChunksFromURL(r.Context(), rel, req.SourceURL, repairSourceAllowHosts(h), req.BackupDir, req.DryRun)
 }
 
-// repairSourceAllowHosts 读取远端源主机白名单（配置默认空 = 禁用远端源，fail-closed）。
+// repairSourceAllowHosts 读取远端源主机白名单（空 = 禁用远端源，fail-closed）。
 func repairSourceAllowHosts(h *Handlers) []string {
 	if h.cfgPtr == nil {
 		return nil
@@ -193,15 +193,13 @@ func userRelForRequest(r *http.Request, p string) string {
 	}
 }
 
-// ===== 缺失分块事项的自动修复（逻辑在 pkg/server/chunkrepair；此处只做窄依赖委托）=====
-
+// 缺失分块事项的自动修复：逻辑在 pkg/server/chunkrepair，此处只做窄依赖委托。
 // chunkRepairDeps 组装子包需要的窄依赖（卷集合 + 配置）。
 func (h *Handlers) chunkRepairDeps() chunkrepair.Deps {
 	return chunkrepair.Deps{VolSet: func() *registry.Set { return h.volSet }, Cfg: func() *config.Config { return h.cfgPtr.Load() }}
 }
 
-// chunkMissingAutoRepairEnabled 报告该卷的缺失分块是否可被自动修复。
-func (h *Handlers) chunkMissingAutoRepairEnabled(volumeName string) bool {
+func (h *Handlers) chunkMissingAutoRepairEnabled(volumeName string) bool { // 卷级自动修复能力
 	if h == nil || h.cfgPtr == nil {
 		return false
 	}
