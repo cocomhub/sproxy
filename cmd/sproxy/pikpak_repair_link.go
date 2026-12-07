@@ -163,9 +163,45 @@ func pickShareFile(meta *pikpak.ShareMeta, name string, size int64) (*pikpak.Sha
 	if meta == nil || len(meta.Files) == 0 {
 		return nil, errors.New("分享内没有文件")
 	}
-	if file, ok := pickBySize(meta, size); ok {
-		return file, nil
+	if size > 0 {
+		return pickSameSize(meta, name, size)
 	}
+	// size 未知（老 meta）：只能按名字收敛，仍要求唯一。
+	return pickByName(meta, name)
+}
+
+// pickSameSize 在「已知期望大小」时挑文件：**必须先同大小**，再用名字收敛。
+//
+// 为什么不能按名字回落：缺块修复按 meta 的 `Offset/OrigSize` 取明文区间，大小不同就不是同一个
+// 对象；按名字挑到别的文件会先转存一整份（可达数 GB）再在长度校验处失败 —— 纯浪费
+// （真机 2026-12-07：两条记录源被替换，白转存 1.9 GB / 4.6 GB）。
+func pickSameSize(meta *pikpak.ShareMeta, name string, size int64) (*pikpak.ShareFile, error) {
+	var hits []*pikpak.ShareFile
+	for i := range meta.Files {
+		if meta.Files[i].Size == size {
+			hits = append(hits, &meta.Files[i])
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return nil, fmt.Errorf("分享内没有与 meta **同大小**的文件（期望 %d 字节）——源可能已被替换，拒绝转存", size)
+	}
+	var named []*pikpak.ShareFile
+	for _, f := range hits {
+		if nameMatchesShare(f.Name, name) {
+			named = append(named, f)
+		}
+	}
+	if len(named) == 1 {
+		return named[0], nil
+	}
+	return nil, fmt.Errorf("分享内有 %d 个同大小候选、其中 %d 个名字匹配（无法唯一确定，拒绝转存）", len(hits), len(named))
+}
+
+// pickByName 在 size 未知时按名字挑（必须唯一命中）。
+func pickByName(meta *pikpak.ShareMeta, name string) (*pikpak.ShareFile, error) {
 	var byName []*pikpak.ShareFile
 	for i := range meta.Files {
 		if nameMatchesShare(meta.Files[i].Name, name) {
@@ -176,31 +212,10 @@ func pickShareFile(meta *pikpak.ShareMeta, name string, size int64) (*pikpak.Sha
 	case 1:
 		return byName[0], nil
 	case 0:
-		return nil, fmt.Errorf("分享内没有与 meta 匹配的文件（name=%q size=%d）", name, size)
+		return nil, fmt.Errorf("分享内没有与 meta 匹配的文件（name=%q）", name)
 	default:
 		return nil, fmt.Errorf("分享内有 %d 个候选匹配（无法唯一确定，拒绝猜）", len(byName))
 	}
-}
-
-// pickBySize 按 size 唯一命中挑文件：恰好 1 个 ⇒ 返回它；多个 ⇒ 收敛候选集合（继续按 name 挑）；
-// 0 个/未给 size ⇒ 保持原集合。
-func pickBySize(meta *pikpak.ShareMeta, size int64) (*pikpak.ShareFile, bool) {
-	if size <= 0 {
-		return nil, false
-	}
-	var hits []*pikpak.ShareFile
-	for i := range meta.Files {
-		if meta.Files[i].Size == size {
-			hits = append(hits, &meta.Files[i])
-		}
-	}
-	if len(hits) == 1 {
-		return hits[0], true
-	}
-	if len(hits) > 1 {
-		meta.Files = deref(hits) // 收窄候选，供 name 二次筛选
-	}
-	return nil, false
 }
 
 // nameMatchesShare 允许只比 basename、大小写不敏感（meta 存归档名，分享内是原始名）。
@@ -215,15 +230,4 @@ func nameMatchesShare(shareName, metaName string) bool {
 		return s
 	}
 	return strings.EqualFold(base(shareName), base(metaName))
-}
-
-// deref 把指针切片转成值切片（仅用于重新组装的匹配集合）。
-func deref(in []*pikpak.ShareFile) []pikpak.ShareFile {
-	out := make([]pikpak.ShareFile, 0, len(in))
-	for _, f := range in {
-		if f != nil {
-			out = append(out, *f)
-		}
-	}
-	return out
 }

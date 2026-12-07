@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
@@ -155,5 +156,54 @@ func TestPikpakAccountLinker_PurgesRecycledCopyIdempotent(t *testing.T) {
 	}
 	if link.URL != "https://dl.example/own" {
 		t.Fatalf("直链错误：%q", link.URL)
+	}
+}
+
+// TestPickShareFile_SizeMismatchNeverFallsBackToName 已知 size 且分享内**无同大小文件**时，
+// 绝不能按名字回落到「另一个文件」——否则会白白转存一整份错文件（真机 2026-12-07：
+// 记录源已被替换 ⇒ 转存了 1.9 GB / 4.6 GB 才发现长度不符）。
+func TestPickShareFile_SizeMismatchNeverFallsBackToName(t *testing.T) {
+	t.Parallel()
+	meta := shareMeta(
+		pikpak.ShareFile{ID: "F_wrong", Name: "dir/EXAMPLE-035.avi", Size: 1901338608},
+	)
+	_, err := pickShareFile(meta, "EXAMPLE-035.avi", 4630469861)
+	if err == nil {
+		t.Fatal("size 不匹配必须直接拒绝（不转存）")
+	}
+	if !strings.Contains(err.Error(), "大小") {
+		t.Fatalf("错误应说明「没有同大小文件」：%v", err)
+	}
+}
+
+// TestPickShareFile_MultipleSameSizeDisambiguatedByName 多个同大小候选 ⇒ 用名字收敛。
+func TestPickShareFile_MultipleSameSizeDisambiguatedByName(t *testing.T) {
+	t.Parallel()
+	meta := shareMeta(
+		pikpak.ShareFile{ID: "F_a", Name: "x/other.avi", Size: 100},
+		pikpak.ShareFile{ID: "F_target", Name: "x/EXAMPLE-035.avi", Size: 100},
+	)
+	got, err := pickShareFile(meta, "EXAMPLE-035.avi", 100)
+	if err != nil {
+		t.Fatalf("同大小多命中应能用名字收敛：%v", err)
+	}
+	if got.ID != "F_target" {
+		t.Fatalf("挑错文件：%s", got.ID)
+	}
+}
+
+// TestPikpakAccountLinker_SizeMismatchSkipsTransfer 端到端：分享内无同大小文件 ⇒
+// **不调用 RestoreShare**（零转存）且报错可判不适用。
+func TestPikpakAccountLinker_SizeMismatchSkipsTransfer(t *testing.T) {
+	t.Parallel()
+	api := &fakeRepairAPI{linkRet: "https://dl.example/x"}
+	_, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(pikpak.ShareFile{ID: "F_wrong", Name: "dir/EXAMPLE-035.avi", Size: 111}), nil
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "EXAMPLE-035.avi", 222)
+	if err == nil {
+		t.Fatal("size 不匹配必须报错")
+	}
+	if len(api.restored) != 0 {
+		t.Fatalf("不得转存（实际 %v）", api.restored)
 	}
 }
