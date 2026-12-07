@@ -293,16 +293,8 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 // 400 的判据：策略校验类错误（policy 包的错误都以 "policy:" 开头），它们是**用户输入问题**；
 // 其余未知错误按 500（不把内部故障说成用户的错）。
 func settingsErrorStatus(err error) int {
-	switch {
-	case errors.Is(err, registry.ErrSettingsVersionConflict):
-		return http.StatusConflict
-	case errors.Is(err, registry.ErrSettingsSectionUnsupported):
-		return http.StatusMethodNotAllowed
-	case errors.Is(err, registry.ErrSettingsPayloadInvalid):
-		return http.StatusBadRequest
-	default:
-		return http.StatusInternalServerError
-	}
+	// 唯一实现在 pkg/server/volumecache（与旧副本逐字等价，2026-12-05 收敛）。
+	return volumecache.SettingsErrorStatus(err)
 }
 
 // safeSettingsError 生成**可入审计**的错误摘要：客户端输入类错误保留原因（便于追责），

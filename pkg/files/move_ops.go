@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -140,30 +141,10 @@ func (s *Service) verifyMovedTarget(ctx context.Context, owner string, input Mov
 	if res.Size > 0 && size != res.Size {
 		return fmt.Errorf("%w: 目标大小 %d != 源 %d", syncpkg.ErrWriteVerifyMismatch, size, res.Size)
 	}
-	if cs != "" && !equalFoldHex(cs, res.Checksum) {
+	if cs != "" && !strings.EqualFold(cs, res.Checksum) {
 		return fmt.Errorf("%w: 目标卷记录的 SHA-256 与源不一致", syncpkg.ErrWriteVerifyMismatch)
 	}
 	return nil
-}
-
-// equalFoldHex 大小写不敏感比较 hex 摘要。
-func equalFoldHex(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		x, y := a[i], b[i]
-		if 'A' <= x && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if 'A' <= y && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
 }
 
 // errMoveSourceGone 标记「源已不存在」（删源 404）——MoveFile 据此按幂等成功处理。

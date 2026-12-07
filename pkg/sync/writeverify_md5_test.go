@@ -19,6 +19,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -37,7 +38,7 @@ func (f *md5BatchFS) VerifyMany(_ context.Context, items []VerifyItem) []VerifyR
 		res := VerifyResult{Item: it, RemoteETag: f.remoteMD5, RemoteSize: f.remoteSize}
 		switch {
 		case it.MD5 != "" && f.remoteMD5 != "":
-			if strEqualFold(it.MD5, f.remoteMD5) {
+			if strings.EqualFold(it.MD5, f.remoteMD5) {
 				res.State = VerifyOK
 			} else {
 				res.State = VerifyMismatch
