@@ -139,7 +139,7 @@ func (s *SecretdataFS) repairFromAccountLink(ctx context.Context, rel, src, back
 //
 //  1. `Meta.SourceURL`（顶层字段，写入方显式设置时）；
 //  2. `Meta.Extra["source_url"]` —— **实际数据最常见的位置**：应用层把来源写进自定义 meta
-//     （真机实测 NHDTB-035：顶层为空，`extra.source_url` 是 keepshare 分享页）；
+//     （真机实测：顶层为空，`extra.source_url` 是 keepshare 分享页）；
 //  3. `Meta.Extra["share_url"]`（转存场景的来源分享）。
 //
 // 只读不猜：三个都空 ⇒ 返回空串，由调用方报 `ErrMetaSourceMissing`。

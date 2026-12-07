@@ -113,7 +113,7 @@ func TestRepairChunksFromMetaSource_ResolverReturnsHTTPIsInvalid(t *testing.T) {
 }
 
 // TestMetaSourceURL_PrefersTopLevelThenExtra 来源地址读取优先级（2026-12-06 真机）：
-// NHDTB-035 的 meta 顶层 `source_url` 为空，实际在 `extra.source_url`（keepshare 分享页）。
+// 真机夹具：meta 顶层 `source_url` 为空，实际在 `extra.source_url`（keepshare 分享页）。
 func TestMetaSourceURL_PrefersTopLevelThenExtra(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

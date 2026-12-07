@@ -273,7 +273,7 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 按 `meta.source_url` 自动修复时，来源地址按下列优先级读取（只读不猜，全空 ⇒ `ErrMetaSourceMissing`）：
 
 1. `Meta.SourceURL`（顶层字段）；
-2. **`Meta.Extra["source_url"]`** —— **实际数据最常见的落点**。真机 `NHDTB-035` 实测：
+2. **`Meta.Extra["source_url"]`** —— **实际数据最常见的落点**。真机 `EXAMPLE-035` 实测：
    顶层为空，来源在 `extra.source_url`（keepshare 分享页），另有 `extra.share_url`；
 3. `Meta.Extra["share_url"]`（转存场景）。
 

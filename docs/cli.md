@@ -1205,7 +1205,7 @@ sclient volume explain <真实路径> [--volume <v>] [--disk] [--json]
 ```bash
 sclient resolve "https://keepshare.org/pXXXXX/magnet:?xt=urn:btih:..."        # 摘要 + 文件清单
 sclient resolve "<url>" --json                                              # 原始 JSON
-sclient resolve "<url>" --pick-name "x.avi" --pick-size 1695755534 --direct-only   # 只出直链
+sclient resolve "<url>" --pick-name "x.avi" --pick-size 1073741824 --direct-only   # 只出直链
 ```
 
 用途：排障，以及为 `volume repair-chunks --source-url` 取直链。多文件分享必须
@@ -1269,7 +1269,7 @@ v1 随机档的 blob 名/盐每次写都不同 ⇒ 无法「重算出同名同�
 （非 `206` 一律拒绝，**绝不整文件下载**）、`Content-Range` 总长度必须与 meta 一致。
 
 **匿名分享直链不能当修复源**（2026-12-07 实测）：pikpak 对**未转存的匿名分享**只开放部分数据
-（本例 964,122,824 / 1,695,755,534 = **56.9%**，越界返回 **416**），换链/冷却/UA 均无效。
+（真机一例约 **57%**，越界返回 **416**），换链/冷却/UA 均无效。
 两条可行路径：
 
 1. `--source <本地完整文件>`（先用 pikget / pikpak CLI 等**账号区**通道取到本地）；

@@ -33,7 +33,7 @@ func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []stri
 }
 
 func (f *fakeRepairAPI) List(context.Context, string) ([]pikpak.FileMeta, error) {
-	return []pikpak.FileMeta{{ID: "OWN1", Name: "nhdtb-035.avi", Kind: "drive#file", Size: 1695755534}}, nil
+	return []pikpak.FileMeta{{ID: "OWN1", Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: 1073741824}}, nil
 }
 
 func (f *fakeRepairAPI) ListRecursive(context.Context, string) ([]pikpak.FileMeta, error) {
@@ -45,7 +45,7 @@ func (f *fakeRepairAPI) FindByID(_ context.Context, id string) (*pikpak.FileMeta
 	if id == "OWN1" {
 		return &pikpak.FileMeta{ID: "OWN1", Name: "Pack From Shared", Kind: "drive#folder"}, nil
 	}
-	return &pikpak.FileMeta{ID: id, Name: "nhdtb-035.avi", Kind: "drive#file", Size: 1695755534}, nil
+	return &pikpak.FileMeta{ID: id, Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: 1073741824}, nil
 }
 
 func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) {
@@ -76,10 +76,10 @@ func TestPikpakAccountLinker_RestoreLinkAndCleanup(t *testing.T) {
 	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
 		return shareMeta(
 			pikpak.ShareFile{ID: "F_other", Name: "dir/other.avi", Size: 111},
-			pikpak.ShareFile{ID: "F_target", Name: "dir/nhdtb-035.avi", Size: 1695755534},
+			pikpak.ShareFile{ID: "F_target", Name: "dir/EXAMPLE-035.avi", Size: 1073741824},
 		), nil
 	})(context.Background(), "https://mypikpak.com/s/ABC123",
-		"NHDTB-035 万引きした…avi", 1695755534)
+		"EXAMPLE-035 …avi", 1073741824)
 	if err != nil {
 		t.Fatalf("accountLinker: %v", err)
 	}

@@ -22,7 +22,7 @@
 
 ## 2. 错误与根因
 
-- **114× `打开文件失败`**：同一文件 `NHDTB-035` 的同一 blob：
+- **114× `打开文件失败`**：同一文件 `EXAMPLE-035` 的同一 blob：
   `baidupcs: locate download "...": not found: file does not exist`（范围 `[136,+32)`），
   secretdata 判定「无 parity 可恢复，不回落整块」⇒ `/download/chunk` 500。
   这是**后端数据缺失**（非缓存/隧道缺陷），需要修复（parity 自愈或从源重传）。
@@ -52,7 +52,7 @@
 
 1. **升级真机到当前 master 后再测**（当前实例 `Version: dev`，日志来自旧构建）：
    - 新代码含 parity 自愈（#1810）、repair-chunks、issue 上报、缓存接线修正；
-   - 用 `repair-chunks --dry-run` 处理 `NHDTB-035`；若 parity 缺失则从源重传该文件。
+   - 用 `repair-chunks --dry-run` 处理 `EXAMPLE-035`；若 parity 缺失则从源重传该文件。
 2. **验证缓存是否真正覆盖 secretdata 内层读取**（升级后）：
    - 判据：`download/chunk` 期间的 `baidupcs rangeGET` 次数应显著下降，且
      `sproxy_volume_cache_hits_total` 增长；
@@ -68,6 +68,6 @@
 | 实验 | 判据 |
 |---|---|
 | 单文件 4 MiB chunk 连续读 3 次 | `rangeGET` 次数 3 → 1（window 缓存命中）；命中率指标 > 0 |
-| `repair-chunks --dry-run` NHDTB-035 | 报告可修复块数 / 需人工项；不再出现 `not found` 未分类 |
+| `repair-chunks --dry-run` EXAMPLE-035 | 报告可修复块数 / 需人工项；不再出现 `not found` 未分类 |
 | `/api/files/meta` 10 次 | p50 是否下降（预热/轻量读取生效） |
 | `/tunnel` vs 内层路由耗时对比 | 隧道增量应 < 10 ms（当前已满足） |

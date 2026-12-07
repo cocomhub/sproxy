@@ -28,19 +28,19 @@ test('normalizeFiles：坏 payload 返回空数组', () => {
 
 test('crumbsFor：根与多级累计路径', () => {
   assert.deepStrictEqual(m.crumbsFor(''), [{ label: '全部卷', path: '' }]);
-  assert.deepStrictEqual(m.crumbsFor('/jav/NHDTB/'), [
+  assert.deepStrictEqual(m.crumbsFor('/jav/EXAMPLE/'), [
     { label: '全部卷', path: '' },
     { label: 'jav', path: 'jav' },
-    { label: 'NHDTB', path: 'jav/NHDTB' }
+    { label: 'EXAMPLE', path: 'jav/EXAMPLE' }
   ]);
 });
 
 test('joinSubdir/parentSubdir：拒绝 ..、处理空段', () => {
   assert.strictEqual(m.joinSubdir('', 'jav'), 'jav');
-  assert.strictEqual(m.joinSubdir('jav', 'NHDTB'), 'jav/NHDTB');
+  assert.strictEqual(m.joinSubdir('jav', 'EXAMPLE'), 'jav/EXAMPLE');
   assert.strictEqual(m.joinSubdir('jav', '../etc'), 'jav/etc');
-  assert.strictEqual(m.joinSubdir('jav/NHDTB', './x'), 'jav/NHDTB/x');
-  assert.strictEqual(m.parentSubdir('jav/NHDTB'), 'jav');
+  assert.strictEqual(m.joinSubdir('jav/EXAMPLE', './x'), 'jav/EXAMPLE/x');
+  assert.strictEqual(m.parentSubdir('jav/EXAMPLE'), 'jav');
   assert.strictEqual(m.parentSubdir('jav'), '');
   assert.strictEqual(m.parentSubdir(''), '');
 });
