@@ -124,8 +124,30 @@
     }
     showDialogErr('');
     var cb = dlg.onOk;
-    closeDialog();
-    cb(value);
+    var btn = dlg.ok;
+    var prevText = btn ? btn.textContent : '';
+    // 动作在**框内**完成（2026-12-07，人工使用体验）：此前先 `closeDialog()` 再 `cb(value)` ——
+    // 失败（如「目标已存在」）时框已关、用户输入丢了，只能看到角落 toast 再重新打开重打一遍。
+    var out;
+    try {
+      out = cb(value);
+    } catch (err) {
+      showDialogErr(err && err.message ? err.message : String(err));
+      return;
+    }
+    if (!out || typeof out.then !== 'function') {
+      closeDialog();   // 同步动作：照旧立即关闭
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '处理中…'; }
+    out.then(function (msg) {
+      closeDialog();
+      if (msg) { toast('ok', msg); }
+    }, function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = prevText; }
+      // 失败原因显示在**框内**（输入保留，用户可直接改名重试）。
+      showDialogErr(errText(err, '操作'));
+    });
   }
 
   /**
@@ -158,6 +180,9 @@
     dlg.field.hidden = !cfg.input;
     dlg.input.value = cfg.value || '';
     dlg.ok.textContent = cfg.okText || '确定';
+    // 复位 busy 态：上一次提交把 Ok 置为「处理中…」并禁用，若不在每次打开时复位，
+    // 下次对话框的「确定」会是**禁用**的（点了没反应）。
+    dlg.ok.disabled = false;
     dlg.ok.className = 'btn ' + (cfg.danger ? 'btn-danger' : 'btn-primary');
     dlg.onOk = cfg.onOk;
     showDialogErr('');   // 清掉上一次会话遗留的错误（否则「名称不能为空」会出现在下一次新建目录）
@@ -175,6 +200,23 @@
    * `okMsg` 可以是函数：`(body) => 文案`。用于「同一成功状态码、不同实际结果」的写面
    * （如 mkdir 已存在 ⇒ 什么都没建），避免界面替服务端编造结论。
    */
+  /**
+   * runDialog 是「输入对话框里的动作」专用执行器。
+   *
+   * 与 `run` 的区别：**不吞错误** —— 抛出后由 `submitDialog` 显示在框内（输入保留）；
+   * 成功时刷新列表（并登记焦点归位）并把提示语交回对话框（由它 toast + 关框）。
+   */
+  function runDialog(promise, okMsg) {
+    return promise.then(function (body) {
+      var msg = typeof okMsg === 'function' ? okMsg(body) : okMsg;
+      if (view()) {
+        if (typeof view().refocus === 'function') { view().refocus(); }
+        view().load();
+      }
+      return msg;
+    });
+  }
+
   function run(promise, okMsg) {
     return promise.then(function (body) {
       toast('ok', typeof okMsg === 'function' ? okMsg(body) : okMsg);
@@ -553,7 +595,7 @@
       onOk: function (name) {
         var rel = relOf(name);
         // **必须带 volume**：否则目录落到默认卷，用户在选中的卷上「建完看不到」。
-        run(api.json('POST', '/mkdir?dirname=' + enc(rel) + '&volume=' + enc(vol)),
+        return runDialog(api.json('POST', '/mkdir?dirname=' + enc(rel) + '&volume=' + enc(vol)),
           function (body) {
             // 目录已存在（MkdirAll 幂等）⇒ 说真话：什么都没建。
             if (body && body.outcome === 'unchanged') { return T('toast.dirExists') + name; }
@@ -602,7 +644,7 @@
         var to = String(newName || '').indexOf('/') >= 0 ? f.joinSubdir('', newName) : f.joinSubdir(dir, newName);
         // 目录没有单一 checksum：不带校验头（服务端按 Lstat 分派到目录重命名）。
         var opts = isDir ? {} : { headers: ops.checksumHeader(checksum) };
-        run(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to), opts),
+        return runDialog(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to), opts),
           function (body) {
             // 服务端 outcome=unchanged 表示「源与目标相同，什么都没做」⇒ 不得说「已重命名」。
             if (body && body.outcome === 'unchanged') { return T('toast.renameNoop'); }
