@@ -367,8 +367,14 @@ func (s *Store) Delete(owner, name string) error {
 	}
 	// path 由 PathFor 从入口 242 行 ValidSegmentName 校验后的 owner/name 段构造，
 	// Sonar 无法建模该自定义消毒函数（Create/List 同构防护）。
+	v, _ := s.Get(owner, name)              // 删除后无法再读；失败不影响删除（快照清理是 best-effort）
 	if err := os.Remove(path); err != nil { // NOSONAR
 		return fmt.Errorf("用户卷 store: 删除 %s 失败: %w", path, err)
+	}
+	if v != nil {
+		// 默认索引快照与卷同生命周期：路径由节点推导、不落 store，删除卷时一并回收，
+		// 避免同名重建命中指向已删内容的旧索引（显式配置路径由 helper 跳过）。
+		_ = RemoveDefaultSecretSnapshot(s.root, owner, name, v.Type, v.Extra, true)
 	}
 	s.ForgetIndexedVolume(owner, name)
 	return nil

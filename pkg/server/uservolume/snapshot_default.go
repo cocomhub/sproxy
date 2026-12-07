@@ -4,6 +4,10 @@
 package uservolume
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
@@ -31,4 +35,24 @@ func EnsureDefaultSecretSnapshotPath(storageRoot, owner, name, typ string, extra
 	}
 	extra["index_snapshot_path"] = secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name)
 	return extra
+}
+
+// RemoveDefaultSecretSnapshot 删除用户卷 Create 时**隐式注入**的默认索引快照。
+//
+// 为什么需要：默认快照路径不在 store 中（节点绑定，不写回）；卷删除后文件会永久残留，
+// 同名重建若 target 未变而数据被清理，旧快照可能通过抽样校验并让索引指向已删除内容。
+// 只删「未显式配置」的默认路径：用户显式给出的 index_snapshot_path 不归本函数管。
+// 不存在 ⇒ nil（幂等）；其它删除错误由调用方 Warn（删除卷已成功，不因缓存回收失败回滚）。
+func RemoveDefaultSecretSnapshot(storageRoot, owner, name, typ string, extra map[string]any, localTarget bool) error {
+	if typ != volume.TypeSecretdata || !localTarget {
+		return nil
+	}
+	if v, ok := extra["index_snapshot_path"].(string); ok && v != "" {
+		return nil
+	}
+	err := os.Remove(secretdata.DefaultIndexSnapshotPath(storageRoot, owner, name))
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
