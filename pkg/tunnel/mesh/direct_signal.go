@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/iostream"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	webrtc "github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc"
 )
 
@@ -321,8 +322,7 @@ type DirectSignaler interface {
 // DialDirectSignaler 连接对端直连信令端点，返回拨号侧 Signaler。
 // nodeID 是本节点 node-id（随 offer 发送，供对端恢复身份）。
 func DialDirectSignaler(ctx context.Context, addr, nodeID string) (DirectSignaler, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := netutil.DialDirect(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("直连信令连接失败: %w", err)
 	}

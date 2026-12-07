@@ -298,8 +298,7 @@ func (g *Gateway) toGatewayPeers(in []peerLinkInfo) []GatewayPeer {
 // 返回的连接为原始数据流（网关已写拨号帧，对端 relay.Serve 已接上目标服务）。
 // 本地节点无到 peer 的已建链路时返回 ErrNoPeerLink（调用方回落常规拨号）。
 func GatewayConnect(ctx context.Context, addr, peer, targetAddr, token string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := netutil.DialDirect(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("mesh 网关连接失败: %w", err)
 	}
@@ -338,8 +337,7 @@ func GatewayConnect(ctx context.Context, addr, peer, targetAddr, token string) (
 
 // QueryGatewayStatus 查询本地 mesh node 网关的拓扑状态（node-id + 服务宣告 + 已建链路）。
 func QueryGatewayStatus(ctx context.Context, addr, token string) (*GatewayStatus, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := netutil.DialDirect(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("mesh 网关连接失败: %w", err)
 	}

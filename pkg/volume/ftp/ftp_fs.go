@@ -471,7 +471,7 @@ func (d *dataReadCloser) Close() error {
 // WriteFile 全量覆盖写入（STOR；先建父目录）。
 // mtime 由服务端决定（FTP 无标准 mtime 设置；需要时 backend 层可扩展）。
 func (f *FTPFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPath string, r io.Reader, size, mtime int64) error {
-	if err := f.ensureParentDirs(ctx, relPath); err != nil {
+	if err := syncpkg.EnsureParentDirs(ctx, relPath, f.MakeDir); err != nil {
 		return err
 	}
 	dn, cleanup, err := f.openData("STOR " + f.abs(relPath))
@@ -488,24 +488,6 @@ func (f *FTPFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, relPath s
 }
 
 // ensureParentDirs 逐级确保 relPath 的父目录存在（MKD，幂等）。
-func (f *FTPFS) ensureParentDirs(ctx context.Context, relPath string) error {
-	parent := path.Dir(strings.TrimPrefix(relPath, "/"))
-	if parent == "." || parent == "/" {
-		return nil
-	}
-	var segs []string
-	for s := range strings.SplitSeq(parent, "/") {
-		if s == "" {
-			continue
-		}
-		segs = append(segs, s)
-		if err := f.MakeDir(ctx, strings.Join(segs, "/")); err != nil {
-			continue // 目录已存在或建目录失败（写文件本身会再报错）
-		}
-	}
-	return nil
-}
-
 // Rename 移动（RNFR/RNTO）。
 func (f *FTPFS) Rename(ctx context.Context, from, to string) error {
 	if code, _, err := f.exec("RNFR " + f.abs(from)); err != nil {

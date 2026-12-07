@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/sync/httptransport"
@@ -529,8 +530,7 @@ func (e *Executor) newDirectTransport(remote syncmgr.RemoteConfig) (*httptranspo
 		return nil, fmt.Errorf("remote %q URL 非法: %q", remote.Name, remote.URL)
 	}
 	dial := func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", u.Host)
+		return netutil.DialDirect(ctx, u.Host)
 	}
 	return httptransport.NewHTTPTransport(httptransport.HTTPTransportConfig{
 		BaseURL:         remote.URL,

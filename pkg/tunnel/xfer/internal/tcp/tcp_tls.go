@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
 )
 
@@ -73,8 +74,7 @@ func DialTLS(ctx context.Context, addr string, tlsCfg *tls.Config) (xfer.Conn, e
 	if tlsCfg == nil {
 		return nil, fmt.Errorf("tcp+tls dial: nil tls.Config")
 	}
-	var d net.Dialer
-	raw, err := d.DialContext(ctx, "tcp", addr)
+	raw, err := netutil.DialDirect(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("tcp+tls dial: %w", err)
 	}

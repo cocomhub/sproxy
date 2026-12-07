@@ -26,6 +26,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/httpproxy"
 	"github.com/cocomhub/sproxy/pkg/iostream"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mesh"
 	webrtc "github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc"
@@ -598,10 +599,7 @@ func parseExitWeights(entries, group []string) ([]int, error) {
 func (c *Conn) LocalOrExit(exitDial DialFunc) DialFunc {
 	if c.ExitOnly || c.LocalTimeout <= 0 {
 		if exitDial == nil {
-			return func(ctx context.Context, addr string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "tcp", addr)
-			}
+			return netutil.DialDirect
 		}
 		return exitDial
 	}
@@ -930,8 +928,7 @@ func parseUpstreamProxy(raw string) (*upstreamProxy, error) {
 // 控制面：TCP 连上游 → 发 CONNECT addr HTTP/1.1 + Proxy-Authorization Basic。
 // 返回隧道连接（双向字节流，数据面由目标 TLS 端到端加密）。
 func upstreamConnect(ctx context.Context, up *upstreamProxy, addr string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", up.Host)
+	conn, err := netutil.DialDirect(ctx, up.Host)
 	if err != nil {
 		return nil, fmt.Errorf("连上游代理 %s 失败: %w", up.Host, err)
 	}

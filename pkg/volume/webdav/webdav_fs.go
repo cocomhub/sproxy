@@ -275,7 +275,7 @@ func (f *WebDAVFS) OpenRead(ctx context.Context, relPath string) (io.ReadCloser,
 // 不存在的父目录会 409；引擎 push 时目录条目在 SyncEmptyDirs=false 下不建目录（ActionSkipped），
 // 故此处按需逐级建父目录（目录已存在 → MKCOL 405 → 幂等忽略）。
 func (f *WebDAVFS) WriteFile(ctx context.Context, key sync.LogicalKey, relPath string, r io.Reader, size, mtime int64) error {
-	if err := f.ensureParentDirs(ctx, relPath); err != nil {
+	if err := sync.EnsureParentDirs(ctx, relPath, f.MakeDir); err != nil {
 		return err
 	}
 	req, err := f.newRequest(ctx, http.MethodPut, relPath, r)
@@ -298,27 +298,6 @@ func (f *WebDAVFS) WriteFile(ctx context.Context, key sync.LogicalKey, relPath s
 
 // ensureParentDirs 逐级确保 relPath 的父目录存在（MKCOL，幂等）。
 // 父目录链中已存在的目录：MKCOL → 405 → 幂等忽略；不存在 → 创建。
-func (f *WebDAVFS) ensureParentDirs(ctx context.Context, relPath string) error {
-	parent := path.Dir(strings.TrimPrefix(relPath, "/"))
-	if parent == "." || parent == "/" {
-		return nil
-	}
-	// 逐级（从最浅到最深）：dir1 → dir1/dir2 → ...
-	var segs []string
-	for s := range strings.SplitSeq(parent, "/") {
-		if s == "" {
-			continue
-		}
-		segs = append(segs, s)
-		if err := f.MakeDir(ctx, strings.Join(segs, "/")); err != nil {
-			// MKCOL 失败（非 405 已存在）→ 继续尝试上级（服务端不一致时尽量写文件）；
-			// 写文件本身会再报错，这里不阻塞整链。
-			continue
-		}
-	}
-	return nil
-}
-
 // Rename 移动（MOVE，Destination 头为目标绝对 URL）。
 func (f *WebDAVFS) Rename(ctx context.Context, from, to string) error {
 	req, err := f.newRequest(ctx, "MOVE", from, nil)

@@ -584,45 +584,11 @@ func runCloudGroupDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fi
 	return nil
 }
 
-// NewCmdCloudGroupDownloadArchive 创建 download-archive 子命令，下载归档文件。
+// NewCmdCloudGroupDownloadArchive 创建 group download-archive 子命令，下载归档文件。
+//
+// 与 `cloud download-archive` 是同一能力（唯一实现见 cloud_download.go#newDownloadArchiveCommand）。
 func NewCmdCloudGroupDownloadArchive(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc ConfigProvider) *cobra.Command {
-	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
-		Use:   "download-archive <archive-file> [archive-file...]",
-		Short: "下载归档文件到本地",
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := factory.NewClient(cmd)
-			if err != nil {
-				ios.WriteErrLine(errFmtInitClientPrint, err)
-				return fmt.Errorf(errFmtInitClient, err)
-			}
-			concurrency, _ := cmd.Flags().GetInt("concurrency")
-			outputDir, _ := cmd.Flags().GetString(flagOutputDir)
-
-			items := make([]client.DownloadItem, 0, len(args))
-			for _, archiveFile := range args {
-				local := filepath.Join(outputDir, filepath.Base(archiveFile))
-				// 归档存服务端租户 archive 桶；download-archive 传归档名 + kind=cloud_archive
-				// （内部桶路径不直接透传）。
-				items = append(items, client.DownloadItem{
-					RemotePath: filepath.Base(archiveFile),
-					LocalPath:  local,
-					Kind:       client.DownloadKindCloudArchive,
-				})
-			}
-
-			ios.WriteOutLine("下载 %d 个归档文件...", len(items))
-			opts := []client.DownloadOption{client.WithDownloadConcurrency(concurrency)}
-			if err := svc.DownloadItems(cmd.Context(), items, opts...); err != nil {
-				return fmt.Errorf("批量下载归档文件失败: %w", err)
-			}
-			ios.WriteOutLine("  ✓ 全部下载完成")
-			return nil
-		},
-	}
-	cmd.Flags().Int("concurrency", 2, "最大并发下载数（0=不限制，1=顺序，默认 2）")
-	cmd.Flags().String(flagOutputDir, ".", "本地输出目录（默认当前目录）")
-	return cmd
+	return newDownloadArchiveCommand(factory, ios, "下载归档文件到本地")
 }
 
 // NewCmdCloudGroupResumeChain 创建 resume-chain 子命令，恢复中断的链式操作。
