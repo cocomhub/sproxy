@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
@@ -81,7 +82,7 @@ func StartReadListener(ctx context.Context, d Deps) (*ReadListener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("remote_read 监听失败: %w", err)
 	}
-	if host, _, sErr := net.SplitHostPort(ln.Addr().String()); sErr != nil || !config.IsLoopbackHost(host) {
+	if host, _, sErr := net.SplitHostPort(ln.Addr().String()); sErr != nil || !netutil.IsLoopbackHost(host) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("remote_read 拒绝启动：实际监听地址非 loopback (%s)", ln.Addr())
 	}

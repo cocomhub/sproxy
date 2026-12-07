@@ -7,21 +7,21 @@ package clientfactory
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/adrg/xdg"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/contextcfg"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/volumectx"
+	"github.com/cocomhub/sproxy/internal/tlsx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin"
 	"github.com/spf13/cobra"
@@ -87,48 +87,19 @@ func buildXferClientTLSConfig(caFile string, insecure bool, insecureSrc, hubAddr
 		if err != nil {
 			return nil, fmt.Errorf("解析 xfer hub 地址 %q 失败（tcp+tls 应为 host:port）: %w", hubAddr, err)
 		}
-		if !isLoopbackHost(host) {
+		if !netutil.IsLoopbackHost(host) {
 			return nil, fmt.Errorf("--insecure 仅允许连接 loopback hub（当前 %q）；远程 hub 请使用 --ca-file 信任其证书（fail-closed）", hubAddr)
 		}
 		return &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, nil //nolint:gosec // 用户显式 --insecure 且已强制 loopback
 	}
 	if caFile != "" {
-		pool, err := loadCertPool(caFile)
+		pool, err := tlsx.CAPoolFromFile(caFile)
 		if err != nil {
 			return nil, err
 		}
 		return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12}, nil
-}
-
-// loadCertPool 读取 PEM CA 文件并构建 x509 证书池。文件不存在/无有效证书返回错误
-// （fail-closed，不静默用系统根池）。与 hub/federation.loadCertPool 同构。
-func loadCertPool(path string) (*x509.CertPool, error) {
-	pemData, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取 CA 文件 %s: %w", path, err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf("CA 文件 %s 无有效 PEM 证书", path)
-	}
-	return pool, nil
-}
-
-// isLoopbackHost 报告 host 是否为回环地址（127.0.0.1 / ::1 / localhost）。
-// 用于 --insecure 的安全边界：默认仅 loopback 允许跳过证书校验（远程需 --ca-file）。
-func isLoopbackHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	// net.SplitHostPort 对 IPv6 返回带方括号的 host（如 "[::1]"），strip 后判断。
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // Factory 抽象客户端创建，生产/测试可替换。

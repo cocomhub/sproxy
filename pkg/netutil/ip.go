@@ -5,7 +5,10 @@
 // （pkg/server 的 IP 门/可信代理解析）共用同一份实现，避免两处各写一遍解析规则。
 package netutil
 
-import "net"
+import (
+	"net"
+	"strings"
+)
 
 // ParseIPNets 把 IP/CIDR 列表解析为 *net.IPNet 列表。
 //
@@ -46,4 +49,23 @@ func AllowIPsCoverLoopback(allowIPs []string) bool {
 		}
 	}
 	return hasV4 && hasV6
+}
+
+// IsLoopbackHost 判断主机名是否为回环（`localhost`（大小写不敏感）或 IPv4/IPv6 回环地址）。
+//
+// 入参是**主机名**（不是 host:port），IPv6 的方括号形式（`[::1]`，net.SplitHostPort 的产物）
+// 会被剥掉再判定。空串与非回环一律 false（fail-closed：调用方据此决定是否放行明文 HTTP 等）。
+//
+// 唯一实现（2026-12-05 收敛）：此前在 config 校验、mesh 网关、webrtc TURN、sclient 工厂
+// **各写一份**；其中 mesh 那份少了 `[]` 剥离与大小写折叠 ⇒ 同一主机在不同路径判定不一致。
+func IsLoopbackHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

@@ -12,6 +12,8 @@ package config
 import (
 	"fmt"
 	"net"
+
+	"github.com/cocomhub/sproxy/pkg/netutil"
 )
 
 // PlaintextExposures 返回当前配置下「明文暴露在非回环网络」的项（空 = 无）。
@@ -89,5 +91,5 @@ func listenIsLoopback(addr string) bool {
 	if err != nil {
 		return false
 	}
-	return IsLoopbackHost(host)
+	return netutil.IsLoopbackHost(host)
 }

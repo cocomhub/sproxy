@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/mp4box"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 )
 
@@ -261,7 +262,7 @@ func detectFragmentedMP4(r io.ReaderAt) bool {
 	const maxScanBoxes = 32
 	off := int64(0)
 	for range maxScanBoxes {
-		size, typ, ok := readMP4BoxHeader(r, off)
+		size, typ, ok := mp4box.ReadHeader(r, off)
 		if !ok || size < 8 {
 			return false
 		}
@@ -271,41 +272,13 @@ func detectFragmentedMP4(r io.ReaderAt) bool {
 		if typ == "moov" && mvexInside(r, off+8, size) {
 			return true
 		}
-		next, skip, ok := mp4BoxAdvance(r, off, size)
+		next, skip, ok := mp4box.Advance(r, off, size)
 		if !ok || skip {
 			return false
 		}
 		off = next
 	}
 	return false
-}
-
-// readMP4BoxHeader 读 MP4 box 头（[4B size][4B type]），返回 size 与 type。
-func readMP4BoxHeader(r io.ReaderAt, off int64) (size uint64, typ string, ok bool) {
-	var hdr [8]byte
-	if _, err := r.ReadAt(hdr[:], off); err != nil {
-		return 0, "", false
-	}
-	size = uint64(hdr[0])<<24 | uint64(hdr[1])<<16 | uint64(hdr[2])<<8 | uint64(hdr[3])
-	return size, string(hdr[4:8]), true
-}
-
-// mp4BoxAdvance 计算下一个 box 的偏移。返回 (nextOff, stop, ok)：size==0 表示 box 延伸到
-// 文件尾（stop=true，扫描结束）；size==1 表示 64 位扩展（读取扩展字段作为真实 size）；
-// 否则 nextOff = off + size。解析失败 ok=false。
-func mp4BoxAdvance(r io.ReaderAt, off int64, size uint64) (nextOff int64, stop bool, ok bool) {
-	if size == 0 { // size 0 = box 延伸到文件尾（最后一个 box）。
-		return 0, true, false
-	}
-	if size == 1 { // 64 位扩展 size：读取扩展字段。
-		var ext [8]byte
-		if _, err := r.ReadAt(ext[:], off+8); err != nil {
-			return 0, false, false
-		}
-		size = uint64(ext[0])<<56 | uint64(ext[1])<<48 | uint64(ext[2])<<40 | uint64(ext[3])<<32 |
-			uint64(ext[4])<<24 | uint64(ext[5])<<16 | uint64(ext[6])<<8 | uint64(ext[7])
-	}
-	return off + int64(size), false, true
 }
 
 // mvexInside 在 moov box 的 payload（从 payloadOff 起、boxSize-8 字节）中按 box 结构扫描

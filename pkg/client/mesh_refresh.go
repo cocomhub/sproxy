@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/tlsx"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
 )
@@ -49,7 +50,7 @@ func InsecureHTTPClient() *http.Client {
 // Timeout 同 InsecureHTTPClient（60s 对齐 HubSignaler 长轮询）；CA 文件缺失/无有效
 // PEM 时返回 error（fail-closed，不静默回退系统根池）。
 func CAHTTPClient(caFile string) (*http.Client, error) {
-	pool, err := loadCAFilePool(caFile)
+	pool, err := tlsx.CAPoolFromFile(caFile)
 	if err != nil {
 		return nil, err
 	}

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
@@ -317,7 +318,7 @@ func validateVaultCredentialStore(c *Config) error {
 	if u.Host == "" {
 		return fmt.Errorf("credential_store.vault.addr=%q 缺少 host", c.CredentialStore.Vault.Addr)
 	}
-	if u.Scheme == "http" && !IsLoopbackHost(u.Hostname()) {
+	if u.Scheme == "http" && !netutil.IsLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("credential_store.vault.addr=%q 非 loopback 必须使用 https（防 Vault token/凭据明文传输）", c.CredentialStore.Vault.Addr)
 	}
 	if c.CredentialStore.Vault.KeyName == "" {
@@ -533,7 +534,7 @@ func validateSyncRemoteURL(i int, r SyncRemoteConfig) error {
 	if u.Host == "" {
 		return fmt.Errorf("sync_remotes[%d].url 缺少 host: %q", i, r.URL)
 	}
-	if u.Scheme == "http" && !IsLoopbackHost(u.Hostname()) {
+	if u.Scheme == "http" && !netutil.IsLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("sync_remotes[%d].url 使用明文 http 且非 loopback（AK/SK 将明文上线；远程 remote 请用 https，本机调试可用 http://127.0.0.1）: %q", i, r.URL)
 	}
 	return nil
@@ -587,7 +588,7 @@ func validateFederationPeerURL(i int, p FederationPeerConfig) (string, *url.URL,
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", nil, fmt.Errorf("hub.federation.peers[%d].url scheme %q 无效，仅允许 http/https", i, u.Scheme)
 	}
-	if p.URL != "" && !IsLoopbackHost(u.Hostname()) && (p.AccessKey == "" || p.AccessKeySecret == "") {
+	if p.URL != "" && !netutil.IsLoopbackHost(u.Hostname()) && (p.AccessKey == "" || p.AccessKeySecret == "") {
 		// 远程 peering 必须显式成对配置凭据（AccessKey + AccessKeySecret）——
 		// 缺失任一即无有效签名，未配置时无认证直连远程 hub 属暴露面，fail-closed 拒绝。
 		return "", nil, fmt.Errorf("hub.federation.peers[%d].url %q 为远程地址，远程 peering 必须同时配置 access_key 与 access_key_secret", i, p.URL)
@@ -613,7 +614,7 @@ func validateFederationPeerSecret(i int, p FederationPeerConfig) error {
 // validateFederationPeerTLS 校验联邦 peer 的 TLS 安全边界（S-Medium 闭环）：
 // insecure_skip_verify 仅限 loopback peer；ca_file 与 insecure_skip_verify 互斥且必须可读。
 func validateFederationPeerTLS(i int, p FederationPeerConfig, u *url.URL) error {
-	if p.InsecureSkipVerify && !IsLoopbackHost(u.Hostname()) {
+	if p.InsecureSkipVerify && !netutil.IsLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("hub.federation.peers[%d].insecure_skip_verify 仅允许用于 loopback peer（本机自签开发）；远程 peering 应配置受信任证书或 ca_file（受信 CA）", i)
 	}
 	// ca_file 与 insecure_skip_verify 互斥（ca_file 是严格校验，跳过校验与其冲突）。
@@ -804,7 +805,7 @@ func (c *Config) validateRemoteRead() error {
 	if err != nil {
 		return fmt.Errorf("remote_read.listen 格式非法: %w", err)
 	}
-	if !IsLoopbackHost(host) {
+	if !netutil.IsLoopbackHost(host) {
 		return fmt.Errorf("remote_read.listen 必须绑定 loopback（远程访问应经 mesh 而非直连）: %q", c.RemoteRead.Listen)
 	}
 	if c.RemoteRead.HandshakeTimeout <= 0 {
@@ -834,7 +835,7 @@ func (c *Config) validateRemoteWrite() error {
 	if err != nil {
 		return fmt.Errorf("remote_write.listen 格式非法: %w", err)
 	}
-	if !IsLoopbackHost(host) {
+	if !netutil.IsLoopbackHost(host) {
 		return fmt.Errorf("remote_write.listen 必须绑定 loopback（远程访问应经 mesh 而非直连）: %q", c.RemoteWrite.Listen)
 	}
 	if c.RemoteWrite.HandshakeTimeout <= 0 {
@@ -1430,19 +1431,4 @@ func validEnvName(s string) bool {
 		return false
 	}
 	return true
-}
-
-// IsLoopbackHost 判断主机名是否为 loopback（IPv4/IPv6 loopback 或 localhost）。
-// 用于联邦 peering 的安全边界：默认 loopback 安全面，远程 peering 需显式配置。
-func IsLoopbackHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	// net.SplitHostPort 对 IPv6 返回带方括号的 host（如 "[::1]"），strip 后判断。
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

@@ -249,7 +249,7 @@ func (p *Policy) builtinExcludes(rel string, ctx EntryContext) (bool, string) {
 		return true, "meta_suffix"
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
-		if hasReservedPrefix(seg) {
+		if isReservedSegment(seg) {
 			return true, "reserved_segment"
 		}
 	}
@@ -303,7 +303,7 @@ func validExplicitCipherPrefix(pre string) bool {
 		return false
 	}
 	for seg := range strings.SplitSeq(pre, "/") {
-		if hasReservedPrefix(seg) {
+		if isReservedSegment(seg) {
 			return false
 		}
 	}

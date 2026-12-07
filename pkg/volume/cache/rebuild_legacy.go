@@ -87,7 +87,7 @@ func parsePartLocalName(localName string, known map[string]struct{}) (EntryRef, 
 	if !ok || rest == "" {
 		return EntryRef{}, false
 	}
-	if !storage.ValidSegmentName(vol) || hasReservedPrefix(vol) {
+	if !storage.ValidSegmentName(vol) || isReservedSegment(vol) {
 		return EntryRef{}, false
 	}
 	if _, ok := known[vol]; !ok {

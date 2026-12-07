@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -85,7 +84,7 @@ func newTURNRESTClient() *http.Client {
 			// 重定向目标必须仍是 https（或 loopback http）——与 SetTURNRESTURL 的
 			// scheme 边界一致，防止凭据 query 被带到明文/跨主机端点。
 			allowed := req.URL.Scheme == "https" ||
-				(req.URL.Scheme == "http" && isLoopbackHost(req.URL.Hostname()))
+				(req.URL.Scheme == "http" && netutil.IsLoopbackHost(req.URL.Hostname()))
 			if !allowed {
 				return fmt.Errorf("webrtc: TURN REST 重定向目标 %s 违反安全边界（仅 https 或 loopback http）", redactURLQuery(req.URL))
 			}
@@ -131,7 +130,7 @@ func SetTURNRESTURL(urlStr, username, service string) error {
 	}
 	// 明文 http 仅限 loopback（本机调试）：远程端点用 http 会把 TURN 临时凭据明文上线，
 	// 且 TURN 数据面本身可被窃听——对齐 sync_remotes 明文校验模式（安全审查 MEDIUM）。
-	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+	if u.Scheme == "http" && !netutil.IsLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("webrtc: TURN REST URL 使用明文 http 且非 loopback（凭据将明文上线；远程端点请用 https，本机调试可用 http://127.0.0.1）: %q", urlStr)
 	}
 	if username == "" {
@@ -298,18 +297,4 @@ func ensureTURNRESTCredential() *restCredential {
 	c := turnRESTCred
 	turnRESTMu.Unlock()
 	return c
-}
-
-// isLoopbackHost 判断主机名是否为 loopback（IPv4/IPv6 loopback 或 localhost）。
-// 用于 TURN REST 明文 http 的安全边界：仅 loopback 允许明文（本机调试）。
-func isLoopbackHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

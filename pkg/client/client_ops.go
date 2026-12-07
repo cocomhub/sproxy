@@ -154,7 +154,7 @@ type uploadFileParams struct {
 // streamUploadMultipart 在 io.Pipe 写侧流式构建上传 multipart 体（volume 字段 + file 数据段）。
 // 任一阶段 ctx 取消或写入失败即关闭 pw。
 func streamUploadMultipart(ctx context.Context, pw *io.PipeWriter, mw *multipart.Writer, p uploadFileParams) {
-	if uploadContextAborted(ctx, pw) {
+	if pipeAbortIfDone(ctx, pw) {
 		return
 	}
 	if p.volume != "" {
@@ -178,17 +178,6 @@ func streamUploadMultipart(ctx context.Context, pw *io.PipeWriter, mw *multipart
 	if _, copyErr := io.Copy(part, src); copyErr != nil {
 		pw.CloseWithError(copyErr)
 		return
-	}
-}
-
-// uploadContextAborted 检查上传 ctx 是否已取消，是则关闭 pw 并返回 true。
-func uploadContextAborted(ctx context.Context, pw *io.PipeWriter) bool {
-	select {
-	case <-ctx.Done():
-		pw.CloseWithError(ctx.Err())
-		return true
-	default:
-		return false
 	}
 }
 

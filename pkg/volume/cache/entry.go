@@ -238,13 +238,13 @@ func validateNameSegments(r EntryRef) error {
 	if !storage.ValidSegmentName(r.Owner) {
 		return fmt.Errorf("cache: 非法 owner %q", r.Owner)
 	}
-	if hasReservedPrefix(r.Owner) {
+	if isReservedSegment(r.Owner) {
 		return fmt.Errorf("cache: owner %q 命中缓存保留前缀 %q", r.Owner, reservedNamePrefix)
 	}
 	if !storage.ValidSegmentName(r.Volume) {
 		return fmt.Errorf("cache: 非法 volume %q", r.Volume)
 	}
-	if hasReservedPrefix(r.Volume) {
+	if isReservedSegment(r.Volume) {
 		return fmt.Errorf("cache: volume %q 命中缓存保留前缀 %q（物理名以卷名为首段）",
 			r.Volume, reservedNamePrefix)
 	}
@@ -265,7 +265,7 @@ func validatePathSegments(path string) error {
 		}
 		// 保留命名空间（.sproxy-parts/、.sproxy-staging/ 等）：大小写不敏感地拒绝，
 		// 否则 Windows/macOS 上 `.SPROXY-PARTS` 会别名到内部目录（缓存投毒）。
-		if hasReservedPrefix(seg) {
+		if isReservedSegment(seg) {
 			return fmt.Errorf("cache: 路径段 %q 命中缓存保留前缀 %q（path=%q）",
 				seg, reservedNamePrefix, path)
 		}
@@ -312,13 +312,6 @@ func (p *Part) validate() error {
 		return fmt.Errorf("cache: 非法位点 [%d,%d)（须 0<=Off<End）", p.Off, p.End)
 	}
 	return nil
-}
-
-// hasReservedPrefix 报告段名是否以缓存保留前缀开头（大小写不敏感：Windows/macOS 会把
-// `.SPROXY-PARTS` 与 `.sproxy-parts` 视作同一目录项）。
-func hasReservedPrefix(seg string) bool {
-	return len(seg) >= len(reservedNamePrefix) &&
-		strings.EqualFold(seg[:len(reservedNamePrefix)], reservedNamePrefix)
 }
 
 // ConflictsCaseInsensitive 在 names 中查找首个「仅在大小写上不同」的重名，返回导致冲突的

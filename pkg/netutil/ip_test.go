@@ -48,3 +48,32 @@ func TestAllowIPsCoverLoopback(t *testing.T) {
 		})
 	}
 }
+
+// TestIsLoopbackHost 钉住回环判定（2026-12-05 由 4 份副本收敛为唯一实现）。
+//
+// 其中 `[::1]` 与 `LocalHost` 两例是**行为统一**的证据：mesh 网关那份旧实现只认
+// `localhost` 精确小写、且不剥 IPv6 方括号 ⇒ 同一个主机在「配置校验」放行、在
+// 「网关」拒绝。收敛后两条路径一致。
+func TestIsLoopbackHost(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"", false},
+		{"localhost", true},
+		{"LocalHost", true},
+		{"127.0.0.1", true},
+		{"127.0.0.2", true},
+		{"::1", true},
+		{"[::1]", true},
+		{"10.0.0.1", false},
+		{"example.com", false},
+		{"not-an-ip", false},
+	}
+	for _, tc := range cases {
+		if got := IsLoopbackHost(tc.host); got != tc.want {
+			t.Fatalf("IsLoopbackHost(%q)=%v, want %v", tc.host, got, tc.want)
+		}
+	}
+}

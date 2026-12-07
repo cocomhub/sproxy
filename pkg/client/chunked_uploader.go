@@ -408,7 +408,7 @@ func (u *ChunkedUploader) buildChunkRequest(ctx context.Context, chunkIdx int, c
 // streamChunkMultipart 在 io.Pipe 写侧构建分块 multipart 体（upload_id/chunk_index/
 // chunk_checksum 字段 + form file 数据段）。任一阶段 ctx 取消或写入失败即关闭 pw。
 func streamChunkMultipart(ctx context.Context, pw *io.PipeWriter, mw *multipart.Writer, chunkIdx int, chunkData []byte, chunkChecksum string, getUploadID func() string) {
-	if chunkPipeAborted(ctx, pw) {
+	if pipeAbortIfDone(ctx, pw) {
 		return
 	}
 	fields := []struct{ k, v string }{
@@ -421,26 +421,15 @@ func streamChunkMultipart(ctx context.Context, pw *io.PipeWriter, mw *multipart.
 			return
 		}
 	}
-	if chunkPipeAborted(ctx, pw) {
+	if pipeAbortIfDone(ctx, pw) {
 		return
 	}
 	writeChunkFormFile(ctx, pw, mw, chunkIdx, chunkData)
 }
 
-// chunkPipeAborted 检查 ctx 是否已取消，是则关闭 pw 并返回 true。
-func chunkPipeAborted(ctx context.Context, pw *io.PipeWriter) bool {
-	select {
-	case <-ctx.Done():
-		pw.CloseWithError(ctx.Err())
-		return true
-	default:
-		return false
-	}
-}
-
 // writeChunkField 写入一个 multipart 文本字段；失败时关闭 pw 返回 false。
 func writeChunkField(ctx context.Context, pw *io.PipeWriter, mw *multipart.Writer, field, value string) bool {
-	if chunkPipeAborted(ctx, pw) {
+	if pipeAbortIfDone(ctx, pw) {
 		return false
 	}
 	if err := mw.WriteField(field, value); err != nil {
@@ -452,7 +441,7 @@ func writeChunkField(ctx context.Context, pw *io.PipeWriter, mw *multipart.Write
 
 // writeChunkFormFile 写入分块数据段（异步写 + ctx 取消时可中断）。
 func writeChunkFormFile(ctx context.Context, pw *io.PipeWriter, mw *multipart.Writer, chunkIdx int, chunkData []byte) {
-	if chunkPipeAborted(ctx, pw) {
+	if pipeAbortIfDone(ctx, pw) {
 		return
 	}
 	part, err := mw.CreateFormFile("chunk", fmt.Sprintf("%05d.chunk", chunkIdx))

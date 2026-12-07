@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // config_derived_coverage_test.go 补 config 包内**纯派生/小工具**函数的边界分支：
-// ValidateIPList / IsLoopbackHost / ParseMaintenanceWindow / parseHHMM / VolumeByName /
+// ValidateIPList / ParseMaintenanceWindow / parseHHMM / VolumeByName /
 // validEnvName / TransferConcurrencyEffective / OwnerQuotaFor / VolumeRetentionConfig /
 // MeshNodeID / 指纹派生（Mesh*Fingerprints / ReadListenerPins / scopeGrantsWrite）/
 // cluster 段 Validate。这些函数没有装配态，全部可在并行用例里直接调用。
@@ -55,30 +55,6 @@ func TestValidateIPList(t *testing.T) {
 				t.Fatalf("期望含 %q, got %v", tc.wantErr, err)
 			}
 		})
-	}
-}
-
-func TestIsLoopbackHost(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		host string
-		want bool
-	}{
-		{"", false},
-		{"localhost", true},
-		{"LocalHost", true},
-		{"127.0.0.1", true},
-		{"127.0.0.2", true},
-		{"::1", true},
-		{"[::1]", true},
-		{"10.0.0.1", false},
-		{"example.com", false},
-		{"not-an-ip", false},
-	}
-	for _, tc := range cases {
-		if got := IsLoopbackHost(tc.host); got != tc.want {
-			t.Fatalf("IsLoopbackHost(%q)=%v, want %v", tc.host, got, tc.want)
-		}
 	}
 }
 
