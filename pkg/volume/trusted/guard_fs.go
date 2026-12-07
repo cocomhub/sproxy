@@ -48,10 +48,6 @@ func Guard(inner syncpkg.FS) *MetaBucketGuard {
 	return &MetaBucketGuard{inner: inner}
 }
 
-// Inner 返回被守卫的底层 FS（受控装配/能力透传取用）。
-// **预留逃生口**：当前无调用（能力已由守卫透传）；保留供受控装配直接触达 inner。
-func (g *MetaBucketGuard) Inner() syncpkg.FS { return g.inner }
-
 // WriteFromStagedPath 转发 staging 路径复用能力（先守卫 relPath 再委托 inner）。
 func (g *MetaBucketGuard) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	if err := g.guardPath(relPath); err != nil {

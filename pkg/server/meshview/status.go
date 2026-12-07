@@ -68,6 +68,9 @@ type MeshRuntimeInfo struct {
 // SetMeshRuntimeInfo 注入运行态信息提供者（装配层在 listener / 角色启动后调用）。
 // 未注入时视图只反映配置态（Addr 回落配置值、Running=false）。
 func (s *Service) SetRuntimeInfo(fn func() MeshRuntimeInfo) {
+	if s == nil {
+		return
+	}
 	s.d.RuntimeInfo = fn
 }
 

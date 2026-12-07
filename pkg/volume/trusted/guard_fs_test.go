@@ -177,3 +177,79 @@ func TestWrap_CapabilityForwarding(t *testing.T) {
 		t.Fatalf("noCapsFS 无 DirectURL → ErrUnsupported, got %v", err)
 	}
 }
+
+// ── 守卫对「写面 + 目录面 + 容量面」的逐方法隔离 ─────────────────────
+//
+// 为什么逐个方法测：守卫的价值就是**每个触达 meta 桶的入口都被拦住**。
+// 漏一个方法 = 一条旁路（凭据/sidecar 可被业务层改写），而这种漏法不会
+// 在「只测 WriteFile/Stat/Delete/OpenRead」的测试里暴露。
+
+// TestGuard_WriteSurfaceAllDenied 锁定全部写面方法对 meta 桶 fail-closed。
+func TestGuard_WriteSurfaceAllDenied(t *testing.T) {
+	t.Parallel()
+	inner := newInner(t)
+	g := Guard(inner)
+	ctx := context.Background()
+	const metaPath = "meta/sidecar.meta"
+
+	if err := g.MakeDir(ctx, "meta/dir"); err == nil {
+		t.Error("MakeDir meta 桶应拒绝")
+	}
+	if err := g.Rename(ctx, "user/a.txt", metaPath); err == nil {
+		t.Error("Rename 目标为 meta 桶应拒绝")
+	}
+	if err := g.Rename(ctx, metaPath, "user/a.txt"); err == nil {
+		t.Error("Rename 源为 meta 桶应拒绝（不可搬走内部文件）")
+	}
+	if err := g.ReserveSpace(ctx, metaPath, 1); err == nil {
+		t.Error("ReserveSpace meta 桶应拒绝")
+	} else if errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Error("meta 桶的拒绝应早于「底层未实现」判断（守卫必须先行）")
+	}
+	// user 桶 + 底层未实现 ⇒ ErrUnsupported（不得静默成功）。
+	if err := g.ReserveSpace(ctx, "user/a.bin", 1); !errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Errorf("ReserveSpace user 桶应透传为 ErrUnsupported, got %v", err)
+	}
+}
+
+// TestGuard_ListDirMetaDenied 锁定目录列举也被守卫（否则能枚举内部桶名）。
+func TestGuard_ListDirMetaDenied(t *testing.T) {
+	t.Parallel()
+	g := Guard(newInner(t))
+	if _, err := g.ListDir(context.Background(), "meta"); err == nil {
+		t.Error("ListDir meta 桶应拒绝（不能枚举内部桶）")
+	}
+	// user 桶放行（先建目录，避免「不存在」被误判为守卫拒绝）。
+	if err := g.MakeDir(context.Background(), "user"); err != nil {
+		t.Fatalf("MakeDir user: %v", err)
+	}
+	if _, err := g.ListDir(context.Background(), "user"); err != nil {
+		t.Errorf("ListDir user 桶应放行: %v", err)
+	}
+}
+
+// TestGuard_WriteFromStagedPath 锁定 staging 复用能力的守卫语义。
+//
+// 两个判据：
+//  1. meta 桶路径必须在**委托前**拒绝（不能先让底层写入再报错）；
+//  2. 底层未实现该能力时必须返回 `ErrUnsupported`（不得静默整文件重写）。
+func TestGuard_WriteFromStagedPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// ① 底层不支持 ⇒ ErrUnsupported（fail-closed，不静默回落）。
+	g := Guard(newInner(t))
+	err := g.WriteFromStagedPath(ctx, "user/a.bin", "/tmp/staged", 1, 0)
+	if !errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Fatalf("底层不支持时应 ErrUnsupported, got %v", err)
+	}
+
+	// ② meta 桶 ⇒ 守卫先拒绝（错误信息应来自守卫，而非底层未实现）。
+	err = g.WriteFromStagedPath(ctx, "meta/x.meta", "/tmp/staged", 1, 0)
+	if err == nil {
+		t.Fatal("meta 桶必须拒绝")
+	}
+	if errors.Is(err, syncpkg.ErrUnsupported) {
+		t.Fatal("meta 桶的拒绝应早于「底层未实现」判断（守卫必须先行）")
+	}
+}
