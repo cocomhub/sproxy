@@ -514,25 +514,62 @@ func (e *encReadCloser) Read(p []byte) (int, error) {
 func (e *encReadCloser) Close() error { return e.c.Close() }
 
 func (e *encReadCloser) Seek(offset int64, whence int) (int64, error) {
-	if whence == io.SeekCurrent {
+	switch whence {
+	case io.SeekCurrent:
 		if offset == 0 {
 			return e.pos, nil
 		}
 		return 0, fmt.Errorf("storage: 解密流不支持 SeekCurrent(%d)", offset)
-	}
-	if whence == io.SeekStart {
-		if offset < 0 {
-			return 0, fmt.Errorf("storage: 解密流非法偏移 %d", offset)
+	case io.SeekStart:
+		return e.seekFromStart(offset)
+	case io.SeekEnd:
+		if offset == 0 {
+			return e.size, nil
 		}
-		// 任意起点（含 0）：重开解密流；正偏移再丢弃对应明文（O(offset)）——http.ServeContent
-		// 对 `Range: bytes=N-`（含后缀 `-N`）会 `Seek(N, SeekStart)`，原实现只放行 offset==0
-		// 使加密卷 Range/断点续传/播放器拖动恒 416（第 5 轮对抗评审 P1）。
-		return e.seekStart(offset)
-	}
-	if whence == io.SeekEnd && offset == 0 {
-		return e.size, nil
 	}
 	return 0, fmt.Errorf("storage: 解密流仅支持 Seek(0, Start) 与 Seek(0, End)（或正偏移 SeekStart）")
+}
+
+// seekFromStart 处理 SeekStart：已在目标位置不动作；刚打开时直接 SeekPlain（省一次重开）；
+// 已读后跳转/SeekPlain 不支持时重开解密流定位。
+func (e *encReadCloser) seekFromStart(offset int64) (int64, error) {
+	if offset < 0 {
+		return 0, fmt.Errorf("storage: 解密流非法偏移 %d", offset)
+	}
+	// http.ServeContent 会先 SeekEnd 取大小再 SeekStart(0)；每次 Range 都重开会让初开的
+	// 解密流与头部白读两次。
+	if offset == e.pos {
+		return offset, nil
+	}
+	if e.pos == 0 {
+		moved, err := e.seekPlainFromCurrent(offset)
+		if err != nil {
+			return 0, err
+		}
+		if moved {
+			return offset, nil
+		}
+	}
+	// 已读过数据 / SeekPlain 不支持：重开解密流再定位。
+	return e.seekStart(offset)
+}
+
+// seekPlainFromCurrent 在“尚未读过”的流上做块头跳过；返回 moved=false 表示不支持，
+// 交给 seekStart 重开回落。非 ErrSeekUnsupported 错误原样上抛（不掩盖截断/损坏）。
+func (e *encReadCloser) seekPlainFromCurrent(offset int64) (bool, error) {
+	er, ok := e.r.(cipherstream.PlainSeeker)
+	if !ok {
+		return false, nil
+	}
+	serr := er.SeekPlain(offset)
+	if serr == nil {
+		e.pos = offset
+		return true, nil
+	}
+	if !errors.Is(serr, cipherstream.ErrSeekUnsupported) {
+		return false, fmt.Errorf("storage: 解密流 seek 失败 %d: %w", offset, serr)
+	}
+	return false, nil
 }
 
 // seekStart 重开解密流并定位到明文 offset（评审 R14 C10）。
