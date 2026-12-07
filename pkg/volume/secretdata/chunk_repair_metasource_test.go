@@ -189,19 +189,80 @@ func TestRepairChunksFromMetaSource_UsesExtraSourceURL(t *testing.T) {
 // TestRepairChunksFromMetaSourceWith_UsesAccountArea 账号区直链优先（覆盖整块），且修完清理转存副本。
 //
 // 真机依据（2026-12-07）：pikpak 匿名分享直链只开放 56.9%（越界 416），账号区（转存后）无此限制。
-func TestRepairChunksFromMetaSourceWith_UsesAccountArea(t *testing.T) {
+// TestRepairChunksFromMetaSourceWith_DirectFirstNoTransfer 直链可用时**绝不转存**
+// （用户口径「不冗余下载」：150 MB 的块不该先转存 1.6 GB 整文件副本）。
+func TestRepairChunksFromMetaSourceWith_DirectFirstNoTransfer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fs := newErasureTestFS(t)
-	want := bytes.Repeat([]byte("acct-area-"), 6000)
-	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a/acct.bin", bytes.NewReader(want), int64(len(want)), 0); err != nil {
+	want := bytes.Repeat([]byte("direct-first-"), 6000)
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a/dm.bin", bytes.NewReader(want), int64(len(want)), 0); err != nil {
 		t.Fatalf("写入: %v", err)
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeContent(w, r, "acct.bin", time.Unix(0, 0), bytes.NewReader(want))
+		http.ServeContent(w, r, "dm.bin", time.Unix(0, 0), bytes.NewReader(want))
 	}))
 	t.Cleanup(srv.Close)
 	fs.repairHTTP = srv.Client()
+
+	fs.mu.RLock()
+	e := fs.index["a/dm.bin"]
+	fs.mu.RUnlock()
+	fs.mu.Lock()
+	e.meta.SourceURL = "https://share.example/p/REALSHAREID004"
+	fs.mu.Unlock()
+	victim := e.meta.Chunks[1]
+	if err := fs.inner.Delete(ctx, path.Join(fs.dataSeg(e), victim.FileName)); err != nil {
+		t.Fatalf("删分块: %v", err)
+	}
+	directCalled, acctCalled := 0, 0
+	direct := func(context.Context, string, int64, string) (string, error) {
+		directCalled++
+		return srv.URL + "/dm.bin", nil
+	}
+	account := func(context.Context, string, string, int64) (AccountLink, error) {
+		acctCalled++
+		return AccountLink{}, errors.New("直链可用时不得转存")
+	}
+	rep, err := fs.RepairChunksFromMetaSourceWith(ctx, "a/dm.bin", t.TempDir(), false, direct, account)
+	if err != nil {
+		t.Fatalf("修复: %v", err)
+	}
+	if directCalled == 0 || acctCalled != 0 {
+		t.Fatalf("应只用直链、不转存（direct=%d acct=%d）", directCalled, acctCalled)
+	}
+	if rep.SourcePath != "meta-source" {
+		t.Fatalf("来源标签应为 meta-source，实际 %q", rep.SourcePath)
+	}
+	if len(rep.Repaired) != 1 || len(rep.StillMissing) != 0 {
+		t.Fatalf("应修复 1 块：%+v", rep)
+	}
+	if got := readAllParity(t, fs, "a/dm.bin"); !bytes.Equal(got, want) {
+		t.Fatal("直链修复后内容不一致")
+	}
+}
+
+// TestRepairChunksFromMetaSourceWith_AccountFallbackOnTruncation 直链被截断（只给前一半）
+// ⇒ 才回落到账号区；且修复后清理副本。
+func TestRepairChunksFromMetaSourceWith_AccountFallbackOnTruncation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := newErasureTestFS(t)
+	want := bytes.Repeat([]byte("acct-fallback-"), 6000)
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a/acct.bin", bytes.NewReader(want), int64(len(want)), 0); err != nil {
+		t.Fatalf("写入: %v", err)
+	}
+	// 截断源：任何 Range 都只回前 1/4 数据（模拟匿名直链 56.9% 上限）。
+	trunc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		src := bytes.NewReader(want[:len(want)/4])
+		http.ServeContent(w, r, "acct.bin", time.Unix(0, 0), src)
+	}))
+	t.Cleanup(trunc.Close)
+	full := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "acct.bin", time.Unix(0, 0), bytes.NewReader(want))
+	}))
+	t.Cleanup(full.Close)
+	fs.repairHTTP = trunc.Client()
 
 	fs.mu.RLock()
 	e := fs.index["a/acct.bin"]
@@ -213,22 +274,18 @@ func TestRepairChunksFromMetaSourceWith_UsesAccountArea(t *testing.T) {
 	if err := fs.inner.Delete(ctx, path.Join(fs.dataSeg(e), victim.FileName)); err != nil {
 		t.Fatalf("删分块: %v", err)
 	}
-
-	anonCalled, acctCalled, cleaned := 0, 0, 0
-	anon := func(context.Context, string, int64, string) (string, error) {
-		anonCalled++
-		return "", errNotUsedAnon
-	}
+	acctCalled, cleaned := 0, 0
+	direct := func(context.Context, string, int64, string) (string, error) { return trunc.URL + "/acct.bin", nil }
 	account := func(context.Context, string, string, int64) (AccountLink, error) {
 		acctCalled++
-		return AccountLink{URL: srv.URL + "/acct.bin", Cleanup: func() error { cleaned++; return nil }}, nil
+		return AccountLink{URL: full.URL + "/acct.bin", Cleanup: func() error { cleaned++; return nil }}, nil
 	}
-	rep, err := fs.RepairChunksFromMetaSourceWith(ctx, "a/acct.bin", t.TempDir(), false, anon, account)
+	rep, err := fs.RepairChunksFromMetaSourceWith(ctx, "a/acct.bin", t.TempDir(), false, direct, account)
 	if err != nil {
-		t.Fatalf("修复: %v", err)
+		t.Fatalf("截断应回落到账号区并成功：%v", err)
 	}
-	if acctCalled == 0 || anonCalled != 0 {
-		t.Fatalf("应优先账号区（acct=%d anon=%d）", acctCalled, anonCalled)
+	if acctCalled != 1 {
+		t.Fatalf("截断后应转存一次，实际 %d", acctCalled)
 	}
 	if cleaned != 1 {
 		t.Fatalf("修复后必须清理转存副本（cleaned=%d）", cleaned)
@@ -240,8 +297,6 @@ func TestRepairChunksFromMetaSourceWith_UsesAccountArea(t *testing.T) {
 		t.Fatal("账号区修复后内容不一致")
 	}
 }
-
-var errNotUsedAnon = errors.New("匿名直链不应被使用")
 
 // TestRepairChunksFromMetaSource_UnknownAlgoRejectedBeforeReading 未知算法版本 ⇒ **读源前**拒绝
 // （无法判定能否重算，绝不白读整块；v1 已支持，见 TestRepairChunks_V1RandomFormat）。

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -58,10 +59,14 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 	return s.RepairChunksFromMetaSourceWith(ctx, rel, backupDir, dryRun, resolve, nil)
 }
 
-// RepairChunksFromMetaSourceWith 同 RepairChunksFromMetaSource，但可用**账号区直链**（account 非 nil 时优先）。
+// RepairChunksFromMetaSourceWith 同 RepairChunksFromMetaSource，但可**回落到账号区直链**。
 //
-// 优先级：账号区（转存后直链，覆盖整块）> 匿名直链（仅前 ~56.9%，越界 416）。
-// 账号区只在**真正要读**时才解析（dry-run 不建转存副本）。
+// 优先级（2026-12-07 用户口径「不冗余下载」）：
+//  1. **匿名直链**先试（零转存、零额外占用）；多数缺失块落在这条直链可读区间内；
+//  2. 仅当直链**不可用**（越界 416 / 中途 EOF / 状态异常 ⇒ `ErrRemoteSourceUnusable`）时，
+//     才走账号区（转存后直链，覆盖整块）；dry-run 永不转存。
+//
+// 反例（本函数曾经的行为）：只要注入账号区就一律转存 1.6 GB 副本去读 150 MB 的一块。
 func (s *SecretdataFS) RepairChunksFromMetaSourceWith(ctx context.Context, rel string, backupDir string,
 	dryRun bool, resolve ResolveDirect, account ResolveAccountLink) (RepairReport, error) {
 	rep := RepairReport{Rel: rel, DryRun: dryRun}
@@ -80,9 +85,27 @@ func (s *SecretdataFS) RepairChunksFromMetaSourceWith(ctx context.Context, rel s
 	if src == "" {
 		return rep, ErrMetaSourceMissing
 	}
-	if account != nil && !dryRun {
-		return s.repairFromAccountLink(ctx, rel, src, backupDir, rep, account, m)
+	drep, derr := s.repairFromDirectSource(ctx, rel, src, backupDir, dryRun, resolve, m, rep)
+	if derr == nil || dryRun || account == nil || !sourceUnusable(derr) {
+		return drep, derr
 	}
+	slog.Info("匿名直链不可用（截断/状态异常）⇒ 改用账号区直链（转存一次）",
+		"rel", rel, "error", derr.Error())
+	return s.repairFromAccountLink(ctx, rel, src, backupDir, rep, account, m)
+}
+
+// sourceUnusable 判定「该源根本取不到所需区间」⇒ 值得换账号区再试一次。
+//
+// 只认**链接级**问题（截断/提前 EOF/非 206 状态）；参数错误、摘要不符等数据问题不回落
+// （换个通道也还是同样的数据，只会白转存一次）。
+func sourceUnusable(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, ErrRemoteSourceUnusable)
+}
+
+// repairFromDirectSource 用**匿名直链**修复（零转存：解析直链 → 区间读 → 后备换链）。
+func (s *SecretdataFS) repairFromDirectSource(ctx context.Context, rel, src, backupDir string, dryRun bool,
+	resolve ResolveDirect, m *shardseal.Meta, rep RepairReport) (RepairReport, error) {
 	direct, rerr := resolve(ctx, src, m.Original.Size, m.Original.Name)
 	if rerr != nil {
 		return rep, fmt.Errorf("secretdata: 解析来源失败（%s）: %w", src, rerr)
