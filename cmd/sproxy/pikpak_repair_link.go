@@ -69,7 +69,7 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 		if perr != nil {
 			return secretdata.AccountLink{}, perr
 		}
-		return restoreAndLink(ctx, api, meta.ShareID, file.ID, name)
+		return restoreAndLink(ctx, api, meta.ShareID, file.ID, name, size)
 	}
 }
 
@@ -77,10 +77,10 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 //
 // 两轮上限：转存可能幂等命中**回收站副本**（此前修复的清理把它移入回收站）⇒
 // 第 1 轮取直链失败时永久删除该副本，第 2 轮重新转存并定位。
-func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string) (secretdata.AccountLink, error) {
+func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string, wantSize int64) (secretdata.AccountLink, error) {
 	var lastID string
 	for attempt := range 2 {
-		link, ownID, owned, err := linkRestoredOnce(ctx, api, shareID, fileID, name)
+		link, ownID, owned, err := linkRestoredOnce(ctx, api, shareID, fileID, name, wantSize)
 		if err == nil {
 			return buildAccountLink(ctx, api, link, ownID, owned), nil
 		}
@@ -97,7 +97,7 @@ func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, n
 }
 
 // linkRestoredOnce 转存一次 → 定位真实文件 → 取直链；失败时返回定位到的 id 供清理。
-func linkRestoredOnce(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string) (link, ownID string, owned bool, err error) {
+func linkRestoredOnce(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string, wantSize int64) (link, ownID string, owned bool, err error) {
 	ownID, owned, err = api.RestoreShare(ctx, shareID, []string{fileID}, "")
 	if err != nil {
 		return "", "", false, fmt.Errorf("转存分享文件失败: %w", err)
@@ -107,6 +107,12 @@ func linkRestoredOnce(ctx context.Context, api pikpakRepairAPI, shareID, fileID,
 	file, ferr := locateRestoredWithWait(ctx, api, ownID, name)
 	if ferr != nil {
 		return "", "", false, fmt.Errorf("定位转存文件失败: %w", ferr)
+	}
+	// **先比大小再取链**：转存副本若比 meta 小/大，说明源本身被截断或已被替换，
+	// 取链只会拿到 416（真机 2026-12-07：每次白转存 + 多次 416 重试）。
+	if wantSize > 0 && file.Size != wantSize {
+		return "", file.ID, owned, fmt.Errorf("%w: 转存副本大小与 meta 不一致（%d vs %d）——源被截断或已被替换",
+			secretdata.ErrRepairSourceInvalid, file.Size, wantSize)
 	}
 	link, lerr := api.DownloadLink(ctx, file.ID)
 	if lerr != nil {
