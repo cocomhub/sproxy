@@ -11,8 +11,11 @@ import (
 )
 
 // ensureExternalSourceService 惰性构造外部卷下载解析器。
+//
+// 必须 `sync.Once`：该入口被**并发请求**（stat/download 热路径）调用，裸 nil 判断 +
+// 赋值是数据竞争（windows `-race` 实测：多个用例同时报 DATA RACE）。
 func (h *Handlers) ensureExternalSourceService() *externalsource.Service {
-	if h.externalSrcSvc == nil {
+	h.externalSrcOnce.Do(func() {
 		h.externalSrcSvc = externalsource.New(externalsource.Deps{
 			VolSet:            func() *registry.Set { return h.volSet },
 			TrustedWrap:       h.trustedWrapOpts,
@@ -21,6 +24,6 @@ func (h *Handlers) ensureExternalSourceService() *externalsource.Service {
 			IsPrivateVolume:   volumePrivate,
 			Logger:            h.logger,
 		})
-	}
+	})
 	return h.externalSrcSvc
 }
