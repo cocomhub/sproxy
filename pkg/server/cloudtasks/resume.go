@@ -5,7 +5,6 @@ package cloudtasks
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
@@ -36,12 +35,9 @@ func (s *Service) handleResume(w http.ResponseWriter, r *http.Request, notFound 
 		return
 	}
 	if err := call(r.Context(), req.Force); err != nil {
-		status := http.StatusBadRequest
 		// **按哨兵判定，不按文案**（文案一改（如本地化）就会静默退化成 400）。
-		if errors.Is(err, notFound) {
-			status = http.StatusNotFound
-		}
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
+		status := httpx.StatusForError(err, notFound)
+		s.writeError(w, status, err.Error())
 		return
 	}
 	s.writeJSON(w, map[string]string{"status": "resumed"}, http.StatusOK)

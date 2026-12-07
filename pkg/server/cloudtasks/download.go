@@ -75,6 +75,13 @@ func (s *Service) writeJSON(w http.ResponseWriter, response any, statusCode int)
 	httpjson.SendOpt(w, statusCode, response, httpjson.Opt{Logger: s.deps.Logger})
 }
 
+// writeError 写出 `{"error": <msg>}` 形态（唯一入口：body 形状只由 internal/httpjson 定义）。
+func (s *Service) writeError(w http.ResponseWriter, statusCode int, msg string) {
+	httpjson.SendOpt(w, statusCode, struct {
+		Error string `json:"error"`
+	}{Error: msg}, httpjson.Opt{Logger: s.deps.Logger})
+}
+
 // uploadResponse 是请求体校验失败时的响应包。字段/JSON 名与装配层 UploadResponse
 // 逐字一致（success / message / file_checksum），保证响应字节零变化。
 type uploadResponse struct {
@@ -223,7 +230,7 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 		FallbackURLs []string `json:"fallback_urls,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
@@ -234,7 +241,7 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 
 	cleanedURL, cleanedFilename, err := ValidateCloudDownloadURL(req.URL, req.Filename, s.deps.Tasks.AllowPrivate())
 	if err != nil {
-		s.writeJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// target_file 非空 → 叠加 spx_target 到 URL（下载器按名选分享内文件）。
@@ -246,7 +253,7 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 	// fail-closed 兜底；此处无需预检（download_local 消歧后语义完整）。
 	// 转存目标卷 ACL 校验（H2/R1：防跨租户覆写）：owner 必须被目标卷 ACL 放行。
 	if errMsg := s.checkTransferACL(owner, req.Transfer); errMsg != "" {
-		s.writeJSON(w, map[string]string{"error": errMsg}, http.StatusForbidden)
+		s.writeError(w, http.StatusForbidden, errMsg)
 		return
 	}
 
@@ -257,17 +264,17 @@ func (s *Service) CreateDownload(w http.ResponseWriter, r *http.Request, owner s
 	if err != nil {
 		// 存储不足（全局账本或租户 Scope）映射 507，其余视为 400（URL 等输入问题已提前拦截）
 		if IsStorageFull(err) {
-			s.writeJSON(w, map[string]string{"error": err.Error()}, http.StatusInsufficientStorage)
+			s.writeError(w, http.StatusInsufficientStorage, err.Error())
 			return
 		}
-		s.writeJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// 返回任务快照（避免并发修改 data race）
 	snapshot, ok := s.deps.Tasks.SnapshotTask(task.ID, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "task created but not found"}, http.StatusInternalServerError)
+		s.writeError(w, http.StatusInternalServerError, "task created but not found")
 		return
 	}
 	s.writeJSON(w, snapshot, http.StatusOK)
@@ -297,7 +304,7 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 		FallbackURLs []string `json:"fallback_urls,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
@@ -306,17 +313,17 @@ func (s *Service) CreateBatchDownload(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 	if len(req.URLs) == 0 {
-		s.writeJSON(w, map[string]string{"error": "urls is required"}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, "urls is required")
 		return
 	}
 	if maxBatch := s.deps.Tasks.MaxBatchURLs(); len(req.URLs) > maxBatch {
-		s.writeJSON(w, map[string]string{"error": fmt.Sprintf("maximum %d URLs per batch", maxBatch)}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("maximum %d URLs per batch", maxBatch))
 		return
 	}
 
 	// 批量转存目标卷 ACL 统一校验（R1：此前 batch 路径漏检，CLI 链式主路径可跨租户转存）。
 	if errMsg := s.checkTransferACL(owner, req.Transfer); errMsg != "" {
-		s.writeJSON(w, map[string]string{"error": errMsg}, http.StatusForbidden)
+		s.writeError(w, http.StatusForbidden, errMsg)
 		return
 	}
 
@@ -413,8 +420,7 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 		}
 	} else {
 		// 替身未实现 TaskQuerier：**不假装筛选生效** —— 明说该能力不可用（fail-closed）。
-		s.writeJSON(w, map[string]string{"error": "该服务端不支持按卷/大小筛选任务（缺少 TaskQuerier 能力）"},
-			http.StatusNotImplemented)
+		s.writeError(w, http.StatusNotImplemented, "该服务端不支持按卷/大小筛选任务（缺少 TaskQuerier 能力）")
 		return
 	}
 	// 列表**不返回进度采样**（每任务最多 240 点，会把列表响应放大一个数量级）；
@@ -486,7 +492,7 @@ func (s *Service) GetTask(w http.ResponseWriter, r *http.Request, owner string) 
 	id := r.PathValue("id")
 	task, ok := s.deps.Tasks.SnapshotTask(id, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": cloud.ErrTaskNotFound.Error()}, http.StatusNotFound)
+		s.writeError(w, http.StatusNotFound, cloud.ErrTaskNotFound.Error())
 		return
 	}
 	task.Actions = cloud.PlanTaskActions(task)
@@ -501,14 +507,14 @@ func (s *Service) GetTaskProgress(w http.ResponseWriter, r *http.Request, owner 
 	id := r.PathValue("id")
 	task, ok := s.deps.Tasks.SnapshotTask(id, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": cloud.ErrTaskNotFound.Error()}, http.StatusNotFound)
+		s.writeError(w, http.StatusNotFound, cloud.ErrTaskNotFound.Error())
 		return
 	}
 	var since time.Time
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		sec, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			s.writeJSON(w, map[string]string{"error": "invalid since（需要 unix 秒）"}, http.StatusBadRequest)
+			s.writeError(w, http.StatusBadRequest, "invalid since（需要 unix 秒）")
 			return
 		}
 		since = time.Unix(sec, 0).UTC()
@@ -541,29 +547,26 @@ func (s *Service) ApplyTaskAction(w http.ResponseWriter, r *http.Request, owner 
 		URL    string `json:"url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-		s.writeJSON(w, map[string]string{"error": "invalid json: " + err.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
 	action, rawURL, aerr := s.parseTaskAction(body.Action, body.URL)
 	if aerr != nil {
-		s.writeJSON(w, map[string]string{"error": aerr.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, aerr.Error())
 		return
 	}
 	// 可选能力（不扩 Tasks 主接口）：方法数门禁只减不增，且扩主接口会破坏所有测试替身。
 	act, ok := s.deps.Tasks.(TaskActioner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "当前装配不支持任务动作"}, http.StatusNotImplemented)
+		s.writeError(w, http.StatusNotImplemented, "当前装配不支持任务动作")
 		return
 	}
 	task, err := act.ApplyTaskActionRequest(id, cloud.TaskActionRequest{Action: action, URL: rawURL}, owner)
 	if err != nil {
-		status := http.StatusBadRequest
 		// **按哨兵判定，不按文案**（文案本地化后仍要 404）。
-		if errors.Is(err, cloud.ErrTaskNotFound) || errors.Is(err, cloud.ErrGroupNotFound) {
-			status = http.StatusNotFound
-		}
+		status := httpx.StatusForError(err, cloud.ErrTaskNotFound, cloud.ErrGroupNotFound)
 		s.deps.Audit.Record(r.Context(), "cloud_task_action", "task", id, auditResultError, err.Error())
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
+		s.writeError(w, status, err.Error())
 		return
 	}
 	// 业务审计（R35-b）：动作改变任务执行路径，必须留痕（含动作名）。
@@ -602,25 +605,25 @@ func (s *Service) ApplyTaskActionsBatch(w http.ResponseWriter, r *http.Request, 
 		IDs    []string `json:"ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		s.writeJSON(w, map[string]string{"error": "invalid json: " + err.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
 	if len(body.IDs) == 0 {
-		s.writeJSON(w, map[string]string{"error": "ids 不能为空"}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, "ids 不能为空")
 		return
 	}
 	if len(body.IDs) > maxBatchActions {
-		s.writeJSON(w, map[string]string{"error": fmt.Sprintf("单次最多 %d 个任务", maxBatchActions)}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多 %d 个任务", maxBatchActions))
 		return
 	}
 	action, rawURL, aerr := s.parseTaskAction(body.Action, body.URL)
 	if aerr != nil {
-		s.writeJSON(w, map[string]string{"error": aerr.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, aerr.Error())
 		return
 	}
 	act, ok := s.deps.Tasks.(TaskActioner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "当前装配不支持任务动作"}, http.StatusNotImplemented)
+		s.writeError(w, http.StatusNotImplemented, "当前装配不支持任务动作")
 		return
 	}
 	results := make([]map[string]any, 0, len(body.IDs))
@@ -646,13 +649,10 @@ func (s *Service) ApplyTaskActionsBatch(w http.ResponseWriter, r *http.Request, 
 func (s *Service) CancelTask(w http.ResponseWriter, r *http.Request, owner string) {
 	id := r.PathValue("id")
 	if err := s.deps.Tasks.CancelTask(id, owner); err != nil {
-		status := http.StatusBadRequest
-		// **按哨兵判定，不按文案**（文案一改（如本地化）就会静默退化成 400）。
-		if errors.Is(err, cloud.ErrTaskNotFound) {
-			status = http.StatusNotFound
-		}
+		// **按哨兵判定，不按文案**（文案一改即静默退化成 400）。
+		status := httpx.StatusForError(err, cloud.ErrTaskNotFound)
 		s.deps.Audit.Record(r.Context(), "cloud_cancel", "task", id, auditResultError, err.Error())
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
+		s.writeError(w, status, err.Error())
 		return
 	}
 	s.deps.Audit.Record(r.Context(), "cloud_cancel", "task", id, auditResultSuccess, "")
@@ -671,7 +671,7 @@ func (s *Service) DeleteTask(w http.ResponseWriter, r *http.Request, owner strin
 	}
 	if err := s.deps.Tasks.DeleteTask(id, owner); err != nil {
 		s.deps.Audit.Record(r.Context(), "cloud_delete", "task", id, auditResultError, err.Error())
-		s.writeJSON(w, map[string]string{"error": err.Error()}, http.StatusNotFound)
+		s.writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 	s.deps.Audit.Record(r.Context(), "cloud_delete", "task", id, auditResultSuccess, detail)
