@@ -972,16 +972,24 @@
    * 本文件是 v1 根级脚本、也被 v2 的「缓存池」分区加载 ⇒ 优先 v2confirm，缺失时回落原生 confirm
    * （v1 旧页面不保证有 v2 模块）。**不要**直接写 `window.confirm(...)`（门禁 cache_confirm_gate 守）。
    *
+   * **`run` 是真正的动作**（可选）：交回 `v2confirm` 作为回调 ⇒ 请求期间对话框保持打开、
+   * Ok 变「处理中…」并禁止重复提交，失败原因也显示在框内。若把动作放在 `.then` 里，
+   * 框会先关，清空一个池（逐条删文件）期间用户毫无反馈、还能再点一次。
+   *
    * @param {{title:string, message:string, okText?:string, danger?:boolean}} opts
-   * @returns {Promise<boolean>}
+   * @param {function():Promise|undefined} [run] 确认后要执行的动作
+   * @returns {Promise<*>} run 的结果（未提供 run 时返回 true/false 表示是否确认）
    */
-  function confirmUI(opts) {
+  function confirmUI(opts, run) {
+    var work = typeof run === 'function' ? run : null;
     if (window.v2confirm) {
       return Promise.resolve(window.v2confirm({
         title: opts.title, message: opts.message, okText: opts.okText || '确定', danger: opts.danger !== false
-      })).then(function (v) { return v === true; });
+      }, work || undefined));
     }
-    return Promise.resolve(!!window.confirm(opts.message));
+    // v1 回落：原生 confirm 没有"busy 态"可言，确认后直接执行。
+    if (!window.confirm(opts.message)) { return Promise.resolve(false); }
+    return Promise.resolve(work ? work() : true);
   }
 
   /** markListRefocus 登记「重渲染后焦点回列表」（v2dom 缺失时静默跳过）。 */
@@ -1001,32 +1009,34 @@
     var a = api();
     if (!a) { return Promise.resolve(); }
     var label = entry.volume + ':' + entry.path;
+    var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
+    var base = '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q;
+    // 动作作为 run 交回 v2confirm ⇒ 请求期间对话框保持打开、Ok 变「处理中…」（防重复点击）。
     return confirmUI({
       title: '删除缓存条目？',
       message: '将删除本地缓存副本 ' + label + '。远端数据不受影响；awaiting_upload（唯一副本）会被拒绝。',
       okText: '删除', danger: true
-    }).then(function (ok) {
-      if (!ok) { return undefined; }
-      var q = 'volume=' + encodeURIComponent(entry.volume) + '&path=' + encodeURIComponent(entry.path);
-      var base = '/api/cache/pools/' + encodeURIComponent(entriesState.pool) + '/entry?' + q;
+    }, function () {
       return a.json('DELETE', base)
         .then(function () { markListRefocus('#v2-cp-e-body'); entriesBanner('已删除条目', ''); return loadEntries(); })
         .catch(function (e) {
           var msg = e && e.message ? e.message : String(e);
           if (String(msg).indexOf('唯一副本') < 0) {
             entriesBanner('删除失败：' + msg, 'warn');
-            return undefined;
+            throw e;   // 抛回给 v2confirm：失败原因显示在框内（框保持打开，用户可改主意）
           }
-          // 唯一副本：**额外**一次危险确认，且必须说清代价（丢弃后不可恢复）。
+          // 唯一副本：**额外**一次危险确认（独立标题 + 代价说明 + danger 样式）。
           return confirmUI({
             title: '这是唯一副本，确认丢弃？',
             message: msg + ' —— 丢弃后该内容无法从缓存恢复；远端若也已无此文件则彻底丢失。',
             okText: '强制丢弃', danger: true
-          }).then(function (force) {
-            if (!force) { return undefined; }
+          }, function () {
             return a.json('DELETE', base + '&force=true')
-              .then(function () { markListRefocus('#v2-cp-e-body'); entriesBanner('已强制删除条目（awaiting_upload）', ''); return loadEntries(); })
-              .catch(function (e2) { entriesBanner('删除失败：' + (e2 && e2.message ? e2.message : e2), 'warn'); });
+              .then(function () {
+                markListRefocus('#v2-cp-e-body');
+                entriesBanner('已强制删除条目（awaiting_upload）', '');
+                return loadEntries();
+              });
           });
         });
     });
@@ -1040,16 +1050,20 @@
       banner('该池由配置文件声明，只能修改 sproxy.yaml 后重启删除', 'warn');
       return Promise.resolve();
     }
+    // 删除池可能**逐条清空**大量缓存文件（秒级到分钟级）⇒ 动作交回 v2confirm，
+    // 期间框保持打开 + Ok「处理中…」，用户能看到"正在进行"而不是以为没生效。
     return confirmUI({
       title: '删除缓存池？',
       message: '将删除池「' + pool.name + '」的本地缓存文件并移除声明（远端数据不受影响）；' +
         '池内 awaiting_upload 条目会导致拒绝，需先确认远端内容或强制删除。',
       okText: '删除', danger: true
-    }).then(function (ok) {
-      if (!ok) { return undefined; }
+    }, function () {
       return a.json('DELETE', '/api/cache/pools/' + encodeURIComponent(pool.name))
-        .then(function () { markListRefocus('#v2-cp-body'); banner('已删除缓存池 ' + pool.name, ''); return load(); })
-        .catch(function (e) { banner('删除缓存池失败：' + (e && e.message ? e.message : e), 'warn'); });
+        .then(function () {
+          markListRefocus('#v2-cp-body');
+          banner('已删除缓存池 ' + pool.name, '');
+          return load();
+        });
     });
   }
 
