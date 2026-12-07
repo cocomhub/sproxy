@@ -13,6 +13,7 @@ package secretdata
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -257,4 +258,31 @@ func parseRange(t *testing.T, h string) (int, int) {
 		t.Fatalf("非法 Range: %q", h)
 	}
 	return a, bb
+}
+
+// TestHTTPRangeSource_TransportErrorIsUnusable 传输层失败必须归入「源本次不可用」，
+// 这样上层才会换链 / 回落账号区（真机 2026-12-07：直链某些 offset 传输失败，
+// 原来按数据问题处理 ⇒ 不换链、不回落，只是反复重试同一个坏链接）。
+func TestHTTPRangeSource_TransportErrorIsUnusable(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		conn, _, herr := hj.Hijack()
+		if herr != nil {
+			return
+		}
+		_ = conn.Close() // 连接被关闭 ⇒ 客户端读体报传输错误
+	}))
+	t.Cleanup(srv.Close)
+
+	h := &httpRangeSource{client: srv.Client(), url: srv.URL + "/x.bin", size: 4096}
+	buf := make([]byte, 128)
+	_, err := h.ReadAt(context.Background(), buf, 0)
+	if err == nil || !errors.Is(err, ErrRemoteSourceUnusable) {
+		t.Fatalf("传输失败应归入 ErrRemoteSourceUnusable：%v", err)
+	}
 }

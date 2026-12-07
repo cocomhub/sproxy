@@ -154,7 +154,11 @@ func (h *httpRangeSource) readWindowOnce(ctx context.Context, dst []byte, off in
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+int64(len(dst))-1))
 	resp, derr := h.client.Do(req)
 	if derr != nil {
-		return fmt.Errorf("secretdata: 远端源区间读取失败（off=%d len=%d）: %w", off, len(dst), derr)
+		// **传输层失败也是「链接级」**（连接被重置/超时/被墙）：换链或换通道（账号区）有意义。
+		// 真机 2026-12-07：直链对某些 offset 直接传输失败、但账号区通道可读 ⇒ 原来按「数据问题」
+		// 处理，既不换链也不回落，只是反复重试同一个坏链接。
+		return fmt.Errorf("%w: 远端源区间读取失败（off=%d len=%d）: %w",
+			ErrRemoteSourceUnusable, off, len(dst), derr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusPartialContent {
