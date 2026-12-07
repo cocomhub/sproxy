@@ -678,6 +678,9 @@ type Service struct {
 	// 写入成功即失效，见 meta_info_cache.go）。
 	metaInfoMu    sync.Mutex
 	metaInfoCache map[string]metaInfoCacheEntry
+	// tagCacheMu / tagCache 是标签读取的 5s 报告缓存（写/删/改名显式失效，见 tag_read_cache.go）。
+	tagCacheMu sync.Mutex
+	tagCache   map[string]tagReadCacheEntry
 }
 
 // SetVectorTopKDefault 注入语义搜索的默认返回条数（配置 `notify.ai_search.topk`）。

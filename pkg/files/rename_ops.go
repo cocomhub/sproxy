@@ -795,6 +795,8 @@ func (s *Service) renameTagFile(root *storage.Root, logger *slog.Logger, from, t
 	if root == nil || from == to {
 		return
 	}
+	s.invalidateTagReadByRel(from)
+	s.invalidateTagReadByRel(to)
 	src := tagsStoreRel(from)
 	if _, err := root.Stat(src); err != nil {
 		return // 该 rel 无标签（常见路径）
