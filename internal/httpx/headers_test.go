@@ -68,8 +68,9 @@ func TestHeaderValues_Unique(t *testing.T) {
 // TestNoDuplicatedHeaderConsts 门禁：**不得**再在别处定义「HTTP 头名字面量常量」。
 //
 // 收敛背景（2026-12-05）：`headerContentType = "Content-Type"` 曾在 7 个包各定义一次，
-// `Content-Disposition` 也另有一份 —— 同一协议字面量多处独立定义，拼写漂移只会在联调/抓包
-// 时才暴露。现在唯一来源是本文件；其余包用 `const headerX = httpx.HeaderX` 别名（零调用点改动）。
+// `Content-Disposition` 另有一份，`contentTypeJSON` 5 份、`contentTypeOctetStream` 3 份 ——
+// 同一协议字面量多处独立定义，拼写漂移只会在联调/抓包时才暴露。现在唯一来源是本文件；
+// 其余包用 `const headerX = httpx.HeaderX` / `const contentTypeX = httpx.ContentTypeX` 别名。
 //
 // 允许：本文件（唯一来源）与测试文件；`internal/httpjson` 的同名常量也必须走 alias
 // （它有自己的一份历史副本，已改为 alias）。
@@ -78,7 +79,9 @@ func TestNoDuplicatedHeaderConsts(t *testing.T) {
 	root := repoRootForTest(t)
 
 	// 覆盖常见请求/响应头名。
-	pat := regexp.MustCompile(`^\s*header[A-Za-z]*\s*=\s*"(?:Content-Type|Content-Disposition|Content-Encoding|Content-Range|Accept-Ranges|ETag|Last-Modified)"`)
+	// 覆盖两类：`headerXxx = "<HTTP 头名>"` 与 `contentTypeXxx = "<媒体类型>"`。
+	// 排除 `frameContentType`（隧道帧的**私有**协议类型，不是 HTTP 媒体类型）。
+	pat := regexp.MustCompile(`^\s*(?:header[A-Za-z]*|contentType[A-Za-z]*)\s*=\s*"`)
 
 	var bad []string
 	scanned := 0

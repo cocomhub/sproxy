@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
+
 	"github.com/cocomhub/sproxy/pkg/server/hubview"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
@@ -142,7 +144,7 @@ func (h *Handlers) renderVolumeWatermarks(b *strings.Builder, m *metrics.Metrics
 // 使用 Prometheus 文本格式（仅标准库，无依赖）。
 func (h *Handlers) MetricsHandler(w http.ResponseWriter, r *http.Request) {
 	m := h.metrics
-	w.Header().Set(headerContentType, "text/plain; charset=UTF-8")
+	w.Header().Set(headerContentType, httpx.ContentTypeTextPlain)
 	if m == nil {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("# No metrics collected\n"))

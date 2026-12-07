@@ -35,9 +35,9 @@ const (
 	headerContentDisposition = httpx.HeaderContentDisposition
 
 	// Content-Type 值常量
-	contentTypeJSON        = "application/json"
-	contentTypeOctetStream = "application/octet-stream"
-	contentTypeTextPlain   = "text/plain; charset=utf-8"
+	contentTypeJSON        = httpx.ContentTypeJSON
+	contentTypeOctetStream = httpx.ContentTypeOctetStream
+	contentTypeTextPlain   = httpx.ContentTypeTextPlain
 
 	// 时间布局与存储/URL 路径前缀（S1192：跨 handler 共享，防拼写漂移）
 	timeLayoutDate    = "2006-01-02"

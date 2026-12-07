@@ -152,7 +152,7 @@ const (
 	// headerAutoChunk 是普通上传超限（> max_upload_bytes）时 413 响应的标记头：
 	// 客户端据此自动转分块上传（roadmap 2.3 P0 大文件上限演进）。
 	headerAutoChunk        = httpx.HeaderAutoChunk
-	contentTypeOctetStream = "application/octet-stream"
+	contentTypeOctetStream = httpx.ContentTypeOctetStream
 
 	// mimeJPEG 是缩略图/变换固定输出 MIME（内建 JPEG 变换）。
 	mimeJPEG = "image/jpeg"
