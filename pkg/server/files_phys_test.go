@@ -8,6 +8,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -28,7 +30,8 @@ func TestFilesPhysFootprinter_SecretdataVolume(t *testing.T) {
 	ctx := context.Background()
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
 	be, err := secretdata.NewBackend(ctx, volume.Volume{Name: "vault", Type: "secretdata"}, inner,
-		secretdata.Options{Secret: []byte("phys-adapter-key-0123"), MetaPadBytes: 4096, TempDir: t.TempDir()})
+		secretdata.Options{
+			Algorithm: mockkdf.MockAlgorithmName, Secret: []byte("phys-adapter-key-0123"), MetaPadBytes: 4096, TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("secretdata.NewBackend: %v", err)
 	}

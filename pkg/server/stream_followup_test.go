@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -32,7 +34,8 @@ func newSecretdataExternalEnv(t *testing.T) *Handlers {
 	inner := syncpkg.NewLocalFS(filepath.Join(t.TempDir(), "inner"), nil)
 	be, err := secretdata.NewBackend(context.Background(),
 		volume.Volume{Name: "vault", Type: volume.TypeSecretdata}, inner,
-		secretdata.Options{Secret: []byte("test-secret-key-32bytes-abcdefgh"), TempDir: t.TempDir()})
+		secretdata.Options{
+			Algorithm: mockkdf.MockAlgorithmName, Secret: []byte("test-secret-key-32bytes-abcdefgh"), TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("secretdata.NewBackend: %v", err)
 	}

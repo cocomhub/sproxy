@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -40,8 +42,9 @@ func newInspectTestHandler(t *testing.T) (*Handlers, syncpkg.FS) {
 
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
 	be, err := secretdata.NewBackend(t.Context(), volume.Volume{Name: "vault", Type: "secretdata"}, inner, secretdata.Options{
-		Secret:  []byte("inspect-test-key-000"),
-		TempDir: t.TempDir(),
+		Algorithm: mockkdf.MockAlgorithmName,
+		Secret:    []byte("inspect-test-key-000"),
+		TempDir:   t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)

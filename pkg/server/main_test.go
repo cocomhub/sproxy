@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
@@ -18,6 +19,7 @@ import (
 // *testing.T，无法用 t.Cleanup，故改为进程级统一清理（不能放在单个测试里：并行
 // 测试可能仍在用）。
 func TestMain(m *testing.M) {
+	mockkdf.RegisterMockAlgorithm() // 见 §20：测试夹具不应付生产 KDF
 	code := m.Run()
 	cleanupAllNestedTempDirs()
 	// 兜底：Windows 上测试内 RemoveAll 常因句柄未释放失败，全部测试结束后统一清。

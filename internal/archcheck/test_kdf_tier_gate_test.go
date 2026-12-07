@@ -45,8 +45,12 @@ const testKDFRealTierFile = "test_kdf_real_tier.tsv"
 // 装配/路由/配额/密文落盘（**不含** KDF 档位语义），正是不该付真实 KDF 的那一类。
 var testKDFScanDirs = []kdfScanDirSpec{
 	{dir: "pkg/volume/secretdata", minFiles: 90},
-	{dir: "cmd/sproxy", minFiles: 25},
-	{dir: "cmd/sclient", minFiles: 25},
+	{dir: "cmd/sproxy", minFiles: 25, checkVolumeDecls: true},
+	{dir: "cmd/sclient", minFiles: 25, checkVolumeDecls: true},
+	// 2026-12-07 第四层扩面：`pkg/server` 的 7 处 secretdata 夹具（sink 写路径/封装卷/物理足迹/
+	// 共享外链）一直走生产 convergent scrypt。WSL 4 核 -race 实测 **43s → 31s（−28%）**；
+	// 该包是 Sonar 5 个 needs 之一 ⇒ 直接缩短 Sonar 起点。
+	{dir: "pkg/server", minFiles: 300},
 }
 
 // testKDFRequiredDirs 是**必须**出现在 testKDFScanDirs 里的目录。
@@ -54,7 +58,7 @@ var testKDFScanDirs = []kdfScanDirSpec{
 // 为什么需要它（实测变异暴露的缺口）：只给 `testKDFScanDirs` 的**每个元素**设文件数下限，
 // 拦不住「把某个目录从清单里整行删掉」——那一层根本没有下限可违反，门禁静默失守。
 // 事实源独立于此清单，删除任何一项都会红。
-var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy", "cmd/sclient"}
+var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy", "cmd/sclient", "pkg/server"}
 
 // kdfScanDirSpec 是一个扫描目录及其**独立**文件数下限。
 //
@@ -64,6 +68,13 @@ var testKDFRequiredDirs = []string{"pkg/volume/secretdata", "cmd/sproxy", "cmd/s
 type kdfScanDirSpec struct {
 	dir      string
 	minFiles int
+	// checkVolumeDecls 是否同时检查「卷声明」维度（`Type: "secretdata"` 的 Extra 里必须有
+	// `algorithm`）。**只对装配层目录开启**（cmd/sproxy、cmd/sclient）——那里 `extra` 真的会被
+	// `secretdataOptionsFromVolume` 解析成 Options。
+	// 在 `pkg/*` 里 `volume.Volume{Type: "secretdata"}` 往往只是后端的**身份元数据**
+	// （后端实例已由 `secretdata.NewBackend(..., Options{...})` 单独构造，options 才是真正入口）
+	// ⇒ 对这些目录强求 `extra.algorithm` 是误报（2026-12-07 扩面 pkg/server 时实测）。
+	checkVolumeDecls bool
 }
 
 // testKDFMinLits 是全仓「无 Algorithm 的 Options 字面量」下限（防正则失效后空转）。
@@ -205,7 +216,7 @@ func scanKDFTiers(t *testing.T, allow map[string]kdfRealTierEntry) (files int, v
 	}
 	seenAllowed = map[string]bool{}
 	for _, spec := range testKDFScanDirs {
-		f, v, seen := scanKDFDir(t, spec.dir, allow)
+		f, v, seen := scanKDFDir(t, spec.dir, spec.checkVolumeDecls, allow)
 		if f < spec.minFiles {
 			t.Fatalf("R66：目录 %s 只扫到 %d 个测试文件（下限 %d）——该目录被移出扫描面或文件被改名，门禁对该层失效",
 				spec.dir, f, spec.minFiles)
@@ -222,7 +233,7 @@ func scanKDFTiers(t *testing.T, allow map[string]kdfRealTierEntry) (files int, v
 
 // scanKDFDir 扫描单个目录（`<dir>/*_test.go`，不递归子目录），命中/登记按
 // `<目录相对路径>/<文件名>|<函数名>` 作键（与登记表口径一致，见 test_kdf_real_tier.tsv）。
-func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) (files int, violations []string, seenAllowed map[string]bool) {
+func scanKDFDir(t *testing.T, dirRel string, checkVolumeDecls bool, allow map[string]kdfRealTierEntry) (files int, violations []string, seenAllowed map[string]bool) {
 	t.Helper()
 	dir := filepath.Join(moduleRoot(t), dirRel)
 	entries, err := os.ReadDir(dir)
@@ -253,22 +264,25 @@ func scanKDFDir(t *testing.T, dirRel string, allow map[string]kdfRealTierEntry) 
 			}
 			body := src[bodyStart:bodyEnd]
 			// 维度 2：**卷声明**（`Type: "secretdata"`）也必须显式指定 KDF 档。
-			// 相对位置换算回整份 src，才能做括号配平（body 是 src 的切片）。
-			for _, vm := range testKDFSecretVolumeRE.FindAllStringIndex(body, -1) {
-				lit, ok := enclosingCompositeLiteral(src, bodyStart+vm[0])
-				if !ok {
-					continue // 配平失败（极少见写法）→ 不误报
+			// 仅对装配层目录开启（见 kdfScanDirSpec.checkVolumeDecls 的说明）。
+			if checkVolumeDecls {
+				// 相对位置换算回整份 src，才能做括号配平（body 是 src 的切片）。
+				for _, vm := range testKDFSecretVolumeRE.FindAllStringIndex(body, -1) {
+					lit, ok := enclosingCompositeLiteral(src, bodyStart+vm[0])
+					if !ok {
+						continue // 配平失败（极少见写法）→ 不误报
+					}
+					if strings.Contains(lit, "algorithm") {
+						continue
+					}
+					key := fileKey + "|" + name
+					if _, ok := allow[key]; ok {
+						seenAllowed[key] = true
+						continue
+					}
+					line := 1 + lineOf(src, bodyStart+vm[0])
+					violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name+"（secretdata 卷声明缺 algorithm）")
 				}
-				if strings.Contains(lit, "algorithm") {
-					continue
-				}
-				key := fileKey + "|" + name
-				if _, ok := allow[key]; ok {
-					seenAllowed[key] = true
-					continue
-				}
-				line := 1 + lineOf(src, bodyStart+vm[0])
-				violations = append(violations, fileKey+":"+strconv.Itoa(line)+" "+name+"（secretdata 卷声明缺 algorithm）")
 			}
 			// 维度 ④：位置参数式构造调用里不得传裸空串算法（见 testKDFConstructCallRE 注释）。
 			for _, cm := range testKDFConstructCallRE.FindAllStringSubmatchIndex(body, -1) {
