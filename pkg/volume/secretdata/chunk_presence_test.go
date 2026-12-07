@@ -33,11 +33,12 @@ func writeConvFile(t *testing.T, rep IssueReporter) (*SecretdataFS, *syncpkg.Loc
 	fs, err := NewFS(inner, Options{
 		Secret:    convTestSecret,
 		Algorithm: shardseal.AlgorithmNameConvergent,
-		// **块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~660 KiB payload 意味着约 7000 个
-		// blocklet；本文件断言的是「分块（chunk）级可见性」，与 blocklet 粒度无关。
+		// **分块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~660 KiB payload 意味着约
+		// **7000 个分块**（每块一个独立 blob 文件）；本文件只需「多分块」这一性质。
+		// 分块数由 checkTestChunkBudget 兜底（见 testfixture_budget_internal_test.go）。
 		// 实测（各 2 次）：`TestAssertChunksPresent_DetectsMissing` 37.5/37.5s → 9.22/9.76s。
 		// 见 docs/testing/ci-hotspot-analysis.md §18。
-		Block:         shardseal.BlockPolicy{Mode: "random", Min: 4096, Max: 8192},
+		Block:         testConvMultiChunkBlock,
 		TempDir:       t.TempDir(),
 		IssueReporter: rep,
 		VolumeName:    "vol1",
@@ -46,6 +47,10 @@ func writeConvFile(t *testing.T, rep IssueReporter) (*SecretdataFS, *syncpkg.Loc
 		t.Fatalf("NewFS: %v", err)
 	}
 	payload := bytes.Repeat([]byte("chunk-presence-"), 40<<10)
+	// 夹具代价预算（与 chunk_repair_test.go 共用同一策略常量）。
+	if berr := checkTestChunkBudget(int64(len(payload)), testConvMultiChunkBlock); berr != nil {
+		t.Fatalf("夹具预算: %v", berr)
+	}
 	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "a/b.bin", bytes.NewReader(payload), int64(len(payload)), 0); werr != nil {
 		t.Fatalf("WriteFile: %v", werr)
 	}

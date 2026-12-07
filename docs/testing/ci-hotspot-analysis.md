@@ -1225,7 +1225,7 @@ PR 分析是**增量**的：日志明确写 `Sensor EnterpriseTextAndSecretsSens
 
 其余 job 正常（Sonar 174s、UI E2E 299s、Fuzz 318s）。
 
-### 18.2 真因：两个夹具把 blocklet 切到 64–128 B
+### 18.2 真因：两个夹具把**分块（chunk）**切到 64–128 B
 
 `go test -v` 的 top-10 全部是 12-06/12-07 新增的 repair/assert 用例，合计 **1255s**（全包 1801s）：
 
@@ -1237,12 +1237,15 @@ PR 分析是**增量**的：日志明确写 `Sensor EnterpriseTextAndSecretsSens
 | `TestAssertChunksPresent_DetectsMissing` | 90s |
 | `TestAssertEntryChunksPresent_SkipsWhenNewContainersCreated` | 105s |
 
-`writeConvMultiChunk` / `writeConvFile` 用 `Block:{random, 64, 128}` 配 **~680 KiB payload**
-⇒ **约 7000 个 blocklet**，单次写入上千次 AES-GCM 密封 + 元数据。
-而这两个文件断言的是**分块（chunk）级**语义（哪个 chunk 缺失、只修那一个、按 chunk 名比对可见性）
-—— **与 blocklet 粒度无关**；64–128 B 是误抄自「小 payload 夹具」的粒度。
+`writeConvMultiChunk` / `writeConvFile` 用 `Block:{random, 64, 128}` 配 **~680 KiB payload**。
 
-### 18.3 修法：只改两个夹具的 `Block` 策略（64–128 B → 4–8 KiB）
+**注意口径**：`BlockPolicy.Min/Max` 是**块（chunk）**大小（blocklet 由 `BlockletMin/Max` 控制），
+所以这里产生的是 **约 7000 个分块**，每块一个独立 blob 文件（confine + 写 + rename），
+profile 里 `deliverStaged → LocalFS.writeFileAtomic → confine/os.Rename` 占 72% 正是它。
+而这两个文件断言的是**分块级**语义（哪个 chunk 缺失、只修那一个、按 chunk 名比对可见性）——
+只需要「多于 1 个分块」，**不需要 7000 个**；64–128 B 是把「分块」当「blocklet」误填的粒度。
+
+### 18.3 修法：只改两个夹具的 `Block` 策略（分块 64–128 B → 4–8 KiB）
 
 payload / chunk 数量 / 断言全部不动。
 
@@ -1288,3 +1291,70 @@ payload / chunk 数量 / 断言全部不动。
 
 ⇒ 也与 PR 内的隔离 A/B（4–16×）方向一致；包级 CI 降幅（815s→268s，−67%）落在
 「用例耗时求和 −73%」的量级内，说明**没有额外的 CI 放大因子**。
+
+## 19. 如何系统规避这类问题：能不能用「统一的 new」创建测试对象？（2026-12-07）
+
+反复出现的回归都是同一形态：**测试直接手写构造参数，其中某一维沿用了「生产默认」或「随手填的极端值」，
+而断言根本不关心那一维**。已发生的四例：
+
+| 轮次 | 维度 | 误填的值 | 后果 |
+| --- | --- | --- | --- |
+| §6 / §10 / §14 | KDF 档位 | 省略 `Algorithm:`（默认 convergent scrypt） | 4429 次派生 / 115 CPU-秒 |
+| §18 | **分块大小** | `Block.Min/Max = 64–128 B`（当作 blocklet 填） | ~7000 个 blob 文件，单例 46s，`Test Heavy (windows)` 1140s |
+| §3/§7 e2e | 固定等待 | `sleep 650ms`、配额等 30s | 全量 e2e 480s→221s |
+| pkg/server 夹具 | 池盘容量 | 1 MiB 池装 8 MiB 条目 | 后台淘汰把被测数据删掉（flake） |
+
+### 19.1 结论：能，但**统一的 new 只解决一半**，必须配「构造期代价预算」
+
+**构造函数能做的（也是最值得做的）**：
+
+1. **把与断言无关的维度收进安全默认值** —— 测试只表达它真正关心的事
+   （`newTestFS(t, payload)` 而不是 `Options{Secret, Algorithm, Block, TempDir, ...}`）。
+2. **让「慢维度」必须显式 opt-in** —— 代码评审时 `WithRealKDF()` / `WithFineChunks()` 一眼可见
+   「这个用例故意这么慢」。
+3. ★ **在构造期计算代价并 fail-fast** —— 这是构造函数**独有的**能力：
+   「payload × 分块大小」这类**两个合法参数相乘后失控**的问题，静态门禁**看不见**
+   （两项都在合法范围），但构造函数能算。
+   本轮已落地 `checkTestChunkBudget`：`~680 KiB + 64–128 B` ⇒ 立即报
+   「会产生约 7254 个分块（预算 512）」，**2ms 失败**而不是默默跑 46s。
+
+**构造函数做不到的**：
+
+- **时序类**（固定 sleep / 超时窗口）：不是构造参数问题，得靠「等待条件化」（§7/§8 的做法）；
+- **跨层装配**（`cmd/sproxy` 里 `Type: "secretdata"` 的**卷声明**）：对象不是测试代码 new 出来的，
+  而是配置解析产物 ⇒ 只能靠门禁（R66 已覆盖）；
+- **玄学 flake**（并发顺序）：得靠确定性同步（§Q 条 `TestDialSmart_*` 的 gate 做法）。
+
+### 19.2 因此需要三层，缺一层就会复发
+
+| 层 | 作用 | 本轮状态 |
+| --- | --- | --- |
+| ① **统一构造函数**（安全默认 + 显式 opt-in） | 让「正确的写法」比「错的写法」更省事 | 已在 secretdata 的两个热夹具落地共用策略常量 `testConvMultiChunkBlock`；**尚未**做成通用 `newTestFS` |
+| ② **构造期代价预算**（fail-fast） | 抓住「参数相乘失控」这类静态不可见问题 | ✅ 已落地 `checkTestChunkBudget` + 自测 |
+| ③ **门禁**（禁止绕过构造函数） | 否则新测试照旧手写 `Options{}`，①② 形同虚设 | ⏳ **未做**（见 19.4：按铁律需用户确认） |
+
+### 19.3 为什么①③必须一起上（只做①会失效）
+
+现有 519 个测试里 **120 处**手写 `Block:`（其中 86 处 `Min: 64`）。如果只加一个 `newTestFS` 而
+不禁止手写，新代码仍会手写 —— §6 的 R66 已经证明这一点：光有 `mockkdf` 不够，
+必须加门禁才挡住「65 处没写 `Algorithm:`」。
+
+### 19.4 落地建议（增量、不搞大重构）
+
+1. **通用夹具 helper**（`pkg/volume/secretdata/testfixture_internal_test.go`）：
+   ```go
+   type fixtureOpt func(*fixture)
+   func newTestFS(t *testing.T, opts ...fixtureOpt) *SecretdataFS  // 默认 mockkdf + 4–8 KiB 分块
+   func WithRealKDF() / WithChunkSize(min, max int64) / WithPayloadBytes(n) / WithAllowHeavyFixture()
+   ```
+   并把 `checkTestChunkBudget` 内置进 `newTestFS`（超预算直接 Fatal）。
+2. **迁移只做热的**：`go test -v` 累计耗时 top-N 的夹具先迁（本轮 §18 的两个已改共用常量）；
+   **不**强推 519 个测试 —— 与「最小改动」一致。
+3. **门禁按文件白名单棘轮**（只减不增）：`pkg/volume/secretdata/*_test.go` 里出现裸
+   `Block: shardseal.BlockPolicy{` 的文件必须登记；新增文件必须走 `newTestFS`。
+   ⇒ **这一条需要用户确认后才做**（本仓铁律：门禁只能减少、不能无声新增）。
+
+### 19.5 一句话
+
+**构造函数负责「默认正确 + 让慢必须显式」，代价预算负责「相乘失控可见」，门禁负责「没人能绕过」**；
+三者缺一，这类回归就会再长出来一次（我已经在 KDF 这一维上重复犯了三次）。
