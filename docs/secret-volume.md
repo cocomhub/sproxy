@@ -710,6 +710,9 @@ blockMD5s；s3/webdav/本地按需；未知后端安全忽略，零回归）。`
 - 写路径在 commit 时更新内存索引并异步落快照；**本进程发生任何写操作后置位抑制标记**，禁止异步回写
   陈旧快照（对齐 `pkg/files` 的 `index_save_interval` 取舍）。
 - **不改磁盘格式**：快照是**辅助索引**，任何时刻可删；物理布局 / meta / 块命名零变化，已落盘卷零迁移。
+- **用户卷删除即回收默认快照**：`uservolume.Store.Delete` 在删除元数据后删除隐式注入的
+  `index_snapshot_path`（显式配置由 helper 跳过；best-effort，失败不影响删除）。否则同名重建可能命中
+  指向已删除内容的旧索引。
 
 **本地临时目录与孤儿清理（`pkg/tempclean`，2026-12-04 修正判定口径）**：默认临时根是
 `<Temp>/sproxy-secretdata/<pid>-<rand>`（**进程级**，启动建一次），单任务工作目录是其中的
