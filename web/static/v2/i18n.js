@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "已触发卷索引重建": "Volume index rebuild triggered",
+    "已开始后台重建卷索引（完成后自动刷新）": "Rebuilding the volume index in the background (refreshes when done)",
     "重试中…": "Retrying…",
     "取消中…": "Cancelling…",
     "放弃未保存的设置修改？": "Discard unsaved settings changes?",
