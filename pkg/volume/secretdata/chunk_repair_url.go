@@ -259,7 +259,10 @@ func (s *SecretdataFS) repairFromURLWithHostsRefresh(ctx context.Context, rel, r
 			return nil, perr
 		}
 		if got != size {
-			return nil, fmt.Errorf("secretdata: 远端源长度与 meta 不一致（远端 %d，期望 %d）——拒绝用错源修复", got, size)
+			// 归入「源本次不可用」：直链可能被**截断**（匿名分享只放行部分数据），
+			// 换账号区通道可拿到完整对象；参数/主机类错误仍走 ErrRepairSourceInvalid 不回落。
+			return nil, fmt.Errorf("%w: 远端源长度与 meta 不一致（远端 %d，期望 %d）——拒绝用错源修复",
+				ErrRemoteSourceUnusable, got, size)
 		}
 		return &httpRangeSource{client: client, url: rawURL, size: size, refresh: refresh}, nil
 	})
