@@ -1012,25 +1012,84 @@ App 改的卷），其派生值要么不缓存、要么有 TTL/重扫——不�
 
 白名单 `pkgNameCollisionBaseline` 冻结两处**既有**冲突（`enclosure`、`s3`），棘轮只减不增。
 
-### 装配根瘦身（分期进行中）
+### 装配根瘦身（阶段收尾）
 
 `pkg/server` 根包是**装配层**，只应承担：Deps 聚合、路由注册、中间件、生命周期。
-2026-12-05 实测它仍有 **153 非测试文件 / 38,746 行 / 630 个 `func (h *Handlers)` 方法**，
-域边界只靠文件名约定。拆包机制（`router.Register` / `Deps` 窄接口 / R2 / R6）**早已就绪**，
-缺的是把剩余域搬完。
 
-- **方案与分期**：`docs/designs/2026-12-05-server-assembly-slimming.md`（可拆判据、域清单、
-  P0–P5 分期、不做清单、每期验收）
-- **反回退门禁 R78**：`internal/archcheck/assembly_ratchet_test.go` +
-  `assembly_budget.tsv` —— 装配根的文件数 / 行数 / `Handlers` 方法数**只减不增**；
-  每拆完一个域须下调对应上限。
-- **进度**（2026-12-05）：**153 → 141 文件**、**38,746 → 36,754 行**（6 PR）。
-  已完成 `issues` / `ops` 基础设施 / `clustercoord` / `meshview` / `trash`；
-  剩余 12 域每域需**先设计 `Deps` 契约**（不是搬文件），`auth`(56 字段) 与
-  `volumes`(131 字段) 属**横切能力**（应上移到 `pkg/` 域，不是拆包）。
-- **判据要点**（实测修正）：可拆性看 **`h.xxx` 引用数 ≤ 8**（不是 deps 分组数 ——
-  `backup_api.go` 只 2 组却 16 个字段）；且必须逐项核查**装配器 setter / 根包私有函数 /
-  方法真实签名 / 路由是否条件注册 / 是否跨多文件**（详见设计文档 §3.1b）。
+| 里程碑 | 文件 | 行数 | `func (h *Handlers)` |
+|---|---|---|---|
+| 起点（2026-12-05） | 153 | 38,746 | 630 |
+| **当前** | **125** | **27,990** | **562** |
+
+累计 **-28 文件 / -10,756 行（-27.8%）/ -68 方法**，下放 **19 个域 + 1 容器**：
+
+| 包 | 说明 |
+|---|---|
+| `issues` / `ops` / `clustercoord` / `meshview` / `trash` / `metaaudit` / `hubview` / `relaystream` / `backends` / `externalsource` / `uservolume` | 前 11 域（P1–P3） |
+| **`volumecache`** | 缓存域整体（5,563 源 + 5,000 测试行，装配根 -5,726 行）|
+| **`signaling`** | hub 信令面（零 `h.` 引用的独立类型）|
+| **`chunkrepair`** / **`notify`** | HTTP 面并入已有领域包（R79）|
+| **`uiprefs`** | 用户页面配置（完全自包含）|
+| 容器 `jobreg` + 类型收敛 `downloadPath`→`files.DownloadPath` + 懒建锁 1→5 把 | 横切 |
+
+**反回退门禁 R78**：`internal/archcheck/assembly_ratchet_test.go` + `assembly_budget.tsv`
+—— 文件数 / 行数 / `Handlers` 方法数**只减不增**；拆完一个域须下调对应上限。
+
+#### 可拆判据（实测沉淀，会话内 20 条精华）
+
+| # | 判据 |
+|---|---|
+| 1 | 可拆性看 **`h.xxx` 引用数 ≤ 8**（不是 deps 分组数 —— `backup_api.go` 只 2 组却 16 字段）|
+| 2 | 必须同时 grep 三类：`h.` 引用 · **包内自由函数/类型** · **接收者类型混用**（零 `h` 引用 ≠ 零外部符号）|
+| 3 | 同文件混用两种接收者（`*Handlers` / `*Wiring`）⇒ **先按接收者拆文件再搬** |
+| 4 | >2,000 行且 API 层依赖其内部 ⇒ 先做「公开 API 表面」接口收敛 PR，再整包搬 |
+| 5 | 同包内源码与测试**不可分割**（Go `package` 决定搬走源码⇒同包测试立即失效）|
+| 6 | 纯拆文件会触发按文件数/行数的棘轮 ⇒ 棘轮无法区分「新增逻辑」与「拆分文件」时不做纯拆 |
+| 7 | 搬域后必须补「本包语义」单测（根包测试通过 ≠ 新包有覆盖）|
+| 8 | **写了访问器 ≠ 用了访问器**：零值 `&Service{}` 的 nil 安全必须逐个调用点替换 + `TestDeps_NilSafe` |
+| 9 | 域内含 HTTP 面的包，可搬迁性取决于 HTTP 方法是否已 Service 化（挂 `*Handlers` ⇒ 测试必留根）|
+| 10 | 搬 API 层若牵出的是**另一个域的核心类型** ⇒ 停手，先下放那个域 |
+| 11 | **搬迁后必须按「测试函数名」与 master 逐一 diff**（只看文件 rename 成功会丢测试）|
+| 12 | **`cmd/sproxy` 是独立 module** ⇒ 根目录 `go vet ./...` 不覆盖；改导出符号后必须 `make check-format` |
+
+#### 下放必查门禁清单（7 项）
+
+1. **R78** `assembly_budget.tsv`（files / lines / handler_methods）
+2. **R6/Layering** `Layers` + `Managed`（新包必须**同时**登记，否则 R1/R3 对该包失效）
+3. **R35-a** `audit_calls.tsv`（装配层新增 `RecordAudit` 映射点要计数；包内文件路径迁移也要改）
+4. **R35-c** 审计类型/常量唯一实现在 `pkg/audit` ⇒ 包内别定义 `auditResult*`（写字面量）
+5. **state_write_gate** 豁免清单（路径迁走会变悬空条目）
+6. **user_io_gate** 白名单
+7. **`make notest`** 新包必须有测试文件
+
+#### 每域统一形态（避免各写一套）
+
+| 项 | 形态 |
+|---|---|
+| 路由适配 | `xxxRoute((*pkg.Service).Method)` 单向泛型适配器，**避免 N 个只做转发的薄方法** |
+| 装配态 | 少（≤6 项）且装配期一次写入 ⇒ **字段 + `Set*` 注入**，不用 Deps 闭包（字段让包内测试可 `&Service{}` 零值构造）|
+| nil 安全 | 全部访问器 nil 安全 + 既有调用点保留 `Handlers` 方法做转发（关闭流程/事项执行器零改动）|
+| 审计事件 | 包内 `Record`/`Event` 结构 + 装配层字段映射（不占 `pkg/audit` 命名空间）|
+
+#### R80 装配层域服务初始化门禁
+
+`pkg/server/assembly_service_fields_test.go`：扫描路由适配器体内的 `fn(h.<field>, ...)`
+—— 这些字段就是「nil 立刻 panic 成 500」的域服务；断言它们都出现在 `Handlers{...}` 字面量里。
+
+**为什么需要**（2026-12-07 实测事故）：`chunkRepair` 字段声明后忘记初始化 ⇒ 适配器把 nil
+传给 handler ⇒ `s.volSet` 解引用 panic ⇒ 被 recoverMiddleware 变成 500。
+**包内单测抓不到**（测试直接 `&Service{}`），只有 E2E 真实装配能暴露。
+
+**判据选择（两次试错）**：不能用「deps.go 里类型名以 `Service` 结尾」（会把后置 `Set*`
+注入的 `filesSvc`/`backendsSvc`/`trashSvc` 也算成必须构造期初始化 ⇒ 大面积误报）；
+正确判据是「路由适配器把它当接收者」。
+
+#### 剩余结论
+
+**易拆域已全部完成。** 剩余大文件（`tier_manager` 355 / `credentials_handler` 806 /
+`backup_api` 626 / `auth` 731 / `volume_settings_api` 545 …）的 `h.` 引用都 ≥ 7，
+且都耦合**卷移动 / 认证 / 配额**等核心域 —— 属「横切能力上移到 `pkg/`」的架构动作，
+与本方案的「搬文件」性质不同，不再按域下放。
 
 ### 命名规则（新增包必须遵守）
 
