@@ -40,7 +40,12 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 		if api == nil || resolveShare == nil {
 			return secretdata.AccountLink{}, errors.New("账号区修复未装配（pikpak API 或解析器缺失）")
 		}
-		meta, err := resolveShare(ctx, sourceURL)
+		// keepshare 镜像需先跟随重定向拿**真实分享 URL**（否则 share 解析恒 NOT_FOUND）。
+		normURL, _, nerr := pikpak.NormalizeShareURL(ctx, nil, sourceURL)
+		if nerr != nil {
+			return secretdata.AccountLink{}, fmt.Errorf("归一分享地址失败: %w", nerr)
+		}
+		meta, err := resolveShare(ctx, normURL)
 		if err != nil {
 			return secretdata.AccountLink{}, fmt.Errorf("解析分享失败: %w", err)
 		}

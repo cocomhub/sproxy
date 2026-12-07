@@ -64,7 +64,7 @@ func TestPikpakAccountLinker_RestoreLinkAndCleanup(t *testing.T) {
 			pikpak.ShareFile{ID: "F_other", Name: "dir/other.avi", Size: 111},
 			pikpak.ShareFile{ID: "F_target", Name: "dir/nhdtb-035.avi", Size: 1695755534},
 		), nil
-	})(context.Background(), "https://share.example/p/X",
+	})(context.Background(), "https://mypikpak.com/s/ABC123",
 		"NHDTB-035 万引きした…avi", 1695755534)
 	if err != nil {
 		t.Fatalf("accountLinker: %v", err)
@@ -92,7 +92,7 @@ func TestPikpakAccountLinker_OwnedFileNotDeleted(t *testing.T) {
 	api := &fakeRepairAPI{linkRet: "https://dl.example/own", ownedRet: true}
 	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
 		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10}), nil
-	})(context.Background(), "u", "a.avi", 10)
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
 	if err != nil {
 		t.Fatalf("accountLinker: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestPikpakAccountLinker_AmbiguousFails(t *testing.T) {
 			pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10},
 			pikpak.ShareFile{ID: "F2", Name: "a.avi", Size: 10},
 		), nil
-	})(context.Background(), "u", "a.avi", 10)
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
 	if err == nil {
 		t.Fatal("多命中必须报错")
 	}
