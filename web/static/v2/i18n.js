@@ -77,6 +77,9 @@
   };
 
   var ZH2EN = {
+    "放弃未保存的修改？": "Discard unsaved changes?",
+    "块规则尚未保存，关闭抽屉会丢失这些修改。": "Chunk rules are not saved yet; closing will discard them.",
+    "放弃修改": "Discard changes",
     "清空选择": "Clear selection",
     "已选 # 项": "# selected",
     "筛选已变更，已清空所选": "Filters changed; selection cleared",

@@ -32,7 +32,8 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function () { return null; };
   function settings() { return typeof window === 'undefined' ? null : window.v2volumeSettings; }
 
-  var state = { name: '', sections: [], rows: [] };
+  // dirty：块规则是否被改过（关闭抽屉前要拦一下，否则**静默丢弃**用户刚敲的规则）。
+  var state = { name: '', sections: [], rows: [], dirty: false };
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
@@ -46,13 +47,36 @@
 
   function openDrawer(name) {
     state.name = name;
+    state.dirty = false;   // 重新打开 = 重新拉取，旧修改已不再相关
     var t = el('v2-vd-title'); if (t) { t.textContent = '卷详情 · ' + name; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
     if (d) { d.classList.add('show'); d.setAttribute('aria-hidden', 'false'); }
     if (b) { b.hidden = false; }
   }
 
-  function closeDrawer() {
+  /** markDirty 记录「块规则有未保存修改」。 */
+  function markDirty() { state.dirty = true; }
+
+  /**
+   * closeDrawer 关闭抽屉（`force=true` 跳过未保存检查）。
+   *
+   * 为什么需要检查（2026-12-07，人工使用体验）：规则编辑是**内存态**，用户敲了几条规则后
+   * 按 Esc / 点遮罩，抽屉直接关掉、修改**静默丢失**（既没保存也没提示）。
+   */
+  function closeDrawer(force) {
+    if (!force && state.dirty && window.v2confirm) {
+      // 危险确认：默认焦点在「取消」（#1947），误按回车不会丢修改。
+      window.v2confirm({
+        title: '放弃未保存的修改？',
+        message: '块规则尚未保存，关闭抽屉会丢失这些修改。',
+        okText: '放弃修改', danger: true
+      }, function () {
+        state.dirty = false;
+        return closeDrawer(true);
+      });
+      return;
+    }
+    state.dirty = false;
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
     if (d) { d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); }
     if (b) { b.hidden = true; }
@@ -172,6 +196,8 @@
     thead.appendChild(headRow);
     table.appendChild(thead);
     var tbody = document.createElement('tbody');
+    // 稳定 id：e2e / 排障需要定位规则行（此前匿名 tbody，只能靠 nth 结构猜）。
+    tbody.id = 'v2-vd-rule-body';
     table.appendChild(tbody);
     card.appendChild(table);
 
@@ -196,6 +222,7 @@
     add.addEventListener('click', function () {
       if (!S) { return; }
       state.rows = S.addRule(state.rows);
+      markDirty();
       fillRuleRows(tbody, !!sec.read_only);
     });
     bar.appendChild(add);
@@ -497,11 +524,11 @@
     }
     state.rows.forEach(function (row, i) {
       var tr = document.createElement('tr');
-      tr.appendChild(cell(input('text', row.path_regex, readOnly, function (v) { row.path_regex = v; }, '路径匹配（正则）'), 'mono'));
-      tr.appendChild(cell(input('text', fmtSize(row.min_size), readOnly, function (v) { row.min_size = v; }, '最小大小'), 'r'));
-      tr.appendChild(cell(input('text', fmtSize(row.max_size), readOnly, function (v) { row.max_size = v; }, '最大大小'), 'r'));
+      tr.appendChild(cell(input('text', row.path_regex, readOnly, function (v) { row.path_regex = v; markDirty(); }, '路径匹配（正则）'), 'mono'));
+      tr.appendChild(cell(input('text', fmtSize(row.min_size), readOnly, function (v) { row.min_size = v; markDirty(); }, '最小大小'), 'r'));
+      tr.appendChild(cell(input('text', fmtSize(row.max_size), readOnly, function (v) { row.max_size = v; markDirty(); }, '最大大小'), 'r'));
       tr.appendChild(modeCell(row, readOnly));
-      tr.appendChild(cell(input('number', String(row.priority || 0), readOnly, function (v) { row.priority = Number(v) || 0; }, '优先级')));
+      tr.appendChild(cell(input('number', String(row.priority || 0), readOnly, function (v) { row.priority = Number(v) || 0; markDirty(); }, '优先级')));
       var act = document.createElement('td');
       act.className = 'r';
       if (!readOnly) {
@@ -515,6 +542,7 @@
         del.addEventListener('click', function () {
           if (!settings()) { return; }
           state.rows = settings().removeRule(state.rows, i);
+          markDirty();
           fillRuleRows(tbody, readOnly);
         });
         act.appendChild(del);
@@ -536,7 +564,7 @@
       sel.appendChild(o);
     });
     sel.disabled = !!readOnly;
-    sel.addEventListener('change', function () { row.mode = sel.value; });
+    sel.addEventListener('change', function () { row.mode = sel.value; markDirty(); });
     td.appendChild(sel);
     return td;
   }
@@ -591,6 +619,7 @@
     return api.json('PUT', '/api/volumes/' + encodeURIComponent(state.name) +
       '/settings/' + encodeURIComponent(sec.key), { body: payload, contentType: 'application/json' })
       .then(function () {
+        state.dirty = false;
         if (window.v2toast) { window.v2toast('ok', '分块规则已保存'); }
         return openDetail(state.name);
       })
