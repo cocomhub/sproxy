@@ -214,10 +214,9 @@ func TestHTTPRangeSource_ShrinksOnTruncatedResponse(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		start, end := parseRange(t, r.Header.Get("Range"))
-		want := end - start + 1
-		if want > cap0 {
-			want = cap0 // 截断（模拟 pikpak 行为）
-		}
+		want := min(end-start+1,
+			// 截断（模拟 pikpak 行为）
+			cap0)
 		if want > maxServed {
 			maxServed = want
 		}
