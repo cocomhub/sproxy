@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumeinspect
 
 // volume_inspect_test.go 锁「真实存储审查」HTTP 入口（设计
 // docs/archive/2026-11-04-secretdata-storage-inspection.md §5.2）。
@@ -26,8 +26,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
-// newInspectTestHandler 构造带一个 secretdata 卷（vault）与一个本地卷（plain）的 Handlers。
-func newInspectTestHandler(t *testing.T) (*Handlers, syncpkg.FS) {
+// newInspectTestHandler 构造带一个 secretdata 卷（vault）与一个本地卷（plain）的 Service。
+func newInspectTestHandler(t *testing.T) (*Service, syncpkg.FS) {
 	t.Helper()
 	root := t.TempDir()
 	rt, err := storage.OpenRoot(root)
@@ -57,7 +57,7 @@ func newInspectTestHandler(t *testing.T) (*Handlers, syncpkg.FS) {
 	if err := vs.AddExternalVolume(volume.Volume{Name: "flat", Type: "flat"}, inspectFakeBackend{fs: plainExt}); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handlers{volSet: vs, logger: testLogger()}
+	h := &Service{volSet: func() *registry.Set { return vs }, logger: testLogger()}
 	return h, be.FS()
 }
 
@@ -67,10 +67,10 @@ type inspectFakeBackend struct{ fs syncpkg.FS }
 func (f inspectFakeBackend) FS() syncpkg.FS { return f.fs }
 func (f inspectFakeBackend) Close() error   { return nil }
 
-func newInspectMux(h *Handlers) *http.ServeMux {
+func newInspectMux(h *Service) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/volumes/{name}/trace", h.volumeTraceHandler)
-	mux.HandleFunc("GET /api/volumes/{name}/explain", h.volumeExplainHandler)
+	mux.HandleFunc("GET /api/volumes/{name}/trace", h.VolumeTraceHandler)
+	mux.HandleFunc("GET /api/volumes/{name}/explain", h.VolumeExplainHandler)
 	return mux
 }
 
@@ -88,7 +88,7 @@ func TestVolumeInspect_TraceAndExplain(t *testing.T) {
 	mux := newInspectMux(h)
 
 	// 写入必须走**卷键空间**（`<owner>/user/<rel>`）——与 handler 的 traceKeyFor 同源。
-	v, ok := h.volSet.ByName("vault")
+	v, ok := h.set().ByName("vault")
 	if !ok {
 		t.Fatal("vault 不存在")
 	}
@@ -171,7 +171,7 @@ func TestVolumeInspect_TraceTree(t *testing.T) {
 	mux := newInspectMux(h)
 
 	// 键空间映射（与 traceKeyFor 同口径）。
-	v, ok := h.volSet.ByName("vault")
+	v, ok := h.set().ByName("vault")
 	if !ok {
 		t.Fatal("vault 不存在")
 	}
