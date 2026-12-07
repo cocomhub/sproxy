@@ -1256,10 +1256,22 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --from-parity         --backup-di
 sclient volume repair-chunks baidu:jav/a/x.mp4 --source-url https://example.com/x.mp4         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 ```
 
+**前提（硬约束，2026-12-07 真机确认）**：单块修复**只适用于收敛档（AlgoV2GCM）写入的文件**。
+v1 随机档的 blob 名/盐每次写都不同 ⇒ 无法「重算出同名同字节密文」 ⇒ 服务端返回
+`shardseal: 单块重加密仅支持收敛档（AlgoV2GCM）`。这类文件只能**整文件重写**（重新上传覆盖），
+或改用 parity（`--from-parity`，仅 erasure 卷）。
+判定方式：直接跑 `--dry-run`（不报该错即可修）；或看该文件写入时间是否早于收敛档成为默认
+（2026-11-16，见 `docs/designs/2026-11-16-deterministic-blob-convergent-encryption.md`）。
+
 **何时用哪条**：`blob_chunk_missing` 事项（`sclient issues`）的 detail 会给出同样指引——
 有本地原件用 `--source`（零网络，优先），只有直链用 `--source-url`。远端源的安全默认：
 仅 https、主机必须在 `repair_source_allow_hosts` 白名单（**默认空 = 禁用**）、必须支持 Range
 （非 `206` 一律拒绝，**绝不整文件下载**）、`Content-Range` 总长度必须与 meta 一致。
+
+**匿名分享直链不能当修复源**（2026-12-07 实测）：pikpak 对**未转存的匿名分享**只开放部分数据
+（本例 964,122,824 / 1,695,755,534 = **56.9%**，越界返回 **416**），换链/冷却/UA 均无效。
+因此要么用 `--source`（先用 pikget/pikpak CLI 等**账号区**通道把完整文件取到本地），
+要么等 sproxy 支持「先转存到自有账号再取直链」。
 
 **安全约束**：
 - 修复前**先备份**该文件的 `meta.blob.bak`（加密 meta 原样）+ `manifest.json`（CID/salt/分块计划/容器清单）
