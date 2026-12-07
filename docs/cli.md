@@ -1276,6 +1276,46 @@ v1 随机档的 blob 名/盐每次写都不同 ⇒ 无法「重算出同名同�
 2. 配置 `repair_account_area: true` 后，服务端在修复时会**自动把分享转存到自有网盘 → 取账号区直链 →
    区间读缺失块 → 删除转存副本**（需 pikpak 已登录；`owned` 的源文件不会被删）。
 
+### 账号区修复的内部序列（排障用，2026-12-07 真机逐层坐实）
+
+`repair_account_area: true` 时，服务端对「只有分享地址、没有本地原件」的文件这样做：
+
+```
+meta.source_url
+  → NormalizeShareURL（keepshare 镜像的 id 是**容器 id** ⇒ 跟随重定向拿真实 share id；
+                       缺 HTTP client 直接报错，绝不静默用容器 id）
+  → ShareResolver 解析分享 → 按 size 唯一挑文件（多命中拒绝猜测，不转存）
+  → POST /drive/v1/share/restore（转存；**异步** RESTORE_START）
+  → 返回的可能是**文件夹** `Pack From Shared` ⇒ 轮询定位（3s × 20）到真实文件
+       · 列举必须带 filters={"trashed":{"eq":false}}：默认列举**会返回回收站条目**，取直链恒 400
+       · 同名副本会被 pikpak 改名 `x(1).avi` ⇒ 匹配要容忍该后缀
+  → GET /drive/v1/files/{id}?usage=FETCH 取直链
+       · 若命中**回收站副本**（`file_in_recycle_bin`，转存幂等复用旧副本所致）
+         ⇒ batchDelete 永久删除 + 重转一次
+  → Range 读缺失块区间（4 MiB 分窗，窗口被截断自动减半，换链续读）
+  → 重算写入 → 校验 → **删除本次转存副本**（`owned` 的源文件绝不删）
+```
+
+**v1 随机档会在**读源之前**就失败**（`shardseal: 单块重加密仅支持收敛档`，文案含「整文件重写」）——
+避免每轮白读整个分块；此类事项直接转人工。
+
+### 整文件重写（v1 档 / 分块大面积损坏时的收尾路径）
+
+同名**不同内容**的上传会被服务端拒绝（`HTTP 409 目标卷已存在同名文件`），因此按「临时名 + 改名换位」操作，
+且**原文件先改名保留现场**（可回滚）：
+
+```bash
+B="baidu:/jav/a/x.avi"
+sclient upload /local/x.avi            # 经 cd 到目标目录后上传为 <原名>.spnew
+sclient volume repair-chunks "$B.spnew" --dry-run     # 期望：缺失分块: []
+sclient mv "$B" "$B.corrupt-$(date +%Y%m%d)"          # 保留现场
+sclient mv "$B.spnew" "$B"                            # 正式名就位
+sclient volume repair-chunks "$B" --dry-run           # 复核
+```
+
+收尾：`sclient issues-resolve <id> --note "整文件重写完成：sha256 一致 + 缺块区间复验"`；
+旧 blob 会变成孤儿（`sclient volume orphans` 出清单，**删除需人工确认**）。
+
 **安全约束**：
 - 修复前**先备份**该文件的 `meta.blob.bak`（加密 meta 原样）+ `manifest.json`（CID/salt/分块计划/容器清单）
   到 `<backup-dir>/<rel>-<时间戳>/`；**备份失败即中止**（绝不无备份动数据）；
