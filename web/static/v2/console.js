@@ -592,7 +592,8 @@
         }
       },
       onAction: function (kind, t) {
-        window.v2cloudTable.perform(kind, t, api, function (ok, e) {
+        // **返回 Promise**：任务行按钮的在途保护（禁用 + 短路重复点击）依赖它。
+        return window.v2cloudTable.perform(kind, t, api, function (ok, e) {
           if (ok) { if (window.v2toast) { window.v2toast('ok', '已处理任务'); } loadTasks(); }
           else if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); }
         });
