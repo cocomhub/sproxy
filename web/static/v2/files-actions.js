@@ -190,7 +190,8 @@
     dlg.wrap.setAttribute('aria-hidden', 'false');
     // 焦点陷阱（WCAG 2.4.3）：aria-modal 只是声明，Tab 必须留在模态内。
     if (window.v2focusTrap) { dlg.release = window.v2focusTrap.trap(dlg.wrap); }
-    if (cfg.input) { dlg.input.focus(); dlg.input.select(); } else { dlg.ok.focus(); }
+    // 破坏性确认默认聚焦「取消」（聚焦「确定」时一个回车就执行了）。
+    if (cfg.input) { dlg.input.focus(); dlg.input.select(); } else if (cfg.danger) { dlg.cancel.focus(); } else { dlg.ok.focus(); }
   }
 
   // ---------- 操作 ----------
