@@ -821,6 +821,8 @@ VolumeView(name, ViewUser)
   （`storage.Root.LogicalSize`），密文坐标仅在 `ciphertext=1` 分支。
   **分块下载定位必须用 `Seek`（`SeekPlain` 跳块）**，不得 `CopyN` 丢弃前缀——后者会解密
   offset 之前的全部块（大文件末尾 4 MiB 分块 = O(offset) 解密）；`Seek` 失败按 416 处理。
+  解密流定位本身也避免冗余重开：已在目标位置直接返回，未读时直接 `SeekPlain`，只有
+  “已读后回退”才 close+open。
 - **分块加密帧格式的唯一实现 = `pkg/cipherstream`**（`[magic][4B chunk]` + 逐块
   `[4B len][nonce|ct|tag]`）：服务端 at-rest 加密卷（`pkg/sync.EncryptedFS`、
   `pkg/storage.EncryptedRoot`）、归档 cipher、客户端 E2EE 共用**一份**实现，**仅魔数不同**
