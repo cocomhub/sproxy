@@ -724,29 +724,21 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (q *quotaLocalFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	bv, ok := q.inner.(syncpkg.BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, q.inner, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (q *quotaLocalFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	rr, ok := q.inner.(syncpkg.RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("quotaLocalFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, q.inner, item)
 }
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24：透明装饰器必须转发，否则装配链上断言恒失败 ⇒ 功能静默不可用 ✗）。
+
 func (q *quotaLocalFS) LookupByChecksum(checksum string) []string {
-	if cl, ok := q.inner.(syncpkg.ContentLocator); ok {
-		return cl.LookupByChecksum(checksum)
-	}
-	return nil
+	return syncpkg.LookupByChecksumVia(q.inner, checksum)
 }
 
 // 编译期断言：quotaLocalFS 必须转发「按内容反查」（R21/R24）。
@@ -756,11 +748,9 @@ var (
 
 // OrphanChunks 转发「孤儿审计」可选能力（R21/R24：聚合接口强制，漏转发编译期失败）。
 // 只读、无副作用 ⇒ 直接委托；底层未实现 ⇒ ErrUnsupported（调用方按"不支持"处理）。
+
 func (q *quotaLocalFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
-	if a, ok := q.inner.(syncpkg.OrphanAuditor); ok {
-		return a.OrphanChunks(ctx)
-	}
-	return syncpkg.OrphanReport{}, fmt.Errorf("quotaLocalFS: 底层未实现孤儿审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OrphanChunksVia(ctx, q.inner)
 }
 
 // 编译期断言：必须转发「孤儿审计」能力（R21/R24）。
@@ -769,11 +759,9 @@ var (
 )
 
 // AuditMeta 转发「元数据审计」可选能力（R21/R24：聚合接口强制）。
+
 func (q *quotaLocalFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-	if a, ok := q.inner.(syncpkg.MetaAuditor); ok {
-		return a.AuditMeta(ctx)
-	}
-	return syncpkg.MetaAuditReport{}, fmt.Errorf("quotaLocalFS: 底层未实现元数据审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.AuditMetaVia(ctx, q.inner)
 }
 
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。

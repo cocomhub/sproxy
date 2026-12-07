@@ -337,13 +337,10 @@ func (f *CacheFS) Link(ctx context.Context, from, to string) error {
 // 转发理由（R21）：本装饰器是**透明**的（只加读缓存/写失效，不改内容身份语义）⇒ 若它不转发，
 // 上层 `syncpkg.AssertContentLocator` 会在装饰后恒为 nil ⇒ "按内容反查"在装配链上永远不可用 ✗。
 // 反查是**只读**动作 ⇒ 不需要缓存参与（不命中/不失效都不影响正确性）。
-func (f *CacheFS) LookupByChecksum(checksum string) []string {
-	if cl, ok := f.inner.(syncpkg.ContentLocator); ok {
-		return cl.LookupByChecksum(checksum)
-	}
-	return nil
-}
 
+func (f *CacheFS) LookupByChecksum(checksum string) []string {
+	return syncpkg.LookupByChecksumVia(f.inner, checksum)
+}
 func (f *CacheFS) ReserveSpace(ctx context.Context, path string, size int64) error {
 	if rs, ok := f.inner.(syncpkg.ReserveSpace); ok {
 		return rs.ReserveSpace(ctx, path, size)
@@ -485,21 +482,15 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方已有「结果长度与请求不符 ⇒ 无法判定 ⇒ 跳过批量
 // 校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (f *CacheFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	bv, ok := f.inner.(syncpkg.BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, f.inner, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (f *CacheFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	rr, ok := f.inner.(syncpkg.RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("CacheFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, f.inner, item)
 }
 
 // ---- 存储审查能力转发（2026-11-11 能力下沉 pkg/sync 后必须转发）----
@@ -507,45 +498,32 @@ func (f *CacheFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bo
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+
 func (f *CacheFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(f.inner).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceVia(ctx, f.inner, rel, mode)
 }
 
 func (f *CacheFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(f.inner).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.ExplainVia(ctx, f.inner, realRel, mode)
 }
 
 func (f *CacheFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(f.inner).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceTreeVia(ctx, f.inner, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
 //
 // 与审查能力同口径：不转发 ⇒ 上层 `fs.(syncpkg.DirMetaCleaner)` 断言恒 false ⇒ 静默降级。
+
 func (f *CacheFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(f.inner).(syncpkg.DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, syncpkg.ErrUnsupported
+	return syncpkg.CleanupStaleDirMetaVia(ctx, f.inner, container)
 }
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+
 func (f *CacheFS) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(f.inner).(syncpkg.CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return syncpkg.InvalidateCachedObjectVia(ctx, f.inner, rel)
 }
 
 var (
@@ -568,11 +546,9 @@ var (
 
 // OrphanChunks 转发「孤儿审计」可选能力（R21/R24：聚合接口强制，漏转发编译期失败）。
 // 只读、无副作用 ⇒ 直接委托；底层未实现 ⇒ ErrUnsupported（调用方按"不支持"处理）。
+
 func (f *CacheFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
-	if a, ok := f.inner.(syncpkg.OrphanAuditor); ok {
-		return a.OrphanChunks(ctx)
-	}
-	return syncpkg.OrphanReport{}, fmt.Errorf("CacheFS: 底层未实现孤儿审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OrphanChunksVia(ctx, f.inner)
 }
 
 // 编译期断言：必须转发「孤儿审计」能力（R21/R24）。
@@ -581,11 +557,9 @@ var (
 )
 
 // AuditMeta 转发「元数据审计」可选能力（R21/R24：聚合接口强制）。
+
 func (f *CacheFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-	if a, ok := f.inner.(syncpkg.MetaAuditor); ok {
-		return a.AuditMeta(ctx)
-	}
-	return syncpkg.MetaAuditReport{}, fmt.Errorf("CacheFS: 底层未实现元数据审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.AuditMetaVia(ctx, f.inner)
 }
 
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。

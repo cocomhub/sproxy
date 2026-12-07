@@ -142,21 +142,15 @@ func (c *CachedFS) RegisterMeta(ctx context.Context, rel string, size int64, sha
 }
 
 // VerifyMany 转发批量校验；底层未实现 ⇒ nil（调用方按「无法判定」跳过，不得伪装成全 mismatch）。
+
 func (c *CachedFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	bv, ok := c.inner.(syncpkg.BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, c.inner, items)
 }
 
 // RapidRefresh 转发秒传刷新；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (c *CachedFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	rr, ok := c.inner.(syncpkg.RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("CachedFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, c.inner, item)
 }
 
 // FileMeta 转发 sidecar 读取；底层未实现 ⇒ ErrUnsupported。
@@ -178,60 +172,45 @@ func (c *CachedFS) ChecksumAndSize(ctx context.Context, rel string) (string, int
 }
 
 // LookupByChecksum 转发「按内容反查」（只读）；底层未实现 ⇒ nil。
+
 func (c *CachedFS) LookupByChecksum(checksum string) []string {
-	cl, ok := c.inner.(syncpkg.ContentLocator)
-	if !ok {
-		return nil
-	}
-	return cl.LookupByChecksum(checksum)
+	return syncpkg.LookupByChecksumVia(c.inner, checksum)
 }
 
 // Trace 转发存储审查（只读）；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(c.inner).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, fmt.Errorf("CachedFS: 底层未实现存储审查: %w", syncpkg.ErrUnsupported)
+	return syncpkg.TraceVia(ctx, c.inner, rel, mode)
 }
 
 // Explain 转发真实路径解释（只读）；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(c.inner).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, fmt.Errorf("CachedFS: 底层未实现存储审查: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ExplainVia(ctx, c.inner, realRel, mode)
 }
 
 // TraceTree 转发递归树审查（只读）；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(c.inner).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, fmt.Errorf("CachedFS: 底层未实现树审查: %w", syncpkg.ErrUnsupported)
+	return syncpkg.TraceTreeVia(ctx, c.inner, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 清理；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if d, ok := any(c.inner).(syncpkg.DirMetaCleaner); ok {
-		return d.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, fmt.Errorf("CachedFS: 底层未实现目录 meta 清理: %w", syncpkg.ErrUnsupported)
+	return syncpkg.CleanupStaleDirMetaVia(ctx, c.inner, container)
 }
 
 // OrphanChunks 转发孤儿审计（只读）；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
-	if a, ok := c.inner.(syncpkg.OrphanAuditor); ok {
-		return a.OrphanChunks(ctx)
-	}
-	return syncpkg.OrphanReport{}, fmt.Errorf("CachedFS: 底层未实现孤儿审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OrphanChunksVia(ctx, c.inner)
 }
 
 // AuditMeta 转发元数据审计（只读）；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-	if a, ok := c.inner.(syncpkg.MetaAuditor); ok {
-		return a.AuditMeta(ctx)
-	}
-	return syncpkg.MetaAuditReport{}, fmt.Errorf("CachedFS: 底层未实现元数据审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.AuditMetaVia(ctx, c.inner)
 }
 
 // WithStagingQuota 转发 staging 配额句柄（最内层自管卷需要它）。

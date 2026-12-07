@@ -413,21 +413,15 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (g *MetaBucketGuard) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	bv, ok := g.inner.(syncpkg.BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, g.inner, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (g *MetaBucketGuard) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	rr, ok := g.inner.(syncpkg.RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("MetaBucketGuard: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, g.inner, item)
 }
 
 // ---- 存储审查能力转发（2026-11-11 能力下沉 pkg/sync 后必须转发）----
@@ -435,45 +429,32 @@ func (g *MetaBucketGuard) RapidRefresh(ctx context.Context, item syncpkg.VerifyI
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+
 func (g *MetaBucketGuard) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(g.inner).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceVia(ctx, g.inner, rel, mode)
 }
 
 func (g *MetaBucketGuard) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(g.inner).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.ExplainVia(ctx, g.inner, realRel, mode)
 }
 
 func (g *MetaBucketGuard) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(g.inner).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceTreeVia(ctx, g.inner, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
 //
 // 与审查能力同口径：不转发 ⇒ 上层 `fs.(syncpkg.DirMetaCleaner)` 断言恒 false ⇒ 静默降级。
+
 func (g *MetaBucketGuard) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(g.inner).(syncpkg.DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, syncpkg.ErrUnsupported
+	return syncpkg.CleanupStaleDirMetaVia(ctx, g.inner, container)
 }
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+
 func (g *MetaBucketGuard) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(g.inner).(syncpkg.CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return syncpkg.InvalidateCachedObjectVia(ctx, g.inner, rel)
 }
 
 var (

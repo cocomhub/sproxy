@@ -214,11 +214,9 @@ func (g *StagingQuotaGateFS) ReserveSpace(ctx context.Context, path string, size
 }
 
 // LookupByChecksum 转发「按内容反查」（R21/R24；只读，不涉及配额记账）。
+
 func (g *StagingQuotaGateFS) LookupByChecksum(checksum string) []string {
-	if cl, ok := g.inner.(ContentLocator); ok {
-		return cl.LookupByChecksum(checksum)
-	}
-	return nil
+	return LookupByChecksumVia(g.inner, checksum)
 }
 
 // IsLocalVolume 委托 inner（本地性自述不涉及路径）。
@@ -384,21 +382,15 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (g *StagingQuotaGateFS) VerifyMany(ctx context.Context, items []VerifyItem) []VerifyResult {
-	bv, ok := g.inner.(BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return VerifyManyVia(ctx, g.inner, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (g *StagingQuotaGateFS) RapidRefresh(ctx context.Context, item VerifyItem) (bool, error) {
-	rr, ok := g.inner.(RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("StagingQuotaGateFS: 底层未实现 RapidRefresh: %w", ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return RapidRefreshVia(ctx, g.inner, item)
 }
 
 // ---- 存储审查能力转发（2026-11-11 能力下沉 pkg/sync 后必须转发）----
@@ -406,46 +398,33 @@ func (g *StagingQuotaGateFS) RapidRefresh(ctx context.Context, item VerifyItem) 
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+
 func (g *StagingQuotaGateFS) Trace(ctx context.Context, rel string, mode InspectMode) (*PathTrace, error) {
-	if f, ok := any(g.inner).(StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, ErrUnsupported
+	return TraceVia(ctx, g.inner, rel, mode)
 }
 
 func (g *StagingQuotaGateFS) Explain(ctx context.Context, realRel string, mode InspectMode) (*RealExplanation, error) {
-	if f, ok := any(g.inner).(StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, ErrUnsupported
+	return ExplainVia(ctx, g.inner, realRel, mode)
 }
 
 func (g *StagingQuotaGateFS) TraceTree(ctx context.Context, rel string, depth int, mode InspectMode) (*PathTrace, error) {
-	if f, ok := any(g.inner).(TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, ErrUnsupported
+	return TraceTreeVia(ctx, g.inner, rel, depth, mode)
 }
 
 // ---- 目录 meta 清理能力转发（2026-11-12 能力下沉 pkg/sync 后必须转发）----
 //
 // 与审查能力同口径：装饰器不实现 ⇒ 上层 `fs.(DirMetaCleaner)` 断言恒 false ⇒ 静默降级；
 // 底层未实现 ⇒ ErrUnsupported（调用方按"未实现"处置，而不是让断言失败）。
+
 func (g *StagingQuotaGateFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(g.inner).(DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, ErrUnsupported
+	return CleanupStaleDirMetaVia(ctx, g.inner, container)
 }
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+
 func (g *StagingQuotaGateFS) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(g.inner).(CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return InvalidateCachedObjectVia(ctx, g.inner, rel)
 }
 
 var (
@@ -468,11 +447,9 @@ var (
 
 // OrphanChunks 转发「孤儿审计」可选能力（R21/R24：聚合接口强制，漏转发编译期失败）。
 // 只读、无副作用 ⇒ 直接委托；底层未实现 ⇒ ErrUnsupported（调用方按"不支持"处理）。
+
 func (g *StagingQuotaGateFS) OrphanChunks(ctx context.Context) (OrphanReport, error) {
-	if a, ok := g.inner.(OrphanAuditor); ok {
-		return a.OrphanChunks(ctx)
-	}
-	return OrphanReport{}, fmt.Errorf("StagingQuotaGateFS: 底层未实现孤儿审计: %w", ErrUnsupported)
+	return OrphanChunksVia(ctx, g.inner)
 }
 
 // 编译期断言：必须转发「孤儿审计」能力（R21/R24）。
@@ -481,11 +458,9 @@ var (
 )
 
 // AuditMeta 转发「元数据审计」可选能力（R21/R24：聚合接口强制）。
+
 func (g *StagingQuotaGateFS) AuditMeta(ctx context.Context) (MetaAuditReport, error) {
-	if a, ok := g.inner.(MetaAuditor); ok {
-		return a.AuditMeta(ctx)
-	}
-	return MetaAuditReport{}, fmt.Errorf("StagingQuotaGateFS: 底层未实现元数据审计: %w", ErrUnsupported)
+	return AuditMetaVia(ctx, g.inner)
 }
 
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。

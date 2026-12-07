@@ -497,21 +497,15 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (s *SealFS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	bv, ok := s.FS.(syncpkg.BatchVerifier)
-	if !ok {
-		return nil
-	}
-	return bv.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, s.FS, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (s *SealFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	rr, ok := s.FS.(syncpkg.RapidRefresher)
-	if !ok {
-		return false, fmt.Errorf("SealFS: 底层未实现 RapidRefresh: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, s.FS, item)
 }
 
 // ---- 存储审查能力转发（2026-11-11 能力下沉 pkg/sync 后必须转发）----
@@ -519,45 +513,32 @@ func (s *SealFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (boo
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+
 func (s *SealFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(s.FS).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceVia(ctx, s.FS, rel, mode)
 }
 
 func (s *SealFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(s.FS).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.ExplainVia(ctx, s.FS, realRel, mode)
 }
 
 func (s *SealFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(s.FS).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceTreeVia(ctx, s.FS, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
 //
 // 与审查能力同口径：不转发 ⇒ 上层 `fs.(syncpkg.DirMetaCleaner)` 断言恒 false ⇒ 静默降级。
+
 func (s *SealFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(s.FS).(syncpkg.DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, syncpkg.ErrUnsupported
+	return syncpkg.CleanupStaleDirMetaVia(ctx, s.FS, container)
 }
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+
 func (s *SealFS) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(s.FS).(syncpkg.CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return syncpkg.InvalidateCachedObjectVia(ctx, s.FS, rel)
 }
 
 var (
@@ -574,11 +555,9 @@ var (
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24）。
+
 func (s *SealFS) LookupByChecksum(checksum string) []string {
-	if cl, ok := s.FS.(syncpkg.ContentLocator); ok {
-		return cl.LookupByChecksum(checksum)
-	}
-	return nil
+	return syncpkg.LookupByChecksumVia(s.FS, checksum)
 }
 
 // 编译期断言：SealFS 必须转发「按内容反查」（R21/R24，漏转发会静默降级）。
@@ -588,11 +567,9 @@ var (
 
 // OrphanChunks 转发「孤儿审计」可选能力（R21/R24：聚合接口强制，漏转发编译期失败）。
 // 只读、无副作用 ⇒ 直接委托；底层未实现 ⇒ ErrUnsupported（调用方按"不支持"处理）。
+
 func (s *SealFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
-	if a, ok := s.FS.(syncpkg.OrphanAuditor); ok {
-		return a.OrphanChunks(ctx)
-	}
-	return syncpkg.OrphanReport{}, fmt.Errorf("SealFS: 底层未实现孤儿审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.OrphanChunksVia(ctx, s.FS)
 }
 
 // 编译期断言：必须转发「孤儿审计」能力（R21/R24）。
@@ -601,11 +578,9 @@ var (
 )
 
 // AuditMeta 转发「元数据审计」可选能力（R21/R24：聚合接口强制）。
+
 func (s *SealFS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-	if a, ok := s.FS.(syncpkg.MetaAuditor); ok {
-		return a.AuditMeta(ctx)
-	}
-	return syncpkg.MetaAuditReport{}, fmt.Errorf("SealFS: 底层未实现元数据审计: %w", syncpkg.ErrUnsupported)
+	return syncpkg.AuditMetaVia(ctx, s.FS)
 }
 
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。
