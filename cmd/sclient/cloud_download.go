@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -330,7 +329,7 @@ func NewCmdCloudDownloadFile(factory clientfactory.Factory, ios cli.IOStreams, c
 			concurrency, _ := cmd.Flags().GetInt("concurrency")
 			outputDir, _ := cmd.Flags().GetString(flagOutputDir)
 
-			// 先获取所有任务信息，构造下载条目（需要 Filename 拼远端路径）
+			// 先获取所有任务信息，构造下载条目（需要 Filename 拼远端路径）。
 			items := make([]client.DownloadItem, 0, len(args))
 			for _, taskID := range args {
 				task, err := svc.GetCloudTask(cmd.Context(), taskID)
@@ -340,21 +339,10 @@ func NewCmdCloudDownloadFile(factory clientfactory.Factory, ios cli.IOStreams, c
 				if task.Status != client.TaskStatusCompleted {
 					return fmt.Errorf("任务 %s 未完成（当前 %s），无法下载原始文件", taskID, task.Status)
 				}
-				// 审查 C1：云任务原始文件存服务端租户 cloud 桶（内部桶），
-				// 普通下载不开放内部桶路径访问——改用 kind=cloud_task + <taskID>/<file>
-				// （服务端校验任务 owner 后拼接内部路径）。
-				remotePath := taskID + "/" + task.Filename
-				local := filepath.Join(outputDir, task.Filename)
-				items = append(items, client.DownloadItem{RemotePath: remotePath, LocalPath: local, Kind: client.DownloadKindCloudTask})
+				items = append(items, cloudTaskDownloadItem(task, taskID, outputDir))
 			}
-
 			ios.WriteOutLine("下载 %d 个任务的原始文件...", len(items))
-			opts := []client.DownloadOption{client.WithDownloadConcurrency(concurrency)}
-			if err := svc.DownloadItems(cmd.Context(), items, opts...); err != nil {
-				return fmt.Errorf("批量下载失败: %w", err)
-			}
-			ios.WriteOutLine("  ✓ 全部下载完成")
-			return nil
+			return downloadItemsAndReport(cmd, ios, svc, items, concurrency)
 		},
 	}
 	cmd.Flags().Int("concurrency", 2, "最大并发下载数（0=不限制，1=顺序，默认 2）")
@@ -387,20 +375,12 @@ func newDownloadArchiveCommand(factory clientfactory.Factory, ios cli.IOStreams,
 
 			items := make([]client.DownloadItem, 0, len(args))
 			for _, archiveFile := range args {
-				// filepath.Base 同时中和用户输入的路径穿越组件；归档存服务端 archive 桶。
-				base := filepath.Base(archiveFile)
-				items = append(items, client.DownloadItem{
-					RemotePath: base,
-					LocalPath:  filepath.Join(outputDir, base),
-					Kind:       client.DownloadKindCloudArchive,
-				})
+				items = append(items, cloudArchiveDownloadItem(archiveFile, outputDir))
 			}
 			ios.WriteOutLine("下载 %d 个归档文件...", len(items))
-			opts := []client.DownloadOption{client.WithDownloadConcurrency(concurrency)}
-			if err := svc.DownloadItems(cmd.Context(), items, opts...); err != nil {
-				return fmt.Errorf("批量下载归档文件失败: %w", err)
+			if derr := downloadItemsAndReport(cmd, ios, svc, items, concurrency); derr != nil {
+				return fmt.Errorf("批量下载归档文件失败: %w", derr)
 			}
-			ios.WriteOutLine("  ✓ 全部下载完成")
 			return nil
 		},
 	}
