@@ -247,6 +247,9 @@ type volumeDeps struct {
 	// 仅避免重复扫描账本；配额强制路径仍走实时 Counter.Used()。
 	usage metrics.UsageCache
 
+	// traceCache 是存储审查 trace 的 5s 短时缓存（volume_inspect.go）。
+	traceMu    sync.Mutex
+	traceCache map[string]traceCacheEntry
 	// healthProber 是外部卷健康探测缓存（volumehealth：TTL/SWR/单飞/告警）。
 	// 惰性构造（healthOnce）⇒ 无探针需求的装配零开销。
 	healthProber *volumehealth.Prober

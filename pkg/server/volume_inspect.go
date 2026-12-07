@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -40,6 +41,13 @@ func (h *Handlers) volumeTraceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := inspectModeFrom(r)
 	depth := inspectDepthFrom(r)
+	ck := traceCacheKey(r.PathValue("name"), pathArg, mode, depth)
+	if tr, ok := h.cachedTrace(ck); ok {
+		httpjson.Send(w, http.StatusOK, struct {
+			Trace *syncpkg.PathTrace `json:"trace"`
+		}{Trace: tr})
+		return
+	}
 	tree, hasTree := syncpkg.AssertTreeInspector(insp)
 	var tr *syncpkg.PathTrace
 	var err error
@@ -54,6 +62,7 @@ func (h *Handlers) volumeTraceHandler(w http.ResponseWriter, r *http.Request) {
 		h.writeInspectError(w, r, "volume_trace", pathArg, err)
 		return
 	}
+	h.cacheTrace(ck, tr)
 	httpjson.Send(w, http.StatusOK, struct {
 		Trace *syncpkg.PathTrace `json:"trace"`
 	}{Trace: tr})
@@ -186,4 +195,56 @@ func (h *Handlers) writeInspectError(w http.ResponseWriter, r *http.Request, han
 		h.logger.Error("真实存储审查失败", "handler", handler, "volume", r.PathValue("name"), "arg", arg, "error", err)
 		httpjson.SendError(w, http.StatusInternalServerError, "审查失败")
 	}
+}
+
+// ---- trace 短时缓存（诊断面：同一路径/模式/深度 5s 内复用）----
+//
+// 真机 GET /api/volumes/baidu/trace p50 ~1.2s（审查器解 meta 布局）；CLI/面板反复看同一路径
+// 时无需重复扫描。只缓存成功结果，TTL 5s（诊断可接受旧值；文件变更最多滞后 5s）。
+
+const (
+	traceCacheTTL = 5 * time.Second
+	traceCacheCap = 128
+)
+
+type traceCacheEntry struct {
+	trace *syncpkg.PathTrace
+	at    time.Time
+}
+
+func traceCacheKey(volName, pathArg string, mode syncpkg.InspectMode, depth int) string {
+	return volName + "\x00" + pathArg + "\x00" + strconv.Itoa(int(mode)) + "\x00" + strconv.Itoa(depth)
+}
+
+func (h *Handlers) cachedTrace(key string) (*syncpkg.PathTrace, bool) {
+	h.traceMu.Lock()
+	e, ok := h.traceCache[key]
+	h.traceMu.Unlock()
+	if !ok || time.Since(e.at) > traceCacheTTL {
+		return nil, false
+	}
+	return e.trace, true
+}
+
+func (h *Handlers) cacheTrace(key string, tr *syncpkg.PathTrace) {
+	if tr == nil {
+		return
+	}
+	h.traceMu.Lock()
+	if h.traceCache == nil {
+		h.traceCache = make(map[string]traceCacheEntry)
+	}
+	if len(h.traceCache) >= traceCacheCap {
+		now := time.Now()
+		for k, e := range h.traceCache {
+			if now.Sub(e.at) > traceCacheTTL {
+				delete(h.traceCache, k)
+			}
+		}
+		if len(h.traceCache) >= traceCacheCap {
+			clear(h.traceCache)
+		}
+	}
+	h.traceCache[key] = traceCacheEntry{trace: tr, at: time.Now()}
+	h.traceMu.Unlock()
 }
