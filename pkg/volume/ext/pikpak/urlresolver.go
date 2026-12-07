@@ -138,6 +138,10 @@ func NormalizeShareURL(ctx context.Context, client *http.Client, rawURL string) 
 	if !strings.Contains(strings.ToLower(hostOf(src)), "keepshare") {
 		return src, id, nil
 	}
+	if client == nil {
+		// 没有 HTTP client 无法跟随重定向 ⇒ 容器 id 会被当成 share id（必然 NOT_FOUND）。
+		return "", "", fmt.Errorf("keepshare 分享需要 HTTP client 跟随重定向：%s", src)
+	}
 	real, ferr := followKeepshareShareID(ctx, client, src)
 	if ferr != nil {
 		return "", "", fmt.Errorf("keepshare follow %s: %w", src, ferr)
