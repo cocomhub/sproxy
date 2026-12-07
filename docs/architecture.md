@@ -813,6 +813,9 @@ VolumeView(name, ViewUser)
 - **读**：`/download`、`/download/chunk`、S3 兼容网关 GET、DAV GET、外部卷服务端转发统一经
   `meta.VerifyReadSeeker` 逐分块比对；失败**主动中断连接**（`panic(http.ErrAbortHandler)`）+
   指标 `success=false`，绝不「200 + 截断内容」。
+- **无 RangeReader 的回退定位**：`sync.StreamSeeker`（整流）与缓存回源 `CachedFS.fetchSegment`
+  跳过前缀统一走 `sync.SkipPrefix`——底层句柄可 Seek（本地文件/解密流等）时 **O(1)** 定位；
+  只有不可 Seek 的流才 `CopyN` 丢弃（否则大 offset 的随机读会先读完整前缀）。
 - **加密卷（at-rest）**：默认下发**明文**（加密只在存储层，与 DAV/S3/分享/预览语义一致），
   `?ciphertext=1` 显式导出存储原样密文；尺寸/`Content-Range`/Range 一律按**明文坐标**
   （`storage.Root.LogicalSize`），密文坐标仅在 `ciphertext=1` 分支。

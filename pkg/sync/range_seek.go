@@ -232,12 +232,10 @@ func (s *StreamSeeker) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		s.rc = rc
-		if s.pos > 0 {
-			if _, derr := io.CopyN(io.Discard, rc, s.pos); derr != nil {
-				_ = rc.Close()
-				s.rc = nil
-				return 0, derr
-			}
+		if err := SkipPrefix(rc, s.pos); err != nil {
+			_ = rc.Close()
+			s.rc = nil
+			return 0, err
 		}
 	}
 	n, err := s.rc.Read(p)

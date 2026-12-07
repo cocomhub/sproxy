@@ -424,10 +424,8 @@ func (c *CachedFS) fetchSegment(ctx context.Context, p string, off, n int64) ([]
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }()
-	if off > 0 {
-		if _, cerr := io.CopyN(io.Discard, rc, off); cerr != nil {
-			return nil, fmt.Errorf("cache: 跳过前缀 %d 字节（%q）: %w", off, p, cerr)
-		}
+	if err := syncpkg.SkipPrefix(rc, off); err != nil {
+		return nil, fmt.Errorf("cache: 跳过前缀 %d 字节（%q）: %w", off, p, err)
 	}
 	buf := make([]byte, n)
 	if _, rerr := io.ReadFull(rc, buf); rerr != nil {
