@@ -165,6 +165,9 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 		markOK(uv.Name) // 配置已注册 ⇒ 对用户而言可用
 		return true
 	}
+	base, _, nested := splitNestedUVTarget(uv)
+	localTarget := nested && set.HasLocalRoot(base)
+	uv.Extra = uservolume.EnsureDefaultSecretSnapshotPath(store.Root(), uv.Owner, uv.Name, uv.Type, uv.Extra, localTarget)
 	v := volumeFromUserVolume(uv)
 	ctx := context.Background()
 	tv, nested := serverenclosure.TranslateNestedVolume(v)

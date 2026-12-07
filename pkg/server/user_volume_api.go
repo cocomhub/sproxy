@@ -198,7 +198,15 @@ func (h *Handlers) createUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	acl := ownerOnlyACL(owner)
+	// 用户 secretdata 卷默认启用索引快照：否则每次重启全量扫描（真机 vaultlocal 5.5s/次）；
+	// 路径在节点本地，快照写/失效/代际校验均由 secretdata 自身完成。
+	// **只注入到运行期卷描述，不写回 store**：绝对路径与节点绑定，持久化会让换节点后失效。
 	v := volume.Volume{Name: req.Name, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	localTarget := false
+	if base, _, nested := serverenclosure.ParseNestedTarget(uservolume.TargetOfExtra(v.Extra)); nested && h.volSet != nil {
+		localTarget = h.volSet.HasLocalRoot(base)
+	}
+	v.Extra = uservolume.EnsureDefaultSecretSnapshotPath(h.userVolumes.Root(), owner, req.Name, req.Type, v.Extra, localTarget)
 	if !h.checkUserVolumeSlotFree(w, owner, req) {
 		return
 	}
