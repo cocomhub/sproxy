@@ -78,6 +78,9 @@ type uiPrefsStore struct {
 
 // Load 读取 owner 的配置；文件不存在/损坏/租户不可用 ⇒ **安全默认**（soft），绝不报错阻断删除。
 func (s *uiPrefsStore) Load(owner string) UIPrefs {
+	if s == nil {
+		return UIPrefs{}
+	}
 	def := UIPrefs{}.Normalize()
 	if s == nil || s.tenantFor == nil {
 		return def
@@ -167,6 +170,9 @@ func readRootFileLimited(root *storage.Root, rel string, maxBytes int64) ([]byte
 
 // uiPrefsStoreFor 返回本 Handlers 的页面配置存储（惰性构造，只依赖 tenantFor 闭包）。
 func (s *Service) storeFor() *uiPrefsStore {
+	if s == nil {
+		return nil
+	}
 	s.once.Do(func() {
 		s.store = &uiPrefsStore{tenantFor: s.tenantFor}
 	})
@@ -176,6 +182,9 @@ func (s *Service) storeFor() *uiPrefsStore {
 // DeleteDefaultSoft 报告 owner 的「默认删除」是否为软删（页面未显式指定时的行为）。
 // 配置损坏/租户不可用一律回落到 **soft**（安全默认）。
 func (s *Service) DeleteDefaultSoft(owner string) bool {
+	if s == nil {
+		return true // nil Service ⇒ 安全默认（软删）
+	}
 	p := s.storeFor().Load(owner)
 	return p.Delete.DefaultMode != UIDeleteModeHard
 }
