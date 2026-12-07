@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package chunkrepair
 
-// chunk_repair_api.go：「只修复缺失分块」HTTP 面（2026-12-04）。
+// api.go：「只修复缺失分块」HTTP 面（2026-12-04）。
 //
 // 背景：某卷若干文件各缺 1 个数据分块，全量重传 1.6 GB 才能补 144 MB。meta 里每块都有
 // `OrigSHA256/EncSHA256/EncMD5`，收敛档下可**重算同名同字节密文** ⇒ 只上传缺失块即可
@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -53,9 +52,9 @@ type chunkRepairRequest struct {
 }
 
 // chunkRepairHandler 处理 POST /api/volumes/{name}/repair-chunks。
-func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || h.volSet == nil {
+	if name == "" || s.volSet == nil {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少卷名"}, http.StatusBadRequest)
 		return
 	}
@@ -70,7 +69,7 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少 path"}, http.StatusBadRequest)
 		return
 	}
-	be := h.volSet.External(name)
+	be := s.volSet.External(name)
 	rep, ok := any(be).(registry.ChunkRepairer)
 	if !ok || rep == nil {
 		sendJSONResponse(w, map[string]any{"success": false,
@@ -94,8 +93,8 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 			"message": "source / source_url / from_parity 三者只能给一个"}, http.StatusBadRequest)
 		return
 	}
-	rel := userRelForRequest(r, req.Path)
-	out, err := repairChunksFromRequest(h, r, req, rel, rep)
+	rel := s.userRelForRequest(r, req.Path)
+	out, err := repairChunksFromRequest(s, r, req, rel, rep)
 	if err != nil {
 		// 远端源参数不可用属**调用方错误**（URL/协议/白名单）⇒ 400，不能伪装成服务端故障。
 		status, msg := repairErrorStatus(err)
@@ -104,11 +103,11 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// **闭环事项**：修复成功（已修块 >0 且无残留）时把对应的 `blob_chunk_missing` 标记为已处置，
 	// 否则运维还得手工 `issues-resolve`（修复与事项脱节 = 清单永远不收敛）。
-	h.resolveChunkMissingIssue(r.Context(), name, rel, out)
+	s.ResolveChunkMissingIssue(r.Context(), name, rel, out)
 	// 业务审计（R35-b）：修复是**写数据**的动作，必须留痕（谁、哪卷、哪文件、修了几块）。
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.recordAudit(r.Context(), Event{
 		Action: auditActionChunkRepair, ObjectType: "file", Object: name + ":" + rel,
-		Result: AuditResultSuccess,
+		Result: auditResultSuccess,
 		Detail: "dry_run=" + strconv.FormatBool(req.DryRun) + " backup=" + req.BackupDir,
 	})
 	sendJSONResponse(w, map[string]any{"success": true, "report": out}, http.StatusOK)
@@ -117,14 +116,14 @@ func (h *Handlers) chunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 // resolveChunkMissingIssue 在修复成功后闭环 `blob_chunk_missing` 事项（nil 安全）。
 //
 // 只在「确有修复 + 无残留」时闭环：部分成功/未修任何块都不算解决（清单必须反映真实状态）。
-func (h *Handlers) resolveChunkMissingIssue(ctx context.Context, volume, rel string, rep registry.ChunkRepairReport) {
-	if h == nil || h.issueCenter == nil || rep.DryRun {
+func (s *Service) ResolveChunkMissingIssue(ctx context.Context, volume, rel string, rep registry.ChunkRepairReport) {
+	if s == nil || s.issueCenter == nil || rep.DryRun {
 		return
 	}
 	if len(rep.Repaired) == 0 || len(rep.StillMissing) > 0 {
 		return
 	}
-	mgr := h.issueCenter.Manager()
+	mgr := s.issueCenter.Manager()
 	if mgr == nil {
 		return
 	}
@@ -148,7 +147,7 @@ func repairErrorStatus(err error) (int, string) {
 // repairChunksFromRequest 按请求形态选择修复来源（本机文件 / 远端直链）。
 //
 // 远端源需要后端实现 `registry.ChunkURLRepairer`（未实现 ⇒ 501，不静默降级成本地路径修复）。
-func repairChunksFromRequest(h *Handlers, r *http.Request, req chunkRepairRequest, rel string,
+func repairChunksFromRequest(h *Service, r *http.Request, req chunkRepairRequest, rel string,
 	rep registry.ChunkRepairer) (registry.ChunkRepairReport, error) {
 	if req.FromParity {
 		pr, ok := any(rep).(registry.ChunkParityRepairer)
@@ -168,19 +167,19 @@ func repairChunksFromRequest(h *Handlers, r *http.Request, req chunkRepairReques
 }
 
 // repairSourceAllowHosts 读取远端源主机白名单（空 = 禁用远端源，fail-closed）。
-func repairSourceAllowHosts(h *Handlers) []string {
-	if h.cfgPtr == nil {
+func repairSourceAllowHosts(s *Service) []string {
+	if s.cfgPtr == nil {
 		return nil
 	}
-	return h.cfgPtr.Load().RepairSourceAllowHosts
+	return s.cfgPtr.Load().RepairSourceAllowHosts
 }
 
 // userRelForRequest 把客户端给的路径归一为**服务端索引键**（`<owner>/user/<rel>`）。
 //
 // 客户端习惯用 `jav/...`（owner 由认证派生）；索引键是 `<owner>/user/jav/...`。
 // 已是 `<owner>/user/...` 形态时原样返回（幂等）。
-func userRelForRequest(r *http.Request, p string) string {
-	owner := normalizeOwner(ownerFromRequest(r))
+func (s *Service) userRelForRequest(r *http.Request, p string) string {
+	owner := s.normalizeOwnerFor(s.ownerFor(r))
 	rel := strings.Trim(strings.TrimPrefix(p, "/"), "/")
 	prefix := owner + "/user/"
 	switch {
@@ -195,21 +194,21 @@ func userRelForRequest(r *http.Request, p string) string {
 
 // 缺失分块事项的自动修复：逻辑在 pkg/server/chunkrepair，此处只做窄依赖委托。
 // chunkRepairDeps 组装子包需要的窄依赖（卷集合 + 配置）。
-func (h *Handlers) chunkRepairDeps() chunkrepair.Deps {
-	return chunkrepair.Deps{VolSet: func() *registry.Set { return h.volSet }, Cfg: func() *config.Config { return h.cfgPtr.Load() }}
+func (s *Service) buildDeps() Deps {
+	return Deps{VolSet: func() *registry.Set { return s.volSet }, Cfg: func() *config.Config { return s.cfgPtr.Load() }}
 }
 
-func (h *Handlers) chunkMissingAutoRepairEnabled(volumeName string) bool { // 卷级自动修复能力
-	if h == nil || h.cfgPtr == nil {
+func (s *Service) ChunkMissingAutoRepairEnabled(volumeName string) bool { // 卷级自动修复能力
+	if s == nil || s.cfgPtr == nil {
 		return false
 	}
-	return chunkrepair.Enabled(h.chunkRepairDeps(), volumeName)
+	return Enabled(s.buildDeps(), volumeName)
 }
 
 // RepairChunkMissing 执行一次缺失分块修复（事项执行器入口）。
-func (h *Handlers) RepairChunkMissing(ctx context.Context, volumeName, rel string) error {
-	if h == nil || h.cfgPtr == nil {
+func (s *Service) RepairChunkMissing(ctx context.Context, volumeName, rel string) error {
+	if s == nil || s.cfgPtr == nil {
 		return fmt.Errorf("%w: 执行器未装配", issues.ErrNotApplicable)
 	}
-	return chunkrepair.Execute(ctx, h.chunkRepairDeps(), volumeName, rel)
+	return Execute(ctx, s.buildDeps(), volumeName, rel)
 }

@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/chunkrepair"
+
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
 
 	"github.com/cocomhub/sproxy/pkg/server/signaling"
@@ -397,6 +399,17 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 集群协调面：配置指针 + 日志器（节点注册表已由 SetNodeRegistry 注入）。
 	h.clusterCoord.SetConfig(h.cfgPtr)
 	h.clusterCoord.SetLogger(h.logger)
+	// 缺失分块修复面：卷集合 + 配置 + 事项中心 + 审计/归属解析。
+	h.chunkRepair.SetVolSet(h.volSet)
+	h.chunkRepair.SetConfig(h.cfgPtr)
+	h.chunkRepair.SetIssueCenter(h.issueCenter)
+	h.chunkRepair.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.chunkRepair.SetEventSink(func(c context.Context, evt chunkrepair.Event) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
 
 	return h
 }

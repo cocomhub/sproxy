@@ -254,6 +254,7 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,
 	"github.com/cocomhub/sproxy/pkg/volume/secrets":        2,
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata":     2,
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      2,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        2,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    2,
