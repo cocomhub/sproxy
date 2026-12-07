@@ -12,9 +12,10 @@ package server
 
 import (
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/server/ai"
 )
 
 // indexInvalidator 是副本失效目标（files.Service 窄接口 + 测试探针）。
@@ -74,19 +75,10 @@ func (b *eventIndexBridge) run() {
 // drainOnce 拉取全部未消费文件事件 → 失效对应 owner。
 func (b *eventIndexBridge) drainOnce() {
 	for _, ev := range b.bus.DrainFileEvents() {
-		if !isFileAction(ev.Action) {
+		if !ai.IsFileAction(ev.Action) {
 			continue
 		}
 		b.svc.InvalidateIndex(ev.Owner)
 		b.logger.Debug("事件驱动索引失效", "owner", ev.Owner, "action", ev.Action, "rel", ev.Rel)
 	}
-}
-
-// isFileAction 判断事件是否文件变更动作（upload/delete/rename/mkdir/rmdir/version 族）。
-func isFileAction(action string) bool {
-	switch action {
-	case "upload", "delete", "rename", "mkdir", "rmdir", "version", "restore":
-		return true
-	}
-	return strings.HasPrefix(action, "file.")
 }

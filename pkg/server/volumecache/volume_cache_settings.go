@@ -449,7 +449,7 @@ func (s *Service) HandleCacheSettingsPut(w http.ResponseWriter, r *http.Request,
 	s.EnsureCacheSettingsStore()
 	version, purge, uerr := s.updateCacheSettings(r.Context(), name, payload)
 	if uerr != nil {
-		code := settingsErrorStatus(uerr)
+		code := SettingsErrorStatus(uerr)
 		s.auditSetting(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
 		msg := uerr.Error()
 		if code >= http.StatusInternalServerError {

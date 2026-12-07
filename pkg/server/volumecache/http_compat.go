@@ -24,7 +24,11 @@ const (
 )
 
 // settingsErrorStatus 把后端设置错误映射为 HTTP 状态码（400 判据：用户输入问题）。
-func settingsErrorStatus(err error) int {
+// SettingsErrorStatus 把卷设置注册表的哨兵错误映射为 HTTP 状态码。
+//
+// 唯一实现（2026-12-05 收敛）：`pkg/server` 侧原有一份逐字相同的副本
+// （`volume_settings_api.go`），现委托本函数。
+func SettingsErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, registry.ErrSettingsVersionConflict):
 		return http.StatusConflict
@@ -39,7 +43,7 @@ func settingsErrorStatus(err error) int {
 
 // safeSettingsError 生成**可入审计**的错误摘要（客户端输入类保留原因，内部错误只留类别）。
 func safeSettingsError(err error) string {
-	switch settingsErrorStatus(err) {
+	switch SettingsErrorStatus(err) {
 	case http.StatusBadRequest, http.StatusConflict, http.StatusMethodNotAllowed:
 		return truncateIssuesDetail(err.Error(), 200)
 	default:
@@ -104,7 +108,7 @@ func (s *Service) CacheSettingsRoutesForTest() http.Handler {
 		name := r.PathValue("name")
 		view, verr := s.cacheSettingsView(r.Context(), name)
 		if verr != nil {
-			code := settingsErrorStatus(verr)
+			code := SettingsErrorStatus(verr)
 			httpjson.Send(w, code, map[string]any{"success": false, "message": verr.Error()})
 			return
 		}

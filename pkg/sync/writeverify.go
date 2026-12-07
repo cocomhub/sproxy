@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 )
@@ -202,7 +203,7 @@ func verifyByProvider(ctx context.Context, fs FS, rel string, want VerifyWant) e
 	if trailing, terr := io.Copy(io.Discard, rc); terr != nil || trailing != 0 {
 		return fmt.Errorf("%w: %s 尾部有 %d 字节多余内容", ErrWriteVerifyMismatch, rel, trailing)
 	}
-	if want.SHA256 != "" && fm.TotalSHA256 != "" && !strEqualFold(fm.TotalSHA256, want.SHA256) {
+	if want.SHA256 != "" && fm.TotalSHA256 != "" && !strings.EqualFold(fm.TotalSHA256, want.SHA256) {
 		return fmt.Errorf("%w: %s 整文件 SHA-256 不符", ErrWriteVerifyMismatch, rel)
 	}
 	return nil
@@ -223,28 +224,8 @@ func verifyByFullRead(ctx context.Context, fs FS, rel string, want VerifyWant) e
 	if want.Size > 0 && n != want.Size {
 		return fmt.Errorf("%w: %s 大小不符（%d != %d）", ErrWriteVerifyMismatch, rel, n, want.Size)
 	}
-	if want.SHA256 != "" && !strEqualFold(hex.EncodeToString(h.Sum(nil)), want.SHA256) {
+	if want.SHA256 != "" && !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want.SHA256) {
 		return fmt.Errorf("%w: %s 整文件 SHA-256 不符", ErrWriteVerifyMismatch, rel)
 	}
 	return nil
-}
-
-// strEqualFold 是大小写不敏感的等值比较（hex 摘要比较用；避免引入 strings 开销争议）。
-func strEqualFold(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		x, y := a[i], b[i]
-		if 'A' <= x && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if 'A' <= y && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
 }
