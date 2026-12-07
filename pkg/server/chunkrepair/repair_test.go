@@ -6,10 +6,14 @@ package chunkrepair
 // repair_test.go 钉住「解析结果 → 直链」的唯一性判据与修复结论判定（2026-12-06）。
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	"github.com/cocomhub/sproxy/pkg/downloader"
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -78,5 +82,35 @@ func TestPickResolvedDirect_MatchesBySizeWhenNameDiffers(t *testing.T) {
 	}
 	if got, err := PickResolvedDirect(&downloader.ResolveInfo{Files: dup}, 100, "EXAMPLE-035.avi"); err != nil || got != "https://cdn/a" {
 		t.Fatalf("等大时应按 name 挑：%q %v", got, err)
+	}
+}
+
+// TestWrapMetaSourceErr_V1IsNotApplicable v1 随机档 ⇒ 必须判**不适用**（转人工，不重试），
+// 否则每 5 分钟一遍永不成功的重试（真机 2026-12-07：20 条/tick 全是 v1 档）。
+func TestWrapMetaSourceErr_V1IsNotApplicable(t *testing.T) {
+	t.Parallel()
+	base := fmt.Errorf("按 meta 来源修复失败: %w: 该文件为 v1 随机档；收尾路径是**整文件重写**",
+		shardseal.ErrReencryptUnsupported)
+	err := wrapMetaSourceErr(base)
+	if !errors.Is(err, issues.ErrNotApplicable) {
+		t.Fatalf("v1 档必须映射为 ErrNotApplicable，实际 %v", err)
+	}
+	if !errors.Is(err, shardseal.ErrReencryptUnsupported) {
+		t.Fatal("必须保留原始原因（便于日志定位）")
+	}
+	if !strings.Contains(err.Error(), "整文件重写") {
+		t.Fatalf("文案必须保留收尾路径：%v", err)
+	}
+}
+
+// TestWrapMetaSourceErr_OtherStaysFailure 其余错误保持「失败」语义（可退避重试）。
+func TestWrapMetaSourceErr_OtherStaysFailure(t *testing.T) {
+	t.Parallel()
+	err := wrapMetaSourceErr(errors.New("读取源区间失败"))
+	if errors.Is(err, issues.ErrNotApplicable) {
+		t.Fatalf("普通失败不得被当作不适用：%v", err)
+	}
+	if !strings.Contains(err.Error(), "按 meta 来源修复失败") {
+		t.Fatalf("应保留上下文：%v", err)
 	}
 }
