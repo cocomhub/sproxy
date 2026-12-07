@@ -5,6 +5,7 @@ package backends
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -222,5 +223,93 @@ func TestPresignRemoteRel(t *testing.T) {
 		if got := presignRemoteRel(c.owner, c.path); got != c.want {
 			t.Errorf("presignRemoteRel(%q,%q) = %q，期望 %q", c.owner, c.path, got, c.want)
 		}
+	}
+}
+
+// --- presignPathFor / vcExtraBool / presignBackendError 的补充覆盖 ---
+
+// TestPresignPathFor_RejectsUnsafe 锁定：path 参数非法 ⇒ 前置拒绝（不进入后端）。
+func TestPresignPathFor_RejectsUnsafe(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	req := httptest.NewRequest(http.MethodPut, "/api/backends/x/presign?path=../escape", nil)
+	if _, err := s.presignPathFor(req); err == nil {
+		t.Fatal("路径穿越必须在 presignPathFor 阶段被拒（fail-closed）")
+	}
+	req2 := httptest.NewRequest(http.MethodPut, "/api/backends/x/presign", nil)
+	if _, err := s.presignPathFor(req2); err == nil {
+		t.Fatal("缺 path 必须拒绝")
+	}
+}
+
+// TestVCExtraBool 锁定卷 extra 布尔读取语义（缺省 false；非 bool 也 false）。
+//
+// 判据：卷配置的安全开关必须默认关闭（AGENTS 7c）⇒ 任何非 true 值都返回 false。
+func TestVCExtraBool(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		extra map[string]any
+		key   string
+		want  bool
+	}{
+		{"nil extra", nil, "k", false},
+		{"key 缺失", map[string]any{"a": true}, "k", false},
+		{"true", map[string]any{"k": true}, "k", true},
+		{"false", map[string]any{"k": false}, "k", false},
+		{"非 bool（字符串）", map[string]any{"k": "true"}, "k", false},
+		{"非 bool（数字）", map[string]any{"k": 1}, "k", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := vcExtraBool(c.extra, c.key); got != c.want {
+				t.Fatalf("vcExtraBool = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPresignBackendError_Mapping 锁定后端构造错误的 HTTP 映射（404/403/500 三分支）。
+func TestPresignBackendError_Mapping(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"未注册 ⇒ 404", errPresignTypeUnregistered, http.StatusNotFound},
+		{"ACL 拒绝 ⇒ 403", errPresignForbidden, http.StatusForbidden},
+		{"其它 ⇒ 500", errors.New("boom"), http.StatusInternalServerError},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			(&Service{}).presignBackendError(rec, "webdav", c.err)
+			if rec.Code != c.want {
+				t.Fatalf("code = %d, want %d (body=%s)", rec.Code, c.want, rec.Body.String())
+			}
+		})
+	}
+	// 包装过的哨兵也必须被 errors.Is 识别（fmt.Errorf("...: %w") 场景）。
+	rec := httptest.NewRecorder()
+	(&Service{}).presignBackendError(rec, "webdav", fmt.Errorf("wrap: %w", errPresignForbidden))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("包装哨兵应为 403, got %d", rec.Code)
+	}
+}
+
+// TestPresignVolumeFor_NilVolSetIsNotAnError 锁定「未装配卷集 ⇒ (zero,false,nil)」契约。
+//
+// 判据：nil volSet 表示该能力不可用（未装配≠故障）⇒ 调用方按「不阻塞」处理，
+// 而不是把它误报成 404/403（那会把部署缺失说成权限问题）。
+func TestPresignVolumeFor_NilVolSetIsNotAnError(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	v, ok, err := s.presignVolumeFor("webdav", "alice")
+	if ok || err != nil {
+		t.Fatalf("未装配卷集应 (zero,false,nil), got ok=%v err=%v", ok, err)
+	}
+	if v.Name != "" {
+		t.Fatalf("零值卷应无 Name, got %q", v.Name)
 	}
 }
