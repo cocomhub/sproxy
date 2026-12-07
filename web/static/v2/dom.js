@@ -142,6 +142,24 @@
   }
 
   /**
+   * focusRegion 把焦点放到一个**容器**上（列表重渲染后用）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：行内动作（删除/重命名）完成后列表会整体重渲染，
+   * 用户原本聚焦的那个按钮**被销毁** ⇒ 焦点落回 `<body>`，键盘用户必须从头 Tab 一遍；
+   * 连续删除时尤其难受。重渲染后把焦点放到列表容器（`tabindex=-1`，可用 Tab 继续进入行内控件），
+   * 读屏也会重新播报区域上下文。
+   *
+   * @param {HTMLElement|null} node
+   */
+  function focusRegion(node) {
+    if (!node || typeof node.focus !== 'function') { return; }
+    if (!node.hasAttribute || !node.hasAttribute('tabindex')) {
+      if (node.setAttribute) { node.setAttribute('tabindex', '-1'); }
+    }
+    try { node.focus(); } catch (err) { /* 不可聚焦：忽略 */ }
+  }
+
+  /**
    * syncTableLabels 给 `table.cards-narrow` 的每一格按**表头**补 `data-label`。
    *
    * 为什么需要（2026-12-05）：窄屏（≤760px）这些表会变成卡片，`thead` 隐藏，列名完全靠
@@ -271,7 +289,7 @@
   }
 
   return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
-    emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint,
+    emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
     scrollListIntoView: scrollListIntoView,
     syncTableLabels: syncTableLabels, autoLabelTables: autoLabelTables };
 });

@@ -178,7 +178,11 @@
   function run(promise, okMsg) {
     return promise.then(function (body) {
       toast('ok', typeof okMsg === 'function' ? okMsg(body) : okMsg);
-      if (view()) { view().load(); }
+      if (view()) {
+        // 列表会整体重渲染 ⇒ 先把「重渲染后把焦点放回列表」的意图登记上（否则焦点落到 body）。
+        if (typeof view().refocus === 'function') { view().refocus(); }
+        view().load();
+      }
     }).catch(function (err) {
       // 走统一映射（用户语言进正文，服务端原文进 title 而非正文）。
       toast('bad', errText(err, '操作'), errTech(err));

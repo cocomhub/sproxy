@@ -41,6 +41,9 @@
     // 排序/搜索/刷新会**整体替换**列表 ⇒ 渲染后应滚回顶部（翻到第 5 页再点排序，停在原处会以为没生效）。
     // 「加载更多」是追加，不置位。
     resetScroll: false,
+    // 行内动作（删除/重命名）完成后列表会重渲染 ⇒ 原按钮被销毁、焦点落回 body。
+    // 置位后渲染完把焦点放回列表容器（键盘用户不必从头 Tab）。
+    refocus: false,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
     booted: false
   };
@@ -164,6 +167,11 @@
     files.forEach(function (file) {
       body.appendChild(buildRow(subdir, file));
     });
+    if (state.refocus) {
+      state.refocus = false;
+      var d = (typeof window !== 'undefined') ? window.v2dom : null;
+      if (d && d.focusRegion) { d.focusRegion(body.closest('table') || body); }
+    }
   }
 
   /** 追加一页（「加载更多」），不重建已有行（保留滚动位置与勾选）。 */
@@ -662,6 +670,8 @@
     volume: function () { return state.volume; },
     search: function () { return state.query; },
     selected: function () { return Object.keys(state.selected); },
+    /** refocus 下一次渲染完成后把焦点放回列表（行内动作后调用，避免焦点落到 body）。 */
+    refocus: function () { state.refocus = true; },
     file: function (name) {
       for (var i = 0; i < state.files.length; i += 1) {
         if (state.files[i].name === name) { return state.files[i]; }
