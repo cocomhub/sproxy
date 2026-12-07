@@ -86,6 +86,9 @@ type Options struct {
 	// 开销重叠（并发 4-8 实测提升 3-6 倍），与「单文件内块顺序无关」的 meta 语义一致。
 	// 上限 MaxUploadConcurrency（防下游限流/本地磁盘压力）。
 	UploadConcurrency int
+	// RepairAccountLinkResolver 由装配层注入：把 `meta.source_url`（分享地址）转成**账号区**直链
+	// （pikpak：转存到自有网盘后取直链）。nil = 只用匿名直链（受「匿名分享区」比例限制）。
+	RepairAccountLinkResolver ResolveAccountLink
 	// AutoRepairChunks 表示「本部署能自动修复缺失分块」（装配层按 `repair_auto_backup_dir`
 	// 非空 + 卷支持 parity/来源解析 判定）。为 true 时，域内上报的 `blob_chunk_missing` 事项
 	// 会标记 `retryable=true` ⇒ 进入事项引擎的自动修复链路；false 时仍 needs_human（零回归）。

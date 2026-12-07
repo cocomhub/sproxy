@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 
@@ -32,12 +33,37 @@ var ErrMetaSourceMissing = errors.New("secretdata: meta 未记录 source_url，�
 // size/name 来自 meta，供实现方在「一个分享含多个文件」时精确挑选（必须唯一命中，否则报错）。
 type ResolveDirect func(ctx context.Context, sourceURL string, size int64, name string) (string, error)
 
+// AccountLink 是「**账号区**直链」的解析结果（2026-12-07）。
+//
+// 为什么需要：pikpak 对**未转存的匿名分享**只开放部分数据（实测 56.9%，越界 416）⇒ 匿名直链
+// 无法覆盖整块；账号区（把分享转存到自己网盘后取直链）没有该限制。pikget 正是走这条路。
+type AccountLink struct {
+	// URL 是账号区下载直链。
+	URL string
+	// Cleanup 在修复结束后调用（删除本次转存副本；**自己网盘已有的源文件不得删** ⇒ 由实现方决定，
+	// 返回 nil 表示无需清理）。失败只记日志，不影响修复结论。
+	Cleanup func() error
+}
+
+// ResolveAccountLink 由装配层注入：把 `meta.source_url`（分享地址）转成**账号区**直链。
+// 返回 AccountLink 或错误；未注入 ⇒ 只能走匿名直链（受 56.9% 限制）。
+type ResolveAccountLink func(ctx context.Context, sourceURL, name string, size int64) (AccountLink, error)
+
 // RepairChunksFromMetaSource 解析 meta.SourceURL 为直链后修复缺失分块。
 //
 // 流程：读 meta → resolve(来源, size, name) → 校验直链 https/主机取自该直链 →
 // 复用 `RepairChunksFromURL`（区间读 + 长度必须与 meta 一致 + 先备份 + 复核）。
 func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel string, backupDir string, dryRun bool,
 	resolve ResolveDirect) (RepairReport, error) {
+	return s.RepairChunksFromMetaSourceWith(ctx, rel, backupDir, dryRun, resolve, nil)
+}
+
+// RepairChunksFromMetaSourceWith 同 RepairChunksFromMetaSource，但可用**账号区直链**（account 非 nil 时优先）。
+//
+// 优先级：账号区（转存后直链，覆盖整块）> 匿名直链（仅前 ~56.9%，越界 416）。
+// 账号区只在**真正要读**时才解析（dry-run 不建转存副本）。
+func (s *SecretdataFS) RepairChunksFromMetaSourceWith(ctx context.Context, rel string, backupDir string,
+	dryRun bool, resolve ResolveDirect, account ResolveAccountLink) (RepairReport, error) {
 	rep := RepairReport{Rel: rel, DryRun: dryRun}
 	if resolve == nil {
 		return rep, fmt.Errorf("secretdata: 未注入来源解析器，无法按 meta.source_url 修复")
@@ -49,6 +75,9 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 	src := metaSourceURL(m)
 	if src == "" {
 		return rep, ErrMetaSourceMissing
+	}
+	if account != nil && !dryRun {
+		return s.repairFromAccountLink(ctx, rel, src, backupDir, rep, account, m)
 	}
 	direct, rerr := resolve(ctx, src, m.Original.Size, m.Original.Name)
 	if rerr != nil {
@@ -69,6 +98,36 @@ func (s *SecretdataFS) RepairChunksFromMetaSource(ctx context.Context, rel strin
 			}
 			// 主机由解析器决定（同一来源 ⇒ 同一提供方），首读时已校验过形态。
 			return next, nil
+		})
+}
+
+// repairFromAccountLink 用**账号区直链**修复（先转存到自有网盘 → 取直链 → 区间读 → 修复 → 清理副本）。
+func (s *SecretdataFS) repairFromAccountLink(ctx context.Context, rel, src, backupDir string, rep RepairReport,
+	account ResolveAccountLink, m *shardseal.Meta) (RepairReport, error) {
+	link, aerr := account(ctx, src, m.Original.Name, m.Original.Size)
+	if aerr != nil {
+		return rep, fmt.Errorf("secretdata: 取账号区直链失败（%s）: %w", src, aerr)
+	}
+	if link.Cleanup != nil {
+		defer func() {
+			if cerr := link.Cleanup(); cerr != nil {
+				slog.Warn("secretdata: 清理转存副本失败（不影响修复结论）", "rel", rel, "error", cerr)
+			}
+		}()
+	}
+	host, herr := hostOfURL(link.URL)
+	if herr != nil {
+		return rep, herr
+	}
+	rep.SourcePath = "account-area"
+	// 账号区直链同样可能中途失效（签名/时效）⇒ 重新解析同一条来源（account 回调内部会复用/重建转存）。
+	return s.repairFromURLWithHostsRefresh(ctx, rel, link.URL, []string{host}, backupDir, false, rep,
+		func(ctx context.Context) (string, error) {
+			next, nerr := account(ctx, src, m.Original.Name, m.Original.Size)
+			if nerr != nil {
+				return "", nerr
+			}
+			return next.URL, nil
 		})
 }
 

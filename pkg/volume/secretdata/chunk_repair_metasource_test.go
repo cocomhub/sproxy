@@ -185,3 +185,60 @@ func TestRepairChunksFromMetaSource_UsesExtraSourceURL(t *testing.T) {
 		t.Fatal("修复后内容不一致")
 	}
 }
+
+// TestRepairChunksFromMetaSourceWith_UsesAccountArea 账号区直链优先（覆盖整块），且修完清理转存副本。
+//
+// 真机依据（2026-12-07）：pikpak 匿名分享直链只开放 56.9%（越界 416），账号区（转存后）无此限制。
+func TestRepairChunksFromMetaSourceWith_UsesAccountArea(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := newErasureTestFS(t)
+	want := bytes.Repeat([]byte("acct-area-"), 6000)
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a/acct.bin", bytes.NewReader(want), int64(len(want)), 0); err != nil {
+		t.Fatalf("写入: %v", err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "acct.bin", time.Unix(0, 0), bytes.NewReader(want))
+	}))
+	t.Cleanup(srv.Close)
+	fs.repairHTTP = srv.Client()
+
+	fs.mu.RLock()
+	e := fs.index["a/acct.bin"]
+	fs.mu.RUnlock()
+	fs.mu.Lock()
+	e.meta.SourceURL = "https://share.example/p/REALSHAREID003"
+	fs.mu.Unlock()
+	victim := e.meta.Chunks[1]
+	if err := fs.inner.Delete(ctx, path.Join(fs.dataSeg(e), victim.FileName)); err != nil {
+		t.Fatalf("删分块: %v", err)
+	}
+
+	anonCalled, acctCalled, cleaned := 0, 0, 0
+	anon := func(context.Context, string, int64, string) (string, error) {
+		anonCalled++
+		return "", errNotUsedAnon
+	}
+	account := func(context.Context, string, string, int64) (AccountLink, error) {
+		acctCalled++
+		return AccountLink{URL: srv.URL + "/acct.bin", Cleanup: func() error { cleaned++; return nil }}, nil
+	}
+	rep, err := fs.RepairChunksFromMetaSourceWith(ctx, "a/acct.bin", t.TempDir(), false, anon, account)
+	if err != nil {
+		t.Fatalf("修复: %v", err)
+	}
+	if acctCalled == 0 || anonCalled != 0 {
+		t.Fatalf("应优先账号区（acct=%d anon=%d）", acctCalled, anonCalled)
+	}
+	if cleaned != 1 {
+		t.Fatalf("修复后必须清理转存副本（cleaned=%d）", cleaned)
+	}
+	if len(rep.Repaired) != 1 || len(rep.StillMissing) != 0 {
+		t.Fatalf("应修复 1 块：%+v", rep)
+	}
+	if got := readAllParity(t, fs, "a/acct.bin"); !bytes.Equal(got, want) {
+		t.Fatal("账号区修复后内容不一致")
+	}
+}
+
+var errNotUsedAnon = errors.New("匿名直链不应被使用")

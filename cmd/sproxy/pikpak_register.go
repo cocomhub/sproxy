@@ -20,6 +20,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/ext/pikpak"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // buildAccountPool 从配置装配多账号会话池（**加密卷**凭据存储 + accounts[] 配额）。
@@ -82,6 +83,10 @@ func buildAccountPool(cfg *server.Config, set *registry.Set, log *slog.Logger) (
 // pikpakGCIDStats 是 GCID 校验命中统计（cloud 装配共享实例，决策用）。
 var pikpakGCIDStats = &integrity.GCIDVerifyStats{}
 
+// pikpakRepairLinker 是「缺失分块修复」用的账号区直链构造器（nil = 未启用/未装配）。
+// 在 registerPikpakDownloader 里按 `repair_account_area` 设置；secretdata 卷装配时读取。
+var pikpakRepairLinker func(ctx context.Context, sourceURL, name string, size int64) (secretdata.AccountLink, error)
+
 func registerPikpakDownloader(cfg *server.Config, set *registry.Set) {
 	registerPikpakOnce.Do(func() {
 		cli2, err := pikpak.NewCli(pikpak.CliConfig{
@@ -96,6 +101,13 @@ func registerPikpakDownloader(cfg *server.Config, set *registry.Set) {
 			return
 		}
 		api := pikpak.NewAPI(pikpak.APIConfig{}, cli2)
+		if cfg.RepairAccountArea {
+			shareResolver := pikpak.NewShareResolver(pikpak.ShareResolverConfig{})
+			pikpakRepairLinker = pikpakAccountLinker(api, func(ctx context.Context, u string) (*pikpak.ShareMeta, error) {
+				return shareResolver.Resolve(ctx, u)
+			})
+			slog.Info("缺失分块修复：已启用 pikpak 账号区直链（转存 → 取直链 → 修复后删副本）")
+		}
 		pool, ok, fatalErr := buildAccountPool(cfg, set, slog.Default())
 		if fatalErr != nil {
 			// F2/fail-closed：config 已配置多账号但凭据加密卷不可用——拒绝静默回落明文

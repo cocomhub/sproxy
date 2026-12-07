@@ -290,6 +290,8 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 		// `issues.ErrNotApplicable` 处理 ⇒ 立即转人工、不消耗重试额度。
 		// 这样读路径/写后断言发现的事项也能进入自动修复链路（此前硬编码 false，永远人工）。
 		AutoRepairChunks: autoRepairConfigured(),
+		// 账号区直链（仅当装配层已启用 repair_account_area 且 pikpak 已登录时非 nil）。
+		RepairAccountLinkResolver: pikpakRepairLinker,
 	}
 	if merr := validateBlockPolicyMode(v, opts.Block.Mode); merr != nil {
 		return opts, merr
