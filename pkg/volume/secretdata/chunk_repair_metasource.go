@@ -72,6 +72,10 @@ func (s *SecretdataFS) RepairChunksFromMetaSourceWith(ctx context.Context, rel s
 	if merr != nil {
 		return rep, merr
 	}
+	// 档位判据必须在**解析/读源之前**（v1 档无解 ⇒ 不浪费一次转存与 151 MB 读取）。
+	if aerr := assertRepairAlgoSupported(m); aerr != nil {
+		return rep, aerr
+	}
 	src := metaSourceURL(m)
 	if src == "" {
 		return rep, ErrMetaSourceMissing

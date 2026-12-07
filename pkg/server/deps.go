@@ -248,8 +248,9 @@ type volumeDeps struct {
 	hubViewSvc *hubview.Service
 	// backendsSvc 是外部后端运维面（P3 下放）
 	backendsSvc *backends.Service
-	// externalSrcSvc 是外部卷下载解析器（P3 下放）
-	externalSrcSvc *externalsource.Service
+	// externalSrcSvc 是外部卷下载解析器（P3 下放）；由 externalSrcOnce 保证**并发安全**初始化。
+	externalSrcSvc  *externalsource.Service
+	externalSrcOnce sync.Once
 
 	// usage 是卷用量**报告值**的短时缓存（见 volume_usage_cache.go）：指标 30s、API 2s。
 	// 仅避免重复扫描账本；配额强制路径仍走实时 Counter.Used()。
