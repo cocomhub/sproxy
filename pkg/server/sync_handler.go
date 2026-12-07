@@ -259,10 +259,7 @@ func (h *Handlers) syncCancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := h.syncMgr.CancelTask(id, ActorFrom(r.Context())); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, syncmgr.ErrNotFound) {
-			status = http.StatusNotFound
-		}
+		status := httpx.StatusForError(err, syncmgr.ErrNotFound)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, status)
 		return
 	}
@@ -293,10 +290,7 @@ func (h *Handlers) syncRetryTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	res, err := h.syncMgr.RetryFiles(r.Context(), id, ActorFrom(r.Context()), req.Files)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, syncmgr.ErrNotFound) {
-			status = http.StatusNotFound
-		}
+		status := httpx.StatusForError(err, syncmgr.ErrNotFound)
 		sendJSONResponse(w, map[string]string{"error": err.Error()}, status)
 		return
 	}

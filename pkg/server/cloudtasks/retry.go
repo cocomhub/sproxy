@@ -37,11 +37,11 @@ func (s *Service) RetryTasks(w http.ResponseWriter, r *http.Request, owner strin
 		IncludeCompletedDamaged bool   `json:"include_completed_damaged"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		s.writeJSON(w, map[string]string{"error": msgBadRequest}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, msgBadRequest)
 		return
 	}
 	if req.TaskID == "" && req.URL == "" && req.TransferPath == "" && req.GroupID == "" {

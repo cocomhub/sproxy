@@ -47,7 +47,7 @@ func (s *Service) CreateGroup(w http.ResponseWriter, r *http.Request, owner stri
 
 	var req cloudGroupCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeJSON(w, map[string]string{"error": msgInvalidRequestBody}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, msgInvalidRequestBody)
 		return
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
@@ -56,17 +56,17 @@ func (s *Service) CreateGroup(w http.ResponseWriter, r *http.Request, owner stri
 		return
 	}
 	if len(req.URLs) == 0 {
-		s.writeJSON(w, map[string]string{"error": "urls is required"}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, "urls is required")
 		return
 	}
 	if maxBatch := s.deps.Tasks.MaxBatchURLs(); len(req.URLs) > maxBatch {
-		s.writeJSON(w, map[string]string{"error": fmt.Sprintf("maximum %d URLs per group", maxBatch)}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("maximum %d URLs per group", maxBatch))
 		return
 	}
 	// 转存目标卷 ACL 校验（H2/R1：防跨租户覆写）：owner 必须被目标卷 ACL 放行。
 	// 与单条/批量路径一致（组内每个子任务转存同目标卷）。
 	if errMsg := s.checkTransferACL(owner, req.Transfer); errMsg != "" {
-		s.writeJSON(w, map[string]string{"error": errMsg}, http.StatusForbidden)
+		s.writeError(w, http.StatusForbidden, errMsg)
 		return
 	}
 
@@ -76,13 +76,13 @@ func (s *Service) CreateGroup(w http.ResponseWriter, r *http.Request, owner stri
 	// 规范化的值，导致与 UI/CLI 本地预检偶发不一致。
 	normalized, nerr := normalizeGroupURLs(req.URLs, s.deps.Tasks.AllowPrivate())
 	if nerr != nil {
-		s.writeJSON(w, map[string]string{"error": nerr.Error()}, http.StatusBadRequest)
+		s.writeError(w, http.StatusBadRequest, nerr.Error())
 		return
 	}
 
 	group, err := s.deps.Groups.SubmitAndStartGroup(req.Name, normalized, owner, cloud.TaskParams{Transfer: req.Transfer, DownloadLocal: req.DownloadLocal, Save: SaveOrDefault(req.Save), IntegrityMustPass: req.IntegrityMustPass})
 	if err != nil {
-		s.writeJSON(w, map[string]string{"error": err.Error()}, groupErrorStatus(err))
+		s.writeError(w, groupErrorStatus(err), err.Error())
 		return
 	}
 	// 返回快照副本：SubmitAndStartGroup 返回的指针与 m.groups 共享，下载 goroutine
@@ -91,7 +91,7 @@ func (s *Service) CreateGroup(w http.ResponseWriter, r *http.Request, owner stri
 		"urls="+fmt.Sprintf("%d", len(normalized)))
 	snapshot, ok := s.deps.Groups.GetGroup(group.ID, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": "group created but not found"}, http.StatusInternalServerError)
+		s.writeError(w, http.StatusInternalServerError, "group created but not found")
 		return
 	}
 	s.writeJSON(w, snapshot, http.StatusOK)
@@ -139,13 +139,13 @@ func (s *Service) GetGroup(w http.ResponseWriter, r *http.Request, owner string)
 	// 执行 UpdateGroupStatus 写操作，消除计时侧信道），通过后再刷新状态并二次 GetGroup
 	// 取最新快照。
 	if _, ok := s.deps.Groups.GetGroup(id, owner); !ok {
-		s.writeJSON(w, map[string]string{"error": msgGroupNotFound}, http.StatusNotFound)
+		s.writeError(w, http.StatusNotFound, msgGroupNotFound)
 		return
 	}
 	s.deps.Groups.UpdateGroupStatus(id)
 	group, ok := s.deps.Groups.GetGroup(id, owner)
 	if !ok {
-		s.writeJSON(w, map[string]string{"error": msgGroupNotFound}, http.StatusNotFound)
+		s.writeError(w, http.StatusNotFound, msgGroupNotFound)
 		return
 	}
 
@@ -183,11 +183,8 @@ func (s *Service) ListGroups(w http.ResponseWriter, r *http.Request, owner strin
 func (s *Service) CancelGroup(w http.ResponseWriter, r *http.Request, owner string) {
 	id := r.PathValue("id")
 	if err := s.deps.Groups.CancelGroup(id, owner); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, cloud.ErrGroupNotFound) {
-			status = http.StatusNotFound
-		}
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
+		status := httpx.StatusForError(err, cloud.ErrGroupNotFound)
+		s.writeError(w, status, err.Error())
 		return
 	}
 	s.writeJSON(w, map[string]string{"status": "cancelled"}, http.StatusOK)
@@ -203,12 +200,9 @@ func (s *Service) DeleteGroup(w http.ResponseWriter, r *http.Request, owner stri
 		archiveFile = g.ArchiveFile
 	}
 	if err := s.deps.Groups.DeleteGroup(id, owner); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, cloud.ErrGroupNotFound) {
-			status = http.StatusNotFound
-		}
+		status := httpx.StatusForError(err, cloud.ErrGroupNotFound)
 		s.deps.Audit.Record(r.Context(), "cloud_group_delete", "task", id, auditResultError, err.Error())
-		s.writeJSON(w, map[string]string{"error": err.Error()}, status)
+		s.writeError(w, status, err.Error())
 		return
 	}
 	s.deps.Audit.Record(r.Context(), "cloud_group_delete", "task", id, auditResultSuccess, "")
