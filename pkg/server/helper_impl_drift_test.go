@@ -201,15 +201,8 @@ func assertImplParity(t *testing.T, name, domainFile, assemblyFile string, minLe
 // defaultVolProbeRe / locateReadProbeRe 是各守卫的正探针锚点
 // （两份实现归一化后都必须命中的语义标记）。
 var (
-	defaultVolProbeRe = regexp.MustCompile(`VS\.Default\(\)\.Name|Authorize\(owner\)`)
 	locateReadProbeRe = regexp.MustCompile(`LOC\{v\.Name,tnt\}|LOF\(owner, rel\)|VS\.ByName\(explicitVol\)`)
 )
-
-// TestDefaultVolumeAllows_ImplParity 断言两份 defaultVolumeAllows 的归一化函数体逐字一致。
-func TestDefaultVolumeAllows_ImplParity(t *testing.T) {
-	t.Parallel()
-	assertImplParity(t, "defaultVolumeAllows", "pkg/files/service.go", "pkg/server/volumes.go", 100, defaultVolProbeRe)
-}
 
 // TestLocateForRead_ImplParity 断言两份 locateForRead 的归一化函数体逐字一致。
 // 该函数是读/删/改名路径的卷定位统一入口（显式卷的 ACL 门禁 + fail-closed 未命中），

@@ -1047,12 +1047,14 @@ func (h *Handlers) volumePoolForTenant(tnt *storage.Tenant) *quota.Pool {
 //
 // 若未来把「排除」理解为撤销 owner 对默认卷一切内容访问，需另行调整上述聚合/服务端桶例外。
 func (h *Handlers) defaultVolumeAllows(owner string) bool {
-	owner = normalizeOwner(owner)
+	// 未装配（旧装配路径，无卷语义）⇒ 恒 true（唯一根即默认）。
+	// **必须在这里判具体指针**：`h.volSet` 是 nil 指针时传入接口参数会变成
+	// **typed-nil 非 nil 接口**（AGENTS.md 的 typed-nil 陷阱）⇒ 下游方法在 nil 接收者上 panic。
 	if h.volSet == nil {
 		return true
 	}
-	v, ok := h.volSet.ByName(h.volSet.Default().Name)
-	return ok && v.Authorize(owner)
+	// 判据唯一实现在 pkg/volume（与 pkg/files 同一函数，2026-12-05 收敛）。
+	return volume.DefaultVolumeAllows(h.volSet, normalizeOwner(owner))
 }
 
 // 注：primaryViewTenant 已于文件服务抽取时下沉 pkg/files（领域内纯策略：只依赖

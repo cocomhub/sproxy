@@ -961,12 +961,14 @@ func drainAndVerifyBody(r *http.Request) error {
 // 按接缝判据（纯策略不进接缝）下沉为领域内方法。pkg/server 侧同名实现另有 3 个消费者
 // （download/archive/version），等价性由 `pkg/server/helper_impl_drift_test.go` 的源码级断言守卫。
 func (s *Service) defaultVolumeAllows(owner string) bool {
-	owner = normalizeOwner(owner)
-	if s.rt.volSet() == nil {
+	// 未装配 ⇒ 恒 true。**先判 nil 再传**：nil 具体值传进接口参数会变成 typed-nil
+	// （非 nil 接口）⇒ 下游在 nil 接收者上 panic（AGENTS.md typed-nil 陷阱）。
+	vs := s.rt.volSet()
+	if vs == nil {
 		return true
 	}
-	v, ok := s.rt.volSet().ByName(s.rt.volSet().Default().Name)
-	return ok && v.Authorize(owner)
+	// 判据唯一实现在 pkg/volume（与 pkg/server 同一函数，2026-12-05 收敛）。
+	return volume.DefaultVolumeAllows(vs, normalizeOwner(owner))
 }
 
 // locateForRead 是读/删/改名路径的卷定位统一入口（带可选显式 volume 过滤）：
