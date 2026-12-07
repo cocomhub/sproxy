@@ -23,6 +23,8 @@ type fakeRepairAPI struct {
 	ownedRet   bool
 	linkRet    string
 	restoreErr error
+	// fileSize 是替身返回的转存副本大小（0 ⇒ 默认 1073741824）。
+	fileSize int64
 }
 
 func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []string, _ string) (string, bool, error) {
@@ -33,8 +35,15 @@ func (f *fakeRepairAPI) RestoreShare(_ context.Context, _ string, fileIDs []stri
 	return "OWN1", f.ownedRet, nil
 }
 
+func (f *fakeRepairAPI) size() int64 {
+	if f.fileSize > 0 {
+		return f.fileSize
+	}
+	return 1073741824
+}
+
 func (f *fakeRepairAPI) List(context.Context, string) ([]pikpak.FileMeta, error) {
-	return []pikpak.FileMeta{{ID: "OWN1", Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: 1073741824}}, nil
+	return []pikpak.FileMeta{{ID: "OWN1", Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: f.size()}}, nil
 }
 
 func (f *fakeRepairAPI) ListRecursive(context.Context, string) ([]pikpak.FileMeta, error) {
@@ -46,7 +55,7 @@ func (f *fakeRepairAPI) FindByID(_ context.Context, id string) (*pikpak.FileMeta
 	if id == "OWN1" {
 		return &pikpak.FileMeta{ID: "OWN1", Name: "Pack From Shared", Kind: "drive#folder"}, nil
 	}
-	return &pikpak.FileMeta{ID: id, Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: 1073741824}, nil
+	return &pikpak.FileMeta{ID: id, Name: "EXAMPLE-035.avi", Kind: "drive#file", Size: f.size()}, nil
 }
 
 func (f *fakeRepairAPI) DownloadLink(context.Context, string) (string, error) {
@@ -110,7 +119,7 @@ func TestPikpakAccountLinker_OwnedFileNotDeleted(t *testing.T) {
 	api := &fakeRepairAPI{linkRet: "https://dl.example/own", ownedRet: true}
 	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
 		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10}), nil
-	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 0)
 	if err != nil {
 		t.Fatalf("accountLinker: %v", err)
 	}
@@ -128,7 +137,7 @@ func TestPikpakAccountLinker_AmbiguousFails(t *testing.T) {
 			pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10},
 			pikpak.ShareFile{ID: "F2", Name: "a.avi", Size: 10},
 		), nil
-	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 0)
 	if err == nil {
 		t.Fatal("多命中必须报错")
 	}
@@ -144,7 +153,7 @@ func TestPikpakAccountLinker_PurgesRecycledCopyIdempotent(t *testing.T) {
 	api := &fakeRepairAPI{linkRet: "https://dl.example/own", recycled: true}
 	link, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
 		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 10}), nil
-	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 10)
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 0)
 	if err != nil {
 		t.Fatalf("应自动清理回收站副本并重转成功：%v", err)
 	}
@@ -205,5 +214,23 @@ func TestPikpakAccountLinker_SizeMismatchSkipsTransfer(t *testing.T) {
 	}
 	if len(api.restored) != 0 {
 		t.Fatalf("不得转存（实际 %v）", api.restored)
+	}
+}
+
+// TestPikpakAccountLinker_RejectsSizeMismatchBeforeLink 转存副本比 meta 小（源被截断/替换）
+// ⇒ 必须在**取直链之前**拒绝（否则只会拿到 416 反复重试，还白占转存配额）。
+func TestPikpakAccountLinker_RejectsSizeMismatchBeforeLink(t *testing.T) {
+	t.Parallel()
+	// 分享声明 size=200 且**唯一命中**（pickSameSize 通过）；但替身模拟「转存副本只有 1 KiB」
+	// ⇒ 必须在取链前按大小拒绝。
+	api := &fakeRepairAPI{linkRet: "https://dl.example/x", fileSize: 1024}
+	_, err := pikpakAccountLinker(api, func(context.Context, string) (*pikpak.ShareMeta, error) {
+		return shareMeta(pikpak.ShareFile{ID: "F1", Name: "a.avi", Size: 200}), nil
+	})(context.Background(), "https://mypikpak.com/s/ABC123", "a.avi", 200)
+	if err == nil {
+		t.Fatal("大小不符必须报错")
+	}
+	if !strings.Contains(err.Error(), "大小与 meta 不一致") {
+		t.Fatalf("错误应指明大小不符：%v", err)
 	}
 }
