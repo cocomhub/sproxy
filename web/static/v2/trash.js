@@ -169,10 +169,7 @@
       var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
       var tHint = (vol && tDom && tDom.emptyFilterHint)
         ? tDom.emptyFilterHint('条目', { filtered: true }) : null;
-      if (tHint) {
-        var hb = hint.querySelector('b'); if (hb) { hb.textContent = tHint.text; }
-        var hs = hint.querySelector('.muted'); if (hs) { hs.textContent = tHint.subtext; }
-      }
+      if (tHint && tDom) { tDom.applyEmptyHint(hint, tHint); }
       hint.hidden = rows.length > 0;
     }
     var count = el('v2-trash-count');

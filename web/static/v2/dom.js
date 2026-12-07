@@ -239,15 +239,39 @@
     var st = state || {};
     var q = String(st.query || '').trim();
     if (!q && !st.filtered) { return null; }
-    // 文案**不含变量**（不拼接 label/query）：v2 的 i18n 是整串查表，拼接出的片段会漏翻，
-    // 而且中英序不同无法用前缀拼。搜索词本身在搜索框里可见，无需再写进空态。
+    // 整句仍是**词典里的一条**，变量用**命名占位符**在翻译后回填 —— 这样既能写出精确文案
+    // （`没有匹配「{{q}}」的任务`），也不会因为拼接片段漏翻（2026-12-06 用户裁定）。
+    if (q) {
+      return {
+        text: '没有匹配「{{q}}」的{{label}}',
+        params: { q: q, label: label || '' },
+        subtext: '清除搜索或筛选条件可查看全部。'
+      };
+    }
     return {
-      text: '没有匹配的结果',
+      text: '没有匹配当前筛选的{{label}}',
+      params: { label: label || '' },
       subtext: '清除搜索或筛选条件可查看全部。'
     };
   }
 
+  /**
+   * applyEmptyHint 把 emptyFilterHint 的结果写进空态（主文案 + 副说明），并按需翻译。
+   *
+   * 翻译走 `v2i18n.tp(text, params)`：词典里存的是**带占位符的整句**，变量在翻译后回填。
+   */
+  function applyEmptyHint(emptyEl, hint) {
+    if (!emptyEl || !hint) { return; }
+    var i18n = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tr = function (txt) { return (i18n && i18n.tp) ? i18n.tp(txt, hint.params) : txt; };
+    var b = emptyEl.querySelector('b');
+    if (b) { b.textContent = tr(hint.text); }
+    var sub = emptyEl.querySelector('.muted');
+    if (sub) { sub.textContent = tr(hint.subtext); }
+  }
+
   return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
-    emptyFilterHint: emptyFilterHint, scrollListIntoView: scrollListIntoView,
+    emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint,
+    scrollListIntoView: scrollListIntoView,
     syncTableLabels: syncTableLabels, autoLabelTables: autoLabelTables };
 });
