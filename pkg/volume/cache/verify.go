@@ -44,7 +44,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -983,10 +982,8 @@ type VerifyWorker struct {
 	// roundHook 在每轮结束后被调用，供测试注入确定性观察点（生产恒为 nil）。
 	roundHook func()
 
-	mu      sync.Mutex
-	running bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	// bg 承载启停句柄（唯一实现在 bgloop.go）。
+	bg bgLoop
 }
 
 // StartVerify 启动后台核对循环（非阻塞）：先立即执行一轮，之后按 interval 巡检，ctx 取消
@@ -1056,10 +1053,7 @@ func (p *Pool) VerifyRunning() bool {
 	done := p.verifyDone
 	p.mu.Unlock()
 	if w != nil {
-		w.mu.Lock()
-		running := w.running
-		w.mu.Unlock()
-		return running
+		return w.bg.isRunning()
 	}
 	if done == nil {
 		return false
@@ -1075,35 +1069,17 @@ func (p *Pool) VerifyRunning() bool {
 // beginRun 在 worker 未运行时原子地置位 running（判空与置位在同一临界区，调用方须持有 p.mu，
 // 因此并发 StartVerify 只有一个能把 running 从 false 翻到 true）。返回 true 表示**此前已在运行**。
 func (w *VerifyWorker) beginRun() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.running {
-		return true
-	}
-	w.running = true
-	return false
+	return w.bg.begin() // 唯一实现（bgloop.go）
 }
 
 // armRunLocked 为一次运行准备 cancel/done 句柄（调用方须持有 p.mu 且已通过 beginRun 置位）。
 func (w *VerifyWorker) armRunLocked(ctx context.Context) (context.Context, chan struct{}) {
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	w.cancel, w.done = cancel, done
-	return runCtx, done
+	return w.bg.armLocked(ctx) // 唯一实现（bgloop.go）
 }
 
 // Stop 停止后台循环并等待其 goroutine 退出（幂等；未启动时为空操作）。
 func (w *VerifyWorker) Stop() {
-	w.mu.Lock()
-	cancel, done := w.cancel, w.done
-	w.cancel, w.done, w.running = nil, nil, false
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
+	w.bg.stop() // 唯一实现（bgloop.go）
 }
 
 // loop 是后台核对循环：立即执行一轮，之后按 interval 巡检，ctx 取消即退出。
@@ -1125,11 +1101,7 @@ func (w *VerifyWorker) loop(ctx context.Context, done chan struct{}) {
 
 // clearRun 在循环退出时复位 running 状态（仅当 done 仍是本次运行的句柄）。
 func (w *VerifyWorker) clearRun(done chan struct{}) {
-	w.mu.Lock()
-	if w.done == done {
-		w.running, w.cancel, w.done = false, nil, nil
-	}
-	w.mu.Unlock()
+	w.bg.clearRun(done) // 唯一实现（bgloop.go）
 }
 
 // round 执行一轮核对：单轮的远端错误只告警（条目原样保留），不中断后续轮次。

@@ -27,7 +27,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"sort"
-	"sync"
 	"time"
 )
 
@@ -702,10 +701,8 @@ type EvictWorker struct {
 	// roundHook 在每轮结束后被调用，供测试注入确定性观察点（生产恒为 nil）。
 	roundHook func()
 
-	mu      sync.Mutex
-	running bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	// bg 承载启停句柄（唯一实现在 bgloop.go）。
+	bg bgLoop
 }
 
 // NewEvictWorker 构造后台淘汰 worker（默认周期见 DefaultEvictInterval）。
@@ -721,30 +718,16 @@ func (p *Pool) NewEvictWorker(interval time.Duration) *EvictWorker {
 // Start 启动后台淘汰循环（非阻塞）：先立即执行一轮，之后按周期巡检，ctx 取消或 Stop
 // 时退出。重复 Start 为空操作。
 func (w *EvictWorker) Start(ctx context.Context) {
-	w.mu.Lock()
-	if w.running {
-		w.mu.Unlock()
-		return
+	runCtx, done, started := w.bg.arm(ctx)
+	if !started {
+		return // 已在运行：空操作
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	w.running, w.cancel, w.done = true, cancel, done
-	w.mu.Unlock()
 	go w.loop(runCtx, done)
 }
 
 // Stop 停止后台循环并等待其 goroutine 退出（幂等；未启动时为空操作）。
 func (w *EvictWorker) Stop() {
-	w.mu.Lock()
-	cancel, done := w.cancel, w.done
-	w.cancel, w.done, w.running = nil, nil, false
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
+	w.bg.stop() // 唯一实现（bgloop.go）
 }
 
 // loop 是后台淘汰循环：立即执行一轮，之后按 interval 巡检，ctx 取消即退出。
@@ -766,11 +749,7 @@ func (w *EvictWorker) loop(ctx context.Context, done chan struct{}) {
 
 // clearRun 在循环退出时复位 running 状态（仅当 done 仍是本次运行的句柄）。
 func (w *EvictWorker) clearRun(done chan struct{}) {
-	w.mu.Lock()
-	if w.done == done {
-		w.running, w.cancel, w.done = false, nil, nil
-	}
-	w.mu.Unlock()
+	w.bg.clearRun(done) // 唯一实现（bgloop.go）
 }
 
 // RunOnce 执行一轮淘汰巡检：逐盘比较已记账字节与软上限，超限则把该盘淘汰到上限。

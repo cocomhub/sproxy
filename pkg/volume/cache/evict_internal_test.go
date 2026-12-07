@@ -100,10 +100,7 @@ func TestEvictWorker_TickerRounds(t *testing.T) {
 		}
 	}
 	w.Stop()
-	w.mu.Lock()
-	running := w.running
-	w.mu.Unlock()
-	if running {
+	if w.bg.isRunning() {
 		t.Fatal("Stop 返回后 worker 必须已停止")
 	}
 }
@@ -129,11 +126,7 @@ func TestEvictWorker_CtxCancelStops(t *testing.T) {
 		t.Fatal("worker 未执行首轮巡检")
 	}
 	cancel()
-	isRunning := func() bool {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		return w.running
-	}
+	isRunning := w.bg.isRunning
 	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool { return !isRunning() }, "ctx 取消后 worker 必须退出")
 	w.Stop()
 }
