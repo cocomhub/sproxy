@@ -762,11 +762,7 @@ func (j *FileJournal) ReadTail(ctx context.Context, f EntryFilter, limit int) ([
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		for _, e := range readSegmentFileCtx(ctx, name, j.logger) {
-			if f.Match(e) {
-				got = append(got, e)
-			}
-		}
+		got = append(got, readSegmentTailEntries(ctx, name, f, limit-len(got), j.logger)...)
 		if len(got) >= limit {
 			break
 		}
@@ -809,6 +805,90 @@ func (j *FileJournal) readSegments(ctx context.Context, names []string) []Entry 
 }
 
 // readSegmentFileCtx 是 readSegmentFile 的 ctx 版本（解析失败跳过并记日志）。
+// auditTailChunk 是尾读单次块大小；auditTailMaxBuffered 防止「过滤几乎不命中」时无限增长
+// （超过即返回 ok=false，由调用方回落全量解析，语义不变）。
+const (
+	auditTailChunk       = 64 << 10
+	auditTailMaxBuffered = 8 << 20
+)
+
+// readSegmentTailEntries 读单个段的最新 limit 条：优先尾读；不可判定 ⇒ 回落全量解析。
+func readSegmentTailEntries(ctx context.Context, name string, f EntryFilter, limit int, logger *slog.Logger) []Entry {
+	if es, ok := readSegmentTailFiltered(name, f, limit); ok {
+		return es
+	}
+	var out []Entry
+	for _, e := range readSegmentFileCtx(ctx, name, logger) {
+		if f.Match(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// parseSegmentTailChunk 解析一段从文件末尾累积的字节：dropPartial=true 时先丢弃首个
+// （可能不完整）行前缀；返回按文件顺序的记录。
+func parseSegmentTailChunk(data []byte, dropPartial bool, f EntryFilter) []Entry {
+	scan := data
+	if dropPartial {
+		i := bytes.IndexByte(scan, 0x0a)
+		if i < 0 {
+			return nil
+		}
+		scan = scan[i+1:]
+	}
+	out := make([]Entry, 0, 16)
+	for len(scan) > 0 {
+		i := bytes.IndexByte(scan, 0x0a)
+		if i < 0 {
+			break
+		}
+		if e, ok := decodeSegmentLine(scan[:i+1]); ok && f.Match(e) {
+			out = append(out, e)
+		}
+		scan = scan[i+1:]
+	}
+	return out
+}
+
+// readSegmentTailFiltered 从文件末尾倒读，返回**最新** limit 条匹配记录（文件顺序/升序）。
+// 无法尾读（读/Stat 错误、行超缓冲上限）⇒ ok=false（调用方回落全量）。
+func readSegmentTailFiltered(path string, f EntryFilter, limit int) ([]Entry, bool) {
+	if limit <= 0 {
+		return nil, true
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil {
+		return nil, false
+	}
+	pos := st.Size()
+	var data []byte
+	var last []Entry
+	for pos > 0 {
+		if len(data) > auditTailMaxBuffered {
+			return nil, false
+		}
+		n := min(int64(auditTailChunk), pos)
+		pos -= n
+		block := make([]byte, n)
+		if _, err := file.ReadAt(block, pos); err != nil {
+			return nil, false
+		}
+		data = append(block, data...)
+		out := parseSegmentTailChunk(data, pos > 0, f)
+		last = out
+		if len(out) >= limit {
+			return out[len(out)-limit:], true
+		}
+	}
+	return last, true
+}
+
 func readSegmentFileCtx(ctx context.Context, path string, logger *slog.Logger) []Entry {
 	if ctx.Err() != nil {
 		return nil
