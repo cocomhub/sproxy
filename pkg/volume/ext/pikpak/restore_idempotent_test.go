@@ -205,3 +205,26 @@ func TestLocateRestoredFileIn_File(t *testing.T) {
 		t.Fatalf("LocateRestoredFileIn(file) = %+v, %v", got, err)
 	}
 }
+
+// TestSameRestoredName 钉住「pikpak 去重重命名」判据（真机 2026-12-07：
+// 同目录同名副本被改名为 `nhdtb-035(1).avi`，按精确名匹配会漏 ⇒ 定位失败）。
+func TestSameRestoredName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		got, want string
+		ok        bool
+	}{
+		{"a.avi", "a.avi", true},
+		{"a(1).avi", "a.avi", true},
+		{"a(12).avi", "a.avi", true},
+		{"a(1x).avi", "a.avi", false},
+		{"a(1).mkv", "a.avi", false},
+		{"b(1).avi", "a.avi", false},
+		{"a(1)", "a.avi", false},
+	}
+	for _, c := range cases {
+		if got := sameRestoredName(c.got, c.want); got != c.ok {
+			t.Errorf("sameRestoredName(%q,%q)=%v want %v", c.got, c.want, got, c.ok)
+		}
+	}
+}

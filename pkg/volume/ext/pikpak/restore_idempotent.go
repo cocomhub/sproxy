@@ -22,6 +22,7 @@ package pikpak
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/downloader"
@@ -197,10 +198,37 @@ func LocateRestoredFileIn(ctx context.Context, api restoreIdempotentAPI, fid, wa
 	return f, nil
 }
 
-// pickFileFromFolder 在转存文件夹内挑文件：目标名精确 → 视频优先 → 第一个。
+// sameRestoredName 判定转存产物是否为期望文件：精确同名，或 pikpak 去重后重命名的
+// `<base>(N)<ext>`（同目录同名副本会被改名为 `nhdtb-035(1).avi`——真机 2026-12-07 实测）。
+func sameRestoredName(got, want string) bool {
+	if got == want {
+		return true
+	}
+	ext := filepath.Ext(want)
+	if !strings.EqualFold(filepath.Ext(got), ext) {
+		return false // 扩展名不同 ⇒ 不是同一文件的去重重命名
+	}
+	base := strings.TrimSuffix(want, ext)
+	gotBase := strings.TrimSuffix(got, filepath.Ext(got))
+	if !strings.HasPrefix(gotBase, base+"(") || !strings.HasSuffix(gotBase, ")") {
+		return false
+	}
+	n := gotBase[len(base)+1 : len(gotBase)-1]
+	if n == "" {
+		return false
+	}
+	for _, r := range n {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// pickFileFromFolder 在转存文件夹内挑文件：目标名精确（含去重重命名）→ 视频优先 → 第一个。
 func pickFileFromFolder(files []FileMeta, wantName string) (*FileMeta, bool) {
 	for i := range files {
-		if files[i].Kind == driveKindFile && files[i].Name == wantName {
+		if files[i].Kind == driveKindFile && sameRestoredName(files[i].Name, wantName) {
 			return &files[i], true
 		}
 	}

@@ -74,43 +74,77 @@ func pikpakAccountLinker(api pikpakRepairAPI, resolveShare func(ctx context.Cont
 }
 
 // restoreAndLink 转存分享文件并取**账号区**直链；非 owned 时附带「删除副本」清理函数。
+//
+// 两轮上限：转存可能幂等命中**回收站副本**（此前修复的清理把它移入回收站）⇒
+// 第 1 轮取直链失败时永久删除该副本，第 2 轮重新转存并定位。
 func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string) (secretdata.AccountLink, error) {
-	ownID, owned, rerr := api.RestoreShare(ctx, shareID, []string{fileID}, "")
-	if rerr != nil {
-		return secretdata.AccountLink{}, fmt.Errorf("转存分享文件失败: %w", rerr)
-	}
-	_ = owned
-	// RestoreShare 对单文件可能返回**文件夹**（`Pack From Shared`）⇒ 必须定位到真实文件
-	// （复用 hybrid 的同一实现，避免第二份挑选逻辑）。
-	file, ferr := pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
-	if ferr != nil {
-		return secretdata.AccountLink{}, fmt.Errorf("定位转存文件失败: %w", ferr)
-	}
-	ownID = file.ID
-	link, lerr := api.DownloadLink(ctx, ownID)
-	if lerr != nil && errors.Is(lerr, pikpak.ErrFileInRecycleBin) {
-		// 转存幂等命中**已在回收站**的旧副本（此前修复的清理把它移入回收站）⇒ 永久删除后重转一次。
+	var lastID string
+	for attempt := range 2 {
+		link, ownID, owned, err := linkRestoredOnce(ctx, api, shareID, fileID, name)
+		if err == nil {
+			return buildAccountLink(ctx, api, link, ownID, owned), nil
+		}
+		if !errors.Is(err, pikpak.ErrFileInRecycleBin) {
+			return secretdata.AccountLink{}, err
+		}
+		lastID = ownID
 		if perr := api.DeletePermanent(ctx, []string{ownID}); perr != nil {
 			return secretdata.AccountLink{}, fmt.Errorf("清理回收站副本失败: %w", perr)
 		}
-		ownID, owned, rerr = api.RestoreShare(ctx, shareID, []string{fileID}, "")
-		if rerr != nil {
-			return secretdata.AccountLink{}, fmt.Errorf("重新转存失败: %w", rerr)
-		}
-		_ = owned
-		file, ferr = pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
-		if ferr != nil {
-			return secretdata.AccountLink{}, fmt.Errorf("定位转存文件失败（重试）: %w", ferr)
-		}
-		ownID = file.ID
-		link, lerr = api.DownloadLink(ctx, ownID)
+		slog.Info("转存命中回收站副本，已永久删除并重转", "file_id", ownID, "attempt", attempt+1)
 	}
+	return secretdata.AccountLink{}, fmt.Errorf("取账号区直链失败：回收站副本（%s）清理后仍不可用", lastID)
+}
+
+// linkRestoredOnce 转存一次 → 定位真实文件 → 取直链；失败时返回定位到的 id 供清理。
+func linkRestoredOnce(ctx context.Context, api pikpakRepairAPI, shareID, fileID, name string) (link, ownID string, owned bool, err error) {
+	ownID, owned, err = api.RestoreShare(ctx, shareID, []string{fileID}, "")
+	if err != nil {
+		return "", "", false, fmt.Errorf("转存分享文件失败: %w", err)
+	}
+	// RestoreShare 对单文件返回**文件夹**（`Pack From Shared`）且转存是**异步**的
+	// （RESTORE_START）⇒ 必须轮询定位到真实文件（复用 hybrid 同一实现）。
+	file, ferr := locateRestoredWithWait(ctx, api, ownID, name)
+	if ferr != nil {
+		return "", "", false, fmt.Errorf("定位转存文件失败: %w", ferr)
+	}
+	link, lerr := api.DownloadLink(ctx, file.ID)
 	if lerr != nil {
-		return secretdata.AccountLink{}, fmt.Errorf("取账号区直链失败: %w", lerr)
+		return "", file.ID, owned, fmt.Errorf("取账号区直链失败: %w", lerr)
 	}
+	return link, file.ID, owned, nil
+}
+
+// locateRestoredWithWait 轮询定位转存结果（转存异步：新副本可能几秒后才可见）。
+func locateRestoredWithWait(ctx context.Context, api pikpakRepairAPI, ownID, name string) (*pikpak.FileMeta, error) {
+	const ( // 上限 60s：转存小文件通常 1-3s，大文件上传完成前不可见
+		attempts = 20
+		interval = 3 * time.Second
+	)
+	var lastErr error
+	for i := range attempts {
+		file, err := pikpak.LocateRestoredFileIn(ctx, api, ownID, name)
+		if err == nil {
+			return file, nil
+		}
+		lastErr = err
+		if i == attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, lastErr
+		case <-time.After(interval):
+		}
+	}
+	return nil, lastErr
+}
+
+// buildAccountLink 组装直链结果；非 owned（本次转存副本）附带删除副本的清理函数。
+func buildAccountLink(ctx context.Context, api pikpakRepairAPI, link, ownID string, owned bool) secretdata.AccountLink {
 	out := secretdata.AccountLink{URL: link}
 	if owned {
-		return out, nil // 文件本就在自有网盘 ⇒ 绝不删
+		return out // 文件本就在自有网盘 ⇒ 绝不删
 	}
 	out.Cleanup = func() error {
 		if derr := api.Delete(context.WithoutCancel(ctx), []string{ownID}); derr != nil {
@@ -119,7 +153,7 @@ func restoreAndLink(ctx context.Context, api pikpakRepairAPI, shareID, fileID, n
 		}
 		return nil
 	}
-	return out, nil
+	return out
 }
 
 // pickShareFile 在分享内挑**唯一**匹配的文件（size 唯一优先，再按 name；0/多命中报错）。

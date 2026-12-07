@@ -136,6 +136,9 @@ type FileMeta struct {
 	CreatedTime      string `json:"created_time"`
 	ModifiedTime     string `json:"modified_time"`
 	UserModifiedTime string `json:"user_modified_time"`
+	// Trashed 是 API 原样字段：**回收站条目仍会被默认列举返回**（真机 2026-12-07 实测），
+	// 取直链时它们恒 400 `file_in_recycle_bin` ⇒ 一切「挑选文件」都必须排除它。
+	Trashed bool `json:"trashed"`
 }
 
 // SourceTimes 解析源文件时间（created/modified，UTC）。缺失/格式非法 → 零值（未知）。
@@ -366,6 +369,9 @@ func (a *API) List(ctx context.Context, parentID string) ([]FileMeta, error) {
 		q := url.Values{}
 		q.Set("parent_id", parentID)
 		q.Set("page_size", "500")
+		// 服务端过滤回收站条目：默认列举**会返回** trashed=true 的条目（真机实测），
+		// 而它们取直链恒 400 ⇒ 在入口处排除，调用方无需各自防御。
+		q.Set("filters", `{"trashed":{"eq":false}}`)
 		if pageToken != "" {
 			q.Set("page_token", pageToken)
 		}
@@ -373,7 +379,12 @@ func (a *API) List(ctx context.Context, parentID string) ([]FileMeta, error) {
 		if err := a.doJSON(ctx, http.MethodGet, "/drive/v1/files", q, nil, &resp); err != nil {
 			return nil, err
 		}
-		out = append(out, resp.Files...)
+		for i := range resp.Files {
+			if resp.Files[i].Trashed {
+				continue // 双保险：服务端 filters 生效前的兜底
+			}
+			out = append(out, resp.Files[i])
+		}
 		if resp.NextPageToken == "" {
 			return out, nil
 		}
