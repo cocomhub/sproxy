@@ -64,6 +64,17 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
   function toast(kind, msg, tech) { if (window.v2toast) { window.v2toast(kind, msg, tech); } }
 
+  /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：「创建」是**创建实体**的写操作 —— 点确定后到对话框
+   * 关闭之间没有反馈 ⇒ 慢网络下连点会**建出多个下载组**（每组都真的开始下载，白占带宽与配额，
+   * 用户还得逐个删）。
+   */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, { label: '创建中…' }) : fn;
+  }
+
   function openDialog() {
     var d = el('v2-chain-backdrop');
     if (!d) { return; }
@@ -89,7 +100,7 @@
     if (vol) { body.transfer = { volume: vol, path: '' }; }
     var archiveName = ((el('v2-chain-archive') || {}).value || '').trim() || defaultArchiveName();
     var autoArchive = !!(el('v2-chain-autoarchive') || {}).checked;
-    api.json('POST', '/api/cloud/groups', {
+    return api.json('POST', '/api/cloud/groups', {
       body: new TextEncoder().encode(JSON.stringify(body)), contentType: 'application/json'
     }).then(function (res) {
       closeDialog();
@@ -106,7 +117,9 @@
     inited = true;
     var o = el('v2-chain-open'); if (o) { o.addEventListener('click', openDialog); }
     var c = el('v2-chain-cancel'); if (c) { c.addEventListener('click', closeDialog); }
-    var k = el('v2-chain-ok'); if (k) { k.addEventListener('click', submit); }
+    var k = el('v2-chain-ok');
+    // 创建类按钮：在途禁用 + 「创建中…」文案（否则连点会建出多个下载组）。
+    if (k) { k.addEventListener('click', inflightGuard(k, submit)); }
     var back = el('v2-chain-backdrop');
     if (back) { back.addEventListener('click', function (e) { if (e.target === back) { closeDialog(); } }); }
     // Esc 关闭（此前**完全没有**键盘关闭路径：另两个对话框都有，只有它漏了）。
