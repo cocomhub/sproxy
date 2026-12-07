@@ -21,25 +21,37 @@ import (
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
-// writeConvMultiChunk 写一个多分块文件，返回 (fs, root, payload, 分块名列表)。
+// testConvMultiChunkBlock 是「多分块」夹具共用的分块策略（4–8 KiB）。
+//
+// 单一事实源：夹具与代价预算检查都引用它，避免「改了 Block 忘了改预算」或反向漂移。
+// 历史（2026-12-07）：这里曾是 64–128 B ⇒ ~680 KiB payload 产生 **约 7000 个分块**
+// （每块一个独立 blob 文件），单例 46–50s，把 CI 的 `Test Heavy (windows)` 拖到 1140s。
+var testConvMultiChunkBlock = shardseal.BlockPolicy{Mode: "random", Min: 4 << 10, Max: 8 << 10}
+
+// writeConvMultiChunk 写一个多分块文件，返回 (fs, root, payload)。
 func writeConvMultiChunk(t *testing.T) (*SecretdataFS, string, []byte) {
 	t.Helper()
 	root := t.TempDir()
 	fs, err := NewFS(syncpkg.NewLocalFS(root, nil), Options{
 		Secret:    convTestSecret,
 		Algorithm: shardseal.AlgorithmNameConvergent,
-		// **块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~680 KiB payload 意味着约 7000
-		// 个 blocklet；而本组用例断言的是「分块（chunk）级」修复语义（哪一块缺失、只修它、
-		// 其余不变），与 blocklet 粒度无关。
+		// **分块大小 4–8 KiB**（2026-12-07）：此前 64–128 B，对 ~680 KiB payload 意味着约
+		// **7000 个分块**（`Block.Min/Max` 是**块（chunk）**大小，每块一个独立 blob 文件：
+		// confine + 写 + rename）；而本组用例只需「多分块」这一性质（哪一块缺失、只修它、
+		// 其余不变）。分块数由 checkTestChunkBudget 兜底（见 testfixture_budget_internal_test.go）。
 		// 实测（各 2 次）：`TestRepairMissingChunks_RepairsOnlyMissing` 50.6/46.1s → 2.90/3.19s。
 		// 见 docs/testing/ci-hotspot-analysis.md §18。
-		Block:   shardseal.BlockPolicy{Mode: "random", Min: 4096, Max: 8192},
+		Block:   testConvMultiChunkBlock,
 		TempDir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewFS: %v", err)
 	}
 	payload := bytes.Repeat([]byte("repair-one-chunk-"), 40<<10)
+	// 夹具代价预算：分块数由「payload / 平均分块」决定（见 §18——别再把它当 blocklet 填）。
+	if berr := checkTestChunkBudget(int64(len(payload)), testConvMultiChunkBlock); berr != nil {
+		t.Fatalf("夹具预算: %v", berr)
+	}
 	if werr := fs.WriteFile(context.Background(), syncpkg.LogicalKey{}, "a/b.bin", bytes.NewReader(payload), int64(len(payload)), 0); werr != nil {
 		t.Fatalf("WriteFile: %v", werr)
 	}
