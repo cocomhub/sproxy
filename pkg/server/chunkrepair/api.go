@@ -195,7 +195,23 @@ func (s *Service) userRelForRequest(r *http.Request, p string) string {
 // 缺失分块事项的自动修复：逻辑在 pkg/server/chunkrepair，此处只做窄依赖委托。
 // chunkRepairDeps 组装子包需要的窄依赖（卷集合 + 配置）。
 func (s *Service) buildDeps() Deps {
-	return Deps{VolSet: func() *registry.Set { return s.volSet }, Cfg: func() *config.Config { return s.cfgPtr.Load() }}
+	return Deps{
+		VolSet: func() *registry.Set {
+			if s == nil {
+				return nil
+			}
+			return s.volSet
+		},
+		Cfg: func() *config.Config {
+			// nil 安全：Service 可能以零值构造（测试/降级路径）。
+			// 不加这层的话 `s.cfgPtr.Load()` 在 cfgPtr==nil 时 panic，
+			// 而调用方（Enabled/Execute）本就把 nil 配置当「未装配」处理。
+			if s == nil || s.cfgPtr == nil {
+				return nil
+			}
+			return s.cfgPtr.Load()
+		},
+	}
 }
 
 func (s *Service) ChunkMissingAutoRepairEnabled(volumeName string) bool { // 卷级自动修复能力
