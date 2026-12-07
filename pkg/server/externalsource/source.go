@@ -33,6 +33,8 @@ type ExternalDownloadSource struct {
 	rel     string     // 卷内相对路径
 	size    int64      // 逻辑文件大小（Stat 已知）
 	modTime time.Time  // 元信息 ModTime
+	// checksum 是列表/定位条目已携带的明文 SHA-256（有则免读整块 meta）。
+	checksum string
 	// fileMeta 是可选的 FileMeta 读取器（装配层注入：fsys 为可信卷——secretdata
 	// Provider 或 trusted.Wrap 装饰器——时非 nil）。Open 后包装 VerifyReadSeeker
 	// 逐分块校验（下载路径比对 meta，异常 fail-closed——与本地卷同级的信任保证）。
@@ -82,9 +84,14 @@ func (s *ExternalDownloadSource) Stat(ctx context.Context) (fs.FileInfo, error) 
 	// 否则客户端 stat 与 meta 读出的时间不一致。meta 缺失/损坏时回落 FS 时间。
 	modTime := s.modTime
 	if s.fileMeta != nil {
-		if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil && fm.MTime != "" {
-			if t, terr := time.Parse(time.RFC3339Nano, fm.MTime); terr == nil {
-				modTime = t
+		// 轻量路径：卷实现 ChecksumProvider（secretdata/trusted）且条目已有 mtime ⇒ 该 mtime
+		// 即逻辑 mtime（这些卷的 Stat 来自热字段），无需为 stat 读整块 meta（真机 ~600ms）。
+		_, light := s.fs.(meta.ChecksumProvider)
+		if !light || s.modTime.IsZero() || s.modTime.UnixNano() == 0 {
+			if fm, ferr := s.cachedFileMeta(ctx); ferr == nil && fm != nil && fm.MTime != "" {
+				if t, terr := time.Parse(time.RFC3339Nano, fm.MTime); terr == nil {
+					modTime = t
+				}
 			}
 		}
 	}
@@ -140,6 +147,9 @@ func (s *ExternalDownloadSource) Open(ctx context.Context) (files.SeekReadCloser
 // trusted.Wrap 的 sidecar 记录值同语义。无 meta 能力/读取失败/无记录值 → ok=false
 // （调用方保持旧行为：checksum 空，不伪造）。
 func (s *ExternalDownloadSource) Checksum(ctx context.Context) (string, bool) {
+	if s.checksum != "" {
+		return s.checksum, true
+	}
 	if s.fileMeta == nil {
 		return "", false
 	}
@@ -169,8 +179,23 @@ func NewExternalSource(fsys syncpkg.FS, rel string, e *syncpkg.Entry, skipVerify
 		rel:      rel,
 		size:     e.Size,
 		modTime:  time.Unix(0, e.MTime),
+		checksum: entrySHA256(e),
 		fileMeta: fm,
 	}
+}
+
+// entrySHA256 取条目携带的明文 SHA-256（只认 sha256；md5/etag 不冒充 checksum）。
+func entrySHA256(e *syncpkg.Entry) string {
+	if e == nil {
+		return ""
+	}
+	if v := e.Checksums["sha256"]; v != "" {
+		return v
+	}
+	if e.ChecksumType == "" || strings.EqualFold(e.ChecksumType, "sha256") {
+		return e.Checksum
+	}
+	return ""
 }
 
 // fileMetaReaderFor 探测 fsys 的 meta 能力并返回 FileMeta 读取闭包（无能力 → nil）。
