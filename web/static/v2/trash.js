@@ -124,6 +124,12 @@
     return sec + ' 秒';
   }
 
+  /** markRowRefocus 登记「重渲染后焦点回列表」（dom.markRefocus 的唯一入口）。 */
+  function markRowRefocus() {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.markRefocus) { d.markRefocus('#v2-trash-body'); }
+  }
+
   function render(entries) {
     var tbody = el('v2-trash-body');
     if (!tbody) { return; }
@@ -178,6 +184,9 @@
         ? (rows.length + ' / ' + allEntries.length + ' 项（卷 ' + vol + '）')
         : (allEntries.length + ' 项');
     }
+    // 行内动作（恢复/彻底删除/清空）会整表重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body）。
+    var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (rDom && rDom.applyRefocus) { rDom.applyRefocus(); }
     try {
       document.dispatchEvent(new CustomEvent('v2:badge', { detail: { route: 'trash', count: entries.length } }));
       document.dispatchEvent(new CustomEvent('v2:subtitle', {
@@ -218,6 +227,7 @@
   }
 
   function restore(entry) {
+    markRowRefocus();
     var q = '?file=' + encodeURIComponent(entry.rel);
     if (entry.volume) { q += '&volume=' + encodeURIComponent(entry.volume); }
     api.json('POST', '/api/trash/restore' + q, {})
@@ -231,6 +241,7 @@
 
   /** 单条彻底删除（回收站内删除恒为硬删，不受「默认删除方式」影响）。 */
   function purge(entry) {
+    markRowRefocus();
     // 与文件页删除共用「跳过二次确认」开关（它就是删除确认的一部分）。
     var skip = window.v2deleteMode && window.v2deleteMode.skipConfirm && window.v2deleteMode.skipConfirm();
     var go = function () {
@@ -282,6 +293,7 @@
   }
 
   function emptyAll() {
+    markRowRefocus();
     if (!window.v2confirm) { return; }
     window.v2confirm({
       title: '清空回收站？',
