@@ -71,6 +71,16 @@
     }
   }
 
+  /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`；未加载时退化为直接调用）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：设置面板的四个写按钮此前**都没有**在途保护 ——
+   * 慢网络下"没反馈 ⇒ 连点"会把同一个 PUT 发好几次（凭据校验、TOTP 注册、隧道开关、偏好各一条）。
+   */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
+
   function saveCreds() {
     var ak = (el('v2-set-ak') || {}).value || '';
     var sk = (el('v2-set-sk') || {}).value || '';
@@ -84,7 +94,7 @@
       sessionStorage.setItem('sproxy_last_ak', ak.trim());
     } catch (e) { banner('浏览器拒绝写入会话存储：' + e.message, 'warn'); return; }
     banner('正在校验凭据…');
-    api.json('GET', '/api/files?limit=1')
+    return api.json('GET', '/api/files?limit=1')
       .then(function () {
         banner('');
         toast('ok', '凭据已保存并通过校验');
@@ -158,7 +168,7 @@
     var box = el('v2-reg-result');
     if (box) { box.textContent = '生成中…'; }
     banner('');
-    window.registerTOTPByCore({}, owner)
+    return window.registerTOTPByCore({}, owner)
       .then(function (data) {
         if (!box) { return; }
         box.textContent = '';
@@ -256,7 +266,7 @@
       }
     }).catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); }); };
     // 「直接删除」= 关闭安全能力（页面删除不再进回收站）⇒ 必须先确认；软删直接保存。
-    if (mode !== 'hard') { commit(); return; }
+    if (mode !== 'hard') { return commit(); }
     if (!window.v2confirm) { sel.value = 'soft'; return; }
     window.v2confirm({
       title: '改为直接删除？',
@@ -276,7 +286,7 @@
   function saveTunnel() {
     var cb = el('v2-set-tunnel');
     if (!cb) { return; }
-    api.json('PUT', '/api/config', {
+    return api.json('PUT', '/api/config', {
       body: new TextEncoder().encode(JSON.stringify({ web_tunnel: !!cb.checked })),
       contentType: 'application/json'
     }).then(function () { toast('ok', '隧道开关已保存'); })
@@ -329,13 +339,18 @@
     if (openBtn) { openBtn.addEventListener('click', open); }
     var closeBtn = el('v2-settings-close'); if (closeBtn) { closeBtn.addEventListener('click', close); }
     var back = el('v2-settings-back'); if (back) { back.addEventListener('click', close); }
-    var save = el('v2-set-save'); if (save) { save.addEventListener('click', saveCreds); }
+    var save = el('v2-set-save');
+    if (save) { save.addEventListener('click', inflightGuard(save, saveCreds)); }
     var out = el('v2-set-signout'); if (out) { out.addEventListener('click', signOut); }
     var login = el('v2-set-login'); if (login) { login.addEventListener('click', totpLogin); }
-    var tSave = el('v2-set-tunnel-save'); if (tSave) { tSave.addEventListener('click', saveTunnel); }
+    var tSave = el('v2-set-tunnel-save');
+    if (tSave) { tSave.addEventListener('click', inflightGuard(tSave, saveTunnel)); }
     var rt = el('v2-set-register-toggle'); if (rt) { rt.addEventListener('click', function () { toggleRegister(); }); }
-    var rs = el('v2-reg-submit'); if (rs) { rs.addEventListener('click', register); }
-    var dmSave = el('v2-set-delete-save'); if (dmSave) { dmSave.addEventListener('click', savePrefs); }
+    var rs = el('v2-reg-submit');
+    // 注册会**创建凭据**：重复提交等于注册两次（服务端每次都会签发新条目）⇒ 必须防连点。
+    if (rs) { rs.addEventListener('click', inflightGuard(rs, register)); }
+    var dmSave = el('v2-set-delete-save');
+    if (dmSave) { dmSave.addEventListener('click', inflightGuard(dmSave, savePrefs)); }
     var dmSel = el('v2-set-delete-mode');
     if (dmSel) { dmSel.addEventListener('change', function () { prefsEdits.mark(); }); }
     // 跳过二次确认复选框同样标脏：否则打开面板时迟到的 GET /api/ui/prefs 会把用户刚勾的选项**改回去**。
