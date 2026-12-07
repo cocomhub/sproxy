@@ -31,7 +31,7 @@
   var api = window.v2api, f = window.v2files;
   if (!api || !f) { return; }
 
-  var state = { name: '', file: null, tab: 'info', loaded: {}, metaPrefilled: false };
+  var state = { name: '', file: null, tab: 'info', loaded: {}, metaPrefilled: false, releaseTrap: null };
 
   // 「最新请求胜出」统一走 `v2/latest.js`（唯一实现）。
   //
@@ -419,6 +419,16 @@
     drawer.classList.add('show');
     drawer.setAttribute('aria-hidden', 'false');
     el('v2-dr-backdrop').hidden = false;
+    // 抽屉视觉上是模态（遮罩挡住背景），但此前**没有焦点陷阱也没有焦点归还**：
+    //   · 打开后焦点仍留在背后的行按钮上，Tab 会走到遮罩后面的页面（WCAG 2.4.3）；
+    //   · 关闭后焦点落回 <body>（键盘/读屏用户失去位置）。
+    // trap() 同时解决两件事：Tab 在抽屉内循环 + release 时把焦点还给触发者；并锁背景滚动。
+    if (window.v2focusTrap && window.v2focusTrap.trap) {
+      if (state.releaseTrap) { state.releaseTrap(); }
+      state.releaseTrap = window.v2focusTrap.trap(drawer);
+      var firstClose = el('v2-dr-close');
+      if (firstClose) { firstClose.focus(); }
+    }
     document.body.classList.add('dr-open');
   }
 
@@ -445,6 +455,7 @@
       return;
     }
     metaEdits.reset();
+    if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     drawer.classList.remove('show');
     drawer.setAttribute('aria-hidden', 'true');
     el('v2-dr-backdrop').hidden = true;
