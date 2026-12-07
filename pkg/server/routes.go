@@ -271,6 +271,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		// 集群协调面：配置指针与日志器在建 Handlers 时即注入（节点注册表随后
 		// 由 SetNodeRegistry 补上；未启用集群时全部 no-op，单节点零回归）。
 		clusterCoord:      &clustercoord.Service{},
+		chunkRepair:       &chunkrepair.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
