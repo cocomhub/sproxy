@@ -220,11 +220,9 @@ func (g *StagingQuotaGateFS) LookupByChecksum(checksum string) []string {
 }
 
 // IsLocalVolume 委托 inner（本地性自述不涉及路径）。
+
 func (g *StagingQuotaGateFS) IsLocalVolume() bool {
-	if lv, ok := g.inner.(LocalVolume); ok {
-		return lv.IsLocalVolume()
-	}
-	return false
+	return IsLocalVolumeVia(g.inner)
 }
 
 // WriteFromStagedPath 委托 inner（staging 复用路径不额外预留：数据由调用方暂存且已被 gate
@@ -262,19 +260,15 @@ func (g *StagingQuotaGateFS) Link(ctx context.Context, from, to string) error {
 }
 
 // OpenRangeRead 委托 inner（inner 未实现 → ErrUnsupported）。
+
 func (g *StagingQuotaGateFS) OpenRangeRead(ctx context.Context, path string, offset, size int64) (io.ReadCloser, error) {
-	if rr, ok := g.inner.(RangeReader); ok {
-		return rr.OpenRangeRead(ctx, path, offset, size)
-	}
-	return nil, fmt.Errorf("sync: 底层未实现 OpenRangeRead: %w", ErrUnsupported)
+	return OpenRangeReadVia(ctx, g.inner, path, offset, size)
 }
 
 // DirectURL 委托 inner（inner 未实现 → ErrUnsupported）。
+
 func (g *StagingQuotaGateFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
-	if d, ok := g.inner.(DirectURLProvider); ok {
-		return d.DirectURL(ctx, relPath)
-	}
-	return "", false, fmt.Errorf("sync: 底层未实现 DirectURL: %w", ErrUnsupported)
+	return DirectURLVia(ctx, g.inner, relPath)
 }
 
 // FileMeta 委托 inner（meta.Provider：转存读端分块校验 / 下载校验消费）。
@@ -346,20 +340,16 @@ var (
 )
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）。
+
 func (g *StagingQuotaGateFS) ListDirNames(ctx context.Context, path string) ([]Entry, error) {
-	if nl, ok := AssertNameLister(g.inner); ok {
-		return nl.ListDirNames(ctx, path)
-	}
-	return g.inner.ListDir(ctx, path)
+	return ListDirNamesVia(ctx, g.inner, path, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测慢 95 倍）。
+
 func (g *StagingQuotaGateFS) ListDirWithMD5(ctx context.Context, path string) ([]Entry, error) {
-	if ml, ok := AssertMD5Lister(g.inner); ok {
-		return ml.ListDirWithMD5(ctx, path)
-	}
-	return g.ListDir(ctx, path)
+	return ListDirWithMD5Via(ctx, g.inner, path, nil)
 }
 
 // _ 能力断言：StagingQuotaGateFS 必须转发 NameLister。

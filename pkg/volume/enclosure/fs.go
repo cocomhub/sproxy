@@ -49,10 +49,13 @@ func (f *FS) SourceView() syncpkg.FS { return f.PrefixFS }
 //   - 只有显式 `allow_direct_url: true` 才透传底层直链；
 //   - 透传时必须以**桶键空间**询问底层（与其余方法一致），否则底层找不到对象会误判「无直链」；
 //   - 底层未实现 → 与既有装饰器同口径返回 ErrUnsupported（能力探测语义）。
+
 func (f *FS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
+	// **封装卷声明必须允许直链**（否则绕过封装语义直接读源对象）。
 	if !f.decl.AllowDirectURL {
 		return "", false, nil
 	}
+	// 源视图是 PrefixFS：先取内层能力再按视图键映射（R66 键空间纪律）。
 	view := f.PrefixFS
 	dp, ok := view.FS.(syncpkg.DirectURLProvider)
 	if !ok {
@@ -87,15 +90,17 @@ var (
 )
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）。
+
 func (f *FS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	// 直接委托内嵌 PrefixFS（其 ListDirNames 已实现「转发或用回落 ListDir」，
-	// 符合 R22「业务代码不得下探内层 FS」）。
-	return f.PrefixFS.ListDirNames(ctx, p)
+	return syncpkg.ListDirNamesVia(ctx, f.PrefixFS, p, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (f *FS) ListDirWithMD5(ctx context.Context, p string) ([]syncpkg.Entry, error) {
+	// 原实现对**内层 FS** 断言（键未映射），回落本层 ListDir —— 保持既有键语义不变，
+	// 故此处不使用 syncpkg.ListDirWithMD5Via（它会以 PrefixFS 为断言目标）。
 	if ml, ok := syncpkg.AssertMD5Lister(f.FS); ok {
 		return ml.ListDirWithMD5(ctx, p)
 	}
@@ -120,14 +125,15 @@ var (
 // 底层未实现该能力 ⇒ 返回 **nil**：调用方（secretdata.verifyBatchAndRepair）已有「结果长度
 // 与请求不符 ⇒ 无法判定 ⇒ 跳过批量校验」的防御分支，且 Put 内部本就逐块即时复核 ⇒ 零回归。
 // **不得**返回「全部 mismatch」——那会被读成需要重传而触发无谓重传。
+
 func (f *FS) VerifyMany(ctx context.Context, items []syncpkg.VerifyItem) []syncpkg.VerifyResult {
-	// 内层是**具体类型** *syncpkg.PrefixFS（其自身转发该能力）⇒ 直接调用，无需断言。
-	return f.PrefixFS.VerifyMany(ctx, items)
+	return syncpkg.VerifyManyVia(ctx, f.PrefixFS, items)
 }
 
 // RapidRefresh 转发秒传刷新（零传输刷新远端 meta）；底层未实现 ⇒ ErrUnsupported（调用方回落重传）。
+
 func (f *FS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, error) {
-	return f.PrefixFS.RapidRefresh(ctx, item)
+	return syncpkg.RapidRefreshVia(ctx, f.PrefixFS, item)
 }
 
 // ---- 存储审查能力转发（2026-11-11 能力下沉 pkg/sync 后必须转发）----
@@ -135,35 +141,25 @@ func (f *FS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (bool, e
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。本类型内嵌 `*syncpkg.PrefixFS`（其 Inner()
 // 已提升），故直接取内嵌 `PrefixFS` 下探（不调用解包方法，R22 门禁守）；底层未实现 ⇒ 返回 ErrUnsupported 交由调用方处置。
+
 func (f *FS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if v, ok := any(f.PrefixFS).(syncpkg.StorageInspector); ok {
-		return v.Trace(ctx, rel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceVia(ctx, f.PrefixFS, rel, mode)
 }
 
 func (f *FS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if v, ok := any(f.PrefixFS).(syncpkg.StorageInspector); ok {
-		return v.Explain(ctx, realRel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.ExplainVia(ctx, f.PrefixFS, realRel, mode)
 }
 
 func (f *FS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if v, ok := any(f.PrefixFS).(syncpkg.TreeInspector); ok {
-		return v.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceTreeVia(ctx, f.PrefixFS, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
 //
 // 与审查能力同口径：不转发 ⇒ 上层 `fs.(syncpkg.DirMetaCleaner)` 断言恒 false ⇒ 静默降级。
+
 func (f *FS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(f.PrefixFS).(syncpkg.DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, syncpkg.ErrUnsupported
+	return syncpkg.CleanupStaleDirMetaVia(ctx, f.PrefixFS, container)
 }
 
 // 注：`InvalidateCachedObject`（缓存失效）由内嵌 `*PrefixFS` **提升**提供 ——
@@ -185,12 +181,9 @@ var (
 )
 
 // LookupByChecksum 转发「按内容反查」可选能力（R21/R24：透明装饰器必须转发，否则装配链上断言恒失败 ⇒ 功能静默不可用 ✗）。
+
 func (f *FS) LookupByChecksum(checksum string) []string {
-	// 嵌入 *syncpkg.PrefixFS（具体类型）⇒ 它自身已转发该能力（含键空间剥离）。
-	if f.PrefixFS == nil {
-		return nil
-	}
-	return f.PrefixFS.LookupByChecksum(checksum)
+	return syncpkg.LookupByChecksumVia(f.PrefixFS, checksum)
 }
 
 // 编译期断言：FS 必须转发「按内容反查」（R21/R24，漏转发会静默降级）。
@@ -199,11 +192,9 @@ var (
 )
 
 // OrphanChunks 转发「孤儿审计」（嵌入 *syncpkg.PrefixFS，其自身已转发该能力）。
+
 func (f *FS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, error) {
-	if f.PrefixFS == nil {
-		return syncpkg.OrphanReport{}, fmt.Errorf("enclosure.FS: 未装配底层: %w", syncpkg.ErrUnsupported)
-	}
-	return f.PrefixFS.OrphanChunks(ctx)
+	return syncpkg.OrphanChunksVia(ctx, f.PrefixFS)
 }
 
 // 编译期断言：必须转发「孤儿审计」能力（R21/R24）。
@@ -212,11 +203,9 @@ var (
 )
 
 // AuditMeta 转发「元数据审计」（嵌入 *syncpkg.PrefixFS）。
+
 func (f *FS) AuditMeta(ctx context.Context) (syncpkg.MetaAuditReport, error) {
-	if f.PrefixFS == nil {
-		return syncpkg.MetaAuditReport{}, fmt.Errorf("enclosure.FS: 未装配底层: %w", syncpkg.ErrUnsupported)
-	}
-	return f.PrefixFS.AuditMeta(ctx)
+	return syncpkg.AuditMetaVia(ctx, f.PrefixFS)
 }
 
 // 编译期断言：必须转发「元数据审计」能力（R21/R24）。

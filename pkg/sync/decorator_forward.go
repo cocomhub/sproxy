@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // ErrUnsupported 用于表达「底层未实现该可选能力」。
@@ -109,6 +110,78 @@ func AuditMetaVia(ctx context.Context, inner FS) (MetaAuditReport, error) {
 		return a.AuditMeta(ctx)
 	}
 	return MetaAuditReport{}, fmt.Errorf("底层未实现元数据审计: %w", ErrUnsupported)
+}
+
+// IsLocalVolumeVia 转发「是否本地卷」；底层未实现 ⇒ **false**（按外部卷对待，fail-safe）。
+func IsLocalVolumeVia(inner FS) bool {
+	if lv, ok := inner.(LocalVolume); ok {
+		return lv.IsLocalVolume()
+	}
+	return false
+}
+
+// OpenRangeReadVia 转发区间随机读；底层未实现 ⇒ `nil, ErrUnsupported`
+// （**不得**静默整文件下载——那是数量级错误的退化）。
+func OpenRangeReadVia(ctx context.Context, inner FS, p string, offset, size int64) (io.ReadCloser, error) {
+	if rr, ok := inner.(RangeReader); ok {
+		return rr.OpenRangeRead(ctx, p, offset, size)
+	}
+	return nil, fmt.Errorf("底层未实现 OpenRangeRead: %w", ErrUnsupported)
+}
+
+// DirectURLVia 转发直传 URL；底层未实现 ⇒ `"", false, ErrUnsupported`。
+func DirectURLVia(ctx context.Context, inner FS, relPath string) (string, bool, error) {
+	if d, ok := inner.(DirectURLProvider); ok {
+		return d.DirectURL(ctx, relPath)
+	}
+	return "", false, fmt.Errorf("底层未实现 DirectURL: %w", ErrUnsupported)
+}
+
+// ListDirNamesVia 转发轻量列举（只取名字）；底层未实现 ⇒ **回落 `inner.ListDir`**
+// （调用方拿到完整条目，只是更贵——绝不能返回「空目录」）。
+//
+// fallback 为 nil 时回落 `inner.ListDir`；**有过滤/合成语义的装饰器必须传入自己的
+// ListDir**（如 trusted 会隐藏 meta 桶条目 —— 用 inner.ListDir 会把 sidecar 暴露给
+// 只想要名字的调用方）。
+func ListDirNamesVia(ctx context.Context, inner FS, p string,
+	fallback func(context.Context, string) ([]Entry, error)) ([]Entry, error) {
+	if nl, ok := AssertNameLister(inner); ok {
+		return nl.ListDirNames(ctx, p)
+	}
+	if fallback != nil {
+		return fallback(ctx, p)
+	}
+	return inner.ListDir(ctx, p)
+}
+
+// ListDirWithMD5Via 转发带摘要列举；底层未实现 ⇒ **回落 `inner.ListDir`**
+// （摘要变空 ⇒ 调用方走精确路径，而不是退化成「全部不一致」）。
+//
+// fallback 语义同 ListDirNamesVia（有过滤的装饰器必须传自己的 ListDir）。
+func ListDirWithMD5Via(ctx context.Context, inner FS, path string,
+	fallback func(context.Context, string) ([]Entry, error)) ([]Entry, error) {
+	if ml, ok := AssertMD5Lister(inner); ok {
+		return ml.ListDirWithMD5(ctx, path)
+	}
+	if fallback != nil {
+		return fallback(ctx, path)
+	}
+	return inner.ListDir(ctx, path)
+}
+
+// SourceStatVia 转发「源文件 stat」（取装饰链最外层能力）；底层未实现 ⇒ **回落 stat**。
+//
+// fallback 为 nil 时用 `inner.Stat`；需要保留本层 stat 语义的装饰器（如 dav 的
+// `Stat` 会补算 checksum）传入自己的 stat 函数——**单一实现**与**语义保真**兼顾。
+func SourceStatVia(ctx context.Context, inner FS, p string,
+	fallback func(context.Context, string) (*Entry, error)) (*Entry, error) {
+	if ss, ok := AssertSourceStatter(inner); ok {
+		return ss.SourceStat(ctx, p)
+	}
+	if fallback != nil {
+		return fallback(ctx, p)
+	}
+	return inner.Stat(ctx, p)
 }
 
 // IsUnsupported 报告错误是否表示「底层未实现该可选能力」。

@@ -15,6 +15,8 @@ package sync
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -128,4 +130,93 @@ func TestForwarders_UnsupportedSemantics(t *testing.T) {
 	if rep, err := AuditMetaVia(ctx, inner); !IsUnsupported(err) || rep.Containers != 0 {
 		t.Fatalf("AuditMeta 不支持 ⇒ (零报告, ErrUnsupported)，got (%+v,%v)", rep, err)
 	}
+}
+
+// capsFS2 实现「第二批」可选能力（本地卷判定 / 区间读 / 直链 / 名字列举 / 摘要列举 / 源 stat），
+// 以及 FS 的 ListDir 回落目标。
+type capsFS2 struct{ bareCapsFS }
+
+func (capsFS2) IsLocalVolume() bool { return true }
+func (capsFS2) OpenRangeRead(context.Context, string, int64, int64) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("range")), nil
+}
+func (capsFS2) DirectURL(context.Context, string) (string, bool, error) {
+	return "https://example.test/x", true, nil
+}
+func (capsFS2) ListDirNames(context.Context, string) ([]Entry, error) {
+	return []Entry{{Name: "names"}}, nil
+}
+func (capsFS2) ListDirWithMD5(context.Context, string) ([]Entry, error) {
+	return []Entry{{Name: "md5"}}, nil
+}
+func (capsFS2) SourceStat(context.Context, string) (*Entry, error) {
+	return &Entry{Name: "source"}, nil
+}
+func (capsFS2) ListDir(context.Context, string) ([]Entry, error) {
+	return []Entry{{Name: "fallback"}}, nil
+}
+
+// bareDirFS 只有 ListDir（用于验证回落路径），不实现任何可选能力。
+type bareDirFS struct{ FS }
+
+func (bareDirFS) ListDir(context.Context, string) ([]Entry, error) {
+	return []Entry{{Name: "fallback"}}, nil
+}
+
+func TestForwarders_Batch2(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("实现时委托", func(t *testing.T) {
+		t.Parallel()
+		inner := capsFS2{}
+		if !IsLocalVolumeVia(inner) {
+			t.Fatal("IsLocalVolumeVia 未委托")
+		}
+		if rc, err := OpenRangeReadVia(ctx, inner, "p", 0, 8); err != nil || rc == nil {
+			t.Fatalf("OpenRangeReadVia 未委托: %v", err)
+		} else {
+			_ = rc.Close()
+		}
+		if u, ok, err := DirectURLVia(ctx, inner, "p"); err != nil || !ok || u == "" {
+			t.Fatalf("DirectURLVia 未委托: (%q,%v,%v)", u, ok, err)
+		}
+		if es, err := ListDirNamesVia(ctx, inner, "d", nil); err != nil || es[0].Name != "names" {
+			t.Fatalf("ListDirNamesVia 未委托: %+v %v", es, err)
+		}
+		if es, err := ListDirWithMD5Via(ctx, inner, "d", nil); err != nil || es[0].Name != "md5" {
+			t.Fatalf("ListDirWithMD5Via 未委托: %+v %v", es, err)
+		}
+		if e, err := SourceStatVia(ctx, inner, "p", nil); err != nil || e.Name != "source" {
+			t.Fatalf("SourceStatVia 未委托: %+v %v", e, err)
+		}
+	})
+
+	t.Run("不支持时的约定", func(t *testing.T) {
+		t.Parallel()
+		bare := bareCapsFS{}
+		if IsLocalVolumeVia(bare) {
+			t.Fatal("IsLocalVolume 不支持时必须 false（按外部卷对待）")
+		}
+		if rc, err := OpenRangeReadVia(ctx, bare, "p", 0, 8); rc != nil || !IsUnsupported(err) {
+			t.Fatalf("OpenRangeRead 不支持 ⇒ (nil, ErrUnsupported)，got (%v,%v)", rc, err)
+		}
+		if u, ok, err := DirectURLVia(ctx, bare, "p"); ok || u != "" || !IsUnsupported(err) {
+			t.Fatalf("DirectURL 不支持 ⇒ (\"\",false,ErrUnsupported)，got (%q,%v,%v)", u, ok, err)
+		}
+		dirFS := bareDirFS{}
+		// **回落而非失败/空**：拿到完整条目总比「空目录」安全。
+		if es, err := ListDirNamesVia(ctx, dirFS, "d", nil); err != nil || len(es) != 1 || es[0].Name != "fallback" {
+			t.Fatalf("ListDirNames 不支持必须回落 ListDir，got %+v %v", es, err)
+		}
+		if es, err := ListDirWithMD5Via(ctx, dirFS, "d", nil); err != nil || es[0].Name != "fallback" {
+			t.Fatalf("ListDirWithMD5 不支持必须回落 ListDir，got %+v %v", es, err)
+		}
+		// 显式 fallback 必须优先于 inner.ListDir（保留装饰器自己的过滤语义）。
+		if es, err := ListDirNamesVia(ctx, dirFS, "d", func(context.Context, string) ([]Entry, error) {
+			return []Entry{{Name: "own"}}, nil
+		}); err != nil || es[0].Name != "own" {
+			t.Fatalf("显式 fallback 未被采用: %+v %v", es, err)
+		}
+	})
 }
