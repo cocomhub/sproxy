@@ -20,7 +20,6 @@ package cache
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"time"
 )
 
@@ -37,10 +36,8 @@ type flusherWorker struct {
 	// roundHook 在每轮结束后被调用，供测试注入确定性观察点（生产恒为 nil）。
 	roundHook func()
 
-	mu      sync.Mutex
-	running bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	// bg 承载启停句柄（唯一实现在 bgloop.go）。
+	bg bgLoop
 }
 
 // StartFlusher 启动合并落盘循环（非阻塞）：立即执行一轮，之后按 interval 巡检，ctx 取消
@@ -82,29 +79,13 @@ func (p *Pool) StopFlusher() {
 // armRunLocked 在未运行时置位并准备本次运行的句柄（受 w.mu 保护）。started=false 表示
 // 已在运行（调用方为无操作）。
 func (w *flusherWorker) armRunLocked(interval time.Duration) (context.Context, chan struct{}, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.running {
-		return nil, nil, false
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	w.running, w.interval, w.cancel, w.done = true, interval, cancel, done
-	return ctx, done, true
+	w.interval = interval // 周期是 worker 自身状态；启停句柄由 bg 统一管理
+	return w.bg.arm(context.Background())
 }
 
 // stop 取消并等待循环退出（幂等）。
 func (w *flusherWorker) stop() {
-	w.mu.Lock()
-	cancel, done := w.cancel, w.done
-	w.cancel, w.done, w.running = nil, nil, false
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
+	w.bg.stop() // 唯一实现（bgloop.go）
 }
 
 // loop 是合并落盘循环：立即执行一轮，之后按 interval 巡检，ctx 取消即退出。
