@@ -48,6 +48,21 @@ func Guard(inner syncpkg.FS) *MetaBucketGuard {
 	return &MetaBucketGuard{inner: inner}
 }
 
+// Inner 返回被守卫的底层 FS。
+//
+// **不是死代码**（2026-12-07 实测教训）：本包 `transparentUnwrapper` 接口由
+// `innermost()` 用**类型断言**逐层剥装饰器（`fs.(transparentUnwrapper)`）。
+// 直接调用点为 0 ≠ 无人使用 —— 删掉它会让 `innermost()` 不再把 MetaBucketGuard
+// 视为透明装饰器 ⇒ 可信卷拿不到底层真实 FS ⇒ sidecar/配额/copy 全部 500
+// （E2E `TestE2E_CLI_Cp_*` 当场抓到）。
+//
+// 判据：删「看起来无调用」的方法前，必须查它是否是某个接口的**隐式实现**
+// （`interface{}` 断言 / 类型集合）—— 按方法名 grep 看不到这类断言。
+func (g *MetaBucketGuard) Inner() syncpkg.FS { return g.inner }
+
+// 编译期确认它参与 transparentUnwrapper 契约（删掉会破坏 innermost 的剥离链）。
+var _ transparentUnwrapper = (*MetaBucketGuard)(nil)
+
 // WriteFromStagedPath 转发 staging 路径复用能力（先守卫 relPath 再委托 inner）。
 func (g *MetaBucketGuard) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
 	if err := g.guardPath(relPath); err != nil {
