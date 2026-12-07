@@ -10,7 +10,6 @@ import (
 	"net"
 	"sync"
 
-	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
@@ -74,30 +73,19 @@ func StartReadListener(ctx context.Context, d Deps) (*ReadListener, error) {
 	if cfg == nil || !cfg.RemoteRead.Enabled {
 		return nil, nil
 	}
-	log := d.Logger
-	if log == nil {
-		log = slog.Default()
-	}
-	ln, err := net.Listen("tcp", cfg.RemoteRead.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("remote_read 监听失败: %w", err)
-	}
-	if host, _, sErr := net.SplitHostPort(ln.Addr().String()); sErr != nil || !netutil.IsLoopbackHost(host) {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_read 拒绝启动：实际监听地址非 loopback (%s)", ln.Addr())
-	}
-	id, err := d.Runtime.Identity()
-	if err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_read 身份加载失败: %w", err)
-	}
 	pins := config.ReadListenerPins(cfg)
-	if len(pins) == 0 {
-		_ = ln.Close()
-		return nil, fmt.Errorf("remote_read 拒绝启动：无任何 mesh_readers 指纹（fail-closed，无 pin 将接受任意对端）")
+	ln, log, id, staticKey, err := startListener(d, listenerPlan{
+		site:      "remote_read",
+		addr:      cfg.RemoteRead.Listen,
+		pins:      pins,
+		pinsField: "pinned_readers",
+		pinsEmpty: "拒绝启动：无任何 mesh_readers 指纹（fail-closed）",
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	// 集群出口凭证池（2026-10-05 用户裁定）：持有节点签发凭证，目标节点验签授权
+	// 集群出口凭证池（2026-10-05 用户裁定）：持有节点签发凭证，目标节点经 mesh 网关切到
 	// 出口节点（静态 mesh_readers 之外的白名单）。解析失败 → 装配 fail-closed。
 	creds, cerr := d.Runtime.CredentialSource()
 	if cerr != nil {
@@ -106,13 +94,6 @@ func StartReadListener(ctx context.Context, d Deps) (*ReadListener, error) {
 	}
 
 	l := &ReadListener{ln: ln, logger: log, cfg: cfg, d: d, creds: creds, acceptDone: make(chan struct{})}
-	staticKey := tunnel.DeriveRemoteStaticKey(id.Fingerprint())
-	log.Info("remote_read 只读面已启动",
-		"listen", ln.Addr().String(), "fingerprint", id.Fingerprint(), "pinned_readers", len(pins),
-		// M4：身份文件路径随启动日志输出——首次启用会在该路径落盘生成身份文件
-		// （LoadOrCreateIdentity 的启动副作用），此处显式暴露供运维核对。
-		"identity_file", d.Runtime.IdentityPath())
-
 	l.wg.Go(func() {
 		l.acceptLoop(ctx, id, staticKey, pins)
 	})
