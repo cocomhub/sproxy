@@ -11,6 +11,7 @@ package cloud
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 )
@@ -132,4 +133,35 @@ func sizesOf(list []*CloudTask) []int64 {
 		out = append(out, t.TotalSize)
 	}
 	return out
+}
+
+// TestQueryTasks_SinceFiltersByUpdatedAt：`since` 过滤（KPI「近 1 小时失败数」）必须服务端生效，
+// 否则前端只能对已取回的一页计数 —— 任务一多就少算。
+func TestQueryTasks_SinceFiltersByUpdatedAt(t *testing.T) {
+	t.Parallel()
+	mgr := seedFilterTasks(t)
+	now := time.Now()
+	mgr.mu.Lock()
+	// 夹具默认 UpdatedAt 为零值 ⇒ 先统一设为「刚刚」，再把 t1 设旧。
+	for _, tk := range mgr.tasks {
+		tk.UpdatedAt = now
+	}
+	mgr.tasks["t1"].UpdatedAt = now.Add(-2 * time.Hour)   // 旧
+	mgr.tasks["t4"].UpdatedAt = now.Add(-1 * time.Minute) // 新（failed）
+	mgr.mu.Unlock()
+
+	since := now.Add(-time.Hour)
+	got, total := mgr.QueryTasks(TaskFilter{Since: since}, "")
+	if total != 4 || len(got) != 4 {
+		t.Fatalf("Since=1h 前应 4 条（只有 t1 被排除），实际 total=%d len=%d", total, len(got))
+	}
+	// 与状态组合：近 1h 的 failed。
+	got, total = mgr.QueryTasks(TaskFilter{Since: since, Status: "failed"}, "")
+	if total != 1 || got[0].ID != "t4" {
+		t.Fatalf("近 1h failed 应只有 t4，实际 total=%d", total)
+	}
+	// 零值 Since ⇒ 不过滤（向后兼容）。
+	if _, total = mgr.QueryTasks(TaskFilter{}, ""); total != 5 {
+		t.Fatalf("Since 零值不应过滤，实际 total=%d", total)
+	}
 }

@@ -93,6 +93,9 @@ type TaskFilter struct {
 	UnknownSize bool
 	// Sort 是排序字段：""/"updated"（默认，UpdatedAt）/ "created" / "size" / "name"。
 	Sort string
+	// Since 非零时只保留 UpdatedAt >= Since 的任务（KPI「近 1 小时失败数」用它，
+	// 否则前端只能对**已取回的一页**计数 —— 数量一多就少算）。
+	Since time.Time
 	// Order 是 "asc"/"desc"（默认 desc，与既有列表一致）。
 	Order  string
 	Offset int
@@ -168,6 +171,9 @@ func taskVolumeOf(t *CloudTask) string {
 // taskPassesQuery 判断任务是否通过「状态 / 文本 / 卷 / 大小 / owner」全部条件。
 func taskPassesQuery(t *CloudTask, f TaskFilter, needle, owner string) bool {
 	if !taskMatchesStatus(t, f.Status) || !ownerVisible(t.Owner, owner) {
+		return false
+	}
+	if !f.Since.IsZero() && t.UpdatedAt.Before(f.Since) {
 		return false
 	}
 	if !taskMatchesTextIfAny(t, needle) {

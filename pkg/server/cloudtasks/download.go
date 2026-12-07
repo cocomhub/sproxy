@@ -395,6 +395,8 @@ func (s *Service) ListTasks(w http.ResponseWriter, r *http.Request, owner string
 		MinSize:     parseInt64Param(qv.Get("min_size")),
 		MaxSize:     parseInt64Param(qv.Get("max_size")),
 		UnknownSize: qv.Get("unknown_size") == "1" || strings.EqualFold(qv.Get("unknown_size"), "true"),
+		// since：只保留 UpdatedAt >= 该时刻的任务（KPI 用；unix 秒）。
+		Since: time.Unix(parseInt64Param(qv.Get("since")), 0).UTC(),
 		// 排序也在服务端：客户端只能对已取回的一页排序（那只是"这一页的排序"）。
 		Sort:   strings.TrimSpace(qv.Get("sort")),
 		Order:  strings.TrimSpace(qv.Get("order")),

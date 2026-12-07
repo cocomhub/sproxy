@@ -1216,13 +1216,13 @@
     var box = el('v2-cs-trend');
     if (!box) { return; }
     var v = box.querySelector('.v');
-    api.json('GET', '/api/cloud/tasks?status=failed&limit=200')
+    // **服务端**按 UpdatedAt 过滤 + 用 `total` 计数（2026-12-06）：
+    // 此前取 `limit=200` 再在前端按时间筛 ⇒ 失败任务超过 200 条时这个 KPI 会**少算**，
+    // 而它正是"要不要立刻处理"的判据。过滤下推 + 只读 total，前端不再数数。
+    var since = Math.floor((Date.now() - 3600 * 1000) / 1000);
+    api.json('GET', '/api/cloud/tasks?status=failed&since=' + since + '&limit=1')
       .then(function (body) {
-        var since = Date.now() - 3600 * 1000;
-        var n = ((body && (body.tasks || body.items)) || []).filter(function (t) {
-          var ts = Date.parse(t.updated_at || t.created_at || '');
-          return !isNaN(ts) && ts >= since;
-        }).length;
+        var n = (body && typeof body.total === 'number') ? body.total : 0;
         if (v) { v.textContent = String(n); }
         overviewState.failedTasks = n;
         renderNextSteps();
