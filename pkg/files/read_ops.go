@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,6 +29,8 @@ import (
 	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
+	"github.com/cocomhub/sproxy/pkg/files/meta"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -564,17 +567,56 @@ func (s *Service) StatPath(ctx context.Context, dp DownloadPath) (FileStat, erro
 		st.Size = info.Size()
 		return st, nil
 	}
-	if csStore, csKey := s.checksumStoreForRead(dp); csStore != nil {
-		// 卷维度键优先（§15.1.1），旧键由 GetInVolume 内部兜底。
-		if cs, ok := checksumGet(csStore, dp.VolumeName, csKey); ok {
-			st.Checksum = cs
-		} else if !info.IsDir() {
-			if cs, cerr := fileChecksumRoot(dp.Tenant.Root(), dp.Rel); cerr == nil {
-				st.Checksum = cs
-			}
+	st.Checksum = s.statChecksumFor(ctx, dp, info, st.Size)
+	return st, nil
+}
+
+// statChecksumFor 解析 stat 的整文件 checksum（台账 → sidecar → 仅小文件内容哈希）。
+// 抽离以控 StatPath 认知复杂度，并集中「不读大文件」的成本判据。
+func (s *Service) statChecksumFor(ctx context.Context, dp DownloadPath, info fs.FileInfo, size int64) string {
+	csStore, csKey := s.checksumStoreForRead(dp)
+	if csStore == nil {
+		return ""
+	}
+	// 卷维度键优先（§15.1.1），旧键由 GetInVolume 内部兜底。
+	if cs, ok := checksumGet(csStore, dp.VolumeName, csKey); ok {
+		return cs
+	}
+	if info.IsDir() {
+		return ""
+	}
+	// 台账缺失：先读 meta sidecar（不读内容）；仅**小文件**保留旧的内容哈希回退
+	// （checksum.File 会解密并读完整文件：大文件 stat 数分钟，HEAD 可被用作放大攻击）。
+	if cs := s.checksumFromSidecar(ctx, dp.Tenant.Root(), dp.Rel); cs != "" {
+		return cs
+	}
+	if size <= statChecksumMaxBytes {
+		if cs, cerr := fileChecksumRoot(dp.Tenant.Root(), dp.Rel); cerr == nil {
+			return cs
 		}
 	}
-	return st, nil
+	return ""
+}
+
+// statChecksumMaxBytes 是 stat 允许「无台账/无 sidecar 时读内容算哈希」的硬上限：
+// 只为兼容既有小文件客户端行为，避免大文件 stat / HEAD 触发整文件读取。
+const statChecksumMaxBytes = 1 << 20
+
+// checksumFromSidecar 读本地卷 meta sidecar 的整文件 SHA-256（**不读文件内容**）。
+// sidecar 缺失/损坏/无摘要 ⇒ 空（stat 不为此付出整文件读取代价）。
+func (s *Service) checksumFromSidecar(ctx context.Context, root *storage.Root, rel string) string {
+	if root == nil {
+		return ""
+	}
+	raw, rerr := s.rt.readMetaSidecar(ctx, root, meta.MetaPath(rel))
+	if rerr != nil {
+		return ""
+	}
+	fm, uerr := meta.Unmarshal(raw)
+	if uerr != nil || fm == nil {
+		return ""
+	}
+	return fm.TotalSHA256
 }
 
 // statExternalSource 对外部卷读取源取元信息（可选能力 `ChecksumSource` 生效时一并取
