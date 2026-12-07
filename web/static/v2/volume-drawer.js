@@ -35,6 +35,16 @@
   // dirty：块规则是否被改过（关闭抽屉前要拦一下，否则**静默丢弃**用户刚敲的规则）。
   var state = { name: '', sections: [], rows: [], dirty: false, releaseTrap: null };
 
+  /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：「保存规则」/「保存缓存」是**幂等但昂贵**的整块覆盖写，
+   * 慢网络下连点会发出多个 PUT（后到的可能覆盖前者，也可能撞版本冲突），且用户看不到"正在保存"。
+   */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
+
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
     if (window.v2banner) { window.v2banner.show(el('v2-vd-state'), text, { kind: kind, tech: tech }); return; }
@@ -241,7 +251,7 @@
     save.id = 'v2-vd-save';
     save.textContent = '保存';
     save.disabled = !!sec.read_only;
-    save.addEventListener('click', function () { saveBlockPolicy(sec); });
+    save.addEventListener('click', inflightGuard(save, function () { return saveBlockPolicy(sec); }));
     bar.appendChild(save);
     card.appendChild(bar);
 
@@ -360,7 +370,7 @@
     save.id = 'v2-vd-cache-save';
     save.textContent = '保存开关';
     save.disabled = !!sec.read_only;
-    save.addEventListener('click', function () { saveCache(cb); });
+    save.addEventListener('click', inflightGuard(save, function () { return saveCache(cb); }));
     bar.appendChild(save);
 
     var purge = document.createElement('button');
