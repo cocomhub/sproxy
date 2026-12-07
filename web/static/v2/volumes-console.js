@@ -178,7 +178,9 @@
       var btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'btn btn-ghost btn-sm'; btn.textContent = '刷新';
       btn.setAttribute('data-action', 'refresh');
-      btn.addEventListener('click', function () { refresh(v.name); });
+      btn.setAttribute('aria-label', '刷新 ' + v.name);
+      // 在途保护：大卷重建可能几分钟，连点会重复触发全量重扫。
+      btn.addEventListener('click', inflightGuard(btn, function () { return refresh(v.name); }, { label: '刷新中…' }));
       act.appendChild(btn);
       tr.appendChild(act);
       tbody.appendChild(tr);
@@ -431,12 +433,37 @@
       });
   }
 
+  /**
+   * refresh 重建卷索引。
+   *
+   * 单卷：走 **异步 + 状态轮询**（大卷全量重扫实测 > 5 分钟，同步请求会被客户端超时误判为
+   * 「刷新失败」，而且期间用户看不到任何反馈 —— 于是再点一次，又是一轮全量重扫）。
+   * 全部卷：服务端异步只支持单卷（`async=true` 且必须带 volume），保持同步并靠按钮 busy 提示。
+   *
+   * 返回 Promise：按钮的在途保护（禁用 + 「刷新中…」）依赖它。
+   */
   function refresh(name) {
-    var path = '/api/volumes/refresh' + (name ? '?volume=' + encodeURIComponent(name) : '');
-    api.json('POST', path).then(function () {
-      if (window.v2toast) { window.v2toast('ok', name ? ('已刷新 ' + name) : '已刷新全部卷'); }
-      load();
-    }).catch(function (e) { banner(errText(e, '刷新'), 'warn', errTech(e)); });
+    if (!name) {
+      return api.json('POST', '/api/volumes/refresh').then(function () {
+        if (window.v2toast) { window.v2toast('ok', '已刷新全部卷'); }
+        load();
+      }).catch(function (e) { banner(errText(e, '刷新'), 'warn', errTech(e)); });
+    }
+    return api.request('POST', '/api/volumes/refresh?volume=' + encodeURIComponent(name) + '&async=true')
+      .then(function (resp) {
+        return resp.text().then(function (txt) {
+          var body = {};
+          try { body = txt ? JSON.parse(txt) : {}; } catch (e) { body = {}; }
+          if (window.v2toast) {
+            window.v2toast('ok', (body && body.message) || '已开始后台重建卷索引（完成后自动刷新）');
+          }
+          var R = (typeof window !== 'undefined') ? window.v2refresh : null;
+          if (!R || !R.poll) { load(); return; }
+          // 轮询到 running=false（本地卷毫秒级 ⇒ 第一次查询就结束，只多一次 GET）。
+          return R.poll(name, body && body.message).then(function () { load(); });
+        });
+      })
+      .catch(function (e) { banner(errText(e, '刷新'), 'warn', errTech(e)); });
   }
 
   function normalizeSecrets(body) {
@@ -647,7 +674,10 @@
   function init() {
     if (inited) { load(); loadUser(); loadSecrets(); loadQuota(); return; }
     inited = true;
-    var r = el('v2-vl-refresh'); if (r) { r.addEventListener('click', function () { refresh(''); }); }
+    var r = el('v2-vl-refresh');
+    if (r) {
+      r.addEventListener('click', inflightGuard(r, function () { return refresh(''); }, { label: '刷新中…' }));
+    }
     var ur = el('v2-vl-user-refresh'); if (ur) { ur.addEventListener('click', loadUser); }
     var sr = el('v2-sec-refresh'); if (sr) { sr.addEventListener('click', loadSecrets); }
     var sc = el('v2-sec-create'); if (sc) { sc.addEventListener('click', createSecret); }

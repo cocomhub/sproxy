@@ -1238,10 +1238,14 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-vl-body tr").First().Locator("button[data-action=refresh]").Click(); err != nil {
 		t.Fatalf("单卷刷新: %v", err)
 	}
+	// 单卷刷新走**异步**（2026-12-07）：先回「已开始后台重建 / 卷状态缓存已清空…」，重建完成后再回结果。
+	// 两段都算「有回显」——原来的同步请求在大卷上会几分钟无反馈（用户以为坏了）。
 	if _, err := page.WaitForFunction(
-		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('已刷新'); }",
+		"() => { const t = document.querySelector('#v2-toasts'); if (!t) return false; const s = t.textContent;"+
+			" return s.includes('已开始后台重建') || s.includes('卷索引已重建') || s.includes('卷状态缓存'); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
-		t.Fatalf("单卷刷新未回显: %v", err)
+		toasts, _ := page.Locator("#v2-toasts").TextContent()
+		t.Fatalf("单卷刷新未回显: %v（toasts=%q）", err, toasts)
 	}
 	// 建卷表单：打开对话框 → 填名称/类型 → 取消（不真正建卷，避免污染状态）。
 	if err := page.Locator("#v2-vl-create").Click(); err != nil {

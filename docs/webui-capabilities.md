@@ -18,6 +18,7 @@ SPDX-License-Identifier: Apache-2.0
 | **最新请求胜出**（过期响应丢弃） | `web/static/v2/latest.js` | `v2latest.track(通道)` → `.stale()` / `.current()` | **凡 `api.json('GET')` + `.then(render)` 的加载器必须用**；门禁 `latest-usage-gate.test.js`；**禁止自造 `gen/nextGen/isCurrent`** ✗ |
 | **API 请求**（签名 + fetch + JSON 错误） | `web/static/v2/api.js` | `v2api.json` / `.request` / `.ensureOk` | **唯一请求出口**，不要裸 `fetch` |
 | **写操作防重复提交** | `web/static/v2/inflight.js` | `v2inflight.guard(btn, fn)` | 所有"点两次会发两次请求"的按钮（保存 / 删除 / 重试） |
+| **卷索引重建的异步轮询** | `web/static/v2/refresh.js` | `v2refresh.poll(vol, doneMsg)` | **唯一实现**（文件页 `pollRefresh` 与控制台「刷新卷」共用）；调用方先发 `?async=true`（服务端异步只支持单卷），本模块只负责轮询到 `running=false` + 结果 toast；上限 600×3s，超时只提示不重试 |
 | **数量三态语义**（未知 / 0 / 有值） | `web/static/v2/count.js` | `v2count.badge(n)` / `.loaded(meta)` | **未知必须显示 `—`，禁止 `\|\| 0`**（#1493） |
 | **分页 / 加载更多** | `web/static/v2/paging.js` | `v2paging.pageURL` / `pageMeta` / `loadedText` / `inferHasMore` | 列表分页统一走它，不要各页面自己算 total |
 | **轮询门控**（路由 + 页面可见 + 用户开关） | `web/static/v2/poll-gate.js` | `v2pollGate.shouldPoll({prefix, hash, hidden, enabled})` / `.shouldRefreshOnVisible({wasHidden, …})` | 任何 `setInterval` 轮询都必须先过它（否则后台标签页白耗 QPS） |

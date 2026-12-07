@@ -417,32 +417,22 @@
   /**
    * pollRefresh 轮询异步刷新状态，结束后刷新列表。
    *
-   * 为什么需要（2026-12-05）：大卷全量重扫实测 > 5 分钟（1451 容器），同步 POST 会被客户端超时
-   * 误判为失败（服务端仍在跑）。服务端早已支持 `?async=true` + 状态端点（CLI 已在用），
-   * 只有 Web UI 还在发同步请求 —— 这里把 UI 接上。
-   *
-   * 轮询上限按服务端 2 小时任务上限的粗粒度兜底（600 次 × 3s = 30 分钟），超时只提示不重试
-   * （重扫幂等，用户可再点一次）。
+   * 实现已抽到 `v2/refresh.js`（唯一实现）—— 文件页与控制台的「刷新卷」共用同一套轮询语义，
+   * 避免两处各自超时/文案/上限漂移。
    */
   function pollRefresh(vol, doneMsg) {
-    var tries = 0;
-    var tick = function () {
-      return window.v2api.json('GET', '/api/volumes/refresh/status?volume=' + encodeURIComponent(vol))
-        .then(function (st) {
-          if (st && st.running) {
-            tries += 1;
-            if (tries > 600) { throw new Error('刷新状态轮询超时（可稍后刷新页面查看结果）'); }
-            return new Promise(function (r) { setTimeout(r, 3000); }).then(tick);
-          }
-          if (window.v2toast) {
-            var failed = !!(st && st.error);
-            window.v2toast(failed ? 'bad' : 'ok',
-              failed ? ('刷新失败：' + st.error) : ((st && st.message) || doneMsg || '卷索引已重建'));
-          }
-          load();
-        });
-    };
-    return tick();
+    var R = (typeof window !== 'undefined') ? window.v2refresh : null;
+    if (!R || !R.poll) {
+      // 模块未加载时退化：直接把服务端 message 提示出来（不编造"已完成"）。
+      if (window.v2toast) { window.v2toast('ok', doneMsg || '已触发卷索引重建'); }
+      load();
+      return Promise.resolve();
+    }
+    return R.poll(vol, doneMsg).then(function () { load(); })
+      .catch(function (e) {
+        if (window.v2toast) { window.v2toast('bad', (e && e.message) || String(e)); }
+        load();
+      });
   }
 
   function forceRefresh() {
