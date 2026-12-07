@@ -51,3 +51,8 @@ test('输入对话框：动作异步完成、失败留在框内（不先关框�
   assert.match(src, /function runDialog\(promise, okMsg\)/, '必须有 runDialog');
   assert.match(src, /view\(\)\.load\(\);\n      \}\n      return msg;/, 'runDialog 成功后刷新列表');
 });
+
+test('输入对话框每次打开都复位 Ok（否则上次「处理中…」的禁用会泄漏到下次）', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'files-actions.js'), 'utf8');
+  assert.match(src, /dlg\.ok\.disabled = false;\n    dlg\.ok\.className/, 'openDialog 必须复位 Ok 的禁用态');
+});

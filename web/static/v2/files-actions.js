@@ -180,6 +180,9 @@
     dlg.field.hidden = !cfg.input;
     dlg.input.value = cfg.value || '';
     dlg.ok.textContent = cfg.okText || '确定';
+    // 复位 busy 态：上一次提交把 Ok 置为「处理中…」并禁用，若不在每次打开时复位，
+    // 下次对话框的「确定」会是**禁用**的（点了没反应）。
+    dlg.ok.disabled = false;
     dlg.ok.className = 'btn ' + (cfg.danger ? 'btn-danger' : 'btn-primary');
     dlg.onOk = cfg.onOk;
     showDialogErr('');   // 清掉上一次会话遗留的错误（否则「名称不能为空」会出现在下一次新建目录）
