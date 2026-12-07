@@ -24,7 +24,7 @@ import (
 // livePrefixPolicy 返回目标卷当前生效的策略（与生产装饰链同一构造入口）。
 func livePrefixPolicy(t *testing.T, w *Service, name string, allowPrivate bool) *cache.Policy {
 	t.Helper()
-	policy, err := w.policyFor(cacheWiringTestPool, name, allowPrivate, w.cipherPrefixesProvider(name))
+	policy, err := w.PolicyForForTest(cacheWiringTestPool, name, allowPrivate, w.cipherPrefixesProvider(name))
 	if err != nil {
 		t.Fatalf("policyFor(%s): %v", name, err)
 	}

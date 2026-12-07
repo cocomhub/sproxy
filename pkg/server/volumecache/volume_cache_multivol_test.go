@@ -22,7 +22,7 @@ import (
 // mustCachePolicy 构造某卷的策略（与生产装饰链同一入口）。
 func mustCachePolicy(t *testing.T, w *Service, name string) *cache.Policy {
 	t.Helper()
-	policy, err := w.policyFor(cacheWiringTestPool, name, true, w.cipherPrefixesProvider(name))
+	policy, err := w.PolicyForForTest(cacheWiringTestPool, name, true, w.cipherPrefixesProvider(name))
 	if err != nil {
 		t.Fatalf("policyFor(%s): %v", name, err)
 	}

@@ -58,6 +58,9 @@ type cacheSettingsBaseline struct {
 	PurgeOnDisable bool   `json:"purge_on_disable"`
 }
 
+// CacheSettingsBaseline 是 cache 分区基线形状的导出别名（跨包测试/装配层引用）。
+type CacheSettingsBaseline = cacheSettingsBaseline
+
 // cacheSettingsView 是 `cache` 分区的回显形状。
 type cacheSettingsView struct {
 	// Enabled 是**实际生效**的开关（运行期覆盖优先）。

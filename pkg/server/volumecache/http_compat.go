@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -122,3 +123,23 @@ func (s *Service) SetDepsForTest(d Deps) { s.d = d }
 
 // CachedFSForTest 返回某卷的缓存装饰器（**仅供测试**）。
 func (s *Service) CachedFSForTest(name string) *cache.CachedFS { return s.cachedFS(name) }
+
+// VerifyBindingForTest 暴露核对 worker 的绑定快照（**仅供测试**）。
+func (s *Service) VerifyBindingForTest(poolName string) (volName string, running, known bool) {
+	return s.verifyBinding(poolName)
+}
+
+// MarkCipherSourceForTest 记录密文来源（**仅供测试**：跨包测试需构造非空密文视图）。
+func (s *Service) MarkCipherSourceForTest(wrapper, volumeName, prefix string) {
+	s.markCipherSource(wrapper, volumeName, prefix)
+}
+
+// CipherPrefixesForTest 返回某卷的密文源前缀（**仅供测试**）。
+func (s *Service) CipherPrefixesForTest(volumeName string) []string {
+	return s.cipherPrefixes(volumeName)
+}
+
+// VolumeCacheExtra 解析卷 extra 里的 cache 段（装配层与跨包测试的只读入口）。
+func VolumeCacheExtra(name string, extra map[string]any) (config.VolumeCacheExtra, bool, error) {
+	return volumeCacheExtra(name, extra)
+}

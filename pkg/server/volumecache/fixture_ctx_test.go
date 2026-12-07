@@ -13,7 +13,6 @@ import (
 
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -117,39 +116,6 @@ func withTestVolSet(w *Service, vs *registry.Set) *Service {
 // testLogger 返回丢弃输出的测试日志器。
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
-
-// cacheWiringTestPool 是测试池名。
-const cacheWiringTestPool = "pool1"
-
-// cacheWiringExtra 构造卷 extra 里的 cache 段。
-func cacheWiringExtra(persistPrivate bool) map[string]any {
-	return map[string]any{"cache": map[string]any{
-		"pool":            cacheWiringTestPool,
-		"persist_private": persistPrivate,
-	}}
-}
-
-// newCacheWiringFixture 构造带真实池的 Service（最小可运行装配）。
-func newCacheWiringFixture(t *testing.T, mutate func(*config.Config)) *Service {
-	t.Helper()
-	root := t.TempDir()
-	cfg := config.Default()
-	cfg.StorageRoot = root
-	cfg.Volumes = []config.VolumeConfig{{Name: "main", Root: root}}
-	cfg.CachePools = []config.CachePoolConfig{{
-		Name:     cacheWiringTestPool,
-		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
-	}}
-	if mutate != nil {
-		mutate(cfg)
-	}
-	w, err := Build(t.Context(), cfg, cfg.StorageRoot, testLogger())
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	t.Cleanup(func() { w.Disable() })
-	return w
 }
 
 // cacheSettingsRoutes 挂载卷设置路由（测试用：只覆盖 cache 分区）。

@@ -69,11 +69,18 @@ func seedCacheEntry(t *testing.T, pool *cache.Pool, volume, path string, state c
 	return ref
 }
 
-// captureAudit 把 h.auditLogger 换成缓冲区 logger（RecordAudit 每次读该字段）。
+// captureAudit 把两条审计通道（事件 + 设置变更）都接到缓冲区 logger。
+//
+// 为什么两条都要接：设置变更走 Deps.AuditSettings（section/result/detail 形态），
+// 业务事件走 Deps.EmitEvent；只接一条会让另一条的断言静默变空。
 func captureAudit(t *testing.T, h *Service) *bytes.Buffer {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	h.d.EmitEvent = testAuditRecorder(slog.New(slog.NewJSONHandler(buf, nil)))
+	logger := slog.New(slog.NewJSONHandler(buf, nil))
+	h.d.EmitEvent = testAuditRecorder(logger)
+	h.d.AuditSettings = func(_ context.Context, name, section, result, detail string) {
+		logger.Info("settings", "name", name, "section", section, "result", result, "detail", detail)
+	}
 	return buf
 }
 

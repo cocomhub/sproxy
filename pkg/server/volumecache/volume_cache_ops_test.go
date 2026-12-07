@@ -647,7 +647,7 @@ func TestWiring_SnapshotRestoreKeepsExistingVolume(t *testing.T) {
 
 	// 回滚：恢复既有事实/装饰器，并保留 worker。
 	w.RestoreVolume("shared", snap)
-	if got := w.cachedFS("shared"); got != before {
+	if got := w.CachedFSForTest("shared"); got != before {
 		t.Fatal("恢复后装饰器必须是既有实例")
 	}
 	info, ok := w.VolumeInfo("shared")

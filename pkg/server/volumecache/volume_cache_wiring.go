@@ -107,10 +107,15 @@ type volumeCacheInfo struct {
 	typ        string
 	directLink bool
 	extra      map[string]any
+	// Extra/Typ/DirectLink 是导出访问面（装配层与跨包测试只读引用的同一份事实，
+	// 不复制结构 ⇒ 零漂移风险）。
 	// enclosure 标记封装声明卷（wrapper 类型 + extra.source）：它们不承载真实字节，
 	// 数据面由源卷的 FS 提供（缓存也只应装饰源卷）⇒ 装饰器直接透传。
 	enclosure bool
 }
+
+// VolumeCacheInfoExtra 读取卷缓存事实里的 extra（跨包只读访问）。
+func (v volumeCacheInfo) VolumeCacheInfoExtra() map[string]any { return v.extra }
 
 // Service 持有缓存池、后台 worker、文件锁与装饰器生命周期。
 //
