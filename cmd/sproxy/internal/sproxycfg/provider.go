@@ -8,12 +8,10 @@
 package sproxycfg
 
 import (
-	"errors"
-	"log/slog"
-	"os"
 	"reflect"
 
 	"github.com/cocomhub/sproxy/internal/size"
+	"github.com/cocomhub/sproxy/internal/viperload"
 	"github.com/cocomhub/sproxy/pkg/provider"
 	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/go-viper/mapstructure/v2"
@@ -29,19 +27,8 @@ type ViperProvider struct {
 // New 创建并初始化 ViperProvider。
 // cfgFile 是 YAML 配置文件路径；如果文件不存在则不报错。
 func New(cfgFile string) *ViperProvider {
-	v := viper.NewWithOptions(viper.WithDecodeHook(composedDecodeHook()))
-	v.SetConfigFile(cfgFile)
-	v.SetConfigType("yaml")
-	v.SetEnvPrefix("SPROXY")
-	v.AutomaticEnv()
-
-	if err := v.ReadInConfig(); err != nil {
-		var cfnfe viper.ConfigFileNotFoundError
-		if !errors.As(err, &cfnfe) && !os.IsNotExist(err) {
-			slog.Warn("读取配置文件出错", "path", cfgFile, "error", err)
-		}
-	}
-	return &ViperProvider{v: v}
+	return &ViperProvider{v: viperload.New(cfgFile, "SPROXY",
+		viperload.WithViperOptions(viper.WithDecodeHook(composedDecodeHook())))}
 }
 
 // Unmarshal 解码 Viper 中的配置到目标结构体，**再应用环境变量覆盖**。
