@@ -109,7 +109,11 @@ func (h *Handlers) exportVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	volName := h.resolveExportVolName(explicitVol)
 
 	w.Header().Set(headerContentType, "application/x-tar")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"volume-%s-%d.tar\"", safeManifestName(volName), time.Now().Unix()))
+	// 走**唯一实现** `formatContentDisposition`（RFC 6266 + RFC 5987）：手写 `filename="…"`
+	// 遇到名字里的 `"` 会提前截断参数（`safeManifestName` 已把不安全字符换成 `_`，这里是
+	// 第二道防线）；非 ASCII 也能正确编码。
+	w.Header().Set(headerContentDisposition,
+		formatContentDisposition(fmt.Sprintf("volume-%s-%d.tar", safeManifestName(volName), time.Now().Unix())))
 	w.WriteHeader(http.StatusOK)
 
 	tw := tar.NewWriter(w)
@@ -206,8 +210,16 @@ func safeManifestName(name string) string {
 	if name == "" {
 		return "default"
 	}
-	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_")
-	return replacer.Replace(name)
+	// 额外把 `"` 与控制字符换成 `_`：名字进入 `Content-Disposition` 的文件名部分，
+	// 引号会提前截断参数值（`ValidSegmentName` 已拒绝这些字符，此处是纵深防御）。
+	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_", "\"", "_")
+	name = replacer.Replace(name)
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, name)
 }
 
 // listVolumeExportSources 枚举 owner 卷视图内（或指定卷）user 桶全部文件（递归）。
