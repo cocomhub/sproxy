@@ -38,22 +38,9 @@ const (
 	searchExternalTimeout    = 10 * time.Second
 )
 
-// searchBudget 是单请求的外部卷遍历预算（条目数）。
-type searchBudget struct {
-	used      int
-	max       int
-	truncated bool
-}
-
-// take 消耗一个条目；预算耗尽返回 false（并标记 truncated）。
-func (b *searchBudget) take() bool {
-	if b.used >= b.max {
-		b.truncated = true
-		return false
-	}
-	b.used++
-	return true
-}
+// searchWalkWorkers 是**单卷内**目录遍历的并发上限：远端 ListDir 是主要延迟，
+// 4 路足以把串行 DFS 的下探延迟压下来，又不易触发网盘限流。
+const searchWalkWorkers = 4
 
 // searchExternalVolumes 遍历 owner 可见的**外部卷**（`HasLocalRoot=false`），按 base name
 // 子串匹配（不区分大小写）返回聚合结果；目录条目只记一次（Volume 空）。
@@ -144,18 +131,181 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 	return mergeVolumeHits(results, seenDirs)
 }
 
-// walkOneVolume 遍历单个外部卷（独立 budget + seenDirs 副本，无并发共享）。
+// walkOneVolume 遍历单个外部卷（独立 seen 副本；固定 worker 并发下探）。
 func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 	vol, owner, qLower string, seenDirs map[string]bool,
 ) volumeHits {
-	b := &searchBudget{max: searchExternalMaxEntries}
 	seen := make(map[string]bool, len(seenDirs))
 	for k := range seenDirs {
 		seen[k] = true
 	}
-	var out []FileInfo
-	s.walkVolumeView(ctx, lister, vol, owner, "", qLower, 0, seen, b, &out)
-	return volumeHits{files: out, used: b.used, truncated: b.truncated}
+	w := &volumeWalk{
+		svc: s, lister: lister, vol: vol, owner: owner, qLower: qLower, seen: seen,
+	}
+	q := newWalkQueue()
+	var wg sync.WaitGroup
+	for range searchWalkWorkers {
+		wg.Go(func() {
+			w.worker(ctx, q)
+		})
+	}
+	q.push(walkTask{dir: "", depth: 0})
+	select {
+	case <-q.done:
+	case <-ctx.Done():
+	}
+	wg.Wait() // 取消时也必须等 worker 退出，避免返回后仍有 writer
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return volumeHits{files: w.out, used: w.used, truncated: w.truncated}
+}
+
+type walkTask struct {
+	dir   string
+	depth int
+}
+
+// volumeWalk 是单卷遍历的共享状态（pending 队列 + 固定 worker；out/seen/预算由 mu 保护）。
+type volumeWalk struct {
+	svc    *Service
+	lister VolumeViewLister
+	vol    string
+	owner  string
+	qLower string
+
+	mu        sync.Mutex
+	seen      map[string]bool
+	out       []FileInfo
+	used      int
+	truncated bool
+}
+
+func (w *volumeWalk) worker(ctx context.Context, q *walkQueue) {
+	for {
+		t, ok := q.pop(ctx)
+		if !ok {
+			return
+		}
+		w.process(ctx, t, q)
+		q.finish()
+	}
+}
+
+func (w *volumeWalk) process(ctx context.Context, t walkTask, q *walkQueue) {
+	if ctx.Err() != nil {
+		return
+	}
+	if t.depth > searchExternalMaxDepth {
+		w.markTruncated()
+		return
+	}
+	entries, supported, err := w.lister.ListDirView(ctx, w.vol, w.owner, t.dir)
+	if !supported {
+		return
+	}
+	if err != nil {
+		w.svc.logVolumeViewError(w.vol, t.dir, err)
+		return
+	}
+	for _, e := range entries {
+		if !w.take() {
+			return
+		}
+		w.mu.Lock()
+		isDir := w.svc.collectViewHit(w.vol, t.dir, w.qLower, e, w.seen, &w.out)
+		w.mu.Unlock()
+		if !isDir {
+			continue
+		}
+		if t.depth >= searchExternalMaxDepth {
+			w.markTruncated()
+			continue
+		}
+		q.push(walkTask{dir: joinViewRel(t.dir, e.Name), depth: t.depth + 1})
+	}
+}
+
+// walkQueue 是单卷遍历的任务队列（固定 worker 消费；无 sync.Cond）。
+type walkQueue struct {
+	mu          sync.Mutex
+	items       []walkTask
+	outstanding int
+	closed      bool
+	done        chan struct{}
+	wake        chan struct{}
+}
+
+func newWalkQueue() *walkQueue {
+	return &walkQueue{done: make(chan struct{}), wake: make(chan struct{}, 1)}
+}
+
+func (q *walkQueue) push(t walkTask) {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.items = append(q.items, t)
+	q.outstanding++
+	q.mu.Unlock()
+	q.signal()
+}
+
+func (q *walkQueue) pop(ctx context.Context) (walkTask, bool) {
+	for {
+		q.mu.Lock()
+		if n := len(q.items); n > 0 {
+			t := q.items[n-1]
+			q.items = q.items[:n-1]
+			q.mu.Unlock()
+			return t, true
+		}
+		if q.outstanding == 0 {
+			q.mu.Unlock()
+			return walkTask{}, false
+		}
+		q.mu.Unlock()
+		select {
+		case <-q.wake:
+		case <-ctx.Done():
+			return walkTask{}, false
+		}
+	}
+}
+
+func (q *walkQueue) finish() {
+	q.mu.Lock()
+	q.outstanding--
+	if q.outstanding == 0 && !q.closed {
+		q.closed = true
+		close(q.done)
+	}
+	q.mu.Unlock()
+	q.signal()
+}
+
+func (q *walkQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *volumeWalk) take() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.used >= searchExternalMaxEntries {
+		w.truncated = true
+		return false
+	}
+	w.used++
+	return true
+}
+
+func (w *volumeWalk) markTruncated() {
+	w.mu.Lock()
+	w.truncated = true
+	w.mu.Unlock()
 }
 
 // mergeVolumeHits 按卷顺序**串行**合并（确定性：目录去重先到先得），并对条目做**全局**
@@ -189,35 +339,6 @@ func mergeOneVolumeHits(out *externalHits, r volumeHits, seenDirs map[string]boo
 		}
 		out.used++
 		out.files = append(out.files, f)
-	}
-}
-
-// walkVolumeView 递归列举一个外部卷目录并收集命中项（深度/预算受限）。
-// 注意：本函数自身**串行**（同一卷内逐目录下探）；跨卷并发由 searchExternalVolumes
-// 的有界并发承担（复用 listVolumeConcurrency，与 list 路径的 P0.2 同一口径）。
-func (s *Service) walkVolumeView(ctx context.Context, lister VolumeViewLister,
-	vol, owner, dir, qLower string, depth int, seenDirs map[string]bool,
-	budget *searchBudget, out *[]FileInfo,
-) {
-	if depth > searchExternalMaxDepth {
-		budget.truncated = true
-		return
-	}
-	entries, supported, err := lister.ListDirView(ctx, vol, owner, dir)
-	if !supported {
-		return
-	}
-	if err != nil {
-		s.logVolumeViewError(vol, dir, err)
-		return
-	}
-	for _, e := range entries {
-		if !budget.take() {
-			return
-		}
-		if s.collectViewHit(vol, dir, qLower, e, seenDirs, out) {
-			s.walkVolumeView(ctx, lister, vol, owner, joinViewRel(dir, e.Name), qLower, depth+1, seenDirs, budget, out)
-		}
 	}
 }
 
