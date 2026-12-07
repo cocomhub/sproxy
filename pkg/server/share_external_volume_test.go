@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -44,7 +46,8 @@ func newShareExternalVolumeHandlers(t *testing.T) (*Handlers, registry.ExternalB
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
 	be, err := secretdata.NewBackend(context.Background(),
 		volume.Volume{Name: "vault", Type: "secretdata"}, inner,
-		secretdata.Options{Secret: []byte("share-vault-key-000"), TempDir: t.TempDir()})
+		secretdata.Options{
+			Algorithm: mockkdf.MockAlgorithmName, Secret: []byte("share-vault-key-000"), TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("secretdata.NewBackend: %v", err)
 	}

@@ -1358,3 +1358,57 @@ payload / chunk 数量 / 断言全部不动。
 
 **构造函数负责「默认正确 + 让慢必须显式」，代价预算负责「相乘失控可见」，门禁负责「没人能绕过」**；
 三者缺一，这类回归就会再长出来一次（我已经在 KDF 这一维上重复犯了三次）。
+
+## 20. KDF 泄漏第四层：`pkg/server`（Sonar need 之一），WSL 实测 −28%（2026-12-07）
+
+### 20.1 又是同一形态，这次在「Sonar 的 needs」里
+
+`pkg/server` 有 **7 处** `secretdata.Options{...}` 夹具**没写 `Algorithm:`** ⇒ 走生产 convergent
+scrypt（~26ms/次）。R66 的扫描面此前只覆盖 `pkg/volume/secretdata` / `cmd/sproxy` / `cmd/sclient`。
+
+意义比前几轮更大：**`test-heavy-server` 是 Sonar 的 5 个 `needs` 之一**（dur 104s、needs_end 149–186s）
+⇒ 缩短它 = **直接提前 Sonar 起点 = 直接缩短 wall**。
+
+### 20.2 ★ 这次差一点又得出「无收益」的错误结论
+
+我早前在 **Windows 本机**做同样的 mockkdf 改动，测出「毫无收益」，于是回退了。
+本次换用 **WSL（Linux 4 核 `taskset` + `GOMAXPROCS=4`，`-race`）** 做 A/B（各 2 次）：
+
+| 条件 | 两次实测 |
+| --- | --- |
+| A 基线（master 夹具） | **45.4s / 40.5s** |
+| B 改后（mockkdf） | **30.9s / 30.7s** |
+
+⇒ **−28%，且区间不重叠**。Windows 上看不到，是因为该包在 Windows 上被 `os.ReadDir`
+（`GetFileInformationByHandleEx` 逐项 stat）主导，把 scrypt 的占比淹没了（见 §16.2）。
+**同一条教训第二次生效：判 KDF/CPU 类收益必须用 Linux 代表环境。**
+
+### 20.3 改动
+
+1. 7 处夹具补 `Algorithm: mockkdf.MockAlgorithmName`；
+2. `pkg/server/main_test.go` 的 `TestMain` 注册 `mockkdf.RegisterMockAlgorithm()`；
+3. **R66 扫描面第四层扩面**：新增 `pkg/server`（`minFiles: 300`，实测 364 个 `_test.go`），
+   同步加入 `testKDFRequiredDirs`。
+
+### 20.4 ★ 扩面时发现维度③的适用边界（重要）
+
+R66 的「卷声明」维度（`Type: "secretdata"` 的 `Extra` 必须有 `algorithm`）**只对装配层成立**：
+`cmd/sproxy`/`cmd/sclient` 里 `extra` 真的会被 `secretdataOptionsFromVolume` 解析成 Options。
+
+但在 `pkg/*` 里，`volume.Volume{Type: "secretdata"}` 往往只是后端的**身份元数据**——
+真正的入口是同时构造的 `secretdata.NewBackend(..., Options{...})`，`Extra` 根本不参与。
+强行要求 `extra.algorithm` 会产生 7 处**误报**（实测）。
+
+⇒ 给 `kdfScanDirSpec` 加 `checkVolumeDecls` 开关，**只在装配层目录开启**维度③。
+
+### 20.5 变异验证（2/2）
+
+| 变异 | 结果 |
+| --- | --- |
+| 删掉 `pkg/server/files_phys_test.go` 的 `Algorithm:` | 红：`pkg/server/files_phys_test.go:32 TestFilesPhysFootprinter_SecretdataVolume` |
+| 把 `pkg/server` 从扫描目录删掉 | 红：`R66：必需扫描目录 "pkg/server" 不在 testKDFScanDirs 里……属静默放宽` |
+
+### 20.6 预期
+
+`test-heavy-server`（dur 104s）预计 −20s 量级 ⇒ `needs_end` 149–186s → 更低 ⇒ Sonar 起点提前。
+合并后按 §18.6 的方法用相邻两次 master run 核对。

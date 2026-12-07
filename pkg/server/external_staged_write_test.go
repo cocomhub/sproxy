@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -206,8 +208,9 @@ func TestExternalSink_StagedWrite_SecretdataStoresCiphertext(t *testing.T) {
 	t.Parallel()
 	backend := newStagedMemoFS()
 	sd, err := secretdata.NewFS(backend, secretdata.Options{
-		Secret:  []byte("test-secret-key-for-staged-01"),
-		TempDir: t.TempDir(),
+		Algorithm: mockkdf.MockAlgorithmName,
+		Secret:    []byte("test-secret-key-for-staged-01"),
+		TempDir:   t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("secretdata.NewFS: %v", err)
@@ -378,9 +381,10 @@ func TestTrustedSecretdataChain_StagedWriteKeepsPlaintextOutOfRemote(t *testing.
 	t.Parallel()
 	backend := newStagedMemoFS() // 内层忠实模型：ctx 有 staged 就优先消费
 	sd, err := secretdata.NewFS(backend, secretdata.Options{
-		Secret:  []byte("test-secret-key-for-trusted-chain"),
-		TempDir: t.TempDir(),
-		Dedup:   true, // 强制内存/去重路径（该路径在 tainted ctx 下会透传明文）
+		Algorithm: mockkdf.MockAlgorithmName,
+		Secret:    []byte("test-secret-key-for-trusted-chain"),
+		TempDir:   t.TempDir(),
+		Dedup:     true, // 强制内存/去重路径（该路径在 tainted ctx 下会透传明文）
 	})
 	if err != nil {
 		t.Fatalf("secretdata.NewFS: %v", err)

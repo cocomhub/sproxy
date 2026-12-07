@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
+
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
@@ -1102,7 +1104,8 @@ func TestCloudHandler_CreateGroup_TransferParam(t *testing.T) {
 	}, "secretdata")
 	t.Cleanup(func() { registry.UnregisterBackendForTest("secretdata") })
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
-	be, err := secretdata.NewBackend(t.Context(), volume.Volume{Name: "public-vault", Type: "secretdata"}, inner, secretdata.Options{Secret: []byte("c1-test-key-000"), TempDir: t.TempDir()})
+	be, err := secretdata.NewBackend(t.Context(), volume.Volume{Name: "public-vault", Type: "secretdata"}, inner, secretdata.Options{
+		Algorithm: mockkdf.MockAlgorithmName, Secret: []byte("c1-test-key-000"), TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
