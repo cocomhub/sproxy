@@ -33,3 +33,24 @@ const (
 // headerContentType 是标准头名（Go 的 net/http 已导出 `http.CanonicalHeaderKey`，但**值**
 // 仍需单一来源：拼写错误不会编译报错，只会让请求头静默失效）。
 const HeaderContentType = "Content-Type"
+
+// 通用 HTTP 头名（跨包共用；**唯一来源**）。
+//
+// 收敛背景（2026-12-05）：`headerContentType = "Content-Type"` 此前在 7 个包里各定义一次
+// （`pkg/server`、`pkg/server/{cloudtasks,notify,remotefs,s3}`、`pkg/tunnel`、`internal/httpjson`），
+// `Content-Disposition` 也另有一份。同一个协议字面量在 N 处独立定义 ⇒ 拼写漂移只会在联调/
+// 抓包时才暴露。这些包现在都改为 `const headerX = httpx.HeaderX`（保留本地名，零调用点改动）。
+const (
+	// HeaderContentDisposition 是下载/导出响应的文件名头。
+	HeaderContentDisposition = "Content-Disposition"
+	// HeaderContentEncoding 是响应内容编码（gzip 等）。
+	HeaderContentEncoding = "Content-Encoding"
+	// HeaderContentRange 是区间响应的 `bytes a-b/size`（RFC 7233）。
+	HeaderContentRange = "Content-Range"
+	// HeaderAcceptRanges 声明服务端支持区间请求（`bytes`）。
+	HeaderAcceptRanges = "Accept-Ranges"
+	// HeaderETag 是实体校验器（RFC 7232）。
+	HeaderETag = "ETag"
+	// HeaderLastModified 是资源修改时间（RFC 7232 日期格式）。
+	HeaderLastModified = "Last-Modified"
+)

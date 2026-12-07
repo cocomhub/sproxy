@@ -11,7 +11,7 @@ import "github.com/cocomhub/sproxy/internal/httpx"
 // 各持一份同值常量，改一处漏一处就会让跨进程协议两端不一致。 是纯常量包（零依赖），
 // 引用它**不引入反向依赖**（R6 约束仍成立）。
 const (
-	headerContentType  = "Content-Type"
+	headerContentType  = httpx.HeaderContentType
 	headerFileChecksum = httpx.HeaderFileChecksum
 	headerFileMTime    = httpx.HeaderFileMTime
 

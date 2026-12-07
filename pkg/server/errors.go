@@ -28,11 +28,11 @@ const (
 	//
 	// 这些头名是**跨端契约**（pkg/client 与 pkg/remote 各自持有同名常量；A 侧按字面读取），
 	// 故本包保留自己的副本——与"每端自持协议常量"的既有做法一致。
-	headerContentType  = "Content-Type"
+	headerContentType  = httpx.HeaderContentType
 	headerFileChecksum = httpx.HeaderFileChecksum
 	headerFileMTime    = httpx.HeaderFileMTime // stat/download 的修改时间（UnixNano）
 	// headerContentDisposition 是下载响应文件名头（archive 下载共用）。
-	headerContentDisposition = "Content-Disposition"
+	headerContentDisposition = httpx.HeaderContentDisposition
 
 	// Content-Type 值常量
 	contentTypeJSON        = "application/json"

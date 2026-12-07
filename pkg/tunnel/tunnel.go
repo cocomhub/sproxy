@@ -61,13 +61,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"golang.org/x/crypto/hkdf"
 )
 
 const (
 	frameContentType  = "application/x-tunnel-frame"
-	headerContentType = "Content-Type"
+	headerContentType = httpx.HeaderContentType
 	// MaxMetadataBytes 限制 metadata 帧的最大长度（1 MiB），防止远程攻击者通过伪造的 metaLen 触发 OOM。
 	// 合法 metadata 通常仅几百字节到几 KiB，1 MiB 已留足上限。
 	MaxMetadataBytes = 1 << 20
