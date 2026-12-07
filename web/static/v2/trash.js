@@ -125,6 +125,17 @@
   }
 
   /** markRowRefocus 登记「重渲染后焦点回列表」（dom.markRefocus 的唯一入口）。 */
+  /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`）。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：回收站的「恢复」「彻底删除」是**行内按钮**，
+   * 点下去到列表刷新之间没有任何反馈 ⇒ 慢网络下用户会连点：第二次请求必然失败（404/已不存在），
+   * 页面弹出「恢复失败」的红条 —— 但**第一次其实成功了**，用户看到的是假失败。
+   */
+  function inflightGuard(btn, fn) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  }
+
   function markRowRefocus() {
     var d = (typeof window !== 'undefined') ? window.v2dom : null;
     if (d && d.markRefocus) { d.markRefocus('#v2-trash-body'); }
@@ -158,13 +169,13 @@
       btn.type = 'button'; btn.className = 'btn btn-ghost btn-sm'; btn.textContent = '恢复';
       btn.setAttribute('aria-label', '恢复 ' + e.rel);
       btn.setAttribute('data-trash-restore', e.rel);
-      btn.addEventListener('click', function () { restore(e); });
+      btn.addEventListener('click', inflightGuard(btn, function () { return restore(e); }));
       act.appendChild(btn);
       // 单条彻底删除：回收站内的删除**恒为硬删**（不受「默认删除方式」影响）。
       var del = document.createElement('button');
       del.type = 'button'; del.className = 'btn btn-ghost btn-sm'; del.textContent = '彻底删除';
       del.setAttribute('data-trash-purge', e.rel);
-      del.addEventListener('click', function () { purge(e); });
+      del.addEventListener('click', inflightGuard(del, function () { return purge(e); }));
       act.appendChild(del);
       tr.appendChild(act);
       tbody.appendChild(tr);
@@ -230,7 +241,7 @@
     markRowRefocus();
     var q = '?file=' + encodeURIComponent(entry.rel);
     if (entry.volume) { q += '&volume=' + encodeURIComponent(entry.volume); }
-    api.json('POST', '/api/trash/restore' + q, {})
+    return api.json('POST', '/api/trash/restore' + q, {})
       .then(function () {
         if (window.v2toast) { window.v2toast('ok', '已恢复 ' + entry.name); }
         load();
@@ -247,14 +258,14 @@
     var go = function () {
       var q = '?file=' + encodeURIComponent(entry.rel);
       if (entry.volume) { q += '&volume=' + encodeURIComponent(entry.volume); }
-      api.json('DELETE', '/api/trash' + q)
+      return api.json('DELETE', '/api/trash' + q)
         .then(function () {
           if (window.v2toast) { window.v2toast('ok', '已彻底删除 ' + entry.name); }
           load();
         })
         .catch(function (e) { banner(errText(e, '彻底删除'), 'warn', errTech(e)); });
     };
-    if (skip) { go(); return; }
+    if (skip) { return go(); }
     if (!window.v2confirm) { return; }
     window.v2confirm({
       title: '彻底删除？', message: '删除 ' + entry.name + ' 及其元数据，不可恢复。',
