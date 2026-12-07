@@ -144,21 +144,27 @@ func TestHTTPRangeSource_WindowsLargeReads(t *testing.T) {
 	}
 }
 
-// TestHTTPRangeSource_RefreshesOnTruncation 链接被掐断（unexpected EOF）⇒ 换新链接续读同一窗口。
+// TestHTTPRangeSource_RefreshesWhenStillTruncated 截断严重到**拆分也无用**时 ⇒ 换新链接续读。
 //
-// 真机依据（2026-12-06 NHDTB-035）：pikpak 直链在**累计 140 MiB** 处稳定 EOF（同偏移必现），
-// 151 MB 的块必须中途换链才能读完。
-func TestHTTPRangeSource_RefreshesOnTruncation(t *testing.T) {
+// 真机依据（2026-12-07）：pikpak 直链对单响应有上限（4 MiB 只回 3,422,701 字节）；
+// 本轮先自适应减半（1–3 MiB 完整），只有**减到下限仍被截断**才判定链接级问题、换链。
+func TestHTTPRangeSource_RefreshesWhenStillTruncated(t *testing.T) {
 	t.Parallel()
 	payload := bytes.Repeat([]byte("Q"), repairReadWindow*2)
 	var calls int
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		// 第一次请求（窗口 0）：只给一半就断开 ⇒ 触发 unexpected EOF。
-		if calls == 1 {
-			w.Header().Set("Content-Range", "bytes 0-0/"+strconv.Itoa(len(payload)))
+		start, end := parseRange(t, r.Header.Get("Range"))
+		want := end - start + 1
+		// 第一版链接：无论多大都只给一半（拆分也救不了）⇒ 触发换链。
+		if r.URL.Query().Get("v") != "2" {
+			if want > 1024 {
+				want /= 2
+			}
+			w.Header().Set("Content-Range", "bytes "+strconv.Itoa(start)+"-"+
+				strconv.Itoa(start+want-1)+"/"+strconv.Itoa(len(payload)))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(payload[:len(payload)/4]) // 故意短给
+			_, _ = w.Write(payload[start : start+want])
 			return
 		}
 		http.ServeContent(w, r, "f.bin", timeZero, bytes.NewReader(payload))
@@ -178,8 +184,8 @@ func TestHTTPRangeSource_RefreshesOnTruncation(t *testing.T) {
 	if !bytes.Equal(buf, payload) {
 		t.Fatal("换链续读后内容不一致")
 	}
-	if refreshed != 1 {
-		t.Fatalf("应换链 1 次，实际 %d", refreshed)
+	if refreshed == 0 {
+		t.Fatalf("拆分无效时必须换链（calls=%d）", calls)
 	}
 }
 
@@ -196,4 +202,60 @@ func TestHTTPRangeSource_NoRefreshNoRetry(t *testing.T) {
 	if _, err := src.ReadAt(context.Background(), make([]byte, 32), 0); err == nil {
 		t.Fatal("无 refresh 时应报错（不静默重试）")
 	}
+}
+
+// TestHTTPRangeSource_ShrinksOnTruncatedResponse 服务端对单响应有上限（真机 3,422,701 字节）⇒
+// 必须**自适应减半**读完，而不是直接失败。
+func TestHTTPRangeSource_ShrinksOnTruncatedResponse(t *testing.T) {
+	t.Parallel()
+	const cap0 = 3422701 // 真机实测的单响应上限
+	payload := bytes.Repeat([]byte("R"), repairReadWindow*2)
+	var requests, maxServed int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		start, end := parseRange(t, r.Header.Get("Range"))
+		want := end - start + 1
+		if want > cap0 {
+			want = cap0 // 截断（模拟 pikpak 行为）
+		}
+		if want > maxServed {
+			maxServed = want
+		}
+		w.Header().Set("Content-Range", "bytes "+strconv.Itoa(start)+"-"+
+			strconv.Itoa(start+want-1)+"/"+strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : start+want])
+	}))
+	t.Cleanup(srv.Close)
+
+	src := &httpRangeSource{client: srv.Client(), url: srv.URL + "/f.bin", size: int64(len(payload))}
+	buf := make([]byte, len(payload))
+	if _, err := src.ReadAt(context.Background(), buf, 0); err != nil {
+		t.Fatalf("ReadAt: %v", err)
+	}
+	if !bytes.Equal(buf, payload) {
+		t.Fatal("自适应拆分后内容不一致")
+	}
+	if requests < 2 {
+		t.Fatalf("应发生多次（拆分）请求，实际 %d", requests)
+	}
+	if maxServed > cap0 {
+		t.Fatalf("单响应不得超过服务端上限：%d", maxServed)
+	}
+}
+
+// parseRange 解析 "bytes=start-end"（用例内最小实现）。
+func parseRange(t *testing.T, h string) (int, int) {
+	t.Helper()
+	spec := strings.TrimPrefix(h, "bytes=")
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		t.Fatalf("非法 Range: %q", h)
+	}
+	a, err1 := strconv.Atoi(parts[0])
+	bb, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		t.Fatalf("非法 Range: %q", h)
+	}
+	return a, bb
 }
