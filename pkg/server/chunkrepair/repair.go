@@ -48,6 +48,10 @@ func wrapMetaSourceErr(err error) error {
 	if errors.Is(err, shardseal.ErrReencryptUnsupported) {
 		return fmt.Errorf("%w: %w", issues.ErrNotApplicable, err) // 双 %w：既判「不适用」又保留原始原因
 	}
+	if errors.Is(err, secretdata.ErrSourceGone) {
+		// 来源已失效（分享下架/删除）⇒ 换链/重试都无用，转人工换源。
+		return fmt.Errorf("%w: %w", issues.ErrNotApplicable, err)
+	}
 	if errors.Is(err, secretdata.ErrRemoteSourceTruncated) {
 		// 源数据被截断（CDN 只开放部分字节）⇒ 换链/重试都不会成功，立即转人工换源。
 		return fmt.Errorf("%w: %w", issues.ErrNotApplicable, err)

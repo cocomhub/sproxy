@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -372,10 +373,17 @@ func (r *ShareResolver) shareDetail(ctx context.Context, shareID, parentID, shar
 		return nil, err
 	}
 	if out.ShareStatus != "" && out.ShareStatus != "OK" {
+		// `NOT_FOUND` / `DELETED` 是**永久条件**（分享已下架/删除）⇒ 重试无用，调用方应换源。
+		if out.ShareStatus == "NOT_FOUND" || out.ShareStatus == "DELETED" {
+			return nil, fmt.Errorf("%w: pikpak share status %q", ErrShareGone, out.ShareStatus)
+		}
 		return nil, fmt.Errorf("pikpak share status %q", out.ShareStatus)
 	}
 	return out.Files, nil
 }
+
+// ErrShareGone 表示分享**已不存在**（下架/删除）——永久条件，重试无用。
+var ErrShareGone = errors.New("pikpak: 分享已失效（不存在/已删除）")
 
 // fileInfo 拿分享文件的匿名直链 + hash（/drive/v1/share/file_info）。
 func (r *ShareResolver) fileInfo(ctx context.Context, shareID, fileID, captchaTok, dev string) (string, string, error) {
