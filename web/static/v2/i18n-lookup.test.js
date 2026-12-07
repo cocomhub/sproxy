@@ -54,3 +54,26 @@ test('数字模板仍优先于前缀分支（回归：`共 5 项` 不能走前�
   assert.ok(got.includes('5'), `got ${JSON.stringify(got)}`);
   assert.ok(!CJK.test(got), `数字模板未命中，仍含中文：${JSON.stringify(got)}`);
 });
+
+// ── 命名占位符（2026-12-06）──
+//
+// 背景：带变量的文案此前只能整句固定（`没有匹配的结果`），因为拼接片段无法翻译。
+// 现在整句进词典、变量用 `{{name}}` 在**翻译之后**回填。
+test('tp 支持命名占位符：中文回填、英文用词典模板回填', () => {
+  const i18n = require('./i18n.js');
+  const zh = i18n.tp('没有匹配「{{q}}」的{{label}}', { q: 'abc', label: '任务' });
+  assert.strictEqual(zh, '没有匹配「abc」的任务', '中文模式必须回填占位符（不能残留字面量）');
+  // 英文模式：词典模板 + 回填（词条里 q 在引号内、label 在 No 后面 —— 中英语序不同也各自正确）。
+  // 注意：不能用 `setLang`（它要操作 DOM）；直接断言词典模板 + fill 的组合语义。
+  const tpl = i18n.ZH2EN['没有匹配「{{q}}」的{{label}}'];
+  assert.ok(tpl, '词典里必须有带占位符的整句');
+  const en = i18n.fill(tpl, { q: 'abc', label: 'tasks' });
+  assert.ok(en.indexOf('{{') === -1, '不得残留占位符: ' + en);
+  assert.ok(en.indexOf('tasks') !== -1 && en.indexOf('abc') !== -1, '译文必须含变量值: ' + en);
+});
+
+test('tp 无 params 时占位符原样保留（避免误删模板）', () => {
+  const i18n = require('./i18n.js');
+  const out = i18n.tp('没有匹配「{{q}}」的{{label}}');
+  assert.ok(out.indexOf('{{q}}') !== -1, '未提供参数时不应吞掉模板');
+});

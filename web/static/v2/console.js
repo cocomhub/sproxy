@@ -554,12 +554,9 @@
       // 守卫与调用写在同一行/同一表达式里（门禁按行扫描 window.v2dom）。
       var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
       var tHint = (tDom && tDom.emptyFilterHint)
-        ? tDom.emptyFilterHint('任务', { query: tasks.q, filtered: !!(tasks.status || tasks.vol) })
+        ? tDom.emptyFilterHint('任务', { query: tasks.q, filtered: !!(tasks.status || tasks.vol || tasks.size) })
         : null;
-      if (tHint) {
-        var tb = empty.querySelector('b'); if (tb) { tb.textContent = tHint.text; }
-        var ts = empty.querySelector('.muted'); if (ts) { ts.textContent = tHint.subtext; }
-      }
+      if (tHint && tDom) { tDom.applyEmptyHint(empty, tHint); }
       empty.hidden = list.length > 0;
     }
     syncTaskActions();
@@ -978,10 +975,7 @@
       var iHint = (iDom && iDom.emptyFilterHint)
         ? iDom.emptyFilterHint('待处理事项', { query: issues.q, filtered: !!issues.status })
         : null;
-      if (iHint) {
-        var ib = empty.querySelector('b'); if (ib) { ib.textContent = iHint.text; }
-        var is = empty.querySelector('.muted'); if (is) { is.textContent = iHint.subtext; }
-      }
+      if (iHint && iDom) { iDom.applyEmptyHint(empty, iHint); }
       empty.hidden = items.length > 0;
     }
   }

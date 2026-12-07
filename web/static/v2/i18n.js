@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "没有匹配「{{q}}」的{{label}}": "No {{label}} matching \"{{q}}\"",
+    "没有匹配当前筛选的{{label}}": "No {{label}} matching the current filters",
     "第 # / # 页 · 共 # 项": "Page # / # · # items",
     "列表过长，仅显示前 200 条；用筛选缩小范围（导出 CSV 含全部）。": "List is long; showing the first 200 rows. Narrow it with filters (CSV export includes everything).",
     "导出模块未加载（shared/csv.js）": "Export module not loaded (shared/csv.js)",
@@ -1406,21 +1408,47 @@
    * 代价高且容易误伤（任何以某个词条开头的长文本都会被切）。这里只给**明确知道格式**的
    * 调用点用（如确认框 message），代价是每次调用一次线性扫，可控。
    */
-  function tp(text) {
+  /**
+   * fill 用命名占位符替换 `{{name}}`。
+   *
+   * 为什么需要（2026-12-06，用户裁定「能力要实现，不要为绕开限制而降级文案」）：
+   * 带变量的文案此前只能整句固定（`没有匹配的结果`），因为拼接片段既进不了词典也无法翻译
+   * （中英语序不同）。用**命名占位符**后，整句仍是词典里的一条，变量在翻译**之后**回填 ——
+   * 中文可以写 `没有匹配「{{q}}」的{{label}}`，英文写 `No {{label}} matching "{{q}}"`。
+   *
+   * @param {string} text 已翻译（或无需翻译）的文本
+   * @param {object} [params] 占位符取值
+   */
+  function fill(text, params) {
+    var t = String(text == null ? '' : text);
+    if (!params) { return t; }
+    Object.keys(params).forEach(function (k) {
+      var v = params[k];
+      t = t.split('{{' + k + '}}').join(String(v == null ? '' : v));
+    });
+    return t;
+  }
+
+  /**
+   * tp 翻译一段**运行时文本**（不是词典 key），可带命名占位符参数。
+   *
+   * @param {string} text
+   * @param {object} [params] 占位符取值（`{{name}}` 形式）
+   */
+  function tp(text, params) {
     var t = String(text == null ? '' : text);
     if (!t) { return t; }
-    // `lookup()` 只给出**英文**译文 ⇒ 中文模式下必须原样返回，否则「切回中文」也变英文
-    // （实测：确认框切回中文后标题仍是 `Delete file?`）。
-    if (lang() !== 'en') { return t; }
+    // 中文模式：翻译是恒等，但仍要回填占位符（否则界面上会出现字面量 `{{q}}`）。
+    if (lang() !== 'en') { return fill(t, params); }
     var exact = lookup(t);
-    if (exact) { return exact; }
+    if (exact) { return fill(exact, params); }
     var bestKey = '';
     for (var k in ZH2EN) {
       if (!Object.prototype.hasOwnProperty.call(ZH2EN, k)) { continue; }
       if (k.length > bestKey.length && t.indexOf(k) === 0) { bestKey = k; }
     }
-    if (!bestKey) { return t; }
-    return ZH2EN[bestKey] + t.slice(bestKey.length);
+    if (!bestKey) { return fill(t, params); }
+    return fill(ZH2EN[bestKey] + t.slice(bestKey.length), params);
   }
 
   function applyTexts() {
@@ -1658,6 +1686,6 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { t: t, lang: lang, DICT: DICT, ZH2EN: ZH2EN, text: lookup };
+    module.exports = { t: t, tp: tp, fill: fill, lang: lang, setLang: setLang, DICT: DICT, ZH2EN: ZH2EN, text: lookup };
   }
 })();

@@ -137,12 +137,16 @@ test('emptyFilterHint：无筛选返回 null（调用方用默认文案）', () 
   assert.strictEqual(dom.emptyFilterHint('任务', { query: '  ', filtered: false }), null);
 });
 
-test('emptyFilterHint：有搜索或筛选 ⇒ 换掉「暂无 X」文案（不拼接变量，避免漏翻）', () => {
+test('emptyFilterHint：有搜索/筛选 ⇒ 返回**带命名占位符**的整句模板', () => {
+  // 2026-12-06 用户裁定：为绕开 i18n 限制而降级文案是技术债 —— 改为「整句模板 + 命名占位符」，
+  // 变量在**翻译之后**回填（中英语序不同也能各自正确）。
   const q = dom.emptyFilterHint('任务', { query: 'abc' });
-  assert.strictEqual(q.text, '没有匹配的结果');
+  assert.strictEqual(q.text, '没有匹配「{{q}}」的{{label}}');
+  assert.deepStrictEqual(q.params, { q: 'abc', label: '任务' });
   assert.match(q.subtext, /清除/);
   const f = dom.emptyFilterHint('待处理事项', { filtered: true });
-  assert.strictEqual(f.text, '没有匹配的结果', '文案不含变量：i18n 是整串查表，拼接片段必然漏翻');
+  assert.strictEqual(f.text, '没有匹配当前筛选的{{label}}');
+  assert.deepStrictEqual(f.params, { label: '待处理事项' });
 });
 
 test('emptyGate 支持 subtext（副说明也要换，否则「提交链接后在此查看」自相矛盾）', () => {
