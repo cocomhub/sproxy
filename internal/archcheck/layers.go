@@ -15,6 +15,7 @@ var Managed = map[string]bool{
 	// 本工作新增（通用 HTTP 编排基座，2026-11-08）：pkg/httpc（HTTP 交互基座）+
 	// pkg/pipe（纯编排原语）。httpc 只依赖 netutil(L0)+pipe(L0) ⇒ L1。
 	"github.com/cocomhub/sproxy/pkg/httpc":     true,
+	"github.com/cocomhub/sproxy/pkg/authn":     true,
 	"github.com/cocomhub/sproxy/pkg/pipe":      true,
 	"github.com/cocomhub/sproxy/pkg/audit":     true, // 本工作新增（audit 域）：通用审计日志包
 	"github.com/cocomhub/sproxy/pkg/pathguard": true,
@@ -68,6 +69,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/totp":           true,
 	"github.com/cocomhub/sproxy/pkg/server/filesphys":      true,
 	"github.com/cocomhub/sproxy/pkg/server/eventbus":       true,
+	"github.com/cocomhub/sproxy/pkg/server/credentials":    true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -99,7 +101,6 @@ var Managed = map[string]bool{
 	// T3-a：凭据的存储后端与主密钥解析（StateStore 快照 store / 加密包装 / master key 与
 	// Vault token 来源解析 / Ring 凭据选取）。依赖 accesskey(G0)/state(G0)/storage(G0)/
 	// config(L2) ⇒ 零反向依赖；启动编排与凭据轮换仍留装配层。
-	"github.com/cocomhub/sproxy/pkg/server/credentials": true,
 }
 
 // Levels 是包 → 层级（数字越小越底层）。L(n) 不得导入 L(>n)。
@@ -123,6 +124,8 @@ var Managed = map[string]bool{
 var Levels = map[string]int{
 	// ---- G0 基础库（零 pkg/* 内部依赖，实测）----
 	"github.com/cocomhub/sproxy/pkg/accesskey": 0,
+	// 认证契约 + 请求身份上下文（Principal/Authenticator/WithActor...）：只依赖标准库 ⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/authn": 0,
 	// 纯编排原语（零 pkg/* 内部依赖）：Retry/RunParts/可注入 Sleep ⇒ G0。
 	"github.com/cocomhub/sproxy/pkg/pipe": 0,
 	// HTTP 交互基座（统一构造出口 + 重试/取消编排）：依赖 netutil(G0) + pipe(G0)
@@ -268,6 +271,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/filesphys": 2,
 	// 文件变更事件总线 + SSE 面：依赖 files(EventListener) 与标准库 ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/eventbus": 2,
+	// 凭据存储与运维面（Store/Bootstrap/MasterKey + AK/SK HTTP 面）：依赖 accesskey/state ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/credentials": 2,
 	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,
@@ -305,7 +310,6 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/enclosure": 2,
 	// 凭据存储与主密钥解析（server 作用域 T3-a）：依赖 config(L2)/accesskey(0)/state(0)/
 	// storage(0) ⇒ 取 max+0 = G2（与装配根同层，装配根与 cmd/sproxy 均可 import）。
-	"github.com/cocomhub/sproxy/pkg/server/credentials": 2,
 
 	// ---- 子包（L 取父域之上，由依赖实测确定）----
 	// storage 域子包：构造形参接收 checksum.ChecksumStoreIface ⇒ 在 checksum 之上

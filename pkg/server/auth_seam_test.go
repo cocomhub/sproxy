@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -345,7 +347,8 @@ func TestAuthSeam_NoCredentials_NonLoopback401(t *testing.T) {
 	t.Parallel()
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing(), allowInsecureLoopback: true}
+	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing(), allowInsecureLoopback: true, credentials: credentials.NewForTest(emptyTestRing())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true
@@ -613,7 +616,8 @@ func TestAuthSeam_EmptyChain_NonLoopback401(t *testing.T) {
 	t.Parallel()
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing()}
+	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing(), credentials: credentials.NewForTest(emptyTestRing())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	h.authenticators = []Authenticator{} // 显式空链
 	called := false
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

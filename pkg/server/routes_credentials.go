@@ -21,6 +21,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
 
@@ -42,12 +44,12 @@ func credentialRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "POST", Path: "/nonce", Server: router.ClassPublic, Local: router.ClassTunnel, Guard: guardCredentialNonce, H: (*Handlers).nonceHandler},
 		{Method: "POST", Path: "/login", Server: router.ClassPublic, Local: router.ClassTunnel, Guard: guardCredentialLogin, H: (*Handlers).loginCredentialHandler},
 		// 管理面（SproxySig 验签）。
-		{Method: "GET", Path: "", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).akListHandler},
-		{Method: "POST", Path: "", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).akAddHandler, Mutating: true},
-		{Method: "DELETE", Path: "/{ak}", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).akDeleteHandler, Mutating: true},
-		{Method: "POST", Path: "/{ak}/renew", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).renewCredentialHandler, Mutating: true},
-		{Method: "GET", Path: "/{ak}/sk", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).skListHandler},
-		{Method: "DELETE", Path: "/{ak}/sk/{skID}", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).skDeleteHandler, Mutating: true},
-		{Method: "POST", Path: "/{ak}/sk/{skID}/expire", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).skExpireHandler, Mutating: true},
+		{Method: "GET", Path: "", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleAkList)},
+		{Method: "POST", Path: "", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleAkAdd), Mutating: true},
+		{Method: "DELETE", Path: "/{ak}", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleAkDelete), Mutating: true},
+		{Method: "POST", Path: "/{ak}/renew", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleRenewCredential), Mutating: true},
+		{Method: "GET", Path: "/{ak}/sk", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleSkList)},
+		{Method: "DELETE", Path: "/{ak}/sk/{skID}", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleSkDelete), Mutating: true},
+		{Method: "POST", Path: "/{ak}/sk/{skID}/expire", Server: router.ClassAuth, Local: router.ClassTunnel, H: credentialsRoute((*credentials.Service).HandleSkExpire), Mutating: true},
 	}
 }

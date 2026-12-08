@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -38,6 +40,7 @@ func newTestServerWithUploadInit(t *testing.T, modifyCfg func(*Config)) (*Handle
 		logger:                slog.Default(),
 		uploadingStop:         make(chan struct{}),
 		credentialRing:        emptyTestRing(),
+		credentials:           credentials.NewForTest(emptyTestRing()),
 		allowInsecureLoopback: true,
 	}
 	globalRoot, err := storage.OpenRoot(cfg.StorageRoot)

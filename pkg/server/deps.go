@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/server/totp"
@@ -228,6 +230,8 @@ type filesDeps struct {
 	filesMu   sync.Mutex
 	// events 是文件变更事件面（SSE；nil = 未装配）。
 	events *eventbus.Service
+	// credentials 是凭据运维面（AK/SK 管理 + renew；nil = 未装配）。
+	credentials *credentials.Service
 	// bwBuckets 是带宽限速 per-owner 令牌桶缓存（rate_limit.bandwidth 启用时懒建）。
 	bwBuckets sync.Map
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。

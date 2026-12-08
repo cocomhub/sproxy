@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
@@ -187,8 +189,9 @@ func TestAdminRole_PersistAfterRestart(t *testing.T) {
 	if err := ring2.Replace(keys); err != nil {
 		t.Fatalf("ring2.Replace: %v", err)
 	}
-	h := &Handlers{cfgPtr: cfgPtr, credentialRing: ring2, logger: testLogger()}
-	if got := h.getRole(reg.AK); got != "admin" {
+	h := &Handlers{cfgPtr: cfgPtr, credentialRing: ring2, logger: testLogger(), credentials: credentials.NewForTest(ring2)}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
+	if got := h.credentials.GetRole(reg.AK); got != "admin" {
 		t.Fatalf("重启后 getRole = %q, want admin（Role 持久化）", got)
 	}
 }

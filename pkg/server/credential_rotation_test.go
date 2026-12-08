@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 )
 
@@ -75,6 +77,7 @@ func rotationHandlers(ring *accesskey.Ring) *Handlers {
 	cfgPtr.Store(Default())
 	return &Handlers{
 		credentialRing: ring,
+		credentials:    credentials.NewForTest(ring),
 		cfgPtr:         &cfgPtr,
 		logger:         testLogger(),
 		auditLogger:    testLogger(),

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 )
@@ -126,7 +128,8 @@ func TestAuthMiddleware_NoAuthConfigured(t *testing.T) {
 
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing(), allowInsecureLoopback: true}
+	h := &Handlers{cfgPtr: cfgPtr, credentialRing: emptyTestRing(), allowInsecureLoopback: true, credentials: credentials.NewForTest(emptyTestRing())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called = true
@@ -151,7 +154,8 @@ func TestAuthMiddleware_SproxySigMissing(t *testing.T) {
 
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
+	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds(), credentials: credentials.NewForTest(ringForTestCreds())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called = true
@@ -175,7 +179,8 @@ func TestAuthMiddleware_SproxySigValid(t *testing.T) {
 
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
+	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds(), credentials: credentials.NewForTest(ringForTestCreds())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
@@ -201,7 +206,8 @@ func TestAuthMiddleware_SproxySigBadSignature(t *testing.T) {
 
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
+	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds(), credentials: credentials.NewForTest(ringForTestCreds())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called = true
@@ -227,7 +233,8 @@ func TestAuthMiddleware_SproxySigUnknownKey(t *testing.T) {
 
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
+	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds(), credentials: credentials.NewForTest(ringForTestCreds())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	called := false
 	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called = true

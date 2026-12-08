@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/otp"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
@@ -791,7 +793,8 @@ func TestRegister_ZeroCredentialBootstrap(t *testing.T) {
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(Default())
 
-	h := &Handlers{cfgPtr: &cfgPtr, credentialRing: ring, credentialStore: store, logger: testLogger()}
+	h := &Handlers{cfgPtr: &cfgPtr, credentialRing: ring, credentialStore: store, logger: testLogger(), credentials: credentials.NewForTest(ring)}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	h.bootstrapCredentials(RegisterRoutesOpts{CredentialStore: store})
 	if h.credentialRing.Len() != 0 {
 		t.Fatalf("U3：store 为空时 bootstrap 不应生成凭据, len=%d", h.credentialRing.Len())

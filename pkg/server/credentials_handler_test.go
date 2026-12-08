@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
@@ -109,16 +111,16 @@ func doSignedJSONEntry(t *testing.T, url, ak, entryID, sk string, body any) (int
 }
 
 // testWrapKey 复算调用方侧 wrap 信封密钥（与生产 credentialWrapKey 同一拼法：
-// context = credentialWrapContext[#mesh]）。mesh 传调用方 AK 派生值（测试 AK 为
+// context = credentials.CredentialWrapContext[#mesh]）。mesh 传调用方 AK 派生值（测试 AK 为
 // sk-test-mesh-... 时非空——覆盖 mesh 纳入派生）。
 func testWrapKey(t *testing.T, sk []byte, ak, mesh string) []byte {
 	t.Helper()
 	if mesh == "" {
 		mesh = accesskey.ParseMesh(ak)
 	}
-	ctx := credentialWrapContext
+	ctx := credentials.CredentialWrapContext
 	if mesh != "" {
-		ctx = credentialWrapContext + "#" + mesh
+		ctx = credentials.CredentialWrapContext + "#" + mesh
 	}
 	k, err := accesskey.DeriveWrapKey(sk, ak, ctx)
 	if err != nil {
@@ -262,7 +264,7 @@ func TestCredentials_Renew_Roundtrip(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d, want 200 (body=%s)", status, body)
 	}
-	var resp renewCredentialResponse
+	var resp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &resp)
 	if resp.AK != testAccessKey {
 		t.Errorf("resp.ak = %q, want %q", resp.AK, testAccessKey)
@@ -343,7 +345,7 @@ func TestCredentials_Renew_TTLServer(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d, want 200 (body=%s)", status, body)
 	}
-	var resp renewCredentialResponse
+	var resp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &resp)
 	diff := time.Until(resp.ExpiresAt)
 	if diff < 47*time.Hour || diff > 49*time.Hour {
@@ -366,27 +368,27 @@ func TestCredentials_SKList_OwnListing(t *testing.T) {
 }
 
 // renewAndListOwnSK 对当前 AK 发起 renew，随后列出本人 SK 列表。
-func renewAndListOwnSK(t *testing.T, url string) (renewCredentialResponse, skListResponse) {
+func renewAndListOwnSK(t *testing.T, url string) (credentials.RenewCredentialResponse, credentials.SkListResponse) {
 	t.Helper()
 	renewURL := url + "/api/credentials/" + testAccessKey + "/renew"
 	status, body := doSignedJSON(t, http.MethodPost, renewURL, testAccessKey, testAccessSecret, map[string]any{})
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d", status)
 	}
-	var renewResp renewCredentialResponse
+	var renewResp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &renewResp)
 
 	st, data := signedGet(t, url+"/api/credentials/"+testAccessKey+"/sk", testAccessKey, testAccessSecret)
 	if st != http.StatusOK {
 		t.Fatalf("sk list status = %d, want 200 (body=%s)", st, data)
 	}
-	var list skListResponse
+	var list credentials.SkListResponse
 	decodeJSONInto(t, data, &list)
 	return renewResp, list
 }
 
 // assertSKListContainsRenew 断言 SK 列表含 renew 新条目且元数据（status/meta_type/expires）正确。
-func assertSKListContainsRenew(t *testing.T, list skListResponse, wantSKID string) {
+func assertSKListContainsRenew(t *testing.T, list credentials.SkListResponse, wantSKID string) {
 	t.Helper()
 	found := false
 	for _, s := range list.SKs {
@@ -422,7 +424,7 @@ func TestCredentials_SKList_WrapKeyIsolation(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("admin sk list status = %d, want 200 (body=%s)", st, data)
 	}
-	var list skListResponse
+	var list credentials.SkListResponse
 	decodeJSONInto(t, data, &list)
 	if list.Total < 1 {
 		t.Fatalf("admin 视角 user 列表 total = %d, want >= 1", list.Total)
@@ -478,7 +480,7 @@ func TestCredentials_SKList_ForbiddenForNonOwner(t *testing.T) {
 	if stA != http.StatusOK {
 		t.Fatalf("A 本人查列表 status = %d, want 200 (body=%s)", stA, bodyA)
 	}
-	var listA skListResponse
+	var listA credentials.SkListResponse
 	decodeJSONInto(t, bodyA, &listA)
 	if listA.Total < 1 {
 		t.Fatalf("A 的列表 total = %d, want >= 1", listA.Total)
@@ -502,7 +504,7 @@ func TestCredentials_SKDelete(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d", status)
 	}
-	var renewResp renewCredentialResponse
+	var renewResp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &renewResp)
 
 	delURL := url + "/api/credentials/" + testAccessKey + "/sk/" + renewResp.SKID
@@ -521,7 +523,7 @@ func TestCredentials_SKDelete(t *testing.T) {
 		t.Fatalf("删除后旧 SK 访问 status = %d, want 200", st3)
 	}
 	// audit。
-	evs := auditActions(t, &auditBuf, auditActionCredSKDelete)
+	evs := auditActions(t, &auditBuf, credentials.AuditActionCredSKDelete)
 	var foundSuccess, foundError bool
 	for _, e := range evs {
 		if e["result"] == "success" && e["detail"] == renewResp.SKID {
@@ -553,7 +555,7 @@ func TestCredentials_SKExpire(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("admin sk list status = %d", st)
 	}
-	var list skListResponse
+	var list credentials.SkListResponse
 	decodeJSONInto(t, data, &list)
 	var initialID string
 	for _, s := range list.SKs {
@@ -603,7 +605,7 @@ func TestCredentials_SKExpire_InvalidUntil(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("own sk list status = %d (body=%s)", st, data)
 	}
-	var list skListResponse
+	var list credentials.SkListResponse
 	decodeJSONInto(t, data, &list)
 	var initialID string
 	for _, s := range list.SKs {
@@ -650,7 +652,7 @@ func renewNewSKHex(t *testing.T, url, ak, oldSKHex string) string {
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d (body=%s)", status, body)
 	}
-	var resp renewCredentialResponse
+	var resp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &resp)
 	oldSK := mustDecodeHex(t, oldSKHex)
 	wkey := testWrapKey(t, oldSK, ak, "")
@@ -670,7 +672,7 @@ func renewNewSKAndID(t *testing.T, url, ak, oldSKHex string) (string, string) {
 	if status != http.StatusOK {
 		t.Fatalf("renew status = %d (body=%s)", status, body)
 	}
-	var resp renewCredentialResponse
+	var resp credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &resp)
 	if resp.SKID == "" {
 		t.Fatalf("renew 未返回 sk_id (body=%s)", body)
@@ -706,7 +708,7 @@ func TestCredentials_Renew_AfterSecondRenewOldSKReusable(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("第二轮 renew status = %d (body=%s)", status, body)
 	}
-	var resp2 renewCredentialResponse
+	var resp2 credentials.RenewCredentialResponse
 	decodeJSONInto(t, body, &resp2)
 	if resp2.SKID == "" {
 		t.Fatalf("第二轮 renew 返回空 sk_id")
@@ -753,7 +755,7 @@ func TestCredentials_PersistFailure(t *testing.T) {
 		t.Errorf("500 响应不应回传含服务器路径的原始错误: %s", body)
 	}
 	// 审计 credential_persist_error 留痕。
-	if len(auditActions(t, &auditBuf, auditActionCredPersistFail)) < 1 {
+	if len(auditActions(t, &auditBuf, credentials.AuditActionCredPersistFail)) < 1 {
 		t.Fatalf("未找到 credential_persist_error 审计")
 	}
 	// 内存态不丢：ring 已追加新条目（AddKey 在 Save 之前成功）——旧 SK 仍可用。
@@ -771,7 +773,8 @@ func TestCredentials_RoleAdmin(t *testing.T) {
 	t.Parallel()
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{CredentialTTL: 30 * 24 * time.Hour})
-	h := &Handlers{cfgPtr: cfgPtr, credentialRing: accesskey.NewRing()}
+	h := &Handlers{cfgPtr: cfgPtr, credentialRing: accesskey.NewRing(), credentials: credentials.NewForTest(accesskey.NewRing())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	ask := mustDecodeHex(t, testAdminSecret)
 	usk := mustDecodeHex(t, testAccessSecret)
 	_ = h.credentialRing.UpsertAK(testAdminKey, "admin")
@@ -780,13 +783,13 @@ func TestCredentials_RoleAdmin(t *testing.T) {
 	_, _ = h.credentialRing.AddKey(testAccessKey, usk, accesskey.WithMeta(accesskey.Meta{Type: "initial"}))
 	setKeyRole(t, h.credentialRing, testAdminKey, accesskey.RoleAdmin)
 
-	if got := h.getRole(testAdminKey); got != "admin" {
+	if got := h.credentials.GetRole(testAdminKey); got != "admin" {
 		t.Errorf("getRole(admin) = %q, want admin", got)
 	}
-	if got := h.getRole(testAccessKey); got != "user" {
+	if got := h.credentials.GetRole(testAccessKey); got != "user" {
 		t.Errorf("getRole(user) = %q, want user", got)
 	}
-	if got := h.getRole("ak-unknown-0000000000000000"); got != "user" {
+	if got := h.credentials.GetRole("ak-unknown-0000000000000000"); got != "user" {
 		t.Errorf("getRole(unknown) = %q, want user", got)
 	}
 	// AK 存在但 Role 为空（如 4A bootstrap anonymous 直建、未走 Replace 归一）→ user 缺省。
@@ -794,7 +797,7 @@ func TestCredentials_RoleAdmin(t *testing.T) {
 	if err := h.credentialRing.UpsertAK(emptyRoleAK, "nobody"); err != nil {
 		t.Fatalf("UpsertAK: %v", err)
 	}
-	if got := h.getRole(emptyRoleAK); got != "user" {
+	if got := h.credentials.GetRole(emptyRoleAK); got != "user" {
 		t.Errorf("getRole(empty Role) = %q, want user（user 缺省）", got)
 	}
 }
@@ -810,8 +813,8 @@ func TestCredentials_AKList_Admin(t *testing.T) {
 		t.Fatalf("admin 全量列表 status = %d, want 200 (body=%s)", st, data)
 	}
 	var resp struct {
-		AKs   []akSummary `json:"ak"`
-		Total int         `json:"total"`
+		AKs   []credentials.AkSummary `json:"ak"`
+		Total int                     `json:"total"`
 	}
 	decodeJSONInto(t, data, &resp)
 	if resp.Total < 2 {
@@ -969,7 +972,7 @@ func TestCredentials_AKDelete_Security(t *testing.T) {
 	if stAuth != http.StatusUnauthorized {
 		t.Fatalf("删除后原 AK 访问 status = %d, want 401", stAuth)
 	}
-	if len(auditActions(t, &auditBuf, auditActionCredAKDelete)) < 1 {
+	if len(auditActions(t, &auditBuf, credentials.AuditActionCredAKDelete)) < 1 {
 		t.Fatalf("未找到 credential_ak_delete 审计")
 	}
 
@@ -1052,7 +1055,7 @@ func TestCredentials_NonOwnerRenewNotFound(t *testing.T) {
 }
 
 // TestCredentials_Renew_RingNil_500 验证凭据 Ring 未装配（服务端配置错误）时 renew
-// 返回 500 而非泛化的 400（Minor 6：errCredentialRingUnavailable → InternalServerError）。
+// 返回 500 而非泛化的 400（Minor 6：credentials.ErrCredentialRingUnavailable → InternalServerError）。
 func TestCredentials_Renew_RingNil_500(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
@@ -1071,7 +1074,7 @@ func TestCredentials_Renew_RingNil_500(t *testing.T) {
 		// 不注入 CredentialRing → authMiddleware 无凭据时按未认证处理（401，见 auth.go
 		// handleNoCredentials）；本测试经 localMux（隧道内层）直连 handler：localMux
 		// 裸注册不经 authMiddleware，renew 命中 h.credentialRing==nil →
-		// errCredentialRingUnavailable → 500（Minor 6 目标路径）。
+		// credentials.ErrCredentialRingUnavailable → 500（Minor 6 目标路径）。
 	})
 	ts := httptest.NewServer(h.LocalHandler())
 	t.Cleanup(func() { ts.Close(); _ = h.Close() })
@@ -1079,18 +1082,19 @@ func TestCredentials_Renew_RingNil_500(t *testing.T) {
 	// localMux 侧（LocalHandler）无 authMiddleware → 不验 SproxySig、actor 为空；
 	// handler 的本人判定在 actor=="" 时返回 404（不泄露），因此 ring-nil 的 500 映射
 	// 无法经路由触达。直接构造 Handlers 白盒验证 renewCredentialHandler 的
-	// errCredentialRingUnavailable → 500 映射（Minor 6 目标路径）。
+	// credentials.ErrCredentialRingUnavailable → 500 映射（Minor 6 目标路径）。
 	// 注意：actor 必须 == target（PathValue"ak"），否则 actor 前置检查先 404。
-	h2 := &Handlers{cfgPtr: &cfgPtr, credentialRing: nil}
+	h2 := &Handlers{cfgPtr: &cfgPtr, credentialRing: nil, credentials: credentials.NewForTest(nil)}
+	h2.credentials.SetRingStore(h2.credentialRing, h2.credentialStore)
 	req := httptest.NewRequest(http.MethodPost, "/api/credentials/"+testAccessKey+"/renew", nil)
 	req.SetPathValue("ak", testAccessKey)
 	req = req.WithContext(authn.WithActor(req.Context(), testAccessKey))
 	rr := httptest.NewRecorder()
-	h2.renewCredentialHandler(rr, req)
+	h2.credentials.HandleRenewCredential(rr, req)
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("ring 未装配 renew status = %d, want 500 (body=%s)", rr.Code, rr.Body.String())
 	}
-	if !bytes.Contains(rr.Body.Bytes(), []byte(errCredentialRingUnavailable.Error())) {
-		t.Errorf("500 响应应含 %q, got %s", errCredentialRingUnavailable.Error(), rr.Body.String())
+	if !bytes.Contains(rr.Body.Bytes(), []byte(credentials.ErrCredentialRingUnavailable.Error())) {
+		t.Errorf("500 响应应含 %q, got %s", credentials.ErrCredentialRingUnavailable.Error(), rr.Body.String())
 	}
 }
