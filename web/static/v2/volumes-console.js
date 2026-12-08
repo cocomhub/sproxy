@@ -148,7 +148,7 @@
       mode.setAttribute('data-label', '模式');
       tr.appendChild(mode);
       var cap = document.createElement('td'); cap.className = 'r num';
-      cap.textContent = v.capacity > 0 ? fmt.formatSize(v.capacity) : '不限';
+      cap.textContent = fmt.formatCapacity(v.capacity);
       cap.setAttribute('data-label', '容量');
       tr.appendChild(cap);
 
@@ -223,7 +223,7 @@
         tr.appendChild(td);
       });
       var cap = document.createElement('td'); cap.className = 'r num';
-      cap.textContent = v.capacity > 0 ? fmt.formatSize(v.capacity) : '不限';
+      cap.textContent = fmt.formatCapacity(v.capacity);
       tr.appendChild(cap);
       var usage = document.createElement('td'); usage.className = 'r num';
       usage.textContent = fmt.formatSize(v.usage);

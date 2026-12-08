@@ -312,7 +312,9 @@
       var name = document.createElement('td'); name.className = 'mono'; name.textContent = v.name;
       var type = document.createElement('td'); type.textContent = v.type || '—';
       var mode = document.createElement('td'); mode.className = 'muted'; mode.textContent = v.mode || '—';
-      var cap = document.createElement('td'); cap.className = 'r num'; cap.textContent = fmt.formatSize(v.capacity);
+      var cap = document.createElement('td'); cap.className = 'r num';
+      // capacity=0 语义是**不限**（不是零容量）——统一走 fmt.formatCapacity，避免两页两种呈现。
+      cap.textContent = fmt.formatCapacity(v.capacity);
       var use = document.createElement('td'); use.className = 'r num';
       var p = pct(v.usage, v.capacity);
       use.textContent = fmt.formatSize(v.usage) + (p == null ? '' : ' · ' + p + '%');
