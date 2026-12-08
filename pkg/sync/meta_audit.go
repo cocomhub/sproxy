@@ -30,6 +30,13 @@ type MetaAuditReport struct {
 	// 处置：这些块仍计入 MissingChunks（不隐藏问题），但无法生成可操作事项 ⇒ 单独计数；
 	// 常见成因是三件套：索引快照漂移 / 容器不在索引（孤儿容器）/ 池容器无 owner 映射。
 	MissingUnattributed int `json:"missing_unattributed"`
+	// StrayMetas 是「**索引里没有对应 rel** 的存活 meta」数量（索引外/僵尸 meta）。
+	//
+	// 为什么单独统计（真机 2026-12-08）：这类 meta 引用的块可能确实不在盘上，但它**没有活文件归属**
+	// （典型成因：历史修复留下的旧 meta 残留、索引漏登记）⇒ 若算进 MissingChunks，会把缺失
+	// 「归因」到同目录的另一个健康文件上，制造**假缺失**（事项永远修不掉）。
+	// 处置：先 `sclient volume refresh <卷>` 重建索引；仍出现 ⇒ 用 `volume orphans` 出清单后人工清理。
+	StrayMetas int `json:"stray_metas"`
 	// MissingParity 是缺失的**校验块**数量（只影响冗余/自愈能力，数据仍可读）。
 	MissingParity int `json:"missing_parity"`
 	// MissingSamples 是缺失分块的样例（最多 200 条，`容器/名字`）。
