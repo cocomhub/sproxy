@@ -200,17 +200,13 @@ func TestUpdateMetaExtra_AssertsChunks(t *testing.T) {
 //
 // 设计：正常路径（块可见）零额外开销；只有**疑似缺失**才做有界重试（2s/5s）。
 func TestAssertChunksPresent_RetriesTransientInvisibility(t *testing.T) {
-	// 不能并行：临时缩短重试间隔（包级变量）。
-	prev := chunkPresenceRetryDelays
-	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
-
 	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{
 		{FileName: "chunk-a"}, {FileName: "chunk-b"},
 	}}
 	// 第一次列举只见 chunk-a（模拟可见性延迟），之后完整。
 	lister := &flakyNameLister{missingFirstN: 1, names: []string{"chunk-a", "chunk-b", "meta-x"}}
 	fs := newChunkPresenceFS(t, lister)
+	fs.presenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond} // 实例级，不碰包级
 
 	rep := &recordingReporter{}
 	fs.opts.IssueReporter = rep
@@ -226,14 +222,11 @@ func TestAssertChunksPresent_RetriesTransientInvisibility(t *testing.T) {
 
 // TestAssertChunksPresent_ReportsAfterRetriesExhausted 锁定「重试后仍缺 ⇒ 上报」。
 func TestAssertChunksPresent_ReportsAfterRetriesExhausted(t *testing.T) {
-	prev := chunkPresenceRetryDelays
-	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
-
 	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{{FileName: "chunk-a"}, {FileName: "chunk-b"}}}
 	// 始终只见 chunk-a ⇒ chunk-b 真缺失。
 	lister := &flakyNameLister{missingFirstN: 1 << 20, names: []string{"chunk-a", "meta-x"}}
 	fs := newChunkPresenceFS(t, lister)
+	fs.presenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond} // 实例级，不碰包级
 	rep := &recordingReporter{}
 	fs.opts.IssueReporter = rep
 

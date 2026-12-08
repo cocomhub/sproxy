@@ -13,6 +13,7 @@ import (
 	"io"
 	"path"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -30,7 +31,7 @@ func TestRecheckMissing_StaleListingResolved(t *testing.T) {
 		}
 		return ents, nil
 	}
-	still, decided := recheckMissing(context.Background(), list, []string{"AAAok2"})
+	still, decided := recheckMissing(context.Background(), list, []string{"AAAok2"}, []time.Duration{time.Millisecond})
 	if !decided || len(still) != 0 {
 		t.Fatalf("复核后应判定「不缺」：still=%v decided=%v", still, decided)
 	}
@@ -42,7 +43,7 @@ func TestRecheckMissing_StillMissing(t *testing.T) {
 	list := func(context.Context) ([]syncpkg.Entry, error) {
 		return []syncpkg.Entry{{Name: "AAAok1"}}, nil
 	}
-	still, decided := recheckMissing(context.Background(), list, []string{"AAAgone"})
+	still, decided := recheckMissing(context.Background(), list, []string{"AAAgone"}, []time.Duration{time.Millisecond})
 	if !decided || len(still) != 1 || still[0] != "AAAgone" {
 		t.Fatalf("仍缺必须保留：still=%v decided=%v", still, decided)
 	}
@@ -52,7 +53,7 @@ func TestRecheckMissing_StillMissing(t *testing.T) {
 func TestRecheckMissing_ListErrorIsUndecided(t *testing.T) {
 	t.Parallel()
 	list := func(context.Context) ([]syncpkg.Entry, error) { return nil, io.ErrUnexpectedEOF }
-	still, decided := recheckMissing(context.Background(), list, []string{"AAAx"})
+	still, decided := recheckMissing(context.Background(), list, []string{"AAAx"}, []time.Duration{time.Millisecond})
 	if decided || len(still) != 0 {
 		t.Fatalf("列举失败应判不可判定：still=%v decided=%v", still, decided)
 	}

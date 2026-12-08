@@ -48,7 +48,7 @@ func (s *SecretdataFS) assertChunksPresent(ctx context.Context, rel, container, 
 	// （上传可见性最终一致，实测「断言时缺、数分钟后在」）⇒ 立即报会刷 ERROR 并把 `blob_chunk_missing`
 	// （needs_human，不可自愈）事项写进运维清单，掩盖真正丢失。
 	// 正常路径（块可见）**零额外开销**；只有疑似缺失才付这几秒。
-	for _, delay := range chunkPresenceRetryDelays {
+	for _, delay := range s.retryDelays() {
 		if !sleepCtx(ctx, delay) {
 			return // 请求已取消：放弃断言（写本身已成功）
 		}
@@ -124,6 +124,14 @@ func (s *SecretdataFS) assertEntryChunksPresent(ctx context.Context, wc writeCtx
 
 // 编译期确认：断言用到的列举能力存在（防未来把 listInner 改名后静默失效）。
 var _ = syncpkg.Entry{}
+
+// retryDelays 返回本 FS 的复核退避（实例级注入优先；nil ⇒ 包级默认）。
+func (s *SecretdataFS) retryDelays() []time.Duration {
+	if len(s.presenceRetryDelays) > 0 {
+		return s.presenceRetryDelays
+	}
+	return chunkPresenceRetryDelays
+}
 
 // chunkPresenceRetryDelays 是「疑似缺失」后的重试间隔（指数退避，总量 ≈7s）。
 //
