@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "下载上限只能是整数（0 表示不限次数）": "Download limit must be an integer (0 means unlimited)",
+    "下载上限数值过大": "Download limit is too large",
     "存储上限：": "Storage limit: ",
     "上传上限：": "Upload limit: ",
     "Meta 上限：": "Meta limit: ",

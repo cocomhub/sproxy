@@ -369,9 +369,38 @@
       });
   }
 
+  /**
+   * parseShareMax 解析「下载上限」输入（0 = 不限）。
+   *
+   * 为什么（2026-12-07，人工使用体验）：此前 `Number(raw) || 0` —— 填 `abc` / `-1` / `1e3` 都得到
+   * **0 = 不限下载次数**：用户以为限了 N 次，实际是无限（分享出去后无法收回下载次数）。
+   * 空串是**显式选择不限**（表单默认 `0`），仍然合法。
+   *
+   * @param {string} raw
+   * @returns {{ok: boolean, value: number, error: string}}
+   */
+  function parseShareMax(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) { return { ok: true, value: 0, error: '' }; }
+    if (!/^[0-9]+$/.test(s)) {
+      return { ok: false, value: 0, error: '下载上限只能是整数（0 表示不限次数）' };
+    }
+    var n = Number(s);
+    if (!Number.isSafeInteger(n)) { return { ok: false, value: 0, error: '下载上限数值过大' }; }
+    return { ok: true, value: n, error: '' };
+  }
+
   function createShare() {
     var ttlDays = Number(el('v2-share-ttl').value) || 0;
-    var maxDl = Number(el('v2-share-max').value) || 0;
+    // 下载上限必须显式校验：`Number(raw) || 0` 会把「abc / -1 / 1e3」静默变成 0 = **不限次数**。
+    var maxParsed = parseShareMax((el('v2-share-max') || {}).value);
+    var out0 = el('v2-share-result');
+    if (!maxParsed.ok) {
+      if (out0) { out0.textContent = maxParsed.error; }
+      if (window.v2toast) { window.v2toast('warn', maxParsed.error); }
+      return Promise.resolve();
+    }
+    var maxDl = maxParsed.value;
     var one = el('v2-share-one').checked;
     var pw = ((el('v2-share-password') || {}).value || '').trim();
     var body = { filename: relPath() };
@@ -493,7 +522,7 @@
     });
   }
 
-  window.v2inspector = { open: open, close: close };
+  window.v2inspector = { open: open, close: close, parseShareMax: parseShareMax };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
