@@ -51,6 +51,7 @@ func pollOrphanAudit(
 	cmd *cobra.Command, ios cli.IOStreams, c orphanAuditorClient,
 	volume string, refresh, wait bool, interval time.Duration,
 ) error {
+	var printer jobStatePrinter
 	for {
 		body, code, err := c.VolumeOrphans(cmd.Context(), volume, refresh)
 		if err != nil {
@@ -59,7 +60,9 @@ func pollOrphanAudit(
 		if code == http.StatusNotImplemented {
 			return fmt.Errorf("该卷不支持孤儿审计（不支持，非无孤儿）")
 		}
-		ios.WriteOutLine("%s", string(body))
+		if line, emit := printer.Next(body, code); emit {
+			ios.WriteOutLine("%s", line)
+		}
 		if code == http.StatusOK || !wait {
 			return nil
 		}
