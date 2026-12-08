@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -54,6 +56,7 @@ func newTestServerWithChunked(t *testing.T, modifyCfg func(*Config)) (string, *a
 		uploadingStop: make(chan struct{}),
 		// 凭证 store 化：无认证测试注入空 Ring + allow_insecure_loopback 兜底放行。
 		credentialRing:        emptyTestRing(),
+		credentials:           credentials.NewForTest(emptyTestRing()),
 		allowInsecureLoopback: true,
 	}
 	// 多租户存储布局装配（同 newAssemblyTestHandlers / RegisterRoutes）：StorageRoot() 回退

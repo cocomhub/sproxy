@@ -29,7 +29,7 @@ import (
 // RemoteAddr 天然回环，U2 首注册可达）。可注入显式 Ring / CredentialStore；限频器注入
 // 高阈值防连发干扰（与 register_handler_test.go newRegisterHandlersCfg 同法）。
 //
-// 返回 URL、cfgPtr、*Handlers（S4 交叉断言走生产 h.getRole(ak)，消除测试私有转写与
+// 返回 URL、cfgPtr、*Handlers（S4 交叉断言走生产 h.credentials.GetRole(ak)，消除测试私有转写与
 // 生产逻辑漂移风险）与 ring（白盒透视登录条目等）。
 func newRealTOTPServer(t *testing.T, mod func(*Config), ring *accesskey.Ring, store *accesskey.CredentialStore) (string, *atomic.Pointer[Config], *accesskey.Ring) {
 	t.Helper()
@@ -65,7 +65,7 @@ func newRealTOTPServer(t *testing.T, mod func(*Config), ring *accesskey.Ring, st
 	return ts.URL, &cfgPtr, ring
 }
 
-// newRealTOTPServerH 是带 *Handlers 的装配变体（S4 / getRole 断言走生产 h.getRole(ak)）。
+// newRealTOTPServerH 是带 *Handlers 的装配变体（S4 / getRole 断言走生产 h.credentials.GetRole(ak)）。
 // 其余语义与 newRealTOTPServer 完全一致；多数测试仍用 URL 版，仅需要生产 getRole 或
 // 白盒 Handlers 字段的测试用本变体。
 func newRealTOTPServerH(t *testing.T, mod func(*Config), ring *accesskey.Ring, store *accesskey.CredentialStore) (*Handlers, string, *accesskey.Ring) {
@@ -251,7 +251,7 @@ func TestTOTPLogin_FullChain(t *testing.T) {
 	if reg.Admin {
 		t.Errorf("首注册 admin=true, want false（pending 未提交）")
 	}
-	if got := hh.getRole(reg.AK); got != "admin" {
+	if got := hh.credentials.GetRole(reg.AK); got != "admin" {
 		t.Errorf("getRole(%q) = %q, want admin（登录提交后授予）", reg.AK, got)
 	}
 }
@@ -375,7 +375,7 @@ func TestRegisterTOTP_FirstIsAdmin(t *testing.T) {
 	if p1.Admin {
 		t.Errorf("首注册 admin=true, want false（pending 未提交不授 admin）")
 	}
-	if got := hh.getRole(p1.AK); got == "admin" {
+	if got := hh.credentials.GetRole(p1.AK); got == "admin" {
 		t.Errorf("getRole(首 pending) = %q, 不应为 admin（ring 未提交）", got)
 	}
 
@@ -708,7 +708,7 @@ func TestAdminRole_TOTPPersistAfterRestart(t *testing.T) {
 	// （newRealTOTPServer 内部 RegisterRoutes→bootstrapCredentials 从 store 载入 ring2
 	// 快照重建），再用 h.getRole 断言重启后角色仍 admin。
 	hh2, url2, _ := newRealTOTPServerH(t, nil, ring2, store)
-	if got := hh2.getRole(reg.AK); got != "admin" {
+	if got := hh2.credentials.GetRole(reg.AK); got != "admin" {
 		t.Errorf("重启后 getRole(生产 h.getRole) = %q, want admin", got)
 	}
 

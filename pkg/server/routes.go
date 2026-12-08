@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/server/totp"
@@ -286,6 +288,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		volumeInspect:     &volumeinspect.Service{},
 		secretsView:       &secretsview.Service{},
 		events:            &eventbus.Service{},
+		credentials:       &credentials.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -426,6 +429,15 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.notifySvc.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
 	h.notifySvc.SetLogger(h.logger)
 	h.notifySvc.SetEventSink(func(c context.Context, evt notify.Record) {
+		h.RecordAudit(c, AuditEvent{
+			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
+			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
+		})
+	})
+	// 凭据运维面：Ring + store + 配置 + 请求身份 + 日志 + 审计映射。
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
+	h.credentials.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
+	h.credentials.SetEventSink(func(c context.Context, evt credentials.AuditRecord) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,

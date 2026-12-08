@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
@@ -241,7 +243,7 @@ type registerTotpCredentialResponse struct {
 //     按 cfg.Registration.Disable 判定。
 //  2. cfg.Registration.Disable → 403（I4b：disable=true 仅适用于已有 admin 的存量
 //     部署——无 admin 时系统将永无 admin）。
-//  3. body 防护（M7）：MaxBytesReader(MaxCredentialsBodyBytes) + drainAndVerifyBody
+//  3. body 防护（M7）：MaxBytesReader(credentials.MaxCredentialsBodyBytes) + drainAndVerifyBody
 //     （validateCredentialRequestBody 封装，白名单只有 owner）。
 //  4. 简单模式：accesskey.GeneratePair(nil,"") → AddRegistration(+skBytes, nil, ttl)。
 //     TOTP 分支：GeneratePair(nil,"")（SK 丢弃）+ otp.GenerateSecret() →
@@ -317,7 +319,7 @@ func (h *Handlers) registerCredentialHandler(w http.ResponseWriter, r *http.Requ
 	// handler 以既有 credentialTTLFromCfg() 注入 ttl（R4-I1：pkg/accesskey 不读服务端
 	// 配置）；AddRegistration 在写锁内完成「无 admin → 首 user 授 admin」+ SK 条目追加。
 	granted, skeyID, addErr := h.credentialRing.AddRegistration(
-		ak, req.Owner, skBytes, nil, accesskey.RoleUser, h.credentialTTLFromCfg(),
+		ak, req.Owner, skBytes, nil, accesskey.RoleUser, h.credentials.CredentialTTLFromCfg(),
 	)
 	if addErr != nil {
 		h.registrationAddError(r.Context(), auditActionCredRegisterDenied, ak, addErr)
@@ -454,20 +456,20 @@ func (h *Handlers) totpRegistrationEnabled() bool {
 }
 
 // validateCredentialBody 是公开凭据端点（register/nonce/login）共用的 body 防护
-// （M7）：MaxBytesReader(MaxCredentialsBodyBytes) + JSON 解码 + drainAndVerifyBody
+// （M7）：MaxBytesReader(credentials.MaxCredentialsBodyBytes) + JSON 解码 + drainAndVerifyBody
 // （触发 SproxySig bodyValidator EOF 哈希比对，I-3）。bad=true 时已写 400 响应
 // （调用方 return）。req 由调用方预分配零值并通过指针传入解码目标——不同端点各自
 // 声明请求体类型（白名单字段），本函数负责 wire 层校验。
 func (h *Handlers) validateCredentialBody(w http.ResponseWriter, r *http.Request, req any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, MaxCredentialsBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, credentials.MaxCredentialsBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(req); err != nil && !errors.Is(err, http.ErrBodyReadAfterClose) {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) || errors.Is(err, http.ErrBodyReadAfterClose) {
-			sendJSONResponse(w, map[string]any{"error": credentialBodyDecodeError(err)}, http.StatusBadRequest)
+			sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(err)}, http.StatusBadRequest)
 			return true
 		}
 		if !isEOF(err) {
-			sendJSONResponse(w, map[string]any{"error": credentialBodyDecodeError(err)}, http.StatusBadRequest)
+			sendJSONResponse(w, map[string]any{"error": credentials.CredentialBodyDecodeError(err)}, http.StatusBadRequest)
 			return true
 		}
 		// 空 body（EOF）允许：仅可选字段端点。
@@ -482,9 +484,9 @@ func (h *Handlers) validateCredentialBody(w http.ResponseWriter, r *http.Request
 // persistAfterRegister 持久化凭据 Ring（两分支共用）。失败写 credential_persist_error
 // 审计 + 500，不丢内存态（ring 已更新）。返回 false = 已写响应（调用方 return）。
 func (h *Handlers) persistAfterRegister(w http.ResponseWriter, r *http.Request, ak, skeyID string) bool {
-	if err := h.persistCredentials(); err != nil {
+	if err := h.credentials.PersistCredentials(); err != nil {
 		h.RecordAudit(r.Context(), AuditEvent{
-			Action: auditActionCredPersistFail, ObjectType: "credential", Object: ak,
+			Action: credentials.AuditActionCredPersistFail, ObjectType: "credential", Object: ak,
 			Detail: skeyID, Result: AuditResultError,
 		})
 		sendJSONResponse(w, map[string]any{"error": "持久化失败"}, http.StatusInternalServerError)
@@ -1033,9 +1035,9 @@ func (h *Handlers) loginPendingCommit(ctx context.Context, w http.ResponseWriter
 		return false, true
 	}
 	h.totpPending.Remove(req.AK)
-	if err := h.persistCredentials(); err != nil {
+	if err := h.credentials.PersistCredentials(); err != nil {
 		h.RecordAudit(ctx, AuditEvent{
-			Action: auditActionCredPersistFail, ObjectType: "credential", Object: req.AK,
+			Action: credentials.AuditActionCredPersistFail, ObjectType: "credential", Object: req.AK,
 			Result: AuditResultError,
 		})
 		sendJSONResponse(w, map[string]any{"error": "持久化失败"}, http.StatusInternalServerError)
@@ -1120,9 +1122,9 @@ func (h *Handlers) loginIssueSession(ctx context.Context, w http.ResponseWriter,
 
 	// 10. 持久化（失败 → credential_persist_error + 500；已加密 envelope 丢弃——内存
 	// 态保留但本次不放行）。
-	if err := h.persistCredentials(); err != nil {
+	if err := h.credentials.PersistCredentials(); err != nil {
 		h.RecordAudit(ctx, AuditEvent{
-			Action: auditActionCredPersistFail, ObjectType: "credential", Object: req.AK,
+			Action: credentials.AuditActionCredPersistFail, ObjectType: "credential", Object: req.AK,
 			Detail: skeyID, Result: AuditResultError,
 		})
 		sendJSONResponse(w, map[string]any{"error": "持久化失败"}, http.StatusInternalServerError)

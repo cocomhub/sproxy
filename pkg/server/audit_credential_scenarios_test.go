@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
 )
 
 // TestAuditScenario_CredentialOps 列举/新增 AK、列举 SK、本人 SK 轮换 ⇒ 四类审计各 ≥1 条。
@@ -79,15 +81,15 @@ func TestAuditScenario_CredentialOps(t *testing.T) {
 	}
 
 	for _, action := range []string{
-		auditActionCredAKList, auditActionCredAKAdd, auditActionCredSKList, auditActionCredRenew,
-		auditActionCredSKExpire,
+		credentials.AuditActionCredAKList, credentials.AuditActionCredAKAdd, credentials.AuditActionCredSKList, credentials.AuditActionCredRenew,
+		credentials.AuditActionCredSKExpire,
 	} {
 		if len(auditActions(t, buf, action)) == 0 {
 			t.Errorf("缺少 %s 审计行（认证面变更必须可追溯 ✗）", action)
 		}
 	}
 	// 红线：凭据类审计绝不包含 SK 明文。
-	for _, action := range []string{auditActionCredAKAdd, auditActionCredSKList, auditActionCredRenew} {
+	for _, action := range []string{credentials.AuditActionCredAKAdd, credentials.AuditActionCredSKList, credentials.AuditActionCredRenew} {
 		for _, e := range auditActions(t, buf, action) {
 			if d, ok := e["detail"].(string); ok && strings.Contains(d, newSK) {
 				t.Fatalf("%s 审计泄露 SK 明文 ✗", action)

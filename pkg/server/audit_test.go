@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/credentials"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
@@ -340,7 +342,8 @@ func TestAuthMiddleware_SproxySigActorInjected(t *testing.T) {
 	t.Parallel()
 	cfgPtr := &atomic.Pointer[Config]{}
 	cfgPtr.Store(&Config{})
-	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
+	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds(), credentials: credentials.NewForTest(ringForTestCreds())}
+	h.credentials.SetRingStore(h.credentialRing, h.credentialStore)
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := authn.ActorFrom(r.Context()); got != testAccessKey {
 			t.Errorf("authn.ActorFrom() = %q, want %q", got, testAccessKey)

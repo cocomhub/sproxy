@@ -54,7 +54,7 @@ type usageReportResponse struct {
 // isUsageAdmin 判定请求主体是否为计量报告管理员（与 /api/credentials 同源：账号级
 // Key.Role==RoleAdmin；api_keys 模式合成的最小 Principal 恒 user → 非管理员）。
 func (h *Handlers) isUsageAdmin(actor string) bool {
-	return actor != "" && h.getRole(actor) == "admin"
+	return actor != "" && h.credentials.GetRole(actor) == "admin"
 }
 
 // usageReportAllowedOwner 解析报告查询目标 owner 并做权限裁决：

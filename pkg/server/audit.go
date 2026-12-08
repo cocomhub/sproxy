@@ -176,7 +176,7 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 // **同源**：账号级 Key.Role==RoleAdmin；经 ctx 身份解析 ⇒ 主 mux 与隧道内层的裁决一致，
 // 不需要两套路由包装）。
 func (h *Handlers) isAuditAdmin(actor string) bool {
-	return actor != "" && h.getRole(actor) == "admin"
+	return actor != "" && h.credentials.GetRole(actor) == "admin"
 }
 
 // auditReadAllowed 是审计读面的权限裁决（设计 docs/archive/2026-10-19-audit-service.md

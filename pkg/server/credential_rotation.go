@@ -106,7 +106,7 @@ func (h *Handlers) rotationCheckKey(k *accesskey.Key, cfg rotationConfig, n time
 	}
 	// 到期判断：ExpiresAt 非零且 ≤ now+notifyBefore → 轮换。
 	if !oldest.ExpiresAt.IsZero() && !oldest.ExpiresAt.After(n.Add(cfg.notifyBefore)) {
-		if _, err := h.renewCredential(k.AK, accesskey.ParseMesh(k.AK), "", "rotation"); err != nil {
+		if _, err := h.credentials.RenewCredential(k.AK, accesskey.ParseMesh(k.AK), "", "rotation"); err != nil {
 			h.logger.Warn("凭据轮换 renew 失败", "ak", k.AK, "error", err)
 		} else {
 			h.logger.Info("凭据自动轮换完成", "ak", k.AK, "oldest_expires", oldest.ExpiresAt.Format(time.RFC3339))
@@ -153,7 +153,7 @@ func (h *Handlers) pruneOldKeys(ak string, keepOld int, now time.Time) {
 		}
 		h.logger.Info("凭据轮换裁剪旧 SK", "ak", ak, "sk_id", e.ID)
 	}
-	if err := h.persistCredentials(); err != nil {
+	if err := h.credentials.PersistCredentials(); err != nil {
 		h.logger.Warn("凭据轮换裁剪后持久化失败", "ak", ak, "error", err)
 	}
 }
