@@ -203,6 +203,9 @@ type Options struct {
 	Clock func() time.Time
 	// Store 是持久化后端（默认 NewMemStore()；生产用 NewFileStore）。
 	Store Store
+	// ItemTimeout 是**单条执行**的超时（默认 3m）：一条卡住的执行器不得吃掉整轮 tick
+	// （真机 2026-12-08：源码解析/网盘 API 连续超时，单条把整轮拖到 45 分钟，25 条要跑十几小时）。
+	ItemTimeout time.Duration
 	// RetryBackoff 是首次重试的退避间隔（默认 5m），后续按 2^n 递增（有上限）。
 	RetryBackoff time.Duration
 	// MaxAttempts 是自动重试次数上限（默认 5）；达到后转 needs_human。
@@ -228,6 +231,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.RetryBackoff <= 0 {
 		o.RetryBackoff = 5 * time.Minute
+	}
+	if o.ItemTimeout <= 0 {
+		o.ItemTimeout = 3 * time.Minute
 	}
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = 5
@@ -418,7 +424,11 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]Retr
 		}
 		res.Ran++
 		m.markRetrying(it.ID)
-		if err := fn(ctx, it); err != nil {
+		// **单条独立超时**：一条卡住不影响本轮其余事项（外层 ctx 取消仍然整体停止）。
+		ictx, cancel := context.WithTimeout(ctx, m.opts.ItemTimeout)
+		err := fn(ictx, it)
+		cancel()
+		if err != nil {
 			m.classifyRunError(it.ID, err, now, &res)
 			continue
 		}
