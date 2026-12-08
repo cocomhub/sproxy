@@ -28,6 +28,7 @@ import (
 	"slices"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // CleanupEmptyDuplicateContainers 清理**空**落选容器。
@@ -216,13 +217,35 @@ func (s *SecretdataFS) deleteContainerTree(ctx context.Context, root string) err
 		if lerr != nil {
 			return fmt.Errorf("secretdata: 列举待删空容器 %q 失败: %w", node.container, lerr)
 		}
-		for _, e := range ents {
-			if derr := s.inner.Delete(ctx, path.Join(node.container, e.Name)); derr != nil {
-				return fmt.Errorf("secretdata: 删除空容器条目 %q 失败: %w", e.Name, derr)
-			}
+		if derr := s.deleteTreeContainerEntries(ctx, node.container, ents); derr != nil {
+			return derr
 		}
 		if derr := s.inner.Delete(ctx, node.container); derr != nil {
 			return fmt.Errorf("secretdata: 删除空容器 %q 失败: %w", node.container, derr)
+		}
+	}
+	return nil
+}
+
+// deleteTreeContainerEntries 按「数据分块 → 文件 meta → 目录 meta → 子目录」删除容器内条目。
+// 数据删除失败即中止，保留后续 meta（用户 2026-12-08 裁定：数据文件先、meta 最后）。
+func (s *SecretdataFS) deleteTreeContainerEntries(ctx context.Context, container string, ents []syncpkg.Entry) error {
+	for _, kind := range []shardseal.NameKind{shardseal.KindChunk, shardseal.KindFileMeta, shardseal.KindDirMeta} {
+		for _, e := range ents {
+			if e.IsDir || shardseal.ClassifyName(e.Name) != kind {
+				continue
+			}
+			if derr := s.inner.Delete(ctx, path.Join(container, e.Name)); derr != nil {
+				return fmt.Errorf("secretdata: 删除空容器条目 %q 失败: %w", e.Name, derr)
+			}
+		}
+	}
+	for _, e := range ents {
+		if !e.IsDir {
+			continue
+		}
+		if derr := s.inner.Delete(ctx, path.Join(container, e.Name)); derr != nil {
+			return fmt.Errorf("secretdata: 删除空容器子目录 %q 失败: %w", e.Name, derr)
 		}
 	}
 	return nil
