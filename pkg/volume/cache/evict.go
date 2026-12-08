@@ -619,17 +619,6 @@ func (p *Pool) restoreEvictedEntries(entries []Entry) {
 	p.mu.Unlock()
 }
 
-// removeEvictedFiles 在池锁外删除已摘除条目的物理文件（逐条容错，错误汇总）。
-func removeEvictedFiles(files []evictedFile) error {
-	var errs []error
-	for _, f := range files {
-		if err := removeEvictedFile(f); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // removeEvictedFile 删除一条物理文件（经盘根句柄）；删除前复核，**尽力**避免误删并发写入
 // 刚转正的新文件。
 //

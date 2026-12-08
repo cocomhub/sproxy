@@ -863,20 +863,7 @@ func (p *Pool) salvageLocked(e Entry) salvageStatus {
 // 汇总本轮计数：removed 是**本轮摘除的条目数**（含未进入物理删除队列的记录，如确证不存在/
 // 非普通文件），doomed 是其中待物理删除的部分。
 func (p *Pool) deleteDetached(doomed []Entry, removed int, reason string, preserved int) verifyResult {
-	if len(doomed) > 0 {
-		files := make([]evictedFile, 0, len(doomed))
-		for _, e := range doomed {
-			root, known := p.roots[e.Storage]
-			if !known {
-				continue // 纵深防御：未知盘不得拼相对路径（M-1）
-			}
-			files = append(files, evictedFileFromEntry(root, e))
-		}
-		// 物理删除在池锁外执行（复用淘汰的删除前复核，语义一致）。
-		if derr := removeEvictedFiles(files); derr != nil {
-			slog.Warn("缓存核对删除物理文件失败", "reason", reason, "error", derr)
-		}
-	}
+	p.deleteDoomedFiles(doomed, reason)
 	if removed > 0 {
 		slog.Info("缓存核对清出条目", "reason", reason, "entries", removed)
 	}
@@ -886,6 +873,33 @@ func (p *Pool) deleteDetached(doomed []Entry, removed int, reason string, preser
 		}
 	}
 	return verifyResult{checked: 1, removed: removed, preserved: preserved}
+}
+
+// deleteDoomedFiles 在池锁外删除核对摘除条目的物理文件；失败条目恢复状态/记账
+// （避免「状态已摘、缓存文件残留」的孤儿）。
+func (p *Pool) deleteDoomedFiles(doomed []Entry, reason string) {
+	files := make([]evictedFile, 0, len(doomed))
+	for _, e := range doomed {
+		root, known := p.roots[e.Storage]
+		if !known {
+			continue // 纵深防御：未知盘不得拼相对路径（M-1）
+		}
+		files = append(files, evictedFileFromEntry(root, e))
+	}
+	var derr error
+	failed := make([]Entry, 0)
+	for _, f := range files {
+		if rerr := removeEvictedFile(f); rerr != nil {
+			derr = errors.Join(derr, rerr)
+			failed = append(failed, f.entry)
+		}
+	}
+	if derr != nil {
+		slog.Warn("缓存核对删除物理文件失败", "reason", reason, "error", derr)
+	}
+	if len(failed) > 0 {
+		p.restoreEvictedEntries(failed)
+	}
 }
 
 // entryBytesMatch 报告条目的本地字节数与远端大小是否相容。
