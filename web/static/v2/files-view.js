@@ -231,7 +231,10 @@
 
       tr.appendChild(cell(file.isDir ? '—' : f.formatSize(file.size), 'r num', '大小'));
       tr.appendChild(cell(f.formatTime(file.modTime), 'num muted', '修改'));
-      tr.appendChild(cell(file.checksum ? '有' : '—', file.checksum ? '' : 'muted', '校验'));
+      // 「有 / —」不可读：用户不知道"—"是"校验失败"还是"没有登记"。改成明确词，并给未登记补说明。
+      var cks = cell(file.checksum ? '已登记' : '未登记', file.checksum ? '' : 'muted', '校验');
+      if (!file.checksum) { cks.title = '服务端未登记该文件的校验和（不影响下载；秒传/去重不生效）'; }
+      tr.appendChild(cks);
 
       var actTd = document.createElement('td');
       actTd.className = 'r actions';
