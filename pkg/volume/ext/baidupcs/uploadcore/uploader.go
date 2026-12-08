@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/pipe"
 )
 
@@ -422,31 +423,9 @@ func (u *Uploader) sleep(ctx context.Context, d time.Duration) error {
 	if u.o.Env.Sleep != nil {
 		return u.o.Env.Sleep(ctx, d)
 	}
-	return sleepBackoff(ctx, d)
+	return sleepctx.WaitErr(ctx, d)
 }
 
-// sleepBackoff 等待退避（ctx 可取消）。本包自己实现：不用库的 time.Sleep（不可取消）。
-func sleepBackoff(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// verifyWithRepair 校验；失败时自愈（秒传刷新）并**复验**——**有界重试 + 退避**。
-//
-// 为什么要重试：远端「块 md5 索引」的可见性有延迟（实测同一实现/同一文件：有时刷新命中、
-// 有时 miss ⇒ md5 保持派生值）。单位只做 1 次 repair + 1 次复验命中率不足；
-// 退避重试可收敛（实测 20MiB/5 块在 3 次内收敛）。
-//
-// 语义不变：重试耗尽仍不一致 ⇒ **一律报错**（绝不静默放过数据正确性问题）。
 func (u *Uploader) verifyWithRepair(ctx context.Context, req Request, stage string) error {
 	const attempts = 6 // 块数越多，远端块索引就绪越慢（120MiB/30 块实测 4 次不够）
 	var vErr, lastRepairErr error

@@ -83,23 +83,6 @@ func retryableStatus(code int) bool {
 	return code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
 }
 
-// sleepCtx 是可被 ctx 中断的睡眠；返回 false 表示 ctx 已结束（调用方立即返回）。
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
-// retryDecision 把 `fn` 的"可重试布尔"编码进错误（`pipe.Retry` 按错误判定是否重试）。
-// 保持 doWithRetry 原有的错误契约：耗尽时对外暴露的仍是**最后一次的业务错误**。
 type retryDecision struct {
 	err       error
 	retryable bool

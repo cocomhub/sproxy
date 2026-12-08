@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/media"
 )
@@ -60,7 +61,7 @@ func (d *HybridDownloader) downloadAccountChunk(ctx context.Context, dc *downloa
 	// 仅**永久错误**（未登录/空间不足/无账号/分享失效/不支持）不重试。
 	var lastErr error
 	for attempt := 1; attempt <= hybridChunkAttempts; attempt++ {
-		if attempt > 1 && !sleepCtx(ctx, d.chunkRetryDelay(attempt-1)) {
+		if attempt > 1 && !sleepctx.Wait(ctx, d.chunkRetryDelay(attempt-1)) {
 			return lastErr
 		}
 		link, err := d.restoreAndLink(ctx, dc)

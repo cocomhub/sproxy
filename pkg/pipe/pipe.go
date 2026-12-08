@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 )
 
 // Env 是可注入的运行环境（测试可零等待；nil 字段用默认实现）。
@@ -40,17 +42,7 @@ func (e Env) sleep(ctx context.Context, d time.Duration) error {
 
 // Sleep 是可取消的等待（默认实现；**刻意不用 time.Sleep**）。
 func Sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
+	return sleepctx.WaitErr(ctx, d)
 }
 
 // ErrAttemptsExhausted 表示重试次数耗尽（包裹最后一次错误）。

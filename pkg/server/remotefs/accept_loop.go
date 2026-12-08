@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
@@ -76,7 +77,7 @@ func (r *acceptRunner) handleError(ctx context.Context, err error, backoff time.
 	if retryableAcceptError(err) {
 		backoff = nextAcceptBackoff(backoff)
 		r.logger.Warn(r.site+" accept 瞬时错误，退避重试", "error", err, "backoff", backoff)
-		if !sleepCtx(ctx, backoff) {
+		if !sleepctx.Wait(ctx, backoff) {
 			return backoff, true
 		}
 		return backoff, false

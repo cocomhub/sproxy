@@ -4,7 +4,6 @@
 package remotefs
 
 import (
-	"context"
 	"errors"
 	"net"
 	"syscall"
@@ -51,19 +50,4 @@ func nextAcceptBackoff(prev time.Duration) time.Duration {
 		return maxAcceptBackoff
 	}
 	return next
-}
-
-// sleepCtx 等待 d 后返回 true；ctx 取消则立即返回 false（供退避重试提前收敛）。
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
