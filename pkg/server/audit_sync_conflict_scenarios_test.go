@@ -35,6 +35,7 @@ func TestAuditScenario_SyncConflictResolve(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = idx.Close() })
 	h.conflictIndex = idx
+	h.wireSyncView()
 
 	id := idx.Record(syncpkg.ConflictRecord{
 		Path:   "sync-conflict.txt",
@@ -51,7 +52,7 @@ func TestAuditScenario_SyncConflictResolve(t *testing.T) {
 	req.SetPathValue("id", id)
 	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
-	h.syncResolveConflict(rec, req)
+	h.syncView.HandleResolveConflict(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resolve status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
+	"github.com/cocomhub/sproxy/pkg/server/syncview"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 
@@ -292,6 +293,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		events:            &eventbus.Service{},
 		credentials:       &credentials.Service{},
 		backup:            &backupview.Service{},
+		syncView:          &syncview.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -447,6 +449,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		})
 	})
 	h.wireBackup()
+	h.wireSyncView()
 	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
 	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
 	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)

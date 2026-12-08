@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
+	"github.com/cocomhub/sproxy/pkg/server/syncview"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 
@@ -437,6 +438,7 @@ type clusterDeps struct {
 	// notifySvc 是通知中心 HTTP 面（nil = 未装配）。
 	notifySvc     *notify.Service
 	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
+	syncView      *syncview.Service      // 同步任务/冲突 HTTP 面（nil = 未装配）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }
 

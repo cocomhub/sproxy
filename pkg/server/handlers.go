@@ -81,11 +81,15 @@ func (h *Handlers) SetFederationClient(fc *hub.FederationClient) {
 // 由 cmd/sproxy 在配置了 sync（sync.max_concurrent 或 sync_remotes）时调用。
 func (h *Handlers) SetSyncMgr(mgr *syncmgr.Manager) {
 	h.syncMgr = mgr
+	// 判据 30：syncView 的 Deps 是**值注入** ⇒ 每次 Set* 后必须重新接线
+	// （测试与运行期热注入都走这里；生产 RegisterRoutes 也会调一次）。
+	h.wireSyncView()
 }
 
 // SetConflictIndex 注入冲突索引（API 数据源；nil 清除，/api/sync/conflicts 返回 400）。
 func (h *Handlers) SetConflictIndex(idx *syncmgr.ConflictIndex) {
 	h.conflictIndex = idx
+	h.wireSyncView()
 }
 
 // LocalHandler 返回隧道内层本地文件 API handler（localMux + 中间件链，

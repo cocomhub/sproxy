@@ -120,7 +120,7 @@ func TestSyncConflicts_ResolveRelinksSidecar(t *testing.T) {
 
 	// 前置：写「带冲突标记」的文件（此时 sidecar 描述 marker 内容）。
 	marker := []byte("<<<<<<< ours/=======/theirs >>>>>>> marker")
-	if werr := h.writeConflictFile("a.txt", marker); werr != nil {
+	if werr := h.syncView.WriteConflictFile("a.txt", marker); werr != nil {
 		t.Fatalf("预置冲突文件: %v", werr)
 	}
 	if got := metaTotalSHA(t, h, "meta/a.txt.meta"); got != sha256hex(marker) {

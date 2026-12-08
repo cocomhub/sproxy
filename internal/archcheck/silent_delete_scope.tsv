@@ -27,5 +27,5 @@ pkg/server/cloudtasks/archive_tar.go	2	归档中间产物清理（任务已失�
 pkg/server/cloudtasks/group_archive.go	1	分组归档中间产物清理（同上）
 pkg/server/files_service.go	8	原子写失败的 sidecar 清理（主文件已换新，旧 sidecar 必须失效；删不掉则读侧退化为不校验，安全方向）
 pkg/server/s3/multipart.go	3	S3 multipart 失败清理半截目标 + 旧 sidecar（调用方收到 5xx，客户端会重试）
-pkg/server/sync_handler.go	1	同步失败清理（用户收到错误）
+pkg/server/syncview/handlers.go	1	同步失败清理（用户收到错误）
 pkg/transfer/transfer.go	2	转存校验失败时删除不一致目标（**必须删**：留着会让用户读到坏数据；失败则调用方错误上抛，下一步重试会覆盖）
