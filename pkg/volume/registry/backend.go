@@ -79,6 +79,15 @@ type ChunkParityRepairer interface {
 	RepairChunksFromParity(ctx context.Context, rel, backupDir string, dryRun bool) (ChunkRepairReport, error)
 }
 
+// ChunkVolumeCopyRepairer 是可选**后端**能力：用**卷内同内容副本**补缺失分块。
+//
+// 成本最低的「有源」路径：不联网盘分享、不转存、不需要本地原件——只要卷内还有一份同 sha256 的
+// 完整副本即可（真机 2026-12-08：同一部片子被重复上传到两个目录，缺块的那份正好有完整孪生）。
+// 副本自身缺块/不存在 ⇒ 明确 `ErrNoVolumeCopy`（**不适用**，不是失败）。
+type ChunkVolumeCopyRepairer interface {
+	RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir string, dryRun bool) (ChunkRepairReport, error)
+}
+
 // ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
 //
 // 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），

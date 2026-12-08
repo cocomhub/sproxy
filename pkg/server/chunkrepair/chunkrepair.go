@@ -22,6 +22,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
 )
 
 // Deps 是本包需要的装配态（窄依赖，不持有 Handlers）。
@@ -48,14 +49,18 @@ func Enabled(d Deps, volumeName string) bool {
 	if pr, ok := any(be).(registry.ChunkParityRepairer); ok && pr != nil {
 		return true
 	}
+	if cr, ok := any(be).(registry.ChunkVolumeCopyRepairer); ok && cr != nil {
+		return true
+	}
 	_, ok := any(be).(registry.ChunkMetaSourceRepairer)
 	return ok
 }
 
 // Execute 执行一次缺失分块修复（事项执行器入口）。
 //
-// 源优先级：① erasure parity（无需外部源）② `meta.source_url` 经解析器换直链（需
-// `repair_resolve_source`）。都不可用 ⇒ `issues.ErrNotApplicable`（立即转人工、不耗额度）。
+// 源优先级（按成本）：① erasure parity ② 卷内同内容副本（都是零外部依赖）③ `meta.source_url`
+// 经解析器换直链（需 `repair_resolve_source`）。都不可用 ⇒ `issues.ErrNotApplicable`
+// （立即转人工、不耗额度）。
 func Execute(ctx context.Context, d Deps, volumeName, rel string) error {
 	if d.Cfg == nil || d.VolSet == nil {
 		return fmt.Errorf("%w: 执行器未装配（缺卷集合或配置）", issues.ErrNotApplicable)
@@ -66,22 +71,61 @@ func Execute(ctx context.Context, d Deps, volumeName, rel string) error {
 	}
 	be := externalBackend(d, volumeName)
 	backup := c.RepairAutoBackupDir
-	if pr, ok := any(be).(registry.ChunkParityRepairer); ok && pr != nil {
-		if err := repairAndCheck(ctx, pr, rel, backup); err == nil {
-			slog.Info("缺失分块已自动修复（parity）", "volume", volumeName, "rel", rel)
-			return nil
-		} else if !c.RepairResolveSource {
-			return err
-		}
+	if done, serr := repairSelfContained(ctx, be, rel, backup); done {
+		slog.Info("缺失分块已自动修复（本地自愈）", "volume", volumeName, "rel", rel)
+		return nil
+	} else if serr != nil {
+		return classifyRepairErr(serr)
 	}
 	if !c.RepairResolveSource {
-		return fmt.Errorf("%w: 该卷未启用 parity 自愈，且未配置 repair_resolve_source", issues.ErrNotApplicable)
+		return fmt.Errorf("%w: 该卷无 parity/卷内副本可用，且未配置 repair_resolve_source", issues.ErrNotApplicable)
 	}
 	mr, ok := any(be).(registry.ChunkMetaSourceRepairer)
 	if !ok || mr == nil {
 		return fmt.Errorf("%w: 卷 %q 的后端不支持按 meta 来源修复", issues.ErrNotApplicable, volumeName)
 	}
 	return classifyRepairErr(repairViaMetaSource(ctx, mr, rel, backup))
+}
+
+// errNoVolumeCopySource 表示「卷内没有可用副本」（内部哨兵：只用于判断是否继续尝试下一来源）。
+var errNoVolumeCopySource = errors.New("chunkrepair: 卷内无同内容副本")
+
+// repairViaVolumeCopyIfAny 尝试卷内同内容副本修复；无该能力/无副本 ⇒ errNoVolumeCopySource。
+func repairViaVolumeCopyIfAny(ctx context.Context, be registry.ExternalBackend, rel, backup string) error {
+	cr, ok := any(be).(registry.ChunkVolumeCopyRepairer)
+	if !ok || cr == nil {
+		return errNoVolumeCopySource
+	}
+	rep, err := cr.RepairChunksFromVolumeCopy(ctx, rel, backup, false)
+	if err != nil {
+		if errors.Is(err, secretdata.ErrNoVolumeCopy) {
+			return errNoVolumeCopySource
+		}
+		return err
+	}
+	return outcomeErr(rep)
+}
+
+// repairSelfContained 尝试**零外部依赖**的两条自愈路径：① erasure parity ② 卷内同内容副本。
+//
+// 返回 (是否已完成, err)：done=true ⇒ 已修好；done=false 且 err!=nil ⇒ 真失败（退避重试有意义）；
+// done=false 且 err==nil ⇒ 两条路都不可用（是否转人工由调用方按 `repair_resolve_source` 决定）。
+// parity 失败不立刻短路：副本可能能修好（真机 2026-12-08 最后一条缺块就是 parity 不可用、副本可用）。
+func repairSelfContained(ctx context.Context, be registry.ExternalBackend, rel, backup string) (bool, error) {
+	var parityErr error
+	if pr, ok := any(be).(registry.ChunkParityRepairer); ok && pr != nil {
+		if err := repairAndCheck(ctx, pr, rel, backup); err == nil {
+			return true, nil
+		} else { //nolint:revive // 保留 parity 错误：副本也不可用时按"失败"退避（原语义）
+			parityErr = err
+		}
+	}
+	if err := repairViaVolumeCopyIfAny(ctx, be, rel, backup); err == nil {
+		return true, nil
+	} else if !errors.Is(err, errNoVolumeCopySource) {
+		return false, err
+	}
+	return false, parityErr
 }
 
 // classifyRepairErr 把修复错误分流：目标已不存在（改名/移动/删除）⇒ 事项**失效**（自动闭环），

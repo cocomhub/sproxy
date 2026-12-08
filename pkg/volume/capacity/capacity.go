@@ -1039,6 +1039,14 @@ func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir str
 	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持从 parity 修复: %w", syncpkg.ErrUnsupported)
 }
 
+// RepairChunksFromVolumeCopy 委托 inner（registry.ChunkVolumeCopyRepairer，用卷内同内容副本补块）。
+func (b *Backend) RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	if cr, ok := b.ExternalBackend.(registry.ChunkVolumeCopyRepairer); ok {
+		return cr.RepairChunksFromVolumeCopy(ctx, rel, backupDir, dryRun)
+	}
+	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持用卷内副本修复: %w", syncpkg.ErrUnsupported)
+}
+
 // RepairChunksFromURL 委托 inner（registry.ChunkURLRepairer，远端直链补缺失分块）。
 func (b *Backend) RepairChunksFromURL(ctx context.Context, rel, rawURL string, allowHosts []string,
 	backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
