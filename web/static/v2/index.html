@@ -1151,15 +1151,9 @@
   data-modal-backdrop="#v2-help-back">
   <header><h3 id="v2-help-title">快捷键</h3>
     <button class="btn btn-ghost" type="button" data-close-help>关闭</button></header>
-  <div class="sheet-body">
-    <div class="kv"><span>⌘K / Ctrl+K</span><span>命令面板</span></div>
-    <div class="kv"><span>g f / t / r / c</span><span>跳到 文件 / 传输 / 回收站 / 控制台</span></div>
-    <div class="kv"><span>j / k</span><span>列表下一行 / 上一行</span></div>
-    <div class="kv"><span>x</span><span>选中/取消选中当前行</span></div>
-    <div class="kv"><span>Enter</span><span>打开当前行（目录进入 / 文件预览）</span></div>
-    <div class="kv"><span>?</span><span>本帮助</span></div>
-    <div class="kv"><span>Esc</span><span>关闭面板/帮助/预览</span></div>
-  </div>
+  <!-- 行由 keyboard.js 的 SHORTCUTS（唯一来源）渲染：此前是手写静态行，
+       与真实实现的键位**长期漂移**（Alt+1..9 / Alt+←→ / 「/」/ Ctrl+A / Delete 都实现了却没人知道）。 -->
+  <div class="sheet-body" id="v2-help-body"></div>
 </div>
 <!-- error-text.js 必须最先：各视图在求值期就取其别名（window.v2err） -->
 <script src="util.js"></script>
