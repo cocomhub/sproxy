@@ -14,7 +14,8 @@ const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 test('翻页时把 pagingText 写入 #v2-live（首屏不播）', () => {
   assert.match(src, /function announce\(text\) \{\s*\n\s*var live = el\('v2-live'\);/);
   assert.match(src, /var lastTaskPagerKey = null;/);
-  assert.match(src, /if \(lastTaskPagerKey !== null && key !== lastTaskPagerKey && pagerText\) \{ announce\(pagerText\); \}/);
+  // 翻页播报（筛选/排序另有 pendingFilterAnnounce 分支，见 filter_announce.test.js）。
+  assert.match(src, /\} else if \(lastTaskPagerKey !== null && key !== lastTaskPagerKey && pagerText\) \{/);
 });
 
 test('播报容器是 polite 的 status（不打断读屏）', () => {

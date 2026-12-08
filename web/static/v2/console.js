@@ -502,6 +502,10 @@
   /** renderPager 用**服务端** `total` 渲染页码（clientTotal 已被服务端过滤取代）。 */
   // lastTaskPagerKey：上一次渲染的分页指纹（仅用于判断「页真的变了」⇒ 才播报）。
   var lastTaskPagerKey = null;
+  // pendingFilterAnnounce：筛选/排序变更后，等**新数据回来**再播报（"已筛选，共 N 项"）。
+  // 为什么（2026-12-07，人工使用体验 / 无障碍）：改筛选后表格整块替换、分页也可能回到第 1 页，
+  // 但若总条数恰好没变（或用户改的是排序），`renderPager` 的指纹判据不会触发 ⇒ 读屏用户听不到任何反馈。
+  var pendingFilterAnnounce = false;
 
   function renderPager() {
     var label = el('v2-cs-tasks-page');
@@ -514,7 +518,13 @@
     if (label) { label.textContent = pagerText; }
     // 页变化才播报（首屏不播：加载即读标题，重复反而吵）。
     var key = tasks.page + '/' + pages + '/' + tasks.total;
-    if (lastTaskPagerKey !== null && key !== lastTaskPagerKey && pagerText) { announce(pagerText); }
+    if (pendingFilterAnnounce && pagerText) {
+      // 筛选/排序已生效：播报「已按筛选显示，第 X / Y 页 · 共 N 项」。
+      announce('筛选已应用：' + pagerText);
+      pendingFilterAnnounce = false;
+    } else if (lastTaskPagerKey !== null && key !== lastTaskPagerKey && pagerText) {
+      announce(pagerText);
+    }
     lastTaskPagerKey = key;
     if (prev) { prev.disabled = tasks.page <= 1; }
     if (next) { next.disabled = tasks.page >= pages; }
@@ -1399,6 +1409,8 @@
         window.v2toast('warn', '筛选已变更，已清空所选');
       }
       tasks.selected = Object.create(null);
+      // 置标志：新数据回来后在 renderPager 里播报「筛选已应用：第 X / Y 页 · 共 N 项」。
+      pendingFilterAnnounce = true;
       renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
     };
     var ts = el('v2-cs-tasks-status');
