@@ -199,6 +199,9 @@
       tr.appendChild(pickTd);
 
       var nameTd = document.createElement('td');
+      // `clip`：超长文件名/路径必须换行（`overflow-wrap:anywhere`），否则整张表被撑宽、
+      // 右侧操作列被推到屏幕外（`.clip` 样式早就有、但此前**没有任何视图用它**）。
+      nameTd.className = 'clip';
       var link = document.createElement('a');
       link.href = file.isDir ? hashForSubdir(state.query ? file.name : f.joinSubdir(subdir, file.name)) : '#';
       if (!file.isDir) { link.setAttribute('data-preview', file.name); }

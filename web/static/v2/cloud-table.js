@@ -94,7 +94,8 @@
         tr.appendChild(pickTd);
       }
       var nameTd = document.createElement('td');
-      nameTd.className = 'mono';
+      // `clip`：任务名回落到 URL 时可能极长（带查询串）⇒ 必须换行，否则把状态/进度列挤出屏幕。
+      nameTd.className = 'clip mono';
       nameTd.setAttribute('data-label', '任务');
       nameTd.textContent = t.filename || t.url || t.id;
       if (t.filename && t.url) { nameTd.title = t.url; }
