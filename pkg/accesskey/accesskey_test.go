@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	// P573 防循环：pkg/accesskey 主包不 import pkg/tunnel（tunnel 薄委托 accesskey，
 	// 反向依赖会成环）；ParseMesh 与 tunnel 委托的等价性由 pkg/tunnel/tunnel_test.go
 	// TestAccessKeyMesh 的同一语料保证，本文件不再直接引用 tunnel。
+
+	"github.com/cocomhub/sproxy/internal/hexstr"
 )
 
 // TestKindStatus 枚举值契约（规格 5 固定值）。
@@ -162,7 +165,7 @@ func TestGeneratePair(t *testing.T) {
 	}
 	// AK 随机段全 hex 且高熵（非全 0 / 非全 f）。
 	randPart := strings.TrimPrefix(ak, AccessKeyPrefix)
-	if !isValidHexLen(randPart, AccessKeyHexLen*2) {
+	if !hexstr.IsHexN(randPart, AccessKeyHexLen*2) {
 		t.Errorf("ak 随机段应全为 %d 个 hex 字符, got %q", AccessKeyHexLen*2, randPart)
 	}
 	if isLowEntropy(randPart) {
@@ -185,19 +188,6 @@ func TestGeneratePair(t *testing.T) {
 	if ak == ak2 || sk == sk2 {
 		t.Error("expected two generated pairs to differ")
 	}
-}
-
-// isValidHexLen 判断 s 是否恰为 n 个 hex 字符。
-func isValidHexLen(s string, n int) bool {
-	if len(s) != n {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if !isHexChar(s[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // isLowEntropy 粗略检测低熵随机段（全 0 / 全 f / 全同字符），用于高熵断言。

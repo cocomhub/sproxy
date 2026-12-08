@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/cocomhub/sproxy/internal/hexstr"
 )
 
 // register_direct.go 实现 **presign 直传对象的登记**（2026-10-14 P0 收口）。
@@ -60,18 +62,7 @@ func (s *Service) RegisterDirectUpload(ctx context.Context, in DirectUploadInput
 
 // IsSHA256Hex 判定 s 是否为 64 位十六进制 SHA-256（大小写不敏感；空串 → false）。
 func IsSHA256Hex(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-		default:
-			return false
-		}
-	}
-	return true
+	return hexstr.IsHexN(s, 64)
 }
 
 // 编译期守卫：登记入参的形状与内核一致（防未来漂移）。

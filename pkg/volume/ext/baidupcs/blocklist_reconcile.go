@@ -6,6 +6,8 @@ package baidupcs
 import (
 	"context"
 	"strings"
+
+	"github.com/cocomhub/sproxy/internal/hexstr"
 )
 
 // reconcileBlockList 比较远端 `block_list` 与本地分块 md5 列表（依据 docs/external-dependencies.md §7.8.5 实测）。
@@ -24,7 +26,7 @@ func reconcileBlockList(remote, local []string) (equal, decidable bool) {
 		return false, false
 	}
 	for i := range remote {
-		if !isHex32Str(remote[i]) || !isHex32Str(local[i]) {
+		if !hexstr.IsHexN(remote[i], 32) || !hexstr.IsHexN(local[i], 32) {
 			return false, false
 		}
 	}
@@ -42,25 +44,10 @@ func reconcileBlockList(remote, local []string) (equal, decidable bool) {
 // 也出现过 `23c82fb98j92d22b2632be89eeb6cee8`（**33 位且含非法字符 `j`**）
 // ⇒ **只看形态会误判权威**，必须与实际值逐字比对。
 func md5Authoritative(remoteMD5, wantMD5 string) bool {
-	if !isHex32Str(remoteMD5) || !isHex32Str(wantMD5) {
+	if !hexstr.IsHexN(remoteMD5, 32) || !hexstr.IsHexN(wantMD5, 32) {
 		return false
 	}
 	return strings.EqualFold(remoteMD5, wantMD5)
-}
-
-// isHex32Str 判断是否为合法 32 位 hex（百度"可信 md5"的形态）。
-func isHex32Str(s string) bool {
-	if len(s) != 32 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-		if !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // blockListProvider 是**可选能力**：返回远端对象的**分块 md5 列表**（`block_list`）。
