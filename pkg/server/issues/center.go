@@ -24,26 +24,59 @@ type Center struct {
 	manager *Manager
 }
 
+// 内建默认（配置未给时使用）。
+const (
+	defaultTickBudget  = 20
+	defaultItemTimeout = 3 * time.Minute
+	defaultMaxAttempts = 5
+)
+
+// Tuning 是可调的执行节奏（配置驱动；零值 ⇒ 用内建默认，保证既有部署零回归）。
+type Tuning struct {
+	// TickBudget 是单轮最多执行多少条（0 ⇒ 默认 20）。
+	TickBudget int
+	// ItemTimeout 是单条执行超时（0 ⇒ 默认 3m）：一条卡住不得吃掉整轮。
+	ItemTimeout time.Duration
+	// MaxAttempts 是单条重试上限（0 ⇒ 默认 5），达上限转人工。
+	MaxAttempts int
+}
+
 // NewIssueCenter 在 `storePath` 建立事项账本（空路径 ⇒ 退化为内存存储，仅用于测试/禁用持久化）。
 func NewIssueCenter(storePath string) *Center {
+	return NewIssueCenterWith(storePath, Tuning{})
+}
+
+// NewIssueCenterWith 同 NewIssueCenter，但可配置执行节奏（运维调参用）。
+func NewIssueCenterWith(storePath string, t Tuning) *Center {
 	var st Store
 	if storePath == "" {
 		st = NewMemStore()
 	} else {
 		st = NewFileStore(storePath)
 	}
+	budget, itemTimeout, maxAttempts := t.TickBudget, t.ItemTimeout, t.MaxAttempts
+	if budget <= 0 {
+		budget = defaultTickBudget
+	}
+	if itemTimeout <= 0 {
+		itemTimeout = defaultItemTimeout
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxAttempts
+	}
 	return &Center{manager: New(Options{
 		Store: st,
 		// 定期重试的退避：首次 5 分钟，指数增长，上限 1 小时（与"最终必须成功"配套：
 		// 有界重试 + 达上限转人工，绝不无限重试也绝不静默放弃）。
 		RetryBackoff: 5 * time.Minute,
-		MaxAttempts:  5,
+		MaxAttempts:  maxAttempts,
 		MaxBackoff:   time.Hour,
 		// 单 tick 最多执行 20 条：`RunDue` 串行，而 `blob_pending_verify` 单条最多等 90s
 		// 远端可见 ⇒ 不设预算时一个 tick 可跑数小时，**其他 kind 被饿死**（2026-12-02 实测：
 		// 5 条 blob_md5_unconverged 的 attempts 恒 0、last_seen 停在 1 小时前）。
 		// 配合 `dueInterleaved` 的按 kind 轮转，保证跨 kind 公平推进。
-		TickBudget: 20,
+		TickBudget:  budget,
+		ItemTimeout: itemTimeout,
 	})}
 }
 

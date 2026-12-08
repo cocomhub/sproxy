@@ -1395,7 +1395,11 @@ func (rt *runServerRuntime) setupServerCore() error {
 	// Web UI 查看与处理，并由调度器定期重试。账本落 <storage_root>/meta/state/issues.json。
 	//
 	// 注意：IssueCenter 必须在 secret 后端**注册之前**创建，因为注册即注入（否则上报是 no-op）。
-	issueCenter := issues.NewIssueCenter(issues.DefaultIssuesStorePath(cfg.StorageRoot))
+	issueCenter := issues.NewIssueCenterWith(issues.DefaultIssuesStorePath(cfg.StorageRoot), issues.Tuning{
+		TickBudget:  cfg.Issues.TickBudget,
+		ItemTimeout: cfg.Issues.ItemTimeout,
+		MaxAttempts: cfg.Issues.MaxAttempts,
+	})
 	rt.issueCenter = issueCenter
 	// 「blob md5 未收敛」待复查接线：**必须在卷后端类型注册/卷装配之前**建立，
 	// 否则 baidupcs 后端构造时读到的接线器仍为 nil（能力静默关闭）。
