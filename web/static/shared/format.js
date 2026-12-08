@@ -32,6 +32,16 @@
     return (i === 0 ? String(Math.round(v)) : v.toFixed(2)) + ' ' + UNITS[i];
   }
 
+  /**
+   * 容量展示：<=0（含 null/未设置）表示**不限**，不能渲染成 `0 B`
+   * （`0 B` 会被读成「容量已满/零容量」，与服务端 `capacity=0 ⇒ 不限` 的语义相反）。
+   */
+  function formatCapacity(n) {
+    var v = Number(n);
+    if (n == null || !isFinite(v) || v <= 0) { return '不限'; }
+    return formatSize(v);
+  }
+
   /** 时间戳 → 本地 MM-DD HH:mm；自动识别 UnixNano / 毫秒；0/非法 → '—'。 */
   function formatTime(ts) {
     var v = Number(ts);
@@ -63,5 +73,5 @@
     return day + ' 天 ' + (hour % 24) + ' 小时';
   }
 
-  return { formatSize: formatSize, formatTime: formatTime, formatDuration: formatDuration };
+  return { formatSize: formatSize, formatCapacity: formatCapacity, formatTime: formatTime, formatDuration: formatDuration };
 });
