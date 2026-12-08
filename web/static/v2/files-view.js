@@ -255,9 +255,14 @@
 
   function syncSelection() {
     var n = Object.keys(state.selected).length;
+    // 禁用态必须说明原因（与上传入口同一纪律，2026-12-07）：此前只是把批量按钮置灰，
+    // 用户勾错地方（或没看到行内复选框）时不知道"为什么不能点"。
+    var why = '先勾选文件（可用表头复选框全选已加载项）';
     ['v2-batch-delete', 'v2-batch-rename', 'v2-batch-archive'].forEach(function (id) {
       var b = el(id);
-      if (b) { b.disabled = n === 0; }
+      if (!b) { return; }
+      b.disabled = n === 0;
+      if (n === 0) { b.title = why; } else { b.removeAttribute('title'); }
     });
     var all = el('v2-select-all');
     if (all) { all.checked = n > 0 && n === state.files.length; }
