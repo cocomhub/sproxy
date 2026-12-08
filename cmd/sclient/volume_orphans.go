@@ -51,6 +51,9 @@ func pollOrphanAudit(
 	cmd *cobra.Command, ios cli.IOStreams, c orphanAuditorClient,
 	volume string, refresh, wait bool, interval time.Duration,
 ) error {
+	// 记录**调用方是否要求刷新**：循环里会把 refresh 置 false（避免每轮都重新触发审计），
+	// 不能用它判断"结果是缓存还是现场值"（真机 2026-12-08：带 --refresh 仍提示"未刷新"）。
+	triggered := refresh
 	var printer jobStatePrinter
 	for {
 		body, code, err := c.VolumeOrphans(cmd.Context(), volume, refresh)
@@ -64,7 +67,7 @@ func pollOrphanAudit(
 			ios.WriteOutLine("%s", line)
 		}
 		if code == http.StatusOK || !wait {
-			if !refresh {
+			if !triggered {
 				// 结果可能是**上一次审计的缓存**（服务端复用上次结果）——真机 2026-12-08：
 				// 看缓存结果误判「缺块仍存在/无 owner」；提示取现场值的办法。
 				ios.WriteWarnLine("提示：以上为服务端**上次审计结果**（未刷新）；要现场值请加 --refresh")
