@@ -49,7 +49,7 @@ func TestTierWarm_TwoStageDowngrade(t *testing.T) {
 	}
 
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	// 第一级：hot → warm（old.txt 应在 warm1 卷）。
 	warmTnt := h.volumeTenant("warm1", "")
@@ -72,7 +72,7 @@ func TestTierWarm_TwoStageDowngrade(t *testing.T) {
 	if err := os.Chtimes(warmAbs, time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("Chtimes2: %v", err)
 	}
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	coldTnt := h.volumeTenant("cold1", "")
 	if coldTnt == nil || coldTnt.Root() == nil {
@@ -112,7 +112,7 @@ func TestTierWarm_IndependentThreshold(t *testing.T) {
 	}
 
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	// 应落在 warm（未超 warm 阈值 → 不降 cold）。
 	warmTnt := h.volumeTenant("warm1", "")
@@ -148,7 +148,7 @@ func TestTierWarm_NoWarmFallbackToCold(t *testing.T) {
 	}
 
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	coldTnt := h.volumeTenant("cold1", "")
 	if _, err := coldTnt.Root().Stat("user/big.txt"); err != nil {
@@ -220,7 +220,7 @@ func TestTierWarm_WarmThresholdNotHotThreshold(t *testing.T) {
 	}
 
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce() // hot → warm
+	tm.ScanOnce() // hot → warm
 	warmTnt := h.volumeTenant("warm1", "")
 	if _, err := warmTnt.Root().Stat("user/keep-warm.txt"); err != nil {
 		t.Fatalf("第一次 scan 应降级到 warm，stat err: %v", err)
@@ -233,7 +233,7 @@ func TestTierWarm_WarmThresholdNotHotThreshold(t *testing.T) {
 		t.Fatalf("Chtimes(warm): %v", err)
 	}
 
-	tm.scanOnce() // warm 阈值（1h）未达 ⇒ 不得再降 cold
+	tm.ScanOnce() // warm 阈值（1h）未达 ⇒ 不得再降 cold
 	coldTnt := h.volumeTenant("cold1", "")
 	if _, err := coldTnt.Root().Stat("user/keep-warm.txt"); err == nil {
 		t.Fatal("warm 档误用了 hot 阈值（MaxAgeWarm 未接线）：2 分钟不应降到 cold")

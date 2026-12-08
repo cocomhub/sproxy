@@ -88,7 +88,7 @@ func TestTier_DowngradeMovesOldBigFileToCold(t *testing.T) {
 
 	// 手动执行一次降级扫描（等 ticker 不可靠）。
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	// 断言：文件已迁到 cold 卷（cold 卷租户 user 桶存在该文件）。
 	coldTnt := h.volumeTenant("cold1", "")
@@ -121,7 +121,7 @@ func TestTier_DowngradeSkipsYoungSmallFiles(t *testing.T) {
 
 	h := registeredHandlersFrom(t, cfgPtr)
 	tm := newTierManager(h, time.Hour)
-	tm.scanOnce()
+	tm.ScanOnce()
 
 	// small.txt（5 字节 < MinSizeHot 100）不应迁移。
 	hotTnt := h.volumeTenant("default", "")

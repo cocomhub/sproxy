@@ -43,7 +43,7 @@ func TestAuditScenario_TierDowngradeAndPromote(t *testing.T) {
 	}
 
 	m := newTierManager(h, time.Minute)
-	m.scanOnce()
+	m.ScanOnce()
 
 	entries, _ := h.readAuditEvents(context.Background(), audit.EntryFilter{Action: "volume_tier_downgrade"}, 0, false)
 	if len(entries) == 0 {
