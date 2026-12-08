@@ -381,21 +381,23 @@ func TestEngineSync_ContextPreCancelled(t *testing.T) {
 }
 
 // gateFS 在首次 WriteFile 时阻塞，用于确定性测试 ctx 取消。
+// gateFS 让写入**阻塞到 ctx 取消**（用于「取消发生在写入中途」的确定性用例）。
+//
+// 为什么不再用 `release` 通道放行（2026-12-08 flake 修复）：`cancel()` 之后紧跟
+// `close(release)` 时，两个 channel 同时就绪 ⇒ `select` **随机**选 branch；选中
+// `release` 时底层写入照常完成（LocalFS 不检查 ctx）⇒ 引擎可能跑完全部文件并返回
+// `nil`，而用例断言的是 `context.Canceled`（实测高负载全包运行时偶发失败）。
+// 去掉放行通道后，写入只能被 ctx 打断 ⇒ 结果与调度无关。
 type gateFS struct {
 	FS
 	firstWrite chan struct{}
-	release    chan struct{}
 	once       sync.Once
 }
 
 func (g *gateFS) WriteFile(ctx context.Context, key LogicalKey, p string, r io.Reader, size, mtime int64) error {
 	g.once.Do(func() { close(g.firstWrite) })
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return g.FS.WriteFile(ctx, LogicalKey{}, p, r, size, mtime)
+	<-ctx.Done() // 只有取消能放行：分支唯一 ⇒ 无随机性
+	return ctx.Err()
 }
 
 func TestEngineSync_ContextCancelMidSync(t *testing.T) {
@@ -408,7 +410,7 @@ func TestEngineSync_ContextCancelMidSync(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	dst := &gateFS{FS: NewLocalFS(dstRoot, nil), firstWrite: make(chan struct{}), release: make(chan struct{})}
+	dst := &gateFS{FS: NewLocalFS(dstRoot, nil), firstWrite: make(chan struct{})}
 	job := &Job{Direction: DirectionPush, Src: "", Dst: "", Recursive: true, ConflictPolicy: ConflictSkip}
 	engine := &Engine{Concurrency: 2}
 
@@ -420,8 +422,7 @@ func TestEngineSync_ContextCancelMidSync(t *testing.T) {
 	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待首次写入超时")
 	}
-	cancel()
-	close(dst.release)
+	cancel() // 写入阻塞只由 ctx 解除（见 gateFS 注释）
 
 	select {
 	case err := <-done:
@@ -738,7 +739,7 @@ func TestEngineSync_ContextCancel_SelectBranch(t *testing.T) {
 		writeTestFile(t, srcRoot, "f"+string(rune('a'+i))+".txt", "data")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	dst := &gateFS{FS: NewLocalFS(t.TempDir(), nil), firstWrite: make(chan struct{}), release: make(chan struct{})}
+	dst := &gateFS{FS: NewLocalFS(t.TempDir(), nil), firstWrite: make(chan struct{})}
 	job := &Job{Direction: DirectionPush, Src: "", Dst: "", Recursive: true, ConflictPolicy: ConflictSkip}
 	engine := &Engine{Concurrency: 1} // 单槽：一个在写，其余排队在 select
 
@@ -749,8 +750,7 @@ func TestEngineSync_ContextCancel_SelectBranch(t *testing.T) {
 	case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
 		t.Fatalf("等待首次写入超时")
 	}
-	cancel()
-	close(dst.release)
+	cancel() // 写入阻塞只由 ctx 解除（见 gateFS 注释）
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
