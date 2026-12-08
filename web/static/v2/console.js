@@ -558,8 +558,18 @@
     var sel = selectedStatusList();
     var canRetry = sel.some(function (t) { return t.status === 'failed' || t.status === 'cancelled'; });
     var canCancel = sel.some(function (t) { return t.status === 'pending' || t.status === 'downloading'; });
-    var r = el('v2-cs-tasks-retry'); if (r) { r.disabled = !canRetry; }
-    var c = el('v2-cs-tasks-cancel'); if (c) { c.disabled = !canCancel; }
+    // 禁用态必须**说明原因**（2026-12-07，人工使用体验）：此前只是把按钮置灰，
+    // 用户勾了几个任务后按钮仍不可点、也不知道为什么（"我明明选了"）。
+    var explain = function (btn, enabled, whyEmpty, whyNoMatch) {
+      if (!btn) { return; }
+      btn.disabled = !enabled;
+      if (enabled) { btn.removeAttribute('title'); return; }
+      btn.title = sel.length === 0 ? whyEmpty : whyNoMatch;
+    };
+    explain(el('v2-cs-tasks-retry'), canRetry,
+      '先勾选任务（可跨页）', '所选任务里没有「失败 / 已取消」的');
+    explain(el('v2-cs-tasks-cancel'), canCancel,
+      '先勾选任务（可跨页）', '所选任务里没有「排队中 / 进行中」的');
     // 选择条：跨页选择必须可见（否则用户不知道"已选 3 项"里有两项在别的页）。
     var label = el('v2-cs-tasks-sel');
     var clear = el('v2-cs-tasks-sel-clear');
