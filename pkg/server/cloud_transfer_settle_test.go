@@ -5,7 +5,7 @@ package server
 
 // cloud_transfer_settle_test.go 锁定**转存产物写侧结算 → 删除侧释放的对称性**（遗留②根治，端到端）：
 // cloud 转存直写目标卷 FS（不经 pkg/files 路由写内核），故必须由转存侧把产物字节结算进 owner
-// 配额账本（与删除侧 `releaseExternalDeleteQuota` 同一 Scope、同一测量口径 = filesPhysFootprinter），
+// 配额账本（与删除侧 `releaseExternalDeleteQuota` 同一 Scope、同一测量口径 = filesphys.Footprinter），
 // 否则删除该产物时会做「**未曾提交的释放**」——扣掉同账本其它对象的占用（少计 ⇒ 过度准入）。
 
 import (
@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/filesphys"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -77,7 +79,7 @@ func newSettleCloudManager(t *testing.T, h *Handlers, sm *capacity.StorageManage
 		},
 		TargetQuotaScopeFor: h.quotaScopeFor,
 		TargetPhysChargeFor: func(volumeName, owner, remotePath string) (int64, bool) {
-			return filesPhysFootprinter{h: h}.PhysFootprint(volumeName, owner, remotePath)
+			return filesphys.Footprinter{Set: func() *registry.Set { return h.volSet }}.PhysFootprint(volumeName, owner, remotePath)
 		},
 	})
 	t.Cleanup(mgr.Close)

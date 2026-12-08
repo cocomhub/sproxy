@@ -34,3 +34,4 @@ pkg/volume/capacity/ledger.go	1	账本自身的读写（`meta/quota/` 保留区�
 pkg/server/source_volume.go	1	源定位（分享/AI 抽样/版本可见性）：经 volSet.External(卷).FS() 后**立即**套 trusted.Guard(Wrap)（与下载/转存同一装饰链；封印由装配处 SealBackend 保证）
 pkg/volume/registry/views.go	1	U2 统一取卷入口 VolumeView：`sv.FS()` 取**装配期已登记**的统一存储卷数据面（本地 localBackend / 外部 capacity.Backend），随后**必套** trusted.Guard/Wrap 装饰链（内置默认或装配层覆盖）⇒ 不新增封印绕过面（消费方拿到的恒为装饰后视图）
 pkg/server/externalsource/source.go	1	外部卷下载源：只读探测（下放 P3）
+pkg/server/filesphys/footprinter.go	1	物理足迹适配器：只读 `set.VolumeView(name, ViewUser)` 取**已装饰的用户视图**（与装配层 externalFSFor 同源），用于量化真实物理占用；不写入、不触碰封印，也不绕过 Guard/Wrap。

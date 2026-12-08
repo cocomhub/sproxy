@@ -14,6 +14,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/filesphys"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
+
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -190,7 +193,7 @@ func (a *cloudTasksAdapter) LocalPool(name string) *quota.Pool {
 }
 
 func (a *cloudTasksAdapter) PhysFootprint(name, owner, userRel string) (int64, bool) {
-	return filesPhysFootprinter{h: a.h}.PhysFootprint(name, owner, userRel)
+	return filesphys.Footprinter{Set: func() *registry.Set { return a.h.volSet }}.PhysFootprint(name, owner, userRel)
 }
 
 // ---- Quota ----
