@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestPollMetaAudit_PrintsOncePerState(t *testing.T) {
 		codes:  []int{202, 202, 202, 200},
 	}
 	var out bytes.Buffer
-	ios := cli.IOStreams{Out: &out}
+	ios := cli.IOStreams{Out: &out, ErrOut: io.Discard}
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	if err := pollMetaAudit(cmd, ios, c, "vol", true, true, time.Millisecond); err != nil {
@@ -134,7 +135,7 @@ func TestPollOrphanAudit_PrintsOncePerState(t *testing.T) {
 	c := &fakeOrphanClient{bodies: [][]byte{running, running, running, done}, codes: []int{202, 202, 202, 200}}
 	var out bytes.Buffer
 	cmd := newBareCmd(t)
-	if err := pollOrphanAudit(cmd, cli.IOStreams{Out: &out}, c, "vol", true, true, time.Millisecond); err != nil {
+	if err := pollOrphanAudit(cmd, cli.IOStreams{Out: &out, ErrOut: io.Discard}, c, "vol", true, true, time.Millisecond); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 	if lines := nonEmptyLines(out.String()); len(lines) != 2 {
@@ -155,4 +156,29 @@ func (f *fakeOrphanClient) VolumeOrphans(context.Context, string, bool) ([]byte,
 	b, c := f.bodies[f.i], f.codes[f.i]
 	f.i++
 	return b, c, nil
+}
+
+// TestPollMetaAudit_WarnsWhenCached 未加 --refresh ⇒ 必须提示「结果是缓存的」（真机 2026-12-08：
+// 看缓存结果误判「仍有缺块/无 owner」，白查半小时）。
+func TestPollMetaAudit_WarnsWhenCached(t *testing.T) {
+	t.Parallel()
+	done := []byte(`{"state":"done","report":{}}`)
+	c := &fakeMetaAuditClient{bodies: [][]byte{done}, codes: []int{200}}
+	var out, errOut bytes.Buffer
+	cmd := newBareCmd(t)
+	if err := pollMetaAudit(cmd, cli.IOStreams{Out: &out, ErrOut: &errOut}, c, "vol", false, true, time.Millisecond); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "上次审计结果") {
+		t.Fatalf("未刷新时应提示缓存：stderr=%q", errOut.String())
+	}
+	// 加 --refresh 则**不得**提示。
+	c2 := &fakeMetaAuditClient{bodies: [][]byte{done}, codes: []int{200}}
+	errOut.Reset()
+	if err := pollMetaAudit(cmd, cli.IOStreams{Out: &out, ErrOut: &errOut}, c2, "vol", true, true, time.Millisecond); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if strings.Contains(errOut.String(), "上次审计结果") {
+		t.Fatalf("刷新时不应提示缓存：stderr=%q", errOut.String())
+	}
 }

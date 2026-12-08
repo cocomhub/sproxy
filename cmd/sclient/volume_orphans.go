@@ -64,6 +64,11 @@ func pollOrphanAudit(
 			ios.WriteOutLine("%s", line)
 		}
 		if code == http.StatusOK || !wait {
+			if !refresh {
+				// 结果可能是**上一次审计的缓存**（服务端复用上次结果）——真机 2026-12-08：
+				// 看缓存结果误判「缺块仍存在/无 owner」；提示取现场值的办法。
+				ios.WriteWarnLine("提示：以上为服务端**上次审计结果**（未刷新）；要现场值请加 --refresh")
+			}
 			return nil
 		}
 		refresh = false // 只在首轮请求刷新，后续轮询只查状态
