@@ -13,6 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+	"github.com/cocomhub/sproxy/pkg/server/share"
+	"github.com/cocomhub/sproxy/pkg/server/syncview"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -52,11 +57,15 @@ func newAssemblyTestHandlers(t *testing.T, storageRoot string) *Handlers {
 		quotaScopes:          make(map[string]*quota.Scope),
 		quotaBuckets:         make(map[string]map[string]*quota.Scope),
 		skipFileMetaAssembly: true,
+		shareSvc:             &share.Service{}, syncView: &syncview.Service{}, backup: &backupview.Service{}, events: &eventbus.Service{},
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	// 测试夹具：把「配额不足 ⇒ 排队重试」的等待上限压到最小（生产恒 0 = 30s 默认，语义不变）——
 	// 否则大量「能放下但当前用量不够」的用例各白等 30s，累计触发 5min 包超时（CI 实测）。
 	h.quotaWaitTimeout = 50 * time.Millisecond
+	h.wireShare()
+	h.wireSyncView()
+	h.wireBackup()
 	return h
 }
 

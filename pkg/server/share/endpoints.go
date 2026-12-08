@@ -1,10 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// share.go 是分享域的 **HTTP 面**（创建/访问/列表/撤销）。存储实现已下沉
+// go 是分享域的 **HTTP 面**（创建/访问/列表/撤销）。存储实现已下沉
 // pkg/server/share；本文件只做请求解析、源解析与响应写出。
 
-package server
+package share
 
 import (
 	"context"
@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/sourceview"
+	"github.com/cocomhub/sproxy/pkg/storage"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/internal/httpx"
@@ -26,31 +29,34 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
-	"github.com/cocomhub/sproxy/pkg/server/share"
 )
 
-func (h *Handlers) createShareHandler(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, share.MaxShareBodySize)
+func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxShareBodySize)
 
-	req, ok := h.parseShareCreateRequest(w, r)
+	req, ok := s.parseCreateRequest(w, r)
 	if !ok {
 		return
 	}
 	if req.Filename == "" {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
 		return
 	}
 	remotePath, err := pathguard.ValidateFilePath(req.Filename)
 	if err != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
 		return
 	}
 
-	owner, src, ok := h.resolveShareSource(w, r, remotePath, req.Volume)
+	owner, src, ok := s.resolveSource(w, r, remotePath, req.Volume)
 	if !ok {
 		return
 	}
-	if !h.validateShareSourceFile(w, src) {
+	if !s.validateSourceFile(w, src) {
 		return
 	}
 	ttl, ok := resolveShareTTL(w, req.TTL)
@@ -59,34 +65,36 @@ func (h *Handlers) createShareHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 访问口令：只存 scrypt 哈希（明文不落盘、不入审计）。
-	pwHash, pwErr := share.HashSharePassword(req.Password)
+	pwHash, pwErr := HashSharePassword(req.Password)
 	if pwErr != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "口令加密失败"}, http.StatusInternalServerError)
+		sendJSON(w, CreateResponse{Success: false, Message: "口令加密失败"}, http.StatusInternalServerError)
 		return
 	}
-	link, err := h.shareStore.Create(share.Spec{
+	link, err := s.shares().Create(Spec{
 		Filename: req.Filename, TenantID: src.TenantID, Rel: src.Rel, Volume: src.Volume,
 		Owner: authn.ActorFrom(r.Context()),
 		TTL:   ttl, MaxDownloads: req.MaxDownloads, OneTime: req.OneTime, ReadOnly: req.ReadOnly,
 		WatermarkSeed: req.Watermark, PasswordHash: pwHash,
 	})
 	if err != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "创建分享链接失败"}, http.StatusInternalServerError)
+		sendJSON(w, CreateResponse{Success: false, Message: "创建分享链接失败"}, http.StatusInternalServerError)
 		return
 	}
 
 	// 分享创建 = 授权变更——发布 share 事件供订阅者感知（fileEvent 载荷只带
 	// action/owner/rel/size，**不含 token/password**，无泄露风险）。
 	// size = 分享文件大小；rel 去 user/ 前缀（与事件流既有形态一致）。
-	h.eventBus().OnFileEvent(files.EventShare, owner, strings.TrimPrefix(src.Rel, "user/"), src.Size)
+	if s.emitEvent != nil {
+		s.emitEvent(r.Context(), owner, strings.TrimPrefix(src.Rel, "user/"), string(files.EventShare), src.Size)
+	}
 
 	// 分享创建 = 授权变更（安全敏感）⇒ 必须审计（object 用 token，detail 记文件名）。
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "share_create", ObjectType: "share", Object: link.Token, Result: AuditResultSuccess,
+	s.audit(r.Context(), Record{
+		Action: "share_create", ObjectType: "share", Object: link.Token, Result: ResultSuccess,
 		Detail: "file=" + link.Filename,
 	})
 
-	sendJSONResponse(w, share.CreateResponse{
+	sendJSON(w, CreateResponse{
 		Success:      true,
 		Token:        link.Token,
 		Filename:     link.Filename,
@@ -99,15 +107,18 @@ func (h *Handlers) createShareHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseShareCreateRequest 解析分享创建请求体并校验 body 完整性（I-3：读满触发 bodyValidator EOF 哈希校验）。
-func (h *Handlers) parseShareCreateRequest(w http.ResponseWriter, r *http.Request) (*shareCreateRequest, bool) {
+func (s *Service) parseCreateRequest(w http.ResponseWriter, r *http.Request) (*shareCreateRequest, bool) {
+	if s == nil {
+		return nil, false
+	}
 	var req shareCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "请求体解析失败"}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: "请求体解析失败"}, http.StatusBadRequest)
 		return nil, false
 	}
 	// I-3：读完全部 body 触发 bodyValidator EOF 哈希校验（Decode 不读到 EOF）。
 	if err := httpx.DrainAndVerifyBody(r); err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgBadRequest}, http.StatusBadRequest)
 		return nil, false
 	}
 	return &req, true
@@ -119,25 +130,29 @@ func (h *Handlers) parseShareCreateRequest(w http.ResponseWriter, r *http.Reques
 // 缺陷修复（2026-10-21）：此前只经 `locateOwnerFile`（**本地卷租户根**）定位 ⇒ 外部卷
 // （加密卷/网盘卷/S3）上的文件创建分享恒 404。现在按 `hint`（请求体/查询参数 `volume`）
 // 或自动定位（本地卷优先，未命中再扫 owner 视图内外部卷）。
-func (h *Handlers) resolveShareSource(w http.ResponseWriter, r *http.Request, remotePath, hint string) (owner string, src *ownerSource, ok bool) {
-	owner = normalizeOwner(ownerFromRequest(r))
-	tnt0 := h.tenantFor(owner)
+func (s *Service) resolveSource(w http.ResponseWriter, r *http.Request, remotePath, hint string) (owner string, src *sourceview.Source, ok bool) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return "", nil, false
+	}
+	owner = storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	tnt0 := s.tenant(owner)
 	if tnt0 == nil || tnt0.Root() == nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
 		return "", nil, false
 	}
 	rel, relOK := tnt0.UserRel(remotePath)
 	if !relOK {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
 		return "", nil, false
 	}
 	if hint == "" {
 		hint = r.URL.Query().Get("volume")
 	}
-	resolved, found := h.resolveOwnerSource(r.Context(), owner, rel, hint)
+	resolved, found := s.locateSource(r.Context(), owner, rel, hint)
 	if !found || resolved == nil {
 		// 文件不在 owner 卷视图内（ACL 收紧/卷未装配）⇒ 404 fail-closed（内容不可经 token 流出）。
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+		sendJSON(w, CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 		return "", nil, false
 	}
 	return owner, resolved, true
@@ -145,9 +160,12 @@ func (h *Handlers) resolveShareSource(w http.ResponseWriter, r *http.Request, re
 
 // validateShareSourceFile 校验分享源文件可读（本地卷拒绝符号链接/目录；外部卷在源定位阶段
 // 已 Stat 命中且非目录）。
-func (h *Handlers) validateShareSourceFile(w http.ResponseWriter, src *ownerSource) bool {
+func (s *Service) validateSourceFile(w http.ResponseWriter, src *sourceview.Source) bool {
+	if s == nil {
+		return false
+	}
 	if src == nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+		sendJSON(w, CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 		return false
 	}
 	if src.Local != nil {
@@ -155,18 +173,18 @@ func (h *Handlers) validateShareSourceFile(w http.ResponseWriter, src *ownerSour
 		fi, lstatErr := src.Local.Lstat(src.Rel)
 		if lstatErr != nil {
 			if os.IsNotExist(lstatErr) {
-				sendJSONResponse(w, share.CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+				sendJSON(w, CreateResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 			} else {
-				sendJSONResponse(w, share.CreateResponse{Success: false, Message: "无法访问文件"}, http.StatusInternalServerError)
+				sendJSON(w, CreateResponse{Success: false, Message: "无法访问文件"}, http.StatusInternalServerError)
 			}
 			return false
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			sendJSONResponse(w, share.CreateResponse{Success: false, Message: "不支持分享符号链接"}, http.StatusBadRequest)
+			sendJSON(w, CreateResponse{Success: false, Message: "不支持分享符号链接"}, http.StatusBadRequest)
 			return false
 		}
 		if fi.IsDir() {
-			sendJSONResponse(w, share.CreateResponse{Success: false, Message: "不支持分享目录"}, http.StatusBadRequest)
+			sendJSON(w, CreateResponse{Success: false, Message: "不支持分享目录"}, http.StatusBadRequest)
 			return false
 		}
 		src.Size = fi.Size()
@@ -174,14 +192,14 @@ func (h *Handlers) validateShareSourceFile(w http.ResponseWriter, src *ownerSour
 	// 校验可读：立即打开并关闭（分享只存定位，不保留句柄——访问时重新解析，TOCTOU 收敛）。
 	f, openErr := src.OpenRead(context.Background())
 	if openErr != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "无法访问文件"}, http.StatusInternalServerError)
+		sendJSON(w, CreateResponse{Success: false, Message: "无法访问文件"}, http.StatusInternalServerError)
 		return false
 	}
 	_ = f.Close()
 	return true
 }
 
-// resolveShareTTL 解析并限制分享 TTL：缺省 24h，超过 share.MaxShareTTL 取上限，非法返回错误回包。
+// resolveShareTTL 解析并限制分享 TTL：缺省 24h，超过 MaxShareTTL 取上限，非法返回错误回包。
 //
 // **接受的写法**（缺陷修复 2026-11-25）：
 //   - Go duration：`90m` / `24h` / `168h`；
@@ -196,14 +214,14 @@ func resolveShareTTL(w http.ResponseWriter, ttlStr string) (time.Duration, bool)
 	}
 	d, ok := parseShareTTL(s)
 	if !ok {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "无效的 TTL 格式（支持 90m/24h/7d/2w/7）"}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: "无效的 TTL 格式（支持 90m/24h/7d/2w/7）"}, http.StatusBadRequest)
 		return 0, false
 	}
 	if d <= 0 {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "TTL 必须大于 0"}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: "TTL 必须大于 0"}, http.StatusBadRequest)
 		return 0, false
 	}
-	return min(d, share.MaxShareTTL), true
+	return min(d, MaxShareTTL), true
 }
 
 // parseShareTTL 把「Go duration / d / w / 纯数字天」统一解析为正时长。
@@ -231,14 +249,18 @@ func parseShareTTL(s string) (time.Duration, bool) {
 }
 
 // accessShareHandler 处理 GET /s/{token}，直接流式传输文件内容。
-func (h *Handlers) accessShareHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleAccess(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return
+	}
 	token := r.PathValue("token")
 	if token == "" {
 		http.Error(w, "missing token", http.StatusBadRequest)
 		return
 	}
 
-	src, link, ok := h.resolveShareAccess(w, r, token)
+	src, link, ok := s.resolveAccess(w, r, token)
 	if !ok {
 		return
 	}
@@ -248,12 +270,12 @@ func (h *Handlers) accessShareHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("transform") != "" {
 		// 分享级响应头（只读/水印/来源策略）在派生响应上同样必须可见，否则客户端无法
 		// 得知该分享带水印（旧实现只在原始流式分支设置）。
-		h.setShareHeaders(w, link)
-		if dp, dpOK := h.shareDownloadPath(src, link, r); dpOK && h.fileService().ServeTransform(w, r, dp) {
+		s.setHeaders(w, link)
+		if dp, dpOK := s.downloadPath(src, link, r); dpOK && s.fileService.ServeTransform(w, r, dp) {
 			return
 		}
 		// 外部卷/无租户根：派生只支持本地卷 → 明确 501（不得静默回原文件）。
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
+		sendJSON(w, resp{Success: false, Message: "分享派生内容仅支持本地卷文件"}, http.StatusNotImplemented)
 		return
 	}
 
@@ -283,39 +305,43 @@ func (h *Handlers) accessShareHandler(w http.ResponseWriter, r *http.Request) {
 		size = 0
 	}
 
-	h.streamShareFile(w, r, token, link, f, size)
+	s.streamFile(w, r, token, link, f, size)
 }
 
 // resolveShareAccess 校验分享链接有效性并消费（Peek → 源定位 → 文件存在 → Consume）。
 // 返回源定位（卷感知）与消费后的 link；失败时已回包，ok=false。
-func (h *Handlers) resolveShareAccess(w http.ResponseWriter, r *http.Request, token string) (*ownerSource, *share.Link, bool) {
+func (s *Service) resolveAccess(w http.ResponseWriter, r *http.Request, token string) (*sourceview.Source, *Link, bool) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return nil, nil, false
+	}
 	// Peek：先查看链接是否存在且文件有效，不修改状态
-	link := h.shareStore.Peek(token)
+	link := s.shares().Peek(token)
 	if link == nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
 		return nil, nil, false
 	}
 	// 访问口令（分享密码）：有口令保护时必须提供且正确，**未通过不得消费计数**。
 	// 口令从 `?password=` 或 `X-Share-Password` 头读取（后者避免落入访问日志/Referer）。
-	if !share.VerifySharePassword(link.PasswordHash, sharePasswordFromRequest(r)) {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "分享口令错误或缺失"}, http.StatusUnauthorized)
+	if !VerifySharePassword(link.PasswordHash, sharePasswordFromRequest(r)) {
+		sendJSON(w, resp{Success: false, Message: "分享口令错误或缺失"}, http.StatusUnauthorized)
 		return nil, nil, false
 	}
 	// 纵深防御：Rel 是存储字段，拒绝越桶引用其它功能桶。
 	if !strings.HasPrefix(link.Rel, "user/") {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusNotFound)
 		return nil, nil, false
 	}
-	src, found := h.resolveShareAccessSource(r, link)
+	src, found := s.resolveAccessSource(r, link)
 	if !found || src == nil {
 		// 源文件已不可见（被删/移走/卷被 ACL 收紧）⇒ 410 fail-closed。
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "分享文件已不存在"}, http.StatusGone)
+		sendJSON(w, resp{Success: false, Message: "分享文件已不存在"}, http.StatusGone)
 		return nil, nil, false
 	}
 	// Consume：再消费（递增计数、一次性删除）
-	link = h.shareStore.Consume(token)
+	link = s.shares().Consume(token)
 	if link == nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
+		sendJSON(w, resp{Success: false, Message: "分享链接已被消费"}, http.StatusConflict)
 		return nil, nil, false
 	}
 	return src, link, true
@@ -332,7 +358,10 @@ func sharePasswordFromRequest(r *http.Request) string {
 
 // setShareHeaders 设置分享语义响应头（只读/水印/缓存与来源策略），**两个响应分支共用**
 // （原始流式 + 派生内容），否则派生响应会丢掉 X-Share-Watermark 等信息。
-func (h *Handlers) setShareHeaders(w http.ResponseWriter, link *share.Link) {
+func (s *Service) setHeaders(w http.ResponseWriter, link *Link) {
+	if s == nil {
+		return
+	}
 	// 分享只读语义可见（roadmap P2）：仅下载的分享响应带 X-Share-ReadOnly 头。
 	if link.ReadOnly {
 		w.Header().Set("X-Share-ReadOnly", "true")
@@ -348,7 +377,10 @@ func (h *Handlers) setShareHeaders(w http.ResponseWriter, link *share.Link) {
 
 // shareDownloadPath 把分享源转换成派生管线需要的下载目标（仅本地卷可用：派生缓存写在租户
 // meta 桶，外部卷没有租户根）。不可用时 ok=false。
-func (h *Handlers) shareDownloadPath(src *ownerSource, link *share.Link, r *http.Request) (files.DownloadPath, bool) {
+func (s *Service) downloadPath(src *sourceview.Source, link *Link, r *http.Request) (files.DownloadPath, bool) {
+	if s == nil {
+		return files.DownloadPath{}, false
+	}
 	if src == nil || src.Local == nil || link == nil {
 		return files.DownloadPath{}, false
 	}
@@ -356,7 +388,7 @@ func (h *Handlers) shareDownloadPath(src *ownerSource, link *share.Link, r *http
 	return files.DownloadPath{
 		Filename:   filepath.Base(link.Rel),
 		VolumeName: link.Volume,
-		Tenant:     h.tenantFor(link.TenantID),
+		Tenant:     s.tenantFor(link.TenantID),
 		Rel:        link.Rel,
 	}, true
 }
@@ -364,13 +396,16 @@ func (h *Handlers) shareDownloadPath(src *ownerSource, link *share.Link, r *http
 // resolveShareAccessSource 解析分享源的**卷感知**定位：
 //   - `link.Volume` 非空（新记录）⇒ **只在该卷**重新定位（ACL 复核 + 文件存在性）；
 //   - 否则（旧记录/无卷语义）⇒ 旧行为：默认/本地卷优先（locateOwnerFile），未命中再按视图扫描。
-func (h *Handlers) resolveShareAccessSource(r *http.Request, link *share.Link) (*ownerSource, bool) {
-	if link.Volume != "" {
-		return h.resolveOwnerSource(r.Context(), link.TenantID, link.Rel, link.Volume)
+func (s *Service) resolveAccessSource(r *http.Request, link *Link) (*sourceview.Source, bool) {
+	if s == nil {
+		return nil, false
 	}
-	if h.volSet == nil {
+	if link.Volume != "" {
+		return s.resolveOwnerSource(r.Context(), link.TenantID, link.Rel, link.Volume)
+	}
+	if s.volSet == nil {
 		// 旧装配路径：唯一根。
-		tnt := h.tenantFor(link.TenantID)
+		tnt := s.tenantFor(link.TenantID)
 		if tnt == nil || tnt.Root() == nil || !strings.HasPrefix(link.Rel, tnt.UserRoot()+"/") {
 			return nil, false
 		}
@@ -378,23 +413,26 @@ func (h *Handlers) resolveShareAccessSource(r *http.Request, link *share.Link) (
 		if err != nil || fi.IsDir() {
 			return nil, false
 		}
-		return &ownerSource{TenantID: tnt.ID, Rel: link.Rel, Local: tnt.Root(), Size: fi.Size()}, true
+		return &sourceview.Source{TenantID: tnt.ID, Rel: link.Rel, Local: tnt.Root(), Size: fi.Size()}, true
 	}
 	// 旧记录兼容：本地卷优先，未命中再扫描外部卷（与创建时的自动定位同口径）。
-	return h.resolveOwnerSource(r.Context(), link.TenantID, link.Rel, "")
+	return s.resolveOwnerSource(r.Context(), link.TenantID, link.Rel, "")
 }
 
 // streamShareFile 设置分享响应头并以流式方式传输文件内容（不暴露文件路径）。
-func (h *Handlers) streamShareFile(w http.ResponseWriter, r *http.Request, token string, link *share.Link, f io.Reader, size int64) {
-	w.Header().Set(headerContentType, contentTypeOctetStream)
-	h.setShareHeaders(w, link)
+func (s *Service) streamFile(w http.ResponseWriter, r *http.Request, token string, link *Link, f io.Reader, size int64) {
+	if s == nil {
+		return
+	}
+	w.Header().Set(httpx.HeaderContentType, "application/octet-stream")
+	s.setHeaders(w, link)
 	w.Header().Set("Content-Disposition", httpx.ContentDisposition(filepath.Base(link.Rel)))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
 	if _, err := iocopy.CopyWithContext(r.Context(), w, f); err != nil {
-		h.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
+		s.logger.Warn("分享文件流式传输中断", "token", token, "error", err)
 	}
 }
 
@@ -402,34 +440,42 @@ func (h *Handlers) streamShareFile(w http.ResponseWriter, r *http.Request, token
 //
 // 投影/排序/分页是**纯逻辑**，实现在 `pkg/server/share/list_view.go`（域包），装配层只做
 // 「取数据 → 调域函数 → 写响应」。棘轮 `assembly_budget.tsv` 的意图正是把这类规则下放。
-func (h *Handlers) listSharesHandler(w http.ResponseWriter, r *http.Request) {
-	links := share.OrderLinks(h.shareStore.List(authn.ActorFrom(r.Context())))
-	items := share.BuildItems(links, time.Now())
+func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return
+	}
+	links := OrderLinks(s.shares().List(authn.ActorFrom(r.Context())))
+	items := BuildItems(links, time.Now())
 	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享数量没有服务端上限，
 	// 一次全量返回既不设限、也让 UI 无法区分「只有这些」与「只给了这些」。
-	page, total, truncated, offset := share.PageItems(items, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
-	sendJSONResponse(w, map[string]any{
+	page, total, truncated, offset := PageItems(items, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
+	sendJSON(w, map[string]any{
 		"shares": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
 	}, http.StatusOK)
 }
 
 // revokeShareHandler 处理 DELETE /api/shares/{token}，撤销指定分享链接。
-func (h *Handlers) revokeShareHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleRevoke(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgShareInvalid}, http.StatusServiceUnavailable)
+		return
+	}
 	token := r.PathValue("token")
 	if token == "" {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: "token 不能为空"}, http.StatusBadRequest)
+		sendJSON(w, CreateResponse{Success: false, Message: "token 不能为空"}, http.StatusBadRequest)
 		return
 	}
 
-	if err := h.shareStore.Revoke(token, authn.ActorFrom(r.Context())); err != nil {
-		sendJSONResponse(w, share.CreateResponse{Success: false, Message: err.Error()}, http.StatusNotFound)
+	if err := s.shares().Revoke(token, authn.ActorFrom(r.Context())); err != nil {
+		sendJSON(w, CreateResponse{Success: false, Message: err.Error()}, http.StatusNotFound)
 		return
 	}
 
-	h.RecordAudit(r.Context(), AuditEvent{
-		Action: "share_revoke", ObjectType: "share", Object: token, Result: AuditResultSuccess,
+	s.audit(r.Context(), Record{
+		Action: "share_revoke", ObjectType: "share", Object: token, Result: ResultSuccess,
 	})
-	sendJSONResponse(w, share.CreateResponse{Success: true, Message: "分享链接已撤销"}, http.StatusOK)
+	sendJSON(w, CreateResponse{Success: true, Message: "分享链接已撤销"}, http.StatusOK)
 }
 
 type shareCreateRequest struct {

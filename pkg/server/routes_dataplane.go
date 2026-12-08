@@ -155,15 +155,15 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// fileRoute 的角色门禁（与 /api/mesh/status 同款；挂 fileRoute 反而会因不在文件组而 500）。
 	// 公网分发端点：独立前缀（/s）、仅主 mux、public 裸注册，**不属分享管理组**
 	// （share.RoutePrefix 为 /api），故留在装配层注册。
-	srvMux.HandleFunc("GET /s/{token}", h.accessShareHandler)
+	srvMux.HandleFunc("GET /s/{token}", h.shareSvc.HandleAccess)
 
 	// 分享管理 API：路由表由 pkg/server/share 声明（前缀 + 相对路径 + 两端分类）。
 	// 主 mux 走文件组角色门（创建/撤销 = 写子组 user，列表 = 只读子组 reader）；
 	// 隧道内层三条均 tunnel（隧道加密即认证，裸注册）。
 	router.Register(srvMux, localMux, share.RoutePrefix, share.Routes(share.Endpoints{
-		Create: h.createShareHandler,
-		List:   h.listSharesHandler,
-		Revoke: h.revokeShareHandler,
+		Create: h.shareSvc.HandleCreate,
+		List:   h.shareSvc.HandleList,
+		Revoke: h.shareSvc.HandleRevoke,
 	}), bindHandler, h.routeWrapper)
 
 	// 云任务 CRUD（P1-c S2a）已迁入 pkg/server/cloudtasks：HTTP 面在包内自洽，owner

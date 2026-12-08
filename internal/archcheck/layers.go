@@ -75,6 +75,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/tiermanager":    true,
 	"github.com/cocomhub/sproxy/pkg/server/syncview":       true,
+	"github.com/cocomhub/sproxy/pkg/server/sourceview":     true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
 	"github.com/cocomhub/sproxy/pkg/server/externalsource": true,
@@ -267,6 +268,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/tiermanager": 2,
 	// 同步任务/冲突 HTTP 面：依赖 pkg/syncmgr/storage ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/syncview": 2,
+	// 用户可见文件源定位（跨域共享类型）：依赖 rootfs/storage/sync ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/sourceview": 2,
 	// 用户维度页面配置（<meta>/ui/prefs.json）：依赖 storage ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs": 2,
 	// 存储审查面（trace/explain/tree；只读，不含用户内容读写）：依赖 volume/registry ⇒ G2。

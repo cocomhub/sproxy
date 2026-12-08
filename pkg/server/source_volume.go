@@ -18,48 +18,15 @@ package server
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"strings"
+
+	"github.com/cocomhub/sproxy/pkg/server/sourceview"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 
-	"github.com/cocomhub/sproxy/pkg/rootfs"
-	"github.com/cocomhub/sproxy/pkg/storage"
-	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/trusted"
 )
-
-// ownerSource 是 owner 视图内某文件的源定位（本地卷根或外部卷 FS 二选一）。
-type ownerSource struct {
-	Volume string // 卷名（"" = 无卷语义的旧装配路径）
-	// TenantID 是创建者 owner（归一化后的合法段名）；分享/审计沿用该字段做归属与 ACL 复核。
-	TenantID string
-	// Rel 是**域内路径**（`user/<path>`），分享记录/事件/审计沿用；本地卷直接用于 Root.Open。
-	Rel string
-	// Local 非 nil ⇒ 本地卷租户根（读经 openUserVisibleRead：透明解密 + 封印判定）。
-	Local *storage.Root
-	// FS 非 nil ⇒ 外部卷 FS（键 Key；`secretdata` 等加密卷在此层透明解密）。
-	FS  syncpkg.FS
-	Key string
-	// Size 是**用户可见**字节数（加密卷为明文长度；本地卷来自 Stat）。
-	Size int64
-}
-
-// OpenRead 打开源文件（用户可见语义：加密卷返回明文）。
-func (s *ownerSource) OpenRead(ctx context.Context) (io.ReadCloser, error) {
-	if s == nil {
-		return nil, fmt.Errorf("server: nil owner source")
-	}
-	if s.Local != nil {
-		return rootfs.OpenUserVisibleRead(s.Local, s.Rel)
-	}
-	if s.FS == nil {
-		return nil, fmt.Errorf("server: 源定位缺少 FS（卷 %q）", s.Volume)
-	}
-	return s.FS.OpenRead(ctx, s.Key)
-}
 
 // resolveOwnerSource 解析 (owner, rel) 的源定位。
 //
@@ -71,7 +38,7 @@ func (s *ownerSource) OpenRead(ctx context.Context) (io.ReadCloser, error) {
 //     「至多一卷命中」不变式一致）。
 //
 // rel 是域内路径（`user/<path>`）。返回 false 表示未命中（不区分子类原因，调用方按 404）。
-func (h *Handlers) resolveOwnerSource(ctx context.Context, owner, rel, hint string) (*ownerSource, bool) {
+func (h *Handlers) resolveOwnerSource(ctx context.Context, owner, rel, hint string) (*sourceview.Source, bool) {
 	if h.volSet == nil {
 		return h.resolveOwnerSourceLegacy(owner, rel)
 	}
@@ -90,7 +57,7 @@ func (h *Handlers) resolveOwnerSource(ctx context.Context, owner, rel, hint stri
 }
 
 // resolveOwnerSourceLegacy 旧装配路径（volSet nil）：唯一根即默认租户，无卷语义。
-func (h *Handlers) resolveOwnerSourceLegacy(owner, rel string) (*ownerSource, bool) {
+func (h *Handlers) resolveOwnerSourceLegacy(owner, rel string) (*sourceview.Source, bool) {
 	tnt := h.tenantFor(owner)
 	if tnt == nil || tnt.Root() == nil {
 		return nil, false
@@ -99,11 +66,11 @@ func (h *Handlers) resolveOwnerSourceLegacy(owner, rel string) (*ownerSource, bo
 	if err != nil || fi.IsDir() {
 		return nil, false
 	}
-	return &ownerSource{TenantID: tnt.ID, Rel: rel, Local: tnt.Root(), Size: fi.Size()}, true
+	return &sourceview.Source{TenantID: tnt.ID, Rel: rel, Local: tnt.Root(), Size: fi.Size()}, true
 }
 
 // sourceFromLocalView 在**本地卷视图**内定位（默认卷快路径 + 其余本地卷扫描）。
-func (h *Handlers) sourceFromLocalView(owner, rel string) (*ownerSource, bool) {
+func (h *Handlers) sourceFromLocalView(owner, rel string) (*sourceview.Source, bool) {
 	loc, ok := h.locateOwnerFile(owner, rel)
 	if !ok || loc == nil || loc.tenant == nil || loc.tenant.Root() == nil {
 		return nil, false
@@ -112,14 +79,14 @@ func (h *Handlers) sourceFromLocalView(owner, rel string) (*ownerSource, bool) {
 	if err != nil || fi.IsDir() {
 		return nil, false
 	}
-	return &ownerSource{
+	return &sourceview.Source{
 		Volume: loc.volumeName, TenantID: loc.tenant.ID, Rel: rel,
 		Local: loc.tenant.Root(), Size: fi.Size(),
 	}, true
 }
 
 // scanExternalVolumes 遍历 owner 视图内的**外部卷**（加密卷/网盘卷/S3）探测 rel。
-func (h *Handlers) scanExternalVolumes(ctx context.Context, owner, rel string) (*ownerSource, bool) {
+func (h *Handlers) scanExternalVolumes(ctx context.Context, owner, rel string) (*sourceview.Source, bool) {
 	for _, v := range volume.AllowedVolumes(h.volSet.All(), owner) {
 		if h.volSet.HasLocalRoot(v.Name) {
 			continue
@@ -134,7 +101,7 @@ func (h *Handlers) scanExternalVolumes(ctx context.Context, owner, rel string) (
 // sourceForVolume 在**指定卷**上定位文件（本地卷 ⇒ 租户根；外部卷 ⇒ 卷 FS 键）。
 // ACL 已由调用方校验（此处不重复 Authorize，但 egress 卷额外做 holder_owner 归属校验，
 // 与 `resolveExternalDownload` 同口径：否则任一本地 owner 可经出口卷读持有侧数据）。
-func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, rel string) (*ownerSource, bool) {
+func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, rel string) (*sourceview.Source, bool) {
 	if h.volSet.HasLocalRoot(v.Name) {
 		tnt := h.volumeTenant(v.Name, owner)
 		if tnt == nil || tnt.Root() == nil {
@@ -148,7 +115,7 @@ func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, 
 		if !strings.HasPrefix(rel, tnt.UserRoot()+"/") {
 			return nil, false
 		}
-		return &ownerSource{Volume: v.Name, TenantID: tnt.ID, Rel: rel, Local: tnt.Root(), Size: fi.Size()}, true
+		return &sourceview.Source{Volume: v.Name, TenantID: tnt.ID, Rel: rel, Local: tnt.Root(), Size: fi.Size()}, true
 	}
 
 	be := h.volSet.External(v.Name)
@@ -171,5 +138,5 @@ func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, 
 	if err != nil || e == nil || e.IsDir {
 		return nil, false
 	}
-	return &ownerSource{Volume: v.Name, TenantID: normalizeOwner(owner), Rel: rel, FS: fsys, Key: key, Size: e.Size}, true
+	return &sourceview.Source{Volume: v.Name, TenantID: normalizeOwner(owner), Rel: rel, FS: fsys, Key: key, Size: e.Size}, true
 }

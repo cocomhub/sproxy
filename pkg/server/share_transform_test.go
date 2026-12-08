@@ -77,7 +77,7 @@ func TestShareAccess_TransformThumbnail(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/s/"+tok, nil)
 	req.SetPathValue("token", tok)
 	rec := httptest.NewRecorder()
-	h.accessShareHandler(rec, req)
+	h.shareSvc.HandleAccess(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("原文件访问 status=%d", rec.Code)
 	}
@@ -91,7 +91,7 @@ func TestShareAccess_TransformThumbnail(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodGet, "/s/"+tok2+"?transform=thumb&width=8", nil)
 	req2.SetPathValue("token", tok2)
 	rec2 := httptest.NewRecorder()
-	h.accessShareHandler(rec2, req2)
+	h.shareSvc.HandleAccess(rec2, req2)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("缩略图访问 status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
@@ -108,7 +108,7 @@ func TestShareAccess_TransformThumbnail(t *testing.T) {
 	req3 := httptest.NewRequest(http.MethodGet, "/s/"+tok3+"?transform=thumb&watermark=seed1", nil)
 	req3.SetPathValue("token", tok3)
 	rec3 := httptest.NewRecorder()
-	h.accessShareHandler(rec3, req3)
+	h.shareSvc.HandleAccess(rec3, req3)
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("水印访问 status=%d", rec3.Code)
 	}

@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/share"
+
 	"github.com/cocomhub/sproxy/pkg/server/syncview"
 
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
@@ -247,9 +249,7 @@ func buildVolSetHandlers(t *testing.T, cfg *Config) *Handlers {
 		quotaScopes:    make(map[string]*quota.Scope),
 		quotaBuckets:   make(map[string]map[string]*quota.Scope),
 		rebalanceProg:  metrics.NewRebalanceProgress(),
-		events:         &eventbus.Service{},
-		backup:         &backupview.Service{},
-		syncView:       &syncview.Service{},
+		events:         &eventbus.Service{}, backup: &backupview.Service{}, shareSvc: &share.Service{}, syncView: &syncview.Service{},
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	// 测试夹具：把「配额不足 ⇒ 排队重试」的等待上限压到最小（生产恒 0 = 30s 默认，语义不变）——

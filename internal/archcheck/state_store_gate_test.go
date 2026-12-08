@@ -74,7 +74,7 @@ var stateWriteExemptFiles = []string{
 	// 分享链接（P1）：<meta>/share/<token>.json。
 	// 混沌测试基建（11.10-⑧）：写临时 config/凭据 store（临时目录非 meta/state）。
 	"test/chaos/node.go",
-	"pkg/server/share.go",
+	"pkg/server/share/endpoints.go",
 	// 用户卷 meta（P2）：<meta>/volume/<name>.json。
 	"pkg/server/uservolume/store.go",
 	// 卷级容量**本地状态**（配额唯一实现，2026-10-17）：<meta>/volume/<name>.limit（两行 limit/used）。
