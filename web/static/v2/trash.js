@@ -308,7 +308,7 @@
     if (!window.v2confirm) { return; }
     window.v2confirm({
       title: '清空回收站？',
-      message: '将清空**全部卷**的回收站条目，此操作不可撤销。',
+      message: '将清空全部卷的回收站条目，此操作不可撤销。',
       okText: '清空', danger: true
     }, function () {
     // **返回 Promise**：清空全部卷的回收站可能删除大量文件，期间对话框保持打开并禁用 Ok。

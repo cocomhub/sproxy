@@ -210,7 +210,7 @@
   /** 覆盖确认的可读描述（用于对话框文案，e2e 断言也用它）。 */
   function destructiveHint(kind) {
     if (kind === 'retry_transfer_overwrite') {
-      return '将**覆盖**目标位置已存在的文件（无备份、不可撤销）';
+      return '将覆盖目标位置已存在的文件（无备份、不可撤销）';
     }
     return '';
   }
