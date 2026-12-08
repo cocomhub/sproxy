@@ -17,6 +17,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -72,7 +73,7 @@ func writeQuota(ios cli.IOStreams, fed *client.FederatedQuota, legacy *client.Qu
 	writeFederatedQuota(ios, fed)
 	if legacy != nil && legacy.MaxBytes > 0 {
 		ios.WriteOutLine("（预警水位：已用 %s / 上限 %s（%d%%）—— 集中树补充信息）",
-			formatBytes(legacy.Usage), formatBytes(legacy.MaxBytes), legacy.Watermark)
+			sizex.FormatHuman(legacy.Usage), sizex.FormatHuman(legacy.MaxBytes), legacy.Watermark)
 	}
 }
 
@@ -83,15 +84,15 @@ func writeLegacyQuota(ios cli.IOStreams, legacy *client.QuotaStats) {
 		return
 	}
 	ios.WriteOutLine("已用 %s / 上限 %s（水位 %d%%）",
-		formatBytes(legacy.Usage), formatBytes(legacy.MaxBytes), legacy.Watermark)
+		sizex.FormatHuman(legacy.Usage), sizex.FormatHuman(legacy.MaxBytes), legacy.Watermark)
 }
 
 // writeFederatedQuota 输出联邦视图（汇总 + 逐卷明细 + 未知/不限提示）。
 func writeFederatedQuota(ios cli.IOStreams, fed *client.FederatedQuota) {
 	if fed.Unlimited {
-		ios.WriteOutLine("已用 %s（含不限卷）", formatBytes(fed.Used))
+		ios.WriteOutLine("已用 %s（含不限卷）", sizex.FormatHuman(fed.Used))
 	} else {
-		ios.WriteOutLine("已用 %s / 上限 %s", formatBytes(fed.Used), formatBytes(fed.Capacity))
+		ios.WriteOutLine("已用 %s / 上限 %s", sizex.FormatHuman(fed.Used), sizex.FormatHuman(fed.Capacity))
 	}
 	for _, v := range fed.Volumes {
 		writeVolumeQuotaLine(ios, v)
@@ -109,22 +110,10 @@ func writeVolumeQuotaLine(ios cli.IOStreams, v client.VolumeQuota) {
 		// **未知 ≠ 0**（不得显示成「已用 0」✗）。
 		ios.WriteOutLine("  %s  未知（该卷无每用户配额权威）", v.Volume)
 	case v.Capacity <= 0:
-		ios.WriteOutLine("  %s  %s / 不限", v.Volume, formatBytes(v.Used))
+		ios.WriteOutLine("  %s  %s / 不限", v.Volume, sizex.FormatHuman(v.Used))
 	default:
-		ios.WriteOutLine("  %s  %s / %s", v.Volume, formatBytes(v.Used), formatBytes(v.Capacity))
+		ios.WriteOutLine("  %s  %s / %s", v.Volume, sizex.FormatHuman(v.Used), sizex.FormatHuman(v.Capacity))
 	}
 }
 
 // formatBytes 人类可读字节（1 KiB 等）。
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}

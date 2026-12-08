@@ -18,6 +18,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -155,7 +156,7 @@ func renderCacheDoctor(resp cacheDoctorResp) []string {
 func appendDiskDetailLines(out []string, disks []cacheDoctorDisk) []string {
 	for _, d := range disks {
 		line := fmt.Sprintf("  disk#%d %s：文件 %d（%s）/ 条目 %d / 目录 %d（空 %d，其中锚点 %d）/ staging %d / 孤儿 %d",
-			d.Index, orDash(d.Root), d.Files, humanBytes(d.Bytes), d.Entries, d.Dirs,
+			d.Index, orDash(d.Root), d.Files, sizex.FormatHuman(d.Bytes), d.Entries, d.Dirs,
 			d.EmptyDirs, d.AnchorEmptyDirs, d.StagingFiles, d.OrphanFiles)
 		if d.MissingFiles > 0 {
 			line += fmt.Sprintf(" / 缺失 %d", d.MissingFiles)

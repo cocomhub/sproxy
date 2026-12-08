@@ -18,6 +18,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -108,7 +109,7 @@ func writeCachePurgeResult(ios cli.IOStreams, volume string, req cachePurgeReq, 
 	if req.Path != "" {
 		scope = "前缀 " + req.Path
 	}
-	ios.WriteOutLine("已清空 %s 的本地缓存（%s）：%d 条 · %s", volume, scope, resp.Removed, humanBytes(resp.Bytes))
+	ios.WriteOutLine("已清空 %s 的本地缓存（%s）：%d 条 · %s", volume, scope, resp.Removed, sizex.FormatHuman(resp.Bytes))
 	if resp.Warning != "" {
 		ios.WriteWarnLine("注意：部分缓存文件未能物理删除（%s）——记录已摘除，残留由下次启动重建收敛", resp.Warning)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -65,7 +66,7 @@ func duRunE(cmd *cobra.Command, factory clientfactory.Factory, ios cli.IOStreams
 		displayPath = "."
 	}
 	fmt.Fprintf(ios.Out, "%-24s %10s  %8d 文件  %8d 目录\n",
-		displayPath, formatBytes(res.Size), res.Files, res.Dirs)
+		displayPath, sizex.FormatHuman(res.Size), res.Files, res.Dirs)
 	return nil
 }
 
@@ -94,14 +95,14 @@ func NewCmdDF(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
 			}
 			fmt.Fprintf(ios.Out, "%-10s %14s %14s %8s\n", "类型", "已用", "可用/上限", "水位")
 			fmt.Fprintf(ios.Out, "%-10s %14s %14s %8s\n",
-				"磁盘", formatBytes(stats.DiskUsed), formatBytes(stats.DiskFree), "")
+				"磁盘", sizex.FormatHuman(stats.DiskUsed), sizex.FormatHuman(stats.DiskFree), "")
 			switch {
 			case stats.Quota != nil && stats.Quota.MaxBytes > 0:
 				fmt.Fprintf(ios.Out, "%-10s %14s %14s %8d%%\n",
-					"配额", formatBytes(stats.Quota.Usage), formatBytes(stats.Quota.MaxBytes), stats.Quota.Watermark)
+					"配额", sizex.FormatHuman(stats.Quota.Usage), sizex.FormatHuman(stats.Quota.MaxBytes), stats.Quota.Watermark)
 			case stats.Quota != nil:
 				fmt.Fprintf(ios.Out, "%-10s %14s %14s %8s\n",
-					"配额", formatBytes(stats.Quota.Usage), "不限", "")
+					"配额", sizex.FormatHuman(stats.Quota.Usage), "不限", "")
 			default:
 				fmt.Fprintf(ios.Out, "%-10s %14s %14s %8s\n", "配额", "—", "—", "—")
 			}

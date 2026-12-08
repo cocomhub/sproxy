@@ -251,6 +251,32 @@ func (b ByteSize) String() string {
 	}
 }
 
+// FormatHuman 把字节数格式化为**人类可读展示值**（1024 进制、KiB 起保留 1 位小数）。
+//
+// 口径（与 Web UI `pgBytes` 同源，2026-12-08 收敛）：
+//   - `n <= 0` ⇒ `"0 B"`（未知/负数一律按 0 展示，避免出现 `-1 B` / `?` 这类不可读值）；
+//   - `< 1 KiB` ⇒ 整数 + `" B"`（如 `"512 B"`）；
+//   - 其余 ⇒ 1 位小数 + `" KiB"/"MiB"/"GiB"/"TiB"/"PiB"`（如 `"1.5 MiB"`）。
+//
+// 与 `ByteSize.String()` 的区别：后者是**配置回显**（整数、无空格、上限 TiB），
+// 供 YAML/CLI 双向可读；本函数是**展示**（小数、带空格），不要互相替代。
+func FormatHuman(n int64) string {
+	if n <= 0 {
+		return "0 B"
+	}
+	if n < 1024 {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	units := [...]string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
+	v := float64(n)
+	i := 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64) + " " + units[i]
+}
+
 // Set 实现 pflag.Value / flag.Value：支持 CLI `--max-file-bytes 8MiB` 直接绑定。
 func (b *ByteSize) Set(s string) error {
 	return b.UnmarshalText([]byte(s))

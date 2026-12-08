@@ -151,20 +151,6 @@ func TestURLQueryEscape(t *testing.T) {
 	}
 }
 
-// TestHumanBytes 锁定二进制档格式（与 Web UI pgBytes 同口径）。
-func TestHumanBytes(t *testing.T) {
-	t.Parallel()
-	cases := map[int64]string{
-		0: "0 B", -1: "0 B", 512: "512 B",
-		1 << 10: "1.0 KiB", 4 << 20: "4.0 MiB", 3 << 30: "3.0 GiB",
-	}
-	for in, want := range cases {
-		if got := humanBytes(in); got != want {
-			t.Fatalf("humanBytes(%d) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // TestWatchCacheGrid_AppendsWhenNotTTY 锁定 --watch 的非 TTY 行为：**追加**输出（带时间戳），
 // 不做 ANSI 清屏（重定向到文件时不能刷掉历史）。
 func TestWatchCacheGrid_AppendsWhenNotTTY(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -205,7 +206,7 @@ func writeInspectJSON(w io.Writer, v any) error {
 // 每层显示**真实容器名**与其**逻辑目录名**（例如 `容器 kv… → kv`），
 // 这样才能把「盘上的随机目录」和「用户认识的目录」对上。
 func writeTraceText(w io.Writer, tr *syncpkg.PathTrace) {
-	head := displayRel(tr.Rel) + "   " + humanSize(tr.Size)
+	head := displayRel(tr.Rel) + "   " + sizex.FormatHuman(tr.Size)
 	if tr.MTime > 0 {
 		head += "  mtime=" + time.Unix(0, tr.MTime).Format("2006-01-02 15:04")
 	}
@@ -225,15 +226,15 @@ func writeTraceText(w io.Writer, tr *syncpkg.PathTrace) {
 		depth = writeContainerChain(w, tr.Meta.RealPath)
 	}
 	if tr.Meta != nil {
-		fmt.Fprintln(w, indent(depth)+"├─ "+metaLabel(tr.Kind)+" "+path.Base(tr.Meta.RealPath)+"  "+humanSize(tr.Meta.Bytes))
+		fmt.Fprintln(w, indent(depth)+"├─ "+metaLabel(tr.Kind)+" "+path.Base(tr.Meta.RealPath)+"  "+sizex.FormatHuman(tr.Meta.Bytes))
 	}
 	for _, c := range tr.Chunks {
 		line := fmt.Sprintf("├─ 分块#%d %s  %s  明文 %s  (blocklets=%d)",
-			c.Index, path.Base(c.Blob.RealPath), humanSize(c.Blob.Bytes), humanSize(c.Blob.Plain), c.Blocklets)
+			c.Index, path.Base(c.Blob.RealPath), sizex.FormatHuman(c.Blob.Bytes), sizex.FormatHuman(c.Blob.Plain), c.Blocklets)
 		fmt.Fprintln(w, indent(depth)+line)
 	}
 	if tr.Parity != nil {
-		fmt.Fprintln(w, indent(depth)+"└─ parity  "+path.Base(tr.Parity.RealPath)+"  "+humanSize(tr.Parity.Bytes))
+		fmt.Fprintln(w, indent(depth)+"└─ parity  "+path.Base(tr.Parity.RealPath)+"  "+sizex.FormatHuman(tr.Parity.Bytes))
 	}
 	if tr.Dedup != nil {
 		fmt.Fprintf(w, "   去重池: %s（引用 %d 个文件；分块共享，非本文件容器）", tr.Dedup.Container, tr.Dedup.Refs)
@@ -262,10 +263,10 @@ func childBranch(i, n int) string {
 
 // childLine 渲染单个子项的一行摘要。
 func childLine(c *syncpkg.PathTrace) string {
-	line := baseName(c.Rel) + "   " + humanSize(c.Size) + "  [" + c.Kind + "]"
+	line := baseName(c.Rel) + "   " + sizex.FormatHuman(c.Size) + "  [" + c.Kind + "]"
 	switch c.Mode {
 	case "uploading":
-		line += "  上传中 " + humanSize(uploadCommitted(c.Upload)) + " / " + humanSize(c.Size)
+		line += "  上传中 " + sizex.FormatHuman(uploadCommitted(c.Upload)) + " / " + sizex.FormatHuman(c.Size)
 	default:
 		line += childBlobSummary(c)
 	}
@@ -323,7 +324,7 @@ func writeUploadProgress(w io.Writer, up *syncpkg.UploadProgress) {
 		pct = fmt.Sprintf(" (%.0f%%)", float64(v))
 	}
 	line := fmt.Sprintf("  已上传 %s / %s%s   已完成 %d 块",
-		humanSize(up.Committed), humanSize(up.Total), pct, up.Chunks)
+		sizex.FormatHuman(up.Committed), sizex.FormatHuman(up.Total), pct, up.Chunks)
 	if up.StartedAt > 0 {
 		line += "   开始于 " + time.Unix(0, up.StartedAt).Format("15:04:05")
 	}
@@ -445,7 +446,7 @@ func renderRealEntry(e syncpkg.RealEntry) string {
 	if e.Note != "" {
 		note = "  " + e.Note
 	}
-	return fmt.Sprintf("  %-9s %s  %s  %s%s", e.Kind, e.Name, humanSize(e.Bytes), owner, note)
+	return fmt.Sprintf("  %-9s %s  %s  %s%s", e.Kind, e.Name, sizex.FormatHuman(e.Bytes), owner, note)
 }
 
 // writeAnomalies 输出差异码（只读审计，不构成删除建议）。
@@ -471,6 +472,3 @@ func displayRel(rel string) string {
 }
 
 // humanSize 是审查输出的字节格式化（与 pkg/client 的 FormatByte 同口径）。
-func humanSize(n int64) string {
-	return formatBytes(n)
-}
