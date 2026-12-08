@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "容量必须是非负整数（单位：字节）；留空或 0 表示不限": "Capacity must be a non-negative integer in bytes; leave empty or 0 for unlimited",
+    "容量数值过大（超出可安全表示的整数范围）": "Capacity value is too large (exceeds the safe integer range)",
     "该卷暂无用量来源": "No usage source is available for this volume",
     "永久": "Permanent",
     "已触发卷索引重建": "Volume index rebuild triggered",
