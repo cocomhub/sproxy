@@ -75,6 +75,7 @@ func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *uservolu
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	if withSync {
@@ -473,6 +474,7 @@ func TestCreateUserVolume_Wrapper_OwnerIsolation(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	muxAlice := userVolWrap(h, "alice")

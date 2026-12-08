@@ -80,6 +80,7 @@ func TestAutoRoutedUpload_NonDefaultVolume_RecordsVolumeName(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	mux := actorFileWriteMux(h, "alice")
 
 	// 先列举一次触发索引构建（同上：D2 只在「索引已建 + 增量 upsert」路径上复现）。

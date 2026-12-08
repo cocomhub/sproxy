@@ -62,6 +62,7 @@ func uploadingLockServer(t *testing.T, actor string, volumes []VolumeConfig, mod
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(uploadingLockMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -82,6 +83,7 @@ func TestAcquireFileLock_MutualExclusion(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	release, ok := h.acquireFileLock("", "user/a.txt")
 	if !ok {
@@ -317,6 +319,7 @@ func TestCleanupUploadingFilesPass_SkipsTxnLock(t *testing.T) {
 	cfg := Default()
 	cfg.StorageRoot = t.TempDir()
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	h.uploadingFiles.Store("alice\x00txn.txt", uploadingLockTxn) // txn 锁：无 session，保留
 	h.uploadingFiles.Store("alice\x00ghost2.txt", "no-such-session")

@@ -454,6 +454,7 @@ func newS3QuotaServer(t *testing.T, modifyCfg func(*Config)) (string, *Handlers)
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	h.credentialRing = ringForTestCreds()
 	mux := http.NewServeMux()
 	mux.Handle("/s3/", http.HandlerFunc(h.s3Service().Handler))

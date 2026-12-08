@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
@@ -289,6 +291,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		secretsView:       &secretsview.Service{},
 		events:            &eventbus.Service{},
 		credentials:       &credentials.Service{},
+		backup:            &backupview.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -443,18 +446,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
 		})
 	})
-	// 文件变更事件面：归属解析（SSE 按 owner 隔离）。
-	h.events.SetOwnerResolver(ownerFromRequest)
-	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
-	h.secretsView.SetTenantResolver(h.tenantFor)
-	h.secretsView.SetOwnerResolver(ownerFromRequest, normalizeOwner)
-	h.secretsView.SetLogger(h.logger)
-	h.secretsView.SetEventSink(func(c context.Context, evt secretsview.Event) {
-		h.RecordAudit(c, AuditEvent{
-			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,
-			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
-		})
-	})
+	h.wireBackup()
 	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
 	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
 	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)

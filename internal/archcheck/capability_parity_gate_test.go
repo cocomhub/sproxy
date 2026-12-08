@@ -181,7 +181,7 @@ var wrapperInnerRe = regexp.MustCompile(`(?m)^func \(\w+ \*?(\w+)\) Inner\(\) (\
 var wrapperFSExempt = map[string]string{
 	// 仅用基础 7 方法、不参与可选能力探测的包装层（记档为 latent：若将来上层对其断言可选
 	// 能力，必须补转发并转为 R21 登记项）。
-	"pkg/server:backupQuotaFS":      "备份目标写面只用基础方法（预留/写/删/改名）；可选能力未接（latent，记档）",
+	"pkg/server/backupview:QuotaFS": "备份目标写面只用基础方法（预留/写/删/改名）；可选能力未接（latent，记档）",
 	"cmd/sproxy:carrierReportingFS": "仅统计载体用量，嵌入 FS 接口（可选能力本就不在方法集）",
 	"pkg/gateway/webdav:subPathFS":  "WebDAV remote 子路径视图，仅基础方法（远端协议无语义）",
 	"pkg/volume/federated:FS":       "联邦卷视图（远端协议），可选能力按能力探测语义不转发",

@@ -14,7 +14,9 @@ pkg/server/ai_insight_handler.go	6
 pkg/server/ai_privacy.go	1	
 pkg/server/archive.go	1	
 pkg/server/backends/backends.go	4	
-pkg/server/backup_api.go	1	
+pkg/server/routes.go	6	
+pkg/server/backupview/handlers.go	1	
+pkg/server/backup_wiring.go	2	
 pkg/server/checksum_api.go	1	
 pkg/server/cloudtasks/download.go	8	# 云任务 CRUD 的取消/删除审计 + 人工处理动作（单条/批量各成功+失败；经注入的 cloudtasks.Audit）
 pkg/server/cloudtasks/group.go	3	# 组创建/删除审计（S2b；经注入的 cloudtasks.Audit → h.RecordAudit）

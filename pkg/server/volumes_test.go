@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -244,6 +246,7 @@ func buildVolSetHandlers(t *testing.T, cfg *Config) *Handlers {
 		quotaBuckets:   make(map[string]map[string]*quota.Scope),
 		rebalanceProg:  metrics.NewRebalanceProgress(),
 		events:         &eventbus.Service{},
+		backup:         &backupview.Service{},
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	// 测试夹具：把「配额不足 ⇒ 排队重试」的等待上限压到最小（生产恒 0 = 30s 默认，语义不变）——
@@ -267,6 +270,7 @@ func TestReconcileVolumes_MultiVolumeDoubleTarget(t *testing.T) {
 		{Name: "disk2", Root: dirs[1], VolCapacity: 100},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	volumeBuckets := map[string]map[string]map[string]int64{
 		"main":  {"alice": {"user": 40, "cloud": 20}},
@@ -302,6 +306,7 @@ func TestReconcileVolumePool_SingleVolume(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.MaxStorageBytes = 10000
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	tenantBuckets := map[string]map[string]int64{
 		"alice": {"user": 50},
@@ -340,6 +345,7 @@ func TestReconcileVolumePool_NestedDirKeyNoDoubleCount(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.MaxStorageBytes = 10000
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	// 真实扫描形态：alice/user/a.txt(100) + alice/user/videos/b.mkv(200) + cloud/t1/c.bin(50)
 	// → tenantBuckets={alice:{user:300, user/videos:200, cloud:50}}（user 已含嵌套文件字节）。

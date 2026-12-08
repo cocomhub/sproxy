@@ -19,6 +19,7 @@ func TestCleanupUploadingFiles_ReclaimsStaleLock(t *testing.T) {
 	cfg.StorageRoot = dir
 	cfg.Volumes = []VolumeConfig{{Name: "default", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	release, ok := h.acquireFileLock("alice", "user/a.bin")
 	if !ok {

@@ -21,7 +21,7 @@ pkg/volume/registry/quota_volume.go	2	yes	adapter
 pkg/cloud/manager_lifecycle.go	1	no	probe
 pkg/quota/staging_tracker.go	1	yes	adapter
 pkg/quota/waitq_adapter.go	1	yes	adapter
-pkg/server/backup_api.go	1	no	probe
+pkg/server/backupview/quota_fs.go	1	no	probe
 pkg/server/cloud_archive_handler.go	1	no	probe
 pkg/server/cloud_download_handler.go	1	no	probe
 pkg/server/cloud_service.go	1	yes	adapter

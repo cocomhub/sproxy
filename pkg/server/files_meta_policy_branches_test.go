@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -43,6 +45,7 @@ func newMetaPolicyFixture(t *testing.T, modify func(*Config), rel string, conten
 		modify(cfg)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	root, err := storage.OpenRoot(dir)
 	if err != nil {
 		t.Fatalf("OpenRoot: %v", err)
@@ -185,7 +188,7 @@ func TestFilesMetaPolicy_VerifyDownloadRejectsBrokenSidecar(t *testing.T) {
 // （调用方据此区分「无基线」与「读取失败」）。
 func TestFilesMetaPolicy_ReadMetaRawMissingRoot(t *testing.T) {
 	t.Parallel()
-	p := filesMetaPolicy{h: &Handlers{logger: testLogger()}}
+	p := filesMetaPolicy{h: &Handlers{logger: testLogger(), backup: &backupview.Service{}}}
 	if _, err := p.ReadMetaRaw(context.Background(), nil, "meta/user/a.bin.meta"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("nil root 应返回 os.ErrNotExist, got %v", err)
 	}
@@ -370,7 +373,7 @@ func TestFilesMetaPolicy_SweepSkipsMissingDir(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	p := filesMetaPolicy{h: &Handlers{logger: testLogger()}}
+	p := filesMetaPolicy{h: &Handlers{logger: testLogger(), backup: &backupview.Service{}}}
 	p.sweepMetaTmp(root, "meta/nonexistent/a.bin.meta")
 	if _, serr := root.Stat("meta/nonexistent"); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("清扫不得创建目录, got %v", serr)

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -34,7 +36,7 @@ func TestDeleteExternalTree_RemovesNestedTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	if err := h.deleteExternalTree(ctx, fsys, "dir", 0); err != nil {
 		t.Fatalf("deleteExternalTree: %v", err)
 	}
@@ -54,7 +56,7 @@ func TestDeleteExternalTree_DepthLimitRejects(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(deep, "leaf.bin"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	err := h.deleteExternalTree(context.Background(), fsys, "d", 0)
 	if err == nil {
 		t.Fatal("超过深度上限必须拒绝（防异常后端/键空间环）")

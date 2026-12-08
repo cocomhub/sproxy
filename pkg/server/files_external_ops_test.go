@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -346,7 +348,7 @@ func TestExternalOps_Mkdir(t *testing.T) {
 	}
 
 	// 未装配卷集 / 未知卷。
-	if ok, err := (externalVolumeOps{h: &Handlers{logger: testLogger()}}).ExternalMkdir(ctx, "alice", "ext", "x"); ok || err != nil {
+	if ok, err := (externalVolumeOps{h: &Handlers{logger: testLogger(), backup: &backupview.Service{}}}).ExternalMkdir(ctx, "alice", "ext", "x"); ok || err != nil {
 		t.Fatalf("未装配 volSet 应回落 (false,nil), got (%v,%v)", ok, err)
 	}
 	if ok, err := ops.ExternalMkdir(ctx, "alice", "nope", "x"); ok || err != nil {
@@ -743,6 +745,7 @@ func TestFilesVolumeSet_ExternalCapabilityRouting(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	if err := h.volSet.AddExternalVolume(volume.Volume{Name: "ext", Type: "ops-ext"}, &opsBackend{fs: fs}); err != nil {
 		t.Fatalf("AddExternalVolume: %v", err)
 	}

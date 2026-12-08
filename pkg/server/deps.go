@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
@@ -232,6 +234,8 @@ type filesDeps struct {
 	events *eventbus.Service
 	// credentials 是凭据运维面（AK/SK 管理 + renew；nil = 未装配）。
 	credentials *credentials.Service
+	// backup 是备份 HTTP 面（POST /api/backup；nil = 未装配）。
+	backup *backupview.Service
 	// bwBuckets 是带宽限速 per-owner 令牌桶缓存（rate_limit.bandwidth 启用时懒建）。
 	bwBuckets sync.Map
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。

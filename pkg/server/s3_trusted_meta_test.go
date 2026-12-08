@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -87,7 +89,7 @@ func TestS3Put_CreatesTrustedSidecar(t *testing.T) {
 // TTL 24h。变异：去掉 sweepStaleMultipart 调用/实现 → 过期会话不被删 → 红。
 func TestS3Multipart_SweepStaleOrphans(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	dir := t.TempDir()
 	root, err := storage.OpenRoot(dir)
 	if err != nil {

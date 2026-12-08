@@ -27,6 +27,7 @@ func TestReconcileVolumes_PhysicalScan(t *testing.T) {
 		{Name: "disk2", Root: dirs[1], VolCapacity: 200},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	// 两卷物理文件：main 8+7=15、disk2 11。
 	mustWriteVolumeFile(t, dirs[0], "alice", "user/a.txt", 8)
@@ -65,6 +66,7 @@ func TestReconcileVolumes_PhysicalScan_SingleVolumeDegrade(t *testing.T) {
 		{Name: "default", Root: dir, VolCapacity: 200},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	mustWriteVolumeFile(t, dir, "alice", "user/a.txt", 5)
 

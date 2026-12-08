@@ -12,7 +12,7 @@
 # 判定口径以「次数只降不升」为准（新增调用点必须显式登记）。
 cmd/sproxy/baidupcs_sync.go	1	baidupcs 同步：取后端 FS 做同步引擎输入（历史直连点，源卷被封装时需评估）
 pkg/server/backends/backends.go	1	后端信息 API：只读探测（下放 P3）
-pkg/server/backup_api.go	4	备份面：取远端写面（federated/baidupcs）
+pkg/server/backupview/handlers.go	4	备份面：取远端写面（federated/baidupcs）
 pkg/server/external_source.go	1	外部卷下载源解析（经 externalFSFor/同一装饰链）
 pkg/server/files_service.go	6	externalFSFor（可信链入口）+ filesVolumeSet.ExternalFS（tags/meta 跟随数据：打标需访问文件所在外部卷；本地卷返回 nil，调用方走 rootfs.New 保留加密/封印；本处仅取后端 FS 交 metastore 做 tmp→rename）+ + ExternalCopy/ExternalStat/ExternalMeta/下载源/信息探测——均经装配处 trusted.Guard(Wrap()) 封印视图；ExternalVolume/ExternalDeleter 已迁 VolumeView（U2）；注释含 .FS() 文本 4 处（口径含注释）
 pkg/server/quota_reconcile.go	2	真值对账：物理用量探测

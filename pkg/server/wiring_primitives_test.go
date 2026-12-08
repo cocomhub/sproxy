@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/server/totp"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -124,7 +126,7 @@ func (f *fakeExternalAuthHandler) Authenticators() []authn.Authenticator {
 // 的声明被跳过（否则挂载期 panic），合法声明与认证器都追加进装配状态。
 func TestAppendExternalAuthRoutes_FiltersIncomplete(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	h.appendExternalAuthRoutes(RegisterRoutesOpts{
 		ExternalAuthHandlers: []authn.ExternalAuthHandler{
 			&fakeExternalAuthHandler{ // 全部非法：方法/路径/handler 缺失
@@ -159,6 +161,7 @@ func TestTrashGCTask_RunAppliesDefaultTTL(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	cfg.Trash.GCInterval = time.Hour
 	cfg.Trash.TTL = 0 // 未配置 ⇒ 任务内取 7 天默认
@@ -189,6 +192,7 @@ func TestVolumeRetentionInterval_MinAcrossVolumes(t *testing.T) {
 		{Name: "disk2", Root: t.TempDir(), Retention: VolumeRetentionConfig{GCInterval: 2 * time.Hour}},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	if got := h.volumeRetentionInterval(); got != 2*time.Hour {
 		t.Fatalf("间隔=%v want 2h", got)
 	}
@@ -213,6 +217,7 @@ func TestHasMirrorStrategyAndIsExternal(t *testing.T) {
 		{Name: "mirror", Root: t.TempDir()},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	if h.hasMirrorStrategy() {
 		t.Fatal("未配置 mirror 时不应报告镜像策略")
 	}
@@ -244,6 +249,7 @@ func TestCopyViaService_WritesThroughDomain(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	writeTenantFile(t, h, "user/src.txt", "copy-payload")
 
 	rec := httptest.NewRecorder()
@@ -269,7 +275,7 @@ func TestCopyViaService_WritesThroughDomain(t *testing.T) {
 
 	// 未装配租户/卷集 ⇒ fail-closed 400（不 panic、不回落全局根）。
 	rec = httptest.NewRecorder()
-	(&Handlers{logger: testLogger()}).copyViaService(rec, httptest.NewRequest(http.MethodPost, "/", nil),
+	(&Handlers{logger: testLogger(), backup: &backupview.Service{}}).copyViaService(rec, httptest.NewRequest(http.MethodPost, "/", nil),
 		"anonymous", "a", "b", "main", "main", false)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("未装配应 fail-closed 400, got %d (%s)", rec.Code, rec.Body.String())
@@ -286,6 +292,7 @@ func TestDuExternalVolume_WalksExternalTree(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	v := volume.Volume{Name: "ext", Type: "ops-ext"}
 	if err := h.volSet.AddExternalVolume(v, &opsBackend{fs: fs}); err != nil {
 		t.Fatalf("AddExternalVolume: %v", err)
@@ -344,7 +351,7 @@ func TestParseBackupRequest_RejectsMalformed(t *testing.T) {
 		{"正常", `{"target":"backup"}`, http.StatusOK, true},
 	} {
 		rec := httptest.NewRecorder()
-		req, ok := parseBackupRequest(rec, httptest.NewRequest(http.MethodPost, "/api/backup", strings.NewReader(tc.body)))
+		req, ok := backupview.ParseBackupRequest(rec, httptest.NewRequest(http.MethodPost, "/api/backup", strings.NewReader(tc.body)))
 		if ok != tc.ok {
 			t.Fatalf("%s: ok=%v want %v", tc.name, ok, tc.ok)
 		}
@@ -368,10 +375,11 @@ func TestBackupSourceRoot_ACLAndResolution(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	// 未知卷（volumeAllowedFor false）⇒ 403，不泄存在性。
 	rec := httptest.NewRecorder()
-	if _, _, ok := h.backupSourceRoot(rec, "anonymous", &BackupRequest{Source: "nope"}); ok {
+	if _, _, ok := h.backup.SourceRoot(rec, "anonymous", &backupview.BackupRequest{Source: "nope"}); ok {
 		t.Fatal("未知源卷必须拒绝")
 	}
 	if rec.Code != http.StatusForbidden {
@@ -379,14 +387,14 @@ func TestBackupSourceRoot_ACLAndResolution(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	tnt, abs, ok := h.backupSourceRoot(rec, "anonymous", &BackupRequest{})
+	tnt, abs, ok := h.backup.SourceRoot(rec, "anonymous", &backupview.BackupRequest{})
 	if !ok || tnt == nil || abs == "" {
 		t.Fatalf("默认源卷应解析成功: ok=%v tnt=%v abs=%q", ok, tnt, abs)
 	}
 
 	// 未装配卷集 + 显式源 ⇒ 403（fail-closed，不回落全局根）。
 	rec = httptest.NewRecorder()
-	if _, _, ok := (&Handlers{logger: testLogger()}).backupSourceRoot(rec, "anonymous", &BackupRequest{Source: "main"}); ok {
+	if _, _, ok := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).backup.SourceRoot(rec, "anonymous", &backupview.BackupRequest{Source: "main"}); ok {
 		t.Fatal("未装配卷集时必须拒绝")
 	}
 	if rec.Code != http.StatusForbidden {
