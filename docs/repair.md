@@ -66,7 +66,7 @@ Dry-run **永不转存**；`owned`（本就在自有网盘）的源文件**永�
 | `missing_owners` | 能映射到文件 rel 的缺失（≤200 条） | 生成 `blob_chunk_missing` 事项（可修/可换源） |
 | `missing_unattributed` | **无法归因**的缺失（所属容器不在索引） | 先 `sclient volume refresh <卷>` 重建索引后重跑审计；仍不可归因 ⇒ 孤儿容器，人工核查 |
 | `missing_parity` | parity 段缺失（数据仍可读，仅失去 1 块自愈） | `blob_parity_missing`（转人工） |
-| `stray_metas` | **索引里没有归属**的存活 meta（历史残留/索引漏登记）；其引用的块缺失**不计**入 `missing_chunks` | 先 `volume refresh`；仍出现 ⇒ `volume orphans` 出清单后人工清理（**不得**算作某文件的缺块） |
+| `stray_metas` | **索引里没有归属**的存活 meta（历史残留/索引漏登记）；其引用的块缺失**不计**入 `missing_chunks` | 生成 `blob_stray_meta` 事项（转人工）；先 `volume refresh`，仍出现 ⇒ `volume orphans` 核对后清理（**不得**算作某文件的缺块） |
 
 **取现场值必须 `--refresh`**：`meta-audit` 默认返回服务端**上次审计结果**（缓存）；CLI 会打印
 「以上为上次审计结果（未刷新）」提示。判读「缺块是否仍在」时务必加 `--refresh`，否则会看到旧结论。

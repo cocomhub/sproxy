@@ -99,6 +99,10 @@ func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep
 	if detail, ok := unattributedDetail(rep); ok {
 		c.ReportStorageIssue(volume, issuesKindBlobMissingUnattributed, unattributedIssuePath, detail, false)
 	}
+	// 索引外 meta（stray）：需清理的残留元信息；按卷汇总登记一条（指引 refresh/人工清理）。
+	if detail, ok := strayMetaDetail(rep); ok {
+		c.ReportStorageIssue(volume, issuesKindBlobStrayMeta, strayMetaIssuePath, detail, false)
+	}
 	// parity 缺失：数据仍可读，但**冗余没了**（§3.7.1 缺口②）。按卷汇总登记一条，
 	// 避免每条文件都刷一条（parity 缺失往往是批量：整卷写入期某次列举抖动）。
 	if detail, ok := parityMissingDetail(rep); ok {
@@ -119,6 +123,20 @@ func unattributedDetail(rep syncpkg.MetaAuditReport) (string, bool) {
 		rep.MissingUnattributed, rep.MissingChunks-rep.MissingUnattributed), true
 }
 
+// strayMetaIssuePath 是「索引外 meta」聚合事项的固定 path。
+const strayMetaIssuePath = "(volume)/stray_meta"
+
+// strayMetaDetail 生成「索引外 meta」说明（无 ⇒ ok=false，不空报）。
+func strayMetaDetail(rep syncpkg.MetaAuditReport) (string, bool) {
+	if rep.StrayMetas <= 0 {
+		return "", false
+	}
+	return fmt.Sprintf("发现 %d 个存活 meta 在索引里没有归属（历史残留或索引漏登记）：它们引用的块**不计入**文件的缺块"+
+		"（否则会把缺失错记到同目录的健康文件上）。处置：先 `sclient volume refresh <卷>` 重建索引；仍出现 ⇒ "+
+		"用 `sclient volume orphans --volume <卷>` 核对后人工清理残留 meta（不影响任何活文件的数据）。",
+		rep.StrayMetas), true
+}
+
 // parityIssuePath 是「卷级 parity 缺失」事项的固定 path（聚合项，非具体文件）。
 const parityIssuePath = "(volume)/parity"
 
@@ -137,6 +155,9 @@ const issuesKindBlobChunkMissing = "blob_chunk_missing"
 
 // issuesKindBlobParityMissing 与 `pkg/server/issues.KindBlobParityMissing` 同值。
 const issuesKindBlobParityMissing = "blob_parity_missing"
+
+// issuesKindBlobStrayMeta 与 `pkg/server/issues.KindBlobStrayMeta` 同值。
+const issuesKindBlobStrayMeta = "blob_stray_meta"
 
 // issuesKindBlobMissingUnattributed 与 `pkg/server/issues.KindBlobMissingUnattributed` 同值。
 const issuesKindBlobMissingUnattributed = "blob_missing_unattributed"

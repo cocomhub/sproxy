@@ -153,3 +153,29 @@ func TestUnattributedIssueKind_MatchesIssuesPackage(t *testing.T) {
 		t.Fatalf("kind 漂移：%q vs %q", issues.KindBlobMissingUnattributed, issuesKindBlobMissingUnattributed)
 	}
 }
+
+// TestStrayMetaDetail 锁定「索引外 meta」也是可处置事项（不只在报告里留数字）。
+func TestStrayMetaDetail(t *testing.T) {
+	t.Parallel()
+	if _, ok := strayMetaDetail(syncpkg.MetaAuditReport{}); ok {
+		t.Fatal("无 stray 时不得上报（不空报）")
+	}
+	rep := syncpkg.MetaAuditReport{StrayMetas: 2}
+	detail, ok := strayMetaDetail(rep)
+	if !ok {
+		t.Fatal("有 stray 时必须上报")
+	}
+	for _, want := range []string{"2", "volume refresh", "volume orphans"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("说明必须包含 %q（可执行处置），实得: %s", want, detail)
+		}
+	}
+}
+
+// TestStrayMetaIssueKind_MatchesIssuesPackage 锁定 kind 常量与服务端定义同值（避免两边漂移）。
+func TestStrayMetaIssueKind_MatchesIssuesPackage(t *testing.T) {
+	t.Parallel()
+	if issuesKindBlobStrayMeta != string(issues.KindBlobStrayMeta) {
+		t.Fatalf("kind 漂移：metaaudit=%q issues=%q", issuesKindBlobStrayMeta, issues.KindBlobStrayMeta)
+	}
+}

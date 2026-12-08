@@ -132,6 +132,10 @@ func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
 		KindBlobMissingUnattributed: func(context.Context, Item) error {
 			return fmt.Errorf("%w: 缺块无法归因到文件（容器不在索引）⇒ 先 volume refresh 重建索引后重跑审计", ErrNotApplicable)
 		},
+		// 「索引外 meta」：是残留元信息，清理需人工核对（自动删 meta 会误删活文件）。
+		KindBlobStrayMeta: func(context.Context, Item) error {
+			return fmt.Errorf("%w: 索引外 meta 需人工清理（先 volume refresh，再 volume orphans 核对）", ErrNotApplicable)
+		},
 		// 「parity 校验段缺失」：数据仍可读，只是失去 1 块容错。重建需整文件重写
 		// （parity 是整文件 XOR，无法只补一段而不读全部块）⇒ 显式判「不适用」，转人工而非空转。
 		KindBlobParityMissing: func(context.Context, Item) error {
