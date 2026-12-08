@@ -500,16 +500,22 @@
   }
 
   /** renderPager 用**服务端** `total` 渲染页码（clientTotal 已被服务端过滤取代）。 */
+  // lastTaskPagerKey：上一次渲染的分页指纹（仅用于判断「页真的变了」⇒ 才播报）。
+  var lastTaskPagerKey = null;
+
   function renderPager() {
     var label = el('v2-cs-tasks-page');
     var prev = el('v2-cs-tasks-prev');
     var next = el('v2-cs-tasks-next');
     var pages = Math.max(1, Math.ceil(tasks.total / tasks.pageSize));
     if (tasks.page > pages) { tasks.page = pages; }
-    if (label) {
-      label.textContent = (window.v2i18n && window.v2i18n.pagingText)
-        ? window.v2i18n.pagingText(tasks.page, pages, tasks.total) : '';
-    }
+    var pagerText = (window.v2i18n && window.v2i18n.pagingText)
+      ? window.v2i18n.pagingText(tasks.page, pages, tasks.total) : '';
+    if (label) { label.textContent = pagerText; }
+    // 页变化才播报（首屏不播：加载即读标题，重复反而吵）。
+    var key = tasks.page + '/' + pages + '/' + tasks.total;
+    if (lastTaskPagerKey !== null && key !== lastTaskPagerKey && pagerText) { announce(pagerText); }
+    lastTaskPagerKey = key;
     if (prev) { prev.disabled = tasks.page <= 1; }
     if (next) { next.disabled = tasks.page >= pages; }
   }
@@ -552,6 +558,18 @@
       ((body && (body.tasks || body.items)) || []).forEach(function (t) { map[t.id] = t; });
       return pick(map);
     });
+  }
+
+  /**
+   * announce 向读屏播报一条状态（复用 `#v2-live`，`role=status aria-live=polite`）。
+   *
+   * 为什么（2026-12-07，人工使用体验 / 无障碍）：翻页/切筛选后表格内容整块替换，
+   * **焦点仍在按钮上，文档也没变** ⇒ 读屏用户不知道「现在是第几页、共多少项」，
+   * 只能靠重新从头浏览表格来确认（WCAG 4.1.3 状态可感知）。
+   */
+  function announce(text) {
+    var live = el('v2-live');
+    if (live) { live.textContent = text; }
   }
 
   function syncTaskActions() {
