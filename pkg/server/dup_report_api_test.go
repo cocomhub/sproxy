@@ -28,6 +28,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
@@ -68,10 +70,10 @@ func dupReportGet(t *testing.T, h *Handlers, actor, role, query string) (*httpte
 	req := httptest.NewRequest(http.MethodGet, "/api/dedup/report"+query, nil)
 	ctx := context.Background()
 	if actor != "" {
-		ctx = withActor(ctx, actor)
+		ctx = authn.WithActor(ctx, actor)
 	}
 	if role != "" {
-		ctx = withPrincipal(ctx, &Principal{AK: actor, Role: role})
+		ctx = authn.WithPrincipal(ctx, &Principal{AK: actor, Role: role})
 	}
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()

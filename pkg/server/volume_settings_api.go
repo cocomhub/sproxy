@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
@@ -114,7 +116,7 @@ func (h *Handlers) isOwnUserVolume(r *http.Request, owner, name string) bool {
 
 // roleOfRequest 返回请求主体角色（空角色按 user 处理，与 requireRole 同口径）。
 func roleOfRequest(r *http.Request) string {
-	p := PrincipalFrom(r.Context())
+	p := authn.PrincipalFrom(r.Context())
 	if p == nil || p.Role == "" {
 		return string(accesskey.RoleUser)
 	}

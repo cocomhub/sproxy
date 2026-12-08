@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -26,11 +28,11 @@ import (
 )
 
 // actorChunkedMux 构造把固定 actor 注入请求 ctx 后转发分块上传 handler 的 mux。
-// 模拟 authMiddleware 验签后 withActor 的行为（复用 cloud_owner_test.go 的模式）。
+// 模拟 authMiddleware 验签后 authn.WithActor 的行为（复用 cloud_owner_test.go 的模式）。
 func actorChunkedMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -510,7 +512,7 @@ func TestChunkedUploadOwner_RestartRecoversPerTenantSession(t *testing.T) {
 	// complete 走 handler 也须可命中（validateCompleteSession → GetSession）
 	raw, _ := json.Marshal(map[string]string{"upload_id": bareID})
 	req := httptest.NewRequest("POST", "/upload/complete", bytes.NewReader(raw))
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rr := httptest.NewRecorder()
 	h2.uploadComplete(rr, req)
 	if rr.Code != http.StatusOK {

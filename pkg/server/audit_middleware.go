@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -46,8 +48,8 @@ func (h *Handlers) auditMiddleware(next http.Handler) http.Handler {
 			Kind:    audit.KindEvent,
 			Type:    audit.TypeAPI,
 			Action:  auditTransportActionPrefix + strings.ToLower(r.Method),
-			Actor:   ActorFrom(r.Context()),
-			Owner:   ActorFrom(r.Context()), // 租户键 = AK（设计 §5.7 规则 1）
+			Actor:   authn.ActorFrom(r.Context()),
+			Owner:   authn.ActorFrom(r.Context()), // 租户键 = AK（设计 §5.7 规则 1）
 			Mesh:    MeshFrom(r.Context()),
 			ObjType: "route",
 			Object:  r.URL.Path,

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 )
 
@@ -488,7 +490,7 @@ func helperMismatchConsistentRecover(t *testing.T, h2 *Handlers, dir, uploadID, 
 	// 与 mismatch 显式化一致——绝对不落盘错误内容）。
 	raw, _ := json.Marshal(map[string]string{"upload_id": uploadID})
 	req := httptest.NewRequest("POST", "/upload/complete", bytes.NewReader(raw))
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rr := httptest.NewRecorder()
 	h2.uploadComplete(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -513,7 +515,7 @@ func helperMismatchConsistentRetransmit(t *testing.T, h2 *Handlers, dir, uploadI
 	raw, _ := json.Marshal(map[string]string{"upload_id": uploadID})
 	rr2 := httptest.NewRecorder()
 	actReq := httptest.NewRequest("POST", "/upload/complete", bytes.NewReader(raw))
-	actReq = actReq.WithContext(withActor(actReq.Context(), "alice"))
+	actReq = actReq.WithContext(authn.WithActor(actReq.Context(), "alice"))
 	h2.uploadComplete(rr2, actReq)
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("重传后 complete 应 200, got %d body=%s", rr2.Code, rr2.Body.String())

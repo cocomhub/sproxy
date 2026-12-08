@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -33,7 +35,7 @@ func TestAIPrivacyEndpoint_List(t *testing.T) {
 	h.aiPrivacy = NewAIPrivacy(true, rt, slog.Default())
 	_ = h.aiPrivacy.StoreAI(rt, "vectors", "anonymous", "a.txt", []byte("v1"))
 	req := httptest.NewRequest(http.MethodGet, "/api/ai/privacy", nil)
-	req = req.WithContext(withActor(req.Context(), ""))
+	req = req.WithContext(authn.WithActor(req.Context(), ""))
 	rec := httptest.NewRecorder()
 	h.handleAIPrivacy(rec, req)
 	if rec.Code != http.StatusOK {
@@ -58,7 +60,7 @@ func TestAIPrivacyEndpoint_Purge(t *testing.T) {
 	h.aiPrivacy = NewAIPrivacy(true, rt, slog.Default())
 	_ = h.aiPrivacy.StoreAI(rt, "vectors", "anonymous", "a.txt", []byte("v1"))
 	req := httptest.NewRequest(http.MethodPost, "/api/ai/privacy/purge", nil)
-	req = req.WithContext(withActor(req.Context(), ""))
+	req = req.WithContext(authn.WithActor(req.Context(), ""))
 	rec := httptest.NewRecorder()
 	h.handleAIPrivacyPurge(rec, req)
 	if rec.Code != http.StatusOK {

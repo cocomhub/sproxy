@@ -16,6 +16,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
@@ -47,7 +49,7 @@ func TestAuditScenario_SyncConflictResolve(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/sync/conflicts/"+id+"/resolve", bytes.NewReader(body))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	req.SetPathValue("id", id)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
 	h.syncResolveConflict(rec, req)
 	if rec.Code != http.StatusOK {

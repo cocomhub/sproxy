@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -33,11 +35,11 @@ import (
 // ---- 通用文件 mux 原语 ----
 
 // actorFileWriteMux 构造把固定 actor 注入请求 ctx 后转发文件写/读 handler 的 mux。
-// 模拟 authMiddleware 验签后 withActor 的行为（复用 upload/delete/rename/list/download 族）。
+// 模拟 authMiddleware 验签后 authn.WithActor 的行为（复用 upload/delete/rename/list/download 族）。
 func actorFileWriteMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}

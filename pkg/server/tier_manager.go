@@ -9,6 +9,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -295,9 +297,9 @@ func shouldDowngradeFile(f rebalanceFileEntry, maxAge time.Duration, minSize Byt
 // downgradeOneFile 迁移单个文件到 toVol（复用 move 原子核心），成功记审计。
 func (m *tierManager) downgradeOneFile(owner, fromVol, toVol string, f rebalanceFileEntry) {
 	h := m.h
-	// 构造内部请求上下文（withActor 注入 owner 供 ownerFromRequest 读取），
+	// 构造内部请求上下文（authn.WithActor 注入 owner 供 ownerFromRequest 读取），
 	// 复用 move 原子核心（moveFileBetweenVolumes 内部经 ownerFromRequest 取 owner）。
-	ctx := withActor(context.Background(), owner)
+	ctx := authn.WithActor(context.Background(), owner)
 	req := (&http.Request{}).WithContext(ctx)
 	status, resp := h.moveFileBetweenVolumes(req, owner, f.relName, fromVol, toVol)
 	if status != http.StatusOK {

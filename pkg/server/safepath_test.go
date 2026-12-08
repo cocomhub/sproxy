@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // TestDownload_RejectsInternalDirPrefix（审查 #4 收敛 + I-1 多租户跨目录读取）：
@@ -42,7 +44,7 @@ func TestDownload_RejectsInternalDirPrefix(t *testing.T) {
 		".__sync__/y.json",
 	} {
 		req := httptest.NewRequest("GET", "/download?filename="+url.QueryEscape(name), nil)
-		req = req.WithContext(withActor(req.Context(), "ak-tenant-a"))
+		req = req.WithContext(authn.WithActor(req.Context(), "ak-tenant-a"))
 		_, err := h.resolveDownloadPath(req)
 		if err == nil {
 			t.Errorf("下载内部目录 %q 应被拒绝", name)
@@ -60,13 +62,13 @@ func TestDownload_RejectsInternalDirPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest("GET", "/download?filename=normal.txt", nil)
-	req = req.WithContext(withActor(req.Context(), ""))
+	req = req.WithContext(authn.WithActor(req.Context(), ""))
 	if dp, err := h.resolveDownloadPath(req); err != nil || dp == nil {
 		t.Errorf("普通下载应允许: %v", err)
 	}
 	// 深层含 .__ 的普通文件仍允许
 	req2 := httptest.NewRequest("GET", "/download?filename=dir/foo.__bar.txt", nil)
-	req2 = req2.WithContext(withActor(req2.Context(), ""))
+	req2 = req2.WithContext(authn.WithActor(req2.Context(), ""))
 	if dp, err := h.resolveDownloadPath(req2); err != nil || dp == nil {
 		t.Errorf("深层 .__ 普通文件应允许: %v", err)
 	}

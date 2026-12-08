@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -260,7 +262,7 @@ func mkTestFile(t *testing.T, root, rel, content string) {
 
 // withActorContext 绑定请求 actor（用户卷 handler owner 派生）。
 func withActorContext(r *http.Request, actor string) *http.Request {
-	return r.WithContext(withActor(r.Context(), actor))
+	return r.WithContext(authn.WithActor(r.Context(), actor))
 }
 
 // ioReadAll 读全部（测试辅助，减少重复）。

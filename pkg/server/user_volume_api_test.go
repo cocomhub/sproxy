@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -133,7 +135,7 @@ func registerUserVolWrapBackend() {
 func userVolWrap(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -536,12 +538,12 @@ func TestUserVolumeAPI_ACL_CrossOwnerDenied(t *testing.T) {
 	}
 	// 数据面统一入口 externalCandidates：显式 ?volume= 非 owner 不命中（404 语义）。
 	reqBob := httptest.NewRequest(http.MethodGet, "/api/files?volume=userdisk1", nil).
-		WithContext(withActor(context.Background(), "bob"))
+		WithContext(authn.WithActor(context.Background(), "bob"))
 	if got := h.ensureExternalSourceService().ExternalCandidates(reqBob, "bob", "userdisk1"); len(got) != 0 {
 		t.Fatalf("bob ?volume=alice 卷 candidates = %+v, want 空（不泄存在性）", got)
 	}
 	reqAlice := httptest.NewRequest(http.MethodGet, "/api/files?volume=userdisk1", nil).
-		WithContext(withActor(context.Background(), "alice"))
+		WithContext(authn.WithActor(context.Background(), "alice"))
 	if got := h.ensureExternalSourceService().ExternalCandidates(reqAlice, "alice", "userdisk1"); len(got) != 1 {
 		t.Fatalf("alice ?volume=自己卷 candidates = %d, want 1", len(got))
 	}

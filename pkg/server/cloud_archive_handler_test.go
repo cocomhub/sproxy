@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/compressx"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -495,7 +497,7 @@ func TestCloudArchive_QuotaRejected(t *testing.T) {
 
 	aliceMux := env.mux["alice"]
 	aliceMux.HandleFunc("POST /api/cloud/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.archiveTaskHandler()(w, r)
 	})
 	req := httptest.NewRequest("POST", "/api/cloud/tasks/"+task.ID+"/archive", strings.NewReader(`{"archive_name":"quota.tar.gz"}`))
@@ -554,7 +556,7 @@ func TestCloudArchive_Delete_FileAlreadyGoneReleasesFromRegistry(t *testing.T) {
 	// alice mux 追加归档 handler（注入 alice actor ctx）
 	aliceMux := env.mux["alice"]
 	aliceMux.HandleFunc("POST /api/cloud/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.archiveTaskHandler()(w, r)
 	})
 	req := httptest.NewRequest("POST", "/api/cloud/tasks/"+task.ID+"/archive", strings.NewReader(`{"archive_name":"gone.tar.gz"}`))
@@ -641,7 +643,7 @@ func TestCloudArchive_NewLayout(t *testing.T) {
 	// 为 alice mux 追加云归档 handler（注入 alice actor ctx）
 	aliceMux := env.mux["alice"]
 	aliceMux.HandleFunc("POST /api/cloud/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.archiveTaskHandler()(w, r)
 	})
 	post := func(body string) *httptest.ResponseRecorder {

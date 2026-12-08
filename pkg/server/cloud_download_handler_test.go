@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
@@ -963,7 +965,7 @@ func TestCloudHandler_CreateDownloadTask_507OnTenantQuota(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/cloud/download", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		h.cloudTaskHandler(h.cloudTaskService().CreateDownload)(w, r)
 	})
 	ts := httptest.NewServer(mux)

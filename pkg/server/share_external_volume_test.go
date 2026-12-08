@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 
 	"github.com/cocomhub/sproxy/pkg/rootfs"
@@ -76,7 +78,7 @@ func putVaultFile(t *testing.T, be registry.ExternalBackend, owner, rel string, 
 func createShareReq(t *testing.T, h *Handlers, owner, body string) (int, map[string]any) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(body))
-	req = req.WithContext(withActor(req.Context(), owner))
+	req = req.WithContext(authn.WithActor(req.Context(), owner))
 	rec := httptest.NewRecorder()
 	h.createShareHandler(rec, req)
 	var out map[string]any

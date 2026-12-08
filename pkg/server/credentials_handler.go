@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 )
@@ -115,14 +117,14 @@ type renewCredentialResponse struct {
 //     传的字段一律忽略（只解析白名单字段，当前无白名单字段）。
 //   - newSK = 32B crypto/rand；wrapKey = credentialWrapKey(命中条目SK, ak, mesh)；
 //     信封 = EncryptSecret(ak, newSK, wrapKey)。**wrap 用调用方本次签名命中的条目 SK
-//     （EntryIDFrom(ctx)）**——调用方回放旧 SK 重复 renew（未保存上一轮新 SK，断链自愈
+//     （authn.EntryIDFrom(ctx)）**——调用方回放旧 SK 重复 renew（未保存上一轮新 SK，断链自愈
 //     重发）时，命中的仍是旧条目，能解开本次信封（不断盲盒）。localMux/隧道内层无
 //     entryID → 回退 CoreEntry（最新 alive 条目；隧道内层无验签主体，不依赖亲缘性）。
 //   - 持久化：Store.Save(ring.Snapshot()) 失败 → RecordAudit(credential_persist_error)
 //   - 500（不丢内存态：ring 已更新，后续请求仍可用新 SK）。
 func (h *Handlers) renewCredentialHandler(w http.ResponseWriter, r *http.Request) {
 	targetAK := r.PathValue("ak")
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || actor != targetAK {
 		// 非本人：按 404 处理（不泄露目标 AK 是否存在）。
 		http.Error(w, msgNotFound, http.StatusNotFound)
@@ -143,7 +145,7 @@ func (h *Handlers) renewCredentialHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	mesh := accesskey.ParseMesh(actor)
-	resp, err := h.renewCredential(actor, mesh, EntryIDFrom(r.Context()), r.RemoteAddr)
+	resp, err := h.renewCredential(actor, mesh, authn.EntryIDFrom(r.Context()), r.RemoteAddr)
 	if err != nil {
 		// 持久化失败优先单独留痕（credential_persist_error + 500）：与其他变异端点
 		// （sk 删除/过期、ak 增删）一致，且不向客户端回传含服务器路径的原始错误。
@@ -192,7 +194,7 @@ var errCredentialPersistFailed = errors.New("凭据持久化失败")
 
 // renewCredential 执行 renew 的核心逻辑（含持久化），返回响应体。
 //
-// entryID 是调用方签名命中的 SK 条目 ID（EntryIDFrom(ctx)，本地路由 / 隧道内层为空串）。
+// entryID 是调用方签名命中的 SK 条目 ID（authn.EntryIDFrom(ctx)，本地路由 / 隧道内层为空串）。
 // 非空时用该条目 SK 作 wrap key（取条目当前 SK，验签已证明调用方持有它）。为空（仅
 // 本地路由 / 隧道内层 / 引导 renew）回退 CoreEntry（最新 alive 条目）。GetEntry 命中
 // 失败（已被并发删除/过期）同样回退 CoreEntry——竞态可用性优先（入口必传校验已在
@@ -324,7 +326,7 @@ type skListResponse struct {
 // admin/审计用元数据；调用方想拿到自己新 SK 用 renew 返回即可。
 func (h *Handlers) skListHandler(w http.ResponseWriter, r *http.Request) {
 	targetAK := r.PathValue("ak")
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || (actor != targetAK && h.getRole(actor) != "admin") {
 		http.Error(w, msgNotFound, http.StatusNotFound)
 		return
@@ -381,7 +383,7 @@ func (h *Handlers) skListHandler(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) skDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	targetAK := r.PathValue("ak")
 	skID := r.PathValue("skID")
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || (actor != targetAK && h.getRole(actor) != "admin") {
 		http.Error(w, msgNotFound, http.StatusNotFound)
 		return
@@ -424,7 +426,7 @@ type skExpireRequest struct {
 func (h *Handlers) skExpireHandler(w http.ResponseWriter, r *http.Request) {
 	targetAK := r.PathValue("ak")
 	skID := r.PathValue("skID")
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || (actor != targetAK && h.getRole(actor) != "admin") {
 		http.Error(w, msgNotFound, http.StatusNotFound)
 		return
@@ -493,7 +495,7 @@ type akListResponse struct {
 
 // akListHandler 处理 GET /api/credentials——admin 全量 AK 列表（不下发明文 SK）。
 func (h *Handlers) akListHandler(w http.ResponseWriter, r *http.Request) {
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || h.getRole(actor) != "admin" {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -610,7 +612,7 @@ func (h *Handlers) akAddHandler(w http.ResponseWriter, r *http.Request) {
 // readAKAddRequest 校验 admin 角色 + Ring 装配，并解析 ak add 请求体（MaxBytesReader
 // 上限 + drain 哈希校验 + ak 非空）。失败已写响应，返回 false。
 func (h *Handlers) readAKAddRequest(w http.ResponseWriter, r *http.Request) (*akAddRequest, bool) {
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || h.getRole(actor) != "admin" {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return nil, false
@@ -706,7 +708,7 @@ func (h *Handlers) setAKRole(ak string, role accesskey.Role) error {
 // 删除后该 AK 下所有 SK 立即失效（认证 401）。
 func (h *Handlers) akDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	targetAK := r.PathValue("ak")
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	if actor == "" || h.getRole(actor) != "admin" {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

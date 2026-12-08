@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/httpx"
 
 	"github.com/cocomhub/sproxy/internal/iocopy"
@@ -64,7 +66,7 @@ func (h *Handlers) createShareHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	link, err := h.shareStore.Create(share.Spec{
 		Filename: req.Filename, TenantID: src.TenantID, Rel: src.Rel, Volume: src.Volume,
-		Owner: ActorFrom(r.Context()),
+		Owner: authn.ActorFrom(r.Context()),
 		TTL:   ttl, MaxDownloads: req.MaxDownloads, OneTime: req.OneTime, ReadOnly: req.ReadOnly,
 		WatermarkSeed: req.Watermark, PasswordHash: pwHash,
 	})
@@ -401,7 +403,7 @@ func (h *Handlers) streamShareFile(w http.ResponseWriter, r *http.Request, token
 // 投影/排序/分页是**纯逻辑**，实现在 `pkg/server/share/list_view.go`（域包），装配层只做
 // 「取数据 → 调域函数 → 写响应」。棘轮 `assembly_budget.tsv` 的意图正是把这类规则下放。
 func (h *Handlers) listSharesHandler(w http.ResponseWriter, r *http.Request) {
-	links := share.OrderLinks(h.shareStore.List(ActorFrom(r.Context())))
+	links := share.OrderLinks(h.shareStore.List(authn.ActorFrom(r.Context())))
 	items := share.BuildItems(links, time.Now())
 	// **分页与截断**（读面契约，与 /api/versions 同一口径）：分享数量没有服务端上限，
 	// 一次全量返回既不设限、也让 UI 无法区分「只有这些」与「只给了这些」。
@@ -419,7 +421,7 @@ func (h *Handlers) revokeShareHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.shareStore.Revoke(token, ActorFrom(r.Context())); err != nil {
+	if err := h.shareStore.Revoke(token, authn.ActorFrom(r.Context())); err != nil {
 		sendJSONResponse(w, share.CreateResponse{Success: false, Message: err.Error()}, http.StatusNotFound)
 		return
 	}

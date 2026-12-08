@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -40,7 +42,7 @@ type AuditEvent struct {
 	Actor  string `json:"actor"`  // 操作主体：AccessKey（SproxySig）或 APIKey 名；未认证为空串
 	Mesh   string `json:"mesh"`   // 所属 mesh（SproxySig 派生；APIKey/未认证为空串）
 	// Owner 是**归属租户**（可选）：代表他人操作（mesh 中继/管理员代管）时必须显式给，
-	// 否则回退为 `ActorFrom(ctx)`（评审 R13 P2：此前无该字段 ⇒ 归属被记成操作者）。
+	// 否则回退为 `authn.ActorFrom(ctx)`（评审 R13 P2：此前无该字段 ⇒ 归属被记成操作者）。
 	Owner string `json:"owner,omitempty"`
 	// RequestID / SourceIP 是可选的**请求维度**（审计取证）：来自 ctx（trace id / 客户端 IP）。
 	RequestID string `json:"request_id,omitempty"`
@@ -118,7 +120,7 @@ func (h *Handlers) auditVolumeFallback(evt AuditEvent) string {
 // 通知中心 dispatch 与审计 slog 行保持原语义。RecordAudit 不 panic：审计失败绝不中断业务。
 func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 	if evt.Actor == "" {
-		evt.Actor = ActorFrom(ctx)
+		evt.Actor = authn.ActorFrom(ctx)
 	}
 	if evt.Mesh == "" {
 		evt.Mesh = MeshFrom(ctx)
@@ -136,7 +138,7 @@ func (h *Handlers) RecordAudit(ctx context.Context, evt AuditEvent) {
 			Type:    audit.TypeSensitive,
 			Action:  evt.Action,
 			Actor:   evt.Actor,
-			Owner:   firstNonEmpty(evt.Owner, ActorFrom(ctx)), // 显式归属优先；否则租户键 = AK（非 Principal.Owner）
+			Owner:   firstNonEmpty(evt.Owner, authn.ActorFrom(ctx)), // 显式归属优先；否则租户键 = AK（非 Principal.Owner）
 			Mesh:    evt.Mesh,
 			ObjType: evt.ObjectType,
 			Object:  evt.Object,
@@ -189,8 +191,8 @@ func (h *Handlers) auditReadAllowed(r *http.Request) bool {
 	// **主体自身角色优先**：已认证主体（含 OIDC/装配层注入、回环无认证兜底）的 Principal.Role
 	// 就是权威角色，不再要求 AK 一定存在于凭据环（否则「无 AK 的管理员主体」会被判非管理员，
 	// 例如管理员类 UI e2e 与服务端自同步链路）。回退保留按 AK 查环的旧行为。
-	if p := PrincipalFrom(r.Context()); p != nil && p.Role == "admin" {
+	if p := authn.PrincipalFrom(r.Context()); p != nil && p.Role == "admin" {
 		return true
 	}
-	return h.isAuditAdmin(ActorFrom(r.Context()))
+	return h.isAuditAdmin(authn.ActorFrom(r.Context()))
 }

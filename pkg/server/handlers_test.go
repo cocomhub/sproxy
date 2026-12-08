@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -190,13 +192,13 @@ func TestHandlers_TenantOf(t *testing.T) {
 	}
 	// 认证请求（ctx 带 actor）→ 对应 owner 租户。
 	r2 := httptest.NewRequest("GET", "/api/files", nil)
-	r2 = r2.WithContext(withActor(r2.Context(), "alice"))
+	r2 = r2.WithContext(authn.WithActor(r2.Context(), "alice"))
 	if tnt := h.tenantOf(r2); tnt == nil || tnt.ID != "alice" {
 		t.Fatalf("tenantOf(alice)=%+v want alice", tnt)
 	}
 	// 非法 actor fail-closed（绝不回落全局根）。
 	r3 := httptest.NewRequest("GET", "/api/files", nil)
-	r3 = r3.WithContext(withActor(r3.Context(), "a/b"))
+	r3 = r3.WithContext(authn.WithActor(r3.Context(), "a/b"))
 	if tnt := h.tenantOf(r3); tnt != nil {
 		t.Fatalf("tenantOf(非法 owner)=%+v want nil", tnt)
 	}
