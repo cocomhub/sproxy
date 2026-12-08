@@ -223,3 +223,68 @@ func TestCountMissingRefs_SeparatesParity(t *testing.T) {
 		t.Fatalf("齐全时应为 0/0，got %d/%d", miss, missP)
 	}
 }
+
+// TestAuditMeta_OwnerIsExactWhenContainerShared 同容器（同目录）多文件时，缺失必须归因到
+// **真正引用该块的 meta**，而不是容器级 owners 映射（后者是单值，会把缺失错记到别的文件）。
+//
+// 真机 2026-12-08：审计报 A 缺块，A 自己并不缺（`repair-chunks --dry-run` ⇒ 缺失分块: []），
+// 缺的是同容器的 B ⇒ 修复永远徒劳，事项永远不闭环。
+func TestAuditMeta_OwnerIsExactWhenContainerShared(t *testing.T) {
+	t.Parallel()
+	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	ctx := context.Background()
+	// 同目录两文件 ⇒ 同一个容器（dirSeg），meta 各一份。
+	const healthy, broken = "shared/a.bin", "shared/b.bin"
+	for _, rel := range []string{healthy, broken} {
+		body := bytes.Repeat([]byte("shared-container-"+rel), 600)
+		if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
+			int64(len(body)), time.Now().Unix()); werr != nil {
+			t.Fatalf("WriteFile %s: %v", rel, werr)
+		}
+	}
+	// 只删 broken 的第 0 个分块。
+	sfs.mu.RLock()
+	var container, chunkName, brokenDir, healthyDir string
+	if e, ok := sfs.index[broken]; ok {
+		_ = sfs.ensureEntryMeta(ctx, e)
+		brokenDir = e.dirSeg
+		if e.meta != nil && len(e.meta.Chunks) > 0 {
+			container, chunkName = e.dirSeg, e.meta.Chunks[0].FileName
+		}
+	}
+	if e, ok := sfs.index[healthy]; ok {
+		healthyDir = e.dirSeg
+	}
+	sfs.mu.RUnlock()
+	if brokenDir != healthyDir {
+		t.Skipf("夹具前提不成立：两文件未共享容器（%q vs %q）", brokenDir, healthyDir)
+	}
+	if container == "" || chunkName == "" {
+		t.Fatal("夹具未拿到分块名")
+	}
+	if derr := sfs.inner.Delete(ctx, path.Join(container, chunkName)); derr != nil {
+		t.Fatalf("删除分块: %v", derr)
+	}
+	// 容器刚写过 ⇒ 模拟「非新容器」，否则审计按可见性宽限期跳过。
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
+
+	rep, aerr := sfs.AuditMeta(ctx)
+	if aerr != nil {
+		t.Fatalf("AuditMeta: %v", aerr)
+	}
+	if rep.MissingChunks == 0 {
+		t.Fatal("必须报出缺失分块")
+	}
+	if len(rep.MissingOwners) != 1 || rep.MissingOwners[0] != broken {
+		t.Fatalf("归因必须精确到缺块文件 %q，实得 %v", broken, rep.MissingOwners)
+	}
+	if rep.MissingUnattributed != 0 {
+		t.Fatalf("可归因的缺失不得计入 unattributed：%d", rep.MissingUnattributed)
+	}
+}

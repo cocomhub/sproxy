@@ -172,13 +172,31 @@ func (s *SecretdataFS) auditOneFileMeta(
 	p.missingParity += missParity
 	p.samples = appendCapped(p.samples, samples...)
 	if missChunk > 0 {
-		if owner := owners[c]; owner != "" {
-			p.owners = appendCapped(p.owners, owner)
+		// 归因必须精确到**当前这个 meta 所属的 rel**：一个容器（= 一个目录）里可以有多个文件，
+		// `owners[c]` 只是「容器→某个 rel」的单值映射 ⇒ 同容器多文件时会把缺失错记到别的文件
+		// （真机 2026-12-08：审计报 A 缺块，A 自己并不缺，缺的是同容器的 B）。
+		if rel := s.relForMetaBlob(c, name); rel != "" {
+			p.owners = appendCapped(p.owners, rel)
 		} else {
-			// 容器不在索引 ⇒ 无法归因（仍计入 MissingChunks，避免隐藏问题）。
+			// 该 meta 不在索引 ⇒ 无法归因（仍计入 MissingChunks，避免隐藏问题）。
 			p.missingUnattributed += missChunk
 		}
 	}
+}
+
+// relForMetaBlob 反查「(容器, meta blob 名) 对应的逻辑 rel」（索引精确匹配，nil 安全）。
+//
+// 为什么不用容器级 owners 映射：一个容器 = 一个目录，目录里可以有多个文件，容器→rel 是
+// 单值映射（后写覆盖）⇒ 用它归因会把同容器其它文件的缺失错算到头上。
+func (s *SecretdataFS) relForMetaBlob(container, metaName string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for rel, e := range s.index {
+		if e != nil && e.dirSeg == container && e.metaName == metaName {
+			return rel
+		}
+	}
+	return ""
 }
 
 // verifiedMissingRefs 给出「**经现场复核确认**缺失的分块/parity」计数与样例。
