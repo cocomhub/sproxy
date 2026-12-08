@@ -222,6 +222,20 @@
         pill.className = 'pill ' + (file.volumeCategory === 'wrapper' ? 'pill-warn' : 'pill-info');
         pill.textContent = file.volume;
         volTd.appendChild(pill);
+      } else if (file.isDir) {
+        // 目录条目在服务端**不绑定单卷**（聚合视图下是可跨卷的逻辑目录；单卷视图下省略该字段）——
+        // 显示「—」会让用户以为"卷未知/丢了"（2026-12-07，人工使用体验）。
+        // 单卷视图：目录就在当前卷；聚合视图：明确写「跨卷」并解释。
+        if (state.volume) {
+          var ownPill = document.createElement('span');
+          ownPill.className = 'pill pill-info';
+          ownPill.textContent = state.volume;
+          volTd.appendChild(ownPill);
+        } else {
+          volTd.textContent = '跨卷';
+          volTd.className = 'muted';
+          volTd.title = '聚合视图下的逻辑目录：同名目录可能分布在多个卷';
+        }
       } else {
         volTd.textContent = '—';
         volTd.className = 'muted';

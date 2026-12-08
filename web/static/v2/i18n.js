@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "跨卷": "Multi-volume",
+    "聚合视图下的逻辑目录：同名目录可能分布在多个卷": "Logical directory in the aggregate view: the same directory may exist on several volumes",
     "已登记": "Registered",
     "未登记": "Not registered",
     "服务端未登记该文件的校验和（不影响下载；秒传/去重不生效）": "No checksum is registered for this file (download unaffected; instant-upload/dedup will not apply)",
