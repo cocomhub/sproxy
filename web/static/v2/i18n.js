@@ -77,6 +77,11 @@
   };
 
   var ZH2EN = {
+    "直接跳转到第 N 个分区": "Jump straight to section N",
+    "切换到上一个 / 下一个分区": "Switch to the previous / next section",
+    "聚焦搜索框（文件页）": "Focus the search box (files page)",
+    "全选当前已加载的文件（文件页）": "Select all loaded files (files page)",
+    "删除所选文件（需确认；文件页）": "Delete the selected files (confirmation required; files page)",
     "跨卷": "Multi-volume",
     "聚合视图下的逻辑目录：同名目录可能分布在多个卷": "Logical directory in the aggregate view: the same directory may exist on several volumes",
     "已登记": "Registered",

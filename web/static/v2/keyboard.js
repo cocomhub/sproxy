@@ -189,6 +189,49 @@
     closePalette();
   }
 
+  /**
+   * SHORTCUTS 是快捷键帮助的**唯一来源**（2026-12-07）。
+   *
+   * 为什么（人工使用体验 / 可发现性）：帮助面板的行此前是 HTML 里手写的**静态文本**，
+   * 与 `onKeyDown` 的实现长期漂移 —— `Alt+1..9`（分区直跳）、`Alt+←/→`（切换分区）、
+   * `/`（聚焦搜索）、`Ctrl/Cmd+A`（全选）、`Delete`（删除所选）**都已实现**，但帮助里一条都没有，
+   * 用户只能靠猜或读代码才能发现。
+   *
+   * 维护纪律：**新增快捷键必须同时加到本表**（单测 `help_shortcuts.test.js` 会核对关键项）。
+   */
+  var SHORTCUTS = [
+    { keys: '⌘K / Ctrl+K', desc: '命令面板' },
+    { keys: 'Alt+1 … 9', desc: '直接跳转到第 N 个分区' },
+    { keys: 'Alt+← / →', desc: '切换到上一个 / 下一个分区' },
+    { keys: 'g f / t / r / c', desc: '跳到 文件 / 传输 / 回收站 / 控制台' },
+    { keys: '/', desc: '聚焦搜索框（文件页）' },
+    { keys: 'j / k', desc: '列表下一行 / 上一行' },
+    { keys: 'x', desc: '选中/取消选中当前行' },
+    { keys: 'Enter', desc: '打开当前行（目录进入 / 文件预览）' },
+    { keys: '⌘A / Ctrl+A', desc: '全选当前已加载的文件（文件页）' },
+    { keys: 'Delete', desc: '删除所选文件（需确认；文件页）' },
+    { keys: '?', desc: '本帮助' },
+    { keys: 'Esc', desc: '关闭面板/帮助/预览' }
+  ];
+
+  /** renderHelp 把 SHORTCUTS 渲染进帮助面板（幂等；每次打开都重渲染以跟随语言切换）。 */
+  function renderHelp() {
+    var body = el('v2-help-body');
+    if (!body) { return; }
+    body.textContent = '';
+    SHORTCUTS.forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'kv';
+      var k = document.createElement('span');
+      k.textContent = it.keys;
+      var d = document.createElement('span');
+      // 描述走 i18n（英文界面下按键说明也要翻译）。
+      d.textContent = (window.v2i18n && window.v2i18n.t) ? window.v2i18n.t(it.desc) : it.desc;
+      row.appendChild(k); row.appendChild(d);
+      body.appendChild(row);
+    });
+  }
+
   function toggleHelp(force) {
     var box = el('v2-help');
     if (!box) { return; }
@@ -201,6 +244,7 @@
     }
     box.hidden = !show;
     if (show) {
+      renderHelp();
       var close = box.querySelector('[data-close-help]');
       if (close) { close.focus(); }
       announce('快捷键帮助已打开');
