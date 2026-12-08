@@ -200,10 +200,9 @@ func TestUpdateMetaExtra_AssertsChunks(t *testing.T) {
 //
 // 设计：正常路径（块可见）零额外开销；只有**疑似缺失**才做有界重试（2s/5s）。
 func TestAssertChunksPresent_RetriesTransientInvisibility(t *testing.T) {
-	// 不能并行：临时缩短重试间隔（包级变量）。
-	prev := chunkPresenceRetryDelays
-	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
+	// 可以并行：重试间隔经**实例字段**注入（不再改包级全局——那会污染其它用例，见
+	// chunk_presence.go 的 defaultChunkPresenceRetryDelays 注释）。
+	t.Parallel()
 
 	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{
 		{FileName: "chunk-a"}, {FileName: "chunk-b"},
@@ -226,9 +225,7 @@ func TestAssertChunksPresent_RetriesTransientInvisibility(t *testing.T) {
 
 // TestAssertChunksPresent_ReportsAfterRetriesExhausted 锁定「重试后仍缺 ⇒ 上报」。
 func TestAssertChunksPresent_ReportsAfterRetriesExhausted(t *testing.T) {
-	prev := chunkPresenceRetryDelays
-	chunkPresenceRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { chunkPresenceRetryDelays = prev })
+	t.Parallel()
 
 	meta := &shardseal.Meta{Chunks: []shardseal.ChunkInfo{{FileName: "chunk-a"}, {FileName: "chunk-b"}}}
 	// 始终只见 chunk-a ⇒ chunk-b 真缺失。
@@ -273,7 +270,13 @@ func (f *flakyNameLister) ListDir(ctx context.Context, dir string) ([]syncpkg.En
 }
 
 // newChunkPresenceFS 构造一个只用于断言的 SecretdataFS（inner 注入假列举器）。
+//
+// 重试间隔走**实例字段**（1ms ×2）：测试可并行，且不污染包内其它用例
+// （此前改包级 `chunkPresenceRetryDelays` 曾让 meta 审计复核用例偶发失败）。
 func newChunkPresenceFS(t *testing.T, lister *flakyNameLister) *SecretdataFS {
 	t.Helper()
-	return &SecretdataFS{inner: lister, opts: Options{VolumeName: "vol1", Algorithm: testAlgo}}
+	return &SecretdataFS{
+		inner: lister, opts: Options{VolumeName: "vol1", Algorithm: testAlgo},
+		presenceRetryDelays: []time.Duration{time.Millisecond, time.Millisecond},
+	}
 }

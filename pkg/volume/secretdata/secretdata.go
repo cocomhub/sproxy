@@ -38,6 +38,12 @@ import (
 
 // Options 是 SecretdataFS 的构造参数（装配层从 v.Extra 解析填充）。
 type Options struct {
+	// ChunkPresenceRetryDelays 覆盖「疑似缺块」的写后断言重试间隔（nil ⇒ 用默认值）。
+	//
+	// 仅供测试/诊断注入：生产路径**不配置**（用默认）。注入走构造期字段，运行期不可变
+	// （AGENTS 7b：禁止测试改包级全局做 seam）。
+	ChunkPresenceRetryDelays []time.Duration
+
 	// Secret 是密钥字节（来自 secrets:// 卷，装配层解析后注入；必填）。
 	Secret []byte
 	// Algorithm 加密算法（默认 shardseal/aes-256-gcm）。
@@ -449,7 +455,10 @@ type SecretdataFS struct {
 	// basePolicy 是**静态基线**（`Options.Policy` = extra.block_rules，构造期固定、不再变）。
 	// 运行期规则清空时回落到它；两者都为空 ⇒ 卷默认策略（零回归）。
 	basePolicy *policy.Compiled
-	temp       string
+	// presenceRetryDelays 是「疑似缺块」写后断言的重试间隔（构造期定，运行期不可变）。
+	// nil ⇒ 不重试（测试注入口径）；默认值见 defaultChunkPresenceRetryDelays。
+	presenceRetryDelays []time.Duration
+	temp                string
 	// ownedTemp 标记 temp 目录由 NewFS 自建（os.MkdirTemp 随机目录），
 	// backend.Close 负责清理；显式配置的 TempDir 不清理（调用方所有）。
 	ownedTemp bool
@@ -668,8 +677,13 @@ func NewFS(inner syncpkg.FS, opts Options) (*SecretdataFS, error) {
 	// 文件** ⇒ temp 目录里任何 `decrypt-*` 都只能是**升级前崩溃**遗留的明文 ⇒ 启动时 best-effort
 	// 清除，避免明文长期驻留磁盘。写路径的临时物是**密文**（分块目录），前缀不同、不会被误删。
 	cleanupStaleReadTemp(opts.TempDir)
+	presenceRetry := opts.ChunkPresenceRetryDelays
+	if presenceRetry == nil {
+		presenceRetry = defaultChunkPresenceRetryDelays
+	}
 	fs := &SecretdataFS{
-		inner: inner, secret: opts.Secret, opts: opts, algoVer: algoVer, convergent: alg.Convergent, temp: opts.TempDir, ownedTemp: ownedTemp,
+		inner: inner, secret: opts.Secret, opts: opts, algoVer: algoVer, convergent: alg.Convergent, temp: opts.TempDir,
+		presenceRetryDelays: presenceRetry, ownedTemp: ownedTemp,
 		index: map[string]*metaEntry{}, dirs: map[string]struct{}{}, dirSegs: map[string]string{},
 		dirIDs: map[string]string{}, dirParents: map[string]string{},
 		dirMTime: map[string]int64{}, keyCache: newDeriveCache(64),

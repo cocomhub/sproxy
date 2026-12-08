@@ -48,7 +48,7 @@ func (s *SecretdataFS) assertChunksPresent(ctx context.Context, rel, container, 
 	// （上传可见性最终一致，实测「断言时缺、数分钟后在」）⇒ 立即报会刷 ERROR 并把 `blob_chunk_missing`
 	// （needs_human，不可自愈）事项写进运维清单，掩盖真正丢失。
 	// 正常路径（块可见）**零额外开销**；只有疑似缺失才付这几秒。
-	for _, delay := range chunkPresenceRetryDelays {
+	for _, delay := range s.presenceRetryDelays {
 		if !sleepCtx(ctx, delay) {
 			return // 请求已取消：放弃断言（写本身已成功）
 		}
@@ -129,7 +129,12 @@ var _ = syncpkg.Entry{}
 //
 // 依据：生产实测某块在断言时刻不可见、数分钟后可见 ⇒ 需要一个短窗口让上传可见性收敛。
 // 只在**已发现疑似缺失**时生效，正常写入零开销。
-var chunkPresenceRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
+// defaultChunkPresenceRetryDelays 是**默认**重试间隔（Options 未指定时的回落）。
+//
+// 2026-12-08 订正：此前是可变的包级 `chunkPresenceRetryDelays`，测试直接改它来跳过退避
+// ⇒ 由于测试并行 + 无 t.Cleanup 恢复，会让**其它**用例（如 meta 审计复核）看到「零延迟」
+// 而偶发失败（Windows/race job 实测）。现改为「默认常量 + 实例字段注入」，运行期不可变。
+var defaultChunkPresenceRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
 
 // missingChunksOnce 列举一次容器并返回缺失的分块名（含 meta blob）。
 func (s *SecretdataFS) missingChunksOnce(ctx context.Context, container, metaName string, mm *shardseal.Meta) ([]string, error) {

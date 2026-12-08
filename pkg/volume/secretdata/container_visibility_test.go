@@ -101,7 +101,7 @@ func TestAssertEntryChunksPresent_SkipsFreshContainer(t *testing.T) {
 	s.mu.Lock()
 	s.recentContainers["ctr"] = time.Now().Add(-containerVisibilityGrace - time.Second)
 	s.mu.Unlock()
-	chunkPresenceRetryDelays = nil // 用例内跳过退避（避免 7s 等待）
+	s.presenceRetryDelays = nil // 本实例跳过退避（避免 7s 等待；不改包级默认）
 	s.assertEntryChunksPresent(context.Background(), writeCtx{container: "ctr", rel: "a/x.bin"}, e)
 	if inner.lists.Load() == 0 {
 		t.Fatal("宽限期外必须执行断言（列举容器）")

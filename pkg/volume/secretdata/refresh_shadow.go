@@ -70,7 +70,8 @@ func (s *SecretdataFS) guardWritable() error {
 // 快照路径必须禁用（否则「重建」会命中旧快照 = 悄悄不重建）。
 func (s *SecretdataFS) newScanShadow() *SecretdataFS {
 	sh := &SecretdataFS{
-		inner: s.inner, secret: s.secret, algoVer: s.algoVer, convergent: s.convergent,
+		presenceRetryDelays: s.presenceRetryDelays,
+		inner:               s.inner, secret: s.secret, algoVer: s.algoVer, convergent: s.convergent,
 		opts:  s.opts,
 		index: map[string]*metaEntry{}, dirs: map[string]struct{}{}, dirSegs: map[string]string{},
 		dirIDs: map[string]string{}, dirParents: map[string]string{}, dirMTime: map[string]int64{},

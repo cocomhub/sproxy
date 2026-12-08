@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path"
 	"sync"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -203,7 +204,7 @@ func (s *SecretdataFS) verifiedMissingRefs(ctx context.Context, c string,
 	chunks, parity := missingChunkNames(listings[dir], mm)
 	still, decided := recheckMissing(ctx, func(ctx context.Context) ([]syncpkg.Entry, error) {
 		return s.listInner(ctx, dir)
-	}, withParity(chunks, parity))
+	}, withParity(chunks, parity), s.presenceRetryDelays)
 	if !decided {
 		slog.Debug("secretdata: 审计复核无法判定（列举失败/取消）⇒ 本次不报缺失", "container", dir)
 		return 0, 0, nil
@@ -293,7 +294,8 @@ func stillMissing(names []string, ents []syncpkg.Entry) []string {
 // （现场列举）却报「无缺失」⇒ 两个指标互相矛盾，事项被反复上报/误闭环。
 //
 // 返回：still=仍命中的名字；decided=false ⇒ **无法判定**（列举失败/取消）⇒ 调用方**不得**报缺失。
-func recheckMissing(ctx context.Context, list func(context.Context) ([]syncpkg.Entry, error), names []string) (still []string, decided bool) {
+func recheckMissing(ctx context.Context, list func(context.Context) ([]syncpkg.Entry, error),
+	names []string, delays []time.Duration) (still []string, decided bool) {
 	if len(names) == 0 {
 		return nil, true
 	}
@@ -306,10 +308,10 @@ func recheckMissing(ctx context.Context, list func(context.Context) ([]syncpkg.E
 		if len(still) == 0 {
 			return nil, true
 		}
-		if i >= len(chunkPresenceRetryDelays) {
+		if i >= len(delays) {
 			return still, true
 		}
-		if !sleepCtx(ctx, chunkPresenceRetryDelays[i]) {
+		if !sleepCtx(ctx, delays[i]) {
 			return nil, false // 被取消 ⇒ 不判定
 		}
 	}
