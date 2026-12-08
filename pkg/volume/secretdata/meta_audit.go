@@ -76,9 +76,11 @@ type metaAuditPart struct {
 	missingUnattributed int
 	// strayMetas 是「索引里没有归属的存活 meta」数（其引用缺失不计入 MissingChunks）。
 	strayMetas int
-	samples    []string
-	owners     []string
-	err        error
+	// straySamples 是这些 meta 的位置（`容器/meta 名`），供事项定位。
+	straySamples []string
+	samples      []string
+	owners       []string
+	err          error
 }
 
 // mergeMetaAudit 把片段并入总报告（调用方持锁）。
@@ -93,6 +95,12 @@ func mergeMetaAudit(rep *syncpkg.MetaAuditReport, p metaAuditPart) {
 	rep.MissingParity += p.missingParity
 	rep.MissingUnattributed += p.missingUnattributed
 	rep.StrayMetas += p.strayMetas
+	for _, sm := range p.straySamples {
+		if len(rep.StraySamples) >= metaAuditSampleCap {
+			break
+		}
+		rep.StraySamples = append(rep.StraySamples, sm)
+	}
 	for _, o := range p.owners {
 		if len(rep.MissingOwners) >= metaAuditSampleCap {
 			break
@@ -189,6 +197,7 @@ func (s *SecretdataFS) auditOneFileMeta(
 	// 算进 MissingChunks 会把缺失归因到同目录的其它健康文件（真机 2026-12-08：NHDTB-197
 	// 被报缺块，它自己 `repair-chunks --dry-run` 恒为 []）⇒ 假缺失、事项永远不闭环。
 	p.strayMetas++
+	p.straySamples = appendCapped(p.straySamples, c+"/"+name)
 	slog.Warn("secretdata: 审计发现索引外的存活 meta（疑似残留/索引漏登记）",
 		"container", c, "meta", name, "count", missChunk, "chunks", samples)
 }

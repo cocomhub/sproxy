@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,6 +334,10 @@ func TestAuditMeta_StrayMetaIsNotMissing(t *testing.T) {
 	}
 	if rep.StrayMetas != 1 {
 		t.Fatalf("应识别出 1 个索引外 meta，实得 %d", rep.StrayMetas)
+	}
+	if len(rep.StraySamples) != 1 || !strings.Contains(rep.StraySamples[0], dir+"/"+metaName) {
+		t.Fatalf("必须给出索引外 meta 的位置（容器/meta 名），实得 %v（期望含 %s/%s）",
+			rep.StraySamples, dir, metaName)
 	}
 	if rep.MissingChunks != 0 {
 		t.Fatalf("索引外 meta 的缺失不得计入 missing_chunks（否则假缺失），实得 %d", rep.MissingChunks)

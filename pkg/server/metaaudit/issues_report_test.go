@@ -160,12 +160,12 @@ func TestStrayMetaDetail(t *testing.T) {
 	if _, ok := strayMetaDetail(syncpkg.MetaAuditReport{}); ok {
 		t.Fatal("无 stray 时不得上报（不空报）")
 	}
-	rep := syncpkg.MetaAuditReport{StrayMetas: 2}
+	rep := syncpkg.MetaAuditReport{StrayMetas: 2, StraySamples: []string{"cont-A/meta-A"}}
 	detail, ok := strayMetaDetail(rep)
 	if !ok {
 		t.Fatal("有 stray 时必须上报")
 	}
-	for _, want := range []string{"2", "volume refresh", "volume orphans"} {
+	for _, want := range []string{"2", "volume refresh", "位置样例", "cont-A/meta-A"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("说明必须包含 %q（可执行处置），实得: %s", want, detail)
 		}

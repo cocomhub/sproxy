@@ -37,6 +37,9 @@ type MetaAuditReport struct {
 	// 「归因」到同目录的另一个健康文件上，制造**假缺失**（事项永远修不掉）。
 	// 处置：先 `sclient volume refresh <卷>` 重建索引；仍出现 ⇒ 用 `volume orphans` 出清单后人工清理。
 	StrayMetas int `json:"stray_metas"`
+	// StraySamples 是索引外 meta 的位置样例（最多 200 条，`容器/meta 名`）——没有它就只能看到数字，
+	// 运维还得自己全卷翻一遍（真机 2026-12-08 实测：报告只给数量，无法定位）。
+	StraySamples []string `json:"stray_samples,omitempty"`
 	// MissingParity 是缺失的**校验块**数量（只影响冗余/自愈能力，数据仍可读）。
 	MissingParity int `json:"missing_parity"`
 	// MissingSamples 是缺失分块的样例（最多 200 条，`容器/名字`）。
