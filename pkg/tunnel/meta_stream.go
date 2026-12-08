@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+
+	"github.com/cocomhub/sproxy/pkg/iostream"
 )
 
 // metaPrefix 返回 metadata 帧头 [4B big-endian len][meta]（不写）。
@@ -45,14 +47,14 @@ func (t *Tunnel) writeMetaAndEncryptedBody(stream io.Writer, metaBytes []byte, b
 	}
 	if done { // body 为空：只写 meta
 		putBuf(fb.b, 0)
-		return writeFull(stream, prefix)
+		return iostream.WriteFull(stream, prefix)
 	}
 
 	combined := getBuf(len(prefix) + len(fb.b))
 	copy(combined, prefix)
 	copy(combined[len(prefix):], fb.b)
 	putBuf(fb.b, 0)
-	if werr := writeFull(stream, combined); werr != nil {
+	if werr := iostream.WriteFull(stream, combined); werr != nil {
 		putBuf(combined, 0)
 		return werr
 	}

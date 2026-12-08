@@ -284,7 +284,7 @@ func writeMetaFrame(w io.Writer, metaBytes []byte) error {
 	buf := make([]byte, 4+len(metaBytes))
 	binary.BigEndian.PutUint32(buf[:4], uint32(len(metaBytes)))
 	copy(buf[4:], metaBytes)
-	return writeFull(w, buf)
+	return iostream.WriteFull(w, buf)
 }
 
 // buildRequestMeta 序列化（并按需加密）请求元数据。
@@ -337,7 +337,7 @@ func (t *Tunnel) sendEncryptedRequest(stream mux.Stream, req *http.Request, ver 
 		return err
 	}
 	if req.Body == nil {
-		return writeFull(stream, metaPrefix(metaBytes))
+		return iostream.WriteFull(stream, metaPrefix(metaBytes))
 	}
 	return t.writeMetaAndEncryptedBody(stream, metaBytes, req.Body, encKey, DirClientToServer, ver)
 }

@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/cocomhub/sproxy/pkg/iostream"
 )
 
 // DefaultChunkSize 是 EncryptStream 默认的块大小（64 KB）。
@@ -233,19 +235,6 @@ func NewBoundStreamEncryptor(key []byte, chunkSize int, dir Direction) (*StreamE
 //
 // 若 w 返回 (n<=0, nil) 或 n > len(b)（违反 io.Writer 契约），返回 io.ErrShortWrite
 // 而不是死循环或越界。
-func writeFull(w io.Writer, b []byte) error {
-	for len(b) > 0 {
-		n, err := w.Write(b)
-		if err != nil {
-			return err
-		}
-		if n <= 0 || n > len(b) {
-			return io.ErrShortWrite
-		}
-		b = b[n:]
-	}
-	return nil
-}
 
 // EncryptChunk 加密 single plaintext 块并写入 w。
 // 使用 aad 作为 GCM 的额外认证数据，将密文绑定到特定上下文。
@@ -281,11 +270,11 @@ func (e *StreamEncryptor) EncryptChunk(plaintext []byte, w io.Writer, aad []byte
 	sealed := e.gcm.Seal(buf[:nonceSize], nonce, plaintext, aad)
 	total := 4 + len(sealed)
 	binary.BigEndian.PutUint32(e.lenBuf, uint32(len(sealed)))
-	if err := writeFull(w, e.lenBuf); err != nil {
+	if err := iostream.WriteFull(w, e.lenBuf); err != nil {
 		putBufCipher(buf)
 		return 0, fmt.Errorf("encrypt stream: write length: %w", err)
 	}
-	if err := writeFull(w, sealed); err != nil {
+	if err := iostream.WriteFull(w, sealed); err != nil {
 		putBufCipher(buf)
 		return 4, fmt.Errorf("encrypt stream: write chunk: %w", err)
 	}

@@ -686,8 +686,8 @@ func serveHTTP(ctx context.Context, s mux.Stream, localAddr string, req tunnel.R
 	// 元数据帧长度可变（本地服务的响应头可能很大），必须循环写足：mux 流短写时
 	// 直接忽略 n 会让元数据与后续 body 错位（协议损坏）。小帧之所以"看起来没事"
 	// 只是因为通常远小于 64 KB 窗口，不是语义上安全。
-	_ = writeFull(s, lenBuf)
-	_ = writeFull(s, respMetaJSON)
+	_ = iostream.WriteFull(s, lenBuf)
+	_ = iostream.WriteFull(s, respMetaJSON)
 	// 数据面用 iostream.CopyFull 而非 io.Copy：mux.Stream.Write 窗口受限短写时
 	// io.Copy 会返回 io.ErrShortWrite 并**提前结束**，本调用点丢弃返回值即静默截断
 	// （与 tunnel 明文分支同源缺陷）。CopyFull 循环写足；返回的错误只可能是写失败
@@ -715,10 +715,10 @@ func writeErrorResponse(s mux.Stream, status int) {
 func writeLenFrameTo(w io.Writer, payload []byte) error {
 	lenBuf := make([]byte, 4)
 	binary.BigEndian.PutUint32(lenBuf, uint32(len(payload)))
-	if err := writeFull(w, lenBuf); err != nil {
+	if err := iostream.WriteFull(w, lenBuf); err != nil {
 		return err
 	}
-	return writeFull(w, payload)
+	return iostream.WriteFull(w, payload)
 }
 
 // writeDialResultFrame 向流回写拨号结果帧 [4B len][{"dial_result":...}]（I27）。
@@ -731,10 +731,10 @@ func writeDialResultFrame(s mux.Stream, result *hub.DialResultFrame) error {
 	}
 	lenBuf := make([]byte, 4)
 	binary.BigEndian.PutUint32(lenBuf, uint32(len(b)))
-	if err := writeFull(s, lenBuf); err != nil {
+	if err := iostream.WriteFull(s, lenBuf); err != nil {
 		return err
 	}
-	return writeFull(s, b)
+	return iostream.WriteFull(s, b)
 }
 
 // writeFull 循环写满整个 buf，处理流的部分写（mux 流在发送窗口小于 buf 长度时
@@ -745,19 +745,6 @@ func writeDialResultFrame(s mux.Stream, result *hub.DialResultFrame) error {
 // 停止，把截断当正常结束。数据面统一用 iostream.CopyFull（循环写足）或 iostream.Pump
 // （双向泵送，内部即 CopyFull）。本函数负责小帧（长度前缀 + 元数据）；两种场景都
 // 不得退回 io.Copy。
-func writeFull(w io.Writer, buf []byte) error {
-	for len(buf) > 0 {
-		n, err := w.Write(buf)
-		if err != nil {
-			return err
-		}
-		if n <= 0 {
-			return io.ErrShortWrite
-		}
-		buf = buf[n:]
-	}
-	return nil
-}
 
 // methodAllowsBody 报告 HTTP 方法是否允许携带请求体。
 // 仅对允许 body 的方法把隧道流作为请求体；GET/HEAD 等无 body 方法不设 body，
