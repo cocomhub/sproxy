@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/size"
+	"github.com/cocomhub/sproxy/internal/slogutil"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -272,7 +273,7 @@ func (r *runtime) logger() *slog.Logger {
 	if r.loggerFn == nil {
 		return slog.Default()
 	}
-	return r.loggerFn()
+	return slogutil.Default(r.loggerFn())
 }
 
 func (r *runtime) actorOf(req *http.Request) string { return r.actor.Actor(req) }

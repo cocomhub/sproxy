@@ -11,6 +11,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/files"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -42,10 +43,7 @@ func (d *davMetaFS) bucketRel(p string) string {
 }
 
 func (d *davMetaFS) logger() *slog.Logger {
-	if d.deps.Logger != nil {
-		return d.deps.Logger
-	}
-	return slog.Default()
+	return slogutil.Default(d.deps.Logger)
 }
 
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，等价转发。

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 )
 
@@ -74,21 +75,18 @@ func (s *Service) SetEventSink(fn func(ctx context.Context, evt Record)) {
 
 // cfg 返回当前配置（nil 安全）。
 func (s *Service) cfg() *config.Config {
-	if s == nil || s.cfgPtr == nil {
+	if s == nil {
 		return config.Default()
 	}
-	if c := s.cfgPtr(); c != nil {
-		return c
-	}
-	return config.Default()
+	return config.OrDefault(s.cfgPtr)
 }
 
 // loggerOrDefault 返回日志器（nil 安全）。
 func (s *Service) loggerOrDefault() *slog.Logger {
-	if s == nil || s.logger == nil {
+	if s == nil {
 		return slog.Default()
 	}
-	return s.logger
+	return slogutil.Default(s.logger)
 }
 
 // recordAudit 上报一条事件（nil 安全）。

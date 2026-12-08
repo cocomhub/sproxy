@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 )
 
@@ -79,8 +80,5 @@ func (s *Service) mesh(r *http.Request) string {
 
 // logger 是 nil 安全的日志器（未注入 ⇒ slog.Default）。
 func (s *Service) logger() *slog.Logger {
-	if s.d.Logger == nil {
-		return slog.Default()
-	}
-	return s.d.Logger
+	return slogutil.Default(s.d.Logger)
 }

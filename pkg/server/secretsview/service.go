@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -99,10 +100,10 @@ func (s *Service) normalizeOwner(name string) string {
 
 // loggerOrDefault 返回日志器（nil 安全）。
 func (s *Service) loggerOrDefault() *slog.Logger {
-	if s == nil || s.logger == nil {
+	if s == nil { // nil 接收者也要安全：搬迁/测试里存在未装配实例直接取日志器
 		return slog.Default()
 	}
-	return s.logger
+	return slogutil.Default(s.logger)
 }
 
 // recordAudit 上报一条事件（nil 安全）。

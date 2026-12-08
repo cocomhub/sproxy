@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -96,10 +97,7 @@ type ExecutorDeps struct {
 }
 
 func (d ExecutorDeps) log() *slog.Logger {
-	if d.Log != nil {
-		return d.Log
-	}
-	return slog.Default()
+	return slogutil.Default(d.Log)
 }
 
 // NewIssuesExecutors 组装「事项类型 → 重试执行器」映射，交给 `Center.RunIssuesOnce` 使用。

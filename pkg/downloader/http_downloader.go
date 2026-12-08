@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/httpc"
 	"github.com/cocomhub/sproxy/pkg/netutil"
 )
@@ -145,10 +146,7 @@ func cloneTransport(tr *http.Transport, dialContext func(context.Context, string
 
 // getLogger 返回 logger，nil 时使用 slog.Default。
 func (d *HTTPDownloader) getLogger() *slog.Logger {
-	if d.logger != nil {
-		return d.logger
-	}
-	return slog.Default()
+	return slogutil.Default(d.logger)
 }
 
 // 确保 HTTPDownloader 实现了 Downloader 接口。

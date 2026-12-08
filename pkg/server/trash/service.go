@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
@@ -67,8 +68,5 @@ func (s *Service) files() *files.Service {
 // 直接写 `s.d.Logger.Error(...)` —— Deps.Logger 为 nil 时 panic（判据 16：
 // 写了访问器 ≠ 用了访问器；本包此前漏了这一处）。
 func (s *Service) logger() *slog.Logger {
-	if s.d.Logger == nil {
-		return slog.Default()
-	}
-	return s.d.Logger
+	return slogutil.Default(s.d.Logger)
 }
