@@ -5,4 +5,6 @@
 # 口径：files = 匹配 pkg/server/*_alias.go 的文件数；lines = 这些文件的源码行数
 # （换行符个数，末尾无换行的残行计 1，与 wc -l 等价）。
 files	2
-lines	209
+lines	211
+# 上调理由（2026-12）：`pkg/server/eventbus` 下放后，根包 `events_wiring.go` 需要
+# 导出包装 `eventBus()` + `filesRuntime.OnFileEvent` 适配（+2 行）。别名总数仍受棘轮约束。

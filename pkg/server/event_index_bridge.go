@@ -4,7 +4,7 @@
 package server
 
 // event_index_bridge.go 是集群写面协调（roadmap 11.11 方案 A-⑥ W3）：
-// EventBus（文件变更事件）→ 副本索引失效桥接。事件是「低延迟失效信号」——
+// eventbus.EventBus（文件变更事件）→ 副本索引失效桥接。事件是「低延迟失效信号」——
 // 收到 file.* 事件 → 立即 InvalidateIndex(owner)（副本重载走 index-consistency 的
 // ReloadIndex/全量重建入口）；一致性事实源仍在 StateStore 快照（Watch/resync 兜底）。
 //
@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 )
 
@@ -23,9 +25,9 @@ type indexInvalidator interface {
 	InvalidateIndex(owner string)
 }
 
-// eventIndexBridge 订阅 EventBus 文件事件 → 副本索引失效。
+// eventIndexBridge 订阅 eventbus.EventBus 文件事件 → 副本索引失效。
 type eventIndexBridge struct {
-	bus    *EventBus
+	bus    *eventbus.EventBus
 	svc    indexInvalidator
 	logger *slog.Logger
 	stop   chan struct{}
@@ -33,12 +35,12 @@ type eventIndexBridge struct {
 }
 
 // NewEventIndexBridge 构造桥接（装配层导出）。
-func NewEventIndexBridge(bus *EventBus, svc indexInvalidator, logger *slog.Logger) *eventIndexBridge {
+func NewEventIndexBridge(bus *eventbus.EventBus, svc indexInvalidator, logger *slog.Logger) *eventIndexBridge {
 	return newEventIndexBridge(bus, svc, logger)
 }
 
 // newEventIndexBridge 构造桥接（订阅 file 动作前缀）。
-func newEventIndexBridge(bus *EventBus, svc indexInvalidator, logger *slog.Logger) *eventIndexBridge {
+func newEventIndexBridge(bus *eventbus.EventBus, svc indexInvalidator, logger *slog.Logger) *eventIndexBridge {
 	return &eventIndexBridge{bus: bus, svc: svc, logger: logger, stop: make(chan struct{})}
 }
 
@@ -54,10 +56,10 @@ func (b *eventIndexBridge) Stop() {
 	b.wg.Wait()
 }
 
-// run 周期扫描 EventBus 各 owner ring 的未消费事件 → 失效。
-// 简化实现：EventBus 是推送式（订阅 chan），此处用轮询 ring 快照驱动——
-// 更稳：直接复用 EventBus.Subscribe（每 owner 订阅成本高）；改用全局扫描：
-// EventBus 新增 DrainFileEvents 供桥接拉取（见下方）。
+// run 周期扫描 eventbus.EventBus 各 owner ring 的未消费事件 → 失效。
+// 简化实现：eventbus.EventBus 是推送式（订阅 chan），此处用轮询 ring 快照驱动——
+// 更稳：直接复用 eventbus.EventBus.Subscribe（每 owner 订阅成本高）；改用全局扫描：
+// eventbus.EventBus 新增 DrainFileEvents 供桥接拉取（见下方）。
 func (b *eventIndexBridge) run() {
 	defer b.wg.Done()
 	ticker := time.NewTicker(100 * time.Millisecond)

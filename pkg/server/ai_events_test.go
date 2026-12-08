@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 
 	"github.com/cocomhub/sproxy/pkg/testutil"
@@ -52,13 +54,13 @@ func (f *fakeAIEnqueue) snapshot() []aiTask {
 // TestAIEventConsumer_SubscribesAndEnqueues 发布 upload 事件 → enqueue 恰好一次。
 func TestAIEventConsumer_SubscribesAndEnqueues(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	f := &fakeAIEnqueue{}
 	c := NewAIEventConsumer(bus, f.enqueue, AIEventsConfig{Enabled: true}, nil)
 	c.Start()
 	t.Cleanup(c.Stop)
 
-	bus.Publish("upload", "alice", "a.txt", 10)
+	bus.OnFileEvent("upload", "alice", "a.txt", 10)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 1 }) {
 		t.Fatalf("enqueue 应恰好一次, got %d", f.count())
 	}
@@ -71,20 +73,20 @@ func TestAIEventConsumer_SubscribesAndEnqueues(t *testing.T) {
 // TestAIEventConsumer_DedupWindow 同 (owner,rel) 窗口内两次事件 → enqueue 一次。
 func TestAIEventConsumer_DedupWindow(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	f := &fakeAIEnqueue{}
 	c := NewAIEventConsumer(bus, f.enqueue, AIEventsConfig{Enabled: true, DedupWindow: time.Minute}, nil)
 	c.Start()
 	t.Cleanup(c.Stop)
 
-	bus.Publish("upload", "alice", "a.txt", 10)
-	bus.Publish("upload", "alice", "a.txt", 20)
-	bus.Publish("upload", "alice", "a.txt", 30)
+	bus.OnFileEvent("upload", "alice", "a.txt", 10)
+	bus.OnFileEvent("upload", "alice", "a.txt", 20)
+	bus.OnFileEvent("upload", "alice", "a.txt", 30)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 1 }) {
 		t.Fatalf("窗口内应只 enqueue 一次, got %d", f.count())
 	}
 	// 不同文件不受影响。
-	bus.Publish("upload", "alice", "b.txt", 5)
+	bus.OnFileEvent("upload", "alice", "b.txt", 5)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 2 }) {
 		t.Fatalf("不同 rel 应独立入队, got %d", f.count())
 	}
@@ -93,13 +95,13 @@ func TestAIEventConsumer_DedupWindow(t *testing.T) {
 // TestAIEventConsumer_RevIdempotent 旧游标事件跳过（rev 幂等）。
 func TestAIEventConsumer_RevIdempotent(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	f := &fakeAIEnqueue{}
 	c := NewAIEventConsumer(bus, f.enqueue, AIEventsConfig{Enabled: true}, nil)
 	c.Start()
 	t.Cleanup(c.Stop)
 
-	bus.Publish("upload", "alice", "a.txt", 10)
+	bus.OnFileEvent("upload", "alice", "a.txt", 10)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 1 }) {
 		t.Fatalf("首事件应入队, got %d", f.count())
 	}
@@ -113,17 +115,17 @@ func TestAIEventConsumer_RevIdempotent(t *testing.T) {
 // TestAIEventConsumer_DeleteRenameRouted 删除/重命名 op 原样透传（消费侧据此删/迁移）。
 func TestAIEventConsumer_DeleteRenameRouted(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	f := &fakeAIEnqueue{}
 	c := NewAIEventConsumer(bus, f.enqueue, AIEventsConfig{Enabled: true}, nil)
 	c.Start()
 	t.Cleanup(c.Stop)
 
-	bus.Publish("delete", "alice", "a.txt", 0)
+	bus.OnFileEvent("delete", "alice", "a.txt", 0)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 1 }) {
 		t.Fatalf("delete 事件应入队, got %d", f.count())
 	}
-	bus.Publish("rename", "alice", "b.txt", 0)
+	bus.OnFileEvent("rename", "alice", "b.txt", 0)
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.count() == 2 }) {
 		t.Fatalf("rename 事件应入队, got %d", f.count())
 	}
@@ -139,7 +141,7 @@ func TestAIEventConsumer_DeleteRenameRouted(t *testing.T) {
 // TestAIEventConsumer_QueueFullDrops 有界队列满 → 丢弃不阻塞（周期扫描兜底）。
 func TestAIEventConsumer_QueueFullDrops(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	f := &fakeAIEnqueue{}
 	// 队列容量 1：worker 阻塞在回调（同步锁）时后续事件丢弃。
 	c := NewAIEventConsumer(bus, f.enqueue, AIEventsConfig{Enabled: true, QueueSize: 1}, nil)
@@ -148,9 +150,9 @@ func TestAIEventConsumer_QueueFullDrops(t *testing.T) {
 
 	// 让 worker 卡住：enqueue 回调持有锁不放（模拟慢处理）。
 	f.mu.Lock()
-	bus.Publish("upload", "alice", "a.txt", 1)
-	bus.Publish("upload", "alice", "b.txt", 1)
-	bus.Publish("upload", "alice", "c.txt", 1)
+	bus.OnFileEvent("upload", "alice", "a.txt", 1)
+	bus.OnFileEvent("upload", "alice", "b.txt", 1)
+	bus.OnFileEvent("upload", "alice", "c.txt", 1)
 	// 等 worker 已消费首条并阻塞在回调锁上（此时队列里 b、c 已入队/丢弃——容量 1）。
 	if !testutil.WaitForBool(3*time.Second, func() bool { return f.entered.Load() }) {
 		f.mu.Unlock()
@@ -179,13 +181,13 @@ func TestAIEventConsumer_NilBus_Noop(t *testing.T) {
 // TestAIEventConsumer_PanicInEnqueue_Recovered enqueue 回调 panic → 不扩散。
 func TestAIEventConsumer_PanicInEnqueue_Recovered(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	panicking := func(owner, rel, op string) { panic("boom") }
 	c := NewAIEventConsumer(bus, panicking, AIEventsConfig{Enabled: true}, nil)
 	c.Start()
 	t.Cleanup(c.Stop)
 
-	bus.Publish("upload", "alice", "a.txt", 1)
+	bus.OnFileEvent("upload", "alice", "a.txt", 1)
 	// worker 应 recover：测试不崩即通过（panic 不扩散由「测试未崩」表达）。
 	if !testutil.WaitForBool(3*time.Second, func() bool {
 		// 等待足够时间让 worker 消费到 panic 事件（存活即证明 recover）。

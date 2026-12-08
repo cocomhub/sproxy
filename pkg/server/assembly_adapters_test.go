@@ -55,7 +55,7 @@ func TestHandlers_AssemblyAccessors(t *testing.T) {
 	if h.Metrics() == nil {
 		t.Fatal("buildVolSetHandlers 已装配 metrics，Metrics() 不应为 nil")
 	}
-	if h.EventsBus() == nil {
+	if h.eventBus() == nil {
 		t.Fatal("EventsBus 应懒建（非 nil）")
 	}
 	if h.FileService() == nil {

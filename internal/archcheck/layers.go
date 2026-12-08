@@ -67,6 +67,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/secretsview":    true,
 	"github.com/cocomhub/sproxy/pkg/server/totp":           true,
 	"github.com/cocomhub/sproxy/pkg/server/filesphys":      true,
+	"github.com/cocomhub/sproxy/pkg/server/eventbus":       true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -265,6 +266,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/totp": 2,
 	// 物理足迹适配器（files.VolumePhysFootprinter）：依赖 volume/registry + sync ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/filesphys": 2,
+	// 文件变更事件总线 + SSE 面：依赖 files(EventListener) 与标准库 ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/eventbus": 2,
 	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,

@@ -8,19 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 )
 
 // TestEventBridge_ReloadOnFileChange 验证事件总线 → 副本索引失效桥接。
 func TestEventBridge_ReloadOnFileChange(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	svc := &fakeIndexService{applyRev: true}
 	b := newEventIndexBridge(bus, svc, slog.Default())
 	b.Start()
 	defer b.Stop()
 	// 发布 upload 事件（ownerA/rel）→ 桥接应触发 ReloadIndex（rev 幂等由领域校验）。
-	bus.Publish(files.EventUpload, "ownerA", "a.txt", 10)
+	bus.OnFileEvent(files.EventUpload, "ownerA", "a.txt", 10)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if svc.invalidated.Load() > 0 {
@@ -40,12 +42,12 @@ func TestEventBridge_ReloadOnFileChange(t *testing.T) {
 // TestEventBridge_OnlyFileActions 验证非文件事件（读面）不触发。
 func TestEventBridge_OnlyFileActions(t *testing.T) {
 	t.Parallel()
-	bus := NewEventBus()
+	bus := eventbus.NewEventBus()
 	svc := &fakeIndexService{applyRev: true}
 	b := newEventIndexBridge(bus, svc, slog.Default())
 	b.Start()
 	defer b.Stop()
-	bus.Publish("unknown.action", "ownerA", "x.txt", 1)
+	bus.OnFileEvent("unknown.action", "ownerA", "x.txt", 1)
 	time.Sleep(200 * time.Millisecond)
 	if svc.reloaded.Load() != 0 {
 		t.Fatalf("非文件事件不应触发 reload: %d", svc.reloaded.Load())
