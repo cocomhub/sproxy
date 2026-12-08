@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/internal/hexstr"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
@@ -117,7 +118,7 @@ func decodeImportValue(ios cli.IOStreams, data []byte) (string, error) {
 		ios.WriteErrLine("导入文件为空")
 		return "", errSecretAborted
 	}
-	isPlainHex := isSecretHexLocal(raw)
+	isPlainHex := hexstr.IsLowerHexN(raw, 64)
 	// 加密信封（secret export 产物，非 64-hex）需交互读口令解开；明文 hex 直接透传。
 	pass, perr := secretReadPassphrase(ios, "导入解密口令（无口令直接回车跳过，明文导入）: ")
 	if perr != nil && !errors.Is(perr, errSecretAborted) {
@@ -140,22 +141,6 @@ func decodeImportValue(ios cli.IOStreams, data []byte) (string, error) {
 	return strings.TrimSpace(string(plain)), nil
 }
 
-// isSecretHexLocal 判定字符串是否为 64 位小写 hex（导入文件形态探测，与服务端
-// isSecretHex 同规则；CLI 侧不 import secrets 包防子 module 循环依赖）。
-func isSecretHexLocal(v string) bool {
-	if len(v) != 64 {
-		return false
-	}
-	for _, c := range v {
-		if c < '0' || c > '9' && c < 'a' || c > 'f' {
-			return false
-		}
-	}
-	return true
-}
-
-// newSecretDirectClient 构建直连客户端（secret 端点走主 mux authMiddleware，需签名
-// actor；隧道内层不注入 actor → 必须直连，与 trust 同模式）。
 func newSecretDirectClient(cmd *cobra.Command, factory clientfactory.Factory, cfgSvc ConfigProvider) (*client.FileClient, error) {
 	return newTrustDirectClient(cmd, factory, cfgSvc)
 }

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/hexstr"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
@@ -451,7 +452,7 @@ func isTransientDialID(nodeID string) bool {
 		if idx <= 0 {
 			return false
 		}
-		if !isHexSuffix(rest[idx+1:]) {
+		if !hexstr.IsHexRange(rest[idx+1:], 8, 64) {
 			return false
 		}
 		return true
@@ -482,7 +483,7 @@ func ParseDiscNodeID(nodeID string) (string, bool) {
 		return "", false
 	}
 	tail := rest[idx+1:]
-	if !isHexSuffix(tail) {
+	if !hexstr.IsHexRange(tail, 8, 64) {
 		return "", false
 	}
 	base := rest[:idx]
@@ -490,19 +491,6 @@ func ParseDiscNodeID(nodeID string) (string, bool) {
 		return "", false
 	}
 	return base, true
-}
-
-// isHexSuffix 报告 tail 是否为随机 hex 后缀（newTempSuffix 生成 16 位 hex）。
-func isHexSuffix(tail string) bool {
-	if len(tail) < 8 || len(tail) > 64 {
-		return false
-	}
-	for _, r := range tail {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
-			return false
-		}
-	}
-	return true
 }
 
 // validRealNodeProof 校验 mesh discovery 临时注册的 real_node_id 证明：

@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/hexstr"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -159,7 +160,7 @@ func (m *Manager) Import(ctx context.Context, name string, value []byte) ([]byte
 	if !validSecretName(name) {
 		return nil, fmt.Errorf("%w %q", ErrInvalidSecretName, name)
 	}
-	if v := strings.TrimSpace(string(value)); !isSecretHex(v) {
+	if v := strings.TrimSpace(string(value)); !hexstr.IsLowerHexN(v, 64) {
 		return nil, fmt.Errorf("%w（got %d 字节）", ErrInvalidSecretValue, len(value))
 	}
 	key := []byte(strings.TrimSpace(string(value)))
@@ -169,20 +170,6 @@ func (m *Manager) Import(ctx context.Context, name string, value []byte) ([]byte
 	return key, nil
 }
 
-// isSecretHex 判定值是否为 64 个小写 hex 字符（32B 字节的标准 secret 形态）。
-func isSecretHex(v string) bool {
-	if len(v) != hex.EncodedLen(32) {
-		return false
-	}
-	for _, c := range v {
-		if c < '0' || c > '9' && c < 'a' || c > 'f' {
-			return false
-		}
-	}
-	return true
-}
-
-// Read 读取 secret 内容（密钥字节）。
 func (m *Manager) Read(ctx context.Context, name string) ([]byte, error) {
 	name = strings.TrimSpace(name)
 	if !validSecretName(name) {

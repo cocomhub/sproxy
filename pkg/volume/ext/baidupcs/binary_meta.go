@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/hexstr"
 )
 
 // binaryMetaBatch 是单次 `meta` 批量查询的最大路径数（防命令行过长）。
@@ -557,7 +559,7 @@ func splitMD5Column(remainder string) (md5Col, name string) {
 	before, after, ok := strings.Cut(remainder, " ")
 	if !ok {
 		// 只有一个 token：要么是裸名字，要么是裸 md5（无名字 ⇒ 非法）。
-		if isHex32Str(remainder) {
+		if hexstr.IsHexN(remainder, 32) {
 			return "", ""
 		}
 		return "", remainder
@@ -581,12 +583,12 @@ func splitMD5Column(remainder string) (md5Col, name string) {
 // isMD5ColumnToken 判断 token 是否是 md5 列的形态：
 // `<hex32>`、`(可能不正确)<hex32>`、`(截图请打码)<hex32>`。
 func isMD5ColumnToken(tok string) bool {
-	if isHex32Str(tok) {
+	if hexstr.IsHexN(tok, 32) {
 		return true
 	}
 	if strings.HasPrefix(tok, "(") {
 		if j := strings.IndexByte(tok, ')'); j >= 0 && j+1 < len(tok) {
-			return isHex32Str(tok[j+1:])
+			return hexstr.IsHexN(tok[j+1:], 32)
 		}
 	}
 	return false
@@ -597,11 +599,11 @@ func extractMD5Hex(col string) string {
 	if len(col) >= 32 {
 		// 常见形态：注记在前、hex 在后。
 		tail := col[len(col)-32:]
-		if isHex32Str(tail) {
+		if hexstr.IsHexN(tail, 32) {
 			return tail
 		}
 	}
-	if isHex32Str(col) {
+	if hexstr.IsHexN(col, 32) {
 		return col
 	}
 	return ""

@@ -45,6 +45,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/hexstr"
 )
 
 // Kind 描述 SK 条目的密钥形态（规格 5 的预留枚举）。
@@ -281,13 +283,6 @@ func GeneratePairLegacy(r io.Reader, mesh string) (ak, sk string, err error) {
 // 无井号），使不同 mesh 派生不同信封密钥（spec 7.4 明令 wrapKey(旧SK, mesh)）。
 const WrapContextCredentials = "sproxy-credentials/v1"
 
-// isHexChar 判断 c 是否为（小写或大写）十六进制字符（ParseMesh 用）。
-// 与 pkg/tunnel.isHexString 的 hexChars 一致（含 ABCDEF），避免含大写 hex 的
-// AK（管理导入 / 手工编辑产物）在两端解析出不同 mesh 导致派生参数不一致。
-func isHexChar(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
 // newEntryID 生成 skey-<12hex> 的唯一条目 ID（6 字节 crypto/rand 熵）。
 // crypto/rand 失败返回包装错误（调用方据此拒绝写入，不再复用其他哨兵）。
 func newEntryID() (string, error) {
@@ -350,7 +345,7 @@ func ParseMesh(ak string) string {
 }
 
 // hexSegmentOK 校验 AK 末尾随机 hex 段：长度 ∈ {16, 32}（标准 32 hex / legacy 16 hex）
-// 且有且仅有 hex 字符（isHexChar 判断；允许大写 ABCDEF）。命中时返回 (hexLen, true)。
+// 且有且仅有 hex 字符（hexstr.IsHexByte 判断；允许大写 ABCDEF）。命中时返回 (hexLen, true)。
 func hexSegmentOK(s string) (int, bool) {
 	var n int
 	switch len(s) {
@@ -363,7 +358,7 @@ func hexSegmentOK(s string) (int, bool) {
 	}
 	allHex := true
 	for i := 0; i < len(s); i++ {
-		if !isHexChar(s[i]) {
+		if !hexstr.IsHexByte(s[i]) {
 			allHex = false
 			break
 		}
