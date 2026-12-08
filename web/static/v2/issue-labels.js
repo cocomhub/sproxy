@@ -27,6 +27,7 @@
     blob_chunk_missing: '文件分块缺失',
     blob_missing_unattributed: '缺块(无法归因)',
     blob_parity_missing: '校验段(parity)缺失',
+    blob_stray_meta: '残留元信息(索引外)',
     dir_container_duplicate: '目录容器重复',
     cloud_download_failed: '云端下载失败',
     other: '其他'

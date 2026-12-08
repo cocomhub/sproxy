@@ -68,6 +68,12 @@ const (
 	// KindBlobParityMissing 表示**校验(parity)段**缺失：数据仍可读，但该文件失去「丢 1 块可自愈」
 	// 的能力（docs/secret-volume.md §3.7.1 缺口②：不能让人以为还有冗余）。
 	KindBlobParityMissing Kind = "blob_parity_missing"
+	// KindBlobStrayMeta 表示审计发现**索引里没有归属**的存活 meta（历史残留/索引漏登记）。
+	//
+	// 为什么单独成 kind：这类 meta 引用的块缺失**不能**算到某个活文件头上（否则制造假缺失），
+	// 但它本身又是需要清理的垃圾（占空间、误导审计）⇒ 必须**可见且可处置**，而不是只在报告里
+	// 留一个数字（真机 2026-12-08：`stray_metas=1` 无任何入口，运维根本看不到）。
+	KindBlobStrayMeta Kind = "blob_stray_meta"
 	// KindBlobPendingVerify 块已由后端写入调用返回成功，但**远端可见性在写窗口内未收敛**
 	// （百度新目录树 Stat 延迟 5–10 分钟，见 docs/external-dependencies.md §7.8）——
 	// **可自动重试**：按 (卷, owner) 重新巡检；仍不可见 ⇒ 退避重试；达上限转人工。
