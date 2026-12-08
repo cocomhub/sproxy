@@ -149,10 +149,11 @@ func TestReadFromStream_ChunkSemantics(t *testing.T) {
 	s := &Service{}
 
 	// 完整读取：数据 + 校验和一致。
-	data, sum, err := s.readFromStream(strings.NewReader("0123456789"), 4)
+	data, sum, release, err := s.readFromStream(strings.NewReader("0123456789"), 4)
 	if err != nil {
 		t.Fatalf("readFromStream: %v", err)
 	}
+	defer release()
 	if string(data) != "0123" {
 		t.Fatalf("data = %q, want 0123", data)
 	}
@@ -162,17 +163,18 @@ func TestReadFromStream_ChunkSemantics(t *testing.T) {
 	}
 
 	// 流比 length 短：返回实际读到的字节（EOF 不是错误）。
-	data, _, err = s.readFromStream(strings.NewReader("ab"), 8)
+	data, _, release2, err := s.readFromStream(strings.NewReader("ab"), 8)
 	if err != nil {
 		t.Fatalf("短流不应报错: %v", err)
 	}
+	defer release2()
 	if string(data) != "ab" {
 		t.Fatalf("短流 data = %q, want ab", data)
 	}
 
 	// 真实读错误：必须上抛（不能被当成 EOF 静默吞掉）。
 	sentinel := errors.New("io boom")
-	if _, _, rerr := s.readFromStream(errReader{sentinel}, 4); !errors.Is(rerr, sentinel) {
+	if _, _, _, rerr := s.readFromStream(errReader{sentinel}, 4); !errors.Is(rerr, sentinel) {
 		t.Fatalf("IO 错误应上抛，got %v", rerr)
 	}
 }

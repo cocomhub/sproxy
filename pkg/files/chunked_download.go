@@ -64,36 +64,40 @@ func parseChunkRange(r *http.Request, cfgChunkSize int64) (offset, length int64,
 // 返回数据内容和其 SHA-256 checksum。调用方负责打开与关闭文件。
 // 普通下载经租户根打开后复用此函数（chunked_download 迁移到 Tenant API）。
 // 入参 file 为 *os.File（非加密卷）或解密流（加密卷，见 DownloadChunk）。
-func (s *Service) seekAndReadFile(file io.ReadSeeker, offset, length int64) (data []byte, checksum string, err error) {
+func (s *Service) seekAndReadFile(file io.ReadSeeker, offset, length int64) (data []byte, checksum string, release func(), err error) {
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		s.rt.logger().Error("文件 seek 失败", "error", err)
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
-	// 读入缓冲区并计算 hash
-	data = make([]byte, length)
+	// 读入缓冲区并计算 hash（4MiB 池化；调用方写完响应后 release，避免每块一次大分配）
+	bufp, data := acquireChunkBuf(length)
+	release = func() { releaseChunkBuf(bufp, data) }
 	if _, err := io.ReadFull(file, data); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, "", nil
+			releaseChunkBuf(bufp, data)
+			return nil, "", nil, nil
 		}
-		return nil, "", fmt.Errorf("读取分块数据失败: %w", err)
+		releaseChunkBuf(bufp, data)
+		return nil, "", nil, fmt.Errorf("读取分块数据失败: %w", err)
 	}
 
 	chunkHash := sha256.Sum256(data)
-	return data, hex.EncodeToString(chunkHash[:]), nil
+	return data, hex.EncodeToString(chunkHash[:]), release, nil
 }
 
 // readFromStream 从已 Discard 到目标偏移的解密流读取 length 字节并计算 SHA-256。
 // 加密卷分块下载专用（解密流无任意 Seek）。
-func (s *Service) readFromStream(r io.Reader, length int64) (data []byte, checksum string, err error) {
-	data = make([]byte, length)
+func (s *Service) readFromStream(r io.Reader, length int64) (data []byte, checksum string, release func(), err error) {
+	bufp, data := acquireChunkBuf(length)
 	n, rerr := io.ReadFull(r, data)
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-		return nil, "", fmt.Errorf("读取分块数据失败: %w", rerr)
+		releaseChunkBuf(bufp, data)
+		return nil, "", nil, fmt.Errorf("读取分块数据失败: %w", rerr)
 	}
 	data = data[:n]
 	chunkHash := sha256.Sum256(data)
-	return data, hex.EncodeToString(chunkHash[:]), nil
+	return data, hex.EncodeToString(chunkHash[:]), func() { releaseChunkBuf(bufp, data) }, nil
 }
 
 // openChunkReader 优先使用底层的分块专用读取源（Capability：已有逐块校验 ⇒ 免整文件
@@ -267,9 +271,12 @@ func (s *Service) DownloadChunk(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	data, serverChecksum, ok := s.readChunkData(w, dp, file, encrypted, offset, length)
+	data, serverChecksum, release, ok := s.readChunkData(w, dp, file, encrypted, offset, length)
 	if !ok {
 		return
+	}
+	if release != nil {
+		defer release()
 	}
 
 	s.writeChunkSuccess(&chunkResp{w: w, r: r, dp: dp}, offset, length, fileSize, serverChecksum, data)
@@ -412,21 +419,22 @@ func (s *Service) chunkReadParams(w http.ResponseWriter, root *storage.Root, dp 
 }
 
 // readChunkData 读取分块数据（加密卷走解密流、普通卷走 seek+读），失败回包 JSON。
-func (s *Service) readChunkData(w http.ResponseWriter, dp DownloadPath, file io.ReadSeeker, encrypted bool, offset, length int64) ([]byte, string, bool) {
+func (s *Service) readChunkData(w http.ResponseWriter, dp DownloadPath, file io.ReadSeeker, encrypted bool, offset, length int64) ([]byte, string, func(), bool) {
 	var data []byte
 	var serverChecksum string
+	var release func()
 	var err error
 	if encrypted {
-		data, serverChecksum, err = s.readFromStream(file, length)
+		data, serverChecksum, release, err = s.readFromStream(file, length)
 	} else {
-		data, serverChecksum, err = s.seekAndReadFile(file, offset, length)
+		data, serverChecksum, release, err = s.seekAndReadFile(file, offset, length)
 	}
 	if err != nil {
 		s.logReadFailureThrottled(dp.Filename, "", err)
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
-		return nil, "", false
+		return nil, "", nil, false
 	}
-	return data, serverChecksum, true
+	return data, serverChecksum, release, true
 }
 
 // seekReadCloser 把分离的 io.ReadSeeker + io.Closer 组合为 files.SeekReadCloser
