@@ -298,7 +298,36 @@ func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
 // `WriteIfAbsent` 返回「已存在」（本次字节被远端拒绝）与写穿远端成功但本地不完整。
 func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 	target := strings.Trim(path, "/")
-	return p.invalidateWhere(volume, func(e Entry) bool { return e.Path == target }, false)
+	// 单对象失效走**先删数据文件、最后摘状态记录**（与 DeleteEntry/PurgePrefix 同口径）；
+	// 范围限定单个对象（条目数有限），持锁完成删除可避免状态先清后文件残留的孤儿方向。
+	if p.rebuilding.Load() {
+		return 0, ErrRebuilding
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return 0, ErrRebuilding
+	}
+	matched := make([]Entry, 0, 2)
+	p.store.Range(func(e Entry) bool {
+		if e.Volume == volume && e.Path == target {
+			matched = append(matched, e)
+		}
+		return true
+	})
+	removed, _, derr := p.detachMatchedDataFirstLocked(matched)
+	p.mu.Unlock()
+	if derr != nil {
+		return removed, derr
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		return removed, ferr
+	}
+	return removed, nil
 }
 
 // prefixMatcher 返回「path 命中路径段边界前缀 prefix」的谓词（prefix 为空表示全部命中）。
