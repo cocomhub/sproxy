@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -197,7 +198,7 @@ func (s *SecretdataFS) auditOneFileMeta(
 	// 算进 MissingChunks 会把缺失归因到同目录的其它健康文件（真机 2026-12-08：NHDTB-197
 	// 被报缺块，它自己 `repair-chunks --dry-run` 恒为 []）⇒ 假缺失、事项永远不闭环。
 	p.strayMetas++
-	p.straySamples = appendCapped(p.straySamples, c+"/"+name)
+	p.straySamples = appendCapped(p.straySamples, strayMetaSummary(c, name, mm, missChunk))
 	slog.Warn("secretdata: 审计发现索引外的存活 meta（疑似残留/索引漏登记）",
 		"container", c, "meta", name, "count", missChunk, "chunks", samples)
 }
@@ -224,6 +225,33 @@ func (s *SecretdataFS) relForMetaBlob(container, metaName string) string {
 	}
 	// 容器对不上（索引/盘轻微漂移，refresh 前后）：meta 名唯一时仍可确定归属。
 	return byName
+}
+
+// strayMetaSummary 生成索引外 meta 的**可判定摘要**（位置 + 大小 + 整文件摘要 + 业务键 + 缺失块数）。
+//
+// 为什么带摘要：只给「容器/meta」运维仍无法判断「这是历史残留还是索引漏登记」——
+// 摘要里的整文件 sha256 可以直接和活文件比对（相同 ⇒ 索引漏登记，需修；不同 ⇒ 残留，可清理）。
+func strayMetaSummary(container, name string, mm *shardseal.Meta, missing int) string {
+	size := int64(0)
+	sum := ""
+	if mm != nil {
+		size = mm.Original.Size
+		sum = mm.Original.SHA256
+	}
+	if len(sum) > 12 {
+		sum = sum[:12]
+	}
+	var s strings.Builder
+	fmt.Fprintf(&s, "%s/%s (size=%d sha256=%s missing_chunks=%d", container, name, size, sum, missing)
+	for _, k := range []string{"code", "x_code", "source", "title"} {
+		if v, ok := mm.Extra[k].(string); ok && v != "" {
+			if len(v) > 40 {
+				v = v[:40]
+			}
+			s.WriteString(" " + k + "=" + v)
+		}
+	}
+	return s.String() + ")"
 }
 
 // verifiedMissingRefs 给出「**经现场复核确认**缺失的分块/parity」计数与样例。

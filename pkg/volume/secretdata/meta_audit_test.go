@@ -335,9 +335,14 @@ func TestAuditMeta_StrayMetaIsNotMissing(t *testing.T) {
 	if rep.StrayMetas != 1 {
 		t.Fatalf("应识别出 1 个索引外 meta，实得 %d", rep.StrayMetas)
 	}
-	if len(rep.StraySamples) != 1 || !strings.Contains(rep.StraySamples[0], dir+"/"+metaName) {
-		t.Fatalf("必须给出索引外 meta 的位置（容器/meta 名），实得 %v（期望含 %s/%s）",
-			rep.StraySamples, dir, metaName)
+	if len(rep.StraySamples) != 1 {
+		t.Fatalf("必须给出索引外 meta 的样例，实得 %v", rep.StraySamples)
+	}
+	sample := rep.StraySamples[0]
+	for _, want := range []string{dir + "/" + metaName, "size=", "sha256=", "missing_chunks="} {
+		if !strings.Contains(sample, want) {
+			t.Fatalf("样例必须含 %q（否则无法判定残留/索引漏登记），实得: %s", want, sample)
+		}
 	}
 	if rep.MissingChunks != 0 {
 		t.Fatalf("索引外 meta 的缺失不得计入 missing_chunks（否则假缺失），实得 %d", rep.MissingChunks)
