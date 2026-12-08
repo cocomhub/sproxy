@@ -852,39 +852,27 @@ func (f *CapacityFS) DirectURL(ctx context.Context, relPath string) (string, boo
 }
 
 // FileMeta 委托 inner（meta.Provider：卷自带/装饰器 meta）。
+
 func (f *CapacityFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	if pv, ok := f.inner.(meta.Provider); ok {
-		return pv.FileMeta(ctx, rel)
-	}
-	return nil, fmt.Errorf("capacity: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
+	return syncpkg.FileMetaVia(ctx, f.inner, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）。
+
 func (f *CapacityFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	if cp, ok := f.inner.(meta.ChecksumProvider); ok {
-		return cp.ChecksumAndSize(ctx, rel)
-	}
-	return "", 0, fmt.Errorf("capacity: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ChecksumAndSizeVia(ctx, f.inner, rel)
 }
 
 // RegisterMeta 委托 inner（presign 直传 meta 登记）。
+
 func (f *CapacityFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	r, ok := f.inner.(syncpkg.MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("capacity: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+	return syncpkg.RegisterMetaVia(ctx, f.inner, rel, size, sha256, mtime, extra)
 }
 
 // UpdateMetaExtra 委托 inner（damaged/transfer_verified 旁路标记）。
+
 func (f *CapacityFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	ue, ok := f.inner.(interface {
-		UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error
-	})
-	if !ok {
-		return fmt.Errorf("capacity: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return ue.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, f.inner, rel, extra)
 }
 
 // WithStagingQuota 委托 inner（StagingQuotaCapable 自管；per-instance 语义）。

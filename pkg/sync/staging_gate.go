@@ -272,39 +272,27 @@ func (g *StagingQuotaGateFS) DirectURL(ctx context.Context, relPath string) (str
 }
 
 // FileMeta 委托 inner（meta.Provider：转存读端分块校验 / 下载校验消费）。
+
 func (g *StagingQuotaGateFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	if pv, ok := g.inner.(meta.Provider); ok {
-		return pv.FileMeta(ctx, rel)
-	}
-	return nil, fmt.Errorf("sync: 底层未实现 FileMeta: %w", ErrUnsupported)
+	return FileMetaVia(ctx, g.inner, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）。
+
 func (g *StagingQuotaGateFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	if cp, ok := g.inner.(meta.ChecksumProvider); ok {
-		return cp.ChecksumAndSize(ctx, rel)
-	}
-	return "", 0, fmt.Errorf("sync: 底层未实现 ChecksumAndSize: %w", ErrUnsupported)
+	return ChecksumAndSizeVia(ctx, g.inner, rel)
 }
 
 // RegisterMeta 委托 inner（presign 直传 meta 登记）。
+
 func (g *StagingQuotaGateFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	r, ok := g.inner.(MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("sync: 底层未实现 RegisterMeta: %w", ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+	return RegisterMetaVia(ctx, g.inner, rel, size, sha256, mtime, extra)
 }
 
 // UpdateMetaExtra 委托 inner（damaged 源完整性 / transfer_verified 旁路标记）。
+
 func (g *StagingQuotaGateFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	ue, ok := g.inner.(interface {
-		UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error
-	})
-	if !ok {
-		return fmt.Errorf("sync: 底层未实现 UpdateMetaExtra: %w", ErrUnsupported)
-	}
-	return ue.UpdateMetaExtra(ctx, rel, extra)
+	return UpdateMetaExtraVia(ctx, g.inner, rel, extra)
 }
 
 // WithStagingQuota 委托 inner（StagingQuotaCapable 自管：注入配额句柄）。
