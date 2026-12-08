@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
+
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
 )
@@ -242,7 +244,7 @@ func TestAuthLog_MalformedHeaderWarnGoesToInjectedLogger(t *testing.T) {
 // ---- (c) 无 Authorization 头：哨兵错误 + 零日志（白盒，直连认证器 seam）----
 
 // TestAuthLog_NoAuthorizationHeaderSilentSentinel 白盒锁定语义修复：请求完全不携带
-// Authorization 头时 verifySproxySigFromRing 返回 errMissingAuthorization 哨兵
+// Authorization 头时 verifySproxySigFromRing 返回 sproxyauth.ErrMissingAuthorization 哨兵
 // （authMiddleware 据此继续尝试链中后续成员、最终收敛 401 或回环兜底），且**不写任何
 // 日志**；同一用例接着验证「头存在但格式非法」**必须**经注入 logger 留 WARN——两条
 // 路径的区分正是本次修复的核心。
@@ -250,13 +252,13 @@ func TestAuthLog_NoAuthorizationHeaderSilentSentinel(t *testing.T) {
 	t.Parallel()
 
 	logger, buf := captureAuthLogs()
-	a := NewRingAuthenticator(ringForTestCreds(), sproxysig.NewNoncePool(), WithRingLogger(logger))
+	a := sproxyauth.NewRingAuthenticator(ringForTestCreds(), sproxysig.NewNoncePool(), sproxyauth.WithRingLogger(logger))
 
 	// 无 Authorization 头 → 哨兵错误、零日志（CI Benchmark job 39868 行 WARN 的根因）。
 	r := httptest.NewRequest("GET", "/api/files", nil)
 	p, err := a.Authenticate(r.Context(), r)
-	if !errors.Is(err, errMissingAuthorization) {
-		t.Fatalf("无 Authorization 头 error = %v, want errMissingAuthorization", err)
+	if !errors.Is(err, sproxyauth.ErrMissingAuthorization) {
+		t.Fatalf("无 Authorization 头 error = %v, want sproxyauth.ErrMissingAuthorization", err)
 	}
 	if p != nil {
 		t.Fatalf("失败时 Principal 应为 nil，got %+v", p)

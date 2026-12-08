@@ -15,7 +15,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"time"
+
+	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
 
 	"github.com/cocomhub/sproxy/pkg/server/relaystream"
 
@@ -23,7 +24,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/netutil"
-	"github.com/cocomhub/sproxy/pkg/sproxysig"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
@@ -59,95 +59,11 @@ type Principal = authn.Principal
 // 类型别名：pkg/authn.Authenticator（同上）。
 type Authenticator = authn.Authenticator
 
-// RingAuthenticator 是默认 Authenticator：包装 SproxySig v2 验签
-// （verifySproxySigFromRing）。成功时返回 Principal（Secret 填充命中条目 SK，
-// R5-I1——供 /tunnel 密钥派生）；无 Authorization 头或验签失败返回 error
-// （不写响应，R4-I3）。
-type RingAuthenticator struct {
-	ring      *accesskey.Ring
-	noncePool *sproxysig.NoncePool
-	// logger 是认证路径的日志器。RegisterRoutes 经 WithRingLogger 注入与 Handlers
-	// **同一**实例（已被 telemetry.WithContextHandler 包装 ⇒ WarnContext 带
-	// trace_id）；零值（裸构造）由构造函数归一为 slogutil.Default（slog.Default）。
-	// 存在的理由：包级 slog 既不受 RegisterRoutesOpts.Logger 控制（测试/基准注入的
-	// discard/缓冲 logger 关不掉），也不经 WithContextHandler（丢 trace_id）。
-	logger *slog.Logger
-	// urlSigTTLValue 是 **URL 票形态**（`?spx_sig=`）的 TTL 上限（2026-10-21）：默认 1h
-	// （`registration.download_token_ttl` 可配，0/缺省走 defaultURLSigTTL）。
-	// 仅作用于 URL 形态（请求头形态仍用 sproxysig 默认 5min）。由 opts 一次性注入
-	// （装配后只读，无并发写）。
-	urlSigTTLValue time.Duration
-}
+// RingAuthenticator / RingAuthOption 是 SproxySig 认证器在装配层的**类型别名**
+// （实现在 `pkg/authn/sproxyauth`；别名让既有字段声明与测试零改动）。
+type RingAuthenticator = sproxyauth.RingAuthenticator
+type RingAuthOption = sproxyauth.RingAuthOption
 
-// urlSigTTL 返回 URL 票 TTL 上限（0/负值 → defaultURLSigTTL）。
-func (a *RingAuthenticator) urlSigTTL() time.Duration {
-	if a.urlSigTTLValue <= 0 {
-		return defaultURLSigTTL
-	}
-	return a.urlSigTTLValue
-}
-
-// RingAuthOption 是 NewRingAuthenticator 的可选配置（变参 —— 既有两参调用点无需改动）。
-type RingAuthOption func(*RingAuthenticator)
-
-// WithRingLogger 注入 RingAuthenticator 的认证日志器（nil 回退 slogutil.Default）。
-func WithRingLogger(l *slog.Logger) RingAuthOption {
-	return func(a *RingAuthenticator) { a.logger = slogutil.Default(l) }
-}
-
-// WithURLSigTTL 注入 URL 票形态（`?spx_sig=`）的 TTL 上限（2026-10-21）：
-// 来自配置 registration.download_token_ttl（0/缺省走 defaultURLSigTTL=1h）。
-// 仅作用于 URL 形态（请求头形态仍用 sproxysig 默认 5min）。
-func WithURLSigTTL(ttl time.Duration) RingAuthOption {
-	return func(a *RingAuthenticator) { a.urlSigTTLValue = ttl }
-}
-
-// NewRingAuthenticator 构造 RingAuthenticator（ring = SproxySig 凭据表；
-// noncePool 为 SproxySig nonce 防重放池，可为 nil）。
-func NewRingAuthenticator(ring *accesskey.Ring, noncePool *sproxysig.NoncePool, opts ...RingAuthOption) *RingAuthenticator {
-	a := &RingAuthenticator{ring: ring, noncePool: noncePool}
-	for _, opt := range opts {
-		if opt != nil { // 变参允许传 nil（如条件构造选项），跳过以免空指针 panic
-			opt(a)
-		}
-	}
-	a.logger = slogutil.Default(a.logger)
-	return a
-}
-
-// Name 返回认证器名称。
-func (a *RingAuthenticator) Name() string { return "sproxysig" }
-
-// log 返回认证路径的日志器（零值回退默认，防裸构造时的 nil 解引用）。
-func (a *RingAuthenticator) log() *slog.Logger { return slogutil.Default(a.logger) }
-
-// Authenticate 校验请求 SproxySig 签名，成功后映射为 Principal。
-func (a *RingAuthenticator) Authenticate(_ context.Context, r *http.Request) (*Principal, error) {
-	cred, err := a.verifySproxySigFromRing(r)
-	if err != nil {
-		return nil, err
-	}
-	p := &Principal{
-		AK:      cred.ak,
-		Mesh:    cred.mesh,
-		Secret:  cred.secret,
-		Role:    string(accesskey.RoleUser),
-		EntryID: cred.entryID,
-	}
-	if a.ring != nil {
-		if k, ok := a.ring.GetKey(cred.ak); ok {
-			p.Owner = k.Owner
-			// R3-M4：Key.Role 空值（UpsertAK 直建 / 旧 credentials.json）归一 user，
-			// 与 getRole 语义一致。
-			if k.Role != "" {
-				p.Role = string(k.Role)
-			}
-		}
-	}
-	return p, nil
-}
-
-// authResult 表示 API key 匹配结果。
 type authResult int
 
 const (
@@ -255,40 +171,11 @@ func (h *Handlers) authenticateAPIKey(w http.ResponseWriter, r *http.Request, cf
 // json.Decoder / ParseMultipartForm 读到自身需要的数据后即返回、不读到 EOF，导致 bodyValidator
 // 的哈希比对永不触发；此处兜底读完整个 body——body 被篡改（哈希不匹配）时返回错误，
 // 调用方应在响应前拒绝（400）。合法 body 读到 EOF 校验通过，无副作用。
-
-// verifiedCredential 是 SproxySig 验签命中的凭据（AK + 匹配条目的 SK + mesh + 条目 ID）。
-type verifiedCredential struct {
-	ak     string
-	secret []byte // 命中 SK 条目的 32B 密钥字节（HKDF / 隧道派生用）
-	mesh   string
-	// entryID 是这次验签**实际命中**的 SK 条目 ID（skeyID）。v2 协议要求客户端在
-	// skey-id= 段显式携带该 ID，服务端以 (ak, skeyID) 精确定位（无试签回退）。
-	// 供 renew 等端点识别调用方的 wrap key（用命中条目 SK）。
-	entryID string
-}
-
-// skHex 返回 SK 条目的 64-hex 表示（SproxySig HMAC 与 DeriveTunnelKey 都以 64-hex
-// 字符串为输入；Ring 内部存 32B 字节，对外换算保持与 legacy 客户端一致）。
-func skHex(sk []byte) string {
-	return hex.EncodeToString(sk)
-}
-
-// 认证门禁哨兵错误：requireRole 返回给调用方，调用方按错误映射 HTTP 状态码
-// （errUnauthorized → 401，errForbidden → 403）。
 var (
 	// errUnauthorized 是 requireRole 对未认证 principal（nil）返回的错误（401 语义）。
 	errUnauthorized = errors.New("unauthorized")
 	// errForbidden 是 requireRole 对角色不足返回的错误（403 语义）。
 	errForbidden = errors.New("permission denied")
-	// errMissingSkeyID 是「缺少 skey-id 段或 AK 非唯一存活条目」的认证失败哨兵
-	// （v2 协议 skey-id 必传，fail-closed）。
-	errMissingSkeyID = errors.New("auth: 缺少 skey-id 段（v2 必传）")
-	// errMissingAuthorization 是「请求完全未携带 Authorization 头」的认证失败哨兵。
-	// 与「头存在但格式非法」区分：未携带凭据是认证链的**常规失败**（匿名直连、健康
-	// 探测、基准、宿主 Authenticator 兜底等），由 authMiddleware 统一收敛为 401 或
-	// 回环兜底，**不打 WARN**——旧行为对无头请求也打「非法 SproxySig 头」，实测
-	// CI Benchmark job 每趟刷 39868 行 WARN（无头请求是基准/探测的常态）。
-	errMissingAuthorization = errors.New("auth: 缺少 Authorization 头")
 )
 
 // requireRole 门禁辅助（DEC-C）：判定 principal.Role 是否属于目标门禁组的允许角色
@@ -361,123 +248,11 @@ func requireRole(principal *Principal, minRole string) error {
 //
 // mesh 由命中 AK 派生（accesskey.ParseMesh，与 pkg/tunnel.AccessKeyMesh 语义一致）。
 //
-// R4-I3：失败路径**不写响应**——全部失败收敛为返回 error（由 authMiddleware 在链
-// 全失败后统一写 401），否则链前/链中失败已写 401，后续 authenticator 被短路。
-func (a *RingAuthenticator) verifySproxySigFromRing(r *http.Request) (*verifiedCredential, error) {
-	auth := r.Header.Get("Authorization")
-	renewAK := r.PathValue("ak")
-	isSelfRenew := renewAK != "" && r.URL.Path == "/api/credentials/"+renewAK+"/renew"
-
-	// **URL 票形态（2026-10-21，方案 B'）**：浏览器原生标签（`<video>`/`<img>`/下载链接）
-	// 无法自定义请求头 ⇒ 用 `?spx_sig=<URL 编码的 SproxySig 头>` 承载授权。语义差异：
-	// 不查 nonce 池（video 多 Range 请求复用同一 URL）+ TTL 放宽（默认 1h）。
-	// 未带票/验签失败均静默回落（过期 URL 残留不误伤请求头认证）。
-	if cred := a.tryURLSig(r); cred != nil {
-		return cred, nil
-	}
-
-	// 未携带 Authorization 头：不是「非法头」，而是「未提供凭据」——认证链的常规
-	// 失败路径（后续成员仍可认证；全失败由 authMiddleware 统一 401 或回环兜底）。
-	// 此处**必须静默**：无头请求是基准 / 健康探测 / 匿名直连的常态，旧行为对它打
-	// 「非法 SproxySig 头」WARN，CI Benchmark job 每趟因此刷出 39868 行（P0 误报）。
-	if auth == "" {
-		return nil, errMissingAuthorization
-	}
-
-	hdr, err := a.parseSproxySigHeader(r, auth, isSelfRenew)
-	if err != nil {
-		return nil, err
-	}
-
-	// v2 协议 skey-id 强制必传。唯一例外：自 renew 引导——客户端首次 `trust renew`
-	// 尚无 access_key_id（取首个 skeyID 的入口），允许缺 skey-id 由下方「唯一存活
-	// 条目」定位（只验 AK+该条目，不试签）。其余路径缺段即 error（fail-closed）。
-	if hdr.EntryID == "" && !isSelfRenew {
-		a.log().WarnContext(r.Context(), "auth: 缺少 skey-id 段（v2 必传）",
-			"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "ak", hdr.AK)
-		return nil, errMissingSkeyID
-	}
-	if hdr.EntryID == "" {
-		// 自 renew 引导：仅允许该 AK 唯一存活条目（不试签；多条目必须显式 skey-id）。
-		entries, ok := a.ring.Lookup(hdr.AK)
-		if !ok || len(entries) != 1 {
-			a.log().WarnContext(r.Context(), "auth: 缺少 skey-id 且 AK 非唯一存活条目（v2 必传）",
-				"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "ak", hdr.AK, "alive", len(entries))
-			return nil, errMissingSkeyID
-		}
-		hdr.EntryID = entries[0].ID
-	}
-
-	var nonceSeen func(ak, nonce string, expMs int64) bool
-	if a.noncePool != nil {
-		nonceSeen = a.noncePool.Seen
-	}
-	method := r.Method
-	path := r.URL.EscapedPath()
-	query := r.URL.RawQuery
-
-	// bodyValidator 在读到 EOF 时比对哈希（防 body 篡改）。
-	defer func() { r.Body = io.NopCloser(sproxysig.NewBodyValidator(r.Body, hdr.BodySHA256)) }()
-
-	// (ak, skeyID) 精确取条目（无试签）。
-	entry, alive, gerr := a.ring.GetEntry(hdr.AK, hdr.EntryID)
-	if gerr != nil || !alive {
-		a.log().WarnContext(r.Context(), "auth: SproxySig 条目未找到或不可用", "ak", hdr.AK, "entry", hdr.EntryID, "error", gerr)
-		return nil, fmt.Errorf("auth: SproxySig 条目未找到或不可用: %w", gerr)
-	}
-	if verr := sproxysig.Verify(skHex(entry.SK), hdr, sproxysig.Request{Method: method, Path: path, Query: query}, time.Now(), 0, 0, nonceSeen); verr != nil {
-		a.log().WarnContext(r.Context(), "auth: SproxySig 校验失败", "ak", hdr.AK, "entry", hdr.EntryID, "error", verr)
-		return nil, fmt.Errorf("auth: SproxySig 校验失败: %w", verr)
-	}
-
-	return &verifiedCredential{ak: hdr.AK, secret: entry.SK, mesh: accesskey.ParseMesh(hdr.AK), entryID: hdr.EntryID}, nil
-}
-
-// parseSproxySigHeader 解析 Authorization 头为 SproxySig Header：自 renew 引导允许缺
-// skey-id 段（ParseHeaderAllowMissingSkeyID），其余路径严格解析（v2 必传段校验留待
-// 调用方）；头非法时记 Warn 并返回包装错误（不写响应，R4-I3）。
-func (a *RingAuthenticator) parseSproxySigHeader(r *http.Request, auth string, isSelfRenew bool) (sproxysig.Header, error) {
-	var hdr sproxysig.Header
-	var err error
-	if isSelfRenew {
-		hdr, err = sproxysig.ParseHeaderAllowMissingSkeyID(auth)
-	} else {
-		hdr, err = sproxysig.ParseHeader(auth)
-	}
-	if err != nil {
-		a.log().WarnContext(r.Context(), "auth: 非法 SproxySig 头",
-			"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path, "error", err)
-		return sproxysig.Header{}, fmt.Errorf("auth: 非法 SproxySig 头: %w", err)
-	}
-	return hdr, nil
-}
-
-// isLoopbackRemote 判断请求来源是否为 loopback（127.0.0.1 / ::1 / localhost）。
 // 供 allow_insecure_loopback 本地无认证调试兜底使用。
-func isLoopbackRemote(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		// 非 host:port（如 httptest 直接 RemoteAddr 为空）——按非回环 fail-closed。
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-// handleNoCredentials 处理「认证链全失败 且 ring 为空（无任何凭据）」的最终兜底
-// （R3-I2：**不再前置拦截链**——宿主注入的 Authenticator 与 ring 无关，零凭据窗口
-// 内仍可认证；仅链全失败且 ring 空才进入本函数）：
-//   - AllowInsecureLoopback=true → 回环来源任意方法放行（本地无认证调试，等价旧
-//     --allow-no-auth 全放行语义；非回环来源拒绝）；
-//   - AllowInsecureLoopback=false（默认，生产）→ 全部 401（/healthz、/version 挂裸
-//     路由不经本中间件，天然放行；/metrics 亦为裸路由）。
 func (h *Handlers) handleNoCredentials(w http.ResponseWriter, r *http.Request, cfg *Config, next http.HandlerFunc) {
 	// 兜底开关读取优先级：opts 瞬态注入（测试）> cfg.AllowInsecureLoopback（生产配置）。
 	allow := h.allowInsecureLoopback || cfg.AllowInsecureLoopback
-	if allow && isLoopbackRemote(r.RemoteAddr) {
+	if allow && sproxyauth.IsLoopbackRemote(r.RemoteAddr) {
 		// R4-I2：回环直通合成最小 Principal 写入 ctx，使 requireRole(principal, user)
 		// 放行该路径（4A 回环读取语义零回归）。AK 留空 → 按 anonymous 租户落桶。
 		role := string(accesskey.RoleUser)
@@ -583,8 +358,8 @@ func (h *Handlers) runAuthenticatorChain(w http.ResponseWriter, r *http.Request,
 	// 兜底），宿主 replace 成空链不得被默认链覆盖。
 	authenticators := h.authenticators
 	if h.authenticators == nil && h.credentialRing != nil {
-		authenticators = []Authenticator{NewRingAuthenticator(h.credentialRing, h.noncePool,
-			WithRingLogger(h.log()), WithURLSigTTL(h.urlSigTTLFromCfg()))}
+		authenticators = []Authenticator{sproxyauth.NewRingAuthenticator(h.credentialRing, h.noncePool,
+			sproxyauth.WithRingLogger(h.log()), sproxyauth.WithURLSigTTL(h.urlSigTTLFromCfg()))}
 	}
 	if len(authenticators) > 0 {
 		var lastErr error
@@ -678,5 +453,5 @@ func (h *Handlers) authenticated(w http.ResponseWriter, r *http.Request, princip
 // 与 legacy 客户端 access_key_secret 直接传 64-hex 完全一致）；mesh 用共享
 // accesskey.ParseMesh(ak) 解析（与 pkg/tunnel.AccessKeyMesh 语义一致，消除配置漂移）。
 func (h *Handlers) tunnelDerivedKey(secret []byte, mesh string) ([]byte, error) {
-	return tunnel.DeriveTunnelKey(skHex(secret), mesh)
+	return tunnel.DeriveTunnelKey(sproxyauth.SKHex(secret), mesh)
 }
