@@ -621,6 +621,31 @@
   }
 
   /** 解析 "key=value" 行（忽略空行/# 注释；全部按字符串提交，数字/布尔由服务端解析）。 */
+  /**
+   * parseCapacityInput 解析「容量（字节）」输入。
+   *
+   * 为什么必须显式校验（2026-12-07，人工使用体验）：此前是 `Number(raw) || 0` —— 用户想填 `1G`
+   * （或其它非字节写法/带负数）时得到 **0 = 不限**：**配额本意被静默反转成无限**，用户还以为限住了；
+   * 负数也被 `Math.max(0, …)` 静默吃掉。
+   *
+   * 规则：空串 ⇒ 0（不限，合法）；非负十进制整数 ⇒ 原值；其它（小数/单位/负数/非数字）⇒ 报错。
+   *
+   * @param {string} raw
+   * @returns {{ok: boolean, value: number, error: string}}
+   */
+  function parseCapacityInput(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) { return { ok: true, value: 0, error: '' }; }
+    if (!/^[0-9]+$/.test(s)) {
+      return { ok: false, value: 0, error: '容量必须是非负整数（单位：字节）；留空或 0 表示不限' };
+    }
+    var n = Number(s);
+    if (!isFinite(n) || n > Number.MAX_SAFE_INTEGER) {
+      return { ok: false, value: 0, error: '容量数值过大（超出可安全表示的整数范围）' };
+    }
+    return { ok: true, value: n, error: '' };
+  }
+
   function parseKV(text) {
     var out = {};
     String(text || '').split(new RegExp('\r?\n')).forEach(function (line) {
@@ -644,9 +669,12 @@
       if (okBtn.disabled) { return; } // 防二次提交
       var name = (wrap.querySelector('#v2-vc-name').value || '').trim();
       var type = wrap.querySelector('#v2-vc-type').value;
-      var cap = Number(wrap.querySelector('#v2-vc-cap').value) || 0;
+      // 容量必须显式校验：`Number(raw) || 0` 会把「1G / -5 / 12.5」静默变成 0 = **不限**。
+      var capParsed = parseCapacityInput(wrap.querySelector('#v2-vc-cap').value);
       var extra = parseKV(wrap.querySelector('#v2-vc-extra').value);
       if (!name) { banner('卷名称必填', 'warn'); return; }
+      if (!capParsed.ok) { banner(capParsed.error, 'warn'); return; }
+      var cap = capParsed.value;
       // **不要先关框**：关掉后用户看不到结果，很自然地再点「新建卷」→ 重复提交。
       // 现在按钮禁用 + 文案「创建中…」，失败**留在框里**（输入不丢，可改后重试）。
       okBtn.disabled = true;
@@ -654,7 +682,7 @@
       okBtn.textContent = '创建中…';
       api.json('POST', '/api/volumes/user', {
         body: new TextEncoder().encode(JSON.stringify({
-          name: name, type: type, capacity: Math.max(0, cap), extra: extra
+          name: name, type: type, capacity: cap, extra: extra
         })),
         contentType: 'application/json'
       }).then(function () {
@@ -693,6 +721,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, stateLabel: stateLabel };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, stateLabel: stateLabel };
   }
 })();
