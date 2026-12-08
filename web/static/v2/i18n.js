@@ -77,6 +77,9 @@
   };
 
   var ZH2EN = {
+    "已登记": "Registered",
+    "未登记": "Not registered",
+    "服务端未登记该文件的校验和（不影响下载；秒传/去重不生效）": "No checksum is registered for this file (download unaffected; instant-upload/dedup will not apply)",
     "先勾选文件（可用表头复选框全选已加载项）": "Select files first (use the header checkbox to select all loaded items)",
     "先勾选任务（可跨页）": "Select tasks first (across pages)",
     "所选任务里没有「失败 / 已取消」的": "No failed or cancelled task in the selection",
