@@ -71,11 +71,13 @@ type metaAuditPart struct {
 	dirUnreadable int
 	missing       int
 	missingParity int
-	// missingUnattributed 是「缺失但所属容器不在索引」的分块数（无法给出文件 rel）。
+	// missingUnattributed 是「缺失但无法归因到文件」的分块数（保留：索引存在但归属不唯一等场景）。
 	missingUnattributed int
-	samples             []string
-	owners              []string
-	err                 error
+	// strayMetas 是「索引里没有归属的存活 meta」数（其引用缺失不计入 MissingChunks）。
+	strayMetas int
+	samples    []string
+	owners     []string
+	err        error
 }
 
 // mergeMetaAudit 把片段并入总报告（调用方持锁）。
@@ -89,6 +91,7 @@ func mergeMetaAudit(rep *syncpkg.MetaAuditReport, p metaAuditPart) {
 	rep.MissingChunks += p.missing
 	rep.MissingParity += p.missingParity
 	rep.MissingUnattributed += p.missingUnattributed
+	rep.StrayMetas += p.strayMetas
 	for _, o := range p.owners {
 		if len(rep.MissingOwners) >= metaAuditSampleCap {
 			break
@@ -168,27 +171,25 @@ func (s *SecretdataFS) auditOneFileMeta(
 	}
 	p.live++
 	missChunk, missParity, samples := s.verifiedMissingRefs(ctx, c, mm, listings)
-	p.missing += missChunk
 	p.missingParity += missParity
-	p.samples = appendCapped(p.samples, samples...)
-	if missChunk > 0 {
-		// 归因必须精确到**当前这个 meta 所属的 rel**：一个容器（= 一个目录）里可以有多个文件，
-		// `owners[c]` 只是「容器→某个 rel」的单值映射 ⇒ 同容器多文件时会把缺失错记到别的文件
-		// （真机 2026-12-08：审计报 A 缺块，A 自己并不缺，缺的是同容器的 B）。
-		if rel := s.relForMetaBlob(c, name); rel != "" {
-			p.owners = appendCapped(p.owners, rel)
-		} else if rel, ok := s.soleRelInContainer(c); ok {
-			// 索引里查不到该 metaName（快照条目的 metaName 缺失/元信息未回填），但该容器在索引里
-			// **只对应一个 rel** ⇒ 归属仍唯一确定（多文件容器不会命中这条兜底）。
-			p.owners = appendCapped(p.owners, rel)
-		} else {
-			// 该 meta 不在索引 ⇒ 无法归因（仍计入 MissingChunks，避免隐藏问题）。
-			// 必须留日志：否则 unattributed 只能看到一个数字，无从定位（真机排障全靠这行）。
-			p.missingUnattributed += missChunk
-			slog.Warn("secretdata: 审计发现无法归因的缺失分块",
-				"container", c, "meta", name, "count", missChunk, "chunks", p.samples)
-		}
+	if missChunk == 0 {
+		return
 	}
+	// 归因必须精确到**当前这个 meta 所属的 rel**：一个容器（= 一个目录）里可以有多个文件，
+	// `owners[c]` 只是「容器→某个 rel」的单值映射 ⇒ 同容器多文件时会把缺失错记到别的文件
+	// （真机 2026-12-08：审计报 A 缺块，A 自己并不缺，缺的是同容器的 B）。
+	if rel := s.relForMetaBlob(c, name); rel != "" {
+		p.missing += missChunk
+		p.samples = appendCapped(p.samples, samples...)
+		p.owners = appendCapped(p.owners, rel)
+		return
+	}
+	// 该 meta 在索引里找不到归属 ⇒ 它是**索引外/僵尸 meta**，不是活文件的缺失。
+	// 算进 MissingChunks 会把缺失归因到同目录的其它健康文件（真机 2026-12-08：NHDTB-197
+	// 被报缺块，它自己 `repair-chunks --dry-run` 恒为 []）⇒ 假缺失、事项永远不闭环。
+	p.strayMetas++
+	slog.Warn("secretdata: 审计发现索引外的存活 meta（疑似残留/索引漏登记）",
+		"container", c, "meta", name, "count", missChunk, "chunks", samples)
 }
 
 // relForMetaBlob 反查「(容器, meta blob 名) 对应的逻辑 rel」（索引精确匹配，nil 安全）。
@@ -198,32 +199,21 @@ func (s *SecretdataFS) auditOneFileMeta(
 func (s *SecretdataFS) relForMetaBlob(container, metaName string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	var byName string
 	for rel, e := range s.index {
-		if e != nil && e.dirSeg == container && e.metaName == metaName {
-			return rel
-		}
-	}
-	return ""
-}
-
-// soleRelInContainer 返回该容器在索引里对应的**唯一** rel（多于一个/没有 ⇒ ok=false）。
-//
-// 用途：索引条目缺 metaName 时的归因兜底——容器只有一个文件时归属本来就唯一，
-// 多文件容器则**不猜**（宁可 unattributed 也不把缺失错记到别的文件）。
-func (s *SecretdataFS) soleRelInContainer(container string) (string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var found string
-	for rel, e := range s.index {
-		if e == nil || e.dirSeg != container {
+		if e == nil || e.metaName != metaName {
 			continue
 		}
-		if found != "" {
-			return "", false
+		if e.dirSeg == container {
+			return rel // 精确命中（容器 + meta 名）
 		}
-		found = rel
+		if byName != "" {
+			return "" // 同名 meta 出现在多个条目 ⇒ 不猜
+		}
+		byName = rel
 	}
-	return found, found != ""
+	// 容器对不上（索引/盘轻微漂移，refresh 前后）：meta 名唯一时仍可确定归属。
+	return byName
 }
 
 // verifiedMissingRefs 给出「**经现场复核确认**缺失的分块/parity」计数与样例。

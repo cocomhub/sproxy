@@ -289,9 +289,9 @@ func TestAuditMeta_OwnerIsExactWhenContainerShared(t *testing.T) {
 	}
 }
 
-// TestAuditMeta_SoleRelFallbackWhenMetaNameMissing 索引条目缺 metaName（快照降级）时，
-// 「容器只对应一个文件」的归属必须仍能给出（否则可归因的缺失被打成 unattributed，无法修复）。
-func TestAuditMeta_SoleRelFallbackWhenMetaNameMissing(t *testing.T) {
+// TestAuditMeta_StrayMetaIsNotMissing 索引外的存活 meta（历史残留/索引漏登记）：
+// 它引用的块缺失**不得**计入 missing_chunks（否则会把缺失错记到同目录的健康文件上，制造假缺失）。
+func TestAuditMeta_StrayMetaIsNotMissing(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
 		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
@@ -299,26 +299,26 @@ func TestAuditMeta_SoleRelFallbackWhenMetaNameMissing(t *testing.T) {
 		t.Fatalf("NewFS: %v", err)
 	}
 	ctx := context.Background()
-	const rel = "solo/a.bin"
-	body := bytes.Repeat([]byte("sole-rel-"), 700)
+	const rel = "stray/a.bin"
+	body := bytes.Repeat([]byte("stray-meta-"), 700)
 	if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
 		int64(len(body)), time.Now().Unix()); werr != nil {
 		t.Fatalf("WriteFile: %v", werr)
 	}
 	sfs.mu.RLock()
-	var dir, chunk string
+	var dir, metaName, chunk string
 	if e, ok := sfs.index[rel]; ok {
+		dir, metaName = e.dirSeg, e.metaName
 		_ = sfs.ensureEntryMeta(ctx, e)
-		dir = e.dirSeg
 		if e.meta != nil && len(e.meta.Chunks) > 0 {
 			chunk = e.meta.Chunks[0].FileName
 		}
-		// 模拟「快照条目 metaName 丢失」：精确反查必然失败，只能靠容器唯一性兜底。
-		e.metaName = ""
+		// 制造"索引外的 meta"：把本文件从索引里摘掉（盘上 meta 仍在 ⇒ 审计会读到但无归属）。
+		delete(sfs.index, rel)
 	}
 	sfs.mu.RUnlock()
-	if dir == "" || chunk == "" {
-		t.Fatal("夹具未拿到容器/分块名")
+	if dir == "" || metaName == "" || chunk == "" {
+		t.Fatal("夹具未拿到容器/meta/分块名")
 	}
 	if derr := sfs.inner.Delete(ctx, path.Join(dir, chunk)); derr != nil {
 		t.Fatalf("删除分块: %v", derr)
@@ -331,18 +331,20 @@ func TestAuditMeta_SoleRelFallbackWhenMetaNameMissing(t *testing.T) {
 	if aerr != nil {
 		t.Fatalf("AuditMeta: %v", aerr)
 	}
-	if len(rep.MissingOwners) != 1 || rep.MissingOwners[0] != rel {
-		t.Fatalf("容器唯一 ⇒ 归属应为 %q，实得 %v（unattributed=%d）",
-			rel, rep.MissingOwners, rep.MissingUnattributed)
+	if rep.StrayMetas != 1 {
+		t.Fatalf("应识别出 1 个索引外 meta，实得 %d", rep.StrayMetas)
 	}
-	if rep.MissingUnattributed != 0 {
-		t.Fatalf("兜底命中时不得计 unattributed：%d", rep.MissingUnattributed)
+	if rep.MissingChunks != 0 {
+		t.Fatalf("索引外 meta 的缺失不得计入 missing_chunks（否则假缺失），实得 %d", rep.MissingChunks)
+	}
+	if len(rep.MissingOwners) != 0 || rep.MissingUnattributed != 0 {
+		t.Fatalf("不得归因到任何文件：owners=%v unattributed=%d", rep.MissingOwners, rep.MissingUnattributed)
 	}
 }
 
-// TestAuditMeta_NoSoleFallbackForSharedContainer 兜底**只允许**在容器唯一时使用：
-// 同容器两个文件且 metaName 丢失 ⇒ 必须判 unattributed（宁可无主，也不把缺失错记到别人头上）。
-func TestAuditMeta_NoSoleFallbackForSharedContainer(t *testing.T) {
+// TestAuditMeta_HealthyFileUnharmedByStraySibling 同目录«健康文件 + 索引外僵尸 meta»：
+// 健康文件不得被报缺失（真机 2026-12-08 的错象），僵尸 meta 只计 stray。
+func TestAuditMeta_HealthyFileUnharmedByStraySibling(t *testing.T) {
 	t.Parallel()
 	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
 		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
@@ -350,34 +352,30 @@ func TestAuditMeta_NoSoleFallbackForSharedContainer(t *testing.T) {
 		t.Fatalf("NewFS: %v", err)
 	}
 	ctx := context.Background()
-	rels := []string{"shared2/a.bin", "shared2/b.bin"}
-	for _, rel := range rels {
-		body := bytes.Repeat([]byte("shared2-"+rel), 600)
-		if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
-			int64(len(body)), time.Now().Unix()); werr != nil {
+	const healthy, ghost = "mix/healthy.bin", "mix/ghost.bin"
+	for _, rel := range []string{healthy, ghost} {
+		b := bytes.Repeat([]byte("mix-"+rel), 600)
+		if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(b),
+			int64(len(b)), time.Now().Unix()); werr != nil {
 			t.Fatalf("WriteFile %s: %v", rel, werr)
 		}
 	}
 	sfs.mu.RLock()
-	var dir, chunk string
-	for _, rel := range rels {
-		if e, ok := sfs.index[rel]; ok {
-			_ = sfs.ensureEntryMeta(ctx, e)
-			if dir == "" {
-				dir = e.dirSeg
-			}
-			if rel == rels[1] && e.meta != nil && len(e.meta.Chunks) > 0 {
-				chunk = e.meta.Chunks[0].FileName
-			}
-			e.metaName = "" // 两条都丢 metaName ⇒ 精确反查失败
+	var ghostDir, ghostMeta, ghostChunk string
+	if e, ok := sfs.index[ghost]; ok {
+		_ = sfs.ensureEntryMeta(ctx, e)
+		ghostDir, ghostMeta = e.dirSeg, e.metaName
+		if e.meta != nil && len(e.meta.Chunks) > 0 {
+			ghostChunk = e.meta.Chunks[0].FileName
 		}
+		delete(sfs.index, ghost) // ghost 变成索引外 meta（盘上仍在）
 	}
 	sfs.mu.RUnlock()
-	if dir == "" || chunk == "" {
-		t.Fatal("夹具未拿到容器/分块名")
+	if ghostDir == "" || ghostChunk == "" || ghostMeta == "" {
+		t.Fatal("夹具未拿到 ghost 信息")
 	}
-	if derr := sfs.inner.Delete(ctx, path.Join(dir, chunk)); derr != nil {
-		t.Fatalf("删除分块: %v", derr)
+	if derr := sfs.inner.Delete(ctx, path.Join(ghostDir, ghostChunk)); derr != nil {
+		t.Fatalf("删除 ghost 分块: %v", derr)
 	}
 	sfs.mu.Lock()
 	sfs.recentContainers = nil
@@ -387,11 +385,10 @@ func TestAuditMeta_NoSoleFallbackForSharedContainer(t *testing.T) {
 	if aerr != nil {
 		t.Fatalf("AuditMeta: %v", aerr)
 	}
-	if len(rep.MissingOwners) != 0 {
-		t.Fatalf("多文件容器不得兜底归因，实得 %v", rep.MissingOwners)
+	if rep.MissingChunks != 0 || len(rep.MissingOwners) != 0 {
+		t.Fatalf("健康文件不得被报缺失：missing=%d owners=%v", rep.MissingChunks, rep.MissingOwners)
 	}
-	if rep.MissingUnattributed != rep.MissingChunks || rep.MissingChunks == 0 {
-		t.Fatalf("应全部判 unattributed（missing=%d unattributed=%d）",
-			rep.MissingChunks, rep.MissingUnattributed)
+	if rep.StrayMetas != 1 {
+		t.Fatalf("应只报 1 个 stray meta，实得 %d", rep.StrayMetas)
 	}
 }
