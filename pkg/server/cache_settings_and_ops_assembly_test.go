@@ -375,6 +375,7 @@ func TestPresignComplete_409StillInvalidates(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
 	t.Cleanup(func() { _ = w.Close() })
@@ -438,6 +439,7 @@ func TestPresignComplete_RealChainInvalidates(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
 	t.Cleanup(func() { _ = w.Close() })
@@ -514,6 +516,7 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
 	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
@@ -576,6 +579,7 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	store := uservolume.New(cfg.StorageRoot)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w

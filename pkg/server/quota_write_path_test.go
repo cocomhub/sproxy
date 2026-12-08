@@ -480,7 +480,7 @@ func TestVersionQuota_CommitAndRelease(t *testing.T) {
 	delMux := http.NewServeMux()
 	delMux.HandleFunc("DELETE /api/versions", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		env.h.deleteVersionHandler(w, r)
+		env.h.versionSvc.HandleDelete(w, r)
 	})
 	delReq := httptest.NewRequest("DELETE", "/api/versions?filename=f.txt&version_id="+entries[0].Name(), nil)
 	delRR := httptest.NewRecorder()
@@ -604,8 +604,8 @@ func TestQuota_VersionRestoreCommitsUsage(t *testing.T) {
 	}
 	mux.HandleFunc("POST /upload", wrap(env.h.upload))
 	mux.HandleFunc("POST /delete", wrap(env.h.delete))
-	mux.HandleFunc("GET /api/versions", wrap(env.h.listVersionsHandler))
-	mux.HandleFunc("POST /api/versions/restore", wrap(env.h.restoreVersionHandler))
+	mux.HandleFunc("GET /api/versions", wrap(env.h.versionSvc.HandleList))
+	mux.HandleFunc("POST /api/versions/restore", wrap(env.h.versionSvc.HandleRestore))
 
 	// 上传 60 → user 60；覆盖为 40 → saveVersion（version 桶 60）+ Adjust → user 40
 	body60 := []byte(strings.Repeat("a", 60))

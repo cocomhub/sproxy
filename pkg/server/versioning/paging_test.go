@@ -1,17 +1,19 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package versioning
 
 // versions_paging_test.go 钉住 `/api/versions` 的**分页与截断契约**（2026-12-04）：
 //
-// 缺陷：整个版本列表一次返回，既不限流也不标注 —— `versioning.max_versions=0`（不限）时
+// 缺陷：整个版本列表一次返回，既不限流也不标注 —— `max_versions=0`（不限）时
 // 响应可以无限增长；即使有上限，「只给了最近 N 个」也会被读成「只有 N 个」。
 //
 // 判据：`limit` 截页、`total` 给快照总量、`truncated` 明确「还有更早的」；**恰好等于边界
 // 不得判截断**（truncated 的经典 off-by-one）。
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestPageVersions_TruncationAndOffset 纯函数判据：切片、总量、截断与边界。
 func TestPageVersions_TruncationAndOffset(t *testing.T) {

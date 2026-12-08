@@ -60,3 +60,5 @@ pkg/server/share/endpoints.go	2
 pkg/server/share_wiring.go	1	
 pkg/server/volumesettings/deps.go	1	
 pkg/server/volume_settings_wiring.go	1	
+pkg/server/versioning/handlers.go	2	
+pkg/server/versioning_wiring.go	1	

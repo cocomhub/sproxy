@@ -53,6 +53,7 @@ func gcTestHandlers(t *testing.T, cfg *Config) *Handlers {
 		quotaBuckets:   make(map[string]map[string]*quota.Scope),
 	}
 	t.Cleanup(func() { _ = h.Close() })
+	h.wireVersioning()
 	return h
 }
 
@@ -105,7 +106,7 @@ func TestVersionGCLoop_Disabled(t *testing.T) {
 	h := gcTestHandlers(t, cfg)
 
 	// 直接调 Pass 也不应有任何副作用（保留期清理入口仍存在，但 loop 未挂）。
-	h.gcAllExpiredVersionsPass()
+	h.versionSvc.GCOnce()
 	// 未 panic 即通过；无 goroutine 断言由 Close 的 WaitGroup 无阻塞侧面验证。
 }
 
@@ -130,7 +131,7 @@ func TestVersionGCLoop_Pass(t *testing.T) {
 		t.Fatalf("前置 f.txt 版本数=%d want 2", got)
 	}
 
-	h.gcAllExpiredVersionsPass()
+	h.versionSvc.GCOnce()
 
 	if got := countVersionEntries(t, tnt, "f.txt"); got != 1 {
 		t.Fatalf("Pass 后 f.txt 版本数=%d want 1（过期已清）", got)
@@ -157,7 +158,7 @@ func TestVersionGCLoop_Stop(t *testing.T) {
 		Name:            "version-gc",
 		Interval:        cfg.Versioning.GCInterval,
 		MaintenanceOnly: true,
-		Run:             func(context.Context) { h.gcAllExpiredVersionsPass() },
+		Run:             func(context.Context) { h.versionSvc.GCOnce() },
 	}); err != nil {
 		t.Fatal(err)
 	}

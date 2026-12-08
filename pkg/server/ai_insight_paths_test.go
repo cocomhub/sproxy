@@ -53,6 +53,7 @@ func aiTestEnv(t *testing.T) (*Handlers, *AIInsight, *atomic.Int64) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	tnt := h.tenants.TenantFor("anonymous")
 	if tnt == nil {

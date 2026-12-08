@@ -34,6 +34,7 @@ func TestFilesMetaPolicy_StaleSidecarClassifiedAndRepairable(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "default", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	var logBuf bytes.Buffer
 	h.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
 

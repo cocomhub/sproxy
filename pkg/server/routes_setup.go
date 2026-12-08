@@ -483,7 +483,7 @@ func (h *Handlers) registerPeriodicTasks(cfg *Config, log *slog.Logger) {
 			Interval:        cfg.Versioning.GCInterval,
 			MaintenanceOnly: true,
 			Run: func(context.Context) {
-				h.gcAllExpiredVersionsPass()
+				h.versionSvc.GCOnce()
 			},
 		})
 	}

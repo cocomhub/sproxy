@@ -19,6 +19,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
@@ -70,9 +72,9 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "POST", Path: "/api/batch/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).batchRename},
 		{Method: "POST", Path: "/api/archive", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).archiveHandler},
 		{Method: "GET", Path: "/api/archive-dir", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).archiveDirHandler},
-		{Method: "GET", Path: "/api/versions", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).listVersionsHandler},
-		{Method: "POST", Path: "/api/versions/restore", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).restoreVersionHandler},
-		{Method: "DELETE", Path: "/api/versions", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).deleteVersionHandler},
+		{Method: "GET", Path: "/api/versions", Server: router.ClassReader, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleList)},
+		{Method: "POST", Path: "/api/versions/restore", Server: router.ClassUser, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleRestore)},
+		{Method: "DELETE", Path: "/api/versions", Server: router.ClassUser, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleDelete)},
 		{Method: "GET", Path: "/api/volumes", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).listVolumesHandler},
 		{Method: "POST", Path: "/api/volumes/move", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).moveVolumeHandler},
 		{Method: "POST", Path: "/api/volumes/rebalance", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).rebalanceVolumeHandler},

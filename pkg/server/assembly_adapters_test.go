@@ -29,6 +29,7 @@ func TestHandlers_AssemblyAccessors(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	if h.AlertEngine() != nil {
 		t.Fatal("未注入 alertEngine 时应返回 nil")
@@ -118,6 +119,7 @@ func TestHandlers_StagingQuotaTrackerFor(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	tr := h.StagingQuotaTrackerFor("alice")
 	if tr == nil {
@@ -192,6 +194,7 @@ func TestHandlers_SyncWiringAdapters(t *testing.T) {
 	cfg.OwnerQuotas = map[string]ByteSize{"alice": ByteSize(1000)}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	store := h.SyncQuotaStore()
 	if store == nil {

@@ -6,11 +6,11 @@
 // archive）留在装配层。
 //
 // 版本族的**存储侧**（版本 ID 生成、版本文件落盘/删除、跨卷版本目录定位与列举、覆盖写前
-// 备份）在 `pkg/files/version_store.go`；本文件经 `h.fileService()` 消费其导出方法
+// 备份）在 `pkg/files/version_store.go`；本文件经 `s.fileService` 消费其导出方法
 // （CollectVersionEntries / FindVersionFile / SaveVersion / ReleaseVersionUsage /
 // SaveVersionBeforeOverwrite / files.VersionIDTime），并保留本层特有的装配能力
 // （文件级锁、审计、卷容量池、checksum 台账、跨卷复制）。
-package server
+package versioning
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -31,12 +32,14 @@ import (
 // filesMetaWriteAfterRestore 版本恢复落盘后重算配套 meta sidecar（C3 修复）：
 // 复用 filesMetaPolicy.WriteMeta（与上传 writeFileSettle 同一入口——owner 配额
 // 记账 + 覆盖写 Adjust 差分 + sidecar 落 meta 桶）。
-func (h *Handlers) filesMetaWriteAfterRestore(dstRoot *storage.Root, owner, targetRel string) error {
-	policy := filesMetaPolicy{h: h}
-	if !policy.Enabled() {
+func (s *Service) FilesMetaWriteAfterRestore(dstRoot *storage.Root, owner, targetRel string) error {
+	if s == nil {
 		return nil
 	}
-	return policy.WriteMeta(context.Background(), owner, dstRoot, targetRel, nil)
+	if s == nil || s.writeMeta == nil {
+		return nil
+	}
+	return s.writeMeta(context.Background(), owner, dstRoot, targetRel)
 }
 
 // VersionInfo 版本信息。
@@ -49,16 +52,20 @@ type VersionInfo struct {
 }
 
 // listVersionsHandler 处理 GET /api/versions?filename=xxx。
-func (h *Handlers) listVersionsHandler(w http.ResponseWriter, r *http.Request) {
-	owner, remotePath, rel, verDir, ok := h.resolveVersionListTarget(w, r)
+func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgVersionServiceUnavailable}, http.StatusServiceUnavailable)
+		return
+	}
+	owner, remotePath, rel, verDir, ok := s.ResolveVersionListTarget(w, r)
 	if !ok {
 		return
 	}
-	entries, ok := h.collectVersionEntriesForList(w, r, owner, remotePath)
+	entries, ok := s.CollectVersionEntriesForList(w, r, owner, remotePath)
 	if !ok {
 		return
 	}
-	versions, ok := h.buildVersionList(w, owner, remotePath, rel, verDir, entries)
+	versions, ok := s.BuildVersionList(w, owner, remotePath, rel, verDir, entries)
 	if !ok {
 		return
 	}
@@ -67,7 +74,7 @@ func (h *Handlers) listVersionsHandler(w http.ResponseWriter, r *http.Request) {
 	// 现在：`limit`（默认 200）截取最近 N 个，`total` 给快照总量，`truncated` 明确「还有更早的」
 	// ——「只给了 N 个」不得被读成「只有 N 个」。
 	page, total, truncated, offset := pageVersions(versions, r.URL.Query().Get("limit"), r.URL.Query().Get("offset"))
-	sendJSONResponse(w, map[string]any{
+	sendJSON(w, map[string]any{
 		"versions": page, "total": total, "offset": offset, "limit": len(page), "truncated": truncated,
 	}, http.StatusOK)
 }
@@ -100,38 +107,42 @@ func pageVersions(all []VersionInfo, rawLimit, rawOffset string) (page []Version
 
 // resolveVersionListTarget 解析并校验版本列表请求（filename / 路径 / 版本特性 / 租户视图 /
 // 版本目录），任一失败已回包并返回 ok=false。
-func (h *Handlers) resolveVersionListTarget(w http.ResponseWriter, r *http.Request) (string, string, string, string, bool) {
+func (s *Service) ResolveVersionListTarget(w http.ResponseWriter, r *http.Request) (string, string, string, string, bool) {
 	filename := r.URL.Query().Get("filename")
 	if filename == "" {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: "filename 不能为空"}, http.StatusBadRequest)
 		return "", "", "", "", false
 	}
 	remotePath, err := pathguard.ValidateFilePath(filename)
 	if err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgInvalidFilename}, http.StatusBadRequest)
 		return "", "", "", "", false
 	}
 
-	cfg := h.cfgPtr.Load()
+	cfg := s.cfgOrDefault()
+	if cfg == nil {
+		println("DEBUG nil cfg")
+	}
 	if !cfg.Versioning.Enabled {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgVersioningDisabled}, http.StatusNotImplemented)
+		println("DEBUG ver disabled, s.cfg nil?", s.cfg == nil)
+		sendJSON(w, resp{Success: false, Message: msgVersioningDisabled}, http.StatusNotImplemented)
 		return "", "", "", "", false
 	}
 
-	owner := ownerFromRequest(r)
-	baseTnt := h.tenantFor(owner)
+	owner := authn.ActorFrom(r.Context())
+	baseTnt := s.tenantFor(owner)
 	if baseTnt == nil || baseTnt.Root() == nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 		return "", "", "", "", false
 	}
 	rel, relOK := baseTnt.UserRel(remotePath)
 	if !relOK {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgInvalidPath}, http.StatusBadRequest)
 		return "", "", "", "", false
 	}
 	verDir, dirOK := baseTnt.FeatureRel("version", remotePath)
 	if !dirOK {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgInvalidPath}, http.StatusBadRequest)
 		return "", "", "", "", false
 	}
 	return owner, remotePath, rel, verDir, true
@@ -140,11 +151,11 @@ func (h *Handlers) resolveVersionListTarget(w http.ResponseWriter, r *http.Reque
 // collectVersionEntriesForList 收集版本目录条目（A2-D 跨卷合并：扫描 owner 视图各卷的
 // version/<rel> 目录并合并，version id 去重——文件被 move 到别的卷后，留在原卷的版本
 // 仍可见）；读取失败记 Error 并 500，返回 ok=false。
-func (h *Handlers) collectVersionEntriesForList(w http.ResponseWriter, r *http.Request, owner, remotePath string) ([]files.VersionEntry, bool) {
-	entries, collErr := h.fileService().CollectVersionEntries(owner, remotePath)
+func (s *Service) CollectVersionEntriesForList(w http.ResponseWriter, r *http.Request, owner, remotePath string) ([]files.VersionEntry, bool) {
+	entries, collErr := s.fileService.CollectVersionEntries(owner, remotePath)
 	if collErr != nil {
-		h.logger.Error("读取版本目录失败", "file_name", remotePath, "error", collErr)
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "读取版本目录失败"}, http.StatusInternalServerError)
+		s.logger.Error("读取版本目录失败", "file_name", remotePath, "error", collErr)
+		sendJSON(w, resp{Success: false, Message: "读取版本目录失败"}, http.StatusInternalServerError)
 		return nil, false
 	}
 	return entries, true
@@ -153,18 +164,18 @@ func (h *Handlers) collectVersionEntriesForList(w http.ResponseWriter, r *http.R
 // buildVersionList 组装版本列表响应：与旧语义一致，无可列版本时 user 文件在视图内可见或
 // 默认卷对 owner 开放 → 200 空列表；否则 404 fail-closed（默认卷被 ACL 排除且视图内无该
 // 文件，不泄存在性）。逐条目补 checksum（per-tenant store，key = version/<rel>/<id>，与卷无关）。
-func (h *Handlers) buildVersionList(w http.ResponseWriter, owner, remotePath, rel, verDir string, entries []files.VersionEntry) ([]VersionInfo, bool) {
+func (s *Service) BuildVersionList(w http.ResponseWriter, owner, remotePath, rel, verDir string, entries []files.VersionEntry) ([]VersionInfo, bool) {
 	if len(entries) == 0 {
 		// **卷感知**可见性判据（缺陷修复，2026-10-21）：此前只用 `locateOwnerFile`（本地卷）
 		// ⇒ 外部卷（含 secretdata 加密卷）上的文件即使存在也 404（与分享面同一根因）。
-		_, fileFound := h.resolveOwnerSource(context.Background(), owner, rel, "")
-		if !fileFound && !h.defaultVolumeAllows(owner) {
-			sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+		_, fileFound := s.resolveOwnerSource(context.Background(), owner, rel, "")
+		if !fileFound && !s.allowsDefaultVolume(owner) {
+			sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 			return nil, false
 		}
 	}
 
-	csStore := h.checksumStoreFor(owner)
+	csStore, _ := s.checksums(context.Background(), owner, "")
 	versions := make([]VersionInfo, 0, len(entries))
 	for _, e := range entries {
 		fi := VersionInfo{
@@ -189,8 +200,12 @@ func (h *Handlers) buildVersionList(w http.ResponseWriter, owner, remotePath, re
 }
 
 // restoreVersionHandler 处理 POST /api/versions/restore?filename=xxx&version_id=xxx。
-func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request) {
-	owner, remotePath, targetRel, ok := h.resolveVersionRestoreTarget(w, r)
+func (s *Service) HandleRestore(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgVersionServiceUnavailable}, http.StatusServiceUnavailable)
+		return
+	}
+	owner, remotePath, targetRel, ok := s.ResolveVersionRestoreTarget(w, r)
 	if !ok {
 		return
 	}
@@ -198,7 +213,7 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 	// 文件级互斥（T6c move 锁架构延伸）：restore 会写回 user 文件（可能与其 home 卷不同），
 	// 与并发 move（复制→删源）共用同 rel 锁——无锁时 move 删源后 restore 可能把文件写回源卷，
 	// 与目标卷副本并存（AD-4 破坏）；持锁后并发 move 期间 restore 409。
-	release, locked := h.acquireVersionFileLock(w, r, owner, targetRel, remotePath, "version_restore")
+	release, locked := s.AcquireVersionFileLock(w, r, owner, targetRel, remotePath, "version_restore")
 	if !locked {
 		return
 	}
@@ -206,7 +221,7 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 
 	versionIDStr := r.URL.Query().Get("version_id")
 	// A2-D 跨卷定位：版本文件可能留在 user 文件曾所在的卷（跨卷 move 后版本不迁移）。
-	verLoc, verRel, verInfo, ok := h.findRestoreVersionFile(w, r, owner, remotePath, versionIDStr)
+	verLoc, verRel, verInfo, ok := s.FindRestoreVersionFile(w, r, owner, remotePath, versionIDStr)
 	if !ok {
 		return
 	}
@@ -219,11 +234,11 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 
 	// 目标卷 = user 文件**当前**所在卷（AD-4：不因跨卷恢复分叉出双份；版本字节不迁移，
 	// 配额仍计在原卷池）。文件已不可定位（已删除）→ 回落版本文件所在卷（与旧孤儿恢复一致）。
-	dstTnt, dstVol := h.resolveRestoreDestination(owner, targetRel, verLoc)
+	dstTnt, dstVol := s.ResolveRestoreDestination(r.Context(), owner, targetRel, verLoc)
 	dstRoot := dstTnt.Root()
 
 	// 先保存当前版本（回滚前备份）到目标卷（文件所在卷），备份失败时返回 500 拒绝执行恢复
-	if !h.backupBeforeRestore(w, r, remotePath, versionIDStr, owner, dstTnt) {
+	if !s.BackupBeforeRestore(w, r, remotePath, versionIDStr, owner, dstTnt) {
 		return
 	}
 
@@ -233,14 +248,14 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 	// scope 按目标 user 桶 rel 解析（与 upload 同一键），子目录配额逐级检查自动生效。
 	// 卷容量池同族（T6c 安全② reserve-then-commit）：恢复新增/覆盖的 user 字节先 TryReserve
 	// **目标卷**容量池（user 字节物理落在目标卷，写前封顶），任一侧配额不足 → 507 拒绝恢复。
-	scope, pool, res, poolRes, prev, releaseRes, ok := h.reserveRestoreQuota(w, r, remotePath, owner, targetRel, dstTnt, verSize)
+	scope, pool, res, poolRes, prev, releaseRes, ok := s.ReserveRestoreQuota(w, r, remotePath, owner, targetRel, dstTnt, verSize)
 	if !ok {
 		return
 	}
 
 	// 拷贝版本文件到目标位置：同卷 → 原地覆盖（既有语义，权限 0644）；跨卷 → 跨根复制
 	// （temp + fsync + 原子 rename，MkdirAll 目标父目录），避免把文件写回源卷造成双份。
-	written, ok := h.restoreCopyVersionFile(&versionRestoreCopyCtx{
+	written, ok := s.RestoreCopyVersionFile(&versionRestoreCopyCtx{
 		w: w, r: r, remotePath: remotePath, versionIDStr: versionIDStr,
 		owner: owner, verLoc: verLoc, verRel: verRel, verSize: verSize, dstRoot: dstRoot, dstVol: dstVol,
 		targetRel: targetRel, releaseRes: releaseRes,
@@ -251,10 +266,10 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 
 	// P4/P5 配额对账：覆盖写 Adjust(prev, written) + Release 预留；新文件 Commit(written)。
 	// owner 全局 scope 与卷容量池同语义（卷池侧同样 reserve-then-commit，物理字节入卷池）。
-	h.settleRestoreQuota(scope, pool, res, poolRes, prev, written)
+	s.SettleRestoreQuota(scope, pool, res, poolRes, prev, written)
 
 	// 更新 checksum（per-tenant store，key = user 桶相对路径）
-	checksum, ok := h.updateRestoredChecksum(w, r, dstRoot, dstVol, targetRel, remotePath, versionIDStr)
+	checksum, ok := s.UpdateRestoredChecksum(w, r, dstRoot, dstVol, targetRel, remotePath, versionIDStr)
 	if !ok {
 		return
 	}
@@ -262,54 +277,58 @@ func (h *Handlers) restoreVersionHandler(w http.ResponseWriter, r *http.Request)
 	// C3 修复：版本恢复覆盖/新写目标文件后，重算配套 meta sidecar（主文件内容已变，
 	// meta/<rel>.meta 须同步——否则 meta 描述旧版哈希/内容、主文件与 meta 永久不一致）。
 	// 与上传 writeFileSettle 的到达即建同一入口（WriteMeta 幂等覆盖 + 配额 Adjust）。
-	if mErr := h.filesMetaWriteAfterRestore(dstRoot, owner, targetRel); mErr != nil {
-		h.logger.Warn("版本恢复后 meta 重算失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
+	if mErr := s.FilesMetaWriteAfterRestore(dstRoot, owner, targetRel); mErr != nil {
+		s.logger.Warn("版本恢复后 meta 重算失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
 	}
 
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.audit(r.Context(), Record{
 		Action: "version_restore", ObjectType: "file", Object: remotePath,
-		Result: AuditResultSuccess, Detail: "version_id=" + versionIDStr,
+		Result: ResultSuccess, Detail: "version_id=" + versionIDStr,
 	})
-	h.logger.Info("文件版本已恢复", "file_name", remotePath, "version_id", versionIDStr)
+	s.logger.Info("文件版本已恢复", "file_name", remotePath, "version_id", versionIDStr)
 	// 版本恢复 = 文件内容变更（回滚到旧版本）——发布 version 事件供订阅者
 	// （WebUI 实时刷新 / 连续同步 watch）感知。rel 用 targetRel 去 user/ 前缀
 	// （与 files 层 publishFileEvent 的 rel 形态一致：无前缀相对路径）；
 	// size = 恢复后文件大小。
-	h.eventBus().OnFileEvent(files.EventVersion, normalizeOwner(owner), strings.TrimPrefix(targetRel, "user/"), written)
-	sendJSONResponse(w, UploadResponse{Success: true, Message: fmt.Sprintf("已恢复版本 %s", versionIDStr), Checksum: checksum}, http.StatusOK)
+	s.emitVersionEvent(r.Context(), files.EventVersion, storage.NormalizeOwner(owner), strings.TrimPrefix(targetRel, "user/"), written)
+	sendJSON(w, resp{Success: true, Message: fmt.Sprintf("已恢复版本 %s", versionIDStr), Checksum: checksum}, http.StatusOK)
 }
 
 // resolveVersionRestoreTarget 解析并校验**版本操作**请求（filename / version_id / 路径 / 版本
 // 特性 / 租户视图），任一失败已回包并返回 ok=false。
-func (h *Handlers) resolveVersionRestoreTarget(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
+func (s *Service) ResolveVersionRestoreTarget(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
 	filename := r.URL.Query().Get("filename")
 	versionIDStr := r.URL.Query().Get("version_id")
 	if filename == "" || versionIDStr == "" {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "filename 和 version_id 不能为空"}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: "filename 和 version_id 不能为空"}, http.StatusBadRequest)
 		return "", "", "", false
 	}
 
 	remotePath, err := pathguard.ValidateFilePath(filename)
 	if err != nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidFilename}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgInvalidFilename}, http.StatusBadRequest)
 		return "", "", "", false
 	}
 
-	cfg := h.cfgPtr.Load()
+	cfg := s.cfgOrDefault()
+	if cfg == nil {
+		println("DEBUG nil cfg")
+	}
 	if !cfg.Versioning.Enabled {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgVersioningDisabled}, http.StatusNotImplemented)
+		println("DEBUG ver disabled, s.cfg nil?", s.cfg == nil)
+		sendJSON(w, resp{Success: false, Message: msgVersioningDisabled}, http.StatusNotImplemented)
 		return "", "", "", false
 	}
 
-	owner := ownerFromRequest(r)
-	baseTnt := h.tenantFor(owner)
+	owner := authn.ActorFrom(r.Context())
+	baseTnt := s.tenantFor(owner)
 	if baseTnt == nil || baseTnt.Root() == nil {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 		return "", "", "", false
 	}
 	targetRel, relOK := baseTnt.UserRel(remotePath)
 	if !relOK {
-		sendJSONResponse(w, UploadResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)
+		sendJSON(w, resp{Success: false, Message: msgInvalidPath}, http.StatusBadRequest)
 		return "", "", "", false
 	}
 	return owner, remotePath, targetRel, true
@@ -318,14 +337,14 @@ func (h *Handlers) resolveVersionRestoreTarget(w http.ResponseWriter, r *http.Re
 // acquireVersionFileLock 获取文件级互斥（T6c move 锁架构延伸）：restore 会写回 user 文件
 // （可能与其 home 卷不同），与并发 move（复制→删源）共用同 rel 锁——无锁时 move 删源后
 // restore 可能把文件写回源卷，与目标卷副本并存（AD-4 破坏）；持锁后并发 move 期间 409。
-func (h *Handlers) acquireVersionFileLock(w http.ResponseWriter, r *http.Request, owner, targetRel, remotePath, auditAction string) (func(), bool) {
-	release, locked := h.acquireFileLock(owner, targetRel)
+func (s *Service) AcquireVersionFileLock(w http.ResponseWriter, r *http.Request, owner, targetRel, remotePath, auditAction string) (func(), bool) {
+	release, locked := s.lockFile(owner, targetRel)
 	if !locked {
-		h.RecordAudit(r.Context(), AuditEvent{
+		s.audit(r.Context(), Record{
 			Action: auditAction, ObjectType: "file", Object: remotePath,
-			Result: AuditResultDenied, Detail: "文件正在移动/上传中",
+			Result: ResultDenied, Detail: "文件正在移动/上传中",
 		})
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "文件正在移动/上传中，请稍后重试"}, http.StatusConflict)
+		sendJSON(w, resp{Success: false, Message: "文件正在移动/上传中，请稍后重试"}, http.StatusConflict)
 		return nil, false
 	}
 	return release, true
@@ -333,19 +352,19 @@ func (h *Handlers) acquireVersionFileLock(w http.ResponseWriter, r *http.Request
 
 // findRestoreVersionFile 跨卷定位版本文件（A2-D：版本文件可能留在 user 文件曾所在的卷，
 // 跨卷 move 后版本不迁移）；stat 失败记 Error 并 500，未命中按「版本不存在」404。
-func (h *Handlers) findRestoreVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, os.FileInfo, bool) {
-	verLoc, verRel, verInfo, found, ferr := h.fileService().FindVersionFile(owner, remotePath, versionIDStr)
+func (s *Service) FindRestoreVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, os.FileInfo, bool) {
+	verLoc, verRel, verInfo, found, ferr := s.fileService.FindVersionFile(owner, remotePath, versionIDStr)
 	if ferr != nil {
-		h.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
+		s.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
+		sendJSON(w, resp{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
 		return nil, "", nil, false
 	}
 	if !found {
-		h.RecordAudit(r.Context(), AuditEvent{
+		s.audit(r.Context(), Record{
 			Action: "version_restore", ObjectType: "file", Object: remotePath,
-			Result: AuditResultError, Detail: msgVersionFileMissingPF + versionIDStr,
+			Result: ResultError, Detail: msgVersionFileMissing + versionIDStr,
 		})
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
 		return nil, "", nil, false
 	}
 	return verLoc, verRel, verInfo, true
@@ -354,24 +373,26 @@ func (h *Handlers) findRestoreVersionFile(w http.ResponseWriter, r *http.Request
 // resolveRestoreDestination 确定恢复目标卷：目标卷 = user 文件**当前**所在卷（AD-4：不因
 // 跨卷恢复分叉出双份；版本字节不迁移，配额仍计在原卷池）。文件已不可定位（已删除）→
 // 回落版本文件所在卷（与旧孤儿恢复一致）。
-func (h *Handlers) resolveRestoreDestination(owner, targetRel string, verLoc *files.VersionLocation) (*storage.Tenant, string) {
+func (s *Service) ResolveRestoreDestination(ctx context.Context, owner, targetRel string, verLoc *files.VersionLocation) (*storage.Tenant, string) {
 	dstTnt, dstVol := verLoc.Tenant, verLoc.VolumeName
-	if floc, ffound := h.locateOwnerFile(owner, targetRel); ffound && floc != nil && floc.tenant != nil && floc.tenant.Root() != nil {
-		dstTnt, dstVol = floc.tenant, floc.volumeName
+	if s.locateFile != nil {
+		if tnt, vol, ok := s.locateFile(owner, targetRel); ok && tnt != nil {
+			dstTnt, dstVol = tnt, vol
+		}
 	}
 	return dstTnt, dstVol
 }
 
 // backupBeforeRestore 在恢复执行前保存当前版本（回滚前备份）到目标卷（文件所在卷），
 // 备份失败时记审计 + 500 拒绝执行恢复并返回 false。
-func (h *Handlers) backupBeforeRestore(w http.ResponseWriter, r *http.Request, remotePath, versionIDStr, owner string, dstTnt *storage.Tenant) bool {
-	if _, err := h.fileService().SaveVersion(r.Context(), remotePath, dstTnt, owner); err != nil {
-		h.RecordAudit(r.Context(), AuditEvent{
+func (s *Service) BackupBeforeRestore(w http.ResponseWriter, r *http.Request, remotePath, versionIDStr, owner string, dstTnt *storage.Tenant) bool {
+	if _, err := s.fileService.SaveVersion(r.Context(), remotePath, dstTnt, owner); err != nil {
+		s.audit(r.Context(), Record{
 			Action: "version_restore", ObjectType: "file", Object: remotePath,
-			Result: AuditResultError, Detail: "恢复前备份失败: " + versionIDStr,
+			Result: ResultError, Detail: "恢复前备份失败: " + versionIDStr,
 		})
-		h.logger.Error("恢复版本前备份失败", "file_name", remotePath, "error", err)
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "恢复版本前备份失败，已中止"}, http.StatusInternalServerError)
+		s.logger.Error("恢复版本前备份失败", "file_name", remotePath, "error", err)
+		sendJSON(w, resp{Success: false, Message: "恢复版本前备份失败，已中止"}, http.StatusInternalServerError)
 		return false
 	}
 	return true
@@ -381,9 +402,9 @@ func (h *Handlers) backupBeforeRestore(w http.ResponseWriter, r *http.Request, r
 // Adjust(prev, actual) / 新文件 Commit(actual) / 失败 Release()。scope 按目标 user 桶
 // rel 解析（与 upload 同一键），卷容量池同族（T6c 安全② reserve-then-commit），任一侧
 // 配额不足 → 507 拒绝恢复（ok=false）。
-func (h *Handlers) reserveRestoreQuota(w http.ResponseWriter, r *http.Request, remotePath, owner, targetRel string, dstTnt *storage.Tenant, verSize int64) (*quota.Scope, *quota.Pool, *quota.Reservation, *quota.Reservation, int64, func(), bool) {
-	scope := h.quotaScopeFor(owner, targetRel)
-	pool := h.volumePoolForTenant(dstTnt)
+func (s *Service) ReserveRestoreQuota(w http.ResponseWriter, r *http.Request, remotePath, owner, targetRel string, dstTnt *storage.Tenant, verSize int64) (*quota.Scope, *quota.Pool, *quota.Reservation, *quota.Reservation, int64, func(), bool) {
+	scope := s.scopeFor(owner, targetRel)
+	pool := s.poolForTenant(dstTnt)
 	prev := int64(0)
 	if st, statErr := dstTnt.Root().Stat(targetRel); statErr == nil {
 		prev = st.Size()
@@ -395,11 +416,11 @@ func (h *Handlers) reserveRestoreQuota(w http.ResponseWriter, r *http.Request, r
 		// 排队收敛待「该路径的等待语义」裁定后单独进行（R36-a 已登记为 pending）。
 		rr, reserveErr := scope.TryReserve(verSize)
 		if reserveErr != nil {
-			h.RecordAudit(r.Context(), AuditEvent{
+			s.audit(r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: remotePath,
-				Result: AuditResultError, Detail: "存储配额不足，拒绝恢复",
+				Result: ResultError, Detail: "存储配额不足，拒绝恢复",
 			})
-			sendJSONResponse(w, UploadResponse{Success: false, Message: msgStorageQuotaExceeded}, http.StatusInsufficientStorage)
+			sendJSON(w, resp{Success: false, Message: msgStorageQuotaExceeded}, http.StatusInsufficientStorage)
 			return nil, nil, nil, nil, 0, nil, false
 		}
 		res = rr
@@ -413,11 +434,11 @@ func (h *Handlers) reserveRestoreQuota(w http.ResponseWriter, r *http.Request, r
 			if res != nil {
 				res.Release()
 			}
-			h.RecordAudit(r.Context(), AuditEvent{
+			s.audit(r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: remotePath,
-				Result: AuditResultError, Detail: "卷容量不足，拒绝恢复",
+				Result: ResultError, Detail: "卷容量不足，拒绝恢复",
 			})
-			sendJSONResponse(w, UploadResponse{Success: false, Message: msgStorageQuotaExceeded}, http.StatusInsufficientStorage)
+			sendJSON(w, resp{Success: false, Message: msgStorageQuotaExceeded}, http.StatusInsufficientStorage)
 			return nil, nil, nil, nil, 0, nil, false
 		}
 		poolRes = rr
@@ -453,7 +474,7 @@ type versionRestoreCopyCtx struct {
 // restoreCopyVersionFile 把版本文件拷贝到目标位置：同卷 → 原地覆盖（既有语义，权限 0644）；
 // 跨卷 → 跨根复制（temp + fsync + 原子 rename，MkdirAll 目标父目录），避免把文件写回源卷
 // 造成双份。任何失败已释放预留、记审计 + 500 并返回 ok=false。
-func (h *Handlers) restoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, bool) {
+func (s *Service) RestoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, bool) {
 	var written int64
 	if rc.dstVol == rc.verLoc.VolumeName {
 		// 统一写内核：恢复目标 = 用户可见写（原子 + sidecar 内置 + 台账）。
@@ -462,11 +483,11 @@ func (h *Handlers) restoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, boo
 		src, oerr := rc.verLoc.Tenant.Root().OpenDecrypted(rc.verRel)
 		if oerr != nil {
 			rc.releaseRes()
-			h.RecordAudit(rc.r.Context(), AuditEvent{
+			s.audit(rc.r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: rc.remotePath,
-				Result: AuditResultError, Detail: "打开版本文件失败: " + rc.versionIDStr,
+				Result: ResultError, Detail: "打开版本文件失败: " + rc.versionIDStr,
 			})
-			sendJSONResponse(rc.w, UploadResponse{Success: false, Message: "打开版本文件失败"}, http.StatusInternalServerError)
+			sendJSON(rc.w, resp{Success: false, Message: "打开版本文件失败"}, http.StatusInternalServerError)
 			return 0, false
 		}
 		defer src.Close()
@@ -479,33 +500,33 @@ func (h *Handlers) restoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, boo
 		// 尺寸取 `rc.verSize`（版本查找结果的**逻辑长度**）而**不是**现场 Stat：它与配额预留
 		// （reserveRestoreQuota）**同源**，且加密卷上按明文长度（见 versionLogicalSize）——
 		// 否则声明长度与预留金额不一致、且可能大于实际可读明文。
-		res, werr := h.fileService().WriteTarget(rc.r.Context(), files.WriteTargetInput{
+		res, werr := s.fileService.WriteTarget(rc.r.Context(), files.WriteTargetInput{
 			Owner: rc.owner, RemotePath: strings.TrimPrefix(rc.targetRel, "user/"),
 			Volume: rc.dstVol, Verify: false, NoLock: true, NoQuota: true, NoRecord: true,
 			ClientSize: rc.verSize,
 		}, src)
 		if werr != nil {
 			rc.releaseRes()
-			h.RecordAudit(rc.r.Context(), AuditEvent{
+			s.audit(rc.r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: rc.remotePath,
-				Result: AuditResultError, Detail: "恢复文件失败: " + werr.Error(),
+				Result: ResultError, Detail: "恢复文件失败: " + werr.Error(),
 			})
-			sendJSONResponse(rc.w, UploadResponse{Success: false, Message: "恢复文件失败"}, http.StatusInternalServerError)
+			sendJSON(rc.w, resp{Success: false, Message: "恢复文件失败"}, http.StatusInternalServerError)
 			return 0, false
 		}
 		written = res.Size
 	} else {
 		var err error
-		written, err = crossVolumeCopy(rc.r.Context(), rc.verLoc.Tenant.Root(), rc.dstRoot, rc.verRel, rc.targetRel)
+		written, err = s.crossCopy(rc.r.Context(), rc.verLoc.Tenant.Root(), rc.dstRoot, rc.verRel, rc.targetRel)
 		if err != nil {
 			rc.releaseRes()
-			h.RecordAudit(rc.r.Context(), AuditEvent{
+			s.audit(rc.r.Context(), Record{
 				Action: "version_restore", ObjectType: "file", Object: rc.remotePath,
-				Result: AuditResultError, Detail: "跨卷恢复文件失败: " + rc.versionIDStr,
+				Result: ResultError, Detail: "跨卷恢复文件失败: " + rc.versionIDStr,
 			})
-			h.logger.Error("跨卷恢复版本失败", "file_name", rc.remotePath, "from", rc.verLoc.VolumeName,
+			s.logger.Error("跨卷恢复版本失败", "file_name", rc.remotePath, "from", rc.verLoc.VolumeName,
 				"to", rc.dstVol, "error", err)
-			sendJSONResponse(rc.w, UploadResponse{Success: false, Message: "恢复文件失败"}, http.StatusInternalServerError)
+			sendJSON(rc.w, resp{Success: false, Message: "恢复文件失败"}, http.StatusInternalServerError)
 			return 0, false
 		}
 	}
@@ -515,7 +536,7 @@ func (h *Handlers) restoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, boo
 // settleRestoreQuota 恢复后的配额对账（P4/P5）：覆盖写 Adjust(prev, written) + Release
 // 预留；新文件 Commit(written)。owner 全局 scope 与卷容量池同语义（卷池侧同样
 // reserve-then-commit，物理字节入卷池）。
-func (h *Handlers) settleRestoreQuota(scope *quota.Scope, pool *quota.Pool, res, poolRes *quota.Reservation, prev, written int64) {
+func (s *Service) SettleRestoreQuota(scope *quota.Scope, pool *quota.Pool, res, poolRes *quota.Reservation, prev, written int64) {
 	if res != nil {
 		if prev > 0 {
 			scope.Adjust(prev, written)
@@ -536,17 +557,17 @@ func (h *Handlers) settleRestoreQuota(scope *quota.Scope, pool *quota.Pool, res,
 
 // updateRestoredChecksum 计算恢复后文件的 checksum 并写入 per-tenant store（key = user
 // 桶相对路径）；计算失败记审计 + 500 并返回 ok=false。
-func (h *Handlers) updateRestoredChecksum(w http.ResponseWriter, r *http.Request, dstRoot *storage.Root, dstVol, targetRel, remotePath, versionIDStr string) (string, bool) {
-	checksum, err := FileChecksumRoot(dstRoot, targetRel)
+func (s *Service) UpdateRestoredChecksum(w http.ResponseWriter, r *http.Request, dstRoot *storage.Root, dstVol, targetRel, remotePath, versionIDStr string) (string, bool) {
+	checksum, err := s.fileChecksum(dstRoot, targetRel)
 	if err != nil {
-		h.RecordAudit(r.Context(), AuditEvent{
+		s.audit(r.Context(), Record{
 			Action: "version_restore", ObjectType: "file", Object: remotePath,
-			Result: AuditResultError, Detail: "计算文件校验和失败: " + versionIDStr,
+			Result: ResultError, Detail: "计算文件校验和失败: " + versionIDStr,
 		})
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "计算文件校验和失败"}, http.StatusInternalServerError)
+		sendJSON(w, resp{Success: false, Message: "计算文件校验和失败"}, http.StatusInternalServerError)
 		return "", false
 	}
-	if cs := h.checksumStoreFor(ownerFromRequest(r)); cs != nil {
+	if cs, ok := s.checksums(r.Context(), authn.ActorFrom(r.Context()), dstVol); ok && cs != nil {
 		// 卷维度键（§15.1.1）：恢复写回的是**目标卷**上的文件 ⇒ checksum 必须记在该卷，
 		// 否则 list/stat 按卷读会命中其它卷的同名记录或 miss。
 		ledgerSetVolume(cs, dstVol, targetRel, checksum)
@@ -561,31 +582,38 @@ func (h *Handlers) updateRestoredChecksum(w http.ResponseWriter, r *http.Request
 //
 // owner 名单从默认卷根磁盘扫描取得（storage.ListOwners：内存缓存只有已访问的租户，
 // 仅靠缓存会漏掉已落盘但尚未访问的租户）；VolSet 未装配（旧装配路径）时默认卷根即唯一根。
-func (h *Handlers) gcAllExpiredVersionsPass() {
-	cfg := h.cfgPtr.Load()
+func (s *Service) GCOnce() {
+	if s == nil {
+		return
+	}
+	cfg := s.cfgOrDefault()
 	if !cfg.Versioning.Enabled || cfg.Versioning.Retention <= 0 {
 		return
 	}
-	if h.globalRoot == nil {
+	if s.globalRoot == nil {
 		return
 	}
-	for _, owner := range storage.ListOwners(h.globalRoot) {
-		for _, loc := range h.fileService().VersionDirs(owner) {
-			h.fileService().GCExpiredVersions(owner, loc.Rel)
+	for _, owner := range storage.ListOwners(s.globalRoot) {
+		for _, loc := range s.fileService.VersionDirs(owner) {
+			s.fileService.GCExpiredVersions(owner, loc.Rel)
 		}
 	}
 }
 
 // deleteVersionHandler 处理 DELETE /api/versions?filename=xxx&version_id=xxx。
-func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) {
-	owner, remotePath, userRel, ok := h.resolveVersionRestoreTarget(w, r)
+func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgVersionServiceUnavailable}, http.StatusServiceUnavailable)
+		return
+	}
+	owner, remotePath, userRel, ok := s.ResolveVersionRestoreTarget(w, r)
 	if !ok {
 		return
 	}
 
 	// 文件级互斥（T6c move 锁架构延伸）：版本删除与同 rel 的 move/上传/恢复共用锁，
 	// 避免与并发 restore（恢复前备份）等操作交错。
-	release, locked := h.acquireVersionFileLock(w, r, owner, userRel, remotePath, "version_delete")
+	release, locked := s.AcquireVersionFileLock(w, r, owner, userRel, remotePath, "version_delete")
 	if !locked {
 		return
 	}
@@ -593,7 +621,7 @@ func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) 
 
 	versionIDStr := r.URL.Query().Get("version_id")
 	// A2-D 跨卷定位：版本文件可能留在 user 文件曾所在的卷（跨卷 move 后版本不迁移）。
-	verLoc, verRel, delSize, ok := h.findDeleteVersionFile(w, r, owner, remotePath, versionIDStr)
+	verLoc, verRel, delSize, ok := s.FindDeleteVersionFile(w, r, owner, remotePath, versionIDStr)
 	if !ok {
 		return
 	}
@@ -601,11 +629,11 @@ func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) 
 	// 释放口径与写入/结算**同源**（独立复审「释放≠结算」类根治，2026-10-18）：必须在删除
 	// **之前**取卷自报实测足迹（`findDeleteVersionFile` 只给了 Stat 尺寸）——否则对 secretdata
 	// （parity + meta pad）少释放 ⇒ 幽灵占用/假 507。
-	delSize = h.fileService().ReleaseChargeFor(verLoc.Tenant, owner, verRel, delSize)
-	if !h.removeVersionFileForRequest(w, r, remotePath, versionIDStr, verLoc, verRel) {
+	delSize = s.fileService.ReleaseChargeFor(verLoc.Tenant, owner, verRel, delSize)
+	if !s.RemoveVersionFileForRequest(w, r, remotePath, versionIDStr, verLoc, verRel) {
 		return
 	}
-	h.fileService().ReleaseVersionUsage(verLoc.Tenant, owner, delSize)
+	s.fileService.ReleaseVersionUsage(verLoc.Tenant, owner, delSize)
 
 	// 实删对象的**规范 id**：来自 FindVersionFile 回传的 verRel（路径段由 `FormatInt(id)` 生成），
 	// 与 `SaveVersion` 记录 checksum 时使用的 key 形态**逐字一致**。
@@ -615,36 +643,36 @@ func (h *Handlers) deleteVersionHandler(w http.ResponseWriter, r *http.Request) 
 	// **必须用规范 verRel**：写侧的 key 由 SaveVersion 生成；若此处用**原始请求串**拼 key，
 	// 非规范拼写（如 `?version_id=%2B5` ⇒ 原始串 "+5"，而盘上与 checksum 里都是 "5"）会出现
 	// "文件按规范名删掉、checksum 条目留在原名下"的**孤儿**（F37 复审发现的分叉）。
-	if cs := h.checksumStoreFor(owner); cs != nil {
+	if cs, ok := s.checksums(r.Context(), owner, ""); ok && cs != nil {
 		cs.Delete(verRel)
 	}
 
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.audit(r.Context(), Record{
 		Action: "version_delete", ObjectType: "file", Object: remotePath,
-		Result: AuditResultSuccess, Detail: "version_id=" + canonicalID,
+		Result: ResultSuccess, Detail: "version_id=" + canonicalID,
 	})
 	// 版本删除非内容变更（版本文件移除）——发布 version 事件（size=0）供订阅者
 	// 感知版本历史变化（WebUI 版本面板 / 连续同步 watch 需要）。
-	h.eventBus().OnFileEvent(files.EventVersion, normalizeOwner(owner), strings.TrimPrefix(userRel, "user/"), 0)
-	sendJSONResponse(w, UploadResponse{Success: true, Message: "版本已删除"}, http.StatusOK)
+	s.emitVersionEvent(r.Context(), files.EventVersion, storage.NormalizeOwner(owner), strings.TrimPrefix(userRel, "user/"), 0)
+	sendJSON(w, resp{Success: true, Message: "版本已删除"}, http.StatusOK)
 }
 
 // findDeleteVersionFile 跨卷定位版本文件（A2-D：版本文件可能留在 user 文件曾所在的卷，
 // 跨卷 move 后版本不迁移）并记录删除大小；stat 失败记 Error 并 500，未命中按「版本
 // 不存在」404。
-func (h *Handlers) findDeleteVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, int64, bool) {
-	verLoc, verRel, verInfo, found, ferr := h.fileService().FindVersionFile(owner, remotePath, versionIDStr)
+func (s *Service) FindDeleteVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, int64, bool) {
+	verLoc, verRel, verInfo, found, ferr := s.fileService.FindVersionFile(owner, remotePath, versionIDStr)
 	if ferr != nil {
-		h.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
+		s.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
+		sendJSON(w, resp{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
 		return nil, "", 0, false
 	}
 	if !found {
-		h.RecordAudit(r.Context(), AuditEvent{
+		s.audit(r.Context(), Record{
 			Action: "version_delete", ObjectType: "file", Object: remotePath,
-			Result: AuditResultError, Detail: msgVersionFileMissingPF + versionIDStr,
+			Result: ResultError, Detail: msgVersionFileMissing + versionIDStr,
 		})
-		sendJSONResponse(w, UploadResponse{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
+		sendJSON(w, resp{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
 		return nil, "", 0, false
 	}
 	return verLoc, verRel, versionLogicalSize(verLoc, verRel, verInfo), true
@@ -677,22 +705,38 @@ func versionLogicalSize(loc *files.VersionLocation, verRel string, verInfo os.Fi
 // removeVersionFileForRequest 按请求路径删除版本文件本身（DELETE /api/versions 专用）：
 // 已不存在按「版本不存在」404，其它删除失败 500，均返回 false（不再执行后续的配额释放
 // 与 checksum 清理）。
-func (h *Handlers) removeVersionFileForRequest(w http.ResponseWriter, r *http.Request, remotePath, versionIDStr string, verLoc *files.VersionLocation, verRel string) bool {
+func (s *Service) RemoveVersionFileForRequest(w http.ResponseWriter, r *http.Request, remotePath, versionIDStr string, verLoc *files.VersionLocation, verRel string) bool {
 	if err := verLoc.Tenant.Root().Remove(verRel); err != nil {
 		if os.IsNotExist(err) {
-			h.RecordAudit(r.Context(), AuditEvent{
+			s.audit(r.Context(), Record{
 				Action: "version_delete", ObjectType: "file", Object: remotePath,
-				Result: AuditResultError, Detail: msgVersionFileMissingPF + versionIDStr,
+				Result: ResultError, Detail: msgVersionFileMissing + versionIDStr,
 			})
-			sendJSONResponse(w, UploadResponse{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
+			sendJSON(w, resp{Success: false, Message: msgVersionFileMissing}, http.StatusNotFound)
 		} else {
-			h.RecordAudit(r.Context(), AuditEvent{
+			s.audit(r.Context(), Record{
 				Action: "version_delete", ObjectType: "file", Object: remotePath,
-				Result: AuditResultError, Detail: "删除版本文件失败: " + versionIDStr,
+				Result: ResultError, Detail: "删除版本文件失败: " + versionIDStr,
 			})
-			sendJSONResponse(w, UploadResponse{Success: false, Message: "删除版本文件失败"}, http.StatusInternalServerError)
+			sendJSON(w, resp{Success: false, Message: "删除版本文件失败"}, http.StatusInternalServerError)
 		}
 		return false
 	}
 	return true
+}
+
+// ledgerSetVolume 把摘要写入卷维度键（卷实现 VolumeKeyedStore 时），否则回落平面键。
+func ledgerSetVolume(ledger ChecksumStore, vol, rel, sum string) {
+	if vol != "" {
+		if v, ok := ledger.(volumeKeyedStore); ok {
+			v.SetInVolume(vol, rel, sum)
+			return
+		}
+	}
+	ledger.Set(rel, sum)
+}
+
+// volumeKeyedStore 是「按卷维度记摘要」的可选能力（实现方在 pkg/checksum）。
+type volumeKeyedStore interface {
+	SetInVolume(vol, rel, sum string)
 }

@@ -70,6 +70,7 @@ func TestEnclosureRegion_BootRejectsPopulatedOwnerRegion(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	err := enclosure.AttachAll(context.Background(), h.volSet, testLogger(), enclosure.AttachOptions{})
 	if !errors.Is(err, enclosure.ErrRegionOccupied) {
 		t.Fatalf("覆盖既有用户数据目录的声明应装配失败（ErrRegionOccupied），got %v", err)
@@ -104,6 +105,7 @@ func TestEnclosureRegion_BootAllowsFreshOrOwnRegion(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	if err := enclosure.AttachAll(context.Background(), h.volSet, testLogger(), enclosure.AttachOptions{}); err != nil {
 		t.Fatalf("空/本卷结构区间应可装配，got %v", err)
 	}

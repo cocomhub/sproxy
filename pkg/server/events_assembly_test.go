@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
+
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -72,7 +74,7 @@ func TestVersionRestore_PublishesEvent(t *testing.T) {
 		t.Fatalf("list versions: %v", err)
 	}
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listResult)
 	listResp.Body.Close()
@@ -205,7 +207,7 @@ func TestVersionDelete_PublishesEvent(t *testing.T) {
 		t.Fatalf("list versions: %v", err)
 	}
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listResult)
 	listResp.Body.Close()

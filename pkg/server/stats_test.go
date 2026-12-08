@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
@@ -166,7 +168,8 @@ func TestStats_SkipsInternalDirsAtAnyDepth(t *testing.T) {
 
 	var cfg atomic.Pointer[Config]
 	cfg.Store(&Config{StorageRoot: dir})
-	h := &Handlers{cfgPtr: &cfg, logger: testLogger()}
+	h := &Handlers{
+		versionSvc: &versioning.Service{}, cfgPtr: &cfg, logger: testLogger()}
 
 	// 复用 statsHandler 的 WalkDir 逻辑：以空 owner 全局视角统计，验证内部目录被跳过
 	totalFiles, totalSize, _ := ops.WalkUploadStats(dir, h.logger)

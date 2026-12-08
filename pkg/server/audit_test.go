@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
+
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -216,7 +218,8 @@ func findAudit(t *testing.T, buf *bytes.Buffer, action string) map[string]any {
 func TestRecordAudit_OutputsStructuredJSON(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	h := &Handlers{auditLogger: slog.New(slog.NewJSONHandler(&buf, nil))}
+	h := &Handlers{
+		versionSvc: &versioning.Service{}, auditLogger: slog.New(slog.NewJSONHandler(&buf, nil))}
 	ts := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	h.RecordAudit(context.Background(), AuditEvent{
 		Action:     "delete",
@@ -650,7 +653,7 @@ func TestVersionRestore_RecordsAudit(t *testing.T) {
 		t.Fatalf("list versions: %v", err)
 	}
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listResult)
 	listResp.Body.Close()
@@ -704,7 +707,7 @@ func TestVersionDelete_RecordsAudit(t *testing.T) {
 		t.Fatalf("list versions: %v", err)
 	}
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&listResult)
 	listResp.Body.Close()

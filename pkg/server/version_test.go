@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
 )
 
 func TestVersion_ListVersions_Disabled(t *testing.T) {
@@ -95,7 +97,7 @@ func TestVersion_CreateAndList(t *testing.T) {
 	}
 
 	var result struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatal(err)
@@ -132,7 +134,7 @@ func TestVersion_Restore(t *testing.T) {
 	defer resp.Body.Close()
 
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	if err = json.NewDecoder(resp.Body).Decode(&listResult); err != nil {
 		t.Fatal(err)
@@ -239,7 +241,7 @@ func TestDeleteVersion_HappyPath(t *testing.T) {
 	defer resp.Body.Close()
 
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	if err = json.NewDecoder(resp.Body).Decode(&listResult); err != nil {
 		t.Fatal(err)
@@ -549,7 +551,7 @@ func assertVersionListExcludesNonPositive(t *testing.T, baseURL, filename string
 		t.Fatalf("list versions: %v", lerr)
 	}
 	var listBody struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	decErr := json.NewDecoder(listResp.Body).Decode(&listBody)
 	listResp.Body.Close()

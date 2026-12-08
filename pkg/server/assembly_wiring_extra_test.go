@@ -38,6 +38,7 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	tgt, err := h.backup.TargetFS(ctx, "anonymous", "main")
 	if err != nil {
@@ -174,6 +175,7 @@ func TestReadOwnerDefaultSecret_FailsClosedWithoutVolumes(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	if _, err := ReadOwnerDefaultSecret(ctx, h.volSet, "alice", "missing-secret", testLogger()); err == nil {
 		t.Fatal("不存在的 secret 必须报错")
 	}
@@ -187,6 +189,7 @@ func TestArchiveDirSingleVolumeSource_ValidatesDirectory(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	tnt := h.tenants.TenantFor("anonymous")
 	if err := tnt.Root().MkdirAll("user/dir", 0o755); err != nil {
 		t.Fatal(err)
@@ -229,6 +232,7 @@ func TestListVolumeExportSources_CoversAssemblyModes(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	writeTenantFile(t, h, "user/a.txt", "abc")
 
 	srcs, err := h.listVolumeExportSources("anonymous", "main")
@@ -273,6 +277,7 @@ func TestMirrorVolumeLoop_ExitsOnStop(t *testing.T) {
 	cfg.MirrorInterval = time.Millisecond
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	// 手工装配停止信号（startMirrorLoop 仅在配了 mirror_to 策略时才建），由生产路径
 	// h.Close() 关闭（closeOnce 幂等，cleanup 里再次 Close 不会双重 close）。
 	h.mirrorStop = make(chan struct{})
@@ -301,6 +306,7 @@ func TestRecoverVolumeLedgers_SkipsNonLedgerVolumes(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	n, err := recoverVolumeLedgers(context.Background(), h, nil)
 	if err != nil || n != 0 {

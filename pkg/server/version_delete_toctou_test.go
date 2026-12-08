@@ -21,6 +21,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
 )
 
 // TestDeleteVersion_TOCTOU_ReplaceBeforeDelete 验证：定位 v1 后、删除前把 v1 所在
@@ -47,7 +49,7 @@ func TestDeleteVersion_TOCTOU_ReplaceBeforeDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	var listResult struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	if decErr := json.NewDecoder(listResp.Body).Decode(&listResult); decErr != nil {
 		listResp.Body.Close()
@@ -94,7 +96,7 @@ func TestDeleteVersion_TOCTOU_ReplaceBeforeDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	var listResult2 struct {
-		Versions []VersionInfo `json:"versions"`
+		Versions []versioning.VersionInfo `json:"versions"`
 	}
 	if decErr := json.NewDecoder(listResp2.Body).Decode(&listResult2); decErr != nil {
 		listResp2.Body.Close()
