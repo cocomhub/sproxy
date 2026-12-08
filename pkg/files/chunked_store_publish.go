@@ -61,7 +61,7 @@ func (us *UploadStore) GetOrCreateSession(uploadID, filename string, totalSize, 
 		return nil, false, fmt.Errorf("创建会话目录失败: %w", err)
 	}
 	if err := us.writeSessionJSON(session); err != nil {
-		os.RemoveAll(sessionDir)
+		us.cleanupNewSessionDir(sessionDir, uploadID)
 		return nil, false, err
 	}
 
