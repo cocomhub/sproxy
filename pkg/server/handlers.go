@@ -144,7 +144,11 @@ func (h *Handlers) IssuesAPI() *issues.API { return h.issuesAPI }
 // SetShareStore 注入分享存储后端（statestore.md §5.2 装配层改动：nil = 未装配，
 // RegisterRoutes 已装配 *share.Store 本地形态；非 nil = 分享切 StateStore 后端
 // （share.StateBackedStore，逐 token key + Consume CAS，见 state_share.go））。
-func (h *Handlers) SetShareStore(s share.StoreIface) { h.shareStore = s }
+func (h *Handlers) SetShareStore(s share.StoreIface) {
+	h.shareStore = s
+	// 判据 30：shareSvc 的 Deps 是值注入 ⇒ 每次换 store 后必须重新接线。
+	h.wireShare()
+}
 
 // Metrics 返回服务的运行时指标（/metrics 渲染 + 装配层统计 hook 注入；nil = 未装配）。
 func (h *Handlers) Metrics() *metrics.Metrics { return h.metrics }

@@ -176,10 +176,11 @@ func TestShare_EmptyTokenNotServed(t *testing.T) {
 	// ② handler 契约：空 token 直呼 accessShareHandler 必须 400，不得因缺守卫而漏到 404/200。
 	env := newOwnerEnv(t)
 	env.h.shareStore = share.NewStore(testLogger())
+	env.h.wireShare()
 	t.Cleanup(env.h.shareStore.Stop)
 	req := httptest.NewRequest(http.MethodGet, "/s/", nil) // 未设置 {token} PathValue ⇒ PathValue("token") == ""
 	rr := httptest.NewRecorder()
-	env.h.accessShareHandler(rr, req)
+	env.h.shareSvc.HandleAccess(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("空 token 直呼 accessShareHandler 应为 400，got %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -595,6 +596,7 @@ func TestShareStore_OwnerScoped(t *testing.T) {
 func TestShare_NewLayoutResolvesUserRel(t *testing.T) {
 	env := newOwnerEnv(t)
 	env.h.shareStore = share.NewStore(testLogger())
+	env.h.wireShare()
 	t.Cleanup(env.h.shareStore.Stop)
 
 	// 在 alice 租户 user 桶写文件 dir/f.txt（新布局 <root>/alice/user/dir/f.txt）。
@@ -610,9 +612,9 @@ func TestShare_NewLayoutResolvesUserRel(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/shares", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		env.h.createShareHandler(w, r)
+		env.h.shareSvc.HandleCreate(w, r)
 	})
-	mux.HandleFunc("GET /s/{token}", env.h.accessShareHandler)
+	mux.HandleFunc("GET /s/{token}", env.h.shareSvc.HandleAccess)
 
 	// 创建分享 user/dir/f.txt → token
 	req := httptest.NewRequest("POST", "/api/shares", strings.NewReader(`{"filename":"dir/f.txt","ttl":"1h"}`))

@@ -294,6 +294,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		credentials:       &credentials.Service{},
 		backup:            &backupview.Service{},
 		syncView:          &syncview.Service{},
+		shareSvc:          &share.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -450,6 +451,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	})
 	h.wireBackup()
 	h.wireSyncView()
+	h.wireShare()
 	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
 	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
 	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)

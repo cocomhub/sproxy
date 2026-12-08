@@ -33,7 +33,7 @@ pkg/server/remotefs/remote_write.go	2	# 跨节点写面审计（T1 迁入 remote
 pkg/server/remotefs_wiring.go	1	# 跨节点面 Deps 适配（Audit.Record → h.RecordAudit，唯一映射点）
 pkg/server/routes_setup.go	1	
 pkg/server/secrets_api.go	5	
-pkg/server/share.go	2	
+pkg/server/share/endpoints.go	2	
 pkg/server/sync_handler.go	2	
 pkg/server/tier_manager.go	1	
 pkg/server/user_volume_api.go	3	
@@ -57,3 +57,5 @@ pkg/server/tiermanager/manager.go	1
 pkg/server/tier_manager_wiring.go	1	
 pkg/server/syncview/handlers.go	1	
 pkg/server/syncview_wiring.go	1	
+pkg/server/share/endpoints.go	2	
+pkg/server/share_wiring.go	1	

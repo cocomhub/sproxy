@@ -44,6 +44,7 @@ func newShareExternalVolumeHandlers(t *testing.T) (*Handlers, registry.ExternalB
 	root := t.TempDir()
 	h := newAssemblyTestHandlers(t, root)
 	h.shareStore = share.NewStore(testLogger())
+	h.wireShare()
 
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
 	be, err := secretdata.NewBackend(context.Background(),
@@ -80,7 +81,7 @@ func createShareReq(t *testing.T, h *Handlers, owner, body string) (int, map[str
 	req := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(body))
 	req = req.WithContext(authn.WithActor(req.Context(), owner))
 	rec := httptest.NewRecorder()
-	h.createShareHandler(rec, req)
+	h.shareSvc.HandleCreate(rec, req)
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
@@ -92,7 +93,7 @@ func accessShareReq(t *testing.T, h *Handlers, token string) (int, []byte) {
 	req := httptest.NewRequest(http.MethodGet, "/s/"+token, nil)
 	req.SetPathValue("token", token)
 	rec := httptest.NewRecorder()
-	h.accessShareHandler(rec, req)
+	h.shareSvc.HandleAccess(rec, req)
 	return rec.Code, rec.Body.Bytes()
 }
 

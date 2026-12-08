@@ -437,8 +437,9 @@ type clusterDeps struct {
 	chunkRepair *chunkrepair.Service
 	// notifySvc 是通知中心 HTTP 面（nil = 未装配）。
 	notifySvc     *notify.Service
-	syncMgr       *syncmgr.Manager       // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
-	syncView      *syncview.Service      // 同步任务/冲突 HTTP 面（nil = 未装配）
+	syncMgr       *syncmgr.Manager // 文件同步任务管理器（nil = 未配置 sync，相关路由返回 400）
+	syncView      *syncview.Service
+	shareSvc      *share.Service         // 分享 HTTP 面（nil = 未装配）      // 同步任务/冲突 HTTP 面（nil = 未装配）
 	conflictIndex *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }
 
