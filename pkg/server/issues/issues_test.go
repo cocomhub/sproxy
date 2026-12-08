@@ -452,3 +452,23 @@ func TestRunDue_PerItemTimeoutDoesNotStarveOthers(t *testing.T) {
 		t.Fatalf("单条超时应各自生效（总耗时 %v）", elapsed)
 	}
 }
+
+// TestNewIssueCenterWith_Tuning 零值 ⇒ 内建默认；显式值 ⇒ 生效（运维可调）。
+// 教训（2026-12-08 真机）：一条卡住的执行器会把 tick 从 5 分钟拖到 45 分钟 ⇒ 节奏必须可调。
+func TestNewIssueCenterWith_Tuning(t *testing.T) {
+	t.Parallel()
+	def := NewIssueCenter("")
+	if got := def.Manager().opts.TickBudget; got != defaultTickBudget {
+		t.Fatalf("默认 tick 预算应为 %d，实际 %d", defaultTickBudget, got)
+	}
+	if got := def.Manager().opts.ItemTimeout; got != defaultItemTimeout {
+		t.Fatalf("默认单条超时应为 %v，实际 %v", defaultItemTimeout, got)
+	}
+	custom := NewIssueCenterWith("", Tuning{TickBudget: 3, ItemTimeout: 30 * time.Second, MaxAttempts: 2})
+	if custom.Manager().opts.TickBudget != 3 || custom.Manager().opts.ItemTimeout != 30*time.Second {
+		t.Fatalf("显式节奏未生效：%+v", custom.Manager().opts)
+	}
+	if custom.Manager().opts.MaxAttempts != 2 {
+		t.Fatalf("显式 max attempts 未生效：%d", custom.Manager().opts.MaxAttempts)
+	}
+}

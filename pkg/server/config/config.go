@@ -551,6 +551,19 @@ type WebConfig struct {
 	Tunnel bool `yaml:"tunnel" mapstructure:"tunnel"`
 }
 
+// IssuesExecutionConfig 是「待处理事项」自动重试的执行节奏。
+//
+// 全部字段零值 ⇒ 使用内建默认（tick_budget=20 / item_timeout=3m / max_attempts=5），
+// 保证既有部署零回归。
+type IssuesExecutionConfig struct {
+	// TickBudget 是单轮最多执行多少条（0 ⇒ 20）。与按 kind 轮转共同保证跨类型公平。
+	TickBudget int `yaml:"tick_budget" mapstructure:"tick_budget"`
+	// ItemTimeout 是**单条**执行超时（0 ⇒ 3m）：一条卡住不得吃掉整轮。
+	ItemTimeout time.Duration `yaml:"item_timeout" mapstructure:"item_timeout"`
+	// MaxAttempts 是单条重试上限（0 ⇒ 5），达上限转人工。
+	MaxAttempts int `yaml:"max_attempts" mapstructure:"max_attempts"`
+}
+
 // SyncConfig 是文件同步任务（SyncManager）配置。
 type SyncConfig struct {
 	// MaxConcurrent 最大并发同步任务数，默认 3。
@@ -994,6 +1007,13 @@ type Config struct {
 	// 代价：全卷审计要遍历所有容器 meta（外部网盘上有分钟级成本）⇒ 默认关闭，
 	// 由运维显式设置（如 `meta_audit_interval: "24h"`）。
 	MetaAuditInterval time.Duration `yaml:"meta_audit_interval" mapstructure:"meta_audit_interval"`
+
+	// ---- 待处理事项的执行节奏（运维调参；全零 ⇒ 内建默认，零回归）----
+	//
+	// 教训（2026-12-08 真机）：一条执行器卡住（网盘 API 连续超时）会吃光整轮预算，
+	// tick 间隔从 5 分钟涨到 45 分钟 ⇒ 25 条事项要跑十几小时。因此**单条超时**与**单轮预算**
+	// 都必须可调，且默认值要保证「一条慢不拖累整体」。
+	Issues IssuesExecutionConfig `yaml:"issues" mapstructure:"issues"`
 	// TierPolicy 是冷热分层自动降级策略（roadmap 3.3 P1）。Interval=0 = 关闭
 	// （默认，零回归）：不启动自动降级任务。启用后周期扫描 hot 卷 user 桶，
 	// 把 mtime 超过 MaxAgeHot 且 size 超过 MinSizeHot 的文件迁移到同 owner 视图内

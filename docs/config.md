@@ -38,6 +38,9 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | `resolve_ffprobe_path` | string | 空（走 PATH 的 `ffprobe`） | `/api/resolve` 媒体探测所用的 ffprobe 路径；探测失败只让 `width/height/resolution` 留空，**不影响**解析 |
 | `disable_resolve_probe` | bool | false（= **默认启用**） | 显式关闭解析时的媒体探测；用 `disable_` 反义命名以保证零值即默认开启 
 | `repair_resolve_source` | bool | `false` | 自动修复时允许把 `meta.source_url` **解析成直链**（需注册解析器，如 pikpak）。仅当 `repair_auto_backup_dir` 非空时生效 |
+| `issues.tick_budget` | int | `0`（⇒ 20） | 待处理事项**单轮**最多执行多少条（与按 kind 轮转共同保证公平） |
+| `issues.item_timeout` | duration | `0`（⇒ 3m） | 待处理事项**单条**执行超时：一条卡住不得吃掉整轮（2026-12-08 真机教训：单条超时缺失时 tick 从 5min 涨到 45min） |
+| `issues.max_attempts` | int | `0`（⇒ 5） | 单条重试上限，达上限转人工 |
 | `repair_account_area` | bool | `false` | 修复缺失分块时走 **pikpak 账号区**（转存分享 → 取直链 → 修完删副本）。匿名分享直链只开放部分数据（实测 56.9%）故需要它。**会临时占用网盘空间**；转存是异步的，服务端轮询定位（详见 `docs/cli.md`「账号区修复的内部序列」） |
 | `repair_auto_backup_dir` | string | 空（**关闭自动修复**） | 缺失分块自动修复的备份根目录；非空时**所有来源**（审计 / 读路径 / 写后断言）发现的 `blob_chunk_missing` 事项都标记 `retryable`（先备份再写）；卷不支持自愈时执行器返回「不适用」⇒ 立即转人工、不消耗重试额度 |
 | `repair_source_allow_hosts` | []string | `[]`（禁用） | 允许作为「补缺失分块」远端源的主机白名单；空 = 禁用（fail-closed），只允许 https 且必须支持 Range |
