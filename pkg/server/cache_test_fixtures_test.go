@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 	"github.com/cocomhub/sproxy/pkg/state"
@@ -72,7 +74,7 @@ func newCacheOpsHandlers(t *testing.T, w *volumecache.Service) *Handlers {
 	)
 	t.Cleanup(func() { _ = vs.Close() })
 	w.BindVolumeSet(vs)
-	h := &Handlers{cacheWiring: w, logger: testLogger(), volSet: vs}
+	h := &Handlers{cacheWiring: w, logger: testLogger(), volSet: vs, volumeSettings: &volumesettings.Service{}, stateStore: nil}
 	// 设置持久化的本地兜底目录与共享后端（与生产装配同源）。
 	w.SetDepsForTest(volumecache.Deps{
 		VolSet:             func() *registry.Set { return vs },
@@ -86,6 +88,7 @@ func newCacheOpsHandlers(t *testing.T, w *volumecache.Service) *Handlers {
 			return ok && v.Authorize(owner)
 		},
 	})
+	h.wireVolumeSettings()
 	return h
 }
 

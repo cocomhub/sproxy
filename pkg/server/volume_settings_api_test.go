@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
@@ -89,8 +91,9 @@ func (providerOnlyBackend) Settings(context.Context) ([]registry.VolumeSettings,
 // newSettingsTestHandlers 构造只有卷集的最小 Handlers（不经 RegisterRoutes，聚焦门禁逻辑）。
 func newSettingsTestHandlers(t *testing.T, name string, be registry.ExternalBackend) *Handlers {
 	t.Helper()
-	h := &Handlers{}
+	h := &Handlers{volumeSettings: &volumesettings.Service{}}
 	h.volSet = registry.NewSet(nil, nil, nil, nil, "")
+	h.wireVolumeSettings()
 	// registry.Set 内部为每个卷懒建 TenantCache，缓存着**租户子根**（独立 os.Root，无
 	// finalizer）：不关时请求路径懒建的租户根会持有 <卷根>/<owner>/ 目录句柄，
 	// Windows 上 t.TempDir() 的 RemoveAll 报 `being used by another process`。
@@ -105,9 +108,9 @@ func newSettingsTestHandlers(t *testing.T, name string, be registry.ExternalBack
 // settingsRoutes 返回被测的路由集合（详情 / 设置读 / 设置写）。
 func settingsRoutes(h *Handlers) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/volumes/{name}/detail", h.volumeDetailHandler)
-	mux.HandleFunc("GET /api/volumes/{name}/settings", h.volumeSettingsGetHandler)
-	mux.HandleFunc("PUT /api/volumes/{name}/settings/{section}", h.volumeSettingsPutHandler)
+	mux.HandleFunc("GET /api/volumes/{name}/detail", h.volumeSettings.HandleDetail)
+	mux.HandleFunc("GET /api/volumes/{name}/settings", h.volumeSettings.HandleGet)
+	mux.HandleFunc("PUT /api/volumes/{name}/settings/{section}", h.volumeSettings.HandlePut)
 	return mux
 }
 
@@ -268,7 +271,7 @@ func TestVolumeSettings_AuditOnBothOutcomes(t *testing.T) {
 	doSettingsReq(t, settingsRoutes(h), settingsCtx("alice", string(accesskey.RoleUser)),
 		http.MethodPut, "/api/volumes/av/settings/block_policy", body)
 
-	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: auditActionVolumeSettingsUpdate})
+	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
 	if err != nil {
 		t.Fatalf("查审计: %v", err)
 	}
@@ -403,8 +406,9 @@ func TestVolumeSettings_LocalVolumeReturnsEmptySettings(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", rerr)
 	}
 	t.Cleanup(func() { _ = r.Close() })
-	h := &Handlers{}
+	h := &Handlers{volumeSettings: &volumesettings.Service{}}
 	h.volSet = registry.NewSet([]volume.Volume{{Name: "main", Type: "local"}}, nil, nil, nil, "main")
+	h.wireVolumeSettings()
 	// registry.Set 内部为每个卷懒建 TenantCache，缓存着**租户子根**（独立 os.Root，无
 	// finalizer）：不关时请求路径懒建的租户根会持有 <卷根>/<owner>/ 目录句柄，
 	// Windows 上 t.TempDir() 的 RemoveAll 报 `being used by another process`。
@@ -440,7 +444,7 @@ func TestVolumeSettings_AuditResultContract(t *testing.T) {
 	doSettingsReq(t, settingsRoutes(h), settingsCtx("alice", string(accesskey.RoleUser)),
 		http.MethodPut, "/api/volumes/av2/settings/block_policy", []byte(`{"rules":[]}`))
 
-	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: auditActionVolumeSettingsUpdate})
+	seen, err := h.auditSvc.Query(context.Background(), audit.EntryFilter{Action: volumesettings.ActionVolumeSettingsUpdate})
 	if err != nil {
 		t.Fatalf("查审计: %v", err)
 	}
@@ -571,7 +575,7 @@ func TestForgetVolumeSettings_ClearsStateAndCache(t *testing.T) {
 		t.Fatalf("预置持久化规则: %v", err)
 	}
 
-	h.forgetVolumeSettings(context.Background(), "recycled")
+	h.volumeSettings.Forget(context.Background(), "recycled")
 
 	raw, ver, err := b.store.Load(context.Background(), "recycled")
 	if err != nil {
@@ -581,7 +585,7 @@ func TestForgetVolumeSettings_ClearsStateAndCache(t *testing.T) {
 		t.Fatalf("卷删除后不应残留设置，得到 (%s,%d)", raw, ver)
 	}
 	// 注入缓存也要清：同名重建会用**新后端实例**，不该复用旧的「已注入」标记
-	if _, done := settingsStoreInjected.Load(settingsInjectKey("recycled", b)); done {
+	if _, done := volumesettings.StoreInjected.Load(volumesettings.InjectKey("recycled", b)); done {
 		t.Fatal("删除后应清除该卷的注入缓存")
 	}
 }
@@ -595,7 +599,7 @@ func TestRefreshVolume_ReloadsBlockPolicy(t *testing.T) {
 	h := newSettingsTestHandlers(t, "reload-me", b)
 	h.SetStateStore(state.NewLocalStateStore(t.TempDir(), nil))
 
-	if err := h.volumeSettingsRefresh(context.Background(), "reload-me"); err != nil {
+	if err := h.volumeSettings.Refresh(context.Background(), "reload-me"); err != nil {
 		t.Fatalf("volumeSettingsRefresh: %v", err)
 	}
 	if b.reloadCalls != 1 {
@@ -623,7 +627,7 @@ func TestRefreshVolume_ReloadFailureSurfaces(t *testing.T) {
 	h := newSettingsTestHandlers(t, "reload-fail", b)
 	h.SetStateStore(state.NewLocalStateStore(t.TempDir(), nil))
 
-	err := h.volumeSettingsRefresh(context.Background(), "reload-fail")
+	err := h.volumeSettings.Refresh(context.Background(), "reload-fail")
 	if err == nil {
 		t.Fatal("后端重载失败时 refresh 必须返回错误（不得回「已重载」）")
 	}
@@ -649,8 +653,8 @@ func TestVolumeSettingsRefresh_UnsupportedMeansNoReload(t *testing.T) {
 	h.SetStateStore(state.NewLocalStateStore(t.TempDir(), nil))
 	// inner 无严格重载语义（专用哨兵 ErrSettingsReloadNotImplemented）⇒ 结论 not_supported，**不回退** Setter 吞错路径
 	// （安全审查：不支持就不能伪装成「已重载」，也不该走失败不可见的注入）。
-	outcome, err := h.volumeSettingsRefreshOutcome(context.Background(), "no-reload", b)
-	if err != nil || outcome != settingsReloadNotSupported {
+	outcome, err := h.volumeSettings.RefreshOutcome(context.Background(), "no-reload", b)
+	if err != nil || outcome != volumesettings.ReloadNotSupported {
 		t.Fatalf("应为 not_supported 且无错误，得到 %v err=%v", outcome, err)
 	}
 	if b.setCalls != 0 {
@@ -661,7 +665,7 @@ func TestVolumeSettingsRefresh_UnsupportedMeansNoReload(t *testing.T) {
 	f := &failingReloadBackend{}
 	h2 := newSettingsTestHandlers(t, "reload-fail2", f)
 	h2.SetStateStore(state.NewLocalStateStore(t.TempDir(), nil))
-	if err := h2.volumeSettingsRefresh(context.Background(), "reload-fail2"); err == nil {
+	if err := h2.volumeSettings.Refresh(context.Background(), "reload-fail2"); err == nil {
 		t.Fatal("真实重载失败必须返回错误（不得回退兼容路径掩盖）")
 	}
 }
@@ -694,26 +698,26 @@ func TestVolumeSettingsRefresh_ThreeState(t *testing.T) {
 	cases := []struct {
 		name string
 		be   registry.ExternalBackend
-		want settingsReloadOutcome
+		want volumesettings.ReloadOutcome
 	}{
-		{"reloader ok", &reloadableBackend{}, settingsReloaded},
-		{"reloader NotSupported", &notSupportedReloadBackend{}, settingsReloadNotSupported},
-		{"reloader real failure", &failingReloadBackend{}, settingsReloadFailed},
+		{"reloader ok", &reloadableBackend{}, volumesettings.Reloaded},
+		{"reloader NotSupported", &notSupportedReloadBackend{}, volumesettings.ReloadNotSupported},
+		{"reloader real failure", &failingReloadBackend{}, volumesettings.ReloadFailed},
 		// inner 恰好返回通用 ErrUnsupported（语义不同）也必须是 failed，不得被当成「不支持」
-		{"reloader generic ErrUnsupported", &genericUnsupportedReloadBackend{}, settingsReloadFailed},
+		{"reloader generic ErrUnsupported", &genericUnsupportedReloadBackend{}, volumesettings.ReloadFailed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			h := newSettingsTestHandlers(t, "v", &plainSettingsBackend{})
-			got, err := h.volumeSettingsRefreshOutcome(context.Background(), "v", c.be)
+			got, err := h.volumeSettings.RefreshOutcome(context.Background(), "v", c.be)
 			if got != c.want {
 				t.Fatalf("outcome=%v want %v (err=%v)", got, c.want, err)
 			}
-			if c.want == settingsReloadFailed && err == nil {
+			if c.want == volumesettings.ReloadFailed && err == nil {
 				t.Fatal("failed 必须带错误")
 			}
-			if c.want != settingsReloadFailed && err != nil {
+			if c.want != volumesettings.ReloadFailed && err != nil {
 				t.Fatalf("非 failed 不应带错误: %v", err)
 			}
 		})
