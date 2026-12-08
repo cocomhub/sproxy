@@ -420,3 +420,35 @@ func TestManager_Reopen(t *testing.T) {
 		t.Fatal("不存在的事项应返回 false")
 	}
 }
+
+// TestRunDue_PerItemTimeoutDoesNotStarveOthers 单条卡住不得吃掉整轮：
+// 每条各自超时（判「取消/超时」⇒ 仅延后、不烧额度），本轮其余事项照常执行。
+// 真机 2026-12-08：一条网络超时把整轮拖到 45 分钟，25 条要跑十几小时。
+func TestRunDue_PerItemTimeoutDoesNotStarveOthers(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Unix(1000, 0)}
+	m := New(Options{Store: NewMemStore(), Clock: clk.Now, ItemTimeout: 30 * time.Millisecond})
+	for i := range 3 {
+		m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: fmt.Sprintf("a/%d.bin", i), Retryable: true})
+	}
+	var ran int
+	execs := map[Kind]RetryFunc{
+		KindBlobChunkMissing: func(ctx context.Context, _ Item) error {
+			ran++
+			<-ctx.Done() // 模拟卡住：直到本条超时
+			return fmt.Errorf("网络超时: %w", ctx.Err())
+		},
+	}
+	start := time.Now()
+	res := m.RunDue(context.Background(), time.Unix(1000+3600, 0), execs)
+	elapsed := time.Since(start)
+	if ran != 3 {
+		t.Fatalf("三条都应被尝试（实际 %d）", ran)
+	}
+	if res.Deferred != 3 || res.Failed != 0 {
+		t.Fatalf("超时应计延后而非失败：%+v", res)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("单条超时应各自生效（总耗时 %v）", elapsed)
+	}
+}
