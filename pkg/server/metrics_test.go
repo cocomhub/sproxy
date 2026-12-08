@@ -15,6 +15,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // newTestServerWithMetrics 创建带 Metrics 的测试服务器，并挂载 /metrics 路由。
@@ -128,10 +129,10 @@ func TestMetrics_ActiveConnections(t *testing.T) {
 	resp.Body.Close()
 
 	// 条件等待：连接关闭后 active 归 0（防 -race 调度延迟）。
-	deadline := time.Now().Add(2 * time.Second)
-	for h.metrics.ActiveConnections.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// 统一走 `testutil.WaitFor`（与全仓同一轮询实现；窗口按 race 构建放大）。
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second), func() bool {
+		return h.metrics.ActiveConnections.Load() == 0
+	}, "ActiveConnections 未归 0")
 	if got := h.metrics.ActiveConnections.Load(); got != 0 {
 		t.Errorf("ActiveConnections after request: want 0, got %d", got)
 	}
@@ -149,11 +150,10 @@ func TestMetricsMiddleware_CountsRequests(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// 条件等待（防 -race 调度延迟致计数未落定）：最多 2s 内计数达标。
-	deadline := time.Now().Add(2 * time.Second)
-	for h.metrics.RequestsTotal.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// 条件等待（防 -race 调度延迟致计数未落定）：计数达标即返回。
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second), func() bool {
+		return h.metrics.RequestsTotal.Load() >= 3
+	}, "RequestsTotal 未达 3")
 	if got := h.metrics.RequestsTotal.Load(); got != 3 {
 		t.Errorf("RequestsTotal: want 3, got %d", got)
 	}
