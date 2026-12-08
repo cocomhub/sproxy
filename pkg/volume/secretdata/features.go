@@ -589,60 +589,71 @@ func (s *SecretdataFS) GC(ctx context.Context) (int, error) {
 	s.gcMarkIndex(ctx, referenced)
 	s.mu.RUnlock()
 
-	// 阶段 2：按容器分批短持锁——磁盘重确认「不在索引」的潜在待删 meta（Imp-3 复审修正）
-	// + 删除确认墓碑。unconfirmed：任一容器存在读/解密失败、无法判定死活的 meta →
-	// 本轮全局不清分块（fail-closed 防误删其可能引用的分块；确认的墓碑 meta 仍删）。
-	unconfirmed, deleted := s.gcReconfirmContainers(ctx, containers, referenced)
+	// 阶段 2：按容器分批短持锁——磁盘重确认「不在索引」的潜在待删 meta（Imp-3 复审修正）。
+	// 确认墓碑只**登记**，不在此删 meta（数据文件必须先删；用户 2026-12-08 裁定）。
+	// unconfirmed：任一容器存在读/解密失败、无法判定死活的 meta →
+	// 本轮全局不清分块（fail-closed 防误删其可能引用的分块），墓碑也只登记不删。
+	unconfirmed, tombstones := s.gcReconfirmContainers(ctx, containers, referenced)
+	deleted := 0
+	sweepOK := true
 	// 阶段 3：无未确认 meta 时按容器分批清扫孤儿分块（墓碑分块无 meta 引用归属此层删）。
 	if !unconfirmed {
-		deleted += s.gcSweepContainers(ctx, containers, referenced, poolRefs)
+		deleted, sweepOK = s.gcSweepContainers(ctx, containers, referenced, poolRefs)
+	}
+	// 阶段 4：**数据清扫全部成功后**才删确认墓碑 meta（失败保留 meta，供下轮重试）。
+	if !unconfirmed && sweepOK {
+		deleted += s.deleteTombstoneMetas(ctx, tombstones)
 	}
 	return deleted, nil
 }
 
-// gcReconfirmContainers 阶段 2：逐容器短持锁重确认「不在索引」meta + 删确认墓碑
-// （Imp-3 锁粒度降级：分段持锁，任一容器发现新写出现即放弃本轮剩余）。
-// 返回 (是否存在未确认 meta, 已删文件数)。
+// gcReconfirmContainers 阶段 2：逐容器短持锁重确认「不在索引」meta，并把确认墓碑
+// 登记到 tombstones（**meta 不在本阶段删**，数据清扫成功后才删）。
+// 返回 (是否存在未确认 meta, 待删墓碑 meta)。
 //
 // **取舍明示（修复轮 M3）**：重确认在容器级写锁内做磁盘读 + scrypt 派生（真实内存随 KDF
 // 档位 high≈128MiB / standard≈16MiB / low≈4MiB，RFC 7914 = 128×r×N）——对「不在索引」的
 // meta（healthy 卷为零、仅挂载故障/孤儿时非零）若几十个同时失联，本轮 GC 将在全局写锁下
 // 做几十次 scrypt，整卷阻塞分钟级。GC 是可选维护工具、默认禁用，此代价可接受；但不要把
 // 运行中的 GC 误判为「在线轻量扫描」。
-func (s *SecretdataFS) gcReconfirmContainers(ctx context.Context, containers []string, referenced map[string]struct{}) (bool, int) {
+func (s *SecretdataFS) gcReconfirmContainers(ctx context.Context, containers []string, referenced map[string]struct{}) (bool, []gcKill) {
 	unconfirmed := false
-	deleted := 0
+	tombstones := []gcKill{}
 	for _, c := range containers {
 		s.mu.Lock()
 		if s.writesInFlight > 0 {
 			s.mu.Unlock()
-			return unconfirmed, deleted // 分段间隙新写出现：放弃本轮剩余容器（已删确认墓碑安全）
+			return unconfirmed, tombstones // 分段间隙新写出现：放弃本轮剩余容器
 		}
-		kills := []gcKill{}
-		if !s.gcReconfirmContainer(ctx, c, referenced, &kills) {
+		if !s.gcReconfirmContainer(ctx, c, referenced, &tombstones) {
 			unconfirmed = true
 		}
-		deleted += s.deleteKillsLocked(ctx, kills)
 		s.mu.Unlock()
 	}
-	return unconfirmed, deleted
+	return unconfirmed, tombstones
 }
 
-// gcSweepContainers 阶段 3：无未确认 meta 时逐容器短持锁清扫孤儿分块并删除，返回已删数。
-func (s *SecretdataFS) gcSweepContainers(ctx context.Context, containers []string, referenced, poolRefs map[string]struct{}) int {
+// gcSweepContainers 阶段 3：无未确认 meta 时逐容器短持锁清扫孤儿分块并删除。
+// 返回 (已删数, 是否全部成功)；任一删除失败时调用方不删墓碑 meta（数据优先）。
+func (s *SecretdataFS) gcSweepContainers(ctx context.Context, containers []string, referenced, poolRefs map[string]struct{}) (int, bool) {
 	deleted := 0
+	ok := true
 	for _, c := range containers {
 		s.mu.Lock()
 		if s.writesInFlight > 0 {
 			s.mu.Unlock()
-			return deleted // 新写出现：停止清扫剩余容器
+			return deleted, false // 新写出现：停止清扫剩余容器，且本轮不删墓碑 meta
 		}
 		kills := []gcKill{}
 		s.gcSweepOrphanChunks(ctx, c, referenced, poolRefs, &kills)
-		deleted += s.deleteKillsLocked(ctx, kills)
+		n, cok := s.deleteKillsLocked(ctx, kills)
+		deleted += n
+		if !cok {
+			ok = false
+		}
 		s.mu.Unlock()
 	}
-	return deleted
+	return deleted, ok
 }
 
 // gcMarkIndex 从内存索引直接标记存活引用（Imp-3 核心）：遍历 s.index 全部活跃条目，
@@ -825,18 +836,39 @@ func (s *SecretdataFS) startGC(ctx context.Context) {
 	}()
 }
 
-// deleteKillsLocked 在**锁内**批量删除 GC 判定为可删的 blob（调用方持 s.mu）。删除走
-// boundedCleanupCtx（P2 修复，2026-10-21）：此前直接用调用方 ctx（GC 的 ctx 常为
+// deleteKillsLocked 在**锁内**批量删除 GC 判定为可删的 blob（调用方持 s.mu），返回
+// （成功数，全部成功）。非「不存在」错误会让调用方保留墓碑 meta，避免数据未删净而先清锚点。
+// 删除走 boundedCleanupCtx（P2 修复，2026-10-21）：此前直接用调用方 ctx（GC 的 ctx 常为
 // long-lived，且不受取消影响）⇒ 远端卷上 Delete 挂起会**持整卷写锁无限等待**，与本文件
-// 「锁内远端删除必须有界」的既有判据矛盾。返回成功删除数。
-func (s *SecretdataFS) deleteKillsLocked(ctx context.Context, kills []gcKill) int {
+// 「锁内远端删除必须有界」的既有判据矛盾。
+func (s *SecretdataFS) deleteKillsLocked(ctx context.Context, kills []gcKill) (int, bool) {
 	cctx, cancel := boundedCleanupCtx(ctx)
 	defer cancel()
 	deleted := 0
+	ok := true
 	for _, k := range kills {
-		if s.inner.Delete(cctx, path.Join(k.container, k.name)) == nil {
+		if err := s.inner.Delete(cctx, path.Join(k.container, k.name)); err == nil || errors.Is(err, os.ErrNotExist) {
 			deleted++
+		} else {
+			ok = false
 		}
+	}
+	return deleted, ok
+}
+
+// deleteTombstoneMetas 在孤儿分块清扫**全部成功**后删除确认墓碑 meta（meta 最后）。
+// 新写出现即停止（GC 分段锁纪律）；失败留待下轮，绝不抢先删 meta。
+func (s *SecretdataFS) deleteTombstoneMetas(ctx context.Context, tombstones []gcKill) int {
+	deleted := 0
+	for _, k := range tombstones {
+		s.mu.Lock()
+		if s.writesInFlight > 0 {
+			s.mu.Unlock()
+			return deleted
+		}
+		n, _ := s.deleteKillsLocked(ctx, []gcKill{k})
+		deleted += n
+		s.mu.Unlock()
 	}
 	return deleted
 }
