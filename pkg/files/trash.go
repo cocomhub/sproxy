@@ -349,6 +349,10 @@ func (s *Service) auditTrash(ctx context.Context, action, target, result, detail
 // 为什么不能用「恢复 + 硬删」两步实现：那会把文件暴露回 user/ 原路径（短暂可见、
 // 可能与并发上传竞争），且第二步失败会留下「已恢复但没删掉」的中间态。这里在原地删除。
 func (s *Service) PurgeTrashEntry(ctx context.Context, owner, volumeName, trashRel string) error {
+	// 只允许**主条目**：meta sidecar 路径不得单独清理（否则会先删 meta、留下无 meta 数据）。
+	if !strings.HasPrefix(trashRel, trashPrefix) || trashEntryOrigRel(trashRel) == "" {
+		return &HTTPError{Status: 400, Message: "无效的回收站条目"}
+	}
 	roots, rerr := s.TrashRoots(owner, volumeName)
 	if rerr != nil {
 		return rerr
@@ -369,7 +373,7 @@ func (s *Service) PurgeTrashEntry(ctx context.Context, owner, volumeName, trashR
 
 // purgeTrashAt 在给定卷根上彻底删除单个条目（主文件 + 同代 meta sidecar）。
 func (s *Service) purgeTrashAt(owner, volumeName string, root *storage.Root, trashRel string) error {
-	if !strings.HasPrefix(trashRel, trashPrefix) {
+	if !strings.HasPrefix(trashRel, trashPrefix) || trashEntryOrigRel(trashRel) == "" {
 		return &HTTPError{Status: 400, Message: "无效的回收站路径"}
 	}
 	// 配额释放与 EmptyTrash 同口径（按原 rel，宁少放不多放）。
@@ -379,7 +383,10 @@ func (s *Service) purgeTrashAt(owner, volumeName string, root *storage.Root, tra
 	}
 	// 同代 meta sidecar：由主条目名推出（<flat>.__deleted__<nano> → <flat>.meta.__deleted__<nano>）。
 	if metaRel := trashRelMetaSibling(trashRel); metaRel != "" {
-		_ = root.Remove(metaRel) // best-effort：meta 缺失不阻塞主条目删除
+		if merr := root.Remove(metaRel); merr != nil && !os.IsNotExist(merr) {
+			s.rt.logger().Warn("回收站条目已删，但同代 meta 删除失败（残留 meta 待重试）",
+				"trash_rel", trashRel, "meta_rel", metaRel, "error", merr.Error())
+		}
 	}
 	// 用户标签：键是 `sha256(原 rel)`，与 trash 条目名（flattenRel + nano 后缀）不同源
 	// ⇒ 必须经 `unflattenRel` 还原原 rel 才能算对哈希；不清理则永久孤儿
