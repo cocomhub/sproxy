@@ -886,6 +886,17 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := waitLoc(page, "#v2-meta-edit", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("meta 编辑框未出现: %v", err)
 	}
+	// **先等首次回填落定再输入**（2026-12-08 修 flake）：此前 Fill 与 loadMeta 的迟到
+	// 响应会交错，实测 CI 两次报 `JSON 非法：Unexpected non-whitespace character after
+	// JSON at position 2 (line 1 column 3)`（即编辑框里出现两段 JSON）。等待
+	// `#v2-meta-json` 不再是「加载中…」即可确认回填已完成（该 pre 与编辑器同源同批写入）。
+	if _, err := page.WaitForFunction(`() => {
+		const pre = document.querySelector('#v2-meta-json');
+		const txt = pre ? (pre.textContent || '') : '';
+		return txt !== '' && !txt.includes('加载中');
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		t.Fatalf("等待 meta 预览回填: %v", err)
+	}
 	if err := page.Locator("#v2-meta-edit").Fill(`{"code":"EXAMPLE-001"}`); err != nil {
 		t.Fatalf("填写 extra: %v", err)
 	}

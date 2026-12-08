@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -347,17 +348,26 @@ func TestWatchCacheGrid_HonorsMissingOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ios, out := newTestIOS()
+	// **确定性退出条件**（2026-12-08 修 flake）：此前用 `80ms` 硬超时，本机够快、
+	// CI 负载高时「首次轮询 + 渲染」可能还没完成就被取消 ⇒ 偶发「未缓存单元」缺失
+	// （本会话 2 次命中）。改为「渲染到目标行即取消 ctx」，与机器速度无关。
+	var buf syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	buf.onWrite = func(all string) {
+		if strings.Contains(all, "未缓存单元：") {
+			cancel()
+		}
+	}
+	ios := cli.IOStreams{In: strings.NewReader(""), Out: &buf, ErrOut: &buf}
 	svc := client.NewFileClient(srv.URL, client.WithInsecureTLS())
 	cmd := &cobra.Command{Use: "grid"}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
 	cmd.SetContext(ctx)
 	if err := watchCacheGrid(cmd, svc, ios, "/p", 8, time.Millisecond,
 		cacheGridRenderOpts{missingOnly: true, missingMin: 1}); err != nil {
 		t.Fatalf("watchCacheGrid: %v", err)
 	}
-	got := out.String()
+	got := buf.String()
 	if strings.Contains(got, "已缓存区间：") {
 		t.Fatalf("--watch + --missing-only 不应输出已缓存区间摘要:\n%s", got)
 	}

@@ -69,12 +69,23 @@ func waitRelayDialCondition(t *testing.T, timeout time.Duration, desc string, co
 type syncBuffer struct {
 	mu sync.Mutex
 	b  strings.Builder
+	// onWrite 在每次写入后回调当前全量内容（可为 nil）。
+	//
+	// 用途：让「等到某行出现即退出」的异步用例有**确定性退出条件**，而不是靠固定
+	// sleep/超时（CI 负载高时会偶发未渲染就超时，2026-12-08 实测 2 次）。
+	// 回调在**锁外**执行：它可能取消 ctx，持锁回调会与写入方互等。
+	onWrite func(all string)
 }
 
 func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
+	n, err := s.b.Write(p)
+	all := s.b.String()
+	s.mu.Unlock()
+	if s.onWrite != nil {
+		s.onWrite(all)
+	}
+	return n, err
 }
 
 func (s *syncBuffer) String() string {
