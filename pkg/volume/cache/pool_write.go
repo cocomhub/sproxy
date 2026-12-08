@@ -181,6 +181,22 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 	// 仅对删除成功的条目摘记录；失败条目保留记录（可重试），并汇总错误返回。
 	// 代价：清空期间持 p.mu（运维低频入口；换取「数据文件 → meta/状态」的顺序与可重试性）。
 	var errs []error
+	removed, bytes, derr := p.detachMatchedDataFirstLocked(matched)
+	p.mu.Unlock()
+	if derr != nil {
+		errs = append(errs, derr)
+	}
+
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	return removed, bytes, localOnly, errors.Join(errs...)
+}
+
+// detachMatchedDataFirstLocked **先删物理文件、最后摘状态记录**（用户 2026-12-08 裁定）。
+// 仅对删除成功的条目摘记录；失败条目保留（可重试），错误汇总返回。调用方持 p.mu。
+func (p *Pool) detachMatchedDataFirstLocked(matched []Entry) (int, int64, error) {
+	var errs []error
 	failed := make(map[EntryRef]struct{})
 	for _, e := range matched {
 		if rerr := p.removeEntryFile(e); rerr != nil {
@@ -188,23 +204,17 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 			failed[e.Ref()] = struct{}{}
 		}
 	}
-	if len(failed) == 0 {
-		removed, bytes = p.detachPurgedLocked(matched)
-	} else {
-		kept := make([]Entry, 0, len(matched))
+	succeeded := matched
+	if len(failed) > 0 {
+		succeeded = make([]Entry, 0, len(matched))
 		for _, e := range matched {
 			if _, bad := failed[e.Ref()]; !bad {
-				kept = append(kept, e)
+				succeeded = append(succeeded, e)
 			}
 		}
-		removed, bytes = p.detachPurgedLocked(kept)
 	}
-	p.mu.Unlock()
-
-	if ferr := p.store.Flush(); ferr != nil {
-		errs = append(errs, ferr)
-	}
-	return removed, bytes, localOnly, errors.Join(errs...)
+	removed, bytes := p.detachPurgedLocked(succeeded)
+	return removed, bytes, errors.Join(errs...)
 }
 
 // purgeMatchesLocked 从状态库筛出 volume+prefix 命中的条目并统计 awaiting_upload 条数。
