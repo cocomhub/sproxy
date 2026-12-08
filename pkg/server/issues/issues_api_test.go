@@ -57,6 +57,7 @@ func TestIssuesAPI_Routes_Shape(t *testing.T) {
 		"GET /issues/stats":    {false},
 		"GET /issues/detail":   {false},
 		"POST /issues/resolve": {true},
+		"POST /issues/reopen":  {true},
 		"POST /issues/scan":    {true},
 	}
 	routes := a.Routes()
