@@ -25,6 +25,11 @@ type MetaAuditReport struct {
 	DirUnreadable int `json:"dir_unreadable"`
 	// MissingChunks 是「存活 meta 引用的**数据分块**、但容器中不存在」的数量（**数据缺失，必须重传**）。
 	MissingChunks int `json:"missing_chunks"`
+	// MissingUnattributed 是「缺失但**无法归因到文件**」的分块数（所属容器不在索引 ⇒ 无法给出 rel）。
+	//
+	// 处置：这些块仍计入 MissingChunks（不隐藏问题），但无法生成可操作事项 ⇒ 单独计数；
+	// 常见成因是三件套：索引快照漂移 / 容器不在索引（孤儿容器）/ 池容器无 owner 映射。
+	MissingUnattributed int `json:"missing_unattributed"`
 	// MissingParity 是缺失的**校验块**数量（只影响冗余/自愈能力，数据仍可读）。
 	MissingParity int `json:"missing_parity"`
 	// MissingSamples 是缺失分块的样例（最多 200 条，`容器/名字`）。

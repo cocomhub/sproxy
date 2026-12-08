@@ -70,9 +70,11 @@ type metaAuditPart struct {
 	dirUnreadable int
 	missing       int
 	missingParity int
-	samples       []string
-	owners        []string
-	err           error
+	// missingUnattributed 是「缺失但所属容器不在索引」的分块数（无法给出文件 rel）。
+	missingUnattributed int
+	samples             []string
+	owners              []string
+	err                 error
 }
 
 // mergeMetaAudit 把片段并入总报告（调用方持锁）。
@@ -85,6 +87,7 @@ func mergeMetaAudit(rep *syncpkg.MetaAuditReport, p metaAuditPart) {
 	rep.DirUnreadable += p.dirUnreadable
 	rep.MissingChunks += p.missing
 	rep.MissingParity += p.missingParity
+	rep.MissingUnattributed += p.missingUnattributed
 	for _, o := range p.owners {
 		if len(rep.MissingOwners) >= metaAuditSampleCap {
 			break
@@ -168,7 +171,12 @@ func (s *SecretdataFS) auditOneFileMeta(
 	p.missingParity += missParity
 	p.samples = appendCapped(p.samples, samples...)
 	if missChunk > 0 {
-		p.owners = appendCapped(p.owners, owners[c])
+		if owner := owners[c]; owner != "" {
+			p.owners = appendCapped(p.owners, owner)
+		} else {
+			// 容器不在索引 ⇒ 无法归因（仍计入 MissingChunks，避免隐藏问题）。
+			p.missingUnattributed += missChunk
+		}
 	}
 }
 

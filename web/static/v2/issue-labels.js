@@ -25,6 +25,7 @@
     blob_read_failed: '分块读取失败',
     volume_meta_undecryptable: '卷元信息无法解密',
     blob_chunk_missing: '文件分块缺失',
+    blob_missing_unattributed: '缺块(无法归因)',
     blob_parity_missing: '校验段(parity)缺失',
     dir_container_duplicate: '目录容器重复',
     cloud_download_failed: '云端下载失败',

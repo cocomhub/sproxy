@@ -62,6 +62,9 @@ const (
 	// 是为让事项 ID（Kind+Volume+Path 派生）**稳定**，同文件重复上报自动合并为一条。
 	// 上传时保留的本地副本由执行器按 (volume, rel) 反查（见 cmd/sproxy/blob_reconcile_wiring.go）。
 	KindBlobMD5Unconverged Kind = "blob_md5_unconverged"
+	// KindBlobMissingUnattributed 表示「缺失分块但**无法归因到文件**」（所属容器不在索引）。
+	// 仍属数据缺失，但无法生成可操作事项 ⇒ 单独登记，指引先 `volume refresh` 重建索引。
+	KindBlobMissingUnattributed Kind = "blob_missing_unattributed"
 	// KindBlobParityMissing 表示**校验(parity)段**缺失：数据仍可读，但该文件失去「丢 1 块可自愈」
 	// 的能力（docs/secret-volume.md §3.7.1 缺口②：不能让人以为还有冗余）。
 	KindBlobParityMissing Kind = "blob_parity_missing"
