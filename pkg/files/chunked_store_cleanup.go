@@ -6,6 +6,7 @@
 package files
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -109,9 +110,54 @@ func (us *UploadStore) deleteSessionArtifactsAt(uploadID, tempAbs string, hasTem
 	us.locker.DeleteLock(uploadID)
 
 	dir := filepath.Join(us.baseDir, uploadID)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeSessionDirDataFirst(dir); err != nil {
 		us.logger.Warn("删除会话目录失败", "upload_id", uploadID, "error", err)
 	}
+}
+
+// removeSessionDataEntries 删除会话目录内除 session.json 外的全部数据/临时文件。
+func removeSessionDataEntries(dir string, entries []os.DirEntry) error {
+	for _, e := range entries {
+		if e.Name() == chunkSessionJSONName {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		var rerr error
+		if e.IsDir() {
+			rerr = os.RemoveAll(full)
+		} else {
+			rerr = os.Remove(full)
+		}
+		if rerr != nil && !os.IsNotExist(rerr) {
+			return fmt.Errorf("删除会话数据文件 %q: %w", full, rerr)
+		}
+	}
+	return nil
+}
+
+// chunkSessionJSONName 是会话目录中的持久化 meta 文件；它必须**最后删**（数据文件先删）。
+const chunkSessionJSONName = "session.json"
+
+// removeSessionDirDataFirst 删除会话目录：先删数据/临时文件，最后删 session.json 与目录。
+// 若某数据文件删除失败，保留 session.json（重启仍可识别/重试），避免 meta 先清后数据残留。
+func removeSessionDirDataFirst(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取会话目录: %w", err)
+	}
+	if err := removeSessionDataEntries(dir, entries); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, chunkSessionJSONName)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除会话 meta: %w", err)
+	}
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除会话目录: %w", err)
+	}
+	return nil
 }
 
 // cleanupExpiredArtifacts 删除一个**已从 map 摘除**的过期会话的磁盘产物，并保证不误删
