@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -176,35 +176,54 @@ func testRootAt(t *testing.T, dir string) *storage.Root {
 	return r
 }
 
-// fakeIndexService 是装配层探针（记录 ReloadIndex 调用）。
+// fakeIndexService 是装配层探针（记录 ReloadIndex / InvalidateIndex 调用）。
+//
+// **计数与参数在同一把锁下更新**（2026-12-08）：此前用两个独立 `atomic.Value`，
+// 「计数已增但 owner 还没 Store」的窗口会让轮询型断言读到不一致快照，测试只能靠
+// 固定等待 20ms 兜。合并到一次加锁后，一次观察即可同时断言计数与 owner。
 type fakeIndexService struct {
-	reloaded        atomic.Int32
-	invalidated     atomic.Int32
-	lastOwner       atomic.Value
-	lastInvalidated atomic.Value
+	mu              sync.Mutex
+	reloaded        int32
+	invalidated     int32
+	lastOwner       string
+	lastInvalidated string
 	applyRev        bool // true = ReloadIndex 返回 true（模拟领域校验通过）
 }
 
 func (f *fakeIndexService) ReloadIndex(owner string, env *files.IndexEnvelope) bool {
-	if f.applyRev {
-		f.reloaded.Add(1)
-		f.lastOwner.Store(owner)
-		return true
+	if !f.applyRev {
+		// 模拟领域校验：旧 rev 返回 false（不记录 reload）
+		return false
 	}
-	// 模拟领域校验：旧 rev 返回 false（不记录 reload）
-	return false
+	f.mu.Lock()
+	f.reloaded++
+	f.lastOwner = owner
+	f.mu.Unlock()
+	return true
 }
 
 func (f *fakeIndexService) InvalidateIndex(owner string) {
-	f.invalidated.Add(1)
-	f.lastInvalidated.Store(owner)
+	f.mu.Lock()
+	f.invalidated++
+	f.lastInvalidated = owner
+	f.mu.Unlock()
 }
 
-func (f *fakeIndexService) invalidatedCount() int32 { return f.invalidated.Load() }
+func (f *fakeIndexService) invalidatedCount() int32 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.invalidated
+}
 
 func (f *fakeIndexService) invalidatedOwner() string {
-	if v := f.lastInvalidated.Load(); v != nil {
-		return v.(string)
-	}
-	return ""
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastInvalidated
+}
+
+// reloadedCount 报告 ReloadIndex 成功次数（与计数同锁读出）。
+func (f *fakeIndexService) reloadedCount() int32 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reloaded
 }
