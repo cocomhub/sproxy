@@ -99,7 +99,7 @@
     bar.appendChild(fill);
     var txt = document.createElement('div');
     txt.className = 'muted'; txt.style.fontSize = '11px';
-    txt.textContent = fmt.formatSize(v.usage) + (p == null ? '' : ' · ' + p + '%');
+    txt.textContent = fmt.formatUsage(v.usage, v.capacity, v.usageKnown !== false);
     usage.appendChild(bar); usage.appendChild(txt);
     tr.appendChild(usage);
   }
@@ -156,8 +156,10 @@
       usage.setAttribute('data-label', '用量');
       if (!v.usageKnown) {
         // 未知用量：只给「未知」，不画 0% 的条（画出来会让人以为卷是空的）。
+        // 文案与概览卷表**同一实现**（fmt.formatUsage）；这里额外用 title 说明原因。
         usage.className = 'muted';
-        usage.textContent = '未知（该卷暂无用量来源）';
+        usage.textContent = fmt.formatUsage(v.usage, v.capacity, false);
+        usage.title = '该卷暂无用量来源';
         tr.appendChild(usage);
       } else {
         appendUsageCell(tr, v);

@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "该卷暂无用量来源": "No usage source is available for this volume",
     "永久": "Permanent",
     "已触发卷索引重建": "Volume index rebuild triggered",
     "已开始后台重建卷索引（完成后自动刷新）": "Rebuilding the volume index in the background (refreshes when done)",
