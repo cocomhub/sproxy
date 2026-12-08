@@ -43,6 +43,26 @@
   }
 
   /**
+   * formatUsage 卷「已用」文案（唯一实现，两处卷表共用）。
+   *
+   * 语义（读面契约）：`usage_known=false` ⇒ 该卷**没有任何权威用量来源** ⇒ 显示「未知」，
+   * **绝不显示 0 B**（0 B 读作"空卷"，与"没统计"相反）。已知时给出 `大小 · 百分比`（容量不限则无百分比）。
+   *
+   * @param {number} used 已用字节
+   * @param {number} capacity 容量（<=0 = 不限）
+   * @param {boolean} [usageKnown] 默认 true
+   * @returns {string}
+   */
+  function formatUsage(used, capacity, usageKnown) {
+    if (usageKnown === false) { return '未知'; }
+    var cap = Number(capacity);
+    var u = Number(used);
+    var text = formatSize(u);
+    var p = (isFinite(cap) && cap > 0 && isFinite(u)) ? Math.round((u / cap) * 100) : null;
+    return text + (p == null ? '' : ' · ' + p + '%');
+  }
+
+  /**
    * formatTime 时间戳 → 本地时间（自动识别 UnixNano / 毫秒；0/非法 → '—'）。
    *
    * 显示规则（2026-12-07，人工使用体验）：**当年**只显示 `MM-DD HH:mm`（列表里足够、且省宽度），
@@ -89,5 +109,6 @@
     return day + ' 天 ' + (hour % 24) + ' 小时';
   }
 
-  return { formatSize: formatSize, formatCapacity: formatCapacity, formatTime: formatTime, formatDuration: formatDuration };
+  return { formatSize: formatSize, formatCapacity: formatCapacity, formatUsage: formatUsage,
+    formatTime: formatTime, formatDuration: formatDuration };
 });

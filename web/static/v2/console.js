@@ -316,8 +316,9 @@
       // capacity=0 语义是**不限**（不是零容量）——统一走 fmt.formatCapacity，避免两页两种呈现。
       cap.textContent = fmt.formatCapacity(v.capacity);
       var use = document.createElement('td'); use.className = 'r num';
-      var p = pct(v.usage, v.capacity);
-      use.textContent = fmt.formatSize(v.usage) + (p == null ? '' : ' · ' + p + '%');
+      // `usage_known=false` ⇒ 没有权威用量来源 ⇒ 「未知」（不能显示 0 B，读作空卷）。与卷面板同一实现。
+      use.textContent = fmt.formatUsage(v.usage, v.capacity, v.usage_known !== false);
+      if (v.usage_known === false) { use.title = '该卷暂无用量来源'; }
       tr.appendChild(name); tr.appendChild(type); tr.appendChild(mode); tr.appendChild(cap); tr.appendChild(use);
       tbody.appendChild(tr);
     });
