@@ -103,3 +103,28 @@ func TestReportMissingChunkIssues_NilCenterSafe(t *testing.T) {
 	var nilH *Service
 	nilH.reportMissingChunkIssues("vol1", syncpkg.MetaAuditReport{MissingChunks: 1, MissingOwners: []string{"a/x"}})
 }
+
+// TestParityMissingDetail 卷级 parity 缺失：有缺失才报；文案必须说明「数据仍可读、失去自愈」。
+func TestParityMissingDetail(t *testing.T) {
+	t.Parallel()
+	if _, ok := parityMissingDetail(syncpkg.MetaAuditReport{}); ok {
+		t.Fatal("没有 parity 缺失不得登记")
+	}
+	detail, ok := parityMissingDetail(syncpkg.MetaAuditReport{MissingParity: 3})
+	if !ok {
+		t.Fatal("有缺失必须登记")
+	}
+	for _, want := range []string{"3", "parity", "仍可读", "自愈"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("detail 缺少关键信息 %q：%s", want, detail)
+		}
+	}
+}
+
+// TestParityMissingIssueKind_MatchesIssuesPackage 常量与 issues.Kind 同值（过滤/标签才不会错位）。
+func TestParityMissingIssueKind_MatchesIssuesPackage(t *testing.T) {
+	t.Parallel()
+	if string(issues.KindBlobParityMissing) != issuesKindBlobParityMissing {
+		t.Fatalf("kind 漂移：%q vs %q", issues.KindBlobParityMissing, issuesKindBlobParityMissing)
+	}
+}

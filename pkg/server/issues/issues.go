@@ -62,6 +62,9 @@ const (
 	// 是为让事项 ID（Kind+Volume+Path 派生）**稳定**，同文件重复上报自动合并为一条。
 	// 上传时保留的本地副本由执行器按 (volume, rel) 反查（见 cmd/sproxy/blob_reconcile_wiring.go）。
 	KindBlobMD5Unconverged Kind = "blob_md5_unconverged"
+	// KindBlobParityMissing 表示**校验(parity)段**缺失：数据仍可读，但该文件失去「丢 1 块可自愈」
+	// 的能力（docs/secret-volume.md §3.7.1 缺口②：不能让人以为还有冗余）。
+	KindBlobParityMissing Kind = "blob_parity_missing"
 	// KindBlobPendingVerify 块已由后端写入调用返回成功，但**远端可见性在写窗口内未收敛**
 	// （百度新目录树 Stat 延迟 5–10 分钟，见 docs/external-dependencies.md §7.8）——
 	// **可自动重试**：按 (卷, owner) 重新巡检；仍不可见 ⇒ 退避重试；达上限转人工。

@@ -239,7 +239,7 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 |---|---|
 | parity 生成与 `OpenRangeRead` 的 erasure 感知读取 | 已实现（§3.7，「实验性」） |
 | 单块丢失 ⇒ 从 parity 复原并**写回**缺失块 | ✅ 2026-12-05（`repair-chunks --from-parity`，先备份、按 `OrigSHA256` 校验） |
-| parity 自身丢失的可见性 | ❌ 缺（应登记事项，不能被当成「有冗余」） |
+| parity 自身丢失的可见性 | ✅ 2026-12-08：审计已在 `MetaAuditReport.MissingParity` 统计；现在会登记 **`blob_parity_missing`**（卷级汇总、`needs_human`），detail 明确「数据仍可读、失去丢 1 块可自愈」 |
 | 单块/parity 丢失的真机验证 | ⚠️ 单测已覆盖「删 1 块 ⇒ parity 复原写回、内容一致」「parity 缺失 ⇒ fail-closed」；真机矩阵仍待做 |
 
 **读取期缺失可见性（2026-12-07）**：范围读命中后端 `not found` 且无 parity 时，除返回错误外
