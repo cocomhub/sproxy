@@ -32,6 +32,40 @@ func TestNormalizeListenAddr(t *testing.T) {
 	}
 }
 
+// TestWriteFull_LoopsOnShortWrite 钉住「写足」语义（2026-12-08 由 pkg/tunnel 两份副本
+// 收敛到本函数后，判据一并迁来）：
+//   - 无论 w 单次只吃多少字节，最终必须写足全部输入；
+//   - `(0, nil)` 这种违约写入 ⇒ io.ErrShortWrite（不得死循环）；
+//   - `n > len(p)` 同样违约 ⇒ io.ErrShortWrite（不得切片越界 panic）。
+func TestWriteFull_LoopsOnShortWrite(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("abc"), 5000) // 15000 B
+	for _, limit := range []int{1, 7, 4096} {
+		var buf bytes.Buffer
+		if err := WriteFull(&shortWriter{w: &buf, limit: limit}, payload); err != nil {
+			t.Fatalf("limit=%d WriteFull: %v", limit, err)
+		}
+		if !bytes.Equal(buf.Bytes(), payload) {
+			t.Fatalf("limit=%d 字节不完整: got %d want %d", limit, buf.Len(), len(payload))
+		}
+	}
+	if err := WriteFull(zeroWriter{}, []byte("x")); err != io.ErrShortWrite {
+		t.Fatalf("(0,nil) 违约写入应返回 io.ErrShortWrite, got %v", err)
+	}
+	if err := WriteFull(overWriter{}, []byte("xy")); err != io.ErrShortWrite {
+		t.Fatalf("n>len(p) 违约写入应返回 io.ErrShortWrite, got %v", err)
+	}
+}
+
+type zeroWriter struct{}
+
+func (zeroWriter) Write(p []byte) (int, error) { return 0, nil }
+
+// overWriter 违反「n ≤ len(p)」契约（返回比输入更多的字节数）。
+type overWriter struct{}
+
+func (overWriter) Write(p []byte) (int, error) { return len(p) + 1, nil }
+
 func TestWriteFullPartialWrite(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
 	t.Parallel()
@@ -99,11 +133,6 @@ func TestCopyFullShortWriteNotTruncated(t *testing.T) {
 		t.Fatalf("(0,nil) 违约写入应返回 io.ErrShortWrite, got %v", err)
 	}
 }
-
-// zeroWriter 是违反 io.Writer 契约的写入器（恒返回 0, nil）。
-type zeroWriter struct{}
-
-func (zeroWriter) Write(p []byte) (int, error) { return 0, nil }
 
 func TestPumpHalfCloseKeepsInFlight(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。

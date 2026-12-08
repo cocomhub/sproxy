@@ -30,29 +30,6 @@ func (w *shortWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// TestWriteFull_LoopsOnShortWrite 钉住 writeFull 的短写循环：无论 w 单次只吃多少字节，
-// 最终必须写足全部输入；且对「(0, nil)」这种违约写入返回 io.ErrShortWrite 而非死循环。
-func TestWriteFull_LoopsOnShortWrite(t *testing.T) {
-	payload := bytes.Repeat([]byte("abc"), 5000) // 15000 B
-	for _, limit := range []int{1, 7, 4096} {
-		w := &shortWriter{limit: limit}
-		if err := writeFull(w, payload); err != nil {
-			t.Fatalf("limit=%d writeFull: %v", limit, err)
-		}
-		if !bytes.Equal(w.buf.Bytes(), payload) {
-			t.Fatalf("limit=%d 字节不完整: got %d want %d", limit, w.buf.Len(), len(payload))
-		}
-	}
-
-	if err := writeFull(zeroWriter{}, []byte("x")); err != io.ErrShortWrite {
-		t.Fatalf("(0,nil) 违约写入应返回 io.ErrShortWrite, got %v", err)
-	}
-}
-
-type zeroWriter struct{}
-
-func (zeroWriter) Write(p []byte) (int, error) { return 0, nil }
-
 // TestEncryptChunk_ShortWriteNotTruncated 钉住 EncryptChunk 的长度前缀与密文体都写足：
 // 短写被静默忽略时，密文流会错位/截断，对端解密报 unexpected EOF 或 GCM 认证失败。
 func TestEncryptChunk_ShortWriteNotTruncated(t *testing.T) {
