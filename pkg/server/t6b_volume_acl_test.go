@@ -74,9 +74,9 @@ func t6bMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("GET /api/archive-dir", wrap(h.archiveDirHandler))
 	mux.HandleFunc("POST /api/shares", wrap(h.shareSvc.HandleCreate))
 	mux.HandleFunc("GET /s/{token}", h.shareSvc.HandleAccess)
-	mux.HandleFunc("GET /api/versions", wrap(h.listVersionsHandler))
-	mux.HandleFunc("POST /api/versions/restore", wrap(h.restoreVersionHandler))
-	mux.HandleFunc("DELETE /api/versions", wrap(h.deleteVersionHandler))
+	mux.HandleFunc("GET /api/versions", wrap(h.versionSvc.HandleList))
+	mux.HandleFunc("POST /api/versions/restore", wrap(h.versionSvc.HandleRestore))
+	mux.HandleFunc("DELETE /api/versions", wrap(h.versionSvc.HandleDelete))
 	mux.HandleFunc("GET /upload/status", wrap(h.uploadStatus))
 	mux.HandleFunc("POST /mkdir", wrap(h.mkdir))
 	return mux
@@ -87,6 +87,7 @@ func t6bServer(t *testing.T, actor string, cfg *Config) (string, *Handlers, []st
 	t.Helper()
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(cfg.Volumes))
@@ -243,6 +244,7 @@ func TestT6b_BatchRename_CrossVolumeTargetConflict(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8 // main 只够 1×8B → 第二个文件换 disk2
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -281,6 +283,7 @@ func TestT6b_Search_CrossVolumeResults(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8 // main 只够 1×8B
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -369,6 +372,7 @@ func TestT6b_Share_Disk2CreateAndAccess(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	h.shareStore = share.NewStore(testLogger())
 	h.wireShare()
 	t.Cleanup(h.shareStore.Stop)
@@ -407,6 +411,7 @@ func TestT6b_Share_DefaultOpenNormal(t *testing.T) {
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	h.shareStore = share.NewStore(testLogger())
 	h.wireShare()
 	t.Cleanup(h.shareStore.Stop)
@@ -437,6 +442,7 @@ func TestT6b_Share_ACLExcludedDefaultCreate404(t *testing.T) {
 	cfg, dirs := t6bVolCfg(t, true, "bob") // main 排除 bob
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	h.shareStore = share.NewStore(testLogger())
 	h.wireShare()
 	t.Cleanup(h.shareStore.Stop)
@@ -518,6 +524,7 @@ func TestT6b_Archive_InputLocatesDisk2(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -585,6 +592,7 @@ func TestT6b_ArchiveDir_LocatesDisk2(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -727,6 +735,7 @@ func TestT6b_UploadStatus_FilenameProbesDisk2(t *testing.T) {
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL

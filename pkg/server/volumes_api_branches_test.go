@@ -129,6 +129,7 @@ func TestVolumesAPI_MoveExternalSourceMissing(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	be := &opsBackend{fs: newOpsFS()}
 	if err := h.volSet.AddExternalVolume(volume.Volume{
 		Name: "vault", Type: "secretdata",
@@ -424,6 +425,7 @@ func TestVolumeDisplayCapacity_NilAndPool(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir, VolCapacity: 4096}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	if got := volumeDisplayCapacity(h.volSet, v); got != 4096 {
 		t.Fatalf("池上限应与卷声明容量一致, got %d", got)
 	}

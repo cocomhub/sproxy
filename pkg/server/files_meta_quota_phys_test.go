@@ -49,6 +49,7 @@ func TestFilesMetaQuota_ChargedEqualsOnDisk(t *testing.T) {
 	}}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	tnt := h.tenantFor("alice")
 	if tnt == nil {
 		t.Fatal("租户 alice 缺失（夹具问题）")

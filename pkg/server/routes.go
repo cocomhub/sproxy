@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/versioning"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
 
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
@@ -298,6 +300,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		syncView:          &syncview.Service{},
 		shareSvc:          &share.Service{},
 		volumeSettings:    &volumesettings.Service{},
+		versionSvc:        &versioning.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -456,6 +459,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.wireSyncView()
 	h.wireShare()
 	h.wireVolumeSettings()
+	h.wireVersioning()
 	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
 	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
 	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)

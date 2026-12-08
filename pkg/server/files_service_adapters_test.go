@@ -79,6 +79,7 @@ func TestFilesRuntime_AssembledCapabilities(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	m := capacity.NewStorageManager(t.TempDir(), 8192, nil, testLogger())
 	t.Cleanup(m.Stop)
 	h.storageMgr = m
@@ -441,6 +442,7 @@ func TestRouteUploadForTarget_Guards(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	if _, err := h.routeUploadForTarget(ctx, "alice", "user/a.bin", "bob-only", 1); err == nil {
 		t.Fatal("未授权卷必须拒绝")

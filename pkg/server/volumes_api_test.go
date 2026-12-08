@@ -68,6 +68,7 @@ func newVolumesAPIServer(t *testing.T, actor string, volumes []VolumeConfig, mod
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(volumesAPIWrap(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -216,6 +217,7 @@ func TestVolumesAPI_List_PerOwnerVisibility(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	urlAlice := httptest.NewServer(volumesAPIWrap(h, "alice"))
 	t.Cleanup(urlAlice.Close)
 	urlBob := httptest.NewServer(volumesAPIWrap(h, "bob"))
@@ -306,6 +308,7 @@ func TestCleanupUploadingFilesPass_SkipsMoveLock(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	h.uploadingFiles.Store("alice\x00upload.txt", "upload")         // 普通 upload：无 session，保留
 	h.uploadingFiles.Store("alice\x00move.txt", "move")             // move 锁：无 session，保留（回归）

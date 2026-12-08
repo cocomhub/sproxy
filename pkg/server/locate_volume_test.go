@@ -56,6 +56,7 @@ func volumeRWServer(t *testing.T, actor string, volumes []VolumeConfig, mod func
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(volumeRWMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -459,6 +460,7 @@ func TestLocate_DefaultVolumeACLFastPathEnforced(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	aliceTS := httptest.NewServer(volumeRWMux(h, "alice"))
 	t.Cleanup(aliceTS.Close)
 	bobTS := httptest.NewServer(volumeRWMux(h, "bob"))

@@ -41,9 +41,9 @@ func uploadingLockMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /upload/chunk", wrap(h.uploadChunk))
 	mux.HandleFunc("POST /upload/complete", wrap(h.uploadComplete))
 	mux.HandleFunc("POST /api/volumes/move", wrap(h.moveVolumeHandler))
-	mux.HandleFunc("POST /api/versions/restore", wrap(h.restoreVersionHandler))
-	mux.HandleFunc("GET /api/versions", wrap(h.listVersionsHandler))
-	mux.HandleFunc("DELETE /api/versions", wrap(h.deleteVersionHandler))
+	mux.HandleFunc("POST /api/versions/restore", wrap(h.versionSvc.HandleRestore))
+	mux.HandleFunc("GET /api/versions", wrap(h.versionSvc.HandleList))
+	mux.HandleFunc("DELETE /api/versions", wrap(h.versionSvc.HandleDelete))
 	return mux
 }
 
@@ -63,6 +63,7 @@ func uploadingLockServer(t *testing.T, actor string, volumes []VolumeConfig, mod
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	ts := httptest.NewServer(uploadingLockMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -84,6 +85,7 @@ func TestAcquireFileLock_MutualExclusion(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	release, ok := h.acquireFileLock("", "user/a.txt")
 	if !ok {
@@ -320,6 +322,7 @@ func TestCleanupUploadingFilesPass_SkipsTxnLock(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 
 	h.uploadingFiles.Store("alice\x00txn.txt", uploadingLockTxn) // txn 锁：无 session，保留
 	h.uploadingFiles.Store("alice\x00ghost2.txt", "no-such-session")

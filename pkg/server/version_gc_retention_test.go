@@ -69,7 +69,7 @@ func TestVersionGC_RetentionReclaimsOverwrittenContent(t *testing.T) {
 	}
 
 	// ② 保留期未到 ⇒ GC **不得**删除。
-	h.gcAllExpiredVersionsPass()
+	h.versionSvc.GCOnce()
 	if got := countVersionsHTTP(t, ts.URL, name); got != 1 {
 		t.Fatalf("保留期内不应删除版本，得到 %d 个", got)
 	}
@@ -79,7 +79,7 @@ func TestVersionGC_RetentionReclaimsOverwrittenContent(t *testing.T) {
 	next.Versioning.Retention = time.Nanosecond
 	cfgPtr.Store(next)
 	<-time.After(2 * time.Millisecond) // 保证 cutoff 晚于版本创建时间（R14：不用 time.Sleep）
-	h.gcAllExpiredVersionsPass()
+	h.versionSvc.GCOnce()
 
 	if got := countVersionsHTTP(t, ts.URL, name); got != 0 {
 		t.Fatalf("保留期到期后版本应被 GC 删除，仍有 %d 个 ⇒ 卷会无限增长", got)

@@ -31,6 +31,7 @@ func TestHandlers_CloseDoesNotNilVolumeFields(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	if h.volSet == nil {
 		t.Fatal("测试夹具应有卷集合")
 	}
@@ -75,6 +76,7 @@ func TestHandlers_CloseTwiceIsSafe(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.wireVersioning()
 	if err := h.Close(); err != nil {
 		t.Fatalf("首次 Close: %v", err)
 	}
