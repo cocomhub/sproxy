@@ -77,6 +77,9 @@
   };
 
   var ZH2EN = {
+    "先勾选任务（可跨页）": "Select tasks first (across pages)",
+    "所选任务里没有「失败 / 已取消」的": "No failed or cancelled task in the selection",
+    "所选任务里没有「排队中 / 进行中」的": "No queued or running task in the selection",
     "只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。": "Only affects the legacy UI (/ui/); the v2 UI always connects directly with SproxySig signatures.",
     "只影响旧版页面（/ui/ 的页面内数据面默认是否走隧道）；v2 页面始终直连 + SproxySig 签名。": "Only affects the legacy UI (/ui/ data plane default); the v2 UI always connects directly with SproxySig signatures.",
     "下载上限只能是整数（0 表示不限次数）": "Download limit must be an integer (0 means unlimited)",
