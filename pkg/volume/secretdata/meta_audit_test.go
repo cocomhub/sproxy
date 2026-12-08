@@ -288,3 +288,110 @@ func TestAuditMeta_OwnerIsExactWhenContainerShared(t *testing.T) {
 		t.Fatalf("可归因的缺失不得计入 unattributed：%d", rep.MissingUnattributed)
 	}
 }
+
+// TestAuditMeta_SoleRelFallbackWhenMetaNameMissing 索引条目缺 metaName（快照降级）时，
+// 「容器只对应一个文件」的归属必须仍能给出（否则可归因的缺失被打成 unattributed，无法修复）。
+func TestAuditMeta_SoleRelFallbackWhenMetaNameMissing(t *testing.T) {
+	t.Parallel()
+	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	ctx := context.Background()
+	const rel = "solo/a.bin"
+	body := bytes.Repeat([]byte("sole-rel-"), 700)
+	if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
+		int64(len(body)), time.Now().Unix()); werr != nil {
+		t.Fatalf("WriteFile: %v", werr)
+	}
+	sfs.mu.RLock()
+	var dir, chunk string
+	if e, ok := sfs.index[rel]; ok {
+		_ = sfs.ensureEntryMeta(ctx, e)
+		dir = e.dirSeg
+		if e.meta != nil && len(e.meta.Chunks) > 0 {
+			chunk = e.meta.Chunks[0].FileName
+		}
+		// 模拟「快照条目 metaName 丢失」：精确反查必然失败，只能靠容器唯一性兜底。
+		e.metaName = ""
+	}
+	sfs.mu.RUnlock()
+	if dir == "" || chunk == "" {
+		t.Fatal("夹具未拿到容器/分块名")
+	}
+	if derr := sfs.inner.Delete(ctx, path.Join(dir, chunk)); derr != nil {
+		t.Fatalf("删除分块: %v", derr)
+	}
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
+
+	rep, aerr := sfs.AuditMeta(ctx)
+	if aerr != nil {
+		t.Fatalf("AuditMeta: %v", aerr)
+	}
+	if len(rep.MissingOwners) != 1 || rep.MissingOwners[0] != rel {
+		t.Fatalf("容器唯一 ⇒ 归属应为 %q，实得 %v（unattributed=%d）",
+			rel, rep.MissingOwners, rep.MissingUnattributed)
+	}
+	if rep.MissingUnattributed != 0 {
+		t.Fatalf("兜底命中时不得计 unattributed：%d", rep.MissingUnattributed)
+	}
+}
+
+// TestAuditMeta_NoSoleFallbackForSharedContainer 兜底**只允许**在容器唯一时使用：
+// 同容器两个文件且 metaName 丢失 ⇒ 必须判 unattributed（宁可无主，也不把缺失错记到别人头上）。
+func TestAuditMeta_NoSoleFallbackForSharedContainer(t *testing.T) {
+	t.Parallel()
+	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	ctx := context.Background()
+	rels := []string{"shared2/a.bin", "shared2/b.bin"}
+	for _, rel := range rels {
+		body := bytes.Repeat([]byte("shared2-"+rel), 600)
+		if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
+			int64(len(body)), time.Now().Unix()); werr != nil {
+			t.Fatalf("WriteFile %s: %v", rel, werr)
+		}
+	}
+	sfs.mu.RLock()
+	var dir, chunk string
+	for _, rel := range rels {
+		if e, ok := sfs.index[rel]; ok {
+			_ = sfs.ensureEntryMeta(ctx, e)
+			if dir == "" {
+				dir = e.dirSeg
+			}
+			if rel == rels[1] && e.meta != nil && len(e.meta.Chunks) > 0 {
+				chunk = e.meta.Chunks[0].FileName
+			}
+			e.metaName = "" // 两条都丢 metaName ⇒ 精确反查失败
+		}
+	}
+	sfs.mu.RUnlock()
+	if dir == "" || chunk == "" {
+		t.Fatal("夹具未拿到容器/分块名")
+	}
+	if derr := sfs.inner.Delete(ctx, path.Join(dir, chunk)); derr != nil {
+		t.Fatalf("删除分块: %v", derr)
+	}
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
+
+	rep, aerr := sfs.AuditMeta(ctx)
+	if aerr != nil {
+		t.Fatalf("AuditMeta: %v", aerr)
+	}
+	if len(rep.MissingOwners) != 0 {
+		t.Fatalf("多文件容器不得兜底归因，实得 %v", rep.MissingOwners)
+	}
+	if rep.MissingUnattributed != rep.MissingChunks || rep.MissingChunks == 0 {
+		t.Fatalf("应全部判 unattributed（missing=%d unattributed=%d）",
+			rep.MissingChunks, rep.MissingUnattributed)
+	}
+}

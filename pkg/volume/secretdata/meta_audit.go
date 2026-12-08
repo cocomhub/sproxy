@@ -177,9 +177,16 @@ func (s *SecretdataFS) auditOneFileMeta(
 		// （真机 2026-12-08：审计报 A 缺块，A 自己并不缺，缺的是同容器的 B）。
 		if rel := s.relForMetaBlob(c, name); rel != "" {
 			p.owners = appendCapped(p.owners, rel)
+		} else if rel, ok := s.soleRelInContainer(c); ok {
+			// 索引里查不到该 metaName（快照条目的 metaName 缺失/元信息未回填），但该容器在索引里
+			// **只对应一个 rel** ⇒ 归属仍唯一确定（多文件容器不会命中这条兜底）。
+			p.owners = appendCapped(p.owners, rel)
 		} else {
 			// 该 meta 不在索引 ⇒ 无法归因（仍计入 MissingChunks，避免隐藏问题）。
+			// 必须留日志：否则 unattributed 只能看到一个数字，无从定位（真机排障全靠这行）。
 			p.missingUnattributed += missChunk
+			slog.Warn("secretdata: 审计发现无法归因的缺失分块",
+				"container", c, "meta", name, "count", missChunk, "chunks", p.samples)
 		}
 	}
 }
@@ -197,6 +204,26 @@ func (s *SecretdataFS) relForMetaBlob(container, metaName string) string {
 		}
 	}
 	return ""
+}
+
+// soleRelInContainer 返回该容器在索引里对应的**唯一** rel（多于一个/没有 ⇒ ok=false）。
+//
+// 用途：索引条目缺 metaName 时的归因兜底——容器只有一个文件时归属本来就唯一，
+// 多文件容器则**不猜**（宁可 unattributed 也不把缺失错记到别的文件）。
+func (s *SecretdataFS) soleRelInContainer(container string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var found string
+	for rel, e := range s.index {
+		if e == nil || e.dirSeg != container {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = rel
+	}
+	return found, found != ""
 }
 
 // verifiedMissingRefs 给出「**经现场复核确认**缺失的分块/parity」计数与样例。
