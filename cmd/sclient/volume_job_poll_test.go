@@ -15,13 +15,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// volume_meta_audit_printer_test.go 钉住 `volume meta-audit` 的**轮询输出纪律**：
+// volume_job_poll_test.go 钉住**异步任务轮询**的输出纪律（meta-audit 与 orphans 共用同一实现）：
 // 202 running 期间同一状态只打印一次（真机 2026-12-07：一次审计刷出十几行相同 JSON），
 // 终态（done/failed）必须完整打印且只打印一次；解析失败时**原样输出**，绝不吞数据。
 
-func TestMetaAuditPrinter_DedupesRunning(t *testing.T) {
+func TestJobStatePrinter_DedupesRunning(t *testing.T) {
 	t.Parallel()
-	var p metaAuditPrinter
+	var p jobStatePrinter
 	running := []byte(`{"success":true,"state":"running","started_at":"2026-12-07T10:14:04Z"}`)
 	final := []byte(`{"success":true,"state":"done","report":{"files":3}}`)
 	cases := []struct {
@@ -46,10 +46,10 @@ func TestMetaAuditPrinter_DedupesRunning(t *testing.T) {
 	}
 }
 
-// TestMetaAuditPrinter_StateChangeEmits 状态变化必须各打印一次。
-func TestMetaAuditPrinter_StateChangeEmits(t *testing.T) {
+// TestJobStatePrinter_StateChangeEmits 状态变化必须各打印一次。
+func TestJobStatePrinter_StateChangeEmits(t *testing.T) {
 	t.Parallel()
-	var p metaAuditPrinter
+	var p jobStatePrinter
 	if _, emit := p.Next([]byte(`{"state":"running","started_at":"A"}`), 202); !emit {
 		t.Fatal("首个 running 应打印")
 	}
@@ -61,10 +61,10 @@ func TestMetaAuditPrinter_StateChangeEmits(t *testing.T) {
 	}
 }
 
-// TestMetaAuditPrinter_NonJSONPassthrough 非 JSON（或旧版服务端）原样输出，不吞数据。
-func TestMetaAuditPrinter_NonJSONPassthrough(t *testing.T) {
+// TestJobStatePrinter_NonJSONPassthrough 非 JSON（或旧版服务端）原样输出，不吞数据。
+func TestJobStatePrinter_NonJSONPassthrough(t *testing.T) {
 	t.Parallel()
-	var p metaAuditPrinter
+	var p jobStatePrinter
 	line, emit := p.Next([]byte("plain text body"), 202)
 	if !emit || line != "plain text body" {
 		t.Fatalf("非 JSON 应原样输出：emit=%v line=%q", emit, line)
@@ -123,4 +123,36 @@ func nonEmptyLines(s string) []string {
 		}
 	}
 	return out
+}
+
+// TestPollOrphanAudit_PrintsOncePerState orphans 也复用同一去重实现（真机 2026-12-08：
+// 两个命令都曾把同一行 running 刷十几次）。
+func TestPollOrphanAudit_PrintsOncePerState(t *testing.T) {
+	t.Parallel()
+	running := []byte(`{"state":"running","started_at":"2026-12-08T06:04:05Z"}`)
+	done := []byte(`{"state":"done","report":{}}`)
+	c := &fakeOrphanClient{bodies: [][]byte{running, running, running, done}, codes: []int{202, 202, 202, 200}}
+	var out bytes.Buffer
+	cmd := newBareCmd(t)
+	if err := pollOrphanAudit(cmd, cli.IOStreams{Out: &out}, c, "vol", true, true, time.Millisecond); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if lines := nonEmptyLines(out.String()); len(lines) != 2 {
+		t.Fatalf("应只输出 running 一次 + done 一次，实际 %d 行：%q", len(lines), lines)
+	}
+}
+
+type fakeOrphanClient struct {
+	bodies [][]byte
+	codes  []int
+	i      int
+}
+
+func (f *fakeOrphanClient) VolumeOrphans(context.Context, string, bool) ([]byte, int, error) {
+	if f.i >= len(f.bodies) {
+		return nil, 0, errors.New("unexpected call")
+	}
+	b, c := f.bodies[f.i], f.codes[f.i]
+	f.i++
+	return b, c, nil
 }
