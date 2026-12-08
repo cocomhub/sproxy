@@ -104,38 +104,22 @@ func (q *quotaLocalFS) DirectURL(ctx context.Context, relPath string) (string, b
 }
 
 func (q *quotaLocalFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	pv, ok := q.inner.(meta.Provider)
-	if !ok {
-		return nil, fmt.Errorf("syncexec: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return pv.FileMeta(ctx, rel)
+	return syncpkg.FileMetaVia(ctx, q.inner, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）。
+
 func (q *quotaLocalFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	cp, ok := q.inner.(meta.ChecksumProvider)
-	if !ok {
-		return "", 0, fmt.Errorf("syncexec: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
-	}
-	return cp.ChecksumAndSize(ctx, rel)
+	return syncpkg.ChecksumAndSizeVia(ctx, q.inner, rel)
 }
 
 func (q *quotaLocalFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	r, ok := q.inner.(syncpkg.MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+	return syncpkg.RegisterMetaVia(ctx, q.inner, rel, size, sha256, mtime, extra)
 }
 
 func (q *quotaLocalFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	ue, ok := q.inner.(syncpkg.MetaExtraUpdater)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return ue.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, q.inner, rel, extra)
 }
-
 func (q *quotaLocalFS) IsLocalVolume() bool {
 	lv, ok := q.inner.(syncpkg.LocalVolume)
 	return ok && lv.IsLocalVolume()

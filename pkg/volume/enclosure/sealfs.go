@@ -140,27 +140,23 @@ func (s *SealFS) OpenRangeRead(ctx context.Context, p string, offset, size int64
 }
 
 // FileMeta 读 sidecar（meta.Provider）：与 OpenRead 同判据。
+
 func (s *SealFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
+	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.readErr(rel); err != nil {
 		return nil, err
 	}
-	pv, ok := s.FS.(meta.Provider)
-	if !ok {
-		return nil, fmt.Errorf("SealFS: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return pv.FileMeta(ctx, rel)
+	return syncpkg.FileMetaVia(ctx, s.FS, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）；同样先过封印读门。
+
 func (s *SealFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
+	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.readErr(rel); err != nil {
 		return "", 0, err
 	}
-	cp, ok := s.FS.(meta.ChecksumProvider)
-	if !ok {
-		return "", 0, fmt.Errorf("SealFS: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
-	}
-	return cp.ChecksumAndSize(ctx, rel)
+	return syncpkg.ChecksumAndSizeVia(ctx, s.FS, rel)
 }
 
 // DirectURL 直链：命中封印 ⇒ **抑制**（ok=false，与封装视图默认策略同口径）；未命中转发。
@@ -290,27 +286,23 @@ func (s *SealFS) ReserveSpace(ctx context.Context, relPath string, size int64) e
 }
 
 // RegisterMeta 属写面 ⇒ 命中封印拒绝；未封印时转发底层。
+
 func (s *SealFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
+	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.writeErr(rel); err != nil {
-		return err
+		return nil
 	}
-	r, ok := s.FS.(syncpkg.MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+	return syncpkg.RegisterMetaVia(ctx, s.FS, rel, size, sha256, mtime, extra)
 }
 
 // UpdateMetaExtra 旁路 sidecar 更新（MetaExtraUpdater）：属写面 ⇒ 命中封印拒绝。
+
 func (s *SealFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
+	// 封印判定先行：被封印路径的读/写必须与其它入口一致（不得绕过）。
 	if err := s.writeErr(rel); err != nil {
-		return err
+		return nil
 	}
-	u, ok := s.FS.(syncpkg.MetaExtraUpdater)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return u.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, s.FS, rel, extra)
 }
 
 // IsLocalVolume 转发本地性自述（不涉及路径）；底层未实现 = 外部卷（全仓「未实现默认外部」）。

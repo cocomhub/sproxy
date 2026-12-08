@@ -109,12 +109,9 @@ func (c *CachedFS) DirectURL(ctx context.Context, relPath string) (string, bool,
 }
 
 // UpdateMetaExtra 转发 sidecar Extra 更新（不改变内容，无需失效缓存）。
+
 func (c *CachedFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	u, ok := c.inner.(syncpkg.MetaExtraUpdater)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return u.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, c.inner, rel, extra)
 }
 
 // RegisterMeta 转发 presign 直传的 meta 登记；成功后失效该路径缓存（直传内容已替换
@@ -150,21 +147,15 @@ func (c *CachedFS) RapidRefresh(ctx context.Context, item syncpkg.VerifyItem) (b
 }
 
 // FileMeta 转发 sidecar 读取；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	pv, ok := c.inner.(meta.Provider)
-	if !ok {
-		return nil, fmt.Errorf("CachedFS: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return pv.FileMeta(ctx, rel)
+	return syncpkg.FileMetaVia(ctx, c.inner, rel)
 }
 
 // ChecksumAndSize 转发轻量校验路径；底层未实现 ⇒ ErrUnsupported。
+
 func (c *CachedFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	cp, ok := c.inner.(meta.ChecksumProvider)
-	if !ok {
-		return "", 0, fmt.Errorf("CachedFS: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
-	}
-	return cp.ChecksumAndSize(ctx, rel)
+	return syncpkg.ChecksumAndSizeVia(ctx, c.inner, rel)
 }
 
 // LookupByChecksum 转发「按内容反查」（只读）；底层未实现 ⇒ nil。

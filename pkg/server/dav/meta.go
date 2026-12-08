@@ -353,20 +353,13 @@ func (d *davMetaFS) DirectURL(ctx context.Context, relPath string) (string, bool
 
 // UpdateMetaExtra 转发旁路 Extra 更新能力（R21 透明装饰器契约）。
 // RegisterMeta 转发 presign 直传 meta 登记（DAV 包装层不改变内容坐标）。
+
 func (d *davMetaFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	r, ok := d.FS.(syncpkg.MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, d.bucketRel(rel), size, sha256, mtime, extra)
+	return syncpkg.RegisterMetaVia(ctx, d.FS, d.bucketRel(rel), size, sha256, mtime, extra)
 }
 
 func (d *davMetaFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	u, ok := d.FS.(syncpkg.MetaExtraUpdater)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return u.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, d.FS, rel, extra)
 }
 
 // 编译期能力断言（R21；须位于 var 块内——门禁按行首 `_ <Cap> = (*Type)(nil)` 匹配）。
@@ -377,21 +370,15 @@ var (
 
 // FileMeta 透传 sidecar 读取（内层未实现 → ErrUnsupported；本装饰器只做**写面重链**，
 // 读面证据由底层可信卷提供）。
+
 func (d *davMetaFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	pv, ok := d.FS.(meta.Provider)
-	if !ok {
-		return nil, fmt.Errorf("dav: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return pv.FileMeta(ctx, rel)
+	return syncpkg.FileMetaVia(ctx, d.FS, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）。
+
 func (d *davMetaFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	cp, ok := d.FS.(meta.ChecksumProvider)
-	if !ok {
-		return "", 0, fmt.Errorf("dav: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
-	}
-	return cp.ChecksumAndSize(ctx, rel)
+	return syncpkg.ChecksumAndSizeVia(ctx, d.FS, rel)
 }
 
 // ---- 能力平权断言（R21）----

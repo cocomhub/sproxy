@@ -18,6 +18,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 )
 
 // bareCapsFS 只满足 FS 接口、**不实现**任何可选能力（嵌入接口零值 ⇒ 未实现方法调用即 panic，
@@ -217,6 +219,64 @@ func TestForwarders_Batch2(t *testing.T) {
 			return []Entry{{Name: "own"}}, nil
 		}); err != nil || es[0].Name != "own" {
 			t.Fatalf("显式 fallback 未被采用: %+v %v", es, err)
+		}
+	})
+}
+
+// metaFS 实现「meta 读/登记/旁路更新」四个能力，值带可识别标记。
+type metaFS struct{ bareCapsFS }
+
+func (metaFS) FileMeta(context.Context, string) (*meta.FileMeta, error) {
+	return &meta.FileMeta{Name: "from-inner", Size: 11}, nil
+}
+func (metaFS) ChecksumAndSize(context.Context, string) (string, int64, error) {
+	return "sum-inner", 22, nil
+}
+func (metaFS) RegisterMeta(_ context.Context, rel string, _ int64, _ string, _ int64, _ map[string]any) error {
+	if rel != "registered" {
+		return errors.New("rel not passed through")
+	}
+	return nil
+}
+func (metaFS) UpdateMetaExtra(context.Context, string, map[string]any) error { return nil }
+
+func TestForwarders_Meta(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("实现时委托", func(t *testing.T) {
+		t.Parallel()
+		inner := metaFS{}
+		if fm, err := FileMetaVia(ctx, inner, "a"); err != nil || fm.Name != "from-inner" {
+			t.Fatalf("FileMetaVia 未委托: %+v %v", fm, err)
+		}
+		if sum, n, err := ChecksumAndSizeVia(ctx, inner, "a"); err != nil || sum != "sum-inner" || n != 22 {
+			t.Fatalf("ChecksumAndSizeVia 未委托: (%q,%d,%v)", sum, n, err)
+		}
+		if err := RegisterMetaVia(ctx, inner, "registered", 1, "", 0, nil); err != nil {
+			t.Fatalf("RegisterMetaVia 未原样透传 rel: %v", err)
+		}
+		if err := UpdateMetaExtraVia(ctx, inner, "a", map[string]any{"k": "v"}); err != nil {
+			t.Fatalf("UpdateMetaExtraVia 未委托: %v", err)
+		}
+	})
+
+	// 不支持时一律 ErrUnsupported；**不得**回落读内容或整份 meta（会掩盖「无 meta 证据」
+	// 或让热路径重新加载冷结构）。
+	t.Run("不支持时 ErrUnsupported", func(t *testing.T) {
+		t.Parallel()
+		bare := bareCapsFS{}
+		if fm, err := FileMetaVia(ctx, bare, "a"); fm != nil || !IsUnsupported(err) {
+			t.Fatalf("FileMeta 不支持 ⇒ (nil, ErrUnsupported)，got (%v,%v)", fm, err)
+		}
+		if _, _, err := ChecksumAndSizeVia(ctx, bare, "a"); !IsUnsupported(err) {
+			t.Fatalf("ChecksumAndSize 不支持 ⇒ ErrUnsupported，got %v", err)
+		}
+		if err := RegisterMetaVia(ctx, bare, "a", 1, "", 0, nil); !IsUnsupported(err) {
+			t.Fatalf("RegisterMeta 不支持 ⇒ ErrUnsupported，got %v", err)
+		}
+		if err := UpdateMetaExtraVia(ctx, bare, "a", nil); !IsUnsupported(err) {
+			t.Fatalf("UpdateMetaExtra 不支持 ⇒ ErrUnsupported，got %v", err)
 		}
 	})
 }

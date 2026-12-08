@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/cocomhub/sproxy/pkg/files/meta"
 )
 
 // ErrUnsupported 用于表达「底层未实现该可选能力」。
@@ -182,6 +184,47 @@ func SourceStatVia(ctx context.Context, inner FS, p string,
 		return fallback(ctx, p)
 	}
 	return inner.Stat(ctx, p)
+}
+
+// FileMetaVia 转发「读文件 meta」可选能力；底层未实现 ⇒ `nil, ErrUnsupported`。
+//
+// **不做回落**：meta 缺失与「底层不支持读 meta」是两种语义，回落读内容再合成 meta
+// 会掩盖「该卷没有 meta 证据」这一事实（需要区分时由调用方自行决定）。
+func FileMetaVia(ctx context.Context, inner FS, rel string) (*meta.FileMeta, error) {
+	if pv, ok := inner.(meta.Provider); ok {
+		return pv.FileMeta(ctx, rel)
+	}
+	return nil, fmt.Errorf("底层未实现 FileMeta: %w", ErrUnsupported)
+}
+
+// ChecksumAndSizeVia 转发「轻量摘要+大小」；底层未实现 ⇒ `("",0,ErrUnsupported)`。
+//
+// 不回落到 FileMeta：本能力存在的意义就是**避开冷结构 meta**，回落会让热路径
+// 重新加载整份 meta（性能收益消失）。
+func ChecksumAndSizeVia(ctx context.Context, inner FS, rel string) (string, int64, error) {
+	if cp, ok := inner.(meta.ChecksumProvider); ok {
+		return cp.ChecksumAndSize(ctx, rel)
+	}
+	return "", 0, fmt.Errorf("底层未实现 ChecksumAndSize: %w", ErrUnsupported)
+}
+
+// RegisterMetaVia 转发「presign 直传 meta 登记」；底层未实现 ⇒ ErrUnsupported。
+func RegisterMetaVia(ctx context.Context, inner FS, rel string, size int64, sha256 string,
+	mtime int64, extra map[string]any) error {
+	r, ok := inner.(MetaRegistrar)
+	if !ok {
+		return fmt.Errorf("底层未实现 RegisterMeta: %w", ErrUnsupported)
+	}
+	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+}
+
+// UpdateMetaExtraVia 转发「旁路 Extra 更新」；底层未实现 ⇒ ErrUnsupported。
+func UpdateMetaExtraVia(ctx context.Context, inner FS, rel string, extra map[string]any) error {
+	ue, ok := inner.(MetaExtraUpdater)
+	if !ok {
+		return fmt.Errorf("底层未实现 UpdateMetaExtra: %w", ErrUnsupported)
+	}
+	return ue.UpdateMetaExtra(ctx, rel, extra)
 }
 
 // IsUnsupported 报告错误是否表示「底层未实现该可选能力」。

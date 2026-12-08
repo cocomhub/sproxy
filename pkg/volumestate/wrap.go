@@ -367,37 +367,27 @@ func (f *CacheFS) DirectURL(ctx context.Context, relPath string) (string, bool, 
 }
 
 // FileMeta 委托 inner（meta.Provider：读侧分块校验 / 转存读回）。
+
 func (f *CacheFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
-	if pv, ok := f.inner.(meta.Provider); ok {
-		return pv.FileMeta(ctx, rel)
-	}
-	return nil, fmt.Errorf("volumestate: 底层未实现 FileMeta: %w", syncpkg.ErrUnsupported)
+	return syncpkg.FileMetaVia(ctx, f.inner, rel)
 }
 
 // ChecksumAndSize 转发可选能力（R21）。
+
 func (f *CacheFS) ChecksumAndSize(ctx context.Context, rel string) (string, int64, error) {
-	if cp, ok := f.inner.(meta.ChecksumProvider); ok {
-		return cp.ChecksumAndSize(ctx, rel)
-	}
-	return "", 0, fmt.Errorf("volumestate: 底层未实现 ChecksumAndSize: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ChecksumAndSizeVia(ctx, f.inner, rel)
 }
 
 // RegisterMeta 委托 inner（presign 直传 meta 登记；内容已在位，不改列表视图）。
+
 func (f *CacheFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
-	r, ok := f.inner.(syncpkg.MetaRegistrar)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 RegisterMeta: %w", syncpkg.ErrUnsupported)
-	}
-	return r.RegisterMeta(ctx, rel, size, sha256, mtime, extra)
+	return syncpkg.RegisterMetaVia(ctx, f.inner, rel, size, sha256, mtime, extra)
 }
 
 // UpdateMetaExtra 委托 inner（旁路标记；**不失效内容视图**——extra 不改变结构/内容）。
+
 func (f *CacheFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
-	ue, ok := f.inner.(syncpkg.MetaExtraUpdater)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 UpdateMetaExtra: %w", syncpkg.ErrUnsupported)
-	}
-	return ue.UpdateMetaExtra(ctx, rel, extra)
+	return syncpkg.UpdateMetaExtraVia(ctx, f.inner, rel, extra)
 }
 
 // WithStagingQuota 委托 inner（自管 staging 配额）。
