@@ -512,12 +512,15 @@ func (c *FileClient) ResolveIssue(ctx context.Context, id, note string) error {
 //
 // 与 ResolveIssue 的区别：resolved 表示「问题已处置」；reopen 表示「能力已补齐，让它再跑一次」
 // （真机 2026-12-07：运维配好自动修复后，此前转人工的缺块事项需要一键重排，而不是先谎报"已解决"）。
-func (c *FileClient) ReopenIssue(ctx context.Context, id string) error {
+func (c *FileClient) ReopenIssue(ctx context.Context, id string, force bool) error {
 	if id == "" {
 		return fmt.Errorf("缺少事项 id")
 	}
 	q := url.Values{}
 	q.Set("id", id)
+	if force {
+		q.Set("force", "1")
+	}
 	var out struct {
 		OK bool `json:"ok"`
 	}

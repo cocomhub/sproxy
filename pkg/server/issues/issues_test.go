@@ -400,10 +400,7 @@ func TestManager_Reopen(t *testing.T) {
 	if it.Status != StatusNeedsHuman {
 		t.Fatalf("不可重试项应为 needs_human，实际 %s", it.Status)
 	}
-	m.mu.Lock()
-	m.items[it.ID].Retryable = true // 运维补齐能力后，事项变为可重试
-	m.mu.Unlock()
-	if !m.Reopen(it.ID) {
+	if !m.Reopen(it.ID, true) { // force：清除「上报时记为不可重试」的过期标记
 		t.Fatal("应成功重排")
 	}
 	got, _ := m.Get(it.ID)
@@ -416,7 +413,7 @@ func TestManager_Reopen(t *testing.T) {
 	if !got.NextRetryAt.After(clk.now) {
 		t.Fatal("重排必须给出下次重试时刻（避免与当前 tick 竞争）")
 	}
-	if m.Reopen("不存在") {
+	if m.Reopen("不存在", true) {
 		t.Fatal("不存在的事项应返回 false")
 	}
 }

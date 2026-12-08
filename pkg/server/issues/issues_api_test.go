@@ -269,12 +269,8 @@ func TestIssuesAPI_Reopen(t *testing.T) {
 	t.Parallel()
 	api, center := newIssuesAPIForTest(t)
 	it := center.Manager().Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/b.bin", Retryable: false})
-	center.Manager().mu.Lock()
-	center.Manager().items[it.ID].Retryable = true
-	center.Manager().mu.Unlock()
-
 	rec := httptest.NewRecorder()
-	api.handleReopen(rec, httptest.NewRequest(http.MethodPost, "/issues/reopen?id="+it.ID, nil))
+	api.handleReopen(rec, httptest.NewRequest(http.MethodPost, "/issues/reopen?id="+it.ID+"&force=1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("应 200，实际 %d（body=%s）", rec.Code, rec.Body.String())
 	}
