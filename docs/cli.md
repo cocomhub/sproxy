@@ -464,6 +464,9 @@ sclient cache entries mydisk-cipher --volume mydisk --prefix s/pEvN --limit 200 
 清空某卷的**本地缓存**（只删本地副本，远端数据不受影响）。与服务端
 `POST /api/cache/purge` 同一语义，**不新增任何放行**：
 
+- 删除顺序：**先删数据文件，最后摘状态记录**；文件删除失败的条目保留记录并返回错误（可重试），
+  避免状态先清后留下无记录的孤儿缓存文件。
+
 ```bash
 sclient cache purge baidu --yes                # 清空整卷
 sclient cache purge baidu --path jav/a --yes    # 只清该前缀

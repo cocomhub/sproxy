@@ -176,15 +176,31 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 		p.mu.Unlock()
 		return 0, 0, localOnly, ErrAwaitingUploadPending
 	}
-	removed, bytes = p.detachPurgedLocked(matched)
-	p.mu.Unlock()
-
+	// **先删数据文件、最后摘状态记录**（用户 2026-12-08 裁定）：旧顺序先摘记录再删文件，
+	// 文件删除失败会留下无状态记录的孤儿缓存文件。这里在**同一临界区**内先删物理文件，
+	// 仅对删除成功的条目摘记录；失败条目保留记录（可重试），并汇总错误返回。
+	// 代价：清空期间持 p.mu（运维低频入口；换取「数据文件 → meta/状态」的顺序与可重试性）。
 	var errs []error
+	failed := make(map[EntryRef]struct{})
 	for _, e := range matched {
 		if rerr := p.removeEntryFile(e); rerr != nil {
 			errs = append(errs, rerr)
+			failed[e.Ref()] = struct{}{}
 		}
 	}
+	if len(failed) == 0 {
+		removed, bytes = p.detachPurgedLocked(matched)
+	} else {
+		kept := make([]Entry, 0, len(matched))
+		for _, e := range matched {
+			if _, bad := failed[e.Ref()]; !bad {
+				kept = append(kept, e)
+			}
+		}
+		removed, bytes = p.detachPurgedLocked(kept)
+	}
+	p.mu.Unlock()
+
 	if ferr := p.store.Flush(); ferr != nil {
 		errs = append(errs, ferr)
 	}
