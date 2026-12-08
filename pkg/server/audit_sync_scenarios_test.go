@@ -29,7 +29,7 @@ func TestAuditScenario_SyncTaskCreate(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sync/tasks", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		h.syncCreateTask(w, r)
+		h.syncView.HandleCreateTask(w, r)
 	})
 
 	body := strings.NewReader(`{"direction":"push","remote":"userdisk1"}`)

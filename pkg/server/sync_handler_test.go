@@ -379,11 +379,11 @@ func syncOwnerMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/sync/tasks", wrap(h.syncCreateTask))
-	mux.HandleFunc("GET /api/sync/tasks", wrap(h.syncListTasks))
-	mux.HandleFunc("GET /api/sync/tasks/{id}", wrap(h.syncGetTask))
-	mux.HandleFunc("POST /api/sync/tasks/{id}/cancel", wrap(h.syncCancelTask))
-	mux.HandleFunc("DELETE /api/sync/tasks/{id}", wrap(h.syncDeleteTask))
+	mux.HandleFunc("POST /api/sync/tasks", wrap(h.syncView.HandleCreateTask))
+	mux.HandleFunc("GET /api/sync/tasks", wrap(h.syncView.HandleListTasks))
+	mux.HandleFunc("GET /api/sync/tasks/{id}", wrap(h.syncView.HandleGetTask))
+	mux.HandleFunc("POST /api/sync/tasks/{id}/cancel", wrap(h.syncView.HandleCancelTask))
+	mux.HandleFunc("DELETE /api/sync/tasks/{id}", wrap(h.syncView.HandleDeleteTask))
 	return mux
 }
 

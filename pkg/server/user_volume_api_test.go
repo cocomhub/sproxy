@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/syncview"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
@@ -76,6 +78,7 @@ func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *uservolu
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	if withSync {
@@ -475,6 +478,7 @@ func TestCreateUserVolume_Wrapper_OwnerIsolation(t *testing.T) {
 	}
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
+	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	muxAlice := userVolWrap(h, "alice")
