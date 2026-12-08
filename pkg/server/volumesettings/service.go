@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumesettings
 
 // volume_settings_api.go 实现**卷详情与设置分区**的 HTTP 面
 // （设计 docs/designs/2026-11-26-secretdata-block-policy-rules.md §8）。
@@ -31,7 +31,9 @@ import (
 	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/storage"
 
+	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
@@ -45,7 +47,6 @@ import (
 )
 
 // auditActionVolumeSettingsUpdate 是「写卷设置」的业务审计动作（R35-b 登记项）。
-const auditActionVolumeSettingsUpdate = "volume_settings_update"
 
 // 业务审计结果取值（**必须**用既有契约 success/denied/error）：审计控制台、/api/audit?result=
 // 筛选与通知规则都按这套值判定；自造 ok/failed 会让成功事件显示成红「失败」且筛不到。
@@ -71,12 +72,12 @@ type volumeSettingsAccess struct {
 //	② 写权限：卷在**请求者自己的**用户卷内 ⇒ 允许；否则需 admin ⇒ 否则 403。
 //
 // 读只需 ①。返回 (ok=false, status) 时调用方直接回该状态码（并记审计）。
-func (h *Handlers) resolveVolumeSettingsAccess(r *http.Request, name string, write bool) (volumeSettingsAccess, int, string) {
-	owner := normalizeOwner(ownerFromRequest(r))
-	if h.volSet == nil {
+func (s *Service) ResolveAccess(r *http.Request, name string, write bool) (volumeSettingsAccess, int, string) {
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	if s.set() == nil {
 		return volumeSettingsAccess{}, http.StatusServiceUnavailable, "卷功能未装配"
 	}
-	visible := externalsource.EgressVisibleView(volume.AllowedVolumes(h.volSet.All(), owner), owner)
+	visible := externalsource.EgressVisibleView(volume.AllowedVolumes(s.set().All(), owner), owner)
 	var vol volume.Volume
 	found := false
 	for _, v := range visible {
@@ -90,11 +91,11 @@ func (h *Handlers) resolveVolumeSettingsAccess(r *http.Request, name string, wri
 	}
 	// **be 可以为 nil**：本地卷（默认卷）没有外部后端，但它是可见卷、卷表里有「详情」按钮
 	// ⇒ 必须 200 + 空 settings（「此卷暂无可调配置」），不能报「卷不存在」。
-	be := h.volSet.External(name)
+	be := s.set().External(name)
 	if !write {
 		return volumeSettingsAccess{vol: vol, be: be}, http.StatusOK, ""
 	}
-	if h.isOwnUserVolume(r, owner, name) {
+	if s.isOwnUserVolume(r, owner, name) {
 		return volumeSettingsAccess{vol: vol, be: be}, http.StatusOK, ""
 	}
 	if roleOfRequest(r) != string(accesskey.RoleAdmin) {
@@ -106,11 +107,12 @@ func (h *Handlers) resolveVolumeSettingsAccess(r *http.Request, name string, wri
 
 // isOwnUserVolume 报告 name 是否属于请求者自己的用户卷。
 // 用**请求者自己的** store 查询（不做跨 owner 扫描：O(owners) 且会引入新的枚举面）。
-func (h *Handlers) isOwnUserVolume(r *http.Request, owner, name string) bool {
-	if h.userVolumes == nil {
+func (s *Service) isOwnUserVolume(r *http.Request, owner, name string) bool {
+	uv := s.userVols()
+	if uv == nil {
 		return false
 	}
-	v, err := h.userVolumes.Get(owner, name)
+	v, err := uv.Get(owner, name)
 	return err == nil && v != nil
 }
 
@@ -125,15 +127,8 @@ func roleOfRequest(r *http.Request) string {
 
 // auditSettings 记录设置面审计（成功与拒绝都记；Detail 只含分区/条数/摘要，**不含规则全文**）。
 // 分区名并入 Object（`<卷名>/<分区>`），避免为它单开一个不存在的审计字段。
-func (h *Handlers) auditSettings(ctx context.Context, name, section, result, detail string) {
-	h.RecordAudit(ctx, AuditEvent{
-		Action:     auditActionVolumeSettingsUpdate,
-		ObjectType: "volume",
-		Object:     name + "/" + section,
-		Result:     result,
-		Detail:     detail,
-		Volume:     name,
-	})
+func (s *Service) auditSettings(ctx context.Context, name, section, result, detail string) {
+	s.audit(ctx, name, section, result, detail)
 }
 
 // settingsSummary 生成规则载荷的**摘要**（条数 + 前 8 位 sha256），审计用。
@@ -156,17 +151,21 @@ func settingsSummary(payload []byte) string {
 }
 
 // volumeDetailHandler 处理 GET /api/volumes/{name}/detail：基础信息 + 设置分区 + 能力列表。
-func (h *Handlers) volumeDetailHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleDetail(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	name := r.PathValue("name")
-	acc, status, msg := h.resolveVolumeSettingsAccess(r, name, false)
+	acc, status, msg := s.ResolveAccess(r, name, false)
 	if status != http.StatusOK {
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	usage, _, state := h.volumeStatusMeta(acc.vol, normalizeOwner(ownerFromRequest(r)))
-	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷的惰性补注入
+	usage, _, state := s.statusMeta(acc.vol, storage.NormalizeOwner(authn.ActorFrom(r.Context())))
+	s.EnsureStoreInjected(name, acc.be) // 运行期新建卷的惰性补注入
 	caps := []string{}
-	settings, ok, serr := h.collectAllVolumeSettings(r.Context(), name, acc.be)
+	settings, ok, serr := s.collectAll(r.Context(), name, acc.be)
 	if serr != nil {
 		// 读取失败与「没有可调配置」必须可区分：把服务端故障显示成「暂无可调配置」会让
 		// 运维以为卷型不支持，从而彻底放弃排查。
@@ -181,7 +180,7 @@ func (h *Handlers) volumeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{
 		"volume": map[string]any{
 			"name": acc.vol.Name, "type": acc.vol.Type, "mode": string(acc.vol.ACL.Mode),
-			"capacity": volumeDisplayCapacity(h.volSet, acc.vol), "usage": usage, "state": state,
+			"capacity": s.displayCapacity(acc.vol), "usage": usage, "state": state,
 		},
 		"capabilities": caps,
 		"settings":     settings,
@@ -189,15 +188,19 @@ func (h *Handlers) volumeDetailHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // volumeSettingsGetHandler 处理 GET /api/volumes/{name}/settings：只返回分区列表。
-func (h *Handlers) volumeSettingsGetHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleGet(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	name := r.PathValue("name")
-	acc, status, msg := h.resolveVolumeSettingsAccess(r, name, false)
+	acc, status, msg := s.ResolveAccess(r, name, false)
 	if status != http.StatusOK {
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	h.ensureSettingsStoreInjected(name, acc.be)
-	settings, _, serr := h.collectAllVolumeSettings(r.Context(), name, acc.be)
+	s.EnsureStoreInjected(name, acc.be)
+	settings, _, serr := s.collectAll(r.Context(), name, acc.be)
 	if serr != nil {
 		slog.Warn("volume settings: 读取设置分区失败", "volume", name, "error", serr)
 		httpjson.Send(w, http.StatusInternalServerError,
@@ -211,7 +214,7 @@ func (h *Handlers) volumeSettingsGetHandler(w http.ResponseWriter, r *http.Reque
 //
 // 三态：`ErrUnsupported`（包装器表达「inner 没这个能力」）⇒ (空列表, false, nil)；
 // 其它错误 ⇒ (空列表, true, err) 让调用方回 5xx——**不能**把服务端故障伪装成「没有配置」。
-func (h *Handlers) collectVolumeSettings(ctx context.Context, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
+func (s *Service) collect(ctx context.Context, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
 	sp, ok := be.(registry.SettingsProvider)
 	if !ok {
 		return []registry.VolumeSettings{}, false, nil
@@ -230,23 +233,27 @@ func (h *Handlers) collectVolumeSettings(ctx context.Context, be registry.Extern
 }
 
 // volumeSettingsPutHandler 处理 PUT /api/volumes/{name}/settings/{section}。
-func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandlePut(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	name, section := r.PathValue("name"), r.PathValue("section")
-	acc, status, msg := h.resolveVolumeSettingsAccess(r, name, true)
+	acc, status, msg := s.ResolveAccess(r, name, true)
 	if status != http.StatusOK {
-		h.auditSettings(r.Context(), name, section, "denied", msg)
+		s.auditSettings(r.Context(), name, section, "denied", msg)
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	h.ensureSettingsStoreInjected(name, acc.be) // 运行期新建卷：首次保存前补注入
+	s.EnsureStoreInjected(name, acc.be) // 运行期新建卷：首次保存前补注入
 	if section == volumecache.CacheSettingsSection {
 		// 缓存开关是**装配层**分区（策略/池/装饰器都在缓存装配里），不分派给后端。
-		h.cacheWiring.HandleCacheSettingsPut(w, r, name, section)
+		s.cacheWiring.HandleCacheSettingsPut(w, r, name, section)
 		return
 	}
 	sw, ok := acc.be.(registry.SettingsWriter)
 	if !ok {
-		h.auditSettings(r.Context(), name, section, auditResultDenied, "卷不支持设置写入")
+		s.auditSettings(r.Context(), name, section, auditResultDenied, "卷不支持设置写入")
 		httpjson.Send(w, http.StatusMethodNotAllowed,
 			map[string]any{"success": false, "message": "该卷不支持设置写入"})
 		return
@@ -255,13 +262,13 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 	payload, rerr := io.ReadAll(r.Body)
 	if rerr != nil {
 		// 超限（MaxBytesReader）也走 400：属于客户端输入问题，且不回内部细节。
-		h.auditSettings(r.Context(), name, section, auditResultError, "请求体读取失败")
+		s.auditSettings(r.Context(), name, section, auditResultError, "请求体读取失败")
 		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": "请求体读取失败（超限或非法）"})
 		return
 	}
 	if uerr := sw.UpdateSettings(r.Context(), section, payload); uerr != nil {
 		code := settingsErrorStatus(uerr)
-		h.auditSettings(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
+		s.auditSettings(r.Context(), name, section, auditResultError, safeSettingsError(uerr))
 		// 客户端错误回原文（含规则下标，便于精确定位）；服务端内部错误只回通用文案
 		// （CLAUDE.md：不把原始 error 抛给客户端，可能含路径/驱动细节）。
 		msg := uerr.Error()
@@ -272,9 +279,9 @@ func (h *Handlers) volumeSettingsPutHandler(w http.ResponseWriter, r *http.Reque
 		httpjson.Send(w, code, map[string]any{"success": false, "message": msg})
 		return
 	}
-	h.auditSettings(r.Context(), name, section, auditResultSuccess, settingsSummary(payload))
+	s.auditSettings(r.Context(), name, section, auditResultSuccess, settingsSummary(payload))
 	// 回显新版本（从后端重新读，保证与持久化一致）。
-	sections, _, _ := h.collectAllVolumeSettings(r.Context(), name, acc.be)
+	sections, _, _ := s.collectAll(r.Context(), name, acc.be)
 	version := int64(0)
 	for _, s := range sections {
 		if s.Key != section {
@@ -307,47 +314,21 @@ func settingsErrorStatus(err error) int {
 func safeSettingsError(err error) string {
 	switch settingsErrorStatus(err) {
 	case http.StatusBadRequest, http.StatusConflict, http.StatusMethodNotAllowed:
-		return truncateRunes(err.Error(), 200)
+		return truncRunes(err.Error(), 200)
 	default:
 		return "内部错误"
 	}
 }
 
-// AttachVolumeSettingsStores 把「卷设置持久化后端」注入到支持它的卷后端
-// （在 setupStateStore 之后调用：StateStore 晚于卷装配才可用）。
-//
-// stateStore 为 nil ⇒ 注入 nil：后端据此把分区标为只读（不静默只改内存）。
-func AttachVolumeSettingsStores(h *Handlers) {
-	if h == nil || h.volSet == nil {
-		return
-	}
-	if h.stateStore == nil {
-		// 默认单机部署（state_store.type 缺省/local 且非集群）不会装配 StateStore，但
-		// LocalStateStore 本就实现了 Get/Put/CAS ⇒ 用**轻量本地实例**兜底，让「卷设置
-		// 持久化」在默认部署下也成立。**不调 SetStateStore**：那会把分享/索引也切到
-		// StateStore 后端（更大的行为变更，不属于本功能）。
-		h.volumeSettingsLocalStore = state.NewLocalStateStore(h.volumeSettingsStateDir(), nil)
-	}
-	for _, v := range h.volSet.All() {
-		be := h.volSet.External(v.Name)
-		if be == nil {
-			continue
-		}
-		h.ensureSettingsStoreInjected(v.Name, be)
-	}
-	// 缓存开关（装配层分区）同样需要持久化后端：此刻 StateStore/本地兜底已就绪，
-	// 绑定后立即把持久化的运行期开关应用到已装配的缓存装饰器（启动收敛）。
-	if h.cacheWiring != nil {
-		h.cacheWiring.BindSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore()))
-	}
-}
-
 // volumeSettingsStateDir 返回卷设置本地兜底存储目录（`<存储根>/state/volume-settings`）。
 // 与 StateStore 的 `<存储根>/state` 同根不同子目录：即便将来启用 StateStore 也不会互相干扰。
-func (h *Handlers) volumeSettingsStateDir() string {
+func (s *Service) StateDir() string {
+	if s == nil {
+		return ""
+	}
 	root := ""
-	if h.cfgPtr != nil {
-		if cfg := h.cfgPtr.Load(); cfg != nil {
+	if s.cfg != nil {
+		if cfg := s.cfg(); cfg != nil {
 			root = cfg.StorageRoot
 		}
 	}
@@ -357,26 +338,26 @@ func (h *Handlers) volumeSettingsStateDir() string {
 	return filepath.Join(root, "state", "volume-settings")
 }
 
-// settingsInjectState 是注入结果的三态（值类型见下方常量）。
+// InjectState 是注入结果的三态（值类型见下方常量）。
 //
 // 为什么要三态：「后端未实现该可选能力」与「注入真失败」必须区别对待——
 //   - 未实现（`sync.ErrUnsupported`）：**能力缺口不是故障**，记一次后不再重试、不再 WARN
 //     （真机每天 10 条 `注入持久化后端失败 volume=mykeys` 就是这类噪声）；
 //   - 真失败：不缓存结果，下次刷新继续重试并保留 WARN（可观测故障）。
-type settingsInjectState int
+type InjectState int
 
 const (
-	// settingsInjectApplied 表示持久化后端已成功注入。
-	settingsInjectApplied settingsInjectState = iota + 1
-	// settingsInjectUnsupported 表示后端明确未实现该可选能力（只读是设计内行为）。
-	settingsInjectUnsupported
+	// InjectApplied 表示持久化后端已成功注入。
+	InjectApplied InjectState = iota + 1
+	// InjectUnsupported 表示后端明确未实现该可选能力（只读是设计内行为）。
+	InjectUnsupported
 )
 
-// settingsStoreInjected 记录「已注入过持久化后端的后端」及其结果状态。
+// StoreInjected 记录「已注入过持久化后端的后端」及其结果状态。
 //
 // 键 = `<卷名> + 后端实例指针`：只按卷名会让「卷被删除后重建」（新后端实例）复用旧的
 // 「已注入」标记而**跳过注入**（该卷设置永久只读）。包级 map 在测试间也会串味。
-var settingsStoreInjected sync.Map
+var StoreInjected sync.Map
 
 // forgetVolumeSettings 在**卷被删除**时清掉它的持久化设置与注入缓存。
 //
@@ -384,8 +365,11 @@ var settingsStoreInjected sync.Map
 // 重建**的卷会静默继承旧规则——规则含路径语义，属跨身份残留状态（旧卷主可能仍能用规则影响
 // 新卷主的文件布局）。与「容量计数文件保留」不同：本功能是**配置**而非占用事实，重建应从
 // 默认/基线开始。
-func (h *Handlers) forgetVolumeSettings(ctx context.Context, name string) {
-	if store := registry.NewStateSettingsStore(h.settingsStateStore()); store != nil {
+func (s *Service) Forget(ctx context.Context, name string) {
+	if s == nil {
+		return
+	}
+	if store := registry.NewStateSettingsStore(s.storeOrLocal()); store != nil {
 		if err := store.Delete(ctx, name); err != nil {
 			slog.Warn("volume settings: 删除卷设置失败（同名重建可能继承旧规则）", "volume", name, "error", err)
 		}
@@ -398,35 +382,35 @@ func (h *Handlers) forgetVolumeSettings(ctx context.Context, name string) {
 	}
 	// 注入缓存按「卷名+后端实例」为键：逐条清掉该卷名下的全部条目。
 	prefix := name + "|"
-	settingsStoreInjected.Range(func(k, _ any) bool {
+	StoreInjected.Range(func(k, _ any) bool {
 		if key, ok := k.(string); ok && strings.HasPrefix(key, prefix) {
-			settingsStoreInjected.Delete(k)
+			StoreInjected.Delete(k)
 		}
 		return true
 	})
 }
 
-// settingsReloadOutcome 是「重载卷设置」的**三态结论**（安全审查 2026-11-27）。
+// ReloadOutcome 是「重载卷设置」的**三态结论**（安全审查 2026-11-27）。
 //
 // 为什么必须三态：包装器（capacity.Backend）**恒实现** SettingsReloader（inner 未实现时返回
 // 专用哨兵）⇒ 「接口断言」不能代表「真的支持重载」。文案与审计必须基于**结果**。
-type settingsReloadOutcome int
+type ReloadOutcome int
 
 const (
-	// settingsReloaded 表示确实从持久化后端重新载入并生效。
-	settingsReloaded settingsReloadOutcome = iota
-	// settingsReloadNotSupported 表示该后端没有严格重载语义（只有装配式注入）。
-	settingsReloadNotSupported
-	// settingsReloadFailed 表示重载真的失败（错误必须可见，不得当作成功）。
-	settingsReloadFailed
+	// Reloaded 表示确实从持久化后端重新载入并生效。
+	Reloaded ReloadOutcome = iota
+	// ReloadNotSupported 表示该后端没有严格重载语义（只有装配式注入）。
+	ReloadNotSupported
+	// ReloadFailed 表示重载真的失败（错误必须可见，不得当作成功）。
+	ReloadFailed
 )
 
 // String 供日志/审计使用（低基数、无内部细节）。
-func (o settingsReloadOutcome) String() string {
+func (o ReloadOutcome) String() string {
 	switch o {
-	case settingsReloaded:
+	case Reloaded:
 		return "reloaded"
-	case settingsReloadNotSupported:
+	case ReloadNotSupported:
 		return "not_supported"
 	default:
 		return "failed"
@@ -441,39 +425,45 @@ func (o settingsReloadOutcome) String() string {
 // 错误分类（安全审查）：只有**专用哨兵** ErrSettingsReloadNotImplemented 才判「不支持」；
 // 其余任何错误（包括 inner 意外 wrap 了通用 ErrUnsupported）都判 failed —— 绝不让真实失败
 // 落回「吞错」的装配式注入而变成成功回执。
-func (h *Handlers) volumeSettingsRefreshOutcome(ctx context.Context, name string, be registry.ExternalBackend) (settingsReloadOutcome, error) {
+func (s *Service) RefreshOutcome(ctx context.Context, name string, be registry.ExternalBackend) (ReloadOutcome, error) {
+	if s == nil {
+		return ReloadNotSupported, nil
+	}
 	if be == nil {
-		return settingsReloadNotSupported, nil
+		return ReloadNotSupported, nil
 	}
 	if rl, ok := be.(registry.SettingsReloader); ok {
 		err := rl.ReloadSettings(ctx)
 		switch {
 		case err == nil:
 			slog.Info("volume settings: refresh 触发规则重载", "volume", name)
-			return settingsReloaded, nil
+			return Reloaded, nil
 		case errors.Is(err, registry.ErrSettingsReloadNotImplemented):
-			return settingsReloadNotSupported, nil
+			return ReloadNotSupported, nil
 		default:
 			slog.Warn("volume settings: 重载失败", "volume", name, "error", err)
-			return settingsReloadFailed, err
+			return ReloadFailed, err
 		}
 	}
 	// 完全没实现 Reloader 的旧后端：走装配式注入（保持既有行为），但结论是「不支持严格重载」，
 	// 不能对外宣称「已重载」。
 	if setter, ok := be.(registry.SettingsStoreSetter); ok {
-		if err := setter.SetSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore())); err != nil {
+		if err := setter.SetSettingsStore(registry.NewStateSettingsStore(s.storeOrLocal())); err != nil {
 			slog.Warn("volume settings: 装配式注入失败", "volume", name, "error", err)
-			return settingsReloadFailed, err
+			return ReloadFailed, err
 		}
 	}
-	return settingsReloadNotSupported, nil
+	return ReloadNotSupported, nil
 }
 
 // volumeSettingsRefresh 是 outcome 版本的便捷包装（只需要「是否成功」的调用方用）。
-func (h *Handlers) volumeSettingsRefresh(ctx context.Context, name string) error {
-	be := h.volSet.External(name)
-	outcome, err := h.volumeSettingsRefreshOutcome(ctx, name, be)
-	if outcome == settingsReloadFailed {
+func (s *Service) Refresh(ctx context.Context, name string) error {
+	if s == nil {
+		return nil
+	}
+	be := s.set().External(name)
+	outcome, err := s.RefreshOutcome(ctx, name, be)
+	if outcome == ReloadFailed {
 		return fmt.Errorf("重载卷设置失败: %w", err)
 	}
 	return nil
@@ -481,21 +471,24 @@ func (h *Handlers) volumeSettingsRefresh(ctx context.Context, name string) error
 
 // settingsStateStore 返回卷设置用的持久化后端：优先装配好的 StateStore，其次本地兜底。
 //
-// **必须显式判 nil 再赋值**（不能 `st := h.stateStore; if st == nil { st = h.volumeSettingsLocalStore }`）：
+// **必须显式判 nil 再赋值**（不能 `st := s.stateStore; if st == nil { st = s.localStore }`）：
 // 把 nil 的 `*state.LocalStateStore` 赋给 `state.StateStore` 接口会得到**非 nil 接口**
 // （typed-nil），`NewStateSettingsStore` 的 `st == nil` 判空失效 ⇒ 包出一个调用即 panic 的实现。
-func (h *Handlers) settingsStateStore() state.StateStore {
-	if h.stateStore != nil {
-		return h.stateStore
+func (s *Service) storeOrLocal() state.StateStore {
+	if s == nil {
+		return nil
 	}
-	if h.volumeSettingsLocalStore != nil {
-		return h.volumeSettingsLocalStore
+	if st := s.StateStoreFn(); st != nil {
+		return st
+	}
+	if s.localStore != nil {
+		return s.localStore
 	}
 	return nil
 }
 
-// settingsInjectKey 生成注入缓存的键（卷名 + 后端实例地址）。
-func settingsInjectKey(name string, be registry.ExternalBackend) string {
+// InjectKey 生成注入缓存的键（卷名 + 后端实例地址）。
+func InjectKey(name string, be registry.ExternalBackend) string {
 	return fmt.Sprintf("%s|%p", name, be)
 }
 
@@ -504,7 +497,10 @@ func settingsInjectKey(name string, be registry.ExternalBackend) string {
 // 为什么需要惰性路径：`AttachVolumeSettingsStores` 在启动时跑一次，而运行期经
 // `POST /api/volumes/user` 新建的卷在那之后才存在 ⇒ 若不补注入，用户新建卷打开详情
 // 永远是只读，直到重启进程。
-func (h *Handlers) ensureSettingsStoreInjected(name string, be registry.ExternalBackend) {
+func (s *Service) EnsureStoreInjected(name string, be registry.ExternalBackend) {
+	if s == nil {
+		return
+	}
 	if be == nil {
 		return
 	}
@@ -512,36 +508,53 @@ func (h *Handlers) ensureSettingsStoreInjected(name string, be registry.External
 	if !ok {
 		return
 	}
-	key := settingsInjectKey(name, be)
-	if v, done := settingsStoreInjected.Load(key); done {
+	key := InjectKey(name, be)
+	if v, done := StoreInjected.Load(key); done {
 		// 已注入 / 已知不支持 ⇒ 都是终态（不重试）。真失败不落缓存 ⇒ 下次仍会重试。
 		_ = v
 		return
 	}
-	if err := setter.SetSettingsStore(registry.NewStateSettingsStore(h.settingsStateStore())); err != nil {
+	if err := setter.SetSettingsStore(registry.NewStateSettingsStore(s.storeOrLocal())); err != nil {
 		if errors.Is(err, syncpkg.ErrUnsupported) {
 			// 能力缺口（如 mykeys 后端没有设置存储）：只读是设计内行为，记一次即止。
-			settingsStoreInjected.Store(key, settingsInjectUnsupported)
+			StoreInjected.Store(key, InjectUnsupported)
 			slog.Debug("volume settings: 该卷后端不支持持久化设置（分区只读）", "volume", name)
 			return
 		}
 		slog.Warn("volume settings: 注入持久化后端失败（该卷设置将只读）", "volume", name, "error", err)
 		return
 	}
-	settingsStoreInjected.Store(key, settingsInjectApplied)
+	StoreInjected.Store(key, InjectApplied)
 }
 
 // collectAllVolumeSettings 合并后端分区与缓存分区（缓存分区由缓存服务持有）。
-func (h *Handlers) collectAllVolumeSettings(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
-	sections, ok, err := h.collectVolumeSettings(ctx, be)
+func (s *Service) collectAll(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
+	sections, ok, err := s.collect(ctx, be)
 	if err != nil {
 		return nil, ok, err
 	}
-	if h.cacheWiring != nil {
-		if sec, has, cerr := h.cacheWiring.CacheVolumeSettingsSection(ctx, name); cerr == nil && has {
+	if s.cacheWiring != nil {
+		if sec, has, cerr := s.cacheWiring.CacheVolumeSettingsSection(ctx, name); cerr == nil && has {
 			sections = append(sections, sec)
 			ok = true
 		}
 	}
 	return sections, ok, nil
+}
+
+// truncRunes 截断到 n 个 rune（唯一实现在 pkg/ai）。
+func truncRunes(v string, n int) string { return ai.TruncateRunes(v, n) }
+
+// displayCapacity 返回卷的展示容量（卷池上限优先，回落卷声明容量）。
+func (s *Service) displayCapacity(v volume.Volume) int64 {
+	vs := s.set()
+	if vs == nil {
+		return v.Capacity
+	}
+	if p := vs.Pool(v.Name); p != nil {
+		if mb := p.MaxBytes(); mb > 0 {
+			return mb
+		}
+	}
+	return v.Capacity
 }

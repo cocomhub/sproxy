@@ -64,6 +64,7 @@ func newAssemblyTestHandlers(t *testing.T, storageRoot string) *Handlers {
 	// 否则大量「能放下但当前用量不够」的用例各白等 30s，累计触发 5min 包超时（CI 实测）。
 	h.quotaWaitTimeout = 50 * time.Millisecond
 	h.wireShare()
+	h.wireVolumeSettings()
 	h.wireSyncView()
 	h.wireBackup()
 	return h

@@ -624,7 +624,7 @@ func (h *Handlers) deleteUserVolumeHandler(w http.ResponseWriter, r *http.Reques
 	}
 	// 卷设置（分块规则）随卷一起回收：持久化键只按卷名，残留会让**同名重建**的卷静默
 	// 继承旧规则（安全审查 MEDIUM）。放在摘除之后、审计之前。
-	h.forgetVolumeSettings(r.Context(), name)
+	h.volumeSettings.Forget(r.Context(), name)
 	// 缓存条目同样只按 (卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
 	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 清卷事实 + 整卷失效。
 	h.cacheForgetVolume(name)

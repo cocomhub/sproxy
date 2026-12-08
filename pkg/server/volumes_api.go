@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
+	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
 
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -1142,11 +1143,11 @@ func refreshAsyncRequested(h *Handlers, r *http.Request, volName string) bool {
 //  3. 重载失败时审计 result 记 error，而不是 success + detail 里夹一句失败。
 func (h *Handlers) reloadVolumeSettingsNote(r *http.Request, volName string) (note, auditDetail, auditResult string, didReload bool) {
 	be := h.volSet.External(volName)
-	outcome, err := h.volumeSettingsRefreshOutcome(r.Context(), volName, be)
+	outcome, err := h.volumeSettings.RefreshOutcome(r.Context(), volName, be)
 	switch outcome {
-	case settingsReloaded:
+	case volumesettings.Reloaded:
 		return "，卷设置已重载", "索引重建 + 卷设置重载（外部改动收敛）", AuditResultSuccess, true
-	case settingsReloadFailed:
+	case volumesettings.ReloadFailed:
 		if err != nil {
 			// 完整错误只进服务端日志（包级 slog，测试构造的 Handlers 可能没有 logger）。
 			slog.Warn("卷设置重载失败", "volume", volName, "error", err.Error())

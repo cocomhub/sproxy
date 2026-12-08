@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
+
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -31,15 +33,15 @@ func (b *injectProbeBackend) SetSettingsStore(registry.SettingsStore) error {
 // TestEnsureSettingsStoreInjected_UnsupportedIsTerminal 未实现 ⇒ 只尝试一次（不再重试）。
 func TestEnsureSettingsStoreInjected_UnsupportedIsTerminal(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := &Handlers{volumeSettings: &volumesettings.Service{}}
 	be := &injectProbeBackend{err: syncpkg.ErrUnsupported}
 	h.ensureSettingsStoreInjected("probe-unsupported", be)
 	h.ensureSettingsStoreInjected("probe-unsupported", be)
 	if got := be.calls.Load(); got != 1 {
 		t.Fatalf("能力缺口应只尝试一次（后续跳过），实际 %d 次", got)
 	}
-	v, ok := settingsStoreInjected.Load(settingsInjectKey("probe-unsupported", be))
-	if !ok || v != settingsInjectUnsupported {
+	v, ok := volumesettings.StoreInjected.Load(volumesettings.InjectKey("probe-unsupported", be))
+	if !ok || v != volumesettings.InjectUnsupported {
 		t.Fatalf("应记录为「不支持」终态：%v %v", ok, v)
 	}
 }
@@ -47,14 +49,14 @@ func TestEnsureSettingsStoreInjected_UnsupportedIsTerminal(t *testing.T) {
 // TestEnsureSettingsStoreInjected_RealErrorRetries 真失败 ⇒ 不落缓存（下次仍重试）。
 func TestEnsureSettingsStoreInjected_RealErrorRetries(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := &Handlers{volumeSettings: &volumesettings.Service{}}
 	be := &injectProbeBackend{err: errors.New("state store down")}
 	h.ensureSettingsStoreInjected("probe-error", be)
 	h.ensureSettingsStoreInjected("probe-error", be)
 	if got := be.calls.Load(); got != 2 {
 		t.Fatalf("真失败必须下次重试，实际 %d 次", got)
 	}
-	if _, ok := settingsStoreInjected.Load(settingsInjectKey("probe-error", be)); ok {
+	if _, ok := volumesettings.StoreInjected.Load(volumesettings.InjectKey("probe-error", be)); ok {
 		t.Fatal("真失败不得写入终态缓存")
 	}
 }
@@ -62,7 +64,7 @@ func TestEnsureSettingsStoreInjected_RealErrorRetries(t *testing.T) {
 // TestEnsureSettingsStoreInjected_AppliedIsTerminal 注入成功 ⇒ 只调用一次。
 func TestEnsureSettingsStoreInjected_AppliedIsTerminal(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := &Handlers{volumeSettings: &volumesettings.Service{}}
 	be := &injectProbeBackend{}
 	h.ensureSettingsStoreInjected("probe-ok", be)
 	h.ensureSettingsStoreInjected("probe-ok", be)
