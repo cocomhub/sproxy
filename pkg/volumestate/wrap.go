@@ -148,13 +148,10 @@ func (f *CacheFS) Stat(ctx context.Context, path string) (*syncpkg.Entry, error)
 }
 
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层只缓存 ListDir，不改写 Stat，等价转发。
-func (f *CacheFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
-	if ss, ok := f.inner.(syncpkg.SourceStatter); ok {
-		return ss.SourceStat(ctx, path)
-	}
-	return f.inner.Stat(ctx, path)
-}
 
+func (f *CacheFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
+	return syncpkg.SourceStatVia(ctx, f.inner, path, nil)
+}
 func (f *CacheFS) OpenRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	return f.inner.OpenRead(ctx, path)
 }
@@ -431,20 +428,16 @@ var (
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）：装配期只按名字分类时避免外部卷
 // 逐条补精确 size（见 sync.NameLister）。这里**不写缓存**——轻量列举的 Size 是近似值，
 // 不能污染目录快照（读路径仍走 ListDir + 缓存）。
+
 func (c *CacheFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	if nl, ok := syncpkg.AssertNameLister(c.inner); ok {
-		return nl.ListDirNames(ctx, p)
-	}
-	return c.inner.ListDir(ctx, p)
+	return syncpkg.ListDirNamesVia(ctx, c.inner, p, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (c *CacheFS) ListDirWithMD5(ctx context.Context, path string) ([]syncpkg.Entry, error) {
-	if ml, ok := syncpkg.AssertMD5Lister(c.inner); ok {
-		return ml.ListDirWithMD5(ctx, path)
-	}
-	return c.ListDir(ctx, path)
+	return syncpkg.ListDirWithMD5Via(ctx, c.inner, path, nil)
 }
 
 // _ 能力断言：漏转发会让上层静默降级（装配期退回高成本列举）。

@@ -31,11 +31,9 @@ func (q *quotaLocalFS) ListDirWithMD5(ctx context.Context, path string) ([]syncp
 }
 
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，等价转发。
+
 func (q *quotaLocalFS) SourceStat(ctx context.Context, path string) (*syncpkg.Entry, error) {
-	if ss, ok := q.inner.(syncpkg.SourceStatter); ok {
-		return ss.SourceStat(ctx, path)
-	}
-	return q.inner.Stat(ctx, path)
+	return syncpkg.SourceStatVia(ctx, q.inner, path, nil)
 }
 
 // WriteIfAbsent 转发（配额预留仅在真实写入分支上做，见 WriteFile）。
@@ -88,21 +86,12 @@ func (q *quotaLocalFS) ReserveSpace(ctx context.Context, relPath string, size in
 }
 
 func (q *quotaLocalFS) OpenRangeRead(ctx context.Context, path string, offset, size int64) (io.ReadCloser, error) {
-	rr, ok := q.inner.(syncpkg.RangeReader)
-	if !ok {
-		return nil, fmt.Errorf("syncexec: 底层未实现 OpenRangeRead: %w", syncpkg.ErrUnsupported)
-	}
-	return rr.OpenRangeRead(ctx, path, offset, size)
+	return syncpkg.OpenRangeReadVia(ctx, q.inner, path, offset, size)
 }
 
 func (q *quotaLocalFS) DirectURL(ctx context.Context, relPath string) (string, bool, error) {
-	dp, ok := q.inner.(syncpkg.DirectURLProvider)
-	if !ok {
-		return "", false, fmt.Errorf("syncexec: 底层未实现 DirectURL: %w", syncpkg.ErrUnsupported)
-	}
-	return dp.DirectURL(ctx, relPath)
+	return syncpkg.DirectURLVia(ctx, q.inner, relPath)
 }
-
 func (q *quotaLocalFS) FileMeta(ctx context.Context, rel string) (*meta.FileMeta, error) {
 	return syncpkg.FileMetaVia(ctx, q.inner, rel)
 }
@@ -120,11 +109,10 @@ func (q *quotaLocalFS) RegisterMeta(ctx context.Context, rel string, size int64,
 func (q *quotaLocalFS) UpdateMetaExtra(ctx context.Context, rel string, extra map[string]any) error {
 	return syncpkg.UpdateMetaExtraVia(ctx, q.inner, rel, extra)
 }
-func (q *quotaLocalFS) IsLocalVolume() bool {
-	lv, ok := q.inner.(syncpkg.LocalVolume)
-	return ok && lv.IsLocalVolume()
-}
 
+func (q *quotaLocalFS) IsLocalVolume() bool {
+	return syncpkg.IsLocalVolumeVia(q.inner)
+}
 func (q *quotaLocalFS) ExemptStagingQuota() bool {
 	ex, ok := q.inner.(syncpkg.StagingQuotaExempt)
 	return ok && ex.ExemptStagingQuota()
@@ -160,45 +148,32 @@ var (
 // 为什么必须转发：装饰器不实现这两个接口时，上层 `fs.(StorageInspector)` 断言恒 false ⇒
 // **静默降级**（把"底层支持审查"误判为"不支持"）。底层未实现 ⇒ 返回 ErrUnsupported，
 // 由调用方按"未实现"处置，而**不是**让断言失败。
+
 func (q *quotaLocalFS) Trace(ctx context.Context, rel string, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(q.inner).(syncpkg.StorageInspector); ok {
-		return f.Trace(ctx, rel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceVia(ctx, q.inner, rel, mode)
 }
 
 func (q *quotaLocalFS) Explain(ctx context.Context, realRel string, mode syncpkg.InspectMode) (*syncpkg.RealExplanation, error) {
-	if f, ok := any(q.inner).(syncpkg.StorageInspector); ok {
-		return f.Explain(ctx, realRel, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.ExplainVia(ctx, q.inner, realRel, mode)
 }
 
 func (q *quotaLocalFS) TraceTree(ctx context.Context, rel string, depth int, mode syncpkg.InspectMode) (*syncpkg.PathTrace, error) {
-	if f, ok := any(q.inner).(syncpkg.TreeInspector); ok {
-		return f.TraceTree(ctx, rel, depth, mode)
-	}
-	return nil, syncpkg.ErrUnsupported
+	return syncpkg.TraceTreeVia(ctx, q.inner, rel, depth, mode)
 }
 
 // CleanupStaleDirMeta 转发目录 meta 残留清理（2026-11-12 能力下沉 pkg/sync 后必须转发）。
 //
 // 与审查能力同口径：不转发 ⇒ 上层 `fs.(syncpkg.DirMetaCleaner)` 断言恒 false ⇒ 静默降级。
+
 func (q *quotaLocalFS) CleanupStaleDirMeta(ctx context.Context, container string) (int, error) {
-	if c, ok := any(q.inner).(syncpkg.DirMetaCleaner); ok {
-		return c.CleanupStaleDirMeta(ctx, container)
-	}
-	return 0, syncpkg.ErrUnsupported
+	return syncpkg.CleanupStaleDirMetaVia(ctx, q.inner, container)
 }
 
 // InvalidateCachedObject 转发缓存失效（R21 透明装饰器契约）：卷层在检测到解密/校验失败时
 // 调用它让缓存失效并回源重取；本层不判定内容（只看密文窗口，不知道边界）。
+
 func (q *quotaLocalFS) InvalidateCachedObject(ctx context.Context, rel string) error {
-	ci, ok := any(q.inner).(syncpkg.CacheInvalidator)
-	if !ok {
-		return nil // 底层无缓存能力 ⇒ no-op（无缓存时无需失效）
-	}
-	return ci.InvalidateCachedObject(ctx, rel)
+	return syncpkg.InvalidateCachedObjectVia(ctx, q.inner, rel)
 }
 
 var (
