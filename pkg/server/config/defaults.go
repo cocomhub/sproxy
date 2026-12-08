@@ -19,6 +19,24 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
+// OrDefault 是「nil 安全的配置取值器」的唯一实现：fn 未注入（nil）或返回 nil ⇒ Default()。
+//
+// 为什么需要（2026-12-08 收敛）：各领域 Service 都有形如
+//
+//	func (s *Service) cfg() *Config { if s.cfgFn == nil { return Default() }; if c := s.cfgFn(); c != nil { return c }; return Default() }
+//
+// 的私有访问器（credentials / notify 逐字相同）。副本的风险是「漏一层 nil 判断 ⇒ 未装配时 panic」，
+// 而这类缺陷只在「未注入配置」的边界场景显形（测试若都注入了配置就永远看不到）。
+func OrDefault(fn func() *Config) *Config {
+	if fn == nil {
+		return Default()
+	}
+	if c := fn(); c != nil {
+		return c
+	}
+	return Default()
+}
+
 func Default() *Config {
 	return &Config{
 		Addr:        ":18083",

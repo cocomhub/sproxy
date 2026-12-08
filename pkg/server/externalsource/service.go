@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/trusted"
@@ -74,10 +75,7 @@ func (s *Service) verifySkipped() bool {
 }
 
 func (s *Service) logger() *slog.Logger {
-	if s.d.Logger == nil {
-		return slog.Default()
-	}
-	return s.d.Logger
+	return slogutil.Default(s.d.Logger)
 }
 
 func (s *Service) externalVolumeKey(v volume.Volume, owner, remotePath string) (string, bool) {

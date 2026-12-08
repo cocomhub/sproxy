@@ -78,13 +78,10 @@ func (s *Service) SetURLSigTTL(ttl time.Duration) {
 
 // cfg 返回当前配置（nil 安全 ⇒ 默认配置）。
 func (s *Service) cfg() *config.Config {
-	if s == nil || s.cfgFn == nil {
+	if s == nil {
 		return config.Default()
 	}
-	if c := s.cfgFn(); c != nil {
-		return c
-	}
-	return config.Default()
+	return config.OrDefault(s.cfgFn)
 }
 
 // recordAudit 上报一条事件（nil 安全）。

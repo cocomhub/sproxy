@@ -1841,10 +1841,7 @@ func (s *Service) Log() *slog.Logger {
 	if s == nil {
 		return slog.Default()
 	}
-	if s.log == nil {
-		return slog.Default()
-	}
-	return s.log
+	return slogutil.Default(s.log)
 }
 
 // CachePool 按名取已装配的池（wiring 独占生命周期，消费层只借引用）。

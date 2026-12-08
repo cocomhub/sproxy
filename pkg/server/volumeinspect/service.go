@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -79,10 +80,10 @@ func (s *Service) normalizeOwner(name string) string {
 
 // loggerOrDefault 返回日志器（nil 安全）。
 func (s *Service) loggerOrDefault() *slog.Logger {
-	if s == nil || s.logger == nil {
+	if s == nil { // nil 接收者也要安全：搬迁/测试里存在未装配实例直接取日志器
 		return slog.Default()
 	}
-	return s.logger
+	return slogutil.Default(s.logger)
 }
 
 // externalFSFor 取卷的**用户视图**（装配期已套 Guard(Wrap) 装饰链）。

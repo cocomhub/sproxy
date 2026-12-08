@@ -15,6 +15,7 @@ package metaaudit
 import (
 	"log/slog"
 
+	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/jobreg"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/server/scheduler"
@@ -54,10 +55,7 @@ func (s *Service) logger() *slog.Logger {
 	if s.d.Log == nil {
 		return slog.Default()
 	}
-	if l := s.d.Log(); l != nil {
-		return l
-	}
-	return slog.Default()
+	return slogutil.Default(s.d.Log())
 }
 
 func (s *Service) issueCenter() *issues.Center {
