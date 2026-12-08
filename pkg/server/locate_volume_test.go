@@ -18,13 +18,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // volumeRWMux 构造把固定 actor 注入请求 ctx 的读写 mux（upload/download/stat/delete/rename/list）。
 func volumeRWMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}

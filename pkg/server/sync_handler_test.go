@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/syncexec"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
@@ -372,7 +374,7 @@ func TestSyncAPI_NotConfigured(t *testing.T) {
 func syncOwnerMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -524,7 +526,7 @@ func TestSyncAPI_UnauthenticatedOwnerEmpty(t *testing.T) {
 }
 
 // TestSyncAPI_OwnerNotClientForgeable 验证（审查 Minor 4）：客户端 body 无法伪造
-// owner——CreateRequest.Owner 为 json:"-"，服务端 decode 后强制覆盖为 ActorFrom。
+// owner——CreateRequest.Owner 为 json:"-"，服务端 decode 后强制覆盖为 authn.ActorFrom。
 // 请求 actor=A、body 声称 owner=B → 实际任务 owner 必须为 A。
 func TestSyncAPI_OwnerNotClientForgeable(t *testing.T) {
 	t.Parallel()
@@ -617,7 +619,7 @@ func TestSyncAPI_PushDoesNotChargeUserBucket(t *testing.T) {
 	// 这部分是 user 桶的真实占用；raw writeUserFile 绕过配额池无法验证 push 不重复计费）。
 	umux := http.NewServeMux()
 	umux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		h.upload(w, r)
 	})
 	if code, resp := uploadAsPath(t, umux, "local/send.txt", []byte("0123456789")); code != http.StatusOK {

@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/share"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
@@ -607,7 +609,7 @@ func TestShare_NewLayoutResolvesUserRel(t *testing.T) {
 	// share mux：注入 alice actor（模拟 authMiddleware 后 createShareHandler 的 ctx）。
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/shares", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.createShareHandler(w, r)
 	})
 	mux.HandleFunc("GET /s/{token}", env.h.accessShareHandler)

@@ -27,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 
@@ -61,7 +63,7 @@ func (h *Handlers) isUsageAdmin(actor string) bool {
 //
 // 返回 (目标 owner, 是否全部, 是否放行)。
 func (h *Handlers) usageReportAllowedOwner(r *http.Request) (owner string, all, ok bool) {
-	actor := ActorFrom(r.Context())
+	actor := authn.ActorFrom(r.Context())
 	reqOwner := strings.TrimSpace(r.URL.Query().Get("owner"))
 	if reqOwner != "" {
 		if reqOwner == actor || h.isUsageAdmin(actor) {

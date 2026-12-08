@@ -31,6 +31,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -60,7 +62,7 @@ func registerNestedTypeTestAssets() {
 func volumesAPIType(t *testing.T, h *Handlers, volName string) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/volumes", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
 	h.listVolumesHandler(rec, req)
 	if rec.Code != http.StatusOK {

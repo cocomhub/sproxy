@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -93,7 +95,7 @@ func TestMoveFileBetweenVolumes_SameVolumeCoreNoop(t *testing.T) {
 		t.Fatalf("上传后源文件应存在: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/move?from_volume=main&to_volume=main&filename=a.txt", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	status, resp := h.moveFileBetweenVolumes(req, "alice", "a.txt", "main", "main")
 	if status != http.StatusOK || !resp.Success {
 		t.Fatalf("同卷核心应幂等成功, got (%d,%+v)", status, resp)
@@ -109,7 +111,7 @@ func TestMoveFileBetweenVolumes_InvalidRel(t *testing.T) {
 	t.Parallel()
 	_, h, _ := twoVolumeServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/move", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	if status, resp := h.moveFileBetweenVolumes(req, "alice", "/absolute.txt", "main", "disk2"); status != http.StatusBadRequest || resp.Success {
 		t.Fatalf("无法映射到 owner user 桶的路径应 400, got (%d,%+v)", status, resp)
 	}
@@ -132,7 +134,7 @@ func TestVolumesAPI_MoveExternalSourceMissing(t *testing.T) {
 		t.Fatalf("AddExternalVolume: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/move?from_volume=vault&to_volume=main&filename=a.txt", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
 	h.moveVolumeHandler(rec, req)
 	if rec.Code != http.StatusNotFound {

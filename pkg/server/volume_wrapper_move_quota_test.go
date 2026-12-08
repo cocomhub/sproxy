@@ -17,13 +17,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // actorMoveMux = actorFileWriteMux + POST /api/volumes/move（跨卷移动配额用例用）。
 func actorMoveMux(h *Handlers, actor string) *http.ServeMux {
 	mux := actorFileWriteMux(h, actor)
 	mux.HandleFunc("POST /api/volumes/move", func(w http.ResponseWriter, r *http.Request) {
-		h.moveVolumeHandler(w, r.WithContext(withActor(r.Context(), actor)))
+		h.moveVolumeHandler(w, r.WithContext(authn.WithActor(r.Context(), actor)))
 	})
 	return mux
 }

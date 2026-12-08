@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
@@ -261,7 +263,7 @@ func TestAuditExport_LocalMuxReachable(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/audit/export", nil)
 	// 隧道内层身份来自 ctx（真实链路由隧道层注入）⇒ 直连模拟时显式注入管理员主体。
-	req = req.WithContext(withActor(req.Context(), testAccessKey))
+	req = req.WithContext(authn.WithActor(req.Context(), testAccessKey))
 	h.auditExportHandler(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("localMux 面 export 应 200, got %d", rr.Code)

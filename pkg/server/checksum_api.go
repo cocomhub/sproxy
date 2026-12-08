@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -39,7 +41,7 @@ func (h *Handlers) rebuildChecksumsHandler(w http.ResponseWriter, r *http.Reques
 	if q := r.URL.Query().Get("owner"); q != "" {
 		target := normalizeOwner(q)
 		if target != actor {
-			if err := requireRole(PrincipalFrom(r.Context()), string(accesskey.RoleAdmin)); err != nil {
+			if err := requireRole(authn.PrincipalFrom(r.Context()), string(accesskey.RoleAdmin)); err != nil {
 				sendJSONResponse(w, checksumRebuildResponse{Success: false, Owner: target, Message: "仅 admin 可指定 owner"}, http.StatusForbidden)
 				return
 			}

@@ -45,55 +45,6 @@ func meshFromRequest(r *http.Request) string {
 	return MeshFrom(r.Context())
 }
 
-// actorCtxKey 是请求 ctx 中 actor 的私有 key 类型（避免与其他包/库的 string key 碰撞）。
-type actorCtxKey struct{}
-
-// withActor 把操作主体（AccessKey / APIKey 名）写入请求 ctx。
-func withActor(ctx context.Context, actor string) context.Context {
-	return context.WithValue(ctx, actorCtxKey{}, actor)
-}
-
-// ActorFrom 返回请求 ctx 中的操作主体（未认证时返回 ""）。
-// authMiddleware 在认证成功后写入；供敏感 handler 的审计事件（RecordAudit）与
-// 请求日志（requestLogMiddleware）读取「谁发起的操作」。
-func ActorFrom(ctx context.Context) string {
-	actor, _ := ctx.Value(actorCtxKey{}).(string)
-	return actor
-}
-
-// entryIDCtxKey 是请求 ctx 中「签名命中的 SK 条目 ID」的私有 key 类型。
-type entryIDCtxKey struct{}
-
-// withEntryID 把 SproxySig 验签命中的 SK 条目 ID 写入请求 ctx。
-// authMiddleware 在验签成功后填写（见 verifySproxySigFromRing）；供凭据管理端点
-// （renew）识别「调用方用哪条 SK 签名」，以该条目 SK 作 wrap key——保证调用方
-// 回放旧 SK 重复 renew 时仍能解开返回的信封（不断盲盒）。
-func withEntryID(ctx context.Context, entryID string) context.Context {
-	return context.WithValue(ctx, entryIDCtxKey{}, entryID)
-}
-
-// EntryIDFrom 返回请求 ctx 中的签名命中条目 ID（未设置时返回 ""）。
-func EntryIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(entryIDCtxKey{}).(string)
-	return id
-}
-
-// principalCtxKey 是请求 ctx 中 Principal 的私有 key 类型（避免与其他包/库的 string key 碰撞）。
-type principalCtxKey struct{}
-
-// withPrincipal 把认证成功的 Principal 写入请求 ctx。
-func withPrincipal(ctx context.Context, p *Principal) context.Context {
-	return context.WithValue(ctx, principalCtxKey{}, p)
-}
-
-// PrincipalFrom 返回请求 ctx 中的 Principal（未认证返回 nil）。
-// authMiddleware 在认证链成功后写入（含 handleNoCredentials 回环直通分支合成的
-// 最小 Principal，R4-I2）；供 requireRole 门禁与 /tunnel 密钥派生读取。
-func PrincipalFrom(ctx context.Context) *Principal {
-	p, _ := ctx.Value(principalCtxKey{}).(*Principal)
-	return p
-}
-
 // Principal 是认证成功后的调用方身份（认证面插件化的输出，DEC-C）。
 //
 // 类型别名：pkg/authn.Principal（G0 契约包，2026-09-25 OIDC/LDAP 提取）——独立
@@ -276,10 +227,10 @@ func (h *Handlers) authenticateAPIKey(w http.ResponseWriter, r *http.Request, cf
 	switch res, name := matchAPIKey(token, r.Method, cfg.APIKeys.Keys); res {
 	case authResultOK:
 		// 阶段6-B：把操作主体（APIKey 名）写入 ctx 与响应包装器，供审计与请求日志使用。
-		r = r.WithContext(withActor(r.Context(), name))
+		r = r.WithContext(authn.WithActor(r.Context(), name))
 		// 4B-2：api_keys 是 user 级凭据——合成最小 Principal 入 ctx，供 requireRole
 		// 文件组门禁放行（api_keys 无角色分档，恒 user；AK 用 key 名，保持按名落桶）。
-		r = r.WithContext(withPrincipal(r.Context(), &Principal{AK: name, Role: string(accesskey.RoleUser)}))
+		r = r.WithContext(authn.WithPrincipal(r.Context(), &Principal{AK: name, Role: string(accesskey.RoleUser)}))
 		setResponseActor(w, name)
 		next(w, r)
 	case authResultForbidden:
@@ -534,7 +485,7 @@ func (h *Handlers) handleNoCredentials(w http.ResponseWriter, r *http.Request, c
 			// 装配/测试瞬态（如管理员类 e2e）：默认 user，生产不设置 ⇒ 零影响。
 			role = h.insecureLoopbackRole
 		}
-		r = r.WithContext(withPrincipal(r.Context(), &Principal{Role: role}))
+		r = r.WithContext(authn.WithPrincipal(r.Context(), &Principal{Role: role}))
 		next(w, r)
 		return
 	}
@@ -671,16 +622,16 @@ func (h *Handlers) runAuthenticatorChain(w http.ResponseWriter, r *http.Request,
 }
 
 // authenticated 在认证链某成员成功后执行：把 Principal 写入 ctx（并回填既有
-// ActorFrom/MeshFrom/EntryIDFrom 兼容键）、填充响应 actor、派生隧道密钥（/tunnel）
+// authn.ActorFrom/MeshFrom/authn.EntryIDFrom 兼容键）、填充响应 actor、派生隧道密钥（/tunnel）
 // 并放行 next。
 func (h *Handlers) authenticated(w http.ResponseWriter, r *http.Request, principal *Principal, next http.HandlerFunc) {
-	// 写入 ctx：Principal + 既有消费方兼容键（R4-M1：withActor 统一写 Principal.AK——
+	// 写入 ctx：Principal + 既有消费方兼容键（R4-M1：authn.WithActor 统一写 Principal.AK——
 	// RingAuthenticator = cred.ak，宿主 = 其放入的桶 ID）。
-	r = r.WithContext(withPrincipal(r.Context(), principal))
+	r = r.WithContext(authn.WithPrincipal(r.Context(), principal))
 	r = r.WithContext(withMesh(r.Context(), principal.Mesh))
-	r = r.WithContext(withActor(r.Context(), principal.AK))
+	r = r.WithContext(authn.WithActor(r.Context(), principal.AK))
 	if principal.EntryID != "" {
-		r = r.WithContext(withEntryID(r.Context(), principal.EntryID))
+		r = r.WithContext(authn.WithEntryID(r.Context(), principal.EntryID))
 	}
 	setResponseActor(w, principal.AK)
 
@@ -703,7 +654,7 @@ func (h *Handlers) authenticated(w http.ResponseWriter, r *http.Request, princip
 	// 隧道 handler 用 ctx 密钥解密 metadata 与 body；普通 API 请求走下面分支。
 	// 宿主 Authenticator 未填充 Secret → 不派生（无 SproxySig 凭据不建立隧道）。
 	if r.URL.Path == "/tunnel" {
-		p := PrincipalFrom(r.Context())
+		p := authn.PrincipalFrom(r.Context())
 		if p == nil || len(p.Secret) == 0 {
 			h.log().WarnContext(r.Context(), "auth: 无 SproxySig 凭据，拒绝建立隧道",
 				"remote", r.RemoteAddr, "method", r.Method, "path", r.URL.Path)

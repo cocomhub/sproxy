@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/cloud"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
@@ -30,12 +32,12 @@ import (
 )
 
 // actorUploadDeleteMux 构造把固定 actor 注入请求 ctx 后转发 upload/delete handler 的 mux。
-// 模拟 authMiddleware 验签后 withActor 的行为（复用 download_owner_test.go 的模式；
+// 模拟 authMiddleware 验签后 authn.WithActor 的行为（复用 download_owner_test.go 的模式；
 // 命名避开 upload_owner_test.go 已有仅含 upload 的 actorUploadMux）。
 func actorUploadDeleteMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -316,7 +318,7 @@ func TestQuota_ArchiveCommitAndConflictRelease(t *testing.T) {
 	// alice mux 追加云归档 handler（注入 alice actor ctx）
 	aliceMux := env.mux["alice"]
 	aliceMux.HandleFunc("POST /api/cloud/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.archiveTaskHandler()(w, r)
 	})
 	post := func(body string) *httptest.ResponseRecorder {
@@ -387,7 +389,7 @@ func TestCloudArchive_DeleteReleasesScope(t *testing.T) {
 	// alice mux 追加归档 handler
 	aliceMux := env.mux["alice"]
 	aliceMux.HandleFunc("POST /api/cloud/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.archiveTaskHandler()(w, r)
 	})
 	req := httptest.NewRequest("POST", "/api/cloud/tasks/"+task.ID+"/archive", strings.NewReader(`{"archive_name":"del.tar.gz"}`))
@@ -477,7 +479,7 @@ func TestVersionQuota_CommitAndRelease(t *testing.T) {
 	}
 	delMux := http.NewServeMux()
 	delMux.HandleFunc("DELETE /api/versions", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.deleteVersionHandler(w, r)
 	})
 	delReq := httptest.NewRequest("DELETE", "/api/versions?filename=f.txt&version_id="+entries[0].Name(), nil)
@@ -531,7 +533,7 @@ func TestQuota_ChunkedUploadCommitAndDelete(t *testing.T) {
 	// 删除合并后的 user 文件 → user 桶 Usage()==0（ReleaseUsage 按文件大小释放，防桶级错位泄漏）。
 	delMux := http.NewServeMux()
 	delMux.HandleFunc("POST /delete", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.delete(w, r)
 	})
 	delReq := httptest.NewRequest("POST", "/delete?filename=f.bin", nil)
@@ -554,11 +556,11 @@ func TestQuota_RmdirReleasesUsage(t *testing.T) {
 	env.setOwnerQuota("alice", 1000)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.upload(w, r)
 	})
 	mux.HandleFunc("POST /rmdir", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		env.h.rmdir(w, r)
 	})
 
@@ -596,7 +598,7 @@ func TestQuota_VersionRestoreCommitsUsage(t *testing.T) {
 	mux := http.NewServeMux()
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), "alice"))
+			r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 			hf(w, r)
 		}
 	}
@@ -995,7 +997,7 @@ func TestQuota_RmdirSubdir_ReleasesPerFileScope(t *testing.T) {
 	// 需另挂。此处直接调 h.rmdir 验证 per-file 分键释放。
 	req2 := httptest.NewRequest("POST", "/rmdir?dirname=videos&force=true", nil)
 	rr2 := httptest.NewRecorder()
-	req2 = req2.WithContext(withActor(req2.Context(), "alice"))
+	req2 = req2.WithContext(authn.WithActor(req2.Context(), "alice"))
 	env.h.rmdir(rr2, req2)
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("rmdir videos 应 200, got %d", rr2.Code)

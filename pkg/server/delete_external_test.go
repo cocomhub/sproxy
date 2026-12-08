@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -170,7 +172,7 @@ func TestDelete_HTTPFace_ExternalVolume(t *testing.T) {
 	mux.HandleFunc("POST /delete", h.delete)
 	req := httptest.NewRequest(http.MethodPost,
 		"/delete?filename=docs/f.bin&volume=baidu", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	req.Header.Set("X-File-Checksum", sha256hex(body))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -199,7 +201,7 @@ func TestStat_ExternalVolume_Works(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("HEAD /api/files/stat", h.fileService().Stat)
 	req := httptest.NewRequest(http.MethodHead, "/api/files/stat?filename=f.bin&volume=baidu", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

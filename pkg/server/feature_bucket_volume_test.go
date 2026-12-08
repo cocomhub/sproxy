@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
@@ -164,7 +166,7 @@ func versionFeatureServer(t *testing.T, actor string, volumes []VolumeConfig, mo
 	h := buildVolSetHandlers(t, cfg)
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -351,7 +353,7 @@ func helperVersioningFollowsUserVolume_delete(t *testing.T, url string, dirs []s
 func chunkedVolumeMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}

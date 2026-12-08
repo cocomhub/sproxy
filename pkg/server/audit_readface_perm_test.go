@@ -19,11 +19,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // permCtxPrincipal 构造带 Principal 的请求 ctx（认证面的输出）。
 func permCtxPrincipal(p *Principal) context.Context {
-	return context.WithValue(context.Background(), principalCtxKey{}, p)
+	return authn.WithPrincipal(context.Background(), p)
 }
 
 // TestAuditReadAllowed_Matrix 读面权限矩阵（fail-closed + 主体角色优先 + 参数不放宽）。

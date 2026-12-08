@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // mkdirOn 在指定卷建目录（volume 空 = 不传参，服务端自选）。
@@ -29,7 +31,7 @@ func mkdirOn(t *testing.T, h *Handlers, actor, dirname, volume string) (int, str
 		q.Set("volume", volume)
 		req.URL.RawQuery = q.Encode()
 	}
-	req = req.WithContext(withActor(req.Context(), actor))
+	req = req.WithContext(authn.WithActor(req.Context(), actor))
 	rec := httptest.NewRecorder()
 	h.mkdir(rec, req)
 	return rec.Code, rec.Body.String()
@@ -114,7 +116,7 @@ func TestListDir_VolumeFilterSeesMkdir(t *testing.T) {
 	listOn := func(volume string) []string {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/files?volume="+volume, nil)
-		req = req.WithContext(withActor(req.Context(), "alice"))
+		req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 		rec := httptest.NewRecorder()
 		h.listFiles(rec, req)
 		if rec.Code != http.StatusOK {
@@ -191,7 +193,7 @@ func TestRmdir_LocalVolumeDeletesLogicalDir(t *testing.T) {
 			target += "&volume=" + volume
 		}
 		req := httptest.NewRequest(http.MethodPost, target, nil)
-		req = req.WithContext(withActor(req.Context(), "alice"))
+		req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 		rec := httptest.NewRecorder()
 		h.rmdir(rec, req)
 		return rec.Code

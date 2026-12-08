@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // TestAIQuotaEndpoint 验证 /api/ai/quota：未启用 400 + 启用返回用量。
@@ -26,7 +28,7 @@ func TestAIQuotaEndpoint(t *testing.T) {
 	h.aiInsight.SetQuota(NewAIQuota(AIQuotaConfig{Enabled: true, Default: AILimit{DailyCalls: 5}}, slog.Default()))
 	_ = h.aiInsight.Quota().CheckAndCharge("ownerA", 10)
 	req2 := httptest.NewRequest(http.MethodGet, "/api/ai/quota", nil)
-	req2 = req2.WithContext(withActor(req2.Context(), "ownerA"))
+	req2 = req2.WithContext(authn.WithActor(req2.Context(), "ownerA"))
 	rec2 := httptest.NewRecorder()
 	h.handleAIQuota(rec2, req2)
 	if rec2.Code != http.StatusOK {

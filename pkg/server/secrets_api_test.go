@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
 	"github.com/cocomhub/sproxy/pkg/server/ops"
@@ -26,7 +28,7 @@ import (
 //
 // 寻址模型（用户裁定 2026-10-15）：默认 secrets 卷是 **per-owner** 的——每个 owner 租户根下
 // **meta 桶内**的 `meta/secrets/` 目录（`<storage_root>/<owner>/meta/secrets/`），由**请求 owner**
-// 解析、首次使用自动派生。故本测试显式注入请求主体（`withActor`）并断言**磁盘落点**按 owner
+// 解析、首次使用自动派生。故本测试显式注入请求主体（`authn.WithActor`）并断言**磁盘落点**按 owner
 // 隔离；不再有任何「默认 secrets 卷装配」步骤（这也是被删掉的冗余模型的回归锚点）。
 
 // newSecretsHandlers 装配 secret 端点测试用 Handlers（含真实存储根 ⇒ 租户可用）。
@@ -74,7 +76,7 @@ func ownerReq(method, target, body, owner string) *http.Request {
 	if owner == "" {
 		return req
 	}
-	return req.WithContext(withActor(req.Context(), owner))
+	return req.WithContext(authn.WithActor(req.Context(), owner))
 }
 
 // callSecretsHandler 白盒分发到对应 secret handler 方法（绕过 authMiddleware/路由层，

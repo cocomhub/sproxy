@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -41,8 +43,8 @@ func attachTestAudit(t *testing.T, h *Handlers) *audit.FileJournal {
 		// 与生产 setupAudit 同构（**测试助手必须镜像生产接线**，否则维度类用例恒绿）：
 		// 卷/请求维度也注入，`Entry.Volume` 等字段才会被真实填充路径覆盖。
 		CtxFields: audit.ContextFields{
-			Actor:     ActorFrom,
-			Owner:     ActorFrom,
+			Actor:     authn.ActorFrom,
+			Owner:     authn.ActorFrom,
 			Mesh:      MeshFrom,
 			RequestID: auditRequestIDFrom,
 			SourceIP:  auditSourceIPFrom,

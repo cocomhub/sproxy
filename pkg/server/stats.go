@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
@@ -71,7 +73,7 @@ func (h *Handlers) statsHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := h.cfgPtr.Load()
 	m := h.metrics
 
-	owner := ActorFrom(r.Context())
+	owner := authn.ActorFrom(r.Context())
 	root := h.statsRootFor(owner)
 	totalFiles, totalSize, skipped := ops.WalkUploadStats(root, h.logger)
 

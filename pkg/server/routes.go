@@ -487,7 +487,7 @@ func matchedPattern(mux *http.ServeMux, r *http.Request) string {
 // principal 为 nil（xfer 直连，无外层身份）时放行——xfer 会话由握手密钥 /
 // Ed25519 pinning 闭合身份（见 localMuxGate 的说明）。
 func authorizeTunnelFileClass(w http.ResponseWriter, r *http.Request, class router.Class) bool {
-	p := PrincipalFrom(r.Context())
+	p := authn.PrincipalFrom(r.Context())
 	if p == nil {
 		return true
 	}
@@ -605,7 +605,7 @@ func (h *Handlers) fileRoute(handler http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "internal: route not in file group", http.StatusInternalServerError)
 			return
 		}
-		if err := requireRole(PrincipalFrom(r.Context()), string(accesskey.RoleUser)); err != nil {
+		if err := requireRole(authn.PrincipalFrom(r.Context()), string(accesskey.RoleUser)); err != nil {
 			status := http.StatusForbidden
 			if errors.Is(err, errUnauthorized) {
 				status = http.StatusUnauthorized
@@ -627,7 +627,7 @@ func (h *Handlers) fileRouteRead(handler http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "internal: route not in file group", http.StatusInternalServerError)
 			return
 		}
-		if err := requireRole(PrincipalFrom(r.Context()), string(accesskey.RoleReader)); err != nil {
+		if err := requireRole(authn.PrincipalFrom(r.Context()), string(accesskey.RoleReader)); err != nil {
 			status := http.StatusForbidden
 			if errors.Is(err, errUnauthorized) {
 				status = http.StatusUnauthorized

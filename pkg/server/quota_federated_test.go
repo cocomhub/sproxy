@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -193,14 +195,14 @@ func TestFederatedUserQuota_UnlimitedVolumeMakesTotalUnlimited(t *testing.T) {
 }
 
 // TestUserQuotaHandler_OwnerFromAuthNotRequest 钉住**红线**：`GET /api/quota` 的 owner 恒取自
-// **认证**（`ActorFrom`）—— 请求参数 `?owner=` **不得**生效（否则任意用户可窥探他人配额 ✗）。
+// **认证**（`authn.ActorFrom`）—— 请求参数 `?owner=` **不得**生效（否则任意用户可窥探他人配额 ✗）。
 func TestUserQuotaHandler_OwnerFromAuthNotRequest(t *testing.T) {
 	t.Parallel()
 	h, scopes := federatedFixture(t, []volume.Volume{{Name: "v1"}}, 1, "v1")
 	scopes["v1"].Adjust(0, 1234)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/quota?owner=bob", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	rec := httptest.NewRecorder()
 	h.userQuotaHandler(rec, req)
 
@@ -264,7 +266,7 @@ func TestFederatedUserQuota_KindIsReadableName(t *testing.T) {
 	// JSON 层同样必须可读（避免只在 Go 结构体上正确、序列化后仍是乱码）。
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/quota", nil)
-	req = req.WithContext(withActor(req.Context(), "alice"))
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 	h.userQuotaHandler(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/quota 状态=%d，want 200", rec.Code)

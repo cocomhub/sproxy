@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/audit"
 
@@ -260,7 +262,7 @@ func TestRecordAudit_AutoActorMeshFromContext(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	h := &Handlers{auditLogger: slog.New(slog.NewJSONHandler(&buf, nil))}
-	ctx := withActor(withMesh(context.Background(), "mesh-b"), "ak-1")
+	ctx := authn.WithActor(withMesh(context.Background(), "mesh-b"), "ak-1")
 	h.RecordAudit(ctx, AuditEvent{
 		Action: "rename", ObjectType: "file", Object: "x", Result: AuditResultSuccess,
 	})
@@ -340,8 +342,8 @@ func TestAuthMiddleware_SproxySigActorInjected(t *testing.T) {
 	cfgPtr.Store(&Config{})
 	h := &Handlers{cfgPtr: cfgPtr, noncePool: sproxysig.NewNoncePool(), credentialRing: ringForTestCreds()}
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ActorFrom(r.Context()); got != testAccessKey {
-			t.Errorf("ActorFrom() = %q, want %q", got, testAccessKey)
+		if got := authn.ActorFrom(r.Context()); got != testAccessKey {
+			t.Errorf("authn.ActorFrom() = %q, want %q", got, testAccessKey)
 		}
 		if got := MeshFrom(r.Context()); got != tunnel.AccessKeyMesh(testAccessKey) {
 			t.Errorf("MeshFrom() = %q, want %q", got, tunnel.AccessKeyMesh(testAccessKey))
@@ -371,8 +373,8 @@ func TestAuthMiddleware_APIKeyActorInjected(t *testing.T) {
 	})
 	h := &Handlers{cfgPtr: cfgPtr}
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ActorFrom(r.Context()); got != "ops-token" {
-			t.Errorf("ActorFrom() = %q, want ops-token", got)
+		if got := authn.ActorFrom(r.Context()); got != "ops-token" {
+			t.Errorf("authn.ActorFrom() = %q, want ops-token", got)
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -401,8 +403,8 @@ func TestAuthMiddleware_APIKeyActorFallsBackToKey(t *testing.T) {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 安全审查 MEDIUM：Name 为空时 actor 用 key 的 SHA-256 摘要前缀（key_<12hex>），
 		// **绝不把原始 API key 落日志**。
-		if got := ActorFrom(r.Context()); got != "key_5e50f405ace6" {
-			t.Errorf("ActorFrom() = %q, want %q（Name 为空回退摘要而非原始 key）", got, "key_5e50f405ace6")
+		if got := authn.ActorFrom(r.Context()); got != "key_5e50f405ace6" {
+			t.Errorf("authn.ActorFrom() = %q, want %q（Name 为空回退摘要而非原始 key）", got, "key_5e50f405ace6")
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -424,8 +426,8 @@ func TestAuthMiddleware_NoAuthActorEmpty(t *testing.T) {
 	cfgPtr.Store(&Config{})
 	h := &Handlers{cfgPtr: cfgPtr, allowInsecureLoopback: true}
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ActorFrom(r.Context()); got != "" {
-			t.Errorf("ActorFrom() = %q, want empty", got)
+		if got := authn.ActorFrom(r.Context()); got != "" {
+			t.Errorf("authn.ActorFrom() = %q, want empty", got)
 		}
 		w.WriteHeader(http.StatusOK)
 	})

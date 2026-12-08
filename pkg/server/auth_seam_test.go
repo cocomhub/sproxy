@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
@@ -102,7 +104,7 @@ func TestAuthSeam_DefaultChain_BehavesAs4A(t *testing.T) {
 		t.Fatalf("GET /api/files status = %d, want 200", listResp.StatusCode)
 	}
 
-	// 删除操作审计 actor 正确（ActorFrom(ctx) = Principal.AK = testAccessKey）。
+	// 删除操作审计 actor 正确（authn.ActorFrom(ctx) = Principal.AK = testAccessKey）。
 	writeUploadFile(t, cfgPtr, "seam-default.txt", []byte("x"))
 	delReq, _ := http.NewRequest("POST", url+"/delete?filename=seam-default.txt", nil)
 	delReq.Header.Set("X-File-Checksum", sha256hex([]byte("x")))
@@ -117,14 +119,14 @@ func TestAuthSeam_DefaultChain_BehavesAs4A(t *testing.T) {
 	}
 	m := findAudit(t, auditBuf, "delete")
 	if got, _ := m["actor"].(string); got != testAccessKey {
-		t.Fatalf("delete 审计 actor = %q, want %q（默认链认证后 withActor 写 Principal.AK）", got, testAccessKey)
+		t.Fatalf("delete 审计 actor = %q, want %q（默认链认证后 authn.WithActor 写 Principal.AK）", got, testAccessKey)
 	}
 }
 
 // ---- 宿主注入自定义 Authenticator（R3-I1）+ replace 语义 ----
 
 // TestAuthSeam_HostAuthenticator_PrincipalInCtx 白盒验证宿主 Authenticator 的
-// Principal 写入 ctx：PrincipalFrom(ctx) 可读 Owner 元数据；ActorFrom 统一写
+// Principal 写入 ctx：authn.PrincipalFrom(ctx) 可读 Owner 元数据；authn.ActorFrom 统一写
 // Principal.AK（R4-M1）。
 func TestAuthSeam_HostAuthenticator_PrincipalInCtx(t *testing.T) {
 	t.Parallel()
@@ -135,17 +137,17 @@ func TestAuthSeam_HostAuthenticator_PrincipalInCtx(t *testing.T) {
 		&fakeAuthenticator{principal: &Principal{AK: "ext-user-1", Owner: "ext-display-name", Role: string(accesskey.RoleUser)}},
 	}
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := PrincipalFrom(r.Context())
+		p := authn.PrincipalFrom(r.Context())
 		if p == nil {
-			t.Error("PrincipalFrom(ctx) = nil")
+			t.Error("authn.PrincipalFrom(ctx) = nil")
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		if p.Owner != "ext-display-name" {
 			t.Errorf("Principal.Owner = %q, want ext-display-name", p.Owner)
 		}
-		if got := ActorFrom(r.Context()); got != "ext-user-1" {
-			t.Errorf("ActorFrom = %q, want ext-user-1（withActor 统一写 Principal.AK，R4-M1）", got)
+		if got := authn.ActorFrom(r.Context()); got != "ext-user-1" {
+			t.Errorf("authn.ActorFrom = %q, want ext-user-1（authn.WithActor 统一写 Principal.AK，R4-M1）", got)
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -371,9 +373,9 @@ func TestAuthSeam_LoopbackPassThrough_SynthesizesPrincipal(t *testing.T) {
 	called := false
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		p := PrincipalFrom(r.Context())
+		p := authn.PrincipalFrom(r.Context())
 		if p == nil {
-			t.Error("PrincipalFrom(ctx) = nil，回环直通应合成 Principal")
+			t.Error("authn.PrincipalFrom(ctx) = nil，回环直通应合成 Principal")
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -402,7 +404,7 @@ func TestAuthSeam_LoopbackPassThrough_SynthesizesPrincipal(t *testing.T) {
 // ---- /tunnel 链认证解密正常（R5-I1）----
 
 // TestAuthSeam_TunnelChainDerivesKey 验证 SproxySig 验签成功（RingAuthenticator 填充
-// Principal.Secret）→ POST /tunnel → 服务端用 PrincipalFrom(ctx).Secret 派生隧道密钥
+// Principal.Secret）→ POST /tunnel → 服务端用 authn.PrincipalFrom(ctx).Secret 派生隧道密钥
 // → 隧道请求解密正常（复用 4A 隧道 E2E 加密帧路径）。
 func TestAuthSeam_TunnelChainDerivesKey(t *testing.T) {
 	t.Parallel()

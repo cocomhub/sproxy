@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
@@ -343,7 +345,7 @@ func TestVolumesAPI_List_EgressVisibleOnlyToHolderOwner(t *testing.T) {
 
 	list := func(owner string) []string {
 		req := httptest.NewRequest(http.MethodGet, "/api/volumes", nil).
-			WithContext(withActor(context.Background(), owner))
+			WithContext(authn.WithActor(context.Background(), owner))
 		rec := httptest.NewRecorder()
 		h.listVolumesHandler(rec, req)
 		if rec.Code != http.StatusOK {

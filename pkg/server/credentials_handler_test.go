@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 )
 
@@ -1082,7 +1084,7 @@ func TestCredentials_Renew_RingNil_500(t *testing.T) {
 	h2 := &Handlers{cfgPtr: &cfgPtr, credentialRing: nil}
 	req := httptest.NewRequest(http.MethodPost, "/api/credentials/"+testAccessKey+"/renew", nil)
 	req.SetPathValue("ak", testAccessKey)
-	req = req.WithContext(withActor(req.Context(), testAccessKey))
+	req = req.WithContext(authn.WithActor(req.Context(), testAccessKey))
 	rr := httptest.NewRecorder()
 	h2.renewCredentialHandler(rr, req)
 	if rr.Code != http.StatusInternalServerError {

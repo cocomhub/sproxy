@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel"
@@ -215,7 +217,7 @@ func TestAuditHandler_LocalMuxReachable(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/audit", nil)
 	// 隧道内层身份来自请求 ctx（真实链路由隧道层注入）⇒ 直连模拟时显式注入管理员主体。
-	r = r.WithContext(withActor(r.Context(), testAccessKey))
+	r = r.WithContext(authn.WithActor(r.Context(), testAccessKey))
 	lh.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("LocalHandler 直连 GET /api/audit 应为 200（隧道内层可达），got %d (body=%s)", w.Code, w.Body.String())

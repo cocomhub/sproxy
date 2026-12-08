@@ -30,6 +30,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -122,7 +124,7 @@ func (h *Handlers) resolveDupReportOwner(w http.ResponseWriter, r *http.Request,
 	}
 	// 跨租户扫描仅限 admin（与 /api/checksums/rebuild 同口径：避免任何已认证主体
 	// 触发他租户的重 IO 扫描 —— 那既是越权读，也是放大攻击面）。
-	if err := requireRole(PrincipalFrom(r.Context()), string(accesskey.RoleAdmin)); err != nil {
+	if err := requireRole(authn.PrincipalFrom(r.Context()), string(accesskey.RoleAdmin)); err != nil {
 		sendJSONResponse(w, map[string]string{"error": "仅 admin 可指定 owner"}, http.StatusForbidden)
 		return "", false
 	}

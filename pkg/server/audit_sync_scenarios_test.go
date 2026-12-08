@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
@@ -26,7 +28,7 @@ func TestAuditScenario_SyncTaskCreate(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sync/tasks", func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(withActor(r.Context(), "alice"))
+		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 		h.syncCreateTask(w, r)
 	})
 

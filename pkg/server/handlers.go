@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
 	"github.com/cocomhub/sproxy/pkg/server/filesphys"
@@ -363,7 +365,7 @@ func normalizeOwner(owner string) string {
 
 // ownerFromRequest 返回请求 ctx 中的操作主体（未认证返回 ""）。
 func ownerFromRequest(r *http.Request) string {
-	return ActorFrom(r.Context())
+	return authn.ActorFrom(r.Context())
 }
 
 // tenantFor 返回 owner 的租户（空 owner → anonymous）。

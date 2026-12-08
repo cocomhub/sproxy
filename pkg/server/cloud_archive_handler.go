@@ -32,7 +32,7 @@ type (
 const cloudArchiveReservePlaceholder = int64(100 * 1024 * 1024)
 
 // 云归档编排入口（P1-c S3a 已迁入 pkg/server/cloudtasks）。装配层只保留 owner 解析
-// 适配器（`ActorFrom` 的 ctx key 是装配层私有，核心显式接收 owner）。
+// 适配器（`authn.ActorFrom` 的 ctx key 是装配层私有，核心显式接收 owner）。
 func (h *Handlers) archiveTaskHandler() http.HandlerFunc {
 	return h.cloudTaskHandler(h.cloudTaskService().ArchiveTask)
 }

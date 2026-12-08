@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 )
 
@@ -45,7 +47,7 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), "alice"))
+			r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 			hf(w, r)
 		}
 	}
@@ -190,7 +192,7 @@ func TestWrapperDelete_CrossOwnerACL(t *testing.T) {
 		t.Fatalf("new req: %v", err)
 	}
 	req.Header.Set(headerFileChecksum, sha256hex(body))
-	req = req.WithContext(withActor(req.Context(), "bob"))
+	req = req.WithContext(authn.WithActor(req.Context(), "bob"))
 	rec := httptest.NewRecorder()
 	h.delete(rec, req)
 	if rec.Code != http.StatusNotFound {

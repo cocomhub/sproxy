@@ -124,8 +124,8 @@ func setupAuditServices(cfg *Config, coldFS func() syncpkg.FS, am audit.Metrics,
 		Policy:  audit.Policy{MaxMemoryEntries: cfg.Audit.BufferSize},
 		Caps:    &caps,
 		CtxFields: audit.ContextFields{
-			Actor: ActorFrom,
-			Owner: ActorFrom, // 租户键 = AK（设计 §5.7 规则 1；严禁 Principal.Owner）
+			Actor: authn.ActorFrom,
+			Owner: authn.ActorFrom, // 租户键 = AK（设计 §5.7 规则 1；严禁 Principal.Owner）
 			Mesh:  MeshFrom,
 			// 请求维度（评审 R13 P2）：此前未接线 ⇒ 条目里恒为空，而设计把它们列为敏感字段。
 			RequestID: auditRequestIDFrom,
@@ -711,15 +711,15 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 // ctx 透传语义（关键正确性点）：
 //   - 传统 POST /tunnel（tunnel.Handler dispatchLocal）：`http.NewRequestWithContext(
 //     r.Context(), ...)`——**内外层 ctx 共享**，外层认证注入的 Principal 天然透传
-//     内层，requireRole 用内层可读的 PrincipalFrom(ctx) 判定，node → 403、
+//     内层，requireRole 用内层可读的 authn.PrincipalFrom(ctx) 判定，node → 403、
 //     user/admin → 放行且落正确租户；
 //   - xfer 直连路径（tunnel_mux.handleStream）：`http.NewRequest(...)` 不携带外层
-//     ctx → PrincipalFrom(ctx)==nil。门禁要求「principal != nil 才收口」：xfer 面
+//     ctx → authn.PrincipalFrom(ctx)==nil。门禁要求「principal != nil 才收口」：xfer 面
 //     恒 nil → 不拦截（保持既有会话密钥身份语义），fail-open 由 xfer 握手本身
 //     （静态密钥 + Ed25519 pinning）闭合——node 账号不配置 xfer 凭据即无法建立
 //     xfer 会话。见 task-3-report.md「隧道内层门禁收口说明」。
 //   - 同理，凭据管理端点（renew/sk/ak 管理）在 localMux 侧保持裸注册（不包本
-//     门禁）：admin-only 判定依赖 ActorFrom（内层传统隧道路径为空 → 404），
+//     门禁）：admin-only 判定依赖 authn.ActorFrom（内层传统隧道路径为空 → 404），
 //     不被 requireRole 误伤；register 是公开端点（独立限频）。
 func (h *Handlers) buildTunnelHandlers(localMux *http.ServeMux, cfg *Config, log *slog.Logger) {
 	// gzip + 速率限制 + CORS 中间件链

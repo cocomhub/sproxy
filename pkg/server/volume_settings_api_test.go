@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
@@ -33,12 +35,12 @@ import (
 //  ③ 业务审计在成功与拒绝两条路径都发出，且不含规则全文。
 
 // settingsCtx 构造带 Principal **与 actor** 的请求 ctx（认证面的输出形态）。
-// 两者都要：owner 经 `ownerFromRequest`（= ActorFrom）取值，角色经 PrincipalFrom 取值；
+// 两者都要：owner 经 `ownerFromRequest`（= authn.ActorFrom）取值，角色经 authn.PrincipalFrom 取值；
 // 生产侧 authMiddleware 同时写入二者，测试必须镜像——只写 Principal 会让 owner 恒为空
 // （退化成 anonymous），使「自己的用户卷」判据假通过。
 func settingsCtx(owner, role string) context.Context {
-	ctx := withPrincipal(context.Background(), &Principal{Owner: owner, Role: role})
-	return withActor(ctx, owner)
+	ctx := authn.WithPrincipal(context.Background(), &Principal{Owner: owner, Role: role})
+	return authn.WithActor(ctx, owner)
 }
 
 // doSettingsReq 用给定 ctx/body 调 handler。

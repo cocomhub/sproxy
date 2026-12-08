@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/server/ops"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -25,7 +27,7 @@ type duResponse struct {
 // （子目录数/文件数/字节）。owner 从认证派生；卷定位走 locateForRead
 // （ACL 收口，未命中统一 404，不泄卷存在性）。path 缺省 = 当前卷根（user 桶）。
 func (h *Handlers) duHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ActorFrom(r.Context()))
+	owner := normalizeOwner(authn.ActorFrom(r.Context()))
 	tnt0 := h.tenantFor(owner)
 	if tnt0 == nil || tnt0.Root() == nil {
 		sendJSONResponse(w, duResponse{Success: false, Message: errMsgInvalidPath}, http.StatusBadRequest)

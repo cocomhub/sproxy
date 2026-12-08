@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -47,7 +49,7 @@ func newWrapperDeleteAPI(t *testing.T, volumes []VolumeConfig) (string, *Handler
 
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), "alice"))
+			r = r.WithContext(authn.WithActor(r.Context(), "alice"))
 			hf(w, r)
 		}
 	}

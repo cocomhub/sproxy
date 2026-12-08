@@ -168,7 +168,7 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 
 	// 云任务 CRUD（P1-c S2a）已迁入 pkg/server/cloudtasks：HTTP 面在包内自洽，owner
 	// （任务归属与可见性）由 cloudTaskHandler 在装配层从认证上下文解析后显式传入
-	// （ActorFrom 的 ctx key 是装配层私有，core 不得持有 ctx→actor 键）。
+	// （authn.ActorFrom 的 ctx key 是装配层私有，core 不得持有 ctx→actor 键）。
 	cloudTasks := h.cloudTaskService()
 	// 通用 URL 解析 API（隧道认证）：URL → 资源信息（大小/类型/文件清单）。
 	// 扩展按 URL 自动识别（pikpak 分享等），未识别回落通用结果。

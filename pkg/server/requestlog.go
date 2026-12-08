@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/telemetry"
 )
 
@@ -84,14 +86,14 @@ func (h *Handlers) requestLogMiddleware(next http.Handler) http.Handler {
 
 		// actor 在认证中间件（requestLog 之后的 handler 链）写入响应包装器；
 		// 隧道内层请求（无 authMiddleware）经 ctx 携带 actor。两者互补：
-		// 外层用 mw.actor()（auth 写入），内层回退 ActorFrom(r.Context())。
+		// 外层用 mw.actor()（auth 写入），内层回退 authn.ActorFrom(r.Context())。
 		// 未认证请求为空串，省略字段以保持日志简洁（审查 M-1）。
 		elapsed := time.Since(start)
 		args := []any{"method", r.Method, "path", r.URL.Path,
 			"status", mw.statusCode, "duration", elapsed.String()}
 		a := mw.actor()
 		if a == "" {
-			a = ActorFrom(r.Context())
+			a = authn.ActorFrom(r.Context())
 		}
 		if a != "" {
 			args = append(args, "actor", a)

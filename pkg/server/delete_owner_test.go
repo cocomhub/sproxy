@@ -15,14 +15,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // actorDelRenameMux 构造把固定 actor 注入请求 ctx 后转发 upload/delete/rename/batch handler 的 mux。
-// 模拟 authMiddleware 验签后 withActor 的行为（复用 upload_owner_test.go / download_owner_test.go 的模式）。
+// 模拟 authMiddleware 验签后 authn.WithActor 的行为（复用 upload_owner_test.go / download_owner_test.go 的模式）。
 func actorDelRenameMux(h *Handlers, actor string) *http.ServeMux {
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(withActor(r.Context(), actor))
+			r = r.WithContext(authn.WithActor(r.Context(), actor))
 			hf(w, r)
 		}
 	}
@@ -74,7 +76,7 @@ func (e *ownerDelRenameEnv) doDelete(t *testing.T, actor, filename, checksum str
 		req.Header.Set(headerFileChecksum, checksum)
 	}
 	rr := httptest.NewRecorder()
-	e.h.delete(rr, req.WithContext(withActor(req.Context(), actor)))
+	e.h.delete(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
 	return rr.Code, rr.Body.Bytes()
 }
 
@@ -86,7 +88,7 @@ func (e *ownerDelRenameEnv) doRename(t *testing.T, actor, from, to, checksum str
 		req.Header.Set(headerFileChecksum, checksum)
 	}
 	rr := httptest.NewRecorder()
-	e.h.rename(rr, req.WithContext(withActor(req.Context(), actor)))
+	e.h.rename(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
 	return rr.Code, rr.Body.Bytes()
 }
 
@@ -202,7 +204,7 @@ func TestBatchDelete_NewLayoutOwnerScoped(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/batch/delete", strings.NewReader(reqBody))
 	req.Header.Set(headerContentType, contentTypeJSON)
 	rr := httptest.NewRecorder()
-	env.h.batchDelete(rr, req.WithContext(withActor(req.Context(), "alice")))
+	env.h.batchDelete(rr, req.WithContext(authn.WithActor(req.Context(), "alice")))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("批量删除应 200, got %d: %s", rr.Code, rr.Body.String())
 	}
