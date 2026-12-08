@@ -404,10 +404,10 @@ func (s *SecretdataFS) DeleteIfVersion(ctx context.Context, rel string, expected
 }
 
 // deleteFile 实现删除：即时物理删 + 移出索引 + 账本/版本一次性提交（merge）。
-// 方案 A：不再写墓碑——先在锁内物理删尽条目全部 blob（removeVersionMeta：meta + 部分
-// 块 + parity；去重文件 release 池引用 + 删本容器 meta），再一次性提交内存态（移出索引、
-// usage -= size、volVersion++）。物理删为 best-effort（失败残留孤儿仅留空位，可选 GC 上收；
-// 无墓碑 → 无「先写后删失败漂台账本」路径，账本与索引原子切换，重试幂等不重复扣）。
+// 方案 A：不再写墓碑——锁内完成去重/共享裁决并移出索引，锁外**先删数据文件**
+// （分块/parity/去重池 blob），全部成功后才删 meta（最后一步）；数据删失败保留 meta，
+// 不再出现「meta 已清、数据残留」的孤儿方向。物理删 best-effort：失败已上报可重试事项，
+// 账本与索引一次性提交，重试幂等不重复扣。
 func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int64) error {
 	s.mu.Lock()
 	e, ok := s.index[key]
@@ -419,8 +419,8 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 		s.mu.Unlock()
 		return fmt.Errorf("secretdata: 删除版本冲突：条目版本 %d，调用方期望 %d: %w", e.baseVersion, expected, ErrVersionConflict)
 	}
-	// meta（重启锚点）与去重引用在锁内处理；分块/parity 的物理删除延后到锁外（见下）。
-	blobPaths := s.removeVersionMetaDeferred(ctx, key, e)
+	// 去重/共享判定在锁内完成；数据文件物理删延后到锁外，**meta 最后删**（见下）。
+	del := s.removeVersionMetaDeferred(ctx, key, e)
 	// 失效该文件全部 blocklet 缓存（防陈旧明文被后续读命中）。
 	s.invalidateBlockletCache(e)
 	// 一次性提交内存态：移出索引、扣 usage、推进版本（原子，无半态）。
@@ -432,15 +432,23 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 	if s.usage < 0 {
 		s.usage = 0
 	}
-	s.pruneEmptyDirsLocked(ctx, parentDirOf(key))
 	s.mu.Unlock()
 
-	// **锁外**并行删除分块（best-effort）：物理删可能耗时数秒，锁内执行会阻塞整卷读写。
-	if len(blobPaths) > 0 {
+	// **锁外**先并行删数据文件（分块/parity），全部成功后才删 meta（最后一步）。
+	// 数据删失败 ⇒ 保留 meta（不再出现「meta 已清、数据残留」的孤儿方向）。
+	prune := false
+	if len(del.blobs) > 0 {
 		cctx, cancel := boundedCleanupCtx(ctx)
-		deletePathsParallel(blobPaths, deleteBlobConcurrency, func(p string) { s.deleteBlobOrReport(cctx, p) })
+		if del.dataOK && s.deleteBlobsReport(cctx, del.blobs) {
+			prune = s.deleteMetaPath(cctx, key, e)
+		}
 		cancel()
-		// 分块删除后再回收一次空目录（此前容器非空 ⇒ 第一次 prune 是 no-op）。
+	} else if del.dataOK {
+		prune = s.deleteMetaPath(ctx, key, e)
+	}
+	// 仅在「数据全删 + meta 删成功」后回收空目录：失败时保留容器/meta，给重试留锚点；
+	// 提前 prune 会经容器列举把残留数据/meta 一并删掉，破坏上述顺序。
+	if prune {
 		s.mu.Lock()
 		s.pruneEmptyDirsLocked(ctx, parentDirOf(key))
 		s.mu.Unlock()
