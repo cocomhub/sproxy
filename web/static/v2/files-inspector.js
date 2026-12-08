@@ -309,7 +309,9 @@
           meta.className = 'muted';
           meta.style.fontSize = '11.5px';
           var dl = (s.downloads || 0) + (s.max_downloads > 0 ? '/' + s.max_downloads : '');
-          meta.textContent = '有效期 ' + (s.expire_at || s.expires_at || '—') + ' · 下载 ' + dl +
+          // 没有过期时间 = **永久有效**。此前的 `'—'` 与「未知」无法区分（用户以为链接信息缺失）。
+          var exp = s.expire_at || s.expires_at;
+          meta.textContent = '有效期 ' + (exp || '永久') + ' · 下载 ' + dl +
             (s.one_time ? ' · 一次性' : '') + (s.expired ? ' · 已失效' : '');
           var copy = document.createElement('button');
           copy.className = 'btn btn-sm btn-ghost';
