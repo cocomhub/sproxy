@@ -2373,6 +2373,8 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
 删除单条目（**admin**）。参数：`volume`、`path`、可选 `force`。
 
 - **精确匹配**（不误伤同前缀的兄弟条目）；
+- **先删本地数据文件、最后摘状态记录**：物理删除失败 ⇒ 记录保留并返回错误（可重试），
+  不产生无记录的孤儿文件；
 - `awaiting_upload` 未 `force` ⇒ `409`（唯一副本）；条目不存在 ⇒ `404`；
 - 审计 `cache_entry_delete`（Detail：pool/state/size）。
 

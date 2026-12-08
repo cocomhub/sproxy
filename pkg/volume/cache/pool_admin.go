@@ -36,11 +36,31 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 	if e.State == StateAwaitingUpload && !force {
 		return Entry{}, ErrAwaitingUploadPending
 	}
-	removed, err := p.invalidateWhere(volume, func(x Entry) bool {
-		return x.Path == path && x.Owner == e.Owner
-	}, false)
-	if err != nil {
-		return Entry{}, err
+	// 单条运维删除同样**先删物理文件、最后摘状态记录**（与 PurgePrefix 同口径）；
+	// 失败条目保留记录，错误返回给调用方可重试。持锁完成删除/摘除以保证顺序原子。
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return Entry{}, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return Entry{}, ErrRebuilding
+	}
+	matched := make([]Entry, 0, 1)
+	p.store.Range(func(x Entry) bool {
+		if x.Path == path && x.Owner == e.Owner {
+			matched = append(matched, x)
+		}
+		return true
+	})
+	removed, _, derr := p.detachMatchedDataFirstLocked(matched)
+	p.mu.Unlock()
+	if derr != nil {
+		return Entry{}, derr
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		return Entry{}, ferr
 	}
 	if removed == 0 {
 		return Entry{}, ErrEntryNotFound
