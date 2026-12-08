@@ -507,3 +507,25 @@ func (c *FileClient) ResolveIssue(ctx context.Context, id, note string) error {
 	}
 	return nil
 }
+
+// ReopenIssue 把事项**重新排队**（needs_human / resolved ⇒ 可重试）。
+//
+// 与 ResolveIssue 的区别：resolved 表示「问题已处置」；reopen 表示「能力已补齐，让它再跑一次」
+// （真机 2026-12-07：运维配好自动修复后，此前转人工的缺块事项需要一键重排，而不是先谎报"已解决"）。
+func (c *FileClient) ReopenIssue(ctx context.Context, id string) error {
+	if id == "" {
+		return fmt.Errorf("缺少事项 id")
+	}
+	q := url.Values{}
+	q.Set("id", id)
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := c.doJSON(ctx, "POST", "/api/issues/reopen?"+q.Encode(), nil, &out); err != nil {
+		return fmt.Errorf("重排事项失败: %w", err)
+	}
+	if !out.OK {
+		return fmt.Errorf("重排事项失败（服务端未确认）")
+	}
+	return nil
+}

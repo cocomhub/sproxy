@@ -389,3 +389,34 @@ func TestRunDue_CanceledDoesNotBurnAttempts(t *testing.T) {
 		t.Fatalf("应保持可重试状态，实际 %s", got.Status)
 	}
 }
+
+// TestManager_Reopen 重新排队：needs_human ⇒ 可重试、attempts 归零、清空错误与解决信息。
+// 场景：运维补齐自动修复能力后一键重排（旧做法是"先 resolve 再全量审计重报"，既绕又语义不实）。
+func TestManager_Reopen(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Unix(1000, 0)}
+	m := New(Options{Store: NewMemStore(), Clock: clk.Now})
+	it := m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/b.bin", Retryable: false})
+	if it.Status != StatusNeedsHuman {
+		t.Fatalf("不可重试项应为 needs_human，实际 %s", it.Status)
+	}
+	m.mu.Lock()
+	m.items[it.ID].Retryable = true // 运维补齐能力后，事项变为可重试
+	m.mu.Unlock()
+	if !m.Reopen(it.ID) {
+		t.Fatal("应成功重排")
+	}
+	got, _ := m.Get(it.ID)
+	if got.Status != StatusOpen {
+		t.Fatalf("重排后状态应为 open，实际 %s", got.Status)
+	}
+	if got.Attempts != 0 || got.LastError != "" || got.Resolution != "" || !got.ResolvedAt.IsZero() {
+		t.Fatalf("重排必须清零额度/错误/解决信息：%+v", got)
+	}
+	if !got.NextRetryAt.After(clk.now) {
+		t.Fatal("重排必须给出下次重试时刻（避免与当前 tick 竞争）")
+	}
+	if m.Reopen("不存在") {
+		t.Fatal("不存在的事项应返回 false")
+	}
+}

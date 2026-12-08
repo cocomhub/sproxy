@@ -345,6 +345,36 @@ func (m *Manager) Report(it Item) Item {
 	return cp
 }
 
+// Reopen 把事项重新排队（needs_human / resolved ⇒ 可重试）。
+//
+// 场景（真机 2026-12-07）：运维补齐了自动修复能力（配置备份目录/账号区）后，此前因
+// 「不适用」而转人工的事项需要**一键重排**——旧做法是先人工 resolve、再触发全量审计重报，
+// 语义既不诚实（标记成"已解决"）也绕远路。
+//
+// 返回值：false ⇒ 事项不存在。
+func (m *Manager) Reopen(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it, ok := m.items[id]
+	if !ok {
+		return false
+	}
+	now := m.opts.Clock()
+	it.Status = statusForRetryable(it.Retryable)
+	it.Attempts = 0
+	it.LastError = ""
+	it.ResolvedAt = time.Time{}
+	it.Resolution = ""
+	it.LastSeen = now
+	if it.Retryable {
+		it.NextRetryAt = now.Add(m.opts.RetryBackoff)
+	} else {
+		it.NextRetryAt = time.Time{}
+	}
+	m.persistLocked()
+	return true
+}
+
 // Due 返回**到期且可自动重试**的事项（open/retrying 且 Retryable 且 NextRetryAt<=now）。
 func (m *Manager) Due(_ context.Context, now time.Time) []Item {
 	m.mu.Lock()
