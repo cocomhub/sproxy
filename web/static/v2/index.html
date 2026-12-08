@@ -940,6 +940,7 @@
                     <input id="v2-cfg-rl-win" placeholder="如 1m">
                   </label>
                   <label class="check"><input type="checkbox" id="v2-cfg-web-tunnel"> Web 域方法默认走加密隧道</label>
+                  <div class="muted" style="font-size:11.5px">只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。</div>
                 </div>
               </div>
               <div class="card" style="margin-top:14px">
@@ -1104,6 +1105,9 @@
     </div>
     <div class="card-title">加密隧道</div>
     <label class="dr-check"><input type="checkbox" id="v2-set-tunnel"> Web 域方法默认走加密隧道</label>
+    <div class="muted" style="font-size:11.5px;margin-top:4px">
+      只影响旧版页面（/ui/ 的页面内数据面默认是否走隧道）；v2 页面始终直连 + SproxySig 签名。
+    </div>
     <div class="toolbar">
       <button class="btn btn-ghost" id="v2-set-tunnel-save" type="button">保存隧道开关</button>
     </div>
