@@ -75,6 +75,9 @@
     if (window.v2i18n && window.v2i18n.applyAttrs) { window.v2i18n.applyAttrs(); }
   }
 
+  // lastAnnouncedRoute：上一次播报过的分区（避免同一分区内的子路径变化重复播报）。
+  var lastAnnouncedRoute = null;
+
   function renderRoute() {
     var route = parseRoute(window.location.hash);
     Array.prototype.forEach.call(document.querySelectorAll('[data-route]'), function (node) {
@@ -96,6 +99,14 @@
       delete sub.dataset.dynamic;
     }
     document.title = t[0] + ' · sproxy v2';
+    // 分区切换要**播报给读屏**（2026-12-07，人工使用体验）：v2 是单页应用，切换分区只是切面板，
+    // 页面焦点与文档都没变 ⇒ 读屏用户按了导航键之后没有任何反馈（WCAG 3.3.1/4.1.3 的常见缺口）。
+    // 用已有的 `#v2-live`（role=status aria-live=polite）；首屏不播报（加载即读标题，重复反而吵）。
+    if (lastAnnouncedRoute !== null && lastAnnouncedRoute !== route) {
+      var live = el('v2-live');
+      if (live) { live.textContent = t[0]; }
+    }
+    lastAnnouncedRoute = route;
     // 仅当 hash 缺失或首段非法时补默认值；保留 #/files/<subdir> 等子路径。
     var raw = String(window.location.hash || '').replace(/^#\/?/, '');
     var first = raw.split('/')[0];
