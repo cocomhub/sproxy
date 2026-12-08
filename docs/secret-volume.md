@@ -247,6 +247,11 @@ refresh <卷>`）即可重载规则——refresh 现在会**顺带重载卷设�
 依据真机数据：同一 baidu blob `not found` 在 10 分钟内触发 **114 次** `/download/chunk` 500，
 此前只能 grep 日志定位；现在可在 `sclient issues` 直接看到并按 detail 的指引从源重传。
 
+**已 opt-in（2026-12-08，仅归档卷）**：本机 `baidu` 卷按本条在卷 `extra` 加了 `erasure: true`，
+实测新写入文件带 `parity` 段（`volume trace` 可见），`repair-chunks --from-parity --dry-run` 走通、
+全文件回读 sha256 与源一致。**只影响此后新写入的文件**（旧文件仍是原布局、无 parity，依旧只能从源修）；
+`k=1`（单块）文件不生成 parity（装配期有 `erasure × single` 告警）。
+
 **建议（默认仍关闭）**：把 `erasure` 作为**按卷 opt-in**，仅用于归档型卷（写入后极少改写），
 并补齐三件事后再默认开启评估：
 
