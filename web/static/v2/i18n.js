@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "只影响旧版页面（/ui/）；v2 页面始终直连 + SproxySig 签名。": "Only affects the legacy UI (/ui/); the v2 UI always connects directly with SproxySig signatures.",
+    "只影响旧版页面（/ui/ 的页面内数据面默认是否走隧道）；v2 页面始终直连 + SproxySig 签名。": "Only affects the legacy UI (/ui/ data plane default); the v2 UI always connects directly with SproxySig signatures.",
     "下载上限只能是整数（0 表示不限次数）": "Download limit must be an integer (0 means unlimited)",
     "下载上限数值过大": "Download limit is too large",
     "存储上限：": "Storage limit: ",
