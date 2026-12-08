@@ -594,6 +594,10 @@ type SecretdataFS struct {
 	gcCancel context.CancelFunc
 	// uploads 是在途上传注册表（审查能力据此展示「上传中」；GC 另由 writesInFlight 守卫）。
 	uploads uploadTracker
+	// presenceRetryDelays 是「疑似缺失」后的复核退避（**实例级**，测试可注入；
+	// 不得用包级变量做测试 seam —— 并发用例互相干扰，见 AGENTS 7b）。
+	// nil ⇒ 用包级默认 chunkPresenceRetryDelays。
+	presenceRetryDelays []time.Duration
 }
 
 // attachStageDownloader 装配窗口级缓存下载器（CachePool + VolumeName 齐备时；
