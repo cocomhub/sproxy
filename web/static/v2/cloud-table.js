@@ -129,7 +129,9 @@
       var szTd = document.createElement('td');
       szTd.className = 'r num';
       szTd.setAttribute('data-label', '大小');
-      szTd.textContent = fmt ? fmt.formatSize(t.total_size) : '—';
+      // 服务端语义：`TotalSize<=0` = **大小未知**（还没拿到响应头/分片信息），不是「空文件」。
+      // 直接走 formatSize 会显示「0 B」，用户会以为文件是空的（排序/区间过滤也按未知处理）。
+      szTd.textContent = (t.total_size > 0) ? (fmt ? fmt.formatSize(t.total_size) : '—') : '未知';
       tr.appendChild(szTd);
 
       var upTd = document.createElement('td');
