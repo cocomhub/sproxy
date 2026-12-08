@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sourcepath"
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -772,30 +773,11 @@ func (s *SecretdataFS) uploadLocalChunk(ctx context.Context, container, name, lo
 // 「可重读」= 本次调用返回后仍能按**路径重新打开**同一内容（本地文件 / 调用方已暂存路径）：
 // 只有这样的源才能在产物不可用时重算（重读 + 重加密），也才能支撑块级交错丢弃产物（见
 // docs/roadmap.md ①-附 §2 回退链）。管道 / 内存 reader 等一次性源返回 ""。
-// sourcePathProvider 是「包装了本地可重读源」的 reader 暴露路径的**结构化约定**（双方各自
-// 声明接口，避免 pkg/volume 反向依赖 pkg/files）：限速包装（pkg/files.rateLimitReadAtReader）
-// 会透传它 ⇒ 限速开启时块级交错的回退链②（源可重读 ⇒ 降级内存交付）仍然可用。
-type sourcePathProvider interface{ SourcePath() string }
-
+//
+// 判定**唯一实现**在 `internal/sourcepath.PathFrom`：限速包装/记账包装共用同一口径，
+// 否则「限速开关」会悄悄改变回退能力（真机已踩）。
 func replayableSourcePath(r io.Reader) string {
-	if sp, ok := r.(sourcePathProvider); ok {
-		if p := sp.SourcePath(); p != "" {
-			return p
-		}
-	}
-	f, ok := r.(*os.File)
-	if !ok {
-		return ""
-	}
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return "" // 管道/设备/未知：不可按路径重读
-	}
-	name := f.Name()
-	if name == "" || strings.HasPrefix(name, "|") {
-		return ""
-	}
-	return name
+	return sourcepath.PathFrom(r)
 }
 
 // rollbackTimeout 是回滚清理（删已上传 blob + 回收空容器）的硬上限：回滚不能随调用方
