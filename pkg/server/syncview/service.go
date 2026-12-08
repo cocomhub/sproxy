@@ -94,7 +94,7 @@ func (s *Service) tenantRoot(owner string) (string, string, bool) {
 // 文案常量（与装配层同值）。
 const (
 	msgInvalidRequestBody = "请求体不合法"
-	msgSyncNotConfigured  = "同步功能未配置"
+	msgSyncNotConfigured  = "sync not configured"
 	msgSyncConflictsOff   = "冲突功能未配置"
 	msgBadRequest         = "请求体校验失败"
 )
@@ -112,6 +112,9 @@ type UploadResponse struct {
 const resultSuccess = "success"
 
 // NotConfigured 是任务面未装配时的响应。
+//
+// ★ 文案必须是**原实现的英文字面量**（`{"error": "sync not configured"}`）：
+// Web UI 把该文案直接透传，改成中文会让英文模式出现中文（UI E2E `TestV2I18n_*` 抓）。
 func (s *Service) NotConfigured(w http.ResponseWriter) {
-	sendJSONResponse(w, UploadResponse{Success: false, Message: msgSyncNotConfigured}, http.StatusBadRequest)
+	sendJSONResponse(w, map[string]string{"error": msgSyncNotConfigured}, http.StatusBadRequest)
 }
