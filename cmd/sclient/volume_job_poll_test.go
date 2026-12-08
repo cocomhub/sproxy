@@ -172,8 +172,9 @@ func TestPollMetaAudit_WarnsWhenCached(t *testing.T) {
 	if !strings.Contains(errOut.String(), "上次审计结果") {
 		t.Fatalf("未刷新时应提示缓存：stderr=%q", errOut.String())
 	}
-	// 加 --refresh 则**不得**提示。
-	c2 := &fakeMetaAuditClient{bodies: [][]byte{done}, codes: []int{200}}
+	// 加 --refresh 则**不得**提示（注意：循环内会把 refresh 置 false，判据必须用进入时的值）。
+	running := []byte(`{"state":"running","started_at":"2026-12-08T06:04:05Z"}`)
+	c2 := &fakeMetaAuditClient{bodies: [][]byte{running, done}, codes: []int{202, 200}}
 	errOut.Reset()
 	if err := pollMetaAudit(cmd, cli.IOStreams{Out: &out, ErrOut: &errOut}, c2, "vol", true, true, time.Millisecond); err != nil {
 		t.Fatalf("poll: %v", err)
