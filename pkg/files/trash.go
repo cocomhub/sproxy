@@ -464,17 +464,14 @@ func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) (in
 	if !ok {
 		return 0, nil
 	}
-	// 两阶段：先删主数据文件，最后删 meta sidecar（用户 2026-12-08 裁定）。
-	// 数据删除失败即中止，meta 保留，避免「meta 已清、数据残留」。
-	dataEntries, metaEntries, err := collectTrashEntries(trashAbs)
-	if err != nil {
-		return 0, err
-	}
-	removed, err := s.emptyTrashEntries(dataEntries, owner, volumeName, root, trashAbs)
+	// 两遍扫描：先删主数据文件（失败即中止），再删 meta sidecar；不在内存收集
+	// 全量条目（trash 可能很大），保持 O(1) 内存。meta pass 对「主文件仍存在」的
+	// 新条目跳过（并发软删可能在上遍结束后写入新的 main+meta 对）。
+	removed, err := s.emptyTrashPass(trashAbs, false, owner, volumeName, root)
 	if err != nil {
 		return removed, err
 	}
-	n, err := s.emptyTrashEntries(metaEntries, owner, volumeName, root, trashAbs)
+	n, err := s.emptyTrashPass(trashAbs, true, owner, volumeName, root)
 	removed += n
 	if err != nil {
 		return removed, err
@@ -484,8 +481,9 @@ func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) (in
 	return removed, nil
 }
 
-// collectTrashEntries 收集 trash 下全部文件，并按「数据文件 / meta sidecar」分流。
-func collectTrashEntries(trashAbs string) (dataEntries, metaEntries []trashEntry, err error) {
+// emptyTrashPass 扫描 trash 一遍：wantMeta=false 删主数据条目，true 删 meta sidecar。
+func (s *Service) emptyTrashPass(trashAbs string, wantMeta bool, owner, volumeName string, root *storage.Root) (int, error) {
+	removed := 0
 	werr := filepath.WalkDir(trashAbs, func(absPath string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if os.IsNotExist(walkErr) {
@@ -496,36 +494,31 @@ func collectTrashEntries(trashAbs string) (dataEntries, metaEntries []trashEntry
 		if d.IsDir() {
 			return nil
 		}
-		e := trashEntry{abs: absPath, d: d}
-		if trashEntryIsMeta(absPath, trashAbs) {
-			metaEntries = append(metaEntries, e)
-		} else {
-			dataEntries = append(dataEntries, e)
+		isMeta := trashEntryIsMeta(absPath, trashAbs)
+		if isMeta != wantMeta {
+			return nil
 		}
-		return nil
+		if isMeta && !trashMetaSafeToDelete(absPath, trashAbs, root) {
+			return nil // 主文件仍在/状态不可判定 ⇒ meta 保留待重试（不抢先删）
+		}
+		rm, werr := s.emptyOneTrashEntry(absPath, d, nil, owner, volumeName, root, trashAbs)
+		removed += rm
+		return werr
 	})
 	if werr != nil && !os.IsNotExist(werr) {
-		return nil, nil, werr
-	}
-	return dataEntries, metaEntries, nil
-}
-
-// emptyTrashEntries 逐条删除并累计主文件条目数；任一失败立即返回。
-func (s *Service) emptyTrashEntries(entries []trashEntry, owner, volumeName string, root *storage.Root, trashAbs string) (int, error) {
-	removed := 0
-	for _, e := range entries {
-		rm, werr := s.emptyOneTrashEntry(e.abs, e.d, nil, owner, volumeName, root, trashAbs)
-		removed += rm
-		if werr != nil {
-			return removed, werr
-		}
+		return removed, werr
 	}
 	return removed, nil
 }
 
-type trashEntry struct {
-	abs string
-	d   os.DirEntry
+// trashMetaSafeToDelete 判断 meta 条目对应主文件是否**已不存在**（才可删 meta）。
+func trashMetaSafeToDelete(absPath, trashAbs string, root *storage.Root) bool {
+	mainRel := trashMainRelFromMeta(trashEntryRel(trashAbs, absPath))
+	if mainRel == "" {
+		return true
+	}
+	_, serr := root.Stat(mainRel)
+	return os.IsNotExist(serr)
 }
 
 // trashEntryIsMeta 判断 trash 条目是否为 meta sidecar（`<flat>.meta.__deleted__<nano>`）。
@@ -537,6 +530,20 @@ func trashEntryIsMeta(absPath, trashAbs string) bool {
 	}
 	_, isMeta := strings.CutSuffix(before, trashMetaMarker)
 	return isMeta
+}
+
+// trashMainRelFromMeta 由 meta 条目推导主文件条目（`<flat>.meta.__deleted__<n>` →
+// `<flat>.__deleted__<n>`）；形态不符返回空。
+func trashMainRelFromMeta(metaRel string) string {
+	idx := strings.LastIndex(metaRel, trashDeletedSuffix)
+	if idx < 0 {
+		return ""
+	}
+	before, nano := metaRel[:idx], metaRel[idx:]
+	if !strings.HasSuffix(before, trashMetaMarker) {
+		return ""
+	}
+	return strings.TrimSuffix(before, trashMetaMarker) + nano
 }
 
 // emptyOneTrashEntry 处理 walk 命中的单个路径：目录跳过；文件删条目 + 释放配额 + 清标签。
