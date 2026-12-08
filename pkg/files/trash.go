@@ -205,6 +205,10 @@ func (s *Service) trashRootsAll(owner string) ([]TrashVolumeRoot, error) {
 // （实测文案「重命名失败（已达最大重试次数 5）: … cannot find the file specified」）⇒ 依赖错误
 // 分类会把「该卷没有此条目」误判为真实故障（500）。存在性探测与底层错误措辞解耦，确定且可诊断。
 func (s *Service) RestoreTrashIn(ctx context.Context, owner, volumeName, trashRel string) error {
+	// meta sidecar 不可单独恢复：它没有主文件，恢复会把 meta 写到 user/ 原路径污染数据。
+	if trashRelIsMeta(trashRel) {
+		return &HTTPError{Status: 400, Message: "无效的回收站条目"}
+	}
 	roots, rerr := s.TrashRoots(owner, volumeName)
 	if rerr != nil {
 		return rerr
@@ -235,7 +239,7 @@ func (s *Service) trashEntryExists(root *storage.Root, trashRel string) bool {
 // restoreTrashAt 在给定卷根上恢复条目（原 RestoreTrash 主体）。
 func (s *Service) restoreTrashAt(ctx context.Context, owner, volumeName string, root *storage.Root, trashRel string) error {
 	// 解析原 rel：去掉 trash/ 前缀 + __deleted__ 后缀。
-	if !strings.HasPrefix(trashRel, trashPrefix) {
+	if !strings.HasPrefix(trashRel, trashPrefix) || trashRelIsMeta(trashRel) {
 		return &HTTPError{Status: 400, Message: "无效的回收站路径"}
 	}
 	inner := strings.TrimPrefix(trashRel, trashPrefix)
@@ -530,7 +534,12 @@ func trashMetaSafeToDelete(absPath, trashAbs string, root *storage.Root) bool {
 
 // trashEntryIsMeta 判断 trash 条目是否为 meta sidecar（`<flat>.meta.__deleted__<nano>`）。
 func trashEntryIsMeta(absPath, trashAbs string) bool {
-	inner := strings.TrimPrefix(trashEntryRel(trashAbs, absPath), trashPrefix)
+	return trashRelIsMeta(trashEntryRel(trashAbs, absPath))
+}
+
+// trashRelIsMeta 判断含 trash/ 前缀的条目路径是否为 meta sidecar。
+func trashRelIsMeta(trashRel string) bool {
+	inner := strings.TrimPrefix(trashRel, trashPrefix)
 	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
 	if !ok {
 		return false
