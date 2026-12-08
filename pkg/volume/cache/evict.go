@@ -84,6 +84,8 @@ type evictedFile struct {
 	alts  []string
 	size  int64
 	mtime int64
+	// entry 是摘除时的状态记录：物理删除失败时据此恢复记录/记账，避免孤儿文件。
+	entry Entry
 }
 
 // fromEntry 由条目构造待删文件（含旧布局双路径备选）。
@@ -95,6 +97,7 @@ func evictedFileFromEntry(root *cacheRoot, e Entry) evictedFile {
 		alts:  names[1:],
 		size:  nonNegative(e.Size),
 		mtime: e.MTime,
+		entry: e,
 	}
 }
 
@@ -231,7 +234,17 @@ func (p *Pool) evictToLocked(ctx context.Context, fromStorage int, targetBytes i
 	p.stats.evictedEntries.Add(int64(res.Entries))
 	p.stats.evictedBytes.Add(res.Bytes)
 	// 物理删除必须在池锁外执行（detachForEviction 返回时已释放 p.mu）。
-	derr := removeEvictedFiles(batch.files)
+	var derr error
+	failed := make([]Entry, 0)
+	for _, f := range batch.files {
+		if rerr := removeEvictedFile(f); rerr != nil {
+			derr = errors.Join(derr, rerr)
+			failed = append(failed, f.entry)
+		}
+	}
+	if len(failed) > 0 {
+		p.restoreEvictedEntries(failed)
+	}
 	if ferr := p.store.Flush(); ferr != nil {
 		derr = errors.Join(derr, ferr)
 	}
@@ -575,6 +588,35 @@ func groupBytes(entries []Entry) int64 {
 		total += nonNegative(e.Size)
 	}
 	return total
+}
+
+// restoreEvictedEntries 在物理删除失败时恢复状态记录与记账（先摘后删的补偿）：
+// 避免「状态已无、缓存文件残留」的孤儿；若同 ref 已被并发写回，则以新记录为准不覆盖。
+func (p *Pool) restoreEvictedEntries(entries []Entry) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	touched := make(map[int]struct{}, len(entries))
+	for _, e := range entries {
+		if _, exists := p.store.Get(e.Ref()); exists {
+			continue // 并发写已提交新记录：不得用旧记录覆盖
+		}
+		if _, known := p.roots[e.Storage]; !known {
+			continue
+		}
+		if err := p.store.Put(e); err != nil {
+			slog.Warn("缓存淘汰删除失败后恢复记录失败", "path", e.Path, "error", err)
+			continue
+		}
+		p.accounted[e.Storage] += nonNegative(e.Size)
+		touched[e.Storage] = struct{}{}
+	}
+	for idx := range touched {
+		p.syncUsageLocked(idx)
+	}
+	p.mu.Unlock()
 }
 
 // removeEvictedFiles 在池锁外删除已摘除条目的物理文件（逐条容错，错误汇总）。
