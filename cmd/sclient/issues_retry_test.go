@@ -72,7 +72,7 @@ func TestReopenIssue_CallsReopenEndpoint(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := client.NewFileClient(srv.URL, client.WithHTTPClient(srv.Client()))
-	if err := c.ReopenIssue(context.Background(), "x1"); err != nil {
+	if err := c.ReopenIssue(context.Background(), "x1", false); err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	if gotPath != "/api/issues/reopen" {

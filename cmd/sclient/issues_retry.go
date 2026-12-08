@@ -28,6 +28,8 @@ type retryOpts struct {
 	all    bool
 	dryRun bool
 	limit  int
+	// force 显式把「审计上报时记为不可重试」的事项改为可重试（能力补齐后才用）。
+	force bool
 }
 
 // NewCmdIssuesRetry 创建 `issues-retry`：把匹配的事项重新排队。
@@ -47,6 +49,7 @@ func NewCmdIssuesRetry(factory clientfactory.Factory, ios cli.IOStreams) *cobra.
 	cmd.Flags().BoolVar(&o.all, "all", false, "处理匹配该 kind 的全部事项（需 --kind）")
 	cmd.Flags().BoolVar(&o.dryRun, "dry-run", true, "只预览；--dry-run=false 才执行")
 	cmd.Flags().IntVar(&o.limit, "limit", 0, "最多处理多少条（0=不限）")
+	cmd.Flags().BoolVar(&o.force, "force", false, "连「不可重试」标记一起清除（能力补齐后使用；默认不动）")
 	return cmd
 }
 
@@ -83,7 +86,7 @@ func runIssuesRetry(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory
 	}
 	var okCount, failCount int
 	for _, id := range ids {
-		if rerr := c.ReopenIssue(cmd.Context(), id); rerr != nil {
+		if rerr := c.ReopenIssue(cmd.Context(), id, o.force); rerr != nil {
 			failCount++
 			ios.WriteErrLine("  ✗ %s: %v", id, rerr)
 			continue

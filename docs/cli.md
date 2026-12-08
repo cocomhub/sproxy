@@ -1235,6 +1235,8 @@ sclient issues-resolve <id> --note "已用 repair-chunks --from-parity 修复并
 sclient issues-retry --kind blob_chunk_missing --all                 # 预览
 sclient issues-retry --kind blob_chunk_missing --all --dry-run=false # 执行（下一轮调度自动重跑）
 sclient issues-retry blob_chunk_missing:5e7075cf320bb270 --dry-run=false  # 单条
+sclient issues-retry --kind blob_chunk_missing --all --force --dry-run=false
+#   ↑ --force：连「审计上报时记为不可重试」的过期标记一起清（能力补齐后才用）
 
 # 批量闭环（范围必须显式限定；默认 dry-run，写须显式 --dry-run=false）
 sclient issues-resolve --all --kind blob_chunk_missing --note "已批量修复并复核"

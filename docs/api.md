@@ -857,6 +857,8 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 ### POST /api/issues/reopen?id=<id>
 
 把事项**重新排队**（`needs_human`/`resolved` ⇒ 可重试，清空 `attempts` 与 `last_error`）。
+可选 `force=1`：连「上报时记为不可重试」（`retryable=false`）的过期标记一并清除——
+运维补齐能力（配置自动修复/升级版本）后才用；默认不改写该标记，避免把本质上不可自愈的问题变成无限重试。
 
 与 `/issues/resolve` 的语义区别：resolve 表示「问题已处置」；reopen 表示「能力/版本已补齐，
 让它再跑一次」（真机 2026-12-07：运维配好自动修复后一键重排，无需先谎报"已解决"再重审计）。

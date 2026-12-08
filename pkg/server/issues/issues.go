@@ -361,7 +361,7 @@ func (m *Manager) Report(it Item) Item {
 // 语义既不诚实（标记成"已解决"）也绕远路。
 //
 // 返回值：false ⇒ 事项不存在。
-func (m *Manager) Reopen(id string) bool {
+func (m *Manager) Reopen(id string, force bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it, ok := m.items[id]
@@ -369,6 +369,11 @@ func (m *Manager) Reopen(id string) bool {
 		return false
 	}
 	now := m.opts.Clock()
+	if force {
+		// 运维补齐能力后，事项的 `Retryable=false` 可能已**过期**（审计上报时按当时能力写的）
+		// ⇒ 只有显式 force 才允许改写，避免默认把「本质上不可自愈」的问题变成无限重试。
+		it.Retryable = true
+	}
 	it.Status = statusForRetryable(it.Retryable)
 	it.Attempts = 0
 	it.LastError = ""

@@ -278,7 +278,8 @@ func (a *API) handleReopen(w http.ResponseWriter, r *http.Request) {
 		httpjson.SendError(w, http.StatusBadRequest, "缺少 id")
 		return
 	}
-	if !c.Manager().Reopen(id) {
+	force := strings.EqualFold(r.URL.Query().Get("force"), "1") || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	if !c.Manager().Reopen(id, force) {
 		a.audit(r.Context(), auditActionIssueReopen, "issue", id, string(audit.ResultError), "事项不存在")
 		httpjson.SendError(w, http.StatusNotFound, "事项不存在")
 		return
