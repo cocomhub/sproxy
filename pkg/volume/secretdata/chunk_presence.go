@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -49,7 +50,7 @@ func (s *SecretdataFS) assertChunksPresent(ctx context.Context, rel, container, 
 	// （needs_human，不可自愈）事项写进运维清单，掩盖真正丢失。
 	// 正常路径（块可见）**零额外开销**；只有疑似缺失才付这几秒。
 	for _, delay := range s.retryDelays() {
-		if !sleepCtx(ctx, delay) {
+		if !sleepctx.Wait(ctx, delay) {
 			return // 请求已取消：放弃断言（写本身已成功）
 		}
 		missing, err = s.missingChunksOnce(ctx, container, metaName, mm)

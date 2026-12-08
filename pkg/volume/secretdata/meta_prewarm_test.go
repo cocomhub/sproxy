@@ -90,16 +90,3 @@ func TestStartMetaPrewarm_DisabledByOption(t *testing.T) {
 	}
 	fs.StartMetaPrewarm(context.Background()) // 应直接返回、不起 goroutine
 }
-
-// TestSleepCtx_Cancelable 已验证可取消等待（预热限速用）。
-func TestSleepCtx_Cancelable(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if sleepCtx(ctx, 10*time.Second) {
-		t.Fatal("已取消的 ctx 应让 sleepCtx 返回 false（不空等）")
-	}
-	if !sleepCtx(context.Background(), time.Millisecond) {
-		t.Fatal("正常应返回 true")
-	}
-}

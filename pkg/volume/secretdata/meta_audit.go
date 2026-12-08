@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -355,7 +356,7 @@ func recheckMissing(ctx context.Context, list func(context.Context) ([]syncpkg.E
 		if i >= len(delays) {
 			return still, true
 		}
-		if !sleepCtx(ctx, delays[i]) {
+		if !sleepctx.Wait(ctx, delays[i]) {
 			return nil, false // 被取消 ⇒ 不判定
 		}
 	}

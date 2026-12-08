@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -508,7 +509,7 @@ func (s *SecretdataFS) listInner(ctx context.Context, container string) ([]syncp
 	var lastErr error
 	for attempt := range attempts {
 		// 第 n 轮前等待 n² × base，但**单次封顶**（默认 5s、20s、20s、20s、20s）。
-		if attempt > 0 && !sleepCtx(ctx, listInnerRetryDelay(attempt, base, defaultListInnerRetryCap)) {
+		if attempt > 0 && !sleepctx.Wait(ctx, listInnerRetryDelay(attempt, base, defaultListInnerRetryCap)) {
 			return nil, ctx.Err()
 		}
 		entries, err := s.listInnerEntries(ctx, container)

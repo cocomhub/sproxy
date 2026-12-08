@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"path"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/sleepctx"
 )
 
 // defaultPrewarmInterval 是预热的最小间隔（每个文件之间）。**这是对远端的节流**：
@@ -73,7 +75,7 @@ func (s *SecretdataFS) prewarmLoop(ctx context.Context, jobs []prewarmJob) {
 		default:
 			done++
 		}
-		if !sleepCtx(ctx, defaultPrewarmInterval) {
+		if !sleepctx.Wait(ctx, defaultPrewarmInterval) {
 			break
 		}
 	}
@@ -100,22 +102,6 @@ func (s *SecretdataFS) prewarmOne(ctx context.Context, j prewarmJob) prewarmResu
 	return prewarmFetched
 }
 
-// sleepCtx 可取消的等待（返回 false 表示 ctx 已取消，调用方应停止）。
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
-// MetaPrewarmer 是 FS 的**可选能力**：启动「后台限速预热 L1a（磁盘）」。
-//
-// 抽成可选能力（而非塞进 `Options`/主接口）符合仓内约定：调用方（装配层）经
-// `AssertMetaPrewarmer(v)` 探测，**未实现者不受影响**（零回归）；也不给测试替身增加负担。
 type MetaPrewarmer interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），表达能力语义
 	StartMetaPrewarm(ctx context.Context)
 }
