@@ -6,6 +6,7 @@ package secretdata
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path"
 	"sync"
 
@@ -162,14 +163,74 @@ func (s *SecretdataFS) auditOneFileMeta(
 		return
 	}
 	p.live++
-	dir := chunkDirOf(c, mm)
-	missChunk, missParity, samples := countMissingRefs(listings[dir], mm)
+	missChunk, missParity, samples := s.verifiedMissingRefs(ctx, c, mm, listings)
 	p.missing += missChunk
 	p.missingParity += missParity
 	p.samples = appendCapped(p.samples, samples...)
 	if missChunk > 0 {
 		p.owners = appendCapped(p.owners, owners[c])
 	}
+}
+
+// verifiedMissingRefs 给出「**经现场复核确认**缺失的分块/parity」计数与样例。
+//
+// 两个防假阳性闸门（真机 2026-12-08）：
+//  1. 容器在**可见性宽限期**内（本进程新建）⇒ 不判定（新建目录树远端 5–10 分钟列举不全）；
+//  2. 快照里看不到的块 ⇒ 用**现场列举**复核（有界重试）；复核判定「不缺」即归零，
+//     无法判定（列举失败/取消）也**不报**（宁可漏报一次审计，不制造假缺失）。
+func (s *SecretdataFS) verifiedMissingRefs(ctx context.Context, c string,
+	mm *shardseal.Meta, listings map[string]map[string]struct{}) (missChunk, missParity int, samples []string) {
+	dir := chunkDirOf(c, mm)
+	s.mu.RLock()
+	inGrace := s.inContainerVisibilityWindow(dir)
+	s.mu.RUnlock()
+	if inGrace {
+		slog.Debug("secretdata: 审计跳过可见性宽限期内的新容器", "container", dir)
+		return 0, 0, nil
+	}
+	missChunk, missParity, _ = countMissingRefs(listings[dir], mm)
+	if missChunk == 0 && missParity == 0 {
+		return 0, 0, nil
+	}
+	chunks, parity := missingChunkNames(listings[dir], mm)
+	still, decided := recheckMissing(ctx, func(ctx context.Context) ([]syncpkg.Entry, error) {
+		return s.listInner(ctx, dir)
+	}, withParity(chunks, parity))
+	if !decided {
+		slog.Debug("secretdata: 审计复核无法判定（列举失败/取消）⇒ 本次不报缺失", "container", dir)
+		return 0, 0, nil
+	}
+	return recountStill(chunks, parity, still)
+}
+
+// withParity 把 parity 名并入待复核名单（避免 append 到调用方切片）。
+func withParity(chunks []string, parity string) []string {
+	names := make([]string, 0, len(chunks)+1)
+	names = append(names, chunks...)
+	if parity != "" {
+		names = append(names, parity)
+	}
+	return names
+}
+
+// recountStill 按「复核后仍缺」的名字重算计数与样例（快照假阳性在此被消除）。
+func recountStill(chunks []string, parity string, still []string) (missChunk, missParity int, samples []string) {
+	stillSet := make(map[string]struct{}, len(still))
+	for _, n := range still {
+		stillSet[n] = struct{}{}
+	}
+	for _, n := range chunks {
+		if _, ok := stillSet[n]; ok {
+			missChunk++
+			samples = appendCapped(samples, n)
+		}
+	}
+	if parity != "" {
+		if _, ok := stillSet[parity]; ok {
+			missParity++
+		}
+	}
+	return missChunk, missParity, samples
 }
 
 // dedupDirOf 返回该 meta 的分块所在容器（去重引用文件在 Extra["dedup"]，否则本容器）。
@@ -182,6 +243,70 @@ func chunkDirOf(container string, mm *shardseal.Meta) string {
 
 // countMissingRefs 统计缺失引用：**数据分块**与 **parity 分开**（前者是数据缺口，后者仅冗余下降）。
 // listing 是该文件分块所在容器的名字集合（nil = 空容器）。
+// missingChunkNames 返回「快照里看不到」的分块名与 parity 名（供现场复核）。
+func missingChunkNames(listing map[string]struct{}, mm *shardseal.Meta) (chunks []string, parity string) {
+	for _, ci := range mm.Chunks {
+		if ci.FileName == "" {
+			continue
+		}
+		if _, ok := listing[ci.FileName]; !ok {
+			chunks = append(chunks, ci.FileName)
+		}
+	}
+	if mm.Parity != nil && mm.Parity.FileName != "" {
+		if _, ok := listing[mm.Parity.FileName]; !ok {
+			parity = mm.Parity.FileName
+		}
+	}
+	return chunks, parity
+}
+
+// stillMissing 按一次列举结果筛出「仍不在盘上」的名字。
+func stillMissing(names []string, ents []syncpkg.Entry) []string {
+	have := make(map[string]struct{}, len(ents))
+	for _, en := range ents {
+		if !en.IsDir {
+			have[en.Name] = struct{}{}
+		}
+	}
+	var still []string
+	for _, n := range names {
+		if _, ok := have[n]; !ok {
+			still = append(still, n)
+		}
+	}
+	return still
+}
+
+// recheckMissing 用**现场列举**复核疑似缺失（有界重试，复用写后断言的退避）。
+//
+// 为什么必须复核（真机 2026-12-08）：审计用的是**扫描开始时的快照**，而远端列举可见性有
+// 5–10 分钟滞后 ⇒ 刚写入的块在快照里看不到，被判成缺失；同一时刻 `repair-chunks --dry-run`
+// （现场列举）却报「无缺失」⇒ 两个指标互相矛盾，事项被反复上报/误闭环。
+//
+// 返回：still=仍命中的名字；decided=false ⇒ **无法判定**（列举失败/取消）⇒ 调用方**不得**报缺失。
+func recheckMissing(ctx context.Context, list func(context.Context) ([]syncpkg.Entry, error), names []string) (still []string, decided bool) {
+	if len(names) == 0 {
+		return nil, true
+	}
+	for i := 0; ; i++ {
+		ents, err := list(ctx)
+		if err != nil {
+			return nil, false
+		}
+		still = stillMissing(names, ents)
+		if len(still) == 0 {
+			return nil, true
+		}
+		if i >= len(chunkPresenceRetryDelays) {
+			return still, true
+		}
+		if !sleepCtx(ctx, chunkPresenceRetryDelays[i]) {
+			return nil, false // 被取消 ⇒ 不判定
+		}
+	}
+}
+
 func countMissingRefs(listing map[string]struct{}, mm *shardseal.Meta) (missing, missingParity int, samples []string) {
 	for _, ci := range mm.Chunks {
 		if _, ok := listing[ci.FileName]; ok {

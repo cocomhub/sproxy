@@ -81,6 +81,10 @@ func TestAuditMeta_DetectsMissingChunk(t *testing.T) {
 		t.Fatalf("删除分块: %v", rerr)
 	}
 
+	// 夹具刚写过 ⇒ 容器在可见性宽限期内（审计按设计跳过）；模拟「非新容器」后再审计。
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
 	rep, aerr := sfs.AuditMeta(ctx)
 	if aerr != nil {
 		t.Fatalf("AuditMeta: %v", aerr)
@@ -139,6 +143,10 @@ func TestAuditMeta_ReportsMissingOwner(t *testing.T) {
 	if rerr := sfs.inner.Delete(ctx, victim); rerr != nil {
 		t.Fatalf("删除分块: %v", rerr)
 	}
+	// 夹具刚写过 ⇒ 容器在可见性宽限期内（审计按设计跳过）；模拟「非新容器」后再审计。
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
 	rep, aerr := sfs.AuditMeta(ctx)
 	if aerr != nil {
 		t.Fatalf("AuditMeta: %v", aerr)
