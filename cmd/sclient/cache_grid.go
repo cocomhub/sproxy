@@ -24,6 +24,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -254,8 +255,8 @@ func renderCacheGrid(resp cacheGridResponse, cols int, opts ...cacheGridRenderOp
 	out := []string{
 		orDash(resp.LogicalVolume) + ":" + resp.Path,
 		fmt.Sprintf("size=%s  basis=%s  cells=%d  coverage=%.1f%%  covered=%s",
-			humanBytes(resp.Size), humanBytes(g.Basis), len(g.Cells),
-			float64(g.CoverageBP)/100, humanBytes(g.Covered)),
+			sizex.FormatHuman(resp.Size), sizex.FormatHuman(g.Basis), len(g.Cells),
+			float64(g.CoverageBP)/100, sizex.FormatHuman(g.Covered)),
 	}
 	if g.Truncated {
 		out = append(out, "（单元数超上限：basis 已被服务端自动放大）")
@@ -269,7 +270,7 @@ func renderCacheGrid(resp cacheGridResponse, cols int, opts ...cacheGridRenderOp
 		out = append(out, "已缓存区间："+summary)
 	}
 	if summary, n := missingRangeSummary(g.Cells, o.missingMin, g.Spans); n > 0 {
-		out = append(out, fmt.Sprintf("未缓存区间（≥%s，共 %d 段）：%s", humanBytes(o.missingMin), n, summary))
+		out = append(out, fmt.Sprintf("未缓存区间（≥%s，共 %d 段）：%s", sizex.FormatHuman(o.missingMin), n, summary))
 	}
 	if len(resp.Unresolved) > 0 {
 		out = append(out, fmt.Sprintf("未解析条目（%d）：", len(resp.Unresolved)))
@@ -313,8 +314,8 @@ func missingRangeSummary(cells []cacheGridCell, minBytes int64, spans ...[]cache
 			parts = append(parts, fmt.Sprintf("…共 %d 段", len(kept)))
 			break
 		}
-		parts = append(parts, humanBytes(sp.start)+"–"+humanBytes(sp.end)+
-			fmt.Sprintf("（%s）", humanBytes(sp.end-sp.start)))
+		parts = append(parts, sizex.FormatHuman(sp.start)+"–"+sizex.FormatHuman(sp.end)+
+			fmt.Sprintf("（%s）", sizex.FormatHuman(sp.end-sp.start)))
 	}
 	return strings.Join(parts, "，"), len(kept)
 }
@@ -371,7 +372,7 @@ func renderGridRows(cells []cacheGridCell, cols int) []string {
 	for start := 0; start < len(cells); start += cols {
 		end := min(start+cols, len(cells))
 		var b strings.Builder
-		fmt.Fprintf(&b, "%9s  ", humanBytes(cells[start].Offset))
+		fmt.Fprintf(&b, "%9s  ", sizex.FormatHuman(cells[start].Offset))
 		for i := start; i < end; i++ {
 			b.WriteByte(gridSymbol(cells[i].State))
 		}
@@ -502,28 +503,12 @@ func cacheRangeSummary(cells []cacheGridCell, spans ...[]cacheGridSpan) string {
 			parts = append(parts, fmt.Sprintf("…共 %d 段", len(merged)))
 			break
 		}
-		parts = append(parts, humanBytes(r.start)+"–"+humanBytes(r.end))
+		parts = append(parts, sizex.FormatHuman(r.start)+"–"+sizex.FormatHuman(r.end))
 	}
 	return strings.Join(parts, "，")
 }
 
 // humanBytes 二进制档人类可读字节（与 Web UI 的 pgBytes 同口径）。
-func humanBytes(n int64) string {
-	if n <= 0 {
-		return "0 B"
-	}
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
-	v := float64(n)
-	i := 0
-	for v >= 1024 && i < len(units)-1 {
-		v /= 1024
-		i++
-	}
-	if i == 0 {
-		return fmt.Sprintf("%d B", n)
-	}
-	return fmt.Sprintf("%.1f %s", v, units[i])
-}
 
 // watchCacheGrid 按 interval 持续拉取并重绘网格（Ctrl-C 退出）。
 //

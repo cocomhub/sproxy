@@ -244,3 +244,23 @@ func itoa(v int64) string {
 	}
 	return string(buf[i:])
 }
+
+// TestFormatHuman 锁定展示格式（2026-12-08 由 4 份副本收敛为唯一实现）：
+// 口径必须与 Web UI `pgBytes` 一致 —— 0/负数 ⇒ "0 B"、<1KiB ⇒ 整数 B、其余 1 位小数 + 空格。
+func TestFormatHuman(t *testing.T) {
+	t.Parallel()
+	cases := map[int64]string{
+		0: "0 B", -1: "0 B", 512: "512 B",
+		1 << 10:        "1.0 KiB",
+		1536:           "1.5 KiB",
+		4 << 20:        "4.0 MiB",
+		3 << 30:        "3.0 GiB",
+		1 << 40:        "1.0 TiB",
+		12345678901234: "11.2 TiB",
+	}
+	for in, want := range cases {
+		if got := FormatHuman(in); got != want {
+			t.Fatalf("FormatHuman(%d) = %q, want %q", in, got, want)
+		}
+	}
+}

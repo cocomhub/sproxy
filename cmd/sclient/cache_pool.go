@@ -23,6 +23,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -172,10 +173,10 @@ func renderCachePools(resp cachePoolListResp) []string {
 func renderPoolHead(p cachePoolListItem) string {
 	capText := "不限"
 	if p.Capacity > 0 {
-		capText = humanBytes(p.Capacity)
+		capText = sizex.FormatHuman(p.Capacity)
 	}
 	return fmt.Sprintf("%s：%s / %s · 条目 %d · 待补传 %d · 命中率 %s",
-		p.Name, humanBytes(p.Used), capText, p.Entries, p.AwaitingUpload, formatPoolHitRate(p.Hits, p.Misses))
+		p.Name, sizex.FormatHuman(p.Used), capText, p.Entries, p.AwaitingUpload, formatPoolHitRate(p.Hits, p.Misses))
 }
 
 // formatPoolHitRate 由累计 hits/misses 算命中率；无样本 ⇒ `—`（不伪造 0%）。
@@ -202,9 +203,9 @@ func renderPoolBody(p cachePoolListItem) []string {
 func renderPoolStorageLine(st cachePoolListStorage) string {
 	maxText := "不限"
 	if st.MaxBytes > 0 {
-		maxText = humanBytes(st.MaxBytes)
+		maxText = sizex.FormatHuman(st.MaxBytes)
 	}
-	line := fmt.Sprintf("  #%d %s：%s / %s", st.Index, st.Root, humanBytes(st.Used), maxText)
+	line := fmt.Sprintf("  #%d %s：%s / %s", st.Index, st.Root, sizex.FormatHuman(st.Used), maxText)
 	if st.Unavail {
 		line += "（不可用）"
 	}
@@ -248,7 +249,7 @@ func renderPoolConfigLine(c cachePoolListConfig) string {
 		parts = append(parts, fmt.Sprintf("wm %g", c.Watermark))
 	}
 	if c.MaxEntryBytes > 0 {
-		parts = append(parts, "entry≤"+humanBytes(c.MaxEntryBytes))
+		parts = append(parts, "entry≤"+sizex.FormatHuman(c.MaxEntryBytes))
 	}
 	return strings.Join(parts, " · ")
 }

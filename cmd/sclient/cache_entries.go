@@ -19,6 +19,7 @@ import (
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
 )
 
@@ -117,7 +118,7 @@ func cacheWindowRangeText(it cacheEntryItem) string {
 	if it.Window == nil || it.PartOff == nil || it.PartEnd == nil {
 		return "（区间未知）"
 	}
-	return fmt.Sprintf("w%d [%s,%s)", *it.Window, humanBytes(*it.PartOff), humanBytes(*it.PartEnd))
+	return fmt.Sprintf("w%d [%s,%s)", *it.Window, sizex.FormatHuman(*it.PartOff), sizex.FormatHuman(*it.PartEnd))
 }
 
 // renderCacheEntries 渲染条目列表（按 卷/路径 排序 + 状态统计抬头）。
@@ -150,14 +151,14 @@ func renderCacheEntries(resp cacheEntriesResp) []string {
 			kind = "窗口 " + cacheWindowRangeText(it)
 		}
 		out = append(out, fmt.Sprintf("  %s:%s  %s · %s · disk#%d · %s", orDash(it.Volume), it.Path,
-			humanBytes(it.Size), orDash(it.State), it.Storage, kind))
+			sizex.FormatHuman(it.Size), orDash(it.State), it.Storage, kind))
 	}
 	states := make([]string, 0, len(byState))
 	for st, n := range byState {
 		states = append(states, fmt.Sprintf("%s=%d", st, n))
 	}
 	sort.Strings(states)
-	out = append(out, fmt.Sprintf("本页合计：%d 条 · %s · %s", len(items), humanBytes(bytes), strings.Join(states, " ")))
+	out = append(out, fmt.Sprintf("本页合计：%d 条 · %s · %s", len(items), sizex.FormatHuman(bytes), strings.Join(states, " ")))
 	if byState["awaiting_upload"] > 0 {
 		out = append(out, fmt.Sprintf("注意：本页有 %d 条 awaiting_upload（尚未补传远端的唯一副本，不可淘汰）", byState["awaiting_upload"]))
 	}
