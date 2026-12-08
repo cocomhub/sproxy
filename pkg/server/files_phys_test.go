@@ -8,6 +8,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/filesphys"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal/mockkdf"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -19,7 +21,7 @@ import (
 
 // TestFilesPhysFootprinter_SecretdataVolume 钉住**卷物理足迹能力真的被解析到**（P0 回归）。
 //
-// 为什么需要本测：适配器（`filesPhysFootprinter`）是「卷自报物理足迹」与「配额账本」之间**唯一**
+// 为什么需要本测：适配器（`filesphys.Footprinter`）是「卷自报物理足迹」与「配额账本」之间**唯一**
 // 的桥——桥断了不会报错，只会**静默回落到逻辑口径**（实测曾出现「递归 mkdir 配额增量为 0」，根因
 // 是配额键用了用户可见路径 ⇒ `quotaScopeFor` 返回 nil）。故这里直接钉住「能力必须真的解析到 +
 // 目录链足迹随 mkdir 逐级增长 + 小文件物理 ≥ meta pad」。
@@ -47,7 +49,7 @@ func TestFilesPhysFootprinter_SecretdataVolume(t *testing.T) {
 	if aerr := vs.AddExternalVolume(volume.Volume{Name: "vault", Type: "secretdata"}, be); aerr != nil {
 		t.Fatalf("AddExternalVolume: %v", aerr)
 	}
-	p := filesPhysFootprinter{h: &Handlers{volSet: vs}}
+	p := filesphys.Footprinter{Set: func() *registry.Set { return vs }}
 
 	// ① 文件足迹能力（PhysBound / PhysFootprint）必须可用。
 	if got := p.PhysBound("vault", 4096); got <= 0 {
