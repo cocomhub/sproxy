@@ -310,8 +310,43 @@ func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 // pkg/transfer 的写失败自清）会把 `Delete` 当作失败清理手段，若在这里连带删除 awaiting_upload，
 // 唯一副本就被抹掉（数据丢失）。awaiting_upload 只能由补传成功（转 clean）或用户显式
 // force purge（InvalidatePrefix / 整卷删除）处置。
+//
+// 删除顺序与其它显式/单条失效同口径：**先删数据文件、最后摘状态记录**；失败条目保留可重试。
+// 该入口按单个对象调用（整文件 + 窗口条目），持锁范围有界，不会长期阻塞缓存读写。
 func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
-	return p.invalidateWhere(volume, prefixMatcher(pathPrefix), true)
+	if p.rebuilding.Load() {
+		return 0, ErrRebuilding
+	}
+	match := prefixMatcher(pathPrefix)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return 0, ErrRebuilding
+	}
+	matched, _ := p.purgeMatchesLocked(volume, match)
+	clean := matched[:0]
+	for _, e := range matched {
+		if e.State != StateAwaitingUpload {
+			clean = append(clean, e)
+		}
+	}
+	// 覆盖写/删除前的热失效也走**先删数据文件、最后摘状态记录**：
+	// 调用方通常只传单个对象前缀（整文件 + 若干窗口条目），持锁范围有界；
+	// 失败条目保留记录并返回错误，避免留下无记录的孤儿缓存文件。
+	removed, _, derr := p.detachMatchedDataFirstLocked(clean)
+	p.mu.Unlock()
+	var errs []error
+	if derr != nil {
+		errs = append(errs, derr)
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	return removed, errors.Join(errs...)
 }
 
 // InvalidateObject 精确失效某卷内**单个远端对象**的全部条目（整文件 + 全部窗口部分条目，
@@ -358,72 +393,6 @@ func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 func prefixMatcher(prefix string) func(Entry) bool {
 	prefix = strings.Trim(prefix, "/")
 	return func(e Entry) bool { return PathHasPrefix(e.Path, prefix) }
-}
-
-// invalidateWhere 是全部失效入口的共同实现：按谓词在锁内摘除记录并释放记账，锁外删除
-// 物理文件并落盘。keepAwaitingUpload=true 时跳过 awaiting_upload 条目。
-//
-// **Flush 失败的边界（C-6）**：落盘失败只返回错误（记录已摘、物理可能已删），**不回滚**
-// 内存摘除——把记录塞回内存会与刚完成的物理删除自相矛盾（读路径随即又会自愈删除它）。
-// 崩溃后磁盘快照可能仍含旧记录，重启重建按**物理事实**收敛：物理已删的 clean 记录成为
-// 幽灵并被清掉（自愈）；物理仍在的 awaiting_upload 记录原样保留（重建只按盘上文件对账，不会
-// 因快照陈旧而删除，见 state_flush_failure_internal_test.go）。
-func (p *Pool) invalidateWhere(volume string, match func(Entry) bool, keepAwaitingUpload bool) (int, error) {
-	if p.rebuilding.Load() {
-		return 0, ErrRebuilding
-	}
-	doomed, err := p.detachWhere(volume, match, keepAwaitingUpload)
-	if err != nil {
-		return 0, err
-	}
-	var errs []error
-	for _, e := range doomed {
-		if rerr := p.removeEntryFile(e); rerr != nil {
-			errs = append(errs, rerr)
-		}
-	}
-	if ferr := p.store.Flush(); ferr != nil {
-		errs = append(errs, ferr)
-	}
-	return len(doomed), errors.Join(errs...)
-}
-
-// detachWhere 在锁内移除匹配的记录并释放记账，返回被移除的条目。
-// 物理删除与快照落盘由调用方在锁外完成。keepAwaitingUpload=true 时跳过 awaiting_upload 记录。
-func (p *Pool) detachWhere(volume string, match func(Entry) bool, keepAwaitingUpload bool) ([]Entry, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil, ErrPoolClosed
-	}
-	if p.rebuilding.Load() {
-		// 纵深防御：失效入口已在锁外拒绝，这里兜住「检查后、摘除前刚好开始重建」的窗口
-		// ——否则会与整盘扫描/对账并发摘除记录、删物理文件。
-		return nil, ErrRebuilding
-	}
-	// 先收集（Range 持读锁，期间不得改状态库），再在锁内统一摘除。
-	doomed := make([]Entry, 0)
-	p.store.Range(func(e Entry) bool {
-		if e.Volume != volume || !match(e) {
-			return true
-		}
-		if keepAwaitingUpload && e.State == StateAwaitingUpload {
-			return true // 待补传的唯一本地副本：删除路径不得清除
-		}
-		doomed = append(doomed, e)
-		return true
-	})
-	for _, e := range doomed {
-		p.store.Delete(e.Ref())
-		if _, known := p.roots[e.Storage]; known {
-			p.accounted[e.Storage] -= nonNegative(e.Size)
-		}
-	}
-	for idx := range p.roots {
-		p.syncUsageLocked(idx)
-	}
-	p.unbindGoneFilesLocked(doomed)
-	return doomed, nil
 }
 
 // keyCountForPath 返回某卷内**单个远端对象**的条目数（整文件 + 全部窗口部分条目，O(1)）。
