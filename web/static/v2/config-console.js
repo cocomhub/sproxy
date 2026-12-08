@@ -54,13 +54,55 @@
     return out;
   }
 
-  /** 字节输入：空/非法/负数 ⇒ null（不提交该字段）。 */
+  /** 字节输入：空 ⇒ null（不提交该字段）。 */
   function parseBytes(text) {
     var t = String(text == null ? '' : text).trim();
     if (!t) { return null; }
     if (!/^\d+$/.test(t)) { return null; }
     var n = Number(t);
     return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+
+  /**
+   * parseBytesStrict 区分「空（沿用服务端现值）」与「填错（必须报错）」。
+   *
+   * 为什么需要（2026-12-07，人工使用体验）：此前非法文本与空值都返回 null ⇒ 字段被**静默丢弃**：
+   * 用户填了 `1G`，点保存得到「没有需要保存的变更」（或与其它改动一起保存时这一项悄悄没生效），
+   * 用户会以为已经改成 1G 了。
+   *
+   * @returns {{ok: boolean, value: (number|null), error: string}}
+   */
+  function parseBytesStrict(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) { return { ok: true, value: null, error: '' }; }
+    if (!/^\d+$/.test(t)) {
+      return { ok: false, value: null, error: '必须是纯字节数（只允许数字，如 1073741824）' };
+    }
+    var n = Number(t);
+    if (!Number.isSafeInteger(n) || n < 0) {
+      return { ok: false, value: null, error: '数值过大（超出可安全表示的整数范围）' };
+    }
+    return { ok: true, value: n, error: '' };
+  }
+
+  /**
+   * parseCountStrict 非负整数输入（`0` 有业务语义，例如「限流请求数 0 = 关闭」）。
+   *
+   * 此前是 `Number(raw) || 0`：填 `abc` 得到 **0 = 关闭限流**（安全能力被静默关掉）。
+   *
+   * @returns {{ok: boolean, value: number, error: string}}
+   */
+  function parseCountStrict(text, label) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) { return { ok: false, value: 0, error: (label || '数值') + '不能为空（0 表示关闭）' }; }
+    if (!/^\d+$/.test(t)) {
+      return { ok: false, value: 0, error: (label || '数值') + '必须是非负整数（0 表示关闭）' };
+    }
+    var n = Number(t);
+    if (!Number.isSafeInteger(n)) {
+      return { ok: false, value: 0, error: (label || '数值') + '数值过大' };
+    }
+    return { ok: true, value: n, error: '' };
   }
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
@@ -163,22 +205,44 @@
       .catch(function (e) { banner(errText(e, '配置读取'), 'warn', errTech(e)); });
   }
 
+  /**
+   * collect 读取表单并**显式校验**数字字段。
+   * 返回 `{ok, fields, error}`：`ok=false` ⇒ 调用方必须中止保存并把 `error` 显示在页面横幅里
+   * （静默丢弃/静默归零都会让用户以为已经改成功了）。
+   */
   function collect() {
+    var storage = parseBytesStrict(val('v2-cfg-max-storage'));
+    if (!storage.ok) { return { ok: false, error: '存储上限：' + storage.error }; }
+    var upload = parseBytesStrict(val('v2-cfg-max-upload'));
+    if (!upload.ok) { return { ok: false, error: '上传上限：' + upload.error }; }
+    var meta = parseBytesStrict(val('v2-cfg-max-meta'));
+    if (!meta.ok) { return { ok: false, error: 'Meta 上限：' + meta.error }; }
+    var rlReq = parseCountStrict(val('v2-cfg-rl-req'), '限流请求数');
+    if (!rlReq.ok) { return { ok: false, error: rlReq.error }; }
     return {
-      log_level: val('v2-cfg-log-level'),
-      log_format: val('v2-cfg-log-format'),
-      log_file: val('v2-cfg-log-file').trim(),
-      max_storage_bytes: parseBytes(val('v2-cfg-max-storage')),
-      max_upload_bytes: parseBytes(val('v2-cfg-max-upload')),
-      max_file_meta_bytes: parseBytes(val('v2-cfg-max-meta')),
-      rate_limit_requests: Number(val('v2-cfg-rl-req')) || 0,
-      rate_limit_window: val('v2-cfg-rl-win'),
-      web_tunnel: checked('v2-cfg-web-tunnel')
+      ok: true,
+      error: '',
+      fields: {
+        log_level: val('v2-cfg-log-level'),
+        log_format: val('v2-cfg-log-format'),
+        log_file: val('v2-cfg-log-file').trim(),
+        max_storage_bytes: storage.value,
+        max_upload_bytes: upload.value,
+        max_file_meta_bytes: meta.value,
+        rate_limit_requests: rlReq.value,
+        rate_limit_window: val('v2-cfg-rl-win'),
+        web_tunnel: checked('v2-cfg-web-tunnel')
+      }
     };
   }
 
   function save() {
-    var diff = diffConfig(original, collect());
+    var collected = collect();
+    if (!collected.ok) {
+      banner(collected.error, 'warn');
+      return;
+    }
+    var diff = diffConfig(original, collected.fields);
     Object.keys(diff).forEach(function (k) { if (diff[k] === null) { delete diff[k]; } });
     if (Object.keys(diff).length === 0) {
       banner('没有需要保存的变更。');
@@ -218,8 +282,9 @@
     if (el('v2-cfg-facts')) { load(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes }; }
+  if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes, parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { diffConfig: diffConfig, parseBytes: parseBytes };
+    module.exports = { diffConfig: diffConfig, parseBytes: parseBytes,
+      parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict };
   }
 })();

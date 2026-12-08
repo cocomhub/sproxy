@@ -77,6 +77,15 @@
   };
 
   var ZH2EN = {
+    "存储上限：": "Storage limit: ",
+    "上传上限：": "Upload limit: ",
+    "Meta 上限：": "Meta limit: ",
+    "必须是纯字节数（只允许数字，如 1073741824）": "Must be a byte count in digits only (e.g. 1073741824)",
+    "数值过大（超出可安全表示的整数范围）": "Value too large (exceeds the safe integer range)",
+    "数值": "Value",
+    "不能为空（0 表示关闭）": "must not be empty (0 disables it)",
+    "必须是非负整数（0 表示关闭）": "must be a non-negative integer (0 disables it)",
+    "数值过大": "Value too large",
     "容量必须是非负整数（单位：字节）；留空或 0 表示不限": "Capacity must be a non-negative integer in bytes; leave empty or 0 for unlimited",
     "容量数值过大（超出可安全表示的整数范围）": "Capacity value is too large (exceeds the safe integer range)",
     "该卷暂无用量来源": "No usage source is available for this volume",
