@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package eventbus
 
 import (
 	"encoding/json"
@@ -9,12 +9,10 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-
-	"github.com/cocomhub/sproxy/pkg/files"
 )
 
-// fileEvent 是推送给订阅者的文件变更事件（SSE 数据负载）。
-type fileEvent struct {
+// FileEvent 是推送给订阅者的文件变更事件（SSE 数据负载）。
+type FileEvent struct {
 	Cursor uint64 `json:"cursor"`
 	Action string `json:"action"`
 	Owner  string `json:"owner"`
@@ -27,8 +25,8 @@ type fileEvent struct {
 type eventRing struct {
 	mu     sync.Mutex
 	cursor uint64
-	buf    []fileEvent // 环形缓冲（容量 eventRingCap）
-	subs   map[chan fileEvent]struct{}
+	buf    []FileEvent // 环形缓冲（容量 eventRingCap）
+	subs   map[chan FileEvent]struct{}
 }
 
 // eventRingCap 是每 owner 事件缓冲容量（足够覆盖重连窗口）。
@@ -46,26 +44,33 @@ func NewEventBus() *EventBus {
 	return &EventBus{rings: map[string]*eventRing{}}
 }
 
-// OnFileEvent 实现 files.EventListener：接收领域事件并广播给 owner 订阅者。
+// OnFileEvent 实现 files.EventListener，同时也是装配层直接发布任意动作事件的唯一入口
+// （版本恢复/删除、分享创建等由 server 层 handler 产生的事件）。
+//
+// 为什么只留一个（2026-12 收敛）：此前 `OnFileEvent` 与 `Publish` 是**逐字同义**的两个
+// 方法（都只调 `emit`）⇒ 违反「禁止无意义薄封装」。两条入口会让「同一事件从不同路径
+// 进入」出现两套语义假设（例如只在其中一处加去重/采样时静默分叉）。
 func (b *EventBus) OnFileEvent(action, owner, rel string, size int64) {
+	// nil 安全（判据 16）：装配层 `h.eventBus()` 在事件面未装配时返回 nil，
+	// 而发布点（版本恢复/分享创建/领域事件）遍布全仓 —— 不判 nil 就是 nil 解引用
+	// panic（E2E 实测：`TestVersioning_FollowsUserVolume` 报 EOF，因为服务端崩了）。
+	if b == nil {
+		return
+	}
 	b.emit(action, owner, rel, size)
 }
 
-// Publish 供装配层（server handler）直接发布任意动作事件——files.EventListener 之外的
-// 事件源（版本恢复/删除、分享创建等由 server 层 handler 产生的事件）。
-// 与 OnFileEvent 完全同语义：入 owner 环形缓冲 + 广播订阅者 + 游标单调递增。
-func (b *EventBus) Publish(action, owner, rel string, size int64) {
-	b.emit(action, owner, rel, size)
-}
-
-// emit 是 OnFileEvent/Publish 共用的发布核心：入环（满则覆盖最旧）+ 广播订阅者
+// emit 是 OnFileEvent 的发布核心：入环（满则覆盖最旧）+ 广播订阅者
 // （慢消费断开）。游标单调递增（Last-Event-ID 重连回放依赖）。
 func (b *EventBus) emit(action, owner, rel string, size int64) {
+	if b == nil {
+		return
+	}
 	r := b.ring(owner)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cursor++
-	ev := fileEvent{Cursor: r.cursor, Action: action, Owner: owner, Rel: rel, Size: size}
+	ev := FileEvent{Cursor: r.cursor, Action: action, Owner: owner, Rel: rel, Size: size}
 	if len(r.buf) < eventRingCap {
 		r.buf = append(r.buf, ev)
 	} else {
@@ -85,11 +90,14 @@ func (b *EventBus) emit(action, owner, rel string, size int64) {
 
 // ring 返回 owner 的环形缓冲（懒建）。
 func (b *EventBus) ring(owner string) *eventRing {
+	if b == nil {
+		return nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r, ok := b.rings[owner]
 	if !ok {
-		r = &eventRing{subs: map[chan fileEvent]struct{}{}}
+		r = &eventRing{subs: map[chan FileEvent]struct{}{}}
 		b.rings[owner] = r
 	}
 	return r
@@ -97,11 +105,11 @@ func (b *EventBus) ring(owner string) *eventRing {
 
 // Subscribe 注册 owner 的订阅者：返回事件 chan、当前游标、取消函数。
 // chan 容量 64；慢消费被断开（不阻塞 publish）。
-func (b *EventBus) Subscribe(owner string) (<-chan fileEvent, uint64, func()) {
+func (b *EventBus) Subscribe(owner string) (<-chan FileEvent, uint64, func()) {
 	r := b.ring(owner)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ch := make(chan fileEvent, 64)
+	ch := make(chan FileEvent, 64)
 	r.subs[ch] = struct{}{}
 	return ch, r.cursor, func() {
 		r.mu.Lock()
@@ -115,7 +123,7 @@ func (b *EventBus) Subscribe(owner string) (<-chan fileEvent, uint64, func()) {
 
 // Replay 返回 lastCursor 之后的事件（重连回放）。
 // 返回 (事件列表, 最新游标, 是否在缓冲范围内)；落后过多滚出缓冲时 ok=false。
-func (b *EventBus) Replay(owner string, lastCursor uint64) ([]fileEvent, uint64, bool) {
+func (b *EventBus) Replay(owner string, lastCursor uint64) ([]FileEvent, uint64, bool) {
 	r := b.ring(owner)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -125,7 +133,7 @@ func (b *EventBus) Replay(owner string, lastCursor uint64) ([]fileEvent, uint64,
 	if r.cursor-lastCursor > uint64(eventRingCap) {
 		return nil, r.cursor, false // 落后过多，缓冲已滚出
 	}
-	var out []fileEvent
+	var out []FileEvent
 	for _, ev := range r.buf {
 		if ev.Cursor > lastCursor {
 			out = append(out, ev)
@@ -136,10 +144,10 @@ func (b *EventBus) Replay(owner string, lastCursor uint64) ([]fileEvent, uint64,
 
 // eventsHandler 处理 GET /api/events?owner=<owner>——SSE 流。
 // 支持 Last-Event-ID 头（重连回放）；事件格式：id:<cursor>\ndata:<json>\n\n。
-func (h *Handlers) eventsHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	owner := r.URL.Query().Get("owner")
 	if owner == "" {
-		owner = ownerFromRequest(r)
+		owner = s.requestOwner(r)
 	}
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -152,7 +160,7 @@ func (h *Handlers) eventsHandler(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("Connection", "keep-alive")
 	hdr.Set("X-Accel-Buffering", "no")
 
-	bus := h.eventBus()
+	bus := s.Bus()
 	// 重连回放：Last-Event-ID 头指定游标起点。
 	if leid := r.Header.Get("Last-Event-ID"); leid != "" {
 		if last, err := strconv.ParseUint(leid, 10, 64); err == nil {
@@ -183,29 +191,14 @@ func (h *Handlers) eventsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeSSEEvent 写一条 SSE 事件（id + data）。
-func writeSSEEvent(w http.ResponseWriter, fl http.Flusher, ev fileEvent) {
+func writeSSEEvent(w http.ResponseWriter, fl http.Flusher, ev FileEvent) {
 	b, _ := json.Marshal(ev)
 	fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Cursor, b)
 	fl.Flush()
 }
 
-// eventBus 返回 Handlers 的事件总线（懒建）。
-func (h *Handlers) eventBus() *EventBus {
-	h.eventBusOnce.Do(func() {
-		h.eventsBus = NewEventBus()
-	})
-	return h.eventsBus
-}
-
-// OnFileEvent 实现 files.EventListener（装配层：领域事件 → 事件总线）。
-func (r filesRuntime) OnFileEvent(action, owner, rel string, size int64) {
-	r.h.eventBus().OnFileEvent(action, owner, rel, size)
-}
-
-var _ files.EventListener = filesRuntime{}
-
-// fileEventSnapshot 是 DrainFileEvents 的返回条目。
-type fileEventSnapshot struct {
+// Snapshot 是 DrainFileEvents 的返回条目。
+type Snapshot struct {
 	Action string
 	Owner  string
 	Rel    string
@@ -214,14 +207,14 @@ type fileEventSnapshot struct {
 }
 
 // DrainFileEvents 拉取全部 owner ring 的事件快照（桥接/测试用；只读不消费）。
-func (b *EventBus) DrainFileEvents() []fileEventSnapshot {
+func (b *EventBus) DrainFileEvents() []Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var out []fileEventSnapshot
+	var out []Snapshot
 	for owner, ring := range b.rings {
 		ring.mu.Lock()
 		for _, ev := range ring.buf {
-			out = append(out, fileEventSnapshot{Action: ev.Action, Owner: owner, Rel: ev.Rel, Size: ev.Size, Cursor: ev.Cursor})
+			out = append(out, Snapshot{Action: ev.Action, Owner: owner, Rel: ev.Rel, Size: ev.Size, Cursor: ev.Cursor})
 		}
 		ring.mu.Unlock()
 	}

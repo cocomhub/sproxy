@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/quota"
@@ -241,6 +243,7 @@ func buildVolSetHandlers(t *testing.T, cfg *Config) *Handlers {
 		quotaScopes:    make(map[string]*quota.Scope),
 		quotaBuckets:   make(map[string]map[string]*quota.Scope),
 		rebalanceProg:  metrics.NewRebalanceProgress(),
+		events:         &eventbus.Service{},
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	// 测试夹具：把「配额不足 ⇒ 排队重试」的等待上限压到最小（生产恒 0 = 30s 默认，语义不变）——

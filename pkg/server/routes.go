@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/totp"
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
@@ -283,6 +285,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		chunkRepair:       &chunkrepair.Service{},
 		volumeInspect:     &volumeinspect.Service{},
 		secretsView:       &secretsview.Service{},
+		events:            &eventbus.Service{},
 		version:           opts.Version,
 		buildAt:           opts.BuildAt,
 		logger:            log,
@@ -428,6 +431,8 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 			Object: evt.Object, Result: evt.Result, Detail: evt.Detail,
 		})
 	})
+	// 文件变更事件面：归属解析（SSE 按 owner 隔离）。
+	h.events.SetOwnerResolver(ownerFromRequest)
 	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
 	h.secretsView.SetTenantResolver(h.tenantFor)
 	h.secretsView.SetOwnerResolver(ownerFromRequest, normalizeOwner)

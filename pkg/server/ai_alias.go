@@ -8,6 +8,8 @@ package server
 import (
 	"log/slog"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/llmgate"
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/config"
@@ -68,13 +70,13 @@ func NewAIAdvisor(cfg config.AIAdvisorConfig, logger *slog.Logger) *ai.AIAdvisor
 	return ai.NewAIAdvisor(cfg, logger)
 }
 
-// newAIEventConsumer 用 EventBus 适配 ai.EventSource。
-func NewAIEventConsumer(bus *EventBus, enqueue func(owner, rel, op string), cfg config.AIEventsConfig, logger *slog.Logger) *ai.AIEventConsumer {
+// newAIEventConsumer 用 eventbus.EventBus 适配 ai.EventSource。
+func NewAIEventConsumer(bus *eventbus.EventBus, enqueue func(owner, rel, op string), cfg config.AIEventsConfig, logger *slog.Logger) *ai.AIEventConsumer {
 	return ai.NewAIEventConsumer(aiEventSource{bus: bus}, enqueue, cfg, logger)
 }
 
-// aiEventSource 把 EventBus 快照适配为 ai.FileEvent。
-type aiEventSource struct{ bus *EventBus }
+// aiEventSource 把 eventbus.EventBus 快照适配为 ai.FileEvent。
+type aiEventSource struct{ bus *eventbus.EventBus }
 
 func (s aiEventSource) DrainFileEvents() []ai.FileEvent {
 	evs := s.bus.DrainFileEvents()

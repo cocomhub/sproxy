@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/totp"
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
@@ -221,11 +223,11 @@ type filesDeps struct {
 	// filesSvc 是文件服务域实例（pkg/files）。经 fileService() 懒装配：文件服务域只
 	// 依赖 h 的窄能力（见 filesRuntime），构造时机不影响语义，而 *Handlers 有多条构造
 	// 路径（RegisterRoutes 正式装配、测试手工构造），懒装配让两条路径都无需改动。
-	filesSvc     *files.Service
-	filesOnce    sync.Once
-	filesMu      sync.Mutex
-	eventsBus    *EventBus
-	eventBusOnce sync.Once
+	filesSvc  *files.Service
+	filesOnce sync.Once
+	filesMu   sync.Mutex
+	// events 是文件变更事件面（SSE；nil = 未装配）。
+	events *eventbus.Service
 	// bwBuckets 是带宽限速 per-owner 令牌桶缓存（rate_limit.bandwidth 启用时懒建）。
 	bwBuckets sync.Map
 	// bwCoordOnce / bwCoord 是带宽跨实例协调器（coord_backend=file）单例缓存。

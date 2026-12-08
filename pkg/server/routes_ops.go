@@ -20,6 +20,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs"
 
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord"
@@ -57,6 +59,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		// **GET**（纯只读：只遍历读数 + SHA-256，不改文件/台账）；ClassAuth = 已认证运维面
 		// （同 /api/verify），跨租户仅 admin（handler 内裁决）。
 		{Method: "GET", Path: "/api/dedup/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).dedupReportHandler},
-		{Method: "GET", Path: "/api/events", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).eventsHandler},
+		{Method: "GET", Path: "/api/events", Server: router.ClassAuth, Local: router.ClassTunnel, H: eventsRoute((*eventbus.Service).HandleEvents)},
 	}
 }

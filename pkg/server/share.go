@@ -76,7 +76,7 @@ func (h *Handlers) createShareHandler(w http.ResponseWriter, r *http.Request) {
 	// 分享创建 = 授权变更——发布 share 事件供订阅者感知（fileEvent 载荷只带
 	// action/owner/rel/size，**不含 token/password**，无泄露风险）。
 	// size = 分享文件大小；rel 去 user/ 前缀（与事件流既有形态一致）。
-	h.eventBus().Publish(files.EventShare, owner, strings.TrimPrefix(src.Rel, "user/"), src.Size)
+	h.eventBus().OnFileEvent(files.EventShare, owner, strings.TrimPrefix(src.Rel, "user/"), src.Size)
 
 	// 分享创建 = 授权变更（安全敏感）⇒ 必须审计（object 用 token，detail 记文件名）。
 	h.RecordAudit(r.Context(), AuditEvent{

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/eventbus"
+
 	"github.com/cocomhub/sproxy/pkg/server/filesphys"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 
@@ -183,7 +185,7 @@ func (h *Handlers) closeChecksumStores() {
 }
 
 // EventsBus 返回事件总线（懒建；装配层桥接用）。
-func (h *Handlers) EventsBus() *EventBus { return h.eventBus() }
+func (h *Handlers) EventsBus() *eventbus.EventBus { return h.eventBus() }
 
 // FileService 返回文件服务域实例（装配层用；nil = 未装配）。
 func (h *Handlers) FileService() *files.Service { return h.fileService() }
