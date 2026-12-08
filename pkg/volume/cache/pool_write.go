@@ -268,15 +268,39 @@ func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
 //
 // 前缀匹配按**路径段边界**（path == prefix 或以 prefix+"/" 开头）：命中该对象本身与
 // 其整棵子树（`o/user/a` 命中 `o/user/a` 与 `o/user/a/b`），但不误伤同级相似名
-// `o/user/ab`；prefix 为空表示该卷全部条目。记录先在锁内移除并
-// 释放记账，物理删除与快照落盘在锁外执行。重建进行中返回 ErrRebuilding（不得与
+// `o/user/ab`；prefix 为空表示该卷全部条目。**先删数据文件、最后摘状态记录**；
+// 物理删除失败时保留记录并返回错误（可重试）。重建进行中返回 ErrRebuilding（不得与
 // 整盘扫描的删除/对账并发）。
 //
 // 与 InvalidateCleanPrefix 的分工：本方法连 `awaiting_upload` 一并清（整卷删除/显式清空等
 // **放弃本地副本**的场景），`CachedFS.Delete` 用 InvalidateCleanPrefix 保护待补传数据。
 func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
-	_, err := p.invalidateWhere(volume, prefixMatcher(pathPrefix), false)
-	return err
+	if p.rebuilding.Load() {
+		return ErrRebuilding
+	}
+	match := prefixMatcher(pathPrefix)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return ErrRebuilding
+	}
+	matched, _ := p.purgeMatchesLocked(volume, match)
+	// 显式/强制前缀失效走**先删数据文件、最后摘状态记录**（与 PurgePrefix 同口径）；
+	// 该入口用于卷缓存清空/RefreshIndex，低频但可能范围较大，持锁完成以换取顺序正确性。
+	_, _, derr := p.detachMatchedDataFirstLocked(matched)
+	p.mu.Unlock()
+	var errs []error
+	if derr != nil {
+		errs = append(errs, derr)
+	}
+	if ferr := p.store.Flush(); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	return errors.Join(errs...)
 }
 
 // InvalidateCleanPrefix 失效前缀命中的 clean/unverified 条目，**保留 awaiting_upload**，
