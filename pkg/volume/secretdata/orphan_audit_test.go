@@ -277,3 +277,53 @@ func TestOrphanChunks_ReportsOwnerRel(t *testing.T) {
 	}
 	t.Fatal("未报告孤儿块")
 }
+
+// TestOrphanChunks_DeterministicAcrossRuns 并发扫描后输出必须**稳定**（按容器顺序回收），
+// 否则报告与门禁/人工评审无法比对（真机 2026-12-08：串行 >8 分钟，改并发后要求顺序不变）。
+func TestOrphanChunks_DeterministicAcrossRuns(t *testing.T) {
+	t.Parallel()
+	sfs, err := NewFS(syncpkg.NewLocalFS(t.TempDir(), nil),
+		Options{Algorithm: testAlgo, Secret: []byte("test-secret-key-32bytes-abcdefgh")})
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	ctx := context.Background()
+	p := bytes.Repeat([]byte("orphan-order-"), 800)
+	for _, rel := range []string{"d1/a.bin", "d2/b.bin", "d3/c.bin"} {
+		if werr := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(p), int64(len(p)), time.Now().Unix()); werr != nil {
+			t.Fatalf("WriteFile %s: %v", rel, werr)
+		}
+	}
+	sfs.mu.RLock()
+	var dirs []string
+	for _, seg := range sfs.dirSegs {
+		dirs = append(dirs, seg)
+	}
+	sfs.mu.RUnlock()
+	// 每个容器各放一个孤儿块（名字唯一，便于比对顺序）。
+	for i, dir := range dirs {
+		name := "AAAorderChunk" + string(rune('A'+i))
+		if werr := sfs.inner.WriteFile(ctx, syncpkg.LogicalKey{}, path.Join(dir, name),
+			bytes.NewReader([]byte("x")), 1, time.Now().Unix()); werr != nil {
+			t.Fatalf("写孤儿块: %v", werr)
+		}
+	}
+	first, rerr := sfs.OrphanChunks(ctx)
+	if rerr != nil {
+		t.Fatalf("OrphanChunks: %v", rerr)
+	}
+	for range 3 {
+		again, aerr := sfs.OrphanChunks(ctx)
+		if aerr != nil {
+			t.Fatalf("OrphanChunks(again): %v", aerr)
+		}
+		if len(again.Chunks) != len(first.Chunks) {
+			t.Fatalf("条数不稳定：%d vs %d", len(again.Chunks), len(first.Chunks))
+		}
+		for j := range first.Chunks {
+			if again.Chunks[j] != first.Chunks[j] {
+				t.Fatalf("顺序不稳定（第 %d 条）：%+v vs %+v", j, again.Chunks[j], first.Chunks[j])
+			}
+		}
+	}
+}

@@ -16,7 +16,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -917,17 +919,45 @@ func (s *SecretdataFS) OrphanChunks(ctx context.Context) (syncpkg.OrphanReport, 
 			"%w: 未读到任何 file meta（容器 %d 个），无法建立权威引用集合", ErrOrphanAuditUnsafe, len(containers))
 	}
 
+	// **固定容器顺序**（`gcContainersLocked` 来自 map ⇒ 每次顺序不同）：报告要能与人工评审/门禁
+	// 逐条比对，顺序必须稳定。
+	slices.Sort(containers)
 	rep := syncpkg.OrphanReport{Containers: len(containers)}
-	totalChunks := 0
-	for _, c := range containers {
+	// **并发扫描**（2026-12-08 真机：3 万 blob 串行 >8 分钟且不出结果）：
+	// 每个容器独立列举+比对，结果按**容器顺序**回收（输出稳定、可测试）。
+	type sweepPart struct {
+		scanned int
+		kills   []gcKill
+	}
+	parts := make([]sweepPart, len(containers))
+	runSweep := func(ctx context.Context, i int) error {
 		var kills []gcKill
-		n := s.gcSweepOrphanChunksCounted(ctx, c, referenced, poolRefs, &kills)
-		totalChunks += n
-		for _, k := range kills {
+		n := s.gcSweepOrphanChunksCounted(ctx, containers[i], referenced, poolRefs, &kills)
+		parts[i] = sweepPart{scanned: n, kills: kills}
+		return nil
+	}
+	idx := make([]int, len(containers))
+	for i := range idx {
+		idx[i] = i
+	}
+	if err := runBoundedWorkers(s, ctx, len(idx), idx, runSweep); err != nil {
+		return syncpkg.OrphanReport{}, err
+	}
+	totalChunks := 0
+	for _, pt := range parts {
+		totalChunks += pt.scanned
+		for _, k := range pt.kills {
 			rep.Chunks = append(rep.Chunks, syncpkg.OrphanBlob{
 				Container: k.container, Name: k.name, Owner: owners[k.container]})
 		}
 	}
+	// 输出排序（容器 + 名字）：并发回收顺序已按容器位置固定，这里再兜底一次名字序。
+	slices.SortFunc(rep.Chunks, func(a, b syncpkg.OrphanBlob) int {
+		if c := strings.Compare(a.Container, b.Container); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	// fail-closed 自检：引用集合不可信 ⇒ 拒绝返回清单（宁可不出，也不给错误清单）。
 	if err := checkReferenceCoverage(stats.fileMetas, len(referenced), len(rep.Chunks), totalChunks); err != nil {
 		return syncpkg.OrphanReport{}, err
