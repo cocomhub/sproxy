@@ -540,7 +540,7 @@ func (h *Handlers) startTierLoop(cfg *Config) {
 		tm := newTierManager(h, cfg.TierPolicy.Interval)
 		h.tierStop = make(chan struct{})
 		h.tierWg.Go(func() {
-			tm.run(context.Background())
+			tm.Run(context.Background())
 		})
 		h.tierWg.Go(func() {
 			// 停止信号转发（tierManager.run 监听 ctx 或 stop；此处监听 h.tierStop）。

@@ -53,3 +53,5 @@ pkg/server/chunk_repair_api.go	1
 pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issues 不得依赖装配根的 AuditEvent 类型，故在装配层转换）
 pkg/server/backends_wiring.go	1	装配层把窄审计回调适配成 AuditEvent（backends 包不得依赖装配根类型）
 pkg/server/routes.go	5	缺失分块修复的审计事件映射（Deps.EmitEvent → RecordAudit，装配层唯一映射点）
+pkg/server/tiermanager/manager.go	1	
+pkg/server/tier_manager_wiring.go	1	
