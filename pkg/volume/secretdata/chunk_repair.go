@@ -97,7 +97,13 @@ func (s *SecretdataFS) repairContext(ctx context.Context, rel string) (*shardsea
 	}
 	s.mu.RLock()
 	m, container, mtime := e.meta, e.dirSeg, e.mtime
+	dataDir := e.dataDir
 	s.mu.RUnlock()
+	if dataDir != "" {
+		// 去重引用文件：分块在**池容器**（与审计 `chunkDirOf` 同口径）——列举/写入都必须用它，
+		// 否则会「按 meta 容器判无缺失」并错误闭环，或把补块写进错误的容器。
+		container = dataDir
+	}
 	if m == nil || len(m.Chunks) == 0 {
 		return nil, "", 0, nil, nil, fmt.Errorf("secretdata: 修复分块失败（meta 无分块信息）: %s", rel)
 	}
@@ -263,13 +269,13 @@ func (l localRepairSource) Close() error { return l.f.Close() }
 // 同一密文。必须在**读源之前**判掉：真机 2026-12-07 的 1.7 GB 文件每个 tick 都会白读
 // 151 MB 才在重算步失败。
 func assertRepairAlgoSupported(m *shardseal.Meta) error {
-	switch m.AlgoVersion {
-	case shardseal.AlgoV2GCM, shardseal.AlgoV1GCM, shardseal.AlgoV1GCMHigh, shardseal.AlgoV1GCMLow:
-		// v2：逐字节复现 ⇒ meta 不变；v1：重新加密 + 回写 meta（见 repairOneChunkFresh）。
-		return nil
+	// 只看**是否已注册**：收敛档走逐字节复现（meta 不变），其余（含 v1 随机档与测试档）
+	// 走「重新加密 + 回写 meta」。未注册版本无法确定能否重算 ⇒ 拒绝。
+	if _, ok := shardseal.AlgoByVersion(m.AlgoVersion); !ok {
+		return fmt.Errorf("%w: secretdata: 未知的算法版本 %d（无法确定能否重算分块）",
+			shardseal.ErrReencryptUnsupported, m.AlgoVersion)
 	}
-	return fmt.Errorf("%w: secretdata: 未知的算法版本 %d（无法确定能否重算分块）",
-		shardseal.ErrReencryptUnsupported, m.AlgoVersion)
+	return nil
 }
 
 // repairFromSource 执行「只修缺失分块」的完整流程（本地/远端源共用，唯一实现）。
@@ -347,6 +353,7 @@ func (s *SecretdataFS) metaForRecheck(rel string, m *shardseal.Meta) *shardseal.
 type repairManifest struct {
 	Rel         string                `json:"rel"`
 	Container   string                `json:"container"`
+	MetaDir     string                `json:"meta_dir,omitempty"`
 	MetaName    string                `json:"meta_name"`
 	Size        int64                 `json:"size"`
 	CID         string                `json:"cid"`
@@ -367,6 +374,17 @@ type blobFact struct {
 //
 // 内容：`meta.blob.bak`（**加密 meta 原样**，可直接覆盖回去）+ `manifest.json`（分块计划、
 // 当前容器条目清单、缺失块序号）。返回备份目录。
+// metaDirOf 返回 meta blob 所在容器（自包含布局 = 数据目录；去重引用文件 = 条目自身容器）。
+func (s *SecretdataFS) metaDirOf(rel, dataDir string) string {
+	s.mu.RLock()
+	e, ok := s.index[rel]
+	s.mu.RUnlock()
+	if ok && e != nil && e.dirSeg != "" {
+		return e.dirSeg
+	}
+	return dataDir
+}
+
 func (s *SecretdataFS) backupEntryForRepair(ctx context.Context, rel, container string, m *shardseal.Meta, backupRoot string) (string, error) {
 	if backupRoot == "" {
 		return "", fmt.Errorf("备份目录为空（拒绝在无备份的情况下修复）")
@@ -392,13 +410,14 @@ func (s *SecretdataFS) backupEntryForRepair(ctx context.Context, rel, container 
 		}
 		facts = append(facts, blobFact{Name: en.Name, Size: en.Size})
 	}
+	metaDir := s.metaDirOf(rel, container)
 	if metaName != "" {
-		if berr := s.backupMetaBlob(ctx, container, metaName, dir); berr != nil {
+		if berr := s.backupMetaBlob(ctx, metaDir, metaName, dir); berr != nil {
 			return "", berr
 		}
 	}
 	mf := repairManifest{
-		Rel: rel, Container: container, MetaName: metaName,
+		Rel: rel, Container: container, MetaDir: metaDir, MetaName: metaName,
 		Size: m.Original.Size, CID: m.Original.SHA256, Salt: m.Salt,
 		Chunks: m.Chunks, BlobsOnDisk: facts,
 		BackedAt: time.Now().UTC().Format(time.RFC3339),
