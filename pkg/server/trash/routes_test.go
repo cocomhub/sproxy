@@ -98,8 +98,11 @@ func TestCollectTrash_PartialWhenVolumeUnreadable(t *testing.T) {
 	var out []Entry
 	roots := []files.TrashVolumeRoot{{Volume: "good", Root: goodRoot}, {Volume: "bad", Root: badRoot}}
 	// 注入「坏卷遍历失败」的 walk（真实文件系统上难以确定性制造权限/IO 错误）。
+	// **必须按**路径前缀**匹配（不能用 `Base(bad)` 做子串匹配）：`t.TempDir()` 的目录名是
+	// `…<随机数字>/<序号>`，而这里的序号只有 `001`/`002` 三位 ⇒ 随机数字里**可能包含 "002"**，
+	// 于是正常卷也会被判成坏卷、条目被清空 ⇒ 该测试在 CI 并行负载下偶发红（2026-12-08 实测）。
 	walk := func(abs string, fn fs.WalkDirFunc) error {
-		if strings.Contains(abs, filepath.Base(bad)) {
+		if abs == bad || strings.HasPrefix(abs, bad+string(os.PathSeparator)) {
 			return os.ErrPermission
 		}
 		return filepath.WalkDir(abs, fn)
