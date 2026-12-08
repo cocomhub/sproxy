@@ -63,7 +63,7 @@ func (us *UploadStore) saveNewSession(session *ChunkedUploadSession) error {
 		return fmt.Errorf("创建会话目录失败: %w", err)
 	}
 	if err := us.writeSessionJSON(session); err != nil {
-		os.RemoveAll(sessionDir)
+		us.cleanupNewSessionDir(sessionDir, session.UploadID)
 		return err
 	}
 	us.mu.Lock()

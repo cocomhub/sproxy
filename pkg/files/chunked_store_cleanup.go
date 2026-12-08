@@ -135,6 +135,13 @@ func removeSessionDataEntries(dir string, entries []os.DirEntry) error {
 	return nil
 }
 
+// cleanupNewSessionDir 回滚新会话目录：数据文件优先、session.json 最后；失败仅告警。
+func (us *UploadStore) cleanupNewSessionDir(dir, uploadID string) {
+	if err := removeSessionDirDataFirst(dir); err != nil {
+		us.logger.Warn("回滚会话目录失败（数据文件优先已尝试）", "upload_id", uploadID, "error", err)
+	}
+}
+
 // chunkSessionJSONName 是会话目录中的持久化 meta 文件；它必须**最后删**（数据文件先删）。
 const chunkSessionJSONName = "session.json"
 
