@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/totp"
+
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
@@ -308,7 +310,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 		// per-AK 失败锁定表（U4）：恒装配（登录端点存在即需；上限 + 惰性清理见
 		// loginFailTracker 注释）。
 		loginFailTracker: newLoginFailTracker(),
-		totpPending:      newTotpPendingTable(nil),
+		totpPending:      totp.NewTable(nil),
 		// 测试注入空 Ring 时的无认证调试兜底（一次性读取；生产走 cfg.AllowInsecureLoopback）。
 		allowInsecureLoopback: opts.AllowInsecureLoopback,
 		insecureLoopbackRole:  opts.InsecureLoopbackRole,

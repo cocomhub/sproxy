@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/totp"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -27,7 +29,7 @@ func TestTOTPPendingTable_Lifecycle(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	now := base
-	tbl := newTotpPendingTable(func() time.Time { return now })
+	tbl := totp.NewTable(func() time.Time { return now })
 
 	if ok, conflict := tbl.Add("ak1", "alice", []byte("s1"), false); !ok || conflict {
 		t.Fatalf("首次插入应成功: ok=%v conflict=%v", ok, conflict)
@@ -63,7 +65,7 @@ func TestTOTPPendingTable_Lifecycle(t *testing.T) {
 	if ok, _ := tbl.Add("ak3", "bob", []byte("s3"), false); !ok {
 		t.Fatal("重新插入应成功")
 	}
-	now = base.Add(totpPendingTTL + time.Second)
+	now = base.Add(totp.PendingTTL + time.Second)
 	if _, ok := tbl.Get("ak3"); ok {
 		t.Fatal("过期 pending 不应命中")
 	}
@@ -82,15 +84,15 @@ func TestTOTPPendingTable_Lifecycle(t *testing.T) {
 
 	// 池满：插满后淘汰最旧（ExpiresAt 最小）。
 	tbl.Remove("ak4")
-	for i := range totpPendingMax {
+	for i := range totp.PendingMax {
 		ak := "fill-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		now = base.Add(time.Duration(i) * time.Millisecond)
 		if ok, conflict := tbl.Add(ak, "owner-"+ak, nil, false); !ok || conflict {
 			t.Fatalf("填充插入失败 i=%d: ok=%v conflict=%v", i, ok, conflict)
 		}
 	}
-	if tbl.Len() != totpPendingMax {
-		t.Fatalf("池满后 Len=%d want %d", tbl.Len(), totpPendingMax)
+	if tbl.Len() != totp.PendingMax {
+		t.Fatalf("池满后 Len=%d want %d", tbl.Len(), totp.PendingMax)
 	}
 	now = base.Add(time.Hour)
 	if ok, conflict := tbl.Add("newest", "owner-newest", nil, false); !ok || conflict {

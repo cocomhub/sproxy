@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/totp"
+
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
 	"github.com/cocomhub/sproxy/pkg/server/volumeinspect"
@@ -198,7 +200,8 @@ type authDeps struct {
 	//   - owner 幂等：同 owner 已有活跃 pending → 409（不产生第二个候选）；
 	//   - 绑定失败自动回收：TTL 过期 / 登录失败达阈值 → 删 pending（AK 可复用）；
 	//   - 纯内存态（重启即清，与 nonce 池同生命周期），TTL 默认 10 分钟。
-	totpPending *totpPendingTable
+	// totpPending 是 TOTP 注册 pending 表（两段式提交；纯内存态，随包走）。
+	totpPending *totp.Table
 }
 
 // filesDeps 是文件域（files.Service/分块/上传锁/去重/带宽）域依赖。
