@@ -100,11 +100,9 @@ func (g *StagingQuotaGateFS) Stat(ctx context.Context, path string) (*Entry, err
 
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，故等价转发；内层无该能力时
 // 回落普通 Stat（旧装饰器链，行为不变）。
+
 func (g *StagingQuotaGateFS) SourceStat(ctx context.Context, path string) (*Entry, error) {
-	if ss, ok := g.inner.(SourceStatter); ok {
-		return ss.SourceStat(ctx, path)
-	}
-	return g.inner.Stat(ctx, path)
+	return SourceStatVia(ctx, g.inner, path, nil)
 }
 func (g *StagingQuotaGateFS) OpenRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	return g.inner.OpenRead(ctx, path)

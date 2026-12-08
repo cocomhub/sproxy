@@ -521,13 +521,10 @@ func (f *CapacityFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error)
 }
 
 // SourceStat 转发「非合成 Stat」（R21/R24）：本层不改写 Stat，故等价转发；内层无该能力时回落普通 Stat。
-func (f *CapacityFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
-	if ss, ok := f.inner.(syncpkg.SourceStatter); ok {
-		return ss.SourceStat(ctx, p)
-	}
-	return f.inner.Stat(ctx, p)
-}
 
+func (f *CapacityFS) SourceStat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	return syncpkg.SourceStatVia(ctx, f.inner, p, nil)
+}
 func (f *CapacityFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
 	return f.inner.OpenRead(ctx, p)
 }
@@ -1122,20 +1119,16 @@ var (
 )
 
 // ListDirNames 转发轻量列举（未实现时回落 ListDir）。
+
 func (c *CapacityFS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	if nl, ok := syncpkg.AssertNameLister(c.inner); ok {
-		return nl.ListDirNames(ctx, p)
-	}
-	return c.inner.ListDir(ctx, p)
+	return syncpkg.ListDirNamesVia(ctx, c.inner, p, nil)
 }
 
 // ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
+
 func (c *CapacityFS) ListDirWithMD5(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	if ml, ok := syncpkg.AssertMD5Lister(c.inner); ok {
-		return ml.ListDirWithMD5(ctx, p)
-	}
-	return c.ListDir(ctx, p)
+	return syncpkg.ListDirWithMD5Via(ctx, c.inner, p, nil)
 }
 
 // _ 能力断言：漏转发会让上层静默降级。
