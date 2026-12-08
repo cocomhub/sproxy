@@ -427,7 +427,15 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time, execs map[Kind]Retr
 		// **单条独立超时**：一条卡住不影响本轮其余事项（外层 ctx 取消仍然整体停止）。
 		ictx, cancel := context.WithTimeout(ctx, m.opts.ItemTimeout)
 		err := fn(ictx, it)
+		itemTimedOut := errors.Is(ictx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
+		if itemTimedOut {
+			// **本条超时**是真实信号（源站过慢/卡死）⇒ 计入 attempt 并退避，最终转人工；
+			// 与「进程关停取消」区分：后者只延后、不烧额度（否则一次超时源会永久 open）。
+			res.Failed++
+			m.recordFailure(it.ID, fmt.Errorf("单条执行超时（item_timeout=%s）: %w", m.opts.ItemTimeout, err), now)
+			continue
+		}
 		if err != nil {
 			m.classifyRunError(it.ID, err, now, &res)
 			continue

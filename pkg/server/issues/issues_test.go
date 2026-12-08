@@ -422,7 +422,7 @@ func TestManager_Reopen(t *testing.T) {
 }
 
 // TestRunDue_PerItemTimeoutDoesNotStarveOthers 单条卡住不得吃掉整轮：
-// 每条各自超时（判「取消/超时」⇒ 仅延后、不烧额度），本轮其余事项照常执行。
+// 每条各自超时（判**失败**、计入 attempt），本轮其余事项照常执行。
 // 真机 2026-12-08：一条网络超时把整轮拖到 45 分钟，25 条要跑十几小时。
 func TestRunDue_PerItemTimeoutDoesNotStarveOthers(t *testing.T) {
 	t.Parallel()
@@ -445,8 +445,9 @@ func TestRunDue_PerItemTimeoutDoesNotStarveOthers(t *testing.T) {
 	if ran != 3 {
 		t.Fatalf("三条都应被尝试（实际 %d）", ran)
 	}
-	if res.Deferred != 3 || res.Failed != 0 {
-		t.Fatalf("超时应计延后而非失败：%+v", res)
+	// 单条超时按**真实失败**计（2026-12-08 修正：否则超时源会永久 open，永远不转人工）。
+	if res.Failed != 3 || res.Deferred != 0 {
+		t.Fatalf("单条超时应计失败：%+v", res)
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("单条超时应各自生效（总耗时 %v）", elapsed)
@@ -470,5 +471,51 @@ func TestNewIssueCenterWith_Tuning(t *testing.T) {
 	}
 	if custom.Manager().opts.MaxAttempts != 2 {
 		t.Fatalf("显式 max attempts 未生效：%d", custom.Manager().opts.MaxAttempts)
+	}
+}
+
+// TestRunDue_ItemTimeoutCountsAttempts 单条超时是**真实失败信号**（源站过慢/卡死）⇒
+// 计入 attempt 并退避，达上限转人工；否则会与"进程关停"混淆，导致超时事项永久 open。
+func TestRunDue_ItemTimeoutCountsAttempts(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Unix(1000, 0)}
+	m := New(Options{Store: NewMemStore(), Clock: clk.Now, ItemTimeout: 20 * time.Millisecond, MaxAttempts: 1})
+	it := m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/t.bin", Retryable: true})
+	execs := map[Kind]RetryFunc{
+		KindBlobChunkMissing: func(ctx context.Context, _ Item) error {
+			<-ctx.Done()
+			return fmt.Errorf("源站超时: %w", ctx.Err())
+		},
+	}
+	res := m.RunDue(context.Background(), time.Unix(1000+3600, 0), execs)
+	if res.Failed != 1 || res.Deferred != 0 {
+		t.Fatalf("单条超时应计失败（不是延后）：%+v", res)
+	}
+	got, _ := m.Get(it.ID)
+	if got.Attempts == 0 {
+		t.Fatal("单条超时必须累加 attempts")
+	}
+	if got.Status != StatusNeedsHuman {
+		t.Fatalf("达上限应转人工（实际 %s）", got.Status)
+	}
+	if !strings.Contains(got.LastError, "item_timeout") {
+		t.Fatalf("错误应说明是单条超时：%q", got.LastError)
+	}
+}
+
+// TestRunDue_OuterCancelStillDefers 外层 ctx 取消（进程关停）仍只延后、不烧额度。
+func TestRunDue_OuterCancelStillDefers(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Unix(1000, 0)}
+	m := New(Options{Store: NewMemStore(), Clock: clk.Now, ItemTimeout: time.Minute})
+	it := m.Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/o.bin", Retryable: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 模拟关停
+	m.RunDue(ctx, time.Unix(1000+3600, 0), map[Kind]RetryFunc{
+		KindBlobChunkMissing: func(ctx context.Context, _ Item) error { return fmt.Errorf("x: %w", ctx.Err()) },
+	})
+	got, _ := m.Get(it.ID)
+	if got.Attempts != 0 {
+		t.Fatalf("关停取消不得累加额度（实际 %d）", got.Attempts)
 	}
 }
