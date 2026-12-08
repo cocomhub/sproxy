@@ -128,3 +128,28 @@ func TestParityMissingIssueKind_MatchesIssuesPackage(t *testing.T) {
 		t.Fatalf("kind 漂移：%q vs %q", issues.KindBlobParityMissing, issuesKindBlobParityMissing)
 	}
 }
+
+// TestUnattributedDetail 无主缺失：有才报；文案必须给出「先重建索引」的处置。
+func TestUnattributedDetail(t *testing.T) {
+	t.Parallel()
+	if _, ok := unattributedDetail(syncpkg.MetaAuditReport{}); ok {
+		t.Fatal("没有无主缺失不得登记")
+	}
+	detail, ok := unattributedDetail(syncpkg.MetaAuditReport{MissingChunks: 5, MissingUnattributed: 3})
+	if !ok {
+		t.Fatal("有无主缺失必须登记")
+	}
+	for _, want := range []string{"3", "不在索引", "volume refresh"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("detail 缺少关键信息 %q：%s", want, detail)
+		}
+	}
+}
+
+// TestUnattributedIssueKind_MatchesIssuesPackage kind 常量必须同值（过滤/标签不错位）。
+func TestUnattributedIssueKind_MatchesIssuesPackage(t *testing.T) {
+	t.Parallel()
+	if string(issues.KindBlobMissingUnattributed) != issuesKindBlobMissingUnattributed {
+		t.Fatalf("kind 漂移：%q vs %q", issues.KindBlobMissingUnattributed, issuesKindBlobMissingUnattributed)
+	}
+}

@@ -95,11 +95,28 @@ func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep
 	for _, it := range missingChunkIssues(rep) {
 		c.ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, retryable)
 	}
+	// 无主缺失：数据确实缺，但**无法归因**（容器不在索引）⇒ 单独登记，指引重建索引。
+	if detail, ok := unattributedDetail(rep); ok {
+		c.ReportStorageIssue(volume, issuesKindBlobMissingUnattributed, unattributedIssuePath, detail, false)
+	}
 	// parity 缺失：数据仍可读，但**冗余没了**（§3.7.1 缺口②）。按卷汇总登记一条，
 	// 避免每条文件都刷一条（parity 缺失往往是批量：整卷写入期某次列举抖动）。
 	if detail, ok := parityMissingDetail(rep); ok {
 		c.ReportStorageIssue(volume, issuesKindBlobParityMissing, parityIssuePath, detail, false)
 	}
+}
+
+// unattributedIssuePath 是「无主缺失」聚合事项的固定 path。
+const unattributedIssuePath = "(volume)/unattributed"
+
+// unattributedDetail 生成「无主缺失」说明（无缺失 ⇒ ok=false，不空报）。
+func unattributedDetail(rep syncpkg.MetaAuditReport) (string, bool) {
+	if rep.MissingUnattributed <= 0 {
+		return "", false
+	}
+	return fmt.Sprintf("发现 %d 个分块缺失，但**所属容器不在索引**、无法归因到文件（其余 %d 个缺失可归因）。"+
+		"处置：先 `sclient volume refresh <卷>` 重建索引后重跑审计；若仍无法归因，说明容器为孤儿容器，需人工核查。",
+		rep.MissingUnattributed, rep.MissingChunks-rep.MissingUnattributed), true
 }
 
 // parityIssuePath 是「卷级 parity 缺失」事项的固定 path（聚合项，非具体文件）。
@@ -120,3 +137,6 @@ const issuesKindBlobChunkMissing = "blob_chunk_missing"
 
 // issuesKindBlobParityMissing 与 `pkg/server/issues.KindBlobParityMissing` 同值。
 const issuesKindBlobParityMissing = "blob_parity_missing"
+
+// issuesKindBlobMissingUnattributed 与 `pkg/server/issues.KindBlobMissingUnattributed` 同值。
+const issuesKindBlobMissingUnattributed = "blob_missing_unattributed"

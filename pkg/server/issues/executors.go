@@ -130,6 +130,10 @@ func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
 		KindBlobChunkMissing: func(ctx context.Context, it Item) error {
 			return runBlobChunkMissingRepair(ctx, d, it)
 		},
+		// 「无主缺失」：缺的块无法归因到文件（容器不在索引）⇒ 先重建索引，不是自动重试能解决的。
+		KindBlobMissingUnattributed: func(context.Context, Item) error {
+			return fmt.Errorf("%w: 缺块无法归因到文件（容器不在索引）⇒ 先 volume refresh 重建索引后重跑审计", ErrNotApplicable)
+		},
 		// 「parity 校验段缺失」：数据仍可读，只是失去 1 块容错。重建需整文件重写
 		// （parity 是整文件 XOR，无法只补一段而不读全部块）⇒ 显式判「不适用」，转人工而非空转。
 		KindBlobParityMissing: func(context.Context, Item) error {
