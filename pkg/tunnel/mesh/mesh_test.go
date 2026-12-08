@@ -452,13 +452,10 @@ func runNodeTestStartRelayNode(t *testing.T, rt *hub.MeshRouteTable, ts *httptes
 // runNodeTestWaitRegistered 轮询路由表直到 nodeID 注册成功（5s 上限）。
 func runNodeTestWaitRegistered(t *testing.T, rt *hub.MeshRouteTable, nodeID string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for rt.Lookup(hub.NodeID(nodeID)) == nil && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if rt.Lookup(hub.NodeID(nodeID)) == nil {
-		t.Fatal("mesh node 未注册")
-	}
+	// 统一走 `testutil.WaitFor`（全仓唯一轮询实现，窗口按 race 构建放大）。
+	testutil.WaitFor(t, testutil.ScaleTimeout(5*time.Second), func() bool {
+		return rt.Lookup(hub.NodeID(nodeID)) != nil
+	}, "mesh node 未注册")
 }
 
 // runNodeTestRelayDialEcho 经 mesh node 的 hub 侧 mux 流写入 dial 帧 + "ping"，

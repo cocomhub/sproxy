@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // fakeNotifier 记录调用（测试用渠道）。
@@ -235,17 +236,11 @@ func histStatuses(h []HistoryEntry) []string {
 	return out
 }
 
-// waitNotify 轮询条件（短超时；通知分发是异步 goroutine）。
+// waitNotify 轮询条件（通知分发是异步 goroutine）。
+//
+// 统一走 `testutil.WaitFor`（全仓唯一轮询实现；窗口按 race 构建放大）。此前是本包自写的
+// 「deadline + 固定 10ms sleep」循环 —— 同类实现散落多处，调参/race 放大都得逐个改。
 func waitNotify(t *testing.T, cond func() bool) {
 	t.Helper()
-	// 10s（原 3s）：通知中心异步派发在 CI 高负载下可能排队数秒（flake #746 第 2 轮）——
-	// 放宽上限只影响「真失败」的报错延迟，不影响判据强度（仍有界）。
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("waitNotify 超时")
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), cond, "waitNotify 超时")
 }
