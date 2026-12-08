@@ -36,6 +36,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/sourcepath"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -676,13 +677,7 @@ func (c *countingReadAtReader) Seek(offset int64, whence int) (int64, error) {
 // 判定「批量校验失败可自动重试」——与 `pkg/files.rateLimitReadAtReader.SourcePath` 同一
 // 结构化约定（双方各自声明接口，避免跨包反向依赖）。
 func (c *countingReadAtReader) SourcePath() string {
-	if sp, ok := c.r.(interface{ SourcePath() string }); ok {
-		return sp.SourcePath()
-	}
-	if f, ok := c.r.(*os.File); ok {
-		return f.Name()
-	}
-	return ""
+	return sourcepath.PathFrom(c.r)
 }
 
 // WriteIfAbsent 原子唯一写 + 卷级记账（与 WriteFile 同口径：声明长度已知则写前预留，

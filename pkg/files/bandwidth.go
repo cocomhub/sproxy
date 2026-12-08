@@ -20,9 +20,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/sourcepath"
 )
 
 // TokenBucket 是字节令牌桶（纯 stdlib，thread-safe）。
@@ -314,13 +315,7 @@ func (r *rateLimitReadAtReader) Seek(offset int64, whence int) (int64, error) {
 // 「源可重读 ⇒ 本地 staging 不可用时降级为内存交付」（见 pkg/volume/secretdata.replayableSourcePath）。
 // 结构化约定（双方各自声明接口），避免 pkg/volume 反向依赖 pkg/files。
 func (r *rateLimitReadAtReader) SourcePath() string {
-	if sp, ok := r.r.(interface{ SourcePath() string }); ok {
-		return sp.SourcePath()
-	}
-	if f, ok := r.r.(*os.File); ok {
-		return f.Name()
-	}
-	return ""
+	return sourcepath.PathFrom(r.r)
 }
 
 var (
