@@ -95,8 +95,28 @@ func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep
 	for _, it := range missingChunkIssues(rep) {
 		c.ReportStorageIssue(volume, issuesKindBlobChunkMissing, it.Path, it.Detail, retryable)
 	}
+	// parity 缺失：数据仍可读，但**冗余没了**（§3.7.1 缺口②）。按卷汇总登记一条，
+	// 避免每条文件都刷一条（parity 缺失往往是批量：整卷写入期某次列举抖动）。
+	if detail, ok := parityMissingDetail(rep); ok {
+		c.ReportStorageIssue(volume, issuesKindBlobParityMissing, parityIssuePath, detail, false)
+	}
+}
+
+// parityIssuePath 是「卷级 parity 缺失」事项的固定 path（聚合项，非具体文件）。
+const parityIssuePath = "(volume)/parity"
+
+// parityMissingDetail 生成 parity 缺失的卷级说明（无缺失 ⇒ ok=false，不空报）。
+func parityMissingDetail(rep syncpkg.MetaAuditReport) (string, bool) {
+	if rep.MissingParity <= 0 {
+		return "", false
+	}
+	return fmt.Sprintf("发现 %d 个 parity 校验段缺失：这些文件**数据仍可读**，但失去「丢 1 块可自愈」的冗余。"+
+		"处置：从源重写该文件（或整文件重传）可重建 parity；若仅需数据，可暂不处理。", rep.MissingParity), true
 }
 
 // issuesKindBlobChunkMissing 与 `pkg/server/issues.KindBlobChunkMissing` 同值
 // （服务器包内引用避免为单个常量引入循环/命名冲突；取值由测试锁定）。
 const issuesKindBlobChunkMissing = "blob_chunk_missing"
+
+// issuesKindBlobParityMissing 与 `pkg/server/issues.KindBlobParityMissing` 同值。
+const issuesKindBlobParityMissing = "blob_parity_missing"

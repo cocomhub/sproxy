@@ -786,6 +786,7 @@
     "分块读取失败": "Chunk read failed",
     "卷元信息无法解密": "Volume metadata undecryptable",
     "文件分块缺失": "File chunk missing",
+    "校验段(parity)缺失": "Parity segment missing",
     "目录容器重复": "Duplicate directory container",
     "云端下载失败": "Cloud download failed",
     "其他": "Other",
