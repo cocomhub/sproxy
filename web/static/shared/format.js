@@ -42,15 +42,31 @@
     return formatSize(v);
   }
 
-  /** 时间戳 → 本地 MM-DD HH:mm；自动识别 UnixNano / 毫秒；0/非法 → '—'。 */
-  function formatTime(ts) {
+  /**
+   * formatTime 时间戳 → 本地时间（自动识别 UnixNano / 毫秒；0/非法 → '—'）。
+   *
+   * 显示规则（2026-12-07，人工使用体验）：**当年**只显示 `MM-DD HH:mm`（列表里足够、且省宽度），
+   * **跨年**必须带年份 `YYYY-MM-DD HH:mm` —— 此前一律省年份，归档里几年前的视频/日志都显示
+   * 「11-24 09:05」，用户无法判断是哪一年（截图/对比时尤其容易误读）。
+   *
+   * @param {number|string} ts 时间戳（纳秒或毫秒）
+   * @param {number} [nowMs] 「现在」（仅测试注入；默认 Date.now()）
+   */
+  function formatTime(ts, nowMs) {
     var v = Number(ts);
     if (!isFinite(v) || v <= 0) { return '—'; }
     var ms = v > 1e15 ? Math.floor(v / 1e6) : v; // > 1e15 视为纳秒
     var d = new Date(ms);
     if (isNaN(d.getTime())) { return '—'; }
     var p = function (x) { return x < 10 ? '0' + x : String(x); };
-    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    var hm = p(d.getHours()) + ':' + p(d.getMinutes());
+    var now = (nowMs == null) ? Date.now() : Number(nowMs);
+    var thisYear = new Date(isFinite(now) ? now : Date.now()).getFullYear();
+    var md = p(d.getMonth() + 1) + '-' + p(d.getDate());
+    if (d.getFullYear() !== thisYear) {
+      return d.getFullYear() + '-' + md + ' ' + hm;
+    }
+    return md + ' ' + hm;
   }
 
   /**
