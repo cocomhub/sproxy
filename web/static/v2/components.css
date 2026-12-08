@@ -238,6 +238,11 @@ body.pv-open, body.dr-open { overflow: hidden; }
   border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-2); }
 .modal h3 { margin: 0 0 6px; font-size: 15px; }
 .modal p { margin: 0 0 12px; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+/* 确认框文案里有多行结构（破坏性说明 / 「当前 → 新」 / 任务名），用 `
+` 分段。
+   默认 `white-space: normal` 会把换行折叠成空格 ⇒ 两段挤成一行、读起来像一条长句
+   （实测「将覆盖目标…不可撤销） 任务：a.bin」）。`pre-line` 保留换行且仍自动折行。 */
+#v2-confirm-msg { white-space: pre-line; }
 .modal .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 .sync-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
 .modal .field select { height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
