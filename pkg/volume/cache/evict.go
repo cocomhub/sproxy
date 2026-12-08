@@ -610,6 +610,11 @@ func (p *Pool) restoreEvictedEntries(entries []Entry) {
 			slog.Warn("缓存淘汰删除失败后恢复记录失败", "path", e.Path, "error", err)
 			continue
 		}
+		// 淘汰摘除整组时会 Unbind 文件亲和；恢复记录时同步恢复失败盘绑定，
+		// 避免后续写入另选盘导致同一 ref 跨盘分裂（旧文件留在原盘）。
+		if berr := p.sel.Bind(e.Ref(), e.Storage); berr != nil {
+			slog.Warn("缓存淘汰恢复记录后恢复盘亲和失败", "path", e.Path, "storage", e.Storage, "error", berr)
+		}
 		p.accounted[e.Storage] += nonNegative(e.Size)
 		touched[e.Storage] = struct{}{}
 	}
