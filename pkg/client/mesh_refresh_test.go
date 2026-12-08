@@ -114,8 +114,16 @@ func TestMeshTargetRefresher_SingleFlight(t *testing.T) {
 			_, errs[i] = r.Resolve(context.Background())
 		}(i)
 	}
-	// 有意保留：等所有并发 Resolve 全部落入阻塞（singleflight 竞态窗口前提，无中途观测点）。
-	time.Sleep(50 * time.Millisecond)
+	// 等所有并发 Resolve **确实起跑**（singleflight 竞态窗口的前提）：`entered` 在每个
+	// goroutine 内发送，收齐 n 个即证。此前用 50ms 固定等待（2026-12-08 改）：没有观测点，
+	// CI 高负载下可能「还没起跑就放行」⇒ 单飞断言偶发落空。
+	for range n {
+		select {
+		case <-entered:
+		case <-time.After(testutil.ScaleTimeout(5 * time.Second)):
+			t.Fatal("并发 Resolve 未全部起跑")
+		}
+	}
 	close(release)
 	if err := <-firstDone; err != nil {
 		t.Fatal(err)
