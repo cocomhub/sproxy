@@ -82,6 +82,15 @@ func (b *backend) RepairChunksFromParity(ctx context.Context, rel, backupDir str
 	return toRegistryRepairReport(rep), nil
 }
 
+// RepairChunksFromVolumeCopy 实现 registry.ChunkVolumeCopyRepairer（卷内同内容副本作为源）。
+func (b *backend) RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
+	rep, err := b.fs.RepairChunksFromVolumeCopy(ctx, rel, backupDir, dryRun)
+	if err != nil {
+		return registry.ChunkRepairReport{}, err
+	}
+	return toRegistryRepairReport(rep), nil
+}
+
 // RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
 func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
 

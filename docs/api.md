@@ -325,11 +325,16 @@ BuildAt: 2026-06-01T12:00:00Z
 - **修复成功即闭环事项**：`repair-chunks` 实际修复了分块且无残留时，对应的
   `blob_chunk_missing` 事项自动标记为 `resolved`（`note` 记录 repaired 数量）；
   dry-run / 未修任何块 / 仍有残留**不闭环**（清单必须反映真实状态）。
+- **卷内同内容副本（`from_volume_copy`，2026-12-08）**：卷内还有一份**整文件 sha256 相同**且自身
+  完整（无缺失分块）的副本时，可直接从副本读缺失块的明文区间再重算写回——**零外部依赖**
+  （不联网盘、不用分享、不需本地原件）。未给 `source`/`source_url` 时服务端**自动**先试这条路；
+  无副本或副本自身也缺块 ⇒ `ErrNoVolumeCopy`（不适用 ⇒ 转人工换源），不会静默改选别的内容。
 - 事项状态语义：执行器返回「不适用自动处理」（如该卷未启用 erasure 且未开启来源解析）时，
   事项**立即转 `needs_human`**（`last_error` 写明原因），**不消耗重试额度、不计失败**；
 - **自动修复**：配置 `repair_auto_backup_dir` 后，元数据审计发现的 `blob_chunk_missing` 事项会
   按既有重试策略自动修复（先备份 → 修复 → 复核；失败达上限转人工）。源优先级：
-  ① erasure parity（无需外部源，本路径）→ ② 配了 `repair_resolve_source` 时，把 meta 记录的
+  ⓪ 卷内同内容副本（`RepairChunksFromVolumeCopy`，零外部依赖）→ ① erasure parity（无需外部源，本路径）
+  → ② 配了 `repair_resolve_source` 时，把 meta 记录的
   `source_url` 经解析器换成直链再修（分享含多文件时按 `name+size` **唯一命中**才用，否则拒绝猜）。
 
 #### 远端直链源（`source_url`，2026-12-05）

@@ -38,6 +38,10 @@ type chunkRepairRequest struct {
 	Path string `json:"path"`
 	// Source 是本机源文件路径（只读取该文件对应区间；**绝不修改**）。
 	Source string `json:"source"`
+	// FromVolumeCopy 表示**用卷内同内容副本**作为源（无需外部源/联网盘）。
+	// 未显式指定 source/source_url/from_parity 时，服务端**自动**优先尝试它。
+	FromVolumeCopy bool `json:"from_volume_copy,omitempty"`
+
 	// FromParity 表示**从 erasure parity 自愈**（无需外部源；卷须启用 erasure）。
 	// 与 Source/SourceURL 互斥（三者只能给一个）。
 	FromParity bool `json:"from_parity,omitempty"`
@@ -83,14 +87,14 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	given := 0
-	for _, set := range []bool{req.Source != "", req.SourceURL != "", req.FromParity} {
+	for _, set := range []bool{req.Source != "", req.SourceURL != "", req.FromParity, req.FromVolumeCopy} {
 		if set {
 			given++
 		}
 	}
 	if given > 1 {
 		sendJSONResponse(w, map[string]any{"success": false,
-			"message": "source / source_url / from_parity 三者只能给一个"}, http.StatusBadRequest)
+			"message": "source / source_url / from_parity / from_volume_copy 只能给一个"}, http.StatusBadRequest)
 		return
 	}
 	rel := s.userRelForRequest(r, req.Path)
@@ -149,12 +153,22 @@ func repairErrorStatus(err error) (int, string) {
 // 远端源需要后端实现 `registry.ChunkURLRepairer`（未实现 ⇒ 501，不静默降级成本地路径修复）。
 func repairChunksFromRequest(h *Service, r *http.Request, req chunkRepairRequest, rel string,
 	rep registry.ChunkRepairer) (registry.ChunkRepairReport, error) {
+	if req.FromVolumeCopy {
+		return repairViaVolumeCopy(rep, r.Context(), rel, req)
+	}
 	if req.FromParity {
 		pr, ok := any(rep).(registry.ChunkParityRepairer)
 		if !ok || pr == nil {
 			return registry.ChunkRepairReport{}, fmt.Errorf("该卷后端不支持从 parity 修复（501）: %w", syncpkg.ErrUnsupported)
 		}
 		return pr.RepairChunksFromParity(r.Context(), rel, req.BackupDir, req.DryRun)
+	}
+	if req.SourceURL == "" && req.Source == "" {
+		// 未指定任何源 ⇒ **自动**先试卷内同内容副本（成本最低：零外部依赖）；无副本才回落本地源
+		// （保持既有报错语义：此时会明确报「未提供源文件路径」）。
+		if out, tried, cerr := autoVolumeCopy(rep, r.Context(), rel, req); tried {
+			return out, cerr
+		}
 	}
 	if req.SourceURL == "" {
 		return rep.RepairChunksFromLocalSource(r.Context(), rel, req.Source, req.BackupDir, req.DryRun)
@@ -164,6 +178,33 @@ func repairChunksFromRequest(h *Service, r *http.Request, req chunkRepairRequest
 		return registry.ChunkRepairReport{}, fmt.Errorf("该卷后端不支持远端源修复（501）: %w", syncpkg.ErrUnsupported)
 	}
 	return ur.RepairChunksFromURL(r.Context(), rel, req.SourceURL, repairSourceAllowHosts(h), req.BackupDir, req.DryRun)
+}
+
+// autoVolumeCopy 在「调用方没指定任何源」时先试卷内副本。
+//
+// 返回 (报告, 是否已处理, 错误)：tried=false ⇒ 后端不支持该能力或卷内无副本，调用方回落本地源。
+func autoVolumeCopy(rep registry.ChunkRepairer, ctx context.Context, rel string,
+	req chunkRepairRequest) (registry.ChunkRepairReport, bool, error) {
+	cr, ok := any(rep).(registry.ChunkVolumeCopyRepairer)
+	if !ok || cr == nil {
+		return registry.ChunkRepairReport{}, false, nil
+	}
+	out, err := cr.RepairChunksFromVolumeCopy(ctx, rel, req.BackupDir, req.DryRun)
+	if err == nil || !errors.Is(err, secretdata.ErrNoVolumeCopy) {
+		return out, true, err
+	}
+	slog.Info("卷内无同内容副本，回落其它修复来源", "rel", rel)
+	return registry.ChunkRepairReport{}, false, nil
+}
+
+// repairViaVolumeCopy 用卷内同内容副本修复（后端未实现该能力 ⇒ 501，不静默降级）。
+func repairViaVolumeCopy(rep registry.ChunkRepairer, ctx context.Context, rel string,
+	req chunkRepairRequest) (registry.ChunkRepairReport, error) {
+	cr, ok := any(rep).(registry.ChunkVolumeCopyRepairer)
+	if !ok || cr == nil {
+		return registry.ChunkRepairReport{}, fmt.Errorf("该卷后端不支持「卷内副本」修复（501）: %w", syncpkg.ErrUnsupported)
+	}
+	return cr.RepairChunksFromVolumeCopy(ctx, rel, req.BackupDir, req.DryRun)
 }
 
 // repairSourceAllowHosts 读取远端源主机白名单（空 = 禁用远端源，fail-closed）。

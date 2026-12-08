@@ -319,3 +319,72 @@ type fakeParityRepairerErr struct {
 func (f *fakeParityRepairerErr) RepairChunksFromParity(context.Context, string, string, bool) (registry.ChunkRepairReport, error) {
 	return registry.ChunkRepairReport{}, f.err
 }
+
+// fakeCopyRepairer 在本地源修复替身之上再实现「卷内副本」能力（记录走了哪条路）。
+//
+// 嵌入 fakeRepairer（指针）以复用 `RepairChunksFromLocalSource`，其余 ExternalBackend
+// 方法（Close/FS/Type）由 fakeBackendWithRepair 同款最小实现补齐。
+type fakeCopyRepairer struct {
+	*fakeRepairer
+	copyCalls int
+	copyErr   error
+}
+
+func (f *fakeCopyRepairer) Close() error   { return nil }
+func (f *fakeCopyRepairer) Type() string   { return "fake" }
+func (f *fakeCopyRepairer) FS() syncpkg.FS { return nil }
+
+func (f *fakeCopyRepairer) RepairChunksFromVolumeCopy(_ context.Context, rel, backup string, dry bool) (registry.ChunkRepairReport, error) {
+	f.copyCalls++
+	if f.copyErr != nil {
+		return registry.ChunkRepairReport{}, f.copyErr
+	}
+	return registry.ChunkRepairReport{Rel: rel, Missing: []int{7}, Repaired: []int{7}, DryRun: dry,
+		SourcePath: "volume:" + rel + ".copy"}, nil
+}
+
+// TestChunkRepairAPI_AutoUsesVolumeCopy 未指定任何源时**自动**先试卷内副本（成本最低）。
+func TestChunkRepairAPI_AutoUsesVolumeCopy(t *testing.T) {
+	t.Parallel()
+	be := &fakeCopyRepairer{fakeRepairer: &fakeRepairer{}}
+	h := newRepairTestHandlers(t, be)
+	rec := postRepair(h, `{"path":"a/b.mp4","backup_dir":"/bak","dry_run":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	}
+	if be.copyCalls != 1 {
+		t.Fatalf("应走卷内副本 1 次，实得 %d（本地源 %d 次）", be.copyCalls, be.calls)
+	}
+	if be.calls != 0 {
+		t.Fatalf("副本可用时不得再走本地源（实际 %d 次）", be.calls)
+	}
+}
+
+// TestChunkRepairAPI_ExplicitFromCopy 显式 from_volume_copy 时即使无副本也**不得**回落本地源
+// （用户明确要求用副本 ⇒ 无副本就是「不可用」，静默换源会让人误判修的是哪份数据）。
+func TestChunkRepairAPI_ExplicitFromCopy(t *testing.T) {
+	t.Parallel()
+	be := &fakeCopyRepairer{fakeRepairer: &fakeRepairer{}, copyErr: fmt.Errorf("wrapped: %w", secretdata.ErrNoVolumeCopy)}
+	h := newRepairTestHandlers(t, be)
+	rec := postRepair(h, `{"path":"a/b.mp4","from_volume_copy":true,"backup_dir":"/bak","dry_run":false}`)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("无副本时应失败，实得 200: %s", rec.Body.String())
+	}
+	if be.calls != 0 {
+		t.Fatalf("显式 from_volume_copy 不得回落本地源（实际 %d 次）", be.calls)
+	}
+}
+
+// TestChunkRepairAPI_AutoFallsBackToLocalWhenNoCopy 无副本 ⇒ 回落本地源（保持既有报错语义）。
+func TestChunkRepairAPI_AutoFallsBackToLocalWhenNoCopy(t *testing.T) {
+	t.Parallel()
+	be := &fakeCopyRepairer{fakeRepairer: &fakeRepairer{}, copyErr: fmt.Errorf("wrapped: %w", secretdata.ErrNoVolumeCopy)}
+	h := newRepairTestHandlers(t, be)
+	rec := postRepair(h, `{"path":"a/b.mp4","backup_dir":"/bak","dry_run":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应回落本地源并 200，实得 %d: %s", rec.Code, rec.Body.String())
+	}
+	if be.calls != 1 {
+		t.Fatalf("应回落本地源 1 次，实得 %d", be.calls)
+	}
+}
