@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
@@ -509,7 +511,7 @@ func TestAuthSeam_ChainFailureContinuesToNext(t *testing.T) {
 	url, _, _ := newAuthSeamServer(t, nil, func(opts *RegisterRoutesOpts) {
 		withTestCreds(opts)
 		opts.Authenticators = []Authenticator{
-			NewRingAuthenticator(opts.CredentialRing, sproxysig.NewNoncePool()),
+			sproxyauth.NewRingAuthenticator(opts.CredentialRing, sproxysig.NewNoncePool()),
 			&fakeAuthenticator{principal: &Principal{AK: "ext-user-1", Role: string(accesskey.RoleUser)}},
 		}
 	})
@@ -639,7 +641,7 @@ func TestAuthSeam_EmptyChain_NonLoopback401(t *testing.T) {
 func TestAuthSeam_RingAuthenticator_PrincipalMapping(t *testing.T) {
 	t.Parallel()
 	ring := ringForTestCreds() // UpsertAK(ak, "test") 直建，Role 为空
-	a := NewRingAuthenticator(ring, sproxysig.NewNoncePool())
+	a := sproxyauth.NewRingAuthenticator(ring, sproxysig.NewNoncePool())
 
 	r := httptest.NewRequest("GET", "/api/files", nil)
 	signRequest(r, testAccessKey, testAccessSecret)
@@ -669,7 +671,7 @@ func TestAuthSeam_RingAuthenticator_PrincipalMapping(t *testing.T) {
 // Authorization 头返回 error（不写响应，R4-I3）。
 func TestAuthSeam_RingAuthenticator_NoAuthHeaderError(t *testing.T) {
 	t.Parallel()
-	a := NewRingAuthenticator(ringForTestCreds(), sproxysig.NewNoncePool())
+	a := sproxyauth.NewRingAuthenticator(ringForTestCreds(), sproxysig.NewNoncePool())
 	r := httptest.NewRequest("GET", "/api/files", nil)
 	p, err := a.Authenticate(context.Background(), r)
 	if err == nil {
@@ -696,7 +698,7 @@ func TestAuthSeam_RingAuthenticator_GetKeyEmptyRole(t *testing.T) {
 	id := testEntryID(ak)
 	_, _ = ring.AddKey(ak, skBytes, accesskey.WithID(id))
 
-	a := NewRingAuthenticator(ring, sproxysig.NewNoncePool())
+	a := sproxyauth.NewRingAuthenticator(ring, sproxysig.NewNoncePool())
 	r := httptest.NewRequest("GET", "/api/files", nil)
 	signRequest(r, ak, sk)
 	p, err := a.Authenticate(context.Background(), r)

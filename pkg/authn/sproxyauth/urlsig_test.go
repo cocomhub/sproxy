@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package sproxyauth
 
 // urlsig_test.go —— **SproxySig 的 URL 查询参数形态**（`?spx_sig=`）语义锁定（方案 B'）。
 //
@@ -60,10 +60,9 @@ func signURL(t *testing.T, ak, sk, skeyID, method, path, query string, ttl time.
 
 // newURLSigHandlers 建带 Ring 的 Handlers。**带真实 noncePool**——否则「URL 形态可重放」
 // 的断言是假绿（nil 池本就不查重放）；必须用真池证明「URL 形态主动绕过 nonce」.
-func newURLSigHandlers(t *testing.T, ring *accesskey.Ring) *Handlers {
+func newURLSigHandlers(t *testing.T, ring *accesskey.Ring) *RingAuthenticator {
 	t.Helper()
-	auth := NewRingAuthenticator(ring, sproxysig.NewNoncePool(), WithURLSigTTL(time.Hour))
-	return &Handlers{credentialRing: ring, noncePool: sproxysig.NewNoncePool(), authenticators: []Authenticator{auth}}
+	return NewRingAuthenticator(ring, sproxysig.NewNoncePool(), WithURLSigTTL(time.Hour))
 }
 
 // TestURLSig_ReplayableMultipleRequests：**同一 URL 票可被多次请求**（video 多 Range 请求
@@ -78,8 +77,8 @@ func TestURLSig_ReplayableMultipleRequests(t *testing.T) {
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", query, time.Hour)
 
 	for i := range 3 {
-		req := httptest.NewRequest(http.MethodGet, "/download?"+query+"&"+urlSigQueryKey+"="+url.QueryEscape(token), nil)
-		cred, err := h.authenticators[0].Authenticate(req.Context(), req)
+		req := httptest.NewRequest(http.MethodGet, "/download?"+query+"&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+		cred, err := h.Authenticate(req.Context(), req)
 		if err != nil {
 			t.Fatalf("第 %d 次请求应成功（URL 票绕过 nonce 可重放），got %v", i+1, err)
 		}
@@ -119,8 +118,8 @@ func TestURLSig_TamperedQueryFails(t *testing.T) {
 
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=a.mp4&volume=vault", time.Hour)
 	// 篡改 filename（签名时是 a.mp4，请求时用 b.mp4）。
-	req := httptest.NewRequest(http.MethodGet, "/download?filename=b.mp4&volume=vault&"+urlSigQueryKey+"="+url.QueryEscape(token), nil)
-	if _, err := h.authenticators[0].Authenticate(req.Context(), req); err == nil {
+	req := httptest.NewRequest(http.MethodGet, "/download?filename=b.mp4&volume=vault&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+	if _, err := h.Authenticate(req.Context(), req); err == nil {
 		t.Fatal("篡改 filename 后应验签失败，却成功")
 	}
 }
@@ -133,8 +132,8 @@ func TestURLSig_ExpiredFails(t *testing.T) {
 
 	// 已过期 1 分钟的票（ttl = -1min）。
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=a.mp4", -time.Minute)
-	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+urlSigQueryKey+"="+url.QueryEscape(token), nil)
-	if _, err := h.authenticators[0].Authenticate(req.Context(), req); err == nil {
+	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+	if _, err := h.Authenticate(req.Context(), req); err == nil {
 		t.Fatal("过期票应验签失败，却成功")
 	}
 }
@@ -147,8 +146,8 @@ func TestURLSig_LongTTLAcceptedWithinCfgLimit(t *testing.T) {
 	h := newURLSigHandlers(t, ring) // WithURLSigTTL(time.Hour)
 
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=a.mp4", 30*time.Minute)
-	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+urlSigQueryKey+"="+url.QueryEscape(token), nil)
-	if _, err := h.authenticators[0].Authenticate(req.Context(), req); err != nil {
+	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+	if _, err := h.Authenticate(req.Context(), req); err != nil {
 		t.Fatalf("30min TTL 应在 1h 配置上限内被接受，got %v", err)
 	}
 }
@@ -160,8 +159,8 @@ func TestURLSig_BeyondCfgTTLFails(t *testing.T) {
 	h := newURLSigHandlers(t, ring) // 上限 1h
 
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=a.mp4", 2*time.Hour)
-	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+urlSigQueryKey+"="+url.QueryEscape(token), nil)
-	if _, err := h.authenticators[0].Authenticate(req.Context(), req); err == nil {
+	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+	if _, err := h.Authenticate(req.Context(), req); err == nil {
 		t.Fatal("2h TTL 超出 1h 上限应被拒，却成功")
 	}
 }
@@ -176,7 +175,7 @@ func TestURLSig_HeaderFormUnaffected(t *testing.T) {
 	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=a.mp4", 5*time.Minute)
 	req := httptest.NewRequest(http.MethodGet, "/download?filename=a.mp4", nil)
 	req.Header.Set("Authorization", token)
-	cred, err := h.authenticators[0].Authenticate(req.Context(), req)
+	cred, err := h.Authenticate(req.Context(), req)
 	if err != nil {
 		t.Fatalf("请求头形态应成功（零回归），got %v", err)
 	}
@@ -195,7 +194,7 @@ func TestURLSig_StripQueryKeyPreservesOrder(t *testing.T) {
 	if !strings.Contains(query, "volume=vault&filename=a%20b.mp4") {
 		t.Fatalf("剥离后参数顺序/编码被破坏: %q", query)
 	}
-	if strings.Contains(query, urlSigQueryKey) {
+	if strings.Contains(query, URLSigQueryKey) {
 		t.Fatalf("票参数未被剥离: %q", query)
 	}
 }
@@ -211,7 +210,7 @@ func TestURLSig_MethodRestrictedToGetHead(t *testing.T) {
 
 	// POST 带**正确签名**的票（若 tryURLSig 不限制方法则会被放行 ⇒ 本用例红）。
 	postTicket := signURL(t, ak, sk, skeyID, http.MethodPost, "/api/cloud/download", "filename=x", time.Hour)
-	postURL, _ := url.Parse("/api/cloud/download?filename=x&" + urlSigQueryKey + "=" + url.QueryEscape(postTicket))
+	postURL, _ := url.Parse("/api/cloud/download?filename=x&" + URLSigQueryKey + "=" + url.QueryEscape(postTicket))
 	postReq, _ := http.NewRequest(http.MethodPost, postURL.String(), strings.NewReader("body"))
 	if cred := a.tryURLSig(postReq); cred != nil {
 		t.Fatalf("POST 不应认 URL 票（方法限制）：tryURLSig 应返回 nil（回落请求头形态，保留 body 校验）")
@@ -219,7 +218,7 @@ func TestURLSig_MethodRestrictedToGetHead(t *testing.T) {
 
 	// 对照：GET 同票应被认（方法限制只挡写方法）。
 	getTicket := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", "filename=x", time.Hour)
-	getURL, _ := url.Parse("/download?filename=x&" + urlSigQueryKey + "=" + url.QueryEscape(getTicket))
+	getURL, _ := url.Parse("/download?filename=x&" + URLSigQueryKey + "=" + url.QueryEscape(getTicket))
 	getReq, _ := http.NewRequest(http.MethodGet, getURL.String(), nil)
 	if cred := a.tryURLSig(getReq); cred == nil {
 		t.Fatalf("GET 同票应被认（方法限制不挡读方法）")

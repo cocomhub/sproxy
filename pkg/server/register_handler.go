@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
+
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/otp"
@@ -575,7 +577,7 @@ func (h *Handlers) checkRegistrationAllowed(w http.ResponseWriter, r *http.Reque
 	// admin 注册仅限回环）。权威判定仍在 AddRegistration 写锁内（D2）。ring 为 nil
 	// 属服务端装配错误：authMiddleware 未装 ring 时 handleNoCredentials 会 401，
 	// 此处保守放行（status==0 非 done），由 AddRegistration 前的 Nil 检查拒绝。
-	if h.hasAnyAdmin() || isLoopbackRemote(r.RemoteAddr) {
+	if h.hasAnyAdmin() || sproxyauth.IsLoopbackRemote(r.RemoteAddr) {
 		return 0, "", false
 	}
 	h.logger.Warn("首个 admin 注册仅限回环，拒绝远程来源", "remote", r.RemoteAddr)
