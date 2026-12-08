@@ -38,6 +38,7 @@ func TestExternalVolume_CapacityEnforcedAtFSLayer(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	be := h.volSet.External("ext")
 	if be == nil {

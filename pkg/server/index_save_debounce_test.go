@@ -37,6 +37,7 @@ func TestIndexSaveLoop_DebouncePersistsDirty(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	svc := h.fileService()
 	if svc == nil {
 		t.Fatal("files.Service 未装配")

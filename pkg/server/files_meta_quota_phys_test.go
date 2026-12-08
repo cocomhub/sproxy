@@ -48,6 +48,7 @@ func TestFilesMetaQuota_ChargedEqualsOnDisk(t *testing.T) {
 		"encrypt_key_file": keyFile,
 	}}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	tnt := h.tenantFor("alice")
 	if tnt == nil {
 		t.Fatal("租户 alice 缺失（夹具问题）")

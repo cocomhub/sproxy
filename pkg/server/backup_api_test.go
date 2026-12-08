@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
@@ -129,7 +131,7 @@ func TestBackupAPI_FullThenIncremental(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("首次备份 status = %d, want 200（body=%s）", status, body)
 	}
-	var rep1 backupAPIReport
+	var rep1 backupview.APIReport
 	if err := json.Unmarshal(body, &rep1); err != nil {
 		t.Fatalf("解析 Report 失败: %v", err)
 	}
@@ -148,7 +150,7 @@ func TestBackupAPI_FullThenIncremental(t *testing.T) {
 	if status2 != http.StatusOK {
 		t.Fatalf("增量备份 status = %d, want 200（body=%s）", status2, body2)
 	}
-	var rep2 backupAPIReport
+	var rep2 backupview.APIReport
 	if err := json.Unmarshal(body2, &rep2); err != nil {
 		t.Fatalf("解析 Report 失败: %v", err)
 	}
@@ -173,7 +175,7 @@ func TestBackupAPI_QuotaPartialFailure(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("部分失败应 200 + Report, got %d（body=%s）", status, body)
 	}
-	var rep backupAPIReport
+	var rep backupview.APIReport
 	if err := json.Unmarshal(body, &rep); err != nil {
 		t.Fatalf("解析 Report 失败: %v（body=%s）", err, body)
 	}
@@ -228,7 +230,7 @@ func backupBucketFile(t *testing.T, h *Handlers, vol, name string) string {
 	if !ok {
 		t.Fatalf("卷 %q 租户根不可用", vol)
 	}
-	data, err := os.ReadFile(filepath.Join(rootAbs, backupManifestBucket, filepath.FromSlash(name)))
+	data, err := os.ReadFile(filepath.Join(rootAbs, backupview.ManifestBucket, filepath.FromSlash(name)))
 	if err != nil {
 		return ""
 	}
@@ -248,7 +250,7 @@ func TestBackupAPI_ManifestIsolatedInBackupBucket(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("备份 status = %d, want 200（body=%s）", status, body)
 	}
-	if got := backupBucketFile(t, h, "backup-vol", backupManifestKey); got == "" {
+	if got := backupBucketFile(t, h, "backup-vol", backupview.ManifestKey); got == "" {
 		t.Fatalf("manifest 应落在目标卷 backup 功能桶（变异：沿用 dst → 红）")
 	}
 	// user 桶不得出现 manifest（旧落点 = 用户可写路径）。
@@ -280,8 +282,8 @@ func TestBackupAPI_SelfTargetRejected(t *testing.T) {
 func TestBackupTargetFS_UnknownVolume(t *testing.T) {
 	t.Parallel()
 	h, _ := newBackupTestServer(t, nil)
-	tgt, err := h.backupTargetFS(t.Context(), "", "ghost-vol")
-	if err == nil || tgt.data != nil || tgt.manifest != nil {
+	tgt, err := h.backup.TargetFS(t.Context(), "", "ghost-vol")
+	if err == nil || tgt.Data() != nil || tgt.Manifest() != nil {
 		t.Fatalf("未知卷应装配失败: tgt=%+v err=%v", tgt, err)
 	}
 	if !strings.Contains(err.Error(), "ghost-vol") {
@@ -296,7 +298,7 @@ func TestBackupQuotaFS_ReserveFailureIsolated(t *testing.T) {
 	pool := quota.NewPool(5)
 	scope := pool.Scope("/tenant/test", 5)
 	inner := newBackupMemFS()
-	q := &backupQuotaFS{inner: inner, scope: scope, pool: nil}
+	q := backupview.NewQuotaFS(inner, scope, nil, nil, capacity.CategoryChunked, nil, 0, nil)
 
 	if err := q.WriteFile(context.Background(), syncpkg.LogicalKey{}, "a.txt", strings.NewReader("12345"), 5, 0); err != nil {
 		t.Fatalf("5B 写入应成功: %v", err)
@@ -379,7 +381,7 @@ func TestBackupQuotaFS_OverwriteReleasesPrev(t *testing.T) {
 	scope := ownerPool.Scope("/tenant/test", 1000)
 	volPool := quota.NewPool(1000)
 	inner := &backupSizedMemFS{backupMemFS{files: map[string]string{}}}
-	q := &backupQuotaFS{inner: inner, scope: scope, pool: volPool}
+	q := backupview.NewQuotaFS(inner, scope, volPool, nil, capacity.CategoryChunked, nil, 0, nil)
 	ctx := context.Background()
 	for i := range 3 {
 		if err := q.WriteFile(ctx, syncpkg.LogicalKey{}, "a.txt", strings.NewReader(strings.Repeat("x", 10)), 10, 0); err != nil {
@@ -420,7 +422,7 @@ func TestBackupQuotaFS_DurableCapacityLedger(t *testing.T) {
 	t.Parallel()
 	sm := capacity.NewStorageManager(t.TempDir(), 100, nil, testLogger())
 	inner := &backupSizedMemFS{backupMemFS{files: map[string]string{}}}
-	q := &backupQuotaFS{inner: inner, sm: sm, cat: capacity.CategoryChunked, waitTimeout: 50 * time.Millisecond}
+	q := backupview.NewQuotaFS(inner, nil, nil, sm, capacity.CategoryChunked, nil, 50*time.Millisecond, nil)
 	ctx := context.Background()
 	usage := func() int64 { return sm.UsageByCategory()[capacity.CategoryChunked] }
 
@@ -477,6 +479,8 @@ func TestBackupAPI_LocalTargetDurableCapacityLedger(t *testing.T) {
 	h, url := newBackupTestServer(t, nil)
 	sm := capacity.NewStorageManager(t.TempDir(), 1<<20, nil, testLogger())
 	h.storageMgr = sm
+	// 判据 16 补充：Deps 是**值注入** ⇒ 后赋值必须重新接线（生产在 RegisterRoutes 前就绪，无此问题）。
+	h.wireBackup()
 	writeUserFile(t, h, "", "a.txt", "hello")
 	writeUserFile(t, h, "", "sub/b.txt", "world!")
 
@@ -538,7 +542,7 @@ func TestBackupAPI_EncryptedSourceBacksUpPlaintext(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("加密卷作为备份源应成功, status=%d body=%s", status, body)
 	}
-	var rep backupAPIReport
+	var rep backupview.APIReport
 	if err := json.Unmarshal(body, &rep); err != nil {
 		t.Fatalf("解析 Report: %v", err)
 	}

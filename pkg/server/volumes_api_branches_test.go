@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/authn"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -73,7 +75,7 @@ func TestVolumesAPI_MoveRejectsMissingParams(t *testing.T) {
 // TestVolumesAPI_MoveUnassembledVolSet 验证卷功能未装配时 move 明确 400（不 panic、不 no-op）。
 func TestVolumesAPI_MoveUnassembledVolSet(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/move?from_volume=main&to_volume=disk2&filename=a.txt", nil)
 	rec := httptest.NewRecorder()
 	h.moveVolumeHandler(rec, req)
@@ -126,6 +128,7 @@ func TestVolumesAPI_MoveExternalSourceMissing(t *testing.T) {
 	cfg.StorageRoot = dir
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	be := &opsBackend{fs: newOpsFS()}
 	if err := h.volSet.AddExternalVolume(volume.Volume{
 		Name: "vault", Type: "secretdata",
@@ -167,7 +170,7 @@ func TestVolumesAPI_RebalanceRejects(t *testing.T) {
 		}
 	}
 
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/rebalance?from_volume=main&to_volume=disk2", nil)
 	rec := httptest.NewRecorder()
 	h.rebalanceVolumeHandler(rec, req)
@@ -420,6 +423,7 @@ func TestVolumeDisplayCapacity_NilAndPool(t *testing.T) {
 	cfg.StorageRoot = dir
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir, VolCapacity: 4096}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	if got := volumeDisplayCapacity(h.volSet, v); got != 4096 {
 		t.Fatalf("池上限应与卷声明容量一致, got %d", got)
 	}
@@ -428,7 +432,7 @@ func TestVolumeDisplayCapacity_NilAndPool(t *testing.T) {
 // TestVolumeAllowedFor_Unassembled 验证未装配卷集时 ACL 判定 fail-closed。
 func TestVolumeAllowedFor_Unassembled(t *testing.T) {
 	t.Parallel()
-	if (&Handlers{logger: testLogger()}).volumeAllowedFor("alice", "main") {
+	if (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).volumeAllowedFor("alice", "main") {
 		t.Fatal("未装配卷集必须 fail-closed（false）")
 	}
 }

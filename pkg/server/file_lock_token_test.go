@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
 )
 
 // ageFileLock 把某把锁的获取时间改成「超龄」，模拟持锁者异常退出。
@@ -27,7 +29,7 @@ func ageFileLock(h *Handlers, key string) {
 // TestFileLock_StaleReclaimKeepsNewHolder 超龄回收后重获的锁，不得被下一次回收误删。
 func TestFileLock_StaleReclaimKeepsNewHolder(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	key := normalizeOwner("alice") + "\x00user/a.txt"
 
 	rel1, ok := h.acquireFileLock("alice", "user/a.txt")
@@ -64,7 +66,7 @@ func TestFileLock_StaleReclaimKeepsNewHolder(t *testing.T) {
 // TestFileLock_ReclaimDoesNotDeleteRereacquiredLock 回收观察到旧值、但期间已被重获 ⇒ 不删新锁。
 func TestFileLock_ReclaimDoesNotDeleteRereacquiredLock(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	key := normalizeOwner("bob") + "\x00user/b.txt"
 
 	rel1, _ := h.acquireFileLock("bob", "user/b.txt")
@@ -88,7 +90,7 @@ func TestFileLock_ReclaimDoesNotDeleteRereacquiredLock(t *testing.T) {
 // TestFileLock_KeepAliveRefreshes 续期刷新时间戳；条目消失后刷新失败（循环退出）。
 func TestFileLock_KeepAliveRefreshes(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	key := normalizeOwner("carol") + "\x00user/c.txt"
 
 	rel, ok := h.acquireFileLockKeepAlive("carol", "user/c.txt")

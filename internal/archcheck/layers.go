@@ -70,6 +70,8 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/filesphys":      true,
 	"github.com/cocomhub/sproxy/pkg/server/eventbus":       true,
 	"github.com/cocomhub/sproxy/pkg/server/credentials":    true,
+	"github.com/cocomhub/sproxy/pkg/server/backupview":     true,
+	"github.com/cocomhub/sproxy/pkg/backup":                true,
 	"github.com/cocomhub/sproxy/pkg/server/hubview":        true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
@@ -273,6 +275,9 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/eventbus": 2,
 	// 凭据存储与运维面（Store/Bootstrap/MasterKey + AK/SK HTTP 面）：依赖 accesskey/state ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/credentials": 2,
+	// 备份 HTTP 面 + 配额记账装饰器（QuotaFS）：依赖 pkg/backup/registry/capacity ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/backupview": 2,
+	"github.com/cocomhub/sproxy/pkg/backup":            1,
 	// 缓存域依赖的存量能力包（此前由装配根直接导入，未纳入 Levels 校验）。
 	"github.com/cocomhub/sproxy/pkg/progressgrid":          1,
 	"github.com/cocomhub/sproxy/pkg/recovery":              1,

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -35,15 +37,16 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
-	tgt, err := h.backupTargetFS(ctx, "anonymous", "main")
+	tgt, err := h.backup.TargetFS(ctx, "anonymous", "main")
 	if err != nil {
 		t.Fatalf("本地目标装配失败: %v", err)
 	}
-	if tgt.data == nil || tgt.manifest == nil {
+	if tgt.Data() == nil || tgt.Manifest() == nil {
 		t.Fatal("本地目标应同时给数据写面与 manifest 写面")
 	}
-	if err := tgt.data.WriteFile(ctx, syncpkg.LogicalKey{}, "f.bin", strings.NewReader("1234567890"), 10, 0); err != nil {
+	if err := tgt.Data().WriteFile(ctx, syncpkg.LogicalKey{}, "f.bin", strings.NewReader("1234567890"), 10, 0); err != nil {
 		t.Fatalf("写备份数据: %v", err)
 	}
 	pool := h.volSet.Pool("main")
@@ -59,25 +62,25 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 	if !ok {
 		t.Fatal("源 user 桶绝对路径不可解析")
 	}
-	if !h.backupSelfTarget("anonymous", "main", srcAbs) {
+	if !h.backup.SelfTarget("anonymous", "main", srcAbs) {
 		t.Fatal("同一实体应识别为自备份")
 	}
 	if aerr := h.volSet.AddExternalVolume(volume.Volume{Name: "ext", Type: "ops-ext"}, &opsBackend{fs: newOpsFS()}); aerr != nil {
 		t.Fatalf("AddExternalVolume: %v", aerr)
 	}
-	if h.backupSelfTarget("anonymous", "ext", srcAbs) {
+	if h.backup.SelfTarget("anonymous", "ext", srcAbs) {
 		t.Fatal("外部卷恒异体，不得判自备份")
 	}
-	if h.backupSelfTarget("anonymous", "nope", srcAbs) {
+	if h.backup.SelfTarget("anonymous", "nope", srcAbs) {
 		t.Fatal("未知卷不得判自备份")
 	}
-	if got, _, err := h.backupTargetFSBase(ctx, "anonymous", "ext"); err != nil || got == nil {
+	if got, _, err := h.backup.TargetFSBase(ctx, "anonymous", "ext"); err != nil || got == nil {
 		t.Fatalf("外部卷目标应装配成功: %v", err)
 	}
-	if _, _, err := h.backupTargetFSBase(ctx, "anonymous", "nope"); err == nil {
+	if _, _, err := h.backup.TargetFSBase(ctx, "anonymous", "nope"); err == nil {
 		t.Fatal("未知卷目标必须报错（不静默回落）")
 	}
-	if _, err := (&Handlers{logger: testLogger()}).backupTargetFS(ctx, "anonymous", "main"); err == nil {
+	if _, err := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).backup.TargetFS(ctx, "anonymous", "main"); err == nil {
 		t.Fatal("未装配卷集必须报错")
 	}
 }
@@ -89,20 +92,20 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 // 因此「文案像但无哨兵」的输入必须落到 400（这一条也钉住，防止文案匹配被加回来）。
 func TestSendBackupFSError_MapsRemoteUnreachable(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{logger: testLogger()}
+	h := &Handlers{logger: testLogger(), backup: &backupview.Service{}}
 	dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
 	for _, tc := range []struct {
 		name string
 		err  error
 		want int
 	}{
-		{"哨兵（探测失败）", fmt.Errorf("%w: 备份目标卷 \"x\" 探测失败", errBackupTargetUnreachable), http.StatusBadGateway},
+		{"哨兵（探测失败）", fmt.Errorf("%w: 备份目标卷 \"x\" 探测失败", backupview.ErrTargetUnreachable), http.StatusBadGateway},
 		{"网络错误链", fmt.Errorf("包装: %w", dialErr), http.StatusBadGateway},
 		{"只有文案（无哨兵）", errors.New("备份目标卷 \"x\" 远端不可达: dial tcp"), http.StatusBadRequest},
 		{"普通错误", errors.New("备份目标卷 \"x\" 不可用"), http.StatusBadRequest},
 	} {
 		rec := httptest.NewRecorder()
-		h.sendBackupFSError(rec, tc.err)
+		h.backup.SendFSError(rec, tc.err)
 		if rec.Code != tc.want {
 			t.Fatalf("%s ⇒ %d want %d（err=%v）", tc.name, rec.Code, tc.want, tc.err)
 		}
@@ -170,6 +173,7 @@ func TestReadOwnerDefaultSecret_FailsClosedWithoutVolumes(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	if _, err := ReadOwnerDefaultSecret(ctx, h.volSet, "alice", "missing-secret", testLogger()); err == nil {
 		t.Fatal("不存在的 secret 必须报错")
 	}
@@ -182,6 +186,7 @@ func TestArchiveDirSingleVolumeSource_ValidatesDirectory(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	tnt := h.tenants.TenantFor("anonymous")
 	if err := tnt.Root().MkdirAll("user/dir", 0o755); err != nil {
 		t.Fatal(err)
@@ -223,6 +228,7 @@ func TestListVolumeExportSources_CoversAssemblyModes(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	writeTenantFile(t, h, "user/a.txt", "abc")
 
 	srcs, err := h.listVolumeExportSources("anonymous", "main")
@@ -253,7 +259,7 @@ func TestListVolumeExportSources_CoversAssemblyModes(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].relName != "legacy.bin" {
 		t.Fatalf("旧装配枚举=(%+v,%v)", got, err)
 	}
-	if _, err := (&Handlers{logger: testLogger()}).listVolumeExportSources("anonymous", ""); err == nil {
+	if _, err := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).listVolumeExportSources("anonymous", ""); err == nil {
 		t.Fatal("租户不可用必须报错")
 	}
 }
@@ -266,6 +272,7 @@ func TestMirrorVolumeLoop_ExitsOnStop(t *testing.T) {
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	cfg.MirrorInterval = time.Millisecond
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	// 手工装配停止信号（startMirrorLoop 仅在配了 mirror_to 策略时才建），由生产路径
 	// h.Close() 关闭（closeOnce 幂等，cleanup 里再次 Close 不会双重 close）。
 	h.mirrorStop = make(chan struct{})
@@ -293,6 +300,7 @@ func TestRecoverVolumeLedgers_SkipsNonLedgerVolumes(t *testing.T) {
 	cfg.StorageRoot = t.TempDir()
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: cfg.StorageRoot}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	n, err := recoverVolumeLedgers(context.Background(), h, nil)
 	if err != nil || n != 0 {

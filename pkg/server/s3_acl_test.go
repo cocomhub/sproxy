@@ -28,6 +28,7 @@ func TestS3TenantFor_NamedBucketACLDeniedFailsClosed(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	namedBucketReq := func() *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/s3/locked/x.bin", nil)

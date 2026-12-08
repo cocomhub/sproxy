@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/backupview"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
@@ -76,6 +78,7 @@ func TestFilesRuntime_AssembledCapabilities(t *testing.T) {
 	cfg.StorageRoot = dir
 	cfg.Volumes = []VolumeConfig{{Name: "main", Root: dir}}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	m := capacity.NewStorageManager(t.TempDir(), 8192, nil, testLogger())
 	t.Cleanup(m.Stop)
 	h.storageMgr = m
@@ -231,7 +234,7 @@ func TestExternalVolumeOps_Fallbacks(t *testing.T) {
 		h    *Handlers
 		vol  string
 	}{
-		{"未装配", &Handlers{logger: testLogger()}, "ext"},
+		{"未装配", &Handlers{logger: testLogger(), backup: &backupview.Service{}}, "ext"},
 		{"未知卷", hOK, "nope"},
 		{"未授权", hDenied, "ext"},
 	}
@@ -337,7 +340,7 @@ func TestExternalCopyHelpers_Branches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	if _, _, _, ok := (&Handlers{logger: testLogger()}).externalCopyKeys("alice", "ext", "a", "b"); ok {
+	if _, _, _, ok := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).externalCopyKeys("alice", "ext", "a", "b"); ok {
 		t.Fatal("未装配 volSet 应回落 ok=false")
 	}
 	plain := &extFS{files: map[string]string{"alice/user/a.bin": "x"}}
@@ -425,7 +428,7 @@ func TestRouteUploadForTarget_Guards(t *testing.T) {
 	ctx := context.Background()
 
 	// volSet 未装配 → 回落到统一路由（返回错误而不是 panic）。
-	if _, err := (&Handlers{logger: testLogger()}).routeUploadForTarget(ctx, "alice", "user/a.bin", "main", 1); err == nil {
+	if _, err := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).routeUploadForTarget(ctx, "alice", "user/a.bin", "main", 1); err == nil {
 		t.Fatal("未装配卷集时路由应失败（回落路径同样拒绝）")
 	}
 
@@ -437,6 +440,7 @@ func TestRouteUploadForTarget_Guards(t *testing.T) {
 		{Name: "bob-only", Root: t.TempDir(), ACL: &VolumeACLConfig{Mode: VolumeACLAllow, Owners: []string{"bob"}}},
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	if _, err := h.routeUploadForTarget(ctx, "alice", "user/a.bin", "bob-only", 1); err == nil {
 		t.Fatal("未授权卷必须拒绝")

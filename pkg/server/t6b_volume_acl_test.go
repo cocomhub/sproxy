@@ -86,6 +86,7 @@ func t6bMux(h *Handlers, actor string) *http.ServeMux {
 func t6bServer(t *testing.T, actor string, cfg *Config) (string, *Handlers, []string) {
 	t.Helper()
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(cfg.Volumes))
@@ -241,6 +242,7 @@ func TestT6b_BatchRename_CrossVolumeTargetConflict(t *testing.T) {
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8 // main 只够 1×8B → 第二个文件换 disk2
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -278,6 +280,7 @@ func TestT6b_Search_CrossVolumeResults(t *testing.T) {
 	cfg, dirs := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8 // main 只够 1×8B
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -365,6 +368,7 @@ func TestT6b_Share_Disk2CreateAndAccess(t *testing.T) {
 	cfg, dirs := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	h.shareStore = share.NewStore(testLogger())
 	t.Cleanup(h.shareStore.Stop)
 	ts := httptest.NewServer(t6bMux(h, "alice"))
@@ -401,6 +405,7 @@ func TestT6b_Share_DefaultOpenNormal(t *testing.T) {
 	t.Parallel()
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	h.shareStore = share.NewStore(testLogger())
 	t.Cleanup(h.shareStore.Stop)
 	ts := httptest.NewServer(t6bMux(h, "alice"))
@@ -429,6 +434,7 @@ func TestT6b_Share_ACLExcludedDefaultCreate404(t *testing.T) {
 	t.Parallel()
 	cfg, dirs := t6bVolCfg(t, true, "bob") // main 排除 bob
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	h.shareStore = share.NewStore(testLogger())
 	t.Cleanup(h.shareStore.Stop)
 	seedVolumeFile(t, dirs[0], "bob", "user/legacy.txt", []byte("MAIN-SECRET"))
@@ -508,6 +514,7 @@ func TestT6b_Archive_InputLocatesDisk2(t *testing.T) {
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -574,6 +581,7 @@ func TestT6b_ArchiveDir_LocatesDisk2(t *testing.T) {
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL
@@ -715,6 +723,7 @@ func TestT6b_UploadStatus_FilenameProbesDisk2(t *testing.T) {
 	cfg, _ := t6bVolCfg(t, false, "alice")
 	cfg.Volumes[0].VolCapacity = 8
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(t6bMux(h, "alice"))
 	t.Cleanup(ts.Close)
 	url := ts.URL

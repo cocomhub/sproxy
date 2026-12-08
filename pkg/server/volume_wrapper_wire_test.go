@@ -63,6 +63,7 @@ func TestConfigDeclaredNested_AssemblesViaEnclosure(t *testing.T) {
 	}
 	registerConfigWireBackend()
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	// 翻译结果：卷描述 Type **不变**（仍是 wrapper 类型），只多出装配侧声明词汇（仅内存翻译）。
 	v, ok := h.volSet.ByName("vault")

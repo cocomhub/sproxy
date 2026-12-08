@@ -26,6 +26,7 @@ func TestRebuildChecksumsHandler_FillsFromMeta(t *testing.T) {
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	const owner, rel, sum = "alice", "user/docs/a.bin", "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
 	tnt := h.tenantFor(owner)

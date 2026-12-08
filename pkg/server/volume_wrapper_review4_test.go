@@ -42,6 +42,7 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 

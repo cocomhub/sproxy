@@ -48,6 +48,7 @@ func newVolumeUploadServerMod(t *testing.T, actor string, volumes []VolumeConfig
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(actorUploadMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))

@@ -111,6 +111,7 @@ func helperMetaDefaultVolumeOnlyChecksum(t *testing.T) {
 	t.Helper()
 	dirA, dirB, dirC, cfg := divergentVolumeConfig(t)
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(actorUploadMux(h, "alice"))
 	t.Cleanup(ts.Close)
 
@@ -164,6 +165,7 @@ func versionFeatureServer(t *testing.T, actor string, volumes []VolumeConfig, mo
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			r = r.WithContext(authn.WithActor(r.Context(), actor))
@@ -377,6 +379,7 @@ func chunkedVolumeServer(t *testing.T, actor string, volumes []VolumeConfig) (st
 		t.Fatalf("cfg.Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	ts := httptest.NewServer(chunkedVolumeMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -591,6 +594,7 @@ func TestChunkedUpload_RecoverDisk2SessionResumes(t *testing.T) {
 func TestCloudArchive_DefaultVolumeBinding(t *testing.T) {
 	dirA, dirB, _, cfg := divergentVolumeConfig(t)
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 
 	// tenantFor（cloudMgr/archive handler 共用的 owner 租户解析器）根 = 默认卷 dirB。
 	tnt := h.tenantFor("alice")

@@ -36,6 +36,7 @@ func TestMetrics_IndexCacheStats(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 	h := buildVolSetHandlers(t, cfg)
+	h.wireBackup()
 	h.stateCache = volumestate.New(volumestate.Options{})
 	t.Cleanup(func() { _ = h.stateCache.RefreshAll(context.Background()) })
 	svc := h.fileService()

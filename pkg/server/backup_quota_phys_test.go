@@ -22,6 +22,9 @@ import (
 	"strings"
 	"testing"
 
+	backupsvc "github.com/cocomhub/sproxy/pkg/server/backupview"
+	"github.com/cocomhub/sproxy/pkg/storage/capacity"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -33,7 +36,7 @@ func TestBackupQuotaFS_ChargedPhysicalBytes(t *testing.T) {
 	pool := quota.NewPool(1 << 20)
 	scope := pool.Scope("/tenant/alice/user", 1<<20)
 	inner := &backupSizedMemFS{backupMemFS{files: map[string]string{}}}
-	q := &backupQuotaFS{inner: inner, scope: scope, phys: phys}
+	q := backupsvc.NewQuotaFS(inner, scope, nil, nil, capacity.CategoryChunked, nil, 0, phys)
 	ctx := context.Background()
 	const n = 8192
 
@@ -70,7 +73,7 @@ func TestBackupQuotaFS_NilPhysIsIdentity(t *testing.T) {
 	pool := quota.NewPool(1 << 20)
 	scope := pool.Scope("/tenant/alice/user", 1<<20)
 	inner := &backupSizedMemFS{backupMemFS{files: map[string]string{}}}
-	q := &backupQuotaFS{inner: inner, scope: scope}
+	q := backupsvc.NewQuotaFS(inner, scope, nil, nil, capacity.CategoryChunked, nil, 0, nil)
 	const n = 4096
 	if err := q.WriteFile(context.Background(), storage.LogicalKey{}, "p.bin", strings.NewReader(strings.Repeat("z", n)), n, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
