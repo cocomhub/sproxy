@@ -41,6 +41,7 @@ const RoutePrefix = "/api"
 const (
 	auditActionIssueResolve = "issue_resolve"
 	auditActionIssueScan    = "issue_scan"
+	auditActionIssueReopen  = "issue_reopen"
 )
 
 // API 是事项的 HTTP 接口层（持有 Center 与可选的**手动扫描**回调）。
@@ -122,6 +123,7 @@ func (a *API) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "GET", Path: "/issues/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleStats},
 		{Method: "GET", Path: "/issues/detail", Server: router.ClassAuth, Local: router.ClassTunnel, H: a.handleDetail},
 		{Method: "POST", Path: "/issues/resolve", Server: router.ClassAuth, Local: router.ClassTunnel, Mutating: true, H: a.handleResolve},
+		{Method: "POST", Path: "/issues/reopen", Server: router.ClassAuth, Local: router.ClassTunnel, Mutating: true, H: a.handleReopen},
 		{Method: "POST", Path: "/issues/scan", Server: router.ClassAuth, Local: router.ClassTunnel, Mutating: true, H: a.handleScan},
 	}
 }
@@ -261,6 +263,27 @@ func (a *API) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r.Context(), auditActionIssueResolve, "issue", id, string(audit.ResultSuccess), note)
+	httpjson.Send(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// handleReopen 把事项重新排队（运维补齐能力后一键重试；语义上不是"已解决"）。
+func (a *API) handleReopen(w http.ResponseWriter, r *http.Request) {
+	c, _ := a.Snapshot()
+	if a == nil || c == nil || c.Manager() == nil {
+		httpjson.SendError(w, http.StatusServiceUnavailable, "待处理事项未装配")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		httpjson.SendError(w, http.StatusBadRequest, "缺少 id")
+		return
+	}
+	if !c.Manager().Reopen(id) {
+		a.audit(r.Context(), auditActionIssueReopen, "issue", id, string(audit.ResultError), "事项不存在")
+		httpjson.SendError(w, http.StatusNotFound, "事项不存在")
+		return
+	}
+	a.audit(r.Context(), auditActionIssueReopen, "issue", id, string(audit.ResultSuccess), "重新排队")
 	httpjson.Send(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 

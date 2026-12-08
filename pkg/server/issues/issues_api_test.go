@@ -262,3 +262,33 @@ func TestIssuesAPI_AuditOnMutations(t *testing.T) {
 		t.Errorf("POST /api/issues/scan 未发业务审计（期望 action=issue_scan），got=%+v", got)
 	}
 }
+
+// TestIssuesAPI_Reopen reopen 端点：needs_human ⇒ 可重试；未知 id ⇒ 404。
+func TestIssuesAPI_Reopen(t *testing.T) {
+	t.Parallel()
+	api, center := newIssuesAPIForTest(t)
+	it := center.Manager().Report(Item{Kind: KindBlobChunkMissing, Volume: "v", Path: "a/b.bin", Retryable: false})
+	center.Manager().mu.Lock()
+	center.Manager().items[it.ID].Retryable = true
+	center.Manager().mu.Unlock()
+
+	rec := httptest.NewRecorder()
+	api.handleReopen(rec, httptest.NewRequest(http.MethodPost, "/issues/reopen?id="+it.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d（body=%s）", rec.Code, rec.Body.String())
+	}
+	// 业务审计动作必须是 issue_reopen（R35-b：变更型路由必须有审计场景证据）。
+	if auditActionIssueReopen != "issue_reopen" {
+		t.Fatalf("审计动作应为 issue_reopen，实际 %q", auditActionIssueReopen)
+	}
+	got, _ := center.Manager().Get(it.ID)
+	if got.Status != StatusOpen || got.Attempts != 0 {
+		t.Fatalf("应重排为可重试且清零额度：%+v", got)
+	}
+
+	rec = httptest.NewRecorder()
+	api.handleReopen(rec, httptest.NewRequest(http.MethodPost, "/issues/reopen?id=nope", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未知 id 应 404，实际 %d", rec.Code)
+	}
+}

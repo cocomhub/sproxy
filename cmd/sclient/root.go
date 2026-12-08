@@ -193,6 +193,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(newCmdTrash(factory, ios))
 	root.AddCommand(NewCmdIssues(factory, ios))
 	root.AddCommand(NewCmdIssuesResolve(factory, ios))
+	root.AddCommand(NewCmdIssuesRetry(factory, ios))
 	root.AddCommand(NewCmdResolve(factory, ios))
 	root.AddCommand(newCmdQuota(factory, ios))
 	root.AddCommand(NewCmdConfig(factory, ios, &cfgFile, cfgSvc))

@@ -854,6 +854,13 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
 人工标记已解决；`note` **必填**（写明处置方式，供审计追溯）。`404` = 事项不存在。
 
+### POST /api/issues/reopen?id=<id>
+
+把事项**重新排队**（`needs_human`/`resolved` ⇒ 可重试，清空 `attempts` 与 `last_error`）。
+
+与 `/issues/resolve` 的语义区别：resolve 表示「问题已处置」；reopen 表示「能力/版本已补齐，
+让它再跑一次」（真机 2026-12-07：运维配好自动修复后一键重排，无需先谎报"已解决"再重审计）。
+
 ### POST /api/issues/scan
 
 立即触发一次存储审查（只读），把发现的差异登记为事项。

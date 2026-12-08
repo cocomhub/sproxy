@@ -103,5 +103,6 @@ POST /api/cache/pools	action=cache_pool_create	UI 创建缓存池（admin；成�
 DELETE /api/cache/pools/{name}	action=cache_pool_delete	UI 删除缓存池（admin；拒绝被引用/含 local_only 未 force）
 DELETE /api/cache/pools/{name}/entry	action=cache_entry_delete	UI 删除单条缓存条目（admin；local_only 需 force）
 POST /api/issues/resolve	action=issue_resolve	
+POST /api/issues/reopen	action=issue_reopen	
 POST /api/issues/scan	action=issue_scan	
 POST /api/volumes/{name}/repair-chunks	action=chunk_repair	只修缺失分块（写 blob）：先备份 meta+计划再写；返回 repaired/still_missing
