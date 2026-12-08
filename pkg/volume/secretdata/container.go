@@ -70,20 +70,16 @@ func (s *SecretdataFS) removeEmptyContainerLocked(ctx context.Context, container
 // deleteContainerFiles 按「数据文件先、目录 meta 最后」删除容器内全部普通文件；
 // 任一失败即中止（调用方保留映射，下次重试）。
 func (s *SecretdataFS) deleteContainerFiles(ctx context.Context, container, dirPath string, entries []syncpkg.Entry) bool {
-	for _, f := range entries {
-		if f.IsDir || shardseal.ClassifyName(f.Name) == shardseal.KindDirMeta {
-			continue
-		}
-		if !s.deleteContainerFile(ctx, container, dirPath, f) {
-			return false
-		}
-	}
-	for _, f := range entries {
-		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindDirMeta {
-			continue
-		}
-		if !s.deleteContainerFile(ctx, container, dirPath, f) {
-			return false
+	// 三阶段（用户 2026-12-08 裁定「数据文件先、meta 最后」的细化）：
+	// 数据分块 → 文件 meta → 目录 meta；任一阶段失败即中止，后续 meta 全部保留。
+	for _, kind := range []shardseal.NameKind{shardseal.KindChunk, shardseal.KindFileMeta, shardseal.KindDirMeta} {
+		for _, f := range entries {
+			if f.IsDir || shardseal.ClassifyName(f.Name) != kind {
+				continue
+			}
+			if !s.deleteContainerFile(ctx, container, dirPath, f) {
+				return false
+			}
 		}
 	}
 	return true
