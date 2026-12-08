@@ -131,10 +131,13 @@ func strayMetaDetail(rep syncpkg.MetaAuditReport) (string, bool) {
 	if rep.StrayMetas <= 0 {
 		return "", false
 	}
-	return fmt.Sprintf("发现 %d 个存活 meta 在索引里没有归属（历史残留或索引漏登记）：它们引用的块**不计入**文件的缺块"+
+	detail := fmt.Sprintf("发现 %d 个存活 meta 在索引里没有归属（历史残留或索引漏登记）：它们引用的块**不计入**文件的缺块"+
 		"（否则会把缺失错记到同目录的健康文件上）。处置：先 `sclient volume refresh <卷>` 重建索引；仍出现 ⇒ "+
-		"用 `sclient volume orphans --volume <卷>` 核对后人工清理残留 meta（不影响任何活文件的数据）。",
-		rep.StrayMetas), true
+		"核对后清理残留 meta（不影响任何活文件的数据）。", rep.StrayMetas)
+	if len(rep.StraySamples) > 0 {
+		detail += " 位置样例（容器/meta）: " + strings.Join(rep.StraySamples, ", ")
+	}
+	return detail, true
 }
 
 // parityIssuePath 是「卷级 parity 缺失」事项的固定 path（聚合项，非具体文件）。
