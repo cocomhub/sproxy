@@ -14,8 +14,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
-// blockDeleteFS 让第 2 次及以后的 Delete 阻塞（第 1 次是 meta ⇒ 放行），用于观察
-// 「分块删除期间是否还握着卷锁」。
+// blockDeleteFS 让第 2 次及以后的 Delete 阻塞（第 1 次是数据分块 ⇒ 放行），用于观察
+// 「数据文件删除期间是否还握着卷锁」。
 type blockDeleteFS struct {
 	syncpkg.FS
 	blocked chan struct{}
@@ -31,7 +31,7 @@ func (b *blockDeleteFS) Delete(ctx context.Context, p string) error {
 	n := b.calls
 	b.mu.Unlock()
 	if n == 1 {
-		return b.FS.Delete(ctx, p) // meta：锁内删除
+		return b.FS.Delete(ctx, p) // 数据分块：锁外删除
 	}
 	b.once.Do(func() { close(b.blocked) })
 	select {
@@ -42,7 +42,7 @@ func (b *blockDeleteFS) Delete(ctx context.Context, p string) error {
 	}
 }
 
-// TestDelete_ChunkDeletionDoesNotHoldVolumeLock 锁定：meta 删除后在**锁外**并行删分块，
+// TestDelete_ChunkDeletionDoesNotHoldVolumeLock 锁定：数据分块在**锁外**并行删除，
 // 因此 Delete 进行期间其它卷操作（ListDir 需 RLock）不被阻塞。
 func TestDelete_ChunkDeletionDoesNotHoldVolumeLock(t *testing.T) {
 	t.Parallel()

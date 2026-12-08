@@ -48,25 +48,10 @@ func (s *SecretdataFS) removeEmptyContainerLocked(ctx context.Context, container
 	// 文件仍在盘上却继续走后面的「删容器 + 注销映射」⇒ 容器删不掉（残留）且映射已丢 ⇒ 重启后
 	// 该目录 meta 又被扫到（幽灵目录"复活"），与上面 ListDir 分支的处置不一致。
 	// 删除失败则保留映射并告警，下次 rmdir 再尝试回收。
-	for _, f := range inner {
-		if f.IsDir {
-			continue
-		}
-		// 目录 meta blob 的落盘字节从真值累计中扣减（列目录时顺带求和 ⇒ 零额外 I/O）。
-		if shardseal.ClassifyName(f.Name) == shardseal.KindDirMeta && f.Size > 0 {
-			s.dirPhysTotal = max(s.dirPhysTotal-f.Size, 0)
-		}
-		if ferr := s.inner.Delete(ctx, path.Join(container, f.Name)); ferr != nil && !errors.Is(ferr, os.ErrNotExist) {
-			s.dirPhysTotal += f.Size // 回滚上面的扣减（文件仍在盘上 ⇒ 真值必须与磁盘一致）
-			slog.Warn("secretdata: 删除容器内残留文件失败，跳过空容器回收（保留内存映射）",
-				"container", container, "dir", dirPath, "file", f.Name, "error", ferr)
-			// 上报可重试事项（2026-12-04 用户裁定「杜绝孤儿」）：残留 blob 无人引用，
-			// 只能靠删除重试或可选 GC；GC 默认禁用 ⇒ 必须让机制看见。
-			s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(container, f.Name),
-				"删除容器内残留文件失败（容器回收中止，内存映射保留）：dir="+dirPath+
-					" container="+container+" err="+ferr.Error(), true)
-			return
-		}
+	// **顺序：数据文件先删，目录 meta 最后删**（2026-12-08 用户裁定）：数据删失败时目录 meta
+	// 仍在（锚点保留），不会出现「meta 已清、数据文件残留」的孤儿方向。
+	if !s.deleteContainerFiles(ctx, container, dirPath, inner) {
+		return
 	}
 	// 容器目录本身也删除（物理嵌套下必须回收：子容器已先删 ⇒ 目录为空可删；残留空容器目录会让
 	// 底层目录树出现「无 meta 的层级」，也会让父容器无法回收）。根容器由调用方保证不被走到
@@ -80,6 +65,48 @@ func (s *SecretdataFS) removeEmptyContainerLocked(ctx context.Context, container
 	delete(s.dirParents, dirPath)
 	delete(s.dirs, dirPath)
 	delete(s.dirMTime, dirPath)
+}
+
+// deleteContainerFiles 按「数据文件先、目录 meta 最后」删除容器内全部普通文件；
+// 任一失败即中止（调用方保留映射，下次重试）。
+func (s *SecretdataFS) deleteContainerFiles(ctx context.Context, container, dirPath string, entries []syncpkg.Entry) bool {
+	for _, f := range entries {
+		if f.IsDir || shardseal.ClassifyName(f.Name) == shardseal.KindDirMeta {
+			continue
+		}
+		if !s.deleteContainerFile(ctx, container, dirPath, f) {
+			return false
+		}
+	}
+	for _, f := range entries {
+		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindDirMeta {
+			continue
+		}
+		if !s.deleteContainerFile(ctx, container, dirPath, f) {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteContainerFile 删除容器内一个文件并维护 dirPhysTotal；失败告警/上报并返回 false。
+func (s *SecretdataFS) deleteContainerFile(ctx context.Context, container, dirPath string, f syncpkg.Entry) bool {
+	isMeta := shardseal.ClassifyName(f.Name) == shardseal.KindDirMeta
+	if isMeta && f.Size > 0 {
+		s.dirPhysTotal = max(s.dirPhysTotal-f.Size, 0)
+	}
+	if ferr := s.inner.Delete(ctx, path.Join(container, f.Name)); ferr != nil && !errors.Is(ferr, os.ErrNotExist) {
+		if isMeta && f.Size > 0 {
+			s.dirPhysTotal += f.Size // 回滚扣减：文件仍在盘上
+		}
+		slog.Warn("secretdata: 删除容器内残留文件失败，跳过空容器回收（保留内存映射）",
+			"container", container, "dir", dirPath, "file", f.Name, "error", ferr)
+		s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(container, f.Name),
+			"删除容器内残留文件失败（容器回收中止，内存映射保留）：dir="+dirPath+
+				" container="+container+" err="+ferr.Error(), true)
+		return false
+	}
+	return true
 }
 
 // openRead：读取逻辑路径 → 返回按需解密的 ReadCloser（**不落任何临时文件**：见

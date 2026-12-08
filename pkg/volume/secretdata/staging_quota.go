@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
@@ -150,77 +151,97 @@ func addDirKeysLocked(dirs map[string]struct{}, rel string) {
 }
 
 // removeVersionMeta 删除旧版本条目的底层分块与文件 meta（覆盖写清理 / Delete 即时物理删，
-// best-effort）。去重引用条目：先删本容器 meta、再释放去重池引用（归零物理删池 blob）。
+// best-effort）。
 //
-// **删除顺序（修复轮 Imp-1：先删 meta、再删分块）**：meta 是「重启重建」的锚点——
-//   - meta 先删：meta 删失败 → 分块全在 → 重启重建**完整文件**（删除丢失的安全失败，无
-//     幽灵/坏数据）；meta 删成功而分块删失败 → 无 meta → 重启不重建，分块成孤儿（可选 GC
-//     上收，孤儿方向，§6.2 已记录）。
-//   - 反向（分块先删、meta 后删）的幽灵方向（破坏 §6.2「重启不复现」）：meta 删失败但
-//     分块已删 → 重启把非 Deleted 的 meta 重建为条目（meta 声明 size、分块已缺、OpenRead
-//     失败），且 GC 视非 Deleted meta 为存活而永久保护不清理。**故 meta 恒最先删**。
+// **删除顺序：先数据文件（分块/parity/去重池 blob），最后 meta**（用户 2026-12-08 裁定）。
+// meta 是重启重建锚点，但它必须最后删：若先删 meta 而数据删除失败，条目已从索引/重启视图消失、
+// 数据文件却残留（无人引用、只能靠 GC 上收）。数据删失败 ⇒ **保留 meta** 并上报，给下一次重试
+// 留下锚点；数据全删成功后才删 meta（meta 删失败只留无引用的 meta blob，不再产生数据孤儿）。
 func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e *metaEntry) {
 	s.removeVersionMetaPaths(ctx, ownerKey, e, false)
 }
 
-// removeVersionMetaDeferred 是 removeVersionMeta 的**分片删除延后**变体：meta/unref/共享判定
-// 仍在调用方锁内完成，返回待删分块路径，由调用方在**释放 s.mu 后**并行删除（避免物理删
-// 分块期间阻塞整卷）。仅用于 Delete（commit/覆盖路径仍走同步版本）。
-func (s *SecretdataFS) removeVersionMetaDeferred(ctx context.Context, ownerKey string, e *metaEntry) []string {
+// removeVersionMetaDeferred 是 removeVersionMeta 的**分片删除延后**变体：去重/共享判定
+// 仍在调用方锁内完成，返回待删数据路径 + 最后才删的 meta 路径，由调用方在释放 s.mu 后
+// 先并行删数据、成功后再删 meta（避免物理删分块期间阻塞整卷）。
+func (s *SecretdataFS) removeVersionMetaDeferred(ctx context.Context, ownerKey string, e *metaEntry) entryDeletion {
 	return s.removeVersionMetaPaths(ctx, ownerKey, e, true)
 }
 
-func (s *SecretdataFS) removeVersionMetaPaths(ctx context.Context, ownerKey string, e *metaEntry, deferBlobs bool) []string {
+// entryDeletion 是一次条目删除的计划：先删 blobs（数据文件），全部成功后才删 meta。
+// dataOK=false 表示去重池数据删除失败 ⇒ meta 必须保留（不得提前清锚点）。
+type entryDeletion struct {
+	blobs  []string
+	meta   string
+	dataOK bool
+}
+
+func (s *SecretdataFS) removeVersionMetaPaths(ctx context.Context, ownerKey string, e *metaEntry, deferBlobs bool) entryDeletion {
 	if e == nil || e.meta == nil {
-		return nil
+		return entryDeletion{dataOK: true}
 	}
 	// 远端删除一律走**有界且不被调用方取消打断**的清理 ctx（P2 修复，2026-10-19）：本函数
 	// 在 s.mu **写锁内**被调用（commitEntry / deleteFile / dedup 提交），远端 Delete 挂起会
 	// 持锁拖死整卷；裸 context.Background() 则完全没有上限。与 rollbackWrite 同一机制。
 	cctx, cancel := boundedCleanupCtx(ctx)
 	defer cancel()
-	// 先删本容器 meta（重启重建锚点）：meta 删**失败** → 立即返回、分块全保留 → 重启重建
-	// 完整文件（删除丢失的安全失败，无幽灵/坏数据）；meta 删成功才继续删分块 + parity
-	// （分块删失败 → 无 meta 引用，成孤儿，可选 GC 上收）。
-	if err := s.inner.Delete(cctx, path.Join(e.dirSeg, e.metaName)); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			// **可观测**（P2 修复，2026-10-21）：此前完全静默 ⇒ 用户删除「成功」（条目已移出
-			// 索引）但密文与 meta 仍在盘上；同进程内再删是幂等 no-op、GC 又把「非墓碑 = 存活」
-			// 的 meta 保护起来 ⇒ 只能重启后再删一次，运维无从发现。方向仍保持「先删 meta」的
-			// 安全失败语义（分块全保留 ⇒ 重启重建完整文件），只补告警。
-			slog.Warn("secretdata: 删除条目 meta 失败（条目已移出索引，物理残留待重启后重试/由 GC 上收）",
-				"key", ownerKey, "meta", e.metaName, "container", e.dirSeg, "error", err)
-			// 上报可重试事项（2026-12-04）：用户看到「删除成功」但密文仍在盘上 ⇒ 必须可见。
-			s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(e.dirSeg, e.metaName),
-				"删除文件时删 meta 失败（条目已移出索引，物理残留）：key="+ownerKey+
-					" container="+e.dirSeg+" err="+err.Error(), true)
-		}
-		return nil // meta 删失败：分块保留（反幽灵：meta 声明的 size 与分块俱在）
-	}
+	// 去重池引用是**数据**：必须在 meta 之前释放/物理删（失败则 dataOK=false，meta 保留）。
+	dataOK := true
 	if e.dataDir != "" {
-		// 预留去重池记账（opts.Dedup 时生效；池 blob 的物理删由下方存在性判定统一裁决）。
-		s.unrefPoolEntry(cctx, e)
+		dataOK = s.unrefPoolEntry(cctx, e)
 	}
 	// **共享分块（同卷复制）的「存在即引用」裁决**：仍有其他条目引用同一
-	// (数据容器, 分块名集合) ⇒ 不删（源与副本谁先删都安全）；否则物理删分块 + parity。
-	// 不以 dataDir/标记为前提（布局事实由 `dataSeg` 表达；重启后由索引天然恢复）。
-	if s.chunkSetStillReferenced(ownerKey, e) {
-		return nil
+	// (数据容器, 分块名集合) ⇒ 不删数据（源与副本谁先删都安全），只删 meta。
+	var blobs []string
+	if !s.chunkSetStillReferenced(ownerKey, e) {
+		dir := s.dataSeg(e)
+		blobs = make([]string, 0, len(e.meta.Chunks)+1)
+		for _, ci := range e.meta.Chunks {
+			blobs = append(blobs, path.Join(dir, ci.FileName))
+		}
+		if p := e.meta.Parity; p != nil && p.FileName != "" {
+			blobs = append(blobs, path.Join(dir, p.FileName))
+		}
 	}
-	dir := s.dataSeg(e)
-	paths := make([]string, 0, len(e.meta.Chunks)+1)
-	for _, ci := range e.meta.Chunks {
-		paths = append(paths, path.Join(dir, ci.FileName))
-	}
-	if p := e.meta.Parity; p != nil && p.FileName != "" {
-		paths = append(paths, path.Join(dir, p.FileName))
-	}
+	metaPath := path.Join(e.dirSeg, e.metaName)
 	if deferBlobs {
-		return paths
+		return entryDeletion{blobs: blobs, meta: metaPath, dataOK: dataOK}
 	}
-	// meta 已删（安全锚点已断）⇒ 分块/parity 删除彼此独立，可并行隐藏远端 RTT。
-	deletePathsParallel(paths, deleteBlobConcurrency, func(p string) { s.deleteBlobOrReport(cctx, p) })
-	return nil
+	if dataOK {
+		dataOK = s.deleteBlobsReport(cctx, blobs)
+	}
+	if dataOK {
+		s.deleteMetaPath(cctx, ownerKey, e)
+	}
+	return entryDeletion{}
+}
+
+// deleteBlobsReport 并行删除数据文件；返回**全部成功**（失败已逐个上报，不再重复报）。
+func (s *SecretdataFS) deleteBlobsReport(ctx context.Context, paths []string) bool {
+	var failed atomic.Bool
+	deletePathsParallel(paths, deleteBlobConcurrency, func(p string) {
+		if !s.deleteBlobOrReport(ctx, p) {
+			failed.Store(true)
+		}
+	})
+	return !failed.Load()
+}
+
+// deleteMetaPath 删除条目 meta（**最后一步**）。失败：保留告警 + 可重试事项；
+// 数据已删，重启不会再重建完整文件（meta 残留但分块缺失 = 需 GC/人工上收）。
+func (s *SecretdataFS) deleteMetaPath(ctx context.Context, ownerKey string, e *metaEntry) bool {
+	cctx, cancel := boundedCleanupCtx(ctx)
+	defer cancel()
+	err := s.inner.Delete(cctx, path.Join(e.dirSeg, e.metaName))
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	slog.Warn("secretdata: 删除条目 meta 失败（数据文件已删，物理 meta 残留待重试/GC 上收）",
+		"key", ownerKey, "meta", e.metaName, "container", e.dirSeg, "error", err)
+	s.reportStorageIssue(issueKindBlobCleanupFailed, path.Join(e.dirSeg, e.metaName),
+		"删除文件时删 meta 失败（数据已删，meta 残留）：key="+ownerKey+
+			" container="+e.dirSeg+" err="+err.Error(), true)
+	return false
 }
 
 // chunkSetStillReferenced 判定「该条目的分块集合是否仍被**其他**条目共享引用」
@@ -268,26 +289,31 @@ func sameChunkNames(a, b *shardseal.Meta) bool {
 // unrefPoolEntry 释放去重池引用：引用计数归零时物理删除池 blob。调用方须持 s.mu。
 // 若池条目不存在或 blob 名与条目不符（并发 miss 的私有分块）→ 不递减，私有分块留待
 // GC 清孤儿（不误删他人共享 blob）。
-func (s *SecretdataFS) unrefPoolEntry(ctx context.Context, e *metaEntry) {
+func (s *SecretdataFS) unrefPoolEntry(ctx context.Context, e *metaEntry) bool {
 	if !s.opts.Dedup || e == nil || e.meta == nil || len(e.meta.Chunks) == 0 {
-		return
+		return true
 	}
 	key := e.meta.Chunks[0].OrigSHA256
 	fileName := e.meta.Chunks[0].FileName
 	b, ok := s.dedupPool[key]
 	if !ok || b.name != fileName {
-		return
+		return true
 	}
 	b.refs--
 	if b.refs <= 0 {
+		deleted := true
 		if s.dedupDir != "" {
 			// 与其它锁内远端删除同口径：**有界且不被调用方取消打断**（P2 修复，2026-10-19）。
 			cctx, cancel := boundedCleanupCtx(ctx)
-			s.deleteBlobOrReport(cctx, path.Join(s.dedupDir, b.name))
+			deleted = s.deleteBlobOrReport(cctx, path.Join(s.dedupDir, b.name))
 			cancel()
 		}
-		delete(s.dedupPool, key)
+		if deleted {
+			delete(s.dedupPool, key)
+		}
+		return deleted
 	}
+	return true
 }
 
 // chunkHash 是密文块的整块校验值（sink 顺带算，交给内层 UploadHints）。

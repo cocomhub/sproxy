@@ -331,22 +331,19 @@ func TestOverwrite_Failure_RollsBackNewKeepsOld(t *testing.T) {
 	}
 }
 
-// TestDelete_MetaDeleteFailure_PreservesChunksNoGhost（修复轮 Imp-1 守护：删除顺序先删 meta
-// 再删分块）。mock 底层仅使 **meta 删除失败**（faultDeleteFS 只对 KindFileMeta 路径失败）
-// → 分块**不被误删**，重启 loadIndex 重建**完整文件**（meta 声明 size 且分块俱在、可读回），
-// 无幽灵条目。反向顺序（先删分块后删 meta）下本测试必失败（meta 残留 + 分块缺 → 幽灵）。
-func TestDelete_MetaDeleteFailure_PreservesChunksNoGhost(t *testing.T) {
+// TestDelete_MetaDeleteFailure_DataAlreadyGone（删除顺序守护：数据文件先删、meta 最后删）。
+// mock 仅使 **meta 删除失败**：分块已先删（不会出现「meta 已清、数据残留」的孤儿方向）；
+// meta 残留在盘上，但条目已移出索引，Delete 仍为 best-effort 成功。
+func TestDelete_MetaDeleteFailure_DataAlreadyGone(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "backing")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	var failPath string
 	inner := &faultDeleteFS{
-		wrap: syncpkg.NewLocalFS(root, nil),
-		// 仅使文件 meta blob（含 z 标记）删除失败——验证「meta 删失败时分块保留」。
-		match: func(p string) bool {
-			return shardseal.ClassifyName(path.Base(p)) == shardseal.KindFileMeta
-		},
+		wrap:  syncpkg.NewLocalFS(root, nil),
+		match: func(p string) bool { return p == failPath },
 	}
 	fs := newFSSharedInner(t, inner)
 	ctx := context.Background()
@@ -355,8 +352,9 @@ func TestDelete_MetaDeleteFailure_PreservesChunksNoGhost(t *testing.T) {
 	}
 	e := fs.index["a.bin"]
 	chunkName := e.meta.Chunks[0].FileName
+	metaPath := path.Join(e.dirSeg, e.metaName)
+	failPath = metaPath
 
-	// 注入 meta 删除失败：Delete 仍成功（best-effort），但磁盘 meta+分块**俱在**（无幽灵面）。
 	inner.mu.Lock()
 	inner.fail = 1
 	inner.mu.Unlock()
@@ -364,24 +362,49 @@ func TestDelete_MetaDeleteFailure_PreservesChunksNoGhost(t *testing.T) {
 		t.Fatalf("Delete best-effort 物理删不应因 meta 删失败而报错: %v", err)
 	}
 	if _, ok := fs.index["a.bin"]; ok {
-		t.Fatal("内存索引应已删除该条目（账本不回滚）")
+		t.Fatal("内存索引应已删除该条目")
+	}
+	if ent, _ := fs.inner.Stat(ctx, path.Join(e.dirSeg, chunkName)); ent != nil {
+		t.Fatal("meta 删失败前分块必须已删除（数据文件先删、meta 最后删）")
+	}
+	if ent, _ := fs.inner.Stat(ctx, metaPath); ent == nil {
+		t.Fatal("meta 删除失败应保留盘上 meta（best-effort 上报，便于后续清理）")
+	}
+}
+
+// TestDelete_ChunkDeleteFailure_KeepsMeta 守护数据删失败时**不得提前删 meta**：
+// 分块删除失败 ⇒ meta 保留（锚点仍在，给重试/人工清理留依据），不会变成无 meta 的数据孤儿。
+func TestDelete_ChunkDeleteFailure_KeepsMeta(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "backing")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	var failPath string
+	inner := &faultDeleteFS{
+		wrap:  syncpkg.NewLocalFS(root, nil),
+		match: func(p string) bool { return p == failPath },
+	}
+	fs := newFSSharedInner(t, inner)
+	ctx := context.Background()
+	if err := fs.WriteFile(ctx, syncpkg.LogicalKey{}, "a.bin", bytes.NewReader(data(300)), 300, 0); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	e := fs.index["a.bin"]
+	chunkName := e.meta.Chunks[0].FileName
+	metaPath := path.Join(e.dirSeg, e.metaName)
+	failPath = path.Join(e.dirSeg, chunkName)
+	inner.mu.Lock()
+	inner.fail = 1
+	inner.mu.Unlock()
+	if err := fs.Delete(ctx, "a.bin"); err != nil {
+		t.Fatalf("Delete best-effort 不应因分块删失败报错: %v", err)
 	}
 	if ent, _ := fs.inner.Stat(ctx, path.Join(e.dirSeg, chunkName)); ent == nil {
-		t.Fatal("meta 删失败时**分块不应被删**（先删 meta 顺序）；分块若已删 → 幽灵面")
+		t.Fatal("故障注入的分块仍应在盘上")
 	}
-	// 重启（同一底层）→ meta + 分块俱在 → 文件重建为**完整文件**（非幽灵：可读回、内容一致）。
-	fs2 := newFSSharedInner(t, inner)
-	if fs2.index["a.bin"] == nil {
-		t.Fatal("meta 删失败且分块保留 → 重启应重建完整文件（删除丢失，非幽灵）")
-	}
-	rc, rerr := fs2.OpenRead(ctx, "a.bin")
-	if rerr != nil {
-		t.Fatalf("重启重建文件应可读（分块未删）: %v", rerr)
-	}
-	buf, _ := io.ReadAll(rc)
-	rc.Close()
-	if !bytes.Equal(buf, data(300)) {
-		t.Errorf("重启重建文件内容应与 v1 一致（分块未被误删，不得为幽灵）")
+	if ent, _ := fs.inner.Stat(ctx, metaPath); ent == nil {
+		t.Fatal("数据删除失败时 meta 必须保留（不得提前清锚点）")
 	}
 }
 

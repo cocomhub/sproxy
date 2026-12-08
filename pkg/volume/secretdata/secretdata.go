@@ -402,13 +402,13 @@ func (s *SecretdataFS) reportStorageIssue(kind, p, detail string, retryable bool
 //
 // ctx 约定：调用方负责传入**有界且不被其自身取消打断**的 ctx（`boundedCleanupCtx`），
 // 否则远端 Delete 挂起会拖住调用链（既有 P2 口径）。
-func (s *SecretdataFS) deleteBlobOrReport(ctx context.Context, p string) {
+func (s *SecretdataFS) deleteBlobOrReport(ctx context.Context, p string) bool {
 	if s == nil {
-		return
+		return false
 	}
 	derr := s.inner.Delete(ctx, p)
 	if derr == nil || errors.Is(derr, fs.ErrNotExist) {
-		return
+		return true
 	}
 	slog.Warn("secretdata: 删除旧 blob 失败，已登记可重试事项（暂无孤儿回收）",
 		"volume", s.opts.VolumeName, "blob", p, "error", derr)
@@ -416,6 +416,7 @@ func (s *SecretdataFS) deleteBlobOrReport(ctx context.Context, p string) {
 		"删除旧 blob 失败 ⇒ 远端残留无人引用的孤儿（占用卷容量/配额）。应重试删除该路径直到成功"+
 			"（成功后本事项自动解除）；若长期失败请检查后端权限/配额。err="+derr.Error(),
 		true)
+	return false
 }
 
 // VolumeName 返回本 FS 归属的卷名（Options.VolumeName；空 = 内部匿名 FS）。
