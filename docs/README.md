@@ -27,6 +27,7 @@ SPDX-License-Identifier: Apache-2.0
 | [mesh-testing.md](./mesh-testing.md) | Mesh 内网穿透实测指南（云服务器 + 两台 NAT 电脑） |
 | [glossary.md](./glossary.md) | Mesh 场景术语表（角色 / 网络关系 / 术语映射） |
 | [meta-storage-consistency.md](./meta-storage-consistency.md) | 文件 Meta 在各卷类型（local/external/secretdata/enclosure）的一致语义与已知边界 |
+| [repair.md](./repair.md) | **缺失分块修复链路权威说明**：何时需要修 / 能不能修（先判再读）/ 取源优先级（直链→转存→尾部探测）/ v1 vs v2 重算与 meta 改写 / 失败四分（失效·被打断·不适用·真失败）/ 运维命令与参数默认 |
 | [roadmap.md](./roadmap.md) | **设计发展规划**：文件服务 / 多卷 / 云同步 / 跨墙可识别性 / 性能五方向的现状盘点、差距分析与 P0/P1/P2 演进路线图 |
 | [testing/virtual-time-conversions.md](./testing/virtual-time-conversions.md) | 测试固定等待清理台账（R14 门禁引用） |
 | [testing/ci-critical-path.md](./testing/ci-critical-path.md) | CI 关键路径测量方法、耗时基线、重包拆分与排队治理（含取证命令） |
