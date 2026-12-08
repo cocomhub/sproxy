@@ -464,19 +464,79 @@ func (s *Service) emptyTrashAt(owner, volumeName string, root *storage.Root) (in
 	if !ok {
 		return 0, nil
 	}
-	removed := 0
-	// 递归清理（分层树：目录先递归删内容，文件删除条目 + 释放配额）。
-	err := filepath.WalkDir(trashAbs, func(absPath string, d os.DirEntry, err error) error {
-		rm, werr := s.emptyOneTrashEntry(absPath, d, err, owner, volumeName, root, trashAbs)
-		removed += rm
-		return werr
-	})
-	if err != nil && !os.IsNotExist(err) {
+	// 两阶段：先删主数据文件，最后删 meta sidecar（用户 2026-12-08 裁定）。
+	// 数据删除失败即中止，meta 保留，避免「meta 已清、数据残留」。
+	dataEntries, metaEntries, err := collectTrashEntries(trashAbs)
+	if err != nil {
+		return 0, err
+	}
+	removed, err := s.emptyTrashEntries(dataEntries, owner, volumeName, root, trashAbs)
+	if err != nil {
+		return removed, err
+	}
+	n, err := s.emptyTrashEntries(metaEntries, owner, volumeName, root, trashAbs)
+	removed += n
+	if err != nil {
 		return removed, err
 	}
 	// 删除后清空可能残留的空目录（分层树剪枝）。
 	pruneEmptyTrashDirs(trashAbs)
 	return removed, nil
+}
+
+// collectTrashEntries 收集 trash 下全部文件，并按「数据文件 / meta sidecar」分流。
+func collectTrashEntries(trashAbs string) (dataEntries, metaEntries []trashEntry, err error) {
+	werr := filepath.WalkDir(trashAbs, func(absPath string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		e := trashEntry{abs: absPath, d: d}
+		if trashEntryIsMeta(absPath, trashAbs) {
+			metaEntries = append(metaEntries, e)
+		} else {
+			dataEntries = append(dataEntries, e)
+		}
+		return nil
+	})
+	if werr != nil && !os.IsNotExist(werr) {
+		return nil, nil, werr
+	}
+	return dataEntries, metaEntries, nil
+}
+
+// emptyTrashEntries 逐条删除并累计主文件条目数；任一失败立即返回。
+func (s *Service) emptyTrashEntries(entries []trashEntry, owner, volumeName string, root *storage.Root, trashAbs string) (int, error) {
+	removed := 0
+	for _, e := range entries {
+		rm, werr := s.emptyOneTrashEntry(e.abs, e.d, nil, owner, volumeName, root, trashAbs)
+		removed += rm
+		if werr != nil {
+			return removed, werr
+		}
+	}
+	return removed, nil
+}
+
+type trashEntry struct {
+	abs string
+	d   os.DirEntry
+}
+
+// trashEntryIsMeta 判断 trash 条目是否为 meta sidecar（`<flat>.meta.__deleted__<nano>`）。
+func trashEntryIsMeta(absPath, trashAbs string) bool {
+	inner := strings.TrimPrefix(trashEntryRel(trashAbs, absPath), trashPrefix)
+	before, _, ok := strings.Cut(inner, trashDeletedSuffix)
+	if !ok {
+		return false
+	}
+	_, isMeta := strings.CutSuffix(before, trashMetaMarker)
+	return isMeta
 }
 
 // emptyOneTrashEntry 处理 walk 命中的单个路径：目录跳过；文件删条目 + 释放配额 + 清标签。
@@ -497,11 +557,14 @@ func (s *Service) emptyOneTrashEntry(absPath string, d os.DirEntry, walkErr erro
 	// 释放量必须与**预留量**同口径（用户可见逻辑长度，非磁盘密文长度）——见
 	// trashEntryReleaseSize；文件仍存在（下面才 Remove）故 LogicalSize 可取。
 	s.releaseTrashEntryQuota(owner, volumeName, root, entryRel)
+	if rmErr := root.Remove(entryRel); rmErr != nil && !os.IsNotExist(rmErr) {
+		return 0, fmt.Errorf("清空回收站条目 %q 失败: %w", entryRel, rmErr)
+	}
 	counted := 0
-	if rmErr := root.Remove(entryRel); (rmErr == nil || os.IsNotExist(rmErr)) && origRel != "" {
+	if origRel != "" {
 		counted = 1 // 不存在也算「不在了」（删除幂等；且该条目已在 walk 快照里）
 	}
-	// 标签按原 rel 派生（与 trash 条目名不同源）⇒ 逐条目还原后清理（meta 条目自动跳过）。
+	// 标签按原 rel 派生（与 trash 条目名不同源）⇒ 主文件删除成功后才清理。
 	if origRel != "" {
 		s.removeTagsByRel(owner, origRel)
 	}
