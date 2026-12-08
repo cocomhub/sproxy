@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "先勾选文件（可用表头复选框全选已加载项）": "Select files first (use the header checkbox to select all loaded items)",
     "先勾选任务（可跨页）": "Select tasks first (across pages)",
     "所选任务里没有「失败 / 已取消」的": "No failed or cancelled task in the selection",
     "所选任务里没有「排队中 / 进行中」的": "No queued or running task in the selection",
