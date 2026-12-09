@@ -5,13 +5,13 @@ package quic_test
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"testing"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/quic"
+	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/xfertest"
 )
 
 // TestRegistry 验证 QUIC 传输已注册到 xfer.TransportRegistry。
@@ -207,37 +207,10 @@ func TestListener_AcceptAfterClose(t *testing.T) {
 	}
 }
 
-// TestQUICReceiveInto 锁定 quic 的 ReceiveInto 可选能力（前缀 + body 直读调用方缓冲）：
-// 正常读入、dst 不足时 fail-close 并返回 ErrReceiveBufferTooSmall（不截断）。
+// TestQUICReceiveInto 锁定 quic 的 ReceiveInto 可选能力（跨传输一致性套件）。
 func TestQUICReceiveInto(t *testing.T) {
 	// sproxy:serial: 复用 newQUICConnPair（内部 t.Setenv 注入证书），不可并行
 	client, server, _, cleanup := newQUICConnPair(t)
 	defer cleanup()
-
-	ri := xfer.AssertReceiveInto(server)
-	if ri == nil {
-		t.Fatal("quicConn 未实现 xfer.ReceiveIntoer")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	payload := []byte("hello-quic-receive-into")
-	if err := client.Send(ctx, payload); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	dst := make([]byte, 64)
-	n, err := ri.ReceiveInto(ctx, dst)
-	if err != nil {
-		t.Fatalf("ReceiveInto: %v", err)
-	}
-	if n != len(payload) || string(dst[:n]) != string(payload) {
-		t.Fatalf("got n=%d %q, want %q", n, dst[:n], payload)
-	}
-
-	if err := client.Send(ctx, []byte("0123456789")); err != nil {
-		t.Fatalf("Send(small): %v", err)
-	}
-	if _, rerr := ri.ReceiveInto(ctx, make([]byte, 4)); !errors.Is(rerr, xfer.ErrReceiveBufferTooSmall) {
-		t.Fatalf("ReceiveInto(small) err = %v, want ErrReceiveBufferTooSmall", rerr)
-	}
+	xfertest.ReceiveIntoSuite(t, xfertest.ReceiveIntoPairNext(client, server))
 }
