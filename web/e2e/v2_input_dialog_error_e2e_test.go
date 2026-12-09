@@ -48,17 +48,17 @@ func TestV2_MkdirDialogShowsInlineError(t *testing.T) {
 		t.Fatalf("Route user volumes: %v", err)
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入文件页: %v", err)
 	}
 	mkdir := page.Locator("#v2-mkdir")
 	if err := waitLoc(page, "#v2-mkdir", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("新建目录按钮未出现: %v", err)
 	}
-	if err := mkdir.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := mkdir.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点新建目录: %v", err)
 	}
 	if err := waitLoc(page, "#v2-dlg-input", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -68,7 +68,7 @@ func TestV2_MkdirDialogShowsInlineError(t *testing.T) {
 	if err := page.Locator("#v2-dlg-input").Fill("bad/name"); err != nil {
 		t.Fatalf("填入非法名: %v", err)
 	}
-	if err := page.Locator("[data-dlg=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-dlg=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点确定: %v", err)
 	}
 	if err := waitLoc(page, "#v2-dlg-err", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -112,7 +112,7 @@ func TestV2_MkdirDialogShowsInlineError(t *testing.T) {
 	if focused, _ := m["focused"].(bool); !focused {
 		t.Fatal("校验失败后焦点应回到输入框")
 	}
-	if err := page.Locator("[data-dlg=cancel]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-dlg=cancel]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 }

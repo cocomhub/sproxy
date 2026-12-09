@@ -91,14 +91,14 @@ func TestV2_VolumeRefreshUsesAsyncAndPolling(t *testing.T) {
 	}
 
 	// 卷表在控制台的「卷」子分区（data-cspane=volumes，hash #/console/volumes）。
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vl-body tr [data-action=refresh]", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("卷刷新按钮未渲染: %v", err)
 	}
 	btn := page.Locator("#v2-vl-body tr [data-action=refresh]").First()
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	if dis, err := btn.IsDisabled(); err != nil || !dis {
@@ -106,7 +106,7 @@ func TestV2_VolumeRefreshUsesAsyncAndPolling(t *testing.T) {
 	}
 	// 连点两次（在途期间）—— 不应产生第二次 POST。
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	waitTextVisible(t, page, "#v2-toasts", "卷索引已重建", 15000)

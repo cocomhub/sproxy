@@ -22,10 +22,10 @@ func TestV2_CmdkActiveDescendantFollowsSelection(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator("#v2-cmdk-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-cmdk-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开命令面板: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cmdk-list [role=option]", playwright.WaitForSelectorStateVisible, 5000); err != nil {

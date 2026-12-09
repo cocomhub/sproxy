@@ -191,7 +191,7 @@ func presetSkeyID(t *testing.T, page playwright.Page, baseURL string, reg simple
 		}
 		return
 	}
-	if _, serr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); serr != nil {
+	if _, serr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); serr != nil {
 		t.Fatalf("首次导航: %v", serr)
 	}
 	// 三键一起预置（app.js 仅在 sproxy_access_key 存在时保留 id；缺 ak 会清空）。
@@ -291,7 +291,7 @@ func TestConfig_UpdateMaxStorage(t *testing.T) {
 	// 更新：PUT /api/config，body {"max_storage_bytes":104857600}。
 	req, err := page.ExpectRequest("**/api/config", func() error {
 		return page.Locator("#cfg-update-storage").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 PUT /api/config（更新未接线？）: %v", err)
 	}
@@ -334,9 +334,9 @@ func TestVolumes_SingleVolumeSelect(t *testing.T) {
 	// 统一到红线 1（R2）：导航期捕获 initUploadVolumeSelect 触发的 GET /api/volumes，
 	// 断言状态码后再断言 option 渲染（数据来自 API 而非静态 DOM）。
 	volResp, err := page.ExpectResponse("**/api/volumes", func() error {
-		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)})
+		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()})
 		return gerr
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到导航触发的 GET /api/volumes: %v", err)
 	}

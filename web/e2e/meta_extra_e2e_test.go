@@ -23,7 +23,7 @@ func TestMetaExtra_Panel(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 
@@ -35,7 +35,7 @@ func TestMetaExtra_Panel(t *testing.T) {
 
 	// 点「元数据」按钮 → 弹窗显示 KV（code / E2E-001 / maker / STUDIO E2E）。
 	// （列表行 meta 徽标依赖服务端 list 返回 extra——当前 DTO 不含，徽标逻辑保留零回归。）
-	if err := page.Locator(".file-meta-btn").First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".file-meta-btn").First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click meta btn: %v", err)
 	}
 	if err := waitLoc(page, "#meta-modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -54,7 +54,7 @@ func TestMetaExtra_Panel(t *testing.T) {
 	if err := edit.Fill(`{"code":"E2E-002"}`, playwright.LocatorFillOptions{}); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
-	if err := page.Locator("#meta-save-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#meta-save-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click save: %v", err)
 	}
 	// 保存后弹窗刷新 → 读区应显示新 code + 保留 maker（合并语义）。
@@ -66,7 +66,7 @@ func TestMetaExtra_Panel(t *testing.T) {
 	if err := edit.Fill(`{"code":null}`, playwright.LocatorFillOptions{}); err != nil {
 		t.Fatalf("fill delete: %v", err)
 	}
-	if err := page.Locator("#meta-delete-key-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#meta-delete-key-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click delete: %v", err)
 	}
 	// 轮询文本：**先等 code 消失**（删键后的确定性信号），再断言 maker 保留。
@@ -77,7 +77,7 @@ func TestMetaExtra_Panel(t *testing.T) {
 	}
 
 	// 关闭弹窗（×）→ 隐藏。
-	if err := page.Locator("#meta-modal-close").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#meta-modal-close").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click close: %v", err)
 	}
 	if err := waitLoc(page, "#meta-modal", playwright.WaitForSelectorStateHidden, 8000); err != nil {
@@ -92,13 +92,13 @@ func TestMetaExtra_Empty(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	if st, _ := seedUploadMultipart(t, baseURL, "", "plain.txt", []byte("plain")); st != http.StatusOK {
 		t.Fatalf("seed = %d", st)
 	}
-	if err := page.Locator(".file-meta-btn").First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".file-meta-btn").First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click meta btn: %v", err)
 	}
 	if err := waitLoc(page, "#meta-read-area", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -121,7 +121,7 @@ func waitReadAreaHas(t *testing.T, page playwright.Page, wants []string) {
 	expr := "() => { const el = document.getElementById('meta-read-area'); if (!el) return false;" +
 		" const t = el.innerText || ''; return " + strings.Join(conds, " && ") + "; }"
 	if _, err := page.WaitForFunction(expr, nil, playwright.PageWaitForFunctionOptions{
-		Timeout: playwright.Float(8000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		txt, _ := page.Locator("#meta-read-area").InnerText()
 		t.Fatalf("读区未在预期内包含 %v；当前: %q（%v）", wants, txt, err)
@@ -134,7 +134,7 @@ func waitReadAreaLacks(t *testing.T, page playwright.Page, banned string) {
 	expr := "() => { const el = document.getElementById('meta-read-area'); if (!el) return false;" +
 		" const t = el.innerText || ''; return t.indexOf(" + jsQuote(banned) + ") < 0; }"
 	if _, err := page.WaitForFunction(expr, nil, playwright.PageWaitForFunctionOptions{
-		Timeout: playwright.Float(8000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		txt, _ := page.Locator("#meta-read-area").InnerText()
 		t.Fatalf("读区仍含 %q；当前: %q（%v）", banned, txt, err)

@@ -51,7 +51,7 @@ func TestV2_BatchButtonsExplainWhyDisabled(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks tr input.cb", playwright.WaitForSelectorStateVisible, 10000); err != nil {
@@ -69,7 +69,7 @@ func TestV2_BatchButtonsExplainWhyDisabled(t *testing.T) {
 	}
 	// ② 只勾选「已完成」的任务 ⇒ 重试/取消都不可点，且说明原因（不是"先勾选"）。
 	if err := page.Locator("#v2-cs-tasks tr", playwright.PageLocatorOptions{HasText: "b.bin"}).
-		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选已完成任务: %v", err)
 	}
 	retryTitle, err := page.Locator("#v2-cs-tasks-retry").GetAttribute("title")
@@ -81,7 +81,7 @@ func TestV2_BatchButtonsExplainWhyDisabled(t *testing.T) {
 	}
 	// ③ 勾选「进行中」任务 ⇒ 取消可选（title 清空）。
 	if err := page.Locator("#v2-cs-tasks tr", playwright.PageLocatorOptions{HasText: "a.bin"}).
-		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选进行中任务: %v", err)
 	}
 	if dis, err := page.Locator("#v2-cs-tasks-cancel").IsDisabled(); err != nil || dis {

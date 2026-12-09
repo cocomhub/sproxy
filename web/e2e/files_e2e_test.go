@@ -72,9 +72,9 @@ func TestFiles_Upload(t *testing.T) {
 func assertEmptyListBaseline(t *testing.T, page playwright.Page, baseURL string) {
 	t.Helper()
 	resp, err := page.ExpectResponse("**/api/files?*", func() error {
-		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)})
+		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()})
 		return gerr
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到导航触发的 GET /api/files: %v", err)
 	}
@@ -100,7 +100,7 @@ func assertUploadRequest(t *testing.T, page playwright.Page, probe, wantChecksum
 	t.Helper()
 	req, err := page.ExpectRequest("**/upload", func() error {
 		return page.Locator("#file-input").SetInputFiles([]string{probe})
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /upload（#file-input change 未接线？）: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestFiles_Mkdir(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/mkdir?dirname=*", func() error {
 		return page.Locator("#mkdir-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /mkdir（#mkdir-btn 未接线？）: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestFiles_Breadcrumb(t *testing.T) {
 	// 进入子目录：捕获 refreshList 触发的 GET /api/files，断言 subdir 查询参数。
 	resp, err := page.ExpectResponse("**/api/files?*", func() error {
 		return page.Locator(".dir-row[data-subdir='sub'] .dir-enter-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击进入目录未触发 GET /api/files: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestFiles_Breadcrumb(t *testing.T) {
 	// 返回根：点面包屑根链接（data-subdir="")，断言 subdir 不再为 sub 且子文件消失。
 	resp2, err := page.ExpectResponse("**/api/files?*", func() error {
 		return page.Locator("#dir-breadcrumb a[data-subdir='']").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击面包屑返回根未触发 GET /api/files: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestFiles_Search(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/api/files/search?*", func() error {
 		return page.Locator("#search-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 GET /api/files/search（#search-btn 未接线？）: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestFiles_Delete(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/delete?filename=*", func() error {
 		return page.Locator(".file-delete-btn[data-filename='del-me.txt']").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /delete（删除按钮未接线？）: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestFiles_BatchDelete(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/api/batch/delete", func() error {
 		return page.Locator("#batch-delete-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/batch/delete（批量删除未接线？）: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestFiles_Rename(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/rename?*", func() error {
 		return page.Locator(".file-rename-btn[data-filename='old-name.txt']").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /rename（重命名未接线？）: %v", err)
 	}
@@ -528,7 +528,7 @@ func TestFiles_BatchRename(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/api/batch/rename", func() error {
 		return page.Locator("#batch-rename-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/batch/rename（批重命名未接线？）: %v", err)
 	}
@@ -582,7 +582,7 @@ func TestFiles_Rmdir(t *testing.T) {
 
 	req, err := page.ExpectRequest("**/rmdir?*", func() error {
 		return page.Locator(".dir-row[data-subdir='rmdir-me'] .dir-delete-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /rmdir（目录删除未接线？）: %v", err)
 	}

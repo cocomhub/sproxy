@@ -56,14 +56,14 @@ func TestV2_TrashRestoreIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/trash", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/trash", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	btn := page.Locator("#v2-trash-body button[data-trash-restore]").First()
 	if err := waitLoc(page, "#v2-trash-body button[data-trash-restore]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("恢复按钮未渲染: %v", err)
 	}
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	// 在途期间按钮必须禁用（否则用户看不到"正在恢复"⇒ 连点）。
@@ -72,7 +72,7 @@ func TestV2_TrashRestoreIgnoresDoubleClick(t *testing.T) {
 	}
 	// 连点两次（Force 跳过可操作性等待，模拟快速连点）。
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	// 成功 toast = 第一次请求真的完成（不靠固定等待）。

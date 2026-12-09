@@ -76,7 +76,7 @@ func TestV2_TaskSelectionSurvivesPaging(t *testing.T) {
 		t.Fatalf("选择条未出现: %v", err)
 	}
 	// 翻页 ⇒ 选择必须保留（已选 1 项仍可见，且「重试所选」可用）。
-	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("翻页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -98,7 +98,7 @@ func TestV2_TaskSelectionSurvivesPaging(t *testing.T) {
 		t.Fatal("翻页后「重试所选」应仍可用（选择跨页保留）")
 	}
 	// 「清空选择」⇒ 选择条隐藏。
-	if err := page.Locator("#v2-cs-tasks-sel-clear").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-tasks-sel-clear").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("清空选择: %v", err)
 	}
 	raw2, _ := page.Evaluate(`() => (document.querySelector('#v2-cs-tasks-sel') || {}).hidden`, nil)

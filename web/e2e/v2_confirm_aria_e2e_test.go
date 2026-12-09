@@ -43,7 +43,7 @@ func TestV2_ConfirmFieldErrorIsAnnouncedAndLinked(t *testing.T) {
 	if err := waitLoc(page, "#v2-sec-create", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("「创建随机密钥」按钮未出现: %v", err)
 	}
-	if err := page.Locator("#v2-sec-create").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-sec-create").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点创建: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm-input", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -53,7 +53,7 @@ func TestV2_ConfirmFieldErrorIsAnnouncedAndLinked(t *testing.T) {
 	if err := page.Locator("#v2-confirm-input").Fill("bad name!"); err != nil {
 		t.Fatalf("填入非法名: %v", err)
 	}
-	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点确定: %v", err)
 	}
 	// 错误必须可见且带 role=alert（读屏会立即播报）。
@@ -90,7 +90,7 @@ func TestV2_ConfirmFieldErrorIsAnnouncedAndLinked(t *testing.T) {
 		t.Fatalf("输入框 aria-describedby = %q，应指向错误块 id", s)
 	}
 	// 关掉框（取消）以便清理。
-	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 }

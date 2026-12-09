@@ -59,14 +59,14 @@ func TestV2_CachePoolDeleteKeepsDialogBusy(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "删除"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点删除: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("确认框未出现: %v", err)
 	}
 	if err := page.Locator("#v2-confirm [data-act=ok]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点确定: %v", err)
 	}
 	// 请求在途（400ms 窗口）⇒ 对话框仍可见、Ok 被禁用。

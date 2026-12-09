@@ -49,7 +49,7 @@ func TestNotifyHistory_TruncatedIsSurfaced(t *testing.T) {
 	// 提示必须出现在状态区（banner）且是**整句**（i18n 不做拼接）。
 	loc := page.Locator("#v2-nt-state")
 	if err := loc.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("等待截断提示: %v", err)
 	}

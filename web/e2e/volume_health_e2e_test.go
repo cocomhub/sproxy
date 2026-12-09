@@ -24,7 +24,7 @@ import (
 
 // openVolumesPanelForHealth 打开卷面板并等待卷健康区挂载（复用 openVolumesPanel 流程）。
 func openVolumesPanelForHealth(page playwright.Page, baseURL string) error {
-	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		return gerr
 	}
 	if err := page.Locator("#stats-btn").Click(); err != nil {

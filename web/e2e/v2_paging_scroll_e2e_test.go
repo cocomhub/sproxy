@@ -76,7 +76,7 @@ func TestV2_TaskPagingResetsScrollToTop(t *testing.T) {
 		t.Fatalf("内容区没滚动起来（scrollTop=%v），断言无意义", before)
 	}
 
-	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点下一页: %v", err)
 	}
 	// 等页码更新，再读滚动位置（渲染是同步的，但给一帧余量）。

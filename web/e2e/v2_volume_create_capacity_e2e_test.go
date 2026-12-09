@@ -57,10 +57,10 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator("#v2-vl-create").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-vl-create").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开建卷对话框: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vc-cap", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -73,7 +73,7 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 	if err := page.Locator("#v2-vc-cap").Fill("1G"); err != nil {
 		t.Fatalf("填写容量: %v", err)
 	}
-	if err := page.Locator("[data-vc=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-vc=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点创建: %v", err)
 	}
 	// 对话框仍在 + 模块内给出原因 + 没有发出创建请求。
@@ -87,7 +87,7 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 	if err := page.Locator("#v2-vc-cap").Fill("-5"); err != nil {
 		t.Fatalf("填写负数: %v", err)
 	}
-	if err := page.Locator("[data-vc=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-vc=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点创建(负数): %v", err)
 	}
 	if n := atomic.LoadInt32(&posts); n != 0 {

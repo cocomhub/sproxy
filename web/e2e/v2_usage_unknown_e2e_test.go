@@ -51,7 +51,7 @@ func TestV2_UnknownUsageShowsUnknownInConsole(t *testing.T) {
 	}
 
 	// ① 控制台概览卷表。
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-volumes tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
@@ -69,7 +69,7 @@ func TestV2_UnknownUsageShowsUnknownInConsole(t *testing.T) {
 	}
 
 	// ② 卷面板（同一个卷，同一判据）。
-	if _, gerr := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		t.Fatalf("导航(卷面板): %v", gerr)
 	}
 	if werr := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 10000); werr != nil {

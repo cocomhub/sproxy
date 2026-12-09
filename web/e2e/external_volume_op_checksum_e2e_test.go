@@ -169,7 +169,7 @@ func setupSecretVolumeWithFile(t *testing.T, filename string, content []byte) st
 // openVaultList 打开 UI、切到加密卷、等目标文件行渲染（含其操作按钮）。
 func openVaultList(t *testing.T, page playwright.Page, baseURL, wantFile string) {
 	t.Helper()
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#volume-select option[value='"+auditVaultType+"']", playwright.WaitForSelectorStateAttached, 8000); err != nil {

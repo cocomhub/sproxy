@@ -65,11 +65,11 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 		t.Fatalf("Route settings: %v", err)
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 先进控制台（分区按钮在控制台视图中，默认隐藏），再切到「卷」分区。
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
 	// 分区栏是**默认收起的浮层** ⇒ 走真实入口（点「分区 ▾」→ 点项）。
@@ -80,11 +80,11 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	// ① 卷行「详情」按钮 → 抽屉可见
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="vault"]`)
 	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("等待详情按钮: %v", err)
 	}
-	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -104,7 +104,7 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	}
 
 	// ④ 新增一条 single 但填非法 max_size → 本地校验拦截，不发 PUT
-	if err := page.Locator("#v2-vd-add").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-add").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击新增规则: %v", err)
 	}
 	rows := page.Locator("#v2-vd-sections tbody tr")
@@ -116,7 +116,7 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	if err := newRow.Nth(0).Fill(`^photos/`); err != nil {
 		t.Fatalf("填正则: %v", err)
 	}
-	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击保存: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vd-rule-errors:not([hidden])", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -130,7 +130,7 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	if err := newRow.Nth(2).Fill("20MiB"); err != nil {
 		t.Fatalf("填 max_size: %v", err)
 	}
-	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("再次保存: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vd-rule-errors", playwright.WaitForSelectorStateHidden, 5000); err != nil {
@@ -154,7 +154,7 @@ func TestVolumeSettings_DetailDrawerEditsRules(t *testing.T) {
 	}
 
 	// ⑤ 抽屉可关闭（审查 Important：init 未接线 ⇒ ✕/遮罩/Esc 全无反应）
-	if err := page.Locator("#v2-vd-close").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-close").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击关闭: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateHidden, 5000); err != nil {
@@ -204,10 +204,10 @@ func TestVolumeSettings_BaselineVisibleAndWarnsOnOverride(t *testing.T) {
 		t.Fatalf("Route settings: %v", err)
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
 	// 分区栏是**默认收起的浮层** ⇒ 走真实入口（点「分区 ▾」→ 点项）。
@@ -215,10 +215,10 @@ func TestVolumeSettings_BaselineVisibleAndWarnsOnOverride(t *testing.T) {
 		t.Fatalf("切到卷分区: %v", err)
 	}
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="basevault"]`)
-	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000)}); err != nil {
+	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待详情按钮: %v", err)
 	}
-	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -240,11 +240,11 @@ func TestVolumeSettings_BaselineVisibleAndWarnsOnOverride(t *testing.T) {
 	}
 
 	// ② 保存前必须提示「将覆盖基线」（用 confirm 拦截并取消，确保 PUT 未发出）
-	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击保存: %v", err)
 	}
 	if err := page.Locator("#v2-vd-rule-errors").WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("未显示覆盖基线提示: %v", err)
 	}

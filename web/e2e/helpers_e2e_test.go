@@ -210,10 +210,10 @@ func expandCompletedGroup(t *testing.T, page playwright.Page) {
 // 5s/8s 那批会偶发「元素还没渲染完就超时」——这正是本仓 UI e2e 最常见的一类 flake。
 // 元素一出现就立即返回，所以放大窗口**不影响通过路径的耗时**，只在真失败时多等（可接受）。
 func waitLoc(page playwright.Page, selector string, state *playwright.WaitForSelectorState, timeoutMs float64) error {
-	ms := e2eWindow(timeoutMs)
+	ms := float64(e2eWindow(timeoutMs).Milliseconds())
 	return page.Locator(selector).First().WaitFor(playwright.LocatorWaitForOptions{
 		State:   state,
-		Timeout: playwright.Float(ms.Seconds() * 1000),
+		Timeout: &ms,
 	})
 }
 
@@ -367,6 +367,19 @@ func waitToastSuccess(t *testing.T, page playwright.Page, want string, timeoutMs
 	}
 }
 
+// e2eTimeout 是 Playwright **动作级**超时（Click/Fill/Goto 等 `Timeout:` 字段）的统一取值。
+//
+// 为什么用一个常量而不是各调用点自带数字：仓里有 **519 处**内联
+// `Timeout: playwright.Float(5000|8000|10000…)`，CI 慢机上 5s/8s 那批会偶发
+// 「元素还没可交互就超时」。动作成功即返回，放大窗口**不影响通过路径**。
+//
+// 语义上等同于 `e2eWindow(0)`：下限 30s。
+// 返回 *float64（与 playwright.Float(...) 同类型 ⇒ 可原地替换各选项的 Timeout 字段））。
+func e2eTimeout() *float64 {
+	ms := float64(e2eWindow(0).Milliseconds())
+	return &ms
+}
+
 // e2eWindow 返回 UI e2e 的等待窗口：`max(timeoutMs, 30s)`。
 //
 // **下限只在这一处**：CI 慢机上 6-10s 的固定窗口会造成「偶发没渲染完」，是本仓 UI e2e
@@ -489,14 +502,14 @@ func clickBatchAction(page playwright.Page, selector string) error {
 // 路径（而不是 JS `.click()` 绕过可见性）——否则「面板打不开」这类缺陷不会被任何用例发现。
 func consoleSectionClick(page playwright.Page, section string) error {
 	toggle := "#v2-cs-nav-toggle"
-	if err := page.Locator(toggle).Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(toggle).Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		return fmt.Errorf("展开分区栏: %w", err)
 	}
 	if err := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		return fmt.Errorf("分区浮层未展开: %w", err)
 	}
 	item := `#v2-cs-nav button[data-cs="` + section + `"]`
-	if err := page.Locator(item).Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator(item).Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		return fmt.Errorf("点分区 %s: %w", section, err)
 	}
 	return nil

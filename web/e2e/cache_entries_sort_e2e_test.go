@@ -55,7 +55,7 @@ func TestCacheEntriesSort_DropdownDrivesQuery(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "条目"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击条目: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-e-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -67,7 +67,7 @@ func TestCacheEntriesSort_DropdownDrivesQuery(t *testing.T) {
 		t.Fatalf("选择排序: %v", serr)
 	}
 	if _, werr := page.WaitForFunction(`() => true`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("等待: %v", werr)
 	}
 	found := false

@@ -25,7 +25,7 @@ func TestV2_AutoTableLabelsSyncsHeaderIntoRows(t *testing.T) {
 	defer cleanup()
 	page, stop := pageFixture(t)
 	defer stop()
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, ".nav[data-route]", playwright.WaitForSelectorStateVisible, 5000); err != nil {

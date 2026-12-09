@@ -65,10 +65,10 @@ func cacheE2EJSONRoute(t *testing.T, page playwright.Page, pattern, body string)
 // cacheE2EOpenConsoleSection 进入 v2 控制台并切到指定分区。
 func cacheE2EOpenConsoleSection(t *testing.T, page playwright.Page, baseURL, section string) {
 	t.Helper()
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
 	// 分区栏是**默认收起的浮层** ⇒ 必须经「分区 ▾」真实入口（consoleSectionClick）。
@@ -123,18 +123,18 @@ func TestCachePools_ControlRoomRendersPools(t *testing.T) {
 	// ② 全局命中率行（来自 /metrics；默认实例无缓存池 ⇒ 显式「—」而非 0%）。
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-cp-hit'); return t && t.textContent.indexOf('命中率') === 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("命中率行未渲染: %v", err)
 	}
 
 	// ③ 刷新按钮重发请求。
 	before := poolHits.Load()
-	if err := page.Locator("#v2-cp-refresh").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cp-refresh").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击刷新: %v", err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cp-body tr').length === 1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新后池表未保持渲染: %v", err)
 	}
 	if poolHits.Load() <= before {
@@ -164,7 +164,7 @@ func TestCachePools_EmptyState(t *testing.T) {
 	// 不得显示 0%（那会被误读为「缓存全未命中」）。
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-cp-hit'); return t && t.textContent.indexOf('命中率 —') === 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		hit, _ := page.Locator("#v2-cp-hit").TextContent()
 		t.Fatalf("无样本时命中率文案不符（%v）: %q", err, hit)
 	}
@@ -176,11 +176,11 @@ func cacheE2EOpenVolumeDrawer(t *testing.T, page playwright.Page, baseURL, volum
 	cacheE2EOpenConsoleSection(t, page, baseURL, "volumes")
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="` + volume + `"]`)
 	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("等待详情按钮: %v", err)
 	}
-	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -254,7 +254,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	// ① 卡片渲染：开关勾选 / 池 / 生效来源 / 统计（条目 + 待补传原因）。
 	cb := page.Locator("#v2-vd-cache-enabled")
 	if err := cb.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("本地缓存开关未渲染: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	if _, err := page.WaitForFunction(
 		// 按状态分桶（服务端 states 一直有，此前只展示总数）：clean 2 / awaiting_upload 1。
 		"() => { const t = document.querySelector('#v2-vd-cache-stats'); return t && t.textContent.includes('条目 3') && t.textContent.includes('已一致 2') && t.textContent.includes('待补传 1'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		stats, _ := page.Locator("#v2-vd-cache-stats").TextContent()
 		t.Fatalf("缓存统计未渲染（%v）: %q", err, stats)
 	}
@@ -280,8 +280,8 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	}
 	// 用 ExpectRequest 等真实的 PUT 信号（而不是空等待 + 轮询全局计数）。
 	if _, err := page.ExpectRequest("**/api/volumes/ext/settings/cache", func() error {
-		return page.Locator("#v2-vd-cache-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)})
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(5000)}); err != nil {
+		return page.Locator("#v2-vd-cache-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("保存开关未触发 PUT settings/cache: %v", err)
 	}
 	if putHits.Load() != 1 {
@@ -302,7 +302,7 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	}
 
 	// ④ 清空：普通确认 → 409 → 二次强制确认 → force=true。
-	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击清空: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -312,13 +312,13 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	if !strings.Contains(firstMsg, "3 条") || !strings.Contains(firstMsg, "1 条尚未补传远端") {
 		t.Fatalf("首次确认文案缺统计/警示: %q", firstMsg)
 	}
-	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认清空: %v", err)
 	}
 	// 409 后弹出强制确认。
 	if _, err := page.WaitForFunction(
 		"() => { const m = document.querySelector('#v2-confirm-msg'); return m && m.textContent.includes('强制丢弃'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		msg, _ := page.Locator("#v2-confirm-msg").TextContent()
 		t.Fatalf("409 后未弹强制确认（%v）: %q", err, msg)
 	}
@@ -331,12 +331,12 @@ func TestCacheVolumeCard_ToggleAndPurge(t *testing.T) {
 	if forced, _ := purgeForce.Load().(bool); forced {
 		t.Fatal("首次清空不得 force（默认要求保留 awaiting_upload）")
 	}
-	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认强制丢弃: %v", err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('已清空 3 条'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		toasts, _ := page.Locator("#v2-toasts").TextContent()
 		t.Fatalf("强制清空后无成功提示（%v）: %q", err, toasts)
 	}
@@ -379,7 +379,7 @@ func TestCacheVolumeCard_EscClosesConfirmNotDrawer(t *testing.T) {
 	if err := waitLoc(page, "#v2-vd-cache-purge", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("清空按钮未渲染: %v", err)
 	}
-	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击清空: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -430,7 +430,7 @@ func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
 		t.Fatalf("Route purge: %v", err)
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 
@@ -451,7 +451,7 @@ func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
 
 	// ② **不重新导航**（Goto 会刷新页面、丢掉确认框监听器，退化成顺序路径）：点导航 +
 	//    分区按钮进「卷」分区 ⇒ 抽屉 init 在此刻才注册监听器（晚于确认框）。
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
 	if err := consoleSectionClick(page, "volumes"); err != nil {
@@ -459,11 +459,11 @@ func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
 	}
 	detailBtn := page.Locator(`#v2-vl-body button[data-volume="ext"]`)
 	if err := detailBtn.WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(8000),
+		State: playwright.WaitForSelectorStateVisible, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("等待详情按钮: %v", err)
 	}
-	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := detailBtn.First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer.show", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -472,7 +472,7 @@ func TestCacheVolumeCard_EscAfterEarlierConfirmKeepsDrawer(t *testing.T) {
 	if err := waitLoc(page, "#v2-vd-cache-purge", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("清空按钮未渲染: %v", err)
 	}
-	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击清空: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -528,18 +528,18 @@ func TestCachePurge_NonLocalOnly409ShowsMessage(t *testing.T) {
 	}
 
 	// 普通确认 → 409（无 pending）⇒ 只显示 message，不再弹强制确认。
-	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vd-cache-purge").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击清空: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("首次确认框未打开: %v", err)
 	}
-	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认清空: %v", err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-vd-cache-state'); return b && !b.hidden && b.textContent.includes('池正在重建'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		msg, _ := page.Locator("#v2-vd-cache-state").TextContent()
 		t.Fatalf("非 awaiting_upload 的 409 应显示后端 message（%v）: %q", err, msg)
 	}

@@ -60,7 +60,7 @@ func TestForceRefresh_ButtonRefreshesCacheThenLists(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#refresh-btn", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -69,7 +69,7 @@ func TestForceRefresh_ButtonRefreshesCacheThenLists(t *testing.T) {
 	before := fileHits.Load()
 
 	if err := page.Locator("#refresh-btn").First().Click(playwright.LocatorClickOptions{
-		Timeout: playwright.Float(5000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("点击强制刷新: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestForceRefresh_IncludesVolumeWhenSelected(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#refresh-btn", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -134,14 +134,14 @@ func TestForceRefresh_IncludesVolumeWhenSelected(t *testing.T) {
 	if _, err := page.Evaluate(`() => { localStorage.setItem('sproxy_volume', 'default'); }`, nil); err != nil {
 		t.Fatalf("设置卷上下文: %v", err)
 	}
-	if _, err := page.Reload(playwright.PageReloadOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Reload(playwright.PageReloadOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("重载: %v", err)
 	}
 	if err := waitLoc(page, "#refresh-btn", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("等待重载后的 #refresh-btn: %v", err)
 	}
 	if err := page.Locator("#refresh-btn").First().Click(playwright.LocatorClickOptions{
-		Timeout: playwright.Float(5000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("点击强制刷新: %v", err)
 	}

@@ -59,17 +59,17 @@ func TestV2_ShareMaxRejectsInvalidInput(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("文件行未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-file-body tr").First().Locator("button[data-action=detail]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
-	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切到分享分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-share-max", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -81,7 +81,7 @@ func TestV2_ShareMaxRejectsInvalidInput(t *testing.T) {
 			t.Fatalf("填写 %q: %v", bad, err)
 		}
 		if err := page.Locator("#v2-share-create").Click(
-			playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+			playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("点创建(%q): %v", bad, err)
 		}
 		// 校验在 POST 之前返回 ⇒ 结果区出现错误文案。等它出现再断言「没发过请求」，
@@ -95,7 +95,7 @@ func TestV2_ShareMaxRejectsInvalidInput(t *testing.T) {
 	if err := page.Locator("#v2-share-max").Fill("3"); err != nil {
 		t.Fatalf("填写 3: %v", err)
 	}
-	if err := page.Locator("#v2-share-create").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-share-create").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点创建(3): %v", err)
 	}
 	// **有界等待**：点击只保证事件已派发，POST 是异步的（浏览器 → 服务端 → 计数）。

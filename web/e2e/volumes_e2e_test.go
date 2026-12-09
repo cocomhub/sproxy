@@ -216,7 +216,7 @@ func TestVolumes_Panel(t *testing.T) {
 	// 接线：点击「卷」标签页必须真实发出 GET /api/volumes（数据非壳，usage 来自真实卷池）。
 	resp, err := page.ExpectResponse("**/api/volumes", func() error {
 		return page.Locator("#volumes-tab").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击 volumes-tab 未触发 GET /api/volumes: %v", err)
 	}
@@ -394,9 +394,9 @@ func assertUploadVolumeOptions(t *testing.T, page playwright.Page, want []string
 func volumeOfFromFilesAPI(t *testing.T, page playwright.Page, baseURL string) map[string]string {
 	t.Helper()
 	resp, err := page.ExpectResponse("**/api/files?*", func() error {
-		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)})
+		_, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()})
 		return gerr
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到导航触发的 GET /api/files: %v", err)
 	}
@@ -444,7 +444,7 @@ func assertUploadCarriesVolume(t *testing.T, page playwright.Page, roots map[str
 	}
 	upReq, err := page.ExpectRequest("**/upload", func() error {
 		return page.Locator("#file-input").SetInputFiles([]string{probe})
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /upload（前端未把所选卷注入上传？）: %v", err)
 	}
@@ -492,7 +492,7 @@ func assertSingleVolumePanel(t *testing.T, page playwright.Page) {
 	}
 	vresp, err := page.ExpectResponse("**/api/volumes", func() error {
 		return page.Locator("#volumes-tab").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击 volumes-tab 未触发 GET /api/volumes: %v", err)
 	}

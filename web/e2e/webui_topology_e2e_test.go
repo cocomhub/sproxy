@@ -19,7 +19,7 @@ import (
 
 // openHubPanelForTopology 打开监控弹窗并切到 Hub tab（复用 mesh_status_e2e 的交互链）。
 func openHubPanelForTopology(page playwright.Page, baseURL string) error {
-	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		return gerr
 	}
 	if err := page.Locator("#stats-btn").Click(); err != nil {

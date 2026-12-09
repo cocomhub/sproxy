@@ -88,7 +88,7 @@ func userVolumeE2EServer(t *testing.T) (string, func()) {
 
 // openVolumesPanel 打开 /ui/ → 点 #stats-btn（监控弹窗）→ 点 #volumes-tab（卷面板含用户卷区）。
 func openVolumesPanel(page playwright.Page, baseURL string) (playwright.Locator, error) {
-	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		return nil, gerr
 	}
 	if err := page.Locator("#stats-btn").Click(); err != nil {
@@ -129,7 +129,7 @@ func TestUserVolumesE2E_CreateListDelete(t *testing.T) {
 	extraJSON := `{"bduss":"e2e-test-bduss"}`
 	req, reqErr := page.ExpectRequest("**/api/volumes/user", func() error {
 		return fillAndSubmitUserVolume(page, volName, fakeBackendType, extraJSON)
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if reqErr != nil {
 		t.Fatalf("创建未触发 POST /api/volumes/user: %v", reqErr)
 	}
@@ -191,7 +191,7 @@ func assertUserVolumeDelete(t *testing.T, page playwright.Page, volName string) 
 	t.Helper()
 	delReq, err := page.ExpectRequest("**/api/volumes/user?name=*", func() error {
 		return page.Locator(`[data-action="delete-user-volume"][data-name="` + volName + `"]`).Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("删除未触发 DELETE /api/volumes/user: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestUserVolumesE2E_BadType(t *testing.T) {
 			return vals.length === 1 && vals[0] === 'baidupcs';
 		}`,
 		nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)},
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()},
 	); wfErr != nil {
 		t.Fatalf("等待 type 下拉动态填充稳定: %v", wfErr)
 	}
@@ -255,7 +255,7 @@ func TestUserVolumesE2E_BadType(t *testing.T) {
 			return err
 		}
 		return page.Locator("#uv-create-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if respErr != nil {
 		t.Fatalf("创建未触发 POST /api/volumes/user: %v", respErr)
 	}

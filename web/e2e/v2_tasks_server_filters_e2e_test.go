@@ -98,7 +98,7 @@ func TestV2_TasksFiltersGoToServer(t *testing.T) {
 		t.Fatalf("排序必须下发 sort=size（实际 %v）", urls)
 	}
 	// 翻页 ⇒ offset=50。
-	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点下一页: %v", err)
 	}
 	deadline = 0

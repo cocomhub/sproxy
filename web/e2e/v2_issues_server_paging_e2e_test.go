@@ -105,7 +105,7 @@ func TestV2_IssuesServerSidePaging(t *testing.T) {
 		t.Fatal("首页「下一页」应可用")
 	}
 	// 点下一页 ⇒ 请求带 offset=50。
-	if err := page.Locator("#v2-cs-issues-next").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-issues-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点下一页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 5000); err != nil {

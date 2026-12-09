@@ -52,7 +52,7 @@ func TestV2_PreviewNavigationAnnouncesFile(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -60,7 +60,7 @@ func TestV2_PreviewNavigationAnnouncesFile(t *testing.T) {
 	}
 	// 打开第一张的预览（点文件名链接）。
 	if err := page.Locator("#v2-file-body tr").First().Locator("a.mono").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开预览: %v", err)
 	}
 	if err := waitLoc(page, "#v2-preview", playwright.WaitForSelectorStateVisible, 8000); err != nil {

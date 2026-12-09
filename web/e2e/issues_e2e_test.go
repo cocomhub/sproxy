@@ -23,10 +23,10 @@ import (
 func openIssuesTab(t *testing.T, page playwright.Page) {
 	t.Helper()
 	// sproxy:serial: Playwright 真浏览器 + 真实服务端，独占浏览器/端口资源，不可并行
-	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click stats-btn: %v", err)
 	}
-	if err := page.Locator("#issues-tab").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#issues-tab").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click issues-tab: %v", err)
 	}
 }
@@ -40,14 +40,14 @@ func TestStatsPanel_IssuesTab(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	// tab 切换应触发列表请求（无论响应状态：端点必须存在且被调用）。
 	resp, err := page.ExpectResponse("**/api/issues*", func() error {
 		openIssuesTab(t, page)
 		return nil
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(15000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("切换 tab 未发起 /api/issues 请求: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestIssuesTab_ScanRequest(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	openIssuesTab(t, page)
@@ -105,8 +105,8 @@ func TestIssuesTab_ScanRequest(t *testing.T) {
 		t.Fatalf("已注入事项中枢但「立即审查存储」按钮未渲染（面板内容：%q）", pane)
 	}
 	resp, err := page.ExpectResponse("**/api/issues/scan", func() error {
-		return btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)})
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(15000)})
+		return btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未发出 /api/issues/scan 请求: %v", err)
 	}
