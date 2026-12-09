@@ -80,7 +80,7 @@ func createShareFromModal(t *testing.T, page playwright.Page) {
 	t.Helper()
 	req, err := page.ExpectRequest("**/api/shares", func() error {
 		return page.Locator("#share-create-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/shares（分享创建未接线？）: %v", err)
 	}
@@ -152,7 +152,7 @@ func revokeShareFromList(t *testing.T, page playwright.Page, token string) {
 	acceptDialog(page, "")
 	req2, err := page.ExpectRequest("**/api/shares/*", func() error {
 		return page.Locator("#share-list-body .share-revoke-btn").First().Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 DELETE /api/shares/{token}（撤销未接线？）: %v", err)
 	}
@@ -220,7 +220,7 @@ func loadVersions(t *testing.T, page playwright.Page, filename string) int {
 	}
 	resp, err := page.ExpectResponse("**/api/versions?*", func() error {
 		return page.Locator("#version-load-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 GET /api/versions（加载未接线？）: %v", err)
 	}
@@ -260,7 +260,7 @@ func restoreFirstVersion(t *testing.T, page playwright.Page, filename string) {
 	acceptDialog(page, "")
 	req, err := page.ExpectRequest("**/api/versions/restore?*", func() error {
 		return page.Locator("#version-body .version-restore-btn").First().Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/versions/restore（恢复未接线？）: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestVersioning_DisabledReturns501(t *testing.T) {
 
 	resp, err := page.ExpectResponse("**/api/versions?*", func() error {
 		return page.Locator("#version-load-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 GET /api/versions: %v", err)
 	}

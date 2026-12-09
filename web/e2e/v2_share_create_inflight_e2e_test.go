@@ -63,31 +63,31 @@ func TestV2_ShareCreateIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("文件行未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-file-body tr").First().Locator("button[data-action=detail]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
-	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切到分享分区: %v", err)
 	}
 	btn := page.Locator("#v2-share-create")
 	if err := waitLoc(page, "#v2-share-create", playwright.WaitForSelectorStateVisible, 6000); err != nil {
 		t.Fatalf("创建分享按钮未出现: %v", err)
 	}
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	if dis, err := btn.IsDisabled(); err != nil || !dis {
 		t.Fatalf("在途期间创建分享按钮应 disabled（err=%v）", err)
 	}
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	waitTextVisible(t, page, "#v2-share-result", "tok1", 8000)

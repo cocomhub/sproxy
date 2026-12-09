@@ -52,10 +52,10 @@ func TestV2_FilesActionKeepsFocusInList(t *testing.T) {
 		t.Fatalf("Route rename: %v", err)
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入文件页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -63,7 +63,7 @@ func TestV2_FilesActionKeepsFocusInList(t *testing.T) {
 	}
 	// 点第一行的「重命名」→ 输入新名 → 确定（走 run() 路径，触发重渲染）。
 	btn := page.Locator("#v2-file-body tr").First().Locator("button[data-action=rename]")
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点重命名: %v", err)
 	}
 	if err := waitLoc(page, "#v2-dlg-input", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -72,7 +72,7 @@ func TestV2_FilesActionKeepsFocusInList(t *testing.T) {
 	if err := page.Locator("#v2-dlg-input").Fill("a2.mp4"); err != nil {
 		t.Fatalf("填名: %v", err)
 	}
-	if err := page.Locator("[data-dlg=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-dlg=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确定: %v", err)
 	}
 	// 重渲染完成后：焦点必须在**列表容器/表格**内，而不是 body。

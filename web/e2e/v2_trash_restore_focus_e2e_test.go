@@ -61,17 +61,17 @@ func TestV2_TrashRestoreKeepsFocusInList(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=trash]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=trash]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入回收站: %v", err)
 	}
 	if err := waitLoc(page, "#v2-trash-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("回收站行未渲染: %v", err)
 	}
 	btn := page.Locator("#v2-trash-body tr").First().Locator("button[data-trash-restore]")
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点恢复: %v", err)
 	}
 	// 先等「列表已重渲染」的确定信号（恢复后为空 ⇒ 空态出现），再断言焦点。

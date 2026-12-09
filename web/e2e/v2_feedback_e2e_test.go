@@ -71,7 +71,7 @@ func TestV2_VolumeListErrorBannerHasWorkingRetry(t *testing.T) {
 	}
 	before := atomic.LoadInt32(&calls)
 	failing.Store(false)
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击重试: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -115,10 +115,10 @@ func TestV2_ConsoleTableShowsLoadingPlaceholder(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route user volumes: %v", err)
 	}
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
 	// 占位行必须出现（「加载中…」）。响应被 `hold` 挂住 ⇒ 占位**必然**一直可见，
@@ -139,11 +139,11 @@ func TestV2_ModalLocksBodyScroll(t *testing.T) {
 	defer cleanup()
 	page, stop := pageFixture(t)
 	defer stop()
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 设置面板是 aria-modal 容器（auto() 会挂 trap ⇒ 顺带加锁）。
-	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开设置: %v", err)
 	}
 	if err := waitLoc(page, "#v2-settings", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -157,7 +157,7 @@ func TestV2_ModalLocksBodyScroll(t *testing.T) {
 		t.Fatalf("模态打开时 body.style.overflow = %v，应为 hidden", overflow)
 	}
 	// 关闭（Esc 或关闭按钮）。
-	if err := page.Locator("#v2-settings-close").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-settings-close").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("关闭设置: %v", err)
 	}
 	if err := waitLoc(page, "#v2-settings", playwright.WaitForSelectorStateHidden, 8000); err != nil {

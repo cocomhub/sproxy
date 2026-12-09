@@ -62,7 +62,7 @@ func TestCacheGrid_StateColorsDistinctInLightTheme(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 强制浅色主题（v2 支持 data-theme 覆盖）。

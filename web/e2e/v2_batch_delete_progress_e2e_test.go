@@ -61,10 +61,10 @@ func TestV2_BatchDeleteShowsProgressInDialog(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入文件页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -74,13 +74,13 @@ func TestV2_BatchDeleteShowsProgressInDialog(t *testing.T) {
 	if err := page.Locator("#v2-select-all").Check(); err != nil {
 		t.Fatalf("全选: %v", err)
 	}
-	if err := page.Locator("#v2-batch-delete").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-batch-delete").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点批量删除: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("确认框未出现: %v", err)
 	}
-	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点确定: %v", err)
 	}
 	// 关键断言：删除进行中对话框**仍然可见**，且消息里出现「删除中 N/3」。
@@ -90,7 +90,7 @@ func TestV2_BatchDeleteShowsProgressInDialog(t *testing.T) {
 		// **必须同时断言对话框可见**：`#v2-confirm-msg` 即使对话框已关闭仍在 DOM 里，
 		// 只读 textContent 会让「对话框提前关闭」的变异也通过。
 		vis, _ := page.Locator("#v2-confirm").IsVisible()
-		txt, err := page.Locator("#v2-confirm-msg").TextContent(playwright.LocatorTextContentOptions{Timeout: playwright.Float(200)})
+		txt, err := page.Locator("#v2-confirm-msg").TextContent(playwright.LocatorTextContentOptions{Timeout: e2eTimeout()})
 		if vis && err == nil && strings.Contains(txt, "删除中") {
 			seen = txt
 		}

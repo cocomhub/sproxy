@@ -124,7 +124,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 
 	// ② 条目浏览器。
 	if err := uiRow.Locator("button", playwright.LocatorLocatorOptions{HasText: "条目"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击条目: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-e-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -146,7 +146,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	// ③ 内容片段（hex + ASCII 16 字节行）。
 	if err := page.Locator("#v2-cp-e-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "查看片段"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击查看片段: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-d-dump", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -156,7 +156,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	if _, err := page.WaitForFunction(`() => {
 		const d = document.getElementById('v2-cp-d-dump');
 		return d && d.textContent.trim().length > 0;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待片段填充: %v", err)
 	}
 	dump, _ := page.Locator("#v2-cp-d-dump").TextContent()
@@ -169,14 +169,14 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	// 因此要显式点「删除」而不是靠原生 dialog 自动接受。
 	if err := page.Locator("#v2-cp-e-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "删除"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击删除条目: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("删除条目应弹 v2confirm 模态: %v", err)
 	}
 	if err := page.Locator("#v2-confirm [data-act=ok]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认删除: %v", err)
 	}
 	if deletes.Load() != 1 {
@@ -187,7 +187,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	}
 
 	// ⑤ 新建池：表单 → POST 载荷。
-	if err := page.Locator("#v2-cp-new").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cp-new").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击新建: %v", err)
 	}
 	if err := page.Locator("#v2-cp-f-name").Fill("ui-new"); err != nil {
@@ -205,7 +205,7 @@ func TestCachePoolsAdmin_CreateBrowseContentDelete(t *testing.T) {
 	if err := page.Locator("#v2-cp-f-match").Fill("^s/"); err != nil {
 		t.Fatalf("填规则: %v", err)
 	}
-	if err := page.Locator("#v2-cp-create-submit").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cp-create-submit").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("提交: %v", err)
 	}
 	if posts.Load() != 1 {

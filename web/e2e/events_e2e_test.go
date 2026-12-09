@@ -38,7 +38,7 @@ import (
 
 // playwrightPageGotoOptions 返回默认页面导航参数。
 func playwrightPageGotoOptions() playwright.PageGotoOptions {
-	return playwright.PageGotoOptions{Timeout: playwright.Float(10000)}
+	return playwright.PageGotoOptions{Timeout: e2eTimeout()}
 }
 
 // watchEventsRequested 安装 /api/events 请求监听（**必须在导航前调用**——

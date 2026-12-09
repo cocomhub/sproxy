@@ -56,7 +56,7 @@ func TestV2_PagerAnnouncesPageChange(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks-next", playwright.WaitForSelectorStateVisible, 10000); err != nil {
@@ -67,7 +67,7 @@ func TestV2_PagerAnnouncesPageChange(t *testing.T) {
 		t.Fatalf("首页标签异常: %q (err=%v)", txt, err)
 	}
 	// 翻到第 2 页 ⇒ #v2-live 播报分页文案。
-	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点下一页: %v", err)
 	}
 	// 播报文案含「2」与「页」（i18n pagingText 形如「第 2 / 3 页 · 共 120 项」）。

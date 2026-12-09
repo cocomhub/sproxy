@@ -26,13 +26,13 @@ func TestAudit_ExportButton(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
-	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click stats-btn: %v", err)
 	}
-	if err := page.Locator("#audit-tab").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#audit-tab").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click audit-tab: %v", err)
 	}
 	if err := waitLoc(page, "#audit-export-btn", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -45,7 +45,7 @@ func TestAudit_ExportButton(t *testing.T) {
 	// 点击导出 → 触发 GET /api/audit/export（200）。
 	resp, err := page.ExpectResponse("**/api/audit/export", func() error {
 		return page.Locator("#audit-export-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击导出未触发 /api/audit/export: %v", err)
 	}
@@ -74,13 +74,13 @@ func TestAudit_FilterRows(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
-	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click stats-btn: %v", err)
 	}
-	if err := page.Locator("#audit-tab").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#audit-tab").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click audit-tab: %v", err)
 	}
 	// ① 筛选栏渲染 + 摘要为「共 N 条」
@@ -109,7 +109,7 @@ func TestAudit_FilterRows(t *testing.T) {
 	waitTextVisible(t, page, "#audit-filter-summary", "显示 0 / ", 5000)
 
 	// ③ 卷维度筛选（评审 R13）：表头含「卷」列 + 卷输入框生效（不存在的卷 ⇒ 0 条）。
-	if err := page.Locator("#audit-filter-reset").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#audit-filter-reset").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click reset: %v", err)
 	}
 	waitTextVisible(t, page, "#audit-filter-summary", before, 5000)
@@ -125,7 +125,7 @@ func TestAudit_FilterRows(t *testing.T) {
 	waitTextVisible(t, page, "#audit-filter-summary", "显示 0 / ", 5000)
 
 	// ④ 清除 ⇒ 恢复全部
-	if err := page.Locator("#audit-filter-reset").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#audit-filter-reset").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click reset: %v", err)
 	}
 	waitTextVisible(t, page, "#audit-filter-summary", before, 5000)
@@ -139,10 +139,10 @@ func TestStatsPanel_NotifyTestButton(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
-	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click stats-btn: %v", err)
 	}
 	if err := waitLoc(page, "#notify-test-btn", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -156,7 +156,7 @@ func TestStatsPanel_NotifyTestButton(t *testing.T) {
 	}
 	resp, err := page.ExpectResponse("**/api/notify/test", func() error {
 		return page.Locator("#notify-test-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击测试通知未触发 /api/notify/test: %v", err)
 	}

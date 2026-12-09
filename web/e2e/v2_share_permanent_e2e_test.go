@@ -54,17 +54,17 @@ func TestV2_ShareWithoutExpiryShowsPermanent(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("文件行未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-file-body tr").First().Locator("button[data-action=detail]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
-	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-drtab=share]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切到分享分区: %v", err)
 	}
 	// 分享行在 #v2-share-list 里（.ver-row）。

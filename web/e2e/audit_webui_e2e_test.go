@@ -207,7 +207,7 @@ func TestAuditWebUI_CreateVault_SwitchList_PlayRange(t *testing.T) {
 	volResp, err := page.ExpectResponse("**/api/files?*", func() error {
 		_, serr := page.Locator("#volume-select").SelectOption(playwright.SelectOptionValues{Values: &[]string{auditVaultType}})
 		return serr
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("选中 %s 未触发 GET /api/files?volume=: %v", auditVaultType, err)
 	}

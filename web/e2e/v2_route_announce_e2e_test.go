@@ -35,14 +35,14 @@ func TestV2_RouteChangeAnnouncesSection(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, ".nav[data-route=trash]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("导航栏未渲染: %v", err)
 	}
 	// 首屏不播报（加载即读标题），切换后才播报。
-	if err := page.Locator(".nav[data-route=trash]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator(".nav[data-route=trash]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切换分区: %v", err)
 	}
 	if err := waitLoc(page, "[data-panel=trash]", playwright.WaitForSelectorStateVisible, 6000); err != nil {

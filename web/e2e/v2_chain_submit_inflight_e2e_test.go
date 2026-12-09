@@ -54,10 +54,10 @@ func TestV2_ChainSubmitIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator("#v2-chain-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-chain-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开链式下载: %v", err)
 	}
 	if err := waitLoc(page, "#v2-chain-urls", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -67,7 +67,7 @@ func TestV2_ChainSubmitIgnoresDoubleClick(t *testing.T) {
 		t.Fatalf("填写链接: %v", err)
 	}
 	ok := page.Locator("#v2-chain-ok")
-	if err := ok.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := ok.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	// 在途期间按钮必须禁用（并有「创建中…」文案）。
@@ -75,12 +75,12 @@ func TestV2_ChainSubmitIgnoresDoubleClick(t *testing.T) {
 		t.Fatalf("在途期间提交按钮应 disabled（err=%v）", err)
 	}
 	for i := 0; i < 2; i++ {
-		_ = ok.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = ok.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	// 创建成功后对话框关闭（用 Locator.WaitFor，不碰已弃用的 Page.WaitForSelector）。
 	if err := page.Locator("#v2-chain-backdrop").WaitFor(playwright.LocatorWaitForOptions{
-		State: playwright.WaitForSelectorStateHidden, Timeout: playwright.Float(8000),
+		State: playwright.WaitForSelectorStateHidden, Timeout: e2eTimeout(),
 	}); err != nil {
 		t.Fatalf("创建成功后对话框应关闭: %v", err)
 	}

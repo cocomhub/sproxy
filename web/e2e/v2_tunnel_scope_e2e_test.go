@@ -44,11 +44,11 @@ func TestV2_TunnelToggleStatesItsScope(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// ① 连接设置面板：开关旁边必须说明「只影响旧版页面」。
-	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开设置: %v", err)
 	}
 	if err := waitLoc(page, "#v2-set-tunnel", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -63,10 +63,10 @@ func TestV2_TunnelToggleStatesItsScope(t *testing.T) {
 	}
 
 	// ② 配置分区同样要有说明。
-	if cerr := page.Locator("#v2-settings-close").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); cerr != nil {
+	if cerr := page.Locator("#v2-settings-close").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); cerr != nil {
 		t.Fatalf("关闭设置: %v", cerr)
 	}
-	if _, gerr := page.Goto(baseURL+"/ui/v2/#/console/config", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/v2/#/console/config", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		t.Fatalf("导航(配置): %v", gerr)
 	}
 	if werr := waitLoc(page, "#v2-cfg-web-tunnel", playwright.WaitForSelectorStateVisible, 8000); werr != nil {

@@ -66,14 +66,14 @@ func TestCacheGridRanges_SummaryAndFilters(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
 	if err := page.Locator("#v2-cp-files-body tr").First().Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}
 	readRanges := func() string {
@@ -94,7 +94,7 @@ func TestCacheGridRanges_SummaryAndFilters(t *testing.T) {
 		}
 	}
 	// 只看缺失：隐藏已缓存摘要。
-	if err := page.Locator("#v2-cp-grid-missing-only").Check(playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cp-grid-missing-only").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选只看缺失: %v", err)
 	}
 	onlyMissing := readRanges()
@@ -156,14 +156,14 @@ func TestCacheGridRanges_PartialCellReportsExactSpan(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
 	if err := page.Locator("#v2-cp-files-body tr").First().Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-grid-ranges", playwright.WaitForSelectorStateVisible, 8000); err != nil {

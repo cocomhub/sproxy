@@ -43,7 +43,7 @@ func TestV2_SortHeaderAriaLabelIsDynamic(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "th.sortable[data-sort=size]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -59,7 +59,7 @@ func TestV2_SortHeaderAriaLabelIsDynamic(t *testing.T) {
 		t.Fatalf("未激活时应描述「按大小升序排序」，实际 %q", lbl0)
 	}
 	// ② 点一次 ⇒ 激活升序；aria-sort=ascending，label 说明「当前升序，按下改为降序」。
-	if err := th.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := th.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点排序表头: %v", err)
 	}
 	if err := waitLoc(page, "th.sortable[data-sort=size][aria-sort=ascending]", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -70,7 +70,7 @@ func TestV2_SortHeaderAriaLabelIsDynamic(t *testing.T) {
 		t.Fatalf("升序激活后 label 应说明「当前升序，按下改为降序」，实际 %q", lbl1)
 	}
 	// ③ 再点一次 ⇒ 降序。
-	if err := th.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := th.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("再点排序表头: %v", err)
 	}
 	if err := waitLoc(page, "th.sortable[data-sort=size][aria-sort=descending]", playwright.WaitForSelectorStateVisible, 6000); err != nil {

@@ -46,7 +46,7 @@ func TestV2_MoreMenuKeyboardNavigation(t *testing.T) {
 	if err := page.SetViewportSize(600, 900); err != nil {
 		t.Fatalf("设窄屏: %v", err)
 	}
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -54,7 +54,7 @@ func TestV2_MoreMenuKeyboardNavigation(t *testing.T) {
 	}
 	// 勾选一个文件（让菜单项可用）。
 	if err := page.Locator("#v2-file-body tr input.cb").First().Check(
-		playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选文件: %v", err)
 	}
 	toggle := page.Locator("#v2-more-toggle")

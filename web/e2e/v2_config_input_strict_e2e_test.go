@@ -50,14 +50,14 @@ func TestV2_ConfigRejectsInvalidNumbers(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 配置分区：先点分区栏（窄屏折叠），再选「配置」。
-	if err := page.Locator("#v2-cs-nav-toggle").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cs-nav-toggle").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("展开分区栏: %v", err)
 	}
-	if err := page.Locator("[data-cs=config]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("[data-cs=config]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切到配置分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cfg-save", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -67,7 +67,7 @@ func TestV2_ConfigRejectsInvalidNumbers(t *testing.T) {
 	if err := page.Locator("#v2-cfg-max-upload").Fill("1G"); err != nil {
 		t.Fatalf("填写上传上限: %v", err)
 	}
-	if err := page.Locator("#v2-cfg-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cfg-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点保存(上传上限): %v", err)
 	}
 	if n := atomic.LoadInt32(&puts); n != 0 {
@@ -84,7 +84,7 @@ func TestV2_ConfigRejectsInvalidNumbers(t *testing.T) {
 	if err := page.Locator("#v2-cfg-rl-req").Fill("abc"); err != nil {
 		t.Fatalf("填写限流请求数: %v", err)
 	}
-	if err := page.Locator("#v2-cfg-save").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-cfg-save").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点保存(限流): %v", err)
 	}
 	if n := atomic.LoadInt32(&puts); n != 0 {

@@ -61,7 +61,7 @@ func TestV2_BatchRetryIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 勾选第一行任务（工具条的批量按钮才会启用）。
@@ -69,21 +69,21 @@ func TestV2_BatchRetryIgnoresDoubleClick(t *testing.T) {
 		t.Fatalf("任务勾选框未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks tr input.cb").First().Check(
-		playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选任务: %v", err)
 	}
 	btn := page.Locator("#v2-cs-tasks-retry")
 	if err := waitLoc(page, "#v2-cs-tasks-retry:not([disabled])", playwright.WaitForSelectorStateVisible, 6000); err != nil {
 		t.Fatalf("批量重试按钮未启用: %v", err)
 	}
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	if dis, err := btn.IsDisabled(); err != nil || !dis {
 		t.Fatalf("在途期间批量重试按钮应 disabled（err=%v）", err)
 	}
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	waitTextVisible(t, page, "#v2-toasts", "批量重试", 8000)

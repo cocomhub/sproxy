@@ -25,7 +25,7 @@ func TestTrashView_Panel(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	// 上传文件。
@@ -45,7 +45,7 @@ func TestTrashView_Panel(t *testing.T) {
 	}
 
 	// 点击回收站按钮。
-	if err := page.Locator("#trash-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#trash-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click trash: %v", err)
 	}
 	time.Sleep(600 * time.Millisecond)
@@ -79,7 +79,7 @@ func TestTrashView_MultiVolume_VolumeColumnFilterAndEmpty(t *testing.T) {
 	// 清空是破坏性动作，前端有二次确认（confirm）⇒ 自动接受。
 	page.On("dialog", func(d playwright.Dialog) { _ = d.Accept() })
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	// 两卷各一文件 + 各软删（软删落**文件所在卷**的 trash）。
@@ -93,7 +93,7 @@ func TestTrashView_MultiVolume_VolumeColumnFilterAndEmpty(t *testing.T) {
 	softDeleteInVolume(t, baseURL, "mv-a.txt", "", bodyA)
 	softDeleteInVolume(t, baseURL, "mv-b.txt", "v2", bodyB)
 
-	if err := page.Locator("#trash-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#trash-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click trash: %v", err)
 	}
 	// 汇总面板：两条 + 两卷名 + 控件齐备。
@@ -115,7 +115,7 @@ func TestTrashView_MultiVolume_VolumeColumnFilterAndEmpty(t *testing.T) {
 	}
 
 	// 清空全部卷（确认已自动接受）⇒ 面板变「回收站为空」。
-	if err := page.Locator("#trash-empty-all-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#trash-empty-all-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click empty all: %v", err)
 	}
 	waitPanelContains(t, page, []string{"回收站为空"})
@@ -151,7 +151,7 @@ func waitPanelContains(t *testing.T, page playwright.Page, wants []string) strin
 	expr := "() => { const el = document.getElementById('trash-panel'); return !!el && " +
 		strings.Join(conds, " && ") + "; }"
 	if _, err := page.WaitForFunction(expr, nil, playwright.PageWaitForFunctionOptions{
-		Timeout: playwright.Float(8000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		html, _ := page.Locator("#trash-panel").InnerHTML()
 		t.Fatalf("回收站面板未在预期内包含 %v；当前: %s（%v）", wants, clipStr(html, 400), err)

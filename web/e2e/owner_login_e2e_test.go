@@ -92,7 +92,7 @@ func registerViaUI(t *testing.T, page playwright.Page, owner string) uiRegisterR
 	}
 	resp, err := page.ExpectResponse("**/api/credentials/register", func() error {
 		return page.Locator("#do-register-btn").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/credentials/register: %v", err)
 	}

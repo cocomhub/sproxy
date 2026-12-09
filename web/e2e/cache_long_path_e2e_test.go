@@ -66,7 +66,7 @@ func TestCacheFilesGrid_LongPathClippedAndViewable(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "条目"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击条目: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-e-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {

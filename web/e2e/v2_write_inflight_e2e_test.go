@@ -55,10 +55,10 @@ func TestV2_SettingsWriteButtonIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开设置: %v", err)
 	}
 	if err := waitLoc(page, "#v2-set-tunnel-save", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -66,7 +66,7 @@ func TestV2_SettingsWriteButtonIgnoresDoubleClick(t *testing.T) {
 	}
 	btn := page.Locator("#v2-set-tunnel-save")
 	// 第一次点击 ⇒ 请求在途，按钮必须立刻进入 busy（disabled + aria-busy）。
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	if dis, err := btn.IsDisabled(); err != nil || !dis {
@@ -74,7 +74,7 @@ func TestV2_SettingsWriteButtonIgnoresDoubleClick(t *testing.T) {
 	}
 	// 在途期间的重复点击必须被忽略（disabled 吞掉 + guard 的 busy 短路）。
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(2000), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	// 成功 toast 出现 = 第一次请求真的完成了（不用固定等待/轮询）。

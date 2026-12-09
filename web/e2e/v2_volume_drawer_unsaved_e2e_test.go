@@ -53,7 +53,7 @@ func TestV2_VolumeDrawerWarnsOnUnsavedRules(t *testing.T) {
 		t.Fatalf("卷表未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-vl-body tr").First().Locator("[data-action=detail]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -73,7 +73,7 @@ func TestV2_VolumeDrawerWarnsOnUnsavedRules(t *testing.T) {
 	}
 	// 取消 ⇒ 抽屉仍在、输入保留。
 	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vdrawer", playwright.WaitForSelectorStateVisible, 3000); err != nil {

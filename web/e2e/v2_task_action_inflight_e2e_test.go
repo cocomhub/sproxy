@@ -62,7 +62,7 @@ func TestV2_TaskCancelIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	sel := "#v2-tf-body tr button"
@@ -85,14 +85,14 @@ func TestV2_TaskCancelIgnoresDoubleClick(t *testing.T) {
 	if btn == nil {
 		t.Fatalf("未找到「取消」按钮（实际按钮数 %d）", cnt)
 	}
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首次点击: %v", err)
 	}
 	if dis, err := btn.IsDisabled(); err != nil || !dis {
 		t.Fatalf("在途期间动作按钮应 disabled（err=%v）", err)
 	}
 	for i := 0; i < 2; i++ {
-		_ = btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(1500), Force: playwright.Bool(true)})
+		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
 	waitTextVisible(t, page, "#v2-toasts", "已执行", 8000)

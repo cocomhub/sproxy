@@ -58,18 +58,18 @@ func TestVolumes_LoginRefreshesSelect(t *testing.T) {
 		t.Fatalf("Route 拦截 /api/volumes: %v", err)
 	}
 
-	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		t.Fatalf("导航: %v", gerr)
 	}
 	// 既有 flake（#861/#864 偶发）：route 拦截可能在首帧请求发出后才注册（时序竞争）
 	// ⇒ 未请求时**重载一次**再断言（拦截注册早于导航，重载必然命中）。
 	if hits := volumesHits.Load(); hits == 0 {
-		if _, rerr := page.Reload(playwright.PageReloadOptions{Timeout: playwright.Float(10000)}); rerr != nil {
+		if _, rerr := page.Reload(playwright.PageReloadOptions{Timeout: e2eTimeout()}); rerr != nil {
 			t.Fatalf("重载: %v", rerr)
 		}
 		// 重载后轮询等待（WaitForFunction，无固定 sleep——R14 棘轮 + staticcheck SA1019）。
 		if _, ferr := page.WaitForFunction(
-			"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(3000)}); ferr != nil {
+			"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); ferr != nil {
 			t.Fatalf("等待重载完成: %v", ferr)
 		}
 		if hits := volumesHits.Load(); hits == 0 {
@@ -89,7 +89,7 @@ func TestVolumes_LoginRefreshesSelect(t *testing.T) {
 	// 登录点击期间必须出现**新的**事件流请求（同步等待请求事件，无 Go 侧固定等待）。
 	if _, eerr := page.ExpectRequest("**/api/events*", func() error {
 		return page.Locator("#do-login-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(15000)}); eerr != nil {
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()}); eerr != nil {
 		t.Fatalf("登录后未重新发起事件流连接 ⇒ 实时更新在登录后仍失效: %v", eerr)
 	}
 
@@ -138,7 +138,7 @@ func TestVolumes_SelectPersistsAcrossReload(t *testing.T) {
 	waitTextVisible(t, page, "#file-list", "only-on-disk2.txt", 8000)
 
 	// 刷新：卷选择必须保留（localStorage 恢复），列表仍只见 disk2 内容。
-	if _, err := page.Reload(playwright.PageReloadOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Reload(playwright.PageReloadOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新页面: %v", err)
 	}
 	if err := waitLoc(page, "#volume-select option[value='disk2']", playwright.WaitForSelectorStateAttached, 8000); err != nil {
@@ -147,7 +147,7 @@ func TestVolumes_SelectPersistsAcrossReload(t *testing.T) {
 	// WaitForFunction 轮询（无 time.Sleep，符合 R14 棘轮）：下拉值恢复为 disk2。
 	if _, err := page.WaitForFunction(
 		"() => { const el = document.getElementById('volume-select'); return !!el && el.value === 'disk2'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		cur, _ := page.Evaluate("document.getElementById('volume-select').value")
 		t.Fatalf("刷新后卷选择 = %v, want disk2（选择未持久化/未恢复）: %v", cur, err)
 	}
@@ -217,7 +217,7 @@ func assertCurrentSubdir(t *testing.T, page playwright.Page, want string) {
 	t.Helper()
 	expr := "() => (typeof currentSubdir !== 'undefined') && currentSubdir === " + jsQuote(want)
 	if _, err := page.WaitForFunction(expr, nil, playwright.PageWaitForFunctionOptions{
-		Timeout: playwright.Float(8000),
+		Timeout: e2eTimeout(),
 	}); err != nil {
 		got, _ := page.Evaluate("typeof currentSubdir !== 'undefined' ? currentSubdir : '<undefined>'")
 		t.Fatalf("currentSubdir = %v, want %q: %v", got, want, err)
@@ -236,7 +236,7 @@ func TestVolumesPanel_RefreshButtonTriggersAPI(t *testing.T) {
 	defer stop()
 
 	// 打开监控弹窗 → 卷 tab（复用既有面板入口流程）。
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := page.Locator("#stats-btn").Click(); err != nil {
@@ -256,7 +256,7 @@ func TestVolumesPanel_RefreshButtonTriggersAPI(t *testing.T) {
 	acceptDialog(page, "") // 有 confirm（防误点）
 	req, err := page.ExpectRequest("**/api/volumes/refresh?*", func() error {
 		return page.Locator("#volumes-panel .vol-refresh-btn").First().Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/volumes/refresh（按钮未接线？）: %v", err)
 	}

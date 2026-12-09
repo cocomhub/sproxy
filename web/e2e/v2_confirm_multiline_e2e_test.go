@@ -50,7 +50,7 @@ func TestV2_ConfirmMessageRendersLineBreaks(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-tf-body tr [data-plan-action=retry_transfer_overwrite]",
@@ -58,7 +58,7 @@ func TestV2_ConfirmMessageRendersLineBreaks(t *testing.T) {
 		t.Fatalf("覆盖写入按钮未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-tf-body tr [data-plan-action=retry_transfer_overwrite]").First().Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点覆盖写入: %v", err)
 	}
 	if err := waitLoc(page, "#v2-confirm-msg", playwright.WaitForSelectorStateVisible, 6000); err != nil {

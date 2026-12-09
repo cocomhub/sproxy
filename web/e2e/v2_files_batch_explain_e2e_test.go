@@ -43,7 +43,7 @@ func TestV2_FilesBatchButtonsExplainWhyDisabled(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/files", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -64,7 +64,7 @@ func TestV2_FilesBatchButtonsExplainWhyDisabled(t *testing.T) {
 	}
 	// 勾选后 ⇒ 可用且 title 被清除（不留过期解释）。
 	if err := page.Locator("#v2-file-body tr input.cb").First().Check(
-		playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选文件: %v", err)
 	}
 	if dis, err := page.Locator("#v2-batch-delete").IsDisabled(); err != nil || dis {

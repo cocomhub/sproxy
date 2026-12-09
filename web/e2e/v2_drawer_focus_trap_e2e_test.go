@@ -45,17 +45,17 @@ func TestV2_DrawerTrapsAndRestoresFocus(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入文件页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("文件行未渲染: %v", err)
 	}
 	trigger := page.Locator("#v2-file-body tr").First().Locator("button[data-action=detail]")
-	if err := trigger.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := trigger.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
 	if err := waitLoc(page, "#v2-drawer", playwright.WaitForSelectorStateVisible, 6000); err != nil {
@@ -94,7 +94,7 @@ func TestV2_DrawerTrapsAndRestoresFocus(t *testing.T) {
 	// （元素仍有非空布局盒），所以用 aria-hidden 这个真实语义判据。
 	if _, err := page.WaitForFunction(`(function(){var d=document.getElementById('v2-drawer');
 		return !!(d && d.getAttribute('aria-hidden') === 'true' && d.className.indexOf('show') < 0);})()`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("抽屉未关闭（aria-hidden 仍为 false）: %v", err)
 	}
 	focused := func() string {

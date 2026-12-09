@@ -41,17 +41,17 @@ func TestV2_SettingsWarnsOnUnsavedPrefs(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#v2-settings-open").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开设置: %v", err)
 	}
 	if err := waitLoc(page, "#v2-set-skip-confirm", playwright.WaitForSelectorStateVisible, 6000); err != nil {
 		t.Fatalf("设置面板未打开: %v", err)
 	}
 	// 勾上「跳过二次确认」（制造未保存修改）。
-	if err := page.Locator("#v2-set-skip-confirm").Check(playwright.LocatorCheckOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-set-skip-confirm").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选: %v", err)
 	}
 	// Esc 关闭 ⇒ 必须先弹确认。
@@ -63,7 +63,7 @@ func TestV2_SettingsWarnsOnUnsavedPrefs(t *testing.T) {
 	}
 	// 取消 ⇒ 面板仍在、勾选保留。
 	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 	if err := waitLoc(page, "#v2-settings", playwright.WaitForSelectorStateVisible, 3000); err != nil {

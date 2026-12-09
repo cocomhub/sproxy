@@ -56,7 +56,7 @@ func TestV2_CachePoolDeleteUsesV2Confirm(t *testing.T) {
 		_ = d.Dismiss()
 	})
 	del := page.Locator("#v2-cp-body tr").First().Locator("button", playwright.LocatorLocatorOptions{HasText: "删除"})
-	if err := del.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := del.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点删除: %v", err)
 	}
 	// v2confirm 模态必须出现，且带 danger 样式。
@@ -75,7 +75,7 @@ func TestV2_CachePoolDeleteUsesV2Confirm(t *testing.T) {
 		t.Fatalf("破坏性确认的确定按钮必须是 danger 样式，实际 class=%q", cls)
 	}
 	// 取消关闭。
-	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 }

@@ -23,13 +23,13 @@ func TestVolumes_OpsButtons(t *testing.T) {
 	page, stop := pageFixture(t)
 	defer stop()
 
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
-	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#stats-btn").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click stats-btn: %v", err)
 	}
-	if err := page.Locator("#volumes-tab").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator("#volumes-tab").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click volumes-tab: %v", err)
 	}
 	// 卷操作区（单卷场景显示提示文案；多卷含按钮）——等待渲染完成。
@@ -56,14 +56,14 @@ func TestPreview_ImageUsesThumbnail(t *testing.T) {
 	if st, _ := uploadFileToVolume(t, baseURL, "test.png", png); st != 200 {
 		t.Fatalf("上传 PNG status=%d", st)
 	}
-	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("goto: %v", err)
 	}
 	// 等文件行渲染 → 点预览按钮。
 	if err := waitLoc(page, ".file-preview-btn", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("file-preview-btn 未渲染: %v", err)
 	}
-	if err := page.Locator(".file-preview-btn").First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".file-preview-btn").First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("click preview: %v", err)
 	}
 	if err := waitLoc(page, ".modal-overlay-img img", playwright.WaitForSelectorStateVisible, 8000); err != nil {

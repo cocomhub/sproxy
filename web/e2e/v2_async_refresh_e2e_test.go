@@ -82,10 +82,10 @@ func TestV2_ForceRefreshUsesAsyncAndPolls(t *testing.T) {
 	}
 
 	// 与其它 v2 用例一致：先到首页再点侧栏（直接 goto 带 hash 的深链在本机加载 64 个脚本时会偶发超时）。
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(8000)}); err != nil {
+	if err := page.Locator(".nav[data-route=files]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入文件页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vol-refresh", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -94,10 +94,10 @@ func TestV2_ForceRefreshUsesAsyncAndPolls(t *testing.T) {
 	// 单卷部署会自动选中该卷（`state.volume` 非空才会走异步分支）—— 等它生效再点，避免与卷列表加载竞态。
 	if _, err := page.WaitForFunction(
 		`() => !!(window.v2filesView && window.v2filesView.volume && window.v2filesView.volume() !== '')`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待自动选中卷: %v", err)
 	}
-	if err := page.Locator("#v2-vol-refresh").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := page.Locator("#v2-vol-refresh").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点强制刷新: %v", err)
 	}
 	// 等轮询完成（第一次 running=true 后前端 3s 再查）。
@@ -105,7 +105,7 @@ func TestV2_ForceRefreshUsesAsyncAndPolls(t *testing.T) {
 	// WaitForTimeout（后者已弃用且易 flaky）。
 	if _, err := page.WaitForFunction(
 		`() => window.__x === undefined ? false : true`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(500)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		// 忽略：这里只是给执行器一个让出点，真正的等待在下面。
 		_ = err
 	}

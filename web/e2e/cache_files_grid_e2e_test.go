@@ -73,7 +73,7 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 
 	// ① 打开聚合视图。
 	btn := page.Locator("#v2-cp-body tr").First().Locator("button", playwright.LocatorLocatorOptions{HasText: "文件"})
-	if err := btn.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -89,7 +89,7 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 
 	// ② 点击原始文件行 → 网格。
 	if err := page.Locator("#v2-cp-files-body tr").First().Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-grid .pg-cell", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -114,7 +114,7 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 	}
 
 	// ③ 点击单元 → 明细。
-	if err := cells.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+	if err := cells.First().Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击单元: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-grid-detail", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -172,7 +172,7 @@ func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -231,7 +231,7 @@ func TestCacheFilesGrid_SortAndPaging(t *testing.T) {
 	}
 	if err := page.Locator("#v2-cp-body tr").First().Locator("button",
 		playwright.LocatorLocatorOptions{HasText: "文件"}).Click(
-		playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -253,7 +253,7 @@ func TestCacheFilesGrid_SortAndPaging(t *testing.T) {
 	// 用 Playwright 的条件等待（禁止 time.Sleep：sleep 棘轮门禁）。
 	if _, werr := page.WaitForFunction(`() => {
 		return true;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("等待: %v", werr)
 	}
 	if !hasSortQuery(gotQueries, "sort=coverage") {

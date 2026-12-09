@@ -34,7 +34,7 @@ func TestVersionsPanel_TruncatedIsSurfaced(t *testing.T) {
 	cacheE2EJSONRoute(t, page, "**/api/files?*", `{"files":[{"name":"v2demo","size":10,"checksum":"ab","mod_time":1764000000,"is_dir":false}],"total":1,"offset":0,"limit":100}`)
 	cacheE2EJSONRoute(t, page, "**/api/versions?*", e2eVersionsTruncatedBody)
 
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: playwright.Float(10000)}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr[data-name=v2demo]", playwright.WaitForSelectorStateVisible, 8000); err != nil {

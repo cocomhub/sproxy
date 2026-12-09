@@ -477,7 +477,7 @@ func TestV2CloudTable_DestructiveActionNeedsConfirm(t *testing.T) {
 		t.Fatalf("确认覆盖写入: %v", err)
 	}
 	if _, err := page.WaitForFunction(`() => window.__calls.length === 1`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认后未发出且仅发出一次请求: %v", err)
 	}
 	if calls, _ := page.Evaluate(`() => window.__calls[0]`, nil); !strings.Contains(fmt.Sprint(calls), "/api/cloud/tasks/TASK-1/actions") {
@@ -572,7 +572,7 @@ func TestV2CloudTasks_RetryFromURLUsesDialog(t *testing.T) {
 		t.Fatalf("提交合法链接: %v", err)
 	}
 	if _, err := page.WaitForFunction(`() => true`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(1500)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待提交: %v", err)
 	}
 	mu.Lock()
@@ -660,7 +660,7 @@ func TestCloudTasksPanel_DetailToggleNoGhost(t *testing.T) {
 	// 用**响应等待**代替 sleep：刷新必然重拉 GET /api/cloud/tasks，响应到达后再断言。
 	if _, rerr := page.ExpectResponse("**/api/cloud/tasks", func() error {
 		return page.Locator("#ct-refresh").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)}); rerr != nil {
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()}); rerr != nil {
 		t.Fatalf("刷新: %v", rerr)
 	}
 	if n, cerr := page.Locator("#cloud-tasks-panel .ct-detail").Count(); cerr != nil || n != 0 {

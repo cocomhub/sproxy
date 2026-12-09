@@ -253,7 +253,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-crumbs').textContent.indexOf('v2demo') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("面包屑未更新为 v2demo: %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('uifolder') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("新建目录未出现在列表: %v", err)
 	}
 	if u, _ := mkdirURL.Load().(string); !strings.Contains(u, "volume=") {
@@ -294,7 +294,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('uifolder') === -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("目录删除后仍在列表: %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('e2e.txt') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传后列表未出现 e2e.txt: %v", err)
 	}
 
@@ -340,7 +340,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('par3.bin') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("并发上传后列表未出现 par3.bin: %v", err)
 	}
 	if peak := peakInflight.Load(); peak < 2 {
@@ -356,14 +356,14 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-pv-text').textContent.indexOf('hello e2e') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("文本预览内容不正确: %v", err)
 	}
 	// 预览交互：悬浮关闭按钮可见且可用（视频/控件遮挡时仍能关闭），
 	// 头部「下载」按钮存在，点击舞台空白关闭。
 	if _, err := page.WaitForFunction(
 		"() => { const f = document.querySelector('#v2-pv-float-close'); const d = document.querySelector('#v2-pv-download'); return f && !f.hidden && d; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("预览缺少悬浮关闭/下载按钮: %v", err)
 	}
 	if err := page.Locator("#v2-pv-float-close").Click(); err != nil {
@@ -417,7 +417,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => (document.querySelector('#v2-pv-title') || {}).textContent === 'e2e2.txt'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("→ 未切到下一个文件: %v", err)
 	}
 	if err := page.Keyboard().Press("ArrowLeft"); err != nil {
@@ -425,7 +425,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => (document.querySelector('#v2-pv-title') || {}).textContent === 'e2e.txt'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("← 未切回上一个文件: %v", err)
 	}
 	// 位置指示形如 "1 / 2"。
@@ -448,7 +448,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("点大小列头: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => !!document.querySelector('#v2-sort-size').textContent", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("排序箭头未出现: %v", err)
 	}
 	if u, _ := sortReqURL.Load().(string); !strings.Contains(u, "sort=size") || !strings.Contains(u, "order=asc") {
@@ -458,7 +458,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("再次点大小列头: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => (document.querySelector('#v2-sort-size') || {}).textContent === '↓'", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("第二次点击未翻转成 desc: %v", err)
 	}
 	if u, _ := sortReqURL.Load().(string); !strings.Contains(u, "order=desc") {
@@ -486,7 +486,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-file-body tr').length === 200", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("首屏未加载 200 行: %v", err)
 	}
 	if hidden, _ := page.Evaluate(`() => (document.querySelector('#v2-load-more-wrap') || {}).hidden`, nil); hidden != false {
@@ -500,7 +500,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-file-body tr').length === 210", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("加载更多未追加到 210 行: %v", err)
 	}
 	if hidden, _ := page.Evaluate(`() => (document.querySelector('#v2-load-more-wrap') || {}).hidden`, nil); hidden != true {
@@ -556,7 +556,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("点大小列头: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => (document.querySelector('#v2-sort-size') || {}).textContent !== ''", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("排序箭头未出现: %v", err)
 	}
 	if _, err := page.Reload(); err != nil {
@@ -564,7 +564,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => (document.querySelector('#v2-sort-size') || {}).textContent === '↑'", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新后排序偏好未保留（应记住上次点的列）: %v", err)
 	}
 	// 复位为名称升序，后续断言依赖名称排序。
@@ -607,13 +607,13 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-uploads'); return b && !b.hidden && document.querySelectorAll('#v2-uploads .up-row').length >= 1; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传队列行未出现: %v", err)
 	}
 	// 队列跑完后容器应隐藏、文件出现。
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-uploads'); return !b || b.hidden; }", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传队列未清空: %v", err)
 	}
 	// 汇总分项文案必须真实出现过（排队 / 上传中 / 暂停 / 失败 之一）。
@@ -640,7 +640,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const r = document.querySelector('#v2-uploads .up-row[data-file=\"inject-fail.txt\"]'); return r && r.getAttribute('data-state') === 'failed'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(12000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		st, _ := page.Evaluate(`() => { const r = document.querySelector('#v2-uploads .up-row[data-file="inject-fail.txt"]');
 			return r ? r.getAttribute('data-state') + '|' + r.textContent : 'no-row'; }`, nil)
 		t.Fatalf("小文件失败未落到 failed 态（行状态=%v）: %v", st, err)
@@ -725,7 +725,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if _, err := page.WaitForFunction(`async () => {
 		const g = await window.v2api.json('GET','/api/ui/prefs');
 		return g.prefs['delete'].skip_confirm === true;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("skip_confirm 未落盘: %v", err)
 	}
 	if err := page.Locator("#v2-settings-close").Click(); err != nil {
@@ -760,7 +760,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('noskipdlg.txt') === -1", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("删除未执行（skip_confirm=true 应直接删）: %v", err)
 	}
 
@@ -788,7 +788,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		if (!t) { return false; }
 		const back = t.closest('.modal-backdrop');
 		return !!back && back.hidden === false;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("skip_confirm=false 时必须弹确认框: %v", err)
 	}
 	if err := page.Locator("#v2-confirm [data-act=cancel]").Click(); err != nil {
@@ -796,7 +796,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('yeskipdlg.txt') !== -1", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消后文件不应被删除: %v", err)
 	}
 	// 清场：上面那次"跳过确认的删除"是**软删**，条目进了回收站；不清理会影响后续回收站用例
@@ -821,7 +821,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 失败任务行应渲染服务端 plan 动作（而不是前端硬编码的「重试」）：找 data-plan-action。
 	if _, err := page.WaitForFunction(
 		"() => !!document.querySelector('#v2-tf-body [data-plan-action]') || !document.querySelector('#v2-tf-body tr')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 	if has, _ := page.Evaluate(`() => document.querySelectorAll('#v2-tf-body [data-plan-action]').length > 0`, nil); has == true {
@@ -894,7 +894,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		const pre = document.querySelector('#v2-meta-json');
 		const txt = pre ? (pre.textContent || '') : '';
 		return txt !== '' && !txt.includes('加载中');
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待 meta 预览回填: %v", err)
 	}
 	if err := page.Locator("#v2-meta-edit").Fill(`{"code":"EXAMPLE-001"}`); err != nil {
@@ -915,7 +915,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 			return true;
 		}
 		return false;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("保存后回读未含新键: %v", err)
 	}
 	if e, _ := page.Evaluate(`() => window.__metaSaveErr || ''`, nil); fmt.Sprint(e) != "" {
@@ -954,7 +954,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// `hidden`（空态**永远可见**，属 CSS 缺陷）；修掉 `[hidden]` 兜底后暴露出这条断言本身错了。
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.getElementById('v2-tf-empty'); const rows = document.querySelectorAll('#v2-tf-body tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("传输页空态与任务行不互斥（空态在 0 行时应可见、有行时应隐藏）: %v", err)
 	}
 	if n, _ := page.Locator("[data-tf]").Count(); n != 4 {
@@ -964,7 +964,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 空态与行互斥（同传输页；此前空态恒显示是 CSS 缺陷掩盖了断言错误）。
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.getElementById('v2-grp-empty'); const rows = document.querySelectorAll('#v2-grp-body tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务组空态与行不互斥: %v", err)
 	}
 	if err := page.Locator("#v2-grp-create").Click(); err != nil {
@@ -984,7 +984,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	//  修掉 `[hidden]` 兜底后暴露了断言本身依赖那个 CSS 缺陷。）
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.getElementById('v2-sync-empty'); const st = document.getElementById('v2-sync-state'); const rows = document.querySelectorAll('#v2-sync-body tr').length; return rows > 0 ? e.hidden : (!e.hidden || (st && !st.hidden)); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("同步任务面板未落到确定态（空态/行/失败横幅皆无）: %v", err)
 	}
 	if err := page.Locator("#v2-sync-create").Click(); err != nil {
@@ -1009,7 +1009,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-cs-kpis').children.length > 0 || !document.querySelector('#v2-cs-state').hidden",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("控制台概览既无 KPI 也无提示: %v", err)
 	}
 	// 控制台分区：云端任务 / 待处理事项（复用同一数据源，允许为空或未装配提示）。
@@ -1022,7 +1022,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 高级操作：关键字筛选 → 详情 → 选择 → 批量重试（真实 POST /api/cloud/tasks/retry）。
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr[data-name], #v2-cs-tasks tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("云端任务列表为空: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks-q").Fill("nope"); err != nil {
@@ -1030,7 +1030,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr').length >= 1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("关键字筛选后无任务: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks tr").First().Locator("td.actions button").First().Click(); err != nil {
@@ -1038,12 +1038,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const p = document.querySelector('#v2-cs-tasks-detail-json'); return p && p.textContent.indexOf('\"id\"') >= 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务详情未渲染: %v", err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => !!document.querySelector('#v2-cs-tasks .pill-bad')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(45000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("云任务未进入失败态: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks tr .cb").First().Check(); err != nil {
@@ -1051,7 +1051,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !document.querySelector('#v2-cs-tasks-retry').disabled",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("批量重试按钮未启用: %v", err)
 	}
 	// 批量重试必须走**服务端批量端点**（此前是前端串行 N 次单条请求）。
@@ -1068,7 +1068,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-cs-tasks-retry").Click(); err != nil {
 		t.Fatalf("批量重试点击: %v", err)
 	}
-	if _, err := page.WaitForFunction("() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(1500)}); err != nil {
+	if _, err := page.WaitForFunction("() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待批量请求: %v", err)
 	}
 	if batchURLs.Load() == 0 {
@@ -1079,13 +1079,13 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('已处理'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("批量重试未回显结果: %v", err)
 	}
 	// 卷分组 chips：全部卷 / 未指定卷（真实任务无 transfer.volume）。
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks-groups .chip').length >= 2",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务分组 chips 未渲染: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks-groups [data-vol=\"__none__\"]").Click(); err != nil {
@@ -1093,7 +1093,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("分组过滤后任务为空: %v", err)
 	}
 	// 体积筛选：不可达任务 total_size=-1 ⇒ 归入「未知大小」；大体积区间应为空。
@@ -1102,7 +1102,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未知大小筛选后无任务: %v", err)
 	}
 	if _, err := page.Locator("#v2-cs-tasks-size").SelectOption(playwright.SelectOptionValues{Values: &[]string{"gt10g"}}); err != nil {
@@ -1110,7 +1110,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr').length === 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("大体积筛选后仍有任务: %v", err)
 	}
 	if _, err := page.Locator("#v2-cs-tasks-size").SelectOption(playwright.SelectOptionValues{Values: &[]string{""}}); err != nil {
@@ -1126,12 +1126,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const q = document.querySelector('#v2-cs-tasks-q'); const pane = document.querySelector('[data-cspane=tasks]'); return q && q.value === 'nope' && pane && !pane.hidden; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新后未恢复任务分区/筛选: %v", err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-cs-tasks tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新后任务列表为空: %v", err)
 	}
 	if err := page.Locator("#v2-cs-tasks-q").Fill(""); err != nil {
@@ -1153,7 +1153,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); const b = document.querySelector('#v2-cs-state'); return (t && t.textContent.includes('扫描')) || (b && !b.hidden && b.textContent.includes('扫描')); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(20000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("事项扫描未回显: %v", err)
 	}
 	if err := page.Locator("#v2-cs-issues-q").Fill("e2e"); err != nil {
@@ -1161,7 +1161,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-cs-issues'); return t && t.children.length >= 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("事项筛选未生效: %v", err)
 	}
 	if err := page.Locator("#v2-cs-issues-export").Click(); err != nil {
@@ -1184,7 +1184,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const f = document.querySelector('#v2-cfg-facts'); return (f && f.children.length > 0) || !document.querySelector('#v2-cfg-state').hidden; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("配置分区既无字段也无提示: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cfg-log-file", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -1202,7 +1202,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-nt-state'); return b && !b.hidden && b.textContent.includes('webhook'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("渠道自检未回显 webhook 结果: %v", err)
 	}
 	if hookHits.Load() == 0 {
@@ -1218,7 +1218,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const ks = document.querySelectorAll('#v2-vf-kpis .kpi .v'); return ks.length >= 6 && ks[0].textContent !== '—'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("巡检报告未渲染: %v", err)
 	}
 	totalText, _ := page.Locator("#v2-vf-kpis .kpi").First().Locator(".v").TextContent()
@@ -1233,7 +1233,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-ac-state'); const t = document.querySelector('#v2-ac-body'); return (b && !b.hidden) || (t && t.children.length > 0); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("接入分区既无凭据也无提示: %v", err)
 	}
 	// 卷分区：真实 /api/volumes（默认卷可见）+ 单卷刷新（/api/volumes/refresh）。
@@ -1242,7 +1242,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-vl-body tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("卷列表为空: %v", err)
 	}
 	// 用 `data-action` 定位（不再假设行内只有一个按钮：2026-11-26 起每行还有「详情」）。
@@ -1254,7 +1254,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); if (!t) return false; const s = t.textContent;"+
 			" return s.includes('已开始后台重建') || s.includes('卷索引已重建') || s.includes('卷状态缓存'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		toasts, _ := page.Locator("#v2-toasts").TextContent()
 		t.Fatalf("单卷刷新未回显: %v（toasts=%q）", err, toasts)
 	}
@@ -1273,7 +1273,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !document.querySelector('#v2-vc-name')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("建卷对话框未关闭: %v", err)
 	}
 
@@ -1303,7 +1303,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('删除默认方式已保存'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("删除默认方式未保存: %v", err)
 	}
 	// 服务端已生效。
@@ -1314,7 +1314,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("读取页面配置: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => typeof window.__dm === 'string'", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("读取页面配置超时: %v", err)
 	}
 	if dm, _ := page.Evaluate("() => window.__dm", nil); dm != "hard" {
@@ -1346,7 +1346,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-pending'); return b && !b.hidden && b.textContent.includes('big.bin'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未完成上传提示未显示: %v", err)
 	}
 	// Ctrl+A 全选 + Delete 触发批量删除（真实弹窗，取消不动数据）。
@@ -1364,7 +1364,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-batch-delete'); return b && !b.disabled; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Ctrl+A 未选中任何文件: %v", err)
 	}
 	if err := page.Keyboard().Press("Delete"); err != nil {
@@ -1382,7 +1382,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-pending'); return b && b.hidden; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("忽略后提示未隐藏: %v", err)
 	}
 
@@ -1395,7 +1395,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-sec-state'); const e = document.querySelector('#v2-sec-empty'); const t = document.querySelector('#v2-sec-body'); return (b && !b.hidden) || (e && !e.hidden) || (t && t.children.length > 0); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Secret 卡既无数据也无提示: %v", err)
 	}
 	unavailable, _ := page.Evaluate("() => { const b = document.querySelector('#v2-sec-state'); return !!(b && !b.hidden); }", nil)
@@ -1425,7 +1425,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		}
 		if _, err := page.WaitForFunction(
 			"() => document.querySelector('#v2-sec-body').textContent.includes('e2esecret')",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("secret 名称未出现: %v", err)
 		}
 		if err := page.Locator("#v2-sec-body tr button").First().Click(); err != nil {
@@ -1439,7 +1439,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		}
 		if _, err := page.WaitForFunction(
 			"() => !document.querySelector('#v2-sec-body').textContent.includes('e2esecret')",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("secret 删除后仍在列表: %v", err)
 		}
 	}
@@ -1450,7 +1450,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-mesh-body tr').length >= 3",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Mesh 状态未渲染: %v", err)
 	}
 	// Hub 分区：未启用时给出明确提示（测试服务端无 hub）。
@@ -1459,7 +1459,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-hub-state'); const t = document.querySelector('#v2-hub-body'); return (b && !b.hidden) || (t && t.children.length > 0); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Hub 分区既无数据也无提示: %v", err)
 	}
 	// Hub 踢出按钮：admin（测试环境 loopback 允许）时可见，否则不可见——二者皆合法，仅断言无异常。
@@ -1514,7 +1514,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !!document.querySelector('#v2-file-body tr[data-name=\"e2e.txt\"]')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("v2demo 目录未列到 e2e.txt: %v", err)
 	}
 	// j 逐行下移直到焦点落在 e2e.txt（该目录还有其它播种文件，不能假定首行就是它）。
@@ -1523,7 +1523,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !!document.querySelector('#v2-file-body tr.row-focus')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("键盘焦点行未出现: %v", err)
 	}
 	for i := 0; i < 12; i += 1 {
@@ -1544,7 +1544,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => (document.querySelector('#v2-count') || {}).textContent?.includes('已选 1')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("x 未选中当前行: %v", err)
 	}
 	if err := page.Keyboard().Press("Enter"); err != nil {
@@ -1552,7 +1552,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const p = document.querySelector('#v2-preview'); return p && !p.hidden && document.querySelector('#v2-preview .pv-stage').textContent.includes('hello e2e'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Enter 未打开文本预览: %v", err)
 	}
 	if err := page.Keyboard().Press("Escape"); err != nil {
@@ -1565,7 +1565,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.documentElement.getAttribute('data-density') === 'compact'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("密度未切换为 compact: %v", err)
 	}
 	if _, err := page.Reload(); err != nil {
@@ -1573,7 +1573,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.documentElement.getAttribute('data-density') === 'compact'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("刷新后密度未保持: %v", err)
 	}
 
@@ -1593,7 +1593,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const d = document.querySelector('#v2-dr-info'); return d && d.textContent.includes('v2demo/e2e.txt') && !d.textContent.includes('v2demo/v2demo'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("搜索态详情路径拼接错误: %v", err)
 	}
 	if err := page.Locator("#v2-dr-close").Click(); err != nil {
@@ -1617,7 +1617,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const tr = document.querySelector('#v2-file-body tr[data-name=\"v2demo/volupload.txt\"]') || document.querySelector('#v2-file-body tr[data-name=\"volupload.txt\"]'); return !!tr; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("指定卷上传后列表未出现文件: %v", err)
 	}
 
@@ -1630,7 +1630,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-file-body tr[data-name]').length > 0 || !document.querySelector('#v2-files-state').hidden",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("按卷过滤后列表未响应: %v", err)
 	}
 	if err := page.Locator("#v2-vol-refresh").Click(); err != nil {
@@ -1652,7 +1652,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !document.querySelector('#v2-file-body tr[data-name=\"e2e.txt\"]')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("删除后列表仍存在条目: %v", err)
 	}
 	if err := page.Keyboard().Press("g"); err != nil {
@@ -1663,7 +1663,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-trash-body'); return b && b.children.length > 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("回收站未列出刚删除的文件: %v", err)
 	}
 	if err := page.Locator("#v2-trash-body button").First().Click(); err != nil {
@@ -1671,7 +1671,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-trash-body').children.length === 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("恢复后回收站未清空: %v", err)
 	}
 	if _, err := page.Evaluate("() => { location.hash = '#/files/v2demo'; }", nil); err != nil {
@@ -1705,7 +1705,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !document.querySelector('#v2-file-body tr[data-name=\"e2e.txt\"]')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("二次删除后列表仍存在条目: %v", err)
 	}
 	if _, err := page.Evaluate("() => { location.hash = '#/trash'; }", nil); err != nil {
@@ -1716,7 +1716,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-trash-body').children.length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		state, _ := page.Locator("#v2-trash-state").TextContent()
 		count, _ := page.Locator("#v2-trash-count").TextContent()
 		fstate, _ := page.Locator("#v2-files-state").TextContent()
@@ -1758,7 +1758,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-trash-body').textContent.indexOf('purge-target.txt') !== -1", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("回收站未出现 purge-target.txt: %v", err)
 	}
 	if err := page.Locator("#v2-trash-body tr:has-text('purge-target.txt') [data-trash-purge]").Click(); err != nil {
@@ -1773,7 +1773,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-trash-body').textContent.indexOf('purge-target.txt') === -1", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("彻底删除后条目仍在: %v", err)
 	}
 	if txt, _ := page.Locator("#v2-trash-body").TextContent(); !strings.Contains(txt, "purge-keep.txt") {
@@ -1791,7 +1791,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => !document.querySelector('#v2-trash-empty-hint').hidden",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("清空后回收站未变为空: %v", err)
 	}
 
@@ -1846,7 +1846,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const r = document.querySelector('#v2-share-result'); return r && r.textContent.includes('/s/'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("口令分享未创建成功（TTL/口令契约？）: %v", err)
 	}
 	hrefVal, _ := page.Locator("#v2-share-result a").First().Evaluate("el => el.href", nil)
@@ -1896,7 +1896,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const l = document.querySelector('#v2-share-list'); return l && !l.textContent.includes('/s/'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("撤销后列表仍显示链接: %v", err)
 	}
 	if err := page.Locator("#v2-dr-close").Click(); err != nil {
@@ -1912,7 +1912,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-sh-body tr').length > 0 || !document.querySelector('#v2-sh-empty').hidden || !document.querySelector('#v2-sh-banner').hidden",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("分享分区既无列表也无提示: %v", err)
 	}
 	if _, err := page.Locator("#v2-sh-state").SelectOption(playwright.SelectOptionValues{Values: &[]string{"pw"}}); err != nil {
@@ -1920,7 +1920,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-sh-body'); return t && t.querySelectorAll('tr').length >= 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("口令筛选未生效: %v", err)
 	}
 	if _, err := page.Locator("#v2-sh-state").SelectOption(playwright.SelectOptionValues{Values: &[]string{""}}); err != nil {
@@ -2028,7 +2028,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('归档'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打包下载未回显: %v", err)
 	}
 
@@ -2092,7 +2092,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-tf-loaded') && document.querySelector('#v2-tf-loaded').textContent !== ''", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务列表未显示「已加载」文案: %v", err)
 	}
 	if loaded, _ := page.Locator("#v2-tf-loaded").TextContent(); !strings.Contains(loaded, "条") {
@@ -2132,7 +2132,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 
 	if _, err := page.WaitForFunction(
 		"() => Array.from(document.querySelectorAll('#v2-tf-body tr')).some(r => r.textContent.includes('pv.txt') && r.textContent.includes('预览'));",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("已完成任务未出现预览按钮: %v", err)
 	}
 	if _, err := page.Evaluate(`() => {
@@ -2148,7 +2148,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const p = document.querySelector('#v2-preview'); const t = document.querySelector('#v2-pv-text'); return p && !p.hidden && t && t.textContent.includes('cloud preview body'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("云任务预览未展示内容: %v", err)
 	}
 	if err := page.Locator("#v2-pv-close").Click(); err != nil {
@@ -2174,13 +2174,13 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('链式下载'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		toasts, _ := page.Locator("#v2-toasts").TextContent()
 		t.Fatalf("链式下载未回显 (toasts=%q): %v", toasts, err)
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-grp-body tr').length > 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		toasts, _ := page.Locator("#v2-toasts").TextContent()
 		gstate, _ := page.Locator("#v2-grp-state").TextContent()
 		t.Fatalf("任务组列表为空 (toasts=%q grp_state=%q): %v", toasts, gstate, err)
@@ -2188,7 +2188,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 等组内任务真实失败，再点「打包全部」→ 服务端 require_all 409（前端 toast 报错）。
 	if _, err := page.WaitForFunction(
 		"() => { const rows = document.querySelectorAll('#v2-grp-body tr'); return Array.from(rows).some(r => r.querySelector('button') && /打包全部/.test(r.textContent)); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(60000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("组未进入可打包状态（失败数未体现）: %v", err)
 	}
 	if err := page.Locator("#v2-grp-body tr").First().Locator("button", playwright.LocatorLocatorOptions{HasText: "打包全部"}).Click(); err != nil {
@@ -2196,7 +2196,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && (t.textContent.includes('打包失败') || t.textContent.includes('not fully completed')); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打包全部未被 409 拒绝（全有语义失效）: %v", err)
 	}
 
@@ -2219,7 +2219,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('TSV'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		toasts, _ := page.Locator("#v2-toasts").TextContent()
 		recent, _ := page.Locator("#v2-cs-tasks-recent").TextContent()
 		state, _ := page.Locator("#v2-cs-state").TextContent()
@@ -2227,7 +2227,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const r = document.querySelector('#v2-cs-tasks-recent'); return r && !r.hidden && r.textContent.includes('导入 TSV'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("最近操作未记录: %v", err)
 	}
 
@@ -2237,7 +2237,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const v = document.querySelector('#v2-cs-trend .v'); return v && v.textContent !== '—'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("概览趋势未加载: %v", err)
 	}
 
@@ -2259,7 +2259,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('凭据已保存'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("凭据保存未回显: %v", err)
 	}
 	if err := page.Locator("#v2-set-signout").Click(); err != nil {
@@ -2267,7 +2267,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('已退出登录'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("退出登录未回显: %v", err)
 	}
 	if err := page.Locator("#v2-set-tunnel").Check(); err != nil {
@@ -2278,7 +2278,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-toasts'); return t && t.textContent.includes('隧道开关已保存'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("隧道开关未回显: %v", err)
 	}
 	// 语言切换：设置内切英文 → 壳层/控制台分区即时翻译；切回中文。
@@ -2287,7 +2287,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const n = document.querySelector('.nav[data-route=files] span'); const c = document.querySelector('[data-cs=overview]'); const th = Array.from(document.querySelectorAll('[data-cspane=tasks] th')).find(x => x.textContent === 'Task'); return n && n.textContent === 'Files' && c && c.textContent === 'Overview' && th && th.textContent === 'Task'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("英文词条未生效: %v", err)
 	}
 	if _, err := page.Locator("#v2-set-lang").SelectOption(playwright.SelectOptionValues{Values: &[]string{"zh"}}); err != nil {
@@ -2295,7 +2295,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const n = document.querySelector('.nav[data-route=files] span'); return n && n.textContent === '文件'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("中文词条未恢复: %v", err)
 	}
 	if err := page.Locator("#v2-settings-close").Click(); err != nil {
@@ -2335,12 +2335,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		}
 		if _, err := page.WaitForFunction(
 			"() => { const b = document.querySelector('#v2-reg-result'); return b && b.textContent.includes('AccessKey') && b.textContent.length > 40; }",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("注册结果未渲染 (result=%q banner=%q): %v", mustText(page, "#v2-reg-result"), mustText(page, "#v2-set-state"), err)
 		}
 		if _, err := page.WaitForFunction(
 			"() => { const q = document.querySelector('#v2-reg-qr'); return q && q.children.length > 0; }",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("注册二维码未渲染 (qr=%q): %v", mustText(page, "#v2-reg-qr"), err)
 		}
 		if err := page.Locator("#v2-set-register-toggle").Click(); err != nil {
@@ -2436,7 +2436,7 @@ func TestV2Modal_FocusTrappedAndRestored(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const a = document.activeElement; return !!a && a.id === 'v2-set-delete-save'; }", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		cur, _ := page.Evaluate("() => { const a = document.activeElement; return a ? (a.id || a.tagName) : 'null'; }", nil)
 		t.Fatalf("关闭后焦点未回到触发按钮（当前 %v）⇒ 读屏用户会失去上下文", cur)
 	}
@@ -2563,7 +2563,7 @@ func TestV2Overview_HasActionableNextSteps(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击建议后未导航（仍停在 %v）⇒ 建议不可执行", before)
 	}
 }
@@ -2857,7 +2857,7 @@ func TestV2Transfer_StopsPollingWhenHidden(t *testing.T) {
 	// ① 可见：等一个轮询周期，必须有请求。
 	base := taskHits.Load()
 	if _, err := page.WaitForFunction(
-		"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6500)}); err != nil {
+		"() => true", nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("等待轮询周期: %v", err)
 	}
 	if taskHits.Load() <= base {
@@ -2875,14 +2875,14 @@ func TestV2Transfer_StopsPollingWhenHidden(t *testing.T) {
 	}
 	// 等待隐藏态生效（document.hidden 已被覆盖 + 事件已派发），再开始计数。
 	if _, werr := page.WaitForFunction("() => document.hidden === true", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(3000)}); werr != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("隐藏态未生效: %v", werr)
 	}
 	hiddenBase := taskHits.Load()
 	// 观察一个完整的轮询周期（5s 自动刷新 + 余量）：用「计数值保持不变」作为无轮询判据，
 	// 而不是固定 sleep 后一次性比较（后者在慢机上可能刚好错开窗口）。
 	if _, werr := page.WaitForFunction(`() => true`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6500)}); werr != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("等待观察窗口: %v", werr)
 	}
 	if got := taskHits.Load(); got != hiddenBase {
@@ -2958,7 +2958,7 @@ func TestV2Overview_KpiCardsAreDrilldowns(t *testing.T) {
 	}
 	if _, werr := page.WaitForFunction(
 		"() => location.hash !== "+fmt.Sprintf("%q", fmt.Sprint(before)), nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		t.Fatalf("点击 KPI 后未导航（仍 %v）⇒ 可点但不可用", before)
 	}
 }
@@ -3039,7 +3039,7 @@ func TestV2Cutover_BothEntryPointsDiscoverable(t *testing.T) {
 	}
 	if _, herr := page.WaitForFunction(
 		"() => !document.querySelector('#v2-entry-hint')", nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); herr != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); herr != nil {
 		t.Fatalf("关闭提示后重载仍出现（用户选择未被记住）: %v", herr)
 	}
 }
@@ -3170,7 +3170,7 @@ func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
 		t.Fatalf("导航: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => typeof window.v2toast === 'function'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("toast 未装配: %v", err)
 	}
 
@@ -3183,7 +3183,7 @@ func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => new Promise(r => setTimeout(() => r(!!document.querySelector('#v2-toasts .toast.bad')), 5000))",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(12000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("失败 toast 应在 5s 后仍常驻: %v", err)
 	}
 	if n, cerr := page.Locator("#v2-toasts .toast.bad .toast-x").Count(); cerr != nil || n != 1 {
@@ -3196,7 +3196,7 @@ func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
 		t.Fatalf("点关闭: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => !document.querySelector('#v2-toasts .toast.bad')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("关闭后失败 toast 应消失: %v", err)
 	}
 
@@ -3226,7 +3226,7 @@ func TestV2Toast_FailurePersistsAndMerges(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => new Promise(r => setTimeout(() => r(!document.querySelector('#v2-toasts .toast.ok')), 5200))",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("成功 toast 应在 ~4s 后自动消失: %v", err)
 	}
 }
@@ -3507,7 +3507,7 @@ func TestV2Toast_CarriesTechTitle(t *testing.T) {
 		t.Fatalf("导航: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => typeof window.v2toast === 'function'",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("toast 未装配: %v", err)
 	}
 	if _, err := page.Evaluate(`() => {
@@ -3576,7 +3576,7 @@ func TestV2Destructive_InspectorAndTransferConfirm(t *testing.T) {
 	// 等版本行出现（含「删除」按钮）。
 	if _, err := page.WaitForFunction(
 		"() => { const rows = document.querySelectorAll('#v2-ver-list .ver-row'); if (!rows.length) { return false; } return Array.from(rows).some(r => Array.from(r.querySelectorAll('button')).some(b => b.textContent.includes('删除'))); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("版本行未出现: %v", err)
 	}
 	clickVerDelete := func() {
@@ -3619,7 +3619,7 @@ func TestV2Destructive_InspectorAndTransferConfirm(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelectorAll('#v2-ver-list .ver-row').length === 0",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("确认后版本未删除: %v", err)
 	}
 }
@@ -3687,7 +3687,7 @@ func TestV2Confirm_AsyncSubmitStaysOpenOnFailure(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('#v2-confirm'); const ok = document.querySelector('#v2-confirm [data-act=ok]'); return b && !b.hidden && ok && ok.disabled && /处理中/.test(ok.textContent || ''); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("提交中应保持框打开、按钮禁用并显示「处理中…」（否则用户会连点导致重复提交）: %v", err)
 	}
 	// ② 期间连点 4 次（含回车）——都必须被挡住。
@@ -3717,7 +3717,7 @@ func TestV2Confirm_AsyncSubmitStaysOpenOnFailure(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && (e.textContent || '').length > 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("失败后应在框内显示原因（保持可修改重试）: %v", err)
 	}
 	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
@@ -3781,7 +3781,7 @@ func TestV2Confirm_BusyBlocksCancel(t *testing.T) {
 	// 提交中：Esc 与「取消」都必须无效。
 	if _, err := page.WaitForFunction(
 		"() => { const ok = document.querySelector('#v2-confirm [data-act=ok]'); return ok && ok.disabled; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未进入提交中状态: %v", err)
 	}
 	if err := page.Keyboard().Press("Escape"); err != nil {
@@ -3807,7 +3807,7 @@ func TestV2Confirm_BusyBlocksCancel(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const t = document.querySelector('#v2-confirm-title'); return t && t.textContent.includes('密钥'); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("成功后应展示一次性密钥: %v", err)
 	}
 }
@@ -3843,7 +3843,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	// 只等「有行」会在任务还 running 时就去点按钮，必然找不到）。
 	if _, err := page.WaitForFunction(
 		"() => { const r = document.querySelector('#v2-tf-body tr'); return r && /失败|已取消/.test(r.textContent || ''); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(45000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("云任务未在 45s 内进入失败态（回环不可达源应立即失败）: %v", err)
 	}
 	// 服务端 409（模拟「换链接重试」被拒），以便断言失败路径。
@@ -3883,7 +3883,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && /http/.test(e.textContent || ''); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("非法协议应在框内提示: %v", err)
 	}
 	// 合法链接 ⇒ 服务端 409 ⇒ 框仍开 + 显示原因 + 输入保留。
@@ -3895,7 +3895,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const e = document.querySelector('#v2-confirm-err'); return e && !e.hidden && (e.textContent || '').length > 0; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(12000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("服务端失败应在框内显示原因（否则用户会重复点）: %v", err)
 	}
 	if hidden, _ := page.Locator("#v2-confirm").IsHidden(); hidden {
@@ -3956,7 +3956,7 @@ func TestV2Inflight_WriteButtonsBlockRepeatSubmit(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复'))",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("版本行未出现: %v", err)
 	}
 
@@ -3969,7 +3969,7 @@ func TestV2Inflight_WriteButtonsBlockRepeatSubmit(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复') && b.disabled && b.getAttribute('aria-busy') === 'true')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("写操作期间按钮应禁用并标记 aria-busy（否则用户会连点）: %v", err)
 	}
 	// 连点 3 次。
@@ -3999,7 +3999,7 @@ func TestV2Inflight_WriteButtonsBlockRepeatSubmit(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => Array.from(document.querySelectorAll('#v2-ver-list .ver-row button')).some(b => b.textContent.includes('恢复') && !b.disabled)",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("请求结束后按钮应恢复可用: %v", err)
 	}
 }
@@ -4093,7 +4093,7 @@ func TestV2Files_StaleResponseDiscarded(t *testing.T) {
 			t.Fatalf("过期响应覆盖了当前列表（slowdir 的 old.txt 出现在 fastdir 视图中）")
 		}
 		if _, err := page.WaitForFunction("() => true", nil,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(200)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			break // 200ms 到点即可（只用于制造间隔，不依赖页面状态）
 		}
 	}
@@ -4126,7 +4126,7 @@ func TestV2Copy_ShareLinkAndDiagnostic(t *testing.T) {
 		t.Fatalf("导航: %v", err)
 	}
 	if _, err := page.WaitForFunction("() => !!(window.v2copy && window.v2copy.text)",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("v2copy 未装配: %v", err)
 	}
 	// 桩：记录剪贴板写入，不做真实系统调用。
@@ -4146,7 +4146,7 @@ func TestV2Copy_ShareLinkAndDiagnostic(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => (window.__copied || []).includes('hello-copy')",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未写入剪贴板: %v", err)
 	}
 
@@ -4173,7 +4173,7 @@ func TestV2Copy_ShareLinkAndDiagnostic(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => [...document.querySelectorAll('#v2-toasts .toast')].some(t => /剪贴板/.test(t.textContent || ''))",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("无剪贴板时应给出明确提示: %v", err)
 	}
 }
@@ -4285,7 +4285,7 @@ func TestV2Count_UnknownIsNotZero(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const b = document.querySelector('.nav[data-route=files] [data-badge=files]'); return b && !b.hidden && (b.textContent || '').trim() === '0'; }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		cur, _ := page.Locator(".nav[data-route=files] [data-badge=files]").First().TextContent()
 		t.Fatalf("成功加载空目录后应显示 0（与未知区分），got %q: %v", cur, err)
 	}
@@ -4321,7 +4321,7 @@ func TestV2Paging_NoTotalSaysLoaded(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => { const l = document.getElementById('v2-tf-loaded'); return l && /已加载/.test(l.textContent || ''); }",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(20000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		txt, _ := page.Locator("#v2-tf-loaded").TextContent()
 		t.Fatalf("无 total 时文案必须写「已加载」（不能只写 N 条，会被读成总数），got %q: %v", txt, err)
 	}
@@ -4537,7 +4537,7 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 			}
 			if _, err := page.WaitForFunction(
 				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
-				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
 			}
 		}
@@ -4671,7 +4671,7 @@ func TestV2I18n_OverlaysTranslatedViaRealUI(t *testing.T) {
 			want = "en"
 		}
 		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("切到 %s 未生效: %v", v, err)
 		}
 	}
@@ -4701,7 +4701,7 @@ func TestV2I18n_OverlaysTranslatedViaRealUI(t *testing.T) {
 			return true;
 		}`
 		if _, err := page.WaitForFunction(pred, nil,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			got, _ := page.Evaluate(overlayLeaves, nil)
 			t.Fatalf("英文模式下%s仍有中文：%v (%v)", what, got, err)
 		}
@@ -4736,7 +4736,7 @@ func TestV2I18n_OverlaysTranslatedViaRealUI(t *testing.T) {
 	waitOverlay("#v2-cmdk")
 	if _, err := page.WaitForFunction(
 		`() => { for (const b of document.querySelectorAll('#v2-cmdk button')) { if (/[\u4e00-\u9fa5]/.test(b.textContent || '')) { return true; } } return false; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切回中文后命令面板未恢复中文条目：%v", err)
 	}
 	key("Escape", nil)
@@ -4769,7 +4769,7 @@ func TestV2I18n_DynamicSubtitleTranslatedAndPreserved(t *testing.T) {
 		// 等视图把真实计数写进副标题（0 也写，所以「含数字」是判据）。
 		if _, err := page.WaitForFunction(
 			"() => { const s = document.querySelector('#v2-subtitle'); return s && /[0-9]/.test(s.textContent); }",
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("%s 副标题未出现真实计数: %v", c.route, err)
 		}
 		out, err := page.Evaluate(`async () => {
@@ -4925,7 +4925,7 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 			}
 			if _, err := page.WaitForFunction(
 				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
-				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
 			}
 		}
@@ -5007,7 +5007,7 @@ func TestV2Aria_MoreMenuExpandedMatchesReality(t *testing.T) {
 				const contents = getComputedStyle(m).display === 'contents';
 				return w > 760 ? (contents && t.getAttribute('aria-expanded') === 'true')
 					: (!contents && t.getAttribute('aria-expanded') === 'false'); }`,
-			width, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+			width, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("w=%d aria-expanded 未与可见性同步: %v", width, err)
 		}
 		out, err := page.Evaluate(`() => {
@@ -5057,7 +5057,7 @@ func TestV2Aria_MoreMenuExpandedMatchesReality(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => document.getElementById('v2-more-toggle').getAttribute('aria-expanded') === 'true'`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("窄屏展开后 aria-expanded 未变 true: %v", err)
 	}
 	if _, err := page.Evaluate(`() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))`, nil); err != nil {
@@ -5065,7 +5065,7 @@ func TestV2Aria_MoreMenuExpandedMatchesReality(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => document.getElementById('v2-more-toggle').getAttribute('aria-expanded') === 'false'`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(4000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("Esc 收起后 aria-expanded 未回到 false: %v", err)
 	}
 }
@@ -5121,7 +5121,7 @@ func TestV2I18n_AttributesTranslatedAndReversible(t *testing.T) {
 			want = "en"
 		}
 		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("切到 %s 未生效: %v", v, err)
 		}
 	}
@@ -5164,7 +5164,7 @@ func TestV2I18n_AttributesTranslatedAndReversible(t *testing.T) {
 		`() => { const t = document.getElementById('v2-theme-toggle');
 			return document.documentElement.getAttribute('data-theme') === 'dark' &&
 				/dark/i.test(t.getAttribute('aria-label')) === false; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切到暗色后 aria-label 未翻转（仍提示切换到暗色）: %v", err)
 	}
 	if got := readThemeLabel(); !strings.Contains(strings.ToLower(got), "light") {
@@ -5232,7 +5232,7 @@ func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
 			want = "en"
 		}
 		if _, err := page.WaitForFunction(`(w) => document.documentElement.lang === w`, want,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("切到 %s 未生效: %v", v, err)
 		}
 	}
@@ -5249,14 +5249,14 @@ func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
 			t.Fatalf("打开确认框: %v", err)
 		}
 		if _, err := page.WaitForFunction(`() => { const b = document.getElementById('v2-confirm'); return b && !b.hidden; }`,
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("确认框未出现: %v", err)
 		}
 	}
 	closeConfirm := func() {
 		_, _ = page.Evaluate(`() => { const b = document.querySelector('#v2-confirm [data-act=cancel]'); if (b) { b.click(); } }`, nil)
 		_, _ = page.WaitForFunction(`() => { const b = document.getElementById('v2-confirm'); return !b || b.hidden; }`,
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)})
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()})
 	}
 
 	// ① 英文模式：后开的确认框也必须是英文（抽查 MutationObserver 是否补扫）
@@ -5264,7 +5264,7 @@ func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
 	openConfirm()
 	if _, err := page.WaitForFunction(
 		`() => { const b = document.getElementById('v2-confirm'); return b && !/[\u4e00-\u9fa5]/.test(b.textContent || ''); }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("英文模式下确认框仍有中文：%q", readBox())
 	}
 	txt := readBox()
@@ -5281,7 +5281,7 @@ func TestV2I18n_ConfirmDialogTranslated(t *testing.T) {
 	openConfirm()
 	if _, err := page.WaitForFunction(
 		`() => { const b = document.getElementById('v2-confirm'); return b && (b.textContent || '').indexOf('删除文件？') >= 0; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切回中文后确认框未恢复：%q", readBox())
 	}
 	closeConfirm()
@@ -5452,7 +5452,7 @@ func TestV2Truth_EveryPaneShowsErrorsInPlace(t *testing.T) {
 			return [...p.querySelectorAll('.banner')].some(vis) || [...p.querySelectorAll('.empty')].some(vis);
 		}`
 		if _, err := page.WaitForFunction(sel, c.pane,
-			playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+			playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			// 有些分区失败时可能两个都不出现 —— 那正是缺陷，继续断言会给更清楚的报错。
 			t.Logf("%s 等待渲染超时（继续断言以给出具体结论）: %v", c.pane, err)
 		}
@@ -5547,7 +5547,7 @@ func TestV2Truth_TopLevelViewsSeparateFailureFromEmpty(t *testing.T) {
 			const p = document.querySelector('[data-panel="' + route + '"]');
 			if (!p) { return false; }
 			return [...p.querySelectorAll('.banner')].some((b) => b.offsetParent !== null);
-		}`, c.route, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+		}`, c.route, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Logf("%s 等待错误横幅超时（继续断言以给出结论）: %v", c.route, err)
 		}
 		out, err := page.Evaluate(`(route) => {
@@ -5610,7 +5610,7 @@ func TestV2Truth_TopLevelViewsSeparateFailureFromEmpty(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => { const g = document.getElementById('v2-grp-empty'); return g && g.offsetParent !== null; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("groups 返回空列表时应显示空态: %v", err)
 	}
 	// 改成 500，点「刷新」触发失败。
@@ -5633,7 +5633,7 @@ func TestV2Truth_TopLevelViewsSeparateFailureFromEmpty(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => { const b = document.getElementById('v2-grp-state'); return b && b.offsetParent !== null; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(9000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务组读取失败后应显示错误横幅: %v", err)
 	}
 	if got, _ := page.Evaluate(
@@ -6070,7 +6070,7 @@ func TestV2Parity_SyncConflictsPanelWorks(t *testing.T) {
 		t.Fatalf("点采用我方: %v", err)
 	}
 	if _, err := page.WaitForFunction(`() => { const b = document.querySelector('#v2-confirm [data-act=ok]'); return b && !b.closest('#v2-confirm').hidden; }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未弹出确认框: %v", err)
 	}
 	if _, err := page.Evaluate(`() => { const b = document.querySelector('#v2-confirm [data-act=ok]'); if (b) { b.click(); } }`, nil); err != nil {
@@ -6119,7 +6119,7 @@ func TestV2Parity_SelectionClearEntry(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => document.querySelectorAll('#v2-file-body tr').length >= 2`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("文件数不足: %v", err)
 	}
 
@@ -6130,7 +6130,7 @@ func TestV2Parity_SelectionClearEntry(t *testing.T) {
 	if _, err := page.WaitForFunction(
 		`() => { const b = document.getElementById('v2-sel-bar'); const c = document.getElementById('v2-sel-count');
 			return b && !b.hidden && c && /[0-9]/.test(c.textContent || ''); }`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("全选后未出现选择工具条（v1 有「取消选择」入口，v2 此前缺）: %v", err)
 	}
 
@@ -6141,7 +6141,7 @@ func TestV2Parity_SelectionClearEntry(t *testing.T) {
 	if _, err := page.WaitForFunction(
 		`() => { const b = document.getElementById('v2-sel-bar'); const a = document.getElementById('v2-select-all');
 			return b && b.hidden && a && !a.checked; }`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("取消选择后工具条未消失 / 全选框未取消: %v", err)
 	}
 	checked, _ := page.Evaluate(`() => document.querySelectorAll('#v2-file-body .cb:checked').length`, nil)
@@ -6257,7 +6257,7 @@ func TestV2A11y_RoleElementsRespondToKeyboard(t *testing.T) {
 		t.Fatalf("按 Enter: %v", err)
 	}
 	if _, err := page.WaitForFunction(`() => location.hash === '#/transfer'`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("聚焦侧栏 nav 后按 Enter 未跳转（role=link 是声明，必须自己接键盘）: %v", err)
 	}
 
@@ -6278,7 +6278,7 @@ func TestV2A11y_RoleElementsRespondToKeyboard(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`(w) => document.getElementById('v2-tf-auto').getAttribute('aria-pressed') === w`, want,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("聚焦自动刷新 pill 后按 Enter 未切换状态（role=button 是声明）: %v", err)
 	}
 }
@@ -6386,7 +6386,7 @@ func TestV2A11y_ContrastMeetsWCAGAA(t *testing.T) {
 		// 等该分区变可见（不用固定 sleep：SA1019 明确禁止）。
 		if _, err := page.WaitForFunction(
 			`(p) => { const n = document.querySelector('[data-cspane="' + p + '"]'); return !!(n && !n.hidden); }`,
-			pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			pane, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("分区 %s 未显示: %v", pane, err)
 		}
 		check("console/" + pane)
@@ -6456,7 +6456,7 @@ func TestV2A11y_SkipLinkAndTableSemantics(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		`() => document.activeElement && document.activeElement.id === 'v2-main-content'`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("skip-link 未把焦点送到主内容区: %v", err)
 	}
 
@@ -6467,7 +6467,7 @@ func TestV2A11y_SkipLinkAndTableSemantics(t *testing.T) {
 		}
 		if _, err := page.WaitForFunction(
 			`() => !!(document.querySelector('[data-cspane]:not([hidden])') || document.querySelector('[data-panel]:not([hidden])'))`,
-			nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("%s 未渲染: %v", route, err)
 		}
 		out, err := page.Evaluate(`() => {
@@ -6610,7 +6610,7 @@ func TestV2Truth_EveryPaneHasAnInitialState(t *testing.T) {
 		// 等分区可见
 		if _, err := page.WaitForFunction(
 			`(p) => { const n = document.querySelector('[data-cspane="' + p + '"]'); return !!(n && !n.hidden); }`,
-			p, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(8000)}); err != nil {
+			p, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			t.Fatalf("分区 %s 未显示: %v", p, err)
 		}
 		// 等渲染稳定：出现「空态 / 横幅 / 行」之一（最多 8s）
@@ -6652,7 +6652,7 @@ func TestV2Truth_EveryPaneHasAnInitialState(t *testing.T) {
 				break
 			}
 			if _, werr := page.WaitForFunction(`() => false`, nil,
-				playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(200)}); werr != nil {
+				playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 				_ = werr // 仅作 ~200ms 让出（非断言）
 			}
 		}
@@ -6701,7 +6701,7 @@ func TestV2A11y_FormErrorsAreAnnounced(t *testing.T) {
 		t.Fatalf("打开检查器: %v", err)
 	}
 	if _, err := page.WaitForFunction(`() => { const b = document.querySelector('[data-drtab=meta]'); return !!b; }`, nil,
-		playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("检查器未打开: %v", err)
 	}
 	if _, err := page.Evaluate(`() => { const b = document.querySelector('[data-drtab=meta]'); if (b) { b.click(); } }`, nil); err != nil {
@@ -6720,7 +6720,7 @@ func TestV2A11y_FormErrorsAreAnnounced(t *testing.T) {
 	// 等错误横幅出现（而不是固定 sleep）
 	if _, err := page.WaitForFunction(
 		`() => { const s = document.getElementById('v2-meta-state'); return !!(s && !s.hidden && (s.textContent || '').trim()); }`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("校验错误未显示: %v", err)
 	}
 	out, err := page.Evaluate(`() => {
@@ -6804,7 +6804,7 @@ func TestV2I18n_QuotaWaitLineTranslatedInEnglish(t *testing.T) {
 	if _, werr := page.WaitForFunction(`() => {
 		const wb = document.getElementById('v2-qt-wait');
 		return !!wb && wb.children.length > 0 && wb.children[0].textContent.indexOf('Wait queue') === 0;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); werr != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		en, _ := page.Evaluate(`() => { const wb = document.getElementById('v2-qt-wait'); return wb ? wb.textContent.trim() : ''; }`, nil)
 		t.Fatalf("英文模式下等待队列行未翻译（got %q）：说明它被渲染成单一长串，`lookup()` 的 `#` 模板命中不了", fmt.Sprint(en))
 	}
@@ -6858,7 +6858,7 @@ func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('i18n-b.txt') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传后列表未出现文件: %v", err)
 	}
 	// 子目录 + 回收站条目 + 分享 + 云任务（失败）
@@ -6891,7 +6891,7 @@ func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('i18n-b.txt') === -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(10000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("删除未生效: %v", err)
 	}
 
@@ -6914,7 +6914,7 @@ func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
 			}
 			if _, err := page.WaitForFunction(
 				`(pane) => { const p = document.querySelector('[data-cspane="' + pane + '"]'); return !!(p && !p.hidden); }`,
-				c.pane, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)}); err != nil {
+				c.pane, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 				t.Fatalf("%s 分区 %s 未显示: %v", c.route, c.pane, err)
 			}
 		}
@@ -6978,7 +6978,7 @@ func TestV2I18n_UploadToastIsTranslated(t *testing.T) {
 	if _, err := page.WaitForFunction(`() => {
 		const box = document.getElementById('v2-toasts');
 		return !!box && box.textContent.indexOf('en-toast.txt') !== -1 && box.textContent.indexOf('Uploaded') !== -1;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传 toast 未出现: %v", err)
 	}
 	out, err := page.Evaluate(`() => document.getElementById('v2-toasts').textContent.replace(/\s+/g, ' ').trim()`, nil)
@@ -7027,7 +7027,7 @@ func TestV2Upload_ToastDistinguishesIdempotentResend(t *testing.T) {
 		if _, err := page.WaitForFunction(`(needle) => {
 			const box = document.getElementById('v2-toasts');
 			return !!box && box.textContent.indexOf(needle) !== -1;
-		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
 			t.Fatalf("等 toast %q 超时（当前：%v）: %v", needle, out, err)
 		}
@@ -7075,7 +7075,7 @@ func TestV2Mkdir_ToastDistinguishesExistingFolder(t *testing.T) {
 		if _, err := page.WaitForFunction(`(needle) => {
 			const box = document.getElementById('v2-toasts');
 			return !!box && box.textContent.indexOf(needle) !== -1;
-		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		}`, needle, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 			out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
 			t.Fatalf("等 toast %q 超时（当前：%v）: %v", needle, out, err)
 		}
@@ -7126,7 +7126,7 @@ func TestV2Rename_NoOpToastSaysUnchanged(t *testing.T) {
 	if _, err := page.WaitForFunction(`() => {
 		const box = document.getElementById('v2-toasts');
 		return !!box && box.textContent.indexOf('名称未变') !== -1;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		out, _ := page.Evaluate(`() => { const b = document.getElementById('v2-toasts'); return b ? b.textContent : ''; }`, nil)
 		t.Fatalf("同名重命名应提示「名称未变」，实际 toast：%v（%v）", out, err)
 	}
@@ -7176,7 +7176,7 @@ func TestV2Config_UnsavedEditsSurviveSectionSwitch(t *testing.T) {
 	if _, err := page.WaitForFunction(`() => {
 		const st = document.getElementById('v2-cfg-state');
 		return !!st && !st.hidden && (st.textContent || '').indexOf('未保存') !== -1;
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("切回后应提示「有未保存改动、已跳过刷新」: %v", err)
 	}
 	got, err := page.Locator("#v2-cfg-log-file").InputValue()
@@ -7401,7 +7401,7 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 	if _, werr := page.WaitForFunction(`() => {
 		const c = document.getElementById('v2-cs-cur');
 		return !!c && c.textContent.trim() === "Verify";
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
 		t.Fatalf("英文模式下「当前分区」应为 Checks，got %q", fmt.Sprint(cur))
 	}
@@ -7423,7 +7423,7 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 	if _, werr2 := page.WaitForFunction(`() => {
 		const c = document.getElementById('v2-cs-cur');
 		return !!c && c.textContent.trim() === 'Volumes';
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr2 != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr2 != nil {
 		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
 		t.Fatalf("英文模式切分区后标签应为 Volumes，got %q", fmt.Sprint(cur))
 	}
@@ -7439,7 +7439,7 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 	if _, werr := page.WaitForFunction(`() => {
 		const c = document.getElementById('v2-cs-cur');
 		return !!c && c.textContent.trim() === '卷';
-	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(5000)}); werr != nil {
+	}`, nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); werr != nil {
 		cur, _ := page.Evaluate(`() => document.getElementById('v2-cs-cur').textContent.trim()`, nil)
 		t.Fatalf("切回中文后「当前分区」应恢复「卷」，got %q（说明「当前分区」标签没有跟随语言重放：console-nav 必须订阅 v2:lang）", fmt.Sprint(cur))
 	}
@@ -7481,7 +7481,7 @@ func TestV2Overlays_BackdropFocusAndEsc(t *testing.T) {
 	}
 	if _, err := page.WaitForFunction(
 		"() => document.querySelector('#v2-file-body').textContent.indexOf('ovl.txt') !== -1",
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(15000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("上传后列表未出现 ovl.txt: %v", err)
 	}
 
@@ -7763,7 +7763,7 @@ func TestV2WriteErrors_QuotaShowsReasonAndNoRetry(t *testing.T) {
 	}
 	// 等失败行出现（不写固定 sleep）。
 	if _, err := page.WaitForFunction(`() => !!document.querySelector('#v2-uploads .up-row[data-state="failed"]')`,
-		nil, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(20000)}); err != nil {
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未出现失败行（507 未触发？）: %v", err)
 	}
 	out, err := page.Evaluate(`() => {

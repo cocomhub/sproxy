@@ -62,7 +62,7 @@ func TestMeshStatus_RendersCard(t *testing.T) {
 	// 点击 Hub tab → 触发 GET /api/mesh/status（与 /api/hub/* 并行请求）。
 	resp, err := page.ExpectResponse("**/api/mesh/status", func() error {
 		return page.Locator("#hub-tab").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击 Hub tab 未触发 GET /api/mesh/status: %v", err)
 	}

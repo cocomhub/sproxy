@@ -135,7 +135,7 @@ func TestUILoads(t *testing.T) {
 	defer stop()
 
 	resp, err := page.Goto(baseURL+"/", playwright.PageGotoOptions{
-		Timeout: playwright.Float(10000),
+		Timeout: e2eTimeout(),
 	})
 	if err != nil {
 		t.Fatalf("goto: %v", err)

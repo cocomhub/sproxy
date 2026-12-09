@@ -76,7 +76,7 @@ func TestCloudDownload_SubmitCompleteRemove(t *testing.T) {
 	// 删除：DELETE /api/cloud/tasks/{id} → 行消失。
 	req2, err := page.ExpectRequest("**/api/cloud/tasks/*", func() error {
 		return clickFirstCloudRemove(t, page)
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(10000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 DELETE /api/cloud/tasks/{id}（删除未接线？）: %v", err)
 	}
@@ -123,7 +123,7 @@ func confirmCloudDownload(t *testing.T, page playwright.Page) playwright.Request
 	t.Helper()
 	req, err := page.ExpectRequest("**/api/cloud/download", func() error {
 		return page.Locator("#cloud-preview-confirm-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/cloud/download（预览确认未接线？）: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestCloudDownload_Cancel(t *testing.T) {
 	}
 	if _, err := page.ExpectRequest("**/api/cloud/download", func() error {
 		return page.Locator("#cloud-preview-confirm-btn").Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)}); err != nil {
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("未观察到 POST /api/cloud/download: %v", err)
 	}
 
@@ -205,7 +205,7 @@ func TestCloudDownload_Cancel(t *testing.T) {
 	// 取消：POST /api/cloud/tasks/{id}/cancel。
 	req, err := page.ExpectRequest("**/api/cloud/tasks/*/cancel", func() error {
 		return page.Locator("#transfer-body .cloud-cancel-btn").First().Click()
-	}, playwright.PageExpectRequestOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectRequestOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("未观察到 POST /api/cloud/tasks/{id}/cancel（取消未接线？）: %v", err)
 	}
@@ -316,7 +316,7 @@ func assertAuditSeededEvent(t *testing.T, page playwright.Page, action, result s
 	t.Helper()
 	resp, err := page.ExpectResponse("**/api/audit?limit=200", func() error {
 		return page.Locator("#audit-tab").Click()
-	}, playwright.PageExpectResponseOptions{Timeout: playwright.Float(8000)})
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
 	if err != nil {
 		t.Fatalf("点击审计 tab 未触发 GET /api/audit: %v", err)
 	}
