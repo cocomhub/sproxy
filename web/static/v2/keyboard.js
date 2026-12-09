@@ -278,8 +278,28 @@
     }
   }
 
+  /**
+   * activeRows 返回**当前页面**可键盘导航的行。
+   *
+   * 2026-12-07（键盘体验）：此前只有文件页支持 `j/k/x`；控制台任务表只能 Tab（50 行 × 3~4 个按钮
+   * = 上百次 Tab）。这里把同一套行导航扩到任务表（`tr[data-task-id]`），两个页面语义一致。
+   *
+   * @returns {NodeListOf<HTMLTableRowElement>|Array}
+   */
+  function activeRows() {
+    var h = window.location.hash || '';
+    if (h.indexOf('#/console/tasks') === 0) { return document.querySelectorAll('#v2-cs-tasks tr[data-task-id]'); }
+    if (h.indexOf('#/console') === 0) { return []; }   // 其它控制台分区没有行光标语义
+    return document.querySelectorAll('#v2-file-body tr[data-name]');
+  }
+
+  /** rowLabel 取行的可读名（任务用文件名/ID，文件用文件名）。 */
+  function rowLabel(r) {
+    return r.getAttribute('data-name') || r.getAttribute('data-task-id') || '';
+  }
+
   function moveRow(delta) {
-    var rows = document.querySelectorAll('#v2-file-body tr[data-name]');
+    var rows = activeRows();
     if (!rows.length) { return; }
     // 起点优先取**焦点实际所在行**（2026-12-07）：此前只看 `.row-focus` 标记，
     // 用户 Tab 到第 5 行的按钮后再按 j，会从上一次 j/k 停留的位置继续 —— 与自己所在位置脱节。
@@ -301,11 +321,15 @@
     rows[next].classList.add('row-focus');
     rows[next].setAttribute('tabindex', '-1');
     rows[next].focus();
-    announce('第 ' + (next + 1) + ' 行：' + rows[next].getAttribute('data-name'));
+    announce('第 ' + (next + 1) + ' 行：' + rowLabel(rows[next]));
   }
 
   function focusedRow() {
-    return document.querySelector('#v2-file-body tr.row-focus');
+    var rows = activeRows();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].classList.contains('row-focus')) { return rows[i]; }
+    }
+    return null;
   }
 
   function toggleRowSelection() {
@@ -315,12 +339,15 @@
     if (!cb) { return; }
     cb.checked = !cb.checked;
     cb.dispatchEvent(new Event('change', { bubbles: true }));
-    announce((cb.checked ? '已选择 ' : '已取消选择 ') + row.getAttribute('data-name'));
+    announce((cb.checked ? '已选择 ' : '已取消选择 ') + rowLabel(row));
   }
 
   function openRow() {
     var row = focusedRow();
     if (!row) { return; }
+    // 控制台任务页：Enter = 打开该任务详情（与文件页「Enter 打开当前行」同一语义）。
+    var detail = row.querySelector('[data-task-detail]');
+    if (detail) { detail.click(); return; }
     var link = row.querySelector('a[data-preview], td a');
     if (link) { link.click(); }
   }
@@ -414,7 +441,8 @@
       var target = map[String(ev.key).toLowerCase()];
       if (target) { ev.preventDefault(); pendingG = 0; goRoute(target); return; }
     }
-    if ((window.location.hash || '').indexOf('#/files') === 0) {
+    if ((window.location.hash || '').indexOf('#/files') === 0 ||
+        (window.location.hash || '').indexOf('#/console/tasks') === 0) {
       // Ctrl/Cmd+A 全选；Delete/Backspace 删除所选（复用批量删除入口，需用户确认）。
       if (mod && (ev.key === 'a' || ev.key === 'A')) {
         var all = document.getElementById('v2-select-all');

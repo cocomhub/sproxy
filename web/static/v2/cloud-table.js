@@ -81,6 +81,8 @@
     tbody.textContent = '';
     (Array.isArray(tasks) ? tasks : []).forEach(function (t) {
       var tr = document.createElement('tr');
+      // 行标识：键盘行导航（j/k/x）按 `tr[data-task-id]` 定位（与文件页 `tr[data-name]` 同一套语义）。
+      if (t && t.id) { tr.setAttribute('data-task-id', String(t.id)); }
       if (o.selectable) {
         var pickTd = document.createElement('td');
         var cb = document.createElement('input');
@@ -149,7 +151,10 @@
         return undefined;
       };
       if (o.onDetail) {
-        actTd.appendChild(actionBtn('详情', function () { o.onDetail(t); }));
+        // `data-task-detail`：键盘行导航的 Enter 用它定位「详情」按钮（与文件页 Enter=打开当前行同语义）。
+        var det = actionBtn('详情', function () { o.onDetail(t); });
+        det.setAttribute('data-task-detail', '1');
+        actTd.appendChild(det);
       }
       if (o.onPreview && t.status === 'completed') {
         actTd.appendChild(actionBtn('预览', function () { o.onPreview(t); }));
