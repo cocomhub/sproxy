@@ -1645,6 +1645,24 @@ web/static/*.js              旧页（含 app.js / cloud-tasks.js / overview-car
 （表格/卡片/抽屉/弹窗/toast/命令面板/帮助面板）；`data-density` 控制表格密度，
 `data-theme` 控制亮暗，均持久化到 `localStorage`。
 
+### v2 路由与信息架构（2026-12-09，两域拆分）
+
+| 顶层路由 | 左栏子分区（`data-cs`） | 说明 |
+|---|---|---|
+| `#/files[/<subdir>]` | — | 文件列表（卷过滤/搜索/排序在 URL 之外，按视图状态保存） |
+| `#/transfer[?q=&status=&vol=&size=&sort=&order=&page=]` | — | **云端任务表唯一入口**（引擎在 `console.js`，见下） |
+| `#/trash` | — | 回收站 |
+| `#/console[/<sec>]` | 概览 `overview`、分享链接 `shares`、待处理事项 `issues` | 运营看板（缺省 `overview`） |
+| `#/system[/<sec>]` | 卷 `volumes`、缓存池 `cache`、Mesh `mesh`、Hub `hub`、巡检 `verify`、审计 `audit`、接入 `access`、配置 `config`、通知 `notify` | 基础设施（缺省 `volumes`） |
+
+- **旧链接不兼容**：`#/console/tasks`、`#/console/volumes` 等历史 hash 不是合法路由 ⇒ 落到该域缺省分区
+  （任务/卷/缓存等已分别迁到 `#/transfer` 与 `#/system/…`）。
+- **左栏唯一实现** `v2/console-nav.js`（`v2sectionRail`）：展开 216px / 折叠 56px 图标栏（`localStorage` 记忆），
+  窄屏 `<900px` 变**抽屉**（遮罩 + 焦点陷阱 + Esc 归还焦点）；结构由 `console-nav.test.js` 门禁。
+- **任务表单一引擎**：DOM 在传输页（`#v2-cs-tasks`），筛选/分页/跨页选择/批量动作/换链接重试对话都在
+  `console.js`；传输页的 chips 与自动刷新只**触发**引擎（`window.v2console.loadTasks/setTaskStatus`）。
+- **带 query 的 hash**：`shell.parseRoute` 先剥 `?…` 再匹配路由（否则 `#/transfer?q=x` 会被判非法而回落 `#/files`）。
+
 ## 进程日志管线（`internal/logging`，2026-12）
 
 服务端日志此前**只能写 stdout**（`initLogger` 与 `rebuildLogger` 各有一份几乎相同的构造
