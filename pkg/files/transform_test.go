@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestTransformRegistry_RegisterAndLookup 验证注册表：按扩展名注册/查询/覆盖。
@@ -96,7 +98,7 @@ func TestDownload_TransformNoParamsZeroRegression(t *testing.T) {
 	srv := newTestTransformServer(t, "hello.txt", "hello world")
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/download?filename=hello.txt")
+	resp, err := testutil.HTTPGet(srv.URL + "/download?filename=hello.txt")
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
@@ -119,7 +121,7 @@ func TestDownload_TransformThumbnailCache(t *testing.T) {
 	srv := newTestTransformServer(t, "pic.png", string(makeTestPNG(t, 512, 256)))
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/download?filename=pic.png&transform=thumb&width=128")
+	resp, err := testutil.HTTPGet(srv.URL + "/download?filename=pic.png&transform=thumb&width=128")
 	if err != nil {
 		t.Fatalf("GET transform: %v", err)
 	}
@@ -132,7 +134,7 @@ func TestDownload_TransformThumbnailCache(t *testing.T) {
 		t.Fatalf("缩略图内容为空")
 	}
 	// 二次请求走缓存（内容一致）。
-	resp2, err := http.Get(srv.URL + "/download?filename=pic.png&transform=thumb&width=128")
+	resp2, err := testutil.HTTPGet(srv.URL + "/download?filename=pic.png&transform=thumb&width=128")
 	if err != nil {
 		t.Fatalf("GET transform #2: %v", err)
 	}
@@ -142,7 +144,7 @@ func TestDownload_TransformThumbnailCache(t *testing.T) {
 		t.Fatalf("二次请求应走缓存内容一致, len1=%d len2=%d", len(first), len(second))
 	}
 	// 原文件不动：下载原文件仍为 PNG。
-	resp3, err := http.Get(srv.URL + "/download?filename=pic.png")
+	resp3, err := testutil.HTTPGet(srv.URL + "/download?filename=pic.png")
 	if err != nil {
 		t.Fatalf("GET original: %v", err)
 	}

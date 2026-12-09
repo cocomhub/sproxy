@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestHandler_PanicThroughRealChain 走**与生产相同顺序**的中间件链
@@ -41,7 +42,7 @@ func TestHandler_PanicThroughRealChain(t *testing.T) {
 	ts := httptest.NewServer(chain)
 	t.Cleanup(ts.Close)
 
-	resp, err := http.Get(ts.URL + "/boom")
+	resp, err := testutil.HTTPGet(ts.URL + "/boom")
 	if err != nil {
 		t.Fatalf("panic 应返回 500 而非断开连接：%v", err)
 	}
@@ -57,7 +58,7 @@ func TestHandler_PanicThroughRealChain(t *testing.T) {
 	if n := h.metrics.Requests5XX.Load(); n != 1 {
 		t.Fatalf("requests_5xx = %d，期望 1（每次 panic 恰好一次）", n)
 	}
-	okResp, err := http.Get(ts.URL + "/ok")
+	okResp, err := testutil.HTTPGet(ts.URL + "/ok")
 	if err != nil {
 		t.Fatalf("panic 后服务不可用：%v", err)
 	}

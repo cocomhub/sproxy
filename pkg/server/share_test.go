@@ -38,7 +38,7 @@ func TestShare_CreateAndAccess(t *testing.T) {
 
 	// 创建分享链接
 	reqBody := `{"filename":"shared.txt","ttl":"1h"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestShare_CreateAndAccess(t *testing.T) {
 	}
 
 	// 访问分享链接，直接下载文件
-	resp2, err := http.Get(url + "/s/" + token)
+	resp2, err := testutil.HTTPGet(url + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestShare_MissingFilename(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(`{}`))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestShare_InvalidToken(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/s/nonexistent_token")
+	resp, err := testutil.HTTPGet(url + "/s/nonexistent_token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestShare_NonExistentFile(t *testing.T) {
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
 	reqBody := `{"filename":"nonexistent.txt"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestShare_OneTime(t *testing.T) {
 
 	// 创建一次性分享
 	reqBody := `{"filename":"onetime.txt","one_time":true}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestShare_OneTime(t *testing.T) {
 	token := shareResp["token"].(string)
 
 	// 第一次下载应成功
-	resp2, err := http.Get(url + "/s/" + token)
+	resp2, err := testutil.HTTPGet(url + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestShare_OneTime(t *testing.T) {
 	}
 
 	// 第二次下载应返回 404（已删除）
-	resp3, err := http.Get(url + "/s/" + token)
+	resp3, err := testutil.HTTPGet(url + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestShare_List(t *testing.T) {
 
 	// 创建分享链接
 	reqBody := `{"filename":"list_test.txt","ttl":"1h"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ type shareListEntry struct {
 // fetchShareList 请求 /api/shares，断言 200 且非空，返回分享列表。
 func fetchShareList(t *testing.T, url string) []shareListEntry {
 	t.Helper()
-	resp, err := http.Get(url + "/api/shares")
+	resp, err := testutil.HTTPGet(url + "/api/shares")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestShare_Revoke(t *testing.T) {
 
 	// 创建分享
 	reqBody := `{"filename":"revoke_test.txt","ttl":"1h"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestShare_Revoke(t *testing.T) {
 	}
 
 	// 确认访问返回 404
-	resp3, err := http.Get(url + "/s/" + token)
+	resp3, err := testutil.HTTPGet(url + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}

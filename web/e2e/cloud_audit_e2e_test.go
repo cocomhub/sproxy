@@ -145,7 +145,7 @@ func clickFirstCloudRemove(t *testing.T, page playwright.Page) error {
 // assertCloudTaskCompleted 佐证云端任务已 completed（Go 侧网络证据）。
 func assertCloudTaskCompleted(t *testing.T, baseURL, wantFile string) {
 	t.Helper()
-	tresp, err := http.Get(baseURL + "/api/cloud/tasks")
+	tresp, err := testutil.HTTPGet(baseURL + "/api/cloud/tasks")
 	if err != nil {
 		t.Fatalf("GET /api/cloud/tasks: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestCloudDownload_DamagedBadge_RealLink(t *testing.T) {
 
 	// 轮询等完成 + 真实 API 的 integrity_status=damaged（服务端语义判定）。
 	testutil.WaitFor(t, 30*time.Second, func() bool {
-		tresp, err := http.Get(baseURL + "/api/cloud/tasks")
+		tresp, err := testutil.HTTPGet(baseURL + "/api/cloud/tasks")
 		if err != nil {
 			return false
 		}

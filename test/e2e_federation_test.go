@@ -92,7 +92,7 @@ hub:
 		}
 		baseURL = fmt.Sprintf("http://%s", addr)
 		ready := testutil.WaitForBool(5*time.Second, func() bool {
-			resp, err := http.Get(baseURL + "/healthz")
+			resp, err := testutil.HTTPGet(baseURL + "/healthz")
 			if err != nil {
 				return false
 			}

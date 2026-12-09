@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/meshview"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
@@ -198,7 +199,7 @@ func TestMeshACL_AnonymousActor(t *testing.T) {
 			MeshReaders: []VolumeMeshReaderConfig{{Node: "node-a", Fingerprint: testReaderFP, Owner: "anonymous"}},
 		}}}
 	})
-	resp, err := http.Get(baseURL + "/api/mesh/acl")
+	resp, err := testutil.HTTPGet(baseURL + "/api/mesh/acl")
 	if err != nil {
 		t.Fatalf("GET /api/mesh/acl: %v", err)
 	}
@@ -221,7 +222,7 @@ func TestMeshACL_RouteRegistered(t *testing.T) {
 		}}}
 	})
 
-	resp, err := http.Get(baseURL + "/api/mesh/acl")
+	resp, err := testutil.HTTPGet(baseURL + "/api/mesh/acl")
 	if err != nil {
 		t.Fatalf("GET /api/mesh/acl: %v", err)
 	}

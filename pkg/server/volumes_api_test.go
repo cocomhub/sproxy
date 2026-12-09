@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -83,7 +84,7 @@ func newVolumesAPIServer(t *testing.T, actor string, volumes []VolumeConfig, mod
 // listVolumes 请求 GET /api/volumes，返回状态码与解码响应。
 func listVolumes(t *testing.T, baseURL string) (int, volumesListResponse) {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/volumes")
+	resp, err := testutil.HTTPGet(baseURL + "/api/volumes")
 	if err != nil {
 		t.Fatalf("GET /api/volumes: %v", err)
 	}

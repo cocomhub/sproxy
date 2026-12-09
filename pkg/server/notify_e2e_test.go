@@ -14,6 +14,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestNotifyFeedEndpoint 集成：路由挂载 + Content-Type + XML 可解析 + token 门。
@@ -115,7 +116,7 @@ func TestNotifyEndpoints(t *testing.T) {
 	})
 	// 无凭据（allowInsecureLoopback）→ localMux 隧道内层或 authMiddleware……
 	// newTestServer 是 noAuth（allowInsecureLoopback）→ /api/notify/history 应可读。
-	resp, err := http.Get(url + "/api/notify/history")
+	resp, err := testutil.HTTPGet(url + "/api/notify/history")
 	if err != nil {
 		t.Fatalf("GET history: %v", err)
 	}

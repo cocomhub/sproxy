@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func TestDownloadChunk_FullFileViaChunks(t *testing.T) {
@@ -33,13 +35,13 @@ func TestDownloadChunk_FullFileViaChunks(t *testing.T) {
 		uploadChunk(t, url, uploadID, i, sha256hex(chunkData), chunkData)
 	}
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 
 	// 用分块下载重组
 	var assembled []byte
 	for offset := 0; offset < len(fileData); offset += int(chunkSize) {
 		length := min(int(chunkSize), len(fileData)-offset)
-		resp, err := http.Get(fmt.Sprintf("%s/download/chunk?filename=full-dl-chunked.bin&offset=%d&length=%d",
+		resp, err := testutil.HTTPGet(fmt.Sprintf("%s/download/chunk?filename=full-dl-chunked.bin&offset=%d&length=%d",
 			url, offset, length))
 		if err != nil {
 			t.Fatalf("download chunk at offset %d: %v", offset, err)
@@ -73,10 +75,10 @@ func TestDownloadChunk_OffsetBeyondFile(t *testing.T) {
 	uploadID := initSession(t, url, "small-dl.bin", int64(len(fileData)), fileChecksum)
 	uploadChunk(t, url, uploadID, 0, fileChecksum, fileData)
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 
 	// offset 超过 file size
-	resp, err := http.Get(url + "/download/chunk?filename=small-dl.bin&offset=100&length=10")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=small-dl.bin&offset=100&length=10")
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/netutil"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func TestTrashPurgeEndpoint(t *testing.T) {
@@ -154,7 +155,7 @@ func TestTrashPurgeEndpoint(t *testing.T) {
 func TestTrashList_EmptyIsEmptyArrayNotNull(t *testing.T) {
 	t.Parallel()
 	base, _ := newTestServerWithAllRoutes(t, nil)
-	resp, err := http.Get(base + "/api/trash")
+	resp, err := testutil.HTTPGet(base + "/api/trash")
 	if err != nil {
 		t.Fatalf("列回收站: %v", err)
 	}

@@ -243,7 +243,7 @@ access_keys:
 	// /ws accept 循环就绪由各 relay helper 的注册等待（waitNodeRegistered）间接证明。
 	ready := false
 	testutil.WaitFor(t, 30*time.Second, func() bool {
-		resp, err := http.Get(baseURL + "/healthz")
+		resp, err := testutil.HTTPGet(baseURL + "/healthz")
 		if err != nil {
 			return false
 		}

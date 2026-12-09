@@ -24,6 +24,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/syncexec"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -37,7 +38,7 @@ func seedSyncTask(t *testing.T, baseURL, remote, direction string) string {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	resp, err := http.Post(baseURL+"/api/sync/tasks", "application/json", bytes.NewReader(body))
+	resp, err := testutil.HTTPPost(baseURL+"/api/sync/tasks", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("POST /api/sync/tasks: %v", err)
 	}
@@ -92,7 +93,7 @@ func TestSyncCarrierBadge_RendersFromServerData(t *testing.T) {
 	taskID := seedSyncTask(t, baseURL, "r-direct", "push")
 
 	// 先确认服务端列表**确实**带出 carrierKind（端点契约；缺了下面的 UI 断言必然失败）。
-	listResp, err := http.Get(baseURL + "/api/sync/tasks")
+	listResp, err := testutil.HTTPGet(baseURL + "/api/sync/tasks")
 	if err != nil {
 		t.Fatalf("GET /api/sync/tasks: %v", err)
 	}

@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/server/share"
@@ -103,7 +104,7 @@ func t6bServer(t *testing.T, actor string, cfg *Config) (string, *Handlers, []st
 func t6bPostBatch(t *testing.T, baseURL, path string, body any) (int, files.BatchResponse) {
 	t.Helper()
 	data, _ := json.Marshal(body)
-	resp, err := http.Post(baseURL+path, contentTypeJSON, bytes.NewReader(data))
+	resp, err := testutil.HTTPPost(baseURL+path, contentTypeJSON, bytes.NewReader(data))
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
@@ -307,7 +308,7 @@ func TestT6b_Search_CrossVolumeResults(t *testing.T) {
 	_ = dirs
 
 	// search q=needle → 跨卷命中 main + disk2 各一条，条目带各自 volume。
-	resp, err := http.Get(url + "/api/files/search?q=needle")
+	resp, err := testutil.HTTPGet(url + "/api/files/search?q=needle")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +349,7 @@ func TestT6b_Search_ACLExcludedDefaultNotLeaked(t *testing.T) {
 		t.Fatalf("bob 上传 X-Volume=%q want disk2", hdr.Get("X-Volume"))
 	}
 
-	resp, err := http.Get(url + "/api/files/search?q=needle")
+	resp, err := testutil.HTTPGet(url + "/api/files/search?q=needle")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +404,7 @@ func TestT6b_Share_Disk2CreateAndAccess(t *testing.T) {
 	if token == "" {
 		t.Fatal("share token 为空")
 	}
-	resp, err := http.Get(url + "/s/" + token)
+	resp, err := testutil.HTTPGet(url + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +437,7 @@ func TestT6b_Share_DefaultOpenNormal(t *testing.T) {
 		t.Fatalf("mainfile X-Volume=%q want main", hdr.Get("X-Volume"))
 	}
 	shareResp := t6bCreateShare(t, url, "mainfile.txt", http.StatusOK)
-	resp, err := http.Get(url + "/s/" + shareResp.Token)
+	resp, err := testutil.HTTPGet(url + "/s/" + shareResp.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +470,7 @@ func TestT6b_Share_ACLExcludedDefaultCreate404(t *testing.T) {
 func t6bCreateShare(t *testing.T, baseURL, filename string, wantStatus int) share.CreateResponse {
 	t.Helper()
 	body := fmt.Sprintf(`{"filename":%q,"ttl":"1h"}`, filename)
-	resp, err := http.Post(baseURL+"/api/shares", contentTypeJSON, strings.NewReader(body))
+	resp, err := testutil.HTTPPost(baseURL+"/api/shares", contentTypeJSON, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("create share: %v", err)
 	}
@@ -519,7 +520,7 @@ func TestT6b_Mkdir_WritesToViewVolumeWhenDefaultExcluded(t *testing.T) {
 // t6bPostForm 以空 body POST 到 URL，返回状态与 body。
 func t6bPostForm(t *testing.T, baseURL, path string) (int, string) {
 	t.Helper()
-	resp, err := http.Post(baseURL+path, contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(baseURL+path, contentTypeJSON, nil)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
@@ -550,7 +551,7 @@ func TestT6b_Archive_InputLocatesDisk2(t *testing.T) {
 		t.Fatalf("disk.txt X-Volume=%q want disk2", hdr.Get("X-Volume"))
 	}
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["disk.txt"]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["disk.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +582,7 @@ func TestT6b_Archive_ACLExcludedDefaultInputSkipped(t *testing.T) {
 	}
 
 	reqBody := `{"files":["legacy.txt","visible.txt"]}`
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -624,7 +625,7 @@ func TestT6b_ArchiveDir_LocatesDisk2(t *testing.T) {
 		t.Fatalf("mydir/a.txt X-Volume=%q want disk2（main 满换卷）", hdr.Get("X-Volume"))
 	}
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=mydir")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=mydir")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +645,7 @@ func TestT6b_ArchiveDir_ACLExcludedDefaultNotFound(t *testing.T) {
 	url, _, _ := t6bServer(t, "bob", cfg)
 	seedVolumeFile(t, dirs[0], "bob", "user/legacydir/secret.txt", []byte("SECRET"))
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=legacydir")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=legacydir")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,7 +726,7 @@ func TestT6b_OrphanVersion_RestoreAfterFileDeleted(t *testing.T) {
 	// restore 从 disk2 版本恢复文件回 disk2。
 	verID := listed.Versions[0].VersionID
 	restoreURL := fmt.Sprintf("%s/api/versions/restore?filename=f.txt&version_id=%d", url, verID)
-	resp, err := http.Post(restoreURL, contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(restoreURL, contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +766,7 @@ func TestT6b_UploadStatus_FilenameProbesDisk2(t *testing.T) {
 		t.Fatalf("done.bin X-Volume=%q want disk2", hdr.Get("X-Volume"))
 	}
 
-	resp, err := http.Get(url + "/upload/status?filename=done.bin")
+	resp, err := testutil.HTTPGet(url + "/upload/status?filename=done.bin")
 	if err != nil {
 		t.Fatal(err)
 	}

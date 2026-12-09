@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // deleteVersionReq 发送 DELETE /api/versions?filename=&version_id=，返回状态与响应体。
@@ -111,7 +113,7 @@ func seedVersionedFileOnMain(t *testing.T, baseURL string, dirs []string, v1, v2
 func restoreVersionAndCrossVerify(t *testing.T, baseURL string, dirs []string, verID int64, v1 []byte) {
 	t.Helper()
 	restoreURL := fmt.Sprintf("%s/api/versions/restore?filename=cv.txt&version_id=%d", baseURL, verID)
-	resp, err := http.Post(restoreURL, contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(restoreURL, contentTypeJSON, nil)
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}

@@ -20,13 +20,14 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // fetchMetricsText 拉取指定 URL 的 /metrics 文本（twoVolumeServer 返回 string URL，
 // 不能直接用 metricsBody——后者要 *httptest.Server）。
 func fetchMetricsText(t *testing.T, baseURL string) string {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/metrics")
+	resp, err := testutil.HTTPGet(baseURL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}

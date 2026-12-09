@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestUploadChunk_OversizedMiddleChunk_BoundTruncates 覆盖 §8-B 非末片超长 chunk 防越界：
@@ -398,7 +399,7 @@ func TestUploadChunk_OversizedLastChunk_TruncatedToRemainder(t *testing.T) {
 	}
 	// 截断后 == total_size，complete 全文件校验通过。
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	cresp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	cresp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatal(err)
 	}

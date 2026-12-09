@@ -21,6 +21,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/otp"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // ---- 测试装配 ----
@@ -160,7 +161,7 @@ func doRegisterToURL(t *testing.T, url, owner string) (int, registerRespH) {
 	if owner != "" {
 		body = `{"owner":"` + owner + `"}`
 	}
-	resp, err := http.Post(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(body))
+	resp, err := testutil.HTTPPost(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("register POST: %v", err)
 	}
@@ -178,7 +179,7 @@ func registerHTTP(url, owner string) (int, registerRespH, error) {
 	if owner != "" {
 		body = `{"owner":"` + owner + `"}`
 	}
-	resp, err := http.Post(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(body))
+	resp, err := testutil.HTTPPost(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(body))
 	if err != nil {
 		return 0, registerRespH{}, err
 	}
@@ -593,7 +594,7 @@ func TestTOTPLogin_NoTOTPSecret_404(t *testing.T) {
 	t.Parallel()
 	url, _, _ := newRealTOTPServer(t, func(c *Config) { c.Registration.ForceTOTP = false }, nil, nil)
 	// 简单模式注册：响应含 sk/skey_id，无 base32_secret/TOTPSecret。
-	resp, err := http.Post(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(`{}`))
+	resp, err := testutil.HTTPPost(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("简单模式注册 POST: %v", err)
 	}
@@ -630,7 +631,7 @@ func TestTOTPLogin_NoTOTPSecret_404(t *testing.T) {
 		t.Fatalf("RequestTOTPNonce(#2): %v", err)
 	}
 	loginBody, _ := json.Marshal(map[string]any{"ak": simple.AK, "nonce": nonce2.Nonce, "code": "000000"})
-	lresp, lerr := http.Post(url+"/api/credentials/login", contentTypeJSON, strings.NewReader(string(loginBody)))
+	lresp, lerr := testutil.HTTPPost(url+"/api/credentials/login", contentTypeJSON, strings.NewReader(string(loginBody)))
 	if lerr != nil {
 		t.Fatalf("login POST: %v", lerr)
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/signaling"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 
@@ -32,7 +33,7 @@ func TestConfigAPI_WebTunnelField(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/config")
+	resp, err := testutil.HTTPGet(url + "/api/config")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestConfig_GetConfig(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/config")
+	resp, err := testutil.HTTPGet(url + "/api/config")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestConfig_UpdateMaxUploadBytes(t *testing.T) {
 	}
 
 	// GET 回显（配置显式可查）。
-	gr, gerr := http.Get(url + "/api/config")
+	gr, gerr := testutil.HTTPGet(url + "/api/config")
 	if gerr != nil {
 		t.Fatal(gerr)
 	}
@@ -297,7 +298,7 @@ func TestConfig_UpdateMaxFileMetaBytes(t *testing.T) {
 		t.Errorf("expected max_file_meta_bytes=20971520, got %d", cfg.MaxFileMetaBytes)
 	}
 
-	gr, gerr := http.Get(url + "/api/config")
+	gr, gerr := testutil.HTTPGet(url + "/api/config")
 	if gerr != nil {
 		t.Fatal(gerr)
 	}

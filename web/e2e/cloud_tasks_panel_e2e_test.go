@@ -46,7 +46,7 @@ func TestCloudTasksPanel_ShowsFailureAndRetries(t *testing.T) {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for time.Now().Before(deadline) && taskID == "" {
-		resp, err := http.Get(baseURL + "/api/cloud/tasks")
+		resp, err := testutil.HTTPGet(baseURL + "/api/cloud/tasks")
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}
@@ -391,7 +391,7 @@ func waitFailedTask(t *testing.T, baseURL string) {
 	defer tick.Stop()
 	deadline := time.After(20 * time.Second)
 	for {
-		resp, err := http.Get(baseURL + "/api/cloud/tasks")
+		resp, err := testutil.HTTPGet(baseURL + "/api/cloud/tasks")
 		if err == nil {
 			var payload struct {
 				Tasks []struct {

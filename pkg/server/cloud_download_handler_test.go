@@ -92,7 +92,7 @@ func TestCloudHandler_CreateDownloadTask(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"url": "https://example.com/file.zip", "filename": "file.zip"}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestCloudHandler_CreateDownloadTask_IntegrityMustPass(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"url": "https://example.com/force.png", "integrity_must_pass": true}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestCloudHandler_ListTasks(t *testing.T) {
 	mgr.CreateTask("url", "https://example.com/a.zip", "a.zip", 100, "", cloud.TaskParams{Save: true})
 	mgr.CreateTask("url", "https://example.com/b.zip", "b.zip", 200, "", cloud.TaskParams{Save: true})
 
-	resp, err := http.Get(ts.URL + "/api/cloud/tasks")
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/tasks")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestCloudHandler_GetTask(t *testing.T) {
 
 	task, _ := mgr.CreateTask("url", "https://example.com/file.zip", "file.zip", 100, "", cloud.TaskParams{Save: true})
 
-	resp, err := http.Get(ts.URL + "/api/cloud/tasks/" + task.ID)
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/tasks/" + task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestCloudHandler_GetTaskNotFound(t *testing.T) {
 	ts, _ := setupCloudTestServer(t)
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/api/cloud/tasks/nonexistent")
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/tasks/nonexistent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestCloudHandler_CancelTask(t *testing.T) {
 	task, _ := mgr.CreateTask("url", "https://example.com/file.zip", "file.zip", 100, "", cloud.TaskParams{Save: true})
 	task.Status = "downloading"
 
-	resp, err := http.Post(ts.URL+"/api/cloud/tasks/"+task.ID+"/cancel", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/tasks/"+task.ID+"/cancel", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestCloudHandler_ListTasksFilterByStatus(t *testing.T) {
 	t1.Status = "completed"
 	t2.Status = "failed"
 
-	resp, err := http.Get(ts.URL + "/api/cloud/tasks?status=completed")
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/tasks?status=completed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestCloudHandler_SSRFBlocked(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := strings.NewReader(`{"url": "` + tt.url + `"}`)
-			resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+			resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,7 +319,7 @@ func TestCloudHandler_PathTraversalBlocked(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"url": "https://example.com/file.zip", "filename": "../../../etc/passwd"}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestCloudHandler_BatchCreateDownload_Success(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/a.zip"}, {"url": "https://example.com/b.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestCloudHandler_BatchCreateDownload_Empty(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"urls": []}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestCloudHandler_BatchCreateDownload_InvalidJSON(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`not json`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestCloudHandler_BatchCreateDownload_MixedResults(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/valid.zip"}, {"url": "ftp://example.com/bad.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func TestCloudHandler_BatchCreateDownload_EmptyURL(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"urls": [{"url": ""}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestCloudHandler_BatchCreateDownload_PathTraversal(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/file.zip", "filename": "../../../etc/passwd"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestCloudHandler_BatchCreateDownload_Dedup(t *testing.T) {
 
 	// 提交相同 URL 两次
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/same.zip"}, {"url": "https://example.com/same.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestCloudHandler_BatchCreateDownload_AlwaysAsync(t *testing.T) {
 
 	// 小文件（< 20 MiB）在批量模式下也应返回 pending（异步）
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/small.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestCloudHandler_BatchCreateDownload_StorageFull(t *testing.T) {
 
 	// 请求 100 字节，超过 50 字节上限
 	body := strings.NewReader(`{"urls": [{"url": "https://example.com/big.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +600,7 @@ func TestCloudHandler_BatchCreateDownload_MaxLimit(t *testing.T) {
 		urls[i] = `{"url": "https://example.com/file` + strconv.Itoa(i) + `.zip"}`
 	}
 	body := strings.NewReader(`{"urls": [` + strings.Join(urls, ",") + `]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestCloudHandler_CancelNonexistent(t *testing.T) {
 	ts, _ := setupCloudTestServer(t)
 	defer ts.Close()
 
-	resp, err := http.Post(ts.URL+"/api/cloud/tasks/nonexistent/cancel", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/tasks/nonexistent/cancel", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +676,7 @@ func helperGroupCreateGetListArchive_createGroup(t *testing.T, ts *httptest.Serv
 			{"url": srvB.URL, "filename": "b.bin"},
 		},
 	})
-	resp, err := http.Post(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(string(body)))
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +698,7 @@ func helperGroupCreateGetListArchive_createGroup(t *testing.T, ts *httptest.Serv
 // completed、任务数为 2。
 func helperGroupCreateGetListArchive_getDetail(t *testing.T, ts *httptest.Server, group cloud.CloudTaskGroup) {
 	t.Helper()
-	resp, err := http.Get(ts.URL + "/api/cloud/groups/" + group.ID)
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/groups/" + group.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +724,7 @@ func helperGroupCreateGetListArchive_getDetail(t *testing.T, ts *httptest.Server
 // helperGroupCreateGetListArchive_list 查询组列表并断言恰好 1 个组。
 func helperGroupCreateGetListArchive_list(t *testing.T, ts *httptest.Server) {
 	t.Helper()
-	resp, err := http.Get(ts.URL + "/api/cloud/groups")
+	resp, err := testutil.HTTPGet(ts.URL + "/api/cloud/groups")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -746,7 +746,7 @@ func helperGroupCreateGetListArchive_list(t *testing.T, ts *httptest.Server) {
 func helperGroupCreateGetListArchive_archive(t *testing.T, ts *httptest.Server, mgr *cloud.CloudDownloadManager, group cloud.CloudTaskGroup) {
 	t.Helper()
 	archiveBody := `{"archive_name": "handler-group.tar.gz"}`
-	resp, err := http.Post(ts.URL+"/api/cloud/groups/"+group.ID+"/archive", contentTypeJSON, strings.NewReader(archiveBody))
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/groups/"+group.ID+"/archive", contentTypeJSON, strings.NewReader(archiveBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +769,7 @@ func helperGroupCreateGetListArchive_archive(t *testing.T, ts *httptest.Server, 
 	}
 
 	// archive_file 已落库到真实组对象
-	resp, err = http.Get(ts.URL + "/api/cloud/groups/" + group.ID)
+	resp, err = testutil.HTTPGet(ts.URL + "/api/cloud/groups/" + group.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +794,7 @@ func TestCloudHandler_ResumeTaskEndpoint(t *testing.T) {
 
 	// 提交一个必然失败的异步任务
 	body := strings.NewReader(`{"url": "` + srv404.URL + `"}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +811,7 @@ func TestCloudHandler_ResumeTaskEndpoint(t *testing.T) {
 	}
 
 	// resume 失败任务 → 200
-	resp, err = http.Post(ts.URL+"/api/cloud/tasks/"+task.ID+"/resume", contentTypeJSON, strings.NewReader(`{"force": true}`))
+	resp, err = testutil.HTTPPost(ts.URL+"/api/cloud/tasks/"+task.ID+"/resume", contentTypeJSON, strings.NewReader(`{"force": true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +821,7 @@ func TestCloudHandler_ResumeTaskEndpoint(t *testing.T) {
 	resp.Body.Close()
 
 	// resume 不存在任务 → 404
-	resp, err = http.Post(ts.URL+"/api/cloud/tasks/nonexistent/resume", contentTypeJSON, strings.NewReader("{}"))
+	resp, err = testutil.HTTPPost(ts.URL+"/api/cloud/tasks/nonexistent/resume", contentTypeJSON, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -861,7 +861,7 @@ func TestCloudHandler_BatchAndGroup_ConfigurableMaxLimit(t *testing.T) {
 	}
 
 	// 批量：3 个 URL 超过配置上限 2 → 400
-	resp, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, strings.NewReader(`{"urls": `+urlsArrayJSON(3)+`}`))
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, strings.NewReader(`{"urls": `+urlsArrayJSON(3)+`}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +875,7 @@ func TestCloudHandler_BatchAndGroup_ConfigurableMaxLimit(t *testing.T) {
 	}
 
 	// 批量：2 个 URL 未超限 → 200
-	resp2, err := http.Post(ts.URL+"/api/cloud/download/batch", contentTypeJSON, strings.NewReader(`{"urls": `+urlsArrayJSON(2)+`}`))
+	resp2, err := testutil.HTTPPost(ts.URL+"/api/cloud/download/batch", contentTypeJSON, strings.NewReader(`{"urls": `+urlsArrayJSON(2)+`}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -886,7 +886,7 @@ func TestCloudHandler_BatchAndGroup_ConfigurableMaxLimit(t *testing.T) {
 	}
 
 	// 组：3 个 URL 超过配置上限 2 → 400
-	resp3, err := http.Post(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(`{"name":"g","urls": `+urlsArrayJSON(3)+`}`))
+	resp3, err := testutil.HTTPPost(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(`{"name":"g","urls": `+urlsArrayJSON(3)+`}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func TestCloudHandler_CreateGroup_NormalizesURL(t *testing.T) {
 	// 大写 scheme 应被规范化为小写 http://；端口 1 使下载连接被拒、快速失败，
 	// 不依赖外部网络（断言只看任务创建时的 URL）
 	body := strings.NewReader(`{"name":"g1","urls":[{"url":"HTTP://127.0.0.1:1/file.zip"}]}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/groups", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/groups", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -972,7 +972,7 @@ func TestCloudHandler_CreateDownloadTask_507OnTenantQuota(t *testing.T) {
 	defer ts.Close()
 
 	body := strings.NewReader(`{"url": "https://example.com/big.bin", "filename": "big.bin"}`)
-	resp, err := http.Post(ts.URL+"/api/cloud/download", contentTypeJSON, body)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/download", contentTypeJSON, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1076,7 +1076,7 @@ func TestCloudHandler_CreateGroup_PassesThreeParams(t *testing.T) {
 		"save":           false,
 		"download_local": false,
 	})
-	resp, err := http.Post(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(string(body)))
+	resp, err := testutil.HTTPPost(ts.URL+"/api/cloud/groups", contentTypeJSON, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}

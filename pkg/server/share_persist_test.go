@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // assemblyShareTest 手工装配带持久化的分享服务（复用 RegisterRoutes），返回 URL 与 Handlers。
@@ -56,7 +58,7 @@ func TestShare_Persist_AssemblyRestartRestores(t *testing.T) {
 		"X-File-Checksum": sha256hex(body),
 	})
 	reqBody := `{"filename":"p.txt","ttl":"1h"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +78,7 @@ func TestShare_Persist_AssemblyRestartRestores(t *testing.T) {
 	// 第二次装配（同一根目录）：分享 token 应恢复并可访问（内容一致）。
 	url2, h2 := assemblyShareTest(t, root)
 	defer func() { _ = h2.Close() }()
-	resp2, err := http.Get(url2 + "/s/" + token)
+	resp2, err := testutil.HTTPGet(url2 + "/s/" + token)
 	if err != nil {
 		t.Fatal(err)
 	}

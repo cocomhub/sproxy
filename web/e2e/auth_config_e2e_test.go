@@ -160,7 +160,7 @@ type simpleRegisterResult struct {
 // registerSimpleOwner Go 侧注册 owner（简单分支返回 sk），使凭据 ring 非空。
 func registerSimpleOwner(t *testing.T, baseURL string) simpleRegisterResult {
 	t.Helper()
-	resp, err := http.Post(baseURL+"/api/credentials/register", "application/json",
+	resp, err := testutil.HTTPPost(baseURL+"/api/credentials/register", "application/json",
 		strings.NewReader(`{"owner":"bar-owner"}`))
 	if err != nil {
 		t.Fatalf("register: %v", err)

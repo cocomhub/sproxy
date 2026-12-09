@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/xfertest"
@@ -114,7 +115,7 @@ func TestHubNodesHandler_Enabled(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/hub/nodes")
+	resp, err := testutil.HTTPGet(srv.URL + "/api/hub/nodes")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func TestHubStatsHandler_Enabled(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/hub/stats")
+	resp, err := testutil.HTTPGet(srv.URL + "/api/hub/stats")
 	if err != nil {
 		t.Fatal(err)
 	}

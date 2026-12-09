@@ -175,7 +175,7 @@ func TestFederationEndpoint_AuthRequired(t *testing.T) {
 	ts := httptest.NewServer(h.Handler())
 	t.Cleanup(func() { ts.Close(); _ = h.Close() })
 
-	resp, err := http.Get(ts.URL + "/api/hub/federation/nodes")
+	resp, err := testutil.HTTPGet(ts.URL + "/api/hub/federation/nodes")
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestDualHubPeering_NodesVisible(t *testing.T) {
 	hA.SetFederationClient(fcA)
 
 	// A 的 /api/hub/nodes 应同时含 node-a（本地）与 node-b（联邦）。
-	resp, err := http.Get(tsA.URL + "/api/hub/nodes")
+	resp, err := testutil.HTTPGet(tsA.URL + "/api/hub/nodes")
 	if err != nil {
 		t.Fatalf("GET /api/hub/nodes: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestDualHubPeering_MeshNotLeaked(t *testing.T) {
 	hA.SetFederationClient(fcA)
 
 	// A 的默认 mesh 调用方只能看到默认 mesh 节点：node-a + node-public，绝无 node-secret。
-	resp, err := http.Get(tsA.URL + "/api/hub/nodes")
+	resp, err := testutil.HTTPGet(tsA.URL + "/api/hub/nodes")
 	if err != nil {
 		t.Fatalf("GET /api/hub/nodes: %v", err)
 	}

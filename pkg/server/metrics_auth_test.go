@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/netutil"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"log/slog"
 )
@@ -28,7 +29,7 @@ func TestMetricsTokenAuth(t *testing.T) {
 	// 场景 1：未配置 → 匿名可读。
 	{
 		url, _, _ := newTestServer(t, nil)
-		resp, err := http.Get(url + "/metrics")
+		resp, err := testutil.HTTPGet(url + "/metrics")
 		if err != nil {
 			t.Fatalf("GET /metrics: %v", err)
 		}
@@ -77,7 +78,7 @@ func TestMetricsTokenAuth(t *testing.T) {
 	{
 		const tok = "another-token"
 		url, _, _ := newTestServer(t, func(c *Config) { c.MetricsToken = tok })
-		resp, err := http.Get(url + "/healthz")
+		resp, err := testutil.HTTPGet(url + "/healthz")
 		if err != nil {
 			t.Fatalf("GET /healthz: %v", err)
 		}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
@@ -118,7 +119,7 @@ func Example_emptyKeyUnauthorized() {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	resp, err := http.Post(server.URL+"/tunnel", "application/octet-stream", nil)
+	resp, err := testutil.HTTPPost(server.URL+"/tunnel", "application/octet-stream", nil)
 	if err != nil {
 		fmt.Println("error:", err)
 		return
@@ -174,7 +175,7 @@ func Example_tamperDetection() {
 	defer server.Close()
 
 	// 发送损坏的帧（非法 metadata），服务端应返回 400
-	resp, err := http.Post(server.URL+"/tunnel", "application/x-tunnel-frame", bytes.NewReader([]byte("corrupted frame data")))
+	resp, err := testutil.HTTPPost(server.URL+"/tunnel", "application/x-tunnel-frame", bytes.NewReader([]byte("corrupted frame data")))
 	if err != nil {
 		fmt.Println("error:", err)
 		return
