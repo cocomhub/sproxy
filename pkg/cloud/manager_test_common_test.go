@@ -186,6 +186,24 @@ func (a cloudTestStorageManager) MaxBytes() int64      { return a.m.MaxBytes() }
 // newCloudTestManager 创建测试 CloudDownloadManager（env 自动装配）。
 // opts 可选：测试注入构造 opt（如 RemoveFile）——**只能在创建时注入**（用户裁定
 // 2026-10-07：禁止测试依赖全局函数/并发修改包级 seam，注入走结构体内部变量）。
+// mustTaskDir 返回 owner/task 的**云端任务目录**；租户未装配属于**夹具缺陷**（不是可跳过的
+// 环境条件）——测试管理器必须能解析 tenants，否则「造产物」的用例会静默跳过、失去覆盖。
+//
+// 为什么要 helper（2026-12-09 收敛）：此前 10 处各写一遍
+//
+//	dir := mgr.TaskDirFor(...)
+//	if dir == "" { t.Skip("租户目录不可用（测试环境）") }
+//
+// —— 一是重复，二是 `t.Skip` 会把**夹具回归**伪装成「环境不支持」，让覆盖悄悄消失。
+func mustTaskDir(t *testing.T, mgr *CloudDownloadManager, owner, taskID string) string {
+	t.Helper()
+	dir := mgr.TaskDirFor(owner, taskID)
+	if dir == "" {
+		t.Fatalf("夹具缺陷：TaskDirFor(%q,%q) 返回空（测试管理器必须装配 tenants）", owner, taskID)
+	}
+	return dir
+}
+
 func newCloudTestManager(t *testing.T, storageRoot string, sm *capacity.StorageManager, cfg *CloudDownloadConfig, opts ...CloudManagerOptions) (*CloudDownloadManager, *cloudTestEnv) {
 	t.Helper()
 	env := newCloudTestEnv(t, storageRoot)

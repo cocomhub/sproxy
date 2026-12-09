@@ -31,10 +31,7 @@ func TestCleanupExpired_ArtifactsExpireRecordRetained(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	// 造产物 + 终态 + 过期。
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if werr := writeFileForTest(filepath.Join(dir, task.Filename), 1024); werr != nil {
 		t.Fatalf("产物: %v", werr)
 	}

@@ -39,10 +39,7 @@ func TestSettleArtifactsOnFail_NoRaceWithSaveTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	// 造 .partial：让 settle 走「保留断点 + 写诊断」这条会碰 task 字段的路径。
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)

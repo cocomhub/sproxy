@@ -24,10 +24,7 @@ func TestKeepPartialOnFail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := m.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, m, task.Owner, task.ID)
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)
 	}
@@ -82,10 +79,7 @@ func TestSettleArtifacts_KeepsPartialOnTransient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)
 	}
@@ -141,10 +135,7 @@ func TestSettleArtifacts_DeletionClearsPartialDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)
 	}
@@ -179,10 +170,7 @@ func TestDiscardPartialOnFail_ReleasesQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)
 	}
@@ -223,10 +211,7 @@ func TestSettleArtifacts_PersistsDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := mkdirAllAndWritePartial(dir, task.Filename); merr != nil {
 		t.Fatalf("造断点: %v", merr)
 	}
