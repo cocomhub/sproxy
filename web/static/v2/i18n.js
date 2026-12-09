@@ -77,10 +77,9 @@
   };
 
   var ZH2EN = {
-    "按": "Sort by ",
-    "升序排序": " ascending",
-    "当前降序，按下改为升序": ": currently descending, press for ascending",
-    "当前升序，按下改为降序": ": currently ascending, press for descending",
+    "按{{col}}升序排序": "Sort by {{col}} ascending",
+    "{{col}}当前降序，按下改为升序": "{{col}}: currently descending, press for ascending",
+    "{{col}}当前升序，按下改为降序": "{{col}}: currently ascending, press for descending",
     "筛选已应用：": "Filter applied: ",
     "直接跳转到第 N 个分区": "Jump straight to section N",
     "切换到上一个 / 下一个分区": "Switch to the previous / next section",

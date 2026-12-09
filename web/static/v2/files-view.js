@@ -321,19 +321,26 @@
     // 表头的 `aria-label` 必须是**动态**的（2026-12-07，人工使用体验 / 无障碍）：
     // HTML 里写死「按名称排序」⇒ 一旦已按名称降序，读屏仍说「按名称排序」，
     // 用户不知道再按一次会发生什么，也不知道当前是升序还是降序（`aria-sort` 虽在，
-    // 但静态 aria-label 会覆盖单元格内文，箭头符号也不会被朗读）。
+    // 但静态 aria-label 覆盖单元格内文，箭头符号也不会被朗读）。
     // 口径与主题切换一致：`aria-label` 描述「按下去会变成什么」，当前状态由 `aria-sort` 承担。
+    // **整句模板 + 命名占位符**（不拼接变量）：i18n 词典里是 `按{{col}}升序排序` 等整句，
+    // 英文模式下语序不同也能正确翻译（拼接会把中文碎片留在 aria-label 里 —— 实测 i18n 属性门禁抓到）。
     var COL = { name: '名称', size: '大小', time: '修改时间' };
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
     Array.prototype.forEach.call(document.querySelectorAll('th.sortable'), function (th) {
       var fld = th.getAttribute('data-sort');
       var active = fld === state.sort;
       var desc = active && state.order === 'desc';
       th.setAttribute('aria-sort', active ? (desc ? 'descending' : 'ascending') : 'none');
       var col = COL[fld] || fld || '';
-      var label;
-      if (!active) { label = '按' + col + '升序排序'; }
-      else if (desc) { label = col + '当前降序，按下改为升序'; }
-      else { label = col + '当前升序，按下改为降序'; }
+      var tpl;
+      if (!active) { tpl = '按{{col}}升序排序'; }
+      else if (desc) { tpl = '{{col}}当前降序，按下改为升序'; }
+      else { tpl = '{{col}}当前升序，按下改为降序'; }
+      // 列名是**中文词条**（不是 DICT 的短 key）⇒ 用 `text()`（lookup，走 ZH2EN）翻译；
+      // `t()` 查的是 DICT[lang] 的 key 表，对中文词条返回原串（编译期已实测：英文模式会留下中文列名）。
+      var colText = (I && I.text) ? (I.text(col) || col) : col;
+      var label = (I && I.tp) ? I.tp(tpl, { col: colText }) : tpl;
       th.setAttribute('aria-label', label);
       th.title = label;
     });
@@ -582,6 +589,8 @@
   }
 
   function init() {
+    // 语言切换后重算表头 aria-label/title（它们是**动态文案**，applyAttrs 只处理静态 data-i18n-*）。
+    if (typeof window !== 'undefined') { window.addEventListener('v2:lang', renderSortMarks); }
     // 恢复上次排序（视图偏好，跨刷新保留）。
     var saved = readSort();
     state.sort = saved.sort;
