@@ -208,16 +208,10 @@ func TestNew_ACMEManager_EmptyDomainsList(t *testing.T) {
 }
 
 func TestNew_SelfSignedManager(t *testing.T) {
-	// 使用临时目录作为工作目录，避免污染 CWD
-	origDir, wErr := os.Getwd()
-	if wErr != nil {
-		t.Fatalf("failed to get CWD: %v", wErr)
-	}
-	dir := t.TempDir()
-	if wErr := os.Chdir(dir); wErr != nil {
-		t.Fatalf("failed to chdir: %v", wErr)
-	}
-	t.Cleanup(func() { os.Chdir(origDir) })
+	// 使用临时目录作为工作目录，避免污染 CWD。
+	// `t.Chdir` 自动用 Cleanup 恢复、并**禁止 t.Parallel**（进程级 CWD 不可并发）——
+	// 手写 os.Chdir + t.Cleanup 做不到后者，R18 串行门禁也扫不到（2026-12-09 收敛）。
+	t.Chdir(t.TempDir())
 
 	cfg := &Config{
 		AutoTLS: true,

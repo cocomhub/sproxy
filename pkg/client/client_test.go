@@ -967,8 +967,11 @@ func TestFileClient_Download_ToSpecifiedPath(t *testing.T) {
 }
 
 // TestFileClient_Download_EmptyOutputPath 验证空 outputPath 默认使用 filename 作为下载路径。
+//
+// **不并行**：本用例切换进程级 CWD（`t.Chdir`）——在 `t.Parallel()` 下那是数据竞争
+// （其它并行用例的相对路径会跟着漂移）。此前用 `os.Chdir` + Cleanup，编译器与门禁都发现不了，
+// 换成 `t.Chdir` 后 testing 直接拒绝并行（正是我们要的信号）。
 func TestFileClient_Download_EmptyOutputPath(t *testing.T) {
-	t.Parallel()
 	ts, _ := newMockServer(t)
 
 	// 先上传一个文件
@@ -981,13 +984,9 @@ func TestFileClient_Download_EmptyOutputPath(t *testing.T) {
 		t.Fatalf("upload failed: %v", err)
 	}
 
-	// 切换到临时目录，避免下载到 CWD
+	// 切换到临时目录，避免下载到 CWD（t.Chdir 自动恢复且禁止并行）。
 	tmpDir := t.TempDir()
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chdir(origDir) })
+	t.Chdir(tmpDir)
 
 	// 传入空 outputPath，应使用 filename 作为路径
 	if err := c.Download(t.Context(), "empty_output_test.txt", ""); err != nil {

@@ -275,11 +275,12 @@ func TestEnvRestore_HadValue(t *testing.T) {
 // Info 而非误导性 Warn（审查 Minor-5 防回归：env unset ≠ 显式 none）。
 // 捕获 build 日志判别层级与文案。
 func TestWarn_none_WhenNotSet(t *testing.T) {
-	// 先 unset（t.Setenv 只对显式设置有效；用 os.Unsetenv + t.Cleanup 恢复）
-	prev, had := os.LookupEnv("OTEL_TRACES_EXPORTER")
-	if had {
-		t.Cleanup(func() { os.Setenv("OTEL_TRACES_EXPORTER", prev) })
-		os.Unsetenv("OTEL_TRACES_EXPORTER")
+	// 先 unset（`testing` 没有 `t.Unsetenv`：t.Setenv 只表达「设置」）。
+	// `t.Setenv` 在这里的唯一作用是**登记恢复 + 禁止 t.Parallel**（进程级环境变量不可并发），
+	// 随后的 os.Unsetenv 才是本用例真正要的状态。
+	t.Setenv("OTEL_TRACES_EXPORTER", "")
+	if uerr := os.Unsetenv("OTEL_TRACES_EXPORTER"); uerr != nil {
+		t.Fatalf("unset OTEL_TRACES_EXPORTER: %v", uerr)
 	}
 
 	var buf strings.Builder
