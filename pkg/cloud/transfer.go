@@ -420,7 +420,12 @@ func (m *CloudDownloadManager) recordBypassState(env *transferEnv, size int64, c
 // 放宽读侧比对，极端性能场景）。
 func (m *CloudDownloadManager) readbackVerify(env *transferEnv) error {
 	if m.config.SkipVerify {
-		return nil // 显式跳过读侧校验（meta 恒生成，仅校验放宽）
+		// 显式跳过读侧校验（meta 恒生成，仅校验放宽）。**必须留痕**：这是「放弃跨边界
+		// 完整性校验」的动作，静默跳过会让「数据损坏却全绿」无从追查（配置是 opt-in，
+		// 但每次跳过都应可归因：任务/卷/路径/大小）。
+		m.logger.Warn("已按 trusted_volume.skip_verify 跳过转存读侧校验",
+			"task", env.task.ID, "path", env.rel, "size", env.task.TotalSize)
+		return nil
 	}
 	// E-m1 修复：Checksum=="" 门禁只对**流式回落**有意义（比对基准是 result.Checksum）；
 	// verifyByFileMeta 比对的完全是卷内 meta（与源 checksum 无关），无 checksum 下载器
