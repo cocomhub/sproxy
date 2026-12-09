@@ -36,3 +36,4 @@ pkg/volume/registry/views.go	1	U2 统一取卷入口 VolumeView：`sv.FS()` 取*
 pkg/server/externalsource/source.go	1	外部卷下载源：只读探测（下放 P3）
 pkg/server/filesphys/footprinter.go	1	物理足迹适配器：只读 `set.VolumeView(name, ViewUser)` 取**已装饰的用户视图**（与装配层 externalFSFor 同源），用于量化真实物理占用；不写入、不触碰封印，也不绕过 Guard/Wrap。
 pkg/server/searchview/externalfs.go	1	外部卷 FS 取用下沉 searchview（ExternalFS）：filesVolumeSet.ExternalFS 的唯一实现，供 tags/meta 与搜索索引直读访问文件所在外部卷；经装配层可信链/封印视图
+pkg/server/externalops/ops.go	4	外部卷对象操作（Delete/Probe/Stat/Copy/Mkdir/RemoveDir/Rename/Meta*）：统一经 externalFS（VolumeView(ViewUser) 的 Guard(Wrap) 封印视图），不解裸后端
