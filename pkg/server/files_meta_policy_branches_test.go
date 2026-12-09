@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
+
 	"github.com/cocomhub/sproxy/pkg/server/backupview"
 
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -33,6 +35,7 @@ type metaPolicyFixture struct {
 	h    *Handlers
 	root *storage.Root
 	p    filesMetaPolicy
+	svc  filesmeta.Service
 }
 
 // newMetaPolicyFixture 建立夹具并把 content 写入 root 相对 rel（父目录自动创建）。
@@ -67,7 +70,7 @@ func newMetaPolicyFixture(t *testing.T, modify func(*Config), rel string, conten
 	if werr = f.Close(); werr != nil {
 		t.Fatalf("关闭主文件: %v", werr)
 	}
-	return &metaPolicyFixture{h: h, root: root, p: filesMetaPolicy{h: h}}
+	return &metaPolicyFixture{h: h, root: root, p: filesMetaPolicy{h: h}, svc: h.metaPolicy()}
 }
 
 // writeSidecar 直写 sidecar 原始字节（用于构造损坏/陈旧 sidecar）。
@@ -336,14 +339,14 @@ func TestFilesMetaPolicy_WriteMetaBlobErrors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newMetaPolicyFixture(t, nil, "user/b.bin", []byte("payload"))
-	fm, err := f.p.computeMeta(ctx, f.root, "user/b.bin")
+	fm, err := f.svc.ComputeMetaForTest(ctx, f.root, "user/b.bin")
 	if err != nil {
 		t.Fatalf("computeMeta: %v", err)
 	}
 
 	bad := *fm
 	bad.Extra = map[string]any{"chan": make(chan int)}
-	if err := f.p.writeMetaBlob(ctx, "alice", f.root, meta.MetaPath("user/b.bin"), &bad); err == nil {
+	if err := f.svc.WriteMetaBlobForTest(ctx, "alice", f.root, meta.MetaPath("user/b.bin"), &bad); err == nil {
 		t.Fatal("不可序列化的 extra 必须报错")
 	}
 
@@ -355,10 +358,10 @@ func TestFilesMetaPolicy_WriteMetaBlobErrors(t *testing.T) {
 	if berr = blocker.Close(); berr != nil {
 		t.Fatalf("关闭占位文件: %v", berr)
 	}
-	if err := f.p.writeMetaBlob(ctx, "alice", f.root, meta.MetaPath("user/b.bin"), fm); err == nil {
+	if err := f.svc.WriteMetaBlobForTest(ctx, "alice", f.root, meta.MetaPath("user/b.bin"), fm); err == nil {
 		t.Fatal("meta 桶不可用时 writeMetaBlob 必须报错")
 	}
-	if err := f.p.atomicWriteMeta(f.root, meta.MetaPath("user/b.bin"), []byte("{}")); err == nil {
+	if err := f.svc.AtomicWriteMetaForTest(f.root, meta.MetaPath("user/b.bin"), []byte("{}")); err == nil {
 		t.Fatal("目标路径不可创建时 atomicWriteMeta 必须报错")
 	}
 }

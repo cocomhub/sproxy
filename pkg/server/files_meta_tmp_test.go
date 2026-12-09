@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -52,12 +54,8 @@ func TestFilesMetaPolicy_SweepMetaTmp(t *testing.T) {
 
 	// 用**本地** deps（不触碰包级节流状态）⇒ 本用例可 t.Parallel() 且不受其它用例影响。
 	var last atomic.Int64
-	deps := metaTmpSweepDeps{
-		last:     &last,
-		throttle: time.Minute,
-		readDir:  func(r *storage.Root, d string) ([]os.DirEntry, error) { return r.ReadDir(d) },
-	}
-	(filesMetaPolicy{}).sweepMetaTmpWith(deps, root, mrel)
+	filesmeta.Service{}.SweepMetaTmpWithForTest(&last, time.Minute,
+		func(r *storage.Root, d string) ([]os.DirEntry, error) { return r.ReadDir(d) }, root, mrel)
 
 	for _, o := range orphans {
 		if _, err := root.Stat(o); !errors.Is(err, os.ErrNotExist) {
@@ -100,18 +98,14 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 	// 自然过期；节流状态也放本地 ⇒ 与并行用例完全隔离。
 	var reads atomic.Int64
 	var last atomic.Int64
-	deps := metaTmpSweepDeps{
-		last:     &last,
-		throttle: time.Hour,
-		readDir: func(r *storage.Root, d string) ([]os.DirEntry, error) {
-			reads.Add(1)
-			return r.ReadDir(d)
-		},
+	readDir := func(r *storage.Root, d string) ([]os.DirEntry, error) {
+		reads.Add(1)
+		return r.ReadDir(d)
 	}
 
-	p := filesMetaPolicy{}
+	p := filesmeta.Service{}
 	plant(mrel+".tmp.1", "orphan-1")
-	p.sweepMetaTmpWith(deps, root, mrel)
+	p.SweepMetaTmpWithForTest(&last, time.Hour, readDir, root, mrel)
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("首次应枚举 1 次, got %d", got)
 	}
@@ -121,7 +115,7 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 
 	// 窗口内第二次：**不得**再枚举；孤儿保留（惰性降级）。
 	plant(mrel+".tmp.2", "orphan-2")
-	p.sweepMetaTmpWith(deps, root, mrel)
+	p.SweepMetaTmpWithForTest(&last, time.Hour, readDir, root, mrel)
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("节流窗口内不应再枚举目录, reads=%d", got)
 	}
@@ -131,7 +125,7 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 
 	// 窗口过期（模拟）：恢复清扫。
 	last.Store(0)
-	p.sweepMetaTmpWith(deps, root, mrel)
+	p.SweepMetaTmpWithForTest(&last, time.Hour, readDir, root, mrel)
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("窗口过后应再枚举, reads=%d", got)
 	}

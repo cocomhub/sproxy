@@ -525,13 +525,3 @@ func TestExternalCopyKeys_UnknownVolumeAndUnauthorized(t *testing.T) {
 		t.Fatal("未知卷应回落 ok=false")
 	}
 }
-
-// TestFilesMetaPolicy_NilHandlerGuards 验证 meta policy 在未装配 Handlers 时（warn* 分支）
-// 不 panic：可观测性辅助必须容忍 nil logger。
-func TestFilesMetaPolicy_NilHandlerGuards(t *testing.T) {
-	t.Parallel()
-	p := filesMetaPolicy{h: &Handlers{}}
-	p.warnStaleMeta("user/a.bin", 1, 2)
-	p.warnDegrade("读取失败", "user/a.bin", os.ErrClosed)
-	p.warnDegradeDebug("sidecar 缺失", "user/a.bin", os.ErrNotExist)
-}

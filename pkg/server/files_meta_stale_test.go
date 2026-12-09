@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -145,7 +147,7 @@ func TestSeekEndSize(t *testing.T) {
 		t.Fatalf("打开: %v", err)
 	}
 	defer f.Close()
-	n, serr := seekEndSize(f)
+	n, serr := filesmeta.SeekEndSizeForTest(f)
 	if serr != nil || n != 10 {
 		t.Fatalf("seekEndSize = %d, %v；want 10, nil", n, serr)
 	}
