@@ -330,7 +330,7 @@ func validateServices(svcs []Service) []Service {
 // base 必须等于 Meta.RealNodeID 且持有该真实节点 per-node secret 的 HMAC 证明，
 // 否则拒绝注册（fail-closed）。否则任何已准入节点可注册 disc-<victim>-<nano>
 // 冒充 victim，污染对端 accept 侧链路池实现 MITM。
-func (s *HubServer) registerNode(reg *RegisterFrame, m *mux.Mux) (NodeInfo, error) {
+func (s *HubServer) buildNodeRegistration(reg *RegisterFrame, m *mux.Mux) (NodeInfo, error) {
 	info, err := s.buildNodeIdentity(reg, m)
 	if err != nil {
 		return NodeInfo{}, err
@@ -348,11 +348,31 @@ func (s *HubServer) registerNode(reg *RegisterFrame, m *mux.Mux) (NodeInfo, erro
 	info.Mesh = mesh
 	// 保存注册帧声明的能力标志（深拷贝防引用共享：reg.Capabilities 后续可能被调用方复用/修改）。
 	info.Capabilities = append([]string(nil), reg.Capabilities...)
-	s.rt.Add(mesh, info, validateServices(reg.Meta.Services))
-	// 节点发现表（DHT）喂入：路由表仍权威，DHT 仅作候选节点来源（供 /api/hub/nodes
-	// 合并发现）。注册失败不阻断连接。只喂入稳定真实节点（见 feedDHT 内注释）。
-	s.feedDHT(mesh, info, reg.NodeID)
 	return info, nil
+}
+
+// registerNode = 构造身份 + 入表（**不涉及 ACK**）。
+//
+// 生产路径（handleRegisteredConnection）不用它：那里必须在 ACK 之后才让节点对外可见
+// （见该函数的顺序说明）。保留本组合函数是因为它是「注册即入表」的语义单元，
+// 被既有单测直接使用。
+func (s *HubServer) registerNode(reg *RegisterFrame, m *mux.Mux) (NodeInfo, error) {
+	info, err := s.buildNodeRegistration(reg, m)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	s.publishNodeRegistration(reg, info)
+	return info, nil
+}
+
+// publishNodeRegistration 把节点放进路由表并喂入发现表（DHT）。
+//
+// 路由表仍是权威，DHT 仅作候选节点来源（供 /api/hub/nodes 合并发现）；
+// DHT 失败不阻断连接（只喂入稳定真实节点，见 feedDHT 注释）。
+func (s *HubServer) publishNodeRegistration(reg *RegisterFrame, info NodeInfo) {
+	mesh := accesskey.ParseMesh(reg.AccessKey)
+	s.rt.Add(mesh, info, validateServices(reg.Meta.Services))
+	s.feedDHT(mesh, info, reg.NodeID)
 }
 
 // buildNodeIdentity 初始化基础 NodeInfo（ID/Mux/Connected/Addr），并对 disc 临时
@@ -716,22 +736,24 @@ func (s *HubServer) handleRegisteredConnection(ctx context.Context, conn xfer.Co
 	m := mux.New(conn, mux.RoleListener)
 	defer m.Close()
 
-	info, err := s.registerNode(reg, m)
+	info, err := s.buildNodeRegistration(reg, m)
 	if err != nil {
 		// fail-closed：disc 临时身份防冒充校验失败（或注册表异常）→ REG_ERR 拒绝，
 		// 不注册节点。客户端按 REG_ERR 判终态/重试。
 		s.logger.Warn("节点注册被拒绝", "node", reg.NodeID, "error", err)
 		return sendRegErr(err.Error())
 	}
-	s.logger.Info("中继节点已注册", "node", reg.NodeID, "addr", info.Addr)
-
-	// 注册成功后立即注册清理 defer（RemoveIfOwned 幂等，重复调用返回 false）。
-	// 结构性覆盖所有 return 路径（I4）：ACK 发送失败提前 return 时也不会残留
-	// "已注册但 mux 已关"的幽灵节点。
-	defer s.cleanupNodeOnDisconnect(info, reg.NodeID, m)
-
-	// 回发注册 ACK：让客户端尽早感知注册成功（而非等到建流失败才发现）。
-	// 鉴权失败路径在 mux 创建前 return，不经过这里。
+	// **ACK 必须先于「节点入路由表」**（2026-12-09 顺序修正）。
+	//
+	// 为什么：ACK 走**裸 conn**（`conn.Send`），而 mux 帧走同一个 conn。若先入表再 ACK，
+	// 就存在一个窗口——对端已能在路由表里找到本节点并 `mux.Open`（写 FrameOpen），这些
+	// 字节会被**本节点的** `awaitRegisterAck` 当成 ACK 读走 ⇒ 注册失败、会话被判损坏
+	// （实测日志：`回发注册 ACK 失败 … xfer: connection closed`）。窗口在真机上只有微秒级，
+	// 但集成测试稳定命中（先入表后 ACK 的必然结果）。
+	//
+	// 顺序：Send(ACK) → 入表 → Flush。Flush 放在入表**之后**：它可能阻塞到对端读取
+	// （内存管道尤其如此），若放在入表前，读取方已退出时入表永不发生。
+	//
 	// 节点声明 virtual-ip 能力时 REG_OK 携带本节点虚拟 IP（防 Discover=false 的
 	// relay 出口节点 / mesh node 静默失效，无需依赖 discovery 环拉 /api/hub/nodes）。
 	ack := buildRegisterAck(info.Secret, info.VirtualIP, hasCapability(reg.Capabilities, CapabilityVirtualIP))
@@ -739,6 +761,12 @@ func (s *HubServer) handleRegisteredConnection(ctx context.Context, conn xfer.Co
 		s.logger.Warn("回发注册 ACK 失败", "node", reg.NodeID, "error", ackErr)
 		return ackErr
 	}
+
+	// ACK 已发出 ⇒ 现在才让节点对外可见（服务宣告同时入表）。
+	s.publishNodeRegistration(reg, info)
+	s.logger.Info("中继节点已注册", "node", reg.NodeID, "addr", info.Addr)
+	// 清理 defer 在入表之后登记：RemoveIfOwned 幂等，未入表时调用无副作用。
+	defer s.cleanupNodeOnDisconnect(info, reg.NodeID, m)
 	// 与 REG_ERR 对称：关键帧 flush 后再进入 accept 循环，避免 WS 传输下
 	// sendLoop 异步写出时连接关闭掐掉排队中的 REG_OK（S24）。
 	if fl, ok := conn.(xfer.Flusher); ok {
