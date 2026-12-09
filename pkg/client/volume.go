@@ -585,3 +585,16 @@ func (c *FileClient) ReclaimOrphanChunks(ctx context.Context, volName, backupDir
 	}
 	return out.Report, nil
 }
+
+// RunVolumeGC 显式触发一次卷内 GC（墓碑 meta + 孤儿块），返回删除的条目数。
+func (c *FileClient) RunVolumeGC(ctx context.Context, volName string) (int, error) {
+	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/gc"
+	var out struct {
+		Success bool `json:"success"`
+		Deleted int  `json:"deleted"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, map[string]any{}, &out); err != nil {
+		return 0, err
+	}
+	return out.Deleted, nil
+}

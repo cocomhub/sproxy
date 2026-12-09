@@ -91,6 +91,8 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// 「只修复缺失分块」：写操作（会写 blob）⇒ ClassWriter + Mutating。
 		{Method: "POST", Path: "/api/volumes/{name}/repair-chunks", Server: router.ClassUser, Local: router.ClassTunnel, H: chunkRepairRoute((*chunkrepair.Service).ChunkRepairHandler), Mutating: true},
 		// 「回收索引外 meta」：写操作（会删 meta/块）⇒ ClassWriter + Mutating；默认 dry-run。
+		// 「卷 GC」：写操作（删墓碑/孤儿块）⇒ ClassWriter + Mutating；显式触发（默认不随进程跑）。
+		{Method: "POST", Path: "/api/volumes/{name}/gc", Server: router.ClassUser, Local: router.ClassTunnel, H: gcRoute, Mutating: true},
 		{Method: "POST", Path: "/api/volumes/{name}/reclaim-stray", Server: router.ClassUser, Local: router.ClassTunnel, H: strayReclaimRoute, Mutating: true},
 		// 「回收孤儿块」：写操作（删块）⇒ ClassWriter + Mutating；默认 dry-run + 必落盘清单。
 		{Method: "POST", Path: "/api/volumes/{name}/reclaim-orphans", Server: router.ClassUser, Local: router.ClassTunnel, H: orphanReclaimRoute, Mutating: true},

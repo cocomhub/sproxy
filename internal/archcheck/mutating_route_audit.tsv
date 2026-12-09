@@ -105,6 +105,7 @@ DELETE /api/cache/pools/{name}/entry	action=cache_entry_delete	UI 删除单条�
 POST /api/issues/resolve	action=issue_resolve	
 POST /api/issues/reopen	action=issue_reopen	
 POST /api/issues/scan	action=issue_scan	
+POST /api/volumes/{name}/gc	action=volume_gc	显式触发卷内 GC（墓碑 meta + 孤儿块）；维护工具，不在请求里做级联删除
 POST /api/volumes/{name}/reclaim-orphans	action=volume_reclaim_orphans	回收无任何 meta 引用的孤儿块（默认 dry-run；写模式先落盘清单再删）
 POST /api/volumes/{name}/reclaim-stray	action=volume_reclaim_stray	回收索引外 meta（默认 dry-run；写模式先备份 meta blob 再删 meta 与其无引用块）
 POST /api/volumes/{name}/repair-chunks	action=chunk_repair	只修缺失分块（写 blob）：先备份 meta+计划再写；返回 repaired/still_missing

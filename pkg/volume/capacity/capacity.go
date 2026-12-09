@@ -1043,6 +1043,14 @@ func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir str
 	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持从 parity 修复: %w", syncpkg.ErrUnsupported)
 }
 
+// RunGC 委托 inner（registry.GarbageCollector，显式触发一次卷内 GC）。
+func (b *Backend) RunGC(ctx context.Context) (int, error) {
+	if gc, ok := b.ExternalBackend.(registry.GarbageCollector); ok {
+		return gc.RunGC(ctx)
+	}
+	return 0, fmt.Errorf("capacity: 该卷后端不支持 GC: %w", syncpkg.ErrUnsupported)
+}
+
 // ReclaimOrphanChunks 委托 inner（registry.OrphanChunkReclaimer，回收孤儿块）。
 func (b *Backend) ReclaimOrphanChunks(ctx context.Context, backupDir string, dryRun bool) (registry.OrphanReclaimReport, error) {
 	if rc, ok := b.ExternalBackend.(registry.OrphanChunkReclaimer); ok {

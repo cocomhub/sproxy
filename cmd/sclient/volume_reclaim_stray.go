@@ -85,6 +85,48 @@ func NewCmdVolumeReclaimOrphans(factory clientfactory.Factory, ios cli.IOStreams
 	return cmd
 }
 
+// NewCmdVolumeGC 创建 `volume gc` 命令（显式触发一次卷内 GC）。
+func NewCmdVolumeGC(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	var (
+		volume  string
+		jsonOut bool
+	)
+	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
+		Use:   "gc --volume <卷>",
+		Short: "显式触发一次卷内 GC（墓碑 meta + 孤儿块）",
+		Long: `显式触发一次卷内 GC。
+
+与 reclaim-orphans 的分工：reclaim-orphans 只删「无任何 meta 引用的块」并落盘清单（可 dry-run）；
+GC 是维护工具，还会收尾**墓碑 meta**（Deleted=true）与池引用生命周期。
+
+注意：GC 在真实远端卷上是重操作（墓碑重确认要解密 meta）。`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if volume == "" {
+				return fmt.Errorf("必须指定 --volume")
+			}
+			c, err := factory.NewClient(cmd)
+			if err != nil {
+				return err
+			}
+			n, gerr := c.RunVolumeGC(cmd.Context(), volume)
+			if gerr != nil {
+				return gerr
+			}
+			if jsonOut {
+				b, _ := json.MarshalIndent(map[string]any{"volume": volume, "deleted": n}, "", "  ")
+				ios.WriteOutLine("%s", string(b))
+				return nil
+			}
+			ios.WriteOutLine("卷 %s  GC 完成：删除 %d 个条目", volume, n)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&volume, "volume", "", "卷名（必填）")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	return cmd
+}
+
 // reclaimOpts 是两条回收命令的参数集合（S107：参数收敛）。
 type reclaimOpts struct {
 	volume    string

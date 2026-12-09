@@ -294,6 +294,19 @@ BuildAt: 2026-06-01T12:00:00Z
 | `X-File-Checksum` | SHA-256 hex（目录不返回） |
 | `X-File-IsDir` | `true` 仅当目标为目录 |
 
+### POST /api/volumes/{name}/gc
+
+显式触发一次卷内 **GC**（墓碑 meta 收尾 + 孤儿块清扫 + 池引用生命周期）。维护工具：默认不随进程启动跑
+（`gc_interval=0`），此端点供运维在确认后主动执行。
+
+```json
+{}
+```
+
+- 响应：`{success:true, deleted:<条目数>}`；后端不支持 ⇒ `501`；
+- 与 `reclaim-orphans` 的分工：后者只删「无引用块」且**支持 dry-run + 清单落盘**；GC 还会收尾墓碑 meta；
+- CLI：`sclient volume gc --volume <卷>`。
+
 ### POST /api/volumes/{name}/reclaim-orphans
 
 回收**孤儿块**（`GET /api/volumes/{name}/orphans` 列出的「无任何 meta 引用」的分块）。默认 `dry_run`；

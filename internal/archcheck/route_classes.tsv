@@ -341,9 +341,11 @@ localMux	GET /api/issues/detail	tunnel	pkg/server/issues/api.go
 localMux	POST /api/issues/resolve	tunnel	pkg/server/issues/api.go
 localMux	POST /api/issues/reopen	tunnel	pkg/server/issues/api.go
 localMux	POST /api/issues/scan	tunnel	pkg/server/issues/api.go
+localMux	POST /api/volumes/{name}/gc	tunnel	pkg/server/routes_files.go
 localMux	POST /api/volumes/{name}/reclaim-orphans	tunnel	pkg/server/routes_files.go
 localMux	POST /api/volumes/{name}/reclaim-stray	tunnel	pkg/server/routes_files.go
 localMux	POST /api/volumes/{name}/repair-chunks	tunnel	pkg/server/routes_files.go
+srvMux	POST /api/volumes/{name}/gc	user	pkg/server/routes_files.go
 srvMux	POST /api/volumes/{name}/reclaim-orphans	user	pkg/server/routes_files.go
 srvMux	POST /api/volumes/{name}/reclaim-stray	user	pkg/server/routes_files.go
 srvMux	POST /api/volumes/{name}/repair-chunks	user	pkg/server/routes_files.go
