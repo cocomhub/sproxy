@@ -483,6 +483,7 @@ func TestBackupAPI_LocalTargetDurableCapacityLedger(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	writeUserFile(t, h, "", "a.txt", "hello")
 	writeUserFile(t, h, "", "sub/b.txt", "world!")
 

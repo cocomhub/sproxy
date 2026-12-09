@@ -748,6 +748,7 @@ func TestFilesVolumeSet_ExternalCapabilityRouting(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	if err := h.volSet.AddExternalVolume(volume.Volume{Name: "ext", Type: "ops-ext"}, &opsBackend{fs: fs}); err != nil {
 		t.Fatalf("AddExternalVolume: %v", err)
 	}

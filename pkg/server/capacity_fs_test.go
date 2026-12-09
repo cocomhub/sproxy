@@ -41,6 +41,7 @@ func TestExternalVolume_CapacityEnforcedAtFSLayer(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	be := h.volSet.External("ext")
 	if be == nil {

@@ -65,6 +65,7 @@ func uploadingLockServer(t *testing.T, actor string, volumes []VolumeConfig, mod
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	ts := httptest.NewServer(uploadingLockMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -88,6 +89,7 @@ func TestAcquireFileLock_MutualExclusion(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	release, ok := h.acquireFileLock("", "user/a.txt")
 	if !ok {
@@ -326,6 +328,7 @@ func TestCleanupUploadingFilesPass_SkipsTxnLock(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	h.uploadingFiles.Store("alice\x00txn.txt", uploadingLockTxn) // txn 锁：无 session，保留
 	h.uploadingFiles.Store("alice\x00ghost2.txt", "no-such-session")

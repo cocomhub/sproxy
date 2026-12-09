@@ -34,9 +34,11 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	store := uservolume.New(cfg.StorageRoot)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	h.SetUserVolumeStore(store)
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
@@ -105,8 +107,10 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/syncview"
+	"github.com/cocomhub/sproxy/pkg/server/uservolumeview"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
 
@@ -80,6 +81,7 @@ func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *uservolu
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
@@ -146,9 +148,9 @@ func userVolWrap(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/volumes/user", wrap(h.createUserVolumeHandler))
-	mux.HandleFunc("GET /api/volumes/user", wrap(h.listUserVolumesHandler))
-	mux.HandleFunc("DELETE /api/volumes/user", wrap(h.deleteUserVolumeHandler))
+	mux.HandleFunc("POST /api/volumes/user", wrap(h.userVolumeView.HandleCreate))
+	mux.HandleFunc("GET /api/volumes/user", wrap(h.userVolumeView.HandleList))
+	mux.HandleFunc("DELETE /api/volumes/user", wrap(h.userVolumeView.HandleDelete))
 	return mux
 }
 
@@ -482,6 +484,7 @@ func TestCreateUserVolume_Wrapper_OwnerIsolation(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
@@ -709,9 +712,10 @@ func TestUserVolumeAPI_Create_EnclosureTypeRejected(t *testing.T) {
 func TestListUserVolumes_EmptyIsEmptyArrayNotNull(t *testing.T) {
 	t.Parallel()
 	h := &Handlers{userVolumes: uservolume.New(t.TempDir())}
+	h.wireUserVolumeView()
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)
-	h.listUserVolumesHandler(rr, req)
+	h.userVolumeView.HandleList(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("状态 = %d，want 200: %s", rr.Code, rr.Body.String())
 	}
@@ -740,6 +744,7 @@ func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
 		}
 	}
 	h := &Handlers{userVolumes: store}
+	h.wireUserVolumeView()
 	h.MarkUserVolumeDisabled("broken", "封装卷装配失败：同一源路径被多个封装卷声明")
 	h.MarkUserVolumeDisabled("healthy", "先前失败") // 之后清除 ⇒ 应为 active
 	h.ClearUserVolumeDisabled("healthy")
@@ -747,15 +752,15 @@ func TestListUserVolumes_ReportsDisabledState(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/volumes/user", nil)
 	req = req.WithContext(settingsCtx(owner, "admin"))
-	h.listUserVolumesHandler(rr, req)
+	h.userVolumeView.HandleList(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET = %d body=%s", rr.Code, rr.Body.String())
 	}
-	var resp userVolumesListResponse
+	var resp uservolumeview.ListResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
 	}
-	byName := map[string]userVolumeView{}
+	byName := map[string]uservolumeview.View{}
 	for _, v := range resp.Volumes {
 		byName[v.Name] = v
 	}

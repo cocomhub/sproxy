@@ -48,6 +48,7 @@ func newMetaPolicyFixture(t *testing.T, modify func(*Config), rel string, conten
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	root, err := storage.OpenRoot(dir)
 	if err != nil {
 		t.Fatalf("OpenRoot: %v", err)

@@ -33,6 +33,7 @@ func TestHandlers_CloseDoesNotNilVolumeFields(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	if h.volSet == nil {
 		t.Fatal("测试夹具应有卷集合")
 	}
@@ -79,6 +80,7 @@ func TestHandlers_CloseTwiceIsSafe(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	if err := h.Close(); err != nil {
 		t.Fatalf("首次 Close: %v", err)
 	}

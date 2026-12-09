@@ -45,6 +45,7 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 
@@ -55,9 +56,9 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/volumes/user", wrap(h.createUserVolumeHandler))
-	mux.HandleFunc("DELETE /api/volumes/user", wrap(h.deleteUserVolumeHandler))
-	mux.HandleFunc("GET /api/volumes/user", wrap(h.listUserVolumesHandler))
+	mux.HandleFunc("POST /api/volumes/user", wrap(h.userVolumeView.HandleCreate))
+	mux.HandleFunc("DELETE /api/volumes/user", wrap(h.userVolumeView.HandleDelete))
+	mux.HandleFunc("GET /api/volumes/user", wrap(h.userVolumeView.HandleList))
 	mux.HandleFunc("GET /api/volumes", wrap(h.listVolumesHandler))
 	mux.HandleFunc("POST /api/volumes/move", wrap(h.moveVolumeHandler))
 	mux.HandleFunc("POST /upload", wrap(h.upload))

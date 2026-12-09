@@ -40,6 +40,7 @@ func TestIndexSaveLoop_DebouncePersistsDirty(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	svc := h.fileService()
 	if svc == nil {
 		t.Fatal("files.Service 未装配")
