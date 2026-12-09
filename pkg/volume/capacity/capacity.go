@@ -1263,3 +1263,13 @@ var (
 var (
 	_ syncpkg.CacheInvalidator = (*CapacityFS)(nil)
 )
+
+// ListAllEntries 透传内层的搜索索引直读能力（只读，不参与容量记账）。
+func (c *CapacityFS) ListAllEntries(ctx context.Context, prefix string) ([]syncpkg.Entry, error) {
+	if l, ok := c.inner.(interface {
+		ListAllEntries(context.Context, string) ([]syncpkg.Entry, error)
+	}); ok {
+		return l.ListAllEntries(ctx, prefix)
+	}
+	return nil, syncpkg.ErrUnsupported
+}
