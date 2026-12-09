@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/e2ee"
@@ -33,6 +35,8 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 		},
 	}
 	cmd.Flags().Bool("chunked", false, "启用分块下载模式")
+	// 目录下载（与 upload --recursive 对称）：默认只接受文件。
+	cmd.Flags().BoolP("recursive", "r", false, "递归下载目录（保留目录内相对结构）")
 	cmd.Flags().Bool("decrypt", false, "客户端 E2EE：下载后 AES-256-GCM 解密（零知识）")
 	cmd.Flags().String("e2ee-key", "", "客户端 E2EE 密钥（64 hex 字符 = 32B）")
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
@@ -262,6 +266,12 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 	outputPath := resolveOutputDest(cmd, args)
 
+	// 目录下载（2026-12-10）：远端路径是目录时必须显式 `-r/--recursive`；
+	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
+	if recursive, _ := cmd.Flags().GetBool("recursive"); recursive {
+		return runRecursiveDownload(cmd, ios, svc, filename, outputPath)
+	}
+
 	offset, length, rangeMode, rerr := resolveRangeFlags(cmd)
 	if rerr != nil {
 		return rerr
@@ -281,5 +291,55 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 
 	fmt.Fprintf(ios.Out, "文件已下载到: %s\n", outputPath)
+	return nil
+}
+
+// runRecursiveDownload 递归下载远端目录到本地 outputDir（保留目录内相对结构）。
+//
+// 语义与 `upload -r` 对称：**必须显式 --recursive**（默认只接受文件），避免一次误操作拉整棵树。
+// 单文件失败即中止并报错（部分下载会留下不完整目录树，用户可重跑——已存在文件由下载器覆盖）。
+func runRecursiveDownload(_ *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
+	remoteDir, outputDir string) error {
+	ctx := context.Background()
+	total := 0
+	if err := walkLocalTargets(ctx, svc, remoteDir, outputDir, &total); err != nil {
+		return err
+	}
+	if total == 0 {
+		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
+	}
+	fmt.Fprintf(ios.Out, "已下载 %d 个文件到: %s\n", total, outputDir)
+	return nil
+}
+
+// remoteTree 是递归下载所需的**最小远端能力**（*client.FileClient 满足；测试可注入替身）。
+type remoteTree interface {
+	List(ctx context.Context, subdirs ...string) ([]client.FileInfo, error)
+	DownloadResumable(ctx context.Context, remote, local string) error
+}
+
+// walkLocalTargets 逐层遍历并下载（目录先建，文件逐个下载）。
+func walkLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string, total *int) error {
+	entries, err := svc.List(ctx, remoteDir)
+	if err != nil {
+		return fmt.Errorf("列出远端目录 %s: %w", remoteDir, err)
+	}
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		return fmt.Errorf("创建本地目录 %s: %w", localDir, err)
+	}
+	for _, e := range entries {
+		rp := path.Join(remoteDir, e.Name)
+		lp := filepath.Join(localDir, filepath.FromSlash(e.Name))
+		if e.IsDir {
+			if derr := walkLocalTargets(ctx, svc, rp, lp, total); derr != nil {
+				return derr
+			}
+			continue
+		}
+		if derr := svc.DownloadResumable(ctx, rp, lp); derr != nil {
+			return fmt.Errorf("下载 %s: %w", rp, derr)
+		}
+		*total++
+	}
 	return nil
 }

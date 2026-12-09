@@ -277,6 +277,7 @@ sclient upload --chunked --concurrency 8 large.bin
 
 ```bash
 sclient download <filename> [output]
+sclient download <远端目录> <本地目录> -r   # 递归下载目录（保留目录内相对结构）
 sclient download --chunked --concurrency 8 large.bin
 sclient download --offset 33554432 --length 4194304 big.bin chunk8.bin  # 精准区间读
 ```
