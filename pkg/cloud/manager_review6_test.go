@@ -46,10 +46,7 @@ func TestCleanupTaskCloud_FailurePersisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	// 用「目录」占住 destPath ⇒ os.Remove 失败（非空目录）
 	dest := filepath.Join(dir, task.Filename)
 	if merr := os.MkdirAll(filepath.Join(dest, "x"), 0o755); merr != nil {

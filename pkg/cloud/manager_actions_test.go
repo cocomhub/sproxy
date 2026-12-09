@@ -112,10 +112,7 @@ func TestApplyTaskAction_RetryTransferKeepsArtifact(t *testing.T) {
 	task.UpdatedAt = time.Now()
 	mgr.mu.Unlock()
 	// 「仅重做转存」要求磁盘产物仍在（2026-11-26 前置校验）：先造产物。
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := os.MkdirAll(dir, 0o755); merr != nil {
 		t.Fatalf("mkdir: %v", merr)
 	}
@@ -257,10 +254,7 @@ func TestVerifyActionPreconditions_RetryTransferRequiresArtifact(t *testing.T) {
 		t.Fatal("产物不存在时应报错（不能静默重下）")
 	}
 	// 造出产物后应通过。
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := os.MkdirAll(dir, 0o755); merr != nil {
 		t.Fatalf("mkdir: %v", merr)
 	}
@@ -404,10 +398,7 @@ func TestApplyTaskAction_RetryTransferOverwriteSetsFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	dir := mgr.TaskDirFor(task.Owner, task.ID)
-	if dir == "" {
-		t.Skip("租户目录不可用（测试环境）")
-	}
+	dir := mustTaskDir(t, mgr, task.Owner, task.ID)
 	if merr := os.MkdirAll(dir, 0o755); merr != nil {
 		t.Fatalf("mkdir: %v", merr)
 	}
