@@ -187,10 +187,7 @@ func (g *MetaBucketGuard) WriteIfAbsent(ctx context.Context, p string, r io.Read
 	if err := g.guardPath(p); err != nil {
 		return false, err
 	}
-	if pia, ok := g.inner.(syncpkg.WriteIfAbsent); ok {
-		return pia.WriteIfAbsent(ctx, p, r, size, mtime)
-	}
-	return false, fmt.Errorf("trusted: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
+	return syncpkg.WriteIfAbsentVia(ctx, g.inner, p, r, size, mtime)
 }
 
 // ReserveSpace 委托 inner。
@@ -217,10 +214,7 @@ func (g *MetaBucketGuard) Move(ctx context.Context, from, to string) error {
 	if err := g.guardPath(to); err != nil {
 		return err
 	}
-	if mv, ok := g.inner.(syncpkg.Mover); ok {
-		return mv.Move(ctx, from, to)
-	}
-	return fmt.Errorf("trusted: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
+	return syncpkg.MoveVia(ctx, g.inner, from, to)
 }
 
 // Copy 委托 inner（源/目标触达 meta 桶拒绝）。
@@ -231,10 +225,7 @@ func (g *MetaBucketGuard) Copy(ctx context.Context, from, to string) error {
 	if err := g.guardPath(to); err != nil {
 		return err
 	}
-	if cp, ok := g.inner.(syncpkg.Copier); ok {
-		return cp.Copy(ctx, from, to)
-	}
-	return fmt.Errorf("trusted: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
+	return syncpkg.CopyVia(ctx, g.inner, from, to)
 }
 
 // Link 委托 inner（源/目标触达 meta 桶拒绝）。

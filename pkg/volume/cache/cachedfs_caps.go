@@ -29,12 +29,8 @@ func (c *CachedFS) IsLocalVolume() bool {
 // **对象精确**失效清掉被替换的旧 awaiting_upload，源前缀成功后只清 clean（保留待补传副本）；
 // 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Move(ctx context.Context, from, to string) error {
-	m, ok := c.inner.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
 	c.invalidateClean(to)
-	if err := m.Move(ctx, from, to); err != nil {
+	if err := syncpkg.MoveVia(ctx, c.inner, from, to); err != nil {
 		return err
 	}
 	c.invalidateClean(to)   // 后置：清掉移动完成前被并发回填的 to 缓存
@@ -47,12 +43,8 @@ func (c *CachedFS) Move(ctx context.Context, from, to string) error {
 // （成功路径不再残留「复制完成前被并发回填的 to 旧内容」），成功后追加对象精确失效清掉
 // 被替换的旧 awaiting_upload；底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
-	cp, ok := c.inner.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
 	c.invalidateClean(to)
-	if err := cp.Copy(ctx, from, to); err != nil {
+	if err := syncpkg.CopyVia(ctx, c.inner, from, to); err != nil {
 		return err
 	}
 	c.invalidateClean(to)

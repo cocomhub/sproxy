@@ -144,6 +144,7 @@ func (g *StagingQuotaGateFS) MakeDir(ctx context.Context, path string) error {
 // WriteIfAbsent 委托 inner（预留在前、释放在后；inner 未实现 → ErrUnsupported 供调用方回落）。
 // 未知长度（size<=0）与 WriteFile 同口径：读取中按实测增量预留（评审 F3）。
 func (g *StagingQuotaGateFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
+	// 不复用 WriteIfAbsentVia：预留在前、释放在后要包住**多分支**对 pia 的调用。
 	pia, ok := g.inner.(WriteIfAbsent)
 	if !ok {
 		return false, fmt.Errorf("sync: 底层未实现 WriteIfAbsent: %w", ErrUnsupported)
@@ -228,18 +229,12 @@ func (g *StagingQuotaGateFS) WriteFromStagedPath(ctx context.Context, relPath, s
 
 // Move 委托 inner（inner 未实现 → ErrUnsupported）。
 func (g *StagingQuotaGateFS) Move(ctx context.Context, from, to string) error {
-	if mv, ok := g.inner.(Mover); ok {
-		return mv.Move(ctx, from, to)
-	}
-	return fmt.Errorf("sync: 底层未实现 Move: %w", ErrUnsupported)
+	return MoveVia(ctx, g.inner, from, to)
 }
 
 // Copy 委托 inner（inner 未实现 → ErrUnsupported）。
 func (g *StagingQuotaGateFS) Copy(ctx context.Context, from, to string) error {
-	if cp, ok := g.inner.(Copier); ok {
-		return cp.Copy(ctx, from, to)
-	}
-	return fmt.Errorf("sync: 底层未实现 Copy: %w", ErrUnsupported)
+	return CopyVia(ctx, g.inner, from, to)
 }
 
 // Link 委托 inner（inner 未实现 → ErrUnsupported）。

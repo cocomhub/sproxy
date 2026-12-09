@@ -161,12 +161,9 @@ func (p *PrefixFS) WriteFile(ctx context.Context, key LogicalKey, path string, r
 
 // WriteIfAbsent 转发原子唯一写（加前缀）；底层未实现 → ErrUnsupported（调用方回落）。
 func (p *PrefixFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
-	w, ok := p.FS.(WriteIfAbsent)
-	if !ok {
-		// 不得返回 (false,nil)：「未实现」会被调用方读成「目标已存在」（转存幂等分支）→ 静默丢写。
-		return false, fmt.Errorf("PrefixFS: 底层未实现 WriteIfAbsent: %w", ErrUnsupported)
-	}
-	return w.WriteIfAbsent(ctx, p.Key(path), r, size, mtime)
+	// 不得返回 (false,nil)：「未实现」会被调用方读成「目标已存在」（转存幂等判定），
+	// 故 helper 返回 ErrUnsupported 而不是裸 false。
+	return WriteIfAbsentVia(ctx, p.FS, p.Key(path), r, size, mtime)
 }
 
 // Rename 改名（两端都加前缀）。
@@ -191,20 +188,12 @@ func (p *PrefixFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath 
 
 // Move 转发同卷移动（两端加前缀）；底层未实现 → ErrUnsupported。
 func (p *PrefixFS) Move(ctx context.Context, from, to string) error {
-	m, ok := p.FS.(Mover)
-	if !ok {
-		return fmt.Errorf("PrefixFS: 底层未实现 Move: %w", ErrUnsupported)
-	}
-	return m.Move(ctx, p.Key(from), p.Key(to))
+	return MoveVia(ctx, p.FS, p.Key(from), p.Key(to))
 }
 
 // Copy 转发同卷复制（两端加前缀）；底层未实现 → ErrUnsupported。
 func (p *PrefixFS) Copy(ctx context.Context, from, to string) error {
-	c, ok := p.FS.(Copier)
-	if !ok {
-		return fmt.Errorf("PrefixFS: 底层未实现 Copy: %w", ErrUnsupported)
-	}
-	return c.Copy(ctx, p.Key(from), p.Key(to))
+	return CopyVia(ctx, p.FS, p.Key(from), p.Key(to))
 }
 
 // Link 转发硬链接（两端加前缀）；底层未实现 → ErrUnsupported。

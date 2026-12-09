@@ -5,7 +5,6 @@ package enclosure
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"path"
 
@@ -182,11 +181,7 @@ func (s *SealFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size,
 	if err := s.writeErr(p); err != nil {
 		return false, err
 	}
-	w, ok := s.FS.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("SealFS: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	return w.WriteIfAbsent(ctx, p, r, size, mtime)
+	return syncpkg.WriteIfAbsentVia(ctx, s.FS, p, r, size, mtime)
 }
 
 // MakeDir 建目录：被封印 ⇒ ErrSealed。
@@ -224,11 +219,7 @@ func (s *SealFS) Move(ctx context.Context, from, to string) error {
 	if err := s.writeErr(to); err != nil {
 		return err
 	}
-	m, ok := s.FS.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
-	return m.Move(ctx, from, to)
+	return syncpkg.MoveVia(ctx, s.FS, from, to)
 }
 
 // Copy 同卷复制（Copier）：两端都判（复制进封印区同样破坏封装语义）。
@@ -239,11 +230,7 @@ func (s *SealFS) Copy(ctx context.Context, from, to string) error {
 	if err := s.writeErr(to); err != nil {
 		return err
 	}
-	c, ok := s.FS.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
-	return c.Copy(ctx, from, to)
+	return syncpkg.CopyVia(ctx, s.FS, from, to)
 }
 
 // Link 硬链接（Linker）：两端都判（链接到封印区 = 绕过封印的旁路读）。
