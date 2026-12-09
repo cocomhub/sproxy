@@ -162,34 +162,13 @@ func e2eServerEnvQuota(wait string) []string {
 	return append(os.Environ(), e2eQuotaWaitEnv+"="+wait)
 }
 
+// uploadFile 构造 multipart 请求上传 filename 与 body，返回 status code 和响应体。
+//
+// multipart 构造与 Content-Type 口径在 `testutil.UploadMultipart`（与 pkg/server 的
+// 进程内测试共用一份）；这里只决定 client（E2E 用带 SproxySig 签名的 transport）。
 func uploadFile(t *testing.T, baseURL, filename string, body []byte, headers map[string]string) (int, []byte) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("file", filename)
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, err = part.Write(body); err != nil {
-		t.Fatalf("write part: %v", err)
-	}
-	_ = mw.Close()
-
-	req, err := http.NewRequest("POST", baseURL+"/upload", &buf)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := authedHTTPClient.Do(req)
-	if err != nil {
-		t.Fatalf("upload request: %v", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, respBody
+	return testutil.UploadMultipart(t, authedHTTPClient, baseURL, filename, body, headers)
 }
 
 // downloadFile performs GET /download and returns status code, headers, and body.
