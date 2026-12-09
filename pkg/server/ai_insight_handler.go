@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/textx"
 	"github.com/cocomhub/sproxy/pkg/llmgate"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 )
@@ -133,7 +134,7 @@ func (h *Handlers) handleAISummarize(w http.ResponseWriter, r *http.Request, own
 		writeAIError(w, http.StatusBadGateway, "AI 网关失败: "+err.Error())
 		return
 	}
-	summary := truncateRunes(resp, maxSummaryRunes)
+	summary := textx.TruncateRunes(resp, maxSummaryRunes, "")
 	h.RecordAudit(r.Context(), AuditEvent{
 		Action: ActionAISummarize, ObjectType: "file", Object: filename,
 		Result: AuditResultSuccess, Detail: fmt.Sprintf("tokens≈%d", len(text)/4),

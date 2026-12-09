@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/cocomhub/sproxy/internal/textx"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 
 	"github.com/cocomhub/sproxy/pkg/llmgate"
@@ -79,11 +80,7 @@ func NormalizeTags(raw string) []string {
 
 // TruncateRunes 截断到 maxLen 个字符（防超长响应）。
 func TruncateRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen])
+	return textx.TruncateRunes(s, maxLen, "")
 }
 
 // newAIInsightFromConfig 从 config.AIInsightConfig 装配洞察器：未启用 → nil（零回归）；

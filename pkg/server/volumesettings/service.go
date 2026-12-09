@@ -30,10 +30,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cocomhub/sproxy/internal/textx"
 	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/storage"
 
-	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
@@ -314,7 +314,7 @@ func settingsErrorStatus(err error) int {
 func safeSettingsError(err error) string {
 	switch settingsErrorStatus(err) {
 	case http.StatusBadRequest, http.StatusConflict, http.StatusMethodNotAllowed:
-		return truncRunes(err.Error(), 200)
+		return textx.TruncateRunes(err.Error(), 200, "")
 	default:
 		return "内部错误"
 	}
@@ -541,9 +541,6 @@ func (s *Service) collectAll(ctx context.Context, name string, be registry.Exter
 	}
 	return sections, ok, nil
 }
-
-// truncRunes 截断到 n 个 rune（唯一实现在 pkg/ai）。
-func truncRunes(v string, n int) string { return ai.TruncateRunes(v, n) }
 
 // displayCapacity 返回卷的展示容量（卷池上限优先，回落卷声明容量）。
 func (s *Service) displayCapacity(v volume.Volume) int64 {
