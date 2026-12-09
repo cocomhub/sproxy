@@ -561,3 +561,27 @@ func (c *FileClient) ReclaimStrayMetas(ctx context.Context, volName, backupDir s
 	}
 	return out.Report, nil
 }
+
+// OrphanReclaimReport 是「回收孤儿块」的结果。
+type OrphanReclaimReport struct {
+	DryRun     bool     `json:"dry_run"`
+	Candidates int      `json:"candidates"`
+	Reclaimed  int      `json:"reclaimed"`
+	Items      []string `json:"items,omitempty"`
+	Skipped    []string `json:"skipped,omitempty"`
+	Manifest   string   `json:"manifest,omitempty"`
+}
+
+// ReclaimOrphanChunks 回收卷内「无任何 meta 引用」的分块（默认 dry-run；写模式必须给 backupDir）。
+func (c *FileClient) ReclaimOrphanChunks(ctx context.Context, volName, backupDir string, dryRun bool) (OrphanReclaimReport, error) {
+	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/reclaim-orphans"
+	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
+	var out struct {
+		Success bool                `json:"success"`
+		Report  OrphanReclaimReport `json:"report"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, reqBody, &out); err != nil {
+		return OrphanReclaimReport{}, err
+	}
+	return out.Report, nil
+}

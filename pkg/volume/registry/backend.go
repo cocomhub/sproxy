@@ -109,6 +109,25 @@ type StrayReclaimReport struct {
 	Skipped []string `json:"skipped,omitempty"`
 }
 
+// OrphanChunkReclaimer 是可选**后端**能力：回收**无任何 meta 引用**的分块（孤儿块）。
+//
+// 与 `GC()` 的分工：GC 是周期维护工具（默认关闭，含墓碑/池引用等生命周期处理）；本能力是
+// **显式、可审计的单次回收**（`volume orphans` 的清单落地，dry-run 默认），用于「我已经看过清单、
+// 现在清掉」这种运维动作。
+type OrphanChunkReclaimer interface {
+	ReclaimOrphanChunks(ctx context.Context, backupDir string, dryRun bool) (OrphanReclaimReport, error)
+}
+
+// OrphanReclaimReport 是孤儿块回收结果。
+type OrphanReclaimReport struct {
+	DryRun     bool     `json:"dry_run"`
+	Candidates int      `json:"candidates"`
+	Reclaimed  int      `json:"reclaimed"`
+	Items      []string `json:"items,omitempty"`
+	Skipped    []string `json:"skipped,omitempty"`
+	Manifest   string   `json:"manifest,omitempty"`
+}
+
 // ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
 //
 // 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），

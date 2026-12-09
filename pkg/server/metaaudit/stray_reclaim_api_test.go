@@ -16,16 +16,16 @@ import (
 
 // fakeStrayReclaimer 是 registry.StrayMetaReclaimer 的替身（ExternalBackend 最小实现）。
 type fakeStrayReclaimer struct {
-	dry    bool
-	backup string
-	report registry.StrayReclaimReport
+	dryRun    bool
+	backupDir string
+	report    registry.StrayReclaimReport
 }
 
 func (f *fakeStrayReclaimer) Close() error   { return nil }
 func (f *fakeStrayReclaimer) Type() string   { return "fake" }
 func (f *fakeStrayReclaimer) FS() syncpkg.FS { return nil }
 func (f *fakeStrayReclaimer) ReclaimStrayMetas(_ context.Context, backupDir string, dryRun bool) (registry.StrayReclaimReport, error) {
-	f.dry, f.backup = dryRun, backupDir
+	f.dryRun, f.backupDir = dryRun, backupDir
 	return f.report, nil
 }
 
@@ -62,8 +62,8 @@ func TestStrayReclaimAPI_DefaultDryRun(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
 	}
-	if !be.dry || be.backup != "" {
-		t.Fatalf("默认必须 dry-run 且不带备份目录（dry=%v backup=%q）", be.dry, be.backup)
+	if !be.dryRun || be.backupDir != "" {
+		t.Fatalf("默认必须 dry-run 且不带备份目录（dry=%v backup=%q）", be.dryRun, be.backupDir)
 	}
 	if len(audited) != 1 || !strings.Contains(audited[0], "volume_reclaim_stray") {
 		t.Fatalf("必须留业务审计（action=volume_reclaim_stray），实得 %v", audited)
@@ -79,8 +79,8 @@ func TestStrayReclaimAPI_WriteRequiresBackupDir(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("应 400，实得 %d: %s", rec.Code, rec.Body.String())
 	}
-	if be.backup != "" {
-		t.Fatalf("无备份目录时不得调用后端（backup=%q）", be.backup)
+	if be.backupDir != "" {
+		t.Fatalf("无备份目录时不得调用后端（backup=%q）", be.backupDir)
 	}
 }
 
@@ -102,3 +102,67 @@ type plainBackend struct{}
 func (plainBackend) Close() error   { return nil }
 func (plainBackend) Type() string   { return "plain" }
 func (plainBackend) FS() syncpkg.FS { return nil }
+
+// fakeOrphanReclaimer 是 registry.OrphanChunkReclaimer 的替身。
+type fakeOrphanReclaimer struct {
+	dryRun    bool
+	backupDir string
+	report    registry.OrphanReclaimReport
+}
+
+func (f *fakeOrphanReclaimer) Close() error   { return nil }
+func (f *fakeOrphanReclaimer) Type() string   { return "fake" }
+func (f *fakeOrphanReclaimer) FS() syncpkg.FS { return nil }
+func (f *fakeOrphanReclaimer) ReclaimOrphanChunks(_ context.Context, backupDir string, dryRun bool) (registry.OrphanReclaimReport, error) {
+	f.dryRun, f.backupDir = dryRun, backupDir
+	return f.report, nil
+}
+
+// TestOrphanReclaimAPI_DefaultDryRunAndAudit 默认 dry-run（不删）+ 留业务审计
+// （R35-b 要求变更型路由的动作必须有场景用例）。
+func TestOrphanReclaimAPI_DefaultDryRunAndAudit(t *testing.T) {
+	t.Parallel()
+	be := &fakeOrphanReclaimer{report: registry.OrphanReclaimReport{Candidates: 3}}
+	var audited []string
+	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	s := New(Deps{
+		VolSet: func() *registry.Set { return set },
+		RecordAudit: func(_ context.Context, action, object, detail string) {
+			audited = append(audited, action+" "+object+" "+detail)
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/reclaim-orphans", strings.NewReader(""))
+	req.SetPathValue("name", "v1")
+	rec := httptest.NewRecorder()
+	s.OrphanReclaimHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	}
+	if !be.dryRun || be.backupDir != "" {
+		t.Fatalf("默认必须 dry-run 且不带目录（dry=%v backup=%q）", be.dryRun, be.backupDir)
+	}
+	if len(audited) != 1 || !strings.Contains(audited[0], "volume_reclaim_orphans") {
+		t.Fatalf("必须留业务审计（action=volume_reclaim_orphans），实得 %v", audited)
+	}
+}
+
+// TestOrphanReclaimAPI_WriteRequiresBackupDir 写模式无目录 ⇒ 400 且不调用后端。
+func TestOrphanReclaimAPI_WriteRequiresBackupDir(t *testing.T) {
+	t.Parallel()
+	be := &fakeOrphanReclaimer{}
+	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	s := New(Deps{VolSet: func() *registry.Set { return set }})
+	req := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/reclaim-orphans",
+		strings.NewReader(`{"dry_run":false}`))
+	req.SetPathValue("name", "v1")
+	rec := httptest.NewRecorder()
+	s.OrphanReclaimHandler(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("应 400，实得 %d", rec.Code)
+	}
+	if be.backupDir != "" {
+		t.Fatalf("无目录时不得调用后端（backup=%q）", be.backupDir)
+	}
+}

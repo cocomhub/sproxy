@@ -3,13 +3,14 @@
 
 package main
 
-// volume_reclaim_stray.go：`sclient volume reclaim-stray`（回收索引外 meta，2026-12-08）。
+// volume_reclaim_stray.go：`sclient volume reclaim-stray` / `reclaim-orphans`（回收索引外 meta /
+// 无引用孤儿块，2026-12-08）。
 //
-// 场景：元数据审计报 `stray_metas>0`（索引里没有归属的存活 meta，历史残留/索引漏登记）。
-// 这类 meta 不被任何活文件引用，但 GC 会**保护**它（当活引用）、`volume orphans` 也只管孤儿块
-// ⇒ 只能人工清理。本命令把「先备份、再删 meta、最后删无引用块」做成一条可审计的操作。
+// reclaim-stray：元数据审计报 `stray_metas>0`（索引里没有归属的存活 meta）。这类 meta 不被任何
+// 活文件引用，但 GC 会**保护**它（当活引用）、`volume orphans` 也只管孤儿块 ⇒ 只能显式清理。
+// reclaim-orphans：`volume orphans` 列出的块（无任何 meta 引用）；此前只能看不能删（删要 GC）。
 //
-// 安全默认：**dry-run 默认开启**；写必须显式 `--dry-run=false` 且给 `--backup-dir`。
+// 安全默认：两条命令都 **dry-run 默认开启**；写必须显式 `--dry-run=false` 且给 `--backup-dir`。
 
 import (
 	"encoding/json"
@@ -36,9 +37,10 @@ func NewCmdVolumeReclaimStray(factory clientfactory.Factory, ios cli.IOStreams) 
 判定（服务端逐条 fail-closed）：
   - 索引必须非空（否则「不在索引」无法区分残留与未扫描）；
   - meta 名不在索引任何条目里；
-  - 整文件 sha256 **不与任何索引文件相同**（相同 ⇒ 更可能是索引漏登记，跳过并在 skipped 里说明）。
+  - 整文件 sha256 命中某个索引文件 ⇒ 判为**冗余 meta**（数据由活文件承载）；
+    未命中 ⇒ 真残留（无主）。两类都按「是否被活引用」处理分块：被引用则保留，否则回收。
 
-顺序：**先备份 meta blob → 删 meta → 删其无任何活引用的分块**（中断最坏只留孤儿块，可被 GC 清）。
+顺序：**先备份 meta blob → 删 meta → 删其无任何活引用的分块**。
 
 安全默认：dry-run 默认开启；写必须显式 --dry-run=false 且必须给 --backup-dir。`,
 		Args: cobra.NoArgs,
@@ -53,7 +55,37 @@ func NewCmdVolumeReclaimStray(factory clientfactory.Factory, ios cli.IOStreams) 
 	return cmd
 }
 
-// reclaimOpts 是 reclaim-stray 的参数集合（S107：参数收敛）。
+// NewCmdVolumeReclaimOrphans 创建 `volume reclaim-orphans` 命令（回收无任何 meta 引用的分块）。
+func NewCmdVolumeReclaimOrphans(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
+	var (
+		volume    string
+		backupDir string
+		dryRun    bool
+		jsonOut   bool
+	)
+	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
+		Use:   "reclaim-orphans --volume <卷>",
+		Short: "回收「无任何 meta 引用」的分块（先落盘清单，再删）",
+		Long: `回收 volume orphans 列出的**孤儿块**（没有任何 meta 引用它们）。
+
+判据完全复用只读孤儿审计（fail-closed）：引用集合 = 索引 + 逐容器重读全部 file meta，
+池引用单独保护；引用集合不可信 ⇒ 拒绝出清单，更拒绝删。
+
+安全默认：dry-run 默认开启；写必须显式 --dry-run=false 且给 --backup-dir ——
+删除前把清单（容器/名字/owner/时间）落盘为唯一可追溯物（孤儿块内容本身无备份意义）。`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runReclaimOrphans(cmd, ios, factory, reclaimOpts{volume: volume, backupDir: backupDir, dryRun: dryRun, json: jsonOut})
+		},
+	}
+	cmd.Flags().StringVar(&volume, "volume", "", "卷名（必填）")
+	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "清单落盘目录（写模式**必填**）")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", true, "只出清单（默认 true；写须显式 --dry-run=false）")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
+	return cmd
+}
+
+// reclaimOpts 是两条回收命令的参数集合（S107：参数收敛）。
 type reclaimOpts struct {
 	volume    string
 	backupDir string
@@ -90,6 +122,44 @@ func runReclaimStray(cmd *cobra.Command, ios cli.IOStreams, factory clientfactor
 		o.volume, mode, rep.Candidates, rep.Reclaimed, rep.ChunksDeleted, rep.BytesFreed)
 	for _, it := range rep.Items {
 		ios.WriteOutLine("  %s", it)
+	}
+	for _, sk := range rep.Skipped {
+		ios.WriteErrLine("  跳过: %s", sk)
+	}
+	return nil
+}
+
+// runReclaimOrphans 是 reclaim-orphans 的执行体。
+func runReclaimOrphans(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Factory, o reclaimOpts) error {
+	if o.volume == "" {
+		return fmt.Errorf("必须指定 --volume")
+	}
+	if !o.dryRun && o.backupDir == "" {
+		return fmt.Errorf("写模式必须给 --backup-dir（删除前必须先落盘清单）")
+	}
+	c, err := factory.NewClient(cmd)
+	if err != nil {
+		return err
+	}
+	rep, rerr := c.ReclaimOrphanChunks(cmd.Context(), o.volume, o.backupDir, o.dryRun)
+	if rerr != nil {
+		return rerr
+	}
+	if o.json {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		ios.WriteOutLine("%s", string(b))
+		return nil
+	}
+	mode := "APPLY"
+	if rep.DryRun {
+		mode = "dry-run"
+	}
+	ios.WriteOutLine("卷 %s  模式 %s  候选 %d  已回收 %d", o.volume, mode, rep.Candidates, rep.Reclaimed)
+	for _, it := range rep.Items {
+		ios.WriteOutLine("  %s", it)
+	}
+	if rep.Manifest != "" {
+		ios.WriteOutLine("  清单: %s", rep.Manifest)
 	}
 	for _, sk := range rep.Skipped {
 		ios.WriteErrLine("  跳过: %s", sk)

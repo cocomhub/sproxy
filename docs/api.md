@@ -294,6 +294,20 @@ BuildAt: 2026-06-01T12:00:00Z
 | `X-File-Checksum` | SHA-256 hex（目录不返回） |
 | `X-File-IsDir` | `true` 仅当目标为目录 |
 
+### POST /api/volumes/{name}/reclaim-orphans
+
+回收**孤儿块**（`GET /api/volumes/{name}/orphans` 列出的「无任何 meta 引用」的分块）。默认 `dry_run`；
+写模式必须给 `backup_dir`（删除前把清单落盘为唯一可追溯物）。
+
+```json
+{"backup_dir":"/backup","dry_run":true}
+```
+
+- 判据复用只读孤儿审计的 fail-closed 校验：引用集合 = 索引 + 逐容器重读**全部** file meta，
+  池引用（dedup）单独保护；引用集合不可信（无 meta / 孤儿占比超阈值）⇒ 拒绝出清单，更拒绝删；
+- 响应：`{success:true, report:{dry_run,candidates,reclaimed,items,skipped,manifest}}`；不支持 ⇒ `501`；
+- CLI：`sclient volume reclaim-orphans --volume <卷> [--backup-dir <dir> --dry-run=false]`。
+
 ### POST /api/volumes/{name}/reclaim-stray
 
 回收**索引外/僵尸 meta**（元数据审计里的 `stray_metas`）：先备份 meta blob，再删 meta，最后删它引用且
