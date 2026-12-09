@@ -643,7 +643,21 @@
       load();
     }
     if (search) {
-      search.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
+      search.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); runSearch(); return; }
+        // Esc：有内容 ⇒ 清空并重载；已空 ⇒ 退出输入框（键盘用户的通用期待，2026-12-07）。
+        // 此前 Esc 在搜索框里**什么也不做**（全局处理器把它当 typing 让出），只能手动全选删除。
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (search.value) {
+            search.value = '';
+            runSearch();
+          } else {
+            search.blur();
+          }
+        }
+      });
     }
     if (searchBtn) { searchBtn.addEventListener('click', runSearch); }
     if (searchClear) {
