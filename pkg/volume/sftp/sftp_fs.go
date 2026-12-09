@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // ClientConfig 是 SFTP 客户端配置。
@@ -124,17 +125,8 @@ func (f *SFTPFS) Ping(ctx context.Context) error {
 	return nil
 }
 
-// abs 把 FS 相对路径映射为远端绝对路径（根 + 相对路径）。
-func (f *SFTPFS) abs(rel string) string {
-	rel = strings.TrimPrefix(rel, "/")
-	if f.root == "" {
-		return "/" + rel
-	}
-	if rel == "" {
-		return "/" + f.root
-	}
-	return "/" + f.root + "/" + rel
-}
+// abs 把 FS 相对路径映射为远端绝对路径（唯一实现在 volume.RemoteAbs）。
+func (f *SFTPFS) abs(rel string) string { return volume.RemoteAbs(f.root, rel) }
 
 // _ 编译期断言：SFTPFS 实现 sync.FS。
 var _ sync.FS = (*SFTPFS)(nil)

@@ -31,6 +31,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 )
 
@@ -52,30 +54,6 @@ var ErrNotFound = errors.New("sync task not found")
 // ErrUserVolumeNotOwned 用户卷不属于当前 owner（跨用户访问，404 防枚举）。
 // 语义与 ErrNotFound 一致：不泄露卷是否存在，仅按 owner 过滤后的"不可见"。
 var ErrUserVolumeNotOwned = errors.New("user volume not owned")
-
-// ownerVisible 判定任务 owner 对请求者 owner 是否可见（多租户隔离规则，与
-// pkg/server 的 cloud owner 过滤一致）：
-//   - 请求者 owner 为空（管理员/未认证）→ 可见全部；
-//   - 请求者 owner 非空 → 任务 owner 为空（全局/旧任务，兼容所有用户）或与请求者一致才可见。
-//
-// 空 owner 任务对所有人可见是刻意设计：不破坏现有未认证/单用户部署（旧任务与
-// 未认证创建的任务无归属），且让空 owner 请求者承担管理员语义。
-//
-// 审查 #3（跨 owner 去重 500 复核结论——not a bug，勿再分析）：
-// CreateTask 去重命中条件 ownerVisible(t.Owner, req.Owner) 与 handler 回读快照
-// Get(task.ID, ActorFrom(ctx)) 使用**同一** ownerVisible 判定，二者语义恒定一致：
-// 去重命中（ownerVisible=true）→ 必以请求者视角 Get 可见，绝不产生
-// "task created but not found" 500。空 owner 全局任务被认证用户吸收后 Get 仍通过
-// （taskOwner=="" → 对所有请求者可见）；反向（空 owner 请求者吸收 ownerA 任务）
-// 不存在——去重循环 ownerVisible("ak-A","")=true 会吸收，此时 handler Get(owner="")
-// 恒可见。已由 TestCreateTask_DedupScopedByOwner / TestCloudOwner_EmptyOwnerCompat
-// 覆盖。无缺陷，无需修改。
-func ownerVisible(taskOwner, reqOwner string) bool {
-	if reqOwner == "" {
-		return true
-	}
-	return taskOwner == "" || taskOwner == reqOwner
-}
 
 // QuotaStore 抽象存储配额接口（由 pkg/storage/capacity.StorageManager 实现）。
 // cat 是存储分类（pkg/storage/capacity.StorageCategory），syncmgr 只使用 CategoryUserFiles。
@@ -532,7 +510,7 @@ func (m *Manager) CreateTask(req CreateRequest) (*SyncTask, bool, error) {
 	// 与进度，且 B 无法建立自己的同步），与 cloud findByURL 的去重语义保持一致。
 	for _, t := range m.tasks {
 		if t.Direction == req.Direction && t.Remote == req.Remote && t.Src == req.Src && t.Dst == req.Dst &&
-			ownerVisible(t.Owner, req.Owner) &&
+			authn.OwnerVisible(t.Owner, req.Owner) &&
 			(t.Status == StatusPending || t.Status == StatusSyncing || t.Status == StatusRetrying) {
 			// **必须深拷贝**（2026-11-27，与 pkg/cloud 的 R62 同族）：该快照被**直接返回给
 			// 调用方**（HTTP 层随后解锁序列化）。`SyncTask` 含被**原地改写**的引用字段——
@@ -691,7 +669,7 @@ func (m *Manager) Get(id, owner string) *SyncTask {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		return nil
 	}
 	return deepCopySyncTask(t)
@@ -704,7 +682,7 @@ func (m *Manager) List(owner string) []SyncTaskMeta {
 	defer m.mu.RUnlock()
 	out := make([]SyncTaskMeta, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		if !ownerVisible(t.Owner, owner) {
+		if !authn.OwnerVisible(t.Owner, owner) {
 			continue
 		}
 		out = append(out, SyncTaskMeta{
@@ -735,7 +713,7 @@ func (m *Manager) List(owner string) []SyncTaskMeta {
 func (m *Manager) CancelTask(id, owner string) error {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -777,7 +755,7 @@ func (m *Manager) CancelTask(id, owner string) error {
 func (m *Manager) DeleteTask(id, owner string) error {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -1490,7 +1468,7 @@ func (m *Manager) VolumeInUse(owner, volumeName string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, t := range m.tasks {
-		if !ownerVisible(t.Owner, owner) {
+		if !authn.OwnerVisible(t.Owner, owner) {
 			continue
 		}
 		switch t.Status {

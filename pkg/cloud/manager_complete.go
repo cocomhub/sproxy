@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/quota"
 )
@@ -460,7 +462,7 @@ func (m *CloudDownloadManager) findByURL(url, owner string, params TaskParams) *
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, t := range m.tasks {
-		if t.URL == url && (t.Status == "pending" || t.Status == "downloading") && ownerVisible(t.Owner, owner) &&
+		if t.URL == url && (t.Status == "pending" || t.Status == "downloading") && authn.OwnerVisible(t.Owner, owner) &&
 			sameTaskParams(t, params) {
 			// **必须深拷贝**（2026-11-27 同族补漏，与 ListTasks 一致）：该快照会被
 			// CreateTask **直接返回给调用方**（HTTP 层随后在解锁后 json.Marshal）⇒ 逃逸到

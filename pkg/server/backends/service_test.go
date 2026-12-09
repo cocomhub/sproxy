@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // TestDeps_NilSafe 全部 Deps 为 nil 时构造与调用不得 panic（未装配路径）。
@@ -262,7 +264,7 @@ func TestVCExtraBool(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := vcExtraBool(c.extra, c.key); got != c.want {
+			if got := volume.ExtraBool(c.extra, c.key); got != c.want {
 				t.Fatalf("vcExtraBool = %v, want %v", got, c.want)
 			}
 		})

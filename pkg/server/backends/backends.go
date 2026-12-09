@@ -351,7 +351,7 @@ func (s *Service) presignVolumeWriteGuard(typ, owner string) error {
 	if err != nil || !matched {
 		return nil
 	}
-	if vcExtraBool(v.Extra, "allow_presign") {
+	if volume.ExtraBool(v.Extra, "allow_presign") {
 		return nil
 	}
 	return fmt.Errorf("卷 %q 上默认禁用预签名直传：PUT 由客户端直传对象存储，服务端看不到该次写，"+
@@ -454,17 +454,4 @@ func PresignOwnerKey(normalize func(string) string, owner, clean string) (string
 		return "", errors.New("预签名路径不能为 user 桶根")
 	}
 	return owner + "/user/" + rel, nil
-}
-
-// vcExtraBool 读取卷配置 Extra 的布尔键（缺省 false）。
-//
-// 为什么自带：它是**纯函数**（无依赖、6 行），为本包的一处调用单独注入一个 Deps 项
-// 不划算（不为抽离而抽离）；装配层 `volumes.go` 有一份同义实现，两处都是同一语义，
-// 一旦出现第三种用法应上移到公共类型包。
-func vcExtraBool(extra map[string]any, key string) bool {
-	if extra == nil {
-		return false
-	}
-	b, ok := extra[key].(bool)
-	return ok && b
 }

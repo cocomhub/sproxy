@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/quota"
 )
 
@@ -171,7 +173,7 @@ func (m *CloudDownloadManager) reuseTerminalTask(url, owner string, params TaskP
 // matchesResubmit 判断已有任务是否与本次提交「同一意图」（URL/可见性/参数/文件名全等）。
 // 文件名不同 = 用户要另一个落盘名，复用会静默沿用旧名（2026-11-26 实测发现）。
 func matchesResubmit(t *CloudTask, url, owner string, params TaskParams, filename string) bool {
-	if t == nil || t.URL != url || !ownerVisible(t.Owner, owner) {
+	if t == nil || t.URL != url || !authn.OwnerVisible(t.Owner, owner) {
 		return false
 	}
 	if !sameTaskParams(t, params) {

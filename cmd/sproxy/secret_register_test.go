@@ -71,27 +71,27 @@ func TestVcExtraByteSize(t *testing.T) {
 func TestVcExtraBoolAndStrings(t *testing.T) {
 	t.Parallel()
 	// vcExtraBool：true/false/缺省。
-	if !vcExtraBool(volume.Volume{Extra: map[string]any{"erasure": true}}, "erasure") {
-		t.Error("vcExtraBool(true) 应为 true")
+	if !volume.ExtraBool((volume.Volume{Extra: map[string]any{"erasure": true}}).Extra, "erasure") {
+		t.Error("volume.ExtraBool(true) 应为 true")
 	}
-	if vcExtraBool(volume.Volume{Extra: map[string]any{"erasure": false}}, "erasure") {
-		t.Error("vcExtraBool(false) 应为 false")
+	if volume.ExtraBool((volume.Volume{Extra: map[string]any{"erasure": false}}).Extra, "erasure") {
+		t.Error("volume.ExtraBool(false) 应为 false")
 	}
-	if vcExtraBool(volume.Volume{Extra: map[string]any{}}, "erasure") {
-		t.Error("vcExtraBool(缺省) 应为 false")
+	if volume.ExtraBool((volume.Volume{Extra: map[string]any{}}).Extra, "erasure") {
+		t.Error("volume.ExtraBool(缺省) 应为 false")
 	}
 	// vcExtraStrings：[]string 直通、[]any 兼容、空项过滤、缺省 nil。
-	if got := vcExtraStrings(volume.Volume{Extra: map[string]any{"targets": []string{"a", "b"}}}, "targets"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Errorf("vcExtraStrings([]string)=%v", got)
+	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []string{"a", "b"}}}).Extra, "targets"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("volume.ExtraStrings([]string)=%v", got)
 	}
-	if got := vcExtraStrings(volume.Volume{Extra: map[string]any{"targets": []any{"replica1", float64(2)}}}, "targets"); len(got) != 1 || got[0] != "replica1" {
-		t.Errorf("vcExtraStrings([]any)=%v（应过滤非字符串）", got)
+	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []any{"replica1", float64(2)}}}).Extra, "targets"); len(got) != 1 || got[0] != "replica1" {
+		t.Errorf("volume.ExtraStrings([]any)=%v（应过滤非字符串）", got)
 	}
-	if got := vcExtraStrings(volume.Volume{Extra: map[string]any{"targets": []string{"", "x"}}}, "targets"); len(got) != 1 || got[0] != "x" {
+	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []string{"", "x"}}}).Extra, "targets"); len(got) != 1 || got[0] != "x" {
 		t.Errorf("vcExtraStrings 空串应过滤：%v", got)
 	}
-	if got := vcExtraStrings(volume.Volume{Extra: map[string]any{}}, "targets"); got != nil {
-		t.Errorf("vcExtraStrings(缺省) 应为 nil，got %v", got)
+	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{}}).Extra, "targets"); got != nil {
+		t.Errorf("volume.ExtraStrings(缺省) 应为 nil，got %v", got)
 	}
 }
 

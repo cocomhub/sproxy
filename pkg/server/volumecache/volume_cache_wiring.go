@@ -1239,7 +1239,7 @@ func SecretdataCipherTarget(v volume.Volume) (base, prefix string, whole, ok boo
 	if v.Type != volume.TypeSecretdata {
 		return "", "", false, false
 	}
-	t := strings.TrimSpace(vcExtraStr(v.Extra, "target"))
+	t := strings.TrimSpace(volume.ExtraStr(v.Extra, "target"))
 	if t != "" && t != "local" && !filepath.IsAbs(t) {
 		if base, sub, nested := serverenclosure.ParseNestedTarget(t); nested {
 			return base, strings.Trim(sub, "/"), false, true
@@ -1248,7 +1248,7 @@ func SecretdataCipherTarget(v volume.Volume) (base, prefix string, whole, ok boo
 			return strings.Trim(t, "/"), "", true, true
 		}
 	}
-	if raw := strings.TrimSpace(vcExtraStr(v.Extra, "source")); raw != "" {
+	if raw := strings.TrimSpace(volume.ExtraStr(v.Extra, "source")); raw != "" {
 		return parseEnclosureSource(raw)
 	}
 	return "", "", false, false
@@ -1286,7 +1286,7 @@ func (s *Service) validateSecretURL(v volume.Volume, owner string) {
 	if v.Type != volume.TypeSecretdata {
 		return
 	}
-	raw := strings.TrimSpace(vcExtraStr(v.Extra, "secret_url"))
+	raw := strings.TrimSpace(volume.ExtraStr(v.Extra, "secret_url"))
 	if raw == "" {
 		return
 	}

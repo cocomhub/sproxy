@@ -55,7 +55,7 @@ func NewLocalBackend(v volume.Volume, rootDir string, log *slog.Logger) (*localB
 		name:      v.Name,
 		root:      root,
 		fs:        NewRootFS(root),
-		encrypted: vcExtraBool(v.Extra, "encrypt"),
+		encrypted: volume.ExtraBool(v.Extra, "encrypt"),
 	}, nil
 }
 
