@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,34 +110,12 @@ func newTestServerCreds(t *testing.T, modifyCfg func(*Config)) (string, *atomic.
 }
 
 // uploadFile 构造 multipart 请求上传 filename 与 body，返回 status code 和响应体。
+//
+// multipart 构造与 Content-Type 口径在 `testutil.UploadMultipart`（与 test/ 的 E2E
+// 共用一份）；这里只决定用哪个 client（本包用临时构造的隔离 client）。
 func uploadFile(t *testing.T, baseURL, filename string, body []byte, headers map[string]string) (int, []byte) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("file", filename)
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, err = part.Write(body); err != nil {
-		t.Fatalf("write part: %v", err)
-	}
-	_ = mw.Close()
-
-	req, err := http.NewRequest("POST", baseURL+"/upload", &buf)
-	if err != nil {
-		t.Fatalf("new req: %v", err)
-	}
-	req.Header.Set(headerContentType, mw.FormDataContentType())
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := testHTTPClient(t).Do(req)
-	if err != nil {
-		t.Fatalf("do upload: %v", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, respBody
+	return testutil.UploadMultipart(t, testHTTPClient(t), baseURL, filename, body, headers)
 }
 
 func sha256hex(b []byte) string {
