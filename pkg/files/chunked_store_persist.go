@@ -193,7 +193,10 @@ func (us *UploadStore) writeSessionJSONIfCurrent(snapshot, expect *ChunkedUpload
 	}
 	dir := filepath.Join(us.baseDir, snapshot.UploadID)
 	finalPath := filepath.Join(dir, "session.json")
-	return atomicfile.WriteWithCommit(finalPath, 0o644, func(w io.Writer) error {
+	// 临时文件放 baseDir（而非 session 目录）：cleanupSessionIfCurrent 删除会话目录时不会
+	// 撞上在途持久化临时文件（Windows sharing violation）；baseDir 根下的点文件不是目录，
+	// recoverSessions 不会当会话扫描。
+	return atomicfile.WriteWithCommitIn(us.baseDir, finalPath, 0o644, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	}, func(tmp string) error {
