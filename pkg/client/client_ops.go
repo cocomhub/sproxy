@@ -877,6 +877,14 @@ func (c *FileClient) Tags(ctx context.Context, filename string) ([]string, error
 }
 
 // SetTags 覆盖写单个文件的标签（`POST /api/tags`，query 形态）；空列表 = 清空。
+// SetProgress 设置进度回调（构造后注入；nil = 清除）。用于 CLI 显示上传/下载进度。
+//
+// 契约：回调可能在并发 goroutine 中调用（分块上传/下载），实现必须自己限频与串行化输出。
+// 必须在开始传输**之前**设置（运行期修改不是并发安全的）。
+func (c *FileClient) SetProgress(fn func(label string, read, total int64)) {
+	c.progressFn = fn
+}
+
 func (c *FileClient) SetTags(ctx context.Context, filename string, tags []string) error {
 	if filename == "" {
 		return fmt.Errorf("filename 不能为空")
