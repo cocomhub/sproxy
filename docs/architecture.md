@@ -1456,7 +1456,7 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 4. 搬移对应测试；跨域测试改为经 `Register`/构造入口做黑盒；
 5. 更新按路径扫描的门禁清单（R38 路由文件、R25/R26 白名单、R43 目录等）。
 
-### 实施判据（实测沉淀，写完代码前先查）
+### 实施判据（39 条，实测沉淀；写完代码前先查）
 
 > 来源：2026-12 装配根瘦身 + 覆盖率补洼 + 逻辑收敛的实测事故。每一条都对应一次
 > 真实的回归/缺陷，不是风格建议。
@@ -1525,6 +1525,98 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
     （「该卷不支持孤儿审计」与「该卷没有孤儿」是两回事）。
 25. **需人工介入的项用 `issues.ErrNotApplicable`**（引擎据此立即转人工、不消耗重试额度）；
     返回普通 error 会让它被反复重试。
+
+#### G. 拆分粒度与「伪领域」（2026-12 装配根瘦身收尾沉淀）
+
+26. **依赖数是最可靠的领域边界信号**。拆前先按行区间切块，统计**每块的真外部依赖**（去重）：
+    ≤5 且语义自洽 ⇒ 真领域，可拆；>10 ⇒ 基本是**装配 adapter**，拆出去只是把装配复杂度搬走。
+    实测 `files_service.go`（1695 行）四块：`filesMetaPolicy` 4 个依赖（✅ 已拆）、
+    `externalVolumeOps` 5 个（✅ 已拆）、`filesRuntime` 适配器「大量」（❌ 留）、chunk 转发（❌ 太薄）。
+27. **不要因为「一个类型引用会成环」就把同一领域拆成两个包**。先用**不透明句柄 / 窄接口 /
+    类型别名**打断类型级依赖（实测：`CacheService` 用 `CacheSnapshot = any` + 实现侧 3 行适配，
+    就让 `uservolume` 不必 import `volumecache`，HTTP 面得以回到自己的领域包）。
+    拆包理由若是「import 冲突」，先问「能否用 3–5 行适配消掉」；能则**不要拆**
+    （否则得到 `X` + `Xview` 这种只差一层皮的**伪领域**）。
+28. **R79「并入既有域」的前提是不产生环**：若 `pkg/server/X` 已存在且并入必成环，
+    才允许用职责后缀（`Xview`）独立成包，且**包注释必须写明理由**。
+    判据细化：`Xview` 合法 ⇔ 存在**全局层**的 `pkg/X`；若同层 `pkg/server/X` 已存在，
+    则 `pkg/server/Xview` 就是伪领域。
+29. **薄转发类型必须 nil 安全**：留 `xxx{h *Handlers}` 让既有调用点零改动时，
+    必须处理 `h == nil`（实测 `dav_wiring.go` 的 `filesMetaPolicy(p)` **类型转换** +
+    `davMetaChecksum` 用**零值** policy 纯读 ⇒ panic ⇒ 4 个 WebDAV/S3 用例 500）。
+30. **别名不是薄封装**：`type A = pkg.B` / `const x = pkg.Y` 可以放心留在装配根让调用点零改动；
+    但只保留**真正被引用**的别名（否则 `unused` 报错）。
+
+#### H. 搬域时的行为契约（最容易悄悄改坏的四处）
+
+31. **不得改变对外可见的错误文案与响应形态**。Web UI 会把服务端错误串**直接展示**，
+    且 UI E2E 有「英文模式零中文」硬检查（实测把 `{"error":"sync not configured"}`
+    译成中文 ⇒ 3 个 UI E2E 红）。搬前 `git show <base>:<file>` 对照原字面量。
+32. **nil 接收者 ≠ 「未启用」**：`503 服务未装配` 与 `501 未启用（配置语义）` 是两回事。
+    搬 handler 要**逐个核对原实现的每个分支** —— 尤其「某检查只存在于部分 handler」
+    （实测 `deleteVersionHandler` 从不检查 `Versioning.Enabled`，只有 list 检查）。
+33. **字段抽成函数字段后，所有 nil 判定都要改判返回值**：`s.volSet != nil`（判**函数**）
+    在「函数非 nil 但返回 nil」的合法装配下误判 ⇒ nil deref（实测旧装配路径）。
+34. **值注入的 Deps 在后赋值后必须显式重接线**：`h.storageMgr = sm` / `h.shareStore = ...`
+    / `h.cacheWiring = w` 对 `SetDeps(...)` 的**值拷贝**无效。
+    做法：Setter 内调 `wire*()`，或抽 `h.wireXxx()` 单一接线点供测试复用。
+    **顺序敏感**：同一函数内「先赋值再立刻重接线」才能让后续循环读到新值。
+
+#### I. 工程操作坑（工具/门禁）
+
+35. **禁止用非贪婪正则跨多行匹配 `&Struct{...}` 做批量改写**：Go 结构体字面量的 `}` 与
+    嵌套字面量/字符串里的 `}` 无法用 `[^}]*` 界定；一次误配就破坏多行花括号配对，
+    错误还会出现在很远的地方。正确做法：`gofmt -r`（AST 保证）/ **逐行**处理 /
+    先确认目标字面量是单行。
+36. **批量替换 `h2?` 类正则会吞掉编号**：用 `\bh2?\.` 匹配时，`h2.` 会被替换成 `h.`（漏掉 `2`）⇒ 语义错。必须用捕获组：`\b(h2?)\.` → `\1.`。
+37. **`gh pr checks` 报「no checks reported」且 `gh run list --branch` 为空 ⇒ 先查
+    `gh pr view --json mergeable`**：`CONFLICTING` 时 **merge 树构不出来 ⇒ 所有 workflow
+    静默不启动**（不是 paths-ignore，空提交也救不了）。rebase 后立即全绿。
+38. **R60 的「关闭归属」是 10 行窗口**：往 `&Handlers{...}` 字面量加 3–4 行字段，
+    会把 `t.Cleanup(func(){ _ = h.Close() })` 推出窗口 ⇒ 报的是 `NewTenantCache` 那行，
+    根因却是**窗口位移**。修法：新增字段**合并到一行**。
+39. **删掉常量的「最后一个使用点」会让它变死代码**（R39 拦）：把审计动作等常量随实现
+    迁到子包时，记得删根包那份。
+
+#### 拆包检查清单（每片必跑，按表核对）
+
+搬完代码后**逐项确认**（漏一项就是一次 CI 红）：
+
+| 项 | 何时需要 | 文件 |
+| --- | --- | --- |
+| R27 | 新包有 `FS()` 取用点 | `internal/archcheck/external_fs_calls.tsv` |
+| R23 | 新包有 `sync.FS` 装饰器 | `capability_parity_gate_test.go` 的 `wrapperFSExempt` |
+| R42 | 同上（FS 实现需自述代际）| `fs_derived_state.tsv` |
+| R76 | 有远端删除 | `silent_delete_scope.tsv` |
+| R36-a | 有配额获取 | `quota_acquire_sites.tsv` |
+| R25 | 有 `root.Open*` | `user_io_gate_test.go` 白名单 |
+| R21 | 实现 `OpenRead` | `openread_notexist.tsv` |
+| R35-a | 有审计调用点 | `audit_calls.tsv` |
+| R6 | 新包层级 | `layers.go`（Managed + Levels 两处）|
+| R78 | 装配根规模 | `assembly_budget.tsv`（只减不增）|
+| R39 | 审计动作常量 | 有非测试使用点 |
+
+#### 装配根瘦身终态（2026-12，本系列收尾）
+
+| 里程碑 | 非测试文件 | 行数 | `func (h *Handlers)` |
+| --- | --- | --- | --- |
+| 起点 | 153 | 38,746 | 630 |
+| 终态 | **126** | **20,613** | **454** |
+
+**下放 32 个领域包**（`issues`/`ops`/`clustercoord`/`meshview`/`trash`/`metaaudit`/`hubview`/
+`relaystream`/`backends`/`externalsource`/`uservolume`/`volumecache`/`signaling`/`chunkrepair`/
+`notify`/`uiprefs`/`volumeinspect`/`secretsview`/`totp`/`filesphys`/`eventbus`/`credentials`/
+`backupview`/`tiermanager`/`syncview`/`share`/`volumesettings`/`versioning`/`volumeexport`/
+`sourceview`/`filesmeta`/`externalops`/`authstate`）+ 2 个横切上移（`pkg/authn` 身份与验签、
+`pkg/jobreg` 容器）。
+
+**剩余大文件都是装配本质**（继续切只会把复杂度搬走，判据 26）：
+
+| 文件 | 行数 | 判断 |
+| --- | --- | --- |
+| `volumes_api.go` | ~1290 | move 编排单块依赖 20+ ⇒ 装配 adapter |
+| `volumes.go` | ~1070 | 卷装配 / ACL |
+| `auth.go` | ~455 | 中间件链（依赖 cfg + mux）|
 
 ## Web UI 双轨与前端分层（2026-11-25）
 
