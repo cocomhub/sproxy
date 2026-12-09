@@ -6,6 +6,7 @@ package fsretry
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -30,19 +31,21 @@ func TestRemoveAll_RetriesTransientFailure(t *testing.T) {
 	}
 }
 
-// TestRemoveAll_DoesNotRetryPermanentFailure 永久失败（如目标不存在以外的权限拒绝）不得重试。
-func TestRemoveAll_DoesNotRetryPermanentFailure(t *testing.T) {
+// TestRetry_PlatformErrnoStillRetried 锁定「不按平台 errno 分类」：
+// 既有 cloud 用例注入 Windows 共享违规原值（errno 32），linux 上 32=EPIPE —— 任何按平台
+// 识别的判据都会漏 ⇒ 必须对「非 ErrNotExist」一律重试，且预算耗尽后返回最后一次错误。
+func TestRetry_PlatformErrnoStillRetried(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	err := retry(func() error {
 		calls++
-		return &os.PathError{Op: "remove", Path: "x", Err: os.ErrInvalid}
+		return &os.PathError{Op: "remove", Path: "x", Err: syscall.Errno(32)}
 	})
 	if err == nil {
-		t.Fatal("永久失败必须返回错误")
+		t.Fatal("预算耗尽必须返回错误（不伪装成功）")
 	}
-	if calls != 1 {
-		t.Fatalf("永久失败不得重试（实得 %d 次）", calls)
+	if calls != Attempts {
+		t.Fatalf("应尝试 %d 次，实得 %d", Attempts, calls)
 	}
 }
 

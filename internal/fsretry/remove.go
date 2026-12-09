@@ -18,7 +18,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -47,7 +46,13 @@ func RemoveAll(path string) error {
 // 供调用方以**自定义删除动作**（如 os.Remove 之外的清理函数）复用同一重试语义。
 func Retry(fn func() error) error { return retry(fn) }
 
-// retry 执行 fn，遇「短暂失败」重试（Attempts 次，指数退避）。
+// retry 执行 fn，遇失败重试（Attempts 次，指数退避）。
+//
+// 判据刻意**不做错误分类**（只要不是 `fs.ErrNotExist` 就重试）：
+//   - 旧 cloud.removeWithRetry 契约就是无条件重试；既有用例注入的是**平台相关 errno**
+//     （Windows 共享违规原值 32；linux 上 32 = EPIPE）⇒ 任何「按平台识别」的判据都会漏；
+//   - 预算固定 3 次 × 10→20ms（总 ≤30ms），永久错误多花这点时间可忽略；
+//   - 目标不存在视为成功（幂等）。
 func retry(fn func() error) error {
 	var err error
 	for attempt := range Attempts {
@@ -57,32 +62,6 @@ func retry(fn func() error) error {
 		if err = fn(); err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if !transient(err) {
-			return err // 非短暂失败（如权限拒绝且不是占用）⇒ 立即返回，不做无谓重试
-		}
 	}
 	return err
-}
-
-// transient 报告该错误是否值得重试：Windows 的 sharing violation 表现为
-// `fs.ErrPermission`（syscall.ERROR_SHARING_VIOLATION 被映射）；POSIX 的 EBUSY/ENOTEMPTY
-// 会落到 `fs.ErrInvalid` 之外的普通错误，用 "directory not empty"/"device or resource busy" 文本兜底。
-func transient(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, fs.ErrPermission) {
-		return true
-	}
-	msg := err.Error()
-	for _, s := range []string{
-		"being used by another process", // Windows
-		"directory not empty",           // POSIX ENOTEMPTY（并发删/建窗口）
-		"device or resource busy",       // POSIX EBUSY
-	} {
-		if strings.Contains(strings.ToLower(msg), s) {
-			return true
-		}
-	}
-	return false
 }
