@@ -285,30 +285,6 @@ func sameEntrySnapshot(cur, seen Entry) bool {
 	return true
 }
 
-// detachMatchedDataFirstLocked **先删物理文件、最后摘状态记录**（用户 2026-12-08 裁定）。
-// 仅对删除成功的条目摘记录；失败条目保留（可重试），错误汇总返回。调用方持 p.mu。
-func (p *Pool) detachMatchedDataFirstLocked(matched []Entry) (int, int64, error) {
-	var errs []error
-	failed := make(map[EntryRef]struct{})
-	for _, e := range matched {
-		if rerr := p.removeEntryFile(e); rerr != nil {
-			errs = append(errs, rerr)
-			failed[e.Ref()] = struct{}{}
-		}
-	}
-	succeeded := matched
-	if len(failed) > 0 {
-		succeeded = make([]Entry, 0, len(matched))
-		for _, e := range matched {
-			if _, bad := failed[e.Ref()]; !bad {
-				succeeded = append(succeeded, e)
-			}
-		}
-	}
-	removed, bytes := p.detachPurgedLocked(succeeded)
-	return removed, bytes, errors.Join(errs...)
-}
-
 // purgeMatchesLocked 从状态库筛出 volume+prefix 命中的条目并统计 awaiting_upload 条数。
 // 调用方须持有 p.mu（与守卫/摘除同临界区）。
 //
@@ -329,31 +305,6 @@ func (p *Pool) purgeMatchesLocked(volume string, match func(Entry) bool) ([]Entr
 	})
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Ref().key() < matched[j].Ref().key() })
 	return matched, localOnly
-}
-
-// detachPurgedLocked 在锁内摘除快照条目并释放记账，返回摘除条数与字节数。
-//
-// 以**调用方在同一临界区取得的快照**为准（只删快照内条目）：快照之后被并发写穿替换/新增的
-// 同路径条目不在其中。物理删除由调用方在锁外执行。调用方须持有 p.mu。
-func (p *Pool) detachPurgedLocked(matched []Entry) (int, int64) {
-	var removed int
-	var bytes int64
-	touched := make(map[int]struct{}, len(p.roots))
-	for _, e := range matched {
-		p.store.Delete(e.Ref())
-		size := nonNegative(e.Size)
-		bytes += size
-		removed++
-		if _, known := p.roots[e.Storage]; known {
-			p.accounted[e.Storage] -= size
-			touched[e.Storage] = struct{}{}
-		}
-	}
-	for idx := range touched {
-		p.syncUsageLocked(idx)
-	}
-	p.unbindGoneFilesLocked(matched)
-	return removed, bytes
 }
 
 // InvalidatePrefix 失效某卷内路径前缀命中的**全部条目**（完整条目与所有部分条目）。
@@ -450,7 +401,7 @@ func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
 func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 	target := strings.Trim(path, "/")
 	// 单对象失效走**先删数据文件、最后摘状态记录**（与 DeleteEntry/PurgePrefix 同口径）；
-	// 范围限定单个对象（条目数有限），持锁完成删除可避免状态先清后文件残留的孤儿方向。
+	// 同样锁内标 deleting、锁外删除，避免物理 I/O 持有池锁。
 	if p.rebuilding.Load() {
 		return 0, ErrRebuilding
 	}
@@ -470,8 +421,8 @@ func (p *Pool) InvalidateObject(volume, path string) (int, error) {
 		}
 		return true
 	})
-	removed, _, derr := p.detachMatchedDataFirstLocked(matched)
 	p.mu.Unlock()
+	removed, _, derr := p.removeMatchedDataFirst(matched)
 	if derr != nil {
 		return removed, derr
 	}
