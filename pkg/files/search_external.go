@@ -71,20 +71,28 @@ func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLi
 	if len(candidates) == 0 {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, searchExternalTimeout)
-	defer cancel()
-
 	if volumeTimeout <= 0 {
 		volumeTimeout = searchExternalVolumeTimeout
 	} else if volumeTimeout > searchExternalVolumeTimeoutMax {
 		volumeTimeout = searchExternalVolumeTimeoutMax
 	}
+	ctx, cancel := context.WithTimeout(ctx, externalSearchTotalTimeout(volumeTimeout))
+	defer cancel()
 	hits := s.collectExternalHits(ctx, lister, owner, qLower, candidates, seenDirs, volumeTimeout)
 	if hits.truncated {
 		s.rt.logger().Warn("外部卷搜索达到上限，结果被截断",
 			"owner", normalizeOwner(owner), "entries", hits.used, "max_entries", searchExternalMaxEntries)
 	}
 	return hits.files, hits.truncated
+}
+
+// externalSearchTotalTimeout 计算全请求超时：显式单卷 timeout 大于默认全局 10s 时，
+// 全局上限必须同步放宽，否则 `--timeout=30s` 仍会在 10s 被截断（P2 实测逻辑缺陷）。
+func externalSearchTotalTimeout(volumeTimeout time.Duration) time.Duration {
+	if volumeTimeout > searchExternalTimeout {
+		return volumeTimeout
+	}
+	return searchExternalTimeout
 }
 
 // externalVolumeCandidates 返回本次搜索要遍历的**外部卷**（ACL 视图 ∩ 可选 ?volume= 过滤，
