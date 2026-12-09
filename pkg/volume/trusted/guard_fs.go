@@ -68,11 +68,7 @@ func (g *MetaBucketGuard) WriteFromStagedPath(ctx context.Context, relPath, stag
 	if err := g.guardPath(relPath); err != nil {
 		return err
 	}
-	sp, ok := g.inner.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("trusted: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	return syncpkg.WriteFromStagedPathVia(ctx, g.inner, relPath, stagedPath, size, mtime)
 }
 
 // guardPath 判定路径是否触达 meta 桶（fail-closed 拒绝）。owner 前缀共享卷经
@@ -249,10 +245,7 @@ func (g *MetaBucketGuard) Link(ctx context.Context, from, to string) error {
 	if err := g.guardPath(to); err != nil {
 		return err
 	}
-	if lk, ok := g.inner.(syncpkg.Linker); ok {
-		return lk.Link(ctx, from, to)
-	}
-	return fmt.Errorf("trusted: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
+	return syncpkg.LinkVia(ctx, g.inner, from, to)
 }
 
 // OpenRangeRead 透传 RangeReader（服务端随机访问读回——secretdata 视频关键帧

@@ -446,14 +446,11 @@ func (t *TrustedVolumeFS) Copy(ctx context.Context, from, to string) error {
 // 成功后复制 sidecar（C1 修复：Link 语义源保留——不能 Rename 源 meta，须复制；
 // 同 inode 内容必同，目标名共享源 meta）。
 func (t *TrustedVolumeFS) Link(ctx context.Context, from, to string) error {
-	if lk, ok := t.inner.(syncpkg.Linker); ok {
-		if err := lk.Link(ctx, from, to); err != nil {
-			return err
-		}
-		t.copyMeta(ctx, from, to)
-		return nil
+	if err := syncpkg.LinkVia(ctx, t.inner, from, to); err != nil {
+		return err
 	}
-	return fmt.Errorf("trusted: 底层卷未实现 Link: %w", syncpkg.ErrUnsupported)
+	t.copyMeta(ctx, from, to)
+	return nil
 }
 
 // copyMeta 复制 sidecar（读源 meta 字节流写目标；失败静默——best-effort，读侧不校验）。

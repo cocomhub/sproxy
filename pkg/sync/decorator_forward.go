@@ -47,6 +47,27 @@ func RapidRefreshVia(ctx context.Context, inner FS, item VerifyItem) (bool, erro
 	return false, fmt.Errorf("底层未实现 RapidRefresh: %w", ErrUnsupported)
 }
 
+// LinkVia 转发硬链接；底层未实现 ⇒ `ErrUnsupported`。
+//
+// 需要**成功后追加动作**的装饰器（dav 重建 meta、cache 失效、trusted 复制 meta、
+// volumestate 失效）也应调它：helper 只在成功时返回 nil，post-action 写在 helper 之后
+// 即天然「仅成功路径执行」，无需各自再写一遍断言。
+func LinkVia(ctx context.Context, inner FS, from, to string) error {
+	if l, ok := inner.(Linker); ok {
+		return l.Link(ctx, from, to)
+	}
+	return fmt.Errorf("底层未实现 Link: %w", ErrUnsupported)
+}
+
+// WriteFromStagedPathVia 转发 staging 路径复用（写入方不再重读一遍源）；
+// 底层未实现 ⇒ `ErrUnsupported`（调用方回落普通写入）。
+func WriteFromStagedPathVia(ctx context.Context, inner FS, relPath, stagedPath string, size, mtime int64) error {
+	if sp, ok := inner.(StagedPathReuse); ok {
+		return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	}
+	return fmt.Errorf("底层未实现 WriteFromStagedPath: %w", ErrUnsupported)
+}
+
 // ReserveSpaceVia 转发卷容量预检；底层未实现 ⇒ `ErrUnsupported`。
 //
 // 调用方语义（fail-closed）：拿不到预检能力 ⇒ **跳过**卷配额检查（放行），

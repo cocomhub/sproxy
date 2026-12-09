@@ -325,3 +325,56 @@ func (r *reserveSpaceRecorder) ReserveSpace(_ context.Context, relPath string, s
 	r.rel, r.size = relPath, size
 	return r.err
 }
+
+// TestLinkVia 钉住 Link 转发（2026-12-09 收敛 10 份手写副本）。
+func TestLinkVia(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inner := &linkRecorder{}
+	if err := LinkVia(ctx, inner, "a", "b"); err != nil {
+		t.Fatalf("LinkVia 未委托: %v", err)
+	}
+	if inner.from != "a" || inner.to != "b" {
+		t.Fatalf("LinkVia 未原样透传参数: %q→%q", inner.from, inner.to)
+	}
+	if err := LinkVia(ctx, bareCapsFS{}, "a", "b"); !IsUnsupported(err) {
+		t.Fatalf("Link 不支持 ⇒ ErrUnsupported，got %v", err)
+	}
+}
+
+type linkRecorder struct {
+	bareCapsFS
+	from, to string
+}
+
+func (r *linkRecorder) Link(_ context.Context, from, to string) error {
+	r.from, r.to = from, to
+	return nil
+}
+
+// TestWriteFromStagedPathVia 钉住 staging 路径复用转发（2026-12-09 收敛 11 份手写副本）。
+func TestWriteFromStagedPathVia(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inner := &stagedWriteRecorder{}
+	if err := WriteFromStagedPathVia(ctx, inner, "a", "/tmp/staged", 7, 11); err != nil {
+		t.Fatalf("WriteFromStagedPathVia 未委托: %v", err)
+	}
+	if inner.rel != "a" || inner.staged != "/tmp/staged" || inner.size != 7 || inner.mtime != 11 {
+		t.Fatalf("参数未原样透传: %+v", inner)
+	}
+	if err := WriteFromStagedPathVia(ctx, bareCapsFS{}, "a", "/tmp/staged", 1, 2); !IsUnsupported(err) {
+		t.Fatalf("WriteFromStagedPath 不支持 ⇒ ErrUnsupported，got %v", err)
+	}
+}
+
+type stagedWriteRecorder struct {
+	bareCapsFS
+	rel, staged string
+	size, mtime int64
+}
+
+func (r *stagedWriteRecorder) WriteFromStagedPath(_ context.Context, relPath, stagedPath string, size, mtime int64) error {
+	r.rel, r.staged, r.size, r.mtime = relPath, stagedPath, size, mtime
+	return nil
+}

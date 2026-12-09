@@ -223,11 +223,7 @@ func (g *StagingQuotaGateFS) IsLocalVolume() bool {
 // WriteFromStagedPath 委托 inner（staging 复用路径不额外预留：数据由调用方暂存且已被 gate
 // 按 1× 预留，再预留会双计。未实现 → ErrUnsupported）。
 func (g *StagingQuotaGateFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := g.inner.(StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("sync: 底层未实现 WriteFromStagedPath: %w", ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	return WriteFromStagedPathVia(ctx, g.inner, relPath, stagedPath, size, mtime)
 }
 
 // Move 委托 inner（inner 未实现 → ErrUnsupported）。
@@ -248,10 +244,7 @@ func (g *StagingQuotaGateFS) Copy(ctx context.Context, from, to string) error {
 
 // Link 委托 inner（inner 未实现 → ErrUnsupported）。
 func (g *StagingQuotaGateFS) Link(ctx context.Context, from, to string) error {
-	if lk, ok := g.inner.(Linker); ok {
-		return lk.Link(ctx, from, to)
-	}
-	return fmt.Errorf("sync: 底层未实现 Link: %w", ErrUnsupported)
+	return LinkVia(ctx, g.inner, from, to)
 }
 
 // OpenRangeRead 委托 inner（inner 未实现 → ErrUnsupported）。

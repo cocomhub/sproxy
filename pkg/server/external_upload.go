@@ -107,15 +107,12 @@ func (s *externalUploadSink) WriteFile(ctx context.Context, path string, r io.Re
 //
 // 底层 FS 未实现该能力 ⇒ 返回 ErrUnsupported（调用方回退流式 WriteFile）。
 func (s *externalUploadSink) WriteFromStagedPath(ctx context.Context, path, stagedPath string, size, mtime int64) error {
-	sp, ok := s.fs.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("外部卷未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
+	// 先做键映射（路径错误优先于「能力缺失」上报：前者是调用方 bug）。
 	key, err := s.ownerKey(path)
 	if err != nil {
 		return err
 	}
-	return sp.WriteFromStagedPath(ctx, key, stagedPath, size, mtime)
+	return syncpkg.WriteFromStagedPathVia(ctx, s.fs, key, stagedPath, size, mtime)
 }
 
 // RegisterMeta 实现 syncpkg.MetaRegistrar：presign 直传登记时把内容大小/整文件 sha256
