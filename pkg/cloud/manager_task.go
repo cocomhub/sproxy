@@ -25,8 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/fsretry"
 	"github.com/cocomhub/sproxy/pkg/authn"
-
 	"github.com/cocomhub/sproxy/pkg/quota"
 )
 
@@ -318,11 +318,8 @@ func (m *CloudDownloadManager) removeFileOrDefault() func(string) error {
 	return os.Remove
 }
 
-// removeRetries / removeRetryDelay 是任务产物清理的有界重试预算（见 removeWithRetry）。
-const (
-	removeRetries    = 3
-	removeRetryDelay = 10 * time.Millisecond
-)
+// 说明：重试预算（3 次 / 10ms 退避）已统一到 internal/fsretry（Attempts/baseDelay），
+// 本文件不再自持常量。
 
 // removeWithRetry 对任务产物清理做有界重试（removeRetries 次、间隔 removeRetryDelay）。
 //
@@ -336,18 +333,11 @@ const (
 // 预算固定且极小：永久性错误（权限/路径非法）最多多花
 // removeRetryDelay*(removeRetries-1)=20ms 后原样返回，由调用方并入任务错误对用户可观测。
 // 目标不存在视为成功（已删除/并发清理）。
-func removeWithRetry(remove func() error) error {
-	var err error
-	for attempt := range removeRetries {
-		if attempt > 0 {
-			time.Sleep(removeRetryDelay)
-		}
-		if err = remove(); err == nil || os.IsNotExist(err) {
-			return nil
-		}
-	}
-	return err
-}
+// removeWithRetry 委托 internal/fsretry（唯一实现：短暂占用/权限失败的有界重试）。
+//
+// 保留本函数名是为了调用点零改动；实现不再自持重试循环（此前与 pkg/files、pkg/testutil
+// 各有一份语义相同的实现）。
+func removeWithRetry(remove func() error) error { return fsretry.Retry(remove) }
 
 // removeDiscardedTaskFiles 删除 force 续传要丢弃的产物（结果文件 + .partial + .partial.etag），
 // 返回**确实已从磁盘消失**的常规文件字节数，供调用方按实际移除量回拨配额占用。
