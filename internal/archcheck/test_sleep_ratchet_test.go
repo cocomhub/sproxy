@@ -46,9 +46,12 @@ const testSleepTotalBudget = 58
 // testSleepBudgets 是每文件预算（冻结值）。未列出的测试文件预算为 0。
 // 数字对应 2026-09-14 的实测快照；转换掉一处就顺手下调，勿上调。
 var testSleepBudgets = map[string]int{
-	"cmd/sproxy/mesh_node_test.go":                1,
-	"cmd/sproxy/root_extra_test.go":               1,
-	"cmd/sproxy/graceful_restart_unix_test.go":    1, // fd helper 子进程 accept 轮询（10s 有界；子进程启动不可条件化）
+	"cmd/sproxy/mesh_node_test.go":             1,
+	"cmd/sproxy/root_extra_test.go":            1,
+	"cmd/sproxy/graceful_restart_unix_test.go": 1, // fd helper 子进程 accept 轮询（10s 有界；子进程启动不可条件化）
+	// 锁作用域量化：需在 GC 运行期间按固定节奏反复采样「取写锁耗时」（无可条件化替代：
+	// 采样本身就是被测语义；间隔 2ms 只为覆盖整个 GC 窗口）。
+	"pkg/volume/secretdata/gc_lock_scope_test.go": 1,
 	"pkg/audit/audit_test.go":                     1, // 有意计时：Begin/End 间隔 2ms 使 DurMS≥1 可断言（无事件可条件轮询，不能换 testutil.WaitFor）
 	"pkg/client/mesh_refresh_test.go":             1,
 	"pkg/cloud/manager_test.go":                   4,
