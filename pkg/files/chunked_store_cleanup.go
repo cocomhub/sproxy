@@ -10,7 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"github.com/cocomhub/sproxy/internal/fsretry"
 )
 
 // releaseSessionReservations 归还会话自己的配额/容量预留：P4 Scope（Reservation）、P5 storageMgr
@@ -133,12 +134,12 @@ func removeSessionDataEntries(dir string, entries []os.DirEntry) error {
 		}
 		full := filepath.Join(dir, e.Name())
 		if e.IsDir() {
-			if rerr := os.RemoveAll(full); rerr != nil && !os.IsNotExist(rerr) {
+			if rerr := fsretry.RemoveAll(full); rerr != nil {
 				return fmt.Errorf("删除会话数据文件 %q: %w", full, rerr)
 			}
 			continue
 		}
-		rerr := removeFileWithRetry(full)
+		rerr := fsretry.Remove(full)
 		if rerr == nil || os.IsNotExist(rerr) {
 			continue
 		}
@@ -156,22 +157,8 @@ func isAtomicTmpName(name string) bool {
 	return strings.HasPrefix(name, "."+chunkSessionJSONName+".tmp")
 }
 
-// removeFileWithRetry 删除文件，对 Windows 的瞬时占用做**有界重试**（3 次 × 10ms）。
-//
-// 为什么需要：CI 的 Windows runner 上杀毒/索引器会短暂持有刚写入的文件句柄，
-// `os.Remove` 立刻返回 `The process already in use`。这类占用是毫秒级且与内容无关，
-// 重试即可；持续性失败（权限/目录）仍会如实返回给调用方。
-func removeFileWithRetry(path string) error {
-	var err error
-	for range 3 {
-		err = os.Remove(path)
-		if err == nil || os.IsNotExist(err) {
-			return nil
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return err
-}
+// 说明：删除重试已统一到 internal/fsretry（唯一实现，3 次 × 10→20ms）；
+// 本文件的 removeFileWithRetry 已删除（避免第三份同语义实现）。
 
 // cleanupNewSessionDir 回滚新会话目录：数据文件优先、session.json 最后；失败仅告警。
 func (us *UploadStore) cleanupNewSessionDir(dir, uploadID string) {
@@ -196,10 +183,10 @@ func removeSessionDirDataFirst(dir string) error {
 	if err := removeSessionDataEntries(dir, entries); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, chunkSessionJSONName)); err != nil && !os.IsNotExist(err) {
+	if err := fsretry.Remove(filepath.Join(dir, chunkSessionJSONName)); err != nil {
 		return fmt.Errorf("删除会话 meta: %w", err)
 	}
-	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+	if err := fsretry.Remove(dir); err != nil {
 		return fmt.Errorf("删除会话目录: %w", err)
 	}
 	return nil

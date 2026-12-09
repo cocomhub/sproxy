@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/fsretry"
 )
 
 // CleanupRetryDelay / CleanupRetries 是 Windows 上目录删除的重试参数。
@@ -54,10 +56,11 @@ func registerTempDir(dir string) {
 }
 
 // removeWithRetry 删除目录：首次失败后触发 GC（Windows finalizer 释放句柄）再重试。
+// removeWithRetry 委托 internal/fsretry（唯一实现）；Windows 上 GC 后再试一次（
+// 测试进程内句柄释放偶发滞后，GC 有助于尽快释放）——这是 testutil 专属的额外一步。
 func removeWithRetry(dir string) {
-	var err error
 	for i := 0; i < CleanupRetries; i++ {
-		if err = os.RemoveAll(dir); err == nil {
+		if err := fsretry.RemoveAll(dir); err == nil {
 			return
 		}
 		if i%5 == 4 {
@@ -65,7 +68,6 @@ func removeWithRetry(dir string) {
 		}
 		time.Sleep(CleanupRetryDelay)
 	}
-	_ = err
 }
 
 // MkdirTemp 创建临时目录并登记清理（测试内尽力清理 + 进程退出时兜底），返回目录路径。
