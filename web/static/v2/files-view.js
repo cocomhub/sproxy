@@ -318,9 +318,24 @@
       var n = el('v2-sort-' + fld);
       if (n) { n.textContent = f.sortMark({ sort: state.sort, order: state.order }, fld); }
     });
+    // 表头的 `aria-label` 必须是**动态**的（2026-12-07，人工使用体验 / 无障碍）：
+    // HTML 里写死「按名称排序」⇒ 一旦已按名称降序，读屏仍说「按名称排序」，
+    // 用户不知道再按一次会发生什么，也不知道当前是升序还是降序（`aria-sort` 虽在，
+    // 但静态 aria-label 会覆盖单元格内文，箭头符号也不会被朗读）。
+    // 口径与主题切换一致：`aria-label` 描述「按下去会变成什么」，当前状态由 `aria-sort` 承担。
+    var COL = { name: '名称', size: '大小', time: '修改时间' };
     Array.prototype.forEach.call(document.querySelectorAll('th.sortable'), function (th) {
-      var active = th.getAttribute('data-sort') === state.sort;
-      th.setAttribute('aria-sort', active ? (state.order === 'desc' ? 'descending' : 'ascending') : 'none');
+      var fld = th.getAttribute('data-sort');
+      var active = fld === state.sort;
+      var desc = active && state.order === 'desc';
+      th.setAttribute('aria-sort', active ? (desc ? 'descending' : 'ascending') : 'none');
+      var col = COL[fld] || fld || '';
+      var label;
+      if (!active) { label = '按' + col + '升序排序'; }
+      else if (desc) { label = col + '当前降序，按下改为升序'; }
+      else { label = col + '当前升序，按下改为降序'; }
+      th.setAttribute('aria-label', label);
+      th.title = label;
     });
   }
 
