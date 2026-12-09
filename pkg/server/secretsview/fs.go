@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -49,6 +50,22 @@ func NewRootSecretsFS(root *storage.Root, dirRel string, logger *slog.Logger) sy
 	return &rootSecretsFS{root: root, dirRel: path.Clean(dirRel), logger: logger}
 }
 
+// errInvalidSecretName 是「secret 名非法」错误（含路径分隔符 / 穿越段）。
+var errInvalidSecretName = errors.New("secretsview: 非法 secret 名（不得含路径分隔符或 ..）")
+
+// validSecretPath 报告 p 是否为合法 secrets 键：允许空（= 列举根目录），
+// **不允许路径分隔符或 `..` 段** —— secrets 是扁平名字空间，`../x` 会把键映射到
+// `meta/x` 等其它桶（可能覆盖 meta sidecar），必须在入口就拒绝。
+func validSecretPath(p string) bool {
+	if p == "" || p == "." {
+		return true
+	}
+	if strings.ContainsAny(p, "/\\") {
+		return false
+	}
+	return p != ".."
+}
+
 // rel 把 secret 名映射为卷根相对路径（dirRel 为空 → 名本身）。
 func (f *rootSecretsFS) rel(name string) string {
 	if f.dirRel == "" || f.dirRel == "." {
@@ -60,6 +77,9 @@ func (f *rootSecretsFS) rel(name string) string {
 // OpenRead 打开 secret：加密卷透明解密（用户可见语义）+ 封印生效。
 // 非加密容器（如陈旧明文文件）由存储层报错直接失败——**无兼容迁移**（见文件头）。
 func (f *rootSecretsFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, error) {
+	if !validSecretPath(p) {
+		return nil, errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -68,6 +88,9 @@ func (f *rootSecretsFS) OpenRead(ctx context.Context, p string) (io.ReadCloser, 
 
 // WriteFile 经 Root 写入（加密卷透明加密落盘；封印路径恒拒）。
 func (f *rootSecretsFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p string, r io.Reader, _, _ int64) error {
+	if !validSecretPath(p) {
+		return errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -92,6 +115,9 @@ func (f *rootSecretsFS) WriteFile(ctx context.Context, key syncpkg.LogicalKey, p
 
 // ListDir 列举 secret 名（封印过滤生效；Size 用用户可见长度）。
 func (f *rootSecretsFS) ListDir(ctx context.Context, p string) ([]syncpkg.Entry, error) {
+	if !validSecretPath(p) {
+		return nil, errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -119,6 +145,9 @@ func (f *rootSecretsFS) ListDir(ctx context.Context, p string) ([]syncpkg.Entry,
 
 // Stat 返回单个 secret 的条目（不存在 → (nil, nil)，与 sync.FS 契约一致）。
 func (f *rootSecretsFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, error) {
+	if !validSecretPath(p) {
+		return nil, errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -141,6 +170,9 @@ func (f *rootSecretsFS) Stat(ctx context.Context, p string) (*syncpkg.Entry, err
 
 // Delete 删除 secret（封印路径恒拒）。
 func (f *rootSecretsFS) Delete(ctx context.Context, p string) error {
+	if !validSecretPath(p) {
+		return errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -149,6 +181,9 @@ func (f *rootSecretsFS) Delete(ctx context.Context, p string) error {
 
 // MakeDir 建目录（secrets 键空间为扁平名字，仅需支持父目录创建语义）。
 func (f *rootSecretsFS) MakeDir(ctx context.Context, p string) error {
+	if !validSecretPath(p) {
+		return errInvalidSecretName
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
