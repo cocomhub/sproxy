@@ -292,7 +292,7 @@ func Open(cfg Config) (*Pool, error) {
 		deleting:  make(map[affinityKey]int),
 		pinLease:  pinLeaseOrDefault(cfg.PinLease),
 	}
-	p.stats.hitLatency = newLatencyHistogram()
+	p.stats.hitLatency = newHitLatencyHistogram()
 	p.seedRootAccounting(storages)
 	p.seedAccounting()
 	p.mu.Lock()

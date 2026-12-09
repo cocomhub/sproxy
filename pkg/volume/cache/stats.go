@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/histogram"
 )
 
 // HitLatencyNanosThresholds 是命中延迟直方图的桶上界（纳秒）。
@@ -36,43 +38,17 @@ var HitLatencyNanosThresholds = []time.Duration{
 	time.Second,
 }
 
-// latencyHistogram 是手写无锁桶直方图（与 pkg/server/metrics 的同名实现同构，
-// 刻意不互相 import：能力包不得反向依赖服务端作用域，R6）。
-type latencyHistogram struct {
-	buckets []atomic.Int64
-	sum     atomic.Int64
-	count   atomic.Int64
-}
-
-// newLatencyHistogram 构造一个与 HitLatencyNanosThresholds 对齐的直方图。
-func newLatencyHistogram() latencyHistogram {
-	return latencyHistogram{buckets: make([]atomic.Int64, len(HitLatencyNanosThresholds)+1)}
-}
-
-// observe 记录一次观测：Prometheus 语义的 `le` 桶为累计计数。
-func (h *latencyHistogram) observe(d time.Duration) {
-	if h == nil || len(h.buckets) == 0 {
-		return
+// newHitLatencyHistogram 构造与 HitLatencyNanosThresholds 对齐的直方图。
+//
+// 桶数学（累计 le / 边界归首桶 / +Inf 不丢计）在 `internal/histogram` 唯一实现：
+// 此前这里与 `pkg/server/metrics` 各写一份（注释曾以「R6 不得反向依赖」为由复制），
+// 正确做法是把通用能力上移到两边都能依赖的层（2026-12-09 收敛）。
+func newHitLatencyHistogram() *histogram.Buckets {
+	bounds := make([]int64, len(HitLatencyNanosThresholds))
+	for i, d := range HitLatencyNanosThresholds {
+		bounds[i] = int64(d)
 	}
-	n := int64(d)
-	i := sort.Search(len(HitLatencyNanosThresholds), func(i int) bool { return n <= int64(HitLatencyNanosThresholds[i]) })
-	for j := i; j < len(h.buckets); j++ {
-		h.buckets[j].Add(1)
-	}
-	h.sum.Add(n)
-	h.count.Add(1)
-}
-
-// snapshot 复制桶计数并返回累计和与样本数。
-func (h *latencyHistogram) snapshot() ([]int64, int64, int64) {
-	if h == nil || len(h.buckets) == 0 {
-		return nil, 0, 0
-	}
-	out := make([]int64, len(h.buckets))
-	for i := range h.buckets {
-		out[i] = h.buckets[i].Load()
-	}
-	return out, h.sum.Load(), h.count.Load()
+	return histogram.New(bounds)
 }
 
 // cacheStats 是 Pool 内部的全部原子计数（值字段；Pool 恒以指针使用，不会被复制）。
@@ -80,7 +56,7 @@ type cacheStats struct {
 	hits   atomic.Int64
 	misses atomic.Int64
 	// hitLatency 只统计**命中**时的本地打开耗时；未命中不计入（远端 RTT 会淹没信号）。
-	hitLatency latencyHistogram
+	hitLatency *histogram.Buckets
 
 	evictedEntries atomic.Int64
 	evictedBytes   atomic.Int64
@@ -166,7 +142,7 @@ type StatsSnapshot struct {
 
 // snapshot 取当前累计值。
 func (s *cacheStats) snapshot() StatsSnapshot {
-	buckets, sum, count := s.hitLatency.snapshot()
+	buckets, sum, count := s.hitLatency.Snapshot()
 	return StatsSnapshot{
 		Hits:               s.hits.Load(),
 		Misses:             s.misses.Load(),
@@ -265,7 +241,7 @@ func (c *CachedFS) recordHit(d time.Duration) {
 		return
 	}
 	c.pool.stats.hits.Add(1)
-	c.pool.stats.hitLatency.observe(d)
+	c.pool.stats.hitLatency.Observe(int64(d))
 }
 
 // recordMiss 记一次缓存未命中（回源）。

@@ -181,7 +181,7 @@ func (m *Metrics) RecordRouteRequest(route string, statusCode int, d time.Durati
 		st.latency[route] = h
 	}
 	// 直方图内部是 atomic，锁内调用也安全（桶写入无锁）。
-	h.observe(d)
+	h.Observe(int64(d))
 }
 
 // admitLocked 做基数准入（调用方持写锁）：返回最终使用的 route 标签。
@@ -225,7 +225,7 @@ func (m *Metrics) routeLatencySamples() map[string]RouteLatencySample {
 	defer st.mu.RUnlock()
 	out := make(map[string]RouteLatencySample, len(st.latency))
 	for route, h := range st.latency {
-		_, sumNanos, count := h.snapshot()
+		_, sumNanos, count := h.Snapshot()
 		out[route] = RouteLatencySample{Count: count, Sum: time.Duration(sumNanos)}
 	}
 	return out
@@ -271,7 +271,7 @@ func (m *Metrics) WriteRouteMetrics(b *strings.Builder) {
 	sort.Strings(routes)
 	for _, route := range routes {
 		h := hists[route]
-		buckets, sumNanos, count := h.snapshot()
+		buckets, sumNanos, count := h.Snapshot()
 		if count == 0 {
 			continue
 		}

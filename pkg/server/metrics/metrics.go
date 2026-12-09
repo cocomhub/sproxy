@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/histogram"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 	"github.com/cocomhub/sproxy/pkg/integrity"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
@@ -809,40 +810,22 @@ func AccumulateNodeMuxMetrics(total *mux.Metrics, n hub.NodeInfo) {
 }
 
 // WriteMetric 写入一个 Prometheus 格式的指标到 strings.Builder。
-// durationHistogram 是手写无锁桶直方图（roadmap 11.10-H3 SLO）。
+// durationHistogram 是请求时长直方图的**薄适配器**：桶数学在 `internal/histogram`
+// 唯一实现（2026-12-09 收敛，此前与 `pkg/volume/cache` 的 latencyHistogram 各写一份）。
+//
+// 这里只保留渲染所需的两样：`thresholds`（`le` 标签要按原始 time.Duration 打印）
+// 与嵌入的桶实例。
 type durationHistogram struct {
+	*histogram.Buckets
 	thresholds []time.Duration
-	buckets    []atomic.Int64
-	sum        atomic.Int64
-	count      atomic.Int64
 }
 
 func NewDurationHistogram(thresholds []time.Duration) *durationHistogram {
-	return &durationHistogram{thresholds: thresholds, buckets: make([]atomic.Int64, len(thresholds)+1)}
-}
-
-func (h *durationHistogram) observe(d time.Duration) {
-	if h == nil {
-		return
+	bounds := make([]int64, len(thresholds))
+	for i, d := range thresholds {
+		bounds[i] = int64(d)
 	}
-	i := sort.Search(len(h.thresholds), func(i int) bool { return d <= h.thresholds[i] })
-	// Prometheus 直方图语义：le 桶为**累计**计数（<=le 的全部样本）。
-	for j := i; j < len(h.buckets); j++ {
-		h.buckets[j].Add(1)
-	}
-	h.sum.Add(int64(d))
-	h.count.Add(1)
-}
-
-func (h *durationHistogram) snapshot() (buckets []int64, sumNanos, count int64) {
-	if h == nil {
-		return nil, 0, 0
-	}
-	out := make([]int64, len(h.buckets))
-	for i := range h.buckets {
-		out[i] = h.buckets[i].Load()
-	}
-	return out, h.sum.Load(), h.count.Load()
+	return &durationHistogram{Buckets: histogram.New(bounds), thresholds: thresholds}
 }
 
 // defaultApdexThreshold 是 Apdex 满意阈值 T 的默认值（500ms）。
@@ -877,7 +860,7 @@ func (m *Metrics) RecordRequestLatency(d time.Duration) {
 	if m == nil || m.requestDuration == nil {
 		return
 	}
-	m.requestDuration.observe(d)
+	m.requestDuration.Observe(int64(d))
 	t := m.apdexT.Load()
 	if t <= 0 {
 		t = int64(defaultApdexThreshold)
@@ -939,7 +922,7 @@ func (m *Metrics) RenderSLOMetrics(b *strings.Builder) {
 	if m == nil || m.requestDuration == nil {
 		return
 	}
-	buckets, sumNanos, count := m.requestDuration.snapshot()
+	buckets, sumNanos, count := m.requestDuration.Snapshot()
 	WriteHistogram(b, "sproxy_request_duration_seconds", "HTTP request duration histogram",
 		m.requestDuration.thresholds, buckets, sumNanos, count)
 	fmt.Fprintf(b, "# TYPE sproxy_apdex gauge\n")
@@ -1068,7 +1051,7 @@ func (m *Metrics) RequestDurationCount() int64 {
 	if m == nil || m.requestDuration == nil {
 		return 0
 	}
-	_, _, cnt := m.requestDuration.snapshot()
+	_, _, cnt := m.requestDuration.Snapshot()
 	return cnt
 }
 
