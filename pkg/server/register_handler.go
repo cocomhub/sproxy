@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
@@ -34,160 +33,6 @@ const (
 
 // maxTotpNoncePool 是 TOTP 登录 nonce 池元素上限（D5）。池满后插入淘汰最旧条目
 // （惰性清理），不拒绝签发——防止同 nonce 爆破的防御范围被池满状态逃逸。
-const maxTotpNoncePool = 4096
-
-// totpNonceTTL 是 nonce 的有效期（60s，专用于 wrap-key context 的一次性子密钥，
-// 短 TTL 压缩 replay 窗口，与签名防重放 nonce 的独立生命周期）。
-const totpNonceTTL = 60 * time.Second
-
-// totpNonceEntry 是 nonce 池的单条记录（expiresAt 决定过期剪枝，ip 绑定消费来源）。
-type totpNonceEntry struct {
-	expiresAt time.Time
-	// ip 是签发时的来源 IP（ratelimit.NormalizeRemoteIP 归一后的纯 IP）。消费时要求来源匹配，
-	// 防止攻击者把 nonce 转发给他人用于爆破（D5/IP 绑定）。
-	ip string
-}
-
-// totpNoncePool 是 server 端管制的登录 nonce 单向池（task 8，D5/M10）。
-//
-// **不复用 sproxysig.NoncePool**：那是按 (ak, nonce) 去重的**签名防重放池**（SproxySig
-// 请求头 nonce），语义与本池不同——本池按裸 nonce 键、**单次消费**（任何消费尝试即删，
-// 防同 nonce 爆破）、**绑定来源 IP**、TTL 60s、**无 AK 前缀**、池上限 4096。故单独实现。
-//
-// 并发安全：mu 保护 map；Add 在超过上限时淘汰最旧条目；obtain 在命中时立即删除并
-// 校验 IP 与过期；插入/消费时惰性清理过期项。
-type totpNoncePool struct {
-	mu sync.Mutex
-	m  map[string]totpNonceEntry
-	// max 是池上限（可注入便于测试验证淘汰语义；生产 = maxTotpNoncePool）。
-	max   int
-	ttl   time.Duration
-	nowFn func() time.Time
-}
-
-// newTotpNoncePool 创建 nonce 池（生产上限 maxTotpNoncePool、TTL 60s）。
-//
-// clock 是**构造注入**的时钟（nil = time.Now）。测试用严格递增时钟让每个 nonce 的
-// expiresAt 互不相同，使「池满淘汰最旧」的断言确定。
-//
-// 为什么不在装配后 Set*（2026-12 债务清理）：运行期替换字段是并发不安全的 seam，
-// 且与 AGENTS 7b「测试注入走构造、不做运行期 Set*」相违；构造注入后测试直接替换
-// 整个 pool 实例（同包可访问字段）即可，语义等价且无并发窗口。
-func newTotpNoncePool(clock func() time.Time) *totpNoncePool {
-	return &totpNoncePool{
-		m:     make(map[string]totpNonceEntry),
-		max:   maxTotpNoncePool,
-		ttl:   totpNonceTTL,
-		nowFn: clock,
-	}
-}
-
-// add 打入一个来源 IP 绑定的 nonce，返回其过期时间。超过池上限时淘汰最旧条目
-// （按 expiresAt 升序找最早，不删 new）并惰性清掉所有已过期项。调用方持有 mu。
-func (p *totpNoncePool) add(nonce, ip string, now time.Time) time.Time {
-	expiresAt := now.Add(p.ttl)
-	// 惰性清理：先清已过期项（防内存无限增长 + 池满误判）。
-	for n, e := range p.m {
-		if !e.expiresAt.After(now) {
-			delete(p.m, n)
-		}
-	}
-	if len(p.m) >= p.max {
-		// 池满 → 确定性淘汰过期时间最早的一条（求 expiresAt 最小者删除，为新条目
-		// 腾位；非 LRU——只保证语义是「最早过期的先被淘汰」，与
-		// TestNonceEndpoint_PoolCap「最早 nonce 被淘汰」断言一致，避免 map 随机序
-		// 遍历导致的间歇 flake）。expiresAt 相同（同批注入）时按 nonce 字典序最小者
-		// 删除，使淘汰结果完全确定。
-		oldestKey := ""
-		var oldestAt time.Time
-		for n, e := range p.m {
-			if oldestKey == "" || e.expiresAt.Before(oldestAt) || (e.expiresAt.Equal(oldestAt) && n < oldestKey) {
-				oldestAt = e.expiresAt
-				oldestKey = n
-			}
-		}
-		if oldestKey != "" {
-			delete(p.m, oldestKey)
-		}
-	}
-	p.m[nonce] = totpNonceEntry{expiresAt: expiresAt, ip: ip}
-	return expiresAt
-}
-
-// addFor 是 add 的公开入口（生产时钟；成功返回过期时间）。供 handler 与测试使用。
-func (p *totpNoncePool) addFor(nonce, ip string) time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := p.now()
-	return p.add(nonce, ip, now)
-}
-
-// obtain 消费一个 nonce（任何消费尝试即删除条目——单次使用，D5）。成功条件：
-//   - nonce 在池中；
-//   - 未过期；
-//   - 来源 IP 与签发时绑定 IP 一致。
-//
-// 返回 (expiresAt, true)；未知 / 已消费 / 过期 / IP 不匹配均 (零值, false)。语义对齐
-// 任务⑨ login 的 R2-N2：池中存在的无效 nonce（重放/IP 不匹配）与未知 nonce 区分——
-// 但本方法只负责消费状态判定，失败计数由 login handler 按返回分类。
-func (p *totpNoncePool) obtain(nonce, ip string) (time.Time, bool) {
-	exp, err := p.obtainClassify(nonce, ip)
-	return exp, err == nil
-}
-
-// nonce 消费分类哨兵错误（login R2-N2 计费语义的精确区分依据）。obtainClassify
-// 返回：
-//   - (expiresAt, nil)：池中存在且有效（未过期、IP 匹配），已被本调用消费；
-//   - (零值, errNonceExpired / errNonceIPMismatch)：池中存在但无效（找到但无效），
-//     已被本调用消费（防同 nonce 爆破——失败也消费，D5）；
-//   - (零值, errNonceUnknown)：池中不存在（未知 nonce），无可消费（也从不会有过）。
-var (
-	errNonceExpired    = errors.New("nonce 过期")
-	errNonceIPMismatch = errors.New("nonce IP 不匹配")
-	errNonceUnknown    = errors.New("nonce 未知")
-)
-
-// obtainClassify 是 obtain 的三态分类版本（login handler 专用，R2-N2）：
-//   - found 有效 → (expiresAt, nil)；
-//   - 池中存在但无效（过期 / IP 不匹配）→ (零值, errNonceExpired / errNonceIPMismatch)，
-//     同时条目被删除（消费）；
-//   - 池中不存在（未知）→ (零值, errNonceUnknown)，不产生任何删除。
-//
-// 与 obtain 的区别：obtain 把「未知」与「找到但无效」都折叠为 false，无法支撑
-// R2-N2 的「垃圾 nonce 不计失败」语义；本方法显式区分三者，供 login 按分类计费。
-func (p *totpNoncePool) obtainClassify(nonce, ip string) (time.Time, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := p.now()
-	e, ok := p.m[nonce]
-	if !ok {
-		return time.Time{}, errNonceUnknown // 未知 nonce（从未存在）
-	}
-	// 单次消费：无论有效与否都删（防止同一 nonce 被反复提交爆破）。
-	delete(p.m, nonce)
-	if !e.expiresAt.After(now) {
-		return time.Time{}, errNonceExpired // 过期
-	}
-	if e.ip != ip {
-		return time.Time{}, errNonceIPMismatch // IP 绑定不匹配
-	}
-	return e.expiresAt, nil
-}
-
-// size 返回当前池中（含已过期未清理）条目数（测试透视用）。
-func (p *totpNoncePool) size() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.m)
-}
-
-// now 返回当前时钟（可注入）。
-func (p *totpNoncePool) now() time.Time {
-	if p.nowFn != nil {
-		return p.nowFn()
-	}
-	return time.Now()
-}
 
 // registerCredentialRequest 是 POST /api/credentials/register 的请求体（白名单：
 // 仅 owner 字段被消费）。
@@ -555,7 +400,7 @@ func (h *Handlers) nonceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	nonce := sproxysig.NewNonce()
 	ip := h.clientIPFromRequest(r)
-	expiresAt := h.totpNoncePool.addFor(nonce, ip)
+	expiresAt := h.totpNoncePool.AddFor(nonce, ip)
 	sendJSONResponse(w, map[string]any{
 		"nonce":      nonce,
 		"expires_at": expiresAt,
@@ -623,122 +468,6 @@ const (
 )
 
 // loginFailTrackerMaxEntries 是 per-AK 失败锁定表的 AK 条数上限（U4，R2-N1）。
-const loginFailTrackerMaxEntries = 1024
-
-// loginFailEntry 是单个 AK 的失败计数与锁定截止状态。
-type loginFailEntry struct {
-	failCount   int
-	lockedUntil time.Time
-}
-
-// loginFailTracker 是 per-AK TOTP 登录失败锁定表（U4）：
-//
-//   - 同一 AK 连续失败达 cfg.Registration.LoginFailLimit（默认 5）→
-//     lockedUntil = now + LoginFailWindow（默认 15m）；锁定窗口内该 AK 登录一律
-//     401（**含正确动态码，不随 IP 变化失效**——防分布式 botnet 爆破）；
-//   - 登录成功清零 failCount；
-//   - 失败计数语义（R2-N2）：仅「已知但无效的凭据尝试」（重放/已消费/过期/IP
-//     不匹配的 nonce、TOTP 动态码错误）计失败；**未知 nonce（池中不存在）不计**
-//     ——防攻击者用随机垃圾 nonce 低成本锁定任意 AK 的 DoS；
-//   - map 上限 loginFailTrackerMaxEntries（1024）+ 惰性清理（R2-N1）：插入时若
-//     已达上限，先修剪 lockedUntil 已过期的条目，仍满则淘汰最早插入条目；
-//   - 空 AK 键不登记。
-type loginFailTracker struct {
-	mu sync.Mutex
-	m  map[string]*loginFailEntry
-}
-
-func newLoginFailTracker() *loginFailTracker {
-	return &loginFailTracker{m: make(map[string]*loginFailEntry)}
-}
-
-// isLocked 判定该 AK 当前是否处于锁定窗口（锁定非零且未到解锁时间）。
-func (t *loginFailTracker) isLocked(ak string, now time.Time) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e, ok := t.m[ak]
-	if !ok || e.lockedUntil.IsZero() {
-		return false
-	}
-	if now.Before(e.lockedUntil) {
-		return true
-	}
-	// 已到期：清除条目（避免 map 积累已解锁但未清除的残留）。
-	delete(t.m, ak)
-	return false
-}
-
-// recordFailure 记录一次失败，返回是否因本次失败触发锁定。
-// now 由调用方注入（ring/tracker 共用同一时钟窗）。
-func (t *loginFailTracker) recordFailure(ak string, limit int, window time.Duration, now time.Time) bool {
-	if ak == "" {
-		return false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e, ok := t.m[ak]
-	if !ok {
-		// 新 AK 键：若已达上限，先修剪 lockedUntil 已过期的条目，仍满则按 map 迭代
-		// 序淘汰任意一条（无严格 LRU 语义——go map 迭代无序，这里只钳制无界增长，
-		// 淘汰哪条都不影响安全语义；措辞见任务⑨简报 R2-N1）。
-		if len(t.m) >= loginFailTrackerMaxEntries {
-			t.pruneExpiredEntries(now)
-		}
-		e = &loginFailEntry{}
-		t.m[ak] = e
-	}
-	if !e.lockedUntil.IsZero() && now.Before(e.lockedUntil) {
-		// 已在锁定期：维持锁定态。
-		return true
-	}
-	e.failCount++
-	if limit <= 0 {
-		limit = 5
-	}
-	if e.failCount >= limit {
-		e.lockedUntil = now.Add(window)
-		e.failCount = 0
-		return true
-	}
-	return false
-}
-
-// pruneExpiredEntries 修剪已过期的锁定条目，仍满则按 map 迭代序淘汰任意一条
-// （无 LRU），防病态 map 膨胀。调用方持有 t.mu。
-func (t *loginFailTracker) pruneExpiredEntries(now time.Time) {
-	for k, v := range t.m {
-		if !v.lockedUntil.IsZero() && !v.lockedUntil.After(now) {
-			delete(t.m, k)
-		}
-	}
-	if len(t.m) >= loginFailTrackerMaxEntries {
-		// 仍满：按 map 迭代序淘汰任意一条（无 LRU），防病态 map 膨胀。
-		for k := range t.m {
-			delete(t.m, k)
-			break
-		}
-	}
-}
-
-// clear 登录成功清零该 AK 计数与锁定态（U4）。
-func (t *loginFailTracker) clear(ak string) {
-	if ak == "" {
-		return
-	}
-	t.mu.Lock()
-	delete(t.m, ak)
-	t.mu.Unlock()
-}
-
-// lockedUntil 返回该 AK 当前锁定截止时间（零值 = 未锁定）。测试透视用。
-func (t *loginFailTracker) lockedUntil(ak string) time.Time {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if e, ok := t.m[ak]; ok {
-		return e.lockedUntil
-	}
-	return time.Time{}
-}
 
 // loginCredentialRequest 是 POST /api/credentials/login 的请求体（白名单 M7：
 // 只消费 ak/nonce/code/login_type 四字段；未知字段如 ttl 被忽略——服务端控 TTL，
@@ -820,7 +549,7 @@ func (h *Handlers) loginFailPolicy() (limit int, window time.Duration) {
 //  1. **per-AK 锁定预检（U4）**：该 AK 在 loginFailTracker 锁定窗口内 → 一律 401
 //     （含正确动态码，不随 IP 失效——防分布式 botnet 爆破）。空 AK 不做预检（也
 //     不登记失败）。
-//  2. **nonce 消费（D5/R2-N2）**：pool.obtain(nonce, ip) 单次消费（任何消费尝试
+//  2. **nonce 消费（D5/R2-N2）**：pool.Obtain(nonce, ip) 单次消费（任何消费尝试
 //     即删——防同 nonce 爆破）：
 //     - 未知 nonce（池中不存在）→ 401 **不计失败**（防随机垃圾 nonce 低成本锁
 //     定任意 AK 的 DoS）；
@@ -876,7 +605,7 @@ func (h *Handlers) loginCredentialHandler(w http.ResponseWriter, r *http.Request
 	now := h.ringNow()
 
 	// 1. per-AK 锁定预检（U4）：锁定窗口内该 AK 一律 401（含正确动态码）。
-	if h.loginFailTracker.isLocked(req.AK, now) {
+	if h.loginFailTracker.IsLocked(req.AK, now) {
 		h.RecordAudit(ctx, AuditEvent{
 			Action: auditActionCredLoginDenied, ObjectType: "credential", Object: req.AK,
 			Result: AuditResultDenied, Detail: "per-AK 锁定窗口内",
@@ -890,7 +619,7 @@ func (h *Handlers) loginCredentialHandler(w http.ResponseWriter, r *http.Request
 	//   - 未知 nonce → 401 **不计失败**（防随机垃圾 nonce 低成本锁定任意 AK 的 DoS）；
 	//   - 池中存在但无效（重放/已消费/过期/IP 不匹配）→ 401 **计失败**（防同 nonce
 	//     爆破 + 防乱猜动态码）。
-	_, ncErr := h.totpNoncePool.obtainClassify(req.Nonce, ip)
+	_, ncErr := h.totpNoncePool.ObtainClassify(req.Nonce, ip)
 	switch {
 	case ncErr == nil:
 		// 有效 nonce，继续。
@@ -1132,7 +861,7 @@ func (h *Handlers) loginIssueSession(ctx context.Context, w http.ResponseWriter,
 	}
 
 	// 11. 成功：清零失败计数（U4）+ 审计 credential_login。
-	h.loginFailTracker.clear(req.AK)
+	h.loginFailTracker.Clear(req.AK)
 	h.RecordAudit(ctx, AuditEvent{
 		Action: auditActionCredLogin, ObjectType: "credential", Object: req.AK,
 		Result: AuditResultSuccess, Detail: fmt.Sprintf("skey_id=%s ttl=%s", skeyID, sessionTTL),
@@ -1151,9 +880,9 @@ func (h *Handlers) loginIssueSession(ctx context.Context, w http.ResponseWriter,
 // 达到 LoginFailLimit 时触发 per-AK 锁定（U4）；同时落 denied 审计。
 func (h *Handlers) recordLoginFailure(ctx context.Context, ak string, now time.Time, detail string) {
 	limit, window := h.loginFailPolicy()
-	locked := h.loginFailTracker.recordFailure(ak, limit, window, now)
+	locked := h.loginFailTracker.RecordFailure(ak, limit, window, now)
 	// 首次锁定告警挂点（roadmap P1 阈值告警）：达阈值锁定即时告警（nil = 未启用）。
-	if locked && h.alertEngine != nil && h.loginFailTracker.isLocked(ak, now) {
+	if locked && h.alertEngine != nil && h.loginFailTracker.IsLocked(ak, now) {
 		h.alertEngine.OnLoginLocked(ctx, ak)
 	}
 	h.RecordAudit(ctx, AuditEvent{
