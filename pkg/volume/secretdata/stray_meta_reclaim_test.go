@@ -6,6 +6,7 @@ package secretdata
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,9 +153,9 @@ func TestReclaimStrayMetas_RefusesWhenIndexEmpty(t *testing.T) {
 	}
 }
 
-// TestReclaimStrayMetas_SkipsSameSHAAsLiveFile 整文件 sha256 与某个活文件相同时**不得**回收：
-// 这种情形更可能是索引漏登记（同一份数据两份 meta），删了会让活数据变不可读。
-func TestReclaimStrayMetas_SkipsSameSHAAsLiveFile(t *testing.T) {
+// TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly 整文件 sha256 与活文件相同 ⇒ **冗余 meta**：
+// 删 meta blob 是安全的（数据由索引内活文件承载），但**绝不删块**（块名由内容派生，可能正被使用）。
+func TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly(t *testing.T) {
 	t.Parallel()
 	sfs := newReclaimFS(t)
 	ctx := context.Background()
@@ -172,10 +173,26 @@ func TestReclaimStrayMetas_SkipsSameSHAAsLiveFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
-	if rep.Reclaimed != 0 || rep.Candidates != 0 {
-		t.Fatalf("同 sha256 的索引外 meta 不得回收（candidates=%d reclaimed=%d）", rep.Candidates, rep.Reclaimed)
+	if rep.Candidates != 1 || rep.Reclaimed != 1 {
+		t.Fatalf("冗余 meta 应被回收（candidates=%d reclaimed=%d skipped=%v）", rep.Candidates, rep.Reclaimed, rep.Skipped)
 	}
-	if len(rep.Skipped) == 0 {
-		t.Fatal("必须说明跳过原因")
+	if rep.DuplicateMetas != 1 {
+		t.Fatalf("应标记为冗余 meta（duplicate_metas=%d）", rep.DuplicateMetas)
+	}
+	if len(rep.Items) != 1 || !rep.Items[0].Duplicate {
+		t.Fatalf("报告项应标记 duplicate，实得 %+v", rep.Items)
+	}
+	if rep.ChunksDeleted != 0 {
+		t.Fatalf("冗余 meta **不得**删块（chunks_deleted=%d）", rep.ChunksDeleted)
+	}
+	// 活文件必须仍可完整读回（块一个都没动）。
+	rc, oerr := sfs.OpenRead(ctx, a)
+	if oerr != nil {
+		t.Fatalf("活文件必须仍可读: %v", oerr)
+	}
+	back, rerr := io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr != nil || !bytes.Equal(back, body) {
+		t.Fatalf("活文件内容必须不变（err=%v）", rerr)
 	}
 }
