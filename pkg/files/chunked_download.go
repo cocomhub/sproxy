@@ -429,6 +429,13 @@ func (s *Service) readChunkData(w http.ResponseWriter, dp DownloadPath, file io.
 	} else {
 		data, serverChecksum, release, err = s.seekAndReadFile(file, offset, length)
 	}
+	if err == nil && int64(len(data)) != length {
+		// 底层提前 EOF/截断：不得 200 + 短体（客户端会按 Content-Length 取到 EOF、静默产出损坏文件）。
+		if release != nil {
+			release()
+		}
+		err = fmt.Errorf("分块短读: want=%d got=%d", length, len(data))
+	}
 	if err != nil {
 		s.logReadFailureThrottled(dp.Filename, "", err)
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileReadFailed}, http.StatusInternalServerError)
