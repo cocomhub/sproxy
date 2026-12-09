@@ -308,6 +308,10 @@ BuildAt: 2026-06-01T12:00:00Z
 - 首次触发或 `?refresh=1` ⇒ **202** `{state:"running", started_at}`（后台执行，请求立即返回）；
 - 再次查询（不带 refresh）⇒ 完成 **200** `{state:"done", deleted:<条目数>, ended_at}`；失败 **503**；
 - 后端不支持 ⇒ `501`；
+- **实测成本（2026-12-09，1091 容器 / 3 万 blob 的远端卷）**：一次完整 GC **> 15 分钟**仍在运行
+  （锁内逐容器「重确认」+ scrypt 解密，结构性慢）；期间写入路径会被反复短暂阻塞。
+  ⇒ **日常清理请优先用 `reclaim-orphans`（并发扫描，实测 ~90s）与 `reclaim-stray`**；
+  `gc` 只在需要收尾**墓碑 meta** 时使用，并安排在低峰期。
 - 与 `reclaim-orphans` 的分工：后者只删「无引用块」且**支持 dry-run + 清单落盘**；GC 还会收尾墓碑 meta；
 - CLI：`sclient volume gc --volume <卷>`。
 
