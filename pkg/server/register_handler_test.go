@@ -1098,12 +1098,12 @@ func TestNonceEndpoint_PoolCap(t *testing.T) {
 	if pool == nil {
 		t.Fatalf("totpNoncePool 未装配（nil）")
 	}
-	if sz := pool.size(); sz != maxTotpNoncePool {
+	if sz := pool.Size(); sz != maxTotpNoncePool {
 		t.Errorf("池满后 size = %d, want %d（惰性淘汰钳制）", sz, maxTotpNoncePool)
 	}
 	// 确定性淘汰（Fix 3）：must 早于 first 的 nonce 应被淘汰（池满后消费不命中）。
 	// 全局最早 nonce（first,ts=T0）必须不在池中。
-	if _, ok := pool.obtain(first.Nonce, "127.0.0.1"); ok {
+	if _, ok := pool.Obtain(first.Nonce, "127.0.0.1"); ok {
 		t.Errorf("最早 nonce（全局第一批）应被淘汰（池满后消费不命中）")
 	}
 }
@@ -1128,11 +1128,11 @@ func TestNoncePool_ConsumeRejectsAllIPExceptIssuer(t *testing.T) {
 		t.Fatalf("totpNoncePool 未装配（nil）")
 	}
 	// 同来源 IP 首次消费成功。
-	if _, ok := pool.obtain(nr.Nonce, normalizedTestIP(loopRemoteV4)); !ok {
+	if _, ok := pool.Obtain(nr.Nonce, normalizedTestIP(loopRemoteV4)); !ok {
 		t.Errorf("同来源 IP 消费 nonce 应成功（首次消费）")
 	}
 	// 二次消费（同 IP）失败——单次使用。
-	if _, ok := pool.obtain(nr.Nonce, normalizedTestIP(loopRemoteV4)); ok {
+	if _, ok := pool.Obtain(nr.Nonce, normalizedTestIP(loopRemoteV4)); ok {
 		t.Errorf("二次消费 nonce 应失败（单次使用）")
 	}
 
@@ -1143,11 +1143,11 @@ func TestNoncePool_ConsumeRejectsAllIPExceptIssuer(t *testing.T) {
 	}
 	var nr2 nonceResp
 	_ = json.Unmarshal(body2, &nr2)
-	if _, ok := pool.obtain(nr2.Nonce, "203.0.113.7"); ok {
+	if _, ok := pool.Obtain(nr2.Nonce, "203.0.113.7"); ok {
 		t.Errorf("不同来源 IP 消费 nonce 应拒绝（IP 绑定）")
 	}
 	// ……且该次失败尝试已消费 nonce（D5「失败也消费」）——此后任何来源再消费都失败。
-	if _, ok := pool.obtain(nr2.Nonce, normalizedTestIP(loopRemoteV4)); ok {
+	if _, ok := pool.Obtain(nr2.Nonce, normalizedTestIP(loopRemoteV4)); ok {
 		t.Errorf("被错误 IP 尝试后 nonce 不应可再用（失败也消费）")
 	}
 
@@ -1170,7 +1170,7 @@ func nonceCountFor(h *Handlers) int {
 	if h.totpNoncePool == nil {
 		return -1
 	}
-	return h.totpNoncePool.size()
+	return h.totpNoncePool.Size()
 }
 
 // ---- TOTP 登录端点（task 9）----
@@ -1500,7 +1500,7 @@ func TestLogin_PerAKLockout(t *testing.T) {
 
 	// 第 6 次登录：**正确 nonce + 正确 code** 仍 401（锁定窗口内，不随 IP 失效）。
 	mu.Lock()
-	lkStateBefore := hh.loginFailTracker.lockedUntil(ak)
+	lkStateBefore := hh.loginFailTracker.LockedUntil(ak)
 	mu.Unlock()
 	if lkStateBefore.IsZero() {
 		t.Fatalf("第 5 次失败后 AK 应处于锁定态（lockedUntil 非零）")
@@ -1595,12 +1595,7 @@ func TestLogin_NonceExpired(t *testing.T) {
 	nonce := obtainNonce(t, h, loopRemoteV4)
 
 	// 直接把池中该 nonce 的过期时间改写为过去（白盒注入），模拟时钟前进导致过期。
-	hh.totpNoncePool.mu.Lock()
-	if e, ok := hh.totpNoncePool.m[nonce]; ok {
-		e.expiresAt = time.Now().Add(-time.Second)
-		hh.totpNoncePool.m[nonce] = e
-	}
-	hh.totpNoncePool.mu.Unlock()
+	hh.totpNoncePool.ExpireForTest(nonce, time.Now().Add(-time.Second))
 
 	now := time.Now()
 	code, _ := totpCodeFor(t, b32, now)
@@ -1665,20 +1660,15 @@ func TestLogin_PoolPruneOnConsume(t *testing.T) {
 	hh, h, _, _ := newTOTPTestServer(t, nil, nil)
 	ak, b32 := registerTOTPFor(t, h, "")
 	nonce := obtainNonce(t, h, loopRemoteV4)
-	before := hh.totpNoncePool.size()
+	before := hh.totpNoncePool.Size()
 
 	// 篡改该 nonce 过期时间为过去（模拟过期）→ login 消费路径应惰性清掉它。
-	hh.totpNoncePool.mu.Lock()
-	if e, ok := hh.totpNoncePool.m[nonce]; ok {
-		e.expiresAt = time.Now().Add(-time.Second)
-		hh.totpNoncePool.m[nonce] = e
-	}
-	hh.totpNoncePool.mu.Unlock()
+	hh.totpNoncePool.ExpireForTest(nonce, time.Now().Add(-time.Second))
 
 	now := time.Now()
 	code, _ := totpCodeFor(t, b32, now)
 	_, _ = serveLogin(t, h, loopRemoteV4, mustJSON(t, map[string]any{"ak": ak, "nonce": nonce, "code": code}))
-	after := hh.totpNoncePool.size()
+	after := hh.totpNoncePool.Size()
 	if after >= before {
 		t.Errorf("消费过期 nonce 后池大小 = %d, want < %d（惰性清理应收缩）", after, before)
 	}
