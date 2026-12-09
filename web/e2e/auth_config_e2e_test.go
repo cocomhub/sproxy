@@ -240,7 +240,7 @@ func assertAuthBarStorage(t *testing.T, page playwright.Page, reg simpleRegister
 func waitListRendered(t *testing.T, page playwright.Page, timeoutMs float64) {
 	t.Helper()
 	var last string
-	testutil.WaitFor(t, max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second), func() bool {
+	testutil.WaitFor(t, e2eWindow(timeoutMs), func() bool {
 		txt, err := page.Locator("#file-list").InnerText()
 		if err != nil {
 			return false

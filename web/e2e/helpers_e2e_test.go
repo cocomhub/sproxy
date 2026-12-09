@@ -272,7 +272,7 @@ func (r *signedRequestRecorder) count() int {
 func (r *signedRequestRecorder) waitIncrease(baseline int, timeoutMs float64) string {
 	// 非致命轮询（超时返回 ""，由调用方决定语义）
 	var last string
-	if !testutil.WaitForBool(max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second), func() bool {
+	if !testutil.WaitForBool(e2eWindow(timeoutMs), func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if len(r.urls) > baseline {
@@ -361,26 +361,49 @@ func waitToastSuccess(t *testing.T, page playwright.Page, want string, timeoutMs
 	}
 }
 
+// e2eWindow 返回 UI e2e 的等待窗口：`max(timeoutMs, 30s)`。
+//
+// **下限只在这一处**：CI 慢机上 6-10s 的固定窗口会造成「偶发没渲染完」，是本仓 UI e2e
+// 最常见的一类 flake；各调用点自带数字则必然漂移（此前 helper 与用例各写一份）。
+func e2eWindow(timeoutMs float64) time.Duration {
+	return max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second)
+}
+
 // waitTextGone 轮询 sel 容器的 InnerText，直到不再包含 want（≤timeout）。
 // 用于断言删除/重命名/切目录后的行消失（避免只断元素存在）。
 func waitTextGone(t *testing.T, page playwright.Page, sel, want string, timeoutMs float64) {
 	t.Helper()
-	testutil.WaitFor(t, max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second), func() bool {
+	testutil.WaitFor(t, e2eWindow(timeoutMs), func() bool {
 		txt, err := page.Locator(sel).InnerText()
 		return err == nil && !strings.Contains(txt, want)
 	}, "文本应消失")
 }
 
-// waitTextVisible 轮询 sel 容器的 InnerText，直到包含 want（≤timeout）。
+// waitTextVisible 等待 sel 的可见文本包含 want（**窗口下限 30s**，见 pollTextVisible）。
 // 用于断言轮询类流程（如云下载每 3s 刷新）后出现的状态文案。
 func waitTextVisible(t *testing.T, page playwright.Page, sel, want string, timeoutMs float64) {
 	t.Helper()
+	pollTextVisible(t, page, sel, want, timeoutMs, nil, "文本应出现")
+}
+
+// pollTextVisible 是「等文本出现」的**唯一轮询实现**：每次尝试前先执行 pre（可为 nil），
+// 再读 sel 的 InnerText 判断是否包含 want。
+//
+// 窗口取 `max(timeoutMs, 30s)`：CI 慢机上 6-10s 的固定窗口会导致「偶发没渲染完」——
+// 这是本仓 UI e2e 最常见的一类 flake（本轮已修多起）。**下限只在这一处**，避免各调用点
+// 各写一个数字后漂移。
+func pollTextVisible(t *testing.T, page playwright.Page, sel, want string, timeoutMs float64,
+	pre func(), failPrefix string) {
+	t.Helper()
 	var last string
-	testutil.WaitFor(t, max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second), func() bool {
+	testutil.WaitFor(t, e2eWindow(timeoutMs), func() bool {
+		if pre != nil {
+			pre()
+		}
 		txt, err := page.Locator(sel).InnerText()
 		last = txt
 		return err == nil && strings.Contains(txt, want)
-	}, func() string { return "文本应出现，最后观测: " + last })
+	}, func() string { return failPrefix + "，最后观测: " + last })
 }
 
 // testServerAdmin 与 testServer 相同，但无认证回环兜底的 Principal 角色为 **admin**。
