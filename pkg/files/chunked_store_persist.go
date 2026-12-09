@@ -95,11 +95,21 @@ func (us *UploadStore) persistSession(uploadID string) {
 	}
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	us.persistSessionLocked(uploadID, s)
+}
 
+// persistSessionLocked 对**已取得且持有 persistMu 的会话对象**落盘；必须复核它仍是表内
+// 当前对象。否则同 id 已被新会话接管（旧对象删除 + 新 init 建同目录）时，旧快照会覆盖新
+// 会话的 session.json，重启后恢复出错误的文件名/分块状态。调用方须持有 s.persistMu。
+func (us *UploadStore) persistSessionLocked(uploadID string, s *ChunkedUploadSession) {
 	us.mu.RLock()
+	cur, ok := us.sessions[uploadID]
+	if !ok || cur != s {
+		us.mu.RUnlock()
+		return
+	}
 	snapshot := copySession(s)
 	us.mu.RUnlock()
-
 	if err := us.persistSnapshot(uploadID, snapshot); err != nil {
 		us.logger.Error("持久化 session 失败", "upload_id", uploadID, "error", err)
 	}
