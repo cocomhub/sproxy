@@ -79,3 +79,35 @@ func TestWriteSessionJSONIfCurrent_RejectsTakeoverAtCommit(t *testing.T) {
 		t.Fatalf("session.json 被旧快照覆盖：filename=%q, want new.bin", got.Filename)
 	}
 }
+
+// TestPersistSessionLocked_RejectsTakeoverAtCommit 钉住异步 persistSession 的生产入口：
+// 快照/临时文件已就绪后同 id 被接管，最终 commit 仍拒绝覆盖新会话。
+func TestPersistSessionLocked_RejectsTakeoverAtCommit(t *testing.T) {
+	t.Parallel()
+	env := newChunkedTestEnv(t)
+	const uploadID = "persist-async-commit-takeover-1"
+	old, err := env.us.CreateSession(uploadID, "old.bin", 4, 4, 1, "old", 0)
+	if err != nil {
+		t.Fatalf("创建旧会话: %v", err)
+	}
+	env.us.mu.Lock()
+	delete(env.us.sessions, uploadID)
+	env.us.mu.Unlock()
+	if _, cerr := env.us.CreateSession(uploadID, "new.bin", 4, 4, 1, "new", 0); cerr != nil {
+		t.Fatalf("创建接管会话: %v", cerr)
+	}
+	old.persistMu.Lock()
+	env.us.persistSessionLocked(uploadID, old)
+	old.persistMu.Unlock()
+	data, err := os.ReadFile(filepath.Join(env.us.SessionDir(uploadID), "session.json"))
+	if err != nil {
+		t.Fatalf("读取 session.json: %v", err)
+	}
+	var got ChunkedUploadSession
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("解析 session.json: %v", err)
+	}
+	if got.Filename != "new.bin" {
+		t.Fatalf("session.json 被旧快照覆盖：filename=%q, want new.bin", got.Filename)
+	}
+}
