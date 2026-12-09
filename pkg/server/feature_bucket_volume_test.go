@@ -114,7 +114,7 @@ func helperMetaDefaultVolumeOnlyChecksum(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	ts := httptest.NewServer(actorUploadMux(h, "alice"))
 	t.Cleanup(ts.Close)
 
@@ -171,7 +171,7 @@ func versionFeatureServer(t *testing.T, actor string, volumes []VolumeConfig, mo
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	wrap := func(hf http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			r = r.WithContext(authn.WithActor(r.Context(), actor))
@@ -388,7 +388,7 @@ func chunkedVolumeServer(t *testing.T, actor string, volumes []VolumeConfig) (st
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	ts := httptest.NewServer(chunkedVolumeMux(h, actor))
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))
@@ -606,7 +606,7 @@ func TestCloudArchive_DefaultVolumeBinding(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	// tenantFor（cloudMgr/archive handler 共用的 owner 租户解析器）根 = 默认卷 dirB。
 	tnt := h.tenantFor("alice")

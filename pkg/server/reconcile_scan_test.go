@@ -30,7 +30,7 @@ func TestReconcileVolumes_PhysicalScan(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	// 两卷物理文件：main 8+7=15、disk2 11。
 	mustWriteVolumeFile(t, dirs[0], "alice", "user/a.txt", 8)
@@ -72,7 +72,7 @@ func TestReconcileVolumes_PhysicalScan_SingleVolumeDegrade(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	mustWriteVolumeFile(t, dir, "alice", "user/a.txt", 5)
 

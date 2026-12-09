@@ -69,7 +69,7 @@ func newAssemblyTestHandlers(t *testing.T, storageRoot string) *Handlers {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	return h
 }
 

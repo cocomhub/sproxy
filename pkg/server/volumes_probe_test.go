@@ -71,7 +71,7 @@ func TestVolumeStatus_ExternalProbeDegraded(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	ts := httptest.NewServer(volumesAPIWrap(h, "alice"))
 	defer ts.Close()
@@ -116,7 +116,7 @@ func TestVolumeStatus_ExternalProbeHealthy(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	ts := httptest.NewServer(volumesAPIWrap(h, "alice"))
 	defer ts.Close()
@@ -148,7 +148,7 @@ func TestVolumeStatus_ExternalNoProbeUnknown(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	ts := httptest.NewServer(volumesAPIWrap(h, "alice"))
 	defer ts.Close()

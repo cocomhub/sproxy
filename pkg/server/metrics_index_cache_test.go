@@ -39,7 +39,7 @@ func TestMetrics_IndexCacheStats(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	h.stateCache = volumestate.New(volumestate.Options{})
 	t.Cleanup(func() { _ = h.stateCache.RefreshAll(context.Background()) })
 	svc := h.fileService()

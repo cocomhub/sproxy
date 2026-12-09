@@ -29,7 +29,7 @@ func TestRebuildChecksumsHandler_FillsFromMeta(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	const owner, rel, sum = "alice", "user/docs/a.bin", "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
 	tnt := h.tenantFor(owner)

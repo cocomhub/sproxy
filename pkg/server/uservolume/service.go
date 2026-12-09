@@ -3,10 +3,11 @@
 
 // Package uservolumeview 是**用户自有卷**的 HTTP 面（创建/列出/删除 + 缓存联动失效）。
 //
-// 为什么不是并入 `pkg/server/uservolume`：该包的 `Store` 被 `pkg/server/volumecache`
-// 导入，而本面要**调用** volumecache 的失效/快照接口 ⇒ 并入会成环。故与
-// `meshview`/`hubview` 同形，用 `xxxview` 后缀独立成包（R79 允许：不同职责后缀）。
-package uservolumeview
+// 与同包的 `Store`（用户卷元数据持久化）同属「用户卷」领域：Store 管状态，本 Service
+// 管 HTTP 面与运行期联动（缓存/同步/封装）。**不再单独拆 `xxxview` 包** —— 缓存联动
+// 通过 `CacheService` 窄接口注入（快照用不透明句柄 `CacheSnapshot`），因此本包无需
+// import `pkg/server/volumecache`，与其对 `Store` 的依赖不会成环。
+package uservolume
 
 import (
 	"context"
@@ -14,8 +15,6 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
-	"github.com/cocomhub/sproxy/pkg/server/uservolume"
-	"github.com/cocomhub/sproxy/pkg/server/volumecache"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -23,7 +22,7 @@ import (
 
 // Service 是用户卷 HTTP 面的装配态。
 type Service struct {
-	userVolumes    *uservolume.Store
+	userVolumes    *Store
 	caches         CacheService
 	volSet         func() *registry.Set
 	syncMgr        *syncmgr.Manager
@@ -34,11 +33,15 @@ type Service struct {
 	recordAudit    func(ctx context.Context, evt Record)
 }
 
-// CacheService 是本面用到的缓存联动能力（volumecache.Service 满足）。
+// CacheSnapshot 是缓存卷状态的不透明快照句柄（具体类型由缓存实现决定；
+// 用不透明句柄而非具体类型，是为了让本包不必 import `pkg/server/volumecache`）。
+type CacheSnapshot = any // 别名：与实现侧的 any 签名同一类型（可满足接口）
+
+// CacheService 是本面用到的缓存联动能力（`volumecache.Service` 满足）。
 type CacheService interface {
 	NoteVolume(owner string, v volume.Volume)
-	SnapshotVolume(name string) *volumecache.Snapshot
-	RestoreVolume(name string, snap *volumecache.Snapshot)
+	SnapshotVolumeHandle(name string) CacheSnapshot
+	RestoreVolumeHandle(name string, snap CacheSnapshot)
 	ForgetVolume(name string)
 	InvalidateVolume(name string)
 	InvalidatePath(name, fsPath string)
@@ -51,7 +54,7 @@ type Record struct {
 }
 
 // SetDeps 一次性注入依赖（nil 字段 = 未装配）。
-func (s *Service) SetDeps(userVolumes *uservolume.Store, caches CacheService,
+func (s *Service) SetDeps(userVolumes *Store, caches CacheService,
 	volSet func() *registry.Set, syncMgr *syncmgr.Manager,
 	volumeUsage func(volume.Volume, string) (int64, bool),
 	disabledReason func(string) (string, bool),

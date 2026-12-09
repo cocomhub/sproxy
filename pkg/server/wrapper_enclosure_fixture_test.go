@@ -220,7 +220,7 @@ func newNestedWrapperAPIHandlers(t *testing.T) (*Handlers, *uservolume.Store) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	return h, store
