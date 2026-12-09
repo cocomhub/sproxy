@@ -1390,6 +1390,18 @@
     if (tq) {
       // 输入 250ms 无变化才请求：逐键请求会打满服务端并让结果闪烁（本地渲染仍即时）。
       var qTimer = null;
+      // Esc：有内容 ⇒ 清空并立即重取；已空 ⇒ 退出输入框（与文件页搜索同一口径）。
+      tq.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') { return; }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!tq.value) { tq.blur(); return; }
+        tq.value = '';
+        tasks.q = '';
+        tasks.page = 1;
+        pendingFilterAnnounce = true;
+        renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
+      });
       tq.addEventListener('input', function () {
         tasks.q = tq.value.trim();
         tasks.page = 1;
