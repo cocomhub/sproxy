@@ -240,12 +240,21 @@ func (rt *Root) LogicalSize(rel string) (int64, error) {
 	if rt.enc == nil || fi.IsDir() {
 		return fi.Size(), nil
 	}
+	csize, mtime := fi.Size(), fi.ModTime().UnixNano()
+	if psize, ok := rt.lookupPlaintextSize(rel, csize, mtime); ok {
+		return psize, nil
+	}
 	f, oerr := rt.r.Open(rel)
 	if oerr != nil {
 		return 0, oerr
 	}
 	defer f.Close()
-	return cipherstream.PlaintextSize(f, encRootMagic)
+	psize, perr := cipherstream.PlaintextSize(f, encRootMagic)
+	if perr != nil {
+		return 0, perr
+	}
+	rt.storePlaintextSize(rel, csize, mtime, psize)
+	return psize, nil
 }
 
 // Lstat 返回相对路径的文件信息（不跟随符号链接）。供 rmdir 等检查符号链接，
@@ -447,14 +456,32 @@ type plainSizeEntry struct {
 // plainSizeCacheMax 是缓存条目上限（超出即整体清空：朴素但有界，避免无界增长）。
 const plainSizeCacheMax = 4096
 
-// cachedPlaintextSize 返回明文长度（命中缓存则跳过逐块扫描）。stat 变化（尺寸/mtime）即失效。
-func (rt *Root) cachedPlaintextSize(rel string, csize, mtime int64) (int64, bool) {
+// lookupPlaintextSize 返回缓存明文长度；stat 变化（尺寸/mtime）即失效。
+func (rt *Root) lookupPlaintextSize(rel string, csize, mtime int64) (int64, bool) {
 	rt.plainSizeMu.Lock()
-	if e, ok := rt.plainSize[rel]; ok && e.csize == csize && e.mtime == mtime {
-		rt.plainSizeMu.Unlock()
-		return e.psize, true
+	defer rt.plainSizeMu.Unlock()
+	e, ok := rt.plainSize[rel]
+	if !ok || e.csize != csize || e.mtime != mtime {
+		return 0, false
 	}
-	rt.plainSizeMu.Unlock()
+	return e.psize, true
+}
+
+// storePlaintextSize 写入明文长度缓存（有界：满即整体重建）。
+func (rt *Root) storePlaintextSize(rel string, csize, mtime, psize int64) {
+	rt.plainSizeMu.Lock()
+	defer rt.plainSizeMu.Unlock()
+	if rt.plainSize == nil || len(rt.plainSize) >= plainSizeCacheMax {
+		rt.plainSize = make(map[string]plainSizeEntry, plainSizeCacheMax)
+	}
+	rt.plainSize[rel] = plainSizeEntry{csize: csize, mtime: mtime, psize: psize}
+}
+
+// cachedPlaintextSize 返回明文长度（命中缓存则跳过逐块扫描）；供 OpenDecrypted 使用。
+func (rt *Root) cachedPlaintextSize(rel string, csize, mtime int64) (int64, bool) {
+	if psize, ok := rt.lookupPlaintextSize(rel, csize, mtime); ok {
+		return psize, true
+	}
 
 	// 用**独立句柄**探测：cipherstream.PlaintextSize 会 seek 到文件尾，复用调用方的句柄会
 	// 打乱其读位置（回归用例 TestEncryptedPhysicalSize_MatchesDiskTruth 抓到过）。
@@ -467,12 +494,7 @@ func (rt *Root) cachedPlaintextSize(rel string, csize, mtime int64) (int64, bool
 	if perr != nil {
 		return 0, false
 	}
-	rt.plainSizeMu.Lock()
-	if rt.plainSize == nil || len(rt.plainSize) >= plainSizeCacheMax {
-		rt.plainSize = make(map[string]plainSizeEntry, plainSizeCacheMax)
-	}
-	rt.plainSize[rel] = plainSizeEntry{csize: csize, mtime: mtime, psize: psize}
-	rt.plainSizeMu.Unlock()
+	rt.storePlaintextSize(rel, csize, mtime, psize)
 	return psize, true
 }
 
