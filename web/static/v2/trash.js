@@ -152,7 +152,8 @@
     rows.forEach(function (e) {
       var tr = document.createElement('tr');
       var name = document.createElement('td');
-      name.className = 'mono'; name.textContent = e.name; name.title = e.rel;
+      name.className = 'mono name'; name.textContent = e.name; name.title = e.rel;
+      name.setAttribute('data-i18n-skip', ''); // 路径是数据
       name.setAttribute('data-label', '名称');
       tr.appendChild(name);
       var vol = document.createElement('td');

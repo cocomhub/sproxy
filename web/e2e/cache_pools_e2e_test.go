@@ -62,27 +62,19 @@ func cacheE2EJSONRoute(t *testing.T, page playwright.Page, pattern, body string)
 	}
 }
 
-// cacheE2EOpenConsoleSection 进入 v2 控制台并切到指定分区。
+// cacheE2EOpenConsoleSection 进入 v2 的指定分区（控制台 / 系统 / 传输）。
+//
+// 用**深链**而不是「点控制台导航再点左栏」：分区已按域拆分（2026-12-09 两域 IA），
+// `cache`/`volumes` 等在「系统」域，任务表在「传输」页 —— 点错域的左栏项会静默切不动
+// （实测：缓存池用例卡在「填池名」超时）。
 func cacheE2EOpenConsoleSection(t *testing.T, page playwright.Page, baseURL, section string) {
 	t.Helper()
-	// 任务表已迁到传输页（2026-12-09 片 4）：`tasks` 走传输页，其余仍按域进入控制台/系统左栏。
-	if section == "tasks" {
-		if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
-			t.Fatalf("导航(传输): %v", err)
-		}
-		if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
-			t.Fatalf("传输页任务表未渲染: %v", err)
-		}
-		return
+	href := baseURL + "/ui/v2/#/" + paneRoute(section) + "/" + section
+	if _, err := page.Goto(href, playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("导航 %s: %v", href, err)
 	}
-	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("导航: %v", err)
-	}
-	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("进入控制台: %v", err)
-	}
-	if err := consoleSectionClick(page, section); err != nil {
-		t.Fatalf("切换到分区 %s: %v", section, err)
+	if err := waitLoc(page, "[data-cspane="+section+"]", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
+		t.Fatalf("分区 %s 未显示: %v", section, err)
 	}
 }
 

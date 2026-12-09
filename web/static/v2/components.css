@@ -187,6 +187,12 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .crumbs a { color: var(--text-2); text-decoration: none; padding: 2px 5px; border-radius: 4px; }
 .crumbs a:hover { background: var(--surface-hover); color: var(--text); }
 .crumbs a[aria-current="page"] { color: var(--text); font-weight: 600; }
+/* 深层路径的「…」折叠按钮：与面包屑同级、可点、键盘可达。 */
+.crumbs .crumb-more { font: inherit; color: var(--text-2); background: transparent; border: 1px dashed var(--border-strong);
+  border-radius: 4px; padding: 0 6px; cursor: pointer; line-height: 1.6; }
+.crumbs .crumb-more:hover { background: var(--surface-hover); color: var(--text); }
+/* 单段极长（100+ 字符 ASCII / 长中文）时必须能断开，否则整行被撑宽挤走其它元素。 */
+.crumbs a, .crumbs .crumb-more { overflow-wrap: anywhere; }
 .table a { color: var(--text); text-decoration: none; }
 .table a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .table tr.is-dir a { font-weight: 600; }
@@ -219,8 +225,12 @@ body.pv-open, body.dr-open { overflow: hidden; }
 }
 .empty b { color: var(--text); }
 
+/* 复选框的**可点区域**必须 ≥24px（WCAG 2.5.8 AA）：视觉尺寸保持 15px（表格密度），
+   用 `label.cb-hit` 撑出 24×24 命中区（负 margin 抵掉多出来的空间，不改变行高/列宽）。 */
 .cb { appearance: none; width: 15px; height: 15px; margin: 0; cursor: pointer;
   border: 1px solid var(--border-strong); border-radius: 3px; background: var(--surface); }
+.cb-hit { display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin: -4.5px; cursor: pointer; }
 .cb:checked { background: var(--accent); border-color: var(--accent); }
 .btn-sm { height: 26px; padding: 0 8px; font-size: 12px; }
 .btn-danger { background: var(--bad); border-color: transparent; color: #fff; }
@@ -477,11 +487,17 @@ body.pv-open, body.dr-open { overflow: hidden; }
   .table.cards-narrow tbody { display: block; }
   /* 列数不固定（文件 7 / 云任务 6 / 回收站 3 / 控制台 3–7）⇒ 用 auto-flow 而不是写死列号：
      每格占满一行宽（`grid-auto-flow: row`），勾选框与首格同排由 `:has` 兜底不到时也不影响可读性。 */
+  /* 卡片内**多列排布**：卷/大小/时间这类短字段并排，只有「名称」与「操作」跨整行。
+     此前每格独占一行 ⇒ 一张 6 列卡片高达 190px（实测），一屏只能看 3 个文件。 */
   .table.cards-narrow tr {
-    display: grid; grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); gap: 4px;
+    display: grid; grid-auto-flow: row; gap: 4px 10px;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     padding: 10px 12px; margin-bottom: 8px; height: auto;
     border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface);
   }
+  /* 名称与操作跨整行（按类名而不是列序号：三张表列数/列序不同）。 */
+  .table.cards-narrow td.name { grid-column: 1 / -1; }
+  .table.cards-narrow td.clip { overflow-wrap: anywhere; }
   .table.cards-narrow tr:hover { background: var(--surface); }
   .table.cards-narrow td {
     display: block; padding: 0; border: 0; font-size: 12.5px;

@@ -183,6 +183,29 @@
     if (palette.restore && palette.restore.focus) { palette.restore.focus(); }
   }
 
+  /**
+   * labelOf 取「用户看得见的名字」，用于播报（2026-12-10）。
+   *
+   * 旧实现播报内部标识符：`已切换到 system`、`控制台分区：shares` —— 读屏用户听到的是
+   * 代码里的键名，既听不懂也搜不到（界面上的文字是「系统」「分享链接」）。
+   * 名字**只从 DOM 取**（i18n 已按当前语言渲染好），不在此处再维护一份映射表。
+   */
+  function labelOf(sel, fallback) {
+    var n = document.querySelector(sel);
+    if (!n) { return fallback; }
+    // 顶部导航项里可能带**计数徽标**（如「文件 6」）⇒ 只取标签 span 的文本，
+    // 否则播报会读成「Switched to Files6」（实测 2026-12-10）。
+    // 左栏静态项里图标是 `span.rail-ico`（aria-hidden）⇒ 优先 `.rail-txt`，其次标签 span。
+    var lab = n.querySelector('.rail-txt') || n.querySelector('[data-i18n]') || n;
+    var s = (lab.textContent || '').replace(/\s+/g, ' ').trim();
+    return s || fallback;
+  }
+
+  function say(text, params) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    announce((I && I.tp) ? I.tp(text, params) : text);
+  }
+
   function goRoute(route) {
     window.location.hash = '#/' + route;
     // 侧栏与窄屏导航都可能存在同名 [data-route]；只点**可见**的那个
@@ -191,13 +214,13 @@
     for (var i = 0; i < nodes.length; i += 1) {
       if (nodes[i].getClientRects().length > 0) { nodes[i].click(); break; }
     }
-    announce('已切换到 ' + route);
+    say('已切换到 {{name}}', { name: labelOf('.nav[data-route="' + route + '"]', route) });
   }
 
   function selectConsoleSection(name) {
     var nav = document.querySelector('[data-cs="' + name + '"]');
     if (nav) { nav.click(); }
-    announce('控制台分区：' + name);
+    say('已切换到 {{name}}', { name: labelOf('.rail [data-cs="' + name + '"]', name) });
   }
 
   function runCommand() {
@@ -228,7 +251,7 @@
     { keys: '⌘K / Ctrl+K', desc: '命令面板' },
     { keys: 'Alt+1 … 9', desc: '直接跳转到第 N 个分区' },
     { keys: 'Alt+← / →', desc: '切换到上一个 / 下一个分区' },
-    { keys: 'g f / t / r / c', desc: '跳到 文件 / 传输 / 回收站 / 控制台' },
+    { keys: 'g f / t / r / c / s', desc: '跳到 文件 / 传输 / 回收站 / 控制台 / 系统' },
     { keys: '/', desc: '聚焦搜索框（文件页）' },
     { keys: 'j / k', desc: '列表下一行 / 上一行' },
     { keys: 'x', desc: '选中/取消选中当前行' },
@@ -449,7 +472,8 @@
       return;
     }
     if (pendingG && Date.now() - pendingG < 900) {
-      var map = { f: 'files', t: 'transfer', r: 'trash', c: 'console' };
+      // `g` 后的目标键：与顶层路由一一对应（新增顶层路由必须同步这张表 + SHORTCUTS）。
+      var map = { f: 'files', t: 'transfer', r: 'trash', c: 'console', s: 'system' };
       var target = map[String(ev.key).toLowerCase()];
       if (target) { ev.preventDefault(); pendingG = 0; goRoute(target); return; }
     }
