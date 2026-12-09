@@ -32,7 +32,7 @@ pkg/server/credentials_handler.go	17
 pkg/server/download_handler.go	1	
 pkg/server/files_service.go	1	
 pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issues 不得依赖装配根的 AuditEvent 类型，故在装配层转换）
-pkg/server/metaaudit/stray_reclaim_api.go	1	
+pkg/server/metaaudit/stray_reclaim_api.go	2	
 pkg/server/metaaudit_wiring.go	1	
 pkg/server/notify_handlers.go	1	
 pkg/server/register_handler.go	30	

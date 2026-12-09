@@ -64,6 +64,47 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
 }
 
+// OrphanReclaimHandler 处理 POST /api/volumes/{name}/reclaim-orphans（dry-run 默认）。
+func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "卷审计服务未装配"})
+		return
+	}
+	name := r.PathValue("name")
+	var req strayReclaimRequest // 两个端点请求体同形（backup_dir + dry_run）
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	dry := true
+	if req.DryRun != nil {
+		dry = *req.DryRun
+	}
+	if !dry && req.BackupDir == "" {
+		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false,
+			"message": "backup_dir 必填（删除孤儿块前必须先落盘清单）"})
+		return
+	}
+	be := s.externalBackend(name)
+	rc, ok := any(be).(registry.OrphanChunkReclaimer)
+	if !ok || rc == nil {
+		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
+			"error": "该卷后端不支持回收孤儿块（501）"})
+		return
+	}
+	rep, err := rc.ReclaimOrphanChunks(r.Context(), req.BackupDir, dry)
+	if err != nil {
+		httpjson.Send(w, http.StatusInternalServerError,
+			map[string]any{"success": false, "message": "回收孤儿块失败", "error": err.Error()})
+		return
+	}
+	if s.d.RecordAudit != nil {
+		s.d.RecordAudit(r.Context(), "volume_reclaim_orphans", name, fmt.Sprintf(
+			"dry_run=%t candidates=%d reclaimed=%d manifest=%s",
+			dry, rep.Candidates, rep.Reclaimed, rep.Manifest))
+	}
+	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
+}
+
 // externalBackend 取卷后端（nil 安全）。
 func (s *Service) externalBackend(name string) registry.ExternalBackend {
 	if s == nil || s.d.VolSet == nil {

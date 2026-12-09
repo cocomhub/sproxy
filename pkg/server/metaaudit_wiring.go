@@ -45,6 +45,9 @@ func orphansRoute(h *Handlers, w http.ResponseWriter, r *http.Request) {
 func strayReclaimRoute(h *Handlers, w http.ResponseWriter, r *http.Request) {
 	h.ensureMetaAuditService().StrayReclaimHandler(w, r)
 }
+func orphanReclaimRoute(h *Handlers, w http.ResponseWriter, r *http.Request) {
+	h.ensureMetaAuditService().OrphanReclaimHandler(w, r)
+}
 
 // RegisterMetaAuditTask 注册周期元数据审计（间隔 <=0 / 未装配 ⇒ nil）。
 func (h *Handlers) RegisterMetaAuditTask(interval time.Duration) error {

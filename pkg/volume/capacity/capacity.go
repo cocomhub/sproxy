@@ -1039,6 +1039,14 @@ func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir str
 	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持从 parity 修复: %w", syncpkg.ErrUnsupported)
 }
 
+// ReclaimOrphanChunks 委托 inner（registry.OrphanChunkReclaimer，回收孤儿块）。
+func (b *Backend) ReclaimOrphanChunks(ctx context.Context, backupDir string, dryRun bool) (registry.OrphanReclaimReport, error) {
+	if rc, ok := b.ExternalBackend.(registry.OrphanChunkReclaimer); ok {
+		return rc.ReclaimOrphanChunks(ctx, backupDir, dryRun)
+	}
+	return registry.OrphanReclaimReport{}, fmt.Errorf("capacity: 该卷后端不支持回收孤儿块: %w", syncpkg.ErrUnsupported)
+}
+
 // ReclaimStrayMetas 委托 inner（registry.StrayMetaReclaimer，回收索引外 meta）。
 func (b *Backend) ReclaimStrayMetas(ctx context.Context, backupDir string, dryRun bool) (registry.StrayReclaimReport, error) {
 	if rc, ok := b.ExternalBackend.(registry.StrayMetaReclaimer); ok {

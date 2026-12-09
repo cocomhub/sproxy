@@ -108,6 +108,18 @@ func (b *backend) ReclaimStrayMetas(ctx context.Context, backupDir string, dryRu
 	return out, nil
 }
 
+// ReclaimOrphanChunks 实现 registry.OrphanChunkReclaimer（回收无任何 meta 引用的分块）。
+func (b *backend) ReclaimOrphanChunks(ctx context.Context, backupDir string, dryRun bool) (registry.OrphanReclaimReport, error) {
+	rep, err := b.fs.ReclaimOrphanChunks(ctx, backupDir, dryRun)
+	if err != nil {
+		return registry.OrphanReclaimReport{}, err
+	}
+	return registry.OrphanReclaimReport{
+		DryRun: rep.DryRun, Candidates: rep.Candidates, Reclaimed: rep.Reclaimed,
+		Items: rep.Items, Skipped: rep.Skipped, Manifest: rep.Manifest,
+	}, nil
+}
+
 // RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
 func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
 
