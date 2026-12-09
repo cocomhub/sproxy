@@ -82,6 +82,8 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
 	cmd.Flags().Int("concurrency", 0, "上传并发数 (默认 4)")
 	cmd.Flags().Bool("resume", true, "续传模式")
+	// 目录上传（2026-12-10）：默认只接受文件——避免误把整棵树传上去；显式 --recursive 才递归。
+	cmd.Flags().BoolP("recursive", "r", false, "递归上传目录（保留目录内相对结构）")
 	cmd.Flags().String("meta-extra", "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json）")
 
 	return cmd
@@ -99,6 +101,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	concurrency, _ := cmd.Flags().GetInt("concurrency")
 	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	resume, _ := cmd.Flags().GetBool("resume")
+	recursive, _ := cmd.Flags().GetBool("recursive")
 	encrypt, _ := cmd.Flags().GetBool("encrypt")
 	e2eeKeyHex, _ := cmd.Flags().GetString("e2ee-key")
 	metaExtraRaw, _ := cmd.Flags().GetString("meta-extra")
@@ -117,9 +120,13 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	ctx := cmd.Context()
 	// 传输统计收集（--json 输出 stats 字段；表格追加统计行）。
 	stats := NewTransferStats()
-	for _, filePath := range args {
-		fmt.Fprintf(ios.Out, "上传: %s\n", filePath)
-		if err := uploadOneFile(ctx, svc, filePath, ios, st, opts, stats, targetDir); err != nil {
+	items, xerr := expandUploadArgs(args, recursive)
+	if xerr != nil {
+		return xerr
+	}
+	for _, it := range items {
+		fmt.Fprintf(ios.Out, "上传: %s\n", it.local)
+		if err := uploadOneFile(ctx, svc, it, ios, st, opts, stats, targetDir); err != nil {
 			return err
 		}
 	}
@@ -129,8 +136,66 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	return nil
 }
 
+// uploadItem 是一个待上传文件（remote 非空表示「由目录递归给出的相对路径」）。
+type uploadItem struct {
+	local  string
+	remote string
+}
+
+// expandUploadArgs 展开命令行参数：文件原样透传；目录需 `--recursive`（保留目录内相对结构）。
+//
+// 为什么默认不递归：`upload <目录>` 若默认递归，误敲一次就会把整棵树传上去（不可撤销的配额消耗）。
+// 目录 + 未加 --recursive ⇒ **明确报错**（此前是 "is a directory" 的底层错误，用户无从下手）。
+func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
+	out := make([]uploadItem, 0, len(args))
+	for _, a := range args {
+		info, err := os.Stat(a)
+		if err != nil {
+			return nil, fmt.Errorf("无法访问 %s: %w", a, err)
+		}
+		if !info.IsDir() {
+			out = append(out, uploadItem{local: a})
+			continue
+		}
+		if !recursive {
+			return nil, fmt.Errorf("%s 是目录：上传目录内容请加 --recursive（默认只接受文件，避免误传整棵树）", a)
+		}
+		sub, derr := collectDirUploadItems(a)
+		if derr != nil {
+			return nil, derr
+		}
+		out = append(out, sub...)
+	}
+	return out, nil
+}
+
+// collectDirUploadItems 递归收集目录下的普通文件（远端相对路径保留目录内结构）。
+func collectDirUploadItems(dir string) ([]uploadItem, error) {
+	base := filepath.Base(filepath.Clean(dir))
+	var items []uploadItem
+	werr := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(dir, p)
+		if rerr != nil {
+			return rerr
+		}
+		items = append(items, uploadItem{local: p, remote: path.Join(base, filepath.ToSlash(rel))})
+		return nil
+	})
+	if werr != nil {
+		return nil, fmt.Errorf("遍历目录 %s: %w", dir, werr)
+	}
+	return items, nil
+}
+
 // uploadOneFile 计算远端路径并分发到分块/加密分支上传。
-func uploadOneFile(ctx context.Context, svc *client.FileClient, filePath string, ios cli.IOStreams, st *state.State, opts uploadOptions, stats *TransferStats, targetDir string) error {
+func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, ios cli.IOStreams, st *state.State, opts uploadOptions, stats *TransferStats, targetDir string) error {
+	filePath := it.local
 	useChunked := opts.chunked
 	if !useChunked {
 		if stat, err := os.Stat(filePath); err == nil {
@@ -138,7 +203,11 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, filePath string,
 		}
 	}
 
-	remotePath, err := resolveUploadRemotePath(st, filePath, targetDir)
+	resolvePath := it.remote
+	if resolvePath == "" {
+		resolvePath = filePath
+	}
+	remotePath, err := resolveUploadRemotePath(st, resolvePath, targetDir)
 	if err != nil {
 		return err
 	}
