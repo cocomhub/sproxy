@@ -63,12 +63,9 @@ func (c *CachedFS) Copy(ctx context.Context, from, to string) error {
 // Link 转发硬链接；目标前缀同 Copy 做**前置 + 后置双失效**，成功后追加对象精确失效；
 // 底层未实现 ⇒ ErrUnsupported。
 func (c *CachedFS) Link(ctx context.Context, from, to string) error {
-	l, ok := c.inner.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
+	// 前置失效与能力判定顺序无关（失效幂等，且 to 的旧缓存本就应清）。
 	c.invalidateClean(to)
-	if err := l.Link(ctx, from, to); err != nil {
+	if err := syncpkg.LinkVia(ctx, c.inner, from, to); err != nil {
 		return err
 	}
 	c.invalidateClean(to)

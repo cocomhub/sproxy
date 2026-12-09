@@ -46,11 +46,7 @@ func (q *quotaLocalFS) WriteIfAbsent(ctx context.Context, path string, r io.Read
 }
 
 func (q *quotaLocalFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := q.inner.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	return syncpkg.WriteFromStagedPathVia(ctx, q.inner, relPath, stagedPath, size, mtime)
 }
 
 func (q *quotaLocalFS) Move(ctx context.Context, from, to string) error {
@@ -70,11 +66,7 @@ func (q *quotaLocalFS) Copy(ctx context.Context, from, to string) error {
 }
 
 func (q *quotaLocalFS) Link(ctx context.Context, from, to string) error {
-	l, ok := q.inner.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	return l.Link(ctx, from, to)
+	return syncpkg.LinkVia(ctx, q.inner, from, to)
 }
 
 func (q *quotaLocalFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {

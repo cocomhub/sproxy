@@ -251,11 +251,7 @@ func (f *CacheFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, s
 
 // WriteFromStagedPath 委托 inner（staging 复用路径；成功后失效）。
 func (f *CacheFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := f.inner.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	if err := sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime); err != nil {
+	if err := syncpkg.WriteFromStagedPathVia(ctx, f.inner, relPath, stagedPath, size, mtime); err != nil {
 		return err
 	}
 	f.invalidate(relPath)
@@ -317,11 +313,7 @@ func (f *CacheFS) CopyFile(ctx context.Context, from, to string) error {
 
 // Link 委托 inner；成功后失效目标（硬链接新建对象）。
 func (f *CacheFS) Link(ctx context.Context, from, to string) error {
-	lk, ok := f.inner.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	if err := lk.Link(ctx, from, to); err != nil {
+	if err := syncpkg.LinkVia(ctx, f.inner, from, to); err != nil {
 		return err
 	}
 	f.invalidate(to)

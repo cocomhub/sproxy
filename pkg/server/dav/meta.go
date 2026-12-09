@@ -256,11 +256,7 @@ func (d *davMetaFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, si
 
 // WriteFromStagedPath 复用调用方暂存路径写入 + 重建 sidecar（写面能力带 meta 重链）。
 func (d *davMetaFS) WriteFromStagedPath(ctx context.Context, p, stagedPath string, size, mtime int64) error {
-	sp, ok := d.FS.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	if err := sp.WriteFromStagedPath(ctx, p, stagedPath, size, mtime); err != nil {
+	if err := syncpkg.WriteFromStagedPathVia(ctx, d.FS, p, stagedPath, size, mtime); err != nil {
 		return err
 	}
 	d.writeMeta(ctx, p)
@@ -295,11 +291,7 @@ func (d *davMetaFS) Copy(ctx context.Context, from, to string) error {
 
 // Link 硬链接 + 目标 meta 重建（内层未实现 → ErrUnsupported）。
 func (d *davMetaFS) Link(ctx context.Context, from, to string) error {
-	l, ok := d.FS.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	if err := l.Link(ctx, from, to); err != nil {
+	if err := syncpkg.LinkVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}
 	d.relinkAfterMove(ctx, from, to)

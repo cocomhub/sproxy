@@ -186,11 +186,7 @@ func (p *PrefixFS) MakeDir(ctx context.Context, path string) error {
 
 // WriteFromStagedPath 转发 staging 路径复用（relPath 走本层键映射；stagedPath 原样透传）。
 func (p *PrefixFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
-	sp, ok := p.FS.(StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("PrefixFS: 底层未实现 WriteFromStagedPath: %w", ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, p.Key(relPath), stagedPath, size, mtime)
+	return WriteFromStagedPathVia(ctx, p.FS, p.Key(relPath), stagedPath, size, mtime)
 }
 
 // Move 转发同卷移动（两端加前缀）；底层未实现 → ErrUnsupported。
@@ -213,11 +209,7 @@ func (p *PrefixFS) Copy(ctx context.Context, from, to string) error {
 
 // Link 转发硬链接（两端加前缀）；底层未实现 → ErrUnsupported。
 func (p *PrefixFS) Link(ctx context.Context, from, to string) error {
-	l, ok := p.FS.(Linker)
-	if !ok {
-		return fmt.Errorf("PrefixFS: 底层未实现 Link: %w", ErrUnsupported)
-	}
-	return l.Link(ctx, p.Key(from), p.Key(to))
+	return LinkVia(ctx, p.FS, p.Key(from), p.Key(to))
 }
 
 // ReserveSpace 转发卷容量预检（加前缀）；底层未实现 → ErrUnsupported（调用方跳过卷配额）。

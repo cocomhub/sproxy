@@ -385,11 +385,7 @@ func (o *ownerFS) Link(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	l, ok := o.FS.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("ownerFS: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	return l.Link(ctx, sf, st)
+	return syncpkg.LinkVia(ctx, o.FS, sf, st)
 }
 
 func (o *ownerFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
@@ -397,11 +393,7 @@ func (o *ownerFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath s
 	if err != nil {
 		return err
 	}
-	sp, ok := o.FS.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("ownerFS: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, src, stagedPath, size, mtime)
+	return syncpkg.WriteFromStagedPathVia(ctx, o.FS, src, stagedPath, size, mtime)
 }
 
 func (o *ownerFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {

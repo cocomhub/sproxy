@@ -254,11 +254,7 @@ func (s *SealFS) Link(ctx context.Context, from, to string) error {
 	if err := s.writeErr(to); err != nil {
 		return err
 	}
-	l, ok := s.FS.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	return l.Link(ctx, from, to)
+	return syncpkg.LinkVia(ctx, s.FS, from, to)
 }
 
 // WriteFromStagedPath staging 复用（StagedPathReuse）：relPath 判封印（stagedPath 是本地临时路径）。
@@ -266,11 +262,7 @@ func (s *SealFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath st
 	if err := s.writeErr(relPath); err != nil {
 		return err
 	}
-	sp, ok := s.FS.(syncpkg.StagedPathReuse)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 WriteFromStagedPath: %w", syncpkg.ErrUnsupported)
-	}
-	return sp.WriteFromStagedPath(ctx, relPath, stagedPath, size, mtime)
+	return syncpkg.WriteFromStagedPathVia(ctx, s.FS, relPath, stagedPath, size, mtime)
 }
 
 // ReserveSpace 容量预检（ReserveSpace）：命中封印 ⇒ ErrSealed（预检不应为封印区预留）。

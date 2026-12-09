@@ -791,11 +791,7 @@ func (f *CapacityFS) Copy(ctx context.Context, from, to string) error {
 
 // Link 委托 inner（Linker）；硬链接共享 inode，不新增字节（不计）。
 func (f *CapacityFS) Link(ctx context.Context, from, to string) error {
-	lk, ok := f.inner.(syncpkg.Linker)
-	if !ok {
-		return fmt.Errorf("capacity: 底层未实现 Link: %w", syncpkg.ErrUnsupported)
-	}
-	return lk.Link(ctx, from, to)
+	return syncpkg.LinkVia(ctx, f.inner, from, to)
 }
 
 // ReserveSpace 卷容量预检（写前 fail-closed；只读，不预留——权威预留由写路径 TryAdd 完成）。
