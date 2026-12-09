@@ -90,8 +90,8 @@ func TestV2_VolumeRefreshUsesAsyncAndPolling(t *testing.T) {
 		}
 	}
 
-	// 卷表在控制台的「卷」子分区（data-cspane=volumes，hash #/console/volumes）。
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+	// 卷表在控制台的「卷」子分区（data-cspane=volumes，hash #/system/volumes）。
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := waitLoc(page, "#v2-vl-body tr [data-action=refresh]", playwright.WaitForSelectorStateVisible, 10000); err != nil {

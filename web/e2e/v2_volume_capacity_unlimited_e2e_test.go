@@ -50,13 +50,12 @@ func TestV2_ConsoleVolumeCapacityUnlimited(t *testing.T) {
 		}
 	}
 
-	// 控制台概览（`data-cspane=overview`）里就有卷表；`#/console/volumes` 是**另一张**卷表（卷面板）。
+	// 控制台概览（`data-cspane=overview`）里就有卷表；`#/system/volumes` 是**另一张**卷表（卷面板）。
 	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航(控制台): %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-volumes tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
-		t.Fatalf("控制台卷表未渲染: %v", err)
-	}
+	// 等**真实行**渲染（首帧是「加载中…」占位行，早读会拿到占位文本）。
+	waitTextVisible(t, page, "#v2-cs-volumes", "nolimit", 10000)
 	rowText, err := page.Locator("#v2-cs-volumes tr").First().TextContent()
 	if err != nil {
 		t.Fatalf("读控制台卷行: %v", err)

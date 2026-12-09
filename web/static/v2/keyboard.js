@@ -366,7 +366,9 @@
    */
   function sectionOrder() {
     var out = [];
-    var nodes = document.querySelectorAll('#v2-cs-nav [data-cs]');
+    // 两域各一条左栏（控制台 / 系统）：按当前路由选栏，避免 Alt 键跨域乱跳。
+    var h = (typeof window !== 'undefined' && window.location.hash) ? window.location.hash : '';
+    var nodes = document.querySelectorAll(h.indexOf('#/system') === 0 ? '#v2-sys-nav [data-cs]' : '#v2-cs-nav [data-cs]');
     Array.prototype.forEach.call(nodes, function (n) {
       var v = n.getAttribute('data-cs');
       if (v && out.indexOf(v) < 0) { out.push(v); }
@@ -374,10 +376,19 @@
     return out;
   }
 
+  /** domainOfSection 由左栏 DOM 判断某分区属于哪个域（单一来源，别再手写映射）。 */
+  function domainOfSection(name) {
+    var sys = document.querySelector('#v2-sys-nav [data-cs="' + name + '"]');
+    return sys ? 'system' : 'console';
+  }
+
   function selectSectionByIndex(idx) {
-    var name = sectionOrder()[idx];
+    var order = sectionOrder();
+    var name = order[idx];
     if (!name) { return; }
-    if ((window.location.hash || '').indexOf('#/console') !== 0) { goRoute('console'); }
+    var domain = domainOfSection(name);
+    // 跨域时先切顶层路由（shell 负责切 panel），再点左栏项。
+    if ((window.location.hash || '').indexOf('#/' + domain) !== 0) { goRoute(domain); }
     setTimeout(function () { selectConsoleSection(name); }, 0);
   }
 

@@ -66,7 +66,7 @@ func TestV2_TunnelToggleStatesItsScope(t *testing.T) {
 	if cerr := page.Locator("#v2-settings-close").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); cerr != nil {
 		t.Fatalf("关闭设置: %v", cerr)
 	}
-	if _, gerr := page.Goto(baseURL+"/ui/v2/#/console/config", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
+	if _, gerr := page.Goto(baseURL+"/ui/v2/#/system/config", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		t.Fatalf("导航(配置): %v", gerr)
 	}
 	if werr := waitLoc(page, "#v2-cfg-web-tunnel", playwright.WaitForSelectorStateVisible, 8000); werr != nil {

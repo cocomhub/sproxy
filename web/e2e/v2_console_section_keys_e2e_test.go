@@ -57,7 +57,7 @@ func TestV2_ConsoleSectionKeysReachAllSections(t *testing.T) {
 		seen[s] = true
 	}
 	// 每次按键后**等到 aria-current 变化**再继续（避免读到上一帧而漏记分区）。
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 10; i++ {
 		before := cur()
 		if err := page.Keyboard().Press("Alt+ArrowRight"); err != nil {
 			t.Fatalf("按 Alt+→: %v", err)
@@ -74,8 +74,8 @@ func TestV2_ConsoleSectionKeysReachAllSections(t *testing.T) {
 			t.Fatalf("第 %d 次 Alt+→ 后分区没有变化（停在 %q）", i+1, before)
 		}
 	}
-	// 13 个分区都必须能通过键盘到达。
-	want := []string{"overview", "tasks", "issues", "audit", "config", "notify", "verify", "access", "volumes", "cache", "mesh", "hub", "shares"}
+	// 2026-12-07 IA 重构：Alt+←/→ 只在**当前域**内循环 —— 控制台域 4 项必须全部可达，且不越域。
+	want := []string{"overview", "tasks", "shares", "issues"}
 	var missing []string
 	for _, w := range want {
 		if !seen[w] {
@@ -83,7 +83,47 @@ func TestV2_ConsoleSectionKeysReachAllSections(t *testing.T) {
 		}
 	}
 	if len(missing) > 0 {
-		t.Fatalf("Alt+→ 走不到这些分区：%s（已到达：%s）", strings.Join(missing, ","), keysOf(seen))
+		t.Fatalf("Alt+→ 走不到这些控制台分区：%s（已到达：%s）", strings.Join(missing, ","), keysOf(seen))
+	}
+	for k := range seen {
+		if k == "volumes" || k == "cache" || k == "mesh" || k == "hub" || k == "verify" ||
+			k == "audit" || k == "access" || k == "config" || k == "notify" {
+			t.Fatalf("Alt+→ 不应跨域跳到系统分区（%s）", k)
+		}
+	}
+
+	// 系统域：9 项同样必须全部可达。
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system", playwright.PageGotoOptions{Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("进入系统域: %v", err)
+	}
+	if err := waitLoc(page, "#v2-sys-nav [data-cs]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("系统左栏未渲染: %v", err)
+	}
+	seenSys := map[string]bool{}
+	if s := cur(); s != "" {
+		seenSys[s] = true
+	}
+	for i := 0; i < 12; i++ {
+		before := cur()
+		if err := page.Keyboard().Press("Alt+ArrowRight"); err != nil {
+			t.Fatalf("系统域按 Alt+→: %v", err)
+		}
+		for j := 0; j < 100; j++ {
+			if after := cur(); after != before {
+				seenSys[after] = true
+				break
+			}
+		}
+	}
+	wantSys := []string{"volumes", "cache", "mesh", "hub", "verify", "audit", "access", "config", "notify"}
+	var missingSys []string
+	for _, w := range wantSys {
+		if !seenSys[w] {
+			missingSys = append(missingSys, w)
+		}
+	}
+	if len(missingSys) > 0 {
+		t.Fatalf("Alt+→ 走不到这些系统分区：%s（已到达：%s）", strings.Join(missingSys, ","), keysOf(seenSys))
 	}
 }
 

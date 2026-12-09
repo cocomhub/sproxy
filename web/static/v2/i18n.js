@@ -11,7 +11,7 @@
     zh: {
       files: '文件', transfer: '传输', trash: '回收站', console: '控制台',
       density: '密度', cmdk: '⌘K', settings: '设置', legacy: '旧版',
-      'group.workspace': '工作区', 'group.system': '系统',
+      'group.workspace': '工作区', 'group.system': '系统', 'group.ops': '运维', 'system': '系统',
       search: '搜索文件名（/ 聚焦）', searchBtn: '搜索', clear: '清除',
       upload: '上传', mkdir: '新建目录', deleteSel: '删除所选', renameSel: '重命名所选',
       archiveSel: '打包下载', refresh: '刷新', volRefresh: '清缓存',
@@ -20,7 +20,7 @@
       'cs.access': '接入', 'cs.volumes': '卷', 'cs.mesh': 'Mesh', 'cs.hub': 'Hub', 'cs.shares': '分享链接',
       'cs.cache': '缓存池',
       'cs.sections': '分区', 'cs.grouped': '按功能分组',
-      'csg.overview': '总览', 'csg.business': '业务', 'csg.storage': '存储',
+      'csg.overview': '总览', 'csg.business': '业务', 'csg.storage': '存储', 'csg.identity': '身份',
       'csg.health': '健康', 'csg.network': '网络', 'csg.settings': '设置',
       'title.files': '文件', 'title.transfer': '传输', 'title.trash': '回收站', 'title.console': '控制台',
       'subtitle.files': '/ 全部卷', 'subtitle.transfer': '/ 云端任务与任务组',
@@ -44,7 +44,7 @@
     en: {
       files: 'Files', transfer: 'Transfer', trash: 'Trash', console: 'Console',
       density: 'Density', cmdk: '⌘K', settings: 'Settings', legacy: 'Legacy',
-      'group.workspace': 'Workspace', 'group.system': 'System',
+      'group.workspace': 'Workspace', 'group.system': 'System', 'group.ops': 'Operations', 'system': 'System',
       search: 'Search files (/ to focus)', searchBtn: 'Search', clear: 'Clear',
       upload: 'Upload', mkdir: 'New folder', deleteSel: 'Delete selected', renameSel: 'Rename selected',
       archiveSel: 'Download archive', refresh: 'Refresh', volRefresh: 'Clear cache',
@@ -52,7 +52,7 @@
       'cs.audit': 'Audit', 'cs.config': 'Config', 'cs.notify': 'Notify', 'cs.verify': 'Verify',
       'cs.access': 'Access', 'cs.volumes': 'Volumes', 'cs.mesh': 'Mesh', 'cs.hub': 'Hub', 'cs.shares': 'Shared links',
       'cs.sections': 'Sections', 'cs.grouped': 'grouped by purpose',
-      'csg.overview': 'Overview', 'csg.business': 'Business', 'csg.storage': 'Storage',
+      'csg.overview': 'Overview', 'csg.business': 'Business', 'csg.storage': 'Storage', 'csg.identity': 'Identity',
       'csg.health': 'Health', 'csg.network': 'Network', 'csg.settings': 'Settings',
       'cs.cache': 'Cache pools',
       'title.files': 'Files', 'title.transfer': 'Transfer', 'title.trash': 'Trash', 'title.console': 'Console',
@@ -77,6 +77,10 @@
   };
 
   var ZH2EN = {
+    "/ 基础设施": "/ Infrastructure",
+    "{{domain}} / {{section}}": "{{domain}} / {{section}}",
+    "收起侧栏": "Collapse sidebar",
+    "展开侧栏": "Expand sidebar",
     "第 {{i}} / {{n}} 个：{{name}}": "{{i}} / {{n}}: {{name}}",
     "{{name}}：{{n}} 个任务": "{{name}}: {{n}} tasks",
     "数字后带 + 表示只统计了已加载的任务（还有更多未加载）": "A trailing + means only loaded tasks were counted (more not loaded)",

@@ -30,9 +30,12 @@
       <span data-i18n="trash">回收站</span><span class="count num" data-badge="trash"></span>
     </div>
 
-    <div class="rail-group" data-i18n="group.system">系统</div>
+    <div class="rail-group" data-i18n="group.ops">运维</div>
     <div class="nav" data-route="console" role="link" tabindex="0">
       <span data-i18n="console">控制台</span>
+    </div>
+    <div class="nav" data-route="system" role="link" tabindex="0">
+      <span data-i18n="system">系统</span>
     </div>
 
     <div class="rail-foot">
@@ -57,6 +60,9 @@
       </div>
       <div class="mn-item" data-route="console" role="link" tabindex="0">
         <span data-i18n="console">控制台</span>
+      </div>
+      <div class="mn-item" data-route="system" role="link" tabindex="0">
+        <span data-i18n="system">系统</span>
       </div>
     </nav>
     
@@ -301,56 +307,33 @@
         </div>
       </section>
 
+      <!-- 控制台（运营看板）：左栏子分区 = 概览 / 云端任务（迁移中）/ 分享链接 / 待处理事项。
+           顶栏「系统」下的基础设施分区见下一节（左栏同一组件）。 -->
       <section class="panel" data-panel="console" aria-labelledby="v2-title">
         <div class="console">
-          <!-- 分区栏（**默认折叠**）：此前是 190px 常驻左栏，把表格可用宽度吃掉 204px
-               （16 列以上的横表被压到需要横向滚动）。现在收成一行按钮，展开时以**覆盖层**
-               出现 ⇒ 内容始终占满宽度，且不产生布局跳动。
-               分区按「总览 / 业务 / 存储 / 健康 / 网络 / 设置」分组（13 项平铺时难以扫读）。 -->
-          <div class="cs-bar">
-            <button class="btn btn-ghost cs-toggle" id="v2-cs-nav-toggle" type="button"
-              aria-expanded="false" aria-controls="v2-cs-nav" aria-haspopup="true">
-              <span aria-hidden="true">☰</span>
-              <span data-i18n="cs.sections">分区</span>
-              <span class="cs-cur" id="v2-cs-cur">概览</span>
-              <span class="cs-caret" aria-hidden="true">▾</span>
-            </button>
-            <span class="hint muted" data-i18n="cs.grouped">按功能分组</span>
-            <nav class="cs-nav" id="v2-cs-nav" aria-label="控制台分区" hidden>
-            <div class="cs-grp" data-cs-group="overview">
-              <div class="cs-grp-h" data-i18n="csg.overview">总览</div>
-              <button type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page">概览</button>
+        <div class="section-shell" data-domain="cs">
+          <nav class="rail" id="v2-cs-nav" aria-label="控制台">
+            <div class="rail-head">
+              <span class="rail-title" data-i18n="console">控制台</span>
+              <button class="rail-collapse" id="v2-cs-rail-collapse" type="button"
+                aria-expanded="true" aria-controls="v2-cs-nav" title="收起侧栏"
+                data-i18n-title="railCollapse"><span aria-hidden="true">«</span></button>
             </div>
-            <div class="cs-grp" data-cs-group="business">
-              <div class="cs-grp-h" data-i18n="csg.business">业务</div>
-              <button type="button" data-cs="tasks" data-i18n="cs.tasks">云端任务</button>
-              <button type="button" data-cs="shares" data-i18n="cs.shares">分享链接</button>
-            </div>
-            <div class="cs-grp" data-cs-group="storage">
-              <div class="cs-grp-h" data-i18n="csg.storage">存储</div>
-              <button type="button" data-cs="volumes" data-i18n="cs.volumes">卷</button>
-              <button type="button" data-cs="cache" data-i18n="cs.cache">缓存池</button>
-            </div>
-            <div class="cs-grp" data-cs-group="health">
-              <div class="cs-grp-h" data-i18n="csg.health">健康</div>
-              <button type="button" data-cs="issues" data-i18n="cs.issues">待处理事项</button>
-              <button type="button" data-cs="verify" data-i18n="cs.verify">巡检</button>
-              <button type="button" data-cs="audit" data-i18n="cs.audit">审计</button>
-            </div>
-            <div class="cs-grp" data-cs-group="network">
-              <div class="cs-grp-h" data-i18n="csg.network">网络</div>
-              <button type="button" data-cs="mesh" data-i18n="cs.mesh">Mesh</button>
-              <button type="button" data-cs="hub" data-i18n="cs.hub">Hub</button>
-            </div>
-            <div class="cs-grp" data-cs-group="settings">
-              <div class="cs-grp-h" data-i18n="csg.settings">设置</div>
-              <button type="button" data-cs="config" data-i18n="cs.config">配置</button>
-              <button type="button" data-cs="notify" data-i18n="cs.notify">通知</button>
-              <button type="button" data-cs="access" data-i18n="cs.access">接入</button>
-            </div>
-            </nav>
-          </div>
-          <div class="cs-body">
+            <div class="rail-grp-h" data-i18n="csg.overview">总览</div>
+            <button class="rail-item" type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page"><span class="rail-ico" aria-hidden="true">◇</span><span class="rail-txt" data-i18n="cs.overview">概览</span></button>
+            <div class="rail-grp-h" data-i18n="csg.business">业务</div>
+            <button class="rail-item" type="button" data-cs="tasks" data-i18n="cs.tasks"><span class="rail-ico" aria-hidden="true">◈</span><span class="rail-txt" data-i18n="cs.tasks">云端任务</span></button>
+            <button class="rail-item" type="button" data-cs="shares" data-i18n="cs.shares"><span class="rail-ico" aria-hidden="true">⚯</span><span class="rail-txt" data-i18n="cs.shares">分享链接</span></button>
+            <button class="rail-item" type="button" data-cs="issues" data-i18n="cs.issues"><span class="rail-ico" aria-hidden="true">⚠</span><span class="rail-txt" data-i18n="cs.issues">待处理事项</span></button>
+          </nav>
+          <button class="rail-toggle" id="v2-cs-nav-toggle" type="button"
+            aria-expanded="false" aria-controls="v2-cs-nav">
+            <span aria-hidden="true">☰</span>
+            <span data-i18n="cs.sections">分区</span>
+            <span class="cs-cur" id="v2-cs-cur">概览</span>
+          </button>
+          <div class="section-body">
+            <div class="section-crumb" id="v2-cs-crumb"></div>
             <div data-cspane="overview">
             <div class="toolbar" style="margin-bottom:12px">
               <b>概览</b><span class="hint muted" title="数据来自 /api/stats 与各分区接口的只读聚合">系统当前状态一览</span>
@@ -379,71 +362,178 @@
               </table>
               <div class="empty" id="v2-cs-volumes-empty" hidden><b>暂无卷</b><div class="muted">未装配任何卷。</div></div>
             </div>
-            </div>
 
-            <div data-cspane="notify" hidden>
+              <!-- 「最近审计」卡片：此前误放在 pane 之外 ⇒ 每个控制台分区都会显示；归位到概览。 -->
+            <div class="card" style="margin-top:14px" id="v2-cs-audit-card">
+              <div class="card-h"><h2>最近审计</h2><span class="hint">仅管理员可读</span></div>
+              <table class="table cards-narrow">
+                <thead><tr><th scope="col" style="width:120px">时间</th><th scope="col">操作</th><th scope="col" style="width:110px">Actor</th>
+                  <th scope="col">对象</th><th scope="col" style="width:90px">结果</th></tr></thead>
+                <tbody id="v2-cs-audit"></tbody>
+              </table>
+              <div class="empty" id="v2-cs-audit-empty" hidden><b>暂无审计条目</b><div class="muted">或当前凭据无审计读权限。</div></div>
+            </div>
+            </div>
+            <div class="cspane" data-cspane="tasks" hidden>
               <div class="toolbar" style="margin-bottom:10px">
-                <b>通知历史</b><span class="muted" style="font-size:12px">渠道自检会真实外发一条测试消息</span>
+                <b>云端任务</b>
+                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
+                <select id="v2-cs-tasks-sort" aria-label="排序">
+                  <option value="updated">按更新时间</option>
+                  <option value="size">按大小</option>
+                  <option value="name">按文件名</option>
+                </select>
+                <select id="v2-cs-tasks-order" aria-label="排序方向">
+                  <option value="desc">降序</option>
+                  <option value="asc">升序</option>
+                </select>
+                <select id="v2-cs-tasks-size" aria-label="按大小筛选">
+                  <option value="">全部大小</option>
+                  <option value="lt100m">小于 100 MiB</option>
+                  <option value="100m-1g">100 MiB – 1 GiB</option>
+                  <option value="1g-10g">1 – 10 GiB</option>
+                  <option value="gt10g">大于 10 GiB</option>
+                  <option value="unknown">未知大小</option>
+                </select>
+                <select id="v2-cs-tasks-status" aria-label="按状态筛选">
+                  <option value="">全部状态</option>
+                  <option value="pending">等待中</option>
+                  <option value="downloading">下载中</option>
+                  <option value="failed">失败</option>
+                  <option value="completed">已完成</option>
+                  <option value="cancelled">已取消</option>
+                </select>
                 <span style="flex:1"></span>
-                <button class="btn btn-ghost" id="v2-nt-refresh" type="button">刷新</button>
-                <button class="btn" id="v2-nt-test" type="button">渠道自检</button>
+                <span class="muted" id="v2-cs-tasks-sel" style="font-size:12px" hidden></span>
+                <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-sel-clear" type="button" hidden>清空选择</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-retry" type="button" disabled>重试所选</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-cancel" type="button" disabled>取消所选</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-export" type="button">导出 TSV</button>
+                <label class="btn btn-ghost" for="v2-cs-tasks-import">导入 TSV</label>
+                <input id="v2-cs-tasks-import" type="file" accept=".tsv,text/tab-separated-values" hidden>
+                <button class="btn" id="v2-cs-tasks-refresh" type="button">刷新</button>
               </div>
-              <div id="v2-nt-state" class="banner" hidden role="status"></div>
+              <div class="toolbar" id="v2-cs-tasks-groups" style="margin-bottom:8px"></div>
+              <div class="muted" id="v2-cs-tasks-recent" style="font-size:11.5px;margin-bottom:8px" hidden></div>
+              <div id="v2-cs-tasks-detail" class="card" hidden style="margin-bottom:10px">
+                <div class="card-title">任务详情</div>
+                <div id="v2-cs-tasks-detail-body"></div>
+                <details class="ct-json" style="margin-top:8px">
+                  <summary>原始 JSON</summary>
+                  <pre class="json" id="v2-cs-tasks-detail-json"></pre>
+                </details>
+              </div>
+              <div class="card">
+                <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
+                <table class="table cards-narrow">
+                  <thead><tr><th scope="col" style="width:30px"></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
+                  <tbody id="v2-cs-tasks"></tbody>
+                </table>
+                <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
+                  <div class="muted">提交下载链接后在此查看。</div></div>
+                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                  <span class="muted" id="v2-cs-tasks-page" style="font-size:12px"></span>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
+                </div>
+              </div>
+            </div>
+            <div class="cspane" data-cspane="shares" hidden>
+              <div class="toolbar" style="margin-bottom:10px">
+                <b>分享链接</b><span class="muted" style="font-size:12px">全部链接（含口令/一次性/水印状态）</span>
+                <select id="v2-sh-state" aria-label="按状态筛选">
+                  <option value="">全部</option>
+                  <option value="active">有效</option>
+                  <option value="expired">已失效</option>
+                  <option value="ot">一次性</option>
+                  <option value="pw">有口令</option>
+                </select>
+                <span style="flex:1"></span>
+                <button class="btn" id="v2-sh-refresh" type="button">刷新</button>
+              </div>
+              <div id="v2-sh-banner" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th scope="col" style="width:150px">时间</th><th scope="col" style="width:130px">动作</th><th scope="col">对象</th>
-                    <th scope="col" style="width:110px">渠道</th><th scope="col" style="width:90px">状态</th><th scope="col">详情</th></tr></thead>
-                  <tbody id="v2-nt-body"></tbody>
+                  <thead><tr><th scope="col">文件</th><th scope="col" style="width:100px">卷</th><th scope="col" style="width:130px">状态</th>
+                    <th scope="col" style="width:110px" class="r">下载</th><th scope="col" style="width:170px">过期</th><th scope="col" style="width:150px"></th></tr></thead>
+                  <tbody id="v2-sh-body"></tbody>
                 </table>
-                <div class="empty" id="v2-nt-empty" hidden><b>暂无通知记录</b>
-                  <div class="muted">告警规则命中或渠道自检后会在此留痕。</div></div>
+                <div class="empty" id="v2-sh-empty" hidden><b>暂无分享链接</b>
+                  <div class="muted">在文件检查器的「分享」页签创建。</div></div>
               </div>
             </div>
-
-            <div data-cspane="verify" hidden>
+            <div class="cspane" data-cspane="issues" hidden>
               <div class="toolbar" style="margin-bottom:10px">
-                <b>checksum 巡检</b>
-                <input id="v2-vf-volume" placeholder="卷（留空 = 全部）" aria-label="按卷筛选巡检结果" style="width:180px">
+                <b>待处理事项</b><span class="muted" style="font-size:12px">人工处置需填写说明（写入审计）</span>
+                <select id="v2-cs-issues-status" aria-label="按状态筛选">
+                  <option value="">全部状态</option>
+                  <option value="needs_human">需人工</option>
+                  <option value="pending">等待重试</option>
+                  <option value="resolved">已解决</option>
+                </select>
+                <input id="v2-cs-issues-q" placeholder="关键字（路径/说明）" aria-label="筛选待处理事项" style="width:180px">
                 <span style="flex:1"></span>
-                <button class="btn" id="v2-vf-run" type="button">开始巡检</button>
+                <button class="btn btn-ghost" id="v2-cs-issues-export" type="button">导出 CSV</button>
+                <button class="btn btn-ghost" id="v2-cs-issues-scan" type="button">立即扫描</button>
+                <button class="btn" id="v2-cs-issues-refresh" type="button">刷新</button>
               </div>
-              <div id="v2-vf-state" class="banner" hidden role="status"></div>
-              <div class="kpis" id="v2-vf-kpis" style="margin-bottom:12px"></div>
-              <!-- 空态：首次进入且未跑巡检时，此前是**一片空白**（只有一行说明文字），
-                   用户不知道「是没数据、还是没开始、还是没权限」。 -->
-              <div class="empty" id="v2-vf-empty" hidden><b>尚未运行巡检</b>
-                <div class="muted">点「开始巡检」会重算每个台账文件的 SHA-256。</div></div>
-              <div class="card">
-                <div class="card-title">问题明细（只隔离不删除）</div>
-                <div id="v2-vf-detail" class="kv-list" hidden></div>
-                <div class="muted" id="v2-vf-note" style="font-size:12px">巡检会重算每个台账文件的 SHA-256；
-                  不符的文件被隔离到租户 meta/quarantine/。</div>
-              </div>
-            </div>
-
-            <div data-cspane="access" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>凭据</b><span class="muted" style="font-size:12px">仅管理员可见 AK 摘要（不下发明文 SK）</span>
-                <span style="flex:1"></span>
-                <button class="btn btn-ghost" id="v2-ac-refresh" type="button">刷新</button>
-              </div>
-              <div id="v2-ac-state" class="banner" hidden role="status"></div>
+              <div id="v2-cs-issues-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th scope="col">AK</th><th scope="col">Owner</th><th scope="col" style="width:110px" class="r">SK 数</th>
-                    <th scope="col" style="width:110px" class="r">存活 SK</th></tr></thead>
-                  <tbody id="v2-ac-body"></tbody>
+                  <thead><tr><th scope="col" style="width:130px">类型</th><th scope="col" style="width:110px">卷</th><th scope="col">路径 / 说明</th>
+                    <th scope="col" style="width:70px" class="r">尝试</th><th scope="col" style="width:120px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
+                  <tbody id="v2-cs-issues"></tbody>
                 </table>
-                <div class="empty" id="v2-ac-empty" hidden><b>暂无凭据</b>
-                  <div class="muted">用 sclient trust 或 POST /api/credentials/register 登记。</div></div>
-              </div>
-              <div class="card" style="margin-top:14px">
-                <div class="card-title">接入指引</div>
-                <div id="v2-ac-guide" class="kv-list"></div>
+                <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
+                  <div class="muted">存储审查与上传/重命名会自动登记。</div></div>
+                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                  <span class="muted" id="v2-cs-issues-page" style="font-size:12px"></span>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-prev" type="button">上一页</button>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-next" type="button">下一页</button>
+                </div>
               </div>
             </div>
+          </div>
+        </div>
+        <div class="rail-backdrop" id="v2-cs-nav-back" hidden></div>
+        </div>
+      </section>
 
-            <div data-cspane="volumes" hidden>
+      <section class="panel" data-panel="system" aria-labelledby="v2-title" hidden>
+        <div class="console">
+        <div class="section-shell" data-domain="sys">
+          <nav class="rail" id="v2-sys-nav" aria-label="系统">
+            <div class="rail-head">
+              <span class="rail-title" data-i18n="system">系统</span>
+              <button class="rail-collapse" id="v2-sys-rail-collapse" type="button"
+                aria-expanded="true" aria-controls="v2-sys-nav" title="收起侧栏"
+                data-i18n-title="railCollapse"><span aria-hidden="true">«</span></button>
+            </div>
+            <div class="rail-grp-h" data-i18n="csg.storage">存储</div>
+            <button class="rail-item" type="button" data-cs="volumes" data-i18n="cs.volumes" aria-current="page"><span class="rail-ico" aria-hidden="true">▤</span><span class="rail-txt" data-i18n="cs.volumes">卷</span></button>
+            <button class="rail-item" type="button" data-cs="cache" data-i18n="cs.cache"><span class="rail-ico" aria-hidden="true">▦</span><span class="rail-txt" data-i18n="cs.cache">缓存池</span></button>
+            <div class="rail-grp-h" data-i18n="csg.network">网络</div>
+            <button class="rail-item" type="button" data-cs="mesh" data-i18n="cs.mesh"><span class="rail-ico" aria-hidden="true">⬡</span><span class="rail-txt" data-i18n="cs.mesh">Mesh</span></button>
+            <button class="rail-item" type="button" data-cs="hub" data-i18n="cs.hub"><span class="rail-ico" aria-hidden="true">⬢</span><span class="rail-txt" data-i18n="cs.hub">Hub</span></button>
+            <div class="rail-grp-h" data-i18n="csg.health">健康</div>
+            <button class="rail-item" type="button" data-cs="verify" data-i18n="cs.verify"><span class="rail-ico" aria-hidden="true">✓</span><span class="rail-txt" data-i18n="cs.verify">巡检</span></button>
+            <button class="rail-item" type="button" data-cs="audit" data-i18n="cs.audit"><span class="rail-ico" aria-hidden="true">▣</span><span class="rail-txt" data-i18n="cs.audit">审计</span></button>
+            <div class="rail-grp-h" data-i18n="csg.identity">身份</div>
+            <button class="rail-item" type="button" data-cs="access" data-i18n="cs.access"><span class="rail-ico" aria-hidden="true">⚿</span><span class="rail-txt" data-i18n="cs.access">接入</span></button>
+            <div class="rail-grp-h" data-i18n="csg.settings">设置</div>
+            <button class="rail-item" type="button" data-cs="config" data-i18n="cs.config"><span class="rail-ico" aria-hidden="true">⚙</span><span class="rail-txt" data-i18n="cs.config">配置</span></button>
+            <button class="rail-item" type="button" data-cs="notify" data-i18n="cs.notify"><span class="rail-ico" aria-hidden="true">♔</span><span class="rail-txt" data-i18n="cs.notify">通知</span></button>
+          </nav>
+          <button class="rail-toggle" id="v2-sys-nav-toggle" type="button"
+            aria-expanded="false" aria-controls="v2-sys-nav">
+            <span aria-hidden="true">☰</span>
+            <span data-i18n="cs.sections">分区</span>
+            <span class="cs-cur" id="v2-sys-cur">卷</span>
+          </button>
+          <div class="section-body">
+            <div class="section-crumb" id="v2-sys-crumb"></div>
+            <div class="cspane" data-cspane="volumes">
               <div class="toolbar" style="margin-bottom:10px">
                 <b>卷</b><span class="muted" style="font-size:12px">只读展示 + 刷新卷状态</span>
                 <span style="flex:1"></span>
@@ -514,8 +604,7 @@
                   <div class="muted">未装配 secrets 卷时该能力不可用。</div></div>
               </div>
             </div>
-
-            <div data-cspane="cache" hidden>
+            <div class="cspane" data-cspane="cache" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b data-i18n="cs.cache">缓存池</b><span class="muted" style="font-size:12px">远程卷本地缓存：池/盘水位、条目统计、待补传积压</span>
                 <span style="flex:1"></span>
@@ -707,8 +796,7 @@
                 </div>
               </div>
             </div>
-
-            <div data-cspane="mesh" hidden>
+            <div class="cspane" data-cspane="mesh" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b>Mesh 状态</b><span class="muted" style="font-size:12px">只读：面启用/监听地址/pin 数/角色</span>
                 <span style="flex:1"></span>
@@ -723,8 +811,7 @@
                 <div class="empty" id="v2-mesh-empty" hidden><b>无数据</b></div>
               </div>
             </div>
-
-            <div data-cspane="hub" hidden>
+            <div class="cspane" data-cspane="hub" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b>Hub 节点</b><span class="muted" style="font-size:12px">注册节点与转发统计；「踢出」仅管理员可见</span>
                 <span style="flex:1"></span>
@@ -743,131 +830,27 @@
                   <div class="muted">Hub 未启用时此分区不可用。</div></div>
               </div>
             </div>
-
-            <div data-cspane="shares" hidden>
+            <div class="cspane" data-cspane="verify" hidden>
               <div class="toolbar" style="margin-bottom:10px">
-                <b>分享链接</b><span class="muted" style="font-size:12px">全部链接（含口令/一次性/水印状态）</span>
-                <select id="v2-sh-state" aria-label="按状态筛选">
-                  <option value="">全部</option>
-                  <option value="active">有效</option>
-                  <option value="expired">已失效</option>
-                  <option value="ot">一次性</option>
-                  <option value="pw">有口令</option>
-                </select>
+                <b>checksum 巡检</b>
+                <input id="v2-vf-volume" placeholder="卷（留空 = 全部）" aria-label="按卷筛选巡检结果" style="width:180px">
                 <span style="flex:1"></span>
-                <button class="btn" id="v2-sh-refresh" type="button">刷新</button>
+                <button class="btn" id="v2-vf-run" type="button">开始巡检</button>
               </div>
-              <div id="v2-sh-banner" class="banner" hidden role="status"></div>
+              <div id="v2-vf-state" class="banner" hidden role="status"></div>
+              <div class="kpis" id="v2-vf-kpis" style="margin-bottom:12px"></div>
+              <!-- 空态：首次进入且未跑巡检时，此前是**一片空白**（只有一行说明文字），
+                   用户不知道「是没数据、还是没开始、还是没权限」。 -->
+              <div class="empty" id="v2-vf-empty" hidden><b>尚未运行巡检</b>
+                <div class="muted">点「开始巡检」会重算每个台账文件的 SHA-256。</div></div>
               <div class="card">
-                <table class="table cards-narrow">
-                  <thead><tr><th scope="col">文件</th><th scope="col" style="width:100px">卷</th><th scope="col" style="width:130px">状态</th>
-                    <th scope="col" style="width:110px" class="r">下载</th><th scope="col" style="width:170px">过期</th><th scope="col" style="width:150px"></th></tr></thead>
-                  <tbody id="v2-sh-body"></tbody>
-                </table>
-                <div class="empty" id="v2-sh-empty" hidden><b>暂无分享链接</b>
-                  <div class="muted">在文件检查器的「分享」页签创建。</div></div>
+                <div class="card-title">问题明细（只隔离不删除）</div>
+                <div id="v2-vf-detail" class="kv-list" hidden></div>
+                <div class="muted" id="v2-vf-note" style="font-size:12px">巡检会重算每个台账文件的 SHA-256；
+                  不符的文件被隔离到租户 meta/quarantine/。</div>
               </div>
             </div>
-
-            <div data-cspane="tasks" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>云端任务</b>
-                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
-                <select id="v2-cs-tasks-sort" aria-label="排序">
-                  <option value="updated">按更新时间</option>
-                  <option value="size">按大小</option>
-                  <option value="name">按文件名</option>
-                </select>
-                <select id="v2-cs-tasks-order" aria-label="排序方向">
-                  <option value="desc">降序</option>
-                  <option value="asc">升序</option>
-                </select>
-                <select id="v2-cs-tasks-size" aria-label="按大小筛选">
-                  <option value="">全部大小</option>
-                  <option value="lt100m">小于 100 MiB</option>
-                  <option value="100m-1g">100 MiB – 1 GiB</option>
-                  <option value="1g-10g">1 – 10 GiB</option>
-                  <option value="gt10g">大于 10 GiB</option>
-                  <option value="unknown">未知大小</option>
-                </select>
-                <select id="v2-cs-tasks-status" aria-label="按状态筛选">
-                  <option value="">全部状态</option>
-                  <option value="pending">等待中</option>
-                  <option value="downloading">下载中</option>
-                  <option value="failed">失败</option>
-                  <option value="completed">已完成</option>
-                  <option value="cancelled">已取消</option>
-                </select>
-                <span style="flex:1"></span>
-                <span class="muted" id="v2-cs-tasks-sel" style="font-size:12px" hidden></span>
-                <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-sel-clear" type="button" hidden>清空选择</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-retry" type="button" disabled>重试所选</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-cancel" type="button" disabled>取消所选</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-export" type="button">导出 TSV</button>
-                <label class="btn btn-ghost" for="v2-cs-tasks-import">导入 TSV</label>
-                <input id="v2-cs-tasks-import" type="file" accept=".tsv,text/tab-separated-values" hidden>
-                <button class="btn" id="v2-cs-tasks-refresh" type="button">刷新</button>
-              </div>
-              <div class="toolbar" id="v2-cs-tasks-groups" style="margin-bottom:8px"></div>
-              <div class="muted" id="v2-cs-tasks-recent" style="font-size:11.5px;margin-bottom:8px" hidden></div>
-              <div id="v2-cs-tasks-detail" class="card" hidden style="margin-bottom:10px">
-                <div class="card-title">任务详情</div>
-                <div id="v2-cs-tasks-detail-body"></div>
-                <details class="ct-json" style="margin-top:8px">
-                  <summary>原始 JSON</summary>
-                  <pre class="json" id="v2-cs-tasks-detail-json"></pre>
-                </details>
-              </div>
-              <div class="card">
-                <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
-                <table class="table cards-narrow">
-                  <thead><tr><th scope="col" style="width:30px"></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
-                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
-                  <tbody id="v2-cs-tasks"></tbody>
-                </table>
-                <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
-                  <div class="muted">提交下载链接后在此查看。</div></div>
-                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
-                  <span class="muted" id="v2-cs-tasks-page" style="font-size:12px"></span>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
-                </div>
-              </div>
-            </div>
-
-            <div data-cspane="issues" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>待处理事项</b><span class="muted" style="font-size:12px">人工处置需填写说明（写入审计）</span>
-                <select id="v2-cs-issues-status" aria-label="按状态筛选">
-                  <option value="">全部状态</option>
-                  <option value="needs_human">需人工</option>
-                  <option value="pending">等待重试</option>
-                  <option value="resolved">已解决</option>
-                </select>
-                <input id="v2-cs-issues-q" placeholder="关键字（路径/说明）" aria-label="筛选待处理事项" style="width:180px">
-                <span style="flex:1"></span>
-                <button class="btn btn-ghost" id="v2-cs-issues-export" type="button">导出 CSV</button>
-                <button class="btn btn-ghost" id="v2-cs-issues-scan" type="button">立即扫描</button>
-                <button class="btn" id="v2-cs-issues-refresh" type="button">刷新</button>
-              </div>
-              <div id="v2-cs-issues-state" class="banner" hidden role="status"></div>
-              <div class="card">
-                <table class="table cards-narrow">
-                  <thead><tr><th scope="col" style="width:130px">类型</th><th scope="col" style="width:110px">卷</th><th scope="col">路径 / 说明</th>
-                    <th scope="col" style="width:70px" class="r">尝试</th><th scope="col" style="width:120px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
-                  <tbody id="v2-cs-issues"></tbody>
-                </table>
-                <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
-                  <div class="muted">存储审查与上传/重命名会自动登记。</div></div>
-                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
-                  <span class="muted" id="v2-cs-issues-page" style="font-size:12px"></span>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-prev" type="button">上一页</button>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-issues-next" type="button">下一页</button>
-                </div>
-              </div>
-            </div>
-
-            <div data-cspane="audit" hidden>
+            <div class="cspane" data-cspane="audit" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <input id="v2-au-action" placeholder="动作（ai. 为前缀族）" aria-label="按动作筛选审计" style="width:200px">
                 <input id="v2-au-actor" placeholder="主体" aria-label="按主体筛选审计" style="width:140px">
@@ -895,8 +878,28 @@
                   <div class="muted">调整过滤条件或等待新的操作记录。</div></div>
               </div>
             </div>
-
-            <div data-cspane="config" hidden>
+            <div class="cspane" data-cspane="access" hidden>
+              <div class="toolbar" style="margin-bottom:10px">
+                <b>凭据</b><span class="muted" style="font-size:12px">仅管理员可见 AK 摘要（不下发明文 SK）</span>
+                <span style="flex:1"></span>
+                <button class="btn btn-ghost" id="v2-ac-refresh" type="button">刷新</button>
+              </div>
+              <div id="v2-ac-state" class="banner" hidden role="status"></div>
+              <div class="card">
+                <table class="table cards-narrow">
+                  <thead><tr><th scope="col">AK</th><th scope="col">Owner</th><th scope="col" style="width:110px" class="r">SK 数</th>
+                    <th scope="col" style="width:110px" class="r">存活 SK</th></tr></thead>
+                  <tbody id="v2-ac-body"></tbody>
+                </table>
+                <div class="empty" id="v2-ac-empty" hidden><b>暂无凭据</b>
+                  <div class="muted">用 sclient trust 或 POST /api/credentials/register 登记。</div></div>
+              </div>
+              <div class="card" style="margin-top:14px">
+                <div class="card-title">接入指引</div>
+                <div id="v2-ac-guide" class="kv-list"></div>
+              </div>
+            </div>
+            <div class="cspane" data-cspane="config" hidden>
               <div class="toolbar" style="margin-bottom:10px">
                 <b>运行时配置</b><span class="muted" style="font-size:12px">仅提交变更字段</span>
                 <span style="flex:1"></span>
@@ -948,18 +951,27 @@
                 <div id="v2-cfg-facts" class="kv-list"></div>
               </div>
             </div>
-
-            <div class="card" style="margin-top:14px" id="v2-cs-audit-card">
-              <div class="card-h"><h2>最近审计</h2><span class="hint">仅管理员可读</span></div>
-              <table class="table cards-narrow">
-                <thead><tr><th scope="col" style="width:120px">时间</th><th scope="col">操作</th><th scope="col" style="width:110px">Actor</th>
-                  <th scope="col">对象</th><th scope="col" style="width:90px">结果</th></tr></thead>
-                <tbody id="v2-cs-audit"></tbody>
-              </table>
-              <div class="empty" id="v2-cs-audit-empty" hidden><b>暂无审计条目</b><div class="muted">或当前凭据无审计读权限。</div></div>
-            </div>
+            <div class="cspane" data-cspane="notify" hidden>
+              <div class="toolbar" style="margin-bottom:10px">
+                <b>通知历史</b><span class="muted" style="font-size:12px">渠道自检会真实外发一条测试消息</span>
+                <span style="flex:1"></span>
+                <button class="btn btn-ghost" id="v2-nt-refresh" type="button">刷新</button>
+                <button class="btn" id="v2-nt-test" type="button">渠道自检</button>
+              </div>
+              <div id="v2-nt-state" class="banner" hidden role="status"></div>
+              <div class="card">
+                <table class="table cards-narrow">
+                  <thead><tr><th scope="col" style="width:150px">时间</th><th scope="col" style="width:130px">动作</th><th scope="col">对象</th>
+                    <th scope="col" style="width:110px">渠道</th><th scope="col" style="width:90px">状态</th><th scope="col">详情</th></tr></thead>
+                  <tbody id="v2-nt-body"></tbody>
+                </table>
+                <div class="empty" id="v2-nt-empty" hidden><b>暂无通知记录</b>
+                  <div class="muted">告警规则命中或渠道自检后会在此留痕。</div></div>
+              </div>
             </div>
           </div>
+        </div>
+        <div class="rail-backdrop" id="v2-sys-nav-back" hidden></div>
         </div>
       </section>
 

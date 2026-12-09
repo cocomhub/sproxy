@@ -38,16 +38,39 @@
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
-  function isActive() { return (window.location.hash || '').indexOf('#/console') === 0; }
+  /**
+   * 两域分区表（**唯一来源** = 左栏 DOM，这里只声明「域 → 默认分区」与校验集合）。
+   *
+   * 2026-12-07 信息架构重构：顶层拆成「控制台（运营）」与「系统（基础设施）」，
+   * 控制台只保留 概览 / 云端任务（迁移中）/ 分享链接 / 待处理事项；
+   * 卷 / 缓存池 / Mesh / Hub / 巡检 / 审计 / 接入 / 配置 / 通知 归入「系统」。
+   */
+  var DOMAIN_SECTIONS = {
+    console: ['overview', 'tasks', 'shares', 'issues'],
+    system: ['volumes', 'cache', 'mesh', 'hub', 'verify', 'audit', 'access', 'config', 'notify']
+  };
+  var DOMAIN_DEFAULT = { console: 'overview', system: 'volumes' };
 
-  /** 解析 #/console/<section>?q=&status=&vol=&sort=&order=&page=（未知 section 回落概览）。 */
+  function domainOf(section) {
+    if (DOMAIN_SECTIONS.system.indexOf(section) >= 0) { return 'system'; }
+    if (DOMAIN_SECTIONS.console.indexOf(section) >= 0) { return 'console'; }
+    return '';
+  }
+
+  function isActive() {
+    var h = window.location.hash || '';
+    return h.indexOf('#/console') === 0 || h.indexOf('#/system') === 0;
+  }
+
+  /** 解析 #/<domain>[/<section>]?k=v（未知 section 回落到该域默认项）。 */
   function parseConsoleHash() {
     var raw = String(window.location.hash || '').replace(/^#\/?/, '');
     var parts = raw.split('?');
     var seg = parts[0].split('/');
-    if (seg[0] !== 'console') { return null; }
-    var section = seg[1] || 'overview';
-    if (CS_ORDER.indexOf(section) === -1) { section = 'overview'; }
+    var domain = seg[0];
+    if (!DOMAIN_SECTIONS[domain]) { return null; }
+    var section = seg[1] || DOMAIN_DEFAULT[domain];
+    if (DOMAIN_SECTIONS[domain].indexOf(section) < 0) { section = DOMAIN_DEFAULT[domain]; }
     var params = {};
     (parts[1] || '').split('&').forEach(function (kv) {
       if (!kv) { return; }
@@ -56,7 +79,14 @@
       var v = i < 0 ? '' : kv.slice(i + 1);
       try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch (e) { /* 忽略坏参数 */ }
     });
-    return { section: section, params: params };
+    return { domain: domain, section: section, params: params };
+  }
+
+  /** paneHash 生成某分区对应的 hash（默认项省略段落，保持短链）。 */
+  function paneHash(section) {
+    var d = domainOf(section) || 'console';
+    var tail = (section === DOMAIN_DEFAULT[d]) ? '' : ('/' + section);
+    return '#/' + d + tail + (section === 'tasks' ? taskParams() : '');
   }
 
   function taskParams() {
@@ -73,7 +103,7 @@
 
   function syncTaskHash() {
     if (pane !== 'tasks') { return; }
-    try { history.replaceState(null, '', '#/console/tasks' + taskParams()); } catch (e) { /* file:// */ }
+    try { history.replaceState(null, '', paneHash('tasks')); } catch (e) { /* file:// */ }
   }
 
   function applyTaskParams(params) {
@@ -382,26 +412,36 @@
   }
 
   var pane = 'overview';
+  var domainName = 'console';
 
   function setPane(name, params, fromHash) {
+    var domain = domainOf(name) || 'console';
     pane = name;
+    domainName = domain;
     if (name === 'tasks') { applyTaskParams(params); }
     if (!fromHash) {
-      var h = '#/console/' + name + (name === 'tasks' ? taskParams() : '');
-      if (name === 'overview') { h = '#/console'; }
-      try { history.replaceState(null, '', h); } catch (e) { /* file:// */ }
+      try { history.replaceState(null, '', paneHash(name)); } catch (e) { /* file:// */ }
     }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-cspane]'), function (p) {
+    // 只切换**本域**的 pane（两域 pane 都带 data-cspane，必须按域限定，否则跨域互斥失效）。
+    Array.prototype.forEach.call(document.querySelectorAll('.panel[data-panel="' + domain + '"] [data-cspane]'), function (p) {
       p.hidden = p.getAttribute('data-cspane') !== name;
     });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-cs]'), function (b) {
-      if (b.getAttribute('data-cs') === name) { b.setAttribute('aria-current', 'page'); }
-      else { b.removeAttribute('aria-current'); }
-    });
-    // 分区栏是**折叠浮层**（console-nav.js 唯一实现）：切换后收起，并刷新「当前：X」标签。
-    if (typeof window !== 'undefined' && window.v2csNav) {
-      window.v2csNav.syncCurrent(name);
-      window.v2csNav.close(false);
+    // 面包屑：折叠左栏后仍要知道自己在哪。
+    var crumb = el(domain === 'system' ? 'v2-sys-crumb' : 'v2-cs-crumb');
+    if (crumb) {
+      var dn = (domain === 'system') ? '系统' : '控制台';
+      var lbl = document.querySelector('.rail [data-cs="' + name + '"] .rail-txt');
+      var secName = lbl ? lbl.textContent : name;
+      var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+      // 逐段翻译后回填（词典缺项时保留原文，不能出现「System / 」这种空段）。
+      var dTxt = (I && I.text) ? (I.text(dn) || dn) : dn;
+      var sTxt = (I && I.text) ? (I.text(secName) || secName) : secName;
+      crumb.textContent = dTxt + ' / ' + sTxt;
+    }
+    // 左栏高亮交给唯一实现（两域共用）。
+    if (typeof window !== 'undefined' && window.v2sectionRail) {
+      window.v2sectionRail.syncCurrent(name);
+      window.v2sectionRail.close(false);
     }
     if (name === 'overview') { load(); }
     if (name === 'tasks') { loadTasks(); }
@@ -1376,13 +1416,14 @@
     window.addEventListener('hashchange', function () {
       var h = parseConsoleHash();
       if (!h) { return; }
-      if (h.section !== 'overview') { setPane(h.section, h.params, true); }
-      else { setPane('overview', null, true); }
+      setPane(h.section, h.params, true);
     });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-cs]'), function (b) {
+    Array.prototype.forEach.call(document.querySelectorAll('.rail [data-cs]'), function (b) {
       b.addEventListener('click', function () {
         if (b.disabled) { return; }
-        setPane(b.getAttribute('data-cs'));
+        var name = b.getAttribute('data-cs');
+        // 改 hash 而不是直接 setPane：跨域时 shell.renderRoute 要切顶层 panel（system / console）。
+        try { window.location.hash = paneHash(name); } catch (e) { setPane(name); }
       });
     });
     var tr = el('v2-cs-tasks-refresh'); if (tr) { tr.addEventListener('click', loadTasks); }

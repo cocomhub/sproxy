@@ -49,7 +49,7 @@ SPDX-License-Identifier: Apache-2.0
 | **云任务动作编排** | `web/static/v2/cloud-ops.js` | （module.exports） | 纯函数 + 请求编排 |
 | **快捷键 + `aria-live` 播报 + 命令面板** | `web/static/v2/keyboard.js` | （module.exports） | `announce()` 是播报唯一入口。命令面板是 combobox 模式：`role=combobox` + `listbox`/`option` + **`aria-activedescendant` 指向当前高亮项**（只设 `aria-selected` 读屏不会朗读，按 ↑↓ 等于无反馈）；空结果给 `role=status` |
 | **壳层**（路由 / 主题 / 模态自动陷阱 / 导航键盘） | `web/static/v2/shell.js` | （module.exports） | 路由表 `ROUTES` 唯一来源 |
-| **控制台分区栏**（折叠浮层 + 6 组分类） | `web/static/v2/console-nav.js` | `v2csNav.open/close/toggle/syncCurrent/labelOf` | 分区栏**默认收起**、展开为覆盖浮层（不挤压内容、不产生布局跳动）；面板锚在切换按钮下方（否则盖住按钮关不掉）；按「总览 / 业务 / 存储 / 健康 / 网络 / 设置」分组；Esc 收起 + 焦点交还、点击外部收起、↑/↓/Home/End 移动焦点；切分区时由 `console.js` 的 `setPane` 调 `syncCurrent` + `close`（单一收口）。门禁 `console-nav.test.js`（结构：分组/`data-i18n`/默认 hidden/入口与内容一一对应）。**分区内容的归属判据**：用户自己的业务数据（云端任务、分享）→ 业务；存储与配额 → 存储；需要人工介入的异常 → 健康；节点/中继 → 网络；配置/通知/凭据 → 设置。 |
+| **分区左栏（控制台 / 系统两域共用）** | `web/static/v2/console-nav.js` | `v2sectionRail.init/syncCurrent/close/toggle/sectionOrder/setCollapsed` | **唯一实现**，两域各一条左栏：`#/console…` 与 `#/system…`。形态：**可折叠左栏**（展开 216px / 折叠 56px 仅图标，`data-rail-collapsed` + `localStorage` 记忆；`≥1280` 默认展开、`900–1279` 默认折叠）；窄屏（`<900`）**抽屉**（遮罩 + `v2focusTrap` + Esc 关闭归还焦点）。结构门禁 `console-nav.test.js`（两域分组非空 / 分组成员与 IA 一致 / `data-i18n` / 入口与面板一一对应）。**信息架构（2026-12-07）**：控制台=运营（概览/云端任务〔迁移中〕/分享/事项），系统=基础设施（卷/缓存池/Mesh/Hub/巡检/审计/接入/配置/通知）。
 | **工具层装配**（依赖注入） | `web/static/v2/util.js` | `v2util.configure` / `.dep(name)` | 新工具必须经 `v2util.dep()` 取，**不要**直接互相 `window.v2xxx`（网状依赖） |
 | **卷设置分区**（按卷型渲染表单） | `web/static/v2/volume-settings.js` | （module.exports） | 新卷型加配置**不改路由/前端**，走后端 `registry.SettingsProvider` |
 
