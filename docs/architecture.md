@@ -499,6 +499,9 @@ volumes[0] (默认卷，root=storage_root 或显式)     volumes[1] (追加盘�
 - **跨进程持久账本（分片日志 ledger）**：**只对共享卷启用**（本地卷 = 节点自有磁盘 ⇒ 内存账本本就正确、零 I/O）；
   每进程 append-only 写**自己的 shard**（无锁）⇒ `used = Σ_shards`；**对账是最终权威**（账本是加速器），
   崩溃/损坏 shard **跳过 + 计数**（fail-safe）。设计见 `docs/archive/2026-10-17-quota-ledger-persistence.md`。
+  **实例身份**使用本地槽位锁（`host-slot-N`，同主机多进程不同槽）而非 hostname-PID ⇒ 重启复用同一
+  shard；历史 hostname-PID 旧 shard 在 Linux 上按 PID 存活判定回收：先原子写 `merge.<node>.json`
+  （记录 names/total），`Total` 加 total 并跳过旧名，随后删旧 shard/snap；崩溃窗口不双计。
 - **排队重试**：不足时排队（释放广播唤醒 / ctx 取消 / 超时默认 30s）；区分「卷物理上限不足」（等他人释放）
   与「用户配额不足」（等自己释放/提额）；统一经 `pkg/waitq`（见 `AGENTS.md` 能力矩阵）。
 - **写路径**：`routeWriteUpload` 双账本预留 → 成功 `Commit`/失败 `Release`；**释放金额取卷自报实测足迹**（同源捕获，
