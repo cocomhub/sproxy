@@ -9,10 +9,13 @@ package e2e
 // 都得到 **0 = 不限下载次数**：用户以为限了 N 次，实际无限（分享发出去后无法收回）。
 
 import (
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -81,6 +84,9 @@ func TestV2_ShareMaxRejectsInvalidInput(t *testing.T) {
 			playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
 			t.Fatalf("点创建(%q): %v", bad, err)
 		}
+		// 校验在 POST 之前返回 ⇒ 结果区出现错误文案。等它出现再断言「没发过请求」，
+		// 避免把「请求还没到」误当成「被拦截」（那样的断言在慢机上恒真、失去检出能力）。
+		waitTextVisible(t, page, "#v2-share-result", "下载上限", 8000)
 		if n := atomic.LoadInt32(&posts); n != 0 {
 			t.Fatalf("非法下载上限 %q 不得创建分享（实际 %d 次）", bad, n)
 		}
@@ -92,7 +98,11 @@ func TestV2_ShareMaxRejectsInvalidInput(t *testing.T) {
 	if err := page.Locator("#v2-share-create").Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
 		t.Fatalf("点创建(3): %v", err)
 	}
-	if n := atomic.LoadInt32(&posts); n != 1 {
-		t.Fatalf("合法下载上限应创建 1 次分享（实际 %d 次）", n)
-	}
+	// **有界等待**：点击只保证事件已派发，POST 是异步的（浏览器 → 服务端 → 计数）。
+	// 此前立即断言 ⇒ 慢机上偶发「应创建 1 次分享（实际 0 次）」（本会话 2 次命中 CI）。
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
+		return atomic.LoadInt32(&posts) == 1
+	}, func() string {
+		return fmt.Sprintf("合法下载上限应创建 1 次分享（实际 %d 次）", atomic.LoadInt32(&posts))
+	})
 }

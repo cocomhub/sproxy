@@ -159,13 +159,43 @@ func testServerCfgWithHandlers(t *testing.T, mutate func(cfg *server.Config), op
 //
 // 先**同步**调用 `renderTransferChannel()`（按当前内存数组重建 DOM，无网络），再等元素出现，
 // 把「注入 → 渲染 → 点击」三步的顺序固定下来。
+// stopCloudPollingAndWaitIdle 停掉 3s 轮询并等待在途请求落回（注入假数据前的**必要前置**）。
+//
+// 顺序必须是「先停轮询、再等归零」：
+//   - 若反过来（先等归零、再停轮询），两步之间隔着两次 Evaluate 往返（毫秒级），
+//     3s 的 tick 可能正好落在窗口里 ⇒ 新一轮 `refreshCloudTasks` 在途，
+//     它的 `.then` 会把 `_cloudTasks` 覆盖成服务端结果 ⇒ 注入的假任务被抹掉
+//     （实测 CI flake：`等待已完成分组 summary: … (transfer-body="暂无传输记录")`）。
+//   - 停掉轮询后就不会再有新请求，只需等最后一个在途请求结束。
+func stopCloudPollingAndWaitIdle(t *testing.T, page playwright.Page) {
+	t.Helper()
+	if _, err := page.Evaluate(`(() => { stopCloudPolling(); return true; })()`); err != nil {
+		t.Fatalf("stopCloudPolling: %v", err)
+	}
+	const waitIdle = `(() => {
+	  const deadline = Date.now() + 5000;
+	  return new Promise((resolve) => {
+	    const tick = () => {
+	      if (!window._cloudTasksInFlight && !window._cloudGroupsInFlight) { resolve(true); return; }
+	      if (Date.now() > deadline) { resolve(false); return; }
+	      setTimeout(tick, 50);
+	    };
+	    tick();
+	  });
+	})()`
+	if v, err := page.Evaluate(waitIdle); err != nil || v != true {
+		t.Fatalf("等待云任务/组在途请求归零失败: v=%v err=%v", v, err)
+	}
+}
+
 func expandCompletedGroup(t *testing.T, page playwright.Page) {
 	t.Helper()
 	if _, err := page.Evaluate(`(() => { if (typeof renderTransferChannel === 'function') { renderTransferChannel(); } return true; })()`); err != nil {
 		t.Fatalf("重渲染传输频道: %v", err)
 	}
 	const summarySel = "#transfer-body summary"
-	if err := waitLoc(page, summarySel, playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	// 与 waitTextVisible 同口径：窗口下限 30s（CI 慢机 8s 不够，实测 flake）。
+	if err := waitLoc(page, summarySel, playwright.WaitForSelectorStateVisible, 30000); err != nil {
 		body, _ := page.Locator("#transfer-body").TextContent()
 		t.Fatalf("等待已完成分组 summary: %v (transfer-body=%q)", err, body)
 	}
