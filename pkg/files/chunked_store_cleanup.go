@@ -163,7 +163,7 @@ func isAtomicTmpName(name string) bool {
 // 重试即可；持续性失败（权限/目录）仍会如实返回给调用方。
 func removeFileWithRetry(path string) error {
 	var err error
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		err = os.Remove(path)
 		if err == nil || os.IsNotExist(err) {
 			return nil
