@@ -361,6 +361,7 @@ func NewUploadStore(baseDir string, sessionTTL time.Duration, logger *slog.Logge
 			us.SetVolumeTenantRoot(v, root)
 		}
 	}
+	us.cleanupOrphanPersistTemps()
 	us.recoverSessions()
 
 	// 启动持久化 goroutine
