@@ -435,17 +435,7 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 	s.mu.Unlock()
 
 	// **锁外**先并行删数据文件（分块/parity），全部成功后才删 meta（最后一步）。
-	// 数据删失败 ⇒ 保留 meta（不再出现「meta 已清、数据残留」的孤儿方向）。
-	prune := false
-	if len(del.blobs) > 0 {
-		cctx, cancel := boundedCleanupCtx(ctx)
-		if del.dataOK && s.deleteBlobsReport(cctx, del.blobs) {
-			prune = s.deleteMetaPath(cctx, key, e)
-		}
-		cancel()
-	} else if del.dataOK {
-		prune = s.deleteMetaPath(ctx, key, e)
-	}
+	prune := s.applyDeferredDeletion(ctx, key, e, del)
 	// 仅在「数据全删 + meta 删成功」后回收空目录：失败时保留容器/meta，给重试留锚点；
 	// 提前 prune 会经容器列举把残留数据/meta 一并删掉，破坏上述顺序。
 	if prune {
@@ -454,6 +444,23 @@ func (s *SecretdataFS) deleteFile(ctx context.Context, key string, expected int6
 		s.mu.Unlock()
 	}
 	return nil
+}
+
+// applyDeferredDeletion 执行 entryDeletion：先删数据文件，全部成功后才删 meta。
+// 返回是否 meta 已删成功（调用方才可回收空目录）。物理删除在锁外执行。
+func (s *SecretdataFS) applyDeferredDeletion(ctx context.Context, key string, e *metaEntry, del entryDeletion) bool {
+	if len(del.blobs) > 0 {
+		cctx, cancel := boundedCleanupCtx(ctx)
+		defer cancel()
+		if del.dataOK && s.deleteBlobsReport(cctx, del.blobs) {
+			return s.deleteMetaPath(cctx, key, e)
+		}
+		return false
+	}
+	if del.dataOK && del.meta != "" {
+		return s.deleteMetaPath(ctx, key, e)
+	}
+	return false
 }
 
 // RemoveDir 删除**空**目录（非空 → 错误；子树递归删由调用方先清空）。

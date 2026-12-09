@@ -238,6 +238,7 @@ func (s *SecretdataFS) commitLocked(ctx context.Context, wc writeCtx, e *metaEnt
 		preInstall()
 	}
 	prev := s.index[wc.rel]
+	var prevDel entryDeletion
 	e.rel = wc.rel // 单一安装点：把逻辑路径绑定到条目（L1b 淘汰回查需要）
 	// 单一安装点**补齐热字段**（P5，2026-11-13）：写路径构造条目时不会填 `origSHA256`，
 	// 若此处不补，则「写完后 meta 被 L1b 淘汰」时 checksum 会**永久为空**（`hotOrigSHA256()`
@@ -257,11 +258,15 @@ func (s *SecretdataFS) commitLocked(ctx context.Context, wc writeCtx, e *metaEnt
 		if s.usage < 0 {
 			s.usage = 0
 		}
-		// 覆盖写：旧条目物理删，缓存一并失效（防旧明文被后续读命中）。
-		s.removeVersionMeta(ctx, wc.rel, prev)
+		// 覆盖写：锁内只做去重/共享判定并生成删除计划；物理删除延后到锁外
+		// （旧版分块可能很多，锁内远端删除会阻塞整卷读写）。
+		prevDel = s.removeVersionMetaDeferred(ctx, wc.rel, prev)
 		s.invalidateBlockletCache(prev)
 	}
 	s.mu.Unlock()
+	if prev != nil {
+		s.applyDeferredDeletion(ctx, wc.rel, prev, prevDel)
+	}
 	// 写后「全块可见」断言（best-effort，不改变提交结果）：只在**容器已存在**时做，
 	// 避免新容器树的 5–10 分钟可见性延迟造成误报。见 chunk_presence.go。
 	s.assertEntryChunksPresent(ctx, wc, e)
