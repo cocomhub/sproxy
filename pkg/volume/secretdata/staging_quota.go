@@ -150,20 +150,12 @@ func addDirKeysLocked(dirs map[string]struct{}, rel string) {
 	}
 }
 
-// removeVersionMeta 删除旧版本条目的底层分块与文件 meta（覆盖写清理 / Delete 即时物理删，
-// best-effort）。
+// removeVersionMetaDeferred 生成旧版本条目的删除计划（覆盖写清理 / Delete）：
 //
-// **删除顺序：先数据文件（分块/parity/去重池 blob），最后 meta**（用户 2026-12-08 裁定）。
-// meta 是重启重建锚点，但它必须最后删：若先删 meta 而数据删除失败，条目已从索引/重启视图消失、
-// 数据文件却残留（无人引用、只能靠 GC 上收）。数据删失败 ⇒ **保留 meta** 并上报，给下一次重试
-// 留下锚点；数据全删成功后才删 meta（meta 删失败只留无引用的 meta blob，不再产生数据孤儿）。
-func (s *SecretdataFS) removeVersionMeta(ctx context.Context, ownerKey string, e *metaEntry) {
-	s.removeVersionMetaPaths(ctx, ownerKey, e, false)
-}
-
-// removeVersionMetaDeferred 是 removeVersionMeta 的**分片删除延后**变体：去重/共享判定
-// 仍在调用方锁内完成，返回待删数据路径 + 最后才删的 meta 路径，由调用方在释放 s.mu 后
-// 先并行删数据、成功后再删 meta（避免物理删分块期间阻塞整卷）。
+// **顺序：先数据文件（分块/parity/去重池 blob），最后 meta**（用户 2026-12-08 裁定）。
+// 去重/共享判定仍在调用方锁内完成，返回待删数据路径 + 最后才删的 meta 路径；调用方在
+// 释放 s.mu 后先并行删数据、成功后再删 meta（避免物理删分块期间阻塞整卷）。
+// 数据删失败 ⇒ **保留 meta** 并上报，给下一次重试留下锚点。
 func (s *SecretdataFS) removeVersionMetaDeferred(ctx context.Context, ownerKey string, e *metaEntry) entryDeletion {
 	return s.removeVersionMetaPaths(ctx, ownerKey, e, true)
 }
