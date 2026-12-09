@@ -4,7 +4,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"io"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/client/clienttest"
 )
 
 // newBackupCmdMock 返回 mock 服务端（GET /api/volumes/export 流式 tar）。
@@ -35,31 +35,10 @@ func newBackupCmdMock(t *testing.T, tarBytes []byte) *httptest.Server {
 	return ts
 }
 
-// backupCmdTar 构造最小合法 tar（user/a.txt + 尾部 manifest.json）。
-func backupCmdTar(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	hdr := &tar.Header{Name: "user/a.txt", Mode: 0o644, Size: 5}
-	if err := tw.WriteHeader(hdr); err != nil {
-		t.Fatalf("写 tar 头失败: %v", err)
-	}
-	if _, err := tw.Write([]byte("hello")); err != nil {
-		t.Fatalf("写 tar 内容失败: %v", err)
-	}
-	manifest := []byte(`{"volume":"disk2","files":[{"path":"user/a.txt","size":5}]}`)
-	mhdr := &tar.Header{Name: "manifest.json", Mode: 0o644, Size: int64(len(manifest))}
-	if err := tw.WriteHeader(mhdr); err != nil {
-		t.Fatalf("写 manifest 头失败: %v", err)
-	}
-	if _, err := tw.Write(manifest); err != nil {
-		t.Fatalf("写 manifest 内容失败: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close tar: %v", err)
-	}
-	return buf.Bytes()
-}
+// backupCmdTar 是最小合法卷导出归档（user/a.txt + 末尾 manifest.json）。
+//
+// 构造已收敛到 `pkg/client/clienttest`（与 pkg/client 的导出用例共用一份）。
+func backupCmdTar(t *testing.T) []byte { return clienttest.VolumeExportTar(t) }
 
 // TestBackupCmd_HappyPath 断言：backup <vol> <dest> 调 GET /api/volumes/export?volume=vol
 // 并把响应流式落盘到 dest（输出含卷名与目标路径）。

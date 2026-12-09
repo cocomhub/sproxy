@@ -12,7 +12,6 @@ package client
 // （不共享 http.DefaultClient/Transport——硬规则）。
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -22,32 +21,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/client/clienttest"
 )
 
-// exportTestTar 构造一个最小合法 tar（user/a.txt + 尾部 manifest.json），供 mock 返回。
+// exportTestTar 是最小合法卷导出归档（user/a.txt + 末尾 manifest.json）。
+//
+// 构造已收敛到 `pkg/client/clienttest`（与 `cmd/sclient` 的 backup 用例共用一份，
+// 归档格式契约只维护一处）。
 func exportTestTar(t *testing.T) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	hdr := &tar.Header{Name: "user/a.txt", Mode: 0o644, Size: 5}
-	if err := tw.WriteHeader(hdr); err != nil {
-		t.Fatalf("写 tar 头失败: %v", err)
-	}
-	if _, err := tw.Write([]byte("hello")); err != nil {
-		t.Fatalf("写 tar 内容失败: %v", err)
-	}
-	manifest := []byte(`{"volume":"disk2","files":[{"path":"user/a.txt","size":5}]}`)
-	mhdr := &tar.Header{Name: "manifest.json", Mode: 0o644, Size: int64(len(manifest))}
-	if err := tw.WriteHeader(mhdr); err != nil {
-		t.Fatalf("写 manifest 头失败: %v", err)
-	}
-	if _, err := tw.Write(manifest); err != nil {
-		t.Fatalf("写 manifest 内容失败: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close tar: %v", err)
-	}
-	return buf.Bytes()
+	return clienttest.VolumeExportTar(t)
 }
 
 // TestClient_ExportVolume_Success 断言：请求 GET /api/volumes/export?volume=<name>，
