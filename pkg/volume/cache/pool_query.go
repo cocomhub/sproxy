@@ -144,6 +144,13 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 // 优先，均并发安全，不影响数据面），见 affinity 回收的注释。
 func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
 	p.Pin(ref)
+	p.mu.Lock()
+	_, deleting := p.deleting[pinKey(ref)]
+	p.mu.Unlock()
+	if deleting {
+		p.Unpin(ref)
+		return nil, 0, false
+	}
 	e, ok := p.store.Get(ref)
 	if !ok {
 		p.Unpin(ref)

@@ -550,6 +550,11 @@ trusted 装饰，测试/生产行为一致）；消费方永远拿不到裸 FS�
 未实现能力的装饰链回落既有 `ListDirView` 遍历；预算（50000 条/10s/深度 16）与截断语义不变；**单卷 3s 上限**防止慢卷独占全局 10s
 （慢卷标 `truncated`，可用 `?volume=` 只搜目标卷）。
 
+**大范围缓存失效（2026-12-09）**：`PurgePrefix` / `InvalidatePrefix` / `InvalidateCleanPrefix`
+改为「锁内标 `deleting` 栅栏 → 锁外删物理文件 → 回锁内仅摘仍与快照一致的记录」。删除期间
+`openPinnedEntry` 遇 deleting 直接 miss 回源，避免读正在删除的旧文件；并发写回的新记录
+（`sameEntryRecord` 不同）保留；不再长期持池锁。
+
 **内存上界（2026-10-30）**：卷状态缓存有**双上限**——目录快照数（`DefaultMaxEntries` 4096）
 与**总条目预算**（`DefaultMaxTotalEntries` 200_000，即所有目录 `entries` 之和）。超预算按 LRU
 淘汰；**单目录快照超过总预算 ⇒ 不缓存**（回源），避免一个十万文件目录挤占全部内存。
