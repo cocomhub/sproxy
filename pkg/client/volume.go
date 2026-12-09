@@ -548,18 +548,32 @@ type StrayReclaimReport struct {
 	Skipped       []string `json:"skipped,omitempty"`
 }
 
-// ReclaimStrayMetas 回收卷内「索引外」的存活 meta（默认 dry-run；写模式必须给 backupDir）。
-func (c *FileClient) ReclaimStrayMetas(ctx context.Context, volName, backupDir string, dryRun bool) (StrayReclaimReport, error) {
+// StrayReclaimState 是「触发索引外 meta 回收」的一次响应（异步）。
+type StrayReclaimState struct {
+	State     string             `json:"state"`
+	Report    StrayReclaimReport `json:"report"`
+	StartedAt string             `json:"started_at,omitempty"`
+	EndedAt   string             `json:"ended_at,omitempty"`
+}
+
+// TriggerReclaimStrayMetas 触发回收（异步；`refresh=true` 即使已完成也重跑）。
+func (c *FileClient) TriggerReclaimStrayMetas(ctx context.Context, volName, backupDir string, dryRun, refresh bool) (StrayReclaimState, error) {
 	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/reclaim-stray"
-	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
+	if refresh {
+		apiPath += "?refresh=1"
+	}
 	var out struct {
-		Success bool               `json:"success"`
-		Report  StrayReclaimReport `json:"report"`
+		Success   bool               `json:"success"`
+		State     string             `json:"state"`
+		Report    StrayReclaimReport `json:"report"`
+		StartedAt string             `json:"started_at"`
+		EndedAt   string             `json:"ended_at"`
 	}
+	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
 	if err := c.doJSON(ctx, http.MethodPost, apiPath, reqBody, &out); err != nil {
-		return StrayReclaimReport{}, err
+		return StrayReclaimState{}, err
 	}
-	return out.Report, nil
+	return StrayReclaimState{State: out.State, Report: out.Report, StartedAt: out.StartedAt, EndedAt: out.EndedAt}, nil
 }
 
 // OrphanReclaimReport 是「回收孤儿块」的结果。
@@ -572,18 +586,32 @@ type OrphanReclaimReport struct {
 	Manifest   string   `json:"manifest,omitempty"`
 }
 
-// ReclaimOrphanChunks 回收卷内「无任何 meta 引用」的分块（默认 dry-run；写模式必须给 backupDir）。
-func (c *FileClient) ReclaimOrphanChunks(ctx context.Context, volName, backupDir string, dryRun bool) (OrphanReclaimReport, error) {
+// OrphanReclaimState 是「触发孤儿块回收」的一次响应（异步）。
+type OrphanReclaimState struct {
+	State     string              `json:"state"`
+	Report    OrphanReclaimReport `json:"report"`
+	StartedAt string              `json:"started_at,omitempty"`
+	EndedAt   string              `json:"ended_at,omitempty"`
+}
+
+// TriggerReclaimOrphanChunks 触发孤儿块回收（异步；`refresh=true` 即使已完成也重跑）。
+func (c *FileClient) TriggerReclaimOrphanChunks(ctx context.Context, volName, backupDir string, dryRun, refresh bool) (OrphanReclaimState, error) {
 	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/reclaim-orphans"
-	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
+	if refresh {
+		apiPath += "?refresh=1"
+	}
 	var out struct {
-		Success bool                `json:"success"`
-		Report  OrphanReclaimReport `json:"report"`
+		Success   bool                `json:"success"`
+		State     string              `json:"state"`
+		Report    OrphanReclaimReport `json:"report"`
+		StartedAt string              `json:"started_at"`
+		EndedAt   string              `json:"ended_at"`
 	}
+	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
 	if err := c.doJSON(ctx, http.MethodPost, apiPath, reqBody, &out); err != nil {
-		return OrphanReclaimReport{}, err
+		return OrphanReclaimState{}, err
 	}
-	return out.Report, nil
+	return OrphanReclaimState{State: out.State, Report: out.Report, StartedAt: out.StartedAt, EndedAt: out.EndedAt}, nil
 }
 
 // VolumeGCState 是「触发卷 GC」的一次响应（异步：running ⇒ 后台跑，done ⇒ 有 deleted）。

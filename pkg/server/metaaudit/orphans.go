@@ -89,6 +89,17 @@ func (s *Service) gcJobFor(name string) *gcJob {
 	return j
 }
 
+// strayReclaimJobFor / orphanReclaimJobFor 取某卷的回收任务（同卷单飞、结果缓存）。
+func (s *Service) strayReclaimJobFor(name string) *strayReclaimJob {
+	j, _ := s.jobFor(name+"|reclaim-stray", func() any { return &strayReclaimJob{} }).(*strayReclaimJob)
+	return j
+}
+
+func (s *Service) orphanReclaimJobFor(name string) *orphanReclaimJob {
+	j, _ := s.jobFor(name+"|reclaim-orphans", func() any { return &orphanReclaimJob{} }).(*orphanReclaimJob)
+	return j
+}
+
 // metaAuditJobFor 取某卷的元数据审计任务（同卷单飞、结果缓存）。
 func (s *Service) metaAuditJobFor(name string) *metaAuditJob {
 	j, _ := s.jobFor(name+"|meta", func() any { return &metaAuditJob{} }).(*metaAuditJob)

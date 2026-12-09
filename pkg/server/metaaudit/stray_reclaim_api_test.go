@@ -61,14 +61,20 @@ func TestStrayReclaimAPI_DefaultDryRun(t *testing.T) {
 	var audited []string
 	s := newStraySvc(t, be, &audited)
 	rec := postStray(s, "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+		t.Fatalf("首触应为 202（running）或 200（已完成），实得 %d: %s", rec.Code, rec.Body.String())
 	}
+	// 异步：后台任务完成后审计才出现 ⇒ 轮询到审计再断言。
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
+		for _, a := range audited {
+			if strings.Contains(a, "volume_reclaim_stray") {
+				return true
+			}
+		}
+		return false
+	}, "后台任务完成后必须留业务审计（action=volume_reclaim_stray）")
 	if !be.dryRun || be.backupDir != "" {
 		t.Fatalf("默认必须 dry-run 且不带备份目录（dry=%v backup=%q）", be.dryRun, be.backupDir)
-	}
-	if len(audited) != 1 || !strings.Contains(audited[0], "volume_reclaim_stray") {
-		t.Fatalf("必须留业务审计（action=volume_reclaim_stray），实得 %v", audited)
 	}
 }
 
@@ -138,14 +144,20 @@ func TestOrphanReclaimAPI_DefaultDryRunAndAudit(t *testing.T) {
 	req.SetPathValue("name", "v1")
 	rec := httptest.NewRecorder()
 	s.OrphanReclaimHandler(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+		t.Fatalf("首触应为 202 或 200，实得 %d: %s", rec.Code, rec.Body.String())
 	}
+	// 后台任务完成后再断言（异步）：默认必须 dry-run、不带目录，并留业务审计。
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
+		for _, a := range audited {
+			if strings.Contains(a, "volume_reclaim_orphans") {
+				return true
+			}
+		}
+		return false
+	}, "后台任务完成后必须留业务审计（action=volume_reclaim_orphans）")
 	if !be.dryRun || be.backupDir != "" {
 		t.Fatalf("默认必须 dry-run 且不带目录（dry=%v backup=%q）", be.dryRun, be.backupDir)
-	}
-	if len(audited) != 1 || !strings.Contains(audited[0], "volume_reclaim_orphans") {
-		t.Fatalf("必须留业务审计（action=volume_reclaim_orphans），实得 %v", audited)
 	}
 }
 
