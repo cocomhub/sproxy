@@ -37,6 +37,7 @@ func TestWireLocalVolumeMutations_IndexFollowsBypassWrite(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	svc := h.fileService() // 装配 + 接线（Once 内 wireLocalVolumeMutations）
 
 	// 预热索引（空库全量构建）。
@@ -97,6 +98,7 @@ func TestWireLocalVolumeMutations_IgnoresNonUserBuckets(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	svc := h.fileService()
 	if rr := serveSearch(t, svc, "seed"); rr.Code != http.StatusOK {
 		t.Fatalf("预热搜索应 200, got %d", rr.Code)
@@ -146,6 +148,7 @@ func TestWireLocalVolumeMutations_ContentWriteViaFS(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	svc := h.fileService()
 	if rr := serveSearch(t, svc, "seed"); rr.Code != http.StatusOK {
 		t.Fatalf("预热搜索应 200, got %d", rr.Code)
@@ -196,6 +199,7 @@ func TestRecordBypassWrite_LocalVolumeChecksumOnly(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	svc := h.fileService()
 	if rr := serveSearch(t, svc, "seed"); rr.Code != http.StatusOK {
 		t.Fatalf("预热搜索应 200, got %d", rr.Code)
@@ -264,6 +268,7 @@ func TestLocalVolumeCache_WriteThroughAndTTLContract(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	cache := newVolumeStateCache(cfg, h.volSet, testLogger())
 	h.stateCache = cache
 	h.volSet.SetVolumeViewDecorator(func(name string, use registry.ViewUse, raw syncpkg.FS) syncpkg.FS {

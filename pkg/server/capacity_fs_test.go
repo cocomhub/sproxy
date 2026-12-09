@@ -40,6 +40,7 @@ func TestExternalVolume_CapacityEnforcedAtFSLayer(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 
 	be := h.volSet.External("ext")
 	if be == nil {

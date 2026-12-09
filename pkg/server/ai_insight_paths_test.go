@@ -54,6 +54,7 @@ func aiTestEnv(t *testing.T) (*Handlers, *AIInsight, *atomic.Int64) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 
 	tnt := h.tenants.TenantFor("anonymous")
 	if tnt == nil {

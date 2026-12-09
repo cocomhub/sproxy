@@ -78,6 +78,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/sourceview":     true,
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings": true,
 	"github.com/cocomhub/sproxy/pkg/server/versioning":     true,
+	"github.com/cocomhub/sproxy/pkg/server/volumeexport":   true,
 	"github.com/cocomhub/sproxy/pkg/server/relaystream":    true,
 	"github.com/cocomhub/sproxy/pkg/server/backends":       true,
 	"github.com/cocomhub/sproxy/pkg/server/externalsource": true,
@@ -276,6 +277,8 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings": 2,
 	// 文件版本管理 HTTP 面（列表/恢复/删除/GC）：依赖 files/quota/storage ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/versioning": 2,
+	// 卷导出/导入 HTTP 面（tar 流 + manifest 交叉校验）：依赖 files/storage/registry ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/volumeexport": 2,
 	// 用户维度页面配置（<meta>/ui/prefs.json）：依赖 storage ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/uiprefs": 2,
 	// 存储审查面（trace/explain/tree；只读，不含用户内容读写）：依赖 volume/registry ⇒ G2。

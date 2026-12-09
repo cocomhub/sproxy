@@ -99,6 +99,7 @@ func TestNestedDecl_ConfigKeepsWrapperType(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	if aerr := enclosure.AttachAll(context.Background(), h.volSet, testLogger(), enclosure.AttachOptions{}); aerr != nil {
 		t.Fatalf("AttachAll: %v", aerr)
 	}
@@ -178,6 +179,7 @@ func TestNestedDecl_FlatWrapperVolumeNotEnclosure(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	v, ok := h.volSet.ByName("flat")
 	if !ok || v.Type != configWireTestType {
 		t.Fatalf("flat 卷元数据错误: ok=%v type=%q", ok, v.Type)

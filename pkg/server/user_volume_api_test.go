@@ -79,6 +79,7 @@ func newUserVolumeAPIHandlers(t *testing.T, withSync bool) (*Handlers, *uservolu
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
@@ -480,6 +481,7 @@ func TestCreateUserVolume_Wrapper_OwnerIsolation(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	h.syncView = &syncview.Service{}
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)

@@ -570,7 +570,7 @@ func (s *Service) UpdateRestoredChecksum(w http.ResponseWriter, r *http.Request,
 	if cs, ok := s.checksums(r.Context(), authn.ActorFrom(r.Context()), dstVol); ok && cs != nil {
 		// 卷维度键（§15.1.1）：恢复写回的是**目标卷**上的文件 ⇒ checksum 必须记在该卷，
 		// 否则 list/stat 按卷读会命中其它卷的同名记录或 miss。
-		ledgerSetVolume(cs, dstVol, targetRel, checksum)
+		setLedgerVolume(cs, dstVol, targetRel, checksum)
 	}
 	return checksum, true
 }
@@ -726,7 +726,7 @@ func (s *Service) RemoveVersionFileForRequest(w http.ResponseWriter, r *http.Req
 }
 
 // ledgerSetVolume 把摘要写入卷维度键（卷实现 VolumeKeyedStore 时），否则回落平面键。
-func ledgerSetVolume(ledger ChecksumStore, vol, rel, sum string) {
+func setLedgerVolume(ledger ChecksumStore, vol, rel, sum string) {
 	if vol != "" {
 		if v, ok := ledger.(volumeKeyedStore); ok {
 			v.SetInVolume(vol, rel, sum)
