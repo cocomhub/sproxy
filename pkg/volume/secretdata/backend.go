@@ -102,7 +102,8 @@ func (b *backend) ReclaimStrayMetas(ctx context.Context, backupDir string, dryRu
 		ChunksDeleted: rep.ChunksDeleted, BytesFreed: rep.BytesFreed, Skipped: rep.Skipped,
 	}
 	for _, it := range rep.Items {
-		out.Items = append(out.Items, fmt.Sprintf("%s/%s size=%d chunks=%d", it.Container, it.Meta, it.Size, it.Chunks))
+		out.Items = append(out.Items, fmt.Sprintf("%s/%s size=%d chunk_refs=%d deleted_chunks=%d",
+			it.Container, it.Meta, it.Size, it.ChunkRefs, it.Chunks))
 	}
 	return out, nil
 }

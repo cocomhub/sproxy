@@ -46,6 +46,9 @@ type ReclaimReport struct {
 	Candidates int `json:"candidates"`
 	// Reclaimed 是实际删除的 meta 数（dry-run 恒 0）。
 	Reclaimed int `json:"reclaimed"`
+	// DuplicateMetas 是「同一份数据在索引里已有活文件」的索引外 meta 数（**冗余 meta**）。
+	// 它们只删 meta blob、**不删块**（块名由内容派生 ⇒ 很可能正被活文件使用）。
+	DuplicateMetas int `json:"duplicate_metas"`
 	// ChunksDeleted 是随 meta 一起删除的、无任何活引用的分块数。
 	ChunksDeleted int `json:"chunks_deleted"`
 	// BytesFreed 是回收的物理字节（meta blob + 分块大小之和；未知按 0 计）。
@@ -64,7 +67,12 @@ type ReclaimItem struct {
 	Meta      string `json:"meta"`
 	Size      int64  `json:"size"`
 	SHA256    string `json:"sha256,omitempty"`
-	Chunks    int    `json:"chunks"`
+	// ChunkRefs 是该 meta 引用的分块数（展示用；不等于删除数）。
+	ChunkRefs int `json:"chunk_refs"`
+	// Chunks 是**实际删除**的分块数。
+	Chunks int `json:"chunks"`
+	// Duplicate 表示该 meta 的整文件 sha256 与索引里的活文件相同（冗余 meta ⇒ 只删 meta 不删块）。
+	Duplicate bool   `json:"duplicate,omitempty"`
 	Bytes     int64  `json:"bytes"`
 	Backup    string `json:"backup,omitempty"`
 	Done      bool   `json:"done"`
@@ -134,10 +142,14 @@ func (s *SecretdataFS) reclaimSnapshot(ctx context.Context) (
 	return containers, indexedMeta, indexedSHA, liveRefs, nil
 }
 
-// filterReclaimable 按「整文件 sha256 不得与任何索引文件相同」筛出可安全回收的候选。
+// filterReclaimable 标出「冗余 meta」并保留全部可回收候选。
 //
-// 为什么这条最关键：sha256 相同意味着**同一份数据还有活文件在用**，此时索引外的 meta 更可能是
-// 索引漏登记（而非残留），删掉会让活数据变不可读。
+// ★ 判据修正（真机 2026-12-08 实测 4/4 被跳过才发现方向反了）：
+// 「整文件 sha256 与某个索引文件相同」不是危险信号，而是**安全信号**——说明同一份数据在索引里
+// 已有活文件承载，索引外这份只是**冗余 meta**；删掉它不会让任何数据变不可读。
+// 真正危险的是「sha256 不在索引里且索引确实漏登记」，那由「索引非空 + 备份」两道护栏兜住。
+//
+// 对冗余 meta 的额外克制：**只删 meta blob、不删块**（块名由内容派生，很可能正被活文件使用）。
 func filterReclaimable(cands []strayMetaCandidate, indexedSHA map[string]string, rep *ReclaimReport) []strayMetaCandidate {
 	safe := make([]strayMetaCandidate, 0, len(cands))
 	for _, c := range cands {
@@ -145,13 +157,10 @@ func filterReclaimable(cands []strayMetaCandidate, indexedSHA map[string]string,
 			continue
 		}
 		ck := c.Meta.Original.SHA256
-		if ck != "" {
-			if rel, dup := indexedSHA[ck]; dup {
-				if rep != nil {
-					rep.Skipped = append(rep.Skipped, fmt.Sprintf(
-						"%s/%s: 整文件 sha256 与索引文件相同（%s）⇒ 可能是索引漏登记，拒绝删", c.Container, c.Name, rel))
-				}
-				continue
+		if rel, dup := indexedSHA[ck]; dup && ck != "" {
+			c.duplicateOf = rel
+			if rep != nil {
+				rep.DuplicateMetas++
 			}
 		}
 		safe = append(safe, c)
@@ -185,6 +194,8 @@ type strayMetaCandidate struct {
 	Container string
 	Name      string
 	Meta      *shardseal.Meta
+	// duplicateOf 非空 ⇒ 该 meta 的整文件 sha256 与索引里这个 rel 相同（冗余 meta）。
+	duplicateOf string
 }
 
 // scanStrayMetas 并发扫全部容器，找出**索引外**的存活 file meta（返回候选与磁盘存活 meta 总数）。
@@ -270,6 +281,11 @@ func (s *SecretdataFS) reclaimOne(ctx context.Context, c strayMetaCandidate,
 	if derr := s.inner.Delete(ctx, path.Join(c.Container, c.Name)); derr != nil {
 		return it, fmt.Errorf("删除 meta 失败: %w", derr)
 	}
+	if c.duplicateOf != "" {
+		// 冗余 meta：数据由索引内活文件承载 ⇒ **只删 meta blob，绝不删块**。
+		it.Done = true
+		return it, nil
+	}
 	dir := chunkDirOf(c.Container, c.Meta)
 	for _, ci := range c.Meta.Chunks {
 		if ci.FileName == "" {
@@ -297,6 +313,7 @@ func reclaimItemOf(c strayMetaCandidate, metaBytes int64, done bool, backup stri
 	}
 	return ReclaimItem{
 		Container: c.Container, Meta: c.Name, Size: size, SHA256: sum,
-		Chunks: len(c.Meta.Chunks), Bytes: metaBytes, Backup: backup, Done: done,
+		ChunkRefs: len(c.Meta.Chunks), Bytes: metaBytes, Backup: backup, Done: done,
+		Duplicate: c.duplicateOf != "",
 	}
 }
