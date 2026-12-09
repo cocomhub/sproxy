@@ -176,13 +176,11 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 		p.mu.Unlock()
 		return 0, 0, localOnly, ErrAwaitingUploadPending
 	}
-	// **先删数据文件、最后摘状态记录**（用户 2026-12-08 裁定）：旧顺序先摘记录再删文件，
-	// 文件删除失败会留下无状态记录的孤儿缓存文件。这里在**同一临界区**内先删物理文件，
-	// 仅对删除成功的条目摘记录；失败条目保留记录（可重试），并汇总错误返回。
-	// 代价：清空期间持 p.mu（运维低频入口；换取「数据文件 → meta/状态」的顺序与可重试性）。
-	var errs []error
-	removed, bytes, derr := p.detachMatchedDataFirstLocked(matched)
+	// **先删数据文件、最后摘状态记录**；删除在锁外执行，期间 deleting 栅栏让读路径
+	// fail-open 回源，不长期持池锁。
 	p.mu.Unlock()
+	var errs []error
+	removed, bytes, derr := p.removeMatchedDataFirst(matched)
 	if derr != nil {
 		errs = append(errs, derr)
 	}
@@ -191,6 +189,100 @@ func (p *Pool) PurgePrefix(volume, prefix string, force bool) (removed int, byte
 		errs = append(errs, ferr)
 	}
 	return removed, bytes, localOnly, errors.Join(errs...)
+}
+
+// removeMatchedDataFirst 是**不长期持池锁**的数据优先删除：先标记 deleting 栅栏，
+// 锁外删物理文件，再回锁内仅摘「仍与快照一致」的记录。
+//
+// 为什么需要 deleting：删除期间状态记录仍在（供失败恢复/并发写比较），读路径必须
+// fail-open 回源，不能命中正在被删的旧文件。
+func (p *Pool) removeMatchedDataFirst(matched []Entry) (removed int, bytes int64, err error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, 0, ErrPoolClosed
+	}
+	if p.rebuilding.Load() {
+		p.mu.Unlock()
+		return 0, 0, ErrRebuilding
+	}
+	if p.deleting == nil {
+		p.deleting = make(map[affinityKey]struct{}, len(matched))
+	}
+	for _, e := range matched {
+		p.deleting[pinKey(e.Ref())] = struct{}{}
+	}
+	p.mu.Unlock()
+
+	failed, errs := p.deleteMatchedFiles(matched)
+
+	p.mu.Lock()
+	if p.closed || p.rebuilding.Load() {
+		for _, e := range matched {
+			delete(p.deleting, pinKey(e.Ref()))
+		}
+		p.mu.Unlock()
+		return 0, 0, errors.Join(append(errs, ErrPoolClosed)...)
+	}
+	removed, bytes, removedEntries := p.detachUnchangedLocked(matched, failed)
+	for idx := range p.roots {
+		p.syncUsageLocked(idx)
+	}
+	p.unbindGoneFilesLocked(removedEntries)
+	p.mu.Unlock()
+	return removed, bytes, errors.Join(errs...)
+}
+
+// deleteMatchedFiles 在池锁外删除物理文件，返回失败集合与错误。
+func (p *Pool) deleteMatchedFiles(matched []Entry) (map[EntryRef]struct{}, []error) {
+	var errs []error
+	failed := make(map[EntryRef]struct{})
+	for _, e := range matched {
+		if rerr := p.removeEntryFile(e); rerr != nil {
+			errs = append(errs, rerr)
+			failed[e.Ref()] = struct{}{}
+		}
+	}
+	return failed, errs
+}
+
+// detachUnchangedLocked 仅摘「仍与快照一致」的记录并清 deleting（调用方持 p.mu）。
+func (p *Pool) detachUnchangedLocked(matched []Entry, failed map[EntryRef]struct{}) (int, int64, []Entry) {
+	removedEntries := make([]Entry, 0, len(matched))
+	var removed int
+	var bytes int64
+	for _, e := range matched {
+		key := pinKey(e.Ref())
+		if _, bad := failed[e.Ref()]; bad {
+			delete(p.deleting, key)
+			continue
+		}
+		if cur, ok := p.store.Get(e.Ref()); ok && sameEntrySnapshot(cur, e) {
+			p.store.Delete(e.Ref())
+			p.accounted[e.Storage] -= nonNegative(e.Size)
+			removedEntries = append(removedEntries, e)
+			bytes += nonNegative(e.Size)
+			removed++
+		}
+		delete(p.deleting, key)
+	}
+	return removed, bytes, removedEntries
+}
+
+// sameEntrySnapshot 报告记录在删除窗口内是否**完全未被改写**（含 ETag/Part/恢复标记）。
+// sameEntryRecord 只覆盖核对/补传字段；失效删除必须更严格，避免误摘并发写回的新记录。
+func sameEntrySnapshot(cur, seen Entry) bool {
+	if !sameEntryRecord(cur, seen) || cur.ETag != seen.ETag || cur.RemoteExisted != seen.RemoteExisted ||
+		cur.LegacyPath != seen.LegacyPath || cur.MissingRounds != seen.MissingRounds || cur.StaleRounds != seen.StaleRounds {
+		return false
+	}
+	if (cur.Part == nil) != (seen.Part == nil) {
+		return false
+	}
+	if cur.Part != nil && *cur.Part != *seen.Part {
+		return false
+	}
+	return true
 }
 
 // detachMatchedDataFirstLocked **先删物理文件、最后摘状态记录**（用户 2026-12-08 裁定）。
@@ -289,10 +381,10 @@ func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 		return ErrRebuilding
 	}
 	matched, _ := p.purgeMatchesLocked(volume, match)
-	// 显式/强制前缀失效走**先删数据文件、最后摘状态记录**（与 PurgePrefix 同口径）；
-	// 该入口用于卷缓存清空/RefreshIndex，低频但可能范围较大，持锁完成以换取顺序正确性。
-	_, _, derr := p.detachMatchedDataFirstLocked(matched)
+	// 显式/强制前缀失效走**先删数据文件、最后摘状态记录**；锁外删除 + deleting 栅栏，
+	// 避免大范围清空长期阻塞缓存读写。
 	p.mu.Unlock()
+	_, _, derr := p.removeMatchedDataFirst(matched)
 	var errs []error
 	if derr != nil {
 		errs = append(errs, derr)
@@ -312,7 +404,8 @@ func (p *Pool) InvalidatePrefix(volume, pathPrefix string) error {
 // force purge（InvalidatePrefix / 整卷删除）处置。
 //
 // 删除顺序与其它显式/单条失效同口径：**先删数据文件、最后摘状态记录**；失败条目保留可重试。
-// 该入口按单个对象调用（整文件 + 窗口条目），持锁范围有界，不会长期阻塞缓存读写。
+// 删除期间不持池锁：先标记 `deleting` 栅栏（读路径 fail-open 回源），锁外删文件，
+// 回锁内只摘仍与快照一致的记录（并发写回的新记录保留）。
 func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
 	if p.rebuilding.Load() {
 		return 0, ErrRebuilding
@@ -334,11 +427,10 @@ func (p *Pool) InvalidateCleanPrefix(volume, pathPrefix string) (int, error) {
 			clean = append(clean, e)
 		}
 	}
-	// 覆盖写/删除前的热失效也走**先删数据文件、最后摘状态记录**：
-	// 调用方通常只传单个对象前缀（整文件 + 若干窗口条目），持锁范围有界；
-	// 失败条目保留记录并返回错误，避免留下无记录的孤儿缓存文件。
-	removed, _, derr := p.detachMatchedDataFirstLocked(clean)
+	// 热失效也走**先删数据文件、最后摘状态记录**；锁外删除 + deleting 栅栏，
+	// 读路径在窗口内 fail-open 回源，不长期持池锁。
 	p.mu.Unlock()
+	removed, _, derr := p.removeMatchedDataFirst(clean)
 	var errs []error
 	if derr != nil {
 		errs = append(errs, derr)
