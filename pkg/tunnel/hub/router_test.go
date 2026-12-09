@@ -645,7 +645,8 @@ func TestHubServer_RegisterMeshFromAK(t *testing.T) {
 	if infoA.Mesh != "mesh-a" {
 		t.Fatalf("node-a.Mesh = %q, want mesh-a（注册 AK 应解析出 mesh）", infoA.Mesh)
 	}
-	if infoB, ok := rt.LookupInfo("node-b"); !ok || infoB.Mesh != "mesh-b" {
+	infoB := waitNodeRegistered(t, rt, "node-b")
+	if infoB.Mesh != "mesh-b" {
 		t.Fatalf("node-b.Mesh = %q, want mesh-b", infoB.Mesh)
 	}
 	// 各自 List(mesh) 只见本 mesh。
