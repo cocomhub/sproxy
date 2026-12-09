@@ -118,8 +118,8 @@ func (c *FileClient) commitChunkProgress(p downloadChunkParams, n int64) {
 	*p.Progress += n
 	progress := *p.Progress
 	p.Mu.Unlock()
-	if c.progressFn != nil {
-		c.progressFn("下载", progress, p.FileSize)
+	if fn := c.progress(); fn != nil {
+		fn("下载", progress, p.FileSize)
 	}
 }
 

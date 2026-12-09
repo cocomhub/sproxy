@@ -302,8 +302,8 @@ func (u *ChunkedUploader) uploadChunk(ctx context.Context, chunkIdx int) bool {
 		progress := u.progress
 		u.mu.Unlock()
 
-		if u.client.progressFn != nil {
-			u.client.progressFn("上传", progress, u.fileSize)
+		if fn := u.client.progress(); fn != nil {
+			fn("上传", progress, u.fileSize)
 		}
 		u.client.logger.DebugContext(ctx, "chunk 上传成功", "chunk_index", chunkIdx, "checksum", shortid.ShortHash(chunkChecksum))
 		return true
