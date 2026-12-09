@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1569,5 +1570,30 @@ func TestVerifyByFileMeta_WantMismatchMapsToContentMismatch(t *testing.T) {
 	}
 	if !errors.Is(err, ErrTransferContentMismatch) {
 		t.Fatalf("应归 ErrTransferContentMismatch（→ 文件异常重下载），实际 %v", err)
+	}
+}
+
+// TestReadbackVerify_SkipVerifyLeavesAuditLog 锁定「跳过读侧校验必须留痕」：
+// trusted_volume.skip_verify 是显式 opt-in，但每次跳过都要可归因（任务/路径/大小），
+// 否则「放弃跨边界完整性校验」变成静默行为，数据损坏时无从追查。
+func TestReadbackVerify_SkipVerifyLeavesAuditLog(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	mgr := &CloudDownloadManager{
+		config: &CloudDownloadConfig{SkipVerify: true},
+		logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	env := &transferEnv{rel: "u/a.bin", task: &CloudTask{ID: "t-skip", TotalSize: 12345}}
+	if err := mgr.readbackVerify(env); err != nil {
+		t.Fatalf("skip_verify 应直接返回 nil，实得: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"skip_verify", "t-skip", "u/a.bin", "12345"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("跳过校验必须留痕，日志缺少 %q：%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "level=WARN") {
+		t.Fatalf("应以 Warn 级别记录（可被告警规则捕获）：%s", out)
 	}
 }
