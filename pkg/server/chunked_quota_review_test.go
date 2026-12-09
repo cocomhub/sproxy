@@ -15,6 +15,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -410,5 +411,44 @@ func TestUploadChunk_OversizedLastChunk_TruncatedToRemainder(t *testing.T) {
 	}
 	if !cr.Success {
 		t.Fatalf("complete 应成功（截断后 == total_size）, resp=%+v", cr)
+	}
+}
+
+// TestCompleteOverwrite_VersionBackupDespiteCanceledRequest 钉住：客户端在 complete 期间
+// 断连（r.Context 取消）不得跳过版本备份——complete 走 WithoutCancel，旧版本必须仍可恢复。
+func TestCompleteOverwrite_VersionBackupDespiteCanceledRequest(t *testing.T) {
+	t.Parallel()
+	env := newOwnerChunkedEnv(t)
+	env.h.cfgPtr.Load().OwnerQuotas = map[string]ByteSize{"alice": 1000}
+	env.h.cfgPtr.Load().Versioning.Enabled = true
+	env.h.cfgPtr.Load().Versioning.MaxVersions = 10
+
+	old := []byte(strings.Repeat("a", 60))
+	umux := actorUploadDeleteMux(env.h, "alice")
+	if code, resp := uploadAs(t, umux, "cancel-ov.bin", old); code != http.StatusOK {
+		t.Fatalf("预置文件上传应 200, got %d: %s", code, resp)
+	}
+	newContent := []byte("b")
+	uploadID := "complete-cancel-version"
+	if code, resp := env.initAs(t, "alice", chunkedInitReq{uploadID: uploadID, filename: "cancel-ov.bin", totalSize: int64(len(newContent)), chunkSize: 4096, totalChunks: 1, checksum: sha256Hex(newContent)}); code != http.StatusOK {
+		t.Fatalf("init 应 200, got %d: %v", code, resp)
+	}
+	if c := env.chunkAs(t, "alice", uploadID, 0, newContent); c != http.StatusOK {
+		t.Fatalf("chunk 应 200, got %d", c)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	raw, _ := json.Marshal(map[string]string{"upload_id": uploadID})
+	req := httptest.NewRequest("POST", "/upload/complete", bytes.NewReader(raw)).WithContext(ctx)
+	req.Header.Set(headerContentType, contentTypeJSON)
+	rr := httptest.NewRecorder()
+	env.mux["alice"].ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("complete 应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	verDir := filepath.Join(env.dir, "alice", "version", "cancel-ov.bin")
+	entries, err := os.ReadDir(verDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("断连后版本备份缺失: entries=%d err=%v", len(entries), err)
 	}
 }
