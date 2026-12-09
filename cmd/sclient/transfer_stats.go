@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/client"
@@ -40,6 +41,8 @@ type TransferStats struct {
 	// Requests 是服务端任务的请求/任务数（cloud-download 提交数）。
 	Requests int `json:"requests,omitempty"`
 
+	// mu 保护并发写入（`upload/download --jobs>1` 时多个 worker 同时 AddFile）。
+	mu sync.Mutex
 	// started 记录命令开始时间（内部用，不入 JSON）。
 	started time.Time
 	// accElapsed 累加各文件实测耗时（内部用，AvgRate 基准；不入 JSON）。
@@ -53,6 +56,8 @@ func NewTransferStats() *TransferStats {
 
 // AddFile 追加一个文件的传输明细（bytes 与 elapsed 由调用方实测提供）。
 func (s *TransferStats) AddFile(path string, bytes int64, elapsed time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	secs := elapsed.Seconds()
 	rate := 0.0
 	if secs > 0 && bytes > 0 {
@@ -68,6 +73,8 @@ func (s *TransferStats) SetChunkSuccessRate(totalChunks, failedChunks int) {
 	if totalChunks <= 0 {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	ok := max(totalChunks-failedChunks, 0)
 	rate := float64(ok) * 100 / float64(totalChunks)
 	s.ChunkSuccessRate = &rate
@@ -77,6 +84,8 @@ func (s *TransferStats) SetChunkSuccessRate(totalChunks, failedChunks int) {
 // AvgRate 基于各文件实测耗时累加（accElapsed）而非墙钟——测试可注入确定耗时；
 // 墙钟 Elapsed 仅用于命令总耗时展示。
 func (s *TransferStats) Finalize() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.FileCount = len(s.Files)
 	s.Elapsed = time.Since(s.started).Seconds()
 	acc := s.accElapsed.Seconds()

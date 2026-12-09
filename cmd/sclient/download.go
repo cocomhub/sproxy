@@ -10,6 +10,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/e2ee"
@@ -37,6 +39,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().Bool("chunked", false, "启用分块下载模式")
 	// 目录下载（与 upload --recursive 对称）：默认只接受文件。
 	cmd.Flags().BoolP("recursive", "r", false, "递归下载目录（保留目录内相对结构）")
+	cmd.Flags().Int("jobs", 1, "并发下载文件数（>1 时逐文件输出隔离，失败汇总）")
 	cmd.Flags().Bool("decrypt", false, "客户端 E2EE：下载后 AES-256-GCM 解密（零知识）")
 	cmd.Flags().String("e2ee-key", "", "客户端 E2EE 密钥（64 hex 字符 = 32B）")
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
@@ -269,7 +272,8 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// 目录下载（2026-12-10）：远端路径是目录时必须显式 `-r/--recursive`；
 	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
 	if recursive, _ := cmd.Flags().GetBool("recursive"); recursive {
-		return runRecursiveDownload(cmd, ios, svc, filename, outputPath)
+		jobs, _ := cmd.Flags().GetInt("jobs")
+		return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs)
 	}
 
 	offset, length, rangeMode, rerr := resolveRangeFlags(cmd)
@@ -299,10 +303,10 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 // 语义与 `upload -r` 对称：**必须显式 --recursive**（默认只接受文件），避免一次误操作拉整棵树。
 // 单文件失败即中止并报错（部分下载会留下不完整目录树，用户可重跑——已存在文件由下载器覆盖）。
 func runRecursiveDownload(_ *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
-	remoteDir, outputDir string) error {
+	remoteDir, outputDir string, jobs int) error {
 	ctx := context.Background()
 	total := 0
-	if err := walkLocalTargets(ctx, svc, remoteDir, outputDir, &total); err != nil {
+	if err := walkLocalTargets(ctx, svc, remoteDir, outputDir, &total, jobs); err != nil {
 		return err
 	}
 	if total == 0 {
@@ -318,28 +322,74 @@ type remoteTree interface {
 	DownloadResumable(ctx context.Context, remote, local string) error
 }
 
-// walkLocalTargets 逐层遍历并下载（目录先建，文件逐个下载）。
-func walkLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string, total *int) error {
+// walkLocalTargets 递归规划落点（目录先建）并按 jobs 并发下载。
+//
+// 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
+// 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
+func walkLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string, total *int, jobs int) error {
+	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
+	if err != nil {
+		return err
+	}
+	if jobs < 1 {
+		jobs = 1
+	}
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failed []string
+	for _, it := range items {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(it localTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if derr := svc.DownloadResumable(ctx, it.remote, it.local); derr != nil {
+				mu.Lock()
+				failed = append(failed, fmt.Sprintf("%s: %v", it.remote, derr))
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			*total++
+			mu.Unlock()
+		}(it)
+	}
+	wg.Wait()
+	if len(failed) > 0 {
+		return fmt.Errorf("递归下载：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// localTarget 是一个待下载文件（远端路径 → 本地落点）。
+type localTarget struct {
+	remote string
+	local  string
+}
+
+// planLocalTargets 递归列举远端目录并建本地目录，返回待下载文件清单（保留相对结构）。
+func planLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string) ([]localTarget, error) {
 	entries, err := svc.List(ctx, remoteDir)
 	if err != nil {
-		return fmt.Errorf("列出远端目录 %s: %w", remoteDir, err)
+		return nil, fmt.Errorf("列出远端目录 %s: %w", remoteDir, err)
 	}
-	if err := os.MkdirAll(localDir, 0o755); err != nil {
-		return fmt.Errorf("创建本地目录 %s: %w", localDir, err)
+	if merr := os.MkdirAll(localDir, 0o755); merr != nil {
+		return nil, fmt.Errorf("创建本地目录 %s: %w", localDir, merr)
 	}
+	var out []localTarget
 	for _, e := range entries {
 		rp := path.Join(remoteDir, e.Name)
 		lp := filepath.Join(localDir, filepath.FromSlash(e.Name))
 		if e.IsDir {
-			if derr := walkLocalTargets(ctx, svc, rp, lp, total); derr != nil {
-				return derr
+			sub, serr := planLocalTargets(ctx, svc, rp, lp)
+			if serr != nil {
+				return nil, serr
 			}
+			out = append(out, sub...)
 			continue
 		}
-		if derr := svc.DownloadResumable(ctx, rp, lp); derr != nil {
-			return fmt.Errorf("下载 %s: %w", rp, derr)
-		}
-		*total++
+		out = append(out, localTarget{remote: rp, local: lp})
 	}
-	return nil
+	return out, nil
 }
