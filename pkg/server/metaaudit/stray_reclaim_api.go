@@ -12,10 +12,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/server/asyncjob"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -25,24 +27,17 @@ type strayReclaimRequest struct {
 	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
-// StrayReclaimHandler 处理 POST /api/volumes/{name}/reclaim-stray（装配层经适配器挂载）。
+// StrayReclaimHandler 处理 POST /api/volumes/{name}/reclaim-stray —— **异步**（全卷扫描 90s~数分钟）。
+//
+// 语义与 GC 一致：首次或 `?refresh=1` ⇒ 202 running；完成 ⇒ 200 `{report}`；失败 ⇒ 503。
 func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "卷审计服务未装配"})
 		return
 	}
 	name := r.PathValue("name")
-	var req strayReclaimRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req) // 空体 ⇒ 全用默认（dry-run）
-	}
-	dry := true
-	if req.DryRun != nil {
-		dry = *req.DryRun
-	}
-	if !dry && req.BackupDir == "" {
-		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false,
-			"message": "backup_dir 必填（回收前必须先备份 meta blob）"})
+	req, dry, ok := decodeReclaimRequest(w, r, "backup_dir 必填（回收前必须先备份 meta blob）")
+	if !ok {
 		return
 	}
 	be := s.externalBackend(name)
@@ -52,38 +47,27 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 			"error": "该卷后端不支持回收索引外 meta（501）"})
 		return
 	}
-	rep, err := rc.ReclaimStrayMetas(r.Context(), req.BackupDir, dry)
-	if err != nil {
-		httpjson.Send(w, http.StatusInternalServerError,
-			map[string]any{"success": false, "message": "回收索引外 meta 失败", "error": err.Error()})
-		return
-	}
-	if s.d.RecordAudit != nil {
-		s.d.RecordAudit(r.Context(), "volume_reclaim_stray", name, fmt.Sprintf(
-			"dry_run=%t candidates=%d reclaimed=%d chunks=%d bytes=%d",
-			dry, rep.Candidates, rep.Reclaimed, rep.ChunksDeleted, rep.BytesFreed))
-	}
-	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
+	job := s.strayReclaimJobFor(name)
+	runReclaimJob[registry.StrayReclaimReport](w, r, job, s.d.Logger, "回收索引外 meta", func(ctx context.Context) (registry.StrayReclaimReport, error) {
+		rep, err := rc.ReclaimStrayMetas(ctx, req.BackupDir, dry)
+		if err == nil && s.d.RecordAudit != nil {
+			s.d.RecordAudit(ctx, "volume_reclaim_stray", name, fmt.Sprintf(
+				"dry_run=%t candidates=%d reclaimed=%d chunks=%d bytes=%d",
+				dry, rep.Candidates, rep.Reclaimed, rep.ChunksDeleted, rep.BytesFreed))
+		}
+		return rep, err
+	}, func(rep registry.StrayReclaimReport) any { return rep })
 }
 
-// OrphanReclaimHandler 处理 POST /api/volumes/{name}/reclaim-orphans（dry-run 默认）。
+// OrphanReclaimHandler 处理 POST /api/volumes/{name}/reclaim-orphans —— **异步**（同 stray）。
 func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "卷审计服务未装配"})
 		return
 	}
 	name := r.PathValue("name")
-	var req strayReclaimRequest // 两个端点请求体同形（backup_dir + dry_run）
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
-	}
-	dry := true
-	if req.DryRun != nil {
-		dry = *req.DryRun
-	}
-	if !dry && req.BackupDir == "" {
-		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false,
-			"message": "backup_dir 必填（删除孤儿块前必须先落盘清单）"})
+	req, dry, ok := decodeReclaimRequest(w, r, "backup_dir 必填（删除孤儿块前必须先落盘清单）")
+	if !ok {
 		return
 	}
 	be := s.externalBackend(name)
@@ -93,18 +77,59 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 			"error": "该卷后端不支持回收孤儿块（501）"})
 		return
 	}
-	rep, err := rc.ReclaimOrphanChunks(r.Context(), req.BackupDir, dry)
-	if err != nil {
-		httpjson.Send(w, http.StatusInternalServerError,
-			map[string]any{"success": false, "message": "回收孤儿块失败", "error": err.Error()})
+	job := s.orphanReclaimJobFor(name)
+	runReclaimJob[registry.OrphanReclaimReport](w, r, job, s.d.Logger, "回收孤儿块", func(ctx context.Context) (registry.OrphanReclaimReport, error) {
+		rep, err := rc.ReclaimOrphanChunks(ctx, req.BackupDir, dry)
+		if err == nil && s.d.RecordAudit != nil {
+			s.d.RecordAudit(ctx, "volume_reclaim_orphans", name, fmt.Sprintf(
+				"dry_run=%t candidates=%d reclaimed=%d manifest=%s",
+				dry, rep.Candidates, rep.Reclaimed, rep.Manifest))
+		}
+		return rep, err
+	}, func(rep registry.OrphanReclaimReport) any { return rep })
+}
+
+// decodeReclaimRequest 解析回收请求（两端点同形）并校验「写模式必须给备份目录」。
+func decodeReclaimRequest(w http.ResponseWriter, r *http.Request, needBackupMsg string) (strayReclaimRequest, bool, bool) {
+	var req strayReclaimRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req) // 空体 ⇒ 全用默认（dry-run）
+	}
+	dry := true
+	if req.DryRun != nil {
+		dry = *req.DryRun
+	}
+	if !dry && req.BackupDir == "" {
+		httpjson.Send(w, http.StatusBadRequest, map[string]any{"success": false, "message": needBackupMsg})
+		return req, dry, false
+	}
+	return req, dry, true
+}
+
+// runReclaimJob 是「异步回收」的通用执行与回包（两个端点共用；泛型避免重复）。
+//
+// 语义与 GC 一致：首次或 `?refresh=1` ⇒ 202 running；完成 ⇒ 200 `{report}`；失败 ⇒ 503。
+func runReclaimJob[T any](w http.ResponseWriter, r *http.Request, job *asyncjob.Job[T], logger *slog.Logger,
+	name string, run func(context.Context) (T, error), render func(T) any) {
+	st := job.Snapshot()
+	refresh := r.URL.Query().Get("refresh") == "1"
+	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+		job.Start(name, run, logger)
+		st = job.Snapshot()
+	}
+	if st.Running {
+		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
+			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return
 	}
-	if s.d.RecordAudit != nil {
-		s.d.RecordAudit(r.Context(), "volume_reclaim_orphans", name, fmt.Sprintf(
-			"dry_run=%t candidates=%d reclaimed=%d manifest=%s",
-			dry, rep.Candidates, rep.Reclaimed, rep.Manifest))
+	if st.Err != "" {
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "state": "failed", "message": st.Err})
+		return
 	}
-	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
+	httpjson.Send(w, http.StatusOK, map[string]any{
+		"success": true, "state": "done", "report": render(st.Result),
+		"ended_at": st.EndedAt.UTC().Format(time.RFC3339),
+	})
 }
 
 // GCHandler 处理 POST /api/volumes/{name}/gc —— **异步**触发一次卷内 GC。

@@ -1263,9 +1263,9 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   
 # 3) 卷启用 erasure 时：从 parity 自愈（无需外部源）
 sclient volume repair-chunks baidu:jav/a/x.mp4 --from-parity         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 sclient volume repair-chunks baidu:jav/a/x.mp4 --from-copy           --backup-dir ~/sproxy-local/repair-backup --dry-run=false
-sclient volume reclaim-stray --volume baidu                                   # 只出清单（默认 dry-run）
+sclient volume reclaim-stray --volume baidu                                   # 只出清单（默认 dry-run；服务端异步、客户端轮询）
 sclient volume reclaim-stray --volume baidu --backup-dir ~/bak --dry-run=false  # 备份后回收索引外 meta
-sclient volume reclaim-orphans --volume baidu                                  # 孤儿块清单（默认 dry-run）
+sclient volume reclaim-orphans --volume baidu                                  # 孤儿块清单（默认 dry-run；异步+轮询）
 sclient volume reclaim-orphans --volume baidu --backup-dir ~/bak --dry-run=false # 落盘清单后删除孤儿块
 sclient volume gc --volume baidu                                              # 触发并等待卷内 GC（远端大卷实测 >15 分钟；日常用 reclaim-* 更快）
 sclient volume repair-chunks baidu:jav/a/x.mp4                        --backup-dir ~/sproxy-local/repair-backup --dry-run=false  # 未给源 ⇒ 自动先试卷内副本

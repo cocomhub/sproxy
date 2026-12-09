@@ -13,6 +13,7 @@ package main
 // 安全默认：两条命令都 **dry-run 默认开启**；写必须显式 `--dry-run=false` 且给 `--backup-dir`。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -161,6 +162,33 @@ func pollVolumeGC(cmd *cobra.Command, ios cli.IOStreams, c *client.FileClient, v
 	return nil
 }
 
+// awaitReclaimState 触发异步回收并轮询到终态（唯一实现：两个 reclaim 命令共用）。
+//
+// state 是「从响应取状态字符串」的投影函数（Go 不允许在包外给 client 类型加方法）。
+func awaitReclaimState[T any](ctx context.Context, volume, action string,
+	state func(T) string, trigger func(context.Context) (T, error),
+	poll func(context.Context) (T, error)) (T, error) {
+	var zero T
+	st, err := trigger(ctx)
+	if err != nil {
+		return zero, err
+	}
+	for state(st) == "running" {
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+		if st, err = poll(ctx); err != nil {
+			return zero, err
+		}
+	}
+	if state(st) == "failed" {
+		return zero, fmt.Errorf("卷 %s %s 失败（见服务端日志）", volume, action)
+	}
+	return st, nil
+}
+
 // gcStatusCode 把异步状态映射成 HTTP 语义（供 jobStatePrinter 判定"终态必须打印"）。
 func gcStatusCode(state string) int {
 	switch state {
@@ -193,10 +221,18 @@ func runReclaimStray(cmd *cobra.Command, ios cli.IOStreams, factory clientfactor
 	if err != nil {
 		return err
 	}
-	rep, rerr := c.ReclaimStrayMetas(cmd.Context(), o.volume, o.backupDir, o.dryRun)
-	if rerr != nil {
-		return rerr
+	st, err := awaitReclaimState(cmd.Context(), o.volume, "回收索引外 meta",
+		func(s client.StrayReclaimState) string { return s.State },
+		func(ctx context.Context) (client.StrayReclaimState, error) {
+			return c.TriggerReclaimStrayMetas(ctx, o.volume, o.backupDir, o.dryRun, true)
+		},
+		func(ctx context.Context) (client.StrayReclaimState, error) {
+			return c.TriggerReclaimStrayMetas(ctx, o.volume, o.backupDir, o.dryRun, false)
+		})
+	if err != nil {
+		return err
 	}
+	rep := st.Report
 	if o.json {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		ios.WriteOutLine("%s", string(b))
@@ -229,10 +265,18 @@ func runReclaimOrphans(cmd *cobra.Command, ios cli.IOStreams, factory clientfact
 	if err != nil {
 		return err
 	}
-	rep, rerr := c.ReclaimOrphanChunks(cmd.Context(), o.volume, o.backupDir, o.dryRun)
-	if rerr != nil {
-		return rerr
+	st, err := awaitReclaimState(cmd.Context(), o.volume, "回收孤儿块",
+		func(s client.OrphanReclaimState) string { return s.State },
+		func(ctx context.Context) (client.OrphanReclaimState, error) {
+			return c.TriggerReclaimOrphanChunks(ctx, o.volume, o.backupDir, o.dryRun, true)
+		},
+		func(ctx context.Context) (client.OrphanReclaimState, error) {
+			return c.TriggerReclaimOrphanChunks(ctx, o.volume, o.backupDir, o.dryRun, false)
+		})
+	if err != nil {
+		return err
 	}
+	rep := st.Report
 	if o.json {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		ios.WriteOutLine("%s", string(b))

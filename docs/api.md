@@ -326,7 +326,8 @@ BuildAt: 2026-06-01T12:00:00Z
 
 - 判据复用只读孤儿审计的 fail-closed 校验：引用集合 = 索引 + 逐容器重读**全部** file meta，
   池引用（dedup）单独保护；引用集合不可信（无 meta / 孤儿占比超阈值）⇒ 拒绝出清单，更拒绝删；
-- 响应：`{success:true, report:{dry_run,candidates,reclaimed,items,skipped,manifest}}`；不支持 ⇒ `501`；
+- **异步语义**（与 `/gc`、`/reclaim-stray` 一致）：首触/`?refresh=1` ⇒ **202**；完成 ⇒ **200** `{state:"done", report}`；
+  失败 ⇒ **503**；不支持 ⇒ `501`；
 - CLI：`sclient volume reclaim-orphans --volume <卷> [--backup-dir <dir> --dry-run=false]`。
 
 ### POST /api/volumes/{name}/reclaim-stray
@@ -344,8 +345,8 @@ BuildAt: 2026-06-01T12:00:00Z
   两类都走**同一段删块逻辑**：每块逐个检查活引用，**被任何活文件引用 ⇒ 保留**，否则回收
   （真机实测：冗余 meta 的块常在自己的容器里、活文件用另一容器的同名块 ⇒ 不删会留下 24-33 个孤儿块/文件）；
 - 顺序：**先删 meta 再删块**（无主 meta 先删才不会留下「引用缺失块」的 meta；中断最坏只留孤儿块，GC 可清）；
-- 响应：`{success:true, report:{dry_run,candidates,reclaimed,chunks_deleted,bytes_freed,items,skipped}}`；
-  后端不支持 ⇒ `501`；
+- **异步语义**（全卷扫描 90s~数分钟，与 `/gc` 一致）：首次或 `?refresh=1` ⇒ **202** `{state:"running"}`；
+  完成 ⇒ **200** `{state:"done", report:{...}}`；失败 ⇒ **503**；后端不支持 ⇒ `501`；
 - CLI：`sclient volume reclaim-stray --volume <卷> [--backup-dir <dir> --dry-run=false]`。
 
 ### POST /api/volumes/{name}/repair-chunks
