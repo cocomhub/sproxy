@@ -37,7 +37,7 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 		return Entry{}, ErrAwaitingUploadPending
 	}
 	// 单条运维删除同样**先删物理文件、最后摘状态记录**（与 PurgePrefix 同口径）；
-	// 失败条目保留记录，错误返回给调用方可重试。持锁完成删除/摘除以保证顺序原子。
+	// 删除在锁外执行（deleting 栅栏 + 快照比较），不长期持池锁。
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -54,8 +54,14 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 		}
 		return true
 	})
-	removed, _, derr := p.detachMatchedDataFirstLocked(matched)
+	// 复核 awaiting_upload：上面的快速路径检查与本次持锁之间，条目可能刚变成唯一本地副本。
+	// 若仍在锁内直接删，force=false 会丢掉尚未上传的数据。
+	if !force && anyAwaitingUpload(matched) {
+		p.mu.Unlock()
+		return Entry{}, ErrAwaitingUploadPending
+	}
 	p.mu.Unlock()
+	removed, _, derr := p.removeMatchedDataFirst(matched)
 	if derr != nil {
 		return Entry{}, derr
 	}
@@ -66,6 +72,16 @@ func (p *Pool) DeleteEntry(volume, path string, force bool) (Entry, error) {
 		return Entry{}, ErrEntryNotFound
 	}
 	return e, nil
+}
+
+// anyAwaitingUpload 报告快照内是否有尚未上传远端的唯一本地副本。
+func anyAwaitingUpload(entries []Entry) bool {
+	for _, e := range entries {
+		if e.State == StateAwaitingUpload {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupByVolumePath 按 (volume, path) 在状态库中查找条目（同路径多 owner 时取访问时间最新者）。

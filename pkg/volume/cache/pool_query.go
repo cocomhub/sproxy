@@ -322,10 +322,16 @@ func (p *Pool) unbindGoneFilesLocked(removed []Entry) {
 // 但「刚被核对升 clean 的同 size/mtime/accessAt 记录」仍可能与观察到的那份违反同一性
 // （Rebuilt 保留、LocalHash 由补传回填）。比较它们成本为 O(1) 字符串/布尔，能封住该理论窗口。
 func sameEntryRecord(cur, seen Entry) bool {
+	return sameEntryContentRecord(cur, seen) &&
+		cur.AccessAt == seen.AccessAt && cur.LastVerifyAt == seen.LastVerifyAt
+}
+
+// sameEntryContentRecord 只比较**内容/身份**字段，忽略读命中会推进的 AccessAt 与核对时间。
+func sameEntryContentRecord(cur, seen Entry) bool {
 	return cur.State == seen.State && cur.Storage == seen.Storage &&
-		cur.Size == seen.Size && cur.MTime == seen.MTime && cur.AccessAt == seen.AccessAt &&
+		cur.Size == seen.Size && cur.MTime == seen.MTime &&
 		cur.Rebuilt == seen.Rebuilt && cur.LocalHash == seen.LocalHash &&
-		cur.LastVerifyAt == seen.LastVerifyAt && cur.RemoteMTime == seen.RemoteMTime
+		cur.RemoteMTime == seen.RemoteMTime
 }
 
 // Reserve 做一次**非变更**的容量预检：当前记账下是否存在能容纳 size 字节的盘。
