@@ -43,3 +43,8 @@ SPDX-License-Identifier: Apache-2.0
 - [data-plane-hardening-lessons.md](./2026-12-09-data-plane-hardening-lessons.md) — 删除顺序（数据 → meta）、
   deleting 栅栏与锁外删除、回收站/会话清理、短读 500、搜索索引直读、账本稳定身份与旧 shard 合并、
   R6/R21/R22/R27/R78 门禁踩坑与脱敏纪律。
+
+## 存储/缓存优化决策（2026-12）
+
+- [2026-12-09-storage-cache-optimization-decisions.md](./2026-12-09-storage-cache-optimization-decisions.md) — P0/P1/P2 已交付；
+  搜索预热/快照、父目录 fsync、secretdata 内层缓存的剩余决策、重启条件与真机验证口径。
