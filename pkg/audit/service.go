@@ -92,6 +92,17 @@ type Service struct {
 	// unsynced 是「已进内存但落盘失败」的条目数（有界保留时优先计为**丢失**；设计 §5.4.1）。
 	unsynced int
 	closed   bool
+	// coldMeta 是冷段首/末时间缓存（有界；封段后不可变，size/mtime 失效）。
+	// 放在 Service 内避免装配根新增字段；读面经 ColdMetaCache() 取同一实例。
+	coldMeta *ColdMetaCache
+}
+
+// ColdMetaCache 返回审计服务的冷段元数据缓存（未装配/ nil receiver ⇒ nil）。
+func (s *Service) ColdMetaCache() *ColdMetaCache {
+	if s == nil {
+		return nil
+	}
+	return s.coldMeta
 }
 
 // scopeRuntime 是作用域运行时状态。
@@ -106,6 +117,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Journal == nil {
 		return nil, errors.New("audit: New 需要 Journal（测试可用 NewMemoryJournal）")
 	}
+	coldMeta := NewColdMetaCache(8192)
 	eff := effective{
 		journal:  opts.Journal,
 		index:    opts.Index,
@@ -152,11 +164,12 @@ func New(opts Options) (*Service, error) {
 		}
 	}
 	return &Service{
-		eff:     eff,
-		seq:     make(map[ScopeID]uint64),
-		seqInit: make(map[ScopeID]bool),
-		scopes:  make(map[ScopeID]*scopeRuntime),
-		last:    eff.clock.Now(),
+		eff:      eff,
+		coldMeta: coldMeta,
+		seq:      make(map[ScopeID]uint64),
+		seqInit:  make(map[ScopeID]bool),
+		scopes:   make(map[ScopeID]*scopeRuntime),
+		last:     eff.clock.Now(),
 	}, nil
 }
 

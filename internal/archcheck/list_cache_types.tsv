@@ -18,3 +18,4 @@ pkg/volume/secretdata/meta_l1b.go	metaEntryCache	单个文件的 shardseal.Meta 
 pkg/volume/cache/cachedfs_sizes.go	sizeCache	区间读的**远端大小**短 TTL 缓存（路径→size）：非目录列举结果，无法复用 pkg/volumestate 的卷列表缓存；键为卷内相对路径，写/删/失效精确清（P2-1，2026-11-29）
 pkg/server/volumecache/cache_reachability.go	reachabilityCache	淘汰判定的「源可达性」短周期结果缓存（30s TTL / ≤4096 项，只在淘汰候选收集期用；不承载内容事实，与 pkg/volumestate 的目录列举快照语义不同）
 pkg/server/metrics/usage_cache.go	UsageCache	卷用量报告值 TTL 缓存（仅报告面；配额强制路径保持实时）
+pkg/audit/cold_cache.go	ColdMetaCache	冷段首/末时间元数据缓存（path+size+mtime 失效，封段后不可变）：不是目录列举结果，无法复用 pkg/volumestate；只减少远端冷段的重复区间探测

@@ -132,30 +132,37 @@ func (h *Handlers) readAuditCold(ctx context.Context, f audit.EntryFilter, limit
 	if coldFS == nil {
 		return nil, nil
 	}
-	return readAuditColdFrom(ctx, coldFS, f, limit, hotLen, newestFirst, h.auditWarn)
+	return readAuditColdFrom(ctx, coldFS, f, auditColdRead{limit: limit, hotLen: hotLen, newestFirst: newestFirst, cache: h.auditSvc.ColdMetaCache()}, h.auditWarn)
+}
+
+// auditColdRead 收敛冷段读取参数（S107：避免继续加函数参数）。
+type auditColdRead struct {
+	limit       int
+	hotLen      int
+	newestFirst bool
+	cache       *audit.ColdMetaCache
 }
 
 // readAuditColdFrom 是读冷段的**可注入内核**（fs + warn 作参数 ⇒ 失败路径可确定性单测，
 // 且不新增 Handlers 方法 —— 装配根方法数是**只减不增**的棘轮，见 TestAssemblyRootBudget）。
-func readAuditColdFrom(ctx context.Context, coldFS syncpkg.FS, f audit.EntryFilter, limit, hotLen int,
-	newestFirst bool, warn func(string, error)) ([]audit.Entry, []string) {
+func readAuditColdFrom(ctx context.Context, coldFS syncpkg.FS, f audit.EntryFilter, o auditColdRead, warn func(string, error)) ([]audit.Entry, []string) {
 	budget := 0
-	if limit > 0 && limit-hotLen > 0 {
-		budget = limit - hotLen
+	if o.limit > 0 && o.limit-o.hotLen > 0 {
+		budget = o.limit - o.hotLen
 	}
 	// 方向决定读法（评审 R13 正确性 + 有界性）：
 	//   · newest-first + limit ⇒ **尾读**。`QueryCold` 逐段**从头**读且「收满即停」⇒ 最新段条目数
 	//     超过预算时返回该段**最旧**的 N 条（最新条目被截掉）⇒ 结果集错误；
 	//   · 其余（升序导出/不限量）⇒ 最旧优先扫描。
-	if newestFirst {
-		es, err := audit.ReadTailCold(ctx, coldFS, []string{""}, f, budget)
+	if o.newestFirst {
+		es, err := audit.ReadTailColdCached(ctx, coldFS, []string{""}, f, budget, o.cache)
 		if err != nil {
 			warn("审计冷段尾读失败（忽略冷段继续）", err)
 			return nil, []string{"冷段（归档）读取失败，更早的历史可能缺失"}
 		}
 		return es, nil
 	}
-	es, err := audit.QueryCold(ctx, coldFS, []string{""}, f, budget)
+	es, err := audit.QueryColdCached(ctx, coldFS, []string{""}, f, budget, o.cache)
 	if err != nil {
 		warn("审计冷段读取失败（忽略冷段继续）", err)
 		return nil, []string{"冷段（归档）读取失败，更早的历史可能缺失"}
