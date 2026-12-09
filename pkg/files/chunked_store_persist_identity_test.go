@@ -46,3 +46,36 @@ func TestPersistSession_SkipsAfterSameIDTakeover(t *testing.T) {
 		t.Fatalf("session.json 被旧会话快照覆盖：filename=%q, want new.bin", got.Filename)
 	}
 }
+
+// TestWriteSessionJSONIfCurrent_RejectsTakeoverAtCommit 钉住「快照拍完到 rename 之间」的
+// 身份复核：旧会话快照即使已写好临时文件，最终 commit 也必须拒绝覆盖同 id 新会话。
+func TestWriteSessionJSONIfCurrent_RejectsTakeoverAtCommit(t *testing.T) {
+	t.Parallel()
+	env := newChunkedTestEnv(t)
+	const uploadID = "persist-commit-takeover-1"
+	old, err := env.us.CreateSession(uploadID, "old.bin", 4, 4, 1, "old", 0)
+	if err != nil {
+		t.Fatalf("创建旧会话: %v", err)
+	}
+	snapshot := copySession(old)
+	env.us.mu.Lock()
+	delete(env.us.sessions, uploadID)
+	env.us.mu.Unlock()
+	if _, cerr := env.us.CreateSession(uploadID, "new.bin", 4, 4, 1, "new", 0); cerr != nil {
+		t.Fatalf("创建接管会话: %v", cerr)
+	}
+	if werr := env.us.writeSessionJSONIfCurrent(snapshot, old); werr == nil {
+		t.Fatal("旧会话快照的 commit 应被身份闸门拒绝")
+	}
+	data, err := os.ReadFile(filepath.Join(env.us.SessionDir(uploadID), "session.json"))
+	if err != nil {
+		t.Fatalf("读取 session.json: %v", err)
+	}
+	var got ChunkedUploadSession
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("解析 session.json: %v", err)
+	}
+	if got.Filename != "new.bin" {
+		t.Fatalf("session.json 被旧快照覆盖：filename=%q, want new.bin", got.Filename)
+	}
+}

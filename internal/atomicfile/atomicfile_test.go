@@ -184,3 +184,28 @@ func TestWrite_RenameExhaustedKeepsTarget(t *testing.T) {
 		t.Fatalf("失败路径必须清理临时文件: %v", left)
 	}
 }
+
+// TestWriteWithCommit_CommitErrorKeepsTarget 钉住 commit 回调失败时目标保持原样、临时文件清理。
+func TestWriteWithCommit_CommitErrorKeepsTarget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "e.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	boom := errors.New("commit rejected")
+	err := WriteWithCommit(path, 0o600, func(w ioWriter) error {
+		_, werr := w.Write([]byte("new"))
+		return werr
+	}, func(string) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("应上抛 commit 失败, got %v", err)
+	}
+	got, rerr := os.ReadFile(path)
+	if rerr != nil || string(got) != "old" {
+		t.Fatalf("commit 失败必须保留旧内容: %q err=%v", got, rerr)
+	}
+	if left := tmpLeftovers(t, dir); len(left) != 0 {
+		t.Fatalf("失败路径必须清理临时文件: %v", left)
+	}
+}
