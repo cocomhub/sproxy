@@ -114,10 +114,15 @@ func (p Service) VerifyDownload(ctx context.Context, root *storage.Root, rel str
 	return sr, nil
 }
 
-// ReadMetaRaw 读本地卷 meta sidecar 原始字节（`meta.MetaPath(rel)` 已由调用方算出）。
-// 语义（2026-10-26 读闭环）：缺失 → `os.ErrNotExist`；存在但不可读/超限 → 错误；
-// 上限口径与 VerifyDownload / readMetaSidecarBytes 同源。
-func (p Service) ReadMetaRaw(ctx context.Context, root *storage.Root, mrel string) ([]byte, error) {
+// ReadMetaSidecarBytes 读本地卷 meta sidecar 原始字节（`meta.MetaPath(rel)` 已由调用方算出）——
+// **唯一实现**（装配层 `meta_remote` 的远程 meta 读取也走它，2026-12-09 收敛两份副本）。
+//
+// 语义（2026-10-26 读闭环）：ctx 已取消 ⇒ 立即 ctx 错误；root 未持有 ⇒ `os.ErrNotExist`；
+// 缺失 → `os.ErrNotExist`；存在但不可读/超限 → 错误。上限口径与 VerifyDownload 同源。
+func ReadMetaSidecarBytes(ctx context.Context, root *storage.Root, mrel string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if root == nil {
 		return nil, os.ErrNotExist
 	}
@@ -134,6 +139,12 @@ func (p Service) ReadMetaRaw(ctx context.Context, root *storage.Root, mrel strin
 		return nil, fmt.Errorf("meta: sidecar 超过上限 %d 字节", meta.MaxMetaSidecarBytes())
 	}
 	return raw, nil
+}
+
+// ReadMetaRaw 是 `files.FileMetaPolicy` 的接口适配器：能力只有一份实现
+// （`ReadMetaSidecarBytes`），这里仅为满足接口而委托。
+func (Service) ReadMetaRaw(ctx context.Context, root *storage.Root, mrel string) ([]byte, error) {
+	return ReadMetaSidecarBytes(ctx, root, mrel)
 }
 
 // inheritOldExtra 把旧 sidecar 的 extra 继承到新算出的 FileMeta（覆盖写合并语义）。
