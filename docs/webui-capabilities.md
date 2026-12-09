@@ -34,7 +34,7 @@ SPDX-License-Identifier: Apache-2.0
 | **复制诊断信息**（剪贴板 + 降级提示） | `web/static/v2/copy.js` | `v2copy(...)` | 复制类动作统一走它 |
 | **事项动作清单**（纯函数判据） | `web/static/v2/issue-actions.js` | `v2issueActions.actionsFor(item)` | 不要在视图里重写"能否重试/打包/预览"的判据 |
 | **「下一步」建议**（纯函数） | `web/static/v2/overview-next.js` | `v2next.nextSteps(state, n)` | 只从真实数据推导，**不得编造** |
-| **云端任务表格渲染** | `web/static/v2/cloud-table.js` | `v2cloudTable.render(...)` + `ct*` 系列 | 传输页与控制台「云端任务」分区**共用**，改一处即可 |
+| **云端任务表格渲染** | `web/static/v2/cloud-table.js` | `v2cloudTable.render(...)` + `ct*` 系列 | 传输页与任务表引擎**共用**（控制台已无「云端任务」分区），改一处即可 |
 | **认证**（SproxySig 凭据读写） | `web/static/v2/auth.js` | `v2auth` | 不要绕开它自己拼签名 |
 | **上传并发池** | `web/static/v2/upload-pool.js` | `v2uploadPool` | 多文件上传的并发控制 |
 | **分块上传**（断点续传） | `web/static/v2/upload-chunked.js` | `v2chunked` | 大文件上传统一走它 |
@@ -49,7 +49,7 @@ SPDX-License-Identifier: Apache-2.0
 | **云任务动作编排** | `web/static/v2/cloud-ops.js` | （module.exports） | 纯函数 + 请求编排 |
 | **快捷键 + `aria-live` 播报 + 命令面板** | `web/static/v2/keyboard.js` | （module.exports） | `announce()` 是播报唯一入口。命令面板是 combobox 模式：`role=combobox` + `listbox`/`option` + **`aria-activedescendant` 指向当前高亮项**（只设 `aria-selected` 读屏不会朗读，按 ↑↓ 等于无反馈）；空结果给 `role=status` |
 | **壳层**（路由 / 主题 / 模态自动陷阱 / 导航键盘） | `web/static/v2/shell.js` | （module.exports） | 路由表 `ROUTES` 唯一来源 |
-| **分区左栏（控制台 / 系统两域共用）** | `web/static/v2/console-nav.js` | `v2sectionRail.init/syncCurrent/close/toggle/sectionOrder/setCollapsed` | **唯一实现**，两域各一条左栏：`#/console…` 与 `#/system…`。形态：**可折叠左栏**（展开 216px / 折叠 56px 仅图标，`data-rail-collapsed` + `localStorage` 记忆；`≥1280` 默认展开、`900–1279` 默认折叠）；窄屏（`<900`）**抽屉**（遮罩 + `v2focusTrap` + Esc 关闭归还焦点）。结构门禁 `console-nav.test.js`（两域分组非空 / 分组成员与 IA 一致 / `data-i18n` / 入口与面板一一对应）。**信息架构（2026-12-07）**：控制台=运营（概览/云端任务〔迁移中〕/分享/事项），系统=基础设施（卷/缓存池/Mesh/Hub/巡检/审计/接入/配置/通知）。
+| **分区左栏（控制台 / 系统两域共用）** | `web/static/v2/console-nav.js` | `v2sectionRail.init/syncCurrent/close/toggle/sectionOrder/setCollapsed` | **唯一实现**，两域各一条左栏：`#/console…` 与 `#/system…`。形态：**可折叠左栏**（展开 216px / 折叠 56px 仅图标，`data-rail-collapsed` + `localStorage` 记忆；`≥1280` 默认展开、`900–1279` 默认折叠）；窄屏（`<900`）**抽屉**（遮罩 + `v2focusTrap` + Esc 关闭归还焦点）。结构门禁 `console-nav.test.js`（两域分组非空 / 分组成员与 IA 一致 / `data-i18n` / 入口与面板一一对应）。**信息架构（2026-12-09 完成）**：控制台=运营（概览/分享/事项），系统=基础设施（卷/缓存池/Mesh/Hub/巡检/审计/接入/配置/通知）；**云端任务已并入传输页**（唯一入口 `#/transfer`，旧 `#/console/tasks` 不兼容）。
 | **云端任务表（宿主=传输页，引擎=console.js）** | `web/static/v2/console.js` + `web/static/v2/cloud-table.js` | `window.v2console.loadTasks/setTaskStatus`、`v2cloudTable.perform` | **单一实现**（2026-12-09 片 4）：任务表 DOM 在传输页（`#/transfer`，hash 携带 q/status/vol/size/sort/order/page），但筛选/分页/跨页选择/批量动作/`retry_from_url` 对话框**都只在 console.js 一处**；传输页的 chips/自动刷新只**触发**引擎（`refreshAll`），不再自己取 `/api/cloud/tasks`。控制台左栏已无「云端任务」。服务端缺 `total` 时文案退化为「已加载 N 项」（不得编造总数）。 |
 | **工具层装配**（依赖注入） | `web/static/v2/util.js` | `v2util.configure` / `.dep(name)` | 新工具必须经 `v2util.dep()` 取，**不要**直接互相 `window.v2xxx`（网状依赖） |
 | **卷设置分区**（按卷型渲染表单） | `web/static/v2/volume-settings.js` | （module.exports） | 新卷型加配置**不改路由/前端**，走后端 `registry.SettingsProvider` |
