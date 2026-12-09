@@ -176,8 +176,8 @@ func (s *Service) writeEntries(ctx context.Context, tw *tar.Writer, sources []vo
 func (s *Service) buildManifest(owner string, sources []volumeExportSource, volName string, strict bool) (Manifest, error) {
 	mf := Manifest{Volume: volName}
 	ledger := s.checksums(owner)
-	for _, s := range sources {
-		cs, cerr := fileChecksum(s.root, s.rel)
+	for _, src := range sources {
+		cs, cerr := s.checksumOf(src.root, src.rel)
 		if cerr != nil {
 			if strict {
 				return mf, cerr
@@ -185,13 +185,13 @@ func (s *Service) buildManifest(owner string, sources []volumeExportSource, volN
 			continue // 单文件读失败（并发删）：manifest 缺该条目（宽松）
 		}
 		entry := ManifestEntry{
-			Path:     filepath.ToSlash(s.rel),
-			Size:     s.size,
-			MTime:    s.mtime.UnixNano(),
+			Path:     filepath.ToSlash(src.rel),
+			Size:     src.size,
+			MTime:    src.mtime.UnixNano(),
 			Checksum: cs,
 		}
 		if ledger != nil {
-			if v, ok := ledgerGetVolume(ledger, s.volName, filepath.ToSlash(s.rel)); ok {
+			if v, ok := ledgerGetVolume(ledger, src.volName, filepath.ToSlash(src.rel)); ok {
 				entry.Ledger = v
 			}
 		}

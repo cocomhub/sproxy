@@ -17,7 +17,7 @@ import (
 func TestService_NilSafe(t *testing.T) {
 	t.Parallel()
 	var nils *Service
-	nils.SetDeps(nil, nil, nil, nil, nil, nil, nil, nil)
+	nils.SetDeps(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	if nils.set() != nil || nils.tenant("v", "o") != nil || nils.ownerTenant("o") != nil {
 		t.Fatal("nil Service 的能力访问器应返回 nil")

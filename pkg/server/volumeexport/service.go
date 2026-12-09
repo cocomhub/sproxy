@@ -29,6 +29,7 @@ type Service struct {
 	fileService      func() *files.Service
 	checksumStoreFor func(owner string) ChecksumStore
 	localFileExists  func(volName, owner, rel string) (bool, error)
+	fileChecksum     func(root *storage.Root, rel string) (string, error)
 	logger           *slog.Logger
 	recordAudit      func(ctx context.Context, evt Record)
 }
@@ -50,6 +51,7 @@ func (s *Service) SetDeps(volSet func() *registry.Set,
 	fileService func() *files.Service,
 	checksumStoreFor func(owner string) ChecksumStore,
 	localFileExists func(volName, owner, rel string) (bool, error),
+	fileChecksum func(root *storage.Root, rel string) (string, error),
 	logger *slog.Logger,
 	recordAudit func(context.Context, Record)) {
 	if s == nil {
@@ -57,7 +59,7 @@ func (s *Service) SetDeps(volSet func() *registry.Set,
 	}
 	s.volSet, s.volumeTenant, s.tenantFor = volSet, volumeTenant, tenantFor
 	s.fileService, s.checksumStoreFor = fileService, checksumStoreFor
-	s.localFileExists = localFileExists
+	s.localFileExists, s.fileChecksum = localFileExists, fileChecksum
 	s.logger, s.recordAudit = logger, recordAudit
 }
 
@@ -123,16 +125,6 @@ const (
 	ResultError   = "error"
 )
 
-// fileChecksum 计算文件内容摘要（注入实现：装配层传 FileChecksumRoot）。
-var fileChecksum = func(root *storage.Root, rel string) (string, error) { return "", errNotWired }
-
-// SetFileChecksum 注入文件摘要实现（装配层在 wire 时调用一次；nil ⇒ 保持未注入）。
-func SetFileChecksum(fn func(root *storage.Root, rel string) (string, error)) {
-	if fn != nil {
-		fileChecksum = fn
-	}
-}
-
 // errNotWired 表示能力未注入。
 var errNotWired = errors.New("volumeexport: 能力未注入")
 
@@ -153,3 +145,11 @@ type volumeKeyedGetter interface {
 
 // msgExportUnavailable 是「导出功能未装配」文案。
 const msgExportUnavailable = "卷导出功能未装配"
+
+// checksumOf 计算文件摘要（能力未注入 ⇒ 显式报错，**绝不**静默返回空摘要）。
+func (s *Service) checksumOf(root *storage.Root, rel string) (string, error) {
+	if s == nil || s.fileChecksum == nil {
+		return "", errNotWired
+	}
+	return s.fileChecksum(root, rel)
+}
