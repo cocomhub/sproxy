@@ -281,11 +281,12 @@ func (s *SecretdataFS) reclaimOne(ctx context.Context, c strayMetaCandidate,
 	if derr := s.inner.Delete(ctx, path.Join(c.Container, c.Name)); derr != nil {
 		return it, fmt.Errorf("删除 meta 失败: %w", derr)
 	}
-	if c.duplicateOf != "" {
-		// 冗余 meta：数据由索引内活文件承载 ⇒ **只删 meta blob，绝不删块**。
-		it.Done = true
-		return it, nil
-	}
+	// 冗余 meta（`duplicateOf != ""`）与真残留走**同一段删块逻辑**——区别只在解释，不在安全策略：
+	// 每块仍逐个检查 `liveRefs`（被任何活文件引用 ⇒ 绝不删）。
+	//
+	// 为什么不能"冗余 meta 一律不删块"（真机 2026-12-08 实测）：冗余 meta 的分块在自己的容器里，
+	// 活文件用的是**另一个容器**里的同名块 ⇒ 不删就留下 24-33 个块/文件的**孤儿块**（28 个孤儿、
+	// 数十 GB 级泄漏）。安全判据始终是「无活引用」，不是「meta 是否冗余」。
 	dir := chunkDirOf(c.Container, c.Meta)
 	for _, ci := range c.Meta.Chunks {
 		if ci.FileName == "" {
