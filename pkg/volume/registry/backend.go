@@ -109,6 +109,14 @@ type StrayReclaimReport struct {
 	Skipped []string `json:"skipped,omitempty"`
 }
 
+// GarbageCollector 是可选**后端**能力：执行一次卷内 GC（墓碑 meta + 孤儿块 + 池引用生命周期）。
+//
+// 与 `OrphanChunkReclaimer` 的分工：后者是「显式回收无引用块」（带清单/dry-run）；
+// GC 是**维护工具**（含墓碑 meta 收尾，默认不随进程启动跑），此能力只把它暴露给运维显式触发。
+type GarbageCollector interface {
+	RunGC(ctx context.Context) (deleted int, err error)
+}
+
 // OrphanChunkReclaimer 是可选**后端**能力：回收**无任何 meta 引用**的分块（孤儿块）。
 //
 // 与 `GC()` 的分工：GC 是周期维护工具（默认关闭，含墓碑/池引用等生命周期处理）；本能力是

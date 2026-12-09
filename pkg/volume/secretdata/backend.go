@@ -120,6 +120,9 @@ func (b *backend) ReclaimOrphanChunks(ctx context.Context, backupDir string, dry
 	}, nil
 }
 
+// RunGC 实现 registry.GarbageCollector（显式触发一次卷内 GC）。
+func (b *backend) RunGC(ctx context.Context) (int, error) { return b.fs.GC(ctx) }
+
 // RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
 func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
 

@@ -105,6 +105,32 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
 }
 
+// GCHandler 处理 POST /api/volumes/{name}/gc（显式触发一次卷内 GC：墓碑 meta + 孤儿块）。
+func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "卷审计服务未装配"})
+		return
+	}
+	name := r.PathValue("name")
+	be := s.externalBackend(name)
+	gc, ok := any(be).(registry.GarbageCollector)
+	if !ok || gc == nil {
+		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
+			"error": "该卷后端不支持 GC（501）"})
+		return
+	}
+	deleted, err := gc.RunGC(r.Context())
+	if err != nil {
+		httpjson.Send(w, http.StatusInternalServerError,
+			map[string]any{"success": false, "message": "卷 GC 失败", "error": err.Error()})
+		return
+	}
+	if s.d.RecordAudit != nil {
+		s.d.RecordAudit(r.Context(), "volume_gc", name, fmt.Sprintf("deleted=%d", deleted))
+	}
+	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "deleted": deleted})
+}
+
 // externalBackend 取卷后端（nil 安全）。
 func (s *Service) externalBackend(name string) registry.ExternalBackend {
 	if s == nil || s.d.VolSet == nil {

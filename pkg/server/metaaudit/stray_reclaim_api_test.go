@@ -166,3 +166,39 @@ func TestOrphanReclaimAPI_WriteRequiresBackupDir(t *testing.T) {
 		t.Fatalf("无目录时不得调用后端（backup=%q）", be.backupDir)
 	}
 }
+
+// fakeGCBackend 是 registry.GarbageCollector 的替身。
+type fakeGCBackend struct{ deleted int }
+
+func (f *fakeGCBackend) Close() error                       { return nil }
+func (f *fakeGCBackend) Type() string                       { return "fake" }
+func (f *fakeGCBackend) FS() syncpkg.FS                     { return nil }
+func (f *fakeGCBackend) RunGC(context.Context) (int, error) { return f.deleted, nil }
+
+// TestGCHandler_RunsAndAudits 锁定卷 GC 端点：显式触发 + 留业务审计（R35-b 动作场景证据）。
+func TestGCHandler_RunsAndAudits(t *testing.T) {
+	t.Parallel()
+	be := &fakeGCBackend{deleted: 7}
+	var audited []string
+	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	s := New(Deps{
+		VolSet: func() *registry.Set { return set },
+		RecordAudit: func(_ context.Context, action, object, detail string) {
+			audited = append(audited, action+" "+object+" "+detail)
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/gc", strings.NewReader("{}"))
+	req.SetPathValue("name", "v1")
+	rec := httptest.NewRecorder()
+	s.GCHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"deleted":7`) {
+		t.Fatalf("响应应含删除条数，实得: %s", rec.Body.String())
+	}
+	if len(audited) != 1 || !strings.Contains(audited[0], "volume_gc") {
+		t.Fatalf("必须留业务审计（action=volume_gc），实得 %v", audited)
+	}
+}
