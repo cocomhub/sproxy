@@ -61,7 +61,9 @@
 **真机观察（不完整）**
 - 缓存池已有数千条 clean 条目、约数 GiB 占用，说明池生效；
 - 但 `sproxy_remote_cache_hits_total` 仍为 0：该指标统计 capacity `CachedFS` 命中，**不覆盖** secretdata 窗口下载器的命中；
-- 对一个不在已配置缓存前缀范围内的小文件重复 `/download/chunk`，仍观察到 `rangeGET`；这不能用于判定内层缓存损坏。
+- 对一个测试小文件重复 `/download/chunk` 仍观察到 `rangeGET`；真机日志同时显示该对象被缓存策略拒绝：
+  `cache: 策略判定不缓存 ... reason=private_not_allowed private=true` ⇒ **private 文件按策略不缓存**，
+  这属预期行为，不能用于判定内层缓存损坏；验证必须选非 private、且在缓存前缀规则内的对象。
 
 **验证判据（后续按此执行）**
 1. 选一个**位于缓存前缀规则内**、已被池缓存的 4 MiB 窗口对象；
