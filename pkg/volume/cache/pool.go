@@ -209,7 +209,9 @@ type Pool struct {
 	pinLease time.Duration
 	// deleting 是「数据文件已开始删除、尚未摘状态」的 file 级栅栏（受 mu 保护）：
 	// 读路径 openPinnedEntry 命中 deleting ⇒ 视为 miss（回源），避免返回正在删除的旧内容。
-	deleting map[affinityKey]struct{}
+	// value 是**并发删除操作计数**：两个 purge/invalidate 同时命中同一文件时，先完成者
+	// 不能清掉仍在删除中的栅栏。
+	deleting map[affinityKey]int
 
 	// rebuildMu 串行化启动重建：重建会整体改写状态库与记账，两次并发会互相覆盖；
 	// 独立于 mu，使重建期间 Lookup/BeginWrite 不必等整盘扫描（盘级扫描在 mu 外进行）。
@@ -287,7 +289,7 @@ func Open(cfg Config) (*Pool, error) {
 		available: make(map[int]int64, len(roots)),
 		pending:   make(map[uint64]reservation),
 		pins:      make(map[affinityKey]pinState),
-		deleting:  make(map[affinityKey]struct{}),
+		deleting:  make(map[affinityKey]int),
 		pinLease:  pinLeaseOrDefault(cfg.PinLease),
 	}
 	p.stats.hitLatency = newLatencyHistogram()

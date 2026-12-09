@@ -207,10 +207,10 @@ func (p *Pool) removeMatchedDataFirst(matched []Entry) (removed int, bytes int64
 		return 0, 0, ErrRebuilding
 	}
 	if p.deleting == nil {
-		p.deleting = make(map[affinityKey]struct{}, len(matched))
+		p.deleting = make(map[affinityKey]int, len(matched))
 	}
 	for _, e := range matched {
-		p.deleting[pinKey(e.Ref())] = struct{}{}
+		p.markDeletingLocked(pinKey(e.Ref()))
 	}
 	p.mu.Unlock()
 
@@ -219,7 +219,7 @@ func (p *Pool) removeMatchedDataFirst(matched []Entry) (removed int, bytes int64
 	p.mu.Lock()
 	if p.closed || p.rebuilding.Load() {
 		for _, e := range matched {
-			delete(p.deleting, pinKey(e.Ref()))
+			p.clearDeletingLocked(pinKey(e.Ref()))
 		}
 		p.mu.Unlock()
 		return 0, 0, errors.Join(append(errs, ErrPoolClosed)...)
@@ -231,6 +231,25 @@ func (p *Pool) removeMatchedDataFirst(matched []Entry) (removed int, bytes int64
 	p.unbindGoneFilesLocked(removedEntries)
 	p.mu.Unlock()
 	return removed, bytes, errors.Join(errs...)
+}
+
+// markDeletingLocked 增加一次删除栅栏引用（调用方持 p.mu）。
+func (p *Pool) markDeletingLocked(key affinityKey) {
+	if p.deleting == nil {
+		p.deleting = make(map[affinityKey]int)
+	}
+	p.deleting[key]++
+}
+
+// clearDeletingLocked 释放一次删除栅栏引用；只有最后一个删除操作完成才真正移除
+// （两个并发 purge 删同一文件时，先完成者不能提前放行读路径）。
+func (p *Pool) clearDeletingLocked(key affinityKey) {
+	n := p.deleting[key]
+	if n <= 1 {
+		delete(p.deleting, key)
+		return
+	}
+	p.deleting[key] = n - 1
 }
 
 // deleteMatchedFiles 在池锁外删除物理文件，返回失败集合与错误。
@@ -254,7 +273,7 @@ func (p *Pool) detachUnchangedLocked(matched []Entry, failed map[EntryRef]struct
 	for _, e := range matched {
 		key := pinKey(e.Ref())
 		if _, bad := failed[e.Ref()]; bad {
-			delete(p.deleting, key)
+			p.clearDeletingLocked(key)
 			continue
 		}
 		if cur, ok := p.store.Get(e.Ref()); ok && sameEntrySnapshot(cur, e) {
@@ -264,7 +283,7 @@ func (p *Pool) detachUnchangedLocked(matched []Entry, failed map[EntryRef]struct
 			bytes += nonNegative(e.Size)
 			removed++
 		}
-		delete(p.deleting, key)
+		p.clearDeletingLocked(key)
 	}
 	return removed, bytes, removedEntries
 }
