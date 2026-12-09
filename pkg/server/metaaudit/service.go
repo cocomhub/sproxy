@@ -48,6 +48,8 @@ type Deps struct {
 type Service struct {
 	d    Deps
 	jobs jobreg.Registry
+	// maint 是卷级维护作业互斥（gc / reclaim-*）：同卷只允许一个全卷维护作业在跑。
+	maint maintenanceLock
 }
 
 // New 构造审计服务。
