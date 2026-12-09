@@ -111,7 +111,7 @@ func (us *UploadStore) persistSessionLocked(uploadID string, s *ChunkedUploadSes
 	}
 	snapshot := copySession(s)
 	us.mu.RUnlock()
-	if err := us.persistSnapshot(uploadID, snapshot); err != nil {
+	if err := us.writeSessionJSONIfCurrent(snapshot, s); err != nil {
 		us.logger.Error("持久化 session 失败", "upload_id", uploadID, "error", err)
 	}
 }
@@ -169,15 +169,15 @@ func (us *UploadStore) PersistNowIfCurrent(expect *ChunkedUploadSession) error {
 	defer s.persistMu.Unlock()
 
 	us.mu.RLock()
-	cur := us.sessions[expect.UploadID]
-	us.mu.RUnlock()
-	if cur != s {
+	cur, ok := us.sessions[expect.UploadID]
+	if !ok || cur != s || s.gen != expect.gen {
+		us.mu.RUnlock()
 		return fmt.Errorf("%w: %s", errSessionNotCurrent, expect.UploadID)
 	}
-	if s.gen != expect.gen {
-		return fmt.Errorf("%w: %s", errSessionNotCurrent, expect.UploadID)
-	}
+	// copySession 必须与身份复核同处 us.mu.RLock 内：EndComplete 等写者持 us.mu 写锁，
+	// 否则会与快照读并发（CI -race 的 EndComplete vs copySession）。
 	snapshot := copySession(s)
+	us.mu.RUnlock()
 	return us.writeSessionJSONIfCurrent(snapshot, s)
 }
 
