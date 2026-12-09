@@ -287,6 +287,7 @@ func (s *Service) SearchFiles(w http.ResponseWriter, r *http.Request) {
 		Owner:  s.rt.actorOf(r),
 		Query:  r.URL.Query().Get("q"),
 		Tag:    r.URL.Query().Get("tag"),
+		Volume: r.URL.Query().Get("volume"),
 		Offset: offset,
 		Limit:  limit,
 	})

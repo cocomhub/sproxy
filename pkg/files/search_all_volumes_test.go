@@ -316,3 +316,22 @@ func TestSearch_NotTruncatedWithinBudget(t *testing.T) {
 		t.Fatalf("未达预算不应标 truncated: %+v", res)
 	}
 }
+
+// TestSearch_VolumeFilter 只搜索指定卷（慢卷规避/精确检索）。
+func TestSearch_VolumeFilter(t *testing.T) {
+	t.Parallel()
+	env, _, ext := searchEnv(t)
+	ext.tree[""] = []ExternalEntry{{Name: "ext-a.txt"}, {Name: "ext-b.txt"}}
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: "ext-", Volume: "v-ext"})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(res.Files) != 2 {
+		t.Fatalf("volume 过滤命中 = %d, want 2: %+v", len(res.Files), res.Files)
+	}
+	for _, f := range res.Files {
+		if f.Volume != "v-ext" {
+			t.Fatalf("volume 过滤混入其它卷: %+v", f)
+		}
+	}
+}

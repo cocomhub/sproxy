@@ -1092,8 +1092,17 @@ func (c *FileClient) ListWithPagination(ctx context.Context, offset, limit int, 
 // Search 搜索服务端文件名包含 q 的文件（不区分大小写）。
 // 使用 GET /api/files/search?q=<keyword>，递归搜索全部目录。
 func (c *FileClient) Search(ctx context.Context, q string) ([]FileInfo, error) {
+	return c.SearchInVolume(ctx, q, "")
+}
+
+// SearchInVolume 在指定卷内搜索（volume 空 = 全部卷）。
+func (c *FileClient) SearchInVolume(ctx context.Context, q, volume string) ([]FileInfo, error) {
+	path := "/api/files/search?q=" + url.QueryEscape(q)
+	if volume != "" {
+		path += "&volume=" + url.QueryEscape(volume)
+	}
 	headers := make(http.Header)
-	resp, err := c.doRequest(ctx, "GET", "/api/files/search?q="+url.QueryEscape(q), nil, headers)
+	resp, err := c.doRequest(ctx, "GET", path, nil, headers)
 	if err != nil {
 		return nil, fmt.Errorf(errFmtRequestFailed, err)
 	}

@@ -83,6 +83,9 @@ type SearchQuery struct {
 	Query string
 	// Tag 是标签精确过滤（roadmap 11.10-④）：非空时只返回含该标签的文件。
 	Tag string
+	// Volume 非空时只搜索该卷（空 = 全卷）。用于避免大外部卷拖慢搜索；
+	// 卷不存在/无权限由外部卷候选过滤自然返回空，不泄露存在性。
+	Volume string
 }
 
 // FileStat 是单条目元信息的领域出参（不含任何 HTTP 头：由调用方决定怎么对外表达）。
@@ -484,9 +487,18 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (ListResult, error)
 		return ListResult{Files: []FileInfo{}}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgInvalidPath}
 	}
 	results := s.index.search(owner, qLower, tag, cs)
+	if vol := strings.TrimSpace(q.Volume); vol != "" {
+		filtered := results[:0]
+		for _, f := range results {
+			if f.Volume == vol {
+				filtered = append(filtered, f)
+			}
+		}
+		results = filtered
+	}
 
 	var truncated bool
-	results, truncated = s.appendExternalVolumeHits(ctx, owner, qLower, tag, results)
+	results, truncated = s.appendExternalVolumeHits(ctx, owner, qLower, tag, q.Volume, results)
 
 	// 可选分页（默认 0/0 = 返回全部，兼容既有契约）：Total 恒为全部命中数。
 	total := len(results)
@@ -501,7 +513,7 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (ListResult, error)
 // appendExternalVolumeHits 把 owner 可见**外部卷**的命中项并入 results（设计 2026-10-30 D4）：
 // 经 `VolumeViewLister`（装配层视图，含卷状态缓存）递归列举并聚合；缓存命中后为内存遍历。
 // 标签是本地卷元数据（外部卷无标签语义）⇒ tag 非空时不遍历外部卷。
-func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, tag string, results []FileInfo) ([]FileInfo, bool) {
+func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, tag, volumeFilter string, results []FileInfo) ([]FileInfo, bool) {
 	// 远端卷递归搜索**默认开启**（功能完整性：远端卷文件必须能被搜到）；仅当运维显式
 	// 配置 `volume_state.disable_remote_search: true` 时跳过。成本由
 	// search_external.go 的目录缓存 + 深度/条目/超时三重上限控制。
@@ -521,7 +533,7 @@ func (s *Service) appendExternalVolumeHits(ctx context.Context, owner, qLower, t
 			seenDirs[f.Name] = true
 		}
 	}
-	ext, truncated := s.searchExternalVolumes(ctx, lister, owner, "", qLower, seenDirs)
+	ext, truncated := s.searchExternalVolumes(ctx, lister, owner, strings.TrimSpace(volumeFilter), qLower, seenDirs)
 	results = append(results, ext...)
 	sortSearchResults(results)
 	return results, truncated

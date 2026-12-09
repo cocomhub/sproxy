@@ -14,7 +14,8 @@ import (
 // NewCmdSearch 创建 search 命令的工厂函数。
 // search 命令不依赖当前目录，因此不需要 state.State 参数。
 func NewCmdSearch(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {
-	return &cobra.Command{SilenceUsage: true, SilenceErrors: true,
+	var volume string
+	cmd := &cobra.Command{SilenceUsage: true, SilenceErrors: true,
 		Use:   "search <keyword>",
 		Short: "搜索文件",
 		Long: `搜索 sproxy 服务端上名称匹配的文件。
@@ -30,7 +31,7 @@ func NewCmdSearch(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comma
 				return fmt.Errorf(errFmtInitClient, err)
 			}
 
-			files, err := svc.Search(cmd.Context(), args[0])
+			files, err := svc.SearchInVolume(cmd.Context(), args[0], volume)
 			if err != nil {
 				ios.WriteErrLine("搜索失败: %v", err)
 				return fmt.Errorf("搜索失败: %w", err)
@@ -45,4 +46,6 @@ func NewCmdSearch(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comma
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&volume, "volume", "", "只搜索指定卷（默认全部卷）")
+	return cmd
 }

@@ -36,6 +36,10 @@ const (
 	searchExternalMaxDepth   = 16
 	searchExternalMaxEntries = 50000
 	searchExternalTimeout    = 10 * time.Second
+	// searchExternalVolumeTimeout 是**单卷**遍历上限：全卷搜索并行遍历时，慢卷不应
+	// 独占全局 10s（真机 mydisk 远端遍历触顶使 ALL 搜索恒 10s；--volume baidu 已 21ms）。
+	// 超限仅标 truncated 并保留其它卷结果；需要完整慢卷结果时用 --volume 指定该卷。
+	searchExternalVolumeTimeout = 3 * time.Second
 )
 
 // searchWalkWorkers 是**单卷内**目录遍历的并发上限：远端 ListDir 是主要延迟，
@@ -141,6 +145,8 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 	vol, owner, qLower string, seenDirs map[string]bool,
 ) volumeHits {
+	vctx, cancel := context.WithTimeout(ctx, searchExternalVolumeTimeout)
+	defer cancel()
 	seen := make(map[string]bool, len(seenDirs))
 	for k := range seenDirs {
 		seen[k] = true
@@ -149,7 +155,7 @@ func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 		svc: s, lister: lister, vol: vol, owner: owner, qLower: qLower, seen: seen,
 	}
 	if all, ok := lister.(volumeAllLister); ok {
-		entries, supported, aerr := all.ListAllView(ctx, vol, owner)
+		entries, supported, aerr := all.ListAllView(vctx, vol, owner)
 		if supported && aerr == nil {
 			return w.allEntriesHits(entries)
 		}
@@ -158,20 +164,25 @@ func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 		}
 	}
 	q := newWalkQueue()
+	// 必须先投递根任务再启动 worker：否则 worker 可能在 push 之前看到 outstanding==0
+	// 直接退出，根任务无人消费 ⇒ 只能等超时（并发调度竞态，真机 10s 上限掩盖）。
+	q.push(walkTask{dir: "", depth: 0})
 	var wg sync.WaitGroup
 	for range searchWalkWorkers {
 		wg.Go(func() {
-			w.worker(ctx, q)
+			w.worker(vctx, q)
 		})
 	}
-	q.push(walkTask{dir: "", depth: 0})
 	select {
 	case <-q.done:
-	case <-ctx.Done():
+	case <-vctx.Done():
 	}
-	wg.Wait() // 取消时也必须等 worker 退出，避免返回后仍有 writer
+	wg.Wait()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if errors.Is(vctx.Err(), context.DeadlineExceeded) {
+		w.truncated = true
+	}
 	return volumeHits{files: w.out, used: w.used, truncated: w.truncated}
 }
 
@@ -372,9 +383,8 @@ func (w *volumeWalk) markTruncated() {
 func mergeVolumeHits(results []volumeHits, seenDirs map[string]bool) externalHits {
 	var out externalHits
 	for _, r := range results {
-		if out.truncated {
-			break
-		}
+		// 即使前一卷截断（含单卷 3s 超时）也要继续合并其它卷：慢卷不得吞掉快卷结果。
+		// 全局条目预算仍由 mergeOneVolumeHits 的 out.used 检查兜住。
 		mergeOneVolumeHits(&out, r, seenDirs)
 		if r.truncated {
 			out.truncated = true
