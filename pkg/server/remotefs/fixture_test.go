@@ -95,6 +95,13 @@ type fixture struct {
 // newFixture 由已校验的 cfg 装配夹具（cfg.Volumes[0] 为被测卷）。
 func newFixture(t *testing.T, cfg *config.Config) *fixture {
 	t.Helper()
+	// **每个夹具独占一个 xfer 身份文件**：未指定时 `fixtureRuntime.IdentityPath` 会回落到
+	// `os.TempDir()/sproxy-test-identity.json` —— 那是**进程内所有并行用例共享**的同一个文件，
+	// Windows 上并发「替换身份文件」会 rename 失败（实测 CI：`identity: 替换身份文件: rename …`）。
+	// 放进 t.TempDir() 后各用例互不干扰。
+	if cfg.Hub.XferIdentityFile == "" {
+		cfg.Hub.XferIdentityFile = filepath.Join(t.TempDir(), "xfer-identity.json")
+	}
 	volCfg := cfg.Volumes[0]
 	if err := os.MkdirAll(volCfg.Root, 0o755); err != nil {
 		t.Fatalf("MkdirAll 卷根: %v", err)
