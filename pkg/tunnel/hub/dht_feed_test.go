@@ -55,10 +55,11 @@ func TestHubServer_SetDHT_FeedsRegistration(t *testing.T) {
 		t.Fatalf("expected %q, got %q", RegisterAckOK, string(ack))
 	}
 
-	// 路由表权威（既有行为）。
-	if !rt.Has("node-a") {
-		t.Fatal("node-a 未注册到路由表")
-	}
+	// 路由表权威（既有行为）。**有界等待**：hub 现在「先回发 REG_OK、再入表」
+	// （顺序修正见 handleRegisteredConnection），内存管道上两者相隔几条指令但**不保证**
+	// 读到 REG_OK 时入表已完成。
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second), func() bool { return rt.Has("node-a") },
+		"node-a 未注册到路由表")
 	// DHT 候选喂入。
 	info, lerr := dht.Lookup(ctx, "node-a")
 	if lerr != nil {
@@ -124,10 +125,9 @@ func TestHubServer_SetDHT_SkipsTransientNodes(t *testing.T) {
 		t.Fatalf("expected %q, got %q", RegisterAckOK, string(ack))
 	}
 
-	// 路由表应包含（临时节点也注册，转发寻址用）。
-	if !rt.Has("mesh-tmp-1234abcd5678ef90") {
-		t.Fatal("mesh-tmp-123 应注册到路由表")
-	}
+	// 路由表应包含（临时节点也注册，转发寻址用）。有界等待，理由同上。
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second),
+		func() bool { return rt.Has("mesh-tmp-1234abcd5678ef90") }, "mesh-tmp-123 应注册到路由表")
 	// DHT 不应包含（跳过瞬态临时身份）。
 	if _, lerr := dht.Lookup(ctx, "mesh-tmp-1234abcd5678ef90"); lerr == nil {
 		t.Fatal("瞬态临时节点不应喂入 DHT")
