@@ -57,7 +57,13 @@ type APIReport struct {
 }
 
 // ReportToAPI 把引擎 Report 转成 JSON 友好的 API 报告。
+//
+// nil 安全（判据 16/39）：引擎未执行（装配失败/提前返回）时可能给出 nil 报告，
+// 仍需回一个「全 0」的 API 报告而不是 panic。
 func ReportToAPI(rep *backupengine.Report) *APIReport {
+	if rep == nil {
+		return &APIReport{}
+	}
 	out := &APIReport{
 		Files: rep.Files, Bytes: rep.Bytes,
 		Skipped: rep.Skipped, Failed: rep.Failed, Truncated: rep.Truncated,

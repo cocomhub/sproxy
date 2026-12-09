@@ -300,7 +300,11 @@ func (s *Service) WriteConflictFile(rel string, content []byte) error {
 // rel 是**引擎相对路径**（如 `docs/a.txt`）；writeConflictFile 把它落在 user 桶根下，故
 // 租户根相对键 = `user/<rel>`（与下载路径 `user/<rel>` → `meta/<rel>.meta` 同一键空间）。
 func (s *Service) RelinkConflictMeta(owner, rel string) {
-	tnt := s.tenantFor(owner)
+	// nil 安全（判据 16）：本方法是内部工具函数，可能被零值 Service 调用。
+	if s == nil || s.writeMeta == nil {
+		return
+	}
+	tnt := s.tenant(owner)
 	if tnt == nil || tnt.Root() == nil {
 		return
 	}
