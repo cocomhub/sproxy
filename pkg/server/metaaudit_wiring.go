@@ -31,7 +31,6 @@ func (h *Handlers) ensureMetaAuditService() *metaaudit.Service {
 	return h.metaAuditSvc
 }
 
-// 路由适配：挂文件域路由表以继承分组/包装语义（否则 `route not in file group`）。
 func metaAuditRoute(h *Handlers, w http.ResponseWriter, r *http.Request) {
 	h.ensureMetaAuditService().Handler(w, r)
 }

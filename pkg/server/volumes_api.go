@@ -239,11 +239,8 @@ func (h *Handlers) moveVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	sendJSONResponse(w, resp, status)
 }
 
-// auditVolumeMoveIfFailed 为**失败**的跨卷移动补一条审计（成功路径各分派点已各自埋点）。
-//
-// 设计 §9.1 要求 denied/error 也留痕：此前 ACL 403、源不存在 404、并发 409、容量不足 507
-// 等路径**一条审计都没有** ✗ ⇒ 事后无法回答「谁尝试移动过什么」。收敛为**单一补充点**：
-// 只在顶层分派后按状态码判定，避免在十几处 early return 各写一次。
+// auditVolumeMoveIfFailed 为**失败**的跨卷移动补一条审计（设计 §9.1：denied/error 也留痕）。
+// 成功后按状态码在**单一补充点**判定，避免在十几处 early return 各写一次。
 func (h *Handlers) auditVolumeMoveIfFailed(r *http.Request, remotePath, fromVol, toVol string, status int) {
 	if status == http.StatusOK {
 		return // 成功路径由各自分派点埋点（含 detail 里的字节数）
