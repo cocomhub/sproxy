@@ -50,15 +50,9 @@ func TestV2_ConfigRejectsInvalidNumbers(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+	// 配置分区属「系统」域（2026-12-07 信息架构重构）：直接深链进入。
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system/config", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
-	}
-	// 配置分区：先点分区栏（窄屏折叠），再选「配置」。
-	if err := page.Locator("#v2-cs-nav-toggle").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("展开分区栏: %v", err)
-	}
-	if err := page.Locator("[data-cs=config]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("切到配置分区: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cfg-save", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("配置分区未显示: %v", err)

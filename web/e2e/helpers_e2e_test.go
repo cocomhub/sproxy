@@ -501,16 +501,29 @@ func clickBatchAction(page playwright.Page, selector string) error {
 // 直接 `Locator("[data-cs=x]").Click()` 会因元素不可见而超时。所有用例都必须走这条真实
 // 路径（而不是 JS `.click()` 绕过可见性）——否则「面板打不开」这类缺陷不会被任何用例发现。
 func consoleSectionClick(page playwright.Page, section string) error {
-	toggle := "#v2-cs-nav-toggle"
-	if err := page.Locator(toggle).Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
-		return fmt.Errorf("展开分区栏: %w", err)
+	// 两域左栏（2026-12-07 重构）：控制台（概览/任务/分享/事项）与系统（卷/缓存池/Mesh/Hub/巡检/审计/接入/配置/通知）。
+	systemSections := map[string]bool{
+		"volumes": true, "cache": true, "mesh": true, "hub": true,
+		"verify": true, "audit": true, "access": true, "config": true, "notify": true,
 	}
-	if err := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		return fmt.Errorf("分区浮层未展开: %w", err)
+	prefix := "v2-cs"
+	if systemSections[section] {
+		prefix = "v2-sys"
+		if err := page.Locator(".nav[data-route=system]").Click(
+			playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
+			return fmt.Errorf("进入系统域: %w", err)
+		}
 	}
-	item := `#v2-cs-nav button[data-cs="` + section + `"]`
+	item := `#` + prefix + `-nav button[data-cs="` + section + `"]`
+	// 桌面（≥900px）左栏常驻可直接点；窄屏需先展开抽屉。
 	if err := page.Locator(item).Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
-		return fmt.Errorf("点分区 %s: %w", section, err)
+		if terr := page.Locator("#" + prefix + "-nav-toggle").Click(
+			playwright.LocatorClickOptions{Timeout: e2eTimeout()}); terr != nil {
+			return fmt.Errorf("展开左栏抽屉: %w", terr)
+		}
+		if err2 := page.Locator(item).Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err2 != nil {
+			return fmt.Errorf("点分区 %s: %w", section, err2)
+		}
 	}
 	return nil
 }

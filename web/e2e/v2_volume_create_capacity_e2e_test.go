@@ -57,7 +57,7 @@ func TestV2_CreateVolumeRejectsInvalidCapacity(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/system/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := page.Locator("#v2-vl-create").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {

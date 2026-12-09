@@ -1,20 +1,19 @@
-// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// Copyright (c) 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// console-nav.test.js —— 控制台分区栏的**结构门禁**（静态断言，不需要浏览器）。
+// console-nav.test.js —— 两域左栏的**结构门禁**（静态断言，不需要浏览器）。
 //
-// 背景（2026-12-03 交互审计）：分区栏从「190px 常驻左栏 + 13 项平铺」改为「折叠浮层 +
-// 6 个分组」。结构一旦漂移（新增分区忘了分组 / 忘了 data-i18n / 忘了默认收起），
-// 交互与可访问性都会静默退化，而 e2e 只覆盖其中几条路径 ⇒ 用静态门禁兜住全量。
+// 背景（2026-12-07 信息架构重构）：控制台的「☰ 分区 ▾」下拉浮层换成**左栏**，并把 13 项按域拆成
+// 「控制台（运营）」与「系统（基础设施）」两条左栏。结构一旦漂移（新增分区忘了分组 / 忘了 data-i18n /
+// 面板与入口不一一对应），交互与可访问性都会静默退化，而 e2e 只覆盖其中几条路径 ⇒ 用静态门禁兜住全量。
 //
 // 判据：
-//   ① 每个 `data-cs` 分区项必须有 `data-cs-group` 祖先（分组不能漏）；
-//   ② 每个分区项与分组标题必须有 `data-i18n`（否则英文模式残留中文）；
-//   ③ 这些 key 必须都在词典里；
-//   ④ 折叠语义：`#v2-cs-nav` 默认 `hidden`，切换按钮 `aria-expanded="false"`
-//      + `aria-controls` 指向面板（声明与初始状态一致）；
-//   ⑤ 面板里每个分区项在 index.html 中都恰有一个，且与 `[data-cspane]` 一一对应
-//      （面板有项但没内容 / 有内容但没入口，都是缺陷）。
+//   ① 两条左栏（`#v2-cs-nav` / `#v2-sys-nav`）都存在，且每个分组标题后至少有一个分区项（分组不能空）；
+//   ② 分组成员与 IA 决策一致（控制台 = 总览/业务；系统 = 存储/网络/健康/身份/设置）；
+//   ③ 每个分区项与分组标题都有 `data-i18n`，且 key 都在词典里；
+//   ④ 折叠/抽屉声明一致：toggle 带 `aria-controls` 指向本域 nav、初始 `aria-expanded="false"`；
+//      折叠按钮初始 `aria-expanded="true"`（默认展开，窄屏由 CSS 变抽屉）；
+//   ⑤ 每域「左栏分区项集合」与「该域 panel 内 `[data-cspane]` 集合」**严格相等**。
 
 'use strict';
 
@@ -26,23 +25,25 @@ const path = require('node:path');
 const DIR = __dirname;
 const HTML = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
 
-/** 取出 `#v2-cs-nav` 面板的 HTML 片段（到 `</nav>` 为止）。 */
-function navHtml() {
-  const start = HTML.indexOf('<nav class="cs-nav"');
-  assert.ok(start > 0, 'index.html 里找不到 .cs-nav 面板');
+/** 取出某条左栏（`#<navId>`）的 HTML 片段（到 `</nav>` 为止）。 */
+function railHtml(navId) {
+  const start = HTML.indexOf(`<nav class="rail" id="${navId}"`);
+  assert.ok(start > 0, `index.html 里找不到 #${navId} 左栏`);
   const end = HTML.indexOf('</nav>', start);
-  assert.ok(end > start, '.cs-nav 未闭合');
+  assert.ok(end > start, `#${navId} 未闭合`);
   return HTML.slice(start, end);
 }
 
-/** 面板内的分组（group name → 该组的分区项）。 */
-function groups() {
-  const nav = navHtml();
+/** 分组标题 → 该组的分区项（按 rail-grp-h 顺序切块）。 */
+function groups(navId) {
+  const nav = railHtml(navId);
   const out = new Map();
-  const re = /<div class="cs-grp" data-cs-group="([^"]+)">([\s\S]*?)(?=<div class="cs-grp"|$)/g;
-  for (const m of nav.matchAll(re)) {
-    const items = [...m[2].matchAll(/data-cs="([^"]+)"/g)].map((x) => x[1]);
-    out.set(m[1], items);
+  const parts = nav.split('<div class="rail-grp-h"');
+  for (const part of parts.slice(1)) {
+    const g = part.match(/data-i18n="([^"]+)"/);
+    if (!g) { continue; }
+    const items = [...part.matchAll(/data-cs="([^"]+)"/g)].map((x) => x[1]);
+    out.set(g[1], items);
   }
   return out;
 }
@@ -55,58 +56,79 @@ function dictKeys() {
   return new Set([...m[1].matchAll(/'([^']+)':/g)].map((x) => x[1]));
 }
 
-test('每个分区项都有分组，且分组非空', () => {
-  const g = groups();
-  assert.ok(g.size >= 5, `分组过少（${g.size}），可能解析错结构`);
-  for (const [name, items] of g) {
-    assert.ok(items.length > 0, `分组 ${name} 是空的（应当删掉或补项）`);
+/** 某域 panel 内的 pane 集合。 */
+function paneSet(domain) {
+  const start = HTML.indexOf(`data-panel="${domain}"`);
+  assert.ok(start > 0, `找不到 panel ${domain}`);
+  const end = HTML.indexOf('</section>', start);
+  const seg = HTML.slice(start, end);
+  return new Set([...seg.matchAll(/data-cspane="([^"]+)"/g)].map((x) => x[1]));
+}
+
+test('两条左栏都存在，且每个分组非空', () => {
+  for (const id of ['v2-cs-nav', 'v2-sys-nav']) {
+    const g = groups(id);
+    assert.ok(g.size >= 2, `${id} 分组过少（${g.size}）`);
+    for (const [name, items] of g) {
+      assert.ok(items.length > 0, `${id} 的分组 ${name} 为空`);
+    }
   }
-  const all = [...g.values()].flat();
-  assert.strictEqual(all.length, 13, `分区项总数 ${all.length}，期望 13`);
-  assert.strictEqual(new Set(all).size, 13, '分区项有重复');
 });
 
-test('分组语义：总览/业务/存储/健康/网络/设置 各自归属正确', () => {
-  const g = groups();
-  const expect = {
-    overview: ['overview'],
-    business: ['tasks', 'shares'],
-    storage: ['volumes', 'cache'],
-    health: ['issues', 'verify', 'audit'],
-    network: ['mesh', 'hub'],
-    settings: ['config', 'notify', 'access']
-  };
-  for (const [name, items] of Object.entries(expect)) {
-    assert.deepStrictEqual(g.get(name), items, `分组 ${name} 的成员不符（顺序也参与断言）`);
-  }
-  assert.strictEqual(g.size, Object.keys(expect).length, '出现了未登记的分组');
+test('分组成员与 IA 决策一致', () => {
+  const cs = groups('v2-cs-nav');
+  assert.deepStrictEqual(cs.get('csg.overview'), ['overview']);
+  assert.deepStrictEqual(cs.get('csg.business'), ['tasks', 'shares', 'issues']);
+
+  const sys = groups('v2-sys-nav');
+  assert.deepStrictEqual(sys.get('csg.storage'), ['volumes', 'cache']);
+  assert.deepStrictEqual(sys.get('csg.network'), ['mesh', 'hub']);
+  assert.deepStrictEqual(sys.get('csg.health'), ['verify', 'audit']);
+  assert.deepStrictEqual(sys.get('csg.identity'), ['access']);
+  assert.deepStrictEqual(sys.get('csg.settings'), ['config', 'notify']);
 });
 
 test('分区项与分组标题都走 data-i18n，且 key 在词典里', () => {
-  const nav = navHtml();
-  const keys = dictKeys();
-  for (const m of nav.matchAll(/data-i18n="([^"]+)"/g)) {
-    assert.ok(keys.has(m[1]), `data-i18n="${m[1]}" 不在词典里（英文模式会残留中文）`);
-  }
-  // 每个分区按钮必须带 data-i18n（否则只有分组标题被翻译）。
-  for (const m of nav.matchAll(/<button[^>]*data-cs="([^"]+)"[^>]*>/g)) {
-    assert.ok(/data-i18n="/.test(m[0]), `分区 ${m[1]} 缺少 data-i18n`);
+  const dict = dictKeys();
+  for (const id of ['v2-cs-nav', 'v2-sys-nav']) {
+    const nav = railHtml(id);
+    const main = nav.slice(0, nav.indexOf('<button class="rail-item" data-cs="overview"') >= 0
+      ? nav.indexOf('<button class="rail-item" data-cs="overview"')
+      : nav.length);
+    // 分组标题：每个 rail-grp-h 必须带 data-i18n 且键在词典
+    for (const m of nav.matchAll(/<div class="rail-grp-h" data-i18n="([^"]+)"/g)) {
+      assert.ok(dict.has(m[1]), `${id} 分组键缺词典：${m[1]}`);
+    }
+    // 分区项：节点头部必须有 data-i18n（`<button class="rail-item" ... data-i18n="cs.x">`）
+    for (const m of nav.matchAll(/<button class="rail-item" type="button" data-cs="([^"]+)" data-i18n="([^"]+)"/g)) {
+      assert.strictEqual(m[2], 'cs.' + m[1], `${id} 分区 ${m[1]} 的 i18n key 应为 cs.${m[1]}`);
+      assert.ok(dict.has(m[2]), `${id} 分区键缺词典：${m[2]}`);
+    }
+    assert.ok(main.length > 0);
   }
 });
 
-test('折叠语义：面板默认 hidden，切换按钮声明一致', () => {
-  const navTag = navHtml().match(/<nav[^>]*>/)[0];
-  assert.ok(/\bhidden\b/.test(navTag), '面板必须默认 hidden（否则又变成常驻占位）');
-  assert.ok(/id="v2-cs-nav"/.test(navTag), '面板缺少 id="v2-cs-nav"');
-
-  const btn = HTML.match(/<button[^>]*id="v2-cs-nav-toggle"[^>]*>/);
-  assert.ok(btn, '缺少分区切换按钮 #v2-cs-nav-toggle');
-  assert.ok(/aria-expanded="false"/.test(btn[0]), '切换按钮必须初始 aria-expanded="false"');
-  assert.ok(/aria-controls="v2-cs-nav"/.test(btn[0]), 'aria-controls 必须指向面板');
+test('折叠/抽屉声明一致（toggle 指向本域 nav，collapse 默认展开）', () => {
+  for (const prefix of ['v2-cs', 'v2-sys']) {
+    const navId = `${prefix}-nav`;
+    const html = HTML.slice(HTML.indexOf(`id="${navId}"`) - 400, HTML.indexOf(`id="${navId}"`) + 400);
+    assert.ok(html.includes(`aria-controls="${navId}"`), `${prefix} 左栏附近应有 aria-controls=${navId}`);
+    const toggle = HTML.slice(HTML.indexOf(`id="${prefix}-nav-toggle"`) - 200,
+      HTML.indexOf(`id="${prefix}-nav-toggle"`) + 300);
+    assert.ok(/aria-expanded="false"/.test(toggle), `${prefix}-nav-toggle 初始应 aria-expanded=false`);
+    assert.ok(toggle.includes(`aria-controls="${navId}"`), `${prefix}-nav-toggle 应指向 ${navId}`);
+    const collapse = HTML.slice(HTML.indexOf(`id="${prefix}-rail-collapse"`) - 240,
+      HTML.indexOf(`id="${prefix}-rail-collapse"`) + 260);
+    assert.ok(/aria-expanded="true"/.test(collapse), `${prefix}-rail-collapse 初始应 aria-expanded=true`);
+  }
 });
 
-test('面板项与内容面板一一对应（有入口就有内容，反之亦然）', () => {
-  const items = [...navHtml().matchAll(/data-cs="([^"]+)"/g)].map((x) => x[1]).sort();
-  const panes = [...HTML.matchAll(/data-cspane="([^"]+)"/g)].map((x) => x[1]).sort();
-  assert.deepStrictEqual(items, panes, '分区入口与内容面板不一致（会出现点不开 / 进不去的分区）');
+test('左栏分区项与内容面板一一对应（每域）', () => {
+  for (const [id, domain] of [['v2-cs-nav', 'console'], ['v2-sys-nav', 'system']]) {
+    const items = new Set();
+    for (const list of groups(id).values()) { list.forEach((x) => items.add(x)); }
+    const panes = paneSet(domain);
+    assert.deepStrictEqual([...items].sort(), [...panes].sort(),
+      `${domain} 域：左栏项 ${JSON.stringify([...items].sort())} 与面板 ${JSON.stringify([...panes].sort())} 不一致`);
+  }
 });

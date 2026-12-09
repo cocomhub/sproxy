@@ -6,7 +6,7 @@
 'use strict';
 
 (function () {
-  var ROUTES = ['files', 'transfer', 'trash', 'console'];
+  var ROUTES = ['files', 'transfer', 'trash', 'console', 'system'];
   var DEFAULT_ROUTE = 'files';
   var THEMES = ['light', 'dark'];
   var THEME_KEY = 'sproxy_v2_theme';
@@ -47,7 +47,8 @@
     files: ['文件', '/ 全部卷'],
     transfer: ['传输', '/ 云端任务与任务组'],
     trash: ['回收站', '/ 可恢复已删除文件'],
-    console: ['控制台', '/ 概览']
+    console: ['控制台', '/ 概览'],
+    system: ['系统', '/ 基础设施']
   };
 
   if (typeof module !== 'undefined' && module.exports) {
