@@ -272,8 +272,11 @@ func (p *Pool) detachUnchangedLocked(matched []Entry, failed map[EntryRef]struct
 // sameEntrySnapshot 报告记录在删除窗口内是否**完全未被改写**（含 ETag/Part/恢复标记）。
 // sameEntryRecord 只覆盖核对/补传字段；失效删除必须更严格，避免误摘并发写回的新记录。
 func sameEntrySnapshot(cur, seen Entry) bool {
-	if !sameEntryRecord(cur, seen) || cur.ETag != seen.ETag || cur.RemoteExisted != seen.RemoteExisted ||
-		cur.LegacyPath != seen.LegacyPath || cur.MissingRounds != seen.MissingRounds || cur.StaleRounds != seen.StaleRounds {
+	// 只比较内容/身份：删除窗口内读命中推进 AccessAt、核对推进 LastVerifyAt/MissingRounds/
+	// StaleRounds 都属于“同一份内容”，不能因此让运维删除/清空失败；ETag/Part/LocalHash 等
+	// 真正变化才保留新记录。
+	if !sameEntryContentRecord(cur, seen) || cur.ETag != seen.ETag || cur.RemoteExisted != seen.RemoteExisted ||
+		cur.LegacyPath != seen.LegacyPath {
 		return false
 	}
 	if (cur.Part == nil) != (seen.Part == nil) {
