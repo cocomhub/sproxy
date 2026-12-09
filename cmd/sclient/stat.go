@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/spf13/cobra"
@@ -19,6 +21,11 @@ func NewCmdStat(factory clientfactory.Factory, ios cli.IOStreams, cfgSvc ConfigP
 	}
 	cmd.AddCommand(NewCmdStatServer(factory, ios))
 	cmd.RunE = func(c *cobra.Command, args []string) error {
+		// **不静默忽略参数**（2026-12-10 实测踩坑）：`stat <file>` 曾接受任意参数但只打印
+		// client 状态 ⇒ 用户以为在查该文件。文件元信息已迁移到 `meta`，这里明确指路。
+		if len(args) == 1 && args[0] != "server" {
+			return fmt.Errorf("stat 只接受 `server` 子命令（远端统计）；文件元信息请用 `sclient meta %s`", args[0])
+		}
 		cfg, err := cfgSvc.LoadConfig()
 		if err != nil {
 			return err
