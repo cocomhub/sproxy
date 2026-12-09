@@ -39,7 +39,8 @@ test('展开状态按路径记忆，换目录回到折叠态', () => {
 });
 
 test('每段都带 title（长段被折叠/换行时仍可看全名），且可任意断行', () => {
-  assert.match(view, /a\.title = c\.label;/);
+  // 根段 title 按当前语言生成（applyAttrs 早于渲染，不自己翻会留中文）；其余段直接给全名。
+  assert.match(view, /a\.title = \(c\.path === '' && I && I\.tp\) \? I\.tp\(c\.label\) : c\.label;/);
   assert.match(css, /\.crumbs a, \.crumbs \.crumb-more \{ overflow-wrap: anywhere; \}/);
   assert.match(css, /\.crumbs \.crumb-more \{/, '折叠按钮必须有可见样式（否则像纯文本点不了）');
 });

@@ -28,8 +28,10 @@ test('面包屑从 DOM 取域名与分区名（不查表、不硬编码翻译）
 test('切语言后重算面包屑（否则停留在旧语言）', () => {
   assert.match(src, /addEventListener\('v2:lang'/, '必须监听 v2:lang 重算面包屑');
   const i = src.indexOf("addEventListener('v2:lang'");
-  const seg = src.slice(i, i + 320);
-  assert.match(seg, /crumbText\(domain, pane\)/, '语言切换回调里要用当前 pane 重算');
+  const seg = src.slice(i, i + 900);
+  // 两域都要重算：非当前域的面包屑留在 DOM 里（隐藏），只重算当前域会让英文模式残留中文。
+  assert.match(seg, /crumbText\('console'/, '语言切换要重算控制台面包屑');
+  assert.match(seg, /crumbText\('system'/, '语言切换要重算系统面包屑');
 });
 
 test('面包屑的域名取自标签 span（避免把计数徽标读进名字）', () => {
