@@ -544,6 +544,11 @@ trusted 装饰，测试/生产行为一致）；消费方永远拿不到裸 FS�
 **唯一列举入口**是装配层的 `VolumeViewLister.ListDirView`——本地卷与外部卷共用（键空间由
 `ResolveUserLocation` 统一），`ExternalList`/`ExternalVolumeSource` 已删除并硬禁。
 
+**外部卷搜索加速（2026-12-08）**：search 先尝试可选能力 `ListAllView`（装配层
+`filesVolumeSet`）——当前由 secretdata **内存索引**实现（`ListAllEntries`），该索引本身由
+加密索引快照恢复/写穿维护 ⇒ 搜索不再逐目录远端列举，且**不新增明文目录快照**。其它外部卷/
+未实现能力的装饰链回落既有 `ListDirView` 遍历；预算（50000 条/10s/深度 16）与截断语义不变。
+
 **内存上界（2026-10-30）**：卷状态缓存有**双上限**——目录快照数（`DefaultMaxEntries` 4096）
 与**总条目预算**（`DefaultMaxTotalEntries` 200_000，即所有目录 `entries` 之和）。超预算按 LRU
 淘汰；**单目录快照超过总预算 ⇒ 不缓存**（回源），避免一个十万文件目录挤占全部内存。

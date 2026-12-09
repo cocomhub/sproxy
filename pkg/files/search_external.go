@@ -42,6 +42,12 @@ const (
 // 4 路足以把串行 DFS 的下探延迟压下来，又不易触发网盘限流。
 const searchWalkWorkers = 4
 
+// volumeAllLister 是搜索的**索引直读**可选能力（装配层 filesVolumeSet 实现）：
+// 支持时直接返回卷用户视图内全部条目，免逐目录远端列举；unsupported ⇒ 回落目录遍历。
+type volumeAllLister interface {
+	ListAllView(ctx context.Context, volName, owner string) ([]ExternalEntry, bool, error)
+}
+
 // searchExternalVolumes 遍历 owner 可见的**外部卷**（`HasLocalRoot=false`），按 base name
 // 子串匹配（不区分大小写）返回聚合结果；目录条目只记一次（Volume 空）。
 //
@@ -142,6 +148,15 @@ func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 	w := &volumeWalk{
 		svc: s, lister: lister, vol: vol, owner: owner, qLower: qLower, seen: seen,
 	}
+	if all, ok := lister.(volumeAllLister); ok {
+		entries, supported, aerr := all.ListAllView(ctx, vol, owner)
+		if supported && aerr == nil {
+			return w.allEntriesHits(entries)
+		}
+		if supported && aerr != nil {
+			s.logVolumeViewError(vol, "", aerr)
+		}
+	}
 	q := newWalkQueue()
 	var wg sync.WaitGroup
 	for range searchWalkWorkers {
@@ -225,6 +240,45 @@ func (w *volumeWalk) process(ctx context.Context, t walkTask, q *walkQueue) {
 	}
 }
 
+// allEntriesHits 把索引直读的全部条目转换为搜索命中（复用同一预算与深度语义）。
+func (w *volumeWalk) allEntriesHits(entries []ExternalEntry) volumeHits {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, e := range entries {
+		if !w.takeLocked() {
+			break
+		}
+		w.addAllEntryLocked(e)
+	}
+	return volumeHits{files: w.out, used: w.used, truncated: w.truncated}
+}
+
+// addAllEntryLocked 处理一条索引直读条目（调用方持 w.mu）。
+func (w *volumeWalk) addAllEntryLocked(e ExternalEntry) {
+	rel := e.Path
+	if rel == "" {
+		rel = e.Name
+	}
+	if rel == "" {
+		return
+	}
+	if strings.Count(rel, "/") > searchExternalMaxDepth {
+		w.truncated = true
+		return
+	}
+	if !strings.Contains(strings.ToLower(e.Name), w.qLower) {
+		return
+	}
+	if e.IsDir {
+		if !w.seen[rel] {
+			w.seen[rel] = true
+			w.out = append(w.out, FileInfo{Name: rel, IsDir: true})
+		}
+		return
+	}
+	w.out = append(w.out, FileInfo{Name: rel, Size: e.Size, ModTime: e.MTime, Volume: w.vol, Checksum: e.Checksum})
+}
+
 // walkQueue 是单卷遍历的任务队列（固定 worker 消费；无 sync.Cond）。
 type walkQueue struct {
 	mu          sync.Mutex
@@ -294,6 +348,11 @@ func (q *walkQueue) signal() {
 func (w *volumeWalk) take() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.takeLocked()
+}
+
+// takeLocked 是 take 的无锁版本（调用方持 w.mu）。
+func (w *volumeWalk) takeLocked() bool {
 	if w.used >= searchExternalMaxEntries {
 		w.truncated = true
 		return false
