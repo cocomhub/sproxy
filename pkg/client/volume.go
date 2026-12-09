@@ -586,15 +586,31 @@ func (c *FileClient) ReclaimOrphanChunks(ctx context.Context, volName, backupDir
 	return out.Report, nil
 }
 
-// RunVolumeGC 显式触发一次卷内 GC（墓碑 meta + 孤儿块），返回删除的条目数。
-func (c *FileClient) RunVolumeGC(ctx context.Context, volName string) (int, error) {
+// VolumeGCState 是「触发卷 GC」的一次响应（异步：running ⇒ 后台跑，done ⇒ 有 deleted）。
+type VolumeGCState struct {
+	State     string `json:"state"`
+	Deleted   int    `json:"deleted"`
+	StartedAt string `json:"started_at,omitempty"`
+	EndedAt   string `json:"ended_at,omitempty"`
+}
+
+// TriggerVolumeGC 触发一次卷内 GC（异步；`refresh=true` 即使已完成也重跑）。
+//
+// 必须异步：真机 1091 容器一次 GC 实测 5 分钟，同步响应会撞客户端 300s 超时。
+func (c *FileClient) TriggerVolumeGC(ctx context.Context, volName string, refresh bool) (VolumeGCState, error) {
 	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/gc"
+	if refresh {
+		apiPath += "?refresh=1"
+	}
 	var out struct {
-		Success bool `json:"success"`
-		Deleted int  `json:"deleted"`
+		Success   bool   `json:"success"`
+		State     string `json:"state"`
+		Deleted   int    `json:"deleted"`
+		StartedAt string `json:"started_at"`
+		EndedAt   string `json:"ended_at"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, apiPath, map[string]any{}, &out); err != nil {
-		return 0, err
+		return VolumeGCState{}, err
 	}
-	return out.Deleted, nil
+	return VolumeGCState{State: out.State, Deleted: out.Deleted, StartedAt: out.StartedAt, EndedAt: out.EndedAt}, nil
 }

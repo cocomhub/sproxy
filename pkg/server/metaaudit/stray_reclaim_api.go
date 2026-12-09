@@ -9,9 +9,11 @@ package metaaudit
 // （服务端先备份 meta blob 再删），并由装配层写业务审计。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -105,7 +107,11 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "report": rep})
 }
 
-// GCHandler 处理 POST /api/volumes/{name}/gc（显式触发一次卷内 GC：墓碑 meta + 孤儿块）。
+// GCHandler 处理 POST /api/volumes/{name}/gc —— **异步**触发一次卷内 GC。
+//
+// 语义（与 meta-audit/orphans 一致）：首次或 `?refresh=1` ⇒ 202 running（后台跑）；
+// 完成 ⇒ 200 `{deleted}`；失败 ⇒ 503。必须异步：真机 1091 容器一次 GC 实测 5 分钟，
+// 同步响应会撞客户端 300s 超时（用户看到失败、服务端其实成功）。
 func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "卷审计服务未装配"})
@@ -119,16 +125,30 @@ func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 			"error": "该卷后端不支持 GC（501）"})
 		return
 	}
-	deleted, err := gc.RunGC(r.Context())
-	if err != nil {
-		httpjson.Send(w, http.StatusInternalServerError,
-			map[string]any{"success": false, "message": "卷 GC 失败", "error": err.Error()})
+	job := s.gcJobFor(name)
+	st := job.Snapshot()
+	refresh := r.URL.Query().Get("refresh") == "1"
+	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+		job.Start("卷 GC", func(ctx context.Context) (int, error) {
+			n, err := gc.RunGC(ctx)
+			if err == nil && s.d.RecordAudit != nil {
+				s.d.RecordAudit(ctx, "volume_gc", name, fmt.Sprintf("deleted=%d", n))
+			}
+			return n, err
+		}, s.d.Logger)
+		st = job.Snapshot()
+	}
+	if st.Running {
+		httpjson.Send(w, http.StatusAccepted, map[string]any{"success": true, "state": "running",
+			"started_at": st.StartedAt.UTC().Format(time.RFC3339)})
 		return
 	}
-	if s.d.RecordAudit != nil {
-		s.d.RecordAudit(r.Context(), "volume_gc", name, fmt.Sprintf("deleted=%d", deleted))
+	if st.Err != "" {
+		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "state": "failed", "message": st.Err})
+		return
 	}
-	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "deleted": deleted})
+	httpjson.Send(w, http.StatusOK, map[string]any{"success": true, "state": "done", "deleted": st.Result,
+		"ended_at": st.EndedAt.UTC().Format(time.RFC3339)})
 }
 
 // externalBackend 取卷后端（nil 安全）。

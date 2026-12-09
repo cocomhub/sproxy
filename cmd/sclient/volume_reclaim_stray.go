@@ -15,9 +15,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/spf13/cobra"
 )
 
@@ -109,22 +112,65 @@ GC 是维护工具，还会收尾**墓碑 meta**（Deleted=true）与池引用�
 			if err != nil {
 				return err
 			}
-			n, gerr := c.RunVolumeGC(cmd.Context(), volume)
-			if gerr != nil {
-				return gerr
-			}
-			if jsonOut {
-				b, _ := json.MarshalIndent(map[string]any{"volume": volume, "deleted": n}, "", "  ")
-				ios.WriteOutLine("%s", string(b))
-				return nil
-			}
-			ios.WriteOutLine("卷 %s  GC 完成：删除 %d 个条目", volume, n)
-			return nil
+			return pollVolumeGC(cmd, ios, c, volume, jsonOut)
 		},
 	}
 	cmd.Flags().StringVar(&volume, "volume", "", "卷名（必填）")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "输出原始 JSON")
 	return cmd
+}
+
+// pollVolumeGC 触发并**等待**卷 GC（服务端异步：202 running ⇒ 轮询到 done/failed）。
+//
+// 为什么必须轮询（真机 2026-12-09）：1091 容器一次 GC 实测 5m0.0s，同步请求会撞客户端 300s
+// 超时 —— 用户看到失败、服务端其实刚返回 200（重试还可能重复执行）。
+func pollVolumeGC(cmd *cobra.Command, ios cli.IOStreams, c *client.FileClient, volume string, jsonOut bool) error {
+	ctx := cmd.Context()
+	st, err := c.TriggerVolumeGC(ctx, volume, true)
+	if err != nil {
+		return err
+	}
+	var printer jobStatePrinter
+	report := func() {
+		body, _ := json.Marshal(map[string]any{"state": st.State, "started_at": st.StartedAt})
+		if txt, ok := printer.Next(body, gcStatusCode(st.State)); ok {
+			ios.WriteOutLine("%s", txt)
+		}
+	}
+	report()
+	for st.State == "running" {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+		if st, err = c.TriggerVolumeGC(ctx, volume, false); err != nil {
+			return err
+		}
+		report()
+	}
+	if st.State == "failed" {
+		return fmt.Errorf("卷 %s GC 失败（见服务端日志）", volume)
+	}
+	if jsonOut {
+		b, _ := json.MarshalIndent(st, "", "  ")
+		ios.WriteOutLine("%s", string(b))
+		return nil
+	}
+	ios.WriteOutLine("卷 %s  GC 完成：删除 %d 个条目", volume, st.Deleted)
+	return nil
+}
+
+// gcStatusCode 把异步状态映射成 HTTP 语义（供 jobStatePrinter 判定"终态必须打印"）。
+func gcStatusCode(state string) int {
+	switch state {
+	case "running":
+		return http.StatusAccepted
+	case "failed":
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusOK
+	}
 }
 
 // reclaimOpts 是两条回收命令的参数集合（S107：参数收敛）。

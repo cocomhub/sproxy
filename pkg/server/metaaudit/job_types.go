@@ -14,4 +14,6 @@ import (
 type (
 	orphanAuditJob = asyncjob.Job[syncpkg.OrphanReport]
 	metaAuditJob   = asyncjob.Job[syncpkg.MetaAuditReport]
+	// gcJob 的 T=int：完成的「结果」就是删除的条目数（GC 是重操作，必须异步）。
+	gcJob = asyncjob.Job[int]
 )
