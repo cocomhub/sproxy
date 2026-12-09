@@ -59,10 +59,35 @@
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
+  /**
+   * isTyping 判断「用户正在**输入文本**」，用于决定是否让出快捷键。
+   *
+   * 为什么改成按 type 细分（2026-12-07，人工使用体验）：此前任何 `<input>` 都算 typing ⇒
+   * 焦点落在**行内复选框**（`input.cb`）上时，`j / k / x` 全部失效 —— 键盘用户 Tab 到某行的勾选框后，
+   * 行导航突然"死掉"，只能再 Tab 出去才能继续（很困惑）。
+   * 复选框/单选框/按钮类控件不消费字符键，不应让出快捷键；文本类控件仍然让出（否则会打断输入）。
+   *
+   * @param {Element} t
+   * @returns {boolean}
+   */
   function isTyping(t) {
     if (!t) { return false; }
     var tag = (t.tagName || '').toLowerCase();
-    return tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable;
+    if (tag === 'textarea' || tag === 'select' || t.isContentEditable) { return true; }
+    if (tag !== 'input') { return false; }
+    var type = ((t.getAttribute && t.getAttribute('type')) || 'text').toLowerCase();
+    // 非文本录入的 input 类型：不消费字符键 ⇒ 不让出快捷键（Enter 由下方单独判断，交给原生行为）。
+    var nonText = ['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'];
+    return nonText.indexOf(type) < 0;
+  }
+
+  /** isFormControl 判断焦点是否在原生表单控件上（它的 Enter 有自己的语义，不能抢）。 */
+  function isFormControl(t) {
+    if (!t) { return false; }
+    var tag = (t.tagName || '').toLowerCase();
+    if (tag === 'button' || tag === 'a') { return true; }
+    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') { return false; }
+    return true;
   }
 
   function announce(text) {
@@ -256,9 +281,19 @@
   function moveRow(delta) {
     var rows = document.querySelectorAll('#v2-file-body tr[data-name]');
     if (!rows.length) { return; }
+    // 起点优先取**焦点实际所在行**（2026-12-07）：此前只看 `.row-focus` 标记，
+    // 用户 Tab 到第 5 行的按钮后再按 j，会从上一次 j/k 停留的位置继续 —— 与自己所在位置脱节。
     var cur = -1;
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].classList.contains('row-focus')) { cur = i; break; }
+    var ae = document.activeElement;
+    if (ae && ae.closest) {
+      for (var ai = 0; ai < rows.length; ai++) {
+        if (rows[ai] === ae || rows[ai].contains(ae)) { cur = ai; break; }
+      }
+    }
+    if (cur < 0) {
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].classList.contains('row-focus')) { cur = i; break; }
+      }
     }
     var next = cur < 0 ? (delta > 0 ? 0 : rows.length - 1) : (cur + delta);
     next = clampIndex(next, rows.length);
@@ -383,7 +418,8 @@
       if (ev.key === 'j') { ev.preventDefault(); moveRow(1); return; }
       if (ev.key === 'k') { ev.preventDefault(); moveRow(-1); return; }
       if (ev.key === 'x') { ev.preventDefault(); toggleRowSelection(); return; }
-      if (ev.key === 'Enter' && focusedRow()) { ev.preventDefault(); openRow(); return; }
+      // Enter 在原生控件上（复选框切换 / 按钮激活 / 链接跳转）有自己的语义，不能被我们抢走。
+      if (ev.key === 'Enter' && !isFormControl(ev.target) && focusedRow()) { ev.preventDefault(); openRow(); return; }
     }
   }
 
