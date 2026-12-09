@@ -63,12 +63,28 @@ func RenameWithRetry(rename func(tmp, dst string) error, tmp, dst string) error 
 //
 // 调用方负责父目录存在（各处的 MkdirAll 语义与权限不同，统一做主目录创建反而会掩盖差异）。
 func Write(path string, perm fs.FileMode, write func(io.Writer) error) error {
-	return writeWith(path, perm, write, os.Rename)
+	return writeWithCommit(path, perm, write, func(tmp string) error {
+		return RenameWithRetry(os.Rename, tmp, path)
+	})
+}
+
+// WriteWithCommit 与 Write 相同，但把「临时文件已 fsync/close 之后」的提交动作交给
+// commit（参数是临时文件路径）。调用方可在 commit 内做**最终身份校验**并原子 rename，
+// 从而把「写文件」与「提交目标」分离：校验与 rename 之间不会插入新的覆盖者。
+// commit 返回错误时临时文件仍会被清理，目标保持原样。
+func WriteWithCommit(path string, perm fs.FileMode, write func(io.Writer) error, commit func(tmp string) error) error {
+	return writeWithCommit(path, perm, write, commit)
 }
 
 // writeWith 是 Write 的可注入 rename 版本（仅包内测试用：确定性模拟「rename 持续失败」
 // ——Windows 句柄占用无法在 POSIX 复现，也不宜用全局可变态注入）。
 func writeWith(path string, perm fs.FileMode, write func(io.Writer) error, rename func(tmp, dst string) error) error {
+	return writeWithCommit(path, perm, write, func(tmp string) error {
+		return RenameWithRetry(rename, tmp, path)
+	})
+}
+
+func writeWithCommit(path string, perm fs.FileMode, write func(io.Writer) error, commit func(tmp string) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp*")
 	if err != nil {
@@ -92,7 +108,7 @@ func writeWith(path string, perm fs.FileMode, write func(io.Writer) error, renam
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("原子写入 %s: 关闭临时文件: %w", path, err)
 	}
-	if err := RenameWithRetry(rename, tmpName, path); err != nil {
+	if err := commit(tmpName); err != nil {
 		return fmt.Errorf("原子写入 %s: %w", path, err)
 	}
 	return nil

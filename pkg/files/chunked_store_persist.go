@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,7 +178,32 @@ func (us *UploadStore) PersistNowIfCurrent(expect *ChunkedUploadSession) error {
 		return fmt.Errorf("%w: %s", errSessionNotCurrent, expect.UploadID)
 	}
 	snapshot := copySession(s)
-	return us.persistSnapshot(expect.UploadID, snapshot)
+	return us.writeSessionJSONIfCurrent(snapshot, s)
+}
+
+// writeSessionJSONIfCurrent 是「写临时文件 → 最终身份复核 → 原子 rename」的持久化入口。
+//
+// 为什么不能在 copySession 之后只复核一次就写：复核与 rename 之间仍可能插入同 id 新会话，
+// 旧快照随后覆盖新 session.json。这里把身份复核放在 commit 回调内（rename 前），并持有
+// us.mu.RLock 覆盖「复核 + rename」窗口；新会话创建需要 us.mu 写锁，无法插入。
+func (us *UploadStore) writeSessionJSONIfCurrent(snapshot, expect *ChunkedUploadSession) error {
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return fmt.Errorf("序列化 session 失败: %w", err)
+	}
+	dir := filepath.Join(us.baseDir, snapshot.UploadID)
+	finalPath := filepath.Join(dir, "session.json")
+	return atomicfile.WriteWithCommit(finalPath, 0o644, func(w io.Writer) error {
+		_, werr := w.Write(data)
+		return werr
+	}, func(tmp string) error {
+		us.mu.RLock()
+		defer us.mu.RUnlock()
+		if cur, ok := us.sessions[snapshot.UploadID]; !ok || cur != expect {
+			return fmt.Errorf("%w: %s", errSessionNotCurrent, snapshot.UploadID)
+		}
+		return atomicfile.RenameWithRetry(os.Rename, tmp, finalPath)
+	})
 }
 
 // persistSnapshot 是「拍完快照之后」的统一写入口：调用方已持会话内嵌锁（s.persistMu）并拍好快照，
