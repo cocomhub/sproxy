@@ -803,10 +803,52 @@
         if (narrowMQ.addEventListener) { narrowMQ.addEventListener('change', onMQ); }
         else if (narrowMQ.addListener) { narrowMQ.addListener(onMQ); }
       }
+      /**
+       * menuItems 返回菜单里**当前可聚焦**的项（禁用项跳过 —— 未勾选文件时三个按钮都禁用）。
+       *
+       * 键盘支持（2026-12-07，人工使用体验）：`role="menu"` 的语义要求 ↑/↓ 在项之间移动、
+       * Home/End 跳首尾、Esc 关闭并把焦点还给触发按钮。此前只有「点开 + Tab」，且**禁用项**
+       * 会被 Tab 跳过却没有替代路径 —— 键盘用户打开菜单后可能一个可聚焦项都没有（焦点仍在 toggle 上）。
+       */
+      var menuItems = function () {
+        var box = el('v2-more-menu');
+        if (!box) { return []; }
+        return Array.prototype.slice.call(box.querySelectorAll('button')).filter(function (b) {
+          return b && !b.disabled && !b.hidden;
+        });
+      };
+      var focusItem = function (idx) {
+        var items = menuItems();
+        if (!items.length) { return; }
+        var n = ((idx % items.length) + items.length) % items.length;
+        items[n].focus();
+      };
       moreToggle.addEventListener('click', function (e) {
         e.stopPropagation();
         moreWrap.classList.toggle('open');
         syncExpanded();
+      });
+      // 键盘：在 toggle 上按 ↓/↑ 直接展开并把焦点送进菜单（菜单按钮的通用期待）。
+      moreToggle.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { return; }
+        e.preventDefault();
+        moreWrap.classList.add('open');
+        syncExpanded();
+        focusItem(e.key === 'ArrowDown' ? 0 : -1);
+      });
+      // 菜单内的方向键 / Home / End。
+      moreWrap.addEventListener('keydown', function (e) {
+        // toggle 自己处理 ↓/↑（展开 + 送焦点进菜单）；这里必须跳过，否则同一次按键会被处理两次
+        // （实测：↓ 从 toggle 冒泡到这里，cur=0 ⇒ 又往后跳一项，焦点落到第二项）。
+        if (e.target === moreToggle) { return; }
+        if (!moreWrap.classList.contains('open')) { return; }
+        var items = menuItems();
+        if (!items.length) { return; }
+        var cur = items.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') { e.preventDefault(); focusItem(cur < 0 ? 0 : cur + 1); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); focusItem(cur < 0 ? -1 : cur - 1); return; }
+        if (e.key === 'Home') { e.preventDefault(); focusItem(0); return; }
+        if (e.key === 'End') { e.preventDefault(); focusItem(-1); return; }
       });
       // 点菜单项后收起（否则菜单挡住表格）。
       moreWrap.addEventListener('click', function (e) {
