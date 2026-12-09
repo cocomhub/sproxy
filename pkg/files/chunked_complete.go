@@ -78,6 +78,10 @@ func (s *Service) validateCompleteSession(w http.ResponseWriter, store *UploadSt
 // 文件在会话定卷（session.Volume；空 = 默认卷）的 user 桶——mtime 须经该卷租户；checksum
 // 台账按**卷维度**记录（§15.1.1：同名文件跨卷不互相覆盖）。
 func (s *Service) recordCompleteMetadata(owner, uploadID string, session *ChunkedUploadSession, finalChecksum string) {
+	// 本地 rename / 外部转存已成功 ⇒ 会话必须进入 Completed，元数据只是 best-effort。
+	// 不能在各早退分支各自 return（租户不可用/文件名映射失败会留下
+	// Completed=false ∧ 临时文件已不在的死会话）。
+	defer s.finishSessionAfterComplete(owner, uploadID)
 	// 在途临时文件在 **staging 卷**（本地卷目标 = 目标卷；外部卷目标 = 默认卷）。
 	// checksum 台账按**目标卷**（session.Volume）维度记录 ⇒ 跨卷同名互不覆盖。
 	if cs := s.rt.checksumStore(owner); cs != nil {
@@ -93,7 +97,6 @@ func (s *Service) recordCompleteMetadata(owner, uploadID string, session *Chunke
 	// 会得到两条噪音告警
 	// （`chtimesat user/...: no such file` / sidecar 写入失败）且无任何真实作用。
 	if session.ExternalTarget {
-		s.finishSessionAfterComplete(owner, uploadID)
 		return
 	}
 
@@ -117,7 +120,6 @@ func (s *Service) recordCompleteMetadata(owner, uploadID string, session *Chunke
 			s.rt.logger().Warn("可信卷 meta 落盘失败（分块上传，读侧将不校验）", "file_name", session.Filename, "error", mErr)
 		}
 	}
-	s.finishSessionAfterComplete(owner, uploadID)
 }
 
 // finishSessionAfterComplete 标记会话完成并延迟清理（本地卷与外部卷目标共用）。
