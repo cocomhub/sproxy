@@ -1097,9 +1097,17 @@ func (c *FileClient) Search(ctx context.Context, q string) ([]FileInfo, error) {
 
 // SearchInVolume 在指定卷内搜索（volume 空 = 全部卷）。
 func (c *FileClient) SearchInVolume(ctx context.Context, q, volume string) ([]FileInfo, error) {
+	return c.SearchInVolumeTimeout(ctx, q, volume, 0)
+}
+
+// SearchInVolumeTimeout 在指定卷内搜索，timeout>0 时覆盖服务端单卷遍历默认上限（3s）。
+func (c *FileClient) SearchInVolumeTimeout(ctx context.Context, q, volume string, timeout time.Duration) ([]FileInfo, error) {
 	path := "/api/files/search?q=" + url.QueryEscape(q)
 	if volume != "" {
 		path += "&volume=" + url.QueryEscape(volume)
+	}
+	if timeout > 0 {
+		path += "&timeout=" + url.QueryEscape(timeout.String())
 	}
 	headers := make(http.Header)
 	resp, err := c.doRequest(ctx, "GET", path, nil, headers)

@@ -283,13 +283,23 @@ func (s *Service) SearchFiles(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("offset") != "" || r.URL.Query().Get("limit") != "" {
 		offset, limit = parsePagination(r)
 	}
+	var volumeTimeout time.Duration
+	if raw := r.URL.Query().Get("timeout"); raw != "" {
+		d, terr := time.ParseDuration(raw)
+		if terr != nil || d <= 0 {
+			s.sendJSON(w, ListResponse{Files: []FileInfo{}}, http.StatusBadRequest)
+			return
+		}
+		volumeTimeout = d
+	}
 	res, err := s.Search(r.Context(), SearchQuery{
-		Owner:  s.rt.actorOf(r),
-		Query:  r.URL.Query().Get("q"),
-		Tag:    r.URL.Query().Get("tag"),
-		Volume: r.URL.Query().Get("volume"),
-		Offset: offset,
-		Limit:  limit,
+		Owner:         s.rt.actorOf(r),
+		Query:         r.URL.Query().Get("q"),
+		Tag:           r.URL.Query().Get("tag"),
+		Volume:        r.URL.Query().Get("volume"),
+		VolumeTimeout: volumeTimeout,
+		Offset:        offset,
+		Limit:         limit,
 	})
 	if err != nil {
 		// 既有形状：搜索失败一律只回 files:[]（search 路径没有 404 分支）。

@@ -127,3 +127,17 @@ func TestService_SearchFiles_MultiVolume(t *testing.T) {
 		t.Fatalf("d.txt 条目=%+v want Volume=disk2", d)
 	}
 }
+
+// TestService_SearchFiles_TimeoutParam 覆盖显式 timeout：非法值 400；合法值不改变结果。
+func TestService_SearchFiles_TimeoutParam(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	rr := env.serve(env.svc.SearchFiles, "alice", "GET", "/api/files/search?q=a&timeout=bad")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("非法 timeout 应 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+	rr = env.serve(env.svc.SearchFiles, "alice", "GET", "/api/files/search?q=a&timeout=5s")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("合法 timeout 应 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
