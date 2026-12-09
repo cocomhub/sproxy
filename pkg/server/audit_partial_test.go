@@ -45,7 +45,7 @@ func TestReadAuditColdFrom_ReportsDegradedWhenFSFails(t *testing.T) {
 	warn := func(string, error) {}
 	for _, newestFirst := range []bool{true, false} {
 		entries, degraded := readAuditColdFrom(context.Background(), newFailingListFS(t),
-			audit.EntryFilter{}, 10, 0, newestFirst, warn)
+			audit.EntryFilter{}, auditColdRead{limit: 10, newestFirst: newestFirst}, warn)
 		if len(entries) != 0 {
 			t.Fatalf("读取失败不应返回条目（newestFirst=%v）: %+v", newestFirst, entries)
 		}

@@ -55,6 +55,12 @@ func segmentNameMatches(name string) bool {
 //
 // 只做 Stat + 有界首/尾探测 ⇒ 每文件少量小读，不把内容读进内存 ✓。
 func ListCold(ctx context.Context, fs syncpkg.FS, root string) ([]ColdSegment, error) {
+	return ListColdCached(ctx, fs, root, nil)
+}
+
+// ListColdCached 与 ListCold 相同，但复用 ColdMetaCache 跳过未变化冷段的首/尾时间探测。
+// 仍会 WalkEntries 发现新段/删除段；cache 只减少每段的两次区间读。
+func ListColdCached(ctx context.Context, fs syncpkg.FS, root string, cache *ColdMetaCache) ([]ColdSegment, error) {
 	if fs == nil {
 		return nil, fmt.Errorf("audit: ListCold 需要 pkg/sync.FS")
 	}
@@ -75,7 +81,12 @@ func ListCold(ctx context.Context, fs syncpkg.FS, root string) ([]ColdSegment, e
 			continue
 		}
 		seg := ColdSegment{Path: e.Path, Size: e.Size, Index: archiveIndex(name)}
-		seg.First, seg.Last = probeSegmentTimes(ctx, fs, seg.Path, seg.Size)
+		if first, last, ok := cache.lookup(seg.Path, seg.Size, e.MTime); ok {
+			seg.First, seg.Last = first, last
+		} else {
+			seg.First, seg.Last = probeSegmentTimes(ctx, fs, seg.Path, seg.Size)
+			cache.put(seg.Path, seg.Size, e.MTime, seg.First, seg.Last)
+		}
 		out = append(out, seg)
 	}
 	sort.SliceStable(out, func(i, k int) bool {
@@ -254,13 +265,18 @@ const tailChunkBytes = 256 << 10
 // 实现要点：按段内最后一条时间**倒序**处理；每段只取「还缺多少条」（`need`）为止，
 // 因此 `limit` 小 ⇒ 只读一块；过滤不匹配时才继续向前扩展（最坏与旧实现同级）。
 func ReadTailCold(ctx context.Context, fs syncpkg.FS, roots []string, f EntryFilter, limit int) ([]Entry, error) {
+	return ReadTailColdCached(ctx, fs, roots, f, limit, nil)
+}
+
+// ReadTailColdCached 与 ReadTailCold 相同，但复用冷段元数据缓存。
+func ReadTailColdCached(ctx context.Context, fs syncpkg.FS, roots []string, f EntryFilter, limit int, cache *ColdMetaCache) ([]Entry, error) {
 	if fs == nil {
 		return nil, fmt.Errorf("audit: ReadTailCold 需要 pkg/sync.FS")
 	}
 	if limit <= 0 {
 		return nil, nil
 	}
-	segs, err := newestFirstColdSegments(ctx, fs, roots)
+	segs, err := newestFirstColdSegments(ctx, fs, roots, cache)
 	if err != nil {
 		return nil, err
 	}
@@ -295,10 +311,10 @@ func ReadTailCold(ctx context.Context, fs syncpkg.FS, roots []string, f EntryFil
 
 // newestFirstColdSegments 汇总所有 root 的冷段，按段内最后一条时间**倒序**（无额外 IO：
 // ListCold 已探测 First/Last）。
-func newestFirstColdSegments(ctx context.Context, fs syncpkg.FS, roots []string) ([]ColdSegment, error) {
+func newestFirstColdSegments(ctx context.Context, fs syncpkg.FS, roots []string, cache *ColdMetaCache) ([]ColdSegment, error) {
 	var segs []ColdSegment
 	for _, root := range roots {
-		part, err := ListCold(ctx, fs, root)
+		part, err := ListColdCached(ctx, fs, root, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -458,9 +474,14 @@ func PurgeCold(ctx context.Context, fs syncpkg.FS, root string, cutoff time.Time
 // **收敛点**：热段走 `FileJournal.Read`，冷段走本函数；两者共用 `EntryFilter.Match` +
 // `decodeSegmentLine` ⇒ 过滤/解码只有一份实现 ✓。
 func QueryCold(ctx context.Context, fs syncpkg.FS, roots []string, f EntryFilter, limit int) ([]Entry, error) {
+	return QueryColdCached(ctx, fs, roots, f, limit, nil)
+}
+
+// QueryColdCached 与 QueryCold 相同，但复用冷段元数据缓存。
+func QueryColdCached(ctx context.Context, fs syncpkg.FS, roots []string, f EntryFilter, limit int, cache *ColdMetaCache) ([]Entry, error) {
 	var out []Entry
 	for _, root := range roots {
-		segs, err := ListCold(ctx, fs, root)
+		segs, err := ListColdCached(ctx, fs, root, cache)
 		if err != nil {
 			return nil, err
 		}
