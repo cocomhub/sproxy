@@ -173,7 +173,9 @@ func runInsecureCommandSuite(t *testing.T, env *insecureEnv) {
 		{"ls", []string{"ls"}},
 		{"tree", []string{"tree"}},
 		{"search", []string{"search", "seed"}},
-		{"stat", []string{"stat", "seed.txt"}},
+		// stat 的语义是「client 状态 / stat server（远端统计）」；文件元信息在 meta（下方）。
+		{"stat", []string{"stat"}},
+		{"stat-server", []string{"stat", "server"}},
 		{"meta", []string{"meta", "seed.txt"}},
 		{"du", []string{"du"}},
 		{"df", []string{"df"}},

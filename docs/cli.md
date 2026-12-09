@@ -325,7 +325,8 @@ sclient mv <from> <to>
 ### stat
 
 ```bash
-sclient stat <filename>
+sclient stat                 # 本地 client 状态；`stat server` 看远端统计
+sclient meta <filename>      # 文件元信息（stat <file> 已迁移到 meta）
 ```
 
 输出文件 size、checksum、mod_time。不下载内容。
