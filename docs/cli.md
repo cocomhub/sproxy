@@ -1076,11 +1076,12 @@ sclient upgrade --force          # 跳过版本比较强制升级
 ### search
 
 ```bash
-sclient search <keyword> [--volume <卷名>]
+sclient search <keyword> [--volume <卷名>] [--timeout <duration>]
 ```
 
 - 递归搜索文件名中包含 `<keyword>` 的文件（不区分大小写）
 - `--volume` 只搜索指定卷（避免大外部卷拖慢全卷搜索；默认全部卷）
+- `--timeout` 单卷遍历上限（默认 3s，上限 30s）；慢外部卷可显式加长以拿完整结果
 - 关键字为空时返回空列表
 - 输出格式与 `list` 相同，包含 name、size、checksum、mod_time、is_dir
 

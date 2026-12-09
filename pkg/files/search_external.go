@@ -40,6 +40,8 @@ const (
 	// 独占全局 10s（真机 mydisk 远端遍历触顶使 ALL 搜索恒 10s；--volume baidu 已 21ms）。
 	// 超限仅标 truncated 并保留其它卷结果；需要完整慢卷结果时用 --volume 指定该卷。
 	searchExternalVolumeTimeout = 3 * time.Second
+	// searchExternalVolumeTimeoutMax 是显式 volume_timeout 的上限，防单请求无界等待。
+	searchExternalVolumeTimeoutMax = 30 * time.Second
 )
 
 // searchWalkWorkers 是**单卷内**目录遍历的并发上限：远端 ListDir 是主要延迟，
@@ -59,7 +61,7 @@ type volumeAllLister interface {
 // 返回 (hits, truncated)：truncated=true 表示**遍历预算/超时**导致结果被截断（调用方必须
 // 把它透出给客户端——否则用户以为「就这些结果」）。
 func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLister,
-	owner, volFilter, qLower string, seenDirs map[string]bool,
+	owner, volFilter, qLower string, seenDirs map[string]bool, volumeTimeout time.Duration,
 ) ([]FileInfo, bool) {
 	vs := s.rt.volSet()
 	if vs == nil || lister == nil {
@@ -72,7 +74,12 @@ func (s *Service) searchExternalVolumes(ctx context.Context, lister VolumeViewLi
 	ctx, cancel := context.WithTimeout(ctx, searchExternalTimeout)
 	defer cancel()
 
-	hits := s.collectExternalHits(ctx, lister, owner, qLower, candidates, seenDirs)
+	if volumeTimeout <= 0 {
+		volumeTimeout = searchExternalVolumeTimeout
+	} else if volumeTimeout > searchExternalVolumeTimeoutMax {
+		volumeTimeout = searchExternalVolumeTimeoutMax
+	}
+	hits := s.collectExternalHits(ctx, lister, owner, qLower, candidates, seenDirs, volumeTimeout)
 	if hits.truncated {
 		s.rt.logger().Warn("外部卷搜索达到上限，结果被截断",
 			"owner", normalizeOwner(owner), "entries", hits.used, "max_entries", searchExternalMaxEntries)
@@ -121,7 +128,7 @@ type externalHits struct {
 // 并行点；每卷用自己的 `searchBudget` 与 `seenDirs` 副本，因此 `walkVolumeView` 的串行
 // 语义完全不变（零行为差异）。并发上限复用 `listVolumeConcurrency`（与 list 路径 P0.2 同口径）。
 func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewLister,
-	owner, qLower string, vols []volume.Volume, seenDirs map[string]bool,
+	owner, qLower string, vols []volume.Volume, seenDirs map[string]bool, volumeTimeout time.Duration,
 ) externalHits {
 	results := make([]volumeHits, len(vols))
 	var wg sync.WaitGroup
@@ -134,7 +141,7 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 				return // 超时/取消：留空结果
 			}
 			defer func() { <-sem }()
-			results[i] = s.walkOneVolume(ctx, lister, v.Name, owner, qLower, seenDirs)
+			results[i] = s.walkOneVolume(ctx, lister, v.Name, owner, qLower, seenDirs, volumeTimeout)
 		})
 	}
 	wg.Wait()
@@ -143,9 +150,9 @@ func (s *Service) collectExternalHits(ctx context.Context, lister VolumeViewList
 
 // walkOneVolume 遍历单个外部卷（独立 seen 副本；固定 worker 并发下探）。
 func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
-	vol, owner, qLower string, seenDirs map[string]bool,
+	vol, owner, qLower string, seenDirs map[string]bool, volumeTimeout time.Duration,
 ) volumeHits {
-	vctx, cancel := context.WithTimeout(ctx, searchExternalVolumeTimeout)
+	vctx, cancel := context.WithTimeout(ctx, volumeTimeout)
 	defer cancel()
 	seen := make(map[string]bool, len(seenDirs))
 	for k := range seenDirs {
