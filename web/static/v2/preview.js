@@ -70,10 +70,30 @@
   }
 
   /** 切到相邻文件（保持预览打开）。 */
+  /**
+   * announcePos 播报「第 i / n 个：文件名」。
+   *
+   * 为什么（2026-12-07，人工使用体验 / 无障碍）：预览里按 ←/→ 只替换画面与标题，**焦点仍在按钮上**
+   * ⇒ 读屏用户不知道换到了哪个文件、还剩几张（对话框的 aria-labelledby 变了但 AT 不会重新朗读）。
+   */
+  function announcePos() {
+    var live = el('v2-live');
+    if (!live) { return; }
+    var list = view() && view().state ? view().state.files : [];
+    var files = (list || []).filter(function (x) { return x && !x.isDir; });
+    var idx = -1;
+    for (var i = 0; i < files.length; i += 1) { if (files[i].name === state.name) { idx = i; break; } }
+    if (idx < 0) { return; }
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tpl = '第 {{i}} / {{n}} 个：{{name}}';
+    live.textContent = (I && I.tp) ? I.tp(tpl, { i: idx + 1, n: files.length, name: state.name }) : tpl;
+  }
+
   function step(delta) {
     var name = neighbor(delta);
     if (!name) { return; }
     open(name);
+    announcePos();
   }
 
   /** 刷新「上一张/下一张」按钮的可用状态（标题旁展示位置 i/n）。 */
