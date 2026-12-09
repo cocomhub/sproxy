@@ -14,7 +14,8 @@
   /** 解析 hash/路径为合法路由；未知或空一律回落 files。 */
   function parseRoute(hash) {
     if (!hash) { return DEFAULT_ROUTE; }
-    var raw = String(hash).replace(/^#/, '').replace(/^\//, '').replace(/\/+$/, '');
+    // 先去掉 query（`#/transfer?q=x`）：任务筛选项挂在传输页 hash 上，带 `?` 会被当成非法路由。
+    var raw = String(hash).split('?')[0].replace(/^#/, '').replace(/^\//, '').replace(/\/+$/, '');
     if (!raw) { return DEFAULT_ROUTE; }
     var name = raw.split('/')[0];
     return ROUTES.indexOf(name) === -1 ? DEFAULT_ROUTE : name;
@@ -109,7 +110,7 @@
     }
     lastAnnouncedRoute = route;
     // 仅当 hash 缺失或首段非法时补默认值；保留 #/files/<subdir> 等子路径。
-    var raw = String(window.location.hash || '').replace(/^#\/?/, '');
+    var raw = String(window.location.hash || '').replace(/^#\/?/, '').split('?')[0];
     var first = raw.split('/')[0];
     if (!raw || ROUTES.indexOf(first) === -1) {
       try { history.replaceState(null, '', routeHref(route)); } catch (e) { /* file:// */ }

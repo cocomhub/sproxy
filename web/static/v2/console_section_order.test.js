@@ -24,9 +24,9 @@ test('Alt+←/→ 的循环长度取 DOM 顺序长度（覆盖全部分区）', 
   assert.match(kb, /selectSectionByIndex\(nextIndex\(cur, order\.length, delta\)\);/);
 });
 
-test('两域左栏合计 13 个分区项（夹具前提：控制台 4 + 系统 9）', () => {
+test('两域左栏合计 12 个分区项（控制台 3 + 系统 9；任务表已迁到传输页）', () => {
   const cs = (html.match(/id="v2-cs-nav"[\s\S]*?<\/nav>/)[0].match(/data-cs="/g) || []).length;
   const sys = (html.match(/id="v2-sys-nav"[\s\S]*?<\/nav>/)[0].match(/data-cs="/g) || []).length;
-  assert.equal(cs, 4, `控制台左栏应为 4 项，实际 ${cs}`);
+  assert.equal(cs, 3, `控制台左栏应为 3 项（概览/分享/事项），实际 ${cs}`);
   assert.equal(sys, 9, `系统左栏应为 9 项，实际 ${sys}`);
 });

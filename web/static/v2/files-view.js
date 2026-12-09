@@ -343,6 +343,10 @@
       var label = (I && I.tp) ? I.tp(tpl, { col: colText }) : tpl;
       th.setAttribute('aria-label', label);
       th.title = label;
+      // i18n 的属性管线会按 `data-{zh,en}-aria-label` 重放属性：把**当前语言**的动态文案同步进去，
+      // 否则一次语言往返会把动态 label 覆盖回静态文案（实测：并行跑 i18n 用例时排序 label 变「按大小排序」）。
+      var lang = (I && I.lang) ? I.lang() : 'zh';
+      th.setAttribute('data-' + (lang === 'en' ? 'en' : 'zh') + '-aria-label', label);
     });
   }
 

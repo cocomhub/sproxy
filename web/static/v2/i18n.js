@@ -77,6 +77,7 @@
   };
 
   var ZH2EN = {
+    "已加载 {{n}} 项": "{{n}} items loaded",
     "/ 基础设施": "/ Infrastructure",
     "{{domain}} / {{section}}": "{{domain}} / {{section}}",
     "收起侧栏": "Collapse sidebar",

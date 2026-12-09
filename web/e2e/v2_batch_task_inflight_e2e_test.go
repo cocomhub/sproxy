@@ -61,7 +61,7 @@ func TestV2_BatchRetryIgnoresDoubleClick(t *testing.T) {
 		}
 	}
 
-	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	// 勾选第一行任务（工具条的批量按钮才会启用）。

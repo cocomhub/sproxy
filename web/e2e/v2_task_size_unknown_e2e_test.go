@@ -52,10 +52,10 @@ func TestV2_TaskUnknownSizeShowsUnknown(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
-	rowText, err := page.Locator("#v2-tf-body tr td[data-label=大小]").First().TextContent()
+	rowText, err := page.Locator("#v2-cs-tasks tr td[data-label=大小]").First().TextContent()
 	if err != nil {
 		t.Fatalf("读大小单元格: %v", err)
 	}

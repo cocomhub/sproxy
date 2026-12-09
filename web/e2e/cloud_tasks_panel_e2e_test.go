@@ -533,11 +533,11 @@ func TestV2CloudTasks_RetryFromURLUsesDialog(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
 		t.Fatalf("打开传输页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-body tr [data-plan-action=retry_from_url]",
+	if err := waitLoc(page, "#v2-cs-tasks tr [data-plan-action=retry_from_url]",
 		playwright.WaitForSelectorStateVisible, 20000); err != nil {
 		t.Fatalf("失败任务未渲染「换链接重试」按钮: %v", err)
 	}
-	if err := page.Locator("#v2-tf-body tr [data-plan-action=retry_from_url]").First().Click(); err != nil {
+	if err := page.Locator("#v2-cs-tasks tr [data-plan-action=retry_from_url]").First().Click(); err != nil {
 		t.Fatalf("点换链接重试: %v", err)
 	}
 	// ① 必须是 v2 对话框（输入框在其中），而不是原生 prompt。

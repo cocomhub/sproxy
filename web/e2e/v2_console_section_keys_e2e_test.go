@@ -75,7 +75,8 @@ func TestV2_ConsoleSectionKeysReachAllSections(t *testing.T) {
 		}
 	}
 	// 2026-12-07 IA 重构：Alt+←/→ 只在**当前域**内循环 —— 控制台域 4 项必须全部可达，且不越域。
-	want := []string{"overview", "tasks", "shares", "issues"}
+	// 任务表已迁到传输页 ⇒ 控制台左栏只剩 3 项。
+	want := []string{"overview", "shares", "issues"}
 	var missing []string
 	for _, w := range want {
 		if !seen[w] {

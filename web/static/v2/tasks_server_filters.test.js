@@ -29,7 +29,9 @@ test('不再在前端过滤/排序任务（那只能作用于已取回的一页�
 });
 
 test('计数与页码来自服务端 total / volume_counts', () => {
-  assert.match(src, /tasks\.total = \(body && typeof body\.total === 'number'\)/, 'total 来自响应');
+  // total 来自响应；缺 total 时记 hasTotal=false（不编造「共 N 项」）。
+  assert.match(src, /tasks\.hasTotal = !!\(body && typeof body\.total === 'number'\)/, 'total 来自响应');
+  assert.match(src, /tasks\.total = tasks\.hasTotal \? body\.total : tasks\.items\.length/, 'total 走 hasTotal 分支');
   assert.match(src, /tasks\.volumeCounts = \(body && body\.volume_counts\)/, '卷计数来自响应');
   assert.match(src, /var counts = \{ '': tasks\.total \};/, '「全部卷」计数用服务端 total');
 });
