@@ -14,6 +14,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc/webrtctest"
+	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/xfertest"
 )
 
 // TestWebrtcXferConn_CloseUnblocksBlockedSend（P0-2 回归）：
@@ -730,37 +731,17 @@ func (r *scriptedRaw) Read(p []byte) (int, error) {
 	return len(m), nil
 }
 
-// TestWebrtcReceiveInto 锁定 webrtc 的 ReceiveInto：直接读入调用方缓冲、就地去掉 4B 长度
-// 前缀；dst 不足（pion ErrShortBuffer）映射为 ErrReceiveBufferTooSmall。
+// TestWebrtcReceiveInto 锁定 webrtc 的 ReceiveInto：直接读入调用方缓冲、就地去掉 4 字节
+// 长度前缀；dst 不足（pion ErrShortBuffer）映射为 ErrReceiveBufferTooSmall。
+//
+// webrtc 是**脚本化连接**（无真实对端），故用自定义 next 构造一帧而不是对端 Send。
 func TestWebrtcReceiveInto(t *testing.T) {
 	t.Parallel()
-
-	newRaw := func(body []byte) *scriptedRaw {
+	xfertest.ReceiveIntoSuite(t, func(t *testing.T, body []byte) (xfer.Conn, func()) {
+		t.Helper()
 		msg := make([]byte, 4+len(body))
 		binary.BigEndian.PutUint32(msg[:4], uint32(len(body)))
 		copy(msg[4:], body)
-		return &scriptedRaw{msgs: [][]byte{msg}}
-	}
-
-	body := []byte("hello-webrtc")
-	c := &webrtcXferConn{raw: newRaw(body)}
-	ri := xfer.AssertReceiveInto(c)
-	if ri == nil {
-		t.Fatal("webrtcXferConn 未实现 xfer.ReceiveIntoer")
-	}
-
-	dst := make([]byte, 64)
-	n, err := ri.ReceiveInto(t.Context(), dst)
-	if err != nil {
-		t.Fatalf("ReceiveInto: %v", err)
-	}
-	if n != len(body) || string(dst[:n]) != string(body) {
-		t.Fatalf("got n=%d %q, want %q", n, dst[:n], body)
-	}
-
-	// dst 不足：4+len(body) > 8 ⇒ io.ErrShortBuffer ⇒ ErrReceiveBufferTooSmall。
-	c2 := &webrtcXferConn{raw: newRaw(body)}
-	if _, rerr := c2.ReceiveInto(t.Context(), make([]byte, 8)); !errors.Is(rerr, xfer.ErrReceiveBufferTooSmall) {
-		t.Fatalf("ReceiveInto(small) err = %v, want ErrReceiveBufferTooSmall", rerr)
-	}
+		return &webrtcXferConn{raw: &scriptedRaw{msgs: [][]byte{msg}}}, nil
+	})
 }
