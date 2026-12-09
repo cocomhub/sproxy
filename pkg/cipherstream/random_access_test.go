@@ -212,3 +212,24 @@ func TestSeekPlain_BeyondEndErrors(t *testing.T) {
 		t.Fatal("超出末尾的偏移应报错")
 	}
 }
+
+// TestPlaintextSize_RejectsTruncatedHeader 文件短于密文头时不得当作空明文；否则上层会把
+// 损坏/截断的加密文件当 0 字节成功响应（客户端静默拿到空文件）。
+func TestPlaintextSize_RejectsTruncatedHeader(t *testing.T) {
+	t.Parallel()
+	cfg := raTestCfg()
+	if _, err := PlaintextSize(bytes.NewReader([]byte("short")), cfg.Magic); err == nil {
+		t.Fatal("截断密文头应报错")
+	}
+}
+
+// TestPlaintextSize_RejectsWrongMagic magic 不匹配（错文件/错密钥/损坏）必须 fail-closed。
+func TestPlaintextSize_RejectsWrongMagic(t *testing.T) {
+	t.Parallel()
+	cfg := raTestCfg()
+	sealed := sealBlocks(t, cfg, []byte("0123456789"))
+	bad := append([]byte("XXXXX"), sealed[len(cfg.Magic):]...)
+	if _, err := PlaintextSize(bytes.NewReader(bad), cfg.Magic); err == nil {
+		t.Fatal("magic 不匹配应报错")
+	}
+}
