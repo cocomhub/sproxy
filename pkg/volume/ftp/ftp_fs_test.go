@@ -20,6 +20,8 @@ import (
 	"time"
 
 	storagepkg "github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/sync/fstest"
 )
 
 // ---- 内存 fake FTP 服务端（纯标准库）----
@@ -515,87 +517,26 @@ func newTestFTPFSWithSizeOverride(t *testing.T, override func(arg string) (int, 
 }
 
 // TestFTPFS_WriteReadDelete 验证 Write/Read/Delete 往返 + Stat + ListDir。
+//
+// 断言已抽到 `pkg/sync/fstest.CoreSuite`（与 sftp 等后端共用一份，避免同一契约
+// 被每个后端用不同强度验证）。
 func TestFTPFS_WriteReadDelete(t *testing.T) {
 	t.Parallel()
-	fs := newTestFTPFS(t, nil)
-
-	ctx := context.Background()
-	content := []byte("hello ftp 中文内容")
-	if err := fs.WriteFile(ctx, storagepkg.LogicalKey{}, "dir/a.txt", strings.NewReader(string(content)), int64(len(content)), 0); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	rc, err := fs.OpenRead(ctx, "dir/a.txt")
-	if err != nil {
-		t.Fatalf("OpenRead: %v", err)
-	}
-	got, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
-	}
-	if string(got) != string(content) {
-		t.Fatalf("读回内容不一致: %q vs %q", got, content)
-	}
-	e, err := fs.Stat(ctx, "dir/a.txt")
-	if err != nil || e == nil {
-		t.Fatalf("Stat: %v %v", e, err)
-	}
-	if e.Size != int64(len(content)) {
-		t.Fatalf("Stat.Size = %d, want %d", e.Size, len(content))
-	}
-	if e.IsDir {
-		t.Fatal("a.txt 不应是目录")
-	}
-	entries, err := fs.ListDir(ctx, "dir")
-	if err != nil {
-		t.Fatalf("ListDir: %v", err)
-	}
-	if len(entries) != 1 || entries[0].Name != "a.txt" {
-		t.Fatalf("ListDir = %+v, want 1 个 a.txt", entries)
-	}
-	if err := fs.Delete(ctx, "dir/a.txt"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if e, err := fs.Stat(ctx, "dir/a.txt"); err != nil || e != nil {
-		t.Fatalf("删除后 Stat 应 (nil,nil): %v %v", e, err)
-	}
+	fstest.CoreSuite(t, func(t *testing.T) (syncpkg.FS, func()) {
+		t.Helper()
+		fs := newTestFTPFS(t, nil)
+		return fs, func() { _ = fs.Close() }
+	})
 }
 
-// TestFTPFS_MakeDirRename 验证建目录 + 重命名 + 根列表。
+// TestFTPFS_MakeDirRename 验证建目录 + 重命名 + 根列表（共用 fstest 核心契约套件）。
 func TestFTPFS_MakeDirRename(t *testing.T) {
 	t.Parallel()
-	fs := newTestFTPFS(t, nil)
-
-	ctx := context.Background()
-	if err := fs.MakeDir(ctx, "sub"); err != nil {
-		t.Fatalf("MakeDir: %v", err)
-	}
-	if err := fs.MakeDir(ctx, "sub"); err != nil {
-		t.Fatalf("MakeDir 幂等: %v", err)
-	}
-	if err := fs.WriteFile(ctx, storagepkg.LogicalKey{}, "sub/b.txt", strings.NewReader("b"), 1, 0); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := fs.Rename(ctx, "sub/b.txt", "sub/c.txt"); err != nil {
-		t.Fatalf("Rename: %v", err)
-	}
-	e, err := fs.Stat(ctx, "sub/c.txt")
-	if err != nil || e == nil {
-		t.Fatalf("Rename 后 Stat: %v %v", e, err)
-	}
-	entries, err := fs.ListDir(ctx, "")
-	if err != nil {
-		t.Fatalf("ListDir 根: %v", err)
-	}
-	found := false
-	for _, en := range entries {
-		if en.IsDir && en.Name == "sub" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("根目录应含 sub 目录, got %+v", entries)
-	}
+	fstest.CoreSuite(t, func(t *testing.T) (syncpkg.FS, func()) {
+		t.Helper()
+		fs := newTestFTPFS(t, nil)
+		return fs, func() { _ = fs.Close() }
+	})
 }
 
 // TestFTPFS_ListDir_CompletePath 验证 ListDir 返回**完整相对路径**（引擎递归依赖）。

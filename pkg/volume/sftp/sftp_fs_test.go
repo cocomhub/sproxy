@@ -4,17 +4,16 @@
 package sftp
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
-	"io"
 	"net"
 	"testing"
 	"time"
 
-	storagepkg "github.com/cocomhub/sproxy/pkg/storage"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/sync/fstest"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -131,90 +130,26 @@ func handleSFTPTestConn(conn net.Conn, sshCfg *ssh.ServerConfig, root string) {
 }
 
 // TestSFTPFS_WriteReadDelete 验证 Write/Read/Delete 往返。
+//
+// 断言已抽到 `pkg/sync/fstest.CoreSuite`：此前这里只断言「删除后 Stat 的 err 为 nil」，
+// 漏了 `(nil,nil)` 的条目检查（ftp 那边是查的）—— 同一契约两种强度，已统一。
 func TestSFTPFS_WriteReadDelete(t *testing.T) {
 	t.Parallel()
-	fs := newTestSFTPClient(t, nil)
-
-	ctx := context.Background()
-	content := []byte("hello sftp 中文内容")
-	if err := fs.WriteFile(ctx, storagepkg.LogicalKey{}, "dir/a.txt", bytes.NewReader(content), int64(len(content)), 0); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	// 读回验证。
-	rc, err := fs.OpenRead(ctx, "dir/a.txt")
-	if err != nil {
-		t.Fatalf("OpenRead: %v", err)
-	}
-	got, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
-	}
-	if !bytes.Equal(got, content) {
-		t.Fatalf("读回内容不一致: %q vs %q", got, content)
-	}
-	// Stat。
-	e, err := fs.Stat(ctx, "dir/a.txt")
-	if err != nil || e == nil {
-		t.Fatalf("Stat: %v %v", e, err)
-	}
-	if e.Size != int64(len(content)) {
-		t.Fatalf("Stat.Size = %d, want %d", e.Size, len(content))
-	}
-	// ListDir。
-	entries, err := fs.ListDir(ctx, "dir")
-	if err != nil {
-		t.Fatalf("ListDir: %v", err)
-	}
-	if len(entries) != 1 || entries[0].Name != "a.txt" {
-		t.Fatalf("ListDir = %+v, want 1 个 a.txt", entries)
-	}
-	// Delete。
-	if err := fs.Delete(ctx, "dir/a.txt"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if _, err := fs.Stat(ctx, "dir/a.txt"); err != nil {
-		t.Fatalf("删除后 Stat 应 nil: %v", err)
-	}
+	fstest.CoreSuite(t, func(t *testing.T) (syncpkg.FS, func()) {
+		t.Helper()
+		fs := newTestSFTPClient(t, nil)
+		return fs, func() { _ = fs.Close() }
+	})
 }
 
-// TestSFTPFS_MakeDirRename 验证建目录 + 重命名。
+// TestSFTPFS_MakeDirRename 验证建目录 + 重命名（共用 fstest 核心契约套件）。
 func TestSFTPFS_MakeDirRename(t *testing.T) {
 	t.Parallel()
-	fs := newTestSFTPClient(t, nil)
-
-	ctx := context.Background()
-	if err := fs.MakeDir(ctx, "sub"); err != nil {
-		t.Fatalf("MakeDir: %v", err)
-	}
-	// 已存在 → 幂等（mkdir 已存在报 SSH_FX_FAILURE；MakeDir 应忽略）。
-	if err := fs.MakeDir(ctx, "sub"); err != nil {
-		t.Fatalf("MakeDir 幂等: %v", err)
-	}
-	if err := fs.WriteFile(ctx, storagepkg.LogicalKey{}, "sub/b.txt", bytes.NewReader([]byte("b")), 1, 0); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := fs.Rename(ctx, "sub/b.txt", "sub/c.txt"); err != nil {
-		t.Fatalf("Rename: %v", err)
-	}
-	e, err := fs.Stat(ctx, "sub/c.txt")
-	if err != nil || e == nil {
-		t.Fatalf("Rename 后 Stat: %v %v", e, err)
-	}
-	// 目录列表。
-	entries, err := fs.ListDir(ctx, "")
-	if err != nil {
-		t.Fatalf("ListDir 根: %v", err)
-	}
-	found := false
-	for _, en := range entries {
-		if en.IsDir && en.Name == "sub" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("根目录应含 sub 目录, got %+v", entries)
-	}
+	fstest.CoreSuite(t, func(t *testing.T) (syncpkg.FS, func()) {
+		t.Helper()
+		fs := newTestSFTPClient(t, nil)
+		return fs, func() { _ = fs.Close() }
+	})
 }
 
 // TestSFTPFS_Ping 验证健康探针（可达 healthy）。
