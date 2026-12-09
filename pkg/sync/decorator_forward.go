@@ -47,6 +47,31 @@ func RapidRefreshVia(ctx context.Context, inner FS, item VerifyItem) (bool, erro
 	return false, fmt.Errorf("底层未实现 RapidRefresh: %w", ErrUnsupported)
 }
 
+// MoveVia 转发同卷移动；底层未实现 ⇒ `ErrUnsupported`（调用方回落「复制 + 删除」）。
+func MoveVia(ctx context.Context, inner FS, from, to string) error {
+	if m, ok := inner.(Mover); ok {
+		return m.Move(ctx, from, to)
+	}
+	return fmt.Errorf("底层未实现 Move: %w", ErrUnsupported)
+}
+
+// CopyVia 转发同卷复制；底层未实现 ⇒ `ErrUnsupported`（调用方回落「读 + 写」）。
+func CopyVia(ctx context.Context, inner FS, from, to string) error {
+	if c, ok := inner.(Copier); ok {
+		return c.Copy(ctx, from, to)
+	}
+	return fmt.Errorf("底层未实现 Copy: %w", ErrUnsupported)
+}
+
+// WriteIfAbsentVia 转发幂等写（目标已存在 ⇒ 不覆盖，`wrote=false`）；
+// 底层未实现 ⇒ `(false, ErrUnsupported)`（调用方回落普通写入并自行判重）。
+func WriteIfAbsentVia(ctx context.Context, inner FS, p string, r io.Reader, size, mtime int64) (bool, error) {
+	if w, ok := inner.(WriteIfAbsent); ok {
+		return w.WriteIfAbsent(ctx, p, r, size, mtime)
+	}
+	return false, fmt.Errorf("底层未实现 WriteIfAbsent: %w", ErrUnsupported)
+}
+
 // LinkVia 转发硬链接；底层未实现 ⇒ `ErrUnsupported`。
 //
 // 需要**成功后追加动作**的装饰器（dav 重建 meta、cache 失效、trusted 复制 meta、

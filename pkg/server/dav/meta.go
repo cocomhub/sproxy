@@ -5,7 +5,6 @@ package dav
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"path"
@@ -242,11 +241,7 @@ func (d *davMetaFS) migrateMetaEntry(child, srcRoot, dstRoot string) bool {
 
 // WriteIfAbsent 唯一写（内层未实现 → ErrUnsupported，调用方回落）。
 func (d *davMetaFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size, mtime int64) (bool, error) {
-	w, ok := d.FS.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("dav: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	written, err := w.WriteIfAbsent(ctx, p, r, size, mtime)
+	written, err := syncpkg.WriteIfAbsentVia(ctx, d.FS, p, r, size, mtime)
 	if err != nil || !written {
 		return written, err
 	}
@@ -265,11 +260,7 @@ func (d *davMetaFS) WriteFromStagedPath(ctx context.Context, p, stagedPath strin
 
 // Move 同卷移动 + meta 重链（内层未实现 → ErrUnsupported）。
 func (d *davMetaFS) Move(ctx context.Context, from, to string) error {
-	m, ok := d.FS.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
-	if err := m.Move(ctx, from, to); err != nil {
+	if err := syncpkg.MoveVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}
 	d.relinkAfterMove(ctx, from, to)
@@ -278,11 +269,7 @@ func (d *davMetaFS) Move(ctx context.Context, from, to string) error {
 
 // Copy 同卷复制 + 目标 meta 重建（内层未实现 → ErrUnsupported）。
 func (d *davMetaFS) Copy(ctx context.Context, from, to string) error {
-	c, ok := d.FS.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
-	if err := c.Copy(ctx, from, to); err != nil {
+	if err := syncpkg.CopyVia(ctx, d.FS, from, to); err != nil {
 		return err
 	}
 	d.relinkAfterMove(ctx, from, to)

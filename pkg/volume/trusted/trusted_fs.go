@@ -245,6 +245,8 @@ func applyMetaUpdateMode(ctx context.Context, fm *meta.FileMeta, extra map[strin
 // B-MAJOR-2 修复：inner 实现且写成功 → 补写 meta sidecar（「到达即建」不变量——
 // 首写转存经此路径也带可信 meta，否则 readbackVerify 的 FileMeta 分块校验不可达）。
 func (t *TrustedVolumeFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
+	// 不复用 syncpkg.WriteIfAbsentVia：要对入参 r 套 TeeReader 流式计算 meta（两条
+	// 分支都直接持有 pia），helper 拿不到「包装后的 r」。
 	pia, ok := t.inner.(syncpkg.WriteIfAbsent)
 	if !ok {
 		return false, fmt.Errorf("trusted: 底层卷未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
@@ -425,6 +427,7 @@ func (t *TrustedVolumeFS) Move(ctx context.Context, from, to string) error {
 		t.migrateMetaSubtree(ctx, from, to)
 		return nil
 	}
+	// 不复用 syncpkg.MoveVia：成功后要迁移/失效 sidecar 子树（含源无 meta 的判定）。
 	return fmt.Errorf("trusted: 底层卷未实现 Move: %w", syncpkg.ErrUnsupported)
 }
 
@@ -439,6 +442,7 @@ func (t *TrustedVolumeFS) Copy(ctx context.Context, from, to string) error {
 		t.copyMeta(ctx, from, to)
 		return nil
 	}
+	// 不复用 syncpkg.CopyVia：成功后要复制 sidecar（best-effort）。
 	return fmt.Errorf("trusted: 底层卷未实现 Copy: %w", syncpkg.ErrUnsupported)
 }
 

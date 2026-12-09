@@ -687,6 +687,8 @@ func (c *countingReadAtReader) SourcePath() string {
 // WriteIfAbsent 原子唯一写 + 卷级记账（与 WriteFile 同口径：声明长度已知则写前预留，
 // 未知/非法长度（<=0，如 copyMeta / 流式）不预留、写后按**实测**结算）。
 func (f *CapacityFS) WriteIfAbsent(ctx context.Context, relPath string, r io.Reader, size, mtime int64) (bool, error) {
+	// 不复用 syncpkg.WriteIfAbsentVia：本层要按 reserved/effective 记账，需分派后
+	// 自己结算（未实现 ⇒ 直接上抛，不预留）。
 	pia, ok := f.inner.(syncpkg.WriteIfAbsent)
 	if !ok {
 		return false, fmt.Errorf("capacity: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
@@ -754,6 +756,7 @@ func (f *CapacityFS) Delete(ctx context.Context, relPath string) error {
 
 // Move 委托 inner（Mover）；成功后释放目标旧字节。
 func (f *CapacityFS) Move(ctx context.Context, from, to string) error {
+	// 不复用 syncpkg.MoveVia：成功后要 Release(to 的旧足迹)，需在委托前后记账。
 	mv, ok := f.inner.(syncpkg.Mover)
 	if !ok {
 		return fmt.Errorf("capacity: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
@@ -768,6 +771,7 @@ func (f *CapacityFS) Move(ctx context.Context, from, to string) error {
 
 // Copy 委托 inner（Copier）；先预留源大小，成功后释放目标旧字节。
 func (f *CapacityFS) Copy(ctx context.Context, from, to string) error {
+	// 不复用 syncpkg.CopyVia：需先按源大小 TryAdd、失败回滚。
 	cp, ok := f.inner.(syncpkg.Copier)
 	if !ok {
 		return fmt.Errorf("capacity: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)

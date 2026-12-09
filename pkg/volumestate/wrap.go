@@ -235,11 +235,7 @@ func (f *CacheFS) invalidate(path string) {
 
 // WriteIfAbsent 委托 inner 并在**写入成功**后失效（已存在 ⇒ written=false 无需失效）。
 func (f *CacheFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
-	pia, ok := f.inner.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("volumestate: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	written, err := pia.WriteIfAbsent(ctx, path, r, size, mtime)
+	written, err := syncpkg.WriteIfAbsentVia(ctx, f.inner, path, r, size, mtime)
 	if err != nil {
 		return written, err
 	}
@@ -260,11 +256,7 @@ func (f *CacheFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath s
 
 // Move 委托 inner；成功后失效源与目标。
 func (f *CacheFS) Move(ctx context.Context, from, to string) error {
-	mv, ok := f.inner.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
-	if err := mv.Move(ctx, from, to); err != nil {
+	if err := syncpkg.MoveVia(ctx, f.inner, from, to); err != nil {
 		return err
 	}
 	f.invalidate(from)
@@ -274,11 +266,7 @@ func (f *CacheFS) Move(ctx context.Context, from, to string) error {
 
 // Copy 委托 inner；成功后失效目标（源不变）。
 func (f *CacheFS) Copy(ctx context.Context, from, to string) error {
-	cp, ok := f.inner.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
-	if err := cp.Copy(ctx, from, to); err != nil {
+	if err := syncpkg.CopyVia(ctx, f.inner, from, to); err != nil {
 		return err
 	}
 	f.invalidate(to)
@@ -302,7 +290,7 @@ func (f *CacheFS) CopyFile(ctx context.Context, from, to string) error {
 		})
 	}
 	if !ok {
-		return fmt.Errorf("volumestate: 底层未实现 CopyFile: %w", syncpkg.ErrUnsupported)
+		return fmt.Errorf("底层未实现 CopyFile: %w", syncpkg.ErrUnsupported)
 	}
 	if err := cf.CopyFile(ctx, from, to); err != nil {
 		return err

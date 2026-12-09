@@ -337,11 +337,7 @@ func (o *ownerFS) WriteIfAbsent(ctx context.Context, p string, r io.Reader, size
 	if err != nil {
 		return false, err
 	}
-	w, ok := o.FS.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("ownerFS: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	return w.WriteIfAbsent(ctx, src, r, size, mtime)
+	return syncpkg.WriteIfAbsentVia(ctx, o.FS, src, r, size, mtime)
 }
 
 func (o *ownerFS) Move(ctx context.Context, from, to string) error {
@@ -353,11 +349,7 @@ func (o *ownerFS) Move(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	m, ok := o.FS.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("ownerFS: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
-	return m.Move(ctx, sf, st)
+	return syncpkg.MoveVia(ctx, o.FS, sf, st)
 }
 
 func (o *ownerFS) Copy(ctx context.Context, from, to string) error {
@@ -369,11 +361,7 @@ func (o *ownerFS) Copy(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	c, ok := o.FS.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("ownerFS: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
-	return c.Copy(ctx, sf, st)
+	return syncpkg.CopyVia(ctx, o.FS, sf, st)
 }
 
 func (o *ownerFS) Link(ctx context.Context, from, to string) error {

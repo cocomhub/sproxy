@@ -5,7 +5,6 @@ package syncexec
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/cocomhub/sproxy/pkg/files/meta"
@@ -38,11 +37,7 @@ func (q *quotaLocalFS) SourceStat(ctx context.Context, path string) (*syncpkg.En
 
 // WriteIfAbsent 转发（配额预留仅在真实写入分支上做，见 WriteFile）。
 func (q *quotaLocalFS) WriteIfAbsent(ctx context.Context, path string, r io.Reader, size, mtime int64) (bool, error) {
-	wa, ok := q.inner.(syncpkg.WriteIfAbsent)
-	if !ok {
-		return false, fmt.Errorf("syncexec: 底层未实现 WriteIfAbsent: %w", syncpkg.ErrUnsupported)
-	}
-	return wa.WriteIfAbsent(ctx, path, r, size, mtime)
+	return syncpkg.WriteIfAbsentVia(ctx, q.inner, path, r, size, mtime)
 }
 
 func (q *quotaLocalFS) WriteFromStagedPath(ctx context.Context, relPath, stagedPath string, size, mtime int64) error {
@@ -50,19 +45,11 @@ func (q *quotaLocalFS) WriteFromStagedPath(ctx context.Context, relPath, stagedP
 }
 
 func (q *quotaLocalFS) Move(ctx context.Context, from, to string) error {
-	m, ok := q.inner.(syncpkg.Mover)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 Move: %w", syncpkg.ErrUnsupported)
-	}
-	return m.Move(ctx, from, to)
+	return syncpkg.MoveVia(ctx, q.inner, from, to)
 }
 
 func (q *quotaLocalFS) Copy(ctx context.Context, from, to string) error {
-	c, ok := q.inner.(syncpkg.Copier)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 Copy: %w", syncpkg.ErrUnsupported)
-	}
-	return c.Copy(ctx, from, to)
+	return syncpkg.CopyVia(ctx, q.inner, from, to)
 }
 
 func (q *quotaLocalFS) Link(ctx context.Context, from, to string) error {

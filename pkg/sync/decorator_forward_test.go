@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -377,4 +378,50 @@ type stagedWriteRecorder struct {
 func (r *stagedWriteRecorder) WriteFromStagedPath(_ context.Context, relPath, stagedPath string, size, mtime int64) error {
 	r.rel, r.staged, r.size, r.mtime = relPath, stagedPath, size, mtime
 	return nil
+}
+
+// TestMoveCopyWriteIfAbsentVia 钉住三件写能力的转发（2026-12-09 收敛 31 份手写副本）。
+func TestMoveCopyWriteIfAbsentVia(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inner := &renameCopyRecorder{}
+	if err := MoveVia(ctx, inner, "a", "b"); err != nil || inner.moved != "a>b" {
+		t.Fatalf("MoveVia 未委托: %v %q", err, inner.moved)
+	}
+	if err := CopyVia(ctx, inner, "a", "b"); err != nil || inner.copied != "a>b" {
+		t.Fatalf("CopyVia 未委托: %v %q", err, inner.copied)
+	}
+	wrote, err := WriteIfAbsentVia(ctx, inner, "a", strings.NewReader("xy"), 2, 3)
+	if err != nil || !wrote || inner.absent != "a/2/3" {
+		t.Fatalf("WriteIfAbsentVia 未委托: wrote=%v err=%v rec=%q", wrote, err, inner.absent)
+	}
+	if err := MoveVia(ctx, bareCapsFS{}, "a", "b"); !IsUnsupported(err) {
+		t.Fatalf("Move 不支持 ⇒ ErrUnsupported，got %v", err)
+	}
+	if err := CopyVia(ctx, bareCapsFS{}, "a", "b"); !IsUnsupported(err) {
+		t.Fatalf("Copy 不支持 ⇒ ErrUnsupported，got %v", err)
+	}
+	if _, err := WriteIfAbsentVia(ctx, bareCapsFS{}, "a", strings.NewReader(""), 0, 0); !IsUnsupported(err) {
+		t.Fatalf("WriteIfAbsent 不支持 ⇒ ErrUnsupported，got %v", err)
+	}
+}
+
+type renameCopyRecorder struct {
+	bareCapsFS
+	moved, copied, absent string
+}
+
+func (r *renameCopyRecorder) Move(_ context.Context, from, to string) error {
+	r.moved = from + ">" + to
+	return nil
+}
+
+func (r *renameCopyRecorder) Copy(_ context.Context, from, to string) error {
+	r.copied = from + ">" + to
+	return nil
+}
+
+func (r *renameCopyRecorder) WriteIfAbsent(_ context.Context, p string, _ io.Reader, size, mtime int64) (bool, error) {
+	r.absent = p + "/" + strconv.FormatInt(size, 10) + "/" + strconv.FormatInt(mtime, 10)
+	return true, nil
 }
