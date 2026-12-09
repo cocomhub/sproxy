@@ -253,12 +253,21 @@ func (s *Service) copyVersionFile(root *storage.Root, fullRel, verRel, userRel, 
 
 	// 显式 fsync 版本文件，确保崩溃时不会丢失已保存的版本
 	// （encWriteCloser 已补 Sync：透传底层文件 fsync）。
-	if syncer, ok := dst.(interface{ Sync() error }); ok && syncer.Sync() != nil {
+	if serr := syncVersionOutput(dst); serr != nil {
 		_ = root.Remove(verRel)
 		release()
-		return 0, fmt.Errorf("同步版本文件失败: %w", err)
+		return 0, fmt.Errorf("同步版本文件失败: %w", serr)
 	}
 	return written, nil
+}
+
+// syncVersionOutput fsync 可同步的写入端；不支持 Sync 视为成功（内存/包装写端）。
+// 单独抽出以便测试失败原因不被旧代码里的 `err`（上一步 io.Copy 的 nil）吞掉。
+func syncVersionOutput(w io.Writer) error {
+	if syncer, ok := w.(interface{ Sync() error }); ok {
+		return syncer.Sync()
+	}
+	return nil
 }
 
 // commitVersionQuota 写盘成功后按实际字节双 Commit（多预留部分自动归还，预留转 committed）。
