@@ -204,10 +204,16 @@ func expandCompletedGroup(t *testing.T, page playwright.Page) {
 	}
 }
 
+// waitLoc 等待 selector 进入指定状态。
+//
+// **窗口统一走 e2eWindow（下限 30s）**：522 个调用点原先各写 3000~20000ms，CI 慢机上
+// 5s/8s 那批会偶发「元素还没渲染完就超时」——这正是本仓 UI e2e 最常见的一类 flake。
+// 元素一出现就立即返回，所以放大窗口**不影响通过路径的耗时**，只在真失败时多等（可接受）。
 func waitLoc(page playwright.Page, selector string, state *playwright.WaitForSelectorState, timeoutMs float64) error {
+	ms := e2eWindow(timeoutMs)
 	return page.Locator(selector).First().WaitFor(playwright.LocatorWaitForOptions{
 		State:   state,
-		Timeout: new(timeoutMs),
+		Timeout: playwright.Float(ms.Seconds() * 1000),
 	})
 }
 
