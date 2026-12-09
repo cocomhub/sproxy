@@ -327,23 +327,42 @@
 
   var pendingG = 0;
 
-  var CS_ORDER = ['overview', 'tasks', 'issues', 'audit', 'config', 'notify', 'verify', 'access'];
+  /**
+   * sectionOrder 返回控制台分区的**真实顺序**（从导航 DOM 读，`data-cs` 属性）。
+   *
+   * 为什么不再写死数组（2026-12-07，人工使用体验 / 键盘）：此前这里有一份**手写的 8 项**
+   * `CS_ORDER`，而 `console.js` 里是**13 项**（多了 volumes / cache / mesh / hub / shares）——
+   * 两份清单长期漂移，导致 `Alt+←/→` **永远走不到那 5 个分区**（键盘用户根本到不了缓存池/Mesh/Hub 等）。
+   * 以 DOM 为准 ⇒ 新增分区自动纳入，不会再漂移。
+   *
+   * @returns {string[]}
+   */
+  function sectionOrder() {
+    var out = [];
+    var nodes = document.querySelectorAll('#v2-cs-nav [data-cs]');
+    Array.prototype.forEach.call(nodes, function (n) {
+      var v = n.getAttribute('data-cs');
+      if (v && out.indexOf(v) < 0) { out.push(v); }
+    });
+    return out;
+  }
 
   function selectSectionByIndex(idx) {
-    var name = CS_ORDER[idx];
+    var name = sectionOrder()[idx];
     if (!name) { return; }
     if ((window.location.hash || '').indexOf('#/console') !== 0) { goRoute('console'); }
     setTimeout(function () { selectConsoleSection(name); }, 0);
   }
 
   function cycleSection(delta) {
+    var order = sectionOrder();
     var cur = 0;
     var active = document.querySelector('[data-cs][aria-current="page"]');
     if (active) {
-      var i = CS_ORDER.indexOf(active.getAttribute('data-cs'));
+      var i = order.indexOf(active.getAttribute('data-cs'));
       if (i >= 0) { cur = i; }
     }
-    selectSectionByIndex(nextIndex(cur, CS_ORDER.length, delta));
+    selectSectionByIndex(nextIndex(cur, order.length, delta));
   }
 
   function focusSearch() {
