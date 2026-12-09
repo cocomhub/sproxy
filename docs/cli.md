@@ -264,7 +264,7 @@ SSE 传输（远程 HTTP）：`GET /sse` 建立事件流（首帧 endpoint 下�
 ### upload
 
 ```bash
-sclient upload <file1> [file2...]
+sclient upload <file1> [file2...] [<目录>]  # 目录需 --recursive（保留目录内相对结构）
 sclient upload --chunked --concurrency 8 large.bin
 ```
 
