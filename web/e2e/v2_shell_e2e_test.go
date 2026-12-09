@@ -6394,7 +6394,8 @@ func TestV2A11y_ContrastMeetsWCAGAA(t *testing.T) {
 	check("files")
 	for _, pane := range []string{"overview", "tasks", "issues", "audit", "volumes", "config",
 		"notify", "verify", "access", "mesh", "hub", "shares", "cache"} {
-		if _, err := page.Evaluate(`(p) => { location.hash = '#/console/' + p; }`, pane); err != nil {
+		// 分区属域（2026-12-07 IA 重构）：系统分区用 `#/system/…`。
+		if _, err := page.Evaluate(`(h) => { location.hash = h; }`, "#/"+paneRoute(pane)+"/"+pane); err != nil {
 			t.Fatalf("切到 %s: %v", pane, err)
 		}
 		// 等该分区变可见（不用固定 sleep：SA1019 明确禁止）。
@@ -6618,7 +6619,7 @@ func TestV2Truth_EveryPaneHasAnInitialState(t *testing.T) {
 	panes := []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
 		"config", "notify", "verify", "access", "mesh", "hub", "shares"}
 	for _, p := range panes {
-		if _, err := page.Evaluate(`(p) => { location.hash = '#/console/' + p; }`, p); err != nil {
+		if _, err := page.Evaluate(`(h) => { location.hash = h; }`, "#/"+paneRoute(p)+"/"+p); err != nil {
 			t.Fatalf("切到 %s: %v", p, err)
 		}
 		// 等分区可见
