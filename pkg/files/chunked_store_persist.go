@@ -104,11 +104,12 @@ func (us *UploadStore) persistSession(uploadID string) {
 func (us *UploadStore) persistSessionLocked(uploadID string, s *ChunkedUploadSession) {
 	us.mu.RLock()
 	cur, ok := us.sessions[uploadID]
-	us.mu.RUnlock()
 	if !ok || cur != s {
+		us.mu.RUnlock()
 		return
 	}
 	snapshot := copySession(s)
+	us.mu.RUnlock()
 	if err := us.persistSnapshot(uploadID, snapshot); err != nil {
 		us.logger.Error("持久化 session 失败", "upload_id", uploadID, "error", err)
 	}
