@@ -131,7 +131,7 @@ func (p *Pool) pinForRead(ref EntryRef) bool {
 	if p.closed {
 		return false
 	}
-	if _, deleting := p.deleting[key]; deleting {
+	if p.deleting[key] > 0 {
 		return false
 	}
 	st := p.pins[key]
