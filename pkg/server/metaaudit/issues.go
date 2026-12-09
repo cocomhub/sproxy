@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/server/issues"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -103,11 +104,40 @@ func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep
 	if detail, ok := strayMetaDetail(rep); ok {
 		c.ReportStorageIssue(volume, issuesKindBlobStrayMeta, strayMetaIssuePath, detail, false)
 	}
+	// **问题消失了也要闭环**：三类卷级聚合事项（无主缺失 / 索引外 meta / parity 缺失）此前只上报、
+	// 从不 resolve ⇒ 真机 2026-12-08 清理完 stray 后，审计已 `stray_metas=0` 而事项仍 needs_human，
+	// 运维只能手工点掉（「做完了」与「记录做完了」脱节）。
+	resolveVolumeIssueIfGone(c, volume, issuesKindBlobMissingUnattributed, unattributedIssuePath,
+		rep.MissingUnattributed == 0, "审计复核：已无无法归因的缺失分块")
+	resolveVolumeIssueIfGone(c, volume, issuesKindBlobStrayMeta, strayMetaIssuePath,
+		rep.StrayMetas == 0, "审计复核：已无索引外 meta（已回收或索引已收录）")
+	resolveVolumeIssueIfGone(c, volume, issuesKindBlobParityMissing, parityIssuePath,
+		rep.MissingParity == 0, "审计复核：已无 parity 段缺失")
 	// parity 缺失：数据仍可读，但**冗余没了**（§3.7.1 缺口②）。按卷汇总登记一条，
 	// 避免每条文件都刷一条（parity 缺失往往是批量：整卷写入期某次列举抖动）。
 	if detail, ok := parityMissingDetail(rep); ok {
 		c.ReportStorageIssue(volume, issuesKindBlobParityMissing, parityIssuePath, detail, false)
 	}
+}
+
+// volumeIssueResolver 是「按事项 ID 闭环」的最小能力（真实实现为 *issues.Manager）。
+type volumeIssueResolver interface {
+	Resolve(id, note string) bool
+}
+
+// resolveVolumeIssueIfGone 在问题**已消失**时闭环对应的卷级聚合事项（幂等；不存在则无操作）。
+//
+// 为什么必须做：卷级聚合事项的 path 是固定占位（`(volume)/xxx`），只要上报过就一直躺在清单里，
+// 直到有人手工 resolve —— 而「审计已证明问题消失」才是真正的闭环依据（不是人工点一下）。
+func resolveVolumeIssueIfGone(c issueReporter, volume, kind, path string, gone bool, note string) {
+	if !gone {
+		return
+	}
+	r, ok := c.(volumeIssueResolver)
+	if !ok || r == nil {
+		return
+	}
+	r.Resolve(issues.ItemID(issues.Kind(kind), volume, path), note)
 }
 
 // unattributedIssuePath 是「无主缺失」聚合事项的固定 path。

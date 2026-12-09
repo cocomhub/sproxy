@@ -179,3 +179,60 @@ func TestStrayMetaIssueKind_MatchesIssuesPackage(t *testing.T) {
 		t.Fatalf("kind 漂移：metaaudit=%q issues=%q", issuesKindBlobStrayMeta, issues.KindBlobStrayMeta)
 	}
 }
+
+// fakeResolverReporter 同时实现「上报」与「按 ID 闭环」（模拟 *issues.Center）。
+type fakeResolverReporter struct {
+	reports  []string
+	resolved []string
+}
+
+func (f *fakeResolverReporter) ReportStorageIssue(volume, kind, path, detail string, retryable bool) {
+	f.reports = append(f.reports, volume+"|"+kind+"|"+path)
+}
+
+func (f *fakeResolverReporter) Resolve(id, _ string) bool {
+	f.resolved = append(f.resolved, id)
+	return true
+}
+
+// TestVolumeIssues_ResolvedWhenGone 锁定：卷级聚合事项在**问题消失**时必须自动闭环，
+// 否则审计已证明干净、清单却永远挂着 needs_human（真机 2026-12-08：stray 清零后事项仍在）。
+func TestVolumeIssues_ResolvedWhenGone(t *testing.T) {
+	t.Parallel()
+	svc := &Service{}
+	rep := &fakeResolverReporter{}
+	svc.reportMissingChunkIssuesTo(rep, "v1", syncpkg.MetaAuditReport{}) // 全零 ⇒ 三类都不成立
+	if len(rep.reports) != 0 {
+		t.Fatalf("全零不得上报，实得 %d 条", len(rep.reports))
+	}
+	wantIDs := map[string]bool{
+		issues.ItemID(issues.KindBlobMissingUnattributed, "v1", unattributedIssuePath): false,
+		issues.ItemID(issues.KindBlobStrayMeta, "v1", strayMetaIssuePath):              false,
+		issues.ItemID(issues.KindBlobParityMissing, "v1", parityIssuePath):             false,
+	}
+	for _, id := range rep.resolved {
+		if _, ok := wantIDs[id]; ok {
+			wantIDs[id] = true
+		}
+	}
+	for id, ok := range wantIDs {
+		if !ok {
+			t.Fatalf("问题消失时必须闭环 %s，实际 resolved=%v", id, rep.resolved)
+		}
+	}
+}
+
+// TestVolumeIssues_NotResolvedWhenPresent 有问题时**不得**闭环（不能一边上报一边 resolve）。
+func TestVolumeIssues_NotResolvedWhenPresent(t *testing.T) {
+	t.Parallel()
+	svc := &Service{}
+	rep := &fakeResolverReporter{}
+	svc.reportMissingChunkIssuesTo(rep, "v1", syncpkg.MetaAuditReport{
+		StrayMetas: 1, StraySamples: []string{"c/m"},
+	})
+	for _, id := range rep.resolved {
+		if strings.Contains(id, string(issues.KindBlobStrayMeta)) {
+			t.Fatalf("stray 存在时不得闭环，实际 resolved=%v", rep.resolved)
+		}
+	}
+}
