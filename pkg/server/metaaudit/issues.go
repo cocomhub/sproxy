@@ -122,7 +122,7 @@ func (s *Service) reportMissingChunkIssuesTo(c issueReporter, volume string, rep
 
 // volumeIssueResolver 是「按事项 ID 闭环」的最小能力（真实实现为 *issues.Manager）。
 type volumeIssueResolver interface {
-	Resolve(id, note string) bool
+	ResolveIssue(id, note string) bool
 }
 
 // resolveVolumeIssueIfGone 在问题**已消失**时闭环对应的卷级聚合事项（幂等；不存在则无操作）。
@@ -137,7 +137,7 @@ func resolveVolumeIssueIfGone(c issueReporter, volume, kind, path string, gone b
 	if !ok || r == nil {
 		return
 	}
-	r.Resolve(issues.ItemID(issues.Kind(kind), volume, path), note)
+	r.ResolveIssue(issues.ItemID(issues.Kind(kind), volume, path), note)
 }
 
 // unattributedIssuePath 是「无主缺失」聚合事项的固定 path。

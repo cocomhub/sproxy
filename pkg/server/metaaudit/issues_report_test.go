@@ -190,7 +190,7 @@ func (f *fakeResolverReporter) ReportStorageIssue(volume, kind, path, detail str
 	f.reports = append(f.reports, volume+"|"+kind+"|"+path)
 }
 
-func (f *fakeResolverReporter) Resolve(id, _ string) bool {
+func (f *fakeResolverReporter) ResolveIssue(id, _ string) bool {
 	f.resolved = append(f.resolved, id)
 	return true
 }

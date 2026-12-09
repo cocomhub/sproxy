@@ -81,6 +81,17 @@ func NewIssueCenterWith(storePath string, t Tuning) *Center {
 }
 
 // Manager 暴露底层 Manager（供 API/Web UI 与调度器使用）。
+// ResolveIssue 按事项 ID 闭环（委托 Manager；未装配/无该事项 ⇒ false）。
+//
+// 为什么在 Center 上提供：卷级聚合事项的闭环方（metaaudit）只持有 *Center，
+// 不该为了调一次 Resolve 去解包内部 Manager（那会把「谁能闭环」的知识扩散到消费方）。
+func (c *Center) ResolveIssue(id, note string) bool {
+	if c == nil || c.manager == nil {
+		return false
+	}
+	return c.manager.Resolve(id, note)
+}
+
 func (c *Center) Manager() *Manager {
 	if c == nil {
 		return nil
