@@ -516,3 +516,26 @@ func TestRunDue_OuterCancelStillDefers(t *testing.T) {
 		t.Fatalf("关停取消不得累加额度（实际 %d）", got.Attempts)
 	}
 }
+
+// TestCenter_ResolveIssue_ClosesExistingItem 锁定 Center.ResolveIssue 的生产路径语义：
+// 已存在的事项被闭环（返回 true），不存在的返回 false（幂等无害）。
+func TestCenter_ResolveIssue_ClosesExistingItem(t *testing.T) {
+	t.Parallel()
+	c := NewIssueCenter("")
+	mgr := c.Manager()
+	if mgr == nil {
+		t.Fatal("Center 必须提供 Manager")
+	}
+	mgr.Report(Item{Kind: KindBlobStrayMeta, Volume: "v1", Path: "(volume)/stray_meta", Detail: "detail"})
+	id := ItemID(KindBlobStrayMeta, "v1", "(volume)/stray_meta")
+	if !c.ResolveIssue(id, "审计复核：已无索引外 meta") {
+		t.Fatalf("存在的事项必须被闭环（id=%s）", id)
+	}
+	// 重复闭环是幂等的（仍返回 true，语义是"最终是该状态"）；不存在才返回 false。
+	if !c.ResolveIssue(id, "重复闭环") {
+		t.Fatal("重复闭环应幂等返回 true")
+	}
+	if c.ResolveIssue(ItemID(KindBlobStrayMeta, "v1", "never-existed"), "x") {
+		t.Fatal("不存在的事项 ⇒ false")
+	}
+}
