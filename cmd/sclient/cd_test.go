@@ -82,14 +82,12 @@ func loadCurrentDirCachePath() string {
 // 返回 cleanup 函数，恢复原始环境变量。
 func setCacheDirForTest(t *testing.T) string {
 	t.Helper()
-	oldCacheHome := os.Getenv("XDG_CACHE_HOME")
 	tmpDir := t.TempDir()
+	// t.Setenv 自带恢复（原值未设置时会正确 unset，而不是设成空串——手工
+	// `os.Setenv(k, old)` 在 oldCacheHome=="" 时会把「未设置」变成「空值」）。
 	t.Setenv("XDG_CACHE_HOME", tmpDir)
 	xdg.Reload()
-	t.Cleanup(func() {
-		os.Setenv("XDG_CACHE_HOME", oldCacheHome)
-		xdg.Reload()
-	})
+	t.Cleanup(xdg.Reload) // 环境变量由 t.Setenv 恢复，这里只需让 xdg 重新读取
 	return tmpDir
 }
 

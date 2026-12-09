@@ -131,10 +131,8 @@ func TestHubServerRegisterAndRemove(t *testing.T) {
 		t.Fatalf("expected %q, got %q", RegisterAckOK, string(ack))
 	}
 
-	// 注册应已生效
-	if !rt.Has("node-a") {
-		t.Fatal("node-a not registered")
-	}
+	// 注册应已生效（有界等待：REG_OK 先于入表）
+	waitNodeRegistered(t, rt, "node-a")
 
 	// 关闭客户端连接触发自动移除
 	_ = clientConn.Close()
@@ -319,6 +317,24 @@ func TestHubServerBareNodeID(t *testing.T) {
 
 // TestHubServerRegisterSecretCapability 验证 per-node secret 下发（I1）：
 // 声明 per-node-secret 能力的节点，REG_OK 携带 secret，且 LookupInfo 返回一致。
+// waitNodeRegistered 等待节点进入路由表（**有界**）并返回其 NodeInfo。
+//
+// 为什么需要：hub 的顺序是「**先回发 REG_OK、再把节点入表**」（顺序修正，见
+// handleRegisteredConnection 的注释 —— 反过来会让对端的 mux 帧被当成 ACK 读走）。
+// 两步在内存管道上只隔几条指令，但**不保证**客户端读到 REG_OK 时入表已完成，
+// 故这些「收到 ACK 后立刻断言已注册」的用例必须改为有界等待。
+// 生产无影响：网络往返远慢于入表。
+func waitNodeRegistered(t *testing.T, rt *MeshRouteTable, id NodeID) NodeInfo {
+	t.Helper()
+	var info NodeInfo
+	testutil.WaitFor(t, testutil.ScaleTimeout(2*time.Second), func() bool {
+		var ok bool
+		info, ok = rt.LookupInfo(id)
+		return ok
+	}, "节点 "+string(id)+" 未进入路由表")
+	return info
+}
+
 func TestHubServerRegisterSecretCapability(t *testing.T) {
 	t.Parallel()
 	log := testutil.DiscardLogger()
@@ -364,11 +380,9 @@ func TestHubServerRegisterSecretCapability(t *testing.T) {
 		t.Fatal("expected non-empty per-node secret in REG_OK")
 	}
 
-	// LookupInfo 应返回同一下发的 secret
-	info, ok := rt.LookupInfo("node-sec")
-	if !ok {
-		t.Fatal("node-sec should be registered")
-	}
+	// LookupInfo 应返回同一下发的 secret（**有界等待**：REG_OK 先于入表，见
+	// handleRegisteredConnection 的顺序说明；内存管道上不保证读到 ACK 时已入表）。
+	info := waitNodeRegistered(t, rt, "node-sec")
 	if info.Secret == "" {
 		t.Fatal("expected non-empty per-node secret in NodeInfo")
 	}
@@ -428,10 +442,7 @@ func TestHubServerRegisterNoCapabilityPlainAck(t *testing.T) {
 		t.Fatalf("expected %q, got %q", RegisterAckOK, string(ack))
 	}
 
-	info, ok := rt.LookupInfo("node-plain")
-	if !ok {
-		t.Fatal("node-plain should be registered")
-	}
+	info := waitNodeRegistered(t, rt, "node-plain")
 	if info.Secret != "" {
 		t.Fatalf("expected empty secret for node without capability, got %q", info.Secret)
 	}
@@ -593,10 +604,7 @@ func TestHubServer_DiscIdentity_ValidProof(t *testing.T) {
 	if !strings.HasPrefix(ack, RegisterAckOK) {
 		t.Fatalf("期望 REG_OK, got %q", ack)
 	}
-	info, ok := rt.LookupInfo("disc-victim-a-12345678ab")
-	if !ok {
-		t.Fatal("disc 临时节点未注册")
-	}
+	info := waitNodeRegistered(t, rt, "disc-victim-a-12345678ab")
 	if info.RealNodeID != "victim-a" {
 		t.Fatalf("RealNodeID = %q, want victim-a", info.RealNodeID)
 	}
@@ -633,10 +641,7 @@ func TestHubServer_RegisterMeshFromAK(t *testing.T) {
 		t.Fatalf("node-b 注册失败: %q", ackB)
 	}
 
-	infoA, ok := rt.LookupInfo("node-a")
-	if !ok {
-		t.Fatal("node-a 未注册")
-	}
+	infoA := waitNodeRegistered(t, rt, "node-a")
 	if infoA.Mesh != "mesh-a" {
 		t.Fatalf("node-a.Mesh = %q, want mesh-a（注册 AK 应解析出 mesh）", infoA.Mesh)
 	}
