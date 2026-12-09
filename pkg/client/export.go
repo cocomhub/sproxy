@@ -64,10 +64,10 @@ func (c *FileClient) ExportVolume(ctx context.Context, volume, outputPath string
 		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
 	var src io.Reader = resp.Body
-	if c.progressFn != nil {
-		c.progressFn("下载", 0, resp.ContentLength)
+	if fn := c.progress(); fn != nil {
+		fn("下载", 0, resp.ContentLength)
 		src = NewProgressReader(resp.Body, resp.ContentLength, func(read, total int64) {
-			c.progressFn("下载", read, total)
+			fn("下载", read, total)
 		})
 	}
 	if _, copyErr := io.Copy(out, src); copyErr != nil {

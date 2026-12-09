@@ -127,16 +127,19 @@ type Option func(*FileClient)
 //	result, err := client.Upload(ctx, "file.txt")
 //	err := client.Download(ctx, "file.txt", "/tmp/file.txt")
 type FileClient struct {
-	serverURL              string
-	httpClient             *http.Client
-	tunnelClient           *tunnel.Client
-	xferName               string
-	hubURL                 string
-	tunnelKey              []byte
-	tunnelMux              *mux.Mux
-	tunnelInst             *tunnel.Tunnel // 缓存的 xfer 隧道实例（复用同一 mux，避免二次握手）
-	tunnelMuxMu            sync.Mutex
-	credentialsMu          sync.RWMutex // 保护 accessKeySecret/accessKeyID（RenewAccessKey 热替换）
+	serverURL     string
+	httpClient    *http.Client
+	tunnelClient  *tunnel.Client
+	xferName      string
+	hubURL        string
+	tunnelKey     []byte
+	tunnelMux     *mux.Mux
+	tunnelInst    *tunnel.Tunnel // 缓存的 xfer 隧道实例（复用同一 mux，避免二次握手）
+	tunnelMuxMu   sync.Mutex
+	credentialsMu sync.RWMutex // 保护 accessKeySecret/accessKeyID（RenewAccessKey 热替换）
+	// progressMu 保护 progressFn：**可能并发设置**（cmd/sclient 的并发下载测试会在传输进行中
+	// 为客户端设置进度；CLI 多 goroutine 共用同一 client）⇒ 不能只靠调用契约。
+	progressMu             sync.RWMutex
 	progressFn             func(label string, read, total int64)
 	chunkSize              int64
 	maxChunkSize           int64

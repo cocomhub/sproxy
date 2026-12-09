@@ -251,6 +251,10 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
 		return fmt.Errorf(errFmtInitClient, err)
 	}
+	// 传输进度（大文件此前零输出直到结束）。分块下载每块回调 → 限频渲染器。
+	pr := newProgressPrinter(ios.Out)
+	svc.SetProgress(pr.Report)
+	defer pr.Finish()
 
 	filename, err := st.ResolveRemotePathOrErr(args[0])
 	if err != nil {

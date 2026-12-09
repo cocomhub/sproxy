@@ -109,7 +109,7 @@ func (c *FileClient) uploadWithOpts(ctx context.Context, localPath, remotePath s
 	uploadWg.Go(func() {
 		defer pw.Close()
 		defer mw.Close()
-		streamUploadMultipart(ctx, pw, mw, uploadFileParams{file: file, remoteName: remoteClean, fileSize: fileSize, volume: c.volume, progressFn: c.progressFn})
+		streamUploadMultipart(ctx, pw, mw, uploadFileParams{file: file, remoteName: remoteClean, fileSize: fileSize, volume: c.volume, progressFn: c.progress()})
 	})
 
 	headers := buildUploadHeaders(mw, fileChecksum, remoteClean, stat.ModTime().UnixNano(), uo.MetaExtra)
@@ -553,8 +553,8 @@ func (c *FileClient) copyStreamWithCheckpoint(out *os.File, body io.Reader, offs
 			}
 			written += int64(n)
 			rs.addOffset(int64(n))
-			if c.progressFn != nil {
-				c.progressFn("下载", offset+written, total)
+			if fn := c.progress(); fn != nil {
+				fn("下载", offset+written, total)
 			}
 		}
 		if rerr != nil {
@@ -667,10 +667,10 @@ func (c *FileClient) writeBodyToOutput(outputPath string, body io.Reader, size i
 	}
 	defer out.Close()
 	src := io.Reader(body)
-	if c.progressFn != nil {
-		c.progressFn("下载", 0, size)
+	if fn := c.progress(); fn != nil {
+		fn("下载", 0, size)
 		src = NewProgressReader(body, size, func(read, total int64) {
-			c.progressFn("下载", read, total)
+			fn("下载", read, total)
 		})
 	}
 	if _, err := io.Copy(out, src); err != nil {
@@ -877,6 +877,23 @@ func (c *FileClient) Tags(ctx context.Context, filename string) ([]string, error
 }
 
 // SetTags 覆盖写单个文件的标签（`POST /api/tags`，query 形态）；空列表 = 清空。
+// SetProgress 设置进度回调（构造后注入；nil = 清除）。用于 CLI 显示上传/下载进度。
+//
+// 契约：回调可能在并发 goroutine 中调用（分块上传/下载），实现必须自己限频与串行化输出。
+// **并发安全**：内部加锁（并发下载测试/CLI 多 goroutine 共用同一 client 都会设置）。
+func (c *FileClient) SetProgress(fn func(label string, read, total int64)) {
+	c.progressMu.Lock()
+	c.progressFn = fn
+	c.progressMu.Unlock()
+}
+
+// progress 读回当前进度回调（nil 安全；并发设置与读取安全）。
+func (c *FileClient) progress() func(label string, read, total int64) {
+	c.progressMu.RLock()
+	defer c.progressMu.RUnlock()
+	return c.progressFn
+}
+
 func (c *FileClient) SetTags(ctx context.Context, filename string, tags []string) error {
 	if filename == "" {
 		return fmt.Errorf("filename 不能为空")
