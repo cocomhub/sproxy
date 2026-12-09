@@ -3,8 +3,6 @@
 
 package server
 
-// metaaudit_wiring.go：卷审计面（元数据/孤儿/回收）在装配根的接线；实现在 pkg/server/metaaudit。
-
 import (
 	"context"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// ensureMetaAuditService 惰性构造卷审计服务。
 func (h *Handlers) ensureMetaAuditService() *metaaudit.Service {
 	if h.metaAuditSvc == nil {
 		h.metaAuditSvc = metaaudit.New(metaaudit.Deps{
@@ -27,8 +24,7 @@ func (h *Handlers) ensureMetaAuditService() *metaaudit.Service {
 			Log:                h.log,
 			ChunkRepairEnabled: h.chunkMissingAutoRepairEnabled,
 			RecordAudit: func(ctx context.Context, action, object, detail string) {
-				h.RecordAudit(ctx, AuditEvent{Action: action, ObjectType: "volume", Volume: object,
-					Object: object, Result: AuditResultSuccess, Detail: detail})
+				h.RecordAudit(ctx, AuditEvent{Action: action, ObjectType: "volume", Volume: object, Object: object, Result: AuditResultSuccess, Detail: detail})
 			},
 		})
 	}
