@@ -13,26 +13,18 @@ package secretdata
 // 服务端 **WARN 日志**（按 rel 可检索）；确有需要时用 `sclient volume trace` 下钻。
 // 统一上限由 `issueDetailMaxRunes` 控制，避免将来又把长文本拼进来。
 
-import "unicode/utf8"
+import (
+	"github.com/cocomhub/sproxy/internal/textx"
+)
 
 // issueDetailMaxRunes 是单条事项 detail 的上限（按 Unicode 字符计，避免中文被截半）。
 const issueDetailMaxRunes = 320
 
+// issueDetailNotice 是截断时追加的提示：告诉用户原文在服务端日志里、以及怎么看。
+const issueDetailNotice = "…（详情见服务端日志 / sclient volume trace）"
+
 // truncateIssueDetail 截断 detail 到上限（按 rune 边界，超限补省略号）。
 func truncateIssueDetail(s string) string {
-	if utf8.RuneCountInString(s) <= issueDetailMaxRunes {
-		return s
-	}
-	n, count := 0, 0
-	for i := range s {
-		if count == issueDetailMaxRunes {
-			n = i
-			break
-		}
-		count++
-	}
-	if n == 0 {
-		return s
-	}
-	return s[:n] + "…（详情见服务端日志 / sclient volume trace）"
+	// 唯一实现在 internal/textx（按 rune 截断 + 「详情见日志」提示）。
+	return textx.TruncateWithNotice(s, issueDetailMaxRunes, issueDetailNotice)
 }

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	bdlib "github.com/qjfoidnh/BaiduPCS-Go/baidupcs"
+
+	"github.com/cocomhub/sproxy/internal/textx"
 )
 
 // Adapter 是百度网盘底层执行器接口（二进制优先 + 库兜底双路径的抽象）。
@@ -287,10 +289,8 @@ type discard struct{}
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
+	// 按 rune 截断（原先按字节切会劈开中文，产生非法 UTF-8，JSON 后变 �）。
+	return textx.TruncateRunes(s, n, "...")
 }
 
 // libraryAdapter 是库兜底实现（分片上传 MultiUploader + 下载断点恢复）。

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/internal/textx"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -53,11 +54,7 @@ func safeSettingsError(err error) string {
 
 // truncateIssuesDetail 按 rune 边界截断（含省略提示）。
 func truncateIssuesDetail(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
+	return textx.TruncateRunes(s, n, "…")
 }
 
 // CacheSettingsSection 是卷设置里的缓存分区名。
