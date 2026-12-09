@@ -376,6 +376,10 @@ func volumeNodeID() string {
 	if err != nil || h == "" {
 		h = "unknown"
 	}
+	if id := stableLedgerNodeID(h); id != "" {
+		return id
+	}
+	// 槽位全部被占用（同主机并发进程过多）/本地缓存目录不可用：回退到进程唯一 ID。
 	return h + "-" + strconv.Itoa(os.Getpid())
 }
 

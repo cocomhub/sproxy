@@ -648,6 +648,10 @@ type Ledger struct {
 	// sumCacheLoaded / sumsDirty 是分片求和缓存的磁盘持久化状态（见 ledger_sumcache.go）。
 	sumCacheLoaded bool
 	sumsDirty      bool
+	// mergeLoaded/mergeTotal/mergeSkip 是旧 shard 合并日志（见 ledger_merge.go）。
+	mergeLoaded bool
+	mergeTotal  int64
+	mergeSkip   map[string]struct{}
 }
 
 // shardSum 是分片行的缓存：size/mtime 作为失效判据（分片只追加 ⇒ size 单调增）。
@@ -669,7 +673,12 @@ func OpenLedger(dir, node string) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newLedger(st, node)
+	led, lerr := newLedger(st, node)
+	if lerr != nil {
+		return nil, lerr
+	}
+	_ = led.mergeLegacyShards()
+	return led, nil
 }
 
 // OpenLedgerFS 打开**卷内**账本：账本文件经 fsys（**原始卷 FS**，非 `CapacityFS` ⇒ 不自记账）。
@@ -678,7 +687,12 @@ func OpenLedgerFS(fsys syncpkg.FS, dir, node string) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newLedger(st, node)
+	led, lerr := newLedger(st, node)
+	if lerr != nil {
+		return nil, lerr
+	}
+	_ = led.mergeLegacyShards()
+	return led, nil
 }
 
 func newLedger(st ledgerStore, node string) (*Ledger, error) {
@@ -876,26 +890,40 @@ func (l *Ledger) shardTotalLocked(name string) (int64, bool) {
 
 func (l *Ledger) scanLocked() (int64, bool) {
 	l.loadShardSumCacheLocked()
+	if err := l.loadMergeJournalLocked(); err != nil {
+		l.markCorruptLocked()
+		return 0, false
+	}
 	names, err := l.shardNamesLocked()
 	if err != nil {
 		l.markCorruptLocked()
 		return 0, false
 	}
+	total, corrupt := l.scanNamesLocked(names)
+	total += l.mergeTotal
+	if corrupt {
+		l.markCorruptLocked()
+		return 0, false
+	}
+	l.corrupt = false
+	l.saveShardSumCacheLocked()
+	return total, true
+}
+
+// scanNamesLocked 累加未合并分片/基线；返回 (total, corrupt)。
+func (l *Ledger) scanNamesLocked(names []string) (int64, bool) {
 	var total int64
 	corrupt := false
 	for _, raw := range names {
-		// **必须取 basename**：`fsStore.list()` 底层是 `syncpkg.FS.ListDir`，其 `Entry.Name`
-		// 在多数卷实现里是**含目录前缀的完整键**（实测 `meta/quota/shard.seed.log`）⇒ 直接用
-		// `HasPrefix("shard.")` 会**全部漏掉** ⇒ 账本恒读到 0（且 `ok=true` ⇒ 不降级、静默错 ✗）。
 		name := raw
 		if i := strings.LastIndex(raw, "/"); i >= 0 {
 			name = raw[i+1:]
 		}
+		if l.mergeSkips(raw, name) {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(name, ledgerSnapPrefix):
-			// **读取必须用原始名**（`raw`）：`fsStore.readFile` 会再拼一次目录前缀
-			// ⇒ 若传 basename 则路径正确、传 raw 也对；但传「已去掉前缀的名字」会双拼 ✗。
-			// 统一：**分类看 basename、读取用 raw**（两种 store 都自洽）。
 			n, ok := l.readNumberLocked(raw)
 			if !ok {
 				corrupt = true
@@ -911,13 +939,15 @@ func (l *Ledger) scanLocked() (int64, bool) {
 			total += n
 		}
 	}
-	if corrupt {
-		l.markCorruptLocked()
-		return 0, false
+	return total, corrupt
+}
+
+func (l *Ledger) mergeSkips(raw, base string) bool {
+	if _, ok := l.mergeSkip[raw]; ok {
+		return true
 	}
-	l.corrupt = false
-	l.saveShardSumCacheLocked()
-	return total, true
+	_, ok := l.mergeSkip[base]
+	return ok
 }
 
 // markCorruptLocked 置降级标志并计数（**只在状态翻转时**计数，避免每读一次就累加）。
