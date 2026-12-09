@@ -503,6 +503,9 @@ func clickBatchAction(page playwright.Page, selector string) error {
 // paneRoute 返回某控制台/系统分区所属的顶层路由（2026-12-07 IA 重构：控制台 / 系统 两域）。
 func paneRoute(pane string) string {
 	switch pane {
+	case "tasks":
+		// 任务表已迁到「传输」页（2026-12-09 片 4）。
+		return "transfer"
 	case "volumes", "cache", "mesh", "hub", "verify", "audit", "access", "config", "notify":
 		return "system"
 	default:

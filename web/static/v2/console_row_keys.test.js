@@ -13,7 +13,8 @@ const table = fs.readFileSync(path.join(__dirname, 'cloud-table.js'), 'utf8');
 
 test('activeRows 按当前页返回行集合（任务页用 data-task-id）', () => {
   assert.match(kb, /function activeRows\(\)/);
-  assert.match(kb, /if \(h\.indexOf\('#\/console\/tasks'\) === 0\) \{ return document\.querySelectorAll\('#v2-cs-tasks tr\[data-task-id\]'\); \}/);
+  // 任务表已迁到传输页（2026-12-09 片 4）：行导航在 `#/transfer` 生效。
+  assert.match(kb, /if \(h\.indexOf\('#\/transfer'\) === 0\) \{ return document\.querySelectorAll\('#v2-cs-tasks tr\[data-task-id\]'\); \}/);
   assert.match(kb, /return document\.querySelectorAll\('#v2-file-body tr\[data-name\]'\);/);
 });
 
@@ -29,5 +30,5 @@ test('Enter 在任务页打开详情（data-task-detail 标记）', () => {
 });
 
 test('快捷键作用域包含任务页', () => {
-  assert.match(kb, /\(window\.location\.hash \|\| ''\)\.indexOf\('#\/console\/tasks'\) === 0\) \{/);
+  assert.match(kb, /\(window\.location\.hash \|\| ''\)\.indexOf\('#\/transfer'\) === 0\) \{/);
 });

@@ -22,6 +22,10 @@
   var pg = window.v2paging;
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
+  /** 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼。 */
+  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info
+    : function (e, op) { return { text: (op ? op + '失败：' : '操作失败：') + ((e && e.message) || e || ''), tech: (e && e.message) || '' }; };
+
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
   /** 广播侧栏徽标（nav-badges.js 监听；未加载时静默）。 */
@@ -51,53 +55,11 @@
     var p = ct ? ct.ctProgressPercent(t) : null;
     return p == null ? null : p;
   }
-  function summarize(list) {
-    if (ct && ct.ctSummarize) { return ct.ctSummarize(list); }
-    var out = { total: 0, running: 0, failed: 0, completed: 0 };
-    list.forEach(function (t) {
-      out.total += 1;
-      if (t.status === 'failed') { out.failed += 1; }
-      else if (t.status === 'completed') { out.completed += 1; }
-      else if (t.status !== 'cancelled') { out.running += 1; }
-    });
-    return out;
-  }
-  function matchFilter(t) {
-    if (!state.filter) { return true; }
-    if (state.filter === 'running') { return t.status === 'pending' || t.status === 'downloading'; }
-    if (state.filter === 'failed') { return t.status === 'failed'; }
-    if (state.filter === 'completed') { return t.status === 'completed'; }
-    return true;
-  }
-
   /**
-   * 服务端/网络错误 → 用户可读文案 + 技术口径 + 是否值得重试。
-   *
-   * 此前横幅直接把 `err.message` 拼进去 ⇒ 用户看到「同步任务加载失败：sync not configured」
-   * 这类中英混杂、且语义错误（"未配置"不是"失败"）的提示。统一走 `v2errorText.classify`：
-   * 用户语言进正文，原文进 title（排障线索不丢），并按 kind 决定是否给重试。
+   * 动作小按钮（任务组 / 同步任务共用）。
+   * 单个任务的「取消/重试/删除」已由控制台同一引擎渲染（`v2/cloud-table.js` + console.js），
+   * 不再在本页维护第二套（2026-12-09 信息架构重构：任务表归传输页，但**实现只有一份**）。
    */
-  // 错误映射：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
-  var errInfo = (typeof window !== 'undefined' && window.v2err) ? window.v2err.info : function () { throw new Error('v2err not loaded: error-text.js must load before view scripts'); };
-
-  function setState(kind, text, tech) {
-    var box = el('v2-tf-state');
-    if (!box) { return; }
-    if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
-    // 委托 v2/banner.js（唯一实现）：拿到 aria-live 播报 + 统一的 kind 语义 + 「重试」按钮。
-    if (window.v2banner) {
-      window.v2banner.show(box, text, {
-        kind: kind, tech: tech,
-        retry: kind === 'error' ? function () { load(false); } : null
-      });
-      return;
-    }
-    box.hidden = false;
-    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
-    box.textContent = text;
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
-  }
-
   function actionBtn(text, handler) {
     var b = document.createElement('button');
     b.type = 'button'; b.className = 'btn btn-sm btn-ghost'; b.textContent = text;
@@ -105,150 +67,18 @@
     return b;
   }
 
-  /**
-   * 破坏性动作的显式确认（与云端任务动作、文件页删除同一实现 `v2confirm`）。
-   *
-   * 未装配 confirm（脚本缺失）时**直接执行**：确认是体验保障，不应让功能不可用
-   * （既有 `v2confirm` 调用点同此语义）。
-   */
-  /**
-   * confirmDo 统一包装破坏性确认。
-   *
-   * **必须返回 Promise**：`v2confirm` 见到 Promise 才保持对话框打开、把 Ok 变「处理中…」并阻止二次提交。
-   * 此前这里丢弃了返回值，且下面三个调用点的回调也不返回 ⇒ 点「删除」框秒关，请求在途时毫无反馈
-   * （与 #1837/#1842 同一契约，只是多了一层 `confirmDo` 间接）。
-   *
-   * @returns {Promise|undefined}
-   */
   function confirmDo(title, message, okText, fn) {
-    if (typeof window.v2confirm !== 'function') { return Promise.resolve(fn()); }
+    if (!window.v2confirm) { return; }
     return window.v2confirm({ title: title, message: message, okText: okText, danger: true }, fn);
   }
 
   function run(promise, okMsg) {
-    return promise.then(function () { if (window.v2toast) { window.v2toast('ok', okMsg); } load(); })
+    return promise.then(function () { if (window.v2toast) { window.v2toast('ok', okMsg); } loadGroups(false); })
       .catch(function (e) { if (window.v2toast) { window.v2toast('bad', errInfo(e, '操作').text); } });
   }
 
-  function render() {
-    var body = el('v2-tf-body');
-    if (!body) { return; }
-    var rows = state.tasks.filter(matchFilter);
-    window.v2cloudTable.render(body, rows, {
-      onAction: function (kind, t) { return taskAction(kind, t); },
-      onPreview: function (t) {
-        if (window.v2preview && window.v2preview.openCloudTask) {
-          window.v2preview.openCloudTask(t.id, t.filename);
-        }
-      }
-    });
-    var empty = el('v2-tf-empty');
-    if (empty) { empty.hidden = rows.length > 0; }
-    var s = summarize(state.tasks);
-    var set = function (id, v) { var n = el(id); if (n) { n.textContent = String(v); } };
-    /**
-     * setChip 写筛选 chip 的计数，并给**整个 chip**一个可读的 `aria-label`。
-     *
-     * 为什么（2026-12-07，人工使用体验 / 无障碍）：chip 的内容是「全部 12+」——
-     * 读屏把数字当成按钮名的一部分念出来，用户听不出这是"任务数"还是"页码"，也不知道 `+` 是什么。
-     * `aria-label` 写整句（`全部：12+ 个任务`），`title` 给出 `+` 的含义（未全部加载）。
-     *
-     * @param {string} chipId chip 元素 id（不是数字 span 的 id）
-     * @param {string} numId 数字 span 的 id
-     * @param {number} n 计数
-     * @param {string} name 筛选名（全部 / 进行中 / 失败 / 已完成）
-     */
-    var setChip = function (chipId, numId, n, name) {
-      var num = el(numId);
-      var text = mark(n);
-      if (num) { num.textContent = text; }
-      var chip = el(chipId);
-      if (!chip) { return; }
-      var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-      var tpl = '{{name}}：{{n}} 个任务';
-      chip.setAttribute('aria-label', (I && I.tp) ? I.tp(tpl, { name: name, n: text }) : tpl);
-      if (partial) { chip.title = '数字后带 + 表示只统计了已加载的任务（还有更多未加载）'; }
-      else { chip.removeAttribute('title'); }
-    };
-    // 计数基于**已加载**子集：未全部加载时必须标注，否则就是新的假数据。
-    // 标注口径统一在 v2/count.js（`+` 与 title 说明都由它给）。
-    var partial = pg.partial(state.taskMeta);
-    var mark = function (n) { return partial ? (n + '+') : String(n); };
-    setChip('v2-tf-all-chip', 'v2-tf-all', s.total, '全部');
-    setChip('v2-tf-running-chip', 'v2-tf-running', s.running, '进行中');
-    setChip('v2-tf-failed-chip', 'v2-tf-failed', s.failed, '失败');
-    setChip('v2-tf-completed-chip', 'v2-tf-completed', s.completed, '已完成');
-    renderTaskMore();
-    // 侧栏徽标 = 进行中数量（0 也显示，避免"徽标消失=未知"）。
-    badge('transfer', s.running);
-    try {
-      document.dispatchEvent(new CustomEvent('v2:subtitle', {
-        detail: { route: 'transfer', text: '/ ' + s.total + ' 个任务 · ' + s.running + ' 进行中' }
-      }));
-    } catch (e) { /* 忽略 */ }
-  }
-
-  /** 动作中文名（服务端 plan 的 label 优先；这里只兜底少数固定动作）。 */
-  function actionName(kind, t) {
-    if (Array.isArray(t && t.actions)) {
-      for (var i = 0; i < t.actions.length; i += 1) {
-        if (t.actions[i] && t.actions[i].action === kind) { return t.actions[i].label || kind; }
-      }
-    }
-    var m = { 'delete': '删除', 'retry': '重试', 'cancel': '取消' };
-    return m[kind] || kind;
-  }
-
-  function taskAction(kind, t) {
-    // `retry_from_url`（换链接重试）需要用户补 URL —— 这是服务端 plan 里 needs_url 的唯一动作。
-    // 用 v2 对话框而不是 window.prompt：原生弹窗阻塞渲染进程、无样式，且**无法做输入校验**
-    // （非 http(s) 的输入只能等服务端 400，用户看不出哪里错）。
-    if (kind === 'retry_from_url') {
-      if (!window.v2confirm) { return; }
-      // **回调形态**（与 createSecret 同一纪律）：Promise 形态会在点确定的瞬间关框，
-      // 于是「请求已发出但框已消失、无任何反馈」⇒ 用户再点一次 ⇒ 重复提交（同一任务重试两次）。
-      // 回调返回 Promise 时对话框保持打开、按钮禁用，失败原因显示在框里（可直接改链接重试）。
-      return window.v2confirm.open({
-        title: '换链接重试',
-        message: '输入新的下载链接（同名文件；断点可能不适用）',
-        label: '下载链接',
-        okText: '重试',
-        mode: 'input',
-        // 本地即时校验：只放行 http(s)（与服务端 SSRF 白名单同一门槛的**子集**，
-        // 内网地址是否允许由服务端按 allow_private 判定，前端不猜）。
-        validate: function (v) {
-          if (!/^https?:\/\//i.test(v)) { return '链接必须以 http:// 或 https:// 开头'; }
-          return '';
-        }
-      }, function (url) {
-        return runAction(kind, t, url);
-      });
-    }
-    return runAction(kind, t, '');
-  }
-
-  /**
-   * 提交任务动作并给出反馈（提示走 toast，失败带服务端原因）。
-   *
-   * **返回 Promise**：`perform` 内部把失败 catch 掉了（只回调 done(false,e)），
-   * 所以这里要把失败重新抛出去 —— 否则确认框会以为成功而关掉，用户看不到原因。
-   */
-  function runAction(kind, t, extraURL) {
-    return new Promise(function (resolve, reject) {
-      window.v2cloudTable.perform(kind, t, api, function (ok, e) {
-        if (ok) {
-          if (window.v2toast) { window.v2toast('ok', '已执行：' + actionName(kind, t)); }
-          load();
-          resolve();
-          return;
-        }
-        if (window.v2toast) {
-          window.v2toast('bad', errInfo(e, actionName(kind, t) || '操作').text, errInfo(e).tech);
-        }
-        reject(e instanceof Error ? e : new Error(String(e && e.message ? e.message : e)));
-      }, extraURL);
-    });
-  }
+  // 单个任务的「取消/重试/删除/换源」由控制台的同一引擎执行（`v2/cloud-table.js` 的 perform +
+  // console.js 的 onAction，含在途保护与确认）；本页只保留任务组/同步的批量动作，不再维护第二套。
 
   function renderGroups() {
     var body = el('v2-grp-body');
@@ -618,7 +448,14 @@
   function setConflictState(kind, text, tech) {
     var box = el('v2-cf-state');
     if (!box) { return; }
-    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
+    if (window.v2banner) {
+      // 与其他两处同口径：失败态带「重试」（用户不必再找一次刷新按钮）。
+      window.v2banner.show(box, text, {
+        kind: kind, tech: tech,
+        retry: kind === 'error' ? function () { loadConflicts(); } : null
+      });
+      return;
+    }
     box.hidden = !text;
     box.textContent = text || '';
   }
@@ -702,52 +539,28 @@
     });
   }
 
-  /** 拉云任务（append=true 表示「加载更多」，累加到既有列表）。 */
+  /**
+   * refreshAll 刷新「任务表（控制台引擎）+ 组/同步/冲突」。
+   *
+   * 任务表归 `console.js` 的 `loadTasks`（唯一实现），本页只触发，不自己取数。
+   */
+  function refreshAll() {
+    var C = (typeof window !== 'undefined') ? window.v2console : null;
+    if (C && C.loadTasks) { C.loadTasks(); }
+    load(false);
+  }
+
+  /**
+   * load 刷新本页的**辅助视图**（任务组 / 同步任务 / 冲突）。
+   *
+   * 单个任务列表已归控制台的同一引擎（`v2/cloud-table.js` + `console.js`）渲染，
+   * 本页不再自己取 `/api/cloud/tasks` —— 否则同一屏两套请求/两套状态，必然漂移。
+   *
+   * @param {boolean} [append] 任务组是否追加加载
+   */
   function load(append) {
-    if (state.loading) { return; }
-    state.loading = true;
-    setState('', '');
-    var before = append ? state.tasks.length : 0;
-    // 状态筛选下推到服务端：**本地过滤只能看到已加载的子集**，计数会低估（假数据）。
-    var statusQ = statusFilterQuery();
-    var base = statusQ ? ('/api/cloud/tasks?status=' + encodeURIComponent(statusQ)) : '/api/cloud/tasks';
-    var tok = latestToken('transfer:tasks');
-    api.json('GET', pg.pageURL(base, before, PAGE_TASKS))
-      .then(function (body) {
-      if (tok.stale()) { return; }
-        var page = (body && (body.tasks || body.items)) || [];
-        state.tasks = append ? state.tasks.concat(page) : page;
-        var meta = pg.pageMeta({ tasks: page, total: body ? body.total : undefined }, 'tasks', before);
-        if (!meta.hasTotal) { meta.hasMore = pg.inferHasMore(meta.pageCount, PAGE_TASKS); }
-        state.taskMeta = meta;
-        render();
-      })
-      .catch(function (e) {
-        var info = errInfo(e, '云端任务加载');
-        setState('error', info.text, info.tech);
-        // 失败 ≠ 没有：隐藏空态，否则「云端任务加载失败」与「暂无云端任务」两个矛盾结论并存
-        //（与任务组/冲突两处同一处理，此前这两处漏了）。
-        var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
-        if (tDom) { tDom.emptyGate('v2-tf-empty').unknown(); }
-      })
-      .then(function () { state.loading = false; });
     loadGroups(append);
     if (!append) { loadSyncs(); loadConflicts(); }
-  }
-
-  /** 状态筛选映射到服务端 status 参数（空 = 全部；running 是「非终态」合集，需本地再筛）。 */
-  function statusFilterQuery() {
-    if (state.filter === 'failed' || state.filter === 'completed') { return state.filter; }
-    return '';
-  }
-
-  /** 渲染「已加载 X / 共 Y」+ 加载更多按钮。 */
-  function renderTaskMore() {
-    var wrap = el('v2-tf-more-wrap');
-    var label = el('v2-tf-loaded');
-    var meta = state.taskMeta || {};
-    if (wrap) { wrap.hidden = !meta.hasMore; }
-    if (label) { label.textContent = pg.loadedText(meta); }
   }
 
   function setAuto(on) {
@@ -761,7 +574,7 @@
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     // 轮询判据走 poll-gate（纯函数）：路由 + **页面可见** + 用户开关。
     // 此前只看路由 ⇒ 切到别的标签页仍每 5s 打一次 /api/cloud/tasks（白耗服务端 QPS 与电量）。
-    if (on) { state.timer = setInterval(function () { if (shouldPollNow()) { load(); } }, 5000); }
+    if (on) { state.timer = setInterval(function () { if (shouldPollNow()) { refreshAll(); } }, 5000); }
   }
 
   /** shouldPollNow 封装 poll-gate 的三条判据（自动刷新与链式 tick 共用）。 */
@@ -788,7 +601,7 @@
           prefix: '#/transfer', hash: window.location.hash || '',
           hidden: false, wasHidden: true, enabled: state.auto !== false
         })) {
-      load();
+      refreshAll();
     }
     wasHidden = nowHidden;
   });
@@ -799,19 +612,19 @@
       Object.keys(chainRuns).forEach(function (gid) { stopChain(gid); });
       if (state.timer) { clearInterval(state.timer); state.timer = null; }
     });
+    // 状态 chip：把筛选交给**任务引擎**（服务端筛选 + 分页都在 console.js），本页只切换视觉态。
     Array.prototype.forEach.call(document.querySelectorAll('[data-tf]'), function (c) {
       c.addEventListener('click', function () {
         Array.prototype.forEach.call(document.querySelectorAll('[data-tf]'), function (x) { x.setAttribute('aria-pressed', 'false'); });
         c.setAttribute('aria-pressed', 'true');
         state.filter = c.getAttribute('data-tf');
-        // 筛选条件变化必须**重新拉第一页**（状态已下推服务端，本地只对已加载子集过滤）。
-        load();
+        var C = (typeof window !== 'undefined') ? window.v2console : null;
+        if (C && C.setTaskStatus) { C.setTaskStatus(state.filter === 'running' ? '' : state.filter); }
       });
     });
     var refresh = el('v2-tf-refresh');
-    if (refresh) { refresh.addEventListener('click', function () { load(); }); }
-    var moreTasks = el('v2-tf-more');
-    if (moreTasks) { moreTasks.addEventListener('click', function () { load(true); }); }
+    if (refresh) { refresh.addEventListener('click', refreshAll); }
+    // 任务分页交给任务引擎（`console.js` 的上一页/下一页）；本页不再有「加载更多任务」。
     var moreGroups = el('v2-grp-more');
     if (moreGroups) { moreGroups.addEventListener('click', function () { loadGroups(true); }); }
     var sr = el('v2-sync-refresh');
@@ -858,8 +671,8 @@
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleAuto(); }
       });
     }
-    window.addEventListener('hashchange', function () { if (isActive()) { load(); } });
-    if (isActive()) { load(); }
+    window.addEventListener('hashchange', function () { if (isActive()) { refreshAll(); } });
+    if (isActive()) { refreshAll(); }
     setAuto(true);
   }
 

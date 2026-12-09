@@ -28,8 +28,10 @@ test('cloud-table：fire 透传 Promise（否则 guard 不会禁用）', () => {
   }
 });
 
-test('调用方（transfer / console）也必须返回 Promise', () => {
-  assert.match(transfer, /onAction: function \(kind, t\) \{ return taskAction\(kind, t\); \}/);
-  assert.match(transfer, /return runAction\(kind, t, ''\);/);
-  assert.match(console_, /return window\.v2cloudTable\.perform\(kind, t, api, function \(ok, e\) \{/);
+test('调用方（console）也必须返回 Promise', () => {
+  // 任务表已归传输页，但**引擎只有一份**：`console.js` 的 onAction 必须透传 Promise（在途保护依赖它）。
+  // onAction 内部：两个分支都 `return perform(...)`，且失败回调**抛错**（v2confirm 靠 reject 保持框打开）。
+  const n = (console_.match(/return window\.v2cloudTable\.perform\(kind, t, api, function \(ok, e\) \{/g) || []).length;
+  assert.ok(n >= 2, '普通动作与换链接重试都必须 return perform（含失败抛错），实际 ' + n + ' 处');
+  assert.match(console_, /\}, url\);/);
 });

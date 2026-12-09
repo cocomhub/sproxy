@@ -169,17 +169,73 @@
             <button class="btn" id="v2-tf-refresh" type="button">刷新</button>
           </div>
           <div id="v2-tf-state" class="banner" hidden role="status"></div>
-          <table class="table cards-narrow">
-            <thead><tr><th scope="col">任务</th><th scope="col" style="width:130px">状态</th><th scope="col" style="width:170px">进度</th>
-              <th scope="col" style="width:100px" class="r">大小</th><th scope="col" style="width:140px">更新</th><th scope="col" style="width:180px"></th></tr></thead>
-            <tbody id="v2-tf-body"></tbody>
-          </table>
-          <div class="empty" id="v2-tf-empty" hidden><b>暂无云端任务</b>
-            <div class="muted">提交下载链接后，任务会出现在这里。</div></div>
-          <div class="load-more" id="v2-tf-more-wrap" hidden>
-            <button class="btn" id="v2-tf-more" type="button">加载更多任务</button>
-            <span class="muted" id="v2-tf-loaded" style="font-size:12px"></span>
-          </div>
+          <!-- 任务表由控制台的同一引擎渲染（唯一实现）：筛选/排序/分页/跨页选择/批量动作都在这里，
+               不再有「控制台·云端任务」第二套入口（2026-12-09 信息架构重构，片 4）。 -->
+            <div class="cspane" data-cspane="tasks">
+              <div class="toolbar" style="margin-bottom:10px">
+                <b>云端任务</b>
+                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
+                <select id="v2-cs-tasks-sort" aria-label="排序">
+                  <option value="updated">按更新时间</option>
+                  <option value="size">按大小</option>
+                  <option value="name">按文件名</option>
+                </select>
+                <select id="v2-cs-tasks-order" aria-label="排序方向">
+                  <option value="desc">降序</option>
+                  <option value="asc">升序</option>
+                </select>
+                <select id="v2-cs-tasks-size" aria-label="按大小筛选">
+                  <option value="">全部大小</option>
+                  <option value="lt100m">小于 100 MiB</option>
+                  <option value="100m-1g">100 MiB – 1 GiB</option>
+                  <option value="1g-10g">1 – 10 GiB</option>
+                  <option value="gt10g">大于 10 GiB</option>
+                  <option value="unknown">未知大小</option>
+                </select>
+                <select id="v2-cs-tasks-status" aria-label="按状态筛选">
+                  <option value="">全部状态</option>
+                  <option value="pending">等待中</option>
+                  <option value="downloading">下载中</option>
+                  <option value="failed">失败</option>
+                  <option value="completed">已完成</option>
+                  <option value="cancelled">已取消</option>
+                </select>
+                <span style="flex:1"></span>
+                <span class="muted" id="v2-cs-tasks-sel" style="font-size:12px" hidden></span>
+                <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-sel-clear" type="button" hidden>清空选择</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-retry" type="button" disabled>重试所选</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-cancel" type="button" disabled>取消所选</button>
+                <button class="btn btn-ghost" id="v2-cs-tasks-export" type="button">导出 TSV</button>
+                <label class="btn btn-ghost" for="v2-cs-tasks-import">导入 TSV</label>
+                <input id="v2-cs-tasks-import" type="file" accept=".tsv,text/tab-separated-values" hidden>
+                <button class="btn" id="v2-cs-tasks-refresh" type="button">刷新</button>
+              </div>
+              <div class="toolbar" id="v2-cs-tasks-groups" style="margin-bottom:8px"></div>
+              <div class="muted" id="v2-cs-tasks-recent" style="font-size:11.5px;margin-bottom:8px" hidden></div>
+              <div id="v2-cs-tasks-detail" class="card" hidden style="margin-bottom:10px">
+                <div class="card-title">任务详情</div>
+                <div id="v2-cs-tasks-detail-body"></div>
+                <details class="ct-json" style="margin-top:8px">
+                  <summary>原始 JSON</summary>
+                  <pre class="json" id="v2-cs-tasks-detail-json"></pre>
+                </details>
+              </div>
+              <div class="card">
+                <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
+                <table class="table cards-narrow">
+                  <thead><tr><th scope="col" style="width:30px"></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
+                  <tbody id="v2-cs-tasks"></tbody>
+                </table>
+                <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
+                  <div class="muted">提交下载链接后在此查看。</div></div>
+                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
+                  <span class="muted" id="v2-cs-tasks-page" style="font-size:12px"></span>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
+                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
+                </div>
+              </div>
+            </div>
         </div>
 
         <div class="card" style="margin-top:14px">
@@ -322,7 +378,6 @@
             <div class="rail-grp-h" data-i18n="csg.overview">总览</div>
             <button class="rail-item" type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page"><span class="rail-ico" aria-hidden="true">◇</span><span class="rail-txt" data-i18n="cs.overview">概览</span></button>
             <div class="rail-grp-h" data-i18n="csg.business">业务</div>
-            <button class="rail-item" type="button" data-cs="tasks" data-i18n="cs.tasks"><span class="rail-ico" aria-hidden="true">◈</span><span class="rail-txt" data-i18n="cs.tasks">云端任务</span></button>
             <button class="rail-item" type="button" data-cs="shares" data-i18n="cs.shares"><span class="rail-ico" aria-hidden="true">⚯</span><span class="rail-txt" data-i18n="cs.shares">分享链接</span></button>
             <button class="rail-item" type="button" data-cs="issues" data-i18n="cs.issues"><span class="rail-ico" aria-hidden="true">⚠</span><span class="rail-txt" data-i18n="cs.issues">待处理事项</span></button>
           </nav>
@@ -373,71 +428,6 @@
               </table>
               <div class="empty" id="v2-cs-audit-empty" hidden><b>暂无审计条目</b><div class="muted">或当前凭据无审计读权限。</div></div>
             </div>
-            </div>
-            <div class="cspane" data-cspane="tasks" hidden>
-              <div class="toolbar" style="margin-bottom:10px">
-                <b>云端任务</b>
-                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
-                <select id="v2-cs-tasks-sort" aria-label="排序">
-                  <option value="updated">按更新时间</option>
-                  <option value="size">按大小</option>
-                  <option value="name">按文件名</option>
-                </select>
-                <select id="v2-cs-tasks-order" aria-label="排序方向">
-                  <option value="desc">降序</option>
-                  <option value="asc">升序</option>
-                </select>
-                <select id="v2-cs-tasks-size" aria-label="按大小筛选">
-                  <option value="">全部大小</option>
-                  <option value="lt100m">小于 100 MiB</option>
-                  <option value="100m-1g">100 MiB – 1 GiB</option>
-                  <option value="1g-10g">1 – 10 GiB</option>
-                  <option value="gt10g">大于 10 GiB</option>
-                  <option value="unknown">未知大小</option>
-                </select>
-                <select id="v2-cs-tasks-status" aria-label="按状态筛选">
-                  <option value="">全部状态</option>
-                  <option value="pending">等待中</option>
-                  <option value="downloading">下载中</option>
-                  <option value="failed">失败</option>
-                  <option value="completed">已完成</option>
-                  <option value="cancelled">已取消</option>
-                </select>
-                <span style="flex:1"></span>
-                <span class="muted" id="v2-cs-tasks-sel" style="font-size:12px" hidden></span>
-                <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-sel-clear" type="button" hidden>清空选择</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-retry" type="button" disabled>重试所选</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-cancel" type="button" disabled>取消所选</button>
-                <button class="btn btn-ghost" id="v2-cs-tasks-export" type="button">导出 TSV</button>
-                <label class="btn btn-ghost" for="v2-cs-tasks-import">导入 TSV</label>
-                <input id="v2-cs-tasks-import" type="file" accept=".tsv,text/tab-separated-values" hidden>
-                <button class="btn" id="v2-cs-tasks-refresh" type="button">刷新</button>
-              </div>
-              <div class="toolbar" id="v2-cs-tasks-groups" style="margin-bottom:8px"></div>
-              <div class="muted" id="v2-cs-tasks-recent" style="font-size:11.5px;margin-bottom:8px" hidden></div>
-              <div id="v2-cs-tasks-detail" class="card" hidden style="margin-bottom:10px">
-                <div class="card-title">任务详情</div>
-                <div id="v2-cs-tasks-detail-body"></div>
-                <details class="ct-json" style="margin-top:8px">
-                  <summary>原始 JSON</summary>
-                  <pre class="json" id="v2-cs-tasks-detail-json"></pre>
-                </details>
-              </div>
-              <div class="card">
-                <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
-                <table class="table cards-narrow">
-                  <thead><tr><th scope="col" style="width:30px"></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
-                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
-                  <tbody id="v2-cs-tasks"></tbody>
-                </table>
-                <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
-                  <div class="muted">提交下载链接后在此查看。</div></div>
-                <div class="toolbar" style="justify-content:flex-end;padding:8px 0">
-                  <span class="muted" id="v2-cs-tasks-page" style="font-size:12px"></span>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-prev" type="button">上一页</button>
-                  <button class="btn btn-ghost btn-sm" id="v2-cs-tasks-next" type="button">下一页</button>
-                </div>
-              </div>
             </div>
             <div class="cspane" data-cspane="shares" hidden>
               <div class="toolbar" style="margin-bottom:10px">
@@ -1224,11 +1214,11 @@
 <script src="volume-drawer.js"></script>
 <script src="volumes-console.js"></script>
 <script src="poll-gate.js"></script>
+<script src="console.js"></script>
 <script src="transfer.js"></script>
 <script src="overview-next.js"></script>
 <script src="issue-actions.js"></script>
 <script src="console-nav.js"></script>
-<script src="console.js"></script>
 <script src="preview.js"></script>
 <script src="i18n.js"></script>
 <script src="shell.js"></script>

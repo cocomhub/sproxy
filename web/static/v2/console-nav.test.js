@@ -78,7 +78,8 @@ test('两条左栏都存在，且每个分组非空', () => {
 test('分组成员与 IA 决策一致', () => {
   const cs = groups('v2-cs-nav');
   assert.deepStrictEqual(cs.get('csg.overview'), ['overview']);
-  assert.deepStrictEqual(cs.get('csg.business'), ['tasks', 'shares', 'issues']);
+  // 云端任务已迁到「传输」页（2026-12-09 片 4）⇒ 控制台左栏只剩分享与事项。
+  assert.deepStrictEqual(cs.get('csg.business'), ['shares', 'issues']);
 
   const sys = groups('v2-sys-nav');
   assert.deepStrictEqual(sys.get('csg.storage'), ['volumes', 'cache']);

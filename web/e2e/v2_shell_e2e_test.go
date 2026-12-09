@@ -816,18 +816,22 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if _, err := page.Evaluate("() => { location.hash = '#/transfer'; }", nil); err != nil {
 		t.Fatalf("切到传输页: %v", err)
 	}
+	// 传输面板需要先渲染出来（hash 切换是异步的）。
+	if err := waitLoc(page, "#v2-tf-refresh", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("传输页刷新按钮未就绪: %v", err)
+	}
 	if err := page.Locator("#v2-tf-refresh").Click(); err != nil {
 		t.Fatalf("刷新任务: %v", err)
 	}
 	// 失败任务行应渲染服务端 plan 动作（而不是前端硬编码的「重试」）：找 data-plan-action。
 	if _, err := page.WaitForFunction(
-		"() => !!document.querySelector('#v2-tf-body [data-plan-action]') || !document.querySelector('#v2-tf-body tr')",
+		"() => !!document.querySelector('#v2-cs-tasks [data-plan-action]') || !document.querySelector('#v2-cs-tasks tr')",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
-	if has, _ := page.Evaluate(`() => document.querySelectorAll('#v2-tf-body [data-plan-action]').length > 0`, nil); has == true {
+	if has, _ := page.Evaluate(`() => document.querySelectorAll('#v2-cs-tasks [data-plan-action]').length > 0`, nil); has == true {
 		// plan 动作必须有 title（hint 或 reason）——这是"为什么可/不可用"的唯一来源。
-		if noTitle, _ := page.Evaluate(`() => Array.from(document.querySelectorAll('#v2-tf-body [data-plan-action]')).some(b => !b.title)`, nil); noTitle == true {
+		if noTitle, _ := page.Evaluate(`() => Array.from(document.querySelectorAll('#v2-cs-tasks [data-plan-action]')).some(b => !b.title)`, nil); noTitle == true {
 			t.Fatalf("服务端 plan 动作缺少 hint/reason（title 为空）")
 		}
 	}
@@ -841,7 +845,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		{"#/transfer", "[data-panel=transfer] table.cards-narrow"},
 		{"#/trash", "[data-panel=trash] table.cards-narrow"},
 		// 控制台分区表（列数各异）也卡片化：通用规则不依赖固定列号。
-		{"#/console/tasks", "[data-panel=console] table.cards-narrow"},
+		{"#/transfer", "[data-panel=console] table.cards-narrow"},
 		{"#/console/issues", "[data-panel=console] table.cards-narrow"},
 		{"#/system/audit", "[data-panel=console] table.cards-narrow"},
 	} {
@@ -954,7 +958,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 注：此前该断言写的是「空态必须可见」——它能过是因为 `.empty{display:flex}` 压掉了
 	// `hidden`（空态**永远可见**，属 CSS 缺陷）；修掉 `[hidden]` 兜底后暴露出这条断言本身错了。
 	if _, err := page.WaitForFunction(
-		"() => { const e = document.getElementById('v2-tf-empty'); const rows = document.querySelectorAll('#v2-tf-body tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
+		"() => { const e = document.getElementById('v2-cs-tasks-empty'); const rows = document.querySelectorAll('#v2-cs-tasks tr').length; return rows > 0 ? e.hidden : !e.hidden; }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("传输页空态与任务行不互斥（空态在 0 行时应可见、有行时应隐藏）: %v", err)
 	}
@@ -1005,12 +1009,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := waitLoc(page, "#v2-cs-refresh", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("控制台未渲染: %v", err)
 	}
-	// 两域左栏合计 13 项（控制台 4 + 系统 9）；同屏只显示当前域那条。
-	if n, _ := page.Locator(".rail [data-cs]").Count(); n != 13 {
-		t.Fatalf("分区项 = %d，期望 13（控制台 4 + 系统 9）", n)
+	// 两域左栏合计 12 项（控制台 3 + 系统 9；任务表已迁到传输页）；同屏只显示当前域那条。
+	if n, _ := page.Locator(".rail [data-cs]").Count(); n != 12 {
+		t.Fatalf("分区项 = %d，期望 12（控制台 3 + 系统 9）", n)
 	}
-	if n, _ := page.Locator("#v2-cs-nav [data-cs]").Count(); n != 4 {
-		t.Fatalf("控制台左栏 = %d，期望 4", n)
+	if n, _ := page.Locator("#v2-cs-nav [data-cs]").Count(); n != 3 {
+		t.Fatalf("控制台左栏 = %d，期望 3", n)
 	}
 	if n, _ := page.Locator("#v2-sys-nav [data-cs]").Count(); n != 9 {
 		t.Fatalf("系统左栏 = %d，期望 9", n)
@@ -1020,12 +1024,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("控制台概览既无 KPI 也无提示: %v", err)
 	}
-	// 控制台分区：云端任务 / 待处理事项（复用同一数据源，允许为空或未装配提示）。
-	if err := consoleSectionClick(page, "tasks"); err != nil {
-		t.Fatalf("切换云端任务分区: %v", err)
+	// 云端任务已迁到「传输」页（2026-12-09 片 4）：任务表仍是同一引擎，但入口在传输页。
+	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
+		t.Fatalf("切到传输页任务视图: %v", err)
 	}
-	if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 5000); err != nil {
-		t.Fatalf("控制台云端任务未渲染: %v", err)
+	if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("传输页任务表未渲染: %v", err)
 	}
 	// 高级操作：关键字筛选 → 详情 → 选择 → 批量重试（真实 POST /api/cloud/tasks/retry）。
 	if _, err := page.WaitForFunction(
@@ -2084,7 +2088,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-tf-refresh").Click(); err != nil {
 		t.Fatalf("刷新任务列表: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-body tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("任务列表未渲染: %v", err)
 	}
 	// 分页：列表请求必须带 limit/offset（此前固定 limit 且忽略 total ⇒ 静默截断 + 假计数）；
@@ -2098,17 +2102,18 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-tf-refresh").Click(); err != nil {
 		t.Fatalf("刷新以捕获分页请求: %v", err)
 	}
+	// 分页文案现在由任务引擎渲染（`#v2-cs-tasks-page`，形如「第 1 / 3 页 · 共 120 项」）。
 	if _, err := page.WaitForFunction(
-		"() => document.querySelector('#v2-tf-loaded') && document.querySelector('#v2-tf-loaded').textContent !== ''", nil,
+		"() => { const l = document.getElementById('v2-cs-tasks-page'); return l && l.textContent !== ''; }", nil,
 		playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("任务列表未显示「已加载」文案: %v", err)
+		t.Fatalf("任务列表未显示分页文案: %v", err)
 	}
-	if loaded, _ := page.Locator("#v2-tf-loaded").TextContent(); !strings.Contains(loaded, "条") {
-		t.Fatalf("已加载文案应含条数: %q", loaded)
+	if loaded, _ := page.Locator("#v2-cs-tasks-page").TextContent(); !strings.Contains(loaded, "项") {
+		t.Fatalf("分页文案应含条数: %q", loaded)
 	}
 	sawLimit := false
 	for _, u := range taskListURLs {
-		if strings.Contains(u, "limit=100") {
+		if strings.Contains(u, "limit=50") {
 			sawLimit = true
 		}
 	}
@@ -2139,12 +2144,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	}
 
 	if _, err := page.WaitForFunction(
-		"() => Array.from(document.querySelectorAll('#v2-tf-body tr')).some(r => r.textContent.includes('pv.txt') && r.textContent.includes('预览'));",
+		"() => Array.from(document.querySelectorAll('#v2-cs-tasks tr')).some(r => r.textContent.includes('pv.txt') && r.textContent.includes('预览'));",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("已完成任务未出现预览按钮: %v", err)
 	}
 	if _, err := page.Evaluate(`() => {
-		const rows = Array.from(document.querySelectorAll('#v2-tf-body tr'));
+		const rows = Array.from(document.querySelectorAll('#v2-cs-tasks tr'));
 		const row = rows.find(r => r.textContent.includes('pv.txt'));
 		if (!row) { return 'no-row'; }
 		const btn = Array.from(row.querySelectorAll('button')).find(b => b.textContent.includes('预览'));
@@ -2208,12 +2213,12 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("打包全部未被 409 拒绝（全有语义失效）: %v", err)
 	}
 
-	// 云任务 TSV 导入：按 url 触发真实重试，回显导入结果并记录最近操作。
-	if _, err := page.Evaluate("() => { location.hash = '#/console'; }", nil); err != nil {
-		t.Fatalf("回到控制台: %v", err)
+	// 云任务 TSV 导入：按 url 触发真实重试，回显导入结果并记录最近操作（任务视图在传输页）。
+	if _, err := page.Evaluate("() => { location.hash = '#/transfer'; }", nil); err != nil {
+		t.Fatalf("切到传输页任务视图: %v", err)
 	}
-	if err := consoleSectionClick(page, "tasks"); err != nil {
-		t.Fatalf("切换云端任务分区: %v", err)
+	if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+		t.Fatalf("传输页任务表未渲染: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks-import", playwright.WaitForSelectorStateAttached, 8000); err != nil {
 		t.Fatalf("TSV 导入控件不可用: %v", err)
@@ -2694,8 +2699,8 @@ func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
 	if uerr := json.Unmarshal([]byte(fmt.Sprint(nav)), &navInfo); uerr != nil {
 		t.Fatalf("解析抽屉: %v (%v)", uerr, nav)
 	}
-	if navInfo.Items != 4 {
-		t.Fatalf("控制台左栏项 = %d，期望 4: %v", navInfo.Items, nav)
+	if navInfo.Items != 3 {
+		t.Fatalf("控制台左栏项 = %d，期望 3（任务表已迁到传输页）: %v", navInfo.Items, nav)
 	}
 	if !navInfo.InViewport {
 		t.Fatalf("抽屉横向溢出视口（窄屏会点不到项）: %v", nav)
@@ -2865,7 +2870,7 @@ func TestV2Transfer_StopsPollingWhenHidden(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
 		t.Fatalf("打开传输页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-body", playwright.WaitForSelectorStateAttached, 15000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks", playwright.WaitForSelectorStateAttached, 15000); err != nil {
 		t.Fatalf("传输页未就绪: %v", err)
 	}
 	// ① 可见：等一个轮询周期，必须有请求。
@@ -3856,7 +3861,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	// 等任务**进入失败态**（服务端 PlanTaskActions 只在 failed/cancelled 给动作；
 	// 只等「有行」会在任务还 running 时就去点按钮，必然找不到）。
 	if _, err := page.WaitForFunction(
-		"() => { const r = document.querySelector('#v2-tf-body tr'); return r && /失败|已取消/.test(r.textContent || ''); }",
+		"() => { const r = document.querySelector('#v2-cs-tasks tr'); return r && /失败|已取消/.test(r.textContent || ''); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("云任务未在 45s 内进入失败态（回环不可达源应立即失败）: %v", err)
 	}
@@ -3873,7 +3878,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 
 	// 找到「换链接重试」入口（服务端 plan 决定；未出现则跳过，能力由 API 用例覆盖）。
 	found, _ := page.Evaluate(`() => {
-		const btns = [...document.querySelectorAll('#v2-tf-body tr button')];
+		const btns = [...document.querySelectorAll('#v2-cs-tasks tr button')];
 		const b = btns.find(x => (x.textContent || '').includes('换链接'));
 		if (!b) { return false; }
 		b.click();
@@ -3882,7 +3887,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	if found != true {
 		// 失败态任务的服务端 plan **恒包含** retry_from_url（pkg/cloud/manager_actions.go
 		// PlanTaskActions 对 failed 无条件下追加），因此找不到就是渲染缺陷，必须红。
-		rowTxt, _ := page.Locator("#v2-tf-body tr").First().TextContent()
+		rowTxt, _ := page.Locator("#v2-cs-tasks tr").First().TextContent()
 		t.Fatalf("失败态任务未渲染「换链接重试」按钮（行内容：%q）", rowTxt)
 	}
 	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -4333,15 +4338,17 @@ func TestV2Paging_NoTotalSaysLoaded(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
+	// 分页文案由任务引擎渲染（`#v2-cs-tasks-page`）：服务端没给 total 时必须说「已加载 N 项」，
+	// 不得编造「共 N 项」（那会被读成总数）。
 	if _, err := page.WaitForFunction(
-		"() => { const l = document.getElementById('v2-tf-loaded'); return l && /已加载/.test(l.textContent || ''); }",
+		"() => { const l = document.getElementById('v2-cs-tasks-page'); return l && /已加载/.test(l.textContent || ''); }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-		txt, _ := page.Locator("#v2-tf-loaded").TextContent()
+		txt, _ := page.Locator("#v2-cs-tasks-page").TextContent()
 		t.Fatalf("无 total 时文案必须写「已加载」（不能只写 N 条，会被读成总数），got %q: %v", txt, err)
 	}
-	txt := mustText(page, "#v2-tf-loaded")
-	if strings.Contains(txt, "/ 共") {
-		t.Fatalf("未获取到总数时不得编造「/ 共 N」：%q", txt)
+	txt := mustText(page, "#v2-cs-tasks-page")
+	if strings.Contains(txt, "共") {
+		t.Fatalf("未获取到总数时不得编造「共 N 项」：%q", txt)
 	}
 }
 
@@ -6476,7 +6483,7 @@ func TestV2A11y_SkipLinkAndTableSemantics(t *testing.T) {
 	}
 
 	// ③ 表头 scope
-	for _, route := range []string{"#/files", "#/console/tasks", "#/system/audit", "#/system/volumes"} {
+	for _, route := range []string{"#/files", "#/transfer", "#/system/audit", "#/system/volumes"} {
 		if _, err := page.Evaluate(`(h) => { location.hash = h; }`, route); err != nil {
 			t.Fatalf("切到 %s: %v", route, err)
 		}
@@ -6912,7 +6919,7 @@ func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
 
 	cases := []struct{ route, pane string }{
 		{route: "files"}, {route: "transfer"}, {route: "trash"},
-		{route: "console", pane: "tasks"}, {route: "console", pane: "shares"},
+		{route: "transfer", pane: "tasks"}, {route: "console", pane: "shares"},
 		{route: "system", pane: "volumes"}, {route: "console", pane: "issues"},
 		{route: "console", pane: "overview"},
 	}
@@ -7294,8 +7301,8 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 		t.Fatalf("控制台分组数 = %v，期望 2（总览/业务）", n)
 	}
 	items, _ := st["items"].([]any)
-	if len(items) != 4 {
-		t.Fatalf("控制台左栏项 = %d，期望 4: %v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("控制台左栏项 = %d，期望 3（任务表已迁到传输页）: %v", len(items), items)
 	}
 
 	// ---- 3. 折叠：栏宽 ~56、内容拿回宽度、状态可记忆 ----

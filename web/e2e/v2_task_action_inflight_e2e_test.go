@@ -65,7 +65,7 @@ func TestV2_TaskCancelIgnoresDoubleClick(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	sel := "#v2-tf-body tr button"
+	sel := "#v2-cs-tasks tr button"
 	if err := waitLoc(page, sel, playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("任务行动作按钮未渲染: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestV2_TaskCancelIgnoresDoubleClick(t *testing.T) {
 		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
-	waitTextVisible(t, page, "#v2-toasts", "已执行", 8000)
+	waitTextVisible(t, page, "#v2-toasts", "已处理", 8000)
 	if n := atomic.LoadInt32(&posts); n != 1 {
 		t.Fatalf("连点只应发出 1 次取消请求，实际 %d 次", n)
 	}

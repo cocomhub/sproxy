@@ -53,11 +53,11 @@ func TestV2_ConfirmMessageRendersLineBreaks(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := waitLoc(page, "#v2-tf-body tr [data-plan-action=retry_transfer_overwrite]",
+	if err := waitLoc(page, "#v2-cs-tasks tr [data-plan-action=retry_transfer_overwrite]",
 		playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("覆盖写入按钮未渲染: %v", err)
 	}
-	if err := page.Locator("#v2-tf-body tr [data-plan-action=retry_transfer_overwrite]").First().Click(
+	if err := page.Locator("#v2-cs-tasks tr [data-plan-action=retry_transfer_overwrite]").First().Click(
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点覆盖写入: %v", err)
 	}

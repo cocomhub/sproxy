@@ -46,20 +46,35 @@
    * 卷 / 缓存池 / Mesh / Hub / 巡检 / 审计 / 接入 / 配置 / 通知 归入「系统」。
    */
   var DOMAIN_SECTIONS = {
-    console: ['overview', 'tasks', 'shares', 'issues'],
+    console: ['overview', 'shares', 'issues'],
     system: ['volumes', 'cache', 'mesh', 'hub', 'verify', 'audit', 'access', 'config', 'notify']
   };
   var DOMAIN_DEFAULT = { console: 'overview', system: 'volumes' };
 
   function domainOf(section) {
+    // 任务表归「传输」页（2026-12-09 片 4）：唯一引擎在这里，页面宿主在 transfer。
+    if (section === 'tasks') { return 'transfer'; }
     if (DOMAIN_SECTIONS.system.indexOf(section) >= 0) { return 'system'; }
     if (DOMAIN_SECTIONS.console.indexOf(section) >= 0) { return 'console'; }
     return '';
   }
 
+  /** parseParams 解析 `?k=v&k2=v2`（坏参数忽略）。 */
+  function parseParams(qs) {
+    var params = {};
+    (qs || '').split('&').forEach(function (kv) {
+      if (!kv) { return; }
+      var i = kv.indexOf('=');
+      var k = i < 0 ? kv : kv.slice(0, i);
+      var v = i < 0 ? '' : kv.slice(i + 1);
+      try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch (e) { /* 忽略坏参数 */ }
+    });
+    return params;
+  }
+
   function isActive() {
     var h = window.location.hash || '';
-    return h.indexOf('#/console') === 0 || h.indexOf('#/system') === 0;
+    return h.indexOf('#/console') === 0 || h.indexOf('#/system') === 0 || h.indexOf('#/transfer') === 0;
   }
 
   /** 解析 #/<domain>[/<section>]?k=v（未知 section 回落到该域默认项）。 */
@@ -68,6 +83,10 @@
     var parts = raw.split('?');
     var seg = parts[0].split('/');
     var domain = seg[0];
+    if (domain === 'transfer') {
+      // 传输页承载任务表：`#/transfer` = 任务视图（含 q/status/vol/size/sort/order/page 参数）。
+      return { domain: 'transfer', section: 'tasks', params: parseParams(parts[1]) };
+    }
     if (!DOMAIN_SECTIONS[domain]) { return null; }
     var section = seg[1] || DOMAIN_DEFAULT[domain];
     if (DOMAIN_SECTIONS[domain].indexOf(section) < 0) { section = DOMAIN_DEFAULT[domain]; }
@@ -85,6 +104,7 @@
   /** paneHash 生成某分区对应的 hash（默认项省略段落，保持短链）。 */
   function paneHash(section) {
     var d = domainOf(section) || 'console';
+    if (d === 'transfer') { return '#/transfer' + taskParams(); }
     var tail = (section === DOMAIN_DEFAULT[d]) ? '' : ('/' + section);
     return '#/' + d + tail + (section === 'tasks' ? taskParams() : '');
   }
@@ -426,8 +446,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('.panel[data-panel="' + domain + '"] [data-cspane]'), function (p) {
       p.hidden = p.getAttribute('data-cspane') !== name;
     });
-    // 面包屑：折叠左栏后仍要知道自己在哪。
-    var crumb = el(domain === 'system' ? 'v2-sys-crumb' : 'v2-cs-crumb');
+    // 面包屑：折叠左栏后仍要知道自己在哪（传输页没有左栏，跳过）。
+    var crumb = (domain === 'console' || domain === 'system')
+      ? el(domain === 'system' ? 'v2-sys-crumb' : 'v2-cs-crumb') : null;
     if (crumb) {
       var dn = (domain === 'system') ? '系统' : '控制台';
       var lbl = document.querySelector('.rail [data-cs="' + name + '"] .rail-txt');
@@ -438,8 +459,8 @@
       var sTxt = (I && I.text) ? (I.text(secName) || secName) : secName;
       crumb.textContent = dTxt + ' / ' + sTxt;
     }
-    // 左栏高亮交给唯一实现（两域共用）。
-    if (typeof window !== 'undefined' && window.v2sectionRail) {
+    // 左栏高亮交给唯一实现（两域共用；传输页无左栏 ⇒ 跳过，避免把控制台的高亮清掉）。
+    if (domain !== 'transfer' && typeof window !== 'undefined' && window.v2sectionRail) {
       window.v2sectionRail.syncCurrent(name);
       window.v2sectionRail.close(false);
     }
@@ -471,7 +492,7 @@
    * 现在：过滤、排序、分页都由服务端在**全量**上完成，前端只渲染 `items` 与 `total`。
    */
   var tasks = {
-    items: [], total: 0, volumeCounts: {}, selected: Object.create(null),
+    items: [], total: 0, hasTotal: true, volumeCounts: {}, selected: Object.create(null),
     q: '', status: '', vol: '', size: '', sort: 'updated', order: 'desc', page: 1, pageSize: 50
   };
   var SIZE_RANGES = {
@@ -553,8 +574,13 @@
     var next = el('v2-cs-tasks-next');
     var pages = Math.max(1, Math.ceil(tasks.total / tasks.pageSize));
     if (tasks.page > pages) { tasks.page = pages; }
-    var pagerText = (window.v2i18n && window.v2i18n.pagingText)
-      ? window.v2i18n.pagingText(tasks.page, pages, tasks.total) : '';
+    var pagerText = '';
+    if (!tasks.hasTotal) {
+      var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+      pagerText = (I && I.tp) ? I.tp('已加载 {{n}} 项', { n: tasks.items.length }) : ('已加载 ' + tasks.items.length + ' 项');
+    } else if (window.v2i18n && window.v2i18n.pagingText) {
+      pagerText = window.v2i18n.pagingText(tasks.page, pages, tasks.total);
+    }
     if (label) { label.textContent = pagerText; }
     // 页变化才播报（首屏不播：加载即读标题，重复反而吵）。
     var key = tasks.page + '/' + pages + '/' + tasks.total;
@@ -652,6 +678,27 @@
     if (clear) { clear.hidden = n === 0; }
   }
 
+  /**
+   * setChipCount 写传输页状态 chip 的计数，并给整个 chip 一个可读名。
+   *
+   * 为什么在控制台这里（2026-12-09 片 4）：任务表已归传输页，但**引擎仍在本文件**；
+   * chip 的计数必须与表格同源（同一份 `tasks.items`/`tasks.total`），否则两处会漂移。
+   * `aria-label` 说明「是任务数」（读屏不会把裸数字当按钮名的一部分），`+` 用 title 解释。
+   */
+  function setChipCount(chipId, numId, n, name) {
+    var num = el(numId);
+    var chip = el(chipId);
+    if (!num || !chip) { return; }
+    var partial = tasks.total > 0 && tasks.items.length < tasks.total;
+    var text = partial ? (n + '+') : String(n);
+    num.textContent = text;
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tpl = '{{name}}：{{n}} 个任务';
+    chip.setAttribute('aria-label', (I && I.tp) ? I.tp(tpl, { name: name, n: text }) : tpl);
+    if (partial) { chip.title = '数字后带 + 表示只统计了已加载的任务（还有更多未加载）'; }
+    else { chip.removeAttribute('title'); }
+  }
+
   function renderTaskRows() {
     var tbody = el('v2-cs-tasks');
     if (!tbody) { return; }
@@ -674,9 +721,37 @@
       },
       onAction: function (kind, t) {
         // **返回 Promise**：任务行按钮的在途保护（禁用 + 短路重复点击）依赖它。
-        return window.v2cloudTable.perform(kind, t, api, function (ok, e) {
+        var done = function (ok, e) {
           if (ok) { if (window.v2toast) { window.v2toast('ok', '已处理任务'); } loadTasks(); }
           else if (window.v2toast) { window.v2toast('bad', errText(e, '操作'), errTech(e)); }
+        };
+        // `retry_from_url` 需要用户补 URL（服务端 plan 里唯一 needs_url 的动作）：
+        // 用 v2 对话框 + 本地即时校验；回调**返回 Promise**（框保持打开、Ok 禁用、失败显示在框内）。
+        if (kind === 'retry_from_url') {
+          if (!window.v2confirm) { return Promise.resolve(); }
+          return window.v2confirm.open({
+            title: '换链接重试',
+            message: '输入新的下载链接（同名文件；断点可能不适用）',
+            label: '下载链接',
+            okText: '重试',
+            mode: 'input',
+            validate: function (v) {
+              if (!/^https?:\/\//i.test(v)) { return '链接必须以 http:// 或 https:// 开头'; }
+              return '';
+            }
+          }, function (url) {
+            // 与下方同一纪律：失败必须让 Promise **reject**，框才保持打开并显示原因。
+            return window.v2cloudTable.perform(kind, t, api, function (ok, e) {
+              done(ok, e);
+              if (!ok) { throw (e instanceof Error ? e : new Error(String((e && e.message) || e))); }
+            }, url);
+          });
+        }
+        // 返回**会被拒绝**的 Promise：v2confirm 的 run 只有在 reject 时才保持框打开并在框内显示原因
+        //（`perform` 内部把失败 catch 掉了 ⇒ 直接返回它会让框"成功关闭"，用户看不到原因）。
+        return window.v2cloudTable.perform(kind, t, api, function (ok, e) {
+          done(ok, e);
+          if (!ok) { throw (e instanceof Error ? e : new Error(String((e && e.message) || e))); }
         });
       }
     });
@@ -690,6 +765,26 @@
         : null;
       if (tHint && tDom) { tDom.applyEmptyHint(empty, tHint); }
       empty.hidden = list.length > 0;
+    }
+    // 传输页状态 chip：与表格**同源**统计（失败/已完成按条目，进行中 = 其余）。
+    var cnt = { running: 0, failed: 0, completed: 0 };
+    tasks.items.forEach(function (t) {
+      var st = t && t.status;
+      if (st === 'failed') { cnt.failed += 1; }
+      else if (st === 'completed') { cnt.completed += 1; }
+      else { cnt.running += 1; }
+    });
+    setChipCount('v2-tf-all-chip', 'v2-tf-all', tasks.total || 0, '全部');
+    setChipCount('v2-tf-running-chip', 'v2-tf-running', cnt.running, '进行中');
+    setChipCount('v2-tf-failed-chip', 'v2-tf-failed', cnt.failed, '失败');
+    setChipCount('v2-tf-completed-chip', 'v2-tf-completed', cnt.completed, '已完成');
+    // 传输页副标题（此前由 transfer 的 summarize 提供）：任务数 / 进行中数，随引擎更新。
+    if ((window.location.hash || '').indexOf('#/transfer') === 0) {
+      try {
+        document.dispatchEvent(new CustomEvent('v2:subtitle', {
+          detail: { route: 'transfer', text: '/ ' + (tasks.total || 0) + ' 个任务 · ' + cnt.running + ' 进行中' }
+        }));
+      } catch (e) { /* 忽略 */ }
     }
     syncTaskActions();
   }
@@ -711,7 +806,10 @@
       .then(function (body) {
              if (tok.stale()) { return; }
         tasks.items = (body && (body.tasks || body.items)) || [];
-        tasks.total = (body && typeof body.total === 'number') ? body.total : tasks.items.length;
+        // 服务端**没给 total**（旧版/异常路径）时不得编造「共 N 项」：记 hasTotal=false，
+        // 分页文案退化为「已加载 N 项」（与 v2/paging.js 的 partial 语义一致）。
+        tasks.hasTotal = !!(body && typeof body.total === 'number');
+        tasks.total = tasks.hasTotal ? body.total : tasks.items.length;
         tasks.volumeCounts = (body && body.volume_counts) || {};
         // 越界（任务被删/过滤后变少）⇒ 回到末页重取一次。
         if (!tasks.items.length && tasks.page > 1 && tasks.total > 0) {
@@ -1566,6 +1664,20 @@
     var h = parseConsoleHash();
     if (h) { setPane(h.section, h.params, true); }
     else if (isActive()) { load(); }
+  }
+
+  // 传输页通过这两个入口驱动任务表（唯一实现仍在本文件；页面只触发，不自己取数）。
+  if (typeof window !== 'undefined') {
+    window.v2console = {
+      loadTasks: function () {
+        try { return loadTasks(); } catch (e) { return undefined; }
+      },
+      setTaskStatus: function (status) {
+        tasks.status = status || '';
+        tasks.page = 1;
+        renderTaskRows(); syncTaskHash(); loadTasks(); resetTaskScroll();
+      }
+    };
   }
 
   if (document.readyState === 'loading') {

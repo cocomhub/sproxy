@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const src = fs.readFileSync(path.join(__dirname, 'transfer.js'), 'utf8');
+// 任务表引擎已归 console.js（传输页只是宿主）⇒ 计数器实现也在那里。
+const src = fs.readFileSync(path.join(__dirname, 'console.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 const dict = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
 

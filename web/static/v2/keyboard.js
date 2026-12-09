@@ -288,7 +288,8 @@
    */
   function activeRows() {
     var h = window.location.hash || '';
-    if (h.indexOf('#/console/tasks') === 0) { return document.querySelectorAll('#v2-cs-tasks tr[data-task-id]'); }
+    // 任务表已迁到「传输」页（2026-12-09 片 4），行导航在同一处生效。
+    if (h.indexOf('#/transfer') === 0) { return document.querySelectorAll('#v2-cs-tasks tr[data-task-id]'); }
     if (h.indexOf('#/console') === 0) { return []; }   // 其它控制台分区没有行光标语义
     return document.querySelectorAll('#v2-file-body tr[data-name]');
   }
@@ -453,7 +454,7 @@
       if (target) { ev.preventDefault(); pendingG = 0; goRoute(target); return; }
     }
     if ((window.location.hash || '').indexOf('#/files') === 0 ||
-        (window.location.hash || '').indexOf('#/console/tasks') === 0) {
+        (window.location.hash || '').indexOf('#/transfer') === 0) {
       // Ctrl/Cmd+A 全选；Delete/Backspace 删除所选（复用批量删除入口，需用户确认）。
       if (mod && (ev.key === 'a' || ev.key === 'A')) {
         var all = document.getElementById('v2-select-all');

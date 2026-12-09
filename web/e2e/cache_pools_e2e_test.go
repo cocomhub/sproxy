@@ -65,13 +65,22 @@ func cacheE2EJSONRoute(t *testing.T, page playwright.Page, pattern, body string)
 // cacheE2EOpenConsoleSection 进入 v2 控制台并切到指定分区。
 func cacheE2EOpenConsoleSection(t *testing.T, page playwright.Page, baseURL, section string) {
 	t.Helper()
+	// 任务表已迁到传输页（2026-12-09 片 4）：`tasks` 走传输页，其余仍按域进入控制台/系统左栏。
+	if section == "tasks" {
+		if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
+			t.Fatalf("导航(传输): %v", err)
+		}
+		if err := waitLoc(page, "[data-cspane=tasks]", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+			t.Fatalf("传输页任务表未渲染: %v", err)
+		}
+		return
+	}
 	if _, err := page.Goto(baseURL+"/ui/v2/", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
 	if err := page.Locator(".nav[data-route=console]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入控制台: %v", err)
 	}
-	// 分区栏是**默认收起的浮层** ⇒ 必须经「分区 ▾」真实入口（consoleSectionClick）。
 	if err := consoleSectionClick(page, section); err != nil {
 		t.Fatalf("切换到分区 %s: %v", section, err)
 	}
