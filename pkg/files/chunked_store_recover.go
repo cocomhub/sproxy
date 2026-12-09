@@ -162,6 +162,33 @@ func (us *UploadStore) cleanupSessionIfCurrent(uploadID string, expect *ChunkedU
 	us.releaseSessionReservations(expect)
 }
 
+// cleanupOrphanPersistTemps 清理上次进程崩溃遗留的 session 持久化临时文件。
+//
+// #2158 把 WriteWithCommitIn 的临时文件从 session 目录移到 baseDir 根（避免清理目录
+// 撞 Windows 占用）；这些点文件不是目录 ⇒ recoverSessions 不会处理，若不主动清理会永久
+// 残留。启动时本进程尚未接受请求，baseDir 内的 `.session.json.tmp*` 必为孤儿。
+func (us *UploadStore) cleanupOrphanPersistTemps() {
+	entries, err := os.ReadDir(us.baseDir)
+	if err != nil {
+		us.logger.Warn("清理持久化临时文件：读取目录失败", "error", err)
+		return
+	}
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), ".session.json.tmp") {
+			continue
+		}
+		if rerr := os.Remove(filepath.Join(us.baseDir, e.Name())); rerr != nil && !os.IsNotExist(rerr) {
+			us.logger.Warn("清理持久化临时文件失败", "name", e.Name(), "error", rerr)
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		us.logger.Info("清理持久化临时文件", "count", removed)
+	}
+}
+
 // recoverSessions 从磁盘恢复未完成的 session。
 // per-tenant baseDir（租户 chunk 桶）下直接是会话目录，单层恢复即可。
 func (us *UploadStore) recoverSessions() {
