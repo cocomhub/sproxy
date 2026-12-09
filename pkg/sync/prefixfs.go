@@ -222,11 +222,8 @@ func (p *PrefixFS) Link(ctx context.Context, from, to string) error {
 
 // ReserveSpace 转发卷容量预检（加前缀）；底层未实现 → ErrUnsupported（调用方跳过卷配额）。
 func (p *PrefixFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
-	rs, ok := p.FS.(ReserveSpace)
-	if !ok {
-		return fmt.Errorf("PrefixFS: 底层未实现 ReserveSpace: %w", ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, p.Key(relPath), size)
+	// 键空间装饰器：先映射再到共享 helper（键映射是层职责，R66）。
+	return ReserveSpaceVia(ctx, p.FS, p.Key(relPath), size)
 }
 
 // OpenRangeRead 转发定点读（加前缀）；底层未实现 → ErrUnsupported。

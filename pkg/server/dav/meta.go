@@ -308,11 +308,7 @@ func (d *davMetaFS) Link(ctx context.Context, from, to string) error {
 
 // ReserveSpace 透传卷容量预检（内层未实现 → ErrUnsupported，调用方跳过卷配额）。
 func (d *davMetaFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
-	rs, ok := d.FS.(syncpkg.ReserveSpace)
-	if !ok {
-		return fmt.Errorf("dav: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, relPath, size)
+	return syncpkg.ReserveSpaceVia(ctx, d.FS, relPath, size)
 }
 
 // IsLocalVolume 转发本地性自述（未实现 = 外部卷，与全仓「未实现默认外部」一致）。

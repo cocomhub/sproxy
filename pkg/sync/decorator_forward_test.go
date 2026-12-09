@@ -280,3 +280,48 @@ func TestForwarders_Meta(t *testing.T) {
 		}
 	})
 }
+
+// TestReserveSpaceVia 钉住 ReserveSpace 的转发语义（2026-12-09 收敛 10 份手写副本）：
+// 底层实现 ⇒ 原样委托（含参数与错误）；底层未实现 ⇒ `ErrUnsupported`（调用方据此跳过
+// 卷配额预检，**不得**静默当成功——那会绕过 fail-closed 的容量保护）。
+func TestReserveSpaceVia(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("委托底层", func(t *testing.T) {
+		t.Parallel()
+		inner := &reserveSpaceRecorder{}
+		if err := ReserveSpaceVia(ctx, inner, "dir/f.bin", 4096); err != nil {
+			t.Fatalf("ReserveSpaceVia 未委托: %v", err)
+		}
+		if inner.rel != "dir/f.bin" || inner.size != 4096 {
+			t.Fatalf("ReserveSpaceVia 未原样透传参数: rel=%q size=%d", inner.rel, inner.size)
+		}
+		inner.err = errReserveBoom
+		if err := ReserveSpaceVia(ctx, inner, "a", 1); !errors.Is(err, errReserveBoom) {
+			t.Fatalf("底层错误必须原样向上传播，got %v", err)
+		}
+	})
+
+	t.Run("不支持时 ErrUnsupported", func(t *testing.T) {
+		t.Parallel()
+		if err := ReserveSpaceVia(ctx, bareCapsFS{}, "a", 1); !IsUnsupported(err) {
+			t.Fatalf("ReserveSpace 不支持 ⇒ ErrUnsupported，got %v", err)
+		}
+	})
+}
+
+var errReserveBoom = errors.New("reserve boom")
+
+// reserveSpaceRecorder 记录 ReserveSpace 入参并可注入错误。
+type reserveSpaceRecorder struct {
+	bareCapsFS
+	rel  string
+	size int64
+	err  error
+}
+
+func (r *reserveSpaceRecorder) ReserveSpace(_ context.Context, relPath string, size int64) error {
+	r.rel, r.size = relPath, size
+	return r.err
+}

@@ -339,10 +339,7 @@ func (f *CacheFS) LookupByChecksum(checksum string) []string {
 	return syncpkg.LookupByChecksumVia(f.inner, checksum)
 }
 func (f *CacheFS) ReserveSpace(ctx context.Context, path string, size int64) error {
-	if rs, ok := f.inner.(syncpkg.ReserveSpace); ok {
-		return rs.ReserveSpace(ctx, path, size)
-	}
-	return fmt.Errorf("volumestate: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ReserveSpaceVia(ctx, f.inner, path, size)
 }
 
 // IsLocalVolume 委托 inner（本地性自述）。

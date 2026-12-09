@@ -205,10 +205,7 @@ func (rr *reservingReader) release() {
 
 // ReserveSpace 委托 inner（容量预检，不涉及本地 staging 记账）。
 func (g *StagingQuotaGateFS) ReserveSpace(ctx context.Context, path string, size int64) error {
-	if rs, ok := g.inner.(ReserveSpace); ok {
-		return rs.ReserveSpace(ctx, path, size)
-	}
-	return fmt.Errorf("sync: 底层未实现 ReserveSpace: %w", ErrUnsupported)
+	return ReserveSpaceVia(ctx, g.inner, path, size)
 }
 
 // LookupByChecksum 转发「按内容反查」（R21/R24；只读，不涉及配额记账）。

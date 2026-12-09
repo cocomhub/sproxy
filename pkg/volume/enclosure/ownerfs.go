@@ -409,11 +409,7 @@ func (o *ownerFS) ReserveSpace(ctx context.Context, relPath string, size int64) 
 	if err != nil {
 		return err
 	}
-	rs, ok := o.FS.(syncpkg.ReserveSpace)
-	if !ok {
-		return fmt.Errorf("ownerFS: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, src, size)
+	return syncpkg.ReserveSpaceVia(ctx, o.FS, src, size)
 }
 
 func (o *ownerFS) RegisterMeta(ctx context.Context, rel string, size int64, sha256 string, mtime int64, extra map[string]any) error {
