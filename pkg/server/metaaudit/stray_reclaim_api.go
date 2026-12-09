@@ -48,7 +48,7 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := s.strayReclaimJobFor(name)
-	runReclaimJob[registry.StrayReclaimReport](w, r, job, s.d.Logger, "回收索引外 meta", func(ctx context.Context) (registry.StrayReclaimReport, error) {
+	run := func(ctx context.Context) (registry.StrayReclaimReport, error) {
 		rep, err := rc.ReclaimStrayMetas(ctx, req.BackupDir, dry)
 		if err == nil && s.d.RecordAudit != nil {
 			s.d.RecordAudit(ctx, "volume_reclaim_stray", name, fmt.Sprintf(
@@ -56,7 +56,11 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 				dry, rep.Candidates, rep.Reclaimed, rep.ChunksDeleted, rep.BytesFreed))
 		}
 		return rep, err
-	}, func(rep registry.StrayReclaimReport) any { return rep })
+	}
+	runReclaimJob(w, r, job, s.d.Logger, "回收索引外 meta",
+		func() error { return s.maint.begin(name, "reclaim-stray") },
+		wrapMaintenance(&s.maint, name, run),
+		func(rep registry.StrayReclaimReport) any { return rep })
 }
 
 // OrphanReclaimHandler 处理 POST /api/volumes/{name}/reclaim-orphans —— **异步**（同 stray）。
@@ -78,7 +82,7 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := s.orphanReclaimJobFor(name)
-	runReclaimJob[registry.OrphanReclaimReport](w, r, job, s.d.Logger, "回收孤儿块", func(ctx context.Context) (registry.OrphanReclaimReport, error) {
+	run := func(ctx context.Context) (registry.OrphanReclaimReport, error) {
 		rep, err := rc.ReclaimOrphanChunks(ctx, req.BackupDir, dry)
 		if err == nil && s.d.RecordAudit != nil {
 			s.d.RecordAudit(ctx, "volume_reclaim_orphans", name, fmt.Sprintf(
@@ -86,7 +90,11 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 				dry, rep.Candidates, rep.Reclaimed, rep.Manifest))
 		}
 		return rep, err
-	}, func(rep registry.OrphanReclaimReport) any { return rep })
+	}
+	runReclaimJob(w, r, job, s.d.Logger, "回收孤儿块",
+		func() error { return s.maint.begin(name, "reclaim-orphans") },
+		wrapMaintenance(&s.maint, name, run),
+		func(rep registry.OrphanReclaimReport) any { return rep })
 }
 
 // decodeReclaimRequest 解析回收请求（两端点同形）并校验「写模式必须给备份目录」。
@@ -110,10 +118,15 @@ func decodeReclaimRequest(w http.ResponseWriter, r *http.Request, needBackupMsg 
 //
 // 语义与 GC 一致：首次或 `?refresh=1` ⇒ 202 running；完成 ⇒ 200 `{report}`；失败 ⇒ 503。
 func runReclaimJob[T any](w http.ResponseWriter, r *http.Request, job *asyncjob.Job[T], logger *slog.Logger,
-	name string, run func(context.Context) (T, error), render func(T) any) {
+	name string, begin func() error, run func(context.Context) (T, error), render func(T) any) {
 	st := job.Snapshot()
 	refresh := r.URL.Query().Get("refresh") == "1"
+	// 只在**真正要启动**时占位：否则「查询已完成结果」的请求会永久占住卷级互斥。
 	if refresh || (!st.Running && st.StartedAt.IsZero()) {
+		if berr := begin(); berr != nil {
+			httpjson.Send(w, http.StatusConflict, map[string]any{"success": false, "message": berr.Error()})
+			return
+		}
 		job.Start(name, run, logger)
 		st = job.Snapshot()
 	}
@@ -154,13 +167,17 @@ func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 	st := job.Snapshot()
 	refresh := r.URL.Query().Get("refresh") == "1"
 	if refresh || (!st.Running && st.StartedAt.IsZero()) {
-		job.Start("卷 GC", func(ctx context.Context) (int, error) {
+		if berr := s.maint.begin(name, "gc"); berr != nil {
+			httpjson.Send(w, http.StatusConflict, map[string]any{"success": false, "message": berr.Error()})
+			return
+		}
+		job.Start("卷 GC", wrapMaintenance(&s.maint, name, func(ctx context.Context) (int, error) {
 			n, err := gc.RunGC(ctx)
 			if err == nil && s.d.RecordAudit != nil {
 				s.d.RecordAudit(ctx, "volume_gc", name, fmt.Sprintf("deleted=%d", n))
 			}
 			return n, err
-		}, s.d.Logger)
+		}), s.d.Logger)
 		st = job.Snapshot()
 	}
 	if st.Running {
