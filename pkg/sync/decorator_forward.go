@@ -47,6 +47,19 @@ func RapidRefreshVia(ctx context.Context, inner FS, item VerifyItem) (bool, erro
 	return false, fmt.Errorf("底层未实现 RapidRefresh: %w", ErrUnsupported)
 }
 
+// ReserveSpaceVia 转发卷容量预检；底层未实现 ⇒ `ErrUnsupported`。
+//
+// 调用方语义（fail-closed）：拿不到预检能力 ⇒ **跳过**卷配额检查（放行），
+// 但必须让调用方自己决定是否记录；**不得**把 unsupported 读成「空间充足」。
+// 例外只有 `capacity.CapacityFS`：它自己就是配额执行者，会在 unsupported 时
+// 回落到自己的账本，故不使用本 helper。
+func ReserveSpaceVia(ctx context.Context, inner FS, relPath string, size int64) error {
+	if rs, ok := inner.(ReserveSpace); ok {
+		return rs.ReserveSpace(ctx, relPath, size)
+	}
+	return fmt.Errorf("底层未实现 ReserveSpace: %w", ErrUnsupported)
+}
+
 // TraceVia 转发存储审查（单路径）；底层未实现 ⇒ `nil, ErrUnsupported`。
 func TraceVia(ctx context.Context, inner FS, rel string, mode InspectMode) (*PathTrace, error) {
 	if in, ok := inner.(StorageInspector); ok {

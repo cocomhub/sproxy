@@ -202,10 +202,7 @@ func (g *MetaBucketGuard) ReserveSpace(ctx context.Context, p string, size int64
 	if err := g.guardPath(p); err != nil {
 		return err
 	}
-	if rs, ok := g.inner.(syncpkg.ReserveSpace); ok {
-		return rs.ReserveSpace(ctx, p, size)
-	}
-	return fmt.Errorf("trusted: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ReserveSpaceVia(ctx, g.inner, p, size)
 }
 
 // IsLocalVolume 委托 inner（本地性判定不涉及路径，直接透传）。

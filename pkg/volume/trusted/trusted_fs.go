@@ -352,10 +352,7 @@ func (t *TrustedVolumeFS) logMetaWarn(stage, rel string, err error) {
 // ReserveSpace 委托 inner（卷容量预检；inner 未实现 → 返回 ErrUnsupported，调用方
 // errors.Is 识别后跳过预检——与裸 FS 断言失败一致）。
 func (t *TrustedVolumeFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
-	if rs, ok := t.inner.(syncpkg.ReserveSpace); ok {
-		return rs.ReserveSpace(ctx, relPath, size)
-	}
-	return fmt.Errorf("trusted: 底层卷未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
+	return syncpkg.ReserveSpaceVia(ctx, t.inner, relPath, size)
 }
 
 // IsLocalVolume 委托 inner（内部/外部卷判定；inner 未实现 → 默认外部，与直接使用一致）。

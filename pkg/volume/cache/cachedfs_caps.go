@@ -16,11 +16,7 @@ import (
 //
 // ReserveSpace 转发卷容量预检；底层未实现 ⇒ ErrUnsupported（调用方跳过卷配额检查）。
 func (c *CachedFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
-	rs, ok := c.inner.(syncpkg.ReserveSpace)
-	if !ok {
-		return fmt.Errorf("CachedFS: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, relPath, size)
+	return syncpkg.ReserveSpaceVia(ctx, c.inner, relPath, size)
 }
 
 // IsLocalVolume 转发本地性自述（未实现 = 外部卷，全仓「未实现默认外部」）。

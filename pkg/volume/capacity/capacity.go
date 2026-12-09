@@ -810,6 +810,9 @@ func (f *CapacityFS) Link(ctx context.Context, from, to string) error {
 // 注：size 为**预期落盘**大小。调用方对压缩/加密后尺寸未知时传**源大小** ⇒ 判定偏保守（fail-closed
 // 方向）；但若目标卷实际落盘远小于源大小（如高压缩比归档），本预检可能**假拒**（对调用方表现为
 // 507/ErrStorageFull，而写入本可成功）——这是 fail-closed 的可用性代价（独立复审 P2 如实标注）。
+// 为什么不复用 `syncpkg.ReserveSpaceVia`：本层**不是纯转发** —— inner 的 unsupported
+// 不是终点，而是「回落到本层池账本」的信号（见上方 1/2/3 的判定顺序）。用了 helper
+// 就会把 unsupported 原样上抛，退回到文档批评过的「双层配额预检实际是 no-op」。
 func (f *CapacityFS) ReserveSpace(ctx context.Context, p string, size int64) error {
 	if rs, ok := f.inner.(syncpkg.ReserveSpace); ok {
 		if err := rs.ReserveSpace(ctx, p, size); !errors.Is(err, syncpkg.ErrUnsupported) {

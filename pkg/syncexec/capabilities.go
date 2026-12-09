@@ -78,11 +78,7 @@ func (q *quotaLocalFS) Link(ctx context.Context, from, to string) error {
 }
 
 func (q *quotaLocalFS) ReserveSpace(ctx context.Context, relPath string, size int64) error {
-	rs, ok := q.inner.(syncpkg.ReserveSpace)
-	if !ok {
-		return fmt.Errorf("syncexec: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, relPath, size)
+	return syncpkg.ReserveSpaceVia(ctx, q.inner, relPath, size)
 }
 
 func (q *quotaLocalFS) OpenRangeRead(ctx context.Context, path string, offset, size int64) (io.ReadCloser, error) {

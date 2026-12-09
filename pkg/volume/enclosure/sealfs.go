@@ -278,11 +278,7 @@ func (s *SealFS) ReserveSpace(ctx context.Context, relPath string, size int64) e
 	if err := s.writeErr(relPath); err != nil {
 		return err
 	}
-	rs, ok := s.FS.(syncpkg.ReserveSpace)
-	if !ok {
-		return fmt.Errorf("SealFS: 底层未实现 ReserveSpace: %w", syncpkg.ErrUnsupported)
-	}
-	return rs.ReserveSpace(ctx, relPath, size)
+	return syncpkg.ReserveSpaceVia(ctx, s.FS, relPath, size)
 }
 
 // RegisterMeta 属写面 ⇒ 命中封印拒绝；未封印时转发底层。
