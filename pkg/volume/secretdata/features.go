@@ -619,50 +619,153 @@ func (s *SecretdataFS) GC(ctx context.Context) (int, error) {
 // 做几十次 scrypt，整卷阻塞分钟级。GC 是可选维护工具、默认禁用，此代价可接受；但不要把
 // 运行中的 GC 误判为「在线轻量扫描」。
 func (s *SecretdataFS) gcReconfirmContainers(ctx context.Context, containers []string, referenced map[string]struct{}) (bool, []gcKill) {
+	// ★ 2026-12-09 重构：**网络列举与 scrypt 解密移出写锁**（旧实现对每个容器持写锁做
+	// `listInner` + 解密；1091 容器的远端卷一次 GC 实测 >15 分钟，期间写路径被反复长时间阻塞）。
+	// 陈旧列举只会**少发现**容器内 meta，不会把活 meta 当墓碑（判定仍靠解密 + Deleted）。
+	names, listErr := s.listUnindexedMetaNames(ctx, containers, referenced)
+	if listErr != nil {
+		return true, nil // ctx 取消等 ⇒ 视为无法确认（fail-closed）
+	}
+	return s.reconfirmListedMeta(ctx, containers, names, referenced)
+}
+
+// listUnindexedMetaNames 并发列举（锁外）并给出每容器「不在索引」的 file meta 名。
+//
+// 返回 (perContainer, err)；err 只用于「整体中止」（ctx 取消/worker 错误），
+// 单容器列举失败记在对应位置（调用方按 fail-closed 处理）。
+func (s *SecretdataFS) listUnindexedMetaNames(ctx context.Context, containers []string,
+	referenced map[string]struct{}) ([][]string, error) {
+	out := make([][]string, len(containers))
+	failed := make([]bool, len(containers))
+	run := func(ctx context.Context, i int) error {
+		c := containers[i]
+		entries, lerr := s.listInner(ctx, c)
+		if lerr != nil {
+			failed[i] = true
+			return nil
+		}
+		out[i] = s.unindexedMetaNamesIn(c, entries, referenced)
+		return nil
+	}
+	idx := make([]int, len(containers))
+	for i := range idx {
+		idx[i] = i
+	}
+	if err := runBoundedWorkers(s, ctx, len(idx), idx, run); err != nil {
+		return nil, err
+	}
+	// 列举失败的容器用哨兵值（空串）标记：调用方据此判「无法确认」。
+	for i, bad := range failed {
+		if bad {
+			out[i] = []string{"__list_failed__"}
+		}
+	}
+	return out, nil
+}
+
+// unindexedMetaNamesIn 返回该容器列举结果里「不在索引」的 file meta 名（RLock 内纯 map 判断）。
+func (s *SecretdataFS) unindexedMetaNamesIn(c string, entries []syncpkg.Entry, referenced map[string]struct{}) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var names []string
+	for _, f := range entries {
+		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindFileMeta {
+			continue
+		}
+		if _, inIdx := referenced[c+"/"+f.Name]; inIdx {
+			continue // 已在内存索引（挂载期解密成功）→ 无需重确认
+		}
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// reconfirmListedMeta 在锁外解密、锁内合并：存活 ⇒ 补引用保护；墓碑 ⇒ 待删；解密失败 ⇒ 停扫。
+func (s *SecretdataFS) reconfirmListedMeta(ctx context.Context, containers []string, names [][]string,
+	referenced map[string]struct{}) (bool, []gcKill) {
+	// 列表示败哨兵（真实 meta 名是 base62，不含下划线，绝不会冲突）。
+	const listFailedSentinel = "__list_failed__"
 	unconfirmed := false
 	tombstones := []gcKill{}
-	for _, c := range containers {
-		s.mu.Lock()
-		if s.writesInFlight > 0 {
+	for i, c := range containers {
+		for _, name := range names[i] {
+			if name == listFailedSentinel {
+				unconfirmed = true // 列举失败：容器内可能有活 meta，其分块不能清扫
+				continue
+			}
+			mm, merr := s.gcConfirmFileMeta(ctx, c, name) // 解密在锁外（scrypt 重活）
+			s.mu.Lock()
+			switch {
+			case merr != nil:
+				unconfirmed = true // 无法判定死活 ⇒ 不删 + 停扫分块
+			case mm.Deleted:
+				tombstones = append(tombstones, gcKill{c, name})
+			default:
+				s.gcProtectLiveMeta(referenced, c, name, mm)
+			}
 			s.mu.Unlock()
-			return unconfirmed, tombstones // 分段间隙新写出现：放弃本轮剩余容器
 		}
-		if !s.gcReconfirmContainer(ctx, c, referenced, &tombstones) {
-			unconfirmed = true
-		}
-		s.mu.Unlock()
 	}
 	return unconfirmed, tombstones
 }
 
-// gcSweepContainers 阶段 3：无未确认 meta 时逐容器短持锁清扫孤儿分块并删除。
-// 返回 (已删数, 是否全部成功)；任一删除失败时调用方不删墓碑 meta（数据优先）。
 func (s *SecretdataFS) gcSweepContainers(ctx context.Context, containers []string, referenced, poolRefs map[string]struct{}) (int, bool) {
-	deleted := 0
-	ok := true
-	for _, c := range containers {
+	// ★ 2026-12-09：列举与删除移出写锁（与 gcReconfirmContainers 同一原则）。
+	// 锁内只做「哪些块无引用」的 map 判定（微秒级），网络 I/O（列举/删除）在锁外。
+	// 安全性：块名由内容+随机 salt 派生（`PutHints.RandomBlob`），在途写**不会**复用已存在的
+	// 未引用块名；dedup 池名由 poolRefs 单独保护 ⇒ 锁外删除不会误删在途写的块。
+	type part struct {
+		entries []syncpkg.Entry
+		err     error
+	}
+	parts := make([]part, len(containers))
+	run := func(ctx context.Context, i int) error {
+		entries, lerr := s.listInner(ctx, containers[i])
+		parts[i] = part{entries: entries, err: lerr}
+		return nil
+	}
+	idx := make([]int, len(containers))
+	for i := range idx {
+		idx[i] = i
+	}
+	if err := runBoundedWorkers(s, ctx, len(idx), idx, run); err != nil {
+		return 0, false
+	}
+	kills := make([]gcKill, 0, 16)
+	for i, c := range containers {
+		if parts[i].err != nil {
+			return 0, false // 列举失败 ⇒ 无法判定（fail-closed，本轮不删）
+		}
 		s.mu.Lock()
 		if s.writesInFlight > 0 {
 			s.mu.Unlock()
-			return deleted, false // 新写出现：停止清扫剩余容器，且本轮不删墓碑 meta
+			return 0, false // 新写出现：停止清扫剩余容器，且本轮不删墓碑 meta
 		}
-		kills := []gcKill{}
-		s.gcSweepOrphanChunks(ctx, c, referenced, poolRefs, &kills)
-		n, cok := s.deleteKillsLocked(ctx, kills)
-		deleted += n
-		if !cok {
-			ok = false
-		}
+		kills = append(kills, sweepKillsFromEntries(c, parts[i].entries, referenced, poolRefs)...)
 		s.mu.Unlock()
 	}
+	deleted, ok := s.deleteKillsLocked(ctx, kills)
 	return deleted, ok
 }
 
-// gcMarkIndex 从内存索引直接标记存活引用（Imp-3 核心）：遍历 s.index 全部活跃条目，
-// 把其 meta blob（dirSeg/metaName）、全部分块（dataDir 或 dirSeg）与 parity blob 登记到
-// referenced。s.index 在调用方持锁（RLock 亦可，纯读）下是完整镜像（与磁盘一致）；
-// 墓碑/旧版本 meta 名登记「需删除」路径（惰性：扫描时按未引用判删）。
-// 调用方持 s.mu（RLock 或 Lock 均可——纯读）。
+// sweepKillsFromEntries 从一次列举结果里挑出「无引用且非池引用」的块（纯函数，无 I/O）。
+func sweepKillsFromEntries(c string, entries []syncpkg.Entry, referenced, poolRefs map[string]struct{}) []gcKill {
+	kills := make([]gcKill, 0, len(entries))
+	for _, f := range entries {
+		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindChunk {
+			continue
+		}
+		if _, ok := referenced[c+"/"+f.Name]; ok {
+			continue
+		}
+		if _, isPool := poolRefs[f.Name]; isPool {
+			continue
+		}
+		kills = append(kills, gcKill{c, f.Name})
+	}
+	return kills
+}
+
 func (s *SecretdataFS) gcMarkIndex(ctx context.Context, referenced map[string]struct{}) {
 	for _, e := range s.index {
 		if e == nil || e.meta == nil {
@@ -694,41 +797,6 @@ func (s *SecretdataFS) gcMarkIndex(ctx context.Context, referenced map[string]st
 // 对每个未入 referenced 的 KindFileMeta：重读+解密——存活 → 保护（meta+分块+parity 补入
 // referenced）；墓碑 → 其 meta 列入删除；读/解密失败 → 返回 false（调用方本轮全局停扫
 // 分块，防未决 meta 引用的分块被误删）。目录 meta 恒保留。调用方持 s.mu.Lock。
-func (s *SecretdataFS) gcReconfirmContainer(ctx context.Context, c string, referenced map[string]struct{}, kills *[]gcKill) bool {
-	// 只按名字分类（ClassifyName）⇒ 走轻量列举，避免外部卷逐条补精确 size（批量 meta）。
-	entries, err := s.listInner(ctx, c)
-	if err != nil {
-		// 容器列表失败：容器内可能存在未确认存活的 meta（其分块可能被误扫为孤儿），
-		// fail-closed → 全局停扫分块。
-		return false
-	}
-	ok := true
-	for _, f := range entries {
-		if f.IsDir || shardseal.ClassifyName(f.Name) != shardseal.KindFileMeta {
-			continue
-		}
-		if _, inIdx := referenced[c+"/"+f.Name]; inIdx {
-			continue // 已在内存索引（挂载期解密成功）→ 无需重确认
-		}
-		mm, merr := s.gcConfirmFileMeta(ctx, c, f.Name)
-		if merr != nil {
-			// 读/解密失败：无法判定死活（可能是瞬时故障仍在、或损坏）→ 不删 + 停扫分块。
-			ok = false
-			continue
-		}
-		if mm.Deleted {
-			// 确认墓碑：删其 meta blob（分块无 meta 引用，作孤儿判删）。
-			*kills = append(*kills, gcKill{c, f.Name})
-			continue
-		}
-		// 存活文件（挂载故障被跳过）：meta blob + 全部分块 + parity 补入 referenced 保护。
-		s.gcProtectLiveMeta(referenced, c, f.Name, mm)
-	}
-	return ok
-}
-
-// gcConfirmFileMeta 重读并解密单个文件 meta blob（挂载故障被跳过的存活 meta 识别用）。
-// 返回 mm（解密成功）+ err（读/解密失败，调用方按 fail-closed 处理）。调用方持 s.mu。
 func (s *SecretdataFS) gcConfirmFileMeta(ctx context.Context, container, name string) (*shardseal.Meta, error) {
 	blob, rerr := readBlob(ctx, s.inner, path.Join(container, name))
 	if rerr != nil {
@@ -761,11 +829,6 @@ func (s *SecretdataFS) gcProtectLiveMeta(referenced map[string]struct{}, contain
 // gcSweepOrphanChunks 第二遍：删未引用且非池引用的孤立分块（墓碑分块因未引用归属此层删）。
 // 调用方保证本容器无未决 meta（gcReconfirmContainer 全 true）——否则其分块可能被未决
 // meta 引用，不得当孤儿清。目录 meta 恒保留。调用方持 s.mu.Lock。
-func (s *SecretdataFS) gcSweepOrphanChunks(ctx context.Context, c string, referenced, poolRefs map[string]struct{}, kills *[]gcKill) int {
-	return s.gcSweepOrphanChunksCounted(ctx, c, referenced, poolRefs, kills)
-}
-
-// gcSweepOrphanChunksCounted 与 gcSweepOrphanChunks 等价，但**返回扫描到的分块总数**（供覆盖率自检）。
 func (s *SecretdataFS) gcSweepOrphanChunksCounted(ctx context.Context, c string, referenced, poolRefs map[string]struct{}, kills *[]gcKill) int {
 	seen := 0
 	// 只按名字分类 ⇒ 轻量列举（不补精确 size，外部卷不触发批量 meta）。
