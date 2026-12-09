@@ -65,9 +65,7 @@ func TestCloudDownload_SubmitCompleteRemove(t *testing.T) {
 	// 停掉 3s 轮询再操作：renderTransferChannel() 每次重建 #transfer-body，会把已完成
 	// 分组的 <details> 重置为折叠——展开与点删除之间若撞上重建则按钮不可见/不可点。
 	// 停轮询后 DOM 不再被重建（删除处理器自身会 refreshCloudTasks()，UI 仍更新）。
-	if _, sErr := page.Evaluate("stopCloudPolling()"); sErr != nil {
-		t.Fatalf("stopCloudPolling: %v", sErr)
-	}
+	stopCloudPollingAndWaitIdle(t, page)
 	// 已完成项被折叠在 <details> 内；展开后行文本才可读、操作按钮才可点。
 	expandCompletedGroup(t, page)
 	waitTextVisible(t, page, "#transfer-body", "cloud-src.bin", 10000)
