@@ -13,6 +13,7 @@
 package metaaudit
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
@@ -37,6 +38,8 @@ type Deps struct {
 	// ChunkRepairEnabled 报告该卷的缺失分块是否**可被自动修复**（装配层判定：备份目录已配置
 	// 且后端实现 parity 自愈能力）。nil ⇒ 一律按「不可自动修复」（needs_human，零回归）。
 	ChunkRepairEnabled func(volume string) bool
+	// RecordAudit 写业务审计（变更型路由必须留痕；nil = 不记，测试/降级路径）。
+	RecordAudit func(ctx context.Context, action, object, detail string)
 }
 
 // Service 是审计面处理器与周期任务集合。

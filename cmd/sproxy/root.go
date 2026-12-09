@@ -31,6 +31,7 @@ import (
 	clusvol "github.com/cocomhub/sproxy/pkg/volume/ext/cluster"
 
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/server/metaaudit"
 
 	"github.com/cocomhub/sproxy/cmd/sproxy/internal/sproxycfg"
 	"github.com/cocomhub/sproxy/internal/logging"
@@ -1516,6 +1517,11 @@ func (rt *runServerRuntime) setupServerCore() error {
 		// 「缺失数据分块」（KindBlobChunkMissing）：配置了 `repair_auto_backup_dir` 且卷支持
 		// parity 自愈时自动修复（否则事项保持 needs_human，见 metaaudit 的 retryable 判定）。
 		RepairChunkMissing: chunkRepairExecutor(h, cfgPtr.Load),
+		// 「索引外 meta」（KindBlobStrayMeta）：**只做 dry-run 预检**，把候选数与执行命令写进事项原因。
+		// 真删是不可逆的数据动作 ⇒ 必须运维显式执行 `sclient volume reclaim-stray`。
+		PreviewStrayMetaReclaim: func(ctx context.Context, volume string) (string, error) {
+			return metaaudit.PreviewStrayMetaReclaim(ctx, h.Volumes(), volume)
+		},
 		// 「云端下载失败」（KindCloudDownloadFailed）：按转存目标 (卷, rel) 定位任务并重试，
 		// 与人工 `cloud-download retry --transfer-path` 同一内核（2026-11-21）。
 		RetryCloudDownload: h.RetryCloudDownload,

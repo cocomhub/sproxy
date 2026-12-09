@@ -91,6 +91,22 @@ func (b *backend) RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir
 	return toRegistryRepairReport(rep), nil
 }
 
+// ReclaimStrayMetas 实现 registry.StrayMetaReclaimer（回收索引外 meta + 无引用分块）。
+func (b *backend) ReclaimStrayMetas(ctx context.Context, backupDir string, dryRun bool) (registry.StrayReclaimReport, error) {
+	rep, err := b.fs.ReclaimStrayMetas(ctx, backupDir, dryRun)
+	if err != nil {
+		return registry.StrayReclaimReport{}, err
+	}
+	out := registry.StrayReclaimReport{
+		DryRun: rep.DryRun, Candidates: rep.Candidates, Reclaimed: rep.Reclaimed,
+		ChunksDeleted: rep.ChunksDeleted, BytesFreed: rep.BytesFreed, Skipped: rep.Skipped,
+	}
+	for _, it := range rep.Items {
+		out.Items = append(out.Items, fmt.Sprintf("%s/%s size=%d chunks=%d", it.Container, it.Meta, it.Size, it.Chunks))
+	}
+	return out, nil
+}
+
 // RefreshPhase 实现 registry.RefreshPhaseReporter（重建阶段可观测）。
 func (b *backend) RefreshPhase() string { return b.fs.RefreshPhase() }
 

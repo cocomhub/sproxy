@@ -294,6 +294,22 @@ BuildAt: 2026-06-01T12:00:00Z
 | `X-File-Checksum` | SHA-256 hex（目录不返回） |
 | `X-File-IsDir` | `true` 仅当目标为目录 |
 
+### POST /api/volumes/{name}/reclaim-stray
+
+回收**索引外/僵尸 meta**（元数据审计里的 `stray_metas`）：先备份 meta blob，再删 meta，最后删它引用且
+**无任何活引用**的分块。默认 `dry_run`；写模式必须给 `backup_dir`。
+
+```json
+{"backup_dir":"/backup","dry_run":true}
+```
+
+- 判据（fail-closed，逐条）：索引非空；meta 名不在索引；整文件 sha256 **不与任何索引文件相同**
+  （相同 ⇒ 更可能是索引漏登记，跳过并在 `skipped` 说明）；
+- 顺序：**先删 meta 再删块**（无主 meta 先删才不会留下「引用缺失块」的 meta；中断最坏只留孤儿块，GC 可清）；
+- 响应：`{success:true, report:{dry_run,candidates,reclaimed,chunks_deleted,bytes_freed,items,skipped}}`；
+  后端不支持 ⇒ `501`；
+- CLI：`sclient volume reclaim-stray --volume <卷> [--backup-dir <dir> --dry-run=false]`。
+
 ### POST /api/volumes/{name}/repair-chunks
 
 **只修复缺失的数据分块**（不重传整文件；`meta` 不改）。请求体：
