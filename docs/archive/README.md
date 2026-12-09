@@ -37,3 +37,9 @@ SPDX-License-Identifier: Apache-2.0
 ## 门禁棘轮削减（2026-11）
 
 - [gate-ratchet-reduction.md](./gate-ratchet-reduction.md) — 全部门禁棘轮可降性逐条分析、批次 1 交付、批次 2+ 计划与 5 个待裁定决策点（含 R27/R28/R46/R51/R57/R18 的具体降幅与风险）
+
+## 数据面删除/并发/账本硬化（2026-12）
+
+- [data-plane-hardening-lessons.md](./2026-12-09-data-plane-hardening-lessons.md) — 删除顺序（数据 → meta）、
+  deleting 栅栏与锁外删除、回收站/会话清理、短读 500、搜索索引直读、账本稳定身份与旧 shard 合并、
+  R6/R21/R22/R27/R78 门禁踩坑与脱敏纪律。
