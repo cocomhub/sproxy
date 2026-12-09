@@ -29,13 +29,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -69,7 +69,7 @@ func readLocalMetaForRemote(ctx context.Context, tnt *storage.Tenant, rel0 strin
 	if !ok {
 		return nil, notFound
 	}
-	raw, rerr := readMetaSidecarBytes(ctx, root, meta.MetaPath(rel))
+	raw, rerr := filesmeta.ReadMetaSidecarBytes(ctx, root, meta.MetaPath(rel))
 	if errors.Is(rerr, os.ErrNotExist) {
 		// 真·sidecar 缺失（存量/旁路写）→ 404（预期降级）；其它错误（存在但不可读）
 		// 保持原样 → 远程面 500，出口侧归为「读取失败」告警（不静默当无校验能力）。
@@ -107,27 +107,6 @@ func (h *Handlers) readExternalMetaForRemote(ctx context.Context, owner, volName
 	raw, merr := meta.Marshal(fm)
 	if merr != nil {
 		return nil, fmt.Errorf("远程 meta：序列化失败: %w", merr)
-	}
-	return raw, nil
-}
-
-// readMetaSidecarBytes 从卷根读 sidecar 原始字节（限读上限+1 判超限，不静默截断成畸形
-// JSON——与 filesMetaPolicy.VerifyDownload 同一防护口径）。
-func readMetaSidecarBytes(ctx context.Context, root *storage.Root, mrel string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	rc, err := root.Open(mrel)
-	if err != nil {
-		return nil, err // 含 os.ErrNotExist（真缺失）与读取失败（调用方区分）
-	}
-	defer func() { _ = rc.Close() }()
-	raw, rerr := io.ReadAll(io.LimitReader(rc, meta.MaxMetaSidecarBytes()+1))
-	if rerr != nil {
-		return nil, fmt.Errorf("远程 meta：sidecar 读取失败: %w", rerr)
-	}
-	if int64(len(raw)) > meta.MaxMetaSidecarBytes() {
-		return nil, fmt.Errorf("远程 meta：sidecar 超过上限 %d 字节", meta.MaxMetaSidecarBytes())
 	}
 	return raw, nil
 }
