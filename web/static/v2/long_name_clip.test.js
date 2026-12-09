@@ -20,6 +20,7 @@ test('.clip 的定义存在（overflow-wrap: anywhere）', () => {
 });
 
 test('文件页名称单元格与任务名单元格都用上 clip', () => {
-  assert.match(filesView, /nameTd\.className = 'clip';/);
-  assert.match(table, /nameTd\.className = 'clip mono';/);
+  // 名称单元格同时带 `name`（窄屏卡片布局按类名跨整行）。
+  assert.match(filesView, /nameTd\.className = 'clip name';/);
+  assert.match(table, /nameTd\.className = 'clip mono name';/);
 });

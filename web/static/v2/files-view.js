@@ -45,7 +45,9 @@
     // 置位后渲染完把焦点放回列表容器（键盘用户不必从头 Tab）。
     refocus: false,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
-    booted: false
+    booted: false,
+    // crumbKey / crumbsOpen：深层路径面包屑的「当前路径」与「是否已展开中间段」。
+    crumbKey: null, crumbsOpen: false
   };
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
@@ -121,23 +123,91 @@
     setState('error', partialHintText(vols), true, 'partial=true');
   }
 
+  /**
+   * renderCrumbs 渲染路径面包屑。
+   *
+   * **深层路径折叠**（2026-12-10，人工使用体验）：目录层次很深时（实测 20 层），
+   * 逐段铺开会占满整行、把表格挤下去，而且中间段几乎不会被点 —— 文件管理器的通行做法是
+   * 保留**首段 + 最后两段**，中间折叠成「…」（可点开，`aria-expanded`）。
+   * 折叠纯粹是**呈现层**：链接目标不变，展开后与未折叠时逐段一致。
+   */
+  var CRUMB_COLLAPSE_AT = 5; // 段数（含「全部卷」）超过它才折叠
+
+  function crumbSep(box) {
+    var sep = document.createElement('span');
+    sep.className = 'muted';
+    sep.setAttribute('aria-hidden', 'true');
+    sep.textContent = ' / ';
+    box.appendChild(sep);
+  }
+
+  function crumbLink(box, c, isCurrent) {
+    var a = document.createElement('a');
+    a.href = hashForSubdir(c.path);
+    a.textContent = c.label;
+    // 长段名会换行/裁切 ⇒ 悬停可看全名（不改变可见文本）。
+    // 根段（「全部卷」）是**界面文案**：title 直接按当前语言生成（applyAttrs 早于本函数运行，
+    // 不自己翻译就会在英文模式下留中文）；其后的段名是**路径数据**，必须跳过翻译，
+    // 否则名为「版本」的目录在英文模式下会被改成「Versions」（等于改了数据）。
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    a.title = (c.path === '' && I && I.tp) ? I.tp(c.label) : c.label;
+    if (c.path !== '') { a.setAttribute('data-i18n-skip', ''); }
+    if (isCurrent) { a.setAttribute('aria-current', 'page'); }
+    box.appendChild(a);
+  }
+
+  /** crumbEllipsis 生成折叠按钮：显示「…」，title/aria-label 说明跳过了几层。 */
+  function crumbEllipsis(box, hidden) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var label = '展开全部 {{n}} 层路径';
+    var txt = (I && I.tp) ? I.tp(label, { n: hidden.length }) : label.replace('{{n}}', hidden.length);
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'crumb-more';
+    b.textContent = '…';
+    b.title = txt + '：' + hidden.map(function (x) { return x.label; }).join(' / ');
+    b.setAttribute('aria-label', txt);
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', function () {
+      state.crumbsOpen = true;
+      renderCrumbs(state.subdir);
+      var first = document.querySelector('#v2-crumbs a[data-revealed="1"]');
+      if (first) { first.focus(); }
+    });
+    box.appendChild(b);
+  }
+
   function renderCrumbs(subdir) {
     var box = el('v2-crumbs');
     if (!box) { return; }
     box.textContent = '';
-    f.crumbsFor(subdir).forEach(function (c, i, all) {
-      if (i > 0) {
-        var sep = document.createElement('span');
-        sep.className = 'muted';
-        sep.textContent = ' / ';
-        box.appendChild(sep);
-      }
-      var a = document.createElement('a');
-      a.href = hashForSubdir(c.path);
-      a.textContent = c.label;
-      if (i === all.length - 1) { a.setAttribute('aria-current', 'page'); }
-      box.appendChild(a);
-    });
+    var all = f.crumbsFor(subdir);
+    // 换目录（含首次渲染）时回到折叠态：展开只在「当前这条路径上」有意义。
+    if (state.crumbKey !== subdir) { state.crumbKey = subdir; state.crumbsOpen = false; }
+    var collapsed = !state.crumbsOpen && all.length > CRUMB_COLLAPSE_AT;
+    if (!collapsed) {
+      all.forEach(function (c, i) {
+        if (i > 0) { crumbSep(box); }
+        var a = document.createElement('a');
+        a.href = hashForSubdir(c.path);
+        a.textContent = c.label;
+        var I2 = (typeof window !== 'undefined') ? window.v2i18n : null;
+        a.title = (c.path === '' && I2 && I2.tp) ? I2.tp(c.label) : c.label;
+        if (c.path !== '') { a.setAttribute('data-i18n-skip', ''); }
+        if (i === all.length - 1) { a.setAttribute('aria-current', 'page'); }
+        if (state.crumbsOpen && i > 0 && i < all.length - 2) { a.setAttribute('data-revealed', '1'); }
+        box.appendChild(a);
+      });
+      return;
+    }
+    var head = all.slice(0, 1);
+    var tail = all.slice(all.length - 2);
+    var hidden = all.slice(1, all.length - 2);
+    head.forEach(function (c) { crumbLink(box, c, false); });
+    crumbSep(box);
+    crumbEllipsis(box, hidden);
+    crumbSep(box);
+    tail.forEach(function (c, i) { crumbLink(box, c, i === tail.length - 1); });
   }
 
   function cell(text, cls, label) {
@@ -195,18 +265,25 @@
       cb.className = 'cb';
       cb.setAttribute('aria-label', '选择 ' + file.name);
       cb.setAttribute('data-name', file.name);
-      pickTd.appendChild(cb);
+      // 命中区 24×24（label 包裹）：裸 15px 复选框在密集表格里很难点中。
+      var hit = document.createElement('label');
+      hit.className = 'cb-hit';
+      hit.appendChild(cb);
+      pickTd.appendChild(hit);
       tr.appendChild(pickTd);
 
       var nameTd = document.createElement('td');
       // `clip`：超长文件名/路径必须换行（`overflow-wrap:anywhere`），否则整张表被撑宽、
       // 右侧操作列被推到屏幕外（`.clip` 样式早就有、但此前**没有任何视图用它**）。
-      nameTd.className = 'clip';
+      nameTd.className = 'clip name';
       var link = document.createElement('a');
       link.href = file.isDir ? hashForSubdir(state.query ? file.name : f.joinSubdir(subdir, file.name)) : '#';
       if (!file.isDir) { link.setAttribute('data-preview', file.name); }
       link.textContent = file.name;
       link.className = 'mono';
+      // 长名字在窄屏卡片模式会折成很多行 ⇒ 悬停/长按可看完整名字（可见文本不变）。
+      link.title = file.name;
+      link.setAttribute('data-i18n-skip', '');
       nameTd.appendChild(link);
       if (file.isDir) {
         var tag = document.createElement('span');
@@ -595,6 +672,11 @@
   function init() {
     // 语言切换后重算表头 aria-label/title（它们是**动态文案**，applyAttrs 只处理静态 data-i18n-*）。
     if (typeof window !== 'undefined') { window.addEventListener('v2:lang', renderSortMarks); }
+    // 面包屑的「全部卷」与折叠按钮文案随语言变 ⇒ 切语言必须重渲染（否则停在旧语言，
+    // 实测英→中往返时面包屑仍显示英文，正文长度对不上）。
+    if (typeof window !== 'undefined') {
+      window.addEventListener('v2:lang', function () { renderCrumbs(state.subdir); });
+    }
     // 恢复上次排序（视图偏好，跨刷新保留）。
     var saved = readSort();
     state.sort = saved.sort;

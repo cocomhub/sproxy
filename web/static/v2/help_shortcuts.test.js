@@ -21,7 +21,7 @@ test('HTML 不再手写快捷键行（必须由 JS 渲染）', () => {
 });
 
 test('SHORTCUTS 覆盖 onKeyDown 实现的所有键位', () => {
-  const need = ['⌘K / Ctrl+K', 'Alt+1', 'Alt+←', 'g f / t / r / c', '/', 'j / k', 'x', 'Enter', '⌘A / Ctrl+A', 'Delete', '?', 'Esc'];
+  const need = ['⌘K / Ctrl+K', 'Alt+1', 'Alt+←', 'g f / t / r / c / s', '/', 'j / k', 'x', 'Enter', '⌘A / Ctrl+A', 'Delete', '?', 'Esc'];
   for (const k of need) {
     assert.ok(kb.includes(`keys: '${k}`), `SHORTCUTS 缺少 ${k}`);
   }
@@ -38,4 +38,18 @@ test('新增描述都在词典里（i18n 门禁）', () => {
   for (const k of ['直接跳转到第 N 个分区', '切换到上一个 / 下一个分区', '聚焦搜索框（文件页）', '全选当前已加载的文件（文件页）', '删除所选文件（需确认；文件页）']) {
     assert.ok(dict.includes(`"${k}":`), `缺词条：${k}`);
   }
+});
+
+test('g 序列覆盖全部顶层路由（新增路由必须同步 map 与帮助）', () => {
+  // 顶层路由清单以 shell.js 的 ROUTES 为唯一来源。
+  const shell = fs.readFileSync(path.join(__dirname, 'shell.js'), 'utf8');
+  const routes = (shell.match(/var ROUTES = \[([^\]]+)\]/) || [])[1] || '';
+  const names = routes.split(',').map((x) => x.trim().replace(/'/g, '')).filter(Boolean);
+  const map = (kb.match(/var map = \{([^}]+)\}/) || [])[1] || '';
+  for (const r of names) {
+    assert.ok(new RegExp('\b' + r + ':').test(map) || map.includes("'" + r + "'"), `g 序列缺少顶层路由 ${r}`);
+  }
+  // 帮助描述也要列出全部路由（否则用户不知道有这个键位）。
+  const desc = (kb.match(/keys: 'g f \/ t \/ r \/ c([^']*)'/) || [])[1] || '';
+  assert.ok(desc.includes('s'), '快捷键帮助的 g 序列必须包含 s（系统）');
 });

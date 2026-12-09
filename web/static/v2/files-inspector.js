@@ -68,10 +68,21 @@
     return f.resolveRel(sub, state.name, search);
   }
 
-  function showTab(tab) {
+  var TAB_KEYS = ['info', 'meta', 'ver', 'share'];
+
+  /**
+   * showTab 切换页签。
+   *
+   * `focusTab`（2026-12-10）：页签是 ARIA tablist ⇒ **只有当前页签 tabindex=0**（roving tabindex），
+   * 方向键切换时必须把焦点一起搬过去 —— 否则焦点留在旧页签上，读屏读到的仍是旧状态。
+   */
+  function showTab(tab, focusTab) {
     state.tab = tab;
     Array.prototype.forEach.call(document.querySelectorAll('[data-drtab]'), function (b) {
-      b.setAttribute('aria-selected', String(b.getAttribute('data-drtab') === tab));
+      var on = b.getAttribute('data-drtab') === tab;
+      b.setAttribute('aria-selected', String(on));
+      b.setAttribute('tabindex', on ? '0' : '-1');
+      if (on && focusTab) { b.focus(); }
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-drpane]'), function (p) {
       p.hidden = p.getAttribute('data-drpane') !== tab;
@@ -443,7 +454,12 @@
     state.metaPrefilled = false;
     var drawer = el('v2-drawer');
     if (!drawer) { return; }
-    el('v2-dr-title').textContent = name;
+    // 标题栏超长名字走 ellipsis ⇒ 必须同时给 title，否则用户无法知道完整文件名
+    // （实测：100 字符文件名被裁到 353px，且没有任何查看全名的途径）。
+    var titleEl = el('v2-dr-title');
+    titleEl.textContent = name;
+    titleEl.title = name;
+    titleEl.setAttribute('data-i18n-skip', ''); // 文件名是数据
     renderInfo();
     showTab('info');
     clearPane('v2-meta-state');
@@ -494,9 +510,25 @@
   }
 
   function init() {
-    Array.prototype.forEach.call(document.querySelectorAll('[data-drtab]'), function (b) {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-drtab]'));
+    tabs.forEach(function (b) {
       b.addEventListener('click', function () { showTab(b.getAttribute('data-drtab')); });
     });
+    // 页签键盘：←/→ 循环切换、Home/End 跳到首/末（ARIA APG tabs 约定）。
+    var list = document.querySelector('.dr-tabs');
+    if (list) {
+      list.addEventListener('keydown', function (ev) {
+        var i = TAB_KEYS.indexOf(state.tab);
+        var next = -1;
+        if (ev.key === 'ArrowRight') { next = (i + 1) % TAB_KEYS.length; }
+        else if (ev.key === 'ArrowLeft') { next = (i - 1 + TAB_KEYS.length) % TAB_KEYS.length; }
+        else if (ev.key === 'Home') { next = 0; }
+        else if (ev.key === 'End') { next = TAB_KEYS.length - 1; }
+        if (next < 0) { return; }
+        ev.preventDefault();
+        showTab(TAB_KEYS[next], true);
+      });
+    }
     el('v2-dr-close').addEventListener('click', close);
     el('v2-dr-backdrop').addEventListener('click', close);
     el('v2-meta-reload').addEventListener('click', function () {

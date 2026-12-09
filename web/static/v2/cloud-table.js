@@ -92,15 +92,22 @@
         cb.addEventListener('change', function () {
           if (o.onToggle) { o.onToggle(t, cb.checked); }
         });
-        pickTd.appendChild(cb);
+        var hit = document.createElement('label');
+        hit.className = 'cb-hit';
+        hit.appendChild(cb);
+        pickTd.appendChild(hit);
         tr.appendChild(pickTd);
       }
       var nameTd = document.createElement('td');
       // `clip`：任务名回落到 URL 时可能极长（带查询串）⇒ 必须换行，否则把状态/进度列挤出屏幕。
-      nameTd.className = 'clip mono';
+      nameTd.className = 'clip mono name';
       nameTd.setAttribute('data-label', '任务');
-      nameTd.textContent = t.filename || t.url || t.id;
-      if (t.filename && t.url) { nameTd.title = t.url; }
+      var shownName = t.filename || t.url || t.id;
+      nameTd.textContent = shownName;
+      // 长任务名（尤其是回落到 URL 时）在窄屏会折行/被裁 ⇒ 悬停必须能看到完整来源
+      // （名字与 URL 都有时两行都给，否则只看得到其中一个）。
+      nameTd.title = (t.filename && t.url) ? (t.filename + String.fromCharCode(10) + t.url) : shownName;
+      nameTd.setAttribute('data-i18n-skip', ''); // 任务名/URL 是数据
       tr.appendChild(nameTd);
 
       var stTd = document.createElement('td');
