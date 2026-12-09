@@ -195,7 +195,7 @@ func (s *SecretdataFS) auditOneFileMeta(
 		return
 	}
 	// 该 meta 在索引里找不到归属 ⇒ 它是**索引外/僵尸 meta**，不是活文件的缺失。
-	// 算进 MissingChunks 会把缺失归因到同目录的其它健康文件（真机 2026-12-08：NHDTB-197
+	// 算进 MissingChunks 会把缺失归因到同目录的其它健康文件（真机 2026-12-08：EXAMPLE-197
 	// 被报缺块，它自己 `repair-chunks --dry-run` 恒为 []）⇒ 假缺失、事项永远不闭环。
 	p.strayMetas++
 	p.straySamples = appendCapped(p.straySamples, strayMetaSummary(c, name, mm, missChunk))
