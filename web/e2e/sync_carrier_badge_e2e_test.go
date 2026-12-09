@@ -17,7 +17,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +24,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/syncexec"
 	"github.com/cocomhub/sproxy/pkg/syncmgr"
-	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -144,13 +142,11 @@ func TestSyncCarrierBadge_RendersFromServerData(t *testing.T) {
 // `<details>` 折叠分组（已完成行藏在其中）；轮询 + 展开必须交替，因为分组是页面加载后才渲染的。
 func waitTextVisibleAfterExpand(t *testing.T, page playwright.Page, sel, want string, timeoutMs float64) {
 	t.Helper()
-	var last string
-	testutil.WaitFor(t, max(time.Duration(timeoutMs)*time.Millisecond, 30*time.Second), func() bool {
+	// 每轮先把折叠分组全部展开（`<details>` 未展开时 InnerText 不含内容），
+	// 再走统一的「等文本出现」轮询（窗口下限 30s 的唯一实现在 pollTextVisible）。
+	pollTextVisible(t, page, sel, want, timeoutMs, func() {
 		_, _ = page.Locator(sel + " details").EvaluateAll("els => els.forEach(e => { e.open = true; })")
-		txt, err := page.Locator(sel).InnerText()
-		last = txt
-		return err == nil && strings.Contains(txt, want)
-	}, func() string { return "徽标文本应出现（已展开折叠分组），最后观测: " + last })
+	}, "徽标文本应出现（已展开折叠分组）")
 }
 
 // TestSyncCarrierBadge_MeshRemoteShowsDeclaredTransport 用 **mesh** 载体再钉一层：徽标为
