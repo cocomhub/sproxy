@@ -200,6 +200,12 @@ func ledgerNodeHost(node string) string {
 	if i := strings.LastIndex(node, "-slot-"); i >= 0 {
 		return node[:i]
 	}
+	// 旧版 hostname-PID：去掉最后一个数字段；非数字后缀视为完整 hostname。
+	if i := strings.LastIndex(node, "-"); i >= 0 {
+		if _, err := strconv.Atoi(node[i+1:]); err == nil {
+			return node[:i]
+		}
+	}
 	return node
 }
 
