@@ -1852,5 +1852,18 @@ func (s *Service) CachePool(name string) *cache.Pool {
 	return s.PoolByName(name)
 }
 
+// CacheSnapshotAny 是不透明快照句柄（与 pkg/server/uservolume.CacheSnapshot 同构）。
+type CacheSnapshotAny = any
+
+// SnapshotVolumeHandle / RestoreVolumeHandle 是以**不透明句柄**表达快照的适配方法：
+// 让 `pkg/server/uservolume` 的窄接口无需 import 本包（避免 uservolume ↔ volumecache 成环）。
+func (s *Service) SnapshotVolumeHandle(name string) any { return s.SnapshotVolume(name) }
+
+// RestoreVolumeHandle 用 handle 回滚缓存状态（非本包产生的句柄视为空快照 ⇒ 失效）。
+func (s *Service) RestoreVolumeHandle(name string, handle CacheSnapshotAny) {
+	snap, _ := handle.(*volumeCacheSnapshot)
+	s.RestoreVolume(name, snap)
+}
+
 // Snapshot 是卷缓存状态的只读快照（供 /api/volumes 回显）。
 type Snapshot = volumeCacheSnapshot

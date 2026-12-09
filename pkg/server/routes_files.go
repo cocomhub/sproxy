@@ -19,7 +19,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/cocomhub/sproxy/pkg/server/uservolumeview"
+	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
 
@@ -109,10 +109,10 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "PUT", Path: "/api/volumes/{name}/settings/{section}", Server: router.ClassUser, Local: router.ClassTunnel, H: volumesettingsRoute((*volumesettings.Service).HandlePut), Mutating: true},
 		{Method: "GET", Path: "/api/volumes/{name}/explain", Server: router.ClassReader, Local: router.ClassTunnel, H: volumeInspectRoute((*volumeinspect.Service).VolumeExplainHandler)},
 		{Method: "POST", Path: "/api/volumes/import", Server: router.ClassUser, Local: router.ClassTunnel, H: volumeexportRoute((*volumeexport.Service).HandleImport)},
-		{Method: "POST", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeviewRoute((*uservolumeview.Service).HandleCreate)},
-		{Method: "GET", Path: "/api/volumes/user", Server: router.ClassReader, Local: router.ClassTunnel, H: uservolumeviewRoute((*uservolumeview.Service).HandleList)},
+		{Method: "POST", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleCreate)},
+		{Method: "GET", Path: "/api/volumes/user", Server: router.ClassReader, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleList)},
 		{Method: "GET", Path: "/api/quota", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).userQuotaHandler},
-		{Method: "DELETE", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeviewRoute((*uservolumeview.Service).HandleDelete)},
+		{Method: "DELETE", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: uservolumeRoute((*uservolume.Service).HandleDelete)},
 		{Method: "GET", Path: "/api/backends", Server: router.ClassReader, Local: router.ClassTunnel, H: backendsRoute},
 		{Method: "POST", Path: "/api/backends/{type}/presign", Server: router.ClassUser, Local: router.ClassTunnel, H: backendPresignRoute},
 		{Method: "POST", Path: "/api/backends/{type}/presign/complete", Server: router.ClassUser, Local: router.ClassTunnel, H: backendPresignCompleteRoute},

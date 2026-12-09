@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package uservolumeview
+package uservolume
 
 // user_volume_api.go 实现用户自有卷管理 API（U3，用户确认）：
 //   - POST   /api/volumes/user：创建用户卷（仅外部类型，type 已注册 backend + extra 合法）
@@ -10,7 +10,7 @@ package uservolumeview
 //
 // 用户卷语义（用户 2026-09-17 定案）：
 //   - 仅外部类型（baidupcs 等 backend 插件注册的）——本地卷归系统卷（config volumes[]）；
-//   - 独立卷容量（uservolume.Volume.Capacity，不计 owner 配额）；
+//   - 独立卷容量（Volume.Capacity，不计 owner 配额）；
 //   - 运行中引用删除 → 409（syncmgr 活跃任务引用检查）；
 //   - owner 校验：所有操作以请求主体（ownerFromRequest）为准，跨 owner 404 防枚举。
 
@@ -26,9 +26,6 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
-	"github.com/cocomhub/sproxy/pkg/server/volumecache"
-
-	"github.com/cocomhub/sproxy/pkg/server/uservolume"
 
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -65,7 +62,7 @@ type ListResponse struct {
 // `state` ∈ {`active`, `disabled`}：`disabled` 表示记录存在但本次启动装配失败（原因见 `reason`）——
 // 只列记录会让运维以为卷可用（2026-12-05 生产实测：`vault` 因源路径冲突静默不可用）。
 type View struct {
-	uservolume.Volume
+	Volume
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -208,10 +205,10 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	// **只注入到运行期卷描述，不写回 store**：绝对路径与节点绑定，持久化会让换节点后失效。
 	v := volume.Volume{Name: req.Name, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
 	localTarget := false
-	if base, _, nested := serverenclosure.ParseNestedTarget(uservolume.TargetOfExtra(v.Extra)); nested && s.volSet != nil {
+	if base, _, nested := serverenclosure.ParseNestedTarget(TargetOfExtra(v.Extra)); nested && s.volSet != nil {
 		localTarget = s.set().HasLocalRoot(base)
 	}
-	v.Extra = uservolume.EnsureDefaultSecretSnapshotPath(s.userVolumes.Root(), owner, req.Name, req.Type, v.Extra, localTarget)
+	v.Extra = EnsureDefaultSecretSnapshotPath(s.userVolumes.Root(), owner, req.Name, req.Type, v.Extra, localTarget)
 	if !s.CheckUserVolumeSlotFree(w, owner, req) {
 		return
 	}
@@ -315,7 +312,7 @@ func (s *Service) CreateNestedUserVolume(
 		sendJSON(w, map[string]string{"error": err.Error()}, enclosureErrStatus(err))
 		return
 	}
-	uv := uservolume.Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	uv := Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
 	if err := s.userVolumes.Create(owner, uv); err != nil {
 		sendJSON(w, map[string]string{"error": err.Error()}, http.StatusConflict)
 		return
@@ -374,13 +371,13 @@ func (s *Service) CreatePlainUserVolume(
 	}
 	// store 落盘（重名拒绝）——**store 是运行时用户卷的唯一事实源**（重启由 ScanRestore
 	// 恢复；历史 config YAML 写回机制已随阶段 2 迁移移除）。
-	// Owner 一并设置（C4 CRITICAL 复测补直）：owner 以参数为准，使本链产出的 uservolume.Volume
+	// Owner 一并设置（C4 CRITICAL 复测补直）：owner 以参数为准，使本链产出的 Volume
 	// 同时携带正确 Owner 与 ACL（ACL 是键空间稳定性的载体：owner-only ⇒ 重启后 Shared()
 	// 与键空间不变，见 user_volume_store 的 ACL 持久化用例），Owner 字段供任何以
-	// uservolume.Volume.Owner 为键的消费方读取。
+	// Volume.Owner 为键的消费方读取。
 	// 生效上限（可能来自继承）落元数据（master F6）——否则重启 restore 会用请求里的 0 把
 	// 继承的上限抹掉。
-	uv := uservolume.Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
+	uv := Volume{Name: req.Name, Type: req.Type, Owner: owner, Capacity: limit, Extra: req.Extra, ACL: acl}
 	if cerr := s.userVolumes.Create(owner, uv); cerr != nil {
 		// 回滚要**分因 + 按全局 name 键空间**（审查第 4/5 轮）：只有 `!existed`（本次尝试
 		// 才登记的事实）才撤销；既有同名卷（任何 owner，含并发重名）的事实/liveCFS/核对
@@ -607,7 +604,7 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	// 「delete+recreate 不得归零绕过限额」必须由本地状态兜住（设计 §3.6.3）✓。
 	if lerr := capacity.WriteVolumeState(
 		capacity.VolumeLimitPath(s.userVolumes.Root(), owner, name),
-		v.Capacity, usageIgnoringKnown(s.usageOf(uservolume.VolumeFrom(*v), owner))); lerr != nil {
+		v.Capacity, usageIgnoringKnown(s.usageOf(VolumeFrom(*v), owner))); lerr != nil {
 		s.logger.Warn("用户卷删除：用量基线持久化失败（重建将无法继承用量）",
 			"volume", name, "owner", owner, "error", lerr)
 	}
@@ -632,7 +629,7 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	// 删除成功：若本卷是嵌套封装卷（用户面 target 语法），拆除底座侧的落地物——回收源卷封印
 	// （否则源区间永久只读）、归还并摘除继承容量池、擦除独占区间内容（阶段 2 迁移：取代过渡层
 	// 的 clearWrapperLinks/clearWrapperQuota/cleanupWrapperBaseDir）。
-	if tv, nested := serverenclosure.TranslateNestedVolume(uservolume.VolumeFrom(*v)); nested {
+	if tv, nested := serverenclosure.TranslateNestedVolume(VolumeFrom(*v)); nested {
 		serverenclosure.DetachEnclosureVolume(s.set(), s.logger, tv)
 	}
 	// 卷设置（分块规则）随卷一起回收：持久化键只按卷名，残留会让**同名重建**的卷静默
@@ -685,18 +682,18 @@ func (s *Service) NoteCache(owner string, v volume.Volume) {
 // `liveCFS`/`cipherSources` 是**全局 name 维度**，store 是 (owner,name) 维度。跨 owner
 // 同名卷场景下，仅凭本次请求的 owner 无法判断要撤销的登记是否属于既有卷 ⇒ 直接全撤销
 // 会误伤 A 失败尝试之外的 B 卷事实与核对 worker。
-func (s *Service) SnapshotCache(name string) *volumecache.Snapshot {
+func (s *Service) SnapshotCache(name string) CacheSnapshot {
 	if s.cachesOrNil() == nil {
 		return nil
 	}
-	return s.cachesOrNil().SnapshotVolume(name)
+	return s.cachesOrNil().SnapshotVolumeHandle(name)
 }
 
 // cacheRestoreVolume 把卷名的缓存登记恢复到建卷尝试前的快照。
 //
 // 快照为空（本次尝试才是登记来源）⇒ 整卷撤销（清理幻影事实，防同池多算一卷）；快照非空
 // （既有同名卷，任何 owner）⇒ 原样恢复事实/装饰器/密文前缀并按池重估（保持其核对 worker）。
-func (s *Service) RestoreCache(name string, snap *volumecache.Snapshot) {
+func (s *Service) RestoreCache(name string, snap CacheSnapshot) {
 	if s.cachesOrNil() == nil {
 		return
 	}
@@ -704,7 +701,7 @@ func (s *Service) RestoreCache(name string, snap *volumecache.Snapshot) {
 		s.cachesOrNil().ForgetVolume(name)
 		return
 	}
-	s.cachesOrNil().RestoreVolume(name, snap)
+	s.cachesOrNil().RestoreVolumeHandle(name, snap)
 }
 
 // cacheForgetVolume 清除缓存的卷事实（建卷失败回滚 / 卷删除时调用；未装配缓存时为空操作）。

@@ -280,11 +280,11 @@ func TestReconcileVolumes_MultiVolumeDoubleTarget(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	h.wireVolumeSettings()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	volumeBuckets := map[string]map[string]map[string]int64{
 		"main":  {"alice": {"user": 40, "cloud": 20}},
@@ -323,7 +323,7 @@ func TestReconcileVolumePool_SingleVolume(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	tenantBuckets := map[string]map[string]int64{
 		"alice": {"user": 50},
@@ -365,7 +365,7 @@ func TestReconcileVolumePool_NestedDirKeyNoDoubleCount(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 
 	// 真实扫描形态：alice/user/a.txt(100) + alice/user/videos/b.mkv(200) + cloud/t1/c.bin(50)
 	// → tenantBuckets={alice:{user:300, user/videos:200, cloud:50}}（user 已含嵌套文件字节）。

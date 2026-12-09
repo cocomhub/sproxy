@@ -100,7 +100,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 
@@ -111,7 +111,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	}}
 	w := newCacheWiringFixture(t, func(c *config.Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	t.Cleanup(func() { _ = w.Close() })
 
 	const volName = "uvdel"

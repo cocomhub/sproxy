@@ -46,7 +46,7 @@ func TestReconcileFromDisk_CorrectsExternalVolumeLedger(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	be := h.volSet.External("ext")
 	if be == nil {
 		t.Fatal("ext 未装配")

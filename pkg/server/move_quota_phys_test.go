@@ -47,7 +47,7 @@ func TestMoveReserveTarget_ChargedPhysicalBytes(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 	tnt := h.volumeTenant("dst", "alice")
 	if tnt == nil || tnt.Root() == nil || !tnt.Root().IsEncrypted() {
 		t.Fatal("夹具前提不成立：目标卷应为已装配的加密卷")

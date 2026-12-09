@@ -84,7 +84,7 @@ func (h *Handlers) SetSyncMgr(mgr *syncmgr.Manager) {
 	// 判据 30：Deps 是**值注入** ⇒ 每次 Set* 后必须重新接线
 	// （测试与运行期热注入都走这里；生产 RegisterRoutes 也会调一次）。
 	h.wireSyncView()
-	h.wireUserVolumeView()
+	h.wireUserVolumeSvc()
 }
 
 // SetConflictIndex 注入冲突索引（API 数据源；nil 清除，/api/sync/conflicts 返回 400）。
