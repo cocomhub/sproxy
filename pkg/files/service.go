@@ -206,7 +206,9 @@ type VolumeSet interface {
 // 只含 Name/Size/MTime/IsDir，不暴露底层分片名与加密 meta。装配层（pkg/server）在适配
 // sync.FS 的 ListDir 结果时转换为本类型。
 type ExternalEntry struct {
-	Name  string
+	Name string
+	// Path 是相对卷用户视图的完整路径（仅 ListAllView 填充；ListDirView 为直接子项时为空）。
+	Path  string
 	IsDir bool
 	Size  int64
 	// MTime 是条目修改时间（UnixNano；0 = 未知）。列表给出 mod_time 需要它。

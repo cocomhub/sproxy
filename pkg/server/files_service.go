@@ -39,6 +39,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/server/searchview"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -97,20 +98,9 @@ type filesVolumeSet struct {
 	sinkHost *Handlers
 }
 
-// ExternalFS 实现 files.ExternalFSProvider：取外部卷后端的 sync.FS（本地卷返回 nil，
-// 调用方对本地卷走 rootfs.New(Tenant.Root())）。用于打标/读写 meta 时访问**文件所在卷**。
+// ExternalFS 实现 files.ExternalFSProvider（逻辑下沉 searchview，R78）。
 func (s filesVolumeSet) ExternalFS(volName string) syncpkg.FS {
-	if s.Set == nil || volName == "" {
-		return nil
-	}
-	if s.HasLocalRoot(volName) {
-		return nil // 本地卷由调用方用 rootfs.New 适配（保留加密/封印语义）
-	}
-	be := s.External(volName)
-	if be == nil {
-		return nil
-	}
-	return be.FS()
+	return searchview.ExternalFS(s, s.sinkHost != nil && s.Set != nil, volName)
 }
 
 // ListDirView 实现 files.VolumeViewLister：经**卷视图**（VolumeView，含可信封装/容量/状态缓存
@@ -156,6 +146,11 @@ func (s filesVolumeSet) ListDirView(ctx context.Context, volName, owner, subdir 
 		out = append(out, fi)
 	}
 	return out, true, nil
+}
+
+// ListAllView 委托 pkg/server/searchview（搜索索引直读；未实现能力的卷回落目录遍历）。
+func (s filesVolumeSet) ListAllView(ctx context.Context, volName, owner string) ([]files.ExternalEntry, bool, error) {
+	return searchview.ListAll(ctx, s, s.sinkHost != nil && s.Set != nil, volName, owner)
 }
 
 // CategoryOf 实现 files.VolumeTypeClassifier：把卷**类型 → schema category** 分类转发给
