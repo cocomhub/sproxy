@@ -1,11 +1,5 @@
 # CLAUDE.md
 
-> ⚠️ **本文件是 `AGENTS.md` 的同步副本**（仅为 Claude Code 的约定文件名而存在）。
-> **权威源 = `AGENTS.md`** —— 若两者不一致，**以 `AGENTS.md` 为准**；
-> 修改规则请改 `AGENTS.md` 并同步到本文件（避免代理间读到分叉的规则）。
-
-> 上级目录 `../CLAUDE.md` 与 `../AGENTS.md` 为工作区通用指南（中文回复、UTF-8 无 BOM、SPDX 许可证头、最小改动等），全部适用于本子项目；以下内容仅补充 sproxy 专属要点，与上级冲突时以本文件为准。
-
 本文件是 sproxy 子项目的 **AI 上下文权威源**（面向所有编码代理：Codex / Claude Code / 其它）。
 
 > **权威源约定**：`AGENTS.md` 是唯一权威；`CLAUDE.md` 是其**同步副本**（仅因工具约定文件名而存在）。
@@ -43,6 +37,9 @@
 
 | 能力 | 提供方（唯一实现） | 关键 API | 约定 / 用法 |
 | --- | --- | --- | --- |
+| 外部卷 sidecar meta 原子写（UploadSink 的可选 FS 能力） | `pkg/files`（`UploadSinkFS` 可选能力）+ 装配层（`externalUploadSink`） | `AssertUploadSinkFS` / `MetaFS() syncpkg.FS` | **可选能力**：`UploadSink` 的四个方法（MakeDir/WriteFile/Stat/Remove）**不足以原子写**；暴露底层 FS 后由 `pkg/volume/metastore` 做 tmp→rename 覆盖（**中断绝不破坏既有 meta**）。不暴露 FS 的 sink ⇒ **跳过 meta 写入并 Warn**，绝不退化为直接覆盖目标路径。 |
+| 卷 meta 原子读写（任意 FS，含只读卷降级） | `pkg/volume/metastore` | `Store`（`Read`/`Write`/`Delete`，**字节级**）/ `NewFSStore(fs, prefix)` | **volume 层业务逻辑**（不改 `sync.FS` 原语）：写 `<base>.<nano>.tmp` → `Rename` 覆盖 ⇒ 中间态对读者不可见；只读卷（pikpak 无 `WriteFile`、cluster `Rename`/`Delete` 只读）由调用方传**默认卷** FS 即得「meta 落本地」降级，**无需第二套实现**。接口只搬字节 ⇒ 不依赖 `pkg/files`（避免成环）。 |
+| 文件标签并入 meta（tags 与 meta 同源） | `pkg/files`（`MetaTagsUpdater` 可选能力）+ `pkg/server`（`filesMetaPolicy`） | `AssertMetaTagsUpdater` / `UpdateMetaTags` | **可选能力**（不扩 `FileMetaPolicy` 主接口，避免破坏测试替身）：打标 = 读 meta → 改 `FileMeta.Tags` → 原子写（复用 `writeMetaBlob` 的 tmp→rename + meta 桶配额）；meta 缺失 ⇒ `ErrMetaUnavailable`（拒绝凭空造，`Validate` 要求 `TotalSHA256`/`ChunkSize`）。不支持 ⇒ 调用方回落独立 `.tags` 文件（只读卷/外部卷过渡期）。 |
 | 文件系统读写（本地/外部/加密/远端统一） | `pkg/sync` | `FS`：`ListDir`/`Stat`/`OpenRead`/`WriteFile`/`Rename`/`Delete`/`MakeDir` | 卷层的 `volume.Volume.FS()` 就是这个接口；**换目的地只换 FS** |
 | 幂等写（目标存在即不覆盖） | `pkg/sync` | 可选 `WriteIfAbsent`（类型断言查询） | LocalFS / PrefixFS / StagingQuotaGateFS 已实现；归档/转存类写入首选 |
 | 区间随机读 | `pkg/sync` | 可选 `RangeReader.OpenRangeRead` + `AssertRangeReader` + `RangeReadAll` | 远端只传输所需区间；未实现 ⇒ `ErrUnsupported`（**不得**静默整文件下载 ✗） |
@@ -93,6 +90,8 @@
 | 轻量摘要读取（避开冷结构 meta） | `pkg/files/meta` | 可选 `ChecksumProvider.ChecksumAndSize` + `AssertChecksumProvider` | 只有 `TotalSHA256`+`Size` 需求的热路径（如 `ExternalStat`）用它；未知时报错不伪装成功；未实现 ⇒ 回落 `Provider.FileMeta` |
 | 按内容摘要反查路径 | `pkg/sync` | 可选 `ContentLocator.LookupByChecksum` + `AssertContentLocator` | 只读索引/meta，**不得**为此下载内容；未实现 ⇒ `Assert` 返回 nil（调用方按「不支持」处理，**不得**当「无命中」） |
 | 目录 meta 陈旧清理 | `pkg/sync` | 可选 `DirMetaCleaner.CleanupStaleDirMeta` + `AssertDirMetaCleaner` | **幂等**（无残留 ⇒ `(0,nil)`，可重复执行）；只删本卷目录 meta，不读写用户内容 |
+| 写入面自报校验键 | `pkg/files` | 可选 `UploadSinkVerifier.VerifyKey(rel)` + `AssertUploadSinkVerifier` | 写后校验必须用**写入面自报的卷内键**（`ownerKey` 映射），否则拿域侧 rel 去卷 FS 上 Stat 必然「不可见」⇒ 误判 mismatch ⇒ **删掉正确文件 + 上传 500**（2026-12-03 真机实测）；写入面未提供该能力 ⇒ **跳过校验（fail-open）**，键口径未知时宁可少校验也不误删。 |
+| 缓存条目失效 | `pkg/sync` | 可选 `CacheInvalidator.InvalidateCachedObject(ctx, rel)` + `AssertCacheInvalidator` | **卷层**在检测到解密/校验失败时调用 ⇒ 缓存损坏从「永久读失败」变「一次 miss 后自动恢复」；缓存层只看密文窗口、**无法自行判定**内容损坏（判定权在卷层）；已纳入 `DecoratorCapabilities`（装饰器漏转发编译期失败）；失效失败**不重试**（重试必再命中同一坏条目） |
 | 带 md5 的目录列举 | `pkg/sync` | 可选 `MD5Lister.ListDirWithMD5` + `AssertMD5Lister` | 一次 `ls -l` 拿到 md5+可靠性（同目录实测快约 95 倍）；`Size` 是**近似值**，要精确走 `ListDir`；`MD5Unreliable` 的摘要**不得**当权威 |
 | 目录名枚举（不含 size） | `pkg/sync` | 可选 `NameLister.ListDirNames` + `AssertNameLister` | 外部卷逐条补精确 size 会触发网盘限流 ⇒ 只需 Name/IsDir 时用它 |
 | 元数据只读审计 | `pkg/sync` | 可选 `MetaAuditor.AuditMeta` + `AssertMetaAuditor` | 只读审计卷 meta 层；**所有透明包装器必须转发**（已纳入 `DecoratorCapabilities`） |
@@ -172,6 +171,38 @@
 - **子代理开发**：多步骤实现计划优先使用 `subagent-driven-development` 技能；
   **每个子代理必须独占一个 worktree**（`subagent({workflow:"parallel"})` 的 `worktree:true`，
   或显式 `cwd` 指向其专属 worktree），**不得共享工作区**。
+
+## 数据面硬化纪律（2026-12-09 沉淀）
+
+> 详细案例、失败矩阵与门禁踩坑见
+> [`docs/archive/2026-12-09-data-plane-hardening-lessons.md`](./docs/archive/2026-12-09-data-plane-hardening-lessons.md)。
+> 本节只保留**必须执行**的规则；新增删除/并发/账本改动前先读归档。
+
+1. **用户数据删除 = 数据文件先、meta 最后**：分块/parity/去重池/回收站主文件全部成功后才删 meta；
+   数据删除失败 **保留 meta** 并可重试。meta 删除失败（数据已删）需按 ghost 方向登记事项/GC 收敛。
+   不得依赖 `os.RemoveAll`/`WalkDir` 的顺序；显式按 `KindChunk → KindFileMeta → KindDirMeta`。
+2. **长删除不得持池锁/卷锁**：锁内标 `deleting` 栅栏/生成计划 → 锁外物理删除 → 回锁内只摘
+   **仍与快照完全一致**的记录；并发写回的新记录必须保留。读路径遇 deleting ⇒ miss 回源。
+   删除失败恢复状态/记账时同时恢复盘亲和；不要把 deleting 检查与 Pin 拆成两次热路径锁。
+3. **删除/清理入口必须校验路径形态**：回收站硬删/恢复只接受主条目，meta sidecar 路径 400；
+   会话清理/回滚统一 `数据 → session.json → 目录`，不得直接 `RemoveAll`。
+4. **分块下载短读必须 500**：本地/加密/external 一律拒绝「200 + 少于 Content-Length」；加密流
+   定位用 `Seek/SeekPlain`，禁止 `CopyN` 丢弃前缀；缓冲池 release 必须覆盖成功/短读/错误路径。
+5. **能力放对层，禁止业务 `.Inner()`（R22）**：需要穿透装饰器的可选能力（如搜索直读索引）应在
+   装饰层转发（如 `CapacityFS.ListAllEntries`），装配层类型断言；新包/新能力同步满足
+   notest、R6 Levels、R21/R24、R27、R78。
+6. **慢外部卷不能拖死/吞掉搜索**：单卷 3s 上限 + `truncated`；即使前卷截断也要继续合并其它卷；
+   搜索入口支持 `--volume`/`?volume=`。预算/深度/截断语义不得放宽。
+7. **账本实例身份必须稳定**：用本地槽位（`host-slot-N`）而非 `hostname-PID`；旧 shard 合并必须先
+   原子写 journal（names+total）、Total 加 total 并跳过旧名、再删旧文件；崩溃窗口不双计。
+   非 Linux 的 PID 存活判定保守跳过；绝不无跨进程协调地「先删后加」。
+8. **测试必须覆盖失败与并发**：删除顺序、故障注入、快照比较、队列竞态、短读、账本合并都要有
+   红灯测试与变异验证；Linux 专属测试需看 CI Linux，不能以本地 skip 为绿。
+9. **性能先测再改**：先区分慢在本栈还是外部卷/凭据；能定向（`--volume`）和限制单卷超时的先做，
+   再考虑持久化/索引设计。默认行为高效可靠，昂贵能力保持 opt-in。
+10. **提交/文档/PR 脱敏**：仓库与 PR 不留真实番号/文件名/分享 URL/凭据/真实环境名；
+    统一占位符。详细结论进权威文档，案例进 `docs/archive/`，不保留操作日志。
+
 ### 工作区知识库（`cocomhub/knowledge/`，**三仓库通用**）
 
 > 权威维护指南（结构 / 维护约定 / 为何不保留 archive / git 用法）：**`cocomhub/knowledge/README.md`**；

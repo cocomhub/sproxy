@@ -171,6 +171,38 @@
 - **子代理开发**：多步骤实现计划优先使用 `subagent-driven-development` 技能；
   **每个子代理必须独占一个 worktree**（`subagent({workflow:"parallel"})` 的 `worktree:true`，
   或显式 `cwd` 指向其专属 worktree），**不得共享工作区**。
+
+## 数据面硬化纪律（2026-12-09 沉淀）
+
+> 详细案例、失败矩阵与门禁踩坑见
+> [`docs/archive/2026-12-09-data-plane-hardening-lessons.md`](./docs/archive/2026-12-09-data-plane-hardening-lessons.md)。
+> 本节只保留**必须执行**的规则；新增删除/并发/账本改动前先读归档。
+
+1. **用户数据删除 = 数据文件先、meta 最后**：分块/parity/去重池/回收站主文件全部成功后才删 meta；
+   数据删除失败 **保留 meta** 并可重试。meta 删除失败（数据已删）需按 ghost 方向登记事项/GC 收敛。
+   不得依赖 `os.RemoveAll`/`WalkDir` 的顺序；显式按 `KindChunk → KindFileMeta → KindDirMeta`。
+2. **长删除不得持池锁/卷锁**：锁内标 `deleting` 栅栏/生成计划 → 锁外物理删除 → 回锁内只摘
+   **仍与快照完全一致**的记录；并发写回的新记录必须保留。读路径遇 deleting ⇒ miss 回源。
+   删除失败恢复状态/记账时同时恢复盘亲和；不要把 deleting 检查与 Pin 拆成两次热路径锁。
+3. **删除/清理入口必须校验路径形态**：回收站硬删/恢复只接受主条目，meta sidecar 路径 400；
+   会话清理/回滚统一 `数据 → session.json → 目录`，不得直接 `RemoveAll`。
+4. **分块下载短读必须 500**：本地/加密/external 一律拒绝「200 + 少于 Content-Length」；加密流
+   定位用 `Seek/SeekPlain`，禁止 `CopyN` 丢弃前缀；缓冲池 release 必须覆盖成功/短读/错误路径。
+5. **能力放对层，禁止业务 `.Inner()`（R22）**：需要穿透装饰器的可选能力（如搜索直读索引）应在
+   装饰层转发（如 `CapacityFS.ListAllEntries`），装配层类型断言；新包/新能力同步满足
+   notest、R6 Levels、R21/R24、R27、R78。
+6. **慢外部卷不能拖死/吞掉搜索**：单卷 3s 上限 + `truncated`；即使前卷截断也要继续合并其它卷；
+   搜索入口支持 `--volume`/`?volume=`。预算/深度/截断语义不得放宽。
+7. **账本实例身份必须稳定**：用本地槽位（`host-slot-N`）而非 `hostname-PID`；旧 shard 合并必须先
+   原子写 journal（names+total）、Total 加 total 并跳过旧名、再删旧文件；崩溃窗口不双计。
+   非 Linux 的 PID 存活判定保守跳过；绝不无跨进程协调地「先删后加」。
+8. **测试必须覆盖失败与并发**：删除顺序、故障注入、快照比较、队列竞态、短读、账本合并都要有
+   红灯测试与变异验证；Linux 专属测试需看 CI Linux，不能以本地 skip 为绿。
+9. **性能先测再改**：先区分慢在本栈还是外部卷/凭据；能定向（`--volume`）和限制单卷超时的先做，
+   再考虑持久化/索引设计。默认行为高效可靠，昂贵能力保持 opt-in。
+10. **提交/文档/PR 脱敏**：仓库与 PR 不留真实番号/文件名/分享 URL/凭据/真实环境名；
+    统一占位符。详细结论进权威文档，案例进 `docs/archive/`，不保留操作日志。
+
 ### 工作区知识库（`cocomhub/knowledge/`，**三仓库通用**）
 
 > 权威维护指南（结构 / 维护约定 / 为何不保留 archive / git 用法）：**`cocomhub/knowledge/README.md`**；
