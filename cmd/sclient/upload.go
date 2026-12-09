@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/e2ee"
@@ -84,6 +86,7 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.Flags().Bool("resume", true, "续传模式")
 	// 目录上传（2026-12-10）：默认只接受文件——避免误把整棵树传上去；显式 --recursive 才递归。
 	cmd.Flags().BoolP("recursive", "r", false, "递归上传目录（保留目录内相对结构）")
+	cmd.Flags().Int("jobs", 1, "并发上传文件数（>1 时逐文件输出隔离，失败汇总）")
 	cmd.Flags().String("meta-extra", "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json）")
 
 	return cmd
@@ -102,6 +105,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	resume, _ := cmd.Flags().GetBool("resume")
 	recursive, _ := cmd.Flags().GetBool("recursive")
+	jobs, _ := cmd.Flags().GetInt("jobs")
 	encrypt, _ := cmd.Flags().GetBool("encrypt")
 	e2eeKeyHex, _ := cmd.Flags().GetString("e2ee-key")
 	metaExtraRaw, _ := cmd.Flags().GetString("meta-extra")
@@ -124,10 +128,16 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	if xerr != nil {
 		return xerr
 	}
-	for _, it := range items {
-		fmt.Fprintf(ios.Out, "上传: %s\n", it.local)
-		if err := uploadOneFile(ctx, svc, it, ios, st, opts, stats, targetDir); err != nil {
-			return err
+	if jobs > 1 {
+		if jerr := uploadItemsConcurrently(ctx, svc, items, ios, st, opts, stats, targetDir, jobs); jerr != nil {
+			return jerr
+		}
+	} else {
+		for _, it := range items {
+			fmt.Fprintf(ios.Out, "上传: %s\n", it.local)
+			if err := uploadOneFile(ctx, svc, it, ios, st, opts, stats, targetDir); err != nil {
+				return err
+			}
 		}
 	}
 	stats.Finalize()
@@ -372,4 +382,61 @@ func encryptFileToTemp(src string, key []byte) (string, error) {
 		return "", err
 	}
 	return tmp.Name(), nil
+}
+
+// uploadItemsConcurrently 并发上传多个文件（`--jobs>1`）。
+//
+// 输出隔离：每个文件的进度/成功行写进独立 buffer，**完成后一次性打印**（并发下不交错）。
+// 进度回调在并发模式关闭（client 级回调是全局的，多文件同时回调会把百分比混成一个数）。
+// 失败**不中断其余文件**（批量场景尽最大努力），最后汇总返回（含失败文件清单）。
+func uploadItemsConcurrently(ctx context.Context, svc *client.FileClient, items []uploadItem,
+	ios cli.IOStreams, st *state.State, opts uploadOptions, stats *TransferStats, targetDir string, jobs int) error {
+	if jobs < 2 {
+		jobs = 2
+	}
+	svc.SetProgress(nil)
+	type res struct {
+		out string
+		err error
+		it  uploadItem
+	}
+	results := make([]res, len(items))
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	printed := 0
+	for i, it := range items {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, it uploadItem) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			var buf bytes.Buffer
+			fileIO := cli.IOStreams{Out: &buf, ErrOut: &buf}
+			err := uploadOneFile(ctx, svc, it, fileIO, st, opts, stats, targetDir)
+			results[i] = res{out: buf.String(), err: err, it: it}
+			// 完成即打印（带互斥），避免全部结束后才一口气输出。
+			mu.Lock()
+			printed++
+			prefix := fmt.Sprintf("[%d/%d] 上传: %s", printed, len(items), it.local)
+			ios.WriteOutLine("%s", prefix)
+			for ln := range strings.SplitSeq(strings.TrimRight(buf.String(), "\n"), "\n") {
+				if ln != "" {
+					ios.WriteOutLine("  %s", ln)
+				}
+			}
+			mu.Unlock()
+		}(i, it)
+	}
+	wg.Wait()
+	var failed []string
+	for _, r := range results {
+		if r.err != nil {
+			failed = append(failed, r.it.local)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("并发上传：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, ", "))
+	}
+	return nil
 }

@@ -5,7 +5,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -151,5 +153,27 @@ func TestTransferStats_JSON(t *testing.T) {
 	files, ok := decoded["files"].([]any)
 	if !ok || len(files) != 1 {
 		t.Fatalf("files 应为 1 条明细, got %v", decoded["files"])
+	}
+}
+
+// TestTransferStats_ConcurrentAddFile 并发写入统计（upload/download --jobs>1）必须安全且不丢条目。
+func TestTransferStats_ConcurrentAddFile(t *testing.T) {
+	t.Parallel()
+	s := NewTransferStats()
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s.AddFile(fmt.Sprintf("f%d", i), 10, time.Millisecond)
+		}(i)
+	}
+	wg.Wait()
+	s.Finalize()
+	if s.FileCount != 32 {
+		t.Fatalf("并发 AddFile 应保留 32 条，实得 %d", s.FileCount)
+	}
+	if s.TotalBytes != 320 {
+		t.Fatalf("字节总数应为 320，实得 %d", s.TotalBytes)
 	}
 }
