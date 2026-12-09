@@ -23,6 +23,7 @@ import (
 	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // ClientConfig 是 FTP 客户端配置。
@@ -285,17 +286,8 @@ func (f *FTPFS) Ping(ctx context.Context) error {
 	return nil
 }
 
-// abs 把 FS 相对路径映射为远端绝对路径（根 + 相对路径）。
-func (f *FTPFS) abs(rel string) string {
-	rel = strings.TrimPrefix(rel, "/")
-	if f.root == "" {
-		return "/" + rel
-	}
-	if rel == "" {
-		return "/" + f.root
-	}
-	return "/" + f.root + "/" + rel
-}
+// abs 把 FS 相对路径映射为远端绝对路径（唯一实现在 volume.RemoteAbs）。
+func (f *FTPFS) abs(rel string) string { return volume.RemoteAbs(f.root, rel) }
 
 // _ 编译期断言：FTPFS 实现 syncpkg.FS。
 var _ syncpkg.FS = (*FTPFS)(nil)

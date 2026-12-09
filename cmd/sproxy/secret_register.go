@@ -259,29 +259,29 @@ func secretdataOptionsFromVolume(v volume.Volume, rep secretdata.IssueReporter) 
 	opts := secretdata.Options{
 		IssueReporter:      rep,
 		VolumeName:         v.Name,
-		Algorithm:          vcExtraStr(v, "algorithm"),
+		Algorithm:          volume.ExtraStr(v.Extra, "algorithm"),
 		Block:              vcExtraBlockPolicy(v),
-		TempDir:            vcExtraStr(v, "temp_dir"),
+		TempDir:            volume.ExtraStr(v.Extra, "temp_dir"),
 		MetaPadBytes:       vcExtraByteSize(v, "meta_pad_bytes"),
-		Erasure:            vcExtraBool(v, "erasure"),
-		Targets:            vcExtraStrings(v, "targets"),
+		Erasure:            volume.ExtraBool(v.Extra, "erasure"),
+		Targets:            volume.ExtraStrings(v.Extra, "targets"),
 		MaxFileBytes:       vcExtraByteSize(v, "max_file_bytes"),
-		PreserveMTime:      vcExtraBool(v, "preserve_mtime"),
+		PreserveMTime:      volume.ExtraBool(v.Extra, "preserve_mtime"),
 		GCInterval:         vcExtraDuration(v, "gc_interval"),
 		BlockletCacheBytes: vcExtraByteSize(v, "blocklet_cache_bytes"),
 		// span_cache_dir / span_cache_bytes 已废除：装配期映射为缓存池（见
 		// secret_cache_pool.go），此处不再解析（避免两套落点并存）。
-		IndexSnapshotPath: vcExtraStr(v, "index_snapshot_path"),
-		MetaCacheDir:      vcExtraStr(v, "meta_cache_dir"),
+		IndexSnapshotPath: volume.ExtraStr(v.Extra, "index_snapshot_path"),
+		MetaCacheDir:      volume.ExtraStr(v.Extra, "meta_cache_dir"),
 		// meta_cache_bytes：L1b（**内存**缓存）字节上限（零值 ⇒ 默认 256 MiB；负值 ⇒ 关闭缓存）。
 		MetaCacheBytes: vcExtraByteSize(v, "meta_cache_bytes"),
 		// meta_cache_quota_bytes：L1a（**磁盘**精简缓存）配额（零值 ⇒ 默认 2 GiB；负值 ⇒ 不限制）。
 		MetaCacheQuotaBytes: vcExtraByteSize(v, "meta_cache_quota_bytes"),
 		// disable_meta_prewarm：关闭「后台限速预热 L1a」（**默认 false = 默认开启**）。
-		DisableMetaPrewarm: vcExtraBool(v, "disable_meta_prewarm"),
+		DisableMetaPrewarm: volume.ExtraBool(v.Extra, "disable_meta_prewarm"),
 		// normalize_names：""/"audit"/"apply"（默认空 = 不动；见 Options 注释）
-		NormalizeNames:        vcExtraStr(v, "normalize_names"),
-		NormalizeExportDir:    vcExtraStr(v, "normalize_export_dir"),
+		NormalizeNames:        volume.ExtraStr(v.Extra, "normalize_names"),
+		NormalizeExportDir:    volume.ExtraStr(v.Extra, "normalize_export_dir"),
 		NormalizeMaxMoves:     vcExtraInt(v, "normalize_max_moves"),
 		NormalizeMoveInterval: vcExtraDuration(v, "normalize_move_interval"),
 		NormalizeTimeout:      vcExtraDuration(v, "normalize_timeout"),
@@ -360,7 +360,7 @@ func registerSecretdataBackendWithFS(typ string, resolveSecret func(ctx context.
 // 跨外部卷（baidupcs/s3/webdav/嵌套）接线留后续片（与 resolveTargetFS 的外部 target
 // 边界一致）。空列表 = 无副本（单卷）。
 func resolveReplicaTargets(ctx context.Context, v volume.Volume) ([]syncpkg.FS, error) {
-	roots := vcExtraStrings(v, "targets")
+	roots := volume.ExtraStrings(v.Extra, "targets")
 	out := make([]syncpkg.FS, 0, len(roots))
 	for _, root := range roots {
 		out = append(out, syncpkg.NewLocalFS(root, nil))
@@ -453,17 +453,6 @@ func resolveTargetFS(_ context.Context, v volume.Volume) (syncpkg.FS, error) {
 
 // ---- Extra 解析辅助 ----
 
-func vcExtraStr(v volume.Volume, key string) string {
-	s, _ := v.Extra[key].(string)
-	return s
-}
-
-// vcExtraBool 解析 extra.<key> 的布尔值（true/false；缺省 false）。
-func vcExtraBool(v volume.Volume, key string) bool {
-	b, _ := v.Extra[key].(bool)
-	return b
-}
-
 // vcExtraByteSize 解析 extra.<key> 的字节大小（secretdata Options 的字节字段：
 // meta_pad_bytes / max_file_bytes）。接受两种形态（2026-10-03 用户裁决：字节大小配置
 // 统一 sizex.ByteSize，YAML/viper 可配 "8MiB" 人类可读）：
@@ -554,30 +543,6 @@ func vcExtraDuration(v volume.Volume, key string) time.Duration {
 		}
 	}
 	return 0
-}
-
-// vcExtraStrings 解析 extra.<key> 的字符串列表（副本卷名 / 其它多值配置）。兼容 []string
-// 与 []any（JSON 解码形态）。缺省返回 nil。
-func vcExtraStrings(v volume.Volume, key string) []string {
-	switch raw := v.Extra[key].(type) {
-	case []string:
-		out := make([]string, 0, len(raw))
-		for _, s := range raw {
-			if s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
-	case []any:
-		out := make([]string, 0, len(raw))
-		for _, item := range raw {
-			if s, ok := item.(string); ok && s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
 }
 
 // vcPositiveInt 统一解析整数字面（YAML/JSON 数字与 Go 内联 map 的多种形态）：

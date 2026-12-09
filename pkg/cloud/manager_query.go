@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/audit"
 	"github.com/cocomhub/sproxy/pkg/downloader"
 )
@@ -30,7 +32,7 @@ func (m *CloudDownloadManager) SnapshotTask(id, owner string) (*CloudTask, bool)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		return nil, false
 	}
 	return deepCopyTask(t), true
@@ -53,7 +55,7 @@ func (m *CloudDownloadManager) SnapshotTasks(ids []string, owner string) []*Clou
 	var out []*CloudTask
 	for _, id := range ids {
 		t, ok := m.tasks[id]
-		if !ok || !ownerVisible(t.Owner, owner) {
+		if !ok || !authn.OwnerVisible(t.Owner, owner) {
 			continue
 		}
 		out = append(out, deepCopyTask(t))
@@ -170,7 +172,7 @@ func taskVolumeOf(t *CloudTask) string {
 
 // taskPassesQuery 判断任务是否通过「状态 / 文本 / 卷 / 大小 / owner」全部条件。
 func taskPassesQuery(t *CloudTask, f TaskFilter, needle, owner string) bool {
-	if !taskMatchesStatus(t, f.Status) || !ownerVisible(t.Owner, owner) {
+	if !taskMatchesStatus(t, f.Status) || !authn.OwnerVisible(t.Owner, owner) {
 		return false
 	}
 	if !f.Since.IsZero() && t.UpdatedAt.Before(f.Since) {
@@ -293,7 +295,7 @@ func taskMatchesText(t *CloudTask, needle string) bool {
 func (m *CloudDownloadManager) CancelTask(id, owner string) error {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
@@ -338,7 +340,7 @@ func (m *CloudDownloadManager) CancelTask(id, owner string) error {
 func (m *CloudDownloadManager) DeleteTask(id, owner string) error {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
-	if !ok || !ownerVisible(t.Owner, owner) {
+	if !ok || !authn.OwnerVisible(t.Owner, owner) {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}

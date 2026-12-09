@@ -154,14 +154,14 @@ func (rt runtime) sweepMetaTmp(root *storage.Root, mrel string) {
 		return
 	}
 	for _, e := range es {
-		if hasAnyPrefix(e.Name(), prefixes) {
+		if HasAnyPrefix(e.Name(), prefixes) {
 			_ = root.Remove(path.Join(dir, e.Name()))
 		}
 	}
 }
 
-// hasAnyPrefix 报告 name 是否以任一前缀开头（与 filesMetaPolicy 同实现）。
-func hasAnyPrefix(name string, prefixes []string) bool {
+// HasAnyPrefix 报告 name 是否以任一前缀开头（唯一实现；server 侧 meta 策略复用）。
+func HasAnyPrefix(name string, prefixes []string) bool {
 	for _, p := range prefixes {
 		if strings.HasPrefix(name, p) {
 			return true

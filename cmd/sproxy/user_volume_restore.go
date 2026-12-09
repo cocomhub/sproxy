@@ -27,19 +27,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// volumeFromUserVolume 把 UserVolume（store 持久化模型）转换为 volume.Volume（registry 消费）。
-// Owner 不落入 volume.Volume（Set 无 owner 字段）；owner 归属校验由装配层 SetUserVolumeOwner
-// 闭包查 store（Get(owner,name)）完成。
-func volumeFromUserVolume(uv uservolume.Volume) volume.Volume {
-	return volume.Volume{
-		Name:     uv.Name,
-		Type:     uv.Type,
-		Capacity: uv.Capacity,
-		Extra:    uv.Extra,
-		ACL:      uv.ACL, // 保留持久化 ACL（新卷 owner-only；已存卷零值 = 开放，兼容不收紧）
-	}
-}
-
 // restoreUserVolumes 扫描全部 owner 的用户卷并恢复进 set（运行时外部卷注册）。单卷失败
 // 跳过 + 告警；store 扫描本身失败 → 返回错误（装配 fail-closed）。
 //
@@ -168,7 +155,7 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	base, _, nested := splitNestedUVTarget(uv)
 	localTarget := nested && set.HasLocalRoot(base)
 	uv.Extra = uservolume.EnsureDefaultSecretSnapshotPath(store.Root(), uv.Owner, uv.Name, uv.Type, uv.Extra, localTarget)
-	v := volumeFromUserVolume(uv)
+	v := uservolume.VolumeFrom(uv)
 	ctx := context.Background()
 	tv, nested := serverenclosure.TranslateNestedVolume(v)
 	if nested {

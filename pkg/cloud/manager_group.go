@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
 )
 
@@ -225,7 +227,7 @@ func (m *CloudDownloadManager) GetGroup(id, owner string) (*CloudTaskGroup, bool
 	m.groupMu.RLock()
 	defer m.groupMu.RUnlock()
 	g, ok := m.groups[id]
-	if !ok || !ownerVisible(g.Owner, owner) {
+	if !ok || !authn.OwnerVisible(g.Owner, owner) {
 		return nil, false
 	}
 	return deepCopyGroup(g), true
@@ -242,7 +244,7 @@ func (m *CloudDownloadManager) ListGroups(status string, offset, limit int, owne
 
 	var all []*CloudTaskGroup
 	for _, g := range m.groups {
-		if (status == "" || g.Status == status) && ownerVisible(g.Owner, owner) {
+		if (status == "" || g.Status == status) && authn.OwnerVisible(g.Owner, owner) {
 			all = append(all, deepCopyGroup(g))
 		}
 	}
@@ -274,7 +276,7 @@ func (m *CloudDownloadManager) CancelGroup(groupID, owner string) error {
 	m.groupMu.RLock()
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
-	if !ok || !ownerVisible(group.Owner, owner) {
+	if !ok || !authn.OwnerVisible(group.Owner, owner) {
 		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 
@@ -298,7 +300,7 @@ func (m *CloudDownloadManager) DeleteGroup(groupID, owner string) error {
 	m.groupMu.RLock()
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
-	if !ok || !ownerVisible(group.Owner, owner) {
+	if !ok || !authn.OwnerVisible(group.Owner, owner) {
 		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 

@@ -286,20 +286,6 @@ func (m *CloudDownloadManager) placeholderFor() int64 {
 	return placeholder
 }
 
-// ownerVisible 判定任务 owner 对请求者 owner 是否可见（多租户隔离规则，与
-// syncmgr.ownerVisible 一致）：
-//   - 请求者 owner 为空（管理员/未认证）→ 可见全部；
-//   - 请求者 owner 非空 → 任务 owner 为空（全局/旧任务，兼容所有用户）或与请求者一致才可见。
-//
-// 空 owner 任务对所有人可见是刻意设计：不破坏现有未认证/单用户部署（旧任务与
-// 未认证创建的任务无归属），且让空 owner 请求者承担管理员语义。
-func ownerVisible(taskOwner, reqOwner string) bool {
-	if reqOwner == "" {
-		return true
-	}
-	return taskOwner == "" || taskOwner == reqOwner
-}
-
 // applyCloudConfigDefaults 为 CloudDownloadConfig 的零值字段填充默认值。
 func applyCloudConfigDefaults(cfg *CloudDownloadConfig) {
 	if cfg.SyncThreshold <= 0 {

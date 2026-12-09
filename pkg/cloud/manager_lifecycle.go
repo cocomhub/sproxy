@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/downloader"
 )
 
@@ -343,7 +345,7 @@ func (m *CloudDownloadManager) resumeTaskWith(taskID string, opts resumeOptions,
 // t.Status = "cancelled"（持锁写）构成数据竞争。
 func (m *CloudDownloadManager) resumeTaskLookupLocked(taskID, owner string, checkRunning bool) (*CloudTask, error) {
 	task, ok := m.tasks[taskID]
-	if !ok || (owner != "" && !ownerVisible(task.Owner, owner)) {
+	if !ok || (owner != "" && !authn.OwnerVisible(task.Owner, owner)) {
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 	}
 	// M2（damaged 重下入口）：completed+IntegrityStatus==damaged 也允许恢复——
@@ -395,7 +397,7 @@ func (m *CloudDownloadManager) ResumeGroup(groupID string, force bool, owner str
 	m.groupMu.RLock()
 	group, ok := m.groups[groupID]
 	m.groupMu.RUnlock()
-	if !ok || !ownerVisible(group.Owner, owner) {
+	if !ok || !authn.OwnerVisible(group.Owner, owner) {
 		return fmt.Errorf("%w: %s", ErrGroupNotFound, groupID)
 	}
 

@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // createFanoutTask 实现多节点扇出：对每个 remote 创建一个独立子任务
@@ -155,7 +157,7 @@ func (m *Manager) RetryRemote(ctx context.Context, parentID, owner, remote strin
 	if c == nil {
 		return nil, fmt.Errorf("%w: fanout child remote %s", ErrNotFound, remote)
 	}
-	if !ownerVisible(c.Owner, owner) {
+	if !authn.OwnerVisible(c.Owner, owner) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, parentID)
 	}
 	m.mu.RLock()

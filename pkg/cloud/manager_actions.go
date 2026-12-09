@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // TaskAction 是失败任务的人工处理动作。
@@ -271,7 +273,7 @@ func (m *CloudDownloadManager) mutateTaskForAction(taskID string, req TaskAction
 	case TaskActionRetryTransferOverwrite:
 		m.mu.Lock()
 		t, ok := m.tasks[taskID]
-		if !ok || !ownerVisible(t.Owner, owner) {
+		if !ok || !authn.OwnerVisible(t.Owner, owner) {
 			m.mu.Unlock()
 			return fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 		}
@@ -286,7 +288,7 @@ func (m *CloudDownloadManager) mutateTaskForAction(taskID string, req TaskAction
 	case TaskActionRetryFromURL:
 		m.mu.Lock()
 		t, ok := m.tasks[taskID]
-		if !ok || !ownerVisible(t.Owner, owner) {
+		if !ok || !authn.OwnerVisible(t.Owner, owner) {
 			m.mu.Unlock()
 			return fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 		}

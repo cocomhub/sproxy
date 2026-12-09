@@ -78,15 +78,6 @@ func volumeTypePrivate(typ string, directLink bool) bool {
 	return !directLink
 }
 
-// vcExtraStr 读取卷 extra 的字符串键（缺省空串）。
-func vcExtraStr(extra map[string]any, key string) string {
-	if extra == nil {
-		return ""
-	}
-	str, _ := extra[key].(string)
-	return str
-}
-
 // isEnclosureDecl 判定卷声明是否为封装卷（nested enclosure）。
 func isEnclosureDecl(typ string, extra map[string]any) bool {
 	return enclosure.IsDeclared(volume.Volume{Type: typ, Extra: extra})

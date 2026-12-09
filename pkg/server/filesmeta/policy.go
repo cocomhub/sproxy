@@ -362,7 +362,7 @@ func (p Service) writeMetaCore(ctx context.Context, owner string, root *storage.
 	inheritOldExtra(ctx, p, root, mrel, fm)
 	// 随上传写入的自定义元数据（A/B/C 档；nil = 不写，零回归）。字段白名单与类型
 	// 校验由调用方（upload handler）执行；此处直接落盘（不重复校验）。
-	applyMetaExtra(fm, extra)
+	ApplyExtra(fm, extra)
 	data, err := meta.Marshal(fm)
 	if err != nil {
 		return err
@@ -531,20 +531,10 @@ func (p Service) sweepMetaTmpWith(d metaTmpSweepDeps, root *storage.Root, mrel s
 		return // 目录不存在/不可读：无孤儿可清
 	}
 	for _, e := range es {
-		if hasAnyPrefix(e.Name(), prefixes) {
+		if files.HasAnyPrefix(e.Name(), prefixes) {
 			_ = root.Remove(path.Join(dir, e.Name()))
 		}
 	}
-}
-
-// hasAnyPrefix 报告 name 是否以任一前缀开头（sweep 判据的单一实现，防两处拷贝漂移）。
-func hasAnyPrefix(name string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
 }
 
 // computeMeta 从 root 相对 rel 的文件计算完整 FileMeta（流式读一遍，双算法 + 分块）。
@@ -586,8 +576,11 @@ func (p Service) computeMeta(ctx context.Context, root *storage.Root, rel string
 	return fm, nil
 }
 
-// applyMetaExtra 把 extra 合并进 FileMeta.Extra（空 extra 不改）。
-func applyMetaExtra(fm *meta.FileMeta, extra map[string]any) {
+// ApplyExtra 把 extra 合并进 FileMeta.Extra（空 extra 不改）。
+//
+// 唯一实现：装配根与 `pkg/files` 的覆盖写路径都经此（用户裁定 2026-10-26「默认新增」：
+// 覆盖写保留旧 KV 并合并本次新增，绝不整体替换）。
+func ApplyExtra(fm *meta.FileMeta, extra map[string]any) {
 	if len(extra) == 0 {
 		return
 	}

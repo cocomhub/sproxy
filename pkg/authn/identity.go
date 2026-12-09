@@ -51,3 +51,17 @@ func PrincipalFrom(ctx context.Context) *Principal {
 	p, _ := ctx.Value(principalCtxKey{}).(*Principal)
 	return p
 }
+
+// OwnerVisible 报告请求者是否可见某任务（**唯一实现**：cloud 与 syncmgr 共用）。
+//
+//   - 请求者 owner 为空（管理员 / 未认证）⇒ 可见全部；
+//   - 请求者 owner 非空 ⇒ 任务 owner 为空（全局 / 旧任务，兼容所有用户）或与请求者一致才可见。
+//
+// 空 owner 任务对所有人可见是刻意设计：不破坏现有未认证/单用户部署（旧任务与未认证
+// 创建的任务无归属），且让空 owner 请求者承担管理员语义。
+func OwnerVisible(taskOwner, reqOwner string) bool {
+	if reqOwner == "" {
+		return true
+	}
+	return taskOwner == "" || taskOwner == reqOwner
+}

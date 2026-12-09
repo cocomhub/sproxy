@@ -270,7 +270,7 @@ func OpenLocalVolumeRoot(name, rootDir string, extra map[string]any, log *slog.L
 	}
 	// at-rest 加密卷（roadmap P2 残余）：extra.encrypt=true → key 解析 →
 	// rt.SetEncryption 透明加密（key 缺失/长度错 fail-closed，禁静默降级）。
-	if vcExtraBool(extra, "encrypt") {
+	if volume.ExtraBool(extra, "encrypt") {
 		key, kerr := resolveVolumeEncryptKey(name, extra)
 		if kerr != nil {
 			_ = rt.Close()
@@ -282,11 +282,11 @@ func OpenLocalVolumeRoot(name, rootDir string, extra map[string]any, log *slog.L
 		}
 		// cipher 选型（roadmap P2 加密归档插件化残余）：extra.cipher
 		// 算法名 → 分块大小（当前仅 aes-256-gcm 64KiB；未来注册表扩展）。
-		if cname := vcExtraStr(extra, "cipher"); cname != "" && cname != "aes-256-gcm" {
+		if cname := volume.ExtraStr(extra, "cipher"); cname != "" && cname != "aes-256-gcm" {
 			_ = rt.Close()
 			return nil, fmt.Errorf("加密卷 %q 未知算法 %q（当前仅 aes-256-gcm）", name, cname)
 		}
-		log.Info("加密卷装配", "volume", name, "key_file", vcExtraStr(extra, "encrypt_key_file"), "cipher", vcExtraStr(extra, "cipher"))
+		log.Info("加密卷装配", "volume", name, "key_file", volume.ExtraStr(extra, "encrypt_key_file"), "cipher", volume.ExtraStr(extra, "cipher"))
 	}
 	return rt, nil
 }
@@ -374,15 +374,6 @@ func volumeLedgerLocalDir(cfg *Config, volName string) string {
 	return filepath.Join(cfg.StorageRoot, "meta", "quota", volName)
 }
 
-// vcExtraBool 读取 vc.Extra 的布尔键（缺省 false）。
-func vcExtraBool(extra map[string]any, key string) bool {
-	if extra == nil {
-		return false
-	}
-	b, ok := extra[key].(bool)
-	return ok && b
-}
-
 // volumePrivate 判定卷是否强制服务端读取（A/C 态，2026-10-05 用户裁定反义命名）：
 //
 //   - secretdata 密文卷恒 true——内容在存储层是密文，必须服务端解密后输出，
@@ -401,15 +392,6 @@ func volumeTypePrivate(typ string, directLink bool) bool {
 		return true
 	}
 	return !directLink
-}
-
-// vcExtraStr 读取 vc.Extra 的字符串键（缺省空）。
-func vcExtraStr(extra map[string]any, key string) string {
-	if extra == nil {
-		return ""
-	}
-	str, _ := extra[key].(string)
-	return str
 }
 
 // resolveVolumeEncryptKey 解析加密卷 key：extra.encrypt_key_file（32B raw 或 base64）

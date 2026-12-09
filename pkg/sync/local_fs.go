@@ -473,29 +473,13 @@ func (l *LocalFS) Rename(ctx context.Context, from, to string) error {
 	return os.Rename(fromFull, toFull)
 }
 
-// Move 同卷原子移动（sync.Mover 能力）：等价 os.Rename（源移除、目标覆盖）。
+// Move 同卷原子移动（sync.Mover 能力）：**等价 Rename**（源移除、目标覆盖）。
 // 跨物理卷/文件系统返回 EXDEV 类错误由调用方回退复制。
+//
+// 唯一实现是 Rename：两者语义完全相同（都是「路径归一化 + confine + os.Rename」），
+// 分开写只会让「防逃逸校验」有两份可漂移的副本。
 func (l *LocalFS) Move(ctx context.Context, from, to string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	fromClean, err := fsutil.SanitizeRelPath(from)
-	if err != nil {
-		return err
-	}
-	toClean, err := fsutil.SanitizeRelPath(to)
-	if err != nil {
-		return err
-	}
-	fromFull, ferr := l.confine(fromClean)
-	if ferr != nil {
-		return ferr
-	}
-	toFull, terr := l.confine(toClean)
-	if terr != nil {
-		return terr
-	}
-	return os.Rename(fromFull, toFull)
+	return l.Rename(ctx, from, to)
 }
 
 // Copy 同卷复制（sync.Copier 能力）：源保留、目标新写（读源 → 原子写目标）。
