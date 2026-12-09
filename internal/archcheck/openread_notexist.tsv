@@ -33,3 +33,4 @@ pkg/volume/webdav/webdav_fs.go	404 ⇒ 包装 os.ErrNotExist
 pkg/server/sourceview/source.go	ownerSource.OpenRead：委托（本地 openUserVisibleRead / 外部卷 FS.OpenRead），不吞错——不存在按底层 errors.Is(err, os.ErrNotExist) 原样上抛
 pkg/volumestate/wrap.go	CacheFS：装饰器转发 inner（不改变 not-exist 语义）
 pkg/volume/cache/cachedfs.go	CachedFS：装饰器转发 inner（命中读本地；未命中/本地缺失回源，不改变 not-exist 语义）
+pkg/gateway/webdav/webdavtest/memfs.go	MemFS：内存测试夹具，缺失返回 os.ErrNotExist（走 syncpkg.FS 契约，与 LocalFS 同口径）

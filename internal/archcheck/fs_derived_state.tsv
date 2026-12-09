@@ -27,3 +27,4 @@ pkg/volume/trusted/trusted_fs.go	TrustedVolumeFS	卷包装器/远端后端：列
 pkg/volume/webdav/webdav_fs.go	WebDAVFS	卷包装器/远端后端：列表即底层真值或纯透传，无进程内派生状态
 pkg/volumestate/wrap.go	CacheFS	纯透传适配器：无进程内 list 派生状态
 pkg/volume/cache/cachedfs.go	CachedFS	缓存层不做目录视图：ListDir 透传底层真值（R40），无进程内派生状态
+pkg/gateway/webdav/webdavtest/memfs.go	MemFS	内存测试夹具：无进程内 list 派生状态（结构视图即底层真值）

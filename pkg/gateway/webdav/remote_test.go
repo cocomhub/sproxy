@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	webdavgw "github.com/cocomhub/sproxy/pkg/gateway/webdav"
+	"github.com/cocomhub/sproxy/pkg/gateway/webdav/webdavtest"
 	"github.com/cocomhub/sproxy/pkg/remote"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -30,18 +31,18 @@ func TestNewRemoteHandler_NilDialer(t *testing.T) {
 // （绕过 remote 传输层——协议层已在任务1覆盖，此处验证 handler 装配可用）。
 func TestNewRemoteHandler_WithMemFSBridge(t *testing.T) {
 	t.Parallel()
-	fs := newMemFS()
+	fs := webdavtest.NewMemFS()
 	handler := webdavgw.NewHandler(fs)
 	if handler == nil {
 		t.Fatal("NewHandler(fs) 不应为 nil")
 	}
 	// PUT/GET 往返确认装配可用。
-	resp := doRequest(t, handler, "PUT", "/r.txt", []byte("remote-data"), nil)
+	resp := webdavtest.DoRequest(t, handler, "PUT", "/r.txt", []byte("remote-data"), nil)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("PUT 应 201/204, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	resp = doRequest(t, handler, "GET", "/r.txt", nil, nil)
+	resp = webdavtest.DoRequest(t, handler, "GET", "/r.txt", nil, nil)
 	got, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if string(got) != "remote-data" {
@@ -63,7 +64,7 @@ func TestSubPathFS_RefWithPath(t *testing.T) {
 	if handler == nil {
 		t.Fatal("handler 不应为 nil")
 	}
-	resp := doRequest(t, handler, "GET", "/inner.txt", nil, nil)
+	resp := webdavtest.DoRequest(t, handler, "GET", "/inner.txt", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /inner.txt 应 200, got %d", resp.StatusCode)
 	}
@@ -73,7 +74,7 @@ func TestSubPathFS_RefWithPath(t *testing.T) {
 		t.Fatalf("inner.txt = %q, want %q", got, "sub-data")
 	}
 	// 根 PROPFIND 应含 inner.txt（子路径根 = sub/）。
-	resp = doRequest(t, handler, "PROPFIND", "/", nil, map[string]string{"Depth": "1"})
+	resp = webdavtest.DoRequest(t, handler, "PROPFIND", "/", nil, map[string]string{"Depth": "1"})
 	if resp.StatusCode != http.StatusMultiStatus {
 		t.Fatalf("PROPFIND / 应 207, got %d", resp.StatusCode)
 	}
@@ -117,12 +118,12 @@ func TestSubPathFS_Mapping(t *testing.T) {
 	}
 	// 经完整 handler PUT/GET 往返（子路径根写读）。
 	handler := webdavgw.NewHandler(fs)
-	resp := doRequest(t, handler, "PUT", "/new.txt", []byte("n"), nil)
+	resp := webdavtest.DoRequest(t, handler, "PUT", "/new.txt", []byte("n"), nil)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("PUT /new.txt 应 201/204, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	resp = doRequest(t, handler, "GET", "/new.txt", nil, nil)
+	resp = webdavtest.DoRequest(t, handler, "GET", "/new.txt", nil, nil)
 	got, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if string(got) != "n" {
