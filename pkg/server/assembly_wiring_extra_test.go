@@ -39,6 +39,7 @@ func TestBackupTargetFS_LocalAndExternal(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 
 	tgt, err := h.backup.TargetFS(ctx, "anonymous", "main")
 	if err != nil {
@@ -176,6 +177,7 @@ func TestReadOwnerDefaultSecret_FailsClosedWithoutVolumes(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	if _, err := ReadOwnerDefaultSecret(ctx, h.volSet, "alice", "missing-secret", testLogger()); err == nil {
 		t.Fatal("不存在的 secret 必须报错")
 	}
@@ -190,6 +192,7 @@ func TestArchiveDirSingleVolumeSource_ValidatesDirectory(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	tnt := h.tenants.TenantFor("anonymous")
 	if err := tnt.Root().MkdirAll("user/dir", 0o755); err != nil {
 		t.Fatal(err)
@@ -233,22 +236,23 @@ func TestListVolumeExportSources_CoversAssemblyModes(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	writeTenantFile(t, h, "user/a.txt", "abc")
 
-	srcs, err := h.listVolumeExportSources("anonymous", "main")
-	if err != nil || len(srcs) != 1 || srcs[0].relName != "a.txt" {
+	srcs, err := h.volumeExport.ListSources("anonymous", "main")
+	if err != nil || len(srcs) != 1 || srcs[0].RelName() != "a.txt" {
 		t.Fatalf("显式卷导出源=(%+v,%v) want 单文件 a.txt", srcs, err)
 	}
-	if _, lerr := h.listVolumeExportSources("anonymous", "nope"); lerr == nil {
+	if _, lerr := h.volumeExport.ListSources("anonymous", "nope"); lerr == nil {
 		t.Fatal("未知卷必须报错（不泄存在性）")
 	}
 	if aerr := h.volSet.AddExternalVolume(volume.Volume{Name: "ext", Type: "ops-ext"}, &opsBackend{fs: newOpsFS()}); aerr != nil {
 		t.Fatalf("AddExternalVolume: %v", aerr)
 	}
-	if esrcs, xerr := h.listVolumeExportSources("anonymous", "ext"); xerr != nil || len(esrcs) != 0 {
+	if esrcs, xerr := h.volumeExport.ListSources("anonymous", "ext"); xerr != nil || len(esrcs) != 0 {
 		t.Fatalf("外部卷无本地根应跳过（不导、不报错）: (%d,%v)", len(esrcs), xerr)
 	}
-	all, err := h.listVolumeExportSources("anonymous", "")
+	all, err := h.volumeExport.ListSources("anonymous", "")
 	if err != nil || len(all) == 0 {
 		t.Fatalf("未指定卷应枚举全部可见本地卷: (%d,%v)", len(all), err)
 	}
@@ -259,11 +263,12 @@ func TestListVolumeExportSources_CoversAssemblyModes(t *testing.T) {
 	legacy := buildVolSetHandlers(t, legacyCfg)
 	writeTenantFile(t, legacy, "user/legacy.bin", "x")
 	legacyOnly := &Handlers{logger: testLogger(), tenants: legacy.tenants}
-	got, err := legacyOnly.listVolumeExportSources("anonymous", "")
-	if err != nil || len(got) != 1 || got[0].relName != "legacy.bin" {
+	legacyOnly.wireVolumeExport()
+	got, err := legacyOnly.volumeExport.ListSources("anonymous", "")
+	if err != nil || len(got) != 1 || got[0].RelName() != "legacy.bin" {
 		t.Fatalf("旧装配枚举=(%+v,%v)", got, err)
 	}
-	if _, err := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).listVolumeExportSources("anonymous", ""); err == nil {
+	if _, err := (&Handlers{logger: testLogger(), backup: &backupview.Service{}}).volumeExport.ListSources("anonymous", ""); err == nil {
 		t.Fatal("租户不可用必须报错")
 	}
 }
@@ -278,6 +283,7 @@ func TestMirrorVolumeLoop_ExitsOnStop(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	// 手工装配停止信号（startMirrorLoop 仅在配了 mirror_to 策略时才建），由生产路径
 	// h.Close() 关闭（closeOnce 幂等，cleanup 里再次 Close 不会双重 close）。
 	h.mirrorStop = make(chan struct{})
@@ -307,6 +313,7 @@ func TestRecoverVolumeLedgers_SkipsNonLedgerVolumes(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 
 	n, err := recoverVolumeLedgers(context.Background(), h, nil)
 	if err != nil || n != 0 {

@@ -482,6 +482,7 @@ func TestBackupAPI_LocalTargetDurableCapacityLedger(t *testing.T) {
 	// 判据 16 补充：Deps 是**值注入** ⇒ 后赋值必须重新接线（生产在 RegisterRoutes 前就绪，无此问题）。
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	writeUserFile(t, h, "", "a.txt", "hello")
 	writeUserFile(t, h, "", "sub/b.txt", "world!")
 

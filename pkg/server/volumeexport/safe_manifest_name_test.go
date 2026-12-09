@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumeexport
 
 // safe_manifest_name_test.go 钉住「卷名进入 Content-Disposition 前必须被消毒」。
 //
@@ -53,15 +53,15 @@ func TestSafeManifestName_CannotBreakHeader(t *testing.T) {
 		"日本語":        "日本語", // 非 ASCII 由 filename* 承载，无需消毒
 	}
 	for in, want := range cases {
-		if got := safeManifestName(in); got != want {
-			t.Fatalf("safeManifestName(%q) = %q, want %q", in, got, want)
+		if got := SafeManifestName(in); got != want {
+			t.Fatalf("SafeManifestName(%q) = %q, want %q", in, got, want)
 		}
-		if strings.ContainsAny(safeManifestName(in), "\"\r\n\x00") {
-			t.Fatalf("safeManifestName(%q) 输出仍含可破坏头的字符: %q", in, safeManifestName(in))
+		if strings.ContainsAny(SafeManifestName(in), "\"\r\n\x00") {
+			t.Fatalf("SafeManifestName(%q) 输出仍含可破坏头的字符: %q", in, SafeManifestName(in))
 		}
 	}
 	// 端到端：消毒后的名字进 formatContentDisposition 后仍只含一个 filename*。
-	h := httpx.ContentDisposition("volume-" + safeManifestName(`evil"name`) + ".tar")
+	h := httpx.ContentDisposition("volume-" + SafeManifestName(`evil"name`) + ".tar")
 	if n := countDispositionParam(h, "filename*"); n != 1 {
 		t.Fatalf("filename* 出现 %d 次: %q", n, h)
 	}

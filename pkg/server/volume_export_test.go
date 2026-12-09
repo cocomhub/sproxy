@@ -22,6 +22,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
 )
 
 // exportTarEntries 是导出 tar 流的解析结果（条目名 → 内容）。
@@ -62,14 +64,14 @@ func fetchVolumeExport(t *testing.T, url, vol string) (int, exportTarEntries) {
 	return resp.StatusCode, entries
 }
 
-// parseExportManifest 从导出 tar 条目中取 manifest.json 并解析（复用生产 exportManifest 类型）。
-func parseExportManifest(t *testing.T, entries exportTarEntries) exportManifest {
+// parseExportManifest 从导出 tar 条目中取 manifest.json 并解析（复用生产 volumeexport.Manifest 类型）。
+func parseExportManifest(t *testing.T, entries exportTarEntries) volumeexport.Manifest {
 	t.Helper()
 	raw, ok := entries["manifest.json"]
 	if !ok {
 		t.Fatal("导出 tar 缺少尾部 manifest.json（变异：不写 manifest → 红）")
 	}
-	var m exportManifest
+	var m volumeexport.Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("解析 manifest.json 失败: %v (raw=%s)", err, raw)
 	}
@@ -83,7 +85,7 @@ func parseExportManifest(t *testing.T, entries exportTarEntries) exportManifest 
 
 // buildImportTar 构造一个 tar 流（条目顺序自定），用于导入测试。
 // manifest 条目经 files 参数拼 JSON（nil = 不写 manifest）。
-func buildImportTar(t *testing.T, files map[string][]byte, manifest *exportManifest) []byte {
+func buildImportTar(t *testing.T, files map[string][]byte, manifest *volumeexport.Manifest) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -116,7 +118,7 @@ func buildImportTar(t *testing.T, files map[string][]byte, manifest *exportManif
 }
 
 // postImport 提交 tar 流到 POST /api/volumes/import。
-func postImport(t *testing.T, url, vol string, tarBody []byte, overwrite bool) (int, importResult) {
+func postImport(t *testing.T, url, vol string, tarBody []byte, overwrite bool) (int, volumeexport.ImportResult) {
 	t.Helper()
 	u := url + "/api/volumes/import?overwrite=" + boolStr(overwrite)
 	if vol != "" {
@@ -133,7 +135,7 @@ func postImport(t *testing.T, url, vol string, tarBody []byte, overwrite bool) (
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	var res importResult
+	var res volumeexport.ImportResult
 	if resp.StatusCode == http.StatusOK {
 		if err := json.Unmarshal(body, &res); err != nil {
 			t.Fatalf("解析 import 响应失败: %v (body=%s)", err, body)
@@ -142,7 +144,7 @@ func postImport(t *testing.T, url, vol string, tarBody []byte, overwrite bool) (
 	return resp.StatusCode, res
 }
 
-// importResult 复用生产类型（volume_export.go 的 POST /api/volumes/import 响应体）。
+// volumeexport.ImportResult 复用生产类型（volume_export.go 的 POST /api/volumes/import 响应体）。
 
 // uploadFileSignedPath 带 X-File-Path 头上传（保留子目录；Go ≥1.26 multipart 文件名会
 // 被截断为 basename，见 integration_test.go TestUpload_ToSubDirectory 注释）。
@@ -331,7 +333,7 @@ func TestVolumeImport_RestoreConsistent(t *testing.T) {
 }
 
 // volumeExportSeedFiles 上传 a.txt 与 sub/b.txt（断言均 200），导出并解析清单，返回清单与条目。
-func volumeExportSeedFiles(t *testing.T, srcURL string) (exportManifest, exportTarEntries) {
+func volumeExportSeedFiles(t *testing.T, srcURL string) (volumeexport.Manifest, exportTarEntries) {
 	t.Helper()
 	if st := uploadFileSigned(t, srcURL, "a.txt", []byte("restore a")); st != http.StatusOK {
 		t.Fatalf("upload a.txt: %d", st)
@@ -344,7 +346,7 @@ func volumeExportSeedFiles(t *testing.T, srcURL string) (exportManifest, exportT
 }
 
 // buildVolumeImportTar 依据清单与条目内容构造导入 tar 字节流（含 manifest.json）。
-func buildVolumeImportTar(t *testing.T, manifest exportManifest, entries exportTarEntries) []byte {
+func buildVolumeImportTar(t *testing.T, manifest volumeexport.Manifest, entries exportTarEntries) []byte {
 	t.Helper()
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
@@ -401,7 +403,7 @@ func TestVolumeImport_ChecksumMismatchSkipped(t *testing.T) {
 	defer cleanup()
 
 	content := []byte("good content")
-	manifest := &exportManifest{Volume: "default", Files: []exportManifestEntry{
+	manifest := &volumeexport.Manifest{Volume: "default", Files: []volumeexport.ManifestEntry{
 		{Path: "user/good.txt", Size: int64(len(content)), Checksum: sha256hex(content)},
 		{Path: "user/bad.txt", Size: int64(len("tampered")), Checksum: sha256hex([]byte("tampered"))},
 	}}
@@ -432,7 +434,7 @@ func TestVolumeImport_OverwriteGuardSameName(t *testing.T) {
 		t.Fatalf("upload a.txt: %d", st)
 	}
 	content := []byte("replacement")
-	manifest := &exportManifest{Volume: "default", Files: []exportManifestEntry{
+	manifest := &volumeexport.Manifest{Volume: "default", Files: []volumeexport.ManifestEntry{
 		{Path: "user/a.txt", Size: int64(len(content)), Checksum: sha256hex(content)},
 	}}
 	tarBody := buildImportTar(t, map[string][]byte{"user/a.txt": content}, manifest)
@@ -502,7 +504,7 @@ func TestVolumeImport_QuotaExceededSkipped(t *testing.T) {
 
 	big := []byte(strings.Repeat("x", 50))
 	small := []byte("tiny")
-	manifest := &exportManifest{Volume: "default", Files: []exportManifestEntry{
+	manifest := &volumeexport.Manifest{Volume: "default", Files: []volumeexport.ManifestEntry{
 		{Path: "user/small.txt", Size: int64(len(small)), Checksum: sha256hex(small)},
 		{Path: "user/big.txt", Size: int64(len(big)), Checksum: sha256hex(big)},
 	}}

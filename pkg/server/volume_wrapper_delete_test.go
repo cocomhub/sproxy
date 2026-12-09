@@ -46,6 +46,7 @@ func newWrapperDeleteAPI(t *testing.T, volumes []VolumeConfig) (string, *Handler
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 

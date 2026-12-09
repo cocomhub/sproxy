@@ -19,6 +19,8 @@ package server
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
+
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
 
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
@@ -81,7 +83,7 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "POST", Path: "/api/volumes/copy", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).copyVolumeHandler},
 		{Method: "POST", Path: "/api/volumes/refresh", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).refreshVolumeHandler},
 		{Method: "GET", Path: "/api/volumes/refresh/status", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).refreshVolumeStatusHandler},
-		{Method: "GET", Path: "/api/volumes/export", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).exportVolumeHandler},
+		{Method: "GET", Path: "/api/volumes/export", Server: router.ClassReader, Local: router.ClassTunnel, H: volumeexportRoute((*volumeexport.Service).HandleExport)},
 		// 真实存储审查（只读；设计 docs/archive/2026-11-04-secretdata-storage-inspection.md）：
 		// 正向落点 + 反向解释。仅实现 StorageInspector 的卷可用（其它卷 501）。
 		// 「只修复缺失分块」：写操作（会写 blob）⇒ ClassWriter + Mutating。
@@ -102,7 +104,7 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// handler 内完成：ClassUser 已排除 reader/node，剩余区分（普通 user 写系统卷）由 handler 403。
 		{Method: "PUT", Path: "/api/volumes/{name}/settings/{section}", Server: router.ClassUser, Local: router.ClassTunnel, H: volumesettingsRoute((*volumesettings.Service).HandlePut), Mutating: true},
 		{Method: "GET", Path: "/api/volumes/{name}/explain", Server: router.ClassReader, Local: router.ClassTunnel, H: volumeInspectRoute((*volumeinspect.Service).VolumeExplainHandler)},
-		{Method: "POST", Path: "/api/volumes/import", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).importVolumeHandler},
+		{Method: "POST", Path: "/api/volumes/import", Server: router.ClassUser, Local: router.ClassTunnel, H: volumeexportRoute((*volumeexport.Service).HandleImport)},
 		{Method: "POST", Path: "/api/volumes/user", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).createUserVolumeHandler},
 		{Method: "GET", Path: "/api/volumes/user", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).listUserVolumesHandler},
 		{Method: "GET", Path: "/api/quota", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).userQuotaHandler},

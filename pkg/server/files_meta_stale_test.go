@@ -35,6 +35,7 @@ func TestFilesMetaPolicy_StaleSidecarClassifiedAndRepairable(t *testing.T) {
 	h := buildVolSetHandlers(t, cfg)
 	h.wireBackup()
 	h.wireVersioning()
+	h.wireVolumeExport()
 	var logBuf bytes.Buffer
 	h.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
 

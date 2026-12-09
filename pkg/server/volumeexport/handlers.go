@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package volumeexport
 
 // volume_export.go 实现卷备份/导出（roadmap 11.3-② / docs/archive/2026-09-24-volume-export.md）：
 //
@@ -39,6 +39,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/httpx"
 	"github.com/cocomhub/sproxy/internal/iocopy"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
@@ -47,8 +48,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-// exportManifestEntry 是导出 tar 尾部 manifest.json 的单个条目。
-type exportManifestEntry struct {
+// ManifestEntry 是导出 tar 尾部 manifest.json 的单个条目。
+type ManifestEntry struct {
 	Path     string `json:"path"`             // 租户根相对路径（user/<rel>）
 	Size     int64  `json:"size"`             // 文件大小
 	MTime    int64  `json:"mtime"`            // 修改时间（UnixNano）
@@ -56,15 +57,15 @@ type exportManifestEntry struct {
 	Ledger   string `json:"ledger,omitempty"` // 台账登记的 SHA-256（交叉校验；空 = 台账无）
 }
 
-// exportManifest 是导出 tar 尾部的清单结构。
-type exportManifest struct {
-	Volume string                `json:"volume"` // 源卷名（空 = 无卷语义）
-	Files  []exportManifestEntry `json:"files"`
-	Warn   []string              `json:"warnings,omitempty"` // 导出中源文件被修改/删除的 warning
+// Manifest 是导出 tar 尾部的清单结构。
+type Manifest struct {
+	Volume string          `json:"volume"` // 源卷名（空 = 无卷语义）
+	Files  []ManifestEntry `json:"files"`
+	Warn   []string        `json:"warnings,omitempty"` // 导出中源文件被修改/删除的 warning
 }
 
-// importResult 是 POST /api/volumes/import 的响应体。
-type importResult struct {
+// ImportResult 是 POST /api/volumes/import 的响应体。
+type ImportResult struct {
 	Success  bool     `json:"success"`
 	Message  string   `json:"message"`
 	Imported int      `json:"imported"`
@@ -88,44 +89,48 @@ type volumeExportSource struct {
 // 流式语义：枚举 owner 卷视图内（或指定卷）user 桶全部文件（递归）→ 逐文件 tar 写入
 // （边读边写，不整卷入内存）→ 写完 append manifest.json → 200 `application/x-tar`。
 // 导出中单文件被并发修改/删除 → 该条目记 warning（宽松）或 400 中止（strict=true）。
-func (h *Handlers) exportVolumeHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
+func (s *Service) HandleExport(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgExportUnavailable}, http.StatusServiceUnavailable)
+		return
+	}
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
 	explicitVol := r.URL.Query().Get("volume")
 	strict := r.URL.Query().Get("strict") == "true"
 
-	sources, err := h.listVolumeExportSources(owner, explicitVol)
+	sources, err := s.ListSources(owner, explicitVol)
 	if err != nil {
 		// 客户端错误与服务器故障必须分开：卷不存在/无权访问是同仓其它入口的 403
 		// （backup_api / files_service 路由解析），不该报成 500（E2E 实测曾 500）。
 		if errors.Is(err, errVolumeNotAllowed) {
-			sendJSONResponse(w, UploadResponse{Success: false, Message: msgVolumeNotAllowed}, http.StatusForbidden)
+			sendJSON(w, resp{Success: false, Message: msgVolumeNotAllowed}, http.StatusForbidden)
 			return
 		}
-		h.logger.Error("导出卷：枚举失败", "volume", explicitVol, "error", err)
-		sendJSONResponse(w, UploadResponse{Success: false, Message: "读取卷文件失败"}, http.StatusInternalServerError)
+		s.logger.Error("导出卷：枚举失败", "volume", explicitVol, "error", err)
+		sendJSON(w, resp{Success: false, Message: "读取卷文件失败"}, http.StatusInternalServerError)
 		return
 	}
 
 	// 目标卷名（manifest 标注；显式卷 = 该卷名；自动视图 = 默认卷名）。
-	volName := h.resolveExportVolName(explicitVol)
+	volName := s.resolveVolName(explicitVol)
 
-	w.Header().Set(headerContentType, "application/x-tar")
+	w.Header().Set(httpx.HeaderContentType, "application/x-tar")
 	// 走**唯一实现** `formatContentDisposition`（RFC 6266 + RFC 5987）：手写 `filename="…"`
 	// 遇到名字里的 `"` 会提前截断参数（`safeManifestName` 已把不安全字符换成 `_`，这里是
 	// 第二道防线）；非 ASCII 也能正确编码。
-	w.Header().Set(headerContentDisposition,
-		httpx.ContentDisposition(fmt.Sprintf("volume-%s-%d.tar", safeManifestName(volName), time.Now().Unix())))
+	w.Header().Set(httpx.HeaderContentDisposition,
+		httpx.ContentDisposition(fmt.Sprintf("volume-%s-%d.tar", SafeManifestName(volName), time.Now().Unix())))
 	w.WriteHeader(http.StatusOK)
 
 	tw := tar.NewWriter(w)
-	warnings, werr := h.writeExportEntries(r.Context(), tw, sources, strict)
+	warnings, werr := s.writeEntries(r.Context(), tw, sources, strict)
 	if werr != nil {
 		_ = tw.Close()
 		return
 	}
 
 	// 尾部 manifest.json（每一条目相对路径 + SHA-256 + size + mtime + 台账交叉校验）。
-	mf, merr := h.buildExportManifest(owner, sources, volName, strict)
+	mf, merr := s.buildManifest(owner, sources, volName, strict)
 	if merr != nil {
 		_ = tw.Close()
 		return
@@ -134,32 +139,32 @@ func (h *Handlers) exportVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	writeExportManifest(tw, mf)
 	_ = tw.Close()
 
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.audit(r.Context(), Record{
 		Action: "volume_export", ObjectType: "volume", Object: volName,
-		Result: AuditResultSuccess, Detail: fmt.Sprintf("files=%d strict=%v", len(mf.Files), strict),
+		Result: ResultSuccess, Detail: fmt.Sprintf("files=%d strict=%v", len(mf.Files), strict),
 	})
 }
 
 // resolveExportVolName 解析导出目标卷名（显式卷 = 该卷名；空 = 默认卷名）。
-func (h *Handlers) resolveExportVolName(explicitVol string) string {
+func (s *Service) resolveVolName(explicitVol string) string {
 	volName := explicitVol
-	if volName == "" && h.volSet != nil {
-		volName = h.volSet.Default().Name
+	if volName == "" && s.set() != nil {
+		volName = s.set().Default().Name
 	}
 	return volName
 }
 
 // writeExportEntries 逐文件写入 tar 条目（strict=false 时失败记 warning 继续；
 // strict=true 时首个条目失败即中止并返回错误）。
-func (h *Handlers) writeExportEntries(ctx context.Context, tw *tar.Writer, sources []volumeExportSource, strict bool) ([]string, error) {
+func (s *Service) writeEntries(ctx context.Context, tw *tar.Writer, sources []volumeExportSource, strict bool) ([]string, error) {
 	var warnings []string
-	for _, s := range sources {
-		if err := h.writeVolumeExportEntry(ctx, tw, s); err != nil {
+	for _, sv := range sources {
+		if err := s.writeEntry(ctx, tw, sv); err != nil {
 			if strict {
-				h.logger.Warn("导出卷：strict 中止", "file", s.relName, "error", err)
+				s.logger.Warn("导出卷：strict 中止", "file", sv.relName, "error", err)
 				return warnings, err
 			}
-			warnings = append(warnings, fmt.Sprintf("%s: %v", s.relName, err))
+			warnings = append(warnings, fmt.Sprintf("%s: %v", sv.relName, err))
 			continue
 		}
 	}
@@ -168,25 +173,25 @@ func (h *Handlers) writeExportEntries(ctx context.Context, tw *tar.Writer, sourc
 
 // buildExportManifest 构造导出 manifest（含台账交叉校验）。strict=true 且单文件读失败时
 // 返回错误（调用方中止导出）。
-func (h *Handlers) buildExportManifest(owner string, sources []volumeExportSource, volName string, strict bool) (exportManifest, error) {
-	mf := exportManifest{Volume: volName}
-	ledger := h.checksumStoreFor(owner)
-	for _, s := range sources {
-		cs, cerr := FileChecksumRoot(s.root, s.rel)
+func (s *Service) buildManifest(owner string, sources []volumeExportSource, volName string, strict bool) (Manifest, error) {
+	mf := Manifest{Volume: volName}
+	ledger := s.checksums(owner)
+	for _, src := range sources {
+		cs, cerr := s.checksumOf(src.root, src.rel)
 		if cerr != nil {
 			if strict {
 				return mf, cerr
 			}
 			continue // 单文件读失败（并发删）：manifest 缺该条目（宽松）
 		}
-		entry := exportManifestEntry{
-			Path:     filepath.ToSlash(s.rel),
-			Size:     s.size,
-			MTime:    s.mtime.UnixNano(),
+		entry := ManifestEntry{
+			Path:     filepath.ToSlash(src.rel),
+			Size:     src.size,
+			MTime:    src.mtime.UnixNano(),
 			Checksum: cs,
 		}
 		if ledger != nil {
-			if v, ok := ledgerGetVolume(ledger, s.volName, filepath.ToSlash(s.rel)); ok {
+			if v, ok := ledgerGetVolume(ledger, src.volName, filepath.ToSlash(src.rel)); ok {
 				entry.Ledger = v
 			}
 		}
@@ -196,7 +201,7 @@ func (h *Handlers) buildExportManifest(owner string, sources []volumeExportSourc
 }
 
 // writeExportManifest 把 manifest.json 条目写入 tar 末尾（序列化失败时静默跳过）。
-func writeExportManifest(tw *tar.Writer, mf exportManifest) {
+func writeExportManifest(tw *tar.Writer, mf Manifest) {
 	raw, merr := json.MarshalIndent(mf, "", "  ")
 	if merr != nil {
 		return
@@ -206,7 +211,7 @@ func writeExportManifest(tw *tar.Writer, mf exportManifest) {
 }
 
 // safeManifestName 把卷名归一为 Content-Disposition 可安全使用的文件名（空 → "default"）。
-func safeManifestName(name string) string {
+func SafeManifestName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "default"
@@ -229,41 +234,46 @@ func safeManifestName(name string) string {
 // （客户端错误），而不是 500（服务端故障）。
 var errVolumeNotAllowed = errors.New(msgVolumeNotAllowed)
 
-func (h *Handlers) listVolumeExportSources(owner, explicitVol string) ([]volumeExportSource, error) {
+func (s *Service) ListSources(owner, explicitVol string) ([]volumeExportSource, error) {
+	// 注意：**不能**在此对 `s.set() == nil` 提前返回 —— 无卷语义的旧装配路径
+	// （globalRoot + tenants，无 volSet）走下面的 default 分支，是合法装配。
+	if s == nil {
+		return nil, errNotWired
+	}
 	switch {
 	case explicitVol != "":
-		if h.volSet == nil {
+		if s.set() == nil {
 			return nil, errVolumeNotAllowed
 		}
-		v, ok := h.volSet.ByName(explicitVol)
+		v, ok := s.set().ByName(explicitVol)
 		if !ok || !v.Authorize(owner) {
 			return nil, errVolumeNotAllowed
 		}
-		return h.walkExportVolumes([]volume.Volume{v}, owner)
-	case h.volSet != nil:
-		return h.walkExportVolumes(volume.AllowedVolumes(h.volSet.All(), owner), owner)
+		return s.walkVolumes([]volume.Volume{v}, owner)
+	case s.set() != nil:
+		return s.walkVolumes(volume.AllowedVolumes(s.set().All(), owner), owner)
 	default:
 		// 无卷语义（旧装配路径）：唯一根 = 默认租户。
-		tnt := h.tenantFor(owner)
+		tnt := s.ownerTenant(owner)
 		if tnt == nil || tnt.Root() == nil {
 			return nil, fmt.Errorf("租户不可用")
 		}
-		return h.walkVolumeUserFiles("", tnt.Root(), owner)
+		return s.walkUserFiles("", tnt.Root(), owner)
 	}
 }
 
 // walkExportVolumes 逐个卷枚举 user 桶文件（外部卷无本地根则跳过），合并后按 relName 排序。
-func (h *Handlers) walkExportVolumes(vols []volume.Volume, owner string) ([]volumeExportSource, error) {
+func (s *Service) walkVolumes(vols []volume.Volume, owner string) ([]volumeExportSource, error) {
 	if len(vols) == 0 {
 		return nil, nil
 	}
 	var out []volumeExportSource
 	for _, v := range vols {
-		tnt := h.volumeTenant(v.Name, owner)
+		tnt := s.tenant(v.Name, owner)
 		if tnt == nil || tnt.Root() == nil {
 			continue // 外部卷无本地根：跳过（不导）
 		}
-		srcs, err := h.walkVolumeUserFiles(v.Name, tnt.Root(), owner)
+		srcs, err := s.walkUserFiles(v.Name, tnt.Root(), owner)
 		if err != nil {
 			return nil, err
 		}
@@ -274,6 +284,11 @@ func (h *Handlers) walkExportVolumes(vols []volume.Volume, owner string) ([]volu
 }
 
 // volumeUserWalker 遍历单个卷租户 user 桶目录（递归），收集 volumeExportSource 列表。
+// RelName / VolName / Size 是 volumeExportSource 的只读访问器（跨包测试用）。
+func (v volumeExportSource) RelName() string { return v.relName }
+func (v volumeExportSource) VolName() string { return v.volName }
+func (v volumeExportSource) Size() int64     { return v.size }
+
 type volumeUserWalker struct {
 	root    *storage.Root
 	volName string
@@ -281,7 +296,7 @@ type volumeUserWalker struct {
 }
 
 // walkVolumeUserFiles 递归列出卷租户 user 桶下全部文件。
-func (h *Handlers) walkVolumeUserFiles(volName string, root *storage.Root, owner string) ([]volumeExportSource, error) {
+func (s *Service) walkUserFiles(volName string, root *storage.Root, owner string) ([]volumeExportSource, error) {
 	w := &volumeUserWalker{root: root, volName: volName}
 	if err := w.walk("user", 0); err != nil {
 		return nil, err
@@ -329,8 +344,8 @@ func (w *volumeUserWalker) addFile(childRel string, e os.DirEntry) {
 
 // writeVolumeExportEntry 把单个文件以 user/<relName> 条目写入 tar（流式边读边写）。
 // 源在写前被并发删除/修改导致 Open 失败 → 返回错误（调用方按宽松/严格处置）。
-func (h *Handlers) writeVolumeExportEntry(ctx context.Context, tw *tar.Writer, s volumeExportSource) error {
-	f, err := rootfs.OpenUserVisibleRead(s.root, s.rel)
+func (s *Service) writeEntry(ctx context.Context, tw *tar.Writer, src volumeExportSource) error {
+	f, err := rootfs.OpenUserVisibleRead(src.root, src.rel)
 	if err != nil {
 		return err
 	}
@@ -344,7 +359,7 @@ func (h *Handlers) writeVolumeExportEntry(ctx context.Context, tw *tar.Writer, s
 		return serr
 	}
 	if err := tw.WriteHeader(&tar.Header{
-		Name:    "user/" + filepath.ToSlash(s.relName),
+		Name:    "user/" + filepath.ToSlash(src.relName),
 		Mode:    0o644,
 		Size:    info.Size(),
 		ModTime: info.ModTime(),
@@ -364,12 +379,16 @@ func (h *Handlers) writeVolumeExportEntry(ctx context.Context, tw *tar.Writer, s
 // → 同名已存在且未显式 overwrite → 跳过 + 报告 → 写盘（复用既有写路径 WriteFile：
 // 原子写 + checksum 门禁 + 台账登记，不 bypass 台账）→ 落盘后重算 checksum 与 manifest
 // 比对，不符 → 该条目标记失败并跳过。
-func (h *Handlers) importVolumeHandler(w http.ResponseWriter, r *http.Request) {
-	owner := normalizeOwner(ownerFromRequest(r))
+func (s *Service) HandleImport(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		sendJSON(w, resp{Success: false, Message: msgExportUnavailable}, http.StatusServiceUnavailable)
+		return
+	}
+	owner := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
 	explicitVol := r.URL.Query().Get("volume")
 	overwrite := r.URL.Query().Get("overwrite") == "true"
 
-	res := importResult{Success: true, Message: "导入完成"}
+	res := ImportResult{Success: true, Message: "导入完成"}
 
 	// 先扫一遍收集 manifest.json（tar 条目可能乱序；manifest 通常尾部）。
 	manifestRaw, pending, scanErrs := collectImportEntries(tar.NewReader(r.Body))
@@ -390,7 +409,7 @@ func (h *Handlers) importVolumeHandler(w http.ResponseWriter, r *http.Request) {
 			haveManifest: haveManifest, manifestCS: manifestCS, manifestSize: manifestSize,
 			res: &res,
 		}
-		if err := h.importOneFile(ic); err != nil {
+		if err := s.importOneFile(ic); err != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", p.name, err))
 		}
@@ -402,11 +421,11 @@ func (h *Handlers) importVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	if importVol == "" {
 		importVol = "(default)"
 	}
-	h.RecordAudit(r.Context(), AuditEvent{
+	s.audit(r.Context(), Record{
 		Action: "volume_import", ObjectType: "volume", Object: importVol,
-		Result: AuditResultSuccess, Detail: fmt.Sprintf("imported=%d skipped=%d failed=%d overwrite=%v", res.Imported, res.Skipped, res.Failed, overwrite),
+		Result: ResultSuccess, Detail: fmt.Sprintf("imported=%d skipped=%d failed=%d overwrite=%v", res.Imported, res.Skipped, res.Failed, overwrite),
 	})
-	sendJSONResponse(w, res, http.StatusOK)
+	sendJSON(w, res, http.StatusOK)
 }
 
 // importPendingEntry 是导入扫描阶段暂存的单个 tar 文件条目。
@@ -448,8 +467,8 @@ func collectImportEntries(tr *tar.Reader) ([]byte, []importPendingEntry, []strin
 }
 
 // parseImportManifest 解析 manifest 字节流；无字节 = 无清单（返回 haveManifest=false）。
-func parseImportManifest(raw []byte) (exportManifest, bool, error) {
-	var manifest exportManifest
+func parseImportManifest(raw []byte) (Manifest, bool, error) {
+	var manifest Manifest
 	if len(raw) == 0 {
 		return manifest, false, nil
 	}
@@ -460,7 +479,7 @@ func parseImportManifest(raw []byte) (exportManifest, bool, error) {
 }
 
 // manifestIndex 构建按路径索引的清单 checksum/size 映射（供条目复核）。
-func manifestIndex(manifest exportManifest) (map[string]string, map[string]int64) {
+func manifestIndex(manifest Manifest) (map[string]string, map[string]int64) {
 	manifestCS := map[string]string{}
 	manifestSize := map[string]int64{}
 	for _, f := range manifest.Files {
@@ -482,7 +501,7 @@ type importEntryCtx struct {
 	haveManifest bool
 	manifestCS   map[string]string
 	manifestSize map[string]int64
-	res          *importResult
+	res          *ImportResult
 }
 
 // importWriteCtx 承载导入条目写盘与覆盖收尾共享的上下文（resolveImportWriteError /
@@ -497,12 +516,12 @@ type importWriteCtx struct {
 	content     []byte
 	overwrite   bool
 	exists      bool
-	res         *importResult
+	res         *ImportResult
 }
 
 // importOneFile 导入单个 tar 条目（校验 + 配额 + 写盘 + manifest 复核）。
 // 失败返回错误；跳过（已存在/配额不足/路径非法/checksum 不符）记入 ic.res.Skipped 并返回 nil。
-func (h *Handlers) importOneFile(ic *importEntryCtx) error {
+func (s *Service) importOneFile(ic *importEntryCtx) error {
 	// 路径校验（ValidateFilePath 拒绝 .. / 绝对路径 / 空字节 / Windows 非法字符）。
 	// ic.name 是 tar 条目名（"user/<rel>"，export 侧写入格式）；校验与 manifest 比对用完整
 	// 条目名，**写盘路径**剥离 user/ 前缀传用户相对路径（files.WriteFile 的
@@ -531,14 +550,14 @@ func (h *Handlers) importOneFile(ic *importEntryCtx) error {
 	// 导致 volumeFileExists 恒 miss → 覆盖保护失效，故必须先归一，语义与
 	// exportVolumeHandler 的 volName 解析一致）。
 	probeVol := ic.explicitVol
-	if probeVol == "" && h.volSet != nil {
-		probeVol = h.volSet.Default().Name
+	if probeVol == "" && s.volSet != nil {
+		probeVol = s.set().Default().Name
 	}
 	contentCS, cerr := checksum.Reader(bytes.NewReader(ic.content))
 	if cerr != nil {
 		return cerr
 	}
-	exists, err := h.localVolumeFileExists(probeVol, ic.owner, "user/"+userRel)
+	exists, err := s.localFileExists(probeVol, ic.owner, "user/"+userRel)
 	if err != nil {
 		return err
 	}
@@ -560,8 +579,8 @@ func (h *Handlers) importOneFile(ic *importEntryCtx) error {
 		ExpectedChecksum: contentCS,
 		ClientSize:       int64(len(ic.content)),
 	}
-	if _, werr := h.fileService().WriteFile(ic.r.Context(), input, bytes.NewReader(ic.content)); werr != nil {
-		return h.resolveImportWriteError(wc, input, werr)
+	if _, werr := s.fileService().WriteFile(ic.r.Context(), input, bytes.NewReader(ic.content)); werr != nil {
+		return s.resolveWriteError(wc, input, werr)
 	}
 	ic.res.Imported++
 	return nil
@@ -585,9 +604,9 @@ func manifestMismatch(name string, content []byte, haveManifest bool, manifestCS
 
 // resolveImportWriteError 处理 WriteFile 首次失败的收尾：overwrite 冲突 → 删旧重建；
 // 配额不足 → 跳过；其余直返。
-func (h *Handlers) resolveImportWriteError(wc *importWriteCtx, input files.WriteFileInput, werr error) error {
+func (s *Service) resolveWriteError(wc *importWriteCtx, input files.WriteFileInput, werr error) error {
 	if wc.overwrite && wc.exists {
-		if handled, herr := h.retryImportOverwrite(wc, input, werr); handled {
+		if handled, herr := s.retryOverwrite(wc, input, werr); handled {
 			return herr
 		}
 	}
@@ -599,7 +618,7 @@ func (h *Handlers) resolveImportWriteError(wc *importWriteCtx, input files.Write
 
 // retryImportOverwrite 处理 overwrite 语义的 409 冲突：先删旧再重建（覆盖语义 = 删除 +
 // 重建，配额差分由 routeUpload 重新 Reserve）。返回 handled=true 表示本次导入已收尾。
-func (h *Handlers) retryImportOverwrite(wc *importWriteCtx, input files.WriteFileInput, werr error) (bool, error) {
+func (s *Service) retryOverwrite(wc *importWriteCtx, input files.WriteFileInput, werr error) (bool, error) {
 	if !isConflictError(werr) {
 		return false, nil
 	}
@@ -607,13 +626,13 @@ func (h *Handlers) retryImportOverwrite(wc *importWriteCtx, input files.WriteFil
 	// handleDuplicateFile（自动路由）会以 409 冲突拒绝（versioning 关闭）——
 	// 导入的 overwrite 语义是「允许覆盖」，此处将 409 冲突视为可覆盖条件。
 	// 安全：删除只作用于卷内已探测存在的同 rel（绝不触碰其它路径）。
-	if rt := h.volumeTenant(wc.probeVol, wc.owner); rt != nil && rt.Root() != nil {
+	if rt := s.tenant(wc.probeVol, wc.owner); rt != nil && rt.Root() != nil {
 		if rerr := rt.Root().Remove("user/" + wc.userRel); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return true, rerr
 		}
 	}
 	input.ExplicitVol = wc.explicitVol
-	if _, werr2 := h.fileService().WriteFile(wc.r.Context(), input, bytes.NewReader(wc.content)); werr2 != nil {
+	if _, werr2 := s.fileService().WriteFile(wc.r.Context(), input, bytes.NewReader(wc.content)); werr2 != nil {
 		if isQuotaError(werr2) {
 			return true, importQuotaSkip(wc.name, wc.res)
 		}
@@ -624,7 +643,7 @@ func (h *Handlers) retryImportOverwrite(wc *importWriteCtx, input files.WriteFil
 }
 
 // importQuotaSkip 记录一次配额不足跳过并返回 nil（表示已收尾，调用方直接返回）。
-func importQuotaSkip(name string, res *importResult) error {
+func importQuotaSkip(name string, res *ImportResult) error {
 	res.Skipped++
 	res.Errors = append(res.Errors, fmt.Sprintf("%s: 配额不足（跳过）", name))
 	return nil
@@ -644,25 +663,4 @@ func isQuotaError(err error) bool {
 		return he.Status == http.StatusInsufficientStorage
 	}
 	return false
-}
-
-// ledgerGetVolume 按卷维度读台账（vol 空 ⇒ 旧无卷键；实现不支持卷维度 ⇒ 回落 Get）。
-func ledgerGetVolume(ledger checksum.ChecksumStoreIface, vol, rel string) (string, bool) {
-	if vol != "" {
-		if v, ok := ledger.(checksum.VolumeKeyedStore); ok {
-			return v.GetInVolume(vol, rel)
-		}
-	}
-	return ledger.Get(rel)
-}
-
-// ledgerSetVolume 按卷维度写台账（实现不支持卷维度 / vol 为空 ⇒ 回落旧无卷键）。
-func ledgerSetVolume(ledger checksum.ChecksumStoreIface, vol, rel, sum string) {
-	if vol != "" {
-		if v, ok := ledger.(checksum.VolumeKeyedStore); ok {
-			v.SetInVolume(vol, rel, sum)
-			return
-		}
-	}
-	ledger.Set(rel, sum)
 }
