@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	testutil "github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -167,18 +169,31 @@ func TestOrphanReclaimAPI_WriteRequiresBackupDir(t *testing.T) {
 	}
 }
 
-// fakeGCBackend 是 registry.GarbageCollector 的替身。
-type fakeGCBackend struct{ deleted int }
+// fakeGCBackend 是 registry.GarbageCollector 的替身（可阻塞，用于验证"请求不被 GC 拖住"）。
+type fakeGCBackend struct {
+	deleted int
+	block   chan struct{} // 非 nil ⇒ RunGC 等它关闭后才返回
+}
 
-func (f *fakeGCBackend) Close() error                       { return nil }
-func (f *fakeGCBackend) Type() string                       { return "fake" }
-func (f *fakeGCBackend) FS() syncpkg.FS                     { return nil }
-func (f *fakeGCBackend) RunGC(context.Context) (int, error) { return f.deleted, nil }
+func (f *fakeGCBackend) Close() error   { return nil }
+func (f *fakeGCBackend) Type() string   { return "fake" }
+func (f *fakeGCBackend) FS() syncpkg.FS { return nil }
+func (f *fakeGCBackend) RunGC(ctx context.Context) (int, error) {
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return f.deleted, nil
+}
 
-// TestGCHandler_RunsAndAudits 锁定卷 GC 端点：显式触发 + 留业务审计（R35-b 动作场景证据）。
-func TestGCHandler_RunsAndAudits(t *testing.T) {
+// TestGCHandler_AsyncTriggerThenDone 锁定卷 GC 的**异步语义**：首触 202 running，
+// 后台跑完后再次查询 ⇒ 200 done + deleted（真机 1091 容器一次 5 分钟，同步会撞客户端超时）。
+func TestGCHandler_AsyncTriggerThenDone(t *testing.T) {
 	t.Parallel()
-	be := &fakeGCBackend{deleted: 7}
+	be := &fakeGCBackend{deleted: 7, block: make(chan struct{})}
 	var audited []string
 	set := registry.NewSet(nil, nil, map[string]registry.ExternalBackend{"v1": be}, nil, "")
 	t.Cleanup(func() { _ = set.Close() })
@@ -188,15 +203,28 @@ func TestGCHandler_RunsAndAudits(t *testing.T) {
 			audited = append(audited, action+" "+object+" "+detail)
 		},
 	})
+	// 首次触发：可能已 running（202）或（极快完成时）直接 done（200）。
 	req := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/gc", strings.NewReader("{}"))
 	req.SetPathValue("name", "v1")
 	rec := httptest.NewRecorder()
 	s.GCHandler(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("应 200，实得 %d: %s", rec.Code, rec.Body.String())
+	// GC 尚未完成（block 未放行）⇒ 请求必须**立即**返回 202（绝不能等 GC 跑完）。
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("GC 未完成时首触必须 202（不阻塞请求），实得 %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"deleted":7`) {
-		t.Fatalf("响应应含删除条数，实得: %s", rec.Body.String())
+	close(be.block) // 放行 GC
+	// 等待后台完成：条件轮询（R14 睡眠棘轮要求，不用固定 time.Sleep）。
+	var body string
+	testutil.WaitFor(t, testutil.ScaleTimeout(10*time.Second), func() bool {
+		req2 := httptest.NewRequest(http.MethodPost, "/api/volumes/v1/gc", strings.NewReader("{}"))
+		req2.SetPathValue("name", "v1")
+		rec2 := httptest.NewRecorder()
+		s.GCHandler(rec2, req2)
+		body = rec2.Body.String()
+		return rec2.Code == http.StatusOK || rec2.Code >= http.StatusInternalServerError
+	}, "GC 后台任务应在超时内完成")
+	if !strings.Contains(body, `"deleted":7`) {
+		t.Fatalf("完成后响应应含删除条数，实得: %s", body)
 	}
 	if len(audited) != 1 || !strings.Contains(audited[0], "volume_gc") {
 		t.Fatalf("必须留业务审计（action=volume_gc），实得 %v", audited)

@@ -80,6 +80,15 @@ func (s *Service) orphanAuditJobFor(name string) *orphanAuditJob {
 	return j
 }
 
+// gcJobFor 取某卷的 GC 任务（同卷单飞、结果缓存）。
+//
+// 为什么必须异步（真机 2026-12-09）：1091 容器的卷上一次 GC 实测 **5m0.0s**，
+// 客户端 FileClient 默认 300s 超时 ⇒ 用户看到 `context deadline exceeded` 而服务端其实刚返回 200。
+func (s *Service) gcJobFor(name string) *gcJob {
+	j, _ := s.jobFor(name+"|gc", func() any { return &gcJob{} }).(*gcJob)
+	return j
+}
+
 // metaAuditJobFor 取某卷的元数据审计任务（同卷单飞、结果缓存）。
 func (s *Service) metaAuditJobFor(name string) *metaAuditJob {
 	j, _ := s.jobFor(name+"|meta", func() any { return &metaAuditJob{} }).(*metaAuditJob)
