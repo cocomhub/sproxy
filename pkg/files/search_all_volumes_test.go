@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
+	testutil "github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -333,5 +335,29 @@ func TestSearch_VolumeFilter(t *testing.T) {
 		if f.Volume != "v-ext" {
 			t.Fatalf("volume 过滤混入其它卷: %+v", f)
 		}
+	}
+}
+
+// TestSearch_CompletesQuicklyWhenWithinBudget 锁定「读完即返回」：完整的 2 条目外部卷遍历
+// 必须**远快于**单卷超时（3s）。
+//
+// 回归背景（2026-12-09，master 上稳定复现）：`walkQueue.pop` 缺少 `<-q.done` 退出路径 ⇒
+// 队列结束后空转 worker 一直等到 ctx 超时 ⇒ 每次搜索固定 3s，并把"已读完整卷"误标 truncated。
+func TestSearch_CompletesQuicklyWhenWithinBudget(t *testing.T) {
+	t.Parallel()
+	env, _, ext := searchEnv(t)
+	ext.tree[""] = []ExternalEntry{{Name: "one.bin"}, {Name: "two.bin"}}
+	start := time.Now()
+	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: ".bin"})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if res.Truncated {
+		t.Fatalf("未达预算不应标 truncated: %+v", res)
+	}
+	// 上限取单卷超时的一半（1.5s）：本地 fake 遍历应 <10ms；用 ScaleTimeout 兼容 -race/负载。
+	if budget := testutil.ScaleTimeout(1500 * time.Millisecond); elapsed > budget {
+		t.Fatalf("完整遍历耗时 %v 超过预算 %v（worker 未及时退出？）", elapsed, budget)
 	}
 }

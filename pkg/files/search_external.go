@@ -180,14 +180,18 @@ func (s *Service) walkOneVolume(ctx context.Context, lister VolumeViewLister,
 			w.worker(vctx, q)
 		})
 	}
+	completed := false
 	select {
 	case <-q.done:
+		completed = true
 	case <-vctx.Done():
 	}
 	wg.Wait()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if errors.Is(vctx.Err(), context.DeadlineExceeded) {
+	// 只有「队列未跑完就超时」才算截断；跑完后 worker 的退出延迟不算（否则完整结果被误标
+	// truncated，客户端会以为"还有更多"）。
+	if !completed && errors.Is(vctx.Err(), context.DeadlineExceeded) {
 		w.truncated = true
 	}
 	return volumeHits{files: w.out, used: w.used, truncated: w.truncated}
@@ -339,6 +343,11 @@ func (q *walkQueue) pop(ctx context.Context) (walkTask, bool) {
 		q.mu.Unlock()
 		select {
 		case <-q.wake:
+		case <-q.done:
+			// 队列已结束（outstanding 归零）：**立即退出**。
+			// 缺这一路会让空转的 worker 一直等到 ctx 超时（见 walkOneVolume 注释）⇒ 每次搜索
+			// 固定 3s、且把"已读完整卷"误标成 truncated（真机/CI 实测回归）。
+			return walkTask{}, false
 		case <-ctx.Done():
 			return walkTask{}, false
 		}
