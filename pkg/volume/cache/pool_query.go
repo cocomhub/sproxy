@@ -122,6 +122,25 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 	return &pinnedReadCloser{rc: f, release: func() { p.Unpin(ref) }}, true
 }
 
+// pinForRead 在一次锁内完成「deleting 栅栏检查 + 读 pin」：热路径不再为检查栅栏
+// 额外加一次锁（此前 Pin 与 deleting 检查各锁一次）。closed/deleting ⇒ false。
+func (p *Pool) pinForRead(ref EntryRef) bool {
+	key := pinKey(ref)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	if _, deleting := p.deleting[key]; deleting {
+		return false
+	}
+	st := p.pins[key]
+	st.count++
+	st.expiresAt = time.Now().Add(p.pinLease)
+	p.pins[key] = st
+	return true
+}
+
 // openPinnedEntry 打开 ref 的物理文件并持有读保护 pin，返回句柄与**物理大小**。
 //
 // 读路径唯一入口：不再「Lookup 的 Lstat → openEntry 的 Open」两步（P1-4），改为
@@ -143,12 +162,7 @@ func (p *Pool) OpenEntry(ref EntryRef) (io.ReadCloser, bool) {
 // 另外，任何并发 `BeginWrite` 仍可能在 Unbind 之后重新 Bind 同一文件的亲和（首次绑定
 // 优先，均并发安全，不影响数据面），见 affinity 回收的注释。
 func (p *Pool) openPinnedEntry(ref EntryRef) (*os.File, int64, bool) {
-	p.Pin(ref)
-	p.mu.Lock()
-	_, deleting := p.deleting[pinKey(ref)]
-	p.mu.Unlock()
-	if deleting {
-		p.Unpin(ref)
+	if !p.pinForRead(ref) {
 		return nil, 0, false
 	}
 	e, ok := p.store.Get(ref)
