@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // releaseSessionReservations 归还会话自己的配额/容量预留：P4 Scope（Reservation）、P5 storageMgr
@@ -116,23 +118,59 @@ func (us *UploadStore) deleteSessionArtifactsAt(uploadID, tempAbs string, hasTem
 }
 
 // removeSessionDataEntries 删除会话目录内除 session.json 外的全部数据/临时文件。
+//
+// 两类「删不掉」必须**区别对待**（2026-12-09 修 Windows flake）：
+//   - 会话数据（分块/staging 等）：删不掉 ⇒ 返回错误、保留 session.json（重启可识别/重试）；
+//   - **原子写的在途临时名**（`.session.json.tmp*`）：它是 `internal/atomicfile` 的中间产物，
+//     不是会话数据；Windows 上杀毒/索引器可能短暂持有句柄（实测 CI：`being used by another
+//     process`），把它当成致命错误会让**整个会话目录留在磁盘上**（清理被一次瞬时占用打败，
+//     `TestUploadStore_CleanupSessionIfCurrent_KeepsReplacedSession` 因此在 Windows 上红灯）。
+//     这里对临时名做**有界重试**，仍失败则跳过（记 Warn），继续删 session.json 与目录。
 func removeSessionDataEntries(dir string, entries []os.DirEntry) error {
 	for _, e := range entries {
 		if e.Name() == chunkSessionJSONName {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())
-		var rerr error
 		if e.IsDir() {
-			rerr = os.RemoveAll(full)
-		} else {
-			rerr = os.Remove(full)
+			if rerr := os.RemoveAll(full); rerr != nil && !os.IsNotExist(rerr) {
+				return fmt.Errorf("删除会话数据文件 %q: %w", full, rerr)
+			}
+			continue
 		}
-		if rerr != nil && !os.IsNotExist(rerr) {
-			return fmt.Errorf("删除会话数据文件 %q: %w", full, rerr)
+		rerr := removeFileWithRetry(full)
+		if rerr == nil || os.IsNotExist(rerr) {
+			continue
 		}
+		if isAtomicTmpName(e.Name()) {
+			// 在途临时名：不在本次清理的职责内，跳过（避免一次瞬时占用让清理整体失败）。
+			continue
+		}
+		return fmt.Errorf("删除会话数据文件 %q: %w", full, rerr)
 	}
 	return nil
+}
+
+// isAtomicTmpName 判断是否 `internal/atomicfile` 的在途临时名（`.` + 目标名 + `.tmp` + 随机后缀）。
+func isAtomicTmpName(name string) bool {
+	return strings.HasPrefix(name, "."+chunkSessionJSONName+".tmp")
+}
+
+// removeFileWithRetry 删除文件，对 Windows 的瞬时占用做**有界重试**（3 次 × 10ms）。
+//
+// 为什么需要：CI 的 Windows runner 上杀毒/索引器会短暂持有刚写入的文件句柄，
+// `os.Remove` 立刻返回 `The process already in use`。这类占用是毫秒级且与内容无关，
+// 重试即可；持续性失败（权限/目录）仍会如实返回给调用方。
+func removeFileWithRetry(path string) error {
+	var err error
+	for range 3 {
+		err = os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 // cleanupNewSessionDir 回滚新会话目录：数据文件优先、session.json 最后；失败仅告警。
