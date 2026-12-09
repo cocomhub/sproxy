@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // getUploadSessions 请求 GET /upload/sessions 并解码响应。
 func getUploadSessions(t *testing.T, baseURL string) files.ChunkSessionsResponse {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/upload/sessions")
+	resp, err := testutil.HTTPGet(baseURL + "/upload/sessions")
 	if err != nil {
 		t.Fatalf("GET /upload/sessions 请求失败: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestUploadSessions_ListAndAfterComplete(t *testing.T) {
 	chunk1CS := sha256hex(chunk1)
 	uploadChunk(t, url, uploadID, 1, chunk1CS, chunk1)
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	cresp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	cresp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete 请求失败: %v", err)
 	}

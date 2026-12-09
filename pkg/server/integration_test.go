@@ -311,7 +311,7 @@ func TestDownload_ChecksumHeader(t *testing.T) {
 		t.Fatalf("setup upload failed: %d", s)
 	}
 
-	resp, err := http.Get(url + "/download?filename=dl.txt")
+	resp, err := testutil.HTTPGet(url + "/download?filename=dl.txt")
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestDownload_PathTraversal(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/download?filename=" + "../../etc/passwd")
+	resp, err := testutil.HTTPGet(url + "/download?filename=" + "../../etc/passwd")
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -424,7 +424,7 @@ func TestList_StructuredResponse(t *testing.T) {
 	cs := sha256hex(body)
 	_, _ = uploadFile(t, url, "a.txt", body, map[string]string{"X-File-Checksum": cs})
 
-	resp, err := http.Get(url + "/api/files")
+	resp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestSearchFiles_ByKeyword(t *testing.T) {
 		t.Fatalf("upload other: expected 200, got %d", code2)
 	}
 
-	resp, err := http.Get(url + "/api/files/search?q=report")
+	resp, err := testutil.HTTPGet(url + "/api/files/search?q=report")
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -567,7 +567,7 @@ func assertInflightTempCountOnDisk(t *testing.T, cfgPtr *atomic.Pointer[Config],
 // assertListOmitsInflightTemp 断言 /api/files 列表不含在途临时名且含 normal.txt。
 func assertListOmitsInflightTemp(t *testing.T, url string) {
 	t.Helper()
-	listResp, listErr := http.Get(url + "/api/files")
+	listResp, listErr := testutil.HTTPGet(url + "/api/files")
 	if listErr != nil {
 		t.Fatalf("list: %v", listErr)
 	}
@@ -593,7 +593,7 @@ func assertListOmitsInflightTemp(t *testing.T, url string) {
 // assertSearchOmitsInflightTemp 断言 /api/files/search?q=inflight 结果不含在途临时名。
 func assertSearchOmitsInflightTemp(t *testing.T, url string) {
 	t.Helper()
-	searchResp, sErr := http.Get(url + "/api/files/search?q=inflight")
+	searchResp, sErr := testutil.HTTPGet(url + "/api/files/search?q=inflight")
 	if sErr != nil {
 		t.Fatalf("search: %v", sErr)
 	}
@@ -618,7 +618,7 @@ func TestSearchFiles_Empty(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/api/files/search?q=")
+	resp, err := testutil.HTTPGet(url + "/api/files/search?q=")
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -642,7 +642,7 @@ func TestSearchFiles_NoMatch(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/api/files/search?q=nonexistent")
+	resp, err := testutil.HTTPGet(url + "/api/files/search?q=nonexistent")
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -679,7 +679,7 @@ func TestListFiles_Pagination_Offset(t *testing.T) {
 		}
 	}
 
-	resp, err := http.Get(url + "/api/files?offset=1&limit=1")
+	resp, err := testutil.HTTPGet(url + "/api/files?offset=1&limit=1")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -725,7 +725,7 @@ func TestListFiles_Pagination_Unlimited(t *testing.T) {
 	}
 
 	// 不传分页参数——向后兼容
-	resp, err := http.Get(url + "/api/files")
+	resp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -773,7 +773,7 @@ func TestListFiles_SortByName(t *testing.T) {
 		}
 	}
 
-	resp, err := http.Get(url + "/api/files?sort=name&order=asc")
+	resp, err := testutil.HTTPGet(url + "/api/files?sort=name&order=asc")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -816,7 +816,7 @@ func TestListFiles_SortByNameDesc(t *testing.T) {
 		}
 	}
 
-	resp, err := http.Get(url + "/api/files?sort=name&order=desc")
+	resp, err := testutil.HTTPGet(url + "/api/files?sort=name&order=desc")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -963,7 +963,7 @@ func TestAuthMiddleware(t *testing.T) {
 	url, _, cleanup := newTestServerCreds(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/api/files")
+	resp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -1154,7 +1154,7 @@ func TestHealthz_ReturnsOK(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/healthz")
+	resp, err := testutil.HTTPGet(url + "/healthz")
 	if err != nil {
 		t.Fatalf("healthz: %v", err)
 	}
@@ -1173,7 +1173,7 @@ func TestVersion_ReturnsInfo(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/version")
+	resp, err := testutil.HTTPGet(url + "/version")
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
@@ -1333,7 +1333,7 @@ func TestRmdir_WithFiles_AlsoDeletesChecksums(t *testing.T) {
 	if _, err = os.Stat(subDir); !os.IsNotExist(err) {
 		t.Fatal("directory should be removed")
 	}
-	listResp, err := http.Get(url + "/api/files")
+	listResp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -1676,7 +1676,7 @@ func TestListFiles_SubdirParameter(t *testing.T) {
 		"X-File-Path":     "mydir/nested.txt",
 	})
 
-	resp, err := http.Get(url + "/api/files?subdir=mydir")
+	resp, err := testutil.HTTPGet(url + "/api/files?subdir=mydir")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -1724,7 +1724,7 @@ func TestDownload_FileNotFound(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/download?filename=nonexistent.txt")
+	resp, err := testutil.HTTPGet(url + "/download?filename=nonexistent.txt")
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -1756,7 +1756,7 @@ func TestListFiles_SubdirNonExistent(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/api/files?subdir=nonexistent_subdir")
+	resp, err := testutil.HTTPGet(url + "/api/files?subdir=nonexistent_subdir")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -1781,7 +1781,7 @@ func TestSearchFiles_InvalidSubdir(t *testing.T) {
 	defer cleanup()
 
 	// subdir 参数触发 ValidateFilePath 错误
-	resp, err := http.Get(url + "/api/files?subdir=../../escape")
+	resp, err := testutil.HTTPGet(url + "/api/files?subdir=../../escape")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

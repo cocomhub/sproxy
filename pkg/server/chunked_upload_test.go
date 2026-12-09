@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/client"
@@ -119,7 +120,7 @@ func TestUploadInit_HappyPath(t *testing.T) {
 	}
 	initJSON, _ := json.Marshal(initReq)
 
-	resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init request failed: %v", err)
 	}
@@ -156,7 +157,7 @@ func TestUploadInit_InvalidFilename(t *testing.T) {
 	}
 	initJSON, _ := json.Marshal(initReq)
 
-	resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init request failed: %v", err)
 	}
@@ -182,7 +183,7 @@ func TestUploadInit_InvalidChecksum(t *testing.T) {
 	}
 	initJSON, _ := json.Marshal(initReq)
 
-	resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init request failed: %v", err)
 	}
@@ -216,7 +217,7 @@ func TestUploadChunk_Success(t *testing.T) {
 	part.Write(fileData)
 	mw.Close()
 
-	resp, err := http.Post(url+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(url+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("chunk upload failed: %v", err)
 	}
@@ -254,7 +255,7 @@ func TestUploadChunk_ChecksumMismatch(t *testing.T) {
 	part.Write(fileData)
 	mw.Close()
 
-	resp, err := http.Post(url+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(url+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("chunk upload failed: %v", err)
 	}
@@ -317,7 +318,7 @@ func TestUploadStatus_Partial(t *testing.T) {
 	uploadChunk(t, url, uploadID, 0, chunk0CS, chunk0)
 
 	// 查询状态
-	resp, err := http.Get(url + "/upload/status?upload_id=" + uploadID)
+	resp, err := testutil.HTTPGet(url + "/upload/status?upload_id=" + uploadID)
 	if err != nil {
 		t.Fatalf("status request failed: %v", err)
 	}
@@ -366,7 +367,7 @@ func TestUploadComplete_FullFlow(t *testing.T) {
 
 	// 完成
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete request failed: %v", err)
 	}
@@ -414,7 +415,7 @@ func TestUploadComplete_MissingChunks(t *testing.T) {
 
 	// 尝试完成（应该失败）
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete request failed: %v", err)
 	}
@@ -447,19 +448,19 @@ func TestDownloadChunk_FirstChunk(t *testing.T) {
 	part, _ := mw.CreateFormFile("chunk", "00000.chunk")
 	part.Write(fileData)
 	mw.Close()
-	z1, _ := http.Post(url+"/upload/chunk", mw.FormDataContentType(), &buf)
+	z1, _ := testutil.HTTPPost(url+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if z1 != nil {
 		z1.Body.Close()
 	}
 	// 完成
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	z2, _ := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	z2, _ := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if z2 != nil {
 		z2.Body.Close()
 	}
 
 	// 下载第一个分块
-	resp, err := http.Get(url + "/download/chunk?filename=dl-chunk-test.txt&offset=0&length=10")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=dl-chunk-test.txt&offset=0&length=10")
 	if err != nil {
 		t.Fatalf("download chunk failed: %v", err)
 	}
@@ -517,17 +518,17 @@ func TestDownloadChunk_EntireFile(t *testing.T) {
 	part, _ := mw.CreateFormFile("chunk", "00000.chunk")
 	part.Write(fileData)
 	mw.Close()
-	z3, _ := http.Post(url+"/upload/chunk", mw.FormDataContentType(), &buf)
+	z3, _ := testutil.HTTPPost(url+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if z3 != nil {
 		z3.Body.Close()
 	}
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	z4, _ := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	z4, _ := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if z4 != nil {
 		z4.Body.Close()
 	}
 
-	resp, err := http.Get(fmt.Sprintf("%s/download/chunk?filename=full-chunk.txt&offset=0&length=%d", url, len(fileData)))
+	resp, err := testutil.HTTPGet(fmt.Sprintf("%s/download/chunk?filename=full-chunk.txt&offset=0&length=%d", url, len(fileData)))
 	if err != nil {
 		t.Fatalf("download chunk failed: %v", err)
 	}
@@ -560,13 +561,13 @@ func TestDownloadChunk_InvalidOffset(t *testing.T) {
 	uploadID := initSession(t, url, "small.txt", int64(len(fileData)), fileChecksum)
 	uploadChunk(t, url, uploadID, 0, fileChecksum, fileData)
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	z5, _ := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	z5, _ := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if z5 != nil {
 		z5.Body.Close()
 	}
 
 	// offset 超过 file size
-	resp, err := http.Get(url + "/download/chunk?filename=small.txt&offset=100&length=10")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=small.txt&offset=100&length=10")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -581,7 +582,7 @@ func TestDownloadChunk_PathTraversal(t *testing.T) {
 	url, _, cleanup := newTestServerWithChunked(t, nil)
 	defer cleanup()
 
-	resp, err := http.Get(url + "/download/chunk?filename=../../../etc/passwd&offset=0&length=10")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=../../../etc/passwd&offset=0&length=10")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -612,7 +613,7 @@ func TestUploadComplete_SubDir(t *testing.T) {
 
 	// 完成
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete request failed: %v", err)
 	}
@@ -659,7 +660,7 @@ func initSessionEx(t *testing.T, baseURL, filename string, totalSize, chunkSize 
 		"file_checksum": fileChecksum,
 	}
 	initJSON, _ := json.Marshal(initReq)
-	resp, err := http.Post(baseURL+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(baseURL+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
@@ -685,7 +686,7 @@ func uploadChunk(t *testing.T, baseURL, uploadID string, chunkIndex int, chunkCS
 	part.Write(data)
 	mw.Close()
 
-	resp, err := http.Post(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("upload chunk %d failed: %v", chunkIndex, err)
 	}
@@ -720,7 +721,7 @@ func TestChunkedUpload_MultiChunkLargeFile(t *testing.T) {
 	}
 
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}
@@ -759,7 +760,7 @@ func TestChunkedUpload_ResumeAfterInterrupt(t *testing.T) {
 	}
 
 	// 查询状态
-	statusResp, err := http.Get(url + "/upload/status?upload_id=" + uploadID)
+	statusResp, err := testutil.HTTPGet(url + "/upload/status?upload_id=" + uploadID)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -786,7 +787,7 @@ func TestChunkedUpload_ResumeAfterInterrupt(t *testing.T) {
 
 	// Complete
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}
@@ -818,7 +819,7 @@ func TestChunkedUpload_AlreadyExists_ChecksumMatch(t *testing.T) {
 		"file_checksum": cs,
 	}
 	initJSON, _ := json.Marshal(initReq)
-	resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init: %v", err)
 	}
@@ -855,7 +856,7 @@ func TestChunkedUpload_AlreadyExists_ChecksumMismatch(t *testing.T) {
 		"file_checksum": strings.Repeat("f", 64),
 	}
 	initJSON, _ := json.Marshal(initReq)
-	resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("init: %v", err)
 	}
@@ -876,7 +877,7 @@ func TestChunkedUploadStatus_ByFilename(t *testing.T) {
 
 	uploadChunk(t, url, uploadID, 0, fileChecksum, fileData)
 
-	resp, err := http.Get(url + "/upload/status?filename=status-by-fn.txt")
+	resp, err := testutil.HTTPGet(url + "/upload/status?filename=status-by-fn.txt")
 	if err != nil {
 		t.Fatalf("status by filename: %v", err)
 	}
@@ -911,7 +912,7 @@ func TestChunkedDigestConsistency(t *testing.T) {
 	uploadID := initSessionEx(t, url, "consistency-files.bin", int64(len(data)), chunkSize, totalChunks, cs)
 	uploadChunk(t, url, uploadID, 0, cs, data)
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	z6, cerr := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	z6, cerr := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if cerr != nil {
 		t.Fatalf("complete 请求失败: %v", cerr)
 	}
@@ -955,7 +956,7 @@ func TestChunkedDownload_EmptyFile(t *testing.T) {
 	})
 
 	// 下载空文件（从 offset=0 开始）
-	resp, err := http.Get(url + "/download/chunk?filename=empty.txt&offset=0&length=64")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=empty.txt&offset=0&length=64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,7 +983,7 @@ func TestChunkedDownload_RangeNotSatisfiable(t *testing.T) {
 	})
 
 	// 请求超出文件范围的 offset
-	resp, err := http.Get(url + "/download/chunk?filename=small.txt&offset=100&length=64")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=small.txt&offset=100&length=64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1008,7 +1009,7 @@ func TestChunkedUpload_Resume(t *testing.T) {
 	helperChunkedUploadResumeUploadChunks(t, url, uploadID, chunkSize, fileData, []int{0, 1, 2})
 
 	// 2. 查询 uploadStatus 验证已接收列表
-	statusResp, err := http.Get(url + "/upload/status?upload_id=" + uploadID)
+	statusResp, err := testutil.HTTPGet(url + "/upload/status?upload_id=" + uploadID)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -1033,7 +1034,7 @@ func TestChunkedUpload_Resume(t *testing.T) {
 
 	// 4. uploadComplete -> 验证成功
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}
@@ -1067,7 +1068,7 @@ func helperChunkedUploadResumeUploadChunks(t *testing.T, url, uploadID string, c
 // helperChunkedUploadResumeVerifyDownload 下载已上传文件并核对内容与 checksum 头。
 func helperChunkedUploadResumeVerifyDownload(t *testing.T, url string, fileData []byte, fileChecksum string) {
 	t.Helper()
-	dlResp, err := http.Get(url + "/download?filename=resume-dl-verify.bin")
+	dlResp, err := testutil.HTTPGet(url + "/download?filename=resume-dl-verify.bin")
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -1125,7 +1126,7 @@ func TestChunkedUpload_RetryExhausted(t *testing.T) {
 
 	// complete 验证成功
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": uploadID})
-	cpResp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	cpResp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}
@@ -1155,7 +1156,7 @@ func doUploadInit(t *testing.T, baseURL, filename string, totalSize int64, fileC
 		"file_mod_time": fileModTime,
 	}
 	initJSON, _ := json.Marshal(initReq)
-	resp, err := http.Post(baseURL+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+	resp, err := testutil.HTTPPost(baseURL+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 	if err != nil {
 		t.Fatalf("doUploadInit failed: %v", err)
 	}
@@ -1172,7 +1173,7 @@ func TestMergeAndRenameFile_InvalidPath(t *testing.T) {
 	url, _, cleanup := newTestServer(t, nil)
 	defer cleanup()
 
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, strings.NewReader(`{}`))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1250,7 +1251,7 @@ func TestMergeAndRenameFile_FullFlow(t *testing.T) {
 
 	// 完成上传 -> 触发 mergeAndRenameFile
 	completeBody, _ := json.Marshal(map[string]string{"upload_id": initResp.UploadID})
-	resp, err := http.Post(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
+	resp, err := testutil.HTTPPost(url+"/upload/complete", contentTypeJSON, bytes.NewReader(completeBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1288,7 +1289,7 @@ func TestUploadInit_RejectsNestedUploadID(t *testing.T) {
 			"file_checksum": sha256hex(body),
 		}
 		initJSON, _ := json.Marshal(initReq)
-		resp, err := http.Post(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
+		resp, err := testutil.HTTPPost(url+"/upload/init", contentTypeJSON, bytes.NewReader(initJSON))
 		if err != nil {
 			t.Fatalf("init %q: %v", bad, err)
 		}

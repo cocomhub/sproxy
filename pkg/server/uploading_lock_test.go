@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -366,7 +367,7 @@ func uploadLockChunk(t *testing.T, baseURL, uploadID string, data []byte, checks
 	if err = mw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("chunk: %v", err)
 	}

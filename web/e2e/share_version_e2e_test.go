@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -123,7 +124,7 @@ func readShareToken(t *testing.T, page playwright.Page) string {
 // assertPublicShare Go 侧最强行证：GET /s/{token} 无认证返回文件字节 + Content-Disposition。
 func assertPublicShare(t *testing.T, baseURL, token string, wantBody []byte) {
 	t.Helper()
-	sresp, err := http.Get(baseURL + "/s/" + token)
+	sresp, err := testutil.HTTPGet(baseURL + "/s/" + token)
 	if err != nil {
 		t.Fatalf("公链请求失败: %v", err)
 	}

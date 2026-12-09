@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
@@ -203,7 +204,7 @@ type versionListResp struct {
 
 func listVersionsJSON(t *testing.T, baseURL, filename string) versionListResp {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/versions?filename=" + filename)
+	resp, err := testutil.HTTPGet(baseURL + "/api/versions?filename=" + filename)
 	if err != nil {
 		t.Fatalf("list versions: %v", err)
 	}
@@ -303,7 +304,7 @@ func helperVersioningFollowsUserVolume_restore(t *testing.T, url string, dirs []
 	// restoreVersion 同卷把版本拷回 disk2 user 桶。
 	verID := listed.Versions[0].VersionID
 	restoreURL := fmt.Sprintf("%s/api/versions/restore?filename=f.txt&version_id=%d", url, verID)
-	resp, err := http.Post(restoreURL, contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(restoreURL, contentTypeJSON, nil)
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -402,7 +403,7 @@ func chunkedVolumeServer(t *testing.T, actor string, volumes []VolumeConfig) (st
 func chunkedPost(t *testing.T, baseURL, path string, payload any) (int, []byte) {
 	t.Helper()
 	data, _ := json.Marshal(payload)
-	resp, err := http.Post(baseURL+path, contentTypeJSON, bytes.NewReader(data))
+	resp, err := testutil.HTTPPost(baseURL+path, contentTypeJSON, bytes.NewReader(data))
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
@@ -443,7 +444,7 @@ func chunkedUpload(t *testing.T, baseURL, filename string, fileData []byte) {
 	part, _ := mw.CreateFormFile("chunk", "00000.chunk")
 	_, _ = part.Write(fileData)
 	_ = mw.Close()
-	resp, err := http.Post(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(baseURL+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("chunk: %v", err)
 	}
@@ -540,7 +541,7 @@ func TestChunkedUpload_RecoverDisk2SessionResumes(t *testing.T) {
 	part, _ := mw.CreateFormFile("chunk", "00000.chunk")
 	_, _ = part.Write(fileData[:10])
 	_ = mw.Close()
-	resp, err := http.Post(ts.URL+"/upload/chunk", mw.FormDataContentType(), &buf)
+	resp, err := testutil.HTTPPost(ts.URL+"/upload/chunk", mw.FormDataContentType(), &buf)
 	if err != nil {
 		t.Fatalf("chunk 0: %v", err)
 	}
@@ -576,7 +577,7 @@ func TestChunkedUpload_RecoverDisk2SessionResumes(t *testing.T) {
 	part2, _ := mw2.CreateFormFile("chunk", "00001.chunk")
 	_, _ = part2.Write(fileData[10:])
 	_ = mw2.Close()
-	resp2, err := http.Post(ts2.URL+"/upload/chunk", mw2.FormDataContentType(), &buf2)
+	resp2, err := testutil.HTTPPost(ts2.URL+"/upload/chunk", mw2.FormDataContentType(), &buf2)
 	if err != nil {
 		t.Fatalf("chunk 1 (续传): %v", err)
 	}

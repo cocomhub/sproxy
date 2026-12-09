@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // user_io_converge_e2e_test.go —— 读/写面经「用户可见入口」的**加密卷 e2e 回归**
@@ -50,7 +52,7 @@ func TestArchive_EncryptedVolumeContainsPlaintext(t *testing.T) {
 		t.Fatalf("upload enc.txt = %d, want 2xx", st)
 	}
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["enc.txt"]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["enc.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

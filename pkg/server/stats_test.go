@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
 
@@ -31,7 +32,7 @@ func TestStats_Empty(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/stats")
+	resp, err := testutil.HTTPGet(url + "/api/stats")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestStats_AfterUpload(t *testing.T) {
 		"X-File-Checksum": sha256hex(body),
 	})
 
-	resp, err := http.Get(url + "/api/stats")
+	resp, err := testutil.HTTPGet(url + "/api/stats")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestStats_Fields(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/stats")
+	resp, err := testutil.HTTPGet(url + "/api/stats")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestStats_StorageFields(t *testing.T) {
 		cfg.MaxStorageBytes = 100 * 1024 * 1024 // 100 MiB
 	})
 
-	resp, err := http.Get(url + "/api/stats")
+	resp, err := testutil.HTTPGet(url + "/api/stats")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,16 +14,17 @@ package server
 
 import (
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // metricsBody 取一次 /metrics 文本。
 func metricsBody(t *testing.T, ts *httptest.Server) string {
 	t.Helper()
-	resp, err := http.Get(ts.URL + "/metrics")
+	resp, err := testutil.HTTPGet(ts.URL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/authn/sproxyauth"
 
@@ -332,7 +333,7 @@ func TestAuthSeam_LoopbackPassThrough_HTTP(t *testing.T) {
 		opts.AllowInsecureLoopback = noAuth.AllowInsecureLoopback
 	})
 
-	resp, err := http.Get(url + "/api/files")
+	resp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("GET /api/files: %v", err)
 	}
@@ -578,7 +579,7 @@ func TestAuthSeam_EmptyChain_RespectedReplace(t *testing.T) {
 	})
 
 	// 回环来源（httptest 恒回环）→ handleNoCredentials 兜底直通 → 200。
-	resp, err := http.Get(url + "/api/files")
+	resp, err := testutil.HTTPGet(url + "/api/files")
 	if err != nil {
 		t.Fatalf("GET /api/files: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/client"
@@ -82,7 +83,7 @@ func newRoleE2EServer(t *testing.T, ring *accesskey.Ring, store *accesskey.Crede
 // registerViaRealHTTP 用真实 HTTP 客户端注册（RemoteAddr 天然来自回环）并返回注册响应。
 func registerViaRealHTTP(t *testing.T, url string) roleE2ERegistered {
 	t.Helper()
-	resp, err := http.Post(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(`{"owner":"role-e2e"}`))
+	resp, err := testutil.HTTPPost(url+"/api/credentials/register", contentTypeJSON, strings.NewReader(`{"owner":"role-e2e"}`))
 	if err != nil {
 		t.Fatalf("register POST: %v", err)
 	}

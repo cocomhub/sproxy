@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func TestVersion_ListVersions_Disabled(t *testing.T) {
@@ -26,7 +27,7 @@ func TestVersion_ListVersions_Disabled(t *testing.T) {
 		"X-File-Checksum": sha256hex(body),
 	})
 
-	resp, err := http.Get(url + "/api/versions?filename=test.txt")
+	resp, err := testutil.HTTPGet(url + "/api/versions?filename=test.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestVersion_ListVersions_NoVersions(t *testing.T) {
 		cfg.Versioning.MaxVersions = 10
 	})
 
-	resp, err := http.Get(url + "/api/versions?filename=nonexistent.txt")
+	resp, err := testutil.HTTPGet(url + "/api/versions?filename=nonexistent.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestVersion_CreateAndList(t *testing.T) {
 	})
 
 	// List versions
-	resp, err := http.Get(url + "/api/versions?filename=ver.txt")
+	resp, err := testutil.HTTPGet(url + "/api/versions?filename=ver.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestVersion_Restore(t *testing.T) {
 	})
 
 	// List versions
-	resp, err := http.Get(url + "/api/versions?filename=restore.txt")
+	resp, err := testutil.HTTPGet(url + "/api/versions?filename=restore.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestVersion_Restore(t *testing.T) {
 	// Restore first version
 	versionID := listResult.Versions[0].VersionID
 	restoreURL := fmt.Sprintf("%s/api/versions/restore?filename=restore.txt&version_id=%d", url, versionID)
-	resp2, err := http.Post(restoreURL, contentTypeJSON, nil)
+	resp2, err := testutil.HTTPPost(restoreURL, contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestVersion_MissingFilename(t *testing.T) {
 		cfg.Versioning.Enabled = true
 	})
 
-	resp, err := http.Get(url + "/api/versions")
+	resp, err := testutil.HTTPGet(url + "/api/versions")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestDeleteVersion_HappyPath(t *testing.T) {
 	})
 
 	// List versions to get a version_id
-	resp, err := http.Get(url + "/api/versions?filename=delver.txt")
+	resp, err := testutil.HTTPGet(url + "/api/versions?filename=delver.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestRestoreVersionHandler_DisabledVersioning(t *testing.T) {
 	cfg.Versioning.Enabled = false
 	cfgPtr.Store(cfg)
 
-	resp, err := http.Post(url+"/api/versions/restore?filename=test.txt&version_id=1", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(url+"/api/versions/restore?filename=test.txt&version_id=1", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +322,7 @@ func TestRestoreVersionHandler_MissingParams(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/versions/restore?version_id=1", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(url+"/api/versions/restore?version_id=1", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestRestoreVersionHandler_MissingParams(t *testing.T) {
 		t.Errorf("expected 400 for missing filename, got %d", resp.StatusCode)
 	}
 
-	resp, err = http.Post(url+"/api/versions/restore?filename=test.txt", contentTypeJSON, nil)
+	resp, err = testutil.HTTPPost(url+"/api/versions/restore?filename=test.txt", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +547,7 @@ func assertVersionDeleteTraversal404(t *testing.T, baseURL, filename, versionID,
 // assertVersionListExcludesNonPositive 列出版本并断言：至少 1 个正 ID（覆盖写产生），且无非正 ID 条目。
 func assertVersionListExcludesNonPositive(t *testing.T, baseURL, filename string) {
 	t.Helper()
-	listResp, lerr := http.Get(baseURL + "/api/versions?filename=" + filename)
+	listResp, lerr := testutil.HTTPGet(baseURL + "/api/versions?filename=" + filename)
 	if lerr != nil {
 		t.Fatalf("list versions: %v", lerr)
 	}

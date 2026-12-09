@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 )
 
@@ -121,7 +122,7 @@ func TestHandler_HealthzRoute(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/healthz")
+	resp, err := testutil.HTTPGet(srv.URL + "/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestHandler_VersionRoute(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/version")
+	resp, err := testutil.HTTPGet(srv.URL + "/version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestHandler_UploadRouteRequiresAuth(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/upload", "multipart/form-data", nil)
+	resp, err := testutil.HTTPPost(srv.URL+"/upload", "multipart/form-data", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

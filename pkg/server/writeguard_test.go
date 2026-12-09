@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/leader"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // newTestServerWithWriteGuard 启动带 WriteGuard 的测试服务器。
@@ -54,7 +55,7 @@ func newTestServerWithWriteGuard(t *testing.T, modifyCfg func(*Config), guard *l
 func TestWriteGuard_NilAllowsWrites(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServerWithWriteGuard(t, nil, nil)
-	resp, err := http.Post(ts.URL+"/api/notify/test", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/notify/test", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatalf("POST /api/notify/test: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestWriteGuard_MasterAllowsWrites(t *testing.T) {
 	guard.SetLeader(true)
 	ts, _ := newTestServerWithWriteGuard(t, nil, guard)
 
-	resp, err := http.Post(ts.URL+"/api/notify/test", contentTypeJSON, nil)
+	resp, err := testutil.HTTPPost(ts.URL+"/api/notify/test", contentTypeJSON, nil)
 	if err != nil {
 		t.Fatalf("POST /api/notify/test: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestWriteGuard_ReadFaceUnchanged(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			t.Parallel()
-			resp, err := http.Get(ts.URL + tc.path)
+			resp, err := testutil.HTTPGet(ts.URL + tc.path)
 			if err != nil {
 				t.Fatalf("GET %s: %v", tc.path, err)
 			}

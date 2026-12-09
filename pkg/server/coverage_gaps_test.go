@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // ---- batchRename 覆盖率 ----
@@ -28,7 +29,7 @@ import (
 // doBatchRename POST /api/batch/rename 并解码响应。
 func doBatchRename(t *testing.T, url, reqBody string) (int, files.BatchResponse) {
 	t.Helper()
-	resp, err := http.Post(url+"/api/batch/rename", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/batch/rename", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestBatchRename_InvalidJSON(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/batch/rename", contentTypeJSON, strings.NewReader("not json"))
+	resp, err := testutil.HTTPPost(url+"/api/batch/rename", contentTypeJSON, strings.NewReader("not json"))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestBatchRename_EmptyOperations(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/batch/rename", contentTypeJSON, strings.NewReader(`{"operations":[]}`))
+	resp, err := testutil.HTTPPost(url+"/api/batch/rename", contentTypeJSON, strings.NewReader(`{"operations":[]}`))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -174,7 +175,7 @@ func TestBatchDelete_InvalidJSON(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/batch/delete", contentTypeJSON, strings.NewReader("not json"))
+	resp, err := testutil.HTTPPost(url+"/api/batch/delete", contentTypeJSON, strings.NewReader("not json"))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestBatchDelete_EmptyFiles(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/batch/delete", contentTypeJSON, strings.NewReader(`{"files":[]}`))
+	resp, err := testutil.HTTPPost(url+"/api/batch/delete", contentTypeJSON, strings.NewReader(`{"files":[]}`))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -206,7 +207,7 @@ func TestBatchDelete_MissingChecksum(t *testing.T) {
 	uploadFile(t, url, "nocheck.txt", body, map[string]string{"X-File-Checksum": sha256hex(body)})
 
 	reqBody := `{"files":[{"filename":"nocheck.txt"}]}`
-	resp, err := http.Post(url+"/api/batch/delete", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/batch/delete", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -251,7 +252,7 @@ func TestHealthz_UploadStoreStopped(t *testing.T) {
 	ts := httptest.NewServer(h.Handler())
 	t.Cleanup(ts.Close)
 
-	resp, err := http.Get(ts.URL + "/healthz")
+	resp, err := testutil.HTTPGet(ts.URL + "/healthz")
 	if err != nil {
 		t.Fatalf("healthz: %v", err)
 	}
@@ -308,7 +309,7 @@ func TestDownload_OpenFileError(t *testing.T) {
 		}
 		t.Cleanup(func() { os.Chmod(filePath, 0644) })
 
-		resp, err := http.Get(url + "/download?filename=downloadable.txt")
+		resp, err := testutil.HTTPGet(url + "/download?filename=downloadable.txt")
 		if err != nil {
 			t.Fatalf("download: %v", err)
 		}
@@ -427,7 +428,7 @@ func TestUpload_ParseMultipartBodyLarge(t *testing.T) {
 
 	// 发送一个巨大的 body 触发 MaxBytesReader
 	largeBody := bytes.Repeat([]byte("A"), 100<<20+1) // >100MB
-	resp, err := http.Post(url+"/upload?filename=large.txt", "application/octet-stream",
+	resp, err := testutil.HTTPPost(url+"/upload?filename=large.txt", "application/octet-stream",
 		bytes.NewReader(largeBody))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)

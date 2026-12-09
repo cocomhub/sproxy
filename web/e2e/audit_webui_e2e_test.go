@@ -123,7 +123,7 @@ func createUserVolume(t *testing.T, baseURL, name, typ, extraJSON string) (int, 
 // volumesFromAPI GET /api/volumes 并返回卷名集合。
 func volumesFromAPI(t *testing.T, baseURL string) []string {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/volumes")
+	resp, err := testutil.HTTPGet(baseURL + "/api/volumes")
 	if err != nil {
 		t.Fatalf("GET /api/volumes: %v", err)
 	}

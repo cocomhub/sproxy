@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestDeleteVersion_TOCTOU_ReplaceBeforeDelete 验证：定位 v1 后、删除前把 v1 所在
@@ -44,7 +45,7 @@ func TestDeleteVersion_TOCTOU_ReplaceBeforeDelete(t *testing.T) {
 		"X-File-Checksum": sha256hex(body2),
 	})
 
-	listResp, err := http.Get(url + "/api/versions?filename=toctou.txt")
+	listResp, err := testutil.HTTPGet(url + "/api/versions?filename=toctou.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestDeleteVersion_TOCTOU_ReplaceBeforeDelete(t *testing.T) {
 	}
 
 	// 同目录 v2 版本不受影响（列表仍在）。
-	listResp2, err := http.Get(url + "/api/versions?filename=toctou.txt")
+	listResp2, err := testutil.HTTPGet(url + "/api/versions?filename=toctou.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

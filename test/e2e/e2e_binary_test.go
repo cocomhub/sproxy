@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,7 +217,7 @@ func TestE2E_Binary_UploadDownloadDelete(t *testing.T) {
 	baseURL := fmt.Sprintf("http://%s", addr)
 	healthOK := false
 	testutil.WaitFor(t, 30*time.Second, func() bool {
-		resp, err := http.Get(baseURL + "/healthz")
+		resp, err := testutil.HTTPGet(baseURL + "/healthz")
 		if err != nil {
 			return false
 		}

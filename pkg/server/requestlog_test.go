@@ -18,6 +18,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/telemetry"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func doThroughMiddleware(h *Handlers, method, path, traceparent string) (*httptest.ResponseRecorder, *bytes.Buffer) {
@@ -197,7 +198,7 @@ func TestRecoverMiddleware_PanicBecomes500(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler)
 	t.Cleanup(ts.Close)
 
-	resp, err := http.Get(ts.URL + "/boom")
+	resp, err := testutil.HTTPGet(ts.URL + "/boom")
 	if err != nil {
 		t.Fatalf("panic 请求应返回 500 而不是断开连接：%v", err)
 	}
@@ -206,7 +207,7 @@ func TestRecoverMiddleware_PanicBecomes500(t *testing.T) {
 		t.Fatalf("panic 请求状态码 = %d，期望 500", resp.StatusCode)
 	}
 	// 服务仍可用。
-	okResp, err := http.Get(ts.URL + "/ok")
+	okResp, err := testutil.HTTPGet(ts.URL + "/ok")
 	if err != nil {
 		t.Fatalf("panic 后服务不可用：%v", err)
 	}
@@ -228,7 +229,7 @@ func TestRecoverMiddleware_RecordsError(t *testing.T) {
 	ts := httptest.NewServer(h.recoverMiddleware(mux))
 	t.Cleanup(ts.Close)
 
-	if resp, err := http.Get(ts.URL + "/boom"); err == nil {
+	if resp, err := testutil.HTTPGet(ts.URL + "/boom"); err == nil {
 		_ = resp.Body.Close()
 	}
 	got := buf.String()
@@ -254,7 +255,7 @@ func TestRecoverMiddleware_RepanicsAbortHandler(t *testing.T) {
 	ts := httptest.NewServer(h.recoverMiddleware(mux))
 	t.Cleanup(ts.Close)
 
-	resp, err := http.Get(ts.URL + "/abort")
+	resp, err := testutil.HTTPGet(ts.URL + "/abort")
 	if err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -277,7 +278,7 @@ func TestRecoverMiddleware_CountsExactlyOnce(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	for range 3 {
-		if resp, err := http.Get(srv.URL + "/boom"); err == nil {
+		if resp, err := testutil.HTTPGet(srv.URL + "/boom"); err == nil {
 			_ = resp.Body.Close()
 		}
 	}

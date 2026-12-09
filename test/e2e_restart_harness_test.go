@@ -135,7 +135,7 @@ func (e *restartEnv) boot(t *testing.T) {
 
 	ok := false
 	testutil.WaitFor(t, 30*time.Second, func() bool {
-		resp, err := http.Get(e.baseURL + "/healthz")
+		resp, err := testutil.HTTPGet(e.baseURL + "/healthz")
 		if err != nil {
 			return false
 		}

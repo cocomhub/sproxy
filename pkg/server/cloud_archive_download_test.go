@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/cloud"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // writeCloudArchive 在 <storageRoot>/<tenant>/archive/ 下写入名为 name 的归档文件。
@@ -44,7 +45,7 @@ func TestDownloadCloudArchive_Success(t *testing.T) {
 	content := []byte("gzip-tar-archive-bytes")
 	writeCloudArchive(t, cfgPtr, "", "test-archive.tar.gz", content)
 
-	resp, err := http.Get(url + "/download?filename=test-archive.tar.gz&kind=cloud_archive")
+	resp, err := testutil.HTTPGet(url + "/download?filename=test-archive.tar.gz&kind=cloud_archive")
 	if err != nil {
 		t.Fatalf("get archive: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestDownloadCloudArchive_Chunk(t *testing.T) {
 	writeCloudArchive(t, cfgPtr, "", "chunked.tar.gz", content)
 
 	// 请求第一片（offset=0, length=4096）
-	resp, err := http.Get(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=0&length=4096")
+	resp, err := testutil.HTTPGet(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=0&length=4096")
 	if err != nil {
 		t.Fatalf("get chunk: %v", err)
 	}
@@ -130,7 +131,7 @@ func TestDownloadCloudArchive_Chunk(t *testing.T) {
 	}
 
 	// 请求中段（offset=4096, length=4096）
-	resp2, err := http.Get(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=4096&length=4096")
+	resp2, err := testutil.HTTPGet(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=4096&length=4096")
 	if err != nil {
 		t.Fatalf("get chunk2: %v", err)
 	}
@@ -144,7 +145,7 @@ func TestDownloadCloudArchive_Chunk(t *testing.T) {
 	}
 
 	// 请求尾片（超出剩余长度应截断）
-	resp3, err := http.Get(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=8192&length=4096")
+	resp3, err := testutil.HTTPGet(url + "/download/chunk?filename=chunked.tar.gz&kind=cloud_archive&offset=8192&length=4096")
 	if err != nil {
 		t.Fatalf("get chunk3: %v", err)
 	}
@@ -200,7 +201,7 @@ func TestDownloadCloudArchive_InvalidNames(t *testing.T) {
 	}
 	for _, name := range cases {
 		t.Run("name="+name, func(t *testing.T) {
-			resp, err := http.Get(url + "/download?filename=" + name + "&kind=cloud_archive")
+			resp, err := testutil.HTTPGet(url + "/download?filename=" + name + "&kind=cloud_archive")
 			if err != nil {
 				t.Fatalf("get: %v", err)
 			}
@@ -220,7 +221,7 @@ func TestDownloadCloudArchive_UnknownKind(t *testing.T) {
 
 	for _, kind := range []string{"foo", "internal", "versions", "__cloud__"} {
 		t.Run("kind="+kind, func(t *testing.T) {
-			resp, err := http.Get(url + "/download?filename=x.tar.gz&kind=" + kind)
+			resp, err := testutil.HTTPGet(url + "/download?filename=x.tar.gz&kind=" + kind)
 			if err != nil {
 				t.Fatalf("get: %v", err)
 			}
@@ -237,7 +238,7 @@ func TestDownloadCloudArchive_NotFound(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/download?filename=nonexistent.tar.gz&kind=cloud_archive")
+	resp, err := testutil.HTTPGet(url + "/download?filename=nonexistent.tar.gz&kind=cloud_archive")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -255,7 +256,7 @@ func TestDownloadCloudArchive_EmptyKindRejectsInternal(t *testing.T) {
 	writeCloudArchive(t, cfgPtr, "", "x.tar.gz", []byte("x"))
 
 	// 直接传完整内部路径（不带 kind）必须 400（.__ 前缀段由 UserRel/ValidSegmentName 拒绝）
-	resp, err := http.Get(url + "/download?filename=" + ".__internal__/x.tar.gz")
+	resp, err := testutil.HTTPGet(url + "/download?filename=" + ".__internal__/x.tar.gz")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -279,7 +280,7 @@ func TestDownloadCloudArchive_NormalDownloadStillWorks(t *testing.T) {
 		t.Fatalf("write normal file: %v", err)
 	}
 
-	resp, err := http.Get(url + "/download?filename=normal.txt")
+	resp, err := testutil.HTTPGet(url + "/download?filename=normal.txt")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -301,7 +302,7 @@ func TestDownloadCloudArchive_RequiresAuth(t *testing.T) {
 	writeCloudArchive(t, cfgPtr, testAccessKey, "auth-archive.tar.gz", []byte("auth-content"))
 
 	// 未签名 → 401
-	resp, err := http.Get(url + "/download?filename=auth-archive.tar.gz&kind=cloud_archive")
+	resp, err := testutil.HTTPGet(url + "/download?filename=auth-archive.tar.gz&kind=cloud_archive")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

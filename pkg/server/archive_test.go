@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 func TestArchive_SingleFile(t *testing.T) {
@@ -27,7 +29,7 @@ func TestArchive_SingleFile(t *testing.T) {
 		"X-File-Checksum": sha256hex(body),
 	})
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["test.txt"]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["test.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func TestArchive_MultipleFiles(t *testing.T) {
 		"X-File-Path":     "sub/c.txt",
 	})
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["a.txt","b.txt","sub/c.txt"]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["a.txt","b.txt","sub/c.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +126,7 @@ func TestArchive_InvalidPath(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["../etc/passwd"]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":["../etc/passwd"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +146,7 @@ func TestArchive_RejectsInternalDirSource(t *testing.T) {
 		`{"files":[".__cloud__/some/file.bin"]}`,
 		`{"files":["dir/.__versions__/v1"]}`,
 	} {
-		resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(files))
+		resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(files))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +161,7 @@ func TestArchive_EmptyFiles(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":[]}`))
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON, strings.NewReader(`{"files":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +184,7 @@ func TestArchiveDir_Success(t *testing.T) {
 		"X-File-Path":     "mydir/sub/b.txt",
 	})
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=mydir")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=mydir")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +224,7 @@ func TestArchiveDir_NotFound(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=nonexistent")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=nonexistent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +243,7 @@ func TestArchiveDir_NotADir(t *testing.T) {
 		"X-File-Checksum": sha256hex(body),
 	})
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=afile.txt")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=afile.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +257,7 @@ func TestArchiveDir_EmptyDirname(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, nil)
 
-	resp, err := http.Get(url + "/api/archive-dir?dirname=")
+	resp, err := testutil.HTTPGet(url + "/api/archive-dir?dirname=")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +283,7 @@ func TestArchive_PreservesMTime(t *testing.T) {
 	}
 	originalMTime := info.ModTime()
 
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON,
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON,
 		strings.NewReader(`{"files":["test.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +346,7 @@ func TestArchive_RejectsSymlinkEscape(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(link) })
 
 	// 归档通过符号链接指向的外部文件
-	resp, err := http.Post(url+"/api/archive", contentTypeJSON,
+	resp, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON,
 		strings.NewReader(`{"files":["evil/secret.txt"]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +362,7 @@ func TestArchive_RejectsSymlinkEscape(t *testing.T) {
 	if wErr := os.WriteFile(filepath.Join(userDir, "good.txt"), []byte("good"), 0o644); wErr != nil {
 		t.Fatal(wErr)
 	}
-	resp2, err := http.Post(url+"/api/archive", contentTypeJSON,
+	resp2, err := testutil.HTTPPost(url+"/api/archive", contentTypeJSON,
 		strings.NewReader(`{"files":["good.txt"]}`))
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
@@ -159,7 +160,7 @@ func TestShareCreate_PublishesEvent(t *testing.T) {
 
 	// 创建分享。
 	reqBody := `{"filename":"shared.txt","ttl":"1h"}`
-	resp, err := http.Post(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
+	resp, err := testutil.HTTPPost(url+"/api/shares", contentTypeJSON, strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("create share: %v", err)
 	}

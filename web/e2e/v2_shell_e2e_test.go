@@ -76,7 +76,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	defer stop()
 
 	// 播种一个真实目录，验证 P1a 列表与面包屑（测试实例允许 loopback 匿名）。
-	resp, mkErr := http.Post(baseURL+"/mkdir?dirname=v2demo", "", nil)
+	resp, mkErr := testutil.HTTPPost(baseURL+"/mkdir?dirname=v2demo", "", nil)
 	if mkErr != nil {
 		t.Fatalf("seed mkdir: %v", mkErr)
 	}
@@ -98,7 +98,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 等待任务真实进入 failed（服务端异步；最多 60s），后续 UI 断言不再受调度延迟影响。
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		listResp, lerr := http.Get(baseURL + "/api/cloud/tasks?limit=200")
+		listResp, lerr := testutil.HTTPGet(baseURL + "/api/cloud/tasks?limit=200")
 		if lerr == nil {
 			var payload struct {
 				Tasks []struct {
@@ -1855,7 +1855,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("分享链接缺失")
 	}
 	// 缺口令 → 401；正确口令 → 200 且拿到内容。
-	noPw, getErr := http.Get(shareLink)
+	noPw, getErr := testutil.HTTPGet(shareLink)
 	if getErr != nil {
 		t.Fatalf("匿名访问分享: %v", getErr)
 	}
@@ -1863,7 +1863,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if noPw.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("缺口令应 401，got %d", noPw.StatusCode)
 	}
-	withPw, pwErr := http.Get(shareLink + "?password=e2epw")
+	withPw, pwErr := testutil.HTTPGet(shareLink + "?password=e2epw")
 	if pwErr != nil {
 		t.Fatalf("带口令访问: %v", pwErr)
 	}
@@ -2045,7 +2045,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	// 等任务完成（服务端异步），再回到传输页用 UI 预览。
 	pvDeadline := time.Now().Add(60 * time.Second)
 	for {
-		listResp, lerr := http.Get(baseURL + "/api/cloud/tasks?limit=200")
+		listResp, lerr := testutil.HTTPGet(baseURL + "/api/cloud/tasks?limit=200")
 		done := false
 		if lerr == nil {
 			var payload struct {

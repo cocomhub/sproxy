@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // TestVersionGC_RetentionReclaimsOverwrittenContent 覆盖写 → 旧版本按保留期被回收。
@@ -85,7 +87,7 @@ func TestVersionGC_RetentionReclaimsOverwrittenContent(t *testing.T) {
 		t.Fatalf("保留期到期后版本应被 GC 删除，仍有 %d 个 ⇒ 卷会无限增长", got)
 	}
 	// GC 只清历史版本，当前文件必须仍在且内容为 B。
-	resp, err := http.Get(ts.URL + "/download?filename=" + name)
+	resp, err := testutil.HTTPGet(ts.URL + "/download?filename=" + name)
 	if err != nil {
 		t.Fatalf("GC 后下载当前文件: %v", err)
 	}
@@ -98,7 +100,7 @@ func TestVersionGC_RetentionReclaimsOverwrittenContent(t *testing.T) {
 // countVersionsHTTP 通过生产接口读版本数（同时验证列表面与 GC 的一致性）。
 func countVersionsHTTP(t *testing.T, baseURL, filename string) int {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/versions?filename=" + filename)
+	resp, err := testutil.HTTPGet(baseURL + "/api/versions?filename=" + filename)
 	if err != nil {
 		t.Fatalf("list versions: %v", err)
 	}
