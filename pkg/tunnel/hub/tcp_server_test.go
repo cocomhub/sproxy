@@ -85,12 +85,10 @@ func TestHubTCP_RegisterViaTCP(t *testing.T) {
 	rt, hubAddr := startHubTCP(t, ctx, []accesskey.KeyPair{{Key: testAccessKey, Secret: testAccessKeySecret}})
 	_, _ = registerLeafTCP(t, ctx, hubAddr, "leaf-tcp", testAccessKey, testAccessKeySecret)
 
-	if !rt.Has("leaf-tcp") {
-		t.Fatal("expected leaf-tcp to be registered via TCP")
-	}
-	if info, ok := rt.LookupInfo("leaf-tcp"); !ok {
-		t.Fatal("expected LookupInfo to find leaf-tcp")
-	} else if info.Addr != "127.0.0.1:0" {
+	// 有界等待：hub 先回发 REG_OK、再入路由表（见 handleRegisteredConnection 的顺序说明），
+	// 内存/TCP 管道上不保证「客户端读到 ACK」时入表已完成。
+	info := tcpWaitRegistered(t, rt, "leaf-tcp")
+	if info.Addr != "127.0.0.1:0" {
 		t.Fatalf("expected addr 127.0.0.1:0, got %q", info.Addr)
 	}
 }
@@ -180,9 +178,8 @@ func TestHubTCP_DisconnectRemovesNode(t *testing.T) {
 	rt, hubAddr := startHubTCP(t, ctx, []accesskey.KeyPair{{Key: testAccessKey, Secret: testAccessKeySecret}})
 	conn, m := registerLeafTCP(t, ctx, hubAddr, "leaf-disc", testAccessKey, testAccessKeySecret)
 
-	if !rt.Has("leaf-disc") {
-		t.Fatal("expected leaf-disc registered before disconnect")
-	}
+	// 有界等待：REG_OK 先于入表（见 handleRegisteredConnection 的顺序说明）。
+	tcpWaitRegistered(t, rt, "leaf-disc")
 	// 关闭连接（mux.Close 关闭底层 conn），hub 的 HandleConn 应感知并移除节点
 	_ = m.Close()
 	_ = conn.Close()
@@ -269,10 +266,28 @@ func registerLeafKeepAlive(ctx context.Context, hubAddr, nodeID string) (xfer.Co
 	return conn, nil
 }
 
+// tcpWaitRegistered 等待节点进入路由表并返回其 NodeInfo（有界）。
+//
+// 为什么需要：hub 的顺序是「**先回发 REG_OK、再入表**」（反过来对端的 mux 帧会被当成
+// ACK 读走），两步之间只有几条指令，但内存/TCP 管道上不保证客户端读到 ACK 时入表已完成。
+// 本包是外部测试包（hub_test），拿不到 hub 包内的同名 helper，故这里复用本包的
+// testutil.WaitFor 口径自建一份。
+func tcpWaitRegistered(t *testing.T, rt *hub.MeshRouteTable, id string) hub.NodeInfo {
+	t.Helper()
+	var info hub.NodeInfo
+	// 窗口用 ScaleTimeout：-race / 高负载下 30s 也需要放大（R63 门禁）。
+	testutil.WaitFor(t, testutil.ScaleTimeout(30*time.Second), func() bool {
+		var ok bool
+		info, ok = rt.LookupInfo(hub.NodeID(id))
+		return ok
+	}, "节点 "+id+" 未进入路由表")
+	return info
+}
+
 // tcpWaitAllRegistered 轮询等待并发注册的 n 个节点全部进入路由表并逐节点断言。
 func tcpWaitAllRegistered(t *testing.T, rt *hub.MeshRouteTable, n int) {
 	t.Helper()
-	testutil.WaitFor(t, 30*time.Second, func() bool { return tcpAllNodesRegistered(rt, n) },
+	testutil.WaitFor(t, testutil.ScaleTimeout(30*time.Second), func() bool { return tcpAllNodesRegistered(rt, n) },
 		"并发注册后所有节点都应进入路由表")
 	for i := range n {
 		id := string(rune('n' + i))
