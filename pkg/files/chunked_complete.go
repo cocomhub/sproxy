@@ -236,7 +236,9 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	// 任务 8 O-1：覆盖动作记审计（沿用 upload_handler 覆盖写审计写法，Action=overwrite）。
 	// 与单次上传的差异见 backupCompleteVersion。rename 前 stat 旧文件大小（覆盖写）；新文件
 	// 场景 old=0。
-	overwrote, prev := s.backupCompleteVersion(r.Context(), tnt, rel, owner, session.Filename)
+	// 用 mergeCtx（WithoutCancel）而不是 r.Context()：客户端断连后 complete 仍会继续
+	// rename/转存，版本备份与覆盖写审计不能被请求取消跳过（否则旧版本静默丢失）。
+	overwrote, prev := s.backupCompleteVersion(mergeCtx, tnt, rel, owner, session.Filename)
 	finalChecksum := session.FileChecksum
 	// at-rest 加密卷：在途明文（可续传）在 finalize 单遍加密落位——raw rename 会把明文
 	// 直接落盘（at-rest 加密被绕过、/download 解密失败 = 文件不可读，评审 P0 的分块上传面）。
@@ -264,7 +266,7 @@ func (s *Service) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	// UI）：由 pkg/server 的 TestCompleteOverwriteReleaseUsage 钉住（断言恰好一条 overwrite
 	// 审计及其全部字段）。
 	if overwrote {
-		s.rt.recordFileAudit(r.Context(), "overwrite", session.Filename, auditResultSuccess, "分块上传覆盖现有文件（版本已保存）")
+		s.rt.recordFileAudit(mergeCtx, "overwrite", session.Filename, auditResultSuccess, "分块上传覆盖现有文件（版本已保存）")
 	}
 
 	s.recordCompleteMetadata(owner, uploadID, session, finalChecksum)
