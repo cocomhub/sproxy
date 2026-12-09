@@ -384,7 +384,9 @@ func (s *Service) chunkReadParams(w http.ResponseWriter, root *storage.Root, dp 
 			s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 			return 0, 0, false
 		} else {
-			s.rt.logger().Warn("分块下载 stat（密文）失败", "file_name", dp.Filename, "error", e.Error())
+			s.rt.logger().Error("分块下载 stat（密文）失败", "file_name", dp.Filename, "error", e.Error())
+			s.sendJSON(w, UploadResponse{Success: false, Message: errMsgAccessFile}, http.StatusInternalServerError)
+			return 0, 0, false
 		}
 	} else if ls, e := root.LogicalSize(dp.Rel); e == nil {
 		fileSize = ls
@@ -392,7 +394,9 @@ func (s *Service) chunkReadParams(w http.ResponseWriter, root *storage.Root, dp 
 		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 		return 0, 0, false
 	} else {
-		s.rt.logger().Warn("分块下载 stat（逻辑大小）失败", "file_name", dp.Filename, "error", e.Error())
+		s.rt.logger().Error("分块下载 stat（逻辑大小）失败", "file_name", dp.Filename, "error", e.Error())
+		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgAccessFile}, http.StatusInternalServerError)
+		return 0, 0, false
 	}
 	if offset >= fileSize {
 		if fileSize == 0 && offset == 0 {

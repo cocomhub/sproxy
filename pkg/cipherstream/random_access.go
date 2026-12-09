@@ -16,6 +16,7 @@ package cipherstream
 // 这些能力此前在 pkg/storage 里另有一份自实现（encrypted_root.go / root.go），已收敛到此处。
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
@@ -150,6 +151,16 @@ func (r *Reader) readBlockSkip(l, skip int64) error {
 // 格式：`[magic][4B chunk]` 重复 `[4B l][nonce|ct|tag]`，其中 `l = SealOverhead + 明文长`。
 // magic 用于定位第一块（长度即 head 偏移）；上层文件是否真为密文由调用方负责（本函数只做尺寸推导）。
 func PlaintextSize(rs io.ReadSeeker, magic []byte) (int64, error) {
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	hdr := make([]byte, len(magic))
+	if _, err := io.ReadFull(rs, hdr); err != nil {
+		return 0, fmt.Errorf("cipherstream: 密文头不完整: %w", err)
+	}
+	if !bytes.Equal(hdr, magic) {
+		return 0, fmt.Errorf("cipherstream: 密文 magic 不匹配")
+	}
 	if _, err := rs.Seek(int64(HeaderLen(magic)), io.SeekStart); err != nil {
 		return 0, err
 	}
