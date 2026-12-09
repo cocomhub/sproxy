@@ -306,7 +306,8 @@ BuildAt: 2026-06-01T12:00:00Z
 - 判据（fail-closed，逐条）：索引非空；meta 名不在索引；
   整文件 sha256 **命中某个索引文件 ⇒ 判为冗余 meta**（数据由索引内活文件承载）：**只删 meta blob、不删块**
   （块名由内容派生，很可能正被活文件使用），并在报告里计入 `duplicate_metas` 与 `items[].duplicate`；
-  未命中 ⇒ 真残留（无主），删 meta 后可一并删除其**无任何活引用**的分块；
+  两类都走**同一段删块逻辑**：每块逐个检查活引用，**被任何活文件引用 ⇒ 保留**，否则回收
+  （真机实测：冗余 meta 的块常在自己的容器里、活文件用另一容器的同名块 ⇒ 不删会留下 24-33 个孤儿块/文件）；
 - 顺序：**先删 meta 再删块**（无主 meta 先删才不会留下「引用缺失块」的 meta；中断最坏只留孤儿块，GC 可清）；
 - 响应：`{success:true, report:{dry_run,candidates,reclaimed,chunks_deleted,bytes_freed,items,skipped}}`；
   后端不支持 ⇒ `501`；

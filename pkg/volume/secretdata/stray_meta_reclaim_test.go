@@ -8,11 +8,13 @@ import (
 	"context"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -153,8 +155,11 @@ func TestReclaimStrayMetas_RefusesWhenIndexEmpty(t *testing.T) {
 	}
 }
 
-// TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly 整文件 sha256 与活文件相同 ⇒ **冗余 meta**：
-// 删 meta blob 是安全的（数据由索引内活文件承载），但**绝不删块**（块名由内容派生，可能正被使用）。
+// TestReclaimStrayMetas_DuplicateMetaReclaimsOwnOrphanChunks 整文件 sha256 与活文件相同 ⇒ **冗余 meta**：
+// 删 meta 后其块**逐块按「是否被活引用」处理**——被引用则保留，未被引用则回收。
+//
+// 为什么不能一律不删块（真机 2026-12-08 实测）：冗余 meta 的块常在自己的容器里，而活文件用
+// 另一容器的同名块 ⇒ 不删就留下 24-33 个孤儿块/文件（实测 28 个孤儿）。
 func TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly(t *testing.T) {
 	t.Parallel()
 	sfs := newReclaimFS(t)
@@ -182,8 +187,9 @@ func TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly(t *testing.T) {
 	if len(rep.Items) != 1 || !rep.Items[0].Duplicate {
 		t.Fatalf("报告项应标记 duplicate，实得 %+v", rep.Items)
 	}
-	if rep.ChunksDeleted != 0 {
-		t.Fatalf("冗余 meta **不得**删块（chunks_deleted=%d）", rep.ChunksDeleted)
+	// 冗余 meta 的块没有被任何**活引用**（活文件是另一份独立副本）⇒ 应被回收，避免孤儿泄漏。
+	if rep.ChunksDeleted == 0 {
+		t.Fatalf("冗余 meta 的无活引用分块应被回收（chunks_deleted=0）")
 	}
 	// 活文件必须仍可完整读回（块一个都没动）。
 	rc, oerr := sfs.OpenRead(ctx, a)
@@ -194,5 +200,84 @@ func TestReclaimStrayMetas_DuplicateMetaDeletesMetaOnly(t *testing.T) {
 	_ = rc.Close()
 	if rerr != nil || !bytes.Equal(back, body) {
 		t.Fatalf("活文件内容必须不变（err=%v）", rerr)
+	}
+}
+
+// TestReclaimStrayMetas_KeepsChunksReferencedByLiveFile 冗余 meta 与活文件**共享同一批块**时：
+// 删 meta 可以，但块**必须保留**（活文件还在用），否则活文件立刻损坏。
+//
+// 构造：把活文件的 meta blob **复制**成另一个 meta 名（索引外 ⇒ stray，同 sha256 同块名）。
+func TestReclaimStrayMetas_KeepsChunksReferencedByLiveFile(t *testing.T) {
+	t.Parallel()
+	sfs := newReclaimFS(t)
+	ctx := context.Background()
+	const rel = "shared3/a.bin"
+	body := bytes.Repeat([]byte("shared-chunks-"), 600)
+	if err := sfs.WriteFile(ctx, syncpkg.LogicalKey{}, rel, bytes.NewReader(body),
+		int64(len(body)), time.Now().Unix()); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sfs.mu.RLock()
+	e, ok := sfs.index[rel]
+	if !ok {
+		sfs.mu.RUnlock()
+		t.Fatal("夹具异常：文件不在索引")
+	}
+	if merr := sfs.ensureEntryMeta(ctx, e); merr != nil {
+		sfs.mu.RUnlock()
+		t.Fatalf("ensureEntryMeta: %v", merr)
+	}
+	container, metaName := e.dirSeg, e.metaName
+	sfs.mu.RUnlock()
+
+	blob, rerr := readBlob(ctx, sfs.inner, path.Join(container, metaName))
+	if rerr != nil {
+		t.Fatalf("读 meta blob: %v", rerr)
+	}
+	// 用**生产同一构造器**生成合法 file meta 名（随机段注入 'z'）；手写名字会因
+	// 随机段位置不符被 ClassifyName 判成 chunk（夹具陷阱，真机名形如 `ABAqhF3…5zONRG…`）。
+	hex27 := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+	copyName, nerr := shardseal.MetaName(hex27[0:9], hex27[9:18], hex27[18:27])
+	if nerr != nil {
+		t.Fatalf("生成 meta 名: %v", nerr)
+	}
+	if werr := sfs.inner.WriteFile(ctx, syncpkg.LogicalKey{}, path.Join(container, copyName),
+		bytes.NewReader(blob), int64(len(blob)), time.Now().Unix()); werr != nil {
+		t.Fatalf("复制 meta blob: %v", werr)
+	}
+	sfs.mu.Lock()
+	sfs.recentContainers = nil
+	sfs.mu.Unlock()
+
+	// 夹具自检：复制确实落到该容器（否则后面的断言会误判成"能力失效"）。
+	ents, _ := sfs.listInner(ctx, container)
+	found := false
+	for _, en := range ents {
+		if en.Name == copyName {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("夹具异常：复制出的 meta 不在容器 %s", container)
+	}
+	rep, err := sfs.ReclaimStrayMetas(ctx, t.TempDir(), false)
+	if err != nil {
+		t.Fatalf("reclaim: %v", err)
+	}
+	if rep.Reclaimed != 1 || rep.DuplicateMetas != 1 {
+		t.Fatalf("冗余 meta 应被回收并标记（reclaimed=%d duplicate=%d skipped=%v）",
+			rep.Reclaimed, rep.DuplicateMetas, rep.Skipped)
+	}
+	if rep.ChunksDeleted != 0 {
+		t.Fatalf("块被活文件引用 ⇒ **不得**删（chunks_deleted=%d）", rep.ChunksDeleted)
+	}
+	rc, oerr := sfs.OpenRead(ctx, rel)
+	if oerr != nil {
+		t.Fatalf("活文件必须仍可读: %v", oerr)
+	}
+	back, berr := io.ReadAll(rc)
+	_ = rc.Close()
+	if berr != nil || !bytes.Equal(back, body) {
+		t.Fatalf("活文件内容必须不变（err=%v）", berr)
 	}
 }
