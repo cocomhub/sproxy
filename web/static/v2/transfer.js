@@ -146,12 +146,38 @@
     if (empty) { empty.hidden = rows.length > 0; }
     var s = summarize(state.tasks);
     var set = function (id, v) { var n = el(id); if (n) { n.textContent = String(v); } };
+    /**
+     * setChip 写筛选 chip 的计数，并给**整个 chip**一个可读的 `aria-label`。
+     *
+     * 为什么（2026-12-07，人工使用体验 / 无障碍）：chip 的内容是「全部 12+」——
+     * 读屏把数字当成按钮名的一部分念出来，用户听不出这是"任务数"还是"页码"，也不知道 `+` 是什么。
+     * `aria-label` 写整句（`全部：12+ 个任务`），`title` 给出 `+` 的含义（未全部加载）。
+     *
+     * @param {string} chipId chip 元素 id（不是数字 span 的 id）
+     * @param {string} numId 数字 span 的 id
+     * @param {number} n 计数
+     * @param {string} name 筛选名（全部 / 进行中 / 失败 / 已完成）
+     */
+    var setChip = function (chipId, numId, n, name) {
+      var num = el(numId);
+      var text = mark(n);
+      if (num) { num.textContent = text; }
+      var chip = el(chipId);
+      if (!chip) { return; }
+      var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+      var tpl = '{{name}}：{{n}} 个任务';
+      chip.setAttribute('aria-label', (I && I.tp) ? I.tp(tpl, { name: name, n: text }) : tpl);
+      if (partial) { chip.title = '数字后带 + 表示只统计了已加载的任务（还有更多未加载）'; }
+      else { chip.removeAttribute('title'); }
+    };
     // 计数基于**已加载**子集：未全部加载时必须标注，否则就是新的假数据。
     // 标注口径统一在 v2/count.js（`+` 与 title 说明都由它给）。
     var partial = pg.partial(state.taskMeta);
     var mark = function (n) { return partial ? (n + '+') : String(n); };
-    set('v2-tf-all', mark(s.total)); set('v2-tf-running', mark(s.running));
-    set('v2-tf-failed', mark(s.failed)); set('v2-tf-completed', mark(s.completed));
+    setChip('v2-tf-all-chip', 'v2-tf-all', s.total, '全部');
+    setChip('v2-tf-running-chip', 'v2-tf-running', s.running, '进行中');
+    setChip('v2-tf-failed-chip', 'v2-tf-failed', s.failed, '失败');
+    setChip('v2-tf-completed-chip', 'v2-tf-completed', s.completed, '已完成');
     renderTaskMore();
     // 侧栏徽标 = 进行中数量（0 也显示，避免"徽标消失=未知"）。
     badge('transfer', s.running);

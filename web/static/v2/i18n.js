@@ -77,6 +77,8 @@
   };
 
   var ZH2EN = {
+    "{{name}}：{{n}} 个任务": "{{name}}: {{n}} tasks",
+    "数字后带 + 表示只统计了已加载的任务（还有更多未加载）": "A trailing + means only loaded tasks were counted (more not loaded)",
     "按{{col}}升序排序": "Sort by {{col}} ascending",
     "{{col}}当前降序，按下改为升序": "{{col}}: currently descending, press for ascending",
     "{{col}}当前升序，按下改为降序": "{{col}}: currently ascending, press for descending",
