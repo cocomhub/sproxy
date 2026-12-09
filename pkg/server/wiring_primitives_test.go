@@ -164,6 +164,7 @@ func TestTrashGCTask_RunAppliesDefaultTTL(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	cfg.Trash.GCInterval = time.Hour
 	cfg.Trash.TTL = 0 // 未配置 ⇒ 任务内取 7 天默认
@@ -197,6 +198,7 @@ func TestVolumeRetentionInterval_MinAcrossVolumes(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	if got := h.volumeRetentionInterval(); got != 2*time.Hour {
 		t.Fatalf("间隔=%v want 2h", got)
 	}
@@ -224,6 +226,7 @@ func TestHasMirrorStrategyAndIsExternal(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	if h.hasMirrorStrategy() {
 		t.Fatal("未配置 mirror 时不应报告镜像策略")
 	}
@@ -258,6 +261,7 @@ func TestCopyViaService_WritesThroughDomain(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	writeTenantFile(t, h, "user/src.txt", "copy-payload")
 
 	rec := httptest.NewRecorder()
@@ -303,6 +307,7 @@ func TestDuExternalVolume_WalksExternalTree(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	v := volume.Volume{Name: "ext", Type: "ops-ext"}
 	if err := h.volSet.AddExternalVolume(v, &opsBackend{fs: fs}); err != nil {
 		t.Fatalf("AddExternalVolume: %v", err)
@@ -388,6 +393,7 @@ func TestBackupSourceRoot_ACLAndResolution(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	// 未知卷（volumeAllowedFor false）⇒ 403，不泄存在性。
 	rec := httptest.NewRecorder()

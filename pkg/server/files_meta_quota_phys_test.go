@@ -51,6 +51,7 @@ func TestFilesMetaQuota_ChargedEqualsOnDisk(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	tnt := h.tenantFor("alice")
 	if tnt == nil {
 		t.Fatal("租户 alice 缺失（夹具问题）")

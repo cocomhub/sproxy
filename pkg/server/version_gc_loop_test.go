@@ -55,6 +55,7 @@ func gcTestHandlers(t *testing.T, cfg *Config) *Handlers {
 	t.Cleanup(func() { _ = h.Close() })
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	return h
 }
 

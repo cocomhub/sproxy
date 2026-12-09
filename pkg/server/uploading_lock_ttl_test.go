@@ -22,6 +22,7 @@ func TestCleanupUploadingFiles_ReclaimsStaleLock(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 
 	release, ok := h.acquireFileLock("alice", "user/a.bin")
 	if !ok {

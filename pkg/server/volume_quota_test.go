@@ -37,6 +37,7 @@ func newNestedWrapperQuotaHandlers(t *testing.T, mainCapacity int64) (*Handlers,
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	store := uservolume.New(cfg.StorageRoot)
 	h.SetUserVolumeStore(store)
 	return h, store

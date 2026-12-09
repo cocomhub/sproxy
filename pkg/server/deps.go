@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/uservolumeview"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
@@ -448,8 +450,9 @@ type clusterDeps struct {
 	shareSvc       *share.Service
 	volumeSettings *volumesettings.Service
 	versionSvc     *versioning.Service
-	volumeExport   *volumeexport.Service  // 卷导出/导入 HTTP 面（nil = 未装配）    // 文件版本管理 HTTP 面（nil = 未装配） // 卷设置 HTTP 面（nil = 未装配）         // 分享 HTTP 面（nil = 未装配）      // 同步任务/冲突 HTTP 面（nil = 未装配）
-	conflictIndex  *syncmgr.ConflictIndex // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
+	volumeExport   *volumeexport.Service
+	userVolumeView *uservolumeview.Service // 用户卷 HTTP 面（nil = 未装配）  // 卷导出/导入 HTTP 面（nil = 未装配）    // 文件版本管理 HTTP 面（nil = 未装配） // 卷设置 HTTP 面（nil = 未装配）         // 分享 HTTP 面（nil = 未装配）      // 同步任务/冲突 HTTP 面（nil = 未装配）
+	conflictIndex  *syncmgr.ConflictIndex  // 冲突索引（merge3 冲突 API 数据源；nil = 未装配，相关路由 400）
 }
 
 // auditDeps 是审计域（logger/服务/合规段族）域依赖。

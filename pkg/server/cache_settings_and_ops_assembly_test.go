@@ -247,6 +247,7 @@ func TestExternalDelete_PurgesAwaitingUploadCache(t *testing.T) {
 	h, _ := newOpsEnv(t, fs)
 	w, _ := newCacheOpsFixture(t, nil)
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
@@ -325,6 +326,7 @@ func TestExternalRemoveDir_PurgesDirectoryCache(t *testing.T) {
 	h, _ := newOpsEnv(t, fs)
 	w, _ := newCacheOpsFixture(t, nil)
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
@@ -377,8 +379,10 @@ func TestPresignComplete_409StillInvalidates(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	t.Cleanup(func() { _ = w.Close() })
 
 	const rel = "dir/a.bin"
@@ -442,8 +446,10 @@ func TestPresignComplete_RealChainInvalidates(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	w, _ := newCacheOpsFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	t.Cleanup(func() { _ = w.Close() })
 
 	const rel = "dir/a.bin"
@@ -520,8 +526,10 @@ func TestUserVolumeCreate_DuplicateKeepsVerifyWorker(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	h.SetUserVolumeStore(uservolume.New(cfg.StorageRoot))
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
@@ -584,9 +592,11 @@ func TestUserVolumeCreate_NonDuplicateFailureRollsBack(t *testing.T) {
 	h.wireBackup()
 	h.wireVersioning()
 	h.wireVolumeExport()
+	h.wireUserVolumeView()
 	store := uservolume.New(cfg.StorageRoot)
 	w := newCacheWiringFixture(t, func(c *Config) { c.StorageRoot = cfg.StorageRoot })
 	h.cacheWiring = w
+	h.wireUserVolumeView()
 	h.SetUserVolumeStore(store)
 	t.Cleanup(func() {
 		capacity.SetFSDecorator(nil)
