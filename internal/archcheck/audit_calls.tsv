@@ -1,64 +1,66 @@
 # R35-a 审计调用点棘轮（只减不增）。2026-10-31 修正：门禁此前用 WalkDir("..") 以包目录为 cwd，只扫到 internal/，pkg/** 从未被检查（基线因此陈旧）。修复扫描根为 moduleRoot 后按实际值重定基线。
+
 cmd/sproxy/root.go	1	
 pkg/files/chunked_complete.go	1	
 pkg/files/copy_ops.go	3	
+pkg/files/delete_ops.go	13	
 pkg/files/meta_update.go	1	
+pkg/files/mkdir_ops.go	4	
+pkg/files/rename_ops.go	9	
 pkg/files/tags.go	1	
 pkg/files/trash.go	1	
 pkg/files/write_ops.go	6	
-pkg/files/mkdir_ops.go	4	
-pkg/files/rename_ops.go	9	
-pkg/files/delete_ops.go	13	
 pkg/server/ai_embed_wiring.go	1	
 pkg/server/ai_insight_handler.go	6	
 pkg/server/ai_privacy.go	1	
 pkg/server/archive.go	1	
 pkg/server/backends/backends.go	4	
-pkg/server/routes.go	6	
-pkg/server/backupview/handlers.go	1	
+pkg/server/backends_wiring.go	1	装配层把窄审计回调适配成 AuditEvent（backends 包不得依赖装配根类型）
 pkg/server/backup_wiring.go	2	
+pkg/server/backupview/handlers.go	1	
+pkg/server/cache_admin_api.go	5	# 缓存池运维面：建池/删池/删条目 成功与拒绝 + 非 admin 拒绝（cache_pool_create/cache_pool_delete/cache_entry_delete）
+pkg/server/cache_api.go	2	# 缓存清空成功/拒绝（action=cache_purge）
 pkg/server/checksum_api.go	1	
+pkg/server/chunk_repair_api.go	1	
 pkg/server/cloudtasks/download.go	8	# 云任务 CRUD 的取消/删除审计 + 人工处理动作（单条/批量各成功+失败；经注入的 cloudtasks.Audit）
 pkg/server/cloudtasks/group.go	3	# 组创建/删除审计（S2b；经注入的 cloudtasks.Audit → h.RecordAudit）
+pkg/server/cloudtasks/retry.go	2	重试端点按结果记 cloud_task_retry（成功/失败各一处，R35-b 场景证据）
 pkg/server/cloudtasks/transfer.go	1	# 归档转存审计 cloud_archive（P1-c S3c 自 cloud_download_handler.go 迁入；经注入的 cloudtasks.Audit）
 pkg/server/cloudtasks_wiring.go	1	
 pkg/server/config_api.go	2	
 pkg/server/credentials_handler.go	17	
 pkg/server/download_handler.go	1	
 pkg/server/files_service.go	1	
+pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issues 不得依赖装配根的 AuditEvent 类型，故在装配层转换）
+pkg/server/metaaudit/stray_reclaim_api.go	1	
+pkg/server/metaaudit_wiring.go	1	
 pkg/server/notify_handlers.go	1	
 pkg/server/register_handler.go	30	
 pkg/server/remotefs/remote_read.go	2	# 跨节点只读面审计（T1 迁入 remotefs；经注入的 Audit → h.RecordAudit）
 pkg/server/remotefs/remote_write.go	2	# 跨节点写面审计（T1 迁入 remotefs；经注入的 Audit → h.RecordAudit）
 pkg/server/remotefs_wiring.go	1	# 跨节点面 Deps 适配（Audit.Record → h.RecordAudit，唯一映射点）
+pkg/server/routes.go	5	缺失分块修复的审计事件映射（Deps.EmitEvent → RecordAudit，装配层唯一映射点）
+pkg/server/routes.go	6	
 pkg/server/routes_setup.go	1	
 pkg/server/secrets_api.go	5	
 pkg/server/share/endpoints.go	2	
+pkg/server/share/endpoints.go	2	
+pkg/server/share_wiring.go	1	
 pkg/server/sync_handler.go	2	
+pkg/server/syncview/handlers.go	1	
+pkg/server/syncview_wiring.go	1	
 pkg/server/tier_manager.go	1	
+pkg/server/tier_manager_wiring.go	1	
+pkg/server/tiermanager/manager.go	1	
+pkg/server/uiprefs/uiprefs.go	1	
 pkg/server/user_volume_api.go	3	
 pkg/server/verify_handler.go	1	
 pkg/server/verify_wiring.go	1	
 pkg/server/version.go	15	
-pkg/server/volume_export.go	2	
-pkg/server/volumes_api.go	14	
-pkg/server/volumes_mirror.go	8	
-pkg/server/cloudtasks/retry.go	2	重试端点按结果记 cloud_task_retry（成功/失败各一处，R35-b 场景证据）
-
-pkg/server/uiprefs/uiprefs.go	1	
-pkg/server/cache_api.go	2	# 缓存清空成功/拒绝（action=cache_purge）
-pkg/server/cache_admin_api.go	5	# 缓存池运维面：建池/删池/删条目 成功与拒绝 + 非 admin 拒绝（cache_pool_create/cache_pool_delete/cache_entry_delete）
-pkg/server/chunk_repair_api.go	1	
-pkg/server/handlers.go	1	SetIssueCenter 把窄审计回调适配成 AuditEvent（issues 不得依赖装配根的 AuditEvent 类型，故在装配层转换）
-pkg/server/backends_wiring.go	1	装配层把窄审计回调适配成 AuditEvent（backends 包不得依赖装配根类型）
-pkg/server/routes.go	5	缺失分块修复的审计事件映射（Deps.EmitEvent → RecordAudit，装配层唯一映射点）
-pkg/server/tiermanager/manager.go	1	
-pkg/server/tier_manager_wiring.go	1	
-pkg/server/syncview/handlers.go	1	
-pkg/server/syncview_wiring.go	1	
-pkg/server/share/endpoints.go	2	
-pkg/server/share_wiring.go	1	
-pkg/server/volumesettings/deps.go	1	
-pkg/server/volume_settings_wiring.go	1	
 pkg/server/versioning/handlers.go	2	
 pkg/server/versioning_wiring.go	1	
+pkg/server/volume_export.go	2	
+pkg/server/volume_settings_wiring.go	1	
+pkg/server/volumes_api.go	14	
+pkg/server/volumes_mirror.go	8	
+pkg/server/volumesettings/deps.go	1	

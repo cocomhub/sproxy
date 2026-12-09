@@ -88,6 +88,27 @@ type ChunkVolumeCopyRepairer interface {
 	RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir string, dryRun bool) (ChunkRepairReport, error)
 }
 
+// StrayMetaReclaimer 是可选**后端**能力：回收「索引外」的存活 meta（连同其无引用分块）。
+//
+// 用途：`blob_stray_meta` 事项此前恒转人工（GC 会把索引外 meta 当活引用**保护**，`volume orphans`
+// 也只管孤儿块）⇒ 残留 meta 永远清不掉。本能力给出「先备份、再删 meta、最后删无引用块」的安全回收。
+// dry-run 只出清单；写模式必须给备份目录（无备份不删）。
+type StrayMetaReclaimer interface {
+	ReclaimStrayMetas(ctx context.Context, backupDir string, dryRun bool) (StrayReclaimReport, error)
+}
+
+// StrayReclaimReport 是回收结果（注册层视图，字段与 secretdata 实现同义）。
+type StrayReclaimReport struct {
+	DryRun        bool     `json:"dry_run"`
+	Candidates    int      `json:"candidates"`
+	Reclaimed     int      `json:"reclaimed"`
+	ChunksDeleted int      `json:"chunks_deleted"`
+	BytesFreed    int64    `json:"bytes_freed"`
+	Items         []string `json:"items,omitempty"`
+	// Skipped 是不可安全回收的项与原因（例如整文件 sha256 与某活文件相同 ⇒ 可能是索引漏登记）。
+	Skipped []string `json:"skipped,omitempty"`
+}
+
 // ChunkURLRepairer 是可选**后端**能力：从**远端直链**补缺失分块（本地没有原件时用）。
 //
 // 与 `ChunkRepairer` 分开（而非扩方法）：修复流程完全相同（备份→重算密文→写回→复核），

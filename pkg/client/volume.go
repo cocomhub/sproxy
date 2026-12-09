@@ -14,6 +14,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
@@ -534,4 +535,29 @@ func (c *FileClient) ReopenIssue(ctx context.Context, id string, force bool) err
 		return fmt.Errorf("重排事项失败（服务端未确认）")
 	}
 	return nil
+}
+
+// StrayReclaimReport 是「回收索引外 meta」的结果。
+type StrayReclaimReport struct {
+	DryRun        bool     `json:"dry_run"`
+	Candidates    int      `json:"candidates"`
+	Reclaimed     int      `json:"reclaimed"`
+	ChunksDeleted int      `json:"chunks_deleted"`
+	BytesFreed    int64    `json:"bytes_freed"`
+	Items         []string `json:"items,omitempty"`
+	Skipped       []string `json:"skipped,omitempty"`
+}
+
+// ReclaimStrayMetas 回收卷内「索引外」的存活 meta（默认 dry-run；写模式必须给 backupDir）。
+func (c *FileClient) ReclaimStrayMetas(ctx context.Context, volName, backupDir string, dryRun bool) (StrayReclaimReport, error) {
+	apiPath := "/api/volumes/" + url.PathEscape(volName) + "/reclaim-stray"
+	reqBody := map[string]any{"backup_dir": backupDir, "dry_run": dryRun}
+	var out struct {
+		Success bool               `json:"success"`
+		Report  StrayReclaimReport `json:"report"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, reqBody, &out); err != nil {
+		return StrayReclaimReport{}, err
+	}
+	return out.Report, nil
 }

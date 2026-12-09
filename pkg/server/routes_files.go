@@ -86,6 +86,8 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		// 正向落点 + 反向解释。仅实现 StorageInspector 的卷可用（其它卷 501）。
 		// 「只修复缺失分块」：写操作（会写 blob）⇒ ClassWriter + Mutating。
 		{Method: "POST", Path: "/api/volumes/{name}/repair-chunks", Server: router.ClassUser, Local: router.ClassTunnel, H: chunkRepairRoute((*chunkrepair.Service).ChunkRepairHandler), Mutating: true},
+		// 「回收索引外 meta」：写操作（会删 meta/块）⇒ ClassWriter + Mutating；默认 dry-run。
+		{Method: "POST", Path: "/api/volumes/{name}/reclaim-stray", Server: router.ClassUser, Local: router.ClassTunnel, H: strayReclaimRoute, Mutating: true},
 		{Method: "GET", Path: "/api/volumes/{name}/meta-audit", Server: router.ClassReader, Local: router.ClassTunnel, H: metaAuditRoute},
 		{Method: "GET", Path: "/api/volumes/{name}/orphans", Server: router.ClassReader, Local: router.ClassTunnel, H: orphansRoute},
 		{Method: "GET", Path: "/api/volumes/{name}/trace", Server: router.ClassReader, Local: router.ClassTunnel, H: volumeInspectRoute((*volumeinspect.Service).VolumeTraceHandler)},

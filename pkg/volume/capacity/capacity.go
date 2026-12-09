@@ -1039,6 +1039,14 @@ func (b *Backend) RepairChunksFromParity(ctx context.Context, rel, backupDir str
 	return registry.ChunkRepairReport{}, fmt.Errorf("capacity: 该卷后端不支持从 parity 修复: %w", syncpkg.ErrUnsupported)
 }
 
+// ReclaimStrayMetas 委托 inner（registry.StrayMetaReclaimer，回收索引外 meta）。
+func (b *Backend) ReclaimStrayMetas(ctx context.Context, backupDir string, dryRun bool) (registry.StrayReclaimReport, error) {
+	if rc, ok := b.ExternalBackend.(registry.StrayMetaReclaimer); ok {
+		return rc.ReclaimStrayMetas(ctx, backupDir, dryRun)
+	}
+	return registry.StrayReclaimReport{}, fmt.Errorf("capacity: 该卷后端不支持回收索引外 meta: %w", syncpkg.ErrUnsupported)
+}
+
 // RepairChunksFromVolumeCopy 委托 inner（registry.ChunkVolumeCopyRepairer，用卷内同内容副本补块）。
 func (b *Backend) RepairChunksFromVolumeCopy(ctx context.Context, rel, backupDir string, dryRun bool) (registry.ChunkRepairReport, error) {
 	if cr, ok := b.ExternalBackend.(registry.ChunkVolumeCopyRepairer); ok {

@@ -52,6 +52,7 @@ func NewCmdVolume(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.AddCommand(NewCmdVolumeOrphans(factory, ios))
 	cmd.AddCommand(NewCmdVolumeMetaAudit(factory, ios))
 	cmd.AddCommand(NewCmdVolumeRepairChunks(factory, ios))
+	cmd.AddCommand(NewCmdVolumeReclaimStray(factory, ios))
 	cmd.AddCommand(newCmdVolumeList(factory, ios))
 	cmd.AddCommand(newCmdVolumeDelete(factory, ios))
 	cmd.AddCommand(newCmdVolumeCopy(factory, ios, st))

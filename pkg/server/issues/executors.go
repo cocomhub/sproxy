@@ -79,6 +79,11 @@ type ExecutorDeps struct {
 	// 返回 nil ⇒ 已收敛（`RunDue` 会 markResolved）；返回错误 ⇒ 退避重试，达上限转人工。
 	// 未注入（nil）⇒ 该类型不注册（转人工）。
 	ReconcileBlobMD5 func(ctx context.Context, volume, rel string) error
+	// PreviewStrayMetaReclaim 可选：对卷跑一次 `ReclaimStrayMetas(dryRun=true)` 预检，返回人类可读
+	// 摘要（候选数 + 可回收字节 + 执行命令）。用来让「索引外 meta」事项本身就能给出下一步动作。
+	//
+	// 只做 dry-run：真删是**不可逆的数据动作**，必须由运维显式执行命令（本仓安全纪律）。
+	PreviewStrayMetaReclaim func(ctx context.Context, volume string) (string, error)
 	// DeleteBlob 执行一次「删除残留 blob」重试（`KindBlobCleanupFailed`）：
 	// 参数 volume=卷名、path=**卷内 blob 路径**（`container/name`）。返回 nil ⇒ 已删除/本就
 	// 不存在（`RunDue` 会 markResolved）；返回错误 ⇒ 退避重试，达上限转人工。
@@ -132,9 +137,10 @@ func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
 		KindBlobMissingUnattributed: func(context.Context, Item) error {
 			return fmt.Errorf("%w: 缺块无法归因到文件（容器不在索引）⇒ 先 volume refresh 重建索引后重跑审计", ErrNotApplicable)
 		},
-		// 「索引外 meta」：是残留元信息，清理需人工核对（自动删 meta 会误删活文件）。
-		KindBlobStrayMeta: func(context.Context, Item) error {
-			return fmt.Errorf("%w: 索引外 meta 需人工清理（先 volume refresh，再 volume orphans 核对）", ErrNotApplicable)
+		// 「索引外 meta」：清理是不可逆的数据动作 ⇒ 执行器只做 **dry-run 预检**并把候选与命令写进
+		// 事项原因（运维照抄一条命令即可），不自动删。
+		KindBlobStrayMeta: func(ctx context.Context, it Item) error {
+			return runStrayMetaPreview(ctx, d, it)
 		},
 		// 「parity 校验段缺失」：数据仍可读，只是失去 1 块容错。重建需整文件重写
 		// （parity 是整文件 XOR，无法只补一段而不读全部块）⇒ 显式判「不适用」，转人工而非空转。
@@ -142,6 +148,27 @@ func NewIssuesExecutors(d ExecutorDeps) map[Kind]RetryFunc {
 			return fmt.Errorf("%w: parity 段缺失需整文件重写重建（数据仍可读）；不必自动重试", ErrNotApplicable)
 		},
 	}
+}
+
+// runStrayMetaPreview 对「索引外 meta」事项做只读预检，给出候选与执行命令。
+//
+// 为什么只预检：删 meta 不可逆（误删会让活文件变不可读），必须显式人工执行；但「只说不适用」
+// 又会让事项毫无信息量（真机 2026-12-08 就是这样：needs_human 却不告诉运维该跑什么）。
+func runStrayMetaPreview(ctx context.Context, d ExecutorDeps, it Item) error {
+	if d.PreviewStrayMetaReclaim == nil {
+		return fmt.Errorf("%w: 未注入索引外 meta 预检器（请用 sclient volume reclaim-stray 人工执行）", ErrNotApplicable)
+	}
+	if it.Volume == "" {
+		return fmt.Errorf("%w: 事项缺少卷名，无法预检", ErrNotApplicable)
+	}
+	summary, err := d.PreviewStrayMetaReclaim(ctx, it.Volume)
+	if err != nil {
+		return fmt.Errorf("索引外 meta 预检失败: %w", err)
+	}
+	if summary == "" {
+		return fmt.Errorf("%w: 预检未发现可回收的索引外 meta（可能索引已更新，重跑审计可闭环）", ErrNotApplicable)
+	}
+	return fmt.Errorf("%w: %s", ErrNotApplicable, summary)
 }
 
 // runBlobChunkMissingRepair 执行一次「缺失数据分块」修复（`KindBlobChunkMissing`）。

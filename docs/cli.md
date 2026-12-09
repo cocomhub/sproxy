@@ -1262,6 +1262,8 @@ sclient volume repair-chunks baidu:jav/a/x.mp4 --source /path/to/original.mp4   
 # 3) 卷启用 erasure 时：从 parity 自愈（无需外部源）
 sclient volume repair-chunks baidu:jav/a/x.mp4 --from-parity         --backup-dir ~/sproxy-local/repair-backup --dry-run=false
 sclient volume repair-chunks baidu:jav/a/x.mp4 --from-copy           --backup-dir ~/sproxy-local/repair-backup --dry-run=false
+sclient volume reclaim-stray --volume baidu                                   # 只出清单（默认 dry-run）
+sclient volume reclaim-stray --volume baidu --backup-dir ~/bak --dry-run=false  # 备份后回收索引外 meta
 sclient volume repair-chunks baidu:jav/a/x.mp4                        --backup-dir ~/sproxy-local/repair-backup --dry-run=false  # 未给源 ⇒ 自动先试卷内副本
 
 # 4) 本地没有原件、只有 https 直链时（服务端须配 repair_source_allow_hosts；只拉缺失块区间）
