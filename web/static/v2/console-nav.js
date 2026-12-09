@@ -135,6 +135,20 @@
   /** close 关闭抽屉（`restoreFocus=false` 用于切换分区后收起）。 */
   function close(restoreFocus) { closeDrawer(restoreFocus !== false); }
 
+  /** syncCurLabel 把「当前分区」标签同步成本域当前项的左栏文本（语言切换后也要重放）。 */
+  function syncCurLabel() {
+    DOMAINS.forEach(function (d) {
+      var nav = el(d.nav);
+      var cur = el(d.cur);
+      if (!nav || !cur) { return; }
+      var items = itemsOf(nav);
+      var active = items.filter(function (b) { return b.getAttribute('aria-current') === 'page'; })[0];
+      if (!active) { return; }
+      var txt = active.querySelector('.rail-txt');
+      cur.textContent = txt ? txt.textContent : active.textContent;
+    });
+  }
+
   /** syncCurrent 更新当前项高亮与「当前：X」标签（切换分区后调用）。 */
   function syncCurrent(name) {
     DOMAINS.forEach(function (d) {
@@ -208,6 +222,10 @@
         e.preventDefault();
         closeDrawer(true);
       });
+    }
+    if (typeof window !== 'undefined') {
+      // 语言切换后重放「当前分区」标签（它是 JS 写的，不归 applyTexts 管）。
+      window.addEventListener('v2:lang', syncCurLabel);
     }
     if (typeof window !== 'undefined' && window.matchMedia) {
       var mq = window.matchMedia(NARROW);

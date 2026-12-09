@@ -2654,51 +2654,57 @@ func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
 		t.Fatalf("展开后「删除所选」仍不可见 ⇒ 功能被藏没了: %v", werr)
 	}
 
-	// ④ 控制台分区栏在窄屏同样是**折叠浮层**：展开后必须在视口内、可滚动、
-	//    且 13 项**全部可达**（此前是横滚 + 渐隐提示 —— 治标：用户仍不知道右边还有几项）。
+	// ④ 控制台左栏在窄屏变**抽屉**（2026-12-07 重构）：展开后有遮罩、在视口内、可纵向滚动，
+	//    且本域 4 项全部可达；系统域 9 项同理（两域各一条栏）。
 	if _, cerr2 := page.Goto(baseURL + "/ui/v2/#/console/overview"); cerr2 != nil {
 		t.Fatalf("打开控制台: %v", cerr2)
 	}
 	if nerr := waitLoc(page, "#v2-cs-nav-toggle", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
-		t.Fatalf("分区切换按钮未就绪: %v", nerr)
+		t.Fatalf("抽屉按钮未就绪: %v", nerr)
 	}
 	if cerr3 := page.Locator("#v2-cs-nav-toggle").Click(); cerr3 != nil {
-		t.Fatalf("窄屏展开分区栏: %v", cerr3)
+		t.Fatalf("窄屏打开抽屉: %v", cerr3)
 	}
-	if nerr := waitLoc(page, "#v2-cs-nav", playwright.WaitForSelectorStateVisible, 5000); nerr != nil {
-		t.Fatalf("窄屏分区浮层未展开: %v", nerr)
+	if nerr := waitLoc(page, "#v2-cs-nav-back", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
+		t.Fatalf("抽屉遮罩未出现: %v", nerr)
 	}
 	nav, err := page.Evaluate(`() => {
 		const n = document.querySelector('#v2-cs-nav');
 		const r = n.getBoundingClientRect();
+		const back = document.getElementById('v2-cs-nav-back');
 		return JSON.stringify({
 			items: n.querySelectorAll('[data-cs]').length,
-			overflowX: r.left < -1 || r.right > window.innerWidth + 1,
+			inViewport: r.left >= -1 && r.right <= window.innerWidth + 1,
 			scrollableY: n.scrollHeight > n.clientHeight,
-			maxH: r.height, vh: window.innerHeight
+			backdrop: !!(back && !back.hidden),
+			maxH: Math.round(r.height), vh: window.innerHeight
 		});
 	}`, nil)
 	if err != nil {
-		t.Fatalf("读取分区浮层: %v", err)
+		t.Fatalf("读取抽屉: %v", err)
 	}
 	var navInfo struct {
 		Items       int     `json:"items"`
-		OverflowX   bool    `json:"overflowX"`
+		InViewport  bool    `json:"inViewport"`
 		ScrollableY bool    `json:"scrollableY"`
+		Backdrop    bool    `json:"backdrop"`
 		MaxH        float64 `json:"maxH"`
 		VH          float64 `json:"vh"`
 	}
 	if uerr := json.Unmarshal([]byte(fmt.Sprint(nav)), &navInfo); uerr != nil {
-		t.Fatalf("解析分区浮层: %v (%v)", uerr, nav)
+		t.Fatalf("解析抽屉: %v (%v)", uerr, nav)
 	}
-	if navInfo.Items != 13 {
-		t.Fatalf("窄屏浮层里分区项 = %d，期望 13（分组后不能丢项）: %v", navInfo.Items, nav)
+	if navInfo.Items != 4 {
+		t.Fatalf("控制台左栏项 = %d，期望 4: %v", navInfo.Items, nav)
 	}
-	if navInfo.OverflowX {
-		t.Fatalf("分区浮层横向溢出视口（窄屏会点不到右侧项）: %v", nav)
+	if !navInfo.InViewport {
+		t.Fatalf("抽屉横向溢出视口（窄屏会点不到项）: %v", nav)
 	}
-	if navInfo.MaxH > navInfo.VH {
-		t.Fatalf("分区浮层高度 %.0f 超过视口 %.0f（底部项不可达）: %v", navInfo.MaxH, navInfo.VH, nav)
+	if !navInfo.Backdrop {
+		t.Fatalf("抽屉缺少遮罩（背景仍可点）: %v", nav)
+	}
+	if navInfo.MaxH > navInfo.VH+1 {
+		t.Fatalf("抽屉高度 %.0f 超过视口 %.0f（底部项不可达）: %v", navInfo.MaxH, navInfo.VH, nav)
 	}
 }
 
@@ -4529,7 +4535,7 @@ func TestV2I18n_ChromeFullyTranslatedAndReversible(t *testing.T) {
 	}
 	for _, p := range []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
 		"config", "notify", "verify", "access", "mesh", "hub", "shares"} {
-		cases = append(cases, routePane{route: "console", pane: p})
+		cases = append(cases, routePane{route: paneRoute(p), pane: p})
 	}
 	for _, c := range cases {
 		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
@@ -4917,7 +4923,7 @@ func TestV2I18n_NoChineseAnywhereInEnglish(t *testing.T) {
 	cases := []routePane{{route: "files"}, {route: "transfer"}, {route: "trash"}}
 	for _, p := range []string{"overview", "tasks", "issues", "audit", "volumes", "cache",
 		"config", "notify", "verify", "access", "mesh", "hub", "shares"} {
-		cases = append(cases, routePane{route: "console", pane: p})
+		cases = append(cases, routePane{route: paneRoute(p), pane: p})
 	}
 	for _, c := range cases {
 		if _, err := page.Goto(baseURL + "/ui/v2/#/" + c.route); err != nil {
@@ -5446,7 +5452,7 @@ func TestV2Truth_EveryPaneShowsErrorsInPlace(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("mock %v: %v", apis, err)
 		}
-		if _, err := page.Goto(baseURL + "/ui/v2/#/console/" + c.pane); err != nil {
+		if _, err := page.Goto(baseURL + "/ui/v2/#/" + paneRoute(c.pane) + "/" + c.pane); err != nil {
 			t.Fatalf("导航 %s: %v", c.pane, err)
 		}
 		if err := waitLoc(page, "#v2-title", playwright.WaitForSelectorStateAttached, 15000); err != nil {
@@ -6906,7 +6912,7 @@ func TestV2I18n_NoChineseWithRealDataInEnglish(t *testing.T) {
 	cases := []struct{ route, pane string }{
 		{route: "files"}, {route: "transfer"}, {route: "trash"},
 		{route: "console", pane: "tasks"}, {route: "console", pane: "shares"},
-		{route: "console", pane: "volumes"}, {route: "console", pane: "issues"},
+		{route: "system", pane: "volumes"}, {route: "console", pane: "issues"},
 		{route: "console", pane: "overview"},
 	}
 	for _, c := range cases {

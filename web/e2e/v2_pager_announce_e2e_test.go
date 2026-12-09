@@ -59,8 +59,9 @@ func TestV2_PagerAnnouncesPageChange(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/console/tasks", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks-next", playwright.WaitForSelectorStateVisible, 10000); err != nil {
-		t.Fatalf("分页控件未渲染: %v", err)
+	// 等**真实行**渲染（分页按钮是静态 HTML，早读会拿到空的分页文案）。
+	if err := waitLoc(page, "#v2-cs-tasks tr[data-task-id]", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+		t.Fatalf("任务行未渲染: %v", err)
 	}
 	// 确认第 1 页标签存在（对照组）。
 	if txt, err := page.Locator("#v2-cs-tasks-page").TextContent(); err != nil || !strings.Contains(txt, "1") {
