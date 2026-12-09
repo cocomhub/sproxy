@@ -247,11 +247,17 @@ func (r fixtureRuntime) Identity() (*tunnel.Identity, error) {
 	return tunnel.LoadOrCreateIdentity(r.IdentityPath())
 }
 
+// IdentityPath 返回夹具专属的身份文件路径。
+//
+// **必须有值**（fail-closed）：此前回落到 `os.TempDir()/sproxy-test-identity.json`，那是
+// 进程内所有并行用例共享的同一个文件 ⇒ Windows 上并发「写+rename 替换」直接失败，
+// POSIX 上静默互相覆盖。`newFixture` 已保证注入，这里显式拒绝「未注入」——
+// 否则下一个新增用例又会悄悄拿到共享路径。
 func (r fixtureRuntime) IdentityPath() string {
-	if r.cfg.Hub.XferIdentityFile != "" {
-		return r.cfg.Hub.XferIdentityFile
+	if r.cfg.Hub.XferIdentityFile == "" {
+		panic("remotefs 夹具必须注入 cfg.Hub.XferIdentityFile（newFixture 已保证；禁止回落到共享临时路径）")
 	}
-	return filepath.Join(os.TempDir(), "sproxy-test-identity.json")
+	return r.cfg.Hub.XferIdentityFile
 }
 
 func (r fixtureRuntime) MuxOptions() []mux.Option { return r.muxOpts }
