@@ -1194,11 +1194,17 @@
       var path = document.createElement('td');
       // `ipath`：窄屏卡片化时**跨整行**（路径是这条事项的主要信息；126px 宽要折 6 行），
       // 并且允许任意断行（外部卷路径常是一个超长无空格 token，不折断就会溢出单元格）。
-      path.className = 'ipath';
+      // `clip`（既有样式：`overflow-wrap:anywhere` + 子元素 max-width:100%）：
+      // 云下载失败事项的路径是**整条 URL**（实测 204 字符无空格），没有它表格会被撑到 2038px
+      // ⇒ 整个控制台出现横向滚动条（用户只能左右拖着看「状态/动作」列）。
+      // `ipath` 只负责窄屏卡片化时跨整行。
+      path.className = 'ipath clip';
       if (it.path) { path.title = it.path; path.setAttribute('data-i18n-skip', ''); }
       var p1 = document.createElement('div'); p1.className = 'mono'; p1.textContent = it.path || '—';
-      var p2 = document.createElement('div'); p2.className = 'muted'; p2.style.fontSize = '11px';
+      var p2 = document.createElement('div'); p2.className = 'muted ipath-detail'; p2.style.fontSize = '11px';
       p2.textContent = it.detail || '';
+      // 说明最多显示 3 行（CSS 截断）⇒ 完整内容必须能看：悬停 title + 「复制诊断」。
+      if (it.detail) { p2.title = it.detail; p2.setAttribute('data-i18n-skip', ''); }
       path.appendChild(p1); path.appendChild(p2);
       tr.appendChild(path);
 

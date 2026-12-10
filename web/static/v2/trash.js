@@ -163,7 +163,8 @@
       tr.setAttribute('data-name', e.rel || e.name || '');
       tr.setAttribute('data-row-label', (e.volume ? e.volume + ' / ' : '') + (e.name || ''));
       var name = document.createElement('td');
-      name.className = 'mono name'; name.textContent = e.name; name.title = e.rel;
+      // `clip`：回收站里可能是深路径下的长文件名（rel 更长）⇒ 不换行会把「恢复/彻底删除」挤出屏幕。
+      name.className = 'mono name clip'; name.textContent = e.name; name.title = e.rel;
       name.setAttribute('data-i18n-skip', ''); // 路径是数据
       name.setAttribute('data-label', '名称');
       tr.appendChild(name);

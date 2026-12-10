@@ -263,6 +263,9 @@
     var name = document.createElement('div');
     name.className = 'up-name';
     name.textContent = file.name;
+    // 长文件名在单行里被省略号截断（保持行高稳定）⇒ 必须能悬停看全名。
+    name.title = file.name;
+    name.setAttribute('data-i18n-skip', '');
     var bar = document.createElement('div');
     bar.className = 'bar';
     var fill = document.createElement('i');

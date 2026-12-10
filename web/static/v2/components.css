@@ -168,6 +168,12 @@ body.pv-open, body.dr-open { overflow: hidden; }
    真正的「省略/完整查看」由 JS（pgClipText + title + 点击复制）完成 —— CSS 只兜底不溢出。 */
 .table td.clip { overflow-wrap: anywhere; word-break: break-word; }
 .table td.clip > * { max-width: 100%; }
+/* 事项表的「说明」第二行：最多 3 行（完整内容在 `title` 与「复制诊断」里）。
+   实测 160 字符说明 + 204 字符 URL 会把一行撑到 312px，7 行就要滚两屏。 */
+.ipath-detail {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere;
+}
 
 /* 分页「加载更多」区（此前 limit=200 静默截断）。 */
 .load-more { display: flex; align-items: center; justify-content: center; gap: 10px;
@@ -391,8 +397,17 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .preview[hidden] { display: none; }
 .preview header { pointer-events: auto; position: relative; z-index: 3;
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
-.preview header b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 右侧留出 `#v2-pv-float-close`（固定右上 34×34）的位置：长文件名会把头部的「关闭 ✕」
+     推到最右，正好压在浮动关闭下面 ⇒ **头部关闭点不到**（实测：127 字符名时 elementFromPoint
+     命中的是浮动按钮）。留 58px 让两者永不重叠。 */
+  padding: 10px 58px 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+/* 预览标题：**换行**而不是省略（2026-12-11 实测 127 字符文件名在 1400px 下仍被裁掉 158px，
+   且当时没有 title ⇒ 全名在预览里完全看不到）。标题是识别「这是哪个文件」的唯一线索，
+   换行比裁掉后半段更实用。
+   `flex: 0 1 auto`（**不 grow**）：标题若 grow 会把头部按钮推到最右，正好压在
+   `#v2-pv-float-close`（右上角浮层关闭）下面 ⇒ 头部关闭按钮点不到（实测 e2e 30s 超时）。 */
+.preview header b { font-size: 14px; flex: 0 1 auto; min-width: 0;
+  overflow-wrap: anywhere; word-break: break-word; line-height: 1.35; }
 .preview .pv-stage { pointer-events: auto; flex: 1; min-height: 0; display: grid;
   place-items: center; padding: 16px; }
 .preview img, .preview video { max-width: min(1100px, 96vw); max-height: calc(100vh - 120px);
@@ -510,14 +525,14 @@ body.pv-open, body.dr-open { overflow: hidden; }
   .table.cards-narrow td.name { grid-column: 1 / -1; }
   /* 事项表的「路径 / 说明」同理：路径是主信息，126px 宽会折成 6 行。 */
   .table.cards-narrow td.ipath { grid-column: 1 / -1; }
-  .table td.ipath { overflow-wrap: anywhere; }
   .table.cards-narrow td.clip { overflow-wrap: anywhere; }
   .table.cards-narrow tr:hover { background: var(--surface); }
   .table.cards-narrow td {
     display: block; padding: 0; border: 0; font-size: 12.5px;
   }
-  /* 勾选框与紧随其后的名称同排（首格是 checkbox 时才有这个结构）；其余竖排。 */
-  .table.cards-narrow td:nth-child(1):has(.cb) { justify-self: start; }
+  /* 勾选框与紧随其后的名称同排（首格是 checkbox 时才有这个结构）；其余竖排。
+     `min-width` 必须容下 24×24 命中区：否则格子只有 15px、命中区溢出到相邻格（实测 5px 溢出）。 */
+  .table.cards-narrow td:nth-child(1):has(.cb) { justify-self: start; min-width: 24px; }
   .table.cards-narrow td:nth-child(2) { min-width: 0; }
   /* 操作列必须**跨整行**：三张表列数不同（文件 7 / 云任务 6 / 回收站 3），
      用 nth-child 写死列号会让云任务与回收站表的按钮挤在第二列（实测）。 */

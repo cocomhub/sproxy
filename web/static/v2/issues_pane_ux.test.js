@@ -37,8 +37,10 @@ test('「立即扫描」忙碌时改文案 + aria-busy，并播报结果', () =>
 });
 
 test('窄屏事项表的「路径/说明」跨整行并允许任意断行', () => {
-  assert.match(consoleSrc, /path\.className = 'ipath';/);
+  // 断行统一由既有 `.table td.clip` 承担（2026-12-11：`td.ipath` 只负责跨整行，
+  // 断行规则若写在媒体查询里，桌面端 204 字符 URL 会把表格撑到 2038px）。
+  assert.match(consoleSrc, /path\.className = 'ipath clip';/);
   assert.match(consoleSrc, /if \(it\.path\) \{ path\.title = it\.path;/, '长路径要有 title');
   assert.match(css, /\.table\.cards-narrow td\.ipath \{ grid-column: 1 \/ -1; \}/);
-  assert.match(css, /\.table td\.ipath \{ overflow-wrap: anywhere; \}/);
+  assert.match(css, /\.table td\.clip \{ overflow-wrap: anywhere; word-break: break-word; \}/);
 });
