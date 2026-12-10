@@ -6,12 +6,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 )
 
@@ -51,6 +53,11 @@ func (f *fakeTree) DownloadResumable(_ context.Context, remote, local string) er
 	return nil
 }
 
+// GetFileMetaInfo 让 fakeTree 满足 remoteDownloader（无 meta ⇒ 不写侧车）。
+func (f *fakeTree) GetFileMetaInfo(_ context.Context, _ string) (client.FileMetaInfo, error) {
+	return client.FileMetaInfo{}, nil
+}
+
 // TestWalkLocalTargets_RecursiveStructure 递归下载：**保留相对结构**、目录先建、逐文件下载。
 func TestWalkLocalTargets_RecursiveStructure(t *testing.T) {
 	t.Parallel()
@@ -60,7 +67,7 @@ func TestWalkLocalTargets_RecursiveStructure(t *testing.T) {
 	}}
 	out := filepath.Join(t.TempDir(), "out")
 	var total int
-	if err := walkLocalTargets(context.Background(), tree, "series", out, &total, 1); err != nil {
+	if err := walkLocalTargets(context.Background(), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "series", out, &total, 1, false); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	if total != 2 {
@@ -87,7 +94,7 @@ func TestWalkLocalTargets_FailsFast(t *testing.T) {
 		errOn: "series/bad.bin",
 	}
 	var total int
-	err := walkLocalTargets(context.Background(), tree, "series", t.TempDir(), &total, 1)
+	err := walkLocalTargets(context.Background(), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "series", t.TempDir(), &total, 1, false)
 	if err == nil {
 		t.Fatal("单文件下载失败必须报错")
 	}
@@ -98,7 +105,7 @@ func TestWalkLocalTargets_EmptyDir(t *testing.T) {
 	t.Parallel()
 	tree := &fakeTree{tree: map[string][]client.FileInfo{"empty": {}}}
 	var total int
-	if err := walkLocalTargets(context.Background(), tree, "empty", t.TempDir(), &total, 1); err != nil {
+	if err := walkLocalTargets(context.Background(), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "empty", t.TempDir(), &total, 1, false); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	if total != 0 {
@@ -115,7 +122,7 @@ func TestWalkLocalTargets_ConcurrentJobs(t *testing.T) {
 	}}
 	out := filepath.Join(t.TempDir(), "out")
 	var total int
-	if err := walkLocalTargets(context.Background(), tree, "series", out, &total, 3); err != nil {
+	if err := walkLocalTargets(context.Background(), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "series", out, &total, 3, false); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	if total != 3 {
@@ -132,7 +139,7 @@ func TestWalkLocalTargets_ConcurrentFailureAggregated(t *testing.T) {
 		errOn: "series/bad.bin",
 	}
 	var total int
-	err := walkLocalTargets(context.Background(), tree, "series", t.TempDir(), &total, 3)
+	err := walkLocalTargets(context.Background(), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "series", t.TempDir(), &total, 3, false)
 	if err == nil {
 		t.Fatal("存在失败文件必须返回错误（不静默成功）")
 	}

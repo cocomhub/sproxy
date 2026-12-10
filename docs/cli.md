@@ -102,7 +102,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | 命令 | 用途 |
 |---|---|
 | [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta · `--meta-sidecar` 读本地 `.spxmeta.json`） |
-| [`download`](#download) | 下载文件（`-r` 目录 · `--jobs` 并发 · `--with-meta` 落本地 meta 侧车） |
+| [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发 · `--with-meta` 落本地 meta 侧车） |
 | [`delete`](#delete) | 删除文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
 | [`stat`](#stat) | 查询文件元信息 |
@@ -1528,3 +1528,19 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 - 优先级：`--meta-manifest` > `--meta-extra` > 侧车（显式覆盖隐式）。
 - 下载：`--with-meta` 把服务端 meta 写成 `<output>.spxmeta.json`（原子写；无 extra/tags 时不写）。
 - 侧车是**本地文件**，不应提交到代码仓库（按需加入 `.gitignore`）。
+
+## 批量下载清单（`download --manifest`）
+
+与 `upload --meta-manifest` 对称：`-r` 是「整棵树」，清单是「要哪些、落到哪」：
+
+```jsonl
+# 每行一个对象；空行与注释跳过
+{"remote":"jav/a/x.mp4","local":"/data/x.mp4"}
+{"remote":"jav/b/y.mp4"}                 // local 省略 ⇒ 当前目录 + basename
+```
+
+- `remote` 必填；同一 `remote` 出现两次 ⇒ **报错**（否则后者静默覆盖）；
+- 两个不同 remote 落到同一 `local` ⇒ **报错**（请显式指定不同 local）；
+- 支持 `--jobs`（并发）与 `--with-meta`（逐文件落侧车）；
+- 与位置参数互斥（清单已完全指定映射）；
+- 失败**不中断其余文件**，末尾汇总失败清单（批量尽最大努力）。
