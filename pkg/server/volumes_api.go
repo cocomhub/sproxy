@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 	"github.com/cocomhub/sproxy/pkg/server/volumesettings"
 
@@ -292,14 +293,8 @@ func (h *Handlers) moveFileViaService(r *http.Request, owner, remotePath, fromVo
 	return moveOKResp(fmt.Sprintf("移动完成: %s → %s", res.From, res.To))
 }
 
-// rebalanceVolumeResponse 是 POST /api/volumes/rebalance 的响应体。
-type rebalanceVolumeResponse struct {
-	Success    bool   `json:"success"`
-	Message    string `json:"message"`
-	Moved      int    `json:"moved"`
-	BytesMoved int64  `json:"bytes_moved"`
-	Remaining  int64  `json:"remaining"`
-}
+// rebalanceVolumeResponse 是**别名**到 `client.RebalanceResult`（唯一实现，2026-12-09 收敛）。
+type rebalanceVolumeResponse = client.RebalanceResult
 
 // rebalanceVolumeHandler 处理 POST /api/volumes/rebalance?from_volume&to_volume&max_bytes。
 // 从 from 卷 user 桶按大小降序列出文件，逐文件复用 move 原子语义迁到 to 卷，直到

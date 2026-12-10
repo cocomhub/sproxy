@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package client
+package client_test
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/server"
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
 )
@@ -23,7 +24,7 @@ import (
 // 裸请求会被 authMiddleware 401 拒绝；这里经 BootstrapServerCredentials 载入——
 // **U3 后不再自动生成 anonymous**，故显式种入一条用户级凭据再注入 opts，并把
 // AK/SK/skeyID 通过返回值传给调用方（I2：以返回值注入替代包级全局，消 data race
-// 隐患），由调用方 WithAccessKey(ak, skHex) 传入 FileClient，使 e2e 走真实签名路径。
+// 隐患），由调用方 client.WithAccessKey(ak, skHex) 传入 client.FileClient，使 e2e 走真实签名路径。
 func startFullTestServer(t *testing.T) (url string, cfg *server.Config, ak, skHex, entryID string) {
 	t.Helper()
 	tmpDir := t.TempDir()
@@ -97,9 +98,8 @@ func TestClientChunkedUpload_Download_RoundTrip(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	c := NewFileClient(url, WithAccessKey(ak, skHex), WithAccessKeyID(entryID))
-	c.chunkSize = 4096
-	c.maxChunkSize = 4096
+	c := client.NewFileClient(url, client.WithAccessKey(ak, skHex), client.WithAccessKeyID(entryID),
+		client.WithChunkSize(4096), client.WithMaxChunkSize(4096))
 
 	// 分块上传
 	result, err := c.ChunkedUpload(t.Context(), srcPath, "upload.bin")
@@ -138,9 +138,8 @@ func TestClientChunkedUpload_ThenRegularDownload(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	c := NewFileClient(url, WithAccessKey(ak, skHex), WithAccessKeyID(entryID))
-	c.chunkSize = 4096
-	c.maxChunkSize = 4096
+	c := client.NewFileClient(url, client.WithAccessKey(ak, skHex), client.WithAccessKeyID(entryID),
+		client.WithChunkSize(4096), client.WithMaxChunkSize(4096))
 
 	// 分块上传
 	result, err := c.ChunkedUpload(t.Context(), srcPath, "chunked.bin")
@@ -179,11 +178,11 @@ func TestClient_SmallFileUploadWithoutChunking(t *testing.T) {
 	}
 
 	// 验证小文件不应触发自动分块
-	if ShouldAutoChunk(int64(len(smallData))) {
+	if client.ShouldAutoChunk(int64(len(smallData))) {
 		t.Fatal("file below AutoChunkThreshold should not auto-chunk")
 	}
 
-	c := NewFileClient(url, WithAccessKey(ak, skHex), WithAccessKeyID(entryID))
+	c := client.NewFileClient(url, client.WithAccessKey(ak, skHex), client.WithAccessKeyID(entryID))
 	result, err := c.Upload(t.Context(), srcPath, "small.bin")
 	if err != nil {
 		t.Fatalf("Upload (non-chunked): %v", err)
