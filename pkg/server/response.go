@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 )
 
@@ -16,15 +17,12 @@ func SetResponseLogger(l *slog.Logger) {
 	httpjson.SetLogger(l)
 }
 
-// UploadResponse 是通用响应结构。
-type UploadResponse struct {
-	Success  bool   `json:"success"`
-	Message  string `json:"message"`
-	Checksum string `json:"file_checksum,omitempty"`
-	// Outcome 与 pkg/files.UploadResponse 同形同义：created / replaced / unchanged。
-	// 三份定义（server / files / client）由 response_drift_test.go 逐字段钉住，改一处必须同步。
-	Outcome string `json:"outcome,omitempty"`
-}
+// UploadResponse 是通用响应结构 —— **别名**到 `pkg/files.UploadResponse`（唯一实现）。
+//
+// 历史：装配层与领域层各定义一份同形结构，靠 `response_drift_test.go` 逐字段钉住
+// 「别漂移」。2026-12-09 收敛为别名后两处不可能再分叉（`server → files` 依赖方向合法），
+// 那条漂移断言也随之删除 —— **用别名代替守卫**。
+type UploadResponse = files.UploadResponse
 
 // 分块族的响应 DTO（ChunkedInitResponse / ChunkStatusResponse / UploadSessionInfo /
 // ChunkSessionsResponse / ChunkUploadResponse / ChunkCompleteResponse）随分块处理器迁入

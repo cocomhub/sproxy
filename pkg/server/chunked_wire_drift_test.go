@@ -103,6 +103,15 @@ type frozenChunkUploadResponse struct {
 	Message     string `json:"message,omitempty"`
 }
 
+// frozenUploadResponse 是 UploadResponse 的**冻结形态**（与 pkg/files.UploadResponse 同形）。
+// server 侧已别名到领域类型，冻结表继续钉住线上 JSON 形状（字段名/类型/tag）。
+type frozenUploadResponse struct {
+	Success  bool   `json:"success"`
+	Message  string `json:"message"`
+	Checksum string `json:"file_checksum,omitempty"`
+	Outcome  string `json:"outcome,omitempty"`
+}
+
 type frozenChunkCompleteResponse struct {
 	Success        bool   `json:"success"`
 	Filename       string `json:"filename,omitempty"`
@@ -142,9 +151,8 @@ func TestChunkedResponses_FrozenWireShape(t *testing.T) {
 	// 故只比字段名与 tag，不强求元素类型同一（元素契约已由上一行单独守卫）。
 	compareSessionsEnvelope(t)
 
-	// UploadResponse：本族写出的是**第二份定义**（pkg/server / pkg/files）。
-	// 三份必须逐字节同形——任一方向漂移都会让客户端或 JS 静默降级。
-	assertSameJSONShape(t, "server", "chunked", UploadResponse{}, files.UploadResponse{})
+	// UploadResponse 已**别名**到 `files.UploadResponse`（2026-12-09），本族与冻结表同形即可。
+	assertSameJSONShape(t, "frozen", "chunked", frozenUploadResponse{}, files.UploadResponse{})
 	for _, s := range []struct {
 		name      string
 		srv, chnk any
