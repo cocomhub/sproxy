@@ -33,7 +33,7 @@ const cacheRangesFilesBody = `{"pool":"ui-pool","total":1,"offset":0,"limit":50,
  {"volume":"mydisk","logical_volume":"baidu","path":"jav/a/EXAMPLE-001.mp4",
   "size":25165824,"cached_bytes":16777216,"coverage_bp":6667,"entries":1,"unresolved":0}]}`
 
-const cacheRangesPoolsBody = `{"pools":[{"name":"ui-pool","used":0,"capacity":1073741824,"entries":1,
+const cacheRangesPoolsBody = `{"can_manage":true,"pools":[{"name":"ui-pool","used":0,"capacity":1073741824,"entries":1,
  "awaiting_upload":0,"hits":0,"misses":0,"ui_owned":true,"storages":[]}]}`
 
 // TestCacheGridRanges_SummaryAndFilters 锁定区间摘要与两个筛选控件。
@@ -69,10 +69,10 @@ func TestCacheGridRanges_SummaryAndFilters(t *testing.T) {
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cp-files-body tr.file", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
-	if err := page.Locator("#v2-cp-files-body tr").First().Click(
+	if err := page.Locator("#v2-cp-files-body tr.file").First().Click(
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}
@@ -159,10 +159,10 @@ func TestCacheGridRanges_PartialCellReportsExactSpan(t *testing.T) {
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cp-files-body tr.file", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
-	if err := page.Locator("#v2-cp-files-body tr").First().Click(
+	if err := page.Locator("#v2-cp-files-body tr.file").First().Click(
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}

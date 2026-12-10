@@ -20,6 +20,7 @@ pkg/server/backup_wiring.go	2
 pkg/server/backupview/handlers.go	1	
 pkg/server/cache_admin_api.go	5	# 缓存池运维面：建池/删池/删条目 成功与拒绝 + 非 admin 拒绝（cache_pool_create/cache_pool_delete/cache_entry_delete）
 pkg/server/cache_api.go	2	# 缓存清空成功/拒绝（action=cache_purge）
+pkg/server/cache_svc_compat.go	2	# 缓存域 Deps 接线：EmitEvent / AuditSettings 把域事件映射为 AuditEvent（2026-12-11 修复生产从未注入）
 pkg/server/checksum_api.go	1	
 pkg/server/chunk_repair_api.go	1	
 pkg/server/cloudtasks/download.go	8	# 云任务 CRUD 的取消/删除审计 + 人工处理动作（单条/批量各成功+失败；经注入的 cloudtasks.Audit）

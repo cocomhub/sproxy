@@ -301,7 +301,7 @@ func (h *Handlers) initAuthChain(opts RegisterRoutesOpts, log *slog.Logger) {
 		h.authenticators = opts.Authenticators
 	} else {
 		h.authenticators = []Authenticator{sproxyauth.NewRingAuthenticator(h.credentialRing, h.noncePool,
-			sproxyauth.WithRingLogger(log), sproxyauth.WithURLSigTTL(h.credentials.URLSigTTLFromCfg()))}
+			sproxyauth.WithRingLogger(log), sproxyauth.WithURLSigTTLFunc(h.credentials.URLSigTTLFromCfg))}
 	}
 	// 外部认证（OIDC/LDAP，roadmap 11.7-⑥）登录面 + 认证链成员：装配层注入的
 	// ExternalAuthHandlers 追加到链尾（外部 Bearer/会话 cookie 与 SproxySig 互斥，

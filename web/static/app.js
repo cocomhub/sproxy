@@ -146,6 +146,9 @@ function sclientInit() {
 //（未设置 override）时页面已在走隧道，但 checkbox 不该勾选（它是「强制/调试覆盖」
 // 的指示器，不是当前 effectiveMode 的指示器）——勾选态与有效模式解耦可避免误导。
 document.addEventListener('DOMContentLoaded', function() {
+  // URL 票 TTL：预览签名必须与服务端**实际生效**的 download_token_ttl 对齐
+  // （2026-12-11：前端硬编码 3h 而服务端 1h ⇒ 预览全量 401）。失败静默保留兜底。
+  ensureUrlSigTTL();
   // i18n 初始化（roadmap 11.10-H1）：解析语言 → 应用静态文案 → 语言切换按钮。
   // 必须在 DOMContentLoaded 内：顶部执行时 DOM 未就绪，按钮事件绑定不到。
   if (window.I18N) {
@@ -3726,9 +3729,32 @@ function hideVersioning() {
 }
 
 // --- 视频播放器（标准 Range 播放弹窗） ---
+// ensureUrlSigTTL：拉取服务端实际生效的 URL 票 TTL（GET /api/config
+// download_token_ttl_ms），写 window.URL_SIG_TTL_MS 供 withUrlSig 使用。
+// 只请求一次；失败/无凭据时保留 video-player.js 的保守兜底（55min）。
+let urlSigTTLTask = null;
+function ensureUrlSigTTL() {
+  if (urlSigTTLTask) return urlSigTTLTask;
+  urlSigTTLTask = (async function() {
+    try {
+      if (!window.sclientTransport || typeof window.sclientTransport.coreRequest !== 'function') return;
+      const res = await window.sclientTransport.coreRequest('GET', '/api/config', {});
+      if (!res || res.status !== 200) return;
+      const cfg = window.sclientUtil ? window.sclientUtil.decodeJSON(res.body) : JSON.parse(new TextDecoder().decode(res.body));
+      const ms = Number(cfg && cfg.download_token_ttl_ms);
+      if (ms > 0) {
+        // 前端策略上限 3h（与服务端可配值取更小者）。
+        window.URL_SIG_TTL_MS = Math.min(ms, URL_SIG_TTL_MS);
+      }
+    } catch (e) { /* 保留保守兜底，不阻断播放 */ }
+  })();
+  return urlSigTTLTask;
+}
+
 // showVideoPlayer：渲染 videoPlayerModalHtml（含 <video src> + 标题 + data-close 关闭钮）
 // 到 #video-player-modal 容器并显示；关闭时暂停并卸载 video（避免播放续留内存/声音）。
 async function showVideoPlayer(filename, volume) {
+  await ensureUrlSigTTL();
   const body = document.getElementById('video-player-body');
   const query = await withUrlSig(
     videoPlayerUrl({ filename: filename, volume: volume || '' }).split('?')[1] || ''

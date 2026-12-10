@@ -553,6 +553,11 @@
 
   function api() { return typeof window === 'undefined' ? null : window.v2api; }
 
+  // canManage 由服务端 `GET /api/cache/pools` 的 `can_manage` 权威给出（= 当前角色 admin）。
+  // 条目/文件/删池/清空均 admin 专属（handler 内 role 门），非 admin 不得渲染入口——
+  // 否则用户点下去只会拿到 403（2026-12-11 实测：按钮存在但接口恒 403）。
+  var canManage = false;
+
   function render(pools) {
     var tbody = el('v2-cp-body');
     if (!tbody) { return; }
@@ -637,16 +642,25 @@
       tr.appendChild(disks);
 
       var ops = document.createElement('td');
-      var filesBtn = document.createElement('button');
-      filesBtn.className = 'btn'; filesBtn.type = 'button'; filesBtn.textContent = '文件';
-      filesBtn.addEventListener('click', function () { openFiles(p.name); });
-      ops.appendChild(filesBtn);
-      var view = document.createElement('button');
-      view.className = 'btn'; view.type = 'button'; view.textContent = '条目';
-      view.style.marginLeft = '6px';
-      view.addEventListener('click', function () { openEntries(p.name); });
-      ops.appendChild(view);
-      if (poolDeletable(p)) {
+      if (canManage) {
+        var filesBtn = document.createElement('button');
+        filesBtn.className = 'btn'; filesBtn.type = 'button'; filesBtn.textContent = '文件';
+        filesBtn.addEventListener('click', function () { openFiles(p.name); });
+        ops.appendChild(filesBtn);
+        var view = document.createElement('button');
+        view.className = 'btn'; view.type = 'button'; view.textContent = '条目';
+        view.style.marginLeft = '6px';
+        view.addEventListener('click', function () { openEntries(p.name); });
+        ops.appendChild(view);
+      } else {
+        var ro = document.createElement('span');
+        ro.className = 'muted';
+        ro.style.fontSize = '10.5px';
+        ro.textContent = '需管理员';
+        ro.title = '条目/文件/删除池需要管理员权限';
+        ops.appendChild(ro);
+      }
+      if (canManage && poolDeletable(p)) {
         var del = document.createElement('button');
         del.className = 'btn btn-danger'; del.type = 'button'; del.textContent = '删除';
         del.style.marginLeft = '6px';
@@ -715,6 +729,7 @@
    * 但 `POST|DELETE`、条目删除是 admin 专属。
    */
   function applyCanManage(can) {
+    canManage = can === true;
     var btn = el('v2-cp-new');
     if (btn) { btn.hidden = !can; }
     var note = el('v2-cp-ro-note');
@@ -1212,10 +1227,23 @@
     loadFiles();
   }
 
+  /** 文件视图加载占位：聚合端点要扫全量条目（实测 2000+ 文件约 8s），
+   *  无反馈会让用户以为「打开后空白 = 坏了」。 */
+  function filesLoading(text) {
+    var tbody = el('v2-cp-files-body');
+    if (!tbody) { return; }
+    tbody.textContent = '';
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = 6; td.className = 'muted'; td.textContent = text;
+    tr.appendChild(td); tbody.appendChild(tr);
+  }
+
   /** 读取文件列表（聚合视图）。 */
   function loadFiles() {
     var a = api();
     if (!a || !filesState.pool) { return Promise.resolve(); }
+    filesLoading('加载中…（全量聚合，文件多时需数秒）');
     filesState.volume = valueOf('v2-cp-f-volume');
     filesState.prefix = valueOf('v2-cp-f-prefix');
     filesState.sort = valueOf('v2-cp-f-sort');
@@ -1225,7 +1253,10 @@
     if (filesState.sort) { q += '&sort=' + encodeURIComponent(filesState.sort); }
     return a.json('GET', '/api/cache/pools/' + encodeURIComponent(filesState.pool) + '/files?' + q)
       .then(function (body) { renderFiles(body || {}); })
-      .catch(function (e) { filesBanner('原始文件列表读取失败：' + (e && e.message ? e.message : e), 'warn'); });
+      .catch(function (e) {
+        filesLoading('（读取失败，详见上方提示）');
+        filesBanner('原始文件列表读取失败：' + (e && e.message ? e.message : e), 'warn');
+      });
   }
 
   function renderFiles(body) {
@@ -1346,6 +1377,7 @@
     if (detail) { detail.hidden = true; }
     var q = 'volume=' + encodeURIComponent(f.volume) + '&path=' + encodeURIComponent(f.path) +
       '&logical_volume=' + encodeURIComponent(f.logical_volume || '');
+    gridBanner('加载中…（重扫条目，文件多时需数秒）');
     return a.json('GET', '/api/cache/pools/' + encodeURIComponent(filesState.pool) + '/file?' + q)
       .then(function (body) { renderGrid(body || {}); })
       .catch(function (e) { gridBanner('网格读取失败：' + (e && e.message ? e.message : e), 'warn'); });
