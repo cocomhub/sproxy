@@ -4,7 +4,6 @@
 package volumecache
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -70,18 +70,10 @@ func testAuditRecorder(logger *slog.Logger) func(context.Context, Event) {
 	}
 }
 
-// doSettingsReq 用给定 ctx/body 调 handler（测试通用发请求助手）。
+// doSettingsReq 用「自带 ctx/body」的请求喂 handler（唯一实现：`testutil.ServeRequest`）。
 func doSettingsReq(t *testing.T, h http.Handler, ctx context.Context, method, target string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	var r *http.Request
-	if body == nil {
-		r = httptest.NewRequestWithContext(ctx, method, target, nil)
-	} else {
-		r = httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-	}
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, r)
-	return rr
+	return testutil.ServeRequest(t, h, ctx, method, target, body)
 }
 
 // withTestVolSet 把卷集注入 Service（并保证日志器可用）后返回它。

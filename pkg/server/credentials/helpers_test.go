@@ -7,12 +7,12 @@ package credentials
 // （装配层测试保留同构副本；与 pkg/accesskey 各自的 seedTestRing 副本同款裁定）。
 
 import (
-	"encoding/hex"
 	"io"
 	"log/slog"
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/server/servertest"
 )
 
 // testAccessSecret 是测试凭据的 64-hex SK（弱密钥，仅测试使用）。
@@ -23,23 +23,8 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-// seedTestRing 构造一个含单 AK（ak/sk）的 Ring 快照（plain 条目）。
+// seedTestRing 构造单 AK 凭据 Ring 快照（唯一实现：`pkg/server/servertest.Ring`）。
 func seedTestRing(t *testing.T, ak, skHex string, expire bool) []accesskey.Key {
 	t.Helper()
-	sk, err := hex.DecodeString(skHex)
-	if err != nil || len(sk) != 32 {
-		t.Fatalf("skHex 非法: %q", skHex)
-	}
-	ring := accesskey.NewRing()
-	if err := ring.UpsertAK(ak, "test"); err != nil {
-		t.Fatalf("UpsertAK: %v", err)
-	}
-	opts := []accesskey.EntryOption{accesskey.WithMeta(accesskey.Meta{Type: "initial"})}
-	if expire {
-		opts = append(opts, accesskey.WithExpiresAt(ring.CoreEntry(ak).CreatedAt.Add(-1)))
-	}
-	if _, err := ring.AddKey(ak, sk, opts...); err != nil {
-		t.Fatalf("AddKey: %v", err)
-	}
-	return ring.Snapshot()
+	return servertest.Ring(t, ak, skHex, expire)
 }

@@ -269,6 +269,9 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/server/meshview":    2,
 	"github.com/cocomhub/sproxy/pkg/server/trash":       2,
 	"github.com/cocomhub/sproxy/pkg/server/volumecache": 2,
+	// 服务端测试夹具（凭据 Ring / 加密卷根）：只依赖 accesskey(G0) + storage(G0)
+	// ⇒ G0（2026-12-09 收敛：此前这些夹具在 pkg/server 与其服务子包各写一份）。
+	"github.com/cocomhub/sproxy/pkg/server/servertest": 0,
 	// hub 信令面（SignalBroker）：依赖 tunnel/hub(L1) + relaystream(L2) ⇒ G2。
 	"github.com/cocomhub/sproxy/pkg/server/signaling": 2,
 	// 分层迁移管理（hot/warm→cold，复用 move 原子核心）：依赖 registry/config ⇒ G2。
