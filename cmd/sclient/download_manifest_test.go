@@ -15,6 +15,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/spf13/cobra"
 )
 
 // TestLoadDownloadManifest_Parse 锁定清单解析：注释/空行跳过、local 省略、remote 必填。
@@ -155,4 +156,42 @@ func (f *manifestFakeDownloader) DownloadResumable(_ context.Context, remote, lo
 
 func (f *manifestFakeDownloader) GetFileMetaInfo(_ context.Context, _ string) (client.FileMetaInfo, error) {
 	return f.meta, nil
+}
+
+// TestDownloadViaManifestIfRequested_BranchOrder 锁定**分支顺序**（2026-12-10 真机 panic）：
+// 清单模式必须早于 `args[0]` 访问——`runDownload` 里若放在位置参数解析之后，
+// 零位置参数的清单下载会 panic: index out of range。
+//
+// 这里断言：未指定 --manifest ⇒ handled=false（继续走位置参数路径）；指定 ⇒ handled=true 且执行清单。
+func TestDownloadViaManifestIfRequested_BranchOrder(t *testing.T) {
+	t.Parallel()
+	f := &manifestFakeDownloader{}
+	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
+
+	// 未指定 ⇒ 不接管。
+	cmdPlain := &cobra.Command{}
+	cmdPlain.Flags().String(flagDownloadManifest, "", "")
+	cmdPlain.Flags().Int("jobs", 1, "")
+	cmdPlain.Flags().Bool(flagWithMeta, false, "")
+	if handled, err := downloadViaManifestIfRequested(cmdPlain, ios, f); handled || err != nil {
+		t.Fatalf("未指定 --manifest 不应接管：handled=%v err=%v", handled, err)
+	}
+
+	// 指定 ⇒ 接管并执行（零位置参数）。
+	dir := t.TempDir()
+	manifest := writeManifest(t, `{"remote":"r1","local":"`+filepath.ToSlash(filepath.Join(dir, "r1"))+`"}`)
+	cmdM := &cobra.Command{}
+	cmdM.Flags().String(flagDownloadManifest, "", "")
+	cmdM.Flags().Int("jobs", 1, "")
+	cmdM.Flags().Bool(flagWithMeta, false, "")
+	if err := cmdM.Flags().Set(flagDownloadManifest, manifest); err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+	handled, err := downloadViaManifestIfRequested(cmdM, ios, f)
+	if !handled || err != nil {
+		t.Fatalf("指定 --manifest 必须接管：handled=%v err=%v", handled, err)
+	}
+	if len(f.got) != 1 || f.got[0] != "r1" {
+		t.Fatalf("清单项未执行：%v", f.got)
+	}
 }
