@@ -33,6 +33,10 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/files/meta": true,
 	// 路径正则 + 体积区间 + 优先级的匹配内核（2026-11-27 缓存卷）：被分块规则引擎
 	// （shardseal/policy，L1）与缓存策略共用；纯标准库、零 pkg/* 依赖 ⇒ G0。
+	// mesh 只读面的**线上契约类型**（GET /api/mesh/status|acl 的响应体）：零依赖，被
+	// SDK（pkg/client）与服务端视图包（pkg/server/meshview）共用 ⇒ G0（2026-12-09 收敛：
+	// 此前两侧各定义一份、无漂移守卫）。
+	"github.com/cocomhub/sproxy/pkg/meshapi":   true,
 	"github.com/cocomhub/sproxy/pkg/matchrule": true,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
 	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
@@ -193,6 +197,7 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/volume":      0,
 	// 路径正则 + 体积区间 + 优先级匹配内核（2026-11-27 缓存卷）：仅标准库、零 pkg/* 内部依赖 ⇒ G0；
 	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
+	"github.com/cocomhub/sproxy/pkg/meshapi":   0,
 	"github.com/cocomhub/sproxy/pkg/matchrule": 0,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：pkg/* 依赖为 pkg/storage、pkg/volume、
 	// pkg/matchrule（均 G0）⇒ G0；设计规定仅消费 pkg/sync/units/sizex/waitq 等高/低层 G0 能力。

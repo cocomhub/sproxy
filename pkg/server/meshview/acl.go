@@ -22,30 +22,18 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/meshapi"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-// MeshACLEntry 是单条跨节点授权（对应一卷的 `mesh_readers` 条目中属于本 owner 者）。
-type MeshACLEntry struct {
-	// Volume 是卷名（条目所在卷；授权是「卷 + owner」二维的）。
-	Volume string `json:"volume"`
-	// Node 是被授权节点名（人类可读标识，便于对照配置）。
-	Node string `json:"node"`
-	// Fingerprint 是被授权节点的 Ed25519 指纹（公开标识，规范形 `sha256:<64 hex>`）。
-	Fingerprint string `json:"fingerprint"`
-	// Scope 是授权范围：read | write | rw（缺省 read；取值集合单源在 pkg/volume）。
-	Scope string `json:"scope"`
-}
+type MeshACLEntry = meshapi.MeshACLEntry
 
-// MeshACLResponse 是 `GET /api/mesh/acl` 的响应体。
-//
-// 始终带上 `owner`：让调用方（CLI/UI）能显示「这是**谁**的授权」，也便于排查「我以为我是 alice」
-// 这类认证口径问题。
-type MeshACLResponse struct {
-	Owner   string         `json:"owner"`
-	Entries []MeshACLEntry `json:"entries"`
-}
+type MeshACL = meshapi.MeshACL
+
+// MeshACLResponse 是 `GET /api/mesh/acl` 的响应体 —— 与 SDK 侧 `client.MeshACL` 同一实现
+// （别名到契约包；此前两侧各定义一份、无漂移守卫）。
+type MeshACLResponse = meshapi.MeshACL
 
 // EntriesForOwner 返回 cfg 中 owner 命中目标值的全部 mesh_readers 条目。
 //
