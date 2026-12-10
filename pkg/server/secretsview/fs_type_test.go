@@ -4,13 +4,13 @@
 package secretsview
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/servertest"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -53,16 +53,9 @@ func TestRootSecretsFS_ChmodSecretHardensMode(t *testing.T) {
 	}
 }
 
-// newEncryptedSecretsRoot 建一个已启用 at-rest 加密的卷根。
+// newEncryptedSecretsRoot 建一个已启用 at-rest 加密的卷根（唯一实现：
+// `pkg/server/servertest.EncryptedRoot`）。
 func newEncryptedSecretsRoot(t *testing.T) *storage.Root {
 	t.Helper()
-	rt, err := storage.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatalf("OpenRoot: %v", err)
-	}
-	t.Cleanup(func() { _ = rt.Close() })
-	if serr := rt.SetEncryption(bytes.Repeat([]byte{3}, 32)); serr != nil {
-		t.Fatalf("SetEncryption: %v", serr)
-	}
-	return rt
+	return servertest.EncryptedRoot(t)
 }

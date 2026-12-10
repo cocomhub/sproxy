@@ -22,21 +22,15 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
 
+	"github.com/cocomhub/sproxy/pkg/server/servertest"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
-// newEncryptedSecretsRoot 建一个已启用 at-rest 加密的卷根。
+// newEncryptedSecretsRoot 建一个已启用 at-rest 加密的卷根（唯一实现：
+// `pkg/server/servertest.EncryptedRoot`，与 secretsview 包共用）。
 func newEncryptedSecretsRoot(t *testing.T) *storage.Root {
 	t.Helper()
-	rt, err := storage.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatalf("OpenRoot: %v", err)
-	}
-	t.Cleanup(func() { _ = rt.Close() })
-	if serr := rt.SetEncryption(bytes.Repeat([]byte{3}, 32)); serr != nil {
-		t.Fatalf("SetEncryption: %v", serr)
-	}
-	return rt
+	return servertest.EncryptedRoot(t)
 }
 
 // TestRootSecretsFS_EncryptedVolumeStoresCiphertext 加密卷上密钥必须**密文落盘**（否则

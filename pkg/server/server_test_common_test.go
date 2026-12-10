@@ -17,7 +17,9 @@ import (
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/storage"
 
+	"github.com/cocomhub/sproxy/pkg/server/servertest"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,34 +35,11 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-// defaultNoAuthRegOpts 是「无凭据 + AllowInsecureLoopback 兜底放行」的注册选项。
-// 凭据 store 化后，ring 为空（无任何凭据）→ authMiddleware 走 allow_insecure_loopback
-// 兜底（默认生产为 401）；测试大量未认证集成用例（直接 GET/POST 断言业务行为）依赖
-// 等价旧 `--allow-no-auth` 的全放行语义，故默认注入【空 Ring + AllowInsecureLoopback=true】
-// （回环来源任意方法放行）。显式认证契约的测试自行注入带凭据的 Ring。
-// seedTestRing 构造一个含单 AK（ak/sk）的 Ring 快照（plain 条目）。
-//
-// 从 credentialstore_test.go 迁入：CredentialStore 归位到 pkg/accesskey（S2）后，本包
-// 仍有多个用例需要构造 Ring 快照，而测试辅助不能跨包共享（pkg/accesskey 不得反向依赖
-// 装配层）。pkg/accesskey 侧另有同构副本供其自身用例使用。
+// seedTestRing 构造单 AK 凭据 Ring 快照 —— 唯一实现在 `pkg/server/servertest.Ring`
+// （此前 `pkg/server` 与 `pkg/server/credentials` 各写一份，逐字相同）。
 func seedTestRing(t *testing.T, ak, skHex string, expire bool) []accesskey.Key {
 	t.Helper()
-	sk, err := hex.DecodeString(skHex)
-	if err != nil || len(sk) != 32 {
-		t.Fatalf("skHex 非法: %q", skHex)
-	}
-	ring := accesskey.NewRing()
-	if err := ring.UpsertAK(ak, "test"); err != nil {
-		t.Fatalf("UpsertAK: %v", err)
-	}
-	opts := []accesskey.EntryOption{accesskey.WithMeta(accesskey.Meta{Type: "initial"})}
-	if expire {
-		opts = append(opts, accesskey.WithExpiresAt(ring.CoreEntry(ak).CreatedAt.Add(-1)))
-	}
-	if _, err := ring.AddKey(ak, sk, opts...); err != nil {
-		t.Fatalf("AddKey: %v", err)
-	}
-	return ring.Snapshot()
+	return servertest.Ring(t, ak, skHex, expire)
 }
 
 func defaultNoAuthRegOpts() RegisterRoutesOpts {

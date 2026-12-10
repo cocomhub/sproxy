@@ -27,6 +27,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -45,18 +46,11 @@ func settingsCtx(owner, role string) context.Context {
 	return authn.WithActor(ctx, owner)
 }
 
-// doSettingsReq 用给定 ctx/body 调 handler。
+// doSettingsReq 用「自带 ctx/body」的请求喂 handler —— 唯一实现在
+// `testutil.ServeRequest`（此前 `pkg/server` 与 `pkg/server/volumecache` 各写一份）。
 func doSettingsReq(t *testing.T, h http.Handler, ctx context.Context, method, target string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	var r *http.Request
-	if body == nil {
-		r = httptest.NewRequestWithContext(ctx, method, target, nil)
-	} else {
-		r = httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-	}
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, r)
-	return rr
+	return testutil.ServeRequest(t, h, ctx, method, target, body)
 }
 
 // fakeSettingsBackend 是同时实现 SettingsProvider/SettingsWriter 的假外部后端。
