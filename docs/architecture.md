@@ -1456,7 +1456,7 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 4. 搬移对应测试；跨域测试改为经 `Register`/构造入口做黑盒；
 5. 更新按路径扫描的门禁清单（R38 路由文件、R25/R26 白名单、R43 目录等）。
 
-### 实施判据（39 条，实测沉淀；写完代码前先查）
+### 实施判据（42 条，实测沉淀；写完代码前先查）
 
 > 来源：2026-12 装配根瘦身 + 覆盖率补洼 + 逻辑收敛的实测事故。每一条都对应一次
 > 真实的回归/缺陷，不是风格建议。
@@ -1578,6 +1578,22 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 39. **删掉常量的「最后一个使用点」会让它变死代码**（R39 拦）：把审计动作等常量随实现
     迁到子包时，记得删根包那份。
 
+#### J. 补测试时暴露的缺陷族（本会话高发）
+
+40. **自建 FS 适配器必须校验键空间**：把「调用方给的 name」直接拼成路径的实现
+    （如 `secretsview.rootSecretsFS` 的 `dirRel + "/" + name`）**必须在入口拒绝 `/`、`\`、`..`**。
+    **不能依赖底层 `storage.Root` 的约束** —— `os.Root` 只保证「不出 root」，
+    **不保证「不出子目录」**：实测 `name = "../x"` 会写到 `<卷根>/meta/x`（可覆盖 meta sidecar）。
+    六个入口（OpenRead/WriteFile/ListDir/Stat/Delete/MakeDir）都要堵，只堵写会留下「读/删穿越」。
+41. **调试输出必须可被门禁捕获**：`println("DEBUG ...")` **不在任何 lint 规则内**，
+    会被原样合入 master（本会话 4 处，还藏在恒假分支里）。提交前自查
+    `git grep -n 'println(' -- '*.go' | grep -v _test`；能用临时日志就别用 print。
+42. **补测试是发现 nil 缺口最有效的手段**：本会话补 9 个包覆盖率时，顺带抓到
+    **7 个真实 nil 缺口**（`ReportToAPI(nil)`、`RelinkConflictMeta` 直调 `tenantFor`、
+    `localFileExists` 未注入、`secretsManagerFromTenant(nil)` …）。凡是「导出的方法」与
+    「内部工具函数」都要能被**零值/nil 依赖**调用而不 panic —— 在补测试时顺手断言
+    「nil 接收者 / nil 依赖不 panic」，成本极低、命中率高。
+
 #### 拆包检查清单（每片必跑，按表核对）
 
 搬完代码后**逐项确认**（漏一项就是一次 CI 红）：
@@ -1595,6 +1611,27 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 | R6 | 新包层级 | `layers.go`（Managed + Levels 两处）|
 | R78 | 装配根规模 | `assembly_budget.tsv`（只减不增）|
 | R39 | 审计动作常量 | 有非测试使用点 |
+| 判据 40 | 自建 FS 适配器的键空间 | 实现把 name 拼成路径（6 个入口都要堵）|
+
+#### 重复实现扫描（可复用方法，2026-12 两轮收敛 61 → 50 组）
+
+**方法**：脚本对每个 Go 函数做「函数体归一化（去注释、去空白）→ sha1」分组，
+同 hash 且长度 ≥4 行即为一组候选，再**人工判断语义是否真的相同**。
+两轮共收敛 11 组（详见 `docs/archive/` 各期 PR 说明）。
+
+**收敛判据（三条，缺一不可）**：
+1. **语义完全相同**（不是「形状相似」：`cleanupExpired` 在 cloud/syncmgr 类型不同 ⇒ 保留）；
+2. **落点是「被复用的一侧」**：`Extra` 读取放 `pkg/volume`（类型自己的字段）、
+   owner 可见性放 `pkg/authn`（身份 ACL）、前缀判定放 `pkg/files`；
+3. **跨 module 可达**：`pkg/volume/ext/baidupcs` 是独立 module（`replace` 根 module）⇒
+   目标包必须在 `pkg/` 而不是 `internal/`（`internal/` 不可跨 module 导入）。
+
+**★ 合并时必须先问「是不是两种语义」**：`errString` 家族 4 份副本看似相同，
+实际 nil 时**一半返回空串、一半返回 `unknown`** —— 盲合并会让日志出现「空白错误」
+或把「无错误」写成 `unknown`。最终拆成 `errtext.String` / `errtext.StringOrUnknown` 两个显式命名。
+
+**未收敛也要留理由**（避免下一轮重复判断）：testutil mock 不宜依赖业务包、build-tag 双实现（故意）、
+跨 module 的同名小工具、各自 Service 的 `Set*` 方法。
 
 #### 装配根瘦身终态（2026-12，本系列收尾）
 
