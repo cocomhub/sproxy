@@ -376,10 +376,10 @@
                 data-i18n-title="railCollapse"><span aria-hidden="true">«</span></button>
             </div>
             <div class="rail-grp-h" data-i18n="csg.overview">总览</div>
-            <button class="rail-item" type="button" data-cs="overview" data-i18n="cs.overview" aria-current="page"><span class="rail-ico" aria-hidden="true">◇</span><span class="rail-txt" data-i18n="cs.overview">概览</span></button>
+            <button class="rail-item" type="button" data-cs="overview" aria-current="page"><span class="rail-ico" aria-hidden="true">◇</span><span class="rail-txt" data-i18n="cs.overview">概览</span></button>
             <div class="rail-grp-h" data-i18n="csg.business">业务</div>
-            <button class="rail-item" type="button" data-cs="shares" data-i18n="cs.shares"><span class="rail-ico" aria-hidden="true">⚯</span><span class="rail-txt" data-i18n="cs.shares">分享链接</span></button>
-            <button class="rail-item" type="button" data-cs="issues" data-i18n="cs.issues"><span class="rail-ico" aria-hidden="true">⚠</span><span class="rail-txt" data-i18n="cs.issues">待处理事项</span></button>
+            <button class="rail-item" type="button" data-cs="shares"><span class="rail-ico" aria-hidden="true">⚯</span><span class="rail-txt" data-i18n="cs.shares">分享链接</span></button>
+            <button class="rail-item" type="button" data-cs="issues"><span class="rail-ico" aria-hidden="true">⚠</span><span class="rail-txt" data-i18n="cs.issues">待处理事项</span></button>
           </nav>
           <button class="rail-toggle" id="v2-cs-nav-toggle" type="button"
             aria-expanded="false" aria-controls="v2-cs-nav">
@@ -388,7 +388,6 @@
             <span class="cs-cur" id="v2-cs-cur">概览</span>
           </button>
           <div class="section-body">
-            <div class="section-crumb" id="v2-cs-crumb"></div>
             <div data-cspane="overview">
             <div class="toolbar" style="margin-bottom:12px">
               <b>概览</b><span class="hint muted" title="数据来自 /api/stats 与各分区接口的只读聚合">系统当前状态一览</span>
@@ -501,19 +500,19 @@
                 data-i18n-title="railCollapse"><span aria-hidden="true">«</span></button>
             </div>
             <div class="rail-grp-h" data-i18n="csg.storage">存储</div>
-            <button class="rail-item" type="button" data-cs="volumes" data-i18n="cs.volumes" aria-current="page"><span class="rail-ico" aria-hidden="true">▤</span><span class="rail-txt" data-i18n="cs.volumes">卷</span></button>
-            <button class="rail-item" type="button" data-cs="cache" data-i18n="cs.cache"><span class="rail-ico" aria-hidden="true">▦</span><span class="rail-txt" data-i18n="cs.cache">缓存池</span></button>
+            <button class="rail-item" type="button" data-cs="volumes" aria-current="page"><span class="rail-ico" aria-hidden="true">▤</span><span class="rail-txt" data-i18n="cs.volumes">卷</span></button>
+            <button class="rail-item" type="button" data-cs="cache"><span class="rail-ico" aria-hidden="true">▦</span><span class="rail-txt" data-i18n="cs.cache">缓存池</span></button>
             <div class="rail-grp-h" data-i18n="csg.network">网络</div>
-            <button class="rail-item" type="button" data-cs="mesh" data-i18n="cs.mesh"><span class="rail-ico" aria-hidden="true">⬡</span><span class="rail-txt" data-i18n="cs.mesh">Mesh</span></button>
-            <button class="rail-item" type="button" data-cs="hub" data-i18n="cs.hub"><span class="rail-ico" aria-hidden="true">⬢</span><span class="rail-txt" data-i18n="cs.hub">Hub</span></button>
+            <button class="rail-item" type="button" data-cs="mesh"><span class="rail-ico" aria-hidden="true">⬡</span><span class="rail-txt" data-i18n="cs.mesh">Mesh</span></button>
+            <button class="rail-item" type="button" data-cs="hub"><span class="rail-ico" aria-hidden="true">⬢</span><span class="rail-txt" data-i18n="cs.hub">Hub</span></button>
             <div class="rail-grp-h" data-i18n="csg.health">健康</div>
-            <button class="rail-item" type="button" data-cs="verify" data-i18n="cs.verify"><span class="rail-ico" aria-hidden="true">✓</span><span class="rail-txt" data-i18n="cs.verify">巡检</span></button>
-            <button class="rail-item" type="button" data-cs="audit" data-i18n="cs.audit"><span class="rail-ico" aria-hidden="true">▣</span><span class="rail-txt" data-i18n="cs.audit">审计</span></button>
+            <button class="rail-item" type="button" data-cs="verify"><span class="rail-ico" aria-hidden="true">✓</span><span class="rail-txt" data-i18n="cs.verify">巡检</span></button>
+            <button class="rail-item" type="button" data-cs="audit"><span class="rail-ico" aria-hidden="true">▣</span><span class="rail-txt" data-i18n="cs.audit">审计</span></button>
             <div class="rail-grp-h" data-i18n="csg.identity">身份</div>
-            <button class="rail-item" type="button" data-cs="access" data-i18n="cs.access"><span class="rail-ico" aria-hidden="true">⚿</span><span class="rail-txt" data-i18n="cs.access">接入</span></button>
+            <button class="rail-item" type="button" data-cs="access"><span class="rail-ico" aria-hidden="true">⚿</span><span class="rail-txt" data-i18n="cs.access">接入</span></button>
             <div class="rail-grp-h" data-i18n="csg.settings">设置</div>
-            <button class="rail-item" type="button" data-cs="config" data-i18n="cs.config"><span class="rail-ico" aria-hidden="true">⚙</span><span class="rail-txt" data-i18n="cs.config">配置</span></button>
-            <button class="rail-item" type="button" data-cs="notify" data-i18n="cs.notify"><span class="rail-ico" aria-hidden="true">♔</span><span class="rail-txt" data-i18n="cs.notify">通知</span></button>
+            <button class="rail-item" type="button" data-cs="config"><span class="rail-ico" aria-hidden="true">⚙</span><span class="rail-txt" data-i18n="cs.config">配置</span></button>
+            <button class="rail-item" type="button" data-cs="notify"><span class="rail-ico" aria-hidden="true">♔</span><span class="rail-txt" data-i18n="cs.notify">通知</span></button>
           </nav>
           <button class="rail-toggle" id="v2-sys-nav-toggle" type="button"
             aria-expanded="false" aria-controls="v2-sys-nav">
@@ -522,7 +521,6 @@
             <span class="cs-cur" id="v2-sys-cur">卷</span>
           </button>
           <div class="section-body">
-            <div class="section-crumb" id="v2-sys-crumb"></div>
             <div class="cspane" data-cspane="volumes">
               <div class="toolbar" style="margin-bottom:10px">
                 <b>卷</b><span class="muted" style="font-size:12px">只读展示 + 刷新卷状态</span>

@@ -2299,7 +2299,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("切换语言: %v", err)
 	}
 	if _, err := page.WaitForFunction(
-		"() => { const n = document.querySelector('.nav[data-route=files] span'); const c = document.querySelector('[data-cs=overview]'); const th = Array.from(document.querySelectorAll('[data-cspane=tasks] th')).find(x => x.textContent === 'Task'); return n && n.textContent === 'Files' && c && c.textContent === 'Overview' && th && th.textContent === 'Task'; }",
+		"() => { const n = document.querySelector('.nav[data-route=files] span'); const c = document.querySelector('[data-cs=overview] .rail-txt'); const th = Array.from(document.querySelectorAll('[data-cspane=tasks] th')).find(x => x.textContent === 'Task'); return n && n.textContent === 'Files' && c && c.textContent === 'Overview' && th && th.textContent === 'Task'; }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("英文词条未生效: %v", err)
 	}
@@ -7352,11 +7352,12 @@ func TestV2ConsoleNav_CollapsibleGroupedAndReclaimsWidth(t *testing.T) {
 	if !strings.Contains(cur, strings.TrimSpace(railTxt0)) {
 		t.Fatalf("深链后「当前分区」应显示 %q，got %q", strings.TrimSpace(railTxt0), cur)
 	}
-	// 面包屑：域 + 分区（语言可能已是英文 ⇒ 与左栏项自身文本比对，避免绑定具体语言）。
-	crumbs, _ := page.Locator("#v2-sys-crumb").TextContent()
+	// 副标题：域 + 分区（语言可能已是英文 ⇒ 与左栏项自身文本比对，避免绑定具体语言）。
+	// 2026-12-10：重复的面包屑已删除，位置标签只保留副标题这一处。
+	subtitle, _ := page.Locator("#v2-subtitle").TextContent()
 	railTxt, _ := page.Locator(`#v2-sys-nav [data-cs="verify"] .rail-txt`).TextContent()
-	if !strings.Contains(crumbs, "/") || !strings.Contains(crumbs, strings.TrimSpace(railTxt)) {
-		t.Fatalf("面包屑应显示「<域> / %s」，got %q", strings.TrimSpace(railTxt), crumbs)
+	if !strings.Contains(subtitle, "/") || !strings.Contains(subtitle, strings.TrimSpace(railTxt)) {
+		t.Fatalf("页副标题应显示「<域> / %s」，got %q", strings.TrimSpace(railTxt), subtitle)
 	}
 	isCurrent, _ := page.Locator(`#v2-sys-nav [data-cs="verify"]`).GetAttribute("aria-current")
 	if isCurrent != "page" {
