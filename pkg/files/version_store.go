@@ -453,6 +453,11 @@ func (s *Service) removeVersionEntry(verDir string, root *storage.Root, name str
 		s.rt.logger().Warn("删除旧版本文件失败", "path", delRel, "error", err)
 		return
 	}
+	// 与版本删除 API 同口径：版本文件删除后清理 checksum 台账，否则 GC 每次回收都残留
+	// 一条指向不存在版本的 key（长期运行会让 checksum store 只增不减）。
+	if cs := s.rt.checksumStore(owner); cs != nil {
+		cs.Delete(delRel)
+	}
 	s.ReleaseVersionUsage(tnt, owner, delSize)
 }
 
