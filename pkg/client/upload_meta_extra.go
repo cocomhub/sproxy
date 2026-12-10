@@ -117,6 +117,10 @@ type FileMetaInfo struct {
 	Extra map[string]any
 	MTime string
 	CTime string
+	// Tags / TotalSHA256 / Size 是服务端 additive 字段（旧服务端缺失 ⇒ 零值）。
+	Tags        []string
+	TotalSHA256 string
+	Size        int64
 }
 
 // GetFileMetaInfo 读取 meta extra 及原始文件时间（mtime/ctime；外部卷可能为空）。
@@ -135,9 +139,12 @@ func (c *FileClient) GetFileMetaInfo(ctx context.Context, filename string) (File
 		return FileMetaInfo{}, fmt.Errorf("读取 meta 失败 (HTTP %d)", resp.StatusCode)
 	}
 	var out struct {
-		Extra map[string]any `json:"extra"`
-		MTime string         `json:"mtime"`
-		CTime string         `json:"ctime"`
+		Extra       map[string]any `json:"extra"`
+		MTime       string         `json:"mtime"`
+		CTime       string         `json:"ctime"`
+		Tags        []string       `json:"tags"`
+		TotalSHA256 string         `json:"total_sha256"`
+		Size        int64          `json:"size"`
 	}
 	if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
 		return FileMetaInfo{}, fmt.Errorf("解析 meta 响应失败: %w", derr)
@@ -145,7 +152,8 @@ func (c *FileClient) GetFileMetaInfo(ctx context.Context, filename string) (File
 	if out.Extra == nil {
 		out.Extra = map[string]any{}
 	}
-	return FileMetaInfo{Extra: out.Extra, MTime: out.MTime, CTime: out.CTime}, nil
+	return FileMetaInfo{Extra: out.Extra, MTime: out.MTime, CTime: out.CTime,
+		Tags: out.Tags, TotalSHA256: out.TotalSHA256, Size: out.Size}, nil
 }
 
 func (c *FileClient) GetFileMeta(ctx context.Context, filename string) (map[string]any, error) {

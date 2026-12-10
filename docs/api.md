@@ -604,6 +604,9 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 | `tags` | 逗号分隔标签列表（如 `a,b,c`） |
 
 JSON body 批量形态（body 存在且 `files` 非空时优先）：
+
+> additive 字段（2026-12-10）：本地卷额外返回 `tags` / `total_sha256` / `size`（供本地 meta 侧车
+> 判断归属与展示标签）；缺失时省略。
 ```json
 {"files": ["a.txt", "dir/b.txt"], "tags": ["work", "重要"]}
 ```

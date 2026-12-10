@@ -34,12 +34,14 @@ type uploadOptions struct {
 	metaExtra map[string]any
 	// metaManifest 非 nil ⇒ 按文件匹配清单里的 extra（优先于 metaExtra）。
 	metaManifest *metaManifest
-	chunked      bool
-	concurrency  int
-	chunkSize    int64
-	resume       bool
-	encrypt      bool
-	e2eeKeyHex   string
+	// metaSidecar ⇒ 读取本地 `<file>.spxmeta.json`（显式 flag 更优先）。
+	metaSidecar bool
+	chunked     bool
+	concurrency int
+	chunkSize   int64
+	resume      bool
+	encrypt     bool
+	e2eeKeyHex  string
 }
 
 // NewCmdUpload 创建独立的 upload 命令工厂函数，使用 clientfactory.Factory 替代 buildFileClient。
@@ -90,19 +92,53 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.Flags().BoolP("recursive", "r", false, "递归上传目录（保留目录内相对结构）")
 	cmd.Flags().Int("jobs", 1, "并发上传文件数（>1 时逐文件输出隔离，失败汇总）")
 	cmd.Flags().String(flagMetaExtra, "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json；多文件时为全局一份）")
+	cmd.Flags().Bool(flagMetaSidecar, false, "读取本地 `<file>.spxmeta.json` 并随上传写入（显式 --meta-extra/--meta-manifest 优先）")
 	cmd.Flags().String(flagMetaManifest, "", "逐文件 meta 清单（JSONL：{\"path\":\"...\",\"extra\":{...}}；与 --meta-extra 互斥）")
 
 	return cmd
 }
 
-// extraFor 返回某个上传文件应携带的 extra：清单优先，其次全局 --meta-extra。
-func (o uploadOptions) extraFor(it uploadItem) map[string]any {
+// extraFor 返回某个上传文件应携带的 extra。优先级（显式 → 隐式）：
+//
+//	--meta-manifest（逐文件显式） > --meta-extra（全局显式） > 本地侧车（隐式）
+//
+// 侧车放最后：它是「默认随文件携带」，显式 flag 表达的是本次运行的覆盖意图。
+// 侧车读取失败/非法 ⇒ 返回 error（绝不静默跳过用户数据）。
+func (o uploadOptions) extraFor(it uploadItem) (map[string]any, error) {
 	if o.metaManifest != nil {
 		if e := o.metaManifest.extraFor(it); e != nil {
-			return e
+			return e, nil
 		}
 	}
-	return o.metaExtra
+	if len(o.metaExtra) > 0 {
+		return o.metaExtra, nil
+	}
+	if !o.metaSidecar {
+		return nil, nil
+	}
+	sc, err := loadSidecarMeta(it.local)
+	if err != nil {
+		return nil, err
+	}
+	if sc == nil {
+		return nil, nil
+	}
+	return sc.Extra, nil
+}
+
+// sidecarTagsFor 返回该文件侧车里的 tags（仅 --meta-sidecar 时读取；无侧车 ⇒ nil）。
+func (o uploadOptions) sidecarTagsFor(it uploadItem) ([]string, error) {
+	if !o.metaSidecar {
+		return nil, nil
+	}
+	sc, err := loadSidecarMeta(it.local)
+	if err != nil {
+		return nil, err
+	}
+	if sc == nil {
+		return nil, nil
+	}
+	return sc.Tags, nil
 }
 
 // runUpload 执行 upload 命令主体。
@@ -131,7 +167,8 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	if merr2 != nil {
 		return merr2
 	}
-	opts := uploadOptions{metaExtra: metaExtra, metaManifest: manifest, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
+	metaSidecar, _ := cmd.Flags().GetBool(flagMetaSidecar)
+	opts := uploadOptions{metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
 
 	// 传输进度（GB 级文件此前零输出直到结束）：client 的分块回调 → 限频渲染器。
 	pr := newProgressPrinter(ios.Out)
@@ -183,6 +220,9 @@ func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("无法访问 %s: %w", a, err)
 		}
+		if isMetaSidecarPath(a) {
+			return nil, fmt.Errorf("%s 是 meta 侧车文件（本地元数据，不上传）；用 --meta-sidecar 让它随源文件一起写入", a)
+		}
 		if !info.IsDir() {
 			out = append(out, uploadItem{local: a})
 			continue
@@ -208,6 +248,10 @@ func collectDirUploadItems(dir string) ([]uploadItem, error) {
 			return err
 		}
 		if d.IsDir() {
+			return nil
+		}
+		// meta 侧车是**本地元数据**，绝不能当内容上传（否则卷里出现 *.spxmeta.json 垃圾文件）。
+		if isMetaSidecarPath(p) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(dir, p)
@@ -243,11 +287,22 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 	}
 	fmt.Fprintf(ios.Out, "远端路径: %s\n", remotePath)
 
-	extra := opts.extraFor(it)
-	if useChunked {
-		return uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
+	extra, xerr := opts.extraFor(it)
+	if xerr != nil {
+		return xerr
 	}
-	return uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
+	tags, terr := opts.sidecarTagsFor(it)
+	if terr != nil {
+		return terr
+	}
+	if useChunked {
+		if uerr := uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats, extra); uerr != nil {
+			return uerr
+		}
+	} else if uerr := uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra); uerr != nil {
+		return uerr
+	}
+	return applySidecarTags(ctx, svc, remotePath, tags, ios)
 }
 
 // resolveUploadRemotePath 计算上传的**远端目标路径**：
@@ -503,4 +558,19 @@ func verifyManifestAllUsed(m *metaManifest, ios cli.IOStreams) error {
 	}
 	ios.WriteErrLine("meta 清单有 %d 条未被任何上传文件匹配（检查 path）: %s", len(unused), strings.Join(unused, ", "))
 	return fmt.Errorf("meta 清单有未匹配条目")
+}
+
+// applySidecarTags 在上传成功后写入侧车携带的 tags。
+//
+// 为什么在上传后单独写：tags 是一等公民字段（`POST /api/files/meta/tags`），上传请求体不携带；
+// 失败时**不谎报成功**——文件已上传，明确提示可重试的补救命令。
+func applySidecarTags(ctx context.Context, svc *client.FileClient, remotePath string, tags []string, ios cli.IOStreams) error {
+	if len(tags) == 0 {
+		return nil
+	}
+	if err := svc.SetTags(ctx, remotePath, tags); err != nil {
+		ios.WriteErrLine("提示：文件已上传，但 tags 写入失败（%v）；可重试 `sclient meta set %s --extra '{\"__tags__\":...}'` 或重新上传", err, remotePath)
+		return fmt.Errorf("写入 tags 失败（文件已上传）: %w", err)
+	}
+	return nil
 }

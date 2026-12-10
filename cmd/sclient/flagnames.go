@@ -27,6 +27,12 @@ const (
 
 	// flagMetaManifest 是逐文件 meta 清单（JSONL；多文件上传时每文件独立 meta）。
 	flagMetaManifest = "meta-manifest"
+
+	// flagMetaSidecar 控制是否读取本地 `<file>.spxmeta.json` 侧车。
+	flagMetaSidecar = "meta-sidecar"
+
+	// flagWithMeta 下载后把服务端 meta 写成本地侧车。
+	flagWithMeta = "with-meta"
 	// flagExpectChecksum 期望产物 checksum（转存前校验；不一致走 content_mismatch 重试）。
 	flagExpectChecksum = "expect-checksum"
 	// flagFallbackURL 备选源（可重复；主源失败自动切换）。
