@@ -811,7 +811,7 @@ func (s *Service) AttachIndexPersist(p *stateBackedIndexStore) {
 
 // ReloadIndex 校验 rev 后载入集群信封（副本侧；装配层 Watch 循环调用）。
 // 返回 false = 未载入（旧 rev / 损坏 → 调用方 InvalidateIndex 全量重建）。
-func (s *Service) ReloadIndex(owner string, env *indexEnvelope) bool {
+func (s *Service) ReloadIndex(owner string, env *IndexEnvelope) bool {
 	if s.index == nil {
 		return false
 	}

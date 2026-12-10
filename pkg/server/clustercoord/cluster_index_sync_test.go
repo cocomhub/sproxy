@@ -27,7 +27,7 @@ func TestIndexSyncLoop_ReloadOnChange(t *testing.T) {
 	loop.Start() // 同步等待订阅成功
 
 	// 主节点发布（写 StateStore）→ Watch 推 put → ReloadIndex 被调。
-	env := files.NewIndexEnvelope(1, "node-1", map[string]files.IndexSnapshotEntryCompat{
+	env := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{
 		"a.txt": {Name: "a.txt", Base: "a"},
 	})
 	data, _ := json.Marshal(env)
@@ -63,7 +63,7 @@ func TestIndexSyncLoop_StaleRevIgnored(t *testing.T) {
 	loop.Start()
 
 	// 先推 rev 2（应用）
-	env2 := files.NewIndexEnvelope(2, "node-1", map[string]files.IndexSnapshotEntryCompat{
+	env2 := files.NewIndexEnvelope(2, "node-1", map[string]*files.IndexSnapshotEntry{
 		"b.txt": {Name: "b.txt", Base: "b"},
 	})
 	data2, _ := json.Marshal(env2)
@@ -73,7 +73,7 @@ func TestIndexSyncLoop_StaleRevIgnored(t *testing.T) {
 	}
 	// 再推 rev 1（旧）→ 不应触发 reload（applyRev=false 返回 false）
 	svc.reloaded.Store(0)
-	env1 := files.NewIndexEnvelope(1, "node-1", map[string]files.IndexSnapshotEntryCompat{
+	env1 := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{
 		"stale.txt": {Name: "stale.txt", Base: "stale"},
 	})
 	data1, _ := json.Marshal(env1)
@@ -129,7 +129,7 @@ func TestIndexSyncLoop_ConsumeDirect(t *testing.T) {
 	ctx := context.Background()
 	loop := newIndexSyncLoop(ctx, st, svc, "index/", slog.Default())
 	// 预写 StateStore
-	env := files.NewIndexEnvelope(1, "node-1", map[string]files.IndexSnapshotEntryCompat{
+	env := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{
 		"a.txt": {Name: "a.txt", Base: "a"},
 	})
 	data, _ := json.Marshal(env)
@@ -154,7 +154,7 @@ func TestResyncLoop_CatchesUp(t *testing.T) {
 	svc := &fakeIndexService{applyRev: true}
 	ctx := t.Context()
 	// 预写快照（rev 1）
-	env := files.NewIndexEnvelope(1, "node-1", map[string]files.IndexSnapshotEntryCompat{
+	env := files.NewIndexEnvelope(1, "node-1", map[string]*files.IndexSnapshotEntry{
 		"c.txt": {Name: "c.txt", Base: "c"},
 	})
 	data, _ := json.Marshal(env)
