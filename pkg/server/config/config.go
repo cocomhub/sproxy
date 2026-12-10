@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
+
+	"github.com/cocomhub/sproxy/pkg/certmgr"
 )
 
 // ByteSize 是配置中人类可读字节大小的解码类型（int64 底层，alias 到
@@ -56,15 +58,8 @@ type TLSConfig struct {
 	ALPN        []string `yaml:"alpn" mapstructure:"alpn"`                 // 如 [http/1.1 h2]
 }
 
-// ACMEConfig 是 ACME 自动证书的配置。
-type ACMEConfig struct {
-	Enabled    bool     `yaml:"enabled" mapstructure:"enabled"`
-	Domains    []string `yaml:"domains" mapstructure:"domains"`
-	Email      string   `yaml:"email" mapstructure:"email"`
-	CacheDir   string   `yaml:"cache_dir" mapstructure:"cache_dir"`
-	HTTP01     bool     `yaml:"http01" mapstructure:"http01"`
-	HTTP01Port string   `yaml:"http01_port" mapstructure:"http01_port"`
-}
+// ACMEConfig 是 ACME 自动证书的配置 —— **别名**到 `certmgr.ACMEConfig`（唯一实现）。
+type ACMEConfig = certmgr.ACMEConfig
 
 // AuthConfig 是认证前 IP 门配置（auth 段，roadmap 11.5-②）：
 //   - AllowIPs 是来源 IP 白名单（CIDR 列表；纯 IP 按 /32、/128 归一）。非空时所有认证

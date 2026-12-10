@@ -48,17 +48,19 @@ type Manager interface {
 	Close() error
 }
 
-// ACMEConfig 是 ACME 自动证书的配置。
+// ACMEConfig 是 ACME 自动证书的配置 —— **唯一实现**（`pkg/server/config` 里是别名）。
+//
+// 带 `yaml` / `mapstructure` tag 是为了让 `pkg/server/config` 直接复用本类型做配置解码：
+// 此前两边各定义一份同形结构，`cmd/sproxy/root.go` 还要**逐字段**手工转换
+// （加一个字段要改三处，漏一处就静默丢配置）。2026-12-09 收敛为一个定义。
 type ACMEConfig struct {
-	Enabled  bool
-	Domains  []string
-	Email    string
-	CacheDir string // 默认 "certs/acme"
-	HTTP01   bool   // 启用 HTTP-01 挑战（需 80 端口）
-	// HTTP01Port 指定 HTTP-01 挑战服务器的监听端口。
-	// 设置为空时使用默认值 ":80"。
-	// 测试时可设为 "127.0.0.1:0" 使用随机端口。
-	HTTP01Port string
+	Enabled    bool     `yaml:"enabled" mapstructure:"enabled"`
+	Domains    []string `yaml:"domains" mapstructure:"domains"`
+	Email      string   `yaml:"email" mapstructure:"email"`
+	CacheDir   string   `yaml:"cache_dir" mapstructure:"cache_dir"` // 默认 "certs/acme"
+	HTTP01     bool     `yaml:"http01" mapstructure:"http01"`       // 启用 HTTP-01 挑战（需 80 端口）
+	HTTP01Port string   `yaml:"http01_port" mapstructure:"http01_port"`
+	// HTTP01Port 为空时用默认 ":80"；测试可设 "127.0.0.1:0" 取随机端口。
 }
 
 // Config 是证书管理的通用配置。
