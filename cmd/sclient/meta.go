@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -41,6 +42,11 @@ func NewCmdMeta(factory clientfactory.Factory, ios cli.IOStreams, st *state.Stat
 				return fmt.Errorf("获取文件信息失败: %w", err)
 			}
 			fm := buildFormatterWithWriter(ios.Out, cmd)
+			// --json 必须输出**单个** JSON 文档（2026-12-10）：此前先 PrintStat 再 printMetaExtraFor
+			// 各输出一段 ⇒ `json.load` 报 "Extra data"，脚本无法直接解析。
+			if useJSONOutput(cmd) {
+				return printMetaJSON(cmd, ios, svc, filename, info)
+			}
 			fm.PrintStat(info, filename)
 			// 元数据 extra（KV）：读失败不阻断主查询（Stat 已成功），仅提示。
 			printMetaExtraFor(cmd, ios, fm, svc, filename)
@@ -317,4 +323,58 @@ func printFileTimes(ios cli.IOStreams, mtime, ctime string) {
 	if d := localTimeDisplay("ctime", ctime); d != "" {
 		fmt.Fprintf(ios.Out, "ctime:    %s\n", d)
 	}
+}
+
+// printMetaJSON 输出 `meta --json` 的**单一文档**：文件信息（name/type/size/checksum/mod_time/
+// volume）+ meta（extra/mtime/ctime/tags）。
+//
+// 为什么合并（2026-12-10 真机）：此前两段 JSON 连续输出 ⇒ `json.load` 直接失败。
+func printMetaJSON(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename string, info *client.FileInfo) error {
+	payload := map[string]any{
+		"name":     filename,
+		"type":     statTypeName(info.IsDir),
+		"size":     info.Size,
+		"checksum": info.Checksum,
+		"mod_time": info.ModTime,
+		"volume":   info.Volume,
+	}
+	// meta 读失败不阻断主查询（与文本模式一致），但把原因放进文档，避免"缺字段无解释"。
+	minfo, merr := svc.GetFileMetaInfo(cmdContext(cmd), filename)
+	if merr != nil {
+		payload["meta_error"] = merr.Error()
+	} else {
+		payload["extra"] = minfo.Extra
+		if minfo.MTime != "" {
+			payload["mtime"] = minfo.MTime
+		}
+		if minfo.CTime != "" {
+			payload["ctime"] = minfo.CTime
+		}
+		if len(minfo.Tags) > 0 {
+			payload["tags"] = minfo.Tags
+		}
+	}
+	b, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化 meta: %w", err)
+	}
+	ios.WriteOutLine("%s", string(b))
+	return nil
+}
+
+// statTypeName 是 `stat` 的 type 投影（directory/file）。
+func statTypeName(isDir bool) string {
+	if isDir {
+		return "directory"
+	}
+	return "file"
+}
+
+// cmdContext 返回命令上下文；`cobra.Command.Context()` 在**未经 Execute 构造**时返回 nil
+// （程序化调用/单测），直接用会把 nil 传给 HTTP 请求 ⇒ `net/http: nil Context`。
+func cmdContext(cmd *cobra.Command) context.Context {
+	if c := cmd.Context(); c != nil {
+		return c
+	}
+	return context.Background()
 }
