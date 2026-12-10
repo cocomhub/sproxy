@@ -150,6 +150,11 @@ func TestGCExpiredVersions_MaxVersions(t *testing.T) {
 			t.Fatalf("最旧版本 %d 应被删除", e.VersionID)
 		}
 	}
+	// 被 GC 删除的版本不得在 checksum 台账留下孤儿 key（与版本删除 API 同口径）。
+	orphanKey := "version/f.txt/" + before[0].Name
+	if _, ok := env.checksumStoreFor("alice").Get(orphanKey); ok {
+		t.Fatalf("GC 删除版本后 checksum 台账残留 %q", orphanKey)
+	}
 }
 
 // TestGCExpiredVersions_Both 保留期 + 上限同时生效：先按保留期删，再按上限截断。
