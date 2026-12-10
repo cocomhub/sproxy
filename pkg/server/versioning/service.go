@@ -188,3 +188,21 @@ func (s *Service) poolForTenant(tnt *storage.Tenant) *quota.Pool {
 
 // msgVersionServiceUnavailable 是「版本服务未装配」文案（与「未启用」区分）。
 const msgVersionServiceUnavailable = "版本服务未装配"
+
+// --- nil 安全访问器（判据 16 / 39：搬域后零值 Service 也必须安全）---
+
+// files 返回文件服务（未注入 ⇒ nil，调用方回 503）。
+func (s *Service) files() *files.Service {
+	if s == nil {
+		return nil
+	}
+	return s.fileService
+}
+
+// log 返回日志器（未注入 ⇒ 默认）。
+func (s *Service) log() *slog.Logger {
+	if s == nil || s.logger == nil {
+		return slog.Default()
+	}
+	return s.logger
+}
