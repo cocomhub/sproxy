@@ -18,15 +18,10 @@ import (
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
+// writeTestFile 在本地根下写测试文件 —— 唯一实现：`testutil.WriteFile`。
 func writeTestFile(t *testing.T, root, rel, content string) {
 	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, root, rel, content)
 }
 
 func setTestMTime(t *testing.T, root, rel string, unixNano int64) {

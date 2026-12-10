@@ -19,18 +19,14 @@ import (
 	"testing"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
-// e2eWriteLocal 在本地根下写文件（自动建父目录）。
+// e2eWriteLocal 在本地根下写测试文件 —— 唯一实现：`testutil.WriteFile`
+// （自动建父目录 + `/` 分隔符转换，5 个包此前各写一份）。
 func e2eWriteLocal(t *testing.T, root, rel, content string) {
 	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, root, rel, content)
 }
 
 // e2eReadLocal 读本地文件内容。

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/minio/minio-go/v7"
 )
 
@@ -20,16 +21,11 @@ import (
 // 与 webdav_e2e_test.go 同构：S3FS 直接作为 sync.FS，验证 FS 语义 + 引擎编排 +
 // 子目录递归 + 内容往返 + 统计。
 
-// e2eWriteLocal 在本地根下写测试文件（自动建父目录）。
+// e2eWriteLocal 在本地根下写测试文件 —— 唯一实现：`testutil.WriteFile`
+// （自动建父目录 + `/` 分隔符转换，5 个包此前各写一份）。
 func e2eWriteLocal(t *testing.T, root, rel, content string) {
 	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, root, rel, content)
 }
 
 // e2eReadLocal 读取本地文件内容（断言往返一致用）。
