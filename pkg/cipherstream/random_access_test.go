@@ -233,3 +233,15 @@ func TestPlaintextSize_RejectsWrongMagic(t *testing.T) {
 		t.Fatal("magic 不匹配应报错")
 	}
 }
+
+// TestPlaintextSize_RejectsPartialHeader 文件长度达到 magic 但缺少 4B chunk-size 头时
+// 不得当作空明文成功；必须按截断密文 fail-closed。
+func TestPlaintextSize_RejectsPartialHeader(t *testing.T) {
+	t.Parallel()
+	cfg := raTestCfg()
+	partial := append([]byte{}, cfg.Magic...)
+	partial = append(partial, 0x00, 0x00) // 仅 2/4 字节 chunk-size
+	if _, err := PlaintextSize(bytes.NewReader(partial), cfg.Magic); err == nil {
+		t.Fatal("缺少完整 chunk-size 头应报错")
+	}
+}
