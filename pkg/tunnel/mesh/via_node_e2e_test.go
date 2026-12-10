@@ -23,9 +23,10 @@ import (
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/relay"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
-	_ "github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin" // 注册内置 tcp 传输
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc/webrtctest"
+
+	_ "github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin" // 注册内置 tcp 传输
 )
 
 // e2eRelayStreamHandler 是最小 /api/relay/stream 实现（mesh 包测试用，不 import
@@ -204,24 +205,11 @@ func startE2EViaHub(t *testing.T) *e2eHub {
 	return &e2eHub{rt: rt, serverURL: tsrv.URL, echoAddr: echoAddr}
 }
 
-// startE2EEchoBackend 起 TCP echo 后端（X 出站拨号的目标 T），返回其地址。
+// startE2EEchoBackend 起回环 TCP echo 服务并返回地址 —— 唯一实现：`testutil.StartEchoServer`
+// （7 个包此前各写一份，相似度 0.95+）。
 func startE2EEchoBackend(t *testing.T) string {
 	t.Helper()
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = echoLn.Close() })
-	go func() {
-		for {
-			c, aerr := echoLn.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(cn net.Conn) { defer cn.Close(); _, _ = io.Copy(cn, cn) }(c)
-		}
-	}()
-	return echoLn.Addr().String()
+	return testutil.StartEchoServer(t)
 }
 
 // startE2EHubServer 起裸 TCP hub（SproxySig 准入），返回路由表与 hub 地址。

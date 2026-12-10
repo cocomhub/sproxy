@@ -4,35 +4,18 @@
 package mesh
 
 import (
-	"io"
-	"net"
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"golang.org/x/net/proxy"
 )
 
-// startLocalEcho 起本地 TCP echo，返回地址。
+// startLocalEcho 起回环 TCP echo 服务并返回地址 —— 唯一实现：`testutil.StartEchoServer`
+// （7 个包此前各写一份，相似度 0.95+）。
 func startLocalEcho(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, aerr := ln.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(cc net.Conn) {
-				defer cc.Close()
-				_, _ = io.Copy(cc, cc)
-			}(c)
-		}
-	}()
-	return ln.Addr().String()
+	return testutil.StartEchoServer(t)
 }
 
 // TestServeLocalSocks（mesh node --socks）：本地 SOCKS5 出口——CONNECT 目标由节点

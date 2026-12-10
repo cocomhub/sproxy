@@ -16,38 +16,22 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"net"
 	"testing"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
 	"github.com/cocomhub/sproxy/pkg/tunnel/relay"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc"
 	"github.com/cocomhub/sproxy/pkg/tunnel/xfer/ext/webrtc/webrtctest"
 )
 
-// startEchoService 起一个本机 TCP echo 服务（充当对端要拨达的「服务」）。
+// startEchoService 起回环 TCP echo 服务并返回地址 —— 唯一实现：`testutil.StartEchoServer`
+// （7 个包此前各写一份，相似度 0.95+）。
 func startEchoService(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("监听假服务失败: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, aErr := ln.Accept()
-			if aErr != nil {
-				return
-			}
-			go func(conn net.Conn) {
-				defer func() { _ = conn.Close() }()
-				_, _ = io.Copy(conn, conn)
-			}(c)
-		}
-	}()
-	return ln.Addr().String()
+	return testutil.StartEchoServer(t)
 }
 
 // TestDialWebRTC_RealPunchAndDialOut 真打洞 → 对端 relay 出口拨号 → 命中本机假服务（echo 往返）。
