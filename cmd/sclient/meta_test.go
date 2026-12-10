@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/netutil"
 	"github.com/spf13/cobra"
 )
 
@@ -193,5 +195,50 @@ func TestParseMetaSetArgs_ThreeModes(t *testing.T) {
 	// 空 --extra 无 --delete → 报错
 	if _, _, err := parseMetaSetArgs(newCmd("", "", false)); err == nil {
 		t.Fatal("空 --extra 应报错")
+	}
+}
+
+// TestPrintMetaJSON_SingleDocument 锁定 `meta --json` 只输出**一个** JSON 文档。
+//
+// 真机回归（2026-12-10）：此前 PrintStat + printMetaExtraFor 各输出一段 ⇒
+// `json.load` 报 "Extra data: line 2 column 1"，脚本无法解析。
+func TestPrintMetaJSON_SingleDocument(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/files/meta" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"extra":{"code":"X"},"mtime":"2026-12-10T00:00:00Z","tags":["a"]}`))
+	}))
+	t.Cleanup(srv.Close)
+	svc := client.NewFileClient(srv.URL, client.WithHTTPClient(&http.Client{Transport: netutil.IsolatedTransport()}))
+
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	cmd.Flags().Bool("raw", false, "")
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+	var buf bytes.Buffer
+	ios := cli.IOStreams{Out: &buf, ErrOut: io.Discard}
+	info := &client.FileInfo{Name: "a.bin", Size: 7, Checksum: "abc", ModTime: 5, Volume: "v"}
+	if err := printMetaJSON(cmd, ios, svc, "a.bin", info); err != nil {
+		t.Fatalf("printMetaJSON: %v", err)
+	}
+	// 整个输出必须能被**一次**解析（多文档会报 Extra data）。
+	var doc map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("输出不是单个 JSON 文档: %v\n%s", err, buf.String())
+	}
+	if doc["name"] != "a.bin" || doc["type"] != "file" || doc["volume"] != "v" {
+		t.Fatalf("文件字段不符：%v", doc)
+	}
+	if tags, _ := doc["tags"].([]any); len(tags) != 1 || tags[0] != "a" {
+		t.Fatalf("tags 投影丢失：%v（doc=%v）", doc["tags"], doc)
+	}
+	if extra, _ := doc["extra"].(map[string]any); extra["code"] != "X" {
+		t.Fatalf("extra 丢失：%v", doc["extra"])
 	}
 }
