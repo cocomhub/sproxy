@@ -9,16 +9,11 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+
+	"github.com/cocomhub/sproxy/pkg/eventsapi"
 )
 
-// FileEvent 是推送给订阅者的文件变更事件（SSE 数据负载）。
-type FileEvent struct {
-	Cursor uint64 `json:"cursor"`
-	Action string `json:"action"`
-	Owner  string `json:"owner"`
-	Rel    string `json:"rel"`
-	Size   int64  `json:"size,omitempty"`
-}
+type FileEvent = eventsapi.FileEvent
 
 // eventRing 是每 owner 的事件环形缓冲 + 订阅者集合。
 // 游标单调递增（Last-Event-ID 重连回放用）；缓冲满时最旧事件被覆盖。

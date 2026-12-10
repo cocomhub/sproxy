@@ -17,6 +17,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secrets"
+
+	"github.com/cocomhub/sproxy/pkg/secretsapi"
 )
 
 // secrets_api.go 是 **per-owner 默认 secrets 卷** 的 HTTP 管理面（CLI/Web 创建/列表/导出/删除
@@ -144,13 +146,7 @@ type CreateSecretRequest struct {
 	Origin string `json:"origin"` // 来源标注（random/passphrase/import）；信息性，不影响落盘内容
 }
 
-// SecretCreateResponse 是 POST /api/secrets 响应。
-type SecretCreateResponse struct {
-	Name    string `json:"name"`
-	Value   string `json:"value,omitempty"` // 仅 random 模式返回（供立即备份）
-	Origin  string `json:"origin"`
-	Message string `json:"message,omitempty"`
-}
+type SecretCreateResponse = secretsapi.SecretCreateResponse
 
 // createSecretHandler 处理 POST /api/secrets：创建（追加/覆盖）一个 secret。
 // 客户端负责派生/生成，本 handler 只校验+落盘。
