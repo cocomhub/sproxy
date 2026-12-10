@@ -20,40 +20,16 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/meshapi"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-// MeshFaceStatus 是单个跨节点面（只读/写）的状态。
-type MeshFaceStatus struct {
-	Enabled bool `json:"enabled"`
-	// Addr 是**实际**监听地址（运行态优先；未注入运行态时回落配置值）。
-	Addr string `json:"addr,omitempty"`
-	// Pinned 是 pin 的节点指纹数：读面 = 全部 mesh_readers；写面 = 仅 scope 授予写（write/rw）。
-	Pinned int `json:"pinned"`
-}
+type MeshFaceStatus = meshapi.MeshFaceStatus
 
-// MeshNodeStatus 是 B 侧 mesh node 角色状态。
-type MeshNodeStatus struct {
-	// Running 表示角色是否**真的**在运行（配置启用但启动失败时为 false）。
-	Running bool `json:"running"`
-	// NodeID / HubURL / WebRTC / Services 来自配置（未运行时也显示，便于对照排查）。
-	NodeID   string   `json:"node_id,omitempty"`
-	HubURL   string   `json:"hub_url,omitempty"`
-	WebRTC   bool     `json:"webrtc"`
-	Services []string `json:"services,omitempty"`
-}
+type MeshNodeStatus = meshapi.MeshNodeStatus
 
-// MeshStatus 是 `GET /api/mesh/status` 的响应体。
-type MeshStatus struct {
-	RemoteRead  *MeshFaceStatus `json:"remote_read,omitempty"`
-	RemoteWrite *MeshFaceStatus `json:"remote_write,omitempty"`
-	Node        *MeshNodeStatus `json:"node,omitempty"`
-	// HubURL 是 A 侧 mesh 客户端使用的 hub（空 = 本机 hub）。
-	HubURL string `json:"hub_url,omitempty"`
-	// SignalingEnabled 表示是否配置了 WebRTC 信令（`mesh.node_id`）。
-	SignalingEnabled bool `json:"signaling_enabled"`
-}
+type MeshStatus = meshapi.MeshStatus
 
 // MeshRuntimeInfo 是装配层注入的**运行态**片段（其余由配置推导）。
 type MeshRuntimeInfo struct {
