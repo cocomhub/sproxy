@@ -12,7 +12,7 @@ import (
 // TestIndexEnvelope_RoundTrip 验证信封 JSON 序列化 + DTO 互转。
 func TestIndexEnvelope_RoundTrip(t *testing.T) {
 	t.Parallel()
-	env := &indexEnvelope{
+	env := &IndexEnvelope{
 		Rev: 3, Node: "node-1", Updated: 123,
 		Entries: toSnapshotEntries(map[string]*indexEntry{
 			"a.txt": {name: "a.txt", base: "a", size: 10, modTime: 100},
@@ -22,7 +22,7 @@ func TestIndexEnvelope_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	var back indexEnvelope
+	var back IndexEnvelope
 	if err := json.Unmarshal(data, &back); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestReloadIndex_AppliesNewerRev(t *testing.T) {
 	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	// 先建 owner 索引（rev 0）
 	ix.ensureOwnerIndex("ownerA")
-	env := &indexEnvelope{Rev: 1, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
+	env := &IndexEnvelope{Rev: 1, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
 		"new.txt": {name: "new.txt", base: "new", size: 5, modTime: 50},
 	})}
 	if !ix.ReloadIndex("ownerA", env) {
@@ -53,11 +53,11 @@ func TestReloadIndex_StaleRevIgnored(t *testing.T) {
 	t.Parallel()
 	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	ix.ensureOwnerIndex("ownerA")
-	env1 := &indexEnvelope{Rev: 2, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
+	env1 := &IndexEnvelope{Rev: 2, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
 		"b.txt": {name: "b.txt", base: "b", size: 7, modTime: 70},
 	})}
 	ix.ReloadIndex("ownerA", env1)
-	env2 := &indexEnvelope{Rev: 1, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
+	env2 := &IndexEnvelope{Rev: 1, Node: "n1", Entries: toSnapshotEntries(map[string]*indexEntry{
 		"stale.txt": {name: "stale.txt", base: "stale", size: 1, modTime: 1},
 	})}
 	if ix.ReloadIndex("ownerA", env2) {
@@ -77,7 +77,7 @@ func TestReloadIndex_CorruptFallbackToRebuild(t *testing.T) {
 	ix := newSearchIndex(nil, nil, nil, nil, nil, false)
 	ix.ensureOwnerIndex("ownerA")
 	// 损坏信封（Entries nil）→ ReloadIndex 返回 false（调用方 InvalidateIndex）
-	env := &indexEnvelope{Rev: 5, Node: "n1", Entries: nil}
+	env := &IndexEnvelope{Rev: 5, Node: "n1", Entries: nil}
 	if ix.ReloadIndex("ownerA", env) {
 		t.Fatal("损坏信封应返回 false（回退重建）")
 	}
@@ -125,6 +125,6 @@ func (m *mockIndexSync) Publish(ctx context.Context, owner string, entries map[s
 	return nil
 }
 
-func (m *mockIndexSync) Load(ctx context.Context, owner string) (*indexEnvelope, error) {
+func (m *mockIndexSync) Load(ctx context.Context, owner string) (*IndexEnvelope, error) {
 	return nil, nil
 }

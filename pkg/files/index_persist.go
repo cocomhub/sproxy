@@ -29,7 +29,7 @@ const maxIndexSnapshotBytes = 8 << 20
 
 // indexSnapshotEntry 是快照的导出 DTO（indexEntry 字段未导出，JSON 需导出字段）。
 // Tags 字段随 roadmap 11.10-④ 新增：旧格式快照缺该字段 → nil（零回归）。
-type indexSnapshotEntry struct {
+type IndexSnapshotEntry struct {
 	Name    string   `json:"name"`
 	Base    string   `json:"base"`
 	IsDir   bool     `json:"is_dir,omitempty"`
@@ -49,21 +49,21 @@ type indexSnapshotEntry struct {
 // 一旦失败旧快照会被重新载入 ⇒ 失效静默失效。带代际后即使快照复活也必然重建。
 // 旧快照缺这两个字段 ⇒ 0；初始代际也是 0 ⇒ 向后兼容（首次部署不强制重建）。
 type indexSnapshotFile struct {
-	Entries map[string]*indexSnapshotEntry `json:"entries"`
+	Entries map[string]*IndexSnapshotEntry `json:"entries"`
 	Gen     uint64                         `json:"gen,omitempty"`
 }
 
 // toSnapshotEntries 内存条目 → 快照 DTO。
-func toSnapshotEntries(entries map[string]*indexEntry) map[string]*indexSnapshotEntry {
-	out := make(map[string]*indexSnapshotEntry, len(entries))
+func toSnapshotEntries(entries map[string]*indexEntry) map[string]*IndexSnapshotEntry {
+	out := make(map[string]*IndexSnapshotEntry, len(entries))
 	for k, e := range entries {
-		out[k] = &indexSnapshotEntry{Name: e.name, Base: e.base, IsDir: e.isDir, Size: e.size, ModTime: e.modTime, Volume: e.volume, Tags: e.tags}
+		out[k] = &IndexSnapshotEntry{Name: e.name, Base: e.base, IsDir: e.isDir, Size: e.size, ModTime: e.modTime, Volume: e.volume, Tags: e.tags}
 	}
 	return out
 }
 
 // fromSnapshotEntries 快照 DTO → 内存条目。旧格式快照缺 tags 字段 → nil（零回归）。
-func fromSnapshotEntries(entries map[string]*indexSnapshotEntry) map[string]*indexEntry {
+func fromSnapshotEntries(entries map[string]*IndexSnapshotEntry) map[string]*indexEntry {
 	out := make(map[string]*indexEntry, len(entries))
 	for k, e := range entries {
 		out[k] = &indexEntry{name: e.Name, base: e.Base, isDir: e.IsDir, size: e.Size, modTime: e.ModTime, volume: e.Volume, tags: e.Tags}

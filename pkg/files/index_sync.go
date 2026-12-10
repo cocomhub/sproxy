@@ -13,6 +13,7 @@ package files
 
 import (
 	"context"
+	"maps"
 )
 
 // IndexEnvelope 是 StateStore 承载的快照信封（index_persist.go 的 DTO 外包一层）。
@@ -26,30 +27,16 @@ type IndexEnvelope struct {
 }
 
 // IndexEnvelope 别名（内部用 indexEnvelope，导出 IndexEnvelope 供装配层）。
-type indexEnvelope = IndexEnvelope
-
 // IndexSnapshotEntry 是快照条目导出形态（IndexEnvelope 的条目）。
-type IndexSnapshotEntry = indexSnapshotEntry
-
 // NewIndexEnvelope 构造信封（测试/装配层用）。
-func NewIndexEnvelope(rev int64, node string, entries map[string]IndexSnapshotEntryCompat) *IndexEnvelope {
+//
+// 参数直接复用 `IndexSnapshotEntry`（2026-12-10 收敛）：此前另定义 `IndexSnapshotEntryCompat`
+// 并逐字段拷贝 ⇒ 同一实体三套结构（内部/别名/兼容），任何新增字段都要改三处且容易漏。
+func NewIndexEnvelope(rev int64, node string, entries map[string]*IndexSnapshotEntry) *IndexEnvelope {
 	env := &IndexEnvelope{Rev: rev, Node: node}
 	env.Entries = make(map[string]*IndexSnapshotEntry, len(entries))
-	for k, e := range entries {
-		env.Entries[k] = &IndexSnapshotEntry{Name: e.Name, Base: e.Base, IsDir: e.IsDir, Size: e.Size, ModTime: e.ModTime, Volume: e.Volume, Tags: e.Tags}
-	}
+	maps.Copy(env.Entries, entries)
 	return env
-}
-
-// IndexSnapshotEntryCompat 是构造信封的兼容输入（导出字段形态）。
-type IndexSnapshotEntryCompat struct {
-	Name    string
-	Base    string
-	IsDir   bool
-	Size    int64
-	ModTime int64
-	Volume  string
-	Tags    []string
 }
 
 // IndexSync 是集群装配层注入的可选钩子（searchIndex 上挂 nil = 零回归）。
@@ -138,7 +125,7 @@ func (ix *searchIndex) publishDirty(ctx context.Context) int {
 		if oi == nil {
 			continue
 		}
-		env := &indexEnvelope{
+		env := &IndexEnvelope{
 			Rev:     ix.nextRev(o),
 			Node:    ix.nodeID(),
 			Updated: nowUnixNano(),
