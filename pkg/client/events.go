@@ -15,16 +15,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/eventsapi"
 )
 
-// FileEvent 是 /api/events SSE 推送的文件变更事件（对齐服务端 fileEvent JSON）。
-type FileEvent struct {
-	Cursor uint64 `json:"cursor"`
-	Action string `json:"action"`
-	Owner  string `json:"owner"`
-	Rel    string `json:"rel"`
-	Size   int64  `json:"size,omitempty"`
-}
+type FileEvent = eventsapi.FileEvent
 
 // WatchEventsOptions 是 WatchEvents 的配置项。
 type WatchEventsOptions struct {

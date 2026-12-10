@@ -8,16 +8,11 @@ import (
 	"net/url"
 
 	"context"
+
+	"github.com/cocomhub/sproxy/pkg/versionapi"
 )
 
-// VersionInfo 表示服务端返回的版本信息。
-type VersionInfo struct {
-	Filename  string `json:"filename"`
-	VersionID int64  `json:"version_id"`
-	Size      int64  `json:"size"`
-	Checksum  string `json:"checksum,omitempty"`
-	CreatedAt string `json:"created_at"`
-}
+type VersionInfo = versionapi.VersionInfo
 
 // ListVersions 返回指定文件的版本历史。
 func (c *FileClient) ListVersions(ctx context.Context, filename string) ([]VersionInfo, error) {

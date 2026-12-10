@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/volume/secrets"
+
+	"github.com/cocomhub/sproxy/pkg/secretsapi"
 )
 
 // secrets.go 是 secret 卷的客户端（FileClient）封装：CLI `sclient secret` 命令族
@@ -29,13 +31,7 @@ type SecretCreateOptions struct {
 	Origin string // 来源标注（random/passphrase/import）
 }
 
-// SecretCreateResult 是 POST /api/secrets 响应。
-type SecretCreateResult struct {
-	Name    string `json:"name"`
-	Value   string `json:"value,omitempty"` // 仅 random 模式返回（供立即备份）
-	Origin  string `json:"origin"`
-	Message string `json:"message,omitempty"`
-}
+type SecretCreateResult = secretsapi.SecretCreateResponse
 
 // CreateSecret 创建（追加/覆盖）一个 secret：
 //   - mode=random：服务端生成随机 32B→hex，返回 secret 值（供立即备份）；

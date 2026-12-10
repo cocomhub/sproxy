@@ -38,6 +38,12 @@ var Managed = map[string]bool{
 	// 此前两侧各定义一份、无漂移守卫）。
 	"github.com/cocomhub/sproxy/pkg/meshapi":   true,
 	"github.com/cocomhub/sproxy/pkg/matchrule": true,
+	// 其余线上契约包（零依赖，SDK 与服务端共用）：版本列表 / 密钥创建 / 文件事件。
+	// 与 meshapi 同因：Managed 包不能反向 import `AssemblyPackages`（含 pkg/client），
+	// 只能把契约上移到公共层（2026-12-09 收敛）。
+	"github.com/cocomhub/sproxy/pkg/versionapi": true,
+	"github.com/cocomhub/sproxy/pkg/secretsapi": true,
+	"github.com/cocomhub/sproxy/pkg/eventsapi":  true,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
 	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
 	"github.com/cocomhub/sproxy/pkg/volume/cache":     true,
@@ -197,8 +203,11 @@ var Levels = map[string]int{
 	"github.com/cocomhub/sproxy/pkg/volume":      0,
 	// 路径正则 + 体积区间 + 优先级匹配内核（2026-11-27 缓存卷）：仅标准库、零 pkg/* 内部依赖 ⇒ G0；
 	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
-	"github.com/cocomhub/sproxy/pkg/meshapi":   0,
-	"github.com/cocomhub/sproxy/pkg/matchrule": 0,
+	"github.com/cocomhub/sproxy/pkg/meshapi":    0,
+	"github.com/cocomhub/sproxy/pkg/matchrule":  0,
+	"github.com/cocomhub/sproxy/pkg/versionapi": 0,
+	"github.com/cocomhub/sproxy/pkg/secretsapi": 0,
+	"github.com/cocomhub/sproxy/pkg/eventsapi":  0,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：pkg/* 依赖为 pkg/storage、pkg/volume、
 	// pkg/matchrule（均 G0）⇒ G0；设计规定仅消费 pkg/sync/units/sizex/waitq 等高/低层 G0 能力。
 	"github.com/cocomhub/sproxy/pkg/volume/cache": 0,

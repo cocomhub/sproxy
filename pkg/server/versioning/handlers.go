@@ -27,6 +27,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/storage"
+
+	"github.com/cocomhub/sproxy/pkg/versionapi"
 )
 
 // filesMetaWriteAfterRestore 版本恢复落盘后重算配套 meta sidecar（C3 修复）：
@@ -42,14 +44,7 @@ func (s *Service) FilesMetaWriteAfterRestore(dstRoot *storage.Root, owner, targe
 	return s.writeMeta(context.Background(), owner, dstRoot, targetRel)
 }
 
-// VersionInfo 版本信息。
-type VersionInfo struct {
-	Filename  string `json:"filename"`
-	VersionID int64  `json:"version_id"` // 毫秒时间戳×1000 + 随机后缀（见 newVersionID）
-	Size      int64  `json:"size"`
-	Checksum  string `json:"checksum,omitempty"`
-	CreatedAt string `json:"created_at"`
-}
+type VersionInfo = versionapi.VersionInfo
 
 // listVersionsHandler 处理 GET /api/versions?filename=xxx。
 func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
