@@ -38,7 +38,7 @@ test('全选后要重算批量按钮可用性（否则按钮仍是灰的）', ()
 });
 
 test('Ctrl+A 按路由选目标表（传输页选任务，不再勾隐藏的文件表）', () => {
-  assert.match(kb, /var onTransfer = \(window\.location\.hash \|\| ''\)\.indexOf\('#\/transfer'\) === 0;/);
+  assert.match(kb, /var onTransfer = hNow\.indexOf\('#\/transfer'\) === 0;/);
   assert.match(kb, /document\.getElementById\(onTransfer \? 'v2-cs-tasks-all' : 'v2-select-all'\)/);
   // Delete 只在文件页生效（任务没有「删除所选」的批量语义）。
   assert.match(kb, /if \(!onTransfer && \(ev\.key === 'Delete' \|\| ev\.key === 'Backspace'\)\)/);

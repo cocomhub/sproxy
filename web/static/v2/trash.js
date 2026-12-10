@@ -152,8 +152,16 @@
     renderVolumeOptions(allEntries);
     var rows = filterByVolume(allEntries, vol);
     tbody.textContent = '';
+    // 行键盘导航（2026-12-11）：回收站此前完全没有行光标 —— `j/k` 在别的页有效、到这一页静默失效，
+    // 且行上没有 `data-name`，通用实现也找不到它们。这里补上键与可读标签。
+    var keepRow = (function () {
+      var d = (typeof window !== 'undefined') ? window.v2dom : null;
+      return (d && d.rowFocusKey) ? d.rowFocusKey(tbody, 'data-name') : null;
+    })();
     rows.forEach(function (e) {
       var tr = document.createElement('tr');
+      tr.setAttribute('data-name', e.rel || e.name || '');
+      tr.setAttribute('data-row-label', (e.volume ? e.volume + ' / ' : '') + (e.name || ''));
       var name = document.createElement('td');
       name.className = 'mono name'; name.textContent = e.name; name.title = e.rel;
       name.setAttribute('data-i18n-skip', ''); // 路径是数据
@@ -193,6 +201,8 @@
       if (tHint && tDom) { tDom.applyEmptyHint(hint, tHint); }
       hint.hidden = rows.length > 0;
     }
+    var rDomK = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (rDomK && rDomK.setRowFocus) { rDomK.setRowFocus(tbody, 'data-name', keepRow); }
     var count = el('v2-trash-count');
     if (count) {
       count.textContent = vol

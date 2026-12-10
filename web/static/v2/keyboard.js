@@ -288,9 +288,10 @@
     { keys: 'Alt+← / →', desc: '切换到上一个 / 下一个分区' },
     { keys: 'g f / t / r / c / s', desc: '跳到 文件 / 传输 / 回收站 / 控制台 / 系统' },
     { keys: '/', desc: '聚焦搜索框（文件页）' },
-    { keys: 'j / k', desc: '列表下一行 / 上一行' },
+    { keys: 'j / k / ↑ / ↓', desc: '列表下一行 / 上一行' },
+    { keys: 'Home / End', desc: '跳到列表首行 / 末行' },
     { keys: 'x', desc: '选中/取消选中当前行' },
-    { keys: 'Enter', desc: '打开当前行（目录进入 / 文件预览）' },
+    { keys: 'Enter', desc: '当前行的主操作（进入目录 / 预览 / 任务详情 / 复制诊断 / 恢复）' },
     { keys: '⌘A / Ctrl+A', desc: '全选当前已加载的文件（文件页）' },
     { keys: 'Delete', desc: '删除所选文件（需确认；文件页）' },
     { keys: '?', desc: '本帮助' },
@@ -348,13 +349,19 @@
     var h = window.location.hash || '';
     // 任务表已迁到「传输」页（2026-12-09 片 4），行导航在同一处生效。
     if (h.indexOf('#/transfer') === 0) { return document.querySelectorAll('#v2-cs-tasks tr[data-task-id]'); }
+    // 事项表（2026-12-11）：25 行 × 2 个按钮 = 50 次 Tab 才能摸到某一行 ⇒ 与文件/任务同一套行导航。
+    if (h.indexOf('#/console/issues') === 0) { return document.querySelectorAll('#v2-cs-issues tr[data-issue-id]'); }
+    // 回收站（2026-12-11）：此前 `#/trash` 落到文件表分支，而文件表在这一页是隐藏的 ⇒ `j` 静默无效。
+    if (h.indexOf('#/trash') === 0) { return document.querySelectorAll('#v2-trash-body tr[data-name]'); }
     if (h.indexOf('#/console') === 0) { return []; }   // 其它控制台分区没有行光标语义
     return document.querySelectorAll('#v2-file-body tr[data-name]');
   }
 
   /** rowLabel 取行的可读名（任务用文件名/ID，文件用文件名）。 */
   function rowLabel(r) {
-    return r.getAttribute('data-name') || r.getAttribute('data-task-id') || '';
+    // `data-row-label` 给「名字不直观」的表（事项表：类型中文名 + 路径）用，避免念一串 uuid。
+    return r.getAttribute('data-row-label') || r.getAttribute('data-name') ||
+      r.getAttribute('data-task-id') || r.getAttribute('data-issue-id') || '';
   }
 
   function moveRow(delta) {
@@ -375,13 +382,24 @@
       }
     }
     var next = cur < 0 ? (delta > 0 ? 0 : rows.length - 1) : (cur + delta);
-    next = clampIndex(next, rows.length);
+    focusRowAt(clampIndex(next, rows.length));
+  }
+
+  /** focusRowAt 把键盘行移到第 idx 行（唯一实现：j/k、↑/↓、Home/End 都走这里）。 */
+  function focusRowAt(idx) {
+    var rows = activeRows();
+    if (!rows.length) { return; }
+    var next = clampIndex(idx, rows.length);
     rows.forEach(function (r) { r.classList.remove('row-focus'); r.removeAttribute('tabindex'); });
     rows[next].classList.add('row-focus');
     rows[next].setAttribute('tabindex', '-1');
-    rows[next].focus();
+    try { rows[next].focus({ preventScroll: true }); } catch (e) { rows[next].focus(); }
+    // 行可能在视口外（长列表）：用 'nearest' 最小滚动（只在不可见时动，且不把行拽到顶部）。
+    var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (dom && dom.scrollListIntoView) { dom.scrollListIntoView(rows[next], 'nearest'); }
     announce('第 ' + (next + 1) + ' 行：' + rowLabel(rows[next]));
   }
+
 
   function focusedRow() {
     var rows = activeRows();
@@ -407,6 +425,12 @@
     // 控制台任务页：Enter = 打开该任务详情（与文件页「Enter 打开当前行」同一语义）。
     var detail = row.querySelector('[data-task-detail]');
     if (detail) { detail.click(); return; }
+    // 事项表：Enter = 复制诊断（该表唯一**无副作用**的主操作；解决/忽略是写操作，必须显式点）。
+    var diag = row.querySelector('[data-issue-action="copy-diagnostic"]');
+    if (diag) { diag.click(); return; }
+    // 回收站：Enter = 恢复（该页主操作，且**可逆**；彻底删除是破坏性动作，必须显式点按钮）。
+    var restore = row.querySelector('[data-trash-restore]');
+    if (restore) { restore.click(); return; }
     var link = row.querySelector('a[data-preview], td a');
     if (link) { link.click(); }
   }
@@ -512,12 +536,15 @@
       var target = map[String(ev.key).toLowerCase()];
       if (target) { ev.preventDefault(); pendingG = 0; goRoute(target); return; }
     }
-    if ((window.location.hash || '').indexOf('#/files') === 0 ||
-        (window.location.hash || '').indexOf('#/transfer') === 0) {
+    var hNow = window.location.hash || '';
+    // 有「行光标语义」的三张表：文件页 / 传输页任务表 / 控制台事项表（2026-12-11 加后者）。
+    var onList = hNow.indexOf('#/files') === 0 || hNow.indexOf('#/transfer') === 0 ||
+      hNow.indexOf('#/console/issues') === 0 || hNow.indexOf('#/trash') === 0;
+    if (onList) {
       // Ctrl/Cmd+A 全选：**按当前路由**选对目标表。
       // 缺陷（2026-12-10 实测）：任务表搬到传输页后，这里仍只认文件表的 `#v2-select-all`
       // ⇒ 在传输页按 Ctrl+A 会勾中**隐藏的文件表**并播报「已全选」，任务一个都没选。
-      var onTransfer = (window.location.hash || '').indexOf('#/transfer') === 0;
+      var onTransfer = hNow.indexOf('#/transfer') === 0;
       if (mod && (ev.key === 'a' || ev.key === 'A')) {
         var all = document.getElementById(onTransfer ? 'v2-cs-tasks-all' : 'v2-select-all');
         if (all) {
@@ -539,6 +566,20 @@
       }
       if (ev.key === 'j') { ev.preventDefault(); moveRow(1); return; }
       if (ev.key === 'k') { ev.preventDefault(); moveRow(-1); return; }
+      // **方向键行导航**（2026-12-11）：此前只有 vim 风格的 j/k，绝大多数用户会按 ↑/↓ 却毫无反应。
+      // 只在**已经有键盘行**时接管（否则 ↑/↓ 必须留给页面滚动 —— 抢走滚动是更糟的体验）。
+      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && focusedRow()) {
+        ev.preventDefault();
+        moveRow(ev.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      // Home / End：长列表（几十上百行）里回到首/末行，比连按几十次 j 现实。
+      if ((ev.key === 'Home' || ev.key === 'End') && focusedRow()) {
+        ev.preventDefault();
+        var all = activeRows();
+        focusRowAt(ev.key === 'Home' ? 0 : all.length - 1);
+        return;
+      }
       if (ev.key === 'x') { ev.preventDefault(); toggleRowSelection(); return; }
       // Enter 在原生控件上（复选框切换 / 按钮激活 / 链接跳转）有自己的语义，不能被我们抢走。
       if (ev.key === 'Enter' && !isFormControl(ev.target) && focusedRow()) { ev.preventDefault(); openRow(); return; }

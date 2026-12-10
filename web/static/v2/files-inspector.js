@@ -464,6 +464,10 @@
     showTab('info');
     clearPane('v2-meta-state');
     drawer.classList.add('show');
+    // 关闭态带 `inert`（见 index.html）：**先解除**，否则下面的 trap/focus 全被忽略。
+    // 为什么需要（2026-12-11 实测）：`aria-hidden` 只影响读屏，**不移出 Tab 序列** ——
+    // 抽屉关着时按 Tab 仍会走进屏幕右侧（x≈1797）的不可见按钮，焦点「消失」。
+    drawer.removeAttribute('inert');
     drawer.setAttribute('aria-hidden', 'false');
     // `aria-modal` 只在**打开时**声明：静态写在 HTML 上会让 focus-trap 的 auto()
     // 在页面加载时就把抽屉当可见模态（离屏仍有布局盒）并锁住 body 滚动 —— 实测导致
@@ -510,6 +514,8 @@
     drawer.classList.remove('show');
     drawer.setAttribute('aria-hidden', 'true');
     drawer.removeAttribute('aria-modal');
+    // 顺序要紧：先 release（焦点已还给触发者）再 inert；反过来会把焦点丢到 body。
+    drawer.setAttribute('inert', '');
     el('v2-dr-backdrop').hidden = true;
     document.body.classList.remove('dr-open');
   }
