@@ -11,6 +11,7 @@ package e2e
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/mxschmitt/playwright-go"
 )
@@ -30,9 +31,14 @@ func TestV2_EmptySearchOffersReindexAndRetries(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route search: %v", err)
 	}
-	var refreshes int
+	// 用**通道**记录命中（而不是计数 + 立即断言）：点击后请求是异步发出的，
+	// 批量并行跑时「立刻读计数」会读到 0（实测只在全量批次里红）。
+	refreshHit := make(chan struct{}, 4)
 	if err := page.Route("**/api/volumes/refresh**", func(route playwright.Route) {
-		refreshes++
+		select {
+		case refreshHit <- struct{}{}:
+		default:
+		}
 		_ = route.Fulfill(playwright.RouteFulfillOptions{
 			Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"running":false}`),
 			Headers: map[string]string{"Content-Type": "application/json"},
@@ -77,7 +83,9 @@ func TestV2_EmptySearchOffersReindexAndRetries(t *testing.T) {
 	if werr := waitEval(page, `() => !!(document.getElementById('v2-search') || {}).value && (document.getElementById('v2-search').value === '`+before.(string)+`')`); werr != nil {
 		t.Fatalf("重建后搜索词应保留（便于自动重搜）: %v", werr)
 	}
-	if refreshes == 0 {
-		t.Fatalf("点「重建索引并重试」必须真的触发 /api/volumes/refresh")
+	select {
+	case <-refreshHit:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("点「重建索引并重试」必须真的触发 /api/volumes/refresh（10s 内未观察到）")
 	}
 }

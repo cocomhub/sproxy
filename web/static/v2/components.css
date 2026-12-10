@@ -508,6 +508,9 @@ body.pv-open, body.dr-open { overflow: hidden; }
   }
   /* 名称与操作跨整行（按类名而不是列序号：三张表列数/列序不同）。 */
   .table.cards-narrow td.name { grid-column: 1 / -1; }
+  /* 事项表的「路径 / 说明」同理：路径是主信息，126px 宽会折成 6 行。 */
+  .table.cards-narrow td.ipath { grid-column: 1 / -1; }
+  .table td.ipath { overflow-wrap: anywhere; }
   .table.cards-narrow td.clip { overflow-wrap: anywhere; }
   .table.cards-narrow tr:hover { background: var(--surface); }
   .table.cards-narrow td {

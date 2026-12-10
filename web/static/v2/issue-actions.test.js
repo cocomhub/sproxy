@@ -65,7 +65,8 @@ test('diagnosticText：包含定位与诊断关键字段（供粘贴工单）', 
     path: 'a/b.bin', detail: 'task=t1；source=u', attempts: 3, occurrences: 5,
     last_error: 'EOF', last_seen: '2026-11-28T00:00:00Z', source: 'upload',
   });
-  for (const want of ['cloud_download_failed', 'needs_human', 'I-1', 'main', 'a/b.bin', 'task=t1',
+  // 明细里的 `task=` 不再原样重复整段说明，但任务 id 作为独立字段保留（工单/复查要用）。
+  for (const want of ['cloud_download_failed', 'needs_human', 'I-1', 'main', 'a/b.bin', '任务: t1',
     '3 次', '5 次', 'EOF', '2026-11-28', 'upload']) {
     assert.ok(txt.includes(want), `诊断文本缺少 ${want}：\n${txt}`);
   }
@@ -75,4 +76,35 @@ test('diagnosticText：缺字段时不产出 undefined/NaN（粘贴出去要能�
   const txt = diagnosticText({ kind: 'other', status: 'open' });
   assert.ok(!/undefined|NaN/.test(txt), `诊断文本有脏值：\n${txt}`);
   assert.ok(txt.includes('尝试: 0 次'));
+});
+
+test('diagnosticText：错误文本只出现一次（此前 detail 重复三遍，粘贴上千字）', () => {
+  const detail = '校验失败：远端与本地不一致（第 1 段）' + 'y'.repeat(150);
+  const txt = diagnosticText({ kind: 'blob_read_failed', status: 'needs_human', id: 'X', detail: detail, attempts: 1 });
+  const hits = txt.split('校验失败').length - 1;
+  assert.strictEqual(hits, 1, `错误文本应只出现一次，实际 ${hits} 次：
+${txt}`);
+  assert.ok(txt.length < 600, `诊断文本过长（${txt.length}）：
+${txt}`);
+});
+
+test('diagnosticText：补上「存在多久 / 下次重试 / 会不会自动重试」', () => {
+  const txt = diagnosticText({
+    kind: 'blob_read_failed', status: 'retrying', id: 'X', attempts: 0,
+    first_seen: '2026-12-01T00:00:00Z', next_retry_at: '2026-12-11T00:00:00Z',
+  });
+  assert.ok(txt.includes('首次发现: 2026-12-01'), txt);
+  assert.ok(txt.includes('下次重试: 2026-12-11'), txt);
+
+  const noRetry = diagnosticText({ kind: 'blob_read_failed', status: 'needs_human', id: 'Y', retryable: false });
+  assert.ok(noRetry.includes('不会（需人工处理）'), noRetry);
+});
+
+test('diagnosticText：超长字段截断并标注（粘贴到限长输入框不被截半）', () => {
+  const txt = diagnosticText({
+    kind: 'blob_read_failed', status: 'needs_human', id: 'Z',
+    path: 'p/' + 'a'.repeat(400), last_error: 'e'.repeat(900), attempts: 0,
+  });
+  assert.ok(txt.includes('已截断'), '长字段必须显式标注截断');
+  assert.ok(txt.length <= 1600, `总体长度应 <= 1600，实际 ${txt.length}`);
 });
