@@ -281,18 +281,17 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	svc.SetProgress(pr.Report)
 	defer pr.Finish()
 
+	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
+	// **必须在读取 args[0] 之前**——清单模式允许零位置参数（否则 panic: index out of range）。
+	if handled, herr := downloadViaManifestIfRequested(cmd, ios, svc); handled {
+		return herr
+	}
+
 	filename, err := st.ResolveRemotePathOrErr(args[0])
 	if err != nil {
 		return err
 	}
 	outputPath := resolveOutputDest(cmd, args)
-
-	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
-	if manifestPath, _ := cmd.Flags().GetString(flagDownloadManifest); manifestPath != "" {
-		jobs, _ := cmd.Flags().GetInt("jobs")
-		withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
-		return runManifestDownload(cmd, ios, svc, manifestPath, jobs, withMeta)
-	}
 
 	// 目录下载（2026-12-10）：远端路径是目录时必须显式 `-r/--recursive`；
 	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
@@ -513,4 +512,18 @@ func writeMetaSidecarForDownloadQuiet(ctx context.Context, svc remoteDownloader,
 	}
 	return writeSidecarMeta(outputPath, sidecarMeta{Extra: extra,
 		SourceSHA256: info.TotalSHA256, SourceSize: info.Size})
+}
+
+// downloadViaManifestIfRequested 在 `--manifest` 指定时执行清单下载并返回 handled=true。
+//
+// 单独成函数（2026-12-10 真机 panic 修复）：清单分支必须**早于** `args[0]` 访问，
+// 而 `runDownload` 里位置参数解析在前 ⇒ 需要可单测的分支判定，防止再次把顺序写反。
+func downloadViaManifestIfRequested(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader) (bool, error) {
+	manifestPath, _ := cmd.Flags().GetString(flagDownloadManifest)
+	if manifestPath == "" {
+		return false, nil
+	}
+	jobs, _ := cmd.Flags().GetInt("jobs")
+	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
+	return true, runManifestDownload(cmd, ios, svc, manifestPath, jobs, withMeta)
 }
