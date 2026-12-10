@@ -1087,6 +1087,29 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
   （`MarkDone`）供统一恢复协调器跳过。WAL 源身份（share/file/hash/total）与目标不一致时
   **不合并**旧分片（避免把旧内容当已完成）。
 
+### 字段权威与兼容（2026-12-10 统一，避免同名混淆）
+
+同一「内容摘要」在不同层有不同字段名，**语义分层**如下（不要互相替代）：
+
+| 字段 | 所在层 | 权威性 |
+| --- | --- | --- |
+| `total_sha256`（`FileMeta.TotalSHA256`） | 卷 meta | **权威**：本机对文件内容计算的 SHA-256 |
+| `checksum`（`FileInfo.Checksum`） | `list` / `search` / `stat` 响应 | **列举视图**的内容摘要（本地卷与 `total_sha256` 一致；外部卷可能来自卷的列举摘要/秒传刷新，**未经本机重算**） |
+| `extra.checksum` + `extra.checksum_algorithm` | 转存 extra | **来源侧**摘要（来源系统给的），不是本机计算 |
+| `extra.authority_hash` + `extra.authority_hash_algorithm` | 转存 extra | 提供方带外权威 hash（如 PikPak GCID） |
+| `extra.etag` | 转存 extra | 来源对象 ETag（**不等于**内容摘要） |
+
+用户标签（`tags`）的三层语义：
+
+| 层 | 形态 | 说明 |
+| --- | --- | --- |
+| 存储 | `extra.tags` | 唯一写入口 `meta.SetTags`（历史 `FileMeta.Tags` 只读兼容） |
+| API 投影 | 顶层 `tags` | `GET /api/files/meta` 返回；响应 `extra` 里**剔除**该键 |
+| 本地侧车 | `extra.tags` | `download --with-meta` / `upload --meta-sidecar` |
+
+> 兼容兜底：`.tags` 文件仅存在于「无 meta 通道」的旧卷/只读卷，用于**读**历史标签；
+> 新写入一律进 `extra.tags`（不再产生第二份存储）。
+
 ### 转存产物 meta（transfer）
 
 `POST /api/cloud/download` 带 `transfer: {volume, path}` 时，服务端把下载产物转存进卷，
