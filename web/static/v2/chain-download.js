@@ -71,8 +71,11 @@
    * 关闭之间没有反馈 ⇒ 慢网络下连点会**建出多个下载组**（每组都真的开始下载，白占带宽与配额，
    * 用户还得逐个删）。
    */
-  function inflightGuard(btn, fn) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, { label: '创建中…' }) : fn;
+  // 透传 opts（默认 label「创建中…」；调用方可覆盖，不能把参数吃掉）。
+  function inflightGuard(btn, fn, opts) {
+    return (typeof window !== 'undefined' && window.v2inflight)
+      ? window.v2inflight.guard(btn, fn, opts || { label: '创建中…' })
+      : fn;
   }
 
   function openDialog() {

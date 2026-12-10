@@ -245,22 +245,54 @@
       if (!sel) { return null; }
       try { return d.querySelector(sel); } catch (err) { return null; }
     };
+    // 用 Map 记录 element → release（不再按 id/序号）：属性可以被**移除**
+    // （如抽屉打开时写 aria-modal、关闭时 delete），按当前 `[aria-modal=true]` 取集合
+    // 永远看不到它 ⇒ 陷阱与**滚动锁**不会被释放（实测：关抽屉后 body 仍 overflow:hidden）。
+    var trapped = (typeof Map === 'function') ? new Map() : null;
     var sync = function () {
       var boxes = Array.prototype.slice.call(d.querySelectorAll('[aria-modal="true"]'));
+      var present = boxes;
+      if (trapped) {
+        // ① 先释放：已不再声明 modal（属性被移除）或已不可见的
+        Array.from(trapped.keys()).forEach(function (el) {
+          // 两种关闭方式都要释放：
+          //   ① 移除 `aria-modal`（抽屉：打开时写、关闭时删）；
+          //   ② 用 `hidden`/`display:none` 隐藏（设置面板等静态模态）。
+          // **释放必须延后到下一个任务**：release() 会把焦点还给触发元素 ⇒ 可能再产生
+          // style/scroll mutation ⇒ 观察器重入 sync ⇒ 抖动循环（实测整页卡死、CI 10 分钟超时）。
+          // 关闭判定：属性被移除（抽屉）或**祖先隐藏导致无布局盒**（静态模态把 backdrop
+          // 设为 hidden）。用 isVisible（含祖先）而不是只看 el.hidden —— 模态的 aria-modal
+          // 元素是 `.modal`，隐藏的是它的 backdrop 祖先。
+          var gone = present.indexOf(el) < 0 || !isVisible(el);
+          if (!gone) { return; }
+          var rel = trapped.get(el);
+          // **先删再释放**：release 会把焦点还给触发元素，可能再产生 mutation 并重入 sync；
+          // 先删掉这条记录 ⇒ 重入时什么也找不到，不会形成释放/重挂的抖动循环。
+          // 同步释放（不延后）：关闭后的下一帧测试/用户就可能读 `body.overflow`，
+          // 延后会表现为「关了但还锁着」（实测 e2e 三连红）。
+          trapped['delete'](el);
+          if (rel) { rel(); }
+        });
+      }
       boxes.forEach(function (el, i) {
-        var k = keyOf(el, i);
+        // `data-focus-trap="manual"`：该容器自己管理陷阱（抽屉在 open() 里显式 trap()，
+        // 并在关闭时先 release 再把焦点还给触发者）。auto() 若再挂一层，关闭时两层
+        // release 会**互相覆盖**恢复目标 ⇒ 焦点落到已隐藏的关闭按钮上（实测）。
+        if (el.getAttribute && el.getAttribute('data-focus-trap') === 'manual') { return; }
         var visible = isVisible(el);
         var back = resolve(el, 'data-modal-backdrop');
         // **只在值变化时写**：`hidden` 在我们的观察列表里，重复赋同值仍会产生 mutation
         // 记录 ⇒ 观察器 → sync → 再赋值 …… 主线程被微任务打满、页面 load 永远不触发
         // （实测：本轮首版就这样把整个页面卡死，Playwright 的 Goto 直接超时）。
         if (back && back.hidden === visible) { back.hidden = !visible; }
-        if (visible && !active[k]) {
-          active[k] = trap(el, d, resolve(el, 'data-modal-restore'));
-        } else if (!visible && active[k]) {
-          active[k]();
-          delete active[k];
+        if (!visible) { return; }
+        if (trapped) {
+          if (!trapped.has(el)) { trapped.set(el, trap(el, d, resolve(el, 'data-modal-restore'))); }
+          return;
         }
+        // 无 Map（极老环境）时的退化路径：按 id/序号键控。
+        var k = keyOf(el, i);
+        if (!active[k]) { active[k] = trap(el, d, resolve(el, 'data-modal-restore')); }
       });
     };
 
@@ -268,13 +300,19 @@
     mo.observe(d.body, {
       subtree: true,
       attributes: true,
-      attributeFilter: ['hidden', 'style', 'class']
+      // `aria-modal` 也观察：模态可以被**动态声明/移除**（抽屉开合就是这样），
+      // 不观察就会漏掉「属性被删掉 ⇒ 该释放陷阱与滚动锁」的事件。
+      attributeFilter: ['hidden', 'style', 'class', 'aria-modal']
     });
     sync();
     return function stop() {
       mo.disconnect();
       Object.keys(active).forEach(function (k) { active[k](); });
       active = Object.create(null);
+      if (trapped) {
+        Array.from(trapped.keys()).forEach(function (el) { trapped.get(el)(); });
+        trapped.clear();
+      }
     };
   }
 

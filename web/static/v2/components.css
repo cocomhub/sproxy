@@ -452,7 +452,10 @@ body.pv-open, body.dr-open { overflow: hidden; }
 
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; }
-  .rail { display: none; }
+  /* 只隐藏**顶层**导航（改用横向 mobile-nav）。分区左栏是 `.section-shell > .rail`，
+     窄屏用**抽屉**（见下方 ≤899 规则），这里若一并 `display:none`，抽屉就永远打不开
+     （实测：`aria-expanded` 变 true 但列表仍是 display:none ⇒ 移动端无法切换分区）。 */
+  .shell > .rail { display: none; }
   .mobile-nav {
     display: flex; gap: 4px; flex: 0 0 auto; padding: 6px 10px;
     overflow-x: auto; background: var(--surface); border-bottom: 1px solid var(--border);

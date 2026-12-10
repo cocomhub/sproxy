@@ -41,8 +41,11 @@
    * 为什么需要（2026-12-07，人工使用体验）：「保存规则」/「保存缓存」是**幂等但昂贵**的整块覆盖写，
    * 慢网络下连点会发出多个 PUT（后到的可能覆盖前者，也可能撞版本冲突），且用户看不到"正在保存"。
    */
-  function inflightGuard(btn, fn) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  // **必须透传 opts**：本地 2 参包装会把 `{ label: '处理中…' }` 静默丢掉，
+  // 于是按钮只变灰、文案不变（实测：卷「刷新」按钮忙碌时仍显示「刷新」，
+  // 用户以为没反应 ⇒ 连点 ⇒ 重复全量重扫）。这里直接委托唯一实现。
+  function inflightGuard(btn, fn, opts) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
   }
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
@@ -60,7 +63,7 @@
     state.dirty = false;   // 重新打开 = 重新拉取，旧修改已不再相关
     var t = el('v2-vd-title'); if (t) { t.textContent = '卷详情 · ' + name; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
-    if (d) { d.classList.add('show'); d.setAttribute('aria-hidden', 'false'); }
+    if (d) { d.classList.add('show'); d.setAttribute('aria-hidden', 'false'); d.setAttribute('aria-modal', 'true'); }
     if (b) { b.hidden = false; }
     // 同上（见 files-inspector）：抽屉是模态视觉但此前不陷阱、不归还焦点。
     if (d && window.v2focusTrap && window.v2focusTrap.trap) {
@@ -96,7 +99,7 @@
     state.dirty = false;
     if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
-    if (d) { d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); }
+    if (d) { d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); d.removeAttribute('aria-modal'); }
     if (b) { b.hidden = true; }
   }
 
