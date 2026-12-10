@@ -31,7 +31,16 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 		Long: `从 sproxy 服务端下载文件。
 			filename 可以包含路径，如 "dir/file.txt" 下载对应子目录下的文件。
 			output 指定本地保存路径，省略时使用文件名。`,
-		Args: cobra.MinimumNArgs(1),
+		// 一次一个文件（第二参数是 output）。3+ 参数此前被**静默忽略**（用户以为批量下载）⇒ 明确报错指路。
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return fmt.Errorf("缺少远端文件名")
+			}
+			if len(args) > 2 {
+				return fmt.Errorf("一次只能下载一个文件（含 output 最多 2 个参数，收到 %d 个）；批量下载请用 `sclient download <远端目录> <本地目录> -r`", len(args))
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDownload(cmd, ios, factory, st, args)
 		},

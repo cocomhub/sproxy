@@ -48,7 +48,7 @@ func NewCmdBackup(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Comma
   sclient backup "" all-volumes.tar   # 导出全部可见卷
   sclient backup disk2 -o /backup/disk2.tar
   sclient backup disk2 /backup/disk2.tar --schedule "30 2 * * *"   # 定时每天 02:30`,
-		Args: cobra.MinimumNArgs(1),
+		Args: validateBackupArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := factory.NewClient(cmd)
 			if err != nil {
@@ -172,4 +172,17 @@ func (bs *backupSchedule) runDue(ctx context.Context, now, next time.Time) (time
 		bs.ios.WriteOutLine("backup schedule: 下次触发 %s", next.Format(time.RFC3339))
 	}
 	return next, nil
+}
+
+// validateBackupArgs 校验 backup 的参数：`<卷> [目标文件]`。
+//
+// 3+ 参数此前被**静默忽略**（用户以为可以一次备份多卷）⇒ 明确报错并指路。
+func validateBackupArgs(_ *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("缺少卷名（backup <vol> [dest]）")
+	}
+	if len(args) > 2 {
+		return fmt.Errorf("backup 只接受 <卷> [目标文件]（收到 %d 个参数）；多卷请分别执行或传空卷名导出全部可见卷", len(args))
+	}
+	return nil
 }
