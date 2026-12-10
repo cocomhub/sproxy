@@ -435,27 +435,37 @@
   var domainName = 'console';
 
   /**
-   * crumbText 生成面包屑「域 / 分区」。
+   * paneSubtitleText 生成页副标题「域 / 分区」。
    *
    * 为什么从 **DOM** 取两个名字（2026-12-10 实测缺陷）：旧实现用 `v2i18n.text()`（= zh→en 查表，
    * **不看当前语言**）翻译中文常量，于是中文界面显示 `Console / shares`；分区名还取错了选择器
-   * （`.rail-txt` 在 rail 上并不存在）⇒ 直接显示出内部键名 `shares`/`config`。
-   * 顶部导航与左栏项都由 i18n 会后渲染成**当前语言**，直接读它们的文本即为唯一来源。
+   * ⇒ 直接显示出内部键名 `shares`/`config`。顶部导航与左栏项由 i18n 渲染成**当前语言**，
+   * 直接读它们的文本即为唯一来源。
    */
-  // lastPane 记录两个域各自最近显示的分区（语言切换要重算**隐藏域**的面包屑）。
-  var lastPane = { console: 'overview', system: 'volumes' };
-
-  function crumbText(domain, name) {
+  function paneSubtitleText(domain, name) {
     // 域名的来源是顶部导航项的**标签 span**（导航项可能带计数徽标，整段 textContent 会读成「文件6」）。
     var nav = document.querySelector('.nav[data-route="' + domain + '"] [data-i18n]') ||
       document.querySelector('.nav[data-route="' + domain + '"]');
     var dn = nav ? txtOf(nav) : ((domain === 'system') ? '系统' : '控制台');
     // 左栏项静态 HTML 里带 `span.rail-ico`（`aria-hidden` 的图标字形）⇒ **必须取 `.rail-txt`**，
-    // 否则面包屑会变成「控制台 / ⚯分享链接」（实测：e2e 首帧读到静态 rail，图标被拼进名字）。
+    // 否则副标题会变成「控制台 / ⚯分享链接」。
     var item = document.querySelector('.rail [data-cs="' + name + '"]');
     var lab = item ? (item.querySelector('.rail-txt') || item) : null;
     var sec = lab ? txtOf(lab) : name;
     return dn + ' / ' + sec;
+  }
+
+  /**
+   * setPaneSubtitle 把「域 / 分区」写进页副标题。
+   *
+   * `dataset.dynamic` 标记 = 视图写入的真实值：i18n 的 `applyTexts` 不得用静态说明覆盖它
+   * （否则切一次语言副标题就退回「/ 概览」，与当前分区矛盾）。
+   */
+  function setPaneSubtitle(domain, name) {
+    var sub = el('v2-subtitle');
+    if (!sub) { return; }
+    sub.textContent = paneSubtitleText(domain, name);
+    sub.dataset.dynamic = '1';
   }
 
   /** txtOf 取元素可见文本（压空白；忽略计数徽标这类纯数字）。 */
@@ -468,7 +478,6 @@
     var domain = domainOf(name) || 'console';
     pane = name;
     domainName = domain;
-    lastPane[domain] = name;
     if (name === 'tasks') { applyTaskParams(params); }
     if (!fromHash) {
       try { history.replaceState(null, '', paneHash(name)); } catch (e) { /* file:// */ }
@@ -477,10 +486,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('.panel[data-panel="' + domain + '"] [data-cspane]'), function (p) {
       p.hidden = p.getAttribute('data-cspane') !== name;
     });
-    // 面包屑：折叠左栏后仍要知道自己在哪（传输页没有左栏，跳过）。
-    var crumb = (domain === 'console' || domain === 'system')
-      ? el(domain === 'system' ? 'v2-sys-crumb' : 'v2-cs-crumb') : null;
-    if (crumb) { crumb.textContent = crumbText(domain, name); }
+    // 页副标题 = 「域 / 分区」（单一位置标签：此前副标题恒为「/ 概览」而另有一条面包屑显示
+    // 「控制台 / 分享链接」，同一处两个说法且副标题是错的）。
+    if (domain === 'console' || domain === 'system') { setPaneSubtitle(domain, name); }
     // 左栏高亮交给唯一实现（两域共用；传输页无左栏 ⇒ 跳过，避免把控制台的高亮清掉）。
     if (domain !== 'transfer' && typeof window !== 'undefined' && window.v2sectionRail) {
       window.v2sectionRail.syncCurrent(name);
@@ -1541,12 +1549,12 @@
     // 切语言要重算面包屑：它取的是**导航/左栏的渲染文本**，那两者会被 i18n 改写，
     // 面包屑若只在 setPane 时算一次，切到英文后会停留在中文（实测 2026-12-10）。
     window.addEventListener('v2:lang', function () {
-      // **两条**面包屑都要重算：不在当前域的也留在 DOM 里（只是隐藏），
-      // 否则切到英文后隐藏的那条仍是中文 ——「英文模式整页无中文」用例会抓到（实测）。
-      var cs = el('v2-cs-crumb');
-      var sys = el('v2-sys-crumb');
-      if (cs) { cs.textContent = crumbText('console', domainName === 'console' ? pane : lastPane.console); }
-      if (sys) { sys.textContent = crumbText('system', domainName === 'system' ? pane : lastPane.system); }
+      // 副标题是从 DOM（导航/左栏）取的名字 ⇒ 语言切换后必须重算。
+      // 但必须**按当前路由**判断：离开控制台后 domainName 仍是旧值（它只在 setPane 里更新）
+      // ⇒ 若不看 hash 就会在文件页上把副标题写成「控制台 / 分享链接」（实测）。
+      var h = (window.location.hash || '');
+      if (h.indexOf('#/console') === 0) { setPaneSubtitle('console', pane); }
+      else if (h.indexOf('#/system') === 0) { setPaneSubtitle('system', pane); }
     });
     Array.prototype.forEach.call(document.querySelectorAll('.rail [data-cs]'), function (b) {
       b.addEventListener('click', function () {

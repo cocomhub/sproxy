@@ -66,7 +66,12 @@
       var b = el(d.collapse);
       if (!b) { return; }
       b.setAttribute('aria-expanded', v ? 'false' : 'true');
+      // 可访问名必须来自 aria-label：按钮可见文本只是一个箭头字形（«/»），
+      // 读屏会念出符号或干脆没有名字（实测 aria-label 缺失）。
+      b.setAttribute('aria-label', v ? '\u5c55\u5f00\u4fa7\u680f' : '\u6536\u8d77\u4fa7\u680f');
       b.setAttribute('title', v ? '\u5c55\u5f00\u4fa7\u680f' : '\u6536\u8d77\u4fa7\u680f');
+      // 字形方向必须跟随状态：折叠后仍显示「«」会让用户以为点了会更窄。
+      b.textContent = v ? '\u00bb' : '\u00ab';
     });
     if (persist) {
       try { localStorage.setItem(COLLAPSE_KEY, v ? 'collapsed' : 'expanded'); } catch (e) { /* 忽略 */ }

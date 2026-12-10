@@ -100,11 +100,15 @@ test('分区项与分组标题都走 data-i18n，且 key 在词典里', () => {
     for (const m of nav.matchAll(/<div class="rail-grp-h" data-i18n="([^"]+)"/g)) {
       assert.ok(dict.has(m[1]), `${id} 分组键缺词典：${m[1]}`);
     }
-    // 分区项：节点头部必须有 data-i18n（`<button class="rail-item" ... data-i18n="cs.x">`）
-    for (const m of nav.matchAll(/<button class="rail-item" type="button" data-cs="([^"]+)" data-i18n="([^"]+)"/g)) {
+    // 分区项：**文案 span** 必须有 data-i18n（`<span class="rail-txt" data-i18n="cs.x">`）。
+    // 为什么不在按钮上（2026-12-10 实测缺陷）：`applyTexts` 用 `textContent=` ⇒ 挂在按钮上会把
+    // 图标 span 一起删掉，折叠成 56px 图标栏后整条左栏变成一排**空白按钮**。
+    for (const m of nav.matchAll(/data-cs="([^"]+)"[^>]*>\s*<span class="rail-ico"[^>]*>[^<]*<\/span>\s*<span class="rail-txt" data-i18n="([^"]+)"/g)) {
       assert.strictEqual(m[2], 'cs.' + m[1], `${id} 分区 ${m[1]} 的 i18n key 应为 cs.${m[1]}`);
       assert.ok(dict.has(m[2]), `${id} 分区键缺词典：${m[2]}`);
     }
+    // 按钮本身**不得**再挂 data-i18n（会删掉图标 span）。
+    assert.ok(!/<button class="rail-item"[^>]*data-i18n=/.test(nav), `${id} 的 rail 按钮不得挂 data-i18n`);
     assert.ok(main.length > 0);
   }
 });

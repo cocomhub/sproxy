@@ -91,16 +91,31 @@
       panel.hidden = panel.getAttribute('data-panel') !== route;
     });
     var t = TITLES[route] || TITLES[DEFAULT_ROUTE];
+    // 标题/副标题优先用词典（当前语言）：TITLES 里是**中文常量**，英文模式下导航会把它写回去
+    // （实测：切到英文后点导航，H1 与标签页标题又变成中文，靠 MutationObserver 才把 H1 救回来，
+    //  但 document.title 没人重设 ⇒ 标签页一直是中文）。
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tr = (I && I.t) ? (I.t('title.' + route) || t[0]) : t[0];
+    var sr = (I && I.t) ? (I.t('subtitle.' + route) || t[1]) : t[1];
     var title = el('v2-title');
     var sub = el('v2-subtitle');
-    if (title) { title.textContent = t[0]; }
+    if (title) { title.textContent = tr; }
     if (sub) {
-      sub.textContent = t[1];
+      // 控制台 / 系统的副标题由 `console.js` 写入「域 / 分区」（当前分区）——
+      // 壳层不得用静态「/ 概览」覆盖（实测：深链 `#/console/shares` 加载后副标题写着「/ 概览」，
+      // 与当前分区矛盾）。其余路由仍由壳层写静态副标题并清掉上一页的动态计数。
+      var paneOwned = (route === 'console' || route === 'system');
+      if (!paneOwned) {
+        sub.textContent = t[1];
+        // 换路由 ⇒ 回到静态副标题（清掉上一页视图写入的动态计数）。
+        delete sub.dataset.dynamic;
+      } else if (sub.dataset.dynamic !== '1') {
+        // 首帧兜底：console.js 还没跑过时先给静态值，之后由它覆盖成具体分区。
+        sub.textContent = sr;
+      }
       sub.dataset.route = route;
-      // 换路由 ⇒ 回到静态副标题（清掉上一页视图写入的动态计数）。
-      delete sub.dataset.dynamic;
     }
-    document.title = t[0] + ' · sproxy v2';
+    document.title = tr + ' · sproxy v2';
     // 分区切换要**播报给读屏**（2026-12-07，人工使用体验）：v2 是单页应用，切换分区只是切面板，
     // 页面焦点与文档都没变 ⇒ 读屏用户按了导航键之后没有任何反馈（WCAG 3.3.1/4.1.3 的常见缺口）。
     // 用已有的 `#v2-live`（role=status aria-live=polite）；首屏不播报（加载即读标题，重复反而吵）。

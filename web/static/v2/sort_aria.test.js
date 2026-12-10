@@ -20,9 +20,12 @@ test('三档整句模板（不拼接变量）', () => {
 });
 
 test('走 i18n.tp（命名占位符，翻译后再回填）', () => {
-  // 列名是中文词条（不在 DICT 的短 key 表里）⇒ 必须走 text()(lookup/ZH2EN) 而不是 t()。
-  assert.match(src, /var colText = \(I && I\.text\) \? \(I\.text\(col\) \|\| col\) : col;/);
+  // 列名也必须走 tp（尊重当前语言）：`text()` 是 zh→en 查表、**不看当前语言** ⇒
+  // 中文模式会拼出「按Size升序排序」（2026-12-10 真实浏览器实测）。
+  assert.match(src, /var colText = \(I && I\.tp\) \? I\.tp\(col\) :/);
   assert.match(src, /I\.tp\(tpl, \{ col: colText \}\)/);
+  // 首屏就要有动态 label（否则读屏首帧拿到 HTML 静态文案）。
+  assert.ok(src.includes('renderSortMarks();'), 'init 里必须首屏渲染');
 });
 
 test('语言切换后重算 label（动态文案不走 applyAttrs）', () => {

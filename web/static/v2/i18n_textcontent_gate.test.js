@@ -62,3 +62,13 @@ test('每个 data-i18n 键都在 zh/en 词典里（否则会显示键名或英�
   }
   assert.deepEqual(missing, [], '词典缺项');
 });
+
+test('[data-i18n] 元素不得有**元素子节点**（applyTexts 用 textContent= 会清空）', () => {
+  // 真实缺陷（2026-12-10）：`<button class="rail-item" data-i18n="cs.overview"><span class="rail-ico">◇</span>
+  // <span class="rail-txt">概览</span></button>` —— 首次切换/应用语言就把图标与文字 span 删掉，
+  // 左栏折叠成 56px 图标栏后变成**一排空白按钮**。规矩：data-i18n 只能挂在纯文本叶子上。
+  const bad = i18nElements(html)
+    .filter((e) => /<[a-zA-Z]/.test(e.inner))
+    .map((e) => `${e.tag}[${e.key}]`);
+  assert.deepEqual(bad, [], '这些 data-i18n 元素含子元素，会被清空；请把 data-i18n 移到承载文案的叶子元素上');
+});

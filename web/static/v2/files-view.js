@@ -414,9 +414,10 @@
       if (!active) { tpl = '按{{col}}升序排序'; }
       else if (desc) { tpl = '{{col}}当前降序，按下改为升序'; }
       else { tpl = '{{col}}当前升序，按下改为降序'; }
-      // 列名是**中文词条**（不是 DICT 的短 key）⇒ 用 `text()`（lookup，走 ZH2EN）翻译；
-      // `t()` 查的是 DICT[lang] 的 key 表，对中文词条返回原串（编译期已实测：英文模式会留下中文列名）。
-      var colText = (I && I.text) ? (I.text(col) || col) : col;
+      // 列名必须走 **tp（尊重当前语言）**：`text()` 是 zh→en 查表、**不看当前语言** ⇒
+      // 中文模式也会把「名称/大小」换成 `Name/Size`，拼出「按Size升序排序」这种中英混杂的
+      // aria-label（实测）。钢则同面包屑：语言相关的文案一律 `tp`。
+      var colText = (I && I.tp) ? I.tp(col) : ((I && I.text) ? (I.text(col) || col) : col);
       var label = (I && I.tp) ? I.tp(tpl, { col: colText }) : tpl;
       th.setAttribute('aria-label', label);
       th.title = label;
@@ -681,6 +682,9 @@
     var saved = readSort();
     state.sort = saved.sort;
     state.order = saved.order;
+    // 表头的动态 aria-label/title 必须**首屏就位**：此前只在数据渲染后调用，
+    // 首帧读屏拿到的是 HTML 里写死的「按大小排序」（不说明按下去会怎样，也不随语言变）。
+    renderSortMarks();
 
     Array.prototype.forEach.call(document.querySelectorAll('th.sortable'), function (th) {
       var field = th.getAttribute('data-sort');
