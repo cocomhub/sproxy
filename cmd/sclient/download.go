@@ -271,11 +271,11 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	if err := applyVolumeContext(cmd, st, args); err != nil {
 		return err
 	}
-	svc, err := factory.NewClient(cmd)
+	sim, err := startDownload(cmd, factory)
 	if err != nil {
-		// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
-		return fmt.Errorf(errFmtInitClient, err)
+		return err
 	}
+	svc, manifestEntries := sim.svc, sim.manifestEntries
 	// 传输进度（大文件此前零输出直到结束）。分块下载每块回调 → 限频渲染器。
 	pr := newProgressPrinter(ios.Out)
 	svc.SetProgress(pr.Report)
@@ -283,10 +283,9 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 
 	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
 	// **必须在读取 args[0] 之前**——清单模式允许零位置参数（否则 panic: index out of range）。
-	if handled, herr := downloadViaManifestIfRequested(cmd, ios, svc); handled {
-		return herr
+	if manifestEntries != nil {
+		return runManifestDownload(cmd, ios, svc, manifestEntries, manifestPathOf(cmd), jobsOf(cmd), withMetaOf(cmd))
 	}
-
 	filename, err := st.ResolveRemotePathOrErr(args[0])
 	if err != nil {
 		return err
@@ -514,16 +513,49 @@ func writeMetaSidecarForDownloadQuiet(ctx context.Context, svc remoteDownloader,
 		SourceSHA256: info.TotalSHA256, SourceSize: info.Size})
 }
 
-// downloadViaManifestIfRequested 在 `--manifest` 指定时执行清单下载并返回 handled=true。
-//
-// 单独成函数（2026-12-10 真机 panic 修复）：清单分支必须**早于** `args[0]` 访问，
-// 而 `runDownload` 里位置参数解析在前 ⇒ 需要可单测的分支判定，防止再次把顺序写反。
-func downloadViaManifestIfRequested(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader) (bool, error) {
-	manifestPath, _ := cmd.Flags().GetString(flagDownloadManifest)
-	if manifestPath == "" {
-		return false, nil
+// loadManifestIfRequested 在 `--manifest` 指定时加载清单并按清单确定卷上下文（创建客户端之前）。
+func loadManifestIfRequested(cmd *cobra.Command) ([]downloadManifestEntry, error) {
+	path, _ := cmd.Flags().GetString(flagDownloadManifest)
+	if path == "" {
+		return nil, nil
 	}
-	jobs, _ := cmd.Flags().GetInt("jobs")
-	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
-	return true, runManifestDownload(cmd, ios, svc, manifestPath, jobs, withMeta)
+	entries, err := loadDownloadManifest(path)
+	if err != nil {
+		return nil, err
+	}
+	if verr := applyManifestVolume(cmd, entries); verr != nil {
+		return nil, verr
+	}
+	return entries, nil
+}
+
+// manifestPathOf / jobsOf / withMetaOf 读取清单模式所需的三个 flag（集中读取，避免重复空值忽略）。
+func manifestPathOf(cmd *cobra.Command) string {
+	v, _ := cmd.Flags().GetString(flagDownloadManifest)
+	return v
+}
+func jobsOf(cmd *cobra.Command) int      { v, _ := cmd.Flags().GetInt("jobs"); return v }
+func withMetaOf(cmd *cobra.Command) bool { v, _ := cmd.Flags().GetBool(flagWithMeta); return v }
+
+// downloadSession 是下载前的一次性装配（清单卷确定 + 客户端创建）。
+type downloadSession struct {
+	svc             *client.FileClient
+	manifestEntries []downloadManifestEntry
+}
+
+// startDownload 装配下载会话：清单模式**先**确定卷（清单里可带卷 URI）再创建客户端。
+//
+// 顺序不可交换（真机 2026-12-10）：清单无位置参数 ⇒ 卷只能来自清单/`cd`；
+// 若先建客户端再读清单，请求会打到默认卷（整批 404）。
+func startDownload(cmd *cobra.Command, factory clientfactory.Factory) (downloadSession, error) {
+	manifestEntries, merr := loadManifestIfRequested(cmd)
+	if merr != nil {
+		return downloadSession{}, merr
+	}
+	svc, err := factory.NewClient(cmd)
+	if err != nil {
+		// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
+		return downloadSession{}, fmt.Errorf(errFmtInitClient, err)
+	}
+	return downloadSession{svc: svc, manifestEntries: manifestEntries}, nil
 }

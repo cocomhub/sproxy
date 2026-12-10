@@ -102,6 +102,46 @@ func resolveManifestRemote(remote, currentVolume string) (string, error) {
 	return strings.TrimPrefix(p, "/"), nil
 }
 
+// manifestVolumeOf 汇总清单条目里声明的卷名（只认 `<卷>:/...` 形式）。
+//
+// 返回去重后的卷集合（排序稳定）。用于在**创建客户端之前**决定卷上下文：
+// 清单模式没有位置参数，若清单是卷 URI 形式，卷信息就在清单里（不应要求用户再 `cd`）。
+func manifestVolumeOf(entries []downloadManifestEntry) []string {
+	set := map[string]struct{}{}
+	for _, e := range entries {
+		if vol, _, ok := splitVolumeURI(strings.TrimSpace(e.Remote)); ok && vol != "" {
+			set[vol] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for v := range set {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// applyManifestVolume 在创建客户端**之前**按清单确定卷上下文：
+//
+//   - 清单未声明卷 ⇒ 不动（沿用 --volume/cd 语义）；
+//   - 清单声明**单一卷** ⇒ 设为该卷（已由 URI/cd 指定其它卷 ⇒ 报错，避免静默打错卷）；
+//   - 清单声明**多个卷** ⇒ 报错（当前实现单次运行只支持同一卷，请按卷拆分清单）。
+func applyManifestVolume(cmd *cobra.Command, entries []downloadManifestEntry) error {
+	vols := manifestVolumeOf(entries)
+	switch len(vols) {
+	case 0:
+		return nil
+	case 1:
+		if cur, ok := volumectx.From(cmd.Context()); ok && cur != "" && cur != vols[0] {
+			return fmt.Errorf("清单声明卷 %q，但当前卷是 %q；请去掉冲突来源之一（cd/URI 与清单不能矛盾）", vols[0], cur)
+		}
+		cmd.SetContext(volumectx.With(cmd.Context(), vols[0]))
+		return nil
+	default:
+		return fmt.Errorf("清单跨 %d 个卷（%s）；单次清单下载只支持同一卷，请按卷拆分", len(vols), strings.Join(vols, ", "))
+	}
+}
+
 // manifestTargets 把清单条目转成下载目标（补全缺省 local、建父目录）。
 func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]localTarget, error) {
 	out := make([]localTarget, 0, len(entries))
@@ -132,11 +172,7 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 }
 
 // runManifestDownload 按清单并发下载（复用递归下载的并发/汇总实现）。
-func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, manifestPath string, jobs int, withMeta bool) error {
-	entries, err := loadDownloadManifest(manifestPath)
-	if err != nil {
-		return err
-	}
+func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, entries []downloadManifestEntry, manifestPath string, jobs int, withMeta bool) error {
 	curVol, _ := volumectx.From(cmd.Context())
 	items, terr := manifestTargets(entries, curVol)
 	if terr != nil {

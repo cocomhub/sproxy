@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/volumectx"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/spf13/cobra"
@@ -158,72 +159,54 @@ func (f *manifestFakeDownloader) GetFileMetaInfo(_ context.Context, _ string) (c
 	return f.meta, nil
 }
 
-// TestDownloadViaManifestIfRequested_BranchOrder 锁定**分支顺序**（2026-12-10 真机 panic）：
-// 清单模式必须早于 `args[0]` 访问——`runDownload` 里若放在位置参数解析之后，
-// 零位置参数的清单下载会 panic: index out of range。
-//
-// 这里断言：未指定 --manifest ⇒ handled=false（继续走位置参数路径）；指定 ⇒ handled=true 且执行清单。
-func TestDownloadViaManifestIfRequested_BranchOrder(t *testing.T) {
+// TestManifestVolumeOf 锁定「卷信息在清单里」的判定（0/1/多卷）。
+func TestManifestVolumeOf(t *testing.T) {
 	t.Parallel()
-	f := &manifestFakeDownloader{}
-	ios := cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}
-
-	// 未指定 ⇒ 不接管。
-	cmdPlain := &cobra.Command{}
-	cmdPlain.Flags().String(flagDownloadManifest, "", "")
-	cmdPlain.Flags().Int("jobs", 1, "")
-	cmdPlain.Flags().Bool(flagWithMeta, false, "")
-	if handled, err := downloadViaManifestIfRequested(cmdPlain, ios, f); handled || err != nil {
-		t.Fatalf("未指定 --manifest 不应接管：handled=%v err=%v", handled, err)
+	none := manifestVolumeOf([]downloadManifestEntry{{Remote: "a/b.txt"}, {Remote: "/x/y.txt"}})
+	if len(none) != 0 {
+		t.Fatalf("纯路径不应声明卷：%v", none)
 	}
-
-	// 指定 ⇒ 接管并执行（零位置参数）。
-	dir := t.TempDir()
-	manifest := writeManifest(t, `{"remote":"r1","local":"`+filepath.ToSlash(filepath.Join(dir, "r1"))+`"}`)
-	cmdM := &cobra.Command{}
-	cmdM.Flags().String(flagDownloadManifest, "", "")
-	cmdM.Flags().Int("jobs", 1, "")
-	cmdM.Flags().Bool(flagWithMeta, false, "")
-	if err := cmdM.Flags().Set(flagDownloadManifest, manifest); err != nil {
-		t.Fatalf("set flag: %v", err)
+	one := manifestVolumeOf([]downloadManifestEntry{{Remote: "volv:/a/b.txt"}, {Remote: "volv:/c.txt"}})
+	if len(one) != 1 || one[0] != "volv" {
+		t.Fatalf("同卷应去重为 1：%v", one)
 	}
-	handled, err := downloadViaManifestIfRequested(cmdM, ios, f)
-	if !handled || err != nil {
-		t.Fatalf("指定 --manifest 必须接管：handled=%v err=%v", handled, err)
-	}
-	if len(f.got) != 1 || f.got[0] != "r1" {
-		t.Fatalf("清单项未执行：%v", f.got)
+	two := manifestVolumeOf([]downloadManifestEntry{{Remote: "vol1:/a"}, {Remote: "vol2:/b"}})
+	if len(two) != 2 || two[0] != "vol1" || two[1] != "vol2" {
+		t.Fatalf("多卷应按名排序：%v", two)
 	}
 }
 
-// TestResolveManifestRemote_VolumeScope 锁定清单的卷边界（2026-12-10 真机 404 教训）：
-// 清单模式无位置参数 ⇒ 卷只能来自 --volume/cd；清单里写别的卷必须**报错**，
-// 否则请求会打到当前卷（用户看到 404 以为文件丢了）。
-func TestResolveManifestRemote_VolumeScope(t *testing.T) {
+// TestApplyManifestVolume 锁定卷上下文规则（在创建客户端之前）：
+// 单卷 ⇒ 设为该卷；与已有卷冲突 ⇒ 报错；多卷 ⇒ 报错（单次清单只支持同卷）。
+func TestApplyManifestVolume(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name    string
-		remote  string
-		cur     string
-		want    string
-		wantErr string
-	}{
-		{"纯路径-有卷", "jav/a.txt", "vaultlocal", "jav/a.txt", ""},
-		{"纯路径-无卷", "jav/a.txt", "", "jav/a.txt", ""},
-		{"同卷URI", "vaultlocal:/jav/a.txt", "vaultlocal", "jav/a.txt", ""},
-		{"跨卷URI", "other:/jav/a.txt", "vaultlocal", "", "不一致"},
-		{"有URI无卷", "vaultlocal:/jav/a.txt", "", "", "--volume vaultlocal"},
+	// 未声明卷 ⇒ 不改上下文。
+	cmd := &cobra.Command{}
+	if err := applyManifestVolume(cmd, []downloadManifestEntry{{Remote: "a/b.txt"}}); err != nil {
+		t.Fatalf("纯路径不应报错：%v", err)
 	}
-	for _, c := range cases {
-		got, err := resolveManifestRemote(c.remote, c.cur)
-		if c.wantErr != "" {
-			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
-				t.Fatalf("%s：err=%v，期望包含 %q", c.name, err, c.wantErr)
-			}
-			continue
-		}
-		if err != nil || got != c.want {
-			t.Fatalf("%s：got (%q,%v)，期望 %q", c.name, got, err, c.want)
-		}
+	if _, ok := volumectx.From(cmd.Context()); ok {
+		t.Fatal("未声明卷不应设置上下文")
+	}
+	// 单卷 ⇒ 设置（无需 cd/--volume）。
+	cmd2 := &cobra.Command{}
+	if err := applyManifestVolume(cmd2, []downloadManifestEntry{{Remote: "volA:/a"}}); err != nil {
+		t.Fatalf("单卷应成功：%v", err)
+	}
+	if got, ok := volumectx.From(cmd2.Context()); !ok || got != "volA" {
+		t.Fatalf("卷上下文未设置：%q %v", got, ok)
+	}
+	// 与已有卷冲突 ⇒ 报错。
+	cmd3 := &cobra.Command{}
+	cmd3.SetContext(volumectx.With(context.Background(), "volB"))
+	if err := applyManifestVolume(cmd3, []downloadManifestEntry{{Remote: "volA:/a"}}); err == nil ||
+		!strings.Contains(err.Error(), "不能矛盾") {
+		t.Fatalf("冲突应报错：%v", err)
+	}
+	// 多卷 ⇒ 报错。
+	cmd4 := &cobra.Command{}
+	if err := applyManifestVolume(cmd4, []downloadManifestEntry{{Remote: "vol1:/a"}, {Remote: "vol2:/b"}}); err == nil ||
+		!strings.Contains(err.Error(), "跨 2 个卷") {
+		t.Fatalf("多卷应报错：%v", err)
 	}
 }
