@@ -379,7 +379,11 @@ func (s *Service) cleanupRemovedDirMeta(owner string, allFiles []rmdirFileStat) 
 		if e, serr := f.root.Stat(mrel); serr == nil && e != nil {
 			metaSize = e.Size()
 		}
-		_ = f.root.Remove(mrel)
+		if rerr := f.root.Remove(mrel); rerr != nil && !os.IsNotExist(rerr) {
+			// 删除失败 ⇒ meta 仍在盘上，绝不能释放配额（否则账本少算、卷容量虚高）。
+			s.rt.logger().Warn("删除目录内文件 meta 失败（保留配额占用）", "path", mrel, "error", rerr)
+			continue
+		}
 		if metaSize > 0 {
 			if scope := s.rt.quotaScope(owner, mrel); scope != nil {
 				scope.ReleaseUsage(metaSize) // metaSize 来自 Stat ⇒ 已是物理长度
