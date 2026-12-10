@@ -732,6 +732,26 @@
     else { chip.removeAttribute('title'); }
   }
 
+  /**
+   * syncTaskSelectAll 同步表头「全选当前页任务」的三态。
+   *
+   * 为什么需要（2026-12-10 实测缺陷）：任务表**根本没有全选**，而 `Ctrl+A` 在传输页却去勾
+   * 文件表的隐藏复选框（`#v2-select-all`）并播报「已全选」——用户以为选中了任务，其实什么都没变。
+   * 现在：表头有真正的全选；三态（全选 / 部分 / 未选）由当前页 `tasks.items` 计算。
+   */
+  function syncTaskSelectAll() {
+    var all = el('v2-cs-tasks-all');
+    if (!all) { return; }
+    var list = tasks.items || [];
+    var picked = list.filter(function (t) { return tasks.selected && tasks.selected[t.id]; }).length;
+    all.checked = list.length > 0 && picked === list.length;
+    all.indeterminate = picked > 0 && picked < list.length;
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tpl = '全选当前页任务（共 {{n}} 项）';
+    var txt = (I && I.tp) ? I.tp(tpl, { n: list.length }) : tpl;
+    all.setAttribute('aria-label', txt);
+  }
+
   function renderTaskRows() {
     var tbody = el('v2-cs-tasks');
     if (!tbody) { return; }
@@ -745,6 +765,7 @@
       onToggle: function (t, on) {
         if (on) { tasks.selected[t.id] = t.status; } else { delete tasks.selected[t.id]; }
         syncTaskActions();
+        syncTaskSelectAll();
       },
       onDetail: showTaskDetail,
       onPreview: function (t) {
@@ -788,6 +809,7 @@
         });
       }
     });
+    syncTaskSelectAll();
     // 空态要区分「真的没有任务」与「筛选后无结果」（后者不能写「暂无云端任务」）。
     var empty = el('v2-cs-tasks-empty');
     if (empty) {
@@ -1629,6 +1651,27 @@
       bSelClear.addEventListener('click', function () {
         tasks.selected = Object.create(null);
         renderTaskRows();
+      });
+    }
+    // 表头全选：只作用于**当前页已加载**的任务（跨页选择仍靠逐页勾——分页下"全选"必须说明范围）。
+    var bAll = el('v2-cs-tasks-all');
+    if (bAll) {
+      bAll.addEventListener('change', function () {
+        var list = tasks.items || [];
+        tasks.selected = tasks.selected || Object.create(null);
+        list.forEach(function (t) {
+          if (bAll.checked) { tasks.selected[t.id] = t.status; } else { delete tasks.selected[t.id]; }
+        });
+        renderTaskRows();
+        // 渲染只重画表格；批量按钮的可用性要跟着重算（否则「全选后按钮仍是灰的」——
+        // 实测：失败/已取消都在选中集合里，批量重试却仍 disabled 并提示「没有失败/已取消」）。
+        syncTaskActions();
+        var d = (typeof window !== 'undefined') ? window.v2dom : null;
+        var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+        // 整句模板 + 命名占位符（不拼接），否则碎片无法翻译。
+        var tpl = bAll.checked ? '已全选当前页 {{n}} 个任务' : '已取消选择当前页任务';
+        var msg = (I && I.tp) ? I.tp(tpl, { n: list.length }) : tpl;
+        if (d && d.announce) { d.announce(msg); }
       });
     }
     // 批量动作是**多次写请求**（按动作分组逐批发出）：连点会跑两遍 —— 第二批面对的已是「已取消/已重试」
