@@ -533,7 +533,10 @@ func TestCloudDownloadManager_SubmitAndStart_Sync(t *testing.T) {
 func TestCloudDownloadManager_SubmitAndStart_Async(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
 	t.Parallel()
-	content := make([]byte, 30*1024*1024) // 30MB > 20MB threshold
+	// 体量只需**超过 SyncThreshold** 即可验证「异步路径被选中」，不必真传 30MB：
+	// 全包 t.Parallel + -race 下 30MB 的 copy/落盘会把 10s（ScaleTimeout 后 ~40s）吃满，
+	// 表现为「本机负载高时 40s 超时」的假阳性。降到 3MB（阈值 2MiB）后语义不变，I/O 降 10×。
+	content := make([]byte, 3*1024*1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content)))
 		if _, err := w.Write(content); err != nil {
@@ -545,7 +548,7 @@ func TestCloudDownloadManager_SubmitAndStart_Async(t *testing.T) {
 	dir := t.TempDir()
 	sm := capacity.NewStorageManager(dir, 10*1024*1024*1024, nil, testLogger())
 	cfg := &CloudDownloadConfig{
-		SyncThreshold: 20 * 1024 * 1024,
+		SyncThreshold: 2 * 1024 * 1024, // 3MiB > 2MiB ⇒ 仍走异步
 		MaxConcurrent: 3,
 		TaskTTL:       24 * time.Hour,
 		AllowPrivate:  true,
