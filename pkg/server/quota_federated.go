@@ -19,25 +19,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// volumeQuotaView 是**单卷**的用户配额视图（诊断用：可定位是哪个卷贡献了用量/上限）。
-type volumeQuotaView struct {
-	Volume string `json:"volume"`
-	// Kind 是卷的分类（`storage` / `wrapper`；`registry.KindOf` 的**可读名**）。
-	// 注意：`volume.Kind` 是 `uint8` 枚举 ⇒ **必须**走 `String()`；
-	// 曾误用 `string(kind)` ⇒ 产出控制字符 `""`（JSON 里是乱码，消费者不可用）。
-	Kind string `json:"kind,omitempty"`
-	// Used 是本卷上该 owner 的已用字节；`HasQuota=false` 时**语义为未知**（值恒 0）。
-	Used int64 `json:"used"`
-	// Capacity 是本卷上该 owner 的上限；**0 = 不限**（不是「零配额」✗）。
-	Capacity int64 `json:"capacity"`
-	// HasQuota=false ⇒ 本卷**无每用户权威**（未装配配额层 / 该 owner 未登记）⇒ used/capacity
-	// **未知**（禁当 0 消费 ✗）。
-	HasQuota bool `json:"has_quota"`
-}
+// volumeQuotaView 是**别名**到 `client.VolumeQuota`（唯一实现，2026-12-09 收敛）：
+// 配额视图就是 SDK 消费的 wire 契约，双份定义只会漂移。
+type volumeQuotaView = client.VolumeQuota
 
 // quotaWaitView 是**等待队列可观测**快照（S4）：跨卷汇总 `pkg/waitq` 统计。
 // 语义：只统计**有配额池**的可访问卷（`volumes` 为参与卷数）；`volumes=0` ⇒ 无观测面。
