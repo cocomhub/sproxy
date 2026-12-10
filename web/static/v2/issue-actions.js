@@ -78,38 +78,55 @@
    * @param {object} it
    * @returns {string}
    */
-  function diagnosticText(it) {
-    var item = it || {};
-    // 复用 v2/copy.js 的 diagnostic（单一实现）：它负责「用户文案 + 技术原文 + 时间」，
-    // 这里只补充事项专属字段。
-    if (typeof window !== 'undefined' && window.v2copy) {
-      return window.v2copy.diagnostic(item.last_error ? new Error(item.last_error) : new Error(item.detail || ''), '事项 ' + (item.kind || ''), {
-        extra: {
-          ID: item.id,
-          状态: item.status,
-          卷: item.volume,
-          路径: item.path,
-          说明: item.detail,
-          尝试: Number(item.attempts) || 0,
-          重复发现: Number(item.occurrences) > 1 ? item.occurrences : '',
-          最近: item.last_seen
-        }
-      });
-    }
-    var lines = [];
-    lines.push('事项: ' + (item.kind || '—') + '（' + (item.status || '—') + '）');
-    if (item.id) { lines.push('ID: ' + item.id); }
-    if (item.volume) { lines.push('卷: ' + item.volume); }
-    if (item.path) { lines.push('路径: ' + item.path); }
-    if (item.detail) { lines.push('说明: ' + item.detail); }
-    lines.push('尝试: ' + (Number(item.attempts) || 0) + ' 次');
-    if (Number(item.occurrences) > 1) { lines.push('重复发现: ' + item.occurrences + ' 次'); }
-    if (item.last_error) { lines.push('错误: ' + item.last_error); }
-    if (item.source) { lines.push('来源: ' + item.source); }
-    if (item.last_seen) { lines.push('最近: ' + item.last_seen); }
-    return lines.join(String.fromCharCode(10));
+  /** clip 截断长文本并标注（粘贴到工单/聊天的输入框通常有长度上限）。 */
+  function clip(v, n) {
+    var t = String(v == null ? '' : v);
+    if (t.length <= n) { return t; }
+    return t.slice(0, n) + '…（已截断）';
   }
 
+  /** 诊断文本的总体上限：超过就整段截断，避免粘贴时被输入框截半。 */
+  var DIAG_MAX = 1600;
+
+  /** L 翻译诊断文本里的字段标签（zh 恒等；en 用词典；未装载 i18n 时原样）。 */
+  function L(t) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    return (I && I.tp) ? I.tp(t) : t;
+  }
+
+  function diagnosticText(it) {
+    var item = it || {};
+    var labels = (typeof window !== 'undefined') ? window.v2issueLabels : null;
+    var kindLabel = (labels && labels.kind) ? labels.kind(item.kind) : '';
+    var statusLabel = (labels && labels.status) ? labels.status(item.status) : '';
+    var lines = [];
+    // **一行摘要**：中文标签 + 原始枚举（工单/日志里能 grep 到 kind/status）。
+    var headParts = [];
+    if (kindLabel) { headParts.push(kindLabel + (item.kind ? '（' + item.kind + '）' : '')); }
+    else if (item.kind) { headParts.push(String(item.kind)); }
+    if (item.status) { headParts.push((statusLabel ? statusLabel + '（' + item.status + '）' : item.status)); }
+    lines.push(L('事项') + ': ' + headParts.join(' · '));
+    if (item.id) { lines.push('ID: ' + item.id); }
+    if (item.volume) { lines.push(L('卷') + ': ' + item.volume); }
+    if (item.path) { lines.push(L('路径') + ': ' + clip(item.path, 160)); }
+    // 错误文本只出现**一次**（此前 detail 在「用户可见/技术原文/说明」重复三遍，粘贴出来上千字）。
+    var err = clip(item.last_error || item.detail || '', 200);
+    if (err) { lines.push(L('错误') + ': ' + err); }
+    var task = taskIDOf(item);
+    if (task) { lines.push(L('任务') + ': ' + task); }
+    lines.push(L('尝试') + ': ' + L('{{n}} 次').replace('{{n}}', String(Number(item.attempts) || 0)));
+    if (Number(item.occurrences) > 1) { lines.push(L('重复发现') + ': ' + L('{{n}} 次').replace('{{n}}', String(item.occurrences))); }
+    if (item.first_seen) { lines.push(L('首次发现') + ': ' + item.first_seen); }
+    if (item.next_retry_at) { lines.push(L('下次重试') + ': ' + item.next_retry_at); }
+    else if (item.retryable === false) { lines.push(L('自动重试: 不会（需人工处理）')); }
+    if (item.last_seen) { lines.push(L('最近') + ': ' + item.last_seen); }
+    if (item.resolved_at) { lines.push(L('解决于') + ': ' + item.resolved_at); }
+    if (item.resolution) { lines.push(L('处置说明') + ': ' + clip(item.resolution, 200)); }
+    if (item.source) { lines.push(L('来源') + ': ' + item.source); }
+    lines.push(L('位置') + ': ' + ((typeof window !== 'undefined' && window.location) ? (window.location.hash || window.location.pathname) : '#/console/issues'));
+    lines.push(L('时间') + ': ' + new Date().toISOString());
+    return clip(lines.join(String.fromCharCode(10)), DIAG_MAX);
+  }
 
   return {
     actionsFor: actionsFor,

@@ -55,6 +55,10 @@ SPDX-License-Identifier: Apache-2.0
 | **配置保存的字段级校验** | `web/static/v2/config-console.js` | `collect()` / `markFieldError(id)` | 失败时返回 `field` 并把 `aria-invalid`/`aria-describedby="v2-cfg-state"` 标到该输入框并聚焦（此前只在横幅里说一句，读屏不知道哪栏错）。门禁 `config_field_error.test.js`。 |
 | **上传面板的状态播报（不播百分比）** | `web/static/v2/files-actions.js` | `announceUpload` / `uploadSay` | `#v2-uploads` **不得**带 `aria-live`（进度文案每几百毫秒变一次 ⇒ 读屏刷屏）；只播状态迁移「开始上传/已上传/上传失败 + 文件名」，整句模板 + 命名占位符。门禁 `upload_announce.test.js`。 |
 | **预览媒体的可访问名** | `web/static/v2/preview.js` | `<video>` / `<img>` | 视频 `aria-label`、图片 `alt` 都用**文件名**（预览的是具体文件，不是装饰图）；切换/关闭时在 `resetStage` 清掉，避免把上一个文件名念给下一个文件。门禁 `preview_media_labels.test.js`。 |
+| **事项诊断文本（复制诊断）** | `web/static/v2/issue-actions.js` | `diagnosticText(it)` | 结构：`事项: <中文标签>（kind） · <状态>（status）` + ID/卷/路径/错误/任务/尝试/重复发现/首次发现/下次重试/最近/解决于/处置说明/来源/位置/时间。**错误文本只出现一次**（此前 detail 在「用户可见/技术原文/说明」重复三遍 ⇒ 粘贴上千字）；长字段 `clip()` 标注「已截断」，整体上限 1600；字段标签走 `v2i18n.tp`（英文模式不粘中文）。门禁 `issue-actions.test.js`。 |
+| **事项 CSV 导出列** | `web/static/v2/console.js` | `writeIssuesCSV` | 15 列：id/kind/volume/path/status/**retryable**/attempts/**occurrences**/**first_seen**/last_seen/**next_retry_at**/**resolved_at**/**resolution**/**last_error**/detail（排障要「存在多久/会不会自动重试/底层错误/处置说明」）。 |
+| **事项「立即扫描」忙碌态** | `web/static/v2/console.js` | `triggerScan` | 全量存储审查可能几十秒 ⇒ 按钮「扫描中…」+ `aria-busy` + 禁用；结束复位并 `v2dom.announce` 结果（不能只靠 toast）。 |
+| **事项表窄屏「路径/说明」跨整行** | `web/static/v2/console.js` + `components.css` | `td.ipath` | 路径是主信息（126px 会折 6 行），卡片模式跨整行；`overflow-wrap: anywhere` 处理无空格长 token；单元格 `title` 给全路径。 |
 | **搜索空结果的重建出路** | `web/static/v2/files-view.js` | `#v2-files-reindex` | 搜索走内存索引、列表走实时扫描 ⇒ 刚上传/非正常退出后索引可能落后（列表看得见、搜索「没有匹配」）。空搜索给「重建索引并重试」（复用 `forceRefresh`，保留搜索词自动重搜）+ 一句原因说明。门禁 `files_search_reindex.test.js`。 |
 | **异步加载不得覆盖更新的横幅** | `web/static/v2/config-console.js` | `bannerSeq` | `load()` 早发起、晚落地时会用「有未保存的改动…」覆盖**更新**的校验错误横幅（实测）。用写入序号：若加载发起后有更新的横幅，直接放弃本次写入。 |
 | **读屏播报（唯一出口）** | `web/static/v2/dom.js` | `v2dom.announce(text)` | 只允许这里写 `#v2-live`；`console/keyboard/preview/shell/verify-console` 全部委托（此前 5 份同义实现）。门禁 `aria_live_gate.test.js`。**内容整块替换**（路由/分页/筛选/预览切换/巡检结果）必须播报。 |

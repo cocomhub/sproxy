@@ -1180,6 +1180,10 @@
       tr.appendChild(vol);
 
       var path = document.createElement('td');
+      // `ipath`：窄屏卡片化时**跨整行**（路径是这条事项的主要信息；126px 宽要折 6 行），
+      // 并且允许任意断行（外部卷路径常是一个超长无空格 token，不折断就会溢出单元格）。
+      path.className = 'ipath';
+      if (it.path) { path.title = it.path; path.setAttribute('data-i18n-skip', ''); }
       var p1 = document.createElement('div'); p1.className = 'mono'; p1.textContent = it.path || '—';
       var p2 = document.createElement('div'); p2.className = 'muted'; p2.style.fontSize = '11px';
       p2.textContent = it.detail || '';
@@ -1369,14 +1373,20 @@
   }
 
   function writeIssuesCSV(list) {
-    var head = ['id', 'kind', 'volume', 'path', 'status', 'attempts', 'last_seen', 'detail'];
+    // 列要够用（导出是给 Excel/工单排障的）：补 first_seen / next_retry_at / retryable /
+    // last_error / resolution —— 此前只有 last_seen 与 detail，判断「存在多久、还会不会自动重试、
+    // 已解决时填了什么说明」都得回页面逐条 hover。
+    var head = ['id', 'kind', 'volume', 'path', 'status', 'retryable', 'attempts', 'occurrences',
+      'first_seen', 'last_seen', 'next_retry_at', 'resolved_at', 'resolution', 'last_error', 'detail'];
     // 转义走 `shared/csv.js`（唯一实现）：既处理引号/分隔符，又**防公式注入**
     // （文件路径来自用户，`=cmd|...` 这类名字导出后用 Excel 打开会执行）。
     var csv = window.sharedCsv;
     if (!csv) { if (window.v2toast) { window.v2toast('bad', '导出模块未加载（shared/csv.js）'); } return; }
     var rows = [csv.row(head)];
     list.forEach(function (it) {
-      rows.push(csv.row([it.id, it.kind, it.volume, it.path, it.status, it.attempts, it.last_seen, it.detail]));
+      rows.push(csv.row([it.id, it.kind, it.volume, it.path, it.status,
+        it.retryable === false ? 'false' : 'true', it.attempts, it.occurrences,
+        it.first_seen, it.last_seen, it.next_retry_at, it.resolved_at, it.resolution, it.last_error, it.detail]));
     });
     var blob = new Blob([rows.join(String.fromCharCode(10)) + String.fromCharCode(10)], { type: 'text/csv' });
     var url = URL.createObjectURL(blob);
@@ -1732,18 +1742,28 @@
     if (iscan) {
       var triggerScan = function () {
         iscan.disabled = true;
+        // 忙碌要**看得见**：全量存储审查可能跑几十秒，只变灰的话用户以为没反应（会再点）。
+        var prevLabel = iscan.textContent;
+        iscan.textContent = '扫描中…';
+        iscan.setAttribute('aria-busy', 'true');
         api.json('POST', '/api/issues/scan', {})
           .then(function (res) {
-            if (window.v2toast) {
-              window.v2toast('ok', '已触发存储审查' + (res && res.reported != null ? '（登记 ' + res.reported + ' 项）' : ''));
-            }
+            var msg = '已触发存储审查' + (res && res.reported != null ? '（登记 ' + res.reported + ' 项）' : '');
+            if (window.v2toast) { window.v2toast('ok', msg); }
+            // 读屏：结果不能只靠 toast（视觉浮层）。
+            var d = (typeof window !== 'undefined') ? window.v2dom : null;
+            if (d && d.announce) { d.announce(msg); }
             loadIssues();
           })
           .catch(function (e) {
             // 操作失败也带「重试」：用户不必再找一次按钮。
             banner('warn', errText(e, '扫描'), errTech(e), { retry: triggerScan });
           })
-          .then(function () { iscan.disabled = false; });
+          .then(function () {
+            iscan.disabled = false;
+            iscan.textContent = prevLabel;
+            iscan.removeAttribute('aria-busy');
+          });
       };
       iscan.addEventListener('click', triggerScan);
     }

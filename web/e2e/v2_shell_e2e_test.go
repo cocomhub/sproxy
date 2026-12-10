@@ -2833,7 +2833,9 @@ func TestV2Issues_HasActionablePerItem(t *testing.T) {
 		t.Fatalf("生成诊断文本: %v", err)
 	}
 	diag := fmt.Sprint(txt)
-	for _, want := range []string{"操作: 事项", "路径", "尝试"} {
+	// 诊断文本改成「一行摘要 + 关键字段」结构（2026-12-10）：开头是 `事项: <类型>（kind） · <状态>（status）`，
+	// 错误文本只出现一次、长字段截断。断言改为结构化的字段名（不再绑死旧的「操作: 事项」前缀）。
+	for _, want := range []string{"事项: ", "路径: ", "尝试: "} {
 		if !strings.Contains(diag, want) {
 			t.Fatalf("诊断文本缺少 %q：\n%s", want, diag)
 		}

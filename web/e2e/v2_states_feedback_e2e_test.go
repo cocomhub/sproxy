@@ -79,11 +79,33 @@ func TestV2_TogglesExposePressedStateAndDropZoneAria(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Route files: %v", err)
 	}
+	// 投放层只在**具体卷**下允许（「全部卷」是多卷聚合视图，上传目标不可预期）⇒ 显式给一个卷，
+	// 否则 `canUploadTo('')` 为 false、拖入时投放层根本不出现（此前靠环境里的卷，批次里会红）。
+	if err := page.Route("**/api/volumes", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:  playwright.Int(http.StatusOK),
+			Body:    playwright.String(`{"volumes":[{"name":"default","type":"local","mode":"deny"}]}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route volumes: %v", err)
+	}
 	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
 		t.Fatalf("打开文件页: %v", err)
 	}
 	if err := waitLoc(page, "#v2-file-body tr", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
 		t.Fatalf("列表未渲染: %v", err)
+	}
+	// 选中具体卷（等下拉出现该选项）。
+	if werr := waitEval(page, `() => {
+		const s = document.getElementById('v2-volume');
+		if (!s) { return false; }
+		const opt = [...s.options].find((o) => o.value === 'default');
+		if (!opt) { return false; }
+		if (s.value !== 'default') { s.value = 'default'; s.dispatchEvent(new Event('change', { bubbles: true })); }
+		return true;
+	}`); werr != nil {
+		t.Fatalf("卷下拉未就绪: %v", werr)
 	}
 
 	// ① 主题/密度：都有 aria-pressed，且切换后翻转 + label 跟着变。
