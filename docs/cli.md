@@ -101,8 +101,8 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 
 | 命令 | 用途 |
 |---|---|
-| [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta） |
-| [`download`](#download) | 下载文件 |
+| [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta · `--meta-sidecar` 读本地 `.spxmeta.json`） |
+| [`download`](#download) | 下载文件（`-r` 目录 · `--jobs` 并发 · `--with-meta` 落本地 meta 侧车） |
 | [`delete`](#delete) | 删除文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
 | [`stat`](#stat) | 查询文件元信息 |
@@ -1511,3 +1511,17 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 | `unauthorized` (401) | SproxySig 签名缺失/非法/过期（服务端凭据 Ring 非空时），检查 `~/.config/sproxy/config.yaml` 当前 context user 段的 `access_key`/`access_key_secret` 是否与服务端一致（或 `sclient trust login` 重新绑定） |
 | `源文件 SHA-256 校验失败` | mv 期间本地文件已变，刷新本地 checksum 后重试 |
 | `文件已存在但 checksum 不匹配` (409) | 服务端已有同名文件且内容不同，先 mv 或 delete |
+
+## 本地 meta 侧车（`<file>.spxmeta.json`）
+
+`upload --meta-sidecar` / `download --with-meta` 让 meta 与**本地文件绑定**（移动/复制目录时跟随）：
+
+```json
+{"extra":{"code":"EXAMPLE-001"},"tags":["t1"],"source_sha256":"...","source_size":123}
+```
+
+- 上传：`--meta-sidecar` 读取侧车；`-r` 递归**自动跳过** `*.spxmeta.json`（绝不当内容上传）；
+  直接把侧车当参数 ⇒ 报错并指路。
+- 优先级：`--meta-manifest` > `--meta-extra` > 侧车（显式覆盖隐式）。
+- 下载：`--with-meta` 把服务端 meta 写成 `<output>.spxmeta.json`（原子写；无 extra/tags 时不写）。
+- 侧车是**本地文件**，不应提交到代码仓库（按需加入 `.gitignore`）。

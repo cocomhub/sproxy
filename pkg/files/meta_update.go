@@ -144,6 +144,11 @@ type MetaInfo struct {
 	Extra map[string]any
 	MTime string
 	CTime string
+	// Tags 是用户标签（与 Extra 同为 meta 同源数据；2026-12-10 供本地侧车记录）。
+	Tags []string
+	// TotalSHA256 / Size 是**内容摘要**（判断「这份 meta 属于这份内容」；外部卷缺失时为零值）。
+	TotalSHA256 string
+	Size        int64
 }
 
 // GetMetaInfo 读取 meta extra 及原始文件时间（mtime/ctime）。
@@ -235,7 +240,10 @@ func (s *Service) getMetaInfoLocal(ctx context.Context, owner, remotePath string
 	}
 	out := make(map[string]any, len(fm.Extra))
 	maps.Copy(out, fm.Extra)
-	return MetaInfo{Extra: out, MTime: fm.MTime, CTime: fm.CTime}, nil
+	tags := make([]string, len(fm.Tags))
+	copy(tags, fm.Tags)
+	return MetaInfo{Extra: out, MTime: fm.MTime, CTime: fm.CTime,
+		Tags: tags, TotalSHA256: fm.TotalSHA256, Size: fm.Size}, nil
 }
 
 // GetMeta 读取目标文件的自定义元数据 extra（双路定位：本地卷读 meta 桶 sidecar /

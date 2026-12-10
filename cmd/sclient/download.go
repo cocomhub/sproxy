@@ -53,6 +53,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().String("e2ee-key", "", "客户端 E2EE 密钥（64 hex 字符 = 32B）")
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
 	cmd.Flags().Int("concurrency", 0, "下载并发数 (默认 4)")
+	cmd.Flags().Bool(flagWithMeta, false, "下载后把服务端 meta 写成本地侧车 `<output>.spxmeta.json`")
 	cmd.Flags().Int64("offset", 0, "区间下载起点（字节；需配合 --length，优先于 --chunked）")
 	cmd.Flags().Int64("length", 0, "区间下载长度（字节；>0 启用区间模式，输出到文件或 stdout）")
 	return cmd
@@ -304,6 +305,12 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 
 	fmt.Fprintf(ios.Out, "文件已下载到: %s\n", outputPath)
+	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
+	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
+		if merr := writeMetaSidecarForDownload(cmd.Context(), ios, svc, filename, outputPath); merr != nil {
+			return merr
+		}
+	}
 	return nil
 }
 
@@ -401,4 +408,27 @@ func planLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir s
 		out = append(out, localTarget{remote: rp, local: lp})
 	}
 	return out, nil
+}
+
+// writeMetaSidecarForDownload 读取服务端 meta 并写本地侧车（extra + tags）。
+//
+// 只写用户可见字段（extra/tags）+ 内容摘要（判断侧车是否属于当前内容）；服务端结构字段不落本地。
+func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *client.FileClient,
+	remotePath, outputPath string) error {
+	info, err := svc.GetFileMetaInfo(ctx, remotePath)
+	if err != nil {
+		ios.WriteErrLine("提示：文件已下载，但读取 meta 失败（%v），未写侧车", err)
+		return fmt.Errorf("读取 meta 失败（文件已下载）: %w", err)
+	}
+	sc := sidecarMeta{Extra: info.Extra, Tags: info.Tags, SourceSHA256: info.TotalSHA256, SourceSize: info.Size}
+	if len(sc.Extra) == 0 && len(sc.Tags) == 0 {
+		ios.WriteErrLine("提示：该文件无 meta（无 extra/tags），未写侧车")
+		return nil
+	}
+	if werr := writeSidecarMeta(outputPath, sc); werr != nil {
+		ios.WriteErrLine("提示：文件已下载，但侧车写入失败（%v）", werr)
+		return werr
+	}
+	fmt.Fprintf(ios.Out, "meta 侧车已写入: %s\n", sidecarPathFor(outputPath))
+	return nil
 }

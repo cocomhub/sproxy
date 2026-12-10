@@ -30,6 +30,10 @@ type fakeMetaService struct {
 	gotGet   files.GetMetaInput
 	getMTime string
 	getCTime string
+	// getTags / getSHA / getSize 是 additive 字段（本地侧车归属与标签用）。
+	getTags []string
+	getSHA  string
+	getSize int64
 }
 
 func (f *fakeMetaService) UpdateMeta(_ context.Context, input files.UpdateMetaInput) error {
@@ -46,7 +50,8 @@ func (f *fakeMetaService) GetMeta(_ context.Context, input files.GetMetaInput) (
 // GetMetaInfo 替身：返回 extra + 可选 mtime/ctime（handler 读面新契约）。
 func (f *fakeMetaService) GetMetaInfo(_ context.Context, input files.GetMetaInput) (files.MetaInfo, error) {
 	f.gotGet = input
-	return files.MetaInfo{Extra: f.getExtra, MTime: f.getMTime, CTime: f.getCTime}, f.getErr
+	return files.MetaInfo{Extra: f.getExtra, MTime: f.getMTime, CTime: f.getCTime,
+		Tags: f.getTags, TotalSHA256: f.getSHA, Size: f.getSize}, f.getErr
 }
 
 func (f *fakeMetaService) RecordFileAudit(context.Context, string, string, string, string) {}
@@ -285,5 +290,46 @@ func TestGetFileMeta_IncludesTimes(t *testing.T) {
 	}
 	if resp.Extra["code"] != "MOVIE-002" {
 		t.Fatalf("extra 丢失: %+v", resp.Extra)
+	}
+}
+
+// TestGetFileMeta_AdditiveTagsAndDigest 锁定 GET /api/files/meta 的 additive 字段：
+// tags / total_sha256 / size 必须原样透出（本地侧车靠它们判断归属并展示标签），缺失时省略。
+func TestGetFileMeta_AdditiveTagsAndDigest(t *testing.T) {
+	t.Parallel()
+	svc := &fakeMetaService{getExtra: map[string]any{"code": "EXAMPLE-001"},
+		getTags: []string{"t1"}, getSHA: "abc123", getSize: 42}
+	h := &Handlers{metaSvcForTest: svc}
+	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
+	rec := httptest.NewRecorder()
+	h.getFileMeta(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("JSON 解析: %v", err)
+	}
+	if tags, ok := body["tags"].([]any); !ok || len(tags) != 1 || tags[0] != "t1" {
+		t.Fatalf("tags 未透出：%v", body["tags"])
+	}
+	if body["total_sha256"] != "abc123" || body["size"].(float64) != 42 {
+		t.Fatalf("内容摘要未透出：%v %v", body["total_sha256"], body["size"])
+	}
+
+	// 缺失 ⇒ 省略（不输出空数组/零值，避免旧客户端误判"有 tags"）。
+	svc2 := &fakeMetaService{getExtra: map[string]any{}}
+	h2 := &Handlers{metaSvcForTest: svc2}
+	req2 := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
+	rec2 := httptest.NewRecorder()
+	h2.getFileMeta(rec2, req2)
+	var body2 map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &body2); err != nil {
+		t.Fatalf("JSON 解析: %v", err)
+	}
+	for _, k := range []string{"tags", "total_sha256", "size"} {
+		if _, exists := body2[k]; exists {
+			t.Fatalf("缺失字段 %s 不应输出：%v", k, body2)
+		}
 	}
 }

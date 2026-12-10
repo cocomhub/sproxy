@@ -156,5 +156,15 @@ func (h *Handlers) getFileMeta(w http.ResponseWriter, r *http.Request) {
 	if info.CTime != "" {
 		resp["ctime"] = info.CTime
 	}
+	// tags/内容摘要（additive）：本地侧车（download --with-meta）靠它们判断归属与展示标签。
+	if len(info.Tags) > 0 {
+		resp["tags"] = info.Tags
+	}
+	if info.TotalSHA256 != "" {
+		resp["total_sha256"] = info.TotalSHA256
+	}
+	if info.Size > 0 {
+		resp["size"] = info.Size
+	}
 	sendJSONResponse(w, resp, http.StatusOK)
 }
