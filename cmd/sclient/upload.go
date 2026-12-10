@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -569,7 +570,12 @@ func applySidecarTags(ctx context.Context, svc *client.FileClient, remotePath st
 		return nil
 	}
 	if err := svc.SetTags(ctx, remotePath, tags); err != nil {
-		ios.WriteErrLine("提示：文件已上传，但 tags 写入失败（%v）；可重试 `sclient meta set %s --extra '{\"__tags__\":...}'` 或重新上传", err, remotePath)
+		// 能力缺失（HTTP 501）是**该卷的限制**，不是本次上传失败：明确提示并跳过。
+		if errors.Is(err, client.ErrUnsupported) {
+			ios.WriteErrLine("提示：该卷不支持标签（服务端 501），已跳过 tags；上传本身成功")
+			return nil
+		}
+		ios.WriteErrLine("提示：文件已上传，但 tags 写入失败（%v）；可重试 `sclient meta set %s --extra ...` 或重新上传", err, remotePath)
 		return fmt.Errorf("写入 tags 失败（文件已上传）: %w", err)
 	}
 	return nil

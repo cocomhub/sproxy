@@ -543,6 +543,9 @@ func doJSONStatusError(resp *http.Response) error {
 	}
 	// 存储不足（HTTP 507）映射为 ErrStorageFull 哨兵错误，供调用方 errors.Is 精确判断
 	// （链式操作的存储满退避重试依赖此判断，不再退化为脆弱的字符串匹配）
+	if resp.StatusCode == http.StatusNotImplemented {
+		return fmt.Errorf("%w: %s", ErrUnsupported, err.Error())
+	}
 	if resp.StatusCode == http.StatusInsufficientStorage {
 		return fmt.Errorf("%w: %s", ErrStorageFull, err.Error())
 	}
