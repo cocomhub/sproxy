@@ -1,27 +1,83 @@
 // Copyright (c) 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// keyboard_rows.test.js：行导航（j/k/x）在焦点落到行内复选框时仍要工作，且起点跟随焦点。
+// keyboard_rows.test.js：行键盘导航与「关闭的抽屉不可 Tab 进入」的契约。
+//
+// 缺陷背景（2026-12-11 真实浏览器实测）：
+//   1. 传输页每 5 秒轮询**整体重建**任务行 ⇒ 键盘用户刚用 `j` 定位到第 N 行，下一轮刷新
+//      `.row-focus` 消失、焦点掉回 `<body>`，再按 `j` 又从第 1 行开始（位置被定时器周期性抹掉）。
+//   2. 行导航只认 vim 风格 `j/k`：按 ↑/↓ 毫无反应（绝大多数用户的第一反应），长列表也无法回首/末行。
+//   3. 回收站页 `j` 静默无效（行上没有 `data-name`，且 `#/trash` 落到了**隐藏的文件表**分支）；
+//      事项表（25 行 × 2 按钮）没有任何行光标，只能 Tab 几十次。
+//   4. 抽屉关闭后仍可 Tab 进入：`aria-hidden` 只影响读屏，**不移出 Tab 序列** ⇒ 焦点走进屏幕
+//      右侧（x≈1797）的不可见按钮。
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const src = fs.readFileSync(path.join(__dirname, 'keyboard.js'), 'utf8');
+const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+const kb = read('keyboard.js');
+const dom = read('dom.js');
+const consoleSrc = read('console.js');
+const trash = read('trash.js');
+const html = read('index.html');
 
-test('isTyping 只把「文本录入」控件当输入（复选框/按钮类不让出快捷键）', () => {
-  assert.match(src, /var nonText = \['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'\];/);
-  assert.match(src, /return nonText\.indexOf\(type\) < 0;/);
-  assert.match(src, /if \(tag === 'textarea' \|\| tag === 'select' \|\| t\.isContentEditable\) \{ return true; \}/);
+test('行焦点跨重渲染保留（dom 提供 key/set，console 两处表都接）', () => {
+  assert.match(dom, /function rowFocusKey\(tbody, attr\)/);
+  assert.match(dom, /function setRowFocus\(tbody, attr, key\)/);
+  // 只在焦点确实在表内时返回键：否则后台刷新会抢走搜索框的焦点。
+  assert.match(dom, /if \(ae && ae !== document\.body && tbody\.contains\(ae\)\)/);
+  assert.match(consoleSrc, /kDom\.rowFocusKey\(tbody, 'data-task-id'\)/);
+  assert.match(consoleSrc, /kDom\.setRowFocus\(tbody, 'data-task-id', keepRow\)/);
+  assert.match(consoleSrc, /iDomK\.rowFocusKey\(tbody, 'data-issue-id'\)/);
+  assert.match(consoleSrc, /setRowFocus\(tbody, 'data-issue-id', keepRow\)/);
 });
 
-test('moveRow 起点优先取焦点所在行', () => {
-  assert.match(src, /var ae = document\.activeElement;/);
-  assert.match(src, /if \(rows\[ai\] === ae \|\| rows\[ai\]\.contains\(ae\)\) \{ cur = ai; break; \}/);
+test('↑/↓ 与 Home/End 走同一套行导航，且只在已有键盘行时接管', () => {
+  assert.match(kb, /if \(\(ev\.key === 'ArrowDown' \|\| ev\.key === 'ArrowUp'\) && focusedRow\(\)\) \{/);
+  assert.match(kb, /if \(\(ev\.key === 'Home' \|\| ev\.key === 'End'\) && focusedRow\(\)\) \{/);
+  // 唯一实现：j/k、↑/↓、Home/End 都必须走 focusRowAt。
+  assert.match(kb, /function focusRowAt\(idx\)/);
+  assert.match(kb, /focusRowAt\(clampIndex\(next, rows\.length\)\)/);
+  // 帮助面板可发现（否则用户只知道 j/k）。
+  assert.match(kb, /keys: 'j \/ k \/ ↑ \/ ↓'/);
+  assert.match(kb, /keys: 'Home \/ End'/);
 });
 
-test('Enter 在原生控件上让出（由控件自身处理）', () => {
-  assert.match(src, /function isFormControl\(t\)/);
-  assert.match(src, /if \(ev\.key === 'Enter' && !isFormControl\(ev\.target\) && focusedRow\(\)\)/);
+test('回收站与事项表都有行光标语义（不再「别的页有效、这页静默失效」）', () => {
+  assert.match(kb, /if \(h\.indexOf\('#\/trash'\) === 0\) \{ return document\.querySelectorAll\('#v2-trash-body tr\[data-name\]'\); \}/);
+  assert.match(kb, /if \(h\.indexOf\('#\/console\/issues'\) === 0\)/);
+  // 键处理器的作用域必须同步包含这两页（否则 activeRows 有行、按键却不进分支）。
+  assert.match(kb, /hNow\.indexOf\('#\/console\/issues'\) === 0 \|\| hNow\.indexOf\('#\/trash'\) === 0/);
+  // 回收站行要带键与可读标签。
+  assert.match(trash, /tr\.setAttribute\('data-name', e\.rel \|\| e\.name \|\| ''\);/);
+  assert.match(trash, /tr\.setAttribute\('data-row-label',/);
+  // 事项行要带 data-issue-id（行键）+ 可读标签（不要念 uuid）。
+  assert.match(consoleSrc, /tr\.setAttribute\('data-issue-id', it\.id\);/);
+  assert.match(consoleSrc, /tr\.setAttribute\('data-row-label', issueKindLabel\(it\.kind\)/);
+});
+
+test('Enter 只触发**无副作用或可逆**的主操作', () => {
+  // 事项：复制诊断（无副作用）；回收站：恢复（可逆）。彻底删除是破坏性动作，必须显式点按钮。
+  assert.match(kb, /var diag = row\.querySelector\('\[data-issue-action="copy-diagnostic"\]'\);/);
+  assert.match(kb, /var restore = row\.querySelector\('\[data-trash-restore\]'\);/);
+  assert.ok(!/data-trash-purge/.test(kb), 'Enter 不得触发「彻底删除」');
+});
+
+test('关闭的抽屉不可 Tab 进入（inert），打开时解除', () => {
+  // HTML 默认关闭态 = inert。
+  assert.match(html, /id="v2-drawer"[^>]*inert/);
+  assert.match(html, /id="v2-vdrawer"[^>]*inert/);
+  const fi = read('files-inspector.js');
+  assert.match(fi, /drawer\.removeAttribute\('inert'\);/);
+  assert.match(fi, /drawer\.setAttribute\('inert', ''\);/);
+  const vd = read('volume-drawer.js');
+  assert.match(vd, /d\.removeAttribute\('inert'\);/);
+  assert.match(vd, /d\.setAttribute\('inert', ''\);/);
+  // 顺序纪律：先 releaseTrap（把焦点还给触发者）再 inert，否则焦点丢到 body。
+  const closeIdx = fi.indexOf("drawer.setAttribute('inert', '')");
+  const relIdx = fi.lastIndexOf('state.releaseTrap();', closeIdx);
+  assert.ok(relIdx > 0 && relIdx < closeIdx, 'close() 必须先 release 再 inert');
 });

@@ -255,10 +255,12 @@
    *
    * @param {HTMLElement|null} node 列表容器或表格
    */
-  function scrollListIntoView(node) {
+  function scrollListIntoView(node, block) {
     if (!node || !node.scrollIntoView) { return; }
     try {
-      node.scrollIntoView({ block: 'start' });
+      // `block`：翻页/筛选后用 'start'（把列表顶到视口顶部）；行导航用 'nearest'
+      // （只在行不可见时最小滚动 —— 否则每按一次 j 都会把当前行拽到页面最上方）。
+      node.scrollIntoView({ block: block || 'start' });
     } catch (err) {
       // 老浏览器/测试替身不支持 options 形式：退化为无参调用。
       node.scrollIntoView();
@@ -318,12 +320,51 @@
    * 各写了一份「取 #v2-live 再赋 textContent」——同一语义 5 份实现，任一处想加「播报去抖 /
    * 清空 / 语言切换重播」都得改 5 遍，且容易漏（新视图会再抄一份）。
    */
+  /**
+   * rowFocusKey 取表格里**当前键盘行**的键（重建后据此恢复）。
+   *
+   * 为什么需要（2026-12-11 真实浏览器实测）：传输页每 5 秒轮询重渲染任务表，行是**整体重建**的
+   * ⇒ 键盘用户刚用 `j/k`（或方向键）定位到第 7 行，5 秒后 `.row-focus` 消失、焦点掉回 `<body>`，
+   * 再按 `j` 又从第 1 行开始。这不是「样式丢了」，而是**位置被定时器周期性抹掉**。
+   *
+   * 只在「焦点确实落在表内」时返回键：否则后台刷新会抢走搜索框/其它控件的焦点。
+   *
+   * @param {Element} tbody 表体
+   * @param {string} attr 行键属性名（如 'data-task-id'）
+   * @returns {string|null}
+   */
+  function rowFocusKey(tbody, attr) {
+    if (!tbody) { return null; }
+    var ae = document.activeElement;
+    if (ae && ae !== document.body && tbody.contains(ae)) {
+      var r = (ae.closest && ae.closest('[' + attr + ']')) || ae;
+      return r.getAttribute ? r.getAttribute(attr) : null;
+    }
+    var marked = tbody.querySelector('tr.row-focus[' + attr + ']');
+    return marked ? marked.getAttribute(attr) : null;
+  }
+
+  /** setRowFocus 按行键恢复键盘行（.row-focus + tabindex=-1 + 焦点；不滚动页面）。 */
+  function setRowFocus(tbody, attr, key) {
+    if (!tbody || !key) { return false; }
+    var rows = tbody.querySelectorAll('tr[' + attr + ']');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute(attr) !== key) { continue; }
+      rows[i].classList.add('row-focus');
+      rows[i].setAttribute('tabindex', '-1');
+      try { rows[i].focus({ preventScroll: true }); } catch (e) { rows[i].focus(); }
+      return true;
+    }
+    return false;   // 该行已不在当前页（被过滤/删除）：不抢焦点，交给用户继续操作
+  }
+
   function announce(text) {
     var live = el('v2-live');
     if (live) { live.textContent = String(text == null ? '' : text); }
   }
 
   return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
+    rowFocusKey: rowFocusKey, setRowFocus: setRowFocus,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
     markRefocus: markRefocus, applyRefocus: applyRefocus,
     scrollListIntoView: scrollListIntoView,

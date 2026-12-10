@@ -755,6 +755,10 @@
   function renderTaskRows() {
     var tbody = el('v2-cs-tasks');
     if (!tbody) { return; }
+    // **行焦点跨重渲染保留**（2026-12-11 实测缺陷）：传输页 5s 轮询整体重建行，
+    // 键盘用户刚定位到第 N 行，下一轮刷新就掉回 <body>、`j` 又从第 1 行开始。
+    var kDom = (typeof window !== 'undefined') ? window.v2dom : null;
+    var keepRow = (kDom && kDom.rowFocusKey) ? kDom.rowFocusKey(tbody, 'data-task-id') : null;
     renderTaskGroups();
     renderPager();
     var list = tasks.items;
@@ -842,6 +846,7 @@
       } catch (e) { /* 忽略 */ }
     }
     syncTaskActions();
+    if (kDom && kDom.setRowFocus) { kDom.setRowFocus(tbody, 'data-task-id', keepRow); }
   }
 
   function loadTasks() {
@@ -1165,9 +1170,16 @@
   function renderIssues(items) {
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
+    // 事项表也参与**行键盘导航**（`j/k`、↑/↓、Home/End、Enter=复制诊断）：
+    // 25 行 × 2 个按钮 = 50 次 Tab 才能摸到某一行，键盘用户此前只能这样。
+    var iDomK = (typeof window !== 'undefined') ? window.v2dom : null;
+    var keepRow = (iDomK && iDomK.rowFocusKey) ? iDomK.rowFocusKey(tbody, 'data-issue-id') : null;
     tbody.textContent = '';
     items.forEach(function (it) {
       var tr = document.createElement('tr');
+      if (it.id) { tr.setAttribute('data-issue-id', it.id); }
+      // 播报用可读描述（类型中文名 + 路径），不要念一串 uuid。
+      tr.setAttribute('data-row-label', issueKindLabel(it.kind) + ' ' + (it.path || ''));
       var kind = document.createElement('td');
       var kp = document.createElement('span');
       kp.className = 'pill pill-bad';
@@ -1277,6 +1289,7 @@
     // 行内「解决/忽略」会让表格重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body，键盘用户要重新 Tab）。
     var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
     if (rDom && rDom.applyRefocus) { rDom.applyRefocus(); }
+    if (rDom && rDom.setRowFocus) { rDom.setRowFocus(tbody, 'data-issue-id', keepRow); }
   }
 
   function issueBtn(text, handler) {

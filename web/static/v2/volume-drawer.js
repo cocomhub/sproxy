@@ -63,7 +63,8 @@
     state.dirty = false;   // 重新打开 = 重新拉取，旧修改已不再相关
     var t = el('v2-vd-title'); if (t) { t.textContent = '卷详情 · ' + name; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
-    if (d) { d.classList.add('show'); d.setAttribute('aria-hidden', 'false'); d.setAttribute('aria-modal', 'true'); }
+    // 关闭态带 `inert`（同 files-inspector）：先解除，否则 trap/focus 无效。
+    if (d) { d.classList.add('show'); d.removeAttribute('inert'); d.setAttribute('aria-hidden', 'false'); d.setAttribute('aria-modal', 'true'); }
     if (b) { b.hidden = false; }
     // 同上（见 files-inspector）：抽屉是模态视觉但此前不陷阱、不归还焦点。
     if (d && window.v2focusTrap && window.v2focusTrap.trap) {
@@ -99,7 +100,10 @@
     state.dirty = false;
     if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     var d = el('v2-vdrawer'); var b = el('v2-vd-backdrop');
-    if (d) { d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); d.removeAttribute('aria-modal'); }
+    if (d) {
+      d.classList.remove('show'); d.setAttribute('aria-hidden', 'true'); d.removeAttribute('aria-modal');
+      d.setAttribute('inert', '');   // release 之后再 inert（否则焦点丢到 body）
+    }
     if (b) { b.hidden = true; }
   }
 
