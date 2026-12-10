@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -77,5 +78,59 @@ func TestTreeCmd_RegisteredWithURIHelp(t *testing.T) {
 	}
 	if !strings.Contains(cmd.Long, "卷 URI") {
 		t.Fatalf("帮助应说明卷 URI 寻址:\n%s", cmd.Long)
+	}
+}
+
+// TestBuildTree_StructureDepthAndDirsOnly 锁定 `tree --json` 的结构语义：
+// 与文本模式**同一排序/过滤/深度规则**（避免两套口径漂移）。
+func TestBuildTree_StructureDepthAndDirsOnly(t *testing.T) {
+	t.Parallel()
+	tree := map[string][]client.FileInfo{
+		"/":    {{Name: "b", IsDir: true}, {Name: "a.txt", Size: 9}},
+		"/b":   {{Name: "c", IsDir: true}, {Name: "d.txt"}},
+		"/b/c": {{Name: "e.txt"}},
+	}
+	list := func(dir string) ([]client.FileInfo, error) {
+		ents, ok := tree[dir]
+		if !ok {
+			return nil, fmt.Errorf("no dir %s", dir)
+		}
+		return ents, nil
+	}
+	nodes, stats, err := buildTree(list, "/", 0, false)
+	if err != nil {
+		t.Fatalf("buildTree: %v", err)
+	}
+	if len(nodes) != 2 || nodes[0].Name != "b" || !nodes[0].IsDir || nodes[1].Name != "a.txt" {
+		t.Fatalf("排序/结构不符（目录在前、名字升序）：%+v", nodes)
+	}
+	if len(nodes[0].Children) != 2 || nodes[0].Children[1].Name != "d.txt" {
+		t.Fatalf("子节点不符：%+v", nodes[0].Children)
+	}
+	if len(nodes[0].Children[0].Children) != 1 {
+		t.Fatalf("孙节点不符：%+v", nodes[0].Children[0])
+	}
+	if stats.dirs != 2 || stats.files != 3 {
+		t.Fatalf("统计不符：dirs=%d files=%d", stats.dirs, stats.files)
+	}
+
+	// depth=1 ⇒ 只有一层（目录不展开）。
+	nodes1, _, derr := buildTree(list, "/", 1, false)
+	if derr != nil {
+		t.Fatalf("buildTree depth1: %v", derr)
+	}
+	if len(nodes1[0].Children) != 0 {
+		t.Fatalf("depth=1 不应展开子目录：%+v", nodes1[0].Children)
+	}
+
+	// dirs-only ⇒ 只留目录。
+	nodesD, _, derr2 := buildTree(list, "/", 0, true)
+	if derr2 != nil {
+		t.Fatalf("buildTree dirs-only: %v", derr2)
+	}
+	for _, n := range nodesD {
+		if !n.IsDir {
+			t.Fatalf("dirs-only 不应包含文件：%+v", n)
+		}
 	}
 }

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -53,8 +54,12 @@ func NewCmdTree(factory clientfactory.Factory, ios cli.IOStreams, st *state.Stat
 			}
 			depth, _ := cmd.Flags().GetInt("depth")
 			dirsOnly, _ := cmd.Flags().GetBool("dirs-only")
+			jsonOut, _ := cmd.Flags().GetBool("json")
 			list := func(dir string) ([]client.FileInfo, error) {
 				return svc.List(cmd.Context(), dir)
+			}
+			if jsonOut {
+				return runTreeJSON(ios, list, root, depth, dirsOnly)
 			}
 			var st2 treeStats
 			fmt.Fprintln(ios.Out, treeRootLabel(root))
@@ -68,6 +73,7 @@ func NewCmdTree(factory clientfactory.Factory, ios cli.IOStreams, st *state.Stat
 	}
 	cmd.Flags().Int("depth", 0, "最大递归深度（0 = 不限）")
 	cmd.Flags().Bool("dirs-only", false, "只显示目录")
+	cmd.Flags().Bool("json", false, "输出 JSON 树结构（供脚本消费）")
 	return cmd
 }
 
@@ -169,4 +175,76 @@ func treeLess(a, b client.FileInfo) bool {
 		return a.IsDir
 	}
 	return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+}
+
+// treeJSON 是 `tree --json` 的输出结构（脚本消费；与文本模式同一 lister/同一过滤规则）。
+type treeJSON struct {
+	Root        string     `json:"root"`
+	Tree        []treeNode `json:"tree"`
+	Directories int        `json:"directories"`
+	Files       int        `json:"files"`
+}
+
+// treeNode 是树的一个节点（目录带 children）。
+type treeNode struct {
+	Name     string     `json:"name"`
+	IsDir    bool       `json:"is_dir"`
+	Size     int64      `json:"size,omitempty"`
+	Children []treeNode `json:"children,omitempty"`
+}
+
+// buildTree 递归构建树结构（与 walkTree 同判据：同一排序/过滤/深度语义）。
+//
+// 为什么不复用渲染函数：文本渲染与结构化输出共享 lister 与语义，但**输出形态不同**；
+// 各自实现避免"从格式化字符串反解结构"（那是脆弱的第二套解析）。
+func buildTree(list treeLister, dir string, depth int, dirsOnly bool) ([]treeNode, treeStats, error) {
+	var stats treeStats
+	entries, err := list(dir)
+	if err != nil {
+		return nil, stats, err
+	}
+	sortTreeEntries(entries)
+	shown := filterTreeEntries(entries, dirsOnly)
+	nodes := make([]treeNode, 0, len(shown))
+	for _, e := range shown {
+		n := treeNode{Name: e.Name, IsDir: e.IsDir, Size: e.Size}
+		if !e.IsDir {
+			stats.files++
+			nodes = append(nodes, n)
+			continue
+		}
+		stats.dirs++
+		if depth != 1 {
+			next := 0
+			if depth > 1 {
+				next = depth - 1
+			}
+			children, sub, cerr := buildTree(list, path.Join(dir, e.Name), next, dirsOnly)
+			if cerr != nil {
+				return nil, stats, cerr
+			}
+			n.Children = children
+			stats.dirs += sub.dirs
+			stats.files += sub.files
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, stats, nil
+}
+
+// runTreeJSON 输出 JSON 树（`tree --json`；与文本模式同一 lister/排序/过滤/深度规则）。
+func runTreeJSON(ios cli.IOStreams, list treeLister, root string, depth int, dirsOnly bool) error {
+	nodes, stats, err := buildTree(list, root, depth, dirsOnly)
+	if err != nil {
+		ios.WriteErrLine("列出目录失败: %v", err)
+		return fmt.Errorf("列出目录失败: %w", err)
+	}
+	payload := treeJSON{Root: treeRootLabel(root), Tree: nodes,
+		Directories: stats.dirs, Files: stats.files}
+	b, merr := json.MarshalIndent(payload, "", "  ")
+	if merr != nil {
+		return fmt.Errorf("序列化目录树: %w", merr)
+	}
+	ios.WriteOutLine("%s", string(b))
+	return nil
 }

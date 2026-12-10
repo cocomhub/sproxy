@@ -108,7 +108,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`stat`](#stat) | 查询文件元信息 |
 | [`meta`](#meta) | 查询/编辑文件元数据（extra KV 读/写 + 版本历史；`set --extra/--replace/--delete`） |
 | [`ls`](#ls) | 列出文件/目录（`list` 为等价别名） |
-| [`tree`](#tree) | 树形递归显示目录结构 |
+| [`tree`](#tree) | 树形递归显示目录结构（`--json` 输出结构化树） |
 | [`mkdir`](#mkdir) | 创建目录 |
 | [`rmdir`](#rmdir) | 删除目录 |
 | [`search`](#search) | 搜索文件 |
