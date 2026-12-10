@@ -101,7 +101,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 
 | 命令 | 用途 |
 |---|---|
-| [`upload`](#upload) | 上传文件 |
+| [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta） |
 | [`download`](#download) | 下载文件 |
 | [`delete`](#delete) | 删除文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
