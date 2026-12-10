@@ -26,3 +26,16 @@ func WriteFile(t *testing.T, root, rel, content string) {
 		t.Fatalf("写文件 %s: %v", full, err)
 	}
 }
+
+// ReadFile 读 root 下的 `rel`（`rel` 用 `/` 分隔），失败即 `t.Fatal`。
+//
+// 与 `WriteFile` 成对：测试里「写进去 → 读回来比对」是最常见的形态，两端的路径转换
+// 必须同源（`filepath.FromSlash`），否则 Windows 上会出现「写成功但读不到」。
+func ReadFile(t *testing.T, root, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("读取本地文件 %s 失败: %v", rel, err)
+	}
+	return string(data)
+}

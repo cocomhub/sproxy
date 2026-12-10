@@ -25,4 +25,7 @@ func TestWriteFile(t *testing.T) {
 	if _, serr := os.Stat(filepath.Join(root, "a", "b", "c.txt")); serr != nil {
 		t.Fatalf("Stat: %v", serr)
 	}
+	if got := ReadFile(t, root, "a/b/c.txt"); got != "hello" {
+		t.Fatalf("ReadFile = %q（写读两端必须同源转换）", got)
+	}
 }

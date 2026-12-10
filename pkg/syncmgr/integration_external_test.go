@@ -102,24 +102,16 @@ func (q *memQuota) Usage() int64 {
 
 func (q *memQuota) MaxBytes() int64 { return 0 }
 
+// writeLocalFile 在本地根下写文件 —— 唯一实现：`testutil.WriteFile`。
 func writeLocalFile(t *testing.T, dir, rel, content string) {
 	t.Helper()
-	full := filepath.Join(dir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, dir, rel, content)
 }
 
+// readLocalFile 读本地根下文件 —— 唯一实现：`testutil.ReadFile`（与 WriteFile 同源转换）。
 func readLocalFile(t *testing.T, dir, rel string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-	if err != nil {
-		t.Fatalf("读取本地文件 %s 失败: %v", rel, err)
-	}
-	return string(data)
+	return testutil.ReadFile(t, dir, rel)
 }
 
 func remoteConfig(srvURL string) syncmgr.RemoteConfig {
