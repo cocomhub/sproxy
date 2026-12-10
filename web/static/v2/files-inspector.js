@@ -465,6 +465,10 @@
     clearPane('v2-meta-state');
     drawer.classList.add('show');
     drawer.setAttribute('aria-hidden', 'false');
+    // `aria-modal` 只在**打开时**声明：静态写在 HTML 上会让 focus-trap 的 auto()
+    // 在页面加载时就把抽屉当可见模态（离屏仍有布局盒）并锁住 body 滚动 —— 实测导致
+    // 「关闭模态后滚动没解锁 / body 初始 overflow 变成 hidden」。
+    drawer.setAttribute('aria-modal', 'true');
     el('v2-dr-backdrop').hidden = false;
     // 抽屉视觉上是模态（遮罩挡住背景），但此前**没有焦点陷阱也没有焦点归还**：
     //   · 打开后焦点仍留在背后的行按钮上，Tab 会走到遮罩后面的页面（WCAG 2.4.3）；
@@ -505,6 +509,7 @@
     if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     drawer.classList.remove('show');
     drawer.setAttribute('aria-hidden', 'true');
+    drawer.removeAttribute('aria-modal');
     el('v2-dr-backdrop').hidden = true;
     document.body.classList.remove('dr-open');
   }

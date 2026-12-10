@@ -2673,6 +2673,10 @@ func TestV2Mobile_NoOverflowAndCompactToolbar(t *testing.T) {
 	if nerr := waitLoc(page, "#v2-cs-nav-back", playwright.WaitForSelectorStateVisible, 15000); nerr != nil {
 		t.Fatalf("抽屉遮罩未出现: %v", nerr)
 	}
+	// 抽屉是 transform 动画（.18s）：等它真正进入视口再量，否则读到动画中间态（left=-1xx）。
+	if werr := waitEval(page, `() => document.querySelector('#v2-cs-nav').getBoundingClientRect().left >= -1`); werr != nil {
+		t.Fatalf("抽屉未滑入视口: %v", werr)
+	}
 	nav, err := page.Evaluate(`() => {
 		const n = document.querySelector('#v2-cs-nav');
 		const r = n.getBoundingClientRect();

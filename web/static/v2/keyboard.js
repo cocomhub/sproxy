@@ -9,25 +9,55 @@
   var THEME_KEY = 'sproxy_v2_theme';
   var DENSITY_KEY = 'sproxy_v2_density';
 
+  /**
+   * sectionCommandItems 从**两条左栏 DOM** 生成「分区」命令项。
+   *
+   * 为什么不再手写清单（2026-12-10 真实浏览器实测）：手写表长期漂移 ——
+   *   - 全部标成「控制台 · X」，但 volumes/cache/mesh/hub/verify/audit/access/config/notify
+   *     已在「系统」域（用户搜「巡检」看到「控制台 · 巡检」，跳过去却是「系统 / 巡检」）；
+   *   - 还留着已迁走的 `云端任务`（现在在传输页），且缺了十几个分区。
+   * 名字只从渲染好的左栏取（跟随语言），域名只从顶部导航取 —— 单一来源，新增分区自动纳入。
+   */
+  function sectionCommandItems() {
+    var out = [];
+    // Node（单测）无 DOM ⇒ 返回空表；分区项只在浏览器里生成。
+    if (typeof document === 'undefined') { return out; }
+    [['v2-cs-nav', 'console'], ['v2-sys-nav', 'system']].forEach(function (pair) {
+      var navId = pair[0];
+      var domain = pair[1];
+      var nav = document.getElementById(navId);
+      if (!nav) { return; }
+      var domainLabel = labelOf('.nav[data-route="' + domain + '"]', domain);
+      Array.prototype.forEach.call(nav.querySelectorAll('[data-cs]'), function (b) {
+        var cs = b.getAttribute('data-cs');
+        var lab = b.querySelector('.rail-txt') || b;
+        var txt = (lab.textContent || '').replace(/\s+/g, ' ').trim() || cs;
+        out.push({
+          id: 'cs-' + cs,
+          label: domainLabel + ' · ' + txt,
+          kind: 'section',
+          route: domain,
+          cs: cs,
+          keys: cs + ' ' + txt + ' ' + domainLabel
+        });
+      });
+    });
+    return out;
+  }
+
   function commandItems() {
     return [
       { id: 'nav-files', label: '前往 文件', kind: 'nav', route: 'files', keys: 'files 文件' },
       { id: 'nav-transfer', label: '前往 传输', kind: 'nav', route: 'transfer', keys: 'transfer 传输' },
       { id: 'nav-trash', label: '前往 回收站', kind: 'nav', route: 'trash', keys: 'trash 回收站' },
       { id: 'nav-console', label: '前往 控制台', kind: 'nav', route: 'console', keys: 'console 控制台' },
-      { id: 'cs-overview', label: '控制台 · 概览', kind: 'console', cs: 'overview', route: 'console', keys: 'overview 概览 kpi' },
-      { id: 'cs-tasks', label: '控制台 · 云端任务', kind: 'console', cs: 'tasks', route: 'console', keys: 'tasks 云端任务' },
-      { id: 'cs-issues', label: '控制台 · 待处理事项', kind: 'console', cs: 'issues', route: 'console', keys: 'issues 待处理' },
-      { id: 'cs-audit', label: '控制台 · 审计', kind: 'console', cs: 'audit', route: 'console', keys: 'audit 审计' },
-      { id: 'cs-config', label: '控制台 · 配置', kind: 'console', cs: 'config', route: 'console', keys: 'config 配置' },
-      { id: 'cs-notify', label: '控制台 · 通知', kind: 'console', cs: 'notify', route: 'console', keys: 'notify 通知' },
-      { id: 'cs-verify', label: '控制台 · 巡检', kind: 'console', cs: 'verify', route: 'console', keys: 'verify 巡检' },
-      { id: 'cs-access', label: '控制台 · 接入', kind: 'console', cs: 'access', route: 'console', keys: 'access 接入' },
+      { id: 'nav-system', label: '前往 系统', kind: 'nav', route: 'system', keys: 'system 系统' }
+    ].concat(sectionCommandItems()).concat([
       { id: 'act-theme', label: '切换主题（亮/暗）', kind: 'action', act: 'theme', keys: 'theme 主题 亮色 暗色' },
       { id: 'act-density', label: '切换表格密度', kind: 'action', act: 'density', keys: 'density 密度 紧凑' },
       { id: 'act-help', label: '快捷键帮助', kind: 'action', act: 'help', keys: 'help 帮助 快捷键' },
       { id: 'act-legacy', label: '打开旧版界面', kind: 'action', act: 'legacy', keys: 'legacy 旧版' }
-    ];
+    ]);
   }
 
   function filterCommands(items, query) {
@@ -191,6 +221,7 @@
    * 名字**只从 DOM 取**（i18n 已按当前语言渲染好），不在此处再维护一份映射表。
    */
   function labelOf(sel, fallback) {
+    if (typeof document === 'undefined') { return fallback; }
     var n = document.querySelector(sel);
     if (!n) { return fallback; }
     // 顶部导航项里可能带**计数徽标**（如「文件 6」）⇒ 只取标签 span 的文本，
@@ -227,8 +258,9 @@
     var it = palette.items[palette.index];
     if (!it) { return; }
     if (it.kind === 'nav') { goRoute(it.route); }
-    else if (it.kind === 'console') {
-      goRoute('console');
+    else if (it.kind === 'section') {
+      // 分区可能属于控制台或系统（域由左栏归属决定）⇒ 先切到它自己的域再选中分区。
+      goRoute(it.route);
       setTimeout(function () { selectConsoleSection(it.cs); }, 0);
     } else if (it.act === 'theme') { toggleTheme(); }
     else if (it.act === 'density') { toggleDensity(); }

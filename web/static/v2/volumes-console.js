@@ -22,8 +22,11 @@
       : { stale: function () { return false; } };
   }
 
-  function inflightGuard(btn, fn) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn) : fn;
+  // **必须透传 opts**：本地 2 参包装会把 `{ label: '处理中…' }` 静默丢掉，
+  // 于是按钮只变灰、文案不变（实测：卷「刷新」按钮忙碌时仍显示「刷新」，
+  // 用户以为没反应 ⇒ 连点 ⇒ 重复全量重扫）。这里直接委托唯一实现。
+  function inflightGuard(btn, fn, opts) {
+    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
   }
 
   var api = typeof window === 'undefined' ? null : window.v2api;

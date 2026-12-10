@@ -1188,6 +1188,7 @@
     "已上传": "Uploaded",
     "已全选": "All selected",
     "已切换到 {{name}}": "Switched to {{name}}",
+    "前往 系统": "Go to System",
     "展开全部 {{n}} 层路径": "Show all {{n}} path levels",
     "文件详情分区": "File details sections",
     "已创建 secret": "Secret created",
