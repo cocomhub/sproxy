@@ -472,6 +472,12 @@ func tagSaveHTTPError(err error) *HTTPError {
 	if syncpkg.IsNotExist(err) {
 		return &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
+	// 能力缺失 ≠ 服务器内部故障（2026-12-10 真机实测：外部卷 baidupcs 未实现 MetaExtraUpdater，
+	// 打标返回 500 ⇒ 用户以为服务坏了）。501 语义明确，客户端可判定「该卷不支持」并跳过。
+	if errors.Is(err, syncpkg.ErrUnsupported) {
+		return &HTTPError{Status: http.StatusNotImplemented,
+			Message: "该卷不支持标签（后端未实现 meta 扩展更新）；请在支持 sidecar meta 的卷上使用"}
+	}
 	return &HTTPError{Status: http.StatusInternalServerError, Message: "标签保存失败"}
 }
 

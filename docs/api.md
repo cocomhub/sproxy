@@ -583,6 +583,9 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
     无时间信息时省略
 - 错误：`400` filename 为空；`404` 文件不存在（`files.HTTPError` 状态直传）；`500` 读取失败
 
+> additive 字段（2026-12-10）：本地卷额外返回 `tags` / `total_sha256` / `size`（供本地 meta 侧车
+> 判断归属与展示标签）；缺失时省略——旧客户端不受影响。
+
 ### GET /api/tags
 
 读取单个文件的用户标签。
@@ -605,8 +608,6 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 
 JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
-> additive 字段（2026-12-10）：本地卷额外返回 `tags` / `total_sha256` / `size`（供本地 meta 侧车
-> 判断归属与展示标签）；缺失时省略。
 ```json
 {"files": ["a.txt", "dir/b.txt"], "tags": ["work", "重要"]}
 ```
@@ -617,6 +618,7 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 | 400 | 标签非法/超量/缺参（整批拒绝，不部分成功） |
 | 404 | 文件不存在（整批拒绝） |
 | 500 | 标签存储写失败（索引不更新，下次构建以 store 为准） |
+| 501 | 该卷后端未实现 meta 扩展更新（如 baidupcs 外部卷）⇒ 不支持标签，客户端应跳过 |
 
 ## 分块上传/下载
 
@@ -624,7 +626,11 @@ JSON body 批量形态（body 存在且 `files` 非空时优先）：
 
 初始化分块上传会话。请求体 JSON：
 
-```json
+```jso
+
+> 能力语义（2026-12-10）：底层卷未实现 meta 扩展更新（如 baidupcs 外部卷）⇒ **501**
+> （此前 500，误导为服务器故障）；客户端应判定「该卷不支持标签」并跳过。
+n
 {
   "upload_id": "客户端生成的稳定ID（SHA256(filename|size|mtime|checksum)[:32]）",
   "filename": "sub/dir/file.bin",

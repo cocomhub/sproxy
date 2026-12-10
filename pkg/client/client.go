@@ -50,6 +50,10 @@ const (
 // ErrNotFound 表示请求的资源不存在（HTTP 404）。
 var ErrNotFound = errors.New("not found")
 
+// ErrUnsupported 表示服务端**能力未实现**（HTTP 501）：调用方应视为「该卷/该后端不支持」，
+// 跳过可选步骤而非当作故障（真机 2026-12-10：外部卷打标签）。
+var ErrUnsupported = errors.New("unsupported")
+
 // NotFoundError 是「目标不存在」的具体错误：文案保持用户可读（`文件不存在: <name>`），
 // 同时通过 Unwrap 满足 `errors.Is(err, ErrNotFound)`。
 //
