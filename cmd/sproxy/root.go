@@ -498,14 +498,8 @@ func startTLSListener(cfg *server.Config, s *http.Server) error {
 		KeyFile:  cfg.TLS.KeyFile,
 		AutoTLS:  cfg.TLS.AutoTLS,
 		ClientCA: cfg.TLS.ClientCA,
-		ACME: certmgr.ACMEConfig{
-			Enabled:    cfg.TLS.ACME.Enabled,
-			Domains:    cfg.TLS.ACME.Domains,
-			Email:      cfg.TLS.ACME.Email,
-			CacheDir:   cfg.TLS.ACME.CacheDir,
-			HTTP01:     cfg.TLS.ACME.HTTP01,
-			HTTP01Port: cfg.TLS.ACME.HTTP01Port,
-		},
+		// 配置与 certmgr 是**同一类型**（别名），无需逐字段转换 —— 加字段不会再漏。
+		ACME: cfg.TLS.ACME,
 	}
 	mgr, err := certmgr.New(cmCfg)
 	if err != nil {
