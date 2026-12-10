@@ -31,13 +31,15 @@ import (
 
 // uploadOptions 汇总 upload 命令的 flag 选项。
 type uploadOptions struct {
-	metaExtra   map[string]any
-	chunked     bool
-	concurrency int
-	chunkSize   int64
-	resume      bool
-	encrypt     bool
-	e2eeKeyHex  string
+	metaExtra map[string]any
+	// metaManifest 非 nil ⇒ 按文件匹配清单里的 extra（优先于 metaExtra）。
+	metaManifest *metaManifest
+	chunked      bool
+	concurrency  int
+	chunkSize    int64
+	resume       bool
+	encrypt      bool
+	e2eeKeyHex   string
 }
 
 // NewCmdUpload 创建独立的 upload 命令工厂函数，使用 clientfactory.Factory 替代 buildFileClient。
@@ -87,9 +89,20 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	// 目录上传（2026-12-10）：默认只接受文件——避免误把整棵树传上去；显式 --recursive 才递归。
 	cmd.Flags().BoolP("recursive", "r", false, "递归上传目录（保留目录内相对结构）")
 	cmd.Flags().Int("jobs", 1, "并发上传文件数（>1 时逐文件输出隔离，失败汇总）")
-	cmd.Flags().String("meta-extra", "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json）")
+	cmd.Flags().String(flagMetaExtra, "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json；多文件时为全局一份）")
+	cmd.Flags().String(flagMetaManifest, "", "逐文件 meta 清单（JSONL：{\"path\":\"...\",\"extra\":{...}}；与 --meta-extra 互斥）")
 
 	return cmd
+}
+
+// extraFor 返回某个上传文件应携带的 extra：清单优先，其次全局 --meta-extra。
+func (o uploadOptions) extraFor(it uploadItem) map[string]any {
+	if o.metaManifest != nil {
+		if e := o.metaManifest.extraFor(it); e != nil {
+			return e
+		}
+	}
+	return o.metaExtra
 }
 
 // runUpload 执行 upload 命令主体。
@@ -114,7 +127,11 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 		ios.WriteErrLine("--meta-extra 无效: %v", merr)
 		return merr
 	}
-	opts := uploadOptions{metaExtra: metaExtra, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
+	manifest, merr2 := resolveMetaManifest(cmd, metaExtraRaw, ios)
+	if merr2 != nil {
+		return merr2
+	}
+	opts := uploadOptions{metaExtra: metaExtra, metaManifest: manifest, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
 
 	// 传输进度（GB 级文件此前零输出直到结束）：client 的分块回调 → 限频渲染器。
 	pr := newProgressPrinter(ios.Out)
@@ -139,6 +156,9 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 				return err
 			}
 		}
+	}
+	if verr := verifyManifestAllUsed(manifest, ios); verr != nil {
+		return verr
 	}
 	stats.Finalize()
 	// 统计行走 formatter：表格输出 FormatLine 文本；--json 输出 stats 对象。
@@ -223,10 +243,11 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 	}
 	fmt.Fprintf(ios.Out, "远端路径: %s\n", remotePath)
 
+	extra := opts.extraFor(it)
 	if useChunked {
-		return uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats)
+		return uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
 	}
-	return uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats)
+	return uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
 }
 
 // resolveUploadRemotePath 计算上传的**远端目标路径**：
@@ -268,10 +289,11 @@ func localPathIsAbsolute(p string, windows bool) bool {
 }
 
 // uploadChunked 以分块模式上传单个文件并把结果写入传输统计。
-func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats) error {
+func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats, extra map[string]any) error {
 	chunkOpts := []client.ChunkedOption{
 		client.WithChunkedResume(opts.resume),
 	}
+	chunkOpts = appendChunkedMetaExtra(chunkOpts, extra)
 	if opts.chunkSize > 0 {
 		chunkOpts = append(chunkOpts, client.WithChunkedChunkSize(opts.chunkSize))
 	}
@@ -298,7 +320,7 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 }
 
 // uploadPlain 以普通模式上传单个文件（可选客户端 E2EE 加密）。
-func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats) error {
+func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats, extra map[string]any) error {
 	fileStart := time.Now()
 	upPath := filePath
 	if opts.encrypt {
@@ -312,7 +334,7 @@ func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePa
 		}
 		defer os.Remove(upPath)
 	}
-	result, err := svc.Upload(ctx, upPath, remotePath, client.WithMetaExtra(opts.metaExtra))
+	result, err := svc.Upload(ctx, upPath, remotePath, client.WithMetaExtra(extra))
 	if err != nil {
 		fmt.Fprintf(ios.ErrOut, "上传失败: %s %v\n", filePath, err)
 		if result != nil {
@@ -439,4 +461,46 @@ func uploadItemsConcurrently(ctx context.Context, svc *client.FileClient, items 
 		return fmt.Errorf("并发上传：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// appendChunkedMetaExtra 在 extra 非空时追加 init 阶段的 meta_extra 选项。
+//
+// 为什么单独成函数（2026-12-10）：`--meta-extra` 此前只走 plain 路径，超过自动分块阈值的
+// 文件**静默丢弃** meta；抽出来使其可被单测锁定（防再次漏接）。
+func appendChunkedMetaExtra(opts []client.ChunkedOption, extra map[string]any) []client.ChunkedOption {
+	if len(extra) == 0 {
+		return opts
+	}
+	return append(opts, client.WithChunkedMetaExtra(extra))
+}
+
+// resolveMetaManifest 解析 `--meta-manifest`（与 `--meta-extra` 互斥）。
+func resolveMetaManifest(cmd *cobra.Command, metaExtraRaw string, ios cli.IOStreams) (*metaManifest, error) {
+	path, _ := cmd.Flags().GetString(flagMetaManifest)
+	if path == "" {
+		return nil, nil
+	}
+	if metaExtraRaw != "" {
+		ios.WriteErrLine("--%s 与 --%s 互斥（全局一份 vs 逐文件一份）", flagMetaManifest, flagMetaExtra)
+		return nil, fmt.Errorf("--%s 与 --%s 互斥", flagMetaManifest, flagMetaExtra)
+	}
+	m, err := loadMetaManifest(path)
+	if err != nil {
+		ios.WriteErrLine("meta 清单无效: %v", err)
+		return nil, err
+	}
+	return m, nil
+}
+
+// verifyManifestAllUsed 上传结束后校验清单每条都被匹配（防 path 写错导致静默漏 meta）。
+func verifyManifestAllUsed(m *metaManifest, ios cli.IOStreams) error {
+	if m == nil {
+		return nil
+	}
+	unused := m.unusedKeys()
+	if len(unused) == 0 {
+		return nil
+	}
+	ios.WriteErrLine("meta 清单有 %d 条未被任何上传文件匹配（检查 path）: %s", len(unused), strings.Join(unused, ", "))
+	return fmt.Errorf("meta 清单有未匹配条目")
 }
