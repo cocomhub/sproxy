@@ -42,34 +42,6 @@ func assertSameJSONShape(t *testing.T, wantName, gotName string, want, got any) 
 	}
 }
 
-// TestUploadResponse_NoDriftAgainstFilesDomain 断言两侧 UploadResponse：① 字段名 + json tag
-// 集合逐项相同；② 三个样本 Marshal 后逐字节相同（success / failure / success+checksum）。
-func TestUploadResponse_NoDriftAgainstFilesDomain(t *testing.T) {
-	assertSameJSONShape(t, "server", "files", UploadResponse{}, files.UploadResponse{})
-
-	samples := []struct {
-		name string
-		s, f any
-	}{
-		{"success", UploadResponse{Success: true, Message: "目录已创建: a"}, files.UploadResponse{Success: true, Message: "目录已创建: a"}},
-		{"failure", UploadResponse{Success: false, Message: "目录不存在"}, files.UploadResponse{Success: false, Message: "目录不存在"}},
-		{"with-checksum", UploadResponse{Success: true, Message: "ok", Checksum: "abc123"}, files.UploadResponse{Success: true, Message: "ok", Checksum: "abc123"}},
-	}
-	for _, s := range samples {
-		sb, err := json.Marshal(s.s)
-		if err != nil {
-			t.Fatalf("%s: server marshal: %v", s.name, err)
-		}
-		fb, err := json.Marshal(s.f)
-		if err != nil {
-			t.Fatalf("%s: files marshal: %v", s.name, err)
-		}
-		if string(sb) != string(fb) {
-			t.Fatalf("%s 响应体漂移：\nserver=%s\nfiles =%s", s.name, sb, fb)
-		}
-	}
-}
-
 // uploadResultClientOnlyFields 是 SDK 侧 `client.UploadResult` 相对服务端上传响应契约的
 // **已知客户端扩展字段**白名单（Go 字段名；必须显式登记才会放行）。
 //
@@ -86,11 +58,11 @@ var uploadResultClientOnlyFields = []string{"Volume"}
 // 断言三条：① 服务端契约的每个字段在 SDK 侧**同序、同名、同类型、同 tag**；② SDK 侧多出的
 // 字段必须显式登记且 `omitempty`（不得混入线上 JSON）；③ 同一响应体三方序列化逐字节相同。
 func TestUploadResponse_NoDriftAgainstClientSDK(t *testing.T) {
-	st, ct := reflect.TypeFor[UploadResponse](), reflect.TypeFor[client.UploadResult]()
+	st, ct := reflect.TypeFor[files.UploadResponse](), reflect.TypeFor[client.UploadResult]()
 	if ct.NumField() < st.NumField() {
 		t.Fatalf("SDK 侧字段数少于服务端契约：server=%d client=%d", st.NumField(), ct.NumField())
 	}
-	// ① 以**服务端**为契约权威（它是 JSON 产出方，SDK 是消费方）。
+	// ① 以**领域侧**为契约权威（线上 JSON 由它产出；server 已别名到它，SDK 是消费方）。
 	for i := range st.NumField() {
 		sf, cf := st.Field(i), ct.Field(i)
 		if sf.Name != cf.Name || sf.Type != cf.Type || sf.Tag != cf.Tag {
