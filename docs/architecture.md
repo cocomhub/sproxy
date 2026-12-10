@@ -1655,6 +1655,68 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 | `volumes.go` | ~1070 | 卷装配 / ACL |
 | `auth.go` | ~455 | 中间件链（依赖 cfg + mux）|
 
+#### 服务端域包索引（`pkg/server/*`，54 个）
+
+**维护纪律**：新增/删除 `pkg/server/<x>` 包时**同步本表**（一行）；每包的**权威职责说明**
+在它自己的包注释（本表只是一行摘要，不重复维护细节）。
+
+| 包 | 文件 | 行数 | 职责（一行）|
+| --- | --- | --- | --- |
+| `ai` | 8 | 951 | 告警建议器（roadmap 11.9-⑥ 智能运维 LLM） |
+| `alerts` | 2 | 532 | 阈值告警引擎（roadmap P1 阈值告警） |
+| `archive` | 1 | 132 | 归档打包的纯助手（server 作用域） |
+| `asyncjob` | 1 | 106 | 后台维护任务的总时限（超时即失败，不无限挂起） |
+| `authstate` | 1 | 307 | 认证运行期状态（有界内存 + 时间窗口 + 惰性清理） |
+| `backends` | 2 | 554 | 卷后端类型注册表的 HTTP 列表面（GET /api/backends） |
+| `backupview` | 3 | 818 | 备份 HTTP 面（POST /api/backup）+ 目标写面装配 + 配额装饰器 QuotaFS |
+| `chunkrepair` | 4 | 740 | 「缺失数据分块」事项的自动修复决策与执行（server 作用域） |
+| `cloudtasks` | 10 | 3,050 | 云下载/云归档编排核心（P1-c）的依赖契约包 |
+| `clustercoord` | 4 | 668 | 集群协调面（节点注册表 + 配置 + 日志） |
+| `config` | 17 | 5,094 | 服务端配置的数据模型 |
+| `credentials` | 6 | 1,446 | 凭据运维面（AK/SK 管理 + renew；Store/Bootstrap/MasterKey 同包） |
+| `dav` | 3 | 666 | 本地卷 WebDAV 服务端挂载面（roadmap P1 服务端 WebDAV） |
+| `enclosure` | 1 | 420 | 承载封装卷（nested enclosure）的用户面语法翻译与运行期装配 |
+| `eventbus` | 2 | 273 | 文件变更事件面（每 owner 环形缓冲 + SSE 回放） |
+| `externalops` | 2 | 652 | 外部卷对象操作（Delete/Stat/Copy/Mkdir/Rename/Meta*，统一封印视图） |
+| `externalsource` | 2 | 503 | 解析外部卷下载路径（服务端读取源 / 302 直链 / 私密态判定） |
+| `federation` | 1 | 495 | 承载跨 hub 中继转发（hub 联邦数据面 B） |
+| `filelock` | 4 | 110 | 提供跨进程互斥的文件锁原语（Lock/Unlock；可选资源的启动互斥用 |
+| `filesmeta` | 3 | 704 | meta sidecar 写入/校验策略（实现 files.FileMetaPolicy 一族） |
+| `filesphys` | 1 | 173 | footprinter.go 把卷自报的物理足迹能力暴露给写内核（`files.Volu… |
+| `hubview` | 3 | 436 | 承载 hub 的查询/管理视图面（节点列表 / 统计 / 服务发现 / |
+| `issues` | 6 | 1,909 | 「待处理事项」的登记、重试与人工接入机制（server 作用域） |
+| `meshview` | 3 | 328 | 承载 mesh 视图的只读 HTTP 面（`/api/mesh/status`、`/ap… |
+| `metaaudit` | 9 | 917 | 承载卷元数据审计与孤儿审计的异步作业面（手动触发 + 周期任务） |
+| `metrics` | 4 | 1,495 | Metrics 使用 atomic 计数器收集请求统计数据 |
+| `notify` | 6 | 1,305 | 通知中心 HTTP 面（中心 + 配置 + 审计 + 日志） |
+| `ops` | 6 | 987 | 带宽限速的跨实例协调后端（rate_limit.bandwidth.coord_back… |
+| `ratelimit` | 3 | 790 | RateLimiter implements a sliding-window rate… |
+| `relaystream` | 1 | 721 |  |
+| `remotefs` | 10 | 1,386 | B 侧跨节点读写面（只读面 + 写面 + 各自的 loopback listener） |
+| `router` | 1 | 135 | 路由声明的数据化 + 双 mux 注册内核 |
+| `s3` | 10 | 2,652 | S3 兼容网关（server 作用域） |
+| `scheduler` | 1 | 285 | 统一任务调度器（roadmap 11.10-H2，设计文档 |
+| `searchview` | 2 | 81 | ExternalFS 取外部卷后端的 FS（本地卷/未就绪 ⇒ nil） |
+| `secretsview` | 3 | 688 | 「owner 默认 secrets 卷」管理面（secrets 键空间的 Root 适配 + HTTP） |
+| `servertest` | 1 | 65 | 提供服务端测试夹具（凭据 Ring / 加密存储根） |
+| `share` | 7 | 1,914 | 分享 HTTP 面（管理端点 + 公网 /s/{token} 分发）+ 分享存储 |
+| `signaling` | 2 | 404 | SignalBroker 封装 hub 端的信令队列（hub 信令面唯一实现） |
+| `slo` | 2 | 371 | 错误预算（error budget）计算核心 |
+| `sourceview` | 1 | 51 | 定义用户可见文件的源定位（owner 视图内的本地卷根或外部卷 FS） |
+| `syncview` | 2 | 440 | 同步任务/冲突 HTTP 面（9 个端点） |
+| `tiermanager` | 1 | 390 | tierManager 是冷热分层自动降级任务（roadmap 3.3 P1 + war… |
+| `totp` | 1 | 169 | PendingTTL 是 TOTP 注册 pending 的有效期（10 分钟） |
+| `trash` | 2 | 310 | 回收站 HTTP 端点（roadmap P2 回收站） |
+| `uiprefs` | 2 | 344 | 用户维度的页面配置（按功能类别分组） |
+| `uservolume` | 4 | 1,401 | 用户自有卷的 HTTP 面（创建/列出/删除 + 缓存联动失效） |
+| `verify` | 3 | 318 | 全仓 checksum 巡检（roadmap 11.3-⑩，设计文档 |
+| `versioning` | 2 | 959 | 文件版本管理的 HTTP 面（列表 / 恢复 / 删除 / 周期 GC） |
+| `volumecache` | 12 | 5,886 | 远程卷本地内容缓存（缓存池 + 写穿 + local_only 补传 + staging provider） |
+| `volumeexport` | 2 | 826 | 卷备份/导出/导入的 HTTP 面（tar 流） |
+| `volumehealth` | 1 | 132 | 外部卷健康探测结果的短时缓存（stale-while-revalidate + 单飞） |
+| `volumeinspect` | 2 | 355 | 存储审查面（Trace/Explain/TraceTree，只读不修复） |
+| `volumesettings` | 2 | 663 | 卷详情与设置分区的 HTTP 面（ACL 门 + 持久化装配） |
+
 ## Web UI 双轨与前端分层（2026-11-25）
 
 **双轨**：旧页 `/ui/`（`web/static/`）与新页 `/ui/v2/`（`web/static/v2/`）并存，
