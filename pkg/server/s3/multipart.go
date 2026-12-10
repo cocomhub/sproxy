@@ -372,14 +372,28 @@ func (s *Service) s3CompleteMeasure(w http.ResponseWriter, plan *s3CompletePlan)
 
 // removePartialS3 删除半截目标 + 其旧 sidecar：multipart complete 失败清理若只删主文件，
 // 已有对象的旧 sidecar 成孤儿/陈旧（读校验固化失败、meta 桶配额虚高；P2 对抗评审）。
-func removePartialS3(root *storage.Root, rel string) {
+// sidecar 删除成功后才释放其配额；删除失败时文件仍在盘上，释放会造成账本少算。
+func (s *Service) removePartialS3(owner string, root *storage.Root, rel string) {
 	_ = root.Remove(rel)
-	_ = root.Remove(meta.MetaPath(rel))
+	mrel := meta.MetaPath(rel)
+	metaSize := int64(0)
+	if fi, serr := root.Stat(mrel); serr == nil && fi != nil {
+		metaSize = fi.Size()
+	}
+	if rerr := root.Remove(mrel); rerr != nil && !os.IsNotExist(rerr) {
+		s.d.Logger.Warn("s3: 清理半截目标 meta 失败（配额保留）", "rel", rel, "meta", mrel, "error", rerr)
+		return
+	}
+	if metaSize > 0 {
+		if scope := s.d.QuotaScopeFor(owner, mrel); scope != nil {
+			scope.ReleaseUsage(metaSize)
+		}
+	}
 }
 
 // s3CompleteWriteParts 打开目标文件并逐 part 单遍拷贝+哈希+ETag 校验；
 // 任一失败已回包并清理（关目标 + 删半截目标），返回 ok=false 与累积的 md5 字节。
-func s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, bool) {
+func (s *Service) s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, bool) {
 	// 9. 打开目标 + 逐 part 单遍拷贝+哈希。
 	// 目标写走**用户可见**入口：加密卷 transparent 加密落盘（raw OpenFile 会写明文 =
 	// at-rest 加密被绕过，评审 P0 的 multipart 面）。in-flight part 仍是明文暂存（分片
@@ -396,7 +410,7 @@ func s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, 
 		pf, perr := plan.root.Open(partRel)
 		if perr != nil {
 			f.Close()
-			removePartialS3(plan.root, plan.rel)
+			s.removePartialS3(plan.owner, plan.root, plan.rel)
 			http.Error(w, fmt.Sprintf("s3: part %d 缺失", p.PartNumber), http.StatusBadRequest)
 			return nil, false
 		}
@@ -405,14 +419,14 @@ func s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, 
 		pf.Close()
 		if cerr != nil {
 			f.Close()
-			removePartialS3(plan.root, plan.rel)
+			s.removePartialS3(plan.owner, plan.root, plan.rel)
 			http.Error(w, "s3: part 拼接失败", http.StatusInternalServerError)
 			return nil, false
 		}
 		actual := hex.EncodeToString(hasher.Sum(nil))
 		if NormalizeETag(p.ETag) != actual {
 			f.Close()
-			removePartialS3(plan.root, plan.rel)
+			s.removePartialS3(plan.owner, plan.root, plan.rel)
 			http.Error(w, fmt.Sprintf("s3: part %d ETag 不匹配（期望 %s 实际 %s）", p.PartNumber, NormalizeETag(p.ETag), actual), http.StatusBadRequest)
 			return nil, false
 		}
@@ -421,7 +435,7 @@ func s3CompleteWriteParts(w http.ResponseWriter, plan *s3CompletePlan) ([]byte, 
 		plan.led.removePartReleasing(plan.root, partRel)
 	}
 	if f.Close() != nil {
-		removePartialS3(plan.root, plan.rel)
+		s.removePartialS3(plan.owner, plan.root, plan.rel)
 		http.Error(w, "s3: 目标关闭失败", http.StatusInternalServerError)
 		return nil, false
 	}
@@ -444,7 +458,7 @@ func (s *Service) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, ke
 		return
 	}
 	// 9. OpenFile 目标 + 逐 part 单遍拷贝+哈希（删除即释放该 part 的在途记账）。
-	partMd5s, ok := s3CompleteWriteParts(w, plan)
+	partMd5s, ok := s.s3CompleteWriteParts(w, plan)
 	if !ok {
 		return
 	}
