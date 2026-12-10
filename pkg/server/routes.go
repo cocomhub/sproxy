@@ -433,6 +433,10 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	// 只在**淘汰候选排序**里用（不可达优先），不参与读写语义；解析器未装配 ⇒ 判定恒真。
 	// 见 cache_reachability.go 与 docs/designs/2026-12-04-cache-unresolved-origin-and-convergence.md。
 	h.cacheWiring.InstallCacheReachability()
+	// 缓存域的跨域能力（角色/归属/ACL/审计/设置持久化）：必须在路由可访问前注入。
+	// 不注入时 `/api/cache/pools/{name}/entries|files` 对所有人 403（含 admin）——
+	// 详见 wireCacheDeps 注释。
+	wireCacheDeps(h)
 
 	// 集群协调面：配置指针 + 日志器（节点注册表已由 SetNodeRegistry 注入）。
 	h.clusterCoord.SetConfig(h.cfgPtr)

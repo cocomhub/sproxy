@@ -224,3 +224,33 @@ func TestURLSig_MethodRestrictedToGetHead(t *testing.T) {
 		t.Fatalf("GET 同票应被认（方法限制不挡读方法）")
 	}
 }
+
+// TestURLSigTTLFunc_LazyProvider 锁定 URL 票 TTL 必须**每次验签时**求值。
+//
+// 2026-12-11 真机缺陷：`WithURLSigTTL(h.credentials.URLSigTTLFromCfg())` 在认证链构造时
+// 立即求值，而配置 getter 尚未注入 ⇒ 恒取默认 1h；用户配置 `download_token_ttl: 3h` 后
+// 前端签 3h 票被 `ErrTTLTooLong` 拒绝 ⇒ `<video>` 全量 401。惰性 provider 让装配顺序/
+// 配置更新都不再影响已构造的认证器。
+func TestURLSigTTLFunc_LazyProvider(t *testing.T) {
+	t.Parallel()
+	ring, ak, sk, skeyID := newURLSigRing(t)
+	ttl := time.Hour
+	auth := NewRingAuthenticator(ring, sproxysig.NewNoncePool(),
+		WithURLSigTTLFunc(func() time.Duration { return ttl }))
+
+	query := "filename=a.mp4"
+	token := signURL(t, ak, sk, skeyID, http.MethodGet, "/download", query, 2*time.Hour)
+	newReq := func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/download?"+query+"&"+URLSigQueryKey+"="+url.QueryEscape(token), nil)
+	}
+
+	req := newReq()
+	if _, err := auth.Authenticate(req.Context(), req); err == nil {
+		t.Fatal("上限 1h 时 2h 票必须被拒（ErrTTLTooLong）")
+	}
+	ttl = 3 * time.Hour
+	req = newReq()
+	if _, err := auth.Authenticate(req.Context(), req); err != nil {
+		t.Fatalf("提高上限后同一 2h 票应被接受（证明 provider 惰性求值），got %v", err)
+	}
+}

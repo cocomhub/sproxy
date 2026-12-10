@@ -110,6 +110,10 @@ type configResponse struct {
 	// TrashRetention 是回收站的**实际生效**保留期（trash.ttl；未配置时按 7 天默认）。
 	// UI 必须显示真实值——此前页面写死「保留 30 天」，与默认 7 天矛盾（误导用户）。
 	TrashRetention string `json:"trash_retention"`
+	// DownloadTokenTTLMs 是 URL 票（`?spx_sig=`）的**实际生效**有效期（毫秒）。
+	// 前端签票必须用它（而非硬编码），否则服务端配置短于前端常量时 `<video>/<img>`
+	// 全量 401（2026-12-11 实测：配置 3h 但认证器取到默认 1h）。
+	DownloadTokenTTLMs int64 `json:"download_token_ttl_ms"`
 }
 
 // configHandler 处理 GET /api/config，返回当前运行时配置（脱敏）。
@@ -143,6 +147,7 @@ func (h *Handlers) configHandler(w http.ResponseWriter, r *http.Request) {
 		StorageRoot:              resolveDefaultVolumeRoot(cfg),
 		WebTunnel:                cfg.Web.Tunnel,
 		TrashRetention:           config.EffectiveTrashRetention(cfg.Trash.TTL).String(),
+		DownloadTokenTTLMs:       config.EffectiveDownloadTokenTTL(cfg.Registration.DownloadTokenTTL).Milliseconds(),
 	}
 
 	sendJSONResponse(w, resp, http.StatusOK)

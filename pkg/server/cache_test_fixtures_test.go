@@ -76,7 +76,7 @@ func newCacheOpsHandlers(t *testing.T, w *volumecache.Service) *Handlers {
 	w.BindVolumeSet(vs)
 	h := &Handlers{cacheWiring: w, logger: testLogger(), volSet: vs, volumeSettings: &volumesettings.Service{}, stateStore: nil}
 	// 设置持久化的本地兜底目录与共享后端（与生产装配同源）。
-	w.SetDepsForTest(volumecache.Deps{
+	w.SetDeps(volumecache.Deps{
 		VolSet:             func() *registry.Set { return vs },
 		RoleOfRequest:      roleOfRequest,
 		Owner:              ownerFromRequest,

@@ -33,7 +33,7 @@ test('videoPlayerModalHtml includes video src + standard Range player', () => {
 // 浏览器原生 <video> 无法自定义请求头 ⇒ 用 `?spx_sig=` 承载 SproxySig；TTL 1h；
 // 签名覆盖业务查询（不含票自身）。
 
-const { withUrlSig, URL_SIG_TTL_MS, URL_SIG_QUERY } = require('./video-player.js');
+const { withUrlSig, URL_SIG_TTL_MS, URL_SIG_TTL_FALLBACK_MS, currentUrlSigTTL, URL_SIG_QUERY } = require('./video-player.js');
 
 test('withUrlSig 无凭据时原样返回（回落无票 URL）', async () => {
   globalThis.sclientSig = { signHeader: async () => 'SproxySig v=2 ak=x' };
@@ -42,7 +42,7 @@ test('withUrlSig 无凭据时原样返回（回落无票 URL）', async () => {
   assert.equal(out, 'filename=a.mp4');
 });
 
-test('withUrlSig 有凭据时拼 spx_sig 且签名覆盖业务查询、exp=1h', async () => {
+test('withUrlSig 有凭据时拼 spx_sig 且签名覆盖业务查询（未下发 TTL ⇒ 保守兜底）', async () => {
   let seen = null;
   globalThis.sclientSig = {
     signHeader: async (method, pathWithQuery, body, opts) => {
@@ -64,15 +64,34 @@ test('withUrlSig 有凭据时拼 spx_sig 且签名覆盖业务查询、exp=1h', 
   assert.equal(seen.opts.ak, 'ak-1');
   assert.equal(seen.opts.secret, 'sk-1');
   assert.equal(seen.opts.entryID, 'skey-1');
-  // exp 应为 now+1h（允许测试执行区间抖动）。
-  assert.ok(Number(seen.opts.exp) >= before + URL_SIG_TTL_MS, 'exp 应 ≥ now+1h');
-  assert.ok(Number(seen.opts.exp) <= after + URL_SIG_TTL_MS, 'exp 应 ≤ after+1h');
+  // 未拿到服务端 download_token_ttl ⇒ 用**低于默认 1h** 的兜底值（否则默认部署必 401）。
+  assert.equal(currentUrlSigTTL(), URL_SIG_TTL_FALLBACK_MS);
+  assert.ok(Number(seen.opts.exp) >= before + URL_SIG_TTL_FALLBACK_MS, 'exp 应 ≥ now+兜底 TTL');
+  assert.ok(Number(seen.opts.exp) <= after + URL_SIG_TTL_FALLBACK_MS, 'exp 应 ≤ after+兜底 TTL');
   // 输出携带 URL 编码后的票。
   assert.ok(out.startsWith('filename=dir%2Fmovie.mp4&volume=vault&' + URL_SIG_QUERY + '='));
   assert.ok(out.includes(encodeURIComponent('SproxySig v=2 sig=deadbeef')));
 
   delete globalThis.accessKey; delete globalThis.accessKeySecret; delete globalThis.accessKeyID;
   delete globalThis.sclientSig;
+});
+
+test('withUrlSig 使用服务端下发的 URL_SIG_TTL_MS（配置 3h 时按 3h 签）', async () => {
+  let seen = null;
+  globalThis.window = { URL_SIG_TTL_MS: 3 * 60 * 60 * 1000 };
+  globalThis.sclientSig = {
+    signHeader: async (method, pathWithQuery, body, opts) => {
+      seen = opts; return 'SproxySig v=2 sig=x';
+    },
+  };
+  globalThis.accessKey = 'ak-1'; globalThis.accessKeySecret = 'sk-1';
+  const before = Date.now();
+  await withUrlSig('filename=a.mp4');
+  const after = Date.now();
+  assert.ok(Number(seen.exp) >= before + 3 * 60 * 60 * 1000);
+  assert.ok(Number(seen.exp) <= after + 3 * 60 * 60 * 1000);
+  delete globalThis.window;
+  delete globalThis.sclientSig; delete globalThis.accessKey; delete globalThis.accessKeySecret;
 });
 
 test('withUrlSig 签名抛错时原样返回（不阻断播放尝试）', async () => {
@@ -117,6 +136,7 @@ test('unsupportedPlayerModalHtml 提供三种兜底动作且转义', () => {
   assert.ok(!html.includes('<b>'), '文件名必须转义');
 });
 
-test('URL_SIG_TTL_MS 为 3 小时（与服务端 download_token_ttl 对齐）', () => {
+test('URL_SIG_TTL_MS 为前端策略上限 3 小时；兜底值低于默认 1h', () => {
   assert.equal(URL_SIG_TTL_MS, 3 * 60 * 60 * 1000);
+  assert.ok(URL_SIG_TTL_FALLBACK_MS > 0 && URL_SIG_TTL_FALLBACK_MS < 60 * 60 * 1000);
 });

@@ -210,11 +210,11 @@ func (s *Service) HandleGet(w http.ResponseWriter, r *http.Request) {
 	httpjson.Send(w, http.StatusOK, map[string]any{"settings": settings})
 }
 
-// collectVolumeSettings 取后端设置分区。
+// CollectBackendSections 取后端设置分区（缓存域 `CollectAllVolumeSettings` 合并用）。
 //
 // 三态：`ErrUnsupported`（包装器表达「inner 没这个能力」）⇒ (空列表, false, nil)；
 // 其它错误 ⇒ (空列表, true, err) 让调用方回 5xx——**不能**把服务端故障伪装成「没有配置」。
-func (s *Service) collect(ctx context.Context, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
+func (s *Service) CollectBackendSections(ctx context.Context, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
 	sp, ok := be.(registry.SettingsProvider)
 	if !ok {
 		return []registry.VolumeSettings{}, false, nil
@@ -529,7 +529,7 @@ func (s *Service) EnsureStoreInjected(name string, be registry.ExternalBackend) 
 
 // collectAllVolumeSettings 合并后端分区与缓存分区（缓存分区由缓存服务持有）。
 func (s *Service) collectAll(ctx context.Context, name string, be registry.ExternalBackend) ([]registry.VolumeSettings, bool, error) {
-	sections, ok, err := s.collect(ctx, be)
+	sections, ok, err := s.CollectBackendSections(ctx, be)
 	if err != nil {
 		return nil, ok, err
 	}

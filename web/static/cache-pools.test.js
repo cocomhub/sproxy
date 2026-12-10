@@ -464,3 +464,20 @@ test('makeActivatable：tabIndex/role/keydown 三要素齐全，空格被 preven
   assert.match(src, /makeActivatable\(path, copyPath\)/, '条目路径单元格');
   assert.match(src, /makeActivatable\(pathCell, onPathActivate\)/, '文件路径单元格');
 });
+
+test('render：条目/文件/删池入口仅在 can_manage=true 时渲染（非 admin 不展示必 403 的按钮）', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 非 admin：入口不渲染（此前按钮存在但 handler 恒 403，用户点了才知道）。
+  assert.match(src, /if \(canManage\) \{/, '操作列必须按 can_manage 分流');
+  assert.match(src, /需管理员/, '非 admin 必须给出原因而不是空白');
+  assert.match(src, /canManage && poolDeletable\(p\)/, '删池按钮同样 admin-only');
+  // canManage 必须由服务端能力位赋值（不能恒 true）。
+  assert.match(src, /canManage = can === true;/, 'canManage 必须来自 can_manage');
+});
+
+test('慢端点必须有加载态：/files 与 /file 聚合期间显示「加载中」', () => {
+  const src = fsMod.readFileSync(pathMod.join(dirMod, 'cache-pools.js'), 'utf8');
+  // 实测 2000+ 文件时 /files ~8s、/file ~6s：无反馈 = 用户以为打开了空白页。
+  assert.match(src, /filesLoading\('加载中/, 'loadFiles 必须先渲染加载行');
+  assert.match(src, /gridBanner\('加载中/, 'openFileGrid 必须先给出加载提示');
+});

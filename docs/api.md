@@ -2253,7 +2253,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
      '  轮转的启动日志。典型原因：缓存盘被另一个进程占用（`filelock` 忙）、启动重建失败。
 '
      '- `can_manage` 报告当前请求者是否 admin（决定能否 `POST/DELETE /api/cache/pools`、删条目、
-  `fs-stat`；UI 据此隐藏管理入口，避免非 admin 填完表单才被 403）；
+  `fs-stat`；UI 据此隐藏管理入口，避免非 admin 填完表单才被 403）；非 admin 时池行的「条目」「文件」「删除」入口**不渲染**（显示「需管理员」），不再出现「按钮可点、接口恒 403」；
 - `used` 是池内各盘**记账字节**之和（含在途预留）；`capacity` 只累加固定上限盘
   （动态盘 `max_bytes=0` 按物理可用量选盘，不参与容量合计）；
 - `entries` 是完整条目 + 区间窗口部分条目总数；`awaiting_upload` 是其中待补传的条数；

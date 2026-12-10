@@ -23,9 +23,25 @@
 
 'use strict';
 
-// URL 票 TTL（ms）：3h（用户裁定 2026-10-29；须与服务端 `download_token_ttl` 一致，
-// 超出服务端上限的签名会被拒）。3h 覆盖「复制直链给本地播放器看完整部片」的场景。
+// URL 票 TTL（ms）：前端**期望**的有效期上限（3h，用户裁定 2026-10-29）。
+//
+// 服务端可配得更短（`registration.download_token_ttl`，默认 1h）——超出服务端上限的
+// 签名会被 ErrTTLTooLong 拒绝（`<video>` 全量 401）。因此实际签票用
+// `currentUrlSigTTL()`：优先读页面从 `GET /api/config` 注入的
+// `window.URL_SIG_TTL_MS`（服务端**实际生效**值），未注入时用保守兜底
+// `URL_SIG_TTL_FALLBACK_MS`（55min < 服务端默认 1h）。
 const URL_SIG_TTL_MS = 3 * 60 * 60 * 1000;
+
+// URL_SIG_TTL_FALLBACK_MS 是「尚未拿到服务端 TTL」时的保守值：
+// 低于服务端默认 1h，留 5min 时钟/传输余量。
+const URL_SIG_TTL_FALLBACK_MS = 55 * 60 * 1000;
+
+// currentUrlSigTTL() 返回本次签票应使用的 TTL（ms）：服务端下发值优先。
+function currentUrlSigTTL() {
+  const v = (typeof window !== 'undefined') ? Number(window.URL_SIG_TTL_MS) : NaN;
+  if (Number.isFinite(v) && v > 0) { return v; }
+  return URL_SIG_TTL_FALLBACK_MS;
+}
 
 // urlSigQueryKey 对齐服务端（pkg/server/urlsig.go）。
 const URL_SIG_QUERY = 'spx_sig';
@@ -54,7 +70,7 @@ async function withUrlSig(query) {
   const id = (typeof accessKeyID !== 'undefined') ? accessKeyID : '';
   if (!ak || !sk) return query;
   const pathWithQuery = '/download?' + query;
-  const exp = Date.now() + URL_SIG_TTL_MS;
+  const exp = Date.now() + currentUrlSigTTL();
   try {
     const hdr = await sig.signHeader('GET', pathWithQuery, null, { ak, secret: sk, entryID: id, exp });
     const enc = encodeURIComponent(hdr);
@@ -139,6 +155,8 @@ if (typeof module !== 'undefined' && module.exports) {
     BROWSER_PLAYABLE_EXTS: BROWSER_PLAYABLE_EXTS,
     PLAYER_PROTOCOLS: PLAYER_PROTOCOLS,
     URL_SIG_TTL_MS: URL_SIG_TTL_MS,
+    URL_SIG_TTL_FALLBACK_MS: URL_SIG_TTL_FALLBACK_MS,
+    currentUrlSigTTL: currentUrlSigTTL,
     URL_SIG_QUERY: URL_SIG_QUERY,
   };
 }

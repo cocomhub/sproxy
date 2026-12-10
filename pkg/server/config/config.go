@@ -639,6 +639,22 @@ type RegistrationConfig struct {
 	DownloadTokenTTL time.Duration `yaml:"download_token_ttl" mapstructure:"download_token_ttl"`
 }
 
+// DefaultDownloadTokenTTL 是 URL 票 TTL 的默认值（1h）。
+//
+// **单源**：`pkg/authn/sproxyauth` 的 defaultURLSigTTL、`GET /api/config` 的
+// download_token_ttl_ms、以及前端「未取到服务端值时的兜底 TTL」都必须与它同口径，
+// 否则会出现「服务端默认 1h，前端却签 3h ⇒ `<video>` 全程 401」（2026-12-11 实测）。
+const DefaultDownloadTokenTTL = time.Hour
+
+// EffectiveDownloadTokenTTL 返回**实际生效**的 URL 票 TTL（<=0 ⇒ 默认 1h）。
+// 认证器与配置上报共用，避免两处各写一份默认值。
+func EffectiveDownloadTokenTTL(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		return DefaultDownloadTokenTTL
+	}
+	return ttl
+}
+
 // VaultConfig 是 Vault Transit 后端子配置（credential_store.vault 段，
 // backend=vault + encrypt=true 时必需）。
 type VaultConfig struct {

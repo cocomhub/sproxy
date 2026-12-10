@@ -49,6 +49,7 @@ const ALLOW = {
   'upload-chunked.js|uploadChunked': '上传会话状态查询（单会话内串行）',
   'volume-drawer.js|openDetail': '按卷名打开抽屉（一次一个卷）',
   'files-view.js|loadVolumes': '卷下拉选项（初始化一次）',
+  'preview.js|ensureUrlSigTTL': '一次性 TTL 配置读取（非列表渲染；结果只写 window.URL_SIG_TTL_MS），无需最新请求胜出',
 };
 
 /** 扫描面：全部非测试 JS。 */

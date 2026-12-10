@@ -41,10 +41,36 @@
     window.accessKeyID = c ? (c.entryID || '') : '';
   }
 
+  // URL 票 TTL 上限（前端策略上限 3h）。服务端下发值更大时也不超出它。
+  var URL_SIG_MAX_MS = 3 * 60 * 60 * 1000;
+  var urlSigTTLReady = null;
+
+  /**
+   * ensureUrlSigTTL 拉取服务端**实际生效**的 URL 票 TTL（`GET /api/config`）。
+   *
+   * 为什么必须拉（2026-12-11 真机）：前端曾硬编码 3h 签票，服务端认证器却取到
+   * 默认 1h（配置未生效）⇒ 验签 `ErrTTLTooLong` ⇒ `<video>`/`<img>` 全量 401。
+   * 现在签票用服务端下发值（不超过前端 3h 上限）；拉取失败保留 video-player.js 的
+   * 保守兜底（55min，低于服务端默认 1h）。只请求一次（同一页面的预览共用）。
+   */
+  function ensureUrlSigTTL() {
+    if (urlSigTTLReady) { return urlSigTTLReady; }
+    var preset = Number(window.URL_SIG_TTL_MS);
+    if (window.URL_SIG_TTL_MS && preset > 0) { urlSigTTLReady = Promise.resolve(); return urlSigTTLReady; }
+    if (!api || typeof api.json !== 'function') { urlSigTTLReady = Promise.resolve(); return urlSigTTLReady; }
+    urlSigTTLReady = api.json('GET', '/api/config').then(function (body) {
+      var ms = Number(body && body.download_token_ttl_ms);
+      if (ms > 0) { window.URL_SIG_TTL_MS = Math.min(ms, URL_SIG_MAX_MS); }
+    }).catch(function () { /* 保留保守兜底，不阻断预览 */ });
+    return urlSigTTLReady;
+  }
+
   function signedUrl(rel, volume) {
     var raw = window.videoPlayerUrl({ filename: rel, volume: volume || '' });
     var q = raw.indexOf('?') >= 0 ? raw.slice(raw.indexOf('?') + 1) : '';
-    return window.withUrlSig(q).then(function (signed) { return '/download?' + signed; });
+    return ensureUrlSigTTL()
+      .then(function () { return window.withUrlSig(q); })
+      .then(function (signed) { return '/download?' + signed; });
   }
 
   /** 悬浮关闭按钮：与头部关闭同源，保证视频控件/全屏态下也能关闭。 */
@@ -230,7 +256,7 @@
     var baseQuery = 'filename=' + enc(rel) + '&kind=cloud_task';
 
     if (imageType || (window.isBrowserPlayable && window.isBrowserPlayable(name))) {
-      window.withUrlSig(baseQuery).then(function (signed) {
+      ensureUrlSigTTL().then(function () { return window.withUrlSig(baseQuery); }).then(function (signed) {
         var url = '/download?' + signed;
         state.url = url;
         if (imageType) { img.src = url; img.hidden = false; img.alt = name || ''; return; }
@@ -311,7 +337,7 @@
 
   /** 云任务产物下载（cloud 桶，kind=cloud_task）。 */
   function downloadCloud(rel) {
-    window.withUrlSig('filename=' + enc(rel) + '&kind=cloud_task').then(function (signed) {
+    ensureUrlSigTTL().then(function () { return window.withUrlSig('filename=' + enc(rel) + '&kind=cloud_task'); }).then(function (signed) {
       var a = document.createElement('a');
       a.href = '/download?' + signed;
       a.download = rel.split('/').pop();

@@ -44,13 +44,23 @@ type RingAuthenticator struct {
 	logger *slog.Logger
 	// urlSigTTLValue 是 **URL 票形态**（`?spx_sig=`）的 TTL 上限（2026-10-21）：默认 1h
 	// （`registration.download_token_ttl` 可配，0/缺省走 defaultURLSigTTL）。
-	// 仅作用于 URL 形态（请求头形态仍用 sproxysig 默认 5min）。由 opts 一次性注入
-	// （装配后只读，无并发写）。
+	// 仅作用于 URL 形态（请求头形态仍用 sproxysig 默认 5min）。由 opts 注入。
+	//
+	// urlSigTTLFunc 是**惰性**取值形式（推荐）：装配顺序/配置热加载都不会把 TTL
+	// 固化在认证链构造时刻（2026-12-11 实测：`WithURLSigTTL` 在配置 getter 注入前
+	// 求值 ⇒ 恒取默认 1h，导致 `download_token_ttl: 3h` 下视频预览 URL 票被
+	// ErrTTLTooLong 拒绝，`<video>` 全程 401）。两者同时存在时 Func 优先。
 	urlSigTTLValue time.Duration
+	urlSigTTLFunc  func() time.Duration
 }
 
 // urlSigTTL 返回 URL 票 TTL 上限（0/负值 → defaultURLSigTTL）。
 func (a *RingAuthenticator) urlSigTTL() time.Duration {
+	if a.urlSigTTLFunc != nil {
+		if ttl := a.urlSigTTLFunc(); ttl > 0 {
+			return ttl
+		}
+	}
 	if a.urlSigTTLValue <= 0 {
 		return defaultURLSigTTL
 	}
@@ -70,6 +80,13 @@ func WithRingLogger(l *slog.Logger) RingAuthOption {
 // 仅作用于 URL 形态（请求头形态仍用 sproxysig 默认 5min）。
 func WithURLSigTTL(ttl time.Duration) RingAuthOption {
 	return func(a *RingAuthenticator) { a.urlSigTTLValue = ttl }
+}
+
+// WithURLSigTTLFunc 注入 **惰性** URL 票 TTL 提供者（推荐生产使用）：
+// 每次验签时求值，避免把装配时刻的配置快照固化进认证链（配置 getter 尚未注入、
+// SIGHUP/PUT 更新后都应反映最新值）。返回 <=0 时回落 WithURLSigTTL/默认值。
+func WithURLSigTTLFunc(fn func() time.Duration) RingAuthOption {
+	return func(a *RingAuthenticator) { a.urlSigTTLFunc = fn }
 }
 
 // NewRingAuthenticator 构造 RingAuthenticator（ring = SproxySig 凭据表；

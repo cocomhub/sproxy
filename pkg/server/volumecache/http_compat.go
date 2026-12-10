@@ -119,8 +119,9 @@ func (s *Service) CacheSettingsRoutesForTest() http.Handler {
 	return mux
 }
 
-// SetDepsForTest 覆盖跨域能力注入（**仅供测试**：生产路径由 Build 注入）。
-func (s *Service) SetDepsForTest(d Deps) { s.d = d }
+// SetDeps 注入跨域能力（装配层在 RegisterRoutes 内一次性调用；测试可同入口覆盖）。
+// 未装配时各访问器退化为「无」（见 deps_accessors.go），绝不 panic。
+func (s *Service) SetDeps(d Deps) { s.d = d }
 
 // CachedFSForTest 返回某卷的缓存装饰器（**仅供测试**）。
 func (s *Service) CachedFSForTest(name string) *cache.CachedFS { return s.cachedFS(name) }

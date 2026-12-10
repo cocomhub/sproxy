@@ -54,6 +54,8 @@ async function attachSig(url) {
   if (!withUrlSigFn) return url;
   const m = /^\/download\?(.*)$/.exec(url);
   if (!m) return url;
+  // 签票前确保已拿到服务端 TTL（与视频预览同一实现；缺失时 withUrlSig 用兜底值）。
+  if (typeof ensureUrlSigTTL === 'function') { await ensureUrlSigTTL(); }
   const q = await withUrlSigFn(m[1]);
   return '/download?' + q;
 }

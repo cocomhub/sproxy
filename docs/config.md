@@ -712,7 +712,7 @@ mesh / relay / p2p 的中继与传输配置：
 | `cors.allowed_origins` | []string | (空) | 允许的跨域来源；`["*"]` = 任意；空 = 中间件直接透传 |
 | `cors.allowed_headers` | []string | (空) | 允许的请求头（空 = 默认集合） |
 | `cors.max_age` | int | `86400` | 预检缓存秒数 |
-| `registration.download_token_ttl` | duration | `1h` | 「URL 票」形态 SproxySig 的有效期（`?spx_sig=`：浏览器标签无法自定义头，只能用 URL 承载授权） |
+| `registration.download_token_ttl` | duration | `1h` | 「URL 票」形态 SproxySig 的有效期（`?spx_sig=`：浏览器标签无法自定义头，只能用 URL 承载授权）。**实际生效值**经 `GET /api/config` 的 `download_token_ttl_ms` 暴露给前端；前端签票按该值（≤ 自身 3h 策略上限），不得硬编码——服务端上限更短时会 `ErrTTLTooLong` ⇒ 预览全量 401 |
 
 #### 顶层运维项
 

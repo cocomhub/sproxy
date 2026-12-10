@@ -359,7 +359,7 @@ func (h *Handlers) runAuthenticatorChain(w http.ResponseWriter, r *http.Request,
 	authenticators := h.authenticators
 	if h.authenticators == nil && h.credentialRing != nil {
 		authenticators = []Authenticator{sproxyauth.NewRingAuthenticator(h.credentialRing, h.noncePool,
-			sproxyauth.WithRingLogger(h.log()), sproxyauth.WithURLSigTTL(h.credentials.URLSigTTLFromCfg()))}
+			sproxyauth.WithRingLogger(h.log()), sproxyauth.WithURLSigTTLFunc(h.credentials.URLSigTTLFromCfg))}
 	}
 	if len(authenticators) > 0 {
 		var lastErr error
