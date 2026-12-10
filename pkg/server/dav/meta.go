@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"path"
 	"strings"
 
@@ -116,7 +117,10 @@ func (d *davMetaFS) removeMeta(p string) {
 		if d.deps.Meta != nil {
 			d.deps.Meta.SweepMetaTmp(d.root, mrel)
 		}
-		_ = d.root.Remove(mrel)
+		if rerr := d.root.Remove(mrel); rerr != nil && !os.IsNotExist(rerr) {
+			d.logger().Warn("dav: 删除 meta sidecar 失败（配额保留）", "path", mrel, "error", rerr)
+			return
+		}
 	}
 	if metaSize > 0 && d.deps.QuotaScopeFor != nil {
 		if scope := d.deps.QuotaScopeFor(d.owner, mrel); scope != nil {

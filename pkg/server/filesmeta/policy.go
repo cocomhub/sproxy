@@ -289,14 +289,24 @@ func (p Service) writeMetaBlob(ctx context.Context, owner string, root *storage.
 		defer reservation.Release() // 幂等：Commit 后为 no-op
 	}
 	if werr := p.atomicWriteMeta(root, mrel, data); werr != nil {
-		_ = root.Remove(mrel)
-		if scope != nil && prev > 0 {
-			scope.ReleaseUsage(prev)
-		}
+		_ = p.removeMetaAfterWriteFailure(root, scope, mrel, prev)
 		return werr
 	}
 	if reservation != nil {
 		reservation.Commit(int64(len(data)))
+	}
+	if scope != nil && prev > 0 {
+		scope.ReleaseUsage(prev)
+	}
+	return nil
+}
+
+// removeMetaAfterWriteFailure 在 meta 写失败后清理目标 sidecar；只有删除成功（或本来
+// 不存在）才释放旧配额。删除失败时 sidecar 仍在盘上，释放会让账本少算。
+func (p Service) removeMetaAfterWriteFailure(root *storage.Root, scope *quota.Scope, mrel string, prev int64) error {
+	if rerr := root.Remove(mrel); rerr != nil && !os.IsNotExist(rerr) {
+		p.log().Warn("meta 写失败后清理旧 sidecar 失败（配额保留）", "meta", mrel, "error", rerr)
+		return rerr
 	}
 	if scope != nil && prev > 0 {
 		scope.ReleaseUsage(prev)
@@ -404,10 +414,7 @@ func (p Service) writeMetaCore(ctx context.Context, owner string, root *storage.
 		// E-MAJOR 修复：**删旧 sidecar 时对称释放其已提交配额**（prev）——删除即释放
 		// 磁盘字节，prev 仍占 meta 桶 Scope；否则磁盘释放但配额虚高（假 507），下次
 		// 成功 WriteMeta prev=0 只 Commit 新字节，泄漏的 prev 永不复位（仅 reconcile 自愈）。
-		_ = root.Remove(mrel)
-		if scope != nil && prev > 0 {
-			scope.ReleaseUsage(prev)
-		}
+		_ = p.removeMetaAfterWriteFailure(root, scope, mrel, prev)
 		return err
 	}
 	// 配额落地：覆盖写先释放旧 committed（rename 替换旧 inode，旧字节不再占盘），

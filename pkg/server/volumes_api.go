@@ -832,7 +832,11 @@ func (h *Handlers) moveMetaAfterVolumeMove(mc *moveFileCtx) {
 	if e, serr := mc.fromRoot.Stat(srcMeta); serr == nil && e != nil {
 		metaSize = e.Size()
 	}
-	_ = mc.fromRoot.Remove(srcMeta)
+	if rerr := mc.fromRoot.Remove(srcMeta); rerr != nil && !os.IsNotExist(rerr) {
+		// meta 仍留在源卷 ⇒ 保留配额占用；否则账本少算、容量虚高。
+		h.logger.Warn("跨卷移动后删除源 meta 失败（配额保留）", "file_name", mc.remotePath, "meta", srcMeta, "error", rerr)
+		return
+	}
 	if metaSize > 0 {
 		if scope := h.quotaScopeFor(mc.owner, srcMeta); scope != nil {
 			scope.ReleaseUsage(metaSize)
