@@ -266,16 +266,11 @@ func waitBaidupcsStatus(t *testing.T, mgr *syncmgr.Manager, id, want string) *sy
 	return task
 }
 
-// e2eWriteLocal 在本地根写文件（父目录自动创建）。
+// e2eWriteLocal 在本地根下写测试文件 —— 唯一实现：`testutil.WriteFile`
+// （自动建父目录 + `/` 分隔符转换，5 个包此前各写一份）。
 func e2eWriteLocal(t *testing.T, root, rel, content string) {
 	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, root, rel, content)
 }
 
 // TestBaidupcsE2E_Push 端到端 push：本地文件 → baidupcs 卷，网盘出现（含递归子目录）。
