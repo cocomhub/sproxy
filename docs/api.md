@@ -588,6 +588,9 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 >
 > 去冗余（2026-12-10）：标签的存储形态是 `extra.tags`，对外投影只保留**顶层 `tags`** ⇒
 > 响应里的 `extra` 会**剔除 `tags` 键**（避免同一事实两份、且可能与合并结果不一致）。
+>
+> 同源读取（2026-12-10）：顶层 `tags` 由**tag store** 读取（与 `GET /api/tags` 同一实现），
+> 不再直接读 meta sidecar 的历史字段——否则 `tag show` 有值而 `meta` 为空。
 
 ### GET /api/tags
 

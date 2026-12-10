@@ -155,15 +155,35 @@ type MetaInfo struct {
 // 本地卷从 sidecar 的 FileMeta 取（写入时已记录）；外部卷仅返回 extra（时间字段为空）。
 func (s *Service) GetMetaInfo(ctx context.Context, input GetMetaInput) (MetaInfo, error) {
 	owner := normalizeOwner(input.Owner)
-	loc, ok := s.locateForRead(owner, mustRel(s, owner, input.RemotePath), "")
-	if ok && loc.Tenant != nil {
-		return s.getMetaInfoLocal(ctx, owner, input.RemotePath, loc)
+	info, err := s.metaInfoRaw(ctx, owner, input.RemotePath)
+	if err != nil {
+		return MetaInfo{}, err
 	}
-	extra, mtime, ctime, err := s.getMetaExternalInfo(ctx, owner, input.RemotePath)
+	// 标签统一由 **tag store** 读取（与 `GET /api/tags` 同一实现）：本地卷的 meta 桶 sidecar
+	// 可能不含标签（标签落在卷原生 meta 的 Extra["tags"]），两条读路径不同源会让
+	// `tag show` 有值而 `meta` 为空（真机 2026-12-10）。
+	info.Tags = s.effectiveTagsForPath(owner, input.RemotePath)
+	return info, nil
+}
+
+// metaInfoRaw 读 extra/mtime/ctime/内容摘要（本地/外部两分支；**不含标签**）。
+func (s *Service) metaInfoRaw(ctx context.Context, owner, remotePath string) (MetaInfo, error) {
+	loc, ok := s.locateForRead(owner, mustRel(s, owner, remotePath), "")
+	if ok && loc.Tenant != nil {
+		return s.getMetaInfoLocal(ctx, owner, remotePath, loc)
+	}
+	extra, mtime, ctime, err := s.getMetaExternalInfo(ctx, owner, remotePath)
 	if err != nil {
 		return MetaInfo{}, err
 	}
 	return MetaInfo{Extra: extra, MTime: mtime, CTime: ctime}, nil
+}
+
+// effectiveTagsForPath 是标签的**唯一读路径**（tag store）；tenant 缺失时用 TenantResolver 兜底
+// （外部卷只依赖卷解析，本地卷需要租户根）。
+func (s *Service) effectiveTagsForPath(owner, remotePath string) []string {
+	tnt := s.rt.tenants.TenantFor(owner)
+	return s.tagsFor(owner, tnt, remotePath)
 }
 
 // getMetaExternalInfo 外部卷：优先用 ExternalMetaInfoReader（含 mtime/ctime），
@@ -240,8 +260,10 @@ func (s *Service) getMetaInfoLocal(ctx context.Context, owner, remotePath string
 	}
 	out := make(map[string]any, len(fm.Extra))
 	maps.Copy(out, fm.Extra)
+	// 标签不在此填充：`GetMetaInfo` 统一经 tag store（`effectiveTagsForPath`）覆盖，
+	// 避免同一事实两条读路径（真机 2026-12-10：`tag show` 有值而 `meta` 为空）。
 	return MetaInfo{Extra: out, MTime: fm.MTime, CTime: fm.CTime,
-		Tags: meta.EffectiveTags(fm), TotalSHA256: fm.TotalSHA256, Size: fm.Size}, nil
+		TotalSHA256: fm.TotalSHA256, Size: fm.Size}, nil
 }
 
 // GetMeta 读取目标文件的自定义元数据 extra（双路定位：本地卷读 meta 桶 sidecar /
