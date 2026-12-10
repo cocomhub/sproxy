@@ -136,6 +136,8 @@ var Managed = map[string]bool{
 var Levels = map[string]int{
 	// ---- G0 基础库（零 pkg/* 内部依赖，实测）----
 	"github.com/cocomhub/sproxy/pkg/accesskey": 0,
+	// error → 文案的唯一实现（nil 兜底两种语义显式命名）：只依赖标准库 ⇒ G0。
+	"github.com/cocomhub/sproxy/pkg/errtext": 0,
 	// 认证契约 + 请求身份上下文（Principal/Authenticator/WithActor...）：只依赖标准库 ⇒ G0。
 	"github.com/cocomhub/sproxy/pkg/authn": 0,
 	// 纯编排原语（零 pkg/* 内部依赖）：Retry/RunParts/可注入 Sleep ⇒ G0。

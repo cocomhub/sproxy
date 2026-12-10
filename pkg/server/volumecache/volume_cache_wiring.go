@@ -816,7 +816,7 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	// 守卫与登记必须串行（见 decorateMu 注释）。
 	s.decorateMu.Lock()
 	defer s.decorateMu.Unlock()
-	private := volumeTypePrivate(info.typ, info.directLink)
+	private := volume.TypePrivate(info.typ, info.directLink)
 	// 密文目标卷（secretdata 内容目标 / 被 secretdata 的 secret_url 引用的卷）：对象在
 	// 底层只以密文存在 ⇒ 装配自动允许缓存（设计 §1「secretdata 的源卷由装配自动标记
 	// 密文可缓存」），无需 persist_private；仍受内置规则（user 桶 / 非 .meta / 非预留前缀）
@@ -1045,7 +1045,7 @@ func (s *Service) warnWholePartForCipher(volumeName string) {
 	if perr != nil {
 		return
 	}
-	ctx := cache.EntryContext{Private: volumeTypePrivate(info.typ, info.directLink)}
+	ctx := cache.EntryContext{Private: volume.TypePrivate(info.typ, info.directLink)}
 	for _, pre := range prefixes {
 		if policy.Decide(pre+"/whole-part-probe", -1, ctx).Part != cache.PartWhole {
 			continue

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/errtext"
 )
 
 // readFailureWindow 是同一 (文件, 类别) 的 Error 上报间隔。
@@ -91,7 +93,7 @@ func (s *Service) logReadFailureThrottled(filename, volume string, err error) {
 	}
 	class := readFailureClass(err)
 	report, suppressed := s.readFailureThrottle().log(filename+"|"+class, time.Now())
-	args := []any{"file_name", filename, "class", class, "error", errStringOrNil(err)}
+	args := []any{"file_name", filename, "class", class, "error", errtext.StringOrUnknown(err)}
 	if volume != "" {
 		args = append(args, "volume", volume)
 	}

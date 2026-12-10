@@ -302,7 +302,7 @@ func (s *Service) policyTTL(volumeName, rel string, size int64) time.Duration {
 	if perr != nil {
 		return 0
 	}
-	ctx := cache.EntryContext{Private: volumeTypePrivate(info.typ, info.directLink)}
+	ctx := cache.EntryContext{Private: volume.TypePrivate(info.typ, info.directLink)}
 	return policy.Decide(rel, size, ctx).TTL
 }
 
