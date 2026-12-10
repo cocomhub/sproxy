@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // upload_meta_manifest.go：`upload --meta-manifest <file.jsonl>` —— **逐文件**携带 meta。
@@ -29,6 +30,9 @@ import (
 type metaManifest struct {
 	byKey map[string]map[string]any
 	used  map[string]bool
+	// mu 保护 used：`upload --jobs N` 会**并发**调用 extraFor（每文件一个 goroutine），
+	// 而 used 是共享 map ⇒ 无锁并发写会触发 data race / `concurrent map writes` panic。
+	mu sync.Mutex
 }
 
 // manifestEntry 是 JSONL 的一行。
@@ -92,10 +96,14 @@ func (m *metaManifest) extraFor(it uploadItem) map[string]any {
 		return nil
 	}
 	for _, k := range manifestKeysFor(it) {
-		if extra, ok := m.byKey[k]; ok {
-			m.used[k] = true
-			return extra
+		extra, ok := m.byKey[k]
+		if !ok {
+			continue
 		}
+		m.mu.Lock()
+		m.used[k] = true
+		m.mu.Unlock()
+		return extra
 	}
 	return nil
 }
@@ -117,6 +125,8 @@ func (m *metaManifest) unusedKeys() []string {
 	if m == nil {
 		return nil
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]string, 0, len(m.byKey))
 	for k := range m.byKey {
 		if !m.used[k] {

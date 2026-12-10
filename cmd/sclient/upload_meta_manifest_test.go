@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -83,5 +84,34 @@ func TestMetaManifest_UnusedAndInvalid(t *testing.T) {
 	// path 重复。
 	if _, lerr := loadMetaManifest(writeManifest(t, `{"path":"a.txt"}`, `{"path":"./a.txt"}`)); lerr == nil || !strings.Contains(lerr.Error(), "重复") {
 		t.Fatalf("重复 path 未报错：%v", lerr)
+	}
+}
+
+// TestMetaManifest_ConcurrentExtraFor 锁定并发安全（真机潜在缺陷 2026-12-10）：
+// `upload --jobs N` 会对每个文件并发调用 `extraFor`，而它写共享 `used` map
+// ⇒ 无锁必然 data race / `concurrent map writes`。本用例在 -race 下必须通过。
+func TestMetaManifest_ConcurrentExtraFor(t *testing.T) {
+	t.Parallel()
+	p := writeManifest(t,
+		`{"path":"a","extra":{"x":"a"}}`,
+		`{"path":"b","extra":{"x":"b"}}`,
+		`{"path":"c","extra":{"x":"c"}}`,
+		`{"path":"d","extra":{"x":"d"}}`,
+	)
+	m, err := loadMetaManifest(p)
+	if err != nil {
+		t.Fatalf("loadMetaManifest: %v", err)
+	}
+	var wg sync.WaitGroup
+	for _, name := range []string{"a", "b", "c", "d", "a", "b", "c", "d"} {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			_ = m.extraFor(uploadItem{local: "/tmp/" + n})
+		}(name)
+	}
+	wg.Wait()
+	if unused := m.unusedKeys(); len(unused) != 0 {
+		t.Fatalf("全部命中后不应有未匹配：%v", unused)
 	}
 }
