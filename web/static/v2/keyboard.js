@@ -120,7 +120,10 @@
     return true;
   }
 
+  /** 播报唯一实现在 `v2dom.announce`（此处只做别名）。 */
   function announce(text) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.announce) { d.announce(text); return; }
     var live = el('v2-live');
     if (live) { live.textContent = text; }
   }

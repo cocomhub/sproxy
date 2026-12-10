@@ -120,8 +120,11 @@
     // 页面焦点与文档都没变 ⇒ 读屏用户按了导航键之后没有任何反馈（WCAG 3.3.1/4.1.3 的常见缺口）。
     // 用已有的 `#v2-live`（role=status aria-live=polite）；首屏不播报（加载即读标题，重复反而吵）。
     if (lastAnnouncedRoute !== null && lastAnnouncedRoute !== route) {
-      var live = el('v2-live');
-      if (live) { live.textContent = t[0]; }
+      var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+      if (dom && dom.announce) { dom.announce(t[0]); } else {
+        var live = el('v2-live');
+        if (live) { live.textContent = t[0]; }
+      }
     }
     lastAnnouncedRoute = route;
     // 仅当 hash 缺失或首段非法时补默认值；保留 #/files/<subdir> 等子路径。

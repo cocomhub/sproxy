@@ -1719,6 +1719,10 @@
     set('v2-density-toggle',
       dense ? '切换到舒适密度' : '切换到紧凑密度',
       dense ? 'Switch to comfortable density' : 'Switch to compact density');
+    // 状态也要能被读屏读到：主题按钮此前**没有** `aria-pressed`（密度有）——
+    // 同一对切换按钮两种语义，读屏用户不知道当前是亮还是暗。
+    var tb = document.getElementById('v2-theme-toggle');
+    if (tb) { tb.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false'); }
   }
 
   /** 节点自身的文本（**只取直属文本节点**）。

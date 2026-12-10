@@ -673,7 +673,10 @@
    * **焦点仍在按钮上，文档也没变** ⇒ 读屏用户不知道「现在是第几页、共多少项」，
    * 只能靠重新从头浏览表格来确认（WCAG 4.1.3 状态可感知）。
    */
+  /** 播报唯一实现在 `v2dom.announce`（此处只做别名，避免同一语义多份实现）。 */
   function announce(text) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.announce) { d.announce(text); return; }
     var live = el('v2-live');
     if (live) { live.textContent = text; }
   }

@@ -117,16 +117,41 @@
 
   }
 
+  /** 播报出口（唯一实现在 v2dom.announce）。 */
+  function announce(text) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.announce) { d.announce(text); }
+  }
+
   function run() {
     banner('');
     var vol = ((el('v2-vf-volume') || {}).value || '').trim();
     var body = new TextEncoder().encode(JSON.stringify({ volume: vol, force: true }));
     var btn = el('v2-vf-run');
-    if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '巡检中…';
+      // 巡检会重算每个台账文件的 SHA-256（大卷数分钟），读屏需要知道「正在忙」。
+      btn.setAttribute('aria-busy', 'true');
+    }
     api.json('POST', '/api/verify', { body: body, contentType: 'application/json' })
-      .then(function (resp) { render(normalizeReport(resp)); })
+      .then(function (resp) {
+        var rep = normalizeReport(resp);
+        render(rep);
+        // 结果是**整块替换**（KPI + 明细）：焦点与文档都没变 ⇒ 不播报的话读屏用户不知道跑完了。
+        // 被跳过（并发中）时**不说「完成」**：那是另一份空报告，说完成等于撒谎。
+        if (isSkippedReport(rep)) {
+          announce('巡检被跳过：已有一次巡检在进行中');
+        } else {
+          announce('巡检完成：核对 ' + rep.total + ' 项，一致 ' + rep.ok + '，不符 ' +
+            rep.mismatched.length + '，缺失 ' + rep.missing.length +
+            (rep.skipped ? ('，跳过租户 ' + rep.skipped) : ''));
+        }
+      })
       .catch(function (e) { banner(errText(e, '巡检'), 'warn', errTech(e)); })
-      .then(function () { if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; } });
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; btn.removeAttribute('aria-busy'); }
+      });
   }
 
   var inited = false;
