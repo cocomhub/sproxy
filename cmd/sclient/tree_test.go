@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -131,6 +132,37 @@ func TestBuildTree_StructureDepthAndDirsOnly(t *testing.T) {
 	for _, n := range nodesD {
 		if !n.IsDir {
 			t.Fatalf("dirs-only 不应包含文件：%+v", n)
+		}
+	}
+}
+
+// TestTreeJSON_UsesFileInfoShape 锁定 `tree --json` 的节点形状与 `list/search --json` **一致**：
+// 复用 client.FileInfo（name/size/checksum/mod_time/is_dir/volume）+ children。
+// 回归背景：此前 tree 自定义 `{name,is_dir,size}` ⇒ 同一个文件两套解析形状且缺字段。
+func TestTreeJSON_UsesFileInfoShape(t *testing.T) {
+	t.Parallel()
+	nodes, _, err := buildTree(func(dir string) ([]client.FileInfo, error) {
+		if dir != "/" {
+			return nil, nil
+		}
+		return []client.FileInfo{{Name: "f.bin", Size: 7, Checksum: "abc", ModTime: 123, Volume: "v"}}, nil
+	}, "/", 0, false)
+	if err != nil {
+		t.Fatalf("buildTree: %v", err)
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("节点数 %d", len(nodes))
+	}
+	if nodes[0].Size != 7 || nodes[0].Checksum != "abc" || nodes[0].ModTime != 123 || nodes[0].Volume != "v" {
+		t.Fatalf("节点必须携带完整 FileInfo 字段：%+v", nodes[0].FileInfo)
+	}
+	b, merr := json.Marshal(nodes[0])
+	if merr != nil {
+		t.Fatalf("marshal: %v", merr)
+	}
+	for _, k := range []string{`"name"`, `"size"`, `"checksum"`, `"mod_time"`, `"is_dir"`, `"volume"`} {
+		if !strings.Contains(string(b), k) {
+			t.Fatalf("JSON 缺字段 %s：%s", k, b)
 		}
 	}
 }

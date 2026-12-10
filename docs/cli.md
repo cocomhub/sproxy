@@ -108,7 +108,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | [`stat`](#stat) | 查询文件元信息 |
 | [`meta`](#meta) | 查询/编辑文件元数据（extra KV 读/写 + 版本历史；`set --extra/--replace/--delete`） |
 | [`ls`](#ls) | 列出文件/目录（`list` 为等价别名） |
-| [`tree`](#tree) | 树形递归显示目录结构（`--json` 输出结构化树） |
+| [`tree`](#tree) | 树形递归显示目录结构（`--json` 输出结构化树，节点字段与 `list --json` 一致） |
 | [`mkdir`](#mkdir) | 创建目录 |
 | [`rmdir`](#rmdir) | 删除目录 |
 | [`search`](#search) | 搜索文件 |
@@ -1547,3 +1547,6 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 - 支持 `--jobs`（并发）与 `--with-meta`（逐文件落侧车）；
 - 与位置参数互斥（清单已完全指定映射）；
 - 失败**不中断其余文件**，末尾汇总失败清单（批量尽最大努力）。
+
+`tree --json` 的节点形状与 `list --json` / `search --json` **一致**：
+`{"name","size","checksum","mod_time","is_dir","volume","children"?}`（children 仅目录有）。

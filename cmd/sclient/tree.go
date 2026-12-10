@@ -185,11 +185,14 @@ type treeJSON struct {
 	Files       int        `json:"files"`
 }
 
-// treeNode 是树的一个节点（目录带 children）。
+// treeNode 是树的一个节点：**完全复用 `client.FileInfo` 的字段形状**（name/size/checksum/
+// mod_time/is_dir/volume）再附加 children。
+//
+// 为什么内嵌而不是自定义字段（2026-12-10 统一格式）：`list --json` / `search --json` 的条目
+// 也是 FileInfo；tree 若另定义 `{name,is_dir,size}` 会让脚本对「同一个文件」有两套解析形状
+// （且缺 checksum/mod_time/volume）。
 type treeNode struct {
-	Name     string     `json:"name"`
-	IsDir    bool       `json:"is_dir"`
-	Size     int64      `json:"size,omitempty"`
+	client.FileInfo
 	Children []treeNode `json:"children,omitempty"`
 }
 
@@ -207,7 +210,7 @@ func buildTree(list treeLister, dir string, depth int, dirsOnly bool) ([]treeNod
 	shown := filterTreeEntries(entries, dirsOnly)
 	nodes := make([]treeNode, 0, len(shown))
 	for _, e := range shown {
-		n := treeNode{Name: e.Name, IsDir: e.IsDir, Size: e.Size}
+		n := treeNode{FileInfo: e}
 		if !e.IsDir {
 			stats.files++
 			nodes = append(nodes, n)
