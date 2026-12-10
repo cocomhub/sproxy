@@ -279,18 +279,34 @@ func printMetaExtraFor(cmd *cobra.Command, ios cli.IOStreams, fm OutputFormatter
 		ios.WriteWarnLine("（读取 meta extra 失败: %v）", xerr)
 		return
 	}
+	// 标签是对外**顶层投影**（服务端 extra 已剔除 tags，存储仍是 extra.tags）⇒ 此处统一补回，
+	// 否则 `meta get` 看不到标签（2026-12-10 去冗余后的必要补全）。
+	payload := map[string]any{"extra": info.Extra}
+	if info.MTime != "" {
+		payload["mtime"] = info.MTime
+	}
+	if info.CTime != "" {
+		payload["ctime"] = info.CTime
+	}
+	if len(info.Tags) > 0 {
+		payload["tags"] = info.Tags
+	}
 	if rawJSON, _ := cmd.Flags().GetBool("raw"); rawJSON && !useJSONOutput(cmd) {
-		b, _ := json.MarshalIndent(map[string]any{
-			"extra": info.Extra, "mtime": info.MTime, "ctime": info.CTime,
-		}, "", "  ")
+		b, _ := json.MarshalIndent(payload, "", "  ")
 		fmt.Fprintln(ios.Out, string(b))
 		return
 	}
-	// 原始文件时间（sidecar 记录）：Text 模式转本地时区展示（--json 由 formatter 原样输出 extra）。
-	if !useJSONOutput(cmd) {
-		printFileTimes(ios, info.MTime, info.CTime)
+	if useJSONOutput(cmd) {
+		b, _ := json.MarshalIndent(payload, "", "  ")
+		fmt.Fprintln(ios.Out, string(b))
+		return
 	}
-	fm.PrintMetaExtra(info.Extra) // JSONFormatter 原始 / Text human 可视化
+	// 原始文件时间（sidecar 记录）：Text 模式转本地时区展示。
+	printFileTimes(ios, info.MTime, info.CTime)
+	if len(info.Tags) > 0 {
+		fmt.Fprintf(ios.Out, "tags:     %s\n", strings.Join(info.Tags, ", "))
+	}
+	fm.PrintMetaExtra(info.Extra) // Text human 可视化
 }
 
 // printFileTimes 打印原始文件 mtime/ctime（UTC RFC3339Nano 存储 → 本地时区展示）。

@@ -333,3 +333,34 @@ func TestGetFileMeta_AdditiveTagsAndDigest(t *testing.T) {
 		}
 	}
 }
+
+// TestGetFileMeta_ExtraTagsProjectedOut 锁定响应去冗余（2026-12-10 格式统一）：
+// 标签的存储是 `extra.tags`，对外投影是顶层 `tags` ⇒ **extra 里不再重复出现 tags**。
+func TestGetFileMeta_ExtraTagsProjectedOut(t *testing.T) {
+	t.Parallel()
+	svc := &fakeMetaService{
+		getExtra: map[string]any{"code": "EXAMPLE-001", "tags": []any{"a"}},
+		getTags:  []string{"a"},
+	}
+	h := &Handlers{metaSvcForTest: svc}
+	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
+	rec := httptest.NewRecorder()
+	h.getFileMeta(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	extra, _ := body["extra"].(map[string]any)
+	if _, dup := extra["tags"]; dup {
+		t.Fatalf("extra 不应重复携带 tags：%v", extra)
+	}
+	if extra["code"] != "EXAMPLE-001" {
+		t.Fatalf("其它 extra 键必须保留：%v", extra)
+	}
+	if tags, _ := body["tags"].([]any); len(tags) != 1 || tags[0] != "a" {
+		t.Fatalf("顶层 tags 投影必须保留：%v", body["tags"])
+	}
+}

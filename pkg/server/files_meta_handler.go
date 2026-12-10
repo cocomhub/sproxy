@@ -149,7 +149,11 @@ func (h *Handlers) getFileMeta(w http.ResponseWriter, r *http.Request) {
 		info.Extra = map[string]any{}
 	}
 	// mtime/ctime（原始文件时间，RFC3339Nano UTC；空则省略——additive 字段，旧客户端不受影响）。
-	resp := map[string]any{"extra": info.Extra}
+	//
+	// `extra` 里**剔除 `tags` 键**（2026-12-10 格式统一）：标签的存储形态是 `extra.tags`，
+	// 但对外投影是顶层 `tags`（单一可见形态）。两者同时出现在响应里会让客户端看到**同一事实两份**
+	// （且可能不一致：顶层来自 EffectiveTags 合并历史字段）。存储仍是 extra.tags，不产生第二份数据。
+	resp := map[string]any{"extra": extraWithoutTags(info.Extra)}
 	if info.MTime != "" {
 		resp["mtime"] = info.MTime
 	}
@@ -167,4 +171,22 @@ func (h *Handlers) getFileMeta(w http.ResponseWriter, r *http.Request) {
 		resp["size"] = info.Size
 	}
 	sendJSONResponse(w, resp, http.StatusOK)
+}
+
+// extraWithoutTags 返回去掉 `tags` 键的 extra 副本（对外投影去重；不修改入参）。
+func extraWithoutTags(extra map[string]any) map[string]any {
+	if len(extra) == 0 {
+		return extra
+	}
+	if _, ok := extra[meta.TagsExtraKey]; !ok {
+		return extra
+	}
+	out := make(map[string]any, len(extra))
+	for k, v := range extra {
+		if k == meta.TagsExtraKey {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
