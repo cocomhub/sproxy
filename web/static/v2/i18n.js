@@ -1191,6 +1191,10 @@
     "前往 系统": "Go to System",
     "展开全部 {{n}} 层路径": "Show all {{n}} path levels",
     "文件详情分区": "File details sections",
+    "打包中…": "Archiving...",
+    "巡检被跳过：已有一次巡检在进行中": "Verify skipped: another run is already in progress",
+    "巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}": "Verify finished: {{n}} checked, {{ok}} OK, {{bad}} mismatched, {{miss}} missing",
+    "巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}，跳过租户 {{skip}}": "Verify finished: {{n}} checked, {{ok}} OK, {{bad}} mismatched, {{miss}} missing, {{skip}} tenants skipped",
     "已创建 secret": "Secret created",
     "已创建任务组：": "Task group created: ",
     "已创建卷": "Volume created",
@@ -1719,6 +1723,10 @@
     set('v2-density-toggle',
       dense ? '切换到舒适密度' : '切换到紧凑密度',
       dense ? 'Switch to comfortable density' : 'Switch to compact density');
+    // 状态也要能被读屏读到：主题按钮此前**没有** `aria-pressed`（密度有）——
+    // 同一对切换按钮两种语义，读屏用户不知道当前是亮还是暗。
+    var tb = document.getElementById('v2-theme-toggle');
+    if (tb) { tb.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false'); }
   }
 
   /** 节点自身的文本（**只取直属文本节点**）。

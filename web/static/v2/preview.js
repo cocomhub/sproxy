@@ -77,7 +77,9 @@
    * ⇒ 读屏用户不知道换到了哪个文件、还剩几张（对话框的 aria-labelledby 变了但 AT 不会重新朗读）。
    */
   function announcePos() {
-    var live = el('v2-live');
+    // 播报出口统一走 `v2dom.announce`（唯一实现）；缺失时退回直写，保证不静默。
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    var live = d && d.announce ? d : el('v2-live');
     if (!live) { return; }
     var list = view() && view().state ? view().state.files : [];
     var files = (list || []).filter(function (x) { return x && !x.isDir; });
@@ -86,7 +88,8 @@
     if (idx < 0) { return; }
     var I = (typeof window !== 'undefined') ? window.v2i18n : null;
     var tpl = '第 {{i}} / {{n}} 个：{{name}}';
-    live.textContent = (I && I.tp) ? I.tp(tpl, { i: idx + 1, n: files.length, name: state.name }) : tpl;
+    var txt = (I && I.tp) ? I.tp(tpl, { i: idx + 1, n: files.length, name: state.name }) : tpl;
+    if (d && d.announce) { d.announce(txt); } else { live.textContent = txt; }
   }
 
   function step(delta) {

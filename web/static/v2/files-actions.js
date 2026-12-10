@@ -53,6 +53,20 @@
 
   // ---------- 对话框 ----------
   var dlg = null;
+
+  /**
+   * guardArchive 给「打包下载」按钮加在途保护（禁用 + 「打包中…」）。
+   *
+   * 为什么必须（2026-12-10 实测）：归档是服务端**现场打包**，大目录几十秒到几分钟；此前
+   * 按钮点下去不变、也不禁用 ⇒ 用户以为没反应就继续点，并发多个 tar.gz 请求（每个都在服务端
+   * 重新读一遍全部文件，白占 IO/带宽）。直接复用唯一实现 `v2inflight.guard`（含 opts 透传）。
+   */
+  function guardArchive(btn, fn) {
+    if (typeof window !== 'undefined' && window.v2inflight && window.v2inflight.guard) {
+      return window.v2inflight.guard(btn, fn, { label: '打包中…' });
+    }
+    return fn;
+  }
   function buildDialog() {
     if (dlg) { return dlg; }
     var wrap = document.createElement('div');
@@ -401,6 +415,9 @@
     var depth = 0;
     var show = function (on) {
       zone.hidden = !on;
+      // `aria-hidden` 必须与真实可见性一致：HTML 里写死 `aria-hidden="true"`（投放层平时不可见），
+      // 打开时不改成 false，读屏就永远读不到「松开即上传 / 上传到哪」（实测拖拽时仍为 true）。
+      zone.setAttribute('aria-hidden', on ? 'false' : 'true');
       if (on && hint) {
         hint.textContent = du.hintText(view() ? view().subdir() : '', view() ? view().volume() : '');
       }
@@ -737,7 +754,8 @@
     var rel = relOf(name);
     var url = '/api/archive-dir?dirname=' + enc(rel);
     toast('info', '正在打包目录…');
-    api.request('GET', url).then(api.ensureOk).then(function (resp) { return resp.blob(); })
+    // 同上：大目录打包很慢，必须让调用方能禁用按钮。
+    return api.request('GET', url).then(api.ensureOk).then(function (resp) { return resp.blob(); })
       .then(function (blob) {
         var objURL = URL.createObjectURL(blob);
         var a = document.createElement('a');
@@ -752,10 +770,11 @@
 
   function archiveSelected() {
     var items = selectedFiles();
-    if (!items.length) { return; }
+    if (!items.length) { return Promise.resolve(); }
     var files = items.map(function (it) { return it.rel; });
     toast('info', '正在打包 ' + files.length + ' 项…');
-    api.request('POST', '/api/archive', {
+    // **返回 Promise**：批量打包可能几十秒（服务端现场打 tar.gz），按钮的在途保护依赖它。
+    return api.request('POST', '/api/archive', {
       body: new TextEncoder().encode(JSON.stringify({ files: files })),
       contentType: 'application/json'
     }).then(api.ensureOk).then(function (resp) { return resp.blob(); })
@@ -873,7 +892,8 @@
       });
     }
     var br = el('v2-batch-rename'); if (br) { br.addEventListener('click', batchRenameSelected); }
-    var ba = el('v2-batch-archive'); if (ba) { ba.addEventListener('click', archiveSelected); }
+    var ba = el('v2-batch-archive');
+    if (ba) { ba.addEventListener('click', guardArchive(ba, archiveSelected)); }
     var batch = el('v2-batch-delete');
     if (batch) {
       batch.addEventListener('click', function () {
@@ -951,7 +971,7 @@
         var act = b.getAttribute('data-action');
         if (act === 'detail' && window.v2inspector) { window.v2inspector.open(name); return; }
         if (act === 'download' && window.v2preview) { window.v2preview.download(name); return; }
-        if (act === 'archive') { archiveDir(name); return; }
+        if (act === 'archive') { guardArchive(b, function () { return archiveDir(name); })(); return; }
         if (act === 'delete') { doDelete(name, info.isDir, info.checksum); }
         if (act === 'rename') { doRename(name, info.checksum, info.isDir); }
       });

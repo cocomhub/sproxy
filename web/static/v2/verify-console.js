@@ -117,16 +117,46 @@
 
   }
 
+  /** 播报出口（唯一实现在 v2dom.announce）。 */
+  function announce(text) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.announce) { d.announce(text); }
+  }
+
   function run() {
     banner('');
     var vol = ((el('v2-vf-volume') || {}).value || '').trim();
     var body = new TextEncoder().encode(JSON.stringify({ volume: vol, force: true }));
     var btn = el('v2-vf-run');
-    if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '巡检中…';
+      // 巡检会重算每个台账文件的 SHA-256（大卷数分钟），读屏需要知道「正在忙」。
+      btn.setAttribute('aria-busy', 'true');
+    }
     api.json('POST', '/api/verify', { body: body, contentType: 'application/json' })
-      .then(function (resp) { render(normalizeReport(resp)); })
+      .then(function (resp) {
+        var rep = normalizeReport(resp);
+        render(rep);
+        // 结果是**整块替换**（KPI + 明细）：焦点与文档都没变 ⇒ 不播报的话读屏用户不知道跑完了。
+        // 被跳过（并发中）时**不说「完成」**：那是另一份空报告，说完成等于撒谎。
+        // 文案用**整句模板 + 命名占位符**（不拼接）：中英语序不同，拼接会在英文模式留下中文碎片。
+        var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+        var say = function (tpl, params) { announce((I && I.tp) ? I.tp(tpl, params) : tpl); };
+        if (isSkippedReport(rep)) {
+          say('巡检被跳过：已有一次巡检在进行中');
+        } else if (rep.skipped) {
+          say('巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}，跳过租户 {{skip}}',
+            { n: rep.total, ok: rep.ok, bad: rep.mismatched.length, miss: rep.missing.length, skip: rep.skipped });
+        } else {
+          say('巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}',
+            { n: rep.total, ok: rep.ok, bad: rep.mismatched.length, miss: rep.missing.length });
+        }
+      })
       .catch(function (e) { banner(errText(e, '巡检'), 'warn', errTech(e)); })
-      .then(function () { if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; } });
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; btn.removeAttribute('aria-busy'); }
+      });
   }
 
   var inited = false;

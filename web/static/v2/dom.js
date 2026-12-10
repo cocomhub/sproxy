@@ -311,7 +311,19 @@
     if (sub) { sub.textContent = tr(hint.subtext); }
   }
 
-  return { el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
+  /**
+   * announce 向读屏播报一条状态（写入壳层的 `#v2-live`，`role=status aria-live=polite`）。
+   *
+   * 为什么收敛到这里（2026-12-10）：`console.js` / `keyboard.js` / `preview.js` / `shell.js`
+   * 各写了一份「取 #v2-live 再赋 textContent」——同一语义 5 份实现，任一处想加「播报去抖 /
+   * 清空 / 语言切换重播」都得改 5 遍，且容易漏（新视图会再抄一份）。
+   */
+  function announce(text) {
+    var live = el('v2-live');
+    if (live) { live.textContent = String(text == null ? '' : text); }
+  }
+
+  return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
     markRefocus: markRefocus, applyRefocus: applyRefocus,
     scrollListIntoView: scrollListIntoView,

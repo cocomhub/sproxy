@@ -184,7 +184,7 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--text-3); }
 .crumbs { display: flex; align-items: center; gap: 2px; font-size: 13px; color: var(--text-2); flex-wrap: wrap; }
-.crumbs a { color: var(--text-2); text-decoration: none; padding: 2px 5px; border-radius: 4px; }
+.crumbs a { color: var(--text-2); text-decoration: none; padding: 5px 6px; border-radius: 4px; }
 .crumbs a:hover { background: var(--surface-hover); color: var(--text); }
 .crumbs a[aria-current="page"] { color: var(--text); font-weight: 600; }
 /* 深层路径的「…」折叠按钮：与面包屑同级、可点、键盘可达。 */
@@ -193,6 +193,9 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .crumbs .crumb-more:hover { background: var(--surface-hover); color: var(--text); }
 /* 单段极长（100+ 字符 ASCII / 长中文）时必须能断开，否则整行被撑宽挤走其它元素。 */
 .crumbs a, .crumbs .crumb-more { overflow-wrap: anywhere; }
+/* 表格里的名称链接是「打开」的主入口 ⇒ 命中高度 ≥24（WCAG 2.5.8）。
+   视觉不变：上下 padding 用负 margin 抵掉，行高仍由单元格 padding 决定。 */
+.table td.name a, .table td a.mono { display: inline-block; padding: 5px 0; margin: -5px 0; }
 .table a { color: var(--text); text-decoration: none; }
 .table a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .table tr.is-dir a { font-weight: 600; }
@@ -349,6 +352,12 @@ body.pv-open, body.dr-open { overflow: hidden; }
 [data-rail-collapsed="true"] .rail-grp-h { padding: 0; margin: 8px 6px; height: 1px; background: var(--border); font-size: 0; }
 [data-rail-collapsed="true"] .rail-item { justify-content: center; padding: 7px 0; }
 [data-rail-collapsed="true"] .rail-collapse { transform: rotate(180deg); }
+/* 可点 pill（如「自动刷新 5s」）作为按钮时命中高度要 ≥24（WCAG 2.5.8）；
+   之前是 22px（文字 12px + 2×4 padding），鼠标/触屏都偏小。 */
+.pill[role="button"] { min-height: 24px; }
+/* 表单里的复选框标签：控件本身 13px，命中目标落在 label 上 ⇒ label 至少 24 高。 */
+.form-grid .check, .dr-check { min-height: 24px; }
+
 /* 窄屏：左栏变抽屉（遮罩 + 焦点陷阱 + Esc 关闭由 console-nav.js 处理）。 */
 .rail-toggle { display: none; }
 .rail-backdrop { position: fixed; inset: 0; z-index: 58; background: rgba(0, 0, 0, .42); }
