@@ -557,6 +557,9 @@ func (s *Service) importOneFile(ic *importEntryCtx) error {
 	if cerr != nil {
 		return cerr
 	}
+	if s.localFileExists == nil {
+		return errNotWired // 未注入（零值 Service）：显式报错而非 panic
+	}
 	exists, err := s.localFileExists(probeVol, ic.owner, "user/"+userRel)
 	if err != nil {
 		return err
