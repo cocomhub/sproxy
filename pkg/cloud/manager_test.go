@@ -533,7 +533,10 @@ func TestCloudDownloadManager_SubmitAndStart_Sync(t *testing.T) {
 func TestCloudDownloadManager_SubmitAndStart_Async(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
 	t.Parallel()
-	content := make([]byte, 30*1024*1024) // 30MB > 20MB threshold
+	// 只验证「超过同步阈值 ⇒ 走异步」，与**绝对大小**无关：阈值与负载同比缩小
+	// （30MB 负载在 `t.Parallel()` 全包并发时是纯 CPU/IO 抢占源，实测把本用例从
+	// 0.2s 拖到 8s+，并让同包其它用例在 2 核 CI 上超时）。
+	content := make([]byte, 2*1024*1024) // 2MB > 1MB threshold
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content)))
 		if _, err := w.Write(content); err != nil {
@@ -545,7 +548,7 @@ func TestCloudDownloadManager_SubmitAndStart_Async(t *testing.T) {
 	dir := t.TempDir()
 	sm := capacity.NewStorageManager(dir, 10*1024*1024*1024, nil, testLogger())
 	cfg := &CloudDownloadConfig{
-		SyncThreshold: 20 * 1024 * 1024,
+		SyncThreshold: 1 * 1024 * 1024,
 		MaxConcurrent: 3,
 		TaskTTL:       24 * time.Hour,
 		AllowPrivate:  true,
