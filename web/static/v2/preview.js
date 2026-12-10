@@ -53,6 +53,20 @@
     if (f) { f.hidden = !on; }
   }
 
+  /**
+   * setTitle 设置预览标题（文本 + `title`）。
+   *
+   * 为什么两处都写（2026-12-11）：长文件名（实测 127 字符）在 1400px 下仍会被裁掉 ——
+   * 标题是「这是哪个文件」的唯一线索，必须能看全：CSS 允许换行，`title` 供悬停快速确认。
+   */
+  function setTitle(name) {
+    var t = el('v2-pv-title');
+    if (!t) { return; }
+    t.textContent = name;
+    t.title = name;
+    t.setAttribute('data-i18n-skip', '');   // 文件名是数据，不参与翻译
+  }
+
   function resetStage() {
     var img = el('v2-pv-img'), video = el('v2-pv-video'), text = el('v2-pv-text'), msg = el('v2-pv-msg');
     img.hidden = true; img.removeAttribute('src'); img.alt = '';
@@ -153,7 +167,7 @@
     var rel = f.resolveRel(sub, name, !!(view().search && view().search()));
     syncCredGlobals();
     resetStage();
-    el('v2-pv-title').textContent = name;
+    setTitle(name);
     el('v2-pv-meta').textContent = (file.volume || '') + (file.isDir ? ' · 目录' : ' · ' + f.formatSize(file.size));
     var overlay = el('v2-preview');
     enterModal(overlay);
@@ -211,7 +225,7 @@
     state.name = name;
     syncCredGlobals();
     resetStage();
-    el('v2-pv-title').textContent = name;
+    setTitle(name);
     el('v2-pv-meta').textContent = '云端任务 · ' + rel;
     var overlay = el('v2-preview');
     enterModal(overlay);

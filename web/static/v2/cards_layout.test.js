@@ -32,7 +32,8 @@ test('名称与操作跨整行（按类名而不是列序号，三张表列数�
 test('三张表都标记名称单元格为 .name', () => {
   assert.match(files, /nameTd\.className = 'clip name'/);
   assert.match(cloud, /nameTd\.className = 'clip mono name'/);
-  assert.match(trash, /name\.className = 'mono name'/);
+  // 回收站名称同时带 `clip`（长 rel 路径必须能断行，见 longtext_wrap.test.js）。
+  assert.match(trash, /name\.className = 'mono name clip'/);
 });
 
 test('长文本可断行（文件名/任务名不会把卡片撑出屏幕）', () => {

@@ -473,8 +473,11 @@
               <div id="v2-cs-issues-state" class="banner" hidden role="status"></div>
               <div class="card">
                 <table class="table cards-narrow">
-                  <thead><tr><th scope="col" style="width:130px">类型</th><th scope="col" style="width:110px">卷</th><th scope="col">路径 / 说明</th>
-                    <th scope="col" style="width:70px" class="r">尝试</th><th scope="col" style="width:120px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:150px"></th></tr></thead>
+                  <!-- 列宽（2026-12-11 实测重排）：动作列原来声明 150px，但四个按钮实际要 ~310px，
+                       auto 布局只能从「路径/说明」里抢 ⇒ 路径被压到 223px、一行事项高达 312px。
+                       现在动作列 `width:1%` + nowrap（收缩到内容宽），路径列拿到剩余全部空间。 -->
+                  <thead><tr><th scope="col" style="width:110px">类型</th><th scope="col" style="width:90px">卷</th><th scope="col">路径 / 说明</th>
+                    <th scope="col" style="width:64px" class="r">尝试</th><th scope="col" style="width:110px">最近</th><th scope="col" style="width:100px">状态</th><th scope="col" style="width:1%"></th></tr></thead>
                   <tbody id="v2-cs-issues"></tbody>
                 </table>
                 <div class="empty" id="v2-cs-issues-empty" hidden><b>暂无待处理事项</b>
