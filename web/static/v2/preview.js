@@ -55,8 +55,10 @@
 
   function resetStage() {
     var img = el('v2-pv-img'), video = el('v2-pv-video'), text = el('v2-pv-text'), msg = el('v2-pv-msg');
-    img.hidden = true; img.removeAttribute('src');
+    img.hidden = true; img.removeAttribute('src'); img.alt = '';
     video.hidden = true; video.pause(); video.removeAttribute('src'); video.load();
+    // 切换文件时必须清掉上一个文件的可访问名（否则读屏会把 A 的名字念成 B 的）。
+    video.removeAttribute('aria-label');
     text.hidden = true; text.textContent = '';
     msg.hidden = true; msg.textContent = '';
   }
@@ -171,8 +173,11 @@
     if (imageType || (window.isBrowserPlayable && window.isBrowserPlayable(name))) {
       signedUrl(rel, file.volume).then(function (url) {
         state.url = url;
-        if (imageType) { img.src = url; img.hidden = false; return; }
-        video.src = url; video.hidden = false; video.play().catch(function () { /* 自动播放被拒 */ });
+        if (imageType) { img.src = url; img.hidden = false; img.alt = name || ''; return; }
+        video.src = url; video.hidden = false;
+        // 可访问名：读屏聚焦到 <video> 时至少报得出「这是哪个文件」（此前 aria-label 为空）。
+        video.setAttribute('aria-label', name || '');
+        video.play().catch(function () { /* 自动播放被拒 */ });
       }).catch(function (e) { msg.hidden = false; msg.textContent = '无法生成预览链接：' + (e.message || e); });
       return;
     }
@@ -228,8 +233,11 @@
       window.withUrlSig(baseQuery).then(function (signed) {
         var url = '/download?' + signed;
         state.url = url;
-        if (imageType) { img.src = url; img.hidden = false; return; }
-        video.src = url; video.hidden = false; video.play().catch(function () { /* 自动播放被拒 */ });
+        if (imageType) { img.src = url; img.hidden = false; img.alt = name || ''; return; }
+        video.src = url; video.hidden = false;
+        // 可访问名：读屏聚焦到 <video> 时至少报得出「这是哪个文件」（此前 aria-label 为空）。
+        video.setAttribute('aria-label', name || '');
+        video.play().catch(function () { /* 自动播放被拒 */ });
       }).catch(function (e) { msg.hidden = false; msg.textContent = '无法生成预览链接：' + (e.message || e); });
       return;
     }

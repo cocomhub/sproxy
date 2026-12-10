@@ -110,8 +110,14 @@
   function val(id) { var n = el(id); return n ? n.value : ''; }
   function checked(id) { var n = el(id); return n ? n.checked : false; }
 
+  // bannerSeq：每次写横幅自增。`load()` 是异步的，若它早于一次**更新的**动作（如保存失败的
+  // 校验错误）发起、却在其后落地，就会用「有未保存的改动…」覆盖掉更新的错误提示
+  // （实测 e2e：非法值的字段错误被这句覆盖 ⇒ 用户看不到真正原因）。用序号做「谁更新」判据。
+  var bannerSeq = 0;
+
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
   function banner(text, kind, tech) {
+    bannerSeq += 1;
     if (window.v2banner) { window.v2banner.show(el('v2-cfg-state'), text, { kind: kind, tech: tech }); return; }
     var box = el('v2-cfg-state');
     if (!box) { return; }
@@ -190,11 +196,14 @@
 
   function load(force) {
     var tok = latestToken('config');
+    var seqAtStart = bannerSeq;
     api.json('GET', '/api/config')
       .then(function (cfg) {
         if (tok.stale()) { return; }
         if (!configPrefillAllowed(force)) {
           // 用户有未保存改动 ⇒ 保留输入，并明确告知「没有把服务端值刷进来」。
+          // 但若本次加载**发起之后**已有更新的横幅（例如刚发生的保存校验错误），不能覆盖它。
+          if (bannerSeq !== seqAtStart) { return; }
           banner('有未保存的改动，已保留你的输入（点「重新载入」可丢弃改动并刷新）', 'warn');
           return;
         }
