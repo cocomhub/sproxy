@@ -23,6 +23,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
+
 	_ "github.com/cocomhub/sproxy/pkg/tunnel/xfer/builtin" // 注册内置 tcp 传输
 )
 
@@ -58,27 +59,11 @@ func TestRelayStart_TCPTransport_NoWS_RelayDial(t *testing.T) {
 	}
 }
 
-// startTestEchoServer 起一个回显 TCP 服务（io.Copy 双向回写），返回其监听地址。
+// startTestEchoServer 起回环 TCP echo 服务并返回地址 —— 唯一实现：`testutil.StartEchoServer`
+// （7 个包此前各写一份，相似度 0.95+）。
 func startTestEchoServer(t *testing.T) string {
 	t.Helper()
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = echoLn.Close() })
-	go func() {
-		for {
-			c, aerr := echoLn.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(cn net.Conn) {
-				defer cn.Close()
-				_, _ = io.Copy(cn, cn)
-			}(c)
-		}
-	}()
-	return echoLn.Addr().String()
+	return testutil.StartEchoServer(t)
 }
 
 // startTestHubTCP 起一个仅裸 TCP（无 WS）的 hub（SproxySig 准入），返回路由表与地址。

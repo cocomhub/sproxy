@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/testutil"
 	"github.com/cocomhub/sproxy/pkg/tunnel"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
@@ -1005,28 +1006,11 @@ func assertURLValidationCase(t *testing.T, backend *httptest.Server, gotPath, go
 	closeAcceptedStream(streamCh)
 }
 
-// startEchoServer 启动一个 127.0.0.1 TCP echo 服务（每个连接读多少回写多少，
-// 读到 FIN 后关闭），返回监听地址。测试结束自动关闭。
+// startEchoServer 起回环 TCP echo 服务并返回地址 —— 唯一实现：`testutil.StartEchoServer`
+// （7 个包此前各写一份，相似度 0.95+）。
 func startEchoServer(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, aerr := ln.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_, _ = io.Copy(c, c)
-			}(conn)
-		}
-	}()
-	return ln.Addr().String()
+	return testutil.StartEchoServer(t)
 }
 
 // readFullWithTimeout 在 goroutine 中执行 io.ReadFull；超时则关闭流解除读阻塞并返回
