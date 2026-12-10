@@ -20,26 +20,14 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
-// scanPlaintext 递归扫描 dir，返回包含 needle 的文件路径（用于断言「盘上无明文」）。
+// scanPlaintext 递归找「内容包含 needle」的文件 —— 唯一实现：`testutil.FindFilesContaining`
+// （与 pkg/server 的 scanLedgerPlaintext 此前逐字相同）。
 func scanPlaintext(t *testing.T, dir, needle string) []string {
 	t.Helper()
-	var hits []string
-	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil //nolint:nilerr // 遍历容错：只关心是否出现明文
-		}
-		b, rerr := os.ReadFile(p)
-		if rerr != nil {
-			return nil
-		}
-		if bytes.Contains(b, []byte(needle)) {
-			hits = append(hits, p)
-		}
-		return nil
-	})
-	return hits
+	return testutil.FindFilesContaining(t, dir, needle)
 }
 
 func TestCloudState_EncryptedVolumeCiphertextAndRecover(t *testing.T) {
