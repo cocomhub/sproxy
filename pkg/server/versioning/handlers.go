@@ -168,7 +168,7 @@ func (s *Service) BuildVersionList(w http.ResponseWriter, owner, remotePath, rel
 	if len(entries) == 0 {
 		// **卷感知**可见性判据（缺陷修复，2026-10-21）：此前只用 `locateOwnerFile`（本地卷）
 		// ⇒ 外部卷（含 secretdata 加密卷）上的文件即使存在也 404（与分享面同一根因）。
-		_, fileFound := s.resolveOwnerSource(context.Background(), owner, rel, "")
+		_, fileFound := s.locateSource(context.Background(), owner, rel, "")
 		if !fileFound && !s.allowsDefaultVolume(owner) {
 			sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 			return nil, false
@@ -334,6 +334,12 @@ func (s *Service) ResolveVersionRestoreTarget(w http.ResponseWriter, r *http.Req
 // （可能与其 home 卷不同），与并发 move（复制→删源）共用同 rel 锁——无锁时 move 删源后
 // restore 可能把文件写回源卷，与目标卷副本并存（AD-4 破坏）；持锁后并发 move 期间 409。
 func (s *Service) AcquireVersionFileLock(w http.ResponseWriter, r *http.Request, owner, targetRel, remotePath, auditAction string) (func(), bool) {
+	// nil 安全（判据 39/42）：锁能力未注入 ⇒ **fail-closed 503**，绝不「静默无锁」继续
+	// （版本恢复/删除与并发 move 共用同 rel 锁，无锁会破坏 AD-4 不变式）。
+	if s == nil || s.lockFile == nil {
+		sendJSON(w, resp{Success: false, Message: msgVersionServiceUnavailable}, http.StatusServiceUnavailable)
+		return nil, false
+	}
 	release, locked := s.lockFile(owner, targetRel)
 	if !locked {
 		s.audit(r.Context(), Record{
@@ -554,6 +560,11 @@ func (s *Service) SettleRestoreQuota(scope *quota.Scope, pool *quota.Pool, res, 
 // updateRestoredChecksum 计算恢复后文件的 checksum 并写入 per-tenant store（key = user
 // 桶相对路径）；计算失败记审计 + 500 并返回 ok=false。
 func (s *Service) UpdateRestoredChecksum(w http.ResponseWriter, r *http.Request, dstRoot *storage.Root, dstVol, targetRel, remotePath, versionIDStr string) (string, bool) {
+	// nil 安全（判据 42）：摘要能力未注入 ⇒ 视为「算不出摘要」按 500 处理（不 panic）。
+	if s == nil || s.fileChecksum == nil {
+		sendJSON(w, resp{Success: false, Message: "计算文件校验和失败"}, http.StatusInternalServerError)
+		return "", false
+	}
 	checksum, err := s.fileChecksum(dstRoot, targetRel)
 	if err != nil {
 		s.audit(r.Context(), Record{
