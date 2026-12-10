@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/volumectx"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/spf13/cobra"
 )
@@ -78,11 +79,39 @@ func loadDownloadManifest(file string) ([]downloadManifestEntry, error) {
 	return out, nil
 }
 
+// resolveManifestRemote 归一清单里的一条 remote：
+//
+//   - 纯路径（无 `:/`）⇒ 原样（走当前卷）；
+//   - 卷 URI（`<卷>:/<路径>`）⇒ 卷必须等于当前卷（当前卷空 ⇒ 报错，避免静默落到默认卷）；
+//     返回纯路径。
+//
+// 为什么必须校验（2026-12-10 真机）：清单模式无位置参数 ⇒ 卷上下文只能来自 `--volume`/cd。
+// 若清单写了别的卷而命令卷不同，服务端会在当前卷上 404（用户以为文件丢了）。
+func resolveManifestRemote(remote, currentVolume string) (string, error) {
+	vol, p, ok := splitVolumeURI(remote)
+	if !ok {
+		// 纯路径：清单语义是**卷内相对路径**（去掉前导 `/`，避免被当成绝对路径另行解析）。
+		return strings.TrimPrefix(remote, "/"), nil
+	}
+	if currentVolume == "" {
+		return "", fmt.Errorf("清单条目 %q 指定了卷 %q，但命令未设置卷；请加 `--volume %s` 或在清单里使用纯路径", remote, vol, vol)
+	}
+	if vol != currentVolume {
+		return "", fmt.Errorf("清单条目 %q 的卷 %q 与当前卷 %q 不一致；请按卷拆分清单或改 `--volume`", remote, vol, currentVolume)
+	}
+	return strings.TrimPrefix(p, "/"), nil
+}
+
 // manifestTargets 把清单条目转成下载目标（补全缺省 local、建父目录）。
-func manifestTargets(entries []downloadManifestEntry) ([]localTarget, error) {
+func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]localTarget, error) {
 	out := make([]localTarget, 0, len(entries))
 	want := make(map[string]string, len(entries)) // local → remote（冲突检测）
 	for _, e := range entries {
+		rp, rerr := resolveManifestRemote(e.Remote, currentVolume)
+		if rerr != nil {
+			return nil, rerr
+		}
+		e.Remote = rp
 		local := e.Local
 		if local == "" {
 			local = filepath.FromSlash(path.Base(e.Remote))
@@ -103,12 +132,13 @@ func manifestTargets(entries []downloadManifestEntry) ([]localTarget, error) {
 }
 
 // runManifestDownload 按清单并发下载（复用递归下载的并发/汇总实现）。
-func runManifestDownload(_ *cobra.Command, ios cli.IOStreams, svc remoteDownloader, manifestPath string, jobs int, withMeta bool) error {
+func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, manifestPath string, jobs int, withMeta bool) error {
 	entries, err := loadDownloadManifest(manifestPath)
 	if err != nil {
 		return err
 	}
-	items, terr := manifestTargets(entries)
+	curVol, _ := volumectx.From(cmd.Context())
+	items, terr := manifestTargets(entries, curVol)
 	if terr != nil {
 		return terr
 	}

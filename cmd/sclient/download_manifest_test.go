@@ -66,7 +66,7 @@ func TestManifestTargets_DefaultsAndConflicts(t *testing.T) {
 	items, err := manifestTargets([]downloadManifestEntry{
 		{Remote: "jav/a/x.mp4"},
 		{Remote: "jav/b/y.mp4", Local: filepath.Join(dir, "sub", "y.mp4")},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("manifestTargets: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestManifestTargets_DefaultsAndConflicts(t *testing.T) {
 	if _, err := manifestTargets([]downloadManifestEntry{
 		{Remote: "a/z.mp4", Local: "same.mp4"},
 		{Remote: "b/z.mp4", Local: "./same.mp4"},
-	}); err == nil || !strings.Contains(err.Error(), "同一本地路径") {
+	}, ""); err == nil || !strings.Contains(err.Error(), "同一本地路径") {
 		t.Fatalf("本地路径冲突应报错：%v", err)
 	}
 }
@@ -193,5 +193,37 @@ func TestDownloadViaManifestIfRequested_BranchOrder(t *testing.T) {
 	}
 	if len(f.got) != 1 || f.got[0] != "r1" {
 		t.Fatalf("清单项未执行：%v", f.got)
+	}
+}
+
+// TestResolveManifestRemote_VolumeScope 锁定清单的卷边界（2026-12-10 真机 404 教训）：
+// 清单模式无位置参数 ⇒ 卷只能来自 --volume/cd；清单里写别的卷必须**报错**，
+// 否则请求会打到当前卷（用户看到 404 以为文件丢了）。
+func TestResolveManifestRemote_VolumeScope(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		remote  string
+		cur     string
+		want    string
+		wantErr string
+	}{
+		{"纯路径-有卷", "jav/a.txt", "vaultlocal", "jav/a.txt", ""},
+		{"纯路径-无卷", "jav/a.txt", "", "jav/a.txt", ""},
+		{"同卷URI", "vaultlocal:/jav/a.txt", "vaultlocal", "jav/a.txt", ""},
+		{"跨卷URI", "other:/jav/a.txt", "vaultlocal", "", "不一致"},
+		{"有URI无卷", "vaultlocal:/jav/a.txt", "", "", "--volume vaultlocal"},
+	}
+	for _, c := range cases {
+		got, err := resolveManifestRemote(c.remote, c.cur)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("%s：err=%v，期望包含 %q", c.name, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Fatalf("%s：got (%q,%v)，期望 %q", c.name, got, err, c.want)
+		}
 	}
 }
