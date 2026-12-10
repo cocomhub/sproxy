@@ -585,6 +585,9 @@ secretdata 等）经**卷状态缓存**（`volumestate`，TTL=0 + 写穿 + `volu
 
 > additive 字段（2026-12-10）：本地卷额外返回 `tags` / `total_sha256` / `size`（供本地 meta 侧车
 > 判断归属与展示标签）；缺失时省略——旧客户端不受影响。
+>
+> 去冗余（2026-12-10）：标签的存储形态是 `extra.tags`，对外投影只保留**顶层 `tags`** ⇒
+> 响应里的 `extra` 会**剔除 `tags` 键**（避免同一事实两份、且可能与合并结果不一致）。
 
 ### GET /api/tags
 
