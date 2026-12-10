@@ -23,8 +23,8 @@ func TestMetaSidecar_RoundTrip(t *testing.T) {
 	if sc, err := loadSidecarMeta(local); err != nil || sc != nil {
 		t.Fatalf("无侧车应返回 (nil,nil)：%v %v", sc, err)
 	}
-	want := sidecarMeta{Extra: map[string]any{"code": "EXAMPLE-001"},
-		Tags: []string{"t1", "t2"}, SourceSHA256: "abc", SourceSize: 1}
+	want := sidecarMeta{Extra: map[string]any{"code": "EXAMPLE-001", "tags": []any{"t1", "t2"}},
+		SourceSHA256: "abc", SourceSize: 1}
 	if err := writeSidecarMeta(local, want); err != nil {
 		t.Fatalf("writeSidecarMeta: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestMetaSidecar_RoundTrip(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("loadSidecarMeta: %v %v", got, err)
 	}
-	if got.Extra["code"] != "EXAMPLE-001" || len(got.Tags) != 2 || got.SourceSize != 1 {
+	if got.Extra["code"] != "EXAMPLE-001" || len(got.sidecarTags()) != 2 || got.SourceSize != 1 {
 		t.Fatalf("往返不一致：%+v", got)
 	}
 	// 不应残留 tmp 文件。
@@ -153,4 +153,43 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatalf("marshal: %v", err)
 	}
 	return string(b)
+}
+
+// TestSidecar_LegacyTopLevelTagsMigrated 锁定旧侧车格式兼容：
+// 旧文件是 `{"extra":{...},"tags":[...]}` ⇒ 读取时 tags 合并进 extra.tags（统一形态），
+// 写回后不再有顶层 tags（迁移幂等、不丢标签）。
+func TestSidecar_LegacyTopLevelTagsMigrated(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "old.bin")
+	writeFileT(t, local, "x")
+	legacy := `{"extra":{"code":"EXAMPLE-9","tags":["b"]},"tags":["a","b"]}`
+	writeFileT(t, sidecarPathFor(local), legacy)
+
+	sc, err := loadSidecarMeta(local)
+	if err != nil || sc == nil {
+		t.Fatalf("loadSidecarMeta: %v %v", sc, err)
+	}
+	if got := sc.sidecarTags(); len(got) != 2 || got[0] != "b" || got[1] != "a" {
+		// 去重保序（b 先出现在 extra，a 来自顶层）；顺序不排序，仅去重。
+		t.Fatalf("旧顶层 tags 未合并：%v", got)
+	}
+	if sc.LegacyTags != nil {
+		t.Fatalf("迁移后应清空 LegacyTags：%v", sc.LegacyTags)
+	}
+	// 写回 ⇒ 新格式（无顶层 tags）。
+	if werr := writeSidecarMeta(local, *sc); werr != nil {
+		t.Fatalf("writeSidecarMeta: %v", werr)
+	}
+	raw, rerr := os.ReadFile(sidecarPathFor(local))
+	if rerr != nil {
+		t.Fatalf("读侧车: %v", rerr)
+	}
+	if strings.Contains(string(raw), `"tags": [
+    "a"`) {
+		t.Fatalf("写回后不应保留顶层 tags：%s", raw)
+	}
+	if !strings.Contains(string(raw), `"extra"`) {
+		t.Fatalf("应保留 extra：%s", raw)
+	}
 }

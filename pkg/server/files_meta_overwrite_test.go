@@ -229,8 +229,9 @@ func TestLocalMetaPolicy_UpdateMetaTags(t *testing.T) {
 		t.Fatalf("UpdateMetaTags: %v", err)
 	}
 	fm := readMetaProbe(t, p, ctx, root, rel)
-	if len(fm.Tags) != 2 || fm.Tags[0] != "red" || fm.Tags[1] != "hot" {
-		t.Fatalf("Tags = %v, want [red hot]", fm.Tags)
+	// 统一存储：有效标签经 EffectiveTags 读取（按字典序规范化）。
+	if got := meta.EffectiveTags(fm); len(got) != 2 || got[0] != "hot" || got[1] != "red" {
+		t.Fatalf("Tags = %v, want [hot red]", got)
 	}
 	// 其它字段必须原样保留（打标不得破坏校验基线）。
 	if fm.TotalSHA256 != before.TotalSHA256 || fm.Size != before.Size {
@@ -244,8 +245,8 @@ func TestLocalMetaPolicy_UpdateMetaTags(t *testing.T) {
 	if err := p.UpdateMetaTags(ctx, "alice", root, rel, nil); err != nil {
 		t.Fatalf("UpdateMetaTags(nil): %v", err)
 	}
-	if fm2 := readMetaProbe(t, p, ctx, root, rel); len(fm2.Tags) != 0 {
-		t.Fatalf("清空后 Tags 应为空, got %v", fm2.Tags)
+	if fm2 := readMetaProbe(t, p, ctx, root, rel); len(meta.EffectiveTags(fm2)) != 0 {
+		t.Fatalf("清空后 Tags 应为空, got %v", meta.EffectiveTags(fm2))
 	}
 
 	// meta 缺失 ⇒ 拒绝（无内容基线，不得凭空造 meta）。
@@ -298,7 +299,7 @@ func TestWriteMeta_OverwriteKeepsTags(t *testing.T) {
 	if uerr != nil {
 		t.Fatalf("Unmarshal: %v", uerr)
 	}
-	if len(fm.Tags) != 2 || fm.Tags[0] != "important" || fm.Tags[1] != "keep" {
-		t.Fatalf("覆盖写后标签必须保留, got %v（标签是文件级属性，不属于内容版本）", fm.Tags)
+	if got := meta.EffectiveTags(fm); len(got) != 2 || got[0] != "important" || got[1] != "keep" {
+		t.Fatalf("覆盖写后标签必须保留, got %v（标签是文件级属性，不属于内容版本）", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -420,8 +421,18 @@ func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *cl
 		ios.WriteErrLine("提示：文件已下载，但读取 meta 失败（%v），未写侧车", err)
 		return fmt.Errorf("读取 meta 失败（文件已下载）: %w", err)
 	}
-	sc := sidecarMeta{Extra: info.Extra, Tags: info.Tags, SourceSHA256: info.TotalSHA256, SourceSize: info.Size}
-	if len(sc.Extra) == 0 && len(sc.Tags) == 0 {
+	extra := map[string]any{}
+	maps.Copy(extra, info.Extra)
+	// 统一形态：标签只存 extra.tags（服务端 tags 是有效标签，可能来自历史 FileMeta.Tags）。
+	if tags := info.Tags; len(tags) > 0 {
+		vals := make([]any, len(tags))
+		for i, t := range tags {
+			vals[i] = t
+		}
+		extra["tags"] = vals
+	}
+	sc := sidecarMeta{Extra: extra, SourceSHA256: info.TotalSHA256, SourceSize: info.Size}
+	if len(sc.Extra) == 0 {
 		ios.WriteErrLine("提示：该文件无 meta（无 extra/tags），未写侧车")
 		return nil
 	}

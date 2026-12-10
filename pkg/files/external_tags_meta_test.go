@@ -42,8 +42,9 @@ func TestExternalMetaTags_RoundTrip(t *testing.T) {
 		t.Fatalf("fsMetaTags.store: %v", err)
 	}
 	got := b.load(ctx)
-	if len(got) != 2 || got[0] != "remote" || got[1] != "hot" {
-		t.Fatalf("Tags = %v, want [remote hot]", got)
+	// 标签顺序无契约：统一存储后按字典序规范化（与打标接口「自动去重排序」一致）。
+	if len(got) != 2 || got[0] != "hot" || got[1] != "remote" {
+		t.Fatalf("Tags = %v, want [hot remote]", got)
 	}
 	// 校验基线必须原样保留（打标不得破坏校验信息）。
 	raw, err := store.Read(ctx, meta.MetaPath("user/a.txt"))

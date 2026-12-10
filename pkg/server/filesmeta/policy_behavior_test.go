@@ -190,8 +190,9 @@ func TestUpdateMetaTags_WritesAndKeepsExtra(t *testing.T) {
 		t.Fatalf("UpdateMetaTags: %v", err)
 	}
 	after := f.readSidecar("user/d.txt")
-	if len(after.Tags) != 2 || after.Tags[0] != "fav" {
-		t.Fatalf("Tags=%v", after.Tags)
+	// 统一存储：有效标签读 Extra["tags"]（历史 FileMeta.Tags 已不再写入）。
+	if got := meta.EffectiveTags(after); len(got) != 2 || got[0] != "fav" {
+		t.Fatalf("Tags=%v", got)
 	}
 	if after.TotalSHA256 != before.TotalSHA256 {
 		t.Fatal("标签变更不应改动内容哈希")
