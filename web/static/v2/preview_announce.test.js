@@ -15,7 +15,9 @@ test('step 切换后播报位置与文件名（只算非目录文件）', () => 
   assert.match(src, /function announcePos\(\)/);
   assert.match(src, /var files = \(list \|\| \[\]\)\.filter\(function \(x\) \{ return x && !x\.isDir; \}\);/);
   assert.match(src, /var tpl = '第 \{\{i\}\} \/ \{\{n\}\} 个：\{\{name\}\}';/);
-  assert.match(src, /live\.textContent = \(I && I\.tp\) \? I\.tp\(tpl, \{ i: idx \+ 1, n: files\.length, name: state\.name \}\) : tpl;/);
+  // 播报出口统一走 v2dom.announce（缺省退回直写 live 区域）。
+  assert.match(src, /var txt = \(I && I\.tp\) \? I\.tp\(tpl, \{ i: idx \+ 1, n: files\.length, name: state\.name \}\) : tpl;/);
+  assert.match(src, /d\.announce\(txt\)/);
   assert.match(src, /open\(name\);\s*\n\s*announcePos\(\);/);
 });
 
