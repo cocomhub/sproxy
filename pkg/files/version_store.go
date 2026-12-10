@@ -227,7 +227,16 @@ func (s *Service) copyVersionFile(root *storage.Root, fullRel, verRel, userRel, 
 		release()
 		return 0, fmt.Errorf("创建版本文件失败: %w", err)
 	}
-	defer dst.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = dst.Close()
+		}
+	}()
+	cleanup := func() {
+		_ = root.Remove(verRel)
+		release()
+	}
 
 	// 流式计算 checksum：一边复制一边计算 SHA-256，避免重复读取。
 	// 审查 #9 结论（勿再分析）：此处是**单遍**复制+哈希（io.MultiWriter），并无
@@ -238,25 +247,29 @@ func (s *Service) copyVersionFile(root *storage.Root, fullRel, verRel, userRel, 
 	multiWriter := io.MultiWriter(dst, hasher)
 	written, err := io.Copy(multiWriter, src)
 	if err != nil {
-		_ = root.Remove(verRel)
-		release()
+		cleanup()
 		return 0, fmt.Errorf("复制版本文件失败: %w", err)
 	}
 	checksum := hex.EncodeToString(hasher.Sum(nil))
+
+	// 显式 fsync + close 版本文件，确保崩溃时不会丢失已保存的版本；两者都成功后才写
+	// checksumStore——否则 Sync/Close 失败会删除半成品文件，却留下一个指向不存在版本的
+	// checksum 记录（陈旧台账）。
+	if serr := syncVersionOutput(dst); serr != nil {
+		cleanup()
+		return 0, fmt.Errorf("同步版本文件失败: %w", serr)
+	}
+	if cerr := dst.Close(); cerr != nil {
+		cleanup()
+		return 0, fmt.Errorf("关闭版本文件失败: %w", cerr)
+	}
+	closed = true
 
 	// 写入 checksumStore（per-tenant store，key = version/<userRel>/<id>，无 owner 前缀）
 	if cs := s.rt.checksumStore(owner); cs != nil {
 		cs.Set(verRel, checksum)
 	} else {
 		s.rt.logger().Warn("per-tenant checksum store 不可用，跳过版本 checksum 记录", "file_name", userRel)
-	}
-
-	// 显式 fsync 版本文件，确保崩溃时不会丢失已保存的版本
-	// （encWriteCloser 已补 Sync：透传底层文件 fsync）。
-	if serr := syncVersionOutput(dst); serr != nil {
-		_ = root.Remove(verRel)
-		release()
-		return 0, fmt.Errorf("同步版本文件失败: %w", serr)
 	}
 	return written, nil
 }
