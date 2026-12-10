@@ -23,12 +23,70 @@ import (
 const metaSidecarSuffix = ".spxmeta.json"
 
 // sidecarMeta 是侧车文件的磁盘格式（只承载用户可写字段；服务端结构字段如 chunks 不落本地）。
+//
+// 格式统一（2026-12-10 用户裁定「避免冗余」）：**标签只存 `extra.tags`**，不再有顶层 `tags`。
+// 旧版侧车（顶层 tags）读取时合并进 extra（迁移且幂等），写盘始终是新格式。
 type sidecarMeta struct {
 	Extra map[string]any `json:"extra,omitempty"`
-	Tags  []string       `json:"tags,omitempty"`
+	// LegacyTags 只用于**读取旧侧车**（`{"tags":[...]}`）；从不写出。
+	LegacyTags []string `json:"tags,omitempty"`
 	// SourceSHA256 / SourceSize 记录写这份 meta 时的内容摘要（不一致 ⇒ meta 可能过期）。
 	SourceSHA256 string `json:"source_sha256,omitempty"`
 	SourceSize   int64  `json:"source_size,omitempty"`
+}
+
+// normalize 把旧格式的顶层 tags 合并进 extra.tags（统一形态），并清空 LegacyTags。
+func (m *sidecarMeta) normalize() {
+	if len(m.LegacyTags) == 0 {
+		return
+	}
+	if m.Extra == nil {
+		m.Extra = map[string]any{}
+	}
+	vals := make([]any, 0, len(m.LegacyTags)+4)
+	seen := map[string]struct{}{}
+	add := func(t string) {
+		if t == "" {
+			return
+		}
+		if _, ok := seen[t]; ok {
+			return
+		}
+		seen[t] = struct{}{}
+		vals = append(vals, t)
+	}
+	if cur, ok := m.Extra["tags"].([]any); ok {
+		for _, x := range cur {
+			if s, ok := x.(string); ok {
+				add(s)
+			}
+		}
+	}
+	for _, t := range m.LegacyTags {
+		add(t)
+	}
+	m.Extra["tags"] = vals
+	m.LegacyTags = nil
+}
+
+// sidecarTags 返回侧车标签（统一从 extra.tags 取）。
+func (m *sidecarMeta) sidecarTags() []string {
+	if m == nil || m.Extra == nil {
+		return nil
+	}
+	switch tv := m.Extra["tags"].(type) {
+	case []any:
+		out := make([]string, 0, len(tv))
+		for _, x := range tv {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return tv
+	}
+	return nil
 }
 
 // isMetaSidecarPath 判断路径是否为 meta 侧车文件（上传时必须排除）。
@@ -53,7 +111,8 @@ func loadSidecarMeta(local string) (*sidecarMeta, error) {
 	if jerr := json.Unmarshal(b, &m); jerr != nil {
 		return nil, fmt.Errorf("meta 侧车 %s JSON 无效: %w", p, jerr)
 	}
-	if len(m.Extra) == 0 && len(m.Tags) == 0 {
+	m.normalize() // 旧顶层 tags ⇒ extra.tags（统一形态）
+	if len(m.Extra) == 0 {
 		return nil, fmt.Errorf("meta 侧车 %s 既无 extra 也无 tags（空侧车请删除）", p)
 	}
 	return &m, nil

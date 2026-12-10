@@ -139,7 +139,7 @@ func (o uploadOptions) sidecarTagsFor(it uploadItem) ([]string, error) {
 	if sc == nil {
 		return nil, nil
 	}
-	return sc.Tags, nil
+	return sc.sidecarTags(), nil
 }
 
 // runUpload 执行 upload 命令主体。

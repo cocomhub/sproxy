@@ -240,10 +240,8 @@ func (s *Service) getMetaInfoLocal(ctx context.Context, owner, remotePath string
 	}
 	out := make(map[string]any, len(fm.Extra))
 	maps.Copy(out, fm.Extra)
-	tags := make([]string, len(fm.Tags))
-	copy(tags, fm.Tags)
 	return MetaInfo{Extra: out, MTime: fm.MTime, CTime: fm.CTime,
-		Tags: tags, TotalSHA256: fm.TotalSHA256, Size: fm.Size}, nil
+		Tags: meta.EffectiveTags(fm), TotalSHA256: fm.TotalSHA256, Size: fm.Size}, nil
 }
 
 // GetMeta 读取目标文件的自定义元数据 extra（双路定位：本地卷读 meta 桶 sidecar /

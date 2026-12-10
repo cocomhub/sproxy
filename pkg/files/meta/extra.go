@@ -96,6 +96,9 @@ var spec = map[string]FieldSpec{
 	"uncensored":     {Type: "bool"},
 	"has_cn_sub":     {Type: "bool"},
 	"subtitle_files": {Type: "[]string", MaxLen: 1024},
+	// tags 是用户标签（2026-12-10 统一存入 Extra：与原生 meta 卷同形态，消除
+	// FileMeta.Tags / Extra["tags"] 双份存储）。元素规则同打标接口：1-32 字符。
+	"tags": {Type: "[]string", MaxLen: 32},
 }
 
 // ValidateExtra 校验 Extra 对象（使用默认大小上限）。

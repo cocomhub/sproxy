@@ -1517,8 +1517,11 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 `upload --meta-sidecar` / `download --with-meta` 让 meta 与**本地文件绑定**（移动/复制目录时跟随）：
 
 ```json
-{"extra":{"code":"EXAMPLE-001"},"tags":["t1"],"source_sha256":"...","source_size":123}
+{"extra":{"code":"EXAMPLE-001","tags":["t1"]},"source_sha256":"...","source_size":123}
 ```
+
+> 格式统一（2026-12-10）：标签只写在 `extra.tags`（与服务端同形态）。旧侧车的顶层 `tags`
+> 仍可读取（读时合并进 extra，写回即迁移），新写入不再产生顶层 tags。
 
 - 上传：`--meta-sidecar` 读取侧车；`-r` 递归**自动跳过** `*.spxmeta.json`（绝不当内容上传）；
   直接把侧车当参数 ⇒ 报错并指路。

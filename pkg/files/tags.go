@@ -173,20 +173,23 @@ type nativeMetaTags struct {
 	rel  string
 }
 
+// extraTagsKey 是 `meta.TagsExtraKey` 的包内别名（历史引用点；单一事实源在 meta 包）。
+const extraTagsKey = meta.TagsExtraKey
+
 func (b nativeMetaTags) load(ctx context.Context) []string {
 	fm, err := b.prov.FileMeta(ctx, b.rel)
 	if err != nil || fm == nil {
 		return nil
 	}
-	return extraTagsOf(fm.Extra)
+	return meta.EffectiveTags(fm)
 }
 
 func (b nativeMetaTags) store(ctx context.Context, tags []string) error {
 	if len(tags) == 0 {
 		ctx = syncpkg.WithMetaUpdateMode(ctx, syncpkg.MetaUpdateDelete)
-		return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{extraTagsKey: nil})
+		return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{meta.TagsExtraKey: nil})
 	}
-	return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{extraTagsKey: tags})
+	return b.upd.UpdateMetaExtra(ctx, b.rel, map[string]any{meta.TagsExtraKey: tags})
 }
 
 // localMetaTags 用本地卷 meta 桶（`FileMeta.Tags`），带配额记账；meta 缺失时回落 `.tags`。
@@ -203,8 +206,10 @@ func (b localMetaTags) load(ctx context.Context) []string {
 	// 读走 FileMetaPolicy.ReadMetaRaw（与写通道同一 policy，避免第二条读路径）。
 	if p := b.policy; p != nil {
 		if raw, err := p.ReadMetaRaw(ctx, b.root, meta.MetaPath(userRelKey(b.rel))); err == nil {
-			if fm, uerr := meta.Unmarshal(raw); uerr == nil && len(fm.Tags) > 0 {
-				return fm.Tags
+			if fm, uerr := meta.Unmarshal(raw); uerr == nil {
+				if tags := meta.EffectiveTags(fm); len(tags) > 0 {
+					return tags
+				}
 			}
 		}
 	}
@@ -237,7 +242,7 @@ func (b fsMetaTags) load(ctx context.Context) []string {
 	if uerr != nil {
 		return nil
 	}
-	return fm.Tags
+	return meta.EffectiveTags(fm)
 }
 
 func (b fsMetaTags) store(ctx context.Context, tags []string) error {
@@ -250,7 +255,7 @@ func (b fsMetaTags) store(ctx context.Context, tags []string) error {
 	if uerr != nil {
 		return uerr
 	}
-	fm.Tags = tags
+	meta.SetTags(fm, tags)
 	if verr := meta.Validate(fm); verr != nil {
 		return verr
 	}
@@ -303,29 +308,6 @@ func metaAssertProvider(fs syncpkg.FS) (meta.Provider, bool) {
 	p, ok := fs.(meta.Provider)
 	return p, ok
 }
-
-// extraTagsOf 从 Extra map 读 tags（JSON 反序列化后是 []any；容忍 []string）。
-func extraTagsOf(extra map[string]any) []string {
-	if extra == nil {
-		return nil
-	}
-	switch v := extra[extraTagsKey].(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, x := range v {
-			if s, ok := x.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-// extraTagsKey 是「原生 meta Extra」里承载标签的键（secretdata / trusted 等自带 meta 的卷）。
-const extraTagsKey = "tags"
 
 // userRelKey 把纯用户 rel 转成 meta 键空间（含 `user/` 前缀）。
 func userRelKey(rel string) string {

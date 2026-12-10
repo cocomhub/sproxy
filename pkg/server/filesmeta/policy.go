@@ -172,8 +172,10 @@ func inheritOldExtra(ctx context.Context, p Service, root *storage.Root, mrel st
 	if len(oldFM.Extra) > 0 {
 		fm.Extra = oldFM.Extra
 	}
-	if len(oldFM.Tags) > 0 {
-		fm.Tags = oldFM.Tags
+	// 标签统一存 Extra["tags"]（2026-12-10）：旧 sidecar 的 FileMeta.Tags 在此**迁移**，
+	// 否则覆盖写后新 sidecar 会只剩历史字段（写路径不再使用它）。
+	if tags := meta.EffectiveTags(oldFM); len(tags) > 0 {
+		meta.SetTags(fm, tags)
 	}
 }
 
@@ -232,7 +234,8 @@ func (p Service) UpdateMetaTags(ctx context.Context, owner string, root *storage
 	if uerr != nil {
 		return fmt.Errorf("meta: sidecar 损坏，拒绝更新标签: %w", uerr)
 	}
-	fm.Tags = tags
+	// 统一写入口（Extra["tags"]）——不再写历史字段，避免两份可能漂移。
+	meta.SetTags(fm, tags)
 	return p.writeMetaBlob(ctx, owner, root, mrel, fm)
 }
 
