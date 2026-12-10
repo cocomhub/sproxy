@@ -1063,14 +1063,54 @@ func (c *FileClient) List(ctx context.Context, subdirs ...string) ([]FileInfo, e
 		return nil, fmt.Errorf("列出文件失败 (HTTP %d): %s", resp.StatusCode, string(body))
 	}
 
-	var result struct {
-		Files []FileInfo `json:"files"`
-	}
+	var result SearchResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf(errFmtParseResponse, err)
 	}
 
 	return result.Files, nil
+}
+
+// SearchResult 是搜索的**完整结果**（含「不完整」标志）。
+//
+// 为什么必须暴露（2026-12-10）：只返回 `[]FileInfo` 会**丢掉** truncated/partial/failed_volumes
+// ⇒ CLI/脚本无法区分「真的只有这些」与「被预算/超时截断了」（外部卷搜索默认单卷 3s 上限）。
+type SearchResult struct {
+	Files []FileInfo `json:"files"`
+	// Total 是本次返回条数（服务端 total 字段）。
+	Total int `json:"total"`
+	// Partial 表示部分卷失败（failed_volumes 列出）。
+	Partial bool `json:"partial,omitempty"`
+	// FailedVolumes 是读取失败的卷名。
+	FailedVolumes []string `json:"failed_volumes,omitempty"`
+	// Truncated 表示结果**被预算/超时截断**（「没读完」≠「只有这些」）。
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// SearchFull 与 SearchInVolumeTimeout 同参，但返回**完整结果**（含 truncated/partial）。
+func (c *FileClient) SearchFull(ctx context.Context, q, volume string, timeout time.Duration) (SearchResult, error) {
+	path := "/api/files/search?q=" + url.QueryEscape(q)
+	if volume != "" {
+		path += "&volume=" + url.QueryEscape(volume)
+	}
+	if timeout > 0 {
+		path += "&timeout=" + url.QueryEscape(timeout.String())
+	}
+	headers := make(http.Header)
+	resp, err := c.doRequest(ctx, "GET", path, nil, headers)
+	if err != nil {
+		return SearchResult{}, fmt.Errorf(errFmtRequestFailed, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return SearchResult{}, fmt.Errorf("搜索失败 (HTTP %d): %s", resp.StatusCode, string(body))
+	}
+	var result SearchResult
+	if derr := json.NewDecoder(resp.Body).Decode(&result); derr != nil {
+		return SearchResult{}, fmt.Errorf(errFmtParseResponse, derr)
+	}
+	return result, nil
 }
 
 // ListWithPagination 列出文件并返回分页信息。
