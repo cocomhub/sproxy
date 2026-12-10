@@ -33,6 +33,9 @@ const (
 
 	// flagWithMeta 下载后把服务端 meta 写成本地侧车。
 	flagWithMeta = "with-meta"
+
+	// flagDownloadManifest 是批量下载清单（JSONL；每行 remote→local）。
+	flagDownloadManifest = "manifest"
 	// flagExpectChecksum 期望产物 checksum（转存前校验；不一致走 content_mismatch 重试）。
 	flagExpectChecksum = "expect-checksum"
 	// flagFallbackURL 备选源（可重复；主源失败自动切换）。

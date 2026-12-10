@@ -33,7 +33,13 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 			filename 可以包含路径，如 "dir/file.txt" 下载对应子目录下的文件。
 			output 指定本地保存路径，省略时使用文件名。`,
 		// 一次一个文件（第二参数是 output）。3+ 参数此前被**静默忽略**（用户以为批量下载）⇒ 明确报错指路。
-		Args: func(_ *cobra.Command, args []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			if manifest, _ := cmd.Flags().GetString(flagDownloadManifest); manifest != "" {
+				if len(args) > 0 {
+					return fmt.Errorf("--%s 模式不接受位置参数（清单已指定远端→本地映射）", flagDownloadManifest)
+				}
+				return nil
+			}
 			if len(args) == 0 {
 				return fmt.Errorf("缺少远端文件名")
 			}
@@ -54,6 +60,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().String("e2ee-key", "", "客户端 E2EE 密钥（64 hex 字符 = 32B）")
 	cmd.Flags().Int64("chunk-size", 0, "分块大小 (默认 4MB)")
 	cmd.Flags().Int("concurrency", 0, "下载并发数 (默认 4)")
+	cmd.Flags().String(flagDownloadManifest, "", "批量下载清单（JSONL：{\"remote\":\"...\",\"local\":\"...\"}；本地路径省略则取文件名）")
 	cmd.Flags().Bool(flagWithMeta, false, "下载后把服务端 meta 写成本地侧车 `<output>.spxmeta.json`")
 	cmd.Flags().Int64("offset", 0, "区间下载起点（字节；需配合 --length，优先于 --chunked）")
 	cmd.Flags().Int64("length", 0, "区间下载长度（字节；>0 启用区间模式，输出到文件或 stdout）")
@@ -280,6 +287,13 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 	outputPath := resolveOutputDest(cmd, args)
 
+	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
+	if manifestPath, _ := cmd.Flags().GetString(flagDownloadManifest); manifestPath != "" {
+		jobs, _ := cmd.Flags().GetInt("jobs")
+		withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
+		return runManifestDownload(cmd, ios, svc, manifestPath, jobs, withMeta)
+	}
+
 	// 目录下载（2026-12-10）：远端路径是目录时必须显式 `-r/--recursive`；
 	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
 	if recursive, _ := cmd.Flags().GetBool("recursive"); recursive {
@@ -319,11 +333,12 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 //
 // 语义与 `upload -r` 对称：**必须显式 --recursive**（默认只接受文件），避免一次误操作拉整棵树。
 // 单文件失败即中止并报错（部分下载会留下不完整目录树，用户可重跑——已存在文件由下载器覆盖）。
-func runRecursiveDownload(_ *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
+func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
 	remoteDir, outputDir string, jobs int) error {
 	ctx := context.Background()
 	total := 0
-	if err := walkLocalTargets(ctx, svc, remoteDir, outputDir, &total, jobs); err != nil {
+	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
+	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta); err != nil {
 		return err
 	}
 	if total == 0 {
@@ -336,25 +351,49 @@ func runRecursiveDownload(_ *cobra.Command, ios cli.IOStreams, svc *client.FileC
 // remoteTree 是递归下载所需的**最小远端能力**（*client.FileClient 满足；测试可注入替身）。
 type remoteTree interface {
 	List(ctx context.Context, subdirs ...string) ([]client.FileInfo, error)
+}
+
+// remoteDownloader 是「下载 + 读 meta」的最小能力（递归/清单/侧车共用；测试可注入替身）。
+type remoteDownloader interface {
 	DownloadResumable(ctx context.Context, remote, local string) error
+	GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error)
+}
+
+// remoteRecursiveDownloader 是递归下载所需的接口组合（列目录 + 下载 + meta）。
+type remoteRecursiveDownloader interface {
+	remoteTree
+	remoteDownloader
 }
 
 // walkLocalTargets 递归规划落点（目录先建）并按 jobs 并发下载。
 //
 // 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
 // 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
-func walkLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string, total *int, jobs int) error {
+func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiveDownloader, remoteDir, localDir string, total *int, jobs int, withMeta bool) error {
 	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
 	if err != nil {
 		return err
 	}
+	n, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta)
+	*total = n
+	return derr
+}
+
+// downloadTargetsConcurrently 并发下载给定目标（每文件隔离输出、失败汇总、可选 meta 侧车）。
+//
+// 唯一实现：递归目录下载与清单下载共用（避免两份并发/汇总逻辑漂移）。
+// 失败**不中断其余文件**（批量尽最大努力），末尾汇总全部失败项。
+func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc remoteDownloader,
+	items []localTarget, jobs int, withMeta bool) (int, error) {
 	if jobs < 1 {
 		jobs = 1
 	}
+	sortTargetsByRemote(items) // 输出/汇总顺序稳定（与完成顺序无关）
 	sem := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var failed []string
+	ok := 0
 	for _, it := range items {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -367,16 +406,25 @@ func walkLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir s
 				mu.Unlock()
 				return
 			}
+			if withMeta {
+				// 侧车失败不回滚已下载文件，但必须计入失败（不谎报成功）。
+				if merr := writeMetaSidecarForDownloadQuiet(ctx, svc, it.remote, it.local); merr != nil {
+					mu.Lock()
+					failed = append(failed, fmt.Sprintf("%s: meta 侧车: %v", it.remote, merr))
+					mu.Unlock()
+					return
+				}
+			}
 			mu.Lock()
-			*total++
+			ok++
 			mu.Unlock()
 		}(it)
 	}
 	wg.Wait()
 	if len(failed) > 0 {
-		return fmt.Errorf("递归下载：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, "; "))
+		return ok, fmt.Errorf("批量下载：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, "; "))
 	}
-	return nil
+	return ok, nil
 }
 
 // localTarget 是一个待下载文件（远端路径 → 本地落点）。
@@ -442,4 +490,27 @@ func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *cl
 	}
 	fmt.Fprintf(ios.Out, "meta 侧车已写入: %s\n", sidecarPathFor(outputPath))
 	return nil
+}
+
+// writeMetaSidecarForDownloadQuiet 与 writeMetaSidecarForDownload 同语义，但**不打印**进度行
+// （并发场景逐文件输出会交错；失败由调用方汇总，成功静默）。
+func writeMetaSidecarForDownloadQuiet(ctx context.Context, svc remoteDownloader, remotePath, outputPath string) error {
+	info, err := svc.GetFileMetaInfo(ctx, remotePath)
+	if err != nil {
+		return fmt.Errorf("读取 meta: %w", err)
+	}
+	extra := map[string]any{}
+	maps.Copy(extra, info.Extra)
+	if tags := info.Tags; len(tags) > 0 {
+		vals := make([]any, len(tags))
+		for i, t := range tags {
+			vals[i] = t
+		}
+		extra["tags"] = vals
+	}
+	if len(extra) == 0 {
+		return nil // 无 meta ⇒ 不写侧车（不是失败）
+	}
+	return writeSidecarMeta(outputPath, sidecarMeta{Extra: extra,
+		SourceSHA256: info.TotalSHA256, SourceSize: info.Size})
 }
