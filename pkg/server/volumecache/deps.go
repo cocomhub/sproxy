@@ -68,16 +68,6 @@ const (
 	auditResultError   = "error"
 )
 
-// volumeTypePrivate 判定卷内容是否「私有」（不进共享缓存）。
-//
-// 与 pkg/server 同语义：加密卷恒私有；其余按是否直链判定。
-func volumeTypePrivate(typ string, directLink bool) bool {
-	if typ == volume.TypeSecretdata {
-		return true
-	}
-	return !directLink
-}
-
 // isEnclosureDecl 判定卷声明是否为封装卷（nested enclosure）。
 func isEnclosureDecl(typ string, extra map[string]any) bool {
 	return enclosure.IsDeclared(volume.Volume{Type: typ, Extra: extra})

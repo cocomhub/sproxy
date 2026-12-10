@@ -22,6 +22,8 @@ import (
 	"path"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/errtext"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 )
 
@@ -121,7 +123,7 @@ func (s *Storage) repairOnlyKeys(ctx context.Context, opts RepairMD5Options) (Re
 		ok, rerr := s.repairOneUnreliableMD5(ctx, k)
 		mergeRepairOne(&rep, ObjectMeta{Key: k}, ok, rerr)
 		if opts.Progress != nil {
-			opts.Progress(RepairMD5Progress{Key: k, Repaired: ok, Reason: errString(rerr)})
+			opts.Progress(RepairMD5Progress{Key: k, Repaired: ok, Reason: errtext.String(rerr)})
 		}
 	}
 	return rep, nil
@@ -227,7 +229,7 @@ func (s *Storage) repairAll(ctx context.Context, bad []ObjectMeta, opts RepairMD
 			mergeRepairOne(rep, o, ok, rerr)
 			if opts.Progress != nil {
 				opts.Progress(RepairMD5Progress{
-					Key: o.Key, Size: o.Size, Repaired: ok, Reason: errString(rerr),
+					Key: o.Key, Size: o.Size, Repaired: ok, Reason: errtext.String(rerr),
 				})
 			}
 		}(o)
@@ -330,12 +332,4 @@ func (s *Storage) repairOneUnreliableMD5(ctx context.Context, key string) (bool,
 	}
 	s.log.Warn("存量 blob md5 修复未收敛（保留原对象，可再次执行）", "key", key, "error", lastErr)
 	return false, lastErr
-}
-
-// errString 把 error 转成可读字符串（nil ⇒ 空串）。
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }

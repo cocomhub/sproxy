@@ -20,6 +20,8 @@ import (
 	"os"
 	"path"
 
+	"github.com/cocomhub/sproxy/pkg/errtext"
+
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -482,17 +484,9 @@ func (s *SecretdataFS) withCacheInvalidateRetry(ctx context.Context, rel string,
 // `blob_pending_verify` 同一纪律（**绝不静默**），区别是：MAC 失败是**确定性**的，
 // 自动重试必然复现同一结果 ⇒ 直接 `needs_human`（修复只能从源重传）。
 func (s *SecretdataFS) reportReadFailure(rel string, err error) {
-	detail := truncateIssueDetail("读取解密失败（缓存失效重试后仍失败）：" + errString(err) +
+	detail := truncateIssueDetail("读取解密失败（缓存失效重试后仍失败）：" + errtext.StringOrUnknown(err) +
 		" ⇒ 该文件当前不可读；确定性 MAC 失败无法靠重试修复，需从源重传（可用上传清单/本地副本定位）")
 	s.reportStorageIssue(issueKindBlobReadFailed, rel, detail, false)
-}
-
-// errString 避免 nil 错误被格式化成 "<nil>"（"nil" 会在事项详情里造成误导）。
-func errString(err error) string {
-	if err == nil {
-		return "unknown"
-	}
-	return err.Error()
 }
 
 // segmentSpanFetch 校验块内 salt 并拉取目标 blocklet 覆盖的合并密文区间（含跨度对齐），

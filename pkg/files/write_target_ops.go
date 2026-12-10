@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/errtext"
+
 	"github.com/cocomhub/sproxy/internal/iocopy"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
@@ -334,20 +336,12 @@ func (s *Service) verifyWrittenTarget(ctx context.Context, fsys syncpkg.FS, rel 
 	if logger != nil && judge != "" {
 		// **判据可观测**（2026-12-03）：成功也记录用的是哪一档（md5/block_list/未校验），
 		// 否则线上无法区分「比了 md5」与「只比了大小」——这正是历史盲区。
-		logger.DebugContext(ctx, "写后校验结果", "rel", rel, "judge", judge, "error", errStr(err))
+		logger.DebugContext(ctx, "写后校验结果", "rel", rel, "judge", judge, "error", errtext.String(err))
 	}
 	if err != nil && !errors.Is(err, syncpkg.ErrNotVerified) {
 		return err
 	}
 	return nil
-}
-
-// errStr 把 error 转为日志字符串（nil → ""）。
-func errStr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // verifyWrittenTargetBySink 是**写入面**（外部卷）的写后校验入口：键必须经写入面自报的

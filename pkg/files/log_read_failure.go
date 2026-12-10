@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+
+	"github.com/cocomhub/sproxy/pkg/errtext"
 )
 
 // logReadFailure 按成因选择日志级别（客户端放弃 vs 真实失败）。
@@ -33,19 +35,11 @@ func logReadFailure(logger *slog.Logger, filename, volume string, err error) {
 	if volume != "" {
 		args = append(args, "volume", volume)
 	}
-	args = append(args, "error", errStringOrNil(err))
+	args = append(args, "error", errtext.StringOrUnknown(err))
 
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		logger.Debug("读取被取消（客户端放弃/断连，非数据故障）", args...)
 		return
 	}
 	logger.Error("打开文件失败", args...)
-}
-
-// errStringOrNil 防止 nil error 被格式化成 "<nil>"（会误导排查）。
-func errStringOrNil(err error) string {
-	if err == nil {
-		return "unknown"
-	}
-	return err.Error()
 }
