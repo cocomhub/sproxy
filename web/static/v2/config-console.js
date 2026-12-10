@@ -212,13 +212,13 @@
    */
   function collect() {
     var storage = parseBytesStrict(val('v2-cfg-max-storage'));
-    if (!storage.ok) { return { ok: false, error: '存储上限：' + storage.error }; }
+    if (!storage.ok) { return { ok: false, field: 'v2-cfg-max-storage', error: '存储上限：' + storage.error }; }
     var upload = parseBytesStrict(val('v2-cfg-max-upload'));
-    if (!upload.ok) { return { ok: false, error: '上传上限：' + upload.error }; }
+    if (!upload.ok) { return { ok: false, field: 'v2-cfg-max-upload', error: '上传上限：' + upload.error }; }
     var meta = parseBytesStrict(val('v2-cfg-max-meta'));
-    if (!meta.ok) { return { ok: false, error: 'Meta 上限：' + meta.error }; }
+    if (!meta.ok) { return { ok: false, field: 'v2-cfg-max-meta', error: 'Meta 上限：' + meta.error }; }
     var rlReq = parseCountStrict(val('v2-cfg-rl-req'), '限流请求数');
-    if (!rlReq.ok) { return { ok: false, error: rlReq.error }; }
+    if (!rlReq.ok) { return { ok: false, field: 'v2-cfg-rl-req', error: rlReq.error }; }
     return {
       ok: true,
       error: '',
@@ -236,12 +236,41 @@
     };
   }
 
+  /** clearFieldMarks 清掉上一轮的字段级错误标记（每次保存前调用）。 */
+  function clearFieldMarks() {
+    ['v2-cfg-max-storage', 'v2-cfg-max-upload', 'v2-cfg-max-meta', 'v2-cfg-rl-req'].forEach(function (id) {
+      var n = el(id);
+      if (!n) { return; }
+      n.removeAttribute('aria-invalid');
+      n.removeAttribute('aria-describedby');
+    });
+  }
+
+  /**
+   * markFieldError 把校验错误**关联到具体输入框**。
+   *
+   * 缺陷（2026-12-10 实测）：非法值只在页面横幅里说一句「存储上限：必须是纯字节数」，
+   * 输入框既没有 `aria-invalid` 也没有 `aria-describedby`、焦点也没移过去 ⇒
+   * 读屏用户不知道是哪一栏错了，键盘用户还得自己找。
+   */
+  function markFieldError(id) {
+    var n = el(id);
+    if (!n) { return; }
+    n.setAttribute('aria-invalid', 'true');
+    n.setAttribute('aria-describedby', 'v2-cfg-state');
+    if (n.focus) { n.focus(); }
+    if (n.select) { n.select(); }
+  }
+
   function save() {
     var collected = collect();
     if (!collected.ok) {
+      clearFieldMarks();
       banner(collected.error, 'warn');
+      if (collected.field) { markFieldError(collected.field); }
       return;
     }
+    clearFieldMarks();
     var diff = diffConfig(original, collected.fields);
     Object.keys(diff).forEach(function (k) { if (diff[k] === null) { delete diff[k]; } });
     if (Object.keys(diff).length === 0) {

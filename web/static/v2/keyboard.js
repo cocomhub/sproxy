@@ -514,18 +514,22 @@
     }
     if ((window.location.hash || '').indexOf('#/files') === 0 ||
         (window.location.hash || '').indexOf('#/transfer') === 0) {
-      // Ctrl/Cmd+A 全选；Delete/Backspace 删除所选（复用批量删除入口，需用户确认）。
+      // Ctrl/Cmd+A 全选：**按当前路由**选对目标表。
+      // 缺陷（2026-12-10 实测）：任务表搬到传输页后，这里仍只认文件表的 `#v2-select-all`
+      // ⇒ 在传输页按 Ctrl+A 会勾中**隐藏的文件表**并播报「已全选」，任务一个都没选。
+      var onTransfer = (window.location.hash || '').indexOf('#/transfer') === 0;
       if (mod && (ev.key === 'a' || ev.key === 'A')) {
-        var all = document.getElementById('v2-select-all');
+        var all = document.getElementById(onTransfer ? 'v2-cs-tasks-all' : 'v2-select-all');
         if (all) {
           ev.preventDefault();
           all.checked = true;
           all.dispatchEvent(new Event('change', { bubbles: true }));
-          announce('已全选');
+          announce(onTransfer ? '已全选当前页任务' : '已全选');
         }
         return;
       }
-      if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      // Delete/Backspace 只在文件页生效：任务没有「删除所选」的批量语义（行内是删除记录/删除产物）。
+      if (!onTransfer && (ev.key === 'Delete' || ev.key === 'Backspace')) {
         var batch = document.getElementById('v2-batch-delete');
         if (batch && !batch.disabled) {
           ev.preventDefault();

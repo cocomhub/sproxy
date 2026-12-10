@@ -37,5 +37,11 @@ test('parseCountStrict：0 合法（关闭），非法 ⇒ 报错而不是归零
 
 test('save 必须走 collect() 的 ok 判据（不得静默继续）', () => {
   const src = require('node:fs').readFileSync(path.join(__dirname, 'config-console.js'), 'utf8');
-  assert.match(src, /var collected = collect\(\);\s*\n\s*if \(!collected\.ok\) \{\s*\n\s*banner\(collected\.error, 'warn'\);\s*\n\s*return;/);
+  // 失败时必须「清旧标记 → 横幅说明 → 标红字段 → 中止保存」，不得静默继续。
+  const i = src.indexOf('var collected = collect();');
+  const seg = src.slice(i, i + 500);
+  assert.ok(i > 0, 'save 里必须调用 collect()');
+  assert.match(seg, /if \(!collected\.ok\) \{/, '必须判断 ok');
+  assert.match(seg, /banner\(collected\.error, 'warn'\)/, '必须把原因显示出来');
+  assert.match(seg, /return;/, '必须中止保存');
 });
