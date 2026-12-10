@@ -120,17 +120,13 @@ func (s *Service) ResolveVersionListTarget(w http.ResponseWriter, r *http.Reques
 	}
 
 	cfg := s.cfgOrDefault()
-	if cfg == nil {
-		println("DEBUG nil cfg")
-	}
 	if !cfg.Versioning.Enabled {
-		println("DEBUG ver disabled, s.cfg nil?", s.cfg == nil)
 		sendJSON(w, resp{Success: false, Message: msgVersioningDisabled}, http.StatusNotImplemented)
 		return "", "", "", "", false
 	}
 
 	owner := authn.ActorFrom(r.Context())
-	baseTnt := s.tenantFor(owner)
+	baseTnt := s.tenant(owner)
 	if baseTnt == nil || baseTnt.Root() == nil {
 		sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 		return "", "", "", "", false
@@ -152,9 +148,13 @@ func (s *Service) ResolveVersionListTarget(w http.ResponseWriter, r *http.Reques
 // version/<rel> 目录并合并，version id 去重——文件被 move 到别的卷后，留在原卷的版本
 // 仍可见）；读取失败记 Error 并 500，返回 ok=false。
 func (s *Service) CollectVersionEntriesForList(w http.ResponseWriter, r *http.Request, owner, remotePath string) ([]files.VersionEntry, bool) {
-	entries, collErr := s.fileService.CollectVersionEntries(owner, remotePath)
+	if s.files() == nil {
+		sendJSON(w, resp{Success: false, Message: msgVersionServiceUnavailable}, http.StatusServiceUnavailable)
+		return nil, false
+	}
+	entries, collErr := s.files().CollectVersionEntries(owner, remotePath)
 	if collErr != nil {
-		s.logger.Error("读取版本目录失败", "file_name", remotePath, "error", collErr)
+		s.log().Error("读取版本目录失败", "file_name", remotePath, "error", collErr)
 		sendJSON(w, resp{Success: false, Message: "读取版本目录失败"}, http.StatusInternalServerError)
 		return nil, false
 	}
@@ -278,14 +278,14 @@ func (s *Service) HandleRestore(w http.ResponseWriter, r *http.Request) {
 	// meta/<rel>.meta 须同步——否则 meta 描述旧版哈希/内容、主文件与 meta 永久不一致）。
 	// 与上传 writeFileSettle 的到达即建同一入口（WriteMeta 幂等覆盖 + 配额 Adjust）。
 	if mErr := s.FilesMetaWriteAfterRestore(dstRoot, owner, targetRel); mErr != nil {
-		s.logger.Warn("版本恢复后 meta 重算失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
+		s.log().Warn("版本恢复后 meta 重算失败（读侧将不校验）", "file_name", remotePath, "error", mErr)
 	}
 
 	s.audit(r.Context(), Record{
 		Action: "version_restore", ObjectType: "file", Object: remotePath,
 		Result: ResultSuccess, Detail: "version_id=" + versionIDStr,
 	})
-	s.logger.Info("文件版本已恢复", "file_name", remotePath, "version_id", versionIDStr)
+	s.log().Info("文件版本已恢复", "file_name", remotePath, "version_id", versionIDStr)
 	// 版本恢复 = 文件内容变更（回滚到旧版本）——发布 version 事件供订阅者
 	// （WebUI 实时刷新 / 连续同步 watch）感知。rel 用 targetRel 去 user/ 前缀
 	// （与 files 层 publishFileEvent 的 rel 形态一致：无前缀相对路径）；
@@ -311,17 +311,13 @@ func (s *Service) ResolveVersionRestoreTarget(w http.ResponseWriter, r *http.Req
 	}
 
 	cfg := s.cfgOrDefault()
-	if cfg == nil {
-		println("DEBUG nil cfg")
-	}
 	if !cfg.Versioning.Enabled {
-		println("DEBUG ver disabled, s.cfg nil?", s.cfg == nil)
 		sendJSON(w, resp{Success: false, Message: msgVersioningDisabled}, http.StatusNotImplemented)
 		return "", "", "", false
 	}
 
 	owner := authn.ActorFrom(r.Context())
-	baseTnt := s.tenantFor(owner)
+	baseTnt := s.tenant(owner)
 	if baseTnt == nil || baseTnt.Root() == nil {
 		sendJSON(w, resp{Success: false, Message: msgFileNotFound}, http.StatusNotFound)
 		return "", "", "", false
@@ -355,7 +351,7 @@ func (s *Service) AcquireVersionFileLock(w http.ResponseWriter, r *http.Request,
 func (s *Service) FindRestoreVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, os.FileInfo, bool) {
 	verLoc, verRel, verInfo, found, ferr := s.fileService.FindVersionFile(owner, remotePath, versionIDStr)
 	if ferr != nil {
-		s.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
+		s.log().Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
 		sendJSON(w, resp{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
 		return nil, "", nil, false
 	}
@@ -386,12 +382,12 @@ func (s *Service) ResolveRestoreDestination(ctx context.Context, owner, targetRe
 // backupBeforeRestore 在恢复执行前保存当前版本（回滚前备份）到目标卷（文件所在卷），
 // 备份失败时记审计 + 500 拒绝执行恢复并返回 false。
 func (s *Service) BackupBeforeRestore(w http.ResponseWriter, r *http.Request, remotePath, versionIDStr, owner string, dstTnt *storage.Tenant) bool {
-	if _, err := s.fileService.SaveVersion(r.Context(), remotePath, dstTnt, owner); err != nil {
+	if _, err := s.files().SaveVersion(r.Context(), remotePath, dstTnt, owner); err != nil {
 		s.audit(r.Context(), Record{
 			Action: "version_restore", ObjectType: "file", Object: remotePath,
 			Result: ResultError, Detail: "恢复前备份失败: " + versionIDStr,
 		})
-		s.logger.Error("恢复版本前备份失败", "file_name", remotePath, "error", err)
+		s.log().Error("恢复版本前备份失败", "file_name", remotePath, "error", err)
 		sendJSON(w, resp{Success: false, Message: "恢复版本前备份失败，已中止"}, http.StatusInternalServerError)
 		return false
 	}
@@ -524,7 +520,7 @@ func (s *Service) RestoreCopyVersionFile(rc *versionRestoreCopyCtx) (int64, bool
 				Action: "version_restore", ObjectType: "file", Object: rc.remotePath,
 				Result: ResultError, Detail: "跨卷恢复文件失败: " + rc.versionIDStr,
 			})
-			s.logger.Error("跨卷恢复版本失败", "file_name", rc.remotePath, "from", rc.verLoc.VolumeName,
+			s.log().Error("跨卷恢复版本失败", "file_name", rc.remotePath, "from", rc.verLoc.VolumeName,
 				"to", rc.dstVol, "error", err)
 			sendJSON(rc.w, resp{Success: false, Message: "恢复文件失败"}, http.StatusInternalServerError)
 			return 0, false
@@ -594,8 +590,8 @@ func (s *Service) GCOnce() {
 		return
 	}
 	for _, owner := range storage.ListOwners(s.globalRoot) {
-		for _, loc := range s.fileService.VersionDirs(owner) {
-			s.fileService.GCExpiredVersions(owner, loc.Rel)
+		for _, loc := range s.files().VersionDirs(owner) {
+			s.files().GCExpiredVersions(owner, loc.Rel)
 		}
 	}
 }
@@ -663,7 +659,7 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Service) FindDeleteVersionFile(w http.ResponseWriter, r *http.Request, owner, remotePath, versionIDStr string) (*files.VersionLocation, string, int64, bool) {
 	verLoc, verRel, verInfo, found, ferr := s.fileService.FindVersionFile(owner, remotePath, versionIDStr)
 	if ferr != nil {
-		s.logger.Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
+		s.log().Error("stat 版本文件失败", "file_name", remotePath, "error", ferr)
 		sendJSON(w, resp{Success: false, Message: "访问版本文件失败"}, http.StatusInternalServerError)
 		return nil, "", 0, false
 	}
