@@ -19,6 +19,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/migrate"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // migrateSourceServer 是 migrate export 子命令的源机 mock：
@@ -127,22 +128,14 @@ func writeMigrateJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// migrateSeedFiles 在目录写入文件并返回 rel→内容。
+// migrateSeedFiles 往目录写固定语料（a.txt + dir/b.bin）—— 唯一实现：`testutil.WriteFiles`。
 func migrateSeedFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	want := map[string]string{
 		"a.txt":     "hello",
 		"dir/b.bin": "0123456789",
 	}
-	for rel, content := range want {
-		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testutil.WriteFiles(t, dir, want)
 	return want
 }
 

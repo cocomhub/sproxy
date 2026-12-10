@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/client"
+	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
 // srcMock 是迁移源机 mock：GET /api/files（subdir 递归）+ GET /download。
@@ -183,22 +184,14 @@ func (d *dstMock) handler() http.Handler {
 	return mux
 }
 
-// seedSrc 在源目录写入文件（a.txt 顶层 + dir/b.bin 子目录）。
+// seedSrc 往源目录写固定语料（a.txt + dir/b.bin）—— 唯一实现：`testutil.WriteFiles`。
 func seedSrc(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	want := map[string]string{
 		"a.txt":     "hello",
 		"dir/b.bin": "0123456789",
 	}
-	for rel, content := range want {
-		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testutil.WriteFiles(t, dir, want)
 	return want
 }
 
