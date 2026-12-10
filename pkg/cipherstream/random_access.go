@@ -154,14 +154,15 @@ func PlaintextSize(rs io.ReadSeeker, magic []byte) (int64, error) {
 	if _, err := rs.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	hdr := make([]byte, len(magic))
+	headerLen := HeaderLen(magic)
+	hdr := make([]byte, headerLen)
 	if _, err := io.ReadFull(rs, hdr); err != nil {
 		return 0, fmt.Errorf("cipherstream: 密文头不完整: %w", err)
 	}
-	if !bytes.Equal(hdr, magic) {
+	if !bytes.Equal(hdr[:len(magic)], magic) {
 		return 0, fmt.Errorf("cipherstream: 密文 magic 不匹配")
 	}
-	if _, err := rs.Seek(int64(HeaderLen(magic)), io.SeekStart); err != nil {
+	if _, err := rs.Seek(int64(headerLen), io.SeekStart); err != nil {
 		return 0, err
 	}
 	seal := int64(SealOverhead())
