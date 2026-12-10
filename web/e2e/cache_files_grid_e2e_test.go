@@ -20,7 +20,7 @@ import (
 	"github.com/mxschmitt/playwright-go"
 )
 
-const cacheFilesE2EPools = `{"pools":[{"name":"ui-pool","used":0,"capacity":536870912,"entries":2,"awaiting_upload":0,
+const cacheFilesE2EPools = `{"can_manage":true,"pools":[{"name":"ui-pool","used":0,"capacity":536870912,"entries":2,"awaiting_upload":0,
  "hits":1,"misses":0,"ui_owned":true,
  "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,"available":1,"available_known":true,"unavailable":false}]}]}`
 
@@ -76,7 +76,7 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cp-files-body tr.file", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
 	rowText, _ := page.Locator("#v2-cp-files-body").TextContent()
@@ -88,7 +88,7 @@ func TestCacheFilesGrid_OriginalFileViewAndGrid(t *testing.T) {
 	}
 
 	// ② 点击原始文件行 → 网格。
-	if err := page.Locator("#v2-cp-files-body tr").First().Click(
+	if err := page.Locator("#v2-cp-files-body tr.file").First().Click(
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击原始文件行: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestCacheFilesGrid_SizeLowerBoundMarked(t *testing.T) {
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cp-files-body tr.file", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
 	txt, err := page.Locator("#v2-cp-files-body").TextContent()
@@ -234,7 +234,7 @@ func TestCacheFilesGrid_SortAndPaging(t *testing.T) {
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击文件: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cp-files-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cp-files-body tr.file", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待聚合行: %v", err)
 	}
 	// ① 总数必须显示（否则 450 个文件会被误认为只有 200 个）。

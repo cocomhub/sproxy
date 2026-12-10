@@ -13,7 +13,7 @@ import (
 	"github.com/mxschmitt/playwright-go"
 )
 
-const entriesSortPoolsBody = `{"pools":[{"name":"ui-pool","used":0,"capacity":536870912,
+const entriesSortPoolsBody = `{"can_manage":true,"pools":[{"name":"ui-pool","used":0,"capacity":536870912,
  "entries":3,"awaiting_upload":1,"hits":0,"misses":0,"ui_owned":true,
  "storages":[{"index":0,"root":"/tmp/c","used":0,"max_bytes":536870912,
    "available":1,"available_known":true,"unavailable":false}]}]}`
