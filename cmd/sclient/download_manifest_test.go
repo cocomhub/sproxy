@@ -196,12 +196,14 @@ func TestApplyManifestVolume(t *testing.T) {
 	if got, ok := volumectx.From(cmd2.Context()); !ok || got != "volA" {
 		t.Fatalf("卷上下文未设置：%q %v", got, ok)
 	}
-	// 与已有卷冲突 ⇒ 报错。
+	// 与 cd 的历史卷不同 ⇒ **清单优先**（显式覆盖隐式）。
 	cmd3 := &cobra.Command{}
 	cmd3.SetContext(volumectx.With(context.Background(), "volB"))
-	if err := applyManifestVolume(cmd3, []downloadManifestEntry{{Remote: "volA:/a"}}); err == nil ||
-		!strings.Contains(err.Error(), "不能矛盾") {
-		t.Fatalf("冲突应报错：%v", err)
+	if err := applyManifestVolume(cmd3, []downloadManifestEntry{{Remote: "volA:/a"}}); err != nil {
+		t.Fatalf("清单应覆盖 cd 卷：%v", err)
+	}
+	if got, _ := volumectx.From(cmd3.Context()); got != "volA" {
+		t.Fatalf("清单卷未生效（应为 volA，实际 %q）", got)
 	}
 	// 多卷 ⇒ 报错。
 	cmd4 := &cobra.Command{}

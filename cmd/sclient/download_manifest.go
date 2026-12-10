@@ -124,7 +124,7 @@ func manifestVolumeOf(entries []downloadManifestEntry) []string {
 // applyManifestVolume 在创建客户端**之前**按清单确定卷上下文：
 //
 //   - 清单未声明卷 ⇒ 不动（沿用 --volume/cd 语义）；
-//   - 清单声明**单一卷** ⇒ 设为该卷（已由 URI/cd 指定其它卷 ⇒ 报错，避免静默打错卷）；
+//   - 清单声明**单一卷** ⇒ 设为该卷（**显式覆盖隐式**：`cd` 的历史卷被忽略——清单是本次意图）；
 //   - 清单声明**多个卷** ⇒ 报错（当前实现单次运行只支持同一卷，请按卷拆分清单）。
 func applyManifestVolume(cmd *cobra.Command, entries []downloadManifestEntry) error {
 	vols := manifestVolumeOf(entries)
@@ -132,9 +132,7 @@ func applyManifestVolume(cmd *cobra.Command, entries []downloadManifestEntry) er
 	case 0:
 		return nil
 	case 1:
-		if cur, ok := volumectx.From(cmd.Context()); ok && cur != "" && cur != vols[0] {
-			return fmt.Errorf("清单声明卷 %q，但当前卷是 %q；请去掉冲突来源之一（cd/URI 与清单不能矛盾）", vols[0], cur)
-		}
+		// 显式 > 隐式：清单写明卷就以清单为准（`cd` 是历史状态，不应阻止本次显式意图）。
 		cmd.SetContext(volumectx.With(cmd.Context(), vols[0]))
 		return nil
 	default:
