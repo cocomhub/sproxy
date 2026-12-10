@@ -292,6 +292,24 @@
     return item;
   }
 
+  /**
+   * announceUpload 播报上传的**状态变化**（开始 / 完成 / 失败），不播报百分比。
+   *
+   * 为什么（2026-12-10 实测）：`#v2-uploads` 容器带 `aria-live="polite"`，而行内的
+   * 进度文案每几百毫秒变一次（`44% · 3.7 MB/s · 剩余 1s`）⇒ 读屏会被百分比刷屏，
+   * 完整的一句话都要等进度跑完才听得完。改为容器不 live、只播报状态迁移。
+   */
+  /** uploadSay 用**整句模板 + 命名占位符**生成播报（不拼接，否则英文模式留中文碎片）。 */
+  function uploadSay(tpl, name) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    return (I && I.tp) ? I.tp(tpl, { name: name }) : String(tpl).replace('{{name}}', name);
+  }
+
+  function announceUpload(msg) {
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.announce) { d.announce(msg); }
+  }
+
   function fmtSpeed(bytes, ms) {
     if (!ms) { return '—'; }
     var bps = bytes / (ms / 1000);
@@ -335,6 +353,7 @@
       item.pause.textContent = '暂停';
       item.cancel.textContent = '取消';
       item.started = Date.now();
+      announceUpload(uploadSay('开始上传 {{name}}', file.name));
       return chunked.uploadChunked(file, {
         api: api, util: util, cryptoLib: cryptoLib, shaCtor: window.sclientSha256, join: f.joinSubdir
       }, {
@@ -347,6 +366,7 @@
         item.row.remove();
         pruneUploadsBox();
         sumUploads();
+        announceUpload(uploadSay('已上传 {{name}}', file.name));
         uploadOkToast(file.name, res && res.outcome);
         if (view()) { view().load(); }
       }).catch(function (err) {
@@ -478,6 +498,7 @@
    * （文件名非法）重试一百次还是同样的错。与横幅同一纪律（见 docs/feature-review/13）。
    */
   function markFailed(item, file, err, retry) {
+    announceUpload(uploadSay('上传失败 {{name}}', file.name));
     item.state = 'failed';
     item.row.setAttribute('data-state', 'failed');
     // 走统一映射（别名 errText / errTech 来自 v2/error-text.js 的 window.v2err）。
@@ -579,7 +600,10 @@
         item.pause.hidden = true; // 小文件不可暂停（一次性请求），只留取消
       }
       return uploadSimpleFile(file, sub, vol).then(function () {
-        if (item) { item.state = 'done'; item.row.remove(); pruneUploadsBox(); sumUploads(); }
+        if (item) {
+          item.state = 'done'; item.row.remove(); pruneUploadsBox(); sumUploads();
+          announceUpload(uploadSay('已上传 {{name}}', file.name));
+        }
       }, function (err) {
         // **小文件失败也要有失败态**（否则行卡在「排队中」）。
         if (item) { markFailed(item, file, err, function () { attempt(pair); }); }

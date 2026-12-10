@@ -86,11 +86,13 @@
    * **可恢复**失败）—— 这两种失败下用户此前只有「手动刷新整个页面」一条路，
    * 而整页刷新还会再跑一次同样会失败的卷状态前置请求。
    */
-  function setState(kind, message, retry, tech) {
+  function setState(kind, message, retry, tech, reindex) {
     var box = el('v2-files-state');
     if (!box) { return; }
     var text = el('v2-files-state-text');
     var btn = el('v2-files-retry');
+    var re = el('v2-files-reindex');
+    if (re) { re.hidden = true; }
     if (!kind) {
       box.hidden = true;
       if (text) { text.textContent = ''; }
@@ -105,6 +107,7 @@
     box.setAttribute('aria-atomic', 'true');
     if (text) { text.textContent = message; } else { box.textContent = message; }
     if (btn) { btn.hidden = !retry; }
+    if (re) { re.hidden = !reindex; }
     if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
   }
 
@@ -523,7 +526,17 @@
           setState('error', truncatedHintText(), true, 'truncated=true');
         }
         if (!state.files.length) {
-          setState('empty', state.query ? ('没有匹配「' + state.query + '」的文件。') : '此目录为空，可上传文件或新建目录。');
+          if (state.query) {
+            // 搜索走**内存索引**（列表是实时扫描）：刚上传的文件或非正常退出后，索引可能还没包含它 ——
+            // 列表里看得见、搜索说「没有匹配」，用户会以为文件丢了。给一条可执行出路。
+            // 整句模板 + 命名占位符（不拼接；中英语序不同，拼接会留中文碎片，i18n 门禁也会红）。
+            var tpl = '没有匹配「{{q}}」的文件。若刚上传过，索引可能尚未包含它 —— 可重建索引后重试。';
+            var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+            var msg = (I && I.tp) ? I.tp(tpl, { q: state.query }) : tpl.replace('{{q}}', state.query);
+            setState('empty', msg, false, 'search-index-maybe-stale', true);
+          } else {
+            setState('empty', '此目录为空，可上传文件或新建目录。');
+          }
         }
       })
       .catch(function (err) {
@@ -709,6 +722,10 @@
     if (retry) { retry.addEventListener('click', function () { load(); }); }
     var volRefresh = el('v2-vol-refresh');
     if (volRefresh) { volRefresh.addEventListener('click', forceRefresh); }
+    // 搜索 0 匹配的「重建索引并重试」：复用同一条重建路径（forceRefresh 结束会 load()，
+    // 搜索词仍在 state.query ⇒ 自动重搜），避免用户以为文件丢了。
+    var reindex = el('v2-files-reindex');
+    if (reindex) { reindex.addEventListener('click', forceRefresh); }
 
     var vol = el('v2-volume');
     if (vol) {
