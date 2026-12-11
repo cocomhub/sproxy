@@ -1572,3 +1572,12 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 
 `--e2ee-key` 只在对应模式生效：`upload` 必须配 `--encrypt`、`download` 必须配 `--decrypt`；
 只给 key 不给模式 ⇒ **报错**（不静默忽略）。
+
+### E2EE 上传的加密缓存（`--encrypt`）
+
+加密后的密文缓存在 `<临时目录>/sproxy-client/e2ee/`（确定性名字：源路径 hash + size + mtime）：
+
+- **续传/重跑复用同一密文** —— 否则每次随机 nonce 生成不同密文，分块续传永远对不上（大文件每次重传）；
+- 源文件改动（size/mtime 变）⇒ 自动换新名字，旧版本被清理；
+- `--resume=false` 时上传结束即删缓存；`--resume`（默认）保留供续传；
+- 目录由 `pkg/tempclean` 覆盖（6h 超龄自动清理），此前落系统临时根**不在**任何清理前缀内。
