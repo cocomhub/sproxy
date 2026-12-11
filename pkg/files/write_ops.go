@@ -362,6 +362,11 @@ func (s *Service) writeExternalSettle(ctx context.Context, logger *slog.Logger, 
 	if werr := a.route.Sink.WriteFile(ctx, a.rel, limitedSrc, a.input.ClientSize, a.input.Mtime); werr != nil {
 		a.route.Release()
 		logger.ErrorContext(ctx, "外部卷保存文件失败", "error", werr.Error(), "file_name", a.remotePath)
+		// 卷**能力边界**（如 secretdata 不支持 0 字节）⇒ 400 + 明确原因，不要伪装成服务器故障
+		// （2026-12-11 真机：用户/运维看到 500「保存文件失败」无从判断）。
+		if he := unsupportedOnVolumeHTTPError(werr); he != nil {
+			return WriteFileResult{}, he
+		}
 		return WriteFileResult{}, &HTTPError{Status: http.StatusInternalServerError, Message: errMsgSaveFailed}
 	}
 	shaHex, md5Hex, blockMD5s, _ := dg.Result()
