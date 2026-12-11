@@ -52,15 +52,7 @@ var tcpStats struct {
 	bytesRecv    atomic.Int64
 }
 
-// TCPMetrics 是 tcpConn 连接级统计快照（MetricsHandler 读取）。
-type TCPMetrics struct {
-	ConnsOpened  int64
-	ConnsClosed  int64
-	MessagesSent int64
-	MessagesRecv int64
-	BytesSent    int64
-	BytesRecv    int64
-}
+type TCPMetrics = xfer.ConnMetrics
 
 // Metrics 返回包级连接统计快照（幂等读；计数只增）。
 func Metrics() TCPMetrics {

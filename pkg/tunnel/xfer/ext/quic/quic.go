@@ -108,15 +108,7 @@ var quicStats struct {
 	bytesRecv    atomic.Int64
 }
 
-// QUICMetrics 是 quicConn 连接级统计快照。
-type QUICMetrics struct {
-	ConnsOpened  int64
-	ConnsClosed  int64
-	MessagesSent int64
-	MessagesRecv int64
-	BytesSent    int64
-	BytesRecv    int64
-}
+type QUICMetrics = xfer.ConnMetrics
 
 // Metrics 返回包级连接统计快照（幂等读；计数只增）。
 func Metrics() QUICMetrics {

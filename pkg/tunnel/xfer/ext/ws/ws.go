@@ -41,15 +41,7 @@ var wsStats struct {
 	bytesRecv    atomic.Int64
 }
 
-// WSMetrics 是 wsConn 连接级统计快照。
-type WSMetrics struct {
-	ConnsOpened  int64
-	ConnsClosed  int64
-	MessagesSent int64
-	MessagesRecv int64
-	BytesSent    int64
-	BytesRecv    int64
-}
+type WSMetrics = xfer.ConnMetrics
 
 // Metrics 返回包级连接统计快照（幂等读；计数只增）。
 func Metrics() WSMetrics {
