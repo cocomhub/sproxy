@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package filesmeta
 
 import (
 	"errors"
@@ -11,8 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
@@ -54,7 +52,7 @@ func TestFilesMetaPolicy_SweepMetaTmp(t *testing.T) {
 
 	// 用**本地** deps（不触碰包级节流状态）⇒ 本用例可 t.Parallel() 且不受其它用例影响。
 	var last atomic.Int64
-	filesmeta.Service{}.SweepMetaTmpWithForTest(&last, time.Minute,
+	Service{}.SweepMetaTmpWithForTest(&last, time.Minute,
 		func(r *storage.Root, d string) ([]os.DirEntry, error) { return r.ReadDir(d) }, root, mrel)
 
 	for _, o := range orphans {
@@ -103,7 +101,7 @@ func TestSweepMetaTmp_Throttled(t *testing.T) {
 		return r.ReadDir(d)
 	}
 
-	p := filesmeta.Service{}
+	p := Service{}
 	plant(mrel+".tmp.1", "orphan-1")
 	p.SweepMetaTmpWithForTest(&last, time.Hour, readDir, root, mrel)
 	if got := reads.Load(); got != 1 {

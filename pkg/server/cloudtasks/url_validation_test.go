@@ -1,12 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package cloudtasks
 
 import (
 	"testing"
-
-	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 )
 
 // 请求边界校验的用例：`ValidateCloudDownloadURL` 随云任务创建入口迁入
@@ -17,7 +15,7 @@ import (
 
 func TestValidateCloudDownloadURL_Valid(t *testing.T) {
 	t.Parallel()
-	url, filename, err := cloudtasks.ValidateCloudDownloadURL("https://example.com/file.zip", "", false)
+	url, filename, err := ValidateCloudDownloadURL("https://example.com/file.zip", "", false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -31,7 +29,7 @@ func TestValidateCloudDownloadURL_Valid(t *testing.T) {
 
 func TestValidateCloudDownloadURL_WithFilename(t *testing.T) {
 	t.Parallel()
-	url, filename, err := cloudtasks.ValidateCloudDownloadURL("https://example.com/data.bin", "custom.dat", false)
+	url, filename, err := ValidateCloudDownloadURL("https://example.com/data.bin", "custom.dat", false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -45,7 +43,7 @@ func TestValidateCloudDownloadURL_WithFilename(t *testing.T) {
 
 func TestValidateCloudDownloadURL_EmptyURL(t *testing.T) {
 	t.Parallel()
-	_, _, err := cloudtasks.ValidateCloudDownloadURL("", "", false)
+	_, _, err := ValidateCloudDownloadURL("", "", false)
 	if err == nil {
 		t.Fatal("expected error for empty URL")
 	}
@@ -53,7 +51,7 @@ func TestValidateCloudDownloadURL_EmptyURL(t *testing.T) {
 
 func TestValidateCloudDownloadURL_InvalidScheme(t *testing.T) {
 	t.Parallel()
-	_, _, err := cloudtasks.ValidateCloudDownloadURL("ftp://example.com/file.zip", "", false)
+	_, _, err := ValidateCloudDownloadURL("ftp://example.com/file.zip", "", false)
 	if err == nil {
 		t.Fatal("expected error for ftp URL")
 	}
@@ -61,7 +59,7 @@ func TestValidateCloudDownloadURL_InvalidScheme(t *testing.T) {
 
 func TestValidateCloudDownloadURL_PathTraversal(t *testing.T) {
 	t.Parallel()
-	_, _, err := cloudtasks.ValidateCloudDownloadURL("https://example.com/file.zip", "../../../etc/passwd", false)
+	_, _, err := ValidateCloudDownloadURL("https://example.com/file.zip", "../../../etc/passwd", false)
 	if err == nil {
 		t.Fatal("expected error for unsafe filename")
 	}
@@ -69,7 +67,7 @@ func TestValidateCloudDownloadURL_PathTraversal(t *testing.T) {
 
 func TestValidateCloudDownloadURL_NoHost(t *testing.T) {
 	t.Parallel()
-	_, _, err := cloudtasks.ValidateCloudDownloadURL("not-a-url", "", false)
+	_, _, err := ValidateCloudDownloadURL("not-a-url", "", false)
 	if err == nil {
 		t.Fatal("expected error for malformed URL")
 	}
@@ -77,7 +75,7 @@ func TestValidateCloudDownloadURL_NoHost(t *testing.T) {
 
 func TestValidateCloudDownloadURL_QueryString(t *testing.T) {
 	t.Parallel()
-	_, filename, err := cloudtasks.ValidateCloudDownloadURL("https://example.com/download?file=test.zip&token=abc", "", false)
+	_, filename, err := ValidateCloudDownloadURL("https://example.com/download?file=test.zip&token=abc", "", false)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
