@@ -17,6 +17,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/integrity"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
+
+	"github.com/cocomhub/sproxy/pkg/tunnel/xfer"
 )
 
 // Metrics 使用 atomic 计数器收集请求统计数据。
@@ -27,15 +29,7 @@ type XferMetrics struct {
 	QUIC XferConnMetrics
 }
 
-// XferConnMetrics 是单传输的连接级统计（与 ext 包 Metrics() 同构）。
-type XferConnMetrics struct {
-	ConnsOpened  int64
-	ConnsClosed  int64
-	MessagesSent int64
-	MessagesRecv int64
-	BytesSent    int64
-	BytesRecv    int64
-}
+type XferConnMetrics = xfer.ConnMetrics
 
 // XferMetricsProvider 是装配层提供的传输扩展指标读取器（cmd/sproxy 注入）。
 type XferMetricsProvider interface {

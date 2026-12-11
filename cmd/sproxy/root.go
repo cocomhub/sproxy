@@ -881,29 +881,13 @@ func (xferMetricsProvider) XferMetrics() metrics.XferMetrics {
 	}
 }
 
-// wsMetricsOf 把 ws.WSMetrics 映射为 metrics.XferConnMetrics（同构字段）。
-func wsMetricsOf(m wsxfer.WSMetrics) metrics.XferConnMetrics {
-	return metrics.XferConnMetrics{
-		ConnsOpened:  m.ConnsOpened,
-		ConnsClosed:  m.ConnsClosed,
-		MessagesSent: m.MessagesSent,
-		MessagesRecv: m.MessagesRecv,
-		BytesSent:    m.BytesSent,
-		BytesRecv:    m.BytesRecv,
-	}
-}
+// wsMetricsOf / quicMetricsOf 把传输侧统计转成 `/metrics` 用的镜像类型。
+//
+// 2026-12-09 收敛：三者在 xfer 层已是**同一个类型**（`xfer.ConnMetrics`）的别名，
+// 手工逐字段拷贝不再需要 —— 直接一次类型转换（字段不可能漏拷）。
+func wsMetricsOf(m wsxfer.WSMetrics) metrics.XferConnMetrics { return metrics.XferConnMetrics(m) }
 
-// quicMetricsOf 把 quic.QUICMetrics 映射为 metrics.XferConnMetrics（同构字段）。
-func quicMetricsOf(m quic.QUICMetrics) metrics.XferConnMetrics {
-	return metrics.XferConnMetrics{
-		ConnsOpened:  m.ConnsOpened,
-		ConnsClosed:  m.ConnsClosed,
-		MessagesSent: m.MessagesSent,
-		MessagesRecv: m.MessagesRecv,
-		BytesSent:    m.BytesSent,
-		BytesRecv:    m.BytesRecv,
-	}
-}
+func quicMetricsOf(m quic.QUICMetrics) metrics.XferConnMetrics { return metrics.XferConnMetrics(m) }
 
 // runServerRuntime 汇总服务端装配期的运行时状态。cleanups 按「注册顺序」收集，
 // runTeardown 逆序执行（对应原 runServer 内按出现顺序注册、LIFO 执行的 defer 链，
