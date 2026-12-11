@@ -15,15 +15,11 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-// Data 是单个目录的递归统计结果。
-type Data struct {
-	Path  string `json:"path"`
-	Dirs  int    `json:"dirs"`
-	Files int    `json:"files"`
-	Size  int64  `json:"size"`
-}
+type Data = api.DuUsage
 
 func WalkFS(ctx context.Context, fsys syncpkg.FS, key string) (*Data, error) {
 	d := &Data{}

@@ -11,15 +11,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-// DuResult 是 GET /api/du 的统计结果。
-type DuResult struct {
-	Path  string `json:"path"`
-	Dirs  int    `json:"dirs"`
-	Files int    `json:"files"`
-	Size  int64  `json:"size"`
-}
+type DuResult = api.DuUsage
 
 // Du 查询远端目录的递归空间统计（默认当前卷根）。
 // path 为空表示卷根（user 桶）；非空时随 cd/卷上下文定位。
