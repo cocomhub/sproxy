@@ -215,6 +215,11 @@ func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
 		if derr != nil {
 			return nil, derr
 		}
+		if len(sub) == 0 {
+			// 空目录不能**静默成功**（2026-12-11，与 `download -r` 的「远端目录为空」报错对称）：
+			// 用户以为上传完成，实际一个文件都没传。
+			return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车；请检查路径或去掉 --recursive）", a)
+		}
 		out = append(out, sub...)
 	}
 	return out, nil
