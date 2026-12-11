@@ -468,17 +468,7 @@ func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *cl
 		ios.WriteErrLine("提示：文件已下载，但读取 meta 失败（%v），未写侧车", err)
 		return fmt.Errorf("读取 meta 失败（文件已下载）: %w", err)
 	}
-	extra := map[string]any{}
-	maps.Copy(extra, info.Extra)
-	// 统一形态：标签只存 extra.tags（服务端 tags 是有效标签，可能来自历史 FileMeta.Tags）。
-	if tags := info.Tags; len(tags) > 0 {
-		vals := make([]any, len(tags))
-		for i, t := range tags {
-			vals[i] = t
-		}
-		extra["tags"] = vals
-	}
-	sc := sidecarMeta{Extra: extra, SourceSHA256: info.TotalSHA256, SourceSize: info.Size}
+	sc := buildSidecarMeta(info, outputPath)
 	if len(sc.Extra) == 0 {
 		ios.WriteErrLine("提示：该文件无 meta（无 extra/tags），未写侧车")
 		return nil
@@ -498,20 +488,11 @@ func writeMetaSidecarForDownloadQuiet(ctx context.Context, svc remoteDownloader,
 	if err != nil {
 		return fmt.Errorf("读取 meta: %w", err)
 	}
-	extra := map[string]any{}
-	maps.Copy(extra, info.Extra)
-	if tags := info.Tags; len(tags) > 0 {
-		vals := make([]any, len(tags))
-		for i, t := range tags {
-			vals[i] = t
-		}
-		extra["tags"] = vals
-	}
-	if len(extra) == 0 {
+	sc := buildSidecarMeta(info, outputPath)
+	if len(sc.Extra) == 0 {
 		return nil // 无 meta ⇒ 不写侧车（不是失败）
 	}
-	return writeSidecarMeta(outputPath, sidecarMeta{Extra: extra,
-		SourceSHA256: info.TotalSHA256, SourceSize: info.Size})
+	return writeSidecarMeta(outputPath, sc)
 }
 
 // loadManifestIfRequested 在 `--manifest` 指定时加载清单并按清单确定卷上下文（创建客户端之前）。
@@ -623,4 +604,28 @@ func downloadChunkSize(cmd *cobra.Command) int64 {
 		return v
 	}
 	return defaultChunk
+}
+
+// buildSidecarMeta 构造侧车内容（**唯一实现**：extra + tags + 归属摘要）。
+//
+//   - 标签统一落 `extra.tags`（与服务端存储同形态）；
+//   - `source_size` 用**本地已下载文件**的可靠大小兜底（外部卷 `GetMetaInfo` 无 size）；
+//   - `source_sha256` 只取服务端权威值（不把 etag/md5 当 sha256）。
+func buildSidecarMeta(info client.FileMetaInfo, outputPath string) sidecarMeta {
+	extra := map[string]any{}
+	maps.Copy(extra, info.Extra)
+	if tags := info.Tags; len(tags) > 0 {
+		vals := make([]any, len(tags))
+		for i, t := range tags {
+			vals[i] = t
+		}
+		extra["tags"] = vals
+	}
+	srcSize := info.Size
+	if srcSize <= 0 {
+		if sz, serr := os.Stat(outputPath); serr == nil {
+			srcSize = sz.Size()
+		}
+	}
+	return sidecarMeta{Extra: extra, SourceSHA256: info.TotalSHA256, SourceSize: srcSize}
 }

@@ -293,3 +293,25 @@ func (p *progressRecorderDownloader) progressCleared() bool {
 	defer p.mu.Unlock()
 	return p.cleared
 }
+
+// TestManifestTargets_LocalIsDir 锁定可诊断错误（2026-12-11）：清单 local 是**已存在目录**时，
+// 此前会在下载阶段以「is a directory」失败；现在带行号提示改成完整文件路径。
+func TestManifestTargets_LocalIsDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	entries := []downloadManifestEntry{{Remote: "a/b.txt", Local: dir, line: 7}}
+	_, err := manifestTargets(entries, "v")
+	if err == nil || !strings.Contains(err.Error(), "第 7 行") || !strings.Contains(err.Error(), "是目录") {
+		t.Fatalf("应带行号提示目录：%v", err)
+	}
+	if !strings.Contains(err.Error(), "完整文件路径") {
+		t.Fatalf("应指路：%v", err)
+	}
+	// 正常文件路径不受影响。
+	items, err := manifestTargets([]downloadManifestEntry{
+		{Remote: "a/b.txt", Local: filepath.Join(dir, "b.txt")},
+	}, "v")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("正常路径应通过：%v %+v", err, items)
+	}
+}

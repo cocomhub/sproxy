@@ -34,6 +34,8 @@ import (
 type downloadManifestEntry struct {
 	Remote string `json:"remote"`
 	Local  string `json:"local"`
+	// line 是来源行号（仅诊断用，不参与 JSON）。
+	line int
 }
 
 // loadDownloadManifest 解析 JSONL 清单（行级规则由 scanJSONLines 统一）。
@@ -54,6 +56,7 @@ func loadDownloadManifest(file string) ([]downloadManifestEntry, error) {
 			return jsonlLineError("下载清单", line, fmt.Sprintf(" remote 重复（首次出现在第 %d 行）: %s", prev, e.Remote))
 		}
 		seen[e.Remote] = line
+		e.line = line
 		out = append(out, e)
 		return nil
 	})
@@ -137,19 +140,9 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 			return nil, rerr
 		}
 		e.Remote = rp
-		local := e.Local
-		if local == "" {
-			local = filepath.FromSlash(path.Base(e.Remote))
-		}
-		key := filepath.Clean(local)
-		if prev, dup := want[key]; dup && prev != e.Remote {
-			return nil, fmt.Errorf("清单中远端 %s 与 %s 落到同一本地路径 %s（请显式指定不同 local）", prev, e.Remote, local)
-		}
-		want[key] = e.Remote
-		if dir := filepath.Dir(local); dir != "" && dir != "." {
-			if merr := os.MkdirAll(dir, 0o755); merr != nil {
-				return nil, fmt.Errorf("创建本地目录 %s: %w", dir, merr)
-			}
+		local, lerr := prepareManifestLocal(e, want)
+		if lerr != nil {
+			return nil, lerr
 		}
 		out = append(out, localTarget{remote: e.Remote, local: local})
 	}
@@ -178,4 +171,26 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 // sortTargetsByRemote 让输出顺序稳定（并发完成顺序不确定；汇总/日志按远端排序）。
 func sortTargetsByRemote(items []localTarget) {
 	sort.SliceStable(items, func(i, j int) bool { return items[i].remote < items[j].remote })
+}
+
+// prepareManifestLocal 解析一条清单的本地落点：补默认名 → 目录不可写检查 → 冲突检测 → 建父目录。
+func prepareManifestLocal(e downloadManifestEntry, want map[string]string) (string, error) {
+	local := e.Local
+	if local == "" {
+		local = filepath.FromSlash(path.Base(e.Remote))
+	}
+	if st, serr := os.Stat(local); serr == nil && st.IsDir() {
+		return "", fmt.Errorf("下载清单第 %d 行 local %q 是目录；请写完整文件路径，或留空 local 让它取远端文件名", e.line, local)
+	}
+	key := filepath.Clean(local)
+	if prev, dup := want[key]; dup && prev != e.Remote {
+		return "", fmt.Errorf("清单中远端 %s 与 %s 落到同一本地路径 %s（请显式指定不同 local）", prev, e.Remote, local)
+	}
+	want[key] = e.Remote
+	if dir := filepath.Dir(local); dir != "" && dir != "." {
+		if merr := os.MkdirAll(dir, 0o755); merr != nil {
+			return "", fmt.Errorf("创建本地目录 %s: %w", dir, merr)
+		}
+	}
+	return local, nil
 }
