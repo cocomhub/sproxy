@@ -18,6 +18,8 @@ import (
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/trusted"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Service 是备份 HTTP 面的装配态。
@@ -38,15 +40,7 @@ type Service struct {
 	recordAudit      func(ctx context.Context, evt Record)
 }
 
-// Record 是本域上报记录（装配层映射到 server.AuditEvent 落审计）。
-type Record struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Record = audit.Input
 
 // 文案常量（与装配层同值）。
 const (

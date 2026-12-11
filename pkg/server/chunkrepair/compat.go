@@ -12,6 +12,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // msgInvalidRequestBody 是请求体校验失败的统一文案（与装配层同值）。
@@ -32,15 +34,7 @@ type Service struct {
 	ownerOf func(*http.Request) string
 }
 
-// Event 是本域的事件形态（装配层映射到 server.AuditEvent 落审计）。
-type Event struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Event = audit.Input
 
 // 审计结果取值（与 pkg/audit.Result* 同值；包内自带避免跨域字面量）。
 const (

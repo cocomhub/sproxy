@@ -9,6 +9,8 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Service 是凭据运维面（AK/SK 管理 + renew）的装配态。
@@ -27,15 +29,7 @@ type Service struct {
 	urlSigTTL time.Duration
 }
 
-// AuditRecord 是本域的上报记录形态（装配层映射到 server.AuditEvent 落审计）。
-type AuditRecord struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type AuditRecord = audit.Input
 
 // 审计结果取值（与 pkg/audit.Result* 同值；R35-c 只禁 Audit* 名）。
 const (

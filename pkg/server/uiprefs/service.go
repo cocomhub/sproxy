@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Service 是用户维度页面配置的装配态（租户解析 + 审计 + 懒建存储）。
@@ -27,15 +29,7 @@ type Service struct {
 	store *uiPrefsStore
 }
 
-// Event 是本域的上报记录形态（装配层映射到 server.AuditEvent 落审计）。
-type Event struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Event = audit.Input
 
 // SetTenantResolver 注入租户解析（nil ⇒ 配置读取回落默认值）。
 func (s *Service) SetTenantResolver(fn func(owner string) *storage.Tenant) {
