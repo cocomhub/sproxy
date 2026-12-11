@@ -250,3 +250,46 @@ func TestDownloadTargetsConcurrently_ProgressLines(t *testing.T) {
 		}
 	}
 }
+
+// TestDownloadTargetsConcurrently_DisablesProgress 锁定并发下载会**关闭字节级进度**
+// （与 upload --jobs 同语义）。
+//
+// 真机回归（2026-12-11）：`progressSettable` 接口少写 `label` 参数 ⇒ 断言恒 false
+// ⇒ 清不掉回调，并发下载仍打印交错进度行。
+func TestDownloadTargetsConcurrently_DisablesProgress(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f := &progressRecorderDownloader{}
+	if _, _, err := downloadTargetsConcurrently(context.Background(),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f,
+		[]localTarget{{remote: "a", local: filepath.Join(dir, "a")}}, 3, false); err != nil {
+		t.Fatalf("downloadTargetsConcurrently: %v", err)
+	}
+	if !f.progressCleared() {
+		t.Fatal("jobs>1 时必须 SetProgress(nil)（否则并发进度行交错/多余）")
+	}
+}
+
+// progressRecorderDownloader 记录是否被清空进度回调。
+type progressRecorderDownloader struct {
+	manifestFakeDownloader
+	mu       sync.Mutex
+	cleared  bool
+	assigned bool
+}
+
+func (p *progressRecorderDownloader) SetProgress(fn func(label string, read, total int64)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if fn == nil {
+		p.cleared = true
+	} else {
+		p.assigned = true
+	}
+}
+
+func (p *progressRecorderDownloader) progressCleared() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cleared
+}
