@@ -333,23 +333,15 @@
    * 为什么需要（2026-12-05）：console 的表格初始 tbody 为空且空态是 hidden ⇒ 数据到达前是
    * **纯空白**，与「确实没有数据」不可区分。加载态要显式，且与空态互斥。
    */
+  /** 表格「加载中…」/清空：**唯一实现**在 v2/dom.js（2026-12-11 上移：9 个列表都要用）。 */
   function showTableLoading(tbodyId, cols) {
-    var tbody = el(tbodyId);
-    if (!tbody) { return; }
-    tbody.textContent = '';
-    var tr = document.createElement('tr');
-    var td = document.createElement('td');
-    td.colSpan = cols || 5;
-    td.className = 'muted';
-    td.textContent = '加载中…';
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.showTableLoading) { d.showTableLoading(tbodyId, cols); }
   }
 
-  /** clearTableBody 清空表格 body（失败时用：不留「加载中…」的假象）。 */
   function clearTableBody(tbodyId) {
-    var tbody = el(tbodyId);
-    if (tbody) { tbody.textContent = ''; }
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.clearTableBody) { d.clearTableBody(tbodyId); }
   }
 
   function renderVolumes(body, userVolumesBody) {
@@ -885,6 +877,9 @@
 
   function loadTasks() {
     if (!el('v2-cs-tasks')) { return Promise.resolve(); }
+    // 只在**还没有行**时放「加载中…」：轮询每 5s 清空再填会闪，且任务表切换分区时首帧是空白。
+    var tDomL = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (tDomL && tDomL.loadingState) { tDomL.loadingState('v2-cs-tasks', 'v2-cs-tasks-empty', 6); }
     var tok = latestToken('console:tasks');
     // **过滤 / 排序 / 分页全部在服务端**（2026-12-05 重做）：此前只取前 200 条，q/status/卷/大小
     // 与排序、分页都在前端做 —— 任务一多，结论就只对那个子集成立（假筛选）。
@@ -1480,6 +1475,8 @@
   function loadIssues() {
     var tbody = el('v2-cs-issues');
     if (!tbody) { return; }
+    var iDomL = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (iDomL && iDomL.loadingState) { iDomL.loadingState(tbody, 'v2-cs-issues-empty', 7); }
     var tok = latestToken('console:issues');
     // 服务端分页 + 服务端过滤（`q`/`status` 与 `offset`/`limit` 一起下发）：
     // 前端过滤只作用于已取回子集 = 假筛选，因此过滤必须在与分页同一侧。

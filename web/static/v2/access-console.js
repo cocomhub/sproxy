@@ -97,6 +97,8 @@
 
   function load() {
     banner('');
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-ac-body', 'v2-ac-empty', 4); }
     var tok = latestToken('access');
     api.json('GET', '/api/credentials')
       .then(function (body) {

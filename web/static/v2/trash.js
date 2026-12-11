@@ -234,6 +234,8 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-trash-body', 'v2-trash-empty-hint', 3); }
     // 最新请求胜出（切换卷筛选/连续刷新时丢弃过期响应）—— 统一走 v2/latest.js。
     var tok = latestToken('trash');
     return api.json('GET', '/api/trash')

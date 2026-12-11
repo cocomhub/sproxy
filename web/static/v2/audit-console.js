@@ -160,6 +160,8 @@
     if (loading) { return; }
     loading = true;
     banner('');
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-au-body', 'v2-au-empty', 6); }
     var q = buildQuery(readState());
     var tok = latestToken('audit');
     api.json('GET', '/api/audit' + (q ? '?' + q : ''))
