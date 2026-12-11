@@ -25,6 +25,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
 // cachePoolPolicyReq 是一条策略规则（与服务端 `cachePolicyRequest` 同构）。
@@ -53,12 +55,7 @@ type cachePoolStorage struct {
 	MaxBytes int64  `json:"max_bytes,omitempty"`
 }
 
-type cachePoolCreateResp struct {
-	Success bool   `json:"success"`
-	Name    string `json:"name"`
-	Overlay string `json:"overlay_file,omitempty"`
-	Message string `json:"message,omitempty"`
-}
+type cachePoolCreateResp = cache.CachePoolCreateResponse
 
 type cachePoolDeleteResp struct {
 	Success bool   `json:"success"`

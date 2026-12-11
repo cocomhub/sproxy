@@ -222,10 +222,12 @@ type Volume struct {
 // Retention 是卷级数据保留策略（装配后不可变）。对齐 audit TTL / 分享 TTL / 版本 retention：
 // 对绑定本卷的过期数据做周期清理。所有 TTL 0 = 不启用对应维度；GCInterval 0 = 关闭周期 GC。
 // 与 server.VolumeRetentionConfig 字段一一对应（装配层透传）。
+// 带 `yaml` / `mapstructure` tag：`pkg/server/config` 直接别名本类型做配置解码（同
+// `certmgr.ACMEConfig` 的做法），避免两处定义 + 逐字段转换。
 type Retention struct {
-	VersionTTL time.Duration
-	ShareTTL   time.Duration
-	AuditTTL   time.Duration
+	VersionTTL time.Duration `yaml:"version_ttl" mapstructure:"version_ttl"`
+	ShareTTL   time.Duration `yaml:"share_ttl" mapstructure:"share_ttl"`
+	AuditTTL   time.Duration `yaml:"audit_ttl" mapstructure:"audit_ttl"`
 	GCInterval time.Duration
 }
 

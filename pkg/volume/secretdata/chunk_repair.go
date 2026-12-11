@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cryptox/shardseal"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
 // RepairMissingChunks 只修复缺失的数据分块。
@@ -209,17 +210,9 @@ func verifyChunkDigests(ci shardseal.ChunkInfo, blob []byte) error {
 // mustSecret 返回卷密钥（NewFS 已校验非空）。
 func (s *SecretdataFS) mustSecret() []byte { return s.secret }
 
-// RepairReport 是一次「只修复缺失分块」的结果（API/工具直接序列化）。
-type RepairReport struct {
-	Rel          string `json:"rel"`
-	Container    string `json:"container"`
-	SourcePath   string `json:"source_path"`
-	BackupDir    string `json:"backup_dir,omitempty"`
-	Missing      []int  `json:"missing"`       // 修复前缺失的分块序号
-	Repaired     []int  `json:"repaired"`      // 本次实际修复的序号
-	StillMissing []int  `json:"still_missing"` // 复核后仍缺失的序号
-	DryRun       bool   `json:"dry_run"`
-}
+// RepairReport 是修复结果 —— **别名**到 `registry.ChunkRepairReport`（能力契约的单一实现：
+// 修复能力由后端提供，报告形状属契约层）。
+type RepairReport = registry.ChunkRepairReport
 
 // RepairChunksFromLocalSource 从**本机源文件**只修复缺失分块（含**修复前备份**）。
 //

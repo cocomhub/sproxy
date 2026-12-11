@@ -21,6 +21,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 
 	"github.com/cocomhub/sproxy/pkg/certmgr"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // ByteSize 是配置中人类可读字节大小的解码类型（int64 底层，alias 到
@@ -911,20 +912,10 @@ type VolumeConfig struct {
 	Retention VolumeRetentionConfig `yaml:"retention,omitempty" mapstructure:"retention"`
 }
 
-// VolumeRetentionConfig 是卷级数据保留策略（volumes[].retention，roadmap 11.7-⑨）。
-// 对齐 audit TTL / 分享 TTL / 版本 retention 的统一策略：对绑定本卷的过期数据做周期清理。
-// 所有 TTL 0/缺省 = 不启用对应清理；GCInterval 0 = 关闭周期 GC（仅手动 pass）。
-type VolumeRetentionConfig struct {
-	// VersionTTL 是版本桶过期保留期（0 = 不启用版本龄清理；>0 覆盖全局 versioning.retention 于该卷）。
-	VersionTTL time.Duration `yaml:"version_ttl" mapstructure:"version_ttl"`
-	// ShareTTL 是分享过期兜底保留期（0 = 不启用；>0 按分享创建时间清理——
-	// 即使 expire_at 未到，创建超过 ShareTTL 的分享也删除）。
-	ShareTTL time.Duration `yaml:"share_ttl" mapstructure:"share_ttl"`
-	// AuditTTL 是审计日志保留期（仅默认卷生效；0 = 不启用；>0 按龄清理内存 + 落盘窗口）。
-	AuditTTL time.Duration `yaml:"audit_ttl" mapstructure:"audit_ttl"`
-	// GCInterval 是卷级清理周期（0 = 关闭周期 GC；>0 且至少一个 TTL 非零才启动周期任务）。
-	GCInterval time.Duration `yaml:"gc_interval" mapstructure:"gc_interval"`
-}
+// VolumeRetentionConfig 是卷级保留策略 —— **嵌入**能力包 `volume.Retention`：
+// 字段定义单源（含 yaml/mapstructure tag），本类型只额外挂 `Enabled`/`validate` 两个方法
+// （Go 不允许给外部类型定义方法，故用嵌入而非别名）。
+type VolumeRetentionConfig struct{ volume.Retention }
 
 // Enabled 报告该卷是否启用了任一 retention 维度（至少一个 TTL > 0）。
 // 装配层用它决定是否把周期清理任务注册进统一调度器（#574）。

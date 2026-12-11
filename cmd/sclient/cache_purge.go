@@ -20,6 +20,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
 // cachePurgeReq 是清空请求体（与服务端 `cachePurgeRequest` 同构）。
@@ -29,15 +31,7 @@ type cachePurgeReq struct {
 	Force  bool   `json:"force,omitempty"`
 }
 
-// cachePurgeResp 是清空响应（与服务端 `cachePurgeResponse` 同构）。
-type cachePurgeResp struct {
-	Success bool   `json:"success"`
-	Removed int    `json:"removed"`
-	Bytes   int64  `json:"bytes"`
-	Pending int    `json:"pending"`
-	Warning string `json:"warning,omitempty"`
-	Message string `json:"message,omitempty"`
-}
+type cachePurgeResp = cache.CachePurgeResponse
 
 // newCmdCachePurge 创建 `cache purge <volume>`。
 func newCmdCachePurge(factory clientfactory.Factory, ios cli.IOStreams) *cobra.Command {

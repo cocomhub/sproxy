@@ -53,14 +53,12 @@ func (b *backend) RepairChunksFromLocalSource(ctx context.Context, rel, sourcePa
 	return toRegistryRepairReport(rep), nil
 }
 
-// toRegistryRepairReport 是领域修复报告到注册表视图的**唯一转换**（两个入口共用，
-// 避免字段漏拷导致 API 少返回一项）。
+// toRegistryRepairReport 把领域修复报告转成注册表视图。
+//
+// 2026-12-09 收敛：`RepairReport` 已是 `registry.ChunkRepairReport` 的**别名**（同一类型），
+// 故这里退化为一次类型转换 —— 不可能再出现「字段漏拷导致 API 少返回一项」。
 func toRegistryRepairReport(rep RepairReport) registry.ChunkRepairReport {
-	return registry.ChunkRepairReport{
-		Rel: rep.Rel, Container: rep.Container, SourcePath: rep.SourcePath,
-		BackupDir: rep.BackupDir, Missing: rep.Missing, Repaired: rep.Repaired,
-		StillMissing: rep.StillMissing, DryRun: rep.DryRun,
-	}
+	return registry.ChunkRepairReport(rep)
 }
 
 // RepairChunksFromMetaSource 实现 registry.ChunkMetaSourceRepairer（解析 meta.source_url 后修复）。
