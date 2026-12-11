@@ -572,8 +572,11 @@ func startDownload(cmd *cobra.Command, factory clientfactory.Factory) (downloadS
 }
 
 // progressSettable 是「可设置字节进度回调」的最小能力（*client.FileClient 满足）。
+//
+// 签名必须与 `client.FileClient.SetProgress` **逐字一致**（`label` 参数不能省）——
+// 真机 2026-12-11：少写 label 参数导致接口断言恒 false，并发时进度回调没被清掉。
 type progressSettable interface {
-	SetProgress(p func(done, total int64))
+	SetProgress(fn func(label string, read, total int64))
 }
 
 // downloadOneTarget 下载单个目标（可选 meta 侧车）。
