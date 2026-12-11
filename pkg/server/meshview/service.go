@@ -25,8 +25,6 @@ type Deps struct {
 	RuntimeInfo func() MeshRuntimeInfo
 	// Owner 从请求派生 owner（装配层注入 ownerFromRequest）。
 	Owner func(*http.Request) string
-	// NormalizeOwner 归一化 owner（装配层注入 normalizeOwner）。
-	NormalizeOwner func(string) string
 }
 
 // Service 是 mesh 视图的处理器集合。
@@ -62,11 +60,4 @@ func (s *Service) owner(r *http.Request) string {
 		return ""
 	}
 	return s.d.Owner(r)
-}
-
-func (s *Service) normalizeOwner(v string) string {
-	if s == nil || s.d.NormalizeOwner == nil {
-		return v
-	}
-	return s.d.NormalizeOwner(v)
 }

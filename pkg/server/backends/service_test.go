@@ -29,32 +29,53 @@ func TestDeps_NilSafe(t *testing.T) {
 	s.audit(t.Context(), "a", "b", "c", "d", "e") // 不得 panic
 }
 
-// TestPresignOwnerKey_Shapes 锁定三种输入形态的归一结果（纯函数契约）。
-func TestPresignOwnerKey_Shapes(t *testing.T) {
+// TestPresignOwnerKey 纯函数：路径 → `<owner>/user/<rel>` 收敛 + 越权/越桶拒绝。
+//
+// 迁移自装配根遗留用例 `pkg/server/backends_presign_test.go`（判据 27：它断言的是
+// **本包** `PresignOwnerKey` 的实现），并**保留其更完整的 8 个场景**（原领域包用例只有 3+1 例，
+// 漏了「空 owner → anonymous」「他人非 user 桶」「非 user 桶」「user 桶根」四类拒绝）。
+func TestPresignOwnerKey(t *testing.T) {
 	t.Parallel()
-	identity := func(s string) string { return s }
-	cases := []struct{ name, owner, clean, want string }{
-		{"裸相对路径 → user 桶", "alice", "a/b.txt", "alice/user/a/b.txt"},
-		{"共享卷形态（owner 段匹配）", "alice", "alice/user/a.txt", "alice/user/a.txt"},
-		{"user 桶显式前缀", "alice", "user/a.txt", "alice/user/a.txt"},
+	cases := []struct {
+		name    string
+		owner   string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"裸相对路径", "alice", "dir/a.txt", "alice/user/dir/a.txt", false},
+		{"user 桶前缀", "alice", "user/dir/a.txt", "alice/user/dir/a.txt", false},
+		{"已带本人 owner", "alice", "alice/user/dir/a.txt", "alice/user/dir/a.txt", false},
+		{"空 owner 归一 anonymous", "", "a.txt", "anonymous/user/a.txt", false},
+		{"他人 owner → 拒绝", "alice", "bob/user/a.txt", "", true},
+		{"他人 owner 非 user 桶也拒", "alice", "bob/cloud/a.txt", "", true},
+		{"非 user 桶 → 拒绝", "alice", "cloud/a.txt", "", true},
+		{"user 桶根 → 拒绝", "alice", "user", "", true},
 	}
 	for _, c := range cases {
-		got, err := PresignOwnerKey(identity, c.owner, c.clean)
-		if err != nil {
-			t.Errorf("%s: %v", c.name, err)
-			continue
-		}
-		if got != c.want {
-			t.Errorf("%s: got %q，期望 %q", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := PresignOwnerKey(c.owner, c.in)
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("应拒绝 %q，得到 %q", c.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("PresignOwnerKey(%q, %q) = %v", c.owner, c.in, err)
+			}
+			if got != c.want {
+				t.Fatalf("got %q want %q", got, c.want)
+			}
+		})
 	}
 }
 
-// TestPresignOwnerKey_CrossOwnerRejected 路径 owner 段与调用方不一致 ⇒ 拒绝（越权）。
+// TestPresignOwnerKey_CrossOwnerRejected 跨 owner 路径必须拒绝（否则可写他人 user 桶）。
 func TestPresignOwnerKey_CrossOwnerRejected(t *testing.T) {
 	t.Parallel()
-	identity := func(s string) string { return s }
-	if _, err := PresignOwnerKey(identity, "alice", "bob/user/a.txt"); err == nil {
+	if _, err := PresignOwnerKey("alice", "bob/user/a.txt"); err == nil {
 		t.Fatal("跨 owner 路径必须拒绝（否则可写他人 user 桶）")
 	}
 }

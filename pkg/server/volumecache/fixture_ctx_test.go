@@ -55,9 +55,6 @@ func testOwner(r *http.Request) string {
 	return ""
 }
 
-// testNormalizeOwner 是 Deps.NormalizeOwner 的测试实现（恒等）。
-func testNormalizeOwner(s string) string { return s }
-
 // testAuditRecorder 把 Deps.AuditEvent 适配到 slog（测试用于捕获审计动作名）。
 func testAuditRecorder(logger *slog.Logger) func(context.Context, Event) {
 	return func(_ context.Context, evt Event) {
@@ -88,9 +85,6 @@ func withTestVolSet(w *Service, vs *registry.Set) *Service {
 	}
 	if w.d.Owner == nil {
 		w.d.Owner = testOwner
-	}
-	if w.d.NormalizeOwner == nil {
-		w.d.NormalizeOwner = testNormalizeOwner
 	}
 	// 卷 ACL 归属（生产由装配层的 volumeAllowedFor 提供）。
 	if w.d.VolumeAllowedFor == nil {

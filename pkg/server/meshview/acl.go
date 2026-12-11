@@ -24,6 +24,7 @@ import (
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
@@ -72,7 +73,7 @@ func EntriesForOwner(cfg *config.Config, owner string) []MeshACLEntry {
 
 // meshACLHandler 处理 GET /api/mesh/acl（口径见文件头）。
 func (s *Service) ACLHandler(w http.ResponseWriter, r *http.Request) {
-	owner := s.normalizeOwner(s.owner(r))
+	owner := storage.NormalizeOwner(s.owner(r))
 	httpjson.Send(w, http.StatusOK, MeshACLResponse{
 		Owner:   owner,
 		Entries: EntriesForOwner(s.cfg(), owner),

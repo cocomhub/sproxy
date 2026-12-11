@@ -174,7 +174,7 @@ func (s *Service) DeleteDefaultSoft(owner string) bool {
 
 // uiPrefsHandler 处理 GET /api/ui/prefs：返回请求者 owner 的页面配置（未配置 = 安全默认）。
 func (s *Service) HandleUIPrefs(w http.ResponseWriter, r *http.Request) {
-	owner := s.normalizeOwner(s.requestOwner(r))
+	owner := storage.NormalizeOwner(s.requestOwner(r))
 	p := s.storeFor().Load(owner)
 	httpjson.Send(w, http.StatusOK, map[string]any{
 		"prefs": p,
@@ -196,7 +196,7 @@ type uiPrefsUpdateRequest struct {
 // 校验：`default_mode` ∈ {soft, hard}（大小写不敏感，归一为小写）；其它值 400 不落盘
 // （fail-closed——破坏性行为的配置不接受"看不懂就随便存"）。
 func (s *Service) HandleUpdateUIPrefs(w http.ResponseWriter, r *http.Request) {
-	owner := s.normalizeOwner(s.requestOwner(r))
+	owner := storage.NormalizeOwner(s.requestOwner(r))
 	var req uiPrefsUpdateRequest
 	if err := decodeSmallJSON(r, &req); err != nil {
 		httpjson.SendError(w, http.StatusBadRequest, msgInvalidRequestBody)

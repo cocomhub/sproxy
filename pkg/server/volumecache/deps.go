@@ -28,8 +28,6 @@ type Deps struct {
 	VolumeAllowedFor func(owner, volName string) bool
 	// Owner 从请求解析归属租户（未认证 ⇒ 空串）。
 	Owner func(*http.Request) string
-	// NormalizeOwner 归一化 owner 名（大小写/别名）。
-	NormalizeOwner func(string) string
 	// RoleOfRequest 解析请求角色（admin/user）。
 	RoleOfRequest func(*http.Request) string
 	// EmitEvent 上报事件（装配层映射为审计条目）。

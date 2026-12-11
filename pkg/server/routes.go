@@ -445,7 +445,7 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.chunkRepair.SetVolSet(h.volSet)
 	h.chunkRepair.SetConfig(h.cfgPtr)
 	h.chunkRepair.SetIssueCenter(h.issueCenter)
-	h.chunkRepair.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.chunkRepair.SetOwnerResolver(ownerFromRequest)
 	// 通知中心 HTTP 面：中心 + 配置读取 + 日志 + 审计映射。
 	h.notifySvc.SetCenter(h.notifyCenter)
 	h.notifySvc.SetConfigGetter(func() *config.Config { return h.cfgPtr.Load() })
@@ -474,11 +474,11 @@ func RegisterRoutes(ctx context.Context, opts RegisterRoutesOpts) *Handlers {
 	h.wireUserVolumeSvc()
 	// 存储审查面：卷集合（惰性）+ 归属解析 + 日志（trace 缓存随包走）。
 	h.volumeInspect.SetVolSet(func() *registry.Set { return h.volSet })
-	h.volumeInspect.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.volumeInspect.SetOwnerResolver(ownerFromRequest)
 	h.volumeInspect.SetLogger(h.logger)
 	// 页面配置面：租户解析 + 归属解析 + 审计映射。
 	h.uiPrefs.SetTenantResolver(tenantResolver(h))
-	h.uiPrefs.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.uiPrefs.SetOwnerResolver(ownerFromRequest)
 	h.uiPrefs.SetEventSink(func(c context.Context, evt uiprefs.Event) {
 		h.RecordAudit(c, AuditEvent{
 			Action: evt.Action, Volume: evt.Volume, ObjectType: evt.ObjectType,

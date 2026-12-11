@@ -18,11 +18,11 @@ import (
 // `&Service{}` 零值构造（与其它下放域同形）。
 type Service struct {
 	// tenant 解析 owner 的租户根（nil ⇒ 租户不可用，按 503 处理）。
-	tenant           func(string) *storage.Tenant
-	ownerOf          func(*http.Request) string
-	normalizeOwnerFn func(string) string
-	logger           *slog.Logger
-	emitEvent        func(ctx context.Context, evt Event)
+	tenant  func(string) *storage.Tenant
+	ownerOf func(*http.Request) string
+	// owner 归一化直接调 `storage.NormalizeOwner`（判据 45：导出纯函数不经 Deps 注入）。
+	logger    *slog.Logger
+	emitEvent func(ctx context.Context, evt Event)
 }
 
 // Event 是本域的上报记录形态（装配层映射到 server.AuditEvent 落审计）。
@@ -49,13 +49,12 @@ func (s *Service) SetTenantResolver(fn func(string) *storage.Tenant) {
 	s.tenant = fn
 }
 
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串/恒等）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string, normalize func(string) string) {
+// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
+func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
 	if s == nil {
 		return
 	}
 	s.ownerOf = ownerOf
-	s.normalizeOwnerFn = normalize
 }
 
 // SetLogger 注入日志器（nil ⇒ 默认）。
@@ -88,14 +87,6 @@ func (s *Service) requestOwner(r *http.Request) string {
 		return ""
 	}
 	return s.ownerOf(r)
-}
-
-// normalizeOwner 归一化 owner（nil 安全 ⇒ 恒等）。
-func (s *Service) normalizeOwner(name string) string {
-	if s == nil || s.normalizeOwnerFn == nil {
-		return name
-	}
-	return s.normalizeOwnerFn(name)
 }
 
 // loggerOrDefault 返回日志器（nil 安全）。

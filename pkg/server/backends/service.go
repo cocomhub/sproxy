@@ -30,8 +30,6 @@ type Deps struct {
 	EnclosureSealedAt func(volName, rootRel string) error
 	// Owner 从请求派生 owner（装配层 inject ownerFromRequest）。
 	Owner func(*http.Request) string
-	// NormalizeOwner 归一化 owner（装配层 inject normalizeOwner）。
-	NormalizeOwner func(string) string
 	// CacheInvalidatePresignTarget 失效 presign 目标的缓存（nil = 不失效）。
 	CacheInvalidatePresignTarget func(name, owner, path string)
 	// Audit 记录业务审计（nil = 不记）。
@@ -78,13 +76,6 @@ func (s *Service) owner(r *http.Request) string {
 		return ""
 	}
 	return s.d.Owner(r)
-}
-
-func (s *Service) normalizeOwner(v string) string {
-	if s.d.NormalizeOwner == nil {
-		return v
-	}
-	return s.d.NormalizeOwner(v)
 }
 
 func (s *Service) cacheInvalidatePresignTarget(name, owner, path string) {

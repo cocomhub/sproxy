@@ -38,13 +38,6 @@ func (s *Service) requestOwner(r *http.Request) string {
 	return s.d.Owner(r)
 }
 
-func (s *Service) normalizeOwner(name string) string {
-	if s == nil || s.d.NormalizeOwner == nil {
-		return name
-	}
-	return s.d.NormalizeOwner(name)
-}
-
 func (s *Service) requestRole(r *http.Request) string {
 	if s == nil || s.d.RoleOfRequest == nil {
 		return ""

@@ -18,10 +18,10 @@ import (
 // 为什么用字段：三项装配态、装配期一次写入之后只读；字段让包内测试可
 // `&Service{}` 零值构造再逐项赋值（与其它下放域同形）。
 type Service struct {
-	volSet           func() *registry.Set
-	ownerOf          func(*http.Request) string
-	normalizeOwnerFn func(string) string
-	logger           *slog.Logger
+	volSet  func() *registry.Set
+	ownerOf func(*http.Request) string
+	// owner 归一化直接调 `storage.NormalizeOwner`（判据 45）。
+	logger *slog.Logger
 
 	// traceMu / traceCache 是存储审查 trace 的 5s 短时缓存（见 inspect.go 头注释）。
 	// 随包走：它是本域的唯一状态，搬出去后 deps.go 的两个字段删除。
@@ -37,13 +37,12 @@ func (s *Service) SetVolSet(fn func() *registry.Set) {
 	s.volSet = fn
 }
 
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串/恒等）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string, normalize func(string) string) {
+// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
+func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
 	if s == nil {
 		return
 	}
 	s.ownerOf = ownerOf
-	s.normalizeOwnerFn = normalize
 }
 
 // SetLogger 注入日志器（nil ⇒ 默认）。
@@ -68,14 +67,6 @@ func (s *Service) requestOwner(r *http.Request) string {
 		return ""
 	}
 	return s.ownerOf(r)
-}
-
-// normalizeOwner 归一化 owner（nil 安全 ⇒ 恒等）。
-func (s *Service) normalizeOwner(name string) string {
-	if s == nil || s.normalizeOwnerFn == nil {
-		return name
-	}
-	return s.normalizeOwnerFn(name)
 }
 
 // loggerOrDefault 返回日志器（nil 安全）。

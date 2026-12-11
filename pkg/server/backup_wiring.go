@@ -43,7 +43,7 @@ func (h *Handlers) wireBackup() {
 	h.events.SetOwnerResolver(ownerFromRequest)
 	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
 	h.secretsView.SetTenantResolver(h.tenantFor)
-	h.secretsView.SetOwnerResolver(ownerFromRequest, normalizeOwner)
+	h.secretsView.SetOwnerResolver(ownerFromRequest)
 	h.secretsView.SetLogger(h.logger)
 	h.secretsView.SetEventSink(func(c context.Context, evt secretsview.Event) {
 		h.RecordAudit(c, AuditEvent{

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
@@ -109,7 +110,7 @@ func (s *Service) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, b
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return "", false
 	}
-	loc, lerr := v.ResolveUserLocation(s.normalizeOwner(s.requestOwner(r)), pathArg)
+	loc, lerr := v.ResolveUserLocation(storage.NormalizeOwner(s.requestOwner(r)), pathArg)
 	if lerr != nil {
 		httpjson.SendError(w, http.StatusBadRequest, "路径非法")
 		return "", false
@@ -120,7 +121,7 @@ func (s *Service) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, b
 // inspectorFor 解析卷名 + ACL + 能力断言；失败时已写出响应。
 func (s *Service) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg.StorageInspector, bool) {
 	volName := strings.TrimSpace(r.PathValue("name"))
-	owner := s.normalizeOwner(s.requestOwner(r))
+	owner := storage.NormalizeOwner(s.requestOwner(r))
 	if volName == "" {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false

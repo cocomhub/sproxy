@@ -24,6 +24,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
@@ -220,7 +221,7 @@ func repairSourceAllowHosts(s *Service) []string {
 // 客户端习惯用 `jav/...`（owner 由认证派生）；索引键是 `<owner>/user/jav/...`。
 // 已是 `<owner>/user/...` 形态时原样返回（幂等）。
 func (s *Service) userRelForRequest(r *http.Request, p string) string {
-	owner := s.normalizeOwnerFor(s.ownerFor(r))
+	owner := storage.NormalizeOwner(s.ownerFor(r))
 	rel := strings.Trim(strings.TrimPrefix(p, "/"), "/")
 	prefix := owner + "/user/"
 	switch {
