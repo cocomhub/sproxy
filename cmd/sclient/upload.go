@@ -472,7 +472,9 @@ func uploadItemsConcurrently(ctx context.Context, svc *client.FileClient, items 
 	if jobs < 2 {
 		jobs = 2
 	}
-	svc.SetProgress(nil)
+	if sp, ok := any(svc).(progressSettable); ok {
+		sp.SetProgress(nil)
+	}
 	type res struct {
 		out string
 		err error

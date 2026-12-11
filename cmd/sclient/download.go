@@ -579,6 +579,12 @@ type progressSettable interface {
 	SetProgress(fn func(label string, read, total int64))
 }
 
+// 编译期断言：`*client.FileClient` 必须满足该能力。
+//
+// 为什么需要（2026-12-11 真机）：接口签名抄错（少 `label`）时**类型断言恒 false**，
+// 编译器毫无提示，行为静默失效；一行业务型断言把这种错误变成编译失败。
+var _ progressSettable = (*client.FileClient)(nil)
+
 // downloadOneTarget 下载单个目标（可选 meta 侧车）。
 //
 // 侧车失败不回滚已下载文件，但**必须计入失败**（不谎报成功）。
