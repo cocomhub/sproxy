@@ -194,37 +194,17 @@ func (m *MockUploadStore) CleanupSessionAfter(uploadID string, delay time.Durati
 }
 
 // ListSessions 返回全部会话的元信息快照（与真实 UploadStore 对齐，含已完成）。
+//
+// 2026-12-09 收敛：转换逻辑唯一实现在 `files.ChunkedUploadSession.Meta()` —— 替身此前
+// 自己逐字段拷贝 10 个字段，领域新增字段时会**静默返回零值**（用替身的用例看不出来）。
 func (m *MockUploadStore) ListSessions() []files.ChunkedUploadSessionMeta {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	result := make([]files.ChunkedUploadSessionMeta, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		result = append(result, files.ChunkedUploadSessionMeta{
-			UploadID:      s.UploadID,
-			Filename:      s.Filename,
-			TotalSize:     s.TotalSize,
-			ChunkSize:     s.ChunkSize,
-			TotalChunks:   s.TotalChunks,
-			ReceivedCount: countReceived(s.ReceivedChunks),
-			MissingCount:  s.TotalChunks - countReceived(s.ReceivedChunks),
-			FileChecksum:  s.FileChecksum,
-			FileModTime:   s.FileModTime,
-			ExpiresAt:     s.ExpiresAt.UnixNano(),
-			Completed:     s.Completed,
-		})
+		result = append(result, s.Meta())
 	}
 	return result
-}
-
-// countReceived 统计 bitmap 中已接收的分块数。
-func countReceived(bitmap []bool) int {
-	count := 0
-	for _, b := range bitmap {
-		if b {
-			count++
-		}
-	}
-	return count
 }
 
 // Stop 停止后台任务（mock 空实现，无后台 goroutine 需要停止）。
