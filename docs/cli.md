@@ -102,7 +102,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | 命令 | 用途 |
 |---|---|
 | [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta · `--meta-sidecar` 读本地 `.spxmeta.json`） |
-| [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发 · `--with-meta` 落本地 meta 侧车） |
+| [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发逐文件输出+统计 · `--with-meta` 落本地 meta 侧车） |
 | [`delete`](#delete) | 删除文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
 | [`stat`](#stat) | 查询文件元信息 |
