@@ -61,15 +61,7 @@ type RenewResult struct {
 	ExpiresAt time.Time
 }
 
-// renewCredentialResponse 与服务端 renewCredentialResponse 的 json tag 对齐。
-type renewCredentialResponse struct {
-	AK            string                   `json:"ak"`
-	SKID          string                   `json:"sk_id"`
-	Kind          accesskey.Kind           `json:"kind"`
-	WrapKeyAK     string                   `json:"wrap_key_ak"`
-	ExpiresAt     time.Time                `json:"expires_at"`
-	WrappedSecret *accesskey.WrappedSecret `json:"wrapped_secret"`
-}
+type renewCredentialResponse = accesskey.RenewCredentialResponse
 
 // SKInfo 是 ListAccessKeys 解包后的条目摘要。
 type SKInfo struct {
@@ -93,13 +85,7 @@ type AddAKResult struct {
 	Secret string
 }
 
-// AKSummary 是 ListAKs 的条目摘要（admin），json tag 对齐服务端 akSummary。
-type AKSummary struct {
-	AK      string `json:"ak"`
-	Owner   string `json:"owner"`
-	SKCount int    `json:"sk_count"`
-	AliveSK int    `json:"alive_sk"`
-}
+type AKSummary = accesskey.AKSummary
 
 // ErrNoCredentials 表示未配置 access_key_secret（renew 等签名操作无法进行）。
 var ErrNoCredentials = errors.New("未配置 access_key_secret（SproxySig 凭据）")
@@ -224,15 +210,7 @@ func (c *FileClient) ListAccessKeys(ctx context.Context, ak string) ([]SKInfo, e
 	return infos, nil
 }
 
-// skEntrySummary 与服务端 skEntrySummary 的 json tag 对齐。
-type skEntrySummary struct {
-	SKID          string                   `json:"sk_id"`
-	Created       time.Time                `json:"created"`
-	Expires       time.Time                `json:"expires"`
-	Status        accesskey.Status         `json:"status"`
-	MetaType      string                   `json:"meta_type"`
-	WrappedSecret *accesskey.WrappedSecret `json:"wrapped_secret"`
-}
+type skEntrySummary = accesskey.SKEntrySummary
 
 // DeleteSK 删除目标 AK 的单条 SK（本人或 admin）。条目不存在返回 404 语义错误。
 func (c *FileClient) DeleteSK(ctx context.Context, ak, skID string) error {
@@ -330,14 +308,7 @@ func must32(b []byte, err error) []byte {
 // + WithSendNoAuth 短路签名），ConfigSigner 在 accessKeySecret=="" 时不签名直达
 // 公开端点。
 
-// TOTPRegisterResult 是 RegisterTOTP 的解包结果（TOTP 分支响应，无 sk/skey_id）。
-type TOTPRegisterResult struct {
-	AK           string `json:"ak"`
-	Owner        string `json:"owner"`
-	Admin        bool   `json:"admin"`
-	OTPAuthURI   string `json:"otpauth_uri"`
-	Base32Secret string `json:"base32_secret"`
-}
+type TOTPRegisterResult = accesskey.TOTPRegisterResponse
 
 // TOTPNonce 是 RequestTOTPNonce 的响应（nonce 一次性、短 TTL）。
 type TOTPNonce struct {

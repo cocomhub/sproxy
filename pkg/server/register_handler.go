@@ -52,18 +52,7 @@ type registerCredentialResponse struct {
 	SkeyID string `json:"skey_id,omitempty"`
 }
 
-// registerTotpCredentialResponse 是 force_totp=true 分支的成功响应体。
-//
-// **无 sk/skey_id 字段**：TOTP 分支不创建 SK 条目（DEC-B）——用户须经 TOTP 登录
-// 拿 60s 短命 session SK。SK 字段缺档由结构体本身保证（本类型不含 sk/skey_id）。
-// otpauth_uri/base32_secret 由 pkg/otp 提供（生成的账号级 TOTPSecret 的不透明包装）。
-type registerTotpCredentialResponse struct {
-	AK           string `json:"ak"`
-	Owner        string `json:"owner"`
-	Admin        bool   `json:"admin"`
-	OTPAuthURI   string `json:"otpauth_uri"`
-	Base32Secret string `json:"base32_secret"`
-}
+type registerTotpCredentialResponse = accesskey.TOTPRegisterResponse
 
 // registerCredentialHandler 处理 POST /api/credentials/register——公开端点（不挂
 // authMiddleware，主 mux + localMux 双注册，仿 /healthz 层 + 独立限频）。
