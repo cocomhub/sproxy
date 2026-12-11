@@ -16,6 +16,11 @@
   --text-3: #636c79;   /* WCAG AA on --surface-3（4.09 → 4.63） */
   --accent: #5b63e8;
   --accent-hover: #4a52d8;
+  /* `--accent-text`：**小号文字**用的强调色（WCAG AA ≥4.5）。
+     `--accent` 在浅色主题的 hover 行（`--surface-3` #eef0f4）上只有 **4.19**，在 `--surface-2`
+     上 4.46 —— 小字不合格；`--accent-hover` 在这三种底色上分别 5.27 / 5.61 / 6.02（实测计算）。
+     图标/边框/背景仍用 `--accent`（非文字只需 3:1）。 */
+  --accent-text: #4a52d8;
   --accent-fg: #ffffff;
   --accent-soft: rgba(91, 99, 232, 0.10);
   --ok: #077a3c;
@@ -54,6 +59,8 @@
   --text-3: #868e9c;   /* WCAG AA on --surface-3（4.05 → 4.63） */
   --accent: #7c86ff;
   --accent-hover: #8f97ff;
+  /* 深色主题：`--accent` 在 `--surface-3` 上 5.01、`--surface` 上 5.99 ⇒ 小字已达标，直接复用。 */
+  --accent-text: #7c86ff;
   --accent-fg: #0b0c10;
   --accent-soft: rgba(124, 134, 255, 0.14);
   --ok: #3ecf8e;
