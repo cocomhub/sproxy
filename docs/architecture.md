@@ -415,6 +415,39 @@ pkg/httpproxy.Server（协议：转发 / 隧道 / Basic 认证 / hop-by-hop 剥�
 | relay | `cmd/sclient/relay.go` | sclient 中继节点命令 |
 | telemetry | `pkg/telemetry/` | 追踪骨架（slog tracer / `traceparent` 传播，见上节） |
 
+## 线上契约与测试辅助包的归属（2026-12-09 收敛）
+
+这两类包容易被随手开成「一堆平级小包」，把 `pkg/` 的可见域稀释掉。规则如下。
+
+### 一、线上契约（wire DTO）统一放 `pkg/api`
+
+**凡 HTTP 请求/响应体里被「服务端产出 ↔ SDK 解析 ↔ JS 消费」三方共用的结构，一律放
+`pkg/api`，按域分文件**（`mesh.go` / `version.go` / `secrets.go` / `events.go` / `chunked.go` …）。
+
+| 约束 | 理由 |
+| --- | --- |
+| **不要再开 `pkg/xxxapi`** | `pkg/` 是通用能力命名空间；五个平级 `*api` 子包会让「这里有什么能力」难读 |
+| 只能放**数据形状**（struct + json tag） | 不放方法/校验：这是契约，不是实现 |
+| 服务端与 SDK **两侧只保留 `type X = api.X` 别名**（公开名不变） | 改名/改字段在两侧**编译期**暴露，不需要「漂移守卫」文本比对 |
+| **不能放 `pkg/server/api/*`** | SDK（`pkg/client`）必须能 import；`pkg/server/**` 属服务端作用域 ⇒ 违反 R6，R 层门禁会拦 |
+| 每个域必须有**逐字节形状断言**（零值 / `omitempty` 语义） | 最容易坏的常是 `omitempty` 吞字段（密钥值）、缺 tag 吞字段（事件游标），只比字段名拦不住 |
+
+历史：本会话曾按域开过 `pkg/meshapi` / `pkg/versionapi` / `pkg/secretsapi` / `pkg/eventsapi` /
+`pkg/chunkapi`，随后合并为 `pkg/api`（#2269）—— 契约包的数量本身就是设计信号，**一个入口**足够。
+
+### 二、测试辅助包命名 `<pkg>/<x>test`
+
+跨包共享测试夹具放**非 test 文件**（Go 的 test 符号不可跨包导入），命名沿用标准库惯例
+（对标 `net/http/httptest`）：`pkg/sync/fstest`、`pkg/server/servertest`、`pkg/client/clienttest`、
+`pkg/gateway/webdav/webdavtest`；通用测试工具仍集中在 `pkg/testutil`。
+
+纪律：
+1. **夹具本身要有契约测试**（夹具也是被测对象：`expire=true` 这类没人走的分支曾藏着 nil deref）；
+2. 共享夹具必须把「隐含约定」写进文档注释（`filepath.FromSlash`、权限位、只绑 `127.0.0.1`、
+   `:0` 端口、accept 失败即 return…）—— 这些正是复制粘贴时最容易漏、且只在 Windows/高并发下炸的东西；
+3. 跨包夹具一旦**非 test 文件**化，会被 `openread_notexist` / `fs_derived_state` / R6 分层等门禁扫到
+   ⇒ 按实登记（不是放宽门禁）。
+
 ## 多租户存储布局（文件服务侧）
 
 sproxy 文件服务采用**租户自包含存储布局**（`pkg/storage` 布局 + `pkg/quota` 配额；持久化状态走 `pkg/state`）：
