@@ -58,28 +58,11 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 		使用 / 开头的绝对路径可以绕过当前目录。`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 卷寻址（用户口径 2026-10-14：唯一方式 = 路径内卷 URI，无 --volume）：
-			//   - 位置参数是**本地文件路径** ⇒ 目标卷/目录由**目标 URI** 给出：
-			//     `upload <本地…> <卷名>:/<目录>`（最后一个含 `:/` 的参数视为目标目录）；
-			//   - 未给目标 URI ⇒ 用当前工作目录所在卷（`cd <卷名>:/…` 设定），否则 auto。
-			targetDir := ""
-			if n := len(args); n > 0 {
-				if vol, path, ok := splitVolumeURI(args[n-1]); ok {
-					if err := setSourceVolume(cmd, vol); err != nil {
-						return err
-					}
-					targetDir = path
-					args = args[:n-1]
-					if len(args) == 0 {
-						ios.WriteErrLine("缺少本地文件参数（目标 URI %q 之后无文件）", vol+":"+path)
-						return fmt.Errorf("上传参数不足")
-					}
-				}
+			targetDir, rest, perr := prepareUploadArgs(cmd, ios, st, args)
+			if perr != nil {
+				return perr
 			}
-			if err := applyStateVolume(cmd, st); err != nil {
-				return err
-			}
-			return runUpload(cmd, args, factory, ios, st, targetDir)
+			return runUpload(cmd, rest, factory, ios, st, targetDir)
 		},
 	}
 
@@ -580,4 +563,33 @@ func applySidecarTags(ctx context.Context, svc *client.FileClient, remotePath st
 		return fmt.Errorf("写入 tags 失败（文件已上传）: %w", err)
 	}
 	return nil
+}
+
+// prepareUploadArgs 解析 `upload <本地…> [<卷>:/<目录>]` 的卷寻址与前置校验（fail-fast）。
+//
+// 卷寻址（用户口径 2026-10-14：唯一方式 = 路径内卷 URI，无 --volume）：
+//   - 位置参数是**本地文件路径** ⇒ 目标卷/目录由**目标 URI** 给出（最后一个含 `:/` 的参数）；
+//   - 未给目标 URI ⇒ 用当前工作目录所在卷（`cd <卷名>:/…`），否则 auto。
+func prepareUploadArgs(cmd *cobra.Command, ios cli.IOStreams, st *state.State, args []string) (string, []string, error) {
+	targetDir := ""
+	if n := len(args); n > 0 {
+		if vol, path, ok := splitVolumeURI(args[n-1]); ok {
+			if err := setSourceVolume(cmd, vol); err != nil {
+				return "", nil, err
+			}
+			targetDir = path
+			args = args[:n-1]
+			if len(args) == 0 {
+				ios.WriteErrLine("缺少本地文件参数（目标 URI %q 之后无文件）", vol+":"+path)
+				return "", nil, fmt.Errorf("上传参数不足")
+			}
+		}
+	}
+	if err := applyStateVolume(cmd, st); err != nil {
+		return "", nil, err
+	}
+	if verr := validateUploadFlagCombos(cmd); verr != nil {
+		return "", nil, verr
+	}
+	return targetDir, args, nil
 }

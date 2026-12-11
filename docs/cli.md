@@ -1569,3 +1569,6 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 `download` 的**互斥组合直接报错**（不再静默忽略后命中的 flag）：
 `--manifest` 与 `-r`；`--offset/--length` 与 `--manifest`/`-r`（区间只支持单文件）；
 `--offset/--length` 与 `--decrypt`（区间片段无法解密）。
+
+`--e2ee-key` 只在对应模式生效：`upload` 必须配 `--encrypt`、`download` 必须配 `--decrypt`；
+只给 key 不给模式 ⇒ **报错**（不静默忽略）。
