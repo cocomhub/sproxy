@@ -421,8 +421,22 @@ pkg/httpproxy.Server（协议：转发 / 隧道 / Basic 认证 / hop-by-hop 剥�
 
 ### 一、线上契约（wire DTO）统一放 `pkg/api`
 
-**凡 HTTP 请求/响应体里被「服务端产出 ↔ SDK 解析 ↔ JS 消费」三方共用的结构，一律放
-`pkg/api`，按域分文件**（`mesh.go` / `version.go` / `secrets.go` / `events.go` / `chunked.go` …）。
+**归属优先级（2026-12-09 用户口径：基础能力收敛到对应 pkg；只有 server/client 共用的纯 wire 才放 api）**：
+
+1. **类型属于某能力模型** ⇒ 放**该能力包**。例：AK/SK 摘要（`AKSummary` / `SKEntrySummary` /
+   `RenewCredentialResponse` / `TOTPRegisterResponse`）直接读写 `accesskey.Status/Kind/WrappedSecret`
+   ⇒ 放 `pkg/accesskey`（#2278），而不是 `pkg/api`。
+2. **能力包对 SDK 太重**（`go list -deps <pkg> | grep -c cocomhub` > ~13 个仓内依赖，如 `pkg/files` 26、
+   `pkg/cloud` 40）**或类型不属于单一能力** ⇒ 放 `pkg/api`，按域分文件
+   （`mesh.go` / `version.go` / `secrets.go` / `events.go` / `chunked.go` / `cloud.go` / `usage.go`）。
+
+**不要因为「反正是 wire」就一律塞进 `pkg/api`** —— 那会让 api 变成新的杂物间。
+
+**审计方法**（无门禁，靠这条命令自查）：
+```bash
+go build ./... && grep -rn "<类型名>" --include=*.go pkg cmd | grep -v _test.go
+# 引用方必须同时出现「server 侧某包」与 pkg/client —— 只被一侧用的类型不该在 pkg/api
+```
 
 | 约束 | 理由 |
 | --- | --- |
