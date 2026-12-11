@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // TestAuditScenario_TierDowngradeAndPromote 降级（scanOnce）+ 冷读回迁（resolveTierPromote）各一条审计。
@@ -56,7 +57,7 @@ func TestAuditScenario_TierDowngradeAndPromote(t *testing.T) {
 	// ② 冷读回迁：直接驱动读路径的单一决策点 `resolveTierPromote`（下载 handler 对它的
 	//    调用只是「定位成功后才调用」的包装；本用例已把「对象在 cold 卷」这一前置条件摆好）。
 	r := httptest.NewRequest(http.MethodGet, "/download?filename=tier.txt", nil)
-	loc := &fileLocation{volumeName: "cold", tenant: h.volumeTenant("cold", "")}
+	loc := volume.Resolution{VolumeName: "cold", Tenant: h.volumeTenant("cold", "")}
 	dp := h.resolveTierPromote(r, "", "tier.txt", "user/tier.txt", loc)
 	if dp == nil {
 		t.Fatal("冷层文件应被回迁到 hot 卷（resolveTierPromote 返回 nil ⇒ 未回迁 ✗）")

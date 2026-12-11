@@ -58,7 +58,7 @@ func (h *Handlers) wireVersioning() {
 		crossVolumeCopy,
 		FileChecksumRoot,
 		h.defaultVolumeAllows,
-		h.locateOwnerFileForVersioning,
+		h.locateOwnerFileForDeps,
 		h.logger,
 		func(ctx context.Context, evt versioning.Record) {
 			h.RecordAudit(ctx, AuditEvent{
@@ -74,9 +74,4 @@ var _ = (*files.VersionLocation)(nil)
 // filesMetaWriteAfterRestore 是版本恢复后 meta 重算的装配层薄转发（既有调用点零改动）。
 func (h *Handlers) filesMetaWriteAfterRestore(dstRoot *storage.Root, owner, targetRel string) error {
 	return h.versionSvc.FilesMetaWriteAfterRestore(dstRoot, owner, targetRel)
-}
-
-// locateOwnerFileForVersioning 适配 locateOwnerFile 为 versioning.Deps 的窄签名。
-func (h *Handlers) locateOwnerFileForVersioning(owner, rel string) (*storage.Tenant, string, bool) {
-	return h.locateOwnerFileForVerify(owner, rel)
 }

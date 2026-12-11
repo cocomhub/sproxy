@@ -12,6 +12,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // downloadKindCloudArchive 是云任务归档下载的 kind 值。
@@ -193,20 +194,20 @@ func (h *Handlers) resolveDownloadPathDefault(r *http.Request, name string) (*do
 	if promoted := h.resolveTierPromote(r, owner, remotePath, rel, loc); promoted != nil {
 		return promoted, nil
 	}
-	return &downloadPath{Filename: remotePath, VolumeName: loc.volumeName, Tenant: loc.tenant, Rel: rel}, nil
+	return &downloadPath{Filename: remotePath, VolumeName: loc.VolumeName, Tenant: loc.Tenant, Rel: rel}, nil
 }
 
 // resolveTierPromote 冷热分层读时回迁：命中 cold/warm 卷文件 → 自动迁移回 hot 卷
 // （API 无感；审计 volume_tier_promote）。返回回迁后的 downloadPath（非 nil = 已回迁
 // 成功，调用方直接返回）；无 hot 卷 / 回迁失败 → nil（调用方从原卷直接读，零回归兜底）。
-func (h *Handlers) resolveTierPromote(r *http.Request, owner, remotePath, rel string, loc *fileLocation) *downloadPath {
-	if vol := h.volumeByLoc(loc.volumeName); vol != nil && (vol.Tier == "cold" || vol.Tier == "warm") {
-		if hot := h.pickHotTarget(owner, loc.volumeName); hot != "" {
-			if status, resp := h.moveFileBetweenVolumes(r, owner, remotePath, loc.volumeName, hot); status == http.StatusOK {
+func (h *Handlers) resolveTierPromote(r *http.Request, owner, remotePath, rel string, loc volume.Resolution) *downloadPath {
+	if vol := h.volumeByLoc(loc.VolumeName); vol != nil && (vol.Tier == "cold" || vol.Tier == "warm") {
+		if hot := h.pickHotTarget(owner, loc.VolumeName); hot != "" {
+			if status, resp := h.moveFileBetweenVolumes(r, owner, remotePath, loc.VolumeName, hot); status == http.StatusOK {
 				h.RecordAudit(r.Context(), AuditEvent{
 					Action: "volume_tier_promote", ObjectType: "file", Object: remotePath,
 					Result: AuditResultSuccess,
-					Detail: loc.volumeName + "→" + hot,
+					Detail: loc.VolumeName + "→" + hot,
 				})
 				// 回迁成功后目标租户为 hot 卷租户。
 				if tnt := h.volumeTenant(hot, owner); tnt != nil {
