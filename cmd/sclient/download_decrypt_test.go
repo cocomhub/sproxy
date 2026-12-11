@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -86,4 +87,50 @@ func mustEncryptForTest(t *testing.T, plain, key []byte) []byte {
 		t.Fatalf("读密文: %v", rerr)
 	}
 	return b
+}
+
+// TestDownloadDecryptor_RejectsNonCipher 锁定易用性（2026-12-11）：目标不是 E2EE 密文时给出
+// **可诊断**错误（重复 --decrypt / 非加密文件），而不是底层解密失败。
+func TestDownloadDecryptor_RejectsNonCipher(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain.txt")
+	if err := os.WriteFile(plain, []byte("already-plain"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	dec, err := newDownloadDecryptor(true, e2eeTestKeyHex)
+	if err != nil {
+		t.Fatalf("decryptor: %v", err)
+	}
+	derr := dec.apply(plain)
+	if derr == nil || !strings.Contains(derr.Error(), "不是 E2EE 密文") {
+		t.Fatalf("非密文应给出可诊断错误：%v", derr)
+	}
+	if !strings.Contains(derr.Error(), "--decrypt") {
+		t.Fatalf("错误信息应指路去掉 --decrypt：%v", derr)
+	}
+	// 文件不存在 ⇒ 明确报错（不静默成功）。
+	if derr := dec.apply(filepath.Join(dir, "nope")); derr == nil {
+		t.Fatal("文件不存在应报错")
+	}
+}
+
+// TestTotalChunksFor 锁定分块数计算（纯函数；此前用远端 Stat 取大小）。
+func TestTotalChunksFor(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		size, chunk int64
+		want        int
+	}{
+		{0, 4 << 20, 0},
+		{1, 4 << 20, 1},
+		{4 << 20, 4 << 20, 1},
+		{(4 << 20) + 1, 4 << 20, 2},
+		{100, 0, 0},
+	}
+	for _, c := range cases {
+		if got := totalChunksFor(c.size, c.chunk); got != c.want {
+			t.Fatalf("totalChunksFor(%d,%d)=%d, want %d", c.size, c.chunk, got, c.want)
+		}
+	}
 }

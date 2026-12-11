@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -32,16 +33,38 @@ func newDownloadDecryptor(decrypt bool, keyHex string) (downloadDecryptor, error
 	return downloadDecryptor{enabled: true, key: key}, nil
 }
 
-// apply 对落盘文件解密（未启用 ⇒ no-op；文件不存在 ⇒ 报错，不静默成功）。
+// apply 对落盘文件解密（未启用 ⇒ no-op）。
+//
+// 前置探测（2026-12-11 易用性）：目标不是 E2EE 密文（无 `SPROXY-CIPHER-` 头）时给出
+// **可诊断**错误，而不是底层解密失败（用户会以为是密钥错/文件损坏）。
+// 典型场景：重复 `--decrypt`（已解密）、或该文件本来就不是 `--encrypt` 上传的。
 func (d downloadDecryptor) apply(path string) error {
 	if !d.enabled {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("解密失败（文件不存在 %s）: %w", path, err)
+	if err := requireCipherFile(path); err != nil {
+		return err
 	}
 	if err := decryptFileInPlace(path, d.key); err != nil {
 		return fmt.Errorf("解密 %s: %w", path, err)
+	}
+	return nil
+}
+
+// cipherMagic 是 E2EE 密文头（与 cmd/sclient/internal/e2ee 一致）。
+const cipherMagic = "SPROXY-CIPHER-"
+
+// requireCipherFile 校验目标是 E2EE 密文（读头部；宏与版本号一并容忍）。
+func requireCipherFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("解密失败（无法打开 %s）: %w", path, err)
+	}
+	defer f.Close()
+	buf := make([]byte, len(cipherMagic))
+	n, rerr := io.ReadFull(f, buf)
+	if rerr != nil || string(buf[:n]) != cipherMagic {
+		return fmt.Errorf("无法解密 %s：目标不是 E2EE 密文（可能已解密，或该文件不是 `--encrypt` 上传的）；如需原样保留请去掉 --decrypt", path)
 	}
 	return nil
 }
