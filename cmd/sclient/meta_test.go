@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/volumectx"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/netutil"
@@ -241,4 +243,59 @@ func TestPrintMetaJSON_SingleDocument(t *testing.T) {
 	if extra, _ := doc["extra"].(map[string]any); extra["code"] != "X" {
 		t.Fatalf("extra 丢失：%v", doc["extra"])
 	}
+}
+
+// TestMetaSet_VolumeURIParsed 锁定 `meta set` 与其它命令**同一卷上下文语义**：
+// `<卷>:/<路径>` 必须被剥离并设卷，而不是当成相对路径拼上 cwd。
+//
+// 真机回归（2026-12-10）：`sclient meta set vaultlocal:/mjobs/src/x.txt --extra …`
+// 发出 `filename=testdata/era/vaultlocal:/mjobs/src/x.txt`（cwd 前缀 + 未剥离 URI）⇒ 409。
+func TestMetaSet_VolumeURIParsed(t *testing.T) {
+	t.Parallel()
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/files/meta" {
+			gotQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	svc := client.NewFileClient(srv.URL, client.WithHTTPClient(&http.Client{Transport: netutil.IsolatedTransport()}))
+
+	st := &state.State{CurrentDir: "testdata/era"}
+	f := &volRecordingFactory{svc: svc}
+	cmd := newCmdMetaSet(f, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, st)
+	root := &cobra.Command{Use: "meta"}
+	root.AddCommand(cmd)
+	root.SetArgs([]string{"set", "volX:/dir/a.txt", "--extra", `{"code":"X"}`})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	q, err := url.ParseQuery(gotQuery)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if got := q.Get("filename"); got != "dir/a.txt" {
+		t.Fatalf("filename 应为剥离卷 URI 后的纯路径，实际 %q", got)
+	}
+	// 卷上下文经 cmd.Context() 传给客户端工厂（真实 factory 据此设置 client.volume）。
+	if f.vol != "volX" {
+		t.Fatalf("工厂收到的卷上下文应为 volX，实际 %q", f.vol)
+	}
+}
+
+// volRecordingFactory 记录 NewClient 时命令上下文里的卷（真实 factory 正是这么读的）。
+type volRecordingFactory struct {
+	svc *client.FileClient
+	vol string
+}
+
+func (f *volRecordingFactory) NewClient(cmd *cobra.Command) (*client.FileClient, error) {
+	if v, ok := volumectx.From(cmd.Context()); ok {
+		f.vol = v
+	}
+	return f.svc, nil
 }
