@@ -34,26 +34,11 @@ import (
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"golang.org/x/sync/semaphore"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-// CloudTask 表示一个云端下载任务。
-// Owner 是任务级多租户隔离字段（阶段 6 工作项 C）：创建时由请求 AK 派生
-// （SproxySig → AK；api_keys → key 名；未认证 → 空串）。过滤规则见 ownerVisible：
-// 空 owner（全局/旧任务/未认证创建）对所有人可见；非空 owner 只对匹配用户
-// （或空 owner 的管理员/未认证）可见。List/Get/Cancel/Delete/Resume 均按 owner 过滤，
-// 跨 owner 视为不存在（404 防枚举）。
-// DownloadStats 是下载实测统计（用户裁定 2026-10-28）：从 downloader.Result 落库，
-// 同时写入转存产物 meta extra（x_download_* 键），便于后续审计与统计。
-type DownloadStats struct {
-	StartedAt      time.Time `json:"started_at"`
-	FinishedAt     time.Time `json:"finished_at"`
-	DurationMs     int64     `json:"duration_ms,omitempty"`
-	AnonymousBytes int64     `json:"anonymous_bytes,omitempty"` // 匿名（免账号）通道字节
-	AccountBytes   int64     `json:"account_bytes,omitempty"`   // 账号通道字节
-	BytesPerSecond int64     `json:"bytes_per_second,omitempty"`
-	SourceCreated  time.Time `json:"source_created_at"` // 源文件创建时间（带外）
-	SourceModified time.Time `json:"source_modified_at"`
-}
+type DownloadStats = api.DownloadStats
 
 // newDownloadStats 从下载结果构造统计（零值字段省略语义由 omitempty 承担）。
 func newDownloadStats(res *downloader.Result) *DownloadStats {

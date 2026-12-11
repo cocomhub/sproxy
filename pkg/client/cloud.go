@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cloudfilename"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 // TransferSpec 是云端下载转存目标（与服务端 /api/cloud/download 请求 transfer 对齐）。
@@ -75,17 +77,7 @@ type CloudTask struct {
 	DownloadStats *DownloadStats `json:"download_stats,omitempty"`
 }
 
-// DownloadStats 是下载实测统计（服务端下载器上报）。
-type DownloadStats struct {
-	StartedAt      time.Time `json:"started_at"`
-	FinishedAt     time.Time `json:"finished_at"`
-	DurationMs     int64     `json:"duration_ms,omitempty"`
-	AnonymousBytes int64     `json:"anonymous_bytes,omitempty"`
-	AccountBytes   int64     `json:"account_bytes,omitempty"`
-	BytesPerSecond int64     `json:"bytes_per_second,omitempty"`
-	SourceCreated  time.Time `json:"source_created_at"`
-	SourceModified time.Time `json:"source_modified_at"`
-}
+type DownloadStats = api.DownloadStats
 
 // CloudTask 状态常量。
 const (
@@ -188,17 +180,9 @@ func WithCloudDownloadMaxBatchURLs(n int) CloudDownloadOption {
 	}
 }
 
-// CloudArchiveResult 表示云端归档操作的结果。
-type CloudArchiveResult struct {
-	Success      bool     `json:"success"`
-	Message      string   `json:"message,omitempty"`
-	File         string   `json:"file,omitempty"`
-	Size         int64    `json:"size,omitempty"`
-	Checksum     string   `json:"checksum,omitempty"`
-	TaskCount    int      `json:"task_count,omitempty"`
-	SkippedCount int      `json:"skipped_count,omitempty"`
-	SkippedTasks []string `json:"skipped_tasks,omitempty"`
-}
+// CloudArchiveResult 是云端归档响应（**嵌入**契约类型 `api.CloudArchiveResult`）：
+// 字段来源唯一，同时保留本包需要的 successChecker 方法（Go 不允许给外部类型加方法）。
+type CloudArchiveResult struct{ api.CloudArchiveResult }
 
 // CloudArchiveResult 实现 successChecker 接口，支持 doJSON 自动检查。
 func (r *CloudArchiveResult) isSuccess() bool { return r.Success }
@@ -373,14 +357,7 @@ func (c *FileClient) GetCloudTask(ctx context.Context, taskID string) (*CloudTas
 	return &task, nil
 }
 
-// CloudProgressSample 是一次进度采样（与 pkg/cloud.ProgressSample 同形）。
-type CloudProgressSample struct {
-	At         time.Time `json:"at"`
-	Downloaded int64     `json:"downloaded"`
-	Total      int64     `json:"total"`
-	RateBps    int64     `json:"rate_bps"`
-	Stage      string    `json:"stage,omitempty"`
-}
+type CloudProgressSample = api.ProgressSample
 
 // CloudTaskProgress 是 `GET /api/cloud/tasks/{id}/progress` 的响应。
 type CloudTaskProgress struct {

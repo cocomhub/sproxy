@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/downloader"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 const (
@@ -27,16 +29,7 @@ const (
 	chunkStateCap = 128
 )
 
-// ProgressSample 是一次进度采样点。
-type ProgressSample struct {
-	At         time.Time `json:"at"`
-	Downloaded int64     `json:"downloaded"`
-	Total      int64     `json:"total"`
-	// RateBps 是**相邻两次采样之间的实测速率**（字节/秒；首点 0，不编造）。
-	RateBps int64 `json:"rate_bps"`
-	// Stage 是采样时所处阶段：resolving | downloading | verifying | transferring。
-	Stage string `json:"stage,omitempty"`
-}
+type ProgressSample = api.ProgressSample
 
 // recordProgressSample 记录一次采样（调用方需持有 m.mu；节流 + 环形裁剪）。
 // 返回是否真的追加了采样（供测试与调用方判断）。
