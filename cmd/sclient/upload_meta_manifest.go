@@ -4,10 +4,8 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -41,38 +39,26 @@ type manifestEntry struct {
 	Extra map[string]any `json:"extra"`
 }
 
-// loadMetaManifest 读取并解析 JSONL 清单（空行/`#` 注释行跳过）。
+// loadMetaManifest 读取并解析 JSONL 清单（空行/`#` 注释行跳过——行级规则由 scanJSONLines 统一）。
 func loadMetaManifest(file string) (*metaManifest, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, fmt.Errorf("读 meta 清单 %s: %w", file, err)
-	}
-	defer f.Close()
 	m := &metaManifest{byKey: map[string]map[string]any{}, used: map[string]bool{}}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	line := 0
-	for sc.Scan() {
-		line++
-		raw := strings.TrimSpace(sc.Text())
-		if raw == "" || strings.HasPrefix(raw, "#") {
-			continue
-		}
+	err := scanJSONLines(file, "meta 清单", func(line int, raw []byte) error {
 		var e manifestEntry
-		if jerr := json.Unmarshal([]byte(raw), &e); jerr != nil {
-			return nil, fmt.Errorf("meta 清单第 %d 行 JSON 无效: %w", line, jerr)
+		if jerr := json.Unmarshal(raw, &e); jerr != nil {
+			return jsonlLineError("meta 清单", line, fmt.Sprintf(" JSON 无效: %v", jerr))
 		}
 		key := normalizeManifestKey(e.Path)
 		if key == "" {
-			return nil, fmt.Errorf("meta 清单第 %d 行缺少 path", line)
+			return jsonlLineError("meta 清单", line, "缺少 path")
 		}
 		if _, dup := m.byKey[key]; dup {
-			return nil, fmt.Errorf("meta 清单第 %d 行 path 重复: %s", line, e.Path)
+			return jsonlLineError("meta 清单", line, fmt.Sprintf(" path 重复: %s", e.Path))
 		}
 		m.byKey[key] = e.Extra
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("读 meta 清单 %s: %w", file, err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(m.byKey) == 0 {
 		return nil, fmt.Errorf("meta 清单 %s 没有任何条目", file)
