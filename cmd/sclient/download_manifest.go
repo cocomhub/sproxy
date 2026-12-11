@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,41 +36,29 @@ type downloadManifestEntry struct {
 	Local  string `json:"local"`
 }
 
-// loadDownloadManifest 解析 JSONL 清单（校验 remote 必填、remote 不重复）。
+// loadDownloadManifest 解析 JSONL 清单（行级规则由 scanJSONLines 统一）。
 func loadDownloadManifest(file string) ([]downloadManifestEntry, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, fmt.Errorf("读下载清单 %s: %w", file, err)
-	}
-	defer f.Close()
 	var out []downloadManifestEntry
 	seen := map[string]int{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	line := 0
-	for sc.Scan() {
-		line++
-		raw := strings.TrimSpace(sc.Text())
-		if raw == "" || strings.HasPrefix(raw, "#") {
-			continue
-		}
+	err := scanJSONLines(file, "下载清单", func(line int, raw []byte) error {
 		var e downloadManifestEntry
-		if jerr := json.Unmarshal([]byte(raw), &e); jerr != nil {
-			return nil, fmt.Errorf("下载清单第 %d 行 JSON 无效: %w", line, jerr)
+		if jerr := json.Unmarshal(raw, &e); jerr != nil {
+			return jsonlLineError("下载清单", line, fmt.Sprintf(" JSON 无效: %v", jerr))
 		}
 		e.Remote = strings.TrimSpace(e.Remote)
 		e.Local = strings.TrimSpace(e.Local)
 		if e.Remote == "" {
-			return nil, fmt.Errorf("下载清单第 %d 行缺少 remote", line)
+			return jsonlLineError("下载清单", line, "缺少 remote")
 		}
 		if prev, dup := seen[e.Remote]; dup {
-			return nil, fmt.Errorf("下载清单第 %d 行 remote 重复（首次出现在第 %d 行）: %s", line, prev, e.Remote)
+			return jsonlLineError("下载清单", line, fmt.Sprintf(" remote 重复（首次出现在第 %d 行）: %s", prev, e.Remote))
 		}
 		seen[e.Remote] = line
 		out = append(out, e)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("读下载清单 %s: %w", file, err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("下载清单 %s 没有任何条目", file)
