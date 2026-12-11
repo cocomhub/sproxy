@@ -29,7 +29,10 @@
   --info: #215fe7;
   --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-2: 0 18px 44px rgba(16, 24, 40, 0.16);
-  --ring: 0 0 0 3px rgba(91, 99, 232, 0.22);
+  /* 焦点环（键盘可见性）：**内圈必须是实色**。此前只有 22% 透明强调色 —— 与白底对比度仅 **1.33**
+     （WCAG 1.4.11 / 2.4.11 要求非文字指示器 ≥3:1）⇒ 键盘用户其实看不清焦点在哪。
+     内圈用 `--accent-text`（白底 6.02、`--surface-3` 上 5.27），外圈留一圈柔光保持层次。 */
+  --ring: 0 0 0 2px var(--accent-text), 0 0 0 5px rgba(74, 82, 216, 0.20);
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue",
     "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -69,5 +72,6 @@
   --info: #5b9dff;
   --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.03);
   --shadow-2: 0 16px 40px rgba(0, 0, 0, 0.5);
-  --ring: 0 0 0 3px rgba(124, 134, 255, 0.32);
+  /* 深色主题同理：32% 透明的强调色与底色只有 1.66；内圈改实色（`--accent` 在深底 5.99）。 */
+  --ring: 0 0 0 2px var(--accent), 0 0 0 5px rgba(124, 134, 255, 0.28);
 }
