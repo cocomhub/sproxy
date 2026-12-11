@@ -38,6 +38,10 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 	if !decrypt && flagString(cmd, "e2ee-key") != "" {
 		return fmt.Errorf("--e2ee-key 只在 --decrypt 时生效；请补 --decrypt（否则该参数会被忽略）")
 	}
+	if rangeSet && flagBool(cmd, flagWithMeta) {
+		// 片段下载只能拿到文件的一部分，而 meta 侧车描述的是**整个文件** ⇒ 落盘即"不完整内容 + 完整元信息"。
+		return fmt.Errorf("--offset/--length（区间下载）不能与 --%s 同用：侧车描述整个文件，与片段内容不一致", flagWithMeta)
+	}
 	if rangeSet && decrypt {
 		return fmt.Errorf("--offset/--length（区间下载）不能与 --decrypt 同用：区间只是文件片段，无法解密")
 	}
