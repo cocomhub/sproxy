@@ -474,6 +474,38 @@
     return s.replace(/\s+/g, ' ').trim();
   }
 
+  var lastPaneName = null;
+
+  /**
+   * restorePaneFocus 在**分区切换**后把焦点交给新分区（2026-12-11 实测）。
+   *
+   * 只处理「焦点确实丢了」的情况（activeElement 是 body 或落在已隐藏的 pane 里）：
+   * 鼠标点左栏时焦点在 rail 按钮上（可见）⇒ 不动，避免抢焦点。
+   */
+  function restorePaneFocus(name, domain) {
+    var prev = lastPaneName;
+    lastPaneName = name;
+    if (prev === null || prev === name) { return; }
+    var ae = document.activeElement;
+    // 也算「丢了」：焦点停在**页面标题**上（上一步跨域跳转刚把它放过去，或首屏程序性焦点）。
+    // 否则「g c 然后 Alt+→」会把焦点一直留在标题上，用户连按几次都不知道自己在哪个分区。
+    var onTitle = !!ae && ae.id === 'v2-title';
+    var lost = !ae || ae === document.body || onTitle ||
+      (ae.closest && ae.closest('[data-cspane][hidden]'));
+    if (!lost) { return; }
+    var paneEl = document.querySelector('.panel[data-panel="' + domain + '"] [data-cspane="' + name + '"]');
+    if (!paneEl) { return; }
+    // 目标必须**此刻可见**：跨域跳转时 shell 可能还没把本域 panel 显示出来，
+    // 对隐藏元素 focus() 会被浏览器丢弃 ⇒ 焦点反而掉到 <body>（实测 g c 后为 BODY）。
+    var head = paneEl.querySelector('.toolbar b, .toolbar h3, b, h3');
+    var target = null;
+    if (head && head.getClientRects().length) { target = head; }
+    else if (paneEl.getClientRects().length) { target = paneEl; }
+    else { target = el('v2-title'); }   // 兜底：页面标题恒可见
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (target && d && d.focusRegion) { d.focusRegion(target); }
+  }
+
   function setPane(name, params, fromHash) {
     var domain = domainOf(name) || 'console';
     pane = name;
@@ -489,6 +521,8 @@
     // 页副标题 = 「域 / 分区」（单一位置标签：此前副标题恒为「/ 概览」而另有一条面包屑显示
     // 「控制台 / 分享链接」，同一处两个说法且副标题是错的）。
     if (domain === 'console' || domain === 'system') { setPaneSubtitle(domain, name); }
+    // 分区切换后焦点归位（2026-12-11 实测）：旧 pane 被 hidden ⇒ 焦点掉回 <body>。
+    restorePaneFocus(name, domain);
     // 左栏高亮交给唯一实现（两域共用；传输页无左栏 ⇒ 跳过，避免把控制台的高亮清掉）。
     if (domain !== 'transfer' && typeof window !== 'undefined' && window.v2sectionRail) {
       window.v2sectionRail.syncCurrent(name);

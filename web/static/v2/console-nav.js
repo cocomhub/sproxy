@@ -103,6 +103,25 @@
     items[n].focus();
   }
 
+  /**
+   * syncRailInert 维护分区左栏的 `inert`（仅窄屏抽屉形态）。
+   *
+   * 为什么需要（2026-12-11 实测）：≤899px 时左栏用 `transform: translateX(-100%)` 移出屏幕，
+   * 但 **transform 不影响 Tab 序列** ⇒ 关闭状态下按 Tab 会走进 x≈-288 的不可见按钮，
+   * 视觉上「焦点消失了」。窄屏关闭态加 `inert`（与文件/卷抽屉同一契约），
+   * 桌面态左栏常驻可聚焦 ⇒ 必须移除 inert。
+   */
+  function syncRailInert() {
+    var isNarrow = narrow();
+    DOMAINS.forEach(function (d) {
+      var nav = el(d.nav);
+      if (!nav) { return; }
+      var open = st.openDomain === d;
+      if (isNarrow && !open) { nav.setAttribute('inert', ''); }
+      else { nav.removeAttribute('inert'); }
+    });
+  }
+
   function openDrawer(domain) {
     var nav = el(domain.nav);
     var shell = shellOf(nav);
@@ -113,6 +132,7 @@
     if (back) { back.hidden = false; }
     if (toggle) { toggle.setAttribute('aria-expanded', 'true'); }
     st.openDomain = domain;
+    syncRailInert();   // 打开 = 解除 inert（**必须在 `st.openDomain` 之后**：它就是判定依据，且要早于 focus）
     var items = itemsOf(nav);
     var cur = items.filter(function (b) { return b.getAttribute('aria-current') === 'page'; })[0];
     if (cur) { cur.focus(); }
@@ -129,8 +149,10 @@
     if (shell) { shell.setAttribute('data-rail-open', 'false'); }
     if (back) { back.hidden = true; }
     if (toggle) { toggle.setAttribute('aria-expanded', 'false'); }
-    if (st.trap) { st.trap(); st.trap = null; }
+    if (st.trap) { st.trap(); st.trap = null; }   // 先释放陷阱：焦点已还给触发按钮
     st.openDomain = null;
+    // 再 inert（判定依据已清空）：顺序反过来焦点会被丢到 body。
+    syncRailInert();
     if (restoreFocus && toggle) { toggle.focus(); }
   }
 
@@ -234,7 +256,11 @@
     }
     if (typeof window !== 'undefined' && window.matchMedia) {
       var mq = window.matchMedia(NARROW);
-      var onMQ = function () { if (!mq.matches) { closeDrawer(false); } };
+      syncRailInert();   // 首帧：窄屏关闭态 = inert
+      var onMQ = function () {
+        if (!mq.matches) { closeDrawer(false); }
+        syncRailInert();   // 跨断点（旋屏/改窗口）时重算：桌面常驻可聚焦、窄屏关闭不可聚焦
+      };
       if (mq.addEventListener) { mq.addEventListener('change', onMQ); } else if (mq.addListener) { mq.addListener(onMQ); }
     }
   }
