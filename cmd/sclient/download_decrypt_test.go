@@ -77,11 +77,10 @@ func mustEncryptForTest(t *testing.T, plain, key []byte) []byte {
 	if err := os.WriteFile(src, plain, 0o644); err != nil {
 		t.Fatalf("写明文: %v", err)
 	}
-	out, err := encryptFileToTemp(src, key)
-	if err != nil {
-		t.Fatalf("encryptFileToTemp: %v", err)
+	out := filepath.Join(t.TempDir(), "cipher.enc")
+	if err := encryptToFile(src, key, out); err != nil {
+		t.Fatalf("encryptToFile: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Remove(out) })
 	b, rerr := os.ReadFile(out)
 	if rerr != nil {
 		t.Fatalf("读密文: %v", rerr)

@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,8 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/cocomhub/sproxy/cmd/sclient/internal/e2ee"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
@@ -341,7 +338,7 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	}
 	fileStart := time.Now()
 	// **分块路径也必须加密**（2026-12-11 真机：此前完全忽略 --encrypt ⇒ 上传明文）。
-	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex)
+	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
 	if perr != nil {
 		return perr
 	}
@@ -367,7 +364,7 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 // uploadPlain 以普通模式上传单个文件（可选客户端 E2EE 加密）。
 func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats, extra map[string]any) error {
 	fileStart := time.Now()
-	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex)
+	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
 	if perr != nil {
 		return perr
 	}
@@ -407,41 +404,6 @@ func e2eeKeyFromHex(hexStr string) ([]byte, error) {
 		return nil, fmt.Errorf("e2ee: 密钥必须 64 hex 字符（32B）")
 	}
 	return key, nil
-}
-
-// encryptFileToTemp 把文件加密写入临时文件（上传 E2EE）。
-func encryptFileToTemp(src string, key []byte) (string, error) {
-	f, err := os.Open(src)
-	if err != nil {
-		return "", fmt.Errorf("e2ee: 打开源文件: %w", err)
-	}
-	defer f.Close()
-	tmp, err := os.CreateTemp("", "sproxy-e2ee-*.enc")
-	if err != nil {
-		return "", fmt.Errorf("e2ee: 创建临时文件: %w", err)
-	}
-	ew, err := e2ee.NewEncryptWriter(key, tmp)
-	if err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	if _, err := io.Copy(ew, f); err != nil {
-		ew.Close()
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", fmt.Errorf("e2ee: 加密失败: %w", err)
-	}
-	if err := ew.Close(); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	return tmp.Name(), nil
 }
 
 // uploadItemsConcurrently 并发上传多个文件（`--jobs>1`）。

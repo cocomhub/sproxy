@@ -35,6 +35,7 @@ const (
 var legacyPrefixes = []string{
 	RootSecretdata + "-", // 旧实现：<Temp>/sproxy-secretdata-<rand>
 	"sproxy-sig-body-",   // 旧实现：<Temp>/sproxy-sig-body-<rand>
+	"sproxy-e2ee-",       // 旧实现：上传 E2EE 临时文件 <Temp>/sproxy-e2ee-<rand>.enc（现落 sproxy-client/e2ee）
 	"multipart-",         // Go 标准库 multipart 落盘（RemoveAll 缺失的历史残留）
 }
 
