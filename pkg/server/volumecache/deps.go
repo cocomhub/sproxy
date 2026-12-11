@@ -13,6 +13,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Deps 是本域需要的**跨域能力**（装配层在 Build 时注入）。
@@ -46,18 +48,7 @@ type Deps struct {
 	Metrics func() *metrics.Metrics
 }
 
-// Event 是本域的审计事件形态（装配层映射到 server.AuditEvent）。
-//
-// 为什么包内自定：审计结构含装配层专属字段（Actor/Mesh/RequestID/SourceIP 由 ctx 派生），
-// 本域只关心业务维度 ⇒ 自带最小结构，由 Deps.AuditEvent 完成补齐。
-type Event struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Event = audit.Input
 
 // 审计结果取值（与 pkg/audit.Result* 同值；包内自带避免跨域字面量）。
 const (

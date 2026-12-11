@@ -10,6 +10,8 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/server/config"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Service 是通知中心的 HTTP 面装配态（中心 + 配置 + 审计 + 日志）。
@@ -25,15 +27,7 @@ type Service struct {
 // cfgGetter 返回当前配置（装配层注入；nil ⇒ 空配置）。
 type cfgGetter func() *config.Config
 
-// Record 是本域的上报记录形态（装配层映射到 server.AuditEvent 落审计）。
-type Record struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Record = audit.Input
 
 // 审计结果取值（与 pkg/audit.Result* 同值；包内自带避免跨域字面量）。
 const (

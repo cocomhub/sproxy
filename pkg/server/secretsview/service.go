@@ -10,6 +10,8 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/storage"
+
+	"github.com/cocomhub/sproxy/pkg/audit"
 )
 
 // Service 是「owner 默认 secrets 卷」管理面的装配态。
@@ -25,15 +27,7 @@ type Service struct {
 	emitEvent func(ctx context.Context, evt Event)
 }
 
-// Event 是本域的上报记录形态（装配层映射到 server.AuditEvent 落审计）。
-type Event struct {
-	Action     string
-	Volume     string
-	ObjectType string
-	Object     string
-	Result     string
-	Detail     string
-}
+type Event = audit.Input
 
 // 审计结果取值（与 pkg/audit.Result* 同值；包内自带避免跨域字面量 —— R35-c 只禁 Audit* 名）。
 const (
