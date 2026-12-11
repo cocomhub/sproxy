@@ -1,0 +1,94 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// download_flags.go：`download` 的**参数组合校验**（唯一实现，fail-fast）。
+//
+// 为什么需要（2026-12-11）：`runDownload` 按固定顺序分支（manifest → 递归 → 区间 → 分块/普通），
+// 先命中的分支会让后面的 flag **静默失效**：
+//   - `download -r --offset/--length …` ⇒ 区间参数被忽略（拉整棵树）；
+//   - `download --manifest --offset …` ⇒ 区间参数被忽略；
+//   - `download --offset --decrypt` ⇒ 只下了部分密文却尝试解密（必然失败/语义不通）；
+//   - `download --manifest -r` ⇒ `-r` 被忽略。
+//
+// 约定：冲突组合直接报错并给出可行替代，**绝不静默忽略用户显式给的参数**。
+func validateDownloadFlagCombos(cmd *cobra.Command) error {
+	manifest := flagString(cmd, flagDownloadManifest)
+	recursive := flagBool(cmd, "recursive")
+	offset := flagInt64(cmd, "offset")
+	length := flagInt64(cmd, "length")
+	decrypt := flagBool(cmd, "decrypt")
+	rangeSet := offset != 0 || length != 0
+
+	if manifest != "" && recursive {
+		return fmt.Errorf("--%s 与 --recursive 互斥（清单已逐条指定远端→本地）", flagDownloadManifest)
+	}
+	if rangeSet && (manifest != "" || recursive) {
+		return fmt.Errorf("--offset/--length 只支持单文件下载，不能与 %s 同用", strings.Join(
+			nonEmpty([]string{manifestFlagLabel(manifest), recursiveFlagLabel(recursive)}), " / "))
+	}
+	if rangeSet && decrypt {
+		return fmt.Errorf("--offset/--length（区间下载）不能与 --decrypt 同用：区间只是文件片段，无法解密")
+	}
+
+	return nil
+}
+
+// manifestFlagLabel / recursiveFlagLabel 返回已启用的模式名（用于拼错误信息）。
+func manifestFlagLabel(manifest string) string {
+	if manifest == "" {
+		return ""
+	}
+	return "--" + flagDownloadManifest
+}
+
+func recursiveFlagLabel(recursive bool) string {
+	if !recursive {
+		return ""
+	}
+	return "--recursive"
+}
+
+// nonEmpty 过滤空串（错误信息里只列真实冲突项）。
+func nonEmpty(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// flagString / flagBool / flagInt64 是容错读取（flag 未定义时返回零值，单测可直接构造 cmd）。
+func flagString(cmd *cobra.Command, name string) string {
+	v, err := cmd.Flags().GetString(name)
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
+func flagBool(cmd *cobra.Command, name string) bool {
+	v, err := cmd.Flags().GetBool(name)
+	if err != nil {
+		return false
+	}
+	return v
+}
+
+func flagInt64(cmd *cobra.Command, name string) int64 {
+	v, err := cmd.Flags().GetInt64(name)
+	if err != nil {
+		return 0
+	}
+	return v
+}

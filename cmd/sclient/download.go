@@ -264,11 +264,7 @@ func runRangeDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 
 // runDownload 是 download 命令的执行体（与 cobra 解耦以控制认知复杂度）。
 func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Factory, st *state.State, args []string) error {
-	// 卷 URI 寻址（`<卷名>:/<路径>` ⇒ --volume + 纯路径；用户要求 2026-10-13）。
-	if err := applyVolumeContext(cmd, st, args); err != nil {
-		return err
-	}
-	sim, err := startDownload(cmd, factory)
+	sim, err := prepareDownload(cmd, factory, st, args)
 	if err != nil {
 		return err
 	}
@@ -607,4 +603,18 @@ func downloadOneTarget(ctx context.Context, svc remoteDownloader, it localTarget
 		}
 	}
 	return nil
+}
+
+// prepareDownload 是 runDownload 的前置编排：参数组合校验 → 卷上下文 → 客户端/解密器装配。
+//
+// 顺序不可交换：参数冲突必须在任何网络请求前报错（fail-fast）。
+func prepareDownload(cmd *cobra.Command, factory clientfactory.Factory, st *state.State, args []string) (downloadSession, error) {
+	if cerr := validateDownloadFlagCombos(cmd); cerr != nil {
+		return downloadSession{}, cerr
+	}
+	// 卷 URI 寻址（`<卷名>:/<路径>` ⇒ --volume + 纯路径；用户要求 2026-10-13）。
+	if err := applyVolumeContext(cmd, st, args); err != nil {
+		return downloadSession{}, err
+	}
+	return startDownload(cmd, factory)
 }

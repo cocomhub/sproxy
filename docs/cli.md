@@ -1565,3 +1565,7 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 
 `--decrypt` 对**所有**下载路径生效（单文件 / `--chunked` / `-r` / `--manifest`）；
 `--e2ee-key` 非法时在**命令开始时**即报错（不会等整批下载完才失败）。
+
+`download` 的**互斥组合直接报错**（不再静默忽略后命中的 flag）：
+`--manifest` 与 `-r`；`--offset/--length` 与 `--manifest`/`-r`（区间只支持单文件）；
+`--offset/--length` 与 `--decrypt`（区间片段无法解密）。
