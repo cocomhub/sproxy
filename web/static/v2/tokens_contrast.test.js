@@ -120,3 +120,53 @@ test('焦点环不得退回「只有半透明色」（此前 22% 强调色与白
     assert.ok(!/^rgba\(/.test(first[1].trim()), `${name} 焦点环内圈不得是半透明色：${first[1]}`);
   }
 });
+
+/** mixHex 把 fg 以 alpha 混到 bg 上（模拟 `color-mix(in srgb, fg N%, bg)`）。 */
+function mixHex(fg, bg, alpha) {
+  const a = rgb(fg), b = rgb(bg);
+  const m = [0, 1, 2].map((i) => Math.round(a[i] * alpha + b[i] * (1 - alpha)));
+  return '#' + m.map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+const STATUS = ['ok', 'warn', 'bad', 'info'];
+
+for (const [name, vars] of [['light', LIGHT], ['dark', DARK]]) {
+  test(`${name}：状态色文字变体在「状态色混色底」上 ≥4.5（pill 12% / 进度格 16–18%）`, () => {
+    for (const k of STATUS) {
+      const fg = vars[`--${k}-text`];
+      const orig = vars[`--${k}`];
+      assert.ok(fg, `${name} 缺 --${k}-text`);
+      // pill：12% 混色，可出现在 --surface / --surface-2 / --surface-3（hover 行）
+      for (const bg of ['--surface', '--surface-2', '--surface-3']) {
+        const mixed = mixHex(orig, vars[bg], 0.12);
+        const r = ratio(fg, mixed);
+        assert.ok(r >= 4.5, `${name}：--${k}-text on 12% mix(${bg}) 只有 ${r.toFixed(2)} < 4.5`);
+      }
+      // 进度格：16% / 18% 混色，底色固定 --surface-2
+      for (const a of [0.16, 0.18]) {
+        const mixed = mixHex(orig, vars['--surface-2'], a);
+        const r = ratio(fg, mixed);
+        assert.ok(r >= 4.5, `${name}：--${k}-text on ${a * 100}% mix(--surface-2) 只有 ${r.toFixed(2)} < 4.5`);
+      }
+    }
+  });
+}
+
+test('pill/进度格必须用状态文字变体（防止退回原始状态色）', () => {
+  const comp = fs.readFileSync(path.join(__dirname, 'components.css'), 'utf8');
+  for (const k of STATUS) {
+    const pill = comp.slice(comp.indexOf(`.pill-${k} {`), comp.indexOf(`.pill-${k} {`) + 160);
+    const want = 'color: var(--' + k + '-text)';
+    assert.ok(pill.indexOf(want) >= 0, `.pill-${k} 必须用 --${k}-text`);
+  }
+  for (const cls of ['pg-done', 'pg-partial', 'pg-active', 'pg-failed',
+    'ct-stage-done', 'ct-stage-cur', 'ct-stage-fail', 'ct-badge-warn']) {
+    const rule = comp.slice(comp.indexOf(`.${cls} {`), comp.indexOf(`.${cls} {`) + 200);
+    assert.match(rule, /color: var\(--[a-z]+-text\)/, `.${cls} 必须用状态文字变体`);
+  }
+  // 任何「状态色直接当文字色」都视为回退（颜色/边框仍可用原始状态色）。
+  for (const k of STATUS) {
+    const bare = 'color: var(--' + k + ')';
+    assert.ok(comp.indexOf(bare) < 0, `不得再出现「${bare}」——状态色当小字不合格，用 --${k}-text`);
+  }
+});
