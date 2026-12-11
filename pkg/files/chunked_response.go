@@ -87,6 +87,8 @@ const (
 	errMsgFileReadFailed   = "文件读取失败"
 	errMsgUploadIDNotFound = "upload_id 不存在或已过期"
 	errMsgSaveFailed       = "保存文件失败"
+	// errMsgUnsupportedOnVolume 是「该卷不支持该操作（能力边界）」的文案（如 0 字节文件）。
+	errMsgUnsupportedOnVolume = "该卷不支持此操作（如 0 字节文件）；请改用支持该能力的卷"
 	// errMsgEmptyFile 是 0 字节上传的明确拒绝文案（分块/普通两条路径共用）。
 	errMsgEmptyFile      = "不支持上传 0 字节文件（请确认源文件非空）"
 	errFmtFileExists     = "文件已存在，大小: %d"

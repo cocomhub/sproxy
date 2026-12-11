@@ -474,9 +474,8 @@ func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath strin
 	logger.ErrorContext(ctx, "保存文件失败", "error", wErr.Error(), "file_name", remotePath)
 	// **卷能力限制 ≠ 服务器故障**（2026-12-11 真机）：secretdata/加密卷要求 size>0，
 	// 0 字节上传被拒时此前映射为 500「保存文件失败」（用户与运维都无从判断）⇒ 400 + 明确原因。
-	if errors.Is(wErr, syncpkg.ErrUnsupported) {
-		return &HTTPError{Status: http.StatusBadRequest,
-			Message: "该卷不支持 0 字节文件（加密分块要求 size>0）；请改用支持空文件的卷"}
+	if he := unsupportedOnVolumeHTTPError(wErr); he != nil {
+		return he
 	}
 	// **外部后端不可达**要单独成类（502）：部署实测（2026-12-03）上传到后端不可达的卷返回
 	// `500 {"message":"保存文件失败"}` —— 用户与运维都无从判断是「磁盘写坏」还是「网盘/WebDAV
@@ -593,3 +592,15 @@ func (s *Service) writeTargetExternalSettle(ctx context.Context, logger *slog.Lo
 
 // errArchiveExistsHTTPError 是 O_EXCL 同名已存在 → 409（对齐归档既有语义）。
 var errArchiveExistsHTTPError = &HTTPError{Status: http.StatusConflict, Message: "归档文件已存在", Reason: reasonConflict}
+
+// unsupportedOnVolumeHTTPError 把「卷能力边界」错误映射为 400（**唯一实现**，两条写路径共用：
+// 外部卷 sink 直写 / writeTarget 收口路径）。
+//
+// 2026-12-11 真机：secretdata 不支持 0 字节文件，但映射只覆盖了其中一条路径 ⇒ 另一条仍是
+// 500「保存文件失败」，用户与运维都无从判断。
+func unsupportedOnVolumeHTTPError(err error) *HTTPError {
+	if !errors.Is(err, syncpkg.ErrUnsupported) {
+		return nil
+	}
+	return &HTTPError{Status: http.StatusBadRequest, Message: errMsgUnsupportedOnVolume}
+}
