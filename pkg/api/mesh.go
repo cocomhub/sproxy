@@ -1,18 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package meshapi 承载 mesh 只读面的**线上契约类型**（`GET /api/mesh/status` 与
-// `/api/mesh/acl` 的响应体）。
-//
-// 为什么单独成包（2026-12-09 收敛）：这 5 个类型原先在 **SDK**（`pkg/client`）与
-// **服务端视图包**（`pkg/server/meshview`）各定义一份，字段名/类型/json tag 完全相同
-// （结构体形状扫描 1.00），且**没有任何漂移守卫** —— 任一侧加字段都会静默分叉
-// （SDK 解析成零值 / 服务端多发字段），而两侧测试都绿。
-//
-// 两侧都不能直接 import 对方：SDK 不能依赖服务端（R6 装配层方向），服务端视图包
-// 也不能反向 import SDK（它不在 `AssemblyPackages` 里，R 层门禁会拦）。故按
-// 「通用能力上移到公共层」的做法，把它们放进这个**零依赖**的契约包。
-package meshapi
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package api
 
 // MeshStatus 是 `GET /api/mesh/status` 的响应：跨节点面 + 本机角色状态。
 //

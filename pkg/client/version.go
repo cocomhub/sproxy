@@ -9,10 +9,10 @@ import (
 
 	"context"
 
-	"github.com/cocomhub/sproxy/pkg/versionapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-type VersionInfo = versionapi.VersionInfo
+type VersionInfo = api.VersionInfo
 
 // ListVersions 返回指定文件的版本历史。
 func (c *FileClient) ListVersions(ctx context.Context, filename string) ([]VersionInfo, error) {

@@ -8,14 +8,14 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/cocomhub/sproxy/pkg/meshapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-type MeshStatus = meshapi.MeshStatus
+type MeshStatus = api.MeshStatus
 
-type MeshFaceStatus = meshapi.MeshFaceStatus
+type MeshFaceStatus = api.MeshFaceStatus
 
-type MeshNodeStatus = meshapi.MeshNodeStatus
+type MeshNodeStatus = api.MeshNodeStatus
 
 // MeshStatus 查询服务端跨节点面/角色状态（`GET /api/mesh/status`）。
 //
@@ -29,9 +29,9 @@ func (c *FileClient) MeshStatus(ctx context.Context) (*MeshStatus, error) {
 	return &st, nil
 }
 
-type MeshACLEntry = meshapi.MeshACLEntry
+type MeshACLEntry = api.MeshACLEntry
 
-type MeshACL = meshapi.MeshACL
+type MeshACL = api.MeshACL
 
 // MeshACL 查询服务端返回的、**调用者自己 owner** 的跨节点授权（`GET /api/mesh/acl`）。
 //

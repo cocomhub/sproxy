@@ -26,7 +26,7 @@ import (
 
 	"github.com/cocomhub/sproxy/internal/size"
 
-	"github.com/cocomhub/sproxy/pkg/chunkapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 const (
@@ -68,9 +68,9 @@ type ChunkedUploadResult struct {
 	MismatchChunks []int `json:"mismatch_chunks,omitempty"`
 }
 
-type chunkedInitRequest = chunkapi.ChunkedInitRequest
+type chunkedInitRequest = api.ChunkedInitRequest
 
-type chunkedCompleteRequest = chunkapi.ChunkedCompleteRequest
+type chunkedCompleteRequest = api.ChunkedCompleteRequest
 
 // uploadCacheEntry 缓存文件 checksum，用于避免重复计算。
 // createdAt 用于 TTL 过期淘汰，防止长时间运行后缓存无限增长。

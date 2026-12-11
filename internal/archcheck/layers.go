@@ -31,21 +31,11 @@ var Managed = map[string]bool{
 	// pkg/sync 消费；零 pkg/* 内部依赖除 storage/volume（G0）⇒ G0。
 	// 同时承载 FileMeta.Extra 的字段 schema/校验（extra.go：白名单+类型+长度）。
 	"github.com/cocomhub/sproxy/pkg/files/meta": true,
-	// 路径正则 + 体积区间 + 优先级的匹配内核（2026-11-27 缓存卷）：被分块规则引擎
-	// （shardseal/policy，L1）与缓存策略共用；纯标准库、零 pkg/* 依赖 ⇒ G0。
-	// mesh 只读面的**线上契约类型**（GET /api/mesh/status|acl 的响应体）：零依赖，被
-	// SDK（pkg/client）与服务端视图包（pkg/server/meshview）共用 ⇒ G0（2026-12-09 收敛：
-	// 此前两侧各定义一份、无漂移守卫）。
-	"github.com/cocomhub/sproxy/pkg/meshapi":   true,
+	// **线上契约（wire DTO）唯一归属地**：HTTP 请求/响应体里服务端产出、SDK 解析、JS 消费
+	// 三方共用的结构。零依赖 ⇒ G0。集中成一个包是刻意的（可见域收敛：不再铺开
+	// `pkg/xxxapi` 子包）；SDK 必须能 import，故不能放 `pkg/server/api`（R6）。
+	"github.com/cocomhub/sproxy/pkg/api":       true,
 	"github.com/cocomhub/sproxy/pkg/matchrule": true,
-	// 其余线上契约包（零依赖，SDK 与服务端共用）：版本列表 / 密钥创建 / 文件事件。
-	// 与 meshapi 同因：Managed 包不能反向 import `AssemblyPackages`（含 pkg/client），
-	// 只能把契约上移到公共层（2026-12-09 收敛）。
-	// 分块上传协议的线上契约（init/complete/status）：零依赖，pkg/files 与 pkg/client 共用。
-	"github.com/cocomhub/sproxy/pkg/chunkapi":   true,
-	"github.com/cocomhub/sproxy/pkg/versionapi": true,
-	"github.com/cocomhub/sproxy/pkg/secretsapi": true,
-	"github.com/cocomhub/sproxy/pkg/eventsapi":  true,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：条目身份/物理名/路径安全校验起步于本包。
 	// 只依赖 G0 能力包（pkg/storage/units/sizex/sync/waitq）⇒ G0。
 	"github.com/cocomhub/sproxy/pkg/volume/cache":     true,
@@ -203,14 +193,8 @@ var Levels = map[string]int{
 	// sizex 后 R3 才暴露（2026-10-07 登记）。
 	"github.com/cocomhub/sproxy/pkg/units/sizex": 0,
 	"github.com/cocomhub/sproxy/pkg/volume":      0,
-	// 路径正则 + 体积区间 + 优先级匹配内核（2026-11-27 缓存卷）：仅标准库、零 pkg/* 内部依赖 ⇒ G0；
-	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
-	"github.com/cocomhub/sproxy/pkg/meshapi":    0,
-	"github.com/cocomhub/sproxy/pkg/matchrule":  0,
-	"github.com/cocomhub/sproxy/pkg/chunkapi":   0,
-	"github.com/cocomhub/sproxy/pkg/versionapi": 0,
-	"github.com/cocomhub/sproxy/pkg/secretsapi": 0,
-	"github.com/cocomhub/sproxy/pkg/eventsapi":  0,
+	"github.com/cocomhub/sproxy/pkg/api":         0,
+	"github.com/cocomhub/sproxy/pkg/matchrule":   0,
 	// 远程卷本地缓存池（2026-11-27 缓存卷）：pkg/* 依赖为 pkg/storage、pkg/volume、
 	// pkg/matchrule（均 G0）⇒ G0；设计规定仅消费 pkg/sync/units/sizex/waitq 等高/低层 G0 能力。
 	"github.com/cocomhub/sproxy/pkg/volume/cache": 0,

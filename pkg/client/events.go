@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/eventsapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-type FileEvent = eventsapi.FileEvent
+type FileEvent = api.FileEvent
 
 // WatchEventsOptions 是 WatchEvents 的配置项。
 type WatchEventsOptions struct {
