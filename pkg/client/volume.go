@@ -19,6 +19,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
 // VolumeInfo 是 GET /api/volumes 返回的单个卷描述（仅 owner 允许卷；allowed 恒 true）。
@@ -394,17 +396,7 @@ type ChunkRepairRequest struct {
 	DryRun    bool   `json:"dry_run"`
 }
 
-// ChunkRepairReport 是修复结果（逐块序号）。
-type ChunkRepairReport struct {
-	Rel          string `json:"rel"`
-	Container    string `json:"container"`
-	SourcePath   string `json:"source_path"`
-	BackupDir    string `json:"backup_dir,omitempty"`
-	Missing      []int  `json:"missing"`
-	Repaired     []int  `json:"repaired"`
-	StillMissing []int  `json:"still_missing"`
-	DryRun       bool   `json:"dry_run"`
-}
+type ChunkRepairReport = registry.ChunkRepairReport
 
 // RepairChunks 只修复缺失的数据分块（读源文件对应区间 → 重算同名密文 → 只上传这些块）。
 //
@@ -537,16 +529,7 @@ func (c *FileClient) ReopenIssue(ctx context.Context, id string, force bool) err
 	return nil
 }
 
-// StrayReclaimReport 是「回收索引外 meta」的结果。
-type StrayReclaimReport struct {
-	DryRun        bool     `json:"dry_run"`
-	Candidates    int      `json:"candidates"`
-	Reclaimed     int      `json:"reclaimed"`
-	ChunksDeleted int      `json:"chunks_deleted"`
-	BytesFreed    int64    `json:"bytes_freed"`
-	Items         []string `json:"items,omitempty"`
-	Skipped       []string `json:"skipped,omitempty"`
-}
+type StrayReclaimReport = registry.StrayReclaimReport
 
 // StrayReclaimState 是「触发索引外 meta 回收」的一次响应（异步）。
 type StrayReclaimState struct {
@@ -576,15 +559,7 @@ func (c *FileClient) TriggerReclaimStrayMetas(ctx context.Context, volName, back
 	return StrayReclaimState{State: out.State, Report: out.Report, StartedAt: out.StartedAt, EndedAt: out.EndedAt}, nil
 }
 
-// OrphanReclaimReport 是「回收孤儿块」的结果。
-type OrphanReclaimReport struct {
-	DryRun     bool     `json:"dry_run"`
-	Candidates int      `json:"candidates"`
-	Reclaimed  int      `json:"reclaimed"`
-	Items      []string `json:"items,omitempty"`
-	Skipped    []string `json:"skipped,omitempty"`
-	Manifest   string   `json:"manifest,omitempty"`
-}
+type OrphanReclaimReport = registry.OrphanReclaimReport
 
 // OrphanReclaimState 是「触发孤儿块回收」的一次响应（异步）。
 type OrphanReclaimState struct {

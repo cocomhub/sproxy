@@ -110,17 +110,17 @@ func (c *FileClient) UpdateFileMetaWithMode(ctx context.Context, filename string
 	return nil
 }
 
-// GetFileMeta 读取已上传文件的元数据 extra（GET /api/files/meta）。
-// 文件存在但无 extra → 空 map（非错误）；文件不存在 → ErrNotFound。
-// FileMetaInfo 是 meta 读取的完整结果（extra + 原始文件 mtime/ctime，RFC3339Nano UTC）。
+// FileMetaInfo 是 `GET /api/files/meta` 的响应（与 `pkg/files.MetaInfo` 同形）。
+//
+// 暂不收敛：`pkg/files` 依赖较重（26 个仓内包），SDK 直接 alias 会把整条领域链拖进来；
+// 若要收敛，应先把 MetaInfo 下沉到零依赖的 `pkg/files/meta`（后续单独 PR）。
 type FileMetaInfo struct {
-	Extra map[string]any
-	MTime string
-	CTime string
-	// Tags / TotalSHA256 / Size 是服务端 additive 字段（旧服务端缺失 ⇒ 零值）。
-	Tags        []string
-	TotalSHA256 string
-	Size        int64
+	Extra       map[string]any `json:"extra,omitempty"`
+	MTime       string         `json:"mtime,omitempty"`
+	CTime       string         `json:"ctime,omitempty"`
+	Tags        []string       `json:"tags,omitempty"`
+	TotalSHA256 string         `json:"total_sha256,omitempty"`
+	Size        int64          `json:"size,omitempty"`
 }
 
 // GetFileMetaInfo 读取 meta extra 及原始文件时间（mtime/ctime；外部卷可能为空）。
