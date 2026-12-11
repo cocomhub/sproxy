@@ -112,7 +112,11 @@ func (c *FileClient) uploadWithOpts(ctx context.Context, localPath, remotePath s
 		streamUploadMultipart(ctx, pw, mw, uploadFileParams{file: file, remoteName: remoteClean, fileSize: fileSize, volume: c.volume, progressFn: c.progress()})
 	})
 
-	headers := buildUploadHeaders(mw, fileChecksum, remoteClean, stat.ModTime().UnixNano(), uo.MetaExtra)
+	mtime := stat.ModTime().UnixNano()
+	if uo.MTime > 0 {
+		mtime = uo.MTime // E2EE 加密上传：用**源文件** mtime（临时密文文件的 mtime 是加密时刻）
+	}
+	headers := buildUploadHeaders(mw, fileChecksum, remoteClean, mtime, uo.MetaExtra)
 
 	resp, err := c.doRequest(ctx, "POST", "/upload", pr, headers)
 	uploadWg.Wait()

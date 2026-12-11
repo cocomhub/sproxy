@@ -285,6 +285,9 @@ func (c *FileClient) ChunkedUpload(ctx context.Context, localPath, remotePath st
 	}
 	fileSize := stat.Size()
 	modTime := stat.ModTime()
+	if opt.fileMTime > 0 {
+		modTime = time.Unix(0, opt.fileMTime) // E2EE 加密上传：用源文件 mtime
+	}
 
 	if fileSize <= 0 {
 		return nil, fmt.Errorf("chunked upload: 不支持空文件或空文件")

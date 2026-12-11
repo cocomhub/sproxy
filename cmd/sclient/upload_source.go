@@ -33,22 +33,28 @@ const clientTempRoot = "sproxy-client"
 //
 //   - 未启用加密 ⇒ 原路径 + no-op 清理；
 //   - 启用加密 ⇒ 确定性缓存路径（命中则复用）+ 清理函数（`keepCache=false` 时删除）。
-func prepareUploadSource(filePath string, encrypt bool, e2eeKeyHex string, keepCache bool) (string, func(), error) {
+func prepareUploadSource(filePath string, encrypt bool, e2eeKeyHex string, keepCache bool) (string, int64, func(), error) {
 	noop := func() {}
 	if !encrypt {
-		return filePath, noop, nil
+		return filePath, 0, noop, nil
 	}
 	key, kerr := e2eeKeyFromHex(e2eeKeyHex)
 	if kerr != nil {
-		return "", noop, kerr
+		return "", 0, noop, kerr
+	}
+	// 源文件 mtime：加密后上传的是临时密文文件，必须把**源** mtime 显式带给服务端
+	// （否则 meta 记录加密时刻，是真机 2026-12-11 复现的缺陷）。
+	srcStat, serr := os.Stat(filePath)
+	if serr != nil {
+		return "", 0, noop, fmt.Errorf("e2ee: 读取源文件信息: %w", serr)
 	}
 	cachePath, perr := encryptedCachePath(filePath)
 	if perr != nil {
-		return "", noop, perr
+		return "", 0, noop, perr
 	}
 	if reused := reuseEncryptedCache(cachePath); !reused {
 		if eerr := encryptToFile(filePath, key, cachePath); eerr != nil {
-			return "", noop, eerr
+			return "", 0, noop, eerr
 		}
 	}
 	cleanup := func() {}
@@ -56,7 +62,7 @@ func prepareUploadSource(filePath string, encrypt bool, e2eeKeyHex string, keepC
 		// 不续传时不留缓存（避免大文件占双份盘）；续传场景保留，供重跑复用。
 		cleanup = func() { _ = os.Remove(cachePath) }
 	}
-	return cachePath, cleanup, nil
+	return cachePath, srcStat.ModTime().UnixNano(), cleanup, nil
 }
 
 // encryptedCachePath 返回确定性缓存路径：`<Temp>/sproxy-client/e2ee/<hash>-<size>-<mtime>.enc`。

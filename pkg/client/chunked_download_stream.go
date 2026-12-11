@@ -280,6 +280,8 @@ type chunkedOpts struct {
 	resume      bool
 	kind        string
 	metaExtra   map[string]any
+	// fileMTime 覆盖上传记录的源文件 mtime（UnixNano；0 = 用本地文件自身）。
+	fileMTime int64
 }
 
 // WithChunkedChunkSize 设置分块大小。
@@ -310,6 +312,13 @@ func WithChunkedMetaExtra(extra map[string]any) ChunkedOption {
 }
 
 // WithChunkedResume 启用续传模式。
+// WithChunkedMTime 覆盖分块上传记录的源文件 mtime（UnixNano；<=0 = 用本地文件自身）。
+//
+// E2EE 加密后上传的是临时密文文件（mtime = 加密时刻）⇒ 必须显式传源文件 mtime。
+func WithChunkedMTime(unixNano int64) ChunkedOption {
+	return func(o *chunkedOpts) { o.fileMTime = unixNano }
+}
+
 func WithChunkedResume(enabled bool) ChunkedOption {
 	return func(o *chunkedOpts) {
 		o.resume = enabled
