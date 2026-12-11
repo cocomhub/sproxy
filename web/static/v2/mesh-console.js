@@ -102,7 +102,7 @@
     nodes.forEach(function (n) {
       var tr = row([
         n.id || n.node_id || '', (n.services || []).join(', ') || '—',
-        qualityLabel(n.quality), n.rtt_ms == null ? '—' : (n.rtt_ms < 0 ? '未采样' : n.rtt_ms + ' ms'),
+        qualityLabel(n.quality), rttLabel(n.rtt_ms),
         (n.virtual_ip || '—')
       ]);
       if (hubAdmin) {
@@ -123,6 +123,15 @@
         ' · 在线 ' + (stats.online != null ? stats.online : '—') +
         ' · 转发 ' + (stats.relayed != null ? stats.relayed : '—');
     }
+  }
+
+  /**
+   * rttLabel 统一 RTT 呈现（2026-12-11）：此前 `null` 显示「—」、负数显示「未采样」——
+   * 同一含义（没有采样）两种写法，且「—」没有说明。现在统一「未采样」。
+   */
+  function rttLabel(v) {
+    if (v == null || v < 0) { return '未采样'; }
+    return v + ' ms';
   }
 
   /** 「踢出」按钮（仅 admin 渲染）：二次确认后 DELETE /api/hub/nodes/{id}。 */
@@ -177,12 +186,19 @@
       renderHub(body.nodes || [], r[1] || {});
     }).catch(function (e) {
       renderHub([], {});
-      // **区分「未启用」与「读不到」**：404/501 是能力没开（中性说明），
+      // 读取失败 ≠ 没有节点（2026-12-11 实测）：空态标题写「没有已注册节点」，会与横幅同时出现 ——
+      // 两处在说同一件事，而且「没有节点」这个结论是**编造的**（真因是未启用或读不到）。
+      // 只留横幅（单一来源），隐藏空态与统计。
+      var empty = el('v2-hub-empty');
+      if (empty) { empty.hidden = true; }
+      var stat = el('v2-hub-stats');
+      if (stat) { stat.hidden = true; }
+      // **区分「未启用」与「读不到」**：404/501 是能力没开（给可执行出路），
       // 其余（网络/5xx）是真失败 —— 此前一律说「未启用或不可用」，网络故障也会被
       // 说成「未启用」（用户会去查配置，白折腾）。
       var st = (e && typeof e.status === 'number') ? e.status : 0;
       if (st === 404 || st === 501 || st === 503) {
-        banner('v2-hub-state', 'Hub 未启用', 'warn', errTech(e));
+        banner('v2-hub-state', 'Hub 未启用（在配置里设 hub.enabled: true 后重启）', 'warn', errTech(e));
       } else {
         banner('v2-hub-state', errText(e, 'Hub 节点'), 'warn', errTech(e));
       }

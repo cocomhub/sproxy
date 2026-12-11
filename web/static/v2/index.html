@@ -816,8 +816,10 @@
                     <th scope="col" style="width:90px">操作</th></tr></thead>
                   <tbody id="v2-hub-body"></tbody>
                 </table>
+                <!-- 空态只在「Hub 已启用且确实没有节点」时出现（未启用/读取失败由上面的横幅承担，
+                     两处同时说「未启用」是重复且把失败说成「没有节点」）。 -->
                 <div class="empty" id="v2-hub-empty" hidden><b>没有已注册节点</b>
-                  <div class="muted">Hub 未启用时此分区不可用。</div></div>
+                  <div class="muted">中继节点注册后会在此列出（含在线状态与 RTT）。</div></div>
               </div>
             </div>
             <div class="cspane" data-cspane="verify" hidden>
@@ -893,6 +895,9 @@
               <div class="toolbar" style="margin-bottom:10px">
                 <b>运行时配置</b><span class="muted" style="font-size:12px">仅提交变更字段</span>
                 <span style="flex:1"></span>
+                <!-- 编辑后必须立刻可见「有未保存改动」（2026-12-11 实测：此前只有「刷新被阻断」时才出横幅，
+                     用户改完不知道到底存没存）。与设置面板/卷规则的同一语义，单一来源在 config-console.js。 -->
+                <span class="pill pill-warn" id="v2-cfg-dirty" hidden>未保存的改动</span>
                 <button class="btn btn-ghost" id="v2-cfg-reset" type="button">重新载入</button>
                 <button class="btn" id="v2-cfg-save" type="button">保存</button>
               </div>
