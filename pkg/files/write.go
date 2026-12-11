@@ -113,6 +113,12 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = file.Close() }()
+	// 0 字节文件**明确拒绝**（2026-12-11 真机：此前落到写路径失败 ⇒ 500「保存文件失败」，
+	// 用户与运维都无从判断；分块路径一直是「不支持空文件」⇒ 两条路径语义必须一致）。
+	if handler.Size <= 0 {
+		s.sendJSON(w, UploadResponse{Success: false, Message: errMsgEmptyFile}, http.StatusBadRequest)
+		return
+	}
 
 	// 路径来源：优先 X-File-Path 头（保留子目录），回退 multipart 文件名。
 	remotePathStr := r.Header.Get(httpx.HeaderFilePath)
