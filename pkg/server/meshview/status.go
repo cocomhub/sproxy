@@ -20,16 +20,16 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
-	"github.com/cocomhub/sproxy/pkg/meshapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-type MeshFaceStatus = meshapi.MeshFaceStatus
+type MeshFaceStatus = api.MeshFaceStatus
 
-type MeshNodeStatus = meshapi.MeshNodeStatus
+type MeshNodeStatus = api.MeshNodeStatus
 
-type MeshStatus = meshapi.MeshStatus
+type MeshStatus = api.MeshStatus
 
 // MeshRuntimeInfo 是装配层注入的**运行态**片段（其余由配置推导）。
 type MeshRuntimeInfo struct {

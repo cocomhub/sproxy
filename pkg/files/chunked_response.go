@@ -6,7 +6,7 @@ package files
 import (
 	"github.com/cocomhub/sproxy/internal/httpx"
 
-	"github.com/cocomhub/sproxy/pkg/chunkapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 // ---- 分块族 HTTP 契约（DTO / 请求体 / 响应头工具 / 错误文案） ----
@@ -19,9 +19,9 @@ import (
 // pkg/files）的 JSON 形状由 `pkg/server/response_drift_test.go` 与
 // `pkg/server/chunked_wire_drift_test.go` 逐字节守卫。
 
-type ChunkedInitRequest = chunkapi.ChunkedInitRequest
+type ChunkedInitRequest = api.ChunkedInitRequest
 
-type ChunkedCompleteRequest = chunkapi.ChunkedCompleteRequest
+type ChunkedCompleteRequest = api.ChunkedCompleteRequest
 
 // ChunkedInitResponse 分块上传初始化响应。
 type ChunkedInitResponse struct {
@@ -31,7 +31,7 @@ type ChunkedInitResponse struct {
 	Message   string `json:"message,omitempty"`
 }
 
-type ChunkStatusResponse = chunkapi.ChunkStatusResponse
+type ChunkStatusResponse = api.ChunkStatusResponse
 
 // UploadSessionInfo 是 GET /upload/sessions 列表中单个会话的信息条目。
 type UploadSessionInfo struct {

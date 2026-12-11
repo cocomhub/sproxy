@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/cocomhub/sproxy/pkg/eventsapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-type FileEvent = eventsapi.FileEvent
+type FileEvent = api.FileEvent
 
 // eventRing 是每 owner 的事件环形缓冲 + 订阅者集合。
 // 游标单调递增（Last-Event-ID 重连回放用）；缓冲满时最旧事件被覆盖。

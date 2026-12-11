@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cocomhub/sproxy/pkg/chunkapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/files"
 )
@@ -224,17 +224,17 @@ func compareSessionsEnvelope(t *testing.T) {
 }
 
 // TestChunkedInitContract_NoDriftAcrossServerSDKAndJS 把分块 init 的**请求体契约**钉在两方：
-// Go 侧（`chunkapi.ChunkedInitRequest`，服务端与 SDK 都已别名到它 ⇒ 不可能互相漂移）
+// Go 侧（`api.ChunkedInitRequest`，服务端与 SDK 都已别名到它 ⇒ 不可能互相漂移）
 // ↔ JS 构造字段（web/static/sclient/api/files.js，**独立实现**，按存在性断言）。
 //
-// 2026-12-09：SDK 侧的 `chunkedInitRequest` 已改为 `chunkapi.ChunkedInitRequest` 的别名，
+// 2026-12-09：SDK 侧的 `chunkedInitRequest` 已改为 `api.ChunkedInitRequest` 的别名，
 // 原先「按源码抽取 client 结构 tag」的断言不再需要（同一类型无从漂移），故删去。
 func TestChunkedInitContract_NoDriftAcrossServerSDKAndJS(t *testing.T) {
-	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedInitRequest{}, chunkapi.ChunkedInitRequest{})
-	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedCompleteRequest{}, chunkapi.ChunkedCompleteRequest{})
+	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedInitRequest{}, api.ChunkedInitRequest{})
+	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedCompleteRequest{}, api.ChunkedCompleteRequest{})
 
 	// JS 是**独立实现**（web/static/sclient/api/files.js 自己构造请求体）⇒ 必须继续逐键核对。
-	want := jsonTagList(t, reflect.TypeFor[chunkapi.ChunkedInitRequest]())
+	want := jsonTagList(t, reflect.TypeFor[api.ChunkedInitRequest]())
 	js := readRepoFile(t, "web/static/sclient/api/files.js")
 	assertKeysPresent(t, "web/static/sclient/api/files.js", js, want)
 }

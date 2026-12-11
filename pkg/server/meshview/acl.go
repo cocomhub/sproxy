@@ -22,18 +22,18 @@ import (
 	"net/http"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
-	"github.com/cocomhub/sproxy/pkg/meshapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
-type MeshACLEntry = meshapi.MeshACLEntry
+type MeshACLEntry = api.MeshACLEntry
 
-type MeshACL = meshapi.MeshACL
+type MeshACL = api.MeshACL
 
 // MeshACLResponse 是 `GET /api/mesh/acl` 的响应体 —— 与 SDK 侧 `client.MeshACL` 同一实现
 // （别名到契约包；此前两侧各定义一份、无漂移守卫）。
-type MeshACLResponse = meshapi.MeshACL
+type MeshACLResponse = api.MeshACL
 
 // EntriesForOwner 返回 cfg 中 owner 命中目标值的全部 mesh_readers 条目。
 //

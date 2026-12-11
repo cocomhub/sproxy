@@ -1,13 +1,10 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package chunkapi 承载**分块上传协议的线上契约类型**（init / complete / status 三个请求/响应体）。
-//
-// 为什么单独成包（2026-12-09 收敛）：这三个结构原先在服务端领域（`pkg/files`）与 SDK
-// （`pkg/client`）各定义一份，字段/json tag 完全相同。SDK 不能直接 import `pkg/files`
-// （26 个仓内依赖 ⇒ 把整条领域链拖进客户端），故按「上移到零依赖公共层」的做法放这里：
-// `pkg/files` 与 `pkg/client` 两侧都只保留别名。
-package chunkapi
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package api
 
 // ChunkedInitRequest 是分块上传初始化请求体（POST /upload/init）。
 //

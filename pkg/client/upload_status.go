@@ -10,10 +10,10 @@ import (
 	"io"
 	"net/url"
 
-	"github.com/cocomhub/sproxy/pkg/chunkapi"
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
-type UploadStatus = chunkapi.ChunkStatusResponse
+type UploadStatus = api.ChunkStatusResponse
 
 // UploadStatus 查询分块上传会话状态（GET /upload/status）。
 //
