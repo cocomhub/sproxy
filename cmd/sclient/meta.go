@@ -177,7 +177,10 @@ func newCmdMetaSet(factory clientfactory.Factory, ios cli.IOStreams, st *state.S
 			if perr != nil {
 				return perr
 			}
-			if err := applyStateVolume(cmd, st); err != nil {
+			// 必须走**卷上下文归一**（不只 applyStateVolume）：`meta set <卷>:/<路径>` 的 URI
+			// 需要剥离并设卷，否则 `vaultlocal:/a/b` 会被当成相对路径拼上 cwd
+			// （真机 2026-12-10：得到 `testdata/era/vaultlocal:/a/b` ⇒ 服务端 409/404）。
+			if err := applyVolumeContext(cmd, st, args); err != nil {
 				return err
 			}
 			svc, cerr := factory.NewClient(cmd)
