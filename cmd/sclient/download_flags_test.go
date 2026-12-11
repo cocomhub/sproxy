@@ -19,6 +19,7 @@ func newComboCmd(t *testing.T) *cobra.Command {
 	cmd.Flags().Int64("offset", 0, "")
 	cmd.Flags().Int64("length", 0, "")
 	cmd.Flags().Bool("decrypt", false, "")
+	cmd.Flags().Bool(flagWithMeta, false, "")
 	return cmd
 }
 
@@ -55,6 +56,7 @@ func TestValidateDownloadFlagCombos(t *testing.T) {
 		{"递归+区间", map[string]string{"recursive": "true", "offset": "1"}, "只支持单文件"},
 		{"清单+区间", map[string]string{flagDownloadManifest: "m.jsonl", "length": "1"}, "只支持单文件"},
 		{"区间+解密", map[string]string{"offset": "1", "decrypt": "true"}, "无法解密"},
+		{"区间+侧车", map[string]string{"length": "1", flagWithMeta: "true"}, "与片段内容不一致"},
 	}
 	for _, c := range bad {
 		cmd := newComboCmd(t)
