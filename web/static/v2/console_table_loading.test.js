@@ -12,12 +12,14 @@ const path = require('node:path');
 const test = require('node:test');
 
 const src = fs.readFileSync(path.join(__dirname, 'console.js'), 'utf8');
+const dom = fs.readFileSync(path.join(__dirname, 'dom.js'), 'utf8');
 
 test('卷表格加载时显示「加载中…」占位', () => {
-  assert.match(src, /function showTableLoading\(/, '必须有加载态辅助函数');
+  // 2026-12-11：实现上移到 `v2/dom.js`（9 个列表共用），console.js 只委托。
+  assert.match(dom, /function showTableLoading\(tbody, cols\)/, '必须有加载态辅助函数（唯一实现）');
+  assert.match(dom, /td\.textContent = '加载中…'/, '占位文案');
+  assert.match(dom, /td\.colSpan = cols/, '占位必须跨全部列（否则表格错位）');
   assert.match(src, /showTableLoading\('v2-cs-volumes', 5\)/, '卷表格加载前必须放占位行');
-  assert.match(src, /td\.textContent = '加载中…'/, '占位文案');
-  assert.match(src, /td\.colSpan = cols/, '占位必须跨全部列（否则表格错位）');
 });
 
 test('加载失败必须清掉占位行（不留「加载中…」假象）', () => {

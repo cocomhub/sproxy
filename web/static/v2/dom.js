@@ -132,6 +132,48 @@
     };
   }
 
+  /**
+   * showTableLoading 在表体里放一行「加载中…」（单一实现，2026-12-11）。
+   *
+   * 为什么需要：表格首帧是**纯空白**（tbody 空 + 空态 hidden），用户会以为「没有数据」；
+   * 而有数据时若先渲染空态再渲染数据，又会闪一下「暂无…」。此前只有控制台「卷」表用了
+   * 一份局部实现，其余 8 个列表各自空白。
+   */
+  function showTableLoading(tbody, cols) {
+    var tb = typeof tbody === 'string' ? el(tbody) : tbody;
+    if (!tb) { return; }
+    tb.textContent = '';
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols || 5;
+    td.className = 'muted';
+    td.textContent = '加载中…';
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
+
+  /** clearTableBody 清空表体（失败时用：不留「加载中…」的假象）。 */
+  function clearTableBody(tbody) {
+    var tb = typeof tbody === 'string' ? el(tbody) : tbody;
+    if (tb) { tb.textContent = ''; }
+  }
+
+  /**
+   * loadingState 列表「开始加载」的统一入口：没有行时放「加载中…」，并**隐藏空态**。
+   *
+   * 关键取舍：**只在表体还没有行时**插入占位（轮询/手动刷新时保留旧数据 —— 每 5 秒把
+   * 任务表清空再填是另一种糟糕体验），同时把「暂无 X」藏起来（否则「加载中」与
+   * 「暂无」两个矛盾结论同时出现，实测 shares/audit/notify 都会闪「暂无…」）。
+   */
+  function loadingState(tbody, emptyId, cols) {
+    var tb = typeof tbody === 'string' ? el(tbody) : tbody;
+    if (tb && !tb.querySelector('tr')) { showTableLoading(tb, cols); }
+    if (emptyId) {
+      var e = el(emptyId);
+      if (e) { e.hidden = true; }
+    }
+  }
+
   /** 表头纯文本（去掉排序标记 / 按钮 / 勾选框）。 */
   function headerLabelOf(th) {
     if (!th || !th.cloneNode) { return ''; }
@@ -365,6 +407,7 @@
 
   return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
     rowFocusKey: rowFocusKey, setRowFocus: setRowFocus,
+    showTableLoading: showTableLoading, clearTableBody: clearTableBody, loadingState: loadingState,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
     markRefocus: markRefocus, applyRefocus: applyRefocus,
     scrollListIntoView: scrollListIntoView,

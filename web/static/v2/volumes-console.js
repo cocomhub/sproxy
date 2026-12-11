@@ -269,6 +269,8 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-vl-body', 'v2-vl-empty', 7); }
     var tok = latestToken('volumes');
     return api.json('GET', '/api/volumes')
       .then(function (body) {

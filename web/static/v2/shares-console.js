@@ -200,6 +200,9 @@
   function load() {
     if (!api) { return Promise.resolve(); }
     banner('');
+    // 首帧/重载时别让「暂无分享链接」冒充加载结果（2026-12-11 实测：慢网络下先闪「暂无…」）。
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-sh-body', 'v2-sh-empty', 6); }
     var tok = latestToken('shares');
     return api.json('GET', '/api/shares')
       .then(function (body) {

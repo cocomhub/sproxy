@@ -106,6 +106,8 @@
 
   function load(keepBanner) {
     if (!keepBanner) { banner(''); }
+    var d = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (d && d.loadingState) { d.loadingState('v2-nt-body', 'v2-nt-empty', 6); }
     var tok = latestToken('notify');
     return api.json('GET', '/api/notify/history?limit=100')
       .then(function (body) {
