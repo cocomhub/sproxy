@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -106,13 +107,17 @@ func TestDownloadTargetsConcurrently_Summary(t *testing.T) {
 		{remote: "bad", local: filepath.Join(dir, "bad")},
 		{remote: "ok2", local: filepath.Join(dir, "ok2")},
 	}
-	ok, err := downloadTargetsConcurrently(context.Background(),
+	ok, stats, err := downloadTargetsConcurrently(context.Background(),
 		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f, items, 2, false)
 	if ok != 2 {
 		t.Fatalf("成功数 = %d，期望 2", ok)
 	}
 	if err == nil || !strings.Contains(err.Error(), "1/3") || !strings.Contains(err.Error(), "bad") {
 		t.Fatalf("失败汇总不符：%v", err)
+	}
+	// 统计必须包含成功文件（并发下也是线程安全的）。
+	if stats == nil || len(stats.Files) != 2 {
+		t.Fatalf("统计应有 2 个成功文件，实际 %+v", stats)
 	}
 	if len(f.got) != 3 {
 		t.Fatalf("应尝试下载 3 个（失败不中断其余），实得 %d", len(f.got))
@@ -121,9 +126,12 @@ func TestDownloadTargetsConcurrently_Summary(t *testing.T) {
 	// withMeta：meta 为空 ⇒ 不写侧车；写入 appearance 由 GetFileMetaInfo 返回值驱动。
 	f2 := &manifestFakeDownloader{meta: client.FileMetaInfo{
 		Extra: map[string]any{"code": "X"}, Tags: []string{"t"}}}
-	ok2, err2 := downloadTargetsConcurrently(context.Background(),
+	ok2, stats2, err2 := downloadTargetsConcurrently(context.Background(),
 		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f2,
 		[]localTarget{{remote: "r", local: filepath.Join(dir, "r")}}, 1, true)
+	if stats2 == nil || len(stats2.Files) != 1 {
+		t.Fatalf("withMeta 统计应有 1 个文件，实际 %+v", stats2)
+	}
 	if err2 != nil || ok2 != 1 {
 		t.Fatalf("withMeta 应成功：ok=%d err=%v", ok2, err2)
 	}
@@ -210,5 +218,35 @@ func TestApplyManifestVolume(t *testing.T) {
 	if err := applyManifestVolume(cmd4, []downloadManifestEntry{{Remote: "vol1:/a"}, {Remote: "vol2:/b"}}); err == nil ||
 		!strings.Contains(err.Error(), "跨 2 个卷") {
 		t.Fatalf("多卷应报错：%v", err)
+	}
+}
+
+// TestDownloadTargetsConcurrently_ProgressLines 锁定并发下载的**逐文件输出**（与 upload --jobs 对称）：
+// 每个文件完成即打印 `[i/n] 下载: remote → local`，用户能看到进度而不是静默到底。
+func TestDownloadTargetsConcurrently_ProgressLines(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f := &manifestFakeDownloader{}
+	var buf bytes.Buffer
+	items := []localTarget{
+		{remote: "a", local: filepath.Join(dir, "a")},
+		{remote: "b", local: filepath.Join(dir, "b")},
+		{remote: "c", local: filepath.Join(dir, "c")},
+	}
+	if _, _, err := downloadTargetsConcurrently(context.Background(),
+		cli.IOStreams{Out: &buf, ErrOut: io.Discard}, f, items, 2, false); err != nil {
+		t.Fatalf("downloadTargetsConcurrently: %v", err)
+	}
+	out := buf.String()
+	// 完成顺序不确定（并发），只要求三条进度行齐全且每个文件都有行。
+	for _, want := range []string{"[1/3] 下载:", "[2/3] 下载:", "[3/3] 下载:"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("缺少进度行 %q：\n%s", want, out)
+		}
+	}
+	for _, remote := range []string{"下载: a ", "下载: b ", "下载: c "} {
+		if !strings.Contains(out, remote) {
+			t.Fatalf("缺少文件 %q 的进度行：\n%s", remote, out)
+		}
 	}
 }

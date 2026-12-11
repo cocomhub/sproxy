@@ -336,7 +336,8 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 	ctx := context.Background()
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
-	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta); err != nil {
+	var stats *TransferStats
+	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats); err != nil {
 		return err
 	}
 	if total == 0 {
@@ -367,13 +368,15 @@ type remoteRecursiveDownloader interface {
 //
 // 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
 // 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
-func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiveDownloader, remoteDir, localDir string, total *int, jobs int, withMeta bool) error {
+func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiveDownloader,
+	remoteDir, localDir string, total *int, jobs int, withMeta bool, outStats **TransferStats) error {
 	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
 	if err != nil {
 		return err
 	}
-	n, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta)
+	n, stats, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta)
 	*total = n
+	*outStats = stats
 	return derr
 }
 
@@ -382,47 +385,55 @@ func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiv
 // 唯一实现：递归目录下载与清单下载共用（避免两份并发/汇总逻辑漂移）。
 // 失败**不中断其余文件**（批量尽最大努力），末尾汇总全部失败项。
 func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc remoteDownloader,
-	items []localTarget, jobs int, withMeta bool) (int, error) {
+	items []localTarget, jobs int, withMeta bool) (int, *TransferStats, error) {
 	if jobs < 1 {
 		jobs = 1
 	}
 	sortTargetsByRemote(items) // 输出/汇总顺序稳定（与完成顺序无关）
+	// 并发下**关闭字节级进度**（与 upload --jobs 同语义）：全局单回调会交错，改逐文件结果行。
+	if jobs > 1 {
+		if sp, ok := svc.(progressSettable); ok {
+			sp.SetProgress(nil)
+		}
+	}
+	stats := NewTransferStats()
 	sem := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var failed []string
 	ok := 0
+	done := 0
 	for _, it := range items {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(it localTarget) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if derr := svc.DownloadResumable(ctx, it.remote, it.local); derr != nil {
+			start := time.Now()
+			derr := downloadOneTarget(ctx, svc, it, withMeta)
+			// 完成即打印一行（互斥）：并发时用户能看到「第几个 / 哪个文件」，而不是静默到底。
+			mu.Lock()
+			done++
+			ios.WriteOutLine("[%d/%d] 下载: %s → %s", done, len(items), it.remote, it.local)
+			mu.Unlock()
+			if derr != nil {
 				mu.Lock()
 				failed = append(failed, fmt.Sprintf("%s: %v", it.remote, derr))
 				mu.Unlock()
 				return
 			}
-			if withMeta {
-				// 侧车失败不回滚已下载文件，但必须计入失败（不谎报成功）。
-				if merr := writeMetaSidecarForDownloadQuiet(ctx, svc, it.remote, it.local); merr != nil {
-					mu.Lock()
-					failed = append(failed, fmt.Sprintf("%s: meta 侧车: %v", it.remote, merr))
-					mu.Unlock()
-					return
-				}
-			}
+			stats.AddFile(it.local, fileSizeOr(it.local), time.Since(start))
 			mu.Lock()
 			ok++
 			mu.Unlock()
 		}(it)
 	}
 	wg.Wait()
+	stats.Finalize()
 	if len(failed) > 0 {
-		return ok, fmt.Errorf("批量下载：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, "; "))
+		return ok, stats, fmt.Errorf("批量下载：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, "; "))
 	}
-	return ok, nil
+	return ok, stats, nil
 }
 
 // localTarget 是一个待下载文件（远端路径 → 本地落点）。
@@ -558,4 +569,24 @@ func startDownload(cmd *cobra.Command, factory clientfactory.Factory) (downloadS
 		return downloadSession{}, fmt.Errorf(errFmtInitClient, err)
 	}
 	return downloadSession{svc: svc, manifestEntries: manifestEntries}, nil
+}
+
+// progressSettable 是「可设置字节进度回调」的最小能力（*client.FileClient 满足）。
+type progressSettable interface {
+	SetProgress(p func(done, total int64))
+}
+
+// downloadOneTarget 下载单个目标（可选 meta 侧车）。
+//
+// 侧车失败不回滚已下载文件，但**必须计入失败**（不谎报成功）。
+func downloadOneTarget(ctx context.Context, svc remoteDownloader, it localTarget, withMeta bool) error {
+	if err := svc.DownloadResumable(ctx, it.remote, it.local); err != nil {
+		return err
+	}
+	if withMeta {
+		if merr := writeMetaSidecarForDownloadQuiet(ctx, svc, it.remote, it.local); merr != nil {
+			return fmt.Errorf("meta 侧车: %w", merr)
+		}
+	}
+	return nil
 }
