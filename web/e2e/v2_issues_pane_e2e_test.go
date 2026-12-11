@@ -50,7 +50,7 @@ func TestV2_IssuesPanePathSpansAndScanShowsBusy(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/console/issues"); err != nil {
 		t.Fatalf("打开事项页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
 		t.Fatalf("事项行未渲染: %v", err)
 	}
 

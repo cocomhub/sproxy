@@ -84,7 +84,7 @@ func TestV2_ConsoleTaskRowKeys(t *testing.T) {
 	if xerr := page.Keyboard().Press("x"); xerr != nil {
 		t.Fatalf("按 x: %v", xerr)
 	}
-	checked, cerr := page.Locator("#v2-cs-tasks tr").Nth(1).Locator("input.cb").IsChecked()
+	checked, cerr := page.Locator("#v2-cs-tasks tr:not([data-loading])").Nth(1).Locator("input.cb").IsChecked()
 	if cerr != nil {
 		t.Fatalf("读勾选: %v", cerr)
 	}

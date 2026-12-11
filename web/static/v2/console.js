@@ -968,13 +968,27 @@
   function showTaskDetail(t) {
     var box = el('v2-cs-tasks-detail');
     var pre = el('v2-cs-tasks-detail-json');
+    var body = el('v2-cs-tasks-detail-body');
     if (!box || !pre) { return; }
+    // **点击即反馈**（2026-12-11 实测）：此前 `box.hidden = false` 要等响应回来才执行 ——
+    // 慢后端/外部卷下点「详情」几秒内什么都没有，用户会重复点。
+    pre.textContent = '加载中…';
+    pre.title = '';
+    // 栅格必须清掉：否则会显示**上一条任务**的字段（张冠李戴）。
+    if (body) { body.hidden = true; body.innerHTML = ''; }
+    box.hidden = false;
     api.json('GET', '/api/cloud/tasks/' + encodeURIComponent(t.id))
       .then(function (resp) {
         renderTaskDetail(resp || {});
         box.hidden = false;
       })
-      .catch(function (e) { pre.textContent = errText(e, '读取'); pre.title = errTech(e); box.hidden = false; });
+      .catch(function (e) {
+        // 失败 ≠ 上一条任务的详情：清掉栅格，只留错误文本。
+        if (body) { body.hidden = true; body.innerHTML = ''; }
+        pre.textContent = errText(e, '读取');
+        pre.title = errTech(e);
+        box.hidden = false;
+      });
   }
 
   /**

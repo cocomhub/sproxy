@@ -81,7 +81,7 @@ func TestV2_IssuesServerSidePaging(t *testing.T) {
 	}
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "issues")
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("事项行未渲染: %v", err)
 	}
 	// 首页：50 行 + 页码显示服务端 total（130 ⇒ 3 页）。
@@ -108,7 +108,7 @@ func TestV2_IssuesServerSidePaging(t *testing.T) {
 	if err := page.Locator("#v2-cs-issues-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点下一页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("第二页未渲染: %v", err)
 	}
 	found := false

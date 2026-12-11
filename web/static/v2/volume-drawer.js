@@ -116,9 +116,27 @@
     return api.json('GET', '/api/volumes/' + encodeURIComponent(name) + '/detail')
       .then(function (body) { renderDetail(body || {}); })
       .catch(function (e) {
-        renderDetail({});
+        // 失败 ≠ 暂无可调配置（2026-12-11 实测）：此前 `renderDetail({})` 会写出
+        // 「此卷暂无可调配置 / 该卷类型未声明设置分区」，与错误横幅同时出现 —— 两处在说
+        // 不同的事，而且后者是**编造的**（真因是读不到）。同时概览 kv 会编造「容量 不限」。
+        clearDetail();
         banner(errText(e, '读取卷详情'), 'warn', errTech(e));
       });
+  }
+
+  /**
+   * clearDetail 清空详情（失败时用）：概览 kv、分区卡片与空态全部收起。
+   *
+   * 与 `renderDetail({})` 的区别：后者会把「没读到」渲染成「没有可调配置」。
+   */
+  function clearDetail() {
+    state.sections = [];
+    var info = el('v2-vd-info');
+    if (info) { info.textContent = ''; }
+    var box = el('v2-vd-sections');
+    if (box) { box.textContent = ''; }
+    var empty = el('v2-vd-empty');
+    if (empty) { empty.hidden = true; }
   }
 
   function renderDetail(body) {

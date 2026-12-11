@@ -54,3 +54,8 @@ test('轮询视图只在「还没有行」时放占位（否则每 5s 清空再�
 test('加载时必须隐藏空态（「加载中」与「暂无…」不能同时出现）', () => {
   assert.match(dom, /if \(emptyId\) \{\s*\n\s*var e = el\(emptyId\);\s*\n\s*if \(e\) \{ e\.hidden = true; \}/);
 });
+
+test('占位行必须可识别（data-loading），测试不能把「加载中…」当数据', () => {
+  // 2026-12-11 实测：占位行是 <tr> ⇒ 12 个 e2e 的「等到某行出现」被立刻满足，读走「加载中…」。
+  assert.match(dom, /tr\.setAttribute\('data-loading', '1'\);/);
+});

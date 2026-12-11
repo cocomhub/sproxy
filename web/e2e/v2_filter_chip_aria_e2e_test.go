@@ -50,7 +50,7 @@ func TestV2_FilterChipHasReadableLabel(t *testing.T) {
 	if _, err := page.Goto(baseURL+"/ui/v2/#/transfer", playwright.PageGotoOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 	// 四个 chip 的 aria-label 都必须说明「是任务数」。

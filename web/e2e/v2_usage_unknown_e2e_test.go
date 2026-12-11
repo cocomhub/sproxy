@@ -55,7 +55,7 @@ func TestV2_UnknownUsageShowsUnknownInConsole(t *testing.T) {
 		t.Fatalf("导航: %v", err)
 	}
 	waitTextVisible(t, page, "#v2-cs-volumes", "noinfo", 10000)
-	rowText, err := page.Locator("#v2-cs-volumes tr").First().TextContent()
+	rowText, err := page.Locator("#v2-cs-volumes tr:not([data-loading])").First().TextContent()
 	if err != nil {
 		t.Fatalf("读控制台卷行: %v", err)
 	}
@@ -70,10 +70,10 @@ func TestV2_UnknownUsageShowsUnknownInConsole(t *testing.T) {
 	if _, gerr := page.Goto(baseURL+"/ui/v2/#/system/volumes", playwright.PageGotoOptions{Timeout: e2eTimeout()}); gerr != nil {
 		t.Fatalf("导航(卷面板): %v", gerr)
 	}
-	if werr := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 10000); werr != nil {
+	if werr := waitLoc(page, "#v2-vl-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 10000); werr != nil {
 		t.Fatalf("卷面板未渲染: %v", werr)
 	}
-	panelText, terr := page.Locator("#v2-vl-body tr").First().TextContent()
+	panelText, terr := page.Locator("#v2-vl-body tr:not([data-loading])").First().TextContent()
 	if terr != nil {
 		t.Fatalf("读卷面板行: %v", terr)
 	}

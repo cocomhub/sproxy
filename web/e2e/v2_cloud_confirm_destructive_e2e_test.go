@@ -61,7 +61,7 @@ func TestV2_CloudDestructiveConfirmKeepsDialogOpen(t *testing.T) {
 	if err := page.Locator(".nav[data-route=transfer]").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("进入传输页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 	btn := page.Locator("[data-plan-action=retry_transfer_overwrite]")

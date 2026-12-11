@@ -65,11 +65,11 @@ func TestV2_TaskSelectionSurvivesPaging(t *testing.T) {
 	}
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "tasks")
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 	// 勾选第一行 ⇒ 选择条显示「已选 1 项」。
-	if err := page.Locator("#v2-cs-tasks tr").First().Locator("input.cb").Check(); err != nil {
+	if err := page.Locator("#v2-cs-tasks tr:not([data-loading])").First().Locator("input.cb").Check(); err != nil {
 		t.Fatalf("勾选: %v", err)
 	}
 	if err := waitLoc(page, "#v2-cs-tasks-sel", playwright.WaitForSelectorStateVisible, 5000); err != nil {
@@ -79,7 +79,7 @@ func TestV2_TaskSelectionSurvivesPaging(t *testing.T) {
 	if err := page.Locator("#v2-cs-tasks-next").Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("翻页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 5000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 5000); err != nil {
 		t.Fatalf("第二页未渲染: %v", err)
 	}
 	raw, _ := page.Evaluate(`() => ({

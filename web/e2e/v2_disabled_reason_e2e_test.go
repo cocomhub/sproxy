@@ -68,7 +68,7 @@ func TestV2_BatchButtonsExplainWhyDisabled(t *testing.T) {
 		}
 	}
 	// ② 只勾选「已完成」的任务 ⇒ 重试/取消都不可点，且说明原因（不是"先勾选"）。
-	if err := page.Locator("#v2-cs-tasks tr", playwright.PageLocatorOptions{HasText: "b.bin"}).
+	if err := page.Locator("#v2-cs-tasks tr:not([data-loading])", playwright.PageLocatorOptions{HasText: "b.bin"}).
 		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选已完成任务: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestV2_BatchButtonsExplainWhyDisabled(t *testing.T) {
 		t.Fatalf("选了已完成任务时，重试禁用原因应说明「没有失败/已取消」，实际 %q", retryTitle)
 	}
 	// ③ 勾选「进行中」任务 ⇒ 取消可选（title 清空）。
-	if err := page.Locator("#v2-cs-tasks tr", playwright.PageLocatorOptions{HasText: "a.bin"}).
+	if err := page.Locator("#v2-cs-tasks tr:not([data-loading])", playwright.PageLocatorOptions{HasText: "a.bin"}).
 		Locator("input.cb").Check(playwright.LocatorCheckOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("勾选进行中任务: %v", err)
 	}

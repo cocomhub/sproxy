@@ -42,7 +42,7 @@ func TestNotifyHistory_TruncatedIsSurfaced(t *testing.T) {
 	cacheE2EOpenConsoleSection(t, page, baseURL, "notify")
 
 	// 条目照常渲染（提示不得取代数据）。
-	if err := waitLoc(page, "#v2-nt-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-nt-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待历史条目: %v", err)
 	}
 

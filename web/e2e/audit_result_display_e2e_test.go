@@ -33,7 +33,7 @@ func TestAuditResult_ErrorIsRedAndLocalized(t *testing.T) {
 	cacheE2EJSONRoute(t, page, "**/api/audit*", e2eAuditBody)
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "audit")
-	if err := waitLoc(page, "#v2-au-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-au-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待审计表: %v", err)
 	}
 	text, err := page.Locator("#v2-au-body").TextContent()

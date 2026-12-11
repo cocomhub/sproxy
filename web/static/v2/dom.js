@@ -144,6 +144,9 @@
     if (!tb) { return; }
     tb.textContent = '';
     var tr = document.createElement('tr');
+    // `data-loading`：占位行**不是数据行**。测试/门禁里「等到某行出现」必须排除它
+    // （否则会把「加载中…」当成数据读走 —— 2026-12-11 实测 12 个 e2e 因此假失败）。
+    tr.setAttribute('data-loading', '1');
     var td = document.createElement('td');
     td.colSpan = cols || 5;
     td.className = 'muted';

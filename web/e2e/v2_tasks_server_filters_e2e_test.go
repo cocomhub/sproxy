@@ -52,7 +52,7 @@ func TestV2_TasksFiltersGoToServer(t *testing.T) {
 	})
 	page.On("pageerror", func(err error) { t.Logf("pageerror: %v", err) })
 	cacheE2EOpenConsoleSection(t, page, baseURL, "tasks")
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 	has := func(frag string) bool {
