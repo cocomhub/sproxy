@@ -128,6 +128,9 @@ var _ = syncpkg.Entry{}
 
 // retryDelays 返回本 FS 的复核退避（实例级注入优先；nil ⇒ 包级默认）。
 func (s *SecretdataFS) retryDelays() []time.Duration {
+	if s.presenceRetryDisabled {
+		return nil
+	}
 	if len(s.presenceRetryDelays) > 0 {
 		return s.presenceRetryDelays
 	}

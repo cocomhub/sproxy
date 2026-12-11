@@ -601,6 +601,12 @@ type SecretdataFS struct {
 	// 不得用包级变量做测试 seam —— 并发用例互相干扰，见 AGENTS 7b）。
 	// nil ⇒ 用包级默认 chunkPresenceRetryDelays。
 	presenceRetryDelays []time.Duration
+	// presenceRetryDisabled 显式**禁用**退避（等价「零次重试」）。
+	//
+	// 为什么需要独立开关：`presenceRetryDelays` 的 nil 语义是「用默认」，无法表达
+	// 「显式不要退避」；而测试若为此改写包级 `chunkPresenceRetryDelays` 会与并行用例
+	// 形成 DATA RACE（2026-12-11 CI `-race` 实测命中）。
+	presenceRetryDisabled bool
 }
 
 // attachStageDownloader 装配窗口级缓存下载器（CachePool + VolumeName 齐备时；
