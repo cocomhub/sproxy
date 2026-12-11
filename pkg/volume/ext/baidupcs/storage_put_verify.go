@@ -153,6 +153,10 @@ func (s *Storage) verifyAfterUpload(ctx context.Context, key, localMD5 string,
 	// 「无校验能力 ≠ 接受任意内容」，且 secretdata 的块名含内容哈希 + AES-GCM tag 在读取时
 	// 仍会 fail-closed，上传后复核是额外防线而非唯一防线。ETag 一旦可用仍走严格相等。
 	if meta.ETag == "" {
+		// **0 字节文件**见 verifyZeroByteAfterUpload（单独成函数控复杂度）。
+		if st.size == 0 {
+			return s.verifyZeroByteAfterUpload(key, meta, attempt)
+		}
 		// ★ 先用**远端 block_list 逐块对账**（§7.8.5 实测：与本地 4 MiB 分块同构、**T+0 可用**）
 		// 替代“size 容差”这一弱判据；仅当**不可判定**（无 block_list/长度不符/非法值）才回落。
 		// 性能：快路径（ETag 相等）不受影响；本分支原本在多轮失败后会走**整文件重传**
@@ -334,3 +338,15 @@ var _ = [1]struct{}{}[uploadBlockSize/syncpkg.BlockMD5Size-1]
 // md5ReliableMaxSize 是「远端 `md5` 字段可作为**通过判据**」的对象大小上限（= BlockMD5Size）。
 // 百度对 ≥4 MiB 的分片上传，`md5` 字段是分片组合值或标注「可能不正确」⇒ 不得据以判定一致。
 const md5ReliableMaxSize = int64(syncpkg.BlockMD5Size)
+
+// verifyZeroByteAfterUpload 是 0 字节文件的上传后复核（2026-12-11 真机）：
+// 百度对空对象不返回 ETag、无 block_list，且「size 容差」分支因 `size > 0` 不成立被跳过
+// ⇒ 此前判不一致 → 重传 3 次 → 500。空文件内容唯一确定：远端大小 0 即一致，非 0 才是真不一致。
+func (s *Storage) verifyZeroByteAfterUpload(key string, meta *ObjectMeta, attempt int) (*ObjectMeta, bool, error) {
+	if meta.Size == 0 {
+		return meta, true, nil
+	}
+	s.log.Warn("上传后远端对象大小非 0（空文件上传不一致，重传）",
+		"key", key, "got_size", meta.Size, "attempt", attempt)
+	return meta, false, nil
+}
