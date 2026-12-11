@@ -1456,7 +1456,7 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 4. 搬移对应测试；跨域测试改为经 `Register`/构造入口做黑盒；
 5. 更新按路径扫描的门禁清单（R38 路由文件、R25/R26 白名单、R43 目录等）。
 
-### 实施判据（42 条，实测沉淀；写完代码前先查）
+### 实施判据（45 条，实测沉淀；写完代码前先查）
 
 > 来源：2026-12 装配根瘦身 + 覆盖率补洼 + 逻辑收敛的实测事故。每一条都对应一次
 > 真实的回归/缺陷，不是风格建议。
@@ -1594,6 +1594,20 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
     「内部工具函数」都要能被**零值/nil 依赖**调用而不 panic —— 在补测试时顺手断言
     「nil 接收者 / nil 依赖不 panic」，成本极低、命中率高。
 
+43. **同一语义的 per-domain 变体 = 下一轮拆包的卡点信号**：`locateOwnerFile` 在装配根被复制成
+    4 份（`ForFiles` / `ForVerify` / `ForVersioning` 逐字委托），`tenantFor` / `normalizeOwner` 同理。
+    一旦出现「`func (h *Handlers) XxxFor<Domain>(` 且函数体 ≤3 行只做转发／类型转换」，说明**能力入口
+    只有一个且挂在 God object 上** ⇒ 每个域只能拿为它定制的签名。先去 `pkg/` 里建**同族策略的
+    唯一实现**（先例：`pkg/volume/locate.go`），再让域包注入**一个**能力 —— 否则拆包成本线性叠加。
+44. **拆包成本由「注入样板」计量，不由行数计量**：45 个域包已积累 137 个能力名、
+    **81 个解析类注入点**（32 个包）。评估「下一片值不值得拆」时看的是
+    「这一片要新写几个只差签名的适配器」，不是「这个文件有多少行」——
+    `volumes_api.go`(1291 行/51 refs) 与 `routes_setup.go`(1016 行/86 refs) 就该停手（判据 26）。
+45. **导出纯函数不得再经 Deps 注入**：`NormalizeOwner` 已是 `storage.NormalizeOwner`，
+    10+ 个域包却各注入一份函数字段（本会话已确认属「薄封装冒充领域函数」第 4 形态）。
+    判据：域包需要的能力如果只是 `pkg/` 里**已有的导出纯函数**，直接 import 调用；
+    只有当它携带**装配态**（cfg / volSet / 缓存 / 锁）时才值得注入。
+
 #### 拆包检查清单（每片必跑，按表核对）
 
 搬完代码后**逐项确认**（漏一项就是一次 CI 红）：
@@ -1654,6 +1668,25 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 | `volumes_api.go` | ~1290 | move 编排单块依赖 20+ ⇒ 装配 adapter |
 | `volumes.go` | ~1070 | 卷装配 / ACL |
 | `auth.go` | ~455 | 中间件链（依赖 cfg + mux）|
+
+##### Phase 4（已设计，待实施）：把「存储上下文解析」抽出装配根
+
+Phase 1–3 之后，**继续拆包的边际成本不再下降** —— 实证（2026-12-11）：
+45 个域包累计 **137 个能力名 / 81 个解析类注入点（32 个包）**，而 `owner+rel → 租户/卷名`
+这条解析在装配根被复制成 **4 个变体**（`ForFiles` / `ForVerify` / `ForVersioning` 逐字委托）。
+
+方案（详见 `docs/designs/2026-12-11-assembly-slimming-phase4.md`）：
+
+1. **P1 免费收敛**：`NormalizeOwner` 已是 `storage.NormalizeOwner`（纯函数）⇒ 域包直接调用，
+   删除 `Deps` 里的注入字段（判据 45）。
+2. **P2 抽 `pkg/volume.Resolver`**：与 `pkg/volume/locate.go`（「按显式卷名定位」）同族，
+   统一 `Locate(owner, rel) → Location{VolumeName, Tenant}` 与 `TenantFor(owner)`；
+   域包从 2–4 个能力收成 **1 个**；装配根删掉 2 个变体（零行为变更，先写新旧对照测试）。
+3. **P3 门禁**：R81 同族变体棘轮（`XxxFor<Domain>` 且函数体 ≤3 行只转发 ⇒ 数量只减不增）。
+
+**不做的**：继续按行切 `volumes_api.go` / `routes_setup.go`（判据 26：51 / 86 个 `h.` 依赖）；
+把 `quotaScopeFor` 搬出（依赖配额桶装配态）；把 `Logger` 收敛成全局单例（AGENTS 7b）。
+
 
 #### 服务端域包索引（`pkg/server/*`，54 个）
 
