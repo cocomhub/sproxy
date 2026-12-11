@@ -307,7 +307,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		}
 	}
 
-	fmt.Fprintf(ios.Out, "文件已下载到: %s\n", outputPath)
+	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", outputPath)
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
 		if merr := writeMetaSidecarForDownload(cmd.Context(), ios, svc, filename, outputPath); merr != nil {
@@ -327,13 +327,13 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
 	var stats *TransferStats
-	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats, dec); err != nil {
+	if err := walkLocalTargets(ctx, cmd, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats, dec); err != nil {
 		return err
 	}
 	if total == 0 {
 		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
 	}
-	fmt.Fprintf(ios.Out, "已下载 %d 个文件到: %s\n", total, outputDir)
+	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件到: %s\n", total, outputDir)
 	return nil
 }
 
@@ -358,13 +358,13 @@ type remoteRecursiveDownloader interface {
 //
 // 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
 // 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
-func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiveDownloader,
+func walkLocalTargets(ctx context.Context, cmd *cobra.Command, ios cli.IOStreams, svc remoteRecursiveDownloader,
 	remoteDir, localDir string, total *int, jobs int, withMeta bool, outStats **TransferStats, dec downloadDecryptor) error {
 	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
 	if err != nil {
 		return err
 	}
-	n, stats, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta, dec)
+	n, stats, derr := downloadTargetsConcurrently(ctx, progressIOStreams(cmd, ios), svc, items, jobs, withMeta, dec)
 	*total = n
 	*outStats = stats
 	return derr

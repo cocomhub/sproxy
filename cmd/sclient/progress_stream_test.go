@@ -1,0 +1,101 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"path/filepath"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/spf13/cobra"
+)
+
+// TestProgressIOStreams_JSONMovesToStderr 锁定 `--json` 时**人读进度行不污染 stdout**。
+//
+// 真机 2026-12-11：并发进度行 `[1/2] 下载: …` 与 `--json` 统计都写 stdout ⇒ `json.load`
+// 报 `Expecting ',' delimiter: line 1 column 3`。
+func TestProgressIOStreams_JSONMovesToStderr(t *testing.T) {
+	t.Parallel()
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set json: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
+	got := progressIOStreams(cmd, ios)
+	if got.Out != &errOut {
+		t.Fatal("--json 时进度应写 stderr")
+	}
+	if got.ErrOut != &errOut {
+		t.Fatal("ErrOut 不应被改")
+	}
+	// 非 --json：Out 保持 stdout。
+	plain := &cobra.Command{}
+	plain.Flags().Bool("json", false, "")
+	if same := progressIOStreams(plain, ios); same.Out != &out {
+		t.Fatal("非 --json 时进度应保持 stdout")
+	}
+}
+
+// TestManifestDownload_JSONStdoutIsPure 锁定 `--json` 模式下 **stdout 是单个可解析 JSON**，
+// 逐文件进度行落在 stderr。
+func TestManifestDownload_JSONStdoutIsPure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	manifest := writeManifest(t, `{"remote":"a","local":"`+filepath.ToSlash(filepath.Join(dir, "a"))+`"}`)
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	cmd.Flags().Int("jobs", 2, "")
+	cmd.Flags().Bool(flagWithMeta, false, "")
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set json: %v", err)
+	}
+	entries, err := loadDownloadManifest(manifest)
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
+	f := &manifestFakeDownloader{}
+	if derr := runManifestDownload(cmd, ios, f, entries, manifest, 2, false, downloadDecryptor{}); derr != nil {
+		t.Fatalf("runManifestDownload: %v", derr)
+	}
+	// stdout 必须是**单个** JSON 文档（进度行不得混入）。
+	dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("stdout 不是可解析 JSON：%v\n%s", err, out.String())
+	}
+	stats, ok := doc["stats"].(map[string]any)
+	if !ok {
+		t.Fatalf("JSON 应含 stats：%v", doc)
+	}
+	if _, extra := stats["files"]; !extra {
+		t.Fatalf("stats 应含 files：%v", stats)
+	}
+	if dec.More() {
+		t.Fatalf("stdout 出现多余内容：%s", out.String())
+	}
+	if errOut.Len() == 0 {
+		t.Fatal("进度行应写 stderr")
+	}
+	_ = io.Discard
+}
+
+// TestProgressStreams_NilCmd 锁定 cmd 为 nil 时不 panic（内部调用/单测可省命令）。
+func TestProgressStreams_NilCmd(t *testing.T) {
+	t.Parallel()
+	var out, errOut bytes.Buffer
+	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
+	if got := progressIOStreams(nil, ios); got.Out != &out {
+		t.Fatal("nil cmd 应保持 stdout")
+	}
+	if got := progressWriter(nil, ios); got != &out {
+		t.Fatal("nil cmd 的 progressWriter 应为 stdout")
+	}
+}
