@@ -69,14 +69,47 @@
   }
 
   function subdirFromHash() {
-    var raw = String(window.location.hash || '').replace(/^#\/?/, '');
+    // 先剥掉 `?q=…`：`#/files/<dir>?q=x` 的目录段不能被查询串污染（搜索词已入 URL）。
+    var raw = String(window.location.hash || '').replace(/^#\/?/, '').split('?')[0];
     var parts = raw.split('/');
     if (parts[0] !== 'files') { return ''; }
     try { return decodeURIComponent(parts.slice(1).join('/')); } catch (e) { return ''; }
   }
 
-  function hashForSubdir(subdir) {
-    return subdir ? '#/files/' + encodeURIComponent(subdir) : '#/files';
+  /**
+   * queryFromHash 读 `#/files[/<dir>]?q=…` 里的搜索词（2026-12-11 实测缺口）。
+   *
+   * 为什么需要：文件页是唯一把搜索词**只存在内存**的列表 —— 刷新/复制链接/回退都会丢，
+   * 而任务表、事项表早已把 q/status/page 写进 hash。同一族功能两种行为，会让人以为搜索没生效。
+   */
+  function queryFromHash() {
+    var h = String(window.location.hash || '');
+    var i = h.indexOf('?');
+    if (i < 0) { return ''; }
+    var m = /(?:^|&)q=([^&]*)/.exec(h.slice(i + 1));
+    if (!m) { return ''; }
+    try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (e) { return ''; }
+  }
+
+  function hashForSubdir(subdir, q) {
+    var h = subdir ? '#/files/' + encodeURIComponent(subdir) : '#/files';
+    return q ? h + '?q=' + encodeURIComponent(q) : h;
+  }
+
+  /** syncSearchHash 把当前搜索词写进 hash（`replaceState`；与任务表/事项表同一口径）。 */
+  function syncSearchHash() {
+    try { history.replaceState(null, '', hashForSubdir(state.subdir, state.query)); } catch (e) { /* file:// */ }
+  }
+
+  /** applyQueryFromHash 深链/刷新/回退时把 hash 里的搜索词同步到状态与输入框。 */
+  function applyQueryFromHash() {
+    var q = queryFromHash();
+    if (q === state.query) { return; }
+    state.query = q;
+    var s = el('v2-search');
+    if (s && s.value !== q) { s.value = q; }
+    var c = el('v2-search-clear');
+    if (c) { c.hidden = !q; }
   }
 
   /**
@@ -474,6 +507,8 @@
   function load(reset) {
     if (reset !== false) { state.offset = 0; }
     var subdir = subdirFromHash();
+    // 搜索词优先取 hash（深链/刷新/回退），并把「hash → 输入框」同步一次（见 queryFromHash）。
+    applyQueryFromHash();
     // 「按卷记忆子目录」只用于**恢复**：首次打开、切卷。
     // 显式导航（hashchange 到 #/files 或 #/files/xxx）一律以 hash 为准 —— 否则用户点面包屑
     // 「全部卷」会被弹回上次子目录，看起来像"根目录点不进去"。
@@ -747,6 +782,7 @@
       state.query = ((search && search.value) || '').trim();
       if (searchClear) { searchClear.hidden = !state.query; }
       state.resetScroll = true;
+      syncSearchHash();   // 搜索词入 URL：刷新/复制链接/回退都还过滤得住
       load();
     }
     if (search) {
