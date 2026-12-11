@@ -125,6 +125,28 @@ type ChunkedUploadSessionMeta struct {
 	Completed     bool   `json:"completed"`
 }
 
+// Meta 返回会话的**元信息快照**（不含 bitmap/校验和表；金额级字段全部拷出）。
+//
+// 唯一实现（2026-12-09 收敛）：此前 `UploadStore.ListSessions` 与测试替身
+// `testutil/mockserver.MockUploadStore.ListSessions` 各写一份逐字段拷贝（10 个字段），
+// 领域新增字段时替身会静默返回零值 —— 用替身的用例因此可能「形状对、数据缺」。
+func (s *ChunkedUploadSession) Meta() ChunkedUploadSessionMeta {
+	received := countReceived(s.ReceivedChunks)
+	return ChunkedUploadSessionMeta{
+		UploadID:      s.UploadID,
+		Filename:      s.Filename,
+		TotalSize:     s.TotalSize,
+		ChunkSize:     s.ChunkSize,
+		TotalChunks:   s.TotalChunks,
+		ReceivedCount: received,
+		MissingCount:  s.TotalChunks - received,
+		FileChecksum:  s.FileChecksum,
+		FileModTime:   s.FileModTime,
+		ExpiresAt:     s.ExpiresAt.UnixNano(),
+		Completed:     s.Completed,
+	}
+}
+
 // ListSessions 返回所有（含已完成）会话的元信息快照，并按上传 ID 升序排列（输出确定）。
 // 持锁期间从 sessions map 拷贝元信息（不含 bitmap），并在锁内完成计数，
 // 避免读取时被 MarkChunkReceived 改写造成数据竞争。
@@ -133,20 +155,7 @@ func (us *UploadStore) ListSessions() []ChunkedUploadSessionMeta {
 	us.mu.RLock()
 	meta := make([]ChunkedUploadSessionMeta, 0, len(us.sessions))
 	for _, s := range us.sessions {
-		m := ChunkedUploadSessionMeta{
-			UploadID:      s.UploadID,
-			Filename:      s.Filename,
-			TotalSize:     s.TotalSize,
-			ChunkSize:     s.ChunkSize,
-			TotalChunks:   s.TotalChunks,
-			ReceivedCount: countReceived(s.ReceivedChunks),
-			MissingCount:  s.TotalChunks - countReceived(s.ReceivedChunks),
-			FileChecksum:  s.FileChecksum,
-			FileModTime:   s.FileModTime,
-			ExpiresAt:     s.ExpiresAt.UnixNano(),
-			Completed:     s.Completed,
-		}
-		meta = append(meta, m)
+		meta = append(meta, s.Meta())
 	}
 	us.mu.RUnlock()
 	slices.SortFunc(meta, func(a, b ChunkedUploadSessionMeta) int { return strings.Compare(a.UploadID, b.UploadID) })
