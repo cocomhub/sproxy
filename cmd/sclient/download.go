@@ -113,7 +113,7 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	if derr := dec.apply(outputPath); derr != nil {
 		return derr
 	}
-	stats.SetChunkSuccessRate(totalChunksOr(filename, svc), 0)
+	stats.SetChunkSuccessRate(totalChunksFor(fileSizeOr(outputPath), downloadChunkSize(cmd)), 0)
 	stats.AddFile(outputPath, fileSizeOr(outputPath), time.Since(fileStart))
 	stats.Finalize()
 	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
@@ -144,17 +144,14 @@ func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 // Stat 失败或大小未知时返回 0（成功率段省略，零回归）。
 // 注意：这是尽力而为的估算——分块下载内部真实块数由服务端会话决定，
 // 客户端仅用于展示分块成功率（成功 = 下载成功即全成功）。
-func totalChunksOr(filename string, svc *client.FileClient) int {
-	info, err := svc.Stat(context.Background(), filename)
-	if err != nil || info.Size <= 0 {
+// totalChunksFor 按**本地已下载大小**与块大小算分块数（纯函数，无网络）。
+//
+// 此前用 `svc.Stat` 取远端大小 ⇒ 多一次往返（外部卷可达 2.5s），只为算成功率分母。
+func totalChunksFor(size, chunkSize int64) int {
+	if size <= 0 || chunkSize <= 0 {
 		return 0
 	}
-	const defaultChunk = 4 * 1024 * 1024 // 与 client 默认分块大小一致（4 MiB）
-	n := int((info.Size + defaultChunk - 1) / defaultChunk)
-	if n <= 0 {
-		return 0
-	}
-	return n
+	return int((size + chunkSize - 1) / chunkSize)
 }
 
 // decryptFileInPlace 解密文件（下载 E2EE）：读密文 → 解密 → 原子替换。
@@ -617,4 +614,13 @@ func prepareDownload(cmd *cobra.Command, factory clientfactory.Factory, st *stat
 		return downloadSession{}, err
 	}
 	return startDownload(cmd, factory)
+}
+
+// downloadChunkSize 返回本次分块下载实际使用的块大小（未显式指定 ⇒ client 默认 4 MiB）。
+func downloadChunkSize(cmd *cobra.Command) int64 {
+	const defaultChunk = 4 * 1024 * 1024 // 与 client 默认一致
+	if v, _ := cmd.Flags().GetInt64("chunk-size"); v > 0 {
+		return v
+	}
+	return defaultChunk
 }
