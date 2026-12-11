@@ -103,17 +103,7 @@ func (s *Service) GetRole(ak string) string {
 // TTL 由服务端控（cfg.CredentialTTL），wrap context 恒由服务端从调用方 AK 派生 mesh。
 type renewCredentialRequest struct{}
 
-// RenewCredentialResponse 是 renew 成功的响应体。
-// wrapped_secret 结构与 accesskey.WrappedSecret 的 json tag 对齐
-// （kind/wrap_key_id/nonce/ciphertext）。
-type RenewCredentialResponse struct {
-	AK            string                   `json:"ak"`
-	SKID          string                   `json:"sk_id"`
-	Kind          accesskey.Kind           `json:"kind"`
-	WrapKeyAK     string                   `json:"wrap_key_ak"`
-	ExpiresAt     time.Time                `json:"expires_at"`
-	WrappedSecret *accesskey.WrappedSecret `json:"wrapped_secret"`
-}
+type RenewCredentialResponse = accesskey.RenewCredentialResponse
 
 // renewCredentialHandler 处理 POST /api/credentials/{ak}/renew——为调用方的 AK 追加
 // 一条新 SK 条目（信封加密包裹，wrap 用「调用方签名命中的条目 SK」）。
@@ -318,16 +308,7 @@ func remoteIP(remoteAddr string) string {
 	return host
 }
 
-// skEntrySummary 是 GET /api/credentials/{ak}/sk 的每条目摘要（不下发明文 SK，
-// 仅元数据 + 按条 SK 包裹的信封）。
-type skEntrySummary struct {
-	SKID          string                   `json:"sk_id"`
-	Created       time.Time                `json:"created"`
-	Expires       time.Time                `json:"expires"`
-	Status        accesskey.Status         `json:"status"`
-	MetaType      string                   `json:"meta_type"`
-	WrappedSecret *accesskey.WrappedSecret `json:"wrapped_secret"`
-}
+type skEntrySummary = accesskey.SKEntrySummary
 
 // SkListResponse 是 GET /api/credentials/{ak}/sk 的响应体。
 type SkListResponse struct {
@@ -516,13 +497,7 @@ func (s *Service) HandleSkExpire(w http.ResponseWriter, r *http.Request) {
 	sendJSONResponse(w, map[string]any{"success": true, "until": req.Until}, http.StatusOK)
 }
 
-// AkSummary 是 GET /api/credentials 的单个 AK 摘要（admin-only）。
-type AkSummary struct {
-	AK      string `json:"ak"`
-	Owner   string `json:"owner"`
-	SKCount int    `json:"sk_count"`
-	AliveSK int    `json:"alive_sk"`
-}
+type AkSummary = accesskey.AKSummary
 
 // akListResponse 是 GET /api/credentials 的响应体。
 type akListResponse struct {
