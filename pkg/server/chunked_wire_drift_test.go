@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/chunkapi"
 	"github.com/cocomhub/sproxy/pkg/client"
 	"github.com/cocomhub/sproxy/pkg/files"
 )
@@ -222,27 +223,20 @@ func compareSessionsEnvelope(t *testing.T) {
 	}
 }
 
-// TestChunkedInitContract_NoDriftAcrossServerSDKAndJS 把分块 init 的**请求体契约**钉在三方：
-// 服务端解析结构（files.ChunkedInitRequest）↔ SDK 构造结构（pkg/client 的 chunkedInitRequest，
-// 未导出 ⇒ 按源码抽取 tag）↔ JS 构造字段（web/static/sclient/api/files.js，按存在性断言）。
+// TestChunkedInitContract_NoDriftAcrossServerSDKAndJS 把分块 init 的**请求体契约**钉在两方：
+// Go 侧（`chunkapi.ChunkedInitRequest`，服务端与 SDK 都已别名到它 ⇒ 不可能互相漂移）
+// ↔ JS 构造字段（web/static/sclient/api/files.js，**独立实现**，按存在性断言）。
+//
+// 2026-12-09：SDK 侧的 `chunkedInitRequest` 已改为 `chunkapi.ChunkedInitRequest` 的别名，
+// 原先「按源码抽取 client 结构 tag」的断言不再需要（同一类型无从漂移），故删去。
 func TestChunkedInitContract_NoDriftAcrossServerSDKAndJS(t *testing.T) {
-	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedInitRequest{}, files.ChunkedInitRequest{})
-	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedCompleteRequest{}, files.ChunkedCompleteRequest{})
+	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedInitRequest{}, chunkapi.ChunkedInitRequest{})
+	assertSameJSONShape(t, "frozen", "chunked", frozenChunkedCompleteRequest{}, chunkapi.ChunkedCompleteRequest{})
 
-	want := jsonTagList(t, reflect.TypeFor[files.ChunkedInitRequest]())
-	sdk := structJSONTags(t, readRepoFile(t, "pkg/client/chunked.go"), "chunkedInitRequest")
-	if strings.Join(want, ",") != strings.Join(sdk, ",") {
-		t.Fatalf("init 请求契约漂移：chunked=%v clientSDK=%v", want, sdk)
-	}
-
+	// JS 是**独立实现**（web/static/sclient/api/files.js 自己构造请求体）⇒ 必须继续逐键核对。
+	want := jsonTagList(t, reflect.TypeFor[chunkapi.ChunkedInitRequest]())
 	js := readRepoFile(t, "web/static/sclient/api/files.js")
 	assertKeysPresent(t, "web/static/sclient/api/files.js", js, want)
-
-	wantComplete := jsonTagList(t, reflect.TypeFor[files.ChunkedCompleteRequest]())
-	sdkComplete := structJSONTags(t, readRepoFile(t, "pkg/client/chunked.go"), "chunkedCompleteRequest")
-	if strings.Join(wantComplete, ",") != strings.Join(sdkComplete, ",") {
-		t.Fatalf("complete 请求契约漂移：chunked=%v clientSDK=%v", wantComplete, sdkComplete)
-	}
 }
 
 // chunkedUploadResultClientOnlyFields 是 `client.ChunkedUploadResult` 相对服务端 complete 响应
@@ -334,29 +328,6 @@ func jsonTagList(t *testing.T, rt reflect.Type) []string {
 		tag := field.Tag.Get("json")
 		name, _, _ := strings.Cut(tag, ",")
 		out = append(out, name)
-	}
-	return out
-}
-
-var structBlockRe = func(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?s)type ` + regexp.QuoteMeta(name) + ` struct \{(.*?)\n\}`)
-}
-var jsonTagNameRe = regexp.MustCompile("json:\"([^\",]+)")
-
-// structJSONTags 从 Go 源码中抽取 `type <name> struct { ... }` 的 json tag 名（保序）。
-// 用于**未导出**结构（SDK 侧 chunkedInitRequest 等无法反射）的契约比对。
-func structJSONTags(t *testing.T, src, typeName string) []string {
-	t.Helper()
-	m := structBlockRe(typeName).FindStringSubmatch(src)
-	if m == nil {
-		t.Fatalf("源码中未找到 type %s struct{...}（结构被改名/删除？读取的是 pkg/client/chunked.go）", typeName)
-	}
-	var out []string
-	for _, tag := range jsonTagNameRe.FindAllStringSubmatch(m[1], -1) {
-		out = append(out, tag[1])
-	}
-	if len(out) == 0 {
-		t.Fatalf("type %s 未解析出任何 json tag", typeName)
 	}
 	return out
 }

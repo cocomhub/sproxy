@@ -41,6 +41,8 @@ var Managed = map[string]bool{
 	// 其余线上契约包（零依赖，SDK 与服务端共用）：版本列表 / 密钥创建 / 文件事件。
 	// 与 meshapi 同因：Managed 包不能反向 import `AssemblyPackages`（含 pkg/client），
 	// 只能把契约上移到公共层（2026-12-09 收敛）。
+	// 分块上传协议的线上契约（init/complete/status）：零依赖，pkg/files 与 pkg/client 共用。
+	"github.com/cocomhub/sproxy/pkg/chunkapi":   true,
 	"github.com/cocomhub/sproxy/pkg/versionapi": true,
 	"github.com/cocomhub/sproxy/pkg/secretsapi": true,
 	"github.com/cocomhub/sproxy/pkg/eventsapi":  true,
@@ -205,6 +207,7 @@ var Levels = map[string]int{
 	// 分块规则引擎（policy，L1）与缓存策略共用同一份实现。
 	"github.com/cocomhub/sproxy/pkg/meshapi":    0,
 	"github.com/cocomhub/sproxy/pkg/matchrule":  0,
+	"github.com/cocomhub/sproxy/pkg/chunkapi":   0,
 	"github.com/cocomhub/sproxy/pkg/versionapi": 0,
 	"github.com/cocomhub/sproxy/pkg/secretsapi": 0,
 	"github.com/cocomhub/sproxy/pkg/eventsapi":  0,

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/size"
+
+	"github.com/cocomhub/sproxy/pkg/chunkapi"
 )
 
 const (
@@ -66,24 +68,9 @@ type ChunkedUploadResult struct {
 	MismatchChunks []int `json:"mismatch_chunks,omitempty"`
 }
 
-// chunkedInitRequest 分块上传初始化请求体。
-type chunkedInitRequest struct {
-	UploadID     string `json:"upload_id"`
-	Filename     string `json:"filename"`
-	TotalSize    int64  `json:"total_size"`
-	ChunkSize    int64  `json:"chunk_size"`
-	TotalChunks  int    `json:"total_chunks"`
-	FileChecksum string `json:"file_checksum"`
-	FileModTime  int64  `json:"file_mod_time"` // UnixNano
-	Volume       string `json:"volume,omitempty"`
-	// MetaExtra 首次初始化即携带的自定义元数据（body 可装，避免 header 24KiB 截断风险）。
-	MetaExtra map[string]any `json:"meta_extra,omitempty"`
-}
+type chunkedInitRequest = chunkapi.ChunkedInitRequest
 
-// chunkedCompleteRequest 分块上传完成请求体。
-type chunkedCompleteRequest struct {
-	UploadID string `json:"upload_id"`
-}
+type chunkedCompleteRequest = chunkapi.ChunkedCompleteRequest
 
 // uploadCacheEntry 缓存文件 checksum，用于避免重复计算。
 // createdAt 用于 TTL 过期淘汰，防止长时间运行后缓存无限增长。
