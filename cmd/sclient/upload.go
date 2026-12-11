@@ -164,13 +164,14 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 		return xerr
 	}
 	if jobs > 1 {
-		if jerr := uploadItemsConcurrently(ctx, svc, items, ios, st, opts, stats, targetDir, jobs); jerr != nil {
+		if jerr := uploadItemsConcurrently(ctx, svc, items, progressIOStreams(cmd, ios), st, opts, stats, targetDir, jobs); jerr != nil {
 			return jerr
 		}
 	} else {
+		progIO := progressIOStreams(cmd, ios)
 		for _, it := range items {
-			fmt.Fprintf(ios.Out, "上传: %s\n", it.local)
-			if err := uploadOneFile(ctx, svc, it, ios, st, opts, stats, targetDir); err != nil {
+			fmt.Fprintf(progIO.Out, "上传: %s\n", it.local)
+			if err := uploadOneFile(ctx, svc, it, progIO, st, opts, stats, targetDir); err != nil {
 				return err
 			}
 		}

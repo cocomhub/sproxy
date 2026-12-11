@@ -157,11 +157,11 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 	if terr != nil {
 		return terr
 	}
-	ok, stats, derr := downloadTargetsConcurrently(context.Background(), ios, svc, items, jobs, withMeta, dec)
+	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items, jobs, withMeta, dec)
 	if derr != nil {
 		return derr
 	}
-	fmt.Fprintf(ios.Out, "已下载 %d 个文件（清单 %s）\n", ok, manifestPath)
+	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件（清单 %s）\n", ok, manifestPath)
 	if stats != nil {
 		buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 	}
