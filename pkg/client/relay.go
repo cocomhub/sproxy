@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/sproxysig"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 // relayHandshakeTimeout 是 RelayStream 握手阶段（写请求 + 读状态行/响应头）的
@@ -26,20 +28,7 @@ import (
 // 导致 MeshConnect 错误回退。
 const relayHandshakeTimeout = 30 * time.Second
 
-// RelayStreamRequest 是向 hub 发起任意 TCP 流中继的请求体。
-// E2E/Path 透传端到端加密标记（2026-09-23 hub-relay-e2e 设计）：
-//   - E2E=true 时 hub 写 e2e dial 帧（{dial, e2e:true}）——叶子据此走解密/透传分支；
-//   - Path 非空（如 "via-relay"）时帧带 path——叶子识别自己是中间节点（X 透传）；
-//   - 两者均为默认值（false/空）时 hub 写普通帧（零回归）。
-type RelayStreamRequest struct {
-	Target string `json:"target"`
-	Type   string `json:"type"` // 固定 "tcp"
-	Addr   string `json:"addr"` // 目标叶子要出站连接的 TCP 地址
-	// E2E 请求端到端加密数据面（hub 写 e2e dial 帧，叶子解密/透传）。
-	E2E bool `json:"e2e,omitempty"`
-	// Path 是出口拨号路径标记（"via-relay" = 叶子作为中间节点透传；空 = 直连 T 解密）。
-	Path string `json:"path,omitempty"`
-}
+type RelayStreamRequest = api.RelayStreamRequest
 
 // RelayStatusError 是 RelayStream 上游 hub 返回非 200 状态时的错误，携带状态码。
 // 跨 hub 转发（hub 联邦）据此把上游错误映射到对客户端的响应状态（502/504/508 等）。

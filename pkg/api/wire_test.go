@@ -187,3 +187,26 @@ func TestDuUsageWireShape(t *testing.T) {
 		t.Fatalf("DuUsage 形状漂移：\n got=%s\nwant=%s", b, want)
 	}
 }
+
+// TestRelayStreamRequestWireShape 钉住中继拨号请求的形状。
+//
+// `e2e` / `path` 为 omitempty：**默认值必须在线上消失**（旧 hub 收到未知字段会怎样不该赌），
+// 这也是「零回归」的前提。
+func TestRelayStreamRequestWireShape(t *testing.T) {
+	t.Parallel()
+
+	plain, err := json.Marshal(api.RelayStreamRequest{Target: "leaf-1", Type: "tcp", Addr: "10.0.0.1:22"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const wantPlain = `{"target":"leaf-1","type":"tcp","addr":"10.0.0.1:22"}`
+	if string(plain) != wantPlain {
+		t.Fatalf("默认值未省略（零回归前提）：\n got=%s\nwant=%s", plain, wantPlain)
+	}
+
+	full, _ := json.Marshal(api.RelayStreamRequest{Target: "leaf-1", Type: "tcp", Addr: "a:1", E2E: true, Path: "via-relay"})
+	const wantFull = `{"target":"leaf-1","type":"tcp","addr":"a:1","e2e":true,"path":"via-relay"}`
+	if string(full) != wantFull {
+		t.Fatalf("RelayStreamRequest 形状漂移：\n got=%s\nwant=%s", full, wantFull)
+	}
+}
