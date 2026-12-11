@@ -69,3 +69,41 @@ func TestValidateDownloadFlagCombos(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateE2EEKeyRequiresMode 锁定 `--e2ee-key` 必须配对应模式（否则参数被静默忽略）：
+// download 要 `--decrypt`、upload 要 `--encrypt`。真机 2026-12-11。
+func TestValidateE2EEKeyRequiresMode(t *testing.T) {
+	t.Parallel()
+	// download：只给 key ⇒ 报错；配 --decrypt ⇒ 通过。
+	cmd := newComboCmd(t)
+	cmd.Flags().String("e2ee-key", "", "")
+	if err := cmd.Flags().Set("e2ee-key", e2eeTestKeyHex); err != nil {
+		t.Fatalf("set key: %v", err)
+	}
+	if err := validateDownloadFlagCombos(cmd); err == nil {
+		t.Fatal("download 只给 --e2ee-key 应报错")
+	}
+	if err := cmd.Flags().Set("decrypt", "true"); err != nil {
+		t.Fatalf("set decrypt: %v", err)
+	}
+	if err := validateDownloadFlagCombos(cmd); err != nil {
+		t.Fatalf("配了 --decrypt 应通过：%v", err)
+	}
+
+	// upload：只给 key ⇒ 报错；配 --encrypt ⇒ 通过。
+	ucmd := &cobra.Command{}
+	ucmd.Flags().Bool("encrypt", false, "")
+	ucmd.Flags().String("e2ee-key", "", "")
+	if err := ucmd.Flags().Set("e2ee-key", e2eeTestKeyHex); err != nil {
+		t.Fatalf("set key: %v", err)
+	}
+	if err := validateUploadFlagCombos(ucmd); err == nil {
+		t.Fatal("upload 只给 --e2ee-key 应报错")
+	}
+	if err := ucmd.Flags().Set("encrypt", "true"); err != nil {
+		t.Fatalf("set encrypt: %v", err)
+	}
+	if err := validateUploadFlagCombos(ucmd); err != nil {
+		t.Fatalf("配了 --encrypt 应通过：%v", err)
+	}
+}

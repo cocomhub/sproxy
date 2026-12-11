@@ -35,6 +35,9 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 		return fmt.Errorf("--offset/--length 只支持单文件下载，不能与 %s 同用", strings.Join(
 			nonEmpty([]string{manifestFlagLabel(manifest), recursiveFlagLabel(recursive)}), " / "))
 	}
+	if !decrypt && flagString(cmd, "e2ee-key") != "" {
+		return fmt.Errorf("--e2ee-key 只在 --decrypt 时生效；请补 --decrypt（否则该参数会被忽略）")
+	}
 	if rangeSet && decrypt {
 		return fmt.Errorf("--offset/--length（区间下载）不能与 --decrypt 同用：区间只是文件片段，无法解密")
 	}
