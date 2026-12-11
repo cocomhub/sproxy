@@ -206,3 +206,17 @@ func (f *fakeIndexService) reloadedCount() int32 {
 	defer f.mu.Unlock()
 	return f.reloaded
 }
+
+// clusterCredTestSK 返回固定 32B 签发 SK（hex 串 = 64 hex for cfg）。
+//
+// 归属：本函数原在 `cluster_credential_test.go`；该文件的**纯领域用例**已迁入
+// `pkg/server/clustercoord`（判据 27），但装配根的 e2e / 远端读凭据用例仍需同一 SK，
+// 故把夹具留在这里（夹具本身无领域语义）。
+func clusterCredTestSK(t *testing.T) []byte {
+	t.Helper()
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = byte(0xAB)
+	}
+	return b
+}

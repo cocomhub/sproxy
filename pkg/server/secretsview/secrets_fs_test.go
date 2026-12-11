@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package secretsview_test
 
 // secrets_fs_test.go 验证「卷内 secrets/ 目录经 storage.Root」的适配器（`rootSecretsFS`）：
 //  1. 加密卷上写入 → 磁盘为**密文**，读回明文（at-rest 加密对密钥文件同样生效）；
@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/secretsview"
-
 	"github.com/cocomhub/sproxy/pkg/server/servertest"
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
