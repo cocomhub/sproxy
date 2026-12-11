@@ -208,7 +208,7 @@
           return;
         }
         banner('');
-        cfgEdits.reset();
+        clearDirty();
         fill(cfg || {});
       })
       .catch(function (e) { banner(errText(e, '配置读取'), 'warn', errTech(e)); });
@@ -291,10 +291,37 @@
       .then(function () {
         banner('');
         if (window.v2toast) { window.v2toast('ok', '配置已更新'); }
-        cfgEdits.reset(); // 已落盘 ⇒ 下一次刷新是权威值
+        clearDirty(); // 已落盘 ⇒ 下一次刷新是权威值
         load(true);
       })
       .catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); });
+  }
+
+  /**
+   * syncDirtyBadge 显示/隐藏「未保存的改动」标记（2026-12-11 实测缺口）。
+   *
+   * 为什么需要：dirty 跟踪此前只用于**阻断异步回填**（`allowPrefill`）—— 用户改完字段后界面
+   * 一点变化都没有，只有某次刷新被阻断时才冒出一条横幅。用户无法判断「我改了到底存没存」。
+   * 与设置面板、卷规则编辑同一语义：编辑即标记、保存/重新载入即清除。
+   */
+  function syncDirtyBadge(on) {
+    var badge = el('v2-cfg-dirty');
+    if (badge) { badge.hidden = !on; }
+    // 供门禁/e2e 断言（不依赖颜色或文案）。
+    var pane = document.querySelector('[data-cspane="config"]');
+    if (pane) { pane.setAttribute('data-dirty', on ? '1' : '0'); }
+  }
+
+  /** markDirty 唯一的「记脏」出口（必须同时更新标记；不要绕过它单独改 dirty）。 */
+  function markDirty() {
+    cfgEdits.mark();
+    syncDirtyBadge(true);
+  }
+
+  /** clearDirty 唯一的「清脏」出口（保存成功 / 重新载入）。 */
+  function clearDirty() {
+    cfgEdits.reset();
+    syncDirtyBadge(false);
   }
 
   var inited = false;
@@ -305,14 +332,14 @@
     var btn = el('v2-cfg-save'); if (btn) { btn.addEventListener('click', save); }
     // 「重新载入」= 用户显式丢弃改动 ⇒ force。
     var reset = el('v2-cfg-reset'); if (reset) {
-      reset.addEventListener('click', function () { cfgEdits.reset(); load(true); });
+      reset.addEventListener('click', function () { clearDirty(); load(true); });
     }
     // 任一字段被编辑即置 dirty：此后的自动刷新不得覆盖（见 configPrefillAllowed）。
     Array.prototype.forEach.call(
       document.querySelectorAll('[data-cspane="config"] input, [data-cspane="config"] select'),
       function (n) {
-        n.addEventListener('input', function () { cfgEdits.mark(); });
-        n.addEventListener('change', function () { cfgEdits.mark(); });
+        n.addEventListener('input', function () { markDirty(); });
+        n.addEventListener('change', function () { markDirty(); });
       });
     ['v2-cfg-max-storage', 'v2-cfg-max-upload', 'v2-cfg-max-meta'].forEach(function (id) {
       var n = el(id); if (n) { n.addEventListener('input', updateHints); }
@@ -320,7 +347,7 @@
     if (el('v2-cfg-facts')) { load(); }
   }
 
-  if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes, parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict }; }
+  if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes, parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict, syncDirtyBadge: syncDirtyBadge }; }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { diffConfig: diffConfig, parseBytes: parseBytes,
       parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict };
