@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
 // Put 上传内容到网盘（本地临时文件 + adapter.Upload + **ETag md5 复核有界重试**）。
@@ -161,6 +163,12 @@ func (s *Storage) putRetryLoopFrom(ctx context.Context, key, remote string, st *
 func (s *Storage) stageUploadFromPath(ctx context.Context, path, key string, size int64, hints *PutHints) (*stagedUpload, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, mapPCSError(err)
+	}
+	// **0 字节不支持**（2026-12-11 真机）：百度上传 0 字节对象后**不会创建/不可见**
+	// ⇒ 复核阶段等可见性超时 → 重传 3 次 → 500「保存文件失败」（用户/运维无从判断）。
+	// 明确按「卷能力边界」上报（上层映射 400），与 secretdata 一致。
+	if size == 0 {
+		return nil, fmt.Errorf("baidupcs: 不支持 0 字节文件（百度网盘不创建空对象）: %w", syncpkg.ErrUnsupported)
 	}
 	// P1：有预计算 md5/size → 跳过整块重读（secretdata 交错路径每块上传顺带累计）。
 	if hints != nil && hints.Md5 != "" && hints.Size > 0 {
