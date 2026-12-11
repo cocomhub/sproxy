@@ -174,3 +174,16 @@ func TestCloudWireShape(t *testing.T) {
 		t.Fatalf("CloudArchiveResult 形状漂移：\n got=%s\nwant=%s", ar, wantAR)
 	}
 }
+
+// TestDuUsageWireShape 钉住 du 用量的线上形状（全部字段恒出现，无 omitempty）。
+func TestDuUsageWireShape(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(api.DuUsage{Path: "user/a", Dirs: 1, Files: 2, Size: 3})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const want = `{"path":"user/a","dirs":1,"files":2,"size":3}`
+	if string(b) != want {
+		t.Fatalf("DuUsage 形状漂移：\n got=%s\nwant=%s", b, want)
+	}
+}
