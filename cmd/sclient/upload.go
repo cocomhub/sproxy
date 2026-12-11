@@ -338,11 +338,14 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	}
 	fileStart := time.Now()
 	// **分块路径也必须加密**（2026-12-11 真机：此前完全忽略 --encrypt ⇒ 上传明文）。
-	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
+	upPath, srcMTime, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
 	if perr != nil {
 		return perr
 	}
 	defer cleanup()
+	if srcMTime > 0 {
+		chunkOpts = append(chunkOpts, client.WithChunkedMTime(srcMTime))
+	}
 	result, err := svc.ChunkedUpload(ctx, upPath, remotePath, chunkOpts...)
 	if err != nil {
 		fmt.Fprintf(ios.ErrOut, "分块上传失败: %s %v\n", filePath, err)
@@ -364,12 +367,12 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 // uploadPlain 以普通模式上传单个文件（可选客户端 E2EE 加密）。
 func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePath string, ios cli.IOStreams, opts uploadOptions, stats *TransferStats, extra map[string]any) error {
 	fileStart := time.Now()
-	upPath, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
+	upPath, srcMTime, cleanup, perr := prepareUploadSource(filePath, opts.encrypt, opts.e2eeKeyHex, opts.resume)
 	if perr != nil {
 		return perr
 	}
 	defer cleanup()
-	result, err := svc.Upload(ctx, upPath, remotePath, client.WithMetaExtra(extra))
+	result, err := svc.Upload(ctx, upPath, remotePath, client.WithMetaExtra(extra), client.WithFileMTime(srcMTime))
 	if err != nil {
 		fmt.Fprintf(ios.ErrOut, "上传失败: %s %v\n", filePath, err)
 		if result != nil {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestPrepareUploadSource_Plain 未启用加密 ⇒ 原路径、清理为 no-op。
@@ -18,7 +19,7 @@ func TestPrepareUploadSource_Plain(t *testing.T) {
 	if err := os.WriteFile(src, []byte("plain"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	got, cleanup, err := prepareUploadSource(src, false, "", true)
+	got, _, cleanup, err := prepareUploadSource(src, false, "", true)
 	if err != nil {
 		t.Fatalf("prepareUploadSource: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestPrepareUploadSource_Encrypt(t *testing.T) {
 	if err := os.WriteFile(src, plain, 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	got, cleanup, err := prepareUploadSource(src, true, e2eeTestKeyHex, false)
+	got, _, cleanup, err := prepareUploadSource(src, true, e2eeTestKeyHex, false)
 	if err != nil {
 		t.Fatalf("prepareUploadSource: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestPrepareUploadSource_Encrypt(t *testing.T) {
 		t.Fatal("源文件必须保持不变")
 	}
 	// 非法 key ⇒ 报错（不产生临时文件）。
-	if _, _, kerr := prepareUploadSource(src, true, "bad", false); kerr == nil {
+	if _, _, _, kerr := prepareUploadSource(src, true, "bad", false); kerr == nil {
 		t.Fatal("非法 key 应报错")
 	}
 }
@@ -82,7 +83,7 @@ func TestPrepareUploadSource_CacheReuse(t *testing.T) {
 	if err := os.WriteFile(src, bytes.Repeat([]byte("x"), 4096), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	p1, cleanup1, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
+	p1, _, cleanup1, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
 	if err != nil {
 		t.Fatalf("first: %v", err)
 	}
@@ -95,7 +96,7 @@ func TestPrepareUploadSource_CacheReuse(t *testing.T) {
 		t.Fatalf("stat: %v", serr)
 	}
 	// 第二次（续传/重跑）⇒ 同一路径，且文件 mtime 不变（未重新加密）。
-	p2, cleanup2, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
+	p2, _, cleanup2, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
 	if err != nil {
 		t.Fatalf("second: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestPrepareUploadSource_CacheReuse(t *testing.T) {
 	}
 
 	// keepCache=false ⇒ 清理删除缓存。
-	p3, cleanup3, err := prepareUploadSource(src, true, e2eeTestKeyHex, false)
+	p3, _, cleanup3, err := prepareUploadSource(src, true, e2eeTestKeyHex, false)
 	if err != nil {
 		t.Fatalf("third: %v", err)
 	}
@@ -127,7 +128,7 @@ func TestPrepareUploadSource_SourceChangeInvalidates(t *testing.T) {
 	if err := os.WriteFile(src, []byte("v1"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	p1, c1, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
+	p1, _, c1, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
 	if err != nil {
 		t.Fatalf("first: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestPrepareUploadSource_SourceChangeInvalidates(t *testing.T) {
 	if werr := os.WriteFile(src, []byte("v2-longer"), 0o644); werr != nil {
 		t.Fatalf("rewrite: %v", werr)
 	}
-	p2, c2, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
+	p2, _, c2, err := prepareUploadSource(src, true, e2eeTestKeyHex, true)
 	if err != nil {
 		t.Fatalf("second: %v", err)
 	}
@@ -146,5 +147,36 @@ func TestPrepareUploadSource_SourceChangeInvalidates(t *testing.T) {
 	}
 	if _, serr := os.Stat(p1); !os.IsNotExist(serr) {
 		t.Fatalf("旧版本缓存应被清理：%v", serr)
+	}
+}
+
+// TestPrepareUploadSource_ReturnsSourceMTime 锁定加密上传的 **源 mtime**：
+// 加密后上传的是临时密文文件（mtime = 加密时刻）⇒ 必须把源文件 mtime 显式带给服务端，
+// 否则 meta 记录的 mtime 变成"刚刚"（真机 2026-12-11 复现）。
+func TestPrepareUploadSource_ReturnsSourceMTime(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "m.bin")
+	if err := os.WriteFile(src, []byte("mtime-src"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	want := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(src, want, want); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	got, mtime, cleanup, err := prepareUploadSource(src, true, e2eeTestKeyHex, false)
+	if err != nil {
+		t.Fatalf("prepareUploadSource: %v", err)
+	}
+	defer cleanup()
+	if got == src {
+		t.Fatal("应返回加密缓存路径")
+	}
+	if mtime != want.UnixNano() {
+		t.Fatalf("源 mtime = %d，期望 %d", mtime, want.UnixNano())
+	}
+	// 未加密路径不需要覆盖 mtime（返回 0 = 用文件自身）。
+	if _, m0, _, err := prepareUploadSource(src, false, "", false); err != nil || m0 != 0 {
+		t.Fatalf("未加密应返回 mtime=0：%d %v", m0, err)
 	}
 }

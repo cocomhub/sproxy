@@ -24,6 +24,11 @@ import (
 // uploadOptions 是上传的可选项集合。
 type uploadOptions struct {
 	MetaExtra map[string]any
+	// MTime 覆盖上传记录的文件 mtime（UnixNano；0 = 用本地文件自身 mtime）。
+	//
+	// 为什么需要（2026-12-11 真机）：客户端 E2EE 加密后上传的是**临时密文文件**，
+	// 其 mtime 是加密时刻 ⇒ 服务端 meta 记录错误时间（用户下载后时间戳变成"刚刚"）。
+	MTime int64
 }
 
 // UploadOption 是上传选项（函数式）。
@@ -32,6 +37,11 @@ type UploadOption func(*uploadOptions)
 // WithMetaExtra 指定随上传写入 .meta sidecar 的自定义元数据（A/B/C 档，服务端校验）。
 func WithMetaExtra(extra map[string]any) UploadOption {
 	return func(o *uploadOptions) { o.MetaExtra = extra }
+}
+
+// WithFileMTime 覆盖上传记录的文件 mtime（UnixNano；<=0 表示沿用本地文件自身 mtime）。
+func WithFileMTime(unixNano int64) UploadOption {
+	return func(o *uploadOptions) { o.MTime = unixNano }
 }
 
 // headerFileMetaExtra 与 pkg/files 一致的头名。
