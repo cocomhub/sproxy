@@ -673,11 +673,18 @@ function ctStageBarHtml(t) {
 }
 
 // ctArtifactsBadgeHtml 渲染「产物已按保留策略清理」徽标（记录仍可查）。
+// ctArtifactsLabel 是「产物已清理」的**唯一文案来源**（详情徽标与列表行徽标共用，防止两处措辞漂移）。
+// 用 `var` 而不是 `const`：classic script 顶层 `const` 只进**词法环境**、不挂到 window，
+// 而 `cloud-table.js`（列表行徽标）要按 `window.ctArtifactsLabel` 取同一份措辞。
+var ctArtifactsLabel = '产物已清理';
+// ctArtifactsTitle 徽标/行提示的唯一措辞（与服务端 plan 的 hint 同义：记录保留，需换链接重下）。
+var ctArtifactsTitle = '产物已按保留策略清理（记录保留）；需要内容请用「换链接重下」';
+
 function ctArtifactsBadgeHtml(t) {
   if (!t || !t.artifacts_removed) return '';
   const when = t.artifacts_removed_at ? '（' + ctEsc(String(t.artifacts_removed_at).slice(0, 10)) + '）' : '';
-  return '<span class="ct-badge ct-badge-warn" title="产物已清理，记录长期保留；需要内容请用「换链接重下」">' +
-    '产物已清理' + when + '</span>';
+  return '<span class="ct-badge ct-badge-warn" title="' + ctEsc(ctArtifactsTitle) + '">' +
+    ctEsc(ctArtifactsLabel) + when + '</span>';
 }
 
 // ctLocationText 返回内容落点的**人类可读**说明（纯函数）：

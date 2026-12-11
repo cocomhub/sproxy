@@ -37,6 +37,23 @@
    * 续传会从断点继续；此前 UI 只显示「失败」+ 一个笼统「重试」，用户无法判断重试是**续传**
    * 还是**从零重下**（后者在慢源上代价是几小时）。
    */
+  /**
+   * artifactsBadge 任务行上的「产物已清理」徽标（2026-12-11 实测缺口）。
+   *
+   * 为什么需要：产物按保留策略清理后记录仍在、状态仍显示「已完成」——列表里看不出内容已没，
+   * 用户会点「预览/下载」（服务端 plan 已只保留「换链接重下」，但行上没有解释）。
+   * 文案与提示复用 `cloud-tasks.js` 的唯一来源（`ctArtifactsLabel` / `ctArtifactsTitle`）。
+   */
+  function artifactsBadge(t) {
+    if (!t || !t.artifacts_removed) { return null; }
+    var span = document.createElement('span');
+    span.className = 'pill pill-warn';
+    span.textContent = (typeof window !== 'undefined' && window.ctArtifactsLabel) || '产物已清理';
+    var tip = (typeof window !== 'undefined' && window.ctArtifactsTitle) || '';
+    if (tip) { span.title = tip; }
+    return span;
+  }
+
   function resumeBadge(t) {
     var d = t && t.diagnostics;
     if (!d || !d.partial_size || d.partial_size <= 0) { return null; }
@@ -123,6 +140,8 @@
       if (badge) { stTd.appendChild(badge); }
       var rb = resumeBadge(t);
       if (rb) { stTd.appendChild(rb); }
+      var ab = artifactsBadge(t);
+      if (ab) { stTd.appendChild(ab); }
       tr.appendChild(stTd);
 
       var pgTd = document.createElement('td');
@@ -295,7 +314,7 @@
   window.v2cloudTable = {
     render: render, statusClass: statusClass, perform: perform,
     DESTRUCTIVE: DESTRUCTIVE, destructiveHint: destructiveHint,
-    integrityBadge: integrityBadge, resumeBadge: resumeBadge,
+    integrityBadge: integrityBadge, resumeBadge: resumeBadge, artifactsBadge: artifactsBadge,
     PLAN_ACTIONS: PLAN_ACTIONS
   };
 })();

@@ -918,6 +918,8 @@
     "换链接重试": "Retry with a new link",
     "保留已下载部分，从断点继续": "Keep the downloaded part and resume from the breakpoint",
     "产物已完整，只重跑转存": "Output is complete; redo only the transfer",
+    "产物已清理": "Output cleaned up",
+    "产物已按保留策略清理（记录保留）；需要内容请用「换链接重下」": "Output was cleaned up by the retention policy (record kept); provide a new link to re-download",
     "切换到下一个备选源": "Switch to the next candidate source",
     "删除产物与断点，从零重下": "Delete output and checkpoint, then download from scratch",
     "目标已存在时覆盖写入（显式 opt-in）": "Overwrite when the target exists (explicit opt-in)",
