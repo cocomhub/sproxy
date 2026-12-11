@@ -159,10 +159,9 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .table th.sortable { cursor: pointer; user-select: none; }
 .table th.sortable:hover { color: var(--text); background: var(--surface-3); }
 .table th.sortable:focus-visible { outline: none; box-shadow: var(--ring); }
-/* 排序箭头：`--accent` 在白底上只有 4.78（10px 小字需要 4.5，勉强过），
-   但在 hover 行（`--surface-3` 底）上降到 4.46 ⇒ 差一点不合格。
-   `--accent-hover` 在两种底色上都 ≥5.4 ⇒ 小图标统一用它。 */
-.sort-mark { margin-left: 4px; font-size: 10px; color: var(--accent-hover); }
+/* 排序箭头：`--accent` 在白底上 4.78（勉强过），但 hover 行（`--surface-3`）上只有 **4.19**。
+   小号强调文字统一用语义 token `--accent-text`（浅色 = #4a52d8，三种底色 5.27/5.61/6.02）。 */
+.sort-mark { margin-left: 4px; font-size: 10px; color: var(--accent-text); }
 
 /* 长文本单元格：单词内也允许断行，避免长 blob 路径把表格撑出容器（横向滚动只在无解时出现）。
    真正的「省略/完整查看」由 JS（pgClipText + title + 点击复制）完成 —— CSS 只兜底不溢出。 */
@@ -669,7 +668,8 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .pg-failed { color: var(--bad); background: color-mix(in srgb, var(--bad) 16%, var(--surface-2)); }
 .pg-skipped { color: var(--text-3); background: color-mix(in srgb, var(--text-3) 10%, var(--surface-2)); }
 .pg-unknown {
-  color: var(--accent);
+  /* 强调色文字压在这条 accent 混色底上只有 3.54（浅色主题实测）⇒ 用正文色，条纹承担「未知」的信号。 */
+  color: var(--text);
   background: repeating-linear-gradient(45deg,
     color-mix(in srgb, var(--accent) 18%, var(--surface-2)),
     color-mix(in srgb, var(--accent) 18%, var(--surface-2)) 4px,
