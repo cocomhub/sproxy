@@ -86,3 +86,37 @@ test('accent 作为**小号文字**不合格，必须用 accent-text（防止回
   const pg = comp.slice(comp.indexOf('.pg-unknown {'), comp.indexOf('.pg-unknown {') + 160);
   assert.match(pg, /color: var\(--text\)/, 'pg-unknown 必须用正文色');
 });
+
+/**
+ * ringInner 解析 `--ring` 的**内圈颜色**（第一个色标）。
+ * `--ring: 0 0 0 2px var(--accent-text), 0 0 0 5px rgba(...)` ⇒ 取 `var(--accent-text)` 解析成十六进制。
+ */
+function ringInner(vars) {
+  const m = /0 0 0 \d+px\s+(var\(--[a-z0-9-]+\)|#[0-9a-fA-F]{3,6}|rgba?\([^)]+\))/.exec(vars['--ring'] || '');
+  assert.ok(m, `--ring 里找不到内圈颜色：${vars['--ring']}`);
+  const tok = m[1];
+  const vm = /^var\((--[a-z0-9-]+)\)$/.exec(tok);
+  if (vm) { return vars[vm[1]]; }
+  return tok;
+}
+
+for (const [name, vars] of [['light', LIGHT], ['dark', DARK]]) {
+  test(`${name}：焦点环内圈是实色且与四种底色 ≥ 3:1（WCAG 1.4.11）`, () => {
+    const inner = ringInner(vars);
+    assert.match(inner, /^#[0-9a-f]{6}$/i, `${name} 焦点环内圈必须是实色十六进制：${inner}`);
+    for (const bg of BGS) {
+      const r = ratio(inner, vars[bg]);
+      assert.ok(r >= 3, `${name}：焦点环 ${inner} on ${bg} 只有 ${r.toFixed(2)} < 3`);
+    }
+  });
+}
+
+test('焦点环不得退回「只有半透明色」（此前 22% 强调色与白底仅 1.33）', () => {
+  for (const [name, vars] of [['light', LIGHT], ['dark', DARK]]) {
+    const ring = vars['--ring'] || '';
+    // 首个色标必须不是 rgba(...)（半透明）；内圈半透明 = 对比度必然掉到 1.x–2.x。
+    const first = /0 0 0 \d+px\s+([^,]+)/.exec(ring);
+    assert.ok(first, `${name} --ring 结构不对：${ring}`);
+    assert.ok(!/^rgba\(/.test(first[1].trim()), `${name} 焦点环内圈不得是半透明色：${first[1]}`);
+  }
+});
