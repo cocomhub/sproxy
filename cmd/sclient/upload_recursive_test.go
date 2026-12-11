@@ -75,3 +75,26 @@ func TestExpandUploadArgs_MissingPath(t *testing.T) {
 		t.Fatal("不存在的路径应报错")
 	}
 }
+
+// TestExpandUploadArgs_EmptyDirFails 锁定「空目录上传不得静默成功」
+// （2026-12-11，与 `download -r` 的「远端目录为空」报错对称）。
+func TestExpandUploadArgs_EmptyDirFails(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// 只有 meta 侧车（会被排除）也视为空。
+	if err := os.WriteFile(filepath.Join(dir, "a.txt.spxmeta.json"), []byte(`{"extra":{"code":"X"}}`), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_, err := expandUploadArgs([]string{dir}, true)
+	if err == nil || !strings.Contains(err.Error(), "没有可上传的文件") {
+		t.Fatalf("空目录应报错：%v", err)
+	}
+	// 有文件 ⇒ 正常。
+	if werr := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b"), 0o644); werr != nil {
+		t.Fatalf("write: %v", werr)
+	}
+	items, err := expandUploadArgs([]string{dir}, true)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("非空目录应通过：%v %+v", err, items)
+	}
+}
