@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/syncmgr"
 )
 
 // SyncTaskRequest 创建同步任务的请求（对齐服务端 syncmgr.CreateRequest JSON）。
@@ -29,15 +31,7 @@ type SyncTaskRequest struct {
 	VerifyAfter bool `json:"verify_after,omitempty"`
 }
 
-// SyncFileResult 表示单个文件的同步结果（对齐服务端 syncmgr.SyncFileResult JSON）。
-type SyncFileResult struct {
-	Path     string `json:"path"`
-	Action   string `json:"action"`
-	Error    string `json:"error,omitempty"`
-	Size     int64  `json:"size"`
-	MTime    int64  `json:"mtime"`
-	Checksum string `json:"checksum,omitempty"`
-}
+type SyncFileResult = syncmgr.SyncFileResult
 
 // SyncTask 表示一个服务端同步任务（对齐服务端 syncmgr.SyncTask JSON）。
 type SyncTask struct {

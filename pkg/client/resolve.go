@@ -14,32 +14,13 @@ import (
 	"context"
 	"fmt"
 	neturl "net/url"
+
+	"github.com/cocomhub/sproxy/pkg/downloader"
 )
 
-// ResolvedFile 是解析出的单个文件条目（与服务端 downloader.ResolvedFile JSON 对齐）。
-type ResolvedFile struct {
-	ID         string `json:"id,omitempty"`
-	Name       string `json:"name"`
-	Size       int64  `json:"size"`
-	Type       string `json:"type,omitempty"`
-	Hash       string `json:"hash,omitempty"`
-	DirectLink string `json:"direct_link,omitempty"`
+type ResolvedFile = downloader.ResolvedFile
 
-	// 媒体探测结果（服务端尽力而为；未探测/失败时缺省 ⇒ 消费方必须容忍零值）。
-	// 对应服务端 downloader.ResolvedFile 的 Width/Height/Resolution（PR #1153）。
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Resolution string `json:"resolution,omitempty"`
-}
-
-// ResolveInfo 是 URL 解析结果（与服务端 downloader.ResolveInfo JSON 对齐）。
-type ResolveInfo struct {
-	URL      string         `json:"url"`
-	Kind     string         `json:"kind"`
-	Filename string         `json:"filename,omitempty"`
-	Size     int64          `json:"size,omitempty"`
-	Files    []ResolvedFile `json:"files,omitempty"`
-}
+type ResolveInfo = downloader.ResolveInfo
 
 // ResolveURL 调 GET /api/resolve?url=... 解析任意 URL 的资源信息。
 // 服务端按 URL 识别扩展（分享类返回多文件清单，未识别返回通用单文件信息）。
