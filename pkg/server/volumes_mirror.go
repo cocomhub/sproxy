@@ -102,7 +102,7 @@ func (h *Handlers) copyVolumeHandler(w http.ResponseWriter, r *http.Request) {
 			sendJSONResponse(w, UploadResponse{Success: false, Message: "文件不存在"}, http.StatusNotFound)
 			return
 		}
-		fromVol = loc.volumeName
+		fromVol = loc.VolumeName
 	}
 	if toVol == "" {
 		toVol = fromVol

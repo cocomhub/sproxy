@@ -265,7 +265,7 @@ func (r filesRuntime) Tenant(volName, owner string) *storage.Tenant {
 }
 
 func (r filesRuntime) Locate(owner, rel string) (files.FileLocation, bool) {
-	return r.h.locateOwnerFileForFiles(owner, rel)
+	return r.h.volumeResolver().Locate(owner, rel)
 }
 
 func (r filesRuntime) Route(ctx context.Context, owner, rel, explicitVol string, size int64, forceHomeVol string) (files.UploadRoute, error) {
@@ -355,15 +355,6 @@ func (h *Handlers) resolveDownloadPathForFiles(r *http.Request) (files.DownloadP
 		return files.DownloadPath{}, toFilesHTTPError(err)
 	}
 	return files.DownloadPath{Filename: dp.Filename, VolumeName: dp.VolumeName, Tenant: dp.Tenant, Rel: dp.Rel, RedirectURL: dp.RedirectURL, Source: dp.Source, Ciphertext: dp.Ciphertext}, nil
-}
-
-// locateOwnerFileForFiles 把 locateOwnerFile 的结果适配为子包的值类型。
-func (h *Handlers) locateOwnerFileForFiles(owner, rel string) (files.FileLocation, bool) {
-	loc, found := h.locateOwnerFile(owner, rel)
-	if !found || loc == nil {
-		return files.FileLocation{}, false
-	}
-	return files.FileLocation{VolumeName: loc.volumeName, Tenant: loc.tenant}, true
 }
 
 // routeUploadForTarget 为统一写内核（WriteTarget 显式卷：S3 单对象 PUT / DAV / 版本恢复 /

@@ -387,7 +387,8 @@ func ownerFromRequest(r *http.Request) string {
 // checksum / 凭据记录落点，见装配处的 WithMetaBucket）。未装配缓存（或已关闭）时返回 nil
 // ——调用方按 400 处理，**绝不回落全局根**；非法 owner 同样 fail-closed。
 func (h *Handlers) tenantFor(owner string) *storage.Tenant {
-	return h.tenants.TenantFor(normalizeOwner(owner))
+	// 唯一实现在 pkg/volume.Resolver（Phase 4 / P2-2）。
+	return h.volumeResolver().TenantFor(owner)
 }
 
 // tenantOf 返回请求者 owner 的租户（owner 空 → anonymous 租户）。构造失败返回 nil

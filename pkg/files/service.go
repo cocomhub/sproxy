@@ -415,10 +415,11 @@ type ChunkSource interface {
 }
 
 // FileLocation 是 `LocateOwnerFile` 的定位结果：目标文件所在卷名（空 = 默认卷）与该卷租户。
-type FileLocation struct {
-	VolumeName string
-	Tenant     *storage.Tenant
-}
+// FileLocation 是「owner + rel」解析结果。
+//
+// **别名**（Phase 4 / P2-2）：与 `volume.Resolution` 完全同形，故直接别名 —— 装配根不再需要
+// 「把 Resolution 转成 FileLocation」的适配器（此前 `locateOwnerFileForFiles` 只做这件事）。
+type FileLocation = volume.Resolution
 
 // UploadSink 是装配层提供的「外部卷写入源」消费者接口（2026-10-05 用户裁定：
 // 普通上传进外部卷 + 统一 user/ 前缀）。`files` 域用它在不 import pkg/sync 的前提

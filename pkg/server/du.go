@@ -72,7 +72,7 @@ func (h *Handlers) duHandler(w http.ResponseWriter, r *http.Request) {
 	loc, found := h.locateForRead(owner, rel, explicitVol)
 	switch {
 	case found:
-		tnt = loc.tenant
+		tnt = loc.Tenant
 	case explicitVol != "", !h.defaultVolumeAllows(owner):
 		sendJSONResponse(w, duResponse{Success: false, Message: errMsgFileNotFound}, http.StatusNotFound)
 		return

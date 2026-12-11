@@ -5,9 +5,12 @@ package server
 
 // resolver_parity_test.go —— Phase 4 / P2-1 的**新旧对照测试**。
 //
-// `pkg/volume.Resolver`（新唯一实现）与装配根 `Handlers.locateOwnerFile` / `tenantFor`
-// （旧实现）在**同一夹具**上必须逐例给出相同结果。这是 P2-2 接调用点前的验收门槛：
-// 先证明「零行为变更」，再改调用点。
+// `pkg/volume.Resolver`（唯一实现）与装配根 `Handlers.locateOwnerFile` / `tenantFor`
+// 在**同一夹具**上必须逐例给出相同结果。
+//
+// P2-1 时它对照的是「新实现 vs 旧实现」；**P2-2 后装配根已改为委托**，因此本测试现在锁定的
+// 是**委托接线正确性**：`h.volumeResolver()` 的默认卷名闭包、租户缓存、Router 视图三个输入
+// 必须与直接构造的 Resolver 完全一致（闭包取错字段/漏传 tenants 都会红）。
 //
 // 分层门禁禁止 `pkg/volume` import `pkg/server` ⇒ 对照测试只能放在装配根这一侧
 // （`pkg/volume` 侧另有 `resolve_test.go` 覆盖自身语义）。
@@ -97,15 +100,12 @@ func TestResolverParity_Locate(t *testing.T) {
 			if !oldOK {
 				return
 			}
-			if oldLoc == nil {
-				t.Fatal("旧实现命中但返回 nil")
-			}
-			if oldLoc.volumeName != newLoc.VolumeName {
-				t.Fatalf("卷名不一致: old=%q new=%q", oldLoc.volumeName, newLoc.VolumeName)
+			if oldLoc.VolumeName != newLoc.VolumeName {
+				t.Fatalf("卷名不一致: old=%q new=%q", oldLoc.VolumeName, newLoc.VolumeName)
 			}
 			// 租户必须是**同一实例**（同一 TenantCache ⇒ 同一指针），不能只比内容。
-			if oldLoc.tenant != newLoc.Tenant {
-				t.Fatalf("租户句柄不一致: old=%p new=%p", oldLoc.tenant, newLoc.Tenant)
+			if oldLoc.Tenant != newLoc.Tenant {
+				t.Fatalf("租户句柄不一致: old=%p new=%p", oldLoc.Tenant, newLoc.Tenant)
 			}
 		})
 	}

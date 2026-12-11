@@ -933,13 +933,6 @@ func (h *Handlers) checkVolumeUniqueness(owner, rel, targetVol string, view []vo
 
 // ---- 读路径跨卷定位（任务 5）----
 
-// fileLocation 是一次跨卷定位结果：rel 所在卷名 + 目标卷上 owner 租户（读/删/改盘 root）。
-// volumeName 空 = 无卷语义的旧装配路径（volSet nil，唯一根即默认租户）。
-type fileLocation struct {
-	volumeName string
-	tenant     *storage.Tenant
-}
-
 // locateOwnerFile 返回 owner 卷视图内 rel（user/ 前缀完整桶路径）所在卷的租户（读定位）：
 // 委托**单一实现** pkg/volume.Router.Locate（默认卷快路径 ACL 放行 + stat 命中优先，未命中
 // 再按声明序扫描视图其余卷；旧装配路径 volSet nil 视为「唯一默认卷」）。
@@ -950,19 +943,9 @@ type fileLocation struct {
 //
 // 返回不携带错误：探测失败的卷视同「未命中」（调用方通常回落默认卷根，由 Open/Stat 产出
 // 404/500，与单卷既有错误语义一致）。显式指定卷的过滤定位见 locateForRead。
-func (h *Handlers) locateOwnerFile(owner, rel string) (*fileLocation, bool) {
-	loc, ok := h.volumeRouter().Locate(owner, rel)
-	if !ok {
-		return nil, false
-	}
-	// RouterLocation.Volume 空串 = 默认卷（Router 不携带默认卷名，由装配方补回）：
-	// fileLocation.volumeName 的既有语义是「默认卷命中时携带默认卷名」。旧装配路径
-	// （volSet nil，无卷名）保持空串。
-	volName := loc.Volume
-	if volName == "" && h.volSet != nil {
-		volName = h.volSet.Default().Name
-	}
-	return &fileLocation{volumeName: volName, tenant: loc.Tenant}, true
+func (h *Handlers) locateOwnerFile(owner, rel string) (volume.Resolution, bool) {
+	// 唯一实现在 pkg/volume.Resolver（Phase 4 / P2-2）：本方法只做值转发。
+	return h.volumeResolver().Locate(owner, rel)
 }
 
 // volumePoolForTenant 返回 tnt 租户所在卷的容量池（版本桶/恢复等以 tenant 定位写盘但缺卷名
@@ -1027,19 +1010,19 @@ func (h *Handlers) defaultVolumeAllows(owner string) bool {
 //   - explicitVol 空 → 全视图定位（locateOwnerFile）。
 //
 // locateForRead 用**本地卷**探测（该调用点需要 `storage.Tenant`；外部卷无租户 ⇒ 恒未命中）。
-func (h *Handlers) locateForRead(owner, rel, explicitVol string) (*fileLocation, bool) {
+func (h *Handlers) locateForRead(owner, rel, explicitVol string) (volume.Resolution, bool) {
 	owner = normalizeOwner(owner)
 	if explicitVol != "" {
 		// 未装配卷集合 / nil 指针都必须在此判（typed-nil）。
 		if h.volSet == nil {
-			return nil, false
+			return volume.Resolution{}, false
 		}
 		// 显式卷分支的唯一实现在 pkg/volume（与 pkg/files 同一函数，2026-12-05 收敛）。
 		tnt, volName, ok := volume.LocateExplicitVolume(h.volSet, owner, rel, explicitVol, h.volumeTenant)
 		if !ok {
-			return nil, false
+			return volume.Resolution{}, false
 		}
-		return &fileLocation{volumeName: volName, tenant: tnt}, true
+		return volume.Resolution{VolumeName: volName, Tenant: tnt}, true
 	}
 	return h.locateOwnerFile(owner, rel)
 }

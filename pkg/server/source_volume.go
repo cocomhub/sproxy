@@ -72,16 +72,16 @@ func (h *Handlers) resolveOwnerSourceLegacy(owner, rel string) (*sourceview.Sour
 // sourceFromLocalView 在**本地卷视图**内定位（默认卷快路径 + 其余本地卷扫描）。
 func (h *Handlers) sourceFromLocalView(owner, rel string) (*sourceview.Source, bool) {
 	loc, ok := h.locateOwnerFile(owner, rel)
-	if !ok || loc == nil || loc.tenant == nil || loc.tenant.Root() == nil {
+	if !ok || loc.Tenant == nil || loc.Tenant.Root() == nil {
 		return nil, false
 	}
-	fi, err := loc.tenant.Root().Stat(rel)
+	fi, err := loc.Tenant.Root().Stat(rel)
 	if err != nil || fi.IsDir() {
 		return nil, false
 	}
 	return &sourceview.Source{
-		Volume: loc.volumeName, TenantID: loc.tenant.ID, Rel: rel,
-		Local: loc.tenant.Root(), Size: fi.Size(),
+		Volume: loc.VolumeName, TenantID: loc.Tenant.ID, Rel: rel,
+		Local: loc.Tenant.Root(), Size: fi.Size(),
 	}, true
 }
 

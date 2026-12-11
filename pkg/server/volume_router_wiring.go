@@ -25,6 +25,22 @@ func (h *Handlers) volumeRouter() *volume.Router {
 	})
 }
 
+// volumeResolver 返回「owner+rel → 卷/租户」的唯一实现（pkg/volume.Resolver）。
+//
+// 按调用构造（与 volumeRouter 同理由）：Resolver 无可变状态，三个输入全是函数/指针；
+// 默认卷名必须**延迟取**——`h.volSet` 可在运行期替换（卷集重建），构造期快照会读到旧卷名。
+//
+// 本方法使装配根不再持有「解析」的第二份实现：`locateOwnerFile` / `tenantFor` 都只是它的
+// 3 行委托（Phase 4 / P2-2，判据 43）。
+func (h *Handlers) volumeResolver() *volume.Resolver {
+	return volume.NewResolver(h.volumeRouter(), h.tenants, func() string {
+		if h.volSet == nil {
+			return ""
+		}
+		return h.volSet.Default().Name
+	})
+}
+
 // volumeRouterViews 返回 owner 视图内的**非默认卷**（默认卷由 DefaultTenant 承担）。
 // 顺序与卷声明序一致（= 既有 locateOwnerFileScan 的遍历序）。
 //

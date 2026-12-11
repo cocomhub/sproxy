@@ -371,8 +371,8 @@ func (h *Handlers) archiveFileRootFor(owner, relPath string) (*storage.Root, str
 		return nil, "", false
 	}
 	if h.volSet != nil {
-		if loc, found := h.locateOwnerFile(owner, userRel); found && loc != nil && loc.tenant != nil && loc.tenant.Root() != nil {
-			return loc.tenant.Root(), userRel, false
+		if loc, found := h.locateOwnerFile(owner, userRel); found && loc.Tenant != nil && loc.Tenant.Root() != nil {
+			return loc.Tenant.Root(), userRel, false
 		}
 		// 本地视图未命中：若文件在**外部卷**上，明确告知不支持（而非让它走到本地根后
 		// 报「stat 失败」这种误导性错误）。
