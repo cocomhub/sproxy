@@ -27,9 +27,9 @@ type Service struct {
 	issueCenter *issues.Center
 	// emitEvent 落审计（装配层在构造时注入字段映射；nil ⇒ 不记录）。
 	emitEvent func(ctx context.Context, evt Event)
-	// ownerOf / normalizeOwnerFn 解析请求归属（装配层注入；nil ⇒ 空串/恒等）。
-	ownerOf          func(*http.Request) string
-	normalizeOwnerFn func(string) string
+	// ownerOf 解析请求归属（装配层注入；nil ⇒ 空串）。owner 归一化直接调
+	// `storage.NormalizeOwner`（判据 45：已是导出纯函数，不经 Deps 注入）。
+	ownerOf func(*http.Request) string
 }
 
 // Event 是本域的事件形态（装配层映射到 server.AuditEvent 落审计）。
@@ -99,13 +99,12 @@ func sendJSONResponse(w http.ResponseWriter, body any, code int) {
 	sendJSON(w, body, code)
 }
 
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串/恒等）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string, normalize func(string) string) {
+// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
+func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
 	if s == nil {
 		return
 	}
 	s.ownerOf = ownerOf
-	s.normalizeOwnerFn = normalize
 }
 
 // ownerFor 解析请求归属（nil 安全）。
@@ -114,12 +113,4 @@ func (s *Service) ownerFor(r *http.Request) string {
 		return ""
 	}
 	return s.ownerOf(r)
-}
-
-// normalizeOwnerFor 归一化 owner（nil 安全 ⇒ 恒等）。
-func (s *Service) normalizeOwnerFor(name string) string {
-	if s == nil || s.normalizeOwnerFn == nil {
-		return name
-	}
-	return s.normalizeOwnerFn(name)
 }

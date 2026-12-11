@@ -80,7 +80,6 @@ func newCacheOpsHandlers(t *testing.T, w *volumecache.Service) *Handlers {
 		VolSet:             func() *registry.Set { return vs },
 		RoleOfRequest:      roleOfRequest,
 		Owner:              ownerFromRequest,
-		NormalizeOwner:     normalizeOwner,
 		SettingsStateStore: h.settingsStateStore,
 		SettingsStateDir:   h.volumeSettingsStateDir,
 		VolumeAllowedFor: func(owner, name string) bool {

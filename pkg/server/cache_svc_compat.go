@@ -48,7 +48,6 @@ func wireCacheDeps(h *Handlers) {
 		VolSet:           func() *registry.Set { return h.volSet },
 		VolumeAllowedFor: h.volumeAllowedFor,
 		Owner:            ownerFromRequest,
-		NormalizeOwner:   normalizeOwner,
 		RoleOfRequest:    roleOfRequest,
 		EmitEvent: func(ctx context.Context, evt volumecache.Event) {
 			h.RecordAudit(ctx, AuditEvent{

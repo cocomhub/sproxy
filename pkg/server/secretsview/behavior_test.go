@@ -108,7 +108,7 @@ func TestService_NilSafe_Behavior(t *testing.T) {
 	t.Parallel()
 	var nils *Service
 	nils.SetTenantResolver(nil)
-	nils.SetOwnerResolver(nil, nil)
+	nils.SetOwnerResolver(nil)
 	nils.SetLogger(nil)
 	nils.SetEventSink(nil)
 
@@ -117,9 +117,6 @@ func TestService_NilSafe_Behavior(t *testing.T) {
 	}
 	if nils.requestOwner(httptest.NewRequest("GET", "/", nil)) != "" {
 		t.Fatal("nil Service 的 requestOwner 应为空串")
-	}
-	if nils.normalizeOwner("a") != "a" {
-		t.Fatal("nil Service 的 normalizeOwner 应回恒等")
 	}
 	if nils.loggerOrDefault() == nil {
 		t.Fatal("nil Service 应回默认 logger（不 panic）")

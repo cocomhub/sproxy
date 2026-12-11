@@ -1721,6 +1721,55 @@ Phase 1–3 之后，**继续拆包的边际成本不再下降** —— 实证�
 把 `quotaScopeFor` 搬出（依赖配额桶装配态）；把 `Logger` 收敛成全局单例（AGENTS 7b）。
 
 
+#### 遗留测试归属清单（装配根 → 领域包，2026-12-11 审计）
+
+**判据 27 的存量债**：域包下放时把**源码**搬走了，但部分测试留在 `pkg/server`（因为当时用
+`newTestServer`/`h.` 断言）。审计口径（可复跑）：装配根 `*_test.go` 中 import 了某个
+`pkg/server/<域>`，且**不出现** `Handlers` / `h.<field>` / `&Handlers{` / `newTestServer` /
+`ensureXxxService()`。
+
+当前 A 类（严格纯域断言）= **20 文件 / 2,350 行**；B 类（真装配断言，**留在装配根**）= 92 文件。
+
+**已迁移**（2026-12-11）：
+
+| 装配根原文件 | 迁入 | 说明 |
+| --- | --- | --- |
+| `backends_presign_test.go` | `pkg/server/backends/presign_test.go` | 合并原领域包 3 例 → **8 例**（补空 owner/越桶/桶根）|
+| `backends_presign_volumewrite_test.go` | `pkg/server/backends/presign_volumewrite_test.go` | 卷上 PUT 直传默认禁 3 例 |
+| `user_volume_snapshot_default_test.go` | `pkg/server/uservolume/snapshot_default_test.go` | |
+| `files_phys_test.go` | `pkg/server/filesphys/footprinter_volume_test.go` | 迁移后需**自注册** `mockkdf.RegisterMockAlgorithm()`（不能依赖装配根测试的隐式初始化顺序）|
+
+**待迁移（18 文件）**——按批次推进，每批 3–5 个，**不得遗漏**：
+
+| 文件 | 行 | 目标包 | 备注 |
+| --- | --- | --- | --- |
+| `rbac_roles_test.go` | 511 | `router`（或留根）| 含路由注册，先判定 |
+| `hub_tcp_relay_test.go` | 264 | `relaystream` | |
+| `cluster_credential_test.go` | 204 | `clustercoord` | |
+| `ai_events_test.go` | 199 | `ai` / `eventbus` | 拆分归属 |
+| `volume_cache_staging_test.go` | 146 | `volumecache` | 另引 `config` |
+| `files_meta_tmp_test.go` | 136 | `filesmeta` | |
+| `meta_ledger_root_test.go` | 118 | `ops` / `share` | 拆分归属 |
+| `audit_credential_scenarios_test.go` | 100 | `credentials` | |
+| `secrets_fs_test.go` | 93 | `secretsview` | |
+| `cloud_url_validation_test.go` | 90 | `cloudtasks` | |
+| `backup_quota_phys_test.go` | 85 | `backupview` | 依赖装配根 fake（`backupMemFS`），需一并搬 |
+| `backup_prefix_test.go` | 70 | `externalsource` | |
+| `event_index_bridge_test.go` | 57 | `eventbus` | |
+| `routes_credentials_test.go` | 53 | `router`（或留根）| 先判定 |
+| `files_meta_route_fix_test.go` | 39 | `router`（或留根）| 先判定 |
+| `s3_test_alias_test.go` | 32 | — | **别名 shim**，需 S3 白盒测试整体迁入 `s3` 后才能删 |
+| `ai_test_alias_test.go` | 20 | — | 同上（依赖 `ai_insight_test.go`）|
+| `verify_alias_test.go` | 11 | — | 同上（依赖 3 个 verify 测试）|
+
+**迁移纪律**：
+
+1. 先看目标包是否已有同用例 —— 有则**合并更完整的那份**（本次 `PresignOwnerKey` 就是装配根那份
+   场景更全：8 例 vs 3 例），**不得简单丢弃**。
+2. 迁移后若依赖包级初始化（如 mock 算法注册），在用例内**显式初始化**，不依赖隐式顺序。
+3. 别名 shim（`*_alias_test.go`）的删除条件是**其消费者全部迁完**；只删 shim 不迁消费者 = 编译失败。
+4. 迁完后在装配根 `grep` 该域符号应无命中（否则说明还有白盒依赖）。
+
 #### 服务端域包索引（`pkg/server/*`，54 个）
 
 **维护纪律**：新增/删除 `pkg/server/<x>` 包时**同步本表**（一行）；每包的**权威职责说明**

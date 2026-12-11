@@ -12,7 +12,7 @@ pkg/server/audit_volume_dimension_test.go:return registry.NewSet(vols, nil, nil,
 pkg/server/quota_trueusage_reconcile_test.go:vs := registry.NewSet(	roots 为空 map ⇒ 无租户子根可关（external 由调用方管理）
 pkg/server/volume_pool_wait_test.go:return registry.NewSet(	roots/external 均 nil ⇒ 无句柄可关
 pkg/server/cloud_download_handler_test.go:vs := registry.NewSet(nil, nil, nil, nil, name)	roots/external 均 nil ⇒ 无句柄可关
-pkg/server/backends_presign_volumewrite_test.go:return registry.NewSet(	roots/external 均 nil ⇒ 无句柄可关
+pkg/server/backends/presign_volumewrite_test.go:return registry.NewSet(	roots/external 均 nil ⇒ 无句柄可关（2026-12-11 随测试迁入领域包，条目同步改名，**非新增例外**）
 #
 # ---- 门禁/断言自身的文本匹配（非真实调用）----
 internal/archcheck/test_resource_release_gate_test.go:if !testResourcePattern.MatchString(ln) {	门禁自身

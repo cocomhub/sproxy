@@ -21,7 +21,6 @@ func (h *Handlers) ensureBackendsService() *backends.Service {
 			FileService:                  h.fileService,
 			EnclosureSealedAt:            h.enclosureSealedAt,
 			Owner:                        ownerFromRequest,
-			NormalizeOwner:               normalizeOwner,
 			CacheInvalidatePresignTarget: h.cacheInvalidatePresignTarget,
 			Audit: func(ctx context.Context, action, objectType, object, result, detail string) {
 				h.RecordAudit(ctx, AuditEvent{

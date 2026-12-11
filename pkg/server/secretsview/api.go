@@ -112,7 +112,7 @@ func secretsManagerFromTenant(tnt *storage.Tenant, logger *slog.Logger) (*secret
 func (s *Service) SecretsManagerFor(owner string) (*secrets.Manager, error) {
 	tnt := s.tenantFor(owner)
 	if tnt == nil || tnt.Root() == nil {
-		return nil, fmt.Errorf("%w: owner %q", ErrSecretsTenantUnavailable, s.normalizeOwner(owner))
+		return nil, fmt.Errorf("%w: owner %q", ErrSecretsTenantUnavailable, storage.NormalizeOwner(owner))
 	}
 	return secretsManagerFromTenant(tnt, s.loggerOrDefault())
 }
@@ -127,11 +127,11 @@ func (s *Service) secretManagerOrFail(w http.ResponseWriter, r *http.Request) *s
 	}
 	if errors.Is(err, ErrSecretsTenantUnavailable) {
 		s.loggerOrDefault().WarnContext(r.Context(), "secrets: 请求者租户不可用（默认 secrets 桶无法解析）",
-			"owner", s.normalizeOwner(owner), "err", err)
+			"owner", storage.NormalizeOwner(owner), "err", err)
 		http.Error(w, msgSecretsUnavailable, http.StatusServiceUnavailable)
 		return nil
 	}
-	s.loggerOrDefault().Error("secrets: 默认 secrets 桶派生失败", "owner", s.normalizeOwner(owner), "err", err)
+	s.loggerOrDefault().Error("secrets: 默认 secrets 桶派生失败", "owner", storage.NormalizeOwner(owner), "err", err)
 	http.Error(w, "secrets 卷不可用", http.StatusInternalServerError)
 	return nil
 }

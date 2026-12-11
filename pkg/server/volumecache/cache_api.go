@@ -30,6 +30,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/accesskey"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
@@ -368,7 +369,7 @@ func (s *Service) CachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	// 已在上面返回 404（不进入授权判定）；池可用但调用者非归属者且非 admin ⇒ 403（同一文案，
 	// 不区分「卷存在但无权」与其它拒绝原因）。**不**把路由分类改成 ClassAdmin：
 	// `routeWrapper` 未注册 ClassAdmin/ClassNode 的包装策略（会 panic）。
-	owner := s.normalizeOwner(s.requestOwner(r))
+	owner := storage.NormalizeOwner(s.requestOwner(r))
 	if s.requestRole(r) != string(accesskey.RoleAdmin) && !s.volumeAllowed(owner, req.Volume) {
 		s.auditCachePurgeDenied(r, req.Volume, "forbidden: not owner or admin")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "无权清空该卷的缓存"}, http.StatusForbidden)

@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package filesphys_test
 
 import (
 	"bytes"
@@ -29,6 +29,8 @@ import (
 // 变异：把 physFS 换成 `syncpkg.Innermost`（当前等价，防未来回归）或让 physFS 恒 false ⇒ 本测红。
 func TestFilesPhysFootprinter_SecretdataVolume(t *testing.T) {
 	t.Parallel()
+	// 迁移自装配根后需自注册 mock 算法（原先由 pkg/server 的其它测试初始化 ⇒ 不能依赖隐式顺序）。
+	mockkdf.RegisterMockAlgorithm()
 	ctx := context.Background()
 	inner := syncpkg.NewLocalFS(t.TempDir(), nil)
 	be, err := secretdata.NewBackend(ctx, volume.Volume{Name: "vault", Type: "secretdata"}, inner,

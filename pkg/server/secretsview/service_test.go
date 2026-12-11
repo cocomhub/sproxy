@@ -25,17 +25,14 @@ func TestService_NilSafe(t *testing.T) {
 	if nils.requestOwner(nil) != "" {
 		t.Fatal("nil Service 的 requestOwner 应为空串")
 	}
-	if nils.normalizeOwner("alice") != "alice" {
-		t.Fatal("nil Service 的 normalizeOwner 应恒等")
-	}
 	nils.recordAudit(context.Background(), Event{}) // 不得 panic
 	nils.SetTenantResolver(nil)
-	nils.SetOwnerResolver(nil, nil)
+	nils.SetOwnerResolver(nil)
 	nils.SetLogger(nil)
 	nils.SetEventSink(nil)
 
 	z := &Service{}
-	if z.tenantFor("x") != nil || z.requestOwner(nil) != "" || z.normalizeOwner("x") != "x" {
+	if z.tenantFor("x") != nil || z.requestOwner(nil) != "" {
 		t.Fatal("零值 Service 的访问器契约不符")
 	}
 	if z.loggerOrDefault() == nil {
@@ -54,7 +51,7 @@ func TestService_SetAccessorsTakeEffect(t *testing.T) {
 		}
 		return tnt
 	})
-	s.SetOwnerResolver(func(*http.Request) string { return "bob" }, func(string) string { return "BOB" })
+	s.SetOwnerResolver(func(*http.Request) string { return "bob" })
 	var got Event
 	s.SetEventSink(func(_ context.Context, evt Event) { got = evt })
 
@@ -63,9 +60,6 @@ func TestService_SetAccessorsTakeEffect(t *testing.T) {
 	}
 	if s.requestOwner(nil) != "bob" {
 		t.Fatal("SetOwnerResolver 的 ownerOf 未生效")
-	}
-	if s.normalizeOwner("x") != "BOB" {
-		t.Fatal("SetOwnerResolver 的 normalize 未生效")
 	}
 	s.recordAudit(context.Background(), Event{Action: "probe"})
 	if got.Action != "probe" {

@@ -93,7 +93,7 @@ func (s *Service) PresignHandler(w http.ResponseWriter, r *http.Request) {
 // backendPresignCore 是 presign 的实际逻辑（失败审计由包装层按最终状态码统一补）。
 func (s *Service) backendPresignCore(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	owner := s.normalizeOwner(s.owner(r))
+	owner := storage.NormalizeOwner(s.owner(r))
 	path, perr := s.presignPathFor(r)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusForbidden)
@@ -226,7 +226,7 @@ func (s *Service) backendPresignCompleteCore(w http.ResponseWriter, r *http.Requ
 	// 2026-10-14 P0（评审 §158 记档）：直传对象必须**登记**——否则 presign 是容量/配额旁路
 	// （对象对 owner 配额与卷容量池完全不可见，且无 sidecar/台账）。客户端须声明 size 与
 	// sha256（服务端无法在直传后廉价读取对象内容）；缺任一/非法 ⇒ 400（不静默跳过登记）。
-	owner := s.normalizeOwner(s.owner(r))
+	owner := storage.NormalizeOwner(s.owner(r))
 	size, sizeErr := presignSizeParam(r)
 	sha := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
 	if sizeErr != nil || !files.IsSHA256Hex(sha) {
@@ -428,12 +428,14 @@ func (s *Service) presignPathFor(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return PresignOwnerKey(s.d.NormalizeOwner, s.owner(r), clean)
+	return PresignOwnerKey(s.owner(r), clean)
 }
 
 // PresignOwnerKey 把已清洗的卷内路径收敛为 `<owner>/user/<rel>`（纯函数，便于测试）。
-func PresignOwnerKey(normalize func(string) string, owner, clean string) (string, error) {
-	owner = normalize(owner)
+//
+// owner 归一化直接调 `storage.NormalizeOwner`（判据 45：导出纯函数不经参数/Deps 注入）。
+func PresignOwnerKey(owner, clean string) (string, error) {
+	owner = storage.NormalizeOwner(owner)
 	seg := strings.Split(clean, "/")
 	// 共享卷形态 `<owner>/<bucket>/<rel...>`：次段为保留桶名。
 	if len(seg) >= 2 && storage.IsReservedBucketName(seg[1]) {

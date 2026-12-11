@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 // --- 路由声明 / nil 安全访问器 / 纯函数 ---
@@ -56,7 +57,7 @@ func TestAccessors_NilSafe(t *testing.T) {
 	if s.owner(nil) != "" {
 		t.Fatal("nil Service 的 owner 应为空串")
 	}
-	if s.normalizeOwner("alice") != "alice" {
+	if storage.NormalizeOwner("alice") != "alice" {
 		t.Fatal("nil Service 的 normalizeOwner 应恒等")
 	}
 
@@ -68,8 +69,12 @@ func TestAccessors_NilSafe(t *testing.T) {
 	if z.owner(nil) != "" {
 		t.Fatal("未注入 Owner 应返回空串")
 	}
-	if got := z.normalizeOwner("bob"); got != "bob" {
-		t.Fatalf("未注入 NormalizeOwner 应恒等, got %q", got)
+	// owner 归一化直调 storage.NormalizeOwner（判据 45：不再经 Deps 注入）。
+	if got := storage.NormalizeOwner("bob"); got != "bob" {
+		t.Fatalf("非空 owner 应原样, got %q", got)
+	}
+	if got := storage.NormalizeOwner(""); got != storage.AnonymousOwner {
+		t.Fatalf("空 owner 应归一 anonymous, got %q", got)
 	}
 }
 

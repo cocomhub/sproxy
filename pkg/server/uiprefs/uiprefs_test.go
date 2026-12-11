@@ -58,7 +58,7 @@ func TestService_NilSafe(t *testing.T) {
 	if got := s.requestOwner(nil); got != "" {
 		t.Fatalf("nil Service requestOwner = %q, want 空", got)
 	}
-	if got := s.normalizeOwner("alice"); got != "alice" {
+	if got := storage.NormalizeOwner("alice"); got != "alice" {
 		t.Fatalf("nil Service normalizeOwner = %q, want 恒等", got)
 	}
 	s.recordAudit(context.Background(), Event{}) // 不得 panic
