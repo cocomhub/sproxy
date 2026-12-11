@@ -12,6 +12,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // Deps 是巡检的装配依赖。
@@ -22,8 +23,14 @@ type Deps struct {
 	TenantFor func(owner string) *storage.Tenant
 	// ListTenantIDs 返回全部租户 ID（空 = 磁盘扫描兜底）。
 	ListTenantIDs func() []string
-	// LocateOwnerFile 定位 rel 实际所在卷的租户与卷名（多卷路由；卷名用于按卷过滤巡检）。
-	LocateOwnerFile func(owner, rel string) (*storage.Tenant, string, bool)
+	// Locate 定位 rel 实际所在卷（唯一实现在 pkg/volume.Resolver）：返回卷名 + 该卷上
+	// owner 的租户。卷名用于按卷过滤巡检，Tenant 用于读校验和。
+	//
+	// 收敛史（Phase 4 / P2-3）：此前是 `LocateOwnerFile func(...) (*storage.Tenant, string, bool)`
+	// —— 装配根为它专门写了一个窄签名适配器（`locateOwnerFileForDeps`），而该适配器又被
+	// versioning 逐字复用。改收 `volume.Resolution` 后，装配根直接传 `volumeResolver().Locate`，
+	// 适配器消失（判据 43/44）。
+	Locate func(owner, rel string) (volume.Resolution, bool)
 	// ChecksumStoreFor 返回 owner 的 checksum 台账。
 	ChecksumStoreFor func(owner string) checksum.ChecksumStoreIface
 	// Audit 记录巡检动作。

@@ -1716,20 +1716,38 @@ JSON 响应写即红（基线表已删除）；豁免 `internal/httpjson/`（实
 | `volumes.go` | ~1070 | 卷装配 / ACL |
 | `auth.go` | ~455 | 中间件链（依赖 cfg + mux）|
 
-##### Phase 4（已设计，待实施）：把「存储上下文解析」抽出装配根
+##### Phase 4（P1/P2 已落地 2026-12-11）：把「存储上下文解析」抽出装配根
 
-Phase 1–3 之后，**继续拆包的边际成本不再下降** —— 实证（2026-12-11）：
-45 个域包累计 **137 个能力名 / 81 个解析类注入点（32 个包）**，而 `owner+rel → 租户/卷名`
-这条解析在装配根被复制成 **4 个变体**（`ForFiles` / `ForVerify` / `ForVersioning` 逐字委托）。
+Phase 1–3 之后，**继续拆包的边际成本不再下降** —— 实证：45 个域包累计 **137 个能力名**，而
+`owner+rel → 租户/卷名` 这条解析在装配根被复制成 **4 个变体**（`ForFiles` / `ForVerify` /
+`ForVersioning` 逐字委托）。
 
-方案（详见 `docs/designs/2026-12-11-assembly-slimming-phase4.md`）：
+> **指标口径修正**：设计初期报的「81 个解析类注入点」是**词出现次数**口径（含注释与字段使用）。
+> 改为**精确口径**（`Deps` 结构体字段 + 构造参数 + Service 函数字段）后，真实基线是
+> **37 个注入点 / 23 个域包**。
 
-1. **P1 免费收敛**：`NormalizeOwner` 已是 `storage.NormalizeOwner`（纯函数）⇒ 域包直接调用，
-   删除 `Deps` 里的注入字段（判据 45）。
-2. **P2 抽 `pkg/volume.Resolver`**：与 `pkg/volume/locate.go`（「按显式卷名定位」）同族，
-   统一 `Locate(owner, rel) → Location{VolumeName, Tenant}` 与 `TenantFor(owner)`；
-   域包从 2–4 个能力收成 **1 个**；装配根删掉 2 个变体（零行为变更，先写新旧对照测试）。
-3. **P3 门禁**：R81 同族变体棘轮（`XxxFor<Domain>` 且函数体 ≤3 行只转发 ⇒ 数量只减不增）。
+**已落地**（详见 `docs/designs/2026-12-11-assembly-slimming-phase4.md`）：
+
+| 阶段 | 内容 | 结果 |
+| --- | --- | --- |
+| **P1** | `NormalizeOwner` 改直调 `storage.NormalizeOwner`（7 处注入清零）| 注入点 37 → 30 |
+| **P2-1** | 抽 `pkg/volume.Resolver`（`Locate` / `TenantFor`）+ 新旧对照测试 | 零行为变更已验证（变异 2/2 命中）|
+| **P2-2** | 装配根改**值转发**；`ForVerify`+`ForVersioning` 合 1；`ForFiles` 删（`files.FileLocation` 改别名）；删私有 `fileLocation` | 变体 **4 → 2** |
+| **P2-3** | `verify` / `versioning` 的 `Deps` 收成 `Locate(owner, rel) (volume.Resolution, bool)` | 变体 **2 → 1** |
+
+**验收指标（已达）**：
+
+| 指标 | 基线 | 现在 |
+| --- | --- | --- |
+| `locateOwnerFile*` 变体 | 4 | **1**（`volumes.go`，值转发 `volumeResolver().Locate`）|
+| 解析类注入点（精确口径）| 37 | **30** |
+| 装配根私有定位类型 | `fileLocation` | **0**（统一 `volume.Resolution`）|
+
+**剩余 30 个注入多为真实装配态**（`VolSet` 卷注册表指针、`Owner` 请求派生、`Volumes` 卷列表），
+按判据 45 它们**携带装配态** ⇒ 应当保留。下一轮若要再降，正确方向是把「卷集合 + 解析」打包成
+一个 `Resolver` 句柄注入（一个能力替代 `VolSet`+`TenantFor` 两个）。
+
+**待办**：R81 同族变体棘轮（`XxxFor<Domain>` 且函数体 ≤3 行只转发 ⇒ 数量只减不增）。
 
 **不做的**：继续按行切 `volumes_api.go` / `routes_setup.go`（判据 26：51 / 86 个 `h.` 依赖）；
 把 `quotaScopeFor` 搬出（依赖配额桶装配态）；把 `Logger` 收敛成全局单例（AGENTS 7b）。

@@ -13,6 +13,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // TestVerifyOneOwner_TenantNil 租户解析失败（TenantFor 返回 nil）：记 errors（不静默跳过）。
@@ -149,9 +150,9 @@ func TestVerifyPass_AllTenantsAndAnonymousFallback(t *testing.T) {
 		Logger:        testLogger(),
 		TenantFor:     func(owner string) *storage.Tenant { return tenants[owner] },
 		ListTenantIDs: func() []string { return []string{"alice", "bob"} },
-		LocateOwnerFile: func(owner, rel string) (*storage.Tenant, string, bool) {
+		Locate: func(owner, rel string) (volume.Resolution, bool) {
 			tnt, ok := tenants[owner]
-			return tnt, "vol-a", ok
+			return volume.Resolution{VolumeName: "vol-a", Tenant: tnt}, ok
 		},
 		ChecksumStoreFor: func(owner string) checksum.ChecksumStoreIface { return stores[owner] },
 		Busy:             new(atomic.Bool),
@@ -168,7 +169,7 @@ func TestVerifyPass_AllTenantsAndAnonymousFallback(t *testing.T) {
 
 // TestVerifyPass_VolumeFilterIgnored 验收用例（缺陷已修复）：
 // verifyPass 的 volName 此前完全未被使用——文档与 HTTP 面约定「非空 = 只核该卷视图」，
-// 实际会核对全部卷并隔离其它卷坏文件。现按 LocateOwnerFile 返回的卷名过滤。
+// 实际会核对全部卷并隔离其它卷坏文件。现按 Locate 返回的卷名过滤。
 func TestVerifyPass_VolumeFilterIgnored(t *testing.T) {
 	t.Parallel()
 	f := newTenantFixture(t, "alice", map[string]string{"user/a.txt": "aaa"})
