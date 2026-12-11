@@ -136,17 +136,17 @@ func (s *Service) VerifyOneOwner(owner string, rep *Report, volName string) {
 // 台账 key 含功能桶前缀（user/…、cloud/<taskID>/<file>…），文件可能因多卷路由落在
 // 非默认卷——locateOwnerFile 定位实际所在卷的租户 root（读定位，ACL 收口）。
 func (s *Service) verifyOneEntry(owner, rel, expected string, rep *Report, volName string) {
-	loc, locVol, found := s.d.LocateOwnerFile(owner, rel)
+	res, found := s.d.Locate(owner, rel)
 	// 按卷过滤：显式指定卷时，其它卷的条目既不计入也不隔离（否则会误动别的卷）。
-	if volName != "" && found && locVol != volName {
+	if volName != "" && found && res.VolumeName != volName {
 		return
 	}
 	rep.Total++
-	if !found || loc == nil || loc.Root() == nil {
+	if !found || res.Tenant == nil || res.Tenant.Root() == nil {
 		rep.Missing = append(rep.Missing, rel)
 		return
 	}
-	actual, err := checksum.File(loc.Root(), rel)
+	actual, err := checksum.File(res.Tenant.Root(), rel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			rep.Missing = append(rep.Missing, rel)
@@ -161,7 +161,7 @@ func (s *Service) verifyOneEntry(owner, rel, expected string, rep *Report, volNa
 			Expected: expected,
 			Actual:   actual,
 		})
-		if qErr := quarantineBadFile(loc.Root(), rel); qErr != nil {
+		if qErr := quarantineBadFile(res.Tenant.Root(), rel); qErr != nil {
 			rep.Errors = append(rep.Errors, fmt.Sprintf("隔离 %s 失败: %v", rel, qErr))
 		}
 		return

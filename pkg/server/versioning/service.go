@@ -19,6 +19,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/sourceview"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // Service 是版本管理 HTTP 面的装配态。
@@ -36,7 +37,7 @@ type Service struct {
 	crossCopy           func(ctx context.Context, srcRoot, dstRoot *storage.Root, srcRel, dstRel string) (int64, error)
 	fileChecksum        func(root *storage.Root, rel string) (string, error)
 	defaultVolumeAllows func(owner string) bool
-	locateFile          func(owner, rel string) (*storage.Tenant, string, bool)
+	locateFile          func(owner, rel string) (volume.Resolution, bool)
 	versionEvent        func(ctx context.Context, kind, owner, rel string, size int64)
 	logger              *slog.Logger
 	recordAudit         func(ctx context.Context, evt Record)
@@ -69,7 +70,7 @@ func (s *Service) SetDeps(fs *files.Service,
 	crossCopy func(context.Context, *storage.Root, *storage.Root, string, string) (int64, error),
 	fileChecksum func(*storage.Root, string) (string, error),
 	defaultVolumeAllows func(string) bool,
-	locateFile func(owner, rel string) (*storage.Tenant, string, bool),
+	locateFile func(owner, rel string) (volume.Resolution, bool),
 	logger *slog.Logger,
 	recordAudit func(context.Context, Record)) {
 	if s == nil {

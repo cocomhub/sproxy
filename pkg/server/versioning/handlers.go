@@ -373,7 +373,8 @@ func (s *Service) FindRestoreVersionFile(w http.ResponseWriter, r *http.Request,
 func (s *Service) ResolveRestoreDestination(ctx context.Context, owner, targetRel string, verLoc *files.VersionLocation) (*storage.Tenant, string) {
 	dstTnt, dstVol := verLoc.Tenant, verLoc.VolumeName
 	if s.locateFile != nil {
-		if tnt, vol, ok := s.locateFile(owner, targetRel); ok && tnt != nil {
+		if res, ok := s.locateFile(owner, targetRel); ok && res.Tenant != nil {
+			tnt, vol := res.Tenant, res.VolumeName
 			dstTnt, dstVol = tnt, vol
 		}
 	}

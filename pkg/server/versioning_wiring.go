@@ -58,7 +58,7 @@ func (h *Handlers) wireVersioning() {
 		crossVolumeCopy,
 		FileChecksumRoot,
 		h.defaultVolumeAllows,
-		h.locateOwnerFileForDeps,
+		h.volumeResolver().Locate,
 		h.logger,
 		func(ctx context.Context, evt versioning.Record) {
 			h.RecordAudit(ctx, AuditEvent{

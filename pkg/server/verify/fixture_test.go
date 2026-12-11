@@ -14,6 +14,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // testLogger 是巡检用例的静默日志器（巡检不依赖日志断言）。
@@ -57,10 +58,12 @@ func newTenantFixture(t *testing.T, owner string, files map[string]string) *tena
 // deps 返回单租户默认装配依赖（真实租户/台账，定位恒命中）。
 func (f *tenantFixture) deps() Deps {
 	return Deps{
-		Logger:           testLogger(),
-		TenantFor:        func(string) *storage.Tenant { return f.tnt },
-		ListTenantIDs:    func() []string { return []string{f.owner} },
-		LocateOwnerFile:  func(string, string) (*storage.Tenant, string, bool) { return f.tnt, "vol-a", true },
+		Logger:        testLogger(),
+		TenantFor:     func(string) *storage.Tenant { return f.tnt },
+		ListTenantIDs: func() []string { return []string{f.owner} },
+		Locate: func(string, string) (volume.Resolution, bool) {
+			return volume.Resolution{VolumeName: "vol-a", Tenant: f.tnt}, true
+		},
 		ChecksumStoreFor: func(string) checksum.ChecksumStoreIface { return f.cs },
 		Busy:             new(atomic.Bool),
 	}

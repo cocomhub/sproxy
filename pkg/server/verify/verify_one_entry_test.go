@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/storage"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // TestVerifyOneEntry_LocateNotFound 定位未命中（多卷都找不到 rel）：记 missing（不是 errors）。
@@ -17,7 +18,7 @@ func TestVerifyOneEntry_LocateNotFound(t *testing.T) {
 	t.Parallel()
 	f := newTenantFixture(t, "alice", nil)
 	d := f.deps()
-	d.LocateOwnerFile = func(string, string) (*storage.Tenant, string, bool) { return nil, "", false }
+	d.Locate = func(string, string) (volume.Resolution, bool) { return volume.Resolution{}, false }
 
 	var rep Report
 	New(d).verifyOneEntry("alice", "user/a.txt", "deadbeef", &rep, "")
@@ -31,7 +32,7 @@ func TestVerifyOneEntry_LocateNilTenant(t *testing.T) {
 	t.Parallel()
 	f := newTenantFixture(t, "alice", nil)
 	d := f.deps()
-	d.LocateOwnerFile = func(string, string) (*storage.Tenant, string, bool) { return nil, "vol-a", true }
+	d.Locate = func(string, string) (volume.Resolution, bool) { return volume.Resolution{VolumeName: "vol-a"}, true }
 
 	var rep Report
 	New(d).verifyOneEntry("alice", "user/a.txt", "deadbeef", &rep, "")
@@ -45,7 +46,9 @@ func TestVerifyOneEntry_LocateNilRoot(t *testing.T) {
 	t.Parallel()
 	f := newTenantFixture(t, "alice", nil)
 	d := f.deps()
-	d.LocateOwnerFile = func(string, string) (*storage.Tenant, string, bool) { return &storage.Tenant{}, "vol-a", true }
+	d.Locate = func(string, string) (volume.Resolution, bool) {
+		return volume.Resolution{VolumeName: "vol-a", Tenant: &storage.Tenant{}}, true
+	}
 
 	var rep Report
 	New(d).verifyOneEntry("alice", "user/a.txt", "deadbeef", &rep, "")
