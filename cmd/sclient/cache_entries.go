@@ -21,24 +21,11 @@ import (
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/units/sizex"
 	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/volume/cache"
 )
 
-// cacheEntryItem 是条目列举的单项（与服务端 `cacheEntryView` 同构）。
-type cacheEntryItem struct {
-	Volume      string `json:"volume"`
-	Path        string `json:"path"`
-	Owner       string `json:"owner"`
-	Size        int64  `json:"size"`
-	State       string `json:"state"`
-	Storage     int    `json:"storage"`
-	AccessAt    int64  `json:"access_at"`
-	RemoteMTime int64  `json:"remote_mtime,omitempty"`
-	LocalHash   string `json:"local_hash,omitempty"`
-	WindowPart  bool   `json:"window_part,omitempty"`
-	Window      *int   `json:"window,omitempty"`
-	PartOff     *int64 `json:"part_off,omitempty"`
-	PartEnd     *int64 `json:"part_end,omitempty"`
-}
+type cacheEntryItem = cache.CacheEntryView
 
 // cacheEntriesResp 是条目列举响应。
 type cacheEntriesResp struct {

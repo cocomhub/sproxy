@@ -76,34 +76,9 @@ type cachePolicyRequest struct {
 	TTLSec   int64          `json:"ttl_seconds"`
 }
 
-// cachePoolCreateResponse 是创建结果（回显池名与覆盖文件位置，便于运维定位）。
-type cachePoolCreateResponse struct {
-	Success bool   `json:"success"`
-	Name    string `json:"name"`
-	Overlay string `json:"overlay_file,omitempty"`
-	Message string `json:"message,omitempty"`
-}
+type cachePoolCreateResponse = cache.CachePoolCreateResponse
 
-// cacheEntryView 是条目列举的对外投影。
-type cacheEntryView struct {
-	Volume      string `json:"volume"`
-	Path        string `json:"path"`
-	Owner       string `json:"owner"`
-	Size        int64  `json:"size"`
-	State       string `json:"state"`
-	Storage     int    `json:"storage"`
-	AccessAt    int64  `json:"access_at"`
-	RemoteMTime int64  `json:"remote_mtime,omitempty"`
-	LocalHash   string `json:"local_hash,omitempty"`
-	WindowPart  bool   `json:"window_part,omitempty"`
-	// Window / PartOff / PartEnd 是**窗口条目的区间**（Part 为 nil 时省略）。
-	//
-	// 为什么必须暴露（2026-12-02 生产实测）：同一密文 blob 会产生多个 4 MiB 窗口条目，
-	// 只给 `window_part=true` 时 CLI/UI 里几条看起来**完全一样**，无法判断是否重复/错位。
-	Window  *int   `json:"window,omitempty"`
-	PartOff *int64 `json:"part_off,omitempty"`
-	PartEnd *int64 `json:"part_end,omitempty"`
-}
+type cacheEntryView = cache.CacheEntryView
 
 type cacheEntriesResponse struct {
 	Pool    string           `json:"pool"`

@@ -184,20 +184,7 @@ type cachePurgeRequest struct {
 	Force  bool   `json:"force"`
 }
 
-// cachePurgeResponse 是清空结果；409 时 Success=false 且 Pending>0。
-//
-// Warning 只在「逻辑清空已执行、物理清理有残留」时出现（固定类别，见
-// `cachePurgeResidualWarning`）：条目已从状态库摘除（不会再被命中/统计），但个别缓存文件
-// 删除失败或状态快照落盘失败——这些残留由下次启动重建收敛。此时响应仍是 200/success
-// （请求目标已达成），用 Warning 如实标注退化，区别于「未执行」的 409/500。
-type cachePurgeResponse struct {
-	Success bool   `json:"success"`
-	Removed int    `json:"removed"`
-	Bytes   int64  `json:"bytes"`
-	Pending int    `json:"pending"`
-	Warning string `json:"warning,omitempty"`
-	Message string `json:"message,omitempty"`
-}
+type cachePurgeResponse = cache.CachePurgeResponse
 
 // cachePurgeResidualWarning 是「已摘除但物理残留」的固定告警类别（不携带原始错误文本：
 // 错误链可能含绝对路径/后端细节）。
