@@ -1107,8 +1107,13 @@ Web UI 文件列表实时刷新；sclient/脚本可用 `Last-Event-ID` 头重连
 | API 投影 | 顶层 `tags` | `GET /api/files/meta` 返回；响应 `extra` 里**剔除**该键 |
 | 本地侧车 | `extra.tags` | `download --with-meta` / `upload --meta-sidecar` |
 
-> 兼容兜底：`.tags` 文件仅存在于「无 meta 通道」的旧卷/只读卷，用于**读**历史标签；
-> 新写入一律进 `extra.tags`（不再产生第二份存储）。
+> **能力降级通道（不是冗余）**：`.tags` 文件只在「**没有** meta 通道」的卷上使用
+> （未装配 `FileMetaPolicy`/`MetaTagsUpdater` 的本地卷、只读卷、旧部署），此时它是**标签的唯一存储**。
+> 有 meta 通道时一律写 `extra.tags`，**同一卷只会走其中一条**（互斥，不是两份并存）。
+>
+> 判据：`AssertMetaTagsUpdater(policy)` 或卷原生 `meta.Provider + MetaExtraUpdater` 命中 ⇒ 走 meta；
+> 否则 ⇒ `.tags`（读+写）。删除 `.tags` 会影响 rename/trash/delete 的标签生命周期语义
+> （标签跟随 `rel` 还是跟随内容、trash 中可见性），需产品裁定后再动，**不属于「格式去冗余」范畴**。
 
 ### 转存产物 meta（transfer）
 

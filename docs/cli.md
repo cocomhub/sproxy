@@ -1558,7 +1558,7 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 | 卷自带原生 meta（secretdata/trusted） | 卷 meta 的 `extra.tags` |
 | 本地卷（meta 桶 sidecar） | sidecar 的 `extra.tags` |
 | 外部卷（`.meta` sidecar） | `extra.tags` |
-| 无 meta 通道（旧卷/只读卷） | 历史 `.tags` 文件（**仅读兼容，不再新写**） |
+| 无 meta 通道（旧卷/只读卷/未装配 meta 能力） | `.tags` 文件（该场景下的**唯一**存储；与 meta 路径互斥） |
 
 `meta`/`tag` 命令读标签走**同一实现**（tag store），所以 `sclient meta` 与 `sclient tag show`
 永远一致；`meta --json` 的 `extra` 不含 `tags`（顶层 `tags` 是唯一投影）。
