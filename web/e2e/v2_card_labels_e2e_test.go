@@ -44,7 +44,7 @@ func TestV2_NarrowCardsShowColumnLabels(t *testing.T) {
 	if err := page.SetViewportSize(720, 900); err != nil {
 		t.Fatalf("设置窄视口: %v", err)
 	}
-	if err := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-vl-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("卷行未渲染: %v", err)
 	}
 

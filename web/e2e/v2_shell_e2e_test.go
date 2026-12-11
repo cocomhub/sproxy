@@ -1045,7 +1045,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("关键字筛选后无任务: %v", err)
 	}
-	if err := page.Locator("#v2-cs-tasks tr").First().Locator("td.actions button").First().Click(); err != nil {
+	if err := page.Locator("#v2-cs-tasks tr:not([data-loading])").First().Locator("td.actions button").First().Click(); err != nil {
 		t.Fatalf("打开任务详情: %v", err)
 	}
 	if _, err := page.WaitForFunction(
@@ -1258,7 +1258,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		t.Fatalf("卷列表为空: %v", err)
 	}
 	// 用 `data-action` 定位（不再假设行内只有一个按钮：2026-11-26 起每行还有「详情」）。
-	if err := page.Locator("#v2-vl-body tr").First().Locator("button[data-action=refresh]").Click(); err != nil {
+	if err := page.Locator("#v2-vl-body tr:not([data-loading])").First().Locator("button[data-action=refresh]").Click(); err != nil {
 		t.Fatalf("单卷刷新: %v", err)
 	}
 	// 单卷刷新走**异步**（2026-12-07）：先回「已开始后台重建 / 卷状态缓存已清空…」，重建完成后再回结果。
@@ -2088,7 +2088,7 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-tf-refresh").Click(); err != nil {
 		t.Fatalf("刷新任务列表: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, 10000); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 10000); err != nil {
 		t.Fatalf("任务列表未渲染: %v", err)
 	}
 	// 分页：列表请求必须带 limit/offset（此前固定 limit 且忽略 total ⇒ 静默截断 + 假计数）；
@@ -2757,7 +2757,7 @@ func TestV2Issues_HasActionablePerItem(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/console/issues"); err != nil {
 		t.Fatalf("打开事项页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 20000); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 20000); err != nil {
 		t.Fatalf("事项列表未渲染: %v", err)
 	}
 
@@ -3893,7 +3893,7 @@ func TestV2Confirm_RetryFromURLKeepsDialogOnFailure(t *testing.T) {
 	if found != true {
 		// 失败态任务的服务端 plan **恒包含** retry_from_url（pkg/cloud/manager_actions.go
 		// PlanTaskActions 对 failed 无条件下追加），因此找不到就是渲染缺陷，必须红。
-		rowTxt, _ := page.Locator("#v2-cs-tasks tr").First().TextContent()
+		rowTxt, _ := page.Locator("#v2-cs-tasks tr:not([data-loading])").First().TextContent()
 		t.Fatalf("失败态任务未渲染「换链接重试」按钮（行内容：%q）", rowTxt)
 	}
 	if err := waitLoc(page, "#v2-confirm .modal", playwright.WaitForSelectorStateVisible, 8000); err != nil {
@@ -5815,7 +5815,7 @@ func TestV2Truth_IssuesShowAgeAndNextRetry(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/console/issues"); err != nil {
 		t.Fatalf("导航: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 15000); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 15000); err != nil {
 		t.Fatalf("事项行未渲染: %v", err)
 	}
 	title, err := page.Evaluate(`() => {

@@ -34,7 +34,7 @@ func TestIssuesTable_EnumsAreLocalized(t *testing.T) {
 	cacheE2EJSONRoute(t, page, "**/api/issues*", e2eIssuesBody)
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "issues")
-	if err := waitLoc(page, "#v2-cs-issues tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-cs-issues tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待事项表: %v", err)
 	}
 	text, err := page.Locator("#v2-cs-issues").TextContent()

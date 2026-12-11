@@ -74,7 +74,7 @@ func TestV2_VolumeListErrorBannerHasWorkingRetry(t *testing.T) {
 	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("点击重试: %v", err)
 	}
-	if err := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-vl-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("重试成功后应渲染卷行: %v", err)
 	}
 	if after := atomic.LoadInt32(&calls); after <= before {

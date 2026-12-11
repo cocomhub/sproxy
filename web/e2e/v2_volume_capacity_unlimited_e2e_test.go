@@ -56,7 +56,7 @@ func TestV2_ConsoleVolumeCapacityUnlimited(t *testing.T) {
 	}
 	// 等**真实行**渲染（首帧是「加载中…」占位行，早读会拿到占位文本）。
 	waitTextVisible(t, page, "#v2-cs-volumes", "nolimit", 10000)
-	rowText, err := page.Locator("#v2-cs-volumes tr").First().TextContent()
+	rowText, err := page.Locator("#v2-cs-volumes tr:not([data-loading])").First().TextContent()
 	if err != nil {
 		t.Fatalf("读控制台卷行: %v", err)
 	}

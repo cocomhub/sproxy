@@ -34,7 +34,7 @@ func TestVolumeState_UnknownAndDisabledAreTruthful(t *testing.T) {
 	cacheE2EJSONRoute(t, page, "**/api/volumes", e2eVolumesBodyMissingState)
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "volumes")
-	if err := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-vl-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("等待卷表: %v", err)
 	}
 	text, err := page.Locator("#v2-vl-body").TextContent()

@@ -51,7 +51,7 @@ func TestV2_TasksSelectAllAndCtrlATargetsTasks(t *testing.T) {
 	if _, err := page.Goto(baseURL + "/ui/v2/#/transfer"); err != nil {
 		t.Fatalf("打开传输页: %v", err)
 	}
-	if err := waitLoc(page, "#v2-cs-tasks tr", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
+	if err := waitLoc(page, "#v2-cs-tasks tr:not([data-loading])", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
 		t.Fatalf("任务行未渲染: %v", err)
 	}
 

@@ -49,10 +49,10 @@ func TestV2_VolumeDrawerWarnsOnUnsavedRules(t *testing.T) {
 	}
 
 	cacheE2EOpenConsoleSection(t, page, baseURL, "volumes")
-	if err := waitLoc(page, "#v2-vl-body tr", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+	if err := waitLoc(page, "#v2-vl-body tr:not([data-loading])", playwright.WaitForSelectorStateVisible, 8000); err != nil {
 		t.Fatalf("卷表未渲染: %v", err)
 	}
-	if err := page.Locator("#v2-vl-body tr").First().Locator("[data-action=detail]").Click(
+	if err := page.Locator("#v2-vl-body tr:not([data-loading])").First().Locator("[data-action=detail]").Click(
 		playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("打开详情: %v", err)
 	}
