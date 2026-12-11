@@ -80,6 +80,30 @@
   // lastAnnouncedRoute：上一次播报过的分区（避免同一分区内的子路径变化重复播报）。
   var lastAnnouncedRoute = null;
 
+  var lastFocusRoute = null;
+
+  /**
+   * restoreFocusOnRoute 在**路由切换**后把焦点交给新内容（2026-12-11 实测）。
+   *
+   * 为什么需要：v2 是单页应用，切路由只是 `[data-panel]` 的 hidden 切换 —— 键盘用户按
+   * `g f` / `g c` / `Alt+1…9` / 命令面板跳转时，焦点所在的旧面板被隐藏，焦点掉回 `<body>`，
+   * 下一次 Tab 又从文档开头（skip-link → 顶栏）重来，等于「位置被重置」。
+   *
+   * 只在**焦点确实丢了**（落在 body 或已隐藏面板内）时接管：鼠标点击导航时 activeElement
+   * 是那个导航按钮（仍可见）⇒ 不抢焦点（否则鼠标用户会看到假焦点环）。
+   */
+  function restoreFocusOnRoute(route) {
+    if (lastFocusRoute === null) { lastFocusRoute = route; return; }   // 首屏不抢焦点
+    if (lastFocusRoute === route) { return; }
+    lastFocusRoute = route;
+    var ae = document.activeElement;
+    var lost = !ae || ae === document.body || (ae.closest && ae.closest('[data-panel][hidden]'));
+    if (!lost) { return; }
+    var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+    var title = el('v2-title');
+    if (title && dom && dom.focusRegion) { dom.focusRegion(title); }
+  }
+
   function renderRoute() {
     var route = parseRoute(window.location.hash);
     Array.prototype.forEach.call(document.querySelectorAll('[data-route]'), function (node) {
@@ -127,6 +151,7 @@
       }
     }
     lastAnnouncedRoute = route;
+    restoreFocusOnRoute(route);
     // 仅当 hash 缺失或首段非法时补默认值；保留 #/files/<subdir> 等子路径。
     var raw = String(window.location.hash || '').replace(/^#\/?/, '').split('?')[0];
     var first = raw.split('/')[0];
