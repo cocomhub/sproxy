@@ -31,6 +31,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/rootfs"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/transfer"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 // 归档扩展名与错误文案。文案与装配层 pkg/server/errors.go 逐字一致（既有测试断言
@@ -81,17 +83,7 @@ type CloudArchiveBatchRequest struct {
 	Compression string `json:"compression,omitempty"`
 }
 
-// CloudArchiveResult 是归档操作响应结构体。
-type CloudArchiveResult struct {
-	Success      bool     `json:"success"`
-	Message      string   `json:"message,omitempty"`
-	File         string   `json:"file,omitempty"`
-	Size         int64    `json:"size,omitempty"`
-	Checksum     string   `json:"checksum,omitempty"`
-	TaskCount    int      `json:"task_count,omitempty"`
-	SkippedCount int      `json:"skipped_count,omitempty"`
-	SkippedTasks []string `json:"skipped_tasks,omitempty"`
-}
+type CloudArchiveResult = api.CloudArchiveResult
 
 // ArchiveExtras 是「仅转存外部卷支持」的选项集合（校验入参收拢为结构体，避免长参数列表）。
 // 校验规则唯一实现在本包（transfer.go 的 archiveExtrasError）。

@@ -146,3 +146,31 @@ func TestChunkedWireShape(t *testing.T) {
 		t.Fatalf("零值 ChunkStatusResponse = %s（其余字段必须 omitempty）", z)
 	}
 }
+
+// TestCloudWireShape 钉住云下载相关三个契约的线上形状。
+func TestCloudWireShape(t *testing.T) {
+	t.Parallel()
+
+	ds, err := json.Marshal(api.DownloadStats{DurationMs: 1500, AnonymousBytes: 10, BytesPerSecond: 100})
+	if err != nil {
+		t.Fatalf("marshal DownloadStats: %v", err)
+	}
+	const wantDS = `{"started_at":"0001-01-01T00:00:00Z","finished_at":"0001-01-01T00:00:00Z",` +
+		`"duration_ms":1500,"anonymous_bytes":10,"bytes_per_second":100,` +
+		`"source_created_at":"0001-01-01T00:00:00Z","source_modified_at":"0001-01-01T00:00:00Z"}`
+	if string(ds) != wantDS {
+		t.Fatalf("DownloadStats 形状漂移：\n got=%s\nwant=%s", ds, wantDS)
+	}
+
+	ps, _ := json.Marshal(api.ProgressSample{Downloaded: 5, Total: 10, RateBps: 2, Stage: "verifying"})
+	const wantPS = `{"at":"0001-01-01T00:00:00Z","downloaded":5,"total":10,"rate_bps":2,"stage":"verifying"}`
+	if string(ps) != wantPS {
+		t.Fatalf("ProgressSample 形状漂移：\n got=%s\nwant=%s", ps, wantPS)
+	}
+
+	ar, _ := json.Marshal(api.CloudArchiveResult{Success: true, File: "a.tar", TaskCount: 2, SkippedTasks: []string{"t3"}})
+	const wantAR = `{"success":true,"file":"a.tar","task_count":2,"skipped_tasks":["t3"]}`
+	if string(ar) != wantAR {
+		t.Fatalf("CloudArchiveResult 形状漂移：\n got=%s\nwant=%s", ar, wantAR)
+	}
+}
