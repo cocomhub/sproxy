@@ -102,7 +102,7 @@ export LANG=en_US.UTF-8            # 影响后续所有调用
 | 命令 | 用途 |
 |---|---|
 | [`upload`](#upload) | 上传文件（`-r` 目录 · `--jobs` 并发 · `--meta-extra` 全局 meta · `--meta-manifest` 逐文件 meta · `--meta-sidecar` 读本地 `.spxmeta.json`） |
-| [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发逐文件输出+统计 · `--with-meta` 落本地 meta 侧车） |
+| [`download`](#download) | 下载文件（`-r` 目录 · `--manifest` 清单 · `--jobs` 并发逐文件输出+统计 · `--decrypt` 全路径生效 · `--with-meta` 落本地 meta 侧车） |
 | [`delete`](#delete) | 删除文件 |
 | [`mv`](#mv) | 重命名 / 移动 |
 | [`stat`](#stat) | 查询文件元信息 |
@@ -1562,3 +1562,6 @@ sclient trash empty --yes --all         # 清全部卷（含外部/加密卷）
 
 `meta`/`tag` 命令读标签走**同一实现**（tag store），所以 `sclient meta` 与 `sclient tag show`
 永远一致；`meta --json` 的 `extra` 不含 `tags`（顶层 `tags` 是唯一投影）。
+
+`--decrypt` 对**所有**下载路径生效（单文件 / `--chunked` / `-r` / `--manifest`）；
+`--e2ee-key` 非法时在**命令开始时**即报错（不会等整批下载完才失败）。

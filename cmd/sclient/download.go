@@ -92,7 +92,7 @@ func resolveChunkedMode(cmd *cobra.Command, svc *client.FileClient, filename str
 // 续传**恒开启**（用户 2026-11-07 明示：移除 `--resume`，无需传入）：失败保留已收分块与
 // sidecar，重入自动跳过已完成块；sidecar 的远端身份（checksum/size/mtime/chunk_size）与
 // 当前远端不一致 ⇒ 丢弃断点从零下载（绝不拼接不同文件的字节）。
-func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename, outputPath string) error {
+func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename, outputPath string, dec downloadDecryptor) error {
 	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	concurrency, _ := cmd.Flags().GetInt("concurrency")
 	chunkOpts := []client.ChunkedOption{
@@ -109,6 +109,10 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	if err := svc.ChunkedDownload(cmd.Context(), filename, outputPath, chunkOpts...); err != nil {
 		return fmt.Errorf("分块下载失败: %w", err)
 	}
+	// 分块路径此前**忽略 --decrypt**（真机 2026-12-11）⇒ 与 plain 共用同一解密实现。
+	if derr := dec.apply(outputPath); derr != nil {
+		return derr
+	}
 	stats.SetChunkSuccessRate(totalChunksOr(filename, svc), 0)
 	stats.AddFile(outputPath, fileSizeOr(outputPath), time.Since(fileStart))
 	stats.Finalize()
@@ -119,23 +123,16 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 // runPlainDownload 执行普通下载；--decrypt 时下载后 E2EE 解密回写。
 // 续传**恒开启**：走 DownloadResumable —— 失败保留断点与 sidecar，重入/重试自动续传；
 // 远端身份（etag/sha256、大小、mtime）不一致或校验失败 ⇒ 丢弃断点从零重下。
-func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename, outputPath string) error {
+func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient, filename, outputPath string, dec downloadDecryptor) error {
 	stats := NewTransferStats()
 	fileStart := time.Now()
 	dlErr := svc.DownloadResumable(cmd.Context(), filename, outputPath)
 	if dlErr != nil {
 		return fmt.Errorf("下载失败: %w", dlErr)
 	}
-	// 客户端 E2EE：下载后解密（解密写回 outputPath）。
-	if decrypt, _ := cmd.Flags().GetBool("decrypt"); decrypt {
-		keyHex, _ := cmd.Flags().GetString("e2ee-key")
-		key, kerr := e2eeKeyFromHex(keyHex)
-		if kerr != nil {
-			return kerr
-		}
-		if derr := decryptFileInPlace(outputPath, key); derr != nil {
-			return derr
-		}
+	// 客户端 E2EE：下载后解密（所有路径共用同一实现）。
+	if derr := dec.apply(outputPath); derr != nil {
+		return derr
 	}
 	stats.AddFile(outputPath, fileSizeOr(outputPath), time.Since(fileStart))
 	stats.Finalize()
@@ -275,7 +272,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	if err != nil {
 		return err
 	}
-	svc, manifestEntries := sim.svc, sim.manifestEntries
+	svc, manifestEntries, dec := sim.svc, sim.manifestEntries, sim.decryptor
 	// 传输进度（大文件此前零输出直到结束）。分块下载每块回调 → 限频渲染器。
 	pr := newProgressPrinter(ios.Out)
 	svc.SetProgress(pr.Report)
@@ -284,7 +281,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// 清单模式（与 upload --meta-manifest 对称）：精确控制每条 remote→local。
 	// **必须在读取 args[0] 之前**——清单模式允许零位置参数（否则 panic: index out of range）。
 	if manifestEntries != nil {
-		return runManifestDownload(cmd, ios, svc, manifestEntries, manifestPathOf(cmd), jobsOf(cmd), withMetaOf(cmd))
+		return runManifestDownload(cmd, ios, svc, manifestEntries, manifestPathOf(cmd), jobsOf(cmd), withMetaOf(cmd), dec)
 	}
 	filename, err := st.ResolveRemotePathOrErr(args[0])
 	if err != nil {
@@ -296,7 +293,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// 语义与 upload 对称（默认只接受文件，避免误操作拉整棵树）。
 	if recursive, _ := cmd.Flags().GetBool("recursive"); recursive {
 		jobs, _ := cmd.Flags().GetInt("jobs")
-		return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs)
+		return runRecursiveDownload(cmd, ios, svc, filename, outputPath, jobs, dec)
 	}
 
 	offset, length, rangeMode, rerr := resolveRangeFlags(cmd)
@@ -308,11 +305,11 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 
 	if resolveChunkedMode(cmd, svc, filename) {
-		if err := runChunkedDownload(cmd, ios, svc, filename, outputPath); err != nil {
+		if err := runChunkedDownload(cmd, ios, svc, filename, outputPath, dec); err != nil {
 			return err
 		}
 	} else {
-		if err := runPlainDownload(cmd, ios, svc, filename, outputPath); err != nil {
+		if err := runPlainDownload(cmd, ios, svc, filename, outputPath, dec); err != nil {
 			return err
 		}
 	}
@@ -332,12 +329,12 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 // 语义与 `upload -r` 对称：**必须显式 --recursive**（默认只接受文件），避免一次误操作拉整棵树。
 // 单文件失败即中止并报错（部分下载会留下不完整目录树，用户可重跑——已存在文件由下载器覆盖）。
 func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
-	remoteDir, outputDir string, jobs int) error {
+	remoteDir, outputDir string, jobs int, dec downloadDecryptor) error {
 	ctx := context.Background()
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
 	var stats *TransferStats
-	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats); err != nil {
+	if err := walkLocalTargets(ctx, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats, dec); err != nil {
 		return err
 	}
 	if total == 0 {
@@ -369,12 +366,12 @@ type remoteRecursiveDownloader interface {
 // 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
 // 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
 func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiveDownloader,
-	remoteDir, localDir string, total *int, jobs int, withMeta bool, outStats **TransferStats) error {
+	remoteDir, localDir string, total *int, jobs int, withMeta bool, outStats **TransferStats, dec downloadDecryptor) error {
 	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
 	if err != nil {
 		return err
 	}
-	n, stats, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta)
+	n, stats, derr := downloadTargetsConcurrently(ctx, ios, svc, items, jobs, withMeta, dec)
 	*total = n
 	*outStats = stats
 	return derr
@@ -385,7 +382,7 @@ func walkLocalTargets(ctx context.Context, ios cli.IOStreams, svc remoteRecursiv
 // 唯一实现：递归目录下载与清单下载共用（避免两份并发/汇总逻辑漂移）。
 // 失败**不中断其余文件**（批量尽最大努力），末尾汇总全部失败项。
 func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc remoteDownloader,
-	items []localTarget, jobs int, withMeta bool) (int, *TransferStats, error) {
+	items []localTarget, jobs int, withMeta bool, dec downloadDecryptor) (int, *TransferStats, error) {
 	if jobs < 1 {
 		jobs = 1
 	}
@@ -410,7 +407,7 @@ func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc rem
 			defer wg.Done()
 			defer func() { <-sem }()
 			start := time.Now()
-			derr := downloadOneTarget(ctx, svc, it, withMeta)
+			derr := downloadOneTarget(ctx, svc, it, withMeta, dec)
 			// 完成即打印一行（互斥）：并发时用户能看到「第几个 / 哪个文件」，而不是静默到底。
 			mu.Lock()
 			done++
@@ -552,6 +549,7 @@ func withMetaOf(cmd *cobra.Command) bool { v, _ := cmd.Flags().GetBool(flagWithM
 type downloadSession struct {
 	svc             *client.FileClient
 	manifestEntries []downloadManifestEntry
+	decryptor       downloadDecryptor
 }
 
 // startDownload 装配下载会话：清单模式**先**确定卷（清单里可带卷 URI）再创建客户端。
@@ -563,12 +561,19 @@ func startDownload(cmd *cobra.Command, factory clientfactory.Factory) (downloadS
 	if merr != nil {
 		return downloadSession{}, merr
 	}
+	// E2EE 解密能力**所有下载路径共用**（单文件/分块/递归/清单），构造期 fail-fast。
+	decryptFlag, _ := cmd.Flags().GetBool("decrypt")
+	keyHex, _ := cmd.Flags().GetString("e2ee-key")
+	dec, derr := newDownloadDecryptor(decryptFlag, keyHex)
+	if derr != nil {
+		return downloadSession{}, derr
+	}
 	svc, err := factory.NewClient(cmd)
 	if err != nil {
 		// 不再在此打印：RunE 返回的错误由 main 单点打印（避免重复刷屏）。
 		return downloadSession{}, fmt.Errorf(errFmtInitClient, err)
 	}
-	return downloadSession{svc: svc, manifestEntries: manifestEntries}, nil
+	return downloadSession{svc: svc, manifestEntries: manifestEntries, decryptor: dec}, nil
 }
 
 // progressSettable 是「可设置字节进度回调」的最小能力（*client.FileClient 满足）。
@@ -588,9 +593,13 @@ var _ progressSettable = (*client.FileClient)(nil)
 // downloadOneTarget 下载单个目标（可选 meta 侧车）。
 //
 // 侧车失败不回滚已下载文件，但**必须计入失败**（不谎报成功）。
-func downloadOneTarget(ctx context.Context, svc remoteDownloader, it localTarget, withMeta bool) error {
+func downloadOneTarget(ctx context.Context, svc remoteDownloader, it localTarget, withMeta bool, dec downloadDecryptor) error {
 	if err := svc.DownloadResumable(ctx, it.remote, it.local); err != nil {
 		return err
+	}
+	// 并发路径此前**忽略 --decrypt**（真机 2026-12-11）：与单文件共用同一实现。
+	if derr := dec.apply(it.local); derr != nil {
+		return derr
 	}
 	if withMeta {
 		if merr := writeMetaSidecarForDownloadQuiet(ctx, svc, it.remote, it.local); merr != nil {

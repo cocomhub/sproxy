@@ -157,13 +157,14 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 }
 
 // runManifestDownload 按清单并发下载（复用递归下载的并发/汇总实现）。
-func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, entries []downloadManifestEntry, manifestPath string, jobs int, withMeta bool) error {
+func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownloader, entries []downloadManifestEntry,
+	manifestPath string, jobs int, withMeta bool, dec downloadDecryptor) error {
 	curVol, _ := volumectx.From(cmd.Context())
 	items, terr := manifestTargets(entries, curVol)
 	if terr != nil {
 		return terr
 	}
-	ok, stats, derr := downloadTargetsConcurrently(context.Background(), ios, svc, items, jobs, withMeta)
+	ok, stats, derr := downloadTargetsConcurrently(context.Background(), ios, svc, items, jobs, withMeta, dec)
 	if derr != nil {
 		return derr
 	}
