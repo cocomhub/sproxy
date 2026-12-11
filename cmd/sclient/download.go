@@ -334,7 +334,19 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
 	}
 	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件到: %s\n", total, outputDir)
+	printTransferStats(cmd, ios, stats)
 	return nil
+}
+
+// printTransferStats 输出传输统计（**唯一实现**：递归/清单/单文件共用）。
+//
+// 2026-12-11 回归：`runRecursiveDownload` 的统计打印在某次重构中丢失 ⇒ `download -r --json`
+// 的 stdout 完全为空（脚本 `json.load` 报 `Expecting value: line 1 column 1`）。
+func printTransferStats(cmd *cobra.Command, ios cli.IOStreams, stats *TransferStats) {
+	if stats == nil {
+		return
+	}
+	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 }
 
 // remoteTree 是递归下载所需的**最小远端能力**（*client.FileClient 满足；测试可注入替身）。

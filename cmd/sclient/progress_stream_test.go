@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/spf13/cobra"
@@ -97,5 +98,39 @@ func TestProgressStreams_NilCmd(t *testing.T) {
 	}
 	if got := progressWriter(nil, ios); got != &out {
 		t.Fatal("nil cmd 的 progressWriter 应为 stdout")
+	}
+}
+
+// TestPrintTransferStats_NilSafeAndJSON 锁定统计输出的唯一入口：
+// stats 为 nil（未采集）不输出；`--json` 输出可解析的 `{"stats": …}` 到 **stdout**。
+//
+// 回归（2026-12-11）：`runRecursiveDownload` 的统计打印在重构中丢失 ⇒ `download -r --json`
+// 的 stdout 完全为空，脚本 `json.load` 报 `Expecting value: line 1 column 1`。
+func TestPrintTransferStats_NilSafeAndJSON(t *testing.T) {
+	t.Parallel()
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set json: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
+	printTransferStats(cmd, ios, nil)
+	if out.Len() != 0 {
+		t.Fatalf("nil stats 不应输出：%q", out.String())
+	}
+	st := NewTransferStats()
+	st.AddFile("a.txt", 1, time.Millisecond)
+	st.Finalize()
+	printTransferStats(cmd, ios, st)
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("stats JSON 不可解析：%v\n%s", err, out.String())
+	}
+	if _, ok := doc["stats"]; !ok {
+		t.Fatalf("应含 stats 字段：%v", doc)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("统计不应写 stderr：%q", errOut.String())
 	}
 }
