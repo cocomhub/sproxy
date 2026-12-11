@@ -290,7 +290,7 @@ func (c *FileClient) ChunkedUpload(ctx context.Context, localPath, remotePath st
 	}
 
 	if fileSize <= 0 {
-		return nil, fmt.Errorf("chunked upload: 不支持空文件或空文件")
+		return nil, fmt.Errorf("不支持上传 0 字节文件（请确认源文件非空）")
 	}
 
 	var fileChecksum string

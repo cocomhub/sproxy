@@ -87,11 +87,13 @@ const (
 	errMsgFileReadFailed   = "文件读取失败"
 	errMsgUploadIDNotFound = "upload_id 不存在或已过期"
 	errMsgSaveFailed       = "保存文件失败"
-	errFmtFileExists       = "文件已存在，大小: %d"
-	errMsgInvalidDirPath   = "无效的目录路径"
-	errMsgSrcNotExist      = "源文件不存在"
-	errMsgDestExists       = "目标路径已存在"
-	errMsgFileChecksum     = "文件校验失败"
+	// errMsgEmptyFile 是 0 字节上传的明确拒绝文案（分块/普通两条路径共用）。
+	errMsgEmptyFile      = "不支持上传 0 字节文件（请确认源文件非空）"
+	errFmtFileExists     = "文件已存在，大小: %d"
+	errMsgInvalidDirPath = "无效的目录路径"
+	errMsgSrcNotExist    = "源文件不存在"
+	errMsgDestExists     = "目标路径已存在"
+	errMsgFileChecksum   = "文件校验失败"
 	// errMsgChecksumMismatch 是上传 SHA-256 比对不一致响应文案（本地/外部卷共用，
 	// Sonar S1192 收敛：此前散落 "文件 SHA-256 校验失败" 3 处）。
 	errMsgChecksumMismatch = "文件 SHA-256 校验失败"

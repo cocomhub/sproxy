@@ -472,6 +472,12 @@ func writeTargetError(logger *slog.Logger, ctx context.Context, remotePath strin
 		return errArchiveExistsHTTPError // 409：同名已存在
 	}
 	logger.ErrorContext(ctx, "保存文件失败", "error", wErr.Error(), "file_name", remotePath)
+	// **卷能力限制 ≠ 服务器故障**（2026-12-11 真机）：secretdata/加密卷要求 size>0，
+	// 0 字节上传被拒时此前映射为 500「保存文件失败」（用户与运维都无从判断）⇒ 400 + 明确原因。
+	if errors.Is(wErr, syncpkg.ErrUnsupported) {
+		return &HTTPError{Status: http.StatusBadRequest,
+			Message: "该卷不支持 0 字节文件（加密分块要求 size>0）；请改用支持空文件的卷"}
+	}
 	// **外部后端不可达**要单独成类（502）：部署实测（2026-12-03）上传到后端不可达的卷返回
 	// `500 {"message":"保存文件失败"}` —— 用户与运维都无从判断是「磁盘写坏」还是「网盘/WebDAV
 	// 连不上」；502 让界面能说「后端不可达，检查该卷地址/凭据」，也让监控区分这两类。
