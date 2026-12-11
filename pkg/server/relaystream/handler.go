@@ -27,6 +27,8 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
 	"github.com/cocomhub/sproxy/pkg/tunnel/hub"
 	"github.com/cocomhub/sproxy/pkg/tunnel/mux"
+
+	"github.com/cocomhub/sproxy/pkg/api"
 )
 
 // relayStreamDialResultTimeout 是 hub 等待叶子拨号结果帧的超时（I27）。
@@ -53,18 +55,7 @@ const maxDialResultFrameBytes = 4096
 // max_header_bytes 兜底）；超限直接拒绝（fail-closed，不截断静默放行）。
 const MaxRelayPathBytes = 64 << 10 // 64 KiB
 
-// RelayStreamRequest 是任意 TCP 流中继请求（对应 hub.DialRequest）。
-// E2E/Path 透传端到端加密标记（hub-relay-e2e 设计）：E2E=true 时写 e2e dial 帧，
-// 叶子据此走解密（T）/透传（X）分支；Path 标识多跳透传（"via-relay"）。
-type RelayStreamRequest struct {
-	Target string `json:"target"`
-	Type   string `json:"type"` // 固定 "tcp"
-	Addr   string `json:"addr"` // 目标叶子要出站连接的 TCP 地址（如 target-host:22）
-	// E2E 请求端到端加密数据面（写 e2e dial 帧）。
-	E2E bool `json:"e2e,omitempty"`
-	// Path 是出口拨号路径标记（"via-relay" = 叶子作为中间节点 X 透传；空 = 直连 T 解密）。
-	Path string `json:"path,omitempty"`
-}
+type RelayStreamRequest = api.RelayStreamRequest
 
 // RelayStreamHandler 通过 hub 路由表把一条 HTTP 请求升级为到目标叶子的双向字节流，
 // 实现任意 TCP（SSH/长连接）中继。
