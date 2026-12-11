@@ -76,16 +76,12 @@ func NewAIEventConsumer(bus *eventbus.EventBus, enqueue func(owner, rel, op stri
 }
 
 // aiEventSource 把 eventbus.EventBus 快照适配为 ai.FileEvent。
+//
+// 2026-12-09 收敛：`ai.FileEvent` 与 `eventbus.Snapshot` 都已是 `api.FileEvent` 的**别名**
+// （同一在线契约），故这里不再逐字段拷贝 —— 加字段时不可能「搬漏」。
 type aiEventSource struct{ bus *eventbus.EventBus }
 
-func (s aiEventSource) DrainFileEvents() []ai.FileEvent {
-	evs := s.bus.DrainFileEvents()
-	out := make([]ai.FileEvent, 0, len(evs))
-	for _, e := range evs {
-		out = append(out, ai.FileEvent{Action: e.Action, Owner: e.Owner, Rel: e.Rel, Size: e.Size, Cursor: e.Cursor})
-	}
-	return out
-}
+func (s aiEventSource) DrainFileEvents() []ai.FileEvent { return s.bus.DrainFileEvents() }
 
 // 内部辅助转发（handler 复用，避免与 ai 包漂移）。
 func insightPrompts(filename, sample string) (string, string) {

@@ -3,16 +3,15 @@
 
 package ai
 
-import "strings"
+import (
+	"strings"
 
-// FileEvent 是文件变更事件的**领域视图**（装配层从 EventBus 快照转换）。
-type FileEvent struct {
-	Action string
-	Owner  string
-	Rel    string
-	Size   int64
-	Cursor uint64
-}
+	"github.com/cocomhub/sproxy/pkg/api"
+)
+
+// FileEvent 是文件变更事件的**领域视图** —— 别名到线上契约 `api.FileEvent`
+// （与 `eventbus.Snapshot` 同一类型，2026-12-09 收敛：此前装配层逐字段拷贝，加字段会搬漏）。
+type FileEvent = api.FileEvent
 
 // EventSource 是事件源窄接口（装配层用 EventBus 适配），避免 AI 域反向依赖装配层。
 type EventSource interface {

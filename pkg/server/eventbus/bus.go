@@ -192,14 +192,7 @@ func writeSSEEvent(w http.ResponseWriter, fl http.Flusher, ev FileEvent) {
 	fl.Flush()
 }
 
-// Snapshot 是 DrainFileEvents 的返回条目。
-type Snapshot struct {
-	Action string
-	Owner  string
-	Rel    string
-	Size   int64
-	Cursor uint64
-}
+type Snapshot = api.FileEvent
 
 // DrainFileEvents 拉取全部 owner ring 的事件快照（桥接/测试用；只读不消费）。
 func (b *EventBus) DrainFileEvents() []Snapshot {
