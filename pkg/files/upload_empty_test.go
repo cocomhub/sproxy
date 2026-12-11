@@ -4,28 +4,35 @@
 package files
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
 
-// TestUpload_EmptyFileRejected400 锁定「0 字节上传 ⇒ 400 明确拒绝」。
+// TestWriteTargetError_ZeroByteUnsupportedIs400 锁定「卷能力限制 ≠ 服务器故障」：
+// secretdata/加密卷要求 size>0，0 字节上传被拒时此前映射为 **500「保存文件失败」**
+// （真机 2026-12-11：用户与运维都无从判断）⇒ 必须 400 + 明确原因。
 //
-// 真机回归（2026-12-11）：此前 0 字节落到写路径失败 ⇒ `500 保存文件失败`（用户/运维无从判断）；
-// 分块路径一直是「不支持空文件」⇒ 两条路径语义必须一致。
-func TestUpload_EmptyFileRejected400(t *testing.T) {
+// 注：**本地卷仍支持 0 字节上传 200**（既有 E2E 契约 `TestE2E_Upload_EmptyFile`），不要拒绝。
+func TestWriteTargetError_ZeroByteUnsupportedIs400(t *testing.T) {
 	t.Parallel()
-	env := newDirsEnv(t)
-	env.enableWriteDefaults()
-	rr := env.upload(t, "alice", "zero.txt", nil, sha256Hex(nil), 0)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("0 字节应 400，实际 %d：%s", rr.Code, rr.Body.String())
+	err := writeTargetError(testLogger(), t.Context(), "zero.txt", false,
+		fmt.Errorf("写面: %w", syncpkg.ErrUnsupported))
+	he, ok := err.(*HTTPError)
+	if !ok {
+		t.Fatalf("应返回 *HTTPError，实际 %T", err)
 	}
-	if !strings.Contains(rr.Body.String(), "0 字节") {
-		t.Fatalf("错误文案应说明原因：%s", rr.Body.String())
+	if he.Status != http.StatusBadRequest {
+		t.Fatalf("零字节不支持应 400，实际 %d（%s）", he.Status, he.Message)
 	}
-	// 1 字节仍可上传（不误伤）。
-	if ok := env.upload(t, "alice", "one.txt", []byte("x"), sha256Hex([]byte("x")), 0); ok.Code != http.StatusOK {
-		t.Fatalf("1 字节应成功，实际 %d：%s", ok.Code, ok.Body.String())
+	if !strings.Contains(he.Message, "0 字节") {
+		t.Fatalf("错误文案应点明原因：%s", he.Message)
+	}
+	// 其它未知错误仍是 500（不误伤）。
+	if other, _ := writeTargetError(testLogger(), t.Context(), "x.txt", false, fmt.Errorf("disk io")).(*HTTPError); other != nil && other.Status == http.StatusBadRequest {
+		t.Fatalf("普通写失败不应变 400：%d", other.Status)
 	}
 }

@@ -249,7 +249,10 @@ var ErrMaxFileBytes = fmt.Errorf("secretdata: 文件超过单文件大小上限"
 // ⇒ 上层只能映射 **500「保存文件失败」**，对客户端是误导（这不是服务器故障，是卷能力边界）。
 // 上层据此返回 **400** 并给出可执行指引。完整支持空文件需同时改 写/读/加载 三处加密核心
 // （含向兼容风险），单独排期。
-var ErrEmptyFileUnsupported = errors.New("secretdata: 该卷不支持零字节文件（加密分块要求 size>0）")
+//
+// 同时包装 `syncpkg.ErrUnsupported`（能力边界族）：上层（`pkg/files` L1）**不得**反向 import
+// 本包（L2）⇒ 用统一哨兵判定即可（2026-12-11 分层门禁实测拦截）。
+var ErrEmptyFileUnsupported = fmt.Errorf("secretdata: 该卷不支持零字节文件（加密分块要求 size>0）: %w", syncpkg.ErrUnsupported)
 var ErrVersionConflict = fmt.Errorf("secretdata: 乐观锁版本冲突")
 
 // ErrUnknownSourceSize 报告「可 seek 源 + 未知长度（size<0）」的流式写被拒绝：分块规划需要
