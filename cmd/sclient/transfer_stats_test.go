@@ -177,3 +177,27 @@ func TestTransferStats_ConcurrentAddFile(t *testing.T) {
 		t.Fatalf("字节总数应为 320，实得 %d", s.TotalBytes)
 	}
 }
+
+// TestTransferStats_FinalizeSortsByPath 锁定统计输出**稳定顺序**（2026-12-11）：
+// `--jobs` 并发下 AddFile 是完成顺序（不确定）⇒ `--json` 的 files 数组此前每次不同。
+func TestTransferStats_FinalizeSortsByPath(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	for _, p := range []string{"c.txt", "a.txt", "b.txt"} {
+		st.AddFile(p, 1, time.Millisecond)
+	}
+	st.Finalize()
+	want := []string{"a.txt", "b.txt", "c.txt"}
+	for i, w := range want {
+		if st.Files[i].Path != w {
+			t.Fatalf("顺序不符：%v", st.Files)
+		}
+	}
+	// 重复 Finalize 顺序不变（elapsed 会变，只断顺序）。
+	st.Finalize()
+	for i, w := range want {
+		if st.Files[i].Path != w {
+			t.Fatalf("重复 Finalize 后顺序变化：%v", st.Files)
+		}
+	}
+}

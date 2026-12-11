@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -86,6 +87,9 @@ func (s *TransferStats) SetChunkSuccessRate(totalChunks, failedChunks int) {
 func (s *TransferStats) Finalize() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// **按路径稳定排序**（2026-12-11）：`--jobs` 并发下 Files 是完成顺序（不确定）
+	// ⇒ `--json` 的 files 数组每次不同，脚本/diff 不可复现。排序后输出与并发度无关。
+	sort.SliceStable(s.Files, func(i, j int) bool { return s.Files[i].Path < s.Files[j].Path })
 	s.FileCount = len(s.Files)
 	s.Elapsed = time.Since(s.started).Seconds()
 	acc := s.accElapsed.Seconds()
