@@ -154,6 +154,49 @@
     };
   }
 
+  /**
+   * syncHash 把当前筛选写进 URL（`#/system/audit?action=…&limit=…`）。
+   *
+   * 为什么（2026-12-12 实测）：文件搜索（#2276）与传输筛选都已进 URL，只有审计筛选留在内存里
+   * —— 刷新页面 / 复制链接 / 后退回来筛选全丢，用户会以为「筛选没生效」。同一族功能必须同口径。
+   */
+  function syncHash() {
+    var st = readState();
+    var q = [];
+    ['action', 'actor', 'volume', 'since', 'limit'].forEach(function (k) {
+      var v = st[k];
+      // 默认值不入 URL（`limit=100` 是默认）：保持短链，且与 paneHash「默认项省略」一致。
+      if (!v) { return; }
+      if (k === 'limit' && String(v) === '100') { return; }
+      q.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
+    });
+    var target = '#/system/audit' + (q.length ? '?' + q.join('&') : '');
+    try { history.replaceState(null, '', target); } catch (e) { /* file:// */ }
+  }
+
+  /**
+   * applyParams 用 URL 参数回填筛选表单（首帧/前进后退）。
+   * `since` 服务端是 RFC3339，`datetime-local` 要本地时间 `YYYY-MM-DDTHH:mm`。
+   */
+  function applyParams(params) {
+    var p = params || {};
+    var set = function (id, v) { var n = el(id); if (n) { n.value = v; } };
+    set('v2-au-action', p.action || '');
+    set('v2-au-actor', p.actor || '');
+    set('v2-au-volume', p.volume || '');
+    set('v2-au-limit', p.limit || '100');
+    var since = '';
+    if (p.since) {
+      var d = new Date(p.since);
+      if (!isNaN(d.getTime())) {
+        var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+        since = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+          'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      }
+    }
+    set('v2-au-since', since);
+  }
+
   var loading = false;
 
   function load() {
@@ -200,15 +243,29 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
         if (window.v2toast) { window.v2toast('ok', '已导出审计 JSON'); }
       })
-      .catch(function (e) { banner(errText(e, '导出'), 'warn', errTech(e)); });
+      .catch(function (e) {
+        // 导出失败要能**归因到这次点击**：`errText` 对 403 会归一成同一句权限提示，
+        // 与进页面时的加载错误一字不差 ⇒ 用户点了「导出」却看不出发生了什么（2026-12-12 实测）。
+        var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+        var inner = errText(e, '导出');
+        var tpl = '导出失败：{{msg}}';
+        banner((I && I.tp) ? I.tp(tpl, { msg: inner }) : tpl.replace('{{msg}}', inner), 'warn', errTech(e));
+      });
   }
 
   var inited = false;
 
-  function init() {
+  function init(params) {
+    if (params) { applyParams(params); }
     if (inited) { load(); return; }
     inited = true;
-    var apply = el('v2-au-apply'); if (apply) { apply.addEventListener('click', load); }
+    var apply = el('v2-au-apply');
+    if (apply) {
+      apply.addEventListener('click', function () {
+        syncHash();   // 筛选入 URL：刷新/分享/后退都还过滤得住
+        load();
+      });
+    }
     var reset = el('v2-au-reset');
     if (reset) {
       reset.addEventListener('click', function () {
@@ -216,6 +273,7 @@
           var n = el(id); if (n) { n.value = ''; }
         });
         var lim = el('v2-au-limit'); if (lim) { lim.value = '100'; }
+        syncHash();
         load();
       });
     }

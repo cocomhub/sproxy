@@ -89,7 +89,16 @@
     }
     if (!DOMAIN_SECTIONS[domain]) { return null; }
     var section = seg[1] || DOMAIN_DEFAULT[domain];
-    if (DOMAIN_SECTIONS[domain].indexOf(section) < 0) { section = DOMAIN_DEFAULT[domain]; }
+    if (DOMAIN_SECTIONS[domain].indexOf(section) < 0) {
+      // 分区属于**另一个域**时（如 `#/console/cache`、`#/console/config`）必须跨域纠正，
+      // 不能静默回落本域默认值：此前 URL 停在 `#/console/cache` 而界面渲染的是控制台**概览**
+      // ⇒ 刷新/收藏/分享都指向与所见不一致的地址（2026-12-12 实测）。
+      var owner = domainOf(section);
+      if (owner && owner !== domain) {
+        return { domain: domain, section: section, params: parseParams(parts[1]), redirect: owner + '/' + section };
+      }
+      section = DOMAIN_DEFAULT[domain];
+    }
     var params = {};
     (parts[1] || '').split('&').forEach(function (kv) {
       if (!kv) { return; }
@@ -99,6 +108,15 @@
       try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch (e) { /* 忽略坏参数 */ }
     });
     return { domain: domain, section: section, params: params };
+  }
+
+  /** queryOf 把参数对象还原成 `?k=v`（跨域纠正时保留筛选条件）。 */
+  function queryOf(params) {
+    var keys = Object.keys(params || {});
+    if (!keys.length) { return ''; }
+    return '?' + keys.map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }).join('&');
   }
 
   /** paneHash 生成某分区对应的 hash（默认项省略段落，保持短链）。 */
@@ -523,7 +541,8 @@
     if (name === 'overview') { load(); }
     if (name === 'tasks') { loadTasks(); }
     if (name === 'issues') { loadIssues(); }
-    if (name === 'audit' && window.v2audit) { window.v2audit.init(); }
+    // 审计筛选已进 URL：分区切换时把参数回填进表单（刷新/后退/分享都要还原）。
+    if (name === 'audit' && window.v2audit) { window.v2audit.init(params); }
     if (name === 'config' && window.v2config) { window.v2config.init(); }
     if (name === 'notify' && window.v2notify) { window.v2notify.init(); }
     if (name === 'verify' && window.v2verify) { window.v2verify.init(); }
@@ -648,8 +667,20 @@
       announce(pagerText);
     }
     lastTaskPagerKey = key;
-    if (prev) { prev.disabled = tasks.page <= 1; }
-    if (next) { next.disabled = tasks.page >= pages; }
+    // 禁用态必须能自解释（既有规则）：灰掉的箭头不说原因，用户不知道是「到边界」，
+    // 还是「正在加载 / 分页未启用」（2026-12-12 实测：两页分页器的不可用按钮都没有 title）。
+    var PV = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tip = function (tpl) { return (PV && PV.tp) ? PV.tp(tpl, {}) : tpl; };
+    if (prev) {
+      prev.disabled = tasks.page <= 1;
+      if (prev.disabled) { prev.setAttribute('title', tip('已在第一页')); }
+      else { prev.removeAttribute('title'); }
+    }
+    if (next) {
+      next.disabled = tasks.page >= pages;
+      if (next.disabled) { next.setAttribute('title', tip('已是最后一页')); }
+      else { next.removeAttribute('title'); }
+    }
   }
 
   /**
@@ -1535,8 +1566,19 @@
         ? window.v2i18n.pagingText(page, pages, issues.total)
         : '';
     }
-    if (prev) { prev.disabled = issues.offset <= 0; }
-    if (next) { next.disabled = issues.offset + ISSUES_PAGE_SIZE >= issues.total; }
+    // 与任务分页同口径：禁用箭头必须说明原因。
+    var PI = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var tipI = function (tpl) { return (PI && PI.tp) ? PI.tp(tpl, {}) : tpl; };
+    if (prev) {
+      prev.disabled = issues.offset <= 0;
+      if (prev.disabled) { prev.setAttribute('title', tipI('已在第一页')); }
+      else { prev.removeAttribute('title'); }
+    }
+    if (next) {
+      next.disabled = issues.offset + ISSUES_PAGE_SIZE >= issues.total;
+      if (next.disabled) { next.setAttribute('title', tipI('已是最后一页')); }
+      else { next.removeAttribute('title'); }
+    }
   }
 
   /** 近 1 小时云任务失败数（真实 /api/cloud/tasks?status=failed，按 updated_at 过滤）。 */
@@ -1643,6 +1685,13 @@
     window.addEventListener('hashchange', function () {
       var h = parseConsoleHash();
       if (!h) { return; }
+      if (h.redirect) {
+        // 改写到正确的域：用 location.hash 而不是 replaceState —— 顶层 panel 由 shell 的
+        // hashchange 渲染，replaceState 不触发事件会把「系统」页留在隐藏状态。
+        // 用 replace 语义（`location.replace`）避免历史里留下错地址。
+        try { window.location.replace('#/' + h.redirect + queryOf(h.params)); } catch (e) { window.location.hash = '#/' + h.redirect; }
+        return;
+      }
       setPane(h.section, h.params, true);
     });
     // 切语言要重算面包屑：它取的是**导航/左栏的渲染文本**，那两者会被 i18n 改写，
@@ -1832,6 +1881,10 @@
       iscan.addEventListener('click', triggerScan);
     }
     var h = parseConsoleHash();
+    if (h && h.redirect) {
+      try { window.location.replace('#/' + h.redirect + queryOf(h.params)); } catch (e) { window.location.hash = '#/' + h.redirect; }
+      return;
+    }
     if (h) { setPane(h.section, h.params, true); }
     else if (isActive()) { load(); }
   }
