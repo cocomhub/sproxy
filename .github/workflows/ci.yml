@@ -647,6 +647,8 @@ jobs:
       # 跨天由 restore-keys 前缀回退到昨天的条目（sensor cache 只是提示性数据，陈旧无害）。
       - name: Restore sonar-scanner sensor cache
         id: sonarcache
+        # 传感器缓存只是提示性数据（陈旧/缺失只会让扫描慢一点）⇒ restore 失败不得红。
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.sonar/cache
@@ -733,10 +735,16 @@ jobs:
           version: v2.14.0
           working-directory: web/e2e
           args: --timeout=5m -c ../../.golangci.yml ./...
-      - name: Cache Playwright browsers
+      - name: Restore Playwright browsers cache
+        id: playwrightcache
         # 浏览器二进制缓存（~/.cache/ms-playwright）：避免每次冷装 chromium（含 deps）。
         # key 按 playwright-go 版本波纹——依赖锁文件（web/e2e/go.sum）变化时自动失效。
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        #
+        # **restore / save 拆成两步**（2026-12-09）：`actions/cache@` 的隐式 save 是 post
+        # 步骤，无法单独设 `continue-on-error` —— 缓存写失败（如后端 404 抖动）会把
+        # "Post Cache Playwright browsers" 变红。拆开后 restore 与 save 都能声明「失败不红」。
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: ms-playwright-${{ runner.os }}-${{ hashFiles('web/e2e/go.sum') }}
@@ -753,6 +761,16 @@ jobs:
             echo "::warning::playwright install --with-deps 失败（apt 镜像不可达），回退为仅安装浏览器"
             GOWORK=off go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium
           fi
+      - name: Save Playwright browsers cache
+        # 与上面 restore 同一 key / path；缓存写失败同样不得让 job 变红。
+        # 精确命中时跳过保存（`actions/cache/save` 对已存在 key 会报错，虽然已 continue-on-error，
+        # 但没必要每次都制造一条失败记录）。
+        if: steps.playwrightcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ hashFiles('web/e2e/go.sum') }}
       # 前端 JS 单测 + 语法检查（`node --check` / `node --test`）。
       # 放在**必检项** ui-e2e job 内：前端只有「真实浏览器 e2e」一道防线时，纯函数回归（渲染/格式化）
       # 会在 e2e 覆盖不到的角落静默变坏；两道一起跑才能保证「改坏了就红」。

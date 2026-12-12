@@ -64,6 +64,9 @@ runs:
     - name: Restore Go build cache
       id: restore
       if: inputs.mode == 'restore' || inputs.mode == 'both'
+      # 缓存是**纯优化**：restore 失败（实测过 Azure 后端 `BlobNotFound` 404 抖动）
+      # 只该退化成冷编译，绝不能让 job 变红 —— 否则一次存储侧抖动就阻塞合并。
+      continue-on-error: true
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # 按 OS 取 GOCACHE：Linux/macOS `~/.cache/go-build`；Windows `%LOCALAPPDATA%\go-build`。
