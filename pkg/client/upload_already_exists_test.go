@@ -99,3 +99,32 @@ func TestConflictHint_DoesNotAssumeDifferentContent(t *testing.T) {
 		t.Fatalf("非已存在的 409 不应给上传冲突提示：%s", h)
 	}
 }
+
+// TestUpload_PlainConflictHintPresent 锁定**普通上传**路径也带指路文案（与分块 init 同一份实现）。
+//
+// 真机（2026-12-11）：409 只在分块 init 路径拼了 conflictHint，普通上传只给服务端原文
+// + `already exists` ⇒ 用户不知道可以 `--skip-existing` 跳过。
+func TestUpload_PlainConflictHintPresent(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"success":false,"message":"目标卷 \"v\" 已存在同名文件"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewFileClient(srv.URL, WithHTTPClient(&http.Client{Transport: netutil.IsolatedTransport()}))
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(local, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_, err := c.Upload(context.Background(), local, "a.txt")
+	if err == nil {
+		t.Fatal("应报错")
+	}
+	if !strings.Contains(err.Error(), "skip-existing") {
+		t.Fatalf("普通上传的 409 也应指路 --skip-existing：%v", err)
+	}
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("仍需可判定哨兵：%v", err)
+	}
+}
