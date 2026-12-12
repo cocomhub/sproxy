@@ -210,6 +210,10 @@ func (c *FileClient) initNewUploadSession(ctx context.Context, p resumeSessionPa
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if resp.StatusCode == http.StatusConflict && strings.Contains(string(body), "已存在") {
+			return "", 0, 0, fmt.Errorf("%w: 初始化上传失败 (HTTP %d): %s%s", ErrAlreadyExists, resp.StatusCode,
+				string(body), conflictHint(resp.StatusCode, string(body)))
+		}
 		return "", 0, 0, fmt.Errorf("初始化上传失败 (HTTP %d): %s%s", resp.StatusCode,
 			string(body), conflictHint(resp.StatusCode, string(body)))
 	}

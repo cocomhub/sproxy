@@ -25,7 +25,9 @@ type FileStat struct {
 // 供 --json 脚本解析与表格统计行展示。
 type TransferStats struct {
 	// FileCount 是传输的文件数。
-	FileCount int `json:"file_count"`
+	FileCount int
+	// Skipped 是 `--skip-existing` 下因目标已存在而跳过的文件数（不计入 FileCount/失败）。
+	Skipped int `json:"file_count"`
 	// TotalBytes 是所有文件传输的总字节数。
 	TotalBytes int64 `json:"total_bytes"`
 	// Elapsed 是整个命令的总耗时（秒）。
@@ -107,6 +109,9 @@ func (s *TransferStats) FormatLine() string {
 	}
 	line := fmt.Sprintf("耗时 %.1fs | 速率 %s/s | 文件 %d",
 		s.Elapsed, client.FormatByte(s.AvgRate), s.FileCount)
+	if s.Skipped > 0 {
+		line += fmt.Sprintf(" | 跳过 %d", s.Skipped)
+	}
 	if s.ChunkSuccessRate != nil {
 		line += fmt.Sprintf(" | 分块成功率 %.1f%%", *s.ChunkSuccessRate)
 	}
@@ -117,6 +122,7 @@ func (s *TransferStats) FormatLine() string {
 func (s *TransferStats) FormatJSON() string {
 	b, err := json.MarshalIndent(map[string]any{
 		"file_count":         s.FileCount,
+		"skipped":            s.Skipped,
 		"total_bytes":        s.TotalBytes,
 		"elapsed_ns":         int64(s.Elapsed * float64(time.Second)),
 		"avg_rate_bps":       s.AvgRate,
@@ -129,4 +135,11 @@ func (s *TransferStats) FormatJSON() string {
 		return `{"error":"stats json marshal failed"}`
 	}
 	return string(b)
+}
+
+// AddSkipped 记录一个被跳过的文件（`--skip-existing`）。
+func (s *TransferStats) AddSkipped(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Skipped++
 }

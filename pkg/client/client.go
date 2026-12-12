@@ -54,6 +54,12 @@ var ErrNotFound = errors.New("not found")
 // 跳过可选步骤而非当作故障（真机 2026-12-10：外部卷打标签）。
 var ErrUnsupported = errors.New("unsupported")
 
+// ErrAlreadyExists 表示目标路径已有**不同内容**的文件（HTTP 409「已存在」）。
+//
+// 供调用方做「跳过」决策（`sclient upload --skip-existing`）；默认仍按失败处理
+// （覆盖/改名是两种意图，SDK 不替调用方猜——见 conflictHint）。
+var ErrAlreadyExists = errors.New("already exists")
+
 // NotFoundError 是「目标不存在」的具体错误：文案保持用户可读（`文件不存在: <name>`），
 // 同时通过 Unwrap 满足 `errors.Is(err, ErrNotFound)`。
 //
