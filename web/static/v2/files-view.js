@@ -652,12 +652,15 @@
   function syncUploadGate() {
     var ok = f.canUploadTo(state.volume);
     var reason = '请先在右上角选择具体卷（「全部卷」是多卷聚合视图，无法确定目标卷）';
-    var label = document.querySelector('label[for="v2-upload-input"]');
+    // 触发器是**按钮**（`<label for>` 不可聚焦 ⇒ 键盘用户无法上传，2026-12-13 实测）。
+    // 禁用态用 `aria-disabled`（不是原生 disabled）：原生 disabled 会把按钮移出 Tab，
+    // 读屏用户就听不到「为什么不能上传」。
+    var trigger = el('v2-upload-open');
     var input = el('v2-upload-input');
-    if (label) {
-      label.setAttribute('aria-disabled', ok ? 'false' : 'true');
-      label.classList.toggle('is-disabled', !ok);
-      label.title = ok ? '' : reason;
+    if (trigger) {
+      trigger.setAttribute('aria-disabled', ok ? 'false' : 'true');
+      trigger.classList.toggle('is-disabled', !ok);
+      trigger.title = ok ? '' : reason;
     }
     if (input) { input.disabled = !ok; }
     // 新建目录同一条纪律（不带 volume 会落默认卷）。

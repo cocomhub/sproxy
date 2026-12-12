@@ -830,6 +830,20 @@
     var mk = el('v2-mkdir');
     if (mk) { mk.addEventListener('click', mkdir); }
 
+    // 上传触发器（真实按钮）→ 原生文件选择器。键盘用户此前到不了这一步：`<label for>` 不可聚焦、
+    // file input 又是 hidden。禁用态（聚合视图）与 mkdir 同一纪律：给出原因而不是静默。
+    var upOpen = el('v2-upload-open');
+    var upInput = el('v2-upload-input');
+    if (upOpen && upInput) {
+      upOpen.addEventListener('click', function () {
+        if (upOpen.getAttribute('aria-disabled') === 'true') {
+          toast('warn', '请先选择具体卷再上传（「全部卷」是多卷聚合视图，无法确定目标卷）');
+          return;
+        }
+        upInput.click();
+      });
+    }
+
     // 「更多」批量操作：窄屏折叠菜单（宽屏 .more-menu 用 display:contents 直接平铺）。
     // 不用 <details>：闭合的 details 内容不渲染，`display: contents` 覆盖不了浏览器内部隐藏。
     var moreWrap = el('v2-more-actions');

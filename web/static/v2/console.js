@@ -1830,6 +1830,9 @@
     var bExport = el('v2-cs-tasks-export'); if (bExport) { bExport.addEventListener('click', exportTasks); }
     var imp = el('v2-cs-tasks-import');
     if (imp) { imp.addEventListener('change', function () { importTasks(imp.files && imp.files[0]); imp.value = ''; }); }
+    // 触发器是真按钮（file input 是 hidden）：与上传按钮同一修法。
+    var impOpen = el('v2-cs-tasks-import-open');
+    if (impOpen && imp) { impOpen.addEventListener('click', function () { imp.click(); }); }
     renderRecentOps();
     var ir = el('v2-cs-issues-refresh'); if (ir) { ir.addEventListener('click', loadIssues); }
     var iq = el('v2-cs-issues-q');
