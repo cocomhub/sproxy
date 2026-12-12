@@ -306,11 +306,19 @@ func TestSearch_TruncatedFlagWhenBudgetExhausted(t *testing.T) {
 }
 
 // TestSearch_NotTruncatedWithinBudget 未触达预算时不得误报 truncated。
+//
+// **必须显式放宽单卷超时**（2026-12-09）：本用例断言的是「条目/深度预算」语义，而默认
+// 单卷超时只有 3s —— `-race` + 同包并行重负载下，遍历偶发超过 3s 就会标 truncated，
+// 导致本用例假红（实测 `Test Heavy Server (windows, race)` 上出现过 3.03s 失败）。
+// 超时语义由 `search_total_timeout_test.go` 单独覆盖，这里把它排除在外。
 func TestSearch_NotTruncatedWithinBudget(t *testing.T) {
 	t.Parallel()
 	env, _, ext := searchEnv(t)
 	ext.tree[""] = []ExternalEntry{{Name: "one.bin"}, {Name: "two.bin"}}
-	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: ".bin"})
+	res, err := env.svc.Search(t.Context(), SearchQuery{
+		Owner: "alice", Query: ".bin",
+		VolumeTimeout: searchExternalVolumeTimeoutMax,
+	})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -348,7 +356,11 @@ func TestSearch_CompletesQuicklyWhenWithinBudget(t *testing.T) {
 	env, _, ext := searchEnv(t)
 	ext.tree[""] = []ExternalEntry{{Name: "one.bin"}, {Name: "two.bin"}}
 	start := time.Now()
-	res, err := env.svc.Search(t.Context(), SearchQuery{Owner: "alice", Query: ".bin"})
+	// 显式放宽单卷超时：本用例断言的「worker 及时退出」，不是「3s 超时是否触发」。
+	res, err := env.svc.Search(t.Context(), SearchQuery{
+		Owner: "alice", Query: ".bin",
+		VolumeTimeout: searchExternalVolumeTimeoutMax,
+	})
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("search: %v", err)
