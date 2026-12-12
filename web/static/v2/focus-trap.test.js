@@ -25,7 +25,11 @@ function fakeEl(opts) {
     offsetParent: opts.hidden ? null : {},
     children: opts.children || [],
     getClientRects: () => (opts.hidden ? [] : [{}]),
-    getAttribute: (k) => (opts.ariaHidden && k === 'aria-hidden' ? 'true' : null),
+    getAttribute: (k) => {
+      if (opts.ariaHidden && k === 'aria-hidden') { return 'true'; }
+      if (opts.tabindex !== undefined && k === 'tabindex') { return String(opts.tabindex); }
+      return null;
+    },
     querySelectorAll: () => el.children,
     addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
     removeEventListener: (t, fn) => { listeners[t] = (listeners[t] || []).filter((f) => f !== fn); },
@@ -157,4 +161,17 @@ test('release 幂等：重复调用不会提前解锁/计数变负', () => {
   assert.strictEqual(d.body.style.overflow, 'hidden', 'r2 仍持锁 ⇒ 不得解锁');
   r2();
   assert.strictEqual(d.body.style.overflow, '', '归零后恢复为空');
+});
+
+test('tabindex="-1" 的 button 不进陷阱的 Tab 序列（命令面板 option 行）', () => {
+  // 缺陷（2026-12-12 实测）：命令面板 21 条命令都是 `<button tabindex="-1">`（焦点应留在
+  // combobox 输入框，靠 ↑↓ + aria-activedescendant 高亮），但 `FOCUSABLE` 里的
+  // `button:not([disabled])` 把它们全算了进来 ⇒ Tab 要从 21 个选项里走过去。
+  const d = makeDoc();
+  const opt = fakeEl({ tabindex: -1 });
+  const input = fakeEl({});
+  const box = fakeEl({ children: [opt, input] });
+  const list = focusables(box, d);
+  assert.strictEqual(list.length, 1, 'tabindex=-1 的选项必须被排除（只剩输入框）');
+  assert.strictEqual(list[0], input);
 });

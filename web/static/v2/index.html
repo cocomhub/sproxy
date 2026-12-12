@@ -107,7 +107,7 @@
                  吃掉首屏高度（844 - 127 - 顶栏 ≈ 500px 才见到表格）。 -->
             <span class="more-actions" id="v2-more-actions">
               <button class="btn btn-ghost more-toggle" id="v2-more-toggle" type="button"
-                aria-label="更多批量操作" aria-expanded="false" aria-controls="v2-more-menu">更多 ▾</button>
+                aria-label="更多批量操作" aria-expanded="false" aria-haspopup="menu" aria-controls="v2-more-menu">更多 ▾</button>
               <span class="more-menu" id="v2-more-menu" role="menu">
                 <button class="btn btn-ghost" id="v2-batch-delete" type="button" disabled data-i18n="deleteSel" role="menuitem">删除所选</button>
                 <button class="btn btn-ghost" id="v2-batch-rename" type="button" disabled data-i18n="renameSel" role="menuitem">重命名所选</button>
@@ -145,10 +145,10 @@
           <table class="table cards-narrow">
             <thead>
               <tr><th scope="col" style="width:34px"><label class="cb-hit"><input class="cb" id="v2-select-all" type="checkbox" aria-label="全选"></label></th>
-                <th scope="col" class="sortable" data-sort="name" role="button" tabindex="0" aria-label="按名称排序">名称<span class="sort-mark" id="v2-sort-name"></span></th>
+                <th scope="col" class="sortable" data-sort="name" tabindex="0" aria-label="按名称排序">名称<span class="sort-mark" id="v2-sort-name"></span></th>
                 <th scope="col" style="width:110px">卷</th>
-                <th scope="col" style="width:96px" class="r sortable" data-sort="size" role="button" tabindex="0" aria-label="按大小排序">大小<span class="sort-mark" id="v2-sort-size"></span></th>
-                <th scope="col" style="width:150px" class="sortable" data-sort="time" role="button" tabindex="0" aria-label="按修改时间排序">修改时间<span class="sort-mark" id="v2-sort-time"></span></th>
+                <th scope="col" style="width:96px" class="r sortable" data-sort="size" tabindex="0" aria-label="按大小排序">大小<span class="sort-mark" id="v2-sort-size"></span></th>
+                <th scope="col" style="width:150px" class="sortable" data-sort="time" tabindex="0" aria-label="按修改时间排序">修改时间<span class="sort-mark" id="v2-sort-time"></span></th>
                 <th scope="col" style="width:70px">校验</th><th scope="col" style="width:150px"></th></tr>
             </thead>
             <tbody id="v2-file-body"></tbody>
@@ -177,7 +177,7 @@
             <div class="cspane" data-cspane="tasks">
               <div class="toolbar" style="margin-bottom:10px">
                 <b>云端任务</b>
-                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" style="width:200px">
+                <input id="v2-cs-tasks-q" placeholder="关键字（文件名/ID/URL）" aria-label="筛选云端任务" data-page-search style="width:200px">
                 <select id="v2-cs-tasks-sort" aria-label="排序">
                   <option value="updated">按更新时间</option>
                   <option value="size">按大小</option>

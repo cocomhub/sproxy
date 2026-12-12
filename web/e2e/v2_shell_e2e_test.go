@@ -6570,7 +6570,10 @@ func TestV2Truth_StaleInspectorLoadDoesNotOverwriteNewer(t *testing.T) {
 		};
 		document.querySelector('[data-drtab=meta]').click();      // 第 1 次 GET（挂起）
 		await wait(300);
-		document.getElementById('v2-meta-edit').value = '{"code":"NEW"}';
+		// 必须像真实用户一样**先输入**（触发 input ⇒ 保存才可用；未改动时保存是禁用的）。
+		const ed = document.getElementById('v2-meta-edit');
+		ed.value = '{"code":"NEW"}';
+		ed.dispatchEvent(new Event('input', { bubbles: true }));
 		document.getElementById('v2-meta-save').click();          // 第 2 次 GET（挂起）
 		await wait(400);
 		if (pending.length < 2) { window.v2api.json = orig; return JSON.stringify({ error: 'expect 2 pending GET, got ' + pending.length }); }

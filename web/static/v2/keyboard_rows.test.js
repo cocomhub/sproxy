@@ -47,10 +47,12 @@ test('↑/↓ 与 Home/End 走同一套行导航，且只在已有键盘行时�
 });
 
 test('回收站与事项表都有行光标语义（不再「别的页有效、这页静默失效」）', () => {
-  assert.match(kb, /if \(h\.indexOf\('#\/trash'\) === 0\) \{ return document\.querySelectorAll\('#v2-trash-body tr\[data-name\]'\); \}/);
-  assert.match(kb, /if \(h\.indexOf\('#\/console\/issues'\) === 0\)/);
-  // 键处理器的作用域必须同步包含这两页（否则 activeRows 有行、按键却不进分支）。
-  assert.match(kb, /hNow\.indexOf\('#\/console\/issues'\) === 0 \|\| hNow\.indexOf\('#\/trash'\) === 0/);
+  // 2026-12-12：路由 → 行集合收敛到 listSpec()（与全选/批量删除的能力声明同源）。
+  assert.match(kb, /#\/trash[\s\S]{0,80}rows: '#v2-trash-body tr\[data-name\]'/);
+  assert.match(kb, /#\/console\/issues[\s\S]{0,80}rows: '#v2-cs-issues tr\[data-issue-id\]'/);
+  // 键处理器的作用域必须同步包含这两页（否则 activeRows 有行、按键却不进分支）：
+  // 现在统一由 `spec.rows` 决定，键处理与行集合共用同一份声明。
+  assert.match(kb, /if \(spec\.rows\) \{/);
   // 回收站行要带键与可读标签。
   assert.match(trash, /tr\.setAttribute\('data-name', e\.rel \|\| e\.name \|\| ''\);/);
   assert.match(trash, /tr\.setAttribute\('data-row-label',/);
