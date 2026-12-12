@@ -134,3 +134,32 @@ func TestPrintTransferStats_NilSafeAndJSON(t *testing.T) {
 		t.Fatalf("统计不应写 stderr：%q", errOut.String())
 	}
 }
+
+// TestNewProgressPrinterFor_JSONToStderr 锁定**字节进度渲染器**也遵守 `--json` 纯净契约：
+// 单文件 `download --json` 首行此前是 `下载 100.0% (6 B/6 B)` ⇒ `json.load` 失败（真机 2026-12-11）。
+func TestNewProgressPrinterFor_JSONToStderr(t *testing.T) {
+	t.Parallel()
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatalf("set json: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	ios := cli.IOStreams{Out: &out, ErrOut: &errOut}
+	pr := newProgressPrinterFor(cmd, ios)
+	pr.Report("下载 x", 100, 100)
+	if out.Len() != 0 {
+		t.Fatalf("--json 时进度不得写 stdout：%q", out.String())
+	}
+	if errOut.Len() == 0 {
+		t.Fatal("--json 时进度应写 stderr")
+	}
+	// 非 --json：仍写 stdout。
+	plain := &cobra.Command{}
+	plain.Flags().Bool("json", false, "")
+	pr2 := newProgressPrinterFor(plain, ios)
+	pr2.Report("下载 y", 50, 100)
+	if out.Len() == 0 {
+		t.Fatal("非 --json 时进度应写 stdout")
+	}
+}

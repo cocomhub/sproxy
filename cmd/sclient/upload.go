@@ -152,7 +152,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	opts := uploadOptions{metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
 
 	// 传输进度（GB 级文件此前零输出直到结束）：client 的分块回调 → 限频渲染器。
-	pr := newProgressPrinter(ios.Out)
+	pr := newProgressPrinterFor(cmd, ios)
 	svc.SetProgress(pr.Report)
 	defer pr.Finish()
 
