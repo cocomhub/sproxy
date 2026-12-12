@@ -89,3 +89,40 @@ func LocateExplicitVolume(
 	}
 	return t, v.Name, true
 }
+
+// LocateForRead 是「读/删/改名路径的卷定位（带可选显式卷过滤）」的**唯一实现**。
+//
+// 收敛（2026-12-12）：此前 `pkg/server`（`Handlers.locateForRead`）与 `pkg/files`
+// （`Service.locateForRead`）各有一份**同构 glue** —— 归一 owner → 显式卷分支（经
+// `LocateExplicitVolume`）→ 否则全视图定位。两者只差「注入的访问器」，靠
+// `helper_impl_drift_test.go` 的源码级等价守卫维持同步（门禁代替收敛 = 反模式）。
+//
+// 语义：
+//   - `explicitVol` 非空 ⇒ 只在该卷定位；未装配卷集合 / 未知卷名 / ACL 不放行 / 探针未命中
+//     ⇒ `(Resolution{}, false)`（fail-closed，调用方按 404，不泄露卷是否存在）；
+//   - `explicitVol` 空 ⇒ 交给 `fullView`（全视图定位；`nil` ⇒ 未命中）。
+//
+// 三个依赖都由调用方注入（本包不持有装配态）：`vs` 卷集合只读视图、`tenantOf` 取卷上租户、
+// `fullView` 全视图定位（`pkg/server` 传 `volumeResolver().Locate`，`pkg/files` 传接缝实现）。
+func LocateForRead(
+	vs VolumeSetRootLookup,
+	tenantOf func(volName, owner string) *storage.Tenant,
+	fullView func(owner, rel string) (Resolution, bool),
+	owner, rel, explicitVol string,
+) (Resolution, bool) {
+	owner = storage.NormalizeOwner(owner)
+	if explicitVol != "" {
+		if vs == nil {
+			return Resolution{}, false
+		}
+		tnt, volName, ok := LocateExplicitVolume(vs, owner, rel, explicitVol, tenantOf)
+		if !ok {
+			return Resolution{}, false
+		}
+		return Resolution{VolumeName: volName, Tenant: tnt}, true
+	}
+	if fullView == nil {
+		return Resolution{}, false
+	}
+	return fullView(owner, rel)
+}

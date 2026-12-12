@@ -214,3 +214,34 @@ func TestChecksumImpls_DelegateToSharedReader(t *testing.T) {
 		}
 	}
 }
+
+// TestLocateForRead_DelegatesToVolume 守卫一条**委托契约**（原先是"两份实现等价"门禁）：
+// 「读路径卷定位」的唯一实现在 `pkg/volume.LocateForRead`（2026-12-12 收敛）。
+//
+// 为什么守：`pkg/server` 与 `pkg/files` 两侧此前各有一份同构 glue（归一 → 显式卷分支 →
+// 全视图定位），只差注入的访问器，靠源码级等价门禁维持同步——**门禁代替收敛是反模式**：
+// 任一侧新增一条边界（如「显式卷为空但 owner 非法时短路」）都会让两侧 404 语义分叉。
+// 现在两侧都必须**只委托**，重新内联本地实现即红。
+func TestLocateForRead_DelegatesToVolume(t *testing.T) {
+	for _, tc := range []struct{ path, recv string }{
+		{"pkg/server/volumes.go", "locateForRead"},
+		{"pkg/files/service.go", "locateForRead"},
+	} {
+		body := funcBody(t, readRepoFile(t, tc.path), tc.recv)
+		if !strings.Contains(body, "volume.LocateForRead(") {
+			t.Errorf("%s 的 %s 未委托 volume.LocateForRead（单源被破坏）：\n%s", tc.path, tc.recv, body)
+		}
+		// **加严**：委托必须是无分支的单条 return —— 一旦本地再写 `if explicitVol` 分支，
+		// 两侧语义就会重新分叉（这正是原先「等价门禁」存在的原因）。
+		for line := range strings.SplitSeq(body, "\n") {
+			code := strings.TrimSpace(line)
+			if code == "" || strings.HasPrefix(code, "//") {
+				continue
+			}
+			if strings.HasPrefix(code, "if ") || strings.HasPrefix(code, "switch ") {
+				t.Errorf("%s 的 %s 出现本地分支 %q —— 必须只委托 volume.LocateForRead：\n%s",
+					tc.path, tc.recv, code, body)
+			}
+		}
+	}
+}
