@@ -13,11 +13,14 @@ const table = fs.readFileSync(path.join(__dirname, 'cloud-table.js'), 'utf8');
 
 test('activeRows 按当前页返回行集合（任务页用 data-task-id）', () => {
   assert.match(kb, /function activeRows\(\)/);
-  // 任务表已迁到传输页（2026-12-09 片 4）：行导航在 `#/transfer` 生效。
-  assert.match(kb, /if \(h\.indexOf\('#\/transfer'\) === 0\) \{ return document\.querySelectorAll\('#v2-cs-tasks tr\[data-task-id\]'\); \}/);
-  // 事项表（2026-12-11）：25 行 × 2 个按钮 ⇒ 同一套行导航，别再靠 Tab 逐个摸。
-  assert.match(kb, /if \(h\.indexOf\('#\/console\/issues'\) === 0\) \{ return document\.querySelectorAll\('#v2-cs-issues tr\[data-issue-id\]'\); \}/);
-  assert.match(kb, /return document\.querySelectorAll\('#v2-file-body tr\[data-name\]'\);/);
+  // 2026-12-12：路由 → 行集合的映射收敛到 **listSpec()**（与全选/批量删除的能力声明同源），
+  // activeRows 只做一次查询。行集合本身仍要覆盖 任务/事项/回收站/文件。
+  assert.match(kb, /function listSpec\(\)/);
+  assert.match(kb, /#\/transfer[\s\S]{0,80}rows: '#v2-cs-tasks tr\[data-task-id\]'/);
+  assert.match(kb, /#\/console\/issues[\s\S]{0,80}rows: '#v2-cs-issues tr\[data-issue-id\]'/);
+  assert.match(kb, /#\/trash[\s\S]{0,80}rows: '#v2-trash-body tr\[data-name\]'/);
+  assert.match(kb, /rows: '#v2-file-body tr\[data-name\]'/);
+  assert.match(kb, /var spec = listSpec\(\);\s*\n\s*return spec\.rows \? document\.querySelectorAll\(spec\.rows\) : \[\];/);
 });
 
 test('focusedRow / rowLabel 通用（不再写死 data-name）', () => {
@@ -52,9 +55,12 @@ test('Enter 在任务页打开详情（data-task-detail 标记）', () => {
   assert.match(table, /if \(t && t\.id\) \{ tr\.setAttribute\('data-task-id', String\(t\.id\)\); \}/);
 });
 
-test('快捷键作用域包含任务页（列表页判定收敛为 onList）', () => {
-  // 2026-12-11：文件页 / 传输页 / 事项页 / 回收站统一走 onList 判定，
+test('快捷键作用域包含任务页（列表页判定收敛为 listSpec）', () => {
+  // 2026-12-11：文件页 / 传输页 / 事项页 / 回收站统一走一处判定，
   // 避免「activeRows 有行、按键却不进分支」的静默失效。
-  assert.match(kb, /var onList = hNow\.indexOf\('#\/files'\) === 0 \|\| hNow\.indexOf\('#\/transfer'\) === 0/);
-  assert.match(kb, /if \(onList\) \{/);
+  // 2026-12-12：判定从 `onList` 布尔升级为 `listSpec()`（同时声明全选/批量删除目标），
+  // 键处理必须用**同一个** spec，不得再各写一份路由判断。
+  assert.match(kb, /var spec = listSpec\(\);/);
+  assert.match(kb, /if \(spec\.rows\) \{/);
+  assert.ok(!/var onList =/.test(kb), '不得再保留第二份 onList 判定');
 });

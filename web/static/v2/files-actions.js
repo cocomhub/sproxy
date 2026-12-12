@@ -881,6 +881,14 @@
         moreWrap.classList.add('open');
         syncExpanded();
         focusItem(e.key === 'ArrowDown' ? 0 : -1);
+        // 没勾选文件时三项全禁用 ⇒ 菜单里**一个可聚焦项都没有**，焦点只能留在 toggle 上。
+        // 只把菜单展开而不解释，键盘/读屏用户会以为「按了没反应」（实测 2026-12-12）。
+        if (!menuItems().length) {
+          var domA = (typeof window !== 'undefined') ? window.v2dom : null;
+          var IA = (typeof window !== 'undefined') ? window.v2i18n : null;
+          var msg = '菜单里没有可用项（先勾选文件）';
+          if (domA && domA.announce) { domA.announce((IA && IA.tp) ? IA.tp(msg) : msg); }
+        }
       });
       // 菜单内的方向键 / Home / End。
       moreWrap.addEventListener('keydown', function (e) {

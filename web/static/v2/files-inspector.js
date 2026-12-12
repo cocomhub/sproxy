@@ -76,7 +76,7 @@
    * `focusTab`（2026-12-10）：页签是 ARIA tablist ⇒ **只有当前页签 tabindex=0**（roving tabindex），
    * 方向键切换时必须把焦点一起搬过去 —— 否则焦点留在旧页签上，读屏读到的仍是旧状态。
    */
-  function showTab(tab, focusTab) {
+  function showTab(tab, focusTab, quiet) {
     state.tab = tab;
     Array.prototype.forEach.call(document.querySelectorAll('[data-drtab]'), function (b) {
       var on = b.getAttribute('data-drtab') === tab;
@@ -90,6 +90,11 @@
     if (tab === 'meta' && !state.loaded.meta) { loadMeta(); }
     if (tab === 'ver' && !state.loaded.ver) { loadVersions(); }
     if (tab === 'share' && !state.loaded.share) { loadShares(); }
+    // 页签切换同样是整块替换：`aria-selected` 变了、面板内容换了，但不播报时
+    // 键盘用户按 ←/→ 只能靠视觉发现（实测 2026-12-12 无播报）。
+    var tabBtn = document.querySelector('[data-drtab="' + tab + '"]');
+    var tabLabel = tabBtn ? (tabBtn.textContent || '').replace(/\s+/g, ' ').trim() : tab;
+    if (!quiet) { announcePane('已切换到 {{tab}}', { tab: tabLabel }); }
   }
 
   function kv(dl, rows) {
@@ -139,9 +144,36 @@
     box.textContent = text;
   }
 
+  /** announcePane 播报（整句模板 + 命名占位符；v2i18n/v2dom 未就绪时静默跳过）。 */
+  function announcePane(tpl, params) {
+    var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (!dom || !dom.announce) { return; }
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    dom.announce((I && I.tp) ? I.tp(tpl, params) : tpl);
+  }
+
   function clearPane(id) {
     var box = el(id);
     if (box) { box.hidden = true; box.textContent = ''; }
+  }
+
+  /**
+   * syncMetaSave 让「保存」按钮反映**有没有改动**。
+   *
+   * 缺陷（2026-12-12 实测）：按钮恒可点。对**没有 extra 的文件**，Meta 编辑器初始就是空的，
+   * 直接点「保存」得到的是「extra 不能为空」—— 用户什么都没动，却被当成「把内容清空了」。
+   * 现在：未改动 ⇒ 禁用（`title` 说明原因，禁用态自解释）；改动后清空才由校验报「不能为空」。
+   */
+  function syncMetaSave() {
+    var save = el('v2-meta-save');
+    if (!save) { return; }
+    var dirty = metaEdits.dirty();
+    save.disabled = !dirty;
+    if (dirty) {
+      save.removeAttribute('title');
+    } else {
+      save.setAttribute('title', '没有需要保存的修改');
+    }
   }
 
   /** 保存 extra：mode merge/replace/delete；删除模式只取键名。 */
@@ -180,6 +212,7 @@
       metaEdits.reset();
       state.metaPrefilled = false;
       var ed = el('v2-meta-edit'); if (ed) { ed.value = ''; }
+      syncMetaSave();
       loadMeta();
     }).catch(function (e) { setPane('v2-meta-state', 'error', errText(e, '保存'), errTech(e), editor); });
   }
@@ -206,11 +239,13 @@
           state.metaPrefilled = true;
           try { editor.value = JSON.stringify(extra || {}, null, 2); } catch (e) { editor.value = '{}'; }
         }
+        syncMetaSave();   // 回填/失败后都要重算「保存」是否可用（基线 = 编辑器当前内容）
       })
       .catch(function (err) {
         if (tok.stale()) { return; }
         pre.textContent = '—';
         setPane('v2-meta-state', 'error', errText(err, 'Meta 加载'), errTech(err));
+        syncMetaSave();
       });
   }
 
@@ -451,6 +486,7 @@
     var ed = el('v2-meta-edit');
     if (ed) { ed.value = ''; }
     metaEdits.reset(); // 换文件 = 换编辑目标，上一份的「已改动」不得继承
+    syncMetaSave();
     state.metaPrefilled = false;
     var drawer = el('v2-drawer');
     if (!drawer) { return; }
@@ -461,7 +497,7 @@
     titleEl.title = name;
     titleEl.setAttribute('data-i18n-skip', ''); // 文件名是数据
     renderInfo();
-    showTab('info');
+    showTab('info', false, true);   // 打开时只播「详情已打开」，不重复播页签名
     clearPane('v2-meta-state');
     drawer.classList.add('show');
     // 关闭态带 `inert`（见 index.html）：**先解除**，否则下面的 trap/focus 全被忽略。
@@ -485,6 +521,9 @@
       if (firstClose) { firstClose.focus(); }
     }
     document.body.classList.add('dr-open');
+    // 「整块内容替换」必须播报：抽屉打开时焦点被移到关闭按钮，但读屏只说「关闭 按钮」，
+    // 用户并不知道打开了**哪个文件**的详情（实测 2026-12-12 无任何播报）。
+    announcePane('文件详情已打开：{{name}}', { name: name });
   }
 
   /**
@@ -510,6 +549,7 @@
       return;
     }
     metaEdits.reset();
+    syncMetaSave();
     if (state.releaseTrap) { state.releaseTrap(); state.releaseTrap = null; }
     drawer.classList.remove('show');
     drawer.setAttribute('aria-hidden', 'true');
@@ -552,7 +592,10 @@
     if (save) { save.addEventListener('click', saveMeta); }
     // 用户一动手就置 dirty：此后任何迟到的 loadMeta 都不得覆盖输入（见 v2dirty.allowPrefill）。
     var metaEd = el('v2-meta-edit');
-    if (metaEd) { metaEd.addEventListener('input', function () { metaEdits.mark(); }); }
+    if (metaEd) {
+      metaEd.addEventListener('input', function () { metaEdits.mark(); syncMetaSave(); });
+    }
+    syncMetaSave();   // 初始态：没有改动 ⇒ 保存禁用（此前对空文件点保存会报「extra 不能为空」）
     // 「创建分享」= **创建实体 + 真实副作用**（每次点击生成一条可访问链接）：连点会建出多条分享，
     // 用户只能逐条撤销。按钮在途期间禁用并显示「创建中…」。
     el('v2-share-create').addEventListener('click',

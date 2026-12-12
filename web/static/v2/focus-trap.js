@@ -39,6 +39,11 @@
     var all = Array.prototype.slice.call(el.querySelectorAll(FOCUSABLE));
     return all.filter(function (n) {
       if (n.hidden) { return false; }
+      // `tabindex="-1"` = **只可编程聚焦、不进 Tab 序列**（例如命令面板的 option 行：
+      // 焦点应留在 combobox 输入框，靠 ↑↓ + aria-activedescendant 移动高亮）。
+      // 此前只对 `[tabindex]` 选择器排除了 -1，而 `<button tabindex="-1">` 仍被
+      // `button:not([disabled])` 选中 ⇒ 陷阱把 Tab 送进 21 条命令（实测 2026-12-12）。
+      if (n.getAttribute && n.getAttribute('tabindex') === '-1') { return false; }
       if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { return false; }
       // 用 offsetParent 判断可见性（display:none 及其祖先为 none ⇒ null）；
       // position:fixed 的元素 offsetParent 也是 null ⇒ 额外用 getClientRects 兜底。

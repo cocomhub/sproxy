@@ -173,6 +173,9 @@
       row.type = 'button';
       row.className = 'cmdk-item' + (i === palette.index ? ' active' : '');
       row.setAttribute('role', 'option');
+      // combobox 模式：焦点始终在输入框，选项**不进 Tab 序列**（靠 ↑↓ + aria-activedescendant）。
+      // 此前 21 条命令 = 21 次 Tab 才能走出去（实测 2026-12-12）。
+      row.tabIndex = -1;
       // 每行必须有稳定 id，`aria-activedescendant` 才能指向它（combobox 标准模式）。
       row.id = 'v2-cmdk-opt-' + i;
       row.setAttribute('aria-selected', i === palette.index ? 'true' : 'false');
@@ -287,13 +290,14 @@
     { keys: 'Alt+1 … 9', desc: '直接跳转到第 N 个分区' },
     { keys: 'Alt+← / →', desc: '切换到上一个 / 下一个分区' },
     { keys: 'g f / t / r / c / s', desc: '跳到 文件 / 传输 / 回收站 / 控制台 / 系统' },
-    { keys: '/', desc: '聚焦搜索框（文件页）' },
+    { keys: '/', desc: '聚焦当前页的搜索/筛选框（文件 / 传输）' },
     { keys: 'j / k / ↑ / ↓', desc: '列表下一行 / 上一行' },
     { keys: 'Home / End', desc: '跳到列表首行 / 末行' },
-    { keys: 'x', desc: '选中/取消选中当前行' },
+    { keys: 'x', desc: '选中/取消选中当前行（文件 / 任务）' },
     { keys: 'Enter', desc: '当前行的主操作（进入目录 / 预览 / 任务详情 / 复制诊断 / 恢复）' },
-    { keys: '⌘A / Ctrl+A', desc: '全选当前已加载的文件（文件页）' },
-    { keys: 'Delete', desc: '删除所选文件（需确认；文件页）' },
+    { keys: '⌘A / Ctrl+A', desc: '全选当前页（文件 / 任务）' },
+    { keys: 'Delete', desc: '删除所选文件（需确认；仅文件页）' },
+    { keys: '← / → / Home / End', desc: '文件详情抽屉的页签切换（页签聚焦时）' },
     { keys: '?', desc: '本帮助' },
     { keys: 'Esc', desc: '关闭面板/帮助/预览' }
   ];
@@ -338,23 +342,44 @@
   }
 
   /**
-   * activeRows 返回**当前页面**可键盘导航的行。
+   * listSpec 返回当前路由的「列表能力」：行集合 + 全选/批量删除的**目标控件 id**。
    *
-   * 2026-12-07（键盘体验）：此前只有文件页支持 `j/k/x`；控制台任务表只能 Tab（50 行 × 3~4 个按钮
-   * = 上百次 Tab）。这里把同一套行导航扩到任务表（`tr[data-task-id]`），两个页面语义一致。
+   * 为什么必须按路由分能力（2026-12-12 浏览器实测，两条真缺陷）：
+   *  - 进入回收站按 **Ctrl+A** ⇒ 勾中的是**隐藏的文件表全选**、还播报「已全选」（回收站只有 1 行）；
+   *  - 进入回收站按 **Delete** ⇒ 弹出「删除所选？」——删的却是文件页里选中的文件
+   *    （用户在回收站页的直觉是「删回收站里的这一项」）。
+   * 根因是旧代码只判断「是不是列表」，目标恒指文件表。现在**目标由当前路由声明**，
+   * 没有该能力的页直接不做（Ctrl+A 交还浏览器默认、Delete 不拦）。
+   *
+   * @returns {{rows: string, selectAll: (string|null), batchDelete: (string|null), scope: string}}
+   */
+  function listSpec() {
+    var h = (typeof window !== 'undefined' && window.location.hash) ? window.location.hash : '';
+    // 任务表已迁到「传输」页（2026-12-09 片 4）；它有全选但**没有**批量删除语义。
+    if (h.indexOf('#/transfer') === 0) {
+      return { rows: '#v2-cs-tasks tr[data-task-id]', selectAll: 'v2-cs-tasks-all', batchDelete: null, scope: 'tasks' };
+    }
+    // 事项表（2026-12-11）：25 行 × 2 个按钮 = 50 次 Tab 才能摸到某一行 ⇒ 与文件/任务同一套行导航。
+    if (h.indexOf('#/console/issues') === 0) {
+      return { rows: '#v2-cs-issues tr[data-issue-id]', selectAll: null, batchDelete: null, scope: 'issues' };
+    }
+    // 回收站（2026-12-11）：此前 `#/trash` 落到文件表分支，而文件表在这一页是隐藏的 ⇒ `j` 静默无效。
+    if (h.indexOf('#/trash') === 0) {
+      return { rows: '#v2-trash-body tr[data-name]', selectAll: null, batchDelete: null, scope: 'trash' };
+    }
+    // 其它控制台分区没有行光标语义。
+    if (h.indexOf('#/console') === 0) { return { rows: '', selectAll: null, batchDelete: null, scope: 'none' }; }
+    return { rows: '#v2-file-body tr[data-name]', selectAll: 'v2-select-all', batchDelete: 'v2-batch-delete', scope: 'files' };
+  }
+
+  /**
+   * activeRows 返回**当前页面**可键盘导航的行（行集合与能力判定共用 listSpec，不再两处各写一份）。
    *
    * @returns {NodeListOf<HTMLTableRowElement>|Array}
    */
   function activeRows() {
-    var h = window.location.hash || '';
-    // 任务表已迁到「传输」页（2026-12-09 片 4），行导航在同一处生效。
-    if (h.indexOf('#/transfer') === 0) { return document.querySelectorAll('#v2-cs-tasks tr[data-task-id]'); }
-    // 事项表（2026-12-11）：25 行 × 2 个按钮 = 50 次 Tab 才能摸到某一行 ⇒ 与文件/任务同一套行导航。
-    if (h.indexOf('#/console/issues') === 0) { return document.querySelectorAll('#v2-cs-issues tr[data-issue-id]'); }
-    // 回收站（2026-12-11）：此前 `#/trash` 落到文件表分支，而文件表在这一页是隐藏的 ⇒ `j` 静默无效。
-    if (h.indexOf('#/trash') === 0) { return document.querySelectorAll('#v2-trash-body tr[data-name]'); }
-    if (h.indexOf('#/console') === 0) { return []; }   // 其它控制台分区没有行光标语义
-    return document.querySelectorAll('#v2-file-body tr[data-name]');
+    var spec = listSpec();
+    return spec.rows ? document.querySelectorAll(spec.rows) : [];
   }
 
   /** rowLabel 取行的可读名（任务用文件名/ID，文件用文件名）。 */
@@ -413,7 +438,12 @@
     var row = focusedRow();
     if (!row) { return; }
     var cb = row.querySelector('.cb');
-    if (!cb) { return; }
+    if (!cb) {
+      // 回收站/事项表**没有选择语义**：此前按 x 毫无反应（实测 2026-12-12），
+      // 用户只会以为界面卡住 —— 明确说清「这页不支持」。
+      say('当前列表不支持选择');
+      return;
+    }
     cb.checked = !cb.checked;
     cb.dispatchEvent(new Event('change', { bubbles: true }));
     announce((cb.checked ? '已选择 ' : '已取消选择 ') + rowLabel(row));
@@ -486,7 +516,25 @@
     selectSectionByIndex(nextIndex(cur, order.length, delta));
   }
 
+  /**
+   * focusSearch 聚焦「当前页的搜索/筛选框」。
+   *
+   * 此前 `/` 一律跳到文件页搜索框 —— 但传输页明明有自己的任务筛选框（`#v2-cs-tasks-q`），
+   * 在传输页按 `/` 却被**踢到另一个页面**（2026-12-12 实测）。约定：页面用
+   * `data-page-search` 声明自己的搜索框，`/` 就近聚焦；没有声明的页回落文件页搜索。
+   */
   function focusSearch() {
+    var local = null;
+    var nodes = document.querySelectorAll('[data-page-search]');
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (nodes[i].getClientRects().length > 0) { local = nodes[i]; break; }
+    }
+    if (local) {
+      local.focus();
+      if (local.select) { local.select(); }
+      say('已聚焦筛选框');
+      return;
+    }
     if ((window.location.hash || '').indexOf('#/files') !== 0) { goRoute('files'); }
     setTimeout(function () {
       var s = el('v2-search');
@@ -536,28 +584,25 @@
       var target = map[String(ev.key).toLowerCase()];
       if (target) { ev.preventDefault(); pendingG = 0; goRoute(target); return; }
     }
-    var hNow = window.location.hash || '';
-    // 有「行光标语义」的三张表：文件页 / 传输页任务表 / 控制台事项表（2026-12-11 加后者）。
-    var onList = hNow.indexOf('#/files') === 0 || hNow.indexOf('#/transfer') === 0 ||
-      hNow.indexOf('#/console/issues') === 0 || hNow.indexOf('#/trash') === 0;
-    if (onList) {
-      // Ctrl/Cmd+A 全选：**按当前路由**选对目标表。
-      // 缺陷（2026-12-10 实测）：任务表搬到传输页后，这里仍只认文件表的 `#v2-select-all`
-      // ⇒ 在传输页按 Ctrl+A 会勾中**隐藏的文件表**并播报「已全选」，任务一个都没选。
-      var onTransfer = hNow.indexOf('#/transfer') === 0;
+    var spec = listSpec();
+    if (spec.rows) {
+      // Ctrl/Cmd+A 全选：目标控件由**当前路由**声明（`listSpec().selectAll`）。
+      // 历史缺陷：2026-12-10 在传输页勾中隐藏的文件表；2026-12-12 在回收站/事项页
+      // 仍勾隐藏文件表并播报「已全选」⇒ 现在没有该能力的页**不拦**（交还浏览器默认）。
       if (mod && (ev.key === 'a' || ev.key === 'A')) {
-        var all = document.getElementById(onTransfer ? 'v2-cs-tasks-all' : 'v2-select-all');
+        var all = spec.selectAll ? document.getElementById(spec.selectAll) : null;
         if (all) {
           ev.preventDefault();
           all.checked = true;
           all.dispatchEvent(new Event('change', { bubbles: true }));
-          announce(onTransfer ? '已全选当前页任务' : '已全选');
+          announce(spec.scope === 'tasks' ? '已全选当前页任务' : '已全选');
         }
         return;
       }
-      // Delete/Backspace 只在文件页生效：任务没有「删除所选」的批量语义（行内是删除记录/删除产物）。
-      if (!onTransfer && (ev.key === 'Delete' || ev.key === 'Backspace')) {
-        var batch = document.getElementById('v2-batch-delete');
+      // Delete/Backspace 只在**声明了批量删除**的页生效（当前仅文件页）：
+      // 任务/回收站/事项都没有「删除所选」语义，此前会误触发文件页的「删除所选」。
+      if (spec.batchDelete && (ev.key === 'Delete' || ev.key === 'Backspace')) {
+        var batch = document.getElementById(spec.batchDelete);
         if (batch && !batch.disabled) {
           ev.preventDefault();
           batch.click();

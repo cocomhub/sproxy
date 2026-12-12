@@ -715,6 +715,17 @@
     state.order = next.order;
     writeSort();
     state.resetScroll = true;
+    // 排序是「整块内容替换」：列表顺序变了、`aria-sort` 也变了，但**没有任何播报**时
+    // 读屏用户按 Enter 后听不到任何变化（实测 2026-12-12）⇒ 明确播报当前排序。
+    var COL = { name: '名称', size: '大小', time: '修改时间' };
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    var col = COL[field] || field || '';
+    // 列名要**先按当前语言翻译**再填进模板：英文模式下 `tp('已按{{col}}升序排序')` 只翻译整句，
+    // 占位符里的中文列名会原样留下（「Sorted by 大小」）。
+    if (I && I.tp) { col = I.tp(col); }
+    var tpl = next.order === 'desc' ? '已按{{col}}降序排序' : '已按{{col}}升序排序';
+    var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (dom && dom.announce) { dom.announce((I && I.tp) ? I.tp(tpl, { col: col }) : tpl); }
     load();
   }
 
