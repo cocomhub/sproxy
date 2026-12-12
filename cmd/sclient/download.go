@@ -445,7 +445,24 @@ type localTarget struct {
 }
 
 // planLocalTargets 递归列举远端目录并建本地目录，返回待下载文件清单（保留相对结构）。
+// planConcurrency 是递归规划阶段的**目录列举并发上限**。
+//
+// 为什么限 4（2026-12-11）：单次 `List` 是一次网络往返（外部卷 0.3–2.5s），深目录树此前
+// **串行**遍历 ⇒ 耗时 = 目录数 × 往返。并发 4 在真机（baidupcs）未触发限流，同时避免
+// 对网盘/外部卷发起过量并发列举。
+const planConcurrency = 4
+
+// planLocalTargets 递归列举远端目录并建本地目录，返回待下载文件清单（保留相对结构）。
+//
+// 并发化（2026-12-11）：子目录并行列举（上限 planConcurrency），结果**按目录条目的原始顺序**
+// 合并 ⇒ 输出稳定（与并发度无关）。
 func planLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir string) ([]localTarget, error) {
+	sem := make(chan struct{}, planConcurrency)
+	return planLocalTargetsUnder(ctx, svc, remoteDir, localDir, sem)
+}
+
+// planLocalTargetsUnder 是 planLocalTargets 的递归体（sem 在整棵树内共享）。
+func planLocalTargetsUnder(ctx context.Context, svc remoteTree, remoteDir, localDir string, sem chan struct{}) ([]localTarget, error) {
 	entries, err := svc.List(ctx, remoteDir)
 	if err != nil {
 		return nil, fmt.Errorf("列出远端目录 %s: %w", remoteDir, err)
@@ -453,19 +470,42 @@ func planLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir s
 	if merr := os.MkdirAll(localDir, 0o755); merr != nil {
 		return nil, fmt.Errorf("创建本地目录 %s: %w", localDir, merr)
 	}
-	var out []localTarget
-	for _, e := range entries {
+	// slots[i] 保存第 i 个条目的结果（文件 1 项 / 目录 N 项），最后按原顺序合并。
+	slots := make([][]localTarget, len(entries))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	for i, e := range entries {
 		rp := path.Join(remoteDir, e.Name)
 		lp := filepath.Join(localDir, filepath.FromSlash(e.Name))
-		if e.IsDir {
-			sub, serr := planLocalTargets(ctx, svc, rp, lp)
-			if serr != nil {
-				return nil, serr
-			}
-			out = append(out, sub...)
+		if !e.IsDir {
+			slots[i] = []localTarget{{remote: rp, local: lp}}
 			continue
 		}
-		out = append(out, localTarget{remote: rp, local: lp})
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, rp, lp string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			sub, serr := planLocalTargetsUnder(ctx, svc, rp, lp, sem)
+			if serr != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = serr
+				}
+				mu.Unlock()
+				return
+			}
+			slots[i] = sub
+		}(i, rp, lp)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	out := make([]localTarget, 0, len(entries))
+	for _, s := range slots {
+		out = append(out, s...)
 	}
 	return out, nil
 }
