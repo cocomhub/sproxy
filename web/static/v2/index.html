@@ -226,8 +226,11 @@
               <div class="card">
                 <div id="v2-cs-tasks-state" class="banner" hidden role="status"></div>
                 <table class="table cards-narrow">
+                  <!-- 任务名必须拿剩余宽度：动作列声明 170px 但按钮 `nowrap` 实际要 ~540px，
+                       auto 布局只能从「任务」列抢 ⇒ 实测 1400px 下任务名只剩 **64px**（竖条状）、
+                       1024px 下 36px 且整表溢出。动作列改 `width:1%`（收缩到内容宽，与事项表同法）。 -->
                   <thead><tr><th scope="col" style="width:34px"><label class="cb-hit"><input class="cb" id="v2-cs-tasks-all" type="checkbox" aria-label="全选当前页任务"></label></th><th scope="col">任务</th><th scope="col" style="width:120px">状态</th><th scope="col" style="width:150px">进度</th>
-                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:170px"></th></tr></thead>
+                    <th scope="col" style="width:90px" class="r">大小</th><th scope="col" style="width:130px">更新</th><th scope="col" style="width:1%"></th></tr></thead>
                   <tbody id="v2-cs-tasks"></tbody>
                 </table>
                 <div class="empty" id="v2-cs-tasks-empty" hidden><b>暂无云端任务</b>
