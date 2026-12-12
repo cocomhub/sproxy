@@ -527,7 +527,7 @@ func discProof(secret, nodeID string) string {
 // registerNodeAndGetSecret 注册一个声明 per-node-secret 能力的节点，返回下发 secret
 // 与 keepAlive（调用方在断言完成后调用以关闭连接）。连接保持打开期间节点在 hub
 // 路由表在线——否则 hub 在连接断开即 RemoveIfOwned 移除节点，后续 disc 注册找不到目标。
-func registerNodeAndGetSecret(t *testing.T, srv *HubServer, nodeID string) (string, func()) {
+func registerNodeAndGetSecret(t *testing.T, rt *MeshRouteTable, srv *HubServer, nodeID string) (string, func()) {
 	t.Helper()
 	dial, serverConn, _ := pipeXfer()
 	ctx := t.Context()
@@ -555,6 +555,10 @@ func registerNodeAndGetSecret(t *testing.T, srv *HubServer, nodeID string) (stri
 	if !strings.HasPrefix(ackStr, prefix) {
 		t.Fatalf("register %s: 期望 REG_OK, got %q", nodeID, ackStr)
 	}
+	// **等节点真正入表**再返回：hub 的顺序是「先回发 REG_OK、再入表」，
+	// 调用方随后可能立刻依赖该节点的 per-node secret（如 disc 身份校验），
+	// 只等 ACK 会偶发「目标节点未注册」（2026-12-09 收敛：此处曾 flake）。
+	waitNodeRegistered(t, rt, NodeID(nodeID))
 	return strings.TrimPrefix(ackStr, prefix), func() { _ = clientConn.Close() }
 }
 
@@ -591,7 +595,7 @@ func TestHubServer_DiscIdentity_ValidProof(t *testing.T) {
 	t.Parallel()
 	rt := NewMeshRouteTable()
 	srv := NewHubServer(rt, NewAuthenticator(testRing()), testutil.DiscardLogger())
-	secret, closeReal := registerNodeAndGetSecret(t, srv, "victim-a")
+	secret, closeReal := registerNodeAndGetSecret(t, rt, srv, "victim-a")
 	defer closeReal()
 	if secret == "" {
 		t.Fatal("victim-a per-node secret 为空")
@@ -670,7 +674,7 @@ func TestHubServer_DiscIdentity_ForgedRejected(t *testing.T) {
 	t.Parallel()
 	rt := NewMeshRouteTable()
 	srv := NewHubServer(rt, NewAuthenticator(testRing()), testutil.DiscardLogger())
-	_, closeReal := registerNodeAndGetSecret(t, srv, "victim-a")
+	_, closeReal := registerNodeAndGetSecret(t, rt, srv, "victim-a")
 	defer closeReal()
 
 	// 伪造证明（冒充 victim-a，但无其 per-node secret）。
