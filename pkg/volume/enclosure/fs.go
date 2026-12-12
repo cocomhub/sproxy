@@ -95,16 +95,17 @@ func (f *FS) ListDirNames(ctx context.Context, p string) ([]syncpkg.Entry, error
 	return syncpkg.ListDirNamesVia(ctx, f.PrefixFS, p, nil)
 }
 
-// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同理，
+// ListDirWithMD5 转发带摘要列举（未实现时回落 ListDir）：与 ListDirNames 同口径 ——
+// 断言目标必须是 **PrefixFS**（它负责键空间映射），否则内层按**未加区域前缀**的键列举
+// ⇒ 读到封装区域之外的同名目录（R66 键空间纪律；2026-12-11 实测复现并修复）。
+//
+// 历史：此处曾「对**内层 FS** 断言（键未映射）」以规避当时 PrefixFS 尚未实现该能力；
+// PrefixFS 现已实现并做映射，该规避变成**键空间缺陷**（区域前缀被跳过）。
+//
 // 装饰器漏转发 ⇒ 消费方退回昂贵路径（baidupcs 逐文件 meta，实测 41.8s vs 0.44s）。
 
 func (f *FS) ListDirWithMD5(ctx context.Context, p string) ([]syncpkg.Entry, error) {
-	// 原实现对**内层 FS** 断言（键未映射），回落本层 ListDir —— 保持既有键语义不变，
-	// 故此处不使用 syncpkg.ListDirWithMD5Via（它会以 PrefixFS 为断言目标）。
-	if ml, ok := syncpkg.AssertMD5Lister(f.FS); ok {
-		return ml.ListDirWithMD5(ctx, p)
-	}
-	return f.ListDir(ctx, p)
+	return syncpkg.ListDirWithMD5Via(ctx, f.PrefixFS, p, nil)
 }
 
 var (
