@@ -48,6 +48,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 	cmd.Flags().Int("concurrency", 0, "下载并发数 (默认 4)")
 	cmd.Flags().String(flagDownloadManifest, "", "批量下载清单（JSONL：{\"remote\":\"...\",\"local\":\"...\"}；本地路径省略则取文件名）")
 	cmd.Flags().Bool(flagWithMeta, false, "下载后把服务端 meta 写成本地侧车 `<output>.spxmeta.json`")
+	cmd.Flags().Bool("skip-existing", false, "本地已存在且**大小与远端一致**时跳过该文件（仅 -r；不重传、不覆盖）")
 	cmd.Flags().Int64("offset", 0, "区间下载起点（字节；需配合 --length，优先于 --chunked）")
 	cmd.Flags().Int64("length", 0, "区间下载长度（字节；>0 启用区间模式，输出到文件或 stdout）")
 	return cmd
