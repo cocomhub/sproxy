@@ -244,7 +244,13 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .btn-sm { height: 26px; padding: 0 8px; font-size: 12px; }
 .btn-danger { background: var(--bad); border-color: transparent; color: #fff; }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
-.table .actions { white-space: nowrap; }
+/* 动作列**允许换行**：按钮 `nowrap` + 数量多（任务行最多 6 个）时，auto 布局会把
+   「任务/名称」列压成竖条 —— 实测 1400px 下任务名只剩 64px、1024px 下 36px 且整表溢出。
+   允许动作列内部折行后，主信息列能拿到应有的宽度（行高略增，可接受）。 */
+.table .actions { white-space: normal; }
+.table td.actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; min-width: 220px; }
+/* 名称列最小宽度：再窄也要能读出文件名/任务名（配合上面的动作列折行）。 */
+.table td.name { min-width: 180px; }
 
 /* 模态层必须在**一切**非模态浮层之上：设置抽屉 71 / 命令面板 71 / 拖拽提示 78 / 上传队列 55。
    此前是 50 ⇒ 从设置抽屉里打开的确认框被抽屉压住，鼠标点不到（e2e 实测「确认改为直接删除」
@@ -507,7 +513,11 @@ body.pv-open, body.dr-open { overflow: hidden; }
 /* ---------- 窄屏：文件表转卡片（≤760px） ----------
    为什么用 CSS 而不是另写一套卡片渲染：同一份 DOM 维护两套视图必然漂移；
    表格语义（thead/th）保留给读屏，视觉上用 `data-label` 前缀把"列名"贴到每个值前。 */
-@media (max-width: 760px) {
+/* 卡片化的断点与「左栏变抽屉」统一为 ≤899px（2026-12-11 实测）：
+   761–899px（iPad 竖屏 768 就在这一段）既不是卡片也不是宽松桌面 —— 云任务表 6 列需要 ~898px，
+   在这一段被迫横向滚动 130px 才看得到「操作」列；而左栏此时已经是抽屉（同一断点），
+   两种「紧凑态」判定不一致只会让中间宽度变成没人测过的缝。 */
+@media (max-width: 899px) {
   .table.cards-narrow { display: block; overflow: visible; }
   .table.cards-narrow thead { display: none; }
   .table.cards-narrow tbody { display: block; }
@@ -542,6 +552,10 @@ body.pv-open, body.dr-open { overflow: hidden; }
   }
   .table.cards-narrow td.r { text-align: left; }
   .table.cards-narrow .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+}
+
+/* 顶栏收紧与「隐藏密度切换」仍只在更窄（≤760px）时生效。 */
+@media (max-width: 760px) {
   .topbar { gap: 6px; padding: 0 12px; }
   .topbar .btn, .topbar .icon-btn { padding: 0 8px; }
   #v2-density-toggle { display: none; }
@@ -573,8 +587,12 @@ body.pv-open, body.dr-open { overflow: hidden; }
 .form-grid .check { flex-direction: row; align-items: center; gap: 8px; }
 .form-grid .check input { height: auto; }
 .kv-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; font-size: 12.5px; }
-.kv-list .kv { display: flex; gap: 8px; }
+/* `min-width: 0` + `overflow-wrap: anywhere`：接入指引里的值常是**一长串**（`sclient --server https://…`、
+   WebDAV URL），此前 flex 子项按内容宽硬撑 ⇒ 平板 768px（两列）下整块横向溢出 55px（实测）。
+   同族规则见 `.table td.clip`（长文本适配宽度而不是撑破容器）。 */
+.kv-list .kv { display: flex; gap: 8px; min-width: 0; }
 .kv-list .kv .k { flex: 0 0 92px; }
+.kv-list .kv > code, .kv-list .kv > span:not(.k) { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .form-grid, .kv-list { grid-template-columns: 1fr; }
   .toolbar input[type="datetime-local"] { width: 100%; }
