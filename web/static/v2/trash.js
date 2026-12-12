@@ -207,7 +207,9 @@
     var count = el('v2-trash-count');
     if (count) {
       count.textContent = vol
-        ? (rows.length + ' / ' + allEntries.length + ' 项（卷 ' + vol + '）')
+        // 整句模板 + 命名占位符：拼接句在英文模式下永不命中词典（实测残留
+        // `1 / 1 项（卷 default）`）。
+        ? tpText('{{n}} / {{total}} 项（卷 {{vol}}）', { n: rows.length, total: allEntries.length, vol: vol })
         : (allEntries.length + ' 项');
     }
     // 行内动作（恢复/彻底删除/清空）会整表重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body）。
@@ -368,6 +370,17 @@
     window.addEventListener('hashchange', maybeInit);
     maybeInit();
   }
+  /** tpText 整句模板 + 命名占位符（v2i18n 缺失时手工替换，便于 node 单测）。 */
+  function tpText(tpl, params) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    if (I && I.tp) { return I.tp(tpl, params); }
+    var out = tpl;
+    Object.keys(params || {}).forEach(function (k) {
+      out = out.replace(new RegExp('\{\{' + k + '\}\}', 'g'), String(params[k]));
+    });
+    return out;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       normalizeEntries: normalizeEntries,

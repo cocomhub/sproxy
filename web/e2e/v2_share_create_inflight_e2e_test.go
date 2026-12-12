@@ -36,11 +36,16 @@ func TestV2_ShareCreateIgnoresDoubleClick(t *testing.T) {
 	release := make(chan struct{})
 	if err := page.Route("**/api/shares", func(route playwright.Route) {
 		if route.Request().Method() != "POST" {
-			// GET 返回「已存在的那条」：创建后面板会 `loadShares()` 重新拉列表，
-			// 链接的唯一呈现处就是这一行（`#v2-share-result` 不再重复同一 URL）。
+			// GET 只在**创建请求真的到达之后**才返回该条：否则列表先出现，会让
+			// 「等列表出现」在 POST 落地前就通过 ⇒ `posts` 断言与请求赛跑
+			// （批量并行时实测依赖 0 条，单跑却绿 —— 经典时序脆）。
+			body := `{"shares":[]}`
+			if atomic.LoadInt32(&posts) > 0 {
+				body = `{"shares":[{"token":"tok1","filename":"a.mp4","downloads":0}]}`
+			}
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
 				Status:  playwright.Int(http.StatusOK),
-				Body:    playwright.String(`{"shares":[{"token":"tok1","filename":"a.mp4","downloads":0}]}`),
+				Body:    playwright.String(body),
 				Headers: map[string]string{"Content-Type": "application/json"},
 			})
 			return

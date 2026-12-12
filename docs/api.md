@@ -1256,7 +1256,12 @@ CLI 对应 `--expect-checksum`、`--fallback-url`（可重复）、`--transfer-o
   默认等待全部终态并输出**成功/失败/未完成**汇总（失败附错误类别），单条失败不中断。
 - `sclient cloud-download list --watch [--interval 5s]`：持续刷新任务列表。
 - 指标：`sproxy_cloud_task_failed_total{reason="<error_class>"}`（source_unreachable / throttled /
-  content_mismatch / target_conflict / disk_full / auth / unknown）。
+  content_mismatch / target_conflict / disk_full / auth / target_unavailable / unknown）。
+
+> **失败归类口径（2026-12-12 修正）**：`source_unreachable` 明确覆盖「源链接失效」——
+> `404` / `410` / `451`（以及 `not found` / `gone`）此前落到 `unknown` ⇒ 界面显示
+> 「未知（查看错误详情）」**且不进入可退避重试 / 换源分支**（实测真实任务错误原文就是
+> `http status 404`）。归类决定重试策略，不是展示细节：改这里等于改重试行为。
 
 ### Web UI：云端任务面板
 

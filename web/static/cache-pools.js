@@ -23,6 +23,20 @@
 
 'use strict';
 
+// cacheTp：整句模板 + 命名占位符（v2 页面加载了 v2i18n；v1 页面没有则原样替换回退）。
+// 为什么必须模板：`'落盘 ' + n + ' 次（…）'` 这类**拼接句**在英文模式下永远命中不到词典
+// （实测 2026-12-12：`落盘 0 次（峰值 0，快照 9 次 / 峰值 0）` 原样残留）。
+function cacheTp(tpl, params) {
+  var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+  if (I && I.tp) { return I.tp(tpl, params); }
+  var out = String(tpl || '');
+  Object.keys(params || {}).forEach(function (k) {
+    out = out.split('{{' + k + '}}').join(String(params[k]));
+  });
+  return out;
+}
+
+
 (function () {
   'use strict';
 
@@ -86,12 +100,15 @@
     var parts = [];
     var flushed = num(o.flushes) + num(o.access_flushes);
     if (flushed > 0 || num(o.snapshot_calls) > 0) {
-      parts.push('落盘 ' + flushed + ' 次（峰值 ' + fmtNanos(o.flush_nanos_max) +
-        '，快照 ' + num(o.snapshot_calls) + ' 次 / 峰值 ' + fmtNanos(o.snapshot_nanos_max) + '）');
+      parts.push(cacheTp('落盘 {{n}} 次（峰值 {{peak}}，快照 {{snap}} 次 / 峰值 {{snapPeak}}）', {
+        n: flushed, peak: fmtNanos(o.flush_nanos_max),
+        snap: num(o.snapshot_calls), snapPeak: fmtNanos(o.snapshot_nanos_max)
+      }));
     }
     if (num(o.evict_rounds) > 0) {
-      parts.push('淘汰 ' + num(o.evict_rounds) + ' 轮 / ' + num(o.evict_entries) + ' 条（峰值 ' +
-        fmtNanos(o.evict_nanos_max) + '）');
+      parts.push(cacheTp('淘汰 {{rounds}} 轮 / {{entries}} 条（峰值 {{peak}}）', {
+        rounds: num(o.evict_rounds), entries: num(o.evict_entries), peak: fmtNanos(o.evict_nanos_max)
+      }));
     }
     if (num(o.verify_rounds) > 0) {
       parts.push('核对 ' + num(o.verify_rounds) + ' 轮（峰值 ' + fmtNanos(o.verify_nanos_max) + '）');
@@ -227,7 +244,8 @@
     var text = '#' + num(st.index) + ' · ' + formatCacheBytes(num(st.used)) + ' / ' +
       (cap > 0 ? formatCacheBytes(cap) : '不限');
     if (st.root) { text += ' · ' + String(st.root); }
-    if (st.unavailable) { text += '（不可用）'; }
+    // 后缀整句走模板：直接拼 `（不可用）` 时英文模式整串查不到词典（实测残留）。
+    if (st.unavailable) { text = cacheTp('{{base}}（不可用）', { base: text }); }
     return text;
   }
 

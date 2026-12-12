@@ -953,7 +953,13 @@
    * `ctLocationText`/`ctRawJson`）：阶段序列、字段口径、落点文案只有一份，避免 v2 另造一套
    * （历史问题：v1 有阶段条、v2 没有 ⇒ 用户看不到「解析/下载/校验/转存」进度）。
    */
+  // lastDetailResp：最近一次任务详情的原始响应。
+  // 为什么缓存：阶段名按**当前语言**在渲染期取（`ctStageName`）⇒ 切语言后必须重渲染，
+  // 否则详情里还留着切换前那一种语言（实测：切到 en 后阶段条仍是「✓ 解析」）。
+  var lastDetailResp = null;
+
   function renderTaskDetail(resp) {
+    lastDetailResp = resp || null;
     var body = el('v2-cs-tasks-detail-body');
     var pre = el('v2-cs-tasks-detail-json');
     if (!body || !pre) { return; }
@@ -1697,6 +1703,16 @@
     // 切语言要重算面包屑：它取的是**导航/左栏的渲染文本**，那两者会被 i18n 改写，
     // 面包屑若只在 setPane 时算一次，切到英文后会停留在中文（实测 2026-12-10）。
     window.addEventListener('v2:lang', function () {
+      // 打开着的任务详情要重渲染：阶段名/字段标签是渲染期取语言的。
+      var dt = el('v2-cs-tasks-detail');
+      if (dt && !dt.hidden && lastDetailResp) {
+        renderTaskDetail(lastDetailResp);
+        // 重渲染产出的是**源码语言**文案（标签/枚举的中文键）⇒ 必须再跑一次 i18n 管线，
+        // 否则刚翻好的英文又被覆盖回中文（实测：re-render 后 8 个字段标签变回中文）。
+        var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+        if (I && I.apply) { I.apply(); }
+        if (I && I.applyAttrs) { I.applyAttrs(); }
+      }
       // 副标题是从 DOM（导航/左栏）取的名字 ⇒ 语言切换后必须重算。
       // 但必须**按当前路由**判断：离开控制台后 domainName 仍是旧值（它只在 setPane 里更新）
       // ⇒ 若不看 hash 就会在文件页上把副标题写成「控制台 / 分享链接」（实测）。
