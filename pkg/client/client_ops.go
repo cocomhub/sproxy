@@ -207,10 +207,12 @@ func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response,
 	if resp.StatusCode == http.StatusInsufficientStorage {
 		return nil, fmt.Errorf("%w: %s", ErrStorageFull, err.Error())
 	}
-	// 目标已存在（同名不同内容）⇒ 哨兵，供 `--skip-existing` 精确判断。
+	// 目标已存在（同名文件；**内容相同也 409**）⇒ 哨兵供 `--skip-existing` 判断，
+	// 并补与分块路径**同一份**的指路文案（conflictHint 是唯一实现）。
 	if resp.StatusCode == http.StatusConflict && strings.Contains(string(body), "已存在") {
 		// 哨兵放**后面**：用户可见文案仍以原错误开头（`already exists: …` 前置会让 CLI 输出错乱）。
-		return nil, fmt.Errorf("%s: %w", err.Error(), ErrAlreadyExists)
+		return nil, fmt.Errorf("%s%s: %w", err.Error(),
+			conflictHint(resp.StatusCode, string(body)), ErrAlreadyExists)
 	}
 	return nil, err
 }
