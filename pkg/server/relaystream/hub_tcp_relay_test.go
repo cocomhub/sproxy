@@ -1,7 +1,7 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package relaystream_test
 
 import (
 	"bufio"
@@ -252,7 +252,7 @@ func TestTCPRelay_NoWS_TargetNotFound(t *testing.T) {
 
 	body, _ := json.Marshal(relaystream.RelayStreamRequest{Target: "ghost", Type: "tcp", Addr: "127.0.0.1:1"})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tsrv.URL+"/api/relay/stream", strings.NewReader(string(body)))
-	resp, err := testHTTPClient(t).Do(req)
+	resp, err := testutil.IsolatedClientAt().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

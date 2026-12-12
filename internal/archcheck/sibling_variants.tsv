@@ -1,0 +1,14 @@
+# R81 同族变体棘轮 —— 只减不增（当前基线 0）。
+#
+# 统计对象：pkg/server 顶层非测试文件里「`func (h *Handlers) XxxFor<Domain>(` 且函数体
+# 有效行 ≤3、只做转发/类型转换」的方法（不含 HTTP handler 适配器）。
+#
+# 为什么 0：Phase 4（2026-12-11）已把「owner+rel → 卷/租户」的 4 个 per-domain 变体
+# （locateOwnerFileForFiles / ForVerify / ForVersioning 等）全部收敛到 pkg/volume.Resolver。
+# 这类变体是**拆包成本的计量单位**（判据 43）：它不产生功能错误，只会让下一次拆包变贵。
+#
+# 确需例外时在本文件追加一行 `variants  <新上限>  <理由>`；否则请按正确姿势改：
+# 先把能力收敛为 pkg/ 里的唯一实现，再让域包注入**一个**能力。
+#
+# 列：指标 <TAB> 上限 <TAB> 理由
+variants	0	Phase 4 收敛后基线（locateOwnerFile* 4 → 1，且不再有 For<Domain> 薄转发）
