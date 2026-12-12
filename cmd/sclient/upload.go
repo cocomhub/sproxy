@@ -378,8 +378,8 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	if result.TotalChunks > 0 {
 		stats.SetChunkSuccessRate(result.TotalChunks, len(result.MismatchChunks))
 	}
-	stats.AddFile(remotePath, fileSizeOr(filePath), time.Since(fileStart))
-	fmt.Fprintf(ios.Out, "成功: %v, 消息: %s\n", result.Success, result.Message)
+	stats.AddFileWithOutcome(remotePath, fileSizeOr(filePath), time.Since(fileStart), result.Outcome)
+	fmt.Fprintf(ios.Out, "成功%s: %v, 消息: %s\n", outcomeLabel(result.Outcome), result.Success, result.Message)
 	if result.FileChecksum != "" {
 		fmt.Fprintf(ios.Out, "文件 SHA-256: %s\n", result.FileChecksum)
 	}
@@ -402,8 +402,8 @@ func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePa
 		}
 		return fmt.Errorf("上传失败 %s: %w", filePath, err)
 	}
-	stats.AddFile(remotePath, fileSizeOr(filePath), time.Since(fileStart))
-	fmt.Fprintf(ios.Out, "成功: %v, 消息: %s\n", result.Success, result.Message)
+	stats.AddFileWithOutcome(remotePath, fileSizeOr(filePath), time.Since(fileStart), result.Outcome)
+	fmt.Fprintf(ios.Out, "成功%s: %v, 消息: %s\n", outcomeLabel(result.Outcome), result.Success, result.Message)
 	if result.Checksum != "" {
 		fmt.Fprintf(ios.Out, "文件 SHA-256: %s\n", result.Checksum)
 	}
