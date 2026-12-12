@@ -110,7 +110,7 @@ func TestDownloadTargetsConcurrently_Summary(t *testing.T) {
 		{remote: "ok2", local: filepath.Join(dir, "ok2")},
 	}
 	ok, stats, err := downloadTargetsConcurrently(context.Background(),
-		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f, items, 2, false, downloadDecryptor{})
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f, items, downloadOpts{jobs: 2, withMeta: false})
 	if ok != 2 {
 		t.Fatalf("成功数 = %d，期望 2", ok)
 	}
@@ -130,7 +130,7 @@ func TestDownloadTargetsConcurrently_Summary(t *testing.T) {
 		Extra: map[string]any{"code": "X"}, Tags: []string{"t"}}}
 	ok2, stats2, err2 := downloadTargetsConcurrently(context.Background(),
 		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f2,
-		[]localTarget{{remote: "r", local: filepath.Join(dir, "r")}}, 1, true, downloadDecryptor{})
+		[]localTarget{{remote: "r", local: filepath.Join(dir, "r")}}, downloadOpts{jobs: 1, withMeta: true})
 	if stats2 == nil || len(stats2.Files) != 1 {
 		t.Fatalf("withMeta 统计应有 1 个文件，实际 %+v", stats2)
 	}
@@ -236,7 +236,7 @@ func TestDownloadTargetsConcurrently_ProgressLines(t *testing.T) {
 		{remote: "c", local: filepath.Join(dir, "c")},
 	}
 	if _, _, err := downloadTargetsConcurrently(context.Background(),
-		cli.IOStreams{Out: &buf, ErrOut: io.Discard}, f, items, 2, false, downloadDecryptor{}); err != nil {
+		cli.IOStreams{Out: &buf, ErrOut: io.Discard}, f, items, downloadOpts{jobs: 2, withMeta: false}); err != nil {
 		t.Fatalf("downloadTargetsConcurrently: %v", err)
 	}
 	out := buf.String()
@@ -264,7 +264,7 @@ func TestDownloadTargetsConcurrently_DisablesProgress(t *testing.T) {
 	f := &progressRecorderDownloader{}
 	if _, _, err := downloadTargetsConcurrently(context.Background(),
 		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f,
-		[]localTarget{{remote: "a", local: filepath.Join(dir, "a")}}, 3, false, downloadDecryptor{}); err != nil {
+		[]localTarget{{remote: "a", local: filepath.Join(dir, "a")}}, downloadOpts{jobs: 3, withMeta: false}); err != nil {
 		t.Fatalf("downloadTargetsConcurrently: %v", err)
 	}
 	if !f.progressCleared() {

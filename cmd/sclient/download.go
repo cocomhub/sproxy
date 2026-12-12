@@ -362,7 +362,7 @@ func walkLocalTargets(ctx context.Context, cmd *cobra.Command, ios cli.IOStreams
 	if err != nil {
 		return err
 	}
-	n, stats, derr := downloadTargetsConcurrently(ctx, progressIOStreams(cmd, ios), svc, items, jobs, withMeta, dec)
+	n, stats, derr := downloadTargetsConcurrently(ctx, progressIOStreams(cmd, ios), svc, items, downloadOpts{jobs: jobs, withMeta: withMeta, skipExisting: skipExistingOf(cmd), dec: dec})
 	*total = n
 	*outStats = stats
 	return derr
@@ -373,10 +373,8 @@ func walkLocalTargets(ctx context.Context, cmd *cobra.Command, ios cli.IOStreams
 // 唯一实现：递归目录下载与清单下载共用（避免两份并发/汇总逻辑漂移）。
 // 失败**不中断其余文件**（批量尽最大努力），末尾汇总全部失败项。
 func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc remoteDownloader,
-	items []localTarget, jobs int, withMeta bool, dec downloadDecryptor) (int, *TransferStats, error) {
-	if jobs < 1 {
-		jobs = 1
-	}
+	items []localTarget, opts downloadOpts) (int, *TransferStats, error) {
+	jobs := max(opts.jobs, 1)
 	sortTargetsByRemote(items) // 输出/汇总顺序稳定（与完成顺序无关）
 	// 并发下**关闭字节级进度**（与 upload --jobs 同语义）：全局单回调会交错，改逐文件结果行。
 	if jobs > 1 {
@@ -398,7 +396,21 @@ func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc rem
 			defer wg.Done()
 			defer func() { <-sem }()
 			start := time.Now()
-			derr := downloadOneTarget(ctx, svc, it, withMeta, dec)
+			// `--skip-existing`：本地已存在且**大小与远端一致** ⇒ 跳过（不重传、不覆盖）。
+			if skipped, serr := skipExistingLocal(ios, it, opts.skipExisting); serr != nil {
+				mu.Lock()
+				failed = append(failed, fmt.Sprintf("%s: %v", it.remote, serr))
+				mu.Unlock()
+				return
+			} else if skipped {
+				mu.Lock()
+				done++
+				stats.AddSkipped(it.remote)
+				mu.Unlock()
+				ios.WriteOutLine("[%d/%d] 跳过（本地已存在且大小一致）: %s", done, len(items), it.local)
+				return
+			}
+			derr := downloadOneTarget(ctx, svc, it, opts.withMeta, opts.dec)
 			// 完成即打印一行（互斥）：并发时用户能看到「第几个 / 哪个文件」，而不是静默到底。
 			mu.Lock()
 			done++
@@ -428,6 +440,8 @@ func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc rem
 type localTarget struct {
 	remote string
 	local  string
+	// size 是远端文件大小（-1 = 未知）：`--skip-existing` 用它判「本地已完整」。
+	size int64
 }
 
 // planLocalTargets 递归列举远端目录并建本地目录，返回待下载文件清单（保留相对结构）。
@@ -465,7 +479,7 @@ func planLocalTargetsUnder(ctx context.Context, svc remoteTree, remoteDir, local
 		rp := path.Join(remoteDir, e.Name)
 		lp := filepath.Join(localDir, filepath.FromSlash(e.Name))
 		if !e.IsDir {
-			slots[i] = []localTarget{{remote: rp, local: lp}}
+			slots[i] = []localTarget{{remote: rp, local: lp, size: e.Size}}
 			continue
 		}
 		wg.Add(1)
@@ -692,4 +706,42 @@ func validateDownloadArgs(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// downloadOpts 是批量下载的可选行为（打包成结构体：参数 >7 会触发 S107，且便于后续扩展）。
+type downloadOpts struct {
+	jobs         int
+	withMeta     bool
+	skipExisting bool
+	dec          downloadDecryptor
+}
+
+// skipExistingLocal 判断「本地已有完整文件，可跳过下载」。
+//
+// 判据：**远端大小已知且本地文件大小相同**（不比对内容——那需要读全文件，失去跳过的意义）。
+// 远端大小未知（`size < 0`）⇒ 不跳过（保守：宁可重下也不留残缺文件）。
+func skipExistingLocal(ios cli.IOStreams, it localTarget, enabled bool) (bool, error) {
+	if !enabled || it.size < 0 {
+		return false, nil
+	}
+	st, err := os.Stat(it.local)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if st.IsDir() {
+		return false, fmt.Errorf("本地落点是目录（不是文件）: %s", it.local)
+	}
+	return st.Size() == it.size, nil
+}
+
+// skipExistingOf 读 `--skip-existing`（下载侧与上传侧 `--skip-existing` 对称）。
+func skipExistingOf(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	v, _ := cmd.Flags().GetBool("skip-existing")
+	return v
 }
