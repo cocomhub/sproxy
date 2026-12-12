@@ -4,7 +4,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -116,25 +115,6 @@ func (s *TransferStats) FormatLine() string {
 		line += fmt.Sprintf(" | 分块成功率 %.1f%%", *s.ChunkSuccessRate)
 	}
 	return line
-}
-
-// FormatJSON 输出脚本可解析的 JSON 统计（snake_case 字段）。
-func (s *TransferStats) FormatJSON() string {
-	b, err := json.MarshalIndent(map[string]any{
-		"file_count":         s.FileCount,
-		"skipped":            s.Skipped,
-		"total_bytes":        s.TotalBytes,
-		"elapsed_ns":         int64(s.Elapsed * float64(time.Second)),
-		"avg_rate_bps":       s.AvgRate,
-		"files":              s.Files,
-		"chunk_success_rate": s.ChunkSuccessRate,
-		"server_side_task":   s.ServerSideTask,
-		"requests":           s.Requests,
-	}, "", "  ")
-	if err != nil {
-		return `{"error":"stats json marshal failed"}`
-	}
-	return string(b)
 }
 
 // AddSkipped 记录一个被跳过的文件（`--skip-existing`）。

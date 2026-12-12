@@ -141,13 +141,20 @@ func TestTransferStats_JSON(t *testing.T) {
 	s.AddFile("a.txt", 100, time.Second)
 	s.Finalize()
 
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(s.FormatJSON()), &decoded); err != nil {
-		t.Fatalf("FormatJSON 解析失败: %v", err)
+	// **结构体序列化是唯一事实源**（`JSONFormatter.PrintTransferStats` 就是 `Encode(stats)`）：
+	// 字段名由 struct tag 决定，不再维护第二份手写 map（历史漂移：手写 map 有 `elapsed_ns`，
+	// 生产实际输出的是 `elapsed_sec`）。
+	raw, merr := json.Marshal(s)
+	if merr != nil {
+		t.Fatalf("marshal: %v", merr)
 	}
-	for _, k := range []string{"file_count", "total_bytes", "elapsed_ns", "avg_rate_bps", "files"} {
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("stats JSON 解析失败: %v", err)
+	}
+	for _, k := range []string{"file_count", "total_bytes", "elapsed_sec", "avg_rate_bps", "files"} {
 		if _, ok := decoded[k]; !ok {
-			t.Fatalf("JSON 缺字段 %q: %s", k, s.FormatJSON())
+			t.Fatalf("JSON 缺字段 %q: %s", k, raw)
 		}
 	}
 	files, ok := decoded["files"].([]any)
@@ -216,7 +223,9 @@ func TestTransferStats_Skipped(t *testing.T) {
 		t.Fatalf("文本统计不符：%s", line)
 	}
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(st.FormatJSON()), &doc); err != nil {
+	if rawC, err := json.Marshal(st); err != nil {
+		t.Fatalf("marshal: %v", err)
+	} else if err := json.Unmarshal(rawC, &doc); err != nil {
 		t.Fatalf("JSON: %v", err)
 	}
 	if doc["skipped"].(float64) != 2 || doc["file_count"].(float64) != 1 {
