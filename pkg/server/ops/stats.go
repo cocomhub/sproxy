@@ -109,151 +109,123 @@ func BucketOf(rel string) string {
 	return capacity.StorageBucketOf(rel)
 }
 
-// walkUploadStats 遍历 root 统计用户文件数与总大小。
-// 新布局桶语义（storage.Root）：只统计 user/ 桶内的文件；跳过其它功能桶（cloud/archive/
-// chunk/version/meta）、遗留 .__ 魔法目录、.checksums.json 与 LAYOUT_VERSION。
-// 旧布局平铺文件（无桶结构）按用户文件计入。
-// 返回 (files, size, skippedPaths)：skippedPaths>0 表示**遍历有跳过**（读不到/出错）⇒ 数字偏小，
-// 调用方必须据此标记「统计不完整」（否则用户把少算的数当成真值）。
-func WalkUploadStats(root string, logger *slog.Logger) (totalFiles int, totalSize int64, skippedPaths int) {
-	acc := &uploadStatsAccumulator{}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error { // 错误已逐项计入 acc.skipped ⇒ 调用方标 partial
-		return walkUploadStatsEntry(logger, root, path, d, err, acc)
-	})
-	return acc.files, acc.size, acc.skipped
+// walkUploadStats 是 `WalkUploadStats` 与 `WalkUploadStatsByCategory` 的**共享遍历骨架**：
+// 统一处理「遍历错误记 skipped」「魔法目录 `.__`/`__` 跳过」「`checksums.json` 跳过」
+// 「Info 失败跳过」，把「目录层额外跳过」与「文件计入策略」交给调用方注入。
+//
+// 为什么收敛（2026-12-09）：两条路径此前各写一份约 20 行的守卫（逐字重复），而**跳过规则
+// 本身是配额口径的一部分** —— 两份漂移会让 `/api/stats` 与分类用量对不上账。
+func walkUploadStats(logger *slog.Logger, root string, skipped *int, skipDir func(relSlash string) bool,
+	visit func(relSlash string, size int64, name string)) func(path string, d os.DirEntry, err error) error {
+	return func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			logger.Warn("stats: WalkDir 遍历错误，跳过", "path", path, "error", err)
+			*skipped++
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			return walkStatsDirDecision(d, relSlash, skipDir)
+		}
+		if d.Name() == "checksums.json" {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			logger.Warn("stats: 获取文件信息失败，跳过", "path", path, "error", ierr)
+			return nil
+		}
+		visit(relSlash, info.Size(), d.Name())
+		return nil
+	}
 }
 
-// uploadStatsAccumulator 是 walkUploadStats 的累计器（文件数 + 字节）。
-type uploadStatsAccumulator struct {
-	files int
-	size  int64
-	// skipped 是遍历中「读不到而跳过」的路径数（非用户内容跳过，如内部桶）。
-	skipped int
-}
-
-// walkUploadStatsEntry 是 walkUploadStats 的 WalkDir 回调实现：按桶/文件类型判定是否
-// 计入用户文件统计（.checksums.json 与 LAYOUT_VERSION 跳过、其它功能桶跳过）。
-func walkUploadStatsEntry(logger *slog.Logger, root, path string, d os.DirEntry, err error, acc *uploadStatsAccumulator) error {
-	if err != nil {
-		logger.Warn("stats: WalkDir 遍历错误，跳过", "path", path, "error", err)
-		acc.skipped++
-		return nil
+// walkStatsDirDecision 是目录层判定：魔法目录恒跳过；其余交给调用方的 skipDir 策略。
+func walkStatsDirDecision(d os.DirEntry, relSlash string, skipDir func(relSlash string) bool) error {
+	if strings.HasPrefix(d.Name(), ".__") || strings.HasPrefix(d.Name(), "__") {
+		return filepath.SkipDir
 	}
-	rel, relErr := filepath.Rel(root, path)
-	if relErr != nil {
-		return nil
+	if skipDir != nil && skipDir(relSlash) {
+		return filepath.SkipDir
 	}
-	relSlash := filepath.ToSlash(rel)
-	if d.IsDir() {
-		// 跳过遗留 .__ 魔法目录（P5 后旧布局不再产生）与用户不可见内部目录。
-		if strings.HasPrefix(d.Name(), ".__") || strings.HasPrefix(d.Name(), "__") {
-			return filepath.SkipDir
-		}
-		// 新布局功能桶目录（非 user）在目录层直接跳过。
-		if b := BucketOf(relSlash); IsStorageBucket(b) && b != "user" {
-			return filepath.SkipDir
-		}
-		return nil
-	}
-	if d.Name() == "checksums.json" {
-		return nil
-	}
-	info, err := d.Info()
-	if err != nil {
-		logger.Warn("stats: 获取文件信息失败，跳过", "path", path, "error", err)
-		return nil
-	}
-	b := BucketOf(relSlash)
-	switch {
-	case b == "user":
-		// 用户桶文件计入。
-	case IsStorageBucket(b):
-		// 其它功能桶（cloud/archive/chunk/version/meta）不计入用户文件数/大小。
-		return nil
-	case d.Name() == "LAYOUT_VERSION":
-		// 存储根/租户根的布局版本标记（storage.OpenRoot 写入）不计入。
-		return nil
-	default:
-		// 旧布局平铺用户文件计入。
-	}
-	acc.files++
-	acc.size += info.Size()
 	return nil
 }
 
-// walkUploadStatsByCategory 遍历 root 按新布局桶前缀分类统计用户文件与分类用量
-// （chunked/versions/cloud）。user/→userFiles、cloud/+archive/→cloud、chunk/→chunked、
-// version/→versions；meta/ 与遗留 .__ 魔法目录跳过。无桶结构的旧布局平铺文件按
-// 用户文件计入。
-// 返回 (四类字节, skipped)：skipped>0 表示遍历有跳过 ⇒ 分类数字同样偏小（读面契约：
-// 统计不完整必须可判定，不能只对「文件数/总大小」标 partial 而漏掉分类用量）。
-func WalkUploadStatsByCategory(root string, logger *slog.Logger) (userFiles, chunked, versions, cloud int64, skipped int) {
-	acc := &uploadCategoryAccum{}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error { // 错误已逐项计入 acc.skipped（分类用量同标 partial）
-		return walkUploadStatsCategoryEntry(logger, root, path, d, err, acc)
-	})
-	return acc.userFiles, acc.chunked, acc.versions, acc.cloud, acc.skipped
+// WalkUploadStats 遍历 root，返回**用户可见文件数**与总字节数，以及「读不到而跳过」的路径数。
+//
+// 口径（与配额/容量扫描对齐）：跳过遗留魔法目录（`.__`/`__`）、新布局的非 user 功能桶
+// （cloud/archive/chunk/version/meta）、`checksums.json` 与布局版本标记 `LAYOUT_VERSION`；
+// 无桶结构的旧布局平铺文件按用户文件计入。skipped>0 ⇒ 调用方须标记「统计不完整」。
+func WalkUploadStats(root string, logger *slog.Logger) (totalFiles int, totalSize int64, skipped int) {
+	acc := &uploadStatsAccumulator{}
+	skipDir := func(relSlash string) bool {
+		b := BucketOf(relSlash)
+		return IsStorageBucket(b) && b != "user"
+	}
+	visit := func(relSlash string, size int64, name string) {
+		b := BucketOf(relSlash)
+		switch {
+		case b == "user":
+			acc.files++
+			acc.size += size
+		case IsStorageBucket(b):
+			// 目录层已跳过，兜底不计入。
+		case name == "LAYOUT_VERSION":
+			// 布局版本标记（storage.OpenRoot 写入）不计入。
+		default:
+			acc.files++
+			acc.size += size
+		}
+	}
+	_ = filepath.WalkDir(root, walkUploadStats(logger, root, &acc.skipped, skipDir, visit)) // 遍历错误已逐项计入 skipped
+	return acc.files, acc.size, acc.skipped
 }
 
-// uploadCategoryAccum 是 walkUploadStatsByCategory 的累计器（四类用量字节）。
+// uploadStatsAccumulator 是 `WalkUploadStats` 的累计器（文件数 + 字节）。
+type uploadStatsAccumulator struct {
+	files int
+	size  int64
+	// skipped 是遍历中「读不到而跳过」的路径数（非用户内容跳过，如内部桶，不计入）。
+	skipped int
+}
+
+// uploadCategoryAccum 是 `WalkUploadStatsByCategory` 的累计器。
 type uploadCategoryAccum struct {
 	userFiles, chunked, versions, cloud int64
 	// skipped 是遍历中「读不到而跳过」的路径数（分类数字同样偏小）。
 	skipped int
 }
 
-// walkUploadStatsCategoryEntry 是 walkUploadStatsByCategory 的 WalkDir 回调：按桶前缀
-// 分类累加 user/cloud/archive/chunk/version 字节，跳过 meta 与 .__ 魔法目录。
-func walkUploadStatsCategoryEntry(logger *slog.Logger, root, path string, d os.DirEntry, err error, acc *uploadCategoryAccum) error {
-	if err != nil {
-		logger.Warn("stats: WalkDir 遍历错误，跳过", "path", path, "error", err)
-		acc.skipped++
-		return nil
-	}
-	if d.IsDir() {
-		// 遗留 .__ 魔法目录与 meta 桶不计入配额（对齐 pkg/storage/capacity 扫描）。
-		if strings.HasPrefix(d.Name(), ".__") || strings.HasPrefix(d.Name(), "__") {
-			return filepath.SkipDir
+// WalkUploadStatsByCategory 遍历 root，按**新布局桶前缀**分类统计字节数。
+//
+// 跳过 meta 桶与遗留魔法目录（对齐 pkg/storage/capacity 的扫描口径）；backup 桶不计入
+// 用户/分类用量；无桶结构的旧布局平铺文件按用户用量计入。skipped>0 ⇒ 数字同样偏小。
+func WalkUploadStatsByCategory(root string, logger *slog.Logger) (userFiles, chunked, versions, cloud int64, skipped int) {
+	acc := &uploadCategoryAccum{}
+	skipDir := func(relSlash string) bool { return BucketOf(relSlash) == "meta" }
+	visit := func(relSlash string, size int64, _ string) {
+		switch bucket := BucketOf(relSlash); bucket {
+		case "user":
+			acc.userFiles += size
+		case "cloud", "archive":
+			acc.cloud += size
+		case "chunk":
+			acc.chunked += size
+		case "version":
+			acc.versions += size
+		case "meta", "backup":
+			// meta 目录层已 SkipDir；backup 是服务端内部账本桶，均不计入。
+		default:
+			// 无桶结构的旧布局平铺文件按用户用量计入。
+			acc.userFiles += size
 		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr == nil && BucketOf(filepath.ToSlash(rel)) == "meta" {
-			return filepath.SkipDir
-		}
-		return nil
 	}
-	if d.Name() == "checksums.json" {
-		return nil
-	}
-	info, err := d.Info()
-	if err != nil {
-		logger.Warn("stats: 获取文件信息失败，跳过", "path", path, "error", err)
-		return nil
-	}
-	rel, relErr := filepath.Rel(root, path)
-	if relErr != nil {
-		return nil
-	}
-	rel = filepath.ToSlash(rel)
-	size := info.Size()
-	switch bucket := BucketOf(rel); bucket {
-	case "user":
-		acc.userFiles += size
-	case "cloud", "archive":
-		acc.cloud += size
-	case "chunk":
-		acc.chunked += size
-	case "version":
-		acc.versions += size
-	case "meta":
-		// 目录层已 SkipDir，兜底跳过
-	case "backup":
-		// 备份 manifest 功能桶（服务端内部账本）：不计入用户/分类用量。
-		// 目录层已由 IsStorageBucket 跳过，此处兜底。
-	default:
-		// 无桶结构的旧布局平铺文件按用户文件计入（.__ 魔法目录已在目录层跳过）。
-		acc.userFiles += size
-	}
-	return nil
+	_ = filepath.WalkDir(root, walkUploadStats(logger, root, &acc.skipped, skipDir, visit)) // 遍历错误已逐项计入 skipped
+	return acc.userFiles, acc.chunked, acc.versions, acc.cloud, acc.skipped
 }
 
 // CategoriesFromBuckets 把 UsageByBucket 的 path→bytes 映射聚合为 stats 分类字节数。
