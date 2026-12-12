@@ -339,12 +339,16 @@ func TestCloudQuotaWriter_FullRedownloadReleasesDiscardedPartial(t *testing.T) {
 	dir := t.TempDir()
 	sm := capacity.NewStorageManager(dir, 1024*1024, nil, testLogger())
 	cfg := &CloudDownloadConfig{
-		SyncThreshold:   1,
-		MaxConcurrent:   1,
-		TaskTTL:         time.Hour,
-		FailedTaskTTL:   time.Hour,
-		AllowPrivate:    true,
-		DownloadTimeout: 2 * time.Second,
+		SyncThreshold: 1,
+		MaxConcurrent: 1,
+		TaskTTL:       time.Hour,
+		FailedTaskTTL: time.Hour,
+		AllowPrivate:  true,
+		// **随 -race 放大**（2026-12-09 CI flake）：本用例靠「首轮 2s 超时 + 次轮 Range 续传成功」
+		// 建立前提；硬编码 2s 在重负载 runner 上会让**续传那一次**也超时 ⇒ 状态变成 failed
+		// （实测 `Test (ubuntu, +Vault)` 命中）。服务端 stall 窗口同样用 ScaleTimeout(5s)，
+		// 两者同比例放大 ⇒ 「先超时、后成功」的次序不变。
+		DownloadTimeout: testutil.ScaleTimeout(2 * time.Second),
 		MaxRetries:      1,
 	}
 	mgr, h := newCloudTestManager(t, dir, sm, cfg)
