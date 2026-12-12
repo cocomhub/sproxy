@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/server/verify"
 	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
 )
 
@@ -385,7 +386,7 @@ func assertVolumeVerifyOk(t *testing.T, dstURL string, wantOk int) {
 	}
 	defer vresp.Body.Close()
 	vbody, _ := io.ReadAll(vresp.Body)
-	var rep verifyReport
+	var rep verify.Report
 	if err := json.Unmarshal(vbody, &rep); err != nil {
 		t.Fatalf("parse verify: %v (body=%s)", err, vbody)
 	}

@@ -196,3 +196,7 @@ func TestAIEventConsumer_PanicInEnqueue_Recovered(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+// aiTask 是 `ai.Task` 的测试侧类型别名（原先放在迁移期 shim `ai_test_alias_test.go`；
+// shim 已删除，别名跟随唯一消费者落在这里）。
+type aiTask = ai.Task
