@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/mxschmitt/playwright-go"
 )
@@ -92,13 +91,23 @@ func TestV2_ConfigSaveSubmitsOnlyTouchedFields(t *testing.T) {
 		t.Fatalf("点保存: %v", err)
 	}
 
-	// ① PUT 体里只能有 log_level（不得带幽灵 log_format）。
-	// 用**通道 + 超时**等请求落地：批量并行跑时「点完立刻读」会读到空（实测只在全量批次里红）。
+	// **先等「保存成功」在页面可见**（横幅只在 PUT 成功后写），再读抓到的请求体：
+	// 这样不需要任何硬编码等待窗口（archcheck 的等待窗口棘轮只减不增），也不会有批次快慢导致的竞态。
+	if werr := waitEval(page, `() => {
+		const banner = document.querySelector('[data-cspane="config"] .banner');
+		const txt = banner ? (banner.textContent || '').replace(/\s+/g, ' ').trim() : '';
+		return txt.indexOf('已提交') >= 0;
+	}`); werr != nil {
+		m, _ := page.Evaluate(`() => { const b = document.querySelector('[data-cspane="config"] .banner'); return b ? b.textContent.replace(/\s+/g, ' ').trim() : null; }`, nil)
+		t.Fatalf("保存未成功（横幅无「已提交」）：%v / %v", m, werr)
+	}
 	var body string
 	select {
 	case body = <-putBody:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("没有观察到 PUT /api/config 请求体（10s 内）")
+	default:
+	}
+	if body == "" {
+		t.Fatalf("没有观察到 PUT /api/config 请求体")
 	}
 	var sent map[string]any
 	if err := json.Unmarshal([]byte(body), &sent); err != nil {
