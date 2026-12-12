@@ -297,13 +297,14 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 		uerr = uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
 	}
 	if uerr != nil {
-		// `--skip-existing`：目标已有不同内容的文件 ⇒ **跳过**（计为 skipped，不判失败）。
+		// `--skip-existing`：目标已有同名文件 ⇒ **跳过**（计为 skipped，不判失败）。
 		if opts.skipExisting && errors.Is(uerr, client.ErrAlreadyExists) {
 			stats.AddSkipped(remotePath)
 			fmt.Fprintf(ios.Out, "跳过（目标已存在）: %s → %s\n", filePath, remotePath)
 			return nil
 		}
-		return uerr
+		// **唯一的路径前缀层**：`sclient: <path>: 上传失败 (HTTP 409): …`。
+		return fmt.Errorf("%s: %w", filePath, uerr)
 	}
 	return applySidecarTags(ctx, svc, remotePath, tags, ios)
 }
@@ -371,9 +372,8 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	result, err := svc.ChunkedUpload(ctx, upPath, remotePath, chunkOpts...)
 	if err != nil {
 		fmt.Fprintf(ios.ErrOut, "分块上传失败: %s %v\n", filePath, err)
-		// **不要重复「上传失败」前缀**：client 侧错误本身已是 `上传失败 (HTTP xxx): …`，
-		// 这里只补「哪个文件」，否则会输出「上传失败 /path: 上传失败 (HTTP 409): …」。
-		return fmt.Errorf("%s: %w", filePath, err)
+		// 路径前缀由 `uploadOneFile` **统一加一层**（否则「单文件 + 并发汇总」会三重重复）。
+		return err
 	}
 	// 分块成功率：totalChunks 已知 + 最终 mismatch 为空 = 全成功；
 	// 失败路径已 return，此处成功分支 mismatch 恒为空（成功率 100%）。
@@ -402,8 +402,8 @@ func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePa
 		if result != nil {
 			fmt.Fprintf(ios.ErrOut, "服务端消息: %s\n", result.Message)
 		}
-		// 同上：client 错误已含「上传失败 (HTTP xxx)」，这里只补文件路径。
-		return fmt.Errorf("%s: %w", filePath, err)
+		// 同上：路径由调用方统一补。
+		return err
 	}
 	stats.AddFileWithOutcome(remotePath, fileSizeOr(filePath), time.Since(fileStart), result.Outcome)
 	fmt.Fprintf(ios.Out, "成功%s: %v, 消息: %s\n", outcomeLabel(result.Outcome), result.Success, result.Message)
@@ -484,9 +484,9 @@ func uploadItemsConcurrently(ctx context.Context, svc *client.FileClient, items 
 	var failed []string
 	for _, r := range results {
 		if r.err != nil {
-			// **带原因**（与 download 的 `remote: err` 对称）：只列路径时用户无法判断
-			// 「重试」「改名」还是「配额不够」，得往上翻逐文件输出才能找到错误。
-			failed = append(failed, fmt.Sprintf("%s: %v", r.it.local, r.err))
+			// **带原因**（与 download 的 `remote: err` 对称）：`r.err` 已含文件路径
+			// （由 `uploadOneFile` 统一加），这里不能再拼 local（否则 `path: path: …`）。
+			failed = append(failed, r.err.Error())
 		}
 	}
 	return uploadFailureSummary(failed, len(items))
