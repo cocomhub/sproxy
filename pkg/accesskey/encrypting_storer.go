@@ -64,7 +64,7 @@ func (s *EncryptingStorer) Load() ([]Key, error) {
 			// 廉价嗅探区分明文未迁移（M-3）：明文凭据 JSON 恒以 '{'（0x7b）开头且含
 			// "keys" 字段；密文首字节随机，巧合概率 ~1/256 可接受（且还需恰含 "keys"
 			// 字节序列，实际可忽略）。真实密文篡改 / 密钥错保持 GCM 失败提示。
-			if looksLikePlaintextJSON(data) {
+			if LooksLikePlaintextJSON(data) {
 				return nil, fmt.Errorf("credentials store: 解密 %s 失败——文件仍为明文 JSON 未迁移（credential_store.encrypt=true 开启前既有凭据文件需先迁移为密文；fail-closed 拒绝，不静默重建）: %w", s.path, err)
 			}
 			return nil, fmt.Errorf("credentials store: 解密 %s 失败——密文被篡改 / master key 不匹配（fail-closed 拒绝，不静默重建）: %w", s.path, err)
@@ -107,7 +107,11 @@ func (s *EncryptingStorer) Save(keys []Key) error {
 // 字段字样）——供加密态 Load 解密失败时定向诊断「文件仍为明文未迁移」（M-3）。
 // 明文 JSON（MarshalIndent）恒以 0x7b 开头并含 "keys"；密文首字节随机，误判概率
 // ~1/256 且还需恰含 "keys" 字节序列，实际可忽略。仅影响错误文案，不影响 fail-closed 语义。
-func looksLikePlaintextJSON(data []byte) bool {
+// LooksLikePlaintextJSON 判断一段字节是否**像未加密的凭据 JSON**（`{` 开头且含 `"keys"`）。
+//
+// 用途：包装/读取凭据 store 时识别「历史明文形态」（应拒绝或迁移）。
+// 唯一实现（2026-12-09 收敛）：`pkg/server/credentials` 曾复制同一判定（逐字相同）。
+func LooksLikePlaintextJSON(data []byte) bool {
 	if len(data) == 0 || data[0] != '{' {
 		return false
 	}
