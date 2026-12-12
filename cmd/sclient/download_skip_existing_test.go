@@ -265,3 +265,74 @@ func (f *concurrentFakeDownloader) count() int {
 	defer f.mu.Unlock()
 	return f.calls
 }
+
+// TestDownloadTargetsConcurrently_SkippedStillWritesSidecar 锁定「跳过 ≠ 什么都不做」：
+// `--skip-existing --with-meta` 时，被跳过的文件**仍要写 meta 侧车**
+// （否则用户拿到的是一半有侧车、一半没有，且无从判断原因）。
+func TestDownloadTargetsConcurrently_SkippedStillWritesSidecar(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, make([]byte, 5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &sidecarDownloader{meta: client.FileMetaInfo{Extra: map[string]any{"code": "X"}}}
+	items := []localTarget{{remote: "a.bin", local: local, size: 5}}
+	_, stats, err := downloadTargetsConcurrently(context.Background(),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f, items,
+		downloadOpts{jobs: 1, withMeta: true, skipExisting: true})
+	if err != nil {
+		t.Fatalf("下载: %v", err)
+	}
+	if stats.Skipped != 1 {
+		t.Fatalf("应跳过 1：%+v", stats)
+	}
+	if _, serr := os.Stat(sidecarPathFor(local)); serr != nil {
+		t.Fatalf("跳过的文件也应写侧车：%v", serr)
+	}
+	if n := f.downloads(); n != 0 {
+		t.Fatalf("不应真的下载：%d", n)
+	}
+}
+
+type sidecarDownloader struct {
+	mu   sync.Mutex
+	hits int
+	meta client.FileMetaInfo
+}
+
+func (d *sidecarDownloader) DownloadResumable(ctx context.Context, remote, local string) error {
+	d.mu.Lock()
+	d.hits++
+	d.mu.Unlock()
+	return os.WriteFile(local, make([]byte, 5), 0o644)
+}
+
+func (d *sidecarDownloader) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
+	return d.meta, nil
+}
+
+func (d *sidecarDownloader) downloads() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.hits
+}
+
+// TestValidateDownloadFlagCombos_SkipExistingWithDecrypt 锁定「`--skip-existing` 与 `--decrypt` 互斥」：
+// 跳过判据比较远端**密文**大小，而本地落盘是**明文** ⇒ 条件永不成立（静默失效），必须显式拒绝。
+func TestValidateDownloadFlagCombos_SkipExistingWithDecrypt(t *testing.T) {
+	t.Parallel()
+	c := &cobra.Command{}
+	c.Flags().Bool("recursive", true, "")
+	c.Flags().Bool("skip-existing", true, "")
+	c.Flags().Bool("decrypt", true, "")
+	c.Flags().String(flagDownloadManifest, "", "")
+	c.Flags().Int64("offset", 0, "")
+	c.Flags().Int64("length", 0, "")
+	c.Flags().String("e2ee-key", "x", "")
+	c.Flags().Bool(flagWithMeta, false, "")
+	err := validateDownloadFlagCombos(c)
+	if err == nil || !strings.Contains(err.Error(), "decrypt") {
+		t.Fatalf("应拒绝 --skip-existing + --decrypt：%v", err)
+	}
+}

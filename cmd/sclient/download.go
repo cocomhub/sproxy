@@ -405,38 +405,10 @@ func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc rem
 		go func(it localTarget) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			start := time.Now()
-			// `--skip-existing`：本地已存在且**大小与远端一致** ⇒ 跳过（不重传、不覆盖）。
-			if skipped, serr := skipExistingLocal(ios, it, opts.skipExisting); serr != nil {
-				mu.Lock()
-				failed = append(failed, fmt.Sprintf("%s: %v", it.remote, serr))
-				mu.Unlock()
-				return
-			} else if skipped {
-				// 打印必须在锁内：`done` 是共享计数（锁外读会与其它 goroutine 的 `done++` 竞争）。
-				mu.Lock()
-				done++
-				stats.AddSkipped(it.remote)
-				ios.WriteOutLine("[%d/%d] 跳过（本地已存在且大小一致）: %s", done, len(items), it.local)
-				mu.Unlock()
-				return
-			}
-			derr := downloadOneTarget(ctx, svc, it, opts.withMeta, opts.dec)
-			// 完成即打印一行（互斥）：并发时用户能看到「第几个 / 哪个文件」，而不是静默到底。
-			mu.Lock()
-			done++
-			ios.WriteOutLine("[%d/%d] 下载: %s → %s", done, len(items), it.remote, it.local)
-			mu.Unlock()
-			if derr != nil {
-				mu.Lock()
-				failed = append(failed, fmt.Sprintf("%s: %v", it.remote, derr))
-				mu.Unlock()
-				return
-			}
-			stats.AddFile(it.local, fileSizeOr(it.local), time.Since(start))
-			mu.Lock()
-			ok++
-			mu.Unlock()
+			downloadWorker(ctx, downloadWorkerCtx{
+				ios: ios, svc: svc, it: it, opts: opts, stats: stats, mu: &mu,
+				done: &done, ok: &ok, failed: &failed, total: len(items),
+			})
 		}(it)
 	}
 	wg.Wait()
@@ -755,4 +727,63 @@ func skipExistingOf(cmd *cobra.Command) bool {
 	}
 	v, _ := cmd.Flags().GetBool("skip-existing")
 	return v
+}
+
+// downloadWorkerCtx 是单个下载 worker 的共享状态（打包避免参数过多）。
+type downloadWorkerCtx struct {
+	ios    cli.IOStreams
+	svc    remoteDownloader
+	it     localTarget
+	opts   downloadOpts
+	stats  *TransferStats
+	mu     *sync.Mutex
+	done   *int
+	ok     *int
+	failed *[]string
+	total  int
+}
+
+// downloadWorker 下载一个目标（或按 `--skip-existing` 跳过），并把结果计入共享统计。
+func downloadWorker(ctx context.Context, w downloadWorkerCtx) {
+	start := time.Now()
+	// `--skip-existing`：本地已存在且**大小与远端一致** ⇒ 跳过（不重传、不覆盖）。
+	if skipped, serr := skipExistingLocal(w.ios, w.it, w.opts.skipExisting); serr != nil {
+		w.mu.Lock()
+		*w.failed = append(*w.failed, fmt.Sprintf("%s: %v", w.it.remote, serr))
+		w.mu.Unlock()
+		return
+	} else if skipped {
+		// 跳过 ≠ 什么都不做：`--with-meta` 时本地文件仍需要侧车（否则「跳过的文件没有 meta」）。
+		if w.opts.withMeta {
+			if merr := writeMetaSidecarForDownloadQuiet(ctx, w.svc, w.it.remote, w.it.local); merr != nil {
+				w.mu.Lock()
+				*w.failed = append(*w.failed, fmt.Sprintf("%s: meta 侧车: %v", w.it.remote, merr))
+				w.mu.Unlock()
+				return
+			}
+		}
+		// 打印必须在锁内：`done` 是共享计数（锁外读会与其它 goroutine 的 `done++` 竞争）。
+		w.mu.Lock()
+		*w.done++
+		w.stats.AddSkipped(w.it.remote)
+		w.ios.WriteOutLine("[%d/%d] 跳过（本地已存在且大小一致）: %s", *w.done, w.total, w.it.local)
+		w.mu.Unlock()
+		return
+	}
+	derr := downloadOneTarget(ctx, w.svc, w.it, w.opts.withMeta, w.opts.dec)
+	// 完成即打印一行（互斥）：并发时用户能看到「第几个 / 哪个文件」，而不是静默到底。
+	w.mu.Lock()
+	*w.done++
+	w.ios.WriteOutLine("[%d/%d] 下载: %s → %s", *w.done, w.total, w.it.remote, w.it.local)
+	w.mu.Unlock()
+	if derr != nil {
+		w.mu.Lock()
+		*w.failed = append(*w.failed, fmt.Sprintf("%s: %v", w.it.remote, derr))
+		w.mu.Unlock()
+		return
+	}
+	w.stats.AddFile(w.it.local, fileSizeOr(w.it.local), time.Since(start))
+	w.mu.Lock()
+	*w.ok++
+	w.mu.Unlock()
 }
