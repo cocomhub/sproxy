@@ -84,3 +84,17 @@ test('接入指引的长值必须能断行（平板两列时曾溢出 55px）', 
   assert.match(css, /\.kv-list \.kv \{ display: flex; gap: 8px; min-width: 0; \}/);
   assert.match(css, /\.kv-list \.kv > code, \.kv-list \.kv > span:not\(\.k\) \{ min-width: 0; overflow-wrap: anywhere; \}/);
 });
+
+test('卡片里的动作按钮必须左对齐（flex 容器不受 text-align 影响）', () => {
+  const block = cardBlock();
+  assert.match(block, /\.table\.cards-narrow td\.actions \{ grid-column: 1 \/ -1; text-align: left; justify-content: flex-start; \}/,
+    '桌面动作列是 flex-end 右对齐，卡片态必须显式改回 flex-start（否则按钮贴右、与卡片其它行不一致）');
+});
+
+test('卡片模式下行键盘导航仍成立（tr 带 tabindex、行内 checkbox 可达）', () => {
+  // 断点从 760 提到 899 后，768px（iPad 竖屏）进入卡片模式 —— 行导航依赖 `<tr>`，卡片态仍是 tr。
+  assert.match(files, /nameTd\.className = 'clip name'/);
+  const kb = require('node:fs').readFileSync(require('node:path').join(__dirname, 'keyboard.js'), 'utf8');
+  assert.match(kb, /#v2-file-body tr\[data-name\]/);
+  assert.match(kb, /rows\[next\]\.setAttribute\('tabindex', '-1'\)/);
+});
