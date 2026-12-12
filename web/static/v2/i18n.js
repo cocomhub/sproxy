@@ -980,6 +980,7 @@
     "淘汰 {{rounds}} 轮 / {{entries}} 条（峰值 {{peak}}）": "Evicted {{rounds}} rounds / {{entries}} entries (peak {{peak}})",
     "{{base}}（不可用）": "{{base}} (unavailable)",
     "需管理员": "Admin only",
+    "请先选择具体卷再上传（「全部卷」是多卷聚合视图，无法确定目标卷）": "Select a specific volume first (\"All volumes\" is an aggregate view, so the target is ambiguous)",
     "配置文件声明": "Declared in config file",
     // `errText` 的 `标签：原因` 组合（整句优先翻译；见 error-text.format 的「整句优先」）
     "凭据清单读取：当前凭据不足或已失效": "Reading credentials: insufficient or expired",

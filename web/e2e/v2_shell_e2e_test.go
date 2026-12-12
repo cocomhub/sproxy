@@ -519,10 +519,11 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if gate, err := page.Evaluate(`() => {
 		const v = document.querySelector('#v2-volume');
 		const input = document.querySelector('#v2-upload-input');
-		const label = document.querySelector('label[for="v2-upload-input"]');
+		// 触发器是**按钮**（label-for 不可聚焦 ⇒ 键盘用户无法上传，2026-12-13 逐路由 Tab 实测）。
+		const trigger = document.querySelector('#v2-upload-open');
 		const vols = Array.from(v.options).filter(o => o.value).map(o => o.value);
 		return {vol: v.value, vols: vols, disabled: input.disabled,
-			ariaDisabled: label ? label.getAttribute('aria-disabled') : null,
+			ariaDisabled: trigger ? trigger.getAttribute('aria-disabled') : null,
 			single: vols.length === 1};
 	}`, nil); err == nil {
 		if m, ok := gate.(map[string]any); ok {
