@@ -183,19 +183,9 @@ func (c *FileClient) RetrySyncTaskFiles(ctx context.Context, id string, files []
 
 // SyncConflictItem 对齐服务端 syncmgr.ConflictItem JSON（列表/详情共用）。
 // Ours/Theirs 内容行 list 不展示（防刷屏）；resolve 时由服务端快照写回。
-type SyncConflictItem struct {
-	ID        string   `json:"id"`
-	Path      string   `json:"path"`
-	HunkCount int      `json:"hunk_count"`
-	BaseSHA   string   `json:"base_sha"`
-	OursSHA   string   `json:"ours_sha"`
-	TheirsSHA string   `json:"theirs_sha"`
-	Timestamp int64    `json:"ts"`
-	Resolved  bool     `json:"resolved"`
-	ResolveAt int64    `json:"resolve_at,omitempty"`
-	Ours      []string `json:"ours,omitempty"`
-	Theirs    []string `json:"theirs,omitempty"`
-}
+// SyncConflictItem 是同步冲突的线上形状（唯一定义在 pkg/syncmgr.ConflictItem；
+// 此前两侧各定义一份 12 字段结构，且 `ours`/`theirs` 的 omitempty 已经漂移）。
+type SyncConflictItem = syncmgr.ConflictItem
 
 // SyncConflictList 是 GET /api/sync/conflicts 的响应容器（服务端返回 {success, conflicts}）。
 type SyncConflictList struct {
