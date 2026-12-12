@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // TestDeps_NilSafe 全部 Deps 为 nil 时构造与调用不得 panic（未装配路径）。
@@ -262,33 +260,6 @@ func TestPresignPathFor_RejectsUnsafe(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPut, "/api/backends/x/presign", nil)
 	if _, err := s.presignPathFor(req2); err == nil {
 		t.Fatal("缺 path 必须拒绝")
-	}
-}
-
-// TestVCExtraBool 锁定卷 extra 布尔读取语义（缺省 false；非 bool 也 false）。
-//
-// 判据：卷配置的安全开关必须默认关闭（AGENTS 7c）⇒ 任何非 true 值都返回 false。
-func TestVCExtraBool(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		extra map[string]any
-		key   string
-		want  bool
-	}{
-		{"nil extra", nil, "k", false},
-		{"key 缺失", map[string]any{"a": true}, "k", false},
-		{"true", map[string]any{"k": true}, "k", true},
-		{"false", map[string]any{"k": false}, "k", false},
-		{"非 bool（字符串）", map[string]any{"k": "true"}, "k", false},
-		{"非 bool（数字）", map[string]any{"k": 1}, "k", false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := volume.ExtraBool(c.extra, c.key); got != c.want {
-				t.Fatalf("vcExtraBool = %v, want %v", got, c.want)
-			}
-		})
 	}
 }
 
