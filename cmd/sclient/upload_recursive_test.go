@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 )
 
 // TestExpandUploadArgs_FilePassthrough 单个文件原样透传（remote 为空 ⇒ 由既有路径解析处理）。
@@ -112,5 +114,48 @@ func TestExpandUploadArgs_ReversedTargetURI(t *testing.T) {
 	if _, err := expandUploadArgs([]string{filepath.Join(t.TempDir(), "nope.txt")}, false); err == nil ||
 		!strings.Contains(err.Error(), "无法访问") {
 		t.Fatalf("普通缺失应报无法访问：%v", err)
+	}
+}
+
+// TestDetectRemotePathCollisions 锁定**远端路径冲突预检**（2026-12-11 数据完整性）：
+// `upload a/x.txt b/x.txt <目标目录>` ⇒ 带目录/绝对本地路径只保留末段 ⇒ 两者远端同为
+// `<目标>/x.txt` ⇒ 后者静默覆盖前者（用户以为传了两个）。现在上传前报错。
+func TestDetectRemotePathCollisions(t *testing.T) {
+	t.Parallel()
+	st := &state.State{}
+	// 冲突：两个不同目录的同名文件 → 目标目录下同名。
+	items := []uploadItem{
+		{local: filepath.Join("/tmp", "a", "x.txt")},
+		{local: filepath.Join("/tmp", "b", "x.txt")},
+	}
+	err := detectRemotePathCollisions(items, st, "dest")
+	if err == nil || !strings.Contains(err.Error(), "同一远端路径") {
+		t.Fatalf("应检出冲突：%v", err)
+	}
+	if !strings.Contains(err.Error(), "x.txt") {
+		t.Fatalf("错误应列出路径：%v", err)
+	}
+	// 不冲突：不同文件名 / 递归给出的不同相对路径。
+	ok := []uploadItem{
+		{local: filepath.Join("/tmp", "a", "x.txt")},
+		{local: filepath.Join("/tmp", "b", "y.txt")},
+	}
+	if err := detectRemotePathCollisions(ok, st, "dest"); err != nil {
+		t.Fatalf("不同文件名不应冲突：%v", err)
+	}
+	// 同一本地文件重复（幂等重传）不应报冲突。
+	same := []uploadItem{
+		{local: filepath.Join("/tmp", "a", "x.txt")},
+		{local: filepath.Join("/tmp", "a", "x.txt")},
+	}
+	if err := detectRemotePathCollisions(same, st, "dest"); err != nil {
+		t.Fatalf("同一文件重复不应冲突：%v", err)
+	}
+	rec := []uploadItem{
+		{local: filepath.Join("/tmp", "src", "s1", "a.txt"), remote: "src/s1/a.txt"},
+		{local: filepath.Join("/tmp", "src", "s2", "a.txt"), remote: "src/s2/a.txt"},
+	}
+	if err := detectRemotePathCollisions(rec, st, "dest"); err != nil {
+		t.Fatalf("递归相对路径不同不应冲突：%v", err)
 	}
 }
