@@ -806,10 +806,9 @@ func TestHubServer_RegisterVIPInAck(t *testing.T) {
 	if !ackStruct.VirtualIP.IsValid() || !testVIPSubnet.Contains(ackStruct.VirtualIP) {
 		t.Fatalf("REG_OK 应携带虚拟 IP, got %+v", ackStruct)
 	}
-	info, ok := rt.LookupInfo("node-vip")
-	if !ok {
-		t.Fatal("node-vip 应已注册")
-	}
+	// **等入表**（hub 顺序是「先回发 REG_OK、再入路由表」，见 #2116/#2151/#2320）：
+	// 只等 ACK 就查表会偶发「未注册」（CI `Test (ubuntu, +Vault)` 实测命中）。
+	info := waitNodeRegistered(t, rt, "node-vip")
 	if info.VirtualIP != ackStruct.VirtualIP {
 		t.Fatalf("REG_OK vip=%v 与路由表 vip=%v 不一致", ackStruct.VirtualIP, info.VirtualIP)
 	}
