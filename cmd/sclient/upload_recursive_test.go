@@ -98,3 +98,19 @@ func TestExpandUploadArgs_EmptyDirFails(t *testing.T) {
 		t.Fatalf("非空目录应通过：%v %+v", err, items)
 	}
 }
+
+// TestExpandUploadArgs_ReversedTargetURI 锁定**顺序写反**的可诊断错误（2026-12-11）：
+// `upload -r vaultlocal:/x ./src` 会把远端 URI 当本地路径 stat ⇒ 此前只说「无法访问」，
+// 用户误以为远端不存在。现在指路「目标 URI 必须放最后一个参数」。
+func TestExpandUploadArgs_ReversedTargetURI(t *testing.T) {
+	t.Parallel()
+	_, err := expandUploadArgs([]string{"vaultlocal:/some/dir", t.TempDir()}, true)
+	if err == nil || !strings.Contains(err.Error(), "最后一个参数") {
+		t.Fatalf("应指路目标 URI 位置：%v", err)
+	}
+	// 普通不存在的本地路径仍报「无法访问」（不误判）。
+	if _, err := expandUploadArgs([]string{filepath.Join(t.TempDir(), "nope.txt")}, false); err == nil ||
+		!strings.Contains(err.Error(), "无法访问") {
+		t.Fatalf("普通缺失应报无法访问：%v", err)
+	}
+}

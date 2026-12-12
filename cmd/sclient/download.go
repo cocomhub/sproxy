@@ -33,21 +33,7 @@ func NewCmdDownload(factory clientfactory.Factory, ios cli.IOStreams, st *state.
 			filename 可以包含路径，如 "dir/file.txt" 下载对应子目录下的文件。
 			output 指定本地保存路径，省略时使用文件名。`,
 		// 一次一个文件（第二参数是 output）。3+ 参数此前被**静默忽略**（用户以为批量下载）⇒ 明确报错指路。
-		Args: func(cmd *cobra.Command, args []string) error {
-			if manifest, _ := cmd.Flags().GetString(flagDownloadManifest); manifest != "" {
-				if len(args) > 0 {
-					return fmt.Errorf("--%s 模式不接受位置参数（清单已指定远端→本地映射）", flagDownloadManifest)
-				}
-				return nil
-			}
-			if len(args) == 0 {
-				return fmt.Errorf("缺少远端文件名")
-			}
-			if len(args) > 2 {
-				return fmt.Errorf("一次只能下载一个文件（含 output 最多 2 个参数，收到 %d 个）；批量下载请用 `sclient download <远端目录> <本地目录> -r`", len(args))
-			}
-			return nil
-		},
+		Args: validateDownloadArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDownload(cmd, ios, factory, st, args)
 		},
@@ -680,4 +666,30 @@ func buildSidecarMeta(info client.FileMetaInfo, outputPath string) sidecarMeta {
 		}
 	}
 	return sidecarMeta{Extra: extra, SourceSHA256: info.TotalSHA256, SourceSize: srcSize}
+}
+
+// validateDownloadArgs 是 download 的位置参数校验（**唯一实现**：清单互斥/个数/顺序写反）。
+func validateDownloadArgs(cmd *cobra.Command, args []string) error {
+	if manifest, _ := cmd.Flags().GetString(flagDownloadManifest); manifest != "" {
+		if len(args) > 0 {
+			return fmt.Errorf("--%s 模式不接受位置参数（清单已指定远端→本地映射）", flagDownloadManifest)
+		}
+		return nil
+	}
+	if len(args) == 0 {
+		return fmt.Errorf("缺少远端文件名")
+	}
+	if len(args) > 2 {
+		return fmt.Errorf("一次只能下载一个文件（含 output 最多 2 个参数，收到 %d 个）；批量下载请用 `sclient download <远端目录> <本地目录> -r`", len(args))
+	}
+	// **顺序写反**（2026-12-11）：`download ./local vaultlocal:/x` ⇒ 第 1 个参数被当远端路径
+	// ⇒ 服务端 404，用户以为是远端文件不存在。
+	if len(args) == 2 {
+		if _, _, firstIsURI := splitVolumeURI(args[0]); !firstIsURI {
+			if _, _, secondIsURI := splitVolumeURI(args[1]); secondIsURI {
+				return fmt.Errorf("参数顺序可能写反了：第一个应是**远端路径**、第二个是本地落点（检测到第二个参数是卷 URI）")
+			}
+		}
+	}
+	return nil
 }
