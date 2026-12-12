@@ -371,7 +371,9 @@ func uploadChunked(ctx context.Context, svc *client.FileClient, filePath, remote
 	result, err := svc.ChunkedUpload(ctx, upPath, remotePath, chunkOpts...)
 	if err != nil {
 		fmt.Fprintf(ios.ErrOut, "分块上传失败: %s %v\n", filePath, err)
-		return fmt.Errorf("分块上传失败 %s: %w", filePath, err)
+		// **不要重复「上传失败」前缀**：client 侧错误本身已是 `上传失败 (HTTP xxx): …`，
+		// 这里只补「哪个文件」，否则会输出「上传失败 /path: 上传失败 (HTTP 409): …」。
+		return fmt.Errorf("%s: %w", filePath, err)
 	}
 	// 分块成功率：totalChunks 已知 + 最终 mismatch 为空 = 全成功；
 	// 失败路径已 return，此处成功分支 mismatch 恒为空（成功率 100%）。
@@ -400,7 +402,8 @@ func uploadPlain(ctx context.Context, svc *client.FileClient, filePath, remotePa
 		if result != nil {
 			fmt.Fprintf(ios.ErrOut, "服务端消息: %s\n", result.Message)
 		}
-		return fmt.Errorf("上传失败 %s: %w", filePath, err)
+		// 同上：client 错误已含「上传失败 (HTTP xxx)」，这里只补文件路径。
+		return fmt.Errorf("%s: %w", filePath, err)
 	}
 	stats.AddFileWithOutcome(remotePath, fileSizeOr(filePath), time.Since(fileStart), result.Outcome)
 	fmt.Fprintf(ios.Out, "成功%s: %v, 消息: %s\n", outcomeLabel(result.Outcome), result.Success, result.Message)
