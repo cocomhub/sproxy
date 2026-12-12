@@ -273,6 +273,8 @@ sclient upload --chunked --concurrency 8 large.bin
 - 支持 `--chunked` 强制开启分块、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）
 - `--skip-existing`（仅 `download -r`）：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；
   大小不一致或远端大小未知 ⇒ 正常下载。单文件/清单下载没有远端大小信息 ⇒ 该 flag 被显式拒绝并指路。
+- E2EE 加密上传的临时密文缓存键 = 源路径 + size + mtime + **内容指纹**（首尾各 64KiB）：
+  「内容变了但 mtime 未变」（`rsync -t`/恢复备份）不会命中旧密文（否则会上传错误内容）。
 - 上传成功行带**服务端结果语义**括注：`（新建）` / `（覆盖旧文件）` / `（内容已存在，零传输）`；
   统计行对 `unchanged` 追加「| 秒传 N」，`--json` 的 `files[].outcome` 保留原值（created/replaced/unchanged）。
 - 完成后输出传输统计行：`耗时 | 速率 | 文件数 [分块成功率]`；`--json` 时输出 `stats` 对象（`file_count`/`skipped`/`total_bytes`/`elapsed_sec`/`avg_rate_bps`/`files`/`chunk_success_rate`）

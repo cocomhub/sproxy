@@ -83,8 +83,47 @@ func encryptedCachePath(src string) (string, error) {
 	if merr := os.MkdirAll(dir, 0o700); merr != nil {
 		return "", fmt.Errorf("e2ee: 创建缓存目录: %w", merr)
 	}
-	name := fmt.Sprintf("%s-%d-%d.enc", hex.EncodeToString(sum[:8]), st.Size(), st.ModTime().UnixNano())
+	// **内容指纹**必须进缓存名：只靠 (size, mtime) 时「内容变了但 mtime 未变」（rsync -t、
+	// 恢复备份、复制粘贴保留时间戳）会命中**旧密文** ⇒ 上传错误内容。读首尾各 64KiB 的成本
+	// 相对加密本身可忽略。
+	fp, ferr := sourceFingerprint(src, st.Size())
+	if ferr != nil {
+		return "", fmt.Errorf("e2ee: 计算源文件指纹: %w", ferr)
+	}
+	name := fmt.Sprintf("%s-%d-%d-%s.enc", hex.EncodeToString(sum[:8]), st.Size(), st.ModTime().UnixNano(), fp)
 	return filepath.Join(dir, name), nil
+}
+
+// sourceFingerprint 计算源文件的**内容指纹**（首 64KiB + 末 64KiB 的 SHA-256 前 8 字节）。
+//
+// 为什么不是整个文件：加密本身就要读全量，但对小文件而言「读全量算指纹」等于多读一遍；
+// 首尾采样足以捕捉「同 size 不同内容」（同 size 且首尾 128KiB 完全一致而中间不同的构造需刻意为之）。
+func sourceFingerprint(path string, size int64) (string, error) {
+	const sample = 64 << 10
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, sample)
+	n, rerr := io.ReadFull(f, buf)
+	if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
+		return "", rerr
+	}
+	_, _ = h.Write(buf[:n])
+	if size > sample {
+		off := max(size-sample, sample)
+		if _, serr := f.Seek(off, io.SeekStart); serr != nil {
+			return "", serr
+		}
+		m, merr := io.ReadFull(f, buf)
+		if merr != nil && merr != io.EOF && merr != io.ErrUnexpectedEOF {
+			return "", merr
+		}
+		_, _ = h.Write(buf[:m])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8]), nil
 }
 
 // reuseEncryptedCache 判断同名前缀的旧缓存是否可复用（当前名字存在即复用；同时清理同前缀的旧版本）。
