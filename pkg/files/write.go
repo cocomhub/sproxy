@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -98,6 +99,29 @@ func (s *Service) parseUploadMultipart(w http.ResponseWriter, r *http.Request, l
 // 多卷（T4/T5）：卷路由选目标卷（ACL/placement/容量），成功响应头 X-Volume 标识落盘卷；
 // 覆盖写 stay-home 到 home 卷（见下方注释）。
 // 卷 IO 指标（roadmap §3 P1）：成功路径记 vol=res.VolumeName ok=true；失败提前 return 处记 ok=false。
+// errBadPathEnc 是路径头编码非法的哨兵（上传返回 400）。
+var errBadPathEnc = errors.New("X-File-Path-Enc 编码无效")
+
+// uploadTargetPath 解析上传目标相对路径（按优先级，全部保留子目录）：
+//
+//  1. `X-File-Path-Enc`：百分号编码路径 —— 浏览器请求头只接受 ISO-8859-1，中文/日文/emoji
+//     文件名无法放进明文头，而 multipart 的 filename 会被 Go 归一成 base（**丢子目录**）；
+//  2. `X-File-Path`：明文路径（纯 ASCII，历史契约）；
+//  3. multipart 的 filename（最后手段）。
+func uploadTargetPath(r *http.Request, multipartName string) (string, error) {
+	if enc := r.Header.Get(httpx.HeaderFilePathEnc); enc != "" {
+		dec, err := url.PathUnescape(enc)
+		if err != nil {
+			return "", errBadPathEnc
+		}
+		return dec, nil
+	}
+	if p := r.Header.Get(httpx.HeaderFilePath); p != "" {
+		return p, nil
+	}
+	return multipartName, nil
+}
+
 func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ioOK := false
@@ -114,10 +138,11 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = file.Close() }()
 
-	// 路径来源：优先 X-File-Path 头（保留子目录），回退 multipart 文件名。
-	remotePathStr := r.Header.Get(httpx.HeaderFilePath)
-	if remotePathStr == "" {
-		remotePathStr = handler.Filename
+	remotePathStr, perr := uploadTargetPath(r, handler.Filename)
+	if perr != nil {
+		// 编码不合法 ⇒ 明确拒绝，不静默回退成 base（否则文件会落到错误的目录）。
+		s.sendJSON(w, UploadResponse{Success: false, Message: perr.Error()}, http.StatusBadRequest)
+		return
 	}
 
 	// 随上传写入 .meta sidecar 的自定义元数据（方案①：X-File-Meta-Extra 头，base64(JSON)）。

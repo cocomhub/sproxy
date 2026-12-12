@@ -52,3 +52,24 @@ test('validateRelativePath：允许 a/b/new、拒绝 .. 与空段', () => {
   assert.strictEqual(m.validateRelativePath('').ok, false);
   assert.strictEqual(m.validateRelativePath('a/b:c').ok, false);
 });
+
+test('非 Latin-1 路径改发编码头（fetch 头只接受 ISO-8859-1）', () => {
+  // 缺陷（2026-12-12 实测）：中文/日文/emoji 文件名放进 X-File-Path 会让 fetch 抛
+  // TypeError（界面只显示浏览器内部错误），而中文正是本产品的主要文件名语言。
+  const zh = m.uploadHeaders('sub/中文 文件.txt', 'abc', 1700000000000);
+  assert.strictEqual(zh['X-File-Path'], undefined, '不得把非 Latin-1 放进明文头');
+  assert.strictEqual(zh['X-File-Path-Enc'], encodeURIComponent('sub/中文 文件.txt'),
+    '必须改发百分号编码头（服务端解码后保留子目录）');
+  // 纯 ASCII 仍走历史明文头（服务端两个都认，但明文头可读、便于排障）。
+  const ascii = m.uploadHeaders('jav/a.mp4', 'abc', 1700000000000);
+  assert.strictEqual(ascii['X-File-Path'], 'jav/a.mp4');
+  assert.strictEqual(ascii['X-File-Path-Enc'], undefined);
+});
+
+test('isHeaderSafe：控制字符/Latin-1 之外都判不安全', () => {
+  assert.strictEqual(m.isHeaderSafe('a.txt'), true);
+  assert.strictEqual(m.isHeaderSafe('café.txt'), true, 'Latin-1 范围（é=0xE9）是允许的');
+  assert.strictEqual(m.isHeaderSafe('中文.txt'), false);
+  assert.strictEqual(m.isHeaderSafe('emoji🎬.txt'), false);
+  assert.strictEqual(m.isHeaderSafe('ab'), false, '控制字符不安全');
+});

@@ -36,8 +36,11 @@ func TestV2_ShareCreateIgnoresDoubleClick(t *testing.T) {
 	release := make(chan struct{})
 	if err := page.Route("**/api/shares", func(route playwright.Route) {
 		if route.Request().Method() != "POST" {
+			// GET 返回「已存在的那条」：创建后面板会 `loadShares()` 重新拉列表，
+			// 链接的唯一呈现处就是这一行（`#v2-share-result` 不再重复同一 URL）。
 			_ = route.Fulfill(playwright.RouteFulfillOptions{
-				Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"shares":[]}`),
+				Status:  playwright.Int(http.StatusOK),
+				Body:    playwright.String(`{"shares":[{"token":"tok1","filename":"a.mp4","downloads":0}]}`),
 				Headers: map[string]string{"Content-Type": "application/json"},
 			})
 			return
@@ -90,7 +93,10 @@ func TestV2_ShareCreateIgnoresDoubleClick(t *testing.T) {
 		_ = btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout(), Force: playwright.Bool(true)})
 	}
 	close(release)
-	waitTextVisible(t, page, "#v2-share-result", "tok1", 8000)
+	// 链接只在列表里出现一次（`#v2-share-result` 不再重复同一 URL）。
+	if err := waitLoc(page, "#v2-share-list [data-share-token=\"tok1\"]", playwright.WaitForSelectorStateVisible, 8000); err != nil {
+		t.Fatalf("创建结果未进列表: %v", err)
+	}
 	if n := atomic.LoadInt32(&posts); n != 1 {
 		t.Fatalf("连点只应创建 1 条分享，实际 %d 条", n)
 	}

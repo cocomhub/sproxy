@@ -24,13 +24,44 @@
     return { ok: true, name: s };
   }
 
-  /** 简单上传请求头（与服务端 /upload 契约一致）。 */
+  /**
+   * isHeaderSafe 判断字符串能否原样放进 HTTP 头。
+   *
+   * fetch 只接受 **ISO-8859-1**（码点 ≤ 0xFF、无控制字符）：中文/日文/emoji 名塞进
+   * `X-File-Path` 会直接抛 `TypeError: Failed to read the 'headers' property … String contains
+   * non ISO-8859-1 code point`，用户看到的是浏览器内部错误（2026-12-12 实测：
+   * 上传「中文 文件 (1).txt」必失败，而中文正是本产品的主要文件名语言）。
+   */
+  function isHeaderSafe(s) {
+    var str = String(s == null ? '' : s);
+    for (var i = 0; i < str.length; i += 1) {
+      var c = str.charCodeAt(i);
+      if (c > 0xff || c < 0x20 || c === 0x7f) { return false; }
+    }
+    return true;
+  }
+
+  /**
+   * uploadHeaders 返回简单上传的请求头（与服务端 /upload 契约一致）。
+   *
+   * 路径头的选择：
+   *  - 纯 ASCII ⇒ `X-File-Path: <rel>`（历史契约）；
+   *  - 含非 Latin-1（中文/日文/emoji）⇒ `X-File-Path-Enc: encodeURIComponent(rel)`。
+   *
+   * 为什么不干脆省略、让 multipart 的 `filename` 兜底：Go 的 `Part.FileName()` 会归一成
+   * `filepath.Base`，**子目录会丢**（实测 `sub/子目录 文件.txt` 落到了根目录）。编码头的值全是
+   * ASCII，服务端解码后按原路径落盘（`pkg/files/write.go` 以编码头为最高优先级）。
+   */
   function uploadHeaders(relPath, checksum, mtimeMs) {
-    return {
+    var h = {
       'X-File-Checksum': checksum,
-      'X-File-Path': relPath,
       'X-File-MTime': String((Number(mtimeMs) || Date.now()) * 1e6)
     };
+    var rel = String(relPath == null ? '' : relPath);
+    if (!rel) { return h; }
+    if (isHeaderSafe(rel)) { h['X-File-Path'] = rel; }
+    else { h['X-File-Path-Enc'] = encodeURIComponent(rel); }
+    return h;
   }
 
   /** 删除/重命名共用：目录无 checksum 时传空串（服务端对目录不校验内容）。 */
@@ -75,6 +106,7 @@
     validateName: validateName,
     validateRelativePath: validateRelativePath,
     uploadHeaders: uploadHeaders,
+    isHeaderSafe: isHeaderSafe,
     checksumHeader: checksumHeader,
     selectedPaths: selectedPaths
   };

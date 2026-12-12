@@ -17,6 +17,14 @@ const (
 	HeaderFileChecksum = "X-File-Checksum"
 	// HeaderFilePath 是上传时的目标相对路径（支持子目录）。
 	HeaderFilePath = "X-File-Path"
+	// HeaderFilePathEnc 是 HeaderFilePath 的**百分号编码**版本（percent-encoded）。
+	//
+	// 为什么需要：浏览器 fetch 的请求头只接受 ISO-8859-1，中文/日文/emoji 文件名放进
+	// HeaderFilePath 会直接抛 TypeError（界面只显示浏览器内部错误）。而 multipart 的
+	// `filename` 又被 Go 的 `Part.FileName()` 归一成 `filepath.Base` ⇒ **子目录会丢**。
+	// 因此非 Latin-1 路径改走本头（`encodeURIComponent` 的结果全是 ASCII），服务端解码后使用。
+	// 两个头同时存在时**以本头为准**。
+	HeaderFilePathEnc = "X-File-Path-Enc"
 	// HeaderFileMTime 是客户端声明的修改时间（UnixNano）。
 	HeaderFileMTime = "X-File-MTime"
 	// HeaderFileSize 是响应里返回的文件大小。

@@ -13,7 +13,7 @@ import (
 )
 
 // defaultAllowedHeaders 是默认允许的请求头列表。
-const defaultAllowedHeaders = "Authorization, Content-Type, X-File-Checksum, X-File-Path, X-File-MTime, Range"
+const defaultAllowedHeaders = "Authorization, Content-Type, X-File-Checksum, X-File-Path, X-File-Path-Enc, X-File-MTime, Range"
 
 // CORSMiddleware 返回一个 HTTP 中间件，根据配置添加 CORS 头部并处理 OPTIONS 预检请求。
 // 支持的方法：GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS。
