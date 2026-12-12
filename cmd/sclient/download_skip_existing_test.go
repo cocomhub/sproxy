@@ -336,3 +336,47 @@ func TestValidateDownloadFlagCombos_SkipExistingWithDecrypt(t *testing.T) {
 		t.Fatalf("应拒绝 --skip-existing + --decrypt：%v", err)
 	}
 }
+
+// TestValidateDownloadFlagCombos_ChunkOnlyFlags 锁定**下载侧与上传对称**：
+// `--chunk-size`/`--concurrency` 只在 `--chunked` 下生效，否则静默无效。
+func TestValidateDownloadFlagCombos_ChunkOnlyFlags(t *testing.T) {
+	t.Parallel()
+	newCmd := func(setup func(c *cobra.Command)) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().Bool("chunked", false, "")
+		c.Flags().Int64("chunk-size", 0, "")
+		c.Flags().Int("concurrency", 0, "")
+		c.Flags().Bool("recursive", false, "")
+		c.Flags().Bool("skip-existing", false, "")
+		c.Flags().Bool("decrypt", false, "")
+		c.Flags().Bool(flagWithMeta, false, "")
+		c.Flags().String(flagDownloadManifest, "", "")
+		c.Flags().Int64("offset", 0, "")
+		c.Flags().Int64("length", 0, "")
+		c.Flags().String("e2ee-key", "", "")
+		if setup != nil {
+			setup(c)
+		}
+		return c
+	}
+	if err := validateDownloadFlagCombos(newCmd(nil)); err != nil {
+		t.Fatalf("默认不应报错：%v", err)
+	}
+	if err := validateDownloadFlagCombos(newCmd(func(c *cobra.Command) {
+		_ = c.Flags().Set("chunk-size", "1048576")
+	})); err == nil || !strings.Contains(err.Error(), "--chunked") {
+		t.Fatalf("--chunk-size 无 --chunked 应报错并指路：%v", err)
+	}
+	if err := validateDownloadFlagCombos(newCmd(func(c *cobra.Command) {
+		_ = c.Flags().Set("concurrency", "0") // 显式默认值也算意图
+	})); err == nil {
+		t.Fatal("显式 --concurrency 0 也应报错")
+	}
+	if err := validateDownloadFlagCombos(newCmd(func(c *cobra.Command) {
+		_ = c.Flags().Set("chunked", "true")
+		_ = c.Flags().Set("chunk-size", "1048576")
+		_ = c.Flags().Set("concurrency", "8")
+	})); err != nil {
+		t.Fatalf("--chunked 下应通过：%v", err)
+	}
+}

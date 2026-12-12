@@ -47,6 +47,9 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 	}
 	// `--skip-existing` 的判据是「远端大小」：只有递归下载能从目录列举结果里拿到（一次请求拿全树）。
 	// 单文件/清单没有大小信息 ⇒ 该 flag 会**静默无效**，因此显式拒绝并指路（硬规则：参数不能被静默忽略）。
+	if cerr := validateChunkOnlyFlags(cmd); cerr != nil {
+		return cerr
+	}
 	if serr := validateSkipExistingCombos(cmd, recursive); serr != nil {
 		return serr
 	}
@@ -118,6 +121,21 @@ func validateSkipExistingCombos(cmd *cobra.Command, recursive bool) error {
 	if !recursive {
 		return fmt.Errorf("--skip-existing 只支持 `download -r`（需要远端大小做判据）；\n" +
 			"  单文件请先删除本地文件再下载，或改用 `download -r` 下载整个目录")
+	}
+	return nil
+}
+
+// validateChunkOnlyFlags 校验「分块专属参数必须配 `--chunked`」（与 `upload` 对称）。
+//
+// 普通下载不读 `--chunk-size`/`--concurrency` ⇒ 不校验它们会静默无效。
+func validateChunkOnlyFlags(cmd *cobra.Command) error {
+	if flagBool(cmd, "chunked") {
+		return nil
+	}
+	for _, name := range []string{"chunk-size", "concurrency"} {
+		if flagChanged(cmd, name) {
+			return fmt.Errorf("--%s 只在 --chunked 下生效；请补 --chunked（否则该参数会被忽略）", name)
+		}
 	}
 	return nil
 }
