@@ -33,3 +33,9 @@ func progressWriter(cmd *cobra.Command, ios cli.IOStreams) io.Writer {
 	}
 	return ios.Out
 }
+
+// newProgressPrinterFor 构造字节进度渲染器（**唯一实现**）：`--json` 时写 stderr，
+// 保证 stdout 只有最终 JSON 文档（2026-12-11 真机：单文件下载的 `下载 100.0% …` 混进 stdout）。
+func newProgressPrinterFor(cmd *cobra.Command, ios cli.IOStreams) *progressPrinter {
+	return newProgressPrinter(progressWriter(cmd, ios))
+}

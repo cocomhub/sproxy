@@ -267,7 +267,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	}
 	svc, manifestEntries, dec := sim.svc, sim.manifestEntries, sim.decryptor
 	// 传输进度（大文件此前零输出直到结束）。分块下载每块回调 → 限频渲染器。
-	pr := newProgressPrinter(ios.Out)
+	pr := newProgressPrinterFor(cmd, ios)
 	svc.SetProgress(pr.Report)
 	defer pr.Finish()
 
@@ -310,7 +310,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", outputPath)
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
-		if merr := writeMetaSidecarForDownload(cmd.Context(), ios, svc, filename, outputPath); merr != nil {
+		if merr := writeMetaSidecarForDownload(cmd.Context(), progressWriter(cmd, ios), ios, svc, filename, outputPath); merr != nil {
 			return merr
 		}
 	}
@@ -473,7 +473,7 @@ func planLocalTargets(ctx context.Context, svc remoteTree, remoteDir, localDir s
 // writeMetaSidecarForDownload 读取服务端 meta 并写本地侧车（extra + tags）。
 //
 // 只写用户可见字段（extra/tags）+ 内容摘要（判断侧车是否属于当前内容）；服务端结构字段不落本地。
-func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *client.FileClient,
+func writeMetaSidecarForDownload(ctx context.Context, w io.Writer, ios cli.IOStreams, svc *client.FileClient,
 	remotePath, outputPath string) error {
 	info, err := svc.GetFileMetaInfo(ctx, remotePath)
 	if err != nil {
@@ -489,7 +489,7 @@ func writeMetaSidecarForDownload(ctx context.Context, ios cli.IOStreams, svc *cl
 		ios.WriteErrLine("提示：文件已下载，但侧车写入失败（%v）", werr)
 		return werr
 	}
-	fmt.Fprintf(ios.Out, "meta 侧车已写入: %s\n", sidecarPathFor(outputPath))
+	fmt.Fprintf(w, "meta 侧车已写入: %s\n", sidecarPathFor(outputPath))
 	return nil
 }
 
