@@ -13,4 +13,4 @@ pkg/server/handlers.go	7	checksum_ledger=7
 pkg/server/verify/verify.go	1	checksum_ledger=1
 pkg/storage/capacity/manager.go	5	checksum_ledger=5
 pkg/server/ops/usage.go	4	checksum_ledger=4
-pkg/server/ops/stats.go	4	checksum_ledger=4
+pkg/server/ops/stats.go	3	checksum_ledger=3（2026-12-09：两个 WalkDir 回调合并为共享骨架，旧实现使用点 −1）

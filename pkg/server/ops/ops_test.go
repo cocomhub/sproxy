@@ -416,38 +416,26 @@ func TestWalkUploadStatsByCategory_FlatBucketNamedFiles(t *testing.T) {
 }
 
 // TestWalkUploadStatsEntry_RelAndInfoErrors 路径无法相对化（root 相对 + path 绝对）与文件
-// Info 失败都只跳过该条目，不中断遍历、不计入统计。
+// Info 失败都只跳过该条目，不中断遍历、不计入统计（两条统计路径共用同一骨架 ⇒ 一处断言即覆盖）。
 func TestWalkUploadStatsEntry_RelAndInfoErrors(t *testing.T) {
 	t.Parallel()
 	logger := slog.New(slog.DiscardHandler)
 	absPath := filepath.Join(os.TempDir(), "f.txt")
 
-	statsAcc := &uploadStatsAccumulator{}
-	if err := walkUploadStatsEntry(logger, "relative-root", absPath, fakeDirEntry{name: "f.txt"}, nil, statsAcc); err != nil {
+	skipped := 0
+	visited := 0
+	step := walkUploadStats(logger, "relative-root", &skipped, nil,
+		func(string, int64, string) { visited++ })
+
+	if err := step(absPath, fakeDirEntry{name: "f.txt"}, nil); err != nil {
 		t.Fatalf("Rel 失败应跳过并返回 nil，got %v", err)
-	}
-	if statsAcc.files != 0 || statsAcc.size != 0 {
-		t.Fatalf("Rel 失败不应计入统计，got %+v", statsAcc)
 	}
 	infoErr := errors.New("info boom")
-	if err := walkUploadStatsEntry(logger, "relative-root", "relative-root/f.txt",
-		fakeDirEntry{name: "f.txt", infoErr: infoErr}, nil, statsAcc); err != nil {
+	if err := step("relative-root/f.txt", fakeDirEntry{name: "f.txt", infoErr: infoErr}, nil); err != nil {
 		t.Fatalf("Info 失败应跳过并返回 nil，got %v", err)
 	}
-	if statsAcc.files != 0 || statsAcc.size != 0 {
-		t.Fatalf("Info 失败不应计入统计，got %+v", statsAcc)
-	}
-
-	catAcc := &uploadCategoryAccum{}
-	if err := walkUploadStatsCategoryEntry(logger, "relative-root", absPath, fakeDirEntry{name: "f.txt"}, nil, catAcc); err != nil {
-		t.Fatalf("Rel 失败应跳过并返回 nil，got %v", err)
-	}
-	if err := walkUploadStatsCategoryEntry(logger, "relative-root", "relative-root/f.txt",
-		fakeDirEntry{name: "f.txt", infoErr: infoErr}, nil, catAcc); err != nil {
-		t.Fatalf("Info 失败应跳过并返回 nil，got %v", err)
-	}
-	if *catAcc != (uploadCategoryAccum{}) {
-		t.Fatalf("失败条目不应计入分类，got %+v", catAcc)
+	if visited != 0 {
+		t.Fatalf("失败条目不得被计入（visit 调用 %d 次）", visited)
 	}
 }
 
@@ -530,8 +518,9 @@ func TestWalkUploadStats_CountsSkippedPaths(t *testing.T) {
 	t.Parallel()
 	acc := &uploadStatsAccumulator{}
 	logger := slog.New(slog.DiscardHandler)
-	// 直接驱动 walk 回调的「错误分支」：真实不可读目录在 Windows 上难以稳定构造。
-	walkUploadStatsEntry(logger, "/root", "/root/boom", nil, errors.New("permission denied"), acc)
+	// 直接驱动共享骨架的「错误分支」：真实不可读目录在 Windows 上难以稳定构造。
+	step := walkUploadStats(logger, "/root", &acc.skipped, nil, func(string, int64, string) {})
+	_ = step("/root/boom", nil, errors.New("permission denied"))
 	if acc.skipped != 1 {
 		t.Fatalf("读不到的路径必须计入 skipped，got %d", acc.skipped)
 	}
@@ -547,8 +536,10 @@ func TestWalkUploadStats_CountsSkippedPaths(t *testing.T) {
 func TestWalkUploadStatsByCategory_CountsSkippedPaths(t *testing.T) {
 	t.Parallel()
 	acc := &uploadCategoryAccum{}
-	walkUploadStatsCategoryEntry(slog.New(slog.DiscardHandler), "/root", "/root/boom", nil,
-		errors.New("permission denied"), acc)
+	// 分类统计与 files/size 共用同一骨架 ⇒ 跳过计数同样必须有效。
+	step := walkUploadStats(slog.New(slog.DiscardHandler), "/root", &acc.skipped, nil,
+		func(string, int64, string) {})
+	_ = step("/root/boom", nil, errors.New("permission denied"))
 	if acc.skipped != 1 {
 		t.Fatalf("分类遍历的读不到路径必须计入 skipped，got %d", acc.skipped)
 	}
