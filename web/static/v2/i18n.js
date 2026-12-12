@@ -1257,6 +1257,8 @@
     "巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}": "Verify finished: {{n}} checked, {{ok}} OK, {{bad}} mismatched, {{miss}} missing",
     "巡检完成：核对 {{n}} 项，一致 {{ok}}，不符 {{bad}}，缺失 {{miss}}，跳过租户 {{skip}}": "Verify finished: {{n}} checked, {{ok}} OK, {{bad}} mismatched, {{miss}} missing, {{skip}} tenants skipped",
     "已创建 secret": "Secret created",
+    "已创建分享": "Share created",
+    "已创建分享，链接已加入下方列表": "Share created; the link is in the list below",
     "已创建任务组：": "Task group created: ",
     "已创建卷": "Volume created",
     "已创建同步任务": "Sync task created",

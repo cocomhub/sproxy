@@ -16,7 +16,11 @@ const dict = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
 
 test('无过期时间 ⇒ 「永久」（不再回落到 —）', () => {
   assert.match(src, /var exp = s\.expire_at \|\| s\.expires_at;/);
-  assert.match(src, /'有效期 ' \+ \(exp \|\| '永久'\)/);
+  // 有值时必须**本地化**（服务端给 RFC3339，直接显示是 `2026-12-19T21:28:55+08:00`）；
+  // 无值时才回落「永久」。两种情形都不能出现 `—`。
+  assert.match(src, /var expText = '永久';/);
+  assert.match(src, /expText = \(fmt && !isNaN\(expMs\)\) \? fmt\.formatTime\(expMs\) : String\(exp\);/);
+  assert.match(src, /'有效期 ' \+ \(expText \|\| '永久'\)/);
   assert.ok(!/有效期 ' \+ \(s\.expire_at \|\| s\.expires_at \|\| '—'\)/.test(src), '旧的 — 回落必须删除');
 });
 

@@ -144,6 +144,9 @@
     box.textContent = text;
   }
 
+  /** fmt：时间/大小格式化唯一实现（`web/static/shared/format.js`）。 */
+  var fmt = (typeof window !== 'undefined' && window.sharedFormat) ? window.sharedFormat : null;
+
   /** announcePane 播报（整句模板 + 命名占位符；v2i18n/v2dom 未就绪时静默跳过）。 */
   function announcePane(tpl, params) {
     var dom = (typeof window !== 'undefined') ? window.v2dom : null;
@@ -357,7 +360,14 @@
           var dl = (s.downloads || 0) + (s.max_downloads > 0 ? '/' + s.max_downloads : '');
           // 没有过期时间 = **永久有效**。此前的 `'—'` 与「未知」无法区分（用户以为链接信息缺失）。
           var exp = s.expire_at || s.expires_at;
-          meta.textContent = '有效期 ' + (exp || '永久') + ' · 下载 ' + dl +
+          // 服务端给的是 RFC3339；直接显示对用户是「2026-12-19T21:28:55+08:00」这种机器格式，
+          // 与列表/审计里的时间口径也不一致 ⇒ 走 `formatTime`（当年只显示 MM-DD HH:mm）。
+          var expText = '永久';
+          if (exp) {
+            var expMs = Date.parse(exp);
+            expText = (fmt && !isNaN(expMs)) ? fmt.formatTime(expMs) : String(exp);
+          }
+          meta.textContent = '有效期 ' + (expText || '永久') + ' · 下载 ' + dl +
             (s.one_time ? ' · 一次性' : '') + (s.expired ? ' · 已失效' : '');
           var copy = document.createElement('button');
           copy.className = 'btn btn-sm btn-ghost';
@@ -394,6 +404,7 @@
             meta.appendChild(document.createTextNode(' '));
             meta.appendChild(ro);
           }
+          row.setAttribute('data-share-token', String(s.token || s.id || ''));
           if (s.watermark) {
             var wm = document.createElement('span');
             wm.className = 'pill pill-info';
@@ -407,6 +418,19 @@
           row.appendChild(revoke);
           box.appendChild(row);
         });
+        // 创建成功后的键盘闭环：把焦点送到**新链接的「复制」按钮**（此前焦点仍留在「创建分享」上，
+        // 键盘用户要 Tab 过整段表单+列表才能复制刚创建的链接）。
+        if (state.newShareToken) {
+          var tk = String(state.newShareToken);
+          state.newShareToken = null;
+          // token 由服务端生成（十六进制），直接拼进属性选择器即可；仍做一次白名单校验，
+          // 万一将来格式变化就跳过聚焦（不抛错、不影响列表渲染）。
+          var rowEl = /^[A-Za-z0-9_-]+$/.test(tk)
+            ? box.querySelector('[data-share-token="' + tk + '"]')
+            : null;
+          var copyBtn = rowEl ? rowEl.querySelector('button') : null;
+          if (copyBtn) { copyBtn.focus(); }
+        }
       })
       .catch(function (err) {
         box.textContent = errText(err, '分享列表加载');
@@ -465,12 +489,13 @@
       var token = (resp && (resp.token || (resp.share && resp.share.token))) || '';
       var out = el('v2-share-result');
       if (!token) { out.textContent = '已创建，但响应中没有 token'; return; }
-      var link = location.origin + '/s/' + token;
+      // 不再往 `#v2-share-result` 里塞同一条链接：`loadShares()` 渲染的列表项**就是**这条链接，
+      // 而且带「复制 / 撤销」。此前创建后同一 URL 在面板里出现两遍，其中没有按钮的那一遍
+      // 反而更显眼（用户只能手动选文本）。
       out.textContent = '';
-      var a = document.createElement('a');
-      a.href = link; a.textContent = link; a.className = 'mono';
-      out.appendChild(document.createTextNode('已创建：'));
-      out.appendChild(a);
+      state.newShareToken = token;
+      if (window.v2toast) { window.v2toast('ok', '已创建分享'); }
+      announcePane('已创建分享，链接已加入下方列表');
       state.loaded.share = false;
       loadShares();
     }).catch(function (e) {

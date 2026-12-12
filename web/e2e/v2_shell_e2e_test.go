@@ -1856,12 +1856,14 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-share-create").Click(); err != nil {
 		t.Fatalf("创建口令分享: %v", err)
 	}
+	// 链接只有**一处**：列表项（`#v2-share-result` 不再重复同一 URL —— 那里没有复制按钮，
+	// 重复反而误导用户去手动选文本）。
 	if _, err := page.WaitForFunction(
-		"() => { const r = document.querySelector('#v2-share-result'); return r && r.textContent.includes('/s/'); }",
+		"() => { const a = document.querySelector('#v2-share-list [data-share-token] a[href*=\"/s/\"]'); return !!a; }",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("口令分享未创建成功（TTL/口令契约？）: %v", err)
 	}
-	hrefVal, _ := page.Locator("#v2-share-result a").First().Evaluate("el => el.href", nil)
+	hrefVal, _ := page.Locator("#v2-share-list [data-share-token] a").First().Evaluate("el => el.href", nil)
 	shareLink, _ := hrefVal.(string)
 	if shareLink == "" {
 		t.Fatalf("分享链接缺失")

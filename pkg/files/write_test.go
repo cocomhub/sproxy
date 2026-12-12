@@ -18,11 +18,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/internal/httpx"
 )
 
 // fakeMetrics 是 Metrics 接缝的替身：记录写面调用次数/字节，供用例断言计量落点。
@@ -451,5 +454,70 @@ func TestService_Upload_ResponseIsParseableJSON(t *testing.T) {
 	var out UploadResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
 		t.Fatalf("响应体不可解析: %v / %s", err, rr.Body.String())
+	}
+}
+
+// TestUploadPathEncHeader — `X-File-Path-Enc` 让**非 Latin-1** 路径（中文/日文/emoji）也能带子目录。
+//
+// 背景（2026-12-12 实测）：浏览器 fetch 的请求头只接受 ISO-8859-1，中文文件名放进
+// `X-File-Path` 会抛 TypeError（界面只显示浏览器内部错误）；而 multipart 的 filename 被 Go 的
+// `Part.FileName()` 归一成 `filepath.Base` ⇒ **子目录丢失**。编码头是唯一既能带子目录又能放
+// 非 ASCII 的通道。
+func TestUploadPathEncHeader(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	rel := "sub/中文 目录/文件 🎬.txt"
+	body := []byte("hello-enc")
+	req := uploadReq(t, "alice", "", body, sha256Hex(body), 0)
+	req.Header.Set(httpx.HeaderFilePathEnc, url.PathEscape(rel))
+
+	rr := httptest.NewRecorder()
+	env.svc.Upload(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("编码路径上传应成功，got %d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := mustReadUserFile(t, env, "alice", "user/"+rel); got != string(body) {
+		t.Fatalf("落盘内容不符: %q", got)
+	}
+}
+
+// TestUploadPathEncInvalid — 编码非法 ⇒ 400，且**不得**静默回退成 base 名（那会把文件落到错目录）。
+func TestUploadPathEncInvalid(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("bad-enc")
+	req := uploadReq(t, "alice", "", body, sha256Hex(body), 0)
+	req.Header.Set(httpx.HeaderFilePathEnc, "%zz-bad-escape")
+	rr := httptest.NewRecorder()
+	env.svc.Upload(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("非法编码应 400，got %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestUploadPathEncWinsOverPlain — 两个头同时存在时以编码头为准（客户端只会发其中之一，
+// 但服务端语义必须明确，避免代理/中间层补头造成歧义）。
+func TestUploadPathEncWinsOverPlain(t *testing.T) {
+	t.Parallel()
+	env := newDirsEnv(t)
+	env.enableWriteDefaults()
+
+	body := []byte("both")
+	req := uploadReq(t, "alice", "plain/x.txt", body, sha256Hex(body), 0)
+	req.Header.Set(httpx.HeaderFilePathEnc, url.PathEscape("enc/中文.txt"))
+	rr := httptest.NewRecorder()
+	env.svc.Upload(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("上传应成功，got %d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := mustReadUserFile(t, env, "alice", "user/enc/中文.txt"); got != string(body) {
+		t.Fatalf("应以编码头为准，实际内容 %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "alice", "user", "plain", "x.txt")); err == nil {
+		t.Fatalf("不得在明文头路径落盘")
 	}
 }

@@ -105,7 +105,15 @@ BuildAt: 2026-06-01T12:00:00Z
 | 表单字段 | `file`（文件二进制） |
 | 必填请求头 | `X-File-Checksum`（源文件 SHA-256，64 位 hex） |
 | 可选请求头 | `X-File-MTime`（UnixNano，保留客户端修改时间） |
+| 路径请求头 | `X-File-Path`（明文相对路径，支持 `a/b/c`）/ `X-File-Path-Enc`（**百分号编码**，两者同时出现时以它为准） |
 | 大小限制 | 普通上传请求体上限（`max_upload_bytes`，默认 1 GiB；超过 413） |
+
+**路径头的选择（2026-12-12）**：浏览器 `fetch` 的请求头只接受 ISO-8859-1 —— 中文/日文/emoji
+文件名放进 `X-File-Path` 会直接抛 `TypeError`（界面只显示浏览器内部错误）。而 multipart 的
+`filename` 会被 Go 的 `Part.FileName()` 归一成 `filepath.Base` ⇒ **子目录会丢**。因此：
+纯 ASCII 路径用 `X-File-Path`；含非 Latin-1 字符时改用 `X-File-Path-Enc`
+（`encodeURIComponent(rel)`，值全是 ASCII），服务端 `url.PathUnescape` 后按原路径落盘。
+编码非法 ⇒ **400**（明确拒绝，不静默回退成 base —— 否则文件会落到错误目录）。
 
 响应（成功 200）：
 ```json
