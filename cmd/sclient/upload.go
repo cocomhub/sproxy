@@ -481,13 +481,20 @@ func uploadItemsConcurrently(ctx context.Context, svc *client.FileClient, items 
 	var failed []string
 	for _, r := range results {
 		if r.err != nil {
-			failed = append(failed, r.it.local)
+			// **带原因**（与 download 的 `remote: err` 对称）：只列路径时用户无法判断
+			// 「重试」「改名」还是「配额不够」，得往上翻逐文件输出才能找到错误。
+			failed = append(failed, fmt.Sprintf("%s: %v", r.it.local, r.err))
 		}
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("并发上传：%d/%d 个文件失败：%s", len(failed), len(items), strings.Join(failed, ", "))
+	return uploadFailureSummary(failed, len(items))
+}
+
+// uploadFailureSummary 汇总并发上传的失败项（唯一实现，便于单测）。
+func uploadFailureSummary(failed []string, total int) error {
+	if len(failed) == 0 {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("并发上传：%d/%d 个文件失败：%s", len(failed), total, strings.Join(failed, "; "))
 }
 
 // appendChunkedMetaExtra 在 extra 非空时追加 init 阶段的 meta_extra 选项。
