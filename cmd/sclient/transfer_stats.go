@@ -25,9 +25,9 @@ type FileStat struct {
 // 供 --json 脚本解析与表格统计行展示。
 type TransferStats struct {
 	// FileCount 是传输的文件数。
-	FileCount int
+	FileCount int `json:"file_count"`
 	// Skipped 是 `--skip-existing` 下因目标已存在而跳过的文件数（不计入 FileCount/失败）。
-	Skipped int `json:"file_count"`
+	Skipped int `json:"skipped,omitempty"`
 	// TotalBytes 是所有文件传输的总字节数。
 	TotalBytes int64 `json:"total_bytes"`
 	// Elapsed 是整个命令的总耗时（秒）。

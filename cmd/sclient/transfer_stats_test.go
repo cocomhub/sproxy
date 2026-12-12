@@ -223,3 +223,30 @@ func TestTransferStats_Skipped(t *testing.T) {
 		t.Fatalf("JSON 统计不符：%v", doc)
 	}
 }
+
+// TestTransferStats_StructJSONTags 锁定 `PrintTransferStats`（**结构体序列化**）的字段名：
+// `FileCount` 必须 `file_count`、`Skipped` 必须 `skipped`。
+//
+// 回归（2026-12-11）：`Skipped` 误写成 `json:"file_count"` ⇒ 与 FileCount 撞名，
+// `--json` 里既没有 `skipped`、`file_count` 的值也被覆盖。
+func TestTransferStats_StructJSONTags(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddFile("a.txt", 1, time.Millisecond)
+	st.AddSkipped("b.txt")
+	st.Finalize()
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if doc["file_count"].(float64) != 1 {
+		t.Fatalf("file_count 应为已传输文件数 1：%v", doc["file_count"])
+	}
+	if doc["skipped"].(float64) != 1 {
+		t.Fatalf("skipped 应为 1：%v", doc["skipped"])
+	}
+}
