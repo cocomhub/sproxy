@@ -887,8 +887,11 @@ go.sum 不变 ⇒ **命中**且**命中后不再保存**（GitHub 行为），�
 - key：`gobuild-<os>-<go.sum hash>-<sha>`，`restore-keys` 前缀回退到「同一 go.sum 下最近一次保存」
   ⇒ 缓存**每次合并都被刷新**，不会像 `setup-go` 那样只在首次保存后逐渐变旧；
 - 单一 writer 的理由：多 job 用同一 key 并发 `actions/cache/save` 会因「key 已存在」失败；
-- save 步骤 `continue-on-error: true`：缓存是优化，任何失败都不得让 job 变红
-  （例如同一 sha 重复运行）。
+- **restore / save 两步都 `continue-on-error: true`**：缓存是**纯优化**，任何失败都不得让
+  job 变红。restore 侧同样需要 —— 实测过存储后端 `BlobNotFound` 404 抖动让 restore 步失败、
+  整个 job 变红（2026-12-09 补齐；此前只保护了 save 侧）。同样的保护用在 sonar sensor 缓存与
+  playwright 浏览器缓存上（后者因 `actions/cache@` 的隐式 save 是 post 步骤无法单独声明，
+  已拆成 `actions/cache/restore` + `actions/cache/save` 两步，命中时跳过 save）。
 
 ### 15.4 与 setup-go 自带缓存的关系
 
