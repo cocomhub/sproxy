@@ -66,35 +66,6 @@ func TestVcExtraByteSize(t *testing.T) {
 	}
 }
 
-// TestVcExtraBoolAndStrings 验证任务 9d 新增的 extra 解析辅助：vcExtraBool（erasure）与
-// vcExtraStrings（targets 副本卷名列表，兼容 []string 与 JSON 解码的 []any）。
-func TestVcExtraBoolAndStrings(t *testing.T) {
-	t.Parallel()
-	// vcExtraBool：true/false/缺省。
-	if !volume.ExtraBool((volume.Volume{Extra: map[string]any{"erasure": true}}).Extra, "erasure") {
-		t.Error("volume.ExtraBool(true) 应为 true")
-	}
-	if volume.ExtraBool((volume.Volume{Extra: map[string]any{"erasure": false}}).Extra, "erasure") {
-		t.Error("volume.ExtraBool(false) 应为 false")
-	}
-	if volume.ExtraBool((volume.Volume{Extra: map[string]any{}}).Extra, "erasure") {
-		t.Error("volume.ExtraBool(缺省) 应为 false")
-	}
-	// vcExtraStrings：[]string 直通、[]any 兼容、空项过滤、缺省 nil。
-	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []string{"a", "b"}}}).Extra, "targets"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Errorf("volume.ExtraStrings([]string)=%v", got)
-	}
-	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []any{"replica1", float64(2)}}}).Extra, "targets"); len(got) != 1 || got[0] != "replica1" {
-		t.Errorf("volume.ExtraStrings([]any)=%v（应过滤非字符串）", got)
-	}
-	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{"targets": []string{"", "x"}}}).Extra, "targets"); len(got) != 1 || got[0] != "x" {
-		t.Errorf("vcExtraStrings 空串应过滤：%v", got)
-	}
-	if got := volume.ExtraStrings((volume.Volume{Extra: map[string]any{}}).Extra, "targets"); got != nil {
-		t.Errorf("volume.ExtraStrings(缺省) 应为 nil，got %v", got)
-	}
-}
-
 // TestSecretdataOptionsFromVolume_AssemblyKeys（Imp-3 生产可达守护 + M-1 回归）：装配解析
 // 把 gc_interval/preserve_mtime 接进 Options（后台**可选** GC 生产可达——远程卷/多进程场景
 // 孤儿兜底）；**dedup 不接线（方案 A 降级：Dedup 为预留能力，装配层忽略 extra.dedup 键，
