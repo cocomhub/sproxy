@@ -200,6 +200,9 @@ func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
 	for _, a := range args {
 		info, err := os.Stat(a)
 		if err != nil {
+			if gerr := reversedUploadTargetError(a); gerr != nil {
+				return nil, gerr
+			}
 			return nil, fmt.Errorf("无法访问 %s: %w", a, err)
 		}
 		if isMetaSidecarPath(a) {
@@ -212,14 +215,9 @@ func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
 		if !recursive {
 			return nil, fmt.Errorf("%s 是目录：上传目录内容请加 --recursive（默认只接受文件，避免误传整棵树）", a)
 		}
-		sub, derr := collectDirUploadItems(a)
+		sub, derr := collectDirOrFail(a, recursive)
 		if derr != nil {
 			return nil, derr
-		}
-		if len(sub) == 0 {
-			// 空目录不能**静默成功**（2026-12-11，与 `download -r` 的「远端目录为空」报错对称）：
-			// 用户以为上传完成，实际一个文件都没传。
-			return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车；请检查路径或去掉 --recursive）", a)
 		}
 		out = append(out, sub...)
 	}
@@ -563,4 +561,33 @@ func prepareUploadArgs(cmd *cobra.Command, ios cli.IOStreams, st *state.State, a
 		return "", nil, verr
 	}
 	return targetDir, args, nil
+}
+
+// reversedUploadTargetError 识别「把目标 URI 放到前面」的误用并指路（**唯一实现**）。
+//
+// `upload -r vaultlocal:/x ./src` 会把远端 URI 当本地路径 stat ⇒ 此前只说
+// 「无法访问 vaultlocal:/x: no such file」，用户误以为远端不存在（2026-12-11 实测）。
+func reversedUploadTargetError(arg string) error {
+	vol, path, ok := splitVolumeURI(arg)
+	if !ok {
+		return nil
+	}
+	return fmt.Errorf("%q 是远端路径（卷 %s:/%s）；**目标 URI 必须放在最后一个参数**："+
+		"`sclient upload <本地文件…> %s:/<目录>`", arg, vol, strings.TrimPrefix(path, "/"), vol)
+}
+
+// collectDirOrFail 收集目录文件；空目录**显式报错**（2026-12-11：此前静默成功，
+// 与 `download -r` 的「远端目录为空」报错对称）。
+func collectDirOrFail(dir string, recursive bool) ([]uploadItem, error) {
+	if !recursive {
+		return nil, fmt.Errorf("%s 是目录：上传目录内容请加 --recursive（默认只接受文件，避免误传整棵树）", dir)
+	}
+	sub, derr := collectDirUploadItems(dir)
+	if derr != nil {
+		return nil, derr
+	}
+	if len(sub) == 0 {
+		return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车；请检查路径或去掉 --recursive）", dir)
+	}
+	return sub, nil
 }

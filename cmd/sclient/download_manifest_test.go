@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/clientfactory"
+	"github.com/cocomhub/sproxy/cmd/sclient/internal/state"
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/volumectx"
 	"github.com/cocomhub/sproxy/pkg/cli"
 	"github.com/cocomhub/sproxy/pkg/client"
@@ -315,3 +317,18 @@ func TestManifestTargets_LocalIsDir(t *testing.T) {
 		t.Fatalf("正常路径应通过：%v %+v", err, items)
 	}
 }
+
+// TestDownloadArgs_ReversedOrder 锁定 download 的**顺序写反**提示（2026-12-11）：
+// `download ./local volx:/remote` ⇒ 第 1 个参数被当远端路径 ⇒ 服务端 404（误以为文件不存在）。
+func TestDownloadArgs_ReversedOrder(t *testing.T) {
+	t.Parallel()
+	cmd := NewCmdDownload(clientfactory.NewMock(nil, errFakeInit), cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, &state.State{})
+	cmd.SetArgs([]string{"./local.txt", "volx:/remote.txt"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "顺序可能写反") {
+		t.Fatalf("应提示顺序写反：%v", err)
+	}
+}
+
+// errFakeInit 是构造失败场景的哨兵错误（顺序校验应先于建客户端触发）。
+var errFakeInit = io.ErrUnexpectedEOF
