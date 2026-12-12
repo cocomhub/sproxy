@@ -209,7 +209,8 @@ func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response,
 	}
 	// 目标已存在（同名不同内容）⇒ 哨兵，供 `--skip-existing` 精确判断。
 	if resp.StatusCode == http.StatusConflict && strings.Contains(string(body), "已存在") {
-		return nil, fmt.Errorf("%w: %s", ErrAlreadyExists, err.Error())
+		// 哨兵放**后面**：用户可见文案仍以原错误开头（`already exists: …` 前置会让 CLI 输出错乱）。
+		return nil, fmt.Errorf("%s: %w", err.Error(), ErrAlreadyExists)
 	}
 	return nil, err
 }
