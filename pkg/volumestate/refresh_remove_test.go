@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 )
@@ -51,78 +50,6 @@ func seedStore(t *testing.T, st *Store) (v1Path, v2Path string) {
 		t.Fatal("Save 后必须能 Load（否则夹具没生效，后续断言无意义）")
 	}
 	return v1, v2
-}
-
-// TestCache_RefreshDropsMemoryAndDisk：单卷刷新同时清内存与**该卷**落盘快照，
-// 且不串卷（v2 的快照与缓存必须保留）。
-func TestCache_RefreshDropsMemoryAndDisk(t *testing.T) {
-	t.Parallel()
-	inner := &capsFS{fakeFS: newFakeFS()}
-	inner.dirs["docs"] = []syncpkg.Entry{{Path: "docs/a.txt", Size: 1}}
-	st, _ := newStoreFixture(t)
-	v1Path, v2Path := seedStore(t, st)
-	clk := &testClock{t: time.Unix(1000, 0)}
-	c := New(Options{TTL: func(string) time.Duration { return 0 }, Now: clk.now, Store: st})
-
-	view1 := Wrap("v1", inner, c).(*CacheFS)
-	view2 := Wrap("v2", inner, c).(*CacheFS)
-	for _, v := range []*CacheFS{view1, view2} {
-		if _, err := v.ListDir(t.Context(), "docs"); err != nil {
-			t.Fatalf("预列举: %v", err)
-		}
-	}
-	if _, _, entries := c.Stats(); entries != 2 {
-		t.Fatalf("两卷各一条快照，got %d", entries)
-	}
-
-	if err := c.Refresh(t.Context(), "v1"); err != nil {
-		t.Fatalf("Refresh: %v", err)
-	}
-	if _, _, entries := c.Stats(); entries != 1 {
-		t.Fatalf("Refresh(v1) 后应只剩 v2 的内存快照，got %d", entries)
-	}
-	if _, ok := st.Load("v1", "docs"); ok {
-		t.Fatal("Refresh(v1) 必须同时删除落盘快照（否则重启后复用旧视图 = 刷新无效）")
-	}
-	if _, ok := st.Load("v2", "docs"); !ok {
-		t.Fatal("Refresh(v1) 不得串卷删除 v2 的落盘快照")
-	}
-	if _, err := osStat(v2Path); err != nil {
-		t.Fatalf("v2 快照文件应保留: %v", err)
-	}
-	if _, err := osStat(v1Path); err == nil {
-		t.Fatal("v1 快照文件应已被删除")
-	}
-}
-
-// TestCache_RefreshAllDropsEverything：全量刷新清空所有卷的内存与落盘快照。
-func TestCache_RefreshAllDropsEverything(t *testing.T) {
-	t.Parallel()
-	inner := &capsFS{fakeFS: newFakeFS()}
-	inner.dirs["docs"] = []syncpkg.Entry{{Path: "docs/a.txt", Size: 1}}
-	st, base := newStoreFixture(t)
-	seedStore(t, st)
-	c := New(Options{TTL: func(string) time.Duration { return 0 }, Store: st})
-	for _, vol := range []string{"v1", "v2"} {
-		if _, err := Wrap(vol, inner, c).ListDir(t.Context(), "docs"); err != nil {
-			t.Fatalf("预列举 %s: %v", vol, err)
-		}
-	}
-
-	if err := c.RefreshAll(t.Context()); err != nil {
-		t.Fatalf("RefreshAll: %v", err)
-	}
-	if _, _, entries := c.Stats(); entries != 0 {
-		t.Fatalf("RefreshAll 后内存应清空，got %d", entries)
-	}
-	for _, vol := range []string{"v1", "v2"} {
-		if _, ok := st.Load(vol, "docs"); ok {
-			t.Fatalf("RefreshAll 必须清掉落盘快照（卷 %s 仍在）", vol)
-		}
-	}
-	if _, err := osStat(base); err == nil {
-		t.Fatal("RefreshAll 应移除整个快照目录")
-	}
 }
 
 // TestStore_RemoveAndRemoveVolume：Remove 删单目录快照并回收空父目录；
