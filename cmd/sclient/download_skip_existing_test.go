@@ -1,0 +1,136 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/cli"
+	"github.com/cocomhub/sproxy/pkg/client"
+)
+
+// TestSkipExistingLocal 锁定 `download -r --skip-existing` 的判据：
+// **远端大小已知且本地文件大小相同** ⇒ 跳过；大小不同 ⇒ 下载；远端大小未知 ⇒ 下载（保守）。
+func TestSkipExistingLocal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, make([]byte, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ios := cli.IOStreams{Out: os.Stdout, ErrOut: os.Stderr}
+
+	cases := []struct {
+		name    string
+		size    int64
+		enabled bool
+		want    bool
+	}{
+		{"大小一致", 10, true, true},
+		{"大小不同", 11, true, false},
+		{"远端大小未知", -1, true, false},
+		{"未启用", 10, false, false},
+	}
+	for _, c := range cases {
+		it := localTarget{remote: "a.bin", local: local, size: c.size}
+		got, err := skipExistingLocal(ios, it, c.enabled)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Fatalf("%s: want %v got %v", c.name, c.want, got)
+		}
+	}
+
+	// 本地不存在 ⇒ 不跳过（正常下载）。
+	missing := localTarget{remote: "b.bin", local: filepath.Join(dir, "b.bin"), size: 10}
+	if got, err := skipExistingLocal(ios, missing, true); err != nil || got {
+		t.Fatalf("本地不存在不应跳过：%v %v", got, err)
+	}
+	// 本地落点是目录 ⇒ 明确报错（不是静默跳过）。
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skipExistingLocal(ios, localTarget{remote: "sub", local: sub, size: 1}, true); err == nil {
+		t.Fatal("落点是目录应报错")
+	}
+}
+
+// TestValidateDownloadFlagCombos_SkipExisting 锁定「`--skip-existing` 只支持 `-r`」：
+// 单文件/清单没有远端大小信息 ⇒ 静默无效，必须显式拒绝并指路。
+func TestValidateDownloadFlagCombos_SkipExisting(t *testing.T) {
+	t.Parallel()
+	newCmd := func(recursive bool) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().Bool("recursive", recursive, "")
+		c.Flags().Bool("skip-existing", true, "")
+		c.Flags().String(flagDownloadManifest, "", "")
+		c.Flags().Int64("offset", 0, "")
+		c.Flags().Int64("length", 0, "")
+		c.Flags().Bool("decrypt", false, "")
+		c.Flags().String("e2ee-key", "", "")
+		c.Flags().Bool(flagWithMeta, false, "")
+		return c
+	}
+	err := validateDownloadFlagCombos(newCmd(false))
+	if err == nil || !strings.Contains(err.Error(), "-r") {
+		t.Fatalf("单文件 + --skip-existing 应报错并指路 -r：%v", err)
+	}
+	if err := validateDownloadFlagCombos(newCmd(true)); err != nil {
+		t.Fatalf("-r + --skip-existing 应通过：%v", err)
+	}
+}
+
+// TestDownloadTargetsConcurrently_SkipsExisting 锁定批量下载的跳过接线：
+// 大小一致的本地文件**不被下载**（替身的 DownloadResumable 不应被调用）。
+func TestDownloadTargetsConcurrently_SkipsExisting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	same := filepath.Join(dir, "same.bin")
+	if err := os.WriteFile(same, make([]byte, 5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := filepath.Join(dir, "diff.bin")
+	if err := os.WriteFile(diff, make([]byte, 5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeDownloader{}
+	items := []localTarget{
+		{remote: "same.bin", local: same, size: 5}, // 一致 ⇒ 跳过
+		{remote: "diff.bin", local: diff, size: 9}, // 不一致 ⇒ 下载
+	}
+	ok, stats, err := downloadTargetsConcurrently(context.Background(),
+		cli.IOStreams{Out: os.Stdout, ErrOut: os.Stderr}, f, items,
+		downloadOpts{jobs: 2, skipExisting: true})
+	if err != nil {
+		t.Fatalf("下载: %v", err)
+	}
+	if ok != 1 || stats.Skipped != 1 {
+		t.Fatalf("应下载 1 跳过 1：ok=%d skipped=%d", ok, stats.Skipped)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "diff.bin" {
+		t.Fatalf("只应下载 size 不一致的文件：%v", f.calls)
+	}
+}
+
+// fakeDownloader 是 remoteDownloader 的替身（并发安全由调用方串行化使用）。
+type fakeDownloader struct {
+	calls []string
+}
+
+func (f *fakeDownloader) DownloadResumable(ctx context.Context, remote, local string) error {
+	f.calls = append(f.calls, remote)
+	return os.WriteFile(local, make([]byte, 9), 0o644)
+}
+
+func (f *fakeDownloader) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
+	return client.FileMetaInfo{}, nil
+}

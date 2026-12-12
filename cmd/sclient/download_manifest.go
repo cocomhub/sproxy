@@ -144,7 +144,7 @@ func manifestTargets(entries []downloadManifestEntry, currentVolume string) ([]l
 		if lerr != nil {
 			return nil, lerr
 		}
-		out = append(out, localTarget{remote: e.Remote, local: local})
+		out = append(out, localTarget{remote: e.Remote, local: local, size: -1})
 	}
 	return out, nil
 }
@@ -157,7 +157,8 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 	if terr != nil {
 		return terr
 	}
-	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items, jobs, withMeta, dec)
+	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items,
+		downloadOpts{jobs: jobs, withMeta: withMeta, dec: dec})
 	if derr != nil {
 		return derr
 	}

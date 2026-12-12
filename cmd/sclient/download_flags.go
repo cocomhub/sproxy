@@ -45,6 +45,12 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 	if rangeSet && decrypt {
 		return fmt.Errorf("--offset/--length（区间下载）不能与 --decrypt 同用：区间只是文件片段，无法解密")
 	}
+	// `--skip-existing` 的判据是「远端大小」：只有递归下载能从目录列举结果里拿到（一次请求拿全树）。
+	// 单文件/清单没有大小信息 ⇒ 该 flag 会**静默无效**，因此显式拒绝并指路（硬规则：参数不能被静默忽略）。
+	if flagBool(cmd, "skip-existing") && !recursive {
+		return fmt.Errorf("--skip-existing 只支持 `download -r`（需要远端大小做判据）；\n" +
+			"  单文件请先删除本地文件再下载，或改用 `download -r` 下载整个目录")
+	}
 
 	return nil
 }
