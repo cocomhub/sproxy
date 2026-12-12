@@ -271,7 +271,7 @@ sclient upload --chunked --concurrency 8 large.bin
 - 自动判断是否启用分块上传（>100 MiB）
 - 文件路径中的目录结构会被保留：`sclient upload dir/file.txt` → 服务端 `dir/file.txt`
 - 支持 `--chunked` 强制开启分块、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）
-- 完成后输出传输统计行：`耗时 | 速率 | 文件数 [分块成功率]`；`--json` 时输出 `stats` 对象（file_count/total_bytes/elapsed_ns/avg_rate_bps/files）
+- 完成后输出传输统计行：`耗时 | 速率 | 文件数 [分块成功率]`；`--json` 时输出 `stats` 对象（`file_count`/`skipped`/`total_bytes`/`elapsed_sec`/`avg_rate_bps`/`files`/`chunk_success_rate`）
 
 ### download
 
