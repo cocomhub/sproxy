@@ -49,26 +49,12 @@ type Config struct {
 }
 
 // OIDCConfig 是 OIDC 提供者配置。
-type OIDCConfig struct {
-	Enabled       bool
-	Issuer        string
-	ClientID      string
-	ClientSecret  string
-	RedirectURL   string
-	ClaimOwner    string
-	AutoProvision bool
-}
+// OIDCConfig 是认证配置的别名（唯一定义在 `pkg/authn`，与 `pkg/server/config` 共享）。
+type OIDCConfig = authn.OIDCConfig
 
 // LDAPConfig 是 LDAP 提供者配置。
-type LDAPConfig struct {
-	Enabled      bool
-	URL          string
-	BindDN       string
-	BindPassword string
-	BaseDN       string
-	UserFilter   string
-	UsernameAttr string
-}
+// LDAPConfig 是认证配置的别名（唯一定义在 `pkg/authn`）。
+type LDAPConfig = authn.LDAPConfig
 
 // Provider 聚合 OIDC 与 LDAP 两个认证器 + 登录面路由 + 会话管理器，
 // 供装配层（cmd/sproxy）注入 pkg/server。
