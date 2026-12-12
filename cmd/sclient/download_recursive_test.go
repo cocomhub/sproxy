@@ -150,3 +150,37 @@ func TestWalkLocalTargets_ConcurrentFailureAggregated(t *testing.T) {
 		t.Fatalf("其余 2 个文件仍应下载成功，实得 %d", total)
 	}
 }
+
+// TestPlanLocalTargets_ConcurrentStableOrder 锁定并发规划的**输出稳定性**（2026-12-11）：
+// 子目录并发列举后，结果必须按目录条目的原始顺序合并（与并发完成顺序无关）。
+func TestPlanLocalTargets_ConcurrentStableOrder(t *testing.T) {
+	t.Parallel()
+	// 6 个子目录（> planConcurrency），每个含 2 个文件。
+	tree := map[string][]client.FileInfo{}
+	for _, d := range []string{"d1", "d2", "d3", "d4", "d5", "d6"} {
+		tree["root/"+d] = []client.FileInfo{{Name: "a.txt"}, {Name: "b.txt"}}
+	}
+	root := []client.FileInfo{}
+	for _, d := range []string{"d1", "d2", "d3", "d4", "d5", "d6"} {
+		root = append(root, client.FileInfo{Name: d, IsDir: true})
+	}
+	tree["root"] = root
+	f := &fakeTree{tree: tree}
+	for i := range 5 { // 重复 5 次：并发完成顺序随机，输出必须一致
+		items, err := planLocalTargets(context.Background(), f, "root", t.TempDir())
+		if err != nil {
+			t.Fatalf("planLocalTargets: %v", err)
+		}
+		if len(items) != 12 {
+			t.Fatalf("应有 12 个文件，实际 %d", len(items))
+		}
+		want := []string{"root/d1/a.txt", "root/d1/b.txt", "root/d2/a.txt", "root/d2/b.txt",
+			"root/d3/a.txt", "root/d3/b.txt", "root/d4/a.txt", "root/d4/b.txt",
+			"root/d5/a.txt", "root/d5/b.txt", "root/d6/a.txt", "root/d6/b.txt"}
+		for j, w := range want {
+			if items[j].remote != w {
+				t.Fatalf("第 %d 轮顺序不稳定：items[%d]=%s want %s", i, j, items[j].remote, w)
+			}
+		}
+	}
+}
