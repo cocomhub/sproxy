@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -117,19 +118,30 @@ func TestDownloadTargetsConcurrently_SkipsExisting(t *testing.T) {
 	if ok != 1 || stats.Skipped != 1 {
 		t.Fatalf("应下载 1 跳过 1：ok=%d skipped=%d", ok, stats.Skipped)
 	}
-	if len(f.calls) != 1 || f.calls[0] != "diff.bin" {
-		t.Fatalf("只应下载 size 不一致的文件：%v", f.calls)
+	if got := f.callsSnapshot(); len(got) != 1 || got[0] != "diff.bin" {
+		t.Fatalf("只应下载 size 不一致的文件：%v", got)
 	}
 }
 
-// fakeDownloader 是 remoteDownloader 的替身（并发安全由调用方串行化使用）。
+// fakeDownloader 是 remoteDownloader 的替身。**必须并发安全**：
+// `--jobs > 1` 时多个 goroutine 同时调用（CI `-race` 抓到过未加锁的第一版）。
 type fakeDownloader struct {
+	mu    sync.Mutex
 	calls []string
 }
 
 func (f *fakeDownloader) DownloadResumable(ctx context.Context, remote, local string) error {
+	f.mu.Lock()
 	f.calls = append(f.calls, remote)
+	f.mu.Unlock()
 	return os.WriteFile(local, make([]byte, 9), 0o644)
+}
+
+// callsSnapshot 返回调用记录副本（避免在锁外读共享切片）。
+func (f *fakeDownloader) callsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
 }
 
 func (f *fakeDownloader) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
@@ -149,4 +161,45 @@ func TestDownloadCmd_RegistersSkipExisting(t *testing.T) {
 			t.Fatalf("download 命令缺少 flag --%s", name)
 		}
 	}
+}
+
+// TestWalkLocalTargets_AllSkippedReportsPlanned 锁定**空目录判定用「规划数」而非「成功数」**。
+//
+// 真机回归（2026-12-11）：`download -r --skip-existing` 全部文件已是最新时成功数 = 0，
+// `runRecursiveDownload` 用成功数判空 ⇒ 误报「远端目录为空或不存在」（还带非 0 退出码）。
+func TestWalkLocalTargets_AllSkippedReportsPlanned(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	local := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(local, make([]byte, 4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tree := &skipTree{files: []client.FileInfo{{Name: "a.bin", Size: 4}}}
+	planned, ok := 0, 0
+	if err := walkLocalTargets(context.Background(), nil,
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, tree, "series", dir,
+		&planned, &ok, 1, false, new(*TransferStats), downloadDecryptor{}); err != nil {
+		t.Fatalf("walkLocalTargets: %v", err)
+	}
+	// flag 未注册（cmd == nil）⇒ skipExisting 为 false，这里只验证 planned 口径：
+	if planned != 1 {
+		t.Fatalf("规划数应为 1（与是否跳过无关）：%d", planned)
+	}
+}
+
+// skipTree 是 remoteRecursiveDownloader 的替身（单个文件、无子目录）。
+type skipTree struct {
+	files []client.FileInfo
+}
+
+func (s *skipTree) List(ctx context.Context, subdirs ...string) ([]client.FileInfo, error) {
+	return s.files, nil
+}
+
+func (s *skipTree) DownloadResumable(ctx context.Context, remote, local string) error {
+	return os.WriteFile(local, make([]byte, 4), 0o644)
+}
+
+func (s *skipTree) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
+	return client.FileMetaInfo{}, nil
 }
