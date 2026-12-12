@@ -27,13 +27,17 @@ import (
 
 func TestLocalBackendRegistration_AllowedButNotUserCreatable(t *testing.T) {
 	const typ = volume.TypeLocal
-	if IsBackendRegistered(typ) {
-		t.Fatal("前置：测试环境不应预先注册 local（装配层才注册）")
+	// **注册一次，进程内不再注销**（2026-12-09 修跨用例/跨次运行互相清空）：
+	// 注册表是进程级全局，本包另有并行用例依赖 `local` 协议（`ResolveURL`）。曾经的
+	// `t.Cleanup(UnregisterBackendForTest)` 会在并行用例用到一半时把协议摘掉，`-count>1`
+	// 时更是每次都摘 ⇒ 别人假红。注册是幂等的（先查后注册），残留对其它用例无害。
+	if !IsBackendRegistered(typ) {
+		// 与 `registerLocalTestScheme` 保持一致：**同时声明 `local` 协议** —— 否则
+		// `ResolveURL("local://…")` 会因「无后端声明协议」失败（两个用例共享同一全局注册）。
+		RegisterBackend(typ, func(_ context.Context, v volume.Volume) (ExternalBackend, error) {
+			return fakeStorageVolume{name: v.Name, fs: syncpkg.NewLocalFS(t.TempDir(), nil)}, nil
+		}, "local")
 	}
-	RegisterBackend(typ, func(_ context.Context, v volume.Volume) (ExternalBackend, error) {
-		return fakeStorageVolume{name: v.Name, fs: syncpkg.NewLocalFS(t.TempDir(), nil)}, nil
-	})
-	t.Cleanup(func() { UnregisterBackendForTest(typ) })
 
 	// ① 可注册 + 可统一分派（显式 local 与空串归一）。
 	if !IsBackendRegistered(typ) {

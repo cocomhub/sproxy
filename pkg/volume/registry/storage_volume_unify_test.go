@@ -237,6 +237,13 @@ var localTestSchemeOnce sync.Once
 
 // registerLocalTestScheme 在测试进程内声明 `local` 协议（RegisterBackend 重名 panic ⇒ Once）。
 func registerLocalTestScheme() {
+	// **不能用 sync.Once**（2026-12-09 修）：`local` 会被
+	// `TestLocalBackendRegistration_AllowedButNotUserCreatable` 的 cleanup 注销，而 Once 在
+	// `-count>1` 时早已消费 ⇒ 第二次运行起协议缺失、本用例假红。改为「按当前注册状态判断」，
+	// 幂等且跨次运行/并行用例都成立（`RegisterBackend` 自身持锁，重复注册会 panic，故先查）。
+	if IsBackendRegistered(volume.TypeLocal) {
+		return
+	}
 	localTestSchemeOnce.Do(func() {
 		RegisterBackend(volume.TypeLocal, func(context.Context, volume.Volume) (ExternalBackend, error) {
 			return nil, errors.New("test local backend 不用于构造")
