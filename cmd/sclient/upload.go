@@ -163,6 +163,11 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	if xerr != nil {
 		return xerr
 	}
+	// **远端路径冲突预检**（2026-12-11 数据完整性）：`upload a/x.txt b/x.txt <目标目录>` 时
+	// 带目录/绝对本地路径只保留末段 ⇒ 两者远端都是 `<目标>/x.txt` ⇒ 后者静默覆盖前者。
+	if cerr := detectRemotePathCollisions(items, st, targetDir); cerr != nil {
+		return cerr
+	}
 	if jobs > 1 {
 		if jerr := uploadItemsConcurrently(ctx, svc, items, progressIOStreams(cmd, ios), st, opts, stats, targetDir, jobs); jerr != nil {
 			return jerr
@@ -590,4 +595,28 @@ func collectDirOrFail(dir string, recursive bool) ([]uploadItem, error) {
 		return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车；请检查路径或去掉 --recursive）", dir)
 	}
 	return sub, nil
+}
+
+// detectRemotePathCollisions 预检「多个本地文件映射到同一远端路径」并报错（唯一实现）。
+//
+// 冲突判据与实际上传完全同源：复用 `resolveUploadRemotePath`（不另写一套路径规则）。
+func detectRemotePathCollisions(items []uploadItem, st *state.State, targetDir string) error {
+	seen := make(map[string]string, len(items))
+	for _, it := range items {
+		resolvePath := it.remote
+		if resolvePath == "" {
+			resolvePath = it.local
+		}
+		remote, err := resolveUploadRemotePath(st, resolvePath, targetDir)
+		if err != nil {
+			return err
+		}
+		// **同一本地文件重复传**不算冲突（幂等重传，既有行为；E2E 里有此用法）。
+		if prev, dup := seen[remote]; dup && prev != it.local {
+			return fmt.Errorf("多个本地文件会写到同一远端路径 %q：%v 与 %v（请改用不同目标目录或调整本地文件名）",
+				remote, prev, it.local)
+		}
+		seen[remote] = it.local
+	}
+	return nil
 }
