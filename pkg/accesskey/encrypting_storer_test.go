@@ -161,7 +161,7 @@ func TestEncryptingStorer_LoadTamper(t *testing.T) {
 		t.Fatal("篡改密文后 Load 应返回 error（GCM auth 失败）")
 	}
 	// M-1：篡改密文（首字节随机，非明文）必须走「密文被篡改 / key 错」分支，不得被
-	// looksLikePlaintextJSON 误判为明文未迁移（「未迁移」是明文嗅探分支的唯一提示 token）。
+	// LooksLikePlaintextJSON 误判为明文未迁移（「未迁移」是明文嗅探分支的唯一提示 token）。
 	if strings.Contains(err.Error(), "未迁移") {
 		t.Fatalf("篡改密文不应提示明文未迁移: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestEncryptingStorer_LoadWrongMasterKey(t *testing.T) {
 		t.Fatal("用错误 master key Load 应返回 error")
 	}
 	// M-1：key 错时磁盘为真密文（首字节随机），须走「密文被篡改 / key 错」分支，
-	// 不得被 looksLikePlaintextJSON 误判为明文未迁移（「未迁移」是明文嗅探分支的唯一
+	// 不得被 LooksLikePlaintextJSON 误判为明文未迁移（「未迁移」是明文嗅探分支的唯一
 	// 提示 token）。
 	if strings.Contains(err.Error(), "未迁移") {
 		t.Fatalf("key 错不应提示明文未迁移: %v", err)
@@ -242,7 +242,7 @@ func TestEncryptingStorer_LoadPlaintextFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("加密 storer Load 历史明文文件应返回 error（fail-closed）")
 	}
-	// M-1：历史明文 JSON（'{' 开头 + 含 "keys"）必须走 looksLikePlaintextJSON 嗅探分支，
+	// M-1：历史明文 JSON（'{' 开头 + 含 "keys"）必须走 LooksLikePlaintextJSON 嗅探分支，
 	// 给出「明文 JSON 未迁移」定向提示（「未迁移」是明文嗅探分支的唯一提示 token）。
 	if !strings.Contains(err.Error(), "未迁移") {
 		t.Fatalf("明文文件 Load 应提示明文未迁移: %v", err)
@@ -524,7 +524,7 @@ func TestAESGCMStorer_ImplementsSecureStorer(t *testing.T) {
 }
 
 // TestLooksLikePlaintextJSON 表驱动锁定明文嗅探判定（M-1，encrypting_storer.go
-// looksLikePlaintextJSON）——该分支决定 Load 解密失败时给「明文未迁移」定向提示还是
+// LooksLikePlaintextJSON）——该分支决定 Load 解密失败时给「明文未迁移」定向提示还是
 // 笼统「密文被篡改/key 错」，改坏恒返 false 会让 LoadPlaintextFailsClosed 误判。
 func TestLooksLikePlaintextJSON(t *testing.T) {
 	// 并行化：本测试不依赖 t.Setenv/全局可变状态。
@@ -567,8 +567,8 @@ func TestLooksLikePlaintextJSON(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := looksLikePlaintextJSON(tc.data); got != tc.want {
-				t.Fatalf("looksLikePlaintextJSON = %v, want %v", got, tc.want)
+			if got := LooksLikePlaintextJSON(tc.data); got != tc.want {
+				t.Fatalf("LooksLikePlaintextJSON = %v, want %v", got, tc.want)
 			}
 		})
 	}

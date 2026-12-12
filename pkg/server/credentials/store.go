@@ -10,7 +10,6 @@
 package credentials
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,14 +53,10 @@ type stateBackedCredentialsFile struct {
 	Keys    []accesskey.Key `json:"keys"`
 }
 
-// stateLooksLikePlaintextJSON 是明文凭据 JSON 嗅探（与 accesskey 包内
-// looksLikePlaintextJSON 同语义：首字节 '{' 且含 "keys"）——供加密态 Load 解密失败时
-// 定向诊断「文件仍为明文未迁移」。仅影响错误文案，不影响 fail-closed 语义。
+// stateLooksLikePlaintextJSON 判断 state store 里是否是**未加密的凭据 JSON** ——
+// 委托 `accesskey.LooksLikePlaintextJSON`（唯一实现）。
 func stateLooksLikePlaintextJSON(data []byte) bool {
-	if len(data) == 0 || data[0] != '{' {
-		return false
-	}
-	return bytes.Contains(data, []byte(`"keys"`))
+	return accesskey.LooksLikePlaintextJSON(data)
 }
 
 // Load 读凭据快照（StateStore 优先；未命中回退旧 meta 文件）。
