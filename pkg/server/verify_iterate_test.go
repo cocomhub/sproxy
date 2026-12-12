@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
+	"github.com/cocomhub/sproxy/pkg/server/verify"
 )
 
 type iterSpyStore struct {
@@ -51,7 +52,7 @@ func TestVerifyOneOwner_UsesIterator(t *testing.T) {
 	spy := &iterSpyStore{entries: map[string]string{"user/a.txt": "sum"}}
 	h.checksumStores = map[string]checksum.ChecksumStoreIface{"alice": spy}
 
-	var rep verifyReport
+	var rep verify.Report
 	h.verifyService().VerifyOneOwner("alice", &rep, "")
 
 	if got := spy.iterCalls.Load(); got != 1 {

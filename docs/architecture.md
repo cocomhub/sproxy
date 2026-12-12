@@ -1809,9 +1809,9 @@ Phase 1–3 之后，**继续拆包的边际成本不再下降** —— 实证�
 | `event_index_bridge_test.go` | 57 | `eventbus` | |
 | `routes_credentials_test.go` | 53 | `router`（或留根）| 先判定 |
 | `files_meta_route_fix_test.go` | 39 | `router`（或留根）| 先判定 |
-| `s3_test_alias_test.go` | 32 | — | **别名 shim**，需 S3 白盒测试整体迁入 `s3` 后才能删 |
-| `ai_test_alias_test.go` | 20 | — | 同上（依赖 `ai_insight_test.go`）|
-| `verify_alias_test.go` | 11 | — | 同上（依赖 3 个 verify 测试）|
+| `s3_test_alias_test.go` | 32 | — | **别名 shim**：消费者（12 个 S3 测试文件）均经 `Handlers` 走真实装配 ⇒ 留根；shim 保留 |
+| ~~`ai_test_alias_test.go`~~ | ~~20~~ | — | **已删除（2026-12-11）**：唯一真消费者是 2 个弱冗余用例（`ai` 包有更强同族测试）⇒ 删用例 + 删别名；`aiTask` 别名随 `ai_events_test.go` 落地 |
+| ~~`verify_alias_test.go`~~ | ~~11~~ | — | **已删除（2026-12-11）**：3 个消费者只是把响应体解码成 `verify.Report` ⇒ 直接引用 `verify.Report`，shim 无必要 |
 
 **迁移纪律**：
 

@@ -3,51 +3,20 @@
 
 package server
 
+// ai_insight_test.go —— **只保留装配层自有**的 `writeAISampleError`（HTTP 状态码映射）。
+//
+// `NormalizeTags` / `InsightPrompts` 的用例已归位 `pkg/server/ai`（`insight_test.go`），
+// 且那两份**更强**（覆盖分隔符族、去重、maxTags 上限、maxTagRunes 上限）；本文件原有两个
+// 弱冗余用例已删除（判据 27 + 场景完整性：不在装配根留"影子测试"）。
+
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
-
-func TestAIInsight_TagNormalization(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	_ = newInsightCache(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	// 乱格式 → ≤10 标签、每 ≤20 字符（变异：原样返回 → 红）
-	raw := "标签1, 非常长的标签超过二十个字符的标签名称,  标签3\n标签4,标签5，标签6"
-	got := normalizeTags(raw)
-	if len(got) > 10 {
-		t.Fatalf("标签超 10 个: %d", len(got))
-	}
-	for _, g := range got {
-		if len([]rune(g)) > 20 {
-			t.Fatalf("标签超 20 字: %q", g)
-		}
-	}
-	if len(got) == 0 {
-		t.Fatal("不应为空")
-	}
-}
-
-func TestAIInsight_PromptStructure(t *testing.T) {
-	t.Parallel()
-	sys, user := insightPrompts("file.txt", "sample content")
-	if !strings.Contains(user, "file.txt") {
-		t.Fatalf("user 应含文件名: %q", user)
-	}
-	if !strings.Contains(user, "sample content") {
-		t.Fatalf("user 应含抽样文本: %q", user)
-	}
-	if !strings.Contains(sys, "摘要") && !strings.Contains(sys, "标签") {
-		t.Fatalf("system 应含角色约束: %q", sys)
-	}
-}
 
 // TestWriteAISampleError_MapsByCauseNotByFileNotFound 钉住「抽样读失败的状态码按**原因**映射」。
 //

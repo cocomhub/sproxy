@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/verify"
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
@@ -66,9 +67,9 @@ func deleteFileInStore(t *testing.T, storageRoot, owner, rel string) {
 }
 
 // decodeVerifyResponse 解析 /api/verify 响应体。
-func decodeVerifyResponse(t *testing.T, body []byte) verifyReport {
+func decodeVerifyResponse(t *testing.T, body []byte) verify.Report {
 	t.Helper()
-	var got verifyReport
+	var got verify.Report
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("解析 /api/verify 响应失败: %v (body=%s)", err, body)
 	}
