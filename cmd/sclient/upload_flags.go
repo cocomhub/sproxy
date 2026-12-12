@@ -17,5 +17,20 @@ func validateUploadFlagCombos(cmd *cobra.Command) error {
 	if !flagBool(cmd, "encrypt") && flagString(cmd, "e2ee-key") != "" {
 		return fmt.Errorf("--e2ee-key 只在 --encrypt 时生效；请补 --encrypt（否则该参数会被忽略）")
 	}
+	// 分块专属参数：不加 `--chunked` 时普通上传完全不读它们（真机会静默无效）。
+	// `--resume` 例外：它同时驱动 E2EE 加密缓存复用，单独使用有意义。
+	if !flagBool(cmd, "chunked") {
+		for _, name := range []string{"chunk-size", "concurrency"} {
+			if flagChanged(cmd, name) {
+				return fmt.Errorf("--%s 只在 --chunked 下生效；请补 --chunked（否则该参数会被忽略）", name)
+			}
+		}
+	}
 	return nil
+}
+
+// flagChanged 判断用户是否**显式**设置了某个 flag（区分「未指定」与「指定为默认值」）。
+func flagChanged(cmd *cobra.Command, name string) bool {
+	f := cmd.Flags().Lookup(name)
+	return f != nil && f.Changed
 }
