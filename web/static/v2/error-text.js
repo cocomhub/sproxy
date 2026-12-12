@@ -259,7 +259,15 @@
       if (!i18n || i18n.lang() !== 'en' || typeof i18n.text !== 'function') { return s; }
       return i18n.text(s) || s;
     };
-    return info.hint ? (tr(info.text) + ' —— ' + tr(info.hint)) : tr(info.text);
+    // **整句优先**：词典里有 `text —— hint` 的完整词条时用它（分段翻译会让「标签：原因」
+    // 那半截留在中文里 —— 实测：`凭据清单读取：当前凭据不足或已失效 —— Sign in again …`
+    // 一条横幅中英混排）。命中不到整句才退回分段翻译。
+    if (info.hint) {
+      var whole = tr(info.text + ' —— ' + info.hint);
+      if (whole && whole !== info.text + ' —— ' + info.hint) { return whole; }
+      return tr(info.text) + ' —— ' + tr(info.hint);
+    }
+    return tr(info.text);
   }
 
   /**

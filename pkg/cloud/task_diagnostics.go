@@ -86,6 +86,12 @@ func classifyCloudError(msg string) string {
 	case strings.Contains(s, "429") || strings.Contains(s, "throttl") || strings.Contains(s, "rate limit") ||
 		strings.Contains(s, "too many") || strings.Contains(s, "31034"):
 		return ErrClassThrottled
+	// 源链接失效（404/410/451）：此前落到 unknown ⇒ 界面显示「未知（查看错误详情）」，
+	// 且**不进入可退避重试的 source_unreachable 分支**（实测 2026-12-12：任务失败原文
+	// `http status 404` 被判 unknown）。
+	case strings.Contains(s, "404") || strings.Contains(s, "410") || strings.Contains(s, "451") ||
+		strings.Contains(s, "not found") || strings.Contains(s, "gone"):
+		return ErrClassSourceUnreachable
 	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline") || strings.Contains(s, "connection") ||
 		strings.Contains(s, "unreachable") || strings.Contains(s, "no such host") || strings.Contains(s, "eof") ||
 		strings.Contains(s, "502") || strings.Contains(s, "503") || strings.Contains(s, "504"):

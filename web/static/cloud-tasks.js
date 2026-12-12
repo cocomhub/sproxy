@@ -70,6 +70,11 @@ function ctStageLabel(stage) {
   }
 }
 
+// ctStageFieldLabel 阶段字段的标签：运行中叫「当前阶段」，终态（失败/取消）叫「最后阶段」。
+function ctStageFieldLabel(status) {
+  return (status === 'failed' || status === 'cancelled') ? '最后阶段' : '当前阶段';
+}
+
 // ctFilterTasks 按状态/是否仅看失败过滤（未指定 = 全量）。
 function ctFilterTasks(tasks, filters) {
   const list = Array.isArray(tasks) ? tasks : [];
@@ -651,6 +656,20 @@ function ctStageIndex(stage) {
   return -1;
 }
 
+// ctStageName 阶段名的**当前语言**文案（渲染期取；v1 的 window.i18n 也认）。
+function ctStageName(key) {
+  const ZH = { resolving: '解析', downloading: '下载', verifying: '校验', transferring: '转存' };
+  const EN = { resolving: 'Resolve', downloading: 'Download', verifying: 'Verify', transferring: 'Transfer' };
+  let en = false;
+  try {
+    const v2 = (typeof window !== 'undefined') ? window.v2i18n : null;
+    if (v2 && v2.lang) { en = v2.lang() === 'en'; }
+    else if (typeof window !== 'undefined' && window.i18n && window.i18n.lang) { en = window.i18n.lang() === 'en'; }
+  } catch (e) { en = false; }
+  const m = en ? EN : ZH;
+  return m[key] || ZH[key] || key;
+}
+
 // ctStageBarHtml 渲染阶段条：已过阶段 ✓、当前阶段高亮、未到降级；失败任务把当前阶段标红。
 function ctStageBarHtml(t) {
   const d = (t && t.diagnostics) || {};
@@ -667,7 +686,11 @@ function ctStageBarHtml(t) {
       mark = failed ? '✗' : '▶';
     }
     if (cur < 0 && !done && i === 0 && t && t.status === 'pending') { cls += ' ct-stage-cur'; mark = '▶'; }
-    parts.push('<span class="' + cls + '" data-stage="' + ctEsc(st[0]) + '">' + mark + ' ' + ctEsc(st[1]) + '</span>');
+    // 阶段名在**渲染期**按当前语言取：符号与名字在同一文本节点时（`○ 解析`）通用文本扫描
+    // 查不到词条（实测英文模式残留）；而逐组合加词条要 4 符号 × 4 阶段。
+    // 也不用 `data-i18n`（会与既有 `"校验": "Checksum"` 之类的通用词条互相覆盖）。
+    parts.push('<span class="' + cls + '" data-stage="' + ctEsc(st[0]) + '">' + mark + ' ' +
+      ctEsc(ctStageName(st[0])) + '</span>');
   });
   return '<div class="ct-stages">' + parts.join('<span class="ct-stage-sep">→</span>') + '</div>';
 }
@@ -719,7 +742,9 @@ function ctDetailFields(t) {
     { label: '体积', value: size(t.total_size) },
     { label: '已下载', value: size(t.downloaded) },
     { label: '进度', value: ctProgressPercent(t) === null ? '-' : ctProgressPercent(t) + '%' },
-    { label: '当前阶段', value: ctEsc(ctStageLabel(d.stage)) },
+    // 失败/已取消的任务**没有「当前」阶段**：阶段字段是最后一次运行留下的记录。
+    // 此前两种情况共用「当前阶段 ⇒ 下载中」，与「状态 ⇒ 失败」自相矛盾（实测 2026-12-12）。
+    { label: ctStageFieldLabel(t.status), value: ctEsc(ctStageLabel(d.stage)) },
     { label: '尝试次数', value: String(d.attempts || 0) },
     { label: '失败类别', value: ctEsc(ctClassInfo(d.last_error_class).label + '（' + ctClassInfo(d.last_error_class).hint + '）') },
     { label: '失败原文', value: ctEsc(d.last_error || '-') },
@@ -883,6 +908,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ctClassInfo: ctClassInfo,
     ctProgressPercent: ctProgressPercent,
     ctStageLabel: ctStageLabel,
+    ctStageFieldLabel: ctStageFieldLabel,
     ctFilterTasks: ctFilterTasks,
     ctVolumes: ctVolumes,
     ctGroupByVolume: ctGroupByVolume,

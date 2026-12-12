@@ -20,6 +20,12 @@ func TestClassifyCloudError(t *testing.T) {
 		{"context deadline exceeded", ErrClassSourceUnreachable},
 		{"dial tcp: connection refused", ErrClassSourceUnreachable},
 		{"HTTP 503 service unavailable", ErrClassSourceUnreachable},
+		// 源链接失效（2026-12-12 实测：真实任务失败原文就是 `http status 404`，
+		// 旧分类器落到 unknown ⇒ UI 显示「未知（查看错误详情）」且**不进入可退避重试分支**）
+		{"http status 404", ErrClassSourceUnreachable},
+		{"HTTP 410 Gone", ErrClassSourceUnreachable},
+		{"HTTP 451 Unavailable For Legal Reasons", ErrClassSourceUnreachable},
+		{"no such key: not found", ErrClassSourceUnreachable},
 		{"百度返回错误 代码: 31034", ErrClassThrottled},
 		{"too many requests", ErrClassThrottled},
 		{"checksum mismatch: want abc got def", ErrClassContentMismatch},
