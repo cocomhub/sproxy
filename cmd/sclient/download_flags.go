@@ -47,11 +47,9 @@ func validateDownloadFlagCombos(cmd *cobra.Command) error {
 	}
 	// `--skip-existing` 的判据是「远端大小」：只有递归下载能从目录列举结果里拿到（一次请求拿全树）。
 	// 单文件/清单没有大小信息 ⇒ 该 flag 会**静默无效**，因此显式拒绝并指路（硬规则：参数不能被静默忽略）。
-	if flagBool(cmd, "skip-existing") && !recursive {
-		return fmt.Errorf("--skip-existing 只支持 `download -r`（需要远端大小做判据）；\n" +
-			"  单文件请先删除本地文件再下载，或改用 `download -r` 下载整个目录")
+	if serr := validateSkipExistingCombos(cmd, recursive); serr != nil {
+		return serr
 	}
-
 	return nil
 }
 
@@ -104,4 +102,22 @@ func flagInt64(cmd *cobra.Command, name string) int64 {
 		return 0
 	}
 	return v
+}
+
+// validateSkipExistingCombos 校验 `--skip-existing` 的组合约束（两条约束都不允许静默失效）。
+func validateSkipExistingCombos(cmd *cobra.Command, recursive bool) error {
+	if !flagBool(cmd, "skip-existing") {
+		return nil
+	}
+	// `--decrypt` 的落盘是**明文**，而跳过判据比较的是远端**密文**大小 ⇒ 条件永不成立。
+	if flagBool(cmd, "decrypt") {
+		return fmt.Errorf("--skip-existing 不能与 --decrypt 同用：跳过判据比较的是远端密文大小，" +
+			"而本地落盘是明文，条件永不成立")
+	}
+	// 只有递归下载能从目录列举里拿到远端大小。
+	if !recursive {
+		return fmt.Errorf("--skip-existing 只支持 `download -r`（需要远端大小做判据）；\n" +
+			"  单文件请先删除本地文件再下载，或改用 `download -r` 下载整个目录")
+	}
+	return nil
 }
