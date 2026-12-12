@@ -71,50 +71,10 @@ func funcBody(t *testing.T, src, name string) string {
 	return before
 }
 
-// poolReceiverRe 归一化两份实现的**卷集合接收者**：领域侧是形参 `vs`，装配侧是字段
-// `h.volSet`；其余标识符（`volumePoolForTenant` 的 tnt / tenantAbs / volOwnerAbs / rt / v，
-// `volumeFileExists` 的 volName / owner / rel / rt / err）两份实现逐字相同，可比。
-var poolReceiverRe = regexp.MustCompile(`\b(?:h\.volSet|vs)\b`)
-
-// poolProbeRe 是"抽取确实抓到了真函数体"的正探针锚点（两份实现都必须含这些标记）。
-var poolProbeRe = regexp.MustCompile(`filepath\.Clean\(|\.Pool\(v\.Name\)`)
-
 // existsProbeRe 是 volumeFileExists 的正探针锚点（两份实现都必须含这两处判定）。
 
-// volSetNormBody 返回函数体（自签名行的 `{` 之后开始，**丢弃形参列表**——两份的接收者形态
-// 不同，只有体可比），并把卷集合接收者归一为 `VS`。
-func volSetNormBody(t *testing.T, src, name string) string {
-	t.Helper()
-	extracted := funcBody(t, src, name)
-	_, body, ok := strings.Cut(extracted, "\n")
-	if !ok {
-		t.Fatalf("%s 的签名行未找到换行（funcBody 抽取结果异常）：%q", name, extracted)
-	}
-	return poolReceiverRe.ReplaceAllString(body, "VS")
-}
-
-// TestVolumePoolForTenant_ImplParity 断言 pkg/files 与 pkg/server 两份 volumePoolForTenant
-// 的**归一化函数体逐字一致**（只归一化卷集合接收者名）。
-//
-// 为什么比对整段体而不是"关键调用序列"：只比调用序列会漏掉**比较表达式与循环实参**
-// ——实测把 `filepath.Clean(volOwnerAbs) == tenantAbs` 反转为 `!=`、或把
-// `vs.Root(v.Name)` 写成 `vs.Root(tnt.ID)`，调用序列一字不变却在语义上完全走样
-// （前者的守卫会全绿）。整段比对把这些一并覆盖，代价只是两份代码必须保持同构——
-// 这正是"同一纯函数的两份实现"应有的约束。
-func TestVolumePoolForTenant_ImplParity(t *testing.T) {
-	t.Parallel()
-	domain := volSetNormBody(t, readRepoFile(t, "pkg/files/version_store.go"), "volumePoolForTenant")
-	assembly := volSetNormBody(t, readRepoFile(t, "pkg/server/volumes.go"), "volumePoolForTenant")
-
-	if domain != assembly {
-		t.Fatalf("volumePoolForTenant 函数体漂移：\n pkg/files =\n%s\n pkg/server=\n%s", domain, assembly)
-	}
-	// 正探针：确认抽取到的是真函数体（否则"两个空值相等"会假绿）。判据不绑定具体行数/条数，
-	// 只要求：非平凡长度 + 含两份实现共有的锚点标记（未来合法地增删行也不会误报）。
-	if len(domain) < 200 || !poolProbeRe.MatchString(domain) {
-		t.Fatalf("抽取结果过弱，守卫可能失效（len=%d）：%q", len(domain), domain)
-	}
-}
+// 2026-12-09：`volumePoolForTenant` 的等价性守卫已删除 —— 两份实现收敛为
+// `pkg/volume.PoolForTenant` 的委托（同一实现，无从漂移）。
 
 // defaultVolProbeRe / locateReadProbeRe 是各守卫的正探针锚点
 // （两份实现归一化后都必须命中的语义标记）。
