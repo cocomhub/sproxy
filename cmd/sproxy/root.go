@@ -1172,15 +1172,9 @@ func (rt *runServerRuntime) setupHubFederation() (*hub.FederationClient, func(),
 	}
 	peers := make([]hub.FederationPeer, 0, len(cfg.Hub.Federation.Peers))
 	for _, p := range cfg.Hub.Federation.Peers {
-		peers = append(peers, hub.FederationPeer{
-			ID:                 p.ID,
-			URL:                p.URL,
-			AccessKey:          p.AccessKey,
-			AccessKeySecret:    p.AccessKeySecret,
-			AccessKeyID:        p.AccessKeyID,
-			CAFile:             p.CAFile,
-			InsecureSkipVerify: p.InsecureSkipVerify,
-		})
+		// **类型转换而不是逐字段拷贝**：两侧字段名/顺序/类型必须完全一致，任何一侧漂移
+		// 都会变成编译错误（此前 7 个字段手工抄写，加字段时另一侧静默丢配置）。
+		peers = append(peers, hub.FederationPeer(p))
 	}
 	fedClient, ferr := hub.NewFederationClientWithPersist(peers, cfg.Hub.Federation.Interval, cfg.Hub.Federation.Timeout, logger.With("component", "hub_federation"), cfg.Hub.Federation.PersistFile)
 	if ferr != nil {

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocomhub/sproxy/pkg/api"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
 	"github.com/cocomhub/sproxy/pkg/storage"
@@ -34,27 +35,8 @@ import (
 const auditActionChunkRepair = "chunk_repair"
 
 // chunkRepairRequest 是 POST /api/volumes/{name}/repair-chunks 的请求体。
-type chunkRepairRequest struct {
-	// Path 是**卷内 rel**（可带或不带 `<owner>/user/` 前缀；服务端按调用者 owner 归一）。
-	Path string `json:"path"`
-	// Source 是本机源文件路径（只读取该文件对应区间；**绝不修改**）。
-	Source string `json:"source"`
-	// FromVolumeCopy 表示**用卷内同内容副本**作为源（无需外部源/联网盘）。
-	// 未显式指定 source/source_url/from_parity 时，服务端**自动**优先尝试它。
-	FromVolumeCopy bool `json:"from_volume_copy,omitempty"`
-
-	// FromParity 表示**从 erasure parity 自愈**（无需外部源；卷须启用 erasure）。
-	// 与 Source/SourceURL 互斥（三者只能给一个）。
-	FromParity bool `json:"from_parity,omitempty"`
-	// SourceURL 是远端直链（本地无原件时用）：**只允许 https + 命中服务端
-	// `repair_source_allow_hosts` 白名单**，且必须支持区间读取（否则拒绝，绝不整文件下载）。
-	// 与 Source 互斥（同时给 ⇒ 400）。
-	SourceURL string `json:"source_url"`
-	// BackupDir 是备份根目录（必填；**空 = 拒绝修复**，防「无备份就动数据」）。
-	BackupDir string `json:"backup_dir"`
-	// DryRun 为 true 时只报告计划（默认 false 以保持与其他写接口一致；CLI 默认传 true）。
-	DryRun bool `json:"dry_run"`
-}
+// chunkRepairRequest 是请求体的线上契约别名（唯一定义在 pkg/api.ChunkRepairRequest）。
+type chunkRepairRequest = api.ChunkRepairRequest
 
 // chunkRepairHandler 处理 POST /api/volumes/{name}/repair-chunks。
 func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
