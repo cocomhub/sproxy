@@ -143,7 +143,6 @@
   }
 
   function fill(cfg) {
-    original = cfg;
     var set = function (id, v) { var n = el(id); if (n) { n.value = v == null ? '' : String(v); } };
     set('v2-cfg-log-level', cfg.log_level || 'info');
     set('v2-cfg-log-format', cfg.log_format || 'text');
@@ -154,6 +153,11 @@
     set('v2-cfg-rl-req', cfg.rate_limit_requests || '');
     set('v2-cfg-rl-win', cfg.rate_limit_window || '');
     var wt = el('v2-cfg-web-tunnel'); if (wt) { wt.checked = !!cfg.web_tunnel; }
+    // **基线必须是「表单此刻显示的规范化值」**，不能直接用服务端原始 JSON：
+    // 未配置的键在原始 JSON 里不存在，而表单显示的是默认值（info/text/0）⇒ diff 会把
+    // 「没有配置」误判成用户改动（实测：只改日志级别，却连带提交了 log_format）。
+    var baseline = collect();
+    original = baseline.ok ? baseline.fields : (cfg || {});
 
     var facts = el('v2-cfg-facts');
     if (facts) {
@@ -194,10 +198,11 @@
     });
   }
 
+  /** load 重新拉取配置；**返回 Promise**（保存后要用它串「已提交字段」横幅，避免被本函数的 banner('') 清掉）。 */
   function load(force) {
     var tok = latestToken('config');
     var seqAtStart = bannerSeq;
-    api.json('GET', '/api/config')
+    return api.json('GET', '/api/config')
       .then(function (cfg) {
         if (tok.stale()) { return; }
         if (!configPrefillAllowed(force)) {
@@ -271,6 +276,38 @@
     if (n.select) { n.select(); }
   }
 
+  /** FIELD_LABELS 提交摘要用的字段中文名（与表单标签一致；无映射时回落字段名）。 */
+  var FIELD_LABELS = {
+    log_level: '日志级别', log_format: '日志格式', log_file: '日志文件',
+    max_storage_bytes: '存储上限', max_upload_bytes: '上传上限', max_file_meta_bytes: 'Meta 上限',
+    rate_limit_requests: '限流请求数', rate_limit_window: '限流窗口', web_tunnel: 'Web 隧道'
+  };
+
+  /**
+   * formatDiffSummary 把「将要/已经提交的字段」写成人话（2026-12-11 实测缺口）。
+   *
+   * 为什么需要：保存按钮旁只写「仅提交变更字段」，但用户看不到**到底提交了哪几个** ——
+   * 保存成功后只弹一句「配置已更新」，改错字段也无从察觉。这里把字段名列出来
+   * （成功的横幅与 toast 共用同一份摘要，避免两处措辞漂移）。
+   */
+  /** tp 整句模板 + 命名占位符（不拼接：i18n-coverage 会把拼接碎片当漏翻词条）。 */
+  function tp(tpl, params) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    if (I && I.tp) { return I.tp(tpl, params); }
+    var out = tpl;
+    Object.keys(params || {}).forEach(function (k) {
+      out = out.replace('{{' + k + '}}', String(params[k]));
+    });
+    return out;
+  }
+
+  function formatDiffSummary(diff) {
+    var keys = Object.keys(diff || {});
+    if (!keys.length) { return ''; }
+    var names = keys.map(function (k) { return FIELD_LABELS[k] || k; });
+    return tp('{{names}}（共 {{n}} 个字段）', { names: names.join('、'), n: keys.length });
+  }
+
   function save() {
     var collected = collect();
     if (!collected.ok) {
@@ -289,10 +326,18 @@
     var body = new TextEncoder().encode(JSON.stringify(diff));
     api.json('PUT', '/api/config', { body: body, contentType: 'application/json' })
       .then(function () {
-        banner('');
-        if (window.v2toast) { window.v2toast('ok', '配置已更新'); }
+        // 成功也要说清「提交了哪几个字段」：此前只有一句「配置已更新」，改错字段无从察觉。
+        var summary = formatDiffSummary(diff);
+        if (window.v2toast) {
+          window.v2toast('ok', summary
+            ? tp('配置已更新（{{n}} 个字段）', { n: Object.keys(diff).length })
+            : tp('配置已更新', {}));
+        }
         clearDirty(); // 已落盘 ⇒ 下一次刷新是权威值
-        load(true);
+        // **必须在 load 之后**写摘要：load 的开头会 `banner('')` 清空横幅（实测摘要被吞）。
+        return load(true).then(function () {
+          if (summary) { banner(tp('已提交：{{summary}}', { summary: summary })); }
+        });
       })
       .catch(function (e) { banner(errText(e, '保存'), 'warn', errTech(e)); });
   }
@@ -350,6 +395,7 @@
   if (typeof window !== 'undefined') { window.v2config = { init: init, load: load, diffConfig: diffConfig, parseBytes: parseBytes, parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict, syncDirtyBadge: syncDirtyBadge }; }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { diffConfig: diffConfig, parseBytes: parseBytes,
-      parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict };
+      parseBytesStrict: parseBytesStrict, parseCountStrict: parseCountStrict,
+      formatDiffSummary: formatDiffSummary, FIELD_LABELS: FIELD_LABELS };
   }
 })();
