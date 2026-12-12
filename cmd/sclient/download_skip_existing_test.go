@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,4 +134,19 @@ func (f *fakeDownloader) DownloadResumable(ctx context.Context, remote, local st
 
 func (f *fakeDownloader) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
 	return client.FileMetaInfo{}, nil
+}
+
+// TestDownloadCmd_RegistersSkipExisting 锁定 **flag 已注册到真实命令**。
+//
+// 回归（2026-12-11）：`--skip-existing` 只在组合校验/批量逻辑里被读取，却**从未注册**到
+// `download` 命令 ⇒ 用户传该 flag 得到 `unknown flag`（或旧版本静默无效），而单测因为
+// 自建 cobra 命令而全绿。**必须对真实命令做断言**。
+func TestDownloadCmd_RegistersSkipExisting(t *testing.T) {
+	t.Parallel()
+	cmd := NewCmdDownload(nil, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	for _, name := range []string{"skip-existing", flagDownloadManifest, flagWithMeta} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Fatalf("download 命令缺少 flag --%s", name)
+		}
+	}
 }
