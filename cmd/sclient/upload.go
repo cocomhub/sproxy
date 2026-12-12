@@ -214,8 +214,8 @@ func expandUploadArgs(args []string, recursive bool) ([]uploadItem, error) {
 			}
 			return nil, fmt.Errorf("无法访问 %s: %w", a, err)
 		}
-		if isMetaSidecarPath(a) {
-			return nil, fmt.Errorf("%s 是 meta 侧车文件（本地元数据，不上传）；用 --meta-sidecar 让它随源文件一起写入", a)
+		if aerr := rejectExplicitUploadArtifact(a); aerr != nil {
+			return nil, aerr
 		}
 		if !info.IsDir() {
 			out = append(out, uploadItem{local: a})
@@ -244,8 +244,9 @@ func collectDirUploadItems(dir string) ([]uploadItem, error) {
 		if d.IsDir() {
 			return nil
 		}
-		// meta 侧车是**本地元数据**，绝不能当内容上传（否则卷里出现 *.spxmeta.json 垃圾文件）。
-		if isMetaSidecarPath(p) {
+		// 本地元数据/传输残留不是内容，绝不能上传（否则卷里出现 *.spxmeta.json / *.part 垃圾文件）：
+		// 侧车是 meta（`upload --meta-sidecar` 才随源写入），`.part` 是下载/上传中断的残留。
+		if isTransferArtifactPath(p) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(dir, p)
@@ -629,6 +630,33 @@ func detectRemotePathCollisions(items []uploadItem, st *state.State, targetDir s
 				remote, prev, it.local)
 		}
 		seen[remote] = it.local
+	}
+	return nil
+}
+
+// isPartialDownloadPath 判断路径是否是「传输残留」（`.part` 工作文件）。
+func isPartialDownloadPath(p string) bool {
+	return strings.HasSuffix(strings.ToLower(filepath.Base(p)), ".part")
+}
+
+// isTransferArtifactPath 判断递归上传时应**静默跳过**的本地文件（元数据 / 传输残留）。
+//
+// 为什么静默跳过而不是报错：目录里出现这些文件是正常现象（下载未完成、meta 侧车同目录），
+// 逐个报错会让「上传整棵树」不可用。
+func isTransferArtifactPath(p string) bool {
+	return isMetaSidecarPath(p) || isPartialDownloadPath(p)
+}
+
+// rejectExplicitUploadArtifact 对**显式指定**的本地元数据/传输残留报错并指路。
+//
+// 为什么报错而不是静默跳过：用户明确点了这个文件 ⇒ 静默忽略会让他以为已上传成功。
+// 递归上传则由 `isTransferArtifactPath` 静默跳过（同目录出现这些文件是常态）。
+func rejectExplicitUploadArtifact(path string) error {
+	if isMetaSidecarPath(path) {
+		return fmt.Errorf("%s 是 meta 侧车文件（本地元数据，不上传）；用 --meta-sidecar 让它随源文件一起写入", path)
+	}
+	if isPartialDownloadPath(path) {
+		return fmt.Errorf("%s 是未完成的下载残留（.part）：请先完成/删除该下载，再上传完整文件", path)
 	}
 	return nil
 }
