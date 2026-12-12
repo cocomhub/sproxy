@@ -32,57 +32,13 @@ var errArchiveExists = errors.New("archive file already exists")
 // 使用 succeeded 标记模式确保出错时清理输出文件。O_EXCL 创建，已存在返回 errArchiveExists
 // （调用方映射为 409）。源文件经 srcRoot 相对 srcRel 读取、输出经 outRoot 相对 outRel 打开
 // （os.Root 防符号链接逃逸；O_EXCL 语义保留）。
-func createTarGz(srcRoot *storage.Root, srcRel, srcTarName string, outRoot *storage.Root, outRel string, logger *slog.Logger) (checksum string, err error) {
-	outputFile, created, err := openArchiveOutput(outRoot, outRel)
-	if err != nil {
-		return "", err
-	}
-	if !created {
-		return "", errArchiveExists
-	}
-	defer outputFile.Close()
-
-	// 出错时清理**工作文件**（`.part`）；最终名只由 commitArchiveOutput 产生。
-	succeeded := false
-	defer func() {
-		if !succeeded {
-			_ = outRoot.Remove(outRel + archivePartialSuffix)
+func createTarGz(srcRoot *storage.Root, srcRel, srcTarName string, outRoot *storage.Root, outRel string, logger *slog.Logger) (string, error) {
+	return writeArchiveGz(outRoot, outRel, func(tw *tar.Writer) error {
+		if err := archive.AddFileToTar(tw, srcRoot, srcRel, srcTarName, logger); err != nil {
+			return fmt.Errorf("add file to tar: %w", err)
 		}
-	}()
-
-	hasher := sha256.New()
-	multiWriter := io.MultiWriter(outputFile, hasher)
-	gw := gzip.NewWriter(multiWriter)
-	tw := tar.NewWriter(gw)
-
-	// **收尾顺序必须显式**（P1 修复，2026-10-21）：此前 tw/gw 都是 `defer Close()`，而
-	// checksum 在 defer 之前就计算 ⇒ ① 哈希漏掉 tar 的 EOF 两块 + gzip 尾（CRC32/ISIZE）
-	// ⇒ 响应里的 checksum 100% 不等于落盘文件（客户端按它校验必然判「归档损坏」）；
-	// ② Close 的错误被丢弃且 succeeded 已置 true ⇒ 收尾失败的**截断归档**被当成功返回
-	// 且不清理。与 pkg/server/archive.go、pkg/transfer/registry.go 的既有口径统一。
-	if err := archive.AddFileToTar(tw, srcRoot, srcRel, srcTarName, logger); err != nil {
-		_ = tw.Close()
-		_ = gw.Close()
-		return "", fmt.Errorf("add file to tar: %w", err)
-	}
-	if err := tw.Close(); err != nil {
-		_ = gw.Close()
-		return "", fmt.Errorf("关闭 tar: %w", err)
-	}
-	if err := gw.Close(); err != nil {
-		return "", fmt.Errorf("关闭 gzip: %w", err)
-	}
-	if err := outputFile.Close(); err != nil {
-		return "", fmt.Errorf("关闭归档文件: %w", err)
-	}
-	// **原子提交**：全部收尾成功后才把 `.part` rename 为最终名。
-	if cerr := commitArchiveOutput(outRoot, outRel); cerr != nil {
-		return "", cerr
-	}
-
-	succeeded = true
-	checksum = hex.EncodeToString(hasher.Sum(nil))
-	return checksum, nil
+		return nil
+	})
 }
 
 // createMultiFileTarGz 将多个文件打包为单个 tar.gz 并返回流式计算的 SHA-256 checksum。
@@ -92,7 +48,26 @@ func createTarGz(srcRoot *storage.Root, srcRel, srcTarName string, outRoot *stor
 //
 // 入参直接用 ArchiveSource（源文件描述的唯一类型）：迁入前装配层另设同形的
 // fileWithRelPath 并为两者写适配函数，本包内两者同形即重复，故只保留 ArchiveSource。
-func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel string, logger *slog.Logger) (checksum string, err error) {
+func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel string, logger *slog.Logger) (string, error) {
+	return writeArchiveGz(outRoot, outRel, func(tw *tar.Writer) error {
+		for _, src := range sources {
+			if err := archive.AddFileToTar(tw, src.Root, src.Rel, src.TarRel, logger); err != nil {
+				return fmt.Errorf("add file %q to tar: %w", src.TarRel, err)
+			}
+		}
+		return nil
+	})
+}
+
+// writeArchiveGz 是 tar.gz 归档的**唯一编排**：O_EXCL 创建 → 出错清理 `.part` →
+// 流式 SHA-256 → **显式收尾顺序** → 原子提交（`.part` → 最终名）→ 返回 checksum。
+//
+// 为什么收敛（2026-12-09）：`createTarGz` 与 `createMultiFileTarGz` 此前**逐字重复**这段
+// 40 行编排，只差「往 tar 里写一条还是一堆」。该编排承载 P1 修复（2026-10-21）的核心约束 ——
+// 必须先 `tw.Close()`、再 `gw.Close()`、最后 `outputFile.Close()` 之后才算 checksum，
+// 否则 checksum 与落盘内容不等（客户端按它校验必然判「归档损坏」）。两份副本一旦漂移，
+// 其中一条归档路径就会静默产出坏 checksum ⇒ 收敛为一个编排 + 注入「写条目」动作。
+func writeArchiveGz(outRoot *storage.Root, outRel string, add func(tw *tar.Writer) error) (string, error) {
 	outputFile, created, err := openArchiveOutput(outRoot, outRel)
 	if err != nil {
 		return "", err
@@ -115,32 +90,29 @@ func createMultiFileTarGz(sources []ArchiveSource, outRoot *storage.Root, outRel
 	gw := gzip.NewWriter(multiWriter)
 	tw := tar.NewWriter(gw)
 
-	// 与 createTarGz 同口径（P1 修复，2026-10-21）：显式收尾 + 收尾后再算 checksum。
-	for _, src := range sources {
-		if err := archive.AddFileToTar(tw, src.Root, src.Rel, src.TarRel, logger); err != nil {
-			_ = tw.Close()
-			_ = gw.Close()
-			return "", fmt.Errorf("add file %q to tar: %w", src.TarRel, err)
-		}
-	}
-	if err := tw.Close(); err != nil {
+	if aerr := add(tw); aerr != nil {
+		_ = tw.Close()
 		_ = gw.Close()
-		return "", fmt.Errorf("关闭 tar: %w", err)
+		return "", aerr
 	}
-	if err := gw.Close(); err != nil {
-		return "", fmt.Errorf("关闭 gzip: %w", err)
+	// **收尾顺序必须显式**（P1 修复，2026-10-21）：tar EOF → gzip 尾 → 文件，全部成功
+	// 之后才把 `.part` rename 为最终名并计算 checksum（见函数注释）。
+	if cerr := tw.Close(); cerr != nil {
+		_ = gw.Close()
+		return "", fmt.Errorf("关闭 tar: %w", cerr)
 	}
-	if err := outputFile.Close(); err != nil {
-		return "", fmt.Errorf("关闭归档文件: %w", err)
+	if cerr := gw.Close(); cerr != nil {
+		return "", fmt.Errorf("关闭 gzip: %w", cerr)
 	}
-	// **原子提交**：全部收尾成功后才把 `.part` rename 为最终名。
+	if cerr := outputFile.Close(); cerr != nil {
+		return "", fmt.Errorf("关闭归档文件: %w", cerr)
+	}
 	if cerr := commitArchiveOutput(outRoot, outRel); cerr != nil {
 		return "", cerr
 	}
 
 	succeeded = true
-	checksum = hex.EncodeToString(hasher.Sum(nil))
-	return checksum, nil
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // archivePartialSuffix 是归档落盘的**工作文件后缀**（原子提交，2026-12-03）。
