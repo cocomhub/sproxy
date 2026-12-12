@@ -127,7 +127,10 @@ func (c *FileClient) uploadWithOpts(ctx context.Context, localPath, remotePath s
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.handleUploadError(ctx, resp, localPath, remotePath, pr, uo.MetaExtra)
+		return c.handleUploadError(ctx, resp, uploadRetryCtx{
+			localPath: localPath, remotePath: remotePath, pr: pr,
+			metaExtra: uo.MetaExtra, mtime: mtime,
+		})
 	}
 
 	var result UploadResult
@@ -187,7 +190,19 @@ func streamUploadMultipart(ctx context.Context, pw *io.PipeWriter, mw *multipart
 
 // handleUploadError 处理普通上传的非 2xx 响应：自动转分块/507 映射/普通错误。
 // 自动转分块成功路径返回 UploadResult（含新会话 checksum），其余返回错误。
-func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response, localPath, remotePath string, pr *io.PipeReader, metaExtra map[string]any) (*UploadResult, error) {
+// uploadRetryCtx 是「自动转分块重试」需要的上下文（打包避免参数过多触发 S107）。
+type uploadRetryCtx struct {
+	localPath  string
+	remotePath string
+	pr         *io.PipeReader
+	metaExtra  map[string]any
+	// mtime 是本次上传**要记录的**文件时间（E2EE 上传时是源文件 mtime）；
+	// 自动转分块必须透传，否则 mtime 会退回密文临时文件的（#2267 的回归）。
+	mtime int64
+}
+
+func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response, rc uploadRetryCtx) (*UploadResult, error) {
+	localPath, remotePath, pr, metaExtra := rc.localPath, rc.remotePath, rc.pr, rc.metaExtra
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	// 服务端标记超限（X-Auto-Chunked: true）→ 自动转分块重试（roadmap 2.3 P0）：
 	// 普通上传超 max_upload_bytes 时无需调用方感知，客户端自动切分块协议。
@@ -195,7 +210,12 @@ func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response,
 		pr.Close()
 		// 元数据必须随分块 init 一起带过去：WithMetaExtra 只在单次上传走 header，
 		// 自动转分块时若不透传，大文件的 meta 会静默丢失。
-		cr, cerr := c.ChunkedUpload(ctx, localPath, remotePath, WithChunkedMetaExtra(metaExtra))
+		chunkOpts := []ChunkedOption{WithChunkedMetaExtra(metaExtra)}
+		if rc.mtime > 0 {
+			// **mtime 必须透传**（否则自动转分块会把源 mtime 换成临时密文文件的 mtime）。
+			chunkOpts = append(chunkOpts, WithChunkedMTime(rc.mtime))
+		}
+		cr, cerr := c.ChunkedUpload(ctx, localPath, remotePath, chunkOpts...)
 		if cerr != nil {
 			return nil, cerr
 		}
