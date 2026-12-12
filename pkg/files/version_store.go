@@ -21,7 +21,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -665,69 +664,16 @@ func (s *Service) saveVersionBeforeOverwrite(ctx context.Context, owner, remoteP
 	}
 }
 
-// volumePoolForTenant 返回 tnt 租户所在卷的容量池（版本桶/恢复等以 tenant 定位写盘但缺卷名
-// 时按「租户根 == 卷根下 <owner> 子目录」反查卷）。未装配卷集合、tnt 不可用、或租户根不在
-// 任何卷根下时返回 nil（调用方据此跳过卷池记账）。
-//
-// 对应 pkg/server.volumePoolForTenant（语义等价，唯一差异是卷集合来自接缝 `VolSet` 而非
-// 装配层的 h.volSet）：该函数在 pkg/server 侧另有消费者（版本恢复 handler），
-// 既不能随本族迁走、本包也无法 import pkg/server（规则③）。故按接缝判据（纯计算不进接缝）
-// 下沉为本地实现——它只读**同一个**注入的卷集合、返回**同一个** `*quota.Pool` 对象
-// （不持第二份缓存/状态），并由 `pkg/server/helper_impl_drift_test.go` 的源码级等价断言
-// 守卫两份实现。
-// volumeNameForTenant 返回租户根所在卷的卷名（无卷集合/租户不可用/租户根不在任何卷根下 ⇒ ""）。
-//
-// 为什么单独一份（不复用 `volumePoolForTenant`）：后者与 `pkg/server.volumePoolForTenant`
-// 由 `helper_impl_drift_test.go` 的**源码体等价断言**守卫（两份实现必须逐字同构），改动其体
-// 会连带破坏该守卫；而「取卷名」是版本记账的独立需求。
+// volumeNameForTenant 委托 `pkg/volume` 的**唯一实现**（2026-12-09 收敛：此前 pkg/files 与 pkg/server
+// 各有逐字同构的定位循环，靠源码体断言守卫）。
 func volumeNameForTenant(vs VolumeSet, tnt *storage.Tenant) string {
-	if vs == nil || tnt == nil || tnt.Root() == nil {
-		return ""
-	}
-	tenantAbs, ok := tnt.Root().Abs("")
-	if !ok {
-		return ""
-	}
-	tenantAbs = filepath.Clean(tenantAbs)
-	for _, v := range vs.All() {
-		rt := vs.Root(v.Name)
-		if rt == nil {
-			continue
-		}
-		volOwnerAbs, ok2 := rt.Abs(tnt.ID)
-		if !ok2 {
-			continue
-		}
-		if filepath.Clean(volOwnerAbs) == tenantAbs {
-			return v.Name
-		}
-	}
-	return ""
+	return volume.VolumeForTenant(vs, tnt)
 }
 
+// volumePoolForTenant 委托 `pkg/volume` 的**唯一实现**（2026-12-09 收敛：此前 pkg/files 与 pkg/server
+// 各有逐字同构的定位循环，靠源码体断言守卫）。
 func volumePoolForTenant(vs VolumeSet, tnt *storage.Tenant) *quota.Pool {
-	if vs == nil || tnt == nil || tnt.Root() == nil {
-		return nil
-	}
-	tenantAbs, ok := tnt.Root().Abs("")
-	if !ok {
-		return nil
-	}
-	tenantAbs = filepath.Clean(tenantAbs)
-	for _, v := range vs.All() {
-		rt := vs.Root(v.Name)
-		if rt == nil {
-			continue
-		}
-		volOwnerAbs, ok2 := rt.Abs(tnt.ID)
-		if !ok2 {
-			continue
-		}
-		if filepath.Clean(volOwnerAbs) == tenantAbs {
-			return vs.Pool(v.Name)
-		}
-	}
-	return nil
+	return volume.PoolForTenant(vs, tnt)
 }
 
 // GCExpiredVersions 对单个 version/<rel> 目录执行保留期清理（仅保留期维度；上限截断仍随
