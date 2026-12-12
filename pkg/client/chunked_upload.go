@@ -100,7 +100,7 @@ func (c *FileClient) calcFileChecksum(localPath string, file *os.File, fileSize 
 	return fileChecksum, false, nil
 }
 
-// conflictHint 为「目标路径已有**不同内容**」的冲突补一句**可操作**的指引。
+// conflictHint 为「目标路径已存在同名文件」的 409 补一句**可操作**的指引。
 //
 // 背景（2026-11-27）：服务端对同名不同内容按策略拒绝（显式指名卷的 AD-4 卷唯一性查重恒拒；
 // 自动路由下 versioning 关闭也拒）。客户端**刻意不自动删除**旧文件后重传——删除不可逆，
@@ -110,7 +110,10 @@ func conflictHint(status int, body string) string {
 	if status != http.StatusConflict || !strings.Contains(body, "已存在") {
 		return ""
 	}
-	return "（目标路径已有不同内容的文件；请先删除/改名后重传，或由服务端开启 versioning 以允许覆盖）"
+	// 注意**不要断言「内容不同」**：服务端对同名文件默认拒绝（无论内容是否相同），真机实测
+	// 相同内容重传同样 409。误导性的「不同内容」会让用户以为必须改内容，或去排查不存在的问题。
+	return "（目标路径已存在同名文件，服务端默认拒绝覆盖；如内容相同无需重传，可加 --skip-existing 跳过；" +
+		"否则请先删除/改名，或由服务端开启 versioning 以允许覆盖）"
 }
 
 // sameContentChecksum 判断「服务端已有文件的 checksum」与「本次待传内容」是否同一份内容。

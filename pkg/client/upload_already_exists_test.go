@@ -75,3 +75,27 @@ func TestUpload_AlreadyExistsErrorPrefix(t *testing.T) {
 		t.Fatalf("仍需可判定哨兵：%v", err)
 	}
 }
+
+// TestConflictHint_DoesNotAssumeDifferentContent 锁定 409 提示**不断言「内容不同」**。
+//
+// 真机实测（2026-12-11）：同名且内容**完全相同**的重传同样返回 409「已存在同名文件」。
+// 旧文案「目标路径已有不同内容的文件」会误导用户去排查不存在的内容差异。
+func TestConflictHint_DoesNotAssumeDifferentContent(t *testing.T) {
+	t.Parallel()
+	hint := conflictHint(http.StatusConflict, `{"message":"目标卷 \"v\" 已存在同名文件"}`)
+	if hint == "" {
+		t.Fatal("已存在的 409 应有指路")
+	}
+	for _, banned := range []string{"不同内容", "内容不同"} {
+		if strings.Contains(hint, banned) {
+			t.Fatalf("提示不得断言内容不同（真机相同内容也 409）：%s", hint)
+		}
+	}
+	if !strings.Contains(hint, "skip-existing") {
+		t.Fatalf("应指路 --skip-existing：%s", hint)
+	}
+	// 其它 409（非「已存在」）不给误导性指路。
+	if h := conflictHint(http.StatusConflict, `{"message":"other"}`); h != "" {
+		t.Fatalf("非已存在的 409 不应给上传冲突提示：%s", h)
+	}
+}
