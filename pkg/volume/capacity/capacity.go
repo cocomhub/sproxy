@@ -584,9 +584,12 @@ func (f *CapacityFS) settleAfterWriteError(ctx context.Context, relPath string, 
 		return
 	}
 	if serr := f.settle(ctx, relPath, prev, reserved, actual, size); serr != nil {
-		// 实测超限（未知长度路径）：与 settle 同处置——删除对象恢复「Σ占用 ≤ 卷限额」，
-		// 并把预留退回旧口径（对象已删，不再占账）。
-		_ = f.inner.Delete(ctx, relPath)
+		// `settle` 在「未知长度 + 补记失败」时**已删除对象**恢复「Σ占用 ≤ 卷限额」不变量
+		// 并返回错误 —— 此处**只退回预留**。
+		//
+		// 历史缺陷（2026-12-11 覆盖率补洼时发现）：这里曾再 `inner.Delete` 一次 ⇒
+		// 超限时对同一 rel **重复删除**（远端卷多一次 API 调用/限流，且第一次删除失败、
+		// 第二次成功时语义混乱）。对象是否删除由 `settle` 唯一决定。
 		f.counter.Release(reserved)
 	}
 }
