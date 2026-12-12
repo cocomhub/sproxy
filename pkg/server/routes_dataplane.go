@@ -59,35 +59,16 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	router.Register(srvMux, localMux, trash.RoutePrefix, h.trashSvc.Routes(),
 		func(fn http.HandlerFunc) http.HandlerFunc { return fn },
 		h.routeWrapper)
-	// 卷 API（隧道内层裸注册：隧道加密即认证，与版本/share 同模式）
-	// 卷备份/导出（roadmap 11.3-②）：导出 = 只读（fileRouteRead / 只读子组）；
-	// 导入 = 写（fileRoute / 写子组）。
-	// 备份（roadmap 12.2-3 P2）：源=本地卷 → 目标=配置卷（federated 写面）；
-	// 隧道内层裸注册（隧道加密即认证，与卷 API 同模式）。
-	// 用户卷 API（隧道内层裸注册：与系统卷同模式；CLI --access-key 走此路径）
-	// 配额查询**联邦化**（片 5）：用户视图 = 对「该用户可访问的卷」求和（设计 §1.5）。
-	// secret 卷管理 API（roadmap/secret 接线）：隧道内层裸注册（隧道加密即认证，同
-	// /api/volumes 模式）。secrets 是 ExternalBackend，通用文件 API 的 ?volume= 只解析
-	// 本地卷不命中它，故用专用端点管 secret（创建/列表/导出/删除；服务端只校验+落盘，
-	// 不参与口令派生）。创建 random 由服务端生成。
-	// backend 列表 API（隧道内层裸注册：CLI --access-key 走此路径；供 Web/CLI 动态感知后端）
-	// 跨节点面只读运维视图（隧道内层：加密即认证，与 /api/config 同模式）。
-	// 审计查看：隧道内层注册（无 authMiddleware——隧道加密即认证，与 /api/shares、
-	// /api/stats 的 localMux 侧同模式）。auditHandler 只读 ring 回 JSON，自身不做
-	// 签名校验。浏览器隧道模式下用户面操作必须隧道可达（仅注册主 mux 会 404）。
-	// 计量报告导出（roadmap 11.10-⑩ 片 2）：隧道内层裸注册（隧道加密即认证，与
-	// /api/stats 同模式）；handler 内做 owner 自查询/管理员全量权限裁决。
-	// 文件变更事件流（roadmap §2 P1）：SSE 订阅 upload/delete/rename/mkdir/rmdir/version。
-	// 隧道内层裸注册（隧道加密即认证，与 audit/share 同模式）；外层经 authMiddleware 保护。
-	// 冷段区间读（取证式随机读；管理员门在 handler 内，白名单来自 ListCold）。
-	// 通知中心 HTTP 面（roadmap P0 / 11.7-⑦）：路由表由 pkg/server/notify 声明
-	// （前缀 + 相对路径 + 两端分类）。历史/渠道自检外部面 auth（SproxySig 验签），
-	// feed 是订阅源 ⇒ 公开裸注册（feed_token 门禁在 handler 内，仿 /metrics 语义）；
-	// 隧道内层三条均 tunnel（隧道加密即认证）。
-	// 文件域路由（upload/download/files/volumes/secrets/backends/versions/tags/batch/
-	// archive/search/du/quota）：**单一声明点**见 routes_files.go；此处一次注册到两个
-	// mux——Server 侧按分类取 fileRoute/fileRouteRead，Local 侧为 ClassTunnel（裸注册，
-	// 角色门由 localMuxGate 收口）。此前 45 条路由 × 2 个 mux = 90 处手工配对。
+	// 以下各域路由的**单一声明点**（本函数只做一次 `router.Register` 到两个 mux）：
+	//   `routes_files.go`（upload/download/files/volumes/secrets/backends/versions/tags/
+	//   batch/archive/search/du/quota）、`routes_ops.go`（审计/集群/配置/统计/用量/mesh/
+	//   checksum/解析/事件流/冷段）、`routes_sync.go`、`routes_credentials.go`、
+	//   `routes_trash.go`。每个域的两端分类（Server / Local）随表一起声明 —— 不在本文件
+	//   重述，避免注释与实际注册点脱节。
+	//
+	// 文件域路由（upload/download/files/volumes/…）：**单一声明点**见 routes_files.go；
+	// 此处一次注册到两个 mux——Server 侧按分类取 fileRoute/fileRouteRead，Local 侧为
+	// ClassTunnel（裸注册，角色门由 localMuxGate 收口）。此前 45 条路由 × 2 个 mux = 90 处手工配对。
 	router.Register(srvMux, localMux, filesRoutePrefix, fileDomainRoutes(),
 		hz,
 		h.routeWrapper)
@@ -135,24 +116,10 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 		h.issuesAPI = issues.NewIssuesAPI(nil) // center 由装配根在卷装配完成后注入（见 SetIssueCenter）
 	}
 	router.Register(srvMux, localMux, issues.RoutePrefix, h.issuesAPI.Routes(), bindHandler, h.routeWrapper)
-	// checksum 台账运维修复面（§15.1 步骤②）：从对象 meta 重建台账（部分缺失时显式触发）。
-	// 元数据补录（写面：fileRoute 写子组；读面：fileRouteRead 只读子组）。
-	// 卷 API（主 mux：fileRoute[Read] = authMiddleware + requireRole，per-owner 文件面）。
-	// 只读子组：GET /api/volumes、GET /api/volumes/user（列卷清单）；写子组：
-	// move/rebalance/copy、create/delete 用户卷、backends-presign。
-	// 卷备份/导出（roadmap 11.3-②）：导出 = 只读子组（reader 可读）；导入 = 写子组。
-	// 备份（roadmap 12.2-3 P2）：主 mux 经 authMiddleware（SproxySig/Bearer）——
-	// 写面（目标写+配额记账），与 cloud/sync 同模式。
-	// 用户卷 API（U3：per-owner 用户自有卷，仅外部类型；fileRoute 认证 + owner 派生）
-	// 配额查询**联邦化**（片 5）：只读子组（owner 恒取自认证 ⇒ 不得指定他人 ✗）。
-	// backend 列表 API（V4：动态感知已注册后端类型；fileRoute[Read] 认证）
-	// secret 卷管理 API（主 mux 面：authMiddleware；写/删走 fileRoute 写子组，导出/列表
-	// 走只读子组——与卷 API 同模式。secrets 是 ExternalBackend 不受通用文件 API 覆盖，
-	// 专用端点负责创建/列表/导出/删除；服务端只校验+落盘，不参与口令派生）。
-	// 计量报告导出（roadmap 11.10-⑩ 片 2）：主 mux 经 authMiddleware（SproxySig/
-	// APIKey 认证）——handler 内按 owner 自查询或管理员全量裁决（越权 403）。
-	// /api/mesh/acl：owner 过滤**本身就是**边界（actor → owner），且不触碰文件系统，故不挂
-	// fileRoute 的角色门禁（与 /api/mesh/status 同款；挂 fileRoute 反而会因不在文件组而 500）。
+	// 卷/备份/用户卷/配额/backend/secret/计量/mesh 视图等路由：**单一声明点**见
+	// `routes_files.go`（按分类取 fileRoute / fileRouteRead）与 `routes_ops.go`（运维面）。
+	// 此处不再重述各域语义（历史注释已与实际注册点脱节）。
+
 	// 公网分发端点：独立前缀（/s）、仅主 mux、public 裸注册，**不属分享管理组**
 	// （share.RoutePrefix 为 /api），故留在装配层注册。
 	srvMux.HandleFunc("GET /s/{token}", h.shareSvc.HandleAccess)
@@ -170,8 +137,6 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// （任务归属与可见性）由 cloudTaskHandler 在装配层从认证上下文解析后显式传入
 	// （authn.ActorFrom 的 ctx key 是装配层私有，core 不得持有 ctx→actor 键）。
 	cloudTasks := h.cloudTaskService()
-	// 通用 URL 解析 API（隧道认证）：URL → 资源信息（大小/类型/文件清单）。
-	// 扩展按 URL 自动识别（pikpak 分享等），未识别回落通用结果。
 
 	// 云端下载/归档 API：路由表由 pkg/server/cloudtasks 声明（前缀 + 相对路径 + 两端分类），
 	// 这里只提供 handler 绑定与「分类 → 包装器」映射；双 mux 一次注册，不会漏掉另一半。
@@ -204,14 +169,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// 以及隧道内层用户面裸注册。详细语义见 registerHubRoutes。
 	registerHubRoutes(h, srvMux, localMux, opts, cfg, log)
 
-	// 审计查看 API：GET /api/audit 同时注册主 mux（authMiddleware，SproxySig/APIKey
-	// 认证）与 localMux（隧道内层，隧道加密即认证——与 /api/shares、/api/stats 同
-	// 模式）。审计是浏览器隧道模式下的用户面操作，隧道内层必须可达（用户在隧道
-	// 模式下打开审计 tab 应能直接查看；仅注册主 mux 会让隧道模式 404）。
-	// 文件变更事件流（主 mux 面）：authMiddleware 保护（直连必须验签）。
-	// 审计导出（主 mux 面）：authMiddleware 保护，与 /api/audit 同款（导出是敏感运维
-	// 面，直连必须验签；localMux 面裸注册见上方注释）。
-	// 冷段区间读（同上；主面经 authMiddleware，管理员门在 handler 内）。
+	// 审计查看 / 文件变更事件流 / 审计导出 / 冷段区间读等运维面路由：**单一声明点**见
+	// `routes_ops.go`（各条的两端分类随表声明：主 mux 经 authMiddleware；隧道内层裸注册，
+	// 加密即认证）。本函数不再重述（历史注释与本处已无对应代码）。
 
 	// 凭据 API：单一声明点见 routes_credentials.go（10 条 × 2 个 mux → 一份表）。
 	//
