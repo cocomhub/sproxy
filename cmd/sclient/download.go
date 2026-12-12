@@ -314,10 +314,11 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 	total := 0
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
 	var stats *TransferStats
-	if err := walkLocalTargets(ctx, cmd, ios, svc, remoteDir, outputDir, &total, jobs, withMeta, &stats, dec); err != nil {
+	planned := 0
+	if err := walkLocalTargets(ctx, cmd, ios, svc, remoteDir, outputDir, &planned, &total, jobs, withMeta, &stats, dec); err != nil {
 		return err
 	}
-	if total == 0 {
+	if planned == 0 {
 		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
 	}
 	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件到: %s\n", total, outputDir)
@@ -358,11 +359,14 @@ type remoteRecursiveDownloader interface {
 // 两阶段：① 递归列举建目录并收集 (remote → local)；② 并发下载文件。
 // 失败**不中断其余文件**（批量场景尽最大努力），最后汇总（含失败清单）。
 func walkLocalTargets(ctx context.Context, cmd *cobra.Command, ios cli.IOStreams, svc remoteRecursiveDownloader,
-	remoteDir, localDir string, total *int, jobs int, withMeta bool, outStats **TransferStats, dec downloadDecryptor) error {
+	remoteDir, localDir string, planned, total *int, jobs int, withMeta bool, outStats **TransferStats, dec downloadDecryptor) error {
 	items, err := planLocalTargets(ctx, svc, remoteDir, localDir)
 	if err != nil {
 		return err
 	}
+	// **空目录判定必须用「规划出的目标数」**（`#2335` 真机回归）：全部文件都被 `--skip-existing`
+	// 跳过时下载成功数 = 0，若用成功数判定会把「无事可做」误报成「远端目录为空或不存在」。
+	*planned = len(items)
 	n, stats, derr := downloadTargetsConcurrently(ctx, progressIOStreams(cmd, ios), svc, items, downloadOpts{jobs: jobs, withMeta: withMeta, skipExisting: skipExistingOf(cmd), dec: dec})
 	*total = n
 	*outStats = stats
@@ -404,11 +408,12 @@ func downloadTargetsConcurrently(ctx context.Context, ios cli.IOStreams, svc rem
 				mu.Unlock()
 				return
 			} else if skipped {
+				// 打印必须在锁内：`done` 是共享计数（锁外读会与其它 goroutine 的 `done++` 竞争）。
 				mu.Lock()
 				done++
 				stats.AddSkipped(it.remote)
-				mu.Unlock()
 				ios.WriteOutLine("[%d/%d] 跳过（本地已存在且大小一致）: %s", done, len(items), it.local)
+				mu.Unlock()
 				return
 			}
 			derr := downloadOneTarget(ctx, svc, it, opts.withMeta, opts.dec)
