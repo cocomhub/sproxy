@@ -207,6 +207,10 @@ func (c *FileClient) handleUploadError(ctx context.Context, resp *http.Response,
 	if resp.StatusCode == http.StatusInsufficientStorage {
 		return nil, fmt.Errorf("%w: %s", ErrStorageFull, err.Error())
 	}
+	// 目标已存在（同名不同内容）⇒ 哨兵，供 `--skip-existing` 精确判断。
+	if resp.StatusCode == http.StatusConflict && strings.Contains(string(body), "已存在") {
+		return nil, fmt.Errorf("%w: %s", ErrAlreadyExists, err.Error())
+	}
 	return nil, err
 }
 

@@ -201,3 +201,25 @@ func TestTransferStats_FinalizeSortsByPath(t *testing.T) {
 		}
 	}
 }
+
+// TestTransferStats_Skipped 锁定 `--skip-existing` 的统计口径：
+// 跳过数单独计数，文本行追加「跳过 N」，JSON 带 `skipped` 字段。
+func TestTransferStats_Skipped(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddFile("a.txt", 10, time.Millisecond)
+	st.AddSkipped("b.txt")
+	st.AddSkipped("c.txt")
+	st.Finalize()
+	line := st.FormatLine()
+	if !strings.Contains(line, "跳过 2") || !strings.Contains(line, "文件 1") {
+		t.Fatalf("文本统计不符：%s", line)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(st.FormatJSON()), &doc); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	if doc["skipped"].(float64) != 2 || doc["file_count"].(float64) != 1 {
+		t.Fatalf("JSON 统计不符：%v", doc)
+	}
+}

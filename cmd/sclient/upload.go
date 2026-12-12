@@ -29,7 +29,9 @@ import (
 
 // uploadOptions 汇总 upload 命令的 flag 选项。
 type uploadOptions struct {
-	metaExtra map[string]any
+	// skipExisting 把「目标已存在（409）」当**跳过**而非失败（批量重传的常用需求）。
+	skipExisting bool
+	metaExtra    map[string]any
 	// metaManifest 非 nil ⇒ 按文件匹配清单里的 extra（优先于 metaExtra）。
 	metaManifest *metaManifest
 	// metaSidecar ⇒ 读取本地 `<file>.spxmeta.json`（显式 flag 更优先）。
@@ -74,6 +76,7 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.Flags().Int("jobs", 1, "并发上传文件数（>1 时逐文件输出隔离，失败汇总）")
 	cmd.Flags().String(flagMetaExtra, "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json；多文件时为全局一份）")
 	cmd.Flags().Bool(flagMetaSidecar, false, "读取本地 `<file>.spxmeta.json` 并随上传写入（显式 --meta-extra/--meta-manifest 优先）")
+	cmd.Flags().Bool("skip-existing", false, "目标已存在（同名不同内容，服务端 409）时跳过该文件并计为「跳过」，不判失败")
 	cmd.Flags().String(flagMetaManifest, "", "逐文件 meta 清单（JSONL：{\"path\":\"...\",\"extra\":{...}}；与 --meta-extra 互斥）")
 
 	return cmd
@@ -149,7 +152,8 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 		return merr2
 	}
 	metaSidecar, _ := cmd.Flags().GetBool(flagMetaSidecar)
-	opts := uploadOptions{metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
+	skipExisting, _ := cmd.Flags().GetBool("skip-existing")
+	opts := uploadOptions{skipExisting: skipExisting, metaExtra: metaExtra, metaManifest: manifest, metaSidecar: metaSidecar, chunked: chunkedFlag, concurrency: concurrency, chunkSize: chunkSize, resume: resume, encrypt: encrypt, e2eeKeyHex: e2eeKeyHex}
 
 	// 传输进度（GB 级文件此前零输出直到结束）：client 的分块回调 → 限频渲染器。
 	pr := newProgressPrinterFor(cmd, ios)
@@ -285,11 +289,19 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 	if terr != nil {
 		return terr
 	}
+	var uerr error
 	if useChunked {
-		if uerr := uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats, extra); uerr != nil {
-			return uerr
+		uerr = uploadChunked(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
+	} else {
+		uerr = uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra)
+	}
+	if uerr != nil {
+		// `--skip-existing`：目标已有不同内容的文件 ⇒ **跳过**（计为 skipped，不判失败）。
+		if opts.skipExisting && errors.Is(uerr, client.ErrAlreadyExists) {
+			stats.AddSkipped(remotePath)
+			fmt.Fprintf(ios.Out, "跳过（目标已存在）: %s → %s\n", filePath, remotePath)
+			return nil
 		}
-	} else if uerr := uploadPlain(ctx, svc, filePath, remotePath, ios, opts, stats, extra); uerr != nil {
 		return uerr
 	}
 	return applySidecarTags(ctx, svc, remotePath, tags, ios)
