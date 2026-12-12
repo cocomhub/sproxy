@@ -993,18 +993,7 @@ func (h *Handlers) defaultVolumeAllows(owner string) bool {
 //
 // locateForRead 用**本地卷**探测（该调用点需要 `storage.Tenant`；外部卷无租户 ⇒ 恒未命中）。
 func (h *Handlers) locateForRead(owner, rel, explicitVol string) (volume.Resolution, bool) {
-	owner = normalizeOwner(owner)
-	if explicitVol != "" {
-		// 未装配卷集合 / nil 指针都必须在此判（typed-nil）。
-		if h.volSet == nil {
-			return volume.Resolution{}, false
-		}
-		// 显式卷分支的唯一实现在 pkg/volume（与 pkg/files 同一函数，2026-12-05 收敛）。
-		tnt, volName, ok := volume.LocateExplicitVolume(h.volSet, owner, rel, explicitVol, h.volumeTenant)
-		if !ok {
-			return volume.Resolution{}, false
-		}
-		return volume.Resolution{VolumeName: volName, Tenant: tnt}, true
-	}
-	return h.locateOwnerFile(owner, rel)
+	// 唯一实现在 pkg/volume（与 pkg/files 共用；此前两侧各有一份同构 glue +
+	// 源码级等价门禁，2026-12-12 收敛为单源）。
+	return volume.LocateForRead(h.volSet, h.volumeTenant, h.locateOwnerFile, owner, rel, explicitVol)
 }

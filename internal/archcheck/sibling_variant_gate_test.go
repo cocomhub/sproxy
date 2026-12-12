@@ -120,6 +120,16 @@ func scanSiblingVariants(dir string) ([]siblingVariantSite, int, error) {
 			if looksLikeHTTPAdapter(fd) {
 				return true
 			}
+			// **只拦「转发到同接收者的另一个方法」**（真正的只差签名适配器）。
+			//
+			// 反例（**不算**变体）：`locateForRead` 末尾委托 `volume.LocateForRead(...)`
+			// —— 那是把能力收敛到 `pkg/` 唯一实现后的**期望形态**，正是本门禁要促成的结果；
+			// 若把它也算命中，门禁就会惩罚正确答案。
+			// 正例（**算**）：`fooForBar` 函数体 `return h.locateOwnerFile(...)` —— 为某个域
+			// 在装配根补一层只差签名的转发。
+			if !forwardsToSameReceiver(fd) {
+				return true
+			}
 			sites = append(sites, siblingVariantSite{file: name, name: fd.Name.Name})
 			return true
 		})
@@ -176,6 +186,40 @@ func readSiblingVariantLimit(t *testing.T, path string) int {
 		}
 	}
 	return limit
+}
+
+// forwardsToSameReceiver 判断函数体是否调用了「与方法接收者同名标识符」上的方法
+// （例如接收者 `h` 的方法里出现 `h.xxx(`）。这是「只差签名的转发适配器」的判据。
+func forwardsToSameReceiver(fd *ast.FuncDecl) bool {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return false
+	}
+	recvName := ""
+	if ids := fd.Recv.List[0].Names; len(ids) > 0 {
+		recvName = ids[0].Name
+	}
+	if recvName == "" {
+		return false
+	}
+	found := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		// **只认方法调用** `h.foo(...)`：字段选择器 / 方法值（`h.foo` 作实参）都不算
+		// —— 后者正是「把接缝注入到 pkg/ 唯一实现」的期望形态。
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == recvName {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // looksLikeHTTPAdapter 判断该函数是否是 HTTP handler 适配器（那类方法有真实装配语义，

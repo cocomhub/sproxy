@@ -983,18 +983,6 @@ func (s *Service) defaultVolumeAllows(owner string) bool {
 // pkg/server 侧同名实现另有 1 个消费者（下载路径解析），等价性由
 // `pkg/server/helper_impl_drift_test.go` 的源码级断言守卫。
 func (s *Service) locateForRead(owner, rel, explicitVol string) (FileLocation, bool) {
-	owner = normalizeOwner(owner)
-	if explicitVol != "" {
-		// 显式卷分支的唯一实现在 pkg/volume（与 pkg/server 同一函数，2026-12-05 收敛）。
-		vs := s.rt.volSet()
-		if vs == nil {
-			return FileLocation{}, false
-		}
-		tnt, volName, ok := volume.LocateExplicitVolume(vs, owner, rel, explicitVol, s.rt.volumeTenant)
-		if !ok {
-			return FileLocation{}, false
-		}
-		return FileLocation{VolumeName: volName, Tenant: tnt}, true
-	}
-	return s.rt.locateOwnerFile(owner, rel)
+	// 唯一实现在 pkg/volume（与 pkg/server 共用，2026-12-12 收敛为单源）。
+	return volume.LocateForRead(s.rt.volSet(), s.rt.volumeTenant, s.rt.locateOwnerFile, owner, rel, explicitVol)
 }
