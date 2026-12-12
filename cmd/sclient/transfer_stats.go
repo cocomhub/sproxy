@@ -18,6 +18,9 @@ type FileStat struct {
 	Bytes   int64   `json:"bytes"`
 	Elapsed float64 `json:"elapsed_sec"`
 	Rate    float64 `json:"rate_bps"`
+	// Outcome 是服务端给出的上传成功语义（created/replaced/unchanged）；
+	// 下载/服务端任务无此语义 ⇒ 省略（脚本解析零破坏）。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // TransferStats 汇总一次 upload/download/cloud-download 命令的传输统计。
@@ -58,6 +61,12 @@ func NewTransferStats() *TransferStats {
 
 // AddFile 追加一个文件的传输明细（bytes 与 elapsed 由调用方实测提供）。
 func (s *TransferStats) AddFile(path string, bytes int64, elapsed time.Duration) {
+	s.AddFileWithOutcome(path, bytes, elapsed, "")
+}
+
+// AddFileWithOutcome 与 AddFile 相同，额外记录服务端的上传结果语义（created/replaced/unchanged）：
+// `unchanged` 表示内容已存在（零传输），是用户最想确认的「秒传」信号。
+func (s *TransferStats) AddFileWithOutcome(path string, bytes int64, elapsed time.Duration, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	secs := elapsed.Seconds()
@@ -65,7 +74,7 @@ func (s *TransferStats) AddFile(path string, bytes int64, elapsed time.Duration)
 	if secs > 0 && bytes > 0 {
 		rate = float64(bytes) / secs
 	}
-	s.Files = append(s.Files, FileStat{Path: path, Bytes: bytes, Elapsed: secs, Rate: rate})
+	s.Files = append(s.Files, FileStat{Path: path, Bytes: bytes, Elapsed: secs, Rate: rate, Outcome: outcome})
 	s.TotalBytes += bytes
 	s.accElapsed += elapsed
 }
@@ -111,6 +120,9 @@ func (s *TransferStats) FormatLine() string {
 	if s.Skipped > 0 {
 		line += fmt.Sprintf(" | 跳过 %d", s.Skipped)
 	}
+	if n := s.unchangedCount(); n > 0 {
+		line += fmt.Sprintf(" | 秒传 %d", n)
+	}
 	if s.ChunkSuccessRate != nil {
 		line += fmt.Sprintf(" | 分块成功率 %.1f%%", *s.ChunkSuccessRate)
 	}
@@ -122,4 +134,31 @@ func (s *TransferStats) AddSkipped(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Skipped++
+}
+
+// unchangedCount 统计「内容已存在、零传输」的文件数（服务端 outcome=unchanged）。
+func (s *TransferStats) unchangedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, f := range s.Files {
+		if f.Outcome == client.UploadOutcomeUnchanged {
+			n++
+		}
+	}
+	return n
+}
+
+// outcomeLabel 把服务端上传语义翻成用户可读的中文括注（未知/空 ⇒ 空串，不打印噪声）。
+func outcomeLabel(outcome string) string {
+	switch outcome {
+	case client.UploadOutcomeCreated:
+		return "（新建）"
+	case client.UploadOutcomeReplaced:
+		return "（覆盖旧文件）"
+	case client.UploadOutcomeUnchanged:
+		return "（内容已存在，零传输）"
+	default:
+		return ""
+	}
 }

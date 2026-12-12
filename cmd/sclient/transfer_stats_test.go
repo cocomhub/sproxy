@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/client"
 )
 
 // TestTransferStats_AddFileAndFinalize 验证文件明细累加 + 平均速率汇总。
@@ -257,5 +259,52 @@ func TestTransferStats_StructJSONTags(t *testing.T) {
 	}
 	if doc["skipped"].(float64) != 1 {
 		t.Fatalf("skipped 应为 1：%v", doc["skipped"])
+	}
+}
+
+// TestOutcomeLabel 锁定上传结果语义的用户可读括注（未知/空 ⇒ 空串，不打印噪声）。
+func TestOutcomeLabel(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		client.UploadOutcomeCreated:   "（新建）",
+		client.UploadOutcomeReplaced:  "（覆盖旧文件）",
+		client.UploadOutcomeUnchanged: "（内容已存在，零传输）",
+		"":                            "",
+		"other":                       "",
+	}
+	for in, want := range cases {
+		if got := outcomeLabel(in); got != want {
+			t.Fatalf("outcomeLabel(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}
+
+// TestTransferStats_UnchangedCount 锁定「秒传」统计：outcome=unchanged 的文件单独计数，
+// 文本行追加「| 秒传 N」，JSON 的 files[].outcome 保留原值。
+func TestTransferStats_UnchangedCount(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddFileWithOutcome("new.bin", 10, time.Millisecond, client.UploadOutcomeCreated)
+	st.AddFileWithOutcome("same.bin", 10, time.Millisecond, client.UploadOutcomeUnchanged)
+	st.AddFileWithOutcome("same2.bin", 10, time.Millisecond, client.UploadOutcomeUnchanged)
+	st.Finalize()
+	if n := st.unchangedCount(); n != 2 {
+		t.Fatalf("秒传数应为 2：%d", n)
+	}
+	if line := st.FormatLine(); !strings.Contains(line, "秒传 2") || !strings.Contains(line, "文件 3") {
+		t.Fatalf("统计行缺秒传：%s", line)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc struct {
+		Files []FileStat `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(doc.Files) != 3 || doc.Files[1].Outcome != client.UploadOutcomeUnchanged {
+		t.Fatalf("files[].outcome 应保留：%+v", doc.Files)
 	}
 }
