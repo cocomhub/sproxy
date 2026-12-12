@@ -38,6 +38,9 @@ type Set struct {
 	// 装配后本应为只读，但用户卷（U1）需要在运行时注册/移除外部卷，故 volumes/external
 	// 的读写经 mu 串行化（roots/pools/caches 不被动态写，沿用既有并发模型）。
 	mu sync.RWMutex
+	// closeOnce 保证 Close 只真正执行一次（幂等）：句柄不可重复关闭，且
+	// **不能靠「关闭后删除 map 项」实现幂等**——roots 是只读 map（见上）。
+	closeOnce sync.Once
 	// volumes 是装配后不可变卷描述（声明序，默认卷在 [0]），可直接作为 pkg/volume
 	// AllowedVolumes/OrderCandidates 的输入（T4 路由）。
 	volumes []volume.Volume
@@ -200,6 +203,8 @@ func (vs *Set) ByName(name string) (volume.Volume, bool) {
 
 // DefaultRoot 返回默认卷的根句柄（nil = 未装配/空集合）。
 func (vs *Set) DefaultRoot() *storage.Root {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
 	return vs.roots[vs.defaultName]
 }
 
@@ -211,6 +216,8 @@ func (vs *Set) DefaultRoot() *storage.Root {
 // （`StorageVolume`/`FS`）；直接用本函数拿裸 root 的点由 **R28 棘轮**登记（只降不升，
 // 每条需写「为什么必需 root 而非 FS/接口」）✓。
 func (vs *Set) Root(name string) *storage.Root {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
 	return vs.roots[name]
 }
 
@@ -534,19 +541,27 @@ func (vs *Set) Pool(name string) *quota.Pool {
 // Close 关闭全部卷上租户子根、卷根句柄与外部卷句柄（幂等：重复调用安全，nil/已关跳过）。
 // 顺序：先关各卷的租户子根（缓存持有），再关卷根与外部卷。
 func (vs *Set) Close() error {
+	ran := false
+	vs.closeOnce.Do(func() { ran = true })
+	if !ran {
+		return nil // 已关闭：幂等（不重复关句柄，也不改写任何 map）
+	}
 	vs.cacheMu.Lock()
 	for name, c := range vs.caches {
 		_ = c.Close()
 		delete(vs.caches, name)
 	}
 	vs.cacheMu.Unlock()
+	// 关闭并清空 roots：**必须持有写锁**——`Root`/`DefaultRoot`/`Tenant` 会并发读该 map，
+	// 无锁删除曾构成 data race（CI -race 实测命中，2026-12-09）。幂等性另由 closeOnce 承担。
+	vs.mu.Lock()
 	for name, rt := range vs.roots {
 		if rt != nil {
 			_ = rt.Close()
 		}
 		delete(vs.roots, name)
 	}
-	vs.mu.Lock()
+	// external 与 roots 共用 mu：上面的写锁一次覆盖两段（中间不引入 reader 观察点）。
 	for name, be := range vs.external {
 		if be != nil {
 			_ = be.Close()
@@ -572,7 +587,12 @@ func (vs *Set) Tenant(volName, owner string, log *slog.Logger) *storage.Tenant {
 	vs.cacheMu.Lock()
 	c, ok := vs.caches[volName]
 	if !ok {
-		c = storage.NewTenantCache(vs.roots[volName],
+		// 读 roots 必须持 mu（Close 会清空它）——锁序恒为 cacheMu → mu（Close 反之不成立：
+		// 它先释放 cacheMu 再取 mu）⇒ 无死锁。
+		vs.mu.RLock()
+		root := vs.roots[volName]
+		vs.mu.RUnlock()
+		c = storage.NewTenantCache(root,
 			storage.WithLogger(log), storage.WithLogAttrs("volume", volName))
 		vs.caches[volName] = c
 	}

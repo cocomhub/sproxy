@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -202,4 +203,65 @@ func (s *skipTree) DownloadResumable(ctx context.Context, remote, local string) 
 
 func (s *skipTree) GetFileMetaInfo(ctx context.Context, filename string) (client.FileMetaInfo, error) {
 	return client.FileMetaInfo{}, nil
+}
+
+// TestDownloadTargetsConcurrently_SkipPathRaceFree 锁定「跳过分支的打印不得在锁外读 done」。
+//
+// 回归背景（2026-12-09，CI `Test Sub-Modules` -race 命中）：跳过分支曾在 `mu.Unlock()`
+// **之后**用 `done` 拼进度行，而下载分支在锁内 `done++` ⇒ 两者构成 data race。
+// 手册只用 2 个文件（1 跳 1 下）窗口太小，本用例把并发拉满（半跳半下 + jobs=8），
+// `-race` 下旧实现必红。
+func TestDownloadTargetsConcurrently_SkipPathRaceFree(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	items := make([]localTarget, 0, 16)
+	for i := range 8 {
+		same := filepath.Join(dir, fmt.Sprintf("same-%d.bin", i))
+		if err := os.WriteFile(same, make([]byte, 4), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, localTarget{remote: fmt.Sprintf("same-%d.bin", i), local: same, size: 4})
+		diff := filepath.Join(dir, fmt.Sprintf("diff-%d.bin", i))
+		if err := os.WriteFile(diff, make([]byte, 4), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, localTarget{remote: fmt.Sprintf("diff-%d.bin", i), local: diff, size: 9})
+	}
+	f := &concurrentFakeDownloader{}
+	ok, stats, err := downloadTargetsConcurrently(context.Background(),
+		cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, f, items,
+		downloadOpts{jobs: 8, skipExisting: true})
+	if err != nil {
+		t.Fatalf("下载: %v", err)
+	}
+	if ok != 8 || stats.Skipped != 8 {
+		t.Fatalf("应下载 8 跳过 8：ok=%d skipped=%d", ok, stats.Skipped)
+	}
+	if got := f.count(); got != 8 {
+		t.Fatalf("只应下载大小不一致的 8 个文件，got %d", got)
+	}
+}
+
+// concurrentFakeDownloader 是并发安全的替身（既有 fakeDownloader 的 calls 无锁，
+// 只适合「最多一次调用」的场景；本用例并发 8 路必须加锁）。
+type concurrentFakeDownloader struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *concurrentFakeDownloader) DownloadResumable(_ context.Context, _, local string) error {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return os.WriteFile(local, make([]byte, 9), 0o644)
+}
+
+func (f *concurrentFakeDownloader) GetFileMetaInfo(context.Context, string) (client.FileMetaInfo, error) {
+	return client.FileMetaInfo{}, nil
+}
+
+func (f *concurrentFakeDownloader) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
