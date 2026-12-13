@@ -616,7 +616,8 @@ func collectDirOrFail(dir string, recursive bool) ([]uploadItem, error) {
 		return nil, derr
 	}
 	if len(sub) == 0 {
-		return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车；请检查路径或去掉 --recursive）", dir)
+		return nil, fmt.Errorf("目录 %s 内没有可上传的文件（已跳过 meta 侧车 `*.spxmeta.json` 与传输残留 `*.part`；"+
+			"请检查路径或去掉 --recursive）", dir)
 	}
 	return sub, nil
 }
