@@ -122,6 +122,14 @@ func validateSkipExistingCombos(cmd *cobra.Command, recursive bool) error {
 		return fmt.Errorf("--skip-existing 不支持 --%s（清单没有大小信息，逐条探测代价高）；"+
 			"请用 `download -r --skip-existing` 或先删除本地文件", flagDownloadManifest)
 	}
+	// 区间下载只取片段，而跳过判据是「本地 == 远端**整文件**大小」：
+	// - 恰好相等 ⇒ 跳过（用户拿不到区间）；
+	// - 不相等 ⇒ 区间结果覆盖成本地片段（用户丢掉原文件），且下次判据错乱。
+	// 两种结果都不是用户想要的 ⇒ 显式拒绝。
+	if flagInt64(cmd, "offset") != 0 || flagInt64(cmd, "length") != 0 {
+		return fmt.Errorf("--skip-existing 不能与 --offset/--length 同用：跳过判据针对**整个文件**，" +
+			"与只取片段的区间下载语义冲突")
+	}
 	_ = recursive
 	return nil
 }
