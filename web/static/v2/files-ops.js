@@ -89,6 +89,10 @@
     return { ok: true, name: segs.join('/') };
   }
 
+  // 模板替换：唯一实现 `v2/dom.js`（`tp`）；node 单测走 require。
+  var tpText = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.tp
+    : (typeof require === 'function' ? require('./dom.js').tp : function (tpl) { return String(tpl == null ? '' : tpl); });
+
   /**
    * batchFailSummary 汇总批量操作的**逐项**结果：成功数 / 总数 / 失败清单。
    *
@@ -104,10 +108,17 @@
     var ok = 0;
     var failed = [];
     list.forEach(function (r) {
-      if (r && r.success) { ok += 1; return; }
-      var name = (r && r.filename) || '?';
-      var why = (r && r.message) || '失败';
-      failed.push(name + '（' + why + '）');
+      if (!r) { failed.push(tpText('{{name}}（{{reason}}）', { name: '?', reason: '失败' })); return; }
+      // **字段名兼容两处调用方**（收敛，2026-12-13）：
+      //  - 文件批量重命名：`{filename, success, message}`
+      //  - 云端任务批量动作（服务端 `results[]`）：`{task_id, ok, error}`
+      // 不解析文案，只认字段名。
+      var succeeded = (r.success !== undefined) ? !!r.success : !!r.ok;
+      if (succeeded) { ok += 1; return; }
+      var name = r.filename || r.task_id || r.id || '?';
+      var why = r.message || r.error || '失败';
+      // 整句模板 + 命名占位符（拼接会让英文模式留下中文括号/碎片，i18n 门禁会红）。
+      failed.push(tpText('{{name}}（{{reason}}）', { name: name, reason: why }));
     });
     var cap = Number(max) > 0 ? Number(max) : 3;
     return { total: list.length, ok: ok, failed: failed.slice(0, cap), more: Math.max(0, failed.length - cap) };

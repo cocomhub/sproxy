@@ -27,6 +27,10 @@
     : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
   var api = window.v2api, fmt = window.sharedFormat;
+  // ops：批量结果汇总的唯一实现（`files-ops.batchFailSummary`，与文件批量重命名共用）。
+  var tpText = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.tp
+    : function (tpl) { return String(tpl == null ? '' : tpl); };
+  var ops = (typeof window !== 'undefined') ? window.v2ops : null;
   if (!api || !fmt) { return; }
   /**
    * 错误文案唯一入口（`v2/error-text.js`）：用户语言 + 技术原文，避免各视图自行拼
@@ -1047,19 +1051,22 @@
       return kind === 'retry' ? (t.status === 'failed' || t.status === 'cancelled') : (t.status === 'pending' || t.status === 'downloading');
     });
     if (!target.length) { return Promise.resolve(0); }
-    recordOp('批量' + (kind === 'retry' ? '重试' : '取消') + ' ' + target.length + ' 项（提交中）');
+    recordOp(kind === 'retry' ? '批量重试 {{n}} 项（提交中）' : '批量取消 {{n}} 项（提交中）', { n: target.length });
 
     if (kind === 'cancel') {
       // 批量端点不支持 cancel ⇒ 串行单条（保持既有语义，改由服务端校验状态）。
       var chain = Promise.resolve();
       var doneCancel = 0;
+      var cancelFails = [];
       target.forEach(function (t) {
         chain = chain.then(function () {
-          return window.v2cloudTable.perform('cancel', t, api, function (ok) { if (ok) { doneCancel += 1; } });
+          return window.v2cloudTable.perform('cancel', t, api, function (ok) {
+            if (ok) { doneCancel += 1; } else { cancelFails.push({ task_id: t.id, ok: false, error: tpText('取消失败') }); }
+          });
         });
       });
       return chain.then(function () {
-        finishBatch('批量取消', doneCancel, target.length, []);
+        finishBatch('批量取消', doneCancel, target.length, cancelFails);
         return doneCancel;
       });
     }
@@ -1082,7 +1089,10 @@
           var results = (res && res.results) || [];
           results.forEach(function (r) {
             acc.total += 1;
-            if (r && r.ok) { acc.ok += 1; } else { acc.fails.push(r && r.error ? r.error : '未知错误'); }
+            if (r && r.ok) { acc.ok += 1; } else {
+              // 保留 task_id：只说「首个原因」的话，用户不知道**是哪一条**失败（2026-12-13 实测）。
+              acc.fails.push({ task_id: (r && r.task_id) || '', ok: false, error: (r && r.error) || '未知错误' });
+            }
           });
           if (groups[act].length > ids.length) {
             acc.fails.push('另有 ' + (groups[act].length - ids.length) + ' 项超出单次上限 50，请分次执行');
@@ -1119,13 +1129,22 @@
 
   /** 批量结束的统一收尾：toast（含首个失败原因）+ 最近操作 + 刷新。 */
   function finishBatch(label, ok, total, fails) {
-    // 文案保持既有「已处理 x/y 个任务」口径（e2e 与用户预期都按它断言），失败时补首个原因。
-    var msg = '已处理 ' + ok + '/' + total + ' 个任务';
-    if (window.v2toast) {
-      window.v2toast(ok === total && !fails.length ? 'ok' : 'bad',
-        label + '：' + msg + (fails.length ? '（' + fails[0] + '）' : ''));
+    // 文案保持既有「已处理 x/y 个任务」口径（e2e 与用户预期都按它断言）。
+    // 失败项走**统一汇总**（`files-ops.batchFailSummary`，与文件批量重命名同一份实现）：
+    // 列出前 3 条「任务 id（原因）」+「另有 N 项」，而不是只给首个原因。
+    // 整句模板 + 命名占位符（拼接会在英文模式留下中文碎片，i18n 门禁会红）。
+    var msg = tpText('{{label}}：已处理 {{ok}}/{{total}} 个任务', { label: tpText(label), ok: ok, total: total });
+    var list = Array.isArray(fails) ? fails : [];
+    var sum = (ops.batchFailSummary) ? ops.batchFailSummary(list, 3) : { failed: [], more: 0 };
+    if (sum.failed.length) {
+      var more = sum.more ? tpText('（另有 {{n}} 项）', { n: sum.more }) : '';
+      msg = tpText('{{base}}；失败 {{names}}{{more}}', { base: msg, names: sum.failed.join('、'), more: more });
     }
-    recordOp(label + ' ' + ok + '/' + total + (fails.length ? ' · 失败 ' + fails.length : ''));
+    if (window.v2toast) {
+      window.v2toast(ok === total && !list.length ? 'ok' : 'bad', msg);
+    }
+    recordOp(list.length ? '{{label}} {{ok}}/{{total}} 个任务 · 失败 {{n}}' : '{{label}} {{ok}}/{{total}} 个任务',
+      { label: tpText(label), ok: ok, total: total, n: list.length });
     loadTasks();
   }
 
@@ -1135,9 +1154,16 @@
     try { return JSON.parse(sessionStorage.getItem(RECENT_KEY) || '[]') || []; } catch (e) { return []; }
   }
 
-  function recordOp(text) {
+  /**
+   * recordOp 记录一条「最近操作」。
+   *
+   * 存**模板 + 参数**而不是成品文案：这样切到英文时整条记录能跟着翻译
+   * （此前存拼接好的中文串 ⇒ 英文模式下「最近操作」全是中文，2026-12-13 实测）。
+   * 兼容旧记录（纯 `text`）。
+   */
+  function recordOp(tpl, params) {
     var list = loadRecentOps();
-    list.unshift({ ts: Date.now(), text: text });
+    list.unshift({ ts: Date.now(), tpl: tpl, params: params || {} });
     list = list.slice(0, 5);
     try { sessionStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch (e) { /* 忽略 */ }
     renderRecentOps();
@@ -1149,9 +1175,15 @@
     var list = loadRecentOps();
     if (!list.length) { box.hidden = true; return; }
     box.hidden = false;
-    box.textContent = '最近操作：' + list.map(function (it) {
+    var head = tpText('最近操作：');
+    box.textContent = head + list.map(function (it) {
       var d = new Date(it.ts);
-      return d.toLocaleTimeString() + ' ' + it.text;
+      // 参数值也要按当前语言翻译：`label` 这类值在记录时是中文（如「批量重试」），
+      // 只翻模板不翻参数 ⇒ 英文模式下仍是「Batch retry 1/2 tasks」+「批量重试」（2026-12-13 实测）。
+      var params = {};
+      Object.keys(it.params || {}).forEach(function (k) { params[k] = tpText(String(it.params[k])); });
+      var text = it.tpl ? tpText(it.tpl, params) : (it.text || '');
+      return d.toLocaleTimeString() + ' ' + text;
     }).join(' · ');
   }
 
@@ -1175,7 +1207,7 @@
       });
       chain.then(function () {
         if (window.v2toast) { window.v2toast(done ? 'ok' : 'bad', 'TSV 导入重试 ' + done + '/' + targets.length); }
-        recordOp('导入 TSV · 重试 ' + done + '/' + targets.length);
+        recordOp('导入 TSV · 重试 {{ok}}/{{total}}', { ok: done, total: targets.length });
         loadTasks();
       });
     };
@@ -1699,6 +1731,8 @@
     // 面包屑若只在 setPane 时算一次，切到英文后会停留在中文（实测 2026-12-10）。
     window.addEventListener('v2:lang', function () {
       // 打开着的任务详情要重渲染：阶段名/字段标签是渲染期取语言的。
+      // 「最近操作」是模板产出的动态文本（`applyTexts` 扫不到整句）⇒ 切语言后必须重渲染。
+      renderRecentOps();
       var dt = el('v2-cs-tasks-detail');
       if (dt && !dt.hidden && lastDetailResp) {
         renderTaskDetail(lastDetailResp);
