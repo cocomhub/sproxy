@@ -314,8 +314,8 @@ func TestTransferStats_SkippedFiles(t *testing.T) {
 	t.Parallel()
 	st := NewTransferStats()
 	st.AddFile("ok.bin", 4, time.Millisecond)
-	st.AddSkipped("a.bin")
 	st.AddSkipped("b.bin")
+	st.AddSkipped("a.bin") // 乱序登记：Finalize 后必须稳定排序
 	st.Finalize()
 	if st.Skipped != 2 || len(st.SkippedFiles) != 2 {
 		t.Fatalf("跳过计数/清单不符：%d %v", st.Skipped, st.SkippedFiles)
@@ -331,8 +331,8 @@ func TestTransferStats_SkippedFiles(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(doc.SkippedFiles) != 2 || doc.SkippedFiles[0] != "a.bin" {
-		t.Fatalf("skipped_files 不符：%v", doc.SkippedFiles)
+	if len(doc.SkippedFiles) != 2 || doc.SkippedFiles[0] != "a.bin" || doc.SkippedFiles[1] != "b.bin" {
+		t.Fatalf("skipped_files 应按路径稳定排序：%v", doc.SkippedFiles)
 	}
 	// 跳过的文件**不**进 files[]（files 只含真正传输的条目）。
 	if len(doc.Files) != 1 || doc.Files[0].Path != "ok.bin" {
