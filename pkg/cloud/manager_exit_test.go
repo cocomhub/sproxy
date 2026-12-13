@@ -36,9 +36,12 @@ func TestCloudManager_ExitDial_InjectsTransport(t *testing.T) {
 		t.Fatalf("manager 构造失败")
 	}
 	// 验证下载器 Transport.DialContext 已被覆写：直接调用下载器 httpClient 拨号。
+	// 本用例显式配置了 `Downloader: "http"` ⇒ 装配出的下载器**必须**是 HTTPDownloader。
+	// 此前这里是 `t.Skipf`：装配回归（换了默认下载器/注入失效）会让用例静默变绿，
+	// 而它正是「ExitDial 被注入到 Transport」的唯一守卫。
 	dl, ok := mgr.dl.(*downloader.HTTPDownloader)
 	if !ok {
-		t.Skipf("下载器不是 HTTPDownloader（%T），跳过", mgr.dl)
+		t.Fatalf("配置 Downloader=http 后应得到 *HTTPDownloader，got %T", mgr.dl)
 	}
 	// 经下载器内部 httpClient 拨号（通过一个假请求路径验证 DialContext 生效）。
 	// 直接断言 Transport.DialContext 被注入：构造拨号调用。

@@ -43,6 +43,9 @@ var collectionEndpoints = []struct {
 	// method 为空 = GET；body 非空时按 JSON POST。
 	method string
 	body   string
+	// want 是期望状态码（0 = 200）。**非 200 的条目必须显式登记**——不允许用「跳过」
+	// 掩盖状态码漂移（见下方断言注释）。
+	want int
 }{
 	{path: "/api/files", key: "files"},
 	{path: "/api/files?subdir=", key: "files"},
@@ -52,8 +55,10 @@ var collectionEndpoints = []struct {
 	{path: "/api/secrets", key: "secrets"},
 	{path: "/api/cloud/tasks", key: "tasks"},
 	{path: "/api/cloud/groups", key: "groups"},
-	{path: "/api/sync/tasks", key: "tasks"},
-	{path: "/api/sync/conflicts", key: "conflicts"},
+	// 同步引擎未装配 ⇒ 这两个端点回 400（既有契约，文案 `sync not configured` 被 Web UI
+	// 直接透传）；此处显式登记期望码，任何漂移（500/403/404）都会红。
+	{path: "/api/sync/tasks", key: "tasks", want: http.StatusBadRequest},
+	{path: "/api/sync/conflicts", key: "conflicts", want: http.StatusBadRequest},
 	{path: "/api/cache/pools", key: "pools"},
 	{path: "/api/dedup/report?mode=ledger", key: "groups"},
 	// POST 端点：巡检报告同样有三个集合字段（全一致时曾返回 null）。
@@ -91,9 +96,20 @@ func TestCollectionEndpoints_EmptyIsArrayNotNull(t *testing.T) {
 			defer func() { _ = resp.Body.Close() }()
 			raw, _ := io.ReadAll(resp.Body)
 			body := strings.TrimSpace(string(raw))
-			// 只断言 2xx：其它状态码（403/404/501）说明该能力未装配，不属本契约范围。
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				t.Skipf("HTTP %d（能力未装配/不适用）: %s", resp.StatusCode, body)
+			// 非 2xx **一律失败**（2026-12-13 修）：此前这里是 `t.Skipf`，于是端点回归成
+			// 500/403 时用例**静默变绿**——而本夹具（`newTestServerWithAllRoutes`）本就
+			// 装配了全部能力，「未装配」不是合法解释。若某端点确实不适用，应从
+			// `collectionEndpoints` 表里显式删掉，而不是在这里跳过。
+			wantCode := c.want
+			if wantCode == 0 {
+				wantCode = http.StatusOK
+			}
+			if resp.StatusCode != wantCode {
+				t.Fatalf("%s %s 应 HTTP %d（空集合契约用例），got %d: %s",
+					method, c.path, wantCode, resp.StatusCode, body)
+			}
+			if wantCode != http.StatusOK {
+				return // 非 200 条目只锁状态码，不断言集合形状
 			}
 			if strings.Contains(body, `"`+c.key+`":null`) {
 				t.Fatalf("%s 的 %q 被序列化成 null（契约要求 []）：%s", c.path, c.key, body)
