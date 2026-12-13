@@ -75,7 +75,7 @@ func newTestServerWithChunked(t *testing.T, modifyCfg func(*Config)) (string, *a
 	t.Cleanup(func() { _ = h.tenants.Close() })
 	h.checksumStores = make(map[string]checksum.ChecksumStoreIface)
 	h.uploadStores = make(map[string]*files.UploadStore)
-	h.quotaScopes = make(map[string]*quota.Scope)
+	h.quota.scopes = make(map[string]*quota.Scope)
 	if h.tenantFor(anonymousOwner) == nil {
 		t.Fatal("创建 anonymous 租户失败")
 	}

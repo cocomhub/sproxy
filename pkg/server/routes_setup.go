@@ -198,8 +198,8 @@ func (h *Handlers) initStorageLayout(vs *registry.Set, cfg *Config, log *slog.Lo
 		storage.WithMetaBucket(), storage.WithLogger(h.logger))
 	h.checksumStores = make(map[string]checksum.ChecksumStoreIface)
 	h.uploadStores = make(map[string]*files.UploadStore)
-	h.quotaScopes = make(map[string]*quota.Scope)
-	h.quotaBuckets = make(map[string]map[string]*quota.Scope)
+	h.quota.scopes = make(map[string]*quota.Scope)
+	h.quota.buckets = make(map[string]map[string]*quota.Scope)
 	if h.tenantFor(anonymousOwner) == nil {
 		// anonymous 是未认证请求的默认兜底租户，创建失败意味着存储根不可用，拒绝启动。
 		log.Error("预创建 anonymous 租户失败，存储根不可用")

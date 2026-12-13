@@ -303,44 +303,13 @@ type volumeDeps struct {
 	// globalRoot 是 OpenRoot 后的全局存储根（含 LAYOUT_VERSION 校验）；
 	// globalPool 是全局配额池（cfg.MaxStorageBytes 兜底）。租户/checksum/配额均懒创建并缓存，
 	// tenantMu 串行化懒创建（无竞态）；P2 各 handler 逐个切换到 tenantOf/checksumStoreFor/quotaFor。
-	globalRoot   *storage.Root                      // 全局存储根（OpenRoot + LAYOUT_VERSION）
-	globalPool   *quota.Pool                        // 全局配额池（cfg.MaxStorageBytes 兜底）
-	tenants      *storage.TenantCache               // 按 owner 缓存租户（含 anonymous；懒创建）
-	quotaScopes  map[string]*quota.Scope            // 按 owner 缓存配额 Scope（globalPool.Scope 懒创建）
-	quotaBuckets map[string]map[string]*quota.Scope // 按 owner 缓存功能桶配额子 Scope（user/cloud/archive/chunk/version）
-	// stagingScopes 按 owner 缓存**独立 staging 配额 Scope**（用户裁定 2026-10-10：
-	// 本地暂存独立记账，不与网盘 owner_quotas 混用——外部卷 WriteFile 先预留本地字节）。
-	// 上限 = trusted_volume.staging_quota_bytes；0 = 不限制但记账。checksumMu/uploadMu 保护（见下）。
-	stagingScopes map[string]*quota.Scope
-	// stagingPool 是 staging 的**独立根池**（M5，第 7 轮 MAJOR）：不挂 globalPool 之下，
-	// 只受 trusted_volume.staging_quota_bytes 约束（0 = 该维度不限）——否则慢速外部卷上传
-	// 长期占暂存会沿父链抬高 max_storage_bytes 的全局 usage，误拒无关 owner 的正常写。
-	stagingPool *quota.Pool
-	// stagingTrackers 按 owner 缓存 staging 等待队列（quota.StagingTracker，含 sync.Cond）。
-	// **必须复用同一实例**：每请求新建 tracker 会产生各自独立的 cond，其它请求的
-	// ReleaseUsage 广播无法唤醒等待者（只能干等满 deadline，甚至误报「空间不足」；
-	// P2 对抗评审）。checksumMu/uploadMu 保护（见下）。
-	stagingTrackers map[string]*quota.StagingTracker
-	// stagingMu 串行化 **staging 专用** lazy 创建（stagingScopes/stagingTrackers/stagingPool）。
-	//
-	// **独立于 tenantMu**（2026-12-05 拆锁第一步）：staging 与「租户/配额树/checksum/upload」
-	// 完全无关（见 stagingQuotaScope 的注释：它挂**独立根池** stagingPool，不挂 globalPool），
-	// 共用一把锁只会让慢速外部卷上传的暂存等待阻塞无关的租户解析。
-	//
-	// 取锁顺序：**先 stagingMu 后 tenantMu**（当前无任何路径同时持有两者；
-	// stagingQuotaTrackerFor 先调 stagingQuotaScope 再取 stagingMu，无嵌套）。
-	stagingMu sync.Mutex
-	// quotaMu 串行化 **quota 专用** 懒建（quotaScopes/quotaBuckets/globalPool 派生树）。
-	//
-	// **独立于 tenantMu**（2026-12-05 拆锁第二步）：`ensureTenantQuotaLocked` 只读
-	// `globalPool` + `cfgPtr`，**不触碰 `tenants` 缓存** ⇒ 与租户解析无依赖。
-	// 共用一把锁会让「配额树懒建」阻塞「租户解析」，反之亦然。
-	//
-	// 取锁顺序：quota 系列函数**只取 quotaMu**（不嵌套 tenantMu）；
-	// `configuredBucketLimitKeys` 也归 quotaMu（它只读 quotaBuckets）。
-	// **注意**：`reconcileQuotaScopes` 不得在外层整体持锁（它会经 reconcileTenantQuota →
-	// configuredBucketLimitKeys 再次取锁，sync.Mutex 不可重入）。
-	quotaMu sync.Mutex
+	globalRoot *storage.Root        // 全局存储根（OpenRoot + LAYOUT_VERSION）
+	globalPool *quota.Pool          // 全局配额池（cfg.MaxStorageBytes 兜底）
+	tenants    *storage.TenantCache // 按 owner 缓存租户（含 anonymous；懒创建）
+	// quota 是**配额 / staging 运行期状态的单一持有者**（Phase 5 / P5-B）：
+	// tenant 配额树懒建缓存 + 两把专用锁（mu / stagingMu）+ staging 独立根池与等待队列。
+	// 字段语义与取锁顺序见 quota_state.go。
+	quota quotaState
 	// checksumMu 串行化 **checksumStores + stateStore** 的读写。
 	//
 	// **独立于 uploadMu**（2026-12-05 拆锁第三步，tenantMu 拆分完毕）：

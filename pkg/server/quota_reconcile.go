@@ -35,8 +35,8 @@ func (h *Handlers) reconcileQuotaScopes(tenantBuckets map[string]map[string]int6
 	// ensureTenantQuotaLocked 完成（含 BucketLimits 子 Scope 懒建）。
 	for tenant := range tenantBuckets {
 		func() {
-			h.quotaMu.Lock()
-			defer h.quotaMu.Unlock()
+			h.quota.mu.Lock()
+			defer h.quota.mu.Unlock()
 			h.ensureTenantQuotaLocked(tenant)
 		}()
 	}
@@ -89,9 +89,9 @@ func (h *Handlers) calibrateQuotaKey(tenant, key string, buckets map[string]int6
 // configuredBucketLimitKeys 返回该租户装配的 BucketLimits 路径键（仅 user 子树，按
 // quotaBuckets map 中路径键集合；未装配租户返回空）。
 func (h *Handlers) configuredBucketLimitKeys(tenant string) []string {
-	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
-	buckets := h.quotaBuckets[tenant]
+	h.quota.mu.Lock()
+	defer h.quota.mu.Unlock()
+	buckets := h.quota.buckets[tenant]
 	if buckets == nil {
 		return nil
 	}

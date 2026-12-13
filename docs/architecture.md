@@ -1795,6 +1795,15 @@ Phase 4 之后 R78 已达标（126 文件 / 20,570 行 / ≤454 handler），但
    ⇒ 抽 `pkg/server/quotastate`（状态与锁同源，`Scope`/`Bucket`/`StagingScope` 等方法），
    43 → ≤16，`quotaScopeFor` 保持一行转发。
 
+**进展**（2026-12-13）：
+
+| 片 | 状态 | 结果 |
+| --- | --- | --- |
+| **P5-A** `internal/lifecycle` | ✅ 已落地（#2392）| 5 个循环收敛；`volumeDeps` 43 → **34**；`closeBackgroundOnce` 分支 6 → **1**；`Close()` 的 `Wg.Wait()` 5 → **0** |
+| **P5-B（第一步）** `quotaState` | ✅ 已落地 | 配额/staging 的 7 个字段（2 把锁 + 5 个 map/池）收敛为 `quotaState`；`volumeDeps` 34 → **28**；staging 懒建逻辑内聚（M5「独立根池」不变式有用例 + 变异锁定）|
+| P5-B（第二步）| 待办 | 把 `globalRoot`/`globalPool`/`tenants`/`quotaWaitTimeout` 也并入（需改 8–13 处调用点）|
+| P5-C | 按需 | `volume.Access` |
+
 详见 `docs/designs/2026-12-13-assembly-slimming-phase5.md`。**不做**：继续按行切
 `volumes_api.go`/`routes_setup.go`（判据 26）；把 `volumeDeps` 拆成更多只是改名的分组。
 

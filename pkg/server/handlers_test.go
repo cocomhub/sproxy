@@ -54,8 +54,7 @@ func newAssemblyTestHandlers(t *testing.T, storageRoot string) *Handlers {
 		tenants:              storage.NewTenantCache(globalRoot, storage.WithMetaBucket(), storage.WithLogger(testLogger())),
 		checksumStores:       make(map[string]checksum.ChecksumStoreIface),
 		uploadStores:         make(map[string]*files.UploadStore),
-		quotaScopes:          make(map[string]*quota.Scope),
-		quotaBuckets:         make(map[string]map[string]*quota.Scope),
+		quota:                quotaState{scopes: make(map[string]*quota.Scope), buckets: make(map[string]map[string]*quota.Scope)},
 		skipFileMetaAssembly: true,
 		shareSvc:             &share.Service{}, syncView: &syncview.Service{}, backup: &backupview.Service{}, events: &eventbus.Service{},
 	}
