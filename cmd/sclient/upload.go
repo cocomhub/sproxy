@@ -76,7 +76,7 @@ func NewCmdUpload(factory clientfactory.Factory, ios cli.IOStreams, st *state.St
 	cmd.Flags().Int("jobs", 1, "并发上传文件数（>1 时逐文件输出隔离，失败汇总）")
 	cmd.Flags().String(flagMetaExtra, "", "随上传写入 .meta 的自定义元数据（JSON 或 @file.json；多文件时为全局一份）")
 	cmd.Flags().Bool(flagMetaSidecar, false, "读取本地 `<file>.spxmeta.json` 并随上传写入（显式 --meta-extra/--meta-manifest 优先）")
-	cmd.Flags().Bool("skip-existing", false, "目标已存在（同名不同内容，服务端 409）时跳过该文件并计为「跳过」，不判失败")
+	cmd.Flags().Bool("skip-existing", false, "目标已存在（服务端 409「同名文件」，与内容是否相同无关）时跳过并计为「跳过」，不判失败（默认仍按失败处理）")
 	cmd.Flags().String(flagMetaManifest, "", "逐文件 meta 清单（JSONL：{\"path\":\"...\",\"extra\":{...}}；与 --meta-extra 互斥）")
 
 	return cmd
