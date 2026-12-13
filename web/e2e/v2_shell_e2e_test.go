@@ -2306,8 +2306,21 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("退出登录未回显: %v", err)
 	}
-	if err := page.Locator("#v2-set-tunnel").Check(); err != nil {
-		t.Fatalf("勾选隧道开关: %v", err)
+	// 保存按钮现在「有改动才启用」⇒ 必须真的切换一次（若已是 true 则取消勾选，
+	// 否则 Check() 是 no-op、dirty 不成立、按钮禁用 ⇒ 点击卡在 disabled）。
+	checked, cerr := page.Locator("#v2-set-tunnel").IsChecked()
+	if cerr != nil {
+		t.Fatalf("读取隧道开关状态: %v", cerr)
+	}
+	toggle := page.Locator("#v2-set-tunnel").Check()
+	if checked {
+		toggle = page.Locator("#v2-set-tunnel").Uncheck()
+	}
+	if terr := toggle; terr != nil {
+		t.Fatalf("切换隧道开关: %v", terr)
+	}
+	if werr := waitEval(page, `() => document.getElementById('v2-set-tunnel-save').disabled === false`); werr != nil {
+		t.Fatalf("切换后保存按钮应启用: %v", werr)
 	}
 	if err := page.Locator("#v2-set-tunnel-save").Click(); err != nil {
 		t.Fatalf("保存隧道开关: %v", err)
