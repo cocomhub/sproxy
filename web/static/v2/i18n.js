@@ -659,6 +659,7 @@
     "第 # / # 页 · # 项": "Page # / # · # entries",
     "版本管理": "Versioning",
     "上传": "Upload",
+    "上传文件": "Upload files",
     "仅编辑 extra（自定义键/字段白名单由服务端校验）；值类型 JSON。 删除模式只需列出键名（值任意）。": "Only extra is edited (custom keys validated server-side); values are JSON. Delete mode just lists keys.",
     "巡检会重算每个台账文件的 SHA-256； 不符的文件被隔离到租户 meta/quarantine/。": "Verify recomputes SHA-256 for each ledger file; mismatches are quarantined under meta/quarantine/.",
     "最近访问": "Last access",

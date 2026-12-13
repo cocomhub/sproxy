@@ -127,6 +127,11 @@
               <!-- 搜索 0 匹配时的**可执行出路**：搜索走内存索引，刚上传/非正常退出后索引可能落后
                    （列表是实时扫描，能看见；搜索看不见）⇒ 给「重建索引并重试」而不是让用户以为文件没了。 -->
               <button class="btn btn-sm" id="v2-files-reindex" type="button" hidden>重建索引并重试</button>
+              <!-- 空目录的**下一步出路**：文案说「可上传文件或新建目录」却没有按钮 ⇒ 用户得自己在
+                   工具栏里找（首次使用的空目录最容易卡在这里）。两个按钮只是**触发同一动作**
+                   （`#v2-upload-open` / `#v2-mkdir` 的 click），不新增第二套上传/建目录逻辑。 -->
+              <button class="btn btn-sm" id="v2-files-empty-upload" type="button" hidden>上传文件</button>
+              <button class="btn btn-sm" id="v2-files-empty-mkdir" type="button" hidden>新建目录</button>
             </span>
           </div>
           <div id="v2-pending" class="banner" hidden role="status">

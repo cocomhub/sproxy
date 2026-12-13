@@ -878,6 +878,11 @@
     }
     var mk = el('v2-mkdir');
     if (mk) { mk.addEventListener('click', mkdir); }
+    // 空目录里的两个出路按钮：**委托到既有按钮**（同一份上传/建目录实现，避免第二套）。
+    var eu = el('v2-files-empty-upload');
+    if (eu) { eu.addEventListener('click', function () { var b = el('v2-upload-open'); if (b) { b.click(); } }); }
+    var em = el('v2-files-empty-mkdir');
+    if (em) { em.addEventListener('click', function () { var b = el('v2-mkdir'); if (b) { b.click(); } }); }
 
     // 上传触发器（真实按钮）→ 原生文件选择器。键盘用户此前到不了这一步：`<label for>` 不可聚焦、
     // file input 又是 hidden。禁用态（聚合视图）与 mkdir 同一纪律：给出原因而不是静默。

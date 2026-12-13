@@ -133,6 +133,13 @@
     var btn = el('v2-files-retry');
     var re = el('v2-files-reindex');
     if (re) { re.hidden = true; }
+    // 空目录的出路按钮：只在「真的空」（非搜索 0 匹配、非错误）时显示 —— 搜索无结果时
+    // 「上传文件」不是正确答案（用户要的是重建索引/改关键词）。
+    var eUp = el('v2-files-empty-upload');
+    var eMk = el('v2-files-empty-mkdir');
+    var isEmptyDir = kind === 'empty' && !tech;
+    if (eUp) { eUp.hidden = !isEmptyDir; }
+    if (eMk) { eMk.hidden = !isEmptyDir; }
     if (!kind) {
       box.hidden = true;
       if (text) { text.textContent = ''; }
