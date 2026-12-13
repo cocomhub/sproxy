@@ -236,7 +236,7 @@ func (s *Service) RecordAudit(ctx context.Context, target string, rep *backupeng
 	if rep.Failed > 0 || rep.Truncated {
 		result = AuditResultError
 	}
-	s.recordAudit(ctx, Record{
+	s.audit(ctx, Record{
 		Action: "backup", ObjectType: "volume", Object: target,
 		Result: result, Detail: detail,
 	})

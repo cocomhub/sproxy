@@ -122,6 +122,18 @@ func (s *Service) wrapOpts() trusted.Options {
 	return s.trustedWrapOpts()
 }
 
+// audit 是 recordAudit 的 nil 安全访问器（判据 22：调用函数字段前必须判 nil）。
+//
+// 此前 `RecordAudit` 直接调 `s.recordAudit(...)` ⇒ 未注入审计 sink（`SetDeps` 的
+// `recordAudit == nil`，包文档明确「nil 字段 = 未装配」）时**备份完成即 panic**
+// （2026-12-13 由覆盖用例实测命中）。
+func (s *Service) audit(ctx context.Context, evt Record) {
+	if s == nil || s.recordAudit == nil {
+		return
+	}
+	s.recordAudit(ctx, evt)
+}
+
 func (s *Service) stagingFor(owner string, fs syncpkg.FS) syncpkg.FS {
 	if s == nil || s.stagingQuotaFS == nil {
 		return fs
