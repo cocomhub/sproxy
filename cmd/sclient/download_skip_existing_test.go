@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -391,5 +392,25 @@ func TestResolveDownloadLocal(t *testing.T) {
 	}
 	if got := resolveDownloadLocal("dir/a.bin", "out.bin"); got != "out.bin" {
 		t.Fatalf("显式 output 应优先：%q", got)
+	}
+}
+
+// TestSkipSingleStatsShape 锁定「单文件跳过」时的统计口径（`--json` 依赖它）：
+// 必须能构造出 `skipped=1 / file_count=0` 的 stats 文档（此前 stdout 为 0 字节）。
+func TestSkipSingleStatsShape(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddSkipped("v/a.bin")
+	st.Finalize()
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if doc["skipped"].(float64) != 1 || doc["file_count"].(float64) != 0 {
+		t.Fatalf("跳过统计口径不符：%v", doc)
 	}
 }

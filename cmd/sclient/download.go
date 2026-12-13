@@ -832,5 +832,11 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	}
 	fmt.Fprintf(progressWriter(cmd, ios), "跳过（本地已存在且大小一致）: %s\n",
 		resolveDownloadLocal(remote, outputPath))
+	// **`--json` 契约**：跳过的单文件也必须输出一个 stats 文档（此前 stdout 为 0 字节，
+	// 脚本拿不到任何东西）。跳过计入 `skipped`，与 `-r` 的统计口径一致。
+	st := NewTransferStats()
+	st.AddSkipped(remote)
+	st.Finalize()
+	printTransferStats(cmd, ios, st)
 	return true, nil
 }
