@@ -50,13 +50,24 @@
       if (!out || typeof out.then !== 'function') { return out; }  // 非异步动作：不保护
       busy = true;
       var restore = enter(btn, o.label);
+      // `afterRestore`：恢复按钮态**之后**再跑一次调用方的同步逻辑。
+      //
+      // 为什么需要（2026-12-13 实测）：编辑面的保存按钮按「有改动才启用」，
+      // 保存成功后 `sync()` 把它禁用 —— 但 `restore()` 会用**点击时记录的** `prevDisabled=false`
+      // 无条件写回 ⇒ 按钮又变可点，用户看到「刚保存完却还能再点一次」。
+      // 顺序必须是 restore → 再 sync（反过来会被 restore 覆盖）。
+      var afterRestore = function () {
+        if (typeof o.afterRestore === 'function') { o.afterRestore(); }
+      };
       return out.then(function (v) {
         busy = false;
         restore();
+        afterRestore();
         return v;
       }, function (e) {
         busy = false;
         restore();
+        afterRestore();
         throw e;                        // 失败**不吞**，交给调用方提示
       });
     };

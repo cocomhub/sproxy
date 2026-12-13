@@ -64,6 +64,13 @@ func TestV2_SettingsWriteButtonIgnoresDoubleClick(t *testing.T) {
 	if err := waitLoc(page, "#v2-set-tunnel-save", playwright.WaitForSelectorStateVisible, 6000); err != nil {
 		t.Fatalf("设置面板未打开: %v", err)
 	}
+	// 保存按钮「有改动才启用」⇒ 先切换一次开关，否则按钮是禁用的（点不动）。
+	if err := page.Locator("#v2-set-tunnel").Check(); err != nil {
+		t.Fatalf("切换隧道开关: %v", err)
+	}
+	if werr := waitEval(page, `() => document.getElementById('v2-set-tunnel-save').disabled === false`); werr != nil {
+		t.Fatalf("切换后保存按钮应启用: %v", werr)
+	}
 	btn := page.Locator("#v2-set-tunnel-save")
 	// 第一次点击 ⇒ 请求在途，按钮必须立刻进入 busy（disabled + aria-busy）。
 	if err := btn.Click(playwright.LocatorClickOptions{Timeout: e2eTimeout()}); err != nil {

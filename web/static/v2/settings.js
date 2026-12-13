@@ -221,23 +221,86 @@
     : { mark: function () { prefsDirty = true; }, reset: function () { prefsDirty = false; }, dirty: function () { return prefsDirty; } };
   var prefsDirty = false; // 仅作为 v2dirty 未加载时的退化存储
 
+  // 隧道开关的编辑态跟踪（与删除设置/配置表单/meta 编辑同契约：**有改动才允许保存**）。
+  var tunnelEdits = (typeof window !== 'undefined' && window.v2dirty)
+    ? window.v2dirty.track()
+    : { mark: function () { tunnelDirty = true; }, reset: function () { tunnelDirty = false; }, dirty: function () { return tunnelDirty; } };
+  var tunnelDirty = false;
+
+  // 回填判据唯一实现：`v2/dirty-guard.js`（与 meta 编辑框/配置表单同源）。
+  var allowPrefill = (typeof window !== 'undefined' && window.v2dirty && window.v2dirty.allowPrefill)
+    ? function (dirty, prefilled) { return window.v2dirty.allowPrefill(dirty, { prefilled: prefilled }); }
+    : function (dirty, prefilled) { return !dirty && !prefilled; };
+
+  var tpText = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.tp
+    : function (tpl) { return String(tpl == null ? '' : tpl); };
+
+  /**
+   * 按「有没有改动」启用/禁用保存按钮 —— 与 `files-inspector.syncMetaSave()` **同一契约**。
+   *
+   * 为什么：恒可点的保存按钮会把「没改」也提交一遍，成功后还弹「已保存」= **虚假反馈**；
+   * 且用户无法从界面判断「我到底改没改」（2026-12-13 实测：隧道开关/删除设置两个按钮
+   * 在未改动时都是 enabled）。
+   */
+  function syncSaveByDirty(btn, dirty) {
+    if (!btn) { return; }
+    btn.disabled = !dirty;
+    if (dirty) {
+      btn.removeAttribute('title');
+      btn.setAttribute('data-dirty', '1');
+    } else {
+      btn.setAttribute('title', tpText('没有需要保存的修改'));
+      btn.removeAttribute('data-dirty');
+    }
+  }
+
+  // 值基线：按钮启用看「当前值是否偏离基线」，而不是「用户是否碰过控件」——
+  // 否则改一下再改回去仍显示「有改动」并按脏保存（点了也只是提交相同值）。
+  var tunnelBase = false;
+  var prefsBase = { mode: 'soft', skip: false };
+  // 「本次打开是否已预填过」：挡住**保存前发出、保存后才回来**的 GET ——
+  // 否则保存成功后 dirty 已 reset，迟到的旧值会把界面改回去（实测：服务端 true、界面 false）。
+  var tunnelPrefilled = false;
+  var prefsPrefilled = false;
+
+  function currentPrefs() {
+    var sel = el('v2-set-delete-mode');
+    var skip = el('v2-set-skip-confirm');
+    return { mode: (sel && sel.value === 'hard') ? 'hard' : 'soft', skip: !!(skip && skip.checked) };
+  }
+  function prefsChanged() {
+    var cur = currentPrefs();
+    return cur.mode !== prefsBase.mode || cur.skip !== prefsBase.skip;
+  }
+  function syncTunnelSave() {
+    var cb = el('v2-set-tunnel');
+    syncSaveByDirty(el('v2-set-tunnel-save'), !!cb && (!!cb.checked !== tunnelBase));
+  }
+  function syncPrefsSave() { syncSaveByDirty(el('v2-set-delete-save'), prefsChanged()); }
+
   /** 读取用户维度页面配置（默认删除方式）。 */
   function loadPrefs() {
     var sel = el('v2-set-delete-mode');
     if (!sel) { return; }
     api.json('GET', '/api/ui/prefs')
       .then(function (body) {
-        if (prefsEdits.dirty()) { return; }
+        if (!allowPrefill(prefsEdits.dirty(), prefsPrefilled)) { return; }
+        prefsPrefilled = true;
         var del = body && body.prefs && body.prefs['delete'];
         sel.value = (del && del.default_mode === 'hard') ? 'hard' : 'soft';
         var skip = el('v2-set-skip-confirm');
         if (skip) { skip.checked = !!(del && del.skip_confirm); }
+        prefsBase = currentPrefs();
+        syncPrefsSave();
       })
       .catch(function () {
-        if (prefsEdits.dirty()) { return; }
+        if (!allowPrefill(prefsEdits.dirty(), prefsPrefilled)) { return; }
+        prefsPrefilled = true;
         sel.value = 'soft';
         var skip = el('v2-set-skip-confirm');
         if (skip) { skip.checked = false; }
+        prefsBase = currentPrefs();
+        syncPrefsSave();
       });
   }
 
@@ -256,6 +319,8 @@
       contentType: 'application/json'
     }).then(function () {
       prefsEdits.reset();
+      prefsBase = currentPrefs();
+      syncPrefsSave();
       // 让文件页的删除默认值立即跟上（避免刷新才生效）。
       if (window.v2deleteMode && window.v2deleteMode.reload) { void window.v2deleteMode.reload(); }
       if (window.v2toast) {
@@ -277,7 +342,13 @@
     var cb = el('v2-set-tunnel');
     if (!cb) { return; }
     api.json('GET', '/api/config')
-      .then(function (cfg) { cb.checked = !!(cfg && cfg.web_tunnel); })
+      .then(function (cfg) {
+        if (!allowPrefill(tunnelEdits.dirty(), tunnelPrefilled)) { return; }
+        tunnelPrefilled = true;
+        cb.checked = !!(cfg && cfg.web_tunnel);
+        tunnelBase = cb.checked;
+        syncTunnelSave();
+      })
       .catch(function () { /* 未授权时保持默认关闭 */ });
   }
 
@@ -287,7 +358,12 @@
     return api.json('PUT', '/api/config', {
       body: new TextEncoder().encode(JSON.stringify({ web_tunnel: !!cb.checked })),
       contentType: 'application/json'
-    }).then(function () { toast('ok', '隧道开关已保存'); })
+    }).then(function () {
+      tunnelEdits.reset();
+      tunnelBase = !!cb.checked;
+      syncTunnelSave();
+      toast('ok', '隧道开关已保存');
+    })
       .catch(function (e) { banner(errText(e, '保存隧道开关'), 'warn', errTech(e)); });
   }
 
@@ -297,7 +373,13 @@
     box.hidden = false;
     banner('');
     prefsEdits.reset();
-    fillCreds();
+    tunnelEdits.reset();
+    prefsPrefilled = false;
+    tunnelPrefilled = false;
+    // 打开时要先读一次（`allowPrefill` 的「prefilled」判据依赖它只在首帧为 false）。
+    // 「无改动」由基线比较得出；基线在回填（loadTunnel/loadPrefs）后才设定。
+    syncPrefsSave();
+    syncTunnelSave();    fillCreds();
     loadTunnel();
     loadPrefs();
     var ak = el('v2-set-ak');
@@ -326,6 +408,7 @@
       return;
     }
     prefsEdits.reset();
+    tunnelEdits.reset();
     box.hidden = true;
   }
 
@@ -342,18 +425,22 @@
     var out = el('v2-set-signout'); if (out) { out.addEventListener('click', signOut); }
     var login = el('v2-set-login'); if (login) { login.addEventListener('click', totpLogin); }
     var tSave = el('v2-set-tunnel-save');
-    if (tSave) { tSave.addEventListener('click', inflightGuard(tSave, saveTunnel)); }
+    // afterRestore：guard 恢复按钮态后会把它写回「可点」，必须再同步一次 dirty 契约。
+    if (tSave) { tSave.addEventListener('click', inflightGuard(tSave, saveTunnel, { afterRestore: syncTunnelSave })); }
     var rt = el('v2-set-register-toggle'); if (rt) { rt.addEventListener('click', function () { toggleRegister(); }); }
     var rs = el('v2-reg-submit');
     // 注册会**创建凭据**：重复提交等于注册两次（服务端每次都会签发新条目）⇒ 必须防连点。
     if (rs) { rs.addEventListener('click', inflightGuard(rs, register)); }
     var dmSave = el('v2-set-delete-save');
-    if (dmSave) { dmSave.addEventListener('click', inflightGuard(dmSave, savePrefs)); }
+    if (dmSave) { dmSave.addEventListener('click', inflightGuard(dmSave, savePrefs, { afterRestore: syncPrefsSave })); }
     var dmSel = el('v2-set-delete-mode');
-    if (dmSel) { dmSel.addEventListener('change', function () { prefsEdits.mark(); }); }
+    if (dmSel) { dmSel.addEventListener('change', function () { prefsEdits.mark(); syncPrefsSave(); }); }
     // 跳过二次确认复选框同样标脏：否则打开面板时迟到的 GET /api/ui/prefs 会把用户刚勾的选项**改回去**。
     var skipCb = el('v2-set-skip-confirm');
-    if (skipCb) { skipCb.addEventListener('change', function () { prefsEdits.mark(); }); }
+    if (skipCb) { skipCb.addEventListener('change', function () { prefsEdits.mark(); syncPrefsSave(); }); }
+    // 隧道开关同样标脏（此前它连父容器都没标：未改动也能点保存 ⇒ 虚假「已保存」）。
+    var tcb = el('v2-set-tunnel');
+    if (tcb) { tcb.addEventListener('change', function () { tunnelEdits.mark(); syncTunnelSave(); }); }
     // 只在**面板打开时**响应 Esc（此前无条件调用 close()：焦点/事件语义都含糊）。
     document.addEventListener('keydown', function (e) {
       var box = el('v2-settings');
