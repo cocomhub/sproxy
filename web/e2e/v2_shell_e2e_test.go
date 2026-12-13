@@ -1530,6 +1530,22 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("v2demo 目录未列到 e2e.txt: %v", err)
 	}
+	// 选择现在会**跨刷新保留**（2026-12-13 起；此前每次重渲染都清空）。本用例前面做过
+	// 「Ctrl+A 全选 → Delete → 取消」，选择仍在（10 条）—— 必须先显式清空，
+	// 否则按 x 是「取消选中 e2e.txt」（9 条），断言「已选 1」不成立。
+	// 条件式清空：选择可能已被导航清空（工具条隐藏时按钮不可点）。
+	if _, err := page.Evaluate(`() => {
+		const b = document.getElementById('v2-sel-clear');
+		if (b && !b.hidden) { b.click(); }
+		return true;
+	}`, nil); err != nil {
+		t.Fatalf("清空选择: %v", err)
+	}
+	if _, err := page.WaitForFunction(
+		"() => document.querySelectorAll('#v2-file-body .cb:checked').length === 0",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
+		t.Fatalf("清空选择后仍勾选: %v", err)
+	}
 	// j 逐行下移直到焦点落在 e2e.txt（该目录还有其它播种文件，不能假定首行就是它）。
 	if err := page.Keyboard().Press("j"); err != nil {
 		t.Fatalf("j 移动: %v", err)
@@ -1558,7 +1574,11 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if _, err := page.WaitForFunction(
 		"() => (document.querySelector('#v2-count') || {}).textContent?.includes('已选 1')",
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
-		t.Fatalf("x 未选中当前行: %v", err)
+		cnt, _ := page.Evaluate(`() => (document.querySelector('#v2-count') || {}).textContent || ''`, nil)
+		sel, _ := page.Evaluate(`() => Array.from(document.querySelectorAll('#v2-file-body .cb:checked'))
+			.map((c) => c.closest('tr').getAttribute('data-name'))`, nil)
+		row, _ := page.Evaluate(`() => { const r = document.querySelector('#v2-file-body tr.row-focus'); return r ? r.getAttribute('data-name') : null; }`, nil)
+		t.Fatalf("x 未选中当前行: %v（count=%v checked=%v rowFocus=%v）", err, cnt, sel, row)
 	}
 	if err := page.Keyboard().Press("Enter"); err != nil {
 		t.Fatalf("Enter 打开: %v", err)

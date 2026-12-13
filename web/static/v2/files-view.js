@@ -47,6 +47,8 @@
     // keepFocus：刷新/重载前的焦点（`{key, focus}`，见 v2/dom.captureRowFocus）。
     // 刷新会把整表重建 ⇒ 不记录就会把焦点丢到 <body>（键盘用户要重新 Tab 十几下）。
     keepFocus: null,
+    // viewKey：卷|子目录|搜索|排序 的指纹；变化 ⇒ 清空选择（导航），不变 ⇒ 保留（纯刷新）。
+    viewKey: null,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
     booted: false,
     // crumbKey / crumbsOpen：深层路径面包屑的「当前路径」与「是否已展开中间段」。
@@ -268,11 +270,27 @@
     return b;
   }
 
+  /**
+   * pruneSelection 剔除「已不在当前列表里」的选中项（被删除/改名/不再匹配筛选）。
+   *
+   * 为什么必须 prune：选择跨刷新保留后就可能出现幽灵键 —— 文件已被别人删掉，
+   * 批量删除仍提交它（服务端 `absent` 幂等，但计数与用户认知不符）。
+   */
+  function pruneSelection() {
+    var have = Object.create(null);
+    (state.files || []).forEach(function (x) { have[x.name] = true; });
+    Object.keys(state.selected || {}).forEach(function (k) {
+      if (!have[k]) { delete state.selected[k]; }
+    });
+  }
+
   function renderRows(subdir, files) {
     var body = el('v2-file-body');
     if (!body) { return; }
     body.textContent = '';
-    state.selected = Object.create(null);
+    // **不在这里清空选择**：`load()` 已按「视图键是否变化」决定清不清（导航变化清空、
+    // 纯刷新保留）。此前无条件清空 ⇒ 勾了 10 项后点「刷新」/上传一个文件，选中被静默清空
+    // （2026-12-13 实测：勾 2 项 → 刷新 → 选中数 0）。
     files.forEach(function (file) {
       body.appendChild(buildRow(subdir, file));
     });
@@ -309,6 +327,9 @@
       cb.className = 'cb';
       cb.setAttribute('aria-label', '选择 ' + file.name);
       cb.setAttribute('data-name', file.name);
+      // 重渲染后 UI 必须与 `state.selected` 一致：只在**同一视图**的刷新里保留选择
+      // （见 load() 的 viewKey），这里负责把保留的选中状态画回来。
+      if (state.selected && state.selected[file.name]) { cb.checked = true; }
       // 命中区 24×24（label 包裹）：裸 15px 复选框在密集表格里很难点中。
       var hit = document.createElement('label');
       hit.className = 'cb-hit';
@@ -531,6 +552,17 @@
     state.booted = true;
     if (state.volume && subdir) { rememberSubdir(state.volume, subdir); }
     state.subdir = subdir;
+    // 视图键 = 卷 + 子目录 + 搜索词 + 排序：变了说明用户**换了视图**（选中项不再可见，
+    // 保留会导致「对看不见的文件操作」）⇒ 清空；只是数据刷新（刷新按钮/上传完成/轮询）
+    // ⇒ 保留选择（此前无条件清空，勾了多项后一次刷新就静默丢失）。
+    // 注意：**不要把 volume 放进指纹** —— 它由 `loadVolumes()` 异步确定，首次 load 时还是空，
+    // 刷新时就变成 'default' ⇒ 指纹「变化」导致选择被误清空（2026-12-13 实测）。
+    // 切卷属于导航，由 `#v2-volume` 的 change 处理器显式清空。
+    var viewKey = [subdir, state.query || '', state.sort, state.order].join('|');
+    if (state.viewKey !== viewKey) {
+      state.selected = Object.create(null);
+      state.viewKey = viewKey;
+    }
     renderCrumbs(subdir);
     setState('', '');
     var append = state.offset > 0;
@@ -563,6 +595,7 @@
           var d = (typeof window !== 'undefined') ? window.v2dom : null;
           if (tbl && d && d.scrollListIntoView) { d.scrollListIntoView(tbl); }
         }
+        pruneSelection();
         syncSelection();
         renderLoadMore();
         // 读面契约：聚合视图下某卷列举失败 ⇒ 服务端标 `partial` + 失败卷名。
@@ -793,6 +826,8 @@
     if (vol) {
       vol.addEventListener('change', function () {
         state.volume = vol.value;
+        // 切卷 = 换视图：选中项已不可见，必须清空（否则批量操作会作用到另一张卷的文件）。
+        state.selected = Object.create(null);
         try { localStorage.setItem(VOL_KEY, state.volume); } catch (e) { /* 忽略 */ }
         syncUploadGate();
         // 切卷：跳回该卷上次目录（root 时清 hash 子路径）。
