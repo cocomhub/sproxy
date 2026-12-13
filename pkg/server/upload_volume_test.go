@@ -5,7 +5,7 @@ package server
 
 // upload_volume_test.go 验证多卷 upload 路由（任务 4）：prefer-default 选卷 + 换卷、
 // 显式 volume 的 ACL/唯一性、owner 全局配额跨卷封顶与 X-Volume 响应头。用假盘
-// （t.TempDir）双卷经 actorUploadMux 直驱 h.upload 集成断言落卷位置。
+// （t.TempDir）双卷经 actorUploadMux 直驱 h.ensureFileopsService().Upload 集成断言落卷位置。
 
 import (
 	"bytes"

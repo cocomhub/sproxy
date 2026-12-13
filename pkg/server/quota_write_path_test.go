@@ -42,8 +42,8 @@ func actorUploadDeleteMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	return mux
 }
 
@@ -534,7 +534,7 @@ func TestQuota_ChunkedUploadCommitAndDelete(t *testing.T) {
 	delMux := http.NewServeMux()
 	delMux.HandleFunc("POST /delete", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		env.h.delete(w, r)
+		env.h.ensureFileopsService().Delete(w, r)
 	})
 	delReq := httptest.NewRequest("POST", "/delete?filename=f.bin", nil)
 	delReq.Header.Set(headerFileChecksum, fileChecksum)
@@ -557,11 +557,11 @@ func TestQuota_RmdirReleasesUsage(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		env.h.upload(w, r)
+		env.h.ensureFileopsService().Upload(w, r)
 	})
 	mux.HandleFunc("POST /rmdir", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		env.h.rmdir(w, r)
+		env.h.ensureFileopsService().Rmdir(w, r)
 	})
 
 	// 子目录内上传 2 个文件（40+20=60 字节；子目录路径经 X-File-Path 指定）
@@ -602,8 +602,8 @@ func TestQuota_VersionRestoreCommitsUsage(t *testing.T) {
 			hf(w, r)
 		}
 	}
-	mux.HandleFunc("POST /upload", wrap(env.h.upload))
-	mux.HandleFunc("POST /delete", wrap(env.h.delete))
+	mux.HandleFunc("POST /upload", wrap(env.h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(env.h.ensureFileopsService().Delete))
 	mux.HandleFunc("GET /api/versions", wrap(env.h.versionSvc.HandleList))
 	mux.HandleFunc("POST /api/versions/restore", wrap(env.h.versionSvc.HandleRestore))
 
@@ -994,11 +994,11 @@ func TestQuota_RmdirSubdir_ReleasesPerFileScope(t *testing.T) {
 	rr := httptest.NewRecorder()
 	actorUploadDeleteMux(env.h, "alice").ServeHTTP(rr, req)
 	// 注：actorUploadDeleteMux 只挂 upload/delete，rmdir 走 dirs.go 的 rmdir handler——
-	// 需另挂。此处直接调 h.rmdir 验证 per-file 分键释放。
+	// 需另挂。此处直接调 h.ensureFileopsService().Rmdir 验证 per-file 分键释放。
 	req2 := httptest.NewRequest("POST", "/rmdir?dirname=videos&force=true", nil)
 	rr2 := httptest.NewRecorder()
 	req2 = req2.WithContext(authn.WithActor(req2.Context(), "alice"))
-	env.h.rmdir(rr2, req2)
+	env.h.ensureFileopsService().Rmdir(rr2, req2)
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("rmdir videos 应 200, got %d", rr2.Code)
 	}

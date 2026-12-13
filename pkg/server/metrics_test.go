@@ -37,9 +37,9 @@ func newTestServerWithMetrics(t *testing.T) (*httptest.Server, *Handlers) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", h.upload)
+	mux.HandleFunc("POST /upload", h.ensureFileopsService().Upload)
 	mux.HandleFunc("GET /download", h.download)
-	mux.HandleFunc("POST /delete", h.delete)
+	mux.HandleFunc("POST /delete", h.ensureFileopsService().Delete)
 	mux.HandleFunc("GET /metrics", h.MetricsHandler)
 
 	ts := httptest.NewServer(h.metricsMiddleware(mux))

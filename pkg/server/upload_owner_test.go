@@ -31,7 +31,7 @@ func actorUploadMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
 	return mux
 }
 

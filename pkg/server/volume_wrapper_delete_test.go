@@ -62,8 +62,8 @@ func newWrapperDeleteAPI(t *testing.T, volumes []VolumeConfig) (string, *Handler
 	mux.HandleFunc("DELETE /api/volumes/user", wrap(h.userVolumeSvc.HandleDelete))
 	mux.HandleFunc("GET /api/volumes", wrap(h.listVolumesHandler))
 	mux.HandleFunc("POST /api/volumes/move", wrap(h.moveVolumeHandler))
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	return ts.URL, h

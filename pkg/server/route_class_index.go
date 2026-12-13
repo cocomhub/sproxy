@@ -30,6 +30,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
+	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 	"github.com/cocomhub/sproxy/pkg/server/share"
@@ -48,6 +49,10 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	// share.Endpoints 零值仅用于**读取分类**（Routes 是纯函数，不解引用 handler）。
 	for _, rt := range share.Routes(share.Endpoints{}) {
 		idx[rt.Method+" "+share.RoutePrefix+rt.Path] = rt.Server
+	}
+	// 文件操作面（Phase 6 归域）：分类同样是声明式单一事实源（`fileops.Routes()`）。
+	for _, rt := range (&fileops.Service{}).Routes() {
+		idx[rt.Method+" "+fileops.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -86,6 +91,9 @@ func buildMutatingIndex() map[string]bool {
 	}
 	for _, rt := range share.Routes(share.Endpoints{}) {
 		add(rt.Method, share.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
+	}
+	for _, rt := range (&fileops.Service{}).Routes() {
+		add(rt.Method, fileops.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
 	}
 	for _, rt := range cloudtasks.Routes() {
 		add(rt.Method, cloudtasks.RoutePrefix+rt.Path, rt.Mutating)

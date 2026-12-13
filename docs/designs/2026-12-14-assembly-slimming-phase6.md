@@ -194,8 +194,8 @@ cmd/sproxy (装配) ──► pkg/server (装配根) ──► pkg/server/<domai
 
 | 批 | 内容 | 前置 | 预计收益 |
 |---|---|---|---|
-| **P6-0** | 本设计 + 判据 50–53（文档）| — | 契约落地 |
-| **P6-1** | `files` 面：upload/list/delete/rename/dirs/checksum/download → `pkg/files`（22 handler / 523 行 / 17 能力）| 无 | 模式样例 + 立 rule |
+| **P6-0** | 本设计 + 判据 50–53（文档）| ✅ 已落地（#2434）| 契约落地 |
+| **P6-1** | 文件操作面 12 handler → `pkg/server/fileops`（✅ 已落地：R78 126→122 文件 / 452→441 handler）| 无 | 模式样例 + 立 rule |
 | **P6-2** | `filesmeta`/`externalops`/`sourceview`/`syncview`/`verify`（21 / 651 / 24）| P6-1 | 6 域收口 |
 | **P6-3** | `archive`/`ai`/`audit`（26 / 1,234 / 32）| P6-1 | 3 域收口 |
 | **P6-4** | `authstate`/`credentials`/`totp`（38 / 1,636 / 46）| 需先抽 `authstate.Config` 窄结构 | 最大认证面 |

@@ -169,7 +169,7 @@ func TestDelete_HTTPFace_ExternalVolume(t *testing.T) {
 	h, fs, _ := externalDeleteEnv(t, map[string]string{ownerKey: string(body)})
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /delete", h.delete)
+	mux.HandleFunc("POST /delete", h.ensureFileopsService().Delete)
 	req := httptest.NewRequest(http.MethodPost,
 		"/delete?filename=docs/f.bin&volume=baidu", nil)
 	req = req.WithContext(authn.WithActor(req.Context(), "alice"))

@@ -134,14 +134,14 @@ func TestNormalizeOwner_DelegatesToStorage(t *testing.T) {
 }
 
 // TestAtomicRenameRoot_DelegatesToStorage 守卫一条**委托契约**：`pkg/files` 与
-// `pkg/server` 两侧的 `atomicRenameRoot` 都必须只委托 `storage.Root.AtomicRename`——
+// `pkg/server`（Phase 6 后位于 volumes_api.go——文件域 HTTP 面已归 domain）两侧的 `atomicRenameRoot` 都必须只委托 `storage.Root.AtomicRename`——
 // 重试/退避（Windows 句柄释放延迟）是**存储原语**，其实现单源在 pkg/storage。
 // 两侧此前各有一份逐字相同的私有实现（含 5 次重试 + 2ms 退避），任一侧重新内联即红。
 //
 // 指纹选 `maxAttempts` / `baseDelay` / `time.Sleep`：它们是重试循环独有的标识（委托体只有
 // 一行 `return root.AtomicRename(...)`）；不能只用 "Rename(" 判——它会被 "AtomicRename(" 命中。
 func TestAtomicRenameRoot_DelegatesToStorage(t *testing.T) {
-	for _, path := range []string{"pkg/files/service.go", "pkg/server/upload_handler.go"} {
+	for _, path := range []string{"pkg/files/service.go", "pkg/server/volumes_api.go"} {
 		body := funcBody(t, readRepoFile(t, path), "atomicRenameRoot")
 		if !strings.Contains(body, "root.AtomicRename(") {
 			t.Errorf("%s 的 atomicRenameRoot 未委托 storage.Root.AtomicRename（单一事实源被绕过）：\n%s", path, body)
