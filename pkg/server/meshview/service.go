@@ -13,6 +13,8 @@ package meshview
 import (
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 )
@@ -23,8 +25,6 @@ type Deps struct {
 	Cfg func() *config.Config
 	// RuntimeInfo 返回运行态快照（nil = 未装配，仅有配置态）。
 	RuntimeInfo func() MeshRuntimeInfo
-	// Owner 从请求派生 owner（装配层注入 ownerFromRequest）。
-	Owner func(*http.Request) string
 }
 
 // Service 是 mesh 视图的处理器集合。
@@ -56,8 +56,11 @@ func (s *Service) cfg() *config.Config {
 }
 
 func (s *Service) owner(r *http.Request) string {
-	if s == nil || s.d.Owner == nil {
+	if s == nil {
 		return ""
 	}
-	return s.d.Owner(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }

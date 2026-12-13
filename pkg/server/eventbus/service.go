@@ -6,6 +6,8 @@ package eventbus
 import (
 	"net/http"
 	"sync"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
 )
 
 // Service 是文件变更事件面（SSE）的装配态：包内持有 EventBus 单例（懒建）。
@@ -13,25 +15,19 @@ import (
 // 为什么 trace 式的懒建放包内：EventBus 是**进程级唯一**（每 owner 一个环形缓冲 +
 // 订阅者集合），与装配层无关；包内 `sync.Once` 既保证唯一又让测试可零值构造。
 type Service struct {
-	ownerOf func(*http.Request) string
-	once    sync.Once
-	bus     *EventBus
-}
-
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
-func (s *Service) SetOwnerResolver(fn func(*http.Request) string) {
-	if s == nil {
-		return
-	}
-	s.ownerOf = fn
+	once sync.Once
+	bus  *EventBus
 }
 
 // requestOwner 解析归属（nil 安全）。
 func (s *Service) requestOwner(r *http.Request) string {
-	if s == nil || s.ownerOf == nil {
+	if s == nil {
 		return ""
 	}
-	return s.ownerOf(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }
 
 // Bus 返回（并懒建）事件总线单例。

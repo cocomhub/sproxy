@@ -28,8 +28,6 @@ type Deps struct {
 	VolSet func() *registry.Set
 	// VolumeAllowedFor 判定 owner 是否可用某卷（ACL）。
 	VolumeAllowedFor func(owner, volName string) bool
-	// Owner 从请求解析归属租户（未认证 ⇒ 空串）。
-	Owner func(*http.Request) string
 	// RoleOfRequest 解析请求角色（admin/user）。
 	RoleOfRequest func(*http.Request) string
 	// EmitEvent 上报事件（装配层映射为审计条目）。

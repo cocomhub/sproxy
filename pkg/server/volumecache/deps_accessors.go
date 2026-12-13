@@ -7,6 +7,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/state"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -32,10 +34,13 @@ func (s *Service) volumeAllowed(owner, volName string) bool {
 }
 
 func (s *Service) requestOwner(r *http.Request) string {
-	if s == nil || s.d.Owner == nil {
+	if s == nil {
 		return ""
 	}
-	return s.d.Owner(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }
 
 func (s *Service) requestRole(r *http.Request) string {

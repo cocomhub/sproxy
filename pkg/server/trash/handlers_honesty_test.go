@@ -61,7 +61,6 @@ func newTrashFixture(t *testing.T) *trashFixture {
 	svc := New(Deps{
 		Files:  func() *files.Service { return fsvc },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Owner:  func(*http.Request) string { return "alice" },
 	})
 	return &trashFixture{svc: svc, root: root, dir: dir, tnt: tnt}
 }

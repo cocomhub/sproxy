@@ -20,7 +20,6 @@ func (h *Handlers) ensureBackendsService() *backends.Service {
 			VolSet:                       func() *registry.Set { return h.volSet },
 			FileService:                  h.fileService,
 			EnclosureSealedAt:            h.enclosureSealedAt,
-			Owner:                        ownerFromRequest,
 			CacheInvalidatePresignTarget: h.cacheInvalidatePresignTarget,
 			Audit: func(ctx context.Context, action, objectType, object, result, detail string) {
 				h.RecordAudit(ctx, AuditEvent{

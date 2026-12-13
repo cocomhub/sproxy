@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
@@ -158,7 +160,6 @@ func newServiceFixture(t *testing.T) (*Service, *bytes.Buffer) {
 	logger := slog.New(slog.NewJSONHandler(buf, nil))
 	svc := &Service{
 		tenantFor: func(string) *storage.Tenant { return tnt },
-		ownerOf:   func(*http.Request) string { return "alice" },
 		emitEvent: func(_ context.Context, evt Event) { logger.Info(evt.Action, "detail", evt.Detail) },
 	}
 	_ = store
@@ -168,10 +169,13 @@ func newServiceFixture(t *testing.T) (*Service, *bytes.Buffer) {
 func doReq(t *testing.T, h http.HandlerFunc, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	var r *http.Request
+	// 归属改由 authn.ActorFrom(ctx) 解析（装配层不再注入 ownerOf）⇒ 夹具显式写入 actor
+	// （与生产认证中间件同路径）。
+	ctx := authn.WithActor(context.Background(), "alice")
 	if body == "" {
-		r = httptest.NewRequestWithContext(context.Background(), method, "/api/ui/prefs", nil)
+		r = httptest.NewRequestWithContext(ctx, method, "/api/ui/prefs", nil)
 	} else {
-		r = httptest.NewRequestWithContext(context.Background(), method, "/api/ui/prefs", strings.NewReader(body))
+		r = httptest.NewRequestWithContext(ctx, method, "/api/ui/prefs", strings.NewReader(body))
 	}
 	rr := httptest.NewRecorder()
 	h(rr, r)

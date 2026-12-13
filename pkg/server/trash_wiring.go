@@ -19,7 +19,6 @@ func (h *Handlers) ensureTrashService() *trash.Service {
 		h.trashSvc = trash.New(trash.Deps{
 			Files:  h.fileService,
 			Logger: h.logger,
-			Owner:  ownerFromRequest,
 		})
 	}
 	return h.trashSvc

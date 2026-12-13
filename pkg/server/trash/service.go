@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/server/router"
@@ -28,8 +30,6 @@ type Deps struct {
 	Files func() *files.Service
 	// Logger 是业务日志器（nil → slog.Default）。
 	Logger *slog.Logger
-	// Owner 从请求派生 owner（装配层注入 ownerFromRequest）。
-	Owner func(*http.Request) string
 }
 
 // Service 是回收站面处理器集合。
@@ -49,10 +49,11 @@ func (s *Service) Routes() []router.Route[http.HandlerFunc] {
 }
 
 func (s *Service) owner(r *http.Request) string {
-	if s.d.Owner == nil {
+	// 唯一实现：authn.ActorFrom（装配层不再注入 —— 判据 45）。
+	if r == nil {
 		return ""
 	}
-	return s.d.Owner(r)
+	return authn.ActorFrom(r.Context())
 }
 
 func (s *Service) files() *files.Service {

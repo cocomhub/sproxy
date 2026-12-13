@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/testutil"
 )
 
@@ -190,11 +192,10 @@ func TestDrainFileEvents_DoesNotConsume(t *testing.T) {
 	}
 }
 
-// TestService_AccessorsNilSafe：SetOwnerResolver / requestOwner / Bus 的 nil 安全。
+// TestService_AccessorsNilSafe：requestOwner / Bus 的 nil 安全。
 func TestService_AccessorsNilSafe(t *testing.T) {
 	t.Parallel()
 	var nilSvc *Service
-	nilSvc.SetOwnerResolver(func(*http.Request) string { return "x" }) // 不得 panic
 	if got := nilSvc.requestOwner(httptest.NewRequest(http.MethodGet, "/", nil)); got != "" {
 		t.Fatalf("nil Service 的 requestOwner 必须为空串，got %q", got)
 	}
@@ -203,13 +204,14 @@ func TestService_AccessorsNilSafe(t *testing.T) {
 	}
 
 	svc := &Service{}
-	// 未注入 resolver ⇒ 空串（不能 panic）。
+	// 归属单源：authn.ActorFrom(ctx)（装配层不再注入 ownerOf）。
 	if got := svc.requestOwner(httptest.NewRequest(http.MethodGet, "/", nil)); got != "" {
-		t.Fatalf("未注入 resolver 时应为空串，got %q", got)
+		t.Fatalf("ctx 无 actor 时应为空串，got %q", got)
 	}
-	svc.SetOwnerResolver(func(*http.Request) string { return "alice" })
-	if got := svc.requestOwner(httptest.NewRequest(http.MethodGet, "/", nil)); got != "alice" {
-		t.Fatalf("注入后应取到 owner，got %q", got)
+	withActor := httptest.NewRequest(http.MethodGet, "/", nil)
+	withActor = withActor.WithContext(authn.WithActor(withActor.Context(), "alice"))
+	if got := svc.requestOwner(withActor); got != "alice" {
+		t.Fatalf("ctx 注入 actor 后应取到 owner，got %q", got)
 	}
 	// Bus 是单例（同一实例多次返回）。
 	first, second := svc.Bus(), svc.Bus()

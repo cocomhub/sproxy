@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/testutil"
@@ -30,7 +32,10 @@ type testPrincipal struct {
 
 // settingsCtx 构造带测试主体的 ctx（包内等价于装配层的 settingsCtx）。
 func settingsCtx(owner, role string) context.Context {
-	return context.WithValue(context.Background(), testPrincipalKey{}, testPrincipal{Owner: owner, Role: role})
+	// 归属单源已改为 `authn.ActorFrom(ctx)`（装配层不再注入 Deps.Owner）⇒ 夹具同时写入
+	// authn actor（生产由认证中间件写入）与测试 principal（角色用）。
+	ctx := authn.WithActor(context.Background(), owner)
+	return context.WithValue(ctx, testPrincipalKey{}, testPrincipal{Owner: owner, Role: role})
 }
 
 // testRoleOfRequest 是 Deps.RoleOfRequest 的测试实现（从测试 ctx 取角色）。
@@ -40,17 +45,6 @@ func testRoleOfRequest(r *http.Request) string {
 	}
 	if p, ok := r.Context().Value(testPrincipalKey{}).(testPrincipal); ok {
 		return p.Role
-	}
-	return ""
-}
-
-// testOwner 是 Deps.Owner 的测试实现（从测试 ctx 取归属）。
-func testOwner(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if p, ok := r.Context().Value(testPrincipalKey{}).(testPrincipal); ok {
-		return p.Owner
 	}
 	return ""
 }
@@ -82,9 +76,6 @@ func withTestVolSet(w *Service, vs *registry.Set) *Service {
 	// 请求主体：测试用 ctx 注入（生产由装配层从认证域取）。
 	if w.d.RoleOfRequest == nil {
 		w.d.RoleOfRequest = testRoleOfRequest
-	}
-	if w.d.Owner == nil {
-		w.d.Owner = testOwner
 	}
 	// 卷 ACL 归属（生产由装配层的 volumeAllowedFor 提供）。
 	if w.d.VolumeAllowedFor == nil {

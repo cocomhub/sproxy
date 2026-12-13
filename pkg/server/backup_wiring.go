@@ -40,10 +40,8 @@ func (h *Handlers) wireBackup() {
 			})
 		})
 	// 文件变更事件面：归属解析（SSE 按 owner 隔离）。
-	h.events.SetOwnerResolver(ownerFromRequest)
 	// owner 默认 secrets 卷管理面：租户解析 + 归属解析 + 日志 + 审计映射。
 	h.secretsView.SetTenantResolver(h.tenantFor)
-	h.secretsView.SetOwnerResolver(ownerFromRequest)
 	h.secretsView.SetLogger(h.logger)
 	h.secretsView.SetEventSink(func(c context.Context, evt secretsview.Event) {
 		h.RecordAudit(c, AuditEvent{
