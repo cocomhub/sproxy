@@ -278,17 +278,18 @@ func uploadOneFile(ctx context.Context, svc *client.FileClient, it uploadItem, i
 	}
 	remotePath, err := resolveUploadRemotePath(st, resolvePath, targetDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", filePath, err)
 	}
 	fmt.Fprintf(ios.Out, "远端路径: %s\n", remotePath)
 
+	// meta 相关失败也带路径：与上传/下载错误同一前缀层，调用方无需再从别处推断是哪个文件。
 	extra, xerr := opts.extraFor(it)
 	if xerr != nil {
-		return xerr
+		return fmt.Errorf("%s: %w", filePath, xerr)
 	}
 	tags, terr := opts.sidecarTagsFor(it)
 	if terr != nil {
-		return terr
+		return fmt.Errorf("%s: %w", filePath, terr)
 	}
 	var uerr error
 	if useChunked {
