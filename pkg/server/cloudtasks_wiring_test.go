@@ -5,6 +5,8 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -25,7 +27,14 @@ func TestCloudTasksAdapter_SubmitReturnsSnapshot(t *testing.T) {
 	mgr, _ := newCloudTestManager(t, dir, sm, cfg)
 	adapter := &cloudTasksAdapter{h: &Handlers{cloudMgr: mgr}}
 
-	task, err := adapter.SubmitAndStart("url", "https://example.com/s/EXAMPLE-ADAPTER-1", "a.bin", 1024,
+	// **本地下载源**（不再外连 example.com）：本用例断言的是「返回快照」，
+	// 与下载内容/可达性无关；外连会让每例额外等 DNS/TLS/超时（并让离线环境行为不同）。
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "16")
+		_, _ = w.Write([]byte("adapter-payload!"))
+	}))
+	t.Cleanup(src.Close)
+	task, err := adapter.SubmitAndStart("url", src.URL+"/s/EXAMPLE-ADAPTER-1", "a.bin", 1024,
 		context.Background(), "", cloud.TaskParams{Save: true})
 	if err != nil {
 		t.Fatalf("SubmitAndStart: %v", err)
