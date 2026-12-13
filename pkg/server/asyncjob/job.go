@@ -26,6 +26,10 @@ type Job[T any] struct {
 	endedAt   time.Time
 	result    T
 	err       string
+	// errValue 是原始错误（`err` 是它的文案）：调用方据此判**类型**——
+	// 例如 `sync.ErrUnsupported` ⇒ 501「不支持」，而其余失败 ⇒ 503「失败」。
+	// 只存字符串会把「不支持」与「真失败」混为一谈（2026-12-13 修）。
+	errValue error
 	// done 在本次任务结束时关闭（供测试/调用方等待，无需轮询睡眠）。
 	done chan struct{}
 }
@@ -37,13 +41,15 @@ type State[T any] struct {
 	EndedAt   time.Time
 	Result    T
 	Err       string
+	// ErrValue 是 `Err` 的原始错误（nil = 无错误）。判类型用 `errors.Is`。
+	ErrValue error
 }
 
 func (j *Job[T]) Snapshot() State[T] {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return State[T]{Running: j.running, StartedAt: j.startedAt, EndedAt: j.endedAt,
-		Result: j.result, Err: j.err}
+		Result: j.result, Err: j.err, ErrValue: j.errValue}
 }
 
 // Start 在后台启动任务（已在跑 ⇒ 直接返回，不重复启动）。
@@ -58,6 +64,7 @@ func (j *Job[T]) Start(name string, run func(context.Context) (T, error), logger
 	j.startedAt = time.Now()
 	j.endedAt = time.Time{}
 	j.err = ""
+	j.errValue = nil
 	j.mu.Unlock()
 
 	go func() {
@@ -72,6 +79,7 @@ func (j *Job[T]) Start(name string, run func(context.Context) (T, error), logger
 		j.endedAt = time.Now()
 		if err != nil {
 			j.err = err.Error()
+			j.errValue = err
 		} else {
 			j.result = res
 		}
