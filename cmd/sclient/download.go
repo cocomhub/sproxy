@@ -327,6 +327,10 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 	if planned == 0 {
 		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
 	}
+	// 批量且未开并发 ⇒ 一次性提示（stderr，不污染 `--json` 的 stdout）。
+	if jobs <= 1 && planned > 1 {
+		ios.WriteErrLine("提示：%d 个文件正在串行下载；可用 --jobs 4 并发", planned)
+	}
 	if total == 0 {
 		// 全部跳过（planned>0 且成功数 0）⇒ 明确说「无需下载」，避免「已下载 0 个文件」被误读成失败。
 		fmt.Fprintf(progressWriter(cmd, ios), "无需下载：%d 个文件已是最新（本地已存在且大小一致）\n", planned)
