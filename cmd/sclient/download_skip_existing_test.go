@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -451,5 +453,38 @@ func TestValidateSkipExisting_RejectsRange(t *testing.T) {
 	// 都不设 ⇒ 通过。
 	if err := validateDownloadFlagCombos(newCmd(nil)); err != nil {
 		t.Fatalf("普通单文件应通过：%v", err)
+	}
+}
+
+// TestPrintPartialStats_OnlyTextMode 锁定「部分失败时打印已成功统计」的两个边界：
+// ① 没有成功项 ⇒ 不打印（避免空统计噪声）；② `--json` ⇒ 不打印（stdout 只能有一个文档）。
+func TestPrintPartialStats_OnlyTextMode(t *testing.T) {
+	t.Parallel()
+	newCmd := func(json bool) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().Bool("json", json, "")
+		return c
+	}
+	empty := NewTransferStats()
+	empty.Finalize()
+	var textBuf, jsonBuf bytes.Buffer
+	// 无成功项 ⇒ 文本模式也不打印。
+	printPartialStats(newCmd(false), cli.IOStreams{Out: &textBuf, ErrOut: io.Discard}, empty)
+	if textBuf.Len() != 0 {
+		t.Fatalf("无成功项不应打印：%q", textBuf.String())
+	}
+	// 有成功项 + --json ⇒ 仍不打印（避免双文档）。
+	st := NewTransferStats()
+	st.AddFile("a.bin", 4, time.Millisecond)
+	st.Finalize()
+	printPartialStats(newCmd(true), cli.IOStreams{Out: &jsonBuf, ErrOut: io.Discard}, st)
+	if jsonBuf.Len() != 0 {
+		t.Fatalf("--json 下不应打印统计：%q", jsonBuf.String())
+	}
+	// 有成功项 + 文本 ⇒ 打印一行统计。
+	var okBuf bytes.Buffer
+	printPartialStats(newCmd(false), cli.IOStreams{Out: &okBuf, ErrOut: io.Discard}, st)
+	if !strings.Contains(okBuf.String(), "文件 1") {
+		t.Fatalf("文本模式应打印统计：%q", okBuf.String())
 	}
 }
