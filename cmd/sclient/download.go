@@ -286,6 +286,11 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		return runRangeDownload(cmd, ios, svc, filename, offset, length, outputPath)
 	}
 
+	// `--skip-existing`（单文件）：已完整 ⇒ 打印一行并返回（判据与 `-r` 同源）。
+	if done, serr := skipSingleDownload(cmd, ios, svc, filename, outputPath); serr != nil || done {
+		return serr
+	}
+
 	// **唯一的路径前缀层**（与 upload 同构）：`sclient: <remote>: 下载失败 (状态码: 404): …`
 	if resolveChunkedMode(cmd, svc, filename) {
 		if derr := runChunkedDownload(cmd, ios, svc, filename, outputPath, dec); derr != nil {
@@ -787,4 +792,45 @@ func downloadWorker(ctx context.Context, w downloadWorkerCtx) {
 	w.mu.Lock()
 	*w.ok++
 	w.mu.Unlock()
+}
+
+// resolveDownloadLocal 返回单文件下载的**本地落点**（与 client 的默认规则一致：
+// `--output` 为空时直接用远端路径）。
+func resolveDownloadLocal(remote, outputPath string) string {
+	if outputPath != "" {
+		return outputPath
+	}
+	return filepath.FromSlash(remote)
+}
+
+// skipExistingSingle 判断单文件下载能否跳过（`--skip-existing` 的单文件路径）。
+//
+// 判据与 `-r` **完全同源**（`skipExistingLocal`：远端大小已知且本地大小相同），
+// 只是大小需要额外一次 `Stat`（递归路径从目录列举里就有）。
+func skipExistingSingle(ctx context.Context, svc *client.FileClient, ios cli.IOStreams,
+	remote, outputPath string) (bool, error) {
+	info, err := svc.Stat(ctx, remote)
+	if err != nil {
+		return false, err
+	}
+	it := localTarget{remote: remote, local: resolveDownloadLocal(remote, outputPath), size: info.Size}
+	return skipExistingLocal(ios, it, true)
+}
+
+// skipSingleDownload 处理单文件 `--skip-existing`：已完整 ⇒ 打印一行并返回 done=true。
+func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileClient,
+	remote, outputPath string) (bool, error) {
+	if !skipExistingOf(cmd) {
+		return false, nil
+	}
+	skipped, err := skipExistingSingle(cmd.Context(), svc, ios, remote, outputPath)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", remote, err)
+	}
+	if !skipped {
+		return false, nil
+	}
+	fmt.Fprintf(progressWriter(cmd, ios), "跳过（本地已存在且大小一致）: %s\n",
+		resolveDownloadLocal(remote, outputPath))
+	return true, nil
 }
