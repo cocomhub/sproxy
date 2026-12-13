@@ -4,10 +4,13 @@
 package main
 
 import (
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cocomhub/sproxy/pkg/cli"
 )
 
 // TestValidateUploadFlagCombos_ChunkOnlyFlags 锁定「分块专属参数必须配 `--chunked`」：
@@ -62,5 +65,28 @@ func TestValidateUploadFlagCombos_ChunkOnlyFlags(t *testing.T) {
 	c4 := newCmd(func(c *cobra.Command) { _ = c.Flags().Set("resume", "true") })
 	if err := validateUploadFlagCombos(c4); err != nil {
 		t.Fatalf("--resume 应允许单独使用：%v", err)
+	}
+}
+
+// TestSkipExistingFlagHelp 锁定 `--skip-existing` 的 help 文案与**实际语义**一致：
+// 上传是「409 同名文件」（与内容无关），下载是「大小与远端一致」且**单文件也支持**
+// （旧文案写「仅 -r」会误导用户）。
+func TestSkipExistingFlagHelp(t *testing.T) {
+	t.Parallel()
+	up := NewCmdUpload(nil, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	upHelp := up.Flags().Lookup("skip-existing").Usage
+	if strings.Contains(upHelp, "不同内容") {
+		t.Fatalf("上传 help 不得断言「不同内容」（真机相同内容也 409）：%s", upHelp)
+	}
+	if !strings.Contains(upHelp, "409") {
+		t.Fatalf("上传 help 应说明是 409：%s", upHelp)
+	}
+	down := NewCmdDownload(nil, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil)
+	downHelp := down.Flags().Lookup("skip-existing").Usage
+	if strings.Contains(downHelp, "仅 -r") || strings.Contains(downHelp, "仅-r") {
+		t.Fatalf("下载 help 不得再说「仅 -r」（单文件已支持）：%s", downHelp)
+	}
+	if !strings.Contains(downHelp, "大小") {
+		t.Fatalf("下载 help 应说明判据是大小：%s", downHelp)
 	}
 }
