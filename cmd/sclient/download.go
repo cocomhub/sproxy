@@ -94,7 +94,8 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	stats := NewTransferStats()
 	fileStart := time.Now()
 	if err := svc.ChunkedDownload(cmd.Context(), filename, outputPath, chunkOpts...); err != nil {
-		return fmt.Errorf("分块下载失败: %w", err)
+		// **单一前缀层**：路径前缀由 `runDownload` 统一补（client 错误已含「分块下载失败 …」）。
+		return err
 	}
 	// 分块路径此前**忽略 --decrypt**（真机 2026-12-11）⇒ 与 plain 共用同一解密实现。
 	if derr := dec.apply(outputPath); derr != nil {
@@ -115,7 +116,8 @@ func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 	fileStart := time.Now()
 	dlErr := svc.DownloadResumable(cmd.Context(), filename, outputPath)
 	if dlErr != nil {
-		return fmt.Errorf("下载失败: %w", dlErr)
+		// client 错误已含「下载失败 (状态码: xxx)」，路径由 `runDownload` 统一补。
+		return dlErr
 	}
 	// 客户端 E2EE：下载后解密（所有路径共用同一实现）。
 	if derr := dec.apply(outputPath); derr != nil {
@@ -284,14 +286,13 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 		return runRangeDownload(cmd, ios, svc, filename, offset, length, outputPath)
 	}
 
+	// **唯一的路径前缀层**（与 upload 同构）：`sclient: <remote>: 下载失败 (状态码: 404): …`
 	if resolveChunkedMode(cmd, svc, filename) {
-		if err := runChunkedDownload(cmd, ios, svc, filename, outputPath, dec); err != nil {
-			return err
+		if derr := runChunkedDownload(cmd, ios, svc, filename, outputPath, dec); derr != nil {
+			return fmt.Errorf("%s: %w", filename, derr)
 		}
-	} else {
-		if err := runPlainDownload(cmd, ios, svc, filename, outputPath, dec); err != nil {
-			return err
-		}
+	} else if derr := runPlainDownload(cmd, ios, svc, filename, outputPath, dec); derr != nil {
+		return fmt.Errorf("%s: %w", filename, derr)
 	}
 
 	fmt.Fprintf(progressWriter(cmd, ios), "文件已下载到: %s\n", outputPath)
