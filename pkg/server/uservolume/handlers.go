@@ -541,14 +541,21 @@ func redactVolumeExtra(extra map[string]any) map[string]any {
 }
 
 // isSensitiveVolumeKey 判定卷 Extra 键是否为凭据（含 key/secret/password/token 形态）。
+//
+// **分隔符归一**（2026-12-13 修）：客户端可用任意写法提交 extra 键（`access-key` /
+// `access.key` / `Access Key`），此前只做小写化 + 下划线匹配 ⇒ 这些变体**不被识别**而
+// 原样回显（store 加密了 Extra 也会被接口自己conceded回来）。这里把 `-` `.` 空格统一
+// 归一为 `_` 后再匹配，覆盖全部常见写法；配置键（root/local_root/binary_path…）不含这些
+// 敏感子串，归一不会误伤。
 func isSensitiveVolumeKey(k string) bool {
 	lk := strings.ToLower(k)
 	if slices.Contains(sensitiveVolumeExtraKeys, lk) {
 		return true
 	}
-	return strings.Contains(lk, "secret") || strings.Contains(lk, "password") ||
-		strings.Contains(lk, "bduss") || strings.Contains(lk, "stoken") ||
-		strings.Contains(lk, "access_key")
+	norm := strings.NewReplacer("-", "_", ".", "_", " ", "_").Replace(lk)
+	return strings.Contains(norm, "secret") || strings.Contains(norm, "password") ||
+		strings.Contains(norm, "bduss") || strings.Contains(norm, "stoken") ||
+		strings.Contains(norm, "access_key")
 }
 
 // deleteUserVolumeHandler 处理 DELETE /api/volumes/user?name=<n>。
