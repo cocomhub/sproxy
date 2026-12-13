@@ -36,7 +36,7 @@ test('写副标题时标记 dynamic（否则切语言被静态说明覆盖回「
 test('切语言后重算副标题', () => {
   const i = src.indexOf("addEventListener('v2:lang'");
   assert.ok(i > 0, '必须监听 v2:lang');
-  const seg = src.slice(i, i + 900);
+  const seg = src.slice(i, i + 1600); // 窗口要够宽：v2:lang 里还有「最近操作」/任务详情的重渲染
   // 必须**按当前路由**重算：离开控制台后 domainName 仍是旧值（只在 setPane 更新），
   // 不看 hash 会把文件页的副标题写成「控制台 / 分享链接」（实测）。
   assert.match(seg, /h\.indexOf\('#\/console'\) === 0/, '语言切换要先看当前路由是否控制台');

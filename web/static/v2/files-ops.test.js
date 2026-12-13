@@ -98,3 +98,18 @@ test('batchFailSummary：部分失败要给出「哪几项 + 原因」', () => {
   assert.deepStrictEqual(empty.failed, ['?（失败）']);
   assert.deepStrictEqual(m.batchFailSummary(null), { total: 0, ok: 0, failed: [], more: 0 });
 });
+
+test('batchFailSummary 兼容云端任务的 {task_id, ok, error} 字段（两处共用一份实现）', () => {
+  const r = m.batchFailSummary([
+    { task_id: 'cloud-1', ok: true },
+    { task_id: 'cloud-2', ok: false, error: '状态不允许重试' },
+  ]);
+  assert.strictEqual(r.ok, 1);
+  assert.deepStrictEqual(r.failed, ['cloud-2（状态不允许重试）']);
+  // 两种字段名混用也能算（调用方不会混，但兼容层必须稳定）
+  const mixed = m.batchFailSummary([
+    { filename: 'a.txt', success: false, message: '目标已存在' },
+    { task_id: 't1', ok: false, error: 'boom' },
+  ]);
+  assert.deepStrictEqual(mixed.failed, ['a.txt（目标已存在）', 't1（boom）']);
+});
