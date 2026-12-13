@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cocomhub/sproxy/cmd/sclient/internal/e2ee"
@@ -852,8 +853,24 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 //
 // `--json` 模式必须保持 stdout 单文档（错误对象由 main 的 reportError 输出）⇒ 这里跳过。
 func printPartialStats(cmd *cobra.Command, ios cli.IOStreams, stats *TransferStats) {
-	if stats == nil || stats.FileCount == 0 || flagBool(cmd, "json") {
+	if stats == nil || stats.FileCount == 0 {
+		return
+	}
+	if flagBool(cmd, "json") {
+		// 交给 main 的错误对象一起输出（stdout 保持单文档）。
+		setPartialStats(stats)
 		return
 	}
 	printTransferStats(cmd, ios, stats)
 }
+
+// partialStats 暂存「批量部分失败」时的已成功项统计，供 `main.reportError` 合并进错误对象。
+//
+// 进程内只有一个命令在跑 ⇒ 单槽即可；用 atomic 是为了 `main` 与命令 goroutine 的安全交接。
+var partialStats atomic.Pointer[TransferStats]
+
+// setPartialStats 记录待合并的统计（`--json` 部分失败路径）。
+func setPartialStats(st *TransferStats) { partialStats.Store(st) }
+
+// takePartialStats 取走并清空（幂等：重复调用返回 nil）。
+func takePartialStats() *TransferStats { return partialStats.Swap(nil) }
