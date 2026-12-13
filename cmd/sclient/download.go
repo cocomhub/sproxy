@@ -299,7 +299,7 @@ func runDownload(cmd *cobra.Command, ios cli.IOStreams, factory clientfactory.Fa
 	// --with-meta：把服务端 meta 落成本地侧车（与 upload --meta-sidecar 对称）。
 	if withMeta, _ := cmd.Flags().GetBool(flagWithMeta); withMeta {
 		if merr := writeMetaSidecarForDownload(cmd.Context(), progressWriter(cmd, ios), ios, svc, filename, outputPath); merr != nil {
-			return merr
+			return fmt.Errorf("%s: meta 侧车: %w", filename, merr)
 		}
 	}
 	return nil
