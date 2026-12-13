@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -103,6 +104,8 @@ func (s *TransferStats) Finalize() {
 	// **按路径稳定排序**（2026-12-11）：`--jobs` 并发下 Files 是完成顺序（不确定）
 	// ⇒ `--json` 的 files 数组每次不同，脚本/diff 不可复现。排序后输出与并发度无关。
 	sort.SliceStable(s.Files, func(i, j int) bool { return s.Files[i].Path < s.Files[j].Path })
+	// `skipped_files` 同理：并发下是完成顺序（不确定）⇒ 排序后 `--json` 可复现（脚本/diff 友好）。
+	slices.Sort(s.SkippedFiles)
 	s.FileCount = len(s.Files)
 	s.Elapsed = time.Since(s.started).Seconds()
 	acc := s.accElapsed.Seconds()
