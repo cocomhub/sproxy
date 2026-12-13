@@ -271,8 +271,8 @@ sclient upload --chunked --concurrency 8 large.bin
 - 自动判断是否启用分块上传（>100 MiB）
 - 文件路径中的目录结构会被保留：`sclient upload dir/file.txt` → 服务端 `dir/file.txt`
 - 支持 `--chunked` 强制开启分块、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）
-- `--skip-existing`：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；大小不一致或远端大小未知 ⇒ 正常下载。
-  单文件下载用一次远端 `Stat` 取大小；`-r` 从目录列举里拿到；`--manifest` 暂不支持（逐条探测代价高，显式拒绝）。
+- `--skip-existing`：目标已存在（服务端 409「同名文件」）时**跳过该文件**并计入 `skipped`，不判失败
+  （**默认仍按失败处理**）。服务端对同名文件一律拒绝（内容相同也 409），因此「是否内容一致」不参与判定。
 - E2EE 加密上传的临时密文缓存键 = 源路径 + size + mtime + **内容指纹**（首尾各 64KiB）：
   「内容变了但 mtime 未变」（`rsync -t`/恢复备份）不会命中旧密文（否则会上传错误内容）。
 - 上传成功行带**服务端结果语义**括注：`（新建）` / `（覆盖旧文件）` / `（内容已存在，零传输）`；
@@ -293,6 +293,10 @@ sclient download --offset 33554432 --length 4194304 big.bin chunk8.bin  # 精准
   `/download/chunk`；有 `[output]` 时原子写文件，无 output 时**只写纯字节到 stdout**（不打印附加行）。
   用于校验单块、定位缺失分块、诊断后端 range 行为，不必下载整文件（真机案例：`repair-chunks`
   报 `缺失分块 [8]` 后，用 `--offset 33554432 --length 4194304` 精准复现）。
+- `--skip-existing`：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；大小不一致或远端大小未知 ⇒ 正常下载。
+  单文件路径用一次远端 `Stat` 取大小（需要会多一次 HEAD 请求）；`-r` 从目录列举里拿到；
+  `--manifest`（清单无大小，逐条探测代价高）、`--decrypt`（判据是密文大小而落盘是明文）、
+  `--offset/--length`（整文件 vs 片段）**三组组合显式拒绝**。跳过时仍会写 `--with-meta` 侧车。
 - `--chunked` 启用并发分块下载（走 `/download/chunk`）；超过 100 MiB 自动启用
 - **断点续传恒开启**（无 `--resume` flag）：弱网中断时**保留**已收内容与同目录 sidecar
   `<输出文件>.sproxy-resume.json`（记录远端身份 + 已收偏移/分块位图）；单次调用内自动退避重试，
