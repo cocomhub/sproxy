@@ -12,11 +12,49 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/cocomhub/sproxy/pkg/files"
 )
+
+// bandwidthFloor 是「明显被限速」的耗时下限（理想 ~1s；留足 CI 抖动余量）。
+const bandwidthFloor = 400 * time.Millisecond
+
+// bandwidthProbeBytes 是断言与对照测量用的字节数（与用例 payload 同量级）。
+const bandwidthProbeBytes = 4096
+
+// assertThrottled 断言「该方向确实被限速」，失败时输出**可归因**证据。
+//
+// 为什么需要证据：CI 曾报「4KB/s 限速下 4KB 下载应明显变慢（理想 ~1s），got 198.2502ms」，
+// 单看这一行无法区分三种成因：
+//
+//	① **配置没生效**（enabled/bps/burst 与预期不符）；
+//	② **令牌桶逻辑/机器计时异常**（对照桶也不等）；
+//	③ **装配旁路**（请求没走限速路径 —— 对照桶慢而实际快，就是这种情况，属真实缺陷）。
+//
+// 故失败时打印生效配置 + 同参数**独立对照桶**的等待时长，让下一次命中自带结论。
+func assertThrottled(t *testing.T, label string, cfg *Config, elapsed time.Duration) {
+	t.Helper()
+	if elapsed >= bandwidthFloor {
+		return
+	}
+	bw := cfg.RateLimit.Bandwidth
+	ctl := files.NewTokenBucket(bw.PerOwnerBPS, bw.Burst)
+	ctlStart := time.Now()
+	_ = ctl.WaitN(context.Background(), bandwidthProbeBytes)
+	ctlElapsed := time.Since(ctlStart)
+	hint := "对照桶也很快 ⇒ 令牌桶逻辑/机器计时异常"
+	if ctlElapsed >= bandwidthFloor {
+		hint = "对照桶慢而实际快 ⇒ **请求没走限速路径（装配旁路）**"
+	}
+	t.Fatalf("%s 应明显被限速（理想 ~1s），got %v；生效配置 enabled=%v per_owner_bps=%d burst=%d；"+
+		"同参数对照桶 WaitN(%d)=%v ⇒ %s",
+		label, elapsed, bw.Enabled, bw.PerOwnerBPS, bw.Burst, bandwidthProbeBytes, ctlElapsed, hint)
+}
 
 // TestBandwidthDefaultDisabled 默认（未配 bandwidth）上传/下载不限速：1 MiB 上传应快速完成
 // （不触发令牌桶等待）。
@@ -68,7 +106,7 @@ func TestBandwidthPerOwnerIsolated(t *testing.T) {
 // TestBandwidthThrottlesUpload 开启 1KB/s 限速后上传 10KB 应耗时 >1s（令牌桶作用于传输路径）。
 func TestBandwidthThrottlesUpload(t *testing.T) {
 	t.Parallel()
-	url, _ := newTestServerWithAllRoutes(t, func(cfg *Config) {
+	url, cfgPtr := newTestServerWithAllRoutes(t, func(cfg *Config) {
 		cfg.RateLimit.Bandwidth.Enabled = true
 		// 4 KB/s + burst=1：桶**起始是满的**（默认 burst = 1 秒配额），所以首 1 秒配额免费 ——
 		// 显式把 burst 压到 1，理想耗时 = (payload-1)/rate ≈ 1s（此前 10KB@1KB/s ⇒ ~9.2s，
@@ -85,9 +123,7 @@ func TestBandwidthThrottlesUpload(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("限速上传应 200, got %d %s", status, respBody)
 	}
-	if d := time.Since(start); d < 400*time.Millisecond {
-		t.Fatalf("4KB/s 限速下 4KB 上传应明显变慢（理想 ~1s），got %v", d)
-	}
+	assertThrottled(t, "4KB/s 限速下 4KB 上传", cfgPtr.Load(), time.Since(start))
 }
 
 // TestBandwidthConfigObservable GET /api/config 暴露 bandwidth 生效状态（可观测）。
@@ -127,7 +163,7 @@ func containsStr(s, sub string) bool {
 // rateLimitResponseWriter 限速同样作用于传输路径）。
 func TestBandwidthThrottlesDownload(t *testing.T) {
 	t.Parallel()
-	url, _ := newTestServerWithAllRoutes(t, func(cfg *Config) {
+	url, cfgPtr := newTestServerWithAllRoutes(t, func(cfg *Config) {
 		cfg.RateLimit.Bandwidth.Enabled = true
 		// 同上传：4 KB/s + burst=1 ⇒ 理想 ~1s（此前 10KB@1KB/s 实测 19.5s，全包最慢用例）。
 		cfg.RateLimit.Bandwidth.PerOwnerBPS = 4096
@@ -159,7 +195,5 @@ func TestBandwidthThrottlesDownload(t *testing.T) {
 	if len(got) != len(body) {
 		t.Fatalf("下载字节数=%d want %d", len(got), len(body))
 	}
-	if d := time.Since(start); d < 400*time.Millisecond {
-		t.Fatalf("4KB/s 限速下 4KB 下载应明显变慢（理想 ~1s），got %v", d)
-	}
+	assertThrottled(t, "4KB/s 限速下 4KB 下载", cfgPtr.Load(), time.Since(start))
 }
