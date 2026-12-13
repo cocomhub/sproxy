@@ -321,8 +321,11 @@ func runRecursiveDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.Fil
 	withMeta, _ := cmd.Flags().GetBool(flagWithMeta)
 	var stats *TransferStats
 	planned := 0
-	if err := walkLocalTargets(ctx, cmd, ios, svc, remoteDir, outputDir, &planned, &total, jobs, withMeta, &stats, dec); err != nil {
-		return err
+	if derr := walkLocalTargets(ctx, cmd, ios, svc, remoteDir, outputDir, &planned, &total, jobs, withMeta, &stats, dec); derr != nil {
+		// 部分失败：**已成功的文件统计仍要可见**（否则用户只看到失败汇总，不知道成功了多少）。
+		// `--json` 下不打印：stdout 只能有一个文档（错误对象由 main 输出）。
+		printPartialStats(cmd, ios, stats)
+		return derr
 	}
 	if planned == 0 {
 		return fmt.Errorf("远端目录为空或不存在: %s（用 `sclient list` 确认路径）", remoteDir)
@@ -843,4 +846,14 @@ func skipSingleDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 	st.Finalize()
 	printTransferStats(cmd, ios, st)
 	return true, nil
+}
+
+// printPartialStats 在批量操作**部分失败**时输出已成功项的统计（仅文本模式）。
+//
+// `--json` 模式必须保持 stdout 单文档（错误对象由 main 的 reportError 输出）⇒ 这里跳过。
+func printPartialStats(cmd *cobra.Command, ios cli.IOStreams, stats *TransferStats) {
+	if stats == nil || stats.FileCount == 0 || flagBool(cmd, "json") {
+		return
+	}
+	printTransferStats(cmd, ios, stats)
 }
