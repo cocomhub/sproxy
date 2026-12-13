@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,10 +27,30 @@ import (
 // ownerCloudEnv 提供共享 cloud.CloudDownloadManager 的多 actor 测试环境：
 // 同一管理器、三个不同 actor（ak-A / ak-B / 空 admin）的 HTTP mux，
 // 用于验证任务级多租户隔离（阶段 6 工作项 C）。
+// newCloudSourceServer 起一个**本地**下载源（任意路径返回 200 + 小文件）。
+//
+// 为什么不用 `https://example.com/...`：任务创建即触发真实下载 ⇒ 每例要等外部
+// DNS/TLS/超时（实测 ~4.5s/例 × 12 例 ≈ 54s），且离线/受限网络下行为不同（flaky）。
+// 本地源让下载在毫秒级完成，**测试断言的是 owner 归属/可见性**，与外网可达性无关。
+func newCloudSourceServer(t *testing.T) string {
+	t.Helper()
+	const payload = "cloud-source-payload"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// src 把逻辑路径映射到本地源 URL（保持每个用例的"不同 URL"语义）。
+func (e *ownerCloudEnv) src(path string) string { return e.base + path }
+
 type ownerCloudEnv struct {
-	h   *Handlers
-	mgr *cloud.CloudDownloadManager
-	mux map[string]*http.ServeMux // actor → mux
+	h    *Handlers
+	mgr  *cloud.CloudDownloadManager
+	base string                    // 本地下载源 base URL
+	mux  map[string]*http.ServeMux // actor → mux
 }
 
 // actorCloudMux 构造把固定 actor 注入请求 ctx 后转发 cloud handler 的 mux。
@@ -78,8 +99,9 @@ func newOwnerCloudEnv(t *testing.T) *ownerCloudEnv {
 	mgr := cloud.NewCloudDownloadManager(cloud.CloudManagerOptions{UploadsDir: dir, Storage: cloudStorageManager{m: sm}, TenantFor: h.tenantFor, ChecksumStoreFor: h.checksumStoreFor, ListTenants: h.listTenantIDs, Logger: testLogger(), Config: cfg})
 	h.cloudMgr = mgr
 	env := &ownerCloudEnv{
-		h:   h,
-		mgr: mgr,
+		h:    h,
+		mgr:  mgr,
+		base: newCloudSourceServer(t),
 		mux: map[string]*http.ServeMux{
 			"ak-A": actorCloudMux(h, "ak-A"),
 			"ak-B": actorCloudMux(h, "ak-B"),
@@ -148,8 +170,8 @@ func TestCloudOwner_CreateWritesOwner(t *testing.T) {
 	t.Parallel()
 	env := newOwnerCloudEnv(t)
 
-	idA := env.createCloudTaskAs(t, "ak-A", "https://example.com/a.zip")
-	idB := env.createCloudTaskAs(t, "ak-B", "https://example.com/b.zip")
+	idA := env.createCloudTaskAs(t, "ak-A", env.src("/a.zip"))
+	idB := env.createCloudTaskAs(t, "ak-B", env.src("/b.zip"))
 
 	ta, ok := env.mgr.GetTask(idA, "ak-A")
 	if !ok || ta.Owner != "ak-A" {
@@ -165,8 +187,8 @@ func TestCloudOwner_CreateWritesOwner(t *testing.T) {
 func TestCloudOwner_ListFiltersByOwner(t *testing.T) {
 	t.Parallel()
 	env := newOwnerCloudEnv(t)
-	idA := env.createCloudTaskAs(t, "ak-A", "https://example.com/a.zip")
-	idB := env.createCloudTaskAs(t, "ak-B", "https://example.com/b.zip")
+	idA := env.createCloudTaskAs(t, "ak-A", env.src("/a.zip"))
+	idB := env.createCloudTaskAs(t, "ak-B", env.src("/b.zip"))
 
 	// A 的列表只含 A 的任务（本环境无空 owner 任务）
 	code, body := env.do(t, "ak-A", "GET", "/api/cloud/tasks", "")
@@ -200,7 +222,7 @@ func TestCloudOwner_ListFiltersByOwner(t *testing.T) {
 func TestCloudOwner_GetIDOR(t *testing.T) {
 	t.Parallel()
 	env := newOwnerCloudEnv(t)
-	idA := env.createCloudTaskAs(t, "ak-A", "https://example.com/a.zip")
+	idA := env.createCloudTaskAs(t, "ak-A", env.src("/a.zip"))
 
 	// A 拿自己的 → 200
 	code, body := env.do(t, "ak-A", "GET", "/api/cloud/tasks/"+idA, "")
@@ -216,7 +238,7 @@ func TestCloudOwner_GetIDOR(t *testing.T) {
 	}
 
 	// B 拿 A 的任务 → 404（不泄露存在性）
-	idB := env.createCloudTaskAs(t, "ak-B", "https://example.com/b.zip")
+	idB := env.createCloudTaskAs(t, "ak-B", env.src("/b.zip"))
 	code, _ = env.do(t, "ak-B", "GET", "/api/cloud/tasks/"+idA, "")
 	if code != http.StatusNotFound {
 		t.Fatalf("B Get A 的任务应 404, got %d", code)
@@ -284,10 +306,10 @@ func TestCloudOwner_DedupScopedByOwner(t *testing.T) {
 	env := newOwnerCloudEnv(t)
 
 	// A 创建 URL same.zip
-	idA := env.createCloudTaskAs(t, "ak-A", "https://example.com/same.zip")
+	idA := env.createCloudTaskAs(t, "ak-A", env.src("/same.zip"))
 
 	// 同 owner 同 URL → 去重复用
-	code, body := env.do(t, "ak-A", "POST", "/api/cloud/download", `{"url":"https://example.com/same.zip"}`)
+	code, body := env.do(t, "ak-A", "POST", "/api/cloud/download", `{"url":"`+env.src("/same.zip")+`"}`)
 	if code != http.StatusOK {
 		t.Fatalf("A 重复创建应 200, got %d %s", code, body)
 	}
@@ -300,7 +322,7 @@ func TestCloudOwner_DedupScopedByOwner(t *testing.T) {
 	}
 
 	// 跨 owner 同 URL → B 新建独立任务（不吸收 A 的任务）
-	code, body = env.do(t, "ak-B", "POST", "/api/cloud/download", `{"url":"https://example.com/same.zip"}`)
+	code, body = env.do(t, "ak-B", "POST", "/api/cloud/download", `{"url":"`+env.src("/same.zip")+`"}`)
 	if code != http.StatusOK {
 		t.Fatalf("B 创建应 200, got %d %s", code, body)
 	}
@@ -320,7 +342,7 @@ func TestCloudOwner_EmptyOwnerCompat(t *testing.T) {
 	env := newOwnerCloudEnv(t)
 
 	// admin（空 owner）创建 → 任务 Owner 空
-	idU := env.createCloudTaskAs(t, "", "https://example.com/u.zip")
+	idU := env.createCloudTaskAs(t, "", env.src("/u.zip"))
 	if ta, _ := env.mgr.GetTask(idU, ""); ta == nil || ta.Owner != "" {
 		t.Fatalf("admin 创建的任务 Owner 应为空, got %+v", ta)
 	}
@@ -351,7 +373,7 @@ func TestCloudOwner_BatchCreateWritesOwner(t *testing.T) {
 	env := newOwnerCloudEnv(t)
 
 	code, body := env.do(t, "ak-A", "POST", "/api/cloud/download/batch",
-		`{"urls":[{"url":"https://example.com/x.zip"},{"url":"https://example.com/y.zip"}]}`)
+		`{"urls":[{"url":"`+env.src("/x.zip")+`"},{"url":"`+env.src("/y.zip")+`"}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("批量创建应 200, got %d %s", code, body)
 	}
@@ -393,7 +415,7 @@ func TestCloudOwner_OrphanGroupInheritsOwner(t *testing.T) {
 	}
 
 	mgr1, _ := newCloudTestManager(t, dir, sm, cfg)
-	group, err := mgr1.CreateGroup("g1", []cloudfilename.Entry{{URL: "https://example.com/o.zip", Filename: "o.zip"}}, "ak-A", cloud.TaskParams{Save: true})
+	group, err := mgr1.CreateGroup("g1", []cloudfilename.Entry{{URL: newCloudSourceServer(t) + "/o.zip", Filename: "o.zip"}}, "ak-A", cloud.TaskParams{Save: true})
 	if err != nil {
 		t.Fatalf("CreateGroup 失败: %v", err)
 	}
