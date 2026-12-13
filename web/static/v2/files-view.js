@@ -47,6 +47,8 @@
     // keepFocus：刷新/重载前的焦点（`{key, focus}`，见 v2/dom.captureRowFocus）。
     // 刷新会把整表重建 ⇒ 不记录就会把焦点丢到 <body>（键盘用户要重新 Tab 十几下）。
     keepFocus: null,
+    // focusAfterAppend：「加载更多」触发时的焦点恢复目标（新数据起始索引）。
+    focusAfterAppend: null,
     // viewKey：卷|子目录|搜索|排序 的指纹；变化 ⇒ 清空选择（导航），不变 ⇒ 保留（纯刷新）。
     viewKey: null,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
@@ -588,7 +590,18 @@
         state.hasMore = meta.hasMore;
         state.files = append ? state.files.concat(page) : page;
         state.loading = false;
-        if (append) { appendRows(subdir, page); } else { renderRows(subdir, state.files); }
+        if (append) {
+          appendRows(subdir, page);
+          // 焦点落在**新加载的第一行**（此前掉到 body）。行已不存在时 setRowFocus 自己返回 false。
+          if (state.focusAfterAppend != null) {
+            var firstNew = state.files[state.focusAfterAppend];
+            state.focusAfterAppend = null;
+            var dA = (typeof window !== 'undefined') ? window.v2dom : null;
+            if (firstNew && dA && dA.setRowFocus) {
+              dA.setRowFocus(el('v2-file-body'), 'data-name', firstNew.name);
+            }
+          }
+        } else { renderRows(subdir, state.files); }
         if (!append && state.resetScroll) {
           state.resetScroll = false;
           var tbl = el('v2-file-body') ? el('v2-file-body').closest('table') : null;
@@ -805,6 +818,10 @@
     if (more) {
       more.addEventListener('click', function () {
         if (state.loading) { return; }
+        // 按钮在加载完成后会**隐藏**（没有更多了）⇒ 焦点会掉到 <body>。
+        // 键盘用户按 Enter 后位置丢失（要从页首重新 Tab）。记下「新数据起始索引」，
+        // 追加完成后把焦点放到**新加载的第一行**（2026-12-13 实测）。
+        state.focusAfterAppend = (document.activeElement === more) ? state.files.length : null;
         state.offset += state.limit;
         load(false);
       });
