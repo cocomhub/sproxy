@@ -1801,7 +1801,7 @@ Phase 4 之后 R78 已达标（126 文件 / 20,570 行 / ≤454 handler），但
 | --- | --- | --- |
 | **P5-A** `internal/lifecycle` | ✅ 已落地（#2392）| 5 个循环收敛；`volumeDeps` 43 → **34**；`closeBackgroundOnce` 分支 6 → **1**；`Close()` 的 `Wg.Wait()` 5 → **0** |
 | **P5-B（第一步）** `quotaState` | ✅ 已落地 | 配额/staging 的 7 个字段（2 把锁 + 5 个 map/池）收敛为 `quotaState`；`volumeDeps` 34 → **28**；staging 懒建逻辑内聚（M5「独立根池」不变式有用例 + 变异锁定）|
-| P5-B（第二步）| 待办 | 把 `globalRoot`/`globalPool`/`tenants`/`quotaWaitTimeout` 也并入（需改 8–13 处调用点）|
+| P5-B（第二步）| **评估后不做** | 把 `globalRoot`/`globalPool`/`tenants`/`quotaWaitTimeout` 并入 `storageState`：实测需改 **47 处调用点 + 8 个测试文件**，收益仅 **3 个字段**（28 → 25）⇒ 收益/风险不划算，已回退。判据：**重构收益要大于「调用点数量 × 评审风险」**；这 4 个字段语义已清晰（存储底座），不再有「锁与状态分离」问题，故无需强并为一句柄。|
 | P5-C | 按需 | `volume.Access` |
 
 详见 `docs/designs/2026-12-13-assembly-slimming-phase5.md`。**不做**：继续按行切

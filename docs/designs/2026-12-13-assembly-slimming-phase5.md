@@ -151,6 +151,11 @@ func (g *Group) StopAndWait()
 **验收**：`handlers_lifecycle_test.go` 断言「StopAndWait 幂等 + 全部 goroutine 退出
 （用 `atomic` 计数）+ Stop 后 Go 不再启动」。
 
+> **实施结果（2026-12-13）**：P5-A 已落地（`internal/lifecycle`，5 循环，`volumeDeps` 43→34）；
+> P5-B **第一步**已落地（`quotaState` 收敛 7 个配额/staging 字段，34→**28**，并入 `handlers.go`
+> 以避开 R78 files 上限）；**第二步（globalRoot/globalPool/tenants/quotaWaitTimeout 并入）经评估不做**
+> —— 实测 47 处调用点 + 8 个测试文件换 3 个字段，收益/风险不划算（判据：重构收益 > 调用点×评审风险）。
+
 ### P5-B（中风险）：`pkg/server/quotastate` —— 配额状态单一持有者
 
 把 §2.3-B 的 14 字段 + 4 锁收敛为一个类型：
