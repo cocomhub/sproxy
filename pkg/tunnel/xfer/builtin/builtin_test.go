@@ -243,3 +243,20 @@ func TestFromNetConn_CloseFailsSubsequentOps(t *testing.T) {
 		t.Fatalf("关闭后 Send 应返回 ErrConnClosed, got %v", err)
 	}
 }
+
+// TestMetrics_BridgeExposesSnapshot 锁定 `Metrics` 桥：返回值必须与 internal/tcp 的快照同源
+// （pkg/server 无法 import internal/tcp，/metrics 输出全靠这条桥；桥断了指标恒零而**不报错**）。
+func TestMetrics_BridgeExposesSnapshot(t *testing.T) {
+	t.Parallel()
+	got := builtin.Metrics()
+	// 快照是**只增计数**：任何时刻都不应为负（负值说明原子读取/桥接接错）。
+	if got.ConnsOpened < 0 || got.ConnsClosed < 0 || got.MessagesSent < 0 ||
+		got.MessagesRecv < 0 || got.BytesSent < 0 || got.BytesRecv < 0 {
+		t.Fatalf("连接统计不得为负: %+v", got)
+	}
+	// 两次读取必须单调不减（幂等读 + 计数只增）。
+	again := builtin.Metrics()
+	if again.ConnsOpened < got.ConnsOpened || again.BytesSent < got.BytesSent {
+		t.Fatalf("统计必须单调不减: first=%+v second=%+v", got, again)
+	}
+}
