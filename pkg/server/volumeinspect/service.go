@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -18,8 +20,7 @@ import (
 // 为什么用字段：三项装配态、装配期一次写入之后只读；字段让包内测试可
 // `&Service{}` 零值构造再逐项赋值（与其它下放域同形）。
 type Service struct {
-	volSet  func() *registry.Set
-	ownerOf func(*http.Request) string
+	volSet func() *registry.Set
 	// owner 归一化直接调 `storage.NormalizeOwner`（判据 45）。
 	logger *slog.Logger
 
@@ -35,14 +36,6 @@ func (s *Service) SetVolSet(fn func() *registry.Set) {
 		return
 	}
 	s.volSet = fn
-}
-
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
-	if s == nil {
-		return
-	}
-	s.ownerOf = ownerOf
 }
 
 // SetLogger 注入日志器（nil ⇒ 默认）。
@@ -63,10 +56,13 @@ func (s *Service) set() *registry.Set {
 
 // requestOwner 解析请求归属（nil 安全）。
 func (s *Service) requestOwner(r *http.Request) string {
-	if s == nil || s.ownerOf == nil {
+	if s == nil {
 		return ""
 	}
-	return s.ownerOf(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }
 
 // loggerOrDefault 返回日志器（nil 安全）。

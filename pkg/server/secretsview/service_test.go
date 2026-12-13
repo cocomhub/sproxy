@@ -27,7 +27,6 @@ func TestService_NilSafe(t *testing.T) {
 	}
 	nils.recordAudit(context.Background(), Event{}) // 不得 panic
 	nils.SetTenantResolver(nil)
-	nils.SetOwnerResolver(nil)
 	nils.SetLogger(nil)
 	nils.SetEventSink(nil)
 
@@ -51,15 +50,14 @@ func TestService_SetAccessorsTakeEffect(t *testing.T) {
 		}
 		return tnt
 	})
-	s.SetOwnerResolver(func(*http.Request) string { return "bob" })
 	var got Event
 	s.SetEventSink(func(_ context.Context, evt Event) { got = evt })
 
 	if s.tenantFor("alice") != tnt {
 		t.Fatal("SetTenantResolver 未生效")
 	}
-	if s.requestOwner(nil) != "bob" {
-		t.Fatal("SetOwnerResolver 的 ownerOf 未生效")
+	if s.requestOwner(nil) != "" {
+		t.Fatal("ctx 无 actor 时 requestOwner 应为空串")
 	}
 	s.recordAudit(context.Background(), Event{Action: "probe"})
 	if got.Action != "probe" {

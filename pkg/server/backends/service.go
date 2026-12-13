@@ -16,6 +16,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/files"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -28,8 +30,6 @@ type Deps struct {
 	FileService func() *files.Service
 	// EnclosureSealedAt 检查封装卷是否已封印（nil = 无封装卷，恒不封印）。
 	EnclosureSealedAt func(volName, rootRel string) error
-	// Owner 从请求派生 owner（装配层 inject ownerFromRequest）。
-	Owner func(*http.Request) string
 	// CacheInvalidatePresignTarget 失效 presign 目标的缓存（nil = 不失效）。
 	CacheInvalidatePresignTarget func(name, owner, path string)
 	// Audit 记录业务审计（nil = 不记）。
@@ -72,10 +72,11 @@ func (s *Service) audit(ctx context.Context, action, objectType, object, result,
 }
 
 func (s *Service) owner(r *http.Request) string {
-	if s.d.Owner == nil {
+	// 唯一实现：authn.ActorFrom（装配层不再注入 —— 判据 45）。
+	if r == nil {
 		return ""
 	}
-	return s.d.Owner(r)
+	return authn.ActorFrom(r.Context())
 }
 
 func (s *Service) cacheInvalidatePresignTarget(name, owner, path string) {

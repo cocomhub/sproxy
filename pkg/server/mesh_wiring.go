@@ -52,7 +52,6 @@ func (h *Handlers) ensureMeshService() *meshview.Service {
 				}
 				return h.meshRuntimeInfo()
 			},
-			Owner: ownerFromRequest,
 		})
 		h.meshSvc = svc
 	}

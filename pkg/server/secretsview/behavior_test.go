@@ -108,7 +108,6 @@ func TestService_NilSafe_Behavior(t *testing.T) {
 	t.Parallel()
 	var nils *Service
 	nils.SetTenantResolver(nil)
-	nils.SetOwnerResolver(nil)
 	nils.SetLogger(nil)
 	nils.SetEventSink(nil)
 

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/pkg/storage"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
@@ -20,8 +22,6 @@ import (
 type Service struct {
 	// tenantFor 解析 owner 的租户根（owner 不可用 ⇒ nil，按默认处理）。
 	tenantFor func(owner string) *storage.Tenant
-	// ownerOf 解析请求归属（装配层注入）；归一化直接调 `storage.NormalizeOwner`。
-	ownerOf func(*http.Request) string
 	// emitEvent 落审计（装配层注入；nil ⇒ 不记录）。
 	emitEvent func(ctx context.Context, evt Event)
 
@@ -39,14 +39,6 @@ func (s *Service) SetTenantResolver(fn func(owner string) *storage.Tenant) {
 	s.tenantFor = fn
 }
 
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
-	if s == nil {
-		return
-	}
-	s.ownerOf = ownerOf
-}
-
 // SetEventSink 注入审计事件接收器（nil ⇒ 不记录）。
 func (s *Service) SetEventSink(fn func(ctx context.Context, evt Event)) {
 	if s == nil {
@@ -57,10 +49,13 @@ func (s *Service) SetEventSink(fn func(ctx context.Context, evt Event)) {
 
 // requestOwner 解析请求归属（nil 安全）。
 func (s *Service) requestOwner(r *http.Request) string {
-	if s == nil || s.ownerOf == nil {
+	if s == nil {
 		return ""
 	}
-	return s.ownerOf(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }
 
 // recordAudit 上报一条事件（nil 安全）。

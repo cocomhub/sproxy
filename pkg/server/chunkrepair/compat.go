@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
@@ -29,9 +31,6 @@ type Service struct {
 	issueCenter *issues.Center
 	// emitEvent 落审计（装配层在构造时注入字段映射；nil ⇒ 不记录）。
 	emitEvent func(ctx context.Context, evt Event)
-	// ownerOf 解析请求归属（装配层注入；nil ⇒ 空串）。owner 归一化直接调
-	// `storage.NormalizeOwner`（判据 45：已是导出纯函数，不经 Deps 注入）。
-	ownerOf func(*http.Request) string
 }
 
 type Event = audit.Input
@@ -93,18 +92,13 @@ func sendJSONResponse(w http.ResponseWriter, body any, code int) {
 	sendJSON(w, body, code)
 }
 
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
-	if s == nil {
-		return
-	}
-	s.ownerOf = ownerOf
-}
-
 // ownerFor 解析请求归属（nil 安全）。
 func (s *Service) ownerFor(r *http.Request) string {
-	if s == nil || s.ownerOf == nil {
+	if s == nil {
 		return ""
 	}
-	return s.ownerOf(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }

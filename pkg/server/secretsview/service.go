@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+
 	"github.com/cocomhub/sproxy/internal/slogutil"
 	"github.com/cocomhub/sproxy/pkg/storage"
 
@@ -20,8 +22,7 @@ import (
 // `&Service{}` 零值构造（与其它下放域同形）。
 type Service struct {
 	// tenant 解析 owner 的租户根（nil ⇒ 租户不可用，按 503 处理）。
-	tenant  func(string) *storage.Tenant
-	ownerOf func(*http.Request) string
+	tenant func(string) *storage.Tenant
 	// owner 归一化直接调 `storage.NormalizeOwner`（判据 45：导出纯函数不经 Deps 注入）。
 	logger    *slog.Logger
 	emitEvent func(ctx context.Context, evt Event)
@@ -41,14 +42,6 @@ func (s *Service) SetTenantResolver(fn func(string) *storage.Tenant) {
 		return
 	}
 	s.tenant = fn
-}
-
-// SetOwnerResolver 注入归属解析（nil ⇒ 空串）。
-func (s *Service) SetOwnerResolver(ownerOf func(*http.Request) string) {
-	if s == nil {
-		return
-	}
-	s.ownerOf = ownerOf
 }
 
 // SetLogger 注入日志器（nil ⇒ 默认）。
@@ -77,10 +70,13 @@ func (s *Service) tenantFor(owner string) *storage.Tenant {
 
 // requestOwner 解析请求归属（nil 安全）。
 func (s *Service) requestOwner(r *http.Request) string {
-	if s == nil || s.ownerOf == nil {
+	if s == nil {
 		return ""
 	}
-	return s.ownerOf(r)
+	if r == nil { // 调用方可能传 nil（测试/诊断路径）；ctx 派生需要非 nil 请求
+		return ""
+	}
+	return authn.ActorFrom(r.Context())
 }
 
 // loggerOrDefault 返回日志器（nil 安全）。
