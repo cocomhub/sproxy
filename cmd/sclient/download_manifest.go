@@ -52,6 +52,16 @@ func loadDownloadManifest(file string) ([]downloadManifestEntry, error) {
 		if e.Remote == "" {
 			return jsonlLineError("下载清单", line, "缺少 remote")
 		}
+		// **清单可能来自外部工具**：`..` 段会让远端解析或本地落点跑出预期目录
+		// （服务端会拒远端穿越，但本地落点没有服务端兜底）⇒ 解析期直接拒绝并给出行号。
+		if seg := dotDotSegment(e.Remote); seg != "" {
+			return jsonlLineError("下载清单", line, fmt.Sprintf(" remote 含 `..` 段（%s），禁止路径穿越", e.Remote))
+		}
+		if e.Local != "" {
+			if seg := dotDotSegment(filepath.ToSlash(e.Local)); seg != "" {
+				return jsonlLineError("下载清单", line, fmt.Sprintf(" local 含 `..` 段（%s），禁止路径穿越", e.Local))
+			}
+		}
 		if prev, dup := seen[e.Remote]; dup {
 			return jsonlLineError("下载清单", line, fmt.Sprintf(" remote 重复（首次出现在第 %d 行）: %s", prev, e.Remote))
 		}
@@ -194,4 +204,17 @@ func prepareManifestLocal(e downloadManifestEntry, want map[string]string) (stri
 		}
 	}
 	return local, nil
+}
+
+// dotDotSegment 返回路径里第一个 `..` 段的原始形态（无则返回空串）。
+//
+// 只看**语义段**（`a/../b` 也算），因为 `filepath.Clean` 后可能已经消掉；这里用原始段判断，
+// 避免「清理后合法、原始含穿越」的歧义（清单是外部输入，宁可严格）。
+func dotDotSegment(p string) string {
+	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
+		if seg == ".." {
+			return seg
+		}
+	}
+	return ""
 }
