@@ -102,7 +102,7 @@ func runChunkedDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileC
 		return derr
 	}
 	stats.SetChunkSuccessRate(totalChunksFor(fileSizeOr(outputPath), downloadChunkSize(cmd)), 0)
-	stats.AddFile(outputPath, fileSizeOr(outputPath), time.Since(fileStart))
+	stats.AddFileDetail(outputPath, filename, fileSizeOr(outputPath), time.Since(fileStart), "")
 	stats.Finalize()
 	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 	return nil
@@ -123,7 +123,7 @@ func runPlainDownload(cmd *cobra.Command, ios cli.IOStreams, svc *client.FileCli
 	if derr := dec.apply(outputPath); derr != nil {
 		return derr
 	}
-	stats.AddFile(outputPath, fileSizeOr(outputPath), time.Since(fileStart))
+	stats.AddFileDetail(outputPath, filename, fileSizeOr(outputPath), time.Since(fileStart), "")
 	stats.Finalize()
 	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 	return nil
@@ -795,7 +795,7 @@ func downloadWorker(ctx context.Context, w downloadWorkerCtx) {
 		w.mu.Unlock()
 		return
 	}
-	w.stats.AddFile(w.it.local, fileSizeOr(w.it.local), time.Since(start))
+	w.stats.AddFileDetail(w.it.local, w.it.remote, fileSizeOr(w.it.local), time.Since(start), "")
 	w.mu.Lock()
 	*w.ok++
 	w.mu.Unlock()

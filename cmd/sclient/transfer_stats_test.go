@@ -339,3 +339,35 @@ func TestTransferStats_SkippedFiles(t *testing.T) {
 		t.Fatalf("files 不应含跳过项：%+v", doc.Files)
 	}
 }
+
+// TestFileStat_RemoteField 锁定 `files[].remote`：**两侧都填远端路径**，脚本对账统一用它。
+//
+// 背景：`path` 的历史语义不一致（upload=远端、download=本地）⇒ 脚本要分命令处理。
+// `remote` 是增量字段（`path` 语义不变，零破坏）。
+func TestFileStat_RemoteField(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddFileDetail("/local/a.bin", "dir/a.bin", 4, time.Millisecond, "")
+	st.Finalize()
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc struct {
+		Files []FileStat `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(doc.Files) != 1 || doc.Files[0].Remote != "dir/a.bin" || doc.Files[0].Path != "/local/a.bin" {
+		t.Fatalf("remote/path 不符：%+v", doc.Files)
+	}
+	// 未提供 remote ⇒ JSON 省略（零破坏）。
+	st2 := NewTransferStats()
+	st2.AddFile("x.bin", 1, time.Millisecond)
+	st2.Finalize()
+	raw2, _ := json.Marshal(st2)
+	if strings.Contains(string(raw2), `"remote"`) {
+		t.Fatalf("未提供 remote 时应省略：%s", raw2)
+	}
+}
