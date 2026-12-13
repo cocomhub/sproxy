@@ -329,17 +329,22 @@
     if (!q && !st.filtered) { return null; }
     // 整句仍是**词典里的一条**，变量用**命名占位符**在翻译后回填 —— 这样既能写出精确文案
     // （`没有匹配「{{q}}」的任务`），也不会因为拼接片段漏翻（2026-12-06 用户裁定）。
+    // 文案承诺了「清除搜索或筛选条件可查看全部」⇒ **必须给按钮**（2026-12-13 实测：
+    // 三处空态都只有这句话、没有按钮，用户得自己挨个清控件）。
+    var action = (typeof st.onClear === 'function') ? { label: '清除筛选', run: st.onClear } : null;
     if (q) {
       return {
         text: '没有匹配「{{q}}」的{{label}}',
         params: { q: q, label: label || '' },
-        subtext: '清除搜索或筛选条件可查看全部。'
+        subtext: '清除搜索或筛选条件可查看全部。',
+        action: action
       };
     }
     return {
       text: '没有匹配当前筛选的{{label}}',
       params: { label: label || '' },
-      subtext: '清除搜索或筛选条件可查看全部。'
+      subtext: '清除搜索或筛选条件可查看全部。',
+      action: action
     };
   }
 
@@ -356,6 +361,19 @@
     if (b) { b.textContent = tr(hint.text); }
     var sub = emptyEl.querySelector('.muted');
     if (sub) { sub.textContent = tr(hint.subtext); }
+    // 「清除筛选」按钮：每次重建（绑定新回调），无 action 时移除（避免残留上一次的筛选出路）。
+    var old = emptyEl.querySelector('[data-empty-clear]');
+    if (old) { old.parentNode.removeChild(old); }
+    if (hint.action && hint.action.run) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm';
+      btn.setAttribute('data-empty-clear', '1');
+      btn.textContent = tr(hint.action.label);
+      btn.addEventListener('click', function () { hint.action.run(); });
+      if (sub && sub.parentNode) { sub.parentNode.insertBefore(btn, sub.nextSibling); }
+      else { emptyEl.appendChild(btn); }
+    }
   }
 
   /**
