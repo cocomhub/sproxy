@@ -41,17 +41,13 @@ func TestTranslateNestedDecl_NonWrapperPassthrough(t *testing.T) {
 //   - 卷级 capacity ⇒ `extra.max_bytes`（自身上限）。
 func TestTranslateNestedDecl_WrapperProducesSource(t *testing.T) {
 	t.Parallel()
-	// 找一个已注册的封装 wrapper 类型。
-	var wrapperTyp string
-	for _, typ := range []string{volume.TypeSecretdata} {
-		if _, ok := volenclosure.LookupWrapper(typ); ok {
-			wrapperTyp = typ
-			break
-		}
-	}
-	if wrapperTyp == "" {
-		t.Skip("本仓未注册任何封装 wrapper（跳过；不是缺陷）")
-	}
+	// 用**本包已注册的翻译测试 wrapper**（`nested_test.go` 的同名幂等注册器）。
+	//
+	// 此前这里是「找不到已注册 wrapper 就 t.Skip」：而生产 wrapper 由 `cmd/sproxy` 装配
+	// 注册，本包测试**永远**找不到 ⇒ 该用例恒跳过 = 从未执行过。改用测试注册器后，
+	// 「wrapper 声明 ⇒ 翻译出 source 且 Type 不变」这条契约才真正被守住。
+	const wrapperTyp = "translate-decl-wrap"
+	registerTranslateWrapper(wrapperTyp)
 	extra := map[string]any{"target": "mydisk/s", volenclosure.WrapperKey: "stale"}
 	gotTyp, gotExtra, ok := TranslateNestedDecl(wrapperTyp, extra, 4096)
 	if !ok {
