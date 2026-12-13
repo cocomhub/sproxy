@@ -93,5 +93,31 @@
     }
   }
 
-  return { show: show };
+  /**
+   * bind 返回「固定目标」的横幅写入函数：`bind('v2-xx-state') → fn(text, kind, tech)`。
+   *
+   * 为什么需要（2026-12-13 收敛）：9 个视图各自抄了一份逐字相同的 `banner(text, kind, tech)`
+   * 包装（只差 boxId），既有 12 份实现、三种参数顺序（`(kind,text,…)` / `(id,text,kind,tech)`）
+   * —— 新增视图必然再抄一份，且签名漂移让「统一挂 aria-live / retry / field 关联」无法一次生效。
+   */
+  /**
+   * writeById 按 id 写横幅（**目标在运行时才确定**的场景用；固定目标用 `bind`）。
+   *
+   * 收敛边界：`show` 只接受元素，视图里出现 `v2banner.show(el(id), …)` 就是又抄了一遍
+   * 「查元素 + 造 opts」——本仓 3 处（控制台当前分区、mesh 多目标、卷分区可选目标）。
+   */
+  function writeById(id, text, kind, tech, extra) {
+    var doc = (typeof document !== 'undefined') ? document : null;
+    var box = doc ? doc.getElementById(id) : null;
+    var o = extra || {};
+    show(box, text, { kind: kind, tech: tech, retry: o.retry, fieldId: o.fieldId });
+  }
+
+  function bind(id) {
+    return function (text, kind, tech, extra) {
+      writeById(id, text, kind, tech, extra);
+    };
+  }
+
+  return { show: show, bind: bind, writeById: writeById };
 });

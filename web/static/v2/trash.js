@@ -67,15 +67,9 @@
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
-  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
-  function banner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-trash-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-trash-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  /** 状态横幅：唯一实现 `v2/banner.js`（`bind` 固定目标 ⇒ 参数顺序只有一种）。 */
+  var banner = (typeof window !== 'undefined' && window.v2banner) ?
+    window.v2banner.bind('v2-trash-state') : function () {};
 
   function normalizeEntries(body) {
     var list = body && Array.isArray(body.entries) ? body.entries : [];
@@ -204,14 +198,10 @@
     }
     var rDomK = (typeof window !== 'undefined') ? window.v2dom : null;
     if (rDomK && rDomK.setRowFocus) { rDomK.setRowFocus(tbody, 'data-name', keepRow); }
-    var count = el('v2-trash-count');
-    if (count) {
-      count.textContent = vol
-        // 整句模板 + 命名占位符：拼接句在英文模式下永不命中词典（实测残留
-        // `1 / 1 项（卷 default）`）。
-        ? tpText('{{n}} / {{total}} 项（卷 {{vol}}）', { n: rows.length, total: allEntries.length, vol: vol })
-        : (allEntries.length + ' 项');
-    }
+    // 计数文案：缓存数据后由 `renderTrashCount()` 生成 —— 切语言时要能**只重写这段文本**
+    // （整表重建会丢焦点/滚动；不重写则运行中切到英文会留中文，实测）。
+    lastCount = { shown: rows.length, total: allEntries.length, vol: vol };
+    renderTrashCount();
     // 行内动作（恢复/彻底删除/清空）会整表重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body）。
     var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
     if (rDom && rDom.applyRefocus) { rDom.applyRefocus(); }
@@ -221,6 +211,24 @@
         detail: { route: 'trash', text: '/ ' + entries.length + ' 个可恢复文件' }
       }));
     } catch (e) { /* 忽略 */ }
+  }
+
+  // lastCount：最近一次渲染的计数数据（切语言时只重写这段文本，不重建表）。
+  var lastCount = null;
+
+  /** renderTrashCount 写「N / M 项（卷 X）」；两种形态都走整句模板（拼接句英文模式命不中词典）。 */
+  function renderTrashCount() {
+    var count = el('v2-trash-count');
+    if (!count || !lastCount) { return; }
+    count.textContent = lastCount.vol
+      ? tpText('{{n}} / {{total}} 项（卷 {{vol}}）', { n: lastCount.shown, total: lastCount.total, vol: lastCount.vol })
+      : tpText('{{n}} 项', { n: lastCount.total });
+  }
+
+  // 切语言后重算计数：`applyTexts` 只扫 DOM 现有文本，而这里是**模板产出**的
+  // （查表命中的是原始中文整句，替换后已无法再被扫描翻译）。
+  if (typeof window !== 'undefined') {
+    window.addEventListener('v2:lang', function () { renderTrashCount(); });
   }
 
   // trashPartialNotice 是纯函数：某卷读不到时给出提示（否则空串）。
@@ -370,16 +378,11 @@
     window.addEventListener('hashchange', maybeInit);
     maybeInit();
   }
-  /** tpText 整句模板 + 命名占位符（v2i18n 缺失时手工替换，便于 node 单测）。 */
-  function tpText(tpl, params) {
-    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-    if (I && I.tp) { return I.tp(tpl, params); }
-    var out = tpl;
-    Object.keys(params || {}).forEach(function (k) {
-      out = out.replace(new RegExp('\{\{' + k + '\}\}', 'g'), String(params[k]));
-    });
-    return out;
-  }
+  // 模板替换的唯一实现在 `v2/dom.js`（`tp`）：**node 单测里也要能拿到同一实现**，
+  // 所以显式 require（浏览器侧走 window.v2dom）。
+  var domRef = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom
+    : (typeof require === 'function' ? require('./dom.js') : null);
+  var tpText = domRef ? domRef.tp : function (tpl) { return String(tpl == null ? '' : tpl); };
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {

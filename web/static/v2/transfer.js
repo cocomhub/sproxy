@@ -257,22 +257,20 @@
     if (label) { label.textContent = pg.loadedText(meta); }
   }
 
+  // 三处状态横幅统一走 `v2/banner.js` 的 `bind`（参数顺序只有一种），不再各自手写渲染。
+  var groupBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-grp-state') : function () {};
+  var conflictBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-cf-state') : function () {};
+  var syncBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-sync-state') : function () {};
+
   function setGroupState(kind, text, tech) {
     var box = el('v2-grp-state');
     if (!box) { return; }
     if (!kind) { box.hidden = true; box.textContent = ''; if (box.removeAttribute) { box.removeAttribute('title'); } return; }
-    // 同上：委托唯一实现（此前这里是手写渲染 ⇒ 读屏不播报、也没有重试入口）。
-    if (window.v2banner) {
-      window.v2banner.show(box, text, {
-        kind: kind, tech: tech,
-        retry: kind === 'error' ? function () { loadGroups(false); } : null
-      });
-      return;
-    }
-    box.hidden = false;
-    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
-    box.textContent = text;
-    if (tech) { box.title = tech; }
+    // 唯一实现 `v2/banner.js`（失败态带「重试」：用户不必再找一次刷新按钮）。
+    groupBanner(text, kind, tech, { retry: kind === 'error' ? function () { loadGroups(false); } : null });
   }
 
   function openGroupDialog() {
@@ -448,16 +446,8 @@
   function setConflictState(kind, text, tech) {
     var box = el('v2-cf-state');
     if (!box) { return; }
-    if (window.v2banner) {
-      // 与其他两处同口径：失败态带「重试」（用户不必再找一次刷新按钮）。
-      window.v2banner.show(box, text, {
-        kind: kind, tech: tech,
-        retry: kind === 'error' ? function () { loadConflicts(); } : null
-      });
-      return;
-    }
-    box.hidden = !text;
-    box.textContent = text || '';
+    // 与其他两处同口径：失败态带「重试」。
+    conflictBanner(text, kind, tech, { retry: kind === 'error' ? function () { loadConflicts(); } : null });
   }
 
   function loadConflicts() {
@@ -500,17 +490,7 @@
     var box = el('v2-sync-state');
     if (!box) { return; }
     if (!kind) { box.hidden = true; box.textContent = ''; box.removeAttribute('title'); return; }
-    if (window.v2banner) {
-      window.v2banner.show(box, text, {
-        kind: kind, tech: tech,
-        retry: kind === 'error' ? function () { loadSyncs(); } : null
-      });
-      return;
-    }
-    box.hidden = false;
-    box.className = 'banner' + ((kind === 'error' || kind === 'warn') ? ' banner-warn' : '');
-    box.textContent = text;
-    if (tech) { box.title = tech; } else { box.removeAttribute('title'); }
+    syncBanner(text, kind, tech, { retry: kind === 'error' ? function () { loadSyncs(); } : null });
   }
 
   function openSyncDialog() { var d = el('v2-sync-backdrop'); if (d) { d.hidden = false; el('v2-sync-remote').focus(); } }

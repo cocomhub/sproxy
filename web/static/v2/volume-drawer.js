@@ -48,15 +48,9 @@
     return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
   }
 
-  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
-  function banner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-vd-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-vd-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  /** 状态横幅：唯一实现 `v2/banner.js`（`bind` 固定目标 ⇒ 参数顺序只有一种）。 */
+  var banner = (typeof window !== 'undefined' && window.v2banner) ?
+    window.v2banner.bind('v2-vd-state') : function () {};
 
   function openDrawer(name) {
     state.name = name;
@@ -307,15 +301,9 @@
   function pools() { return typeof window === 'undefined' ? null : window.cachePools; }
   var enc = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.enc : function (x) { return encodeURIComponent(String(x == null ? '' : x)); };
 
-  /** 缓存分区横幅：渲染实现统一在 v2/banner.js。 */
-  function cacheBanner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-vd-cache-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-vd-cache-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  /** 缓存分区横幅：唯一实现 `v2/banner.js`（bind 固定目标）。 */
+  var cacheBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-vd-cache-state') : function () {};
 
   function renderCacheSection(sec, box) {
     var C = pools();

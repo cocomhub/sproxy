@@ -17,12 +17,18 @@ const test = require('node:test');
 
 const src = fs.readFileSync(path.join(__dirname, 'transfer.js'), 'utf8');
 
-test('三处状态横幅都委托 v2banner.show', () => {
-  for (const fn of ['setGroupState', 'setSyncState', 'setConflictState']) {
+test('三处状态横幅都委托唯一实现（bind，参数顺序只有一种）', () => {
+  // 2026-12-13 收敛：从「各自调 v2banner.show」改为「`bind` 固定目标」——
+  // 视图里再出现 `v2banner.show(` 就是又抄一遍「查元素 + 造 opts」。
+  for (const [fn, banner] of [['setGroupState', 'groupBanner'], ['setSyncState', 'syncBanner'], ['setConflictState', 'conflictBanner']]) {
     const i = src.indexOf('function ' + fn + '(');
     assert.ok(i > 0, '找不到 ' + fn);
     const body = src.slice(i, i + 1400);
-    assert.match(body, /v2banner\.show\(/, fn + ' 必须委托 v2banner（否则没有 aria-live/重试）');
+    assert.ok(body.includes(banner + '('), fn + ' 必须走 ' + banner + '（否则没有 aria-live/重试）');
+  }
+  assert.ok(!src.includes('v2banner.show('), '视图不得直接调 v2banner.show(');
+  for (const box of ['v2-grp-state', 'v2-sync-state', 'v2-cf-state']) {
+    assert.ok(src.includes("window.v2banner.bind('" + box + "')"), '缺 bind 目标 ' + box);
   }
 });
 

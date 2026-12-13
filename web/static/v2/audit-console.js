@@ -87,15 +87,9 @@
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };
 
-  /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
-  function banner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-au-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-au-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  /** 状态横幅：唯一实现 `v2/banner.js`（`bind` 固定目标 ⇒ 参数顺序只有一种）。 */
+  var banner = (typeof window !== 'undefined' && window.v2banner) ?
+    window.v2banner.bind('v2-au-state') : function () {};
 
   /** showPartial 提示「审计历史不完整」（服务端 partial + partial_reasons）。 */
   function showPartial(reasons) {

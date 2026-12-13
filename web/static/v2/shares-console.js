@@ -36,14 +36,9 @@
       : { stale: function () { return false; } };
   }
 
-  function banner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-sh-banner'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-sh-banner');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  /** 状态横幅：唯一实现 `v2/banner.js`（`bind` 固定目标 ⇒ 参数顺序只有一种）。 */
+  var banner = (typeof window !== 'undefined' && window.v2banner) ?
+    window.v2banner.bind('v2-sh-banner') : function () {};
 
   /** 归一分享项：服务端 GET /api/shares 的字段 + 派生的「有无口令/剩余次数」。 */
   function normalizeShares(body) {

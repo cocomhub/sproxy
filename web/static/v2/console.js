@@ -173,15 +173,9 @@
     // 第 4 参兼容 `boxId`（string，历史用法）与 `opts`（object，如 `{retry}`）——同在 volumes-console.js。
     var opts = (boxId && typeof boxId === 'object') ? boxId : {};
     var id = (typeof boxId === 'string' && boxId) ? boxId : (opts.boxId || 'v2-cs-state');
-    var box = el(id);
-    if (window.v2banner) {
-      window.v2banner.show(box, text, { kind: kind, tech: tech, retry: opts.retry });
-      return;
-    }
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + ((kind === 'warn' || kind === 'error') ? ' banner-warn' : '');
-    box.textContent = text || '';
+    // 只做参数归一，渲染统一交给 `v2/banner.js`（唯一实现；脚本顺序保证它在视图前加载）。
+    // 不再保留本地 fallback：12 份逐字重复的 fallback 正是「新增视图又抄一份」的根源。
+    window.v2banner.writeById(id, text, kind, tech, { retry: opts.retry });
   }
 
   /**
