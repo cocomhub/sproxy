@@ -49,8 +49,7 @@ func gcTestHandlers(t *testing.T, cfg *Config) *Handlers {
 		tenants:        storage.NewTenantCache(vs.DefaultRoot(), storage.WithMetaBucket(), storage.WithLogger(testLogger())),
 		checksumStores: make(map[string]checksum.ChecksumStoreIface),
 		uploadStores:   make(map[string]*files.UploadStore),
-		quotaScopes:    make(map[string]*quota.Scope),
-		quotaBuckets:   make(map[string]map[string]*quota.Scope),
+		quota:          quotaState{scopes: make(map[string]*quota.Scope), buckets: make(map[string]map[string]*quota.Scope)},
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	h.wireVersioning()

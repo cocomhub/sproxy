@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cocomhub/sproxy/pkg/authn"
@@ -571,17 +572,17 @@ var quotaBucketNames = storage.QuotaBucketNames()
 // globalPool 未装配时返回 (nil, nil)。bucket_limits/owner_quotas 属装配期硬配置，
 // 懒建后缓存不重建 → SIGHUP 后修改不生效（重启进程）。
 func (h *Handlers) ensureTenantQuotaLocked(owner string) (*quota.Scope, map[string]*quota.Scope) {
-	if s, ok := h.quotaScopes[owner]; ok {
-		return s, h.quotaBuckets[owner]
+	if s, ok := h.quota.scopes[owner]; ok {
+		return s, h.quota.buckets[owner]
 	}
 	if h.globalPool == nil {
 		return nil, nil
 	}
-	if h.quotaScopes == nil {
-		h.quotaScopes = make(map[string]*quota.Scope)
+	if h.quota.scopes == nil {
+		h.quota.scopes = make(map[string]*quota.Scope)
 	}
-	if h.quotaBuckets == nil {
-		h.quotaBuckets = make(map[string]map[string]*quota.Scope)
+	if h.quota.buckets == nil {
+		h.quota.buckets = make(map[string]map[string]*quota.Scope)
 	}
 	var quotaBytes int64
 	var bucketLimits map[string]int64
@@ -605,8 +606,8 @@ func (h *Handlers) ensureTenantQuotaLocked(owner string) (*quota.Scope, map[stri
 		buckets[b] = s.Mount(b, 0)
 	}
 	mountBucketLimitScopes(buckets, bucketLimits)
-	h.quotaScopes[owner] = s
-	h.quotaBuckets[owner] = buckets
+	h.quota.scopes[owner] = s
+	h.quota.buckets[owner] = buckets
 	return s, buckets
 }
 
@@ -663,8 +664,8 @@ func mountBucketLimitScopes(buckets map[string]*quota.Scope, bucketLimits map[st
 // anonymous 用 OwnerQuotaFor("anonymous")）。globalPool 未装配时返回 nil。
 func (h *Handlers) quotaFor(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
+	h.quota.mu.Lock()
+	defer h.quota.mu.Unlock()
 	s, _ := h.ensureTenantQuotaLocked(owner)
 	return s
 }
@@ -676,8 +677,8 @@ func (h *Handlers) quotaFor(owner string) *quota.Scope {
 // 缺失/globalPool 未装配）。子 Scope 操作沿父链聚合到功能桶 → 租户 Scope → globalPool。
 func (h *Handlers) quotaBucketFor(owner, bucket string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
+	h.quota.mu.Lock()
+	defer h.quota.mu.Unlock()
 	_, buckets := h.ensureTenantQuotaLocked(owner)
 	if buckets == nil {
 		return nil
@@ -709,8 +710,8 @@ func (h *Handlers) quotaBucketFor(owner, bucket string) *quota.Scope {
 // **根节点 committed = 该 owner 全子树用量** ✓、`MaxBytes()` = 该 owner 的配额上限 ✓。
 func (h *Handlers) ownerQuotaScope(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
+	h.quota.mu.Lock()
+	defer h.quota.mu.Unlock()
 	root, _ := h.ensureTenantQuotaLocked(owner)
 	return root
 }
@@ -722,8 +723,8 @@ func (h *Handlers) ownerQuotaScope(owner string) *quota.Scope {
 // 所有写路径（上传/分块/版本/删除/rmdir/sync pull）统一走本函数，子目录配额即封顶。
 func (h *Handlers) quotaScopeFor(owner, rel string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.quotaMu.Lock()
-	defer h.quotaMu.Unlock()
+	h.quota.mu.Lock()
+	defer h.quota.mu.Unlock()
 	_, buckets := h.ensureTenantQuotaLocked(owner)
 	if buckets == nil {
 		return nil
@@ -747,7 +748,7 @@ func (h *Handlers) quotaScopeFor(owner, rel string) *quota.Scope {
 // 字节、写后释放，防本地磁盘被 staging 占满。上限 = trusted_volume.staging_quota_bytes
 // （0/缺省 = 不限制但记账，预留/释放对称不误伤）。
 //
-// **M5 修复（2026-10-11，第 7 轮对抗评审）**：本 Scope 现挂**独立根池** `h.stagingPool`
+// **M5 修复（2026-10-11，第 7 轮对抗评审）**：本 Scope 现挂**独立根池** `h.quota.stagingPool`
 // （容量 = `staging_quota_bytes`），不再挂 `globalPool` 之下。原因：挂父链会让慢速外部卷
 // 上传（长期占本地暂存）抬高 `max_storage_bytes` 的全局 usage，从而**误拒无关 owner 的
 // 正常写**（跨租户干扰）；「staging 占物理盘」的保护改由运维显式配置 `staging_quota_bytes`
@@ -755,32 +756,32 @@ func (h *Handlers) quotaScopeFor(owner, rel string) *quota.Scope {
 // 懒建缓存（**stagingMu** 保护，2026-12-05 从 tenantMu 拆出），装配期硬配置不重建。
 func (h *Handlers) stagingQuotaScope(owner string) *quota.Scope {
 	owner = normalizeOwner(owner)
-	h.stagingMu.Lock()
-	defer h.stagingMu.Unlock()
+	h.quota.stagingMu.Lock()
+	defer h.quota.stagingMu.Unlock()
 	if h.globalPool == nil {
 		return nil
 	}
-	if h.stagingScopes == nil {
-		h.stagingScopes = make(map[string]*quota.Scope)
+	if h.quota.stagingScopes == nil {
+		h.quota.stagingScopes = make(map[string]*quota.Scope)
 	}
-	if sc, ok := h.stagingScopes[owner]; ok {
+	if sc, ok := h.quota.stagingScopes[owner]; ok {
 		return sc
 	}
-	if h.stagingPool == nil {
+	if h.quota.stagingPool == nil {
 		// 独立根池：容量 = staging_quota_bytes（0 = 不设上限，仅记账；根池无父链，
 		// 不牵连 max_storage_bytes 的全局账本——M5 修复）。
 		var poolMax int64
 		if cfg := h.cfgPtr.Load(); cfg != nil {
 			poolMax = int64(cfg.TrustedVolume.StagingQuotaBytes)
 		}
-		h.stagingPool = quota.NewPool(poolMax)
+		h.quota.stagingPool = quota.NewPool(poolMax)
 	}
 	var limit int64
 	if cfg := h.cfgPtr.Load(); cfg != nil {
 		limit = int64(cfg.TrustedVolume.StagingQuotaBytes)
 	}
-	sc := h.stagingPool.Scope("/staging/"+owner, limit)
-	h.stagingScopes[owner] = sc
+	sc := h.quota.stagingPool.Scope("/staging/"+owner, limit)
+	h.quota.stagingScopes[owner] = sc
 	return sc
 }
 
@@ -799,16 +800,16 @@ func (h *Handlers) stagingQuotaTrackerFor(owner string) syncpkg.StagingQuotaTrac
 		return nil
 	}
 	// 按 owner 复用同一 tracker（含 cond）——跨请求 ReleaseUsage 广播才能唤醒等待者。
-	h.stagingMu.Lock()
-	defer h.stagingMu.Unlock()
-	if h.stagingTrackers == nil {
-		h.stagingTrackers = make(map[string]*quota.StagingTracker)
+	h.quota.stagingMu.Lock()
+	defer h.quota.stagingMu.Unlock()
+	if h.quota.stagingTrackers == nil {
+		h.quota.stagingTrackers = make(map[string]*quota.StagingTracker)
 	}
-	if t, ok := h.stagingTrackers[owner]; ok {
+	if t, ok := h.quota.stagingTrackers[owner]; ok {
 		return t
 	}
 	t := quota.NewStagingTracker(sc)
-	h.stagingTrackers[owner] = t
+	h.quota.stagingTrackers[owner] = t
 	return t
 }
 
@@ -844,4 +845,71 @@ func (h *Handlers) bwCoordinatorFor(cfg *Config) *ops.ByteFileCoordinator {
 		h.bwCoord = ops.NewByteFileCoordinator(cfg.RateLimit.Bandwidth.PerOwnerBPS, time.Second, dir, h.logger)
 	})
 	return h.bwCoord
+}
+
+// ---- 配额 / staging 运行期状态（Phase 5 / P5-B 收敛）----
+
+// quotaState 是 tenant 配额树与 staging 配额的运行期状态（懒建缓存）。
+//
+// 取锁顺序（与历史一致，勿改）：`stagingMu` 与 `mu` **从不嵌套**获取
+// （staging 系列只取 stagingMu；tenant 系列只取 mu）。
+type quotaState struct {
+	// mu 保护 scopes/buckets（tenant 配额树懒建）。
+	mu      sync.Mutex
+	scopes  map[string]*quota.Scope            // 按 owner 缓存配额 Scope（globalPool.Scope 懒创建）
+	buckets map[string]map[string]*quota.Scope // 按 owner 缓存功能桶配额子 Scope
+
+	// stagingMu 保护 staging 系列（**独立**于 tenant 配额：挂独立根池，不牵连全局 usage）。
+	stagingMu sync.Mutex
+	// stagingScopes 按 owner 缓存独立 staging 配额 Scope（本地上传暂存独立记账）。
+	stagingScopes map[string]*quota.Scope
+	// stagingPool 是 staging 的**独立根池**（M5 修复：不挂 globalPool 之下，避免慢速外部卷
+	// 上传抬高全局 usage 而误拒无关 owner 的正常写）。
+	stagingPool *quota.Pool
+	// stagingTrackers 按 owner 缓存 staging 等待队列（含 sync.Cond；跨请求 ReleaseUsage 广播
+	// 才能唤醒等待者 ⇒ 必须复用同一实例）。
+	stagingTrackers map[string]*quota.StagingTracker
+}
+
+// stagingScope 返回 owner 的 staging 配额 Scope（懒建；globalPool 未装配 ⇒ nil 零回归）。
+//
+// poolMax/limit 都取 `trusted_volume.staging_quota_bytes`（0 = 不设上限、仅记账）。
+func (q *quotaState) stagingScope(globalPool *quota.Pool, owner string, poolMax, limit int64) *quota.Scope {
+	if globalPool == nil {
+		return nil
+	}
+	q.stagingMu.Lock()
+	defer q.stagingMu.Unlock()
+	if q.stagingScopes == nil {
+		q.stagingScopes = make(map[string]*quota.Scope)
+	}
+	if sc, ok := q.stagingScopes[owner]; ok {
+		return sc
+	}
+	if q.stagingPool == nil {
+		q.stagingPool = quota.NewPool(poolMax)
+	}
+	sc := q.stagingPool.Scope("/staging/"+owner, limit)
+	q.stagingScopes[owner] = sc
+	return sc
+}
+
+// stagingTracker 返回 owner 的 staging 配额钩子（per-owner 复用同一 tracker）。
+//
+// scope 由调用方先取（`stagingScope`），本函数只负责 tracker 的懒建与复用。
+func (q *quotaState) stagingTracker(owner string, scope *quota.Scope) syncpkg.StagingQuotaTracker {
+	if scope == nil {
+		return nil
+	}
+	q.stagingMu.Lock()
+	defer q.stagingMu.Unlock()
+	if q.stagingTrackers == nil {
+		q.stagingTrackers = make(map[string]*quota.StagingTracker)
+	}
+	if t, ok := q.stagingTrackers[owner]; ok {
+		return t
+	}
+	t := quota.NewStagingTracker(scope)
+	q.stagingTrackers[owner] = t
+	return t
 }
