@@ -167,6 +167,11 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	if xerr != nil {
 		return xerr
 	}
+	// 批量上传且未开并发 ⇒ 一次性提示（stderr，不污染 `--json` 的 stdout）。
+	// 实测（本地加密卷，20×256KiB）：jobs=1 27.0s / jobs=4 14.4s / jobs=8 15.4s ⇒ 4 是拐点。
+	if recursive && jobs <= 1 && len(items) > 1 {
+		ios.WriteErrLine("提示：%d 个文件正在串行上传；可用 --jobs 4 并发（实测约快 2×）", len(items))
+	}
 	// **远端路径冲突预检**（2026-12-11 数据完整性）：`upload a/x.txt b/x.txt <目标目录>` 时
 	// 带目录/绝对本地路径只保留末段 ⇒ 两者远端都是 `<目标>/x.txt` ⇒ 后者静默覆盖前者。
 	if cerr := detectRemotePathCollisions(items, st, targetDir); cerr != nil {
