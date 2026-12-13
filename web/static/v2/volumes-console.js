@@ -612,11 +612,14 @@
     var opts = types.map(function (t) {
       return '<option value="' + t + '">' + t + '</option>';
     }).join('');
-    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
-      '<h3>创建用户卷</h3>' +
-      '<label class="field">名称<input id="v2-vc-name" autocomplete="off" placeholder="alnum/-/_"></label>' +
+    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-vc-title">' +
+      '<h3 id="v2-vc-title">创建用户卷</h3>' +
+      // 校验/失败必须落在**框内**：此前写页面级 banner，而模态遮罩把这层横幅挡住
+      // ⇒ 用户点「创建」后看不到任何反馈（2026-12-13 实测：非法名称 → 400，框内一片安静）。
+      '<p id="v2-vc-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
+      '<label class="field">名称<input id="v2-vc-name" autocomplete="off" placeholder="alnum/-/_" aria-describedby="v2-vc-err"></label>' +
       '<label class="field">类型<select id="v2-vc-type">' + opts + '</select></label>' +
-      '<label class="field">容量（字节，0 = 不限）<input id="v2-vc-cap" inputmode="numeric" value="0"></label>' +
+      '<label class="field">容量（字节，0 = 不限）<input id="v2-vc-cap" inputmode="numeric" value="0" aria-describedby="v2-vc-err"></label>' +
       '<label class="field">额外配置（每行 key=value）<textarea id="v2-vc-extra" rows="4" ' +
       'placeholder="url=https://example.com/dav"></textarea></label>' +
       '<div class="modal-actions"><button type="button" class="btn" data-vc="cancel">取消</button>' +
@@ -666,9 +669,23 @@
   function createUserVolume() {
     var types = ['webdav', 'baidupcs', 's3', 'sftp'];
     var wrap = buildVolumeDialog(types);
-    var close = function () { wrap.remove(); };
+    var close = function () { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+    // Esc 关闭（动态创建的模态也要有；此前只有取消按钮）。
+    var onEsc = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onEsc);
     wrap.addEventListener('click', function (e) { if (e.target === wrap) { close(); } });
     wrap.querySelector('[data-vc=cancel]').addEventListener('click', close);
+    /** showErr 把错误写进框内并标注字段（空 msg ⇒ 清除）。 */
+    var showErr = function (msg, field) {
+      var box = wrap.querySelector('#v2-vc-err');
+      if (box) { box.textContent = msg || ''; box.hidden = !msg; }
+      ['#v2-vc-name', '#v2-vc-cap'].forEach(function (sel) {
+        var n = wrap.querySelector(sel);
+        if (!n) { return; }
+        if (msg && field === sel) { n.setAttribute('aria-invalid', 'true'); } else { n.removeAttribute('aria-invalid'); }
+      });
+      if (msg && field) { var f = wrap.querySelector(field); if (f) { f.focus(); } }
+    };
     var okBtn = wrap.querySelector('[data-vc=ok]');
     okBtn.addEventListener('click', function () {
       if (okBtn.disabled) { return; } // 防二次提交
@@ -677,8 +694,9 @@
       // 容量必须显式校验：`Number(raw) || 0` 会把「1G / -5 / 12.5」静默变成 0 = **不限**。
       var capParsed = parseCapacityInput(wrap.querySelector('#v2-vc-cap').value);
       var extra = parseKV(wrap.querySelector('#v2-vc-extra').value);
-      if (!name) { banner('卷名称必填', 'warn'); return; }
-      if (!capParsed.ok) { banner(capParsed.error, 'warn'); return; }
+      if (!name) { showErr('卷名称必填', '#v2-vc-name'); return; }
+      if (!capParsed.ok) { showErr(capParsed.error, '#v2-vc-cap'); return; }
+      showErr('');
       var cap = capParsed.value;
       // **不要先关框**：关掉后用户看不到结果，很自然地再点「新建卷」→ 重复提交。
       // 现在按钮禁用 + 文案「创建中…」，失败**留在框里**（输入不丢，可改后重试）。
@@ -697,7 +715,7 @@
       }).catch(function (e) {
         okBtn.disabled = false;
         okBtn.textContent = label;
-        banner(errText(e, '创建卷'), 'warn', errTech(e));
+        showErr(errText(e, '创建卷'));
       });
     });
     var n = wrap.querySelector('#v2-vc-name');
