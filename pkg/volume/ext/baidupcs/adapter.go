@@ -94,6 +94,9 @@ const defaultBinaryTimeout = 10 * time.Minute
 // binaryAdapter 是二进制优先执行器：exec BaiduPCS-Go 命令，失败/缺失/超时回退库。
 type binaryAdapter struct {
 	cfg AdapterConfig
+	// run 是**测试注入缝**：nil ⇒ 走真实子进程（生产路径）。
+	// 只允许在构造期/测试内设置（AGENTS 7b：不得替换包级变量做 seam），运行期不可变。
+	run func(ctx context.Context, args ...string) (bool, error)
 }
 
 // newBinaryAdapter 创建二进制优先执行器。
@@ -114,6 +117,9 @@ func (a *binaryAdapter) logger() *slog.Logger {
 // runBinary 执行 BaiduPCS-Go 子命令。返回 (成功与否, 错误)。
 // 二进制不存在 / 超时 / 非零退出均视为失败 → 调用方回退库。
 func (a *binaryAdapter) runBinary(ctx context.Context, args ...string) (bool, error) {
+	if a.run != nil { // 测试注入（生产恒 nil）
+		return a.run(ctx, args...)
+	}
 	bin := a.cfg.BinaryPath
 	if bin == "" {
 		bin = "BaiduPCS-Go"
