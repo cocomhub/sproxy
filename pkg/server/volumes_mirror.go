@@ -550,12 +550,12 @@ func (h *Handlers) hasMirrorStrategy() bool {
 // mirrorVolumeLoop 按 cfg.MirrorInterval 周期执行卷镜像 pass（mirror_interval > 0 时由
 // RegisterRoutes 启动；Close() 关 mirrorStop）。与 credentialRotationLoop / versionGCLoop
 // 同构（ticker + stop channel + WaitGroup）。
-func (h *Handlers) mirrorVolumeLoop() {
+func (h *Handlers) mirrorVolumeLoop(stop <-chan struct{}) {
 	ticker := time.NewTicker(h.cfgPtr.Load().MirrorInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-h.mirrorStop:
+		case <-stop:
 			return
 		case <-ticker.C:
 			stats, err := h.volumeMirrorPass()

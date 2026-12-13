@@ -45,12 +45,12 @@ func rotationConfigFromCfg(cfg *Config) rotationConfig {
 // credentialRotationLoop 按 interval 周期执行一轮凭据轮换检查。
 // 作为 goroutine 在 RegisterRoutes 中按配置（interval > 0）启动；由 Close() 通过关闭
 // rotationStop 停止。与 versionGCLoop 同构（ticker + stop channel + WaitGroup）。
-func (h *Handlers) credentialRotationLoop() {
+func (h *Handlers) credentialRotationLoop(stop <-chan struct{}) {
 	ticker := time.NewTicker(h.cfgPtr.Load().Credentials.Rotation.Interval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-h.rotationStop:
+		case <-stop:
 			return
 		case <-ticker.C:
 			h.rotationPass(rotationConfigFromCfg(h.cfgPtr.Load()), nil)

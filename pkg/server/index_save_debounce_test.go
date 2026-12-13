@@ -55,9 +55,10 @@ func TestIndexSaveLoop_DebouncePersistsDirty(t *testing.T) {
 		t.Fatalf("stat snapshot: %v", err)
 	}
 
-	h.indexSaveStop = make(chan struct{})
-	go h.indexSaveLoopWithDebounce(time.Hour, 20*time.Millisecond)
-	// 停止由 h.Close()（t.Cleanup 已注册）关闭 indexSaveStop —— 不要重复 close（会 panic）。
+	h.loops.Go("index-save-manual", func(stop <-chan struct{}) {
+		h.indexSaveLoopWithDebounce(stop, time.Hour, 20*time.Millisecond)
+	})
+	// 停止由 h.Close()（t.Cleanup 已注册）→ loops.StopAndWait() 统一处理。
 
 	// 写路径增量（内容写事件 → 索引 upsert → 置脏）。
 	if err := os.WriteFile(filepath.Join(userDir, "b.txt"), []byte("b"), 0o644); err != nil {

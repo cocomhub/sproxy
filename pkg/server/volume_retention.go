@@ -276,12 +276,12 @@ func (h *Handlers) retentionShareDir() string {
 
 // volumeRetentionLoop 是卷级保留期清理周期 goroutine（GCInterval > 0 时由 RegisterRoutes
 // 启动；Close 收口）。与 mirrorVolumeLoop / versionGCLoop 同构（ticker + stop channel）。
-func (h *Handlers) volumeRetentionLoop(interval time.Duration) {
+func (h *Handlers) volumeRetentionLoop(stop <-chan struct{}, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-h.retentionStop:
+		case <-stop:
 			return
 		case <-ticker.C:
 			h.volumeRetentionPassAll()

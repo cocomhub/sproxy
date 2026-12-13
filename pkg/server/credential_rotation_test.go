@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -186,9 +187,9 @@ func TestCredentialRotation_LoopStartStop(t *testing.T) {
 		CredentialRing: ring,
 	}
 	h := RegisterRoutes(t.Context(), opts)
-	// loop 已启动（interval>0）。
-	if h.rotationStop == nil {
-		t.Fatal("rotation.interval>0 应初始化 rotationStop")
+	// loop 已登记（interval>0）——登记点统一为 lifecycle.Group。
+	if !slices.Contains(h.loops.Names(), "credential-rotation") {
+		t.Fatalf("rotation.interval>0 应登记 credential-rotation，got %v", h.loops.Names())
 	}
 	_ = h.Close()
 	// Close 后无 panic、无泄漏（-race 下 goroutine 退出验证）。
