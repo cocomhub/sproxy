@@ -5,6 +5,7 @@ package metaaudit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -57,6 +58,15 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Err != "" {
+		// 「不支持」与「审计失败」必须区分（契约：未支持 ≠ 无异常，也 ≠ 故障）：
+		// 装饰链**静态声明**了 `AuditMeta`（转发），内层后端没实现时调用返回
+		// `sync.ErrUnsupported` ⇒ 这里映射 501（而不是 503），否则运维会以为是
+		// 临时故障而反复重试一个永远不会成功的卷。
+		if errors.Is(st.ErrValue, syncpkg.ErrUnsupported) {
+			httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false, "state": "failed",
+				"message": "该卷不支持元数据审计（不支持，非无异常）"})
+			return
+		}
 		httpjson.Send(w, http.StatusServiceUnavailable, map[string]any{"success": false, "state": "failed", "message": st.Err})
 		return
 	}
