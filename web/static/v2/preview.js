@@ -342,6 +342,10 @@
       if (e.key === 'Escape') { close(); return; }
       // ←/→ 切换同目录的相邻**文件**（跳过目录）——看图/看视频时不必退出重进。
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { return; }
+      // **媒体控件接管方向键**：`<video controls>` / `<audio controls>` 的 ←/→ 是「快退/快进」，
+      // 被这里抢走会变成「换一个文件」（实测 2026-12-13：聚焦视频按 ←，预览直接跳到上一个文件，
+      // 用户想快退却丢了当前视频）。
+      if (e.target && /^(VIDEO|AUDIO)$/.test(e.target.tagName)) { return; }
       if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
     });

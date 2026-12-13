@@ -44,9 +44,10 @@ test('行焦点跨重渲染保留（轮询刷新不抹掉键盘位置）', () =>
   assert.match(dom, /function rowFocusKey\(tbody, attr\)/);
   assert.match(dom, /function setRowFocus\(tbody, attr, key\)/);
   // 任务表 / 事项表重建前后都要保住行键。
-  assert.match(consoleSrc, /kDom\.rowFocusKey\(tbody, 'data-task-id'\)/);
-  assert.match(consoleSrc, /kDom\.setRowFocus\(tbody, 'data-task-id', keepRow\)/);
-  assert.match(consoleSrc, /iDomK\.rowFocusKey\(tbody, 'data-issue-id'\)/);
+  // 2026-12-13：升级为「行 + 行内控件」捕获/恢复（只记行键会把焦点从按钮降级成整行）。
+  assert.match(consoleSrc, /kDom\.captureRowFocus\(tbody, 'data-task-id'\)/);
+  assert.match(consoleSrc, /kDom\.restoreRowFocus\(tbody, 'data-task-id', keepRow\)/);
+  assert.match(consoleSrc, /iDomK\.captureRowFocus\(tbody, 'data-issue-id'\)/);
 });
 
 test('Enter 在任务页打开详情（data-task-detail 标记）', () => {
