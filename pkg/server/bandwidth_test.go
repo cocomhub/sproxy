@@ -70,10 +70,14 @@ func TestBandwidthThrottlesUpload(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, func(cfg *Config) {
 		cfg.RateLimit.Bandwidth.Enabled = true
-		cfg.RateLimit.Bandwidth.PerOwnerBPS = 1000 // 1 KB/s
+		// 4 KB/s + burst=1：桶**起始是满的**（默认 burst = 1 秒配额），所以首 1 秒配额免费 ——
+		// 显式把 burst 压到 1，理想耗时 = (payload-1)/rate ≈ 1s（此前 10KB@1KB/s ⇒ ~9.2s，
+		// 实测 9.3s，是 pkg/server 最慢用例之一）。断言只要求「明显被限速」，与理想值留有 2.5× 余量。
+		cfg.RateLimit.Bandwidth.PerOwnerBPS = 4096
+		cfg.RateLimit.Bandwidth.Burst = 1
 	})
 
-	body := bytes.Repeat([]byte("T"), 10240) // 10 KB
+	body := bytes.Repeat([]byte("T"), 4096) // 4 KB
 	start := time.Now()
 	status, respBody := uploadFile(t, url, "bw-throttle.bin", body, map[string]string{
 		headerFileChecksum: sha256hex(body),
@@ -81,8 +85,8 @@ func TestBandwidthThrottlesUpload(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("限速上传应 200, got %d %s", status, respBody)
 	}
-	if d := time.Since(start); d < 900*time.Millisecond {
-		t.Fatalf("1KB/s 限速下 10KB 上传应 >1s, got %v", d)
+	if d := time.Since(start); d < 400*time.Millisecond {
+		t.Fatalf("4KB/s 限速下 4KB 上传应明显变慢（理想 ~1s），got %v", d)
 	}
 }
 
@@ -125,21 +129,23 @@ func TestBandwidthThrottlesDownload(t *testing.T) {
 	t.Parallel()
 	url, _ := newTestServerWithAllRoutes(t, func(cfg *Config) {
 		cfg.RateLimit.Bandwidth.Enabled = true
-		cfg.RateLimit.Bandwidth.PerOwnerBPS = 1000 // 1 KB/s
+		// 同上传：4 KB/s + burst=1 ⇒ 理想 ~1s（此前 10KB@1KB/s 实测 19.5s，全包最慢用例）。
+		cfg.RateLimit.Bandwidth.PerOwnerBPS = 4096
+		cfg.RateLimit.Bandwidth.Burst = 1
 	})
 
-	body := bytes.Repeat([]byte("D"), 10240) // 10 KB
+	body := bytes.Repeat([]byte("D"), 4096) // 4 KB
 	status, _, respBody := volumeUpload(t, url, "bw-down.bin", body, "")
 	if status != http.StatusOK {
 		t.Fatalf("上传应 200, got %d %s", status, respBody)
 	}
 
 	start := time.Now()
-	// 本次下载专用 client：独立连接池 + 超时上限（限速下 10KB 约 10s，给 60s 余量）。
+	// 本次下载专用 client：独立连接池 + 超时上限（限速下 4KB 约 1s，给 30s 余量）。
 	// 避免并行测试被其它慢用例挤占时无限等待（无超时 client 在 2 核 runner 上曾把该用例
 	// 放大到 250s+），同时不改变「>900ms」的限速断言语义。
 	client := testHTTPClientAt()
-	client.Timeout = 60 * time.Second
+	client.Timeout = 30 * time.Second
 	t.Cleanup(client.CloseIdleConnections)
 	res, err := client.Get(url + "/download?filename=bw-down.bin")
 	if err != nil {
@@ -153,7 +159,7 @@ func TestBandwidthThrottlesDownload(t *testing.T) {
 	if len(got) != len(body) {
 		t.Fatalf("下载字节数=%d want %d", len(got), len(body))
 	}
-	if d := time.Since(start); d < 900*time.Millisecond {
-		t.Fatalf("1KB/s 限速下 10KB 下载应 >1s, got %v", d)
+	if d := time.Since(start); d < 400*time.Millisecond {
+		t.Fatalf("4KB/s 限速下 4KB 下载应明显变慢（理想 ~1s），got %v", d)
 	}
 }
