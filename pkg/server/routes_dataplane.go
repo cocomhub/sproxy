@@ -33,6 +33,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
+	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 	"github.com/cocomhub/sproxy/pkg/server/router"
@@ -72,6 +73,10 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	router.Register(srvMux, localMux, filesRoutePrefix, fileDomainRoutes(),
 		hz,
 		h.routeWrapper)
+	// 文件操作 HTTP 面（上传/删除/重命名/建删目录/列表/搜索/标签/批量）：单一声明点是
+	// `pkg/server/fileops`（Phase 6 判据 52：域自带 Routes()）。本处只做注册 + 分类映射。
+	router.Register(srvMux, localMux, fileops.RoutePrefix, h.ensureFileopsService().Routes(),
+		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
 		bindHandler, h.routeWrapper)

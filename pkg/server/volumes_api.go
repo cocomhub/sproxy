@@ -1288,3 +1288,12 @@ func (c *capturedResponseWriter) WriteHeader(code int) { c.code = code }
 func (c *capturedResponseWriter) Write(b []byte) (int, error) { return c.buf.Write(b) }
 
 func (c *capturedResponseWriter) text() string { return c.buf.String() }
+
+// atomicRenameRoot 在 storage.Root 内原子重命名 srcRel → dstRel（实现单源是
+// `storage.Root.AtomicRename`：重试/退避是存储原语）。唯一消费者是跨卷 move（本文件）。
+//
+// 历史：曾与 `pkg/files` 的上传族同处 `upload_handler.go`（文件域 HTTP 面）；Phase 6 把
+// 该面的 12 个 handler 迁入 `pkg/server/fileops` 后，本函数因**只有一个消费者**随之下沉到这里。
+func atomicRenameRoot(root *storage.Root, srcRel, dstRel string) error {
+	return root.AtomicRename(srcRel, dstRel)
+}

@@ -45,15 +45,15 @@ const filesRoutePrefix = ""
 
 // fileDomainRoutes 返回文件域的全部路由（绝对路径 + 两端分类 + 方法表达式绑定）。
 //
-// 用方法表达式（如 (*Handlers).upload）而非字符串键：handler 改名/删除会在编译期
+// 用方法表达式（如 (*Handlers).download）而非字符串键：handler 改名/删除会在编译期
 // 立刻失败，不会静默失配。
+//
+// **已归域**：上传 / 删除 / 重命名 / 建删目录 / 列表 / 搜索 / 语义搜索 / 标签 / 批量删改
+// （12 条）的 HTTP 面已随 Phase 6 迁入 `pkg/server/fileops`（其 `Routes()` 是单一声明点），
+// 本表只剩文件域中仍依赖装配编排的条目。
 func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)] {
 	return []router.Route[func(*Handlers, http.ResponseWriter, *http.Request)]{
-		{Method: "POST", Path: "/upload", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).upload},
 		{Method: "GET", Path: "/download", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).download},
-		{Method: "POST", Path: "/delete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).delete},
-		{Method: "POST", Path: "/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).rename},
-		{Method: "GET", Path: "/api/files", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).listFiles},
 		{Method: "HEAD", Path: "/api/files/stat", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).stat},
 		{Method: "GET", Path: "/api/files/locate", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).locateByChecksum},
 		{Method: "GET", Path: "/api/du", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).duHandler},
@@ -63,17 +63,9 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/upload/sessions", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadSessions},
 		{Method: "POST", Path: "/upload/complete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadComplete},
 		{Method: "GET", Path: "/download/chunk", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).downloadChunk},
-		{Method: "POST", Path: "/mkdir", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).mkdir},
-		{Method: "POST", Path: "/rmdir", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).rmdir},
-		{Method: "GET", Path: "/api/files/search", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).searchFiles},
 		{Method: "PUT", Path: "/api/files/meta", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).updateFileMeta},
 		{Method: "GET", Path: "/api/files/meta", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).getFileMeta},
-		{Method: "GET", Path: "/api/search/semantic", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).semanticSearchHandler},
-		{Method: "POST", Path: "/api/tags", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).tagsHandler},
 		// 读标签（2026-12，配套 sclient tag show）：只读，不改状态。
-		{Method: "GET", Path: "/api/tags", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).tagsReadHandler},
-		{Method: "POST", Path: "/api/batch/delete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).batchDelete},
-		{Method: "POST", Path: "/api/batch/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).batchRename},
 		{Method: "POST", Path: "/api/archive", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).archiveHandler},
 		{Method: "GET", Path: "/api/archive-dir", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).archiveDirHandler},
 		{Method: "GET", Path: "/api/versions", Server: router.ClassReader, Local: router.ClassTunnel, H: versioningRoute((*versioning.Service).HandleList)},

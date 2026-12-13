@@ -180,11 +180,11 @@ func versionFeatureServer(t *testing.T, actor string, volumes []VolumeConfig, mo
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
 	mux.HandleFunc("GET /api/versions", wrap(h.versionSvc.HandleList))
 	mux.HandleFunc("POST /api/versions/restore", wrap(h.versionSvc.HandleRestore))
 	mux.HandleFunc("DELETE /api/versions", wrap(h.versionSvc.HandleDelete))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	dirs := make([]string, len(volumes))

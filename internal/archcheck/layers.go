@@ -62,6 +62,7 @@ var Managed = map[string]bool{
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord":   true,
 	"github.com/cocomhub/sproxy/pkg/server/meshview":       true,
 	"github.com/cocomhub/sproxy/pkg/server/trash":          true,
+	"github.com/cocomhub/sproxy/pkg/server/fileops":        true,
 	"github.com/cocomhub/sproxy/pkg/server/metaaudit":      true,
 	"github.com/cocomhub/sproxy/pkg/server/volumecache":    true,
 	"github.com/cocomhub/sproxy/pkg/server/signaling":      true,
@@ -269,8 +270,10 @@ var Levels = map[string]int{
 	// 集群协调（凭证下发 + 索引同步）：与 pkg/volume/ext/cluster（存储后端）**包名区分**。
 	"github.com/cocomhub/sproxy/pkg/server/clustercoord": 2,
 	// mesh 只读视图（status/acl）：与 pkg/tunnel/mesh（隧道多路复用）**包名区分**。
-	"github.com/cocomhub/sproxy/pkg/server/meshview":    2,
-	"github.com/cocomhub/sproxy/pkg/server/trash":       2,
+	"github.com/cocomhub/sproxy/pkg/server/meshview": 2,
+	"github.com/cocomhub/sproxy/pkg/server/trash":    2,
+	// 文件操作 HTTP 面（Phase 6 归域）：依赖 pkg/files + pkg/server/router ⇒ G2。
+	"github.com/cocomhub/sproxy/pkg/server/fileops":     2,
 	"github.com/cocomhub/sproxy/pkg/server/volumecache": 2,
 	// 服务端测试夹具（凭据 Ring / 加密卷根）：只依赖 accesskey(G0) + storage(G0)
 	// ⇒ G0（2026-12-09 收敛：此前这些夹具在 pkg/server 与其服务子包各写一份）。

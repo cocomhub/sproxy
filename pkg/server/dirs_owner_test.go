@@ -29,9 +29,9 @@ func actorDirsMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /mkdir", wrap(h.mkdir))
-	mux.HandleFunc("POST /rmdir", wrap(h.rmdir))
-	mux.HandleFunc("GET /api/files", wrap(h.listFiles))
+	mux.HandleFunc("POST /mkdir", wrap(h.ensureFileopsService().Mkdir))
+	mux.HandleFunc("POST /rmdir", wrap(h.ensureFileopsService().Rmdir))
+	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
 	return mux
 }
 

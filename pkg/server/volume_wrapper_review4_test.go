@@ -61,10 +61,10 @@ func newWrapperReview4API(t *testing.T, volumes []VolumeConfig) (string, *Handle
 	mux.HandleFunc("GET /api/volumes/user", wrap(h.userVolumeSvc.HandleList))
 	mux.HandleFunc("GET /api/volumes", wrap(h.listVolumesHandler))
 	mux.HandleFunc("POST /api/volumes/move", wrap(h.moveVolumeHandler))
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
-	mux.HandleFunc("POST /rename", wrap(h.rename))
-	mux.HandleFunc("GET /api/files", wrap(h.listFiles))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
+	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
+	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	return ts.URL, h
@@ -189,7 +189,7 @@ func TestWrapperDelete_CrossOwnerACL(t *testing.T) {
 		t.Fatalf("上传 = %d, want 200 (body: %s)", status, respBody)
 	}
 	// bob（非 owner）删除 → 404：ACL 排除卷不扫描、不删、不泄存在性。直接调 handler
-	// （harness mux 会把 actor 固定为 alice，故 bypass 用 h.delete 带 bob ctx）。
+	// （harness mux 会把 actor 固定为 alice，故 bypass 用 h.ensureFileopsService().Delete 带 bob ctx）。
 	req, err := http.NewRequest(http.MethodPost,
 		"/delete?filename="+url.QueryEscape("secret.txt")+"&volume="+url.QueryEscape("videos"), nil)
 	if err != nil {
@@ -198,7 +198,7 @@ func TestWrapperDelete_CrossOwnerACL(t *testing.T) {
 	req.Header.Set(headerFileChecksum, sha256hex(body))
 	req = req.WithContext(authn.WithActor(req.Context(), "bob"))
 	rec := httptest.NewRecorder()
-	h.delete(rec, req)
+	h.ensureFileopsService().Delete(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("非 owner 删他人封装卷 = %d, want 404（不泄存在性）(body: %s)", rec.Code, rec.Body.String())
 	}

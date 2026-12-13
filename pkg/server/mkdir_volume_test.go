@@ -33,7 +33,7 @@ func mkdirOn(t *testing.T, h *Handlers, actor, dirname, volume string) (int, str
 	}
 	req = req.WithContext(authn.WithActor(req.Context(), actor))
 	rec := httptest.NewRecorder()
-	h.mkdir(rec, req)
+	h.ensureFileopsService().Mkdir(rec, req)
 	return rec.Code, rec.Body.String()
 }
 
@@ -118,7 +118,7 @@ func TestListDir_VolumeFilterSeesMkdir(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/files?volume="+volume, nil)
 		req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 		rec := httptest.NewRecorder()
-		h.listFiles(rec, req)
+		h.ensureFileopsService().ListFiles(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("list %s = %d %s", volume, rec.Code, rec.Body.String())
 		}
@@ -195,7 +195,7 @@ func TestRmdir_LocalVolumeDeletesLogicalDir(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, target, nil)
 		req = req.WithContext(authn.WithActor(req.Context(), "alice"))
 		rec := httptest.NewRecorder()
-		h.rmdir(rec, req)
+		h.ensureFileopsService().Rmdir(rec, req)
 		return rec.Code
 	}
 

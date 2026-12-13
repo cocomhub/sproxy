@@ -65,12 +65,12 @@ func t6bMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
-	mux.HandleFunc("POST /rename", wrap(h.rename))
-	mux.HandleFunc("POST /api/batch/delete", wrap(h.batchDelete))
-	mux.HandleFunc("POST /api/batch/rename", wrap(h.batchRename))
-	mux.HandleFunc("GET /api/files/search", wrap(h.searchFiles))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
+	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
+	mux.HandleFunc("POST /api/batch/delete", wrap(h.ensureFileopsService().BatchDelete))
+	mux.HandleFunc("POST /api/batch/rename", wrap(h.ensureFileopsService().BatchRename))
+	mux.HandleFunc("GET /api/files/search", wrap(h.ensureFileopsService().SearchFiles))
 	mux.HandleFunc("POST /api/archive", wrap(h.archiveHandler))
 	mux.HandleFunc("GET /api/archive-dir", wrap(h.archiveDirHandler))
 	mux.HandleFunc("POST /api/shares", wrap(h.shareSvc.HandleCreate))
@@ -79,7 +79,7 @@ func t6bMux(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /api/versions/restore", wrap(h.versionSvc.HandleRestore))
 	mux.HandleFunc("DELETE /api/versions", wrap(h.versionSvc.HandleDelete))
 	mux.HandleFunc("GET /upload/status", wrap(h.uploadStatus))
-	mux.HandleFunc("POST /mkdir", wrap(h.mkdir))
+	mux.HandleFunc("POST /mkdir", wrap(h.ensureFileopsService().Mkdir))
 	return mux
 }
 

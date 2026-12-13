@@ -48,8 +48,8 @@ func volumesAPIWrap(h *Handlers, actor string) *http.ServeMux {
 	mux.HandleFunc("POST /api/volumes/rebalance", wrap(h.rebalanceVolumeHandler))
 	mux.HandleFunc("POST /api/volumes/copy", wrap(h.copyVolumeHandler))
 	mux.HandleFunc("POST /api/volumes/refresh", wrap(h.refreshVolumeHandler))
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	mux.HandleFunc("GET /metrics", h.MetricsHandler)
 	return mux
 }

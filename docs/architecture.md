@@ -1861,6 +1861,13 @@ handler 文件 + 该域测试在域包内。
 **不新增门禁**：进度由既有 **R78**（文件/行/handler 三棘轮）表达，每批迁移后同步下调；
 半迁残留由「同批删旧文件 + `routes_golden_test.go` + R38 分类门禁 + `make notest`」守。
 
+**进展**（2026-12-14）：
+
+| 片 | 状态 | 结果 |
+| --- | --- | --- |
+| **P6-1** 文件操作 HTTP 面 → `pkg/server/fileops` | ✅ 已落地 | 12 个 handler（上传/删除/重命名/建删目录/列表/搜索/语义搜索/标签/批量删改）迁入域包；根删 5 个 handler 文件；R78 **126→122 文件 / 20,518→20,398 行 / 452→441 handler**（预算同步下调）。域 `Deps` 只有 `Files func() *files.Service` + `Logger`（§5.2 白名单）；未装配 ⇒ 503。R38 路由表来源登记 `fileops/routes.go`，分类逐字不变 |
+| P6-2..P6-6 | 待实施 | 见上表 |
+
 详见 `docs/designs/2026-12-14-assembly-slimming-phase6.md`。
 
 

@@ -36,8 +36,8 @@ func uploadingLockMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
 	mux.HandleFunc("POST /upload/init", wrap(h.uploadInit))
 	mux.HandleFunc("POST /upload/chunk", wrap(h.uploadChunk))
 	mux.HandleFunc("POST /upload/complete", wrap(h.uploadComplete))

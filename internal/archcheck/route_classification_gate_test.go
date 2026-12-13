@@ -158,6 +158,8 @@ var routeTableFiles = []string{
 	// 鉴权分类从未被 R38 校验（同时前端 /api/issues/stats 调用在服务端不存在）。
 	"pkg/server/issues/api.go",
 	"pkg/server/meshview/service.go",
+	// 2026-12-14 Phase 6：文件操作 HTTP 面归域到 pkg/server/fileops（12 条路由的单一声明点）。
+	"pkg/server/fileops/routes.go",
 }
 
 // routeTablePrefixRe 匹配路由表文件里的组前缀常量字面量（允许空串 = 根组）。

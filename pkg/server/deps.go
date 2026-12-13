@@ -32,6 +32,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/syncview"
 
 	"github.com/cocomhub/sproxy/pkg/server/credentials"
+	"github.com/cocomhub/sproxy/pkg/server/fileops"
 
 	"github.com/cocomhub/sproxy/pkg/server/eventbus"
 
@@ -239,6 +240,9 @@ type filesDeps struct {
 	filesSvc  *files.Service
 	filesOnce sync.Once
 	filesMu   sync.Mutex
+	// fileopsSvc 是文件操作 HTTP 面（pkg/server/fileops，Phase 6）。懒装配 ⇒
+	// RegisterRoutes 正式装配与测试手工构造两条路径都不需要额外接线。
+	fileopsSvc *fileops.Service
 	// events 是文件变更事件面（SSE；nil = 未装配）。
 	events *eventbus.Service
 	// credentials 是凭据运维面（AK/SK 管理 + renew；nil = 未装配）。

@@ -620,7 +620,7 @@ func TestSyncAPI_PushDoesNotChargeUserBucket(t *testing.T) {
 	umux := http.NewServeMux()
 	umux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(authn.WithActor(r.Context(), "alice"))
-		h.upload(w, r)
+		h.ensureFileopsService().Upload(w, r)
 	})
 	if code, resp := uploadAsPath(t, umux, "local/send.txt", []byte("0123456789")); code != http.StatusOK {
 		t.Fatalf("预置上传应 200, got %d: %s", code, resp)

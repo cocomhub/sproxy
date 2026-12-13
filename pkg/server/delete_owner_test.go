@@ -29,11 +29,11 @@ func actorDelRenameMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /upload", wrap(h.upload))
-	mux.HandleFunc("POST /delete", wrap(h.delete))
-	mux.HandleFunc("POST /rename", wrap(h.rename))
-	mux.HandleFunc("POST /api/batch/delete", wrap(h.batchDelete))
-	mux.HandleFunc("POST /api/batch/rename", wrap(h.batchRename))
+	mux.HandleFunc("POST /upload", wrap(h.ensureFileopsService().Upload))
+	mux.HandleFunc("POST /delete", wrap(h.ensureFileopsService().Delete))
+	mux.HandleFunc("POST /rename", wrap(h.ensureFileopsService().Rename))
+	mux.HandleFunc("POST /api/batch/delete", wrap(h.ensureFileopsService().BatchDelete))
+	mux.HandleFunc("POST /api/batch/rename", wrap(h.ensureFileopsService().BatchRename))
 	return mux
 }
 
@@ -76,7 +76,7 @@ func (e *ownerDelRenameEnv) doDelete(t *testing.T, actor, filename, checksum str
 		req.Header.Set(headerFileChecksum, checksum)
 	}
 	rr := httptest.NewRecorder()
-	e.h.delete(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
+	e.h.ensureFileopsService().Delete(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
 	return rr.Code, rr.Body.Bytes()
 }
 
@@ -88,7 +88,7 @@ func (e *ownerDelRenameEnv) doRename(t *testing.T, actor, from, to, checksum str
 		req.Header.Set(headerFileChecksum, checksum)
 	}
 	rr := httptest.NewRecorder()
-	e.h.rename(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
+	e.h.ensureFileopsService().Rename(rr, req.WithContext(authn.WithActor(req.Context(), actor)))
 	return rr.Code, rr.Body.Bytes()
 }
 
@@ -204,7 +204,7 @@ func TestBatchDelete_NewLayoutOwnerScoped(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/batch/delete", strings.NewReader(reqBody))
 	req.Header.Set(headerContentType, contentTypeJSON)
 	rr := httptest.NewRecorder()
-	env.h.batchDelete(rr, req.WithContext(authn.WithActor(req.Context(), "alice")))
+	env.h.ensureFileopsService().BatchDelete(rr, req.WithContext(authn.WithActor(req.Context(), "alice")))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("批量删除应 200, got %d: %s", rr.Code, rr.Body.String())
 	}

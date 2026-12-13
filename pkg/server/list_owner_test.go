@@ -30,8 +30,8 @@ func actorListMux(h *Handlers, actor string) *http.ServeMux {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/files", wrap(h.listFiles))
-	mux.HandleFunc("GET /api/files/search", wrap(h.searchFiles))
+	mux.HandleFunc("GET /api/files", wrap(h.ensureFileopsService().ListFiles))
+	mux.HandleFunc("GET /api/files/search", wrap(h.ensureFileopsService().SearchFiles))
 	return mux
 }
 
