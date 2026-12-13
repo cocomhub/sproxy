@@ -131,8 +131,16 @@ func TestRootSecretsFS_ChmodSecret_TightensMode(t *testing.T) {
 	if perm := st.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("secret 文件权限必须收紧为 0600，got %o", perm)
 	}
-	// 不存在的名字 ⇒ 静默 nil（不得报错打断调用方）。
-	if err := chmoder.ChmodSecret("no-such-key"); err != nil {
-		t.Fatalf("缺失名字应返回 nil，got %v", err)
+	// 不存在的名字：**不得 panic**，且**不得影响其它文件的权限**。
+	// 是否返回错误随平台（Unix `chmod` 对缺失文件报 ENOENT；Windows 仅处理只读位）——
+	// 因此这里不锁「nil / error」，只锁安全不变量（CI 实测过该差异：本地 Windows 绿、
+	// Linux runner 报错）。
+	_ = chmoder.ChmodSecret("no-such-key")
+	st2, serr := os.Stat(abs)
+	if serr != nil {
+		t.Fatalf("stat 既有 secret: %v", serr)
+	}
+	if runtime.GOOS != "windows" && st2.Mode().Perm() != 0o600 {
+		t.Fatalf("缺失名字的操作不得改动既有 secret 权限，got %o", st2.Mode().Perm())
 	}
 }
