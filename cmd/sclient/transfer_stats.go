@@ -22,6 +22,9 @@ type FileStat struct {
 	// Outcome 是服务端给出的上传成功语义（created/replaced/unchanged）；
 	// 下载/服务端任务无此语义 ⇒ 省略（脚本解析零破坏）。
 	Outcome string `json:"outcome,omitempty"`
+	// Remote 是**远端路径**（两侧都填）：脚本对账（"这个远端文件传/下了吗"）应统一用它，
+	// 而不是 `path`（`path` 在 upload 是远端、在 download 是本地 —— 历史语义，保持不变）。
+	Remote string `json:"remote,omitempty"`
 }
 
 // TransferStats 汇总一次 upload/download/cloud-download 命令的传输统计。
@@ -71,6 +74,11 @@ func (s *TransferStats) AddFile(path string, bytes int64, elapsed time.Duration)
 // AddFileWithOutcome 与 AddFile 相同，额外记录服务端的上传结果语义（created/replaced/unchanged）：
 // `unchanged` 表示内容已存在（零传输），是用户最想确认的「秒传」信号。
 func (s *TransferStats) AddFileWithOutcome(path string, bytes int64, elapsed time.Duration, outcome string) {
+	s.AddFileDetail(path, "", bytes, elapsed, outcome)
+}
+
+// AddFileDetail 记录一条传输明细（`remote` 为空 ⇒ JSON 省略该字段）。
+func (s *TransferStats) AddFileDetail(path, remote string, bytes int64, elapsed time.Duration, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	secs := elapsed.Seconds()
@@ -78,7 +86,7 @@ func (s *TransferStats) AddFileWithOutcome(path string, bytes int64, elapsed tim
 	if secs > 0 && bytes > 0 {
 		rate = float64(bytes) / secs
 	}
-	s.Files = append(s.Files, FileStat{Path: path, Bytes: bytes, Elapsed: secs, Rate: rate, Outcome: outcome})
+	s.Files = append(s.Files, FileStat{Path: path, Bytes: bytes, Elapsed: secs, Rate: rate, Outcome: outcome, Remote: remote})
 	s.TotalBytes += bytes
 	s.accElapsed += elapsed
 }
