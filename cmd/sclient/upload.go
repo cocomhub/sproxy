@@ -179,14 +179,19 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 	}
 	if jobs > 1 {
 		if jerr := uploadItemsConcurrently(ctx, svc, items, progressIOStreams(cmd, ios), st, opts, stats, targetDir, jobs); jerr != nil {
+			// 部分失败：已成功项的统计仍要可见（`--json` 除外，见 printPartialStats）。
+			stats.Finalize()
+			printPartialStats(cmd, ios, stats)
 			return jerr
 		}
 	} else {
 		progIO := progressIOStreams(cmd, ios)
 		for _, it := range items {
 			fmt.Fprintf(progIO.Out, "上传: %s\n", it.local)
-			if err := uploadOneFile(ctx, svc, it, progIO, st, opts, stats, targetDir); err != nil {
-				return err
+			if uerr := uploadOneFile(ctx, svc, it, progIO, st, opts, stats, targetDir); uerr != nil {
+				stats.Finalize()
+				printPartialStats(cmd, ios, stats)
+				return uerr
 			}
 		}
 	}
