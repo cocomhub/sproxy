@@ -348,15 +348,24 @@
     item.pause.addEventListener('click', function () {
       if (item.cancelled) { run(); return; }
       item.cancelled = true;
-      item.pause.textContent = T('toast.paused');
+      // **不要乐观写「已暂停」**：取消要等当前分块返回后才生效（计算校验和阶段甚至不可中断），
+      // 按钮先显示「已暂停」会让用户以为已经停了、实际还在跑（2026-12-13 实测：
+      // 点暂停后 6 秒仍未真正停）。真实进入 paused 才切「继续」。
+      item.pause.textContent = T('toast.pausing');
+      // 暂停是**异步生效**的（要等当前分块返回 E_CANCELLED 才真的停）⇒ 点击后必须立刻播报
+      // 「正在暂停」，否则读屏用户按了之后面板几秒没变化，以为没按到（2026-12-13 实测：
+      // 暂停/继续/取消此前**全都没播报**）。
+      announceUpload(uploadSay('正在暂停 {{name}}', file.name));
     });
     item.cancel.addEventListener('click', function () {
       item.cancelled = true;
       item.row.remove();
       pruneUploadsBox();
       sumUploads();
+      announceUpload(uploadSay('已取消上传 {{name}}', file.name));
     });
     var run = function () {
+      var resumed = item.state === 'paused';
       item.cancelled = false;
       item.state = 'running';
       item.row.setAttribute('data-state', 'running');
@@ -364,7 +373,7 @@
       item.pause.textContent = '暂停';
       item.cancel.textContent = '取消';
       item.started = Date.now();
-      announceUpload(uploadSay('开始上传 {{name}}', file.name));
+      announceUpload(uploadSay(resumed ? '继续上传 {{name}}' : '开始上传 {{name}}', file.name));
       return chunked.uploadChunked(file, {
         api: api, util: util, cryptoLib: cryptoLib, shaCtor: window.sclientSha256, join: f.joinSubdir
       }, {
@@ -387,6 +396,7 @@
           item.pause.textContent = '继续';
           item.info.textContent = '已暂停 · ' + (item.info.textContent.split(' · ')[0] || '');
           sumUploads();
+          announceUpload(uploadSay('已暂停 {{name}}', file.name));
           return;
         }
         markFailed(item, file, err, function () { run(); });
