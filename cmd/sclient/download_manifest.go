@@ -160,6 +160,8 @@ func runManifestDownload(cmd *cobra.Command, ios cli.IOStreams, svc remoteDownlo
 	ok, stats, derr := downloadTargetsConcurrently(context.Background(), progressIOStreams(cmd, ios), svc, items,
 		downloadOpts{jobs: jobs, withMeta: withMeta, dec: dec})
 	if derr != nil {
+		// 清单部分失败：已成功项的统计仍要可见（与 `-r` 同一 helper；`--json` 下并入错误对象）。
+		printPartialStats(cmd, ios, stats)
 		return derr
 	}
 	fmt.Fprintf(progressWriter(cmd, ios), "已下载 %d 个文件（清单 %s）\n", ok, manifestPath)
