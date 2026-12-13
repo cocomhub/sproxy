@@ -284,9 +284,8 @@ func (h *Handlers) initAuthAndRestore(opts RegisterRoutesOpts, cfg *Config, log 
 // initCredentialRotation 启动凭据自动轮换周期 goroutine（interval > 0 时）。
 func (h *Handlers) initCredentialRotation(cfg *Config) {
 	if rc := rotationConfigFromCfg(cfg); rc.interval > 0 {
-		h.rotationStop = make(chan struct{})
-		h.rotationWg.Go(func() {
-			h.credentialRotationLoop()
+		h.loops.Go("credential-rotation", func(stop <-chan struct{}) {
+			h.credentialRotationLoop(stop)
 		})
 	}
 }
@@ -515,9 +514,8 @@ func (h *Handlers) startPeriodicLoops(cfg *Config) {
 // 0 = 关闭，零回归）。与 mirror 同构（ticker + stop channel + WaitGroup）；启动时先保存一次。
 func (h *Handlers) startIndexSaveLoop(cfg *Config) {
 	if cfg.IndexSaveInterval > 0 {
-		h.indexSaveStop = make(chan struct{})
-		h.indexSaveWg.Go(func() {
-			h.indexSaveLoop(cfg.IndexSaveInterval)
+		h.loops.Go("index-save", func(stop <-chan struct{}) {
+			h.indexSaveLoop(stop, cfg.IndexSaveInterval)
 		})
 	}
 }
@@ -526,9 +524,8 @@ func (h *Handlers) startIndexSaveLoop(cfg *Config) {
 // 0 = 关闭，零回归）。与 versionGC 同构（ticker + stop channel + WaitGroup）。
 func (h *Handlers) startMirrorLoop(cfg *Config) {
 	if cfg.MirrorInterval > 0 && h.hasMirrorStrategy() {
-		h.mirrorStop = make(chan struct{})
-		h.mirrorWg.Go(func() {
-			h.mirrorVolumeLoop()
+		h.loops.Go("volume-mirror", func(stop <-chan struct{}) {
+			h.mirrorVolumeLoop(stop)
 		})
 	}
 }
@@ -537,15 +534,18 @@ func (h *Handlers) startMirrorLoop(cfg *Config) {
 // 零回归）。与 mirror 同构（ticker + stop channel + WaitGroup）；扫描复用 rebalance 迁移核心。
 func (h *Handlers) startTierLoop(cfg *Config) {
 	if cfg.TierPolicy.Interval > 0 {
-		tm := newTierManager(h, cfg.TierPolicy.Interval)
-		h.tierStop = make(chan struct{})
-		h.tierWg.Go(func() {
-			tm.Run(context.Background())
-		})
-		h.tierWg.Go(func() {
-			// 停止信号转发（tierManager.run 监听 ctx 或 stop；此处监听 h.tierStop）。
-			<-h.tierStop
+		// 一个登记项内部扇出两个 goroutine：Run 阻塞到 Close；stop 到达 ⇒ Close ⇒ Run 返回。
+		// 这样"停止 + 等待"仍由 Group 统一覆盖（此前是两个 WaitGroup 项共享一个 stop 通道）。
+		h.loops.Go("tier-downgrade", func(stop <-chan struct{}) {
+			tm := newTierManager(h, cfg.TierPolicy.Interval)
+			done := make(chan struct{})
+			go func() {
+				tm.Run(context.Background())
+				close(done)
+			}()
+			<-stop
 			tm.Close()
+			<-done
 		})
 	}
 }
@@ -559,9 +559,8 @@ func (h *Handlers) startRetentionLoop(cfg *Config) {
 	}
 	interval := h.volumeRetentionInterval()
 	if interval > 0 {
-		h.retentionStop = make(chan struct{})
-		h.retentionWg.Go(func() {
-			h.volumeRetentionLoop(interval)
+		h.loops.Go("volume-retention", func(stop <-chan struct{}) {
+			h.volumeRetentionLoop(stop, interval)
 		})
 	}
 }

@@ -18,19 +18,19 @@ const indexSaveDebounce = time.Second
 // 两条节奏：
 //   - debounce（1s）只落「写后置脏」的 owner ⇒ 崩溃窗口 ≤1s；
 //   - periodic（配置 interval）全量固化，语义与既有配置一致。
-func (h *Handlers) indexSaveLoop(interval time.Duration) {
-	h.indexSaveLoopWithDebounce(interval, indexSaveDebounce)
+func (h *Handlers) indexSaveLoop(stop <-chan struct{}, interval time.Duration) {
+	h.indexSaveLoopWithDebounce(stop, interval, indexSaveDebounce)
 }
 
 // indexSaveLoopWithDebounce 是 indexSaveLoop 的可测形态（debounce 可注入）。
-func (h *Handlers) indexSaveLoopWithDebounce(interval, debounce time.Duration) {
+func (h *Handlers) indexSaveLoopWithDebounce(stop <-chan struct{}, interval, debounce time.Duration) {
 	debounceTicker := time.NewTicker(debounce)
 	defer debounceTicker.Stop()
 	periodic := time.NewTicker(interval)
 	defer periodic.Stop()
 	for {
 		select {
-		case <-h.indexSaveStop:
+		case <-stop:
 			h.saveDirtyIndexSnapshots() // 退出前尽力落盘（不固化未变更的 owner）
 			return
 		case <-debounceTicker.C:

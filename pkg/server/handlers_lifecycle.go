@@ -27,11 +27,6 @@ func (h *Handlers) Close() error {
 	h.closeOnce.Do(func() {
 		h.closeBackgroundOnce()
 	})
-	h.rotationWg.Wait()
-	h.mirrorWg.Wait()
-	h.tierWg.Wait()
-	h.retentionWg.Wait()
-	h.indexSaveWg.Wait()
 	// 关闭后保存一次（把最终写路径增量固化，重启免全量 WalkDir）。
 	h.saveIndexSnapshots()
 
@@ -68,21 +63,9 @@ func (h *Handlers) closeBackgroundOnce() {
 	if h.uploadingStop != nil {
 		close(h.uploadingStop)
 	}
-	if h.rotationStop != nil {
-		close(h.rotationStop)
-	}
-	if h.mirrorStop != nil {
-		close(h.mirrorStop)
-	}
-	if h.tierStop != nil {
-		close(h.tierStop)
-	}
-	if h.retentionStop != nil {
-		close(h.retentionStop)
-	}
-	if h.indexSaveStop != nil {
-		close(h.indexSaveStop)
-	}
+	// 后台周期循环统一收口（镜像 / 索引快照 / 冷热分层 / 保留期 / 凭据轮换）：
+	// 一次 StopAndWait 覆盖"发停止信号 + 等全部退出"（此前是 5 段 close + 5 行 Wait）。
+	h.loops.StopAndWait()
 	if h.alertEngine != nil {
 		h.alertEngine.Close()
 	}

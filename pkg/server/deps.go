@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cocomhub/sproxy/internal/lifecycle"
+
 	"github.com/cocomhub/sproxy/pkg/server/volumeexport"
 
 	"github.com/cocomhub/sproxy/pkg/server/versioning"
@@ -290,26 +292,13 @@ type volumeDeps struct {
 	healthProber *volumehealth.Prober
 	healthOnce   sync.Once
 	storageMgr   *capacity.StorageManager
-	// mirrorStop / mirrorWg 是卷镜像周期 goroutine 的停止信号与等待组
-	// （仅 cfg.MirrorInterval > 0 时挂载；与 versionGC 同构）。
-	mirrorStop chan struct{}
-	mirrorWg   sync.WaitGroup
-	// indexSaveStop / indexSaveWg 是搜索索引快照周期保存 goroutine 的停止信号与等待组
-	// （仅 cfg.IndexSaveInterval > 0 时挂载；与 mirror 同构）。
-	indexSaveStop chan struct{}
-	indexSaveWg   sync.WaitGroup
-	// tierStop / tierWg 是冷热分层自动降级周期 goroutine 的停止信号与等待组
-	// （仅 cfg.TierPolicy.Interval > 0 时挂载；与 mirror 同构）。
-	tierStop chan struct{}
-	tierWg   sync.WaitGroup
-	// retentionStop / retentionWg 是卷级保留期清理周期 goroutine 的停止信号与等待组
-	// （仅任一卷 volumes[].retention.gc_interval > 0 时挂载；与 mirror 同构，roadmap 11.7-⑨）。
-	retentionStop chan struct{}
-	retentionWg   sync.WaitGroup
-	// rotationStop / rotationWg 是凭据自动轮换周期 goroutine 的停止信号与等待组
-	// （仅 credentials.rotation.interval > 0 时挂载；与 versionGC 同构）。
-	rotationStop chan struct{}
-	rotationWg   sync.WaitGroup
+	// loops 是**后台周期循环的唯一登记点**（镜像 / 索引快照 / 冷热分层 / 保留期清理 /
+	// 凭据轮换）。此前每个循环 2 个字段（xxxStop + xxxWg）+ 3 处接线；现统一为一次
+	// `loops.Go(name, fn)`，关闭时一次 `StopAndWait()`（幂等 + 等全部退出）。
+	//
+	// 注意：`uploadingStop` **不在**此组 —— 它必须在 UploadStore 之前关闭（顺序敏感），
+	// 保留在 coreDeps 由装配层显式控制。
+	loops lifecycle.Group
 	// 多租户存储布局装配（任务 4，供 P2/P3 各 handler 迁移复用）。
 	// globalRoot 是 OpenRoot 后的全局存储根（含 LAYOUT_VERSION 校验）；
 	// globalPool 是全局配额池（cfg.MaxStorageBytes 兜底）。租户/checksum/配额均懒创建并缓存，

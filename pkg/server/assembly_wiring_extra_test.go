@@ -289,17 +289,13 @@ func TestMirrorVolumeLoop_ExitsOnStop(t *testing.T) {
 	h.wireVersioning()
 	h.wireVolumeExport()
 	h.wireUserVolumeSvc()
-	// 手工装配停止信号（startMirrorLoop 仅在配了 mirror_to 策略时才建），由生产路径
-	// h.Close() 关闭（closeOnce 幂等，cleanup 里再次 Close 不会双重 close）。
-	h.mirrorStop = make(chan struct{})
-
+	// 手工装配循环（startMirrorLoop 仅在配了 mirror_to 策略时才建）：登记进 Group，
+	// 由生产路径 `h.Close() → loops.StopAndWait()` 统一停止并等待（不再需要手建 stop 通道）。
 	done := make(chan struct{})
-	go func() {
+	h.loops.Go("mirror-manual", func(stop <-chan struct{}) {
 		defer close(done)
-		h.mirrorVolumeLoop()
-	}()
-	// 通过生产路径停止（Close 内 closeOnce 关闭 mirrorStop）；不可预先 close
-	// mirrorStop，否则与 Close 形成双重 close（panic: close of closed channel）。
+		h.mirrorVolumeLoop(stop)
+	})
 	h.Close()
 	select {
 	case <-done:

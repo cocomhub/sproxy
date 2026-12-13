@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,8 +180,8 @@ func TestTier_DefaultOff(t *testing.T) {
 	if h.cfgPtr.Load().TierPolicy.Interval != 0 {
 		t.Fatalf("缺省 tier_policy.interval 应为 0（默认关）")
 	}
-	// 无 ticker 启动（tierStop nil）。
-	if h.tierStop != nil {
-		t.Fatalf("默认关时 tierStop 不应挂载")
+	// 默认关 ⇒ 不得登记 tier 循环。
+	if slices.Contains(h.loops.Names(), "tier-downgrade") {
+		t.Fatalf("默认关时不应登记 tier-downgrade，got %v", h.loops.Names())
 	}
 }
