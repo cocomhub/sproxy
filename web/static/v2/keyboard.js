@@ -216,7 +216,14 @@
     if (box) { box.hidden = true; }
     if (back) { back.hidden = true; }
     palette.open = false;
-    if (palette.restore && palette.restore.focus) { palette.restore.focus(); }
+    // 焦点兜底：`restore` 可能是 `<body>`（用 Ctrl+K 打开时没有触发元素）、已卸载或不可见 ——
+    // 直接 focus 会静默失败，用户按 Esc 后焦点掉到 body、Tab 又要从页首走一遍（2026-12-13 实测）。
+    var target = palette.restore;
+    var usable = target && target.focus && target !== document.body && target.isConnected !== false &&
+      (!target.getClientRects || target.getClientRects().length > 0);
+    if (!usable) { target = el('v2-cmdk-open'); }
+    if (target && target.focus) { target.focus(); }
+    palette.restore = null;
   }
 
   /**
@@ -563,6 +570,9 @@
       if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); return; }
       if (ev.key === 'ArrowDown') { ev.preventDefault(); palette.index = nextIndex(palette.index, palette.items.length, 1); renderPalette(); return; }
       if (ev.key === 'ArrowUp') { ev.preventDefault(); palette.index = nextIndex(palette.index, palette.items.length, -1); renderPalette(); return; }
+      // Home/End：跳首/末项（combobox 的标准键位；此前只有 ↑↓，长列表里要按十几次）。
+      if (ev.key === 'Home') { ev.preventDefault(); palette.index = 0; renderPalette(); return; }
+      if (ev.key === 'End') { ev.preventDefault(); palette.index = Math.max(0, palette.items.length - 1); renderPalette(); return; }
       if (ev.key === 'Enter') { ev.preventDefault(); runCommand(); return; }
       return;
     }
