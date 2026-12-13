@@ -276,6 +276,7 @@
     "全选已加载": "Select loaded",
     "没有匹配的结果": "No matching results",
     "清除搜索或筛选条件可查看全部。": "Clear the search or filters to see everything.",
+    "清除筛选": "Clear filters",
     "（回车打开网格）": " (press Enter to open the grid)",
     "该卷未装配（不可用），暂无详情；可删除后重新创建": "This volume is not assembled (unavailable) and has no details; delete and recreate it to fix.",
     "？（只移除配置与访问入口，不删远端数据）": "? (removes only the config and access entry; remote data is kept)",

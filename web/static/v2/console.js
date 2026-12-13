@@ -148,6 +148,21 @@
     try { history.replaceState(null, '', paneHash('tasks')); } catch (e) { /* file:// */ }
   }
 
+  /**
+   * clearTaskFilters 清除传输页的搜索与全部筛选（空态里的「清除筛选」按钮用）。
+   *
+   * 三件事必须一起做：**状态**（tasks.*）、**控件显示值**、**URL**（筛选进 URL ⇒ 不清就与界面不一致）。
+   */
+  function clearTaskFilters() {
+    tasks.q = ''; tasks.status = ''; tasks.vol = ''; tasks.size = ''; tasks.page = 1;
+    var q = el('v2-cs-tasks-q'); if (q) { q.value = ''; }
+    var st = el('v2-cs-tasks-status'); if (st) { st.value = ''; }
+    var sz = el('v2-cs-tasks-size'); if (sz) { sz.value = ''; }
+    var vo = el('v2-cs-tasks-vol'); if (vo) { vo.value = ''; }
+    syncTaskHash();
+    loadTasks();
+  }
+
   function applyTaskParams(params) {
     var p = params || {};
     tasks.q = p.q || '';
@@ -876,7 +891,11 @@
       // 守卫与调用写在同一行/同一表达式里（门禁按行扫描 window.v2dom）。
       var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
       var tHint = (tDom && tDom.emptyFilterHint)
-        ? tDom.emptyFilterHint('任务', { query: tasks.q, filtered: !!(tasks.status || tasks.vol || tasks.size) })
+        ? tDom.emptyFilterHint('任务', {
+          query: tasks.q,
+          filtered: !!(tasks.status || tasks.vol || tasks.size),
+          onClear: clearTaskFilters
+        })
         : null;
       if (tHint && tDom) { tDom.applyEmptyHint(empty, tHint); }
       empty.hidden = list.length > 0;
@@ -1267,6 +1286,14 @@
   var ISSUES_PAGE_SIZE = 50;
   var issues = { items: [], total: 0, offset: 0, q: '', status: '' };
 
+  /** clearIssueFilters 清除事项页的搜索与状态筛选（空态里的「清除筛选」按钮用）。 */
+  function clearIssueFilters() {
+    issues.q = ''; issues.status = ''; issues.offset = 0;
+    var q = el('v2-cs-issues-q'); if (q) { q.value = ''; }
+    var st = el('v2-cs-issues-status'); if (st) { st.value = ''; }
+    loadIssues();
+  }
+
   /** issuesPages 总页数（至少 1，便于 UI 显示"第 1 / 1 页"）。 */
   function issuesPages() {
     return Math.max(1, Math.ceil(issues.total / ISSUES_PAGE_SIZE));
@@ -1394,7 +1421,7 @@
       // 同任务表：筛选后无结果不能显示「暂无待处理事项」。
       var iDom = (typeof window !== 'undefined') ? window.v2dom : null;
       var iHint = (iDom && iDom.emptyFilterHint)
-        ? iDom.emptyFilterHint('待处理事项', { query: issues.q, filtered: !!issues.status })
+        ? iDom.emptyFilterHint('待处理事项', { query: issues.q, filtered: !!issues.status, onClear: clearIssueFilters })
         : null;
       if (iHint && iDom) { iDom.applyEmptyHint(empty, iHint); }
       empty.hidden = items.length > 0;

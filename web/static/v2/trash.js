@@ -192,7 +192,14 @@
       // 按卷筛选后为空 ≠ 回收站为空（用户会以为已被清空）。
       var tDom = (typeof window !== 'undefined') ? window.v2dom : null;
       var tHint = (vol && tDom && tDom.emptyFilterHint)
-        ? tDom.emptyFilterHint('条目', { filtered: true }) : null;
+        ? tDom.emptyFilterHint('条目', {
+          filtered: true,
+          onClear: function () {
+            setVolume('');
+            var sel = el('v2-trash-volume'); if (sel) { sel.value = ''; }
+            render(allEntries);
+          }
+        }) : null;
       if (tHint && tDom) { tDom.applyEmptyHint(hint, tHint); }
       hint.hidden = rows.length > 0;
     }
