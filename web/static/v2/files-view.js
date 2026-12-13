@@ -44,6 +44,9 @@
     // 行内动作（删除/重命名）完成后列表会重渲染 ⇒ 原按钮被销毁、焦点落回 body。
     // 置位后渲染完把焦点放回列表容器（键盘用户不必从头 Tab）。
     refocus: false,
+    // keepFocus：刷新/重载前的焦点（`{key, focus}`，见 v2/dom.captureRowFocus）。
+    // 刷新会把整表重建 ⇒ 不记录就会把焦点丢到 <body>（键盘用户要重新 Tab 十几下）。
+    keepFocus: null,
     // booted：是否已完成首屏加载（用于区分「首次恢复」与「用户显式导航」）。
     booted: false,
     // crumbKey / crumbsOpen：深层路径面包屑的「当前路径」与「是否已展开中间段」。
@@ -277,7 +280,12 @@
       state.refocus = false;
       var d = (typeof window !== 'undefined') ? window.v2dom : null;
       if (d && d.focusRegion) { d.focusRegion(body.closest('table') || body); }
+    } else if (state.keepFocus) {
+      // 刷新/重载：把焦点放回**同一行的同一个控件**（行消失则不抢焦点）。
+      var dk = (typeof window !== 'undefined') ? window.v2dom : null;
+      if (dk && dk.restoreRowFocus) { dk.restoreRowFocus(body, 'data-name', state.keepFocus); }
     }
+    state.keepFocus = null;
   }
 
   /** 追加一页（「加载更多」），不重建已有行（保留滚动位置与勾选）。 */
@@ -506,6 +514,10 @@
    */
   function load(reset) {
     if (reset !== false) { state.offset = 0; }
+    // 记录「当前焦点在文件表的哪一行、哪个行内按钮」：刷新（按钮/轮询/重载）会把整表重建，
+    // 此前焦点直接掉到 <body>（实测 2026-12-13：Tab 到第 5 行「详情」，点刷新后焦点消失）。
+    var d0 = (typeof window !== 'undefined') ? window.v2dom : null;
+    var keepFocus = (d0 && d0.captureRowFocus) ? d0.captureRowFocus(el('v2-file-body'), 'data-name') : null;
     var subdir = subdirFromHash();
     // 搜索词优先取 hash（深链/刷新/回退），并把「hash → 输入框」同步一次（见 queryFromHash）。
     applyQueryFromHash();
@@ -539,6 +551,7 @@
         if (tok.stale()) { state.loading = false; return; }
         var meta = f.parseListMeta(payload);
         var page = f.normalizeFiles(payload);
+        state.keepFocus = keepFocus;   // 交给 renderRows（渲染完成后恢复）
         state.total = meta.total;
         state.hasMore = meta.hasMore;
         state.files = append ? state.files.concat(page) : page;

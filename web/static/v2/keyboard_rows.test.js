@@ -29,10 +29,13 @@ test('行焦点跨重渲染保留（dom 提供 key/set，console 两处表都接
   assert.match(dom, /function setRowFocus\(tbody, attr, key\)/);
   // 只在焦点确实在表内时返回键：否则后台刷新会抢走搜索框的焦点。
   assert.match(dom, /if \(ae && ae !== document\.body && tbody\.contains\(ae\)\)/);
-  assert.match(consoleSrc, /kDom\.rowFocusKey\(tbody, 'data-task-id'\)/);
-  assert.match(consoleSrc, /kDom\.setRowFocus\(tbody, 'data-task-id', keepRow\)/);
-  assert.match(consoleSrc, /iDomK\.rowFocusKey\(tbody, 'data-issue-id'\)/);
-  assert.match(consoleSrc, /setRowFocus\(tbody, 'data-issue-id', keepRow\)/);
+  // 2026-12-13：升级为 capture/restore（记「行 + 行内控件」，避免焦点从按钮降级成整行）。
+  assert.match(dom, /function captureRowFocus\(tbody, attr\)/);
+  assert.match(dom, /function restoreRowFocus\(tbody, attr, cap\)/);
+  assert.match(consoleSrc, /kDom\.captureRowFocus\(tbody, 'data-task-id'\)/);
+  assert.match(consoleSrc, /kDom\.restoreRowFocus\(tbody, 'data-task-id', keepRow\)/);
+  assert.match(consoleSrc, /iDomK\.captureRowFocus\(tbody, 'data-issue-id'\)/);
+  assert.match(consoleSrc, /restoreRowFocus\(tbody, 'data-issue-id', keepRow\)/);
 });
 
 test('↑/↓ 与 Home/End 走同一套行导航，且只在已有键盘行时接管', () => {

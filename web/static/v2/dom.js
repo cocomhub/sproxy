@@ -389,6 +389,74 @@
     return marked ? marked.getAttribute(attr) : null;
   }
 
+  /**
+   * elemSignature 返回元素在「行重建后仍能找回」的签名（tag|id|data-action|class + 同签名序号）。
+   *
+   * 为什么不只记行键：轮询重渲染后 `setRowFocus` 把焦点放到**整行**，而用户原本可能聚焦在行内
+   * 某个按钮（如「详情」）上 —— 焦点从按钮跳到行是**语义降级**：再按 Enter 触发的是行主操作，
+   * 不是他刚才那个按钮（2026-12-13 实测：5 秒后 activeElement 由 BUTTON 变成 TR）。
+   */
+  function elemSignature(row, el) {
+    if (!row || !el || el === row) { return null; }
+    var sigOf = function (n) {
+      return n.tagName + '|' + (n.id || '') + '|' +
+        ((n.getAttribute && n.getAttribute('data-action')) || '') + '|' +
+        (typeof n.className === 'string' ? n.className : '');
+    };
+    var want = sigOf(el);
+    var peers = Array.prototype.filter.call(row.querySelectorAll('*'), function (n) { return sigOf(n) === want; });
+    var idx = peers.indexOf(el);
+    if (idx < 0) { return null; }
+    return { sig: want, idx: idx };
+  }
+
+  /**
+   * captureRowFocus 记录「当前焦点在表内的哪一行、哪一控件」（供重渲染后原样恢复）。
+   *
+   * @returns {{key: string, focus: ({sig: string, idx: number}|null)}|null}
+   */
+  function captureRowFocus(tbody, attr) {
+    if (!tbody) { return null; }
+    var ae = document.activeElement;
+    if (!ae || ae === document.body || !tbody.contains(ae)) {
+      // 没有真实焦点时沿用 `.row-focus` 标记（j/k 导航后的状态）。
+      var key = rowFocusKey(tbody, attr);
+      return key ? { key: key, focus: null } : null;
+    }
+    var row = (ae.closest && ae.closest('[' + attr + ']')) || null;
+    if (!row) { return null; }
+    return { key: row.getAttribute(attr), focus: elemSignature(row, ae) };
+  }
+
+  /**
+   * restoreRowFocus 按 captureRowFocus 的结果恢复焦点：**优先回到行内同一控件**，
+   * 找不到才退回「恢复整行」（保持既有行为，不抢焦点到别的行）。
+   *
+   * @returns {boolean} 是否恢复了焦点
+   */
+  function restoreRowFocus(tbody, attr, cap) {
+    if (!tbody || !cap || !cap.key) { return false; }
+    var rows = tbody.querySelectorAll('tr[' + attr + ']');
+    var row = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute(attr) === cap.key) { row = rows[i]; break; }
+    }
+    if (!row) { return false; }   // 该行已不在当前页（被过滤/删除）：不抢焦点
+    if (cap.focus) {
+      var peers = Array.prototype.filter.call(row.querySelectorAll('*'), function (n) {
+        return (n.tagName + '|' + (n.id || '') + '|' +
+          ((n.getAttribute && n.getAttribute('data-action')) || '') + '|' +
+          (typeof n.className === 'string' ? n.className : '')) === cap.focus.sig;
+      });
+      var target = peers[cap.focus.idx];
+      if (target && target.focus) {
+        try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+        return true;
+      }
+    }
+    return setRowFocus(tbody, attr, cap.key);
+  }
+
   /** setRowFocus 按行键恢复键盘行（.row-focus + tabindex=-1 + 焦点；不滚动页面）。 */
   function setRowFocus(tbody, attr, key) {
     if (!tbody || !key) { return false; }
@@ -410,6 +478,7 @@
 
   return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
     rowFocusKey: rowFocusKey, setRowFocus: setRowFocus,
+    captureRowFocus: captureRowFocus, restoreRowFocus: restoreRowFocus,
     showTableLoading: showTableLoading, clearTableBody: clearTableBody, loadingState: loadingState,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
     markRefocus: markRefocus, applyRefocus: applyRefocus,

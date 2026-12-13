@@ -815,7 +815,8 @@
     // **行焦点跨重渲染保留**（2026-12-11 实测缺陷）：传输页 5s 轮询整体重建行，
     // 键盘用户刚定位到第 N 行，下一轮刷新就掉回 <body>、`j` 又从第 1 行开始。
     var kDom = (typeof window !== 'undefined') ? window.v2dom : null;
-    var keepRow = (kDom && kDom.rowFocusKey) ? kDom.rowFocusKey(tbody, 'data-task-id') : null;
+    // 记录「哪一行 + 行内哪个控件」：轮询重渲染后要回到**同一个按钮**，而不是降级成整行。
+    var keepRow = (kDom && kDom.captureRowFocus) ? kDom.captureRowFocus(tbody, 'data-task-id') : null;
     renderTaskGroups();
     renderPager();
     var list = tasks.items;
@@ -903,7 +904,7 @@
       } catch (e) { /* 忽略 */ }
     }
     syncTaskActions();
-    if (kDom && kDom.setRowFocus) { kDom.setRowFocus(tbody, 'data-task-id', keepRow); }
+    if (kDom && kDom.restoreRowFocus) { kDom.restoreRowFocus(tbody, 'data-task-id', keepRow); }
   }
 
   function loadTasks() {
@@ -1253,7 +1254,7 @@
     // 事项表也参与**行键盘导航**（`j/k`、↑/↓、Home/End、Enter=复制诊断）：
     // 25 行 × 2 个按钮 = 50 次 Tab 才能摸到某一行，键盘用户此前只能这样。
     var iDomK = (typeof window !== 'undefined') ? window.v2dom : null;
-    var keepRow = (iDomK && iDomK.rowFocusKey) ? iDomK.rowFocusKey(tbody, 'data-issue-id') : null;
+    var keepRow = (iDomK && iDomK.captureRowFocus) ? iDomK.captureRowFocus(tbody, 'data-issue-id') : null;
     tbody.textContent = '';
     items.forEach(function (it) {
       var tr = document.createElement('tr');
@@ -1375,7 +1376,7 @@
     // 行内「解决/忽略」会让表格重渲染 ⇒ 渲染完把焦点放回列表（否则落回 body，键盘用户要重新 Tab）。
     var rDom = (typeof window !== 'undefined') ? window.v2dom : null;
     if (rDom && rDom.applyRefocus) { rDom.applyRefocus(); }
-    if (rDom && rDom.setRowFocus) { rDom.setRowFocus(tbody, 'data-issue-id', keepRow); }
+    if (rDom && rDom.restoreRowFocus) { rDom.restoreRowFocus(tbody, 'data-issue-id', keepRow); }
   }
 
   function issueBtn(text, handler) {
