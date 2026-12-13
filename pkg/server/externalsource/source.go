@@ -337,11 +337,19 @@ func (s *Service) externalStateFor(v volume.Volume, forceForward bool, fsys sync
 		return &files.DownloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, Source: src}
 	}
 	// B 态：明文外部卷未私密 → 尝试 302 直链；失败回落服务端转发。
-	if d, ok, derr := syncpkg.AssertDirectURL(fsys).DirectURL(r.Context(), ownerKey); derr == nil && ok && d != "" {
+	//
+	// **能力断言必须先判 nil**（2026-12-13 修）：`AssertDirectURL` 在 FS 未实现
+	// `DirectURLProvider` 时返回 nil（契约），直接调方法会 nil-pointer panic ⇒ 外部卷下载 500。
+	if prov := syncpkg.AssertDirectURL(fsys); prov != nil {
+		d, ok, derr := prov.DirectURL(r.Context(), ownerKey)
+		if derr != nil || !ok || d == "" {
+			// 直链不可得（adapter 不支持 / 定位失败）：回落服务端转发，绝不半截 302。
+			return &files.DownloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, Source: src}
+		}
 		// 直链与 source 并存：Download 走 302；Stat 经 source 回元信息。
 		return &files.DownloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, RedirectURL: d, Source: src}
 	}
-	// 直链不可得（adapter 不支持 / 定位失败）：回落服务端转发，绝不半截 302。
+	// 无直链能力：回落服务端转发。
 	return &files.DownloadPath{Filename: filename, VolumeName: v.Name, Rel: ownerKey, Source: src}
 }
 
