@@ -976,6 +976,7 @@
     // 回收站计数 / 缓存池面板（定义在 v2/trash.js 与共享的 web/static/cache-pools.js）。
     // 实测（2026-12-12）：这些**拼接句**在英文模式下原样残留中文。
     "{{n}} / {{total}} 项（卷 {{vol}}）": "{{n}} / {{total}} items (volume {{vol}})",
+    "{{n}} 项": "{{n}} items",
     "落盘 {{n}} 次（峰值 {{peak}}，快照 {{snap}} 次 / 峰值 {{snapPeak}}）": "Flushed {{n}}× (peak {{peak}}); snapshots {{snap}}× (peak {{snapPeak}})",
     "淘汰 {{rounds}} 轮 / {{entries}} 条（峰值 {{peak}}）": "Evicted {{rounds}} rounds / {{entries}} entries (peak {{peak}})",
     "{{base}}（不可用）": "{{base}} (unavailable)",

@@ -23,13 +23,15 @@
 
 'use strict';
 
-// cacheTp：整句模板 + 命名占位符（v2 页面加载了 v2i18n；v1 页面没有则原样替换回退）。
-// 为什么必须模板：`'落盘 ' + n + ' 次（…）'` 这类**拼接句**在英文模式下永远命中不到词典
-// （实测 2026-12-12：`落盘 0 次（峰值 0，快照 9 次 / 峰值 0）` 原样残留）。
+// cacheTp：整句模板 + 命名占位符。
+// 唯一实现在 `v2/dom.js` 的 `tp`（v2 页面直接复用）；本文件同时被**旧版 v1 页面**加载，
+// 那里没有 v2dom ⇒ 保留这段最小兜底（必须模板的原因：`'落盘 ' + n + ' 次（…）'` 这类拼接句
+// 在英文模式下永远命中不到词典）。
 function cacheTp(tpl, params) {
-  var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-  if (I && I.tp) { return I.tp(tpl, params); }
-  var out = String(tpl || '');
+  if (typeof window !== 'undefined' && window.v2dom && window.v2dom.tp) {
+    return window.v2dom.tp(tpl, params);
+  }
+  var out = String(tpl == null ? '' : tpl);
   Object.keys(params || {}).forEach(function (k) {
     out = out.split('{{' + k + '}}').join(String(params[k]));
   });

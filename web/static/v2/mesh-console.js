@@ -28,12 +28,8 @@
 
   /** 状态横幅：渲染实现统一在 v2/banner.js；本文件按元素 id 指定目标。 */
   function banner(id, text, kind, tech) {
-    var box = el(id);
-    if (window.v2banner) { window.v2banner.show(box, text, { kind: kind, tech: tech }); return; }
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
+    // 唯一实现 `v2/banner.js`；这里只做「按 id 定位」（本视图有多个横幅目标）。
+    window.v2banner.writeById(id, text, kind, tech);
   }
 
   function row(cells, cls) {

@@ -131,18 +131,13 @@
    * @param {HTMLElement} [field] 关联的输入（错误时设 aria-invalid + aria-describedby）
    */
   function setPane(id, kind, text, tech, field) {
-    if (window.v2banner) {
-      window.v2banner.show(el(id), text, {
-        kind: kind === 'error' ? 'warn' : kind, tech: tech, fieldId: field || null
-      });
-      return;
-    }
-    var box = el(id);
-    if (!box) { return; }
-    box.hidden = false;
-    box.className = 'banner' + (kind === 'error' ? ' banner-warn' : '');
-    box.textContent = text;
+    // 唯一实现 `v2/banner.js`（`bind` 固定目标；`fieldId` 让错误可被读屏关联到输入）。
+    if (!window.v2banner) { return; }
+    if (!bannerTo[id]) { bannerTo[id] = window.v2banner.bind(id); }
+    bannerTo[id](text, kind === 'error' ? 'warn' : kind, tech, { fieldId: field || null });
   }
+  // bannerTo 缓存「同一 pane 的写入函数」，避免每次重建闭包。
+  var bannerTo = Object.create(null);
 
   /** fmt：时间/大小格式化唯一实现（`web/static/shared/format.js`）。 */
   var fmt = (typeof window !== 'undefined' && window.sharedFormat) ? window.sharedFormat : null;

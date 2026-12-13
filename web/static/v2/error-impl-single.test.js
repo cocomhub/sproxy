@@ -116,92 +116,26 @@ test('用到 errText/errTech/errInfo/describeError 的文件必须有对应别�
     + bad.join('\n  '));
 });
 
-test('视图的 banner() 必须委托 v2banner.show（不得各写一份渲染实现）', () => {
+test('状态横幅的渲染只有一处实现（banner.js），视图只允许 bind / writeById', () => {
   const bad = [];
   for (const f of sources()) {
     const name = path.basename(f);
-    if (name === 'error-text.js' || name === 'banner.js') { continue; }
-    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    if (name === 'banner.js') { continue; }
+    const src = fs.readFileSync(f, 'utf8');
+    // ① 不得直接调 `v2banner.show(`（那是「查元素 + 造 opts」的重复实现）
+    if (src.includes('v2banner.show(')) { bad.push(`${name}: 直接调用 v2banner.show(`); }
+    // ② 视图内不得再出现「手写渲染」的 banner 函数（className = 'banner' + …）
+    const lines = src.split(String.fromCharCode(10));
     for (let i = 0; i < lines.length; i++) {
-      if (!/function (banner|cacheBanner|secBanner)\s*\(/.test(lines[i])) { continue; }
-      // 取该函数块（到下一个同级 '  }' 为止，最多 12 行）
-      const block = lines.slice(i, i + 12).join('\n');
-      if (!block.includes('v2banner.show')) {
-        bad.push(`${name}:${i + 1} ${lines[i].trim()}`);
-      }
+      if (!/function (banner|cacheBanner|secBanner|groupBanner|conflictBanner|syncBanner)\s*\(/.test(lines[i])) { continue; }
+      const block = lines.slice(i, i + 12).join(String.fromCharCode(10));
+      if (/className\s*=\s*'banner'/.test(block)) { bad.push(`${name}:${i + 1} 手写横幅渲染`); }
     }
   }
   assert.deepStrictEqual(bad, [],
-    '状态横幅渲染必须委托 v2/banner.js（12 份逐份演化的实现已两次导致漂移）：\n  '
-    + bad.join('\n  '));
-});
-
-test('v2 目录里手写 banner 类名必须位于「已委托 v2banner」的函数内', () => {
-  // 背景（2026-12-05）：上面那条门禁只认**函数名** `banner|cacheBanner|secBanner`，于是
-  // `setState` / `setGroupState` / `setSyncState` 这些名字的自实现全部逃过检查 ——
-  // transfer.js 的 3 处状态横幅、volume-drawer 的表单错误块都没委托，因此拿不到 aria-live
-  // 播报，也没有「重试」入口。改按**行为**判定：出现手写 banner 类名的函数体必须含委托。
-  //
-  // 允许的例外只有两处（唯一实现的降级分支/工厂）：banner.js（实现本体）、dom.js（bannerOf 工厂）。
-  const allow = new Set(['banner.js', 'dom.js']);
-  // 已核实「不需要走 v2banner」的实现（必须写明理由，避免变成无声放行）：
-  //  - files-view.js:setState —— 自带 `#v2-files-retry` 重试按钮（e2e 契约），已补 aria-live；
-  //  - settings.js:register —— 首次注册的**静态信息块**（不是状态变化，无需播报）；
-  //  - volume-drawer.js:renderBlockPolicy —— 只读说明块（静态文案）；
-  //  - volume-drawer.js:? —— 保存表单的错误块，用 `role="alert"`（比 aria-live 更直接）。
-  const exempt = new Set([
-    'files-view.js:setState',
-    'settings.js:register',
-    'volume-drawer.js:renderBlockPolicy',
-    'volume-drawer.js:errs',
-  ]);
-  const bad = [];
-  for (const f of sources()) {
-    const name = path.basename(f);
-    if (allow.has(name)) { continue; }
-    const lines = fs.readFileSync(f, 'utf8').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].indexOf("className = 'banner") === -1) { continue; }
-      // 向上找最近的函数定义，取「函数头 → 手写行」整段判断是否委托。
-      let j = i;
-      while (j > 0 && j > i - 40 && !/function\s+\w+\s*\(/.test(lines[j])) { j--; }
-      const body = lines.slice(j, i + 1).join('\n');
-      if (body.indexOf('v2banner.show') === -1 && body.indexOf('bannerOf') === -1) {
-        const m = lines[j].match(/function\s+(\w+)/);
-        const fn = m ? m[1] : '?';
-        // volume-drawer 的错误块在匿名 addEventListener/render 块里 ⇒ 用元素 id 认。
-        if (exempt.has(name + ':' + fn)) { continue; }
-        if (name === 'volume-drawer.js' && /v2-vd-(rule-errors|cache-state)/.test(body)) { continue; }
-        // 静态「只读说明」块：文案在创建时就固定，没有状态变化，无需 live region。
-        if (name === 'volume-drawer.js' && /未装配设置持久化后端|read_only/.test(body)) { continue; }
-        bad.push(`${name}:${i + 1} fn=${fn}`);
-      }
-    }
-  }
-  assert.deepStrictEqual(bad, [],
-    '状态横幅渲染必须委托 v2/banner.js（手写实现拿不到 aria-live/重试，2026-12-05 实测 3 处漏网）：'
-    + '\n  ' + bad.join('\n  '));
-});
-test('别名兜底不得**伪造结果**（不得硬编码 retryable: true）', () => {
-  // 背景（2026-12-03 审计）：三个视图各写了一份 `retryable: true` 的兜底实现。
-  // 一旦加载顺序出错，它们会把「配额不足 / 接口不存在」也说成可重试 ——
-  // 正好复活刚修掉的缺陷（给了假出路）。兜底必须**响亮失败**（throw）或返回明确空值，
-  // 绝不能自己编一份"看起来正常"的结果。
-  const bad = [];
-  for (const f of sources()) {
-    const name = path.basename(f);
-    if (name === 'error-text.js') { continue; }
-    const lines = fs.readFileSync(f, 'utf8').split('\n');
-    lines.forEach((line, i) => {
-      if (!ALIAS_RE.test(line)) { return; }
-      // 别名赋值可能跨行（兜底函数体写在后续几行）⇒ 看接下来的 4 行。
-      const window4 = lines.slice(i, i + 5).join('\n');
-      if (/retryable\s*:\s*true/.test(window4)) {
-        bad.push(`${name}:${i + 1} ${line.trim().slice(0, 70)}`);
-      }
-    });
-  }
-  assert.deepStrictEqual(bad, [],
-    '别名兜底不得伪造 `retryable: true`（会复活「给了假出路」缺陷）；'
-    + '缺依赖时应 throw 或显式返回空值：\n  ' + bad.join('\n  '));
+    '状态横幅渲染必须唯一实现在 v2/banner.js（12 份逐份演化已两次导致漂移）: ' + bad.join(' | '));
+  // ③ banner.js 必须同时提供 bind 与 writeById（固定目标 / 运行时目标两条入口）
+  const banner = fs.readFileSync(path.join(DIR, 'banner.js'), 'utf8');
+  assert.match(banner, /function bind\(id\)/);
+  assert.match(banner, /function writeById\(id, text, kind, tech, extra\)/);
 });

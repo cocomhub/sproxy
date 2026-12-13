@@ -471,12 +471,30 @@
     return false;   // 该行已不在当前页（被过滤/删除）：不抢焦点，交给用户继续操作
   }
 
+  /**
+   * tp 整句模板 + 命名占位符（**唯一实现**）。
+   *
+   * 为什么收敛（2026-12-13）：`config-console.tp` / `trash.tpText` / `cache-pools.cacheTp`
+   * 三处各写了一份「有 v2i18n 就用 tp，否则手工 replace」——同一语义三种名字，
+   * 新增视图必然再抄一份。统一走这里；`v2i18n` 缺失时（node 单测 / 极端脚本顺序）
+   * 退回纯替换，保证 `{{name}}` 不会被漏成字面量。
+   */
+  function tp(tpl, params) {
+    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+    if (I && I.tp) { return I.tp(tpl, params); }
+    var out = String(tpl == null ? '' : tpl);
+    Object.keys(params || {}).forEach(function (k) {
+      out = out.split('{{' + k + '}}').join(String(params[k]));
+    });
+    return out;
+  }
+
   function announce(text) {
     var live = el('v2-live');
     if (live) { live.textContent = String(text == null ? '' : text); }
   }
 
-  return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate,
+  return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate, tp: tp,
     rowFocusKey: rowFocusKey, setRowFocus: setRowFocus,
     captureRowFocus: captureRowFocus, restoreRowFocus: restoreRowFocus,
     showTableLoading: showTableLoading, clearTableBody: clearTableBody, loadingState: loadingState,

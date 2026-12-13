@@ -116,14 +116,13 @@
   var bannerSeq = 0;
 
   /** 状态横幅：渲染实现统一在 v2/banner.js（`window.v2banner.show`）。 */
+  // 写入走唯一实现（`v2/banner.js`）；这里只多记一个序号 —— `load()` 是异步的，
+  // 早发起的加载不得覆盖之后用户动作写下的横幅（见下方 bannerSeq 说明）。
+  var writeBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-cfg-state') : function () {};
   function banner(text, kind, tech) {
     bannerSeq += 1;
-    if (window.v2banner) { window.v2banner.show(el('v2-cfg-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-cfg-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
+    writeBanner(text, kind, tech);
   }
 
   var original = null;
@@ -290,16 +289,11 @@
    * 保存成功后只弹一句「配置已更新」，改错字段也无从察觉。这里把字段名列出来
    * （成功的横幅与 toast 共用同一份摘要，避免两处措辞漂移）。
    */
-  /** tp 整句模板 + 命名占位符（不拼接：i18n-coverage 会把拼接碎片当漏翻词条）。 */
-  function tp(tpl, params) {
-    var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-    if (I && I.tp) { return I.tp(tpl, params); }
-    var out = tpl;
-    Object.keys(params || {}).forEach(function (k) {
-      out = out.replace('{{' + k + '}}', String(params[k]));
-    });
-    return out;
-  }
+  // 模板替换的唯一实现在 `v2/dom.js`（`tp`）：**node 单测里也要能拿到同一实现**，
+  // 所以显式 require（浏览器侧走 window.v2dom）。
+  var domRef = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom
+    : (typeof require === 'function' ? require('./dom.js') : null);
+  var tp = domRef ? domRef.tp : function (tpl) { return String(tpl == null ? '' : tpl); };
 
   function formatDiffSummary(diff) {
     var keys = Object.keys(diff || {});

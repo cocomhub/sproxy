@@ -48,15 +48,7 @@
     var boxArg = boxId;
     var opts = (boxArg && typeof boxArg === 'object') ? boxArg : {};
     var id = (typeof boxArg === 'string' && boxArg) ? boxArg : 'v2-vl-state';
-    if (window.v2banner) {
-      window.v2banner.show(el(id), text, { kind: kind, tech: tech, retry: opts.retry });
-      return;
-    }
-    var box = el(id);
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
+    window.v2banner.writeById(id, text, kind, tech, { retry: opts.retry });
   }
 
   var pct = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.pct : function (u, t2) { return t2 > 0 ? Math.min(100, Math.round((u / t2) * 100)) : null; };
@@ -500,14 +492,9 @@
   }
 
   /** Secret 卷分区横幅：渲染实现统一在 v2/banner.js。 */
-  function secBanner(text, kind, tech) {
-    if (window.v2banner) { window.v2banner.show(el('v2-sec-state'), text, { kind: kind, tech: tech }); return; }
-    var box = el('v2-sec-state');
-    if (!box) { return; }
-    box.hidden = !text;
-    box.className = 'banner' + (kind === 'warn' ? ' banner-warn' : '');
-    box.textContent = text || '';
-  }
+  // 密钥分区横幅：唯一实现 `v2/banner.js`（bind 固定目标）。
+  var secBanner = (typeof window !== 'undefined' && window.v2banner)
+    ? window.v2banner.bind('v2-sec-state') : function () {};
 
   function loadSecrets() {
     if (!api) { return Promise.resolve(); }
