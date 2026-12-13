@@ -117,11 +117,12 @@ func validateSkipExistingCombos(cmd *cobra.Command, recursive bool) error {
 		return fmt.Errorf("--skip-existing 不能与 --decrypt 同用：跳过判据比较的是远端密文大小，" +
 			"而本地落盘是明文，条件永不成立")
 	}
-	// 只有递归下载能从目录列举里拿到远端大小。
-	if !recursive {
-		return fmt.Errorf("--skip-existing 只支持 `download -r`（需要远端大小做判据）；\n" +
-			"  单文件请先删除本地文件再下载，或改用 `download -r` 下载整个目录")
+	// 清单下载逐条都要额外一次远端 `Stat` 才能拿到大小（条目可能很多）⇒ 暂不支持，明确拒绝。
+	if flagString(cmd, flagDownloadManifest) != "" {
+		return fmt.Errorf("--skip-existing 不支持 --%s（清单没有大小信息，逐条探测代价高）；"+
+			"请用 `download -r --skip-existing` 或先删除本地文件", flagDownloadManifest)
 	}
+	_ = recursive
 	return nil
 }
 

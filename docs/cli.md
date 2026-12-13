@@ -271,8 +271,8 @@ sclient upload --chunked --concurrency 8 large.bin
 - 自动判断是否启用分块上传（>100 MiB）
 - 文件路径中的目录结构会被保留：`sclient upload dir/file.txt` → 服务端 `dir/file.txt`
 - 支持 `--chunked` 强制开启分块、`--chunk-size`、`--concurrency`（`upload` 另有 `--resume`）
-- `--skip-existing`（仅 `download -r`）：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；
-  大小不一致或远端大小未知 ⇒ 正常下载。单文件/清单下载没有远端大小信息 ⇒ 该 flag 被显式拒绝并指路。
+- `--skip-existing`：本地已存在且**大小与远端一致**时跳过（不重传、不覆盖）；大小不一致或远端大小未知 ⇒ 正常下载。
+  单文件下载用一次远端 `Stat` 取大小；`-r` 从目录列举里拿到；`--manifest` 暂不支持（逐条探测代价高，显式拒绝）。
 - E2EE 加密上传的临时密文缓存键 = 源路径 + size + mtime + **内容指纹**（首尾各 64KiB）：
   「内容变了但 mtime 未变」（`rsync -t`/恢复备份）不会命中旧密文（否则会上传错误内容）。
 - 上传成功行带**服务端结果语义**括注：`（新建）` / `（覆盖旧文件）` / `（内容已存在，零传输）`；

@@ -67,15 +67,16 @@ func TestSkipExistingLocal(t *testing.T) {
 	}
 }
 
-// TestValidateDownloadFlagCombos_SkipExisting 锁定「`--skip-existing` 只支持 `-r`」：
-// 单文件/清单没有远端大小信息 ⇒ 静默无效，必须显式拒绝并指路。
+// TestValidateDownloadFlagCombos_SkipExisting 锁定 `--skip-existing` 的组合规则：
+// - **单文件支持**（用一次 `Stat` 拿远端大小）；
+// - **清单不支持**（逐条探测代价高）⇒ 显式拒绝并指路。
 func TestValidateDownloadFlagCombos_SkipExisting(t *testing.T) {
 	t.Parallel()
-	newCmd := func(recursive bool) *cobra.Command {
+	newCmd := func(manifest string) *cobra.Command {
 		c := &cobra.Command{}
-		c.Flags().Bool("recursive", recursive, "")
+		c.Flags().Bool("recursive", false, "")
 		c.Flags().Bool("skip-existing", true, "")
-		c.Flags().String(flagDownloadManifest, "", "")
+		c.Flags().String(flagDownloadManifest, manifest, "")
 		c.Flags().Int64("offset", 0, "")
 		c.Flags().Int64("length", 0, "")
 		c.Flags().Bool("decrypt", false, "")
@@ -83,12 +84,12 @@ func TestValidateDownloadFlagCombos_SkipExisting(t *testing.T) {
 		c.Flags().Bool(flagWithMeta, false, "")
 		return c
 	}
-	err := validateDownloadFlagCombos(newCmd(false))
-	if err == nil || !strings.Contains(err.Error(), "-r") {
-		t.Fatalf("单文件 + --skip-existing 应报错并指路 -r：%v", err)
+	if err := validateDownloadFlagCombos(newCmd("")); err != nil {
+		t.Fatalf("单文件 + --skip-existing 现在应通过：%v", err)
 	}
-	if err := validateDownloadFlagCombos(newCmd(true)); err != nil {
-		t.Fatalf("-r + --skip-existing 应通过：%v", err)
+	err := validateDownloadFlagCombos(newCmd("list.jsonl"))
+	if err == nil || !strings.Contains(err.Error(), flagDownloadManifest) {
+		t.Fatalf("清单 + --skip-existing 应被拒绝并指路：%v", err)
 	}
 }
 
@@ -378,5 +379,17 @@ func TestValidateDownloadFlagCombos_ChunkOnlyFlags(t *testing.T) {
 		_ = c.Flags().Set("concurrency", "8")
 	})); err != nil {
 		t.Fatalf("--chunked 下应通过：%v", err)
+	}
+}
+
+// TestResolveDownloadLocal 锁定单文件下载的本地落点规则（与 client 默认一致：
+// `--output` 为空时用远端路径本身）。
+func TestResolveDownloadLocal(t *testing.T) {
+	t.Parallel()
+	if got := resolveDownloadLocal("dir/a.bin", ""); got != filepath.FromSlash("dir/a.bin") {
+		t.Fatalf("空 output 应取远端路径：%q", got)
+	}
+	if got := resolveDownloadLocal("dir/a.bin", "out.bin"); got != "out.bin" {
+		t.Fatalf("显式 output 应优先：%q", got)
 	}
 }
