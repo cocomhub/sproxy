@@ -74,7 +74,10 @@
     wrap.hidden = true;
     // 校验失败必须显示在**框内**并关联到输入框（与 `v2confirm` 同一契约）：
     // 此前只弹一个全局 toast ⇒ 读屏不知道哪个字段错了，而且框已关掉无法就地改正。
-    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
+    // `role=dialog` 必须有**可访问名**：此前只有 role，读屏只报「对话框」，
+    // 用户听不到这是「新建目录」还是「重命名」（WCAG 4.1.2，2026-12-13 实测）。
+    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true"' +
+      ' aria-labelledby="v2-dlg-title" aria-describedby="v2-dlg-msg">' +
       '<h3 id="v2-dlg-title"></h3><p id="v2-dlg-msg"></p>' +
       '<label class="field" id="v2-dlg-field">名称<input id="v2-dlg-input" autocomplete="off"></label>' +
       '<p id="v2-dlg-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
@@ -739,21 +742,41 @@
     if (!items.length) { toast('warn', '请选择文件（目录请用行内「重命名」，批量仅对文件生效）'); return; }
     var wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
-    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' +
-      '<h3>批量重命名 ' + items.length + ' 项</h3>' +
+    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-br-title">' +
+      '<h3 id="v2-br-title">批量重命名 ' + items.length + ' 项</h3>' +
       '<p class="muted">在原名基础上添加前缀/后缀（不改目录）</p>' +
-      '<label class="field">前缀<input id="v2-br-prefix" autocomplete="off"></label>' +
-      '<label class="field">后缀<input id="v2-br-suffix" autocomplete="off"></label>' +
+      // 组合校验（「前缀和后缀不能同时为空」）必须落在**框内**并关联到字段：
+      // 此前只弹一个 toast ⇒ 读屏不知道哪个字段错了、toast 消失后界面再无提示（2026-12-13 实测）。
+      '<p id="v2-br-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
+      '<label class="field">前缀<input id="v2-br-prefix" autocomplete="off" aria-describedby="v2-br-err"></label>' +
+      '<label class="field">后缀<input id="v2-br-suffix" autocomplete="off" aria-describedby="v2-br-err"></label>' +
       '<div class="modal-actions"><button type="button" class="btn" data-br="cancel">取消</button>' +
       '<button type="button" class="btn btn-primary" data-br="ok">重命名</button></div></div>';
     document.body.appendChild(wrap);
-    var close = function () { wrap.remove(); };
+    var close = function () { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+    // 动态创建的模态也要能用 Esc 关闭（自建对话框有 Esc，这两处此前没有 ⇒ 键盘用户被困）。
+    var onEsc = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onEsc);
     wrap.addEventListener('click', function (e) { if (e.target === wrap) { close(); } });
     wrap.querySelector('[data-br=cancel]').addEventListener('click', close);
     wrap.querySelector('[data-br=ok]').addEventListener('click', function () {
       var pre = wrap.querySelector('#v2-br-prefix').value;
       var suf = wrap.querySelector('#v2-br-suffix').value;
-      if (!pre && !suf) { toast('warn', '请填写前缀或后缀'); return; }
+      var err = wrap.querySelector('#v2-br-err');
+      var preEl = wrap.querySelector('#v2-br-prefix');
+      var sufEl = wrap.querySelector('#v2-br-suffix');
+      var showErr = function (msg) {
+        if (!err) { return; }
+        err.textContent = msg;
+        err.hidden = !msg;
+        [preEl, sufEl].forEach(function (n) {
+          if (!n) { return; }
+          if (msg) { n.setAttribute('aria-invalid', 'true'); } else { n.removeAttribute('aria-invalid'); }
+        });
+        if (msg && preEl) { preEl.focus(); }
+      };
+      if (!pre && !suf) { showErr('请填写前缀或后缀（两者不能同时为空）'); return; }
+      showErr('');
       var ops = items.map(function (it) {
         return {
           from: it.rel,
