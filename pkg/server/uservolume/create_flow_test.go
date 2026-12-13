@@ -1,0 +1,175 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package uservolume
+
+// create_flow_test.go 覆盖**建卷主流程**（`HandleCreate` / `CreatePlainUserVolume` 此前 0%）。
+//
+// 这条链路是「用户自建卷」的唯一入口，成功与失败的副作用都必须精确：
+//   - 成功：store 落盘（运行时事实源）+ Set 登记（可被请求路由到）+ 审计留痕；
+//   - **类型守卫**：`local` 与空串**不得**经 API 创建（否则调用方可指定任意 RootDir ⇒
+//     路径/权限面），未注册类型 ⇒ 400；
+//   - **重名**：store 拒绝 ⇒ 409，且**不得**把既有同名卷的缓存事实/装饰器换掉（回滚按
+//     全局 name 键空间快照恢复，而不是按 owner 猜）；
+//   - 失败一律**不落盘**（store 无记录、Set 无登记）。
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/authn"
+	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
+	"github.com/cocomhub/sproxy/pkg/volume/registry"
+)
+
+// createFlowType 是本文件自有的后端类型（每用例唯一名，避免一次性注册串味）。
+const createFlowTypePrefix = "uservol-create-flow-"
+
+// createFlowBackend 是最小 ExternalBackend（FS 用内存 LocalFS 视图，够 NewBackend 分派）。
+type createFlowBackend struct{ fs syncpkg.FS }
+
+func (b createFlowBackend) FS() syncpkg.FS { return b.fs }
+func (createFlowBackend) Close() error     { return nil }
+
+// registerCreateFlowType 注册一个可创建的后端类型（每用例唯一名 + 清理）。
+func registerCreateFlowType(t *testing.T) string {
+	t.Helper()
+	typ := createFlowTypePrefix + strings.NewReplacer("/", "-", "_", "-", " ", "-").Replace(t.Name())
+	registry.RegisterBackend(typ, func(context.Context, volume.Volume) (registry.ExternalBackend, error) {
+		return createFlowBackend{fs: syncpkg.NewLocalFS(t.TempDir(), nil)}, nil
+	})
+	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
+	return typ
+}
+
+// createFixture 构造建卷夹具（真实 Store + 真实卷集 + 该用例的后端类型）。
+type createFixture struct {
+	svc *Service
+	typ string
+	set *registry.Set
+}
+
+// newCreateFixture 构造夹具。
+func newCreateFixture(t *testing.T) *createFixture {
+	t.Helper()
+	root := t.TempDir()
+	store := New(root)
+	set := registry.NewSet([]volume.Volume{{Name: "main", Type: volume.TypeLocal, RootDir: root}},
+		nil, nil, nil, "main")
+	t.Cleanup(func() { _ = set.Close() })
+	svc := &Service{}
+	svc.SetDeps(store, nil, func() *registry.Set { return set }, nil, nil, nil, nil, nil, nil)
+	return &createFixture{svc: svc, typ: registerCreateFlowType(t), set: set}
+}
+
+// post 发一次建卷请求并解析回包。
+func (f *createFixture) post(t *testing.T, owner, body string) (int, map[string]any) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/api/volumes/user", strings.NewReader(body))
+	r = r.WithContext(authn.WithActor(r.Context(), owner))
+	rec := httptest.NewRecorder()
+	f.svc.HandleCreate(rec, r)
+	out := map[string]any{}
+	if rec.Body.Len() > 0 {
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	}
+	return rec.Code, out
+}
+
+// TestHandleCreate_PlainVolumeSucceeds：普通外部卷建卷成功 ⇒ 200 + store 落盘 + Set 登记。
+func TestHandleCreate_PlainVolumeSucceeds(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	body := `{"name":"v1","type":"` + f.typ + `","capacity":1024}`
+	code, out := f.post(t, "alice", body)
+	if code != http.StatusOK {
+		t.Fatalf("建卷应 200，got %d（%v）", code, out)
+	}
+	if out["success"] != true {
+		t.Fatalf("回包应 success=true，got %v", out)
+	}
+	// store 落盘（运行时唯一事实源）。
+	got, err := f.svc.userVolumes.Get("alice", "v1")
+	if err != nil || got == nil {
+		t.Fatalf("store 应已落盘: %v / %v", got, err)
+	}
+	if got.Owner != "alice" {
+		t.Fatalf("Owner 必须写入（键空间稳定性），got %q", got.Owner)
+	}
+	if got.Capacity != 1024 {
+		t.Fatalf("生效上限应落盘（否则重启会抹掉），got %d", got.Capacity)
+	}
+	// owner-only ACL：非 owner 不得访问。
+	if got.ACL.Mode != volume.ModeAllow {
+		t.Fatalf("新卷 ACL 必须 Mode=allow，got %v", got.ACL.Mode)
+	}
+	// 用卷级 Authorize（ACL 是卷的字段，判定在 Volume 上）。
+	asVol := volume.Volume{Name: got.Name, ACL: got.ACL}
+	if !asVol.Authorize("alice") {
+		t.Fatal("owner 本人必须可访问")
+	}
+	if asVol.Authorize("bob") {
+		t.Fatal("非 owner 必须被拒（owner-only ACL）")
+	}
+	// Set 登记：卷可被路由到。
+	if _, ok := f.set.ByName("v1"); !ok {
+		t.Fatal("建卷后必须登记进卷集合")
+	}
+}
+
+// TestHandleCreate_RejectsLocalAndUnregisteredType：`local` 与未注册类型 ⇒ 400（不落盘）。
+func TestHandleCreate_RejectsLocalAndUnregisteredType(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	for _, typ := range []string{"local", "", "no-such-type"} {
+		body := `{"name":"bad","type":"` + typ + `"}`
+		code, out := f.post(t, "alice", body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("type=%q 应 400，got %d（%v）", typ, code, out)
+		}
+		if got, _ := f.svc.userVolumes.Get("alice", "bad"); got != nil {
+			t.Fatalf("type=%q 失败时不得落盘", typ)
+		}
+		if _, ok := f.set.ByName("bad"); ok {
+			t.Fatalf("type=%q 失败时不得登记进卷集合", typ)
+		}
+	}
+}
+
+// TestHandleCreate_DuplicateNameIs409：重名 ⇒ 409，且既有卷不受影响。
+func TestHandleCreate_DuplicateNameIs409(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	body := `{"name":"dup","type":"` + f.typ + `"}`
+	if code, out := f.post(t, "alice", body); code != http.StatusOK {
+		t.Fatalf("首次建卷应 200，got %d（%v）", code, out)
+	}
+	code, out := f.post(t, "alice", body)
+	if code != http.StatusConflict {
+		t.Fatalf("重名应 409，got %d（%v）", code, out)
+	}
+	// 既有卷仍在（回滚不得删掉别人的卷）。
+	if got, _ := f.svc.userVolumes.Get("alice", "dup"); got == nil {
+		t.Fatal("重名失败不得删除既有卷")
+	}
+	if _, ok := f.set.ByName("dup"); !ok {
+		t.Fatal("重名失败不得把既有卷从集合摘掉")
+	}
+}
+
+// TestHandleCreate_InvalidBodyIs400：非法 JSON / 缺字段 ⇒ 400。
+func TestHandleCreate_InvalidBodyIs400(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	for _, body := range []string{`{bad`, `{}`, `{"name":"x"}`} {
+		code, _ := f.post(t, "alice", body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("body=%q 应 400，got %d", body, code)
+		}
+	}
+}
