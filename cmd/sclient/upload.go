@@ -194,8 +194,7 @@ func runUpload(cmd *cobra.Command, args []string, factory clientfactory.Factory,
 		return verr
 	}
 	stats.Finalize()
-	// 统计行走 formatter：表格输出 FormatLine 文本；--json 输出 stats 对象。
-	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
+	printUploadSummary(cmd, ios, stats)
 	return nil
 }
 
@@ -676,4 +675,15 @@ func rejectExplicitUploadArtifact(path string) error {
 		return fmt.Errorf("%s 是未完成的下载残留（.part）：请先完成/删除该下载，再上传完整文件", path)
 	}
 	return nil
+}
+
+// printUploadSummary 输出「全部跳过」总结行 + 传输统计（唯一实现）。
+//
+// 全部被跳过（`--skip-existing`）时明确说「无需上传」，否则「文件 0」会被误读成失败；
+// 与 download 的「无需下载」对称。
+func printUploadSummary(cmd *cobra.Command, ios cli.IOStreams, stats *TransferStats) {
+	if stats.FileCount == 0 && stats.Skipped > 0 {
+		fmt.Fprintf(progressWriter(cmd, ios), "无需上传：%d 个文件已存在（目标已有同名文件）\n", stats.Skipped)
+	}
+	buildFormatterWithWriter(ios.Out, cmd).PrintTransferStats(stats)
 }
