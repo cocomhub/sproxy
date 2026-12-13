@@ -488,3 +488,38 @@ func TestPrintPartialStats_OnlyTextMode(t *testing.T) {
 		t.Fatalf("文本模式应打印统计：%q", okBuf.String())
 	}
 }
+
+// TestLoadDownloadManifest_RejectsDotDot 锁定清单的**路径穿越预检**（含行号）。
+//
+// 清单可能来自外部工具：远端穿越有服务端兜底，但**本地落点没有** ⇒ 必须在解析期拒绝。
+func TestLoadDownloadManifest_RejectsDotDot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{"remote 穿越", `{"remote":"../etc/passwd","local":"/tmp/x"}`, "remote"},
+		{"remote 中段穿越", `{"remote":"a/../../b","local":"/tmp/x"}`, "remote"},
+		{"local 穿越", `{"remote":"ok/a.bin","local":"../../tmp/x"}`, "local"},
+	}
+	for _, c := range cases {
+		path := filepath.Join(dir, "m.jsonl")
+		if err := os.WriteFile(path, []byte(c.line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadDownloadManifest(path)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "第 1 行") {
+			t.Fatalf("%s: 应报错并带行号：%v", c.name, err)
+		}
+	}
+	// 正常路径（含单点 `.`）不受影响。
+	ok := filepath.Join(dir, "ok.jsonl")
+	if err := os.WriteFile(ok, []byte(`{"remote":"a/b.bin","local":"out/b.bin"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadDownloadManifest(ok); err != nil {
+		t.Fatalf("正常清单不应报错：%v", err)
+	}
+}
