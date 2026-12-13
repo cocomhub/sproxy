@@ -24,6 +24,12 @@ var (
 	ledgerSlotOnce  sync.Once
 	ledgerSlotNode  string
 	ledgerSlotLocks []*leader.LocalLeaderElector // 进程生命周期内保持锁句柄
+	// ledgerMergeMu 保护下面两个字段的**惰性初始化**。
+	//
+	// 必须是锁而不是裸 nil 判定：`WrapStorageVolume` 可被并发调用（启动期多个卷同时
+	// 装配、运行期用户并发建卷）⇒ 无锁读写在 `-race` 下直接是 DATA RACE（2026-12-13
+	// 由 `uservolume` 建卷用例实测命中）。
+	ledgerMergeMu   sync.Mutex
 	ledgerMergeLock *leader.LocalLeaderElector
 	ledgerMergeBase string
 )
@@ -51,6 +57,8 @@ func stableLedgerNodeID(host string) string {
 
 // acquireLedgerMergeLock 用本地锁串行化「旧 shard 合并」（同主机多进程只允许一个）。
 func acquireLedgerMergeLock() bool {
+	ledgerMergeMu.Lock()
+	defer ledgerMergeMu.Unlock()
 	if ledgerMergeBase == "" {
 		base, err := os.UserCacheDir()
 		if err != nil || base == "" {
