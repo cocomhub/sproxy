@@ -100,6 +100,11 @@ func NewSet(
 	if external == nil {
 		external = map[string]ExternalBackend{}
 	}
+	// pools 同样归一：`SetPool` 是运行期写入口（封装卷挂/摘池），nil map 上写会 panic
+	// （2026-12-13 实测：`NewSet(..., pools=nil, ...)` + SetPool ⇒ assignment to entry in nil map）。
+	if pools == nil {
+		pools = map[string]*quota.Pool{}
+	}
 	storageVolumes := make(map[string]StorageVolume, len(external))
 	for name, be := range external {
 		// 外部卷句柄可能是 capacity.Backend（已实现 StorageVolume）或裸 ExternalBackend
@@ -404,6 +409,9 @@ func (vs *Set) SetPool(name string, p *quota.Pool) {
 	if p == nil {
 		delete(vs.pools, name)
 		return
+	}
+	if vs.pools == nil {
+		vs.pools = map[string]*quota.Pool{}
 	}
 	vs.pools[name] = p
 }
