@@ -172,11 +172,18 @@ func stopCloudPollingAndWaitIdle(t *testing.T, page playwright.Page) {
 	if _, err := page.Evaluate(`(() => { stopCloudPolling(); return true; })()`); err != nil {
 		t.Fatalf("stopCloudPolling: %v", err)
 	}
+	// **必须用裸标识符而不是 `window.` 前缀**（2026-12-13 修 CI flake）：
+	// `app.js` 里 `_cloudTasksInFlight` 是顶层 `let`（词法绑定，**不在 window 上**）⇒
+	// `window._cloudTasksInFlight` 恒为 undefined ⇒ 该等待**立即返回 true**，等于从未生效；
+	// 于是「注入后又被在途 refreshCloudTasks 覆盖」的竞态照旧发生（CI 上表现为
+	// `TestCloudDownloadIntegrityBadge` 等用例 30s 超时、body 仍是空态）。
 	const waitIdle = `(() => {
 	  const deadline = Date.now() + 5000;
+	  const tasksBusy = () => (typeof _cloudTasksInFlight !== 'undefined') ? _cloudTasksInFlight : false;
+	  const groupsBusy = () => (typeof _cloudGroupsInFlight !== 'undefined') ? _cloudGroupsInFlight : false;
 	  return new Promise((resolve) => {
 	    const tick = () => {
-	      if (!window._cloudTasksInFlight && !window._cloudGroupsInFlight) { resolve(true); return; }
+	      if (!tasksBusy() && !groupsBusy()) { resolve(true); return; }
 	      if (Date.now() > deadline) { resolve(false); return; }
 	      setTimeout(tick, 50);
 	    };
