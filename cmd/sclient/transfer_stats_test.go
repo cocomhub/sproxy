@@ -308,3 +308,34 @@ func TestTransferStats_UnchangedCount(t *testing.T) {
 		t.Fatalf("files[].outcome 应保留：%+v", doc.Files)
 	}
 }
+
+// TestTransferStats_SkippedFiles 锁定跳过的**具体文件清单**（脚本审计「哪些没传/没下」）。
+func TestTransferStats_SkippedFiles(t *testing.T) {
+	t.Parallel()
+	st := NewTransferStats()
+	st.AddFile("ok.bin", 4, time.Millisecond)
+	st.AddSkipped("a.bin")
+	st.AddSkipped("b.bin")
+	st.Finalize()
+	if st.Skipped != 2 || len(st.SkippedFiles) != 2 {
+		t.Fatalf("跳过计数/清单不符：%d %v", st.Skipped, st.SkippedFiles)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc struct {
+		SkippedFiles []string   `json:"skipped_files"`
+		Files        []FileStat `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(doc.SkippedFiles) != 2 || doc.SkippedFiles[0] != "a.bin" {
+		t.Fatalf("skipped_files 不符：%v", doc.SkippedFiles)
+	}
+	// 跳过的文件**不**进 files[]（files 只含真正传输的条目）。
+	if len(doc.Files) != 1 || doc.Files[0].Path != "ok.bin" {
+		t.Fatalf("files 不应含跳过项：%+v", doc.Files)
+	}
+}

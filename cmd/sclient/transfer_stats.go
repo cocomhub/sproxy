@@ -30,6 +30,9 @@ type TransferStats struct {
 	FileCount int `json:"file_count"`
 	// Skipped 是 `--skip-existing` 下因目标已存在而跳过的文件数（不计入 FileCount/失败）。
 	Skipped int `json:"skipped,omitempty"`
+	// SkippedFiles 是被跳过的**具体文件**（脚本可据此审计「哪些没传/没下」）。
+	// 只记路径，不重复计入 Files（`Files` 只含真正传输过的条目）。
+	SkippedFiles []string `json:"skipped_files,omitempty"`
 	// TotalBytes 是所有文件传输的总字节数。
 	TotalBytes int64 `json:"total_bytes"`
 	// Elapsed 是整个命令的总耗时（秒）。
@@ -134,6 +137,7 @@ func (s *TransferStats) AddSkipped(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Skipped++
+	s.SkippedFiles = append(s.SkippedFiles, path)
 }
 
 // unchangedCount 统计「内容已存在、零传输」的文件数（服务端 outcome=unchanged）。

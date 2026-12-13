@@ -277,7 +277,7 @@ sclient upload --chunked --concurrency 8 large.bin
   「内容变了但 mtime 未变」（`rsync -t`/恢复备份）不会命中旧密文（否则会上传错误内容）。
 - 上传成功行带**服务端结果语义**括注：`（新建）` / `（覆盖旧文件）` / `（内容已存在，零传输）`；
   统计行对 `unchanged` 追加「| 秒传 N」，`--json` 的 `files[].outcome` 保留原值（created/replaced/unchanged）。
-- 完成后输出传输统计行：`耗时 | 速率 | 文件数 [分块成功率]`；`--json` 时输出 `stats` 对象（`file_count`/`skipped`/`total_bytes`/`elapsed_sec`/`avg_rate_bps`/`files`/`chunk_success_rate`）
+- 完成后输出传输统计行：`耗时 | 速率 | 文件数 [分块成功率]`；`--json` 时输出 `stats` 对象（`file_count`/`skipped`/`skipped_files`/`total_bytes`/`elapsed_sec`/`avg_rate_bps`/`files`/`chunk_success_rate`）；`skipped_files` 列出被 `--skip-existing` 跳过的具体文件（`files` 只含真正传输的条目）
 
 ### download
 
