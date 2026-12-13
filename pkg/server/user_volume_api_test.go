@@ -38,18 +38,32 @@ import (
 const userVolumeTestType = "user-vol-test"
 
 // fakeUserVolBackend 是测试用 ExternalBackend（内存 FS；Close 计数）。
+//
+// **必须并发安全**（2026-12-13 修 CI `-race`）：同一实例会被多路径同时触达 ——
+// `registry.BackendSchema` 为读 schema 会临时构造并 `Close`，而 `Set.Close` 也会关它；
+// 另有 `shared := &fakeUserVolBackend{}` 被多个用例复用。此前 `closed`/惰性 `fs` 无锁写
+// ⇒ `Test Heavy Server (race)` 报 DATA RACE 并连带多个无关用例失败。
 type fakeUserVolBackend struct {
+	mu     sync.Mutex
 	closed bool
 	fs     *extFS
 }
 
 func (f *fakeUserVolBackend) FS() syncpkg.FS {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.fs == nil {
 		f.fs = &extFS{files: map[string]string{}}
 	}
 	return f.fs
 }
-func (f *fakeUserVolBackend) Close() error { f.closed = true; return nil }
+
+func (f *fakeUserVolBackend) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
 
 // 注：曾在此实现 registry.UsageProvider（固定 42）验证列表填充；现卷级记账权威在
 // capacity.Backend 计数器（FS 层），测试改为经 FS 写入后断言 Usage。
@@ -175,9 +189,20 @@ func TestUserVolumeAPI_Create_InjectsOwnerIntoBackendCtx(t *testing.T) {
 	h, _ := newUserVolumeAPIHandlers(t, false)
 
 	typ := userVolOwnerProbeTypePrefix + "alice"
-	var seenOwner string
+	// **探针必须并发安全且只记录「建卷路径」的构造**（2026-12-13 修 CI `-race`）：
+	// `GET /api/backends` 的 `BackendSchemas()` 会为**每个已注册类型**构造一次后端读 schema
+	// （用 context.Background()，无 owner），并行用例触发时就会与非请求路径的构造交错。
+	// ⇒ 加锁 + 只在 owner 非空时记录，断言才不会被外来构造污染。
+	var (
+		ownerMu   sync.Mutex
+		seenOwner string
+	)
 	registry.RegisterBackend(typ, func(ctx context.Context, _ volume.Volume) (registry.ExternalBackend, error) {
-		seenOwner = secrets.OwnerFromContext(ctx)
+		if owner := secrets.OwnerFromContext(ctx); owner != "" {
+			ownerMu.Lock()
+			seenOwner = owner
+			ownerMu.Unlock()
+		}
 		return ownerProbeBackend{}, nil
 	})
 	t.Cleanup(func() { registry.UnregisterBackendForTest(typ) })
@@ -187,7 +212,10 @@ func TestUserVolumeAPI_Create_InjectsOwnerIntoBackendCtx(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if seenOwner != "alice" {
+	ownerMu.Lock()
+	gotOwner := seenOwner
+	ownerMu.Unlock()
+	if gotOwner != "alice" {
 		t.Fatalf("后端构造 ctx 中的 owner = %q, want alice（建卷路径未贯穿 owner ⇒ per-owner secret_url 不可解析）", seenOwner)
 	}
 }
