@@ -14,9 +14,9 @@ const test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, 'chain-download.js'), 'utf8');
 
 test('提交按钮接 inflightGuard（带「创建中…」文案）', () => {
-  // 包装透传 opts，默认 label 是「创建中…」（调用方仍可覆盖）。
-  assert.match(src, /window\.v2inflight\.guard\(btn, fn, opts \|\| \{ label: '创建中…' \}\)/);
-  assert.match(src, /if \(k\) \{ k\.addEventListener\('click', inflightGuard\(k, submit\)\); \}/);
+  // 2026-12-13 收敛：不再自定义包装（默认 label 移到**调用点**，那是业务策略不是能力适配）。
+  assert.match(src, /var inflightGuard = \(typeof window !== 'undefined' && window\.v2dom\)/);
+  assert.match(src, /inflightGuard\(k, submit, \{ label: '创建中…' \}\)/);
 });
 
 test('submit 必须返回 Promise（否则 guard 不会禁用按钮）', () => {

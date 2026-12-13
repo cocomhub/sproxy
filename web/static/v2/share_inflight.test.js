@@ -17,9 +17,11 @@ test('创建分享按钮接 inflightGuard（带「创建中…」文案）', () 
   assert.match(src, /inflightGuard\(el\('v2-share-create'\), createShare, \{ label: '创建中…' \}\)/);
 });
 
-test('inflightGuard 必须把 opts 透传给 v2inflight.guard', () => {
-  assert.match(src, /function inflightGuard\(btn, fn, opts\) \{/);
-  assert.match(src, /window\.v2inflight\.guard\(btn, fn, opts\)/);
+test('inflightGuard 绑定唯一实现（opts 透传在 dom.js 的委托里）', () => {
+  // 2026-12-13 收敛：视图不再自定义包装，统一绑定 `dom.inflightGuard`。
+  assert.match(src, /var inflightGuard = \(typeof window !== 'undefined' && window\.v2dom\)/);
+  const dom = fs.readFileSync(path.join(__dirname, 'dom.js'), 'utf8');
+  assert.match(dom, /I\.guard\(btn, fn, opts\)/, 'dom 的委托必须三参透传 opts');
 });
 
 test('createShare 必须返回 Promise（否则 guard 不会禁用按钮）', () => {

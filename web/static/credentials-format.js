@@ -52,11 +52,8 @@ function credAddBody(ak, owner, role) {
   return body;
 }
 
-function escHtml(s) {
-  return String(s == null ? '' : s)
-    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
+  var escHtml = (typeof window !== 'undefined' && window.sharedHtml)
+    ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { credentialsTableHtml: credentialsTableHtml, credentialsFormHtml: credentialsFormHtml, credentialsPanelHtml: credentialsPanelHtml, credAddBody: credAddBody };

@@ -179,7 +179,8 @@
       toast: window.v2toast,
       err: window.v2err,
       focusTrap: window.v2focusTrap,
-      banner: window.v2banner
+      banner: window.v2banner,
+      inflight: window.v2inflight
     });
   }
 

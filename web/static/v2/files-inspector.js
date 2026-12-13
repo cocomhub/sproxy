@@ -53,10 +53,9 @@
 
 
 
-  /** 写操作在途保护（唯一实现 v2/inflight.js）；未加载时退化为直接调用。 */
-  function inflightGuard(btn, fn, opts) {
-    return window.v2inflight ? window.v2inflight.guard(btn, fn, opts) : fn;
-  }
+  // inflightGuard：唯一实现 `v2/inflight.js`；缺库容错统一在 `v2/dom.js`（本文件不再各写一份）。
+  var inflightGuard = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.inflightGuard
+    : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
   /** DOM 小工具：唯一实现在 v2/dom.js（`el` 在 22 个视图里各写过一份）。 */
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function (id) { return document.getElementById(id); };

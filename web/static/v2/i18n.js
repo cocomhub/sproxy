@@ -977,6 +977,9 @@
     // 实测（2026-12-12）：这些**拼接句**在英文模式下原样残留中文。
     "{{n}} / {{total}} 项（卷 {{vol}}）": "{{n}} / {{total}} items (volume {{vol}})",
     "{{n}} 项": "{{n}} items",
+    "已重命名 {{n}} 项": "Renamed {{n}} items",
+    "重命名 {{ok}}/{{total}} 项成功，{{n}} 项失败": "Renamed {{ok}}/{{total}}; {{n}} failed",
+    "；另有 {{n}} 项": "; {{n}} more",
     "落盘 {{n}} 次（峰值 {{peak}}，快照 {{snap}} 次 / 峰值 {{snapPeak}}）": "Flushed {{n}}× (peak {{peak}}); snapshots {{snap}}× (peak {{snapPeak}})",
     "淘汰 {{rounds}} 轮 / {{entries}} 条（峰值 {{peak}}）": "Evicted {{rounds}} rounds / {{entries}} entries (peak {{peak}})",
     "{{base}}（不可用）": "{{base}} (unavailable)",

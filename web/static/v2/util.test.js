@@ -48,5 +48,6 @@ test('configure 忽略空值（不会把已有依赖清成 null）', () => {
 });
 
 test('LEGACY 表是唯一的事实源（新增依赖必须登记）', () => {
-  assert.deepStrictEqual(Object.keys(util.LEGACY).sort(), ['banner', 'err', 'focusTrap', 'toast']);
+  // 2026-12-13：新增 `inflight`（dom 的 inflightGuard 委托经 dep 取，不直连其它工具全局）。
+  assert.deepStrictEqual(Object.keys(util.LEGACY).sort(), ['banner', 'err', 'focusTrap', 'inflight', 'toast']);
 });

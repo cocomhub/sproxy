@@ -40,7 +40,8 @@
     toast: 'v2toast',
     err: 'v2err',
     focusTrap: 'v2focusTrap',
-    banner: 'v2banner'
+    banner: 'v2banner',
+    inflight: 'v2inflight'
   };
 
   /**

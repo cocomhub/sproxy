@@ -28,16 +28,25 @@ test('不存在 2 参的 inflightGuard 本地包装（会丢 opts）', () => {
   assert.deepEqual(bad, [], '这些文件里的 inflightGuard 只收 2 个参数，opts.label 会被丢掉');
 });
 
-test('每个包装都把 opts 传给唯一实现', () => {
-  let wrappers = 0;
+test('视图不再自定义 inflightGuard（统一绑定 dom 的委托，opts 天然透传）', () => {
+  const bad = [];
+  for (const f of FILES) {
+    // dom.js 是**容错委托的落点**（唯一实现仍然在 inflight.js）。
+    if (f === 'dom.js') { continue; }
+    const src = fs.readFileSync(path.join(DIR, f), 'utf8');
+    if (/function inflightGuard\(/.test(src)) { bad.push(f); }
+  }
+  assert.deepEqual(bad, [], '这些文件仍自定义 inflightGuard（应绑定 window.v2dom.inflightGuard）');
+  // 委托本身必须三参透传 opts（`guard(btn, fn, opts)`），否则 label 仍会被丢掉。
+  const dom = fs.readFileSync(path.join(DIR, 'dom.js'), 'utf8');
+  assert.match(dom, /function inflightGuard\(btn, fn, opts\) \{/);
+  assert.match(dom, /I\.guard\(btn, fn, opts\)/);
+  // 视图侧绑定必须带 require 兜底（node 单测会 require 这些文件）。
+  let binds = 0;
   for (const f of FILES) {
     const src = fs.readFileSync(path.join(DIR, f), 'utf8');
-    const re = /function inflightGuard\(btn, fn(, opts)?\)\s*\{[\s\S]*?\n  \}/g;
-    let m;
-    while ((m = re.exec(src))) {
-      wrappers++;
-      assert.match(m[0], /v2inflight\.guard\(btn, fn, opts/, `${f} 的包装没有透传 opts`);
-    }
+    const n = (src.match(/var inflightGuard = \(typeof window !== 'undefined' && window\.v2dom\)/g) || []).length;
+    binds += n;
   }
-  assert.ok(wrappers >= 6, `应有至少 6 处包装（含 3 参的 console/files-inspector），实际 ${wrappers}`);
+  assert.ok(binds >= 6, `应有 ≥6 个视图绑定 dom.inflightGuard，实际 ${binds}`);
 });

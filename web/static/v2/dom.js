@@ -472,6 +472,20 @@
   }
 
   /**
+   * inflightGuard 写操作在途保护（唯一实现 `v2/inflight.js`）。
+   *
+   * 为什么放在 dom：9 个视图都写过同一行「有 v2inflight 就用 guard，否则直接执行 fn」——
+   * 容错策略只该有一处，否则「未装配时是否仍执行」会各自漂移。
+   */
+  function inflightGuard(btn, fn, opts) {
+    // 经工具层依赖取（L0b：工具之间不得直连其它工具全局；与 `bannerOf` 同一款）。
+    var U = (typeof window !== 'undefined') ? window.v2util : null;
+    var I = (U && U.dep) ? U.dep('inflight') : null;
+    if (I && I.guard) { return I.guard(btn, fn, opts); }
+    return fn();
+  }
+
+  /**
    * tp 整句模板 + 命名占位符（**唯一实现**）。
    *
    * 为什么收敛（2026-12-13）：`config-console.tp` / `trash.tpText` / `cache-pools.cacheTp`
@@ -494,7 +508,7 @@
     if (live) { live.textContent = String(text == null ? '' : text); }
   }
 
-  return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate, tp: tp,
+  return { announce: announce, el: el, sel: sel, all: all, enc: enc, pct: pct, bannerOf: bannerOf, emptyGate: emptyGate, tp: tp, inflightGuard: inflightGuard,
     rowFocusKey: rowFocusKey, setRowFocus: setRowFocus,
     captureRowFocus: captureRowFocus, restoreRowFocus: restoreRowFocus,
     showTableLoading: showTableLoading, clearTableBody: clearTableBody, loadingState: loadingState,

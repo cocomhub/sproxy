@@ -58,11 +58,8 @@ function isSecretHex(value) {
   return /^[0-9a-f]{64}$/.test(value);
 }
 
-function escHtml(s) {
-  return String(s == null ? '' : s)
-    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
+  var escHtml = (typeof window !== 'undefined' && window.sharedHtml)
+    ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {

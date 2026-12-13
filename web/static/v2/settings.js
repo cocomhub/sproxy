@@ -49,7 +49,8 @@
   var banner = (typeof window !== 'undefined' && window.v2banner) ?
     window.v2banner.bind('v2-set-state') : function () {};
 
-  function toast(kind, msg, tech) { if (window.v2toast) { window.v2toast(kind, msg, tech); } }
+  // toast：唯一实现 `v2/toast.js`（`window.v2toast`）；未装配时静默放行（不伪造结果）。
+  var toast = (typeof window !== 'undefined' && window.v2toast) ? window.v2toast : function () {};
 
   function fillCreds() {
     var c = creds.loadCreds(window.sessionStorage);
@@ -74,9 +75,9 @@
   // **必须透传 opts**：本地 2 参包装会把 `{ label: '处理中…' }` 静默丢掉，
   // 于是按钮只变灰、文案不变（实测：卷「刷新」按钮忙碌时仍显示「刷新」，
   // 用户以为没反应 ⇒ 连点 ⇒ 重复全量重扫）。这里直接委托唯一实现。
-  function inflightGuard(btn, fn, opts) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
-  }
+  // inflightGuard：唯一实现 `v2/inflight.js`；缺库容错统一在 `v2/dom.js`（本文件不再各写一份）。
+  var inflightGuard = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.inflightGuard
+    : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
   function saveCreds() {
     var ak = (el('v2-set-ak') || {}).value || '';

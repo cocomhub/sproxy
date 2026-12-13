@@ -73,3 +73,28 @@ test('isHeaderSafe：控制字符/Latin-1 之外都判不安全', () => {
   assert.strictEqual(m.isHeaderSafe('emoji🎬.txt'), false);
   assert.strictEqual(m.isHeaderSafe('ab'), false, '控制字符不安全');
 });
+
+test('batchFailSummary：部分失败要给出「哪几项 + 原因」', () => {
+  const one = m.batchFailSummary([
+    { filename: 'a.txt', success: true },
+    { filename: 'pre-a.txt', success: false, message: '目标已存在' },
+  ]);
+  assert.strictEqual(one.total, 2);
+  assert.strictEqual(one.ok, 1);
+  assert.deepStrictEqual(one.failed, ['pre-a.txt（目标已存在）']);
+  assert.strictEqual(one.more, 0);
+
+  const many = m.batchFailSummary([
+    { filename: 'x', success: false, message: 'e1' },
+    { filename: 'y', success: false, message: 'e2' },
+    { filename: 'z', success: false, message: 'e3' },
+    { filename: 'w', success: false, message: 'e4' },
+  ], 2);
+  assert.deepStrictEqual(many.failed, ['x（e1）', 'y（e2）']);
+  assert.strictEqual(many.more, 2, '其余项折算成「另有 N 项」');
+
+  // 缺字段时不崩：filename/message 都可空
+  const empty = m.batchFailSummary([{ success: false }]);
+  assert.deepStrictEqual(empty.failed, ['?（失败）']);
+  assert.deepStrictEqual(m.batchFailSummary(null), { total: 0, ok: 0, failed: [], more: 0 });
+});
