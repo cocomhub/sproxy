@@ -1,0 +1,117 @@
+// Copyright 2026 The Cocomhub Authors. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package uservolume
+
+// redact_extra_test.go 覆盖卷 Extra 的**凭据脱敏**（`redactVolumeExtra` /
+// `isSensitiveVolumeKey` 此前 0%）。
+//
+// 这是防御纵深：即使 store 未启用加密（旧装配 / masterKey 为 nil），列表与详情接口也
+// **不得**把凭据回传给客户端。判据是「键名形态」而非固定清单：
+//   - 精确命中：bduss / stoken / ptoken / cookies / access_key_secret / secret_key /
+//     access_key / client_secret / password / token；
+//   - 子串命中：含 secret / password / bduss / stoken / access_key 的任意键（覆盖后端
+//     自定义字段，如 `my_access_key`、`baidu_bduss_v2`）；
+//   - 大小写不敏感（`BDUSS` / `Access-Key` 同样必须剔除）；
+//   - **配置键必须保留**（root / local_root / binary_path / capacity…）：过度脱敏会让
+//     建卷表单回填不出参数，用户以为配置丢了。
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// TestRedactVolumeExtra_RemovesCredentials：凭据类键全部剔除，配置键全部保留。
+func TestRedactVolumeExtra_RemovesCredentials(t *testing.T) {
+	t.Parallel()
+	in := map[string]any{
+		"bduss":             "should-be-removed",
+		"stoken":            "x",
+		"cookies":           "y",
+		"access_key_secret": "z",
+		"client_secret":     "w",
+		"password":          "p",
+		"token":             "t",
+		"own_secret_field":  "s",          // 子串命中
+		"my_access_key":     "k",          // 子串命中
+		"baidu_bduss_v2":    "b",          // 子串命中
+		"root":              "/data",      // 配置键：保留
+		"local_root":        "/local",     // 配置键：保留
+		"binary_path":       "/usr/bin/x", // 配置键：保留
+		"capacity":          int64(1024),  // 配置键：保留
+		"erasure":           true,         // 配置键：保留
+	}
+	out := redactVolumeExtra(in)
+
+	for _, k := range []string{"bduss", "stoken", "cookies", "access_key_secret",
+		"client_secret", "password", "token", "own_secret_field", "my_access_key", "baidu_bduss_v2"} {
+		if _, leaked := out[k]; leaked {
+			t.Fatalf("凭据键 %q 必须被剔除（回显即泄露）", k)
+		}
+	}
+	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure"} {
+		if _, kept := out[k]; !kept {
+			t.Fatalf("配置键 %q 必须保留（否则表单回填不出参数）", k)
+		}
+	}
+	// 原 map 不得被就地修改（调用方可能还要用它做别的判断）。
+	if _, still := in["bduss"]; !still {
+		t.Fatal("脱敏不得就地修改入参 map")
+	}
+}
+
+// TestRedactVolumeExtra_EmptyPassThrough：空 / nil ⇒ 原样返回（不额外分配）。
+func TestRedactVolumeExtra_EmptyPassThrough(t *testing.T) {
+	t.Parallel()
+	if got := redactVolumeExtra(nil); got != nil {
+		t.Fatalf("nil 应原样返回 nil，got %v", got)
+	}
+	empty := map[string]any{}
+	if got := redactVolumeExtra(empty); len(got) != 0 {
+		t.Fatalf("空 map 应原样返回，got %v", got)
+	}
+}
+
+// TestIsSensitiveVolumeKey_CaseInsensitive：大小写 / 分隔符变体都必须判为敏感。
+func TestIsSensitiveVolumeKey_CaseInsensitive(t *testing.T) {
+	t.Parallel()
+	for _, k := range []string{"BDUSS", "Access-Key", "ACCESS_KEY_SECRET", "Client-Secret",
+		"PassWord", "TOKEN", "xSTOKENx", "baidu.bduss", "access key"} {
+		if !isSensitiveVolumeKey(k) {
+			t.Fatalf("%q 必须判为敏感（大小写/分隔符不得绕过）", k)
+		}
+	}
+	for _, k := range []string{"root", "local_root", "binary_path", "capacity", "erasure",
+		"upload_core", "chunk_size"} {
+		if isSensitiveVolumeKey(k) {
+			t.Fatalf("%q 是配置键，不得判为敏感（否则表单回填不出参数）", k)
+		}
+	}
+}
+
+// TestRedactVolumeExtra_JSONNeverCarriesSecret：整条回包序列化后**不得出现**凭据值。
+//
+// 这是最终判据：即使有人新增了敏感键但忘了加清单，只要键名含 secret/password/access_key
+// 也会被剔除；该用例守住「序列化后看不到凭据值」这一可观测事实。
+func TestRedactVolumeExtra_JSONNeverCarriesSecret(t *testing.T) {
+	t.Parallel()
+	const secretValue = "SUPER-SECRET-VALUE-001"
+	in := map[string]any{
+		"bduss":            secretValue,
+		"nested_secret":    secretValue,
+		"client_password":  secretValue,
+		"third_access_key": secretValue,
+		"root":             "/data",
+	}
+	b, err := json.Marshal(redactVolumeExtra(in))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(b), secretValue) {
+		t.Fatalf("序列化结果不得包含凭据值，got %s", b)
+	}
+	if !strings.Contains(string(b), "/data") {
+		t.Fatalf("配置值必须仍在回包里，got %s", b)
+	}
+}
