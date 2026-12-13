@@ -74,6 +74,10 @@ type RelayStreamHandler struct {
 	forwarder *federation.FederationForwarder
 	// metrics 记录中继建链（含 e2e 标签；nil 安全）。
 	metrics *metrics.Metrics
+	// dialResultTimeout 是等待叶子拨号结果帧的时限（默认 relayStreamDialResultTimeout）。
+	// 做成**实例字段**（构造期赋值）而非包级可变量：测试需要注入短时限来验证
+	// 「超时 ⇒ 504」分支，而包级 seam 会在并发用例间互相篡改（AGENTS 7b）。
+	dialResultTimeout time.Duration
 }
 
 // NewRelayStreamHandler 创建流中继处理器。
@@ -96,7 +100,8 @@ func New(rt *hub.MeshRouteTable, logger *slog.Logger) *RelayStreamHandler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &RelayStreamHandler{routeTable: rt, logger: logger, idleTimeout: relayStreamIdleTimeout}
+	return &RelayStreamHandler{routeTable: rt, logger: logger, idleTimeout: relayStreamIdleTimeout,
+		dialResultTimeout: relayStreamDialResultTimeout}
 }
 
 // SetMetrics 注入指标记录器（nil = 不记录）。
@@ -308,7 +313,7 @@ func (h *RelayStreamHandler) openRelayStream(w http.ResponseWriter, r *http.Requ
 	// Open 受 relayStreamDialResultTimeout 约束：目标叶子若「已注册但不读」其底层
 	// 传输写阻塞（TCP 传输 Send 同步写、持锁最长 60s），Open 也能在有限时间内失败
 	// 回 502，而非静默挂起（WS 的 Send 异步入队不受此影响，超时仅兜底）。
-	openCtx, openCancel := context.WithTimeout(r.Context(), relayStreamDialResultTimeout)
+	openCtx, openCancel := context.WithTimeout(r.Context(), h.dialResultTimeoutOrDefault())
 	defer openCancel()
 	stream, err := targetMux.Open(openCtx)
 	if err != nil {
@@ -330,6 +335,14 @@ func (h *RelayStreamHandler) openRelayStream(w http.ResponseWriter, r *http.Requ
 		return nil, false
 	}
 	return stream, true
+}
+
+// dialResultTimeoutOrDefault 返回生效的拨号结果时限（零值 ⇒ 内置默认）。
+func (h *RelayStreamHandler) dialResultTimeoutOrDefault() time.Duration {
+	if h.dialResultTimeout > 0 {
+		return h.dialResultTimeout
+	}
+	return relayStreamDialResultTimeout
 }
 
 // awaitRelayDialResult 带超时读叶子拨号结果帧（I27），返回是否继续（true=数据面就绪）。
@@ -361,7 +374,7 @@ func (h *RelayStreamHandler) awaitRelayDialResult(w http.ResponseWriter, r *http
 		h.logger.Warn("读叶子拨号结果失败", "target", req.Target, "error", rerr)
 		http.Error(w, fmt.Sprintf("读取拨号结果失败: %v", rerr), http.StatusBadGateway)
 		return false
-	case <-time.After(relayStreamDialResultTimeout):
+	case <-time.After(h.dialResultTimeoutOrDefault()):
 		_ = stream.Abort()
 		h.logger.Warn("等待叶子拨号结果超时", "target", req.Target, "addr", req.Addr)
 		http.Error(w, "等待叶子拨号结果超时", http.StatusGatewayTimeout)
