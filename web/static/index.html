@@ -231,7 +231,9 @@
     </div>
     <div id="login-panel">
       <!-- FF1：AK/动态码输入框外包一层 form，Enter 触发提交（键盘可访问性） -->
-      <form id="login-form" onsubmit="return false;">
+      <!-- 不写内联 onsubmit：CSP `script-src 'self'` 会拦掉（控制台每次刷一条 error），
+               且 login.js 已用 addEventListener('submit') + preventDefault 处理 Enter 提交。 -->
+      <form id="login-form">
         <div style="margin-bottom:12px;">
           <label for="login-owner" style="display:block;margin-bottom:4px;font-size:13px;color:var(--text-secondary);">用户名（owner）或 AccessKey（二选一）</label>
           <input type="text" id="login-owner" placeholder="输入用户名（owner）登录..." aria-label="登录用户名" style="width:100%;padding:8px;border:1px solid var(--border-input);border-radius:4px;font-size:14px;box-sizing:border-box;">
@@ -278,6 +280,8 @@
   </div>
 </div>
 
+<!-- 转义唯一实现：所有会拼 HTML 的脚本都依赖它 ⇒ 必须最先加载。 -->
+<script src="shared/html.js"></script>
 <script src="sclient/sha256.js"></script>
 <script src="sclient/crypto.js"></script>
 <script src="sclient/sig.js"></script>

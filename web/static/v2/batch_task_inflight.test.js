@@ -21,7 +21,9 @@ test('两个批量按钮都接 inflightGuard（带处理中文案）', () => {
 });
 
 test('inflightGuard 透传 opts；batchTasks 返回 Promise', () => {
-  assert.match(src, /function inflightGuard\(btn, fn, opts\) \{/);
-  assert.match(src, /window\.v2inflight\.guard\(btn, fn, opts\)/);
+  // 2026-12-13 收敛：视图不再自定义包装，统一绑定 `dom.inflightGuard`（opts 透传在 dom 里）。
+  assert.match(src, /var inflightGuard = \(typeof window !== 'undefined' && window\.v2dom\)/);
+  const dom = fs.readFileSync(path.join(__dirname, 'dom.js'), 'utf8');
+  assert.match(dom, /window\.v2inflight\.guard\(btn, fn, opts\)|I\.guard\(btn, fn, opts\)/);
   assert.match(src, /return resolveSelectedTasks\(\)\.then\(function \(all\) \{\s*\n\s*return runBatchTasks\(kind, all\);/);
 });

@@ -45,11 +45,8 @@ function sclientCryptoBytesToHex(u8) {
   throw new Error('sclientCrypto 不可用');
 }
 
-// HTML 转义（局部辅助；不重名 appRender.escHtml）。
-function htmlEsc(s) {
-  return String(s == null ? '' : s)
-    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-}
+var htmlEsc = (typeof window !== 'undefined' && window.sharedHtml)
+  ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
 // Node 单测导出（浏览器中这些函数本身是脚本级全局，无需该分支）。
 if (typeof module === 'object' && module.exports) {

@@ -89,6 +89,30 @@
     return { ok: true, name: segs.join('/') };
   }
 
+  /**
+   * batchFailSummary 汇总批量操作的**逐项**结果：成功数 / 总数 / 失败清单。
+   *
+   * 为什么要说清「哪几项、为什么」：此前只 toast 「重命名成功 1/2」——
+   * 用户知道有一项没过，却不知道是哪一项、什么原因（2026-12-13 实测）。
+   *
+   * @param {Array<{filename?:string, success?:boolean, message?:string}>} results
+   * @param {number} [max] 气泡里最多列几条（其余折算成「另有 N 项」，完整清单进 title）
+   * @returns {{total:number, ok:number, failed:string[], more:number}}
+   */
+  function batchFailSummary(results, max) {
+    var list = Array.isArray(results) ? results : [];
+    var ok = 0;
+    var failed = [];
+    list.forEach(function (r) {
+      if (r && r.success) { ok += 1; return; }
+      var name = (r && r.filename) || '?';
+      var why = (r && r.message) || '失败';
+      failed.push(name + '（' + why + '）');
+    });
+    var cap = Number(max) > 0 ? Number(max) : 3;
+    return { total: list.length, ok: ok, failed: failed.slice(0, cap), more: Math.max(0, failed.length - cap) };
+  }
+
   /** 选择集合 → 待删除路径列表（保持稳定顺序，去重）。 */
   function selectedPaths(names) {
     var seen = Object.create(null);
@@ -106,6 +130,7 @@
     validateName: validateName,
     validateRelativePath: validateRelativePath,
     uploadHeaders: uploadHeaders,
+    batchFailSummary: batchFailSummary,
     isHeaderSafe: isHeaderSafe,
     checksumHeader: checksumHeader,
     selectedPaths: selectedPaths

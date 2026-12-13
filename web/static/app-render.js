@@ -37,9 +37,8 @@
 
   // ---- 基础工具（纯） ----
 
-  function escHtml(s) {
-    return String(s == null ? '' : s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  }
+  var escHtml = (typeof window !== 'undefined' && window.sharedHtml)
+    ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
   // 统一大小格式化：既有 formatSize 与 formatBytes 两份不同实现，合并为一个（GB 档）。
   // <1KB → "N B"；<1MB → KB；<1GB → MB；否则 GB；null/undefined → "-"。

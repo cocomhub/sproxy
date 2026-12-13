@@ -22,9 +22,8 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  function escHtml(s) {
-    return String(s == null ? '' : s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  }
+  var escHtml = (typeof window !== 'undefined' && window.sharedHtml)
+    ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
   // formatSize 与 app-render.formatSize 同语义（GB 档）：<1KB → "N B"，<1MB → KB，
   // <1GB → MB，否则 GB。

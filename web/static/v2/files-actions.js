@@ -28,10 +28,15 @@
    * 现由 `v2/toast.js` 统一提供（失败常驻 + 手动关闭 + 同文案合并 + 条数上限）。
    * 本文件不再自建实现，只在未加载时兜底放行（避免写操作按钮变成静默失败）。
    */
-  function toast(kind, msg, tech) {
-    if (typeof window.v2toastShow === 'function') { window.v2toastShow(kind, msg, tech); return; }
-    if (window.console && window.console.warn) { window.console.warn('[v2toast 未装配]', kind, msg); }
-  }
+  // toast：唯一实现 `v2/toast.js`。未装配时**响亮失败**（console.warn），
+  // 避免写操作按钮变成静默失败（与本文件 errText 的「不得伪造结果」同一纪律）。
+  var toast = (typeof window !== 'undefined' && window.v2toastShow)
+    ? window.v2toastShow
+    : function (kind, msg) { if (window.console && window.console.warn) { window.console.warn('[v2toast 未装配]', kind, msg); } };
+
+  // 模板替换：唯一实现 `v2/dom.js`（`tp`）；node 单测走 require。
+  var tpText = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.tp
+    : (typeof require === 'function' ? require('./dom.js').tp : function (tpl) { return String(tpl == null ? '' : tpl); });
 
   var api = window.v2api;
   function T(k) { return (window.v2i18n ? window.v2i18n.t(k) : k); }
@@ -777,7 +782,9 @@
       };
       if (!pre && !suf) { showErr('请填写前缀或后缀（两者不能同时为空）'); return; }
       showErr('');
-      var ops = items.map(function (it) {
+      // 注意：**不要用 `ops` 做局部名** —— 它会遮蔽模块级 `ops`（`window.v2ops`），
+      // 下方 `ops.batchFailSummary(...)` 就会变成「数组没有该方法」（2026-12-13 实测踩到）。
+      var opList = items.map(function (it) {
         return {
           from: it.rel,
           to: relOf(pre + it.name + suf),
@@ -786,12 +793,21 @@
       });
       close();
       api.json('POST', '/api/batch/rename', {
-        body: new TextEncoder().encode(JSON.stringify({ operations: ops })),
+        body: new TextEncoder().encode(JSON.stringify({ operations: opList })),
         contentType: 'application/json'
       }).then(function (body) {
         var results = (body && body.results) || [];
-        var okN = results.filter(function (r) { return r.success; }).length;
-        toast(okN === results.length ? 'ok' : 'warn', '重命名成功 ' + okN + '/' + results.length);
+        // 逐项汇总（纯函数在 files-ops.batchFailSummary）：**部分失败必须说清哪几项、为什么**。
+        var sum = ops.batchFailSummary(results, 3);
+        if (!sum.failed.length) {
+          toast('ok', tpText('已重命名 {{n}} 项', { n: sum.total }));
+        } else {
+          var head = sum.failed.join('；') + (sum.more ? tpText('；另有 {{n}} 项', { n: sum.more }) : '');
+          toast('warn',
+            tpText('重命名 {{ok}}/{{total}} 项成功，{{n}} 项失败',
+              { ok: sum.ok, total: sum.total, n: sum.ok === sum.total ? 0 : sum.total - sum.ok }),
+            head);
+        }
         if (view()) { view().load(); }
       }).catch(function (e) { toast('bad', T('toast.batchRenameFailed') + (e.message || e)); });
     });

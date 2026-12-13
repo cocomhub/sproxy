@@ -1189,6 +1189,9 @@
 <script src="copy.js"></script>
 <script src="../sclient/crypto.js"></script>
 <script src="../sclient/sig.js"></script>
+<!-- HTML 转义唯一实现：v2 也加载了若干旧版共享脚本（cloud-tasks/cache-pools/issues…），
+     它们依赖 `window.sharedHtml.esc` ⇒ 必须与 format.js 同批、且在那些脚本之前。 -->
+<script src="../shared/html.js"></script>
 <script src="../shared/format.js"></script>
   <script src="../shared/csv.js"></script>
 <script src="../shared/creds.js"></script>

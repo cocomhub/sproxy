@@ -22,9 +22,9 @@
       : { stale: function () { return false; } };
   }
 
-  function inflightGuard(btn, fn, opts) {
-    return (typeof window !== 'undefined' && window.v2inflight) ? window.v2inflight.guard(btn, fn, opts) : fn;
-  }
+  // inflightGuard：唯一实现 `v2/inflight.js`；缺库容错统一在 `v2/dom.js`（本文件不再各写一份）。
+  var inflightGuard = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.inflightGuard
+    : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
   var api = window.v2api, fmt = window.sharedFormat;
   if (!api || !fmt) { return; }

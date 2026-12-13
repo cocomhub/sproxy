@@ -28,9 +28,8 @@
   var DEGRADED_THRESHOLD = 5;  // 失败率 ≥ 5% 即 degraded
 
   // escHtml 转义（与 user-volumes.js 同实现，模块内聚）。
-  function escHtml(s) {
-    return String(s == null ? '' : s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  }
+  var escHtml = (typeof window !== 'undefined' && window.sharedHtml)
+    ? window.sharedHtml.esc : require('./shared/html.js').esc;
 
   // ---- /metrics 文本解析（纯）----
 
