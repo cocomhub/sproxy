@@ -414,3 +414,42 @@ func TestSkipSingleStatsShape(t *testing.T) {
 		t.Fatalf("跳过统计口径不符：%v", doc)
 	}
 }
+
+// TestValidateSkipExisting_RejectsRange 锁定「`--skip-existing` 与区间下载互斥」。
+//
+// 语义冲突（真机推演）：区间只取片段，而跳过判据是「本地 == 远端**整文件**大小」——
+// 恰好相等 ⇒ 用户拿不到区间；不相等 ⇒ 区间结果覆盖成本地片段（丢掉原文件）。
+func TestValidateSkipExisting_RejectsRange(t *testing.T) {
+	t.Parallel()
+	newCmd := func(setup func(c *cobra.Command)) *cobra.Command {
+		c := &cobra.Command{}
+		c.Flags().Bool("skip-existing", true, "")
+		c.Flags().Bool("recursive", false, "")
+		c.Flags().Bool("decrypt", false, "")
+		c.Flags().Bool("chunked", false, "")
+		c.Flags().Bool(flagWithMeta, false, "")
+		c.Flags().String(flagDownloadManifest, "", "")
+		c.Flags().String("e2ee-key", "", "")
+		c.Flags().Int64("offset", 0, "")
+		c.Flags().Int64("length", 0, "")
+		c.Flags().Int64("chunk-size", 0, "")
+		c.Flags().Int("concurrency", 0, "")
+		if setup != nil {
+			setup(c)
+		}
+		return c
+	}
+	for _, set := range []func(*cobra.Command){
+		func(c *cobra.Command) { _ = c.Flags().Set("offset", "100") },
+		func(c *cobra.Command) { _ = c.Flags().Set("length", "200") },
+	} {
+		err := validateDownloadFlagCombos(newCmd(set))
+		if err == nil || !strings.Contains(err.Error(), "offset") {
+			t.Fatalf("区间 + --skip-existing 应被拒绝：%v", err)
+		}
+	}
+	// 都不设 ⇒ 通过。
+	if err := validateDownloadFlagCombos(newCmd(nil)); err != nil {
+		t.Fatalf("普通单文件应通过：%v", err)
+	}
+}
