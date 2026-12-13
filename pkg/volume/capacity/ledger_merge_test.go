@@ -6,6 +6,8 @@ package capacity
 import (
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -29,7 +31,9 @@ func TestMergeLegacyShards_FoldsDeadHostShard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := host + "-999999"
+	// PID 必须**保证不存在**：此前硬编码 999999，CI runner 上该 PID 真实存在时
+	// `processAlive` 判活 ⇒ 分片不被收集 ⇒ 「旧 shard 应被删除」红（2026-12-13 实测）。
+	old := host + "-" + deadPID(t)
 	oldShard := ledgerShardPrefix + old + ledgerShardSuffix
 	oldSnap := ledgerSnapPrefix + old
 	if err := st.writeAtomic(oldShard, []byte("10\n")); err != nil {
@@ -98,4 +102,24 @@ func TestMergeJournal_SkipsOldShardsWithoutDoubleCount(t *testing.T) {
 	if !ok || got != 15 {
 		t.Fatalf("Total = %d ok=%v, want 15（旧分片应跳过、只加日志 total）", got, ok)
 	}
+}
+
+// deadPID 返回一个**当前不存在**的 PID（Linux）。
+//
+// 优先级：`/proc/sys/kernel/pid_max`（内核只在 < pid_max 范围内分配 ⇒ pid_max 本身
+// 永不存活）；读不到时从 4194303 向下探测 `/proc/<pid>` 直到不存在。
+func deadPID(t *testing.T) string {
+	t.Helper()
+	if b, err := os.ReadFile("/proc/sys/kernel/pid_max"); err == nil {
+		if n, cerr := strconv.Atoi(strings.TrimSpace(string(b))); cerr == nil && n > 1 {
+			return strconv.Itoa(n)
+		}
+	}
+	for pid := 4194303; pid > 1024; pid-- {
+		if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); err != nil {
+			return strconv.Itoa(pid)
+		}
+	}
+	t.Fatal("找不到可用的「不存在 PID」用于夹具（/proc 探测失败）")
+	return ""
 }
