@@ -653,7 +653,10 @@
     if (dom && dom.focusRegion && title) { dom.focusRegion(title); }
   }
 
-  if (typeof window !== 'undefined') { window.addEventListener('hashchange', onRouteAway); }
+  // 路由变化监听走唯一实现（`v2dom.onRouteAway`）：每处各自 addEventListener('hashchange')
+  // 会让「算不算换了路由」的判定漂移（2026-12-13 收敛）。
+  var dAway = (typeof window !== 'undefined') ? window.v2dom : null;
+  if (dAway && dAway.onRouteAway) { dAway.onRouteAway(onRouteAway); }
 
   window.v2inspector = { open: open, close: close, parseShareMax: parseShareMax };
 

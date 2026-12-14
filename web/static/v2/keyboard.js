@@ -669,6 +669,11 @@
         b.addEventListener('click', function () { toggleHelp(false); });
       });
     }
+    // 命令面板也必须跟路由：关闭后切路由会**留在新页面上**（2026-12-13 实测）。
+    var dAway = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (dAway && dAway.onRouteAway) {
+      dAway.onRouteAway(function () { if (palette.open) { closePalette(); } });
+    }
     document.addEventListener('keydown', onKeyDown);
   }
 

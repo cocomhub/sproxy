@@ -21,8 +21,8 @@ test('v2confirm：danger ⇒ 聚焦取消，普通 ⇒ 聚焦确定', () => {
 
 test('v2confirm：Enter 必须尊重当前焦点（焦点在取消 ⇒ 取消）', () => {
   const src = read('confirm.js');
-  assert.match(src, /if \(cancelEl && d\.activeElement === cancelEl\) \{ return; \}/,
-    '焦点在「取消」时不得 submit');
+  assert.match(src, /if \(cancelEl && document\.activeElement === cancelEl\) \{ return; \}/,
+    '焦点在「取消」时不得 submit（必须用 document.activeElement；`d` 未声明会抛 ReferenceError）');
 });
 
 test('openDialog：danger ⇒ 聚焦取消', () => {

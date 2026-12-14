@@ -441,6 +441,20 @@
     // 隧道开关同样标脏（此前它连父容器都没标：未改动也能点保存 ⇒ 虚假「已保存」）。
     var tcb = el('v2-set-tunnel');
     if (tcb) { tcb.addEventListener('change', function () { tunnelEdits.mark(); syncTunnelSave(); }); }
+    // 离开路由时关闭设置面板（与抽屉同一策略：显式导航不弹框打断，但未保存修改要告知）。
+    // 此前它和命令面板一样会**留在新页面上**（2026-12-13 实测）。
+    var dAway = (typeof window !== 'undefined') ? window.v2dom : null;
+    if (dAway && dAway.onRouteAway) {
+      dAway.onRouteAway(function () {
+        var box = el('v2-settings');
+        if (!box || box.hidden) { return; }
+        var lost = prefsEdits.dirty() || tunnelEdits.dirty() || prefsChanged();
+        close(true);
+        if (lost && window.v2toast) {
+          window.v2toast('warn', '已关闭设置面板；未保存的修改已丢弃');
+        }
+      });
+    }
     // 只在**面板打开时**响应 Esc（此前无条件调用 close()：焦点/事件语义都含糊）。
     document.addEventListener('keydown', function (e) {
       var box = el('v2-settings');

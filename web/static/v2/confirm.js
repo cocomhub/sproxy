@@ -70,6 +70,14 @@
       if (busy) { return; }
       if (act === 'cancel' || e.target === box) { close(null); }
     });
+    // 路由离开 ⇒ 关闭确认框（视作取消）：否则框会盖在新页面上、Enter 还会触发旧动作。
+    // L1 工具取依赖必须经装配器（不能直连 `window.v2dom`）。
+    var D = (typeof window !== 'undefined' && window.v2util && window.v2util.dep) ? window.v2util.dep('dom') : null;
+    if (D && D.onRouteAway) {
+      D.onRouteAway(function () {
+        if (!box.hidden && !busy) { close(null); }
+      });
+    }
     document.addEventListener('keydown', function (e) {
       if (box.hidden) { return; }
       if (e.key === 'Escape') {
@@ -83,7 +91,7 @@
       // 焦点在取消 ⇒ 交回按钮原生点击（= 取消）；焦点在确定/输入框 ⇒ 正常的提交。
       if (e.key === 'Enter' && !e.shiftKey) {
         var cancelEl = box.querySelector('[data-act=cancel]');
-        if (cancelEl && d.activeElement === cancelEl) { return; }
+        if (cancelEl && document.activeElement === cancelEl) { return; }
         e.preventDefault();
         submit();
       }
