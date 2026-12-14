@@ -128,7 +128,35 @@
     var d = domainOf(section) || 'console';
     if (d === 'transfer') { return '#/transfer' + taskParams(); }
     var tail = (section === DOMAIN_DEFAULT[d]) ? '' : ('/' + section);
-    return '#/' + d + tail + (section === 'tasks' ? taskParams() : '');
+    var extra = '';
+    if (section === 'tasks') { extra = taskParams(); }
+    // 事项页的搜索/状态筛选同样进 URL（与传输页、审计页**同一口径**）：
+    // 此前只有传输页带参数 ⇒ 刷新/后退/分享会丢掉事项页的筛选（2026-12-13 实测）。
+    if (section === 'issues') { extra = issueParams(); }
+    return '#/' + d + tail + extra;
+  }
+
+  function issueParams() {
+    // `issues` 的 `var` 声明在文件后段：paneHash 可能在赋值前被调用 ⇒ 必须防 undefined。
+    var st = issues || {};
+    var q = [];
+    if (st.q) { q.push('q=' + encodeURIComponent(st.q)); }
+    if (st.status) { q.push('status=' + encodeURIComponent(st.status)); }
+    return q.length ? '?' + q.join('&') : '';
+  }
+
+  function syncIssueHash() {
+    if (pane !== 'issues') { return; }
+    try { history.replaceState(null, '', paneHash('issues')); } catch (e) { /* file:// */ }
+  }
+
+  function applyIssueParams(params) {
+    var p = params || {};
+    issues.q = p.q || '';
+    issues.status = p.status || '';
+    issues.offset = 0;
+    var iq = el('v2-cs-issues-q'); if (iq) { iq.value = issues.q; }
+    var ist = el('v2-cs-issues-status'); if (ist) { ist.value = issues.status; }
   }
 
   function taskParams() {
@@ -534,6 +562,12 @@
     pane = name;
     domainName = domain;
     if (name === 'tasks') { applyTaskParams(params); }
+    if (name === 'issues') {
+      applyIssueParams(params);
+      // 从深链进来时**规整 URL**：空参数（`q=`）与非法状态值不留在地址里
+      // （「默认值不入 URL」；否则分享出去的链接带着一堆无效参数）。
+      if (fromHash) { syncIssueHash(); }
+    }
     if (!fromHash) {
       try { history.replaceState(null, '', paneHash(name)); } catch (e) { /* file:// */ }
     }
@@ -1291,6 +1325,7 @@
     issues.q = ''; issues.status = ''; issues.offset = 0;
     var q = el('v2-cs-issues-q'); if (q) { q.value = ''; }
     var st = el('v2-cs-issues-status'); if (st) { st.value = ''; }
+    syncIssueHash();
     loadIssues();
   }
 
@@ -1898,6 +1933,7 @@
       iq.addEventListener('input', function () {
         issues.q = iq.value.trim();
         issues.offset = 0;
+        syncIssueHash();
         if (iTimer) { clearTimeout(iTimer); }
         iTimer = setTimeout(function () { iTimer = null; loadIssues(); }, 250);
       });
@@ -1907,6 +1943,7 @@
       ist.addEventListener('change', function () {
         issues.status = ist.value;
         issues.offset = 0;   // 过滤变了 ⇒ 回到第一页（否则可能停在越界页）
+        syncIssueHash();
         loadIssues();
       });
     }
