@@ -38,35 +38,35 @@ var registerLinkedBackendSchemasOnce sync.Once
 func registerLinkedBackendSchemas() {
 	registerLinkedBackendSchemasOnce.Do(func() {
 		registerLinkedBackendSchema("webdav", []registry.FieldSchema{
-			{Key: "url", Label: "WebDAV 地址", Type: "text", Required: true},
-			{Key: "username", Label: "用户名", Type: "text"},
-			{Key: "password", Label: "密码", Type: "text"},
-			{Key: "token", Label: "Token", Type: "text"},
+			{Key: "url", Label: "WebDAV 地址", LabelEN: "WebDAV URL", Type: "text", Required: true},
+			{Key: "username", Label: "用户名", LabelEN: "Username", Type: "text"},
+			{Key: "password", Label: "密码", LabelEN: "Password", Type: "text"},
+			{Key: "token", Label: "Token", LabelEN: "Token", Type: "text"},
 		})
 		registerLinkedBackendSchema("sftp", []registry.FieldSchema{
-			{Key: "url", Label: "SFTP 地址", Type: "text", Required: true},
-			{Key: "password", Label: "密码", Type: "text"},
-			{Key: "private_key", Label: "SSH 私钥内容", Type: "text"},
-			{Key: "root", Label: "远端根目录", Type: "text"},
+			{Key: "url", Label: "SFTP 地址", LabelEN: "SFTP URL", Type: "text", Required: true},
+			{Key: "password", Label: "密码", LabelEN: "Password", Type: "text"},
+			{Key: "private_key", Label: "SSH 私钥内容", LabelEN: "SSH private key", Type: "text"},
+			{Key: "root", Label: "远端根目录", LabelEN: "Remote root directory", Type: "text"},
 		})
 		registerLinkedBackendSchema("ftp", []registry.FieldSchema{
-			{Key: "url", Label: "FTP 地址", Type: "text", Required: true},
-			{Key: "password", Label: "密码", Type: "text", Required: true},
-			{Key: "root", Label: "远端根目录", Type: "text"},
+			{Key: "url", Label: "FTP 地址", LabelEN: "FTP URL", Type: "text", Required: true},
+			{Key: "password", Label: "密码", LabelEN: "Password", Type: "text", Required: true},
+			{Key: "root", Label: "远端根目录", LabelEN: "Remote root directory", Type: "text"},
 		})
 		registerLinkedBackendSchema("s3", []registry.FieldSchema{
-			{Key: "endpoint", Label: "S3 服务地址", Type: "text", Required: true},
-			{Key: "bucket", Label: "桶名", Type: "text", Required: true},
-			{Key: "access_key", Label: "Access Key", Type: "text", Required: true},
-			{Key: "secret_key", Label: "Secret Key", Type: "text", Required: true},
-			{Key: "region", Label: "区域", Type: "text"},
-			{Key: "use_ssl", Label: "使用 TLS", Type: "bool"},
+			{Key: "endpoint", Label: "S3 服务地址", LabelEN: "S3 endpoint", Type: "text", Required: true},
+			{Key: "bucket", Label: "桶名", LabelEN: "Bucket", Type: "text", Required: true},
+			{Key: "access_key", Label: "Access Key", LabelEN: "Access key", Type: "text", Required: true},
+			{Key: "secret_key", Label: "Secret Key", LabelEN: "Secret key", Type: "text", Required: true},
+			{Key: "region", Label: "区域", LabelEN: "Region", Type: "text"},
+			{Key: "use_ssl", Label: "使用 TLS", LabelEN: "Use TLS", Type: "bool"},
 		})
 		registerLinkedBackendSchema("baidupcs", []registry.FieldSchema{
-			{Key: "bduss", Label: "BDUSS 凭据", Type: "text"},
-			{Key: "binary_path", Label: "BaiduPCS-Go 路径", Type: "text"},
-			{Key: "baidu_root", Label: "网盘根路径", Type: "text"},
-			{Key: "local_root", Label: "本地中间态目录", Type: "text"},
+			{Key: "bduss", Label: "BDUSS 凭据", LabelEN: "BDUSS credential", Type: "text"},
+			{Key: "binary_path", Label: "BaiduPCS-Go 路径", LabelEN: "BaiduPCS-Go path", Type: "text"},
+			{Key: "baidu_root", Label: "网盘根路径", LabelEN: "Netdisk root path", Type: "text"},
+			{Key: "local_root", Label: "本地中间态目录", LabelEN: "Local staging directory", Type: "text"},
 		})
 	})
 }

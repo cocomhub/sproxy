@@ -58,6 +58,12 @@ func TestRegisterLinkedBackendSchemas(t *testing.T) {
 					t.Errorf("%q schema 单键必填字段 %q 缺失或未标 Required", c.typ, k)
 				}
 			}
+			// 英文界面用 label_en（前端按当前语言选择；缺省回落中文 label）。
+			for _, f := range fields {
+				if f.LabelEN == "" {
+					t.Errorf("%q schema 字段 %q 缺 label_en（英文界面会显示中文 label）", c.typ, f.Key)
+				}
+			}
 		})
 	}
 }

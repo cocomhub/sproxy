@@ -2959,13 +2959,15 @@ per-owner 默认 secrets 卷的管理面（存储：`<storage_root>/<owner>/meta
 
 ```json
 {"backends": [{"type": "s3", "category": "linked", "label": "",
-  "fields": [{"key": "endpoint", "label": "Endpoint", "type": "text", "required": true}]}]}
+  "fields": [{"key": "endpoint", "label": "S3 服务地址", "label_en": "S3 endpoint", "type": "text", "required": true}]}]}
 ```
 
 - `category` ∈ `linked`（外部后端）/ `wrapper`（封装/密钥类，如 `secrets`/`secretdata`/`egress`）/
   `mt-local`（本地）；`fields[].type` ∈ `text` / `volume-select` / `enum` / `bool` / `number`；
   `options` 仅 `enum` 有值；`required=true` 的键必填。未实现 `SchemaProvider` 的后端 `fields` 为空数组
   （前端只填卷名）
+- `fields[].label_en`（可选）：英文界面展示用的字段标签；缺省回落 `label`。前端按当前语言选择
+  （v2 `labelFor` / v1 `formFieldHtml`），因此英文界面不会残留中文 schema 标签
 - 供 Web UI 类型下拉 / sclient 提示已注册类型
 - 新增外部后端 = 新 backend 包 `RegisterBackend(type, factory)` 注册，前端自动感知
   - `s3`：`endpoint`/`bucket`/`access_key`/`secret_key`（必填），`region`/`use_ssl`/`local_root`（可选）；大文件分片上传（roadmap 3.3 P1）：`multipart_threshold`（分片阈值，默认 64MiB）、`multipart_part_size`（分片大小，默认 16MiB，minio 5MiB 下限钳制）、`upload_retries`（失败重试次数，默认 3）
