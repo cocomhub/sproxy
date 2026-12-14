@@ -55,7 +55,7 @@ import {
 } from './cache-pools.js';
 
 test('formatCacheUsage renders bytes and hit rate', () => {
-  assert.equal(formatCacheUsage({ used: 1024, max: 4096, hits: 4, misses: 4 }), '1.0 KiB / 4.0 KiB · 50.0%');
+  assert.equal(formatCacheUsage({ used: 1024, max: 4096, hits: 4, misses: 4 }), '1.0 KiB / 4.0 KiB（使用 25%） · 命中率 50.0%');
 });
 
 test('formatCacheUsage：无上限/无命中样本时不伪造', () => {
@@ -64,7 +64,7 @@ test('formatCacheUsage：无上限/无命中样本时不伪造', () => {
   assert.equal(formatCacheUsage({}), '0 B / 不限');
   assert.equal(formatCacheUsage(null), '0 B / 不限');
   // 命中样本存在但总量为 0 时也不显示百分比（避免 0/0 的 NaN%）。
-  assert.equal(formatCacheUsage({ used: 8, max: 16, hits: 0, misses: 0 }), '8 B / 16 B');
+  assert.equal(formatCacheUsage({ used: 8, max: 16, hits: 0, misses: 0 }), '8 B / 16 B（使用 50%）');
 });
 
 test('formatCacheBytes：二进制单位、1 位小数、非法值归零', () => {
@@ -297,9 +297,9 @@ test('buildPoolCreatePayload：校验池名/路径/容量并构造请求体', ()
 test('formatCacheUsage：传入 hits/misses 时展示命中率（池卡片接线回归）', () => {
   // 回归背景（2026-12-01 实测）：API 从 #1403 起已有 hits/misses，但池卡片渲染只传
   // used/max ⇒ 命中率永远不显示（字段白暴露）。此处锁死「传了就要显示」。
-  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 3, misses: 1 }), '0 B / 512 B · 75.0%');
+  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 3, misses: 1 }), '0 B / 512 B（使用 0%） · 命中率 75.0%');
   // 无样本 ⇒ 不追加百分比（不伪造 0%）。
-  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 0, misses: 0 }), '0 B / 512 B');
+  assert.equal(formatCacheUsage({ used: 0, max: 512, hits: 0, misses: 0 }), '0 B / 512 B（使用 0%）');
 });
 
 test('pgMissingRanges / pgSpanText 被 UI 接线（源码断言 + 行为断言）', () => {

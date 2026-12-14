@@ -24,6 +24,13 @@ function trashFilterEntries(entries, volume) {
   return list.filter(function (e) { return ((e && e.volume) || '') === volume; });
 }
 
+// trashDisplayName 展示名与文件列表口径一致：服务端 `name` 是卷根相对路径（内部以 user/ 桶开头），
+// 文件列表显示用户桶内相对路径；只剥一层 `user/`，避免同一文件在两处名字不同。
+function trashDisplayName(name) {
+  const s = String(name || '');
+  return s.indexOf('user/') === 0 ? s.slice(5) : s;
+}
+
 // trashTableHtml 渲染回收站：卷筛选 + 「清空该卷 / 清空全部卷」动作 + 条目表（卷 / 原路径 / 恢复）。
 // volume 为当前筛选（空 = 全部卷）。
 function trashTableHtml(entries, volume) {
@@ -49,7 +56,7 @@ function trashTableHtml(entries, volume) {
   const body = rows.map(function (e) {
     return '<tr>' +
       '<td style="' + cell + '">' + ((e && e.volume) || '') + '</td>' +
-      '<td style="' + cell + '">' + ((e && e.name) || '') + '</td>' +
+      '<td style="' + cell + '">' + trashDisplayName((e && e.name) || '') + '</td>' +
       '<td style="' + cell + '">' +
       '<button type="button" class="trash-restore-btn" data-trash-rel="' + ((e && e.trash_rel) || '') +
       '" style="font-size:12px;cursor:pointer;">恢复</button>' +
@@ -64,6 +71,7 @@ function trashTableHtml(entries, volume) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     trashTableHtml: trashTableHtml,
+    trashDisplayName: trashDisplayName,
     trashVolumeOptions: trashVolumeOptions,
     trashFilterEntries: trashFilterEntries,
   };

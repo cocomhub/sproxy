@@ -195,7 +195,21 @@
           pre.style.cssText = 'display:block;padding:8px;background:var(--surface-2);border:1px solid var(--border);' +
             'border-radius:6px;font-size:12px;word-break:break-all';
           pre.textContent = text || '—';
+          // 一次性凭据（尤其简单模式的 Secret）需要可一键复制：手动拖选 64 位 hex 极易漏字符。
+          var copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'btn btn-ghost btn-sm';
+          copyBtn.style.cssText = 'margin:4px 0 8px';
+          copyBtn.textContent = (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.t)
+            ? window.v2i18n.t('dlg.copy') : '复制';
+          copyBtn.addEventListener('click', function () {
+            if (typeof window !== 'undefined' && window.v2copy) {
+              var okMsg = (window.v2i18n && window.v2i18n.t) ? window.v2i18n.t('dlg.copied') : '已复制';
+              window.v2copy.text(text || '', { okMsg: okMsg });
+            }
+          });
           box.appendChild(pre);
+          box.appendChild(copyBtn);
           if (mono) { /* 占位：保持签名一致 */ }
         };
         if (d.admin) {

@@ -5,7 +5,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { trashTableHtml, trashVolumeOptions, trashFilterEntries } = require('./trash-format.js');
+const { trashTableHtml, trashVolumeOptions, trashFilterEntries, trashDisplayName } = require('./trash-format.js');
 
 test('trashTableHtml 渲染条目 + 恢复按钮', () => {
   const html = trashTableHtml([
@@ -14,6 +14,15 @@ test('trashTableHtml 渲染条目 + 恢复按钮', () => {
   assert.ok(html.includes('a.txt'));
   assert.ok(html.includes('trash-restore-btn'));
   assert.ok(html.includes('trash/a.txt.__deleted__1'));
+});
+
+test('trashDisplayName / trashTableHtml：不向用户暴露内部 user/ 桶前缀', () => {
+  assert.strictEqual(trashDisplayName('user/local-del.txt'), 'local-del.txt');
+  assert.strictEqual(trashDisplayName('user/a/b.txt'), 'a/b.txt');
+  assert.strictEqual(trashDisplayName('other/x.txt'), 'other/x.txt');
+  const html = trashTableHtml([{ name: 'user/demo.txt', trash_rel: 'trash/x', volume: 'default' }]);
+  assert.ok(html.includes('>demo.txt<'), '应展示去掉 user/ 前缀的名字');
+  assert.ok(!html.includes('>user/demo.txt<'), '不应展示内部前缀');
 });
 
 test('trashTableHtml 空 → 提示', () => {
