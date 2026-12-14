@@ -4,7 +4,8 @@
 package main
 
 import (
-	"io"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -35,7 +36,29 @@ func TestPrintBatchResults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			printBatchResults(tt.results, io.Discard)
+			var buf strings.Builder
+			printBatchResults(tt.results, &buf)
+			// 契约：每条结果一行 `[OK|FAIL] <name>: <message>`；空输入输出为空。
+			//
+			// 此前这里写 `io.Discard` 且**无任何断言** —— 函数改成什么都不打印也照样绿
+			// （`TestPrintBatchResults` 名字承诺的东西从未被验证）。
+			got := buf.String()
+			if len(tt.results) == 0 {
+				if got != "" {
+					t.Fatalf("空结果不应打印任何内容，got %q", got)
+				}
+				return
+			}
+			for _, r := range tt.results {
+				wantStatus := "OK"
+				if !r.Success {
+					wantStatus = "FAIL"
+				}
+				want := fmt.Sprintf("[%s] %s: %s", wantStatus, r.Name, r.Message)
+				if !strings.Contains(got, want) {
+					t.Fatalf("输出缺少 %q，got %q", want, got)
+				}
+			}
 		})
 	}
 }

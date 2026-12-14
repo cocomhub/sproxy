@@ -133,8 +133,15 @@ func TestMvCommand_HappyPath(t *testing.T) {
 
 func TestMvCommand_ServerError(t *testing.T) {
 	t.Parallel()
+	// 真造「服务端错误」：stat 成功（拿到 checksum），但 **rename 返回 500**。
+	// 此前 mock 对所有路径都回 200 且 `_ = cmd.Execute()` —— 名为 ServerError 却从未
+	// 产生错误，断言也没有，等于不测。
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Stat endpoint returns valid checksum
+		if r.URL.Path == "/rename" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"success":false,"message":"rename boom"}`))
+			return
+		}
 		w.Header().Set("X-File-Checksum", "abc123")
 		w.Header().Set("X-File-Size", "5")
 		w.Header().Set("X-File-IsDir", "false")
@@ -144,10 +151,16 @@ func TestMvCommand_ServerError(t *testing.T) {
 
 	svc := client.NewFileClient(mock.URL)
 	factory := clientfactory.NewMock(svc, nil)
+	var buf strings.Builder
 	st := &state.State{CurrentDir: ""}
-	cmd := NewCmdMv(factory, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard}, st)
+	cmd := NewCmdMv(factory, cli.IOStreams{Out: &buf, ErrOut: io.Discard}, st)
 	cmd.SetArgs([]string{"old.txt", "new.txt"})
-	_ = cmd.Execute()
+	if err := cmd.Execute(); err == nil {
+		t.Fatalf("rename 500 时 mv 必须返回错误（输出=%q）", buf.String())
+	}
+	if strings.Contains(buf.String(), "已重命名") {
+		t.Fatalf("失败时不得打印成功文案，got %q", buf.String())
+	}
 }
 
 // ---- Stat command 文件元信息迁移至 meta（见 meta_test.go） ----
@@ -456,9 +469,10 @@ func TestBatchRenameCommand_StatFails(t *testing.T) {
 	var buf strings.Builder
 	cmd := NewCmdBatchRename(factory, cli.IOStreams{Out: &buf, ErrOut: io.Discard})
 	cmd.SetArgs([]string{"old.txt", "new.txt"})
-	err := cmd.Execute()
-	if err != nil {
-		t.Logf("batch-rename expected non-nil exit: %v", err)
+	// 断言**必须有错误**：此前是 `if err != nil { t.Logf(...) }` ⇒ 成功也算通过
+	// （而 stat 404 时必须失败，否则批量重命名会对不存在的文件报成功）。
+	if err := cmd.Execute(); err == nil {
+		t.Fatalf("stat 404 时 batch-rename 必须失败，输出=%q", buf.String())
 	}
 }
 
