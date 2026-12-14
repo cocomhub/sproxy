@@ -49,9 +49,11 @@ func FuzzValidateFilePath(f *testing.F) {
 			if isExpectedRejection(name) {
 				return
 			}
-			// 没命中已知拒绝条件 — 可能是 regressions
-			t.Logf("unexpected error for input %q: %v", name, err)
-			return
+			// 没命中已知拒绝条件 = **回归**（合法路径被拒）⇒ 必须失败。
+			//
+			// 此前这里是 `t.Logf`：fuzz 语料一旦命中「本应合法的输入被拒」，用例仍然变绿
+			// —— 这条不变量形同不存在（CI 的 fuzz job 也照绿）。
+			t.Fatalf("合法输入被拒（回归）：input=%q err=%v", name, err)
 		}
 
 		assertValidPath(t, result, name)
