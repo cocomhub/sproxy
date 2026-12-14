@@ -721,6 +721,14 @@ function ctLocationText(t) {
 
 // ctDetailFields 返回详情面板的**固定字段**（顺序稳定、label 对齐；value 支持 HTML 片段）。
 // 纯函数（供 node --test 与渲染共用）：不读 DOM、不读全局。
+// ctTimeOr 把服务端时间戳渲染成 `YYYY-MM-DD HH:mm:ss`；零值（Go 的 0001-01-01）与缺失一律 '-'。
+// 零值必须显式判掉：直接 slice 会把「从未设置」显示成 0001-01-01（假时间）。
+function ctTimeOr(v) {
+  var s = String(v || '');
+  if (!s || s.slice(0, 4) === '0001') { return '-'; }
+  return s.slice(0, 19).replace('T', ' ');
+}
+
 function ctDetailFields(t) {
   if (!t) return [];
   const d = t.diagnostics || {};
@@ -757,6 +765,9 @@ function ctDetailFields(t) {
     { label: 'ETag', value: ctEsc(t.etag || '-') },
     { label: '创建时间', value: ctEsc(String(t.created_at || '-').slice(0, 19).replace('T', ' ')) },
     { label: '更新时间', value: ctEsc(String(t.updated_at || '-').slice(0, 19).replace('T', ' ')) },
+    // 服务端给了 TTL（`expires_at`）：不说的话，用户只看到「产物保留（按保留期自动清理）」，
+    // 却不知道**还能存在多久**（2026-12-13 实测：详情里完全没有这个字段）。
+    { label: '记录保留至', value: ctEsc(ctTimeOr(t.expires_at)) },
   ];
 }
 
@@ -909,6 +920,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ctProgressPercent: ctProgressPercent,
     ctStageLabel: ctStageLabel,
     ctStageFieldLabel: ctStageFieldLabel,
+    ctTimeOr: ctTimeOr,
     ctFilterTasks: ctFilterTasks,
     ctVolumes: ctVolumes,
     ctGroupByVolume: ctGroupByVolume,
