@@ -71,10 +71,23 @@
   var banner = (typeof window !== 'undefined' && window.v2banner) ?
     window.v2banner.bind('v2-trash-state') : function () {};
 
+  /**
+   * trashDisplayName：回收站展示名与文件列表口径一致。
+   * 服务端 `name` 是卷根相对路径（恒以内部桶 `user/` 开头，如 `user/dir/a.txt`），
+   * 而文件列表显示的是用户桶内相对路径（`dir/a.txt`）——直接把 `user/` 展示给用户会让
+   * 同一文件在回收站与文件页「名字不同」（2026-12-15 真机实测），只剥一层前缀。
+   */
+  function trashDisplayName(name) {
+    var s = String(name || '');
+    return s.indexOf('user/') === 0 ? s.slice(5) : s;
+  }
+
   function normalizeEntries(body) {
     var list = body && Array.isArray(body.entries) ? body.entries : [];
     return list.filter(Boolean).map(function (e) {
-      return { rel: e.trash_rel || '', name: e.name || e.trash_rel || '', volume: e.volume || '' };
+      var raw = e.name || '';
+      var name = raw ? trashDisplayName(raw) : (e.trash_rel || '');
+      return { rel: e.trash_rel || '', name: name, volume: e.volume || '' };
     });
   }
 
@@ -394,6 +407,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       normalizeEntries: normalizeEntries,
+      trashDisplayName: trashDisplayName,
       volumeOptions: volumeOptions,
       filterByVolume: filterByVolume,
       formatRetention: formatRetention,

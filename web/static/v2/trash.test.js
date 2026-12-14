@@ -17,6 +17,21 @@ test('normalizeEntries：字段归一 + 过滤坏条目', () => {
   assert.strictEqual(out[1].name, 'user/b.txt.__deleted__');
 });
 
+test('trashDisplayName：剥掉内部 user/ 桶前缀（与文件列表口径一致）', () => {
+  // 真机 2026-12-15：服务端 name=user/local-del.txt，文件页显示 local-del.txt。
+  assert.strictEqual(m.trashDisplayName('user/local-del.txt'), 'local-del.txt');
+  assert.strictEqual(m.trashDisplayName('user/dir/a.txt'), 'dir/a.txt');
+  assert.strictEqual(m.trashDisplayName('user/user/nested.txt'), 'user/nested.txt');
+  assert.strictEqual(m.trashDisplayName('plain.txt'), 'plain.txt');
+  assert.strictEqual(m.trashDisplayName(''), '');
+  assert.strictEqual(m.trashDisplayName(null), '');
+  const out = m.normalizeEntries({ entries: [
+    { trash_rel: 'trash/x.__deleted__1', name: 'user/dir/a.txt', volume: 'default' }
+  ] });
+  assert.strictEqual(out[0].name, 'dir/a.txt');
+  assert.strictEqual(out[0].rel, 'trash/x.__deleted__1', 'rel 必须保持原样供恢复/删除使用');
+});
+
 test('normalizeEntries：坏载荷返回空数组', () => {
   assert.deepStrictEqual(m.normalizeEntries(null), []);
   assert.deepStrictEqual(m.normalizeEntries({ entries: 'x' }), []);

@@ -74,8 +74,13 @@ function cacheTp(tpl, params) {
     var used = num(u.used);
     var max = num(u.max);
     var text = formatCacheBytes(used) + ' / ' + (max > 0 ? formatCacheBytes(max) : '不限');
+    // 用量百分比与命中率是两个正交维度：都必须带标签，否则「… / 2GiB · 100.0% · 0%」
+    // 会被读成「2GiB 已用 100%」（实测新人误判池满）。
+    if (max > 0) {
+      text += '（' + cacheTp('使用 {{pct}}%', { pct: Math.min(100, Math.round(used / max * 100)) }) + '）';
+    }
     var total = num(u.hits) + num(u.misses);
-    if (total > 0) { text += ' · ' + formatCacheHitRate(u.hits, u.misses); }
+    if (total > 0) { text += ' · ' + cacheTp('命中率 {{pct}}', { pct: formatCacheHitRate(u.hits, u.misses) }); }
     return text;
   }
 
@@ -692,8 +697,7 @@ function cacheTp(tpl, params) {
       txt.className = 'muted'; txt.style.fontSize = '11px';
       // hits/misses 来自 `GET /api/cache/pools`（#1403 起暴露）；不传就永远算不出命中率
       // （此前这里只传 used/max ⇒ 池卡片上的命中率恒定不显示，等于该字段白暴露）。
-      txt.textContent = formatCacheUsage({ used: p.used, max: p.capacity, hits: p.hits, misses: p.misses }) +
-        (pct == null ? '' : ' · ' + pct + '%');
+      txt.textContent = formatCacheUsage({ used: p.used, max: p.capacity, hits: p.hits, misses: p.misses });
       usage.appendChild(bar);
       usage.appendChild(txt);
       tr.appendChild(usage);

@@ -751,7 +751,8 @@
 
     confirmDanger({
       title: isDir ? T('dlg.delDir.title') : T('dlg.delFile.title'),
-      message: (isDir ? T('dlg.delDir.msg') : T('dlg.delFile.msg')) + rel,
+      message: (isDir ? T('dlg.delDir.msg')
+        : (deleteMode() === 'hard' ? T('dlg.delFile.hardMsg') : T('dlg.delFile.softMsg'))) + rel,
       danger: true, okText: T('dlg.delete'),
       onOk: function () {
         // 页面按用户配置（设置 → 删除默认方式）**显式**传 soft：
@@ -1082,7 +1083,7 @@
         if (!names.length) { return; }
         confirmDanger({
           title: T('dlg.delSel.title'),
-          message: T('dlg.delSel.msg'),
+          message: deleteMode() === 'hard' ? T('dlg.delSel.hardMsg') : T('dlg.delSel.msg'),
           danger: true, okText: T('dlg.delete'),
           onOk: function () {
             var sub = view() ? view().subdir() : '';
