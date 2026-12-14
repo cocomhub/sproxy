@@ -961,6 +961,7 @@
     "状态": "Status",
     "产物": "Output",
     "保留（按保留期自动清理）": "Kept (auto-cleaned after the retention period)",
+    "记录保留至": "Record kept until",
     "体积": "Size",
     "已下载": "Downloaded",
     "进度": "Progress",

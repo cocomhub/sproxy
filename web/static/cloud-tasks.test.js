@@ -522,3 +522,21 @@ test('ctLocationText 明确落点：转存卷/临时桶/已清理', () => {
   assert.match(m.ctLocationText({}), /cloud 桶临时目录/);
   assert.match(m.ctLocationText({ artifacts_removed: true }), /已清理/);
 });
+
+test('ctDetailFields 展示「记录保留至」（服务端 expires_at 的 TTL 不能让用户猜）', () => {
+  const rows = m.ctDetailFields({
+    id: 'cloud-1', filename: 'a.bin', status: 'completed', total_size: 1048576, downloaded: 1048576,
+    created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:30:00Z',
+    expires_at: '2026-12-21T00:55:18.028748+08:00',
+  });
+  const row = rows.find((r) => r.label === '记录保留至');
+  assert.ok(row, '必须有「记录保留至」字段');
+  assert.ok(row.value.indexOf('2026-12-21 00:55:18') >= 0, '真实值：' + row.value);
+});
+
+test('ctTimeOr 把 Go 零值渲染成 -（不能显示 0001-01-01）', () => {
+  assert.strictEqual(m.ctTimeOr('0001-01-01T00:00:00Z'), '-');
+  assert.strictEqual(m.ctTimeOr(''), '-');
+  assert.strictEqual(m.ctTimeOr(null), '-');
+  assert.strictEqual(m.ctTimeOr('2026-12-21T00:55:18Z'), '2026-12-21 00:55:18');
+});
