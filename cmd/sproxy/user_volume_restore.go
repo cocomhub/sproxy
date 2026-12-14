@@ -25,6 +25,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/capacity"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secrets"
 )
 
 // restoreUserVolumes 扫描全部 owner 的用户卷并恢复进 set（运行时外部卷注册）。单卷失败
@@ -156,7 +157,14 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	localTarget := nested && set.HasLocalRoot(base)
 	uv.Extra = uservolume.EnsureDefaultSecretSnapshotPath(store.Root(), uv.Owner, uv.Name, uv.Type, uv.Extra, localTarget)
 	v := uservolume.VolumeFrom(uv)
-	ctx := context.Background()
+	// **owner 必须随 ctx 传入恢复路径**（2026-12-14 部署实测）：用户卷的
+	// `secret_url: secrets://default-secrets/<名>` 指向 per-owner 默认 secrets 桶
+	// （`<storage_root>/<owner>/meta/secrets/`），解析需要 ctx 中的 owner。创建路径
+	// （`POST /api/volumes/user`）已注入 `secrets.WithOwner`，但恢复路径用裸
+	// `context.Background()` ⇒ 这类卷**重启后永远装配失败**（state=disabled，重启前
+	// 明明可用），错误文案甚至反向建议“改用带身份的建卷请求”。卷记录自带 owner，
+	// 恢复时它就是唯一正确的身份，直接注入。
+	ctx := secrets.WithOwner(context.Background(), uv.Owner)
 	tv, nested := serverenclosure.TranslateNestedVolume(v)
 	if nested {
 		// 封装卷的容量计量经**继承池**（父链聚合到源卷池）+ 持久化计数器（AttachEnclosureVolume
