@@ -164,3 +164,12 @@ test('selectAllHint：total 未知（-1）仍按 hasMore 判定范围', () => {
   const done = m.selectAllHint({ loaded: 200, total: -1, hasMore: false });
   assert.equal(done.warn, false, '没更多且总数未知 ⇒ 无需警告');
 });
+
+test('crumbsFor：选中具体卷时根段用卷名（多卷同名子目录可区分）', () => {
+  assert.deepStrictEqual(m.crumbsFor('sub', 'enc1'), [
+    { label: 'enc1', path: '' },
+    { label: 'sub', path: 'sub' },
+  ]);
+  // 空卷名回落「全部卷」（聚合视图）。
+  assert.deepStrictEqual(m.crumbsFor('', ''), [{ label: '全部卷', path: '' }]);
+});

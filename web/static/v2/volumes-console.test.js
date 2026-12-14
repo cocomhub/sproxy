@@ -98,3 +98,11 @@ test('collectSchemaExtra：必填缺失上报、bool/number 类型化、空可�
   const got2 = m.collectSchemaExtra(fields.slice(2, 4), (k) => (k === 'erasure' ? 'true' : 'abc'));
   assert.deepStrictEqual(got2.extra, { erasure: true, workers: 'abc' });
 });
+
+test('fieldHint：关键字段有格式提示，未知字段不编造', () => {
+  assert.ok(m.fieldHint('target').includes('卷名'));
+  assert.ok(m.fieldHint('secret_url').includes('secrets://'));
+  assert.ok(m.fieldHint('bduss').includes('BDUSS'));
+  assert.strictEqual(m.fieldHint('unknown_field'), '');
+  assert.strictEqual(m.fieldHint(undefined), '');
+});

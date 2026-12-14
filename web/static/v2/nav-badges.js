@@ -45,7 +45,7 @@
    */
   function accountModel(creds) {
     if (!creds || !creds.ak) {
-      return { initial: '?', name: '匿名', sub: '未登录（loopback 调试）', anon: true };
+      return { initial: '?', name: '匿名', sub: '未登录 · 请登录或注册', anon: true };
     }
     var ak = String(creds.ak);
     // 只显示前 6 位 + 省略：AccessKey 属凭据，避免整串留在屏幕上被截图带走。

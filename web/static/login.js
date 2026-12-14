@@ -55,6 +55,7 @@ if (typeof module === 'object' && module.exports) {
     requestTOTPNonceByCore,
     loginTOTPByCore,
     renderRegisterResultHtml,
+    renderLoopbackHelpHtml,
     renderQRInto,
     b64ToBytes,
     bytesToHex: sclientCryptoBytesToHex,
@@ -227,6 +228,38 @@ function registerFieldHtml(label, value) {
     '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:13px;word-break:break-all;">' + htmlEsc(value || '—') + '</code>';
 }
 
+// loopbackRegisterOrigin 返回“服务器本机”上的同步地址（127.0.0.1 + 当前端口）。
+// 浏览器在远程主机上，location.host 是远程地址；首注册回环要求只能在本机做。
+function loopbackRegisterOrigin(loc) {
+  var l = loc || (typeof location !== 'undefined' ? location : null);
+  var proto = (l && l.protocol) ? l.protocol : 'https:';
+  var port = (l && l.port) ? l.port : '';
+  return proto + '//127.0.0.1' + (port ? ':' + port : '');
+}
+
+// renderLoopbackHelpHtml 首次注册被回环门禁拒绝时的**可执行指引**（纯函数，Node 可测）。
+//
+// 背景（2026-12-15 空配置实测）：远程浏览器首注册只能看到“首个 admin 注册仅限回环”——既没说
+// 什么是回环、也没说要怎么做，新人直接卡死。这里给出两条路径（本机浏览器 / 本机 curl）和
+// 后续如何把凭据填回表单。
+function renderLoopbackHelpHtml(owner, loc) {
+  const base = loopbackRegisterOrigin(loc);
+  const uiUrl = base + '/ui/';
+  const payload = JSON.stringify({ owner: String(owner || '') });
+  // shell 单引号转义（payload 里可能有单引号），避免复制粘贴后命令被截断。
+  const shPayload = payload.replace(/'/g, "'\\''");
+  const cmd = "curl -sk -X POST " + base + '/api/credentials/register -H \'Content-Type: application/json\' -d \'' + shPayload + "'";
+  let html = '<div class="login-result-block">';
+  html += '<p style="margin:4px 0;font-size:13px;color:var(--text-secondary);">首次注册必须在 <b>运行 sproxy 的机器本机</b>完成（安全限制：防止远程抢占管理员）。</p>';
+  html += '<p style="margin:8px 0 4px;font-size:13px;">① 在该机器上打开管理页注册：</p>';
+  html += '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:13px;word-break:break-all;">' + htmlEsc(uiUrl) + '</code>';
+  html += '<p style="margin:8px 0 4px;font-size:13px;">② 或在该机器上执行：</p>';
+  html += '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:12px;word-break:break-all;white-space:pre-wrap;">' + htmlEsc(cmd) + '</code>';
+  html += '<p style="margin:8px 0 0;font-size:12px;color:var(--text-muted);">返回的 ak / sk / skey_id 分别填入 AccessKey / Secret / Key ID，再点「保存」。若服务监听其它端口，请替换 127.0.0.1 后的端口。</p>';
+  html += '</div>';
+  return html;
+}
+
 // ---- DOM 集成（浏览器；Node require 时 document 未定义则跳过绑定） ----
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', function () {
@@ -344,7 +377,12 @@ async function doRegister() {
       showToast('注册成功，请用密钥添加 TOTP 账号', 'success');
     }
   } catch (e) {
-    resultEl.innerHTML = '<div class="empty-msg" style="color:var(--text-danger);">注册失败: ' + htmlEsc(e.message) + '</div>';
+    if (e && e.status === 403 && /回环|loopback/i.test(e.message || '')) {
+      resultEl.innerHTML = renderLoopbackHelpHtml(owner, typeof location !== 'undefined' ? location : null);
+      showToast('首次注册仅限服务器本机完成（见下方指引）', 'warning');
+    } else {
+      resultEl.innerHTML = '<div class="empty-msg" style="color:var(--text-danger);">注册失败: ' + htmlEsc(e.message) + '</div>';
+    }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '注册'; }
   }

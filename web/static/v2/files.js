@@ -47,9 +47,11 @@
   }
 
   /** 面包屑：全部卷 + 每级目录（path 为累计 subdir）。 */
-  function crumbsFor(subdir) {
+  function crumbsFor(subdir, rootLabel) {
     var parts = String(subdir || '').split('/').filter(Boolean);
-    var out = [{ label: '全部卷', path: '' }];
+    // 根段：默认「全部卷」（多卷聚合）；选中具体卷时由调用方传卷名 —— 否则「enc1 下的 sub/」
+    // 与「default 下的 sub/」在面包屑上完全一样（2026-12-15 实测）。
+    var out = [{ label: rootLabel || '全部卷', path: '' }];
     var acc = [];
     parts.forEach(function (p) {
       acc.push(p);

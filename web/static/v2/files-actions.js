@@ -647,6 +647,10 @@
       if (item) {
         item.state = 'running';
         item.row.setAttribute('data-state', 'running');
+        // 小文件走一次性请求（服务端可能还要转存到远端，几十秒很正常）⇒ 没有字节进度，
+        // 但**必须**把「排队中…」改成「上传中…」：此前整段时间行内一直写排队中，用户以为卡死
+        // （2026-12-15 baidupcs 卷 64KB 实测 ≈20s、嵌套加密 23B ≈70s）。
+        item.info.textContent = '上传中…';
         item.pause.hidden = true; // 小文件不可暂停（一次性请求），只留取消
       }
       return uploadSimpleFile(file, sub, vol).then(function () {

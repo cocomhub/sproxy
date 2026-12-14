@@ -137,7 +137,8 @@
     // 「上传文件」不是正确答案（用户要的是重建索引/改关键词）。
     var eUp = el('v2-files-empty-upload');
     var eMk = el('v2-files-empty-mkdir');
-    var isEmptyDir = kind === 'empty' && !tech;
+    // 聚合视图（未选具体卷）不允许上传/建目录 ⇒ 不展示这两个出路按钮（否则点了只弹提示）。
+    var isEmptyDir = kind === 'empty' && !tech && !!state.volume;
     if (eUp) { eUp.hidden = !isEmptyDir; }
     if (eMk) { eMk.hidden = !isEmptyDir; }
     if (!kind) {
@@ -200,8 +201,10 @@
     // 不自己翻译就会在英文模式下留中文）；其后的段名是**路径数据**，必须跳过翻译，
     // 否则名为「版本」的目录在英文模式下会被改成「Versions」（等于改了数据）。
     var I = (typeof window !== 'undefined') ? window.v2i18n : null;
-    a.title = (c.path === '' && I && I.tp) ? I.tp(c.label) : c.label;
-    if (c.path !== '') { a.setAttribute('data-i18n-skip', ''); }
+    // 根段在「选中具体卷」时是**卷名（数据）**，不得翻译；只在「全部卷」聚合态按语言翻译。
+    var volRoot = c.path === '' && !!state.volume;
+    a.title = (!volRoot && c.path === '' && I && I.tp) ? I.tp(c.label) : c.label;
+    if (c.path !== '' || volRoot) { a.setAttribute('data-i18n-skip', ''); }
     if (isCurrent) { a.setAttribute('aria-current', 'page'); }
     box.appendChild(a);
   }
@@ -231,7 +234,7 @@
     var box = el('v2-crumbs');
     if (!box) { return; }
     box.textContent = '';
-    var all = f.crumbsFor(subdir);
+    var all = f.crumbsFor(subdir, state.volume || '全部卷');
     // 换目录（含首次渲染）时回到折叠态：展开只在「当前这条路径上」有意义。
     if (state.crumbKey !== subdir) { state.crumbKey = subdir; state.crumbsOpen = false; }
     var collapsed = !state.crumbsOpen && all.length > CRUMB_COLLAPSE_AT;
@@ -635,6 +638,9 @@
             var I = (typeof window !== 'undefined') ? window.v2i18n : null;
             var msg = (I && I.tp) ? I.tp(tpl, { q: state.query }) : tpl.replace('{{q}}', state.query);
             setState('empty', msg, false, 'search-index-maybe-stale', true);
+          } else if (!state.volume) {
+            // 多卷聚合视图：上传/新建目录被禁用（目标卷不确定）⇒ 空态不能再写「可上传…」。
+            setState('empty', '当前是「全部卷」聚合视图：请先在右上角选择具体卷，再上传文件或新建目录。');
           } else {
             setState('empty', '此目录为空，可上传文件或新建目录。');
           }
@@ -738,6 +744,25 @@
     }
   }
 
+  /**
+   * syncVolumeChrome 把「当前卷」同步到副标题与面包屑根段：
+   * 选中具体卷 ⇒ `文件 / <卷>`（卷名是数据，不翻译）；全部卷 ⇒ 词典静态文案（可随语言切换）。
+   * 面包屑根段同理（否则不同卷的同名子目录看起来完全一样）。
+   */
+  function syncVolumeChrome() {
+    var sub = el('v2-subtitle');
+    if (sub && (!sub.dataset.route || sub.dataset.route === 'files')) {
+      if (state.volume) {
+        document.dispatchEvent(new CustomEvent('v2:subtitle', { detail: { route: 'files', text: '/ ' + state.volume } }));
+      } else {
+        var I = (typeof window !== 'undefined') ? window.v2i18n : null;
+        sub.textContent = (I && I.t) ? (I.t('subtitle.files') || '/ 全部卷') : '/ 全部卷';
+        delete sub.dataset.dynamic;
+      }
+    }
+    renderCrumbs(state.subdir);
+  }
+
   function loadVolumes() {
     var sel = el('v2-volume');
     var api = window.v2api;
@@ -763,6 +788,7 @@
       }
       sel.value = state.volume;
       syncUploadGate();
+      syncVolumeChrome();
     }).catch(function () { /* 列表仍可用，仅无卷过滤 */ });
   }
 
@@ -854,6 +880,7 @@
         state.selected = Object.create(null);
         try { localStorage.setItem(VOL_KEY, state.volume); } catch (e) { /* 忽略 */ }
         syncUploadGate();
+        syncVolumeChrome();
         // 切卷：跳回该卷上次目录（root 时清 hash 子路径）。
         window.__v2volSwitch = true;
         var target = subdirForVolume(state.volume);
@@ -899,6 +926,10 @@
     // 卷集合在**别的视图**里变化（系统→卷：创建/删除用户卷）时立即刷新本页的卷下拉：
     // 下拉只在 init 时拉一次 ⇒ 不刷新就“创建成功但文件页选不到/无法上传”。
     document.addEventListener('v2:volumes', loadVolumes);
+    // 切回文件页时壳层会把副标题重置为静态「全部卷」⇒ 重新按当前卷写回。
+    window.addEventListener('hashchange', function () {
+      if (location.hash.indexOf('#/files') === 0) { syncVolumeChrome(); }
+    });
 
     var body = el('v2-file-body');
     if (body) {

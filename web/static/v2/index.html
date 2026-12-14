@@ -605,8 +605,8 @@
                   <thead><tr><th scope="col">名称</th><th scope="col" style="width:120px"></th></tr></thead>
                   <tbody id="v2-sec-body"></tbody>
                 </table>
-                <div class="empty" id="v2-sec-empty" hidden><b>没有 secret</b>
-                  <div class="muted">未装配 secrets 卷时该能力不可用。</div></div>
+                <div class="empty" id="v2-sec-empty" hidden><b>还没有密钥</b>
+                  <div class="muted">点「创建随机密钥」生成（服务端随机生成，只显示一次，请立即备份）。</div></div>
               </div>
             </div>
             <div class="cspane" data-cspane="cache" hidden>
@@ -626,7 +626,8 @@
                 <div class="empty" id="v2-cp-empty" hidden><b data-i18n="cp.none">没有缓存池</b>
                   <div class="muted">还没有缓存池：点「新建缓存池」创建（立即生效，无需重启；也可在配置文件 cache_pools 里静态声明）。</div></div>
                 <div class="muted" style="font-size:11px;margin-top:6px">
-                  卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）。
+                  卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）；池与卷的绑定由卷配置
+                  <code>extra.cache.pool</code> 决定（配置文件/建卷时声明，运行期只能建/删池）。
                 </div>
                 <div id="v2-cp-hit" class="muted" style="font-size:11.5px;margin-top:2px">命中率读取中…</div>
               </div>
