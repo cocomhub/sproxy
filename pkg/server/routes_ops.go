@@ -55,7 +55,6 @@ func opsRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *http.Reque
 		{Method: "GET", Path: "/api/stats", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).statsHandler},
 		{Method: "GET", Path: "/api/usage/report", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).usageReportHandler},
 		{Method: "POST", Path: "/api/backup", Server: router.ClassAuth, Local: router.ClassTunnel, H: backupRoute((*backupview.Service).HandleBackup), Mutating: true},
-		{Method: "POST", Path: "/api/checksums/rebuild", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).rebuildChecksumsHandler, Mutating: true},
 		{Method: "GET", Path: "/api/resolve", Server: router.ClassAuth, Local: router.ClassTunnel, H: (*Handlers).resolveURL},
 		// 重复文件发现（11.5-⑦）：台账快照（瞬时）或全量扫描（重 IO，有超时 + 指标）。
 		// **GET**（纯只读：只遍历读数 + SHA-256，不改文件/台账）；ClassAuth = 已认证运维面
