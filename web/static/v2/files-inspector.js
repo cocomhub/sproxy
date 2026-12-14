@@ -627,6 +627,34 @@
     });
   }
 
+  /**
+   * 离开文件视图时关闭详情抽屉（2026-12-13 浏览器实测）。
+   *
+   * 缺陷：在文件页打开「详情」后点左栏切到回收站/控制台 —— 抽屉**仍然开着**（遮罩+面板
+   * 盖在新页面上），焦点还被放到它的关闭按钮上；用户看到的是上一个路由的文件详情。
+   *
+   * 取舍：导航是用户的显式动作 ⇒ 直接关闭（不弹「放弃未保存修改？」打断导航），
+   * 但有未保存的 Meta 修改时**必须告知**（toast），不能静默丢弃。
+   */
+  function onRouteAway() {
+    var drawer = el('v2-drawer');
+    if (!drawer || drawer.getAttribute('aria-hidden') !== 'false') { return; }
+    // 文件视图内（子目录/搜索/排序）保留详情：同一实体的上下文还在。
+    if (String((typeof location !== 'undefined' && location.hash) || '').indexOf('#/files') === 0) { return; }
+    var lost = metaEdits.dirty();
+    close(true);
+    if (lost && window.v2toast) {
+      window.v2toast('warn', '已关闭文件详情；未保存的 Meta 修改已丢弃');
+    }
+    // close 的 releaseTrap 会把焦点还给**已隐藏**的行内按钮 ⇒ 落到 body。
+    // 用壳层同一兜底（页面标题），不要第二套焦点策略。
+    var dom = (typeof window !== 'undefined') ? window.v2dom : null;
+    var title = el('v2-title');
+    if (dom && dom.focusRegion && title) { dom.focusRegion(title); }
+  }
+
+  if (typeof window !== 'undefined') { window.addEventListener('hashchange', onRouteAway); }
+
   window.v2inspector = { open: open, close: close, parseShareMax: parseShareMax };
 
   if (document.readyState === 'loading') {
