@@ -20,6 +20,12 @@ func (h *Handlers) verifyService() *verify.Service {
 		Audit: func(ctx context.Context, action, objectType, object, result, detail string) {
 			h.RecordAudit(ctx, AuditEvent{Action: action, ObjectType: objectType, Object: object, Result: result, Detail: detail})
 		},
+		// 告警联动：域只收窄回调（不依赖 alerts 包），装配层决定挂点去处。
+		Alert: func(ctx context.Context, owner string, count int, detail string) {
+			if h.alertEngine != nil {
+				h.alertEngine.OnChecksumMismatch(ctx, owner, count, detail)
+			}
+		},
 		Busy: &h.verifyBusy,
 		Hook: h.verifyHook,
 	})

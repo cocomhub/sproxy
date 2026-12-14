@@ -35,6 +35,9 @@ type Deps struct {
 	ChecksumStoreFor func(owner string) checksum.ChecksumStoreIface
 	// Audit 记录巡检动作。
 	Audit func(ctx context.Context, action, objectType, object, result, detail string)
+	// Alert 是告警联动出口（source=checksum_mismatch）；nil = 不联动。
+	// 装配层注入 alertEngine.OnChecksumMismatch 的窄包装（域不依赖 alerts 包）。
+	Alert func(ctx context.Context, owner string, count int, detail string)
 	// Busy 是单飞标记（并发巡检时跳过）。
 	Busy *atomic.Bool
 	// Hook 是测试注入钩子（生产恒 nil）。

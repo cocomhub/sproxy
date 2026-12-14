@@ -16,6 +16,9 @@ type Deps struct {
 	Config        func() *config.Config
 	VerifySkipped func() bool
 	QuotaScopeFor func(owner, rel string) *quota.Scope
+	// Files 返回文件服务（窄接口 MetaService）：读写自定义 meta（extra）。
+	// nil = 未装配（端点 503）。
+	Files func() MetaService
 }
 
 // New 构造策略实例。
@@ -45,6 +48,14 @@ func (p Service) verifySkipped() bool {
 		return false
 	}
 	return p.d.VerifySkipped()
+}
+
+// metaService 是 nil 安全的文件服务访问器。
+func (p Service) metaService() MetaService {
+	if p.d.Files == nil {
+		return nil
+	}
+	return p.d.Files()
 }
 
 func (p Service) scopeFor(owner, rel string) *quota.Scope {

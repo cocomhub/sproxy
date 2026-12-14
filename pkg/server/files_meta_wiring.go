@@ -23,8 +23,13 @@ func (h *Handlers) metaPolicy() filesmeta.Service {
 		},
 		VerifySkipped: h.verifySkipped,
 		QuotaScopeFor: h.quotaScopeFor,
+		// Web 面 meta 读写（PUT/GET /api/files/meta）：Phase 6 归域后由本包 handler 消费。
+		Files: func() filesmeta.MetaService { return h.fileService() },
 	})
 }
+
+// filesMetaSvc 返回带 meta 读写能力的策略实例（Web 面 handler 的构造点；与 metaPolicy 同源）。
+func (h *Handlers) filesMetaSvc() filesmeta.Service { return h.metaPolicy() }
 
 // filesMetaPolicy 是装配根的**薄转发类型**：保持既有 `filesMetaPolicy{h: h}` 调用点零改动。
 type filesMetaPolicy struct{ h *Handlers }

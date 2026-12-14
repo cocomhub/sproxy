@@ -1866,7 +1866,8 @@ handler 文件 + 该域测试在域包内。
 | 片 | 状态 | 结果 |
 | --- | --- | --- |
 | **P6-1** 文件操作 HTTP 面 → `pkg/server/fileops` | ✅ 已落地 | 12 个 handler（上传/删除/重命名/建删目录/列表/搜索/语义搜索/标签/批量删改）迁入域包；根删 5 个 handler 文件；R78 **126→122 文件 / 20,518→20,398 行 / 452→441 handler**（预算同步下调）。域 `Deps` 只有 `Files func() *files.Service` + `Logger`（§5.2 白名单）；未装配 ⇒ 503。R38 路由表来源登记 `fileops/routes.go`，分类逐字不变 |
-| P6-2..P6-6 | 待实施 | 见上表 |
+| **P6-2（部分）** verify 巡检 + 文件 meta 读写 | ✅ 已落地 | `verify.HandleVerify`（`Deps.Alert` 窄回调取代 `alertEngine` 直连）、`filesmeta.HandleUpdateMeta/HandleGetMeta`（`Deps.Files` 窄接口 `MetaService`，测试替身改构造注入）；根侧删 `verify_handler.go`/`files_meta_handler.go` 与 `metaSvcForTest` 缝；R78 **122→120 文件 / 20,398→20,162 行 / 441→437 handler** |
+| P6-2（其余：externalops/sourceview/syncview）· P6-3..P6-6 | 待实施 | 见上表 |
 
 详见 `docs/designs/2026-12-14-assembly-slimming-phase6.md`。
 

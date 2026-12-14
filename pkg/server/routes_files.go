@@ -63,8 +63,6 @@ func fileDomainRoutes() []router.Route[func(*Handlers, http.ResponseWriter, *htt
 		{Method: "GET", Path: "/upload/sessions", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadSessions},
 		{Method: "POST", Path: "/upload/complete", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).uploadComplete},
 		{Method: "GET", Path: "/download/chunk", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).downloadChunk},
-		{Method: "PUT", Path: "/api/files/meta", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).updateFileMeta},
-		{Method: "GET", Path: "/api/files/meta", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).getFileMeta},
 		// 读标签（2026-12，配套 sclient tag show）：只读，不改状态。
 		{Method: "POST", Path: "/api/archive", Server: router.ClassUser, Local: router.ClassTunnel, H: (*Handlers).archiveHandler},
 		{Method: "GET", Path: "/api/archive-dir", Server: router.ClassReader, Local: router.ClassTunnel, H: (*Handlers).archiveDirHandler},

@@ -1,9 +1,9 @@
 // Copyright 2026 The Cocomhub Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package server
+package filesmeta
 
-// files_meta_handler_test.go 验证 PUT /api/files/meta（方案②：元数据补录）。
+// handler_test.go 验证 PUT /GET /api/files/meta（Phase 6：handler 已归域到本包）。
 //
 // 覆盖：R35-b 场景证据（file_meta_update 动作在测试函数体内出现）+ 校验拒绝 + 未装配 503。
 
@@ -56,21 +56,21 @@ func (f *fakeMetaService) GetMetaInfo(_ context.Context, input files.GetMetaInpu
 
 func (f *fakeMetaService) RecordFileAudit(context.Context, string, string, string, string) {}
 
-// metaServiceFor 返回测试替身（经 Handlers 字段注入——需 filesMetaSvc 接口，见下）。
+// 注入纪律（AGENTS 7b）：替身经**构造注入**（`Deps.Files`），不设包级 seam。
 var _ = files.ErrMetaUnavailable
 
 // TestUpdateFileMeta_OK 验证合法 extra 补录成功（R35-b 场景证据：file_meta_update 动作）。
 func TestUpdateFileMeta_OK(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 
 	body, _ := json.Marshal(map[string]any{"extra": map[string]any{
 		"code": "MOVIE-001", "maker": "STUDIO X",
 	}})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=n/v.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -88,7 +88,7 @@ func TestUpdateFileMeta_OK(t *testing.T) {
 func TestUpdateFileMeta_NestedLargeMap(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	nested := map[string]any{
 		"metadata": map[string]any{"title": "t", "tags": []any{"a", "b"}},
 		"extra": map[string]any{
@@ -99,7 +99,7 @@ func TestUpdateFileMeta_NestedLargeMap(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"extra": map[string]any{"x_dm_object": nested}})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=n/v.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -112,11 +112,11 @@ func TestUpdateFileMeta_NestedLargeMap(t *testing.T) {
 // TestUpdateFileMeta_InvalidExtra 验证未知字段被拒（fail-closed，400）。
 func TestUpdateFileMeta_InvalidExtra(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := New(Deps{})
 	body, _ := json.Marshal(map[string]any{"extra": map[string]any{"evil": "x"}})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=a.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("未知字段应 400, got %d", w.Code)
 	}
@@ -126,11 +126,11 @@ func TestUpdateFileMeta_InvalidExtra(t *testing.T) {
 func TestUpdateFileMeta_Unavailable(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{updateErr: files.ErrMetaUnavailable}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	body, _ := json.Marshal(map[string]any{"extra": map[string]any{"code": "x"}})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=a.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("未装配应 503, got %d", w.Code)
 	}
@@ -139,11 +139,11 @@ func TestUpdateFileMeta_Unavailable(t *testing.T) {
 // TestUpdateFileMeta_NoFilename 验证缺 filename → 400。
 func TestUpdateFileMeta_NoFilename(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{}
+	h := New(Deps{})
 	body, _ := json.Marshal(map[string]any{"extra": map[string]any{"code": "x"}})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("缺 filename 应 400, got %d", w.Code)
 	}
@@ -153,10 +153,10 @@ func TestUpdateFileMeta_NoFilename(t *testing.T) {
 func TestGetFileMeta_OK(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{getExtra: map[string]any{"code": "MOVIE-001", "maker": "STUDIO X"}}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=n/v.mp4", nil)
 	w := httptest.NewRecorder()
-	h.getFileMeta(w, req)
+	h.HandleGetMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -175,10 +175,10 @@ func TestGetFileMeta_OK(t *testing.T) {
 func TestGetFileMeta_NotFound(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{getErr: &files.HTTPError{Status: http.StatusNotFound, Message: "文件不存在"}}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=gone.mp4", nil)
 	w := httptest.NewRecorder()
-	h.getFileMeta(w, req)
+	h.HandleGetMeta(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("404 期望, got %d", w.Code)
 	}
@@ -188,10 +188,10 @@ func TestGetFileMeta_NotFound(t *testing.T) {
 func TestGetFileMeta_Empty(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{getExtra: map[string]any{}}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.mp4", nil)
 	w := httptest.NewRecorder()
-	h.getFileMeta(w, req)
+	h.HandleGetMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -204,14 +204,14 @@ func TestGetFileMeta_Empty(t *testing.T) {
 func TestUpdateFileMeta_ModeReplace(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	body, _ := json.Marshal(map[string]any{
 		"extra": map[string]any{"code": "NEW-CODE"},
 		"mode":  "replace",
 	})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=a.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -224,14 +224,14 @@ func TestUpdateFileMeta_ModeReplace(t *testing.T) {
 func TestUpdateFileMeta_ModeInvalid(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	body, _ := json.Marshal(map[string]any{
 		"extra": map[string]any{"code": "x"},
 		"mode":  "bogus",
 	})
 	req := httptest.NewRequest(http.MethodPut, "/api/files/meta?filename=a.mp4", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	h.updateFileMeta(w, req)
+	h.HandleUpdateMeta(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("非法 mode 应 400, got %d", w.Code)
 	}
@@ -239,11 +239,11 @@ func TestUpdateFileMeta_ModeInvalid(t *testing.T) {
 
 // TestApplyMetaExtra_MergesNotReplaces 钉住用户裁定（2026-10-26）：随上传写 extra 是
 // **合并**语义（默认新增），不得覆盖旧 KV。
-// 变异：把 applyMetaExtra 改回 `fm.Extra = extra` → 本用例红。
+// 变异：把 ApplyExtra 改回 `fm.Extra = extra` → 本用例红。
 func TestApplyMetaExtra_MergesNotReplaces(t *testing.T) {
 	t.Parallel()
 	fm := &meta.FileMeta{Extra: map[string]any{"code": "OLD", "maker": "KEEP"}}
-	applyMetaExtra(fm, map[string]any{"code": "NEW", "x_tag": "added"})
+	ApplyExtra(fm, map[string]any{"code": "NEW", "x_tag": "added"})
 	if fm.Extra["maker"] != "KEEP" {
 		t.Fatalf("既有键 maker 应保留（合并语义），got %v", fm.Extra)
 	}
@@ -255,7 +255,7 @@ func TestApplyMetaExtra_MergesNotReplaces(t *testing.T) {
 	}
 	// nil/空 → 不写（零回归）。
 	fm2 := &meta.FileMeta{}
-	applyMetaExtra(fm2, nil)
+	ApplyExtra(fm2, nil)
 	if fm2.Extra != nil {
 		t.Fatalf("空 extra 不应创建 map, got %v", fm2.Extra)
 	}
@@ -270,10 +270,10 @@ func TestGetFileMeta_IncludesTimes(t *testing.T) {
 		getMTime: "2026-10-20T08:30:00Z",
 		getCTime: "2026-10-19T01:02:03Z",
 	}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=n/v.mp4", nil)
 	w := httptest.NewRecorder()
-	h.getFileMeta(w, req)
+	h.HandleGetMeta(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -299,10 +299,10 @@ func TestGetFileMeta_AdditiveTagsAndDigest(t *testing.T) {
 	t.Parallel()
 	svc := &fakeMetaService{getExtra: map[string]any{"code": "EXAMPLE-001"},
 		getTags: []string{"t1"}, getSHA: "abc123", getSize: 42}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
 	rec := httptest.NewRecorder()
-	h.getFileMeta(rec, req)
+	h.HandleGetMeta(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 %d：%s", rec.Code, rec.Body.String())
 	}
@@ -319,10 +319,10 @@ func TestGetFileMeta_AdditiveTagsAndDigest(t *testing.T) {
 
 	// 缺失 ⇒ 省略（不输出空数组/零值，避免旧客户端误判"有 tags"）。
 	svc2 := &fakeMetaService{getExtra: map[string]any{}}
-	h2 := &Handlers{metaSvcForTest: svc2}
+	h2 := New(Deps{Files: func() MetaService { return svc2 }})
 	req2 := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
 	rec2 := httptest.NewRecorder()
-	h2.getFileMeta(rec2, req2)
+	h2.HandleGetMeta(rec2, req2)
 	var body2 map[string]any
 	if err := json.Unmarshal(rec2.Body.Bytes(), &body2); err != nil {
 		t.Fatalf("JSON 解析: %v", err)
@@ -342,10 +342,10 @@ func TestGetFileMeta_ExtraTagsProjectedOut(t *testing.T) {
 		getExtra: map[string]any{"code": "EXAMPLE-001", "tags": []any{"a"}},
 		getTags:  []string{"a"},
 	}
-	h := &Handlers{metaSvcForTest: svc}
+	h := New(Deps{Files: func() MetaService { return svc }})
 	req := httptest.NewRequest(http.MethodGet, "/api/files/meta?filename=a.bin", nil)
 	rec := httptest.NewRecorder()
-	h.getFileMeta(rec, req)
+	h.HandleGetMeta(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("状态码 %d：%s", rec.Code, rec.Body.String())
 	}

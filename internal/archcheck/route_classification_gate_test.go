@@ -153,13 +153,15 @@ var routeTableFiles = []string{
 	"pkg/server/share/routes.go",
 	"pkg/server/notify/routes.go",
 	"pkg/server/ai/routes.go",
-	"pkg/server/verify/routes.go",
 	// 2026-12 补登：IssuesAPI.Routes() 是数据化路由表，此前遗漏 ⇒ issues 5 条路由的
 	// 鉴权分类从未被 R38 校验（同时前端 /api/issues/stats 调用在服务端不存在）。
 	"pkg/server/issues/api.go",
 	"pkg/server/meshview/service.go",
 	// 2026-12-14 Phase 6：文件操作 HTTP 面归域到 pkg/server/fileops（12 条路由的单一声明点）。
 	"pkg/server/fileops/routes.go",
+	// 2026-12-14 Phase 6 P6-2：文件 meta 读写两端的单一声明点归域 filesmeta。
+	"pkg/server/filesmeta/routes.go",
+	"pkg/server/verify/routes.go",
 }
 
 // routeTablePrefixRe 匹配路由表文件里的组前缀常量字面量（允许空串 = 根组）。
