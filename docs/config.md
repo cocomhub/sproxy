@@ -871,10 +871,16 @@ sproxy dav --listen 127.0.0.1:8080 remote://nodeA/main
   反向代理鉴权——当前版本建议仅回环使用）。
 
 
-### sclient trust register（TOTP 注册）与 trust login（TOTP 登录回填）
+### sclient trust register（注册：简单 AK/SK 或 TOTP）与 trust login（TOTP 登录回填）
 
-`force_totp: true` 部署下，用户先 `sclient trust register` 注册（打印 AK / TOTP 密钥，
-不建 SK 条目），录入 Authenticator 后再 `sclient trust login` 完成登录绑定。
+- **默认（`force_totp: false`，简单 AK/SK）**：`sclient trust register [username]` 调
+  `POST /api/credentials/register` 拿到 `{ak, sk, skey_id}`（`sk` **只返回一次**）；命令打印
+  Secret/Key ID 一次并把三者**全部回填**到当前 context 的 user 段，随后直接可用，无需 `trust login`。
+- **零配置引导**：无 `config.yaml` 时可用 `sclient --server https://host:19000 [--insecure|--ca-file <pem>] trust register <用户名>`；
+  命令会自动初始化 `environment=default` / 用户 / `context=default`（TLS flag 写入新 env），
+  再注册并回填凭据。直接执行 `sclient trust register` 但没有任何 server_url 时，错误信息会给出这条命令。
+- **TOTP 模式（`force_totp: true`）**：用户先 `sclient trust register` 注册（打印 AK / TOTP 密钥，
+  不建 SK 条目），录入 Authenticator 后再 `sclient trust login` 完成登录绑定。
 
 - **`trust register [username]`**：调 `POST /api/credentials/register` 注册（用户名
   即 owner，位置参数可选，默认=AK），打印 `ak` / `base32_secret`（**只展示这一次**）

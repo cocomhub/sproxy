@@ -36,6 +36,10 @@ var errLoginOverwriteDenied = errors.New("已取消：拒绝覆盖现有凭据�
 // trust register 承担）——无凭据即中止并指引注册，绝不静默新建账号（M4 语义）。
 var errLoginNoCreds = errors.New("未检测到凭据：请先运行 trust register 注册（或指定用户名/--ak）")
 
+// errTrustNoServerURL 表示当前 context 的 environment 缺少 server_url（调用方用 errors.Is 判断，
+// 不依赖文案文本）。
+var errTrustNoServerURL = errors.New("未配置 server_url")
+
 // newCmdTrustLogin 创建 trust login 命令：GA 密钥录入→登录→解 session SK 回填
 // access_key 三件套。
 //
@@ -324,7 +328,7 @@ func trustServerURLFromConfig(cfgFile *string) (string, error) {
 	}
 	env := cc.FindEnvironment(cur.Environment)
 	if env == nil || env.ServerURL == "" {
-		return "", fmt.Errorf("未配置 server_url（无法连接 TOTP 服务端；请 sclient context set --env-name <e> 指定）")
+		return "", fmt.Errorf("%w（无法连接 TOTP 服务端；请 sclient context set --env-name <e> 指定）", errTrustNoServerURL)
 	}
 	return env.ServerURL, nil
 }

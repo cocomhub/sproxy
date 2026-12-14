@@ -41,11 +41,20 @@ type RenewCredentialResponse struct {
 	WrappedSecret *WrappedSecret `json:"wrapped_secret"`
 }
 
-// TOTPRegisterResponse 是 TOTP 注册结果（含 otpauth URI 与 base32 密钥，仅供一次性展示）。
+// TOTPRegisterResponse 是 /api/credentials/register 的注册结果（一次性的秘密材料）。
+//
+// 按服务端 `registration.force_totp` 分两种形态：
+//   - TOTP 模式：带 otpauth_uri / base32_secret（录入 Authenticator 后 trust login）；
+//   - 简单 AK/SK 模式（**默认** force_totp=false）：带 sk / skey_id（**只返回这一次**，
+//     客户端展示并回填后即丢弃，严禁写日志）。
+//
+// sk/skey_id 用 omitempty：TOTP 模式响应 JSON 形状与历史完全一致。
 type TOTPRegisterResponse struct {
 	AK           string `json:"ak"`
 	Owner        string `json:"owner"`
 	Admin        bool   `json:"admin"`
 	OTPAuthURI   string `json:"otpauth_uri"`
 	Base32Secret string `json:"base32_secret"`
+	SK           string `json:"sk,omitempty"`
+	SkeyID       string `json:"skey_id,omitempty"`
 }
