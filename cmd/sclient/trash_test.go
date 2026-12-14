@@ -54,9 +54,12 @@ func newTrashMockServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"success":true,"message":"restored"}`))
 	})
+	// **与真实契约对齐**：服务端回 `removed`（本次真正删除的条目数），客户端据此
+	// 区分「已清空 N 个」与「本来就是空的」。此前 mock 漏了该字段 ⇒ 客户端恒读 0
+	// ⇒ 主分支（已清空）从未被执行。
 	mux.HandleFunc("POST /api/trash/empty", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"message":"emptied"}`))
+		_, _ = w.Write([]byte(`{"success":true,"message":"emptied","removed":1}`))
 	})
 	mux.HandleFunc("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -80,20 +83,38 @@ func runCmd(t *testing.T, cmd *cobra.Command, args ...string) string {
 }
 
 // TestTrashCmd_List trash list 表格输出。
+//
+// 断言**具体内容**（表头 + 条目名）：此前是 `_ = out` —— 输出为空/字段错位都不会红。
 func TestTrashCmd_List(t *testing.T) {
 	t.Parallel()
 	srv := newTrashMockServer(t)
-	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard})
-	out := runCmd(t, cmd, "list")
-	_ = out
+	// 注意：子命令经 `ios.WriteOutLine` 写 **IOStreams.Out**，`cmd.SetOut` 收不到
+	// （这正是旧版本「只 runCmd 不取输出」的原因）。
+	var buf bytes.Buffer
+	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: &buf, ErrOut: io.Discard})
+	cmd.SetArgs([]string{"list"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("trash list: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"TRASH_REL", "trash/f.txt.deleted", "f.txt"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("list 输出缺少 %q，got %q", want, out)
+		}
+	}
 }
 
 // TestTrashCmd_Restore trash restore <trash_rel>。
 func TestTrashCmd_Restore(t *testing.T) {
 	t.Parallel()
 	srv := newTrashMockServer(t)
-	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard})
+	var buf bytes.Buffer
+	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: &buf, ErrOut: io.Discard})
 	runCmd(t, cmd, "restore", "trash/f.txt.deleted")
+	// 断言**回显被恢复的条目**（此前只 runCmd，输出为空也不红）。
+	if !strings.Contains(buf.String(), "trash/f.txt.deleted") {
+		t.Fatalf("restore 应回显条目名，got %q", buf.String())
+	}
 }
 
 // TestTrashCmd_EmptyRequiresYes 缺 --yes 拒绝。
@@ -112,8 +133,36 @@ func TestTrashCmd_EmptyRequiresYes(t *testing.T) {
 func TestTrashCmd_EmptyYes(t *testing.T) {
 	t.Parallel()
 	srv := newTrashMockServer(t)
-	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: io.Discard, ErrOut: io.Discard})
+	var buf bytes.Buffer
+	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: &buf, ErrOut: io.Discard})
 	runCmd(t, cmd, "empty", "--yes")
+	// 「说真话」契约：必须报告**实际删除条数**（`removed`）。
+	if !strings.Contains(buf.String(), "已清空 1 个条目") {
+		t.Fatalf("empty --yes 应报告实际删除条数，got %q", buf.String())
+	}
+}
+
+// TestTrashCmd_EmptyZeroDoesNotClaimEmptied 锁定「说真话」：`removed=0` 时**不得**
+// 声称「已清空」——否则用户以为刚删掉东西（实际本来就空）。
+func TestTrashCmd_EmptyZeroDoesNotClaimEmptied(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/trash/empty", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"message":"emptied","removed":0}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	var buf bytes.Buffer
+	cmd := newCmdTrash(&mockTrashFactory{srv: srv}, cli.IOStreams{Out: &buf, ErrOut: io.Discard})
+	runCmd(t, cmd, "empty", "--yes")
+	out := buf.String()
+	if strings.Contains(out, "已清空") {
+		t.Fatalf("removed=0 不得声称已清空，got %q", out)
+	}
+	if !strings.Contains(out, "本来就是空的") {
+		t.Fatalf("removed=0 应说明本来就空，got %q", out)
+	}
 }
 
 // TestQuotaCmd_Show quota 文本输出含水位。
