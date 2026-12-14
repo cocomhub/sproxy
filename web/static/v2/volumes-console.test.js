@@ -106,3 +106,13 @@ test('fieldHint：关键字段有格式提示，未知字段不编造', () => {
   assert.strictEqual(m.fieldHint('unknown_field'), '');
   assert.strictEqual(m.fieldHint(undefined), '');
 });
+
+test('labelFor：英文优先 label_en，缺省回落 label/key', () => {
+  const f = { key: 'target', label: '底层卷', label_en: 'Underlying volume' };
+  assert.strictEqual(m.labelFor(f, 'en'), 'Underlying volume');
+  assert.strictEqual(m.labelFor(f, 'zh'), '底层卷');
+  // 无 label_en ⇒ 回落 label；无 label ⇒ 回落 key；空对象 ⇒ ''
+  assert.strictEqual(m.labelFor({ key: 'x', label: '自定义' }, 'en'), '自定义');
+  assert.strictEqual(m.labelFor({ key: 'x' }, 'en'), 'x');
+  assert.strictEqual(m.labelFor(null, 'en'), '');
+});

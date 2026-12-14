@@ -624,6 +624,16 @@
   }
 
   /**
+   * labelFor 取字段标签：英文界面优先 `label_en`（服务端 schema 一并下发），缺省回落 `label`。
+   * 服务端 schema 的中文 label 是数据，不经过词条翻译 ⇒ 没有 label_en 时英文界面会留中文。
+   */
+  function labelFor(f, lang) {
+    if (!f) { return ''; }
+    if (String(lang || '').toLowerCase().indexOf('en') === 0 && f.label_en) { return String(f.label_en); }
+    return String(f.label || f.key || '');
+  }
+
+  /**
    * 字段提示（placeholder/title）：schema 只给 label+required，没有格式说明 —— 空输入框让新人
    * 无从下手（2026-12-15 空配置实测：secretdata 只显示「底层卷 *」「密钥引用 *」）。按 key 复用。
    */
@@ -724,7 +734,12 @@
     // 以服务端为准**整体替换**（新卷型不需要改前端，与 v1 的 schema 驱动一致）。
     var types = ['webdav', 'baidupcs', 's3', 'sftp', 'ftp', 'secretdata', 'secrets'];
     var wrap = buildVolumeDialog(types);
-    var close = function () { wrap.remove(); document.removeEventListener('keydown', onEsc); };
+    var langHandler = null;
+    var close = function () {
+      wrap.remove();
+      document.removeEventListener('keydown', onEsc);
+      if (typeof window !== 'undefined' && langHandler) { window.removeEventListener('v2:lang', langHandler); }
+    };
     // Esc 关闭（动态创建的模态也要有；此前只有取消按钮）。
     var onEsc = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
     document.addEventListener('keydown', onEsc);
@@ -741,18 +756,20 @@
         if (!f || !f.key) { return; }
         var lab = document.createElement('label');
         lab.className = 'field';
-        lab.textContent = (f.label || f.key) + (f.required ? ' *' : '');
+        var langNow = (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.lang) ? window.v2i18n.lang() : 'zh';
+        var fLabel = labelFor(f, langNow);
+        lab.textContent = fLabel + (f.required ? ' *' : '');
         var ctl;
         if (f.type === 'bool') {
           ctl = document.createElement('select');
-          ctl.setAttribute('aria-label', f.label || f.key);
+          ctl.setAttribute('aria-label', fLabel);
           [{ v: '', t: '—' }, { v: 'true', t: 'true' }, { v: 'false', t: 'false' }].forEach(function (o) {
             var op = document.createElement('option');
             op.value = o.v; op.textContent = o.t; ctl.appendChild(op);
           });
         } else {
           ctl = document.createElement('input');
-          ctl.setAttribute('aria-label', f.label || f.key);
+          ctl.setAttribute('aria-label', fLabel);
           ctl.autocomplete = 'off';
           if (f.type === 'number') { ctl.type = 'number'; }
           // volume-select：datalist 提供可选卷名（仍可手输 `卷名/子目录` 嵌套形态）。
@@ -813,6 +830,9 @@
       });
     }).catch(function () { /* 拿不到卷列表不影响手输 */ });
     if (typeSel) { typeSel.addEventListener('change', renderFields); }
+    // 语言切换时重渲染字段标签（label_en / 中文 label 切换）；close 时移除监听。
+    langHandler = function () { renderFields(); };
+    if (typeof window !== 'undefined' && window.addEventListener) { window.addEventListener('v2:lang', langHandler); }
     /** showErr 把错误写进框内并标注字段（空 msg ⇒ 清除）。 */
     var showErr = function (msg, field) {
       var box = wrap.querySelector('#v2-vc-err');
@@ -892,6 +912,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor };
   }
 })();

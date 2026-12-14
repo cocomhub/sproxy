@@ -43,6 +43,7 @@ import {
   clampEntryRange,
   stepEntryOffset,
   formatHexDump,
+  poolUsageSnippet,
   poolDeletable,
   buildPoolCreatePayload,
   formatPoolOps,
@@ -480,4 +481,15 @@ test('慢端点必须有加载态：/files 与 /file 聚合期间显示「加载
   // 实测 2000+ 文件时 /files ~8s、/file ~6s：无反馈 = 用户以为打开了空白页。
   assert.match(src, /filesLoading\('加载中/, 'loadFiles 必须先渲染加载行');
   assert.match(src, /gridBanner\('加载中/, 'openFileGrid 必须先给出加载提示');
+});
+
+test('poolUsageSnippet：生成绑定到卷的配置片段（含池名/extra.cache.pool/密文前缀说明）', () => {
+  const s = poolUsageSnippet('mydisk-cipher');
+  assert.ok(s.includes('volumes:'), '应给出 volumes 片段');
+  assert.ok(s.includes('pool: mydisk-cipher'), '应填入池名');
+  assert.ok(s.includes('cipher_prefixes'), '应说明密文目标卷需 cipher_prefixes');
+  // 空池名用占位符，不产成 `pool: undefined`
+  const empty = poolUsageSnippet('');
+  assert.ok(empty.includes('pool: <池名>'));
+  assert.ok(!empty.includes('undefined'));
 });
