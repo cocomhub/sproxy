@@ -22,6 +22,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/enclosure"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
+	"github.com/cocomhub/sproxy/pkg/volume/secrets"
 )
 
 // registerUVRestoreWrapper 为测试类型注册**同名封装处理层**：使「该类型 + 嵌套 target」的用户
@@ -414,5 +415,69 @@ func TestRestoreUserVolumes_ReportsFailureToObserver(t *testing.T) {
 	}
 	if len(failed) != 2 {
 		t.Fatalf("观察者应收到 2 条失败，实际 %v", failed)
+	}
+}
+
+// uvOwnerCtxType 是“记录 ctx owner”的测试封装类型：用于锁定恢复路径必须把卷记录里的
+// owner 注入 ctx（`secrets.WithOwner`），否则 `secrets://default-secrets/<名>` 这类
+// per-owner 密钥引用在重启后必然装配失败。
+const uvOwnerCtxType = "user-vol-restore-ownerctx"
+
+var (
+	uvOwnerCtxOnce sync.Once
+	uvOwnerCtxMu   sync.Mutex
+	uvOwnerCtxGot  string
+)
+
+type uvOwnerCtxWrapper struct{}
+
+func (uvOwnerCtxWrapper) Name() string { return uvOwnerCtxType }
+
+func (uvOwnerCtxWrapper) Build(ctx context.Context, _ volume.Volume, src syncpkg.FS, _ map[string]any) (registry.ExternalBackend, error) {
+	uvOwnerCtxMu.Lock()
+	uvOwnerCtxGot = secrets.OwnerFromContext(ctx)
+	uvOwnerCtxMu.Unlock()
+	return &fakeUVRestoreBackend{fs: src}, nil
+}
+
+// TestRestoreUserVolumes_InjectsOwnerContext 锁定恢复路径的 owner 贯穿（2026-12-14 真机缺陷）：
+// 经 API 创建的 secretdata 用户卷可写 `secret_url: secrets://default-secrets/<名>`（per-owner
+// 默认桶），创建路径注入 owner 所以当场可用；但重启恢复用裸 context.Background() ⇒
+// 解析失败 ⇒ 卷 state=disabled（重启前可用、重启后永远不可用）。
+func TestRestoreUserVolumes_InjectsOwnerContext(t *testing.T) {
+	t.Parallel()
+	uvOwnerCtxOnce.Do(func() { enclosure.RegisterWrapper(uvOwnerCtxWrapper{}) })
+
+	root := t.TempDir()
+	rt, err := storage.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	store := uservolume.New(t.TempDir())
+	const owner = "alice"
+	if err := store.Create(owner, uservolume.Volume{
+		Name: "wrapctx", Type: uvOwnerCtxType, Owner: owner,
+		Extra: map[string]any{"target": "base/ctxdir"},
+	}); err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+	set := registry.NewSet(
+		[]volume.Volume{{Name: "base", Type: volume.TypeLocal, RootDir: root}},
+		map[string]*storage.Root{"base": rt},
+		nil, nil, "base",
+	)
+	t.Cleanup(func() { _ = set.Close() })
+	if err := restoreUserVolumes(set, store, discardLoggerMain()); err != nil {
+		t.Fatalf("restoreUserVolumes: %v", err)
+	}
+	uvOwnerCtxMu.Lock()
+	got := uvOwnerCtxGot
+	uvOwnerCtxMu.Unlock()
+	if got != owner {
+		t.Fatalf("恢复路径 ctx owner = %q, want %q（per-owner secrets 解析会失败）", got, owner)
+	}
+	if _, ok := set.ByName("wrapctx"); !ok {
+		t.Fatal("封装用户卷应恢复成功")
 	}
 }

@@ -35,3 +35,31 @@ test('accountModel：匿名与已登录', () => {
   assert.strictEqual(short.name, 'abc123');
   assert.strictEqual(short.sub, '已登录');
 });
+
+test('refreshAccount 用浏览器全局（回归：factory 闭包未定义 root ⇒ 永远匿名）', () => {
+  const savedDoc = global.document;
+  const savedSelf = global.self;
+  const els = {};
+  const mkEl = () => ({ textContent: '', setAttribute() {}, removeAttribute() {} });
+  global.self = {
+    sharedCreds: { loadCreds: () => ({ ak: 'EXAMPLE-access-key-01', entryID: 'k1' }) },
+    sessionStorage: {},
+  };
+  global.document = {
+    readyState: 'complete',
+    addEventListener() {},
+    querySelectorAll() { return []; },
+    getElementById(id) { return els[id] || (els[id] = mkEl()); },
+  };
+  delete require.cache[require.resolve('./nav-badges.js')];
+  try {
+    const fresh = require('./nav-badges.js');
+    fresh.refreshAccount();
+    assert.strictEqual(els['v2-account-name'].textContent, 'EXAMPL…');
+    assert.strictEqual(els['v2-account-initial'].textContent, 'EX');
+  } finally {
+    delete require.cache[require.resolve('./nav-badges.js')];
+    global.document = savedDoc;
+    global.self = savedSelf;
+  }
+});

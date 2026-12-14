@@ -184,14 +184,28 @@ function isOwnerLike(id) {
 function renderRegisterResultHtml(data) {
   const d = data || {};
   let html = '';
+  // **简单 AK/SK 模式**（服务端 `registration.force_totp=false`，默认）：register 返回
+  // `{ak, sk, skey_id}`，**没有** base32_secret/otpauth_uri。此前一律按 TOTP 渲染 ⇒
+  // 页面显示空的「TOTP 密钥 —」并宣称“用上方密钥…动态码登录”，而**只返回一次的 SK 被丢弃**
+  // ⇒ 新用户的账号当场变成不可登录的死凭据（2026-12-14 空配置实测）。现在按响应分流。
+  if (d.sk) {
+    html += '<div class="login-result-block">';
+    html += registerFieldHtml('AccessKey（请妥善保存）', d.ak);
+    if (d.admin) {
+      html += '<p style="margin:8px 0 4px;font-size:13px;color:var(--btn-success-hover);">您是首个注册用户，将成为管理员</p>';
+    }
+    html += registerFieldHtml('Secret（只显示这一次，请立即备份）', d.sk);
+    html += registerFieldHtml('Key ID（登录必填）', d.skey_id);
+    html += '<p style="margin:8px 0 0;font-size:12px;color:var(--text-muted);">简单 AK/SK 模式（服务端未开启 force_totp）：凭据已自动保存到本浏览器；关闭后重新登录需填写上面的 Secret 与 Key ID。</p>';
+    html += '</div>';
+    return html;
+  }
   html += '<div class="login-result-block">';
-  html += '<p style="margin:4px 0;font-size:13px;color:var(--text-secondary);">AccessKey（请妥善保存）</p>';
-  html += '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:13px;word-break:break-all;">' + htmlEsc(d.ak || '') + '</code>';
+  html += registerFieldHtml('AccessKey（请妥善保存）', d.ak);
   if (d.admin) {
     html += '<p style="margin:8px 0 4px;font-size:13px;color:var(--btn-success-hover);">您是首个注册用户，将成为管理员</p>';
   }
-  html += '<p style="margin:8px 0 4px;font-size:13px;color:var(--text-secondary);">TOTP 密钥（Base32，请录入 Authenticator）</p>';
-  html += '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:13px;word-break:break-all;">' + htmlEsc(d.base32_secret || '') + '</code>';
+  html += registerFieldHtml('TOTP 密钥（Base32，请录入 Authenticator）', d.base32_secret);
   if (d.otpauth_uri) {
     html += '<p style="margin:8px 0 4px;font-size:13px;color:var(--text-secondary);">otpauth 链接</p>';
     // 防御性 scheme 校验：仅 otpauth:// 渲染为可点击链接；其它（异常/被篡改数据）输出纯文本防钓鱼/XSS。
@@ -205,6 +219,12 @@ function renderRegisterResultHtml(data) {
   html += '<p style="margin:8px 0 0;font-size:12px;color:var(--text-muted);">注册完成，请使用上方密钥在身份验证器中添加账号，然后切到「登录」标签用动态码登录。</p>';
   html += '</div>';
   return html;
+}
+
+// registerFieldHtml 渲染「标签 + 单行可复制代码块」（空值显示 —，避免空白让人以为渲染失败）。
+function registerFieldHtml(label, value) {
+  return '<p style="margin:8px 0 4px;font-size:13px;color:var(--text-secondary);">' + htmlEsc(label) + '</p>' +
+    '<code style="display:block;padding:8px;background:var(--bg-hover);border-radius:4px;font-size:13px;word-break:break-all;">' + htmlEsc(value || '—') + '</code>';
 }
 
 // ---- DOM 集成（浏览器；Node require 时 document 未定义则跳过绑定） ----
@@ -300,6 +320,22 @@ async function doRegister() {
   try {
     var data = await registerTOTPByCore({}, owner);
     resultEl.innerHTML = renderRegisterResultHtml(data);
+    // 简单 AK/SK 模式：**立即落盘到本浏览器**（SK 只返回一次，不自动保存就永久丢失）。
+    if (data && data.sk) {
+      if (typeof applyWebLoginKeys === 'function') {
+        applyWebLoginKeys(data.ak, data.sk, data.skey_id || '');
+        showToast('注册成功：凭据已保存并生效（请备份 Secret 与 Key ID）', 'success');
+        // **不自动关闭弹窗**：上方是一次性 Secret/Key ID 的唯一展示处，关掉就抄不到了
+        //（有效凭据已保存，用户可随时关闭后继续）。
+        if (typeof refreshAfterAuth === 'function') void refreshAfterAuth();
+        else if (typeof refreshList === 'function') void refreshList();
+      } else {
+        // 无 app.js 的兜底：留在弹窗里让用户手动抄录（不关闭，避免丢失一次性 Secret）。
+        showToast('注册成功：请手动保存 Secret 与 Key ID（刷新后无法再次查看）', 'warning');
+        switchLoginTab('register');
+      }
+      return;
+    }
     renderQRInto(document.getElementById('qr-register'), data.otpauth_uri || '');
     switchLoginTab('register');
     if (data.admin) {

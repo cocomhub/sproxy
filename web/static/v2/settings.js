@@ -84,6 +84,10 @@
     var sk = (el('v2-set-sk') || {}).value || '';
     var id = (el('v2-set-id') || {}).value || '';
     if (!ak.trim() || !sk.trim()) { banner('AccessKey 与 Secret 都必须填写。', 'warn'); return; }
+    // v2 SproxySig 的 skey-id 是**必传段**（服务端会用 401 拒绝缺席）：历史上本字段标为
+    // “可选”，手动 AK/SK 登录因此必然失败且报错只有 “unauthorized”（2026-12-14 实测）。
+    // TOTP 登录会自动回填（session_skey_id），只有手动录入才需要用户提供。
+    if (!id.trim()) { banner('Key ID 必填：v2 签名要求 SK 条目 ID（注册响应里的 skey_id；TOTP 登录会自动回填）。', 'warn'); return; }
     var prev = creds.loadCreds(window.sessionStorage);
     try {
       sessionStorage.setItem(creds.KEYS.ak, ak.trim());
@@ -191,6 +195,30 @@
           box.appendChild(adm);
         }
         add('AccessKey（请妥善保存）', d.ak);
+        // **简单 AK/SK 模式**（默认 force_totp=false）：register 返回 {ak, sk, skey_id}，
+        // 没有 base32/otpauth。此前一律按 TOTP 渲染 ⇒ 页面宣称“用动态码登录”并把
+        // **只返回一次的 SK 静默丢弃** ⇒ 新账号不可登录（2026-12-14 空配置实测）。
+        if (d.sk) {
+          add('Secret（只显示这一次，请立即备份）', d.sk);
+          add('Key ID（登录必填）', d.skey_id);
+          var simpleTip = document.createElement('div');
+          simpleTip.className = 'muted';
+          simpleTip.style.cssText = 'font-size:12px;margin-top:10px';
+          simpleTip.textContent = '简单 AK/SK 模式（服务端未开启 force_totp）：正在自动保存到本浏览器并校验…';
+          box.appendChild(simpleTip);
+          var akEl = el('v2-set-ak'), skEl = el('v2-set-sk'), idEl = el('v2-set-id');
+          if (akEl) { akEl.value = d.ak || ''; }
+          if (skEl) { skEl.value = d.sk || ''; }
+          if (idEl) { idEl.value = d.skey_id || ''; }
+          // 复用唯一保存路径（写入 + 校验 + 失败回滚），不另写一份。
+          var saved = saveCreds();
+          if (saved && typeof saved.then === 'function') {
+            saved.then(function () { simpleTip.textContent = '已自动保存并校验通过；关闭后重新登录需填写 Secret 与 Key ID。'; });
+          }
+          var akInput = el('v2-set-totp-ak');
+          if (akInput && d.ak) { akInput.value = d.ak; }
+          return;
+        }
         add('TOTP 密钥（Base32，录入 Authenticator）', d.base32_secret);
         var qr = document.createElement('div');
         qr.id = 'v2-reg-qr';

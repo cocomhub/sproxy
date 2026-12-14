@@ -167,8 +167,13 @@ func (s *Service) CachePoolsCreateHandler(w http.ResponseWriter, r *http.Request
 		// 回滚内存与覆盖文件（池未建成 ⇒ 不能留下「重启才失败」的声明）。
 		cfg.RemoveCachePool(decl.Name)
 		_ = config.SaveCachePoolsOverlay(overlayPath, cfg.UICachePools())
+		// **根因必须落到日志**（2026-12-14 空配置实测）：此前只写审计类别（error=failed）且
+		// 不记日志 ⇒ 部署实测只能看到「缓存池打开失败（已回滚）」，运维/用户都无法定位
+		// （真实原因是 storeDir 未初始化）。审计仍保留脱敏类别，原始错误只进日志与
+		// admin-only 响应体。
+		s.Log().Warn("缓存池创建失败（已回滚）", "pool", decl.Name, "error", rerr)
 		s.auditCachePoolDenied(r, decl.Name, auditActionCachePoolCreate, rerr)
-		sendJSONResponse(w, cachePoolCreateResponse{Message: "缓存池打开失败（已回滚）"}, http.StatusInternalServerError)
+		sendJSONResponse(w, cachePoolCreateResponse{Message: "缓存池打开失败（已回滚）：" + rerr.Error()}, http.StatusInternalServerError)
 		return
 	}
 	s.recordAudit(r.Context(), Event{

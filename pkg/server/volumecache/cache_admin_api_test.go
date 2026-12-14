@@ -109,6 +109,54 @@ func TestCachePoolsCreateAPI_PersistsAndOpens(t *testing.T) {
 	}
 }
 
+// TestCachePoolsCreateAPI_FirstPoolWithZeroConfiguredPools 锁定「启动时零池也能从 Web UI/API
+// 建第一个池」（2026-12-14 空配置实测）：此前 Build 在 `len(cfg.CachePools)==0` 时提前
+// return，`storeDir` 恒空 ⇒ CreatePoolRuntime 恒报「缓存状态库目录未初始化」⇒ 新部署的
+// 缓存能力无法自举（API 提供创建入口，但永远失败）。
+func TestCachePoolsCreateAPI_FirstPoolWithZeroConfiguredPools(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *config.Config) { cfg.CachePools = nil })
+	if w.storeDir == "" {
+		t.Fatal("零池装配也必须初始化缓存状态库目录（否则运行期建池不可用）")
+	}
+	h := newCacheOpsHandlers(t, w)
+	createUICachePool(t, h, "first-pool", t.TempDir())
+	if w.PoolByName("first-pool") == nil {
+		t.Fatal("零池部署下创建的第一个池应成功打开")
+	}
+}
+
+// TestCachePoolsCreateAPI_ReportsRootCauseOnOpenFailure 锁定失败可观测性：池打不开时
+// ① 原始原因进日志（运维能定位）② admin-only 响应体带原因（用户不用猜）。
+// 此前两者都只有脱敏类别 error=failed，部署实测完全无法定位（真因：storeDir 未初始化）。
+func TestCachePoolsCreateAPI_ReportsRootCauseOnOpenFailure(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *config.Config) { cfg.CachePools = nil })
+	var buf bytes.Buffer
+	w.log = slog.New(slog.NewTextHandler(&buf, nil))
+	// 人为破坏状态库目录：运行期建池必然失败。
+	w.storeDir = ""
+	h := newCacheOpsHandlers(t, w)
+	body, err := json.Marshal(cachePoolCreateRequest{
+		Name:     "broken-pool",
+		Storages: []cacheStorageRequest{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	cacheAdminRoutes(h).ServeHTTP(rr, cacheAdminReq(t, string(accesskey.RoleAdmin), http.MethodPost, "/api/cache/pools", string(body)))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("创建失败 = %d, want 500 body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "缓存状态库目录未初始化") {
+		t.Fatalf("响应体应带根因（否则用户无法定位）：%s", rr.Body.String())
+	}
+	if !strings.Contains(buf.String(), "缓存状态库目录未初始化") {
+		t.Fatalf("日志应带根因（否则运维无法定位）：%s", buf.String())
+	}
+}
+
 // TestCachePoolsDeleteAPI_GuardsAndPurge 锁定删除守卫（YAML 池拒绝 / awaiting_upload 需 force）
 // 与成功删除后「运行期移除 + 覆盖文件收缩 + 物理条目清空」。
 func TestCachePoolsDeleteAPI_GuardsAndPurge(t *testing.T) {

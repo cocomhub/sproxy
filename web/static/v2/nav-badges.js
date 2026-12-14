@@ -9,13 +9,13 @@
 'use strict';
 
 (function (root, factory) {
-  var api = factory();
+  var api = factory(root);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   } else {
     root.v2nav = api;
   }
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (root) {
   /**
    * 徽标文本：null/undefined（未知）⇒ 空串（隐藏）；>99 ⇒ '99+'。
    * 0 也要显示（"回收站 0 项"是有意义的信息，而不是未知）。
@@ -87,7 +87,11 @@
   function refreshAccount() {
     if (typeof document === 'undefined') { return; }
     var c = null;
-    try { c = (typeof root !== 'undefined' && root.sharedCreds) ? root.sharedCreds.loadCreds(root.sessionStorage) : null; } catch (e) { c = null; }
+    // **必须用传入的 root（浏览器 = window）**：此前在 factory 内引用未声明的 `root`
+    // （UMD 包裹参数不在 factory 作用域）⇒ `typeof root === 'undefined'` 恒真 ⇒
+    // c 恒 null ⇒ **账户卡永远显示「匿名 / 未登录」**，即使登录成功（2026-12-14 实测：
+    // AK/SK 保存并校验通过、列表可用，侧栏仍是匿名）。
+    try { c = (root && root.sharedCreds) ? root.sharedCreds.loadCreds(root.sessionStorage) : null; } catch (e) { c = null; }
     setAccount(c);
   }
 

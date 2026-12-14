@@ -159,12 +159,12 @@ endif
 .PHONY: build
 build: fmt prepare
 	@mkdir -p $(BIN_DIR)
-	@$(foreach name,$(CMD_NAMES),echo "Building $(name)"; cd ./cmd/$(name) && GOWORK=off $(GO) build $(GOBUILD_EXTRA) $(GO_LDFLAGS) -o ../../$(BIN_DIR)/$(name)$(EXE) . && cd $(CURDIR);)
+	@$(foreach name,$(CMD_NAMES),echo "Building $(name)"; ( cd ./cmd/$(name) && GOWORK=off $(GO) build $(GOBUILD_EXTRA) $(GO_LDFLAGS) -o ../../$(BIN_DIR)/$(name)$(EXE) . ); )
 
 .PHONY: build-ci
 build-ci: prepare
 	@mkdir -p $(BIN_DIR)
-	@$(foreach name,$(CMD_NAMES),echo "Building $(name)"; cd ./cmd/$(name) && GOWORK=off $(GO) build $(GOBUILD_EXTRA) $(GO_LDFLAGS) -o ../../$(BIN_DIR)/$(name)$(EXE) . && cd $(CURDIR);)
+	@$(foreach name,$(CMD_NAMES),echo "Building $(name)"; ( cd ./cmd/$(name) && GOWORK=off $(GO) build $(GOBUILD_EXTRA) $(GO_LDFLAGS) -o ../../$(BIN_DIR)/$(name)$(EXE) . ); )
 
 .PHONY: test
 # NOTE：不加 -parallel 上限（与 test-cover 对齐）——CI runner 2 核下 -parallel 8 只多付
@@ -514,7 +514,12 @@ check-loopback:
 	echo "OK: all loopback checks passed"
 
 .PHONY: gofix
-gofix:
+# **必须依赖 prepare**（2026-12-14 干净 checkout 实测）：`go fix ./...` 会编译包，而
+# `internal/buildmeta` 用 `//go:embed build/dirty_info.txt` —— 该文件被 .gitignore 忽略、
+# 只由 prepare 生成。此前 `make build`（fmt → gofix）在**全新 clone**上直接报
+# `pattern build/dirty_info.txt: no matching files found`，新贡献者第一次构建即失败；
+# `go test ./cmd/sproxy` 同样失败。prepare 是幂等的轻量 mkdir+cp，无副作用。
+gofix: prepare
 	$(RAW_GO) fix ./...
 
 # go fix + gofmt + addlicense 遍历所有子 module（SUB_MODULE_DIRS 同 lint-all/test-all，web/e2e 除外）

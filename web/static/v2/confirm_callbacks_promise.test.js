@@ -15,7 +15,9 @@ const test = require('node:test');
 const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
 
 test('单条删除的 onOk 返回 run(...)', () => {
-  assert.match(read('files-actions.js'), /return run\(api\.json\('POST', path/, '单条删除必须返回 Promise');
+  // run(<请求 Promise>)：`req` 由 deleteSingleWithHardFallback 返回（软删→确认→硬删的重试
+  // 仍是一个 Promise，对话框据它保持打开/显示处理中）。
+  assert.match(read('files-actions.js'), /return run\(req/, '单条删除必须返回 Promise');
 });
 
 test('清空回收站返回请求 Promise', () => {

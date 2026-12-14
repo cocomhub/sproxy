@@ -1151,9 +1151,14 @@ owner 的配额（scopeFor 返回 nil）→ 不装配 staging 配额（兼容旧
 # max_upload_bytes：普通上传请求体上限（可配置；0 = 默认 1 GiB）
 # max_file_meta_bytes：文件自定义 meta（FileMeta.Extra）完整 JSON 上限（默认 10 MiB；
 #   x_ 自定义字段支持嵌套 map/array，只限制序列化后大小）
-# 凭据不再写在配置文件：首次启动自动生成 anonymous 凭据（SK 落盘，见启动日志 AK），
-# 后续经 sclient trust renew 轮换、/api/credentials 管理。mesh 身份从 AK 派生、隧道密钥
-# 由 SK HKDF 派生——mesh/tunnel 密钥均由凭据自动派生，无需手动配置。
+# 凭据不再写在配置文件：**零凭据启动**（U3）——首个注册者必须是服务端本机回环
+# （POST /api/credentials/register 来源为 loopback；远程首注册被 403 拒绝，防远程抢占 admin），
+# 该注册者成为 admin；后续经 sclient trust renew 轮换、/api/credentials 管理。
+# 默认 registration.force_totp=false = 简单 AK/SK 模式：register 响应返回
+# {ak, sk, skey_id}（SK 只返回一次）；Web UI 注册会自动保存到本浏览器并校验。
+# **v2 SproxySig 的 skey-id 必传**（除 trust renew 引导）：手动填写 AK/SK 时必须同时提供
+# Key ID（= 注册响应的 skey_id / trust renew 回填的 access_key_id），否则所有请求 401。
+# mesh 身份从 AK 派生、隧道密钥由 SK HKDF 派生——mesh/tunnel 密钥均由凭据自动派生，无需手动配置。
 registration:
   disable: false        # false=允许注册（默认）；true=禁止注册（仅存量用户）
   force_totp: false     # true=TOTP 注册分支（sclient trust login 登录回填）；默认简单 AK/SK

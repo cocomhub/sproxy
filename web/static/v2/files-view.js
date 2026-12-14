@@ -896,6 +896,9 @@
       });
     }
     loadVolumes();
+    // 卷集合在**别的视图**里变化（系统→卷：创建/删除用户卷）时立即刷新本页的卷下拉：
+    // 下拉只在 init 时拉一次 ⇒ 不刷新就“创建成功但文件页选不到/无法上传”。
+    document.addEventListener('v2:volumes', loadVolumes);
 
     var body = el('v2-file-body');
     if (body) {

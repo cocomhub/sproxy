@@ -191,6 +191,10 @@ function toggleTransport(cb) {
 
 document.getElementById('accessKey').value = accessKey;
 document.getElementById('token').value = accessKeySecret;
+// Key ID（skey_id）是 v2 签名**必传段**：不填就全站 401（服务端无法定位 SK 条目）。
+// 历史遗留：此输入框以前不存在，手动复制的 AK/SK 永远登不上（2026-12-14 实测）。
+const accessKeyIdInput = document.getElementById('accessKeyId');
+if (accessKeyIdInput) { accessKeyIdInput.value = accessKeyID; }
 
 function saveAccessKeys() {
   accessKey = document.getElementById('accessKey').value.trim();
@@ -200,9 +204,20 @@ function saveAccessKeys() {
   // 后续请求静默 401（历史缺陷）。登录流程写入的 AK 与此处一致，不受影响。
   let prevAk = null;
   try { prevAk = sessionStorage.getItem('sproxy_access_key'); } catch (e) { /* ignore */ }
+  const idEl = document.getElementById('accessKeyId');
   if (accessKey && prevAk && accessKey !== prevAk) {
     accessKeyID = '';
     sessionStorage.removeItem('sproxy_access_key_id');
+    if (idEl) { idEl.value = ''; }
+  }
+  // 输入框非空 ⇒ 以输入为准；空 ⇒ **沿用**已存条目 ID（同一 AK 的 TOTP 登录/renew 回填），
+  // 只有切换 AK 时才清空（上面 F6）。否则「已登录会话里再点一次保存」会把 skey-id 抹掉 ⇒ 全站 401。
+  var typedID = idEl ? idEl.value.trim() : '';
+  if (typedID) { accessKeyID = typedID; }
+  // 显式校验：v2 协议 skey-id 必传（除 renew 引导），缺它保存只会得到“已保存”但全站 401。
+  if (accessKey && accessKeySecret && !accessKeyID) {
+    showToast('缺少 Key ID（skey_id）：v2 签名必传。TOTP 登录会自动回填；手动 AK/SK 请填注册响应里的 skey_id。', 'warning');
+    return;
   }
   sessionStorage.setItem('sproxy_access_key', accessKey);
   sessionStorage.setItem('sproxy_access_key_secret', accessKeySecret);
@@ -229,6 +244,8 @@ function applyWebLoginKeys(ak, secret, id) {
   try {
     document.getElementById('accessKey').value = accessKey;
     document.getElementById('token').value = accessKeySecret;
+    const idEl = document.getElementById('accessKeyId');
+    if (idEl) { idEl.value = accessKeyID || ''; }
   } catch (e) { /* DOM 未就绪忽略 */ }
   sessionStorage.setItem('sproxy_access_key', accessKey);
   sessionStorage.setItem('sproxy_access_key_secret', accessKeySecret);

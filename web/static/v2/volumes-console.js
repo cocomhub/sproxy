@@ -587,6 +587,9 @@
     return api.json('DELETE', '/api/volumes/user?name=' + encodeURIComponent(name))
       .then(function () {
         if (window.v2toast) { window.v2toast('ok', '已删除卷 ' + name); }
+        // 卷集合变了：广播给其它视图（文件页的卷过滤/上传目标下拉只 init 时拉一次，
+        // 不广播就会“创建成功但在文件页选不到”，实测 2026-12-14）。
+        document.dispatchEvent(new CustomEvent('v2:volumes'));
         load(); loadUser();
       })
       .catch(function (e) { banner(errText(e, '删除卷'), 'warn', errTech(e)); });
@@ -606,6 +609,10 @@
       '<p id="v2-vc-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
       '<label class="field">名称<input id="v2-vc-name" autocomplete="off" placeholder="alnum/-/_" aria-describedby="v2-vc-err"></label>' +
       '<label class="field">类型<select id="v2-vc-type">' + opts + '</select></label>' +
+      // 类型专属字段由 GET /api/backends 的 schema 动态渲染（不再写死 4 种类型；
+      // 否则 secretdata/secrets/ftp 在 v2 根本选不到 —— 2026-12-14 实测）。
+      '<div id="v2-vc-fields"></div>' +
+      '<datalist id="v2-vc-volumes"></datalist>' +
       '<label class="field">容量（字节，0 = 不限）<input id="v2-vc-cap" inputmode="numeric" value="0" aria-describedby="v2-vc-err"></label>' +
       '<label class="field">额外配置（每行 key=value）<textarea id="v2-vc-extra" rows="4" ' +
       'placeholder="url=https://example.com/dav"></textarea></label>' +
@@ -613,6 +620,41 @@
       '<button type="button" class="btn btn-primary" data-vc="ok">创建</button></div></div>';
     document.body.appendChild(wrap);
     return wrap;
+  }
+
+  /** 后端的 schema 字段表（/api/backends 的 backends[]，按 type 命中；未知类型 ⇒ 空）。 */
+  function fieldsForType(backends, type) {
+    var list = Array.isArray(backends) ? backends : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].type === type) { return Array.isArray(list[i].fields) ? list[i].fields : []; }
+    }
+    return [];
+  }
+
+  /**
+   * 按 schema 收集 extra（纯函数，Node 可测）：
+   * - 空值 ⇒ 非必填忽略；必填 ⇒ 记入 missing。
+   * - bool ⇒ 布尔；number ⇒ 数值（非法保留原文交给服务端报错）；其它 ⇒ 字符串。
+   * @param {Array} fields schema 字段
+   * @param {function(string):string} read 取值回调
+   * @returns {{extra: Object, missing: string[]}}
+   */
+  function collectSchemaExtra(fields, read) {
+    var extra = {};
+    var missing = [];
+    (Array.isArray(fields) ? fields : []).forEach(function (f) {
+      if (!f || !f.key) { return; }
+      var raw = typeof read === 'function' ? read(f.key) : '';
+      var v = (raw == null ? '' : String(raw)).trim();
+      if (!v) {
+        if (f.required) { missing.push(f.key); }
+        return;
+      }
+      if (f.type === 'bool') { extra[f.key] = v === 'true'; }
+      else if (f.type === 'number') { var n = Number(v); extra[f.key] = isFinite(n) ? n : v; }
+      else { extra[f.key] = v; }
+    });
+    return { extra: extra, missing: missing };
   }
 
   /** 解析 "key=value" 行（忽略空行/# 注释；全部按字符串提交，数字/布尔由服务端解析）。 */
@@ -654,7 +696,9 @@
   }
 
   function createUserVolume() {
-    var types = ['webdav', 'baidupcs', 's3', 'sftp'];
+    // 静态兜底列表（含 v2 旧版写死的 4 种 + 服务端已注册的其余类型）；拿到 /api/backends 后
+    // 以服务端为准**整体替换**（新卷型不需要改前端，与 v1 的 schema 驱动一致）。
+    var types = ['webdav', 'baidupcs', 's3', 'sftp', 'ftp', 'secretdata', 'secrets'];
     var wrap = buildVolumeDialog(types);
     var close = function () { wrap.remove(); document.removeEventListener('keydown', onEsc); };
     // Esc 关闭（动态创建的模态也要有；此前只有取消按钮）。
@@ -662,27 +706,102 @@
     document.addEventListener('keydown', onEsc);
     wrap.addEventListener('click', function (e) { if (e.target === wrap) { close(); } });
     wrap.querySelector('[data-vc=cancel]').addEventListener('click', close);
+    var typeSel = wrap.querySelector('#v2-vc-type');
+    var fieldsBox = wrap.querySelector('#v2-vc-fields');
+    var schemas = null;
+    // renderFields 按当前类型重建 schema 控件（失败/未加载 ⇒ 清空，保持高级 textarea 可用）。
+    var renderFields = function () {
+      if (!fieldsBox) { return; }
+      fieldsBox.textContent = '';
+      fieldsForType(schemas, typeSel ? typeSel.value : '').forEach(function (f) {
+        if (!f || !f.key) { return; }
+        var lab = document.createElement('label');
+        lab.className = 'field';
+        lab.textContent = (f.label || f.key) + (f.required ? ' *' : '');
+        var ctl;
+        if (f.type === 'bool') {
+          ctl = document.createElement('select');
+          ctl.setAttribute('aria-label', f.label || f.key);
+          [{ v: '', t: '—' }, { v: 'true', t: 'true' }, { v: 'false', t: 'false' }].forEach(function (o) {
+            var op = document.createElement('option');
+            op.value = o.v; op.textContent = o.t; ctl.appendChild(op);
+          });
+        } else {
+          ctl = document.createElement('input');
+          ctl.setAttribute('aria-label', f.label || f.key);
+          ctl.autocomplete = 'off';
+          if (f.type === 'number') { ctl.type = 'number'; }
+          // volume-select：datalist 提供可选卷名（仍可手输 `卷名/子目录` 嵌套形态）。
+          if (f.type === 'volume-select') { ctl.setAttribute('list', 'v2-vc-volumes'); }
+        }
+        ctl.id = 'v2-vc-f-' + f.key;
+        // 动态控件必须有可访问名（placeholder 不算；form_labels 门禁）。
+        ctl.setAttribute('aria-label', f.label || f.key);
+        ctl.setAttribute('data-vc-key', f.key);
+        ctl.setAttribute('data-vc-type', f.type || 'text');
+        if (f.required) { ctl.setAttribute('data-vc-required', '1'); }
+        ctl.setAttribute('aria-describedby', 'v2-vc-err');
+        lab.appendChild(ctl);
+        fieldsBox.appendChild(lab);
+      });
+    };
+    // 先渲染当前（兜底）类型的字段（此时 schema 未到 ⇒ 空）；拉到 schema 后重渲染。
+    // 最新请求胜出：对话框可反复打开，慢响应不得覆盖新对话框的 schema/卷候选。
+    var backendsTok = latestToken('volumes:backends');
+    var volsTok = latestToken('volumes:create:vols');
+    api.json('GET', '/api/backends').then(function (r) {
+      if (backendsTok.stale()) { return; }
+      schemas = (r && r.backends) || [];
+      var names = schemas.map(function (b) { return b && b.type; }).filter(Boolean);
+      if (names.length && typeSel) {
+        var keep = typeSel.value;
+        while (typeSel.options.length) { typeSel.remove(0); }
+        names.forEach(function (n) {
+          var op = document.createElement('option'); op.value = n; op.textContent = n; typeSel.appendChild(op);
+        });
+        if (names.indexOf(keep) >= 0) { typeSel.value = keep; }
+      }
+      renderFields();
+    }).catch(function () { if (!backendsTok.stale()) { renderFields(); } });
+    api.json('GET', '/api/volumes').then(function (r) {
+      if (volsTok.stale()) { return; }
+      var dl = wrap.querySelector('#v2-vc-volumes');
+      if (!dl) { return; }
+      ((r && r.volumes) || []).forEach(function (v) {
+        if (!v || !v.name) { return; }
+        var op = document.createElement('option'); op.value = v.name; dl.appendChild(op);
+      });
+    }).catch(function () { /* 拿不到卷列表不影响手输 */ });
+    if (typeSel) { typeSel.addEventListener('change', renderFields); }
     /** showErr 把错误写进框内并标注字段（空 msg ⇒ 清除）。 */
     var showErr = function (msg, field) {
       var box = wrap.querySelector('#v2-vc-err');
       if (box) { box.textContent = msg || ''; box.hidden = !msg; }
-      ['#v2-vc-name', '#v2-vc-cap'].forEach(function (sel) {
-        var n = wrap.querySelector(sel);
-        if (!n) { return; }
-        if (msg && field === sel) { n.setAttribute('aria-invalid', 'true'); } else { n.removeAttribute('aria-invalid'); }
-      });
-      if (msg && field) { var f = wrap.querySelector(field); if (f) { f.focus(); } }
+      Array.prototype.forEach.call(wrap.querySelectorAll('[aria-invalid]'), function (n) { n.removeAttribute('aria-invalid'); });
+      if (msg && field) { var f = wrap.querySelector(field); if (f) { f.setAttribute('aria-invalid', 'true'); f.focus(); } }
     };
     var okBtn = wrap.querySelector('[data-vc=ok]');
     okBtn.addEventListener('click', function () {
       if (okBtn.disabled) { return; } // 防二次提交
       var name = (wrap.querySelector('#v2-vc-name').value || '').trim();
-      var type = wrap.querySelector('#v2-vc-type').value;
+      var type = typeSel ? typeSel.value : '';
       // 容量必须显式校验：`Number(raw) || 0` 会把「1G / -5 / 12.5」静默变成 0 = **不限**。
       var capParsed = parseCapacityInput(wrap.querySelector('#v2-vc-cap').value);
-      var extra = parseKV(wrap.querySelector('#v2-vc-extra').value);
       if (!name) { showErr('卷名称必填', '#v2-vc-name'); return; }
       if (!capParsed.ok) { showErr(capParsed.error, '#v2-vc-cap'); return; }
+      // schema 必填字段先在前端拦一次（即时反馈 + 定位字段）；高级 key=value 仍可补/覆盖。
+      var picked = collectSchemaExtra(fieldsForType(schemas, type), function (k) {
+        var n = wrap.querySelector('[data-vc-key="' + k + '"]');
+        return n ? n.value : '';
+      });
+      if (picked.missing.length) {
+        showErr('请填写必填字段：' + picked.missing.join('、'), '[data-vc-key="' + picked.missing[0] + '"]');
+        return;
+      }
+      var extra = {};
+      Object.keys(picked.extra).forEach(function (k) { extra[k] = picked.extra[k]; });
+      var kv = parseKV(wrap.querySelector('#v2-vc-extra').value);
+      Object.keys(kv).forEach(function (k) { extra[k] = kv[k]; });
       showErr('');
       var cap = capParsed.value;
       // **不要先关框**：关掉后用户看不到结果，很自然地再点「新建卷」→ 重复提交。
@@ -698,6 +817,8 @@
       }).then(function () {
         close();
         if (window.v2toast) { window.v2toast('ok', '已创建卷 ' + name); }
+        // 同上：让文件页立即刷新卷下拉（新建卷后马上上传是这个流程的必经一步）。
+        document.dispatchEvent(new CustomEvent('v2:volumes'));
         load(); loadUser();
       }).catch(function (e) {
         okBtn.disabled = false;
@@ -731,6 +852,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, stateLabel: stateLabel };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel };
   }
 })();
