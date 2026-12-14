@@ -16,7 +16,9 @@ const src = fs.readFileSync(path.join(__dirname, 'files-inspector.js'), 'utf8');
 
 test('hashchange 时离开 files 视图要关闭抽屉', () => {
   assert.match(src, /function onRouteAway\(\)/, '必须有路由离开处理器');
-  assert.match(src, /addEventListener\('hashchange', onRouteAway\)/, '必须监听 hashchange');
+  // 监听走唯一实现（`v2dom.onRouteAway`）——每处各自 addEventListener('hashchange')
+  // 会让「算不算换了路由」的判定漂移（2026-12-13 收敛）。
+  assert.match(src, /onRouteAway\(onRouteAway\)/, '必须经 v2dom.onRouteAway 注册');
   assert.match(src, /indexOf\('#\/files'\) === 0/, '文件视图内保留（子目录/搜索/排序）');
   assert.match(src, /close\(true\)/, '显式导航 ⇒ 直接关闭（不打断导航）');
 });

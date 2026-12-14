@@ -377,6 +377,27 @@
   }
 
   /**
+   * onRouteAway 注册「hash 路由变化」回调（**唯一实现**）。
+   *
+   * 为什么需要（2026-12-13 浏览器实测）：抽屉/设置面板/命令面板都是**单例浮层**，
+   * 打开后切到别的路由会**留在新页面上**（遮罩盖住内容、焦点被拖进浮层）。
+   * 之前每处各自 `addEventListener('hashchange', …)`，判定「是不是同一路由」的写法还不一致。
+   * 这里只做一件事：hash 真的变了才回调（交给调用方决定关不关 —— 例如抽屉在 `#/files` 内保留）。
+   *
+   * @param {(hash: string) => void} fn
+   */
+  function onRouteAway(fn) {
+    if (typeof window === 'undefined' || typeof fn !== 'function') { return; }
+    var last = String((typeof location !== 'undefined' && location.hash) || '');
+    window.addEventListener('hashchange', function () {
+      var now = String((typeof location !== 'undefined' && location.hash) || '');
+      if (now === last) { return; }
+      last = now;
+      fn(now);
+    });
+  }
+
+  /**
    * announce 向读屏播报一条状态（写入壳层的 `#v2-live`，`role=status aria-live=polite`）。
    *
    * 为什么收敛到这里（2026-12-10）：`console.js` / `keyboard.js` / `preview.js` / `shell.js`
@@ -531,7 +552,7 @@
     captureRowFocus: captureRowFocus, restoreRowFocus: restoreRowFocus,
     showTableLoading: showTableLoading, clearTableBody: clearTableBody, loadingState: loadingState,
     emptyFilterHint: emptyFilterHint, applyEmptyHint: applyEmptyHint, focusRegion: focusRegion,
-    markRefocus: markRefocus, applyRefocus: applyRefocus,
+    onRouteAway: onRouteAway, markRefocus: markRefocus, applyRefocus: applyRefocus,
     scrollListIntoView: scrollListIntoView,
     syncTableLabels: syncTableLabels, autoLabelTables: autoLabelTables };
 });
