@@ -276,6 +276,23 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 	if err := s.MarkExplicitCipherPrefixes(); err != nil {
 		return nil, err
 	}
+	// **状态库目录与生命周期 ctx 必须无条件初始化**（2026-12-14 空配置实测）：此前
+	// `len(cfg.CachePools)==0` 提前 return，`s.storeDir` 恒空 ⇒ 运行期建池
+	// （POST /api/cache/pools）在「启动时零池」的部署上**永远失败**（缓存状态库目录未初始化），
+	// 而 Web UI/API 恰恰把「新建第一个池」作为标准入口 —— 新部署无法自举缓存能力。
+	storeDir := filepath.Join(storageRoot, "meta", CacheStateDirName)
+	s.storeDir = storeDir
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		return nil, fmt.Errorf("创建缓存状态库目录 %q: %w", storeDir, err)
+	}
+	// worker 的 ctx 绑定到 wiring 自身（Close 取消），不继承装配期 ctx——后者可能在
+	// 装配结束后被取消，导致 worker 静默退出。
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.cancel = cancel
+	s.runCtx = runCtx
 	if cfg == nil || len(cfg.CachePools) == 0 {
 		return s, nil
 	}
@@ -301,19 +318,6 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 		s.declared[name] = set
 		s.volList[name] = names
 	}
-	storeDir := filepath.Join(storageRoot, "meta", CacheStateDirName)
-	s.storeDir = storeDir
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		return nil, fmt.Errorf("创建缓存状态库目录 %q: %w", storeDir, err)
-	}
-	// worker 的 ctx 绑定到 wiring 自身（Close 取消），不继承装配期 ctx——后者可能在
-	// 装配结束后被取消，导致 worker 静默退出。
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s.cancel = cancel
-	s.runCtx = runCtx
 	s.probeTargets = s.dynamicProbeTargets()
 	for i := range cfg.CachePools {
 		name := cfg.CachePools[i].Name
@@ -329,11 +333,9 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 			s.mu.Unlock()
 		}
 	}
-	if len(s.pools) == 0 {
-		// 全部池都因重建失败被禁用：没有任何缓存能力，保留 wiring（Close 幂等）即可。
-		cancel()
-		s.cancel = nil
-	}
+	// 注意：`len(s.pools)==0`（全部池被禁用）时**不得** cancel runCtx —— 运行期
+	// CreatePoolRuntime 仍要在这个 ctx 上启动 worker；此时取消会让随后新建的池 worker
+	// 立刻退出（池“打开成功”但永不淘汰/核对）。取消权只属于 Close。
 	// 报告「无主状态产物」（历史删池漏清的残留）。只告警不删：删除权在
 	// CreatePoolRuntime（重建同名池时自动清理）或人工。
 	//
