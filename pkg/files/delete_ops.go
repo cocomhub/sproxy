@@ -133,7 +133,7 @@ func (s *Service) DeleteFile(ctx context.Context, input DeleteFileInput) (Delete
 	// **外部卷硬删（评审 F1）**：外部卷没有 *storage.Root，`locateDeleteTarget`/`volumeFileExists`
 	// 恒未命中 ⇒ 其对象此前无任何用户可见删除入口（卷写满后一切写入恒 507 = 功能死路）。
 	// 命中即在此终结（经装配层可信链：主文件 + 联动 sidecar + 卷级计数释放）。
-	if handled, res, extErr := s.deleteExternalVolume(ctx, owner, rel, remotePath, input); handled {
+	if handled, res, extErr := s.deleteViaExternalVolume(ctx, owner, rel, remotePath, input); handled {
 		return res, extErr
 	}
 
@@ -254,6 +254,13 @@ func (s *Service) deleteExternalVolume(ctx context.Context, owner, rel, remotePa
 	// 得到**不可恢复删除** = 静默数据丢失。故 fail-closed：明确拒绝并提示改硬删，**不动数据**。
 	// （外部卷回收站 = 独立排期项，见 docs/designs；届时在本分支实现而不是偷偷降级。）
 	if input.SoftDelete {
+		// **拒绝判据必须是「该文件在外部卷上」，而不是「存在外部卷」**（2026-12-14 真机）：
+		// 多卷部署（只要配了一个 baidu/加密卷）下，默认卷里的普通文件也会被无条件拒绝软删，
+		// 而回收站只依赖**本地租户根** ⇒ 本地文件本可正常软删。未指定卷时先只读探测候选卷：
+		// 都不持有该 rel ⇒ 交本地流程裁决（本地软删 / 404 / 幂等）。显式指向外部卷仍直接拒绝。
+		if input.ExplicitVol == "" && !s.externalVolumesHoldRel(ctx, owner, vols, remotePath) {
+			return false, DeleteFileResult{}, nil
+		}
 		return true, DeleteFileResult{}, &HTTPError{
 			Status:  http.StatusBadRequest,
 			Message: "外部卷暂不支持回收站删除（soft=true）：请改用硬删（不带 soft=true）",
@@ -337,6 +344,35 @@ func (s *Service) releaseExternalDeleteQuota(owner, rel, _ string, charge int64)
 	if scope := s.rt.quotaScope(owner, rel); scope != nil {
 		scope.ReleaseUsage(charge)
 	}
+}
+
+// deleteViaExternalVolume 是删除链路的外部卷前置：软删（隐式卷）先看本地命中——文件在本地卷
+// 就直接交本地软删，**不探测外部卷**（远端 stat 可能是秒级；外部卷回收站缺失与本地文件无关）。
+// 未命中/显式卷/硬删才走 deleteExternalVolume。返回 handled=true 表示已产出最终结果。
+func (s *Service) deleteViaExternalVolume(ctx context.Context, owner, rel, remotePath string, input DeleteFileInput) (bool, DeleteFileResult, error) {
+	if input.SoftDelete && input.ExplicitVol == "" {
+		if loc, found := s.locateForRead(owner, rel, ""); found && loc.Tenant != nil {
+			return false, DeleteFileResult{}, nil
+		}
+	}
+	return s.deleteExternalVolume(ctx, owner, rel, remotePath, input)
+}
+
+// externalVolumesHoldRel 只读探测候选外部卷是否持有 remotePath（软删守卫专用，不改数据）。
+//
+// 大小 >= 0 且无错误 = 命中（0 字节文件是合法命中）；探测错误/不可用按未命中继续
+// （软删不触远端数据，未知时最多落到本地 404，不会静默删除）。
+func (s *Service) externalVolumesHoldRel(ctx context.Context, owner string, vols []string, remotePath string) bool {
+	ops := s.rt.externalVolOps()
+	if ops == nil {
+		return false
+	}
+	for _, name := range vols {
+		if n, _, err := ops.ExternalStat(ctx, owner, name, remotePath); err == nil && n >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // externalCandidateVolumes 返回 owner 可见的**外部卷**名（无本地 Root ⇒ 外部）。
