@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/downloader"
+
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 )
 
 // fakeResolverRegistry 是 ResolverRegistry 的测试实现（可控结果/错误/未装配）。
@@ -33,12 +35,12 @@ func (f *fakeResolverRegistry) ResolveURL(ctx context.Context, rawURL string) (*
 // TestResolveURLHandler_OK 验证 POST /api/resolve 返回扩展解析结果。
 func TestResolveURLHandler_OK(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{urlResolver: &fakeResolverRegistry{info: &downloader.ResolveInfo{
+	h := newResolveTestSvc(&fakeResolverRegistry{info: &downloader.ResolveInfo{
 		Kind: "pikpak_share", Filename: "EXAMPLE-001A.mp4", Size: 1000,
-	}}}
+	}})
 	req := httptest.NewRequest(http.MethodGet, "/api/resolve?url="+strings.ReplaceAll("https://example.com/s/EXAMPLE-001", ":", "%3A"), nil)
 	w := httptest.NewRecorder()
-	h.resolveURL(w, req)
+	h.HandleResolve(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
@@ -54,10 +56,10 @@ func TestResolveURLHandler_OK(t *testing.T) {
 // TestResolveURLHandler_NotAssembled 验证未装配解析器时返回 503（而非静默 200 假结果）。
 func TestResolveURLHandler_NotAssembled(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{} // urlResolver nil
+	h := newResolveTestSvc(nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/resolve?url=x", nil)
 	w := httptest.NewRecorder()
-	h.resolveURL(w, req)
+	h.HandleResolve(w, req)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", w.Code)
 	}
@@ -66,10 +68,10 @@ func TestResolveURLHandler_NotAssembled(t *testing.T) {
 // TestResolveURLHandler_ResolverError 验证扩展解析失败映射 502（上游资源问题）。
 func TestResolveURLHandler_ResolverError(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{urlResolver: &fakeResolverRegistry{err: errors.New("share not found")}}
+	h := newResolveTestSvc(&fakeResolverRegistry{err: errors.New("share not found")})
 	req := httptest.NewRequest(http.MethodGet, "/api/resolve?url=https%3A%2F%2Fexample.com%2Fs%2FDEAD-BEEF", nil)
 	w := httptest.NewRecorder()
-	h.resolveURL(w, req)
+	h.HandleResolve(w, req)
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", w.Code)
 	}
@@ -78,11 +80,16 @@ func TestResolveURLHandler_ResolverError(t *testing.T) {
 // TestResolveURLHandler_BadBody 验证坏请求体 400。
 func TestResolveURLHandler_BadBody(t *testing.T) {
 	t.Parallel()
-	h := &Handlers{urlResolver: &fakeResolverRegistry{}}
+	h := newResolveTestSvc(&fakeResolverRegistry{})
 	req := httptest.NewRequest(http.MethodGet, "/api/resolve", nil)
 	w := httptest.NewRecorder()
-	h.resolveURL(w, req)
+	h.HandleResolve(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
+}
+
+// newResolveTestSvc 构造带解析注册表替身的外部源服务（Phase 6 后 handler 已归域）。
+func newResolveTestSvc(r externalsource.URLResolver) *externalsource.Service {
+	return externalsource.New(externalsource.Deps{URLResolver: func() externalsource.URLResolver { return r }})
 }

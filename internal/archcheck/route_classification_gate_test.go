@@ -161,6 +161,8 @@ var routeTableFiles = []string{
 	"pkg/server/fileops/routes.go",
 	// 2026-12-14 Phase 6 P6-2：文件 meta 读写两端的单一声明点归域 filesmeta。
 	"pkg/server/filesmeta/routes.go",
+	// 2026-12-14 Phase 6 P6-3：/api/resolve 单一声明点归域 externalsource。
+	"pkg/server/externalsource/routes.go",
 	"pkg/server/verify/routes.go",
 }
 
