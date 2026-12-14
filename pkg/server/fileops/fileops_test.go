@@ -55,18 +55,19 @@ func TestRoutes_TableShape(t *testing.T) {
 	want := map[string]struct {
 		server router.Class
 	}{
-		"POST /upload":             {router.ClassUser},
-		"POST /delete":             {router.ClassUser},
-		"POST /rename":             {router.ClassUser},
-		"GET /api/files":           {router.ClassReader},
-		"POST /mkdir":              {router.ClassUser},
-		"POST /rmdir":              {router.ClassUser},
-		"GET /api/files/search":    {router.ClassReader},
-		"GET /api/search/semantic": {router.ClassReader},
-		"POST /api/tags":           {router.ClassUser},
-		"GET /api/tags":            {router.ClassUser},
-		"POST /api/batch/delete":   {router.ClassUser},
-		"POST /api/batch/rename":   {router.ClassUser},
+		"POST /upload":                {router.ClassUser},
+		"POST /delete":                {router.ClassUser},
+		"POST /rename":                {router.ClassUser},
+		"GET /api/files":              {router.ClassReader},
+		"POST /mkdir":                 {router.ClassUser},
+		"POST /rmdir":                 {router.ClassUser},
+		"GET /api/files/search":       {router.ClassReader},
+		"GET /api/search/semantic":    {router.ClassReader},
+		"POST /api/tags":              {router.ClassUser},
+		"GET /api/tags":               {router.ClassUser},
+		"POST /api/batch/delete":      {router.ClassUser},
+		"POST /api/batch/rename":      {router.ClassUser},
+		"POST /api/checksums/rebuild": {router.ClassAuth},
 	}
 	routes := New(Deps{}).Routes()
 	if len(routes) != len(want) {

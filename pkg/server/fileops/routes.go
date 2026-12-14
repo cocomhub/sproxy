@@ -37,5 +37,8 @@ func (s *Service) Routes() []router.Route[http.HandlerFunc] {
 		{Method: "GET", Path: "/api/tags", Server: router.ClassUser, Local: router.ClassTunnel, H: s.TagsRead},
 		{Method: "POST", Path: "/api/batch/delete", Server: router.ClassUser, Local: router.ClassTunnel, H: s.BatchDelete},
 		{Method: "POST", Path: "/api/batch/rename", Server: router.ClassUser, Local: router.ClassTunnel, H: s.BatchRename},
+		// 运维修复面：checksum 台账重建（跨租户仅 admin，权限在 handler 内判定 ⇒ ClassAuth，
+		// 与迁移前一致）。
+		{Method: "POST", Path: "/api/checksums/rebuild", Server: router.ClassAuth, Local: router.ClassTunnel, H: s.HandleChecksumRebuild, Mutating: true},
 	}
 }

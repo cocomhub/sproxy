@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/server/fileops"
 )
 
 // TestRebuildChecksumsHandler_FillsFromMeta 钉住「台账部分缺失 → 显式重建补齐」。
@@ -62,7 +64,7 @@ func TestRebuildChecksumsHandler_FillsFromMeta(t *testing.T) {
 	denied := httptest.NewRequest(http.MethodPost, "/api/checksums/rebuild?owner="+owner, nil)
 	denied = withActorContext(denied, "bob")
 	rrDenied := httptest.NewRecorder()
-	h.rebuildChecksumsHandler(rrDenied, denied)
+	h.ensureFileopsService().HandleChecksumRebuild(rrDenied, denied)
 	if rrDenied.Code != http.StatusForbidden {
 		t.Fatalf("非 admin 指定他人 owner 应 403，got %d body=%s", rrDenied.Code, rrDenied.Body.String())
 	}
@@ -71,13 +73,13 @@ func TestRebuildChecksumsHandler_FillsFromMeta(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/checksums/rebuild", nil)
 	req = withActorContext(req, owner)
 	rr := httptest.NewRecorder()
-	h.rebuildChecksumsHandler(rr, req)
+	h.ensureFileopsService().HandleChecksumRebuild(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
 	// 业务审计动作必须与实现常量一致（R35-b：action=checksum_rebuild 的场景证据）。
-	if auditActionChecksumRebuild != "checksum_rebuild" {
-		t.Fatalf("审计动作 = %q，期望 checksum_rebuild", auditActionChecksumRebuild)
+	if fileops.AuditActionChecksumRebuild != "checksum_rebuild" {
+		t.Fatalf("审计动作 = %q，期望 checksum_rebuild", fileops.AuditActionChecksumRebuild)
 	}
 	if got, ok := ledgerGetVolume(h.checksumStoreFor(owner), "main", rel); !ok || got != sum {
 		t.Fatalf("重建后台账应有 %q，got %q ok=%v（body=%s）", sum, got, ok, rr.Body.String())

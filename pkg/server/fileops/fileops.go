@@ -16,19 +16,27 @@
 package fileops
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/accesskey"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/storage"
 )
 
 // Deps 是本域的能力注入（只允许惰性访问器 / 窄接口，见设计 §5.2）。
 type Deps struct {
 	// Files 返回文件服务；nil = 未装配（端点返回 503）。
 	Files func() *files.Service
-	// Logger 是业务日志器（nil → 静默；本域当前仅在装配失败路径使用）。
+	// Logger 是业务日志器（nil → 静默）。
 	Logger *slog.Logger
+	// Audit 记录业务审计（运维面写动作留痕）；nil = 不记录。
+	Audit func(ctx context.Context, action, objectType, object, result, detail string)
 }
 
 // Service 是文件操作 HTTP 面的载体。
@@ -121,4 +129,75 @@ func (s *Service) Mkdir(w http.ResponseWriter, r *http.Request) {
 // Rmdir 是 `POST /rmdir` 的 HTTP 面。
 func (s *Service) Rmdir(w http.ResponseWriter, r *http.Request) {
 	s.dispatch(w, r, (*files.Service).Rmdir)
+}
+
+// AuditActionChecksumRebuild 是重建端点的业务审计动作（R35-b 登记：action=checksum_rebuild）。
+const AuditActionChecksumRebuild = "checksum_rebuild"
+
+// checksumRebuildResponse 是重建结果。
+type checksumRebuildResponse struct {
+	Success bool   `json:"success"`
+	Owner   string `json:"owner"`
+	Entries int    `json:"entries"`
+	Message string `json:"message,omitempty"`
+}
+
+// HandleChecksumRebuild 处理 `POST /api/checksums/rebuild?owner=<owner>`：
+// 从对象 meta sidecar 重建指定 owner 的 checksum 台账（运维修复面，§15.1 步骤 ②）。
+//
+// owner 缺省 = 请求主体（未认证 → anonymous）；跨租户修复仅限 admin
+// （否则任何已认证主体都能触发他租户的台账重建 = 跨租户写）。
+func (s *Service) HandleChecksumRebuild(w http.ResponseWriter, r *http.Request) {
+	actor := storage.NormalizeOwner(authn.ActorFrom(r.Context()))
+	owner := actor
+	if q := r.URL.Query().Get("owner"); q != "" {
+		target := storage.NormalizeOwner(q)
+		if target != actor {
+			if !isAdmin(authn.PrincipalFrom(r.Context())) {
+				httpjson.Send(w, http.StatusForbidden, checksumRebuildResponse{Success: false, Owner: target, Message: "仅 admin 可指定 owner"})
+				return
+			}
+		}
+		owner = target
+	}
+	svc := s.files()
+	if svc == nil {
+		httpjson.Send(w, http.StatusServiceUnavailable, checksumRebuildResponse{Success: false, Owner: owner, Message: "文件服务未装配"})
+		return
+	}
+	n, err := svc.RebuildChecksums(r.Context(), owner)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, files.ErrChecksumStoreUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		s.logWarn("checksum 台账重建失败", owner, err)
+		httpjson.Send(w, status, checksumRebuildResponse{Success: false, Owner: owner, Message: "重建失败: " + err.Error()})
+		return
+	}
+	if s.d.Audit != nil {
+		s.d.Audit(r.Context(), AuditActionChecksumRebuild, "checksum", owner, "success", "entries="+strconv.Itoa(n))
+	}
+	httpjson.Send(w, http.StatusOK, checksumRebuildResponse{Success: true, Owner: owner, Entries: n})
+}
+
+// isAdmin 报告主体是否具备 admin 角色（nil 主体 / 空角色默认 user ⇒ false）。
+// 与装配根 requireRole(_, RoleAdmin) 同口径（空角色视为 user）。
+func isAdmin(p *authn.Principal) bool {
+	if p == nil {
+		return false
+	}
+	role := p.Role
+	if role == "" {
+		role = string(accesskey.RoleUser)
+	}
+	return role == string(accesskey.RoleAdmin)
+}
+
+// logWarn 是 nil 安全日志出口。
+func (s *Service) logWarn(msg, owner string, err error) {
+	if s == nil || s.d.Logger == nil {
+		return
+	}
+	s.d.Logger.Warn(msg, "owner", owner, "error", err.Error())
 }
