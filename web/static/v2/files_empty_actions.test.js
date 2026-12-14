@@ -31,7 +31,9 @@ test('两个按钮委托到既有动作（不得另写一套上传/建目录）'
 });
 
 test('只在「真的空」时显示（搜索 0 匹配不出上传按钮）', () => {
-  assert.match(view, /var isEmptyDir = kind === 'empty' && !tech;/, '判据：empty 且无 tech 标记');
+  // 判据 = 真的空 && 无 tech 标记 && **选中了具体卷**（聚合视图不允许上传/建目录 ⇒ 不出按钮，
+  // 否则点击只弹「请先选择具体卷」；2026-12-15 实测）。
+  assert.match(view, /var isEmptyDir = kind === 'empty' && !tech && !!state\.volume;/, '判据：empty 且无 tech 标记且已选卷');
   assert.match(view, /eUp\.hidden = !isEmptyDir/, '上传按钮跟随判据');
   assert.match(view, /eMk\.hidden = !isEmptyDir/, '新建目录按钮跟随判据');
 });

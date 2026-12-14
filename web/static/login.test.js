@@ -283,3 +283,18 @@ test('loginTOTPByCore owner 分支：owner 登录请求带 owner 字段、wrap k
     assert.strictEqual(res.ak, WRAP_FIXTURE.ak, '会话 AK 应为服务端反查结果');
   });
 });
+
+test('首次注册回环指引：本机 URL + 可复制 curl（含 owner 与 HTML 转义）', () => {
+  const html = loginLib.renderLoopbackHelpHtml('alice', { protocol: 'https:', port: '19000' });
+  assert.ok(html.includes('https://127.0.0.1:19000/ui/'), '应给出本机管理页地址');
+  assert.ok(html.includes('/api/credentials/register'), '应给出注册端点');
+  // 代码块经 HTML 转义（浏览器解码后显示/复制为 {"owner":"alice"}）。
+  assert.ok(html.includes('&quot;owner&quot;:&quot;alice&quot;'), 'curl body 应带 owner（HTML 转义后）');
+  assert.ok(html.includes('运行 sproxy 的机器本机'), '应说明为什么只能本机注册');
+  // 默认端口（无显式 port）不拼冒号。
+  const dflt = loginLib.renderLoopbackHelpHtml('', { protocol: 'https:', port: '' });
+  assert.ok(dflt.includes('https://127.0.0.1/ui/'));
+  // 防注入：owner 中的 HTML 必须转义。
+  const evil = loginLib.renderLoopbackHelpHtml('<img src=x>', { protocol: 'https:', port: '1' });
+  assert.ok(!evil.includes('<img'), 'owner 必须 HTML 转义');
+});

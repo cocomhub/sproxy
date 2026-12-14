@@ -65,7 +65,7 @@ const (
 	msgShareInvalid         = "分享链接无效或已过期"
 	msgCredGenFailed        = "生成凭据失败"
 	msgNonceMissing         = "nonce 池未装配"
-	msgAdminLoopbackOnly    = "首个 admin 注册仅限回环"
+	msgAdminLoopbackOnly    = "首个 admin 注册仅限服务器本机回环：请在运行 sproxy 的机器上打开管理页注册（或在本机执行 POST /api/credentials/register）"
 	msgStorageQuotaExceeded = "存储配额不足"
 	// msgVolumeCapacityExceeded 是**卷级**容量不足（区别于 owner 全局配额）。
 	// 部署实测（2026-12-04）：卷 vol_capacity=1KiB 上传 2KB 回「存储配额不足」——

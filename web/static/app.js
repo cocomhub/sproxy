@@ -386,6 +386,14 @@ async function refreshList(opts) {
     el.innerHTML = buildFileTableHtml(files, currentSubdir) + buildLoadMoreHtml(data.total, _currentOffset, _hasMore);
     updateBatchToolbar();
   } catch (e) {
+    const msg = String((e && e.message) || e || '');
+    // 新人首屏（零凭据部署、尚未注册）此前只看到「请求失败: 认证失败（HTTP 401）」——
+    // 既没说去哪登录，也没说首次注册必须在服务器本机做（2026-12-15 空配置实测）。
+    if (/HTTP\s*401|认证失败|unauthorized/i.test(msg)) {
+      el.innerHTML = '<div class="empty-msg">尚未登录或凭据已失效：请点右上角「登录/注册」；'
+        + '首次部署需在运行 sproxy 的机器本机完成注册（管理页或 POST /api/credentials/register）。</div>';
+      return;
+    }
     el.innerHTML = '<div class="empty-msg">请求失败: ' + e.message + '</div>';
   }
 }

@@ -613,6 +613,7 @@
       // 否则 secretdata/secrets/ftp 在 v2 根本选不到 —— 2026-12-14 实测）。
       '<div id="v2-vc-fields"></div>' +
       '<datalist id="v2-vc-volumes"></datalist>' +
+      '<datalist id="v2-vc-secrets"></datalist>' +
       '<label class="field">容量（字节，0 = 不限）<input id="v2-vc-cap" inputmode="numeric" value="0" aria-describedby="v2-vc-err"></label>' +
       '<label class="field">额外配置（每行 key=value）<textarea id="v2-vc-extra" rows="4" ' +
       'placeholder="url=https://example.com/dav"></textarea></label>' +
@@ -621,6 +622,29 @@
     document.body.appendChild(wrap);
     return wrap;
   }
+
+  /**
+   * 字段提示（placeholder/title）：schema 只给 label+required，没有格式说明 —— 空输入框让新人
+   * 无从下手（2026-12-15 空配置实测：secretdata 只显示「底层卷 *」「密钥引用 *」）。按 key 复用。
+   */
+  var FIELD_HINTS = {
+    target: '卷名，或 卷名/新子目录（如 default/enc）',
+    secret_url: '从下拉选择密钥，或填 secrets://default-secrets/【名称】',
+    bduss: '百度网盘 BDUSS（与 BaiduPCS-Go 路径至少填一个）',
+    baidu_root: '网盘根路径，如 /来自：本地电脑/sp（空 = /）',
+    binary_path: 'BaiduPCS-Go 可执行文件路径（空 = PATH 查找）',
+    local_root: '本地中间态目录（空 = 默认）',
+    url: '远端地址，如 https://example.com/dav',
+    root: '远端根目录（可空）',
+    endpoint: 'S3 服务地址',
+    bucket: '桶名',
+    access_key: '访问密钥 ID',
+    secret_key: '访问密钥 Secret',
+    region: '区域（可空）'
+  };
+
+  /** fieldHint 返回字段提示（未知 key ⇒ 空串，不编造）。 */
+  function fieldHint(key) { return FIELD_HINTS[key] || ''; }
 
   /** 后端的 schema 字段表（/api/backends 的 backends[]，按 type 命中；未知类型 ⇒ 空）。 */
   function fieldsForType(backends, type) {
@@ -737,6 +761,10 @@
         ctl.id = 'v2-vc-f-' + f.key;
         // 动态控件必须有可访问名（placeholder 不算；form_labels 门禁）。
         ctl.setAttribute('aria-label', f.label || f.key);
+        var hint = fieldHint(f.key);
+        if (hint) { ctl.placeholder = hint; ctl.title = hint; }
+        // secret_url：用已有密钥生成候选（`secrets://default-secrets/<名>`），免手写协议串。
+        if (f.key === 'secret_url') { ctl.setAttribute('list', 'v2-vc-secrets'); }
         ctl.setAttribute('data-vc-key', f.key);
         ctl.setAttribute('data-vc-type', f.type || 'text');
         if (f.required) { ctl.setAttribute('data-vc-required', '1'); }
@@ -763,6 +791,18 @@
       }
       renderFields();
     }).catch(function () { if (!backendsTok.stale()) { renderFields(); } });
+    var secretsTok = latestToken('volumes:create:secrets');
+    api.json('GET', '/api/secrets').then(function (r) {
+      if (secretsTok.stale()) { return; }
+      var dl = wrap.querySelector('#v2-vc-secrets');
+      if (!dl) { return; }
+      ((r && r.secrets) || []).forEach(function (name) {
+        if (!name) { return; }
+        var op = document.createElement('option');
+        op.value = 'secrets://default-secrets/' + name;
+        dl.appendChild(op);
+      });
+    }).catch(function () { /* 拿不到密钥列表不影响手输 */ });
     api.json('GET', '/api/volumes').then(function (r) {
       if (volsTok.stale()) { return; }
       var dl = wrap.querySelector('#v2-vc-volumes');
@@ -852,6 +892,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint };
   }
 })();

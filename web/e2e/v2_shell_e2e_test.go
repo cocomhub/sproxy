@@ -2302,6 +2302,14 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
 		t.Fatalf("凭据保存未回显: %v", err)
 	}
+	// 保存/登录后必须重拉卷列表：单卷部署自动选中该卷（此前登录前 401 拿到空列表，
+	// 登录后停在「全部卷」⇒ 上传按钮禁用，用户以为上传坏了；2026-12-15 实测）。
+	if _, err := page.WaitForFunction(
+		"() => { const s = document.getElementById('v2-volume'); return !!s && s.value !== ''; }",
+		nil, playwright.PageWaitForFunctionOptions{Timeout: e2eTimeout()}); err != nil {
+		v, _ := page.Locator("#v2-volume").InputValue()
+		t.Fatalf("登录后卷下拉未选中具体卷（上传会被禁用）: %v (value=%q)", err, v)
+	}
 	if err := page.Locator("#v2-set-signout").Click(); err != nil {
 		t.Fatalf("退出登录: %v", err)
 	}

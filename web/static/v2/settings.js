@@ -79,6 +79,19 @@
   var inflightGuard = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.inflightGuard
     : (typeof require === 'function' ? require('./dom.js').inflightGuard : function (btn, fn) { return fn(); });
 
+  /**
+   * afterIdentityChange：身份变化后统一刷新（唯一实现）。
+   *
+   * 为什么必须同时广播 `v2:volumes`（2026-12-15 空配置实测）：登录前 `/api/volumes` 是 401 ⇒
+   * 卷下拉只有「全部卷」且上传按钮禁用；只在设置里保存凭据、不重拉卷列表的话，用户会以为
+   * “登录成功但上传坏了”，必须手动刷新页面。`v2:volumes` 由文件页监听并重新 loadVolumes()。
+   */
+  function afterIdentityChange() {
+    document.dispatchEvent(new CustomEvent('v2:identity'));
+    document.dispatchEvent(new CustomEvent('v2:volumes'));
+    if (window.v2filesView) { window.v2filesView.load(); }
+  }
+
   function saveCreds() {
     var ak = (el('v2-set-ak') || {}).value || '';
     var sk = (el('v2-set-sk') || {}).value || '';
@@ -100,8 +113,7 @@
       .then(function () {
         banner('');
         toast('ok', '凭据已保存并通过校验');
-        document.dispatchEvent(new CustomEvent('v2:identity'));
-        if (window.v2filesView) { window.v2filesView.load(); }
+        afterIdentityChange();
         loadTunnel();
       })
       .catch(function (e) {
@@ -130,8 +142,7 @@
     fillCreds();
     banner('已退出（凭据已清除）。');
     toast('ok', '已退出登录');
-    document.dispatchEvent(new CustomEvent('v2:identity'));
-    if (window.v2filesView) { window.v2filesView.load(); }
+    afterIdentityChange();
   }
 
   function totpLogin() {
@@ -144,10 +155,9 @@
       .then(function (res) {
         banner('');
         toast('ok', '登录成功（会话到期 ' + (res.sessionExpiresAt || '-') + '）');
-        document.dispatchEvent(new CustomEvent('v2:identity'));
+        afterIdentityChange();
         fillCreds();
         loadTunnel();
-        if (window.v2filesView) { window.v2filesView.load(); }
       })
       .catch(function (e) { banner(errText(e, '登录'), 'warn', errTech(e)); });
   }
@@ -237,6 +247,14 @@
         if (akInput && d.ak) { akInput.value = d.ak; }
       })
       .catch(function (e) {
+        // 零凭据部署的首个 admin 仅限回环（安全限制）：远程浏览器必须看到**可执行**的下一步，
+        // 而不是一句“仅限回环”（2026-12-15 空配置实测：新人完全卡死）。
+        if (e && e.status === 403 && /回环|loopback/i.test(e.message || '') &&
+            typeof window.renderLoopbackHelpHtml === 'function') {
+          if (box) { box.innerHTML = window.renderLoopbackHelpHtml(owner, window.location); }
+          banner('首次注册仅限服务器本机完成（见下方指引）', 'warn');
+          return;
+        }
         if (box) { box.textContent = ''; }
         banner(errText(e, '注册'), 'warn', errTech(e));
       });
