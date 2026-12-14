@@ -624,7 +624,7 @@
                   <tbody id="v2-cp-body"></tbody>
                 </table>
                 <div class="empty" id="v2-cp-empty" hidden><b data-i18n="cp.none">没有缓存池</b>
-                  <div class="muted">未配置 cache_pools 时该能力不可用（静态配置，改动需重启）。</div></div>
+                  <div class="muted">还没有缓存池：点「新建缓存池」创建（立即生效，无需重启；也可在配置文件 cache_pools 里静态声明）。</div></div>
                 <div class="muted" style="font-size:11px;margin-top:6px">
                   卷级开关与清空在对应卷的「详情」抽屉（本地缓存分区）。
                 </div>
@@ -1104,7 +1104,7 @@
     <div class="form-grid">
       <label>AccessKey<input id="v2-set-ak" autocomplete="off"></label>
       <label>Secret<input id="v2-set-sk" type="password" autocomplete="off"></label>
-      <label>Key ID（可选）<input id="v2-set-id" autocomplete="off"></label>
+      <label>Key ID（手动 AK/SK 登录必填；TOTP 登录自动回填）<input id="v2-set-id" autocomplete="off"></label>
     </div>
     <div class="toolbar" style="margin:10px 0">
       <button class="btn btn-primary" id="v2-set-save" type="button">保存并校验</button>

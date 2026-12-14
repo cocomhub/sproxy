@@ -63,3 +63,38 @@ test('stateLabel：中文词条必须在词典里（v2 整串查表）', () => {
     assert.ok(i18nSrc.includes('"' + zh + '"'), '词条缺失: ' + zh);
   }
 });
+
+test('fieldsForType：按类型取 schema 字段（未知/脏数据 ⇒ 空）', () => {
+  const backends = [
+    { type: 'secretdata', fields: [{ key: 'target', required: true }, { key: 'secret_url', required: true }] },
+    { type: 'baidupcs', fields: [{ key: 'bduss' }] },
+  ];
+  assert.deepStrictEqual(m.fieldsForType(backends, 'baidupcs'), [{ key: 'bduss' }]);
+  assert.strictEqual(m.fieldsForType(backends, 'secretdata').length, 2);
+  assert.deepStrictEqual(m.fieldsForType(backends, 'nope'), []);
+  assert.deepStrictEqual(m.fieldsForType(null, 'x'), []);
+  assert.deepStrictEqual(m.fieldsForType([null, 'x'], 'x'), []);
+});
+
+test('collectSchemaExtra：必填缺失上报、bool/number 类型化、空可选忽略', () => {
+  const fields = [
+    { key: 'target', required: true },
+    { key: 'secret_url', required: true },
+    { key: 'erasure', type: 'bool' },
+    { key: 'workers', type: 'number' },
+    { key: 'note' },
+  ];
+  const values = { target: 'default/enc', erasure: 'false', workers: '4', note: '  ' };
+  const got = m.collectSchemaExtra(fields, (k) => values[k]);
+  assert.deepStrictEqual(got.missing, ['secret_url']);
+  assert.deepStrictEqual(got.extra, { target: 'default/enc', erasure: false, workers: 4 });
+
+  // 全空 ⇒ 必填全报，可选不报。
+  const empty = m.collectSchemaExtra(fields, () => '');
+  assert.deepStrictEqual(empty.missing, ['target', 'secret_url']);
+  assert.deepStrictEqual(empty.extra, {});
+
+  // bool true / 非法 number 保留原文（交给服务端报错，不静默吞）。
+  const got2 = m.collectSchemaExtra(fields.slice(2, 4), (k) => (k === 'erasure' ? 'true' : 'abc'));
+  assert.deepStrictEqual(got2.extra, { erasure: true, workers: 'abc' });
+});

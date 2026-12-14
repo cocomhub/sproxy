@@ -191,6 +191,16 @@ func TestV2_CreateVolumeServerErrorStaysInDialog(t *testing.T) {
 		t.Fatalf("设置视口: %v", err)
 	}
 	stubV2Shell(t, page)
+	// 建卷表单字段由 /api/backends 驱动；本用例只验证「服务端错误落在框内」，
+	// 固定返回空 schema ⇒ 不触发前端必填校验（否则缺 webdav.url 会在前端被拦）。
+	if err := page.Route("**/api/backends", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"backends":[]}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route backends: %v", err)
+	}
 	if err := page.Route("**/api/volumes/user", func(route playwright.Route) {
 		if route.Request().Method() == "POST" {
 			_ = route.Fulfill(playwright.RouteFulfillOptions{

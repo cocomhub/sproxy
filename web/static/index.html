@@ -22,6 +22,9 @@
     <input type="text" id="accessKey" placeholder="可选，输入 AccessKey">
     <label for="token">Secret:</label>
     <input type="password" id="token" placeholder="可选，输入 AccessKeySecret">
+    <label for="accessKeyId">Key ID:</label>
+    <input type="text" id="accessKeyId" placeholder="skey-…（SK 条目 ID）"
+      title="v2 签名必传的 SK 条目 ID：注册响应里的 skey_id / sclient trust renew 回填；TOTP 登录会自动填写">
     <button type="button" id="save-access-btn">保存</button>
     <button type="button" id="login-btn" style="margin-left:8px;">登录/注册</button>
     <label style="margin-left:16px;"><input type="checkbox" id="use-tunnel-checkbox"> 走隧道（调试）</label>
