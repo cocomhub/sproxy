@@ -22,7 +22,14 @@ func (h *Handlers) ensureExternalSourceService() *externalsource.Service {
 			VerifySkipped:     h.verifySkipped,
 			ExternalVolumeKey: externalVolumeKey,
 			IsPrivateVolume:   volumePrivate,
-			Logger:            h.logger,
+			// 通用 URL 解析入口（/api/resolve）：装配层提供解析注册表，域不持装配态。
+			URLResolver: func() externalsource.URLResolver {
+				if h.urlResolver == nil {
+					return nil
+				}
+				return h.urlResolver
+			},
+			Logger: h.logger,
 		})
 	})
 	return h.externalSrcSvc

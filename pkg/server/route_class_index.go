@@ -30,6 +30,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
+	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
 	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
@@ -57,6 +58,9 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	}
 	for _, rt := range (filesmeta.Service{}).Routes() {
 		idx[rt.Method+" "+filesmeta.RoutePrefix+rt.Path] = rt.Server
+	}
+	for _, rt := range (&externalsource.Service{}).Routes() {
+		idx[rt.Method+" "+externalsource.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -101,6 +105,9 @@ func buildMutatingIndex() map[string]bool {
 	}
 	for _, rt := range (filesmeta.Service{}).Routes() {
 		add(rt.Method, filesmeta.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
+	}
+	for _, rt := range (&externalsource.Service{}).Routes() {
+		add(rt.Method, externalsource.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
 	}
 	for _, rt := range cloudtasks.Routes() {
 		add(rt.Method, cloudtasks.RoutePrefix+rt.Path, rt.Mutating)

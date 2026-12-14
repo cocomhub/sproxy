@@ -34,6 +34,8 @@ type Deps struct {
 	VerifySkipped func() bool
 	// ExternalVolumeKey 把 (卷, owner, 远端路径) 解析为卷内键（装配层 externalVolumeKey）。
 	ExternalVolumeKey func(v volume.Volume, owner, remotePath string) (string, bool)
+	// URLResolver 返回通用 URL 解析注册表（nil = 未装配 ⇒ /api/resolve 503）。
+	URLResolver func() URLResolver
 	// IsPrivateVolume 判定卷是否强制服务端读取（装配层 volumePrivate）。
 	IsPrivateVolume func(v volume.Volume) bool
 	// Logger 是业务日志器（nil → slog.Default）。
