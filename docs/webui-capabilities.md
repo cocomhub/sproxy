@@ -36,6 +36,8 @@ SPDX-License-Identifier: Apache-2.0
 | **「下一步」建议**（纯函数） | `web/static/v2/overview-next.js` | `v2next.nextSteps(state, n)` | 只从真实数据推导，**不得编造** |
 | **云端任务表格渲染** | `web/static/v2/cloud-table.js` | `v2cloudTable.render(...)` + `ct*` 系列 | 传输页与任务表引擎**共用**（控制台已无「云端任务」分区），改一处即可 |
 | **认证**（SproxySig 凭据读写） | `web/static/v2/auth.js` | `v2auth` | 不要绕开它自己拼签名 |
+| **注册与凭据录入**（简单 AK/SK / TOTP） | `web/static/v2/settings.js`（v2）+ `web/static/login.js`（v1） | `renderRegisterResultHtml(data)` / `applyWebLoginKeys` / `saveCreds` | **按响应分流**：`data.sk` 存在即简单模式（默认 `force_totp=false`）⇒ 必须展示**只返回一次**的 Secret + Key ID 并立即保存（v1 自动 `applyWebLoginKeys`，v2 自动 `saveCreds`）；**Key ID（skey_id）是 v2 签名必传**，手动 AK/SK 登录缺它只会得到 401；登录/保存后必须广播 `v2:identity` 让账户卡刷新（`nav-badges.js` 的 `refreshAccount`）。门禁 `login.test.js` + `nav-badges.test.js` |
+| **建卷表单（schema 驱动）** | `web/static/v2/volumes-console.js` + 后端 `GET /api/backends` | `fieldsForType` / `collectSchemaExtra` / `buildVolumeDialog` | **类型与字段必须来自 `/api/backends`**（静态列表仅首屏兜底）：写死类型会让 secretdata/secrets/ftp 在 v2 选不到；必填字段前端先拦一次（框内报错 + `aria-invalid` + 聚焦），高级 `key=value` 仍可覆盖。门禁 `volumes-console.test.js` + e2e `v2_volume_types_from_backends` |
 | **上传并发池** | `web/static/v2/upload-pool.js` | `v2uploadPool` | 多文件上传的并发控制 |
 | **分块上传**（断点续传） | `web/static/v2/upload-chunked.js` | `v2chunked` | 大文件上传统一走它 |
 | **拖拽上传** | `web/static/v2/drop-upload.js` | `v2dropUpload` | 不要自己绑 `dragover`/`drop` |
