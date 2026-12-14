@@ -375,6 +375,7 @@ func TestVolumes_SingleVolumeSelect(t *testing.T) {
 // Web 全闭环：注册响应带 {ak, sk, skey_id}（SK 只返回一次），页面必须展示 Secret/Key ID 并
 // **自动保存到本浏览器**（否则用户会得到不可登录的死凭据）；随后请求带 SproxySig 签名。
 func TestAuth_RegisterSimpleMode_WebAutoLogin(t *testing.T) {
+	t.Parallel()
 	baseURL, _, cleanup := testServerCfg(t, nil) // 默认 force_totp=false
 	defer cleanup()
 
