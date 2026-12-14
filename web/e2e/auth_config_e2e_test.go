@@ -370,3 +370,80 @@ func TestVolumes_SingleVolumeSelect(t *testing.T) {
 		t.Fatalf("选择后 currentVolume() = %v, want \"default\"（下拉 change 未接线 setVolumeContext）", cur)
 	}
 }
+
+// TestAuth_RegisterSimpleMode_WebAutoLogin 锁定默认注册模式（`force_totp=false`，简单 AK/SK）的
+// Web 全闭环：注册响应带 {ak, sk, skey_id}（SK 只返回一次），页面必须展示 Secret/Key ID 并
+// **自动保存到本浏览器**（否则用户会得到不可登录的死凭据）；随后请求带 SproxySig 签名。
+func TestAuth_RegisterSimpleMode_WebAutoLogin(t *testing.T) {
+	baseURL, _, cleanup := testServerCfg(t, nil) // 默认 force_totp=false
+	defer cleanup()
+
+	page, stop := pageFixture(t)
+	defer stop()
+	if _, err := page.Goto(baseURL + "/ui/"); err != nil {
+		t.Fatalf("打开旧版 UI: %v", err)
+	}
+	openLoginModal(t, page, "")
+	if err := page.Locator("#register-tab").Click(); err != nil {
+		t.Fatalf("click register-tab: %v", err)
+	}
+	if err := page.Locator("#register-owner").Fill("simple-owner"); err != nil {
+		t.Fatalf("fill register-owner: %v", err)
+	}
+	resp, err := page.ExpectResponse("**/api/credentials/register", func() error {
+		return page.Locator("#do-register-btn").Click()
+	}, playwright.PageExpectResponseOptions{Timeout: e2eTimeout()})
+	if err != nil {
+		t.Fatalf("未观察到注册请求: %v", err)
+	}
+	var reg struct {
+		AK     string `json:"ak"`
+		SK     string `json:"sk"`
+		SkeyID string `json:"skey_id"`
+		Admin  bool   `json:"admin"`
+	}
+	if jerr := resp.JSON(&reg); jerr != nil {
+		t.Fatalf("解析注册响应: %v", jerr)
+	}
+	if reg.SK == "" || reg.SkeyID == "" {
+		t.Fatalf("简单模式注册响应应含 sk/skey_id（force_totp 默认 false）：%+v", reg)
+	}
+	// DOM：必须展示 Secret 与 Key ID（一次性），且不再宣称“用动态码登录”。
+	if werr := waitLoc(page, "#register-result", playwright.WaitForSelectorStateVisible, 8000); werr != nil {
+		t.Fatalf("注册结果区未显示: %v", werr)
+	}
+	txt, _ := page.Locator("#register-result").InnerText()
+	if !strings.Contains(txt, reg.SK) || !strings.Contains(txt, reg.SkeyID) {
+		t.Fatalf("注册结果必须展示只返回一次的 Secret/Key ID：\n%s", txt)
+	}
+	if strings.Contains(txt, "动态码登录") {
+		t.Fatalf("简单模式不应再要求动态码登录：\n%s", txt)
+	}
+	// sessionStorage：自动保存三键（否则关闭后无法再登录）。
+	for _, kv := range [][2]string{
+		{"sproxy_access_key", reg.AK},
+		{"sproxy_access_key_secret", reg.SK},
+		{"sproxy_access_key_id", reg.SkeyID},
+	} {
+		got, eerr := page.Evaluate("k => sessionStorage.getItem(k)", kv[0])
+		if eerr != nil {
+			t.Fatalf("读取 %s: %v", kv[0], eerr)
+		}
+		if s, _ := got.(string); s != kv[1] {
+			t.Fatalf("%s = %q, want %q（注册后必须自动保存）", kv[0], s, kv[1])
+		}
+	}
+	// 关闭登录弹窗（一次性 Secret 已展示完毕），随后才能点到文件页的刷新。
+	if err := page.Locator("#login-close-btn").Click(); err != nil {
+		t.Fatalf("关闭登录弹窗: %v", err)
+	}
+	// 签名链路：自动登录后刷新必须带 SproxySig v2。
+	rec := recordSignedRequests(page)
+	base := rec.count()
+	if err := page.Locator("#refresh-btn").Click(); err != nil {
+		t.Fatalf("click refresh-btn: %v", err)
+	}
+	if rec.waitIncrease(base, 10000) == "" {
+		t.Fatal("注册自动登录后刷新未带 SproxySig 签名（凭据未生效）")
+	}
+}

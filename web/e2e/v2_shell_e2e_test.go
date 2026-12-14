@@ -2290,6 +2290,10 @@ func TestV2Shell_RouteThemeAndEntry(t *testing.T) {
 	if err := page.Locator("#v2-set-sk").Fill("skey-example01"); err != nil {
 		t.Fatalf("填写 SK: %v", err)
 	}
+	// Key ID（skey-id）是 v2 签名必传段：前端在保存前前置校验（缺它 401），必须一起填。
+	if err := page.Locator("#v2-set-id").Fill("skey-example01"); err != nil {
+		t.Fatalf("填写 Key ID: %v", err)
+	}
 	if err := page.Locator("#v2-set-save").Click(); err != nil {
 		t.Fatalf("保存凭据: %v", err)
 	}

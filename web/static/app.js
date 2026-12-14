@@ -210,7 +210,10 @@ function saveAccessKeys() {
     sessionStorage.removeItem('sproxy_access_key_id');
     if (idEl) { idEl.value = ''; }
   }
-  if (idEl) { accessKeyID = idEl.value.trim(); }
+  // 输入框非空 ⇒ 以输入为准；空 ⇒ **沿用**已存条目 ID（同一 AK 的 TOTP 登录/renew 回填），
+  // 只有切换 AK 时才清空（上面 F6）。否则「已登录会话里再点一次保存」会把 skey-id 抹掉 ⇒ 全站 401。
+  var typedID = idEl ? idEl.value.trim() : '';
+  if (typedID) { accessKeyID = typedID; }
   // 显式校验：v2 协议 skey-id 必传（除 renew 引导），缺它保存只会得到“已保存”但全站 401。
   if (accessKey && accessKeySecret && !accessKeyID) {
     showToast('缺少 Key ID（skey_id）：v2 签名必传。TOTP 登录会自动回填；手动 AK/SK 请填注册响应里的 skey_id。', 'warning');

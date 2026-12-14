@@ -325,12 +325,15 @@ async function doRegister() {
       if (typeof applyWebLoginKeys === 'function') {
         applyWebLoginKeys(data.ak, data.sk, data.skey_id || '');
         showToast('注册成功：凭据已保存并生效（请备份 Secret 与 Key ID）', 'success');
+        // **不自动关闭弹窗**：上方是一次性 Secret/Key ID 的唯一展示处，关掉就抄不到了
+        //（有效凭据已保存，用户可随时关闭后继续）。
         if (typeof refreshAfterAuth === 'function') void refreshAfterAuth();
         else if (typeof refreshList === 'function') void refreshList();
       } else {
+        // 无 app.js 的兜底：留在弹窗里让用户手动抄录（不关闭，避免丢失一次性 Secret）。
         showToast('注册成功：请手动保存 Secret 与 Key ID（刷新后无法再次查看）', 'warning');
+        switchLoginTab('register');
       }
-      switchLoginTab('register');
       return;
     }
     renderQRInto(document.getElementById('qr-register'), data.otpauth_uri || '');
