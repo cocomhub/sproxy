@@ -6,6 +6,7 @@ package downloader
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -78,7 +79,26 @@ func TestValidateURLHost_PublicHostname(t *testing.T) {
 	t.Parallel()
 	err := ValidateURLHost("https://example.com/file.zip")
 	if err != nil {
-		t.Logf("ValidateURLHost for example.com: %v (may need network)", err)
+		// 该实现会**真的做 DNS 解析**（防解析到内网），故本断言依赖网络/DNS。
+		// 此前是 `t.Logf`：不可达时用例静默变绿（看不出「这条断言这一年没跑过」）；
+		// 改成 Skipf 让缺失环境在报告里显式可见，而可达时仍然断言「公网域名必须放行」。
+		t.Skipf("解析 example.com 失败（本机无 DNS/网络），跳过公网放行断言: %v", err)
+	}
+}
+
+// TestValidateURLHost_ResolutionFailureFailsClosed 锁定 **DNS 解析失败必须拒绝**
+// （fail-closed）：解析不了 ≠ 安全，放行会让 SSRF 校验在 DNS 故障时静默失效。
+//
+// 用**语法非法**的 host（含空格）触发解析失败：`LookupIPAddr` 立即返回 invalid domain
+// name，不依赖网络 ⇒ 该契约在离线 CI 上也确定可测。
+func TestValidateURLHost_ResolutionFailureFailsClosed(t *testing.T) {
+	t.Parallel()
+	err := ValidateURLHost("https://bad host name/x")
+	if err == nil {
+		t.Fatal("无法解析的 hostname 必须拒绝（fail-closed）")
+	}
+	if !strings.Contains(err.Error(), "ssrf:") {
+		t.Fatalf("错误必须带 ssrf 前缀（可归因），got %v", err)
 	}
 }
 

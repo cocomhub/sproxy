@@ -5,7 +5,6 @@ package pathguard
 
 import (
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -46,42 +45,43 @@ func FuzzValidateFilePath(f *testing.F) {
 		result, err := ValidateFilePath(name)
 
 		if err != nil {
-			if isExpectedRejection(name) {
+			if isDocumentedRejection(err) {
 				return
 			}
-			// 没命中已知拒绝条件 — 可能是 regressions
-			t.Logf("unexpected error for input %q: %v", name, err)
-			return
+			// 没命中已知拒绝条件 = **回归**（合法路径被拒）⇒ 必须失败。
+			//
+			// 此前这里是 `t.Logf`：fuzz 语料一旦命中「本应合法的输入被拒」，用例仍然变绿
+			// —— 这条不变量形同不存在（CI 的 fuzz job 也照绿）。
+			t.Fatalf("未登记的拒绝原因：input=%q err=%v（新增拒绝规则必须显式登记到 documentedRejections）",
+				name, err)
 		}
 
 		assertValidPath(t, result, name)
 	})
 }
 
-// isExpectedRejection 检查 name 是否属于已知的合法拒绝条件。
-func isExpectedRejection(name string) bool {
-	if name == "" {
-		return true
-	}
-	if name[0] == '/' || name[0] == '\\' {
-		return true
-	}
-	if strings.Contains(name, "\x00") {
-		return true
-	}
-	if strings.Contains(name, "..") {
-		return true
-	}
-	cleaned := filepath.Clean(name)
-	if cleaned == "." {
-		return true
-	}
-	if runtime.GOOS == "windows" {
-		const invalidChars = `<>:"|?*`
-		for _, c := range name {
-			if strings.ContainsRune(invalidChars, c) {
-				return true
-			}
+// documentedRejections 是 `ValidateFilePath` 的**已文档化拒绝原因**（前缀）。
+//
+// 为什么用「原因白名单」而不是「路径谓词」：谓词等于把实现规则抄一遍（改一侧忘另一侧 ⇒
+// 假绿/假红），而且**新增拒绝规则**这种有意的契约变更会被静默吞掉。白名单把语义变成
+// 「每一种拒绝都必须是登记过的理由」——新增规则必须先登记（= 有意的变更），
+// 否则 fuzz 报红。该策略由 2026-12-13 的 bounded fuzz 实测驱动：`" "` 与 `"  ."`
+// 两个输入都被拒，但当时的谓词没覆盖（而旧实现只 `t.Logf`，所以无人发现）。
+var documentedRejections = []string{
+	"文件名不能为空",     // 空串 / 纯空白（实现按 TrimSpace 判空）
+	"文件名包含空字节",    // 空字节（NUL）
+	"文件名不能是绝对路径",  // 以 / 或反斜杠开头，或 Clean 后 IsAbs
+	"无效的文件名",      // Clean 后为 "."（如 "  ." / "./"）
+	"文件名不能包含路径穿越", // 任意段为 ".."
+	"文件名包含非法字符",   // Windows 非法字符
+}
+
+// isDocumentedRejection 报告 err 是否属于已登记的拒绝原因。
+func isDocumentedRejection(err error) bool {
+	msg := err.Error()
+	for _, prefix := range documentedRejections {
+		if strings.HasPrefix(msg, prefix) {
+			return true
 		}
 	}
 	return false
