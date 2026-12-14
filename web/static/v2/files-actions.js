@@ -41,6 +41,35 @@
   var api = window.v2api;
   function T(k) { return (window.v2i18n ? window.v2i18n.t(k) : k); }
 
+  /** 模板 + 命名占位符（`{{name}}`）翻译；`v2i18n` 未加载时回落原文。 */
+  function TP(tpl, params) {
+    if (typeof window !== 'undefined' && window.v2i18n && window.v2i18n.tp) { return window.v2i18n.tp(tpl, params || {}); }
+    return String(tpl || '');
+  }
+
+  /** 服务端「外部卷（加密/远端）无回收站」拒绝的稳定前缀（docs/api.md 契约）。 */
+  function isSoftUnsupportedMessage(msg) { return /外部卷暂不支持回收站删除/.test(String(msg || '')); }
+
+  /**
+   * askHardDelete：软删被「该卷无回收站」拒绝后，**显式告知并确认**改走彻底删除。
+   *
+   * 为什么必须确认（不得静默降级）：软删是用户显式选择的「可恢复删除」，直接改成硬删 = 静默数据
+   * 丢失。但只弹「外部卷暂不支持…请改用硬删」也没告诉用户**怎么改**（页面默认 soft 时无入口）。
+   * 返回 Promise<boolean>（确认 true）。
+   */
+  function askHardDelete(count, name) {
+    if (typeof window === 'undefined' || typeof window.v2confirm !== 'function') { return Promise.resolve(false); }
+    var msg = count > 0
+      ? TP('{{count}} 项文件位于不支持回收站的卷（加密/远端卷），无法移入回收站。是否彻底删除？此操作不可恢复。', { count: count })
+      : TP('{{name}} 位于不支持回收站的卷（加密/远端卷），无法移入回收站。是否彻底删除？此操作不可恢复。', { name: name || '' });
+    // **回调形态**（confirm-async 门禁）：对话框保持打开语义；Promise 仅用于拿到「取消」信号，
+    // 真正的重试在框关闭后执行（失败会 toast 且列表保留，可再点一次）。
+    var p = window.v2confirm.open({
+      title: T('dlg.hardOnly.title'), message: msg, okText: T('dlg.hardOnly.ok'), danger: true
+    }, function () {});
+    return p.then(function (v) { return v === true; });
+  }
+
   // 错误文案/技术原文：**唯一实现**在 v2/error-text.js（window.v2err），此处只做别名。
   // `typeof window` 守卫是必须的：node 侧 require 本文件时没有 window。
   //
@@ -668,6 +697,50 @@
     });
   }
 
+  /**
+   * deleteSingleWithHardFallback：软删被「该卷无回收站」拒绝时，经用户**显式确认**后改走硬删。
+   * 用户取消 ⇒ 原样抛出（保留服务端原因，不伪造成功）。
+   */
+  function deleteSingleWithHardFallback(rel, headers, soft) {
+    var path = '/delete?filename=' + enc(rel) + '&soft=' + (soft ? 'true' : 'false');
+    return api.json('POST', path, { headers: headers }).catch(function (err) {
+      if (!soft || !isSoftUnsupportedMessage(err && err.message)) { throw err; }
+      return askHardDelete(0, rel).then(function (yes) {
+        if (!yes) { throw err; }
+        return api.json('POST', '/delete?filename=' + enc(rel) + '&soft=false', { headers: headers });
+      });
+    });
+  }
+
+  /**
+   * batchDeleteWithHardFallback：批量软删里**仅**把「卷不支持回收站」的条目在确认后改走硬删
+   * （其余成功/失败原样保留）。返回合并后的逐条结果（供计数与部分失败提示）。
+   */
+  function batchDeleteWithHardFallback(files, soft) {
+    var post = function (fs, s) {
+      return api.json('POST', '/api/batch/delete', {
+        body: new TextEncoder().encode(JSON.stringify({ soft: s, files: fs })),
+        contentType: 'application/json'
+      });
+    };
+    return post(files, soft).then(function (res) {
+      var results = (res && res.results) || [];
+      var hardOnly = results.filter(function (r) { return !r.success && isSoftUnsupportedMessage(r.message); });
+      if (!soft || !hardOnly.length) { return results; }
+      return askHardDelete(hardOnly.length, '').then(function (yes) {
+        if (!yes) { return results; }
+        var names = {};
+        hardOnly.forEach(function (r) { names[r.filename] = true; });
+        var retry = files.filter(function (f) { return names[f.filename]; });
+        return post(retry, false).then(function (r2) {
+          var merged = {};
+          ((r2 && r2.results) || []).forEach(function (r) { merged[r.filename] = r; });
+          return results.map(function (r) { return merged[r.filename] || r; });
+        });
+      });
+    });
+  }
+
   function doDelete(name, isDir, checksum) {
     var sub = view() ? view().subdir() : '';
     var rel = relOf(name);
@@ -682,10 +755,11 @@
         // 目录删除**不带 volume**：本地卷的 rmdir 刻意按「逻辑目录」语义处理——
         // 同一子目录可因换卷在多卷并存，删「目录 X」应删干净所有卷上的副本（否则留孤儿）
         // （见 pkg/files/write_ops.go RemoveDir 注释与 TestRmdir_LocalVolumeDeletesLogicalDir）。
-        var path = isDir ? '/rmdir?dirname=' + enc(rel) + '&force=true'
-          : '/delete?filename=' + enc(rel) + '&soft=' + (deleteMode() === 'hard' ? 'false' : 'true');
+        var req = isDir
+          ? api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true', {})
+          : deleteSingleWithHardFallback(rel, ops.checksumHeader(checksum), deleteMode() !== 'hard');
         // **返回**：大目录 rmdir 可能较慢，对话框保持打开（Ok 变「处理中…」）并阻止重复提交。
-        return run(api.json('POST', path, { headers: ops.checksumHeader(checksum) }), function (body) {
+        return run(req, function (body) {
           // 服务端 outcome=absent（幂等删除）⇒ 不得声称「已删除」。
           if (body && body.outcome === 'absent') { return T('toast.deleteAbsent') + name; }
           return T('toast.deleted') + name;
@@ -1043,11 +1117,9 @@
               chain = chain.then(function () {
                 tick();
                 // 批量族同样按页面配置**显式**传 soft（与单条一致）。
-                return api.json('POST', '/api/batch/delete', {
-                  body: new TextEncoder().encode(JSON.stringify({ soft: deleteMode() !== 'hard', files: files })),
-                  contentType: 'application/json'
-                }).then(function (res) {
-                  var results = (res && res.results) || [];
+                // 批量族同样按页面配置**显式**传 soft（与单条一致）；「卷不支持回收站」的条目
+                // 经用户确认后改走硬删（显式，不静默降级）。
+                return batchDeleteWithHardFallback(files, deleteMode() !== 'hard').then(function (results) {
                   var okN = results.filter(function (r) { return r.success; }).length;
                   if (okN !== results.length) {
                     toast('warn', '已删除 ' + okN + '/' + results.length + ' 项（部分失败）');

@@ -92,6 +92,7 @@
       'toast.renameFailed': '重命名失败：', 'toast.mkdirFailed': '新建目录失败：',
       'toast.network': '网络错误',
       'dlg.delFile.title': '删除文件？', 'dlg.delDir.title': '删除目录？',
+      'dlg.hardOnly.title': '该卷不支持回收站', 'dlg.hardOnly.ok': '彻底删除',
       'dlg.delFile.msg': '文件将从存储中删除：',
       'dlg.delDir.msg': '目录及其内容将被删除：',
       'toast.batchRenameFailed': '批量重命名失败：', 'toast.batchDeleteFailed': '批量删除失败：'
@@ -179,6 +180,7 @@
       'toast.renameFailed': 'Rename failed: ', 'toast.mkdirFailed': 'Create folder failed: ',
       'toast.network': 'network error',
       'dlg.delFile.title': 'Delete file?', 'dlg.delDir.title': 'Delete folder?',
+      'dlg.hardOnly.title': 'This volume has no trash', 'dlg.hardOnly.ok': 'Delete permanently',
       'dlg.delFile.msg': 'File will be removed from storage: ',
       'dlg.delDir.msg': 'Folder and its contents will be deleted: ',
       'toast.batchRenameFailed': 'Batch rename failed: ', 'toast.batchDeleteFailed': 'Batch delete failed: '
@@ -1244,6 +1246,8 @@
     "已存在同名文件": "A file with this name already exists",
     "换一个文件名，或先删除/重命名目标卷里的同名文件。": "Use a different file name, or delete/rename the existing file in the target volume first.",
     "请填写必填字段：": "Fill in the required fields: ",
+    "{{count}} 项文件位于不支持回收站的卷（加密/远端卷），无法移入回收站。是否彻底删除？此操作不可恢复。": "{{count}} file(s) are on a volume without a trash (encrypted/remote), so they cannot be moved to trash. Delete them permanently? This cannot be undone.",
+    "{{name}} 位于不支持回收站的卷（加密/远端卷），无法移入回收站。是否彻底删除？此操作不可恢复。": "{{name}} is on a volume without a trash (encrypted/remote), so it cannot be moved to trash. Delete it permanently? This cannot be undone.",
     "卷详情 ·": "Volume detail · ",
     "及其元数据，不可恢复。": " and its metadata, permanently.",
     "口令": "Password",

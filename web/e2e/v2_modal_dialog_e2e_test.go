@@ -14,7 +14,10 @@ package e2e
 
 import (
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/cocomhub/sproxy/pkg/testutil"
 
 	"github.com/mxschmitt/playwright-go"
 )
@@ -269,5 +272,94 @@ func TestV2_CreateVolumeServerErrorStaysInDialog(t *testing.T) {
 	}`); werr != nil {
 		m, _ := page.Evaluate(`() => { const e = document.getElementById('v2-vc-err'); return e && (e.textContent || ''); }`, nil)
 		t.Fatalf("服务端 400 的错误必须落在框内（实际 %v）: %v", m, werr)
+	}
+}
+
+// TestV2_DeleteOnTrashlessVolumeFallsBackWithConfirm 锁定「软删被拒后**显式确认**再硬删」：
+// 加密/远端卷没有回收站，页面默认 soft 时删除必然 400；只弹「请改用硬删」用户没有入口。
+// 现在必须在**用户确认**后以 soft=false 重试（禁止静默降级 —— 那是不可恢复删除）。
+func TestV2_DeleteOnTrashlessVolumeFallsBackWithConfirm(t *testing.T) {
+	t.Parallel()
+	baseURL, _, cleanup := testServerCfg(t, nil)
+	defer cleanup()
+	page, stop := pageFixture(t)
+	defer stop()
+	if err := page.SetViewportSize(1400, 900); err != nil {
+		t.Fatalf("设置视口: %v", err)
+	}
+	var deletes []string
+	if err := page.Route("**/delete?*", func(route playwright.Route) {
+		u := route.Request().URL()
+		deletes = append(deletes, u)
+		if strings.Contains(u, "soft=true") {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status:  playwright.Int(http.StatusBadRequest),
+				Body:    playwright.String(`{"message":"外部卷暂不支持回收站删除（soft=true）：请改用硬删（不带 soft=true）"}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+			return
+		}
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"success":true,"message":"删除成功","outcome":"deleted"}`),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route delete: %v", err)
+	}
+	filesBody := `{"files":[{"name":"sealed.bin","size":9,"is_dir":false,"mod_time":1700000000000000000,"checksum":"c1","volume":"vault"}],"total":1}`
+	if err := page.Route("**/api/files?*", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status: playwright.Int(http.StatusOK), Body: playwright.String(filesBody),
+			Headers: map[string]string{"Content-Type": "application/json"},
+		})
+	}); err != nil {
+		t.Fatalf("Route files: %v", err)
+	}
+	for _, pat := range []string{"**/api/volumes", "**/api/volumes/user", "**/api/ui/prefs", "**/api/secrets*"} {
+		if err := page.Route(pat, func(route playwright.Route) {
+			_ = route.Fulfill(playwright.RouteFulfillOptions{
+				Status: playwright.Int(http.StatusOK), Body: playwright.String(`{"volumes":[],"prefs":{},"secrets":[]}`),
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+		}); err != nil {
+			t.Fatalf("Route %s: %v", pat, err)
+		}
+	}
+	if _, err := page.Goto(baseURL + "/ui/v2/#/files"); err != nil {
+		t.Fatalf("导航: %v", err)
+	}
+	if err := waitLoc(page, "#v2-file-body tr button[data-action=delete]", playwright.WaitForSelectorStateVisible, float64(e2eWindow(0).Milliseconds())); err != nil {
+		t.Fatalf("文件行未渲染: %v", err)
+	}
+	if err := page.Locator("#v2-file-body tr button[data-action=delete]").First().Click(); err != nil {
+		t.Fatalf("点删除: %v", err)
+	}
+	// 第一次确认（删除文件？）
+	if err := waitLoc(page, "#v2-confirm [data-act=ok]", playwright.WaitForSelectorStateVisible, 6000); err != nil {
+		t.Fatalf("删除确认未出现: %v", err)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("确认删除: %v", err)
+	}
+	// 软删被拒 ⇒ 必须出现「该卷不支持回收站」确认（而不是只弹 toast）。
+	if werr := waitEval(page, `() => {
+		const t = document.getElementById('v2-confirm-title');
+		return t && (t.textContent || '').indexOf('不支持回收站') >= 0;
+	}`); werr != nil {
+		m, _ := page.Evaluate(`() => { const t = document.getElementById('v2-confirm-title'); return t && t.textContent; }`, nil)
+		t.Fatalf("软删被拒后必须给出「彻底删除」确认（实际 %v）: %v", m, werr)
+	}
+	if err := page.Locator("#v2-confirm [data-act=ok]").Click(); err != nil {
+		t.Fatalf("确认彻底删除: %v", err)
+	}
+	if werr := waitEval(page, `() => true`); werr != nil {
+		t.Fatalf("等待: %v", werr)
+	}
+	testutil.WaitFor(t, e2eWait(), func() bool { return len(deletes) >= 2 }, "应发出两次删除请求（soft=true 被拒 → soft=false 成功），实际 %v", deletes)
+	if !strings.Contains(deletes[0], "soft=true") {
+		t.Fatalf("首个请求应带 soft=true: %v", deletes)
+	}
+	if strings.Contains(deletes[1], "soft=true") {
+		t.Fatalf("确认后应以 soft=false 重试: %v", deletes)
 	}
 }

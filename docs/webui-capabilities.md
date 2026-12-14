@@ -37,6 +37,7 @@ SPDX-License-Identifier: Apache-2.0
 | **云端任务表格渲染** | `web/static/v2/cloud-table.js` | `v2cloudTable.render(...)` + `ct*` 系列 | 传输页与任务表引擎**共用**（控制台已无「云端任务」分区），改一处即可 |
 | **认证**（SproxySig 凭据读写） | `web/static/v2/auth.js` | `v2auth` | 不要绕开它自己拼签名 |
 | **注册与凭据录入**（简单 AK/SK / TOTP） | `web/static/v2/settings.js`（v2）+ `web/static/login.js`（v1） | `renderRegisterResultHtml(data)` / `applyWebLoginKeys` / `saveCreds` | **按响应分流**：`data.sk` 存在即简单模式（默认 `force_totp=false`）⇒ 必须展示**只返回一次**的 Secret + Key ID 并立即保存（v1 自动 `applyWebLoginKeys`，v2 自动 `saveCreds`）；**Key ID（skey_id）是 v2 签名必传**，手动 AK/SK 登录缺它只会得到 401；登录/保存后必须广播 `v2:identity` 让账户卡刷新（`nav-badges.js` 的 `refreshAccount`）。门禁 `login.test.js` + `nav-badges.test.js` |
+| **删除降级（无回收站的卷）** | `web/static/v2/files-actions.js` | `deleteSingleWithHardFallback` / `batchDeleteWithHardFallback` / `askHardDelete` | 加密/远端卷没有回收站（服务端 `soft=true` 为 400）⇒ 页面必须**显式确认**（「该卷不支持回收站…是否彻底删除？」）后以 `soft=false` 重试；**禁止静默降级**（软删→硬删 = 不可恢复）。批量只重试「卷不支持回收站」的条目，其余结果原样保留。确认框用回调形态（`confirm-async` 门禁）。门禁 `v2_modal_dialog` e2e。 |
 | **建卷表单（schema 驱动）** | `web/static/v2/volumes-console.js` + 后端 `GET /api/backends` | `fieldsForType` / `collectSchemaExtra` / `buildVolumeDialog` | **类型与字段必须来自 `/api/backends`**（静态列表仅首屏兜底）：写死类型会让 secretdata/secrets/ftp 在 v2 选不到；必填字段前端先拦一次（框内报错 + `aria-invalid` + 聚焦），高级 `key=value` 仍可覆盖。门禁 `volumes-console.test.js` + e2e `v2_volume_types_from_backends` |
 | **上传并发池** | `web/static/v2/upload-pool.js` | `v2uploadPool` | 多文件上传的并发控制 |
 | **分块上传**（断点续传） | `web/static/v2/upload-chunked.js` | `v2chunked` | 大文件上传统一走它 |
