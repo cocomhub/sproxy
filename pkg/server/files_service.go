@@ -23,15 +23,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
-
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
 
 	"github.com/cocomhub/sproxy/pkg/checksum"
 	"github.com/cocomhub/sproxy/pkg/files"
-	"github.com/cocomhub/sproxy/pkg/files/meta"
 	"github.com/cocomhub/sproxy/pkg/pathguard"
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server/metrics"
@@ -533,4 +530,3 @@ func (h *Handlers) downloadChunk(w http.ResponseWriter, r *http.Request) {
 var _ files.Metrics = (*metrics.Metrics)(nil)
 
 // applyMetaExtra 是 filesmeta.ApplyExtra 的装配层薄转发（既有调用点与测试不变）。
-func applyMetaExtra(fm *meta.FileMeta, extra map[string]any) { filesmeta.ApplyExtra(fm, extra) }

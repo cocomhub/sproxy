@@ -34,6 +34,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 	"github.com/cocomhub/sproxy/pkg/server/ratelimit"
 	"github.com/cocomhub/sproxy/pkg/server/router"
@@ -77,6 +78,9 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// `pkg/server/fileops`（Phase 6 判据 52：域自带 Routes()）。本处只做注册 + 分类映射。
 	router.Register(srvMux, localMux, fileops.RoutePrefix, h.ensureFileopsService().Routes(),
 		bindHandler, h.routeWrapper)
+	// 文件自定义元数据（extra）读写：单一声明点是 `pkg/server/filesmeta`。
+	router.Register(srvMux, localMux, filesmeta.RoutePrefix, h.filesMetaSvc().Routes(),
+		bindHandler, h.routeWrapper)
 
 	router.Register(srvMux, localMux, notify.RoutePrefix, notify.Routes(h.notifySvc.Endpoints()),
 		bindHandler, h.routeWrapper)
@@ -112,7 +116,7 @@ func registerDataPlaneRoutes(h *Handlers, srvMux, localMux *http.ServeMux, opts 
 	// 全仓 checksum 巡检（roadmap 11.3-⑩）：POST /api/verify 是运维审计面，走
 	// authMiddleware（SproxySig 验签）即可——与 /api/stats 同模式，不做文件组门禁
 	// （巡检读全卷台账+重算，非 per-file 用户面）。路由表由 pkg/server/verify 声明。
-	router.Register(srvMux, localMux, verify.RoutePrefix, verify.Routes(h.verifyHandler),
+	router.Register(srvMux, localMux, verify.RoutePrefix, h.verifyService().Routes(),
 		bindHandler, h.routeWrapper)
 	// **待处理事项运维面**（用户裁定 2026-11-10）：`GET /api/issues`（列表，含详细失败原因）、
 	// `GET /api/issues/detail`、`POST /api/issues/resolve`（人工处置闭环，记录说明供审计）、

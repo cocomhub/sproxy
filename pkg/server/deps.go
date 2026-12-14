@@ -222,8 +222,6 @@ type authDeps struct {
 
 // filesDeps 是文件域（files.Service/分块/上传锁/去重/带宽）域依赖。
 type filesDeps struct {
-	// metaSvcForTest 是元数据补录 handler 的测试替身（构造注入，运行期不可变；生产恒 nil）。
-	metaSvcForTest metaUpdateService
 	uploadingFiles sync.Map // map[string]string — filename → uploadID，追踪正在上传的文件名
 	// uploadingLockAt 记录**文件级锁标记**的获取时间（key 与 uploadingFiles 同键空间）。
 	// 用于 TTL 回收：持锁者异常退出（panic 逃出 defer / 无超时的远端写永久阻塞）时锁条目

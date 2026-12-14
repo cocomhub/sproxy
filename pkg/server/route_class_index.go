@@ -31,6 +31,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/server/ai"
 	"github.com/cocomhub/sproxy/pkg/server/cloudtasks"
 	"github.com/cocomhub/sproxy/pkg/server/fileops"
+	"github.com/cocomhub/sproxy/pkg/server/filesmeta"
 	"github.com/cocomhub/sproxy/pkg/server/notify"
 	"github.com/cocomhub/sproxy/pkg/server/router"
 	"github.com/cocomhub/sproxy/pkg/server/share"
@@ -53,6 +54,9 @@ func buildFileDomainClassIndex() map[string]router.Class {
 	// 文件操作面（Phase 6 归域）：分类同样是声明式单一事实源（`fileops.Routes()`）。
 	for _, rt := range (&fileops.Service{}).Routes() {
 		idx[rt.Method+" "+fileops.RoutePrefix+rt.Path] = rt.Server
+	}
+	for _, rt := range (filesmeta.Service{}).Routes() {
+		idx[rt.Method+" "+filesmeta.RoutePrefix+rt.Path] = rt.Server
 	}
 	return idx
 }
@@ -95,6 +99,9 @@ func buildMutatingIndex() map[string]bool {
 	for _, rt := range (&fileops.Service{}).Routes() {
 		add(rt.Method, fileops.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
 	}
+	for _, rt := range (filesmeta.Service{}).Routes() {
+		add(rt.Method, filesmeta.RoutePrefix+rt.Path, rt.Server == router.ClassUser)
+	}
 	for _, rt := range cloudtasks.Routes() {
 		add(rt.Method, cloudtasks.RoutePrefix+rt.Path, rt.Mutating)
 	}
@@ -104,7 +111,7 @@ func buildMutatingIndex() map[string]bool {
 	for _, rt := range ai.Routes(ai.Endpoints{}) {
 		add(rt.Method, ai.RoutePrefix+rt.Path, rt.Mutating)
 	}
-	for _, rt := range verify.Routes(nil) {
+	for _, rt := range (&verify.Service{}).Routes() {
 		add(rt.Method, verify.RoutePrefix+rt.Path, rt.Mutating)
 	}
 	for _, rt := range issues.NewIssuesAPI(nil).Routes() {

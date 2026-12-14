@@ -25,8 +25,8 @@ const RoutePrefix = "/api"
 // 分类约定（与现状一致，改动须同步 route_classes.tsv）：
 //   - 外部面（srvMux）：auth（运维审计面，SproxySig 验签即可；不做文件组门禁）；
 //   - 隧道内层（localMux）：tunnel（隧道加密即认证，裸注册）。
-func Routes(h http.HandlerFunc) []router.Route[http.HandlerFunc] {
+func (s *Service) Routes() []router.Route[http.HandlerFunc] {
 	return []router.Route[http.HandlerFunc]{
-		{Method: "POST", Path: "/verify", Server: router.ClassAuth, Local: router.ClassTunnel, H: h, Mutating: true},
+		{Method: "POST", Path: "/verify", Server: router.ClassAuth, Local: router.ClassTunnel, H: s.HandleVerify, Mutating: true},
 	}
 }
