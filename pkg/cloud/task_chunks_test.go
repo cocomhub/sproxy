@@ -68,6 +68,8 @@ func TestRecordChunkState_SnapshotSafe(t *testing.T) {
 	recordChunkState(task, downloader.ChunkState{Index: 0, Phase: "pending", Length: 1024})
 	snap := *task // 与 SnapshotTask 同语义的浅拷贝
 
+	// 快照取值（用于事后断言「历史视图不变」）。
+	before := snap.Chunks[0]
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := range 2000 {
@@ -82,6 +84,21 @@ func TestRecordChunkState_SnapshotSafe(t *testing.T) {
 		}
 	}
 	wg.Wait()
+
+	// **确定性断言**：写时复制的语义是「旧快照是历史视图，不随后续写入变化」。
+	//
+	// 此前本用例只靠 `-race` 兜底（没有 race 检测时恒绿）：若实现改回「原地改写
+	// 共享数组」，在**非并发**时序下 race detector 可能看不到，但快照已被悄悄篡改
+	// （HTTP 层解锁后序列化到一半的数据会变）。这里把语义直接钉住。
+	if snap.Chunks[0] != before {
+		t.Fatalf("旧快照必须保持不变（写时复制）：before=%+v after=%+v", before, snap.Chunks[0])
+	}
+	if task.Chunks[0].Done != 1999 || task.Chunks[0].Phase != "downloading" {
+		t.Fatalf("任务侧的块状态应被最新写入覆盖，got %+v", task.Chunks[0])
+	}
+	if &snap.Chunks[0] == &task.Chunks[0] {
+		t.Fatal("快照与任务不得共享同一底层数组元素（写时复制失效）")
+	}
 }
 
 // TestSnapshot_IsolatedFromLiveMutation 锁定「快照深拷贝」：

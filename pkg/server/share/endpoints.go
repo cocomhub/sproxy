@@ -56,7 +56,7 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.validateSourceFile(w, src) {
+	if !s.validateSourceFile(r.Context(), w, src) {
 		return
 	}
 	ttl, ok := resolveShareTTL(w, req.TTL)
@@ -160,7 +160,9 @@ func (s *Service) resolveSource(w http.ResponseWriter, r *http.Request, remotePa
 
 // validateShareSourceFile 校验分享源文件可读（本地卷拒绝符号链接/目录；外部卷在源定位阶段
 // 已 Stat 命中且非目录）。
-func (s *Service) validateSourceFile(w http.ResponseWriter, src *sourceview.Source) bool {
+// ctx 是**请求上下文**（不是 Background）：可读性探测要经 `OpenRead`，外部卷上一次
+// 打开可能就是一次网络往返；客户端断开后没有理由继续占着 goroutine 与后端配额。
+func (s *Service) validateSourceFile(ctx context.Context, w http.ResponseWriter, src *sourceview.Source) bool {
 	if s == nil {
 		return false
 	}
@@ -190,7 +192,7 @@ func (s *Service) validateSourceFile(w http.ResponseWriter, src *sourceview.Sour
 		src.Size = fi.Size()
 	}
 	// 校验可读：立即打开并关闭（分享只存定位，不保留句柄——访问时重新解析，TOCTOU 收敛）。
-	f, openErr := src.OpenRead(context.Background())
+	f, openErr := src.OpenRead(ctx)
 	if openErr != nil {
 		sendJSON(w, CreateResponse{Success: false, Message: "无法访问文件"}, http.StatusInternalServerError)
 		return false
