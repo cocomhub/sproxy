@@ -78,7 +78,9 @@ function capacityInputHtml() {
 // formFieldHtml(f, vols) → 单个 schema 字段的控件 HTML（label + input/select）。
 function formFieldHtml(f, vols) {
   const key = appRender.escHtml(f.key);
-  const label = f.label || f.key;
+  // 英文界面优先 schema 的 label_en（服务端字段标签是数据，不进词条翻译）。
+  const uiLang = (typeof I18N !== 'undefined' && I18N.lang) ? I18N.lang() : 'zh';
+  const label = (uiLang === 'en' && f.label_en) ? f.label_en : (f.label || f.key);
   const star = f.required ? ' *' : '';
   const reqAttr = f.required ? ' required' : '';
   const inputStyle = 'margin-top:4px;padding:6px 8px;border:1px solid var(--border-input);border-radius:4px;background:var(--bg-input,var(--bg-container));color:var(--text-primary);font-size:13px;';
@@ -196,6 +198,7 @@ if (typeof module !== 'undefined' && module.exports) {
     composeNestedTarget: composeNestedTarget,
     composeCapacityText: composeCapacityText,
     capacityInputHtml: capacityInputHtml,
+    formFieldHtml: formFieldHtml,
   };
 }
 

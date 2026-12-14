@@ -407,7 +407,8 @@ func BackendTypes() []string {
 type FieldSchema struct {
 	Key          string   `json:"key"`
 	Label        string   `json:"label"`
-	Type         string   `json:"type"` // text|volume-select|enum|bool|number
+	LabelEN      string   `json:"label_en,omitempty"` // 英文界面展示用（缺省回落 Label）
+	Type         string   `json:"type"`               // text|volume-select|enum|bool|number
 	Required     bool     `json:"required"`
 	Options      []string `json:"options,omitempty"`
 	AllowWrapper bool     `json:"allow_wrapper,omitempty"` // volume-select 是否可选封装卷底层

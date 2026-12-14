@@ -269,3 +269,22 @@ test('appRender.parseSizeText 解析各单位（容量单位下拉对应）', ()
   assert.equal(ar.parseSizeText('2Ti'), 2 * 1024 * 1024 * 1024 * 1024);
   assert.throws(() => ar.parseSizeText('abc'), /无法解析大小/);
 });
+test('formFieldHtml：英文界面优先 label_en，中文回落 label', () => {
+  const prevI18N = globalThis.I18N;
+  try {
+    const field = { key: 'target', label: '底层卷', label_en: 'Underlying volume', type: 'text', required: true };
+    globalThis.I18N = { lang: () => 'en' };
+    const form = require('./vol-manage-format.js');
+    const htmlEN = form.formFieldHtml(field, []);
+    assert.ok(htmlEN.includes('Underlying volume'), '英文界面应使用 label_en');
+    assert.ok(!htmlEN.includes('底层卷'), '英文界面不应残留中文 label');
+    globalThis.I18N = { lang: () => 'zh' };
+    const htmlZH = form.formFieldHtml(field, []);
+    assert.ok(htmlZH.includes('底层卷'), '中文界面应使用 label');
+    // 没有 label_en 时回落 label（不编造）
+    globalThis.I18N = { lang: () => 'en' };
+    assert.ok(form.formFieldHtml({ key: 'x', label: '自定义字段', type: 'text' }, []).includes('自定义字段'));
+  } finally {
+    if (prevI18N === undefined) delete globalThis.I18N; else globalThis.I18N = prevI18N;
+  }
+});

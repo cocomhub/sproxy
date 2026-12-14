@@ -361,6 +361,25 @@ function cacheTp(tpl, params) {
   }
 
 
+  /**
+   * poolUsageSnippet 生成「把池绑定到卷」的配置片段（可复制）：
+   * 缓存池与卷的绑定是静态配置 `volumes[].extra.cache.pool`（运行期只能建/删池）；
+   * 密文目标卷（secretdata 的 target 在网盘根 s/ 等非 user 桶路径）还需 cipher_prefixes。
+   */
+  function poolUsageSnippet(poolName) {
+    var n = String(poolName == null ? '' : poolName).trim() || '<池名>';
+    return [
+      '# 合并到 sproxy.yaml 对应卷的 extra 下，重启服务后生效：',
+      'volumes:',
+      '  - name: <卷名>',
+      '    extra:',
+      '      cache:',
+      '        pool: ' + n,
+      '# 若该卷是 secretdata 的密文目标（内容不在 <owner>/user/ 下，例如网盘根 s/）：',
+      '# 在同级 cache 下再加： cipher_prefixes: ["s"]',
+    ].join('\n');
+  }
+
   // ---- 池管理 / 条目浏览器纯函数（Node 可测；DOM 装配在下方）----
 
   /** 条目状态的中文说明（与 pkg/volume/cache 的三种持久状态一一对应）。 */
@@ -578,6 +597,54 @@ function cacheTp(tpl, params) {
   // 否则用户点下去只会拿到 403（2026-12-11 实测：按钮存在但接口恒 403）。
   var canManage = false;
 
+  /** showPoolUsage 展示「绑定到卷」的配置片段（只读模态 + 复制；Esc/遮罩/关闭均可退出）。 */
+  function showPoolUsage(name) {
+    if (typeof document === 'undefined') { return; }
+    var prevFocus = document.activeElement;
+    var back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="绑定到卷（配置片段）">' +
+      '<h3>绑定到卷（配置片段）</h3>' +
+      '<p class="muted" style="font-size:12px;margin:4px 0 8px">把以下内容合并到 sproxy.yaml 对应卷的 extra 下，重启服务后生效。</p>' +
+      '<pre class="mono" style="white-space:pre-wrap;user-select:all;padding:10px;background:var(--bg-hover,#f5f5f5);' +
+      'border-radius:6px;font-size:12px;overflow:auto;margin:0 0 10px"></pre>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-usage="copy">复制</button>' +
+      '<button type="button" class="btn btn-primary" data-usage="close">关闭</button></div></div>';
+    back.querySelector('pre').textContent = poolUsageSnippet(name);
+    var close = function () {
+      document.removeEventListener('keydown', onEsc);
+      if (back.parentNode) { back.parentNode.removeChild(back); }
+      if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) { /* 忽略 */ } }
+    };
+    var onEsc = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onEsc);
+    back.addEventListener('click', function (e) {
+      if (e.target === back || (e.target && e.target.getAttribute('data-usage') === 'close')) { close(); return; }
+      if (e.target && e.target.getAttribute('data-usage') === 'copy') {
+        var snippet = poolUsageSnippet(name);
+        var btn = e.target;
+        var done = function () { btn.textContent = '已复制'; setTimeout(function () { if (btn) { btn.textContent = '复制'; } }, 1200); };
+        if (typeof window !== 'undefined' && window.v2copy && window.v2copy.text) {
+          window.v2copy.text(snippet);
+          done();
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(snippet).then(done, function () { /* 忽略 */ });
+          return;
+        }
+        var pre = back.querySelector('pre');
+        try {
+          var range = document.createRange(); range.selectNodeContents(pre);
+          var sel = window.getSelection(); if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        } catch (err) { /* 忽略 */ }
+      }
+    });
+    document.body.appendChild(back);
+    var closeBtn = back.querySelector('[data-usage=close]');
+    if (closeBtn) { closeBtn.focus(); }
+  }
+
   function render(pools) {
     var tbody = el('v2-cp-body');
     if (!tbody) { return; }
@@ -662,9 +729,15 @@ function cacheTp(tpl, params) {
       tr.appendChild(disks);
 
       var ops = document.createElement('td');
+      var usageBtn = document.createElement('button');
+      usageBtn.className = 'btn'; usageBtn.type = 'button'; usageBtn.textContent = '用法';
+      usageBtn.title = '如何把该池绑定到卷（可复制配置片段）';
+      usageBtn.addEventListener('click', function () { showPoolUsage(p.name); });
+      ops.appendChild(usageBtn);
       if (canManage) {
         var filesBtn = document.createElement('button');
         filesBtn.className = 'btn'; filesBtn.type = 'button'; filesBtn.textContent = '文件';
+        filesBtn.style.marginLeft = '6px';
         filesBtn.addEventListener('click', function () { openFiles(p.name); });
         ops.appendChild(filesBtn);
         var view = document.createElement('button');
@@ -676,6 +749,7 @@ function cacheTp(tpl, params) {
         var ro = document.createElement('span');
         ro.className = 'muted';
         ro.style.fontSize = '10.5px';
+        ro.style.marginLeft = '6px';
         ro.textContent = '需管理员';
         ro.title = '条目/文件/删除池需要管理员权限';
         ops.appendChild(ro);
@@ -1520,5 +1594,6 @@ function cacheTp(tpl, params) {
     module.exports.poolDeletable = poolDeletable;
     module.exports.buildPoolCreatePayload = buildPoolCreatePayload;
     module.exports.cachePurgeForceConfirmMessage = cachePurgeForceConfirmMessage;
+    module.exports.poolUsageSnippet = poolUsageSnippet;
   }
 })();

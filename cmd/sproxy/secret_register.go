@@ -753,12 +753,12 @@ var registerSecretSchemasOnce sync.Once
 func registerSecretSchemas() {
 	registerSecretSchemasOnce.Do(func() {
 		registry.RegisterBackendSchema("secrets", []registry.FieldSchema{{
-			Key: "target", Label: "底层卷", Type: "volume-select",
+			Key: "target", Label: "底层卷", LabelEN: "Underlying volume", Type: "volume-select",
 			Required: true, AllowWrapper: true,
 		}})
 		registry.RegisterBackendSchema("secretdata", []registry.FieldSchema{
-			{Key: "target", Label: "底层卷", Type: "volume-select", Required: true, AllowWrapper: true},
-			{Key: "secret_url", Label: "密钥引用", Type: "text", Required: true},
+			{Key: "target", Label: "底层卷", LabelEN: "Underlying volume", Type: "volume-select", Required: true, AllowWrapper: true},
+			{Key: "secret_url", Label: "密钥引用", LabelEN: "Secret reference", Type: "text", Required: true},
 		})
 	})
 }

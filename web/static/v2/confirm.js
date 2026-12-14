@@ -42,6 +42,13 @@
   var state = { mode: 'confirm', onOk: null, resolve: null, validate: null, release: null };
   /** 异步确认进行中（防二次提交；见 submit 注释）。 */
   var busy = false;
+  /**
+   * seq 是「打开代际」：每次 open() 自增。异步确认的回调里若又打开了**跟进对话框**
+   * （典型：创建 Secret 成功后在回调里 `v2confirm.show()` 展示一次性密钥），旧确认的
+   * 完成回调不得再 close —— 否则刚弹出的展示框会被立刻隐藏（2026-12-15 真机实测：
+   * 「密钥只显示一次」框从未真正可见，一次性密钥等于丢失）。
+   */
+  var seq = 0;
 
   function build() {
     if (box) { return; }
@@ -58,6 +65,7 @@
       '<input id="v2-confirm-input" autocomplete="off"></label>' +
       '<p id="v2-confirm-err" class="muted" role="alert" aria-live="assertive" hidden></p>' +
       '<div class="modal-actions">' +
+      '<button type="button" class="btn" data-act="copy" id="v2-confirm-copy" hidden></button>' +
       '<button type="button" class="btn" data-act="cancel"></button>' +
       '<button type="button" class="btn" data-act="ok"></button>' +
       '</div></div>';
@@ -66,6 +74,7 @@
     box.addEventListener('click', function (e) {
       var act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
       if (act === 'ok') { submit(); return; }
+      if (act === 'copy') { copyValue(); return; }
       // busy 期间不可取消：请求已发出，关框只会让用户以为"取消了但实际生效"。
       if (busy) { return; }
       if (act === 'cancel' || e.target === box) { close(null); }
@@ -92,6 +101,9 @@
       if (e.key === 'Enter' && !e.shiftKey) {
         var cancelEl = box.querySelector('[data-act=cancel]');
         if (cancelEl && document.activeElement === cancelEl) { return; }
+        // 焦点在「复制」上时让原生 click 处理（否则回车会把只读展示框直接关掉）。
+        var copyEl = box.querySelector('[data-act=copy]');
+        if (copyEl && !copyEl.hidden && document.activeElement === copyEl) { return; }
         e.preventDefault();
         submit();
       }
@@ -100,6 +112,21 @@
 
   /** 对话框内查找（作用域是模态，不是整页 —— 故不叫 el）。 */
   function boxEl(id) { return box.querySelector('#' + id); }
+
+  /** 复制只读展示值（一次性密钥/配置片段）：clipboard 失败时回落选中复制。 */
+  function copyValue() {
+    var input = boxEl('v2-confirm-input');
+    if (!input) { return; }
+    var text = input.value || '';
+    // 剪贴板唯一实现 v2copy（含「不支持 / 被拒」分支与 toast 文案）；L1 工具经 v2util.dep 取。
+    var copyTool = (typeof window !== 'undefined' && window.v2util && window.v2util.dep) ? window.v2util.dep('copy') : null;
+    if (copyTool && copyTool.text) {
+      copyTool.text(text, { okMsg: T('dlg.copied') });
+      return;
+    }
+    // 未装配 v2copy：退回手动选中（不裸调 clipboard API）。
+    try { input.focus(); input.select(); } catch (e) { /* 忽略 */ }
+  }
 
   /** 校验失败时显示原因并保持打开（不静默丢输入）。 */
   function showErr(msg) {
@@ -171,6 +198,7 @@
       showErr(String((e && e.message) || e));
       return;
     }
+    var gen = state.gen;
     if (!out || typeof out.then !== 'function') {
       setBusy(false);
       close(value);
@@ -178,9 +206,11 @@
     }
     // 异步：保持框可见，直到回调结束（防二次提交 + 保留输入）。
     out.then(function () {
+      if (state.gen !== gen) { return; } // 回调里打开了跟进对话框（如一次性密钥展示）⇒ 不要关它
       setBusy(false);
       close(value);
     }, function (e) {
+      if (state.gen !== gen) { return; }
       setBusy(false);
       showErr(mapErr(e));
     });
@@ -210,6 +240,7 @@
     build();
     var o = opts || {};
     var mode = o.mode || (o.danger || !o.value ? 'confirm' : 'input');
+    state.gen = ++seq;
     state.mode = mode === 'show' ? 'show' : (mode === 'input' ? 'input' : 'confirm');
     state.onOk = typeof cb === 'function' ? cb : null;
     state.validate = o.validate || null;
@@ -234,8 +265,13 @@
     cancelBtn.disabled = false;
     ok.className = 'btn ' + (o.danger ? 'btn-danger' : 'btn-primary');
     box.querySelector('[data-act=cancel]').textContent = o.cancelText || T('dlg.cancel');
-    // 只读展示没有"取消"语义（只有一个关闭按钮）。
+    // 只读展示没有"取消"语义（只有一个关闭按钮）；一次性密钥/片段提供「复制」。
     box.querySelector('[data-act=cancel]').hidden = state.mode === 'show';
+    var copyBtn = box.querySelector('[data-act=copy]');
+    if (copyBtn) {
+      copyBtn.hidden = !(state.mode === 'show' && !!o.value);
+      copyBtn.textContent = copyBtn.hidden ? '' : T('dlg.copy');
+    }
     box.hidden = false;
     box.setAttribute('aria-hidden', 'false');
     // 焦点陷阱：aria-modal="true" 只是声明，不强制 —— Tab 必须留在模态内（WCAG 2.4.3）。

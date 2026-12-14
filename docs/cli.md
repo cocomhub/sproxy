@@ -1020,11 +1020,24 @@ sclient config set ca_file ./sproxy-cert.pem  # 受信 CA（PEM；等效 --ca-fi
 ### trust
 
 ```bash
-sclient trust register [username]                  # TOTP 注册（打印 AK + TOTP 密钥）
-sclient trust login [username]                     # TOTP 登录回填 SK
-sclient trust renew                                # 轮换当前 context 的 SK
-sclient trust ak add [ak] --role user --owner <owner>   # 新增 AK（admin-only）
+# 注册：按服务端 registration.force_totp 分两种形态
+sclient trust register [username]                        # TOTP 模式：打印 AK + TOTP 密钥
+sclient --server https://host:19000 --insecure trust register alice
+                                                         # 零配置引导：初始化默认 env/user/context 并注册
+sclient trust login [username]                           # TOTP 登录回填 SK（仅 TOTP 模式需要）
+sclient trust renew                                      # 轮换当前 context 的 SK
+sclient trust ak add [ak] --role user --owner <owner>    # 新增 AK（admin-only）
 ```
+
+- **注册两种形态（`registration.force_totp`）**：
+  - **简单 AK/SK 模式（默认 `false`）**：register 响应含只返回一次的 `sk` / `skey_id`；
+    `trust register` 打印一次并**全部回填**到当前 context 的 user 段
+    （`access_key` / `access_key_secret` / `access_key_id`），之后直接可用，无需 TOTP 登录。
+  - **TOTP 模式（`true`）**：打印 `ak` / `base32_secret` / `otpauth_uri`（只展示一次），
+    仅回填 `access_key`，录入 Authenticator 后用 `trust login <用户名>` 回填 session SK。
+- **零配置引导**：尚无 `config.yaml` 时，可在 register 前加 root 的 `--server <url>`
+  （自签再配 `--insecure` 或 `--ca-file <pem>`，会随新建 env 一起写入配置）；命令会自动创建
+  `environment=default` / 当前用户 / `context=default`，随后直接可用。
 
 - **`trust ak add` 的 `--role`**：`user`（缺省；可读可写）/ `node`（mesh 节点账号，不可访问
   文件组）；`admin` 由服务端拒绝（400，admin 只由首次注册原子授予）；`reader` 同被拒
