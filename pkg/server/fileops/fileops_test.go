@@ -59,6 +59,7 @@ func TestRoutes_TableShape(t *testing.T) {
 		"POST /delete":                {router.ClassUser},
 		"POST /rename":                {router.ClassUser},
 		"GET /api/files":              {router.ClassReader},
+		"GET /api/volumes/locate":     {router.ClassReader},
 		"POST /mkdir":                 {router.ClassUser},
 		"POST /rmdir":                 {router.ClassUser},
 		"GET /api/files/search":       {router.ClassReader},
