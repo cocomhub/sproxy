@@ -398,6 +398,7 @@
       poolSel.appendChild(curOp);
     }
     poolSel.value = curPool;
+    poolSel.setAttribute('data-initial', curPool);
     poolLine.appendChild(poolSel);
     card.appendChild(poolLine);
     loadCachePoolOptions(poolSel, curPool);
@@ -520,7 +521,10 @@
     if (!api) { return Promise.resolve(); }
     var poolSel = el('v2-vd-cache-pool');
     var payloadObj = { enabled: !!checkbox.checked };
-    if (poolSel) { payloadObj.pool = String(poolSel.value || ''); }
+    // 只有用户真的改了池下拉才提交 pool（仅切开关时保持旧 payload 形态并避免无意义覆盖）。
+    if (poolSel && String(poolSel.value || '') !== String(poolSel.getAttribute('data-initial') || '')) {
+      payloadObj.pool = String(poolSel.value || '');
+    }
     var payload = new TextEncoder().encode(JSON.stringify(payloadObj));
     return api.json('PUT', '/api/volumes/' + enc(state.name) + '/settings/cache', {
       body: payload, contentType: 'application/json'
