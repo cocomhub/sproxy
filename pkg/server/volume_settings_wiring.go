@@ -37,7 +37,7 @@ func AttachVolumeSettingsStores(h *Handlers) {
 		if be == nil {
 			continue
 		}
-		h.ensureSettingsStoreInjected(v.Name, be)
+		h.volumeSettings.EnsureStoreInjectedFor(v.Owner, v.Name, be)
 	}
 	// 缓存开关（装配层分区）同样需要持久化后端：此刻 StateStore/本地兜底已就绪，
 	// 绑定后立即把持久化的运行期开关应用到已装配的缓存装饰器（启动收敛）。

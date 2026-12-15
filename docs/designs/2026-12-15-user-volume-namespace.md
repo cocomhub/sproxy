@@ -100,7 +100,7 @@ type VolumeKey struct {
 > 每阶段独立 PR，前一阶段不改变对外行为（P0 内部能力 + 测试），P1 开始对外允许跨 owner 同名用户卷，P2 保证文件数据面全链路隔离，P3 收尾其它面与门禁。
 >
 > **当前落地进度（2026-12-15）**：P0/P1/P2 核心已实现（`volume.Volume.Owner`、`registry.Set` VolumeKey + owner-scoped 方法、`Store.IndexedVolumeFor`、创建/删除/恢复/列表按 owner 隔离；文件域 `owner_scope` helper + `filesVolumeSet` ListDirView/ExternalSink + `externalops` owner-aware + `externalsource`/download/upload/delete/rename/mkdir/rmdir/usage/list 链路 owner-aware，`TestUserVolumeNamespace_SameNameAcrossOwnersE2E` 锁 alice/bob 同名卷上传/下载/删除互不干扰、`TestRestoreUserVolumes_SameNameAcrossOwners` 锁重启恢复）。
-> **P3 待迁移**：缓存物理卷段/设置键（重名时当前 fail-open 不缓存、设置键按显示名可能共享）、`secretdata` 设置 store 键、搜索/版本/标签/回收站/分享/云任务/S3/DAV/备份镜像等剩余按名寻址点、缺失 `volume` 错误语义收紧与扫描门禁。
+> **P3 进行中**：用户卷设置持久化键已 owner 化（`ownerScopedSettingsStore`，不同 owner 同名卷的 `block_policy` 等配置互不覆盖，兼容旧按名键读取；`InjectKeyFor` 注入缓存键 likewise）。**仍待迁移**：缓存物理卷段/缓存设置键（重名时当前 fail-open 不缓存）、搜索/版本/标签/回收站/分享/云任务/S3/DAV/备份镜像等剩余按名寻址点、缺失 `volume` 错误语义收紧与扫描门禁。
 
 ## 5. 兼容性与风险
 

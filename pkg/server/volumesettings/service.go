@@ -163,7 +163,7 @@ func (s *Service) HandleDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage, _, state := s.statusMeta(acc.vol, storage.NormalizeOwner(authn.ActorFrom(r.Context())))
-	s.EnsureStoreInjected(name, acc.be) // 运行期新建卷的惰性补注入
+	s.EnsureStoreInjectedFor(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name, acc.be) // 运行期新建卷的惰性补注入
 	caps := []string{}
 	settings, ok, serr := s.collectAll(r.Context(), name, acc.be)
 	if serr != nil {
@@ -199,7 +199,7 @@ func (s *Service) HandleGet(w http.ResponseWriter, r *http.Request) {
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	s.EnsureStoreInjected(name, acc.be)
+	s.EnsureStoreInjectedFor(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name, acc.be)
 	settings, _, serr := s.collectAll(r.Context(), name, acc.be)
 	if serr != nil {
 		slog.Warn("volume settings: 读取设置分区失败", "volume", name, "error", serr)
@@ -245,7 +245,7 @@ func (s *Service) HandlePut(w http.ResponseWriter, r *http.Request) {
 		httpjson.Send(w, status, map[string]any{"success": false, "message": msg})
 		return
 	}
-	s.EnsureStoreInjected(name, acc.be) // 运行期新建卷：首次保存前补注入
+	s.EnsureStoreInjectedFor(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name, acc.be) // 运行期新建卷：首次保存前补注入
 	if section == volumecache.CacheSettingsSection {
 		// 缓存开关是**装配层**分区（策略/池/装饰器都在缓存装配里），不分派给后端。
 		s.cacheWiring.HandleCacheSettingsPut(w, r, name, section)
@@ -492,12 +492,59 @@ func InjectKey(name string, be registry.ExternalBackend) string {
 	return fmt.Sprintf("%s|%p", name, be)
 }
 
+// InjectKeyFor 生成含 owner 的注入缓存键（用户维度命名空间：不同 owner 同名卷互不覆盖）。
+func InjectKeyFor(owner, name string, be registry.ExternalBackend) string {
+	if owner == "" {
+		return InjectKey(name, be)
+	}
+	return fmt.Sprintf("%s|%s|%p", owner, name, be)
+}
+
+// ownerScopedSettingsStore 为**用户卷**设置持久化键加 owner 前缀（不同用户同名卷各自独立，
+// 不共享 block_policy 等配置）；Load 在 scoped 无记录时回落旧按名键（升级兼容，version 返回 0
+// 使下次保存写入 scoped 键）。
+type ownerScopedSettingsStore struct {
+	inner registry.SettingsStore
+	scope string
+}
+
+func (s ownerScopedSettingsStore) scoped(key string) string { return s.scope + "/" + key }
+
+func (s ownerScopedSettingsStore) Load(ctx context.Context, key string) (json.RawMessage, int64, error) {
+	raw, ver, err := s.inner.Load(ctx, s.scoped(key))
+	if err != nil || raw != nil {
+		return raw, ver, err
+	}
+	legacy, _, lerr := s.inner.Load(ctx, key)
+	if lerr == nil && legacy != nil {
+		return legacy, 0, nil
+	}
+	return nil, 0, nil
+}
+
+func (s ownerScopedSettingsStore) Save(ctx context.Context, key string, payload json.RawMessage, expectedVersion int64) (int64, error) {
+	return s.inner.Save(ctx, s.scoped(key), payload, expectedVersion)
+}
+
+func (s ownerScopedSettingsStore) Delete(ctx context.Context, key string) error {
+	if err := s.inner.Delete(ctx, s.scoped(key)); err != nil {
+		return err
+	}
+	return s.inner.Delete(ctx, key)
+}
+
 // ensureSettingsStoreInjected 幂等地给支持注入的后端装上持久化后端。
 //
 // 为什么需要惰性路径：`AttachVolumeSettingsStores` 在启动时跑一次，而运行期经
 // `POST /api/volumes/user` 新建的卷在那之后才存在 ⇒ 若不补注入，用户新建卷打开详情
 // 永远是只读，直到重启进程。
 func (s *Service) EnsureStoreInjected(name string, be registry.ExternalBackend) {
+	s.EnsureStoreInjectedFor("", name, be)
+}
+
+// EnsureStoreInjectedFor 按 (owner, name) 注入设置后端：用户卷使用 owner 前缀的 scoped
+// 存储键（同名用户卷配置互不串扰）；owner=="" 与历史行为一致。
+func (s *Service) EnsureStoreInjectedFor(owner, name string, be registry.ExternalBackend) {
 	if s == nil {
 		return
 	}
@@ -508,13 +555,17 @@ func (s *Service) EnsureStoreInjected(name string, be registry.ExternalBackend) 
 	if !ok {
 		return
 	}
-	key := InjectKey(name, be)
+	key := InjectKeyFor(owner, name, be)
 	if v, done := StoreInjected.Load(key); done {
 		// 已注入 / 已知不支持 ⇒ 都是终态（不重试）。真失败不落缓存 ⇒ 下次仍会重试。
 		_ = v
 		return
 	}
-	if err := setter.SetSettingsStore(registry.NewStateSettingsStore(s.storeOrLocal())); err != nil {
+	store := registry.NewStateSettingsStore(s.storeOrLocal())
+	if owner != "" {
+		store = ownerScopedSettingsStore{inner: store, scope: owner}
+	}
+	if err := setter.SetSettingsStore(store); err != nil {
 		if errors.Is(err, syncpkg.ErrUnsupported) {
 			// 能力缺口（如 mykeys 后端没有设置存储）：只读是设计内行为，记一次即止。
 			StoreInjected.Store(key, InjectUnsupported)
