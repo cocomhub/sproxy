@@ -105,6 +105,7 @@ type cacheDiskLock struct {
 // `volumePrivate`/`extra.cache` 判定的**最小投影**（不持有整份 volume.Volume）。
 type volumeCacheInfo struct {
 	typ        string
+	owner      string
 	directLink bool
 	extra      map[string]any
 	// Extra/Typ/DirectLink 是导出访问面（装配层与跨包测试只读引用的同一份事实，
@@ -1692,12 +1693,22 @@ func (s *Service) NoteVolume(owner string, v volume.Volume) {
 	if s == nil {
 		return
 	}
+	// 用户维度命名空间安全护栏：不同 owner 的同名用户卷共用显示卷名时，按名的缓存事实
+	// 无法唯一归属 ⇒ 写入空 infos（Decorate 见 typ=="" fail-open 不缓存），直到 P2/P3 将
+	// 缓存键改为 (owner,name) 后再启用同名卷缓存。绝不把 A 的 extra 用于 B 的卷。
+	if prev, loaded := s.infos.Load(v.Name); loaded {
+		if pi, ok := prev.(volumeCacheInfo); ok && pi.owner != "" && owner != "" && pi.owner != owner {
+			s.infos.Store(v.Name, volumeCacheInfo{})
+			return
+		}
+	}
 	translated := v
 	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
 		translated = tv
 	}
 	s.infos.Store(v.Name, volumeCacheInfo{
 		typ:        v.Type,
+		owner:      owner,
 		directLink: v.DirectLink,
 		extra:      v.Extra,
 		enclosure:  enclosure.IsDeclared(translated),

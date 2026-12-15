@@ -142,7 +142,7 @@ func (s *Service) List(ctx context.Context, q ListQuery) (ListResult, error) {
 			// 旧装配（无卷集合）：任意 ?volume= 都视为未知 → 404（与既有多卷分支一致）。
 			return empty, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
-		v, ok := s.rt.volSet().ByName(q.VolName)
+		v, ok := s.volByName(owner, q.VolName)
 		if !ok || !v.Authorize(owner) {
 			return empty, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 		}
@@ -216,7 +216,7 @@ func (s *Service) volumeViewTargets(owner, volFilter string) []volume.Volume {
 		return nil
 	}
 	if volFilter != "" {
-		if v, ok := vs.ByName(volFilter); ok {
+		if v, ok := s.volByName(owner, volFilter); ok {
 			return []volume.Volume{v}
 		}
 		return nil
@@ -224,7 +224,7 @@ func (s *Service) volumeViewTargets(owner, volFilter string) []volume.Volume {
 	all := volume.AllowedVolumes(vs.All(), owner)
 	out := make([]volume.Volume, 0, len(all))
 	for _, v := range all {
-		if vs.HasLocalRoot(v.Name) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
 			out = append(out, v)
 		}
 	}
@@ -249,7 +249,7 @@ func (s *Service) listViaVolumeViews(ctx context.Context, q ListQuery, owner, su
 	}
 	// 显式单卷（含外部/封装卷）时补展示分类（wrapper → "wrapper"，Web UI 卷徽标用）。
 	if volFilter != "" {
-		if v, ok := s.rt.volSet().ByName(volFilter); ok {
+		if v, ok := s.volByName(owner, volFilter); ok {
 			cat := s.volumeCategoryFor(v.Type)
 			for i := range allFiles {
 				allFiles[i].VolumeCategory = cat

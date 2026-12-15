@@ -57,10 +57,10 @@ func (s *Service) RebuildChecksums(ctx context.Context, owner string) (int, erro
 	}
 	total := 0
 	for _, v := range vs.All() {
-		if !vs.HasLocalRoot(v.Name) {
+		if !s.volHasLocalRoot(v.Owner, v.Name) {
 			continue // 外部/远端卷无本地 sidecar（其 list 直接读卷 meta）
 		}
-		root := vs.Root(v.Name)
+		root := s.volRoot(v.Owner, v.Name)
 		if root == nil {
 			continue
 		}

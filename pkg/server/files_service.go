@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocomhub/sproxy/pkg/server/externalops"
 	"github.com/cocomhub/sproxy/pkg/server/externalsource"
 
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -109,11 +110,11 @@ func (s filesVolumeSet) ListDirView(ctx context.Context, volName, owner, subdir 
 	if s.sinkHost == nil || s.Set == nil {
 		return nil, false, nil
 	}
-	v, ok := s.ByName(volName)
+	v, ok := s.ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return nil, false, nil
 	}
-	fsys, ok := s.VolumeView(volName, registry.ViewUser)
+	fsys, ok := s.VolumeViewFor(owner, volName, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil, false, nil
 	}
@@ -366,7 +367,7 @@ func (h *Handlers) routeUploadForTarget(ctx context.Context, owner, rel, volName
 	if len(view) == 0 {
 		return files.UploadRoute{}, newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil)
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return files.UploadRoute{}, newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil)
 	}
@@ -443,11 +444,11 @@ func (h *Handlers) downloadPathForRemote(ctx context.Context, owner, volName, re
 // externalRemotePath 是 downloadPathForRemote 的外部卷分支（持有节点数据是 secretdata
 // 等外部卷时）：经装配层服务端读取源构造 DownloadPath.Source（解密转发）。
 func (h *Handlers) externalRemotePath(ctx context.Context, owner, volName, rel0, remotePath string) (files.DownloadPath, error) {
-	fsys, ok := h.externalFSFor(volName)
+	fsys, ok := externalops.ExternalFSFor(h.volSet, owner, volName)
 	if !ok {
 		return files.DownloadPath{}, &files.HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok {
 		return files.DownloadPath{}, &files.HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}

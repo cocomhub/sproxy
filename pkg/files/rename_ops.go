@@ -281,8 +281,8 @@ func (s *Service) settleExternalRenameQuota(owner, volName, from, to string, bef
 			sc.ReleaseUsage(before)
 		}
 	}
-	if vs := s.rt.volSet(); vs != nil && volName != "" {
-		if pool := vs.Pool(volName); pool != nil && after != before {
+	if s.rt.volSet() != nil && volName != "" {
+		if pool := s.volPool(owner, volName); pool != nil && after != before {
 			pool.Adjust(before, after)
 		}
 	}

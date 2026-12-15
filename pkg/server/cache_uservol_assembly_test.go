@@ -91,8 +91,9 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	}
 }
 
-// TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting 跨 owner 同名卷：B 已登记且核对
-// 在跑，A 的同名建卷请求必须 409 且不得动 B 的事实/装饰器/worker（安全审查 HIGH：
+// TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting 用户维度卷命名空间：跨 owner 同名
+// 用户卷允许创建（各自独立后端/存储）；但缓存登记当前按显示卷名（P2/P3 才迁移 owner 键），
+// 因此新同名卷必须 fail-open 不缓存且不得动既有 B 的装饰器/worker（安全审查 HIGH：
 // 缓存登记是全局 name 维度，store 是 (owner,name) 维度）。
 func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）+ 建卷 handler，无法并行。
@@ -138,17 +139,18 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 		t.Fatal("前置：B 的装饰器与核对 worker 应就绪")
 	}
 
-	if rec := create("alice", "shared-vol"); rec.Code != http.StatusConflict {
-		t.Fatalf("alice 同名建卷 = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	if rec := create("alice", "shared-vol"); rec.Code != http.StatusOK {
+		t.Fatalf("alice 同名建卷应 200（用户维度命名空间允许跨 owner 同名）= %d body=%s", rec.Code, rec.Body.String())
 	}
 	if got := w.CachedFSForTest("shared-vol"); got != before {
-		t.Fatal("跨 owner 同名失败不得替换 B 的缓存装饰器")
+		t.Fatal("跨 owner 同名建卷不得替换 B 的缓存装饰器")
 	}
-	if _, ok := w.VolumeInfo("shared-vol"); !ok {
-		t.Fatal("跨 owner 同名失败不得清除 B 的缓存事实")
+	// 同名歧义下按名缓存事实 fail-open（不把 B 的 extra/策略套到 A 上）；B 的 CFS/worker 保留。
+	if info, ok := w.VolumeInfo("shared-vol"); ok && info.VolumeCacheInfoExtra() != nil {
+		t.Fatal("同名歧义下不得继续按名返回单一 owner 的缓存事实")
 	}
 	if !pool.VerifyRunning() {
-		t.Fatal("跨 owner 同名失败不得停掉 B 的核对 worker")
+		t.Fatal("跨 owner 同名建卷不得停掉 B 的核对 worker")
 	}
 	if bound, running, _ := w.VerifyBindingForTest(cacheWiringTestPool); !running || bound != "shared-vol" {
 		t.Fatalf("B 的 worker 绑定应保持（bound=%q running=%v）", bound, running)

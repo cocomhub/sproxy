@@ -81,7 +81,7 @@ func restoreReadyRound(set *registry.Set, store *uservolume.Store, log *slog.Log
 	progress := false
 	for _, uv := range pending {
 		base, _, nested := splitNestedUVTarget(uv)
-		if nested && !setVolumeReady(set, base) {
+		if nested && !setVolumeReadyFor(set, uv.Owner, base) {
 			*next = append(*next, uv) // 源卷未就绪 → 暂缓本轮（依赖后置）。
 			continue
 		}
@@ -118,19 +118,20 @@ func warnOpenACLUserVolumes(uvs []uservolume.Volume, log *slog.Logger) {
 		"count", len(open), "sample", sample)
 }
 
-// setVolumeReady 判定源卷 base 已装配进 set（封装卷装配依赖其存在）。
-func setVolumeReady(set *registry.Set, base string) bool {
-	_, ok := set.ByName(base)
+// setVolumeReadyFor 判定源卷 base 已在 owner 可见命名空间装配（用户维度卷命名空间）。
+func setVolumeReadyFor(set *registry.Set, owner, base string) bool {
+	if set == nil {
+		return false
+	}
+	_, ok := set.ByNameFor(owner, base)
+	if ok {
+		return true
+	}
+	// 全局卷/其它 owner 卷同理：owner=="alice" 时 ByNameFor 已回落全局卷；仍保留旧唯一查找兜底。
+	_, ok = set.ByName(base)
 	return ok
 }
 
-// restoreOneUserVolume 恢复单卷：**嵌套封装卷**（用户面 target 语法）经装配层翻译出封装声明
-// 词汇后走 `serverenclosure.AttachEnclosureVolume`（声明校验 + 封印注入 + 容量池继承 + 后端构造一体；
-// 卷描述 Type 保持 wrapper 类型），其余类型维持 `registry.NewBackend` + CapacityFS 计数器包装。
-//
-// 翻译与建卷路径共用 `serverenclosure.TranslateNestedVolume`（单一实现）；持久化仍是原形态
-// （store 字节零变化：同一份 store 在迁移前后都能恢复）。返回是否恢复成功（false = 单卷跳过，
-// 不阻塞其余卷）。
 func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.Logger, uv uservolume.Volume, markFailed func(name, reason string), markOK func(name string)) bool {
 	// 存量记录显式拒绝（决策④，2026-10-15）：`type: enclosure` 自 f97e9346a 起不是可写卷类型，
 	// 且**历史实现也从不持久化该 type**（翻译层只在内存改写 Type，store 恒存用户面原形态
@@ -147,7 +148,8 @@ func restoreOneUserVolume(set *registry.Set, store *uservolume.Store, log *slog.
 	// 注意判据必须用 `ByName`（卷描述表）而不是 `External`（外部卷句柄表）：
 	// 配置卷经 `RegisterStorageVolume` 登记，**不进** `external` 映射 —— 用 `External`
 	// 会在生产上漏判（实测：部署后仍出现 1 条同 WARN）。
-	if _, exists := set.ByName(uv.Name); exists {
+	// 只跳过「全局配置卷已定义同名」的记录恢复；不同 owner 的同名用户卷各自恢复。
+	if _, exists := set.ByNameFor("", uv.Name); exists {
 		log.Info("用户卷已在配置中定义 ⇒ 跳过持久化记录的恢复（以配置为准，不重复注册）",
 			"volume", uv.Name, "owner", uv.Owner)
 		markOK(uv.Name) // 配置已注册 ⇒ 对用户而言可用

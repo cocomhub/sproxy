@@ -91,7 +91,7 @@ func (s *Service) ResolveAccess(r *http.Request, name string, write bool) (volum
 	}
 	// **be 可以为 nil**：本地卷（默认卷）没有外部后端，但它是可见卷、卷表里有「详情」按钮
 	// ⇒ 必须 200 + 空 settings（「此卷暂无可调配置」），不能报「卷不存在」。
-	be := s.set().External(name)
+	be := s.set().ExternalFor(owner, name)
 	if !write {
 		return volumeSettingsAccess{vol: vol, be: be}, http.StatusOK, ""
 	}
@@ -548,7 +548,7 @@ func (s *Service) displayCapacity(v volume.Volume) int64 {
 	if vs == nil {
 		return v.Capacity
 	}
-	if p := vs.Pool(v.Name); p != nil {
+	if p := vs.PoolFor(v.Owner, v.Name); p != nil {
 		if mb := p.MaxBytes(); mb > 0 {
 			return mb
 		}

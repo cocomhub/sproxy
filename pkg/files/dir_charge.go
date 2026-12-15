@@ -68,8 +68,8 @@ func (s *Service) reserveDirCharge(ctx context.Context, owner, rel, remotePath, 
 		}
 		c.scope, c.scopeRes = sc, res
 	}
-	if vs := s.rt.volSet(); vs != nil && volName != "" {
-		if pool := vs.Pool(volName); pool != nil {
+	if s.rt.volSet() != nil && volName != "" {
+		if pool := s.volPool(owner, volName); pool != nil {
 			res, err := pool.WaitReserve(ctx, need, s.rt.waitTimeout())
 			if err != nil {
 				c.release()
@@ -134,8 +134,8 @@ func (s *Service) releaseDirChainDiff(owner, rel, remotePath, volName string, be
 	if sc := s.rt.quotaScope(owner, rel); sc != nil {
 		sc.ReleaseUsage(charge)
 	}
-	if vs := s.rt.volSet(); vs != nil && volName != "" {
-		if pool := vs.Pool(volName); pool != nil {
+	if s.rt.volSet() != nil && volName != "" {
+		if pool := s.volPool(owner, volName); pool != nil {
 			pool.ReleaseCommitted(charge)
 		}
 	}

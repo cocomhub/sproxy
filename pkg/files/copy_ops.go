@@ -138,11 +138,11 @@ func (s *Service) copyWithinVolume(ctx context.Context, owner, srcVol, dstVol st
 	if ops == nil || vs == nil || root != nil || srcVol == "" || dstVol != srcVol {
 		return CopyFileResult{}, false, nil // 本地卷 / 跨卷 / 未装配接缝 → 写内核
 	}
-	v, ok := vs.ByName(srcVol)
+	v, ok := s.volByName(owner, srcVol)
 	if !ok || !v.Authorize(owner) {
 		return CopyFileResult{}, true, &HTTPError{Status: 404, Message: errMsgFileNotFound}
 	}
-	if vs.HasLocalRoot(srcVol) {
+	if s.volHasLocalRoot(owner, srcVol) {
 		return CopyFileResult{}, false, nil // 本地卷 → 写内核
 	}
 	size, checksum, serr := ops.ExternalStat(ctx, owner, srcVol, from)
@@ -336,8 +336,7 @@ func (s *Service) localDstRoot(owner string, a copyArgs) (*storage.Root, bool) {
 		}
 		return tnt.Root(), true
 	}
-	vs := s.rt.volSet()
-	if vs != nil && !vs.HasLocalRoot(a.dstVol) {
+	if s.rt.volSet() != nil && !s.volHasLocalRoot(owner, a.dstVol) {
 		return nil, false // 外部卷
 	}
 	tnt := s.rt.volumeTenant(a.dstVol, owner)

@@ -116,7 +116,7 @@ func (s *Service) updateMetaExternal(ctx context.Context, owner, remotePath stri
 	// 按 owner 可见卷顺序探测：命中第一个「文件存在且可更新」的外部卷（与
 	// copyWithinVolume/moveUniqueConflict 的 AllowedVolumes 双路模型同构）。
 	for _, v := range volume.AllowedVolumes(vs.All(), owner) {
-		if vs.HasLocalRoot(v.Name) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
 			continue // 本地卷已在上方 locateForRead 处理
 		}
 		hit, herr := ops.ExternalMetaUpdate(ctx, owner, v.Name, remotePath, extra)
@@ -223,7 +223,7 @@ func (s *Service) getMetaExternalVia(mir ExternalMetaInfoReader, ctx context.Con
 		return nil, "", "", &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	for _, v := range volume.AllowedVolumes(vs.All(), owner) {
-		if vs.HasLocalRoot(v.Name) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
 			continue
 		}
 		extra, mtime, ctime, ok, err := mir.ExternalMetaInfo(ctx, owner, v.Name, remotePath)
@@ -316,7 +316,7 @@ func (s *Service) getMetaExternal(ctx context.Context, owner, remotePath string)
 		return nil, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
 	}
 	for _, v := range volume.AllowedVolumes(vs.All(), owner) {
-		if vs.HasLocalRoot(v.Name) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
 			continue
 		}
 		extra, ok2, err := ops.ExternalMeta(ctx, owner, v.Name, remotePath)

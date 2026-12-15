@@ -22,7 +22,7 @@ func TestService_NilSafe(t *testing.T) {
 	if zero.set() != nil || zero.log() == nil {
 		t.Fatal("零值 Service 的 set 应为 nil、log 应为默认 logger")
 	}
-	if _, ok := zero.externalFS("v"); ok {
+	if _, ok := zero.externalFS("", "v"); ok {
 		t.Fatal("零值 Service 的 externalFS 应 ok=false")
 	}
 	zero.invalidateObject("v", "k")

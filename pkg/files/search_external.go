@@ -100,7 +100,7 @@ func externalSearchTotalTimeout(volumeTimeout time.Duration) time.Duration {
 func (s *Service) externalVolumeCandidates(vs VolumeSet, owner, volFilter string) []volume.Volume {
 	vols := volume.AllowedVolumes(vs.All(), owner)
 	if volFilter != "" {
-		v, ok := vs.ByName(volFilter)
+		v, ok := s.volByName(owner, volFilter)
 		if !ok || !v.Authorize(owner) {
 			return nil
 		}
@@ -108,7 +108,7 @@ func (s *Service) externalVolumeCandidates(vs VolumeSet, owner, volFilter string
 	}
 	out := make([]volume.Volume, 0, len(vols))
 	for _, v := range vols {
-		if vs.HasLocalRoot(v.Name) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
 			continue // 本地卷由 searchIndex 覆盖
 		}
 		out = append(out, v)

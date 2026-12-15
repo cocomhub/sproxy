@@ -383,15 +383,15 @@ func (s *Service) externalCandidateVolumes(owner, explicitVol string) []string {
 		return nil
 	}
 	if explicitVol != "" {
-		v, ok := vs.ByName(explicitVol)
-		if !ok || !v.Authorize(owner) || vs.HasLocalRoot(explicitVol) {
+		v, ok := s.volByName(owner, explicitVol)
+		if !ok || !v.Authorize(owner) || s.volHasLocalRoot(owner, explicitVol) {
 			return nil
 		}
 		return []string{explicitVol}
 	}
 	var out []string
 	for _, v := range vs.All() {
-		if !v.Authorize(owner) || vs.HasLocalRoot(v.Name) {
+		if !v.Authorize(owner) || s.volHasLocalRoot(v.Owner, v.Name) {
 			continue
 		}
 		out = append(out, v.Name)

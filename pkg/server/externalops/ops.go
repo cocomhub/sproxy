@@ -37,11 +37,11 @@ func (o Service) ExternalDelete(ctx context.Context, owner, volName, remotePath,
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName) // Guard(Wrap(be.FS()))；be.FS() 已含 CapacityFS
+	fsys, ok := o.externalFS(owner, volName) // Guard(Wrap(be.FS()))；be.FS() 已含 CapacityFS
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil // 未授权 → 不命中（404，不泄卷存在性）
 	}
@@ -106,11 +106,11 @@ func (o Service) ExternalProbe(ctx context.Context, owner, volName, remotePath s
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil
 	}
@@ -136,11 +136,11 @@ func (o Service) ExternalStat(ctx context.Context, owner, volName, remotePath st
 	if o.set() == nil {
 		return -1, "", nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return -1, "", nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return -1, "", nil
 	}
@@ -201,7 +201,7 @@ func (o Service) ExternalCopyKeys(owner, volName, fromRemote, toRemote string) (
 	}); !ok {
 		return "", "", nil, false
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return "", "", nil, false
 	}
@@ -210,7 +210,7 @@ func (o Service) ExternalCopyKeys(owner, volName, fromRemote, toRemote string) (
 	if !srcOK || !dstOK {
 		return "", "", nil, true // 已裁决（路径非法）→ 由调用方映射 400
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return "", "", nil, false
 	}
@@ -263,11 +263,11 @@ func (o Service) ExternalMkdir(ctx context.Context, owner, volName, dir string) 
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil
 	}
@@ -298,11 +298,11 @@ func (o Service) ExternalRemoveDir(ctx context.Context, owner, volName, dir stri
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil
 	}
@@ -391,11 +391,11 @@ func (o Service) ExternalRename(ctx context.Context, owner, volName, fromRemote,
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil
 	}
@@ -432,11 +432,11 @@ func (o Service) ExternalMetaInfo(ctx context.Context, owner, volName, remotePat
 	if o.set() == nil {
 		return nil, "", "", false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return nil, "", "", false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return nil, "", "", false, nil
 	}
@@ -473,11 +473,11 @@ func (o Service) ExternalMetaUpdate(ctx context.Context, owner, volName, remoteP
 	if o.set() == nil {
 		return false, nil
 	}
-	fsys, ok := o.externalFS(volName)
+	fsys, ok := o.externalFS(owner, volName)
 	if !ok {
 		return false, nil
 	}
-	v, ok := o.set().ByName(volName)
+	v, ok := o.set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return false, nil
 	}

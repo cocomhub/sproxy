@@ -203,7 +203,7 @@ func (s *Service) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	// 用户 secretdata 卷默认启用索引快照：否则每次重启全量扫描（真机 vaultlocal 5.5s/次）；
 	// 路径在节点本地，快照写/失效/代际校验均由 secretdata 自身完成。
 	// **只注入到运行期卷描述，不写回 store**：绝对路径与节点绑定，持久化会让换节点后失效。
-	v := volume.Volume{Name: req.Name, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
+	v := volume.Volume{Name: req.Name, Owner: owner, Type: req.Type, Capacity: req.Capacity, Extra: req.Extra, ACL: acl}
 	localTarget := false
 	if base, _, nested := serverenclosure.ParseNestedTarget(TargetOfExtra(v.Extra)); nested && s.volSet != nil {
 		localTarget = s.set().HasLocalRoot(base)
@@ -280,12 +280,12 @@ func (s *Service) CheckUserVolumeSlotFree(w http.ResponseWriter, owner string, r
 		sendJSON(w, map[string]string{"error": "用户卷已存在: " + req.Name}, http.StatusConflict)
 		return false
 	}
-	// **全局卷名占用前置拒绝**（安全审查 HIGH）：卷集合的名字空间是全局的（缓存登记
-	// `infos`/`liveCFS` 同样按 name 维度），跨 owner 同名卷即使 store 允许也不可注册。
-	// 在装饰之前拒绝，避免本次失败尝试覆盖既有同名卷的缓存事实/装饰器。
+	// **全局卷（配置/系统卷，Owner==""）名保留**：用户卷不得与全局卷同名（用户维度命名
+	// 空间允许不同 owner 各自拥有同名用户卷，对方卷不在本人视图内）。用 ByNameFor("") 只查
+	// 全局卷，避免跨 owner 同名误拒（设计 docs/designs/2026-12-15-user-volume-namespace.md）。
 	if s.volSet != nil {
-		if _, taken := s.set().ByName(req.Name); taken {
-			sendJSON(w, map[string]string{"error": "卷名已被占用: " + req.Name}, http.StatusConflict)
+		if _, taken := s.set().ByNameFor("", req.Name); taken {
+			sendJSON(w, map[string]string{"error": "卷名已被占用（与系统卷冲突）: " + req.Name}, http.StatusConflict)
 			return false
 		}
 	}
@@ -499,7 +499,7 @@ func (s *Service) HandleList(w http.ResponseWriter, r *http.Request) {
 	// 双链 ⇒ **多漂移面**），已收敛为唯一实现（门禁 R30 钉住）。
 	for i := range vols {
 		if s.set() != nil {
-			vols[i].Usage, _ = s.usageOf(volume.Volume{Name: vols[i].Name, Type: vols[i].Type}, owner)
+			vols[i].Usage, _ = s.usageOf(volume.Volume{Name: vols[i].Name, Owner: owner, Type: vols[i].Type}, owner)
 		}
 		// 敏感信息防护（D-CRITICAL 修复）：store.Get 已把 ExtraEnc 解密回填 Extra——
 		// 直接序列化会把凭据（bduss/stoken/access_key/secret_key 等）明文回传给浏览器。
@@ -617,14 +617,14 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// F9：摘除前把计数快照 flush（`Release` 是节流的）——否则本次进程对该卷的删除量丢失，
 	// 同名重建时 used 偏高（伪 507）。best-effort + 可观测。
-	if be := s.set().External(name); be != nil {
+	if be := s.set().ExternalFor(owner, name); be != nil {
 		if fl, ok := be.(interface{ Flush() error }); ok {
 			if ferr := fl.Flush(); ferr != nil {
 				s.logger.Warn("用户卷摘除：容量计数快照落盘失败", "volume", name, "owner", owner, "error", ferr)
 			}
 		}
 	}
-	if err := s.set().RemoveExternalVolume(name); err != nil {
+	if err := s.set().RemoveExternalVolumeFor(owner, name); err != nil {
 		// store 已删但 Set 摘除失败：回滚重建 store 元数据（Set 未变，保持一致）。
 		_ = s.userVolumes.Create(owner, *v)
 		sendJSON(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)

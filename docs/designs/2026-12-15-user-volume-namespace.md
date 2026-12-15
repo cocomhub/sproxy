@@ -93,11 +93,14 @@ type VolumeKey struct {
 | 阶段 | 内容 | 交付/测试 |
 | --- | --- | --- |
 | P0（基础原语，✅ 已落地） | `volume.Volume.Owner`；`registry.Set` 改为 `VolumeKey` 内部 map + owner-scoped 方法（`ByNameFor`/`ExternalFor`/`PoolFor`/`StorageVolumeFor`/`VolumeViewFor`/`ReplaceExternalFor`/`RemoveExternalVolumeFor`）；非 owner 方法在歧义时 fail-closed；`VolumeFrom` 填 Owner；`Store.IndexedVolumeFor` owner 索引 | 单测：`TestSet_OwnerScopedDuplicateUserVolumes`（两 owner 同名外部卷共存、owner 查询、非 owner 歧义 false、保留名/同 owner 重名拒绝、移除互不影响）；`TestStore_IndexedVolumeFor_OwnerScoped`；既有全量单测零回归 |
-| P1（用户卷生命周期） | 创建冲突规则改为 owner 命名空间 + 全局保留名；`restoreUserVolumes` 支持多 owner 同名并恢复；删除/列表/settings 用 owner 查询；cache/service 接口带 owner | 单测：两个 owner 各建 `foo` 成功、同 owner 再建 409、与全局卷同名 409；重启恢复两个 `foo`；删除只删本人 `foo`；跨 owner 不可见 |
-| P2（文件面显式 owner+volume） | `pkg/files`/`filesVolumeSet`/`externalops` 迁移 owner-scoped；`GET /api/volumes/locate` 返回本人视图；S3/DAV 等核心读写面 | e2e：alice/bob 各建 `foo` 并上传同名文件互不干扰；下载/删除/改名/批量/缓存开关均按 (owner,volume) 生效；`locate` 只返回本人卷 |
+| P1（用户卷生命周期，✅ 核心已落地） | 创建冲突规则改为 owner 命名空间 + 全局保留名；`restoreUserVolumes` 支持多 owner 同名并恢复；删除/列表/settings 用 owner 查询；cache/service 接口带 owner | 单测：两个 owner 各建 `foo` 成功、同 owner 再建 409、与全局卷同名 409；重启恢复两个 `foo`；删除只删本人 `foo`；跨 owner 不可见 |
+| P2（文件面显式 owner+volume，✅ 核心已落地） | `pkg/files`/`filesVolumeSet`/`externalops` 迁移 owner-scoped；`GET /api/volumes/locate` 返回本人视图；S3/DAV 等核心读写面 | e2e：alice/bob 各建 `foo` 并上传同名文件互不干扰；下载/删除/改名/批量/缓存开关均按 (owner,volume) 生效；`locate` 只返回本人卷 |
 | P3（其余面 + 收紧） | 版本/标签/搜索/回收站/分享/云任务/备份镜像等剩余按名查询迁移；明确卷错误统一；文档能力矩阵与 API 更新 | 全量回归 + archcheck（禁止新增非 owner-scoped 的 `ByName/External` 调用点，新增棘轮门禁） |
 
 > 每阶段独立 PR，前一阶段不改变对外行为（P0 内部能力 + 测试），P1 开始对外允许跨 owner 同名用户卷，P2 保证文件数据面全链路隔离，P3 收尾其它面与门禁。
+>
+> **当前落地进度（2026-12-15）**：P0/P1/P2 核心已实现（`volume.Volume.Owner`、`registry.Set` VolumeKey + owner-scoped 方法、`Store.IndexedVolumeFor`、创建/删除/恢复/列表按 owner 隔离；文件域 `owner_scope` helper + `filesVolumeSet` ListDirView/ExternalSink + `externalops` owner-aware + `externalsource`/download/upload/delete/rename/mkdir/rmdir/usage/list 链路 owner-aware，`TestUserVolumeNamespace_SameNameAcrossOwnersE2E` 锁 alice/bob 同名卷上传/下载/删除互不干扰、`TestRestoreUserVolumes_SameNameAcrossOwners` 锁重启恢复）。
+> **P3 待迁移**：缓存物理卷段/设置键（重名时当前 fail-open 不缓存、设置键按显示名可能共享）、`secretdata` 设置 store 键、搜索/版本/标签/回收站/分享/云任务/S3/DAV/备份镜像等剩余按名寻址点、缺失 `volume` 错误语义收紧与扫描门禁。
 
 ## 5. 兼容性与风险
 
