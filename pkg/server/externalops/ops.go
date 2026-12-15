@@ -186,7 +186,7 @@ func (o Service) ExternalCopyKeys(owner, volName, fromRemote, toRemote string) (
 	if o.set() == nil {
 		return "", "", nil, false
 	}
-	be := o.set().External(volName)
+	be := o.set().ExternalFor(owner, volName)
 	if be == nil {
 		return "", "", nil, false
 	}

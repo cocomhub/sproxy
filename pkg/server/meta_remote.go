@@ -85,7 +85,7 @@ func (h *Handlers) readExternalMetaForRemote(ctx context.Context, owner, volName
 	if !ok || h.volSet == nil {
 		return nil, notFound
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok {
 		return nil, notFound
 	}

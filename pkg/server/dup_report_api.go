@@ -218,7 +218,7 @@ func (h *Handlers) runDupScan(ctx context.Context, owner string, req dupReportQu
 //
 // 返回的 relPrefix（`<owner>/`）用于把报告里的 Rel 还原成用户可见形态。
 func (h *Handlers) dupScanRootFor(volName, owner, subdir string) (root, relPrefix string, err error) {
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok {
 		return "", "", errDupVolumeNotFound
 	}
