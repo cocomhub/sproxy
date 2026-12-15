@@ -318,3 +318,30 @@ func TestUserVolumeStore_ExtraEncrypted_NoKeyFailClosed(t *testing.T) {
 func containsPlain(s, sub string) bool {
 	return strings.Contains(s, sub)
 }
+
+// TestStore_IndexedVolumeFor_OwnerScoped：不同 owner 同名用户卷各自可按 (owner,name) 查到；
+// 旧按名 IndexedVolume 在重名时仍 fail-closed（返回 false），不串 owner。
+func TestStore_IndexedVolumeFor_OwnerScoped(t *testing.T) {
+	t.Parallel()
+	s := New(t.TempDir())
+	for _, owner := range []string{"alice", "bob"} {
+		if err := s.Create(owner, Volume{Name: "foo", Type: "webdav", Extra: map[string]any{"x": owner}}); err != nil {
+			t.Fatalf("Create(%s/foo): %v", owner, err)
+		}
+	}
+	if _, ok := s.IndexedVolume("foo"); ok {
+		t.Fatal("旧按名索引在跨 owner 重名时必须 fail-closed")
+	}
+	for _, owner := range []string{"alice", "bob"} {
+		uv, ok := s.IndexedVolumeFor(owner, "foo")
+		if !ok || uv.Owner != owner || uv.Extra["x"] != owner {
+			t.Fatalf("IndexedVolumeFor(%s,foo) = %+v ok=%v", owner, uv, ok)
+		}
+		if err := s.Delete(owner, "foo"); err != nil {
+			t.Fatalf("Delete(%s/foo): %v", owner, err)
+		}
+		if _, ok := s.IndexedVolumeFor(owner, "foo"); ok {
+			t.Fatalf("删除后 %s/foo 不应再命中", owner)
+		}
+	}
+}
