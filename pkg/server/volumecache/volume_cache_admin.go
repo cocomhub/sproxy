@@ -78,6 +78,9 @@ func (s *Service) CreatePoolRuntime(ctx context.Context, name string) error {
 	s.unmarkPoolDisabled(name)
 	// 池若已有声明卷（YAML 中引用但此前未声明池）⇒ 尝试为已装饰卷启动核对。
 	s.tryStartVerifyVolumeForPool(name)
+	// 空配置部署自举：启动时零池 ⇒ Build 未安装进程级 FS 装饰器；首个运行期池建成后补装，
+	// 否则之后新建的带 extra.cache 卷在重启前都不会被缓存装饰。
+	s.Install()
 	return nil
 }
 

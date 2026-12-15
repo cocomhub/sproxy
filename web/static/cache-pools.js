@@ -368,7 +368,8 @@ function cacheTp(tpl, params) {
 
   /**
    * poolUsageSnippet 生成「把池绑定到卷」的配置片段（可复制）：
-   * 缓存池与卷的绑定是静态配置 `volumes[].extra.cache.pool`（运行期只能建/删池）；
+   * 缓存池与卷的绑定可在卷配置 / 建卷时声明（`volumes[].extra.cache.pool`），也可在卷详情
+   * 缓存分区运行期切换（立即生效并持久化）；缓存池本身可在运行期建/删。
    * 密文目标卷（secretdata 的 target 在网盘根 s/ 等非 user 桶路径）还需 cipher_prefixes。
    */
   function poolUsageSnippet(poolName) {

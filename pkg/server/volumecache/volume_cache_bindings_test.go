@@ -51,6 +51,34 @@ func TestCreatePoolRuntime_RegistersDeclaredAndDecoratesNewUserVolume(t *testing
 	}
 }
 
+// TestCreatePoolRuntime_InstallsDecoratorFromZeroPools 锁空配置部署自举闭环：
+// 启动时零缓存池 ⇒ Build 未安装进程级 FS 装饰器；运行期经 Web UI 建第一个池后必须补装，
+// 否则随后新建的带缓存池用户卷在重启前完全不会被装饰（缓存配置无声不生效）。
+func TestCreatePoolRuntime_InstallsDecoratorFromZeroPools(t *testing.T) {
+	t.Parallel()
+	w := newCacheWiringFixture(t, func(cfg *config.Config) {
+		cfg.CachePools = nil
+	})
+	if w.installed {
+		t.Fatal("启动零池时不应安装装饰器")
+	}
+	w.cfg.CachePools = append(w.cfg.CachePools, config.CachePoolConfig{
+		Name:     "fresh-pool",
+		Storages: []config.CacheStorageConfig{{Path: t.TempDir(), MaxBytes: 1 << 20}},
+	})
+	if err := w.CreatePoolRuntime(context.Background(), "fresh-pool"); err != nil {
+		t.Fatalf("CreatePoolRuntime: %v", err)
+	}
+	if !w.installed {
+		t.Fatal("运行期创建首个缓存池后必须补装 FS 装饰器（否则新卷 extra.cache 不生效直到重启）")
+	}
+	// Install 必须幂等：再次建池/显式调用不得重复安装（防重复启动盘探测协程）。
+	w.Install()
+	if !w.installed {
+		t.Fatal("Install 后 installed 应为 true")
+	}
+}
+
 // TestCacheRuntimeBinding_SwitchPersistClear 锁运行期切换绑定：
 //   - PUT pool 立即生效 + 写覆盖文件；
 //   - 重启（重新 Build）仍生效（在 Decorate 前读取覆盖）；

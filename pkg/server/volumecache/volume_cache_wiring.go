@@ -526,13 +526,13 @@ func (s *Service) unlockDisksForPool(poolName string) {
 //
 // 调用方必须保证：所有池已完成 Open+Rebuild（Build 返回即满足），且本调用在
 // `assembleVolumes` **之前**（`WrapStorageVolume` 在装配时立即应用装饰器）。未开任何池时
-// 为空操作（不触碰进程级全局，零回归）。
+// 为空操作（不触碰进程级全局，零回归）；已安装时幂等返回（运行期首个池创建后补装不重复）。
 func (s *Service) Install() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	if s.closed || len(s.pools) == 0 {
+	if s.closed || s.installed || len(s.pools) == 0 {
 		s.mu.Unlock()
 		return
 	}
