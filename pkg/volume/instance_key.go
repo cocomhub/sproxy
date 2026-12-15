@@ -70,3 +70,14 @@ func VolumeNameExists(vols []Volume, name string) bool {
 	}
 	return false
 }
+
+// VolumesByName 返回集合中所有显示名等于 name 的卷（跨 owner 同名按声明顺序返回）。
+func VolumesByName(vols []Volume, name string) []Volume {
+	var out []Volume
+	for _, v := range vols {
+		if v.Name == name {
+			out = append(out, v)
+		}
+	}
+	return out
+}

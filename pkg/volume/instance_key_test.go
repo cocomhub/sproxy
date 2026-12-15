@@ -24,4 +24,10 @@ func TestFindUniqueVolumeByName_OwnerScoped(t *testing.T) {
 	if VolumeNameExists(vols, "nope") {
 		t.Fatal("不存在卷应为 false")
 	}
+	if got := VolumesByName(vols, "same"); len(got) != 2 || got[0].Owner != "alice" || got[1].Owner != "bob" {
+		t.Fatalf("VolumesByName(same) = %+v", got)
+	}
+	if got := VolumesByName(vols, "nope"); len(got) != 0 {
+		t.Fatalf("VolumesByName(nope) = %+v", got)
+	}
 }

@@ -173,19 +173,19 @@ func (wh *remoteWriteHandler) authorize(w http.ResponseWriter, r *http.Request, 
 	if wh.d.Volumes == nil {
 		return deny(http.StatusInternalServerError, AuditResultError, reasonNotAssembled, "", "卷集合未装配")
 	}
-	vol, ok := volume.FindUniqueVolumeByName(wh.d.Volumes.All(), volName)
-	if !ok {
+	candidates := volume.VolumesByName(wh.d.Volumes.All(), volName)
+	if len(candidates) == 0 {
 		return deny(http.StatusNotFound, AuditResultDenied, reasonVolumeUnknown, "", "卷不存在")
 	}
-	mr, ok := vol.MeshReaderFor(fp)
-	if !ok {
+	m, pinned, ok := matchMeshVolume(candidates, fp, true)
+	if ok {
+		return &remoteTarget{vol: m.vol, node: m.node, owner: m.owner, path: relPath}, to, true
+	}
+	if !pinned {
 		return deny(http.StatusNotFound, AuditResultDenied, reasonNotPinned, "", "指纹未列入本卷 mesh_readers")
 	}
-	if !vol.AuthorizeMeshWrite(mr.Node, fp, mr.Owner) {
-		return deny(http.StatusNotFound, AuditResultDenied, reasonScopeDenied, mr.Node,
-			"写授权未通过 node="+mr.Node+" owner="+mr.Owner+"（scope 须授予 write）")
-	}
-	return &remoteTarget{vol: vol, node: mr.Node, owner: mr.Owner, path: relPath}, to, true
+	return deny(http.StatusNotFound, AuditResultDenied, reasonScopeDenied, m.node,
+		"写授权未通过 node="+m.node+" owner="+m.owner+"（scope 须授予 write）")
 }
 
 // delegate 在**已完成授权**的前提下执行写操作：**直调 pkg/files 域方法**，自行写响应。
