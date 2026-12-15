@@ -106,6 +106,7 @@ type cacheDiskLock struct {
 type volumeCacheInfo struct {
 	typ        string
 	owner      string
+	display    string
 	directLink bool
 	extra      map[string]any
 	// Extra/Typ/DirectLink 是导出访问面（装配层与跨包测试只读引用的同一份事实，
@@ -171,6 +172,8 @@ type Service struct {
 	// attachedRaw 记录被缓存装饰的卷的原始 FS（运行期改绑定时重新注入 staging provider 用；
 	// 不直接下探装饰器内部，遵守 R22/InnerEscapeGate）。
 	attachedRaw map[string]syncpkg.FS
+	// segmentKeys 是「缓存物理卷段 → 卷实例键」映射（用户卷段为哈希，核对/失效按段回查）。
+	segmentKeys map[string]string
 	// decorateMu 串行化「装饰器构造 + 登记」（见 buildCachedFS）：构造后的 `rememberCachedFS`
 	// 必须与其它装饰/删除卷互斥，避免并发装饰同一卷时出现「后登记的旧实例覆盖新实例」或与
 	// forgetVolume 的摘除交错。装饰只发生在装配期/建卷期，代价可忽略。
@@ -280,6 +283,7 @@ func BuildWith(ctx context.Context, cfg *config.Config, storageRoot string, log 
 		explicitCipher: map[string][]string{},
 		liveCFS:        map[string]*cache.CachedFS{},
 		attachedRaw:    map[string]syncpkg.FS{},
+		segmentKeys:    map[string]string{},
 		locker:         locker,
 		closeWait:      defaultCacheCloseWait,
 		bindings:       map[string]string{},
@@ -752,6 +756,71 @@ func (s *Service) injectStagingProvider(volumeName string, cfs *cache.CachedFS, 
 	}
 }
 
+// cacheDisplayName 返回卷的对外显示名（配置卷键=名；用户卷实例键拆出 name；旧按名键原样）。
+func (s *Service) cacheDisplayName(key string) string {
+	if info, ok := s.VolumeInfo(key); ok && info.display != "" {
+		return info.display
+	}
+	if _, name, ok := volume.SplitVolumeInstanceKey(key); ok {
+		return name
+	}
+	return key
+}
+
+// cacheSegment 返回缓存条目物理卷段（配置卷=卷名；用户卷=owner+name 的确定性哈希段）。
+func (s *Service) cacheSegment(key string) string {
+	if owner, name, ok := volume.SplitVolumeInstanceKey(key); ok {
+		if _, ok := s.cfgVolumes[name]; ok {
+			return name
+		}
+		if info, ok := s.VolumeInfo(key); ok {
+			if info.owner == "" {
+				return name
+			}
+			if info.display != "" {
+				name = info.display
+			}
+			return volume.CacheVolumeSegment(info.owner, name)
+		}
+		return volume.CacheVolumeSegment(owner, name)
+	}
+	return key
+}
+
+// resolveKeyFor 依据请求 owner + 显示卷名解析内部卷实例键：优先用户卷（(owner,name)
+// 已装配/有事实），否则回落全局配置卷名（owner 为空或配置卷）。
+func (s *Service) resolveKeyFor(owner, name string) string {
+	if owner == "" || name == "" {
+		return name
+	}
+	if _, _, ok := volume.SplitVolumeInstanceKey(name); ok {
+		return name
+	}
+	key := volume.VolumeInstanceKey(owner, name)
+	if _, ok := s.infos.Load(key); ok {
+		return key
+	}
+	s.mu.Lock()
+	_, live := s.liveCFS[key]
+	s.mu.Unlock()
+	if live {
+		return key
+	}
+	if store := s.uvStore.Load(); store != nil {
+		if _, ok := store.IndexedVolumeFor(owner, name); ok {
+			return key
+		}
+	}
+	// 全局配置卷（owner=""）按名可用：保持裸名键，避免被逗号/owner 化后对不上装饰期键。
+	if _, ok := s.cfgVolumes[name]; ok {
+		return name
+	}
+	if _, ok := s.infos.Load(name); ok {
+		return name
+	}
+	return name
+}
+
 // decorate 是 `capacity.FSDecorator` 的实现：按卷事实与 `extra.cache` 决定是否包装。
 //
 // 恒 fail-open：任何「无法确定/无法构造」的情况都返回 raw（缓存是加速层）。
@@ -786,9 +855,10 @@ func (s *Service) isClosed() bool {
 
 // decorateRemote 对「已确认是远程非封装卷」执行 extra.cache 判定与装饰构造。
 func (s *Service) decorateRemote(name string, info volumeCacheInfo, raw syncpkg.FS) (syncpkg.FS, bool) {
+	display := cacheDisplayNameFor(name, info)
 	ex, configured, fromRuntime, err := s.effectiveCacheExtra(name, info)
 	if err != nil {
-		s.log.Warn("卷 extra.cache 解析失败，跳过缓存", "volume", name, "error", err)
+		s.log.Warn("卷 extra.cache 解析失败，跳过缓存", "volume", display, "error", err)
 		return nil, false
 	}
 	if !configured || strings.TrimSpace(ex.Pool) == "" {
@@ -800,7 +870,7 @@ func (s *Service) decorateRemote(name string, info volumeCacheInfo, raw syncpkg.
 	}
 	// 运行期显式绑定覆盖是操作者的明确选择，不受 yaml 静态声明卷集合（volumes[].extra.cache.pool）
 	// 的归属守卫限制；基线声明仍走静态守卫。
-	if !fromRuntime && !s.poolDeclaresVolume(name, ex.Pool) {
+	if !fromRuntime && !s.poolDeclaresVolume(display, ex.Pool) {
 		return nil, false
 	}
 	return s.buildCachedFS(name, info, ex, raw)
@@ -840,10 +910,35 @@ func (s *Service) poolDeclaresVolume(name, poolName string) bool {
 // 且 GET settings（`cacheBaseline` 同一实时判据）说可用而 PUT 405，自相矛盾。装饰器保留、
 // 判定留到请求期：无 `persist_private` 且无密文前缀命中时内置规则恒 `nocache`，不落任何
 // 明文，安全性不降低。
+func cacheDisplayNameFor(key string, info volumeCacheInfo) string {
+	if info.display != "" {
+		return info.display
+	}
+	if _, name, ok := volume.SplitVolumeInstanceKey(key); ok {
+		return name
+	}
+	return key
+}
+
 func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.VolumeCacheExtra, raw syncpkg.FS) (syncpkg.FS, bool) {
 	// 守卫与登记必须串行（见 decorateMu 注释）。
 	s.decorateMu.Lock()
 	defer s.decorateMu.Unlock()
+	display := cacheDisplayNameFor(name, info)
+	segment := name
+	if owner, vname, isUser := volume.SplitVolumeInstanceKey(name); isUser {
+		if info.owner != "" {
+			owner = info.owner
+		}
+		if info.display != "" {
+			vname = info.display
+		}
+		if owner == "" {
+			segment = vname
+		} else {
+			segment = volume.CacheVolumeSegment(owner, vname)
+		}
+	}
 	private := volume.TypePrivate(info.typ, info.directLink)
 	// 密文目标卷（secretdata 内容目标 / 被 secretdata 的 secret_url 引用的卷）：对象在
 	// 底层只以密文存在 ⇒ 装配自动允许缓存（设计 §1「secretdata 的源卷由装配自动标记
@@ -852,7 +947,7 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	provider := s.cipherPrefixesProvider(name)
 	pool := s.PoolByName(ex.Pool)
 	if pool == nil {
-		s.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", name, "pool", ex.Pool)
+		s.log.Warn("缓存池未就绪（重建失败/已关闭），跳过缓存", "volume", display, "pool", ex.Pool)
 		return nil, false
 	}
 	// 多卷共池是**受支持**的（布局 v1 物理路径含卷名段：`<卷名>/<路径>`、
@@ -860,16 +955,16 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	// 静态配置校验的同池限制（历史 `validateOneVolumePerCachePool`）已一并移除。
 	policy, err := s.policyFor(ex.Pool, name, ex.PersistPrivate, provider)
 	if err != nil {
-		s.log.Warn("缓存策略不可用，跳过缓存", "volume", name, "pool", ex.Pool, "error", err)
+		s.log.Warn("缓存策略不可用，跳过缓存", "volume", display, "pool", ex.Pool, "error", err)
 		return nil, false
 	}
 	cfs, err := cache.NewCachedFS(raw, pool, cache.FSOptions{
-		Volume: name,
+		Volume: segment,
 		Policy: policy,
 		Entry:  cache.EntryContext{Private: private},
 	})
 	if err != nil {
-		s.log.Warn("缓存装饰器构造失败，跳过缓存", "volume", name, "error", err)
+		s.log.Warn("缓存装饰器构造失败，跳过缓存", "volume", display, "error", err)
 		return nil, false
 	}
 	// 运行期开关的初始值 = 声明式基线；`enabled` 缺省按「声明即开启」解释
@@ -882,7 +977,7 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 	// 中间文件落本池 staging 命名空间，远端写成功后转正为本地缓存副本（中间态与缓存共用
 	// 一份数据）；运行期关闭开关即停止分配/转正，与「关闭 = 纯透传」一致。
 	// 未开缓存的卷不注入 ⇒ 维持各自既有本地临时目录（零退化）。注入是幂等的装配期动作。
-	s.injectStagingProvider(name, cfs, raw)
+	s.injectStagingProvider(display, cfs, raw)
 	s.rememberCachedFS(name, cfs, raw)
 	// 密文源（secretdata 目标卷）若策略判为 part=whole：一次性提示窗口缓存将退化为直读
 	// （正确性不受影响；登记可能早于本装饰，故在此再检查一次）。
@@ -903,11 +998,15 @@ func (s *Service) buildCachedFS(name string, info volumeCacheInfo, ex config.Vol
 
 // rememberCachedFS 登记某卷当前生效的装饰器实例（供运行期开关/改绑定直接下发）。
 func (s *Service) rememberCachedFS(name string, cfs *cache.CachedFS, raw syncpkg.FS) {
+	seg := s.cacheSegment(name)
 	s.mu.Lock()
 	if !s.closed {
 		s.liveCFS[name] = cfs
 		if raw != nil {
 			s.attachedRaw[name] = raw
+		}
+		if seg != "" {
+			s.segmentKeys[seg] = name
 		}
 	}
 	s.mu.Unlock()
@@ -925,12 +1024,91 @@ func (s *Service) cachedFS(name string) *cache.CachedFS {
 	if s == nil {
 		return nil
 	}
+	name = s.normalizeCachedFSName(name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
-	return s.liveCFS[name]
+	if cfs, ok := s.liveCFS[name]; ok {
+		return cfs
+	}
+	return uniqueLiveByDisplayLocked(s.liveCFS, name)
+}
+
+// normalizeCachedFSName 把「配置卷的 owner 复合键」归一回裸卷名键（装饰期键就是裸名）；
+// 用户卷复合键保持不变（跨 owner 同名隔离）。
+func (s *Service) normalizeCachedFSName(name string) string {
+	_, disp, isUser := volume.SplitVolumeInstanceKey(name)
+	if !isUser {
+		return name
+	}
+	if _, ok := s.cfgVolumes[disp]; ok {
+		return disp
+	}
+	if info, ok := s.VolumeInfo(name); ok && info.owner == "" && info.display != "" {
+		return info.display
+	}
+	return name
+}
+
+func uniqueLiveByDisplayLocked(live map[string]*cache.CachedFS, name string) *cache.CachedFS {
+	if _, _, isUser := volume.SplitVolumeInstanceKey(name); isUser {
+		return nil
+	}
+	var found *cache.CachedFS
+	n := 0
+	for k, cfs := range live {
+		if _, disp, ok := volume.SplitVolumeInstanceKey(k); ok && disp == name {
+			found, n = cfs, n+1
+		}
+	}
+	if n == 1 {
+		return found
+	}
+	return nil
+}
+
+// resolveVerifyView 按缓存条目卷段解析用于核对/补传的卷视图：
+// 段→实例键→display+owner（用户卷哈希段），经 bound Set 的 owner-aware VolumeViewFor；
+// 找不到映射/未装配时回落 views.VolumeView(段)（全局卷段=卷名与测试 stub 兼容）。
+func (s *Service) resolveVerifyView(views cacheVerifyViews, segment string) (syncpkg.FS, bool) {
+	key := s.segmentInstanceKey(segment)
+	if info, ok := s.VolumeInfo(key); ok && info.display != "" {
+		if fs, ok := s.boundVerifyView(info); ok {
+			return fs, true
+		}
+		if key != segment && views != nil {
+			if fs, ok := views.VolumeView(key, registry.ViewUser); ok && fs != nil {
+				return fs, true
+			}
+		}
+	}
+	if views == nil {
+		return nil, false
+	}
+	return views.VolumeView(segment, registry.ViewUser)
+}
+
+func (s *Service) segmentInstanceKey(segment string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k, ok := s.segmentKeys[segment]; ok {
+		return k
+	}
+	return segment
+}
+
+func (s *Service) boundVerifyView(info volumeCacheInfo) (syncpkg.FS, bool) {
+	set := s.boundVolSet()
+	if set == nil {
+		return nil, false
+	}
+	fs, ok := set.VolumeViewFor(info.owner, info.display, registry.ViewUser)
+	if !ok || fs == nil {
+		return nil, false
+	}
+	return fs, true
 }
 
 // volumeInfo 解析卷事实：配置卷（装配期即用）→ 运行时卷集合 → 用户卷 store。
@@ -942,14 +1120,36 @@ func (s *Service) VolumeInfo(name string) (volumeCacheInfo, bool) {
 	if v, ok := s.cfgVolumes[name]; ok {
 		return v, true
 	}
+	if owner, vname, isUser := volume.SplitVolumeInstanceKey(name); isUser {
+		return s.compositeVolumeInfo(name, owner, vname)
+	}
+	return s.bareVolumeInfo(name)
+}
+
+func (s *Service) compositeVolumeInfo(key, owner, vname string) (volumeCacheInfo, bool) {
+	if set := s.boundVolSet(); set != nil {
+		if v, ok := set.ByNameFor(owner, vname); ok {
+			info := volumeCacheInfo{typ: v.Type, owner: v.Owner, display: vname, directLink: v.DirectLink, extra: v.Extra, enclosure: enclosure.IsDeclared(v)}
+			s.infos.Store(key, info)
+			if v.Owner == "" {
+				s.infos.Store(vname, info)
+			}
+			return info, true
+		}
+	}
+	if store := s.uvStore.Load(); store != nil {
+		if info, ok := s.userVolumeInfoFromStoreFor(store, owner, vname); ok {
+			s.infos.Store(key, info)
+			return info, true
+		}
+	}
+	return volumeCacheInfo{}, false
+}
+
+func (s *Service) bareVolumeInfo(name string) (volumeCacheInfo, bool) {
 	if set := s.boundVolSet(); set != nil {
 		if v, ok := set.ByName(name); ok {
-			info := volumeCacheInfo{
-				typ:        v.Type,
-				directLink: v.DirectLink,
-				extra:      v.Extra,
-				enclosure:  enclosure.IsDeclared(v),
-			}
+			info := volumeCacheInfo{typ: v.Type, display: name, directLink: v.DirectLink, extra: v.Extra, enclosure: enclosure.IsDeclared(v)}
 			s.infos.Store(name, info)
 			return info, true
 		}
@@ -963,11 +1163,6 @@ func (s *Service) VolumeInfo(name string) (volumeCacheInfo, bool) {
 	return volumeCacheInfo{}, false
 }
 
-// userVolumeInfoFromStore 用用户卷 store 的**本地卷名索引**解析卷事实。
-//
-// 索引缺失（store 未装配索引文件/首次运行）时**放弃缓存**而不是退化为全量扫描：
-// `volumeInfo` 在请求热路径上被调用（首个请求触发），扫描全部 owner 的目录读文件是
-// O(卷数) 的 IO 放大。缓存是加速层 ⇒ fail-open（宁可不加速）。
 func (s *Service) userVolumeInfoFromStore(store *uservolume.Store, name string) (volumeCacheInfo, bool) {
 	uv, ok := store.IndexedVolume(name)
 	if !ok || uv == nil {
@@ -975,7 +1170,16 @@ func (s *Service) userVolumeInfoFromStore(store *uservolume.Store, name string) 
 	}
 	// uservolume.Volume 不持久化 DirectLink（uservolume.VolumeFrom 亦不设置）⇒ 恒按非直链
 	// （私密）处理，与恢复路径的 volumePrivate 判定一致。
-	return volumeCacheInfo{typ: uv.Type, extra: uv.Extra}, true
+	return volumeCacheInfo{typ: uv.Type, owner: uv.Owner, display: uv.Name, extra: uv.Extra}, true
+}
+
+// userVolumeInfoFromStoreFor 按 (owner, name) 从用户卷 store 解析事实（不同 owner 同名隔离）。
+func (s *Service) userVolumeInfoFromStoreFor(store *uservolume.Store, owner, name string) (volumeCacheInfo, bool) {
+	uv, ok := store.IndexedVolumeFor(owner, name)
+	if !ok || uv == nil {
+		return volumeCacheInfo{}, false
+	}
+	return volumeCacheInfo{typ: uv.Type, owner: uv.Owner, display: uv.Name, extra: uv.Extra}, true
 }
 
 // secretsVolumeType 是 secrets 后端类型字面量（密钥材料卷，数据面不承载用户内容）。
@@ -1007,13 +1211,49 @@ func (s *Service) warnCacheDeclaredOnWrapperOnce(name string, info volumeCacheIn
 
 // cipherPrefixes 返回某卷允许「密文可缓存」的前缀（副本；nil = 未登记）。
 func (s *Service) cipherPrefixes(volumeName string) []string {
+	candidates := s.cipherPrefixCandidates(volumeName)
 	s.cipherMu.Lock()
 	defer s.cipherMu.Unlock()
-	prefixes := s.cipherSources[volumeName]
-	if len(prefixes) == 0 {
+	for _, c := range candidates {
+		if prefixes := s.cipherSources[c]; len(prefixes) > 0 {
+			return append([]string(nil), prefixes...)
+		}
+	}
+	return s.cipherAliasPrefixesLocked(volumeName)
+}
+
+func (s *Service) cipherPrefixCandidates(volumeName string) []string {
+	candidates := []string{volumeName}
+	if _, disp, ok := volume.SplitVolumeInstanceKey(volumeName); ok {
+		if _, isCfg := s.cfgVolumes[disp]; isCfg {
+			candidates = append(candidates, disp)
+		}
+	}
+	s.mu.Lock()
+	if key, ok := s.segmentKeys[volumeName]; ok && key != volumeName {
+		candidates = append(candidates, key)
+	}
+	s.mu.Unlock()
+	return candidates
+}
+
+// cipherAliasPrefixesLocked 处理无 owner/按显示名查询：仅当唯一用户卷命中时返回，
+// 跨 owner 同名歧义 fail-closed。
+func (s *Service) cipherAliasPrefixesLocked(name string) []string {
+	if _, _, isUser := volume.SplitVolumeInstanceKey(name); isUser {
 		return nil
 	}
-	return append([]string(nil), prefixes...)
+	var found []string
+	n := 0
+	for k, prefixes := range s.cipherSources {
+		if _, disp, ok := volume.SplitVolumeInstanceKey(k); ok && disp == name {
+			found, n = prefixes, n+1
+		}
+	}
+	if n != 1 {
+		return nil
+	}
+	return append([]string(nil), found...)
 }
 
 // cipherPrefixesProvider 返回某卷密文可缓存前缀的**实时查询闭包**。
@@ -1216,7 +1456,15 @@ func (s *Service) addCipherSources(v volume.Volume, owner string) {
 			"volume", v.Name, "target", base, "prefix", prefix)
 		return
 	}
-	s.markCipherSource(v.Name, base, prefix)
+	wrapperKey := v.Name
+	if owner != "" {
+		wrapperKey = volume.VolumeInstanceKey(owner, v.Name)
+	}
+	targetKey := base
+	if _, isCfg := s.cfgVolumes[base]; !isCfg && owner != "" {
+		targetKey = volume.VolumeInstanceKey(owner, base)
+	}
+	s.markCipherSource(wrapperKey, targetKey, prefix)
 }
 
 // cipherPrefixInOwnerScope 报告前缀首段是否属于 owner 键空间（owner 为空 = 配置声明卷的
@@ -1491,23 +1739,74 @@ func (s *Service) ForgetVolume(name string) {
 	if s == nil {
 		return
 	}
-	// 先取池名（下面会删除卷事实，之后 cacheBaseline 查不到）。
-	poolName := ""
-	if ex, ok := s.CacheBaseline(name); ok {
-		poolName = ex.Pool
-	}
-	s.infos.Delete(name)
+	poolName := s.cachePoolForName(name)
+	info, hasInfo := s.VolumeInfo(name)
+	display, seg := forgetVolumeDisplaySegment(name, info, hasInfo)
+	s.deleteVolumeInfos(name, display, info)
 	s.cipherMu.Lock()
 	s.revokeCipherWrapperLocked(name)
 	s.cipherMu.Unlock()
-	s.mu.Lock()
-	delete(s.liveCFS, name)
-	delete(s.attachedRaw, name)
-	views := s.verifyViews
-	s.mu.Unlock()
+	views := s.deleteVolumeLiveState(name, display, seg, info, hasInfo)
 	if poolName != "" && views != nil {
 		s.reconcileVerifyPool(poolName, views)
 	}
+}
+
+func (s *Service) cachePoolForName(name string) string {
+	if ex, ok := s.CacheBaseline(name); ok {
+		return ex.Pool
+	}
+	return ""
+}
+
+func forgetVolumeDisplaySegment(name string, info volumeCacheInfo, hasInfo bool) (display, seg string) {
+	display = name
+	if hasInfo && info.display != "" {
+		display = info.display
+	} else if _, vn, ok := volume.SplitVolumeInstanceKey(name); ok {
+		display = vn
+	}
+	seg = name
+	if owner, vn, isUser := volume.SplitVolumeInstanceKey(name); isUser {
+		if owner == "" {
+			seg = vn
+		} else {
+			seg = volume.CacheVolumeSegment(owner, vn)
+		}
+	}
+	if hasInfo && info.owner != "" {
+		seg = volume.CacheVolumeSegment(info.owner, display)
+	}
+	return display, seg
+}
+
+func (s *Service) deleteVolumeInfos(name, display string, info volumeCacheInfo) {
+	s.infos.Delete(name)
+	if display == name {
+		return
+	}
+	if pi, ok := s.infos.Load(display); ok {
+		if pinfo, ok := pi.(volumeCacheInfo); ok && pinfo.owner == info.owner {
+			s.infos.Delete(display)
+		}
+	}
+}
+
+func (s *Service) deleteVolumeLiveState(name, display, seg string, info volumeCacheInfo, hasInfo bool) cacheVerifyViews {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.liveCFS, name)
+	delete(s.attachedRaw, name)
+	if hasInfo && info.owner == "" && display != name {
+		delete(s.liveCFS, display)
+		delete(s.attachedRaw, display)
+	}
+	for sk, v := range s.segmentKeys {
+		if v == name || sk == seg {
+			delete(s.segmentKeys, sk)
+		}
+	}
+	return s.verifyViews
 }
 
 // invalidateVolume 失效某卷在**全部池**中的缓存条目，并清除其卷事实与密文源登记
@@ -1533,8 +1832,9 @@ func (s *Service) InvalidateVolume(name string) {
 		pools = append(pools, p)
 	}
 	s.mu.Unlock()
+	seg := s.cacheSegment(name)
 	for _, pool := range pools {
-		if err := pool.InvalidatePrefix(name, ""); err != nil {
+		if err := pool.InvalidatePrefix(seg, ""); err != nil {
 			s.log.Warn("卷缓存失效失败（缓存条目可能残留到下次重建）", "volume", name, "error", err)
 		}
 	}
@@ -1592,10 +1892,11 @@ func (s *Service) invalidate(name, fsPath string, object bool) {
 		return
 	}
 	var err error
+	seg := s.cacheSegment(name)
 	if object {
-		_, err = pool.InvalidateObject(name, fsPath)
+		_, err = pool.InvalidateObject(seg, fsPath)
 	} else {
-		err = pool.InvalidatePrefix(name, fsPath)
+		err = pool.InvalidatePrefix(seg, fsPath)
 	}
 	if err != nil {
 		s.log.Warn("缓存失效失败（条目可能残留到下次核对/重建）",
@@ -1693,39 +1994,37 @@ func (s *Service) NoteVolume(owner string, v volume.Volume) {
 	if s == nil {
 		return
 	}
-	// 用户维度命名空间安全护栏：不同 owner 的同名用户卷共用显示卷名时，按名的缓存事实
-	// 无法唯一归属 ⇒ 写入空 infos（Decorate 见 typ=="" fail-open 不缓存），直到 P2/P3 将
-	// 缓存键改为 (owner,name) 后再启用同名卷缓存。绝不把 A 的 extra 用于 B 的卷。
-	if prev, loaded := s.infos.Load(v.Name); loaded {
-		if pi, ok := prev.(volumeCacheInfo); ok && pi.owner != "" && owner != "" && pi.owner != owner {
-			s.infos.Store(v.Name, volumeCacheInfo{})
-			return
-		}
-	}
 	translated := v
 	if tv, nested := serverenclosure.TranslateNestedVolume(v); nested {
 		translated = tv
 	}
-	s.infos.Store(v.Name, volumeCacheInfo{
+	key := volume.VolumeInstanceKey(owner, v.Name)
+	info := volumeCacheInfo{
 		typ:        v.Type,
 		owner:      owner,
+		display:    v.Name,
 		directLink: v.DirectLink,
 		extra:      v.Extra,
 		enclosure:  enclosure.IsDeclared(translated),
-	})
+	}
+	s.infos.Store(key, info)
+	if key != v.Name {
+		// 兼容旧按名查法（测试/单 owner 调用）：显示名未被其它 owner 占用时登记别名；
+		// 跨 owner 同名冲突时删除别名（无 owner 查询 fail-closed，绝不任取其一）。
+		if prev, loaded := s.infos.Load(v.Name); loaded {
+			if pi, ok := prev.(volumeCacheInfo); ok && pi.owner != "" && pi.owner != owner {
+				s.infos.Delete(v.Name)
+			} else {
+				s.infos.Store(v.Name, info)
+			}
+		} else {
+			s.infos.Store(v.Name, info)
+		}
+	}
 	s.addCipherSources(v, owner)
 	s.validateSecretURL(v, owner)
 }
 
-// policyFor 构造（并缓存）某池的逐卷策略：allowPrivate 决定内置规则是否放行私密卷，
-// 密文前缀由 `prefixProvider` 在**每次判定时实时查询**（见 `cipherPrefixesProvider`）。
-//
-// 密文前缀是**路径级**放行：只有显式登记且自身属于 user 桶的子路径前缀才放行整棵密文子树；
-// 空前缀（整卷）不自动放行——整卷缓存只能由用户显式 `persist_private`（allowPrivate）开启，
-// 目标卷其余明文路径与非 user 桶继续 nocache。
-//
-// 缓存键按 (池, 卷, allowPrivate)：provider 是按卷的身份，不能跨卷复用同一 Policy（否则
-// 两个卷会共用一份前缀闭包）。
 func (s *Service) policyFor(poolName, volumeName string, allowPrivate bool, prefixProvider func() []string) (*cache.Policy, error) {
 	if s == nil || s.cfg == nil {
 		return nil, fmt.Errorf("缓存策略不可用：cache wiring 未装配配置")

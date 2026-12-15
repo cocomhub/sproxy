@@ -42,7 +42,6 @@ import (
 	"github.com/cocomhub/sproxy/pkg/recovery"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
-	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
 // cacheRecoverStat 返回某个卷视图的补传幂等 Stat（下探原始远端 FS，不经缓存视图）。
@@ -73,9 +72,9 @@ func cacheRecoverStat(view syncpkg.FS) cache.RecoverStatFunc {
 // **同口径**（WriteFile 的参数保持 ref.Path）。LogicalKey 另按 storage 契约给出 Rel =
 // 去掉 owner 首段后的 `bucket/...`（owner 由 Owner 字段承载，配额作用域按 Rel 前缀解析）；
 // 零值 key 会被当作「未声明归属」而不记账（补传必须显式声明）。
-func cacheRecoverUploader(views cacheVerifyViews) cache.UploadFunc {
+func (s *Service) cacheRecoverUploader(views cacheVerifyViews) cache.UploadFunc {
 	return func(ctx context.Context, ref cache.EntryRef, localPath string) error {
-		view, ok := views.VolumeView(ref.Volume, registry.ViewUser)
+		view, ok := s.resolveVerifyView(views, ref.Volume)
 		if !ok || view == nil {
 			return fmt.Errorf("cache: 补传目标卷 %q 视图不可用", ref.Volume)
 		}
@@ -177,9 +176,9 @@ func (s *Service) CacheRecoverManagers(views cacheVerifyViews) []*cache.RecoverM
 	if !ok || views == nil {
 		return nil
 	}
-	upload := cacheRecoverUploader(views)
-	stat := cacheRecoverStatFor(views)
-	hash := cacheRemoteHashFor(views)
+	upload := s.cacheRecoverUploader(views)
+	stat := s.cacheRecoverStatFor(views)
+	hash := s.cacheRemoteHashFor(views)
 	managers := make([]*cache.RecoverManager, 0, len(names))
 	for _, name := range names {
 		mgr := cache.NewRecoverManager(pools[name], upload)
@@ -212,14 +211,22 @@ func (s *Service) recoverPools() (names []string, pools map[string]*cache.Pool, 
 // cacheRecoverStatFor 返回按卷路由的补传 Stat（每次调用按 ref.Volume 解析视图）。
 //
 // 同池多卷时各卷路由到自己的视图；闭包无共享可变状态，可被并发调用。
-func cacheRecoverStatFor(views cacheVerifyViews) cache.RecoverStatFunc {
+func (s *Service) cacheRecoverStatFor(views cacheVerifyViews) cache.RecoverStatFunc {
 	return func(ctx context.Context, volume, rel string) (int64, int64, error) {
-		view, ok := views.VolumeView(volume, registry.ViewUser)
+		view, ok := s.resolveVerifyView(views, volume)
 		if !ok || view == nil {
 			return 0, 0, fmt.Errorf("cache: 补传查询卷 %q 视图不可用", volume)
 		}
 		return cacheRecoverStat(view)(ctx, volume, rel)
 	}
+}
+
+// cacheRecoverStatFor / cacheRemoteHashFor 兼容包级旧测试入口。
+func cacheRecoverStatFor(views cacheVerifyViews) cache.RecoverStatFunc {
+	return (&Service{}).cacheRecoverStatFor(views)
+}
+func cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
+	return (&Service{}).cacheRemoteHashFor(views)
 }
 
 // bucketRelOf 去掉路径首段（owner），返回用户视图 rel（storage.LogicalKey.Rel 口径）。
@@ -287,9 +294,9 @@ func (s *Service) tryRecoverVolume(name string) {
 	}
 	s.recoverWG.Add(1)
 	s.mu.Unlock()
-	mgr := cache.NewRecoverManager(pool, cacheRecoverUploader(views))
-	mgr.SetStatFunc(cacheRecoverStatFor(views))
-	mgr.SetRemoteHashFunc(cacheRemoteHashFor(views))
+	mgr := cache.NewRecoverManager(pool, s.cacheRecoverUploader(views))
+	mgr.SetStatFunc(s.cacheRecoverStatFor(views))
+	mgr.SetRemoteHashFunc(s.cacheRemoteHashFor(views))
 	go func() {
 		defer s.recoverWG.Done()
 		defer s.endRecover(name)
@@ -349,9 +356,9 @@ func (s *Service) endRecover(name string) {
 // 取值优先级：`meta.ChecksumProvider`（远端自带的整文件 checksum，多为 sha256）→ 空串
 // （无法判定 ⇒ 补传不 promote，见 cache.RecoverManager 的语义）。守卫/容量/状态缓存的
 // 装饰器都会透传该能力，`sync.Innermost` 下探保证拿到的是原始远端实现。
-func cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
+func (s *Service) cacheRemoteHashFor(views cacheVerifyViews) cache.RecoverHashFunc {
 	return func(ctx context.Context, volume, rel string) (string, error) {
-		view, ok := views.VolumeView(volume, registry.ViewUser)
+		view, ok := s.resolveVerifyView(views, volume)
 		if !ok || view == nil {
 			return "", fmt.Errorf("cache: 补传查询卷 %q 视图不可用", volume)
 		}

@@ -29,8 +29,10 @@ import (
 	"strings"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/state"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/cache"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
@@ -44,7 +46,12 @@ import (
 const cacheSettingsStorePrefix = "cache/"
 
 // cacheSettingsStoreKey 返回缓存开关的持久化键。
-func cacheSettingsStoreKey(volume string) string { return cacheSettingsStorePrefix + volume }
+func cacheSettingsStoreKey(key string) string {
+	if owner, name, ok := volume.SplitVolumeInstanceKey(key); ok {
+		return cacheSettingsStorePrefix + owner + "/" + name
+	}
+	return cacheSettingsStorePrefix + key
+}
 
 // cacheRuntimeOverride 是运行期覆盖的持久化载荷（只含可安全热更新的字段）。
 type cacheRuntimeOverride struct {
@@ -176,6 +183,14 @@ func (s *Service) loadCacheOverride(ctx context.Context, name string) (cacheRunt
 		return cacheRuntimeOverride{}, 0, err
 	}
 	if raw == nil {
+		if _, legacyName, ok := volume.SplitVolumeInstanceKey(name); ok {
+			if lraw, _, lerr := store.Load(ctx, cacheSettingsStorePrefix+legacyName); lerr == nil && lraw != nil {
+				var o cacheRuntimeOverride
+				if json.Unmarshal(lraw, &o) == nil {
+					return o, 0, nil
+				}
+			}
+		}
 		return cacheRuntimeOverride{}, version, nil
 	}
 	var o cacheRuntimeOverride
@@ -555,11 +570,16 @@ func (s *Service) CacheVolumeSettingsSection(ctx context.Context, name string) (
 	if s == nil {
 		return registry.VolumeSettings{}, false, nil
 	}
-	if _, ok := s.CacheBaseline(name); !ok {
+	owner := ""
+	if actor := authn.ActorFrom(ctx); actor != "" {
+		owner = storage.NormalizeOwner(actor)
+	}
+	key := s.resolveKeyFor(owner, name)
+	if _, ok := s.CacheBaseline(key); !ok {
 		return registry.VolumeSettings{}, false, nil
 	}
 	s.EnsureCacheSettingsStore()
-	view, err := s.cacheSettingsView(ctx, name)
+	view, err := s.cacheSettingsView(ctx, key)
 	if err != nil {
 		return registry.VolumeSettings{}, true, err
 	}
@@ -625,7 +645,9 @@ func (s *Service) HandleCacheSettingsPut(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.EnsureCacheSettingsStore()
-	version, purge, uerr := s.updateCacheSettings(r.Context(), name, payload)
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	key := s.resolveKeyFor(owner, name)
+	version, purge, uerr := s.updateCacheSettings(r.Context(), key, payload)
 	if uerr != nil {
 		code := SettingsErrorStatus(uerr)
 		s.auditSetting(r.Context(), name, section, auditResultError, safeSettingsError(uerr))

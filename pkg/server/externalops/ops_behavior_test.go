@@ -204,7 +204,7 @@ func TestExternalDelete_RemovesAndInvalidates(t *testing.T) {
 	if f.fs.has("alice/user/a.txt") {
 		t.Fatal("远端文件应被删除")
 	}
-	if len(f.objects) != 1 || f.objects[0] != "ext|alice/user/a.txt" {
+	if want := volume.VolumeInstanceKey("alice", "ext") + "|alice/user/a.txt"; len(f.objects) != 1 || f.objects[0] != want {
 		t.Fatalf("应失效缓存对象，得到 %v", f.objects)
 	}
 }

@@ -221,18 +221,20 @@ func (s *Service) PoolUsers(name string) []string {
 		out = append(out, v)
 	}
 	for _, v := range s.decoratedVolumesForPool(name) {
-		if _, ok := seen[v]; ok {
+		d := s.cacheDisplayName(v)
+		if _, ok := seen[d]; ok {
 			continue
 		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+		seen[d] = struct{}{}
+		out = append(out, d)
 	}
 	for _, v := range s.boundVolumesForPool(name) {
-		if _, ok := seen[v]; ok {
+		d := s.cacheDisplayName(v)
+		if _, ok := seen[d]; ok {
 			continue
 		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+		seen[d] = struct{}{}
+		out = append(out, d)
 	}
 	sort.Strings(out)
 	return out

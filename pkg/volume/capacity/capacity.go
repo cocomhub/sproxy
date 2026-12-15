@@ -175,7 +175,11 @@ func WrapStorageVolume(name string, be registry.ExternalBackend, scopes registry
 	}
 	if decorator != nil {
 		// 装饰器返回 nil 视为「不装饰」（防御：nil 内层会让后续 FS 调用 panic）。
-		if decorated := decorator(name, raw); decorated != nil {
+		decoratorName := name
+		if cfg.decoratorKey != "" {
+			decoratorName = cfg.decoratorKey
+		}
+		if decorated := decorator(decoratorName, raw); decorated != nil {
 			data = decorated
 		}
 	}
@@ -214,6 +218,15 @@ type wrapConfig struct {
 	ledgerDirIfLocal string
 	// fsDecorator 非 nil ⇒ 数据面套该 FS 装饰器（局部注入，优先于进程级 SetFSDecorator）。
 	fsDecorator FSDecorator
+	// decoratorKey 非空 ⇒ 传给 FSDecorator 的卷身份键（用户维度卷命名空间：用户卷传
+	// VolumeInstanceKey(owner,name)，全局配置卷用默认 name 保持零回归）。
+	decoratorKey string
+}
+
+// WithFSDecoratorKey 为本次 WrapStorageVolume 指定传给 FS 装饰器的卷身份键
+// （仅影响装饰器查卷事实/策略的键，不改变对外卷名与配额键）。
+func WithFSDecoratorKey(key string) WrapOption {
+	return func(c *wrapConfig) { c.decoratorKey = key }
 }
 
 // WithLedgerDir 指定账本的**节点本地**落点（明文目录）。

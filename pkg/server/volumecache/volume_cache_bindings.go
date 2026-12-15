@@ -31,6 +31,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // ErrCachePoolNotBindable 表示卷当前没有缓存装饰器（未声明 extra.cache 且未运行期绑定过），
@@ -47,6 +48,7 @@ type cacheBindingsDoc struct {
 
 // cacheBindingRecord 是单卷绑定记录（仅运行期覆盖；不含基线）。
 type cacheBindingRecord struct {
+	Owner  string `yaml:"owner,omitempty"`
 	Volume string `yaml:"volume"`
 	Pool   string `yaml:"pool"`
 }
@@ -82,22 +84,43 @@ func (s *Service) loadRuntimeBindings(storageRoot string) {
 	}
 	for _, b := range doc.Bindings {
 		v := strings.TrimSpace(b.Volume)
+		o := strings.TrimSpace(b.Owner)
 		p := strings.TrimSpace(b.Pool)
 		if v == "" || p == "" {
 			continue
 		}
-		s.bindings[v] = p
+		s.bindings[volume.VolumeInstanceKey(o, v)] = p
 	}
 }
 
 // runtimeBinding 返回某卷的运行期池覆盖（无覆盖或空串 ⇒ ""）。
-func (s *Service) runtimeBinding(volume string) string {
-	if s == nil || volume == "" {
+func (s *Service) runtimeBinding(key string) string {
+	if s == nil || key == "" {
 		return ""
 	}
 	s.bindingsMu.Lock()
 	defer s.bindingsMu.Unlock()
-	return s.bindings[volume]
+	if p, ok := s.bindings[key]; ok {
+		return p
+	}
+	// 兼容按显示名调用（配置卷/单 owner 测试）：显示名唯一命中时返回。
+	if _, _, isUser := volume.SplitVolumeInstanceKey(key); !isUser {
+		var val string
+		n := 0
+		for k, p := range s.bindings {
+			disp := k
+			if _, name, ok := volume.SplitVolumeInstanceKey(k); ok {
+				disp = name
+			}
+			if disp == key {
+				val, n = p, n+1
+			}
+		}
+		if n == 1 {
+			return val
+		}
+	}
+	return ""
 }
 
 // setRuntimeBinding 更新内存中的运行期绑定（pool 为空 ⇒ 清除覆盖）。
@@ -125,14 +148,23 @@ func (s *Service) saveRuntimeBindings() error {
 	s.bindingsMu.Lock()
 	path := s.bindingsPath
 	records := make([]cacheBindingRecord, 0, len(s.bindings))
-	for v, p := range s.bindings {
-		records = append(records, cacheBindingRecord{Volume: v, Pool: p})
+	for k, p := range s.bindings {
+		rec := cacheBindingRecord{Volume: k, Pool: p}
+		if owner, name, ok := volume.SplitVolumeInstanceKey(k); ok {
+			rec.Owner, rec.Volume = owner, name
+		}
+		records = append(records, rec)
 	}
 	s.bindingsMu.Unlock()
 	if path == "" {
 		return fmt.Errorf("运行期缓存绑定覆盖路径未初始化")
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].Volume < records[j].Volume })
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Owner != records[j].Owner {
+			return records[i].Owner < records[j].Owner
+		}
+		return records[i].Volume < records[j].Volume
+	})
 	doc := cacheBindingsDoc{Version: 1, Bindings: records}
 	data, err := yaml.Marshal(doc)
 	if err != nil {
