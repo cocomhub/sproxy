@@ -658,7 +658,7 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 		// 共享卷 owner 前缀隔离由 volume.ResolveLocation 唯一入口承担（见 VolumeFor）；
 		// 远程性由目标 FS 自述（syncpkg.LocalVolume）。
 		TransferFSFor: func(volumeName string) (syncpkg.FS, string) {
-			fsys, scheme, _, ok := h.externalVolumeTransferFS(volumeName)
+			fsys, scheme, _, ok := h.externalVolumeTransferFS("", volumeName)
 			if fsys == nil {
 				return nil, ""
 			}

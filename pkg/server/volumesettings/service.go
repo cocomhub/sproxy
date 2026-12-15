@@ -489,7 +489,8 @@ func (s *Service) Refresh(ctx context.Context, name string) error {
 	if s == nil {
 		return nil
 	}
-	be := s.set().External(name)
+	owner := storage.NormalizeOwner(authn.ActorFrom(ctx))
+	be := s.set().ExternalFor(owner, name)
 	outcome, err := s.RefreshOutcome(ctx, name, be)
 	if outcome == ReloadFailed {
 		return fmt.Errorf("重载卷设置失败: %w", err)

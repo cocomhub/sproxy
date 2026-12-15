@@ -54,7 +54,7 @@ func TestAdjustVolumePool_TruthBeatsScan(t *testing.T) {
 	t.Parallel()
 	h, pool := newTruthReconcileHandlers("truth", tuExternalBackend{fs: &tuTruthFS{bytes: 4096}}, 100000)
 
-	h.adjustVolumePool("truth", map[string]map[string]int64{"alice": {"user": 100}})
+	h.adjustVolumePool("", "truth", map[string]map[string]int64{"alice": {"user": 100}})
 
 	if got := pool.Usage(); got != 4096 {
 		t.Fatalf("卷池 Usage = %d, want 4096（真值优先于扫描）", got)
@@ -67,7 +67,7 @@ func TestAdjustVolumePool_NoReporterFallsBackToScan(t *testing.T) {
 	t.Parallel()
 	h, pool := newTruthReconcileHandlers("plain", tuExternalBackend{fs: &tuPlainFS{}}, 100000)
 
-	h.adjustVolumePool("plain", map[string]map[string]int64{"alice": {"user": 100}})
+	h.adjustVolumePool("", "plain", map[string]map[string]int64{"alice": {"user": 100}})
 
 	if got := pool.Usage(); got != 100 {
 		t.Fatalf("卷池 Usage = %d, want 100（回落扫描值）", got)
@@ -78,14 +78,14 @@ func TestAdjustVolumePool_NoReporterFallsBackToScan(t *testing.T) {
 func TestVolumeTrueUsage_NoVolumeOrNoSet(t *testing.T) {
 	t.Parallel()
 	var h Handlers
-	if _, ok := h.volumeTrueUsage("x"); ok {
+	if _, ok := h.volumeTrueUsage("", "x"); ok {
 		t.Fatal("volSet 为 nil 时应无报告者")
 	}
 	h2, _ := newTruthReconcileHandlers("truth", tuExternalBackend{fs: &tuTruthFS{bytes: 1}}, 10)
-	if _, ok := h2.volumeTrueUsage("other"); ok {
+	if _, ok := h2.volumeTrueUsage("", "other"); ok {
 		t.Fatal("未知卷应无报告者")
 	}
-	if _, ok := h2.volumeTrueUsage("truth"); !ok {
+	if _, ok := h2.volumeTrueUsage("", "truth"); !ok {
 		t.Fatal("已装配真值报告者的卷应返回报告者")
 	}
 }

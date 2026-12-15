@@ -300,8 +300,8 @@ func TestVolumeRetention_Pass_ExpiredCleanup(t *testing.T) {
 	}
 
 	// 手动触发两卷各一轮 GC。
-	h.volumeRetentionPassFor("main")
-	h.volumeRetentionPassFor("disk2")
+	h.volumeRetentionPassFor("", "main")
+	h.volumeRetentionPassFor("", "disk2")
 
 	assertRetentionPassGCResults(t, h, tntMain, disk2Tnt, shareDir, auditSt, filepath.Join(auditDir, "audit.log"))
 }
@@ -347,7 +347,7 @@ func TestVolumeRetention_Disabled_NoGoroutine(t *testing.T) {
 	// pass 无副作用：seed 版本文件保留。
 	tnt := h.tenantFor("alice")
 	seedVersionEntry(t, tnt, "f.txt", 5*time.Hour)
-	h.volumeRetentionPassFor("default")
+	h.volumeRetentionPassFor("", "default")
 	if got := countVersionEntries(t, tnt, "f.txt"); got != 1 {
 		t.Fatalf("无 retention 时 pass 后版本数=%d want 1（零回归）", got)
 	}

@@ -121,7 +121,7 @@ func TestNestedDecl_ConfigKeepsWrapperType(t *testing.T) {
 	if got := registry.CategoryOf(v.Type); got != "wrapper" {
 		t.Fatalf("CategoryOf(%q)=%q, want wrapper", v.Type, got)
 	}
-	fsys, scheme, _, tok := h.externalVolumeTransferFS("vault")
+	fsys, scheme, _, tok := h.externalVolumeTransferFS("", "vault")
 	if fsys == nil || !tok || scheme != nestedTypeTestProto {
 		t.Fatalf("转存目标卷不可解析: fs=%v scheme=%q ok=%v", fsys, scheme, tok)
 	}

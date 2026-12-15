@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/cocomhub/sproxy/pkg/audit"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -60,6 +61,36 @@ func TestAuditVolumeMiddleware_BindsQueryParam(t *testing.T) {
 	hnd.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/upload", nil))
 	if got != "" {
 		t.Fatalf("无参数时不得凭空绑定卷, got %q", got)
+	}
+}
+
+// TestAuditVolumeMiddleware_OwnerScopedSameName 跨 owner 同名卷：卷校验与绑定按请求
+// owner 命名空间解析（不能因重名歧义让授权用户的卷维度丢失，也不能放行他人卷）。
+func TestAuditVolumeMiddleware_OwnerScopedSameName(t *testing.T) {
+	t.Parallel()
+	set := registry.NewSet([]volume.Volume{
+		{Name: "main"},
+		{Name: "shared", Owner: "alice"},
+		{Name: "shared", Owner: "bob"},
+	}, nil, nil, nil, "main")
+	t.Cleanup(func() { _ = set.Close() })
+	h := &Handlers{volSet: set}
+	var got string
+	hnd := h.auditVolumeMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = auditVolumeFrom(r.Context())
+	}))
+	req := func(actor string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/upload?volume=shared", nil)
+		return r.WithContext(authn.WithActor(r.Context(), actor))
+	}
+	hnd.ServeHTTP(httptest.NewRecorder(), req("alice"))
+	if got != "shared" {
+		t.Fatalf("alice 的 shared 卷应绑定进审计 ctx, got %q", got)
+	}
+	got = ""
+	hnd.ServeHTTP(httptest.NewRecorder(), req("charlie"))
+	if got != "" {
+		t.Fatalf("无权限 owner 的卷不得绑定, got %q", got)
 	}
 }
 

@@ -178,7 +178,7 @@ func (a *cloudTasksAdapter) Allowed(owner, name string) bool {
 }
 
 func (a *cloudTasksAdapter) TransferFS(name string) (syncpkg.FS, string, volume.Volume, bool) {
-	return a.h.externalVolumeTransferFS(name)
+	return a.h.externalVolumeTransferFS("", name)
 }
 
 func (a *cloudTasksAdapter) IsLocal(name string) bool {

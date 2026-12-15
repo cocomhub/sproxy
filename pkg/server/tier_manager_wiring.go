@@ -56,12 +56,12 @@ func (h *Handlers) tierPolicy() config.TierPolicyConfig {
 	return cfg.TierPolicy
 }
 
-// volumeByLoc 返回指定卷描述（volSet 未装配/nil 时返回 nil）。
-func (h *Handlers) volumeByLoc(name string) *volume.Volume {
+// volumeByLoc 返回指定 owner 视图内的卷描述（volSet 未装配/nil 时返回 nil）。
+func (h *Handlers) volumeByLoc(owner, name string) *volume.Volume {
 	if h.volSet == nil || name == "" {
 		return nil
 	}
-	v, ok := h.volSet.ByName(name)
+	v, ok := h.volSet.ByNameFor(owner, name)
 	if !ok {
 		return nil
 	}

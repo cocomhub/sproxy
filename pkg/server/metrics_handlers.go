@@ -127,7 +127,7 @@ func (h *Handlers) renderVolumeWatermarks(b *strings.Builder, m *metrics.Metrics
 				m.SetVolumeUsage(v.Name, usage, v.Capacity)
 			}
 			// 上传内核路径计数（仅当后端提供该能力时输出；本地卷/未实现后端不产生噪声）。
-			if used, deg, fail, legacy, nodeps, ok := uploadCoreCountsOf(h.volSet.External(v.Name)); ok {
+			if used, deg, fail, legacy, nodeps, ok := uploadCoreCountsOf(h.volSet.ExternalFor(v.Owner, v.Name)); ok {
 				m.SetVolumeUploadCore(v.Name, used, deg, fail, legacy, nodeps)
 			}
 		}

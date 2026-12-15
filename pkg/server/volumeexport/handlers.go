@@ -245,7 +245,7 @@ func (s *Service) ListSources(owner, explicitVol string) ([]volumeExportSource, 
 		if s.set() == nil {
 			return nil, errVolumeNotAllowed
 		}
-		v, ok := s.set().ByName(explicitVol)
+		v, ok := s.set().ByNameFor(owner, explicitVol)
 		if !ok || !v.Authorize(owner) {
 			return nil, errVolumeNotAllowed
 		}

@@ -21,7 +21,7 @@ import (
 )
 
 // ownerLookupBudget 是存量非 owner-scoped 查询点上限（只减不增）。
-const ownerLookupBudget = 20
+const ownerLookupBudget = 0
 
 var ownerLookupPattern = regexp.MustCompile(`\.(volSet|set\(\))\.(ByName|External)\(`)
 

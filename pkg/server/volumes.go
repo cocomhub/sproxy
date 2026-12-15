@@ -28,6 +28,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/quota"
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
+	"github.com/cocomhub/sproxy/pkg/server/externalops"
 	"github.com/cocomhub/sproxy/pkg/storage"
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	"github.com/cocomhub/sproxy/pkg/volume"
@@ -756,23 +757,8 @@ func (c contentLocator) LocateByChecksum(_ context.Context, volumeName, _ /*owne
 //
 // 返回 (fs, scheme, vol, ok)：fs 在裸 FS 未就绪时为 nil；ok=false 表示卷未装配或卷
 // 元数据不可解析（调用方按需 fail-closed；scheme 可能为空 = 类型未声明协议）。
-func (h *Handlers) externalVolumeTransferFS(volumeName string) (syncpkg.FS, string, volume.Volume, bool) {
-	if h.volSet == nil {
-		return nil, "", volume.Volume{}, false
-	}
-	// U2：走统一取卷入口 `VolumeView(name, ViewUser)`（装配期已套 Guard(Wrap) 装饰链）。
-	// 本地卷同样返回可信视图（meta sidecar + 桶隔离）——转存目标不再限于外部卷。
-	fs, ok := h.volSet.VolumeView(volumeName, registry.ViewUser)
-	if !ok || fs == nil {
-		return nil, "", volume.Volume{}, false
-	}
-	vol, vok := h.volSet.ByName(volumeName)
-	if !vok {
-		// 卷元信息缺失（极罕见装配异常）：仍返回已装饰视图（meta 桶隔离恒生效 + 写面恒
-		// 生成 sidecar）——写面也不能触达凭据桶。scheme 未知（无卷描述）。
-		return fs, "", volume.Volume{}, false
-	}
-	return fs, registry.SchemeOf(vol.Type), vol, true
+func (h *Handlers) externalVolumeTransferFS(owner, volumeName string) (syncpkg.FS, string, volume.Volume, bool) {
+	return externalops.ResolveTransferFS(h.volSet, owner, volumeName)
 }
 
 // stagingQuotaFS 是外部卷 FS 的**本地 staging 配额统一接线**（用户裁定 2026-10-10：

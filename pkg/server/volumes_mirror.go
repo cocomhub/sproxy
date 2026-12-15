@@ -120,7 +120,7 @@ func (h *Handlers) copyVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 通用形态（目标路径不同 / force / 任一侧外部卷）→ 域侧统一复制。
-	if to != filename || force || h.isExternalVolumeName(fromVol) || h.isExternalVolumeName(toVol) {
+	if to != filename || force || h.isExternalVolumeName(owner, fromVol) || h.isExternalVolumeName(owner, toVol) {
 		h.copyViaService(w, r, owner, remotePath, to, fromVol, toVol, force)
 		return
 	}
@@ -578,16 +578,16 @@ var _ = volume.AllowedVolumes
 var _ = sort.SliceStable
 var _ = filepath.Join
 
-// isExternalVolumeName 判定卷名是否指向外部卷（无本地 *storage.Root）。
-func (h *Handlers) isExternalVolumeName(name string) bool {
+// isExternalVolumeName 判定指定 owner 视图内的卷是否外部卷（无本地 *storage.Root）。
+func (h *Handlers) isExternalVolumeName(owner, name string) bool {
 	if h.volSet == nil || name == "" {
 		return false
 	}
-	if _, ok := h.volSet.ByName(name); !ok {
+	if _, ok := h.volSet.ByNameFor(owner, name); !ok {
 		return false
 	}
 	// 无本地根（外部/封装卷）⇒ 不走路径式镜像。
-	return !h.volSet.HasLocalRoot(name)
+	return !h.volSet.HasLocalRootFor(owner, name)
 }
 
 // copyViaService 走 files.Service.CopyFile（通用复制：目标路径可不同 / force / 含外部卷）。
@@ -601,7 +601,7 @@ func (h *Handlers) copyViaService(w http.ResponseWriter, r *http.Request, owner,
 	// 外部卷只读源与接缝（避免配额口径在装配层分叉）。
 	// 情形：域侧读源 → 统一写内核写目标（跨卷必然重加密；源为外部卷时装配层给只读源）。
 	var src files.DownloadSource
-	if h.isExternalVolumeName(fromVol) {
+	if h.isExternalVolumeName(owner, fromVol) {
 		src = h.externalReadSource(r.Context(), owner, fromVol, from)
 	}
 	res, err := svc.CopyFile(r.Context(), files.CopyFileInput{
@@ -625,11 +625,11 @@ func (h *Handlers) externalReadSource(ctx context.Context, owner, volName, remot
 	if h.volSet == nil {
 		return nil
 	}
-	be := h.volSet.External(volName)
+	be := h.volSet.ExternalFor(owner, volName)
 	if be == nil {
 		return nil
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return nil
 	}

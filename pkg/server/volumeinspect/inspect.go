@@ -105,12 +105,13 @@ func (s *Service) traceKeyFor(w http.ResponseWriter, r *http.Request) (string, b
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return "", false
 	}
-	v, ok := s.set().ByName(strings.TrimSpace(r.PathValue("name")))
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	v, ok := s.set().ByNameFor(owner, strings.TrimSpace(r.PathValue("name")))
 	if !ok {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return "", false
 	}
-	loc, lerr := v.ResolveUserLocation(storage.NormalizeOwner(s.requestOwner(r)), pathArg)
+	loc, lerr := v.ResolveUserLocation(owner, pathArg)
 	if lerr != nil {
 		httpjson.SendError(w, http.StatusBadRequest, "路径非法")
 		return "", false
@@ -130,7 +131,7 @@ func (s *Service) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg.
 		httpjson.SendError(w, http.StatusNotImplemented, msgNotInspectable)
 		return nil, false
 	}
-	v, ok := s.set().ByName(volName)
+	v, ok := s.set().ByNameFor(owner, volName)
 	if !ok {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false
@@ -139,7 +140,7 @@ func (s *Service) inspectorFor(w http.ResponseWriter, r *http.Request) (syncpkg.
 		httpjson.SendError(w, http.StatusForbidden, "无权访问该卷")
 		return nil, false
 	}
-	fsys, ok := s.externalFSFor(volName)
+	fsys, ok := s.externalFSFor(owner, volName)
 	if !ok || fsys == nil {
 		httpjson.SendError(w, http.StatusNotFound, "卷不存在")
 		return nil, false

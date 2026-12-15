@@ -61,11 +61,11 @@ func (h *Handlers) hasVolumeRetentionLoop() bool {
 // volumeRetentionPassFor 对指定卷执行一轮保留期清理（版本/分享/审计按该卷配置）。
 // 手动触发与周期任务共用。卷未知 / retention 全零 → 空操作（零回归）。
 // 单文件清理失败记 Warn 继续；卷根不可达跳过（fail-closed，不清 = 安全方向）。
-func (h *Handlers) volumeRetentionPassFor(volName string) {
+func (h *Handlers) volumeRetentionPassFor(owner, volName string) {
 	if h.volSet == nil {
 		return
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok || !v.Retention.Enabled() {
 		return
 	}
@@ -94,7 +94,7 @@ func (h *Handlers) volumeRetentionPassAll() {
 	}
 	for _, v := range h.volSet.All() {
 		if v.Retention.Enabled() {
-			h.volumeRetentionPassFor(v.Name)
+			h.volumeRetentionPassFor(v.Owner, v.Name)
 		}
 	}
 }

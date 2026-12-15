@@ -195,7 +195,7 @@ func (s *Service) SelfTarget(owner, target, srcUserRootAbs string) bool {
 	if s == nil {
 		return false
 	}
-	if s.volSet == nil || s.volSet.External(target) != nil {
+	if s.volSet == nil || s.volSet.ExternalFor(owner, target) != nil {
 		return false
 	}
 	tnt := s.tenant(target, owner)
@@ -284,9 +284,9 @@ func (s *Service) TargetFS(ctx context.Context, owner, target string) (Target, e
 	// 与共享 Pool 双预留会使 committed += 2×size，Delete 只释放 1× → 池单调膨胀至该卷
 	// 全部写被误拒；P2 对抗评审）。本地卷目标无 CapacityFS，保留 pool 记账。
 	scope := s.scopeFor(owner, "user")
-	pool := s.volSet.Pool(target)
+	pool := s.volSet.PoolFor(owner, target)
 	var sm *capacity.StorageManager
-	if s.volSet.External(target) != nil {
+	if s.volSet.ExternalFor(owner, target) != nil {
 		pool = nil
 	} else {
 		// M9b（强一致）：本地卷目标的**持久容量账本**（capacity.StorageManager——/stats 与
@@ -299,7 +299,7 @@ func (s *Service) TargetFS(ctx context.Context, owner, target string) (Target, e
 		// 记账口径：**本地卷目标**按该卷的物理口径折算（加密卷 = 密文长度；明文卷 = 恒等）；
 		// 外部卷无本地密文语义（远端 Stat 即真值）⇒ 恒等。必须与上传路径同源（`files.RootPhysSizer`）。
 		var phys func(int64) int64
-		if s.volSet.External(target) == nil {
+		if s.volSet.ExternalFor(owner, target) == nil {
 			if tnt := s.tenant(target, owner); tnt != nil {
 				phys = files.RootPhysSizer(tnt.Root())
 			}
@@ -318,7 +318,7 @@ func (s *Service) TargetFSBase(ctx context.Context, owner, target string) (syncp
 	if s == nil {
 		return nil, nil, fmt.Errorf("卷功能未装配")
 	}
-	if be := s.volSet.External(target); be != nil {
+	if be := s.volSet.ExternalFor(owner, target); be != nil {
 		if probe, ok := be.(registry.HealthProbe); ok {
 			if perr := probe.Ping(ctx); perr != nil && !errors.Is(perr, syncpkg.ErrUnsupported) {
 				return nil, nil, fmt.Errorf("%w: 备份目标卷 %q 探测失败: %w", ErrTargetUnreachable, target, perr)
