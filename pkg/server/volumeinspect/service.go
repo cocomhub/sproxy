@@ -77,12 +77,12 @@ func (s *Service) loggerOrDefault() *slog.Logger {
 //
 // 包内自实现而非注入：实现只有 5 行且完全由 `registry.Set.VolumeView` 决定——
 // 为一个纯查询注入 Deps 项不划算（不为抽离而抽离）。
-func (s *Service) externalFSFor(volName string) (syncpkg.FS, bool) {
+func (s *Service) externalFSFor(owner, volName string) (syncpkg.FS, bool) {
 	set := s.set()
 	if set == nil {
 		return nil, false
 	}
-	fsys, ok := set.VolumeView(volName, registry.ViewUser)
+	fsys, ok := set.VolumeViewFor(owner, volName, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil, false
 	}

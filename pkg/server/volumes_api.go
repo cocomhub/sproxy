@@ -273,7 +273,7 @@ func (h *Handlers) moveFileViaService(r *http.Request, owner, remotePath, fromVo
 	}
 	ctx := r.Context()
 	var src files.DownloadSource
-	if h.isExternalVolumeName(fromVol) {
+	if h.isExternalVolumeName(owner, fromVol) {
 		src = h.externalReadSource(ctx, owner, fromVol, remotePath)
 	}
 	res, err := svc.MoveFile(ctx, files.MoveFileInput{

@@ -155,7 +155,8 @@ func (h *Handlers) auditVolumeMiddleware(next http.Handler) http.Handler {
 		// `?volume=finance` 会伪造审计归属，并压制「单卷兜底」（真值本可唯一推出）。
 		// 不存在/未授权一律忽略（handler 自身会返回 404/403，审计不得采信未验证输入）。
 		if h.volSet != nil {
-			if _, ok := h.volSet.ByName(name); !ok {
+			owner := normalizeOwner(ownerFromRequest(r))
+			if _, ok := h.volSet.ByNameFor(owner, name); !ok {
 				next.ServeHTTP(w, r)
 				return
 			}

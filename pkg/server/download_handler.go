@@ -201,7 +201,7 @@ func (h *Handlers) resolveDownloadPathDefault(r *http.Request, name string) (*do
 // （API 无感；审计 volume_tier_promote）。返回回迁后的 downloadPath（非 nil = 已回迁
 // 成功，调用方直接返回）；无 hot 卷 / 回迁失败 → nil（调用方从原卷直接读，零回归兜底）。
 func (h *Handlers) resolveTierPromote(r *http.Request, owner, remotePath, rel string, loc volume.Resolution) *downloadPath {
-	if vol := h.volumeByLoc(loc.VolumeName); vol != nil && (vol.Tier == "cold" || vol.Tier == "warm") {
+	if vol := h.volumeByLoc(owner, loc.VolumeName); vol != nil && (vol.Tier == "cold" || vol.Tier == "warm") {
 		if hot := h.pickHotTarget(owner, loc.VolumeName); hot != "" {
 			if status, resp := h.moveFileBetweenVolumes(r, owner, remotePath, loc.VolumeName, hot); status == http.StatusOK {
 				h.RecordAudit(r.Context(), AuditEvent{

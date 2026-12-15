@@ -53,7 +53,7 @@ func TestWrapperKeyspace_TransferEqualsReadWrite(t *testing.T) {
 
 	// 4) 端到端副作用：按**转存键**经转存写面（externalVolumeTransferFS，与 pkg/cloud 同一
 	//    出口）落盘 → 文件域列举 + 下载 + 删除必须命中该文件。
-	fsys, _, _, tok := h.externalVolumeTransferFS("vault")
+	fsys, _, _, tok := h.externalVolumeTransferFS("", "vault")
 	if !tok {
 		t.Fatal("vault 转存写面不可用")
 	}

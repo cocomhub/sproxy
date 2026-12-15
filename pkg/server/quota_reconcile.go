@@ -10,6 +10,7 @@ import (
 	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/storage/capacity"
 	"github.com/cocomhub/sproxy/pkg/tempclean"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	volcapacity "github.com/cocomhub/sproxy/pkg/volume/capacity"
 )
 
@@ -146,29 +147,29 @@ func parentKeyOf(key string) string {
 // 卷池在途预留 >0 时跳过（与 reconcileQuotaScopes 的双计保护同语义：磁盘 partial 已计入
 // reserved，此时校准 committed 会造成双计）。卷池不存在（volSet nil / 未知卷名）时安全跳过。
 // 卷池无子层（每卷独立根池，未挂 owner Scope 子层），故池 Usage() 即池自身 committed。
-func (h *Handlers) adjustVolumePool(name string, tenantBuckets map[string]map[string]int64) {
+func (h *Handlers) adjustVolumePool(owner, name string, tenantBuckets map[string]map[string]int64) {
 	if h.volSet == nil {
 		return
 	}
 	// **账本修正独立于 pool**（评审 S2）：用户卷无 pool（下方 early-return 前）此前完全
 	// 不收敛 ⇒ 查询/强制面（LedgerCounter）恒逻辑口径；此处先行把账本收敛到真值。
-	h.correctLedgerToTruth(name)
-	pool := h.volSet.Pool(name)
+	h.correctLedgerToTruth(owner, name)
+	pool := h.volSet.PoolFor(owner, name)
 	if pool == nil || pool.Reserved() > 0 {
 		return
 	}
-	pool.Adjust(pool.Usage(), h.truthPreferredVolumeUsage(name, scannedVolumeUsage(tenantBuckets)))
+	pool.Adjust(pool.Usage(), h.truthPreferredVolumeUsage(owner, name, scannedVolumeUsage(tenantBuckets)))
 }
 
 // correctLedgerToTruth 把卷账本（LedgerCounter）收敛到真值报告者（评审 S2——此前仅
 // pool 收敛、账本仍逻辑口径 ⇒ 展示与强制漂移）。`CorrectFrom` 对无报告者/未接线卷为
 // no-op（回落 Used）。
-func (h *Handlers) correctLedgerToTruth(name string) {
-	rep, ok := h.volumeTrueUsage(name)
+func (h *Handlers) correctLedgerToTruth(owner, name string) {
+	rep, ok := h.volumeTrueUsage(owner, name)
 	if !ok {
 		return
 	}
-	if lc := h.volumeLedgerCounter(name); lc != nil {
+	if lc := h.volumeLedgerCounter(owner, name); lc != nil {
 		lc.CorrectFrom(rep)
 	}
 }
@@ -187,8 +188,8 @@ func scannedVolumeUsage(tenantBuckets map[string]map[string]int64) int64 {
 // truthPreferredVolumeUsage 取「真值优先」的卷占用：处理器层（secretdata 等）知道物理
 // 落盘字节（内容分块 + meta pad + parity），优先采信并与扫描值交叉校验（差异超容差告警）；
 // ok=false（无报告者）回落扫描值，**不静默降级为 0**（设计 2026-10-11 §10 与 §12.1）。
-func (h *Handlers) truthPreferredVolumeUsage(name string, total int64) int64 {
-	rep, ok := h.volumeTrueUsage(name)
+func (h *Handlers) truthPreferredVolumeUsage(owner, name string, total int64) int64 {
+	rep, ok := h.volumeTrueUsage(owner, name)
 	if !ok {
 		return total
 	}
@@ -210,11 +211,11 @@ func (h *Handlers) truthPreferredVolumeUsage(name string, total int64) int64 {
 
 // volumeLedgerCounter 返回某卷的账本计数器（分片日志账本；非 `*capacity.Backend` 装配
 // ——封印包装等——返回 nil ⇒ 该卷不参与账本修正/压缩）。
-func (h *Handlers) volumeLedgerCounter(name string) *volcapacity.LedgerCounter {
+func (h *Handlers) volumeLedgerCounter(owner, name string) *volcapacity.LedgerCounter {
 	if h.volSet == nil {
 		return nil
 	}
-	be := h.volSet.External(name)
+	be := h.volSet.ExternalFor(owner, name)
 	if bc, ok := be.(*volcapacity.Backend); ok {
 		if lc, ok := bc.Counter().(*volcapacity.LedgerCounter); ok {
 			return lc
@@ -225,8 +226,8 @@ func (h *Handlers) volumeLedgerCounter(name string) *volcapacity.LedgerCounter {
 
 // compactVolumeLedger 周期压缩账本分片 + 回收空分片（评审 S1/S3——分片/索引随重启单调增长）。
 // best-effort：压缩/回收失败只留日志，不阻塞对账主流程。
-func (h *Handlers) compactVolumeLedger(name string) {
-	lc := h.volumeLedgerCounter(name)
+func (h *Handlers) compactVolumeLedger(owner, name string) {
+	lc := h.volumeLedgerCounter(owner, name)
 	if lc == nil {
 		return
 	}
@@ -260,11 +261,11 @@ func absInt64(n int64) int64 {
 // volumeTrueUsage 取某卷后端 FS 的**真值报告者**（链上最外层实现者，见 capacity.TrueUsageOf）。
 // 处理器卷（secretdata 等）都在 registry.Set 的 external 表里（装配经 capacity.WrapBackend）；
 // 本地裸卷无处理器层 → 无报告者（其物理真值由磁盘扫描直接给出）。
-func (h *Handlers) volumeTrueUsage(name string) (volcapacity.TrueUsageReporter, bool) {
+func (h *Handlers) volumeTrueUsage(owner, name string) (volcapacity.TrueUsageReporter, bool) {
 	if h.volSet == nil {
 		return nil, false
 	}
-	be := h.volSet.External(name)
+	be := h.volSet.ExternalFor(owner, name)
 	if be == nil || be.FS() == nil {
 		return nil, false
 	}
@@ -276,7 +277,7 @@ func (h *Handlers) volumeTrueUsage(name string) (volcapacity.TrueUsageReporter, 
 // 该卷即 owner 全部占用）与该卷容量池（reconcile 双目标）。多卷跨卷聚合见 reconcileVolumes。
 func (h *Handlers) reconcileVolumePool(name string, tenantBuckets map[string]map[string]int64) {
 	h.reconcileQuotaScopes(tenantBuckets)
-	h.adjustVolumePool(name, tenantBuckets)
+	h.adjustVolumePool("", name, tenantBuckets)
 }
 
 // reconcileVolumes 是多卷 reconcile 双目标框架：volumeBuckets[卷名][tenant][bucket] = 该卷
@@ -301,10 +302,14 @@ func (h *Handlers) reconcileVolumes(volumeBuckets map[string]map[string]map[stri
 		}
 	}
 	h.reconcileQuotaScopes(agg)
-	for volName, tenantBuckets := range volumeBuckets {
-		h.adjustVolumePool(volName, tenantBuckets)
+	for volKey, tenantBuckets := range volumeBuckets {
+		owner, volName := "", volKey
+		if o, n, ok := volume.SplitVolumeInstanceKey(volKey); ok {
+			owner, volName = o, n
+		}
+		h.adjustVolumePool(owner, volName, tenantBuckets)
 		// 账本分片压缩 + 空分片回收（评审 S1/S3）：周期对账是自然触发点。
-		h.compactVolumeLedger(volName)
+		h.compactVolumeLedger(owner, volName)
 	}
 }
 
@@ -342,7 +347,7 @@ func (h *Handlers) reconcileVolumesFromDisk() {
 			// LedgerCounter **永不收敛** ✗（展示与强制面长期漂移：高估 ⇒ 提前 507；低估 ⇒ 可超限）。
 			// 此处对这类卷**只**做账本真值收敛（不做本地桶扫描——它们没有本地根，扫描语义不适用）；
 			// 无真值报告者时 `correctLedgerToTruth` 是 no-op（未接线卷零回归）。
-			h.correctLedgerToTruth(v.Name)
+			h.correctLedgerToTruth(v.Owner, v.Name)
 			continue
 		}
 		buckets, _, err := capacity.ScanStorageDir(v.RootDir)
@@ -350,7 +355,7 @@ func (h *Handlers) reconcileVolumesFromDisk() {
 			h.logger.Error("逐卷扫描失败，跳过该卷校准", "volume", v.Name, "error", err)
 			continue
 		}
-		volumeBuckets[v.Name] = buckets
+		volumeBuckets[volume.VolumeInstanceKey(v.Owner, v.Name)] = buckets
 	}
 	h.reconcileVolumes(volumeBuckets)
 }

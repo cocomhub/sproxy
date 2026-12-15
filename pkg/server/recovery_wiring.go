@@ -113,7 +113,7 @@ func externalVolumeNames(h *Handlers) []string {
 	var out []string
 	for _, v := range h.volSet.All() {
 		if v.Type != "" && v.Type != volume.TypeLocal {
-			out = append(out, v.Name)
+			out = append(out, volume.VolumeInstanceKey(v.Owner, v.Name))
 		}
 	}
 	return out
@@ -123,11 +123,15 @@ func externalVolumeNames(h *Handlers) []string {
 // 降级 ⇒ 该卷拒写并告警（计入失败让运维可见）；ctx 取消即中止。
 func recoverVolumeLedgers(ctx context.Context, h *Handlers, names []string) (int, error) {
 	recovered := 0
-	for _, name := range names {
+	for _, key := range names {
 		if err := ctx.Err(); err != nil {
 			return recovered, err
 		}
-		lc := h.volumeLedgerCounter(name)
+		owner, name := "", key
+		if o, n, ok := volume.SplitVolumeInstanceKey(key); ok {
+			owner, name = o, n
+		}
+		lc := h.volumeLedgerCounter(owner, name)
 		if lc == nil {
 			continue // 非 LedgerCounter 装配（封印包装等）：不参与
 		}

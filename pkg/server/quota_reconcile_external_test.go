@@ -56,7 +56,7 @@ func TestReconcileFromDisk_CorrectsExternalVolumeLedger(t *testing.T) {
 		strings.NewReader(strings.Repeat("x", 1000)), 1000, 0); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	lc := h.volumeLedgerCounter("ext")
+	lc := h.volumeLedgerCounter("", "ext")
 	if lc == nil {
 		t.Fatal("ext 账本不可达")
 	}

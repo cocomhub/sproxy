@@ -239,13 +239,13 @@ func TestHasMirrorStrategyAndIsExternal(t *testing.T) {
 	if err := h.volSet.AddExternalVolume(volume.Volume{Name: "ext", Type: "ops-ext"}, &opsBackend{fs: fs}); err != nil {
 		t.Fatalf("AddExternalVolume: %v", err)
 	}
-	if !h.isExternalVolumeName("ext") {
+	if !h.isExternalVolumeName("", "ext") {
 		t.Fatal("外部卷应被识别")
 	}
-	if h.isExternalVolumeName("main") {
+	if h.isExternalVolumeName("", "main") {
 		t.Fatal("本地卷不得被识别为外部卷")
 	}
-	if h.isExternalVolumeName("") || h.isExternalVolumeName("nope") {
+	if h.isExternalVolumeName("", "") || h.isExternalVolumeName("", "nope") {
 		t.Fatal("空名/未知卷应 false")
 	}
 }

@@ -56,7 +56,8 @@ func (s *Service) ChunkRepairHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, map[string]any{"success": false, "message": "缺少 path"}, http.StatusBadRequest)
 		return
 	}
-	be := s.volSet.External(name)
+	owner := storage.NormalizeOwner(s.ownerFor(r))
+	be := s.volSet.ExternalFor(owner, name)
 	rep, ok := any(be).(registry.ChunkRepairer)
 	if !ok || rep == nil {
 		sendJSONResponse(w, map[string]any{"success": false,
