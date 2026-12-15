@@ -81,6 +81,11 @@ func (s *Service) ListFiles(w http.ResponseWriter, r *http.Request) {
 	s.dispatch(w, r, (*files.Service).ListFiles)
 }
 
+// LocateVolumes 是 `GET /api/volumes/locate` 的 HTTP 面（显式卷定位候选）。
+func (s *Service) LocateVolumes(w http.ResponseWriter, r *http.Request) {
+	s.dispatch(w, r, (*files.Service).LocateVolumesHTTP)
+}
+
 // SearchFiles 是 `GET /api/files/search` 的 HTTP 面。
 func (s *Service) SearchFiles(w http.ResponseWriter, r *http.Request) {
 	s.dispatch(w, r, (*files.Service).SearchFiles)
