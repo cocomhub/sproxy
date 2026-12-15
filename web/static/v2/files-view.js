@@ -420,6 +420,7 @@
       tr.setAttribute('data-name', file.name);
       tr.setAttribute('data-dir', file.isDir ? '1' : '');
       tr.setAttribute('data-checksum', file.checksum || '');
+      tr.setAttribute('data-volume', file.volume || '');
     })();
     return tr;
   }
@@ -1000,7 +1001,8 @@
       return {
         name: name,
         isDir: tr.getAttribute('data-dir') === '1',
-        checksum: tr.getAttribute('data-checksum') || ''
+        checksum: tr.getAttribute('data-checksum') || '',
+        volume: tr.getAttribute('data-volume') || ''
       };
     }
   };

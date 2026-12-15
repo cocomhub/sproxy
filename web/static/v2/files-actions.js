@@ -705,13 +705,14 @@
    * deleteSingleWithHardFallback：软删被「该卷无回收站」拒绝时，经用户**显式确认**后改走硬删。
    * 用户取消 ⇒ 原样抛出（保留服务端原因，不伪造成功）。
    */
-  function deleteSingleWithHardFallback(rel, headers, soft) {
-    var path = '/delete?filename=' + enc(rel) + '&soft=' + (soft ? 'true' : 'false');
+  function deleteSingleWithHardFallback(rel, headers, soft, volume) {
+    var volQ = '&volume=' + enc(volume);
+    var path = '/delete?filename=' + enc(rel) + '&soft=' + (soft ? 'true' : 'false') + volQ;
     return api.json('POST', path, { headers: headers }).catch(function (err) {
       if (!soft || !isSoftUnsupportedMessage(err && err.message)) { throw err; }
       return askHardDelete(0, rel).then(function (yes) {
         if (!yes) { throw err; }
-        return api.json('POST', '/delete?filename=' + enc(rel) + '&soft=false', { headers: headers });
+        return api.json('POST', '/delete?filename=' + enc(rel) + '&soft=false' + volQ, { headers: headers });
       });
     });
   }
@@ -745,9 +746,14 @@
     });
   }
 
-  function doDelete(name, isDir, checksum) {
+  function doDelete(name, isDir, checksum, volume) {
     var sub = view() ? view().subdir() : '';
     var rel = relOf(name);
+    var vol = String(volume || (view() && view().volume ? view().volume() : '') || '').trim();
+    if (!vol) {
+      toast('warn', '请先选择具体卷再删除（「全部卷」聚合视图无法确定目标卷）');
+      return;
+    }
 
     confirmDanger({
       title: isDir ? T('dlg.delDir.title') : T('dlg.delFile.title'),
@@ -761,8 +767,8 @@
         // 同一子目录可因换卷在多卷并存，删「目录 X」应删干净所有卷上的副本（否则留孤儿）
         // （见 pkg/files/write_ops.go RemoveDir 注释与 TestRmdir_LocalVolumeDeletesLogicalDir）。
         var req = isDir
-          ? api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true', {})
-          : deleteSingleWithHardFallback(rel, ops.checksumHeader(checksum), deleteMode() !== 'hard');
+          ? api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true&volume=' + enc(vol), {})
+          : deleteSingleWithHardFallback(rel, ops.checksumHeader(checksum), deleteMode() !== 'hard', vol);
         // **返回**：大目录 rmdir 可能较慢，对话框保持打开（Ok 变「处理中…」）并阻止重复提交。
         return run(req, function (body) {
           // 服务端 outcome=absent（幂等删除）⇒ 不得声称「已删除」。
@@ -773,8 +779,13 @@
     });
   }
 
-  function doRename(name, checksum, isDir) {
+  function doRename(name, checksum, isDir, volume) {
     var from = relOf(name);
+    var vol = String(volume || (view() && view().volume ? view().volume() : '') || '').trim();
+    if (!vol) {
+      toast('warn', '请先选择具体卷再重命名（「全部卷」聚合视图无法确定目标卷）');
+      return;
+    }
     openDialog({
       title: T('dlg.rename.title'),
       message: T('dlg.rename.current') + from + String.fromCharCode(10) + T('dlg.rename.hint'),
@@ -786,7 +797,7 @@
         var to = String(newName || '').indexOf('/') >= 0 ? f.joinSubdir('', newName) : f.joinSubdir(dir, newName);
         // 目录没有单一 checksum：不带校验头（服务端按 Lstat 分派到目录重命名）。
         var opts = isDir ? {} : { headers: ops.checksumHeader(checksum) };
-        return runDialog(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to), opts),
+        return runDialog(api.json('POST', '/rename?from=' + enc(from) + '&to=' + enc(to) + '&volume=' + enc(vol), opts),
           function (body) {
             // 服务端 outcome=unchanged 表示「源与目标相同，什么都没做」⇒ 不得说「已重命名」。
             if (body && body.outcome === 'unchanged') { return T('toast.renameNoop'); }
@@ -823,17 +834,27 @@
     return f.resolveRel(sub, name, search) || name;
   }
 
+  /** actionVolume：行操作必须携带明确卷（行所在卷优先；聚合视图下目录无单卷 ⇒ 空 ⇒ 调用方必须拒绝）。 */
+  function actionVolume(info) {
+    var v = (info && info.volume) || (view() && view().volume ? view().volume() : '');
+    return String(v || '').trim();
+  }
+
   function selectedFiles() {
     var names = view() ? view().selected() : [];
     return names.map(function (name) {
       var info = view() && view().file ? view().file(name) : null;
-      return { name: name, rel: relOf(name), info: info || {} };
+      var vol = (info && info.volume) || (view() && view().volume ? view().volume() : '');
+      return { name: name, rel: relOf(name), volume: String(vol || '').trim(), info: info || {} };
     });
   }
 
   function batchRenameSelected() {
     var items = selectedFiles().filter(function (it) { return !it.info || !it.info.isDir; });
     if (!items.length) { toast('warn', '请选择文件（目录请用行内「重命名」，批量仅对文件生效）'); return; }
+    if (items.some(function (it) { return !it.volume; })) {
+      toast('warn', '请先选择具体卷再批量重命名（无法确定文件所在卷）'); return;
+    }
     var wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="v2-br-title">' +
@@ -877,7 +898,8 @@
         return {
           from: it.rel,
           to: relOf(pre + it.name + suf),
-          checksum: (it.info && it.info.checksum) || ''
+          checksum: (it.info && it.info.checksum) || '',
+          volume: it.volume
         };
       });
       close();
@@ -1081,6 +1103,14 @@
       batch.addEventListener('click', function () {
         var names = view() ? view().selected() : [];
         if (!names.length) { return; }
+        var missingVol = names.some(function (n) {
+          var info = view() && view().rowInfo(n);
+          return !actionVolume(info);
+        });
+        if (missingVol) {
+          toast('warn', '请先选择具体卷再批量删除（跨卷目录没有单一目标卷）');
+          return;
+        }
         confirmDanger({
           title: T('dlg.delSel.title'),
           message: deleteMode() === 'hard' ? T('dlg.delSel.hardMsg') : T('dlg.delSel.msg'),
@@ -1094,8 +1124,9 @@
             names.forEach(function (name) {
               var info = view() && view().rowInfo(name);
               var rel = relOf(name);
-              if (info && info.isDir) { dirs.push(rel); return; }
-              files.push({ filename: rel, checksum: info ? info.checksum : '' });
+              var vol = actionVolume(info);
+              if (info && info.isDir) { dirs.push({ rel: rel, volume: vol }); return; }
+              files.push({ filename: rel, checksum: info ? info.checksum : '', volume: vol });
             });
             // 进度：目录必须**逐个** /rmdir（无批量族），50 个目录 = 50 次串行请求。
             // 此前 `onOk` 不返回 Promise ⇒ 对话框立刻关闭、之后长时间无任何反馈（用户以为没生效）。
@@ -1110,10 +1141,10 @@
             var chain = Promise.resolve();
             if (dirs.length) {
               // 目录必须逐个 /rmdir（无批量族）；不需要 checksum 头。**带 volume** 锁定单卷。
-              dirs.forEach(function (rel) {
+              dirs.forEach(function (d) {
                 chain = chain.then(function () {
                   tick();
-                  return api.json('POST', '/rmdir?dirname=' + enc(rel) + '&force=true', {})
+                  return api.json('POST', '/rmdir?dirname=' + enc(d.rel) + '&force=true&volume=' + enc(d.volume), {})
                     .then(function () { done += 1; });
                 });
               });
@@ -1152,8 +1183,8 @@
         if (act === 'detail' && window.v2inspector) { window.v2inspector.open(name); return; }
         if (act === 'download' && window.v2preview) { window.v2preview.download(name); return; }
         if (act === 'archive') { guardArchive(b, function () { return archiveDir(name); })(); return; }
-        if (act === 'delete') { doDelete(name, info.isDir, info.checksum); }
-        if (act === 'rename') { doRename(name, info.checksum, info.isDir); }
+        if (act === 'delete') { doDelete(name, info.isDir, info.checksum, info.volume); }
+        if (act === 'rename') { doRename(name, info.checksum, info.isDir, info.volume); }
       });
     }
   }

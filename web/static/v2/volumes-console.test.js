@@ -116,3 +116,24 @@ test('labelFor：英文优先 label_en，缺省回落 label/key', () => {
   assert.strictEqual(m.labelFor({ key: 'x' }, 'en'), 'x');
   assert.strictEqual(m.labelFor(null, 'en'), '');
 });
+
+test('isCacheBindableType：仅远程非封装卷可绑定缓存池', () => {
+  for (const t of ['webdav', 'baidupcs', 's3', 'sftp', 'ftp', 'cluster']) {
+    assert.strictEqual(m.isCacheBindableType(t), true, t);
+  }
+  for (const t of ['', 'local', 'secretdata', 'secrets', 'enclosure']) {
+    assert.strictEqual(m.isCacheBindableType(t), false, t);
+  }
+});
+
+test('withCachePoolExtra：写成嵌套 extra.cache.pool 并保留其它 extra', () => {
+  const out = m.withCachePoolExtra({ url: 'https://example.com' }, 'fresh-pool');
+  assert.deepStrictEqual(out, { url: 'https://example.com', cache: { pool: 'fresh-pool' } });
+  const empty = m.withCachePoolExtra({ url: 'x' }, '');
+  assert.deepStrictEqual(empty, { url: 'x' }, '空池名不得写入 cache 段');
+  const keep = m.withCachePoolExtra({ cache: { persist_private: true } }, 'p2');
+  assert.deepStrictEqual(keep.cache, { persist_private: true, pool: 'p2' });
+  const src = { url: 'x' };
+  m.withCachePoolExtra(src, 'p1');
+  assert.strictEqual(src.cache, undefined, '不得修改调用方对象');
+});
