@@ -12,6 +12,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cocomhub/sproxy/pkg/authn"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
@@ -23,7 +25,11 @@ func PreviewStrayMetaReclaim(ctx context.Context, vols *registry.Set, volumeName
 	if vols == nil {
 		return "", fmt.Errorf("卷集合未装配")
 	}
-	be := vols.ExternalFor("", volumeName)
+	owner := ""
+	if actor := authn.ActorFrom(ctx); actor != "" {
+		owner = storage.NormalizeOwner(actor)
+	}
+	be := vols.ExternalFor(owner, volumeName)
 	if be == nil {
 		v, ok := volume.FindUniqueVolumeByName(vols.All(), volumeName)
 		if !ok {
