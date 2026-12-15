@@ -1078,7 +1078,7 @@ func (h *Handlers) clearVolumeStateCache(w http.ResponseWriter, r *http.Request,
 
 // refreshExternalVolume 处理外部卷：后端有自管索引则重建，否则以「状态缓存已清空」为成功。
 func (h *Handlers) refreshExternalVolume(w http.ResponseWriter, r *http.Request, volName string) {
-	be := h.volSet.External(volName)
+	be := h.volSet.ExternalFor(normalizeOwner(ownerFromRequest(r)), volName)
 	if be == nil {
 		sendJSONResponse(w, refreshVolumeResponse{Success: false, Message: "卷不存在"}, http.StatusNotFound)
 		return
@@ -1138,7 +1138,7 @@ func refreshAsyncRequested(h *Handlers, r *http.Request, volName string) bool {
 //  2. 失败原因**分类化**：不回显内部 error 文本（可能是路径/驱动细节），只有类别；
 //  3. 重载失败时审计 result 记 error，而不是 success + detail 里夹一句失败。
 func (h *Handlers) reloadVolumeSettingsNote(r *http.Request, volName string) (note, auditDetail, auditResult string, didReload bool) {
-	be := h.volSet.External(volName)
+	be := h.volSet.ExternalFor(normalizeOwner(ownerFromRequest(r)), volName)
 	outcome, err := h.volumeSettings.RefreshOutcome(r.Context(), volName, be)
 	switch outcome {
 	case volumesettings.Reloaded:
@@ -1263,7 +1263,7 @@ func (h *Handlers) refreshVolumeStatusHandler(w http.ResponseWriter, r *http.Req
 		resp["ended_at"] = snap.EndedAt.UTC().Format(time.RFC3339)
 	}
 	// 阶段（可选能力）：running 期间区分「正在扫」与「正在换入」，把「慢」与「卡住」分开。
-	if be := h.volSet.External(volName); be != nil {
+	if be := h.volSet.ExternalFor(normalizeOwner(ownerFromRequest(r)), volName); be != nil {
 		if rp, ok := be.(registry.RefreshPhaseReporter); ok {
 			if ph := rp.RefreshPhase(); ph != "" {
 				resp["phase"] = ph

@@ -44,7 +44,7 @@ func (h *Handlers) resolveOwnerSource(ctx context.Context, owner, rel, hint stri
 	}
 	owner = normalizeOwner(owner)
 	if hint != "" {
-		v, ok := h.volSet.ByName(hint)
+		v, ok := h.volSet.ByNameFor(owner, hint)
 		if !ok || !v.Authorize(owner) {
 			return nil, false
 		}
@@ -88,7 +88,7 @@ func (h *Handlers) sourceFromLocalView(owner, rel string) (*sourceview.Source, b
 // scanExternalVolumes 遍历 owner 视图内的**外部卷**（加密卷/网盘卷/S3）探测 rel。
 func (h *Handlers) scanExternalVolumes(ctx context.Context, owner, rel string) (*sourceview.Source, bool) {
 	for _, v := range volume.AllowedVolumes(h.volSet.All(), owner) {
-		if h.volSet.HasLocalRoot(v.Name) {
+		if h.volSet.HasLocalRootFor(v.Owner, v.Name) {
 			continue
 		}
 		if src, ok := h.sourceForVolume(ctx, v, owner, rel); ok {
@@ -102,7 +102,7 @@ func (h *Handlers) scanExternalVolumes(ctx context.Context, owner, rel string) (
 // ACL 已由调用方校验（此处不重复 Authorize，但 egress 卷额外做 holder_owner 归属校验，
 // 与 `resolveExternalDownload` 同口径：否则任一本地 owner 可经出口卷读持有侧数据）。
 func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, rel string) (*sourceview.Source, bool) {
-	if h.volSet.HasLocalRoot(v.Name) {
+	if h.volSet.HasLocalRootFor(v.Owner, v.Name) {
 		tnt := h.volumeTenant(v.Name, owner)
 		if tnt == nil || tnt.Root() == nil {
 			return nil, false
@@ -118,7 +118,7 @@ func (h *Handlers) sourceForVolume(ctx context.Context, v volume.Volume, owner, 
 		return &sourceview.Source{Volume: v.Name, TenantID: tnt.ID, Rel: rel, Local: tnt.Root(), Size: fi.Size()}, true
 	}
 
-	be := h.volSet.External(v.Name)
+	be := h.volSet.ExternalFor(owner, v.Name)
 	if be == nil {
 		return nil, false
 	}
