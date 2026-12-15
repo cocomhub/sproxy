@@ -178,18 +178,50 @@ func (rh *remoteReadHandler) authorize(w http.ResponseWriter, r *http.Request) (
 		// 回 500 而非 404。此处不存在任何卷，故回 500 不泄露对象存在性。
 		return deny(http.StatusInternalServerError, AuditResultError, "卷集合未装配")
 	}
-	vol, ok := volume.FindUniqueVolumeByName(rh.d.Volumes.All(), volName)
-	if !ok {
+	candidates := volume.VolumesByName(rh.d.Volumes.All(), volName)
+	if len(candidates) == 0 {
 		return deny(http.StatusNotFound, AuditResultDenied, "卷不存在")
 	}
-	if mr, ok := vol.MeshReaderFor(fp); ok {
-		if !vol.AuthorizeMeshRead(mr.Node, fp, mr.Owner) {
-			return deny(http.StatusNotFound, AuditResultDenied, "授权三元组未通过 node="+mr.Node)
-		}
-		return &remoteTarget{vol: vol, node: mr.Node, owner: mr.Owner, path: relPath}, true
+	m, pinned, ok := matchMeshVolume(candidates, fp, false)
+	if ok {
+		return &remoteTarget{vol: m.vol, node: m.node, owner: m.owner, path: relPath}, true
+	}
+	if pinned {
+		return deny(http.StatusNotFound, AuditResultDenied, "授权三元组未通过 node="+m.node)
 	}
 	// 静态 mesh_readers 未命中 → 集群出口凭证授权分支（2026-10-05 用户裁定凭证下发）。
-	return rh.authorizeCredential(deny, vol, volName, relPath, fp)
+	return rh.authorizeCredential(deny, candidates, volName, relPath, fp)
+}
+
+// meshVolumeMatch 是一次 mesh 指纹授权命中的卷 + 节点 + owner。
+type meshVolumeMatch struct {
+	vol         volume.Volume
+	node, owner string
+}
+
+// matchMeshVolume 在同名卷候选中按指纹查找并校验读写授权（用户维度命名空间：
+// 跨 owner 同名卷只允许命中授权通过的那个；未命中而存在绑定 ⇒ pinned=true）。
+func matchMeshVolume(candidates []volume.Volume, fp string, write bool) (best meshVolumeMatch, pinned, ok bool) {
+	for _, v := range candidates {
+		mr, has := v.MeshReaderFor(fp)
+		if !has {
+			continue
+		}
+		if !pinned {
+			best = meshVolumeMatch{vol: v, node: mr.Node, owner: mr.Owner}
+			pinned = true
+		}
+		var authorized bool
+		if write {
+			authorized = v.AuthorizeMeshWrite(mr.Node, fp, mr.Owner)
+		} else {
+			authorized = v.AuthorizeMeshRead(mr.Node, fp, mr.Owner)
+		}
+		if authorized {
+			return meshVolumeMatch{vol: v, node: mr.Node, owner: mr.Owner}, true, true
+		}
+	}
+	return best, pinned, false
 }
 
 // normalizeRemoteRelPath 归一远端 path：剥前导斜杠（TrimLeft：//docs 与 /docs 一致）
@@ -214,7 +246,7 @@ func normalizeRemoteRelPath(raw string) (string, error) {
 // （Authorizes 卷/path 双校验，评审 C2）+ 映射 (node=cred.Node, owner=cred.Owner)。
 func (rh *remoteReadHandler) authorizeCredential(
 	deny func(int, string, string) (*remoteTarget, bool),
-	vol volume.Volume, volName, relPath, fp string,
+	candidates []volume.Volume, volName, relPath, fp string,
 ) (*remoteTarget, bool) {
 	cred, ok := rh.credentialFor(volName, fp)
 	if !ok {
@@ -230,7 +262,25 @@ func (rh *remoteReadHandler) authorizeCredential(
 	if aerr := cred.Authorizes(cred.Node, volName, cred.Owner, relPath); aerr != nil {
 		return deny(http.StatusNotFound, AuditResultDenied, "凭证授权范围未命中（volume/path）")
 	}
+	vol, ok := selectCredentialVolume(candidates, cred.Owner)
+	if !ok {
+		return deny(http.StatusNotFound, AuditResultDenied, "凭证 owner 与同名卷不匹配（跨 owner 同名歧义）")
+	}
 	return &remoteTarget{vol: vol, node: cred.Node, owner: cred.Owner, path: relPath}, true
+}
+
+// selectCredentialVolume 在候选卷中按凭证 owner 选择目标卷：唯一候选保持旧行为，
+// 跨 owner 同名多候选必须 owner 精确匹配（否则 fail-closed）。
+func selectCredentialVolume(candidates []volume.Volume, owner string) (volume.Volume, bool) {
+	if len(candidates) == 1 {
+		return candidates[0], true
+	}
+	for _, v := range candidates {
+		if v.Owner == owner {
+			return v, true
+		}
+	}
+	return volume.Volume{}, false
 }
 
 // credentialFor 按对端指纹在凭证池中验签并返回有效凭证（目标节点侧集群出口授权）。
