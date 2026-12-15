@@ -270,7 +270,7 @@ func (s *Service) reconcileVerifyPool(poolName string, views cacheVerifyViews) {
 		pool.StopVerify()
 	}
 	interval, budget := s.verifySchedule(poolName)
-	pool.StartVerify(context.Background(), interval, budget, cacheVerifyStat(views), s.cacheTTLFunc())
+	pool.StartVerify(context.Background(), interval, budget, s.cacheVerifyStat(views), s.cacheTTLFunc())
 	s.registerVerifyPool(poolName, pool, boundVols)
 }
 
@@ -435,9 +435,9 @@ func (s *Service) stopVerify() {
 // 装饰器的 Stat 可能合成/改写语义（`CachedFS.Stat` 对 `awaiting_upload` 就合成本地元信息）。
 // 当前核对候选已排除 `awaiting_upload` 使其等价，但语义扩展后「等价」会静默失效并误删缓存
 // ⇒ 结构上直取最内层。
-func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
+func (s *Service) cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
 	return func(ctx context.Context, ref cache.EntryRef) (int64, int64, error) {
-		view, ok := views.VolumeView(ref.Volume, registry.ViewUser)
+		view, ok := s.resolveVerifyView(views, ref.Volume)
 		if !ok || view == nil {
 			return 0, 0, fmt.Errorf("cache: 核对取不到卷 %q 的视图", ref.Volume)
 		}
@@ -456,6 +456,11 @@ func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
 		}
 		return e.Size, 0, nil
 	}
+}
+
+// cacheVerifyStat 是历史包级入口的兼容包装（测试用；生产经 Service 方法带卷段映射）。
+func cacheVerifyStat(views cacheVerifyViews) cache.StatFunc {
+	return (&Service{}).cacheVerifyStat(views)
 }
 
 // CacheVerifyViews 是核对 worker 的卷视图依赖面（导出别名，供装配层与测试引用）。

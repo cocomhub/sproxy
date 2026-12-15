@@ -48,8 +48,10 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	w.StartVerify(&stubVerifyViews{view: &extFS{files: map[string]string{}}})
 
 	// B 的缓存登记（不落 store/卷集，等价于并发窗口里「登记已完成、注册尚未完成」）。
+	bobKey := volume.VolumeInstanceKey("bob", "shared")
+	aliceKey := volume.VolumeInstanceKey("alice", "shared")
 	w.NoteVolume("bob", volume.Volume{Name: "shared", Type: "webdav", DirectLink: true, Extra: cacheWiringExtra(true)})
-	before := w.Decorate("shared", &extFS{files: map[string]string{}}).(*cache.CachedFS)
+	before := w.Decorate(bobKey, &extFS{files: map[string]string{}}).(*cache.CachedFS)
 	pool := w.PoolByName(cacheWiringTestPool)
 	if before == nil || pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：B 的装饰器与核对应就绪")
@@ -72,10 +74,13 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("A 同名建卷 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := w.CachedFSForTest("shared"); got != before {
+	if got := w.CachedFSForTest(bobKey); got != before {
 		t.Fatal("失败尝试后必须恢复 B 的装饰器实例")
 	}
-	info, ok := w.VolumeInfo("shared")
+	if w.CachedFSForTest(aliceKey) != nil {
+		t.Fatal("失败尝试后 A 的装饰器不得残留")
+	}
+	info, ok := w.VolumeInfo(bobKey)
 	if !ok {
 		t.Fatal("失败尝试后必须恢复 B 的卷事实")
 	}
@@ -86,15 +91,14 @@ func TestUserVolumeCreate_CrossOwnerFailureRestoresExistingFacts(t *testing.T) {
 	if !pool.VerifyRunning() {
 		t.Fatal("失败尝试后 B 的核对 worker 必须仍在运行")
 	}
-	if bound, running, _ := w.VerifyBindingForTest(cacheWiringTestPool); !running || bound != "shared" {
+	if bound, running, _ := w.VerifyBindingForTest(cacheWiringTestPool); !running || bound != bobKey {
 		t.Fatalf("恢复后 worker 绑定应保持（bound=%q running=%v）", bound, running)
 	}
 }
 
 // TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting 用户维度卷命名空间：跨 owner 同名
-// 用户卷允许创建（各自独立后端/存储）；但缓存登记当前按显示卷名（P2/P3 才迁移 owner 键），
-// 因此新同名卷必须 fail-open 不缓存且不得动既有 B 的装饰器/worker（安全审查 HIGH：
-// 缓存登记是全局 name 维度，store 是 (owner,name) 维度）。
+// 用户卷允许创建且缓存按 (owner,name) 实例键物理隔离（不同 owner 各自装饰器/卷段）；
+// 既有 B 的装饰器/worker 不受影响，owner-less 按名查询仍 fail-closed。
 func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	// sproxy:serial: 走真实装配（install 进程级 FS 装饰器）+ 建卷 handler，无法并行。
 	registerUserVolTestBackend()
@@ -133,7 +137,9 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	if rec := create("bob", "shared-vol"); rec.Code != http.StatusOK {
 		t.Fatalf("bob 建卷 = %d body=%s", rec.Code, rec.Body.String())
 	}
-	before := w.CachedFSForTest("shared-vol")
+	bobKey := volume.VolumeInstanceKey("bob", "shared-vol")
+	aliceKey := volume.VolumeInstanceKey("alice", "shared-vol")
+	before := w.CachedFSForTest(bobKey)
 	pool := w.PoolByName(cacheWiringTestPool)
 	if before == nil || pool == nil || !pool.VerifyRunning() {
 		t.Fatal("前置：B 的装饰器与核对 worker 应就绪")
@@ -142,17 +148,33 @@ func TestUserVolumeCreate_CrossOwnerSameNameKeepsExisting(t *testing.T) {
 	if rec := create("alice", "shared-vol"); rec.Code != http.StatusOK {
 		t.Fatalf("alice 同名建卷应 200（用户维度命名空间允许跨 owner 同名）= %d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := w.CachedFSForTest("shared-vol"); got != before {
+	if got := w.CachedFSForTest(bobKey); got != before {
 		t.Fatal("跨 owner 同名建卷不得替换 B 的缓存装饰器")
 	}
-	// 同名歧义下按名缓存事实 fail-open（不把 B 的 extra/策略套到 A 上）；B 的 CFS/worker 保留。
+	after := w.CachedFSForTest(aliceKey)
+	if after == nil || after == before {
+		t.Fatal("A 的同名卷应获得独立缓存装饰器")
+	}
+	// 两个 owner 的缓存卷段互不相同（物理目录/统计/失效互不干扰）。
+	bobInfo, okBob := w.VolumeInfo(bobKey)
+	aliceInfo, okAlice := w.VolumeInfo(aliceKey)
+	if !okBob || !okAlice {
+		t.Fatalf("owner 卷事实缺失: bob=%v alice=%v", okBob, okAlice)
+	}
+	if ex, conf, err := volumecache.VolumeCacheExtra(bobKey, bobInfo.VolumeCacheInfoExtra()); err != nil || !conf || ex.Pool == "" {
+		t.Fatalf("bob 缓存事实异常: ex=%+v conf=%v err=%v", ex, conf, err)
+	}
+	if ex, conf, err := volumecache.VolumeCacheExtra(aliceKey, aliceInfo.VolumeCacheInfoExtra()); err != nil || !conf || ex.Pool == "" {
+		t.Fatalf("alice 缓存事实异常: ex=%+v conf=%v err=%v", ex, conf, err)
+	}
+	if volume.CacheVolumeSegment("bob", "shared-vol") == volume.CacheVolumeSegment("alice", "shared-vol") {
+		t.Fatal("跨 owner 同名卷缓存段必须不同")
+	}
+	// owner-less 按名查询必须 fail-closed（不得任取其一）。
 	if info, ok := w.VolumeInfo("shared-vol"); ok && info.VolumeCacheInfoExtra() != nil {
 		t.Fatal("同名歧义下不得继续按名返回单一 owner 的缓存事实")
 	}
 	if !pool.VerifyRunning() {
 		t.Fatal("跨 owner 同名建卷不得停掉 B 的核对 worker")
-	}
-	if bound, running, _ := w.VerifyBindingForTest(cacheWiringTestPool); !running || bound != "shared-vol" {
-		t.Fatalf("B 的 worker 绑定应保持（bound=%q running=%v）", bound, running)
 	}
 }

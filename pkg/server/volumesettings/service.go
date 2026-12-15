@@ -383,21 +383,36 @@ func (s *Service) ForgetFor(ctx context.Context, owner, name string) {
 		if err := volStore.Delete(ctx, name); err != nil {
 			slog.Warn("volume settings: 删除卷设置失败（同名重建可能继承旧规则）", "volume", name, "error", err)
 		}
-		// 缓存开关的持久化键独立命名空间（`cache/<卷名>`）：不同卷型的分区载荷形状不同，
-		// 不能与 `volume_policy/<卷名>` 混存。它同样是**按卷名**的身份残留 ⇒ 卷删除必须
-		// 一并清掉（否则同名重建会继承旧的「已关闭缓存」开关）。
-		if err := store.Delete(ctx, volumecache.SettingsStoreKey(name)); err != nil {
-			slog.Warn("volume settings: 删除缓存开关失败（同名重建可能继承旧开关）", "volume", name, "error", err)
-		}
+		s.clearCacheSettingsKey(ctx, store, owner, name)
 	}
-	// 注入缓存按「[owner|]卷名+后端实例」为键：逐条清掉该卷名下的全部条目。
+	s.clearInjectedVolumeKeys(owner, name)
+}
+
+// clearCacheSettingsKey 清掉卷的缓存开关持久化键（owner-scoped；兼容旧裸名键）。
+func (s *Service) clearCacheSettingsKey(ctx context.Context, store registry.SettingsStore, owner, name string) {
+	cacheKey := name
+	if owner != "" {
+		cacheKey = volume.VolumeInstanceKey(owner, name)
+	}
+	if err := store.Delete(ctx, volumecache.SettingsStoreKey(cacheKey)); err != nil {
+		slog.Warn("volume settings: 删除缓存开关失败（同名重建可能继承旧开关）", "volume", name, "error", err)
+	}
+	if cacheKey == name {
+		return
+	}
+	if err := store.Delete(ctx, volumecache.SettingsStoreKey(name)); err != nil {
+		slog.Warn("volume settings: 删除旧缓存开关键失败", "volume", name, "error", err)
+	}
+}
+
+func (s *Service) clearInjectedVolumeKeys(owner, name string) {
 	prefix := name + "|"
 	if owner != "" {
 		prefix = owner + "|" + name + "|"
 	}
 	StoreInjected.Range(func(k, _ any) bool {
 		if key, ok := k.(string); ok && strings.HasPrefix(key, prefix) {
-			StoreInjected.Delete(k)
+			StoreInjected.Delete(key)
 		}
 		return true
 	})

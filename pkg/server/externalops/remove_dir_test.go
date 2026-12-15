@@ -254,7 +254,7 @@ func TestExternalRemoveDir_ForceDeletesTreeAndInvalidates(t *testing.T) {
 		}
 	}
 	// **删除后不复活**：成功必须失效该前缀的缓存。
-	if len(f.paths) != 1 || f.paths[0] != "ext|"+parent {
+	if want := volume.VolumeInstanceKey("alice", "ext") + "|" + parent; len(f.paths) != 1 || f.paths[0] != want {
 		t.Fatalf("必须失效目录前缀缓存（否则补传会把已删内容写回），got %v", f.paths)
 	}
 }

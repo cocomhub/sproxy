@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -74,4 +75,19 @@ func (o Service) invalidatePath(volName, key string) {
 		return
 	}
 	o.d.InvalidatePath(volName, key)
+}
+
+func (o Service) invalidateObjectFor(owner, volName, key string) {
+	o.invalidateObject(invalidateVolumeKey(owner, volName), key)
+}
+
+func (o Service) invalidatePathFor(owner, volName, key string) {
+	o.invalidatePath(invalidateVolumeKey(owner, volName), key)
+}
+
+func invalidateVolumeKey(owner, volName string) string {
+	if owner == "" {
+		return volName
+	}
+	return volume.VolumeInstanceKey(owner, volName)
 }

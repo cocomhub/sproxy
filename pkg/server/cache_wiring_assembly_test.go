@@ -129,14 +129,15 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	if _, ok := w.VolumeInfo(volName); !ok {
 		t.Fatal("前置：建卷后应有卷事实")
 	}
-	w.MarkCipherSourceForTest(volName, volName, "alice/user") // 模拟密文源登记（wrapper=卷自身），断言删除时被清除
+	volumeKey := volume.VolumeInstanceKey("alice", volName)
+	w.MarkCipherSourceForTest(volumeKey, volumeKey, "alice/user") // 模拟密文源登记（wrapper=卷自身），断言删除时被清除
 
 	// 写一条 clean 缓存条目。
 	pool := w.PoolByName(cacheWiringTestPool)
 	if pool == nil {
 		t.Fatal("缓存池未打开")
 	}
-	ref := cache.EntryRef{Owner: "alice", Volume: volName, Path: "alice/user/a.bin"}
+	ref := cache.EntryRef{Owner: "alice", Volume: volume.CacheVolumeSegment("alice", volName), Path: "alice/user/a.bin"}
 	handle, err := pool.BeginWrite(ref, 4)
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
@@ -164,7 +165,7 @@ func TestWiring_DeleteVolumeInvalidatesCache(t *testing.T) {
 	if _, ok := w.VolumeInfo(volName); ok {
 		t.Error("删卷后卷事实应被清除（w.infos）")
 	}
-	if got := w.CipherPrefixesForTest(volName); len(got) != 0 {
+	if got := w.CipherPrefixesForTest(volumeKey); len(got) != 0 {
 		t.Errorf("删卷后密文源前缀应被清除（w.cipherSources），got %v", got)
 	}
 }

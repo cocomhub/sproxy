@@ -363,9 +363,10 @@ func (s *Service) CreatePlainUserVolume(
 	// 维度**，而 store 是 (owner,name) 维度 ⇒ 跨 owner 同名卷时不能用 owner 维度判定回滚
 	// 范围。失败时按快照恢复（既有同名卷的事实/装饰器/核对 worker 原样保留），只有快照
 	// 为空（本次尝试才是登记的来源）才整卷撤销。
-	facts := s.SnapshotCache(req.Name)
+	facts := s.SnapshotCache(volume.VolumeInstanceKey(owner, req.Name))
 	s.NoteCache(owner, v)
-	be = capacity.WrapStorageVolume(v.Name, be, nil, nil, limit, baselineUsed, s.UserVolumeWrapOptions(owner, v)...)
+	wrapOpts := append(s.UserVolumeWrapOptions(owner, v), capacity.WithFSDecoratorKey(volume.VolumeInstanceKey(owner, v.Name)))
+	be = capacity.WrapStorageVolume(v.Name, be, nil, nil, limit, baselineUsed, wrapOpts...)
 	if lerr := capacity.WriteVolumeState(limitPath, limit, baselineUsed); lerr != nil {
 		s.logger.Warn("用户卷状态持久化失败（重建将无法继承上限/用量）", "volume", req.Name, "owner", owner, "error", lerr)
 	}
@@ -383,7 +384,7 @@ func (s *Service) CreatePlainUserVolume(
 		// 才登记的事实）才撤销；既有同名卷（任何 owner，含并发重名）的事实/liveCFS/核对
 		// worker 一律保留。非重名失败（MkdirAll/Marshal/原子写/磁盘满）撤销幻影事实，
 		// 否则同池会把 1 卷算成 2 卷并停掉合法卷的核对。
-		s.RestoreCache(req.Name, facts)
+		s.RestoreCache(volume.VolumeInstanceKey(owner, req.Name), facts)
 		sendJSON(w, map[string]string{"error": cerr.Error()}, http.StatusConflict)
 		return
 	}
@@ -391,7 +392,7 @@ func (s *Service) CreatePlainUserVolume(
 	// 新建的登记（AddExternalVolume 失败同样可能因并发/跨 owner 同名冲突）。
 	if aerr := s.set().AddExternalVolume(v, be); aerr != nil {
 		_ = s.userVolumes.Delete(owner, req.Name)
-		s.RestoreCache(req.Name, facts)
+		s.RestoreCache(volume.VolumeInstanceKey(owner, req.Name), facts)
 		sendJSON(w, map[string]string{"error": "register failed: " + aerr.Error()}, http.StatusInternalServerError)
 		return
 	}
@@ -644,31 +645,17 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if s.forgetSettings != nil {
 		s.forgetSettings(r.Context(), owner, name)
 	}
-	// 缓存条目同样只按 (卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
-	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 清卷事实 + 整卷失效。
-	// 但若**其它 owner 仍有同名用户卷**，缓存登记按显示卷名（P3 过渡）不可误清他人事实。
-	if !s.otherOwnerVolumeWithName(owner, name) {
-		s.ForgetCache(name)
-		s.InvalidateCache(name)
-	}
+	// 缓存条目同样按 (owner, 卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
+	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 清本实例卷事实 + 整卷失效；
+	// 缓存键按实例键隔离，删除只影响本人卷，不误清其它 owner 的同名卷缓存。
+	cacheKey := volume.VolumeInstanceKey(owner, name)
+	s.ForgetCache(cacheKey)
+	s.InvalidateCache(cacheKey)
 	// 审计：用户卷删除成功（破坏性操作必须可追溯）。
 	s.audit(r.Context(), Record{
 		Action: "user_volume_delete", ObjectType: "volume", Object: name, Result: ResultSuccess,
 	})
 	sendJSON(w, map[string]bool{"success": true}, http.StatusOK)
-}
-
-// otherOwnerVolumeWithName 报告除 owner 外是否仍有同名卷（用户维度命名空间下同名卷共存）。
-func (s *Service) otherOwnerVolumeWithName(owner, name string) bool {
-	if s == nil || s.set() == nil {
-		return false
-	}
-	for _, v := range s.set().All() {
-		if v.Name == name && v.Owner != owner {
-			return true
-		}
-	}
-	return false
 }
 
 // enclosureRefsOf 返回在**当前声明集合**中以 name 作为直接 source（底层卷）的封装卷名
@@ -791,7 +778,7 @@ func (s *Service) InvalidatePresignTarget(name, owner, path string) {
 		}
 		return
 	}
-	s.InvalidatePath(name, target)
+	s.InvalidatePath(volume.VolumeInstanceKey(owner, name), target)
 }
 
 // usageIgnoringKnown 取用量值、忽略「未知」标记：用于**只写数值**的场景（如删除前落盘的

@@ -282,13 +282,15 @@ func (s *Service) cachePoolView(hp cachePoolHandle, showRoots bool) cachePoolVie
 // 避免运维误以为该卷正在缓存。
 func (s *Service) CacheVolumeHandler(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	poolName, pool := s.cachePoolForVolume(name)
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	key := s.resolveKeyFor(owner, name)
+	poolName, pool := s.cachePoolForVolume(key)
 	if pool == nil {
 		// 未启用/池不可用：404 且不伪造空统计（形状与 purge 的错误统一为 success=false + message）。
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
 		return
 	}
-	sendJSONResponse(w, composeCacheVolumeView(name, poolName, pool), http.StatusOK)
+	sendJSONResponse(w, s.composeCacheVolumeView(name, key, poolName, pool), http.StatusOK)
 }
 
 // cachePoolForVolume 解析卷当前生效的缓存池（未启用/池不可用 ⇒ nil）。
@@ -308,8 +310,8 @@ func (s *Service) cachePoolForVolume(name string) (string, *cache.Pool) {
 }
 
 // composeCacheVolumeView 把池内某卷的条目统计投影为响应。
-func composeCacheVolumeView(name, poolName string, pool *cache.Pool) cacheVolumeView {
-	vs, _ := pool.VolumeStatsOf(name)
+func (s *Service) composeCacheVolumeView(name, key, poolName string, pool *cache.Pool) cacheVolumeView {
+	vs, _ := pool.VolumeStatsOf(s.cacheSegment(key))
 	v := cacheVolumeView{
 		Volume:  name,
 		Pool:    poolName,
@@ -344,7 +346,9 @@ func (s *Service) CachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "必须指定 volume"}, http.StatusBadRequest)
 		return
 	}
-	poolName, pool := s.cachePoolForVolume(req.Volume)
+	owner := storage.NormalizeOwner(s.requestOwner(r))
+	key := s.resolveKeyFor(owner, req.Volume)
+	poolName, pool := s.cachePoolForVolume(key)
 	if pool == nil {
 		s.auditCachePurgeDenied(r, req.Volume, "cache not enabled for volume")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "该卷未启用缓存"}, http.StatusNotFound)
@@ -356,7 +360,6 @@ func (s *Service) CachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	// 已在上面返回 404（不进入授权判定）；池可用但调用者非归属者且非 admin ⇒ 403（同一文案，
 	// 不区分「卷存在但无权」与其它拒绝原因）。**不**把路由分类改成 ClassAdmin：
 	// `routeWrapper` 未注册 ClassAdmin/ClassNode 的包装策略（会 panic）。
-	owner := storage.NormalizeOwner(s.requestOwner(r))
 	if s.requestRole(r) != string(accesskey.RoleAdmin) && !s.volumeAllowed(owner, req.Volume) {
 		s.auditCachePurgeDenied(r, req.Volume, "forbidden: not owner or admin")
 		sendJSONResponse(w, cachePurgeResponse{Success: false, Message: "无权清空该卷的缓存"}, http.StatusForbidden)
@@ -365,7 +368,7 @@ func (s *Service) CachePurgeHandler(w http.ResponseWriter, r *http.Request) {
 	prefix := strings.Trim(strings.TrimSpace(req.Path), "/")
 	// **单个临界区**完成「统计 + awaiting_upload 守卫 + 摘除」：避免检查与失效之间的并发写穿
 	// 提交新的 awaiting_upload（预检看不到却会被删）。removed/bytes/pending 来自同一快照。
-	removed, bytes, pending, err := pool.PurgePrefix(req.Volume, prefix, req.Force)
+	removed, bytes, pending, err := pool.PurgePrefix(s.cacheSegment(key), prefix, req.Force)
 	warn := ""
 	if err != nil {
 		// **未执行**（请求被前置拒绝，状态未改变）：409/500 + 审计记 denied。

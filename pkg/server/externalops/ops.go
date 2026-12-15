@@ -69,7 +69,7 @@ func (o Service) ExternalDelete(ctx context.Context, owner, volName, remotePath,
 	// 清掉：否则删除成功后 `Stat` 仍合成出该文件、`OpenRead` 命中本地副本（用户以为删了却仍
 	// 可读），补传还会把它回写远端（删除后复活）。`CachedFS.Delete` 本身只清 clean/unverified，
 	// 这里按用户意图对同一坐标做 **force purge**（含 awaiting_upload），与 presign 直传后的失效同法。
-	o.invalidateObject(volName, key)
+	o.invalidateObjectFor(owner, volName, key)
 	// 配额释放（owner 全局账本 + 委托卷容量池）**不在本层**：域侧 `deleteExternalVolume` 在
 	// `ExternalDelete` 成功返回后统一调 `releaseExternalDeleteQuota`（删除前实测记账字节，
 	// 与写入侧 `settleSize` 同口径）——这是委派池的**唯一**域层释放点。此前本层另有一次
@@ -329,7 +329,7 @@ func (o Service) ExternalRemoveDir(ctx context.Context, owner, volName, dir stri
 	// 的全部缓存条目（含 `awaiting_upload`）必须强清，否则残留条目仍可被 Stat 合成/OpenRead 命中，
 	// 补传还会把已删除的内容回写（删除后复活）。这里用**前缀**语义是正确的：目录子树就是
 	// 「同前缀的一组对象」，与单文件删除的对象精确语义互补。
-	o.invalidatePath(volName, key)
+	o.invalidatePathFor(owner, volName, key)
 	return true, nil
 }
 
