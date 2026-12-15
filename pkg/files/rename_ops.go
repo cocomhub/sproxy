@@ -140,6 +140,12 @@ func (s *Service) RenameFile(ctx context.Context, input RenameFileInput) (Rename
 		return RenameFileResult{}, &HTTPError{Status: http.StatusBadRequest, Message: errMsgMissingChecksum, Reason: reasonChecksumMissing}
 	}
 
+	if input.ExplicitVol == "" {
+		if aerr := s.rejectAmbiguousVolumeTarget(ctx, owner, fromRel, from); aerr != nil {
+			return RenameFileResult{}, aerr
+		}
+	}
+
 	if dstErr := s.rejectRenameDestOnOtherVolume(owner, toRel, homeVol); dstErr != nil {
 		return RenameFileResult{}, dstErr
 	}
@@ -257,7 +263,7 @@ func (s *Service) reserveExternalRenameTarget(ctx context.Context, ops ExternalV
 	if sc == nil {
 		return nil, nil
 	}
-	res, rerr := sc.WaitReserve(ctx, s.rt.phys.PhysBound(volName, logical), s.rt.waitTimeout())
+	res, rerr := sc.WaitReserve(ctx, s.rt.phys.PhysBound(owner, volName, logical), s.rt.waitTimeout())
 	if rerr != nil {
 		return nil, &HTTPError{Status: http.StatusInsufficientStorage, Message: errMsgStorageQuotaExceeded}
 	}

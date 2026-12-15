@@ -47,7 +47,22 @@ func Enabled(d Deps, volumeName string) bool {
 	if c == nil || c.RepairAutoBackupDir == "" {
 		return false
 	}
-	be := externalBackend(d, volumeName)
+	if be := externalBackend(d, volumeName); backendSupportsRepair(be) {
+		return true
+	}
+	set := d.VolSet()
+	if set == nil {
+		return false
+	}
+	for _, v := range volume.VolumesByName(set.All(), volumeName) {
+		if be := set.ExternalFor(v.Owner, volumeName); backendSupportsRepair(be) {
+			return true
+		}
+	}
+	return false
+}
+
+func backendSupportsRepair(be registry.ExternalBackend) bool {
 	if pr, ok := any(be).(registry.ChunkParityRepairer); ok && pr != nil {
 		return true
 	}

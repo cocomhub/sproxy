@@ -329,7 +329,7 @@ func TestVolumesMirror_Overwrite(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("首轮 copy 应 200, got %d", status)
 	}
-	status, _ = deleteFile(t, url, "a.txt", []byte("old-content"))
+	status, _ = deleteVolumeFile(t, url, "main", "a.txt", []byte("old-content"))
 	if status != http.StatusOK {
 		t.Fatalf("删除源应 200, got %d", status)
 	}

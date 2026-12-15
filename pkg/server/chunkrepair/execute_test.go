@@ -10,6 +10,7 @@ import (
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -202,6 +203,36 @@ func TestExecute_UsesParityWhenCapable(t *testing.T) {
 	}
 	if pr.parityCalls != 1 {
 		t.Fatalf("parity 调用次数 = %d, want 1", pr.parityCalls)
+	}
+}
+
+// TestEnabled_OwnerScopedSameNameCandidates 跨 owner 同名用户卷：Enabled 应检查全部候选卷
+// （任一具备自愈能力即可），Execute 按 rel owner 命中对应后端。
+func TestEnabled_OwnerScopedSameNameCandidates(t *testing.T) {
+	t.Parallel()
+	pr := &fakeParityRepairer{}
+	set := registry.NewSet(nil, nil, nil, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	if err := set.AddExternalVolume(volume.Volume{Name: "shared", Owner: "alice", Type: "secretdata"},
+		&fakeBackendWithParityRepair{fakeParityRepairer: pr}); err != nil {
+		t.Fatalf("AddExternalVolume(alice): %v", err)
+	}
+	if err := set.AddExternalVolume(volume.Volume{Name: "shared", Owner: "bob", Type: "secretdata"},
+		&fakeBackendPlain{}); err != nil {
+		t.Fatalf("AddExternalVolume(bob): %v", err)
+	}
+	d := Deps{
+		Cfg:    func() *config.Config { c := config.Default(); c.RepairAutoBackupDir = "/bak"; return c },
+		VolSet: func() *registry.Set { return set },
+	}
+	if !Enabled(d, "shared") {
+		t.Fatal("同名候选中任一支持 parity 应 Enabled=true")
+	}
+	if err := Execute(context.Background(), d, "shared", "alice/user/a.bin"); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if pr.parityCalls != 1 {
+		t.Fatalf("应按 alice owner 命中 parity 后端 1 次，got %d", pr.parityCalls)
 	}
 }
 

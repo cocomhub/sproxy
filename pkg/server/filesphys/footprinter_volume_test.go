@@ -54,7 +54,7 @@ func TestFilesPhysFootprinter_SecretdataVolume(t *testing.T) {
 	p := filesphys.Footprinter{Set: func() *registry.Set { return vs }}
 
 	// ① 文件足迹能力（PhysBound / PhysFootprint）必须可用。
-	if got := p.PhysBound("vault", 4096); got <= 0 {
+	if got := p.PhysBound("", "vault", 4096); got <= 0 {
 		t.Fatalf("PhysBound=%d：secretdata 文件足迹能力未被解析（Innermost 穿透过头？）", got)
 	}
 	// ② 目录足迹能力必须可用且随 mkdir 增长（每级一个 dir meta，pad ∈ [4096, 8192)）。

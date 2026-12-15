@@ -52,11 +52,11 @@ func (f *pathPhysFootprint) PhysFootprint(_, _, _ string) (int64, bool) {
 }
 
 // 其余三个方法：本用例只关心**文件**足迹 ⇒ 目录侧恒无能力（与生产「明文卷无目录成本」同构）。
-func (f *pathPhysFootprint) PhysBound(_ string, logical int64) int64 { return logical }
+func (f *pathPhysFootprint) PhysBound(_, _ string, logical int64) int64 { return logical }
 
 func (f *pathPhysFootprint) DirChainFootprint(_, _, _ string) (int64, bool) { return 0, false }
 
-func (f *pathPhysFootprint) DirPhysBound(_ string) int64 { return 0 }
+func (f *pathPhysFootprint) DirPhysBound(_, _ string) int64 { return 0 }
 
 // TestDeleteFile_ChargedHintIsAuthoritative：删除释放金额必须取 `chargedHint`（删除前捕获的
 // 权威值），不得被删除后的二次足迹查询覆盖。

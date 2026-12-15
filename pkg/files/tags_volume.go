@@ -47,7 +47,7 @@ func (s *Service) resolveTagVolume(ctx context.Context, owner, userRel string) (
 			return tagVolume{Name: loc.VolumeName, Tnt: loc.Tenant}, true
 		}
 		if loc.VolumeName != "" {
-			return s.externalTagVolume(vs, loc.VolumeName), true
+			return s.externalTagVolume(owner, vs, loc.VolumeName), true
 		}
 	}
 	ops := s.rt.externalVolOps()
@@ -57,17 +57,17 @@ func (s *Service) resolveTagVolume(ctx context.Context, owner, userRel string) (
 	visible := strings.TrimPrefix(userRel, "user/")
 	for _, v := range volume.AllowedVolumes(vs.All(), owner) {
 		if sz, _, serr := ops.ExternalStat(ctx, owner, v.Name, visible); serr == nil && sz >= 0 {
-			return s.externalTagVolume(vs, v.Name), true
+			return s.externalTagVolume(owner, vs, v.Name), true
 		}
 	}
 	return tagVolume{}, false
 }
 
-// externalTagVolume 组装外部卷解析结果（卷集不支持取 FS 时 FS 为 nil）。
-func (s *Service) externalTagVolume(vs VolumeSet, name string) tagVolume {
+// externalTagVolume 组装外部卷解析结果（owner-scoped 优先；卷集不支持取 FS 时 FS 为 nil）。
+func (s *Service) externalTagVolume(owner string, vs VolumeSet, name string) tagVolume {
 	tv := tagVolume{Name: name}
 	if p, ok := AssertExternalFS(vs); ok {
-		tv.FS = p.ExternalFS(name)
+		tv.FS = p.ExternalFS(owner, name)
 	}
 	return tv
 }

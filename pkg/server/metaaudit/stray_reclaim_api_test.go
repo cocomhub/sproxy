@@ -14,6 +14,7 @@ import (
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
 	testutil "github.com/cocomhub/sproxy/pkg/testutil"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -282,5 +283,33 @@ func TestGCHandler_AsyncTriggerThenDone(t *testing.T) {
 	}
 	if len(audited) != 1 || !strings.Contains(audited[0], "volume_gc") {
 		t.Fatalf("必须留业务审计（action=volume_gc），实得 %v", audited)
+	}
+}
+
+// plainStrayBackend 是不支持 StrayMetaReclaimer 的外部卷后端。
+type plainStrayBackend struct{}
+
+func (plainStrayBackend) FS() syncpkg.FS { return nil }
+func (plainStrayBackend) Close() error   { return nil }
+
+// TestPreviewStrayMetaReclaim_OwnerScopedSameNameCandidates 无 actor 上下文且存在跨 owner
+// 同名卷时：若同名候选中恰有一个实现 StrayMetaReclaimer，则按能力唯一解析预检目标。
+func TestPreviewStrayMetaReclaim_OwnerScopedSameNameCandidates(t *testing.T) {
+	t.Parallel()
+	set := registry.NewSet(nil, nil, nil, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	if err := set.AddExternalVolume(volume.Volume{Name: "shared", Owner: "alice"},
+		&fakeStrayReclaimer{report: registry.StrayReclaimReport{Candidates: 2}}); err != nil {
+		t.Fatalf("AddExternalVolume(alice): %v", err)
+	}
+	if err := set.AddExternalVolume(volume.Volume{Name: "shared", Owner: "bob"}, plainStrayBackend{}); err != nil {
+		t.Fatalf("AddExternalVolume(bob): %v", err)
+	}
+	summary, err := PreviewStrayMetaReclaim(context.Background(), set, "shared")
+	if err != nil {
+		t.Fatalf("PreviewStrayMetaReclaim: %v", err)
+	}
+	if !strings.Contains(summary, "2") {
+		t.Fatalf("预检摘要应包含 2 个候选, got %q", summary)
 	}
 }

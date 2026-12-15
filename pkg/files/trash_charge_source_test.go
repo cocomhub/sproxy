@@ -80,8 +80,8 @@ func (f trashFootprintStub) PhysFootprint(_, _, rel string) (int64, bool) {
 	return f.foot, true
 }
 
-func (f trashFootprintStub) PhysBound(_ string, logical int64) int64 { return logical }
+func (f trashFootprintStub) PhysBound(_, _ string, logical int64) int64 { return logical }
 
 func (f trashFootprintStub) DirChainFootprint(_, _, _ string) (int64, bool) { return 0, false }
 
-func (f trashFootprintStub) DirPhysBound(_ string) int64 { return 0 }
+func (f trashFootprintStub) DirPhysBound(_, _ string) int64 { return 0 }

@@ -119,16 +119,12 @@ func (s *Service) DeleteFile(ctx context.Context, input DeleteFileInput) (Delete
 	// 回落默认租户（由 Open 产出 404/500，与单卷既有错误语义一致）；默认卷被 ACL 排除时不得
 	// 回落——否则 owner 可经默认租户 Open 删除默认卷自身路径的遗留文件（ACL bypass，AD-6）。
 
-	// 文件级互斥（T6c move 锁架构延伸）：与单次上传 / 跨卷 move / 版本 restore / 分块 complete
-	// 共用同 rel 锁。无锁时 delete 可在 move「复制成功 → 删源」窗口内先删源（move 侧虽有
-	// IsNotExist 兜底，但语义依赖时序）；持锁后并发 move 直接 409，窗口闭合。
-	if !input.SkipFileLock {
-		release, locked := s.acquireDeleteLock(ctx, owner, rel, remotePath)
-		if !locked {
-			return DeleteFileResult{}, &HTTPError{Status: http.StatusConflict, Message: "文件正在移动/上传中，请稍后重试"}
-		}
-		defer release()
+	// 文件级互斥 + 歧义拒绝（预检失败不取锁）。
+	release, derr := s.prepareDeleteExecution(ctx, input, owner, rel, remotePath)
+	if derr != nil {
+		return DeleteFileResult{}, derr
 	}
+	defer release()
 
 	// **外部卷硬删（评审 F1）**：外部卷没有 *storage.Root，`locateDeleteTarget`/`volumeFileExists`
 	// 恒未命中 ⇒ 其对象此前无任何用户可见删除入口（卷写满后一切写入恒 507 = 功能死路）。
@@ -179,6 +175,23 @@ func (s *Service) DeleteFile(ctx context.Context, input DeleteFileInput) (Delete
 	// 配额不减），引用归零才真正删除 inode + 释放配额。
 	f := &fileOp{ctx: ctx, root: root, owner: owner, remotePath: remotePath, logger: logger}
 	return s.deleteQuarantinedFile(f, homeVol, rel, quarRel, info, cs, input)
+}
+
+// prepareDeleteExecution：未指定卷的歧义目标 fail-closed；随后按需取文件级互斥锁。
+func (s *Service) prepareDeleteExecution(ctx context.Context, input DeleteFileInput, owner, rel, remotePath string) (func(), error) {
+	if input.ExplicitVol == "" {
+		if aerr := s.rejectAmbiguousVolumeTarget(ctx, owner, rel, remotePath); aerr != nil {
+			return nil, aerr
+		}
+	}
+	if input.SkipFileLock {
+		return func() {}, nil
+	}
+	release, locked := s.acquireDeleteLock(ctx, owner, rel, remotePath)
+	if !locked {
+		return nil, &HTTPError{Status: http.StatusConflict, Message: "文件正在移动/上传中，请稍后重试"}
+	}
+	return release, nil
 }
 
 // acquireDeleteLock 对删除目标 rel 非阻塞取文件级互斥（与单次上传 / 跨卷 move / 版本

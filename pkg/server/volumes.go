@@ -607,7 +607,7 @@ func (h *Handlers) reserveVolume(ctx context.Context, owner, rel, volName string
 	// 预占用口径（配额模型 v3）：卷自报**物理上界**优先——secretdata 的 meta pad/parity 与逻辑
 	// 大小无关（1KB 文件物理 ≈1–2MB）⇒ 按逻辑预留会在结算（实测）时突破预留。结算按实测收敛，
 	// 多预留部分在 Commit 时自动归还。
-	size = h.physBoundFor(volName, size)
+	size = h.physBoundFor(owner, volName, size)
 	tnt := h.volumeTenant(volName, owner)
 	external := h.externalSinkFor(owner, volName)
 	if (tnt == nil || tnt.Root() == nil) && external == nil {
