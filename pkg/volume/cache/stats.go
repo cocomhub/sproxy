@@ -237,43 +237,55 @@ func (e Entry) BlockingReason() AwaitingUploadReason {
 
 // recordHit 记一次本地命中并观测打开耗时。
 func (c *CachedFS) recordHit(d time.Duration) {
-	if c == nil || c.pool == nil {
+	if c == nil {
 		return
 	}
-	c.pool.stats.hits.Add(1)
-	c.pool.stats.hitLatency.Observe(int64(d))
+	pool := c.currentPool()
+	if pool == nil {
+		return
+	}
+	pool.stats.hits.Add(1)
+	pool.stats.hitLatency.Observe(int64(d))
 }
 
 // recordMiss 记一次缓存未命中（回源）。
 func (c *CachedFS) recordMiss() {
-	if c == nil || c.pool == nil {
+	if c == nil {
 		return
 	}
-	c.pool.stats.misses.Add(1)
+	if pool := c.currentPool(); pool != nil {
+		pool.stats.misses.Add(1)
+	}
 }
 
 // recordDegraded 记一次「本可缓存却 fail-open 直连」（池不可用/无空间/单条目超限）。
 func (c *CachedFS) recordDegraded() {
-	if c == nil || c.pool == nil {
+	if c == nil {
 		return
 	}
-	c.pool.stats.degraded.Add(1)
+	if pool := c.currentPool(); pool != nil {
+		pool.stats.degraded.Add(1)
+	}
 }
 
 // recordPanicRecovered 记一次缓存层 panic 被 recover（独立于 degraded，见 cacheStats）。
 func (c *CachedFS) recordPanicRecovered() {
-	if c == nil || c.pool == nil {
+	if c == nil {
 		return
 	}
-	c.pool.stats.panicRecovered.Add(1)
+	if pool := c.currentPool(); pool != nil {
+		pool.stats.panicRecovered.Add(1)
+	}
 }
 
 // recordTeeFail 记一次写穿本地落盘失败（远端不受影响）。
 func (c *CachedFS) recordTeeFail() {
-	if c == nil || c.pool == nil {
+	if c == nil {
 		return
 	}
-	c.pool.stats.teeFail.Add(1)
+	if pool := c.currentPool(); pool != nil {
+		pool.stats.teeFail.Add(1)
+	}
 }
 
 // ---- 池状态快照（运维 API 用，只读且不加写锁）----

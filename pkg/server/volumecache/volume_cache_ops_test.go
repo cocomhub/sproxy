@@ -597,7 +597,7 @@ func TestWiring_VerifyReconcileConvergesUnderConcurrency(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCachedFS(%s): %v", name, err)
 		}
-		w.rememberCachedFS(name, cfs)
+		w.rememberCachedFS(name, cfs, nil)
 	}
 	var wg sync.WaitGroup
 	for range 8 {

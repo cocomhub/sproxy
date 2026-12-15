@@ -20,7 +20,7 @@ import (
 // cacheableRef 构造并校验 p 的完整条目身份，并给出该条目的策略决策；不可安全落盘或策略
 // 拒绝 ⇒ ok=false。Decision 供区间读区分 PartWindow / PartWhole（whole 只停新建 Part）。
 func (c *CachedFS) cacheableRef(p string, size int64) (EntryRef, Decision, bool) {
-	if c.pool == nil || c.inner == nil {
+	if c.currentPool() == nil || c.inner == nil {
 		return EntryRef{}, Decision{}, false
 	}
 	ref := c.wholeRef(p)
@@ -51,7 +51,7 @@ func (c *CachedFS) decisionFor(ref EntryRef, size int64) Decision {
 
 // decide 调用缓存策略（构造期已把 nil 归一为内置默认策略，见 fallbackPolicy）。
 func (c *CachedFS) decide(rel string, size int64) Decision {
-	return c.opts.Policy.Decide(rel, size, c.opts.Entry)
+	return c.currentPolicy().Decide(rel, size, c.opts.Entry)
 }
 
 // flightKey 是单飞键：卷 + 本地物理名（含窗口位点）即可唯一定位一条缓存条目。

@@ -138,7 +138,7 @@ func TestFlights_WaitTimeoutFailsOpen(t *testing.T) {
 	if n := inner.openCount(); n != 2 {
 		t.Fatalf("leader + follower 应各回源一次：opens=%d", n)
 	}
-	if _, ok := f.pool.Lookup(EntryRef{Owner: "alice", Volume: "v", Path: p}); !ok {
+	if _, ok := f.currentPool().Lookup(EntryRef{Owner: "alice", Volume: "v", Path: p}); !ok {
 		t.Fatal("follower 回源后应提交缓存条目")
 	}
 }

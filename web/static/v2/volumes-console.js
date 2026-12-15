@@ -612,6 +612,9 @@
       // 类型专属字段由 GET /api/backends 的 schema 动态渲染（不再写死 4 种类型；
       // 否则 secretdata/secrets/ftp 在 v2 根本选不到 —— 2026-12-14 实测）。
       '<div id="v2-vc-fields"></div>' +
+      '<label class="field" id="v2-vc-cache-field">本地缓存池（可选）' +
+      '<select id="v2-vc-cache-pool" aria-describedby="v2-vc-err">' +
+      '<option value="">不使用本地缓存</option></select></label>' +
       '<datalist id="v2-vc-volumes"></datalist>' +
       '<datalist id="v2-vc-secrets"></datalist>' +
       '<label class="field">容量（字节，0 = 不限）<input id="v2-vc-cap" inputmode="numeric" value="0" aria-describedby="v2-vc-err"></label>' +
@@ -689,6 +692,31 @@
       else { extra[f.key] = v; }
     });
     return { extra: extra, missing: missing };
+  }
+
+  /** isCacheBindableType 报告该卷类型是否可绑定本地缓存池（本地卷/封装与密钥卷不装饰缓存）。 */
+  function isCacheBindableType(type) {
+    var t = String(type || '');
+    if (!t) { return false; }
+    return t !== 'local' && t !== 'secretdata' && t !== 'secrets' && t !== 'enclosure';
+  }
+
+  /**
+   * withCachePoolExtra 把「本地缓存池」下拉写入嵌套 extra.cache.pool。
+   * 高级 key=value 是扁平解析（`cache.pool=x` 不会成为嵌套对象），因此必须由这里合并；
+   * 保留其它既有 extra.cache 字段（若高级配置以对象形式已有 cache）。
+   */
+  function withCachePoolExtra(extra, pool) {
+    var out = {};
+    Object.keys(extra || {}).forEach(function (k) { out[k] = extra[k]; });
+    var name = String(pool || '').trim();
+    if (!name) { return out; }
+    var cache = (out.cache && typeof out.cache === 'object' && !Array.isArray(out.cache)) ? out.cache : {};
+    var next = {};
+    Object.keys(cache).forEach(function (k) { next[k] = cache[k]; });
+    next.pool = name;
+    out.cache = next;
+    return out;
   }
 
   /** 解析 "key=value" 行（忽略空行/# 注释；全部按字符串提交，数字/布尔由服务端解析）。 */
@@ -808,6 +836,17 @@
       }
       renderFields();
     }).catch(function () { if (!backendsTok.stale()) { renderFields(); } });
+    var poolsTok = latestToken('volumes:create:pools');
+    api.json('GET', '/api/cache/pools').then(function (r) {
+      if (poolsTok.stale()) { return; }
+      var sel = wrap.querySelector('#v2-vc-cache-pool');
+      if (!sel) { return; }
+      ((r && r.pools) || []).forEach(function (p) {
+        if (!p || !p.name) { return; }
+        var op = document.createElement('option');
+        op.value = p.name; op.textContent = p.name; sel.appendChild(op);
+      });
+    }).catch(function () { /* 拿不到池列表仍可不选缓存池 */ });
     var secretsTok = latestToken('volumes:create:secrets');
     api.json('GET', '/api/secrets').then(function (r) {
       if (secretsTok.stale()) { return; }
@@ -829,6 +868,18 @@
         var op = document.createElement('option'); op.value = v.name; dl.appendChild(op);
       });
     }).catch(function () { /* 拿不到卷列表不影响手输 */ });
+    var syncCachePoolVisibility = function () {
+      var f = wrap.querySelector('#v2-vc-cache-field');
+      if (!f) { return; }
+      var bindable = isCacheBindableType(typeSel ? typeSel.value : '');
+      f.hidden = !bindable;
+      if (!bindable) {
+        var sel = wrap.querySelector('#v2-vc-cache-pool');
+        if (sel) { sel.value = ''; }
+      }
+    };
+    var origRenderFields = renderFields;
+    renderFields = function () { origRenderFields(); syncCachePoolVisibility(); };
     if (typeSel) { typeSel.addEventListener('change', renderFields); }
     // 语言切换时重渲染字段标签（label_en / 中文 label 切换）；close 时移除监听。
     langHandler = function () { renderFields(); };
@@ -862,6 +913,10 @@
       Object.keys(picked.extra).forEach(function (k) { extra[k] = picked.extra[k]; });
       var kv = parseKV(wrap.querySelector('#v2-vc-extra').value);
       Object.keys(kv).forEach(function (k) { extra[k] = kv[k]; });
+      var poolSel = wrap.querySelector('#v2-vc-cache-pool');
+      if (isCacheBindableType(type)) {
+        extra = withCachePoolExtra(extra, poolSel ? poolSel.value : '');
+      }
       showErr('');
       var cap = capParsed.value;
       // **不要先关框**：关掉后用户看不到结果，很自然地再点「新建卷」→ 重复提交。
@@ -912,6 +967,6 @@
 
   if (typeof window !== 'undefined') { window.v2volumes = { init: init, load: load, stateLabel: stateLabel, loadUser: loadUser, loadQuota: loadQuota, openDetail: openDetail, normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes }; }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor };
+    module.exports = { normalizeVolumes: normalizeVolumes, normalizeUserVolumes: normalizeUserVolumes, normalizeSecrets: normalizeSecrets, parseKV: parseKV, parseCapacityInput: parseCapacityInput, fieldsForType: fieldsForType, collectSchemaExtra: collectSchemaExtra, stateLabel: stateLabel, fieldHint: fieldHint, labelFor: labelFor, isCacheBindableType: isCacheBindableType, withCachePoolExtra: withCachePoolExtra };
   }
 })();

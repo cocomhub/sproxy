@@ -345,7 +345,8 @@ func BenchmarkPassthroughInvalidateWithAbsentPath(b *testing.B) {
 	}
 	seedStoreEntries(b, s, 200_000)
 	p := &Pool{store: s}
-	c := &CachedFS{pool: p, opts: FSOptions{Volume: "v"}, sizeCache: newSizeCache(0)}
+	c := &CachedFS{opts: FSOptions{Volume: "v"}, sizeCache: newSizeCache(0)}
+	c.Rebind(p, nil)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {

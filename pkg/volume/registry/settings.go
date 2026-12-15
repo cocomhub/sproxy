@@ -28,8 +28,12 @@ type VolumeSettings struct {
 	Key string `json:"key"`
 	// Label 是 UI 显示名（如 "分块规则"）。
 	Label string `json:"label"`
+	// LabelEN 是英文界面显示名（缺省回落 Label）。
+	LabelEN string `json:"label_en,omitempty"`
 	// Description 是可选的说明文案（UI 提示用）。
 	Description string `json:"description,omitempty"`
+	// DescriptionEN 是英文说明文案（缺省回落 Description）。
+	DescriptionEN string `json:"description_en,omitempty"`
 	// Fields 是分区内的字段 schema（复用建卷表单的 FieldSchema；"rules" 类型表示有序规则表）。
 	Fields []FieldSchema `json:"fields"`
 	// Value 是当前值（后端自有 JSON 形状，前端按 Fields 渲染）。

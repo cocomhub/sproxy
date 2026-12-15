@@ -111,6 +111,15 @@ func TestBackend_Settings_ReportsBlockPolicySection(t *testing.T) {
 	if len(s.Fields) == 0 {
 		t.Fatal("Fields 不应为空")
 	}
+	// 英文界面标签必须由服务端数据提供（前端只按语言选择，不硬译服务端文案）。
+	if s.LabelEN == "" || s.DescriptionEN == "" {
+		t.Fatalf("分区必须具备英文标题/说明: label_en=%q description_en=%q", s.LabelEN, s.DescriptionEN)
+	}
+	for _, f := range s.Fields {
+		if f.LabelEN == "" {
+			t.Fatalf("字段 %q 缺少 label_en", f.Key)
+		}
+	}
 	var got struct {
 		Rules         []policy.Rule `json:"rules"`
 		BaselineRules []policy.Rule `json:"baseline_rules"`

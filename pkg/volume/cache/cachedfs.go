@@ -73,18 +73,28 @@ type FSOptions struct {
 	SizeCacheTTL time.Duration
 }
 
+// fsBinding 是一次「缓存池 + 策略」绑定快照。用原子指针整体替换，使运行期改绑定
+// 不需要重建卷 FS 链（原池的在途操作继续使用旧快照，不出现池/策略错配）。
+type fsBinding struct {
+	pool   *Pool
+	policy *Policy
+}
+
 // CachedFS 是远程卷的本地缓存读装饰器（并发安全）。
 type CachedFS struct {
 	inner syncpkg.FS
-	pool  *Pool
-	opts  FSOptions
+	// bind 是当前绑定（原子替换；Rebind 改池/策略）。nil 表示未初始化（容错回落）。
+	bind atomic.Pointer[fsBinding]
+	opts FSOptions
 	// enabled 是**运行期开关**（设计 §5.2）：关闭时全部读写透传底层，不命中、不回填、
 	// 不写穿；**不删除已落盘条目**（重新开启即可复用）。默认 true（构造即可用）。
 	// 独立于策略：策略决定「哪些路径可缓存」，本开关决定「缓存功能是否启用」。
 	enabled atomic.Bool
-	// staging/stagingOnce 是惰性构造的 staging 提供者（每卷实例；见 StagingProvider）。
-	staging     syncpkg.StagingProvider
-	stagingOnce sync.Once
+	// staging 是惰性构造的 staging 提供者（每卷实例；见 StagingProvider），随绑定的
+	// (pool, policy) 变化重建——旧提供者由在途上传继续持有。
+	staging        syncpkg.StagingProvider
+	stagingMu      sync.Mutex
+	stagingBinding *fsBinding
 	// flights 是读 miss 的单飞表（per 条目、进程内）。
 	flights *flights
 	// storeWarnAt 是「无可写缓存盘」WARN 的节流时间戳（UnixNano；每分钟最多一条）。
@@ -119,11 +129,49 @@ func NewCachedFS(inner syncpkg.FS, pool *Pool, opts FSOptions) (*CachedFS, error
 	if opts.Policy == nil {
 		opts.Policy = fallbackPolicy()
 	}
-	c := &CachedFS{inner: inner, pool: pool, opts: opts, flights: newFlights(),
+	c := &CachedFS{inner: inner, opts: opts, flights: newFlights(),
 		sizeCache: newSizeCache(opts.SizeCacheTTL)}
+	c.bind.Store(&fsBinding{pool: pool, policy: opts.Policy})
 	// 默认开启：构造即可用（装配层随后按声明式基线/运行期覆盖修正）。
 	c.enabled.Store(true)
 	return c, nil
+}
+
+// currentBinding 返回当前绑定快照（永不为 nil；未初始化时回落内置安全策略、无池）。
+func (c *CachedFS) currentBinding() *fsBinding {
+	if c == nil {
+		return &fsBinding{policy: fallbackPolicy()}
+	}
+	if b := c.bind.Load(); b != nil {
+		return b
+	}
+	return &fsBinding{policy: fallbackPolicy()}
+}
+
+// currentPool 返回当前绑定池（nil = 未绑定/缓存不可用）。
+func (c *CachedFS) currentPool() *Pool { return c.currentBinding().pool }
+
+// currentPolicy 返回当前绑定策略（永不为 nil）。
+func (c *CachedFS) currentPolicy() *Policy {
+	if b := c.currentBinding(); b.policy != nil {
+		return b.policy
+	}
+	return fallbackPolicy()
+}
+
+// BindingPool 返回当前绑定池（供装配层判断有效绑定；nil = 未绑定）。
+func (c *CachedFS) BindingPool() *Pool { return c.currentPool() }
+
+// Rebind 运行期切换缓存绑定（池 + 策略）。旧绑定被在途操作持有时继续有效，新操作
+// 立刻使用新绑定；已有池条目不做搬迁（由各池自己的淘汰/核对/清空处理）。
+func (c *CachedFS) Rebind(pool *Pool, policy *Policy) {
+	if c == nil {
+		return
+	}
+	if policy == nil {
+		policy = fallbackPolicy()
+	}
+	c.bind.Store(&fsBinding{pool: pool, policy: policy})
 }
 
 // SetEnabled 设置运行期开关（关闭 ⇒ 纯透传：不命中、不回填、不写穿；**不删除**已落盘条目）。
@@ -143,15 +191,20 @@ func (c *CachedFS) Enabled() bool { return c.enabled.Load() }
 // `cacheableRef` 同一判据，不会为 cipher-prefix / private / nocache 路径分配 staging 或
 // 登记缓存条目。同时尊重运行期开关：关闭时分配返回 ErrStagingDisabled、转正改为放弃。
 func (c *CachedFS) StagingProvider() syncpkg.StagingProvider {
-	if c.pool == nil {
+	b := c.currentBinding()
+	if b.pool == nil {
 		return nil
 	}
-	c.stagingOnce.Do(func() {
-		c.staging = &gatedStagingProvider{
-			inner: newStagingProvider(c.pool, c.opts.Policy, c.opts.Entry),
-			owner: c,
-		}
-	})
+	c.stagingMu.Lock()
+	defer c.stagingMu.Unlock()
+	if c.staging != nil && c.stagingBinding == b {
+		return c.staging
+	}
+	c.staging = &gatedStagingProvider{
+		inner: newStagingProvider(b.pool, c.currentPolicy(), c.opts.Entry),
+		owner: c,
+	}
+	c.stagingBinding = b
 	return c.staging
 }
 
@@ -188,7 +241,7 @@ var _ syncpkg.StagingProvider = (*gatedStagingProvider)(nil)
 
 // cacheUsable 报告缓存读写路径是否可用（池存在且开关开启）。
 func (c *CachedFS) cacheUsable() bool {
-	return c.pool != nil && c.enabled.Load()
+	return c.currentPool() != nil && c.enabled.Load()
 }
 
 // fallbackPolicy 返回未注入策略时的**安全默认**：默认允许缓存，但内置排除（非法路径 /
@@ -308,7 +361,7 @@ func (c *CachedFS) lookupLocalEntry(p string) (Entry, bool) {
 	if err := ref.Validate(); err != nil {
 		return Entry{}, false
 	}
-	return c.pool.Lookup(ref)
+	return c.currentPool().Lookup(ref)
 }
 
 // localOnlyEntry 返回 p 对应的 awaiting_upload 条目（不存在/非 awaiting_upload 返回 false）。

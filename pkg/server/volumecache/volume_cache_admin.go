@@ -62,6 +62,17 @@ func (s *Service) CreatePoolRuntime(ctx context.Context, name string) error {
 	}
 	s.mu.Lock()
 	s.pools[name] = pool
+	// 运行期新建池必须同步登记声明卷集合（此前只在 BuildWith 构造 ⇒ UI 建池后
+	// poolDeclaresVolume/CacheBaseline 恒判「未声明」，重启前任何卷都无法引用该池）。
+	if _, exists := s.declared[name]; !exists {
+		names := s.cfg.CachePoolVolumes(name)
+		set := make(map[string]struct{}, len(names))
+		for _, v := range names {
+			set[v] = struct{}{}
+		}
+		s.declared[name] = set
+		s.volList[name] = names
+	}
 	s.mu.Unlock()
 	// 同名池此前可能因装配失败被禁用；现在成功建起来了，清掉禁用记录。
 	s.unmarkPoolDisabled(name)
@@ -216,6 +227,14 @@ func (s *Service) PoolUsers(name string) []string {
 		seen[v] = struct{}{}
 		out = append(out, v)
 	}
+	for _, v := range s.boundVolumesForPool(name) {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	sort.Strings(out)
 	return out
 }
 

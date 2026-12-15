@@ -32,6 +32,36 @@
   var el = (typeof window !== 'undefined' && window.v2dom) ? window.v2dom.el : function () { return null; };
   function settings() { return typeof window === 'undefined' ? null : window.v2volumeSettings; }
 
+  /** 「最新请求胜出」令牌（唯一实现见 v2/latest.js；未装配时退化为不丢弃）。 */
+  function latestToken(channel) {
+    return (typeof window !== 'undefined' && window.v2latest)
+      ? window.v2latest.track(channel)
+      : { stale: function () { return false; } };
+  }
+
+  /** 当前界面语言是否为英文；服务端下发标签（VolumeSettings.Labels/label_en）是数据，按语言选择。 */
+  function isEn() {
+    return typeof window !== 'undefined' && window.v2i18n && typeof window.v2i18n.lang === 'function' &&
+      String(window.v2i18n.lang() || '').toLowerCase().indexOf('en') === 0;
+  }
+
+  /** pickLocalized 选择服务端下发的中英字段，缺省回落中文（协议 label_en/description_en 可选）。 */
+  function pickLocalized(zh, en) {
+    return (isEn() && en) ? String(en) : String(zh == null ? '' : zh);
+  }
+
+  /** sectionLabel 返回设置分区标题（Label / LabelEN）。 */
+  function sectionLabel(sec) {
+    if (!sec) { return ''; }
+    return pickLocalized(sec.label || sec.key || '', sec.label_en || '');
+  }
+
+  /** sectionDescription 返回设置分区说明（Description / DescriptionEN）。 */
+  function sectionDescription(sec, fallbackZh) {
+    if (!sec) { return fallbackZh || ''; }
+    return pickLocalized(sec.description || fallbackZh || '', sec.description_en || '');
+  }
+
   // dirty：块规则是否被改过（关闭抽屉前要拦一下，否则**静默丢弃**用户刚敲的规则）。
   var state = { name: '', sections: [], rows: [], dirty: false, releaseTrap: null };
 
@@ -178,7 +208,7 @@
     card.style.marginTop = '12px';
     var h = document.createElement('div');
     h.className = 'card-title';
-    h.textContent = sec.label || sec.key || '设置';
+    h.textContent = sectionLabel(sec) || '设置';
     card.appendChild(h);
     var pre = document.createElement('pre');
     pre.className = 'json';
@@ -195,7 +225,7 @@
 
     var title = document.createElement('div');
     title.className = 'card-title';
-    title.textContent = (sec.label || '分块规则') + '（v' + ((sec.value && sec.value.version) || 0) + '）';
+    title.textContent = (sectionLabel(sec) || '分块规则') + '（v' + ((sec.value && sec.value.version) || 0) + '）';
     card.appendChild(title);
 
     var note = document.createElement('div');
@@ -317,21 +347,22 @@
 
     var title = document.createElement('div');
     title.className = 'card-title';
-    title.textContent = sec.label || '本地缓存';
+    title.textContent = sectionLabel(sec) || '本地缓存';
     card.appendChild(title);
 
     var note = document.createElement('div');
     note.className = 'muted';
     note.style.fontSize = '11.5px';
-    note.textContent = sec.description ||
-      '远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传），已缓存内容保留在本地。';
+    note.textContent = sectionDescription(sec,
+      '远程卷内容的本地缓存开关。关闭后立即停止命中与回填（读写纯透传），已缓存内容保留在本地。');
     card.appendChild(note);
 
     var src = document.createElement('div');
     src.className = 'muted';
     src.style.fontSize = '11.5px';
     src.id = 'v2-vd-cache-source';
-    src.textContent = '缓存池：' + (v.pool || '—') + ' · 生效来源：' +
+    var poolSrcText = v.pool_source === 'runtime' ? '运行期覆盖' : '配置默认';
+    src.textContent = '缓存池：' + (v.pool || '—') + '（' + poolSrcText + '） · 生效来源：' +
       (C ? C.cacheSourceLabel(v.effective_source) : (v.effective_source || '—')) +
       ' · 基线：' + (C ? C.cacheBaselineText(base) : '—');
     card.appendChild(src);
@@ -342,6 +373,35 @@
       ro.textContent = '该卷未装配设置持久化后端（state_store），开关只读。';
       card.appendChild(ro);
     }
+
+    // 缓存池绑定（运行期切换立即生效；选「跟随配置默认」清除运行期覆盖回到 extra.cache.pool）。
+    var poolLine = document.createElement('label');
+    poolLine.style.display = 'flex';
+    poolLine.style.alignItems = 'center';
+    poolLine.style.gap = '8px';
+    poolLine.style.marginTop = '8px';
+    var poolText = document.createElement('span');
+    poolText.textContent = '缓存池';
+    poolLine.appendChild(poolText);
+    var poolSel = document.createElement('select');
+    poolSel.id = 'v2-vd-cache-pool';
+    poolSel.setAttribute('aria-label', '缓存池');
+    poolSel.disabled = !!sec.read_only;
+    var follow = document.createElement('option');
+    follow.value = '';
+    follow.textContent = '跟随配置默认' + (base.pool ? '（' + base.pool + '）' : '');
+    poolSel.appendChild(follow);
+    var curPool = v.pool_source === 'runtime' ? (v.pool || '') : '';
+    if (curPool) {
+      var curOp = document.createElement('option');
+      curOp.value = curPool; curOp.textContent = curPool;
+      poolSel.appendChild(curOp);
+    }
+    poolSel.value = curPool;
+    poolSel.setAttribute('data-initial', curPool);
+    poolLine.appendChild(poolSel);
+    card.appendChild(poolLine);
+    loadCachePoolOptions(poolSel, curPool);
 
     var line = document.createElement('label');
     line.style.display = 'flex';
@@ -438,20 +498,44 @@
     });
   }
 
-  /** 保存卷级开关（唯一可热更字段 enabled；pool/persist_private 属装配期配置）。 */
+  /** loadCachePoolOptions 异步填充分区内的缓存池下拉（仅追加，不覆盖当前选择）。 */
+  function loadCachePoolOptions(sel, keep) {
+    if (!api || !sel) { return Promise.resolve(); }
+    var tok = latestToken('cache:pools');
+    return api.json('GET', '/api/cache/pools').then(function (r) {
+      if (tok.stale() || !sel.isConnected) { return; }
+      var seen = {};
+      Array.prototype.forEach.call(sel.options, function (o) { seen[o.value] = true; });
+      ((r && r.pools) || []).forEach(function (p) {
+        if (!p || !p.name || seen[p.name]) { return; }
+        var op = document.createElement('option');
+        op.value = p.name; op.textContent = p.name;
+        sel.appendChild(op);
+      });
+      if (keep) { sel.value = keep; }
+    }).catch(function () { /* 读不到池列表时仍可清除覆盖 */ });
+  }
+
+  /** 保存卷级缓存设置（enabled + 运行期池绑定；persist_private 仍属装配期配置）。 */
   function saveCache(checkbox) {
     if (!api) { return Promise.resolve(); }
-    var payload = new TextEncoder().encode(JSON.stringify({ enabled: !!checkbox.checked }));
+    var poolSel = el('v2-vd-cache-pool');
+    var payloadObj = { enabled: !!checkbox.checked };
+    // 只有用户真的改了池下拉才提交 pool（仅切开关时保持旧 payload 形态并避免无意义覆盖）。
+    if (poolSel && String(poolSel.value || '') !== String(poolSel.getAttribute('data-initial') || '')) {
+      payloadObj.pool = String(poolSel.value || '');
+    }
+    var payload = new TextEncoder().encode(JSON.stringify(payloadObj));
     return api.json('PUT', '/api/volumes/' + enc(state.name) + '/settings/cache', {
       body: payload, contentType: 'application/json'
     }).then(function () {
       cacheBanner('');
-      if (window.v2toast) { window.v2toast('ok', '缓存开关已保存'); }
+      if (window.v2toast) { window.v2toast('ok', '缓存设置已保存'); }
       return openDetail(state.name);
     }).catch(function (e) {
       var msg = (e && e.message) || String(e);
       if (/版本冲突/.test(msg)) {
-        cacheBanner('开关已被他人修改，已重新加载最新版本，请确认后再次保存', 'warn');
+        cacheBanner('缓存设置已被他人修改，已重新加载最新版本，请确认后再次保存', 'warn');
         return openDetail(state.name);
       }
       cacheBanner(errText(e, '保存'), 'warn', errTech(e));

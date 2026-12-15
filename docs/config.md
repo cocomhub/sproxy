@@ -304,7 +304,10 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 > （Open → Rebuild → 淘汰 worker，无需重启）。UI 创建的池持久化到
 > `<storage_root>/meta/cache-pools.ui.yaml`（声明式，0600，原子写），启动时在 YAML 之后合并、
 > **同名 YAML 声明优先**；因此 YAML 池不能经 API 删除（403，必须改配置文件）。
-> 删除池的守卫：仍被卷引用 ⇒ 409；池内存在 `awaiting_upload`（唯一副本）且未 `force` ⇒ 409。
+> 运行期新建的池立即登记声明卷集合并可被随后创建的卷（含 `extra.cache.pool` 用户卷）直接引用；
+> 运行期绑定 `PUT /api/volumes/{name}/settings/cache` 的 `pool` 覆盖写入
+> `<storage_root>/meta/cache-bindings.ui.yaml`（独立于池声明的卷绑定覆盖，重启自动恢复）。
+> 删除池的守卫：仍被卷引用（含运行期绑定）⇒ 409；池内存在 `awaiting_upload`（唯一副本）且未 `force` ⇒ 409。
 > 同一分区还提供**条目浏览器**：按卷/状态/路径前缀过滤、查看单条目内容片段（hex + ASCII，
 > 任意 `offset`/`length`，上限 64 KiB；密文卷此处即密文）、删除单条目（精确匹配，
 > `awaiting_upload` 需 force）。全部操作仅 admin 可见/可调用，变更均写业务审计。
@@ -340,7 +343,7 @@ sproxy 的运行参数由 4 个来源合并而成，**优先级从高到低**：
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `extra.cache.enabled` | bool/null | 声明即开启 | `extra.cache` 段存在但**未写** `enabled`（或写 `null`）= **声明即开启**；显式 `enabled: false` 才是初始「纯透传」（装饰器仍存在，可运行期再开启）。`enabled: true` 必须同时给 `pool` |
-| `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed） |
+| `extra.cache.pool` | string | (必填) | 引用的池名，必须已在 `cache_pools` 声明（悬空引用启动 fail-closed）；可被运行期设置 `PUT /api/volumes/{name}/settings/cache` 的 `pool` 覆盖（覆盖优先，`pool: ""` 恢复基线；覆盖写入 `meta/cache-bindings.ui.yaml`） |
 | `extra.cache.persist_private` | bool | `false` | 允许**私密卷**（加密卷 / 非直链外部卷）内容落本地明文缓存。`false` 时该卷仍保留装饰器但策略对明文路径**恒 nocache**（读透传）——密文前缀子树（secretdata 目标）在请求期实时判定，运行期新建/删除 secretdata 立即生效 |
 | `extra.cache.cipher_prefixes` | []string | (空) | **显式声明「只有密文」的子树前缀**（如 `["s"]`）。用途：`secretdata` 的内容目标不在 `<owner>/user/...` 之下时（既有布局 `target: <卷>/s`），自动推导的密文放行判据恒不命中 ⇒ 该卷缓存永不生效。校验 **fail-closed**：每个前缀必须落在某个 `secretdata` 卷的**封印子树**内（enclosure 封印后只有 wrapper 能写 ⇒ 内容只能是密文）；卷不是任何 wrapper 的内容目标、或前缀落在封印子树之外 ⇒ **拒绝启动**。结构约束：非空、相对路径（无 `.`/`..`）、不以 `.meta` 结尾、不命中 `.sproxy-` 预留段；空前缀（整卷）不放行（整卷请用 `persist_private`）。 |
 | `extra.cache.purge_on_disable` | bool | `false` | 运行期经 `PUT .../settings/cache` **显式 `enabled=false`**（不区分前值，重复关闭同样触发）时**同步**清理该卷 `clean`/`unverified` 条目，**保留 `awaiting_upload`**（唯一本地副本，只能补传或 `POST /api/cache/purge` force 处置）。启动绑定/重启收敛**不触发**；清理失败不使 PUT 失败（告警 + 审计 `purge=error:<类别>`）。不配置时关闭不删条目（重新开启即复用） |
@@ -766,9 +769,10 @@ mesh / relay / p2p 的中继与传输配置：
 `server_timeouts`/`max_header_bytes`/`tls.enabled` 打印警告；`cache_pools` 与 `volumes[].extra.cache`
 **不热载也不告警**（改动被静默忽略，务必改配置后重启进程）。
 
-远程卷缓存的**运行期**部分不受重启约束：`PUT /api/volumes/{name}/settings/cache`（只接受
-`enabled`）即时生效；`pool` / `persist_private` 属声明式基线，改配置后仍需重启（见
-「远程卷本地缓存池」）。
+远程卷缓存的**运行期**部分不受重启约束：`PUT /api/volumes/{name}/settings/cache` 接受
+`enabled` 与 `pool`（运行期覆盖、持久化到 `meta/cache-bindings.ui.yaml`、跨重启生效；`pool: ""`
+清除覆盖回到 `extra.cache.pool` 基线）即时生效；`persist_private` / `cipher_prefixes` 属声明式
+基线，改配置后仍需重启（见「远程卷本地缓存池」）。
 
 凭据已 store 化（`<storage_root>/<owner>/meta/credentials.json`），不再经配置文件——
 SIGHUP 与凭据无关；轮换/管理凭据请用 `sclient trust renew` / `/api/credentials`。

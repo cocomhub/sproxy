@@ -21,7 +21,8 @@ import (
 // openRemoteWhole 未命中时回源：先取远端大小（策略体积规则 + 写事务预留都用它），
 // 再在单飞名额内二次查本地（可能与前一读者刚提交的条目竞争）。
 func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) (io.ReadCloser, error) {
-	if !c.cacheUsable() {
+	pool := c.currentPool()
+	if pool == nil || !c.enabled.Load() {
 		return c.inner.OpenRead(ctx, p)
 	}
 	remoteSize, ok := c.remoteFileSize(ctx, p)
@@ -42,7 +43,7 @@ func (c *CachedFS) openRemoteWhole(ctx context.Context, p string, ref EntryRef) 
 		unlock()
 		return rc, nil
 	}
-	h, err := c.pool.BeginWrite(ref, remoteSize)
+	h, err := pool.BeginWrite(ref, remoteSize)
 	if err != nil {
 		c.recordMiss()
 		c.recordDegraded()
@@ -81,8 +82,12 @@ func (c *CachedFS) remoteFileSize(ctx context.Context, p string) (int64, bool) {
 func (c *CachedFS) openLocalWhole(ref EntryRef) (rc io.ReadCloser, hit bool) {
 	defer c.recoverCachePanic("openLocalWhole", ref.Path, func() { rc, hit = nil, false })
 	c.maybePanic("openLocalWhole")
+	pool := c.currentPool()
+	if pool == nil {
+		return nil, false
+	}
 	start := time.Now()
-	rc, ok := c.pool.OpenEntry(ref) // OpenEntry 命中时内部推进 accessAt（LRU）
+	rc, ok := pool.OpenEntry(ref) // OpenEntry 命中时内部推进 accessAt（LRU）
 	if ok {
 		c.recordHit(time.Since(start))
 		return rc, true
@@ -212,18 +217,19 @@ func (c *CachedFS) serveRange(ctx context.Context, p string, ref EntryRef, decis
 // panic（池实现缺陷）⇒ 当作「本地证据不足」，回源取远端大小（P1-8 fail-open）。
 func (c *CachedFS) localRangeBound(p string, offset, end int64) (size int64, ok bool) {
 	defer c.recoverCachePanic("localRangeBound", p, func() { size, ok = 0, false })
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return 0, false
 	}
 	ref := c.wholeRef(p)
 	if err := ref.Validate(); err != nil {
 		return 0, false
 	}
-	if whole, found := c.pool.Entry(ref); found && whole.Size >= end {
+	if whole, found := pool.Entry(ref); found && whole.Size >= end {
 		return whole.Size, true
 	}
 	win := windowFor(end - 1)
-	e, ok := c.pool.Entry(refWithPart(ref, win))
+	e, ok := pool.Entry(refWithPart(ref, win))
 	if !ok {
 		return 0, false
 	}
@@ -242,7 +248,8 @@ func (c *CachedFS) localRangeBound(p string, offset, end int64) (size int64, ok 
 // panic ⇒ 视为「未覆盖」（fail-open：宁可不走本地加速）。
 func (c *CachedFS) localPartsCover(p string, offset, end int64) (covered bool) {
 	defer c.recoverCachePanic("localPartsCover", p, func() { covered = false })
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return false
 	}
 	ref := c.wholeRef(p)
@@ -252,7 +259,7 @@ func (c *CachedFS) localPartsCover(p string, offset, end int64) (covered bool) {
 	for cur := offset; cur < end; {
 		win := windowFor(cur)
 		wantEnd := min(end, win.End)
-		e, ok := c.pool.Entry(refWithPart(ref, win))
+		e, ok := pool.Entry(refWithPart(ref, win))
 		if !ok || e.Size < wantEnd-win.Off {
 			return false
 		}
@@ -387,15 +394,16 @@ func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) (buf []
 	defer c.recoverCachePanic("readLocalAt", ref.Path, func() { buf, ok = nil, false })
 	c.maybePanic("readLocalAt")
 	begin := time.Now()
-	if c.pool == nil {
+	pool := c.currentPool()
+	if pool == nil {
 		return nil, false
 	}
-	f, size, ok := c.pool.openPinnedEntry(ref)
+	f, size, ok := pool.openPinnedEntry(ref)
 	if !ok {
 		return nil, false
 	}
 	// Unpin 先于 Close 的次序不影响语义（pin 只阻止整组淘汰），两者都必须执行。
-	defer c.pool.Unpin(ref)
+	defer pool.Unpin(ref)
 	defer func() { _ = f.Close() }()
 	if size < wantEnd-base {
 		return nil, false
@@ -404,7 +412,7 @@ func (c *CachedFS) readLocalAt(ref EntryRef, base, start, wantEnd int64) (buf []
 	if _, rerr := f.ReadAt(buf, start-base); rerr != nil {
 		return nil, false
 	}
-	c.pool.TouchEntry(ref) // 读命中推进 accessAt（LRU 依据，秒级节流）
+	pool.TouchEntry(ref) // 读命中推进 accessAt（LRU 依据，秒级节流）
 	c.recordHit(time.Since(begin))
 	return buf, true
 }

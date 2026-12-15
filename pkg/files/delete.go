@@ -39,6 +39,8 @@ type BatchDeleteRequest struct {
 type BatchDeleteFile struct {
 	Filename string `json:"filename"`
 	Checksum string `json:"checksum"`
+	// Volume 是显式卷名（可选；多卷部署/跨卷同名时必须指定，避免落到默认卷或歧义）。
+	Volume string `json:"volume,omitempty"`
 }
 
 // Delete 处理 POST /delete?filename=<name>[&volume=<v>]。
@@ -80,6 +82,7 @@ func (s *Service) processBatchDeleteItem(ctx context.Context, owner string, f Ba
 		Owner:            owner,
 		RemotePath:       f.Filename,
 		ExpectedChecksum: f.Checksum,
+		ExplicitVol:      f.Volume,
 		AllowMissing:     true,
 		SkipFileLock:     true,
 		SoftDelete:       soft,
