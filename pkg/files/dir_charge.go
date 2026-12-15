@@ -56,7 +56,7 @@ func (s *Service) reserveDirCharge(ctx context.Context, owner, rel, remotePath, 
 	if s.rt.phys == nil || remotePath == "" {
 		return c, nil
 	}
-	bound := s.rt.phys.DirPhysBound(volName)
+	bound := s.rt.phys.DirPhysBound(owner, volName)
 	if bound <= 0 {
 		return c, nil
 	}

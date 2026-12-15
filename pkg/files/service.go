@@ -478,7 +478,7 @@ func AssertUploadSinkVerifier(s UploadSink) UploadSinkVerifier {
 // `rootfs.New(Tenant.Root())`，外部卷只能经卷后端 FS。`VolumeSet` 主接口不扩（会破坏
 // 全部测试替身），故做成可选能力 + `Assert*`。
 type ExternalFSProvider interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
-	ExternalFS(volName string) syncpkg.FS
+	ExternalFS(owner, volName string) syncpkg.FS
 }
 
 // AssertExternalFS 查询卷集合是否支持取外部卷 FS。
@@ -487,6 +487,21 @@ func AssertExternalFS(vs VolumeSet) (ExternalFSProvider, bool) {
 		return nil, false
 	}
 	p, ok := vs.(ExternalFSProvider)
+	return p, ok
+}
+
+// OwnerExternalFSProvider 是 ExternalFSProvider 的 owner 维度扩展（用户维度卷命名空间）：
+// 优先使用 ExternalFSFor(owner,name)；未实现时调用方回落 ExternalFS(name)（单卷/旧替身）。
+type OwnerExternalFSProvider interface { // NOSONAR: S8196 — 能力接口（非 -er 角色命名），设计保留
+	ExternalFSFor(owner, name string) syncpkg.FS
+}
+
+// AssertExternalFSFor 查询卷集合是否支持按 owner 取外部卷 FS。
+func AssertExternalFSFor(vs VolumeSet) (OwnerExternalFSProvider, bool) {
+	if vs == nil {
+		return nil, false
+	}
+	p, ok := vs.(OwnerExternalFSProvider)
 	return p, ok
 }
 
@@ -643,6 +658,8 @@ const (
 	reasonMkdirFailed = "mkdir_failed"
 	// reasonRemoveFailed 是删除时 os.Remove 失败的失败。
 	reasonRemoveFailed = "remove_failed"
+	// reasonVolumeRequired 是未指定 volume 且目标在多卷歧义（需显式 ?volume=）的失败。
+	reasonVolumeRequired = "volume_required"
 )
 
 func (e *HTTPError) Error() string { return e.Message }

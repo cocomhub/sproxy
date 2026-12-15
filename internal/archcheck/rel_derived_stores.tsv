@@ -31,3 +31,4 @@ pkg/files/trash.go	flattenRel	NOT_DERIVED	NA	NA	回收站展平命名（软删�
 # 人工登记项：返回值不是 string（扫描器无法静态识别），由专门函数负责处理。
 # 新增此类衍生数据时同样在此追加一行（第二列写实际函数名，第三列写处理函数）。
 pkg/files/version_store.go	versionDirLocations	renameVersionDirs	retained-for-restore	not-copied	版本目录（#1485 接入 rename 迁移；删除保留供误删恢复，由 `versioning.retention` 收敛）
+pkg/files/volume_ambiguity.go	localVolumesHoldingRel	NOT_DERIVED	NA	NA	只读探测 owner 可见本地卷是否持有该 rel（不产生存储位置）

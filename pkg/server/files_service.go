@@ -91,16 +91,9 @@ type filesVolumeSet struct {
 	sinkHost *Handlers
 }
 
-// ExternalFS 实现 files.ExternalFSProvider（逻辑下沉 searchview，R78）。
-func (s filesVolumeSet) ExternalFS(volName string) syncpkg.FS {
-	if s.Set == nil {
-		return nil
-	}
-	v, ok := volume.FindUniqueVolumeByName(s.All(), volName)
-	if !ok {
-		return nil
-	}
-	return searchview.ExternalFS(s, s.sinkHost != nil, v.Owner, volName)
+// ExternalFS 实现 files.ExternalFSProvider（owner 维度；逻辑下沉 searchview，R78）。
+func (s filesVolumeSet) ExternalFS(owner, volName string) syncpkg.FS {
+	return searchview.ExternalFS(s, s.sinkHost != nil && s.Set != nil, owner, volName)
 }
 
 // ListDirView 实现 files.VolumeViewLister：经**卷视图**（VolumeView，含可信封装/容量/状态缓存

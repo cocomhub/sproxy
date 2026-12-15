@@ -202,3 +202,35 @@ func TestNativeMetaTags_UsesVolumeRelWithOwnerPrefix(t *testing.T) {
 		t.Fatalf("卷内路径必须含 owner 前缀: want %q, got %q", want, nat.last)
 	}
 }
+
+// ownerFSVolumeSet 是仅实现 owner-scoped 外部 FS 能力的卷集替身。
+type ownerFSVolumeSet struct {
+	VolumeSet
+	wantOwner, wantVol string
+	gotOwner, gotVol   string
+}
+
+func (f *ownerFSVolumeSet) ExternalFS(owner, name string) syncpkg.FS {
+	f.gotOwner, f.gotVol = owner, name
+	if owner == f.wantOwner && name == f.wantVol {
+		return plainFS{}
+	}
+	return nil
+}
+
+// TestExternalTagVolume_PrefersOwnerScopedProvider 打标外部卷 FS 应优先走 owner-scoped 能力。
+func TestExternalTagVolume_PrefersOwnerScopedProvider(t *testing.T) {
+	t.Parallel()
+	vs := &ownerFSVolumeSet{wantOwner: "alice", wantVol: "shared"}
+	got := (&Service{}).externalTagVolume("alice", vs, "shared")
+	if vs.gotOwner != "alice" || vs.gotVol != "shared" {
+		t.Fatalf("应以 owner-scoped 调用, got (%q,%q)", vs.gotOwner, vs.gotVol)
+	}
+	if got.FS == nil {
+		t.Fatal("owner-scoped 能力命中时 FS 不得为空")
+	}
+	got = (&Service{}).externalTagVolume("bob", vs, "shared")
+	if got.FS != nil {
+		t.Fatal("其它 owner 不应命中 alice 的卷")
+	}
+}

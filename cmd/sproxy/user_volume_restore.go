@@ -124,11 +124,6 @@ func setVolumeReadyFor(set *registry.Set, owner, base string) bool {
 		return false
 	}
 	_, ok := set.ByNameFor(owner, base)
-	if ok {
-		return true
-	}
-	// 全局卷/其它 owner 卷同理：owner=="alice" 时 ByNameFor 已回落全局卷；仍保留旧唯一查找兜底。
-	_, ok = volume.FindUniqueVolumeByName(set.All(), base)
 	return ok
 }
 

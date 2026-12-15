@@ -35,6 +35,10 @@ type fakeExternalOps struct {
 	renOK bool
 	// statSize > 0 时 ExternalStat 返回该逻辑大小（默认 -1 = 不可用，保持既有用例语义）。
 	statSize int64
+	// statByVol 非 nil 时按卷返回命中大小（未列出的卷返回 -1 = 未命中）。
+	statByVol map[string]int64
+	// renames 记录 ExternalRename 调用（断言歧义保护不触达数据）。
+	renames []string
 }
 
 func (f *fakeExternalOps) ExternalDelete(_ context.Context, _, volName, remotePath, expectedChecksum string) (bool, error) {
@@ -46,7 +50,13 @@ func (f *fakeExternalOps) ExternalList(context.Context, string, string, string) 
 	return nil, false, nil
 }
 
-func (f *fakeExternalOps) ExternalStat(context.Context, string, string, string) (int64, string, error) {
+func (f *fakeExternalOps) ExternalStat(_ context.Context, _, volName, _ string) (int64, string, error) {
+	if f.statByVol != nil {
+		if n, ok := f.statByVol[volName]; ok {
+			return n, "", nil
+		}
+		return -1, "", nil
+	}
 	if f.statSize > 0 {
 		return f.statSize, "", nil
 	}
@@ -65,7 +75,8 @@ func (f *fakeExternalOps) ExternalRemoveDir(context.Context, string, string, str
 	return false, nil
 }
 
-func (f *fakeExternalOps) ExternalRename(context.Context, string, string, string, string, string) (bool, error) {
+func (f *fakeExternalOps) ExternalRename(_ context.Context, _, volName, _, _, _ string) (bool, error) {
+	f.renames = append(f.renames, volName)
 	return f.renOK, nil
 }
 
@@ -183,7 +194,7 @@ func (f fakeRenamePhys) PhysFootprint(_, _, remotePath string) (int64, bool) {
 	return n, true
 }
 
-func (f fakeRenamePhys) PhysBound(_ string, logical int64) int64 {
+func (f fakeRenamePhys) PhysBound(_, _ string, logical int64) int64 {
 	if f.bound > 0 {
 		return f.bound
 	}
@@ -191,7 +202,7 @@ func (f fakeRenamePhys) PhysBound(_ string, logical int64) int64 {
 }
 
 func (f fakeRenamePhys) DirChainFootprint(_, _, _ string) (int64, bool) { return 0, false }
-func (f fakeRenamePhys) DirPhysBound(_ string) int64                    { return 0 }
+func (f fakeRenamePhys) DirPhysBound(_, _ string) int64                 { return 0 }
 
 // renameExternalEnv 构造「含一个无本地 Root 的卷 = 外部卷」的环境（外部判据与生产同源）。
 func renameExternalEnv(t *testing.T, ops *fakeExternalOps) *dirsEnv {

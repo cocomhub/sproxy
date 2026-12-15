@@ -189,7 +189,7 @@ BuildAt: 2026-06-01T12:00:00Z
 | 200 | 删除成功 |
 | 400 | filename 无效 / 缺少 checksum / checksum 不匹配 |
 | 404 | 文件不存在（**单条族不伪造幂等成功**） |
-| 409 | 外部卷：sidecar 记录的内容校验和与 `X-File-Checksum` 不一致（文件已变更，请刷新后重试） |
+| 409 | 外部卷：sidecar 记录的内容校验和与 `X-File-Checksum` 不一致（文件已变更，请刷新后重试）；或未指定 `volume` 且同一路径在多个可见卷同时存在（`reason=volume_required`，要求显式 `?volume=`） |
 
 - 成功响应带 **`outcome`**：`deleted`（真的删了）/ `absent`（本来就不存在 —— 仅批量族
   `AllowMissing` 会出现；单条族对不存在的文件一律 **404**）。
@@ -226,7 +226,7 @@ BuildAt: 2026-06-01T12:00:00Z
 | 200 | 重命名成功（或源与目标相同的 no-op） |
 | 400 | 路径无效 / 缺少 checksum / checksum 不匹配 |
 | 404 | 源文件不存在 |
-| 409 | 目标已存在 |
+| 409 | 目标已存在；或未指定 `volume` 且源路径在多个可见卷同时存在（`reason=volume_required`，要求显式 `?volume=`） |
 
 - 成功响应带 **`outcome`**：`renamed`（真的改名/移动了）/ `unchanged`（源=目标短路，什么都没做）。
   `force=true` 覆盖已存在目标目前仍为 `renamed`（未细分为 replaced —— 不提供未被区分出的值）。

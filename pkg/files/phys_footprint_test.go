@@ -47,7 +47,7 @@ func (f fakePhysFootprint) PhysFootprint(volName, owner, remotePath string) (int
 	return f.foot, true
 }
 
-func (f fakePhysFootprint) PhysBound(volName string, logical int64) int64 {
+func (f fakePhysFootprint) PhysBound(_, volName string, logical int64) int64 {
 	if f.foot <= 0 {
 		return logical
 	}
@@ -83,7 +83,7 @@ func chainSegments(key string) []string {
 	return out
 }
 
-func (f fakePhysFootprint) DirPhysBound(volName string) int64 { return f.dirFoot }
+func (f fakePhysFootprint) DirPhysBound(_, volName string) int64 { return f.dirFoot }
 
 // TestWriteTarget_VolumeReportedFootprintWins：写内核按卷自报足迹记账（逻辑长度不参与）。
 func TestWriteTarget_VolumeReportedFootprintWins(t *testing.T) {

@@ -30,10 +30,10 @@ func TestFootprinter_NilSetSafe(t *testing.T) {
 			}
 			// PhysBound 在无能力时返回 **0**（不是 logical）—— 取 max 由装配层
 			// `physBoundFor` 负责。写断言前先读实现（判据 17）。
-			if got := c.p.PhysBound("v", 100); got != 0 {
+			if got := c.p.PhysBound("", "v", 100); got != 0 {
 				t.Fatalf("PhysBound = %d, want 0（无能力由装配层取 max 兜底）", got)
 			}
-			if got := c.p.DirPhysBound("v"); got != 0 {
+			if got := c.p.DirPhysBound("", "v"); got != 0 {
 				t.Fatalf("DirPhysBound = %d, want 0", got)
 			}
 			if _, ok := c.p.DirChainFootprint("v", "alice", "user/d"); ok {
@@ -53,7 +53,7 @@ func TestFootprinter_NoCapabilityReturnsZero(t *testing.T) {
 	t.Cleanup(func() { _ = vs.Close() })
 	p := Footprinter{Set: func() *registry.Set { return vs }}
 	for _, logical := range []int64{0, 1, 100, -1} {
-		if got := p.PhysBound("v", logical); got != 0 {
+		if got := p.PhysBound("", "v", logical); got != 0 {
 			t.Fatalf("logical=%d ⇒ PhysBound=%d, want 0", logical, got)
 		}
 	}

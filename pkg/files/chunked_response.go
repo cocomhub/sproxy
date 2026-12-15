@@ -95,7 +95,9 @@ const (
 	errMsgInvalidDirPath = "无效的目录路径"
 	errMsgSrcNotExist    = "源文件不存在"
 	errMsgDestExists     = "目标路径已存在"
-	errMsgFileChecksum   = "文件校验失败"
+	// errMsgVolumeAmbiguous 是未指定 volume 且同一路径在多个可见卷中同时存在时的 fail-closed 提示。
+	errMsgVolumeAmbiguous = "该路径在多个卷中存在，请显式指定 volume"
+	errMsgFileChecksum    = "文件校验失败"
 	// errMsgChecksumMismatch 是上传 SHA-256 比对不一致响应文案（本地/外部卷共用，
 	// Sonar S1192 收敛：此前散落 "文件 SHA-256 校验失败" 3 处）。
 	errMsgChecksumMismatch = "文件 SHA-256 校验失败"

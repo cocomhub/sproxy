@@ -7,7 +7,6 @@ import (
 	"context"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
-	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -98,11 +97,7 @@ func (p Footprinter) PhysFootprint(volName, owner, remotePath string) (int64, bo
 
 // PhysBound 实现 files.VolumePhysFootprinter：逻辑字节 → 物理**上界**（预占用；结算按实测收敛）。
 // 无该能力/未知卷 ⇒ 0（调用方回落既有折算，零回归）。
-func (p Footprinter) PhysBound(volName string, logical int64) int64 {
-	owner, ok := p.uniqueOwner(volName)
-	if !ok {
-		return 0
-	}
+func (p Footprinter) PhysBound(owner, volName string, logical int64) int64 {
 	raw, ok := p.filePhysFS(owner, volName)
 	if !ok {
 		return 0
@@ -130,11 +125,7 @@ func (p Footprinter) DirChainFootprint(volName, owner, remotePath string) (int64
 }
 
 // DirPhysBound 实现 files.VolumePhysFootprinter：单个目录 meta blob 的物理上界（预占用）。
-func (p Footprinter) DirPhysBound(volName string) int64 {
-	owner, ok := p.uniqueOwner(volName)
-	if !ok {
-		return 0
-	}
+func (p Footprinter) DirPhysBound(owner, volName string) int64 {
 	raw, ok := p.dirPhysFS(owner, volName)
 	if !ok {
 		return 0
@@ -164,18 +155,6 @@ func (p Footprinter) resolveDir(volName, owner, remotePath string) (syncpkg.FS, 
 		return nil, "", false
 	}
 	return raw, loc.FSPath(), true
-}
-
-// uniqueOwner 为无 owner 入参的物理量能力解析唯一卷所属 owner（重名歧义 fail-closed）。
-func (p Footprinter) uniqueOwner(volName string) (string, bool) {
-	if p.Set == nil || p.Set() == nil {
-		return "", false
-	}
-	v, ok := volume.FindUniqueVolumeByName(p.Set().All(), volName)
-	if !ok {
-		return "", false
-	}
-	return v.Owner, true
 }
 
 // externalFSFor 取卷的**用户视图**（装配期已套 Guard(Wrap) 装饰链）。

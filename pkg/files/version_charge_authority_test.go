@@ -28,11 +28,11 @@ type constPhysFootprint struct{ foot int64 }
 
 func (f constPhysFootprint) PhysFootprint(_, _, _ string) (int64, bool) { return f.foot, true }
 
-func (f constPhysFootprint) PhysBound(_ string, logical int64) int64 { return logical + f.foot }
+func (f constPhysFootprint) PhysBound(_, _ string, logical int64) int64 { return logical + f.foot }
 
 func (f constPhysFootprint) DirChainFootprint(_, _, _ string) (int64, bool) { return 0, false }
 
-func (f constPhysFootprint) DirPhysBound(_ string) int64 { return 0 }
+func (f constPhysFootprint) DirPhysBound(_, _ string) int64 { return 0 }
 
 // TestSaveVersion_VolumeReportedFootprintWins：覆盖写触发保存版本后，version 桶的记账必须等于
 // **卷自报足迹**，而非逻辑长度/公式折算值。
