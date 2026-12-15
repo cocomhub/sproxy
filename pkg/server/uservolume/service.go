@@ -28,7 +28,7 @@ type Service struct {
 	syncMgr        *syncmgr.Manager
 	volumeUsage    func(v volume.Volume, owner string) (int64, bool)
 	disabledReason func(name string) (string, bool)
-	forgetSettings func(ctx context.Context, name string)
+	forgetSettings func(ctx context.Context, owner, name string)
 	logger         *slog.Logger
 	recordAudit    func(ctx context.Context, evt Record)
 }
@@ -58,7 +58,7 @@ func (s *Service) SetDeps(userVolumes *Store, caches CacheService,
 	volSet func() *registry.Set, syncMgr *syncmgr.Manager,
 	volumeUsage func(volume.Volume, string) (int64, bool),
 	disabledReason func(string) (string, bool),
-	forgetSettings func(context.Context, string),
+	forgetSettings func(context.Context, string, string),
 	logger *slog.Logger, recordAudit func(context.Context, Record)) {
 	if s == nil {
 		return
