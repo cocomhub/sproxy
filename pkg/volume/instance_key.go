@@ -40,3 +40,33 @@ func CacheVolumeSegment(owner, name string) string {
 	sum := sha256.Sum256([]byte(owner + instanceKeySep + name))
 	return "u-" + hex.EncodeToString(sum[:16])
 }
+
+// FindUniqueVolumeByName 按显示卷名查找唯一卷（owner-less 兼容路径用）：
+// 0 个或多个同名卷（跨 owner 重名）⇒ fail-closed 返回 false；配置卷与单 owner 场景零回归。
+func FindUniqueVolumeByName(vols []Volume, name string) (Volume, bool) {
+	if name == "" {
+		return Volume{}, false
+	}
+	var found Volume
+	n := 0
+	for _, v := range vols {
+		if v.Name == name {
+			found = v
+			n++
+		}
+	}
+	if n != 1 {
+		return Volume{}, false
+	}
+	return found, true
+}
+
+// VolumeNameExists 报告集合中是否存在任意 owner 的指定显示名卷（跨 owner 同名也返回 true）。
+func VolumeNameExists(vols []Volume, name string) bool {
+	for _, v := range vols {
+		if v.Name == name {
+			return true
+		}
+	}
+	return false
+}

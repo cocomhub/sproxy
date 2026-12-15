@@ -51,11 +51,11 @@ type setStub struct {
 	hasByName bool
 }
 
-func (s setStub) ByName(string) (volume.Volume, bool) { return s.vol, s.hasByName }
-func (s setStub) External(string) registry.ExternalBackend {
+func (s setStub) ByNameFor(string, string) (volume.Volume, bool) { return s.vol, s.hasByName }
+func (s setStub) ExternalFor(string, string) registry.ExternalBackend {
 	return s.be
 }
-func (s setStub) HasLocalRoot(string) bool { return s.local }
+func (s setStub) HasLocalRootFor(string, string) bool { return s.local }
 
 // externalVol 构造一个无 ACL 限制（Authorize 恒真）的外部卷。
 func externalVol() volume.Volume {

@@ -197,10 +197,10 @@ func AttachEnclosureVolume(ctx context.Context, set *registry.Set, log *slog.Log
 		return fmt.Errorf("封装卷 %q 目标区间不可独占: %w", v.Name, rerr)
 	}
 	base, _ := volenclosure.EffectiveTarget(d, decls)
-	if err := applyEnclosureSealsFor(set, decls, base); err != nil {
+	if err := applyEnclosureSealsFor(set, decls, v.Owner, base); err != nil {
 		return err
 	}
-	inheritEnclosurePool(set, decls, d)
+	inheritEnclosurePool(set, decls, v.Owner, d)
 	be, berr := volenclosure.BuildBackend(ctx, set, d, v, volenclosure.AttachOptions{})
 	if berr != nil {
 		return berr
@@ -249,14 +249,14 @@ func DetachEnclosureVolume(set *registry.Set, log *slog.Logger, v volume.Volume)
 	if perr != nil {
 		log.Warn("封装卷拆除：剩余声明重解析失败，跳过封印回收", "volume", v.Name, "error", perr)
 	} else if base != "" {
-		if serr := applyEnclosureSealsFor(set, decls, base); serr != nil {
+		if serr := applyEnclosureSealsFor(set, decls, v.Owner, base); serr != nil {
 			log.Warn("封装卷拆除：封印回收失败（源区间可能仍只读）", "volume", v.Name, "base", base, "error", serr)
 		}
 	}
 	// ③ 容量池：已确认占用归还父链后摘除登记（防「删卷后源卷池永久虚高」）。
-	if p := set.Pool(v.Name); p != nil {
+	if p := set.PoolFor(v.Owner, v.Name); p != nil {
 		p.ReleaseCommitted(p.Usage())
-		set.SetPool(v.Name, nil)
+		set.SetPoolFor(v.Owner, v.Name, nil)
 	}
 	// ④ 擦除占用区间内容。
 	if base != "" {
@@ -291,7 +291,7 @@ func enclosureFootprintOf(set *registry.Set, log *slog.Logger, v volume.Volume) 
 // eraseEnclosureRegion 擦除封装卷在源卷上的独占区间（footprint 各路径下的全部内容）。经
 // **特权源视图**删除（不受封印影响）；任一步失败即告警保留（fail-closed 不误删其它数据）。
 func eraseEnclosureRegion(set *registry.Set, log *slog.Logger, v volume.Volume, base string, rules []string) {
-	src, serr := volenclosure.SourceFS(set, volenclosure.Decl{Vol: v.Name, Source: base})
+	src, serr := volenclosure.SourceFSFor(set, v.Owner, volenclosure.Decl{Vol: v.Name, Source: base})
 	if serr != nil {
 		log.Warn("封装卷拆除：取源特权视图失败，跳过内容清理", "volume", v.Name, "base", base, "error", serr)
 		return
@@ -316,37 +316,45 @@ func eraseEnclosureRegion(set *registry.Set, log *slog.Logger, v volume.Volume, 
 
 // applyEnclosureSealsFor 把**给定声明集合**推导出的封印整体重设到 base 卷上（幂等：规则集合
 // 恒等于当前声明集合的推导结果，空集合 = 清空封印）。
-func applyEnclosureSealsFor(set *registry.Set, decls []volenclosure.Decl, base string) error {
+func applyEnclosureSealsFor(set *registry.Set, decls []volenclosure.Decl, owner, base string) error {
 	byVol, err := volenclosure.SealsByBaseVolume(decls)
 	if err != nil {
 		return err
 	}
 	rules := byVol[base]
-	if rt := set.Root(base); rt != nil {
+	actualOwner := owner
+	if v, ok := set.ByNameFor(owner, base); ok {
+		actualOwner = v.Owner
+	}
+	if rt := set.RootFor(actualOwner, base); rt != nil {
 		if serr := rt.SetSeals(rules); serr != nil {
 			return fmt.Errorf("向源卷 %q 注入封印失败（fail-closed）: %w", base, serr)
 		}
 		return nil
 	}
-	be := set.External(base)
+	be := set.ExternalFor(actualOwner, base)
 	if be == nil {
 		if len(rules) == 0 {
 			return nil // 已摘除的卷 + 无规则：无需处理
 		}
 		return fmt.Errorf("封装卷的有效源卷 %q 未装配（既无本地根也无外部后端）：无法注入封印", base)
 	}
-	return set.ReplaceExternal(base, volenclosure.ApplyBackendSeals(be, rules))
+	return set.ReplaceExternalFor(actualOwner, base, volenclosure.ApplyBackendSeals(be, rules))
 }
 
 // inheritEnclosurePool 让新声明的容量池继承**有效源卷池**（默认仅受源卷约束，配 max_bytes
 // 双重约束）——与装配期 `inheritPools` 同口径，链式嵌套下自然逐层聚合到基底池。
-func inheritEnclosurePool(set *registry.Set, decls []volenclosure.Decl, d volenclosure.Decl) {
+func inheritEnclosurePool(set *registry.Set, decls []volenclosure.Decl, owner string, d volenclosure.Decl) {
 	baseVol, _ := volenclosure.EffectiveTarget(d, decls)
-	srcPool := set.Pool(baseVol)
+	actualOwner := owner
+	if v, ok := set.ByNameFor(owner, baseVol); ok {
+		actualOwner = v.Owner
+	}
+	srcPool := set.PoolFor(actualOwner, baseVol)
 	if srcPool == nil {
 		return // 源卷无池（未纳管）：不阻塞（与装配期一致）
 	}
-	set.SetPool(d.Vol, quota.NewPoolWithParent(srcPool, d.MaxBytes))
+	set.SetPoolFor(owner, d.Vol, quota.NewPoolWithParent(srcPool, d.MaxBytes))
 }
 
 // declByName 按卷名查声明。
@@ -377,13 +385,25 @@ func extraTargetStr(extra map[string]any) string {
 // S3 multipart / 版本恢复 / sync / 路由 / 转存）都经 storage.Root（本地卷）或后端 FS（外部卷，
 // 封印在装配处套 SealFS）⇒ 封印天然生效，无需逐面判定。
 func SealedAt(set *registry.Set, volName, rootRel string) error {
+	if set == nil {
+		return nil
+	}
+	v, ok := volume.FindUniqueVolumeByName(set.All(), volName)
+	if !ok {
+		return nil
+	}
+	return SealedAtFor(set, v.Owner, volName, rootRel)
+}
+
+// SealedAtFor 按 owner 命名空间判定卷上 rootRel 是否落在封装封印区间内。
+func SealedAtFor(set *registry.Set, owner, volName, rootRel string) error {
 	if set == nil || volName == "" || rootRel == "" {
 		return nil
 	}
-	if rt := set.Root(volName); rt != nil {
+	if rt := set.RootFor(owner, volName); rt != nil {
 		return storage.SealError(rt.SealAt(rootRel), rootRel, true)
 	}
-	if be := set.External(volName); be != nil {
+	if be := set.ExternalFor(owner, volName); be != nil {
 		return storage.SealError(volenclosure.SealedAt(be, rootRel), rootRel, true)
 	}
 	return nil

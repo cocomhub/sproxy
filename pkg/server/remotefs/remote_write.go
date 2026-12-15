@@ -23,6 +23,7 @@ import (
 	"github.com/cocomhub/sproxy/internal/httpjson"
 	"github.com/cocomhub/sproxy/internal/size"
 	"github.com/cocomhub/sproxy/pkg/files"
+	"github.com/cocomhub/sproxy/pkg/volume"
 )
 
 // remoteWriteResponse 是写面的成功响应体（消费者是 A 侧 `pkg/remote`）。
@@ -172,7 +173,7 @@ func (wh *remoteWriteHandler) authorize(w http.ResponseWriter, r *http.Request, 
 	if wh.d.Volumes == nil {
 		return deny(http.StatusInternalServerError, AuditResultError, reasonNotAssembled, "", "卷集合未装配")
 	}
-	vol, ok := wh.d.Volumes.ByName(volName)
+	vol, ok := volume.FindUniqueVolumeByName(wh.d.Volumes.All(), volName)
 	if !ok {
 		return deny(http.StatusNotFound, AuditResultDenied, reasonVolumeUnknown, "", "卷不存在")
 	}

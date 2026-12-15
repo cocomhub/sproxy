@@ -21,7 +21,7 @@ func TestDeps_NilSafe(t *testing.T) {
 	if s.volSet() != nil || s.fileService() != nil {
 		t.Fatal("nil Deps 的访问器应返回 nil")
 	}
-	if err := s.enclosureSealedAt("vol", "x"); err != nil {
+	if err := s.enclosureSealedAt("", "vol", "x"); err != nil {
 		t.Fatalf("nil EnclosureSealedAt 应返回 nil，got %v", err)
 	}
 	s.audit(t.Context(), "a", "b", "c", "d", "e") // 不得 panic
@@ -159,7 +159,7 @@ func TestPresignPutGuards_SealedBeforeVolume(t *testing.T) {
 	t.Parallel()
 	sealedCalled := false
 	s := New(Deps{
-		EnclosureSealedAt: func(vol, rel string) error {
+		EnclosureSealedAt: func(_, vol, rel string) error {
 			sealedCalled = true
 			return errors.New("卷已封印")
 		},

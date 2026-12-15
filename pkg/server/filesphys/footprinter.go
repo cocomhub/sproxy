@@ -7,6 +7,7 @@ import (
 	"context"
 
 	syncpkg "github.com/cocomhub/sproxy/pkg/sync"
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -36,8 +37,8 @@ type Footprinter struct{ Set func() *registry.Set }
 // 那会绕过 Guard/Wrap/Capacity 语义）。当前 `SecretdataFS` **不实现 Inner** ⇒ Innermost
 // 恰好停在它上面 ⇒ 能力命中（若将来它包了可剥离内层，应改用 `pkg/volume/capacity` 层暴露的
 // 「链上首个实现者」助手，而不是在 pkg/server 手写遍历）。
-func (p Footprinter) physFS(volName string, probe func(syncpkg.FS) bool) (syncpkg.FS, bool) {
-	fsys, ok := p.externalFSFor(volName)
+func (p Footprinter) physFS(owner, volName string, probe func(syncpkg.FS) bool) (syncpkg.FS, bool) {
+	fsys, ok := p.externalFSFor(owner, volName)
 	if !ok || fsys == nil {
 		return nil, false
 	}
@@ -49,8 +50,8 @@ func (p Footprinter) physFS(volName string, probe func(syncpkg.FS) bool) (syncpk
 }
 
 // filePhysFS 返回实现**文件足迹**能力的 FS（`PhysFootprint`）。
-func (p Footprinter) filePhysFS(volName string) (syncpkg.FS, bool) {
-	return p.physFS(volName, func(f syncpkg.FS) bool {
+func (p Footprinter) filePhysFS(owner, volName string) (syncpkg.FS, bool) {
+	return p.physFS(owner, volName, func(f syncpkg.FS) bool {
 		_, ok := f.(interface {
 			PhysFootprint(rel string) (int64, bool)
 		})
@@ -59,8 +60,8 @@ func (p Footprinter) filePhysFS(volName string) (syncpkg.FS, bool) {
 }
 
 // dirPhysFS 返回实现**目录足迹**能力的 FS（`DirChainFootprint`/`DirPhysBound`）。
-func (p Footprinter) dirPhysFS(volName string) (syncpkg.FS, bool) {
-	return p.physFS(volName, func(f syncpkg.FS) bool {
+func (p Footprinter) dirPhysFS(owner, volName string) (syncpkg.FS, bool) {
+	return p.physFS(owner, volName, func(f syncpkg.FS) bool {
 		_, ok := f.(interface {
 			DirChainFootprint(ctx context.Context, rel string) (int64, bool)
 		})
@@ -74,7 +75,7 @@ func (p Footprinter) PhysFootprint(volName, owner, remotePath string) (int64, bo
 	if p.Set == nil || p.Set() == nil {
 		return 0, false
 	}
-	v, ok := p.Set().ByName(volName)
+	v, ok := p.Set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return 0, false
 	}
@@ -82,7 +83,7 @@ func (p Footprinter) PhysFootprint(volName, owner, remotePath string) (int64, bo
 	if kerr != nil {
 		return 0, false
 	}
-	raw, ok := p.filePhysFS(volName)
+	raw, ok := p.filePhysFS(owner, volName)
 	if !ok {
 		return 0, false
 	}
@@ -98,7 +99,11 @@ func (p Footprinter) PhysFootprint(volName, owner, remotePath string) (int64, bo
 // PhysBound 实现 files.VolumePhysFootprinter：逻辑字节 → 物理**上界**（预占用；结算按实测收敛）。
 // 无该能力/未知卷 ⇒ 0（调用方回落既有折算，零回归）。
 func (p Footprinter) PhysBound(volName string, logical int64) int64 {
-	raw, ok := p.filePhysFS(volName)
+	owner, ok := p.uniqueOwner(volName)
+	if !ok {
+		return 0
+	}
+	raw, ok := p.filePhysFS(owner, volName)
 	if !ok {
 		return 0
 	}
@@ -126,7 +131,11 @@ func (p Footprinter) DirChainFootprint(volName, owner, remotePath string) (int64
 
 // DirPhysBound 实现 files.VolumePhysFootprinter：单个目录 meta blob 的物理上界（预占用）。
 func (p Footprinter) DirPhysBound(volName string) int64 {
-	raw, ok := p.dirPhysFS(volName)
+	owner, ok := p.uniqueOwner(volName)
+	if !ok {
+		return 0
+	}
+	raw, ok := p.dirPhysFS(owner, volName)
 	if !ok {
 		return 0
 	}
@@ -142,7 +151,7 @@ func (p Footprinter) resolveDir(volName, owner, remotePath string) (syncpkg.FS, 
 	if p.Set == nil || p.Set() == nil || remotePath == "" {
 		return nil, "", false
 	}
-	v, ok := p.Set().ByName(volName)
+	v, ok := p.Set().ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return nil, "", false
 	}
@@ -150,21 +159,33 @@ func (p Footprinter) resolveDir(volName, owner, remotePath string) (syncpkg.FS, 
 	if kerr != nil {
 		return nil, "", false
 	}
-	raw, ok := p.dirPhysFS(volName)
+	raw, ok := p.dirPhysFS(owner, volName)
 	if !ok {
 		return nil, "", false
 	}
 	return raw, loc.FSPath(), true
 }
 
+// uniqueOwner 为无 owner 入参的物理量能力解析唯一卷所属 owner（重名歧义 fail-closed）。
+func (p Footprinter) uniqueOwner(volName string) (string, bool) {
+	if p.Set == nil || p.Set() == nil {
+		return "", false
+	}
+	v, ok := volume.FindUniqueVolumeByName(p.Set().All(), volName)
+	if !ok {
+		return "", false
+	}
+	return v.Owner, true
+}
+
 // externalFSFor 取卷的**用户视图**（装配期已套 Guard(Wrap) 装饰链）。
 //
 // 包内自实现而非注入：5 行且完全由 registry.Set.VolumeView 决定。
-func (p Footprinter) externalFSFor(volName string) (syncpkg.FS, bool) {
+func (p Footprinter) externalFSFor(owner, volName string) (syncpkg.FS, bool) {
 	if p.Set == nil || p.Set() == nil {
 		return nil, false
 	}
-	fsys, ok := p.Set().VolumeView(volName, registry.ViewUser)
+	fsys, ok := p.Set().VolumeViewFor(owner, volName, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil, false
 	}

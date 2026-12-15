@@ -1148,8 +1148,8 @@ func (s *Service) compositeVolumeInfo(key, owner, vname string) (volumeCacheInfo
 
 func (s *Service) bareVolumeInfo(name string) (volumeCacheInfo, bool) {
 	if set := s.boundVolSet(); set != nil {
-		if v, ok := set.ByName(name); ok {
-			info := volumeCacheInfo{typ: v.Type, display: name, directLink: v.DirectLink, extra: v.Extra, enclosure: enclosure.IsDeclared(v)}
+		if v, ok := volume.FindUniqueVolumeByName(set.All(), name); ok {
+			info := volumeCacheInfo{typ: v.Type, owner: v.Owner, display: name, directLink: v.DirectLink, extra: v.Extra, enclosure: enclosure.IsDeclared(v)}
 			s.infos.Store(name, info)
 			return info, true
 		}

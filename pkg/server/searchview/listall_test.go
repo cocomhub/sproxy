@@ -18,9 +18,9 @@ type testSet struct {
 	local bool
 }
 
-func (s testSet) ByName(string) (volume.Volume, bool)      { return s.v, true }
-func (s testSet) External(string) registry.ExternalBackend { return s.be }
-func (s testSet) HasLocalRoot(string) bool                 { return s.local }
+func (s testSet) ByNameFor(string, string) (volume.Volume, bool)      { return s.v, true }
+func (s testSet) ExternalFor(string, string) registry.ExternalBackend { return s.be }
+func (s testSet) HasLocalRootFor(string, string) bool                 { return s.local }
 
 type testBackend struct{ fs syncpkg.FS }
 
@@ -29,12 +29,12 @@ func (b testBackend) Close() error   { return nil }
 
 func TestExternalFS_NilAndLocal(t *testing.T) {
 	t.Parallel()
-	if got := ExternalFS(nil, true, "v"); got != nil {
+	if got := ExternalFS(nil, true, "owner", "v"); got != nil {
 		t.Fatalf("nil set 应返回 nil，got %T", got)
 	}
 	fs := syncpkg.NewLocalFS(t.TempDir(), nil)
 	set := testSet{v: volume.Volume{Name: "v"}, local: true, be: testBackend{fs: fs}}
-	if got := ExternalFS(set, true, "v"); got != nil {
+	if got := ExternalFS(set, true, "owner", "v"); got != nil {
 		t.Fatalf("本地卷应返回 nil，got %T", got)
 	}
 }

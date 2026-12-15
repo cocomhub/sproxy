@@ -1884,7 +1884,7 @@ func syncUserVolumeOwnerFunc(volSet *registry.Set, uvStore *uservolume.Store) fu
 				}
 			}
 		}
-		if !isUserVol && volSet != nil && volSet.External(volumeName) != nil {
+		if !isUserVol && volSet != nil && volSet.ExternalFor("", volumeName) != nil {
 			return true
 		}
 		// 3. 其它（未知卷/跨 owner 用户卷）→ 拒绝（404 防枚举语义）。

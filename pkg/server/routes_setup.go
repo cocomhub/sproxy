@@ -679,7 +679,7 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 		// VolumeFor：转存键空间经 volume.ResolveLocation 计算（权限门/路径安全/共享前缀
 		// 由 volume 唯一入口承担，用户裁定 2026-10-05）——装配层提供 vs.ByName 解析。
 		VolumeFor: func(volumeName string) (volume.Volume, bool) {
-			return vs.ByName(volumeName)
+			return volume.FindUniqueVolumeByName(vs.All(), volumeName)
 		},
 		// TargetQuotaScopeFor：转存产物所在的 owner 配额 Scope（**与删除侧释放、HTTP 上传路由
 		// 预留同一解析器** h.quotaScopeFor ⇒ 同一账本对象）。转存写成功后据此结算（遗留②
@@ -890,7 +890,7 @@ func warnIfInvalidArchiveVolume(cfg *Config, set *registry.Set, log *slog.Logger
 	if name == "" || set == nil {
 		return
 	}
-	v, ok := set.ByName(name)
+	v, ok := set.ByNameFor("", name)
 	if !ok {
 		return // 未注册由 newColdArchiveFS 侧处理（另一条告警路径）
 	}
@@ -994,7 +994,7 @@ func newColdArchiveFS(cfg *Config, set *registry.Set, log *slog.Logger) syncpkg.
 		if set == nil {
 			return nil
 		}
-		be := set.External(name)
+		be := set.ExternalFor("", name)
 		if be == nil {
 			return nil
 		}

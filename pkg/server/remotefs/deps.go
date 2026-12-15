@@ -53,9 +53,11 @@ type Deps struct {
 // FileService 返回文件服务域实例（nil = 未装配）。
 type FileService func() *files.Service
 
-// VolumeLookup 是按名解析卷的只读能力（*registry.Set 直接满足）。
+// VolumeLookup 是卷集合的只读查询能力（*registry.Set 直接满足）。
 type VolumeLookup interface {
 	ByName(name string) (volume.Volume, bool)
+	ByNameFor(owner, name string) (volume.Volume, bool)
+	All() []volume.Volume
 }
 
 // QuotaFor 返回 owner 的配额 Scope（nil = 未装配或该 owner 无配额）。

@@ -32,7 +32,7 @@ type copySource struct {
 
 // parseCopySource 解析 `x-amz-copy-source`：允许前导 `/`，键部分按 URL 编码解码
 // （AWS 规定该头是 URL 编码的路径）。
-func (s *Service) parseCopySource(raw string) (copySource, error) {
+func (s *Service) parseCopySource(raw, owner string) (copySource, error) {
 	if raw == "" {
 		return copySource{}, errors.New("s3: x-amz-copy-source 为空")
 	}
@@ -42,7 +42,7 @@ func (s *Service) parseCopySource(raw string) (copySource, error) {
 	}
 	dec = strings.TrimPrefix(dec, "/")
 	if vol, rest, ok := splitS3Bucket(dec); ok && s.d.Volumes != nil {
-		if _, exist := s.d.Volumes.ByName(vol); exist {
+		if _, exist := s.d.Volumes.ByNameFor(owner, vol); exist {
 			if rest == "" {
 				return copySource{}, errors.New("s3: x-amz-copy-source 缺少键")
 			}
@@ -59,14 +59,14 @@ func (s *Service) parseCopySource(raw string) (copySource, error) {
 //
 // dstRel 是目标文件的**租户内相对路径**（含 `user/` 前缀），dstVol 是目标卷名。
 func (s *Service) s3CopyObject(w http.ResponseWriter, r *http.Request, tnt *storage.Tenant, dstRel, owner string) {
-	src, perr := s.parseCopySource(r.Header.Get("x-amz-copy-source"))
+	src, perr := s.parseCopySource(r.Header.Get("x-amz-copy-source"), owner)
 	if perr != nil {
 		http.Error(w, perr.Error(), http.StatusBadRequest)
 		return
 	}
 	// 源桶 ACL：命名桶存在但 owner 无权 ⇒ 403（**不回落**默认卷，避免语义漂移/越权）。
 	if src.Volume != "" && s.d.Volumes != nil {
-		if v, ok := s.d.Volumes.ByName(src.Volume); ok && !v.Authorize(owner) {
+		if v, ok := s.d.Volumes.ByNameFor(owner, src.Volume); ok && !v.Authorize(owner) {
 			http.Error(w, "s3: 源卷不可用", http.StatusForbidden)
 			return
 		}

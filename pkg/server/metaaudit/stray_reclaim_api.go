@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/cocomhub/sproxy/internal/httpjson"
+	"github.com/cocomhub/sproxy/pkg/authn"
 	"github.com/cocomhub/sproxy/pkg/server/asyncjob"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -40,7 +42,7 @@ func (s *Service) StrayReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	be := s.externalBackend(name)
+	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
 	rc, ok := any(be).(registry.StrayMetaReclaimer)
 	if !ok || rc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
@@ -74,7 +76,7 @@ func (s *Service) OrphanReclaimHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	be := s.externalBackend(name)
+	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
 	rc, ok := any(be).(registry.OrphanChunkReclaimer)
 	if !ok || rc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
@@ -156,7 +158,7 @@ func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	be := s.externalBackend(name)
+	be := s.externalBackend(storage.NormalizeOwner(authn.ActorFrom(r.Context())), name)
 	gc, ok := any(be).(registry.GarbageCollector)
 	if !ok || gc == nil {
 		httpjson.Send(w, http.StatusNotImplemented, map[string]any{"success": false,
@@ -194,7 +196,7 @@ func (s *Service) GCHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // externalBackend 取卷后端（nil 安全）。
-func (s *Service) externalBackend(name string) registry.ExternalBackend {
+func (s *Service) externalBackend(owner, name string) registry.ExternalBackend {
 	if s == nil || s.d.VolSet == nil {
 		return nil
 	}
@@ -202,5 +204,5 @@ func (s *Service) externalBackend(name string) registry.ExternalBackend {
 	if set == nil {
 		return nil
 	}
-	return set.External(name)
+	return set.ExternalFor(owner, name)
 }

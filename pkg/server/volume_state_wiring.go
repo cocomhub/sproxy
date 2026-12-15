@@ -74,11 +74,12 @@ func volumeStatePersist(cfg *Config, vs *registry.Set, volName string) bool {
 	if vs == nil {
 		return true
 	}
-	v, ok := vs.ByName(volName)
-	if !ok {
-		return true // 元信息缺失（极罕见装配异常）：不因缺信息降低可用性
+	for _, v := range vs.All() {
+		if v.Name == volName && volumePrivate(v) {
+			return false // 同名任一为私密卷即不落盘（跨 owner 同名安全方向）
+		}
 	}
-	return !volumePrivate(v)
+	return true
 }
 
 // wrapVolumeState 在卷视图装饰链**最外层**套状态缓存（ViewUser；所有存储卷，含本地卷）。
