@@ -42,6 +42,24 @@ func TestEnabled_FalseWhenNotWired(t *testing.T) {
 	}
 }
 
+// TestOwnerFromRelPath 锁定索引键形态的 owner 提取（`<owner>/user/...` 才有效）。
+func TestOwnerFromRelPath(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"alice/user/a.bin": "alice",
+		"bob/user":         "bob",
+		"user/a.bin":       "",
+		"alice/cloud/a":    "",
+		"bad/owner/user/x": "",
+		"plain":            "",
+	}
+	for in, want := range cases {
+		if got := ownerFromRelPath(in); got != want {
+			t.Fatalf("ownerFromRelPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestEnabled_FalseWhenBackendLacksCapability 锁定「卷存在但后端不支持自愈 ⇒ false」。
 func TestEnabled_FalseWhenBackendLacksCapability(t *testing.T) {
 	t.Parallel()

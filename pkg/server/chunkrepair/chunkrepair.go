@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"strings"
 
 	"github.com/cocomhub/sproxy/pkg/server/config"
 	"github.com/cocomhub/sproxy/pkg/server/issues"
+	"github.com/cocomhub/sproxy/pkg/storage"
 	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 	"github.com/cocomhub/sproxy/pkg/volume/secretdata"
@@ -69,7 +71,7 @@ func Execute(ctx context.Context, d Deps, volumeName, rel string) error {
 	if c == nil || c.RepairAutoBackupDir == "" {
 		return fmt.Errorf("%w: 未配置 repair_auto_backup_dir（自动修复需先指定备份目录）", issues.ErrNotApplicable)
 	}
-	be := externalBackend(d, volumeName)
+	be := externalBackendForOwner(d, ownerFromRelPath(rel), volumeName)
 	backup := c.RepairAutoBackupDir
 	if done, serr := repairSelfContained(ctx, be, rel, backup); done {
 		slog.Info("缺失分块已自动修复（本地自愈）", "volume", volumeName, "rel", rel)
@@ -128,6 +130,18 @@ func repairSelfContained(ctx context.Context, be registry.ExternalBackend, rel, 
 	return false, parityErr
 }
 
+// ownerFromRelPath 从索引键 rel（`<owner>/user/...`）提取 owner；非该形态 ⇒ ""。
+func ownerFromRelPath(rel string) string {
+	owner, rest, ok := strings.Cut(rel, "/")
+	if !ok || owner == "" || !storage.ValidSegmentName(owner) {
+		return ""
+	}
+	if rest == "user" || strings.HasPrefix(rest, "user/") {
+		return owner
+	}
+	return ""
+}
+
 // classifyRepairErr 把修复错误分流：目标已不存在（改名/移动/删除）⇒ 事项**失效**（自动闭环），
 // 其余原样返回（失败/不适用由上层继续按哨兵分类）。
 func classifyRepairErr(err error) error {
@@ -155,4 +169,16 @@ func externalBackend(d Deps, volumeName string) registry.ExternalBackend {
 		return set.ExternalFor(v.Owner, volumeName)
 	}
 	return nil
+}
+
+// externalBackendForOwner 优先按 owner 解析（用户卷同名隔离），缺省回落兼容唯一路径。
+func externalBackendForOwner(d Deps, owner, volumeName string) registry.ExternalBackend {
+	if owner != "" && d.VolSet != nil {
+		if set := d.VolSet(); set != nil {
+			if be := set.ExternalFor(owner, volumeName); be != nil {
+				return be
+			}
+		}
+	}
+	return externalBackend(d, volumeName)
 }
