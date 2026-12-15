@@ -16,9 +16,9 @@ import (
 
 // Set 是 ListAll 需要的最小卷集接口（filesVolumeSet 的结构化适配）。
 type Set interface {
-	ByName(name string) (volume.Volume, bool)
-	External(name string) registry.ExternalBackend
-	HasLocalRoot(name string) bool
+	ByNameFor(owner, name string) (volume.Volume, bool)
+	ExternalFor(owner, name string) registry.ExternalBackend
+	HasLocalRootFor(owner, name string) bool
 }
 
 // ListAll 尝试从外部卷后端 FS 的可选 ListAllEntries 索引直接返回全部条目。
@@ -27,11 +27,11 @@ func ListAll(ctx context.Context, set Set, ready bool, volName, owner string) ([
 	if !ready || set == nil {
 		return nil, false, nil
 	}
-	v, ok := set.ByName(volName)
-	if !ok || !v.Authorize(owner) || set.HasLocalRoot(volName) {
+	v, ok := set.ByNameFor(owner, volName)
+	if !ok || !v.Authorize(owner) || set.HasLocalRootFor(owner, volName) {
 		return nil, false, nil
 	}
-	fsys := ExternalFS(set, ready, volName)
+	fsys := ExternalFS(set, ready, owner, volName)
 	if fsys == nil {
 		return nil, false, nil
 	}

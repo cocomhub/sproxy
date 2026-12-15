@@ -47,7 +47,7 @@ func (s *Service) Handler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "卷集合未装配", http.StatusBadRequest)
 			return
 		}
-		v, ok := s.deps.Volumes.ByName(vol)
+		v, ok := s.deps.Volumes.ByNameFor(owner, vol)
 		if !ok || !v.Authorize(owner) {
 			http.Error(w, "卷不可用", http.StatusForbidden)
 			return

@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cocomhub/sproxy/pkg/volume"
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
@@ -22,7 +23,14 @@ func PreviewStrayMetaReclaim(ctx context.Context, vols *registry.Set, volumeName
 	if vols == nil {
 		return "", fmt.Errorf("卷集合未装配")
 	}
-	be := vols.External(volumeName)
+	be := vols.ExternalFor("", volumeName)
+	if be == nil {
+		v, ok := volume.FindUniqueVolumeByName(vols.All(), volumeName)
+		if !ok {
+			return "", fmt.Errorf("卷 %q 不存在或同名歧义（需要 owner 上下文）", volumeName)
+		}
+		be = vols.ExternalFor(v.Owner, volumeName)
+	}
 	rc, ok := any(be).(registry.StrayMetaReclaimer)
 	if !ok || rc == nil {
 		return "", fmt.Errorf("卷 %q 的后端不支持回收索引外 meta（需 secretdata 卷）", volumeName)

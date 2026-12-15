@@ -11,9 +11,9 @@ import serverenclosure "github.com/cocomhub/sproxy/pkg/server/enclosure"
 
 // enclosureSealedAt 判定卷上 rootRel 是否落在封装封印区间内（装配侧薄适配；实现见
 // `serverenclosure.SealedAt`）。保留方法形态供既有旁路写面（presign 签发）调用。
-func (h *Handlers) enclosureSealedAt(volName, rootRel string) error {
+func (h *Handlers) enclosureSealedAt(owner, volName, rootRel string) error {
 	if h == nil {
 		return nil
 	}
-	return serverenclosure.SealedAt(h.volSet, volName, rootRel)
+	return serverenclosure.SealedAtFor(h.volSet, owner, volName, rootRel)
 }

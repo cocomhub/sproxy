@@ -303,7 +303,7 @@ func (s *Service) presignSealedGuard(typ, owner, path string) error {
 	if err != nil || !matched {
 		return nil
 	}
-	return s.enclosureSealedAt(vol.Name, path)
+	return s.enclosureSealedAt(owner, vol.Name, path)
 }
 
 // presignRequestParams 解析并校验 presign 请求的 query 参数（method / expires）。

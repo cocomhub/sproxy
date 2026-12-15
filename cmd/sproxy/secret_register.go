@@ -841,7 +841,7 @@ func attachSecretdataVolumes(ctx context.Context, set *registry.Set, localRoot s
 		if v.Type != volume.TypeSecretdata {
 			continue
 		}
-		if set.External(v.Name) != nil {
+		if set.ExternalFor(v.Owner, v.Name) != nil {
 			continue // 已装配（测试自注册类型等）
 		}
 		if enclosure.IsDeclared(v) {
@@ -873,7 +873,7 @@ func secretdataRefsEnclosureVolume(set *registry.Set, v volume.Volume) bool {
 	if verr != nil || volName == "" {
 		return false
 	}
-	sv, ok := set.ByName(volName)
+	sv, ok := set.ByNameFor(v.Owner, volName)
 	return ok && enclosure.IsDeclared(sv)
 }
 
@@ -903,7 +903,7 @@ func attachSecretdataVolume(ctx context.Context, set *registry.Set, v volume.Vol
 	// 预热只会多付一份后台扫描开销 ⇒ 无收益。判据用 `syncpkg.LocalVolume` 的能力自述
 	// （全仓约定：**未实现 ⇒ 视为外部** ⇒ 保守起见仍预热）。
 	// **经后端句柄断言能力**（不触碰 `FS()` ⇒ 不产生 R27 直连点；本地卷由实现侧自行跳过）。
-	if be := set.External(v.Name); be != nil {
+	if be := set.ExternalFor(v.Owner, v.Name); be != nil {
 		if pw, ok := be.(registry.MetaPrewarmer); ok {
 			pw.StartMetaPrewarm(ctx)
 		}

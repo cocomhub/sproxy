@@ -83,8 +83,7 @@ func (r filesRuntime) Volumes() files.VolumeSet {
 }
 
 // filesVolumeSet 把 *registry.Set 适配为 files.VolumeSet + files.ExternalVolumeSource：
-// 外部卷目录浏览能力经 registry.Set.External(name).FS()（sync.FS）适配为领域接口。
-// 嵌入 *registry.Set 继承 VolumeSet 方法（Default/All/ByName/Root/Pool），外部能力新增。
+// 外部卷目录浏览能力经 owner-scoped 卷视图适配为领域接口。
 type filesVolumeSet struct {
 	*registry.Set
 	// sinkHost 是装配层（Handlers）引用：ExternalSink 需要 externalSinkFor（同一装配
@@ -94,7 +93,14 @@ type filesVolumeSet struct {
 
 // ExternalFS 实现 files.ExternalFSProvider（逻辑下沉 searchview，R78）。
 func (s filesVolumeSet) ExternalFS(volName string) syncpkg.FS {
-	return searchview.ExternalFS(s, s.sinkHost != nil && s.Set != nil, volName)
+	if s.Set == nil {
+		return nil
+	}
+	v, ok := volume.FindUniqueVolumeByName(s.All(), volName)
+	if !ok {
+		return nil
+	}
+	return searchview.ExternalFS(s, s.sinkHost != nil, v.Owner, volName)
 }
 
 // ListDirView 实现 files.VolumeViewLister：经**卷视图**（VolumeView，含可信封装/容量/状态缓存
@@ -159,13 +165,13 @@ func (a filesVolumeSet) CategoryOf(typ string) string { return registry.Category
 // ExternalDeleter 实现 files.ExternalVolumeDeleter（C2，2026-10-06）：按卷名返回外部卷删除
 // 能力。未知/非外部卷（本地卷）/FS 不可用 → nil（delete 走既有本地卷路径，零回归）。
 // key 语义与上传 externalUploadSink 一致：ResolveUserPath 统一计算（owner 前缀/键空间适配）。
-func (a filesVolumeSet) ExternalDeleter(name string) files.ExternalDeleter {
+func (a filesVolumeSet) ExternalDeleter(owner, name string) files.ExternalDeleter {
 	// U2 统一取卷入口（本地卷同样可删——统一键空间）。
-	fsys, ok := a.VolumeView(name, registry.ViewUser)
+	fsys, ok := a.VolumeViewFor(owner, name, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil
 	}
-	v, vok := a.ByName(name)
+	v, vok := a.ByNameFor(owner, name)
 	if !vok {
 		return nil
 	}

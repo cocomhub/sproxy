@@ -136,7 +136,7 @@ func attachOne(ctx context.Context, set *registry.Set, d Decl, all []Decl, opt A
 // 封装卷用 `Set.AddExternalVolume`（元数据与句柄一次性登记）。两者共用本函数，保证
 // 「源视图取法 + 容量记账接法」不出现第二套口径。
 func BuildBackend(ctx context.Context, set *registry.Set, d Decl, v volume.Volume, opt AttachOptions) (registry.ExternalBackend, error) {
-	src, serr := SourceFS(set, d)
+	src, serr := SourceFSFor(set, v.Owner, d)
 	if serr != nil {
 		return nil, serr
 	}
@@ -147,7 +147,7 @@ func BuildBackend(ctx context.Context, set *registry.Set, d Decl, v volume.Volum
 	// 容量记账：封装卷池在装配期/运行期已挂到有效源卷池之下（继承语义），此处把后端包上
 	// CapacityFS ⇒ `max_bytes` 与用量统计真实生效（写入按声明大小预留/结算；卷层实现
 	// TrueUsageReporter 时真值优先，见 pkg/volume/capacity/trueusage.go）。
-	pool := set.Pool(d.Vol)
+	pool := set.PoolFor(v.Owner, d.Vol)
 	if pool == nil {
 		return be, nil
 	}
@@ -209,19 +209,29 @@ func BuildBackend(ctx context.Context, set *registry.Set, d Decl, v volume.Volum
 //   - 其它外部源（baidupcs/s3/…）：后端 FS 的**未封印**视图（封印层由装配层在
 //     applyEnclosureSeals 中套在该后端的 FS 上；此处只剥封印层 ⇒ 特权）。
 func SourceFS(set *registry.Set, d Decl) (syncpkg.FS, error) {
-	v, ok := set.ByName(d.Source)
+	v, ok := volume.FindUniqueVolumeByName(set.All(), d.Source)
 	if !ok {
 		return nil, fmt.Errorf("enclosure: 源卷 %q 不存在（卷 %q）", d.Source, d.Vol)
 	}
+	return SourceFSFor(set, v.Owner, d)
+}
+
+// SourceFSFor 按 owner 命名空间解析源卷并取其特权视图。
+func SourceFSFor(set *registry.Set, owner string, d Decl) (syncpkg.FS, error) {
+	v, ok := set.ByNameFor(owner, d.Source)
+	if !ok {
+		return nil, fmt.Errorf("enclosure: 源卷 %q 不存在（卷 %q）", d.Source, d.Vol)
+	}
+	actualOwner := v.Owner
 	if v.Type == "" || v.Type == volume.TypeLocal {
-		rt := set.Root(d.Source)
+		rt := set.RootFor(actualOwner, d.Source)
 		if rt == nil {
 			return nil, fmt.Errorf("enclosure: 源卷 %q 根未打开（卷 %q）", d.Source, d.Vol)
 		}
 		return syncpkg.NewLocalFS(rt.AbsPath(), nil), nil
 	}
 	if IsDeclared(v) {
-		be := set.External(d.Source)
+		be := set.ExternalFor(actualOwner, d.Source)
 		if be == nil {
 			return nil, fmt.Errorf("enclosure: 内层封装卷 %q 后端未装配（卷 %q；装配顺序应为源在前）", d.Source, d.Vol)
 		}
@@ -230,7 +240,7 @@ func SourceFS(set *registry.Set, d Decl) (syncpkg.FS, error) {
 	// 其它外部/远端源（s3/baidupcs/pikpak/cluster/secretdata/…）：封印（若装配层已为该源卷
 	// 注入，见 applyEnclosureSeals 对 acc.external 的包装）位于 FS 装饰器链上 ⇒ 取**未封印**
 	// 特权视图（只剥封印层，配额/可信装饰器保留）；封装自身读写被判区间不受封印影响。
-	be := set.External(d.Source)
+	be := set.ExternalFor(actualOwner, d.Source)
 	if be == nil {
 		return nil, fmt.Errorf("enclosure: 源卷 %q 后端未装配（卷 %q；装配顺序应为源在前）", d.Source, d.Vol)
 	}

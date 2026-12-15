@@ -68,8 +68,8 @@ func (s *Service) s3ListBuckets(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListAllMyBucketsResult><Owner><ID>sproxy</ID><DisplayName>sproxy</DisplayName></Owner><Buckets>`)
 	if s.d.Volumes != nil {
 		for _, v := range volume.AllowedVolumes(s.d.Volumes.All(), owner) {
-			// 只列本地卷（`HasLocalRoot` = 本地根形态；外部卷无 user 桶语义不列）。
-			if s.d.Volumes.HasLocalRoot(v.Name) {
+			// 只列本地卷（`HasLocalRootFor` = 本地根形态；外部卷无 user 桶语义不列）。
+			if s.d.Volumes.HasLocalRootFor(owner, v.Name) {
 				fmt.Fprintf(&b, `<Bucket><Name>%s</Name><CreationDate>%s</CreationDate></Bucket>`,
 					XMLEscapeText(v.Name), time.Now().UTC().Format(time.RFC3339))
 			}
@@ -201,7 +201,7 @@ func (s *Service) s3ResolveBucket(r *http.Request, key string) (string, *http.Re
 	if vol == "" {
 		return key, r
 	}
-	if _, exist := s.d.Volumes.ByName(vol); !exist {
+	if !volume.VolumeNameExists(s.d.Volumes.All(), vol) {
 		return key, r
 	}
 	return rest, r.WithContext(s.d.WithAuditVolume(WithBucket(r.Context(), vol), vol))
@@ -654,18 +654,13 @@ type s3BucketCtxKey struct{}
 // s3TenantFor 按 ctx 中 bucket 卷名解析租户；无 bucket → 默认卷。
 func (s *Service) TenantFor(owner string, r *http.Request) *storage.Tenant {
 	if vol, _ := r.Context().Value(s3BucketCtxKey{}).(string); vol != "" && s.d.Volumes != nil {
-		if v, ok := s.d.Volumes.ByName(vol); ok && !v.Authorize(owner) {
-			// 命名桶存在但 ACL 拒绝：**不得回落到默认卷**（否则同一请求会以默认卷语义继续
+		v, ok := s.d.Volumes.ByNameFor(owner, vol)
+		if !ok || !v.Authorize(owner) {
+			// 命名桶不可见/ACL 拒绝：**不得回落到默认卷**（否则同一请求会以默认卷语义继续
 			// 读写，语义漂移且仍是越权面）——返回 nil 由调用方按「卷不可用」fail-closed。
 			return nil
 		}
-		if v, ok := s.d.Volumes.ByName(vol); ok && v.Authorize(owner) {
-			// ACL 校验（评审 P2）：此前只按名解析卷——卷配置受限 ACL（allow/deny 名单）时，
-			// 未授权 owner 仍可经 `/s3/<卷名>/<key>` 读写删该卷（限定自身 owner 前缀，不跨
-			// owner）并消耗其共享容量；与同面 s3ListBuckets（AllowedVolumes）、DAV（Authorize）、
-			// 外部卷读（external_source）口径不一致。此处收口后命名桶自然 404（bucket ctx 不注入）。
-			return s.d.Volumes.Tenant(vol, owner, s.d.Logger)
-		}
+		return s.d.Volumes.Tenant(vol, owner, s.d.Logger)
 	}
 	return s.d.TenantFor(owner)
 }

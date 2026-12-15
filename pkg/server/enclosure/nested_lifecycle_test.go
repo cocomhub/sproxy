@@ -225,7 +225,7 @@ func TestApplyEnclosureSealsFor_InjectsAndClears(t *testing.T) {
 		ReadMode: storage.SealHidden,
 	}}
 
-	if err := applyEnclosureSealsFor(set, decls, "main"); err != nil {
+	if err := applyEnclosureSealsFor(set, decls, "", "main"); err != nil {
 		t.Fatalf("注入封印: %v", err)
 	}
 	if root.SealAt("vault/x.bin") == nil {
@@ -235,7 +235,7 @@ func TestApplyEnclosureSealsFor_InjectsAndClears(t *testing.T) {
 		t.Fatal("区间外不应被封印")
 	}
 
-	if err := applyEnclosureSealsFor(set, nil, "main"); err != nil {
+	if err := applyEnclosureSealsFor(set, nil, "", "main"); err != nil {
 		t.Fatalf("清空封印: %v", err)
 	}
 	if root.SealAt("vault/x.bin") != nil {
@@ -254,10 +254,10 @@ func TestApplyEnclosureSealsFor_MissingBase(t *testing.T) {
 		Vol: "enc", Source: "ghost", Path: "vault", Wrapper: "secretdata",
 		ReadMode: storage.SealHidden,
 	}}
-	if err := applyEnclosureSealsFor(set, decls, "ghost"); err == nil {
+	if err := applyEnclosureSealsFor(set, decls, "", "ghost"); err == nil {
 		t.Fatal("基底卷未装配且有规则应报错")
 	}
-	if err := applyEnclosureSealsFor(set, nil, "ghost"); err != nil {
+	if err := applyEnclosureSealsFor(set, nil, "", "ghost"); err != nil {
 		t.Fatalf("无规则且未装配应放行, got %v", err)
 	}
 }
@@ -278,7 +278,7 @@ func TestInheritEnclosurePool(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = root.Close() })
 	d := volenclosure.Decl{Vol: "enc", Source: "main", Path: "vault"}
-	inheritEnclosurePool(set, []volenclosure.Decl{d}, d)
+	inheritEnclosurePool(set, []volenclosure.Decl{d}, "", d)
 
 	got := set.Pool("enc")
 	if got == nil {
@@ -295,7 +295,7 @@ func TestInheritEnclosurePool_NoSourcePool(t *testing.T) {
 	dir := t.TempDir()
 	set := encTestSet(t, dir) // pools = nil
 	d := volenclosure.Decl{Vol: "enc", Source: "main", Path: "vault"}
-	inheritEnclosurePool(set, []volenclosure.Decl{d}, d)
+	inheritEnclosurePool(set, []volenclosure.Decl{d}, "", d)
 	if set.Pool("enc") != nil {
 		t.Fatal("源卷无池时不应登记新池")
 	}

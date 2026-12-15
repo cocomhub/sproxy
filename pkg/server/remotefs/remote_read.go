@@ -178,7 +178,7 @@ func (rh *remoteReadHandler) authorize(w http.ResponseWriter, r *http.Request) (
 		// 回 500 而非 404。此处不存在任何卷，故回 500 不泄露对象存在性。
 		return deny(http.StatusInternalServerError, AuditResultError, "卷集合未装配")
 	}
-	vol, ok := rh.d.Volumes.ByName(volName)
+	vol, ok := volume.FindUniqueVolumeByName(rh.d.Volumes.All(), volName)
 	if !ok {
 		return deny(http.StatusNotFound, AuditResultDenied, "卷不存在")
 	}

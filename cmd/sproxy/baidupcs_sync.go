@@ -68,7 +68,7 @@ func setupBaidupcsFSFactory(exec *syncexec.Executor, set *registry.Set, log *slo
 		log = slog.Default()
 	}
 	exec.SetBaidupcsFSFactory(func(ctx context.Context, remote syncmgr.RemoteConfig, owner string) (syncpkg.FS, func(), error) {
-		be := set.External(remote.Volume)
+		be := set.ExternalFor(owner, remote.Volume)
 		if be == nil {
 			return nil, nil, fmt.Errorf("remote %q: baidupcs 卷 %q 未装配（volumes[] 需含 type=baidupcs 且 name 匹配）", remote.Name, remote.Volume)
 		}

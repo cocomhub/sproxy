@@ -147,6 +147,12 @@ func externalBackend(d Deps, volumeName string) registry.ExternalBackend {
 	if set == nil {
 		return nil
 	}
-	var _ volume.Volume // 保持 volume 依赖（VolSet 返回 *registry.Set，无需额外断言）
-	return set.External(volumeName)
+	if be := set.ExternalFor("", volumeName); be != nil {
+		return be
+	}
+	v, ok := volume.FindUniqueVolumeByName(set.All(), volumeName)
+	if ok {
+		return set.ExternalFor(v.Owner, volumeName)
+	}
+	return nil
 }

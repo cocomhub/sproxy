@@ -754,16 +754,16 @@ func TestFilesVolumeSet_ExternalCapabilityRouting(t *testing.T) {
 	}
 	a := filesVolumeSet{Set: h.volSet, sinkHost: h}
 
-	if a.ExternalDeleter("ext") == nil {
+	if a.ExternalDeleter("", "ext") == nil {
 		t.Fatal("外部卷应解析出删除能力")
 	}
-	if a.ExternalDeleter("main") == nil {
+	if a.ExternalDeleter("", "main") == nil {
 		t.Fatal("本地卷同样应有统一删除能力（U2）")
 	}
-	if a.ExternalDeleter("nope") != nil {
+	if a.ExternalDeleter("", "nope") != nil {
 		t.Fatal("未知卷应返回 nil")
 	}
-	if got := (filesVolumeSet{Set: h.volSet}).ExternalDeleter("ext"); got == nil {
+	if got := (filesVolumeSet{Set: h.volSet}).ExternalDeleter("", "ext"); got == nil {
 		t.Fatal("无 sinkHost 不影响删除能力解析")
 	}
 	if a.ExternalSink("alice", "ext") == nil {

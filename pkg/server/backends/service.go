@@ -28,8 +28,8 @@ type Deps struct {
 	VolSet func() *registry.Set
 	// FileService 返回文件服务（nil = 未装配）。
 	FileService func() *files.Service
-	// EnclosureSealedAt 检查封装卷是否已封印（nil = 无封装卷，恒不封印）。
-	EnclosureSealedAt func(volName, rootRel string) error
+	// EnclosureSealedAt 按 owner 检查封装卷是否已封印（nil = 无封装卷，恒不封印）。
+	EnclosureSealedAt func(owner, volName, rootRel string) error
 	// CacheInvalidatePresignTarget 失效 presign 目标的缓存（nil = 不失效）。
 	CacheInvalidatePresignTarget func(name, owner, path string)
 	// Audit 记录业务审计（nil = 不记）。
@@ -57,11 +57,11 @@ func (s *Service) fileService() *files.Service {
 	return s.d.FileService()
 }
 
-func (s *Service) enclosureSealedAt(volName, rootRel string) error {
+func (s *Service) enclosureSealedAt(owner, volName, rootRel string) error {
 	if s.d.EnclosureSealedAt == nil {
 		return nil
 	}
-	return s.d.EnclosureSealedAt(volName, rootRel)
+	return s.d.EnclosureSealedAt(owner, volName, rootRel)
 }
 
 func (s *Service) audit(ctx context.Context, action, objectType, object, result, detail string) {

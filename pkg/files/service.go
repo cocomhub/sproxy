@@ -276,7 +276,7 @@ type VolumeTypeClassifier interface {
 // 未知卷名/非外部卷（本地卷）→ nil。files 域在删除路径用类型断言探测——
 // 断言失败 = 未提供外部删除能力，delete 走既有本地卷路径（零回归）。
 type ExternalVolumeDeleter interface {
-	ExternalDeleter(name string) ExternalDeleter
+	ExternalDeleter(owner, name string) ExternalDeleter
 }
 
 // ExternalSinkSource 是 VolumeSet 的**可选扩展**：按卷名返回外部卷**写入面**（UploadSink）。

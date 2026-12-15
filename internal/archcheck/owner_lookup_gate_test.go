@@ -3,7 +3,7 @@
 
 // owner_lookup_gate_test.go 是用户维度卷命名空间的**扫描门禁**（R85）：
 // 禁止在服务端装配/业务代码中新增「无 owner 的按名查卷」调用点
-// （`volSet.ByName(...)` / `volSet.External(...)` / `set().ByName(...)` / `set().External(...)`）。
+// （任意 `*.ByName(...)` / `*.External(...)` 调用；注释行不计）。
 //
 // 为什么：用户维度命名空间下不同 owner 可拥有同名用户卷，无 owner 的按名查询在重名时
 // 必须 fail-closed（返回不存在），新增调用点会静默让对应功能在重名场景不可用或误判。
@@ -23,7 +23,7 @@ import (
 // ownerLookupBudget 是存量非 owner-scoped 查询点上限（只减不增）。
 const ownerLookupBudget = 0
 
-var ownerLookupPattern = regexp.MustCompile(`\.(volSet|set\(\))\.(ByName|External)\(`)
+var ownerLookupPattern = regexp.MustCompile(`\.(ByName|External)\(`)
 
 func TestOwnerScopedVolumeLookupRatchet(t *testing.T) {
 	t.Parallel()
@@ -52,6 +52,9 @@ func TestOwnerScopedVolumeLookupRatchet(t *testing.T) {
 			scanned++
 			rel, _ := filepath.Rel(root, path)
 			for i, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "//") {
+					continue
+				}
 				if ownerLookupPattern.MatchString(line) {
 					violations = append(violations, rel+":"+itoa(i+1))
 				}
