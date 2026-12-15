@@ -97,7 +97,7 @@ func TestApplyTaskAction_RetryTransferKeepsArtifact(t *testing.T) {
 	sm := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
 	lfs := syncpkg.NewLocalFS(root, testLogger())
 	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	task, err := mgr.CreateTask("url", "https://example.com/s/EXAMPLE-ACTION-1", "a.mp4", 1024, "",
 		TaskParams{Save: true, Transfer: &TransferSpec{Volume: "v", Path: "a/a.mp4"}})
 	if err != nil {
@@ -318,8 +318,8 @@ func TestCreateTask_RejectsInvalidTransferPath(t *testing.T) {
 	vol := volume.Volume{Name: "main", Type: "local",
 		ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"": {}}}}
 	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig(), CloudManagerOptions{
-		TransferFSFor: func(string) (syncpkg.FS, string) { return syncpkg.NewLocalFS(root, testLogger()), "local" },
-		VolumeFor:     func(string) (volume.Volume, bool) { return vol, true },
+		TransferFSFor: func(string, string) (syncpkg.FS, string) { return syncpkg.NewLocalFS(root, testLogger()), "local" },
+		VolumeFor:     func(string, string) (volume.Volume, bool) { return vol, true },
 	})
 	for _, bad := range []string{"../escape.bin", "/abs.bin", "a/../../b.bin"} {
 		if _, err := mgr.CreateTask("url", "https://example.com/s/EXAMPLE-PATH-1", "x.bin", 10, "",
@@ -392,7 +392,7 @@ func TestApplyTaskAction_RetryTransferOverwriteSetsFlag(t *testing.T) {
 	sm := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
 	lfs := syncpkg.NewLocalFS(root, testLogger())
 	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	task, err := mgr.CreateTask("url", "https://example.com/s/EXAMPLE-OW-1", "ow.bin", 1024, "",
 		TaskParams{Save: true, Transfer: &TransferSpec{Volume: "v", Path: "ow/out.bin"}})
 	if err != nil {

@@ -243,7 +243,7 @@ func (m *CloudDownloadManager) transferTargetExists(t *CloudTask) bool {
 	if t == nil || t.Transfer == nil {
 		return false
 	}
-	tfs, _ := m.transferFS(t.Transfer.Volume)
+	tfs, _ := m.transferFS(t.Owner, t.Transfer.Volume)
 	if tfs == nil {
 		return false
 	}

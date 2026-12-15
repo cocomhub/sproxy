@@ -75,7 +75,7 @@ func TestCreateTask_ResubmitTerminal_SemanticsDifferCreatesNew(t *testing.T) {
 	root2 := t.TempDir()
 	sm2 := capacity.NewStorageManager(filepath.Join(root2, "cap"), 16<<20, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, root2, sm2, resubmitTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	const url = "https://example.com/s/EXAMPLE-RESUBMIT-2"
 
 	first, err := mgr.CreateTask("url", url, "a.mp4", 1024, "",
@@ -105,7 +105,7 @@ func TestCreateTask_ResubmitCompletedIdempotent(t *testing.T) {
 	lfs := syncpkg.NewLocalFS(root, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	sm3 := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm3, resubmitTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	const url = "https://example.com/s/EXAMPLE-RESUBMIT-3"
 	params := TaskParams{Save: true, Transfer: &TransferSpec{Volume: "v", Path: "x/a.mp4"}}
 

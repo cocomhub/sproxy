@@ -657,8 +657,8 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 		// 防「一处可信卷、一处裸卷」的解析漂移。未装卷 → nil（转存请求 fail-closed）。
 		// 共享卷 owner 前缀隔离由 volume.ResolveLocation 唯一入口承担（见 VolumeFor）；
 		// 远程性由目标 FS 自述（syncpkg.LocalVolume）。
-		TransferFSFor: func(volumeName string) (syncpkg.FS, string) {
-			fsys, scheme, _, ok := h.externalVolumeTransferFS("", volumeName)
+		TransferFSFor: func(owner, volumeName string) (syncpkg.FS, string) {
+			fsys, scheme, _, ok := h.externalVolumeTransferFS(owner, volumeName)
 			if fsys == nil {
 				return nil, ""
 			}
@@ -675,11 +675,11 @@ func (h *Handlers) initStorageManagers(vs *registry.Set, cfg *Config, log *slog.
 		RecordBypassWrite: h.recordBypassWrite,
 		// VolumePoolChargeFor（R16 P1 修复②/③）：本地卷转存产物的卷级容量池结算/探测
 		// ——本地卷 rootfs 无 CapacityFS，卷池权威在路由层 Pool。外部卷不经此（已记）。
-		VolumePoolChargeFor: vs.Pool,
+		VolumePoolChargeFor: vs.PoolFor,
 		// VolumeFor：转存键空间经 volume.ResolveLocation 计算（权限门/路径安全/共享前缀
 		// 由 volume 唯一入口承担，用户裁定 2026-10-05）——装配层提供 vs.ByName 解析。
-		VolumeFor: func(volumeName string) (volume.Volume, bool) {
-			return volume.FindUniqueVolumeByName(vs.All(), volumeName)
+		VolumeFor: func(owner, volumeName string) (volume.Volume, bool) {
+			return vs.ByNameFor(owner, volumeName)
 		},
 		// TargetQuotaScopeFor：转存产物所在的 owner 配额 Scope（**与删除侧释放、HTTP 上传路由
 		// 预留同一解析器** h.quotaScopeFor ⇒ 同一账本对象）。转存写成功后据此结算（遗留②

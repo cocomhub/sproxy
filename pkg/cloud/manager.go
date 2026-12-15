@@ -368,10 +368,10 @@ type CloudDownloadManager struct {
 	dl          downloader.Downloader
 	// transferFSFor 解析转存目标卷 (FS, scheme, shared)（编排层注入；nil = 转存不可用）。
 	// 远程性不在此返回（由 FS 自述 syncpkg.LocalVolume，transfer.go 查询）。
-	transferFSFor func(volume string) (syncpkg.FS, string)
+	transferFSFor func(owner, volume string) (syncpkg.FS, string)
 	// volumeFor 解析转存目标卷的 volume.Volume（供 ResolveLocation 键空间计算）。
 	// 装配层注入 vs.ByName；nil = 转存不可用（与 transferFSFor 同门）。
-	volumeFor func(volume string) (volume.Volume, bool)
+	volumeFor func(owner, volume string) (volume.Volume, bool)
 	// targetScopeFor 解析转存产物所在的 owner 配额 Scope（见 CloudManagerOptions 同名选项）。
 	targetScopeFor func(owner, userBucketRel string) *quota.Scope
 	// recordBypassWrite 登记旁路写产物的**派生状态**（checksum 台账 + 搜索索引）——转存
@@ -381,7 +381,7 @@ type CloudDownloadManager struct {
 	// volumePoolChargeFor 解析转存目标**本地卷**的卷级容量池（R16 P1：本地卷 rootfs 无
 	// CapacityFS，卷池权威在路由层 Pool；装配层注入 h.volSet.Pool）。nil = 不结算本地卷
 	// 卷池（零回归）。外部卷不经此（CapacityFS 层已记）。
-	volumePoolChargeFor func(volName string) *quota.Pool
+	volumePoolChargeFor func(owner, volName string) *quota.Pool
 	// targetPhysChargeFor 测量转存目标对象的记账字节（与删除侧同一测量函数；见同名选项）。
 	targetPhysChargeFor func(volume, owner, remotePath string) (int64, bool)
 	// stagingQuotaFor 返回 owner 的本地 staging 配额钩子（装配层注入；nil = 无独立
@@ -523,7 +523,7 @@ type CloudManagerOptions struct {
 	// ResolveURL 解析的转存 URL。**注意**：历史第三个返回值「是否共享」已删除（m5，第 7 轮
 	// MINOR）——共享卷的 owner 前缀隔离现由 `volume.ResolveLocation` 唯一入口承担，
 	// 该值在转存路径上从未被消费（死值）。
-	TransferFSFor func(volume string) (syncpkg.FS, string)
+	TransferFSFor func(owner, volume string) (syncpkg.FS, string)
 	// StagingQuotaFor 返回 owner 的本地 staging 配额钩子（用户裁定 2026-10-10：外部卷
 	// 转存写本地暂存统一过独立 staging 配额——防本地磁盘打满；转存目标 FS 未实现
 	// StagingQuotaExempt/StagingQuotaCapable 时包 StagingQuotaGateFS 强制预留）。
@@ -538,7 +538,7 @@ type CloudManagerOptions struct {
 	// VolumeFor 解析转存目标卷的 volume.Volume（用于 ResolveLocation 键空间计算——
 	// 权限门/路径安全/共享前缀由 volume 唯一入口承担）。装配层注入 vs.ByName；
 	// nil = 转存不可用（与 TransferFSFor 同门）。
-	VolumeFor func(volume string) (volume.Volume, bool)
+	VolumeFor func(owner, volume string) (volume.Volume, bool)
 	// RecordBypassWrite 登记转存产物的派生状态（checksum 台账 + 搜索索引）：转存写目标卷
 	// user 桶不经写内核 ⇒ 不登记则 list 缺条目 / checksum 空（R16）。装配层注入
 	// `h.fileService().RecordBypassWrite`；nil = 跳过（零回归）。
@@ -547,7 +547,7 @@ type CloudManagerOptions struct {
 	// 本地卷 rootfs 无 ReserveSpace/CapacityFS ⇒ 卷池漏记 + 删除幻影释放。装配层注入
 	// `h.volSet.Pool`；nil = 不结算（零回归）。**只对本地卷**生效（外部卷 CapacityFS 已记，
 	// 双记会重复占用）。
-	VolumePoolChargeFor func(volName string) *quota.Pool
+	VolumePoolChargeFor func(owner, volName string) *quota.Pool
 	// TargetQuotaScopeFor 返回转存**产物所在**的 owner 配额 Scope：键空间为「用户桶相对路径」
 	// （`user/<rel>`，与 HTTP 上传路由的预留/结算、删除侧的释放是**同一个解析器**——装配层
 	// 注入 Handlers.quotaScopeFor / files.Runtime.ScopeFor）。转存写成功后按它结算（见

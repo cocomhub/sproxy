@@ -110,7 +110,7 @@ func TestSnapshot_IsolatedFromLiveMutation(t *testing.T) {
 	sm := capacity.NewStorageManager(filepath.Join(root, "cap"), 16<<20, nil, testLogger())
 	lfs := syncpkg.NewLocalFS(root, testLogger())
 	mgr, _ := newCloudTestManager(t, root, sm, actionsTestConfig(),
-		CloudManagerOptions{TransferFSFor: func(string) (syncpkg.FS, string) { return lfs, "local" }})
+		CloudManagerOptions{TransferFSFor: func(string, string) (syncpkg.FS, string) { return lfs, "local" }})
 	task, err := mgr.CreateTask("url", "https://example.com/s/EXAMPLE-SNAP-1", "s.bin", 1024, "",
 		TaskParams{Save: true, Transfer: &TransferSpec{Volume: "v", Path: "p/x.bin"}})
 	if err != nil {

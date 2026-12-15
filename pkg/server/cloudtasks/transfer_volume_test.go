@@ -659,7 +659,7 @@ func TestSettleVolumePoolCharge(t *testing.T) {
 		t.Parallel()
 		env := newTransferEnv(t)
 		env.vols.local = true
-		env.svc.settleVolumePoolCharge("vault", 10, 25)
+		env.svc.settleVolumePoolCharge("", "vault", 10, 25)
 		if env.pool.Usage() != 15 {
 			t.Fatalf("卷池 = %d，want 15（差分结算）", env.pool.Usage())
 		}
@@ -668,7 +668,7 @@ func TestSettleVolumePoolCharge(t *testing.T) {
 	t.Run("external volume skipped", func(t *testing.T) {
 		t.Parallel()
 		env := newTransferEnv(t)
-		env.svc.settleVolumePoolCharge("vault", 10, 25)
+		env.svc.settleVolumePoolCharge("", "vault", 10, 25)
 		if env.pool.Usage() != 0 {
 			t.Fatalf("外部卷不得结算卷池，got %d", env.pool.Usage())
 		}
@@ -678,13 +678,13 @@ func TestSettleVolumePoolCharge(t *testing.T) {
 		t.Parallel()
 		env := newTransferEnv(t)
 		env.vols.local = true
-		env.svc.settleVolumePoolCharge("vault", 25, 10)
-		env.svc.settleVolumePoolCharge("vault", 0, 0)
+		env.svc.settleVolumePoolCharge("", "vault", 25, 10)
+		env.svc.settleVolumePoolCharge("", "vault", 0, 0)
 		if env.pool.Usage() != 0 {
 			t.Fatalf("收缩/零增长不得记账，got %d", env.pool.Usage())
 		}
 		env.vols.pool = nil
-		env.svc.settleVolumePoolCharge("vault", 0, 5) // 池缺失不 panic
+		env.svc.settleVolumePoolCharge("", "vault", 0, 5) // 池缺失不 panic
 	})
 }
 

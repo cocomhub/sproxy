@@ -148,7 +148,7 @@ func (s *Service) DeleteGroupArchive(owner, archiveFile string) error {
 	if volName == "" || fsKey == "" {
 		return fmt.Errorf("归档 URL %q 缺少卷/路径", archiveFile)
 	}
-	fs, _, _, ok := s.deps.Volumes.TransferFS(volName)
+	fs, _, _, ok := s.deps.Volumes.TransferFS(owner, volName)
 	if !ok {
 		return fmt.Errorf("归档目标卷 %q 未装配", volName)
 	}
@@ -166,8 +166,8 @@ func (s *Service) DeleteGroupArchive(owner, archiveFile string) error {
 		}
 		// **卷级容量释放**（独立复审 Important-1）：本地卷产物写侧已补卷池 Adjust ⇒
 		// 删除侧同源释放（pool.ReleaseCommitted）。外部卷（CapacityFS 层已记）不双扣。
-		if s.deps.Volumes.IsLocal(volName) {
-			if pool := s.deps.Volumes.LocalPool(volName); pool != nil {
+		if s.deps.Volumes.IsLocal(owner, volName) {
+			if pool := s.deps.Volumes.LocalPool(owner, volName); pool != nil {
 				pool.ReleaseCommitted(charge)
 			}
 		}
@@ -183,7 +183,7 @@ func (s *Service) DeleteGroupArchive(owner, archiveFile string) error {
 //
 // 这样本地卷不再重复 upsert（省一次整表 COW 克隆），也不会为「卷内并不存在的路径」造幽灵条目。
 func (s *Service) RecordBypassWrite(owner, rel string, size int64, checksum, volume string, root *storage.Root) {
-	if s.deps.Volumes.IsLocal(volume) {
+	if s.deps.Volumes.IsLocal(owner, volume) {
 		s.deps.Targets.RecordBypassChecksum(owner, rel, checksum, volume)
 		return
 	}
@@ -220,7 +220,7 @@ func (s *Service) archiveToVolume(
 	// 目标卷解析（可信卷写视图；未装/元数据不可解析 → fail-closed）。
 	// U3：本地卷现也可作转存目标（`Volumes.TransferFS` 走 `VolumeView`，
 	// 本地卷返回 Guard(Wrap(NewRootFS))——trusted 对本地启用）；scheme 空按 local 归一。
-	fs, scheme, vol, ok := s.deps.Volumes.TransferFS(t.TargetVolume)
+	fs, scheme, vol, ok := s.deps.Volumes.TransferFS(t.Owner, t.TargetVolume)
 	if !ok {
 		s.writeJSON(w, CloudArchiveResult{Success: false, Message: "target volume not assembled"}, http.StatusNotFound)
 		return
@@ -320,7 +320,7 @@ func (s *Service) archiveToVolume(
 	// **卷级容量记账**（独立复审 Important-1，2026-10-28）：本地卷 rootfs 无 ReserveSpace
 	// ⇒ 转存写不经 CapacityFS ⇒ 卷池漏记 ⇒ 长期漂移。按与 owner Scope **同源**的实测差分
 	// 结算卷池（同一 `archiveTargetCharge` 测量）。外部卷（CapacityFS 层已记）不双记。
-	s.settleVolumePoolCharge(t.TargetVolume, chargeBefore, chargeAfter)
+	s.settleVolumePoolCharge(t.Owner, t.TargetVolume, chargeBefore, chargeAfter)
 	// **派生状态登记**（R16 缺陷族修复 B）：归档转存产物写目标卷 user 桶不经 pkg/files 写内核
 	// ⇒ 需显式登记 checksum 台账 + 搜索索引（checksum 从可信卷 meta sidecar 读；仅本地卷目标
 	// ——外部卷 list 走卷视图，checksum 由卷自报 `sync.Entry.Checksum` 透传）。
@@ -434,7 +434,7 @@ func (s *Service) recordArchiveTransferAudit(ctx context.Context, t ArchiveVolum
 // recordArchiveBypassState 归档转存（本地卷目标）的派生状态登记（R16 缺陷族修复 B）。
 // V4：索引改由 `storage.Root` 事件自动维护 ⇒ 这里只补 checksum 台账。
 func (s *Service) recordArchiveBypassState(t ArchiveVolumeTransfer, fs syncpkg.FS, rel string, size int64) {
-	if !s.deps.Volumes.IsLocal(t.TargetVolume) {
+	if !s.deps.Volumes.IsLocal(t.Owner, t.TargetVolume) {
 		return
 	}
 	cs := ""
@@ -459,11 +459,11 @@ func (s *Service) recordArchiveBypassState(t ArchiveVolumeTransfer, fs syncpkg.F
 
 // settleVolumePoolCharge 把归档转存产物计入**本地卷**的卷级容量池（差分；外部卷跳过——
 // 其卷级记账在 FS 层 CapacityFS，双记会重复占用）。
-func (s *Service) settleVolumePoolCharge(volName string, before, after int64) {
-	if !s.deps.Volumes.IsLocal(volName) || after <= before {
+func (s *Service) settleVolumePoolCharge(owner, volName string, before, after int64) {
+	if !s.deps.Volumes.IsLocal(owner, volName) || after <= before {
 		return
 	}
-	if pool := s.deps.Volumes.LocalPool(volName); pool != nil {
+	if pool := s.deps.Volumes.LocalPool(owner, volName); pool != nil {
 		pool.Adjust(before, after)
 	}
 }
@@ -477,7 +477,7 @@ func (s *Service) archiveTargetCharge(volName, owner, fsRel, userRel string) int
 	if n, ok := s.deps.Volumes.PhysFootprint(volName, owner, userRel); ok && n > 0 {
 		return n
 	}
-	fs, _, _, ok := s.deps.Volumes.TransferFS(volName)
+	fs, _, _, ok := s.deps.Volumes.TransferFS(owner, volName)
 	if !ok || fs == nil {
 		return 0
 	}

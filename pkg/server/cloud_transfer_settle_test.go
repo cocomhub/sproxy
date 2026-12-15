@@ -67,15 +67,15 @@ func newSettleCloudManager(t *testing.T, h *Handlers, sm *capacity.StorageManage
 		QuotaFor: []cloud.QuotaResolver{func(owner string) *quota.Scope {
 			return h.quotaBucketFor(owner, "cloud") // 下载暂存桶（与结算账本不同桶，互不干扰）
 		}},
-		TransferFSFor: func(volumeName string) (syncpkg.FS, string) {
-			fsys, scheme, _, ok := h.externalVolumeTransferFS("", volumeName)
+		TransferFSFor: func(owner, volumeName string) (syncpkg.FS, string) {
+			fsys, scheme, _, ok := h.externalVolumeTransferFS(owner, volumeName)
 			if fsys == nil || !ok {
 				return nil, ""
 			}
 			return fsys, scheme
 		},
-		VolumeFor: func(volumeName string) (volume.Volume, bool) {
-			return h.volSet.ByName(volumeName)
+		VolumeFor: func(owner, volumeName string) (volume.Volume, bool) {
+			return h.volSet.ByNameFor(owner, volumeName)
 		},
 		TargetQuotaScopeFor: h.quotaScopeFor,
 		TargetPhysChargeFor: func(volumeName, owner, remotePath string) (int64, bool) {

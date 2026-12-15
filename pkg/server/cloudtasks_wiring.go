@@ -177,19 +177,19 @@ func (a *cloudTasksAdapter) Allowed(owner, name string) bool {
 	return a.h.volumeAllowedFor(owner, name)
 }
 
-func (a *cloudTasksAdapter) TransferFS(name string) (syncpkg.FS, string, volume.Volume, bool) {
-	return a.h.externalVolumeTransferFS("", name)
+func (a *cloudTasksAdapter) TransferFS(owner, name string) (syncpkg.FS, string, volume.Volume, bool) {
+	return a.h.externalVolumeTransferFS(owner, name)
 }
 
-func (a *cloudTasksAdapter) IsLocal(name string) bool {
-	return a.h.volSet != nil && a.h.volSet.HasLocalRoot(name)
+func (a *cloudTasksAdapter) IsLocal(owner, name string) bool {
+	return a.h.volSet != nil && a.h.volSet.HasLocalRootFor(owner, name)
 }
 
-func (a *cloudTasksAdapter) LocalPool(name string) *quota.Pool {
+func (a *cloudTasksAdapter) LocalPool(owner, name string) *quota.Pool {
 	if a.h.volSet == nil {
 		return nil
 	}
-	return a.h.volSet.Pool(name)
+	return a.h.volSet.PoolFor(owner, name)
 }
 
 func (a *cloudTasksAdapter) PhysFootprint(name, owner, userRel string) (int64, bool) {

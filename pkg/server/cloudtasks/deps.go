@@ -107,9 +107,9 @@ type Tenants interface {
 // Volumes 是卷 ACL、转存目标 FS 与物理足迹的唯一查询面（覆设计文档 §5.4）。
 type Volumes interface {
 	Allowed(owner, volume string) bool
-	TransferFS(volume string) (fs sync.FS, scheme string, vol volume.Volume, ok bool)
-	IsLocal(volume string) bool
-	LocalPool(volume string) *quota.Pool
+	TransferFS(owner, volume string) (fs sync.FS, scheme string, vol volume.Volume, ok bool)
+	IsLocal(owner, volume string) bool
+	LocalPool(owner, volume string) *quota.Pool
 	PhysFootprint(volume, owner, userRel string) (int64, bool)
 }
 

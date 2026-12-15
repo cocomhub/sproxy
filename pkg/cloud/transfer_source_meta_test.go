@@ -115,8 +115,8 @@ func TestCreateTask_TransferTargetPreExisting_AllowsCreate(t *testing.T) {
 	fs.files["anonymous/user/pre/exist.mp4"] = []byte("existing content")
 	sm := capacity.NewStorageManager(t.TempDir(), 0, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm, &CloudDownloadConfig{MaxConcurrent: 3, TaskTTL: time.Hour})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) { return fs, "secretdata" }
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) { return fs, "secretdata" }
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{Name: vol, Type: "secretdata", ACL: volume.ACL{Mode: volume.ModeDeny}}, true
 	}
 	t.Cleanup(mgr.Close)
@@ -183,8 +183,8 @@ func TestCreateTask_PersistsMetaExtra(t *testing.T) {
 	t.Parallel()
 	sm := capacity.NewStorageManager(t.TempDir(), 0, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm, &CloudDownloadConfig{MaxConcurrent: 3, TaskTTL: time.Hour})
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) { return newMemFS(), "secretdata" }
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) { return newMemFS(), "secretdata" }
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{Name: vol, Type: "secretdata", ACL: volume.ACL{Mode: volume.ModeDeny}}, true
 	}
 	t.Cleanup(mgr.Close)

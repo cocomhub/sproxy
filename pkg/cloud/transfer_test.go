@@ -104,13 +104,13 @@ func newTransferTestMgr(t *testing.T, fsFor func(volume string) (syncpkg.FS, str
 	})
 	// 生产选项已无第三返回值（m5）：测试 helper 保留 (FS, scheme, shared) 形态（volumeFor
 	// 据此推导 ACL 语义），此处适配为 2 值。
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		fs, scheme, _ := fsFor(vol)
 		return fs, scheme
 	}
 	// VolumeFor：转存键空间经 volume.ResolveOwnerPath 计算——测试注入与 fsFor 同语义的
 	// 卷元信息（共享/独享、owner 白名单）。fsFor 返回第 3 值 shared。
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		_, _, shared := fsFor(vol)
 		// 卷 ACL 与 fsFor 的 shared 语义一致：
 		//   - shared=true → ModeDeny（共享：转存加 owner 前缀隔离，任何 owner 可访问）；
@@ -385,7 +385,7 @@ func TestCreateTask_VoidSemantics(t *testing.T) {
 	sm := capacity.NewStorageManager(t.TempDir(), 0, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm, &CloudDownloadConfig{MaxConcurrent: 3, TaskTTL: time.Hour})
 	// 转存卷 resolver：v → 可解析 FS（前置校验需卷装配 + 协议声明）
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "v" {
 			return newMemFS(), "secretdata"
 		}
@@ -418,7 +418,7 @@ func TestFailTaskWithTransfer_NoDeadlock(t *testing.T) {
 	sm := capacity.NewStorageManager(t.TempDir(), 0, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm, &CloudDownloadConfig{MaxConcurrent: 3, TaskTTL: time.Hour})
 	// 转存卷 resolver：v → 可解析 FS（前置校验需卷装配 + 协议声明）
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "v" {
 			return newMemFS(), "secretdata"
 		}
@@ -471,7 +471,7 @@ func TestCreateTask_TransferVolumePrecheck(t *testing.T) {
 	sm := capacity.NewStorageManager(t.TempDir(), 0, nil, testLogger())
 	mgr, _ := newCloudTestManager(t, t.TempDir(), sm, &CloudDownloadConfig{MaxConcurrent: 3, TaskTTL: time.Hour})
 	t.Cleanup(mgr.Close)
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "ready" {
 			return newMemFS(), "secretdata"
 		}
@@ -572,7 +572,7 @@ func TestTransferDone_PrivateVolume_NoPrefix(t *testing.T) {
 		return fs, "secretdata", false // 独享
 	})
 	// 独享卷 ACL：单 owner carol 授权（helper 默认独享卷只授 "" owner）。
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{Name: vol, Type: "secretdata",
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"carol": {}}}}, true
 	}
@@ -976,14 +976,14 @@ func TestTransferFullChain_ResolveURLRoundTrip(t *testing.T) {
 	cfg := &CloudDownloadConfig{SyncThreshold: 20 * 1024 * 1024, MaxConcurrent: 3, TaskTTL: 24 * time.Hour, FailedTaskTTL: 1 * time.Hour, AllowPrivate: true, TransferConcurrency: 2}
 	mgr, _ := newCloudTestManager(t, dir, sm, cfg)
 	vaultFS := newMemFS() // 单一实例：转存写入与取用读同一 FS
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		if vol == "vault" {
 			return vaultFS, "secretdata"
 		}
 		return nil, ""
 	}
 	// VolumeFor：独享卷（owner 空授权）。
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{Name: vol, Type: "secretdata",
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"": {}}}}, true
 	}
@@ -1104,13 +1104,13 @@ func TestTransferDone_InternalVolumeQuotaGate(t *testing.T) {
 		MaxConcurrent: 3, TaskTTL: time.Hour, AllowPrivate: true,
 	})
 	// VolumeFor：独享卷（owner alice 授权）。
-	mgr.volumeFor = func(vol string) (volume.Volume, bool) {
+	mgr.volumeFor = func(_ string, vol string) (volume.Volume, bool) {
 		return volume.Volume{Name: vol, Type: "secretdata",
 			ACL: volume.ACL{Mode: volume.ModeAllow, Owners: map[string]struct{}{"alice": {}}}}, true
 	}
 	// 装配 transferFSFor：内部卷（LocalVolume true → 走用户配额）。
 	local := &localVolumeFS{inner: newMemFS()}
-	mgr.transferFSFor = func(vol string) (syncpkg.FS, string) {
+	mgr.transferFSFor = func(_ string, vol string) (syncpkg.FS, string) {
 		return local, "secretdata"
 	}
 	t.Cleanup(mgr.Close)
