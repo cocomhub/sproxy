@@ -106,7 +106,11 @@ func TestCacheRuntimeBinding_SwitchPersistClear(t *testing.T) {
 		t.Fatal("已绑定 settings store，分区不应只读")
 	}
 
-	// 重启：同一配置/存储根重新 Build，覆盖文件须在 Decorate 前生效。
+	// 重启：先关闭旧实例（释放缓存盘跨进程锁，等价于真实重启），再重新 Build；
+	// 覆盖文件须在 Decorate 前生效。
+	if cerr := w.Close(); cerr != nil {
+		t.Fatalf("关闭旧实例: %v", cerr)
+	}
 	w2, err := Build(t.Context(), cfg, cfg.StorageRoot, testLogger())
 	if err != nil {
 		t.Fatalf("restart Build: %v", err)
