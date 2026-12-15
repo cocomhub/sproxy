@@ -92,7 +92,7 @@ type VolumeKey struct {
 
 | 阶段 | 内容 | 交付/测试 |
 | --- | --- | --- |
-| P0（基础原语） | `volume.Volume.Owner`；`registry.Set` 改为 `VolumeKey` 内部 map + owner-scoped 方法；非 owner 方法在歧义时 fail-closed；`VolumeFrom` 填 Owner；`Store` 索引 owner 化 | 单测：两个 owner 同名外部卷可同时注册/分别 owner-scoped 查到、非 owner `ByName` 返回 false；既有单测全绿（全局卷零回归） |
+| P0（基础原语，✅ 已落地） | `volume.Volume.Owner`；`registry.Set` 改为 `VolumeKey` 内部 map + owner-scoped 方法（`ByNameFor`/`ExternalFor`/`PoolFor`/`StorageVolumeFor`/`VolumeViewFor`/`ReplaceExternalFor`/`RemoveExternalVolumeFor`）；非 owner 方法在歧义时 fail-closed；`VolumeFrom` 填 Owner；`Store.IndexedVolumeFor` owner 索引 | 单测：`TestSet_OwnerScopedDuplicateUserVolumes`（两 owner 同名外部卷共存、owner 查询、非 owner 歧义 false、保留名/同 owner 重名拒绝、移除互不影响）；`TestStore_IndexedVolumeFor_OwnerScoped`；既有全量单测零回归 |
 | P1（用户卷生命周期） | 创建冲突规则改为 owner 命名空间 + 全局保留名；`restoreUserVolumes` 支持多 owner 同名并恢复；删除/列表/settings 用 owner 查询；cache/service 接口带 owner | 单测：两个 owner 各建 `foo` 成功、同 owner 再建 409、与全局卷同名 409；重启恢复两个 `foo`；删除只删本人 `foo`；跨 owner 不可见 |
 | P2（文件面显式 owner+volume） | `pkg/files`/`filesVolumeSet`/`externalops` 迁移 owner-scoped；`GET /api/volumes/locate` 返回本人视图；S3/DAV 等核心读写面 | e2e：alice/bob 各建 `foo` 并上传同名文件互不干扰；下载/删除/改名/批量/缓存开关均按 (owner,volume) 生效；`locate` 只返回本人卷 |
 | P3（其余面 + 收紧） | 版本/标签/搜索/回收站/分享/云任务/备份镜像等剩余按名查询迁移；明确卷错误统一；文档能力矩阵与 API 更新 | 全量回归 + archcheck（禁止新增非 owner-scoped 的 `ByName/External` 调用点，新增棘轮门禁） |

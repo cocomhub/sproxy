@@ -53,6 +53,7 @@ type Volume struct {
 func VolumeFrom(uv Volume) volume.Volume {
 	return volume.Volume{
 		Name:     uv.Name,
+		Owner:    uv.Owner,
 		Type:     uv.Type,
 		Capacity: uv.Capacity,
 		Extra:    uv.Extra,
@@ -87,6 +88,8 @@ type Store struct {
 	indexOnce sync.Once
 	// byName 的值是**卷事实副本**（含 owner）：nil = 卷名冲突（无法唯一归属）。
 	byName map[string]*IndexedVolume
+	// byKey 是 (owner, name) → 卷事实索引（用户维度命名空间：不同 owner 同名互不覆盖）。
+	byKey map[string]*IndexedVolume
 	// createFailHook 是测试注入的 Create 失败点（生产恒 nil；参数 owner/name）。
 	// 用于覆盖「非重名失败必须撤销缓存登记」的分支（MkdirAll/原子写等真实失败难以
 	// 跨平台稳定构造）。
@@ -208,6 +211,10 @@ func (s *Store) indexVolume(owner string, v Volume) {
 	s.indexOnce.Do(s.buildIndex)
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
+	if s.byKey == nil {
+		s.byKey = map[string]*IndexedVolume{}
+	}
+	s.byKey[indexVolumeKey(owner, v.Name)] = &IndexedVolume{owner: owner, vol: v}
 	if s.byName == nil {
 		return
 	}
@@ -216,6 +223,22 @@ func (s *Store) indexVolume(owner string, v Volume) {
 		return
 	}
 	s.byName[v.Name] = &IndexedVolume{owner: owner, vol: v}
+}
+
+// indexVolumeKey 计算用户维度卷索引键（owner + NUL + name；owner/name 不含 NUL）。
+func indexVolumeKey(owner, name string) string { return owner + "\x00" + name }
+
+// IndexedVolumeFor 按 (owner, name) 返回用户卷（用户维度命名空间查询；不同 owner 同名互不干扰）。
+func (s *Store) IndexedVolumeFor(owner, name string) (*Volume, bool) {
+	s.indexOnce.Do(s.buildIndex)
+	s.muMu.Lock()
+	entry := s.byKey[indexVolumeKey(owner, name)]
+	s.muMu.Unlock()
+	if entry == nil {
+		return nil, false
+	}
+	uv := entry.vol
+	return &uv, true
 }
 
 // IndexedVolume 按**卷名**返回用户卷（进程内只读索引，首次调用时建立）。
@@ -245,16 +268,20 @@ func (s *Store) buildIndex() {
 		return // 索引不可用：IndexedVolume 恒 miss（fail-open）
 	}
 	idx := make(map[string]*IndexedVolume, len(uvs))
+	byKey := make(map[string]*IndexedVolume, len(uvs))
 	for i := range uvs {
 		uv := uvs[i]
+		entry := &IndexedVolume{owner: uv.Owner, vol: uv}
+		byKey[indexVolumeKey(uv.Owner, uv.Name)] = entry
 		if _, dup := idx[uv.Name]; dup {
 			idx[uv.Name] = nil // 重名：无法唯一归属（查不到）
 			continue
 		}
-		idx[uv.Name] = &IndexedVolume{owner: uv.Owner, vol: uv}
+		idx[uv.Name] = entry
 	}
 	s.muMu.Lock()
 	s.byName = idx
+	s.byKey = byKey
 	s.muMu.Unlock()
 }
 
@@ -386,6 +413,7 @@ func (s *Store) Delete(owner, name string) error {
 func (s *Store) ForgetIndexedVolume(owner, name string) {
 	s.muMu.Lock()
 	defer s.muMu.Unlock()
+	delete(s.byKey, indexVolumeKey(owner, name))
 	entry, ok := s.byName[name]
 	if !ok || entry == nil || entry.owner != owner {
 		return

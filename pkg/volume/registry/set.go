@@ -84,6 +84,31 @@ type Set struct {
 	blobResolvers map[string]BlobResolverBinding
 }
 
+// volumeKey 返回卷实例的内部键：全局配置卷用 Name（零回归），用户卷用 Owner+Name
+// （用户维度命名空间：不同 owner 同名用户卷各自独立）。
+func volumeKey(owner, name string) string {
+	if owner == "" {
+		return name
+	}
+	return owner + "\x00" + name
+}
+
+// uniqueKeyForNameLocked 在已持锁时按显示卷名查找唯一卷实例键；同名多卷（跨 owner）⇒ 歧义
+// 返回 false（非 owner 查询 fail-closed，绝不任取其一）。
+func (vs *Set) uniqueKeyForNameLocked(name string) (string, bool) {
+	found := ""
+	for _, v := range vs.volumes {
+		if v.Name != name {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = volumeKey(v.Owner, v.Name)
+	}
+	return found, found != ""
+}
+
 // NewSet 由装配层已解码的卷集合构造运行时卷视图。
 // 参数与顺序刻意与 Set 的字段一一对应（互斥量与懒建缓存由构造处自建，不作为入参），
 // 使调用方（pkg/server 的 assembleVolumes）只需把装配产物交给构造处，其余逻辑不受影响。
@@ -105,19 +130,36 @@ func NewSet(
 	if pools == nil {
 		pools = map[string]*quota.Pool{}
 	}
-	storageVolumes := make(map[string]StorageVolume, len(external))
+	// 配置卷 Owner=="" ⇒ volumeKey 即显示卷名（零回归）；带 Owner 的卷按其内部键重排
+	// external/storageVolumes（用户维度命名空间）。
+	owners := make(map[string]string, len(volumes))
+	for _, v := range volumes {
+		if v.Owner != "" {
+			owners[v.Name] = v.Owner
+		}
+	}
+	rekeyed := make(map[string]ExternalBackend, len(external))
+	displayName := make(map[string]string, len(external))
 	for name, be := range external {
+		key := volumeKey(owners[name], name)
+		rekeyed[key] = be
+		displayName[key] = name
+	}
+	external = rekeyed
+	storageVolumes := make(map[string]StorageVolume, len(external))
+	for key, be := range external {
 		// 外部卷句柄可能是 capacity.Backend（已实现 StorageVolume）或裸 ExternalBackend
 		// （缺 Kind）——统一用 storageVolumeOf 提升（含卷名）。名称已知（map 键）✓。
-		storageVolumes[name] = storageVolumeOf{name: name, ExternalBackend: be}
+		storageVolumes[key] = storageVolumeOf{name: displayName[key], ExternalBackend: be}
 	}
 	// 默认外部卷按**声明序**确定（首个有 external 句柄的卷）——NewSet 生产构造路径
 	// 不能留空 firstExternal，否则 DefaultExternal 回落到 map 随机迭代序，同一进程内
 	// 多次调用结果不一致（违装配序确定性契约；P2 对抗评审）。
 	firstExternal := ""
 	for _, v := range volumes {
-		if _, ok := external[v.Name]; ok {
-			firstExternal = v.Name
+		key := volumeKey(v.Owner, v.Name)
+		if _, ok := external[key]; ok {
+			firstExternal = key
 			break
 		}
 	}
@@ -170,12 +212,53 @@ func (vs *Set) RegisterStorageVolume(sv StorageVolume) error {
 	return nil
 }
 
+// RegisterStorageVolumeFor 按 (owner, name) 登记统一存储卷身份（owner=="" 即全局卷）。
+// 用户卷 owner 维度命名空间：不同 owner 同名用户卷可各自登记。
+func (vs *Set) RegisterStorageVolumeFor(owner string, sv StorageVolume) error {
+	if isNilStorageVolume(sv) {
+		return fmt.Errorf("registry: 登记统一存储卷为 nil（含 typed-nil）")
+	}
+	if sv.Name() == "" {
+		return fmt.Errorf("registry: 统一存储卷名不能为空")
+	}
+	key := volumeKey(owner, sv.Name())
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if _, dup := vs.storageVolumes[key]; dup {
+		return fmt.Errorf("registry: 统一存储卷 %q 重复登记", sv.Name())
+	}
+	vs.storageVolumes[key] = sv
+	return nil
+}
+
+// StorageVolumeFor 按 (owner, name) 返回统一存储卷身份（owner 优先，缺省回落全局卷）。
+func (vs *Set) StorageVolumeFor(owner, name string) (StorageVolume, bool) {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if sv, ok := vs.storageVolumes[volumeKey(owner, name)]; ok {
+		return sv, true
+	}
+	if owner != "" {
+		if sv, ok := vs.storageVolumes[name]; ok {
+			return sv, true
+		}
+	}
+	return nil, false
+}
+
 // StorageVolume 返回指定卷名的统一存储卷身份（本地/外部同形）。
-// 未知卷名 → (nil, false)（fail-closed，不返回伪成功）。
+// 未知卷名或同名多 owner 歧义 → (nil, false)（fail-closed，不返回伪成功）。
 func (vs *Set) StorageVolume(name string) (StorageVolume, bool) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	sv, ok := vs.storageVolumes[name]
+	if sv, ok := vs.storageVolumes[name]; ok {
+		return sv, true
+	}
+	key, ok := vs.uniqueKeyForNameLocked(name)
+	if !ok {
+		return nil, false
+	}
+	sv, ok := vs.storageVolumes[key]
 	return sv, ok
 }
 
@@ -194,14 +277,43 @@ func (vs *Set) All() []volume.Volume {
 	return append([]volume.Volume(nil), vs.volumes...)
 }
 
-// ByName 按卷名查找装配卷描述。
+// ByName 按卷名查找装配卷描述（全局卷或唯一卷；同名多 owner 歧义 ⇒ false，fail-closed）。
 func (vs *Set) ByName(name string) (volume.Volume, bool) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
+	var found volume.Volume
+	n := 0
 	for _, v := range vs.volumes {
 		if v.Name == name {
+			found = v
+			n++
+		}
+	}
+	if n != 1 {
+		return volume.Volume{}, false
+	}
+	return found, true
+}
+
+// ByNameFor 按 (owner, name) 查找卷描述：优先本人用户卷，其次全局卷（Owner==""）。
+func (vs *Set) ByNameFor(owner, name string) (volume.Volume, bool) {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	var global volume.Volume
+	hasGlobal := false
+	for _, v := range vs.volumes {
+		if v.Name != name {
+			continue
+		}
+		if owner != "" && v.Owner == owner {
 			return v, true
 		}
+		if v.Owner == "" {
+			global, hasGlobal = v, true
+		}
+	}
+	if hasGlobal {
+		return global, true
 	}
 	return volume.Volume{}, false
 }
@@ -256,16 +368,46 @@ func (vs *Set) ExternalFS(name string) syncpkg.FS {
 	if vs == nil || name == "" {
 		return nil
 	}
-	if be := vs.External(name); be != nil {
-		return be.FS()
+	return externalBackendFS(vs.External(name))
+}
+
+// ExternalFSFor 按 (owner, name) 取外部卷 FS（用户维度命名空间）。
+func (vs *Set) ExternalFSFor(owner, name string) syncpkg.FS {
+	if vs == nil || name == "" {
+		return nil
 	}
-	return nil
+	return externalBackendFS(vs.ExternalFor(owner, name))
+}
+
+// externalBackendFS 取外部卷后端 FS（唯一取用点，避免重复直连计数）。
+func externalBackendFS(be ExternalBackend) syncpkg.FS {
+	if be == nil {
+		return nil
+	}
+	return be.FS()
 }
 
 func (vs *Set) HasLocalRoot(name string) bool {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	return vs.roots[name] != nil
+	if vs.roots[name] != nil {
+		return true
+	}
+	key, ok := vs.uniqueKeyForNameLocked(name)
+	return ok && vs.roots[key] != nil
+}
+
+// HasLocalRootFor 按 (owner, name) 判断是否本地根形态（用户卷 owner 维度）。
+func (vs *Set) HasLocalRootFor(owner, name string) bool {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if vs.roots[volumeKey(owner, name)] != nil {
+		return true
+	}
+	if owner != "" && vs.roots[name] != nil {
+		return true
+	}
+	return false
 }
 
 // DefaultExternal 返回默认外部卷句柄（**配置声明序中首个 AddExternalVolume 登记的外部卷**；
@@ -289,18 +431,38 @@ func (vs *Set) DefaultExternal() ExternalBackend {
 	}
 	// 声明序重算（确定性；AddExternalVolume 会 append 到 volumes，故覆盖全部已登记卷）。
 	for _, v := range vs.volumes {
-		if be := vs.external[v.Name]; be != nil {
+		if be := vs.external[volumeKey(v.Owner, v.Name)]; be != nil {
 			return be
 		}
 	}
 	return nil
 }
 
-// External 返回指定卷名的外部卷句柄（未知卷名/非外部卷返回 nil）。
+// ExternalFor 返回 (owner, name) 的外部卷句柄（用户卷优先，其次全局卷；均无 ⇒ nil）。
+func (vs *Set) ExternalFor(owner, name string) ExternalBackend {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if be := vs.external[volumeKey(owner, name)]; be != nil {
+		return be
+	}
+	if owner != "" {
+		return vs.external[name]
+	}
+	return nil
+}
+
+// External 返回指定卷名的外部卷句柄（未知/同名多 owner 歧义 ⇒ nil，fail-closed）。
 func (vs *Set) External(name string) ExternalBackend {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	return vs.external[name]
+	if be := vs.external[name]; be != nil {
+		return be
+	}
+	key, ok := vs.uniqueKeyForNameLocked(name)
+	if !ok {
+		return nil
+	}
+	return vs.external[key]
 }
 
 // ResolveURL 按 URL 寻址内容：`scheme://<卷名>/<路径>`。
@@ -416,6 +578,21 @@ func (vs *Set) SetPool(name string, p *quota.Pool) {
 	vs.pools[name] = p
 }
 
+// SetPoolFor 按 (owner, name) 登记/清除卷容量池（用户维度命名空间）。
+func (vs *Set) SetPoolFor(owner, name string, p *quota.Pool) {
+	key := volumeKey(owner, name)
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if p == nil {
+		delete(vs.pools, key)
+		return
+	}
+	if vs.pools == nil {
+		vs.pools = map[string]*quota.Pool{}
+	}
+	vs.pools[key] = p
+}
+
 // ReplaceExternal 替换已登记卷的外部后端句柄（**不** Close 旧句柄——由调用方按语义决定：
 // 封印装饰变化时旧句柄只是被包了一层，其底层资源仍由新句柄持有）。未登记的卷名 → 明确错误。
 //
@@ -427,13 +604,35 @@ func (vs *Set) ReplaceExternal(name string, be ExternalBackend) error {
 	}
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	if _, ok := vs.external[name]; !ok {
+	key := ""
+	if _, ok := vs.external[name]; ok {
+		key = name
+	} else if k, ok := vs.uniqueKeyForNameLocked(name); ok {
+		key = k
+	}
+	if key == "" {
 		return fmt.Errorf("registry: 外部卷 %q 不存在（无法替换句柄）", name)
 	}
-	vs.external[name] = be
+	vs.external[key] = be
 	// Minor-2（独立复审）：替换句柄须同步统一存储卷表——否则 VolumeView/StorageVolume
 	// 仍取旧实例（「VolumeView 读旧、External 读新」分叉窗口）。
-	vs.storageVolumes[name] = storageVolumeOf{name: name, ExternalBackend: be}
+	vs.storageVolumes[key] = storageVolumeOf{name: name, ExternalBackend: be}
+	return nil
+}
+
+// ReplaceExternalFor 按 (owner, name) 替换外部卷句柄（用户卷 owner 维度）。
+func (vs *Set) ReplaceExternalFor(owner, name string, be ExternalBackend) error {
+	if be == nil {
+		return fmt.Errorf("registry: 替换外部卷 %q 的句柄为 nil", name)
+	}
+	key := volumeKey(owner, name)
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if _, ok := vs.external[key]; !ok {
+		return fmt.Errorf("registry: 外部卷 %q 不存在（无法替换句柄）", name)
+	}
+	vs.external[key] = be
+	vs.storageVolumes[key] = storageVolumeOf{name: name, ExternalBackend: be}
 	return nil
 }
 
@@ -451,20 +650,26 @@ func (vs *Set) AddExternalVolume(v volume.Volume, be ExternalBackend) error {
 	if be == nil {
 		return fmt.Errorf("registry: 外部卷 %q 句柄为 nil", v.Name)
 	}
+	key := volumeKey(v.Owner, v.Name)
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
 	for _, vv := range vs.volumes {
-		if vv.Name == v.Name {
+		// 同 owner 重名、或任一侧为全局卷 ⇒ 拒绝（全局卷名为保留名）；
+		// 不同 owner 的私有用户卷允许同名（用户维度命名空间）。
+		if vv.Name == v.Name && (vv.Owner == v.Owner || vv.Owner == "" || v.Owner == "") {
 			return fmt.Errorf("registry: 外部卷 %q 已存在（卷名必须唯一）", v.Name)
 		}
 	}
+	if _, dup := vs.external[key]; dup {
+		return fmt.Errorf("registry: 外部卷 %q 已存在（卷名必须唯一）", v.Name)
+	}
 	vs.volumes = append(vs.volumes, v)
-	vs.external[v.Name] = be
-	vs.storageVolumes[v.Name] = storageVolumeOf{name: v.Name, ExternalBackend: be} // U1：外部卷同实例进统一存储卷表
+	vs.external[key] = be
+	vs.storageVolumes[key] = storageVolumeOf{name: v.Name, ExternalBackend: be} // U1：外部卷同实例进统一存储卷表
 	if vs.firstExternal == "" {
 		// 首个登记的外部卷即默认外部卷（装配序决定默认，早期问题 P5）；
 		// 首次记录后不覆盖（后续注册不得改写默认）。
-		vs.firstExternal = v.Name
+		vs.firstExternal = key
 	}
 	return nil
 }
@@ -477,28 +682,51 @@ func (vs *Set) AddExternalVolume(v volume.Volume, be ExternalBackend) error {
 func (vs *Set) RemoveExternalVolume(name string) error {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	be, ok := vs.external[name]
-	if !ok {
+	key := ""
+	if _, ok := vs.external[name]; ok {
+		key = name
+	} else if k, ok := vs.uniqueKeyForNameLocked(name); ok {
+		key = k
+	}
+	if key == "" {
 		return fmt.Errorf("registry: 外部卷 %q 不存在（无法移除）", name)
 	}
+	return vs.removeExternalKeyLocked(key)
+}
+
+// RemoveExternalVolumeFor 按 (owner, name) 移除外部卷（用户卷 owner 维度；不影响他人同名卷）。
+func (vs *Set) RemoveExternalVolumeFor(owner, name string) error {
+	key := volumeKey(owner, name)
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if _, ok := vs.external[key]; !ok {
+		return fmt.Errorf("registry: 外部卷 %q 不存在（无法移除）", name)
+	}
+	return vs.removeExternalKeyLocked(key)
+}
+
+// removeExternalKeyLocked 按内部键移除（调用方必须持 mu）。
+func (vs *Set) removeExternalKeyLocked(key string) error {
+	be := vs.external[key]
 	if be != nil {
 		_ = be.Close()
 	}
-	delete(vs.external, name)
-	delete(vs.storageVolumes, name) // U1：移除外部卷同步清理统一存储卷表
+	delete(vs.external, key)
+	delete(vs.storageVolumes, key) // U1：移除外部卷同步清理统一存储卷表
 	for i, v := range vs.volumes {
-		if v.Name == name {
+		if volumeKey(v.Owner, v.Name) == key {
 			vs.volumes = append(vs.volumes[:i], vs.volumes[i+1:]...)
 			break
 		}
 	}
 	// 移除的是当前默认外部卷 → 按 volumes 声明序重算下一位（保持 DefaultExternal 装配序
 	// 确定性，防止回落 map 随机迭代；无存活外部卷则清空）。
-	if name == vs.firstExternal {
+	if key == vs.firstExternal {
 		vs.firstExternal = ""
 		for _, v := range vs.volumes {
-			if _, ok := vs.external[v.Name]; ok {
-				vs.firstExternal = v.Name
+			k := volumeKey(v.Owner, v.Name)
+			if _, ok := vs.external[k]; ok {
+				vs.firstExternal = k
 				break
 			}
 		}
@@ -543,7 +771,26 @@ func (vs *Set) AttachExternal(name string, be ExternalBackend) error {
 func (vs *Set) Pool(name string) *quota.Pool {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	return vs.pools[name]
+	if p := vs.pools[name]; p != nil {
+		return p
+	}
+	if key, ok := vs.uniqueKeyForNameLocked(name); ok {
+		return vs.pools[key]
+	}
+	return nil
+}
+
+// PoolFor 按 (owner, name) 返回容量池（用户卷 owner 维度；缺省回落全局卷池）。
+func (vs *Set) PoolFor(owner, name string) *quota.Pool {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if p := vs.pools[volumeKey(owner, name)]; p != nil {
+		return p
+	}
+	if owner != "" {
+		return vs.pools[name]
+	}
+	return nil
 }
 
 // Close 关闭全部卷上租户子根、卷根句柄与外部卷句柄（幂等：重复调用安全，nil/已关跳过）。

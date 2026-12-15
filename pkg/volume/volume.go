@@ -200,7 +200,10 @@ func fingerprintEqual(a, b string) bool {
 // 由装配层从 server.VolumeConfig.MirrorTo 解析填充；零值 = 无镜像策略（零回归）。
 // 外部卷恒空（外部后端无本地 user 桶可镜像）。配置校验保证目标存在且不成环。
 type Volume struct {
-	Name     string
+	Name string
+	// Owner 是用户卷创建者（用户维度卷命名空间）；配置/系统卷为空串（全局卷）。
+	// 内部卷身份键为 (Owner, Name)；对外 API/CLI 仍只暴露 Name（owner 由认证上下文给出）。
+	Owner    string
 	Type     string // 卷后端类型；空 = local（缺省）
 	RootDir  string
 	Capacity int64 // 0 = 不限制
