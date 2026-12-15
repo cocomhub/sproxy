@@ -20,6 +20,7 @@ func (h *Handlers) externalOps() externalops.Service {
 		VolSet:           func() *registry.Set { return h.volSet },
 		Logger:           h.logger,
 		ExternalFS:       h.externalFSFor,
+		ExternalFSFor:    externalops.ExternalFSFor,
 		InvalidateObject: h.cacheInvalidateObject,
 		InvalidatePath:   h.cacheInvalidatePath,
 	})

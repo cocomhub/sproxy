@@ -491,7 +491,7 @@ func (s *Service) versionDirLocations(owner, remotePath string) []*VersionLocati
 	}
 	var out []*VersionLocation
 	for _, v := range volume.AllowedVolumes(s.rt.volSet().All(), owner) {
-		rt := s.rt.volSet().Root(v.Name)
+		rt := s.volRoot(v.Owner, v.Name)
 		if rt == nil {
 			continue
 		}

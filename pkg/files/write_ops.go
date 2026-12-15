@@ -786,7 +786,7 @@ func (s *Service) volumeNameForRoot(root *storage.Root) string {
 	}
 	best, bestLen := "", -1
 	for _, v := range vs.All() {
-		vr := vs.Root(v.Name)
+		vr := s.volRoot(v.Owner, v.Name)
 		if vr == nil {
 			continue
 		}

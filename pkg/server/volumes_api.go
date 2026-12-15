@@ -104,7 +104,7 @@ func (h *Handlers) volumeStatusMeta(v volume.Volume, owner string) (int64, bool,
 	usage, usageKnown := h.volumeUsage(v) // 单一查询面（配额层 → 容量池 → 后端 UsageProvider；**唯一实现**）
 	state := volumeStateHealthy           // 本地卷恒 healthy
 	if v.Type != "" && v.Type != volume.TypeLocal {
-		if be := h.volSet.External(v.Name); be != nil {
+		if be := h.volSet.ExternalFor(v.Owner, v.Name); be != nil {
 			state = h.externalVolumeState(v.Name, be)
 		}
 	}
@@ -118,7 +118,7 @@ func volumeDisplayCapacity(vs *registry.Set, v volume.Volume) int64 {
 	if vs == nil {
 		return v.Capacity
 	}
-	if p := vs.Pool(v.Name); p != nil {
+	if p := vs.PoolFor(v.Owner, v.Name); p != nil {
 		if mb := p.MaxBytes(); mb > 0 {
 			return mb
 		}
@@ -415,7 +415,7 @@ func (h *Handlers) volumeAllowedFor(owner, volName string) bool {
 	if h.volSet == nil {
 		return false // 未装配卷集 → fail-closed（转存 ACL 拒绝）
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	return ok && v.Authorize(owner)
 }
 

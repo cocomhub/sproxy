@@ -21,21 +21,11 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
-// quotaLayerProvider 是「能暴露配额层」的后端（`*capacity.Backend` 结构性满足 ⇒ **无需 import** ✓）。
-type quotaLayerProvider interface {
-	Quota() *registry.QuotaVolume
-}
-
-// volumeQuotaLayer 返回该卷的配额层（未接线卷 ⇒ nil）。
 func (h *Handlers) volumeQuotaLayer(name string) *registry.QuotaVolume {
-	be := h.volSet.External(name)
-	if be == nil {
+	if h == nil || h.volSet == nil {
 		return nil
 	}
-	if q, ok := be.(quotaLayerProvider); ok {
-		return q.Quota()
-	}
-	return nil
+	return h.volSet.QuotaVolumeFor("", name)
 }
 
 // volumeUsage 返回卷当前已用字节（**唯一实现**，供列表/指标等消费）。
@@ -68,33 +58,37 @@ func (h *Handlers) volumeUsageCached(v volume.Volume, ttl time.Duration) (usage 
 
 // volumeUsageCachedWith 允许注入加载函数（测试确定性；生产恒为 volumeUsageUncached）。
 func (h *Handlers) volumeUsageCachedWith(v volume.Volume, ttl time.Duration, load func() (int64, bool)) (usage int64, known bool) {
-	if cached, cachedKnown, fresh, stale := h.usage.Read(v.Name, ttl, ttl*4); fresh {
+	key := v.Name
+	if v.Owner != "" {
+		key = v.Owner + "\x00" + v.Name
+	}
+	if cached, cachedKnown, fresh, stale := h.usage.Read(key, ttl, ttl*4); fresh {
 		return cached, cachedKnown
 	} else if stale {
-		if h.usage.TryBeginRefresh(v.Name) {
+		if h.usage.TryBeginRefresh(key) {
 			go func() {
-				defer h.usage.EndRefresh(v.Name)
+				defer h.usage.EndRefresh(key)
 				u, k := load()
-				h.usage.Put(v.Name, u, k)
+				h.usage.Put(key, u, k)
 			}()
 		}
 		return cached, cachedKnown
 	}
 	usage, known = load()
-	h.usage.Put(v.Name, usage, known)
+	h.usage.Put(key, usage, known)
 	return usage, known
 }
 
 func (h *Handlers) volumeUsageUncached(v volume.Volume) (usage int64, known bool) {
-	if q := h.volumeQuotaLayer(v.Name); q != nil {
+	if q := h.volSet.QuotaVolumeFor(v.Owner, v.Name); q != nil {
 		if used, ok := q.VolumeUsed(); ok {
 			usage, known = used, true
 		}
-	} else if p := h.volSet.Pool(v.Name); p != nil {
+	} else if p := h.volSet.PoolFor(v.Owner, v.Name); p != nil {
 		usage, known = p.Usage(), true
 	}
 	if v.Type != "" && v.Type != volume.TypeLocal {
-		if be := h.volSet.External(v.Name); be != nil {
+		if be := h.volSet.ExternalFor(v.Owner, v.Name); be != nil {
 			if up, ok := be.(registry.UsageProvider); ok {
 				usage, known = up.Usage(), true
 			}

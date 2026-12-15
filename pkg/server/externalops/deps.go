@@ -10,11 +10,25 @@ import (
 	"github.com/cocomhub/sproxy/pkg/volume/registry"
 )
 
+// ExternalFSFor 按 (owner, volName) 取卷用户视图（用户维度卷命名空间）。
+func ExternalFSFor(set *registry.Set, owner, volName string) (syncpkg.FS, bool) {
+	if set == nil || volName == "" {
+		return nil, false
+	}
+	fs, ok := set.VolumeViewFor(owner, volName, registry.ViewUser)
+	if !ok || fs == nil {
+		return nil, false
+	}
+	return fs, true
+}
+
 // Deps 是外部卷对象操作的 5 个能力。
 type Deps struct {
-	VolSet           func() *registry.Set
-	Logger           *slog.Logger
-	ExternalFS       func(volName string) (syncpkg.FS, bool)
+	VolSet     func() *registry.Set
+	Logger     *slog.Logger
+	ExternalFS func(volName string) (syncpkg.FS, bool)
+	// ExternalFSFor 按 (owner, volName) 取卷视图（用户维度命名空间；nil ⇒ 回落 ExternalFS）。
+	ExternalFSFor    func(set *registry.Set, owner, volName string) (syncpkg.FS, bool)
 	InvalidateObject func(volName, key string)
 	InvalidatePath   func(volName, key string)
 }
@@ -38,7 +52,10 @@ func (o Service) log() *slog.Logger {
 	return o.d.Logger
 }
 
-func (o Service) externalFS(volName string) (syncpkg.FS, bool) {
+func (o Service) externalFS(owner, volName string) (syncpkg.FS, bool) {
+	if o.d.ExternalFSFor != nil {
+		return o.d.ExternalFSFor(o.set(), owner, volName)
+	}
 	if o.d.ExternalFS == nil {
 		return nil, false
 	}

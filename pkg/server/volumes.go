@@ -525,7 +525,7 @@ func (h *Handlers) routeUploadAuto(ctx context.Context, owner, rel string, view 
 		placement = volume.Mode(cfg.Placement)
 	}
 	ordered := volume.OrderCandidates(view, placement, func(name string) int64 {
-		if p := h.volSet.Pool(name); p != nil {
+		if p := h.volSet.PoolFor(owner, name); p != nil {
 			return p.Usage()
 		}
 		return 0
@@ -577,7 +577,7 @@ func (h *Handlers) routeUploadLegacy(ctx context.Context, owner, rel string, siz
 // + 可选唯一性查重（仅显式 volume）+ 单卷双预留。写保护（用户语义 #6）：目标卷该 rel
 // 命中被封装卷占用的子目录 → 403（占用目录只读，禁止写）。
 func (h *Handlers) routeUploadSingle(ctx context.Context, owner, rel, volName string, size int64, checkUnique bool, view []volume.Volume) (*volumeRoute, error) {
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok || !v.Authorize(owner) {
 		return nil, newRouteError(routeErrNotAllowed, http.StatusForbidden, msgVolumeNotAllowed, nil)
 	}
@@ -626,7 +626,7 @@ func (h *Handlers) reserveVolume(ctx context.Context, owner, rel, volName string
 		}
 		route.scopeRes = res
 	}
-	if err := h.reserveVolumePool(ctx, route, volName, external, rel, size); err != nil {
+	if err := h.reserveVolumePool(ctx, owner, route, volName, external, rel, size); err != nil {
 		return nil, err
 	}
 	return route, nil
@@ -634,8 +634,8 @@ func (h *Handlers) reserveVolume(ctx context.Context, owner, rel, volName string
 
 // reserveVolumePool 卷级容量池预留（单一出口，卸下 reserveVolume 的认知复杂度）。
 // 外部卷只探测**净增**并在成功后立即释放（容量记账权威在 FS 层 CapacityFS）。
-func (h *Handlers) reserveVolumePool(ctx context.Context, route *volumeRoute, volName string, external files.UploadSink, rel string, size int64) error {
-	pool := h.volSet.Pool(volName)
+func (h *Handlers) reserveVolumePool(ctx context.Context, owner string, route *volumeRoute, volName string, external files.UploadSink, rel string, size int64) error {
+	pool := h.volSet.PoolFor(owner, volName)
 	if pool == nil {
 		return nil
 	}
@@ -700,17 +700,17 @@ func (h *Handlers) externalSinkFor(owner, volName string) files.UploadSink {
 	// **仅外部卷**：本函数是「外部卷写入源」；本地卷走 Tenant.Root() 的写内核（原子写/
 	// 版本/去重/事件）。`VolumeView` 对本地卷也返回非 nil ⇒ 必须先按 External 判定形态，
 	// 否则本地上传会被误判为外部写（不发事件、丢原子写语义）。
-	if h.volSet.External(volName) == nil {
+	if h.volSet.ExternalFor(owner, volName) == nil {
 		return nil
 	}
 	// 经**统一取卷入口**（与读路径/转存路径同一装饰链）：写成功后卷状态缓存装饰器会自动
 	// 失效（P3：写路径无需知道缓存存在）。此前直取 `External().FS()` ⇒ 上传不失效缓存
 	// ⇒ 上传后 list 仍显示旧视图（E2E 捕获）。
-	fsys, ok := h.volSet.VolumeView(volName, registry.ViewUser)
+	fsys, ok := h.volSet.VolumeViewFor(owner, volName, registry.ViewUser)
 	if !ok || fsys == nil {
 		return nil
 	}
-	v, ok := h.volSet.ByName(volName)
+	v, ok := h.volSet.ByNameFor(owner, volName)
 	if !ok {
 		return nil
 	}
@@ -864,7 +864,7 @@ func (h *Handlers) localVolumeFileExists(volName, owner, rel string) (bool, erro
 
 func (h *Handlers) volumeFileExists(ctx context.Context, volName, owner, rel string) (bool, error) {
 	// **本地卷**：走已有探针（唯一 `Set.Root` 访问点在 localVolumeFileExists，R28 预算不变）。
-	if h.volSet.HasLocalRoot(volName) {
+	if h.volSet.HasLocalRootFor(owner, volName) {
 		return h.localVolumeFileExists(volName, owner, rel)
 	}
 	// **外部卷**（s3/secretdata/…）没有本地 *storage.Root（`registry.Set.Root` 只含本地卷）。

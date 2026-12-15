@@ -155,7 +155,7 @@ func (s *Service) TrashRoots(owner, volumeName string) ([]TrashVolumeRoot, error
 // 不静默回落默认卷——回落会让调用方以为操作的是目标卷）。
 func (s *Service) trashRootForVolume(owner, volumeName string) ([]TrashVolumeRoot, error) {
 	vs := s.rt.volSet()
-	if vs != nil && !vs.HasLocalRoot(volumeName) {
+	if vs != nil && !s.volHasLocalRoot(owner, volumeName) {
 		return nil, &HTTPError{Status: 400, Message: "该卷不支持回收站（非本地卷）"}
 	}
 	tnt := s.rt.volumeTenant(volumeName, owner)
@@ -183,7 +183,7 @@ func (s *Service) trashRootsAll(owner string) ([]TrashVolumeRoot, error) {
 	}
 	if vs != nil {
 		for _, v := range volume.AllowedVolumes(vs.All(), owner) {
-			if !vs.HasLocalRoot(v.Name) {
+			if !s.volHasLocalRoot(v.Owner, v.Name) {
 				continue // 外部/封装卷无本地根 ⇒ 无 trash 桶可遍历
 			}
 			if tnt := s.rt.volumeTenant(v.Name, owner); tnt != nil {

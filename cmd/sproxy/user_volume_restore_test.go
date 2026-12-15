@@ -481,3 +481,34 @@ func TestRestoreUserVolumes_InjectsOwnerContext(t *testing.T) {
 		t.Fatal("封装用户卷应恢复成功")
 	}
 }
+
+// TestRestoreUserVolumes_SameNameAcrossOwners：不同 owner 同名用户卷重启后各自恢复（用户维度
+// 卷命名空间），不因重名跳过，且 owner-scoped 查询分别命中。
+func TestRestoreUserVolumes_SameNameAcrossOwners(t *testing.T) {
+	t.Parallel()
+	registerUVRestoreBackend()
+	root := t.TempDir()
+	store := uservolume.New(root)
+	for _, owner := range []string{"alice", "bob"} {
+		if err := store.Create(owner, uservolume.Volume{Name: "shared", Type: uvRestoreTestType}); err != nil {
+			t.Fatalf("store.Create(%s/shared): %v", owner, err)
+		}
+	}
+	set := registry.NewSet([]volume.Volume{}, nil, map[string]registry.ExternalBackend{}, nil, "")
+	t.Cleanup(func() { _ = set.Close() })
+	if err := restoreUserVolumes(set, store, discardLoggerMain()); err != nil {
+		t.Fatalf("restoreUserVolumes: %v", err)
+	}
+	for _, owner := range []string{"alice", "bob"} {
+		v, ok := set.ByNameFor(owner, "shared")
+		if !ok || v.Owner != owner {
+			t.Fatalf("恢复后 ByNameFor(%s,shared) = %+v ok=%v", owner, v, ok)
+		}
+		if set.ExternalFor(owner, "shared") == nil {
+			t.Fatalf("恢复后 %s/shared 外部后端缺失", owner)
+		}
+	}
+	if _, ok := set.ByNameFor("", "shared"); ok {
+		t.Fatal("全局命名空间不应命中用户卷")
+	}
+}

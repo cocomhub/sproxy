@@ -50,8 +50,8 @@ func (s *Service) LocateVolumes(ctx context.Context, owner, remotePath string) (
 		if !v.Authorize(owner) {
 			continue
 		}
-		if vs.HasLocalRoot(v.Name) {
-			if s.probeLocalVolume(v, vs.Root(v.Name), owner, clean) {
+		if s.volHasLocalRoot(v.Owner, v.Name) {
+			if s.probeLocalVolume(v, s.volRoot(v.Owner, v.Name), owner, clean) {
 				out = append(out, LocatedVolume{Volume: v.Name, Kind: "local"})
 			}
 			continue

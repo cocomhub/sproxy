@@ -173,3 +173,58 @@ func TestHandleCreate_InvalidBodyIs400(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleCreate_SameNameAcrossOwnersIsolated 锁用户维度卷命名空间：不同 owner 可各自
+// 创建同名用户卷、互不可见；删除只影响本人。
+func TestHandleCreate_SameNameAcrossOwnersIsolated(t *testing.T) {
+	t.Parallel()
+	f := newCreateFixture(t)
+	body := `{"name":"shared","type":"` + f.typ + `"}`
+	if code, out := f.post(t, "alice", body); code != http.StatusOK {
+		t.Fatalf("alice 建 shared 应 200，got %d（%v）", code, out)
+	}
+	if code, out := f.post(t, "bob", body); code != http.StatusOK {
+		t.Fatalf("bob 建同名 shared 应 200（跨 owner 允许），got %d（%v）", code, out)
+	}
+	if _, ok := f.set.ByName("shared"); ok {
+		t.Fatal("跨 owner 同名卷存在时，非 owner 按名查询必须歧义 fail-closed")
+	}
+	va, ok := f.set.ByNameFor("alice", "shared")
+	if !ok || va.Owner != "alice" {
+		t.Fatalf("ByNameFor(alice,shared) = %+v ok=%v", va, ok)
+	}
+	vb, ok := f.set.ByNameFor("bob", "shared")
+	if !ok || vb.Owner != "bob" {
+		t.Fatalf("ByNameFor(bob,shared) = %+v ok=%v", vb, ok)
+	}
+	if f.set.ExternalFor("alice", "shared") == f.set.ExternalFor("bob", "shared") {
+		t.Fatal("不同 owner 同名卷必须各自独立后端")
+	}
+	if f.set.ExternalFor("carol", "shared") != nil {
+		t.Fatal("非 owner 不可见他人用户卷")
+	}
+	// 与全局卷同名（保留名）拒绝。
+	if code, _ := f.post(t, "carol", `{"name":"main","type":"`+f.typ+`"}`); code != http.StatusConflict {
+		t.Fatalf("用户卷与全局卷同名应 409，got %d", code)
+	}
+	// 删除 alice 的 shared：只删除本人，bob 的仍在。
+	req := httptest.NewRequest(http.MethodDelete, "/api/volumes/user?name=shared", nil)
+	req = req.WithContext(authn.WithActor(req.Context(), "alice"))
+	rec := httptest.NewRecorder()
+	f.svc.HandleDelete(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("删除 alice/shared 应 200，got %d（%s）", rec.Code, rec.Body.String())
+	}
+	if f.set.ExternalFor("alice", "shared") != nil {
+		t.Fatal("alice/shared 应从卷集摘除")
+	}
+	if f.set.ExternalFor("bob", "shared") == nil {
+		t.Fatal("删除 alice/shared 不得影响 bob/shared")
+	}
+	if got, _ := f.svc.userVolumes.Get("bob", "shared"); got == nil {
+		t.Fatal("bob/shared store 记录应保留")
+	}
+	if got, _ := f.svc.userVolumes.Get("alice", "shared"); got != nil {
+		t.Fatal("alice/shared store 记录应删除")
+	}
+}

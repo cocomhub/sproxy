@@ -2809,7 +2809,7 @@ curl -X PUT "https://host/api/volumes/vault/settings/block_policy" \
     `capacity:0` 即把上限变「不限」——该绕过已被堵住；
   - `capacity == 0` 且 `"unlimited": true`：**显式不限**（0）。
 - 生效上限在**创建期即落盘**（计数快照 + 卷元数据），重启 restore 后保持一致
-- 认证：SproxySig / api_keys（owner 从请求派生）；重名 → 错误
+- 认证：SproxySig / api_keys（owner 从请求派生）；**用户维度命名空间**：同 owner 重名 → 409，与全局配置卷同名 → 409（保留名），不同 owner 可各自创建同名用户卷且互不可见（路径/列表/读写按 `(owner, volume)` 隔离）
 - 响应：`{"success": true}`
 
 ### GET /api/volumes/user

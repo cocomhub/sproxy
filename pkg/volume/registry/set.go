@@ -335,7 +335,27 @@ func (vs *Set) DefaultRoot() *storage.Root {
 func (vs *Set) Root(name string) *storage.Root {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	return vs.roots[name]
+	if r := vs.roots[name]; r != nil {
+		return r
+	}
+	key, ok := vs.uniqueKeyForNameLocked(name)
+	if !ok {
+		return nil
+	}
+	return vs.roots[key]
+}
+
+// RootFor 按 (owner, name) 返回本地卷根句柄（用户卷 owner 维度；缺省回落全局卷）。
+func (vs *Set) RootFor(owner, name string) *storage.Root {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if r := vs.roots[volumeKey(owner, name)]; r != nil {
+		return r
+	}
+	if owner != "" {
+		return vs.roots[name]
+	}
+	return nil
 }
 
 // LocalRoots 返回本地卷根的快照（卷名 → 根句柄）。
@@ -778,6 +798,22 @@ func (vs *Set) Pool(name string) *quota.Pool {
 		return vs.pools[key]
 	}
 	return nil
+}
+
+// QuotaVolumeFor 按 (owner, name) 取外部后端暴露的配额层（结构性满足 Quota() *QuotaVolume）。
+func (vs *Set) QuotaVolumeFor(owner, name string) *QuotaVolume {
+	if vs == nil {
+		return nil
+	}
+	be := vs.ExternalFor(owner, name)
+	if be == nil {
+		return nil
+	}
+	q, _ := be.(interface{ Quota() *QuotaVolume })
+	if q == nil {
+		return nil
+	}
+	return q.Quota()
 }
 
 // PoolFor 按 (owner, name) 返回容量池（用户卷 owner 维度；缺省回落全局卷池）。

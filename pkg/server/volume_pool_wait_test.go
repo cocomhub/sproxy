@@ -43,7 +43,7 @@ func TestReserveVolumePool_WaitsForInFlightReservation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		route := &volumeRoute{volumeName: "v1"}
-		done <- h.reserveVolumePool(context.Background(), route, "v1", nil, "user/a.bin", 5)
+		done <- h.reserveVolumePool(context.Background(), "", route, "v1", nil, "user/a.bin", 5)
 	}()
 
 	// 确认等待者已入队（避免「先释放后入队」走快路导致假绿）。
@@ -75,7 +75,7 @@ func TestReserveVolumePool_CommittedFullFailsFast(t *testing.T) {
 
 	start := time.Now()
 	route := &volumeRoute{volumeName: "v1"}
-	err := h.reserveVolumePool(context.Background(), route, "v1", nil, "user/b.bin", 5)
+	err := h.reserveVolumePool(context.Background(), "", route, "v1", nil, "user/b.bin", 5)
 	if err == nil {
 		t.Fatal("已提交占满时不得成功")
 	}
@@ -117,7 +117,7 @@ func TestReserveVolumePool_CapacityMessageNamesVolume(t *testing.T) {
 	h := &Handlers{volSet: vs, quotaWaitTimeout: 100 * time.Millisecond}
 
 	route := &volumeRoute{volumeName: "v1"}
-	err := h.reserveVolumePool(context.Background(), route, "v1", nil, "user/big.bin", 999)
+	err := h.reserveVolumePool(context.Background(), "", route, "v1", nil, "user/big.bin", 999)
 	if err == nil {
 		t.Fatal("超过卷容量应失败")
 	}

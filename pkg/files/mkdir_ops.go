@@ -151,11 +151,10 @@ func (s *Service) makeDirExplicitVolume(ctx context.Context, owner, remotePath, 
 	if ops == nil {
 		return MakeDirResult{}, false, nil // 未装配接缝：零回归（回落本地流程）
 	}
-	vs := s.rt.volSet()
-	if vs != nil {
-		if v, ok := vs.ByName(volName); !ok || !v.Authorize(owner) {
+	if s.rt.volSet() != nil {
+		if v, ok := s.volByName(owner, volName); !ok || !v.Authorize(owner) {
 			return MakeDirResult{}, true, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
-		} else if vs.HasLocalRoot(volName) {
+		} else if s.volHasLocalRoot(owner, volName) {
 			return MakeDirResult{}, false, nil // 本地卷 → 交本地流程
 		}
 	}
@@ -299,10 +298,10 @@ func (s *Service) removeDirExplicitVolume(ctx context.Context, owner, remotePath
 	if ops == nil {
 		return RemoveDirResult{}, false, nil // 未装配接缝：零回归
 	}
-	if vs := s.rt.volSet(); vs != nil {
-		if v, ok := vs.ByName(volName); !ok || !v.Authorize(owner) {
+	if s.rt.volSet() != nil {
+		if v, ok := s.volByName(owner, volName); !ok || !v.Authorize(owner) {
 			return RemoveDirResult{}, true, &HTTPError{Status: http.StatusNotFound, Message: errMsgFileNotFound}
-		} else if vs.HasLocalRoot(volName) {
+		} else if s.volHasLocalRoot(owner, volName) {
 			return RemoveDirResult{}, false, nil // 本地卷 → 交本地流程
 		}
 	}

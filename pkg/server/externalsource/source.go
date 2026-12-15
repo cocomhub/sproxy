@@ -258,7 +258,7 @@ func (s *Service) ResolveExternalDownload(r *http.Request, owner, rel, filename,
 // 2026-10-23）：后端存在性 → FS 包装（Guard+Wrap）→ owner 键映射（唯一入口）→ egress
 // 跨 owner 校验（评审 I2）→ Stat 命中判定。任一步失败返回 ok=false（调用方继续下一候选）。
 func (s *Service) resolveCandidateVolume(r *http.Request, v volume.Volume, owner, stripped string) (syncpkg.FS, string, *syncpkg.Entry, bool) {
-	be := s.volSet().External(v.Name)
+	be := s.volSet().ExternalFor(owner, v.Name)
 	if be == nil {
 		return nil, "", nil, false
 	}
@@ -373,8 +373,8 @@ func (s *Service) ExternalCandidates(r *http.Request, owner, explicitVol string)
 		return nil
 	}
 	if explicitVol != "" {
-		v, ok := s.volSet().ByName(explicitVol)
-		if !ok || s.volSet().External(explicitVol) == nil {
+		v, ok := s.volSet().ByNameFor(owner, explicitVol)
+		if !ok || s.volSet().ExternalFor(owner, explicitVol) == nil {
 			return nil
 		}
 		if !v.Authorize(owner) {
@@ -387,7 +387,7 @@ func (s *Service) ExternalCandidates(r *http.Request, owner, explicitVol string)
 		if !v.Authorize(owner) {
 			continue
 		}
-		if s.volSet().External(v.Name) == nil {
+		if s.volSet().ExternalFor(owner, v.Name) == nil {
 			continue
 		}
 		out = append(out, v)

@@ -33,7 +33,7 @@ func AttachVolumeSettingsStores(h *Handlers) {
 		h.wireVolumeSettings()
 	}
 	for _, v := range h.volSet.All() {
-		be := h.volSet.External(v.Name)
+		be := h.volSet.ExternalFor(v.Owner, v.Name)
 		if be == nil {
 			continue
 		}
