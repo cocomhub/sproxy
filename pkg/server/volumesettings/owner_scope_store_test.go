@@ -82,4 +82,14 @@ func TestOwnerScopedSettingsStore_IsolatesSameNamedUserVolumes(t *testing.T) {
 	if InjectKeyFor("alice", "shared", nil) == InjectKeyFor("bob", "shared", nil) {
 		t.Fatal("InjectKeyFor 必须包含 owner（不同 owner 同名卷注入缓存互不覆盖）")
 	}
+	// Delete 只清本人 scoped 键（另清旧按名键），不影响他人同名卷。
+	if err := alice.Delete(ctx, "shared"); err != nil {
+		t.Fatalf("alice delete: %v", err)
+	}
+	if raw, _, err := alice.Load(ctx, "shared"); err != nil || raw != nil {
+		t.Fatalf("alice 删除后应无记录: raw=%s err=%v", raw, err)
+	}
+	if raw, _, err := bob.Load(ctx, "shared"); err != nil || string(raw) != string(pB) {
+		t.Fatalf("alice 删除不得影响 bob: raw=%s err=%v", raw, err)
+	}
 }

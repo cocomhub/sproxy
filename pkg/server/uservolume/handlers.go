@@ -642,17 +642,33 @@ func (s *Service) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	// 卷设置（分块规则）随卷一起回收：持久化键只按卷名，残留会让**同名重建**的卷静默
 	// 继承旧规则（安全审查 MEDIUM）。放在摘除之后、审计之前。
 	if s.forgetSettings != nil {
-		s.forgetSettings(r.Context(), name)
+		s.forgetSettings(r.Context(), owner, name)
 	}
 	// 缓存条目同样只按 (卷名, 路径) 归属：同名重建指向不同远端时，旧 clean/unverified
 	// 条目会被当成新卷缓存命中（错误数据 + 隐私面）并长期占盘 ⇒ 清卷事实 + 整卷失效。
-	s.ForgetCache(name)
-	s.InvalidateCache(name)
+	// 但若**其它 owner 仍有同名用户卷**，缓存登记按显示卷名（P3 过渡）不可误清他人事实。
+	if !s.otherOwnerVolumeWithName(owner, name) {
+		s.ForgetCache(name)
+		s.InvalidateCache(name)
+	}
 	// 审计：用户卷删除成功（破坏性操作必须可追溯）。
 	s.audit(r.Context(), Record{
 		Action: "user_volume_delete", ObjectType: "volume", Object: name, Result: ResultSuccess,
 	})
 	sendJSON(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
+// otherOwnerVolumeWithName 报告除 owner 外是否仍有同名卷（用户维度命名空间下同名卷共存）。
+func (s *Service) otherOwnerVolumeWithName(owner, name string) bool {
+	if s == nil || s.set() == nil {
+		return false
+	}
+	for _, v := range s.set().All() {
+		if v.Name == name && v.Owner != owner {
+			return true
+		}
+	}
+	return false
 }
 
 // enclosureRefsOf 返回在**当前声明集合**中以 name 作为直接 source（底层卷）的封装卷名

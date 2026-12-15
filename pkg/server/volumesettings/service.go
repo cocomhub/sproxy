@@ -366,11 +366,21 @@ var StoreInjected sync.Map
 // 新卷主的文件布局）。与「容量计数文件保留」不同：本功能是**配置**而非占用事实，重建应从
 // 默认/基线开始。
 func (s *Service) Forget(ctx context.Context, name string) {
+	s.ForgetFor(ctx, "", name)
+}
+
+// ForgetFor 删除指定 owner 的卷设置（用户维度命名空间：用 owner-scoped store 只删本人键；
+// 注入缓存按 owner|name 前缀清理；owner=="" 与旧行为一致）。
+func (s *Service) ForgetFor(ctx context.Context, owner, name string) {
 	if s == nil {
 		return
 	}
 	if store := registry.NewStateSettingsStore(s.storeOrLocal()); store != nil {
-		if err := store.Delete(ctx, name); err != nil {
+		volStore := store
+		if owner != "" {
+			volStore = ownerScopedSettingsStore{inner: store, scope: owner}
+		}
+		if err := volStore.Delete(ctx, name); err != nil {
 			slog.Warn("volume settings: 删除卷设置失败（同名重建可能继承旧规则）", "volume", name, "error", err)
 		}
 		// 缓存开关的持久化键独立命名空间（`cache/<卷名>`）：不同卷型的分区载荷形状不同，
@@ -380,8 +390,11 @@ func (s *Service) Forget(ctx context.Context, name string) {
 			slog.Warn("volume settings: 删除缓存开关失败（同名重建可能继承旧开关）", "volume", name, "error", err)
 		}
 	}
-	// 注入缓存按「卷名+后端实例」为键：逐条清掉该卷名下的全部条目。
+	// 注入缓存按「[owner|]卷名+后端实例」为键：逐条清掉该卷名下的全部条目。
 	prefix := name + "|"
+	if owner != "" {
+		prefix = owner + "|" + name + "|"
+	}
 	StoreInjected.Range(func(k, _ any) bool {
 		if key, ok := k.(string); ok && strings.HasPrefix(key, prefix) {
 			StoreInjected.Delete(k)
